@@ -1,0 +1,50 @@
+{
+  "name": "dsh-goal-board",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "会话目标的「宪法 + 违宪审查」：目标契约（objective/allow/deny/acceptance）+ append-only 变更台账 + 确定性漂移规则 + 目标选项卡。DSH 插件（自建）。",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./dist/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "src",
+    "dist",
+    "locale/*.json",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "ORIGIN.md"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "goal",
+    "constitution",
+    "drift-review",
+    "cordis"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "build:client": "node src/client.js",
+    "test": "node --test test/"
+  }
+}

@@ -1,0 +1,46 @@
+dsh-goal-board
+Copyright (c) 2026 the dsh-goal-board authors
+
+本产品包含来自以下第三方项目的代码：
+
+--------------------------------------------------------------------------------
+上游项目：dsh-requirements-alignment
+版本：    0.4.2
+许可证：  MIT
+仓库：    https://github.com/jiezeng2004-design/dsh-requirements-alignment
+上游版权：Copyright (c) 2026（见上游包内 LICENSE；上游 LICENSE 未署名具体作者）
+
+搬入的文件（仅纯逻辑部分，共四个）：
+
+| 本仓文件 | 上游原文件 | 内容 |
+| --- | --- | --- |
+| `src/upstream/contract-types.js` | `lib/types.js` + `lib/types.d.ts` | 目标契约结构、8 类漂移分类、决策三态 |
+| `src/upstream/alignment-state.js` | `lib/alignment-state.js` | 对齐状态机（apply*/derive*/stateAt/latestState/snapshotToStatus/foldLegacyTimeline） |
+| `src/upstream/drift-card.js` | `lib/baseline-tool.js` | 契约输入校验、契约构造、漂移问题构造、答案映射、结果渲染 |
+| `src/upstream/policy-text.js` | `lib/policy.js` | 策略全文、契约摘要、手动检查指令 |
+
+我们做的改动：
+
+1. **去掉 TypeScript**：上游用 `.d.ts` + `tsc` 编译；本仓是 `type: module` 的纯 ESM，
+   类型改用 JSDoc `@typedef` 表达，运行时逻辑一行未改。
+2. **去掉对 `@deepseek-ai/*` 的依赖**：上游的 `baseline-tool.js` 引入
+   `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/dsh-user-questions`；本仓只保留纯函数，
+   不 import 任何官方包（宿主耦合留给接线单）。
+3. **不搬官方类型增强**：上游 `lib/types.d.ts` 里有一段
+   `declare module '@deepseek-ai/dsh-session/types'`（往官方类型表塞 6 个私有事件类型），
+   **整段不搬** —— 那会污染官方类型表。
+4. **不搬宿主接线**：上游的 `registerEstablishBaseline` / `registerReportDrift`
+   （注册工具）、`migration.js`、三个 mode-store、`index.js` 的 controller、
+   `scripted-provider.js` 一律不搬。
+5. **不搬上游的模式机与旧事件词表**：`ALIGNMENT_MODES` / `isAlignmentMode` /
+   `validateAlignmentMode` / `LEGACY_ALIGNMENT_EVENT_TYPES` / `isLegacyAlignmentEventType`
+   属于上游自己的 auto/manual/off 模式与旧会话事件词表，本插件不用。
+6. **导出名微调**：`MANUAL_CHECK_MESSAGE` 重命名为 `manualCheckMessage`
+   （保留 `MANUAL_CHECK_MESSAGE` 别名）；`contract-types.js` 另**新增**
+   `ALIGNMENT_DECISION_KINDS`（上游只有类型、没有运行时数组）。
+7. **策略全文原样保留**：其中的工具名仍是上游的 `establish_baseline` / `report_drift`；
+   本插件的工具名由接线单确定，届时需对齐（见 `src/upstream/policy-text.js` 头部说明）。
+
+上游 MIT 许可证全文见 https://github.com/jiezeng2004-design/dsh-requirements-alignment/blob/main/LICENSE
+（上游 LICENSE 原文：`MIT License` / `Copyright (c) 2026` / 其余条款与本仓 `LICENSE` 一致）。
+本仓 `LICENSE` 为本项目自身的 MIT 许可证（版权行：the dsh-goal-board authors）。

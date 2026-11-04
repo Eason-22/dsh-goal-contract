@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Goal Board",
+    "description": "Shows the session goal contract and its append-only change ledger, and warns when an action steps outside the contract."
+  }
+}

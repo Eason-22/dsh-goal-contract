@@ -1,0 +1,13 @@
+# dsh-goal-board bundle patch
+#
+# 组合层声明：本插件在宿主的 Cordis 组合里占一行。
+#   - id   —— 这一行的标识（profile 覆盖时按它定位）
+#   - name —— 插件包名，必须与 package.json 的 `name` 一致（Node 可解析）
+#   - config —— 组合层下发的配置；批次一没有配置项，先留空对象
+#
+# 想改配置时不要改本文件，而是在 profile 的 cordis.patch.yml 里按 id 覆盖
+# （config 整份替换、不做深合并，覆盖时要把需要的字段重写全）。
+- insert:
+    - id: dsh-goal-board
+      name: dsh-goal-board
+      config: {}
