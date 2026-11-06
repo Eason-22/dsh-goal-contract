@@ -595,45 +595,59 @@ export async function reviewMilestoneEvidence({
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     let text = '';
-    try {
-        const stream = llm.stream({
-            provider,
-            model,
-            ...(reasoningEffort === '' ? {} : { reasoningEffort }),
-            system: buildReviewerSystemPrompt(contract),
-            messages: [{
-                role: 'user',
-                content: [{
-                    type: 'text',
-                    text: buildReviewerUserPrompt({ milestone, evidence, exitCode, output }),
+    let parsed = null;
+    // ★ 2026-11-07（欠账 d56）：**解析失败重试一次**。
+    //   为什么加：解析器本身已证明健壮（reviewer-parse.test.mjs 8 条边界全过），
+    //   所以「不是合法 JSON」只可能是模型偶发没按格式回（包了文字 / 回了中文结论 / 没给 JSON）。
+    //   这种情况重试一次很可能就对了，比直接降级成「未评审」得体。
+    //   为什么只重试 1 次：验收员只在标里程碑时调，频率极低；但也不能无限重试 ——
+    //   两次都失败说明不是偶发，该如实降级并留原文给人看。
+    for (let attempt = 0; attempt < 2 && !parsed; attempt += 1) {
+        try {
+            const stream = llm.stream({
+                provider,
+                model,
+                ...(reasoningEffort === '' ? {} : { reasoningEffort }),
+                system: buildReviewerSystemPrompt(contract),
+                messages: [{
+                    role: 'user',
+                    content: [{
+                        type: 'text',
+                        text: buildReviewerUserPrompt({ milestone, evidence, exitCode, output }),
+                    }],
                 }],
-            }],
-            temperature: 0,
-            // ★ 800 而不是 300（2026-11-06 真机踩过）：给 300 时理由一写长，
-            //   JSON 就被 token 上限从中间切断 → 解析失败 → 静默降级成「未评审」。
-            //   验收员的输出本来就短（一条 verdict + 一句话），给足额度不浪费。
-            maxTokens: 800,
-            signal: controller?.signal,
-        });
-        const collected = await collectStream(stream);
-        if (collected.error) {
-            return degraded(`验收员调用失败：${collected.error}`);
+                temperature: 0,
+                // ★ 800 而不是 300（2026-11-06 真机踩过）：给 300 时理由一写长，
+                //   JSON 就被 token 上限从中间切断 → 解析失败 → 静默降级成「未评审」。
+                //   验收员的输出本来就短（一条 verdict + 一句话），给足额度不浪费。
+                maxTokens: 800,
+                signal: controller?.signal,
+            });
+            const collected = await collectStream(stream);
+            if (collected.error) {
+                if (timer) clearTimeout(timer);
+                return degraded(`验收员调用失败：${collected.error}`);
+            }
+            text = collected.text;
+        } catch (error) {
+            if (timer) clearTimeout(timer);
+            return degraded(`验收员调用失败：${String(error?.message ?? error)}`);
         }
-        text = collected.text;
-    } catch (error) {
-        return degraded(`验收员调用失败：${String(error?.message ?? error)}`);
-    } finally {
-        if (timer) clearTimeout(timer);
+        parsed = parseReviewerVerdict(text);
+        if (!parsed) {
+            // ★ 降级时必须留原文（2026-11-07 加）。
+            //   没有它，事后只能看到「不是合法 JSON」六个字，永远查不出模型到底回了什么。
+            //   原文截 300 字足够看清「是包了文字、还是被截断、还是压根没给 JSON」。
+            logger?.warn?.(
+                `[dsh-goal-guard] 验收员第 ${attempt + 1} 次没按 JSON 回（原文前 300 字）：`
+                + String(text ?? '').slice(0, 300),
+            );
+        }
     }
+    if (timer) clearTimeout(timer);
 
-    const parsed = parseReviewerVerdict(text);
     if (!parsed) {
-    // ★ 2026-11-07 加：**降级时必须留原文**。
-    //   没有它，事后只能看到「不是合法 JSON」六个字，永远查不出模型到底回了什么
-    //   （真机标 ⑦ 时就是这样：里程碑标成了，但没人知道验收员为什么没评上）。
-    //   原文截 300 字足够看清「是包了文字、还是被截断、还是压根没给 JSON」。
-    logger?.warn?.('[dsh-goal-guard] 验收员原文（前 300 字）：' + String(text ?? '').slice(0, 300));
-        logger?.warn?.('[dsh-goal-guard] 验收员返回的不是合法 JSON（照常记账，但标注未评审）');
+        logger?.warn?.('[dsh-goal-guard] 验收员两次都没返回合法 JSON（照常记账，但标注未评审）');
         return degraded('验收员返回的不是合法 JSON，这份证据没有经过有效评审');
     }
 
