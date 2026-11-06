@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { apply } from '../src/index.js';
+
+/**
+ * 卡住闸（契约第⑩条）的**端到端**测试。
+ *
+ * ★ 为什么必须有这一条：纯逻辑（fingerprint / detectStuck / 指令文案）已经各自单测过了，
+ *   但「接到回合流程里」这件事只能端到端验 —— 单测证明不了事件接线对不对。
+ *
+ * ★ 2026-11-06 的教训：我在第⑥条上连续试了 18 轮才去调研，期间一直在「换个参数再试一次」。
+ *   这道闸就是为了让那种行为在第 2 轮就被打断。
+ */
+
+/** 造一个只够用的 ctx（注册表 + 最小服务桩）。 */
+function makeCtx() {
+    const handlers = new Map();
+    const ctx = {
+        logger: { info() {}, warn() {}, debug() {}, error() {} },
+        provide: () => {},
+        inject: (_deps, cb) => cb({
+            tools: { register: () => () => {}, guard: () => () => {} },
+            effect: () => {},
+        }),
+        on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+    };
+    return { ctx, handlers };
+}
+
+/** 一次 pre-step 的 payload。 */
+function prePayload(sessionId, turn) {
+    return { agent: { session: { id: sessionId } }, turn, messages: [], step: 1 };
+}
+
+/** 一次工具失败的 (execution, result)。 */
+function failedTool(sessionId, name, message) {
+    return [
+        { agent: { session: { id: sessionId } }, name, arguments: {} },
+        { isError: true, content: [{ type: 'text', text: message }] },
+    ];
+}
+
+/** 最简 decision：一条用户消息。 */
+function userDecision() {
+    return { messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] }] };
+}
+
+test('★ 端到端：同一问题连续 2 轮失败 → pre-step 强制注入卡住指令并记一条欠账', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-stuck-'));
+    try {
+        const { ctx, handlers } = makeCtx();
+        const service = apply(ctx, { stateDir: dir, stuck: { threshold: 2, action: 'research' } });
+        const sessionId = 's-stuck-e2e';
+        const pre = handlers.get('agent/pre-step');
+        const onResult = handlers.get('tools/result');
+        assert.ok(typeof pre === 'function', '★ pre-step 必须注册');
+        assert.ok(typeof onResult === 'function', '★ tools/result 必须注册');
+
+        // 第 1 轮：工具失败（路径 A）
+        await pre(prePayload(sessionId, 1), async () => userDecision());
+        onResult(...failedTool(sessionId, 'write', 'permission denied at C:\\work\\a.cjs:12:5'));
+
+        // 第 2 轮：工具失败（路径 B、行号不同 —— 归一化后必须还是同一个指纹）
+        await pre(prePayload(sessionId, 2), async () => userDecision());
+        onResult(...failedTool(sessionId, 'write', 'permission denied at D:\\other\\b.cjs:99:1'));
+
+        // 第 3 轮：pre-step 应该发现「连续 2 轮同一问题」并把指令塞进上下文
+        const out = await pre(prePayload(sessionId, 3), async () => userDecision());
+        assert.equal(out.messages.length, 2, '★ 达到阈值时必须注入一条消息');
+        const injected = out.messages[1].content[0].text;
+        assert.match(injected, /卡住闸/, '★ 注入的必须是卡住闸的指令');
+        assert.match(injected, /连续 2 轮/, '★ 必须给出真实轮数读数');
+        assert.match(injected, /写进账本/, '★ research 动作必须要求留痕');
+
+        // 欠账必须记下来（面板上看得见，不清完不许宣布完成）
+        const debts = await service.debts.list(sessionId);
+        const stuckDebt = debts.filter((debt) => String(debt.content ?? '').includes('卡住闸'));
+        assert.equal(stuckDebt.length, 1, '★ 触发必须记一条欠账（不是只喊一句）');
+        assert.equal(stuckDebt[0].source, 'auto', '★ 来源必须是 auto（宿主自动发现，不是模型自报）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★ 回归：同一指纹只触发一次 —— 不许每轮都重复刷同一条提醒', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-stuck-once-'));
+    try {
+        const { ctx, handlers } = makeCtx();
+        apply(ctx, { stateDir: dir, stuck: { threshold: 2, action: 'research' } });
+        const sessionId = 's-stuck-once';
+        const pre = handlers.get('agent/pre-step');
+        const onResult = handlers.get('tools/result');
+
+        // ★ 逐轮跑，把每一轮真正注入的文本都收下来。
+        //   不能只看第 3 轮那一次 —— 前几轮可能已经注入了别的提醒，
+        //   而注入指纹（briefedSessions）是「整体相同就跳过」，会把第 3 轮一并跳过。
+        const injectedTexts = [];
+        for (let turn = 1; turn <= 5; turn += 1) {
+            const out = await pre(prePayload(sessionId, turn), async () => userDecision());
+            if (out.messages.length === 2) injectedTexts.push(out.messages[1].content[0].text);
+            // 前两轮各失败一次（同一指纹）
+            if (turn <= 2) {
+                onResult(...failedTool(sessionId, 'write', `permission denied at C:\\work\\a${turn}.cjs:${turn}:1`));
+            }
+        }
+
+        // ★ 只认**指令**（`【卡住闸】`）—— 欠账简报里也会出现「卡住闸」三个字
+        //   （因为触发时记的那条欠账内容就叫「卡住闸触发：……」），
+        //   拿裸的三个字去匹配会把「欠账提醒」误算成「又一次触发」。
+        const stuckHits = injectedTexts.filter((text) => text.includes('【卡住闸】'));
+        assert.equal(
+            stuckHits.length,
+            1,
+            '★ 同一指纹只触发一次 —— 每轮重复刷会让模型把提醒当噪音忽略（实际触发次数：' + stuckHits.length + '）',
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★ 不误报：问题换过就不算连续（A 轮、B 轮、A 轮 → 不触发）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-stuck-alt-'));
+    try {
+        const { ctx, handlers } = makeCtx();
+        apply(ctx, { stateDir: dir, stuck: { threshold: 2, action: 'research' } });
+        const sessionId = 's-stuck-alt';
+        const pre = handlers.get('agent/pre-step');
+        const onResult = handlers.get('tools/result');
+
+        // 轮 1：写文件失败
+        await pre(prePayload(sessionId, 1), async () => userDecision());
+        onResult(...failedTool(sessionId, 'write', 'permission denied'));
+        // 轮 2：换成了另一个问题（不同工具、不同错误）
+        await pre(prePayload(sessionId, 2), async () => userDecision());
+        onResult(...failedTool(sessionId, 'pwsh', 'command not found'));
+        // 轮 3：又回到第一个问题 —— 但中间断过，不算连续
+        await pre(prePayload(sessionId, 3), async () => userDecision());
+        onResult(...failedTool(sessionId, 'write', 'permission denied'));
+
+        const out = await pre(prePayload(sessionId, 4), async () => userDecision());
+        const text = out.messages.length === 2 ? out.messages[1].content[0].text : '';
+        assert.equal(text.includes('卡住闸'), false, '★ 中间换过问题就不该算「连续没进展」');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

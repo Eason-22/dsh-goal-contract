@@ -30,6 +30,30 @@ import './state-route.test.mjs';
 import './panel.test.mjs';
 import './critic.test.mjs';
 import './client-boot.test.mjs';
+import './debts.test.mjs';
+import './debts-query.test.mjs';
+import './board.test.mjs';
+import './tabs.test.mjs';
+import './closed.test.mjs';
+import './tool-failed.test.mjs';
+import './max-goal-rounds.test.mjs';
+import './goal-change-gate.test.mjs';
+// 验收员（里程碑二审）的**行为级**用例：真调用 reviewMilestoneEvidence，不只看源码字样。
+import './acceptance-reviewer.test.mjs';
+// 承诺自动取证（契约第⑥条）：宿主扫模型自己说过的话。
+import './promise-capture.test.mjs';
+// 会话日志取证（契约第⑥条的真正数据源）：从 session.v4.jsonl.zstd 读最后一轮助手输出。
+import './sessionlog.test.mjs';
+// 卡住闸（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
+import './stuck.test.mjs';
+// 卡住闸的端到端接线（纯逻辑单测证明不了「事件接对了没有」）。
+import './stuck-wiring.test.mjs';
+// 上架通用性（契约第⑧条）：源码零生态名、依赖零他人插件、多端两半都在。
+import './universality.test.mjs';
+import './fallback-schema.test.mjs';
+import './platform-portability.test.mjs';
+import './contract-freshness.test.mjs';
+import './contract-trace.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

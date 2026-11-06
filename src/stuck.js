@@ -1,0 +1,196 @@
+/**
+ * 卡住闸：同一个问题连续 N 轮没修好 → 强制按配置执行一个动作。
+ *
+ * ★ 为什么要有这个东西（2026-11-06 的真实教训）：
+ *   AGENTS.md 第 9 条早就写了「同一个问题试两轮没结果就查资料」，
+ *   但那条规矩**只靠模型自觉**——我在第 ⑥ 条上连续试了 18 轮才去调研，
+ *   期间一直在「换个参数再试一次」，正是这条规矩要防的行为。
+ *
+ *   所以把它做成机制：**同一问题的指纹连续达到阈值 → 插件强制介入**，
+ *   而不是等模型自己想起来。
+ *
+ * ★ 「同一个问题」怎么判定（这是本文件最关键的设计取舍）：
+ *   用「工具名 + 归一化后的错误摘要」做**指纹**。
+ *     · 工具名：区分「改 A 坏了」和「改 B 坏了」；
+ *     · 错误摘要：把数字、路径、行号、时间戳归一化掉，
+ *       否则「第 5 行报错」和「第 9 行报错」会被当成两个问题。
+ *   **不做语义级判断**（「这是不是同一个 bug」）——那需要模型自己说，又回到自觉了。
+ *   宁可漏判（换个说法就漏），也不要误判（把不同问题算成一个）。
+ *
+ * ★ 「轮」怎么算：由调用方传入的 `turn`（宿主的回合号）。同一个 turn 内的多次失败
+ *   只算一轮里的多次尝试，不推进「轮数」——否则一轮里连试三次就触发了。
+ */
+
+/** 三种可选动作（配置项的下拉值）。 */
+export const STUCK_ACTIONS = Object.freeze([
+    // 只要求停下来汇报，不强制调研（最轻）
+    'report-only',
+    // 只要求去调研，不要求汇报（中等）
+    'research',
+    // 先调研、再汇报（最重，默认）
+    'research-after',
+]);
+
+/** 默认配置：2 轮、调研后汇报（与 AGENTS.md 第 9 条一致）。 */
+export const DEFAULT_STUCK_CONFIG = Object.freeze({
+    threshold: 2,
+    action: 'research-after',
+});
+
+/**
+ * 阈值上限：防止把它配成一个大数，等于把闸关掉。
+ *
+ * ★ 2026-11-06 用户拍板：**最小 1、最大 10**，默认 2。
+ *   设置页会按 Config schema 的 `.min(1).max(10)` 渲染成带范围的输入框。
+ */
+export const MAX_STUCK_THRESHOLD = 10;
+
+/** 阈值下限（与 Config schema 的 `.min(1)` 保持一致）。 */
+export const MIN_STUCK_THRESHOLD = 1;
+
+/**
+ * 校验并归一化配置。任何非法值都退回默认，**绝不抛错**
+ * （一个配置写错不该让整个插件装不上）。
+ *
+ * @param {unknown} raw 来自插件配置的原始值。
+ * @returns {{ threshold: number, action: string, note: string }}
+ *          `note` 说明哪一项被退回了默认（空串表示全部合法）。
+ */
+export function normalizeStuckConfig(raw) {
+    const notes = [];
+    const source = raw && typeof raw === 'object' ? raw : {};
+
+    let threshold = Number(source.threshold);
+    if (!Number.isInteger(threshold) || threshold < MIN_STUCK_THRESHOLD) {
+        if (source.threshold !== undefined) notes.push(`threshold=${JSON.stringify(source.threshold)} 不是 ≥${MIN_STUCK_THRESHOLD} 的整数，已用默认 ${DEFAULT_STUCK_CONFIG.threshold}`);
+        threshold = DEFAULT_STUCK_CONFIG.threshold;
+    } else if (threshold > MAX_STUCK_THRESHOLD) {
+        notes.push(`threshold=${threshold} 超过上限 ${MAX_STUCK_THRESHOLD}，已按上限处理`);
+        threshold = MAX_STUCK_THRESHOLD;
+    }
+
+    let action = typeof source.action === 'string' ? source.action.trim() : '';
+    if (!STUCK_ACTIONS.includes(action)) {
+        if (source.action !== undefined) notes.push(`action=${JSON.stringify(source.action)} 不在 ${STUCK_ACTIONS.join(' / ')} 里，已用默认 ${DEFAULT_STUCK_CONFIG.action}`);
+        action = DEFAULT_STUCK_CONFIG.action;
+    }
+
+    return { threshold, action, note: notes.join('；') };
+}
+
+/**
+ * 把一条工具失败归一化成稳定指纹。
+ *
+ * ★ 归一化的目的是「同一个错误的不同样貌要算同一个」：
+ *   行号、数字、十六进制、路径、引号里的可变部分都要抹掉。
+ *
+ * @param {unknown} toolName 工具名。
+ * @param {unknown} reason 失败原因（错误消息 / 拒绝理由）。
+ * @returns {string} 形如 `write::t h r o w` 的指纹；信息不足时返回空串（不参与判定）。
+ */
+export function stuckFingerprint(toolName, reason) {
+    const tool = String(toolName ?? '').trim();
+    if (tool === '') return '';
+    const raw = String(reason ?? '')
+        .toLowerCase()
+        // 绝对路径（Windows / POSIX）——路径不同不代表问题不同
+        .replace(/[a-z]:[\\/][^\s'"]*/gu, '<path>')
+        .replace(/\/[^\s'"]*\//gu, '<path>')
+        // 行号 / 列号 / 纯数字
+        .replace(/\b\d+\b/gu, '<n>')
+        // 十六进制 / 哈希
+        .replace(/\b[0-9a-f]{8,}\b/gu, '<hex>')
+        // 引号里的内容（通常是具体的值）
+        .replace(/['"`][^'"`]*['"`]/gu, '<s>')
+        .replace(/\s+/gu, ' ')
+        .trim()
+        .slice(0, 120);
+    // 只保留字母，做成一个粗粒度的「错误形状」——这样词序变化也能合并
+    const shape = raw.replace(/[^\p{L}]+/gu, '').slice(0, 60);
+    return shape === '' ? `${tool}::` : `${tool}::${shape}`;
+}
+
+/**
+ * 从一串失败记录里找出「连续达到阈值」的那个指纹。
+ *
+ * ★ 「连续」的口径（重要）：按**轮次**去重后看末尾。
+ *   例：记录依次是 A轮1、A轮2、A轮3，阈值 2 → 命中 A（连续 3 轮）。
+ *       记录是 A轮1、B轮2、A轮3 → **不命中**（A 中间断过）。
+ *   这样「同一个问题」才真的等于「一直没绕过去」。
+ *
+ * @param {Array<{ fingerprint?: string, turn?: number }>} records 失败记录（按时间正序）。
+ * @param {{ threshold?: number }} [options] 阈值。
+ * @returns {{ hit: boolean, fingerprint: string, streak: number, turns: number[] }}
+ */
+export function detectStuck(records, options = {}) {
+    const threshold = Number.isInteger(options.threshold) && options.threshold >= 1
+        ? options.threshold
+        : DEFAULT_STUCK_CONFIG.threshold;
+    const list = Array.isArray(records) ? records : [];
+    const nothing = { hit: false, fingerprint: '', streak: 0, turns: [] };
+
+    // 只保留有指纹的记录，并按「轮」聚合：同一轮同一个指纹只记一次
+    /** @type {Array<{ fingerprint: string, turn: number }>} */
+    const perTurn = [];
+    for (const record of list) {
+        const fingerprint = String(record?.fingerprint ?? '');
+        if (fingerprint === '') continue;
+        const turn = Number(record?.turn);
+        const t = Number.isFinite(turn) ? turn : -1;
+        const last = perTurn[perTurn.length - 1];
+        if (last && last.fingerprint === fingerprint && last.turn === t) continue;
+        perTurn.push({ fingerprint, turn: t });
+    }
+    if (perTurn.length === 0) return nothing;
+
+    // 末尾连续相同的指纹
+    const tail = perTurn[perTurn.length - 1].fingerprint;
+    let streak = 0;
+    /** @type {number[]} */
+    const turns = [];
+    for (let i = perTurn.length - 1; i >= 0; i -= 1) {
+        if (perTurn[i].fingerprint !== tail) break;
+        streak += 1;
+        turns.unshift(perTurn[i].turn);
+    }
+    return { hit: streak >= threshold, fingerprint: tail, streak, turns };
+}
+
+/**
+ * 三种动作对应的**强制指令**文案。
+ *
+ * ★ 文案必须写清三件事：① 你现在卡住了（给读数）；② 必须做什么（不是建议）；
+ *   ③ 怎么算做完（留痕要求）。只写「请调研」等于没写。
+ *
+ * @param {string} action 三种动作之一。
+ * @param {{ count?: number, toolName?: string, reason?: string }} [detail] 现场读数。
+ * @returns {string} 注入到 pre-step 的强制指令；动作非法时返回空串。
+ */
+export function stuckInstruction(action, detail = {}) {
+    const count = Number(detail.count);
+    const rounds = Number.isFinite(count) ? count : 0;
+    const tool = String(detail.toolName ?? '').trim();
+    const where = tool === '' ? '' : `（工具：${tool}）`;
+    const head = `【卡住闸】同一个问题已经连续 ${rounds} 轮没有进展${where}。`;
+
+    if (action === 'report-only') {
+        return `${head}按当前配置：**立刻停下，向用户汇报**——说清已经试过哪几种办法、每一种的结果、你现在怀疑的方向。`
+            + '不许再换参数试一次就当进展。汇报完把结论写进账本再继续。';
+    }
+    if (action === 'research') {
+        return `${head}按当前配置：**立刻停下改代码，先去查资料**——按顺序查这三处：`
+            + '① 技能文档（cordis-plugin-development 等，看官方 API 说明）；'
+            + '② 同类官方插件怎么用同一个 API（它们能跑，说明那样写是对的）；'
+            + '③ 代码知识图谱（查真实调用关系，别凭直觉猜上下游）。'
+            + '**查到的结论必须写进账本**（用 goal_owe 记一条，evidence 写你查了哪份文档/哪个文件的哪一行），否则不算调研过。';
+    }
+    if (action === 'research-after') {
+        return `${head}按当前配置：**立刻停下改代码，先查资料、查完再汇报**——按顺序查这三处：`
+            + '① 技能文档（cordis-plugin-development 等）；'
+            + '② 同类官方插件怎么用同一个 API；'
+            + '③ 代码知识图谱。'
+            + '然后向用户汇报：查到了什么、原来的判断错在哪、接下来要改什么。'
+            + '**查到的结论必须写进账本**（goal_owe + evidence 写清查了哪份文档/哪个文件的哪一行），否则不算调研过。';
+    }
+    return '';
+}

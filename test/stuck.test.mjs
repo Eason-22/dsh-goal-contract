@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+    DEFAULT_STUCK_CONFIG,
+    MAX_STUCK_THRESHOLD,
+    STUCK_ACTIONS,
+    detectStuck,
+    normalizeStuckConfig,
+    stuckFingerprint,
+    stuckInstruction,
+} from '../src/stuck.js';
+
+test('★ 卡住闸配置：非法值一律退回默认，不许让插件装不上', () => {
+    const fallback = normalizeStuckConfig(undefined);
+    assert.equal(fallback.threshold, DEFAULT_STUCK_CONFIG.threshold);
+    assert.equal(fallback.action, DEFAULT_STUCK_CONFIG.action);
+    assert.equal(fallback.note, '', '没配置时不该有告警');
+
+    // 阈值非法
+    for (const bad of [0, -3, 1.5, 'abc', null]) {
+        const cfg = normalizeStuckConfig({ threshold: bad });
+        assert.equal(cfg.threshold, DEFAULT_STUCK_CONFIG.threshold, `threshold=${bad} 应退回默认`);
+        assert.match(cfg.note, /threshold/, '退回默认时要说明原因');
+    }
+
+    // 阈值超上限要压到上限（防止配成 100 等于关掉）
+    const tooBig = normalizeStuckConfig({ threshold: 999 });
+    assert.equal(tooBig.threshold, MAX_STUCK_THRESHOLD);
+    assert.match(tooBig.note, /上限/);
+
+    // 动作非法
+    const badAction = normalizeStuckConfig({ action: 'auto-fix' });
+    assert.equal(badAction.action, DEFAULT_STUCK_CONFIG.action);
+    assert.match(badAction.note, /action/);
+
+    // 合法值原样保留
+    const ok = normalizeStuckConfig({ threshold: 3, action: 'report-only' });
+    assert.equal(ok.threshold, 3);
+    assert.equal(ok.action, 'report-only');
+    assert.equal(ok.note, '');
+});
+
+test('★ 卡住闸指纹：同一个错误的不同样貌必须算同一个（路径/行号/数字不能把它拆开）', () => {
+    const a = stuckFingerprint('pwsh', "Error: Cannot find module './package.json' at C:\\Users\\a\\x.cjs:12:5");
+    const b = stuckFingerprint('pwsh', "Error: Cannot find module './package.json' at D:\\b\\y.cjs:99:1");
+    assert.equal(a, b, '★ 只有路径和行号不同 → 必须归一化成同一个指纹');
+
+    const c = stuckFingerprint('pwsh', 'Error: 执行失败 0x80004005 code=1234');
+    const d = stuckFingerprint('pwsh', 'Error: 执行失败 0x90005005 code=9999');
+    assert.equal(c, d, '★ 只有哈希和数字不同 → 同一个指纹');
+
+    // 不同工具 / 不同错误形状 → 不同指纹
+    assert.notEqual(stuckFingerprint('write', 'permission denied'), stuckFingerprint('edit', 'permission denied'),
+        '★ 工具名不同就是不同的问题');
+    assert.notEqual(stuckFingerprint('write', 'permission denied'), stuckFingerprint('write', 'not found'),
+        '★ 错误形状不同就是不同的问题');
+
+    // 信息不足时返回空串，不参与判定
+    assert.equal(stuckFingerprint('', 'whatever'), '');
+});
+
+test('★ 卡住闸判定：连续才算卡住，中间断过就不算（防止「换了个问题也算」）', () => {
+    const fp = stuckFingerprint('write', 'permission denied');
+    const other = stuckFingerprint('write', 'disk full');
+
+    // 连续 3 轮同一指纹，阈值 2 → 命中
+    const consecutive = detectStuck(
+        [{ fingerprint: fp, turn: 1 }, { fingerprint: fp, turn: 2 }, { fingerprint: fp, turn: 3 }],
+        { threshold: 2 },
+    );
+    assert.equal(consecutive.hit, true);
+    assert.equal(consecutive.streak, 3, '连续次数要如实报出');
+    assert.deepEqual(consecutive.turns, [1, 2, 3]);
+
+    // 中间断过 → 不命中
+    const broken = detectStuck(
+        [{ fingerprint: fp, turn: 1 }, { fingerprint: other, turn: 2 }, { fingerprint: fp, turn: 3 }],
+        { threshold: 2 },
+    );
+    assert.equal(broken.hit, false, '★ 中间换过问题就不算「连续没进展」');
+
+    // 阈值 2 但只有 1 轮 → 不命中
+    const once = detectStuck([{ fingerprint: fp, turn: 1 }], { threshold: 2 });
+    assert.equal(once.hit, false);
+
+    // 同一轮里多次失败只算一轮（否则一轮连试三次就触发了）
+    const sameTurn = detectStuck(
+        [{ fingerprint: fp, turn: 5 }, { fingerprint: fp, turn: 5 }, { fingerprint: fp, turn: 5 }],
+        { threshold: 2 },
+    );
+    assert.equal(sameTurn.streak, 1, '★ 同一 turn 内多次失败只算一轮');
+    assert.equal(sameTurn.hit, false);
+});
+
+test('★ 卡住闸文案：三种动作必须给出不同且可执行的指令，非法动作返回空串', () => {
+    const detail = { count: 3, toolName: 'write', reason: 'permission denied' };
+    const texts = {};
+    for (const action of STUCK_ACTIONS) {
+        const text = stuckInstruction(action, detail);
+        assert.ok(text.length > 20, `${action} 的指令不能是空话`);
+        assert.match(text, /卡住闸/, `${action} 必须自报身份`);
+        assert.match(text, /连续 3 轮/, `${action} 必须给出真实轮数读数`);
+        texts[action] = text;
+    }
+    // 三种文案必须真的不同（否则「配置了三种动作」就是假的）
+    assert.notEqual(texts['report-only'], texts.research);
+    assert.notEqual(texts.research, texts['research-after']);
+    assert.notEqual(texts['report-only'], texts['research-after']);
+
+    // 三种动作**都要**要求留痕：连「停下汇报」也要把结论写进账本 ——
+    // 否则汇报只存在于这一轮的上下文里，下一轮又忘了刚才查过什么（这是真实踩过的坑）。
+    for (const action of STUCK_ACTIONS) {
+        assert.match(texts[action], /写进账本/, `★ ${action} 必须要求把结论写进账本，不能只活在上下文里`);
+    }
+    assert.match(texts['research-after'], /汇报/, 'research-after 必须同时要求汇报');
+
+    assert.equal(stuckInstruction('auto-fix', detail), '', '非法动作返回空串，由调用方决定怎么办');
+});

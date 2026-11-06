@@ -1,9 +1,9 @@
 {
-  "name": "dsh-goal-board",
+  "name": "dsh-goal-guard",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "会话目标的「宪法 + 违宪审查」：目标契约（objective/allow/deny/acceptance）+ append-only 变更台账 + 确定性漂移规则 + 目标选项卡。DSH 插件（自建）。",
+  "description": "目标契约守卫：防止会话跑偏",
   "license": "MIT",
   "exports": {
     ".": "./src/index.js",
@@ -31,6 +31,14 @@
     "drift-review",
     "cordis"
   ],
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

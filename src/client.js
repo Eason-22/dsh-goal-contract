@@ -24,14 +24,14 @@
  * 本版本是**只读**的：面板只展示契约与台账，不替用户改契约
  * （要改由模型调 goal_declare / goal_amend —— 理由见 README.md）。
  *
- * @module dsh-goal-board/client
+ * @module dsh-goal-guard/client
  */
 
 /** 选项卡 id（宿主里唯一）。 */
-export const GOAL_TAB_ID = 'dsh-goal-board';
+export const GOAL_TAB_ID = 'dsh-goal-guard';
 
 /** 选项卡名（中文）。 */
-export const GOAL_TAB_LABEL = '目标';
+export const GOAL_TAB_LABEL = '目标追踪';
 
 /**
  * 选项卡排序。原生三个选项卡在前，已装插件用 20（context）/ 30（fleet），
@@ -39,8 +39,405 @@ export const GOAL_TAB_LABEL = '目标';
  */
 export const GOAL_TAB_ORDER = 40;
 
-/** 状态路由路径（与服务端 src/state-route.js 一致）。 */
-export const STATE_ROUTE_PATH = '/_dsh/goal-board/state';
+/**
+ * 状态路由路径（与服务端 src/state-route.js 一致）。
+ *
+ * ★ **不带前导斜杠**（这是修「目标」页签空白 / 按钮无法同步的关键）：
+ *   桌面版渲染进程的页面协议是 `dsh-app://app/`，宿主的 webServer **只放行
+ *   `/api/` 下的路径**（实测：请求 `/_dsh/…` → **403**，
+ *   请求 `/api/dsh-goal-guard/state` → 通过路径闸，只是缺会话 cookie → 401）。
+ *   官方插件（dsh-context）用的写法就是 `fetch(\`api/dsh-context/detail\`)` ——
+ *   **相对路径、无前导斜杠**：在 `dsh-app://app/` 下解析成
+ *   `dsh-app://app/api/dsh-goal-guard/state`，正好落在 `/api/` 下面。
+ *   ★ 写了前导斜杠就变成绝对路径 `dsh-app://app/_dsh/…` → 403（老 bug）。
+ *
+ * ★ **取数方式 = POST + JSON 请求体**（2026-11-05，照抄 dsh-context）：
+ *   官方插件 dsh-context 的客户端产物写的是
+ *   `fetch('api/dsh-context/detail', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ sessionId }) })`
+ *   —— **相对路径 + POST + 请求体、没有查询字符串**，它在桌面版**完全正常**。
+ *   我们原来用 GET + 查询串，同一条路由从桌面页面取数却是 403。
+ *   唯一没验证过的差别就是这个 → 直接照抄能跑通的写法（不猜、不微调）。
+ *   服务端**同时**保留 GET（托管模式 / 外部调用 / 老测试还在用），两种方式
+ *   汇到**同一份**校验与返回逻辑。
+ */
+export const STATE_ROUTE_PATH = 'api/dsh-goal-guard/state';
+
+// ── 目标变更浮窗（2026-11-06 用户口径：「约 3 秒倒计时自动关、也能手动关」）──────
+/** 每个会话上一次看到的**目标修订号**（用来判断「目标被调过」）。 */
+const lastGoalRevision = new Map();
+/** 浮窗自增序号（同一个修订号只弹一次，重渲染也不会重复弹）。 */
+let goalToastSeq = 0;
+/** 浮窗自动关闭的秒数（用户拍板「约 3 秒」）。 */
+// ★ 浮窗停留秒数（用户 2026-11-06 改：3 秒太短，来不及看清 → 5 秒）。
+export const GOAL_TOAST_SECONDS = 5;
+
+/**
+ * 「这次读到的新数据要不要弹『目标已调整』」的**唯一判定**（纯函数，可单测）。
+ *
+ * ★ 为什么单独抽出来：判定分散在渲染里最容易写错 ——
+ *   - 首次加载（prev 为 0）**不算变更**，否则每次进页面都弹一次，变成噪音；
+ *   - 只比**变大**：修订号回退（理论上不该发生）不该弹「已调整」。
+ *
+ * @param {number} prevRevision 上一次看到的修订号（没看过就是 0）。
+ * @param {number} nextRevision 这次读到的修订号。
+ * @returns {boolean}
+ */
+export function shouldAnnounceGoalChange(prevRevision, nextRevision) {
+    const prev = Number(prevRevision ?? 0);
+    const next = Number(nextRevision ?? 0);
+    if (!Number.isFinite(prev) || !Number.isFinite(next)) return false;
+    return prev > 0 && next > prev;
+}
+
+/**
+ * 构造「读目标状态」的 fetch 参数（**POST + JSON 请求体**）。
+ *
+ * ★ 为什么**不**用 GET + 查询字符串（真机实测的 403）：
+ *   桌面版页面协议是 `dsh-app://app/`，相对路径 `api/dsh-goal-guard/state`
+ *   解析过去正好落在宿主放行的 `/api/` 下面 —— 路径这一关本来就过；
+ *   真正过不去的是「GET + 查询串」这个**请求形态**本身：
+ *   同 profile 里能跑通的 dsh-context 用的正是 **POST + 请求体**。
+ *   照抄它的写法（同一个形状、同一套头名），不去猜别的变体。
+ *
+ * ★ 请求体里**不再**带对齐读数：2026-11-05 起对齐改成**纯 CSS**（宿主 CSS 变量），
+ *   客户端不再量布局 → 没有读数可带（服务端那边的 align 透传留着，老客户端不受影响）。
+ *
+ * @param {string} sessionId 会话 id（放在请求体里，**不进查询字符串**）。
+ * @returns {{method: string, headers: Record<string, string>, body: string}} fetch 的第二参数。
+ */
+export function buildStateRequestInit(sessionId) {
+    const body = { sessionId: typeof sessionId === 'string' ? sessionId : '' };
+    return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+    };
+}
+
+// ── 取数失败的诊断（把「为什么拿不到」变成**看得见的话**） ────────────────────
+//
+// ★ 为什么要有这一段（真机现象）：
+//   「目标」页签一片空白、同步按钮只写一句「无法同步」—— **原因完全不可见**。
+//   排查只能靠猜：路由通了？会话 id 拿到了？请求打到哪儿去了？返回码是几？
+//   页面协议是 Electron 的 `dsh-app://app/`，相对路径会解析到
+//   `dsh-app://app/api/...`（而不是 HTTP 服务）—— 这必须**显示出来**才能一眼看到。
+//
+// ★ 口径（缺一不可）：
+//   ① 会话 id 有没有（没有就写「没拿到会话 id」）；
+//   ② 请求发没发出去；
+//   ③ HTTP 状态码 / 错误文本 / 数据格式不对。
+//
+// ★ 文案给人看：不说堆栈、不说内部字段名。
+
+/**
+ * 把「这次真正会请求到的地址」算出来（**只用于显示**，不改变实际请求）。
+ *
+ * ★ 为什么必须算出来：页面协议是 Electron 的 `dsh-app://app/`，
+ *   相对路径 `api/dsh-goal-guard/state` 在渲染进程里会解析到
+ *   `dsh-app://app/api/dsh-goal-guard/state` —— 这**正是**宿主 webServer
+ *   放行的那条路（`/_dsh/…` 那种前缀会被协议闸 403）。
+ *   把解析后的完整地址显示出来，一眼就能看出请求打到哪儿去了。
+ *
+ * ★ 基准地址取 **document.baseURI**（浏览器里 fetch 相对路径时用的就是它，
+ *   官方插件也是这么解析 `api/…` 的）；取不到再退回 location.href。
+ *   ★ 取不到任何基准（Node / 测试环境）→ 原样返回相对路径（**不猜**）。
+ *
+ * @param {string} [query] 查询串（带 ?）。
+ * @returns {string}
+ */
+export function resolveStateRequestUrl(query = '') {
+    const suffix = typeof query === 'string' ? query : '';
+    const path = `${STATE_ROUTE_PATH}${suffix}`;
+    let base = '';
+    try {
+        const baseURI = globalThis?.document?.baseURI;
+        base = typeof baseURI === 'string' ? baseURI : '';
+    } catch {
+        base = '';
+    }
+    if (base === '') {
+        try {
+            const href = globalThis?.location?.href;
+            base = typeof href === 'string' ? href : '';
+        } catch {
+            base = '';
+        }
+    }
+    if (base === '') return path;
+    try {
+        return String(new URL(path, base));
+    } catch {
+        return path;
+    }
+}
+
+/**
+ * 从响应体里取出服务端给的**错误码**（纯函数：不碰 DOM、不发请求）。
+ *
+ * ★ 为什么必须显示它（真机实测的教训）：
+ *   宿主在拒绝时会回 `{ ok:false, error:'<错误码>' }` —— 错误码才是**定位依据**
+ *   （`session-not-current` = 宿主不认这个会话；`ledger-mismatch` = 账本串了别的会话；
+ *   `session-id-required` = 没带身份；`cross-origin` = 同源校验没过）。
+ *   只显示「返回 403」等于什么都没说 —— 同一个 403 有好几种原因。
+ *
+ * @param {any} payload 解析出来的响应体（可能不是对象、可能没有 error）。
+ * @returns {string} 错误码（取不到 → 空串）。
+ */
+export function extractServerErrorCode(payload) {
+    if (!isPlainObject(payload)) return '';
+    const code = payload.error;
+    if (typeof code !== 'string') return '';
+    const trimmed = code.trim();
+    if (trimmed === '') return '';
+    return flattenText(trimmed, 80);
+}
+
+/**
+ * 读一次状态请求的响应：把失败**分成几种**，并**带出服务端给的错误码**。
+ *
+ * ★ 四种结局都要能显示出来（这是「万一还不对」时的定位依据）：
+ *   ① 200 + 正常 JSON → ok（拿到数据）；
+ *   ② 非 200 → 状态码 + **响应体里的 error 字段**（session-not-current / ledger-mismatch …）；
+ *   ③ 200 但内容不是 JSON → 'parse'；
+ *   ④ 非 200 且响应体也不是 JSON → 仍然算 'status'（状态码本身已是线索）。
+ *
+ * ★ 关键点：**非 200 也要把响应体读出来**。以前一看到非 200 就直接放弃，
+ *   服务端明明在响应体里给了错误码，却被丢掉了 —— 只剩一句「返回 403」，
+ *   同一个 403 有好几种原因，根本没法定位。
+ *
+ * @param {any} response fetch 的响应对象。
+ * @returns {Promise<{ok: boolean, status: number, data: any, error: any, code: string, stage: string}>}
+ */
+export function readStateResponse(response) {
+    const status = Number(response?.status);
+    const failed = Number.isFinite(status) && status > 0 && status !== 200;
+    return Promise.resolve()
+        .then(() => response.json())
+        .then((data) => (failed
+            ? { ok: false, status, data: null, error: null, code: extractServerErrorCode(data), stage: 'status' }
+            : { ok: true, status, data, error: null, code: '', stage: '' }))
+        .catch((error) => (failed
+            ? { ok: false, status, data: null, error: null, code: '', stage: 'status' }
+            : { ok: false, status, data: null, error, code: '', stage: 'parse' }));
+}
+
+/**
+ * 把一次取数失败说成**一句大白话**（纯函数：不碰 DOM、不发请求）。
+ *
+ * ★ 文案口径：
+ *   - 没会话 id → 「没拿到会话 id，没能发出请求」；
+ *   - 状态码不对 → 「请求 <地址> 返回 <状态码>（<服务端错误码>）」；
+ *   - 请求本身失败 → 「请求 <地址> 失败：<错误文本>」；
+ *   - 内容读不出来 / 格式不对 → 各有一句。
+ *
+ * @param {{sessionId?: string, url?: string, status?: number, error?: any, stage?: string, code?: string}} input
+ *   `code`：服务端在响应体里给的错误码（session-not-current / ledger-mismatch …）。
+ * @returns {string}
+ */
+export function describeLoadFailure(input = {}) {
+    const source = isPlainObject(input) ? input : {};
+    const sessionId = typeof source.sessionId === 'string' ? source.sessionId.trim() : '';
+    const url = typeof source.url === 'string' ? source.url.trim() : '';
+    const stage = typeof source.stage === 'string' ? source.stage : '';
+    const status = Number(source.status);
+    const hasStatus = Number.isFinite(status) && status > 0;
+    // ★ 服务端给的错误码（非 200 时才有意义）：拼进括号里，一眼看到是哪一种拒绝。
+    const serverCode = flattenText(typeof source.code === 'string' ? source.code.trim() : '', 80);
+    // 只取 message（不取堆栈），压平成一行、最多 200 字。
+    const errorText = flattenText(safeText(source.error?.message ?? source.error, ''), 200);
+
+    if (sessionId === '') {
+        return '没拿到会话 id，没能发出请求，所以读不到目标（插件读不到当前会话就会这样）。';
+    }
+    const where = url === '' ? '目标状态接口' : url;
+    if (stage === 'parse') {
+        return `请求 ${where} 拿到了内容，但内容读不出来（返回的不是正常数据）。`;
+    }
+    if (stage === 'shape') {
+        return `请求 ${where} 成功了，但回来的数据不是预期格式，看不出目标内容。`;
+    }
+    if (hasStatus && status !== 200) {
+        const hint = status === 403
+            ? '服务器拒绝了这个请求'
+            : (status === 404 ? '没找到这个地址' : (status >= 500 ? '服务器自己出错了' : ''));
+        // ★ 错误码 + 人话提示放**同一个括号**里：先说码（定位用），再说人话。
+        const detail = [serverCode, hint].filter((part) => part !== '').join(' · ');
+        return `请求 ${where} 返回 ${status}${detail === '' ? '' : `（${detail}）`}`;
+    }
+    if (errorText !== '') {
+        return `请求 ${where} 失败：${errorText}`;
+    }
+    return `请求 ${where} 没拿到目标数据。`;
+}
+
+/**
+ * 把一次取数失败拆成**几行人话**（页签的诊断块与按钮 tooltip 都用它）。
+ *
+ * @param {{sessionId?: string, url?: string, status?: number, error?: any, stage?: string, code?: string}} input
+ * @returns {{reason: string, sessionText: string, requestText: string, urlText: string, resultText: string}}
+ */
+export function formatLoadFailureDetails(input = {}) {
+    const source = isPlainObject(input) ? input : {};
+    const sessionId = typeof source.sessionId === 'string' ? source.sessionId.trim() : '';
+    const url = typeof source.url === 'string' ? source.url.trim() : '';
+    const stage = typeof source.stage === 'string' ? source.stage : '';
+    const status = Number(source.status);
+    const hasStatus = Number.isFinite(status) && status > 0;
+    const serverCode = flattenText(typeof source.code === 'string' ? source.code.trim() : '', 80);
+    const errorText = flattenText(safeText(source.error?.message ?? source.error, ''), 200);
+    // ★ 「结果」那一行要把**服务端错误码**带上（403 也有好几种原因，光有状态码不够定位）。
+    const detail = [serverCode, errorText].filter((part) => part !== '').join(' · ');
+    const resultText = hasStatus
+        ? `结果：HTTP ${status}${detail === '' ? '' : `（${detail}）`}`
+        : (errorText !== ''
+            ? `结果：${errorText}`
+            : (stage === 'parse'
+                ? '结果：返回的内容读不出来'
+                : (stage === 'shape' ? '结果：数据格式不是预期的' : '结果：没拿到目标数据')));
+    return {
+        reason: describeLoadFailure(source),
+        sessionText: sessionId === '' ? '会话 id：没拿到' : `会话 id：${sessionId}`,
+        requestText: sessionId === '' ? '请求：没发出' : '请求：已发出',
+        urlText: url === '' ? '请求地址：未知' : `请求地址：${url}`,
+        resultText,
+    };
+}
+
+// ── 输入框上方的目标横幅（conversation.input.dock） ──────────────────────────
+//
+// ★ 为什么要有它（用户原话）：
+//   「我在主会话页面也能看到目标的大概以及有没有变化，而不是要切换选项卡才知道有没有变化」
+//   —— 目标概要要**不用切页签**就能看见，而且「有没有变化」要一眼看得出。
+//
+// ★ 输入框上方的目标横幅**已整条删掉**（2026-11-05 用户拍板 A）：
+//   宿主在同一位置已经有原生目标的横幅，我们那条是重复的 → 连注册带专属代码一起去掉。
+//   信息不丢：原生目标状态（phase / 已跑 N 轮）与「原生目标与看板不一致」都在「目标」页签里显示。
+//   未看计数（只服务横幅的 localStorage 逻辑）一并删除 —— 用户接受主页看不到变化数字。
+
+// ── 视觉层：官方 design token + 分块卡片 + 真表格台账 ─────────────────────────
+//
+// ★ 用户原话：「选项卡的UI界面太简陋了…甚至难看…你去看下别的插件或者别人是怎么做的，优化下」。
+//
+// ★ 三条铁律（这次重做的全部依据）：
+//   ① **颜色只走宿主 CSS 变量**（--dsw-alias-*）：浅色 / 深色主题自动跟随，
+//      本文件**不许**出现任何硬编码颜色（十六进制 / rgb / hsl 一律不许）。
+//   ② **字号只用阶梯里的那几档**：11 / 12 / 13 / 14（行高 16 / 18 / 20 / 22）。
+//   ③ **能写进 inline style 的就写 inline style**；只有 `:hover` 与 `:focus-visible`
+//      这类**必须靠选择器**的规则才进注入的样式表（见 GOAL_BOARD_CSS）。
+
+/**
+ * 变更台账的**表格列宽**（真表格：时间 / 修订 / 为什么改 / 改成什么）。
+ *
+ * ★ 为什么前两列是 `minmax(<下限>, max-content)` 而不是裸 `max-content`：
+ *   表头（「时间」「修订」）比数据行窄得多 —— 裸 max-content 会让**每一行各算各的**，
+ *   表头与数据行的列**对不齐**（而「对齐」正是真表格最该有的东西）。
+ *   给一个下限（时间 104px / 修订 76px：按 11px 字号下内容的实际宽度取值），
+ *   所有行的这一列宽度就一致了 → 表头与数据**列对齐**，语义仍然是 max-content。
+ * ★ 后两列用 `minmax(0, 1fr)`：长文本（目标原文几百字）在**格子内**换行，
+ *   不许撑破表格；`minmax(0, …)` 保证它们能被压缩到 0（窄窗口不炸）。
+ */
+export const LEDGER_TABLE_TEMPLATE = 'minmax(104px, max-content) minmax(76px, max-content) minmax(0, 1fr) minmax(0, 1fr)';
+
+/** 变更台账的表头（四列，顺序即列顺序）。 */
+export const LEDGER_TABLE_HEADERS = Object.freeze(['时间', '修订', '为什么改', '改成什么']);
+
+/**
+ * **窄窗口**下的列模型：时间与修订合并成一列（外部输入第 6 条）。
+ *
+ * ★ 面板窄到 520px 以下时，四列会被挤成一条线 —— 这时把「时间 / 修订」并成一列，
+ *   两列正文才有足够宽度；宽面板仍然是四列（默认）。
+ */
+export const LEDGER_NARROW_BREAKPOINT = 520;
+
+/** 窄窗口的列宽（时间+修订合并 / 为什么改 / 改成什么）。 */
+export const LEDGER_TABLE_TEMPLATE_NARROW = 'minmax(132px, max-content) minmax(0, 1fr) minmax(0, 1fr)';
+
+/** 窄窗口的表头（三列）。 */
+export const LEDGER_TABLE_HEADERS_NARROW = Object.freeze(['时间 / 修订', '为什么改', '改成什么']);
+
+/**
+ * 按可用宽度算出台账该用哪套列（**纯函数**：好单测、不碰 DOM）。
+ *
+ * @param {number} width 台账容器的可用宽度（px；量不到就传 0）。
+ * @returns {{narrow: boolean, template: string, headers: readonly string[]}}
+ */
+export function ledgerTableColumns(width) {
+    const value = Number(width);
+    const narrow = Number.isFinite(value) && value > 0 && value < LEDGER_NARROW_BREAKPOINT;
+    return narrow
+        ? { narrow: true, template: LEDGER_TABLE_TEMPLATE_NARROW, headers: LEDGER_TABLE_HEADERS_NARROW }
+        : { narrow: false, template: LEDGER_TABLE_TEMPLATE, headers: LEDGER_TABLE_HEADERS };
+}
+
+/**
+ * 页签样式表里那条 `<style>` 的标记（重复注入只留一份）。
+ */
+export const GOAL_BOARD_CSS_MARKER = 'dsh-goal-guard/panel.css';
+
+/**
+ * 页签样式表（只有**选择器**才写得下的那几条规则）。
+ *
+ * ★ 为什么只有两条：卡片 / 徽标 / 表格 / 字号这些**静态**样式全部走 inline style
+ *   （好单测、好断言）；inline style 唯一做不到的就是 `:hover` 与 `:focus-visible`。
+ * ★ 颜色一律 `var(--dsw-alias-*)`：深色主题自动跟随。
+ *
+ * ★★ 第三条 `.gb-dock-row` = 同步按钮那一行的**对齐**（2026-11-05 大改）：
+ *   **彻底放弃 JS 量布局**，改成宿主给的 CSS 变量（照抄同槽位参考插件
+ *   `@goodandready/dsh-goal` 0.2.33 的 `.dsh-goal-dock`，逐字照搬）：
+ *     - `--dsh-composer-card-max-width`  = 输入框那张卡的最大宽度；
+ *     - `--dsh-composer-side-clearance`  = 两侧留白；
+ *     - `--dsh-composer-dock-inset`      = dock 与卡片内边距的差；
+ *   宿主把输入框的宽度**以 CSS 变量**暴露出来了 → 侧栏开合时宿主自己重算，
+ *   插件一个「读元素尺寸」的代码都不用写。
+ *   ★ 为什么不再用 JS 量：JS 量布局会形成**反馈环** —— 量到的宽度被写回本行的
+ *     `maxWidth`，下一帧量到的又是被封顶后的自己（真机：侧栏关掉后输入框 948px，
+ *     诊断里的「行」却还是上一帧的 708px，按钮因此比输入框左边缘内缩 120px）。
+ *   ★ 三个变量、两个 `calc(...)`、`margin: 0 auto` **逐字照抄**参考实现，不许改写。
+ */
+export const GOAL_BOARD_CSS = `
+.gb-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.gb-focus:focus-visible,.gb-summary:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+.gb-dock-row {
+    box-sizing: border-box;
+    width: calc(100% - var(--dsh-composer-side-clearance, 0px) * 2 - var(--dsh-composer-dock-inset, 0px) * 4);
+    max-width: calc(var(--dsh-composer-card-max-width, 768px) - var(--dsh-composer-dock-inset, 0px) * 4);
+    margin: 0 auto 8px auto;
+    display: flex;
+}
+`.trim();
+
+/**
+ * 把页签样式表注入宿主页面（**幂等**：重复调用只留一份）。
+ *
+ * ★ 为什么自己注入 `<style>`：客户端半区只有 React.createElement，
+ *   没有 UI 组件库、也没有样式组件 —— `:hover` / `:focus-visible` 这类
+ *   **必须靠选择器**的规则只能靠一张样式表。
+ * ★ 写法照抄官方插件 dsh-context（它在跑的）：`<style data-plugin-css="…">` 挂到
+ *   document.head，并用同一个标记判重。
+ *
+ * @returns {boolean} 注入成功（或已存在）返回 true；没有 DOM（Node 测试环境）返回 false。
+ */
+export function ensureGoalBoardStyles() {
+    try {
+        if (typeof document === 'undefined' || !document || typeof document.createElement !== 'function') return false;
+        const head = document.head
+            || (typeof document.getElementsByTagName === 'function' ? document.getElementsByTagName('head')[0] : null);
+        if (!head || typeof head.appendChild !== 'function') return false;
+        if (typeof document.querySelector === 'function'
+            && document.querySelector(`style[data-plugin-css="${GOAL_BOARD_CSS_MARKER}"]`)) {
+            return true;
+        }
+        const style = document.createElement('style');
+        style.setAttribute('data-plugin', 'dsh-goal-guard');
+        style.setAttribute('data-plugin-css', GOAL_BOARD_CSS_MARKER);
+        style.textContent = GOAL_BOARD_CSS;
+        head.appendChild(style);
+        return true;
+    } catch {
+        // 注入失败不该让页签炸掉（顶多是少了 hover / 焦点描边）。
+        return false;
+    }
+}
 
 /**
  * 把任意值安全地转成文本（转不了就返回兜底）。
@@ -61,6 +458,32 @@ function safeText(value, fallback = '') {
     } catch {
         return fallback;
     }
+}
+
+/**
+ * 取 locale 文案；**取不到就用兜底文案**（永远不显示空按钮）。
+ *
+ * ★ 为什么必须兜底到中文常量：宿主可能没装 locale 服务，也可能漏注册这个 key；
+ *   这个按钮是**会话级同步开关的主入口**，文案空了用户就不知道它是干什么的。
+ * ★ 有些 locale 实现在缺 key 时会**原样把 key 吐回来** —— 那不算翻译，一样回退兜底。
+ *
+ * @param {any} translate locale 的 translate 函数（没有就传 null）。
+ * @param {string} key locale key。
+ * @param {string} fallback 兜底文案。
+ * @returns {string}
+ */
+function pickLocaleText(translate, key, fallback) {
+    if (typeof translate !== 'function') return fallback;
+    let value;
+    try {
+        value = translate(key);
+    } catch {
+        return fallback;
+    }
+    if (typeof value !== 'string') return fallback;
+    const trimmed = value.trim();
+    if (trimmed === '' || trimmed === key) return fallback;
+    return trimmed;
 }
 
 /**
@@ -88,14 +511,19 @@ export function formatContractView(state) {
     const deny = list(contract?.deny);
     const acceptance = list(contract?.acceptance);
     const hasContract = Boolean(contract) && (objective.trim() !== '' || allow.length > 0 || deny.length > 0 || acceptance.length > 0);
+    // ★ 契约保鲜（第⑦条）：用户发过话但还没对账 → 契约可能过期，面板要亮红。
+    //   判据来自 state.contractStale（宿主侧从账本推导，不是客户端猜的）。
+    const stale = source.contractStale === 'pending';
     return {
         hasContract,
         revision,
+        stale,
         objective,
         allow,
         deny,
         acceptance,
         rows: [
+            ...(stale ? [{ label: '⚠ 契约待对账', value: '用户发过话，但还没 amend 或 ack —— 契约可能已经过时' }] : []),
             { label: '目标', value: objective },
             { label: '修订号', value: hasContract ? String(revision) : '—' },
             { label: '允许', value: '', items: allow },
@@ -147,26 +575,2234 @@ export function formatEntryTime(at) {
 }
 
 /**
- * 把台账条目整理成时间线渲染行。
+ * 时间的**短**写法（`MM-DD HH:MM`）——台账每行左上角那行小字用它。
+ *
+ * @param {number} at epoch 毫秒。
+ * @returns {string}
+ */
+export function formatEntryTimeShort(at) {
+    const stamp = Number(at);
+    if (!Number.isFinite(stamp) || stamp <= 0) return '—';
+    const date = new Date(stamp);
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * 取一条台账记录的**来源信息**（拿不到就标「来源未知」，**不许瞎猜**）。
+ *
+ * ★ 来源信息由服务端给（`state.sources`：会话 id → { role, label, parentLabel }）：
+ *   - `role: 'root'`   → 主代理的记录（顶层显示，不缩进）；
+ *   - `role: 'member'` → 子代理的记录（**缩进**显示，并标明「属于：<主代理名>」）；
+ *   - 拿不到 / 形状不对 → `unknown`（面板显示「来源未知」）。
+ *
+ * @param {any} sources 服务端给的来源表。
+ * @param {string} goalId 这条记录归属的会话 id。
+ * @returns {{role: 'root'|'member'|'unknown', label: string, parentLabel: string}}
+ */
+export function sourceOf(sources, goalId) {
+    const unknown = { role: 'unknown', label: '', parentLabel: '' };
+    const id = typeof goalId === 'string' ? goalId.trim() : '';
+    if (id === '') return unknown;
+    if (!isPlainObject(sources)) return unknown;
+    // ★ 键来自服务端 JSON：用 hasOwnProperty 判一次（不许 '__proto__' 之类的键蒙进来）。
+    if (!Object.prototype.hasOwnProperty.call(sources, id)) return unknown;
+    const raw = sources[id];
+    if (!isPlainObject(raw)) return unknown;
+    const role = raw.role === 'root' || raw.role === 'member' ? raw.role : 'unknown';
+    return {
+        role,
+        label: typeof raw.label === 'string' ? raw.label : '',
+        parentLabel: typeof raw.parentLabel === 'string' ? raw.parentLabel : '',
+    };
+}
+
+/**
+ * 修订号的**来源前缀**（纯函数）。
+ *
+ * ★ 为什么必须有它（用户真机截图里的错乱）：
+ *   台账把**不同会话的修订计数器**排在同一列里 ——
+ *   主代理那份账本已经改到「第 15 次」，子代理自己那份才从「第 1 次」开始。
+ *   两者都渲染成裸「第 N 次」，用户自然读成「第 1 次怎么会在第 15 次上面」。
+ *   加上来源前缀后是「主代理 · 第 15 次」/「子代理 ui2 · 第 1 次」——
+ *   数字各自单调、来源一目了然。
+ *
+ * ★ 拿不到来源信息 → 「来源未知」（**不许瞎猜成主代理**）。
+ * ★ 子代理的 label 为空串 → 回退成「子代理」（不写死「第 1 次」这类具体数字）。
+ *
+ * @param {{role?: string, label?: string}} source 来源信息（sourceOf 的结果）。
+ * @returns {string} 来源前缀（不含「第 N 次」）。
+ */
+export function formatSourcePrefix(source) {
+    const info = isPlainObject(source) ? source : {};
+    const role = info.role === 'root' || info.role === 'member' ? info.role : 'unknown';
+    const label = typeof info.label === 'string' ? info.label.trim() : '';
+    if (role === 'root') return '主代理';
+    if (role === 'member') return label === '' ? '子代理' : `子代理 ${label}`;
+    return '来源未知';
+}
+
+/**
+ * 台账的「含几个会话」说明（纯函数）。
+ *
+ * ★ 只有**混了多个会话**才说话：单会话时这句话是噪音。
+ * ★ 统计的是**当前显示出来的行**（筛选后）—— 列表里只剩一个计数器时就不用提醒。
+ *
+ * @param {any[]} rows 台账行（formatTimelineRows 出来的）。
+ * @returns {{count: number, mixed: boolean, text: string}}
+ */
+export function formatLedgerScope(rows) {
+    const list = Array.isArray(rows) ? rows.filter(isPlainObject) : [];
+    const keys = new Set();
+    for (const row of list) {
+        const id = typeof row.goalId === 'string' ? row.goalId.trim() : '';
+        // 归属不明的记录（老数据没有 goalId）也算**另一个**计数器。
+        keys.add(id === '' ? '（来源未知）' : id);
+    }
+    const count = keys.size;
+    return {
+        count,
+        mixed: count > 1,
+        text: count > 1 ? `含 ${count} 个会话的记录（修订号各会话各自计）` : '',
+    };
+}
+
+/**
+ * 台账筛选按钮的三个档（用户拍板的设计项②）。
+ *
+ * ★ 默认是「全部」；切换**只影响显示**，**不重新取数**（数据已经在内存里了）。
+ */
+export const LEDGER_FILTERS = Object.freeze([
+    { id: 'all', label: '全部' },
+    { id: 'root', label: '仅主代理' },
+    { id: 'member', label: '仅子代理' },
+]);
+
+/** 默认筛选档（用户拍板：默认「全部」）。 */
+export const DEFAULT_LEDGER_FILTER = 'all';
+
+/**
+ * 台账里**默认不显示**的记录类型（2026-11-06 用户反馈）。
+ *
+ * 用户原话：「目标变更台账里面有很多不需要的噪音，比如简报和开工前提醒的欠账，
+ * 这些都是没必要显示在目标变更台账里面的，这里只记录目标，不然我找目标变更记录都找半天。」
+ *
+ * `brief` = 轮次简报 / 开工前提醒 / 工具失败简报 —— 过程性记录，不是目标变更。
+ * ★ 只隐藏这一类；别的 kind 一律照旧显示，避免把真正重要的记录一起藏掉。
+ */
+export const LEDGER_HIDDEN_KINDS = Object.freeze(new Set(['brief']));
+
+/**
+ * 台账排序：**最新在上**（全局按时刻倒序）。
+ *
+ * ★ 怎么倒的（回答「是反转数组还是按时间排序」）：
+ *   **先反转数组**（同一时刻的条目按「后写的在前」），**再按时刻稳定排序（降序）**。
+ *   稳定排序保证时刻相同的条目保持反转后的次序；两条路径合起来 =
+ *   「最新的在最上，同一时刻里后写的也在上面」。
+ *
+ * @param {any[]} rows formatTimelineRows 出来的一行行。
+ * @returns {any[]} 新的数组（原数组不动）。
+ */
+export function sortLedgerRowsNewestFirst(rows) {
+    const list = Array.isArray(rows) ? [...rows] : [];
+    list.reverse();
+    const timeOf = (row) => {
+        const at = Number(row?.at);
+        return Number.isFinite(at) ? at : 0;
+    };
+    // Array.prototype.sort 在现代引擎里是**稳定**的 → 时刻相同的不用再排。
+    return list.sort((a, b) => timeOf(b) - timeOf(a));
+}
+
+/**
+ * 按筛选档过滤台账行（**只影响显示**，不影响数据）。
+ *
+ * ★ 「来源未知」的条目（拿不到归属信息）**两边都不算** ——
+ *   它既不是「已知的」主代理，也不是「已知的」子代理，不许瞎归类。
+ *
+ * @param {any[]} rows
+ * @param {string} filter 'all' | 'root' | 'member'
+ * @returns {any[]}
+ */
+export function filterLedgerRows(rows, filter) {
+    const list = Array.isArray(rows) ? rows : [];
+    const id = typeof filter === 'string' ? filter : DEFAULT_LEDGER_FILTER;
+    if (id === 'root') return list.filter((row) => row?.sourceRole === 'root');
+    if (id === 'member') return list.filter((row) => row?.sourceRole === 'member');
+    return [...list];
+}
+
+/** 单元格里的正文最多留多少字（超长折断，防止一句话把整列撑开）。 */
+export const MAX_CELL_TEXT = 320;
+
+/** 折叠区里的技术原文最多留多少字（够长，但仍有个上限）。 */
+export const MAX_RAW_TEXT = 4000;
+
+/**
+ * 把任意值压成**一行纯文本**（换行压平 + 超长折断）。
+ *
+ * ★ 为什么必须压平（面板吃的是**模型写的**文本）：
+ *   1. **换行压平**：模型写进 reason / plainReason 的文本里可能有换行；
+ *      直接渲染成多行，一行文字就能伪造出「第二行表格结构」（看着像另一条记录）。
+ *   2. **超长折断**：一句话几百字会把整列撑开，把版面挤乱。
+ *   3. **零宽字符清掉**：不可见字符能骗过肉眼，但骗不过这里的正则。
+ *   4. **纯文本**：React 把文本子节点转义，不解释 Markdown、不当 HTML。
+ *
+ * @param {unknown} value
+ * @param {number} [maxLength]
+ * @returns {string}
+ */
+export function flattenText(value, maxLength = MAX_CELL_TEXT) {
+    const raw = safeText(value, '');
+    const flat = raw
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const limit = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0
+        ? Math.floor(Number(maxLength))
+        : MAX_CELL_TEXT;
+    if (flat.length <= limit) return flat;
+    return `${flat.slice(0, limit)}…`;
+}
+
+/**
+ * 变更摘要的**大白话版**（给非程序员看）。
+ *
+ * ★ 为什么要单独写一份：技术版是 `allow +docs/**`、`目标：X → Y` 这种行话；
+ *   面板右列要给人话时显示这一份（「允许动的范围多了：docs/**」）。
+ *
+ * @param {{from?: object|null, to?: object|null}} entry
+ * @returns {string}
+ */
+export function formatPlainChangeSummary(entry) {
+    const from = isPlainObject(entry?.from) ? entry.from : null;
+    const to = isPlainObject(entry?.to) ? entry.to : null;
+    if (!to) return '—';
+    if (!from) return `目标定成了：${safeText(to.objective) || '(空)'}`;
+    const parts = [];
+    if (safeText(from.objective) !== safeText(to.objective)) {
+        parts.push(`目标改成了：${safeText(to.objective) || '(空)'}`);
+    }
+    const labels = { allow: '允许动的范围', deny: '不许动的范围', acceptance: '验收条件' };
+    for (const field of ['allow', 'deny', 'acceptance']) {
+        const before = Array.isArray(from[field]) ? from[field].map((item) => safeText(item)) : [];
+        const after = Array.isArray(to[field]) ? to[field].map((item) => safeText(item)) : [];
+        const added = after.filter((item) => !before.includes(item));
+        const removed = before.filter((item) => !after.includes(item));
+        if (added.length > 0) parts.push(`${labels[field]}多了：${added.join('、')}`);
+        if (removed.length > 0) parts.push(`${labels[field]}少了：${removed.join('、')}`);
+    }
+    return parts.length > 0 ? parts.join('；') : '内容没变';
+}
+
+/**
+ * 把台账条目整理成**两列表格**的渲染行。
+ *
+ * ★ 面板的变更台账是**两列**：左「为什么改」、右「改成什么」。
+ *   这一行数据就是那两列的**唯一真相**（面板不许自己再拼一遍）：
+ *   - `why` / `what`：两列**默认显示**的文本；
+ *   - `reason` / `change`：**技术原文**（折叠区里看，一个字都不改）。
+ *
+ * ★ 人话优先（用户第二条反馈）：
+ *   有人话（条目自带的 `entry.plain`，或状态路由合并进来的历史人话附注）
+ *   → 两列显示人话；没有 → 两列回退显示技术原文，并把 `technical` 标成 true
+ *   （面板据此在旁边标注「技术原文」）。
+ *
+ * ★ 里程碑（kind=milestone）穿插在时间线里：左列是「干成了什么」，
+ *   右列固定写「记一次进展，不改契约」，左上角标「进展」——
+ *   台账从此也是**任务日记**（用户干了两天回来看进度，要看得到干了什么）。
+ *
+ * ★ 同意标记：目标被改过的修订条目，右上角显示徽标
+ *   - 有系统证据（`entry.userApproved`）→「经用户同意」
+ *   - 没有证据（`entry.missingCard`）→「未经问句卡」（可见，但语气更轻）
+ *   老记录两个字段都没有 → 不显示徽标（正常）。
  *
  * @param {any[]} entries
- * @returns {Array<{time: string, kind: string, change: string, reason: string, revision: number}>}
+ * @returns {Array<{
+ *   time: string, timeShort: string, kind: string, revision: number, revisionLabel: string,
+ *   sourcePrefix: string,
+ *   reason: string, change: string, plain: string, hasPlain: boolean,
+ *   why: string, what: string, technical: boolean,
+ *   isMilestone: boolean, badge: string, approval: string, approvalQuestion: string
+ * }>}
  */
-export function formatTimelineRows(entries) {
+export function formatTimelineRows(entries, sources) {
     if (!Array.isArray(entries)) return [];
     const rows = [];
     for (const entry of entries) {
         // 元素不是普通对象（null / undefined / 字符串 …）→ 直接跳过，别让它把面板带崩。
         if (!isPlainObject(entry)) continue;
+        const revision = Number(entry.revision) || 0;
+        const kind = safeText(entry.kind);
+        const isMilestone = kind === 'milestone';
+        const reason = safeText(entry.reason);
+        const what = typeof entry.what === 'string' ? entry.what.trim() : '';
+        const change = isMilestone
+            ? '（记一次进展，不改契约）'
+            : (entry.kind === 'ack' ? '（不改契约）' : formatChangeSummary(entry));
+        const plain = typeof entry.plain === 'string' ? entry.plain.trim() : '';
+        const hasPlain = plain !== '';
+        // 「用户同意过」的系统证据（问句卡弹过 + 问题原文 + 时刻）。
+        const approved = isPlainObject(entry.userApproved) ? entry.userApproved : null;
+        const approvalQuestion = approved ? safeText(approved.question) : '';
+        const approvalAt = Number(approved?.at);
+        const hasApproval = approvalQuestion !== '' || Number.isFinite(approvalAt);
+        const approval = hasApproval
+            ? '经用户同意'
+            : (entry.missingCard === true ? '未经问句卡' : '');
+        // ★ 来源信息（主代理 / 子代理 / 拿不到）：面板据此分层显示。
+        const goalId = typeof entry.goalId === 'string' ? entry.goalId.trim() : '';
+        const source = sourceOf(sources, goalId);
+        // ★ 修订号的来源前缀：这个「第 N 次」是**哪个会话**的计数器。
+        const sourcePrefix = formatSourcePrefix(source);
         rows.push({
             time: formatEntryTime(entry.at),
-            kind: safeText(entry.kind),
-            change: entry.kind === 'ack' ? '（不改契约）' : formatChangeSummary(entry),
-            reason: safeText(entry.reason),
-            revision: Number(entry.revision) || 0,
+            timeShort: formatEntryTimeShort(entry.at),
+            // ★ 时刻（epoch 毫秒）：倒序排序按它来（不是按字符串）。
+            at: Number(entry.at) || 0,
+            kind,
+            // ★ 归属：这条记录是哪个会话写的。
+            goalId,
+            sourceRole: source.role,
+            sourceLabel: source.label,
+            parentLabel: source.parentLabel,
+            // ★ 子代理的记录 → 缩进显示，并标明「属于：<主代理名>」。
+            isChild: source.role === 'member',
+            revision,
+            // ★ 修订号**带来源**：不同会话的计数器各数各的，裸「第 N 次」会看成顺序错乱。
+            sourcePrefix,
+            revisionLabel: `${sourcePrefix} · 第 ${revision} 次`,
+            // 技术原文（折叠区里原样展示，一个字都不改）。
+            reason,
+            change,
+            // 人话（模型写的那句白话；没有就是空串）。
+            plain,
+            hasPlain,
+            // 左列「为什么改」：有人话用人话，没人话回退技术理由。
+            // 里程碑的「干了什么」在 what 字段里（没人话时拿它当左列）。
+            why: hasPlain
+                ? flattenText(plain)
+                : flattenText(isMilestone && what !== '' ? what : reason),
+            // 右列「改成什么」：有人话用大白话版变更摘要，没人话回退技术摘要。
+            what: isMilestone
+                ? flattenText('（记一次进展，不改契约）')
+                : (hasPlain ? flattenText(formatPlainChangeSummary(entry)) : flattenText(change)),
+            // 两列是不是在显示技术原文（面板据此标注「技术原文」）。
+            technical: !hasPlain && !isMilestone,
+            // 里程碑 / 同意标记（面板据此渲染徽标）。
+            isMilestone,
+            badge: isMilestone ? '进展' : '',
+            approval,
+            approvalQuestion,
         });
     }
     return rows;
+}
+
+/**
+ * 二审状态的只读一行（面板底部那行）。
+ *
+ * ★ 面板是**纯只读消费者**：它只显示宿主给的已解析状态，
+ *   不提供任何可编辑控件、也不给宿主写通道。
+ *
+ * @param {any} critic 状态路由给的已解析二审状态。
+ * @returns {{enabled: boolean, model: string, text: string}}
+ */
+export function formatCriticStatus(critic) {
+    const source = isPlainObject(critic) ? critic : null;
+    const enabled = source ? source.enabled !== false : true;
+    const model = source && typeof source.model === 'string' && source.model.trim() !== ''
+        ? source.model.trim()
+        : 'deepseek-flash';
+    return {
+        enabled,
+        model,
+        text: `二审复核：${enabled ? '开启' : '关闭'} · ${model}`,
+    };
+}
+
+/**
+ * 二审设置**写路由**的路径（相对路径，与服务端 src/state-route.js 一致）。
+ *
+ * ★ 桌面版的页面协议是 `dsh-app://app/`：相对路径（**无前导斜杠**）才落在
+ *   宿主放行的 `/api/` 下面 —— 写成绝对路径会被 403（桌面版的老 bug）。
+ */
+export const CRITIC_CONFIG_ROUTE_PATH = 'api/dsh-goal-guard/critic-config';
+
+/**
+ * **模型清单**只读路由的路径（相对路径，与服务端一致）。
+ *
+ * ★ 二审模型不再**手填**：用户原话「二审模型你需要引用 DSH 的模型列表，而不是手填」。
+ */
+export const MODEL_CATALOG_ROUTE_PATH = 'api/dsh-goal-guard/model-catalog';
+
+/**
+ * 清单读不到时的**提示文案**（与宿主的成员模型设置同一口径）。
+ */
+export const MODEL_CATALOG_EMPTY_NOTICE = '没读到 DSH 的模型清单：请在 DSH 的 llm 配置里补上至少一个 provider/model，然后刷新本页。';
+
+// ── 欠账清单（第四块卡片） ───────────────────────────────────────────────────
+//
+// ★ 这里的常量是**服务端 src/debts.js 的同款副本**（客户端产物是单文件，
+//   没有 import —— 构建段会把 import 全部剥掉，所以只能各留一份）。
+//   改一处就要改另一处：服务端那边是「白名单的唯一真相」，这边是「显示用的副本」。
+export const DEBT_KINDS = Object.freeze(['promise', 'owed', 'loose-end', 'temp-file']);
+
+/** 四类欠账的中文标签。 */
+export const DEBT_KIND_LABELS = Object.freeze({
+    promise: '承诺',
+    owed: '欠交付',
+    'loose-end': '尾巴',
+    'temp-file': '临时文件',
+});
+
+/** 五个自动检查项的中文名（服务端 src/debts.js 的同款副本）。 */
+export const DEBT_CHECK_LABELS = Object.freeze({
+    'git-dirty': 'git 有未提交改动',
+    'git-unpushed': '已提交未 push',
+    'version-bumped': '版本变了但没发版记录',
+    'temp-leftover': '本会话写过的临时路径仍存在',
+    'tool-failed': '最近有失败的工具调用',
+    'tool-failed-broken': '这个工具可能坏了',
+});
+
+/** 每条欠账的**来源标签**（模型记的 / 面板加的）。 */
+export const DEBT_SOURCE_LABELS = Object.freeze({
+    model: '我记的',
+    panel: '我加的',
+});
+
+/**
+ * 欠账路由的路径（相对路径，与服务端 src/state-route.js 一致）。
+ *
+ * ★ GET → 读所有会话的欠账（左侧栏那页）；POST → 勾掉一条 / 新增一条。
+ */
+export const DEBTS_ROUTE_PATH = 'api/dsh-goal-guard/debts';
+
+/** 欠了多久开始**标黄**（24 小时）。 */
+export const DEBT_AGE_WARN_MS = 24 * 60 * 60 * 1000;
+
+/** 欠了多久开始**标红**（72 小时）。 */
+export const DEBT_AGE_ERROR_MS = 72 * 60 * 60 * 1000;
+
+/**
+ * 把「欠了多久」说成人话（小时 / 天）。
+ *
+ * @param {number} ms 毫秒。
+ * @returns {string}
+ */
+export function formatDebtAge(ms) {
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value <= 0) return '刚刚';
+    const minutes = Math.floor(value / 60000);
+    if (minutes < 60) return `${Math.max(1, minutes)} 分钟`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours} 小时`;
+    const days = Math.floor(hours / 24);
+    return `${days} 天`;
+}
+
+/**
+ * 把欠账清单整理成面板能显示的行（**纯函数**，好单测）。
+ *
+ * ★ 两条口径：
+ *   ① **已完结 / 已豁免的不显示**（status === 'done' 的直接跳过 —— 它们各自有分区）；
+ *   ② 每行算出「欠了多久」与**严重度**（超 24h → warn 标黄，超 72h → error 标红）。
+ *
+ * @param {any[]} debts 服务端给的欠账清单。
+ * @param {number} [now] 当前时刻。
+ * @returns {Array<object>}
+ */
+export function formatDebtRows(debts, now = Date.now()) {
+    const list = Array.isArray(debts) ? debts : [];
+    const current = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    const rows = [];
+    for (const debt of list) {
+        if (!isPlainObject(debt)) continue;
+        const id = safeText(debt.id);
+        const type = safeText(debt.type);
+        if (id === '' || !DEBT_KINDS.includes(type)) continue;
+        const status = debt.status === 'done' ? 'done' : (debt.status === 'doing' ? 'doing' : 'open');
+        // ★ 已完结 / 已豁免的不显示（它们各自有分区：见 formatClosedDebtRows / formatWaivedDebtRows）。
+        if (status === 'done') continue;
+        const at = Number(debt.at) || 0;
+        const age = at > 0 ? Math.max(0, current - at) : 0;
+        const severity = age > DEBT_AGE_ERROR_MS
+            ? 'error'
+            : (age > DEBT_AGE_WARN_MS ? 'warn' : 'normal');
+        const source = safeText(debt.source);
+        const check = safeText(debt.check);
+        rows.push({
+            id,
+            type,
+            typeLabel: DEBT_KIND_LABELS[type] ?? '欠账',
+            content: safeText(debt.content),
+            evidence: safeText(debt.evidence),
+            dueHint: safeText(debt.dueHint),
+            sessionId: safeText(debt.sessionId),
+            status,
+            at,
+            age,
+            ageText: formatDebtAge(age),
+            severity,
+            timeText: formatEntryTime(at),
+            source,
+            check,
+            // ★ 来源标签（这条是「机器自动发现的」还是「我记的 / 我加的」）。
+            sourceLabel: source === 'auto'
+                ? (DEBT_CHECK_LABELS[check] ?? '机器自动发现')
+                : (DEBT_SOURCE_LABELS[source] ?? ''),
+        });
+    }
+    return rows;
+}
+
+/**
+ * 「定位」路由（**只读**）：给某条欠账找当时的上下文。
+ *
+ * ★ 服务端做两阶段检索（硬过滤 + 加权排序，**确定性、零模型调用**），
+ *   面板只负责把候选显示出来 —— **不展示锚点的内部字段**（用户只看按钮与结果）。
+ */
+export const LOCATE_ROUTE_PATH = '/api/dsh-goal-guard/locate';
+
+/**
+ * 客户端上下文（**只在点击时**用它惰性取服务）。
+ *
+ * ★ 为什么**不**把 uiWorkspace 写进 inject：Cordis 的 inject 是**硬依赖声明** ——
+ *   声明了却拿不到，插件不会 activate（页签直接消失，用户看不到面板）。
+ *   官方 dsh-context 也是**按需读**的：`try { ctx.get('uiWorkspace')… } catch {}`。
+ */
+/**
+ * 「找不到当时的原文」时**唯一**能说的那句话。
+ *
+ * ★ **界面不许说一句自己做不到的话**：说了「下面是原文」就必须真的有原文；
+ *   没有就直说没有（并告诉用户去哪儿看证据）。
+ */
+export const NO_ORIGIN_MESSAGE = '这条欠账没有留下检索线索，找不到当时的原文 —— 你可以在「未完结事项」里看它的证据那一行';
+
+/**
+ * 把时间戳写成「第 N 轮 · 2026-11-06 07:23」里的那一段（给不出就返回空串）。
+ *
+ * @param {unknown} value 毫秒时间戳。
+ * @returns {string}
+ */
+export function formatMomentText(value) {
+    const ts = Number(value);
+    if (!Number.isFinite(ts) || ts <= 0) return '';
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+        + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * 归约「验收条件」的勾选态（**append-only**：最后一条 `accept` 记录说了算）。
+ *
+ * ★ 客户端自己归约一遍：账本条目本来就在状态里，不必等服务端再算一次。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {Map<number, {checked: boolean, text: string}>}
+ */
+export function reduceAcceptanceChecks(entries) {
+    const result = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (entry.kind !== 'accept') continue;
+        const info = entry.accept;
+        if (!info || typeof info !== 'object') continue;
+        const index = Number(info.index);
+        if (!Number.isFinite(index) || index < 0) continue;
+        result.set(index, {
+            checked: info.checked === true,
+            text: typeof info.text === 'string' ? info.text : '',
+        });
+    }
+    return result;
+}
+
+/**
+ * 把账本条目整理成「**已完成的目标**」列表（按目标分组）。
+ *
+ * ★ 每条给出三样：目标一句话 / 完成时间 / 结案理由；
+ *   **缺字段就空着**（面板渲染时给「—」——**绝不许露出 undefined**）。
+ * ★ 「同一目标内已完成的条目」标成 done → 界面给它们加删除线。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {Array<{goalId: string, objective: string, completedAtText: string, reason: string, items: Array<{text: string, done: boolean}>}>}
+ */
+export function buildCompletedGoals(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const groups = new Map();
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        const goalId = typeof entry.goalId === 'string' ? entry.goalId.trim() : '';
+        if (!groups.has(goalId)) {
+            groups.set(goalId, {
+                goalId,
+                objective: '',
+                completedAtText: '',
+                reason: '',
+                completed: false,
+                items: [],
+            });
+        }
+        const group = groups.get(goalId);
+        const kind = String(entry.kind ?? '');
+        if (kind === 'declare' || kind === 'amend') {
+            const objective = typeof entry.to?.objective === 'string' ? entry.to.objective.trim() : '';
+            if (objective !== '') group.objective = objective;
+            continue;
+        }
+        if (kind === 'complete') {
+            const at = Number(entry.at);
+            group.completed = true;
+            group.completedAtText = Number.isFinite(at) && at > 0 ? formatMomentText(at) : '';
+            group.reason = typeof entry.reason === 'string' ? entry.reason.trim() : '';
+            group.items.push({
+                text: group.reason !== '' ? group.reason : '目标已结案',
+                done: true,
+            });
+            continue;
+        }
+        group.items.push({
+            text: typeof entry.reason === 'string' ? entry.reason.trim() : '',
+            done: false,
+        });
+    }
+    return [...groups.values()].filter((group) => group.completed);
+}
+
+/**
+ * 「已完成的目标」折叠区**默认收起**（用户要的：列表太长，先收起来）。
+ *
+ * ★ 为什么放在**模块级**而不是 useState：面板重新取数会重挂载，
+ *   折叠状态必须**留在本次会话里**（不闪回）—— 模块级开关天然做到 ✓。
+ * ★ 也不能用 useState 插在面板的 hook 中间：面板的假 React 按**调用顺序**喂状态，
+ *   中间插一个会把后面所有状态错位（真机上表现为「面板全乱」）。
+ */
+let completedGoalsOpen = false;
+
+let clientContext = null;
+
+/**
+ * 记下客户端上下文（registerGoalBoard 时调用；**不碰服务本身**）。
+ *
+ * @param {any} ctx 客户端上下文。
+ */
+export function registerWorkspaceService(ctx) {
+    clientContext = ctx ?? null;
+}
+
+/**
+ * 真的打开一场会话（**真跳**：宿主把对话切到那一场）。
+ *
+ * ★ **惰性取服务**：点的时候才 `ctx.get('uiWorkspace')`，并把「拿不到」接住 ——
+ *   拿不到就返回 false，界面**如实说**「跳不过去」，绝不假装跳过了。
+ *
+ * @param {string} sessionId 会话 id。
+ * @returns {boolean} 有没有跳成（false = 宿主没这个服务 / 不认这个会话）。
+ */
+export function openSessionById(sessionId) {
+    const id = safeText(sessionId);
+    if (id === '') return false;
+    if (!clientContext || typeof clientContext.get !== 'function') return false;
+    try {
+        const service = clientContext.get('uiWorkspace');
+        // 有的宿主给的是 ref（{value}）—— 两种都认。
+        const target = service && typeof service.openSession !== 'function' && service.value
+            && typeof service.value.openSession === 'function'
+            ? service.value
+            : service;
+        if (!target || typeof target.openSession !== 'function') return false;
+        target.openSession(id);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 命中维度的中文标签（服务端给的是维度 id，这里翻成给人看的话）。 */
+const LOCATE_HIT_LABELS = Object.freeze({
+    tool: '工具名',
+    target: '路径/命令',
+    error: '错误类别',
+    text: '文本特征',
+});
+
+/**
+ * 把锚点写成**一行检索线索**（给主代理看的；面板不展示内部字段）。
+ *
+ * ★ 能力边界（**如实说**）：宿主没有「滚到某条事件」的接口 ——
+ *   所以这里给的是「会话 + 关键词 + 时间窗」，由人或模型去搜回当时的原文。
+ *
+ * @param {any} anchor 锚点（分维度）。
+ * @returns {string} 空串 = 这条欠账没有锚点。
+ */
+export function formatAnchorLine(anchor) {
+    const source = isPlainObject(anchor) ? anchor : {};
+    const keywords = (Array.isArray(source.keywords) ? source.keywords : [])
+        .map((item) => safeText(item))
+        .filter((item) => item !== '');
+    const sessionId = safeText(source.sessionId);
+    const from = Number(source.timeFrom) || 0;
+    const to = Number(source.timeTo) || 0;
+    const parts = [];
+    if (sessionId !== '') parts.push(`会话 ${sessionId}`);
+    if (keywords.length > 0) parts.push(`关键词 ${keywords.join(' / ')}`);
+    if (from > 0) parts.push(`时间窗 ${formatEntryTime(from)} ~ ${formatEntryTime(to)}`);
+    return parts.join(' · ');
+}
+
+/**
+ * 构造「写欠账」的 fetch 参数（**POST + JSON 请求体**）。
+ *
+ * ★ 与读状态那条路由**同一套写法**（相对路径 + POST + 请求体）：
+ *   桌面版页面协议是 `dsh-app://app/`，相对路径才落在宿主放行的 `/api/` 下面。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {object} action 动作（`{op:'add', …}` 或 `{op:'settle', id, how}`）。
+ * @returns {{method: string, headers: Record<string, string>, body: string}}
+ */
+export function buildDebtWriteRequestInit(sessionId, action) {
+    const body = {
+        sessionId: typeof sessionId === 'string' ? sessionId : '',
+        ...(isPlainObject(action) ? action : {}),
+    };
+    return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+    };
+}
+
+// ── 欠账面板的共享件（页签版 / 左侧栏版共用同一份实现） ──────────────────────
+//
+// ★ 为什么要抽成共享件（不是复制两份）：
+//   「写回 / 新增表单 / 不追究控件 / 已豁免分区 / 已豁免那一列的形状」这五样
+//   在页签版与左侧栏版里**一模一样** —— 复制一份就意味着以后只改一处，
+//   两边行为分叉，而分叉的那一边正是用户点的那个（真机踩过）。
+//
+// ★ 写回的**唯一出口**是 {@link postDebtWrite}：
+//   新增 / 勾掉 / 豁免 / 撤销豁免都走它 —— 它**永远返回一句中文原因**
+//   （失败时 reason 非空），调用方必须把它显示出来（**不许静默无反应**）。
+
+/**
+ * 欠账写回失败时服务端给的**错误码 → 中文**（服务端给的是码，界面要给话）。
+ *
+ * ★ 为什么要有这张表：服务端拒收时回的是 `{ok:false, error:'<码>'}`，
+ *   码是给定位用的（例如 `session-not-current` = 宿主不认这个会话）；
+ *   直接把英文码甩到界面上，用户只看到一句看不懂的话。
+ *
+ * ★ 表里没有的码 → 原样带回来（服务端有时直接给一句中文，
+ *   例如「这条欠账的临时文件还在：tmp/x.log」—— 那句话比任何翻译都准）。
+ */
+export const DEBT_ERROR_TEXT = Object.freeze({
+    'invalid-session-id': '会话 id 不合法（插件读不到当前会话）',
+    'session-not-current': '宿主不认识这个会话了（它可能已经结束）',
+    'cross-origin': '请求不是同源的，被宿主拒绝了',
+    'invalid-op': '这个动作不认（只支持新增与清账）',
+    'unexpected-fields': '请求字段不对，服务端拒收了',
+    'invalid-type': '欠账类型不对',
+    'invalid-content': '欠账内容不能为空',
+    'evidence-required': '证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接）',
+    'invalid-debt-id': '这条欠账的 id 不对',
+    'invalid-how': '清账动作不认（只支持清掉 / 撤销 / 豁免）',
+    'method-not-allowed': '这个接口不收这种请求',
+    'body-too-large': '内容太长了',
+    'invalid-json': '请求格式不对',
+    'empty-body': '请求是空的',
+    'not-an-object': '请求格式不对',
+    'bad-request': '请求格式不对',
+    'debts-unavailable': '服务端现在写不了欠账',
+    'write-failed': '服务端写欠账时出错了',
+    'ledger-unavailable': '服务端读不到账本',
+});
+
+/**
+ * 把一次写回失败说成一句**中文**（纯函数：不碰 DOM、不发请求）。
+ *
+ * @param {any} code 服务端给的错误码（或它直接给的中文句子）。
+ * @param {string} [fallback] 服务端什么都没给时的兜底文案。
+ * @returns {string}
+ */
+export function describeDebtError(code, fallback = '写入失败（服务端拒绝了）') {
+    const text = typeof code === 'string' ? code.trim() : '';
+    if (text === '') return fallback;
+    if (Object.prototype.hasOwnProperty.call(DEBT_ERROR_TEXT, text)) return DEBT_ERROR_TEXT[text];
+    // 服务端有时直接给一句中文 → 原样带回来（比任何翻译都准）。
+    return text;
+}
+
+/**
+ * 写回一条欠账（**唯一**的写回出口：新增 / 勾掉 / 豁免 / 撤销豁免）。
+ *
+ * ★ 契约（调用方必须照这个用）：
+ *   - 返回 `{ok:true, reason:''}` 或 `{ok:false, reason:'<一句中文>'}`；
+ *   - **失败时 reason 一定非空** —— 调用方必须把它显示在那一行上
+ *     （静默无反应是最糟的一种失败：用户点了没反应，只能猜）。
+ *   - 没有会话 id → **一个请求都不许发**（写给谁都不知道）。
+ *
+ * @param {string} sessionId 写给哪场会话（**那一行自己的**会话）。
+ * @param {object} action 动作（`{op:'add', …}` 或 `{op:'settle', id, how, why?}`）。
+ * @returns {Promise<{ok: boolean, reason: string}>}
+ */
+export async function postDebtWrite(sessionId, action) {
+    const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (id === '') {
+        return { ok: false, reason: '这个会话没有 id，写不了欠账（插件读不到当前会话）' };
+    }
+    try {
+        const response = await fetch(
+            DEBTS_ROUTE_PATH,
+            buildDebtWriteRequestInit(id, action),
+        );
+        if (!response || response.ok !== true) {
+            // ★ 服务端给了原因就用它（「这条欠账的临时文件还在…」），
+            //   英文码翻成中文，别把码甩给用户。
+            let reason = '写入失败（服务端拒绝了）';
+            try {
+                const data = await response?.json?.();
+                const fromServer = safeText(data?.error ?? '');
+                if (fromServer !== '') reason = describeDebtError(fromServer, reason);
+            } catch {
+                // 响应体不是 JSON（代理错误页等）→ 保留通用文案。
+            }
+            return { ok: false, reason };
+        }
+        return { ok: true, reason: '' };
+    } catch (error) {
+        return { ok: false, reason: `写入失败：${safeText(error?.message ?? error)}` };
+    }
+}
+
+/**
+ * 把「已豁免」那一列整理成面板能显示的行（**纯函数**：形状不可信就跳过那一条）。
+ *
+ * ★ 要带 `sessionId`：撤销豁免要**写回它自己那场会话**（不许写到当前会话去）。
+ *
+ * @param {any[]} items 服务端给的已豁免清单。
+ * @returns {Array<{id: string, sessionId: string, typeLabel: string, content: string, evidence: string, waivedBy: string, waivePending: boolean, waivedAtText: string, waiveReason: string}>}
+ */
+export function formatWaivedDebtRows(items) {
+    const list = Array.isArray(items) ? items : [];
+    const out = [];
+    for (const item of list) {
+        if (!isPlainObject(item)) continue;
+        const id = safeText(item.id);
+        if (id === '') continue;
+        out.push({
+            id,
+            sessionId: safeText(item.sessionId),
+            // ★ 类型名：认 `type`（四类白名单）；只有 `typeLabel` 时**沿用**它
+            //   （别处已经算好的中文标签不必再翻一遍）。
+            typeLabel: DEBT_KIND_LABELS[safeText(item.type)] ?? (safeText(item.typeLabel) || '欠账'),
+            content: safeText(item.content),
+            evidence: safeText(item.evidence),
+            waivedBy: safeText(item.waivedBy),
+            // ★ 模型自己豁免的 → 待用户确认（不与用户豁免混在一起）。
+            waivePending: item.waivePending === true,
+            waivedAtText: safeText(item.waivedAtText),
+            // ★ 理由**可以为空**（用户没写就是没写 —— 不编一句假理由）。
+            waiveReason: safeText(item.waiveReason),
+        });
+    }
+    return out;
+}
+
+// ── 共享件用到的样式（颜色全走宿主 token；字号 11/12/13/14，行高 16/18/20） ──
+
+/** 欠账类型胶囊。 */
+const DEBT_CHIP_STYLE = {
+    boxSizing: 'border-box',
+    display: 'inline-block',
+    border: '1px solid var(--dsw-alias-border-l2)',
+    borderRadius: '999px',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    color: 'var(--dsw-alias-label-secondary)',
+    padding: '1px 8px',
+    fontSize: '11px',
+    fontWeight: '500',
+    lineHeight: '16px',
+    whiteSpace: 'nowrap',
+};
+
+/** 欠账面板里的输入框。 */
+const DEBT_INPUT_STYLE = {
+    flex: '1 1 160px',
+    minWidth: '0',
+    padding: '3px 8px',
+    borderRadius: 'var(--dsw-radius-md)',
+    border: '1px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    color: 'var(--dsw-alias-label-primary)',
+    fontFamily: 'inherit',
+    fontSize: '12px',
+    lineHeight: '18px',
+};
+
+/** 欠账面板里的主按钮（新增 / 保存）。 */
+const DEBT_BUTTON_STYLE = {
+    padding: '3px 12px',
+    borderRadius: 'var(--dsw-radius-md)',
+    border: '1px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    color: 'var(--dsw-alias-label-primary)',
+    fontSize: '12px',
+    lineHeight: '18px',
+    cursor: 'pointer',
+};
+
+/** 欠账面板里的小按钮（不追究了 / 撤销豁免）。 */
+const DEBT_SMALL_BUTTON_STYLE = {
+    padding: '1px 6px',
+    borderRadius: 'var(--dsw-radius-md)',
+    border: '1px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    color: 'var(--dsw-alias-label-secondary)',
+    fontSize: '11px',
+    lineHeight: '16px',
+    cursor: 'pointer',
+};
+
+/** 欠账的一行（勾选框 + 控件 + 内容 + 时间 + 证据）。 */
+const DEBT_ROW_STYLE = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    flexWrap: 'wrap',
+    minWidth: '0',
+    padding: '6px 0',
+    borderBottom: '1px solid var(--dsw-alias-border-l1)',
+};
+
+/** 欠账面板里的说明文字。 */
+const DEBT_NOTE_STYLE = {
+    margin: 0,
+    fontSize: '12px',
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-tertiary)',
+};
+
+/** 行内失败原因（跟在那一行的末尾）。 */
+const DEBT_ERROR_STYLE = {
+    flex: '1 1 100%',
+    minWidth: '0',
+    color: 'var(--dsw-alias-state-error-primary)',
+    fontSize: '12px',
+    lineHeight: '18px',
+    overflowWrap: 'anywhere',
+};
+
+// ── 表格（用户拍板：清单要**带表头**的表格，每一列是什么意思一眼就知道） ──
+//
+// ★ 「事项」列用 `minmax(0, 1fr)`：长路径在格子里换行，
+//   **不会把表格撑到要横向滚动**（用户原话：「不然每一列是什么意思都要想一下」）。
+// ★ 行首那个**结清勾选框**不属于 5 列（它是最常用的动作，单独占一格）。
+
+/** 未完结表格的列宽模板（勾选 / 类型 / 事项 / 产生时间 / 操作）。 */
+export const OPEN_TABLE_TEMPLATE = '28px 132px minmax(0, 1fr) 128px 84px';
+
+/** 已完结表格的列宽模板（结清时间 / 类型 / 事项 / 谁结清的 / 理由 / 重开）。 */
+export const CLOSED_TABLE_TEMPLATE = '128px 96px minmax(0, 1.4fr) 84px minmax(0, 1fr) 64px';
+
+/** 表格表头单元格（11px 灰字，与宿主其它表格一致）。 */
+const DEBT_TABLE_HEAD_CELL = {
+    minWidth: '0',
+    padding: '0 8px 6px 0',
+    borderBottom: '1px solid var(--dsw-alias-border-l1)',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: '11px',
+    fontWeight: '500',
+    lineHeight: '16px',
+    textAlign: 'left',
+    whiteSpace: 'nowrap',
+};
+
+/** 表格正文单元格。 */
+const DEBT_TABLE_CELL = {
+    minWidth: '0',
+    padding: '6px 8px 6px 0',
+    color: 'var(--dsw-alias-label-primary)',
+    fontSize: '13px',
+    lineHeight: '20px',
+    overflowWrap: 'anywhere',
+};
+
+/** 「事项」格里的灰色小字（证据 / 来源）。 */
+const DEBT_TABLE_SUBTEXT = {
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: '11px',
+    lineHeight: '16px',
+    overflowWrap: 'anywhere',
+    marginTop: '2px',
+};
+
+/**
+ * 「新增一条」表单（**共享件**）：类型 / 内容 / 证据 / 什么时候还 / 挂到哪场会话 / 新增。
+ *
+ * ★ 证据**必填**：没填就不许发出去（服务端也拒收）。
+ * ★ 「挂到哪场会话」只在**确实有得选**时才渲染（只有一场会话时给一个没用的下拉是噪音）。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {{draft?: object, onDraftChange?: Function, onSubmit?: Function, sessionOptions?: Array<{id: string, label?: string}>, sessionId?: string, onSessionChange?: Function}} input
+ * @returns {any} React 元素（data-role = 'debt-add'）。
+ */
+export function createDebtAddForm(React, input = {}) {
+    const h = React.createElement;
+    const source = isPlainObject(input) ? input : {};
+    const raw = isPlainObject(source.draft) ? source.draft : {};
+    const draft = {
+        type: safeText(raw.type) || 'promise',
+        content: safeText(raw.content),
+        evidence: safeText(raw.evidence),
+        dueHint: safeText(raw.dueHint),
+    };
+    const change = (patch) => {
+        if (typeof source.onDraftChange === 'function') source.onDraftChange({ ...draft, ...patch });
+    };
+    const options = (Array.isArray(source.sessionOptions) ? source.sessionOptions : [])
+        .filter((item) => isPlainObject(item) && safeText(item.id) !== '');
+    const selected = safeText(source.sessionId);
+    return h('div', {
+        'data-role': 'debt-add',
+        style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', minWidth: '0' },
+    },
+        h('select', {
+            'data-role': 'debt-add-type',
+            className: 'gb-focus',
+            value: draft.type,
+            onChange: (event) => change({ type: safeText(event?.target?.value) }),
+            style: { ...DEBT_INPUT_STYLE, flex: '0 0 96px' },
+        },
+            ...DEBT_KINDS.map((kind) => h('option', { key: kind, value: kind }, DEBT_KIND_LABELS[kind] ?? kind))),
+        h('input', {
+            'data-role': 'debt-add-content',
+            className: 'gb-focus',
+            placeholder: '欠的是什么',
+            value: draft.content,
+            onChange: (event) => change({ content: safeText(event?.target?.value) }),
+            style: { ...DEBT_INPUT_STYLE, flex: '2 1 200px' },
+        }),
+        h('input', {
+            'data-role': 'debt-add-evidence',
+            className: 'gb-focus',
+            placeholder: '证据（路径 / 命令 / 链接）',
+            value: draft.evidence,
+            onChange: (event) => change({ evidence: safeText(event?.target?.value) }),
+            style: { ...DEBT_INPUT_STYLE, flex: '2 1 200px' },
+        }),
+        h('input', {
+            'data-role': 'debt-add-due',
+            className: 'gb-focus',
+            placeholder: '什么时候还（可选）',
+            value: draft.dueHint,
+            onChange: (event) => change({ dueHint: safeText(event?.target?.value) }),
+            style: { ...DEBT_INPUT_STYLE, flex: '1 1 120px' },
+        }),
+        // 「挂到哪场会话」：**有得选**时才渲染（只有一场时给个没用的下拉是噪音）。
+        options.length > 1
+            ? h('select', {
+                'data-role': 'debt-add-session',
+                className: 'gb-focus',
+                value: selected,
+                onChange: (event) => {
+                    if (typeof source.onSessionChange === 'function') {
+                        source.onSessionChange(safeText(event?.target?.value));
+                    }
+                },
+                style: { ...DEBT_INPUT_STYLE, flex: '1 1 160px' },
+            },
+                ...options.map((item) => h('option', {
+                    key: safeText(item.id),
+                    value: safeText(item.id),
+                }, safeText(item.label) || safeText(item.id))))
+            : null,
+        h('button', {
+            'data-role': 'debt-add-submit',
+            type: 'button',
+            className: 'gb-focus',
+            onClick: () => {
+                if (typeof source.onSubmit === 'function') source.onSubmit();
+            },
+            style: DEBT_BUTTON_STYLE,
+        }, '新增'));
+}
+
+/**
+ * 每行的「不追究」控件（**共享件**）：理由输入框 + 「不追究了」按钮。
+ *
+ * ★ 为什么单独抽出来（真机教训）：
+ *   「不追究了」点了没反应过一次 —— 断点查下来是**理由值没进闭包**
+ *   （输入框是受控的，闭包里那一帧的 `reason` 可能是旧的）。
+ *   所以这里给调用方留了一个 `readReason`：它可以在点击那一刻读到**实时**的值
+ *   （调用方用 ref 同步记一份），不再依赖闭包。
+ *
+ * ★ 失败**不许静默**：回调抛错或返回 rejected 的 promise，都要交给 `onError`
+ *   显示出来（否则又变成「点了没反应」）。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {{reason?: string, onReasonChange?: Function, onWaive?: Function, readReason?: Function, onError?: Function, ariaLabel?: string}} input
+ * @returns {any[]} 两个元素：[理由输入框, 「不追究了」按钮]。
+ */
+export function createDebtWaiveControls(React, input = {}) {
+    const h = React.createElement;
+    const source = isPlainObject(input) ? input : {};
+    const reason = safeText(source.reason);
+    const currentReason = () => {
+        // ★ 优先读**实时值**（调用方给的 ref）；读不到才回退到闭包里的这一帧。
+        if (typeof source.readReason === 'function') {
+            try {
+                return safeText(source.readReason());
+            } catch {
+                // 读不到就用闭包里的值（总比抛出去好）。
+            }
+        }
+        return reason;
+    };
+    const report = (error) => {
+        if (typeof source.onError === 'function') {
+            source.onError(`不追究失败：${safeText(error?.message ?? error)}`);
+        }
+    };
+    const input$ = h('input', {
+        'data-role': 'debt-waive-reason',
+        className: 'gb-focus',
+        type: 'text',
+        placeholder: '不追究的理由（可留空）',
+        value: reason,
+        onChange: (event) => {
+            if (typeof source.onReasonChange === 'function') {
+                source.onReasonChange(safeText(event?.target?.value));
+            }
+        },
+        style: { ...DEBT_INPUT_STYLE, flex: '1 1 140px' },
+    });
+    const button = h('button', {
+        'data-role': 'debt-waive',
+        type: 'button',
+        className: 'gb-focus',
+        'aria-label': safeText(source.ariaLabel) === '' ? '不追究这条欠账' : safeText(source.ariaLabel),
+        onClick: () => {
+            // ★ 三层兜底：回调同步抛错 / 回调返回 rejected promise —— 都要看得见。
+            let result;
+            try {
+                result = typeof source.onWaive === 'function' ? source.onWaive(currentReason()) : undefined;
+            } catch (error) {
+                report(error);
+                return;
+            }
+            if (result && typeof result.then === 'function') {
+                result.then(null, (error) => { report(error); });
+            }
+        },
+        style: DEBT_SMALL_BUTTON_STYLE,
+    }, '不追究了');
+    return [input$, button];
+}
+
+/**
+ * 「已豁免」分区（**共享件**）：谁豁免的 / 什么时候 / 为什么 + 「撤销豁免」。
+ *
+ * ★ 没有已豁免的 → 返回 null（**不渲染空分区**）。
+ * ★ 豁免 ≠ 删除：账本里那条记录一直在，撤销（reopen）能回到未清，
+ *   重新参与完成 / 归档的拦截。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {{items?: any[], onReopen?: Function, onError?: Function}} input
+ * @returns {any|null} React 元素（data-role = 'debt-waived'）或 null。
+ */
+export function createDebtWaivedList(React, input = {}) {
+    const h = React.createElement;
+    const source = isPlainObject(input) ? input : {};
+    const rows = formatWaivedDebtRows(source.items);
+    if (rows.length === 0) return null;
+    // ★★ 2026-11-06 改（用户原话：「这些我不看就要一直挂着吗？能不能直接通过，就留记录」）：
+    //   模型自动豁免的**不需要用户确认** —— 以前标签写「待你确认」却没有确认按钮，
+    //   等于把条目标成永远等你，你不点就永远挂着。
+    //   现在：标题给出「其中 N 条为模型自动豁免，已通过」，明细留在已完结区可翻。
+    const autoWaivedCount = rows.filter((row) => row.waivePending === true).length;
+    // ★ 2026-11-06：**模型自动豁免的排在最前面**。
+    //   这个函数是普通函数（createDebtWaivedList(React, {...}) 直接调用，不是组件），
+    //   挂不了 useState，做不了可点的交互式筛选；但「一进来先看到模型放行了哪几条」
+    //   就是用户要的筛选效果 —— 不用点按钮，标题下面第一屏就是那几条。
+    rows.sort((a, b) => Number(b.waivePending === true) - Number(a.waivePending === true));
+    const waivedTitle = autoWaivedCount > 0
+        ? `已豁免 ${rows.length} 条（其中 ${autoWaivedCount} 条为模型自动豁免，已通过，不需要你确认；都留痕、可撤销）`
+        : `已豁免 ${rows.length} 条（不算未清，但都留痕；可以撤销）`;
+    const report = (error) => {
+        if (typeof source.onError === 'function') {
+            source.onError(`撤销豁免失败：${safeText(error?.message ?? error)}`);
+        }
+    };
+    return h('div', {
+        'data-role': 'debt-waived',
+        style: {
+            margin: '8px 0 0',
+            padding: '8px 10px',
+            borderRadius: 'var(--dsw-radius-md)',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+        },
+    },
+        h('div', { style: { fontWeight: '500', fontSize: '12px', lineHeight: '18px' } }, waivedTitle),
+        ...rows.map((item) => h('div', {
+            key: item.id,
+            'data-role': 'debt-waived-row',
+            style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                flexWrap: 'wrap',
+                minWidth: '0',
+                padding: '4px 0',
+            },
+        },
+            h('span', { style: DEBT_CHIP_STYLE }, item.typeLabel ?? '欠账'),
+            // ★ 谁豁免的：模型豁免的**标成「待你确认」**。
+            h('span', {
+                'data-role': 'debt-waived-by',
+                style: {
+                    color: item.waivePending
+                        ? 'var(--dsw-alias-state-warn-primary)'
+                        : 'var(--dsw-alias-label-secondary)',
+                    fontSize: '11px',
+                    lineHeight: '16px',
+                    fontWeight: '500',
+                    whiteSpace: 'nowrap',
+                },
+            }, item.waivePending ? '模型自动豁免（已通过）' : '你豁免的'),
+            h('span', {
+                'data-role': 'debt-waived-content',
+                style: {
+                    flex: '1 1 160px',
+                    minWidth: '0',
+                    color: 'var(--dsw-alias-label-primary)',
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                    overflowWrap: 'anywhere',
+                },
+            }, item.content),
+            // ★ 为什么（**可以为空** —— 没写就是没写，不编一句假理由）。
+            h('span', {
+                'data-role': 'debt-waived-reason',
+                style: {
+                    flex: '1 1 160px',
+                    minWidth: '0',
+                    color: 'var(--dsw-alias-label-tertiary)',
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                    overflowWrap: 'anywhere',
+                },
+            }, item.waiveReason === '' ? '（没写理由）' : `理由：${item.waiveReason}`),
+            item.waivedAtText === ''
+                ? null
+                : h('span', {
+                    'data-role': 'debt-waived-at',
+                    style: {
+                        color: 'var(--dsw-alias-label-tertiary)',
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        whiteSpace: 'nowrap',
+                    },
+                }, `豁免于 ${item.waivedAtText}前`),
+            h('button', {
+                'data-role': 'debt-reopen',
+                type: 'button',
+                className: 'gb-focus',
+                'aria-label': `撤销豁免：${item.content}`,
+                onClick: () => {
+                    let result;
+                    try {
+                        result = typeof source.onReopen === 'function' ? source.onReopen(item) : undefined;
+                    } catch (error) {
+                        report(error);
+                        return;
+                    }
+                    if (result && typeof result.then === 'function') {
+                        result.then(null, (error) => { report(error); });
+                    }
+                },
+                style: DEBT_SMALL_BUTTON_STYLE,
+            }, '撤销豁免'))));
+}
+
+/**
+ * 把清单摊平成**可选项**（与宿主的成员模型设置同一套算法）。
+ *
+ * ★ 每一项 = 一个「服务商 / 模型」组合 + 这个模型支持的**思考强度**。
+ *
+ * @param {any} catalog 服务端给的清单（{providers:[…]}）。
+ * @returns {Array<{provider: string, model: string, label: string, efforts: string[], defaultEffort?: string}>}
+ */
+export function modelOptionsOf(catalog) {
+    const options = [];
+    const providers = catalog && typeof catalog === 'object' && Array.isArray(catalog.providers)
+        ? catalog.providers
+        : [];
+    for (const provider of providers) {
+        if (!provider || typeof provider !== 'object') continue;
+        const providerId = typeof provider.id === 'string' ? provider.id : '';
+        if (providerId === '') continue;
+        for (const model of Array.isArray(provider.models) ? provider.models : []) {
+            if (!model || typeof model !== 'object') continue;
+            const modelId = typeof model.id === 'string' ? model.id : '';
+            if (modelId === '') continue;
+            const efforts = (Array.isArray(model.efforts) ? model.efforts : [])
+                .map((effort) => (typeof effort === 'string' ? effort : (effort?.id ?? '')))
+                .filter((effort) => effort !== '');
+            const modelName = typeof model.name === 'string' && model.name !== '' ? model.name : modelId;
+            // ★ 宿主没给默认强度、但这个模型**有**强度 → 默认取**第一项**，
+            //   并标出「这是推断的」（外部输入第 4 条）。
+            const explicitDefault = typeof model.defaultEffort === 'string' && model.defaultEffort !== ''
+                ? model.defaultEffort
+                : '';
+            const defaultEffort = explicitDefault !== '' ? explicitDefault : (efforts[0] ?? '');
+            options.push({
+                provider: providerId,
+                model: modelId,
+                label: `${providerId} / ${modelName}`,
+                efforts,
+                ...(defaultEffort === ''
+                    ? {}
+                    : { defaultEffort, ...(explicitDefault === '' ? { defaultEffortInferred: true } : {}) }),
+            });
+        }
+    }
+    return options;
+}
+
+/**
+ * 这个模型支持哪些**思考强度**（空数组 = 不支持）。
+ *
+ * @param {Array<object>} options modelOptionsOf 的结果。
+ * @param {string} provider
+ * @param {string} model
+ * @returns {string[]}
+ */
+export function effortsOf(options, provider, model) {
+    const list = Array.isArray(options) ? options : [];
+    const found = list.find((option) => option.provider === provider && option.model === model);
+    return found ? [...found.efforts] : [];
+}
+
+/**
+ * 把一个强度**夹到**当前模型支持的范围内（与宿主的成员模型设置同一套算法）。
+ *
+ * ★ 换模型后旧强度可能**不再存在** → 不许带过去：先落默认强度，再退成「用模型默认」。
+ *
+ * @param {Array<object>} options
+ * @param {string} provider
+ * @param {string} model
+ * @param {string} effort
+ * @returns {string} 合法强度（空串 = 用模型自己的默认）。
+ */
+export function clampEffort(options, provider, model, effort) {
+    // ★ 空串 = 「用模型自己的默认强度」→ **保持空**（下拉里的「默认」那一项）。
+    if (typeof effort !== 'string' || effort === '') return '';
+    const list = Array.isArray(options) ? options : [];
+    const option = list.find((entry) => entry.provider === provider && entry.model === model);
+    if (option === undefined) return '';
+    if (option.efforts.includes(effort)) return effort;
+    if (typeof option.defaultEffort === 'string' && option.efforts.includes(option.defaultEffort)) {
+        return option.defaultEffort;
+    }
+    return '';
+}
+
+/**
+ * 构造「写二审配置」的 fetch 参数（POST + JSON 请求体）。
+ *
+ * ★ 请求体字段：`provider` / `model` / `reasoningEffort` / `fallback` / `rounds`
+ *   —— 服务端严查，**白名单外**的字段一律拒绝。
+ *
+ * @param {object|string} config 配置对象（或旧的模型名字符串）。
+ * @param {number} [rounds] 复核轮数（只在传旧签名时用）。
+ * @returns {{method: string, headers: Record<string, string>, body: string}}
+ */
+export function buildCriticConfigRequestInit(config, rounds) {
+    const source = config && typeof config === 'object' && !Array.isArray(config)
+        ? config
+        : { model: config, rounds };
+    const text = (value) => (typeof value === 'string' ? value.trim() : '');
+    const fallback = source.fallback && typeof source.fallback === 'object' && !Array.isArray(source.fallback)
+        ? {
+            provider: text(source.fallback.provider),
+            model: text(source.fallback.model),
+            reasoningEffort: text(source.fallback.reasoningEffort),
+        }
+        : null;
+    return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+            provider: text(source.provider),
+            model: text(source.model),
+            reasoningEffort: text(source.reasoningEffort),
+            ...(fallback === null ? {} : { fallback }),
+            rounds: Number(source.rounds ?? rounds),
+        }),
+    };
+}
+
+/**
+ * 二审设置**卡片**的模型（页签顶部那张常驻卡片，默认展开）。
+ *
+ * ★ 读不到二审状态（critic 服务不可用 / 配置读不出来）→ `available=false`，
+ *   卡片显示「未启用 / 读不到」—— **不空白、不崩**（用户外部输入第 5 条）。
+ *
+ * @param {any} critic 状态路由给的已解析二审状态。
+ * @returns {{available: boolean, enabled: boolean, provider: string, model: string, reasoningEffort: string, fallback: {provider: string, model: string, reasoningEffort: string}, rounds: number, statusText: string}}
+ */
+export function formatCriticCard(critic) {
+    const source = isPlainObject(critic) ? critic : null;
+    if (!source) {
+        return {
+            available: false,
+            enabled: false,
+            provider: '',
+            model: '',
+            reasoningEffort: '',
+            fallback: { provider: '', model: '', reasoningEffort: '' },
+            rounds: 0,
+            statusText: '未启用 / 读不到',
+        };
+    }
+    const enabled = source.enabled !== false;
+    const model = typeof source.model === 'string' ? source.model.trim() : '';
+    const provider = typeof source.provider === 'string' ? source.provider.trim() : '';
+    const reasoningEffort = typeof source.reasoningEffort === 'string' ? source.reasoningEffort.trim() : '';
+    const rounds = Number(source.rounds);
+    const whole = Number.isFinite(rounds) && rounds > 0 ? Math.floor(rounds) : 0;
+    const fallbackSource = isPlainObject(source.fallback) ? source.fallback : {};
+    return {
+        available: true,
+        enabled,
+        provider: provider !== '' ? provider : 'deepseek-account',
+        model: model !== '' ? model : 'deepseek-flash',
+        reasoningEffort,
+        fallback: {
+            provider: typeof fallbackSource.provider === 'string' ? fallbackSource.provider.trim() : '',
+            model: typeof fallbackSource.model === 'string' ? fallbackSource.model.trim() : '',
+            reasoningEffort: typeof fallbackSource.reasoningEffort === 'string'
+                ? fallbackSource.reasoningEffort.trim()
+                : '',
+        },
+        rounds: whole > 0 ? whole : 10,
+        statusText: enabled ? '开启' : '关闭',
+    };
+}
+
+// ── 看板目标状态（进行中 / 已完成 / 已暂停） ─────────────────────────────────
+
+/**
+ * 目标状态的**唯一真相**：状态 → 中文文案 + 宿主配色变量。
+ *
+ * ★ 为什么用 CSS 变量而不是硬编码颜色：宿主有明暗两套主题，
+ *   硬编码颜色在暗色主题下会瞎（面板里已经有一条「不许硬编码颜色」的用例）。
+ * ★ 三个状态对应三个语义色：进行中 = business（常态）/ 已完成 = success / 已暂停 = warn。
+ */
+export const GOAL_STATUS_BADGES = Object.freeze({
+    active: {
+        state: 'active',
+        text: '进行中',
+        color: 'var(--dsw-alias-state-business-primary)',
+    },
+    complete: {
+        state: 'complete',
+        text: '已完成',
+        color: 'var(--dsw-alias-state-success-primary)',
+    },
+    paused: {
+        state: 'paused',
+        text: '已暂停',
+        color: 'var(--dsw-alias-state-warn-primary)',
+    },
+});
+
+/**
+ * 把服务端给的**目标状态**整理成面板能直接用的东西（字段不可信 → 逐个检查）。
+ *
+ * ★ 没有状态 / 状态不认识 → 按「进行中」处理（面板照常显示，不空白、不崩）。
+ *
+ * @param {any} goalStatus 状态路由给的 goalStatus。
+ * @returns {{state: string, text: string, color: string, at: number|null, reason: string, by: string, source: string, completedAtText: string}}
+ */
+export function formatGoalStatus(goalStatus) {
+    const source = isPlainObject(goalStatus) ? goalStatus : null;
+    const state = source && GOAL_STATUS_BADGES[source.state] ? source.state : 'active';
+    const badge = GOAL_STATUS_BADGES[state];
+    const at = source && source.at !== null && source.at !== undefined && Number.isFinite(Number(source.at))
+        ? Number(source.at)
+        : null;
+    const reason = typeof source?.reason === 'string' ? source.reason : '';
+    const by = typeof source?.by === 'string' && source.by !== '' ? source.by : 'unknown';
+    const origin = typeof source?.source === 'string' && source.source !== '' ? source.source : 'ledger';
+    return {
+        state,
+        text: badge.text,
+        color: badge.color,
+        at,
+        reason,
+        by,
+        // 「ledger」= 看板自己记的；「native」= 原生目标那边反过来的（账本没被改写）。
+        source: origin,
+        completedAtText: at !== null ? formatEntryTime(at) : '',
+    };
+}
+
+// ── 原生目标（DSH goals 服务）状态 ───────────────────────────────────────────
+
+/**
+ * 把原生目标的当前状态整理成**可显示**的一行（字段不可信 → 逐个类型检查）。
+ *
+ * ★ 没有 goals 服务 / 没有原生目标 → `hasState=false` → 面板**整段不渲染**
+ *   （不是显示空值、也不是显示「—」）。
+ *
+ * @param {any} nativeGoal 状态路由给的 nativeGoal。
+ * @returns {{hasState: boolean, mismatch: boolean, phase: string, roundsStarted: number, activation: string, text: string, boardObjective: string, nativeObjective: string}}
+ */
+export function formatNativeGoalStatus(nativeGoal) {
+    const source = isPlainObject(nativeGoal) ? nativeGoal : null;
+    if (!source) {
+        return {
+            hasState: false,
+            mismatch: false,
+            phase: '',
+            roundsStarted: 0,
+            activation: '',
+            text: '',
+            boardObjective: '',
+            nativeObjective: '',
+        };
+    }
+    const phase = typeof source.phase === 'string' ? source.phase : '';
+    const roundsStarted = Number.isFinite(Number(source.roundsStarted)) ? Number(source.roundsStarted) : 0;
+    const activation = typeof source.activation === 'string' ? source.activation : '';
+    const mismatch = source.mismatch === true;
+    const parts = [];
+    if (phase !== '') parts.push(phase);
+    if (roundsStarted > 0) parts.push(`已跑 ${roundsStarted} 轮`);
+    return {
+        hasState: phase !== '' || roundsStarted > 0 || activation !== '',
+        mismatch,
+        phase,
+        roundsStarted,
+        activation,
+        // 折叠行那一行：例如「引擎 active · 已跑 3 轮」。
+        text: parts.length > 0 ? `引擎 ${parts.join(' · ')}` : '',
+        boardObjective: typeof source.boardObjective === 'string' ? source.boardObjective : '',
+        nativeObjective: typeof source.nativeObjective === 'string' ? source.nativeObjective : '',
+    };
+}
+
+/**
+ * 「同步目标」按钮所在的插槽：**输入框上方的整宽条目区**（`conversation.input.dock`）。
+ *
+ * ★ 为什么在 dock 而不是 input.left（用户拍板）：
+ *   浮动/portal 那套方案被否了（「你这个浮动的太不稳定了」），改为**原生布局槽位**：
+ *   在六个候选里用户选了「原生目标横幅正上方」—— 原生目标横幅（同插槽 id=goal、order=10）
+ *   就在这个槽里，我们的按钮取 **order=9**，正好落在它**正上方**、紧贴着。
+ */
+export const GOAL_SYNC_SLOT = 'conversation.input.dock';
+
+/** 「同步目标」按钮在插槽里的 id。 */
+export const GOAL_SYNC_BUTTON_ID = 'dsh-goal-guard-sync';
+
+/**
+ * 「同步目标」按钮的排序。
+ *
+ * ★ 取 9 的理由（不是随便取的）：同一插槽里已知的占用是
+ *   todo(0)、cost-meter-qstrip(5)、forge-panel.worktree(5)、autorestart-backup-choice(7)、
+ *   autorestart-feature-announcement(8)、secret-vault-approval(8)、**goal(10)=原生目标横幅**、
+ *   queue(20) —— 9 正好是**空闲的**，且比 goal(10) 小、比 8 大，
+ *   于是渲染出来就是「原生目标横幅正上方」的那一行。
+ */
+export const GOAL_SYNC_BUTTON_ORDER = 9;
+
+/**
+ * 会话级开关的写入路由（服务端同源才收）。
+ *
+ * ★ 同样**不带前导斜杠**：写路由也是 `/api/` 下的路径，
+ *   否则桌面版会被协议闸 403（跟读路由同一个坑）。
+ */
+export const NATIVE_SYNC_ROUTE_PATH = 'api/dsh-goal-guard/native-sync';
+
+/**
+ * 三态的**唯一真相**：稳定标识 + 图标名 + 中文兜底文案 + aria 状态语义。
+ *
+ * ★ 为什么把「图标名」也放进数据里（而不是写在渲染代码里）：
+ *   渲染层只按 `icon` 画图、测试只按 `icon` / `state` 断言 ——
+ *   谁都不用靠颜色猜状态（明暗主题下颜色还会变）。
+ */
+export const SYNC_BUTTON_STATES = {
+    idle: {
+        state: 'idle',
+        icon: 'sync',
+        text: '追踪目标设为本会话目标',
+        aria: '本会话尚未同步到 DSH 原生目标',
+        localeKey: 'sync.goal',
+    },
+    synced: {
+        state: 'synced',
+        icon: 'check',
+        text: '已同步',
+        aria: '本会话的目标已同步到 DSH 原生目标',
+        localeKey: 'sync.done',
+    },
+    unavailable: {
+        state: 'unavailable',
+        icon: 'warn',
+        text: '无法同步',
+        aria: '宿主没有 goals 服务，没法把目标同步到 DSH 原生目标',
+        localeKey: 'sync.unavailable',
+    },
+};
+
+/**
+ * 按钮旁**常驻**的说明行（11px 灰字；不依赖 tooltip）。
+ *
+ * ★ 为什么要有它（用户三轮反馈里最实在的一条）：
+ *   「同步目标」这四个字看不出**同步什么、同步到哪**；改成
+ *   「追踪目标设为本会话目标」之后，主谓宾清楚了，但**副作用**还是没人知道 ——
+ *   点下去之后 DSH 底部的「进行中目标」会跟着变，这正是用户最想确认的那件事。
+ *   tooltip 要悬停才看得到，用户点完就走了 → 说明行必须**一直都在**。
+ *
+ * ★ 文案逐字固定（测试按字断言）：写错一个字就是假红/假绿。
+ */
+export const SYNC_BUTTON_HINT = '打开后，底部的『进行中目标』会跟随目标追踪内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒';
+
+/**
+ * 同步结果**原因码** → 人话（服务端也会给一份 `syncMessage`，这里是兜底）。
+ *
+ * ★ 服务端给的那份优先（`syncMessage`）；这份表是「服务端没给」时的兜底，
+ *   两边口径一致（同一批原因码）。
+ */
+export const SYNC_REASON_TEXT = Object.freeze({
+    'no-contract': '还没声明目标，无法同步',
+    'empty-objective': '目标内容是空的，无法同步',
+    'not-root-agent': '子代理会话不建原生目标',
+    'same-objective': '原生目标已经是这个目标了',
+    'disabled': '同步开关已关闭',
+    'switch-off': '已关闭同步',
+    'sync-unavailable': '原生目标同步通道不可用',
+    'no-native-goal': '原生目标不存在',
+    'native-goal-complete': '原生目标已完成，已重新建一个',
+    'native-goal-stopped': '原生目标已暂停或阻塞，已更新并恢复',
+    'objective-changed': '目标文本变了，已更新原生目标',
+});
+
+/**
+ * 「同步目标」写路由回的真实结果 → 按钮该怎么显示（**纯函数**）。
+ *
+ * ★ 这就是用户真机反馈那条的修复点：
+ *   「我点了同步目标，它就直接显示已同步，它不会挂一个 DSH 原生的目标横幅出来」
+ *   —— 以前按钮只看**开关**，开关一开就写「已同步」，哪怕原生目标根本没建起来。
+ *   现在按钮看**这次同步的真实结果**：
+ *     - created / edited / edited-resumed → 成功（「已同步」由三态那一套给）；
+ *     - skipped / degraded → **显示原因**（不许假称已同步）；
+ *     - disabled（关开关）→ 不是失败，按开关的三态走；
+ *     - 原生目标**已经在**（nativeGoal 存在）→ 横幅就挂着，
+ *       不用失败理由盖掉「已同步」。
+ *
+ * @param {any} outcome 写路由回的结果（{status, reason, message}）。
+ * @param {boolean} [nativeGoalPresent] 原生目标**现在存在**吗（存在 → 横幅已挂）。
+ * @returns {{text: string, detail: string, tooltip: string}|null} null = 不用覆盖三态。
+ */
+export function formatSyncOutcome(outcome, nativeGoalPresent = false) {
+    if (!isPlainObject(outcome)) return null;
+    const raw = String(outcome.status ?? '').trim();
+    if (raw === '') return null;
+    // 关开关不是失败（按三态走：开关关 → 「同步目标」）。
+    if (raw === 'disabled' || raw === 'switch-off') return null;
+    // 成功 → 不用失败理由覆盖（「已同步」由三态那一套给）。
+    if (raw === 'created' || raw === 'edited' || raw === 'edited-resumed') return null;
+    // 原生目标已经在 → 横幅就挂着，不该说「没同步」。
+    if (nativeGoalPresent === true) return null;
+    // ★ 认不出的状态 → 按**降级**处理（与服务端 describeNativeSyncOutcome 同一口径）：
+    //   绝不许把看不懂的结果默默当成「已同步」。
+    const status = ['skipped', 'degraded'].includes(raw) ? raw : 'degraded';
+    const reason = String(outcome.reason ?? '').trim();
+    const message = typeof outcome.message === 'string' ? outcome.message.trim() : '';
+    const fallback = SYNC_REASON_TEXT[reason]
+        ?? (status === 'degraded' ? '原生目标联动降级' : '未同步到原生目标');
+    const text = message !== '' ? message : fallback;
+    const detail = reason !== '' ? `${text}（${reason}）` : text;
+    return {
+        text,
+        detail,
+        tooltip: `${text} · 同步开关已写入，但原生目标没有真的建起来`
+            + ' · 关掉只停止后续同步，不会删除已建好的原生目标',
+    };
+}
+
+/**
+ * 把会话级同步开关整理成按钮的三态。
+ *
+ * ★ 三态口径：
+ *   - 不可用（宿主没有 goals 服务 / 刚才那次写入失败）→ 「无法同步」＋警告图标；
+ *   - 已开 → 「已同步」＋对勾图标；
+ *   - 没开 → 「同步目标」＋循环/同步图标。
+ * ★ ★ 但**光看开关不够**：开关开着不代表原生目标真建起来了。
+ *   所以第 5 个参数把**这次同步的真实结果**带进来：
+ *   失败（skipped / degraded）→ 显示**真实原因**，绝不显示「已同步」。
+ * ★ tooltip 都要说清**为什么**，尤其要说清「关掉只停止后续同步，不删除已建的目标」。
+ * ★ 图标与文案**同一份数据**出（`icon` / `text` / `state`）：切状态时不会只变一半。
+ *
+ * @param {any} nativeSync 状态路由给的 nativeSync。
+ * @param {boolean} [failed] 刚才那一次写入是不是失败了（失败 → 显示「无法同步」，但状态保留）。
+ * @param {any} [translate] locale 的 translate 函数（没有 → 用中文兜底文案）。
+ * @param {any} [loadFailure] 取数失败的诊断（会话 id / 请求地址 / 状态码或错误文本 /
+ *   **服务端给的错误码**）。
+ *   给了 → tooltip 与 aria-label 都要说清**为什么读不到**（不再只有一句「宿主没有 goals 服务」），
+ *   并且**带上服务端错误码**（403 也有好几种原因，光有状态码没法定位）。
+ * @param {any} [sync] 同步现场（{ outcome, nativeGoal }）：
+ *   `outcome` = 这次同步的真实结果（写路由回的，或状态里带的 lastSync）；
+ *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）。
+ * @returns {{available: boolean, enabled: boolean, failed: boolean, problem: boolean, state: string, icon: string, text: string, tooltip: string, ariaLabel: string}}
+ */
+export function formatSyncButtonState(nativeSync, failed = false, translate = null, loadFailure = null, sync = null) {
+    const source = isPlainObject(nativeSync) ? nativeSync : null;
+    const available = source ? source.available !== false : false;
+    const enabled = source ? source.enabled === true : false;
+    const broken = failed === true;
+    const syncInfo = isPlainObject(sync) ? sync : null;
+    // ★ 原生目标**现在在不在**（在 → 横幅已经挂着，任何失败理由都不该盖掉「已同步」）。
+    const nativeGoalPresent = syncInfo ? isPlainObject(syncInfo.nativeGoal) : false;
+    // ★ 这次同步的**真实结果**：优先用刚写回来的，没有就用状态里带的最后一次结果。
+    const outcome = syncInfo && isPlainObject(syncInfo.outcome)
+        ? syncInfo.outcome
+        : (source && isPlainObject(source.lastSync) ? source.lastSync : null);
+    // ★ 失败 → 用**真实原因**覆盖三态（不许假称「已同步」）。
+    const problem = formatSyncOutcome(outcome, nativeGoalPresent);
+    const state = problem
+        ? 'unavailable'
+        : ((!available || broken)
+            ? 'unavailable'
+            : (enabled ? 'synced' : 'idle'));
+    const preset = SYNC_BUTTON_STATES[state];
+    // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
+    const text = problem ? problem.text : pickLocaleText(translate, preset.localeKey, preset.text);
+    // ★ 取数失败的诊断（读不到状态 → 原因必须**看得见**）。
+    const detail = isPlainObject(loadFailure) ? formatLoadFailureDetails(loadFailure) : null;
+    const failureReason = detail ? detail.reason : '';
+    const tooltip = problem
+        ? problem.tooltip
+        : (failureReason !== ''
+            ? `没读到宿主的目标状态：${failureReason} · ${detail.sessionText} · ${detail.requestText}`
+                + ' · 关掉只停止后续同步，不会删除已建好的原生目标'
+            : (broken
+                ? '刚才那次同步写入失败了，再点一次重试；关掉只停止后续同步，不会删除已建好的原生目标'
+                : (!available
+                    ? '宿主没有 goals 服务，这个会话没法把目标同步到 DSH 原生目标；关掉只停止后续同步，不会删除已建好的原生目标'
+                    : (enabled
+                        ? '本会话的目标已同步到 DSH 原生目标（替换+联动一起生效）。再点一次可关闭：关掉只停止后续同步，不会删除已建好的原生目标'
+                        : '点一下，本会话的目标才会同步到 DSH 原生目标（默认不同步）。关闭只停止后续同步，不会删除已建好的原生目标'))));
+    return {
+        available,
+        enabled,
+        failed: broken,
+        // ★ 「这次没同步成」——渲染层据此上警告色（但**不禁用按钮**：还能再点一次重试）。
+        problem: problem !== null,
+        state: preset.state,
+        icon: preset.icon,
+        text,
+        tooltip,
+        // ★ aria-label 必须**随三态变化**：屏幕阅读器读到的是它，不是可见文字。
+        ariaLabel: problem
+            ? `${text}：${problem.detail}`
+            : (failureReason !== '' ? `${text}：${failureReason}` : `${text}：${preset.aria}`),
+    };
+}
+
+// ── 「同步目标」按钮的横向对齐（按输入框**宽度**同宽 + 水平居中） ──────────────
+//
+// ★ 用户实测（两张截图对照）：没开右侧**边栏面板**的会话里，按钮在正文
+//   **左边一大截**；开着面板的会话里，按钮在正文**右边**。同一插件、同一台机器。
+//
+// ★ 根因是**做法**（不是参数）：旧做法量的是「输入框左边缘 − 本行左边缘」，
+//   把这个差值当本行 paddingLeft。而输入框卡片在内容列里是**居中收窄**的、
+//   dock 那一行却是**整列通宽** —— 这个差值**随「面板开合 / 窗口宽度 / 祖先层级」变**，
+//   量不到就**静默退回 8px**。于是同一个插件在不同会话里位置就飘，界面上还看不出降级了。
+//
+// ★ 现在的做法（**确定性**）：
+//   1. 量输入框编辑器的**宽度**（不是左边缘）；
+//   2. 本行设 `maxWidth = min(输入框宽度, 本行容器宽度)` + `margin: 0 auto`（水平居中）；
+//   3. 于是**按钮左边缘 = 本行左边缘 = 输入框左边缘** ——
+//      与祖先层级、右侧面板开合、窗口宽度都**无关**；容器再窄也不会溢出（取 min）。
+//
+// ★ 失败**必须可见**：量不到输入框 / 宽度异常 → 界面写明「对齐未生效：<原因>」，
+//   **不许静默退回默认值**（这一条是本单的核心：静默降级正是当初漂移查不出来的原因）。
+//
+// ★ 全程**静态布局**：只用内联 style —— 不 portal、不做固定/绝对定位、
+//   也不往全局 CSS 里写东西（那是全局副作用，会影响别的插件）。
+//   ⚠ 这里的措辞刻意不写出「定位方式 + fixed/absolute」那种字面量组合 —— 注释会进产物，// ── 「同步目标」按钮那一行的横向对齐（**纯 CSS**，不量布局） ───────────────────
+//
+// ★ 用户实测（两张截图对照）：没开右侧**边栏面板**的会话里，按钮在正文
+//   **左边一大截**；开着面板的会话里，按钮在正文**右边**。同一插件、同一台机器。
+//
+// ★ 根因是**做法**（不是参数）：凡是「用 JS 量布局」的做法都会踩到**反馈环** ——
+//   量到的宽度被写回本行的 maxWidth，下一帧量到的又是**被封顶后的自己**。
+//   （真机：侧栏关掉后输入框 948px，诊断里的「行」却还是上一帧的 708px，
+//     按钮因此比输入框左边缘往里缩了 (948-708)/2 = 120px。）
+//
+// ★ 现在的做法（**零 JS 测量，确定性**）：
+//   宿主把输入框那张卡的宽度**以 CSS 变量**暴露出来了
+//   （`--dsh-composer-card-max-width` / `--dsh-composer-side-clearance` /
+//   `--dsh-composer-dock-inset`），侧栏开合时**宿主自己**重算 ——
+//   插件只要照抄同槽位参考插件（`@goodandready/dsh-goal` 0.2.33 的 `.dsh-goal-dock`）
+//   的那段 CSS：width / max-width 两个 calc(...) + margin: 0 auto，
+//   那一行就与输入框卡片**同宽居中** → **按钮左边缘 = 输入框左边缘**，
+//   与祖先层级、面板开合、窗口宽度都**无关**。
+//   ★ 规则写在注入的样式表里（`GOAL_BOARD_CSS` 的 `.gb-dock-row`）；
+//     插件里**不再有任何读元素尺寸 / 监听尺寸变化的代码**（测量时代的产物全删了）。
+//
+// ★ 全程**静态布局**：不 portal、不做固定/绝对定位。
+//   ⚠ 这里的措辞刻意不写出「定位方式 + fixed/absolute」那种字面量组合 —— 注释会进产物，
+//     产物级用例按字面量断言「产物里不许出现固定/绝对定位」，注释写一样就自己撞自己。
+
+/** 同步按钮那一行的类名（对齐规则在注入的样式表里，见 GOAL_BOARD_CSS）。 */
+export const DOCK_ROW_CLASS = 'gb-dock-row';
+/**
+ * 画「同步目标」按钮的三态图标（**内联 SVG**，纯 React 元素）。
+ *
+ * ★ 为什么内联而不是引官方图标包（这是查过之后的结论，不是偷懒）：
+ *   官方包 `@deepseek-ai/dsh-client-ui-primitives` **确实有**现成的三态图标：
+ *   `IconRefreshOutlineRegular`（同步）、`IconCheckOutlineRegular`（对勾）、
+ *   `IconWarningOutlineRegular`（警告），它的 `IconProps` 里也写明「color rides currentColor」。
+ *   但本插件的客户端产物是一个**自包含**的普通脚本（宿主按 `window.__ModuleLoader__.load(...)` 加载），
+ *   产物里的 `require()` 只能拿到宿主模块表里已注册的东西（见 test/client-boot.test.mjs 的假 require：
+ *   只认 'react'，多要一个当场就炸）；而那个官方包在本插件里**不是可解析的依赖**
+ *   （它只作为别的插件的传递依赖存在于 profile 的 pnpm store 里；本插件的 package.json 没声明它，
+ *   而 package.json 又不在本次可改范围）—— 所以这里按官方同一套画法内联三个 SVG：
+ *   16 的 viewBox、currentColor 描边、1.5 线宽、aria-hidden。
+ *
+ * @param {any} h React.createElement。
+ * @param {string} icon 'sync' | 'check' | 'warn'。
+ * @returns {any} React 元素。
+ */
+function createSyncIcon(h, icon) {
+    const base = {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        // ★ 图标本身对屏幕阅读器**不可见**（状态语义由按钮的 aria-label 承担）。
+        'aria-hidden': 'true',
+        // ★ 稳定标识：测试按它断言三态，不靠颜色。
+        'data-icon': icon,
+        style: { display: 'block', flex: '0 0 auto' },
+    };
+    if (icon === 'check') {
+        // 对勾：原来的「已同步 ✓」里的符号语义改由 SVG 表达（文字里不再放符号）。
+        return h('svg', base, h('path', { d: 'M3 8.5l3.2 3.2L13 5' }));
+    }
+    if (icon === 'warn') {
+        // 警告：三角 + 感叹号。
+        return h('svg', base,
+            h('path', { d: 'M8 2.5L14 13H2z' }),
+            h('path', { d: 'M8 6.5v3' }),
+            h('path', { d: 'M8 11.2v.1' }));
+    }
+    // 同步：带箭头的圆弧（循环语义）。
+    return h('svg', base,
+        h('path', { d: 'M13.5 8a5.5 5.5 0 1 1-1.6-3.9' }),
+        h('path', { d: 'M13.5 2.5v3h-3' }));
+}
+
+/**
+ * 输入框上方那一行里的「同步目标」按钮（**会话级开关**）。
+ *
+ * ★ 位置：**注册在 `conversation.input.dock`、order=9**（原生目标横幅 goal(10) 的正上方）。
+ *   纯原生布局，不做任何浮动 / portal / 固定定位。
+ *   （曾经试过「锚点 + portal 到 body + 浮动定位」，用户明确否掉了 ——
+ *     「你这个浮动的太不稳定了」—— 已整体回退。）
+ *
+ * ★ 形态：一列里**靠左**的一个小胶囊（不是整行通栏）：
+ *   行容器 display:flex / flex-direction:column / align-items:flex-start，
+ *   右侧留空，不挤压原生横幅；行本身**不**加整宽背景/边框（避免变成突兀的横条）。
+ *   ★ 行的**宽度**跟着输入框走（maxWidth + 水平居中）—— 按钮左边缘因此恒等于输入框左边缘。
+ *
+ * ★ 三态 = **图标 + 文字**：未同步「同步目标」+循环图标 / 已同步「已同步」+对勾图标 /
+ *   不可用「无法同步」+警告图标；按钮高度仍是 26px（加图标不撑高行）。
+ * ★ 按钮里**没有** input/textarea（就是个 button）。
+ * ★ 点击 → 写路由（POST，同源）→ 成功就地更新（不整页刷新）；失败显示「无法同步」并保留原状态。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {any} [translate] locale 的 translate 函数（没有 → 按钮文案用中文兜底）。
+ * @returns {Function} 组件。
+ */
+export function createGoalSyncButton(React, translate = null) {
+    const h = React.createElement;
+    const { useEffect, useState } = React;
+    // ★ 样式表（焦点描边、dock 行对齐等）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
+    ensureGoalBoardStyles();
+
+    /**
+     * 行容器的**底子**：一列、靠左；不加整宽背景/边框。
+     *
+     * ★ **宽度与居中不在内联 style 里** —— 走注入样式表里的 `.gb-dock-row`
+     *   （宿主给的 CSS 变量算宽度，见 GOAL_BOARD_CSS）：内联 style 会盖掉类名，
+     *   所以这里**不许**再写 width / max-width / margin。
+     * ★ 右边距 / 上边距沿用旧值（8px / 2px），行高不受影响。
+     */
+    const baseRowStyle = {
+        display: 'flex',
+        // ★ 一列：按钮独占一行（不挤在按钮右边）。
+        flexDirection: 'column',
+        justifyContent: 'flex-start',
+        alignItems: 'flex-start',
+        paddingRight: 8,
+        paddingTop: 2,
+        paddingBottom: 0,
+    };
+    const buttonStyle = {
+        display: 'inline-flex',
+        alignItems: 'center',
+        // ★ 图标与文字的间距 5px（4–6px 区间内）；加图标**不撑高**按钮（高度仍 26px）。
+        gap: '5px',
+        flex: '0 0 auto',
+        // ★ 高度用 minHeight（不是 height）：按钮文案有 11 个字，
+        //   窄窗口（面板 < 320px）下文字要能**换行**、按钮跟着长高，
+        //   但**不许**把行撑破（fixed height + 换行 = 文字溢出按钮）。
+        minHeight: '26px',
+        // ★ 不许比所在行宽（换行时按可用宽度折行，不横向溢出）。
+        maxWidth: '100%',
+        padding: '0 8px',
+        borderRadius: '13px',
+        // ★ 颜色全部走宿主 token（深色主题自动跟随）。
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: '12px',
+        lineHeight: '18px',
+        // ★ 窄窗口下允许换行（nowrap 会在窄面板里横向撑破）。
+        whiteSpace: 'normal',
+        cursor: 'pointer',
+    };
+    // ★ 说明行的样式：11px 灰字（走宿主 token，深浅主题自动跟随）。
+    //   常驻显示 → 它自己也要能换行，窄面板下不许把行撑破。
+    const hintStyle = {
+        fontSize: '11px',
+        lineHeight: '16px',
+        color: 'var(--dsw-alias-label-tertiary)',
+        whiteSpace: 'normal',
+        wordBreak: 'break-word',
+        maxWidth: '100%',
+        marginTop: '2px',
+    };
+    const onStyle = {
+        ...buttonStyle,
+        color: 'var(--dsw-alias-state-success-primary)',
+        borderColor: 'var(--dsw-alias-state-success-primary)',
+    };
+    const offStyle = {
+        ...buttonStyle,
+        color: 'var(--dsw-alias-state-warn-primary)',
+        borderColor: 'var(--dsw-alias-state-warn-primary)',
+    };
+
+    // ★★ 「上次看到的契约修订号」**必须按会话各记各的**。
+    //   2026-11-06 用户实测反馈：「目标变更的浮窗是全局通报的，所有会话都会收到，
+    //   这样会误导人的，根本就不知道哪个会话变了，改成只出现在变更会话的里面显示」。
+    //   病根：原先是**一个模块级变量**，所有会话的同步按钮共用同一个值 ——
+    //   谁轮询谁就覆盖它，session A 改目标会让 session B 也判定「变大了」而弹窗。
+    //   现在用 Map 按 sessionId 隔离：只有**真的变了**的那个会话会弹。
+    let goalRevisionBySession = new Map();
+    function GoalSyncButton(props) {
+        let sessionId = '';
+        try {
+            sessionId = resolveSessionId(props);
+        } catch {
+            sessionId = '';
+        }
+        const [nativeSync, setNativeSync] = useState(null);
+        const [failed, setFailed] = useState(false);
+        const [busy, setBusy] = useState(false);
+        // ★ 取数失败的诊断（会话 id 有无 / 请求地址 / 状态码或错误文本）——
+        //   失败时 tooltip 要说清**为什么**，不能只剩一句「无法同步」。
+        const [loadFailure, setLoadFailure] = useState(null);
+        // ★ 这次同步的**真实结果**（写路由回的 status / reason / message）。
+        //   没有它，按钮就只知道「开关开着」→ 会假称「已同步」（真机反馈的那一条）。
+        const [syncOutcome, setSyncOutcome] = useState(null);
+        // ★ 原生目标**现在在不在**（在 → 横幅已经挂着，不该用失败理由盖掉「已同步」）。
+        const [nativeGoal, setNativeGoal] = useState(null);
+        // ★★ 2026-11-06（用户纠正过位置）：「目标已调整」浮窗挂在**输入框上方这条目标横幅**上，
+        //   不是目标契约卡片里。数据不用跨组件传 —— 本组件本来就在请求同一个状态路由，
+        //   响应里就有 revision；记住上次看到的修订号，变大就弹。
+        const [goalToast, setGoalToast] = useState(null);
+
+        useEffect(() => {
+            let cancelled = false;
+            if (sessionId === '') {
+                setNativeSync(null);
+                // 没会话 id → 请求**根本没发出去**（这本身就是最该显示出来的一条）。
+                setLoadFailure({ sessionId: '', url: '', status: 0, error: null, code: '', stage: 'no-session' });
+                return () => { cancelled = true; };
+            }
+            // ★ 取数：**POST + JSON 请求体**（照抄 dsh-context 的写法）——
+            //   没有查询字符串；会话 id 放在请求体里。
+            //   显示用的**实际请求地址**（相对路径在 dsh-app://app/ 下会解析到自定义协议上）。
+            const displayUrl = resolveStateRequestUrl();
+            fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
+                .then((response) => readStateResponse(response))
+                .catch((error) => ({ ok: false, status: 0, data: null, error, code: '', stage: 'request' }))
+                .then((result) => {
+                    if (cancelled) return;
+                    if (!result.ok) {
+                        setNativeSync(null);
+                        setLoadFailure({
+                            sessionId,
+                            url: displayUrl,
+                            status: result.status,
+                            error: result.error,
+                            // ★ 服务端给的错误码（session-not-current / ledger-mismatch …）。
+                            code: result.code,
+                            stage: result.stage,
+                        });
+                        return;
+                    }
+                    setNativeSync(isPlainObject(result.data?.nativeSync) ? result.data.nativeSync : null);
+                    setNativeGoal(isPlainObject(result.data?.nativeGoal) ? result.data.nativeGoal : null);
+                    // ★ 修订号变大 = **本会话**目标被调整过 → 弹浮窗（就在这条横幅旁边）。
+                    //   按 sessionId 各记各的：别的会话改目标，本会话不该弹。
+                    //   只有「本会话之前见过一个非 0 修订号」时才算「变大」，否则首次加载就误弹。
+                    const rev = Number(result.data?.revision ?? 0);
+                    if (Number.isFinite(rev) && rev > 0) {
+                        const seen = goalRevisionBySession.get(sessionId) ?? 0;
+                        if (seen > 0 && rev > seen) {
+                            setGoalToast({ text: `目标已调整（见目标追踪选项卡）`, left: GOAL_TOAST_SECONDS });
+                        }
+                        goalRevisionBySession.set(sessionId, rev);
+                    }
+                    setFailed(false);
+                    setLoadFailure(null);
+                });
+            return () => { cancelled = true; };
+        }, [sessionId]);
+
+        // ★ 浮窗倒计时：3 秒自动关；点「关闭」立刻关（把 goalToast 置空）。
+        //   每次 left 变化都会重跑这个效果，所以一秒一秒地走，走到 0 自己消失。
+        useEffect(() => {
+            if (!goalToast) return undefined;
+            const timer = setTimeout(() => {
+                setGoalToast((prev) => {
+                    if (!prev) return null;
+                    if (Number(prev.left ?? 0) <= 1) return null;
+                    return { ...prev, left: Number(prev.left) - 1 };
+                });
+            }, 1000);
+            return () => clearTimeout(timer);
+        }, [goalToast]);
+
+        // ★ 轻量轮询修订号：目标一旦被调整，就在这条横幅旁弹出「目标已调整」。
+        //   为什么需要它：上面那次取数只在挂载时跑，目标在会话中途被改是看不到的。
+        useEffect(() => {
+            if (sessionId === '') return undefined;
+            let cancelled = false;
+            const tick = () => {
+                fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
+                    .then((response) => readStateResponse(response))
+                    .catch(() => null)
+                    .then((result) => {
+                        if (cancelled || !result || !result.ok) return;
+                        const rev = Number(result.data?.revision ?? 0);
+                        if (Number.isFinite(rev) && rev > 0) {
+                            // ★ 只跟**本会话**上次看到的比：别的会话改目标与本会话无关。
+                            const seen = goalRevisionBySession.get(sessionId) ?? 0;
+                            if (seen > 0 && rev > seen) {
+                                setGoalToast({ text: `目标已调整（见目标追踪选项卡）`, left: GOAL_TOAST_SECONDS });
+                            }
+                            goalRevisionBySession.set(sessionId, rev);
+                        }
+                    });
+            };
+            const timer = setInterval(tick, 2500);
+            return () => { cancelled = true; clearInterval(timer); };
+        }, [sessionId]);
+
+        // ★ 第 4 个参数：取数失败的诊断 → tooltip/aria-label 里带上**原因**。
+        // ★ 第 5 个参数：这次同步的**真实结果**（outcome）+ 原生目标在不在（nativeGoal）
+        //   —— 按钮据此显示真实结果，**不许**只凭开关就写「已同步」。
+        const view = formatSyncButtonState(nativeSync, failed, translate, loadFailure, {
+            outcome: syncOutcome,
+            nativeGoal,
+        });
+
+        const toggle = () => {
+            if (sessionId === '' || busy) return;
+            setBusy(true);
+            const next = !view.enabled;
+            fetch(NATIVE_SYNC_ROUTE_PATH, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId, enabled: next }),
+            })
+                .then((response) => response.json().then((data) => ({ ok: response.ok, data })))
+                .then(({ ok, data }) => {
+                    if (!ok) {
+                        setFailed(true);
+                        return;
+                    }
+                    setFailed(false);
+                    // 写成功 → 就地更新（不整页刷新）。
+                    setNativeSync(isPlainObject(data?.nativeSync) ? data.nativeSync : null);
+                    // ★ 服务端回的真实结果：建成了？跳过了？降级了？为什么？
+                    //   拿到什么显示什么 —— 建不成就显示原因，**不许假称已同步**。
+                    setSyncOutcome(typeof data?.syncStatus === 'string'
+                        ? {
+                            status: data.syncStatus,
+                            reason: String(data.syncReason ?? ''),
+                            message: String(data.syncMessage ?? ''),
+                        }
+                        : null);
+                })
+                .catch(() => {
+                    setFailed(true);
+                })
+                .finally(() => { setBusy(false); });
+        };
+
+        // ★ 「这次没同步成」也用警告色（但**不禁用按钮**：还能再点一次重试）。
+        const style = !view.available || view.failed || view.problem
+            ? offStyle
+            : (view.enabled ? onStyle : buttonStyle);
+        // ★ 行内容器：宽度与居中**全在样式表里**（`.gb-dock-row`，宿主 CSS 变量算宽度）
+        //   —— 内联 style 只留与对齐无关的排版（内联会盖掉类名，所以不许写 width/margin）。
+        //   按钮因此**恒在**输入框卡片的左边缘：面板开合、窗口宽度、祖先层级都不影响。
+        const rowStyle = { ...baseRowStyle };
+        return h('div', {
+            style: rowStyle,
+            className: DOCK_ROW_CLASS,
+            // ★ 机器可读的对齐方式（真机排查用；纯 CSS，不靠量）。
+            'data-align': 'css',
+        },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
+                h('button', {
+                    type: 'button',
+                    // ★ 焦点描边（:focus-visible）走注入的样式表。
+                    className: 'gb-focus',
+                    style,
+                    title: view.tooltip,
+                    // ★ aria-label 随三态变化（含当前状态语义）；图标的语义不重复读给屏幕阅读器。
+                    'aria-label': view.ariaLabel,
+                    'aria-pressed': view.enabled ? 'true' : 'false',
+                    'aria-disabled': (!view.available || busy) ? 'true' : 'false',
+                    // ★ 稳定的三态标识（测试与 DOM 都靠它认状态，不靠颜色）。
+                    'data-state': view.state,
+                    disabled: !view.available || busy,
+                    onClick: toggle,
+                },
+                createSyncIcon(h, view.icon),
+                // ★ 文字可换行：11 个字的按钮在窄面板（< 320px）下不许横向撑破。
+                h('span', {
+                    style: {
+                        whiteSpace: 'normal',
+                        wordBreak: 'break-word',
+                        minWidth: 0,
+                        textAlign: 'left',
+                    },
+                }, view.text)),
+            // ★ 说明行**常驻**在按钮下方（11px 灰字）：不依赖 tooltip ——
+            //   tooltip 要悬停才看得到，用户点完按钮就走了，说明必须一直在。
+            h('div', {
+                style: hintStyle,
+                'data-role': 'sync-hint',
+            }, SYNC_BUTTON_HINT),
+            // ★★「目标已调整」浮窗：贴在**输入框上方这条目标横幅**旁边（用户纠正过的位置），
+            //   3 秒倒计时自动关，也能点「关闭」立刻关。不放定位属性（本仓测试禁止 fixed/absolute）。
+            goalToast ? h('div', {
+                'data-role': 'goal-toast',
+                role: 'status',
+                'aria-live': 'polite',
+                style: {
+                    // ★ 尺寸照抄同一行里的同步按钮（minHeight 26px / padding 0 8px / 圆角 13px / 12px 字），
+                    //   宽度用 100% —— 它已经是 dock 行的直接子元素，所以和上面两行**同宽**。
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    // ★ 不用 space-between：空间不够时它会把三块都挤扁。
+                    //   改成「文字可缩、倒计时与按钮不许缩」的分配（见下面各子元素）。
+                    gap: '8px',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    minHeight: '26px',
+                    padding: '0 8px',
+                    marginTop: '4px',
+                    borderRadius: '13px',
+                    // ★ 浅绿：成功色 14% 混透明（深色主题自动跟着变浅/变深），不用写死颜色。
+                    background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
+                    border: '1px solid var(--dsw-alias-state-success-primary)',
+                    color: 'var(--dsw-alias-label-primary)',
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                    maxWidth: '100%',
+                    // ★ 整条不许换行：换行会把「关闭」挤成上下两个字、还顶出框外。
+                    whiteSpace: 'nowrap',
+                },
+            },
+                // ★ 唯一可压缩的一块：空间不够时先缩这段文字（省略号收尾），按钮永远完整。
+                h('span', {
+                    'data-role': 'goal-toast-text',
+                    style: {
+                        flex: '1 1 auto',
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                    },
+                }, safeText(goalToast.text)),
+                // ★ 倒计时：固定宽度、不许缩、不许折行。
+                h('span', {
+                    'data-role': 'goal-toast-countdown',
+                    style: {
+                        flex: '0 0 auto',
+                        opacity: 0.85,
+                        whiteSpace: 'nowrap',
+                    },
+                }, `${goalToast.left} 秒后关闭`),
+                // ★ 关闭按钮：固定宽度、不许缩、**不许折行**（上一版就是因为折行才竖排的）。
+                h('button', {
+                    type: 'button',
+                    'data-role': 'goal-toast-close',
+                    className: 'gb-focus',
+                    onClick: () => setGoalToast(null),
+                    style: {
+                        flex: '0 0 auto',
+                        whiteSpace: 'nowrap',
+                        wordBreak: 'keep-all',
+                        padding: '2px 8px',
+                        borderRadius: 'var(--dsw-radius-md)',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        background: 'var(--dsw-alias-bg-layer-2)',
+                        color: 'var(--dsw-alias-label-primary)',
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        cursor: 'pointer',
+                    },
+                }, '关闭')) : null));
+    }
+
+    // 兜底：渲染出任何异常都不把原始错误抛给宿主。
+    const FallbackButton = ({ message }) => h('button', {
+        type: 'button',
+        style: offStyle,
+        title: `同步目标按钮渲染失败：${message}`,
+        'aria-label': `同步目标按钮渲染失败：${message}`,
+        'data-state': 'unavailable',
+        disabled: true,
+    }, createSyncIcon(h, 'warn'), h('span', { style: { whiteSpace: 'nowrap' } }, '无法同步'));
+
+    return function GoalSyncButtonWithFallback(props) {
+        try {
+            return h(GoalSyncButton, props);
+        } catch (error) {
+            return h(FallbackButton, { message: safeText(error?.message ?? error) });
+        }
+    };
 }
 
 /**
@@ -232,6 +2868,1794 @@ export function resolveSuggestion(props) {
     return '';
 }
 
+// ── 左侧栏常驻入口（**已删**：2026-11-05 用户拍板） ─────────────────────────
+//
+// ★ 以前这里注册**两处**：`sidebar.panellist`（图标条目，id=dsh-goal-guard-debts）
+//   与 keyed 的 `main`（正文，key=dsh-goal-guard-debts）。
+//   现在**两处都删了**：欠账清单收进「目标追踪」页签内的子页签，
+//   左侧栏不再有「欠账清单」这个条目（顶层只有一个「目标追踪」页签）。
+//   ★ 组件本身（createDebtBoardPanel）**保留**（用例锁着它的行为），
+//     只是**不再注册**到任何插槽 —— 全局视野改由页签里的
+//     「其他会话的欠账」折叠区承担。
+
+/** 欠账清单这一页的名字（左侧栏入口已删；留着给文案与历史记录用）。 */
+export const SIDEBAR_PANEL_LABEL = '未完结事项';
+
+/**
+ * 建「欠账清单」**跨会话**那一页（**全局视图**：所有会话的未清欠账）。
+ *
+ * ★ 2026-11-05：左侧栏那条入口**已删**（用户拍板：欠账清单进「目标追踪」页签的
+ *   子页签，不再占左侧栏一个位置）。这个组件**保留**（还有用例锁着它的行为），
+ *   但**不再注册**到任何插槽 —— 全局视野改由页签里的「其他会话的欠账」折叠区承担。
+ *
+ * ★ 能力与页签版**完全一致**（共用共享件：postDebtWrite / createDebtAddForm /
+ *   createDebtWaiveControls / createDebtWaivedList）—— 两边不会分叉。
+ *
+ * ★ 写回**按那一行自己的会话**发（不猜是哪场会话）：跨会话的这一页尤其重要 ——
+ *   把 A 会话的欠账写到 B 会话去，就是把账记错地方。
+ *
+ * @param {any} React 宿主提供的 React。
+ * @returns {(props: any) => any} 页面组件。
+ */
+export function createDebtBoardPanel(React) {
+    const h = React.createElement;
+    const { useEffect, useState } = React;
+    const pageStyle = {
+        boxSizing: 'border-box',
+        width: '100%',
+        minWidth: '0',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '12px',
+        padding: '14px 14px 28px',
+        fontFamily: 'var(--dsw-font-family)',
+        fontSize: '13px',
+        lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)',
+    };
+    const cardStyle = {
+        boxSizing: 'border-box',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: '10px',
+        background: 'var(--dsw-alias-bg-module-platform)',
+        padding: '12px 14px',
+        minWidth: '0',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+    };
+    const titleStyle = {
+        margin: 0,
+        fontSize: '14px',
+        fontWeight: '500',
+        lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)',
+    };
+    const noteStyle = {
+        margin: 0,
+        fontSize: '12px',
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-tertiary)',
+    };
+    const emptyStyle = {
+        border: '1px dashed var(--dsw-alias-border-l1)',
+        borderRadius: '12px',
+        padding: '32px 16px',
+        textAlign: 'center',
+        color: 'var(--dsw-alias-label-tertiary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+    };
+
+    function DebtBoard(props) {
+        const currentSession = typeof props?.sessionId === 'string' ? props.sessionId : '';
+        // ★ 钩子顺序**不要改**（用例按顺序喂状态）：
+        //   rows / waivedRows / notice / tick / settlingKey / rowErrors / waiveReasons / draft / targetSession
+        const [rows, setRows] = useState([]);
+        const [waivedRows, setWaivedRows] = useState([]);
+        const [notice, setNotice] = useState('');
+        const [tick, setTick] = useState(0);
+        const [settlingKey, setSettlingKey] = useState('');
+        const [rowErrors, setRowErrors] = useState({});
+        const [waiveReasons, setWaiveReasons] = useState({});
+        const [draft, setDraft] = useState({ type: 'promise', content: '', evidence: '', dueHint: '' });
+        const [targetSession, setTargetSession] = useState('');
+        // ★ 理由的**实时副本**（ref）：点「不追究了」那一刻读到的一定是用户刚输入的那句。
+        const reasonsRef = typeof React.useRef === 'function' ? React.useRef({}) : { current: {} };
+
+        /**
+         * 一行的**键**（会话 + id）：跨会话时两条欠账可能同 id。
+         * @param {object} row 那一行。
+         * @returns {string}
+         */
+        const rowKeyOf = (row) => `${safeText(row?.sessionId)}|${safeText(row?.id)}`;
+        /**
+         * 某一行当前的失败原因（没有就是空串）。
+         * @param {string} key 行的键。
+         * @returns {string}
+         */
+        const rowErrorOf = (key) => (typeof rowErrors[key] === 'string' ? rowErrors[key] : '');
+
+        useEffect(() => {
+            let cancelled = false;
+            fetch(DEBTS_ROUTE_PATH, { method: 'GET', headers: { 'content-type': 'application/json' } })
+                .then((response) => (response && response.ok === true ? response.json() : { ok: false }))
+                .then((data) => {
+                    if (cancelled) return;
+                    if (data?.ok !== true) {
+                        setNotice('读不到未完结事项（服务端没返回数据）');
+                        return;
+                    }
+                    setRows(formatDebtRows(Array.isArray(data?.debts) ? data.debts : []));
+                    setWaivedRows(formatWaivedDebtRows(Array.isArray(data?.waived) ? data.waived : []));
+                })
+                .catch((error) => {
+                    if (cancelled) return;
+                    setNotice(`读不到未完结事项：${safeText(error?.message ?? error)}`);
+                });
+            return () => { cancelled = true; };
+        }, [tick]);
+
+        /**
+         * 写欠账（**唯一出口**）：失败一定带一句中文原因（显示在那一行上）。
+         * @param {string} target 写给哪场会话。
+         * @param {object} action 动作。
+         * @param {string} rowKey 出错时要写到哪一行。
+         * @returns {Promise<{ok: boolean, reason: string}>}
+         */
+        const writeDebt = async (target, action, rowKey = '') => {
+            const result = await postDebtWrite(target, action);
+            if (!result.ok) {
+                setNotice(result.reason);
+                if (rowKey !== '') {
+                    setRowErrors((prev) => ({ ...prev, [rowKey]: result.reason }));
+                }
+                return result;
+            }
+            setNotice(action?.op === 'add' ? '已记一条欠账' : '已完结');
+            setTick((value) => value + 1);
+            return result;
+        };
+        /**
+         * 勾掉一条欠账（写回**那一行自己的**会话）。
+         * @param {object} row 那一行。
+         * @returns {Promise<void>}
+         */
+        const settle = async (row) => {
+            const key = rowKeyOf(row);
+            setSettlingKey(key);
+            setRowErrors((prev) => ({ ...prev, [key]: '' }));
+            await writeDebt(safeText(row?.sessionId), { op: 'settle', id: safeText(row?.id), how: 'done' }, key);
+            setSettlingKey('');
+        };
+        /**
+         * 豁免一条欠账（理由用用户自己写的那句，可以为空）。
+         * @param {object} row 那一行。
+         * @param {string} reason 理由。
+         * @returns {Promise<void>}
+         */
+        const waive = async (row, reason) => {
+            const key = rowKeyOf(row);
+            setRowErrors((prev) => ({ ...prev, [key]: '' }));
+            await writeDebt(safeText(row?.sessionId), {
+                op: 'settle',
+                id: safeText(row?.id),
+                how: 'waive',
+                why: typeof reason === 'string' ? reason.trim() : '',
+            }, key);
+        };
+        /**
+         * 撤销豁免（写回**那一行自己的**会话）。
+         * @param {object} item 已豁免的那一条。
+         * @returns {Promise<void>}
+         */
+        const reopen = async (item) => {
+            const key = rowKeyOf(item);
+            setSettlingKey(key);
+            setRowErrors((prev) => ({ ...prev, [key]: '' }));
+            await writeDebt(safeText(item?.sessionId), {
+                op: 'settle',
+                id: safeText(item?.id),
+                how: 'reopen',
+            }, key);
+            setSettlingKey('');
+        };
+        /**
+         * 新增一条欠账（证据必填；挂到选中的那场会话，默认当前会话）。
+         * @returns {Promise<void>}
+         */
+        const add = async () => {
+            if (draft.content.trim() === '' || draft.evidence.trim() === '') {
+                setNotice('内容与证据都要填（证据 = 在哪里能核对）');
+                return;
+            }
+            const target = targetSession.trim() !== '' ? targetSession.trim() : currentSession;
+            const result = await writeDebt(target, {
+                op: 'add',
+                type: draft.type,
+                content: draft.content.trim(),
+                evidence: draft.evidence.trim(),
+                dueHint: draft.dueHint.trim(),
+            });
+            if (result.ok) setDraft({ type: draft.type, content: '', evidence: '', dueHint: '' });
+        };
+        /**
+         * 读这一行**当前**的理由（实时副本优先；没有就用状态里那一份）。
+         * @param {string} key 行的键。
+         * @returns {string}
+         */
+        const readReasonOf = (key) => {
+            const live = reasonsRef.current?.[key];
+            if (typeof live === 'string') return live;
+            const fromState = waiveReasons[key];
+            return typeof fromState === 'string' ? fromState : '';
+        };
+        /**
+         * 记下用户刚输入的理由（状态 + 实时副本）。
+         * @param {string} key 行的键。
+         * @param {string} value 理由。
+         */
+        const rememberReason = (key, value) => {
+            reasonsRef.current = { ...reasonsRef.current, [key]: value };
+            setWaiveReasons((prev) => ({ ...prev, [key]: value }));
+        };
+
+        // ★ 新增一条可以挂到哪场会话：当前会话 + 清单里出现过的那些。
+        const sessionOptions = [];
+        const seenSessions = new Set();
+        const pushSession = (id, label) => {
+            const key = safeText(id);
+            if (key === '' || seenSessions.has(key)) return;
+            seenSessions.add(key);
+            sessionOptions.push({ id: key, label: safeText(label) || key });
+        };
+        pushSession(currentSession, '本会话');
+        for (const row of rows) pushSession(safeText(row?.sessionId), `会话 ${safeText(row?.sessionId)}`);
+
+        return h('div', { className: 'gb-page', 'data-role': 'debt-board', style: pageStyle },
+            h('div', { 'data-role': 'debt-board-card', className: 'gb-card', style: cardStyle },
+                h('h2', { style: titleStyle }, '未完结事项（一览）'),
+                h('p', { style: noteStyle },
+                    '所有会话的未清欠账（已完结的不显示）· 欠了超过 24 小时标黄、超过 72 小时标红'),
+                rows.length === 0
+                    ? h('div', { style: emptyStyle }, '现在没有未清的欠账。')
+                    : h('div', {
+                        'data-role': 'debt-board-list',
+                        style: { display: 'flex', flexDirection: 'column', minWidth: '0' },
+                    },
+                        ...rows.map((row) => {
+                            const key = rowKeyOf(row);
+                            const [reasonInput, waiveButton] = createDebtWaiveControls(React, {
+                                reason: typeof waiveReasons[key] === 'string' ? waiveReasons[key] : '',
+                                onReasonChange: (value) => { rememberReason(key, value); },
+                                readReason: () => readReasonOf(key),
+                                onWaive: (reason) => waive(row, reason),
+                                onError: (message) => {
+                                    setNotice(message);
+                                    setRowErrors((prev) => ({ ...prev, [key]: message }));
+                                },
+                                ariaLabel: `不追究这条欠账：${safeText(row.content)}`,
+                            });
+                            return h('div', {
+                                key,
+                                'data-role': 'debt-board-row',
+                                className: 'gb-row',
+                                style: DEBT_ROW_STYLE,
+                            },
+                                h('input', {
+                                    'data-role': 'debt-board-settle',
+                                    type: 'checkbox',
+                                    // ★ 受控：只有**写回期间**才是勾上的 → 失败自动弹回原状。
+                                    checked: settlingKey === key,
+                                    'aria-label': `结清这条欠账（可撤销）：${safeText(row.content)}`,
+                                    onChange: () => { void settle(row); },
+                                    style: { margin: '0', accentColor: 'var(--dsw-alias-state-success-primary)' },
+                                }),
+                                h('span', { style: DEBT_CHIP_STYLE }, row.typeLabel),
+                                h('span', {
+                                    'data-role': 'debt-board-session',
+                                    style: {
+                                        color: 'var(--dsw-alias-label-tertiary)',
+                                        fontSize: '11px',
+                                        lineHeight: '16px',
+                                        whiteSpace: 'nowrap',
+                                    },
+                                }, `会话 ${safeText(row.sessionId)}`),
+                                reasonInput,
+                                waiveButton,
+                                h('span', {
+                                    style: {
+                                        flex: '1 1 200px',
+                                        minWidth: '0',
+                                        color: 'var(--dsw-alias-label-primary)',
+                                        fontSize: '13px',
+                                        lineHeight: '20px',
+                                        overflowWrap: 'anywhere',
+                                    },
+                                }, row.content),
+                                h('span', {
+                                    style: {
+                                        color: row.severity === 'error'
+                                            ? 'var(--dsw-alias-state-error-primary)'
+                                            : (row.severity === 'warn'
+                                                ? 'var(--dsw-alias-state-warn-primary)'
+                                                : 'var(--dsw-alias-label-secondary)'),
+                                        fontSize: '12px',
+                                        fontWeight: '500',
+                                        lineHeight: '18px',
+                                        whiteSpace: 'nowrap',
+                                    },
+                                }, `已欠 ${row.ageText}`),
+                                h('span', {
+                                    style: {
+                                        flex: '1 1 160px',
+                                        minWidth: '0',
+                                        color: 'var(--dsw-alias-label-tertiary)',
+                                        fontSize: '12px',
+                                        lineHeight: '18px',
+                                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                                        overflowWrap: 'anywhere',
+                                    },
+                                }, row.evidence),
+                                // ★ 失败原因**就地**显示在那一行（不弹窗、不改行布局）。
+                                rowErrorOf(key) === ''
+                                    ? null
+                                    : h('span', {
+                                        'data-role': 'debt-board-row-error',
+                                        style: DEBT_ERROR_STYLE,
+                                    }, `清不掉：${rowErrorOf(key)}`));
+                        })),
+                // ── 已豁免的欠账（谁豁免的 / 什么时候 / 为什么 + 撤销豁免）────────
+                createDebtWaivedList(React, {
+                    items: waivedRows,
+                    onReopen: (item) => reopen(item),
+                    onError: (message) => setNotice(message),
+                }),
+                // ── 新增一条欠账（**证据必填**；可选挂到哪场会话） ────────────────
+                createDebtAddForm(React, {
+                    draft,
+                    onDraftChange: (next) => setDraft(next),
+                    onSubmit: () => { void add(); },
+                    sessionOptions,
+                    sessionId: targetSession !== '' ? targetSession : currentSession,
+                    onSessionChange: (value) => setTargetSession(value),
+                }),
+                h('div', { style: noteStyle },
+                    '证据必填：写清这条欠账在哪里能核对。临时文件类的欠账要确认真删掉了才能勾。'),
+                notice !== ''
+                    ? h('div', { 'data-role': 'debt-board-notice', style: noteStyle }, notice)
+                    : null));
+    }
+
+    return DebtBoard;
+}
+
+// ── 勾选 = 结清（GitHub Issues 的 Closed 模型） ──────────────────────────────
+//
+// ★ 用户真机反馈（2026-11-05）：「每一个清单前面的打勾是直接清理掉的意思，
+//   我以为是勾选的批量操作，然后勾了就直接清理掉找不回来了」——
+//   勾 = **结清**（不是「勾掉就没了」）：结清后条目进「已完结」区，
+//   可搜、可重开，并且刚勾完还有 **5 秒撤销**（误触能还原）。
+//
+// ★ KDE 人机界面指南说得对：复选框是**选择**语义，不该直接执行动作 ——
+//   所以面板上把「勾 = 结清」写清楚，消掉「勾选是批量选择」的歧义。
+
+/** 撤销条在屏幕上停留多久（毫秒）：5 秒。 */
+export const UNDO_WINDOW_MS = 5000;
+
+/** 「全部不追究」批量豁免写进账本的理由（**留痕**：谁 / 什么时候 / 为什么）。 */
+export const BULK_WAIVE_REASON = '用户在面板上点「全部不追究」确认（批量豁免）';
+
+/** 谁结清的：账本条目上的 `by`（用户 / 模型 / 自动）→ 中文。 */
+export const DEBT_SETTLED_BY_LABELS = Object.freeze({
+    user: '用户',
+    model: '模型',
+    auto: '自动',
+});
+
+/**
+ * 一次写回之后的**回执文案**（按动作给话，别一律说「已清账」）。
+ *
+ * @param {object} action 写回动作。
+ * @returns {string}
+ */
+export function debtActionNotice(action) {
+    const how = safeText(action?.how);
+    if (action?.op === 'add') return '已记一条欠账';
+    if (how === 'reopen') return '已重开（回到未清）';
+    if (how === 'waive') return '已不追究（进已豁免）';
+    if (how === 'doing') return '已标记为在做';
+    return '已结清（进已完结）';
+}
+
+/**
+ * 把「已完结」的欠账整理成面板能显示的行（**纯函数**：好单测）。
+ *
+ * ★ 只收**结清**的（`settleHow === 'done'`）：**豁免**的另有一区（「已豁免」）——
+ *   两件事分开，用户一眼知道「这条是干完了」还是「这条我认了」。
+ *
+ * ★ 排序：**后结清的排最前面**（按结清时间倒序）—— 用户明确要求的
+ *   （参考 GitHub Issues：最近关闭的排最前）。
+ *
+ * @param {any[]} debts 服务端给的欠账清单（含已结清的）。
+ * @returns {Array<object>}
+ */
+export function formatClosedDebtRows(debts) {
+    const list = Array.isArray(debts) ? debts : [];
+    const rows = [];
+    for (const debt of list) {
+        if (!isPlainObject(debt)) continue;
+        const id = safeText(debt.id);
+        if (id === '') continue;
+        if (safeText(debt.status) !== 'done') continue;
+        // ★ 豁免的（waive）不进「已完结」——它有自己的分区（要留痕、可撤销）。
+        if (safeText(debt.settleHow) !== 'done') continue;
+        const settledAt = Number(debt.settledAt) || 0;
+        const settledBy = safeText(debt.settledBy);
+        rows.push({
+            id,
+            sessionId: safeText(debt.sessionId),
+            type: safeText(debt.type),
+            typeLabel: DEBT_KIND_LABELS[safeText(debt.type)] ?? '欠账',
+            content: safeText(debt.content),
+            evidence: safeText(debt.evidence),
+            settledAt,
+            settledAtText: formatEntryTime(settledAt),
+            settledBy,
+            settledByLabel: DEBT_SETTLED_BY_LABELS[settledBy] ?? '未知',
+            reason: safeText(debt.settleReason),
+        });
+    }
+    // ★ 后结清的排最前面（同一时刻按 id 倒序兜底，保证顺序是确定的）。
+    rows.sort((a, b) => (b.settledAt - a.settledAt) || (b.id < a.id ? -1 : (b.id > a.id ? 1 : 0)));
+    return rows;
+}
+
+/**
+ * 按关键词筛「已完结」的那些（**大小写不敏感**，搜内容 / 证据 / 原因）。
+ *
+ * @param {any[]} rows formatClosedDebtRows 的结果。
+ * @param {string} keyword 关键词（空串 = 全列）。
+ * @returns {any[]}
+ */
+export function filterClosedDebtRows(rows, keyword) {
+    const list = Array.isArray(rows) ? rows : [];
+    const text = typeof keyword === 'string' ? keyword.trim().toLowerCase() : '';
+    if (text === '') return [...list];
+    return list.filter((row) => [row?.content, row?.evidence, row?.reason].some((field) => (
+        safeText(field).toLowerCase().includes(text)
+    )));
+}
+
+/**
+ * 建「已完结」分区（**共享件**）：折叠头（带条数）+ 搜索框 + **带表头的表格** + 「重开」。
+ *
+ * ★ 表头 6 列：**结清时间 / 类型 / 事项 / 谁结清的 / 理由 / 重开**
+ *   （用户拍板：已完结也要表格化 —— 「不然每一列是什么意思都要想一下」）。
+ * ★ 「事项」格：主文本 + 下面一行灰色小字写证据（长路径换行，不撑宽表格）。
+ * ★ 排序：后结清的排最前（按结清时间倒序）。
+ * ★ 搜索无结果 → **明确空态**（不许空白一片让人以为坏了）。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {{rows?: any[], keyword?: string, currentSessionId?: string, open?: boolean, onToggle?: Function, onKeywordChange?: Function, onReopen?: Function, onError?: Function}} input
+ * @returns {any|null} React 元素（data-role = 'debt-closed'）或 null（没有已完结的）。
+ */
+export function createDebtClosedList(React, input = {}) {
+    const h = React.createElement;
+    const source = isPlainObject(input) ? input : {};
+    const rows = Array.isArray(source.rows) ? source.rows : [];
+    if (rows.length === 0) return null;
+    const keyword = safeText(source.keyword);
+    const open = source.open === true;
+    const currentSessionId = safeText(source.currentSessionId);
+    const visible = filterClosedDebtRows(rows, keyword);
+    const report = (error) => {
+        if (typeof source.onError === 'function') {
+            source.onError(`重开失败：${safeText(error?.message ?? error)}`);
+        }
+    };
+    return h('div', {
+        'data-role': 'debt-closed',
+        style: {
+            marginTop: '4px',
+            paddingTop: '8px',
+            borderTop: '1px solid var(--dsw-alias-border-l1)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            minWidth: '0',
+        },
+    },
+        h('div', {
+            style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: '0' },
+        },
+            h('button', {
+                'data-role': 'debt-closed-toggle',
+                type: 'button',
+                className: 'gb-focus',
+                'aria-expanded': open ? 'true' : 'false',
+                onClick: () => {
+                    if (typeof source.onToggle === 'function') source.onToggle();
+                },
+                style: {
+                    padding: '3px 12px',
+                    borderRadius: '999px',
+                    border: '1px solid var(--dsw-alias-border-l2)',
+                    background: 'transparent',
+                    color: 'var(--dsw-alias-label-secondary)',
+                    fontSize: '12px',
+                    fontWeight: '500',
+                    lineHeight: '18px',
+                    cursor: 'pointer',
+                },
+            }, open ? `收起已完结（${rows.length} 条）` : `已完结（${rows.length} 条，可展开）`),
+            open
+                ? h('input', {
+                    'data-role': 'debt-closed-search',
+                    className: 'gb-focus',
+                    type: 'text',
+                    placeholder: '搜索已完结的事项（内容 / 证据 / 理由）',
+                    value: keyword,
+                    onChange: (event) => {
+                        if (typeof source.onKeywordChange === 'function') {
+                            source.onKeywordChange(safeText(event?.target?.value));
+                        }
+                    },
+                    style: { ...DEBT_INPUT_STYLE, flex: '1 1 200px' },
+                })
+                : null),
+        open
+            ? (visible.length === 0
+                ? h('div', {
+                    'data-role': 'debt-closed-empty',
+                    style: { ...DEBT_NOTE_STYLE },
+                }, keyword === '' ? '还没有已完结的事项。' : `没有匹配「${keyword}」的已完结欠账。`)
+                : h('div', {
+                    'data-role': 'debt-closed-list',
+                    style: { display: 'flex', flexDirection: 'column', minWidth: '0' },
+                },
+                    // ── 表头（6 列） ──────────────────────────────────────────────
+                    h('div', {
+                        'data-role': 'debt-closed-head',
+                        role: 'row',
+                        style: {
+                            display: 'grid',
+                            gridTemplateColumns: CLOSED_TABLE_TEMPLATE,
+                            columnGap: '8px',
+                            minWidth: '0',
+                        },
+                    },
+                        h('div', { role: 'columnheader', style: DEBT_TABLE_HEAD_CELL }, '结清时间'),
+                        h('div', { role: 'columnheader', style: DEBT_TABLE_HEAD_CELL }, '类型'),
+                        h('div', { role: 'columnheader', style: DEBT_TABLE_HEAD_CELL }, '事项'),
+                        h('div', { role: 'columnheader', style: DEBT_TABLE_HEAD_CELL }, '谁结清的'),
+                        h('div', { role: 'columnheader', style: DEBT_TABLE_HEAD_CELL }, '理由'),
+                        h('div', { role: 'columnheader', style: DEBT_TABLE_HEAD_CELL }, '重开')),
+                    // ── 表体 ─────────────────────────────────────────────────────
+                    ...visible.map((row) => h('div', {
+                        key: row.id,
+                        'data-role': 'debt-closed-row',
+                        role: 'row',
+                        className: 'gb-row',
+                        style: {
+                            display: 'grid',
+                            gridTemplateColumns: CLOSED_TABLE_TEMPLATE,
+                            columnGap: '8px',
+                            alignItems: 'start',
+                            minWidth: '0',
+                            borderBottom: '1px solid var(--dsw-alias-border-l1)',
+                        },
+                    },
+                        h('div', { role: 'cell', 'data-role': 'debt-closed-at', style: DEBT_TABLE_CELL }, row.settledAtText),
+                        h('div', { role: 'cell', 'data-role': 'debt-closed-type', style: DEBT_TABLE_CELL },
+                            h('span', { style: DEBT_CHIP_STYLE }, row.typeLabel)),
+                        h('div', { role: 'cell', 'data-role': 'debt-closed-content', style: DEBT_TABLE_CELL },
+                            // ★ 别的会话结清的 → 标明属于哪场会话（别混在本会话里）。
+                            (currentSessionId !== '' && safeText(row.sessionId) !== '' && safeText(row.sessionId) !== currentSessionId)
+                                ? h('div', { 'data-role': 'debt-closed-session', style: DEBT_TABLE_SUBTEXT }, `会话 ${safeText(row.sessionId)}`)
+                                : null,
+                            h('div', { style: { textDecoration: 'line-through', color: 'var(--dsw-alias-label-tertiary)' } }, row.content),
+                            h('div', { 'data-role': 'debt-closed-evidence', style: DEBT_TABLE_SUBTEXT }, row.evidence)),
+                        h('div', { role: 'cell', 'data-role': 'debt-closed-by', style: { ...DEBT_TABLE_CELL, fontSize: '12px', lineHeight: '20px' } }, `${row.settledByLabel}结清`),
+                        h('div', { role: 'cell', 'data-role': 'debt-closed-reason', style: { ...DEBT_TABLE_CELL, fontSize: '12px', lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, row.reason === '' ? '（没写理由）' : row.reason),
+                        h('div', { role: 'cell', style: DEBT_TABLE_CELL },
+                            h('button', {
+                                'data-role': 'debt-closed-reopen',
+                                type: 'button',
+                                className: 'gb-focus',
+                                'aria-label': `恢复这条欠账（重开）：${row.content}`,
+                                title: '恢复这条欠账（写 reopen，账本里不删历史）',
+                                onClick: () => {
+                                    let result;
+                                    try {
+                                        result = typeof source.onReopen === 'function' ? source.onReopen(row) : undefined;
+                                    } catch (error) {
+                                        report(error);
+                                        return;
+                                    }
+                                    if (result && typeof result.then === 'function') {
+                                        result.then(null, (error) => { report(error); });
+                                    }
+                                },
+                                style: DEBT_SMALL_BUTTON_STYLE,
+                            }, '重开'))))))
+            : null);
+}
+
+/**
+ * 建「不追究」的**小窗**（**共享件**）：写理由（可留空）→ 确认才写回；取消一条不动。
+ *
+ * ★ 用户拍板：操作列只有一个「不追究」按钮，**点了弹小窗写理由** ——
+ *   表格里**不再有**内联的理由输入框（每行一个输入框把表格搞得很难看）。
+ * ★ 小窗放在卡片顶部（**确认层**，不是浮层）：不用绝对定位，窄面板也不会跑偏。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {{row?: object|null, reason?: string, onReasonChange?: Function, onCancel?: Function, onConfirm?: Function, busy?: boolean}} input
+ * @returns {any|null} React 元素（data-role = 'debt-waive-dialog'）或 null（没有目标）。
+ */
+export function createDebtWaiveDialog(React, input = {}) {
+    const h = React.createElement;
+    const source = isPlainObject(input) ? input : {};
+    const row = isPlainObject(source.row) ? source.row : null;
+    if (row === null) return null;
+    const reason = safeText(source.reason);
+    const busy = source.busy === true;
+    return h('div', {
+        'data-role': 'debt-waive-dialog',
+        role: 'dialog',
+        'aria-label': '不追究这条事项',
+        style: {
+            padding: '10px',
+            borderRadius: 'var(--dsw-radius-md)',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            minWidth: '0',
+        },
+    },
+        h('div', {
+            'data-role': 'debt-waive-dialog-title',
+            style: {
+                color: 'var(--dsw-alias-label-primary)',
+                fontSize: '13px',
+                fontWeight: '500',
+                lineHeight: '20px',
+            },
+        }, '不追究这条事项'),
+        h('div', { style: { ...DEBT_NOTE_STYLE } }, `「${safeText(row.content)}」`),
+        h('div', { style: { ...DEBT_NOTE_STYLE } }, '写清为什么（可以留空）；确认后这条进「已豁免」，随时能撤销。'),
+        h('input', {
+            'data-role': 'debt-waive-reason',
+            className: 'gb-focus',
+            type: 'text',
+            placeholder: '不追究的理由（可留空）',
+            value: reason,
+            onChange: (event) => {
+                if (typeof source.onReasonChange === 'function') {
+                    source.onReasonChange(safeText(event?.target?.value));
+                }
+            },
+            style: { ...DEBT_INPUT_STYLE, flex: 'none', width: '100%' },
+        }),
+        h('div', {
+            style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' },
+        },
+            h('button', {
+                'data-role': 'debt-waive-confirm',
+                type: 'button',
+                className: 'gb-focus',
+                disabled: busy,
+                onClick: () => {
+                    if (typeof source.onConfirm === 'function') source.onConfirm(reason);
+                },
+                style: DEBT_BUTTON_STYLE,
+            }, '确认不追究'),
+            h('button', {
+                'data-role': 'debt-waive-cancel',
+                type: 'button',
+                className: 'gb-focus',
+                disabled: busy,
+                onClick: () => {
+                    if (typeof source.onCancel === 'function') source.onCancel();
+                },
+                style: DEBT_BUTTON_STYLE,
+            }, '取消'),
+            busy
+                ? h('span', { style: { ...DEBT_NOTE_STYLE } }, '正在写回…')
+                : null));
+}
+
+/**
+ * 建顶部那条「撤销」提示条（**共享件**）：刚结清 1 条，5 秒内能撤销。
+ *
+ * ★ 为什么要有：勾选 = 结清是**立即生效**的动作，误触必须有反悔机会
+ *   （待办应用缺「撤销」被当 bug 报）。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {{text?: string, onUndo?: Function, onDismiss?: Function}} input
+ * @returns {any|null} React 元素（data-role = 'debt-undo'）或 null（没有可撤销的）。
+ */
+export function createDebtUndoBar(React, input = {}) {
+    const h = React.createElement;
+    const source = isPlainObject(input) ? input : {};
+    const text = safeText(source.text);
+    if (text === '') return null;
+    return h('div', {
+        'data-role': 'debt-undo',
+        style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            minWidth: '0',
+            padding: '6px 10px',
+            borderRadius: 'var(--dsw-radius-md)',
+            border: '1px solid var(--dsw-alias-state-success-primary)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+        },
+    },
+        h('span', {
+            'data-role': 'debt-undo-text',
+            style: {
+                flex: '1 1 160px',
+                minWidth: '0',
+                color: 'var(--dsw-alias-label-primary)',
+                fontSize: '12px',
+                lineHeight: '18px',
+                overflowWrap: 'anywhere',
+            },
+        }, `${text}（5 秒内可撤销）`),
+        h('button', {
+            'data-role': 'debt-undo-button',
+            type: 'button',
+            className: 'gb-focus',
+            onClick: () => {
+                if (typeof source.onUndo === 'function') source.onUndo();
+            },
+            style: DEBT_SMALL_BUTTON_STYLE,
+        }, '撤销'),
+        h('button', {
+            'data-role': 'debt-undo-dismiss',
+            type: 'button',
+            className: 'gb-focus',
+            onClick: () => {
+                if (typeof source.onDismiss === 'function') source.onDismiss();
+            },
+            style: DEBT_SMALL_BUTTON_STYLE,
+        }, '知道了'));
+}
+
+/**
+ * 建「全部不追究」的**二次确认层**（**共享件**）。
+ *
+ * ★ 为什么要二次确认（用户明确要求）：一次动 N 条账，是**不可逆的批量动作**
+ *   —— 不确认就执行，误点一次就等于把一堆欠账全豁免了。
+ *   确认层必须写清：**将动几条** + **前几条是什么** + 危险色确认 + 取消。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {{count?: number, rows?: any[], onCancel?: Function, onConfirm?: Function}} input
+ * @returns {any} React 元素（data-role = 'debt-bulk-confirm'）。
+ */
+export function createDebtBulkWaiveConfirm(React, input = {}) {
+    const h = React.createElement;
+    const source = isPlainObject(input) ? input : {};
+    const rows = Array.isArray(source.rows) ? source.rows : [];
+    const count = Number.isFinite(Number(source.count)) ? Number(source.count) : rows.length;
+    const preview = rows.slice(0, 3);
+    return h('div', {
+        'data-role': 'debt-bulk-confirm',
+        style: {
+            padding: '10px',
+            borderRadius: 'var(--dsw-radius-md)',
+            border: '1px solid var(--dsw-alias-state-error-primary)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            minWidth: '0',
+        },
+    },
+        h('div', {
+            'data-role': 'debt-bulk-title',
+            style: {
+                color: 'var(--dsw-alias-state-error-primary)',
+                fontSize: '13px',
+                fontWeight: '500',
+                lineHeight: '20px',
+            },
+        }, `将把 ${count} 条全部标记为不追究`),
+        h('div', { style: { ...DEBT_NOTE_STYLE } },
+            '这些欠账会离开未清清单（账本里留痕：谁、什么时候、为什么），之后仍可撤销。'),
+        ...preview.map((row, index) => h('div', {
+            key: safeText(row?.id) || String(index),
+            'data-role': 'debt-bulk-item',
+            style: {
+                color: 'var(--dsw-alias-label-secondary)',
+                fontSize: '12px',
+                lineHeight: '18px',
+                overflowWrap: 'anywhere',
+            },
+        }, `${index + 1}. ${safeText(row?.content)}`)),
+        count > preview.length
+            ? h('div', { style: { ...DEBT_NOTE_STYLE } }, `…… 还有 ${count - preview.length} 条`)
+            : null,
+        h('div', {
+            style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '2px' },
+        },
+            h('button', {
+                'data-role': 'debt-bulk-cancel',
+                type: 'button',
+                className: 'gb-focus',
+                onClick: () => {
+                    if (typeof source.onCancel === 'function') source.onCancel();
+                },
+                style: DEBT_BUTTON_STYLE,
+            }, '取消'),
+            h('button', {
+                'data-role': 'debt-bulk-confirm-submit',
+                type: 'button',
+                className: 'gb-focus',
+                onClick: () => {
+                    if (typeof source.onConfirm === 'function') source.onConfirm();
+                },
+                style: {
+                    ...DEBT_BUTTON_STYLE,
+                    borderColor: 'var(--dsw-alias-state-error-primary)',
+                    color: 'var(--dsw-alias-state-error-primary)',
+                },
+            }, '确认全部不追究')));
+}
+
+/**
+ * 建「本会话未完结事项」卡片组件（**独立组件**：自己的钩子自己挂）。
+ *
+ * ★ 为什么要独立成一个组件：主面板的钩子是**按顺序**被单测里的假 React 喂状态的
+ *   （多挂一个就全错位）—— 所以这个卡片的状态全部挂在**自己**身上，
+ *   主面板一个钩子都不多挂。
+ *
+ * ★★ 用户真机反馈后定的形态（2026-11-05）：
+ *   ① 「欠账清单」这个名字容易跟 API 账单混 → 改名「**本会话未完结事项**」；
+ *   ② 「格式有点乱，每一列是什么意思都要想一下」→ 未完结清单改成**带表头的表格**
+ *      （5 列：类型 / 事项 / 产生时间 / 已欠多久 / 操作；行首保留结清勾选框）；
+ *   ③ 「勾了直接清理掉找不回来，误触没有反悔机会」→ 勾 = **结清**，进「已完结」
+ *      （可搜可重开）+ 5 秒撤销条；
+ *   ④ 「不追究」改成**点按钮弹小窗写理由**（表格里不再有内联理由输入框）。
+ *
+ * ★★★ 真机教训（「不追究了」点了没反应）：根因是**写回用错了会话 id** ——
+ *   面板拿到的欠账行里 `sessionId` 可能是**空串**，写回函数提前 return →
+ *   **一个请求都没发出去**，界面既没报错也没变化。两道防线：① 取不到就**回落到
+ *   本会话**；② 任何一步失败 → **把中文原因显示在那一行上**（不许静默无反应）。
+ *
+ * @param {any} React 宿主提供的 React。
+ * @returns {(props: {debts?: any[], waived?: any[], blocks?: any[], sessionId?: string, onChanged?: () => void}) => any} 组件。
+ */
+export function createDebtCardSection(React) {
+    const h = React.createElement;
+    const { useEffect, useState } = React;
+    const cardStyle = {
+        boxSizing: 'border-box',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: '10px',
+        background: 'var(--dsw-alias-bg-module-platform)',
+        padding: '12px 14px',
+        minWidth: '0',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+    };
+    const titleStyle = {
+        margin: 0,
+        fontSize: '14px',
+        fontWeight: '500',
+        lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)',
+    };
+    const descStyle = {
+        margin: '2px 0 0',
+        fontSize: '12px',
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-tertiary)',
+    };
+    const emptyStyle = {
+        border: '1px dashed var(--dsw-alias-border-l1)',
+        borderRadius: '12px',
+        padding: '32px 16px',
+        textAlign: 'center',
+        color: 'var(--dsw-alias-label-tertiary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+    };
+    const severityColor = (severity) => {
+        if (severity === 'error') return 'var(--dsw-alias-state-error-primary)';
+        if (severity === 'warn') return 'var(--dsw-alias-state-warn-primary)';
+        return 'var(--dsw-alias-label-secondary)';
+    };
+
+    /**
+     * 本会话未完结事项（面板「本会话未完结事项」子页的正文）。
+     *
+     * @param {{debts?: any[], waived?: any[], blocks?: any[], sessionId?: string, onChanged?: () => void}} props
+     * @returns {any} React 元素。
+     */
+    function DebtCardSection(props) {
+        const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : '';
+        const onChanged = typeof props?.onChanged === 'function' ? props.onChanged : () => {};
+        const [draft, setDraft] = useState({ type: 'promise', content: '', evidence: '', dueHint: '' });
+        // ★ 回执（成功绿字 / 失败红字）与行内失败原因**分开**：失败那句还会写到行上。
+        const [notice, setNotice] = useState({ text: '', failed: false });
+        // ★ 正在写回的那一条（勾选框只在写回期间是勾上的 —— 失败就自动弹回去）。
+        const [settlingKey, setSettlingKey] = useState('');
+        // ★ 每一行自己的失败原因（就地显示，不只堆在卡片底部）。
+        const [rowErrors, setRowErrors] = useState({});
+        // ★ 新增一条挂到哪场会话（默认：本会话）。
+        const [targetSession, setTargetSession] = useState('');
+        // ★ 别的会话的欠账（**折叠**在底部；默认只列本会话的）。
+        //   存**原始清单**（未清 + 已完结都留着）：结清掉的那些也要能在「已完结」里找到
+        //   —— 「勾了就找不回来了」正是用户最不能接受的那件事。
+        const [otherAll, setOtherAll] = useState([]);
+        const [otherOpen, setOtherOpen] = useState(false);
+        const [otherError, setOtherError] = useState('');
+        // ★ 写回之后重新拉一次全局清单（别会话的那部分也跟着刷新）。
+        const [reloadTick, setReloadTick] = useState(0);
+        // ★ 「已完结」区：默认折叠 + 搜索词。
+        const [closedOpen, setClosedOpen] = useState(false);
+        const [closedKeyword, setClosedKeyword] = useState('');
+        // ★ 5 秒撤销条（刚结清的那一条；null = 没有可撤销的）。
+        const [undo, setUndo] = useState(null);
+        // ★ 「不追究」**小窗**：正在处理哪一条 + 用户写的理由。
+        const [waiveTarget, setWaiveTarget] = useState(null);
+        const [waiveReason, setWaiveReason] = useState('');
+        // ★ 「定位」：正在定位哪一条 + 检索结果（**确定性打分**，服务端算好）。
+        const [locateKey, setLocateKey] = useState('');
+        const [locateState, setLocateState] = useState({ status: 'idle', candidates: [], message: '' });
+        // ★ 「全部不追究」的二次确认层（true = 确认层开着）。
+        const [bulkConfirm, setBulkConfirm] = useState(false);
+
+        /**
+         * 这一行属于哪场会话（**写回用**）。
+         *
+         * ★ 载荷里没带 `sessionId` 时**回落到本会话**：页签里列的就是本会话的欠账，
+         *   写给本会话才对（拿到空串 → 写回提前 return → 点了没反应）。
+         *
+         * @param {object} row 那一行。
+         * @returns {string}
+         */
+        const sessionOf = (row) => {
+            const own = safeText(row?.sessionId);
+            return own !== '' ? own : sessionId;
+        };
+        /**
+         * 一行的**键**（会话 + id）：别的会话可能有一条同 id 的欠账，不能只看 id。
+         * @param {object} row 那一行。
+         * @returns {string}
+         */
+        const rowKeyOf = (row) => `${sessionOf(row)}|${safeText(row?.id)}`;
+        /**
+         * 某一行当前的失败原因（没有就是空串）。
+         * @param {string} key 行的键。
+         * @returns {string}
+         */
+        const rowErrorOf = (key) => (typeof rowErrors[key] === 'string' ? rowErrors[key] : '');
+
+        /**
+         * 写欠账（**唯一出口**：postDebtWrite；失败一定带一句中文原因）。
+         *
+         * @param {string} target 写给哪场会话。
+         * @param {object} action 动作。
+         * @param {string} rowKey 出错时要写到哪一行（空串 = 只写回执）。
+         * @returns {Promise<{ok: boolean, reason: string}>}
+         */
+        const writeDebt = async (target, action, rowKey = '') => {
+            const result = await postDebtWrite(target, action);
+            if (!result.ok) {
+                // ★ 失败**必须看得见**：回执上写一句，那一行上也写一句。
+                setNotice({ text: result.reason, failed: true });
+                if (rowKey !== '') {
+                    setRowErrors((prev) => ({ ...prev, [rowKey]: result.reason }));
+                }
+                return result;
+            }
+            setNotice({ text: debtActionNotice(action), failed: false });
+            // ★ 写回之后把**全局清单**也重拉一次（别会话的那部分跟着刷新）。
+            setReloadTick((value) => value + 1);
+            onChanged();
+            return result;
+        };
+        /**
+         * 结清一条欠账（**勾选 = 结清**）。
+         *
+         * ★ 结清后它进「已完结」（不是消失）；顶部还有 5 秒撤销条（误触能还原）。
+         *
+         * @param {object} row 那一行。
+         * @returns {Promise<void>}
+         */
+        const settleDebt = async (row) => {
+            const key = rowKeyOf(row);
+            setSettlingKey(key);
+            setRowErrors((prev) => ({ ...prev, [key]: '' }));
+            const result = await writeDebt(sessionOf(row), {
+                op: 'settle',
+                id: safeText(row.id),
+                how: 'done',
+            }, key);
+            setSettlingKey('');
+            if (result.ok) {
+                // ★ 5 秒撤销条：写回成功才给（失败时行内已经有原因了）。
+                setUndo({
+                    id: safeText(row.id),
+                    sessionId: sessionOf(row),
+                    label: safeText(row.content),
+                });
+            }
+        };
+        /**
+         * 撤销刚才那次结清（写 reopen → 那条回到未清）。
+         * @returns {Promise<void>}
+         */
+        const undoSettle = async () => {
+            const target = undo;
+            if (!target) return;
+            const result = await postDebtWrite(target.sessionId, {
+                op: 'settle',
+                id: target.id,
+                how: 'reopen',
+            });
+            if (!result.ok) {
+                setNotice({ text: result.reason, failed: true });
+                setRowErrors((prev) => ({
+                    ...prev,
+                    [`${target.sessionId}|${target.id}`]: result.reason,
+                }));
+                return;
+            }
+            setUndo(null);
+            setNotice({ text: '已撤销结清，那条回到未清', failed: false });
+            onChanged();
+        };
+        /**
+         * 重开一条已完结的欠账（写 reopen —— **不删历史**）。
+         * @param {object} row 已完结的那一条。
+         * @returns {Promise<void>}
+         */
+        const reopenClosed = async (row) => {
+            const key = `${safeText(row?.sessionId)}|${safeText(row?.id)}`;
+            setRowErrors((prev) => ({ ...prev, [key]: '' }));
+            const target = safeText(row?.sessionId) !== '' ? safeText(row.sessionId) : sessionId;
+            await writeDebt(target, { op: 'settle', id: safeText(row?.id), how: 'reopen' }, key);
+        };
+        /**
+         * 「不追究」小窗：打开（带那条事项）。
+         * @param {object} row 那一行。
+         */
+        const openWaiveDialog = (row) => {
+            setWaiveTarget(row);
+            setWaiveReason('');
+        };
+        /**
+         * 「定位」：找这条欠账当时的上下文（**只读**；服务端做两阶段检索）。
+         *
+         * ★ 命中 1 条 → 直接展示那一条；命中多条 → 弹列表让用户选。
+         * ★ 「建议这条」是**确定性打分**的结果（服务端算好，**零模型调用**）。
+         *
+         * @param {object} row 那一行。
+         * @returns {Promise<void>}
+         */
+        /**
+         * 「展开原文」：**就地展开**（**不切页签、不切会话**），再点一次**收起**。
+         *
+         * ★ 用户口径：点了不会跳，就不叫「跳转」；命名要说「会看到什么」。
+         *
+         * @param {number} index 候选序号。
+         */
+        const toggleCandidate = (index) => {
+            setLocateState((prev) => ({
+                ...prev,
+                expandedIndex: prev.expandedIndex === index ? -1 : index,
+            }));
+        };
+        const locateDebt = async (row) => {
+            const key = rowKeyOf(row);
+            setLocateKey(key);
+            setLocateState({ status: 'loading', candidates: [], message: '', expandedIndex: -1 });
+            try {
+                // ★ POST + JSON 请求体（本仓统一写法，**不用查询字符串**）。
+                const response = await fetch(LOCATE_ROUTE_PATH, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({
+                        sessionId: sessionOf(row),
+                        debtId: safeText(row.id),
+                    }),
+                });
+                const data = await response.json();
+                const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+                if (!response.ok || data?.ok !== true) {
+                    setLocateState({
+                        status: 'error',
+                        candidates,
+                        message: NO_ORIGIN_MESSAGE,
+                        expandedIndex: -1,
+                    });
+                    return;
+                }
+                if (candidates.length === 0) {
+                    setLocateState({
+                        status: 'done',
+                        candidates,
+                        message: NO_ORIGIN_MESSAGE,
+                        expandedIndex: -1,
+                    });
+                    return;
+                }
+                // ★ 命中 1 条 → **直接跳**并把那条原文展开（不用用户再点）。
+                // ★ 命中 1 条 → **就地展开**（不用用户再点）；多条 → 出列表让用户挑一条。
+                setLocateState({
+                    status: 'done',
+                    candidates,
+                    message: '',
+                    expandedIndex: candidates.length === 1 ? 0 : -1,
+                });
+            } catch (error) {
+                setLocateState({
+                    status: 'error',
+                    candidates: [],
+                    message: `展开失败：${safeText(error?.message ?? error)}`,
+                    expandedIndex: -1,
+                });
+            }
+        };
+        /**
+         * 展开某一条候选（**就地展开**：不切会话、不切页签）。
+         *
+         * @param {object} candidate 命中的那条。
+         * @param {object} row 那一行。
+         * @param {number} index 候选序号。
+         */
+        const jumpToCandidate = (candidate, row, index) => {
+            toggleCandidate(index);
+        };
+        /**
+         * 「不追究」小窗：关掉（一条都不写）。
+         */
+        const closeWaiveDialog = () => {
+            setWaiveTarget(null);
+            setWaiveReason('');
+        };
+        /**
+         * 「不追究」小窗：确认（写 waive；理由可以留空）。
+         * @param {string} reason 用户写的理由。
+         * @returns {Promise<void>}
+         */
+        const confirmWaive = async (reason) => {
+            const row = waiveTarget;
+            if (!row) return;
+            const key = rowKeyOf(row);
+            setRowErrors((prev) => ({ ...prev, [key]: '' }));
+            await writeDebt(sessionOf(row), {
+                op: 'settle',
+                id: safeText(row.id),
+                how: 'waive',
+                why: typeof reason === 'string' ? reason.trim() : '',
+            }, key);
+            closeWaiveDialog();
+        };
+        /**
+         * 撤销豁免（how=reopen）—— **豁免不等于删除**：这条回到未清。
+         * @param {object} item 已豁免的那一条。
+         * @returns {Promise<void>}
+         */
+        const reopenDebt = async (item) => {
+            const key = `${safeText(item?.sessionId)}|${safeText(item?.id)}`;
+            setSettlingKey(key);
+            setRowErrors((prev) => ({ ...prev, [key]: '' }));
+            const target = safeText(item?.sessionId) !== '' ? safeText(item.sessionId) : sessionId;
+            await writeDebt(target, { op: 'settle', id: safeText(item?.id), how: 'reopen' }, key);
+            setSettlingKey('');
+        };
+        /**
+         * 「全部不追究」：把**本会话未清**的每一条都写一条 waive 记录。
+         *
+         * ★ 每条都**留痕**（谁 / 什么时候 / 为什么）—— 账本 append-only，不删历史。
+         * ★ 一条失败不算整体失败：成功的照旧生效，失败的那几条行内给原因。
+         *
+         * @returns {Promise<void>}
+         */
+        const bulkWaive = async () => {
+            const list = openRows;
+            setBulkConfirm(false);
+            let ok = 0;
+            for (const row of list) {
+                const key = rowKeyOf(row);
+                const result = await postDebtWrite(sessionOf(row), {
+                    op: 'settle',
+                    id: safeText(row.id),
+                    how: 'waive',
+                    why: BULK_WAIVE_REASON,
+                });
+                if (result.ok) {
+                    ok += 1;
+                    continue;
+                }
+                setRowErrors((prev) => ({ ...prev, [key]: result.reason }));
+            }
+            setNotice({
+                text: ok === list.length
+                    ? `已把 ${ok} 条全部标记为不追究`
+                    : `已标记 ${ok} 条不追究，${list.length - ok} 条没成功（原因在那一行上）`,
+                failed: ok !== list.length,
+            });
+            onChanged();
+        };
+        /**
+         * 新增一条欠账（**证据必填**：没填就不发出去）。
+         * @returns {Promise<void>}
+         */
+        const addDebt = async () => {
+            if (draft.content.trim() === '' || draft.evidence.trim() === '') {
+                setNotice({ text: '内容与证据都要填（证据 = 在哪里能核对）', failed: true });
+                return;
+            }
+            const target = targetSession.trim() !== '' ? targetSession.trim() : sessionId;
+            const result = await writeDebt(target, {
+                op: 'add',
+                type: draft.type,
+                content: draft.content.trim(),
+                evidence: draft.evidence.trim(),
+                dueHint: draft.dueHint.trim(),
+            });
+            if (result.ok) setDraft({ type: draft.type, content: '', evidence: '', dueHint: '' });
+        };
+
+        // ★ 5 秒后撤销条自动消失（误触的反悔窗口就这 5 秒）。
+        useEffect(() => {
+            if (undo === null) return undefined;
+            const timer = setTimeout(() => { setUndo(null); }, UNDO_WINDOW_MS);
+            // Node 里不 unref 会吊住事件循环（单测跑完走不掉）—— 有就 unref。
+            if (timer && typeof timer.unref === 'function') timer.unref();
+            return () => { clearTimeout(timer); };
+        }, [undo]);
+
+        // ★ 读**别的会话**的欠账（折叠区用）：默认只列本会话的，展开才看别的。
+        useEffect(() => {
+            let cancelled = false;
+            fetch(DEBTS_ROUTE_PATH, { method: 'GET', headers: { 'content-type': 'application/json' } })
+                .then((response) => (response && response.ok === true ? response.json() : { ok: false }))
+                .then((data) => {
+                    if (cancelled) return;
+                    if (data?.ok !== true) {
+                        setOtherError('读不到别的会话的欠账（服务端没返回数据）');
+                        return;
+                    }
+                    const all = Array.isArray(data?.debts) ? data.debts : [];
+                    const others = all.filter((item) => {
+                        const sid = safeText(item?.sessionId);
+                        return sid !== '' && sid !== sessionId;
+                    });
+                    setOtherAll(others);
+                })
+                .catch((error) => {
+                    if (cancelled) return;
+                    setOtherError(`读不到别的会话的欠账：${safeText(error?.message ?? error)}`);
+                });
+            return () => { cancelled = true; };
+        }, [sessionId, reloadTick]);
+
+        const openRows = formatDebtRows(props?.debts);
+        // ★ 别的会话的：未清的（列在折叠区里）+ **已完结的**（也进「已完结」区 ——
+        //   在哪儿结清的，就能在哪儿找回来）。
+        const otherRows = formatDebtRows(otherAll);
+        const otherClosedRows = formatClosedDebtRows(otherAll);
+        // ★ 「已完结」的那些（**后结清的排最前面**）。
+        const closedRows = [...formatClosedDebtRows(props?.debts), ...otherClosedRows]
+            .sort((a, b) => (b.settledAt - a.settledAt) || (b.id < a.id ? -1 : (b.id > a.id ? 1 : 0)));
+        // ★ 被豁免的欠账（**单列可见**：谁豁免的 / 什么时候 / 为什么）。
+        const waivedRows = formatWaivedDebtRows(props?.waived);
+        // ★ 「两个出口被拦」的留痕（归档被拦 / 标完成被拒）→ 卡片顶部一条状态条。
+        const blocks = Array.isArray(props?.blocks) ? props.blocks : [];
+        // ★ 新增一条可以挂到哪场会话：默认本会话，别的是**别的会话欠着的**那些。
+        const sessionOptions = [];
+        const seenSessions = new Set();
+        const pushSession = (id, label) => {
+            const key = safeText(id);
+            if (key === '' || seenSessions.has(key)) return;
+            seenSessions.add(key);
+            sessionOptions.push({ id: key, label: safeText(label) || key });
+        };
+        pushSession(sessionId, '本会话');
+        for (const row of otherRows) pushSession(safeText(row?.sessionId), `会话 ${safeText(row?.sessionId)}`);
+
+        /**
+         * 未完结表格的**表头**（5 列 + 行首那个勾选框的位置）。
+         * @returns {any} React 元素。
+         */
+        const openTableHead = h('div', {
+            'data-role': 'debt-table-head',
+            role: 'row',
+            style: {
+                display: 'grid',
+                gridTemplateColumns: OPEN_TABLE_TEMPLATE,
+                columnGap: '8px',
+                minWidth: '0',
+            },
+        },
+            h('div', { role: 'columnheader', style: DEBT_TABLE_HEAD_CELL }, ''),
+            h('div', { role: 'columnheader', 'data-role': 'debt-th-type', style: DEBT_TABLE_HEAD_CELL }, '类型'),
+            h('div', { role: 'columnheader', 'data-role': 'debt-th-item', style: DEBT_TABLE_HEAD_CELL }, '事项'),
+            h('div', { role: 'columnheader', 'data-role': 'debt-th-created', style: DEBT_TABLE_HEAD_CELL }, '产生时间'),
+            h('div', { role: 'columnheader', 'data-role': 'debt-th-actions', style: DEBT_TABLE_HEAD_CELL }, '操作'));
+
+        /**
+         * 未完结表格的**一行**（行首勾选框 + 5 列）。
+         *
+         * @param {object} row 那一行。
+         * @param {boolean} foreign 这一行是不是**别的会话**的。
+         * @returns {any} React 元素。
+         */
+        const renderRow = (row, foreign = false) => {
+            const key = rowKeyOf(row);
+            return h('div', {
+                key,
+                'data-role': 'debt-row',
+                role: 'row',
+                className: 'gb-row',
+                style: {
+                    display: 'grid',
+                    gridTemplateColumns: OPEN_TABLE_TEMPLATE,
+                    columnGap: '8px',
+                    alignItems: 'start',
+                    minWidth: '0',
+                    borderBottom: '1px solid var(--dsw-alias-border-l1)',
+                },
+            },
+                // ── 行首：结清勾选框（**不属于那 5 列** —— 它是最常用的动作） ──────
+                h('div', { role: 'cell', style: { minWidth: '0', padding: '6px 0' } },
+                    h('input', {
+                        'data-role': 'debt-settle',
+                        type: 'checkbox',
+                        // ★ 受控：只有**写回期间**才是勾上的 → 失败自动弹回原状。
+                        checked: settlingKey === key,
+                        // ★ 文案去歧义：勾 = **结清**（不是「勾掉就没了」）。
+                        'aria-label': `结清这条欠账（可撤销）：${safeText(row.content)}`,
+                        title: '勾选 = 结清（可撤销）：结清后进「已完结」，5 秒内还能撤销',
+                        onChange: () => { void settleDebt(row); },
+                        style: { margin: '0', accentColor: 'var(--dsw-alias-state-success-primary)' },
+                    })),
+                // ── 类型（下面挂来源标签） ─────────────────────────────────────────
+                h('div', { role: 'cell', 'data-role': 'debt-type', style: DEBT_TABLE_CELL },
+                    h('span', { style: DEBT_CHIP_STYLE }, row.typeLabel),
+                    row.sourceLabel === ''
+                        ? null
+                        : h('div', { 'data-role': 'debt-source', style: DEBT_TABLE_SUBTEXT }, row.sourceLabel)),
+                // ── 事项（主文本 + 下面一行灰色小字写证据） ─────────────────────────
+                //   ★ **不显示锚点的内部字段**（会话 / 关键词 / 时间窗）：那是主代理
+                //     检索用的，用户只看「跳转原文」按钮与结果 —— 显示出来既啰嗦，
+                //     又会在锚点为空时露出 "检索线索：undefined"。
+                h('div', { role: 'cell', 'data-role': 'debt-item', style: DEBT_TABLE_CELL },
+                    foreign
+                        ? h('div', { 'data-role': 'debt-foreign-session', style: DEBT_TABLE_SUBTEXT }, `会话 ${safeText(row.sessionId)}`)
+                        : null,
+                    h('div', { 'data-role': 'debt-content' }, row.content),
+                    h('div', { 'data-role': 'debt-evidence', style: DEBT_TABLE_SUBTEXT }, row.evidence)),
+                // ── 产生时间 ─────────────────────────────────────────────────────
+                h('div', {
+                    role: 'cell',
+                    'data-role': 'debt-time',
+                    style: { ...DEBT_TABLE_CELL, fontSize: '12px', whiteSpace: 'nowrap' },
+                }, row.timeText),
+                // ── 操作：「不追究」（弹小窗写理由） + 「定位」（找当时的上下文） ─────
+                h('div', {
+                    role: 'cell',
+                    'data-role': 'debt-actions',
+                    style: { ...DEBT_TABLE_CELL, display: 'flex', gap: '4px', flexWrap: 'wrap' },
+                },
+                    h('button', {
+                        'data-role': 'debt-waive',
+                        type: 'button',
+                        className: 'gb-focus',
+                        'aria-label': `不追究这条欠账：${safeText(row.content)}`,
+                        onClick: () => { openWaiveDialog(row); },
+                        style: DEBT_SMALL_BUTTON_STYLE,
+                    }, '不追究'),
+                    h('button', {
+                        'data-role': 'debt-jump',
+                        type: 'button',
+                        className: 'gb-focus',
+                        'aria-label': `展开原文：就地展开这条欠账当时的那段原文：${safeText(row.content)}`,
+                        title: '就地展开这条欠账当时的那段原文（不切会话、不切页签；服务端按锚点检索：硬过滤 + 加权排序，零模型调用）',
+                        onClick: () => { void locateDebt(row); },
+                        style: DEBT_SMALL_BUTTON_STYLE,
+                    }, '展开原文')),
+                // ── 行内失败原因（跟在行末，不改行布局） ──────────────────────────
+                rowErrorOf(key) === ''
+                    ? null
+                    : h('div', {
+                        'data-role': 'debt-row-error',
+                        style: { ...DEBT_ERROR_STYLE, gridColumn: '1 / -1' },
+                    }, `清不掉：${rowErrorOf(key)}`),
+                // ── 「跳转原文」的结果：**候选**（时间 + 摘要 + 命中维度；第一条是「建议」） ──
+                //   ★ 面板**不展示锚点的内部字段** —— 用户只看按钮与结果。
+                locateKey === key && locateState.status !== 'idle'
+                    ? h('div', {
+                        'data-role': 'debt-jump-result',
+                        style: {
+                            ...DEBT_TABLE_SUBTEXT,
+                            gridColumn: '1 / -1',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px',
+                            marginTop: '4px',
+                        },
+                    },
+                        locateState.status === 'loading'
+                            ? h('div', { 'data-role': 'debt-jump-loading' }, '正在找当时的原文…')
+                            : null,
+                        locateState.message !== ''
+                            ? h('div', { 'data-role': 'debt-jump-empty' }, locateState.message)
+                            : null,
+                        ...locateState.candidates.map((candidate, index) => {
+                            const expanded = locateState.expandedIndex === index;
+                            return h('div', {
+                                key: `candidate-${index}`,
+                                'data-role': 'debt-jump-candidate',
+                                style: {
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '2px',
+                                    padding: '4px 6px',
+                                    borderRadius: 'var(--dsw-radius-md)',
+                                    border: '1px solid var(--dsw-alias-border-l1)',
+                                    background: 'var(--dsw-alias-bg-layer-1)',
+                                    color: 'var(--dsw-alias-label-secondary)',
+                                    fontSize: '12px',
+                                    lineHeight: '18px',
+                                },
+                            },
+                                h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
+                                    h('span', { 'data-role': 'debt-jump-title', style: { color: 'var(--dsw-alias-label-primary)' } },
+                                        `第 ${safeText(candidate?.seq)} 轮${formatMomentText(candidate?.at) !== '' ? ` · ${formatMomentText(candidate?.at)}` : ''}`),
+                                    safeText(candidate?.sessionId) !== '' && safeText(candidate?.sessionId) !== safeText(sessionOf(row))
+                                        ? h('span', { 'data-role': 'debt-jump-foreign' }, `这条发生在会话 ${safeText(candidate?.sessionId)}`)
+                                        : null,
+                                    candidate.suggested === true
+                                        ? h('span', {
+                                            'data-role': 'debt-jump-suggested',
+                                            style: {
+                                                padding: '0 6px',
+                                                borderRadius: '999px',
+                                                border: '1px solid var(--dsw-alias-state-business-primary)',
+                                                color: 'var(--dsw-alias-state-business-primary)',
+                                                fontSize: '11px',
+                                                lineHeight: '16px',
+                                            },
+                                        }, '建议这条')
+                                        : null,
+                                    ...(Array.isArray(candidate.hits) ? candidate.hits : []).map((hit) => h('span', {
+                                        key: `hit-${hit}`,
+                                        'data-role': 'debt-jump-hit',
+                                        style: {
+                                            padding: '0 6px',
+                                            borderRadius: '999px',
+                                            border: '1px solid var(--dsw-alias-border-l2)',
+                                            fontSize: '11px',
+                                            lineHeight: '16px',
+                                        },
+                                    }, LOCATE_HIT_LABELS[hit] ?? hit)),
+                                    h('button', {
+                                        'data-role': 'debt-jump-one',
+                                        type: 'button',
+                                        className: 'gb-focus',
+                                        'aria-label': `展开原文：就地展开这条：${safeText(candidate.summary)}`,
+                                        onClick: () => { jumpToCandidate(candidate, row, index); },
+                                        style: DEBT_SMALL_BUTTON_STYLE,
+                                    }, expanded ? '收起' : '展开原文')),
+                                candidate.suggested === true && safeText(candidate.reason) !== ''
+                                    ? h('div', { 'data-role': 'debt-jump-reason' }, `建议理由：${safeText(candidate.reason)}`)
+                                    : null,
+                                expanded
+                                    ? h('div', {
+                                        'data-role': 'debt-jump-opened',
+                                        style: { color: 'var(--dsw-alias-label-primary)' },
+                                    }, safeText(candidate.summary) !== ''
+                                        // ★ 有原文才说「原文」；没有就直说没有（不许说「下面是原文」）。
+                                        ? safeText(candidate.summary)
+                                        : NO_ORIGIN_MESSAGE)
+                                    : null);
+                        }))
+                    : null);
+        };
+
+        return h('div', {
+            'data-role': 'debt-card',
+            className: 'gb-card',
+            style: cardStyle,
+        },
+            // ── 标题行：写清「勾选 = 结清（可撤销）」，旁边是「全部不追究」 ──────────
+            h('div', {
+                'data-role': 'debt-card-head',
+                style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: '0' },
+            },
+                h('h2', { style: { ...titleStyle, marginRight: 'auto' } }, '本会话未完结事项'),
+                h('button', {
+                    'data-role': 'debt-bulk-waive',
+                    type: 'button',
+                    className: 'gb-focus',
+                    disabled: openRows.length === 0,
+                    title: '把本会话所有未完结的事项都标记为不追究（会再问一次）',
+                    onClick: () => { setBulkConfirm(true); },
+                    style: {
+                        padding: '2px 10px',
+                        borderRadius: '999px',
+                        border: '1px solid var(--dsw-alias-state-warn-primary)',
+                        background: 'transparent',
+                        color: 'var(--dsw-alias-state-warn-primary)',
+                        fontSize: '11px',
+                        fontWeight: '500',
+                        lineHeight: '16px',
+                        cursor: openRows.length === 0 ? 'default' : 'pointer',
+                    },
+                }, `全部不追究（${openRows.length} 条）`)),
+            h('p', { style: descStyle },
+                '勾选 = 结清（可撤销）：结清的条目进「已完结」，可以重开；'
+                + '欠了超过 24 小时标黄、超过 72 小时标红'),
+            // ── 5 秒撤销条（刚结清的那一条；误触能一键还原） ─────────────────────
+            createDebtUndoBar(React, {
+                text: undo === null ? '' : `已结清 1 条：${undo.label}`,
+                onUndo: () => { void undoSettle(); },
+                onDismiss: () => { setUndo(null); },
+            }),
+            // ── 「不追究」小窗（写理由 → 确认才写回；取消一条不动） ─────────────────
+            createDebtWaiveDialog(React, {
+                row: waiveTarget,
+                reason: waiveReason,
+                onReasonChange: (value) => { setWaiveReason(value); },
+                onCancel: () => { closeWaiveDialog(); },
+                onConfirm: (reason) => { void confirmWaive(reason); },
+            }),
+            // ── 「全部不追究」二次确认层（**确认才执行**） ─────────────────────────
+            bulkConfirm
+                ? createDebtBulkWaiveConfirm(React, {
+                    count: openRows.length,
+                    rows: openRows,
+                    onCancel: () => { setBulkConfirm(false); },
+                    onConfirm: () => { void bulkWaive(); },
+                })
+                : null,
+            // ★ 「刚才为什么没关掉」：归档被拦 / 标完成被拒 → 卡片顶部一条状态条。
+            ...blocks.map((block) => h('div', {
+                key: block.kind,
+                'data-role': `debt-block-${block.kind}`,
+                style: {
+                    margin: '0 0 8px',
+                    padding: '8px 10px',
+                    borderRadius: 'var(--dsw-radius-md)',
+                    border: '1px solid var(--dsw-alias-state-warn-primary)',
+                    background: 'var(--dsw-alias-bg-layer-1)',
+                    color: 'var(--dsw-alias-label-primary)',
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                },
+            },
+                h('div', { style: { fontWeight: '500' } },
+                    block.kind === 'archive-blocked'
+                        ? `刚才归档被拦：还有 ${block.count} 条未清欠账`
+                        : `刚才标完成被拒：还有 ${block.count} 条未清欠账`),
+                ...(Array.isArray(block.items) ? block.items : []).map((item) => h('div', {
+                    key: item.id || item.label,
+                    'data-role': 'debt-block-item',
+                    style: {
+                        color: 'var(--dsw-alias-label-secondary)',
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        overflowWrap: 'anywhere',
+                    },
+                }, `· ${item.label}`)))),
+            // ── 未完结表格（表头 5 列 + 行首勾选框） ────────────────────────────────
+            openRows.length === 0
+                ? h('div', { style: emptyStyle }, '本会话没有未完结的事项。')
+                : h('div', {
+                    'data-role': 'debt-list',
+                    style: { display: 'flex', flexDirection: 'column', minWidth: '0' },
+                },
+                    openTableHead,
+                    ...openRows.map((row) => renderRow(row, false))),
+            // ── 「已完结」区（**结清过的**：可展开、可搜、可重开） ──────────────────
+            createDebtClosedList(React, {
+                rows: closedRows,
+                keyword: closedKeyword,
+                currentSessionId: sessionId,
+                open: closedOpen,
+                onToggle: () => { setClosedOpen((value) => value === true ? false : true); },
+                onKeywordChange: (value) => { setClosedKeyword(value); },
+                onReopen: (row) => { void reopenClosed(row); },
+                onError: (message) => { setNotice({ text: message, failed: true }); },
+            }),
+            // ── 被豁免的欠账（**单列可见**：谁豁免的 / 什么时候 / 为什么）────────
+            //   ★ 豁免 ≠ 删除：账本里那条记录一直在这，这里能撤销（reopen），
+            //     撤销后它回到未清，重新参与完成 / 归档的拦截。
+            createDebtWaivedList(React, {
+                items: waivedRows,
+                onReopen: (item) => reopenDebt(item),
+                onError: (message) => { setNotice({ text: message, failed: true }); },
+            }),
+            // ── 新增一条欠账 ────────────────────────────────────────────────────
+            createDebtAddForm(React, {
+                draft,
+                onDraftChange: (next) => setDraft(next),
+                onSubmit: () => { void addDebt(); },
+                sessionOptions,
+                sessionId: targetSession !== '' ? targetSession : sessionId,
+                onSessionChange: (value) => setTargetSession(value),
+            }),
+            h('div', { style: DEBT_NOTE_STYLE },
+                '证据必填：写清这条欠账在哪里能核对。临时文件类的欠账要确认真删掉了才能勾。'),
+            // ── 别的会话的（**折叠**在底部；默认只列本会话的） ──────────────────────
+            h('div', {
+                'data-role': 'debt-other',
+                style: {
+                    marginTop: '4px',
+                    paddingTop: '8px',
+                    borderTop: '1px solid var(--dsw-alias-border-l1)',
+                },
+            },
+                h('button', {
+                    'data-role': 'debt-other-toggle',
+                    type: 'button',
+                    className: 'gb-focus',
+                    'aria-expanded': otherOpen ? 'true' : 'false',
+                    onClick: () => setOtherOpen((value) => value === true ? false : true),
+                    style: {
+                        padding: '2px 10px',
+                        borderRadius: '999px',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        background: 'transparent',
+                        color: 'var(--dsw-alias-label-secondary)',
+                        fontSize: '11px',
+                        fontWeight: '500',
+                        lineHeight: '16px',
+                        cursor: 'pointer',
+                    },
+                }, otherOpen ? '收起其他会话的未完结事项' : `其他会话的未完结事项（${otherRows.length}）`),
+                otherError !== ''
+                    ? h('div', { style: { ...DEBT_NOTE_STYLE, marginTop: '6px' } }, otherError)
+                    : null,
+                otherOpen
+                    ? (otherRows.length === 0
+                        ? h('div', { style: { ...DEBT_NOTE_STYLE, marginTop: '6px' } }, '别的会话没有未完结的事项。')
+                        : h('div', {
+                            'data-role': 'debt-other-list',
+                            style: { display: 'flex', flexDirection: 'column', minWidth: '0', marginTop: '4px' },
+                        },
+                            openTableHead,
+                            ...otherRows.map((row) => renderRow(row, true))))
+                    : null),
+            notice.text !== ''
+                ? h('div', {
+                    'data-role': 'debt-notice',
+                    style: {
+                        ...DEBT_NOTE_STYLE,
+                        color: notice.failed
+                            ? 'var(--dsw-alias-state-error-primary)'
+                            : 'var(--dsw-alias-state-success-primary)',
+                    },
+                }, notice.text)
+                : null);
+    }
+
+    return DebtCardSection;
+}
+
+// ── 「目标追踪」页签里的两个子页签（目标契约 / 欠账清单） ──────────────────────
+//
+// ★ 为什么要子页签（用户拍板）：欠账清单以前占左侧栏一个位置，又在页签里占一块 ——
+//   两处入口、两套界面。现在**收进页签内部**：顶层只有一个「目标追踪」页签，
+//   它里面并排放两个子页签。
+//
+// ★ **不新增顶层页签**：conversation.view 的注册与 order 一律不动（那是宿主的入口）。
+
+/**
+ * 两个子页签（id / 中文名；顺序即显示顺序）。
+ *
+ * ★ 「欠账清单」这个名字容易被当成 API 账单（用户原话）→ 改名「**本会话未完结事项**」。
+ */
+export const GOAL_SUB_TABS = Object.freeze([
+    { id: 'contract', label: '目标契约' },
+    { id: 'debts', label: '本会话未完结事项' },
+]);
+
+/**
+ * 建「目标追踪」页签里的**子页签容器**（**独立组件**：自己的钩子自己挂）。
+ *
+ * ★ 为什么要独立成一个组件：主面板的钩子是**按顺序**被单测里的假 React 喂状态的
+ *   （多挂一个就全错位）—— 子页签的状态挂在自己身上，主面板一个钩子都不多挂。
+ *
+ * ★ 两个子页签的**正文由调用方以 children 传进来**（第一个 = 目标契约，
+ *   第二个 = 欠账清单）：容器只管「显示哪一个」。
+ *
+ * @param {any} React 宿主提供的 React。
+ * @returns {(props: any) => any} 组件。
+ */
+export function createGoalTabs(React) {
+    const h = React.createElement;
+    const { useState } = React;
+    /**
+     * 子页签容器。
+     * @param {{children?: any}} props 两个子页签的正文（第一个契约 / 第二个欠账）。
+     * @returns {any} React 元素。
+     */
+    function GoalTabs(props) {
+        const [active, setActive] = useState('contract');
+        const pages = Array.isArray(props?.children)
+            ? props.children
+            : (props?.children === undefined ? [] : [props.children]);
+        const current = active === 'debts' ? (pages[1] ?? null) : (pages[0] ?? null);
+        return h('div', {
+            'data-role': 'goal-tabs',
+            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+        },
+            h('div', {
+                'data-role': 'goal-tabbar',
+                role: 'tablist',
+                'aria-label': '目标追踪',
+                style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                    minWidth: '0',
+                    // ★ 2026-11-06 用户报障：「点进目标追踪后不是顶端，看不到这两个切换按钮」。
+                    //   根因：滚动发生在宿主那一层，本插件没有自己的滚动容器 —— 往下滚就把
+                    //   这一行顶出去了。用 sticky 把它钉在滚动容器顶部：**滚动时始终可见**，
+                    //   既不用去猜宿主的容器、也不引入 fixed/absolute（本仓有测试禁止那两种）。
+                    position: 'sticky',
+                    top: '0',
+                    zIndex: '2',
+                    paddingTop: '2px',
+                    paddingBottom: '6px',
+                    background: 'var(--dsw-alias-bg-layer-1)',
+                },
+            },
+                ...GOAL_SUB_TABS.map((tab) => h('button', {
+                    key: tab.id,
+                    'data-role': 'goal-tab',
+                    'data-tab': tab.id,
+                    type: 'button',
+                    className: 'gb-focus',
+                    role: 'tab',
+                    'aria-selected': active === tab.id ? 'true' : 'false',
+                    onClick: () => setActive(tab.id),
+                    style: {
+                        // ★ 用户原话：「这两个选项太小了，颜色也不明显，容易看不到」
+                        //   → 字号 14px + 选中态**主色下划线** + 明显底色 + 加粗；
+                        //     未选中态也保持**可读对比度**（不发灰）。
+                        padding: '6px 16px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        borderBottom: `2px solid ${active === tab.id
+                            ? 'var(--dsw-alias-state-business-primary)'
+                            : 'transparent'}`,
+                        background: active === tab.id
+                            ? 'var(--dsw-alias-bg-layer-2)'
+                            : 'transparent',
+                        color: active === tab.id
+                            ? 'var(--dsw-alias-label-primary)'
+                            : 'var(--dsw-alias-label-secondary)',
+                        fontSize: '14px',
+                        fontWeight: '500',
+                        lineHeight: '20px',
+                        cursor: 'pointer',
+                    },
+                }, tab.label))),
+            h('div', {
+                'data-role': 'goal-tabpage',
+                'data-tab': active === 'debts' ? 'debts' : 'contract',
+                style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+            }, current));
+    }
+    return GoalTabs;
+}
+
 /**
  * 建面板组件（React 由宿主模块表提供，不额外安装）。
  *
@@ -241,28 +4665,494 @@ export function resolveSuggestion(props) {
 export function createGoalPanel(React) {
     const h = React.createElement;
     const { useEffect, useState } = React;
-    const surface = {
-        color: 'var(--dsw-alias-text-primary)',
-        background: 'var(--dsw-alias-bg-primary)',
-        border: '1px solid var(--dsw-alias-border-subtle)',
-        borderRadius: '8px',
-        padding: '12px 14px',
+    // ★ 样式表（行 hover / 焦点描边）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
+    ensureGoalBoardStyles();
+    // ★ 欠账清单卡片（**独立组件**：它自己的钩子自己挂，主面板不多挂一个）。
+    const DebtCardSection = createDebtCardSection(React);
+    // ★ 子页签容器（**独立组件**：切页签的状态挂在自己身上，主面板不多挂一个）。
+    const GoalTabs = createGoalTabs(React);
+    // ── 视觉常量（全部走宿主 CSS 变量；深浅色主题自动跟随） ───────────────────
+    //
+    // ★ 容器：整页留白 + 12px 卡片间距（三块内容之间不再糊成一片）。
+    const pageStyle = {
+        boxSizing: 'border-box',
+        width: '100%',
+        minWidth: '0',
         display: 'flex',
         flexDirection: 'column',
-        gap: '10px',
+        gap: '12px',
+        padding: '14px 14px 28px',
+        fontFamily: 'var(--dsw-font-family)',
         fontSize: '13px',
-        lineHeight: '1.6',
+        lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)',
     };
-    const label = { color: 'var(--dsw-alias-label-secondary)', minWidth: '48px' };
-    const dim = { color: 'var(--dsw-alias-label-dimmed)' };
-    const chip = {
-        display: 'inline-block',
-        marginRight: '6px',
-        padding: '1px 8px',
+    // ★ 卡片：官方写法（border 1px solid border-l2 / radius 10px / bg-module-platform）。
+    const cardStyle = {
+        boxSizing: 'border-box',
+        border: '1px solid var(--dsw-alias-border-l2)',
         borderRadius: '10px',
-        border: '1px solid var(--dsw-alias-border)',
-        color: 'var(--dsw-alias-text-secondary)',
+        background: 'var(--dsw-alias-bg-module-platform)',
+        padding: '12px 14px',
+        minWidth: '0',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+    };
+    // 板块标题（14px / 500）与说明（12px / 三级色）。
+    const cardTitleStyle = {
+        margin: 0,
+        fontSize: '14px',
+        fontWeight: '500',
+        lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)',
+    };
+    const cardDescStyle = {
+        margin: '2px 0 0',
         fontSize: '12px',
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-tertiary)',
+    };
+    // 说明 / 次要文字。
+    const noteStyle = {
+        margin: 0,
+        fontSize: '12px',
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-tertiary)',
+    };
+    // 胶囊徽标（顶部状态行 / 台账标记 / 契约里的路径条目）。
+    const badgeStyle = {
+        boxSizing: 'border-box',
+        display: 'inline-block',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: '999px',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-secondary)',
+        padding: '1px 8px',
+        fontSize: '11px',
+        fontWeight: '500',
+        lineHeight: '16px',
+        whiteSpace: 'nowrap',
+    };
+    // 路径 / 列表条目：胶囊但**允许换行**（路径可能很长）。
+    const chipStyle = {
+        ...badgeStyle,
+        whiteSpace: 'normal',
+        maxWidth: '100%',
+        overflowWrap: 'anywhere',
+    };
+    // 字段行：label 固定 64px，value 占剩下的、13px、长文本自己换行。
+    const fieldLabelStyle = {
+        flex: '0 0 64px',
+        width: '64px',
+        color: 'var(--dsw-alias-label-tertiary)',
+        fontSize: '12px',
+        lineHeight: '18px',
+    };
+    const fieldValueStyle = {
+        flex: '1 1 auto',
+        minWidth: '0',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+        overflowWrap: 'anywhere',
+    };
+    // 空状态：虚线框 + 居中 + 上下 32px 留白。
+    const emptyStyle = {
+        border: '1px dashed var(--dsw-alias-border-l1)',
+        borderRadius: '12px',
+        padding: '32px 16px',
+        textAlign: 'center',
+        color: 'var(--dsw-alias-label-tertiary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+    };
+    // ── 台账表格（真表格：表头行 + 对齐的列 + 行分隔线 + 行 hover） ──────────
+    const tableWrapStyle = { overflowX: 'auto', minWidth: '0', maxWidth: '100%' };
+    const tableStyle = { minWidth: '0' };
+    const tableHeadCellStyle = {
+        minWidth: '0',
+        padding: '0 0 6px',
+        borderBottom: '1px solid var(--dsw-alias-border-l1)',
+        color: 'var(--dsw-alias-label-tertiary)',
+        fontSize: '11px',
+        fontWeight: '500',
+        lineHeight: '16px',
+        textAlign: 'left',
+    };
+    const tableCellStyle = {
+        minWidth: '0',
+        padding: '8px 0',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+        overflowWrap: 'anywhere',
+    };
+    // 数字列（时间 / 修订）：等宽数字，列与列对齐。
+    const tableNumCellStyle = { ...tableCellStyle, fontVariantNumeric: 'tabular-nums' };
+    // 折叠区里的技术原文（一个字段一行，行内自己换行）。
+    const rawLine = {
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+        overflowWrap: 'anywhere',
+        fontSize: '12px',
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-secondary)',
+    };
+
+    /**
+     * 台账的**一行**：左上角小字（时间 + 第几次 + 人话版/技术原文）
+     * ＋ 两列主体（左「为什么改」右「改成什么」）＋ 折叠的技术原文。
+     *
+     * @param {any} row formatTimelineRows 出来的一行。
+     * @param {number} index 行号（React key 用）。
+     * @returns {any} React 元素。
+     */
+    const renderLedgerRow = (row, index, isLast, narrow, template) => {
+        // ★ 一行就是**一行的网格**：四列（时间 / 修订 / 为什么改 / 改成什么）
+        //   ＋ 下面横跨整行的一条标记行（类型 / 进展 / 同意标记 / 属于：xxx）。
+        //   ★ 行本身就是 grid 容器 → 表头与每一行用**同一个列宽模板** → 列天然对齐。
+        const cells = narrow
+            ? [
+                h('div', { role: 'cell', key: 'time', style: tableNumCellStyle },
+                    `${row.timeShort} · ${row.revisionLabel}`),
+                h('div', { role: 'cell', key: 'why', style: tableCellStyle }, row.why),
+                h('div', { role: 'cell', key: 'what', style: tableCellStyle }, row.what),
+            ]
+            : [
+                h('div', { role: 'cell', key: 'time', style: tableNumCellStyle }, row.timeShort),
+                h('div', { role: 'cell', key: 'revision', style: tableNumCellStyle }, row.revisionLabel),
+                h('div', { role: 'cell', key: 'why', style: tableCellStyle }, row.why),
+                h('div', { role: 'cell', key: 'what', style: tableCellStyle }, row.what),
+            ];
+        const meta = h('div', {
+            role: 'none',
+            style: {
+                gridColumn: '1 / -1',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                flexWrap: 'wrap',
+                paddingTop: '2px',
+            },
+        },
+            h('span', { style: chipStyle }, row.kind),
+            // 里程碑标「进展」（台账也是任务日记）。
+            row.badge !== ''
+                ? h('span', { style: chipStyle }, row.badge)
+                : null,
+            // 「经用户同意」/「未经问句卡」徽标（只标不拦，口头同意也合法）。
+            row.approval !== ''
+                ? h('span', {
+                    style: {
+                        ...chipStyle,
+                        color: row.approval === '经用户同意'
+                            ? 'var(--dsw-alias-state-success-primary)'
+                            : 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, row.approval)
+                : null,
+            h('span', { style: chipStyle }, row.hasPlain ? '人话版' : '技术原文'),
+            // ★ 子代理的记录：标明「属于：<主代理名>」（父级回指）。
+            //   拿不到归属 → 标「来源未知」（**不许瞎猜**）。
+            row.isChild
+                ? h('span', { style: chipStyle },
+                    `属于：${row.parentLabel !== '' ? row.parentLabel : '来源未知'}`)
+                : null,
+            // ★ 既不是已知主代理也不是已知子代理 → 标「来源未知」。
+            row.sourceRole === 'unknown'
+                ? h('span', { style: chipStyle }, '来源未知')
+                : null);
+        const raw = h('div', { style: { marginTop: '4px' } },
+            h('div', { style: rawLine }, `时间：${row.time}`),
+            h('div', { style: rawLine }, `类型：${row.kind}`),
+            h('div', { style: rawLine }, `修订号：${row.revision}`),
+            h('div', { style: rawLine }, `原始理由：${flattenText(row.reason, MAX_RAW_TEXT)}`),
+            h('div', { style: rawLine }, `原始变更：${flattenText(row.change, MAX_RAW_TEXT)}`));
+        // details/summary：默认**折叠**（不占版面），点「展开原始记录」看得到完整技术原文。
+        const details = h('details', { role: 'none', style: { gridColumn: '1 / -1', marginTop: '2px' } },
+            h('summary', {
+                className: 'gb-summary',
+                style: {
+                    cursor: 'pointer',
+                    color: 'var(--dsw-alias-label-tertiary)',
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                },
+            }, '展开原始记录'),
+            raw);
+        return h('div', {
+            key: `row-${row.revision}-${index}`,
+            role: 'row',
+            className: 'gb-row',
+            'data-role': row.isChild ? 'ledger-row-child' : 'ledger-row',
+            style: {
+                display: 'grid',
+                gridTemplateColumns: template,
+                alignItems: 'start',
+                columnGap: '10px',
+                minWidth: '0',
+                paddingBottom: '8px',
+                // ★ 行分隔线；**最后一行没有底边**。
+                borderBottom: isLast ? 'none' : '1px solid var(--dsw-alias-border-l1)',
+                // ★ 子代理的记录**缩进**显示（分层：主代理在顶层，子代理缩进在它下面）——
+                //   Linear / GitHub / Jira 都是这么分组的（缩进 + 父级回指）。
+                ...(row.isChild
+                    ? {
+                        marginLeft: '18px',
+                        paddingLeft: '10px',
+                        borderLeft: '1px solid var(--dsw-alias-border-l2)',
+                    }
+                    : {}),
+            },
+        }, ...cells, meta, details);
+    };
+
+    /**
+     * 一条「模型路线」的**可选项**（纯数据：服务商 / 模型 / 思考强度）。
+     *
+     * ★ 为什么强度是**这个模型自己的**：清单里每个模型各自带 `efforts` ——
+     *   换个模型强度就不一样，所以强度下拉必须跟着 provider+model 走。
+     * ★ 该模型**没有**强度选项时，下拉**整个不渲染**（不给无效选项）。
+     *
+     * @param {{provider: string, model: string}} route 当前选中的服务商与模型。
+     * @param {Array<object>} options modelOptionsOf 的结果。
+     * @returns {{providerIds: string[], modelIds: string[], efforts: string[]}}
+     */
+    const routeChoices = (route, options) => {
+        const list = Array.isArray(options) ? options : [];
+        const current = route && typeof route === 'object' ? route : { provider: '', model: '' };
+        const providerIds = [];
+        for (const option of list) {
+            if (option.provider !== '' && !providerIds.includes(option.provider)) providerIds.push(option.provider);
+        }
+        const modelIds = [];
+        for (const option of list) {
+            if (option.provider !== current.provider) continue;
+            if (option.model !== '' && !modelIds.includes(option.model)) modelIds.push(option.model);
+        }
+        return { providerIds, modelIds, efforts: effortsOf(list, current.provider, current.model) };
+    };
+
+    /** 下拉框的统一样式（颜色全走宿主变量）。 */
+    const criticSelectStyle = {
+        flex: '1 1 auto',
+        minWidth: '0',
+        padding: '3px 8px',
+        borderRadius: 'var(--dsw-radius-md)',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontFamily: 'inherit',
+        fontSize: '12px',
+        lineHeight: '18px',
+    };
+
+    /**
+     * 二审设置**卡片**（页签**顶部**常驻、**默认展开**）。
+     *
+     * ★ 用户原话：「你藏到最底下根本就很难找到」—— 二审设置从页签最底部
+     *   挪到了**最上面**。卡片里能看到并改**服务商 / 模型 / 思考强度**与**兜底**。
+     * ★ 读不到二审状态 → 显示「未启用 / 读不到」，输入框禁用（不空白、不崩）。
+     * ★ 读不到**模型清单** → 卡片内写明提示 + 输入禁用（不许静默空白）。
+     *
+     * @param {object} critic formatCriticCard 的结果。
+     * @param {object} input 输入框里的值（路线三件套 + 兜底 + 轮数）。
+     * @param {boolean} open 卡片是不是展开着。
+     * @param {string} saveText 保存结果文案（空串 = 还没保存过）。
+     * @param {Function} onToggle 点标题 → 收起 / 展开。
+     * @param {Function} onRoute 改主路线。
+     * @param {Function} onFallbackRoute 改兜底路线。
+     * @param {Function} onRounds 改轮数。
+     * @param {Function} onSave 点「保存」。
+     * @param {object} catalog 模型清单状态（{options, unavailable, notice}）。
+     * @returns {any} React 元素。
+     */
+    const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onSave, catalog) => {
+        const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
+        // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
+        const criticDisabled = !critic.available || catalog.unavailable === true;
+        const primaryChoices = routeChoices({ provider: input.provider, model: input.model }, catalogOptions);
+        const fallbackChoices = routeChoices({ provider: input.fallback.provider, model: input.fallback.model }, catalogOptions);
+        // ★ 换服务商 → 模型跟着换成这个服务商的第一个；旧强度夹回合法值。
+        const pickProvider = (route, provider) => {
+            const first = catalogOptions.find((option) => option.provider === provider);
+            const model = first ? first.model : '';
+            return {
+                provider,
+                model,
+                reasoningEffort: clampEffort(catalogOptions, provider, model, route.reasoningEffort),
+            };
+        };
+        const pickModel = (route, model) => ({
+            model,
+            reasoningEffort: clampEffort(catalogOptions, route.provider, model, route.reasoningEffort),
+        });
+        return h('div', {
+        'data-role': 'critic-card',
+        className: 'gb-card',
+        style: cardStyle,
+    },
+        h('div', {
+            'data-role': 'critic-card-title',
+            style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                cursor: 'pointer',
+                minWidth: '0',
+            },
+        },
+            h('h2', { style: cardTitleStyle }, '二审设置'),
+            h('span', { style: { ...badgeStyle, marginLeft: 'auto' } },
+                critic.available ? `状态：${critic.statusText}` : critic.statusText),
+            // ★ 收起 / 展开：**真按钮**（键盘可达 + 有 :focus-visible 描边）。
+            h('button', {
+                'data-role': 'critic-toggle',
+                type: 'button',
+                className: 'gb-focus',
+                'aria-expanded': open ? 'true' : 'false',
+                onClick: onToggle,
+                style: {
+                    padding: '1px 8px',
+                    borderRadius: '999px',
+                    border: '1px solid var(--dsw-alias-border-l2)',
+                    background: 'transparent',
+                    color: 'var(--dsw-alias-label-secondary)',
+                    fontSize: '11px',
+                    fontWeight: '500',
+                    lineHeight: '16px',
+                    cursor: 'pointer',
+                },
+            }, open ? '收起' : '展开')),
+        open
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+                // ★ 清单读不到 → 写明提示 + 输入禁用（**不许静默空白**）。
+                catalog.unavailable
+                    ? h('div', {
+                        'data-role': 'critic-catalog-notice',
+                        style: {
+                            ...noteStyle,
+                            color: 'var(--dsw-alias-state-warn-primary)',
+                        },
+                    }, catalog.notice)
+                    : null,
+                // ── 主模型：服务商 / 模型 / 思考强度（三件套） ──────────────────
+                h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' } },
+                    h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '主模型'),
+                    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0', flexWrap: 'wrap' } },
+                        h('select', {
+                            'data-role': 'critic-provider',
+                            className: 'gb-focus',
+                            value: input.provider,
+                            disabled: criticDisabled,
+                            onChange: (event) => onRoute(pickProvider(input, event.target.value)),
+                            style: criticSelectStyle,
+                        },
+                            ...primaryChoices.providerIds.map((id) => h('option', { key: id, value: id }, id))),
+                        h('select', {
+                            'data-role': 'critic-model',
+                            className: 'gb-focus',
+                            value: input.model,
+                            disabled: criticDisabled,
+                            onChange: (event) => onRoute(pickModel(input, event.target.value)),
+                            style: criticSelectStyle,
+                        },
+                            ...primaryChoices.modelIds.map((id) => h('option', { key: id, value: id }, id))),
+                        // ★ 思考强度：该模型不支持时**这一项不渲染**（不给无效选项）。
+                        primaryChoices.efforts.length > 0
+                            ? h('select', {
+                                'data-role': 'critic-effort',
+                                className: 'gb-focus',
+                                value: primaryChoices.efforts.includes(input.reasoningEffort) ? input.reasoningEffort : '',
+                                disabled: criticDisabled,
+                                onChange: (event) => onRoute({ reasoningEffort: event.target.value }),
+                                style: criticSelectStyle,
+                            },
+                                h('option', { key: '__default', value: '' }, '默认'),
+                                ...primaryChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))
+                            : null)),
+                // ── 兜底模型：同一套三件套（可留空 = 不启用兜底） ────────────────
+                h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' } },
+                    h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '兜底模型'),
+                    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0', flexWrap: 'wrap' } },
+                        h('select', {
+                            'data-role': 'critic-fallback-provider',
+                            className: 'gb-focus',
+                            value: input.fallback.provider,
+                            disabled: criticDisabled,
+                            onChange: (event) => onFallbackRoute(pickProvider(input.fallback, event.target.value)),
+                            style: criticSelectStyle,
+                        },
+                            h('option', { key: '__empty', value: '' }, '不启用'),
+                            ...fallbackChoices.providerIds.map((id) => h('option', { key: id, value: id }, id))),
+                        h('select', {
+                            'data-role': 'critic-fallback-model',
+                            className: 'gb-focus',
+                            value: input.fallback.model,
+                            disabled: criticDisabled,
+                            onChange: (event) => onFallbackRoute(pickModel(input.fallback, event.target.value)),
+                            style: criticSelectStyle,
+                        },
+                            h('option', { key: '__empty', value: '' }, '（不选）'),
+                            ...fallbackChoices.modelIds.map((id) => h('option', { key: id, value: id }, id))),
+                        fallbackChoices.efforts.length > 0
+                            ? h('select', {
+                                'data-role': 'critic-fallback-effort',
+                                className: 'gb-focus',
+                                value: fallbackChoices.efforts.includes(input.fallback.reasoningEffort)
+                                    ? input.fallback.reasoningEffort
+                                    : '',
+                                disabled: criticDisabled,
+                                onChange: (event) => onFallbackRoute({ reasoningEffort: event.target.value }),
+                                style: criticSelectStyle,
+                            },
+                                h('option', { key: '__default', value: '' }, '默认'),
+                                ...fallbackChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))
+                            : null)),
+                h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
+                    h('span', { style: fieldLabelStyle }, '轮数'),
+                    h('input', {
+                        'data-role': 'critic-rounds',
+                        className: 'gb-focus',
+                        value: String(input.rounds),
+                        disabled: !critic.available,
+                        onChange: onRounds,
+                        style: {
+                            width: '72px',
+                            padding: '3px 8px',
+                            borderRadius: 'var(--dsw-radius-md)',
+                            border: '1px solid var(--dsw-alias-border-l2)',
+                            background: 'var(--dsw-alias-bg-layer-1)',
+                            color: 'var(--dsw-alias-label-primary)',
+                            fontFamily: 'inherit',
+                            fontSize: '12px',
+                            lineHeight: '18px',
+                        },
+                    }),
+                    h('button', {
+                        'data-role': 'critic-save',
+                        type: 'button',
+                        className: 'gb-focus',
+                        disabled: !critic.available,
+                        onClick: onSave,
+                        style: {
+                            padding: '3px 12px',
+                            borderRadius: 'var(--dsw-radius-md)',
+                            border: '1px solid var(--dsw-alias-border-l2)',
+                            background: 'var(--dsw-alias-bg-layer-1)',
+                            color: 'var(--dsw-alias-label-primary)',
+                            fontSize: '12px',
+                            lineHeight: '18px',
+                            cursor: 'pointer',
+                        },
+                    }, '保存'),
+                    saveText !== '' ? h('span', { style: noteStyle }, saveText) : null),
+                h('div', { style: noteStyle },
+                    '二审只记录、不拦截：它给漂移软信号做一次模型复核，复核结论不拦任何动作。'))
+            : null);
     };
 
     function GoalPanel(props) {
@@ -275,75 +5165,790 @@ export function createGoalPanel(React) {
             sessionId = '';
         }
         const [state, setState] = useState(null);
-        const [failed, setFailed] = useState('');
+        // ★ 取数失败的诊断（对象：会话 id / 请求地址 / 状态码或错误文本）。
+        //   没有失败时是 null —— **诊断只在失败时出现**，取到数据时界面与从前一字不差。
+        const [failure, setFailure] = useState(null);
+        // ★ 台账筛选档（用户拍板的设计项②）：默认「全部」。
+        //   ★ 切换**只影响显示**（数据已经在内存里）—— **不会重新取数**。
+        const [ledgerFilter, setLedgerFilter] = useState(DEFAULT_LEDGER_FILTER);
+        // ★ 二审设置卡片默认**展开**（用户原话：「你藏到最底下根本就很难找到」）。
+        const [criticOpen, setCriticOpen] = useState(true);
+        // 二审输入框里的草稿（null = 还没改过 → 用服务端给的值）。
+        const [criticDraft, setCriticDraft] = useState(null);
+        // 保存二审设置的结果（空串 = 还没保存过）。
+        const [criticSave, setCriticSave] = useState('');
+        // ★ 模型清单（打开卡片时拉一次）。
+        //   loaded=false → 还没拉；unavailable=true → 读不到（提示 + 输入禁用）。
+        const [catalog, setCatalog] = useState({
+            loaded: false,
+            options: [],
+            unavailable: true,
+            notice: MODEL_CATALOG_EMPTY_NOTICE,
+        });
+        // ★ 台账容器的可用宽度（0 = 还没量到）：窄窗口时把「时间 / 修订」并成一列
+        //   （外部输入第 6 条：四列要能压缩，必要时合并）。
+        //   ★ 这个 useState 排在**最后**：假 React 的第 1 个 useState 才拿得到预设状态。
+        const [tableWidth, setTableWidth] = useState(0);
+        /**
+         * 把一次取数结果**落到状态里**（读路径与「写完再取一次」共用这一份）。
+         *
+         * @param {any} result readStateResponse 的结果。
+         * @param {string} displayUrl 显示用的请求地址。
+         */
+        /**
+         * 浮窗倒计时：每秒把 `left` 减一，到 0 自动关。
+         *
+         * ★ 为什么不用 `useEffect`：本面板的 React 是**按调用顺序**喂状态的假实现，
+         *   多挂一个 hook 会打乱顺序（踩过的坑）。这里用 `setTimeout` + `setState` 自己做，
+         *   不依赖任何 hook。
+         * ★ 每条浮窗带 `seq`：新一轮弹窗会把旧的那条顶掉，旧计时器发现 seq 对不上就自己停，
+         *   不会把新弹窗误关。
+         */
+        const scheduleGoalToastCountdown = () => {
+            const tick = () => {
+                let stillMine = false;
+                let next = null;
+                setState((prev) => {
+                    const toast = prev?.goalToast;
+                    if (!toast) return prev ?? {};
+                    if (toast.seq !== goalToastSeq) return prev; // 被新的顶掉了 → 不动
+                    const left = Number(toast.left ?? 0) - 1;
+                    if (left <= 0) {
+                        return { ...prev, goalToast: null };
+                    }
+                    next = { ...toast, left };
+                    stillMine = true;
+                    return { ...prev, goalToast: next };
+                });
+                if (stillMine && next) {
+                    setTimeout(tick, 1000);
+                }
+            };
+            setTimeout(tick, 1000);
+        };
+        /** 手动关掉浮窗（用户点「关闭」）。 */
+        const dismissGoalToast = () => {
+            goalToastSeq += 1; // 让在途的计时器失效
+            setState((prev) => (prev ? { ...prev, goalToast: null } : prev ?? {}));
+        };
+        const applyResult = (result, displayUrl) => {
+            if (!result || result.ok !== true) {
+                setState(null);
+                setFailure({
+                    sessionId,
+                    url: displayUrl,
+                    status: result?.status ?? 0,
+                    error: result?.error ?? null,
+                    code: result?.code ?? '',
+                    stage: result?.stage ?? 'request',
+                });
+                return;
+            }
+            if (!isPlainObject(result.data)) {
+                setState(null);
+                setFailure({
+                    sessionId,
+                    url: displayUrl,
+                    status: result.status,
+                    error: null,
+                    code: '',
+                    stage: 'shape',
+                });
+                return;
+            }
+            // ★ 目标变更浮窗（2026-11-06 用户口径）：
+            //   「目标调整成功后前端出现『目标已调整』浮窗，约 3 秒倒计时自动关、也能手动关。」
+            //   判定口径：**修订号变大**才算「调整成功」（不看谁改的、也不看是不是自己改的）。
+            //   ★ 第一次读到（prevRev 为 0）不算变更 —— 那是进页面时的初次加载，弹窗会变成噪音。
+            const prevRev = Number(lastGoalRevision.get(sessionId) ?? 0);
+            const nextRev = Number(result.data?.revision ?? 0);
+            const goalChanged = shouldAnnounceGoalChange(prevRev, nextRev);
+            lastGoalRevision.set(sessionId, nextRev);
+            setState((prev) => ({
+                ...result.data,
+                // 没变更就沿用手上还没消失的那个（别把用户正要关的窗重置掉）。
+                goalToast: goalChanged
+                    ? { text: `目标已调整（修订 ${nextRev}）`, left: 3, seq: ++goalToastSeq }
+                    : (prev?.goalToast ?? null),
+            }));
+            if (goalChanged) scheduleGoalToastCountdown();
+            setFailure(null);
+        };
+        /**
+         * 重新取一次状态（写完欠账后调用）。
+         *
+         * ★ 为什么不用 useState 记「刷新序号」：那会给面板**多挂一个钩子**，
+         *   而单测里的假 React 是**按调用顺序**给状态的（多一个就全错位）。
+         *   直接重新取一次更直白，也不占钩子。
+         *
+         * @returns {Promise<void>}
+         */
+        const reloadState = async () => {
+            if (sessionId === '') return;
+            const displayUrl = resolveStateRequestUrl();
+            try {
+                const response = await fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId));
+                const result = await readStateResponse(response);
+                applyResult(result, displayUrl);
+            } catch (error) {
+                applyResult(
+                    { ok: false, status: 0, data: null, error, code: '', stage: 'request' },
+                    displayUrl,
+                );
+            }
+        };
+        // ★ 量宽度的 ref（假 React 没有 useRef → 退化成「不量」。
+        const tableRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null };
+        /**
+         * 保存二审设置（模型名 / 轮数）——写路由与服务端同一套口径。
+         *
+         * @param {string} model 模型名。
+         * @param {number} rounds 复核轮数。
+         * @returns {Promise<void>}
+         */
+        const saveCriticConfig = async (config) => {
+            try {
+                const response = await fetch(
+                    CRITIC_CONFIG_ROUTE_PATH,
+                    buildCriticConfigRequestInit(config),
+                );
+                if (!response || response.ok !== true) {
+                    setCriticSave('保存失败（服务端拒绝了）');
+                    return;
+                }
+                setCriticSave('已保存');
+                setCriticDraft(null);
+            } catch (error) {
+                setCriticSave(`保存失败：${safeText(error?.message ?? error)}`);
+            }
+        };
+
+        /**
+         * 读**模型清单**（打开卡片时拉一次）。
+         *
+         * ★ 读不到 → `unavailable: true` + 一句可读提示 → 面板**禁用**输入
+         *   （**不许静默空白**：用户得知道为什么下拉是空的）。
+         *
+         * @returns {Promise<void>}
+         */
+        const loadCatalog = async () => {
+            try {
+                const response = await fetch(MODEL_CATALOG_ROUTE_PATH, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({}),
+                });
+                if (!response || response.ok !== true) {
+                    throw new Error('服务端拒绝了模型清单请求');
+                }
+                const data = await response.json();
+                const options = modelOptionsOf(data);
+                if (options.length === 0) {
+                    setCatalog({
+                        loaded: true,
+                        options: [],
+                        unavailable: true,
+                        notice: MODEL_CATALOG_EMPTY_NOTICE,
+                    });
+                    return;
+                }
+                setCatalog({ loaded: true, options, unavailable: false, notice: '' });
+            } catch (error) {
+                setCatalog({
+                    loaded: true,
+                    options: [],
+                    unavailable: true,
+                    notice: `${MODEL_CATALOG_EMPTY_NOTICE}（${safeText(error?.message ?? error)}）`,
+                });
+            }
+        };
+
+        // ★ 打开卡片时拉一次清单（拉过就不重复拉）。
+        //   ★ 二审状态都读不到时**不拉**（卡片本来就不能编辑，拉了也白拉）。
+        //   ★ 依赖里带 state：状态是**异步**到的，状态到了才拉清单。
+        useEffect(() => {
+            if (!criticOpen || catalog.loaded) return;
+            if (!isPlainObject(state?.critic)) return;
+            void loadCatalog();
+        }, [criticOpen, catalog.loaded, state]);
 
         useEffect(() => {
             let cancelled = false;
             if (sessionId === '') {
                 setState(null);
-                setFailed('');
+                // 没会话 id → 请求**根本没发出去**（这本身就是最该显示出来的一条）。
+                setFailure({ sessionId: '', url: '', status: 0, error: null, code: '', stage: 'no-session' });
                 return () => { cancelled = true; };
             }
-            fetch(`${STATE_ROUTE_PATH}?sessionId=${encodeURIComponent(sessionId)}`)
-                .then((response) => response.json())
-                .then((data) => {
+            // ★ 取数：**POST + JSON 请求体**（照抄 dsh-context 的写法）——
+            //   没有查询字符串；会话 id 放在请求体里。
+            //   显示用的**实际请求地址**（相对路径在 dsh-app://app/ 下会解析到自定义协议上）。
+            const displayUrl = resolveStateRequestUrl();
+            // ★ 请求体里带上**对齐诊断读数**（按钮那边量出来的）——
+            //   服务端净化后原样回进 payload.align，面板据此显示真实数字。
+            fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
+                .then((response) => readStateResponse(response))
+                .catch((error) => ({ ok: false, status: 0, data: null, error, code: '', stage: 'request' }))
+                .then((result) => {
                     if (cancelled) return;
-                    setState(data && typeof data === 'object' ? data : null);
-                    setFailed('');
-                })
-                .catch((error) => {
-                    if (cancelled) return;
-                    setFailed(String(error?.message ?? error));
+                    applyResult(result, displayUrl);
                 });
             return () => { cancelled = true; };
         }, [sessionId]);
 
+        // ★ 量一次台账容器的宽度 → 决定台账用四列还是三列（窄窗口合并「时间 / 修订」）。
+        //   - 没有 DOM（测试环境 / SSR）→ 跳过，宽度保持 0 → 默认四列（不合并）；
+        //   - 只**读**容器的可用宽度（clientWidth），**不写回**被量的那个元素
+        //     → 不会形成「量到自己 → 写回去 → 再量到自己」的反馈环（对齐那边栽在这上面）；
+        //   - 窗口尺寸变了（缩放）→ resize 时重算。
+        useEffect(() => {
+            if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+            const node = tableRef.current;
+            if (!node) return undefined;
+            const measure = () => {
+                const raw = Number(node.clientWidth);
+                const width = Number.isFinite(raw) && raw > 0 ? raw : 0;
+                setTableWidth((current) => (current === width ? current : width));
+            };
+            measure();
+            window.addEventListener('resize', measure);
+            return () => window.removeEventListener('resize', measure);
+        }, []);
+
         // 渲染体单独抽出来：GoalPanel 整体包 try/catch 时，它就是那个「被包的核」。
         // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
-        const renderPanel = (props, sessionId, state, failed) => {
+        const renderPanel = (props, sessionId, state, failure) => {
             const contractView = formatContractView(state ?? {});
-            const timeline = formatTimelineRows(state?.entries ?? []);
+            // ★ 「已完成的目标」：按目标分组（默认折叠，展开才看细节）。
+            const completedGoalGroups = buildCompletedGoals(state?.entries ?? []);
+            // ★ 验收条件的勾选态（append-only：最后一条 accept 记录说了算）。
+            const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? []);
+            const acceptanceItems = (() => {
+                const row = (contractView.rows ?? []).find((item) => item?.label === '验收');
+                return Array.isArray(row?.items) ? row.items : [];
+            })();
+            const acceptanceDone = acceptanceItems
+                .filter((_, index) => acceptanceChecks.get(index)?.checked === true).length;
+            /**
+             * 勾上 / 取消勾一个验收条件（**只往账本追加一条记录**，绝不改历史）。
+             *
+             * @param {number} index 验收项序号。
+             * @param {string} text 那条验收条件。
+             * @param {boolean} checked 勾没勾。
+             * @returns {Promise<void>}
+             */
+            const toggleAcceptance = async (index, text, checked) => {
+                try {
+                    const response = await fetch(STATE_ROUTE_PATH, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ op: 'acceptance', sessionId, index, text, checked }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || data?.ok !== true) {
+                        setState((prev) => ({
+                            ...(prev ?? {}),
+                            acceptanceError: `勾选没存上：${safeText(data?.message ?? data?.error ?? '服务端拒绝了')}`,
+                        }));
+                        return;
+                    }
+                    setState((prev) => ({
+                        ...(prev ?? {}),
+                        acceptanceError: '',
+                        // 本地先记上（账本条目追加进去）—— 刷新后会从账本读回来（append-only）。
+                        entries: [...(prev?.entries ?? []), data.entry],
+                    }));
+                } catch (error) {
+                    setState((prev) => ({
+                        ...(prev ?? {}),
+                        acceptanceError: `勾选没存上：${safeText(error?.message ?? error)}`,
+                    }));
+                }
+            };
+            // ★ 台账三步走：① 整理成行（带来源信息）→ ② **倒序**（最新在上）
+            //   → ③ 按筛选档过滤（只影响显示，不重新取数）。
+            // ★★ 2026-11-06 用户反馈：台账里混进了大量**简报 / 开工前提醒**（kind=brief），
+            //   真正的目标修订被淹掉，翻半天找不到。台账只放「目标变更」：
+            //   brief 这类过程性记录不属于变更，默认整档隐藏。
+            const ledgerEntries = (state?.entries ?? []).filter(
+                (entry) => !LEDGER_HIDDEN_KINDS.has(String(entry?.kind ?? '')),
+            );
+            const timeline = sortLedgerRowsNewestFirst(
+                formatTimelineRows(ledgerEntries, state?.sources),
+            );
+            const visibleRows = filterLedgerRows(timeline, ledgerFilter);
+            // ★ 台账里混了几个会话的记录（混了才提醒，单会话不显示这行）。
+            const scope = formatLedgerScope(visibleRows);
+            // 二审设置（**顶部常驻卡片**，默认展开）。
+            const critic = formatCriticCard(state?.critic);
+            // 二审输入框里的草稿值（没改过就用服务端给的值）。
+            const criticInput = criticDraft ?? {
+                provider: critic.provider,
+                model: critic.model,
+                reasoningEffort: critic.reasoningEffort,
+                fallback: { ...critic.fallback },
+                rounds: critic.rounds,
+            };
+            // ★ 二审输入框的三个动作（改路线 / 改轮数 / 保存）。
+            const updateCriticRoute = (patch) => {
+                setCriticDraft({ ...criticInput, ...patch });
+            };
+            const updateCriticFallback = (patch) => {
+                setCriticDraft({ ...criticInput, fallback: { ...criticInput.fallback, ...patch } });
+            };
+            const updateCriticModel = (event) => {
+                const value = safeText(event?.target?.value ?? '');
+                setCriticDraft({ ...criticInput, model: value });
+            };
+            const updateCriticRounds = (event) => {
+                const value = Number(event?.target?.value ?? 0);
+                setCriticDraft({ ...criticInput, rounds: value });
+            };
+            const toggleCritic = () => setCriticOpen((value) => value === true ? false : true);
+            const submitCritic = () => saveCriticConfig(criticInput);
+            // 原生目标（DSH goals 服务）状态：没有就整段不渲染。
+            const native = formatNativeGoalStatus(state?.nativeGoal);
+            // ★ 看板目标状态（进行中 / 已完成 / 已暂停）：账本归约 + 原生侧反向同步。
+            const goalStatus = formatGoalStatus(state?.goalStatus);
+            // 会话级同步开关（按钮三态 + 页签里那一句说明）。
+            const sync = formatSyncButtonState(state?.nativeSync);
 
-            if (failed !== '') {
-                return h('div', { style: surface },
-                    h('div', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, `目标状态读取失败：${failed}`),
-                    h('div', { style: dim }, '这个会话可能还没有跑过工具 —— 目标契约要等模型调用 goal_declare 之后才有。'));
+            // ★ 取数失败 → 显示**可读诊断**（不再是一页空白）。
+            //   诊断块要说清三件事：① 会话 id 有没有 ② 请求发没发出去 ③ 状态码/错误文本。
+            if (failure !== null) {
+                const detail = formatLoadFailureDetails(failure);
+                return h('div', { className: 'gb-page', style: pageStyle },
+                    h('div', { 'data-role': 'failure-card', className: 'gb-card', style: cardStyle },
+                        h('h2', {
+                            style: { ...cardTitleStyle, color: 'var(--dsw-alias-state-error-primary)' },
+                        }, '没读到目标状态'),
+                        h('p', { style: cardDescStyle }, detail.reason),
+                        h('div', { style: noteStyle }, detail.sessionText),
+                        h('div', { style: noteStyle }, detail.requestText),
+                        // 请求地址用**等宽**显示：一眼看出它到底打到了哪儿。
+                        h('div', {
+                            style: {
+                                ...noteStyle,
+                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                                wordBreak: 'break-all',
+                            },
+                        }, detail.urlText),
+                        h('div', { style: noteStyle }, detail.resultText),
+                        h('div', { style: noteStyle }, '把上面这几行发给模型就能定位。')));
             }
 
-            if (!contractView.hasContract) {
-                const draft = formatDraftView({ sessionId, suggestion: resolveSuggestion(props) });
-                return h('div', { style: surface },
-                    h('div', { style: { fontWeight: 600 } }, draft.title),
-                    draft.suggestion !== ''
-                        ? h('div', { style: { color: 'var(--dsw-alias-text-secondary)' } }, `建议目标：${draft.suggestion}`)
-                        : null,
-                    h('div', { style: dim }, draft.hint));
-            }
+            // ★ 台账的**列模型**：宽 → 四列（时间 / 修订 / 为什么改 / 改成什么）；
+            //   窄 → 「时间 / 修订」并成一列（外部输入第 6 条：四列要能压缩）。
+            const columns = ledgerTableColumns(tableWidth);
+            // 没有契约 → 草稿态（**空状态**：虚线框，不是一行光秃秃的文字）。
+            const draft = contractView.hasContract
+                ? null
+                : formatDraftView({ sessionId, suggestion: resolveSuggestion(props) });
 
-            return h('div', { style: surface },
-                h('div', { style: { fontWeight: 600, color: 'var(--dsw-alias-text-primary)' } }, '目标契约'),
-                contractView.rows.map((row) => h('div', { key: row.label, style: { display: 'flex', gap: '8px' } },
-                    h('span', { style: label }, row.label),
-                    Array.isArray(row.items)
-                        ? (row.items.length > 0
-                            ? h('span', { style: { color: 'var(--dsw-alias-text-secondary)' } },
-                                row.items.map((item) => h('span', { key: item, style: chip }, item)))
-                            : h('span', { style: dim }, '—'))
-                        : h('span', { style: { color: 'var(--dsw-alias-text-primary)' } }, row.value || '—'))),
-                h('div', { style: { fontWeight: 600, color: 'var(--dsw-alias-text-primary)', marginTop: '4px' } }, '变更台账'),
-                timeline.length === 0
-                    ? h('div', { style: dim }, '还没有任何变更记录。')
-                    : timeline.map((row, index) => h('div', {
-                        key: `${row.revision}-${index}`,
-                        style: { display: 'flex', gap: '8px', color: 'var(--dsw-alias-text-secondary)' },
+            // ── ① 顶部状态徽标行（**不是卡片**：就一行胶囊） ─────────────────────────
+            //   一眼看清：修订了几次 / 二审开没开 / 同步了没有 / 引擎什么状态。
+            const statusBlock = h('div', {
+                'data-role': 'status-badges',
+                style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
+            },
+                h('div', {
+                    className: 'gb-badges',
+                    style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: '0' },
+                },
+                    // ★ 目标状态徽标（进行中 / 已完成 / 已暂停）—— 放第一位：
+                    //   一眼就知道「这个目标还开着没有」。
+                    h('span', {
+                        key: 'goal-state',
+                        style: { ...badgeStyle, color: goalStatus.color },
+                    }, goalStatus.text),
+                    h('span', { key: 'revision', style: badgeStyle },
+                        contractView.revision > 0 ? `修订 ${contractView.revision} 次` : '未声明目标'),
+                    h('span', {
+                        key: 'critic',
+                        style: {
+                            ...badgeStyle,
+                            color: critic.available && critic.enabled
+                                ? 'var(--dsw-alias-state-success-primary)'
+                                : 'var(--dsw-alias-label-tertiary)',
+                        },
+                    }, critic.available ? `二审${critic.enabled ? '开启' : '关闭'}` : '二审未启用'),
+                    h('span', {
+                        key: 'sync',
+                        style: {
+                            ...badgeStyle,
+                            color: sync.enabled
+                                ? 'var(--dsw-alias-state-success-primary)'
+                                : 'var(--dsw-alias-label-tertiary)',
+                        },
+                    }, sync.state === 'synced'
+                        ? '已同步'
+                        : (sync.state === 'unavailable' ? '无法同步' : '未同步')),
+                    native.hasState
+                        ? h('span', { key: 'engine', style: badgeStyle }, native.text)
+                        : null),
+                // ★ 会话级同步开关：这一段**始终**显示（哪怕还没建过原生目标），
+                //   并写清「关掉只停止后续同步，不删除已建好的原生目标」。
+                h('div', { 'data-role': 'sync-note', style: noteStyle },
+                    '同步目标：',
+                    sync.available
+                        ? (sync.enabled
+                            ? '本会话已开启：目标会同步到 DSH 原生目标（替换+联动一起生效）。'
+                            : '本会话未开启：点输入框左侧的「追踪目标设为本会话目标」按钮才会同步。')
+                        : '宿主没有 goals 服务，这个会话没法同步到原生目标。',
+                    ' 关掉同步只停止后续同步，不会删除或暂停已建好的原生目标。'));
+
+            // ── ③ 目标契约卡片 ───────────────────────────────────────────────
+            const contractCard = h('div', {
+                'data-role': 'contract-card',
+                className: 'gb-card',
+                style: cardStyle,
+            },
+                // ★ 目标变更提示条（用户口径：「约 3 秒倒计时自动关、也能手动关」）：
+                //   ★ 遵守本仓「视觉契约」：**不做脱离文档流的定位、不写裸色值**——
+                //     颜色全部走宿主 CSS 变量（`--dsw-alias-*`），布局走正常文档流。
+                //     所以它是「目标契约」卡顶部的一条横幅，不是浮在屏幕角落的窗。
+                state?.goalToast
+                    ? h('div', {
+                        'data-role': 'goal-toast',
+                        role: 'status',
+                        'aria-live': 'polite',
+                        style: {
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '10px',
+                            padding: '8px 10px',
+                            marginBottom: '8px',
+                            border: '1px solid var(--dsw-alias-state-success-primary)',
+                            borderRadius: 'var(--dsw-radius-md)',
+                            background: 'var(--dsw-alias-bg-layer-2)',
+                            color: 'var(--dsw-alias-label-primary)',
+                            fontSize: '13px',
+                        },
                     },
-                    h('span', { style: { color: 'var(--dsw-alias-label-dimmed)', minWidth: '132px' } }, row.time),
-                    h('span', { style: { minWidth: '56px' } }, row.kind),
-                    h('span', { style: { flex: '1 1 auto' } }, row.change),
-                    h('span', { style: { color: 'var(--dsw-alias-label-dimmed)' } }, row.reason))));
+                        h('span', { 'data-role': 'goal-toast-text' }, safeText(state.goalToast.text)),
+                        h('span', {
+                            'data-role': 'goal-toast-countdown',
+                            style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+                        }, `${Number(state.goalToast.left ?? GOAL_TOAST_SECONDS)} 秒后自动关闭`),
+                        h('button', {
+                            'data-role': 'goal-toast-close',
+                            type: 'button',
+                            onClick: () => { dismissGoalToast(); },
+                            style: {
+                                marginLeft: 'auto',
+                                background: 'transparent',
+                                border: 'none',
+                                color: 'var(--dsw-alias-label-secondary)',
+                                cursor: 'pointer',
+                                fontSize: '13px',
+                                padding: '0 2px',
+                            },
+                        }, '关闭'))
+                    : null,
+                h('h2', { style: cardTitleStyle }, '目标契约'),
+                contractView.hasContract
+                    ? h('p', { style: cardDescStyle },
+                        '这个会话的契约边界（只读；要改由模型调 goal_declare / goal_amend）')
+                    : null,
+                contractView.hasContract
+                    ? contractView.rows.map((row) => h('div', {
+                        key: row.label,
+                        style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: '0' },
+                    },
+                        h('span', { style: fieldLabelStyle }, row.label),
+                        row.label === '验收' && Array.isArray(row.items) && row.items.length > 0
+                            // ★ 验收条件：**可勾选**（勾上 → 删除线 + 变灰），带进度与结案提示。
+                            ? h('div', {
+                                'data-role': 'acceptance-list',
+                                style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
+                            },
+                                row.items.map((item, index) => {
+                                    const checked = acceptanceChecks.get(index)?.checked === true;
+                                    return h('label', {
+                                        key: `acc-${index}`,
+                                        'data-role': 'acceptance-item',
+                                        style: { display: 'flex', gap: '6px', alignItems: 'flex-start', cursor: 'pointer' },
+                                    },
+                                        h('input', {
+                                            type: 'checkbox',
+                                            checked,
+                                            'data-role': 'acceptance-check',
+                                            'aria-label': `验收条件：${item}`,
+                                            onChange: () => { void toggleAcceptance(index, item, !checked); },
+                                        }),
+                                        h('span', {
+                                            'data-role': 'acceptance-item-text',
+                                            style: checked
+                                                ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
+                                                : undefined,
+                                        }, item));
+                                }),
+                                h('div', {
+                                    'data-role': 'acceptance-progress',
+                                    style: { color: 'var(--dsw-alias-label-secondary)' },
+                                }, `已完成 ${acceptanceDone}/${row.items.length}`),
+                                acceptanceDone === row.items.length
+                                    ? h('div', { 'data-role': 'acceptance-done' }, '全部验收条件已完成，可以结案了')
+                                    : h('div', {
+                                        'data-role': 'acceptance-pending',
+                                        style: { color: 'var(--dsw-alias-label-secondary)' },
+                                    }, `还差 ${row.items.length - acceptanceDone} 条验收条件没勾`),
+                                safeText(state?.acceptanceError) !== ''
+                                    ? h('div', { 'data-role': 'acceptance-error' }, safeText(state?.acceptanceError))
+                                    : null)
+                            : (Array.isArray(row.items)
+                                ? (row.items.length > 0
+                                    ? h('span', {
+                                        style: { display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: '0' },
+                                    },
+                                        row.items.map((item) => h('span', { key: item, style: chipStyle }, item)))
+                                    : h('span', { style: fieldValueStyle }, '—'))
+                                : h('span', { style: fieldValueStyle }, row.value || '—'))))
+                    // ★ 空状态：虚线框 + 居中 + 上下 32px 留白（不是一行光秃秃的文字）。
+                    : h('div', { style: emptyStyle },
+                        h('div', {
+                            style: {
+                                fontSize: '13px',
+                                lineHeight: '20px',
+                                color: 'var(--dsw-alias-label-primary)',
+                            },
+                        }, draft.title),
+                        draft.suggestion !== ''
+                            ? h('div', { style: { marginTop: '4px' } }, `建议目标：${draft.suggestion}`)
+                            : null,
+                        h('div', { style: { marginTop: '4px' } }, draft.hint)),
+                // ★ 已完成时：把**完成时刻与原因**写清楚（这一行是给人看的证据）。
+                goalStatus.state === 'complete'
+                    ? h('div', { 'data-role': 'goal-completion', style: noteStyle },
+                        `已完成${goalStatus.completedAtText ? ` · ${goalStatus.completedAtText}` : ''}`
+                        + `${goalStatus.reason ? ` · 原因：${goalStatus.reason}` : ''}`)
+                    : null,
+                // ── 「已完成的目标」（**默认折叠**；展开看 目标一句话 / 完成时间 / 结案理由） ──
+                h('div', {
+                    'data-role': 'completed-goals',
+                    className: 'gb-card',
+                    style: cardStyle,
+                },
+                    h('button', {
+                        'data-role': 'completed-goals-toggle',
+                        type: 'button',
+                        className: 'gb-focus',
+                        'aria-expanded': completedGoalsOpen ? 'true' : 'false',
+                        'aria-label': '已完成的目标（展开看目标一句话、完成时间与结案理由）',
+                        onClick: () => {
+                            completedGoalsOpen = !completedGoalsOpen;
+                            // ★ 让面板重画一次（模块级开关本身不会触发渲染）。
+                            setState((prev) => (prev ? { ...prev } : prev));
+                        },
+                        style: DEBT_SMALL_BUTTON_STYLE,
+                    }, completedGoalsOpen ? '收起已完成的目标' : `展开已完成的目标（${completedGoalGroups.length}）`),
+                    completedGoalsOpen
+                        ? (completedGoalGroups.length === 0
+                            ? h('div', { 'data-role': 'completed-goals-empty', style: noteStyle }, '还没有已完成的目标')
+                            : h('div', {
+                                'data-role': 'completed-goals-list',
+                                style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' },
+                            },
+                                completedGoalGroups.map((group) => h('div', {
+                                    key: `done-${group.goalId}`,
+                                    'data-role': 'completed-goal',
+                                    style: { display: 'flex', flexDirection: 'column', gap: '2px' },
+                                },
+                                    h('div', { 'data-role': 'completed-goal-objective' }, group.objective !== '' ? group.objective : '—'),
+                                    h('div', { 'data-role': 'completed-goal-time', style: DEBT_TABLE_SUBTEXT }, group.completedAtText !== '' ? group.completedAtText : '—'),
+                                    h('div', { 'data-role': 'completed-goal-reason', style: DEBT_TABLE_SUBTEXT }, group.reason !== '' ? group.reason : '—'),
+                                    group.items.map((item, index) => h('div', {
+                                        key: `done-item-${index}`,
+                                        'data-role': 'completed-goal-item',
+                                        style: item.done
+                                            // ★ 同一目标内**已完成的条目用删除线**（用户要的）。
+                                            ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
+                                            : DEBT_TABLE_SUBTEXT,
+                                    }, item.text !== '' ? item.text : '—'))))))
+                        : null),
+                // 原生目标（DSH goals 服务）：完整状态 + 不一致时两边内容。
+                native.hasState || native.mismatch
+                    ? h('div', {
+                        'data-role': 'native-goal',
+                        style: {
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px',
+                            paddingTop: '8px',
+                            borderTop: '1px solid var(--dsw-alias-border-l1)',
+                        },
+                    },
+                        h('div', {
+                            style: {
+                                fontSize: '13px',
+                                lineHeight: '20px',
+                                color: 'var(--dsw-alias-label-primary)',
+                            },
+                        }, '原生目标'),
+                        h('div', { style: noteStyle },
+                            native.hasState
+                                ? `${native.text}${native.activation !== '' ? ` · 驱动${native.activation === 'armed' ? '已开' : '已关'}` : ''}`
+                                : '状态未知'),
+                        native.mismatch
+                            ? h('div', { style: { marginTop: '4px' } },
+                                h('div', {
+                                    style: {
+                                        fontSize: '13px',
+                                        lineHeight: '20px',
+                                        color: 'var(--dsw-alias-state-warn-primary)',
+                                    },
+                                }, '原生目标与看板不一致'),
+                                h('div', { style: noteStyle }, `看板：${flattenText(native.boardObjective, 320)}`),
+                                h('div', { style: noteStyle }, `原生：${flattenText(native.nativeObjective, 320)}`))
+                            : null)
+                    : null);
+
+            // ── ④ 欠账清单卡片（**独立组件**：可勾选、可新增；写回只动欠账） ──
+            const debtCard = h(DebtCardSection, {
+                debts: state?.debts,
+                blocks: state?.blocks,
+                // ★ 被豁免的欠账（单列可见：谁豁免的 / 什么时候 / 为什么）。
+                waived: state?.waived,
+                sessionId,
+                onChanged: reloadState,
+            });
+
+            // ── ⑤ 变更台账卡片（**真表格**：表头行 + 对齐的列 + 行分隔线） ──────
+            const ledgerCard = h('div', {
+                'data-role': 'ledger-card',
+                className: 'gb-card',
+                style: cardStyle,
+            },
+                h('h2', { style: cardTitleStyle }, '变更台账'),
+                h('p', { style: cardDescStyle }, '最新在上 · 切筛选只影响显示，不会重新取数'),
+                // ★ 三枚筛选按钮（全部 / 仅主代理 / 仅子代理），默认「全部」。
+                //   ★ 切换**只影响显示**：数据已经在内存里，**不会重新取数**。
+                h('div', {
+                    'data-role': 'ledger-filters',
+                    style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
+                },
+                    ...LEDGER_FILTERS.map((item) => h('button', {
+                        key: item.id,
+                        type: 'button',
+                        className: 'gb-focus',
+                        'data-filter': item.id,
+                        'aria-pressed': ledgerFilter === item.id ? 'true' : 'false',
+                        style: {
+                            padding: '2px 10px',
+                            borderRadius: '999px',
+                            border: '1px solid var(--dsw-alias-border-l2)',
+                            background: ledgerFilter === item.id
+                                ? 'var(--dsw-alias-bg-layer-2)'
+                                : 'transparent',
+                            color: ledgerFilter === item.id
+                                ? 'var(--dsw-alias-label-primary)'
+                                : 'var(--dsw-alias-label-secondary)',
+                            fontSize: '11px',
+                            fontWeight: '500',
+                            lineHeight: '16px',
+                            cursor: 'pointer',
+                        },
+                        onClick: () => setLedgerFilter(item.id),
+                    }, item.label))),
+                visibleRows.length === 0
+                    // ★ 空状态：虚线框 + 居中 + 上下 32px 留白。
+                    ? h('div', { style: emptyStyle },
+                        timeline.length === 0 ? '还没有任何变更记录。' : '这一档没有记录。')
+                    : h('div', { style: tableWrapStyle, ref: tableRef },
+                        h('div', {
+                            role: 'table',
+                            'data-role': 'ledger-table',
+                            'aria-label': '变更台账',
+                            style: tableStyle,
+                        },
+                            // ★ 表头行（时间 / 修订 / 为什么改 / 改成什么）。
+                            h('div', {
+                                key: 'ledger-head',
+                                role: 'row',
+                                style: {
+                                    display: 'grid',
+                                    gridTemplateColumns: columns.template,
+                                    alignItems: 'start',
+                                    columnGap: '10px',
+                                    minWidth: '0',
+                                },
+                            },
+                                ...columns.headers.map((label) => h('div', {
+                                    role: 'columnheader',
+                                    key: label,
+                                    style: tableHeadCellStyle,
+                                }, label))),
+                            // ★ 表头下面那行说明：台账**混了多个会话**的记录时提醒一句
+                            //   「修订号各会话各自计」（单会话时不显示，避免噪音）。
+                            scope.mixed
+                                ? h('div', {
+                                    key: 'ledger-scope',
+                                    role: 'row',
+                                    'data-role': 'ledger-scope',
+                                    style: {
+                                        display: 'grid',
+                                        gridTemplateColumns: columns.template,
+                                        alignItems: 'start',
+                                        columnGap: '10px',
+                                        minWidth: '0',
+                                        paddingBottom: '6px',
+                                    },
+                                }, h('div', {
+                                    role: 'none',
+                                    style: { ...noteStyle, gridColumn: '1 / -1' },
+                                }, scope.text))
+                                : null,
+                            ...visibleRows.map((row, index) => renderLedgerRow(
+                                row,
+                                index,
+                                index === visibleRows.length - 1,
+                                columns.narrow,
+                                columns.template,
+                            )))));
+
+            // ★ 整页：① 状态徽标行（常驻，两个子页签都看得见）
+            //   → ② 子页签：「目标契约」/「欠账清单」。
+            //   ★ 顶层仍然只有**一个**页签（「目标追踪」）：子页签在它内部，
+            //     不新增顶层页签（conversation.view 的注册与 order 一律不动）。
+            return h('div', { className: 'gb-page', style: pageStyle },
+                statusBlock,
+                h(GoalTabs, null,
+                    h('div', {
+                        'data-role': 'goal-page-contract',
+                        style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                    },
+                        // ★ 二审设置卡片在**最上面**（常驻、默认展开）——
+                        //   「你藏到最底下根本就很难找到」→ 挪到页签顶部。
+                        renderCriticCard(
+                            critic, criticInput, criticOpen, criticSave,
+                            toggleCritic, updateCriticRoute, updateCriticFallback,
+                            updateCriticRounds, submitCritic,
+                            // ★ 清单状态**逐项检查**（外部输入，形状不可信 → 不许面板崩）。
+                            isPlainObject(catalog)
+                                ? {
+                                    loaded: catalog.loaded === true,
+                                    options: Array.isArray(catalog.options) ? catalog.options : [],
+                                    unavailable: catalog.unavailable !== false,
+                                    notice: typeof catalog.notice === 'string' ? catalog.notice : MODEL_CATALOG_EMPTY_NOTICE,
+                                }
+                                : {
+                                    loaded: false,
+                                    options: [],
+                                    unavailable: true,
+                                    notice: MODEL_CATALOG_EMPTY_NOTICE,
+                                },
+                        ),
+                        contractCard,
+                        ledgerCard),
+                    h('div', {
+                        'data-role': 'goal-page-debts',
+                        style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                    },
+                        // ★ 欠账清单卡片（可勾选、可新增、可豁免；写回只动欠账）。
+                        debtCard)));
         };
 
-        return renderPanel(props, sessionId, state, failed);
+        return renderPanel(props, sessionId, state, failure);
     }
 
     // ── 渲染兜底 ────────────────────────────────────────────────────────────
@@ -358,9 +5963,12 @@ export function createGoalPanel(React) {
     //
     // ★ 兜底返回的是**另一个组件类型**：React 会卸载旧树、挂新树，
     //   于是不会触发「这次渲染的钩子比上次少」那个二次错误（真正的病因不被盖掉）。
-    const FallbackPanel = ({ message }) => h('div', { style: surface },
-        h('div', { style: { color: 'var(--dsh-alias-state-error-primary)' } }, `面板渲染失败：${message}`),
-        h('div', { style: dim }, '把这条消息发给模型即可定位。'));
+    const FallbackPanel = ({ message }) => h('div', { className: 'gb-page', style: pageStyle },
+        h('div', { className: 'gb-card', style: cardStyle },
+            h('h2', {
+                style: { ...cardTitleStyle, color: 'var(--dsw-alias-state-error-primary)' },
+            }, `面板渲染失败：${message}`),
+            h('div', { style: noteStyle }, '把这条消息发给模型即可定位。')));
 
     return function GoalPanelWithFallback(props) {
         try {
@@ -372,17 +5980,25 @@ export function createGoalPanel(React) {
 }
 
 /**
- * 注册「目标」选项卡。
+ * 建「输入框上方的目标横幅」组件（React 由宿主模块表提供，不额外安装）。
  *
- * @param {any} ctx 客户端上下文。
- * @param {any} React 宿主模块表提供的 React。
- * @returns {boolean} 是否挂上了。
+ * ★ 四态（都有用例钉住）：
+ *   ① 无会话 id / 取数失败 / 没有目标 → **什么都不渲染**（不显示空条、不报错）；
+ *   ② 折叠态：一行 —— 「目标」标签 + 目标摘要（单行省略）+「已改 N 次」
+ *      + 有未看时的「N 处未看」+ 展开指示；
+ *   ③ 展开态：完整目标文本 + 最近 3 条变更（两列）+「完整记录见「目标」页签」；
+ *   ④ 纯只读：横幅里**没有**任何编辑 / 声明 / 写入入口。
+ *
+ * @param {any} React
+ * @returns {(props: any) => any} 横幅组件
  */
 export function registerGoalBoard(ctx, React) {
     const slots = ctx?.slots;
     if (!slots || typeof slots.inject !== 'function' || typeof slots.register !== 'function') {
         return false;
     }
+    // ★ 登记宿主的 uiWorkspace（「跳转原文」要靠它真的打开那场会话）。
+    registerWorkspaceService(ctx);
     // ★ 取 locale 必须走 ctx.get('locale')，**绝不能写 ctx.locale**：
     //   Cordis 的 ctx 是 Proxy，读一个没在本模块 `inject` 里声明的服务会**当场抛**
     //   `cannot get property "locale" without inject`（官方 reflect.js 原文）。
@@ -394,8 +6010,19 @@ export function registerGoalBoard(ctx, React) {
     const translate = typeof locale?.bind === 'function' ? locale.bind(GOAL_TAB_ID) : null;
     try {
         locale?.register?.(GOAL_TAB_ID, {
-            zh: { 'tab.goal': GOAL_TAB_LABEL },
-            en: { 'tab.goal': 'Goal' },
+            zh: {
+                'tab.goal': GOAL_TAB_LABEL,
+                // ★ 同步按钮的三态文案（缺翻译时按钮回退中文常量，不会是空按钮）。
+                'sync.goal': '追踪目标设为本会话目标',
+                'sync.done': '已同步',
+                'sync.unavailable': '无法同步',
+            },
+            en: {
+                'tab.goal': 'Goal Tracking',
+                'sync.goal': 'Set Tracked Goal as Session Goal',
+                'sync.done': 'Synced',
+                'sync.unavailable': 'Cannot Sync',
+            },
         });
     } catch {
         // 没有 locale 服务也不影响（下面有兜底文案）
@@ -407,6 +6034,29 @@ export function registerGoalBoard(ctx, React) {
         locale: GOAL_TAB_ID,
         label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
     }, createGoalPanel(React)));
+
+    // ★ 输入框上方那一行里的「同步目标」按钮（conversation.input.dock、order=9）。
+    //   会话级开关：点了这个会话才把看板目标同步到 DSH 原生目标，不点就不同步。
+    //   order=9 → 排在原生目标横幅（goal，order=10）**正上方**，紧贴着它。
+    //   ★ 整段包 try/catch：按钮挂不上**不许**连累页签。
+    try {
+        slots.inject(GOAL_SYNC_SLOT, () => slots.register({
+            name: GOAL_SYNC_SLOT,
+            id: GOAL_SYNC_BUTTON_ID,
+            order: GOAL_SYNC_BUTTON_ORDER,
+            locale: GOAL_TAB_ID,
+            label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
+        }, createGoalSyncButton(React, translate)));
+    } catch (error) {
+        console.warn('[dsh-goal-guard] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
+    }
+    // ★ 左侧栏那条「欠账清单」入口**已删**（2026-11-05 用户拍板）：
+    //   以前注册两处 —— `sidebar.panellist`（图标条目，id=dsh-goal-guard-debts）
+    //   与 keyed 的 `main`（正文，key=dsh-goal-guard-debts）。
+    //   现在欠账清单在**「目标追踪」页签内部**（子页签「欠账清单」），
+    //   左侧栏不再有它 —— 顶层只剩一个「目标追踪」页签。
+    //   ★ **不再注册** `sidebar.panellist` / `main`（留着就还是一个左侧栏条目）。
+    //   ★ 跨会话的全局视野改由页签里的「其他会话的欠账」折叠区承担。
     return true;
 }
 
@@ -432,7 +6082,7 @@ export function buildClientArtifact(sourceText) {
     }
     const indented = body.split('\n').map((line) => (line === '' ? '' : `    ${line}`)).join('\n');
     return [
-        '/* dsh-goal-board 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */',
+        '/* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */',
         'window.__ModuleLoader__.load({',
         `  id: '${GOAL_TAB_ID}',`,
         '  factory(require) {',
@@ -441,6 +6091,9 @@ export function buildClientArtifact(sourceText) {
         '    return {',
         // 官方模板形状：模块导出只有 { inject, apply }；插件身份由上面 load() 的 id 决定。
         // locale 必须一起声明：apply 里要用它取选项卡名（官方 dsh-context 就是 ['slots','locale']）。
+        // ★ **不要**把 uiWorkspace 写进来：inject 是硬依赖声明，声明了却拿不到 → 插件不 activate
+        //   → conversation.view 永不注册 → 「目标追踪」页签直接消失（2026-11-06 线上回归）。
+        //   需要跳转时**惰性取**（ctx.get('uiWorkspace') 包在 try/catch 里），拿不到就如实说「跳不过去」。
         "      inject: ['slots', 'locale'],",
         '      apply(ctx) {',
         '        registerGoalBoard(ctx, React);',
@@ -459,7 +6112,16 @@ export function buildClientArtifact(sourceText) {
  * @returns {Promise<{outPath: string, bytes: number, hash: string}>}
  */
 export async function writeClientArtifact({ sourcePath, outPath }) {
-    const [{ readFileSync, writeFileSync, mkdirSync }, { createHash }, path] = await Promise.all([
+    const [{
+        readFileSync,
+        writeFileSync,
+        mkdirSync,
+        renameSync,
+        unlinkSync,
+        openSync,
+        closeSync,
+        fsyncSync,
+    }, { createHash }, path] = await Promise.all([
         import('node:fs'),
         import('node:crypto'),
         import('node:path'),
@@ -468,7 +6130,36 @@ export async function writeClientArtifact({ sourcePath, outPath }) {
     const hash = createHash('sha256').update(source).digest('hex').slice(0, 16);
     const artifact = `/* source-sha256: ${hash} */\n${buildClientArtifact(source)}`;
     mkdirSync(path.dirname(outPath), { recursive: true });
-    writeFileSync(outPath, artifact, 'utf8');
+    // ★ **原子写**：先写同目录的临时文件 → 落盘（fsync）→ rename 覆盖目标。
+    //
+    //   为什么必须这样：以前是 writeFileSync 直接覆盖写，**读者可能正好读到写了一半的产物**
+    //   （验收命令把 build 与 test 挨着跑，或别的成员同时在构建）→ 读到的产物语法错
+    //   → 整份用例文件挂掉，表现为「exit 1 且说不出是哪条红」。
+    //   rename 在同一卷上是原子的 → 读者要么读到旧的**完整**文件、要么读到新的**完整**文件，
+    //   **永远读不到半截**。
+    const tmpPath = `${outPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+        writeFileSync(tmpPath, artifact, 'utf8');
+        try {
+            const fd = openSync(tmpPath, 'r+');
+            try {
+                fsyncSync(fd);
+            } finally {
+                closeSync(fd);
+            }
+        } catch {
+            // fsync 失败不致命：rename 仍然保证读者只看到完整文件。
+        }
+        renameSync(tmpPath, outPath);
+    } catch (error) {
+        // 失败时把临时文件清掉，不留垃圾（临时文件也是「尾巴」，用户看得见）。
+        try {
+            unlinkSync(tmpPath);
+        } catch {
+            // 本来就没有（或已经被别的构建清掉）。
+        }
+        throw error;
+    }
     return { outPath, bytes: Buffer.byteLength(artifact, 'utf8'), hash };
 }
 
@@ -484,7 +6175,7 @@ if (process.argv[1] && process.argv[1].endsWith('client.js')) {
             outPath: join(here, '..', 'dist', 'client.js'),
         });
         process.stdout.write(
-            `[dsh-goal-board] 客户端产物已生成：${result.outPath}（${result.bytes} 字节，源哈希 ${result.hash}）\n`,
+            `[dsh-goal-guard] 客户端产物已生成：${result.outPath}（${result.bytes} 字节，源哈希 ${result.hash}）\n`,
         );
     }
 }

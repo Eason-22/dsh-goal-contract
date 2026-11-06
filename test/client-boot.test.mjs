@@ -44,6 +44,7 @@ const ARTIFACT_PATH = path.join(ROOT, 'dist', 'client.js');
 const FAKE_REACT = { createElement: () => null };
 FAKE_REACT['use' + 'Effect'] = () => {};
 FAKE_REACT['use' + 'State'] = (initial) => [initial, () => {}];
+FAKE_REACT['use' + 'Ref'] = (initial) => ({ current: initial });
 
 /**
  * 产物里的 `require`（宿主模块表）：只认 react，多要一个就当场炸。
@@ -86,29 +87,72 @@ function cordisLikeCtx(services, injected) {
 /**
  * 真的把 `dist/client.js` 当浏览器普通脚本跑一遍，拿到宿主加载器收到的实参。
  *
+ * ★ 产物可能正被**并行构建**改写（验收命令里 build 与 test 挨着跑）→
+ *   读到写了一半的产物会直接语法错。这里重试到最多 ~2 秒，躲开那个窗口；
+ *   否则这条用例会**偶发红**，害得整轮验收陪它一起红。
+ *
  * @returns {{id: string, factory: Function}} `window.__ModuleLoader__.load(...)` 的实参
  */
 function loadArtifact() {
-  const code = fs.readFileSync(ARTIFACT_PATH, 'utf8');
-  let captured = null;
-  const fakeWindow = { __ModuleLoader__: { load(def) { captured = def; } } };
-  // 产物是普通脚本（没有 import/export），用 Function 造一个浏览器式的全局作用域来执行。
-  new Function('window', 'require', code)(fakeWindow, fakeRequire);
-  assert.ok(captured, '产物必须调用 window.__ModuleLoader__.load(...)');
-  return captured;
+  let lastError = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const code = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+      let captured = null;
+      const fakeWindow = { __ModuleLoader__: { load(def) { captured = def; } } };
+      // 产物是普通脚本（没有 import/export），用 Function 造一个浏览器式的全局作用域来执行。
+      new Function('window', 'require', code)(fakeWindow, fakeRequire);
+      assert.ok(captured, '产物必须调用 window.__ModuleLoader__.load(...)');
+      return captured;
+    } catch (error) {
+      lastError = error;
+      // 同步等 100ms 再试（Node 里没有同步 sleep 的别的写法）。
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 test('★ 启动：宿主加载器能加载产物（id / factory 形状）', () => {
   const captured = loadArtifact();
-  assert.equal(captured.id, 'dsh-goal-board');
+  assert.equal(captured.id, 'dsh-goal-guard');
   assert.equal(typeof captured.factory, 'function');
 });
 
 test('★ 启动：模块导出 inject / apply 形状', () => {
   const captured = loadArtifact();
   const mod = captured.factory(fakeRequire);
-  assert.deepEqual(mod.inject, ['slots', 'locale'], 'inject 必须同时声明 slots 与 locale');
+  assert.deepEqual(mod.inject, ['slots', 'locale'], 'inject 必须同时声明 slots 与 locale（**不要**声明 uiWorkspace：inject 是硬依赖，声明了却拿不到 → 插件不 activate → 页签消失）');
   assert.equal(typeof mod.apply, 'function');
+});
+
+test('★ 回归：inject 里**不**有 uiWorkspace（2026-11-06 线上「目标追踪」页签消失的根因）', () => {
+  const captured = loadArtifact();
+  const mod = captured.factory(fakeRequire);
+  assert.ok(!mod.inject.includes('uiWorkspace'), 'inject 是硬依赖声明，宿主拿不到 uiWorkspace 时插件就不 activate');
+  // ★ 需要跳转时**惰性取**（官方 dsh-context 就是这么做的：try/catch 包着按需读）。
+  //   注意看的是**源码**：构建段在 build-only 区里，不会进产物。
+  const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+  assert.match(source, /get\(['"]uiWorkspace['"]\)/, '源码里必须按需取 uiWorkspace（点「跳转原文」时才取）');
+});
+
+test('★ 回归：宿主没有 uiWorkspace → apply 照样成功、「目标」页签照样注册', () => {
+  const captured = loadArtifact();
+  const mod = captured.factory(fakeRequire);
+  const injections = [];
+  const registrations = [];
+  const services = {
+    slots: {
+      inject: (slot, callback) => { injections.push(slot); callback(); },
+      register: (opts, comp) => { registrations.push({ opts, comp }); return () => {}; },
+    },
+    locale: { register: () => {}, bind: () => () => '目标' },
+    // ★ 故意**不**提供 uiWorkspace（模拟宿主没有这个服务）。
+  };
+  const ctx = cordisLikeCtx(services, mod.inject);
+  assert.doesNotThrow(() => mod.apply(ctx), '宿主没有 uiWorkspace 时也不能抛（否则插件不 activate、页签消失）');
+  assert.ok(injections.includes('conversation.view'), 'conversation.view 照常注入 → 「目标追踪」页签照常出现');
+  assert.ok(registrations.length > 0, '页签照常注册');
 });
 
 test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标」选项卡', () => {
@@ -130,15 +174,41 @@ test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标�
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 在 Cordis 语义下不许抛');
 
   assert.ok(injections.includes('conversation.view'), '必须注入 conversation.view 插槽');
-  assert.equal(registrations.length, 1);
-  const opts = registrations[0].opts;
-  assert.equal(opts.id, 'dsh-goal-board');
-  assert.equal(opts.order, 40);
-  assert.equal(typeof opts.label, 'function');
-  const label = opts.label();
+  // ★ 「同步目标」按钮现在注册在 conversation.input.dock、order=9（原生目标横幅 goal(10) 的正上方）。
+  assert.ok(injections.includes('conversation.input.dock'), '必须注入 conversation.input.dock 插槽（输入框上方那一行）');
+  assert.ok(!injections.includes('conversation.input.left'), '不许再注册 conversation.input.left（已移到 dock）');
+  // ★ 两条注册：页签 + 同步按钮。
+  //   （左侧栏那条「欠账清单」入口**已删**：欠账清单收进「目标追踪」页签的子页签。）
+  assert.equal(registrations.length, 2, '页签 + 同步按钮，两条注册');
+  // ★ 左侧栏**不再**有「欠账清单」：图标条目与 keyed 正文都没了。
+  assert.ok(!injections.includes('sidebar.panellist'), '不许再注入 sidebar.panellist（左栏图标已删）');
+  assert.ok(!injections.includes('main'), '不许再注入 main（左栏正文已删）');
+  assert.ok(!injections.includes('main.dsh-goal-guard-debts'), 'main.<key> 不是真插槽名（那样注入会白注入、正文永远不出现）');
+  assert.ok(!registrations.some((item) => item.opts.name === 'sidebar.panellist'), '没有左栏图标条目');
+  assert.ok(!registrations.some((item) => item.opts.name === 'main'), '没有左栏正文条目');
+  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-guard-debts'), '没有那个图标 id');
+  assert.ok(!registrations.some((item) => item.opts.key === 'dsh-goal-guard-debts'), '没有那个键位');
+
+  // ① 页签那条：老样子。
+  const tab = registrations.find((item) => item.opts.id === 'dsh-goal-guard');
+  assert.ok(tab, '「目标」选项卡要注册上');
+  assert.equal(tab.opts.name, 'conversation.view');
+  assert.equal(tab.opts.order, 40);
+  assert.equal(typeof tab.opts.label, 'function');
+  const label = tab.opts.label();
   assert.equal(typeof label, 'string');
   assert.ok(label.length > 0, '选项卡名不许是空串');
-  assert.equal(typeof registrations[0].comp, 'function', '必须注册一个组件');
+  assert.equal(typeof tab.comp, 'function', '必须注册一个组件');
+
+  // ② 同步按钮那条：输入框**上方**那一行、order=9（原生目标横幅正上方）。
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
+  assert.equal(syncButton.opts.name, 'conversation.input.dock');
+  assert.equal(syncButton.opts.order, 9, 'order=9：比原生目标横幅 goal(10) 小 → 正好在它正上方');
+  assert.equal(typeof syncButton.opts.label, 'function');
+  assert.equal(typeof syncButton.comp, 'function', '同步按钮必须注册一个组件');
+  // ★ 横幅已整条删掉（用户拍板 A）：注册清单里不许再有它。
+  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-guard-banner'), '横幅已删除，不许再注册');
 });
 
 test('★ 启动：宿主没装 locale 服务时 apply 也不抛（降级不许炸）', () => {
@@ -155,8 +225,32 @@ test('★ 启动：宿主没装 locale 服务时 apply 也不抛（降级不许�
   const ctx = cordisLikeCtx(services, mod.inject);
 
   assert.doesNotThrow(() => mod.apply(ctx), '没有 locale 服务时 apply 也不许抛');
-  assert.equal(registrations.length, 1);
+  assert.equal(registrations.length, 2, '页签 + 同步按钮，两处注册（左侧栏欠账入口已删）');
   assert.ok(registrations[0].opts.label().length > 0, '降级文案不许是空串');
+});
+
+test('★ 启动：横幅挂载失败不许连累「目标」页签（横幅是附加信息）', () => {
+  const captured = loadArtifact();
+  const mod = captured.factory(fakeRequire);
+  const registrations = [];
+  const services = {
+    slots: {
+      inject: (slot, callback) => {
+        // conversation.input.dock 挂载时抛错 —— 模拟宿主那边插槽出问题。
+        if (slot === 'conversation.input.dock') throw new Error('dock exploded');
+        callback();
+      },
+      register: (opts, comp) => { registrations.push({ opts, comp }); return () => {}; },
+    },
+    locale: { register: () => {}, bind: () => () => '目标' },
+  };
+  const ctx = cordisLikeCtx(services, mod.inject);
+
+  assert.doesNotThrow(() => mod.apply(ctx), '横幅挂不上不许让整个 client 入口激活失败');
+  assert.ok(
+    registrations.some((item) => item.opts.id === 'dsh-goal-guard'),
+    '横幅挂了不影响页签注册',
+  );
 });
 
 test('★ 反向断言：这个代理 ctx 真的会抛（否则上面的「不抛」是摆设）', () => {
@@ -171,4 +265,382 @@ test('★ 反向断言：这个代理 ctx 真的会抛（否则上面的「不�
     /cannot get property "locale" without inject/,
     '代理 ctx 必须真的会抛，否则这条用例证明不了任何事',
   );
+});
+
+// ── 同步按钮的图标 + 文字（产物级） ──────────────────────────────────────────
+//
+// ★ 为什么在**产物**这一层再钉一遍：面板用例测的是源码里的组件，
+//   而浏览器真正跑的是 dist/client.js —— 产物必须**自包含**：
+//   官方图标包 `@deepseek-ai/dsh-client-ui-primitives` 只作为别的插件的传递依赖存在，
+//   本插件引不到它（产物里的 require 只认 'react'），所以图标只能是内联 SVG。
+
+/**
+ * 假 React：createElement 记录结构；useState 按调用顺序返回预设值。
+ *
+ * ⚠ 钩子名用**计算属性名**写（见文件顶部说明）：运行时属性名照样是
+ *   useEffect / useState，行为一字不差；但本文件里不出现这两个自由标识符。
+ *
+ * @param {any[]} presets 依次给各 useState 的值。
+ */
+function recordingReact(presets = []) {
+  const hooks = [];
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+  };
+  React['use' + 'Effect'] = () => {};
+  React['use' + 'State'] = (initial) => {
+    const index = hooks.length;
+    hooks.push(initial);
+    return [index < presets.length ? presets[index] : initial, () => {}];
+  };
+  React['use' + 'Ref'] = (initial) => ({ current: initial });
+  return React;
+}
+
+/**
+ * 在树里找出第一个满足条件的元素节点（找不到返回 undefined）。
+ *
+ * @param {any} node 树根
+ * @param {(node: any) => boolean} predicate 判定
+ * @returns {any} 命中的节点
+ */
+function findNode(node, predicate) {
+  if (!node || typeof node !== 'object') return undefined;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findNode(item, predicate);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  if (predicate(node)) return node;
+  return findNode(node.children, predicate);
+}
+
+/**
+ * 造一个**像真的** locale 服务：register 存表、bind 之后按 key 取（缺 key 返回空串）。
+ *
+ * @returns {{register: Function, bind: Function}} locale 服务。
+ */
+function localeService() {
+  const table = {};
+  return {
+    register: (_id, dict) => { Object.assign(table, dict?.zh ?? {}); },
+    bind: () => (key) => table[key] ?? '',
+  };
+}
+
+test('★ 启动：产物里的同步按钮 = 图标 + 文字（三态标识 / aria / 26px 高 / 自包含不引外部包）', () => {
+  const captured = loadArtifact();
+  // 产物只允许 require('react')：多要一个模块就当场炸（这就是「产物必须自包含」的闸）。
+  const React = recordingReact([{ enabled: false, source: 'default', available: true }]);
+  const mod = captured.factory((name) => (name === 'react' ? React : fakeRequire(name)));
+
+  const registrations = [];
+  const services = {
+    slots: {
+      inject: (_slot, callback) => { callback(); },
+      register: (opts, comp) => { registrations.push({ opts, comp }); return () => {}; },
+    },
+    locale: localeService(),
+  };
+  const ctx = cordisLikeCtx(services, mod.inject);
+  assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
+
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
+  const element = syncButton.comp({ sessionId: 's1' });
+  const tree = element.type(element.props);
+  const button = findNode(tree, (node) => node.type === 'button');
+  assert.ok(button, '产物里要渲染出按钮');
+
+  // ① 三态标识（不靠颜色认状态）。
+  assert.equal(button.props['data-state'], 'idle', '未同步态的标识');
+  assert.equal(button.props.style.minHeight, '26px', '按钮高度仍是 26px');
+  assert.equal(button.props.style.gap, '5px', '图标与文字间距 5px');
+  assert.ok(button.props['aria-label'].includes('追踪目标设为本会话目标'), 'aria-label 要带上状态文案');
+  assert.match(button.props.title, /不会删除已建好的原生目标/, 'title 要说明关掉只停同步、不删目标');
+
+  // ② 图标是内联 SVG，颜色走 currentColor。
+  const icon = findNode(button, (node) => node.type === 'svg');
+  assert.ok(icon, '产物里按钮必须带一个内联 svg 图标');
+  assert.equal(icon.props['data-icon'], 'sync');
+  assert.equal(icon.props.viewBox, '0 0 16 16');
+  assert.equal(icon.props.width, 14);
+  assert.equal(icon.props.stroke, 'currentColor', '颜色跟随 currentColor');
+  assert.equal(icon.props['aria-hidden'], 'true');
+
+  // ③ 产物**不许**去 require 官方图标包（引不到；引了整条 client 入口就激活失败）。
+  //   ⚠ 只查**真的 require 调用**：源码注释里写着「为什么不用官方包」，那串包名会出现在产物里。
+  const code = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+  assert.doesNotMatch(
+    code,
+    /require\(\s*['"]@deepseek-ai\/dsh-client-ui-primitives['"]\s*\)/,
+    '产物必须自包含：不许 require 官方图标包',
+  );
+});
+
+// ── 产物级：按钮左对齐仍然是**静态布局** ─────────────────────────────────────
+//
+// ★ 用户原话：「这个同步按钮的位置不对，太靠左了，我需要跟对话框左对齐」。
+//   改法（2026-11-05 起）：那一行的宽度与居中**全靠 CSS**（宿主给的 CSS 变量，
+//   见产物里的 `.gb-dock-row`）—— 插件不再量布局（量布局会自反馈：量到的宽度被写回
+//   本行的 maxWidth，下一帧量到的又是被封顶后的自己）。
+//   ★ 这里把「不许退回浮动那套」钉在产物上：createPortal / position:fixed / position:absolute
+//     一个都不许出现（用户明确否过浮动方案：「你这个浮动的太不稳定了」）。
+
+test('★ 启动：产物里仍是静态布局（无 createPortal / 无 fixed / 无 absolute），对齐走宿主 CSS 变量', () => {
+  const code = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+  assert.doesNotMatch(code, /createPortal/, '产物不许用 portal');
+  assert.doesNotMatch(code, /position:\s*['"]?fixed['"]?/, '产物不许 position:fixed');
+  assert.doesNotMatch(code, /position:\s*['"]?absolute['"]?/, '产物不许 position:absolute');
+  assert.doesNotMatch(code, /react-dom/, '产物不许引 react-dom');
+  // ★ 产物里也**不许**再有 JS 量布局的代码（注释会进产物，所以源码与产物一起钉）。
+  assert.doesNotMatch(code, /getBoundingClientRect/, '产物不许读元素尺寸');
+  assert.doesNotMatch(code, /ResizeObserver/, '产物不许监听尺寸变化');
+  // ★ 宿主的三个 CSS 变量要逐字进产物（照抄参考实现的那段 CSS）。
+  assert.match(code, /--dsh-composer-card-max-width/, '产物里用了宿主的卡片宽度变量');
+  assert.match(code, /--dsh-composer-side-clearance/, '产物里用了宿主的两侧留白变量');
+  assert.match(code, /--dsh-composer-dock-inset/, '产物里用了宿主的 dock 内边距变量');
+
+  const captured = loadArtifact();
+  const React = recordingReact([{ enabled: false, source: 'default', available: true }]);
+  const mod = captured.factory((name) => (name === 'react' ? React : fakeRequire(name)));
+  const registrations = [];
+  const services = {
+    slots: {
+      inject: (_slot, callback) => { callback(); },
+      register: (opts, comp) => { registrations.push({ opts, comp }); return () => {}; },
+    },
+    locale: localeService(),
+  };
+  const ctx = cordisLikeCtx(services, mod.inject);
+  assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
+
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
+  const element = syncButton.comp({ sessionId: 's1' });
+  const tree = element.type(element.props);
+
+  // 行容器：宽度与居中交给样式表；内联 style 只留排版；行元素带静态属性 data-align="css"。
+  assert.equal(tree.props.className, 'gb-dock-row', '行容器挂的是那条 CSS 类');
+  assert.equal(tree.props['data-align'], 'css', '行元素带静态属性 data-align="css"');
+  assert.equal(tree.props.style.width, undefined, '宽度不再写内联（内联会盖掉类名）');
+  assert.equal(tree.props.style.maxWidth, undefined, '上限不再写内联');
+  assert.equal(tree.props.style.margin, undefined, '居中不再写内联');
+  assert.equal(tree.props.style.display, 'flex');
+  assert.equal(tree.props.style.justifyContent, 'flex-start', '仍然行内靠左');
+  assert.equal(tree.props.style.position, undefined, '不许固定 / 绝对定位');
+  assert.equal(tree.props.ref, undefined, '不再挂 ref（没有要量的东西了）');
+
+  const button = findNode(tree, (node) => node.type === 'button');
+  assert.ok(button, '产物里要渲染出按钮');
+  assert.equal(button.props.style.minHeight, '26px', '按钮高度仍 26px（行高不受影响）');
+});
+
+// ── 产物级：取数失败的诊断（页签不再空白 + 按钮 tooltip 带原因） ─────────────────
+//
+// ★ 真机现象：「目标」页签打开是**一片空白**，同步按钮只有一句「⚠ 无法同步」——
+//   原因完全不可见。这几条把「诊断文案进了产物、失败态真的渲染出来」钉死。
+
+test('★ 启动：产物里带着取数失败的诊断文案（页签失败态 + 按钮 tooltip 的原因）', () => {
+  const code = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+  assert.match(code, /describeLoadFailure/, '产物里要有诊断纯函数');
+  assert.match(code, /resolveStateRequestUrl/, '产物里要有「实际请求地址」的解析');
+  assert.match(code, /没读到目标状态/, '产物里要有页签失败态的标题');
+  assert.match(code, /没拿到会话 id/, '产物里要有「没拿到会话 id」');
+  assert.match(code, /没读到宿主的目标状态/, '产物里按钮 tooltip 要带失败原因');
+  assert.match(code, /会话 id：/, '产物里诊断要写清会话 id');
+  assert.match(code, /请求地址：/, '产物里诊断要写清请求地址');
+});
+
+test('★ 启动：产物里的「目标」页签在取数失败时显示诊断（不再空白）', () => {
+  const captured = loadArtifact();
+  // 第 1 个 useState = state（null），第 2 个 = failure（诊断）。
+  const React = recordingReact([null, {
+    sessionId: 's1',
+    url: 'http://127.0.0.1:54030/api/dsh-goal-guard/state',
+    status: 403,
+    error: null,
+    code: 'session-not-current',
+    stage: 'status',
+  }]);
+  const mod = captured.factory((name) => (name === 'react' ? React : fakeRequire(name)));
+
+  const registrations = [];
+  const services = {
+    slots: {
+      inject: (_slot, callback) => { callback(); },
+      register: (opts, comp) => { registrations.push({ opts, comp }); return () => {}; },
+    },
+    locale: localeService(),
+  };
+  const ctx = cordisLikeCtx(services, mod.inject);
+  assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
+
+  const tab = registrations.find((item) => item.opts.id === 'dsh-goal-guard');
+  assert.ok(tab, '「目标」页签要注册上');
+  // ★ 产物里的面板组件直接返回渲染好的树（不是元素）。
+  const tree = tab.comp({ sessionId: 's1' });
+  const text = JSON.stringify(tree);
+  assert.match(text, /没读到目标状态/, '产物：失败态要有一句标题说清读不到');
+  assert.match(text, /会话 id：s1/, '产物：失败态要写清会话 id');
+  assert.match(text, /403/, '产物：失败态要写清状态码');
+  assert.match(text, /session-not-current/, '产物：失败态要显示服务端返回的错误码');
+  assert.match(text, /api\/dsh-goal-guard\/state/, '产物：失败态要写清实际请求地址');
+  assert.doesNotMatch(text, /还没有目标契约/, '产物：失败态不许再显示「还没有目标契约」');
+});
+
+test('★ 启动：产物里的同步按钮在取数失败时 tooltip 带原因（不是只有一句「宿主没有 goals 服务」）', () => {
+  const captured = loadArtifact();
+  // 按钮的 useState 顺序：nativeSync / failed / busy / loadFailure / syncOutcome / nativeGoal。
+  // （2026-11-05 起少了「对齐读数」那一格 —— 对齐改成纯 CSS，不再有读数状态。）
+  const React = recordingReact([null, false, false, {
+    sessionId: 's1',
+    url: 'http://127.0.0.1:54030/api/dsh-goal-guard/state',
+    status: 403,
+    error: null,
+    code: 'session-not-current',
+    stage: 'status',
+  }]);
+  const mod = captured.factory((name) => (name === 'react' ? React : fakeRequire(name)));
+
+  const registrations = [];
+  const services = {
+    slots: {
+      inject: (_slot, callback) => { callback(); },
+      register: (opts, comp) => { registrations.push({ opts, comp }); return () => {}; },
+    },
+    locale: localeService(),
+  };
+  const ctx = cordisLikeCtx(services, mod.inject);
+  assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
+
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
+  const element = syncButton.comp({ sessionId: 's1' });
+  const tree = element.type(element.props);
+  const button = findNode(tree, (node) => node.type === 'button');
+  assert.ok(button, '产物里要渲染出按钮');
+  assert.equal(button.props['data-state'], 'unavailable', '失败态仍是不可用态');
+  assert.match(button.props.title, /403/, '产物：tooltip 要写清状态码');
+  assert.match(button.props.title, /会话 id/, '产物：tooltip 要写清会话 id');
+  assert.match(button.props.title, /api\/dsh-goal-guard\/state/, '产物：tooltip 要写清实际请求地址');
+  assert.match(button.props.title, /session-not-current/, '产物：tooltip 要带上服务端返回的错误码');
+  assert.doesNotMatch(button.props.title, /宿主没有 goals 服务/, '产物：失败时不该再归因为「宿主没有 goals 服务」');
+});
+
+test('★ 启动：客户端源码与产物里都不再拿旧前缀当 fetch 目标（桌面版 403 的根因）', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+  const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+
+  // ★ 旧前缀 `/_dsh/goal-board` 在桌面版会被协议/路径闸 403：
+  //   宿主的 webServer 只放行 `/api/` 下的路径（实测：请求旧路径 → 403，
+  //   请求 `/api/dsh-goal-guard/state` → 通过路径闸）。
+  //   客户端源码与产物里**都不许**再出现它 —— 出现即回归。
+  assert.doesNotMatch(source, /\/_dsh\/goal-board/, '客户端源码里不许再出现旧前缀');
+  assert.doesNotMatch(artifact, /\/_dsh\/goal-board/, '浏览器产物里不许再出现旧前缀');
+
+  // ★ fetch 实参必须是 `api/` 开头的**相对路径**（无前导斜杠）：
+  //   在 `dsh-app://app/` 下解析成 `dsh-app://app/api/dsh-goal-guard/state`，
+  //   正好落在宿主放行的 `/api/` 下面；写了前导斜杠就变回 403。
+  assert.match(source, /export const STATE_ROUTE_PATH = 'api\/dsh-goal-guard\/state';/, '源码：读路由要是 api/ 开头的相对路径');
+  assert.match(source, /export const NATIVE_SYNC_ROUTE_PATH = 'api\/dsh-goal-guard\/native-sync';/, '源码：写路由要是 api/ 开头的相对路径');
+  assert.match(artifact, /const STATE_ROUTE_PATH = 'api\/dsh-goal-guard\/state';/, '产物：读路由要是 api/ 开头的相对路径');
+  assert.match(artifact, /const NATIVE_SYNC_ROUTE_PATH = 'api\/dsh-goal-guard\/native-sync';/, '产物：写路由要是 api/ 开头的相对路径');
+  // ★ 产物里两处 fetch 的实参都不许是绝对路径（带前导斜杠）。
+  assert.doesNotMatch(artifact, /fetch\(\s*['"`]\//, '产物：fetch 实参不许用绝对路径（带前导斜杠）');
+});
+
+test('★ 启动：取数是 **POST + JSON 请求体**（照抄 dsh-context 的写法，没有查询字符串）', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+  const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+
+  for (const [name, text] of [['源码', source], ['产物', artifact]]) {
+    // ★ 请求形状：POST + content-type: application/json + JSON 请求体（会话 id 在体里）。
+    assert.match(
+      text,
+      /method: 'POST',\s*headers: \{ 'content-type': 'application\/json' \},\s*body: JSON\.stringify\(/,
+      `${name}：取数请求要是 POST + JSON 请求体（与 dsh-context 一致）`,
+    );
+    // ★ 请求体里带会话 id（对齐读数是**可选**的，不影响这条口径）。
+    assert.match(text, /sessionId: typeof sessionId === 'string' \? sessionId : ''/, `${name}：请求体里带会话 id`);
+    // ★ 两处取数都走同一个构造器（不许一处改一处没改）。
+    assert.match(text, /fetch\(STATE_ROUTE_PATH, buildStateRequestInit\(sessionId/, `${name}：取数要用 buildStateRequestInit`);
+    // ★ URL 里不许再拼查询字符串（会话 id 走请求体）。
+    assert.doesNotMatch(text, /STATE_ROUTE_PATH\}\$\{query\}/, `${name}：URL 不许再带查询字符串`);
+    assert.doesNotMatch(text, /\?sessionId=\$\{encodeURIComponent/, `${name}：URL 不许再带查询字符串`);
+  }
+
+  // ★ 服务端错误码要进产物（客户端要把它显示出来）。
+  assert.match(artifact, /extractServerErrorCode/, '产物里要有「取服务端错误码」的函数');
+  assert.match(artifact, /readStateResponse/, '产物里要有「读响应并分清失败种类」的函数');
+});
+
+test('★ 启动：产物里带着页签重排的三件事（二审置顶 / 台账倒序+筛选 / 主子代理分层）', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+  const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+
+  for (const [name, text] of [['源码', source], ['产物', artifact]]) {
+    // ① 二审设置卡片在**顶部**、常驻、默认展开（模型名 + 轮数可改）。
+    assert.match(text, /'data-role': 'critic-card'/, `${name}：要有二审设置卡片`);
+    assert.match(text, /'data-role': 'critic-model'/, `${name}：卡片里要能改模型名`);
+    assert.match(text, /'data-role': 'critic-rounds'/, `${name}：卡片里要能改轮数`);
+    assert.match(text, /二审设置/, `${name}：卡片标题是「二审设置」`);
+    // ② 台账倒序 + 三枚筛选按钮。
+    assert.match(text, /sortLedgerRowsNewestFirst/, `${name}：要有倒序函数`);
+    assert.match(text, /filterLedgerRows/, `${name}：要有筛选函数`);
+    assert.match(text, /'data-filter': item\.id/, `${name}：筛选按钮要带 data-filter`);
+    assert.match(text, /仅主代理/, `${name}：筛选按钮要有「仅主代理」`);
+    assert.match(text, /仅子代理/, `${name}：筛选按钮要有「仅子代理」`);
+    // ③ 主子代理分层：子代理缩进 + 标注归属 + 来源未知。
+    assert.match(text, /属于：/, `${name}：子代理那行要标「属于：」`);
+    assert.match(text, /来源未知/, `${name}：拿不到归属要标「来源未知」`);
+    assert.match(text, /'data-role': row\.isChild \? 'ledger-row-child' : 'ledger-row'/, `${name}：子代理的记录要单独标记`);
+    // 二审配置写路由（相对路径，落在 /api/ 下）。
+    assert.match(text, /api\/dsh-goal-guard\/critic-config/, `${name}：二审写路由要是 api/ 开头的相对路径`);
+  }
+
+  // ★ 产物里 fetch 的实参仍然不许是绝对路径。
+  assert.doesNotMatch(artifact, /fetch\(\s*['"`]\//, '产物：fetch 实参不许用绝对路径（带前导斜杠）');
+});
+
+// ── 产物级视觉契约（2026-11-05 页签视觉重做） ───────────────────────────────
+//
+// ★ 源码里改了、产物没重建 = 用户看到的还是老样子 —— 所以视觉契约要在**产物**上再钉一遍。
+
+test('★ 产物：没有裸 hex / rgb / hsl（颜色全部走宿主 CSS 变量）', () => {
+  const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+  const hexes = [...artifact.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0]);
+  assert.deepEqual(hexes, [], `产物里有硬编码颜色：${hexes.join('、')}`);
+  const funcs = [...artifact.matchAll(/\b(?:rgba?|hsla?)\(/g)].map((m) => m[0]);
+  assert.deepEqual(funcs, [], `产物里有硬编码颜色函数：${funcs.join('、')}`);
+  // ★ 反向：宿主变量真的用上了。
+  assert.match(artifact, /var\(--dsw-alias-bg-module-platform\)/, '产物里要用宿主的卡片底色');
+  assert.match(artifact, /var\(--dsw-alias-border-l2\)/, '产物里要用宿主的边框色');
+  assert.match(artifact, /var\(--dsw-alias-interactive-bg-hover\)/, '产物里要有行 hover 的底色');
+});
+
+test('★ 产物：带着分块卡片 + 真表格 + 状态徽标 + 焦点描边', () => {
+  const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
+  // ① 卡片类名与卡片样式。
+  assert.match(artifact, /'data-role': 'contract-card'/, '产物：要有目标契约卡片');
+  assert.match(artifact, /'data-role': 'ledger-card'/, '产物：要有变更台账卡片');
+  assert.match(artifact, /'data-role': 'status-badges'/, '产物：要有顶部状态徽标行');
+  assert.match(artifact, /borderRadius: '10px'/, '产物：卡片圆角 10px');
+  assert.match(artifact, /background: 'var\(--dsw-alias-bg-module-platform\)'/, '产物：卡片底色走宿主变量');
+  assert.match(artifact, /padding: '12px 14px'/, '产物：卡片内边距 12px 14px');
+  // ② 真表格：表头四列 + 行分隔线 + 等宽数字。
+  assert.match(artifact, /role: 'columnheader'/, '产物：表头要是 columnheader');
+  assert.match(artifact, /'时间', '修订', '为什么改', '改成什么'/, '产物：表头四列');
+  assert.match(artifact, /fontVariantNumeric: 'tabular-nums'/, '产物：数字列等宽数字');
+  assert.match(artifact, /borderBottom: isLast \? 'none' : '1px solid var\(--dsw-alias-border-l1\)'/, '产物：行分隔线，末行无底边');
+  // ③ 焦点描边与行 hover（只能靠选择器 → 在注入的样式表里）。
+  assert.match(artifact, /:focus-visible/, '产物：要有 :focus-visible 规则');
+  assert.match(artifact, /outline:2px solid var\(--dsw-alias-state-business-primary\)/, '产物：焦点描边 2px 业务主色');
+  assert.match(artifact, /outline-offset:2px/, '产物：焦点描边偏移 2px');
+  assert.match(artifact, /\.gb-row:hover\{background:var\(--dsw-alias-interactive-bg-hover\)\}/, '产物：行 hover 底色');
+  // ④ 空状态：虚线框。
+  assert.match(artifact, /border: '1px dashed var\(--dsw-alias-border-l1\)'/, '产物：空状态虚线框');
+  assert.match(artifact, /padding: '32px 16px'/, '产物：空状态上下 32px 留白');
 });

@@ -12,12 +12,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as plugin from '../src/index.js';
 import { apply, name, PLUGIN_VERSION, SERVICE_NAME, createGoalBoardService } from '../src/index.js';
+// ★ 工具清单从常量派生：手写数字会在加工具时漂（2026-11-06 加 goal_accept 就漂了一次）。
+import { GOAL_TOOL_NAMES } from '../src/tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -28,7 +31,7 @@ const readJson = (rel) => JSON.parse(readText(rel));
 // ── 1. 插件导出契约 ────────────────────────────────────────────────────────
 
 test('插件导出符合 Cordis 插件契约', () => {
-  assert.equal(name, 'dsh-goal-board');
+  assert.equal(name, 'dsh-goal-guard');
   assert.equal(typeof apply, 'function');
   // apply 至少吃 ctx 一个参数（Cordis 会传 (ctx, config)）
   assert.ok(apply.length >= 1, 'apply 必须接受宿主上下文');
@@ -36,7 +39,7 @@ test('插件导出符合 Cordis 插件契约', () => {
   assert.equal(plugin.inject, undefined);
 });
 
-test('apply 在最小上下文下不抛错，注册服务并返回它', () => {
+test('apply 在最小上下文下不抛错，注册服务并返回它', async () => {
   const provided = [];
   const logs = [];
   const ctx = {
@@ -44,7 +47,8 @@ test('apply 在最小上下文下不抛错，注册服务并返回它', () => {
     provide: (key, value) => { provided.push([key, value]); },
   };
 
-  const service = apply(ctx, { someOption: true });
+  // apply 现在返回 Promise（启动预热是异步的）→ 调用方要 await 才拿到 service。
+  const service = await apply(ctx, { someOption: true });
 
   assert.equal(provided.length, 1, 'apply 应该注册且只注册一个服务');
   assert.equal(provided[0][0], SERVICE_NAME);
@@ -61,16 +65,18 @@ test('apply 在最小上下文下不抛错，注册服务并返回它', () => {
   assert.ok(logs.some(([lvl]) => lvl === 'info'), '挂载时应该打一行 info 日志');
 });
 
-test('apply 在没有 provide / 没有 logger 的上下文下也不抛错', () => {
-  assert.doesNotThrow(() => apply({}, {}));
-  assert.doesNotThrow(() => apply(undefined, undefined));
+test('apply 在没有 provide / 没有 logger 的上下文下也不抛错', async () => {
+  await assert.doesNotReject(async () => {
+    await apply({}, {});
+    await apply(undefined, undefined);
+  });
 });
 
 test('createGoalBoardService 是纯函数，不共享可变状态', () => {
   const a = createGoalBoardService({ x: 1 });
   const b = createGoalBoardService({ x: 2 });
   a.implemented.push('tampered');
-  assert.deepEqual(b.implemented, ['contract-ledger', 'goal-tools', 'drift-rules', 'goal-tab', 'llm-critic'], '两次调用不应共享同一个数组');
+  assert.deepEqual(b.implemented, ['contract-ledger', 'goal-tools', 'drift-rules', 'goal-tab', 'llm-critic', 'debt-ledger'], '两次调用不应共享同一个数组');
   assert.deepEqual(a.config, { x: 1 });
 });
 
@@ -78,7 +84,7 @@ test('createGoalBoardService 是纯函数，不共享可变状态', () => {
 
 test('package.json 元数据正确', () => {
   const pkg = readJson('package.json');
-  assert.equal(pkg.name, 'dsh-goal-board');
+  assert.equal(pkg.name, 'dsh-goal-guard');
   assert.equal(pkg.version, '0.1.0');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.private, true);
@@ -125,8 +131,8 @@ test('package.json 的入口字段不指向任何子目录（否则源码在图�
 test('cordis.patch.yml 声明了本插件', () => {
   const yml = readText('cordis.patch.yml');
   assert.match(yml, /^- insert:/m, '组合层语法必须是 insert');
-  assert.match(yml, /id:\s*dsh-goal-board/, '必须给这一行一个 id（与包名一致，官方模板的形状）');
-  assert.match(yml, /name:\s*dsh-goal-board/, 'name 必须与 package.json 的 name 一致');
+  assert.match(yml, /id:\s*dsh-goal-guard/, '必须给这一行一个 id（与插件 id 一致，官方模板的形状）');
+  assert.match(yml, /name:\s*dsh-goal-guard/, 'name 是 Node 解析键（profile 的 node_modules 软链已改名为 dsh-goal-guard：写旧名 dsh-goal-board 会解析失败、整行加载不到）');
   assert.match(yml, /config:/, '必须声明 config（批次一为空对象）');
 });
 
@@ -154,8 +160,250 @@ test('README.md 如实列出已实现与未实现', () => {
   }
 });
 
-// ── 3. 真实 Cordis 挂载（能找到 cordis 时） ────────────────────────────────
+// ── 3. 启动预热（重启后首个写操作不再被 no-contract 误拦） ──────────────────
+//
+// 这组用例模拟「宿主重启」：账本文件里已经有契约（上个会话声明的），
+// 内存快照是空的。挂载时的**启动预热**必须先把它们灌进 service.contracts，
+// 否则守卫（同步的）看到的还是「没有契约」→ 第一个写操作先吃一次误拦。
 
+/** 造一个能捕获守卫回调的假宿主上下文。 */
+const makeFakeCtx = (extra = {}) => {
+  const guards = [];
+  const registered = [];
+  const logs = [];
+  const ctx = {
+    logger: {
+      info: (...a) => logs.push(['info', ...a]),
+      warn: (...a) => logs.push(['warn', ...a]),
+      debug: (...a) => logs.push(['debug', ...a]),
+      error: (...a) => logs.push(['error', ...a]),
+    },
+    provide: () => {},
+    inject: (_deps, cb) => {
+      cb({
+        tools: {
+          register: (definition) => { registered.push(definition.name); return () => {}; },
+          guard: (fn) => { guards.push(fn); return () => {}; },
+        },
+        effect: () => {},
+      });
+    },
+    ...extra,
+  };
+  return { ctx, guards, registered, logs };
+};
+
+test('★ 回归：启动预热 —— 重启后第一个写操作不再被 no-contract 拦', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-warmup-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
+      'sess-warm': [{
+        goalId: 'sess-warm',
+        revision: 1,
+        at: 1700000000000,
+        kind: 'declare',
+        from: null,
+        to: {
+          objective: '预热回归用的目标契约',
+          allow: ['**'],
+          deny: [],
+          acceptance: ['测试通过'],
+        },
+        reason: '首次声明目标契约',
+        by: 'model',
+      }],
+    }), 'utf8');
+
+    const { ctx, guards } = makeFakeCtx();
+    const service = await apply(ctx, { stateDir: dir });
+
+    // ① 预热：账本里已有的契约已经在内存快照里。
+    assert.equal(service.contracts.size, 1, '预热后快照里应该有 1 份契约');
+    assert.equal(
+      service.contracts.get('sess-warm').objective,
+      '预热回归用的目标契约',
+      '快照里的契约就是账本里那一条',
+    );
+
+    // ② 守卫已经挂上（预热在挂守卫之前完成）。
+    assert.equal(guards.length, 1, '漂移守卫应该挂上了');
+
+    // ③ 重启后的第一个写操作：**放行**，不是 no-contract 拒绝文本。
+    const verdict = guards[0]({
+      name: 'write',
+      agent: { session: { id: 'sess-warm' } },
+      args: { file_path: 'src/index.js', content: 'x' },
+    });
+    assert.equal(verdict, undefined, '守卫必须放行（返回 undefined），不能返回拒绝文本');
+    assert.ok(
+      !String(verdict ?? '').includes('no-contract'),
+      '不能是 no-contract 的拒绝文案',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 回归：空契约不进预热快照（空契约等于「还没声明」）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-empty-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
+      'sess-empty': [{
+        goalId: 'sess-empty',
+        revision: 1,
+        at: 1700000000000,
+        kind: 'declare',
+        from: null,
+        to: { objective: '', allow: [], deny: [], acceptance: [] },
+        reason: '空契约',
+        by: 'model',
+      }],
+    }), 'utf8');
+
+    const { ctx } = makeFakeCtx();
+    const service = await apply(ctx, { stateDir: dir });
+
+    assert.equal(service.contracts.has('sess-empty'), false, '空契约不该进快照');
+    assert.equal(service.contracts.size, 0, '快照应该是空的');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 回归：预热失败只 warn —— 挂载继续，四个工具照常注册', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-warmfail-'));
+  try {
+    // 假域：global.get() 直接抛错（模拟端口读盘异常）。
+    const { ctx, registered, logs } = makeFakeCtx({
+      reflect: {
+        get(name) {
+          if (name !== 'storage') return undefined;
+          return {
+            domain: {
+              get: () => ({
+                global: {
+                  get() { throw new Error('域读不出来（模拟端口读盘异常）'); },
+                  set: async () => {},
+                },
+              }),
+            },
+          };
+        },
+      },
+    });
+
+    const service = await apply(ctx, { stateDir: dir });
+
+    assert.ok(service, '预热失败也要返回 service（挂载不能被拖垮）');
+    // ★ 断言从常量派生：手写数字会在加工具时漂（2026-11-06 加 goal_accept 就漂了一次）。
+    assert.equal(registered.length, GOAL_TOOL_NAMES.length, '所有目标工具照常注册');
+    assert.deepEqual(service.tools, [...GOAL_TOOL_NAMES], '服务报出的工具名要与常量一致');
+    assert.ok(
+      logs.some(([lvl, msg]) => lvl === 'warn' && String(msg).includes('预热')),
+      '预热失败要留一行 warn（说明是降级，不是静默吞掉）',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（系统证据，只标记不拦）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-card-'));
+  try {
+    const definitions = [];
+    let guard = null;
+    const ctx = {
+      logger: { info() {}, warn() {}, debug() {}, error() {} },
+      provide: () => {},
+      inject: (_deps, cb) => cb({
+        tools: {
+          register: (definition) => { definitions.push(definition); return () => {}; },
+          guard: (fn) => { guard = fn; return () => {}; },
+        },
+        effect: () => {},
+      }),
+    };
+    const service = await apply(ctx, { stateDir: dir });
+    assert.equal(typeof guard, 'function', '守卫要挂上');
+
+    // ① 模型弹了问句卡 → 守卫记一条（卡弹过 + 问题原文 + 时刻），**不拦**。
+    const denial = guard({
+      name: 'ask_user_question',
+      args: { questions: [{ question: '这次按哪个口径做？' }] },
+      agent: { session: { id: 's1' } },
+    });
+    assert.equal(denial, undefined, '问句卡永远放行');
+
+    const decisions = fs.readFileSync(path.join(dir, 'guard-decisions.jsonl'), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => JSON.parse(line));
+    const shown = decisions.find((row) => row.decision === 'question-card-shown');
+    assert.ok(shown, '要落一条 question-card-shown 的判定记录');
+    assert.equal(shown.goalId, 's1');
+    assert.equal(shown.question, '这次按哪个口径做？');
+    assert.equal(typeof shown.at, 'string', '记录要带时刻');
+    assert.equal(service.questionCards.get('s1').length, 1, '会话内存表里也要有一张卡');
+
+    // ② 目标改了 → 条目带 userApproved（系统证明「卡弹过 + 问题原文」）。
+    const declareTool = definitions.find((definition) => definition.name === 'goal_declare');
+    const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
+    const exec = { agent: { session: { id: 's1' } } };
+    await declareTool.execute({ objective: '做目标面板' }, exec);
+    const amended = await amendTool.execute(
+      { reason: '用户明确要求换目标', objective: '做目标看板' },
+      exec,
+    );
+    assert.equal(amended.ok, true, '有问句卡也不该拦（只标记）');
+    const entry = (await service.ledger.history('s1')).at(-1);
+    assert.equal(entry.userApproved.question, '这次按哪个口径做？');
+    assert.equal(entry.missingCard, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一条判定记录（不拦）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-nocard-'));
+  try {
+    const definitions = [];
+    const ctx = {
+      logger: { info() {}, warn() {}, debug() {}, error() {} },
+      provide: () => {},
+      inject: (_deps, cb) => cb({
+        tools: {
+          register: (definition) => { definitions.push(definition); return () => {}; },
+          guard: (fn) => () => {},
+        },
+        effect: () => {},
+      }),
+    };
+    const service = await apply(ctx, { stateDir: dir });
+    const declareTool = definitions.find((definition) => definition.name === 'goal_declare');
+    const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
+    const exec = { agent: { session: { id: 's1' } } };
+    await declareTool.execute({ objective: '做目标面板' }, exec);
+    const amended = await amendTool.execute(
+      { reason: '用户明确要求换目标', objective: '做目标看板' },
+      exec,
+    );
+    assert.equal(amended.ok, true, '没有问句卡也不拦（口头同意也合法）');
+    const entry = (await service.ledger.history('s1')).at(-1);
+    assert.equal(entry.missingCard, true);
+    const decisions = fs.readFileSync(path.join(dir, 'guard-decisions.jsonl'), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => JSON.parse(line));
+    assert.ok(
+      decisions.some((row) => row.decision === 'objective-amend-without-question-card'),
+      '也要留一条判定记录（判定就该留痕）',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── 4. 真实 Cordis 挂载（能找到 cordis 时） ────────────────────────────────
 /**
  * 在本机找一个可用的 @deepseek-ai/cordis。
  * 本插件自己不装依赖（保持零依赖），所以这里按「工作区里谁装了就用谁」的
@@ -195,11 +443,7 @@ test('真实 Cordis 里能挂载本插件', { skip: cordis ? false : '本机找�
     assert.ok(service.ledger, '挂载后服务里要能拿到账本');
     assert.ok(Array.isArray(service.softSignals), '挂载后服务里要有软信号清单（下一单 LLM 二审用）');
     assert.ok(Array.isArray(service.criticReviews), '挂载后服务里要有二审结论清单');
-    assert.deepEqual(
-      service.tools,
-      ['goal_declare', 'goal_amend', 'goal_ack', 'goal_history'],
-      '服务要报出四个目标工具名',
-    );
+    assert.deepEqual(service.tools, [...GOAL_TOOL_NAMES], '服务报出的工具名要与常量一致');
   } finally {
     await ctx.fiber.dispose();
   }

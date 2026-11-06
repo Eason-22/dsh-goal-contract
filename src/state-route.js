@@ -4,12 +4,20 @@
  * 面板（客户端）要看当前会话的目标契约与变更台账，就得有一条从浏览器回到
  * 宿主的只读通道。本文件就是那条通道：
  *
- *   GET /_dsh/goal-board/state?sessionId=<会话 id>
- *   → 200 { ok, sessionId, contract, revision, entries }
+ *   GET  /api/dsh-goal-guard/state?sessionId=<会话 id>
+ *   POST /api/dsh-goal-guard/state        （请求体 JSON：{ sessionId }）
+ *   → 200 { ok, sessionId, contract, revision, entries, goalStatus, … }
+ *
+ * ★ **两种入口，一份逻辑**（2026-11-05）：
+ *   客户端原来用 GET + 查询串，桌面版取数却是 403；而同 profile 里**已跑通**的
+ *   dsh-context 用的是 **POST + JSON 请求体**（相对路径 `api/dsh-context/detail`，
+ *   没有查询字符串）—— 那条在桌面版完全正常。于是这里也照抄那种写法：
+ *   客户端改用 POST + 请求体，路由**同时**保留 GET（托管模式 / 外部调用 / 老测试
+ *   都还在用），两种方式**汇到同一段校验与返回逻辑**（不复制两份）。
  *
  * 三条硬规矩：
  *
- * 1. **只读**：这条路由只 GET、只读账本，**没有**任何写操作 —— 契约只能由
+ * 1. **只读**：这条路由只读账本，**没有**任何写操作 —— 契约只能由
  *    模型侧的 goal_declare / goal_amend 改，用户点按钮不会改契约。
  * 2. **只认请求方自己的会话**：请求里必须带**显式的** sessionId，而且它必须是
  *    宿主认识的会话，否则一律 403。
@@ -25,14 +33,994 @@
  * `ctx.inject(['webServer'], …)` → `webServer.register({ kind, path, handler })`，
  * handler 自己按 `url.pathname` 分派。
  *
- * @module dsh-goal-board/state-route
+ * @module dsh-goal-guard/state-route
  */
 
-/** 路由前缀（webServer 注册用）。 */
-export const STATE_ROUTE_PREFIX = '/_dsh/goal-board';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { DEBT_KINDS, DEBT_SETTLE_ACTIONS, GOAL_STATES, reduceGoalState } from './ledger.js';
+import {
+    DEBT_WAIVE_REASON_MIN,
+    buildBlockNotices,
+    debtSeverity,
+    formatDebtAge,
+} from './debts.js';
+
+/**
+ * 会话级「同步目标」开关的文件名（与账本、人话附注同在插件状态目录下）。
+ *
+ * ★ 为什么单独一个文件、而不是塞进账本：
+ *   账本是 **append-only 的审计证据**（目标变更与进展），
+ *   而「这个会话要不要同步到原生目标」是**界面状态**，不是目标本身 ——
+ *   它不进账本、不占修订号、不出现在变更台账里。
+ *
+ * ★ 形状：`{ "<会话 id>": true | false, … }`
+ *   —— 键是会话 id，值是**布尔**。没有这个键 = 这个会话**没有显式设置**
+ *   → 回退全局默认值（`nativeGoal` 配置）。
+ */
+export const NATIVE_SYNC_FILE_NAME = 'native-sync.json';
+
+/**
+ * 会话开关的写入路由路径。
+ *
+ * ★ 为什么在 `/api/` 下面（真机实测的 403 根因）：
+ *   桌面版的渲染进程跑在自定义协议 `dsh-app://app/` 下，
+ *   而宿主的 webServer **只把 `/api/` 下的路径当作应用接口**（其余路径走静态资源，
+ *   拿不到应用数据）。所以路由前缀必须是 `/api/…` —— 客户端再按官方插件的写法
+ *   用**相对路径** `api/dsh-goal-guard/…` 去 fetch（无前导斜杠），
+ *   解析出来正好是 `dsh-app://app/api/dsh-goal-guard/…`。
+ *   ★ 老的 `/_dsh/…` 前缀**已经整条废弃**（客户端不再请求它），
+ *     保留它只会多出一条谁也不走的死路由。
+ */
+export const NATIVE_SYNC_ROUTE_PATH = '/api/dsh-goal-guard/native-sync';
+
+/**
+ * 写入路由允许的**最大请求体**（字节）。
+ *
+ * ★ 为什么要上限：请求体完全不可信，不设上限就等于给了一个「往内存里灌
+ *   任意大数据」的口子。超了直接 413（Payload Too Large），不解析。
+ */
+export const NATIVE_SYNC_MAX_BODY_BYTES = 8 * 1024;
+
+/**
+ * 二审配置写入路由的路径。
+ *
+ * ★ 为什么需要它（用户拍板的设计项①）：
+ *   二审设置从页签最底部挪到了**顶部常驻卡片**，而且卡片里要**能改**
+ *   模型名与轮数 —— 一张只读卡片满足不了「当场调参」。
+ *   写路由与会话开关写路由**同一套口径**（POST + 同源判定 + 严查请求体）。
+ */
+export const CRITIC_CONFIG_ROUTE_PATH = '/api/dsh-goal-guard/critic-config';
+
+/**
+ * **模型清单**只读路由的路径（宿主侧）。
+ *
+ * ★ 为什么要它：二审模型不该**手填** —— 用户原话「二审模型你需要引用 DSH 的模型列表，
+ *   而不是手填」。面板要能列「有哪些服务商 / 哪些模型 / 每个模型支持哪些思考强度」，
+ *   数据源就是宿主 `ctx.llm` 服务（listProviders / listModels / resolveModelInfo）。
+ *
+ * ★ 这是**只读**路由：清单是宿主级配置（不是会话数据），所以**不带 sessionId**。
+ */
+export const MODEL_CATALOG_ROUTE_PATH = '/api/dsh-goal-guard/model-catalog';
+
+/**
+ * **欠账写回**路由的路径（面板勾掉一条 / 新增一条走这里）。
+ *
+ * ★ 为什么要单独一条而不是塞进 state 路由：
+ *   state 路由是**只读**的（它只回契约与台账）；写回是**改服务端状态**，
+ *   口径必须更严（POST + 同源判定 + 严查请求体）——
+ *   与会话开关 / 二审配置那两条写路由**完全一致**。
+ * ★ 同源判定用的是**同一份** isSameOriginRequest（含桌面桥剥掉来源头的兜底
+ *   isTrustedLocalRequest）—— 一条都不放宽。
+ */
+export const DEBTS_ROUTE_PATH = '/api/dsh-goal-guard/debts';
+/**
+ * 「定位」路由：给某条欠账找当时的上下文（两阶段、确定性）。
+ *
+ * ★ 面板只发一个**只读**的 GET（不改账本）：服务端按欠账的分维度锚点检索
+ *   本会话的事件索引 → 硬过滤 + 加权排序 → 返回候选（带命中维度与建议）。
+ */
+export const LOCATE_ROUTE_PATH = '/api/dsh-goal-guard/locate';
+
+/**
+ * 欠账写回请求体允许的**最大字节数**（与会话开关那条同一个上限）。
+ */
+export const DEBTS_MAX_BODY_BYTES = 8 * 1024;
+
+/**
+ * 清单读不到时的**统一口径**（降级形状：200 + 空清单 + error 码，**不抛**）。
+ *
+ * @returns {{ok: true, providers: never[], error: string}}
+ */
+export function emptyModelCatalogPayload() {
+    return { ok: true, providers: [], error: 'llm-unavailable' };
+}
+
+/**
+ * 把宿主 llm 服务读出来的清单**规整**成面板能直接用的形状。
+ *
+ * ★ 形状：`{ providers: [{ id, models: [{ id, name, efforts: [{id, name}], defaultEffort? }] }] }`
+ *   —— 与宿主的成员模型清单同形（自己家的代码，照抄不发明）。
+ * ★ 读不到 / 形状不对 → 一律降级成**空清单**（error=llm-unavailable），**不抛**。
+ *
+ * @param {any} catalog 宿主侧读出来的清单。
+ * @returns {{ok: true, providers: Array<object>, error?: string}}
+ */
+export function buildModelCatalogPayload(catalog) {
+    if (!catalog || typeof catalog !== 'object' || !Array.isArray(catalog.providers)) {
+        return emptyModelCatalogPayload();
+    }
+    const providers = [];
+    for (const provider of catalog.providers) {
+        if (!provider || typeof provider !== 'object') continue;
+        const providerId = typeof provider.id === 'string' ? provider.id.trim() : '';
+        if (providerId === '') continue;
+        const models = [];
+        for (const model of Array.isArray(provider.models) ? provider.models : []) {
+            if (!model || typeof model !== 'object') continue;
+            const modelId = typeof model.id === 'string' ? model.id.trim() : '';
+            if (modelId === '') continue;
+            const efforts = [];
+            for (const raw of Array.isArray(model.efforts) ? model.efforts : []) {
+                const effortId = typeof raw === 'string'
+                    ? raw.trim()
+                    : (raw && typeof raw.id === 'string' ? raw.id.trim() : '');
+                if (effortId === '') continue;
+                const effortName = raw && typeof raw.name === 'string' && raw.name.trim() !== ''
+                    ? raw.name.trim()
+                    : effortId;
+                efforts.push({ id: effortId, name: effortName });
+            }
+            const modelName = typeof model.name === 'string' && model.name.trim() !== ''
+                ? model.name.trim()
+                : modelId;
+            const entry = { id: modelId, name: modelName, efforts };
+            // ★ defaultEffort 只有宿主给了才带（没有 → 面板按「第一项」推断并标注）。
+            if (typeof model.defaultEffort === 'string' && model.defaultEffort.trim() !== '') {
+                entry.defaultEffort = model.defaultEffort.trim();
+            }
+            models.push(entry);
+        }
+        providers.push({ id: providerId, models });
+    }
+    return { ok: true, providers };
+}
+
+/** 二审模型名的最长长度（超了就是乱填，不认）。 */
+export const CRITIC_MODEL_MAX_LENGTH = 120;
+
+/** 二审轮数的下限 / 上限（同会话每 N 轮最多复核一次）。 */
+export const CRITIC_ROUNDS_MIN = 1;
+export const CRITIC_ROUNDS_MAX = 1000;
+
+/**
+ * 解析二审配置写入路由的请求体（**完全不可信**，逐项严查）。
+ *
+ * ★ 现在认的字段（**白名单外的字段一律拒绝**）：
+ *   `provider` / `model` / `reasoningEffort` / `fallback` / `rounds`
+ *   —— `fallback` 本身也是 `{provider, model, reasoningEffort}` 三件套（可省略）。
+ *   旧的 `{model, rounds}` 两字段请求体**照样能用**（向后兼容）。
+ *
+ * ★ `model` 只做**形状**校验（长度 + 控制字符）：它是给模型名用的普通字符串，
+ *   **绝不**被拼进任何文件路径或命令。
+ *
+ * @param {string} raw 请求体原文。
+ * @returns {{ok: true, value: object} | {ok: false, error: string, status: number}}
+ */
+export function parseCriticConfigRequestBody(raw) {
+    const text = typeof raw === 'string' ? raw : '';
+    if (text.length === 0) {
+        return { ok: false, error: 'empty-body', status: 400 };
+    }
+    if (Buffer.byteLength(text, 'utf8') > NATIVE_SYNC_MAX_BODY_BYTES) {
+        return { ok: false, error: 'body-too-large', status: 413 };
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        return { ok: false, error: 'invalid-json', status: 400 };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'not-an-object', status: 400 };
+    }
+    const keys = Object.keys(parsed);
+    // ★ 白名单：多一个不认识的字段都拒绝（防止偷偷塞别的字段）。
+    const allowed = ['provider', 'model', 'reasoningEffort', 'fallback', 'rounds'];
+    for (const key of keys) {
+        if (!allowed.includes(key)) {
+            return { ok: false, error: 'unexpected-fields', status: 400 };
+        }
+    }
+    if (!keys.includes('model') || !keys.includes('rounds')) {
+        return { ok: false, error: 'missing-fields', status: 400 };
+    }
+    const optionalText = (value) => (typeof value === 'string' ? value.trim() : '');
+    const provider = optionalText(parsed.provider);
+    const model = parsed.model;
+    if (typeof model !== 'string') {
+        return { ok: false, error: 'invalid-model', status: 400 };
+    }
+    const trimmed = model.trim();
+    if (trimmed === '' || trimmed.length > CRITIC_MODEL_MAX_LENGTH) {
+        return { ok: false, error: 'invalid-model', status: 400 };
+    }
+    if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+        return { ok: false, error: 'invalid-model', status: 400 };
+    }
+    const reasoningEffort = optionalText(parsed.reasoningEffort);
+    if (reasoningEffort.length > CRITIC_MODEL_MAX_LENGTH) {
+        return { ok: false, error: 'invalid-reasoning-effort', status: 400 };
+    }
+    const rounds = parsed.rounds;
+    if (typeof rounds !== 'number' || !Number.isFinite(rounds)) {
+        return { ok: false, error: 'invalid-rounds', status: 400 };
+    }
+    const whole = Math.floor(rounds);
+    if (whole !== rounds || whole < CRITIC_ROUNDS_MIN || whole > CRITIC_ROUNDS_MAX) {
+        return { ok: false, error: 'invalid-rounds', status: 400 };
+    }
+    // ★ 兜底路线：三件套，可省略（省略 = 不单独配兜底）。
+    let fallback = null;
+    if (parsed.fallback !== undefined && parsed.fallback !== null) {
+        const rawFallback = parsed.fallback;
+        if (typeof rawFallback !== 'object' || Array.isArray(rawFallback)) {
+            return { ok: false, error: 'invalid-fallback', status: 400 };
+        }
+        for (const key of Object.keys(rawFallback)) {
+            if (!['provider', 'model', 'reasoningEffort'].includes(key)) {
+                return { ok: false, error: 'invalid-fallback', status: 400 };
+            }
+        }
+        fallback = {
+            provider: optionalText(rawFallback.provider),
+            model: optionalText(rawFallback.model),
+            reasoningEffort: optionalText(rawFallback.reasoningEffort),
+        };
+    }
+    return {
+        ok: true,
+        value: { provider, model: trimmed, reasoningEffort, fallback, rounds: whole },
+    };
+}
+
+/**
+ * 会话开关文件的完整路径（`<stateDir>/native-sync.json`）。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @returns {string} 空目录 → 空串（= 没有地方放）。
+ */
+export function nativeSyncPath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+       return path.join(dir, NATIVE_SYNC_FILE_NAME);
+}
+
+/**
+ * 读会话开关文件（**容错**：任何读不到 / 解析不了的情况都只降级，绝不抛）。
+ *
+ * 降级口径（全都只降级，**一条都不报错**）：
+ *   - 文件不存在 → 没有显式设置（回退全局默认，正常起步，不吵）；
+ *   - 读失败 / JSON 坏了 / 顶层不是对象 → 没有显式设置 + 一行 warn；
+ *   - 某个值不是布尔 → **只跳过这一条**（别的照常）+ 一行 warn（不许静默）。
+ *
+ * @param {string} file 开关文件路径（空串 → 直接返回空表）。
+ * @param {{logger?: any}} [options]
+ * @returns {Record<string, boolean>} 会话 id → 布尔（只含布尔值）。
+ */
+export function readNativeSyncStore(file, { logger = console } = {}) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    if (target === '') return {};
+    let text = '';
+    try {
+        text = fs.readFileSync(target, 'utf8');
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(
+                `[dsh-goal-guard] 会话同步开关读不出来（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
+            );
+        }
+        return {};
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 会话同步开关 JSON 解析失败（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
+        );
+        return {};
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        logger?.warn?.(`[dsh-goal-guard] 会话同步开关格式不对（按没有显式设置处理）: ${target}`);
+        return {};
+    }
+    const out = {};
+    let skipped = 0;
+    const entries = [];
+    for (const [key, value] of Object.entries(parsed)) {
+        // ★ 键来自文件（可能被手改）→ 原型链上的键一律挡掉，
+        //   其余用 Object.fromEntries 建表（自有属性，不触发 setter）。
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+            skipped += 1;
+            continue;
+        }
+        if (typeof value !== 'boolean') {
+            skipped += 1;
+            continue;
+        }
+        entries.push([key, value]);
+    }
+    Object.assign(out, Object.fromEntries(entries));
+    if (skipped > 0) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 会话同步开关里有 ${skipped} 条值不是布尔（已跳过这 ${skipped} 条，其余照常）: ${target}`,
+        );
+    }
+    return out;
+}
+
+/**
+ * 写会话开关文件（**原子写**：先写临时文件再改名 —— 免得写到一半掉电留下半个 JSON）。
+ *
+ * @param {string} file 开关文件路径（空串 → 写不了，返回 false）。
+ * @param {Record<string, boolean>} store 会话 id → 布尔。
+ * @param {{logger?: any}} [options]
+ * @returns {boolean} 是否写成功。
+ */
+export function writeNativeSyncStore(file, store, { logger = console } = {}) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    if (target === '') return false;
+    // ★ 键来自**不可信的请求体**（会话 id 由客户端给）→ 用 Object.fromEntries 建表：
+    //   它创建的是**自有属性**，不会触发 setter，也就不会污染原型。
+    //   原型链上的键（__proto__ / constructor / prototype）显式挡掉。
+    const entries = [];
+    if (store && typeof store === 'object' && !Array.isArray(store)) {
+        for (const [key, value] of Object.entries(store)) {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+            if (typeof value === 'boolean') entries.push([key, value]);
+        }
+    }
+    const payload = Object.fromEntries(entries);
+    try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        const tmp = `${target}.tmp`;
+        fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        fs.renameSync(tmp, target);
+        return true;
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 会话同步开关写不进去（按没写成功处理）: ${target} — ${error?.message ?? error}`,
+        );
+        return false;
+    }
+}
+
+/**
+ * 造一个会话开关存储（**读 + 写 + 串行化**）。
+ *
+ * ★ 优先级口径（面板与同步引擎都用它）：
+ *   - 这个会话**有**显式设置 → 用它（`source: 'session'`）；
+ *   - 这个会话**没有**显式设置 → 回退全局默认（`source: 'default'`）。
+ *
+ * ★ 写是**串行**的：同一会话快速连点两次时，写入排队执行，
+ *   最终状态以**最后一次**为准（幂等：写同一个值两次结果一样）。
+ *
+ * @param {{stateDir?: string, logger?: any, defaultEnabled?: boolean, available?: boolean|(() => boolean)}} deps
+ *   `available`：原生 goals 服务「现在能不能用」——**布尔，或返回布尔的函数**。
+ *   ★ 给函数时**每次读都重新求值**：服务可能晚于本插件挂载才注册
+ *     （真机实测缺陷 D）——挂载那一刻算一次就定死，会让按钮永远「无法同步」。
+ * @returns {{
+ *   isAvailable: () => boolean,
+ *   available: boolean,
+ *   defaultEnabled: boolean,
+ *   get: (sessionId: string) => {enabled: boolean, source: 'session'|'default'},
+ *   set: (sessionId: string, enabled: boolean) => Promise<{enabled: boolean, source: 'session'|'default'}>,
+ *   snapshot: () => Record<string, boolean>,
+ * }}
+ */
+export function createNativeSyncStore({
+    stateDir = '',
+    logger = console,
+    defaultEnabled = false,
+    available = true,
+} = {}) {
+    const file = nativeSyncPath(stateDir);
+    /** 内存里的表（启动时从文件读一次；写成功才更新）。 */
+    let table = readNativeSyncStore(file, { logger });
+    /** 写队列：保证同一时刻只有一个写在进行（连点两次 → 排队 → 最后一次为准）。 */
+    let queue = Promise.resolve();
+
+    /**
+     * 「原生目标服务现在能不能用」—— **每次调用时实时求值**。
+     *
+     * ★ 为什么不能是「挂载时算一次就定死」（真机实测缺陷 D）：
+     *   插件 `apply` 那一刻 goals 服务**还没注册** → 那时算出来的
+     *   `available` 永远是 false → 面板按钮永远显示「无法同步」→
+     *   整个原生目标同步功能等于不可用（而宿主服务其实好好地在那儿）。
+     *   所以这里保留的是「**怎么算**」（函数），每次真要用的时候再算一次。
+     *   `ctx.reflect.get` 是同步廉价调用，每次请求算一次不费什么。
+     *
+     * @returns {boolean}
+     */
+    const isAvailable = () => {
+        try {
+            if (typeof available === 'function') return available() === true;
+            return available === true;
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 原生目标可用性判定失败（按不可用处理）: ${error?.message ?? error}`,
+            );
+            return false;
+        }
+    };
+
+    /**
+     * 读一个会话的开关状态。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {{enabled: boolean, source: 'session'|'default'}}
+     */
+    const get = (sessionId) => {
+        const key = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (key !== '' && Object.prototype.hasOwnProperty.call(table, key)) {
+            return { enabled: table[key] === true, source: 'session' };
+        }
+        return { enabled: defaultEnabled === true, source: 'default' };
+    };
+
+    /**
+     * 写一个会话的开关状态（**串行**；返回写完之后的状态）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {boolean} enabled 目标状态。
+     * @returns {Promise<{enabled: boolean, source: 'session'|'default'}>}
+     */
+    const set = (sessionId, enabled) => {
+        const key = typeof sessionId === 'string' ? sessionId.trim() : '';
+        const value = enabled === true;
+        queue = queue.then(() => {
+            if (key === '') return;
+            const next = { ...table, [key]: value };
+            if (writeNativeSyncStore(file, next, { logger })) {
+                table = next;
+            }
+        }).catch((error) => {
+            logger?.warn?.(
+                `[dsh-goal-guard] 会话同步开关写入队列出错（按没写成功处理）: ${error?.message ?? error}`,
+            );
+        });
+        return queue.then(() => get(key));
+    };
+
+    return {
+        /**
+         * 实时判定：原生目标服务**现在**能不能用（每次读都重新算）。
+         * @returns {boolean}
+         */
+        isAvailable,
+        /**
+         * 兼容老用法的读法：`store.available` 读到的就是**当下**的判定值。
+         *
+         * ★ 用 **getter** 而不是普通字段：普通字段会把值**定格在挂载那一刻** ——
+         *   那正是真机踩过的坑（服务后来才注册 → available 永久 false）。
+         *
+         * @returns {boolean}
+         */
+        get available() {
+            return isAvailable();
+        },
+        defaultEnabled: defaultEnabled === true,
+        get,
+        set,
+        snapshot: () => ({ ...table }),
+    };
+}
+
+/**
+ * 取「原生目标服务现在能不能用」（**实时**；读不到就当不可用）。
+ *
+ * ★ 优先用 store 的 `isAvailable()`（动态判定）；老式 store（只有静态
+ *   `available` 字段）就退回读那个字段 —— 两种都认，不破坏既有用法。
+ *
+ * @param {any} syncStore 会话开关存储。
+ * @param {any} [logger]
+ * @returns {boolean}
+ */
+export function readSyncAvailability(syncStore, logger = console) {
+    if (!syncStore) return false;
+    try {
+        if (typeof syncStore.isAvailable === 'function') return syncStore.isAvailable() === true;
+        return syncStore.available !== false;
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 原生目标可用性读取失败（按不可用处理）: ${error?.message ?? error}`,
+        );
+        return false;
+    }
+}
+
+/**
+ * 判定「这个来源是不是桌面版 DSH 自己的渲染进程」（**纯函数**，可单测）。
+ *
+ * ★ 为什么需要它（真机实测的 403）：
+ *   桌面版的渲染进程跑在自定义协议 `dsh-app://app/` 下。宿主把 `dsh-app://app/…`
+ *   转发成 `http://127.0.0.1:PORT/…` 时，会**删掉 origin 头**（只留 referer）。
+ *   于是写路由收到的请求长这样：host=`127.0.0.1:PORT`、referer=`dsh-app://app/…`
+ *   —— referer 的 host 是 `app`，跟 host 头对不上 → 被同源校验判成跨源 → 403。
+ *   不认这个来源的话，桌面版里「同步目标」按钮**永远写不进去**。
+ *
+ * ★ 为什么只认 `dsh-app://app`（判定口径，别放宽）：
+ *   - 协议必须是 `dsh-app:` —— 这是 Electron 侧注册的自定义协议，
+ *     **只有 DSH 自己的渲染进程能产生**这种来源；
+ *   - host 必须是 `app` —— `dsh-app://evil` 这类一律**不认**（拒绝）；
+ *   - 端口也算在内：只认**完全等于** `app` 的 host，带端口的（`dsh-app://app:123`）不认。
+ *
+ * ★ 残余风险（如实说，不吹成「绝对安全」）：
+ *   本机上**任意进程**若自己伪造这个 header 来调这条路由，仍然能调通 ——
+ *   但这跟「本机进程本来就能读本机文件」是**同一威胁等级**，不构成新的越权面。
+ *   真正挡在外面的攻击面（别的网站跨源发请求、别的进程发普通 HTTP）仍然被挡住。
+ *
+ * @param {any} value Origin / Referer 头的原始值（任意类型都安全）。
+ * @returns {boolean} 是桌面渲染进程来源 → true。
+ */
+export function isTrustedDshAppSource(value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (text === '') return false;
+    let parsed;
+    try {
+        parsed = new URL(text);
+    } catch {
+        return false;
+    }
+    return parsed.protocol === 'dsh-app:' && parsed.host === 'app';
+}
+
+/**
+ * 判定 Host 头是不是**本机回环地址**（纯函数，可单测）。
+ *
+ * ★ 判定口径（只认这三种，别放宽）：
+ *   - `127.0.0.1`（IPv4 回环）
+ *   - `localhost`（本机名）
+ *   - `[::1]`（IPv6 回环；WHATWG URL 的 hostname 对 IPv6 保留方括号）
+ *   端口随便带（`127.0.0.1:55794` / `localhost:55794` / `[::1]:55794` 都认）。
+ *   ★ `0.0.0.0` / 局域网 IP / 机器名**都不认** —— 那不是回环。
+ *   ★ Host 头**缺失**一律不认（不许因为缺头就放行）。
+ *
+ * @param {any} host Host 头的原始值（任意类型都安全）。
+ * @returns {boolean} 是回环地址 → true。
+ */
+export function isLoopbackHost(host) {
+    const text = typeof host === 'string' ? host.trim() : '';
+    if (text === '') return false;
+    let hostname = '';
+    try {
+        // ★ 用 URL 解析而不是自己切端口：IPv6 的方括号、缺端口、非法值都能正确处理
+        //   （自己切端口切错就会把 `127.0.0.1.evil.com` 之类的当成回环）。
+        hostname = new URL(`http://${text}`).hostname.toLowerCase();
+    } catch {
+        return false;
+    }
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
+}
+
+/**
+ * 取请求的**路径**（去掉查询串；完整 URL 也认）。
+ *
+ * @param {any} req 宿主给的请求对象。
+ * @returns {string} 路径（取不到 → 空串）。
+ */
+function requestPathOf(req) {
+    const raw = typeof req?.url === 'string' ? req.url.trim() : '';
+    if (raw === '') {
+        const fallback = typeof req?.path === 'string' ? req.path.trim() : '';
+        return fallback;
+    }
+    // 有些服务器给的是**完整 URL**（代理转发时可能这样）→ 取它的 pathname。
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+        try {
+            return new URL(raw).pathname;
+        } catch {
+            return '';
+        }
+    }
+    const cut = raw.search(/[?#]/);
+    return cut === -1 ? raw : raw.slice(0, cut);
+}
+
+/**
+ * 原生目标同步结果的**机器码**（写路由响应里的 `syncStatus`）。
+ *
+ * ★ 为什么要机器码 + 人话两套：
+ *   面板按机器码决定**状态**（成功 / 跳过 / 降级），
+ *   人话（`syncMessage`）是**给人看的**那句原因 —— 「还没声明目标，无法同步」。
+ *   两者一起回，面板不许自己猜「到底成没成」。
+ */
+export const NATIVE_SYNC_STATUSES = Object.freeze([
+    'created',
+    'edited',
+    'edited-resumed',
+    'skipped',
+    'degraded',
+    'disabled',
+]);
+
+/** 同步结果的**人话**（各状态的大类说明）。 */
+export const NATIVE_SYNC_MESSAGES = Object.freeze({
+    created: '已同步到原生目标',
+    edited: '已同步到原生目标（目标文本已更新）',
+    'edited-resumed': '已同步到原生目标（目标文本已更新并恢复驱动）',
+    skipped: '未同步到原生目标',
+    degraded: '原生目标联动降级',
+    disabled: '已关闭同步（不删除、不暂停已有原生目标）',
+});
+
+/**
+ * 跳过 / 降级的**具体原因** → 人话。
+ *
+ * ★ 这里是「如实说原因」的唯一口径：面板不许自己编理由，
+ *   服务端把真实原因翻成一句大白话一起回。
+ */
+export const NATIVE_SYNC_REASON_MESSAGES = Object.freeze({
+    'no-contract': '还没声明目标，无法同步',
+    'empty-objective': '目标内容是空的，无法同步',
+    'not-root-agent': '子代理会话不建原生目标',
+    'same-objective': '原生目标已经是这个目标了',
+    'disabled': '同步开关已关闭',
+    'switch-off': '已关闭同步（不删除、不暂停已有原生目标）',
+    'sync-unavailable': '原生目标同步通道不可用',
+    'no-native-goal': '原生目标不存在',
+    'native-goal-complete': '原生目标已完成，已重新建一个',
+    'native-goal-stopped': '原生目标已暂停或阻塞，已更新并恢复',
+    'objective-changed': '目标文本变了，已更新原生目标',
+});
+
+/** 人话里带上的原始原因最长多少字（防把超长错误文本塞进按钮）。 */
+const NATIVE_SYNC_REASON_MAX_LENGTH = 120;
+
+/**
+ * 把一次同步结果说成一句人话（**纯函数**，可单测）。
+ *
+ * ★ 口径：
+ *   - `skipped` → 说**具体**原因（「还没声明目标，无法同步」），不许只说「没同步」；
+ *   - `degraded` → 「原生目标联动降级：<原因>」；
+ *   - 认不出的状态 → 当成降级（**不许**默默当成成功）。
+ *
+ * @param {string} status 机器码（created / edited / edited-resumed / skipped / degraded …）。
+ * @param {string} reason 具体原因（机器码或原始错误文本）。
+ * @returns {{status: string, reason: string, message: string}}
+ */
+export function describeNativeSyncOutcome(status, reason) {
+    let code = typeof status === 'string' ? status.trim() : '';
+    const why = typeof reason === 'string' ? reason.trim().slice(0, NATIVE_SYNC_REASON_MAX_LENGTH) : '';
+    if (!NATIVE_SYNC_STATUSES.includes(code)) {
+        // 认不出的状态 → 按降级处理（不许默默当成「已同步」）。
+        code = 'degraded';
+    }
+    const base = NATIVE_SYNC_MESSAGES[code] ?? NATIVE_SYNC_MESSAGES.skipped;
+    const known = NATIVE_SYNC_REASON_MESSAGES[why] ?? '';
+    let message = base;
+    if (code === 'skipped') {
+        message = known !== '' ? known : (why !== '' ? `${base}（${why}）` : base);
+    } else if (code === 'degraded') {
+        const detail = known !== '' ? known : why;
+        message = detail !== '' ? `${base}：${detail}` : base;
+    }
+    return { status: code, reason: why, message };
+}
+
+/**
+ * 判定「这是不是一次本机可信调用」（**纯函数**，可单测）。
+ *
+ * ★ 为什么需要它（真机实测的 403）：
+ *   桌面版的桥把请求转给宿主时，**origin 与 referer 会被一起剥掉** ——
+ *   写路由收到的请求长这样：host=`127.0.0.1:55794`、两个来源头**都没有**。
+ *   以前的口径是「两个头都缺失 → 拒绝」，于是桌面版点「同步目标」**永远 403**
+ *   （按钮变成「⚠ 无法同步」）。
+ *
+ * ★ 判定口径（两个条件**都要**成立）：
+ *   ① **Host 头是本机回环地址**（127.0.0.1 / localhost / [::1]，端口随便）；
+ *   ② **路径在本插件自己的前缀下**（`/api/dsh-goal-guard`）。
+ *
+ * ★ 为什么这不等于「谁都能写」（残余风险如实说，不吹成「绝对安全」）：
+ *   回环地址**只有本机能连上**（外网根本到不了），路径又限定在本插件自己的
+ *   接口下 —— 能同时满足这两条的，只可能是**本机上的进程**。而本机进程本来
+ *   就能直接读本机的账本文件（那是**同一威胁等级**，不构成新的越权面）。
+ *   真正挡在外面的攻击面（别的网站跨源发请求）**仍然被挡住**：浏览器发起的
+ *   跨源请求**一定带 Origin**（POST 更是必带），带来源头的请求走的是
+ *   「同源判定」那条路，**不会**落到这条本机兜底上。
+ *
+ * ★ Host 头**缺失**时一律不认（不许因为缺头就放行）。
+ *
+ * @param {any} req 宿主给的请求对象。
+ * @returns {boolean} 是本机可信调用 → true。
+ */
+export function isTrustedLocalRequest(req) {
+    const headers = req?.headers ?? {};
+    const host = String(headers.host ?? '').trim();
+    if (host === '') return false;
+    if (!isLoopbackHost(host)) return false;
+    const path = requestPathOf(req);
+    if (path === '') return false;
+    return path === STATE_ROUTE_PREFIX || path.startsWith(`${STATE_ROUTE_PREFIX}/`);
+}
+
+/**
+ * 同源校验（**缺失不放行**，只认三种可信来源）。
+ *
+ * ★ 为什么这么严：这条路由能**改服务端状态**（会话开关 / 二审配置），
+ *   跨源的表单/脚本能提交就等于「别人的网页能替你开同步」。
+ *   浏览器的同源策略本来就会带上 Origin，但**缺失时要当可疑处理**。
+ *
+ * ★ 三种可信来源：
+ *   ① **同源**（origin / referer 的 host 与 Host 头一致）—— 托管模式的浏览器。
+ *   ② **桌面渲染进程来源**（`dsh-app://app`）—— 只有 DSH 自己的渲染进程能产生；
+ *      判定细节与残余风险见 `isTrustedDshAppSource` 的注释。
+ *   ③ **本机可信调用**（两个来源头**都缺失**，且 Host 是回环地址 + 路径在
+ *      `/api/dsh-goal-guard` 下）—— 桌面版的桥把来源头**全剥掉**时走这条；
+ *      判定细节见 `isTrustedLocalRequest` 的注释。
+ *   ★ **带外部来源头的一律拒绝**：③ 只兜「两个头都没有」的情况，
+ *     别的网站发来的跨源请求（必带 Origin）仍然被挡住。
+ *
+ * @param {any} req 宿主给的请求对象。
+ * @returns {boolean} 同源 / 受信任来源 → true；其余 → false。
+ */
+export function isSameOriginRequest(req) {
+    const headers = req?.headers ?? {};
+    const host = String(headers.host ?? '').trim();
+    if (host === '') return false;
+    const origin = String(headers.origin ?? '').trim();
+    const referer = String(headers.referer ?? '').trim();
+    const seen = [origin, referer].filter((value) => value !== '');
+    // ★ 两个头都没有 → 没有可验证的来源 → 只能问「是不是本机可信调用」。
+    //   桌面版的桥会把 origin 与 referer **都剥掉**（真机实测的 403 根因）；
+    //   本机回环 + 我们自己的路径 → 放行，其余仍然拒绝。
+    if (seen.length === 0) return isTrustedLocalRequest(req);
+    let allSameOrigin = true;
+    for (const value of seen) {
+        let parsed;
+        try {
+            parsed = new URL(value);
+        } catch {
+            return false;
+        }
+        if (parsed.host !== host) {
+            allSameOrigin = false;
+            break;
+        }
+    }
+    // ★ 原行为：一个都没跨源 → 同源放行（托管模式的浏览器走的就是这条）。
+    if (allSameOrigin) return true;
+    // ★ 不是同源 → 再看是不是桌面渲染进程自己发的（只有它能产生 dsh-app://app）。
+    //   ★ 外部来源（别的网站）到这里一律拒绝 —— 本机兜底只管「两个头都缺失」。
+    return isTrustedDshAppSource(origin) || isTrustedDshAppSource(referer);
+}
+
+/**
+ * 解析写入路由的请求体（**完全不可信**，逐项严查）。
+ *
+ * ★ 只接受：JSON **对象** 且**恰好**含 `{ sessionId: 非空字符串, enabled: 布尔 }`。
+ *   多余字段、类型不符、非法 JSON、超大体积 → 一律 4xx。
+ * ★ sessionId **只做格式校验**（不查「这个会话存不存在」）：
+ *   拿不到 agent 服务时没法查，而为一个查不出来的理由拒绝合法请求是错的。
+ *   它**绝不会**被拼进任何文件路径（只是 JSON 的一个键）。
+ *
+ * @param {string} raw 请求体原文。
+ * @returns {{ok: true, value: {sessionId: string, enabled: boolean}} | {ok: false, error: string, status: number}}
+ */
+export function parseNativeSyncRequestBody(raw) {
+    const text = typeof raw === 'string' ? raw : '';
+    if (text.length === 0) {
+        return { ok: false, error: 'empty-body', status: 400 };
+    }
+    if (Buffer.byteLength(text, 'utf8') > NATIVE_SYNC_MAX_BODY_BYTES) {
+        return { ok: false, error: 'body-too-large', status: 413 };
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        return { ok: false, error: 'invalid-json', status: 400 };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'not-an-object', status: 400 };
+    }
+    const keys = Object.keys(parsed);
+    // ★ 恰好两个字段：多一个都拒绝（防止偷偷塞别的字段）。
+    if (keys.length !== 2 || !keys.includes('sessionId') || !keys.includes('enabled')) {
+        return { ok: false, error: 'unexpected-fields', status: 400 };
+    }
+    const sessionId = parsed.sessionId;
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+        return { ok: false, error: 'invalid-session-id', status: 400 };
+    }
+    if (sessionId.length > 200 || /[\u0000-\u001f\u007f]/.test(sessionId)) {
+        return { ok: false, error: 'invalid-session-id', status: 400 };
+    }
+    if (typeof parsed.enabled !== 'boolean') {
+        return { ok: false, error: 'invalid-enabled', status: 400 };
+    }
+    return { ok: true, value: { sessionId: sessionId.trim(), enabled: parsed.enabled } };
+}
+
+/**
+ * 读请求体（**容错 + 有上限**）。
+ *
+ * ★ 宿主的请求对象可能是：已经带了 `body` 的字符串 / Buffer，或者一个流。
+ *   三种都要认；读不出来就当空体（调用方按 400 处理）。
+ * ★ 超过上限就**立刻停读**（不再累积）—— 不给「超大请求体」留内存的口子。
+ *
+ * @param {any} req 宿主给的请求对象。
+ * @returns {Promise<string>} 请求体原文（读不到 → 空串）。
+ */
+export async function readRequestBody(req) {
+    const direct = req?.body;
+    if (typeof direct === 'string') return direct;
+    if (direct && typeof direct !== 'string') {
+        if (typeof Buffer !== 'undefined' && Buffer.isBuffer(direct)) return direct.toString('utf8');
+        if (typeof Uint8Array !== 'undefined' && direct instanceof Uint8Array) {
+            return Buffer.from(direct).toString('utf8');
+        }
+    }
+    if (typeof req?.on !== 'function') return '';
+    return new Promise((resolve) => {
+        let text = '';
+        let over = false;
+        const finish = () => {
+            try { req.removeListener?.('data', onData); } catch { /* 忽略 */ }
+            try { req.removeListener?.('end', onEnd); } catch { /* 忽略 */ }
+            try { req.removeListener?.('error', onEnd); } catch { /* 忽略 */ }
+            resolve(text);
+        };
+        const onData = (chunk) => {
+            if (over) return;
+            text += typeof chunk === 'string' ? chunk : String(chunk ?? '');
+            if (Buffer.byteLength(text, 'utf8') > NATIVE_SYNC_MAX_BODY_BYTES) {
+                over = true;
+                finish();
+            }
+        };
+        const onEnd = () => finish();
+        req.on('data', onData);
+        req.on('end', onEnd);
+        req.on('error', onEnd);
+    });
+}
+
+/**
+ * 路由前缀（webServer 注册用）。
+ *
+ * ★ 必须是 `/api/` 开头（真机实测的 403 根因）：
+ *   桌面版渲染进程的页面协议是 `dsh-app://app/`，宿主的 webServer 只把
+ *   `/api/` 下的路径当作应用接口；`/_dsh/…` 那种自定义前缀取不到数据。
+ *   客户端按官方插件的写法用**相对路径** `api/dsh-goal-guard/…`（无前导斜杠）
+ *   去 fetch，解析出来正好是 `dsh-app://app/api/dsh-goal-guard/…`。
+ */
+export const STATE_ROUTE_PREFIX = '/api/dsh-goal-guard';
 
 /** 状态路由的完整路径。 */
-export const STATE_ROUTE_PATH = '/_dsh/goal-board/state';
+export const STATE_ROUTE_PATH = '/api/dsh-goal-guard/state';
+
+/**
+ * 人话附注的文件名（与账本同在插件状态目录下）。
+ *
+ * ★ 为什么老记录要靠这个文件补人话：
+ *   账本是 **append-only** 的 —— 已经写进去的条目不能改写（那是审计证据）。
+ *   而「人话」是**后来才加**的需求：早期记下的那十几条没有这一句。
+ *   所以老记录的人话走**旁挂的附注文件**：账本原文一个字不动，
+ *   面板按记录的**时刻**（`entry.at`）去附注文件里取人话，取不到就显示原文。
+ */
+export const PLAIN_NOTES_FILE_NAME = 'plain-notes.json';
+
+/**
+ * 人话附注文件的完整路径（`<stateDir>/plain-notes.json`）。
+ *
+ * @param {string} [stateDir] 插件状态目录（不给或给空串就返回空串 = 没有附注）。
+ * @returns {string}
+ */
+export function plainNotesPath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(dir, PLAIN_NOTES_FILE_NAME);
+}
+
+/**
+ * 读人话附注文件（**容错**：任何读不到 / 解析不了的情况都只降级，绝不抛）。
+ *
+ * 文件形状：`{ "<entry.at 的毫秒时间戳>": "人话一句", ... }`
+ * —— 键是记录时刻的**毫秒时间戳字符串**（`String(entry.at)`），不是修订号：
+ *   修订号会重复（`ack` 沿用当时的修订号），按修订号做键会把不同记录的人话串在一起。
+ *
+ * 降级口径（全都只降级，**一条都不报错**）：
+ *   - 文件不存在 → 没有附注（正常起步，不吵）；
+ *   - 读失败 / JSON 坏了 / 顶层不是对象 → 没有附注 + 一行 warn；
+ *   - 某个值不是字符串 → **只跳过这一条**（别的照常）+ 一行 warn（不许静默）；
+ *   - 某个值是空串 → 当这条没有（静默跳过）。
+ *
+ * @param {string} file 附注文件路径（空串 → 直接返回空表）。
+ * @param {{logger?: any}} [options]
+ * @returns {Record<string, string>} 键 → 人话（只含字符串值）。
+ */
+export function readPlainNotes(file, { logger = console } = {}) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    if (target === '') return {};
+    let text = '';
+    try {
+        text = fs.readFileSync(target, 'utf8');
+    } catch (error) {
+        // 文件不存在 → 还没有附注（正常起步，不吵）；读不出来 → warn 一行。
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(
+                `[dsh-goal-guard] 人话附注读不出来（按没有附注处理）: ${target} — ${error?.message ?? error}`,
+            );
+        }
+        return {};
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 人话附注 JSON 解析失败（按没有附注处理）: ${target} — ${error?.message ?? error}`,
+        );
+        return {};
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        logger?.warn?.(`[dsh-goal-guard] 人话附注格式不对（按没有附注处理）: ${target}`);
+        return {};
+    }
+    const out = {};
+    let skipped = 0;
+    for (const [key, value] of Object.entries(parsed)) {
+        // 值不是字符串 → 跳过**这一条**（别的照常），并留一行 warn：
+        // 附注文件写坏了不能静默 —— 本插件的老规矩是「失败要看得见」。
+        if (typeof value !== 'string') {
+            skipped += 1;
+            continue;
+        }
+        const text2 = value.trim();
+        if (text2 === '') continue;
+        out[key] = text2;
+    }
+    if (skipped > 0) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 人话附注里有 ${skipped} 条值不是字符串（已跳过这 ${skipped} 条，其余照常）: ${target}`,
+        );
+    }
+    return out;
+}
+
+/**
+ * 把人话附注合并进台账条目（**只加 `plain` 字段，别的字段一个字不动**）。
+ *
+ * 优先级：**条目自带的人话 > 附注文件里的人话**。
+ * 附注的键是记录时刻：`String(entry.at ?? '')`，匹配不上就**这条没有人话**
+ * （面板回退显示技术原文并标注「技术原文」）。
+ *
+ * @param {any[]} entries 台账条目。
+ * @param {Record<string, string>|null|undefined} notes 附注表。
+ * @returns {any[]} 合并后的条目（原来没有就原样返回，不新建数组）。
+ */
+export function mergePlainNotes(entries, notes) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!notes || typeof notes !== 'object' || Array.isArray(notes)) return list;
+    const keys = Object.keys(notes);
+    if (keys.length === 0) return list;
+    return list.map((entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        // 条目自带的人话优先（模型当场写的那句比附注更新）。
+        const own = typeof entry.plain === 'string' ? entry.plain.trim() : '';
+        if (own !== '') return entry;
+        const key = String(entry.at ?? '');
+        if (key === '') return entry;
+        const note = notes[key];
+        if (typeof note !== 'string') return entry;
+        const text = note.trim();
+        if (text === '') return entry;
+        return { ...entry, plain: text };
+    });
+}
 
 /**
  * 从请求里解析要查的会话 id（**只认查询参数里显式带来的那个**）。
@@ -54,31 +1042,909 @@ export function resolveRouteSessionId(url) {
 }
 
 /**
+ * 状态路由 POST 请求体允许的**最大字节数**。
+ *
+ * ★ 与会话开关写路由同一个上限（8KB）：请求体完全不可信，
+ *   不设上限等于开了一个「往内存里灌任意大数据」的口子。超了直接 413，不解析。
+ */
+export const STATE_MAX_BODY_BYTES = 8 * 1024;
+
+/**
+ * 对齐诊断读数的**字段**（客户端与服务端按这份契约读）。
+ *
+ * ★ 这份读数是**客户端量出来的**（输入框宽度 / 本行宽度 / 实际生效的上限 …），
+ *   队长靠它在两个会话里各读一次，核对「按钮左边缘 = 输入框左边缘」。
+ */
+export const ALIGN_READOUT_FIELDS = Object.freeze([
+    'editorLeft',
+    'editorWidth',
+    'rowLeft',
+    'rowWidth',
+    'appliedMaxWidth',
+    'matchedSelector',
+    'ok',
+]);
+
+/**
+ * 归一化一份对齐诊断读数（**纯函数**；不可信输入逐项严查）。
+ *
+ * ★ 为什么服务端也要归一化：这份读数来自**请求体**（完全不可信）——
+ *   逐项只认约定好的那几个字段与类型：数字只认**有限数**、布尔只认 true/false、
+ *   字符串一律截断到 80 / 40 字；多出来的键一个都不带。
+ *   回给请求方的也只是这份**净化过**的读数（它本来也是请求方自己发来的）。
+ *
+ * @param {any} input 请求体里的 align（可能没有 / 形状不对）。
+ * @returns {{editorLeft: number|null, editorWidth: number|null, rowLeft: number|null, rowWidth: number|null, appliedMaxWidth: number|null, matchedSelector: string, ok: boolean, reason: string}|null}
+ */
+export function normalizeAlignReadout(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const num = (value) => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+        return Math.round(value);
+    };
+    return {
+        editorLeft: num(input.editorLeft),
+        editorWidth: num(input.editorWidth),
+        rowLeft: num(input.rowLeft),
+        rowWidth: num(input.rowWidth),
+        appliedMaxWidth: num(input.appliedMaxWidth),
+        matchedSelector: typeof input.matchedSelector === 'string' ? input.matchedSelector.slice(0, 80) : '',
+        ok: input.ok === true,
+        reason: typeof input.reason === 'string' ? input.reason.slice(0, 40) : '',
+    };
+}
+
+/**
+ * 解析状态路由的 POST 请求体（**完全不可信**，逐项严查）。
+ *
+ * ★ 只接受：JSON **对象** 且含 `{ sessionId: 非空字符串 }`。
+ *   body 不是 JSON / 不是对象 / 太大 → 4xx + **明确的错误码**；
+ *   缺 sessionId → 与 GET 分支**完全一样**的 `session-id-required`（403）；
+ *   sessionId 不是非空字符串 → `invalid-session-id`（400）。
+ *   客户端要把这个错误码显示出来 —— 它是「万一还不对」时的定位依据。
+ *
+ * ★ 多余字段**照收不误**（只用 sessionId）：GET 分支本来也忽略多余的查询参数，
+ *   两种入口的口径必须**一致** —— POST 不比 GET 更严，也**不比 GET 更松**
+ *   （会话归属、账本归属的校验在后面是**同一份**代码，不按方法分叉）。
+ *
+ * ★ sessionId 只做**格式**校验（长度 + 控制字符）：它只当 JSON 的一个键用，
+ *   绝不拼进任何文件路径；「这个会话宿主认不认识」由后面的 isKnownSession 负责。
+ *
+ * @param {string} raw 请求体原文。
+ * @returns {{ok: true, value: {sessionId: string}} | {ok: false, error: string, status: number}}
+ */
+export function parseStateRequestBody(raw) {
+    const text = typeof raw === 'string' ? raw : '';
+    if (text.trim() === '') {
+        return { ok: false, error: 'empty-body', status: 400 };
+    }
+    if (Buffer.byteLength(text, 'utf8') > STATE_MAX_BODY_BYTES) {
+        return { ok: false, error: 'body-too-large', status: 413 };
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        return { ok: false, error: 'invalid-json', status: 400 };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'not-an-object', status: 400 };
+    }
+    if (!Object.prototype.hasOwnProperty.call(parsed, 'sessionId')) {
+        // ★ 与 GET 分支**同一个错误码、同一个状态码**（没有身份 = 不给数据）。
+        return { ok: false, error: 'session-id-required', status: 403 };
+    }
+    const sessionId = parsed.sessionId;
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+        return { ok: false, error: 'invalid-session-id', status: 400 };
+    }
+    if (sessionId.length > 200 || /[\u0000-\u001f\u007f]/.test(sessionId)) {
+        return { ok: false, error: 'invalid-session-id', status: 400 };
+    }
+    return { ok: true, value: { sessionId: sessionId.trim(), align: normalizeAlignReadout(parsed.align) } };
+}
+
+/**
+ * 解析**欠账写回**的请求体（**完全不可信**，逐项严查）。
+ *
+ * ★ 只接受两种形状（**字段必须恰好**，多一个都拒）：
+ *   - `op: 'add'`    → `{ sessionId, op, type, content, evidence, dueHint? }`
+ *   - `op: 'settle'` → `{ sessionId, op, id, how }`
+ * ★ `type` / `how` 都在**白名单**里（白名单外的值一律拒收）。
+ * ★ `evidence` 必须是非空字符串（**证据必填** —— 没有可核对的位置就不许记）。
+ * ★ sessionId 只做**格式**校验（长度 + 控制字符）：它只当 JSON 的一个键用，
+ *   绝不拼进任何文件路径；「这个会话宿主认不认识」由 isKnownSession 负责。
+ *
+ * @param {string} raw 请求体原文。
+ * @returns {{ok: true, value: object} | {ok: false, error: string, status: number}}
+ */
+export function parseDebtRequestBody(raw) {
+    const text = typeof raw === 'string' ? raw : '';
+    if (text.trim() === '') {
+        return { ok: false, error: 'empty-body', status: 400 };
+    }
+    if (Buffer.byteLength(text, 'utf8') > DEBTS_MAX_BODY_BYTES) {
+        return { ok: false, error: 'body-too-large', status: 413 };
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        return { ok: false, error: 'invalid-json', status: 400 };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'not-an-object', status: 400 };
+    }
+    const sessionId = parsed.sessionId;
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+        return { ok: false, error: 'invalid-session-id', status: 400 };
+    }
+    if (sessionId.length > 200 || /[\u0000-\u001f\u007f]/.test(sessionId)) {
+        return { ok: false, error: 'invalid-session-id', status: 400 };
+    }
+    const op = parsed.op;
+    if (op !== 'add' && op !== 'settle') {
+        return { ok: false, error: 'invalid-op', status: 400 };
+    }
+    const keys = Object.keys(parsed);
+    if (op === 'add') {
+        const allowed = ['sessionId', 'op', 'type', 'content', 'evidence', 'dueHint'];
+        const extra = keys.filter((key) => !allowed.includes(key));
+        if (extra.length > 0) {
+            return { ok: false, error: 'unexpected-fields', status: 400 };
+        }
+        if (!DEBT_KINDS.includes(parsed.type)) {
+            return { ok: false, error: 'invalid-type', status: 400 };
+        }
+        const content = typeof parsed.content === 'string' ? parsed.content.trim() : '';
+        if (content === '') {
+            return { ok: false, error: 'invalid-content', status: 400 };
+        }
+        const evidence = typeof parsed.evidence === 'string' ? parsed.evidence.trim() : '';
+        if (evidence === '') {
+            // ★ 证据必填：没有可核对的位置就不许记（与模型侧 goal_owe 同一把尺）。
+            return { ok: false, error: 'evidence-required', status: 400 };
+        }
+        const dueHint = typeof parsed.dueHint === 'string' ? parsed.dueHint.trim() : '';
+        return {
+            ok: true,
+            value: {
+                sessionId: sessionId.trim(),
+                op,
+                type: parsed.type,
+                content,
+                evidence,
+                dueHint,
+            },
+        };
+    }
+    const allowed = ['sessionId', 'op', 'id', 'how', 'why'];
+    const extra = keys.filter((key) => !allowed.includes(key));
+    if (extra.length > 0) {
+        return { ok: false, error: 'unexpected-fields', status: 400 };
+    }
+    const id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+    if (id === '') {
+        return { ok: false, error: 'invalid-debt-id', status: 400 };
+    }
+    if (!DEBT_SETTLE_ACTIONS.includes(parsed.how)) {
+        return { ok: false, error: 'invalid-how', status: 400 };
+    }
+    // ★ 豁免（waive）的理由：**面板这边可以留空**（用户自己点的豁免，
+    //   没写理由就是没写 —— **不许自动填一句假理由**冒充用户的话）；
+    //   模型侧（goal_settle）仍然必须写清理由，那条校验在 tools.js 里。
+    const why = typeof parsed.why === 'string' ? parsed.why.trim() : '';
+    return { ok: true, value: { sessionId: sessionId.trim(), op, id, how: parsed.how, why } };
+}
+
+/**
+ * 把欠账清单整理成面板能直接用的形状（**逐项严查**，形状不对就跳过那一条）。
+ *
+ * ★ 为什么服务端也要整理：欠账是从**账本**归约出来的（可信），
+ *   但面板拿到的是 JSON —— 这一层保证「面板看到的字段**全部**是已知字段」，
+ *   顺带把「欠了多久」与「严重度」算好（超 24h 标黄 / 超 72h 标红）。
+ *
+ * @param {any[]} debts 归约后的欠账清单。
+ * @param {number} [now] 当前时刻。
+ * @returns {Array<object>}
+ */
+export function buildDebtsPayload(debts, now = Date.now()) {
+    const list = Array.isArray(debts) ? debts : [];
+    const out = [];
+    for (const debt of list) {
+        if (!debt || typeof debt !== 'object' || Array.isArray(debt)) continue;
+        const id = typeof debt.id === 'string' ? debt.id.trim() : '';
+        const type = typeof debt.type === 'string' ? debt.type : '';
+        if (id === '' || !DEBT_KINDS.includes(type)) continue;
+        const at = Number(debt.at) || 0;
+        out.push({
+            id,
+            type,
+            sessionId: typeof debt.sessionId === 'string' ? debt.sessionId : '',
+            content: typeof debt.content === 'string' ? debt.content : '',
+            evidence: typeof debt.evidence === 'string' ? debt.evidence : '',
+            dueHint: typeof debt.dueHint === 'string' ? debt.dueHint : '',
+            status: debt.status === 'done' ? 'done' : (debt.status === 'doing' ? 'doing' : 'open'),
+            at,
+            // ★ 面板据此上色：>24h 标黄（warn）、>72h 标红（error）。
+            severity: debtSeverity(debt, now),
+            ageText: formatDebtAge(Math.max(0, Number(now) - at)),
+            source: typeof debt.source === 'string' ? debt.source : 'model',
+            check: typeof debt.check === 'string' ? debt.check : '',
+            // ★ **结清留痕**（面板「已完结」区要显示：结清时间 / 谁结清的 / 原因）。
+            //   已清的条目**也在**载荷里（服务端不做显示决策）—— 面板按 status 分区。
+            settledAt: Number.isFinite(Number(debt.settledAt)) ? Number(debt.settledAt) : 0,
+            settleHow: typeof debt.settleHow === 'string' ? debt.settleHow : '',
+            settledBy: typeof debt.settledBy === 'string' ? debt.settledBy : '',
+            settleReason: typeof debt.settleReason === 'string' ? debt.settleReason : '',
+            // ★ 检索锚点（面板行内显示「会话 · 关键词 · 时间窗」；主代理拿它去搜原文）。
+            anchor: buildAnchorPayload(debt.anchor),
+        });
+    }
+    return out;
+}
+
+/**
+ * 把锚点整理成面板 / 工具能直接用的形状（**逐项严查**：多一个字段都不给）。
+ *
+ * @param {any} anchor 锚点。
+ * @returns {{sessionId: string, keywords: string[], timeFrom: number, timeTo: number, seq: number}}
+ */
+function buildAnchorPayload(anchor) {
+    const source = anchor && typeof anchor === 'object' && !Array.isArray(anchor) ? anchor : {};
+    const hints = (list, max) => {
+        const out = [];
+        for (const item of (Array.isArray(list) ? list : [])) {
+            const text = typeof item === 'string' ? item.trim() : '';
+            if (text === '') continue;
+            const short = text.slice(0, 40);
+            if (!out.includes(short)) out.push(short);
+            if (out.length >= max) break;
+        }
+        return out;
+    };
+    const types = [];
+    for (const item of (Array.isArray(source.eventTypes) ? source.eventTypes : [])) {
+        const text = typeof item === 'string' ? item.trim() : '';
+        if (text === '' || types.includes(text)) continue;
+        types.push(text);
+    }
+    const seq = Number(source.seq);
+    return {
+        sessionId: typeof source.sessionId === 'string' ? source.sessionId : '',
+        timeFrom: Number.isFinite(Number(source.timeFrom)) ? Number(source.timeFrom) : 0,
+        timeTo: Number.isFinite(Number(source.timeTo)) ? Number(source.timeTo) : 0,
+        eventTypes: types,
+        toolName: typeof source.toolName === 'string' ? source.toolName : '',
+        targetHints: hints(source.targetHints, 4),
+        errorClass: typeof source.errorClass === 'string' ? source.errorClass : '',
+        textHints: hints(source.textHints, 3),
+        seq: Number.isFinite(seq) && seq > 0 ? Math.floor(seq) : 0,
+    };
+}
+
+/**
+ * 把**被豁免的**欠账整理成面板能直接显示的形状（**逐项严查**）。
+ *
+ * ★ 为什么单列一份：豁免过的欠账**不算未清**（不再阻塞完成 / 归档），
+ *   但它**必须看得见** —— 谁豁免的、什么时候、为什么，一样都不能少；
+ *   模型自己豁免的还要标成「待你确认」，不许和用户豁免混在一起。
+ *   （豁免 ≠ 删除：账本里那条记录一直在，reopen 能回到未清。）
+ *
+ * @param {any[]} debts 归约后的欠账清单（含已清 / 已豁免的）。
+ * @param {number} [now] 当前时刻。
+ * @returns {Array<object>}
+ */
+export function buildWaivedDebtsPayload(debts, now = Date.now()) {
+    const list = Array.isArray(debts) ? debts : [];
+    const out = [];
+    for (const debt of list) {
+        if (!debt || typeof debt !== 'object' || Array.isArray(debt)) continue;
+        const id = typeof debt.id === 'string' ? debt.id.trim() : '';
+        const type = typeof debt.type === 'string' ? debt.type : '';
+        if (id === '' || !DEBT_KINDS.includes(type)) continue;
+        // ★ 只有**豁免**的（settleHow === 'waive'）才进这一份；普通清掉的仍不显示。
+        if (debt.settleHow !== 'waive') continue;
+        const waivedAt = Number(debt.waivedAt) || 0;
+        const waivedBy = typeof debt.waivedBy === 'string' ? debt.waivedBy : '';
+        out.push({
+            id,
+            type,
+            sessionId: typeof debt.sessionId === 'string' ? debt.sessionId : '',
+            content: typeof debt.content === 'string' ? debt.content : '',
+            evidence: typeof debt.evidence === 'string' ? debt.evidence : '',
+            waivedBy,
+            // ★ 模型自己豁免的 → 待用户确认（不许和用户豁免混在一起）。
+            waivePending: debt.waivePending === true,
+            waivedAt,
+            waivedAtText: waivedAt > 0 ? formatDebtAge(Math.max(0, Number(now) - waivedAt)) : '',
+            // ★ 理由**可以是空的**（用户没写就是没写 —— 不许自动填一句假理由）。
+            waiveReason: typeof debt.waiveReason === 'string' ? debt.waiveReason : '',
+        });
+    }
+    return out;
+}
+
+/**
  * 组装状态响应体。
  *
- * @param {{sessionId: string, contract: object|null, revision: number, entries: any[]}} input
- * @returns {{ok: true, sessionId: string, contract: object|null, revision: number, entries: any[]}}
+ * ★ 人话附注在这里合并进 `entries[].plain`：
+ *   台账原文（reason / to）**一个字不动** —— 那是审计证据；
+ *   面板拿到 plain 就显示人话，没有 plain 就显示原文并标注「技术原文」。
+ *
+ * ★ `critic` 是二审的**已解析**状态（enabled / provider / model / …）：
+ *   面板底部那行只读状态行从它取值 —— 面板仍是**纯只读消费者**，
+ *   它自己不碰配置，也不给宿主写通道。
+ *
+ * @param {{sessionId: string, contract: object|null, revision: number, entries: any[], plainNotes?: Record<string, string>|null, critic?: any, nativeGoal?: any, nativeSync?: any, sources?: any, goalStatus?: any, align?: any}} input
+ * @returns {{ok: true, sessionId: string, contract: object|null, revision: number, entries: any[], critic: object|null, nativeGoal: object|null, nativeSync: object|null, goalStatus: object, sources: object, align: object|null}}
  */
-export function buildStatePayload({ sessionId, contract, revision, entries } = {}) {
+/**
+ * 把「来源信息」整理成面板能直接用的表（**逐项严查**，形状不对就当「来源未知」）。
+ *
+ * ★ 形状：`{ "<会话 id>": { role, label, parentLabel }, … }`
+ *   - `role`：`root`（主代理）/ `member`（子代理）/ `unknown`（拿不到，不许瞎猜）；
+ *   - `label`：这个会话的显示名；
+ *   - `parentLabel`：它**属于**哪个主代理（子代理才有；拿不到就是空串）。
+ *
+ * ★ 为什么要用 `Object.fromEntries` 建表：键来自会话 id（外部输入），
+ *   自有属性不会触发 setter，也就不会污染原型；原型链上的键显式挡掉。
+ *
+ * @param {any} sources 原始来源信息（可能是 null / 数组 / 形状不对）。
+ * @returns {Record<string, {role: string, label: string, parentLabel: string}>}
+ */
+export function buildSources(sources) {
+    if (!sources || typeof sources !== 'object' || Array.isArray(sources)) return {};
+    const entries = [];
+    for (const [key, value] of Object.entries(sources)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+        const id = String(key ?? '').trim();
+        if (id === '') continue;
+        if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const role = value.role === 'root' || value.role === 'member' ? value.role : 'unknown';
+        entries.push([id, {
+            role,
+            label: typeof value.label === 'string' ? value.label : '',
+            parentLabel: typeof value.parentLabel === 'string' ? value.parentLabel : '',
+        }]);
+    }
+    return Object.fromEntries(entries);
+}
+
+/**
+ * 看板目标的**状态**（面板顶部徽标的数据源）。
+ *
+ * ★ 两边都在（**不覆盖账本**）：
+ *   - `boardState`：账本归约出来的状态（**权威** —— 看板自己记的）；
+ *   - `nativeState`：原生目标（goals 服务）那边的 phase。
+ *   面板能看出「这个状态是从哪边来的」（`source`），也能看出两边**不一致**。
+ *
+ * ★ 反向同步的判定（用户原话：「如果目标是完结了呢？也应该同步过来才对吧？」）：
+ *   原生目标的 phase 变成 `complete` / `paused` / `blocked` 时，
+ *   **看板显示的状态要跟着变**（不许继续显示「驱动已开」）。
+ *   但账本里的记录**一个字都不改** —— 只改显示。
+ *
+ * @param {any} input
+ *   `boardState`：账本归约出来的状态（active / complete / paused）。
+ *   `nativeState`：原生目标的 phase（active / paused / blocked / complete / ''）。
+ *   `at` / `reason` / `by`：账本里那条状态事件的时刻 / 原因 / 来源。
+ * @returns {{state: string, boardState: string, nativeState: string, at: number|null, reason: string, by: string, source: 'ledger'|'native'}}
+ */
+export function buildGoalStatus(input) {
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const boardState = GOAL_STATES.includes(source.boardState) ? source.boardState : 'active';
+    const nativeState = ['active', 'paused', 'blocked', 'complete'].includes(source.nativeState)
+        ? source.nativeState
+        : '';
+    let state = boardState;
+    let origin = 'ledger';
+    // ★ 反向同步：原生侧说了「结束 / 停住」→ 看板跟着显示。
+    //   账本已经是「已完成」时**以账本为准**（它是权威记录）。
+    if (state !== 'complete') {
+        if (nativeState === 'complete') {
+            state = 'complete';
+            origin = 'native';
+        } else if (nativeState === 'paused' || nativeState === 'blocked') {
+            state = 'paused';
+            origin = 'native';
+        }
+    }
+    const rawAt = source.at;
+    const at = rawAt === null || rawAt === undefined
+        ? null
+        : (Number.isFinite(Number(rawAt)) ? Number(rawAt) : null);
+    const reason = typeof source.reason === 'string' ? source.reason : '';
+    const by = typeof source.by === 'string' && source.by.trim() !== '' ? source.by : 'unknown';
+    return { state, boardState, nativeState, at, reason, by, source: origin };
+}
+
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale } = {}) {
+    // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
+    //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
+    //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
+    const owned = (Array.isArray(debts) ? debts : []).map((debt) => {
+        if (!debt || typeof debt !== 'object') return debt;
+        const own = typeof debt.sessionId === 'string' ? debt.sessionId : '';
+        if (own !== '') return debt;
+        return { ...debt, sessionId: typeof sessionId === 'string' ? sessionId : '' };
+    });
     return {
         ok: true,
         sessionId: typeof sessionId === 'string' ? sessionId : '',
         contract: contract ?? null,
         revision: Number.isFinite(Number(revision)) ? Number(revision) : 0,
-        entries: Array.isArray(entries) ? entries : [],
+        entries: mergePlainNotes(Array.isArray(entries) ? entries : [], plainNotes),
+        // ★ 欠账清单（面板「欠账清单」子页的数据源）：已清的**也在**里面，
+        //   由面板决定只显示未清的那些（服务端不做显示决策）。
+        debts: buildDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
+        // ★ 被豁免的欠账**单列一份**（谁豁免的 / 什么时候 / 为什么；模型豁免的标「待你确认」）。
+        waived: buildWaivedDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
+        // ★ 「两个出口被拦」的留痕（归档被拦 / 标完成被拒）：面板上要看得见。
+        blocks: buildBlockNotices(entries),
+        // 二审状态：形状不对就当「没有」（面板据此显示占位，不崩）。
+        critic: critic && typeof critic === 'object' && !Array.isArray(critic)
+            ? { ...critic }
+            : null,
+        // 原生目标（goals 服务）的状态：没有就是 null（面板整段不渲染，不是显示空值）。
+        nativeGoal: nativeGoal && typeof nativeGoal === 'object' && !Array.isArray(nativeGoal)
+            ? { ...nativeGoal }
+            : null,
+        // 会话级同步开关：按钮三态的数据源（enabled / source / available）。
+        nativeSync: nativeSync && typeof nativeSync === 'object' && !Array.isArray(nativeSync)
+            ? { ...nativeSync }
+            : null,
+        // ★ 看板目标状态（进行中 / 已完成 / 已暂停）：账本归约 + 原生侧反向同步。
+        goalStatus: buildGoalStatus(goalStatus),
+        // ★ 来源信息（会话 id → { role, label, parentLabel }）：
+        //   面板据此把**主代理 / 子代理分层**显示（子代理缩进 + 标注「属于：xxx」）。
+        sources: buildSources(sources),
+        // ★ 对齐诊断读数（客户端量出来的）：净化后回给面板 ——
+        //   队长在两个会话里各读一次就能核对「按钮左边缘 = 输入框左边缘」。
+        align: normalizeAlignReadout(align),
+        // ★ 目标变更闸：待我点头的变更 + 诊断读数。
+        //   ★ 这两个字段**必须在这里显式写出来**：路由是把它们当**入参**传进来的，
+        //     而本函数只拷贝白名单字段 —— 少这一行，参数就进了函数、没进响应
+        //     （2026-11-06 就是这样：字段「加了」，接口却一直没有，白查了三轮）。
+        goalChangePending: goalChangePending ?? null,
+        goalGateDebug: goalGateDebug ?? null,
+        // ★ 契约保鲜（第⑦条）：用户发过话但还没对账 → 面板亮红。
+        //   判据来自账本里的自动欠账（kind=owe、source=auto、内容含「契约对账」），
+        //   所以它是**纯数据推导**，不依赖内存状态（重启后仍在）。
+        // ★ 契约保鲜（第⑦条）：显式传了就用传的，否则从 debts 推 ——
+        //   「有未清的【契约对账】自动欠账」= 用户发过话但还没对账 = 契约可能过期。
+        //   ★ 推导放在这个纯函数里而不是调用处：调用处推的话这里测不到（我第一次就放错了）。
+        contractStale: contractStale ?? ((Array.isArray(debts) ? debts : []).some((d) => String(d?.status ?? '') !== 'done'
+            && String(d?.content ?? '').includes('用户发过话，但没有对目标契约做对账')) ? 'pending' : null),
     };
 }
 
 /**
  * 建一个只读状态路由的 handler（纯逻辑，容易单测）。
  *
- * @param {{ledger: any, isKnownSession?: (sessionId: string) => boolean, logger?: any}} deps
+ * @param {{ledger: any, isKnownSession?: (sessionId: string) => boolean|Promise<boolean>, logger?: any, stateDir?: string, plainNotes?: Record<string, string>|(() => Record<string, string>), critic?: any, nativeGoalState?: (sessionId: string, objective: string) => any, onNativeMismatch?: (info: any) => void}} deps
+ *   `stateDir`：插件状态目录（人话附注 `<stateDir>/plain-notes.json` 在这里）。
+ *   `plainNotes`：直接给附注表，或给一个取附注表的函数（测试用；抛错也只降级）。
+ *   `nativeGoalState`：取原生目标当前状态的函数（**只读**；抛错只降级）。
+ *   `onNativeMismatch`：反向不一致时的回调（用来留痕；抛错只降级）。
+ *   `syncNativeGoal`：**真正建/改原生目标**的函数（`sync({agentId, objective})`）——
+ *     开关打开时写路由会调它，让原生目标横幅**当场**出现。
  * @returns {(req: any, res: any) => Promise<any>}
  */
-export function createStateRouteHandler({ ledger, isKnownSession, logger = console } = {}) {
+export function createStateRouteHandler({
+    ledger,
+    isKnownSession,
+    logger = console,
+    stateDir = '',
+    plainNotes = null,
+    critic = null,
+    nativeGoalState = null,
+    onNativeMismatch = null,
+    // ★ 目标变更闸（2026-11-06）：面板读「有没有在等我点头的变更」+ 我点「允许改这一版」。
+    //   ★ 宿主的 `{kind:'ask'}` 在本机会话（审批策略 never）会被**确定性判成 rejected**，
+    //     用户看不到卡片 —— 所以点头这件事走插件自己的面板卡片，这两个回调就是它的出入口。
+    goalChangePending = null,
+    allowGoalChange = null,
+    // ★ 闸的诊断读数（只读）：真机上判断「自动续轮算不算用户发话」靠它。
+    goalGateDebug = null,
+    syncStore = null,
+    syncNativeGoal = null,
+    describeSession = null,
+    listRelatedSessions = null,
+    updateCriticConfig = null,
+    // ★ 读模型清单的函数（宿主侧惰性解析 ctx.llm 后调它）。
+    //   读不到 / 抛错 → 路由回 200 + 空清单 + error=llm-unavailable（**不抛**）。
+    modelCatalog = null,
+    // ★ 欠账写回的处理函数（面板勾掉 / 新增）。
+    //   签名：`(action) => Promise<{ok: boolean, error?: string, debts?: any[], debtId?: string}>`
+    //   —— action = `{sessionId, op: 'add'|'settle', …}`（字段已由 parseDebtRequestBody 严查过）。
+    applyDebtAction = null,
+    // ★ 读**所有会话**的欠账（左侧栏那页用）。
+    //   签名：`() => Promise<Array<object>>`（每条带 sessionId）。
+    listAllDebts = null,
+    // ★ 「定位」：按欠账的分维度锚点检索这个会话的事件。
+    //   签名：`(input) => Promise<{ok: boolean, error?: string, candidates: Array<object>}>`
+    //   （input = {sessionId, debtId}；只读，不改账本）。
+    locateDebt = null,
+} = {}) {
     if (!ledger || typeof ledger.read !== 'function') {
         throw new Error('状态路由需要一个账本（ledger）');
     }
+    /**
+     * 每个会话**最近一次**同步的真实结果（内存里；重启后清空）。
+     *
+     * ★ 为什么要有它：开关本身只说明「要不要同步」，说明不了「到底成没成」。
+     *   用户真机反馈的原话就是这一条 ——「我点了同步目标，它就直接显示已同步，
+     *   它不会挂一个 DSH 原生的目标横幅出来」。所以这里把**真实结果**记下来，
+     *   状态路由回给面板时一并带上，面板据此显示真实原因（不许假称已同步）。
+     *
+     * @type {Map<string, {status: string, reason: string, message: string}>}
+     */
+    const lastSyncOutcomes = new Map();
+    /**
+     * 取一个会话的**来源信息**（**容错**：取不到就标「来源未知」，绝不瞎猜）。
+     *
+     * ★ 为什么要有它：面板要把**主代理 / 子代理分层**显示（子代理缩进 +
+     *   标注「属于：<主代理>」），就得知道每条台账记录是**哪个会话**写的、
+     *   那个会话是主代理还是子代理、它属于谁。
+     * ★ 归属信息拿不到（宿主 agents 服务不可用、会话已归档、子代理已结束）
+     *   → 一律标 `unknown`，**不许猜**（面板据此显示「来源未知」）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {{role: 'root'|'member'|'unknown', label: string, parentLabel: string}}
+     */
+    const describeSessionSafe = (sessionId) => {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        const unknown = { role: 'unknown', label: '', parentLabel: '' };
+        if (id === '') return unknown;
+        try {
+            const value = typeof describeSession === 'function' ? describeSession(id) : null;
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return unknown;
+            const role = value.role === 'root' || value.role === 'member' ? value.role : 'unknown';
+            return {
+                role,
+                label: typeof value.label === 'string' ? value.label : '',
+                parentLabel: typeof value.parentLabel === 'string' ? value.parentLabel : '',
+            };
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 会话来源信息读取失败（按「来源未知」处理）: ${error?.message ?? error}`,
+            );
+            return unknown;
+        }
+    };
+    /**
+     * 取这个会话的**相关会话**（父会话 / 子会话）—— 面板要把它们分层显示。
+     *
+     * ★ 取不到就当「没有相关会话」（只显示本会话的记录，不报错）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {string[]} 相关会话 id（去重、去掉自己）。
+     */
+    const listRelatedSessionsSafe = (sessionId) => {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (id === '') return [];
+        try {
+            if (typeof listRelatedSessions !== 'function') return [];
+            const value = listRelatedSessions(id);
+            if (!Array.isArray(value)) return [];
+            const out = [];
+            for (const item of value) {
+                const other = typeof item === 'string' ? item.trim() : '';
+                if (other === '' || other === id || out.includes(other)) continue;
+                out.push(other);
+            }
+            return out;
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 相关会话解析失败（按「没有相关会话」处理）: ${error?.message ?? error}`,
+            );
+            return [];
+        }
+    };
+    /**
+     * 取二审状态（**容错**：任何形状不对 / 取不到都当「没有」）。
+     *
+     * @returns {object|null}
+     */
+    const loadCritic = () => {
+        try {
+            const value = typeof critic === 'function' ? critic() : critic;
+            return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 二审状态读取失败（按没有处理）: ${error?.message ?? error}`,
+            );
+            return null;
+        }
+    };
+    /**
+     * 取原生目标的当前状态（**只读**；取不到就是 null → 面板整段不渲染）。
+     *
+     * @param {string} sessionId
+     * @param {string} objective 看板契约的 objective（用来做反向比较）。
+     * @returns {object|null}
+     */
+    const loadNativeGoal = (sessionId, objective) => {
+        if (typeof nativeGoalState !== 'function') return null;
+        try {
+            const value = nativeGoalState(sessionId, objective);
+            return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 原生目标状态读取失败（按没有处理）: ${error?.message ?? error}`,
+            );
+            return null;
+        }
+    };
+    /**
+     * 取人话附注（**任何失败都只降级**，绝不让状态路由抛穿）。
+     *
+     * @returns {Record<string, string>}
+     */
+    const loadPlainNotes = () => {
+        try {
+            if (typeof plainNotes === 'function') {
+                const loaded = plainNotes();
+                return loaded && typeof loaded === 'object' && !Array.isArray(loaded) ? loaded : {};
+            }
+            if (plainNotes && typeof plainNotes === 'object' && !Array.isArray(plainNotes)) {
+                return plainNotes;
+            }
+            return readPlainNotes(plainNotesPath(stateDir), { logger });
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 人话附注读取失败（按没有附注处理）: ${error?.message ?? error}`,
+            );
+            return {};
+        }
+    };
+    /**
+     * 开关打开后**真的**去建 / 改原生目标（横幅当场出现）。
+     *
+     * ★ 三条硬规矩（一条都不许打折）：
+     *   1. **账本里没有目标 → 不许造空目标**（跳过，并把「还没声明目标」如实说出去）；
+     *   2. **建不成要如实说**（降级也要把原因透出去，不许假称已同步）；
+     *   3. **失败不许连累开关写入**（开关照常写成功，HTTP 仍 200）。
+     *
+     * ★ 判定「建 / 改 / 改并恢复」用 tools.js 里现成的那套（planNativeGoalAction），
+     *   这里**不另写一套** —— 两套判定迟早会打架。
+     *
+     * @param {string} sessionId 会话 id（= 原生目标的 agentId）。
+     * @returns {Promise<{status: string, reason: string, message: string}>}
+     */
+    const syncNativeGoalNow = async (sessionId) => {
+        if (typeof syncNativeGoal !== 'function') {
+            logger?.warn?.('[dsh-goal-guard] 原生目标同步通道不可用（开关照常写成功，如实回报降级）');
+            return describeNativeSyncOutcome('degraded', 'sync-unavailable');
+        }
+        // ① 从账本读这个会话的目标原文（没有 → 不许造空目标）。
+        let objective = '';
+        try {
+            const contract = await ledger.read(sessionId);
+            objective = typeof contract?.objective === 'string' ? contract.objective.trim() : '';
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 读账本里的目标失败（按「还没声明目标」处理）: ${error?.message ?? error}`,
+            );
+            return describeNativeSyncOutcome('skipped', 'no-contract');
+        }
+        if (objective === '') {
+            return describeNativeSyncOutcome('skipped', 'no-contract');
+        }
+        // ② 真的去建 / 改原生目标。
+        try {
+            const result = await syncNativeGoal({ agentId: sessionId, objective });
+            return describeNativeSyncOutcome(
+                String(result?.status ?? ''),
+                String(result?.reason ?? ''),
+            );
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 原生目标同步失败（降级，不影响开关写入）: ${error?.message ?? error}`,
+            );
+            return describeNativeSyncOutcome('degraded', String(error?.message ?? error));
+        }
+    };
+    /**
+     * 取会话级同步开关的状态（**容错**：取不到就当「没有开关」）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {any} [nativeGoal] 原生目标当前状态（有 → 横幅已经挂着）。
+     * @returns {{enabled: boolean, source: 'session'|'default', available: boolean, lastSync: object|null}|null}
+     */
+    const loadNativeSync = (sessionId, nativeGoal = null) => {
+        if (!syncStore || typeof syncStore.get !== 'function') return null;
+        try {
+            const state = syncStore.get(sessionId);
+            const last = lastSyncOutcomes.get(sessionId) ?? null;
+            // ★ 只有「**这次没同步成功**且**原生目标确实不在**」才把原因透给面板：
+            //   原生目标在 → 横幅已经挂着，不该再用失败理由盖掉「已同步」。
+            const failed = last !== null && (last.status === 'skipped' || last.status === 'degraded');
+            const goalPresent = nativeGoal !== null
+                && typeof nativeGoal === 'object'
+                && !Array.isArray(nativeGoal);
+            return {
+                enabled: state?.enabled === true,
+                source: state?.source === 'session' ? 'session' : 'default',
+                // ★ 实时判定（服务可能晚于本插件才注册 —— 真机实测缺陷 D）。
+                available: readSyncAvailability(syncStore, logger),
+                // ★ 最近一次同步的**真实结果**（面板据此显示「已同步」或真实原因）。
+                lastSync: failed && !goalPresent ? last : null,
+            };
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 会话同步开关读取失败（按没有开关处理）: ${error?.message ?? error}`,
+            );
+            return null;
+        }
+    };
+    /**
+     * 欠账写回（面板勾掉一条 / 新增一条）。
+     *
+     * ★ 三条硬规矩（与会话开关那条写路由**完全一致**）：
+     *   ① 只收 POST；
+     *   ② 必须同源（isSameOriginRequest —— 含桌面桥剥掉来源头的兜底）；
+     *   ③ 请求体逐项严查（parseDebtRequestBody）。
+     * ★ 它**只写欠账**，不碰目标契约（契约只能由模型侧 goal_declare / goal_amend 改）。
+     *
+     * @param {any} req 宿主给的请求对象。
+     * @param {any} res 宿主给的响应对象。
+     * @param {any} rawBody 请求体原文。
+     * @returns {Promise<boolean>} 是否已经处理完（处理完就不再往下走）。
+     */
+    /**
+     * 验收条件的**勾选 / 取消勾选**（面板上的复选框）。
+     *
+     * ★ **append-only**：只往账本**追加**一条 `accept` 记录，
+     *   绝不改写或删除任何历史记录（旧记录永远留着，可回溯）。
+     *   当前勾选态由读侧归约（最后一条 `accept` 说了算）。
+     *
+     * 规矩与会话开关、欠账写回**完全一致**：只收 POST、必须同源、请求体逐项严查。
+     *
+     * @param {any} req 宿主给的请求对象。
+     * @param {any} res 宿主给的响应对象。
+     * @param {string} rawBody 请求体原文。
+     * @returns {Promise<boolean>} 是否已经处理完。
+     */
+    const handleAcceptanceWrite = async (req, res, rawBody) => {
+        const method = String(req?.method ?? 'GET').toUpperCase();
+        if (method !== 'POST') {
+            res.statusCode = 405;
+            res.setHeader?.('Allow', 'POST');
+            res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            return true;
+        }
+        if (!isSameOriginRequest(req)) {
+            logger?.debug?.('[dsh-goal-guard] 验收勾选路由拒绝：非同源请求');
+            res.statusCode = 403;
+            res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            return true;
+        }
+        let body = null;
+        try {
+            body = JSON.parse(rawBody);
+        } catch {
+            body = null;
+        }
+        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+        const index = Number(body?.index);
+        if (sessionId === '' || !Number.isFinite(index) || index < 0) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({
+                ok: false,
+                error: 'bad-acceptance-request',
+                message: '勾选请求不完整（缺会话或验收项序号）',
+            }));
+            return true;
+        }
+        // 身份校验：宿主不认识这个会话 → 不给写（与只读路由同一把尺）。
+        let knownSession = true;
+        if (typeof isKnownSession === 'function') {
+            try {
+                knownSession = Boolean(await isKnownSession(sessionId));
+            } catch (error) {
+                logger?.warn?.(`[dsh-goal-guard] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
+                knownSession = false;
+            }
+        }
+        if (!knownSession) {
+            res.statusCode = 403;
+            res.end(JSON.stringify({ ok: false, error: 'session-not-current' }));
+            return true;
+        }
+        try {
+            const entry = await ledger.append({
+                kind: 'accept',
+                goalId: sessionId,
+                revision: await ledger.currentRevision(sessionId),
+                reason: body?.checked === true ? '勾选了一个验收条件' : '取消勾选了一个验收条件',
+                by: 'user',
+                accept: {
+                    index: Math.floor(index),
+                    checked: body?.checked === true,
+                    text: typeof body?.text === 'string' ? body.text : '',
+                },
+            });
+            res.statusCode = 200;
+            res.end(JSON.stringify({ ok: true, entry }));
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-guard] 验收勾选写不进账本: ${error?.message ?? error}`);
+            res.statusCode = 500;
+            res.end(JSON.stringify({
+                ok: false,
+                error: 'acceptance-write-failed',
+                message: `勾选没存上：${error?.message ?? error}`,
+            }));
+        }
+        return true;
+    };
+    const handleDebtWrite = async (req, res, rawBody) => {
+        const method = String(req?.method ?? 'GET').toUpperCase();
+        if (method !== 'POST') {
+            res.statusCode = 405;
+            res.setHeader?.('Allow', 'POST');
+            res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            return true;
+        }
+        if (!isSameOriginRequest(req)) {
+            logger?.debug?.('[dsh-goal-guard] 欠账写入路由拒绝：非同源请求');
+            res.statusCode = 403;
+            res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            return true;
+        }
+        const parsed = parseDebtRequestBody(rawBody);
+        if (!parsed.ok) {
+            logger?.debug?.(`[dsh-goal-guard] 欠账写入路由拒绝：${parsed.error}`);
+            res.statusCode = parsed.status;
+            res.end(JSON.stringify({ ok: false, error: parsed.error }));
+            return true;
+        }
+        if (typeof applyDebtAction !== 'function') {
+            res.statusCode = 503;
+            res.end(JSON.stringify({ ok: false, error: 'debts-unavailable' }));
+            return true;
+        }
+        // 身份校验：宿主不认识这个会话 → 不给写（与只读路由同一把尺）。
+        let knownSession = true;
+        if (typeof isKnownSession === 'function') {
+            try {
+                knownSession = Boolean(await isKnownSession(parsed.value.sessionId));
+            } catch (error) {
+                logger?.warn?.(`[dsh-goal-guard] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
+                knownSession = false;
+            }
+        }
+        if (!knownSession) {
+            res.statusCode = 403;
+            res.end(JSON.stringify({ ok: false, error: 'session-not-current' }));
+            return true;
+        }
+        try {
+            const outcome = await applyDebtAction(parsed.value);
+            if (!outcome || outcome.ok !== true) {
+                res.statusCode = 400;
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: String(outcome?.error ?? 'debt-write-rejected'),
+                }));
+                return true;
+            }
+            res.statusCode = 200;
+            res.end(JSON.stringify({
+                ok: true,
+                sessionId: parsed.value.sessionId,
+                debts: Array.isArray(outcome.debts) ? outcome.debts : [],
+                debtId: typeof outcome.debtId === 'string' ? outcome.debtId : '',
+            }));
+            return true;
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-guard] 欠账写入失败: ${error?.message ?? error}`);
+            res.statusCode = 500;
+            res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
+            return true;
+        }
+    };
+
     return async (req, res) => {
         const host = req?.headers?.host || 'localhost';
         let url;
@@ -89,26 +1955,315 @@ export function createStateRouteHandler({ ledger, isKnownSession, logger = conso
             return res.end(JSON.stringify({ ok: false, error: 'bad-request' }));
         }
         const pathname = url.pathname.replace(/\/+$/, '') || '/';
+
+        // ── 写入路由：POST /api/dsh-goal-guard/native-sync ──────────────────
+        //   改的是「这个会话要不要同步到原生目标」——服务端状态，所以口径最严：
+        //   只收 POST、必须同源、请求体恰好两个字段且类型都对。
+        if (pathname === NATIVE_SYNC_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            // ★ 同源校验：缺失或不同源 → 一律 403（不做「缺失即放行」）。
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-guard] 会话开关写入路由拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            }
+            const body = await readRequestBody(req);
+            const parsed = parseNativeSyncRequestBody(body);
+            if (!parsed.ok) {
+                logger?.debug?.(`[dsh-goal-guard] 会话开关写入路由拒绝：${parsed.error}`);
+                res.statusCode = parsed.status;
+                return res.end(JSON.stringify({ ok: false, error: parsed.error }));
+            }
+            if (!syncStore || typeof syncStore.set !== 'function') {
+                res.statusCode = 503;
+                return res.end(JSON.stringify({ ok: false, error: 'sync-store-unavailable' }));
+            }
+            try {
+                const state = await syncStore.set(parsed.value.sessionId, parsed.value.enabled);
+                // ★★★ 开关打开 → **真的**建 / 改原生目标（横幅当场出现）：
+                //   用户真机反馈的原话是「我点了同步目标，它就直接显示已同步，
+                //   它不会挂一个 DSH 原生的目标横幅出来」—— 以前这里只写了开关，
+                //   没有任何人去建目标。现在用**这个会话账本里的 objective** 去调 sync。
+                //   开关关闭 → **只关开关**：不删、不暂停已有原生目标（既有口径）。
+                const outcome = parsed.value.enabled
+                    ? await syncNativeGoalNow(parsed.value.sessionId)
+                    : describeNativeSyncOutcome('disabled', 'switch-off');
+                lastSyncOutcomes.set(parsed.value.sessionId, outcome);
+                res.statusCode = 200;
+                return res.end(JSON.stringify({
+                    ok: true,
+                    sessionId: parsed.value.sessionId,
+                    nativeSync: {
+                        enabled: state.enabled,
+                        source: state.source,
+                        // ★ 实时判定（服务可能晚于本插件才注册 —— 真机实测缺陷 D）。
+                        available: readSyncAvailability(syncStore, logger),
+                    },
+                    // ★ 这次同步的**真实结果**（面板据此显示「已同步」或真实原因；
+                    //   绝不允许只写了开关就回一句「已同步」）。
+                    syncStatus: outcome.status,
+                    syncReason: outcome.reason,
+                    syncMessage: outcome.message,
+                }));
+            } catch (error) {
+                logger?.warn?.(
+                    `[dsh-goal-guard] 会话开关写入失败: ${error?.message ?? error}`,
+                );
+                res.statusCode = 500;
+                return res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
+            }
+        }
+
+        // ── 欠账路由：GET（全局读） / POST（写回） ─────────────────────────
+        //   GET  → 所有会话的欠账（左侧栏那页用；已清的不由服务端过滤，
+        //           由面板自己决定显示哪些 —— 同一份数据两处用，口径一致）。
+        //   POST → 勾掉一条 / 新增一条（只写欠账，不动目标契约）。
+        if (pathname === DEBTS_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method === 'GET') {
+                if (!isSameOriginRequest(req)) {
+                    logger?.debug?.('[dsh-goal-guard] 欠账读取路由拒绝：非同源请求');
+                    res.statusCode = 403;
+                    return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+                }
+                try {
+                    const listed = typeof listAllDebts === 'function' ? await listAllDebts() : [];
+                    return res.end(JSON.stringify({
+                        ok: true,
+                        debts: buildDebtsPayload(listed),
+                        // ★ **被豁免的那一列也一起给**（左侧栏那页要显示「已豁免」分区）。
+                        //   形状与页签版那份**完全一样**（同一个 builder）→ 两处口径一致。
+                        waived: buildWaivedDebtsPayload(listed),
+                    }));
+                } catch (error) {
+                    logger?.warn?.(`[dsh-goal-guard] 读欠账清单失败: ${error?.message ?? error}`);
+                    res.statusCode = 500;
+                    return res.end(JSON.stringify({ ok: false, error: 'debts-unavailable' }));
+                }
+            }
+            const body = await readRequestBody(req);
+            await handleDebtWrite(req, res, body);
+            return undefined;
+        }
+
+        // ── 「定位」路由：POST /api/dsh-goal-guard/locate ──────────────────────
+        //   请求体：{sessionId, debtId}（**POST + JSON**，与本仓其它路由同一套写法）。
+        //   按欠账的**分维度锚点**检索这个会话的事件（硬过滤 + 加权排序，**确定性**）。
+        //   ★ 只读：不改账本。
+        if (pathname === LOCATE_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed', candidates: [] }));
+            }
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-guard] 定位路由拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin', candidates: [] }));
+            }
+            if (typeof locateDebt !== 'function') {
+                res.statusCode = 503;
+                return res.end(JSON.stringify({ ok: false, error: 'locate-unavailable', candidates: [] }));
+            }
+            try {
+                const body = await readRequestBody(req);
+                const input = (body && typeof body === 'object' && !Array.isArray(body)) ? body : {};
+                const result = await locateDebt({
+                    sessionId: typeof input.sessionId === 'string' ? input.sessionId : '',
+                    debtId: typeof input.debtId === 'string' ? input.debtId : '',
+                });
+                res.statusCode = result?.ok === true ? 200 : 404;
+                return res.end(JSON.stringify({
+                    ok: result?.ok === true,
+                    error: result?.ok === true ? '' : String(result?.error ?? 'locate-failed'),
+                    candidates: Array.isArray(result?.candidates) ? result.candidates : [],
+                }));
+            } catch (error) {
+                logger?.warn?.(`[dsh-goal-guard] 定位失败: ${error?.message ?? error}`);
+                res.statusCode = 500;
+                return res.end(JSON.stringify({ ok: false, error: 'locate-failed', candidates: [] }));
+            }
+        }
+
+        // ── 只读路由：POST|GET /api/dsh-goal-guard/model-catalog ──────────────
+        //   列宿主的**模型清单**（服务商 / 模型 / 每个模型的思考强度）。
+        //   ★ 不带 sessionId：清单是宿主级配置，不是会话数据。
+        //   ★ 读不到（ctx.llm 不在 / 抛错）→ **200 + 空清单 + error=llm-unavailable**
+        //     （**不抛、不 500**）：面板据此显示可读提示并禁用输入。
+        if (pathname === MODEL_CATALOG_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method !== 'GET' && method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'GET, POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            try {
+                const catalog = typeof modelCatalog === 'function' ? await modelCatalog() : null;
+                res.statusCode = 200;
+                return res.end(JSON.stringify(buildModelCatalogPayload(catalog)));
+            } catch (error) {
+                logger?.warn?.(
+                    `[dsh-goal-guard] 读模型清单失败（降级成空清单，不抛）: ${error?.message ?? error}`,
+                );
+                res.statusCode = 200;
+                return res.end(JSON.stringify(emptyModelCatalogPayload()));
+            }
+        }
+
+        // ── 写入路由：POST /api/dsh-goal-guard/critic-config ────────────────
+        //   改的是「二审用哪个模型 / 每 N 轮复核一次」—— 也是服务端状态，
+        //   口径与会话开关写路由**完全一致**（POST + 同源判定 + 严查请求体）。
+        if (pathname === CRITIC_CONFIG_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            // ★ 同源判定：与同步开关写路由**同一份**逻辑（含桌面桥剥掉来源头的兜底）。
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-guard] 二审配置写入路由拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            }
+            const body = await readRequestBody(req);
+            const parsed = parseCriticConfigRequestBody(body);
+            if (!parsed.ok) {
+                logger?.debug?.(`[dsh-goal-guard] 二审配置写入路由拒绝：${parsed.error}`);
+                res.statusCode = parsed.status;
+                return res.end(JSON.stringify({ ok: false, error: parsed.error }));
+            }
+            if (typeof updateCriticConfig !== 'function') {
+                res.statusCode = 503;
+                return res.end(JSON.stringify({ ok: false, error: 'critic-config-unavailable' }));
+            }
+            try {
+                const next = updateCriticConfig(parsed.value);
+                if (!next || typeof next !== 'object') {
+                    res.statusCode = 500;
+                    return res.end(JSON.stringify({ ok: false, error: 'critic-config-rejected' }));
+                }
+                res.statusCode = 200;
+                return res.end(JSON.stringify({ ok: true, critic: { ...next } }));
+            } catch (error) {
+                logger?.warn?.(
+                    `[dsh-goal-guard] 二审配置写入失败: ${error?.message ?? error}`,
+                );
+                res.statusCode = 500;
+                return res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
+            }
+        }
+
         if (pathname !== STATE_ROUTE_PATH) {
             res.statusCode = 404;
             return res.end(JSON.stringify({ ok: false, error: 'not-found' }));
         }
         const method = String(req?.method ?? 'GET').toUpperCase();
-        if (method !== 'GET') {
+        // ★ 只读路由，但**两个入口**：GET（查询串）与 POST（JSON 请求体）。
+        //   两者都只读账本、都不改任何服务端状态。
+        if (method !== 'GET' && method !== 'POST') {
             res.statusCode = 405;
+            res.setHeader?.('Allow', 'GET, POST');
             return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
         }
 
+        // ★ 会话 id：GET 从**查询参数**读，POST 从**请求体**读；
+        //   读完就汇到**同一个** `wanted` ——
+        //   下面的校验（宿主认不认识这个会话）与返回（账本归属核对）**只有一份**，
+        //   **不按方法分叉**（复制两份 = 迟早两边口径不一样）。
+        let wanted = '';
+        // ★ 对齐诊断读数（客户端量出来的）：**净化后**回进响应（payload.align）——
+        //   队长在两个会话里各读一次就能核对「按钮左边缘 = 输入框左边缘」。
+        //   GET 入口没有读数（null）→ 面板那一格显示「还没量到」。
+        let alignReadout = null;
+        if (method === 'POST') {
+            const body = await readRequestBody(req);
+            // ★ 面板**也可以**直接把欠账写回这条 state 路由（请求体里带 `op`）——
+            //   这时走**同一套**写入逻辑（POST + 同源判定 + 严查请求体）。
+            //   没带 `op` → 还是原来那条只读路径（行为一个字没变）。
+            let probe = null;
+            try {
+                const raw = JSON.parse(body);
+                if (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof raw.op === 'string') {
+                    probe = raw;
+                }
+            } catch {
+                probe = null;
+            }
+            if (probe !== null) {
+                // ★ 用户在面板上点了「允许改这一版」（目标变更闸的点头通道）。
+                //   ★ 为什么不用宿主的 `{kind:'ask'}`：本机会话审批策略是 never，
+                //     宿主会把 ask 确定性判成 rejected，用户根本看不到卡。
+                //     所以点头这件事由插件自己的面板卡片完成，这里只负责「记下这个点头」。
+                if (probe.op === 'goal-change-allow') {
+                    const method = String(req?.method ?? 'GET').toUpperCase();
+                    if (method !== 'POST') {
+                        res.statusCode = 405;
+                        res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+                        return undefined;
+                    }
+                    const sessionId = typeof probe?.sessionId === 'string' ? probe.sessionId.trim() : '';
+                    if (sessionId === '' || typeof allowGoalChange !== 'function') {
+                        res.statusCode = 400;
+                        res.end(JSON.stringify({ ok: false, error: 'no-pending' }));
+                        return undefined;
+                    }
+                    const outcome = allowGoalChange(sessionId);
+                    res.statusCode = outcome?.ok === true ? 200 : 404;
+                    res.end(JSON.stringify(outcome ?? { ok: false }));
+                    return undefined;
+                }
+                // ★ 验收条件的勾选/取消勾选（**append-only**：只追加，不改历史）。
+                if (probe.op === 'acceptance') {
+                    await handleAcceptanceWrite(req, res, body);
+                    return undefined;
+                }
+                await handleDebtWrite(req, res, body);
+                return undefined;
+            }
+            const parsed = parseStateRequestBody(body);
+            if (!parsed.ok) {
+                logger?.debug?.(`[dsh-goal-guard] 状态路由拒绝（POST）：${parsed.error}`);
+                res.statusCode = parsed.status;
+                return res.end(JSON.stringify({ ok: false, error: parsed.error }));
+            }
+            wanted = parsed.value.sessionId;
+            alignReadout = parsed.value.align ?? null;
+        } else {
+            wanted = resolveRouteSessionId(url);
+        }
+
         // ★ 只认请求里**显式带来**的 sessionId：没有身份 = 不给数据。
-        const wanted = resolveRouteSessionId(url);
         if (wanted === '') {
-            logger?.debug?.('[dsh-goal-board] 状态路由拒绝：请求里没有 sessionId');
+            logger?.debug?.('[dsh-goal-guard] 状态路由拒绝：请求里没有 sessionId');
             res.statusCode = 403;
             return res.end(JSON.stringify({ ok: false, error: 'session-id-required' }));
         }
         // 宿主不认识这个会话 → 不给数据（也不回任何契约内容）。
-        if (typeof isKnownSession === 'function' && !isKnownSession(wanted)) {
-            logger?.debug?.(`[dsh-goal-board] 状态路由拒绝：宿主没见过的会话 ${wanted}`);
+        //
+        // ★ isKnownSession **允许返回 Promise**（2026-11-05 真机修复）：
+        //   会话判定要问**宿主真实会话表**（懒解析 ctx.get('agents')）**和账本**
+        //   （账本里有这个会话的条目 = 它用过本插件 = 认识）——
+        //   后者是**异步**读，所以判定是异步的。
+        //   `await` 一个布尔值原样透传 → 老的**同步**实现（测试里注入的那种）
+        //   行为完全不变；判定自己抛错时按「不认识」处理（身份不明时宁可 403）。
+        let knownSession = true;
+        if (typeof isKnownSession === 'function') {
+            try {
+                knownSession = Boolean(await isKnownSession(wanted));
+            } catch (error) {
+                logger?.warn?.(`[dsh-goal-guard] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
+                knownSession = false;
+            }
+        }
+        if (!knownSession) {
+            logger?.debug?.(`[dsh-goal-guard] 状态路由拒绝：宿主没见过的会话 ${wanted}`);
             res.statusCode = 403;
             return res.end(JSON.stringify({
                 ok: false,
@@ -119,18 +2274,42 @@ export function createStateRouteHandler({ ledger, isKnownSession, logger = conso
 
         try {
             const contract = await ledger.read(wanted);
-            const entries = await ledger.history(wanted);
+            const ownEntries = await ledger.history(wanted);
             const revision = await ledger.currentRevision(wanted);
-            // ★ 同源校验：返回的每一条都必须属于请求的这个会话。
+            // ★ 看板目标状态（账本归约）：最后一条状态事件说了算。
+            //   只归约**本会话自己**的条目（相关会话的记录不参与）。
+            const boardStatus = reduceGoalState(ownEntries);
+            // ★ 相关会话（父会话 / 子会话）：面板要把**主代理与子代理分层**显示，
+            //   所以除了本会话自己的记录，还要带上相关会话的记录（各自带自己的 goalId）。
+            const related = listRelatedSessionsSafe(wanted);
+            const allowed = new Set([wanted, ...related]);
+            const entries = Array.isArray(ownEntries) ? [...ownEntries] : [];
+            for (const other of related) {
+                let otherEntries = [];
+                try {
+                    otherEntries = await ledger.history(other);
+                } catch (error) {
+                    logger?.warn?.(
+                        `[dsh-goal-guard] 相关会话 ${other} 的台账读不出来（跳过这一段）: ${error?.message ?? error}`,
+                    );
+                }
+                for (const entry of (Array.isArray(otherEntries) ? otherEntries : [])) {
+                    if (!entry || typeof entry !== 'object') continue;
+                    const owner = typeof entry.goalId === 'string' ? entry.goalId.trim() : '';
+                    // ★ 没有归属标记的旧条目：按「存放在哪个 key 下就属于谁」处理。
+                    entries.push(owner === '' ? { ...entry, goalId: other } : entry);
+                }
+            }
+            // ★ 同源校验：返回的每一条都必须属于请求的这个会话（或它的相关会话）。
             //   账本被写串时（并发写的中间态、文件被改坏），这里当场挡住，
             //   **不回任何契约内容** —— 宁可 403，也不能把别的会话的目标送出去。
             const foreign = entries.filter((entry) => {
                 const owner = typeof entry?.goalId === 'string' ? entry.goalId.trim() : '';
-                return owner !== '' && owner !== wanted;
+                return owner !== '' && !allowed.has(owner);
             });
             if (foreign.length > 0) {
                 logger?.warn?.(
-                    `[dsh-goal-board] 状态路由拒绝：账本里混进了别的会话的条目（${foreign.length} 条），`
+                    `[dsh-goal-guard] 状态路由拒绝：账本里混进了别的会话的条目（${foreign.length} 条），`
                     + '已按串数据处理（不返回任何契约内容）',
                 );
                 res.statusCode = 403;
@@ -140,15 +2319,79 @@ export function createStateRouteHandler({ ledger, isKnownSession, logger = conso
                     sessionId: wanted,
                 }));
             }
+            // ★ 来源信息：每条记录是**哪个会话**写的、那个会话是主代理还是子代理、
+            //   它属于谁。拿不到就标「来源未知」（**不许瞎猜**）。
+            const sourceIds = new Set([wanted]);
+            for (const entry of entries) {
+                const owner = typeof entry?.goalId === 'string' ? entry.goalId.trim() : '';
+                if (owner !== '') sourceIds.add(owner);
+            }
+            const sources = Object.fromEntries(
+                [...sourceIds].map((id) => [id, describeSessionSafe(id)]),
+            );
             res.statusCode = 200;
+            // 原生目标的当前状态（**只读**）。反向不一致 → 标记 + **留痕**（不许静默）。
+            const nativeGoal = loadNativeGoal(wanted, contract?.objective ?? '');
+            if (nativeGoal && nativeGoal.mismatch === true) {
+                try {
+                    onNativeMismatch?.({
+                        goalId: wanted,
+                        native: String(nativeGoal.nativeObjective ?? ''),
+                        board: String(nativeGoal.boardObjective ?? ''),
+                    });
+                } catch (error) {
+                    logger?.warn?.(
+                        `[dsh-goal-guard] 不一致留痕失败（不影响状态返回）: ${error?.message ?? error}`,
+                    );
+                }
+            }
+            // ★ 契约保鲜（第⑦条）用的债务清单：只算一次，debts 与 contractStale 共用。
+            const debtsForState = typeof ledger.debts === 'function' ? await ledger.debts(wanted) : [];
             return res.end(JSON.stringify(buildStatePayload({
                 sessionId: wanted,
                 contract,
                 revision,
                 entries,
+                // 人话附注（老记录的人话在这里补上；读不到就降级，不影响台账本身）。
+                plainNotes: loadPlainNotes(),
+                // 二审状态（面板底部那行只读状态行的数据源）。
+                critic: loadCritic(),
+                // 原生目标状态（只读）+ 反向不一致的标记。
+                nativeGoal,
+                // 会话级同步开关（按钮三态的数据源：enabled / source / available）。
+                // ★ **必须传 wanted**（Bug B）：以前这里是 `loadNativeSync()`（无参），
+                //   于是永远读的是「全局默认值」—— 写进去的是这个会话，
+                //   读回来却是 `source: 'default'`，按钮一直显示「没开」。
+                nativeSync: loadNativeSync(wanted, nativeGoal),
+                // ★ 看板目标状态：账本归约出来的（权威）+ 原生侧反向同步。
+                //   只用**本会话自己**的条目归约（相关会话的记录不参与 ——
+                //   别的会话完成目标，不该把本会话标成已完成）。
+                goalStatus: buildGoalStatus({
+                    boardState: boardStatus.state,
+                    at: boardStatus.at,
+                    reason: boardStatus.reason,
+                    by: boardStatus.by,
+                    nativeState: nativeGoal?.phase ?? '',
+                }),
+                // 来源信息（会话 id → { role, label, parentLabel }）：面板据此分层显示。
+                sources,
+                // ★ 欠账清单（面板第四块卡片的数据源）。
+                debts: debtsForState,
+                // ★ 对齐诊断读数（客户端量出来的，净化后回传）：面板的诊断区显示它。
+                align: alignReadout,
+                // ★ 目标变更闸：有没有在等我点头的变更（面板据此显示「允许改这一版」卡片）。
+                goalChangePending: typeof goalChangePending === 'function'
+                    ? (goalChangePending(wanted) ?? null)
+                    : null,
+                // ★ 闸的诊断读数（只读）：`spokeThisTurn` 用来在真机上判断
+                //   「自动续轮（goal round）算不算用户发话」——如果它一直是 true，
+                //   说明续轮也触发 `agent/inbox/claimed`，闸会被架空，必须改判据。
+                goalGateDebug: typeof goalGateDebug === 'function'
+                    ? (goalGateDebug(wanted) ?? null)
+                    : null,
             })));
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-board] 状态路由读取账本失败: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-guard] 状态路由读取账本失败: ${error?.message ?? error}`);
             res.statusCode = 500;
             return res.end(JSON.stringify({ ok: false, error: 'ledger-unavailable' }));
         }
@@ -161,7 +2404,7 @@ export function createStateRouteHandler({ ledger, isKnownSession, logger = conso
  * ★ 必须**等 webServer 就绪再注册**（`ctx.inject(['webServer'], …)`）：
  *   插件挂载那一刻 webServer 往往还没起来。早期版本在 `apply` 里**同步**取
  *   `serviceOf(ctx, 'webServer')`，取不到就 warn 并放弃 → 路由**从未注册**，
- *   面板去取状态时拿到 404（实测：`GET /_dsh/goal-board/state` → status 404、
+ *   面板去取状态时拿到 404（实测：`GET /api/dsh-goal-guard/state` → status 404、
  *   content-type 空、body 空 —— 「目标」页签读不到数据）。
  *   改成 inject 之后：webServer 什么时候就绪，路由就什么时候挂上；
  *   一直没就绪（无头模式）也只是**不挂这条路由**，插件的其它能力照常工作。
@@ -170,14 +2413,54 @@ export function createStateRouteHandler({ ledger, isKnownSession, logger = conso
  * （真机实测症状：fiberPhase=failed、工具没进工具表）。失败只写诊断 + 一行 warn。
  *
  * @param {any} ctx 宿主上下文。
- * @param {{ledger: any, isKnownSession?: (sessionId: string) => boolean, logger?: any}} deps
+ * @param {{ledger: any, isKnownSession?: (sessionId: string) => boolean|Promise<boolean>, logger?: any, stateDir?: string, critic?: any, nativeGoalState?: (sessionId: string, objective: string) => any, onNativeMismatch?: (info: any) => void}} deps
+ *   `stateDir`：插件状态目录 —— 人话附注 `<stateDir>/plain-notes.json` 在这里。
  * @returns {boolean} 是否**排上了**注册（真正挂上与否取决于 webServer 何时就绪）。
  */
-export function registerStateRoute(ctx, { ledger, isKnownSession, logger = console } = {}) {
-    const handler = createStateRouteHandler({ ledger, isKnownSession, logger });
+export function registerStateRoute(ctx, {
+    ledger,
+    isKnownSession,
+    logger = console,
+    stateDir = '',
+    critic = null,
+    nativeGoalState = null,
+    onNativeMismatch = null,
+    syncStore = null,
+    syncNativeGoal = null,
+    describeSession = null,
+    listRelatedSessions = null,
+    updateCriticConfig = null,
+    // ★ 读模型清单的函数（宿主侧惰性解析 ctx.llm 后调它）。
+    modelCatalog = null,
+    // ★ 欠账写回（面板勾掉 / 新增）。
+    applyDebtAction = null,
+    // ★ 读**所有会话**的欠账（左侧栏那页用）。
+    listAllDebts = null,
+    // ★ 「定位」（面板点「定位」按钮 → 服务端按锚点检索当时的上下文）。
+    locateDebt = null,
+} = {}) {
+    const handler = createStateRouteHandler({
+        ledger,
+        isKnownSession,
+        logger,
+        stateDir,
+        critic,
+        nativeGoalState,
+        onNativeMismatch,
+        syncStore,
+        // ★ 真正建 / 改原生目标的函数（开关打开时写路由会调它）。
+        syncNativeGoal,
+        describeSession,
+        listRelatedSessions,
+        updateCriticConfig,
+        modelCatalog,
+        applyDebtAction,
+        listAllDebts,
+        locateDebt,
+    });
     const inject = ctx?.inject;
     if (typeof inject !== 'function') {
-        logger?.warn?.('[dsh-goal-board] 宿主上下文没有 inject，目标状态路由未排上（面板会提示不可用）');
+        logger?.warn?.('[dsh-goal-guard] 宿主上下文没有 inject，目标状态路由未排上（面板会提示不可用）');
         return false;
     }
     try {
@@ -185,7 +2468,7 @@ export function registerStateRoute(ctx, { ledger, isKnownSession, logger = conso
             try {
                 const server = tctx?.webServer;
                 if (!server || typeof server.register !== 'function') {
-                    logger?.warn?.('[dsh-goal-board] 宿主没有 webServer，目标状态路由未挂上（面板会提示不可用）');
+                    logger?.warn?.('[dsh-goal-guard] 宿主没有 webServer，目标状态路由未挂上（面板会提示不可用）');
                     return;
                 }
                 const unregister = server.register({
@@ -196,16 +2479,16 @@ export function registerStateRoute(ctx, { ledger, isKnownSession, logger = conso
                 if (typeof unregister === 'function' && typeof tctx?.effect === 'function') {
                     tctx.effect(() => () => {
                         try { unregister(); } catch { /* 注销失败不影响卸载 */ }
-                    }, 'dsh-goal-board: state route');
+                    }, 'dsh-goal-guard: state route');
                 }
-                logger?.info?.('[dsh-goal-board] 目标状态路由已挂上（webServer 就绪）');
+                logger?.info?.('[dsh-goal-guard] 目标状态路由已挂上（webServer 就绪）');
             } catch (error) {
-                logger?.warn?.(`[dsh-goal-board] 目标状态路由注册失败: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-guard] 目标状态路由注册失败: ${error?.message ?? error}`);
             }
         });
         return true;
     } catch (error) {
-        logger?.warn?.(`[dsh-goal-board] 目标状态路由排注册失败: ${error?.message ?? error}`);
+        logger?.warn?.(`[dsh-goal-guard] 目标状态路由排注册失败: ${error?.message ?? error}`);
         return false;
     }
 }

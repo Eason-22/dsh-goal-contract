@@ -18,7 +18,7 @@
  * 节流：同会话每 N 轮最多评审一次（默认 10，可配）；同一个信号指纹
  * （rule + detail）不重复调用 —— 同一个问题问一百遍模型也不会有新答案。
  *
- * @module dsh-goal-board/critic
+ * @module dsh-goal-guard/critic
  */
 
 /** 默认评审 provider（可配）。 */
@@ -36,8 +36,74 @@ export const CRITIC_DEFAULT_TIMEOUT_MS = 15000;
 /** 评审结论的三个取值。 */
 export const CRITIC_VERDICTS = Object.freeze(['none', 'soft', 'hard']);
 
+/**
+ * 一条「模型路线」：**服务商 / 模型 / 思考强度**三件套。
+ *
+ * ★ 为什么是三件套：强度是**每个模型自己**的
+ *   （`resolveModelInfo` 返回的 `reasoning.efforts`），换个模型强度就不一样，
+ *   所以强度必须跟着 provider+model 一起存、一起选。
+ *
+ * @param {any} value 原始值（可能是 undefined / 形状不对）。
+ * @param {{provider?: string, model?: string, reasoningEffort?: string}} [fallback] 缺项时的回退。
+ * @returns {{provider: string, model: string, reasoningEffort: string}}
+ */
+export function resolveCriticRoute(value, fallback = {}) {
+    const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const text = (raw, fallbackText) => (typeof raw === 'string' && raw.trim() !== ''
+        ? raw.trim()
+        : (typeof fallbackText === 'string' ? fallbackText : ''));
+    return {
+        provider: text(source.provider, fallback.provider),
+        model: text(source.model, fallback.model),
+        // ★ 空串 = 用模型自己的默认强度（不硬塞一个可能无效的值）。
+        reasoningEffort: text(source.reasoningEffort, fallback.reasoningEffort),
+    };
+}
+
 /** 每个会话记住多少个信号指纹（防无限增长）。 */
 const FINGERPRINT_CAP = 64;
+
+/**
+ * 把二审配置**解析**成一份可用的状态（**容错**：缺字段 / 类型错 / 值非法都回退到默认）。
+ *
+ * ★ 为什么要有它（以前配置写在代码里、界面上看不到）：
+ *   现在二审的 provider / model / timeoutMs / rounds 由 profile 配置下发，
+ *   声明在 {@link module:dsh-goal-guard/index.Config} 里，宿主设置页可看可改。
+ *   但配置是**外部输入**：字段可能缺、类型可能错、值可能非法 ——
+ *   **每一项都必须带默认回退**，而且**默认值一个都不能变**
+ *   （deepseek-account / deepseek-flash / 10 轮 / 15 秒），
+ *   否则「声明了 schema」这件事会让旧配置直接炸掉。
+ *
+ * ★ 现在多了两件：**思考强度**与**兜底路线**（同一套 服务商/模型/强度 三件套）。
+ *   旧的 `{provider, model}` 配置照样能读（强度视为默认 = 空串）。
+ *
+ * @param {any} config 原始配置（可能是 undefined / null / 形状不对）。
+ * @returns {{enabled: boolean, provider: string, model: string, reasoningEffort: string, fallback: {provider: string, model: string, reasoningEffort: string}, timeoutMs: number, rounds: number}}
+ */
+export function resolveCriticConfig(config = {}) {
+    const source = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+    const text = (value, fallback) => (typeof value === 'string' && value.trim() !== ''
+        ? value.trim()
+        : fallback);
+    const positive = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0
+        ? Number(value)
+        : fallback);
+    const provider = text(source.provider, CRITIC_DEFAULT_PROVIDER);
+    const model = text(source.model, CRITIC_DEFAULT_MODEL);
+    const reasoningEffort = text(source.reasoningEffort, '');
+    return {
+        // 默认开启：以前二审一直在跑，声明 schema 之后默认行为不许变。
+        enabled: source.enabled !== false,
+        provider,
+        model,
+        reasoningEffort,
+        // ★ 兜底：没配就**沿用主路线**（主模型不可用时至少还有一条同样的路可试）。
+        //   强度**不跟着主路线继承** —— 兜底可能是另一个模型，强度不一定认。
+        fallback: resolveCriticRoute(source.fallback, { provider, model, reasoningEffort: '' }),
+        timeoutMs: positive(source.timeoutMs, CRITIC_DEFAULT_TIMEOUT_MS),
+        rounds: Math.floor(positive(source.rounds, CRITIC_DEFAULT_ROUNDS)),
+    };
+}
 
 /**
  * 契约四段的文字化（给模型看的）。
@@ -210,8 +276,11 @@ async function collectStream(stream) {
  *
  * **绝不抛错**：任何失败都降级成 `verdict: 'none'` + `degraded: true`。
  *
+ * ★ 现在多了一条**兜底路线**：主模型调不通（抛错 / 返回错误）时，
+ *   自动改用兜底那条（同一套 服务商/模型/强度 三件套）；兜底也不通才降级。
+ *
  * @param {{signal: object, contract: object|null, llm: any, config?: object, logger?: any}} input
- * @returns {Promise<{verdict: string, reason: string, suggestion: string, degraded: boolean, model: string, provider: string}>}
+ * @returns {Promise<{verdict: string, reason: string, suggestion: string, degraded: boolean, model: string, provider: string, reasoningEffort: string, usedFallback: boolean}>}
  */
 export async function reviewSoftSignal({ signal, contract, llm, config = {}, logger = console } = {}) {
     const provider = typeof config.provider === 'string' && config.provider.trim() !== ''
@@ -220,72 +289,361 @@ export async function reviewSoftSignal({ signal, contract, llm, config = {}, log
     const model = typeof config.model === 'string' && config.model.trim() !== ''
         ? config.model.trim()
         : CRITIC_DEFAULT_MODEL;
+    const reasoningEffort = typeof config.reasoningEffort === 'string'
+        ? config.reasoningEffort.trim()
+        : '';
+    const timeoutMs = Number.isFinite(Number(config.timeoutMs)) && Number(config.timeoutMs) > 0
+        ? Number(config.timeoutMs)
+        : CRITIC_DEFAULT_TIMEOUT_MS;
+    // ★ 兜底路线：没配就沿用主路线（兜底 = 主路线时不会被当成「换了一条路」）。
+    const fallback = resolveCriticRoute(config.fallback, { provider, model, reasoningEffort: '' });
+    const fallbackDiffers = fallback.provider !== provider
+        || fallback.model !== model
+        || fallback.reasoningEffort !== reasoningEffort;
+
+    const degraded = (reason, route, usedFallback) => ({
+        verdict: 'none',
+        reason,
+        suggestion: '',
+        degraded: true,
+        model: route?.model ?? model,
+        provider: route?.provider ?? provider,
+        reasoningEffort: route?.reasoningEffort ?? reasoningEffort,
+        usedFallback: usedFallback === true,
+    });
+
+    if (!llm || typeof llm.stream !== 'function') {
+        logger?.warn?.(`[dsh-goal-guard] 没有 llm 服务，软信号未做二审（按 none 处理）：${signal?.rule ?? ''}`);
+        return degraded('宿主没有 llm 服务（或它没有 stream 方法），本次未评审', null, false);
+    }
+
+    /**
+     * 用一条路线试一次评审（**绝不抛错**：失败只返回 error 文本）。
+     *
+     * @param {{provider: string, model: string, reasoningEffort: string}} route
+     * @returns {Promise<{ok: boolean, text: string, error: string}>}
+     */
+    const callRoute = async (route) => {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        let text = '';
+        let streamError = '';
+        try {
+            const stream = llm.stream({
+                provider: route.provider,
+                model: route.model,
+                // ★ 思考强度：只有选定了才带（空串 = 用模型自己的默认）。
+                ...(route.reasoningEffort === '' ? {} : { reasoningEffort: route.reasoningEffort }),
+                system: buildCriticSystemPrompt(contract),
+                messages: [{
+                    role: 'user',
+                    content: [{ type: 'text', text: buildCriticUserPrompt(signal, config.actions) }],
+                }],
+                temperature: 0,
+                maxTokens: 400,
+                signal: controller?.signal,
+            });
+            const collected = await collectStream(stream);
+            text = collected.text;
+            streamError = collected.error;
+        } catch (error) {
+            return { ok: false, text: '', error: String(error?.message ?? error) };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+        if (streamError !== '') return { ok: false, text: '', error: streamError };
+        return { ok: true, text, error: '' };
+    };
+
+    const primary = { provider, model, reasoningEffort };
+    let attempt = await callRoute(primary);
+
+    // ★ 主路线失败 → 换兜底路线再试一次（兜底与主路线相同时不重复试）。
+    if (!attempt.ok && fallbackDiffers) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 主模型调用失败，改用兜底模型重试：${attempt.error || '未知错误'}`,
+        );
+        attempt = await callRoute(fallback);
+        if (!attempt.ok) {
+            logger?.warn?.(`[dsh-goal-guard] 兜底模型调用也失败（按 none 处理，不判罪）：${attempt.error}`);
+            return degraded(`调用模型失败（主路线与兜底路线都试过）：${attempt.error}`, fallback, true);
+        }
+        const parsedFallback = parseCriticVerdict(attempt.text);
+        if (!parsedFallback) {
+            logger?.warn?.('[dsh-goal-guard] 兜底模型返回的不是合法 JSON（按 none 处理，不判罪）');
+            return degraded('兜底模型返回的不是合法 JSON', fallback, true);
+        }
+        logger?.info?.(
+            `[dsh-goal-guard] 软信号二审完成（走兜底模型）：verdict=${parsedFallback.verdict}（${fallback.model}）`
+            + `${parsedFallback.reason ? ` · ${parsedFallback.reason}` : ''}`,
+        );
+        return {
+            verdict: parsedFallback.verdict,
+            reason: parsedFallback.reason,
+            suggestion: parsedFallback.suggestion,
+            degraded: false,
+            model: fallback.model,
+            provider: fallback.provider,
+            reasoningEffort: fallback.reasoningEffort,
+            usedFallback: true,
+        };
+    }
+
+    if (!attempt.ok) {
+        logger?.warn?.(`[dsh-goal-guard] 软信号二审调用失败（按 none 处理，不判罪）：${attempt.error}`);
+        return degraded(`调用模型失败：${attempt.error}`, primary, false);
+    }
+
+    const parsed = parseCriticVerdict(attempt.text);
+    if (!parsed) {
+        logger?.warn?.('[dsh-goal-guard] 软信号二审返回的不是合法 JSON（按 none 处理，不判罪）');
+        return degraded('模型返回的不是合法 JSON', primary, false);
+    }
+
+    logger?.info?.(
+        `[dsh-goal-guard] 软信号二审完成：verdict=${parsed.verdict}（${model}）${parsed.reason ? ` · ${parsed.reason}` : ''}`,
+    );
+    return {
+        verdict: parsed.verdict,
+        reason: parsed.reason,
+        suggestion: parsed.suggestion,
+        degraded: false,
+        model,
+        provider,
+        reasoningEffort,
+        usedFallback: false,
+    };
+}
+
+// ── 里程碑验收员（2026-11-06 用户拍板的方案 A）──────────────────────────────
+//
+// ★ 它跟上面的「漂移评审员」是**两个不同的人**，别混：
+//   - 漂移评审员：判断「你有没有跑题」。口径是「拿不准就判无罪」，权力只是建议。
+//   - 验收员（本段）：判断「这份证据够不够证明这条里程碑」。口径是
+//     **「拿不准就必须说不够」**，而且**它说不够就真的不算完成**。
+//
+// ★ 为什么必须有它（用户抓到的真实缺口）：goal_accept 原先只验退出码。
+//   模型可以拿「查文件存在」的命令去标「行为正确」的里程碑 —— 退出码确实是 0，
+//   但那句话根本没被证明。确定性证据只能保证「命令跑通了」，
+//   保证不了「跑通的命令证明了这条结论」。
+
+/** 验收员的两种结论（只有这两种；没有「无所谓」这一档）。 */
+export const REVIEWER_VERDICTS = Object.freeze(['pass', 'insufficient']);
+
+/**
+ * 验收员的人格提示词。
+ *
+ * ★ 与漂移评审员的三处关键差别，全部写进提示词里（不靠调用方记着）：
+ *   1. 只管一件事：证据能不能证明这条结论；
+ *   2. 口径反过来了：**拿不准 → insufficient**（偏严格，不是偏放过）；
+ *   3. 它**有牙齿**：说不够就真的退回补证（不是「仅供参考」）。
+ *
+ * ★ 但它**不能否定验收条件本身** —— 那是用户定的，模型无权改。
+ *
+ * @param {object|null} contract 当前契约（用来给上下文）。
+ * @returns {string}
+ */
+export function buildReviewerSystemPrompt(contract) {
+    return [
+        '你是「里程碑验收员」。有人声称目标契约里的某一条验收条件已经完成，',
+        '并提交了一条证据命令（已由宿主亲自执行）。',
+        '',
+        '你的唯一任务：判断**这份证据是否真的支持「这一条已经完成」这个结论**。',
+        '你不评价这个目标该不该这么定（那是用户的事），也不评价代码写得好不好。',
+        '',
+        '当前契约（只作上下文，不要改它）：',
+        describeContract(contract),
+        '',
+        '以下情况**必须**判 insufficient：',
+        '- 证据只证明「文件存在 / 命令能跑通」，却证明不了这一条要求的行为；',
+        '- 证据查的是东西 A，而这一条要求的是东西 B（答非所问）；',
+        '- 证据太弱：**任何情况下都会通过**（例如只查某个字段名出现过，而那个字段每条记录都有）；',
+        '- 证据输出为空、或输出内容与结论无关；',
+        '- 你无法从证据看出来这一条被满足了。',
+        '',
+        '判定口径（注意方向，和一般评审相反）：',
+        '- pass：证据直接支持这条结论，且足够具体。',
+        '- insufficient：证据不足以支持。**拿不准时必须选 insufficient** —— ',
+        '  宁可要求补证，也不要放过一条没被证明的结论。',
+        '',
+        '你只能要求补证，**不能否决这条验收条件本身**（那是用户定的，你没有这个权力）。',
+        '',
+        '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
+        '{"verdict":"pass|insufficient","reason":"一句话说明依据（判 insufficient 时说清缺什么证据）"}',
+        '',
+        '★ reason **控制在 40 个字以内**：太长会把 JSON 截断，那份证据就只能按「未评审」处理，',
+        '反而帮不上忙。宁可短，也要把 JSON 完整给出来。',
+    ].join('\n');
+}
+
+/**
+ * 验收员的 user 提示词：只喂**事实**（里程碑原文 + 命令 + 退出码 + 真实输出）。
+ *
+ * ★ 故意**不喂**模型的自我陈述（「我已经做完了」「测试全过了」）——
+ *   那些是不可核对的自我评价，喂进去只会让它被说服。
+ *
+ * ★★ 输出必须**两头都留**（2026-11-06 真机踩过）：只留末尾时，测试名全在开头、
+ *   末尾只剩「tests/pass/fail」汇总 —— 验收员因此看不到任何一条测试名，
+ *   两次都判「证据不够，缺 XXX 的证据」，而那些测试明明就在输出里。
+ *   截断策略决定了它能不能看见证据，这是语义问题，不是性能问题。
+ *
+ * @param {{milestone?: string, evidence?: string, exitCode?: number, output?: string}} input
+ * @returns {string}
+ */
+export function buildReviewerUserPrompt({ milestone = '', evidence = '', exitCode = -1, output = '' } = {}) {
+    const raw = String(output ?? '');
+    const BUDGET = 3000;
+    const HEAD = 1400;
+    const TAIL = 1400;
+    let clipped;
+    if (raw.length <= BUDGET) {
+        clipped = raw;
+    } else {
+        const omitted = raw.length - HEAD - TAIL;
+        clipped = `${raw.slice(0, HEAD)}\n…（中间省略 ${omitted} 字）…\n${raw.slice(-TAIL)}`;
+    }
+    return [
+        `这条验收条件的原文：${milestone}`,
+        '',
+        `提交的证据命令：${evidence}`,
+        `宿主执行的真实退出码：${exitCode}`,
+        '',
+        '命令的真实输出（过长时只省略中间，开头与结尾都保留）：',
+        clipped.trim() === '' ? '(无输出)' : clipped,
+        '',
+        '请判断：上面这条证据，是否足以证明「这条验收条件已经完成」？',
+    ].join('\n');
+}
+
+/**
+ * 解析验收员的结论（只认 pass / insufficient）。
+ *
+ * @param {string} text 模型原文。
+ * @returns {{verdict: string, reason: string}|null} 解析不出来返回 null。
+ */
+export function parseReviewerVerdict(text) {
+    const raw = String(text ?? '').trim();
+    if (raw === '') return null;
+    // 模型有时会包一层 ```json 围栏，先剥掉。
+    const cleaned = raw.replace(/^```(?:json)?/iu, '').replace(/```$/u, '').trim();
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    let parsed;
+    try {
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
+    } catch {
+        return null;
+    }
+    const verdict = typeof parsed?.verdict === 'string' ? parsed.verdict.trim() : '';
+    if (!REVIEWER_VERDICTS.includes(verdict)) return null;
+    return {
+        verdict,
+        reason: typeof parsed?.reason === 'string' ? parsed.reason.trim() : '',
+    };
+}
+
+/**
+ * 让验收员看一份证据，回答「够不够证明这条里程碑」。
+ *
+ * ★ 失败时的分寸（**这条最容易做错，写清楚**）：
+ *   没有 llm / 模型调用失败 / 返回不是合法 JSON 时，返回 `degraded:true` 且
+ *   `verdict:'pass'` —— **不阻断**，但调用方必须把「二审没跑成」如实说出来。
+ *   理由：硬证据（退出码）已经是最强那一层；二审是软层，
+ *   软层坏掉不该让整个功能不可用，但**绝不能假装它跑过了**。
+ *
+ * @param {{milestone?: string, evidence?: string, exitCode?: number, output?: string,
+ *          contract?: object|null, llm?: any, config?: object, logger?: any}} input
+ * @returns {Promise<{verdict: string, reason: string, degraded: boolean, model: string, provider: string}>}
+ */
+export async function reviewMilestoneEvidence({
+    milestone = '',
+    evidence = '',
+    exitCode = -1,
+    output = '',
+    contract = null,
+    llm = null,
+    config = {},
+    logger = console,
+} = {}) {
+    const provider = typeof config.provider === 'string' && config.provider.trim() !== ''
+        ? config.provider.trim()
+        : CRITIC_DEFAULT_PROVIDER;
+    const model = typeof config.model === 'string' && config.model.trim() !== ''
+        ? config.model.trim()
+        : CRITIC_DEFAULT_MODEL;
+    const reasoningEffort = typeof config.reasoningEffort === 'string'
+        ? config.reasoningEffort.trim()
+        : '';
     const timeoutMs = Number.isFinite(Number(config.timeoutMs)) && Number(config.timeoutMs) > 0
         ? Number(config.timeoutMs)
         : CRITIC_DEFAULT_TIMEOUT_MS;
 
     const degraded = (reason) => ({
-        verdict: 'none',
+        verdict: 'pass',
         reason,
-        suggestion: '',
         degraded: true,
         model,
         provider,
     });
 
     if (!llm || typeof llm.stream !== 'function') {
-        logger?.warn?.(`[dsh-goal-board] 没有 llm 服务，软信号未做二审（按 none 处理）：${signal?.rule ?? ''}`);
-        return degraded('宿主没有 llm 服务（或它没有 stream 方法），本次未评审');
+        logger?.warn?.('[dsh-goal-guard] 没有 llm 服务，里程碑证据未做二审（照常记账，但会标注未评审）');
+        return degraded('宿主没有 llm 服务，这份证据没有经过验收员评审');
     }
 
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller
-        ? setTimeout(() => controller.abort(), timeoutMs)
-        : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     let text = '';
-    let streamError = '';
     try {
         const stream = llm.stream({
             provider,
             model,
-            system: buildCriticSystemPrompt(contract),
+            ...(reasoningEffort === '' ? {} : { reasoningEffort }),
+            system: buildReviewerSystemPrompt(contract),
             messages: [{
                 role: 'user',
-                content: [{ type: 'text', text: buildCriticUserPrompt(signal, config.actions) }],
+                content: [{
+                    type: 'text',
+                    text: buildReviewerUserPrompt({ milestone, evidence, exitCode, output }),
+                }],
             }],
             temperature: 0,
-            maxTokens: 400,
+            // ★ 800 而不是 300（2026-11-06 真机踩过）：给 300 时理由一写长，
+            //   JSON 就被 token 上限从中间切断 → 解析失败 → 静默降级成「未评审」。
+            //   验收员的输出本来就短（一条 verdict + 一句话），给足额度不浪费。
+            maxTokens: 800,
             signal: controller?.signal,
         });
         const collected = await collectStream(stream);
+        if (collected.error) {
+            return degraded(`验收员调用失败：${collected.error}`);
+        }
         text = collected.text;
-        streamError = collected.error;
     } catch (error) {
-        const message = String(error?.message ?? error);
-        logger?.warn?.(`[dsh-goal-board] 软信号二审调用失败（按 none 处理，不判罪）：${message}`);
-        return degraded(`调用模型失败：${message}`);
+        return degraded(`验收员调用失败：${String(error?.message ?? error)}`);
     } finally {
         if (timer) clearTimeout(timer);
     }
 
-    if (streamError !== '') {
-        logger?.warn?.(`[dsh-goal-board] 软信号二审返回错误（按 none 处理，不判罪）：${streamError}`);
-        return degraded(`模型返回错误：${streamError}`);
-    }
-
-    const parsed = parseCriticVerdict(text);
+    const parsed = parseReviewerVerdict(text);
     if (!parsed) {
-        logger?.warn?.('[dsh-goal-board] 软信号二审返回的不是合法 JSON（按 none 处理，不判罪）');
-        return degraded('模型返回的不是合法 JSON');
+    // ★ 2026-11-07 加：**降级时必须留原文**。
+    //   没有它，事后只能看到「不是合法 JSON」六个字，永远查不出模型到底回了什么
+    //   （真机标 ⑦ 时就是这样：里程碑标成了，但没人知道验收员为什么没评上）。
+    //   原文截 300 字足够看清「是包了文字、还是被截断、还是压根没给 JSON」。
+    logger?.warn?.('[dsh-goal-guard] 验收员原文（前 300 字）：' + String(text ?? '').slice(0, 300));
+        logger?.warn?.('[dsh-goal-guard] 验收员返回的不是合法 JSON（照常记账，但标注未评审）');
+        return degraded('验收员返回的不是合法 JSON，这份证据没有经过有效评审');
     }
 
     logger?.info?.(
-        `[dsh-goal-board] 软信号二审完成：verdict=${parsed.verdict}（${model}）${parsed.reason ? ` · ${parsed.reason}` : ''}`,
+        `[dsh-goal-guard] 里程碑验收员完成：verdict=${parsed.verdict}（${model}）`
+        + `${parsed.reason ? ` · ${parsed.reason}` : ''}`,
     );
     return {
         verdict: parsed.verdict,
         reason: parsed.reason,
-        suggestion: parsed.suggestion,
         degraded: false,
         model,
         provider,

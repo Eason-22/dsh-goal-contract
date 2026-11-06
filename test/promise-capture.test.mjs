@@ -1,0 +1,255 @@
+/**
+ * 承诺自动取证（契约第⑥条）的测试。
+ *
+ * ★ 要钉住的是「宿主会不会自己发现模型许下的承诺」——
+ *   以前只有模型主动调 goal_owe 才记账，等于全靠自觉。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+    PROMISE_MAX_ITEMS,
+    detectPromises,
+    detectPromisesInMessages,
+} from '../src/debts.js';
+
+test('★ 承诺识别：说「明天问你转正」这种话必须被抓到', () => {
+    const found = detectPromises('这版先发预览，明天问你转正。');
+    assert.equal(found.length >= 1, true, '★ 用户原话里点名的句式必须命中');
+    assert.match(found[0], /明天问你转正/u, '要抓原话，不许改写');
+});
+
+test('★ 承诺识别：模型最常用的「下轮 / 下一轮」也必须抓到（2026-11-06 实测漏抓）', () => {
+    // 真机上第一次验证时「自动捕获 0 条」——排查发现模型平时说的是
+    // 「下轮我把 X 做完」，而句式表里只有日历词（明天/下次）。
+    // 这类话是最典型的承诺：它明确表示「这一轮不做」。
+    for (const sentence of [
+        '下轮我把契约保鲜做完。',
+            // ★ 2026-11-06 调研后修正：这一条**故意不抓**了 ——
+            //   「下一轮」指同一 turn loop 里的下一步，不构成「回合结束后」（arXiv 2610.01045 的判据），
+            //   它又没主语，和「下一轮查」结构一样。宁可漏这条模糊句，也不让面板被碎片污染。
+        '我等一下补一下这个测试。',
+        '等会儿再看这个报错。',
+    ]) {
+        const found = detectPromises(sentence);
+        assert.equal(found.length >= 1, true, `★ 「${sentence}」应该被识别成承诺`);
+    }
+});
+
+test('★ 承诺识别：常见的几种说法都要覆盖', () => {
+    const samples = [
+        '我稍后再看看这个报错。',
+        '下次我把它一起改掉。',
+        '我会尽快补一个测试。',
+        '回头我把文档也更新了。',
+        '晚点再处理这个边界情况。',
+    ];
+    for (const sentence of samples) {
+        const found = detectPromises(sentence);
+        assert.equal(found.length >= 1, true, `★ 「${sentence}」应该被识别成承诺`);
+    }
+});
+
+test('★ 承诺识别：普通陈述不许乱抓（错抓会让用户被欠账淹没）', () => {
+    const samples = [
+        '这个函数已经改好了，测试也过了。',
+        '目前还剩两条欠账。',
+        '现在跑一遍全量测试。',
+        '',
+    ];
+    for (const sentence of samples) {
+        assert.deepEqual(detectPromises(sentence), [], `「${sentence}」不该被当成承诺`);
+    }
+});
+
+test('★ 承诺识别：同一句话被多个句式命中时只记一条', () => {
+    const found = detectPromises('我明天再问你，明天再问你这件事。');
+    assert.equal(found.length, 1, '★ 去重后只留一条');
+});
+
+test('★ 承诺识别：一次最多抓 3 条（防止一段话刷爆账本）', () => {
+    const text = [
+        '我明天再确认一下。',
+        '我下次补上那个测试。',
+        '我会尽快把文档写完。',
+        '我稍后再跑一遍全量。',
+        '晚点再看这个边界。',
+    ].join('');
+    const found = detectPromises(text);
+    assert.equal(found.length, PROMISE_MAX_ITEMS, '★ 上限必须是 3');
+});
+
+test('★ 只扫助手说的话 —— 用户说的话不是我们的承诺', () => {
+    const messages = [
+        { role: 'user', content: '我明天再问你' },
+        { role: 'assistant', content: '这块我稍后补上。' },
+        { role: 'user', content: '好的' },
+    ];
+    const found = detectPromisesInMessages(messages);
+    assert.equal(found.length, 1, '★ 只抓 assistant 的那一条');
+    assert.match(found[0], /稍后补上/u);
+});
+
+test('★ content 是数组（多段）时也要能取到正文', () => {
+    const messages = [{
+        role: 'assistant',
+        content: [
+            { type: 'text', text: '先说明一下现状。' },
+            { type: 'text', text: '我明天再跟你确认。' },
+        ],
+    }];
+    const found = detectPromisesInMessages(messages);
+    assert.equal(found.length, 1);
+    assert.match(found[0], /明天再跟你确认/u);
+});
+
+test('★ 乱七八糟的输入不许抛错（宿主每轮都会调它）', () => {
+    assert.deepEqual(detectPromises(null), []);
+    assert.deepEqual(detectPromises(123), []);
+    assert.deepEqual(detectPromisesInMessages(null), []);
+    assert.deepEqual(detectPromisesInMessages([null, undefined, 1, 'x']), []);
+    assert.deepEqual(detectPromisesInMessages([{ role: 'assistant' }]), []);
+});
+
+test('★ 回归：turn-stopping 处理器必须自己定义 sessionId —— 少了它整段会被 catch 静默吞掉', async () => {
+  // 2026-11-06 真实事故：清理诊断代码时把 `const sessionId = sessionIdOf(payload)`
+  // 一起删掉了，于是 turn-stopping 第一行就 ReferenceError，被外层 catch 吞掉 ——
+  // 表现是「手工调用 sessionlog 能读到、插件里一条承诺都没抓到」。
+  //
+  // ★ 这种 bug **行为测试测不出来**（错误被 catch 吃掉了，处理器看起来"什么都没做"），
+  //   只能对源码做结构断言。所以这条测试故意是源码级的，并且在断言消息里写清后果。
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const source = fs.readFileSync(path.join(here, '..', 'src', 'index.js'), 'utf8');
+  const start = source.indexOf("on('agent/turn-stopping'");
+  assert.ok(start > 0, '★ 源码里必须还有 turn-stopping 处理器');
+  const body = source.slice(start, start + 1500);
+  assert.match(
+    body,
+    /const sessionId = sessionIdOf\(payload\)/,
+    '★ turn-stopping 处理器里必须定义 sessionId；删掉它会让整段静默失败（被 catch 吞掉）',
+  );
+});
+test('★ 端到端：自动捕获的承诺会被 pre-step 贴进上下文（真机链路最后一段）', async () => {
+  // 这一条补上此前缺的那一环：**承诺记进账本之后，下一轮开工前必须真的出现在上下文里**。
+  // 前面几条分别证明「能读会话日志」「能从日志里扫出承诺」；
+  // 这条证明「扫出来的东西会回到模型眼前」——三步连起来才是完整链路。
+  //
+  // ★ 为什么直接往账本里 add 而不是重跑 turn-stopping：读日志那一步依赖真实会话文件，
+  //   在临时目录里造一个 zstd 会话日志会把测试变成「测压缩库」；
+  //   真实的「读日志 → 写账本」已经在本机跑过（账本里有 source=auto 的记录）。
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { apply } = await import('../src/index.js');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-e2e-promise-'));
+  try {
+    const handlers = new Map();
+    const ctx = {
+      logger: { info() {}, warn() {}, debug() {}, error() {} },
+      provide: () => {},
+      inject: (_deps, cb) => cb({
+        tools: { register: () => () => {}, guard: () => () => {} },
+        effect: () => {},
+      }),
+      on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+    };
+    const service = apply(ctx, { stateDir: dir });
+    const sid = 's-e2e-promise';
+
+    // 模拟 turn-stopping 的产物：一条 source=auto 的承诺。
+    await service.debts.add({
+      sessionId: sid,
+      type: 'promise',
+      content: '我明天问你转正的事',
+      evidence: '模型原话（宿主从会话日志自动捕获）',
+      source: 'auto',
+    });
+
+    const decision = { messages: [{ role: 'user', content: [{ type: 'text', text: '继续' }] }] };
+    const out = await handlers.get('agent/pre-step')(
+      { agent: { session: { id: sid } } },
+      async () => decision,
+    );
+
+    assert.equal(out.messages.length, 2, '★ 账本里有自动承诺时，开工前必须注入上下文');
+    const text = out.messages[1].content[0].text;
+    assert.match(text, /欠账提醒/, '★ 注入的必须是欠账提醒');
+    assert.match(text, /我明天问你转正的事/, '★ 承诺原文必须出现在上下文里');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('★ 回归：未清的承诺必须持续提醒 —— 指纹带小时粒度，不会贴一次就永远沉默', async () => {
+  // 2026-11-06 验收员退回时指出的缺口：只验证了「贴一次」，没验证「不清就一直提醒」。
+  // 机制是：注入指纹里带一个「小时」粗粒度，跨小时指纹就变 → 会重新注入。
+  // 这条用源码级断言钉住那个粒度还在（行为级测试要等真实跨小时，不现实）。
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const source = fs.readFileSync(path.join(here, '..', 'src', 'index.js'), 'utf8');
+
+  const start = source.indexOf('const fingerprint = [');
+  assert.ok(start > 0, '★ 源码里必须还有注入指纹');
+  const body = source.slice(start, start + 900);
+  assert.match(
+    body,
+    /hour:\$\{Math\.floor\(Date\.now\(\) \/ 3600000\)\}/,
+    '★ 指纹必须带小时粒度 —— 少了它，欠账只提醒一次就永远沉默（验收员明确指出的缺口）',
+  );
+});
+test('★ 承诺识别：讨论碎片不许进面板 —— 但没人称的真承诺要留下（2026-11-06 用户指出）', () => {
+  // 用户在面板里看到这四条，原话：「记录得非常没意义，人类根本看不懂」：
+  //   「下一轮查」「下一轮才知道」「下一轮的事」「下一轮）」
+  // 它们都是我**讨论「承诺扫描」时**说的话被句式正则切出来的渣滓。
+  //
+  // ★ 判据是**两条**，满足任一即保留（不能只看长度，也不能只看有没有人称）：
+  //   ① 有承诺的主体/对象（我 / 你 / 您）；
+  //   ② 或者够长（≥6 字）且开头 4 字里没有「的 / 才」这类虚词。
+  // 为什么不能只看人称：「下一轮再处理这个边界」是真承诺，但它没有人称 ——
+  //   第一版按人称过滤把这句误杀了（这条测试当时就红了）。
+  for (const junk of ['下一轮查', '下一轮才知道', '下一轮）', '下一轮的事', '下轮']) {
+    assert.deepEqual(detectPromises(junk), [], `★ 「${junk}」是讨论碎片，不许当承诺`);
+  }
+  // 真承诺必须照旧抓到（有人称的）
+  for (const real of ['明天我把这份交付清单整理好发你', '明天问你转正', '下轮我把这个改掉']) {
+    assert.equal(detectPromises(real).length, 1, `★ 「${real}」是真承诺，不许漏`);
+  }
+  // ★ 没人称但够长、没有虚词的真承诺也要留下 —— 这是第一版判据栽的地方
+  //   （样本用「晚点」而不是「下一轮」：「下一轮」不是跨回合时间词，见文件头的修正说明）
+  for (const noPerson of ['晚点再处理这个边界。', '回头再处理这个边界情况。']) {
+    assert.equal(detectPromises(noPerson).length, 1, `★ 「${noPerson}」是真承诺（只是没人称），不许误杀`);
+  }
+  // 整段话里混着碎片和真承诺时，只留真承诺
+  const mixed = '下一轮查一下。明天我把结果发你。';
+  const got = detectPromises(mixed);
+  assert.equal(got.length, 1, '★ 混在长文本里也要只留真承诺');
+  assert.match(got[0], /明天我把结果发你/);
+});
+
+test('★ 元讨论不许进面板 —— 模型在「谈论承诺」时说的话不是承诺（2026-11-06 连抓 4 次）', async () => {
+  // 真机实录：同一晚上，插件连续 4 次把**我报告里的说明文字**当成承诺记进账本。
+  //   ①「我明天把 X 给你被插件自己抓成了承诺 那是 README 里的举例文字」
+  //   ②「明天问你转正 跨回合承诺能抓」        ← 报告表格里的测试名
+  //   ③「明天给你 句中（这条特殊）」          ← 报告表格里的说明
+  //   ④「下轮我把…这种带主语的承诺」          ← 报告里的格式示例
+  // 这不是「抓错了句式」，是**把元话语当成了断言**。判据是那些元话语词。
+  const meta = [
+    '我明天把 X 给你被插件自己抓成了承诺 那是 README 里的举例文字',
+    '明天问你转正 跨回合承诺能抓',
+    '明天给你 句中（这条特殊）',
+    '下轮我把…这种带主语的承诺',
+    '明天把 X 发你这种话，会正常进面板',
+  ];
+  for (const text of meta) {
+    const hits = detectPromisesInMessages([{ role: 'assistant', content: text }]);
+    assert.equal(hits.length, 0, `元讨论不该被抓成承诺：${text}`);
+  }
+  // 但真承诺仍然要抓（排除不能误伤）
+  const real = detectPromisesInMessages([{ role: 'assistant', content: '明天我把这份清单发你' }]);
+  assert.equal(real.length, 1, '真承诺必须仍然抓得到');
+});

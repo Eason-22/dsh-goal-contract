@@ -11,16 +11,50 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
+  CRITIC_CONFIG_ROUTE_PATH,
+  MODEL_CATALOG_ROUTE_PATH,
+  NATIVE_SYNC_FILE_NAME,
+  NATIVE_SYNC_ROUTE_PATH,
+  PLAIN_NOTES_FILE_NAME,
+  STATE_MAX_BODY_BYTES,
   STATE_ROUTE_PATH,
   STATE_ROUTE_PREFIX,
+  buildGoalStatus,
+  buildModelCatalogPayload,
+  buildSources,
   buildStatePayload,
+  createNativeSyncStore,
   createStateRouteHandler,
+  emptyModelCatalogPayload,
+  isLoopbackHost,
+  isSameOriginRequest,
+  isTrustedDshAppSource,
+  isTrustedLocalRequest,
+  mergePlainNotes,
+  nativeSyncPath,
+  parseCriticConfigRequestBody,
+  parseNativeSyncRequestBody,
+  parseStateRequestBody,
+  plainNotesPath,
+  readNativeSyncStore,
+  readPlainNotes,
   registerStateRoute,
   resolveRouteSessionId,
+  writeNativeSyncStore,
 } from '../src/state-route.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+// ★ 真正建 / 改原生目标的同步器（tools.js 的 createNativeGoalSync）——
+//   写路由要调的就是它（index.js 里把 nativeSync.sync 接进去的那条线）。
+import { createNativeGoalSync } from '../src/tools.js';
+// ★ 会话判定（isKnownSession）的接线用例要用**真实挂载**跑一遍（见文件末尾那一节）：
+//   路由是 index.js 注册的，判定逻辑也在 index.js 里 —— 只测 createStateRouteHandler
+//   注入的那个替身，测不到「宿主会话表 + 账本」这条真正的判定链。
+import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride } from '../src/index.js';
 
 const CONTRACT = {
   objective: '做目标面板',
@@ -37,16 +71,16 @@ const CONTRACT_S2 = {
 };
 
 test('路由常量：前缀与状态路径对得上', () => {
-  assert.equal(STATE_ROUTE_PREFIX, '/_dsh/goal-board');
-  assert.equal(STATE_ROUTE_PATH, '/_dsh/goal-board/state');
+  assert.equal(STATE_ROUTE_PREFIX, '/api/dsh-goal-guard');
+  assert.equal(STATE_ROUTE_PATH, '/api/dsh-goal-guard/state');
   assert.ok(STATE_ROUTE_PATH.startsWith(STATE_ROUTE_PREFIX));
 });
 
 test('会话 id 解析：只认请求里显式带来的那个（没有回退到「当前会话」）', () => {
-  assert.equal(resolveRouteSessionId(new URL('http://x/_dsh/goal-board/state?sessionId=s9')), 's9');
-  assert.equal(resolveRouteSessionId(new URL('http://x/_dsh/goal-board/state')), '');
-  assert.equal(resolveRouteSessionId(new URL('http://x/_dsh/goal-board/state?sessionId=')), '');
-  assert.equal(resolveRouteSessionId(new URL('http://x/_dsh/goal-board/state?sessionId=%20s9%20')), 's9');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state?sessionId=s9')), 's9');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state')), '');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state?sessionId=')), '');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state?sessionId=%20s9%20')), 's9');
 });
 
 test('响应体：有契约时带契约与修订号，没有契约时是空壳（不报错）', () => {
@@ -64,6 +98,120 @@ test('响应体：有契约时带契约与修订号，没有契约时是空壳�
   assert.deepEqual(empty.entries, []);
 });
 
+test('★ 响应体：带二审的已解析状态（面板底部那行只读状态行的数据源）', () => {
+  const withCritic = buildStatePayload({
+    sessionId: 's1',
+    contract: CONTRACT,
+    revision: 1,
+    entries: [],
+    critic: { enabled: true, provider: 'deepseek-account', model: 'deepseek-flash', timeoutMs: 15000, rounds: 10 },
+  });
+  assert.equal(withCritic.critic.enabled, true);
+  assert.equal(withCritic.critic.model, 'deepseek-flash');
+
+  // 形状不对 / 没有 → null（面板据此显示占位，不崩）。
+  assert.equal(buildStatePayload({ sessionId: 's1', entries: [] }).critic, null);
+  assert.equal(buildStatePayload({ sessionId: 's1', entries: [], critic: 'oops' }).critic, null);
+  assert.equal(buildStatePayload({ sessionId: 's1', entries: [], critic: [1, 2] }).critic, null);
+});
+
+test('★ 路由：二审状态随响应一起回（面板底部那行要读得到）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1',
+    revision: 1,
+    at: 1000,
+    kind: 'declare',
+    from: null,
+    to: CONTRACT,
+    reason: '首次声明目标契约',
+    by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    critic: { enabled: true, model: 'deepseek-flash' },
+  });
+  let body = '';
+  const res = {
+    statusCode: 0,
+    end(payload) { body = payload; return this; },
+  };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  assert.equal(res.statusCode, 200);
+  const parsed = JSON.parse(body);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.critic.model, 'deepseek-flash');
+});
+
+test('★ 响应体：带原生目标的当前状态（没有就是 null）', () => {
+  const withNative = buildStatePayload({
+    sessionId: 's1',
+    contract: CONTRACT,
+    revision: 1,
+    entries: [],
+    nativeGoal: { phase: 'active', roundsStarted: 3, activation: 'armed', mismatch: false },
+  });
+  assert.equal(withNative.nativeGoal.phase, 'active');
+  assert.equal(withNative.nativeGoal.roundsStarted, 3);
+  assert.equal(buildStatePayload({ sessionId: 's1', entries: [] }).nativeGoal, null, '没有原生目标 → null');
+  assert.equal(buildStatePayload({ sessionId: 's1', entries: [], nativeGoal: 'oops' }).nativeGoal, null);
+});
+
+test('★ 路由：原生目标状态随响应一起回；不一致要留痕（不许静默）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1',
+    revision: 1,
+    at: 1000,
+    kind: 'declare',
+    from: null,
+    to: CONTRACT,
+    reason: '首次声明目标契约',
+    by: 'model',
+  });
+  const mismatches = [];
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    nativeGoalState: (sessionId, objective) => ({
+      phase: 'active',
+      roundsStarted: 2,
+      activation: 'armed',
+      objective: '原生那个目标',
+      mismatch: true,
+      boardObjective: objective,
+      nativeObjective: '原生那个目标',
+    }),
+    onNativeMismatch: (info) => mismatches.push(info),
+  });
+  let body = '';
+  const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  assert.equal(res.statusCode, 200);
+  const parsed = JSON.parse(body);
+  assert.equal(parsed.nativeGoal.phase, 'active');
+  assert.equal(parsed.nativeGoal.mismatch, true);
+  assert.equal(mismatches.length, 1, '不一致要留一条痕');
+  assert.equal(mismatches[0].goalId, 's1');
+  assert.equal(mismatches[0].native, '原生那个目标');
+  assert.equal(mismatches[0].board, CONTRACT.objective);
+});
+
+test('★ 路由：读原生目标状态抛错 → 只降级，不影响状态返回', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    nativeGoalState: () => { throw new Error('goals exploded'); },
+  });
+  let body = '';
+  const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(JSON.parse(body).nativeGoal, null, '读不到就当没有原生目标');
+});
+
 test('路由：宿主认识的会话 → 200 + 它自己的契约与台账', async () => {
   const ledger = createLedger(memoryLedgerPort());
   await ledger.append({
@@ -76,7 +224,7 @@ test('路由：宿主认识的会话 → 200 + 它自己的契约与台账', asy
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(res.body);
@@ -105,7 +253,7 @@ test('★ 回归：两会话各自声明后，各查各的（s1 的 id → s1 �
   });
 
   const res1 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/state?sessionId=s1', headers: { host: 'localhost' } }, res1);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res1);
   assert.equal(res1.statusCode, 200);
   const payload1 = JSON.parse(res1.body);
   assert.equal(payload1.sessionId, 's1');
@@ -113,7 +261,7 @@ test('★ 回归：两会话各自声明后，各查各的（s1 的 id → s1 �
   assert.equal(payload1.entries.length, 1);
 
   const res2 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/state?sessionId=s2', headers: { host: 'localhost' } }, res2);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s2', headers: { host: 'localhost' } }, res2);
   assert.equal(res2.statusCode, 200);
   const payload2 = JSON.parse(res2.body);
   assert.equal(payload2.sessionId, 's2');
@@ -144,7 +292,7 @@ test('★ 回归：账本里混进别的会话的条目 → 拒绝（403）且�
     logger: { warn: (m) => warns.push(String(m)), debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 403, '串数据必须拒绝');
   const payload = JSON.parse(res.body);
@@ -162,7 +310,7 @@ test('路由：没有契约的会话 → 200 + 空契约（不是错误）', asy
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(res.body);
@@ -184,13 +332,60 @@ test('路由：宿主不认识的会话 → 403（不泄露任何契约内容）
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/state?sessionId=other', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=other', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 403);
   const payload = JSON.parse(res.body);
   assert.equal(payload.ok, false);
   assert.equal(payload.error, 'session-not-current');
   assert.equal(payload.contract, undefined, '拒绝时不能回任何契约内容');
+});
+
+test('★ 路由：isKnownSession 返回 Promise（异步判定）→ 照样按它的结果放行 / 拒绝', async () => {
+  // ★ 会话判定要问**宿主真实会话表** + **账本** → 是**异步**的（2026-11-05 真机修复：
+  //   以前查的是插件自己进程内存里的 Map，重启后必空 → 每次重启后一律 403）。
+  //   路由必须 await 它；await 一个布尔值原样透传，老的**同步**实现行为完全不变。
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: async (id) => id === 's1',
+    logger: { warn() {}, debug() {} },
+  });
+
+  const allowed = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, allowed);
+  assert.equal(allowed.statusCode, 200, '异步判定为真 → 放行');
+  assert.equal(JSON.parse(allowed.body).contract.objective, CONTRACT.objective);
+
+  const denied = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=other', headers: { host: 'localhost' } }, denied);
+  assert.equal(denied.statusCode, 403, '异步判定为假 → 拒绝');
+  assert.equal(JSON.parse(denied.body).error, 'session-not-current');
+  assert.equal(JSON.parse(denied.body).contract, undefined, '拒绝时不能回任何契约内容');
+});
+
+test('★ 路由：会话判定自己抛错 → 按「不认识」处理（403，不给数据）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const warns = [];
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: async () => { throw new Error('宿主会话表炸了'); },
+    logger: { warn: (m) => warns.push(String(m)), debug() {} },
+  });
+  const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+
+  assert.equal(res.statusCode, 403, '判定失败时宁可 403，也不要在身份不明时给数据');
+  assert.equal(JSON.parse(res.body).error, 'session-not-current');
+  assert.ok(warns.some((m) => m.includes('会话判定失败')), '要留一行 warn（判定失败是异常，不是静默）');
 });
 
 test('路由：请求里没带 sessionId → 403（没有身份 = 不给数据）', async () => {
@@ -205,7 +400,7 @@ test('路由：请求里没带 sessionId → 403（没有身份 = 不给数据�
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/state', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 403);
   const payload = JSON.parse(res.body);
@@ -214,7 +409,7 @@ test('路由：请求里没带 sessionId → 403（没有身份 = 不给数据�
   assert.equal(payload.contract, undefined, '拒绝时不能回任何契约内容');
 });
 
-test('路由：路径不对 → 404；非 GET → 405', async () => {
+test('路由：路径不对 → 404；不支持的方法 → 405（只收 GET 与 POST）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const handler = createStateRouteHandler({
     ledger,
@@ -222,12 +417,166 @@ test('路由：路径不对 → 404；非 GET → 405', async () => {
     logger: { warn() {}, debug() {} },
   });
   const res2 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/_dsh/goal-board/other', headers: { host: 'localhost' } }, res2);
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/other', headers: { host: 'localhost' } }, res2);
   assert.equal(res2.statusCode, 404);
 
+  // ★ 这条路由**只读**：只收 GET（查询串）与 POST（JSON 请求体），
+  //   其它方法（PUT / DELETE …）一律 405。
   const res3 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'POST', url: '/_dsh/goal-board/state?sessionId=s1', headers: { host: 'localhost' } }, res3);
-  assert.equal(res3.statusCode, 405, '这条路由是只读的');
+  await handler({ method: 'PUT', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res3);
+  assert.equal(res3.statusCode, 405, '只收 GET 与 POST');
+  assert.equal(JSON.parse(res3.body).error, 'method-not-allowed');
+});
+
+// ── POST 入口（2026-11-05：客户端改用 POST + JSON 请求体） ─────────────────────
+//
+// ★ 为什么加这条入口：桌面版取数 403 的最后一个未验证差别就是
+//   「GET + 查询串」vs「POST + 请求体」—— 同 profile 里**已跑通**的 dsh-context
+//   用的正是 POST + 请求体（`fetch('api/dsh-context/detail', { method:'POST', body: JSON.stringify({sessionId}) })`）。
+// ★ 头号规矩：**POST 与 GET 必须走同一份校验与返回逻辑**。
+//   下面这几条把「同一份」逐项钉死：同一份数据、同一个会话校验、同一个账本归属核对。
+
+test('★ POST 入口：请求体里的 sessionId → 与 GET 同一份数据（200）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: (id) => id === 's1',
+    logger: { warn() {}, debug() {} },
+  });
+
+  const getRes = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, getRes);
+  assert.equal(getRes.statusCode, 200, 'GET 入口照常可用（兼容不能被改 POST 破坏）');
+
+  const postRes = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({
+    method: 'POST',
+    url: '/api/dsh-goal-guard/state',
+    headers: { host: 'localhost' },
+    body: JSON.stringify({ sessionId: 's1' }),
+  }, postRes);
+  assert.equal(postRes.statusCode, 200, 'POST 也要拿到数据');
+
+  const getPayload = JSON.parse(getRes.body);
+  const postPayload = JSON.parse(postRes.body);
+  assert.equal(postPayload.ok, true);
+  assert.equal(postPayload.sessionId, 's1');
+  assert.deepEqual(postPayload.contract, getPayload.contract, '两种入口回同一份契约');
+  assert.deepEqual(postPayload.entries, getPayload.entries, '两种入口回同一份台账');
+  assert.equal(postPayload.revision, getPayload.revision, '两种入口回同一个修订号');
+});
+
+test('★ POST 入口：宿主不认识的会话 → 403（与 GET 同一个错误码 session-not-current）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 'other', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '别人的目标', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: (id) => id === 's1',
+    logger: { warn() {}, debug() {} },
+  });
+  const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({
+    method: 'POST',
+    url: '/api/dsh-goal-guard/state',
+    headers: { host: 'localhost' },
+    body: JSON.stringify({ sessionId: 'other' }),
+  }, res);
+
+  assert.equal(res.statusCode, 403, '会话校验与 GET 一致：宿主不认就不给数据');
+  const payload = JSON.parse(res.body);
+  assert.equal(payload.ok, false);
+  assert.equal(payload.error, 'session-not-current');
+  assert.equal(payload.contract, undefined, '拒绝时不能回任何契约内容');
+});
+
+test('★ POST 入口：账本里混进别的会话的条目 → 403 ledger-mismatch（与 GET 同一份归属核对）', async () => {
+  // 假的账本（绕过 ledger 层的归属过滤）：路由自己那道核对必须**独立生效**。
+  const tornLedger = {
+    async read() {
+      return { ...CONTRACT_S2, objective: CONTRACT_S2.objective };
+    },
+    async history() {
+      return [{
+        goalId: 's2', revision: 1, at: 1001, kind: 'declare', from: null,
+        to: CONTRACT_S2, reason: 's2 声明', by: 'model',
+      }];
+    },
+    async currentRevision() { return 1; },
+  };
+  const warns = [];
+  const handler = createStateRouteHandler({
+    ledger: tornLedger,
+    isKnownSession: (id) => id === 's1',
+    logger: { warn: (m) => warns.push(String(m)), debug() {} },
+  });
+  const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({
+    method: 'POST',
+    url: '/api/dsh-goal-guard/state',
+    headers: { host: 'localhost' },
+    body: JSON.stringify({ sessionId: 's1' }),
+  }, res);
+
+  assert.equal(res.statusCode, 403, '串数据必须拒绝（POST 入口也一样）');
+  const payload = JSON.parse(res.body);
+  assert.equal(payload.error, 'ledger-mismatch');
+  assert.equal(payload.contract, undefined, '拒绝时不能回任何契约内容');
+  assert.ok(warns.some((m) => m.includes('别的会话')), '要留一行 warn（串数据是异常）');
+});
+
+test('★ POST 入口：请求体不是 JSON / 缺 sessionId / sessionId 不是字符串 → 明确的错误码', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    logger: { warn() {}, debug() {} },
+  });
+  // [请求体, 期望状态码, 期望错误码]
+  const cases = [
+    ['', 400, 'empty-body'],
+    ['{ 这不是 JSON', 400, 'invalid-json'],
+    ['[1,2,3]', 400, 'not-an-object'],
+    [JSON.stringify({}), 403, 'session-id-required'],
+    [JSON.stringify({ sessionId: 123 }), 400, 'invalid-session-id'],
+    [JSON.stringify({ sessionId: '   ' }), 400, 'invalid-session-id'],
+  ];
+  for (const [body, status, error] of cases) {
+    const res = { statusCode: 0, body: '', end(text) { this.body = text; return this; } };
+    await handler({
+      method: 'POST', url: '/api/dsh-goal-guard/state', headers: { host: 'localhost' }, body,
+    }, res);
+    assert.equal(res.statusCode, status, `请求体「${body}」的状态码`);
+    assert.equal(JSON.parse(res.body).error, error, `请求体「${body}」的错误码`);
+  }
+});
+
+test('★ 请求体解析：纯函数口径（大小上限 / 多余字段照收不误 / 只用 sessionId）', () => {
+  assert.equal(STATE_MAX_BODY_BYTES, 8 * 1024, '请求体有上限（不许往内存里灌任意大数据）');
+
+  const ok = parseStateRequestBody(JSON.stringify({ sessionId: 's1' }));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.sessionId, 's1');
+
+  // ★ 多余字段**照收不误**（只用 sessionId）—— 与 GET 忽略多余查询参数的口径一致。
+  const extra = parseStateRequestBody(JSON.stringify({ sessionId: 's1', whatever: 1 }));
+  assert.equal(extra.ok, true, '多余字段不该被拒（POST 不比 GET 更严）');
+  assert.equal(extra.value.sessionId, 's1');
+
+  // 会话 id 前后空白照样认（跟查询参数那边的 trim 一样）。
+  assert.equal(parseStateRequestBody(JSON.stringify({ sessionId: ' s1 ' })).value.sessionId, 's1');
+
+  // 超大请求体 → 413，不解析。
+  const huge = parseStateRequestBody(JSON.stringify({ sessionId: 's1', pad: 'x'.repeat(STATE_MAX_BODY_BYTES + 10) }));
+  assert.equal(huge.ok, false);
+  assert.equal(huge.error, 'body-too-large');
+  assert.equal(huge.status, 413);
 });
 
 test('路由注册：等 webServer 就绪再挂上（未就绪不注册，就绪后才注册）', () => {
@@ -280,3 +629,1570 @@ test('路由注册：注入回调里没有 webServer → 只 warn，不抛穿', 
   assert.equal(registered, true);
   assert.ok(warns.some((m) => m.includes('webServer')), '拿不到 webServer 要有一行 warn');
 });
+
+// ── 人话附注（plain-notes.json） ──────────────────────────────────────────────
+//
+// 老记录（append-only，**不许改写**）没有「人话」这一句 —— 人话走旁挂的附注文件：
+//   `<stateDir>/plain-notes.json`，键是记录时刻 `String(entry.at)`（**不是修订号**：
+//   修订号会重复，ack 沿用当时的修订号，按修订号做键会把不同记录的人话串在一起）。
+// 任何读不到 / 格式坏 / 值不是字符串的情况都**只降级**，绝不抛穿状态路由。
+
+/** 造一个临时状态目录（人话附注文件放这里）。 */
+function tempStateDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'goal-board-plain-'));
+}
+
+/** 在状态目录里写一份人话附注。 */
+function writePlainNotes(dir, content) {
+  fs.writeFileSync(path.join(dir, PLAIN_NOTES_FILE_NAME), content, 'utf8');
+}
+
+test('★ 人话附注：按 String(entry.at) 合并进对应条目的 plain（台账原文不动）', async () => {
+  const dir = tempStateDir();
+  writePlainNotes(dir, JSON.stringify({ '111': '测试人话' }));
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 111, kind: 'declare', from: null, to: CONTRACT,
+    reason: '技术理由', by: 'model',
+  });
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 222, kind: 'ack', from: CONTRACT, to: CONTRACT,
+    reason: '在允许范围内试了一下', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger, isKnownSession: (id) => id === 's1', stateDir: dir,
+    logger: { warn() {}, debug() {} },
+  });
+  const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+
+  assert.equal(res.statusCode, 200);
+  const payload = JSON.parse(res.body);
+  assert.equal(payload.entries[0].plain, '测试人话', 'at 匹配的条目要拿到人话');
+  assert.equal('plain' in payload.entries[1], false, 'at 对不上的条目没有人话');
+  // 台账原文一个字都没动（那是审计证据）。
+  assert.equal(payload.entries[0].reason, '技术理由');
+});
+
+test('★ 人话附注：文件不存在 → 降级（200，条目没有人话，不报错）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 111, kind: 'declare', from: null, to: CONTRACT,
+    reason: '技术理由', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger, isKnownSession: (id) => id === 's1', stateDir: dir,
+    logger: { warn() {}, debug() {} },
+  });
+  const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  assert.equal(res.statusCode, 200, '附注文件缺失不许影响台账本身');
+  const payload = JSON.parse(res.body);
+  assert.equal('plain' in payload.entries[0], false);
+  assert.equal(payload.entries[0].reason, '技术理由');
+});
+
+test('★ 人话附注：JSON 坏了 / 顶层不是对象 / 值不是字符串 → 一律降级 + 一行 warn', async () => {
+  for (const bad of ['{ 这不是 JSON', '[1,2,3]', JSON.stringify({ '111': 12345, '222': '   ' })]) {
+    const dir = tempStateDir();
+    writePlainNotes(dir, bad);
+    const warns = [];
+    const ledger = createLedger(memoryLedgerPort());
+    await ledger.append({
+      goalId: 's1', revision: 1, at: 111, kind: 'declare', from: null, to: CONTRACT,
+      reason: '技术理由', by: 'model',
+    });
+    const handler = createStateRouteHandler({
+      ledger, isKnownSession: (id) => id === 's1', stateDir: dir,
+      logger: { warn: (m) => warns.push(String(m)), debug() {} },
+    });
+    const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+    await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+    assert.equal(res.statusCode, 200, '坏附注不许让路由失败');
+    const payload = JSON.parse(res.body);
+    assert.equal('plain' in payload.entries[0], false, '坏附注 → 那条没有人话');
+    assert.equal(payload.entries[0].reason, '技术理由', '其它字段照旧');
+    assert.ok(warns.length > 0, '坏附注要留一行 warn（不能静默）');
+  }
+});
+
+test('★ 人话附注：条目自带的人话优先于附注文件', () => {
+  const merged = mergePlainNotes(
+    [{ at: 111, reason: '技术理由', plain: '条目自带的人话' }],
+    { '111': '附注里的人话' },
+  );
+  assert.equal(merged[0].plain, '条目自带的人话', '自带的人话优先');
+});
+
+test('★ mergePlainNotes：只加 plain 字段，不动别的字段', () => {
+  const entries = [{ at: 111, reason: '技术理由', revision: 3 }];
+  const merged = mergePlainNotes(entries, { '111': '测试人话' });
+  assert.equal(merged[0].plain, '测试人话');
+  assert.equal(merged[0].reason, '技术理由');
+  assert.equal(merged[0].revision, 3);
+  assert.deepEqual(Object.keys(merged[0]).sort(), ['at', 'plain', 'reason', 'revision']);
+  // 没有附注 → 原样返回（不新建条目）。
+  const untouched = mergePlainNotes(entries, {});
+  assert.equal(untouched[0].plain, undefined);
+  assert.equal('plain' in untouched[0], false);
+});
+
+test('★ readPlainNotes / plainNotesPath：路径与容错口径', () => {
+  assert.equal(plainNotesPath(''), '', '没有状态目录就没有附注文件');
+  assert.equal(
+    plainNotesPath('/tmp/goal-board'),
+    path.join('/tmp/goal-board', 'plain-notes.json'),
+  );
+  // 路径不存在 → 空表（不吵）。
+  assert.deepEqual(readPlainNotes(path.join(tempStateDir(), 'nope.json')), {});
+  // 空路径 → 空表。
+  assert.deepEqual(readPlainNotes(''), {});
+  // 值不是字符串 → 只跳过那一条。
+  const dir = tempStateDir();
+  writePlainNotes(dir, JSON.stringify({ '111': '好的', '222': 42 }));
+  assert.deepEqual(readPlainNotes(path.join(dir, PLAIN_NOTES_FILE_NAME)), { '111': '好的' });
+});
+
+// ── 会话级「同步目标」开关：存储 + 受控写入路由 ──────────────────────────────
+//
+// ★ 安全口径（外部输入完全不可信）：
+//   - 只收 POST；
+//   - 必须同源（Origin / Referer 缺失或不同源 → 一律 4xx）；
+//   - 请求体恰好 { sessionId: 非空字符串, enabled: 布尔 }，多一个字段都拒绝；
+//   - 超过体积上限 → 413。
+// ★ 会话隔离：A 会话开了，B 会话读到的仍是关闭；重启（重新读文件）后状态保持。
+
+test('★ 会话开关存储：按会话分键；A 开了 B 仍是关；重启后状态保持', async () => {
+  const dir = tempStateDir();
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  assert.deepEqual(store.get('s1'), { enabled: false, source: 'default' });
+  await store.set('s1', true);
+  assert.deepEqual(store.get('s1'), { enabled: true, source: 'session' });
+  assert.deepEqual(store.get('s2'), { enabled: false, source: 'default' }, '别的会话不受影响');
+
+  // 落盘的文件就是 <stateDir>/native-sync.json
+  const file = nativeSyncPath(dir);
+  assert.equal(path.basename(file), NATIVE_SYNC_FILE_NAME);
+  assert.equal(path.dirname(file), dir);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { s1: true });
+
+  // ★ 重启（新实例，从文件重读）→ 状态还在
+  const restarted = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  assert.deepEqual(restarted.get('s1'), { enabled: true, source: 'session' }, '重启后仍保持');
+  assert.deepEqual(restarted.get('s2'), { enabled: false, source: 'default' });
+
+  // 写坏了的开关文件 → 降级成「没有显式设置」（回退全局默认），不抛穿
+  fs.writeFileSync(file, 'not json', 'utf8');
+  const broken = createNativeSyncStore({ stateDir: dir, defaultEnabled: true });
+  assert.deepEqual(broken.get('s1'), { enabled: true, source: 'default' }, '坏文件 → 回退默认');
+});
+
+test('★ 写入路由：只收 POST、必须同源、请求体恰好两个字段（逐条拒绝清单）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
+  const call = async (method, body, headers) => {
+    let text = '';
+    const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+    await handler({
+      method,
+      url: NATIVE_SYNC_ROUTE_PATH,
+      headers: { host: '127.0.0.1:52063', ...headers },
+      body,
+    }, res);
+    return { status: res.statusCode, body: JSON.parse(text) };
+  };
+  const sameOrigin = { origin: 'http://127.0.0.1:52063' };
+
+  // ① 正常写入
+  const ok = await call('POST', JSON.stringify({ sessionId: 's1', enabled: true }), sameOrigin);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.nativeSync.enabled, true);
+  assert.equal(ok.body.nativeSync.source, 'session');
+
+  // ② GET → 405
+  const get = await call('GET', undefined, sameOrigin);
+  assert.equal(get.status, 405);
+
+  // ③ 跨源 → 403
+  const cross = await call('POST', JSON.stringify({ sessionId: 's1', enabled: false }), { origin: 'http://evil.example' });
+  assert.equal(cross.status, 403);
+
+  // ④ Origin / Referer 都缺失 → **本机可信调用**（Bug A）：
+  //   Host 是回环地址 + 路径在 /api/dsh-goal-guard 下 → 放行。
+  //   （桌面版的桥把 origin 与 referer **都剥掉**时，收到的就是这种请求。）
+  const missing = await call('POST', JSON.stringify({ sessionId: 's2', enabled: true }), {});
+  assert.equal(missing.status, 200, '本机回环 + 自己的路径 → 放行（桌面桥剥掉来源头的真机形态）');
+  assert.equal(missing.body.nativeSync.source, 'session');
+
+  // ⑤ 多余字段 → 400
+  const extra = await call('POST', JSON.stringify({ sessionId: 's1', enabled: true, extra: 1 }), sameOrigin);
+  assert.equal(extra.status, 400);
+
+  // ⑥ 空 sessionId → 400
+  const empty = await call('POST', JSON.stringify({ sessionId: '   ', enabled: true }), sameOrigin);
+  assert.equal(empty.status, 400);
+
+  // ⑦ 非法 JSON → 400
+  const bad = await call('POST', 'not json', sameOrigin);
+  assert.equal(bad.status, 400);
+
+  // ⑧ enabled 不是布尔 → 400
+  const notBool = await call('POST', JSON.stringify({ sessionId: 's1', enabled: 'yes' }), sameOrigin);
+  assert.equal(notBool.status, 400);
+
+  // ⑨ 少一个字段 → 400
+  const missingField = await call('POST', JSON.stringify({ sessionId: 's1' }), sameOrigin);
+  assert.equal(missingField.status, 400);
+
+  // ⑩ 超大体积 → 413
+  const huge = await call('POST', JSON.stringify({ sessionId: 's1', enabled: true, pad: 'x'.repeat(9000) }), sameOrigin);
+  assert.equal(huge.status, 413);
+
+  // 被拒的请求一个都没写进存储
+  assert.deepEqual(store.get('s1'), { enabled: true, source: 'session' }, '只有第 ① 条写进去了');
+});
+
+test('★ 请求体解析与同源判定：纯函数逐条钉住', () => {
+  assert.equal(parseNativeSyncRequestBody(JSON.stringify({ sessionId: 's1', enabled: true })).ok, true);
+  assert.equal(parseNativeSyncRequestBody(JSON.stringify({ sessionId: 's1', enabled: true, x: 1 })).ok, false);
+  assert.equal(parseNativeSyncRequestBody(JSON.stringify({ sessionId: '', enabled: true })).ok, false);
+  assert.equal(parseNativeSyncRequestBody(JSON.stringify({ sessionId: 1, enabled: true })).ok, false);
+  assert.equal(parseNativeSyncRequestBody(JSON.stringify({ sessionId: 's1', enabled: 'true' })).ok, false);
+  assert.equal(parseNativeSyncRequestBody('[]').ok, false);
+  assert.equal(parseNativeSyncRequestBody('nope').ok, false);
+
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1', origin: 'http://a:1' } }), true);
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1', referer: 'http://a:1/x' } }), true);
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1', origin: 'http://b:1' } }), false);
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1' } }), false, '缺失即拒绝');
+  assert.equal(isSameOriginRequest({ headers: {} }), false);
+});
+
+// ── 桌面渲染进程来源（dsh-app://app）：写路由在桌面版能用的前提 ──────────────
+//
+// ★ 背景（真机实测）：桌面版的渲染进程在 `dsh-app://app/` 下，宿主转发成
+//   `http://127.0.0.1:PORT/…` 时**删掉 origin 头**（只留 referer）。
+//   于是写路由收到的请求：host=127.0.0.1:PORT、referer=dsh-app://app/…，
+//   referer 的 host（app）跟 host 头对不上 → 老逻辑判跨源 → 403，
+//   桌面版里「同步目标」按钮**永远写不进去**。
+// ★ 口径：只认 `dsh-app:` 协议 **且** host 正好是 `app` 的来源；
+//   `dsh-app://evil` 这类 host 不对的一律不认（见下面的用例）。
+
+test('★ isTrustedDshAppSource：只认 dsh-app://app（host 必须正好是 app）', () => {
+  // ① 受信任：桌面渲染进程自己的来源
+  assert.equal(isTrustedDshAppSource('dsh-app://app'), true, 'dsh-app://app 受信任');
+  assert.equal(isTrustedDshAppSource('dsh-app://app/index.html'), true, '带路径也受信任');
+  assert.equal(isTrustedDshAppSource('  dsh-app://app/index.html  '), true, '首尾空白不算数');
+
+  // ② host 不对 → **拒绝**（这是判定口径，别放宽）
+  assert.equal(isTrustedDshAppSource('dsh-app://evil'), false, 'dsh-app://evil 不受信任');
+  assert.equal(isTrustedDshAppSource('dsh-app://evil/x'), false, 'dsh-app://evil/… 不受信任');
+  assert.equal(isTrustedDshAppSource('dsh-app://app.evil.example'), false, 'host 不是正好 app');
+  assert.equal(isTrustedDshAppSource('dsh-app://app:123'), false, '带端口 → 不认（host 不完全等于 app）');
+
+  // ③ 不是 dsh-app 协议 → 不是受信任来源（http 同源走**原逻辑**放行，不是这里放行）
+  assert.equal(isTrustedDshAppSource('http://127.0.0.1:52063'), false, 'http 不是桌面来源');
+  assert.equal(isTrustedDshAppSource('http://evil.example'), false, '外部站点不是桌面来源');
+
+  // ④ 空值 / 垃圾值 → 一律 false
+  assert.equal(isTrustedDshAppSource(''), false);
+  assert.equal(isTrustedDshAppSource('   '), false);
+  assert.equal(isTrustedDshAppSource(undefined), false);
+  assert.equal(isTrustedDshAppSource(null), false);
+  assert.equal(isTrustedDshAppSource(123), false, '非字符串 → false');
+  assert.equal(isTrustedDshAppSource('dsh-app:app'), false, '不是 // 形式 → 没有 host');
+  assert.equal(isTrustedDshAppSource('nonsense'), false, '解析不了 → false');
+});
+
+test('★ 同源判定：桌面来源放行；其余来源判定**一律不变**', () => {
+  // ① 原行为**逐条不变**（托管模式的浏览器走的就是这些）
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1', origin: 'http://a:1' } }), true, '同源 origin → 放行');
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1', referer: 'http://a:1/x' } }), true, '同源 referer → 放行');
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1', origin: 'http://b:1' } }), false, '跨源 → 拒绝');
+  assert.equal(isSameOriginRequest({ headers: { host: 'a:1' } }), false, '两头都缺失 → 拒绝');
+  assert.equal(isSameOriginRequest({ headers: {} }), false);
+  assert.equal(isSameOriginRequest({ headers: { host: '127.0.0.1:52063', origin: 'http://127.0.0.1:52063' } }), true, '托管模式不变');
+
+  // ② 桌面版：origin 被宿主桥删掉了，只剩 referer=dsh-app://app/… → 放行
+  assert.equal(
+    isSameOriginRequest({ headers: { host: '127.0.0.1:52063', referer: 'dsh-app://app/index.html' } }),
+    true,
+    '桌面渲染进程来源 → 放行（否则桌面版写路由永远 403）',
+  );
+  assert.equal(
+    isSameOriginRequest({ headers: { host: '127.0.0.1:52063', origin: 'dsh-app://app' } }),
+    true,
+    'origin 是桌面来源 → 放行',
+  );
+  assert.equal(
+    isSameOriginRequest({ headers: { host: '127.0.0.1:52063', origin: 'dsh-app://app', referer: 'dsh-app://app/index.html' } }),
+    true,
+    '两个头都是桌面来源 → 放行',
+  );
+
+  // ③ 但 host 不对的 dsh-app 来源**不认**（不因为协议一样就放行）
+  assert.equal(
+    isSameOriginRequest({ headers: { host: '127.0.0.1:52063', referer: 'dsh-app://evil/x' } }),
+    false,
+    'dsh-app://evil → 拒绝',
+  );
+
+  // ④ 外部站点 / 两个头都缺失 / host 缺失 → 仍然拒绝（没放松）
+  assert.equal(
+    isSameOriginRequest({ headers: { host: '127.0.0.1:52063', origin: 'http://evil.example' } }),
+    false,
+    '外部站点 → 拒绝',
+  );
+  assert.equal(
+    isSameOriginRequest({ headers: { host: '127.0.0.1:52063' } }),
+    false,
+    '两个头都缺失 → 拒绝（没有可验证来源）',
+  );
+  assert.equal(
+    isSameOriginRequest({ headers: { referer: 'dsh-app://app/index.html' } }),
+    false,
+    'host 头缺失 → 仍按原逻辑拒绝',
+  );
+});
+
+test('★ 写路由在桌面版真能写进去：referer=dsh-app://app/… 的 POST → 200 且状态落盘', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
+  const call = async (method, body, headers) => {
+    let text = '';
+    const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+    await handler({
+      method,
+      url: NATIVE_SYNC_ROUTE_PATH,
+      // ★ 桌面桥转发过来的请求长这样：host 是本机端口，origin 被删掉了，只剩 referer。
+      headers: { host: '127.0.0.1:52063', ...headers },
+      body,
+    }, res);
+    return { status: res.statusCode, body: JSON.parse(text) };
+  };
+
+  // ① 桌面版来源 → 200，且真的写进存储
+  const desktop = await call('POST', JSON.stringify({ sessionId: 's1', enabled: true }), {
+    referer: 'dsh-app://app/index.html',
+  });
+  assert.equal(desktop.status, 200, '桌面渲染进程来源的写请求不该再被 403');
+  assert.equal(desktop.body.nativeSync.enabled, true);
+  assert.equal(desktop.body.nativeSync.source, 'session');
+  assert.deepEqual(store.get('s1'), { enabled: true, source: 'session' }, '状态真的落进存储了');
+
+  // ② 但外部站点仍然被拒（这条闸没被拆掉）
+  const evil = await call('POST', JSON.stringify({ sessionId: 's1', enabled: false }), {
+    origin: 'http://evil.example',
+    referer: 'http://evil.example/x',
+  });
+  assert.equal(evil.status, 403, '外部站点仍然 403');
+  assert.deepEqual(store.get('s1'), { enabled: true, source: 'session' }, '被拒的请求一个都没写进去');
+
+  // ③ 两个头都缺失 → **本机可信调用**（Bug A）：Host 是回环地址 + 路径在
+  //   /api/dsh-goal-guard 下 → 放行（桌面桥把两个来源头都剥掉时的真机形态）。
+  const missing = await call('POST', JSON.stringify({ sessionId: 's2', enabled: true }), {});
+  assert.equal(missing.status, 200, '两头都缺失但来自本机 → 放行（Bug A）');
+  assert.equal(missing.body.nativeSync.enabled, true);
+  assert.deepEqual(store.get('s1'), { enabled: true, source: 'session' });
+});
+
+test('★ 状态路由 payload：带 nativeSync（enabled / source / available）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const store = createNativeSyncStore({ stateDir: '', defaultEnabled: true, available: false });
+  const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
+  let text = '';
+  const res = { statusCode: 0, end(payload) { text = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'x' } }, res);
+  const parsed = JSON.parse(text);
+  assert.deepEqual(parsed.nativeSync, { enabled: true, source: 'default', available: false, lastSync: null },
+    'nativeSync 带 enabled / source / available（lastSync = 最近一次同步的真实结果，没有就是 null）');
+});
+
+test('★ available 是**动态**判定：服务后来才就绪 → 下一次请求就变 true（真机缺陷 D 的钉子）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  let ready = false;
+  const store = createNativeSyncStore({
+    stateDir: '',
+    defaultEnabled: false,
+    // ★ 惰性判定函数：每次请求重新问一次（服务可能晚于插件挂载才注册）。
+    available: () => ready,
+  });
+  const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
+  const call = async () => {
+    let text = '';
+    const res = { statusCode: 0, end(payload) { text = payload; return this; } };
+    await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'x' } }, res);
+    return JSON.parse(text);
+  };
+
+  const before = await call();
+  assert.equal(before.nativeSync.available, false, '服务还没就绪 → available=false（按钮「无法同步」）');
+  assert.equal(before.nativeSync.enabled, false, 'enabled 仍是 false（默认关不变）');
+
+  // ★ 服务注册了 → **下一次请求**就该是 true（不是挂载那一刻定死的）。
+  ready = true;
+  const after = await call();
+  assert.equal(after.nativeSync.available, true, '服务后来才就绪 → 下一次请求就是 true');
+  assert.equal(after.nativeSync.enabled, false, 'enabled 仍是 false（默认关不变）');
+
+  // 写路由回的那一份也必须是**当下**的值。
+  let posted = '';
+  const res = { statusCode: 0, setHeader() {}, end(payload) { posted = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: NATIVE_SYNC_ROUTE_PATH,
+    headers: { host: '127.0.0.1:52063', origin: 'http://127.0.0.1:52063' },
+    body: JSON.stringify({ sessionId: 's1', enabled: true }),
+  }, res);
+  assert.equal(JSON.parse(posted).nativeSync.available, true, '写路由也要给当下的值');
+});
+
+test('★ available 判定降级：判定函数抛错 → 按不可用处理（不抛穿请求）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const store = createNativeSyncStore({
+    stateDir: '',
+    defaultEnabled: false,
+    available: () => { throw new Error('reflect exploded'); },
+  });
+  const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
+  let text = '';
+  const res = { statusCode: 0, end(payload) { text = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'x' } }, res);
+  assert.equal(res.statusCode, 200, '判定炸了也不能让请求失败');
+  assert.equal(JSON.parse(text).nativeSync.available, false, '判定失败 → 不可用（按钮「无法同步」）');
+});
+
+test('★ store.available 是 getter：读到的永远是**当下**的值（不是挂载那一刻的快照）', () => {
+  let ready = false;
+  const store = createNativeSyncStore({ stateDir: '', defaultEnabled: false, available: () => ready });
+  assert.equal(store.available, false);
+  assert.equal(store.isAvailable(), false);
+  ready = true;
+  assert.equal(store.available, true, 'ready 变 true 后再读就是 true');
+  assert.equal(store.isAvailable(), true);
+
+  // 老用法（静态布尔）照旧。
+  const fixed = createNativeSyncStore({ stateDir: '', defaultEnabled: false, available: false });
+  assert.equal(fixed.available, false);
+  assert.equal(fixed.isAvailable(), false);
+  const fixedTrue = createNativeSyncStore({ stateDir: '', defaultEnabled: false, available: true });
+  assert.equal(fixedTrue.available, true);
+});
+
+// ── 会话判定（isKnownSession）的接线用例：真机缺陷「重启后一律 403 session-not-current」 ──
+//
+// ★ 这一节盯的是一个**真机缺陷**（不是猜的）：
+//   以前 isKnownSession 查的是插件自己**进程内存里的 Map**（service.sessions），
+//   唯一写入点是「本进程里声明过契约 / 跑过工具」。于是**每次 DSH 重启后这张表是空的**
+//   → 状态路由一律 403 session-not-current → 「目标」页签空白 + 按钮「⚠ 无法同步」，
+//   **每次重启必坏**。
+//   现在判定问的是**宿主真实会话表**（agents 服务）与**账本**，
+//   两者都拿不到时才退回旧的内存表。
+//
+// ★ 为什么这一节**真挂载**插件（而不是只测 createStateRouteHandler）：
+//   判定逻辑（宿主会话表 + 账本 + 内存表三选一）在 **src/index.js** 里，
+//   路由是 index.js 注册的 —— 只测注入的替身，测不到真正的判定链。
+//
+// ★ 这一节有命名辅助函数（造假宿主 / 假响应体）：文件头写的「不写命名辅助函数」
+//   是因为**当时那单的 allow 里没有 fn_added**；本单的 allow 含 `fn_added:*`，
+//   所以这些辅助函数**在授权范围内**（图谱 diff 记为 fn_added，由 fn_added:* 覆盖）。
+
+/**
+ * 造一个能挂载本插件、并把状态路由的 handler 抓下来的假宿主。
+ *
+ * @param {any} agentsService 宿主的 agents 服务（可为 null）。
+ * @returns {{ctx: any, captured: any}}
+ */
+const makeHost = (agentsService) => {
+  const captured = { route: null, tools: [], guards: [] };
+  const ctx = {
+    logger: { info() {}, warn() {}, debug() {}, error() {} },
+    provide: () => {},
+    // ★ 宿主的 agents 服务走 reflect 层（与本插件 serviceOf 的口径一致）。
+    reflect: {
+      get(name) {
+        if (name === 'agents') return agentsService ?? null;
+        return undefined;
+      },
+    },
+    inject: (_deps, cb) => {
+      cb({
+        tools: {
+          register: (definition) => { captured.tools.push(definition.name); return () => {}; },
+          guard: (fn) => { captured.guards.push(fn); return () => {}; },
+        },
+        effect: () => {},
+        // ★ 状态路由靠它挂上（webServer 就绪后才注册）。
+        webServer: {
+          register: (definition) => { captured.route = definition; return () => {}; },
+        },
+      });
+    },
+  };
+  return { ctx, captured };
+};
+
+/** 造一个「记录响应」的假响应体。 */
+const makeRes = () => ({
+  statusCode: 0,
+  body: '',
+  end(body) { this.body = body; return this; },
+});
+
+test('★ 回归：重启后内存表为空 —— 账本里认得 → 路由 200（不是 403 session-not-current）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-restart-ledger-'));
+  try {
+    // 重启**之前**上个会话声明过的契约：磁盘上还在，内存里已经没了。
+    fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
+      'sess-restart': [{
+        goalId: 'sess-restart',
+        revision: 1,
+        at: 1700000000000,
+        kind: 'declare',
+        from: null,
+        to: CONTRACT,
+        reason: '重启前声明的目标契约',
+        by: 'model',
+      }],
+    }), 'utf8');
+
+    // 宿主会话表里**没有** sess-restart（只有另一个活着的会话）→ 只能靠账本认。
+    const { ctx, captured } = makeHost({
+      get: (id) => (id === 'sess-live' ? { id: 'sess-live', status: 'running' } : undefined),
+    });
+    const service = await apply(ctx, { stateDir: dir });
+
+    // ★ 这就是「重启」的模拟：本进程没声明过任何契约 → 内存表是空的。
+    assert.equal(service.sessions.size, 0, '内存表必须是空的（模拟重启后的状态）');
+    assert.ok(captured.route, '状态路由要挂上（webServer 就绪后注册）');
+
+    const res = makeRes();
+    await captured.route.handler(
+      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-restart', headers: { host: 'localhost' } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200, '重启后不该再 403 session-not-current');
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.sessionId, 'sess-restart');
+    assert.equal(payload.contract.objective, CONTRACT.objective, '账本里的契约要取得到');
+    assert.equal(payload.revision, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 回归：重启后内存表为空 —— 宿主真实会话表里认得 → 路由 200（账本里没有它）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-restart-host-'));
+  try {
+    const { ctx, captured } = makeHost({
+      get: (id) => (id === 'sess-live' ? { id: 'sess-live', status: 'running' } : undefined),
+    });
+    const service = await apply(ctx, { stateDir: dir });
+
+    assert.equal(service.sessions.size, 0, '内存表必须是空的（模拟重启后的状态）');
+    assert.ok(captured.route, '状态路由要挂上');
+
+    const res = makeRes();
+    await captured.route.handler(
+      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-live', headers: { host: 'localhost' } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200, '宿主会话表里有它就该放行');
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.sessionId, 'sess-live');
+    assert.equal(payload.contract, null, '账本里没有契约就是空契约（不是错误）');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 回归：agents 服务要每次现取（真机缺陷 D —— 挂载之后才出现的会话也要认）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-lazy-agents-'));
+  try {
+    const live = new Map();
+    const { ctx, captured } = makeHost({ get: (id) => live.get(id) });
+    await apply(ctx, { stateDir: dir });
+    assert.ok(captured.route, '状态路由要挂上');
+
+    // ★ 挂载**之后**宿主才出现这个会话 → 判定时现取 → 认得。
+    live.set('sess-late', { id: 'sess-late', status: 'running' });
+    const res = makeRes();
+    await captured.route.handler(
+      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-late', headers: { host: 'localhost' } },
+      res,
+    );
+    assert.equal(res.statusCode, 200, 'agents 服务不能被缓存成挂载那一刻的快照');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 安全：编造的 sessionId（宿主没有、账本也没有）→ 仍然 403 session-not-current', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ghost-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
+      'sess-restart': [{
+        goalId: 'sess-restart',
+        revision: 1,
+        at: 1700000000000,
+        kind: 'declare',
+        from: null,
+        to: CONTRACT,
+        reason: '重启前声明的目标契约',
+        by: 'model',
+      }],
+    }), 'utf8');
+
+    const { ctx, captured } = makeHost({
+      get: (id) => (id === 'sess-live' ? { id: 'sess-live', status: 'running' } : undefined),
+    });
+    const service = await apply(ctx, { stateDir: dir });
+    assert.equal(service.sessions.size, 0, '内存表必须是空的（模拟重启后的状态）');
+
+    const res = makeRes();
+    await captured.route.handler(
+      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-ghost', headers: { host: 'localhost' } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 403, '编造的会话必须拒绝');
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.error, 'session-not-current');
+    assert.equal(payload.contract, undefined, '拒绝时不能回任何契约内容');
+    assert.equal(payload.entries, undefined, '拒绝时不能回任何台账内容');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 安全：宿主没有 agents 服务、账本也没有 → 编造的会话仍然 403', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-no-agents-'));
+  try {
+    const { ctx, captured } = makeHost(null);
+    await apply(ctx, { stateDir: dir });
+    assert.ok(captured.route, '状态路由要挂上');
+
+    const res = makeRes();
+    await captured.route.handler(
+      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-ghost', headers: { host: 'localhost' } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 403, '没有 agents 服务也不能变成「谁都能读」');
+    assert.equal(JSON.parse(res.body).error, 'session-not-current');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── Bug A：桌面桥把来源头都剥掉 → 写路由不该再 403 ──────────────────────────
+//
+// ★ 真机现象：桌面版点「同步目标」→ 按钮变「⚠ 无法同步」。
+//   根因：桌面桥转发写请求时把 **origin 与 referer 都剥掉了** →
+//   老口径「两个头都缺失 → 拒绝」→ 403 cross-origin。
+// ★ 新口径：**Host 是本机回环地址 + 路径在 /api/dsh-goal-guard 下**
+//   → 视为本机可信调用放行；带外部来源头的一律仍拒绝。
+
+test('★ Bug A：写路由四种来源形态逐条钉住（本机可信调用放行 / 外部来源仍拒绝）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-buga-'));
+  try {
+    const ledger = createLedger(memoryLedgerPort());
+    const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+    const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
+    const call = async (sessionId, headers, url = NATIVE_SYNC_ROUTE_PATH) => {
+      let text = '';
+      const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+      await handler({
+        method: 'POST',
+        url,
+        headers,
+        body: JSON.stringify({ sessionId, enabled: true }),
+      }, res);
+      return { status: res.statusCode, body: JSON.parse(text) };
+    };
+
+    // ① 无任何来源头 + Host=127.0.0.1:PORT + 路径在我们自己的前缀下 → 200
+    const local = await call('s-local', { host: '127.0.0.1:55794' });
+    assert.equal(local.status, 200, '本机回环 + 自己的路径 → 放行（桌面桥剥掉来源头的真机形态）');
+    assert.equal(local.body.nativeSync.enabled, true);
+    assert.equal(local.body.nativeSync.source, 'session');
+
+    // ② 带外部 Origin → 403（跨源闸没被拆掉）
+    const evil = await call('s-evil', { host: '127.0.0.1:55794', origin: 'http://evil.example' });
+    assert.equal(evil.status, 403, '外部站点带 Origin → 仍拒绝');
+    assert.equal(evil.body.error, 'cross-origin');
+
+    // ③ Host 头缺失 → 403（不许因为缺头就放行）
+    const noHost = await call('s-nohost', {});
+    assert.equal(noHost.status, 403, 'Host 头缺失 → 仍拒绝');
+    assert.equal(noHost.body.error, 'cross-origin');
+
+    // ④ dsh-app referer → 200（桌面渲染进程来源，老口径不变）
+    const desktop = await call('s-desktop', { host: '127.0.0.1:55794', referer: 'dsh-app://app/index.html' });
+    assert.equal(desktop.status, 200, '桌面渲染进程来源 → 放行');
+
+    // ⑤ Host 不是回环地址（局域网 IP）→ 403（本机兜底只认回环）
+    const lan = await call('s-lan', { host: '192.168.1.20:55794' });
+    assert.equal(lan.status, 403, 'Host 不是回环地址 → 仍拒绝');
+
+    // ⑥ Host 是回环地址但**路径不在**我们自己的前缀下 → 403
+    const other = await call('s-other', { host: '127.0.0.1:55794' }, '/api/dsh-other/thing');
+    assert.equal(other.status, 404, '路径不在本插件前缀下 → 不走本插件的路由（404）');
+
+    // 被拒的三个一个都没写进存储
+    assert.deepEqual(store.get('s-evil'), { enabled: false, source: 'default' });
+    assert.deepEqual(store.get('s-nohost'), { enabled: false, source: 'default' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ Bug A：isLoopbackHost / isTrustedLocalRequest 纯函数逐条钉住', () => {
+  // 回环判定：只认 127.0.0.1 / localhost / [::1]（端口随便带）
+  assert.equal(isLoopbackHost('127.0.0.1:55794'), true);
+  assert.equal(isLoopbackHost('127.0.0.1'), true);
+  assert.equal(isLoopbackHost('localhost:55794'), true);
+  assert.equal(isLoopbackHost('LOCALHOST:80'), true);
+  assert.equal(isLoopbackHost('[::1]:55794'), true);
+  assert.equal(isLoopbackHost('0.0.0.0:55794'), false, '0.0.0.0 不是回环');
+  assert.equal(isLoopbackHost('192.168.1.20:55794'), false);
+  assert.equal(isLoopbackHost('evil.example'), false);
+  assert.equal(isLoopbackHost('127.0.0.1.evil.example:80'), false, '像回环的域名不认');
+  assert.equal(isLoopbackHost(''), false, 'Host 缺失 → 不认');
+  assert.equal(isLoopbackHost(undefined), false);
+
+  // 本机可信调用：回环 Host + 我们的路径
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard/native-sync' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: 'localhost:55794' }, url: '/api/dsh-goal-guard/state' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard/x?y=1' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard-evil/x' }), false, '前缀边界要严');
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/other' }), false);
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' } }), false, '没有路径 → 不认');
+  assert.equal(isTrustedLocalRequest({ headers: {}, url: '/api/dsh-goal-guard/state' }), false, 'Host 缺失 → 不认');
+  assert.equal(isTrustedLocalRequest({ headers: { host: 'evil.example' }, url: '/api/dsh-goal-guard/state' }), false);
+});
+
+test('★ Bug B：写入 session X 后读状态 → nativeSync 是这个会话自己的（enabled / source=session）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-bugb-'));
+  try {
+    const ledger = createLedger(memoryLedgerPort());
+    const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+    const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
+
+    // ① 写入（桌面桥形态：来源头全被剥掉 → 现在也放行）
+    let text = '';
+    const writeRes = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+    await handler({
+      method: 'POST',
+      url: NATIVE_SYNC_ROUTE_PATH,
+      headers: { host: '127.0.0.1:55794' },
+      body: JSON.stringify({ sessionId: 'sess-x', enabled: true }),
+    }, writeRes);
+    assert.equal(writeRes.statusCode, 200, '写入要成功');
+
+    // ② 立刻读状态 → 必须是**这个会话**的开关（以前漏传 sessionId → 读回默认值）
+    text = '';
+    const readRes = { statusCode: 0, end(payload) { text = payload; return this; } };
+    await handler({
+      method: 'GET',
+      url: '/api/dsh-goal-guard/state?sessionId=sess-x',
+      headers: { host: '127.0.0.1:55794' },
+    }, readRes);
+    assert.equal(readRes.statusCode, 200);
+    const payload = JSON.parse(text);
+    assert.equal(payload.nativeSync.enabled, true);
+    assert.equal(payload.nativeSync.source, 'session',
+      '写进去的会话开关必须读得回来（source=session，不是 default）');
+    assert.equal(payload.nativeSync.available, true);
+    // ★ 这个处理器**没接** sync 函数（syncNativeGoal 为空）→ 如实报降级，
+    //   绝不许把「没建成原生目标」说成「已同步」。
+    assert.equal(payload.nativeSync.lastSync.status, 'degraded',
+      '没接同步通道时要如实报降级（不许假称已同步）');
+    assert.equal(payload.nativeSync.lastSync.reason, 'sync-unavailable');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 状态路由 payload：带 sources（主代理 / 子代理 / 未知），并合并相关会话的记录', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's-root', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '主代理声明', by: 'model',
+  });
+  await ledger.append({
+    goalId: 's-child', revision: 1, at: 2000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '子代理声明', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    // 子代理会话被认成「属于主代理」。
+    describeSession: (id) => (id === 's-root'
+      ? { role: 'root', label: '队长', parentLabel: '' }
+      : (id === 's-child'
+        ? { role: 'member', label: 'ui2', parentLabel: '队长' }
+        : { role: 'unknown', label: '', parentLabel: '' })),
+    listRelatedSessions: (id) => (id === 's-root' ? ['s-child'] : []),
+  });
+  let text = '';
+  const res = { statusCode: 0, end(payload) { text = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s-root', headers: { host: 'x' } }, res);
+  assert.equal(res.statusCode, 200);
+  const payload = JSON.parse(text);
+  assert.equal(payload.entries.length, 2, '主代理与子代理的记录都要在台账里');
+  assert.deepEqual(payload.sources['s-root'], { role: 'root', label: '队长', parentLabel: '' });
+  assert.deepEqual(payload.sources['s-child'], { role: 'member', label: 'ui2', parentLabel: '队长' });
+});
+
+test('★ buildSources：形状不对 / 原型链上的键 → 一律降级（不许污染原型）', () => {
+  assert.deepEqual(buildSources(null), {});
+  assert.deepEqual(buildSources('oops'), {});
+  assert.deepEqual(buildSources([]), {});
+  assert.deepEqual(buildSources({ s1: { role: 'root', label: '队长', parentLabel: '' } }), {
+    s1: { role: 'root', label: '队长', parentLabel: '' },
+  });
+  assert.deepEqual(buildSources({ s1: { role: 'wat', label: 1 } }), {
+    s1: { role: 'unknown', label: '', parentLabel: '' },
+  });
+  const polluted = buildSources({ __proto__: { role: 'root' }, s1: { role: 'member', label: 'ui2', parentLabel: '队长' } });
+  assert.equal(Object.getPrototypeOf(polluted), Object.prototype, '原型不许被改');
+  assert.equal(polluted.s1.role, 'member');
+});
+
+test('★ 二审配置写路由：只收 POST、请求体字段在白名单里、值要合法', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const saved = [];
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    updateCriticConfig: (patch) => {
+      saved.push(patch);
+      return { enabled: true, provider: 'deepseek-account', model: patch.model, timeoutMs: 15000, rounds: patch.rounds };
+    },
+  });
+  const call = async (method, body, headers) => {
+    let text = '';
+    const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+    await handler({
+      method,
+      url: CRITIC_CONFIG_ROUTE_PATH,
+      headers: { host: '127.0.0.1:55794', ...headers },
+      body,
+    }, res);
+    return { status: res.statusCode, body: JSON.parse(text) };
+  };
+
+  const ok = await call('POST', JSON.stringify({ model: 'deepseek-flash', rounds: 5 }), {});
+  assert.equal(ok.status, 200, '本机可信调用 → 放行');
+  assert.equal(ok.body.critic.model, 'deepseek-flash');
+  assert.equal(ok.body.critic.rounds, 5);
+  assert.deepEqual(saved, [{
+    provider: '',
+    model: 'deepseek-flash',
+    reasoningEffort: '',
+    fallback: null,
+    rounds: 5,
+  }]);
+
+  const get = await call('GET', undefined, {});
+  assert.equal(get.status, 405, '只收 POST');
+
+  const evil = await call('POST', JSON.stringify({ model: 'x', rounds: 1 }), { origin: 'http://evil.example' });
+  assert.equal(evil.status, 403, '外部来源 → 仍拒绝');
+
+  const extra = await call('POST', JSON.stringify({ model: 'x', rounds: 1, extra: 1 }), {});
+  assert.equal(extra.status, 400, '多余字段 → 400');
+
+  const badRounds = await call('POST', JSON.stringify({ model: 'x', rounds: 0 }), {});
+  assert.equal(badRounds.status, 400, '轮数非法 → 400');
+
+  // 纯函数口径
+  assert.equal(parseCriticConfigRequestBody(JSON.stringify({ model: 'm', rounds: 3 })).ok, true);
+  assert.equal(parseCriticConfigRequestBody(JSON.stringify({ model: '', rounds: 3 })).ok, false);
+  assert.equal(parseCriticConfigRequestBody(JSON.stringify({ model: 'm', rounds: 1.5 })).ok, false);
+  assert.equal(parseCriticConfigRequestBody(JSON.stringify({ model: 'm' })).ok, false);
+  assert.equal(parseCriticConfigRequestBody('nope').ok, false);
+});
+
+test('★ 二审配置写路由：新的三件套 + 兜底都认（旧的只传 model/rounds 也照样能用）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const saved = [];
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    updateCriticConfig: (patch) => {
+      saved.push(patch);
+      return { enabled: true, ...patch };
+    },
+  });
+  const res = { statusCode: 0, setHeader() {}, end(payload) { this.payload = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: CRITIC_CONFIG_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({
+      provider: 'deepseek-account',
+      model: 'deepseek-flash',
+      reasoningEffort: 'high',
+      fallback: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: '' },
+      rounds: 5,
+    }),
+  }, res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(saved[0], {
+    provider: 'deepseek-account',
+    model: 'deepseek-flash',
+    reasoningEffort: 'high',
+    fallback: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: '' },
+    rounds: 5,
+  });
+  // 兜底里塞了不认识字段 → 400。
+  const bad = { statusCode: 0, setHeader() {}, end() {} };
+  await handler({
+    method: 'POST',
+    url: CRITIC_CONFIG_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({ model: 'm', rounds: 3, fallback: { nope: 1 } }),
+  }, bad);
+  assert.equal(bad.statusCode, 400, '兜底里的野字段 → 400');
+});
+
+test('★ 模型清单路由：读得到就回清单；读不到就回空清单 + error（200，不抛）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const call = async (modelCatalog, method = 'POST') => {
+    let text = '';
+    const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+    await handler({
+      method,
+      url: MODEL_CATALOG_ROUTE_PATH,
+      headers: { host: '127.0.0.1:55794' },
+    }, res);
+    return { status: res.statusCode, body: JSON.parse(text) };
+  };
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    modelCatalog: async () => ({
+      providers: [{
+        id: 'deepseek-account',
+        models: [{
+          id: 'deepseek-flash',
+          name: 'DeepSeek Flash',
+          efforts: [{ id: 'low', name: '低' }],
+          defaultEffort: 'low',
+        }],
+      }],
+    }),
+  });
+  const ok = await call();
+  assert.equal(ok.status, 200, '清单读得到 → 200');
+  assert.equal(ok.body.providers.length, 1);
+  assert.equal(ok.body.providers[0].id, 'deepseek-account');
+  assert.deepEqual(ok.body.providers[0].models[0].efforts, [{ id: 'low', name: '低' }]);
+  assert.equal(ok.body.providers[0].models[0].defaultEffort, 'low');
+
+  // ctx.llm 不可用（抛错）→ 200 + 空清单 + error=llm-unavailable（**不 500、不抛**）。
+  const broken = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    modelCatalog: async () => { throw new Error('没有 llm 服务'); },
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+  await broken({ method: 'POST', url: MODEL_CATALOG_ROUTE_PATH, headers: { host: '127.0.0.1:55794' } }, res);
+  assert.equal(res.statusCode, 200, '读不到清单也回 200');
+  const payload = JSON.parse(text);
+  assert.deepEqual(payload.providers, []);
+  assert.equal(payload.error, 'llm-unavailable');
+
+  // 清单规整函数：形状不对 → 空清单 + error。
+  assert.deepEqual(buildModelCatalogPayload(null), { ok: true, providers: [], error: 'llm-unavailable' });
+  assert.deepEqual(buildModelCatalogPayload({ providers: 'x' }), { ok: true, providers: [], error: 'llm-unavailable' });
+  assert.deepEqual(emptyModelCatalogPayload(), { ok: true, providers: [], error: 'llm-unavailable' });
+});
+
+test('★ 读模型清单：listProviders / listModels / resolveModelInfo 三次都接线；某个模型查不到元数据也照样列出来', async () => {
+  const calls = [];
+  const catalog = await readModelCatalogFrom({
+    listProviders: () => {
+      calls.push('listProviders');
+      return [{ id: 'p1' }];
+    },
+    listModels: async (providerId) => {
+      calls.push(`listModels:${providerId}`);
+      return [{ id: 'm1', name: 'M1' }, { id: 'm2' }];
+    },
+    resolveModelInfo: async (providerId, modelId) => {
+      calls.push(`resolveModelInfo:${providerId}/${modelId}`);
+      if (modelId === 'm2') throw new Error('查不到元数据');
+      return { reasoning: { efforts: [{ id: 'high', name: '高' }], defaultEffort: 'high' } };
+    },
+  });
+  assert.deepEqual(calls, [
+    'listProviders',
+    'listModels:p1',
+    'resolveModelInfo:p1/m1',
+    'resolveModelInfo:p1/m2',
+  ]);
+  assert.equal(catalog.providers.length, 1);
+  assert.equal(catalog.providers[0].models.length, 2, '查不到元数据的模型**照样列出来**');
+  assert.deepEqual(catalog.providers[0].models[0].efforts, [{ id: 'high', name: '高' }]);
+  assert.equal(catalog.providers[0].models[0].defaultEffort, 'high');
+  assert.deepEqual(catalog.providers[0].models[1].efforts, []);
+  assert.equal(catalog.providers[0].models[1].defaultEffort, undefined, '没有默认强度就不写这个字段');
+  // 宿主没有 llm 服务 → 抛错（由调用方降级成空清单）。
+  await assert.rejects(() => readModelCatalogFrom(null), /llm/);
+});
+
+test('★ 二审配置落盘：旧配置读得到；保存后升级成四类字段', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-critic-'));
+  try {
+    // 旧形状：只有 enabled/provider/model/timeoutMs/rounds。
+    fs.writeFileSync(path.join(dir, 'critic-config.json'), JSON.stringify({
+      enabled: true,
+      provider: 'deepseek-account',
+      model: 'deepseek-flash',
+      timeoutMs: 15000,
+      rounds: 10,
+    }), 'utf8');
+    const legacy = readCriticOverride(dir);
+    assert.equal(legacy.model, 'deepseek-flash', '旧配置照样读得到');
+    assert.equal(legacy.rounds, 10);
+    assert.equal(legacy.reasoningEffort, undefined, '旧配置没有强度这一项');
+
+    // 保存 → 升级成新形状（服务商 / 模型 / 思考强度 / 兜底 / 轮数）。
+    assert.equal(writeCriticOverride(dir, {
+      provider: 'deepseek-account',
+      model: 'deepseek-flash',
+      reasoningEffort: 'high',
+      fallback: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: '' },
+      rounds: 10,
+    }), true);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'critic-config.json'), 'utf8'));
+    assert.deepEqual(saved, {
+      provider: 'deepseek-account',
+      model: 'deepseek-flash',
+      reasoningEffort: 'high',
+      fallback: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: '' },
+      rounds: 10,
+    });
+    const reread = readCriticOverride(dir);
+    assert.equal(reread.reasoningEffort, 'high');
+    assert.equal(reread.fallback.model, 'deepseek-chat');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── 开关打开即建原生目标（用户真机反馈的那一条） ──────────────────────────────
+//
+// ★ 用户原话：「我点了同步目标，它就直接显示已同步，它不会挂一个 DSH 原生的目标横幅出来，
+//   正常，我们的期望不是点了之后，DSH 原生的目标横幅就会显示我们的目标选项卡里面的目标吗」
+//
+// ★ 根因：写路由以前**只写开关**（native-sync.json），没有任何人去建原生目标 ——
+//   真正建/改原生目标的 `nativeSync.sync(...)` 只在 goal_declare 工具里被调用过。
+//   现在写路由接上了它：用**这个会话账本里的 objective** 建/改原生目标，
+//   并把**真实结果**（syncStatus / syncReason / syncMessage）回给面板。
+
+test('★ 写路由：开关打开 → 真的建原生目标（create 调 1 次，objective = 账本里的原文；响应带 syncStatus）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const calls = { create: 0, edit: 0, resume: 0, clear: 0, pause: 0, complete: 0 };
+  const createdObjectives = [];
+  const goals = {
+    goal: null,
+    get() { return this.goal; },
+    create(agent, payload) {
+      calls.create += 1;
+      createdObjectives.push(payload?.objective ?? '');
+      this.goal = {
+        id: 'g1', phase: 'active', objective: payload?.objective ?? '',
+        revision: 1, roundsStarted: 0, activation: 'armed',
+      };
+      return this.goal;
+    },
+    edit(agent, ref, payload) {
+      calls.edit += 1;
+      this.goal = {
+        ...(this.goal ?? {}), objective: payload?.objective ?? '',
+        revision: (this.goal?.revision ?? 0) + 1,
+      };
+      return this.goal;
+    },
+    resume(agent, ref) {
+      calls.resume += 1;
+      this.goal = { ...(this.goal ?? {}), phase: 'active' };
+      return this.goal;
+    },
+    clear() { calls.clear += 1; },
+    pause() { calls.pause += 1; },
+    complete() { calls.complete += 1; },
+  };
+  const agents = {
+    get(id) { return id === 's1' ? { id: 's1' } : null; },
+    roots() { return [{ id: 's1' }]; },
+  };
+  const nativeSync = createNativeGoalSync({
+    goals,
+    agents,
+    logger: { warn() {}, debug() {}, info() {} },
+    enabled: false,
+    sessionEnabled: (id) => {
+      const state = store.get(id);
+      return state.source === 'session' ? state.enabled : null;
+    },
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    syncStore: store,
+    syncNativeGoal: (arg) => nativeSync.sync(arg),
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: NATIVE_SYNC_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({ sessionId: 's1', enabled: true }),
+  }, res);
+  const body = JSON.parse(text);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(calls.create, 1, '开关打开 → 真的建一次原生目标（不是只写开关）');
+  assert.deepEqual(createdObjectives, [CONTRACT.objective], '建目标用的就是账本里的 objective 原文');
+  assert.equal(body.syncStatus, 'created', '响应要带上这次同步的真实结果');
+  assert.equal(body.syncReason, '');
+  assert.match(body.syncMessage, /已同步到原生目标/);
+  assert.equal(body.nativeSync.enabled, true);
+});
+
+test('★ 写路由：账本里没有目标契约 → 不许建空目标（create 调 0 次，如实说「还没声明目标」）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const calls = { create: 0, edit: 0, resume: 0, clear: 0, pause: 0, complete: 0 };
+  const goals = {
+    goal: null,
+    get() { return this.goal; },
+    create() { calls.create += 1; },
+    edit() { calls.edit += 1; },
+    resume() { calls.resume += 1; },
+    clear() { calls.clear += 1; },
+    pause() { calls.pause += 1; },
+    complete() { calls.complete += 1; },
+  };
+  const agents = {
+    get(id) { return id === 's1' ? { id: 's1' } : null; },
+    roots() { return [{ id: 's1' }]; },
+  };
+  const nativeSync = createNativeGoalSync({
+    goals,
+    agents,
+    logger: { warn() {}, debug() {}, info() {} },
+    enabled: false,
+    sessionEnabled: (id) => {
+      const state = store.get(id);
+      return state.source === 'session' ? state.enabled : null;
+    },
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    syncStore: store,
+    syncNativeGoal: (arg) => nativeSync.sync(arg),
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: NATIVE_SYNC_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({ sessionId: 's1', enabled: true }),
+  }, res);
+  const body = JSON.parse(text);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(calls.create, 0, '没有目标契约 → 不许造空目标');
+  assert.equal(calls.edit, 0);
+  assert.equal(body.syncStatus, 'skipped');
+  assert.equal(body.syncReason, 'no-contract');
+  assert.equal(body.syncMessage, '还没声明目标，无法同步', '要如实说明「还没声明目标」');
+  assert.equal(body.nativeSync.enabled, true, '开关本身还是写成功了');
+});
+
+test('★ 写路由：开关关闭 → 只关开关（clear / pause / complete 各 0 次，不删也不暂停）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const calls = { create: 0, edit: 0, resume: 0, clear: 0, pause: 0, complete: 0 };
+  const goals = {
+    goal: null,
+    get() { return this.goal; },
+    create(agent, payload) {
+      calls.create += 1;
+      this.goal = {
+        id: 'g1', phase: 'active', objective: payload?.objective ?? '',
+        revision: 1, roundsStarted: 0, activation: 'armed',
+      };
+      return this.goal;
+    },
+    edit() { calls.edit += 1; },
+    resume() { calls.resume += 1; },
+    clear() { calls.clear += 1; },
+    pause() { calls.pause += 1; },
+    complete() { calls.complete += 1; },
+  };
+  const agents = {
+    get(id) { return id === 's1' ? { id: 's1' } : null; },
+    roots() { return [{ id: 's1' }]; },
+  };
+  const nativeSync = createNativeGoalSync({
+    goals,
+    agents,
+    logger: { warn() {}, debug() {}, info() {} },
+    enabled: false,
+    sessionEnabled: (id) => {
+      const state = store.get(id);
+      return state.source === 'session' ? state.enabled : null;
+    },
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    syncStore: store,
+    syncNativeGoal: (arg) => nativeSync.sync(arg),
+  });
+  const call = async (enabled) => {
+    let text = '';
+    const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+    await handler({
+      method: 'POST',
+      url: NATIVE_SYNC_ROUTE_PATH,
+      headers: { host: '127.0.0.1:55794' },
+      body: JSON.stringify({ sessionId: 's1', enabled }),
+    }, res);
+    return { status: res.statusCode, body: JSON.parse(text) };
+  };
+
+  const on = await call(true);
+  assert.equal(on.status, 200);
+  assert.equal(calls.create, 1, '先打开 → 建一个原生目标');
+  const before = { ...calls };
+
+  const off = await call(false);
+  assert.equal(off.status, 200);
+  assert.equal(off.body.nativeSync.enabled, false, '开关确实关了');
+  assert.equal(off.body.syncStatus, 'disabled');
+  assert.equal(calls.clear, 0, '关同步**不许**删除已有原生目标');
+  assert.equal(calls.pause, 0, '关同步**不许**暂停已有原生目标');
+  assert.equal(calls.complete, 0, '关同步**不许**完成已有原生目标');
+  assert.equal(calls.create, before.create, '关开关这一次不许再建 / 改原生目标');
+  assert.equal(calls.edit, before.edit);
+  assert.equal(calls.resume, before.resume);
+});
+
+test('★ 写路由：sync 抛错 → 开关照常写成功，但响应标 degraded + 原因（不许假称已同步）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    syncStore: store,
+    syncNativeGoal: async () => { throw new Error('原生目标服务炸了'); },
+    logger: { warn() {}, debug() {} },
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: NATIVE_SYNC_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({ sessionId: 's1', enabled: true }),
+  }, res);
+  const body = JSON.parse(text);
+
+  assert.equal(res.statusCode, 200, '写开关照常成功（失败不许连累开关写入）');
+  assert.equal(body.nativeSync.enabled, true, '开关确实写进去了');
+  assert.equal(body.syncStatus, 'degraded');
+  assert.match(body.syncMessage, /原生目标联动降级/, '要如实说降级');
+  assert.match(body.syncMessage, /原生目标服务炸了/, '降级要把原因带出来');
+});
+
+test('★ 写路由：宿主没有 goals 服务 → 降级 + 原因（开关照常写成功）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const nativeSync = createNativeGoalSync({
+    goals: () => null,
+    agents: () => null,
+    logger: { warn() {}, debug() {}, info() {} },
+    enabled: false,
+    sessionEnabled: (id) => {
+      const state = store.get(id);
+      return state.source === 'session' ? state.enabled : null;
+    },
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    syncStore: store,
+    syncNativeGoal: (arg) => nativeSync.sync(arg),
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: NATIVE_SYNC_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({ sessionId: 's1', enabled: true }),
+  }, res);
+  const body = JSON.parse(text);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(body.nativeSync.enabled, true);
+  assert.equal(body.syncStatus, 'degraded');
+  assert.match(body.syncMessage, /goals 服务/, '要如实说「宿主没有 goals 服务」');
+});
+
+test('★ 写路由：子代理会话 → 如实跳过（skipped / not-root-agent），不建原生目标', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's2', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '子代理声明目标契约', by: 'model',
+  });
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const calls = { create: 0 };
+  const goals = {
+    goal: null,
+    get() { return this.goal; },
+    create() { calls.create += 1; },
+  };
+  const agents = {
+    // ★ s2 不在 roots 里 → 它是子代理会话（用户拍板：只主会话建原生目标）。
+    get(id) { return id === 's2' ? { id: 's2' } : null; },
+    roots() { return [{ id: 's1' }]; },
+  };
+  const nativeSync = createNativeGoalSync({
+    goals,
+    agents,
+    logger: { warn() {}, debug() {}, info() {} },
+    enabled: false,
+    sessionEnabled: (id) => {
+      const state = store.get(id);
+      return state.source === 'session' ? state.enabled : null;
+    },
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    syncStore: store,
+    syncNativeGoal: (arg) => nativeSync.sync(arg),
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: NATIVE_SYNC_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({ sessionId: 's2', enabled: true }),
+  }, res);
+  const body = JSON.parse(text);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(calls.create, 0, '子代理会话不建原生目标');
+  assert.equal(body.syncStatus, 'skipped');
+  assert.equal(body.syncReason, 'not-root-agent');
+  assert.equal(body.syncMessage, '子代理会话不建原生目标');
+});
+
+test('★ 建好目标后：下一次读状态就能读到刚建的原生目标（phase / objective / revision）', async () => {
+  const dir = tempStateDir();
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
+  const goals = {
+    goal: null,
+    get() { return this.goal; },
+    create(agent, payload) {
+      this.goal = {
+        id: 'g1', phase: 'active', objective: payload?.objective ?? '',
+        revision: 1, roundsStarted: 0, activation: 'armed',
+      };
+      return this.goal;
+    },
+  };
+  const agents = {
+    get(id) { return id === 's1' ? { id: 's1' } : null; },
+    roots() { return [{ id: 's1' }]; },
+  };
+  const nativeSync = createNativeGoalSync({
+    goals,
+    agents,
+    logger: { warn() {}, debug() {}, info() {} },
+    enabled: false,
+    sessionEnabled: (id) => {
+      const state = store.get(id);
+      return state.source === 'session' ? state.enabled : null;
+    },
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    syncStore: store,
+    syncNativeGoal: (arg) => nativeSync.sync(arg),
+    nativeGoalState: (sessionId, objective) => nativeSync.readState({ agentId: sessionId, objective }),
+  });
+  let text = '';
+  const writeRes = { statusCode: 0, setHeader() {}, end(payload) { text = payload; return this; } };
+  await handler({
+    method: 'POST',
+    url: NATIVE_SYNC_ROUTE_PATH,
+    headers: { host: '127.0.0.1:55794' },
+    body: JSON.stringify({ sessionId: 's1', enabled: true }),
+  }, writeRes);
+  assert.equal(writeRes.statusCode, 200);
+  assert.equal(JSON.parse(text).syncStatus, 'created');
+
+  text = '';
+  const readRes = { statusCode: 0, end(payload) { text = payload; return this; } };
+  await handler({
+    method: 'GET',
+    url: '/api/dsh-goal-guard/state?sessionId=s1',
+    headers: { host: '127.0.0.1:55794' },
+  }, readRes);
+  const payload = JSON.parse(text);
+  assert.equal(readRes.statusCode, 200);
+  assert.ok(payload.nativeGoal, '重读状态要能读到刚建的原生目标');
+  assert.equal(payload.nativeGoal.phase, 'active');
+  assert.equal(payload.nativeGoal.objective, CONTRACT.objective);
+  assert.equal(payload.nativeGoal.revision, 1);
+  assert.equal(payload.nativeSync.lastSync, null, '建成了 → 没有失败理由要透出');
+});
+
+// ── 看板目标状态（active / complete / paused）与反向同步 ─────────────────────
+//
+// ★ 用户原话：「如果目标是完结了呢？也应该同步过来才对吧？」
+//   原生目标那边 complete / paused / blocked 时，看板显示的状态要跟着变
+//   （**不许继续显示「驱动已开」**），但账本里的记录一个字都不改。
+
+test('★ buildGoalStatus：账本状态为准；原生侧 complete/paused/blocked 反向同步（账本不被覆盖）', () => {
+  // 账本是进行中、原生侧已完成 → 看板显示「已完成」，但 boardState 仍原样带着。
+  const nativeDone = buildGoalStatus({ boardState: 'active', nativeState: 'complete' });
+  assert.equal(nativeDone.state, 'complete', '原生侧完成了 → 看板显示已完成');
+  assert.equal(nativeDone.boardState, 'active', '账本状态不被覆盖');
+  assert.equal(nativeDone.nativeState, 'complete');
+  assert.equal(nativeDone.source, 'native');
+
+  // 原生侧暂停 / 阻塞 → 看板显示「已暂停」。
+  assert.equal(buildGoalStatus({ boardState: 'active', nativeState: 'paused' }).state, 'paused');
+  assert.equal(buildGoalStatus({ boardState: 'active', nativeState: 'blocked' }).state, 'paused');
+
+  // 账本已完成 → 以账本为准（即使原生侧还在 active，也不许显示进行中）。
+  const boardDone = buildGoalStatus({ boardState: 'complete', nativeState: 'active', at: 1000, reason: '做完了' });
+  assert.equal(boardDone.state, 'complete');
+  assert.equal(boardDone.source, 'ledger');
+  assert.equal(boardDone.at, 1000);
+  assert.equal(boardDone.reason, '做完了');
+
+  // 形状不对 / 白名单外的值 → 降级成「进行中」，**不许炸**。
+  assert.equal(buildGoalStatus(null).state, 'active');
+  assert.equal(buildGoalStatus('oops').state, 'active');
+  assert.equal(buildGoalStatus({ boardState: 'weird' }).state, 'active');
+  assert.equal(buildGoalStatus({ boardState: 'complete', nativeState: 'weird' }).nativeState, '');
+  assert.equal(buildGoalStatus({}).by, 'unknown', '来源拿不到就是 unknown（不许瞎猜）');
+});
+
+test('★ 状态路由 payload：带 goalStatus（账本归约 + 原生侧反向同步）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model', state: 'active',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    // ★ 原生目标那边**已经完成**了。
+    nativeGoalState: () => ({ phase: 'complete', roundsStarted: 7, activation: 'disarmed', mismatch: false }),
+  });
+  let body = '';
+  const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  assert.equal(res.statusCode, 200);
+  const payload = JSON.parse(body);
+  assert.ok(payload.goalStatus, 'payload 里要带看板目标状态');
+  assert.equal(payload.goalStatus.state, 'complete', '原生 phase=complete → 看板状态是已完成');
+  assert.equal(payload.goalStatus.nativeState, 'complete');
+  assert.equal(payload.goalStatus.boardState, 'active', '账本状态不被覆盖');
+});
+
+test('★ 状态路由：账本里标了完成 → 看板状态已完成，带完成时刻与原因', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model', state: 'active',
+  });
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 2500, kind: 'complete', from: CONTRACT, to: CONTRACT,
+    reason: '面板做完了，验收通过', by: 'root', state: 'complete',
+  });
+  const handler = createStateRouteHandler({ ledger, isKnownSession: () => true });
+  let body = '';
+  const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  assert.equal(res.statusCode, 200);
+  const payload = JSON.parse(body);
+  assert.equal(payload.goalStatus.state, 'complete');
+  assert.equal(payload.goalStatus.at, 2500, '要带完成时刻');
+  assert.equal(payload.goalStatus.reason, '面板做完了，验收通过', '要带完成原因');
+  assert.equal(payload.goalStatus.by, 'root');
+  assert.equal(payload.goalStatus.source, 'ledger');
+});
+
+test('★ 状态路由：还没声明目标的会话 → 状态是进行中（不是空白、不是已完成）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const handler = createStateRouteHandler({ ledger, isKnownSession: () => true });
+  let body = '';
+  const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  assert.equal(res.statusCode, 200);
+  const payload = JSON.parse(body);
+  assert.equal(payload.goalStatus.state, 'active');
+  assert.equal(payload.goalStatus.at, null);
+  assert.equal(payload.goalStatus.reason, '');
+});
+

@@ -1,0 +1,1900 @@
+/**
+ * 「欠账清单」的核心数据模型与自动检查项。
+ *
+ * ★ 这个模块**不依赖账本**（不 import ledger.js）：它只认「账本条目」这种
+ *   普通对象，所以账本那边反过来 import 它 —— 依赖只有一个方向，不会绕圈。
+ *
+ * ── 四类欠账（白名单，别处一律从这里派生） ─────────────────────────────────
+ *   - `promise`（承诺）：说过要做、还没做的那件事（"我一会儿把 README 补上"）。
+ *   - `owed`（欠交付）：答应别人的交付物（"周三前给你那版方案"）。
+ *   - `loose-end`（尾巴）：没收口的零碎（"那个开关还没调回来"、"CI 还红着"）。
+ *   - `temp-file`（临时文件）：本会话写出来、还没收拾的临时物。
+ *
+ * ── 三条硬规矩 ─────────────────────────────────────────────────────────────
+ *   1. **证据必填**：欠账必须有可核对的位置（路径 / 命令 / 链接），没有就不记。
+ *   2. **临时文件只认本会话**：只收「本会话工具调用里出现过的写入路径」，
+ *      绝不扫描、绝不列别的会话或用户自己的文件；删除仍由用户确认。
+ *   3. **账本只追加**：欠账的每一次变化都落一条账本条目，状态是**算出来的**。
+ *
+ * ── 五个客观自动检查项 ─────────────────────────────────────────────────────
+ *   每项都只按**真实状态**判定，且每项都能给出**可核对的路径或命令**：
+ *     ① `git-dirty`     git 有未提交改动        → `git status --porcelain`
+ *     ② `git-unpushed`  已提交未 push          → `git log --branches --not --remotes --oneline`
+ *     ③ `version-bumped`版本变了但没发版记录    → `package.json` + `git tag --list`
+ *     ④ `temp-leftover` 本会话写过的临时路径还在 → 该路径本身
+ *     ⑤ `tool-failed`   最近有失败的工具调用    → `tools/result` 的 isError
+ *
+ * @module dsh-goal-guard/debts
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * 四类欠账（**白名单**：白名单外的值一律丢弃，不许瞎显示）。
+ *
+ * ★ 为什么是常量而不是散落的字符串：面板、工具参数、账本归约、注入简报
+ *   四处都要用同一份 —— 写散了就迟早对不上（对不上的后果是「模型记了一条，
+ *   面板看不到，拦的时候又报不出来」）。
+ */
+export const DEBT_KINDS = Object.freeze(['promise', 'owed', 'loose-end', 'temp-file']);
+
+/**
+ * 欠账的三个状态。
+ *
+ * - `open`：欠着（默认）。
+ * - `doing`：已经在做了。
+ * - `done`：清掉了。
+ */
+export const DEBT_STATES = Object.freeze(['open', 'doing', 'done']);
+
+/**
+ * `goal_settle` 的**清账动作**（白名单）。
+ *
+ * - `done`：清掉了。
+ * - `doing`：标记为「在做了」。
+ * - `reopen`：**撤销**清账（重新打开）。
+ * - `waive`：**豁免**（「我认了，保留」）—— 用户/模型明确表示这条不用再追了。
+ *   ★ 豁免会**留痕**（谁、什么时候、为什么都进账本），并且**可以撤销**
+ *   （`reopen` 把它重新打开）。临时文件类欠账有了这条出口 ——
+ *   不必非得删掉文件才能过闸。
+ */
+export const DEBT_SETTLE_ACTIONS = Object.freeze(['done', 'doing', 'reopen', 'waive']);
+
+/**
+ * 豁免（waive）时**必须写清的理由**的最少字数。
+ *
+ * ★ 豁免是「我认了」的表态 —— 没有理由的豁免等于凭空消失一条账。
+ */
+export const DEBT_WAIVE_REASON_MIN = 4;
+
+/** 欠账类型的**中文标签**（面板与注入简报共用）。 */
+export const DEBT_KIND_LABELS = Object.freeze({
+    promise: '承诺',
+    owed: '欠交付',
+    'loose-end': '尾巴',
+    'temp-file': '临时文件',
+});
+
+/**
+ * 每条欠账的**来源标签**（面板上要能看出「这条是谁记的」）。
+ *
+ * - `auto`：机器自动检查发现的 → 显示**那项检查的中文名**。
+ * - `model`：模型记的 → 「我记的」。
+ * - `panel`：用户在面板上加的 → 「我加的」。
+ */
+export const DEBT_SOURCE_LABELS = Object.freeze({
+    model: '我记的',
+    panel: '我加的',
+});
+
+/**
+ * 账本里「欠账事件」的条目类型（**白名单**）。
+ *
+ * ★ `archive-blocked` / `complete-blocked`：两个**出口被拦**的留痕
+ *   （归档被拦 / 标完成被拒）—— 它们不是欠账（不进未清清单），
+ *   但必须**在面板上看得见**（用户要知道「刚才为什么没关掉」）。
+ */
+export const LEDGER_DEBT_KINDS = Object.freeze([
+    'owe', 'settle', 'archive-blocked', 'complete-blocked', 'brief',
+]);
+
+/** 五个自动检查项的 id（**白名单**：面板与注入简报都按这份渲染）。 */
+export const AUTO_CHECK_IDS = Object.freeze([
+    'git-dirty',
+    'git-unpushed',
+    'version-bumped',
+    'temp-leftover',
+    'tool-failed-broken',
+]);
+
+/** 自动检查项的中文名。 */
+export const AUTO_CHECK_LABELS = Object.freeze({
+    'git-dirty': 'git 有未提交改动',
+    'git-unpushed': '已提交未 push',
+    'version-bumped': '版本变了但没发版记录',
+    'temp-leftover': '本会话写过的临时路径仍存在',
+    'tool-failed': '最近有失败的工具调用',
+    'tool-failed-broken': '这个工具可能坏了',
+});
+
+/** 欠了多久开始**标黄**（24 小时）。 */
+export const DEBT_AGE_WARN_MS = 24 * 60 * 60 * 1000;
+
+/** 欠了多久开始**标红**（72 小时）。 */
+export const DEBT_AGE_ERROR_MS = 72 * 60 * 60 * 1000;
+
+/** 欠账内容的最大长度（截断用；证据另算）。 */
+export const DEBT_CONTENT_MAX = 400;
+
+/** 证据的最大长度（截断用）。 */
+export const DEBT_EVIDENCE_MAX = 400;
+
+/** `check`（哪个自动检查项发现的）的最大长度（截断用）。 */
+export const DEBT_CHECK_MAX = 64;
+
+/**
+ * 这个值是不是认识的欠账类型。
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isDebtKind(value) {
+    return DEBT_KINDS.includes(value);
+}
+
+/**
+ * 这个值是不是认识的欠账状态。
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isDebtState(value) {
+    return DEBT_STATES.includes(value);
+}
+
+/**
+ * 这个值是不是认识的清账动作。
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isSettleAction(value) {
+    return DEBT_SETTLE_ACTIONS.includes(value);
+}
+
+/**
+ * 生成一条欠账的 id（**确定性**：同一会话里序号 + 时刻 → 可复算、可断言）。
+ *
+ * @param {number} seq 本会话已有多少条欠账（从 1 开始）。
+ * @param {number} at 记录时刻（epoch 毫秒）。
+ * @returns {string}
+ */
+export function makeDebtId(seq, at) {
+    const n = Number.isFinite(Number(seq)) && Number(seq) > 0 ? Math.floor(Number(seq)) : 1;
+    const stamp = Number.isFinite(Number(at)) && Number(at) > 0 ? Math.floor(Number(at)) : 0;
+    return `d${n}-${stamp.toString(36)}`;
+}
+
+/**
+ * 归一化一条欠账的输入（**非法就抛错**，由调用方转成可读中文）。
+ *
+ * ★ 三条校验都在这里收口：类型必须在白名单里、内容不能空、**证据不能空**
+ *   （证据必填 —— 没有可核对的位置就不算一条欠账）。
+ *
+ * @param {any} input 原始输入。
+ * @returns {{type: string, content: string, evidence: string, dueHint: string}}
+ */
+export function normalizeDebtInput(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('欠账必须是一个对象');
+    }
+    const type = String(input.type ?? '');
+    if (!isDebtKind(type)) {
+        throw new Error(`欠账类型必须是 ${DEBT_KINDS.join(' / ')}`);
+    }
+    const content = typeof input.content === 'string' ? input.content.trim() : '';
+    if (content === '') {
+        throw new Error('欠账内容不能为空');
+    }
+    const evidence = typeof input.evidence === 'string' ? input.evidence.trim() : '';
+    if (evidence === '') {
+        throw new Error('证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接）');
+    }
+    const dueHint = typeof input.dueHint === 'string' ? input.dueHint.trim() : '';
+    // ★ `check` = 「这条欠账是哪个自动检查项发现的」（模型自己记的欠账留空）。
+    //   它是**去重键的一半**：不落盘的话，自动检查每轮都会把同一条再记一遍。
+    const check = typeof input.check === 'string' ? input.check.trim() : '';
+    return {
+        type,
+        content: content.slice(0, DEBT_CONTENT_MAX),
+        evidence: evidence.slice(0, DEBT_EVIDENCE_MAX),
+        dueHint: dueHint.slice(0, 120),
+        check: check.slice(0, DEBT_CHECK_MAX),
+    };
+}
+
+/**
+ * 归约账本条目 → 欠账清单（**纯函数**：只读，不改任何东西）。
+ *
+ * ★ 口径与目标状态的归约一模一样：**事件流归约** —— 最后一条说了算，
+ *   历史条目一个字都不改（账本是 append-only，状态是**算出来的**）。
+ *
+ *   - `owe`      → 新建一条欠账（同一 id 再记一条 = 改状态，不新建）。
+ *   - `settle`   → 按 id 改状态（done / doing / reopen）。
+ *   - 其余 kind  → **一律忽略**（目标契约那套事件不许混进欠账清单）。
+ *
+ * @param {any[]} entries 账本条目（正序）。
+ * @returns {Array<{id: string, type: string, content: string, evidence: string, dueHint: string, status: string, at: number, settledAt: number|null, settleHow: string, source: string, check: string}>}
+ */
+export function reduceDebts(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    /** @type {Map<string, any>} */
+    const map = new Map();
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        const kind = String(entry.kind ?? '');
+        const debt = entry.debt && typeof entry.debt === 'object' && !Array.isArray(entry.debt)
+            ? entry.debt
+            : null;
+        if (!debt) continue;
+        const id = typeof debt.id === 'string' ? debt.id.trim() : '';
+        if (id === '') continue;
+        if (kind === 'owe') {
+            const type = isDebtKind(debt.type) ? debt.type : '';
+            if (type === '') continue;
+            const existing = map.get(id);
+            if (existing) {
+                // 同一个 id 再记一条 = **改状态**（不改内容，不改原始时刻）。
+                const status = isDebtState(debt.status) ? debt.status : existing.status;
+                existing.status = status;
+                continue;
+            }
+            map.set(id, {
+                id,
+                type,
+                content: typeof debt.content === 'string' ? debt.content : '',
+                evidence: typeof debt.evidence === 'string' ? debt.evidence : '',
+                dueHint: typeof debt.dueHint === 'string' ? debt.dueHint : '',
+                status: isDebtState(debt.status) ? debt.status : 'open',
+                at: Number(entry.at) || 0,
+                settledAt: null,
+                settleHow: '',
+                // ★ 谁结清的（用户 / 模型 / 自动）：账本条目上的 `by` ——
+                //   面板上点的 = user，模型调 goal_settle 的 = model，自动发现的 = auto。
+                settledBy: '',
+                // ★ 结清/豁免时**用户写的理由**（没写就是空串 —— 不编一句假理由）。
+                settleReason: '',
+                source: typeof debt.source === 'string' && debt.source !== '' ? debt.source : 'model',
+                check: typeof debt.check === 'string' ? debt.check : '',
+                // ★ 检索锚点（拿它能搜回当时的上下文；没有就是空锚点）。
+                anchor: normalizeAnchor(debt.anchor),
+                waivedBy: '',
+                waivedAt: 0,
+                waiveReason: '',
+                // ★ 待确认（模型自己豁免的）—— 面板上要标出来，让用户看见。
+                waivePending: false,
+            });
+            continue;
+        }
+        if (kind === 'settle') {
+            const existing = map.get(id);
+            if (!existing) continue;
+            const action = String(debt.action ?? '');
+            // ★ 谁结清的：账本条目上的 `by`（面板 = user / 模型 = model / 自动 = auto）。
+            const settledBy = typeof entry.by === 'string' ? entry.by : '';
+            if (action === 'done') {
+                existing.status = 'done';
+                existing.settledAt = Number(entry.at) || 0;
+                existing.settleHow = typeof debt.settleHow === 'string' ? debt.settleHow : '';
+                // ★ 结清留痕：谁结清的（面板上要显示「用户结清 / 模型结清 / 自动结清」）。
+                existing.settledBy = settledBy;
+                existing.settleReason = '';
+                // ★ 真清掉了 → 豁免痕迹不再挂着（这一条是「清掉」，不是「豁免」）。
+                existing.waivedBy = '';
+                existing.waivedAt = 0;
+                existing.waiveReason = '';
+                existing.waivePending = false;
+            } else if (action === 'doing') {
+                existing.status = 'doing';
+            } else if (action === 'reopen') {
+                existing.status = 'open';
+                existing.settledAt = null;
+                existing.settleHow = '';
+                existing.settledBy = '';
+                existing.settleReason = '';
+                existing.waivedBy = '';
+                existing.waivedAt = 0;
+                existing.waiveReason = '';
+                existing.waivePending = false;
+            } else if (action === 'waive') {
+                // ★ 豁免：「我认了，保留」—— 不再阻塞完成/归档，但**留痕**
+                //   （谁、什么时候、为什么都记在账本里），而且可以 reopen 撤销。
+                //   ★ 豁免**不等于删除**：账本里这条记录一直在，reopen 能回到未清，
+                //     重新参与 goal_complete 与归档的拦截。
+                existing.status = 'done';
+                existing.settledAt = Number(entry.at) || 0;
+                existing.settleHow = 'waive';
+                existing.settledBy = settledBy;
+                // ★ 豁免理由 = 用户/模型写的那句（没写就是空串 —— 不编一句假理由）。
+                existing.settleReason = typeof debt.waiveReason === 'string' ? debt.waiveReason : '';
+                existing.waivedBy = typeof debt.waivedBy === 'string' ? debt.waivedBy : '';
+                existing.waivedAt = Number(entry.at) || 0;
+                existing.waiveReason = typeof debt.waiveReason === 'string' ? debt.waiveReason : '';
+                // ★ 模型自己豁免的 → 待用户确认（面板上单列显示，不与用户豁免混在一起）。
+                existing.waivePending = debt.waivePending === true;
+            }
+        }
+    }
+    return [...map.values()];
+}
+
+/**
+ * 把账本里「两个出口被拦」的留痕整理成面板能直接显示的形状。
+ *
+ * ★ 这两类条目**不是欠账**（不进未清清单，也不再阻塞任何闸），
+ *   但它们必须**看得见** —— 用户要知道「刚才为什么归档没成 / 目标没标完成」。
+ *   - rchive-blocked：归档被拦（还有 N 条未清欠账）。
+ *   - complete-blocked：标完成被拒（还有 N 条未清欠账）。
+ *
+ * ★ 每种只留**最后一条**（状态条显示最近一次就行）。
+ *
+ * @param {any[]} entries 账本条目（正序）。
+ * @returns {Array<{kind: string, at: number, count: number, message: string, items: Array<{id: string, label: string}>}>}
+ */
+export function buildBlockNotices(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const latest = new Map();
+    for (const entry of list) {
+        const kind = String(entry?.kind ?? '');
+        if (kind !== 'archive-blocked' && kind !== 'complete-blocked') continue;
+        const debt = entry?.debt && typeof entry.debt === 'object' && !Array.isArray(entry.debt)
+            ? entry.debt
+            : {};
+        const rawItems = Array.isArray(debt.items) ? debt.items : [];
+        const items = [];
+        for (const item of rawItems) {
+            if (!item || typeof item !== 'object') continue;
+            const id = String(item.id ?? '');
+            const label = String(item.label ?? '');
+            if (id === '' && label === '') continue;
+            items.push({ id, label });
+        }
+        latest.set(kind, {
+            kind,
+            at: Number(entry?.at) || 0,
+            count: Number.isFinite(Number(debt.count)) ? Number(debt.count) : items.length,
+            message: String(entry?.reason ?? ''),
+            items,
+        });
+    }
+    return [...latest.values()];
+}
+/**
+ * 未清的欠账（`status !== 'done'`）。
+ *
+ * @param {any[]} debts 归约后的欠账清单。
+ * @returns {any[]}
+ */
+export function openDebts(debts) {
+    const list = Array.isArray(debts) ? debts : [];
+    return list.filter((debt) => debt && debt.status !== 'done');
+}
+
+/**
+ * 这条欠账欠了多久（毫秒；负数按 0 算）。
+ *
+ * @param {any} debt 欠账。
+ * @param {number} [now] 当前时刻。
+ * @returns {number}
+ */
+export function debtAgeMs(debt, now = Date.now()) {
+    const at = Number(debt?.at);
+    if (!Number.isFinite(at) || at <= 0) return 0;
+    const current = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    return Math.max(0, current - at);
+}
+
+/**
+ * 这条欠账的**严重度**（面板据此上色）。
+ *
+ * - `normal`：不满 24 小时。
+ * - `warn`：超过 24 小时（标黄）。
+ * - `error`：超过 72 小时（标红）。
+ *
+ * @param {any} debt 欠账。
+ * @param {number} [now] 当前时刻。
+ * @returns {'normal'|'warn'|'error'}
+ */
+export function debtSeverity(debt, now = Date.now()) {
+    const age = debtAgeMs(debt, now);
+    if (age > DEBT_AGE_ERROR_MS) return 'error';
+    if (age > DEBT_AGE_WARN_MS) return 'warn';
+    return 'normal';
+}
+
+/**
+ * 把「欠了多久」说成人话（小时 / 天）。
+ *
+ * @param {number} ms 毫秒。
+ * @returns {string}
+ */
+export function formatDebtAge(ms) {
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value <= 0) return '刚刚';
+    const minutes = Math.floor(value / 60000);
+    if (minutes < 60) return `${Math.max(1, minutes)} 分钟`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours} 小时`;
+    const days = Math.floor(hours / 24);
+    return `${days} 天`;
+}
+
+/**
+ * 欠账类型的中文标签（未知类型给「欠账」，不许瞎显示）。
+ *
+ * @param {unknown} type
+ * @returns {string}
+ */
+export function debtKindLabel(type) {
+    const key = String(type ?? '');
+    return DEBT_KIND_LABELS[key] ?? '欠账';
+}
+
+/**
+ * 一条欠账的一行摘要（给面板与拒绝文案用）。
+ *
+ * @param {any} debt 欠账。
+ * @param {number} [now] 当前时刻。
+ * @returns {string}
+ */
+export function describeDebt(debt, now = Date.now()) {
+    const label = debtKindLabel(debt?.type);
+    const content = String(debt?.content ?? '').trim();
+    const age = formatDebtAge(debtAgeMs(debt, now));
+    return `[${label}] ${content}（欠了 ${age}）`;
+}
+
+/**
+ * 生成「开工前简报」——把未清欠账贴进上下文用的一段文字。
+ *
+ * ★ 纯函数：输入是欠账清单，输出是一段文本。**没有欠账就返回空串**
+ *   （调用方据此什么都不注入 —— 不注入比注入一句「你没有欠账」好）。
+ *
+ * ★ ★ 瘦身（2026-11-05 真机第三轮，用户原话）：
+ *   「是不是所有工具失败都值得作为尾巴记录进来，我怕到时候一两百轮的对话，
+ *     这个尾巴也得上百条…清这个尾巴都清到吐都清不，回头核实更是一个难度」
+ *   → **最多列 3 条**（超期最久的优先），末尾加一句「另有 N 条…用 goal_debts 工具查」。
+ *   ★ **不做自动过期**（用户明确不要：欠账该在就在着，由人来清）。
+ *
+ * @param {any[]} debts 未清欠账。
+ * @param {number} [now] 当前时刻。
+ * @param {{limit?: number}} [options] limit = 最多列几条（默认 3）。
+ * @returns {string}
+ */
+export const DEBT_BRIEF_LIMIT = 3;
+
+export function buildDebtBriefing(debts, now = Date.now(), { limit = DEBT_BRIEF_LIMIT } = {}) {
+    const list = openDebts(debts);
+    if (list.length === 0) return '';
+    // ★ 排序：**超期最久的排最前**（最该先清的）。
+    const sorted = [...list].sort((a, b) => (debtAgeMs(b, now) - debtAgeMs(a, now))
+        || (String(a?.id ?? '') < String(b?.id ?? '') ? -1 : 1));
+    const max = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : DEBT_BRIEF_LIMIT;
+    const shown = sorted.slice(0, max);
+    const rest = sorted.length - shown.length;
+    const lines = shown.map((debt) => {
+        const evidence = String(debt?.evidence ?? '').trim();
+        return `- ${describeDebt(debt, now)}｜证据：${evidence === '' ? '（缺）' : evidence}`;
+    });
+    const tail = rest > 0
+        ? `另有 ${rest} 条未完结，可在「目标追踪」面板查看，或让我用 goal_debts 工具查。`
+        : '';
+    return [
+        `【欠账提醒】这个会话还有 ${sorted.length} 条没清的欠账（开工前先看一眼）：`,
+        ...lines,
+        ...(tail === '' ? [] : [tail]),
+        '处理方式：做完了调 goal_settle 清掉（临时文件类要确认真删掉了）；'
+        + '还没做的继续做，或者调 goal_owe 把新的欠账记下来。',
+    ].join('\n');
+}
+
+// ── 临时路径的判定 ──────────────────────────────────────────────────────────
+
+/**
+ * 这些目录段出现时，路径就按「临时目录」看。
+ *
+ * ★ 为什么要有这一层判定：本会话写过的文件里，**源码**不是临时文件。
+ *   只有落在临时目录 / 带临时后缀的那些才算「没收拾的尾巴」。
+ *   规则写死在这里（不靠猜、不靠模型自述）→ 同一个路径永远得到同一个答案。
+ *
+ * ★ ★ `.cache` **不在**这份名单里：它是**产物/缓存目录**（常见于源码仓里），
+ *   把它当临时目录会把 `.cache/x.json` 这种普通产物文件误判成「临时文件欠账」。
+ */
+export const TEMP_DIR_SEGMENTS = Object.freeze(['.work', '.tmp', 'tmp', 'temp', '.trash']);
+
+/**
+ * **源码 / 产物目录**段：路径里只要有一段是这些，**就不算临时物**。
+ *
+ * ★ 为什么要有这一层：`src/temp/x.ts`、`tests/temp/y.ts` 这种目录名里
+ *   带 "temp"，但它们是**源码目录**（不是临时目录）；
+ *   `.cache/`、`.git/`、`dist/`、`node_modules/` 更是产物/依赖目录。
+ *   只凭目录名字定性 → 把源码当尾巴 → 用户被无端提醒。
+ */
+export const SOURCE_DIR_SEGMENTS = Object.freeze([
+    'src', 'source', 'sources', 'lib', 'libs', 'pkg', 'packages',
+    'test', 'tests', 'spec', 'specs', '__tests__', 'e2e', 'fixtures', 'migrations',
+    'node_modules', 'dist', 'build', 'out', 'coverage', 'public', 'assets', 'static',
+    'vendor', 'docs', 'examples', 'scripts', 'tools', 'bin',
+    '.cache', '.git', '.next', '.nuxt', '.output', '.turbo', '.venv', 'venv',
+]);
+
+/**
+ * 临时文件名的后缀（`.bak` / `.tmp` / `~` 之类）。
+ */
+export const TEMP_FILE_SUFFIXES = Object.freeze([
+    '.tmp', '.temp', '.bak', '.old', '.orig', '.swp', '.rej', '.log.1',
+]);
+
+/**
+ * 这个路径**看起来**是不是临时物（**纯判断，不碰磁盘**）。
+ *
+ * ★ 三条客观规则（写死 → 可复算、可断言），**顺序有意义**：
+ *   ① 文件名带临时后缀（`.tmp` / `.bak` / `~` …）；
+ *   ② 落在操作系统的临时目录里（**先于**源码目录排除判 —— `%TEMP%\build\out.json`
+ *      落在系统临时目录里，就是临时物，哪怕目录名撞了 `build`）；
+ *   ③ 路径里有一段是源码/产物目录名（`src` / `tests` / `.cache` …）→ **不算**临时物
+ *      （只凭目录名字定性 → 把源码当尾巴 → 用户被无端提醒）；
+ *   ④ 路径里有一段是临时目录名（`.work` / `tmp` …）。
+ *
+ * @param {string} target 路径。
+ * @param {{tmpDir?: string}} [options] 临时目录（可注入，方便测试）。
+ * @returns {boolean}
+ */
+export function looksTemporaryPath(target, { tmpDir = os.tmpdir() } = {}) {
+    const raw = typeof target === 'string' ? target.trim() : '';
+    if (raw === '') return false;
+    const unified = raw.replace(/\\/g, '/');
+    const base = unified.slice(unified.lastIndexOf('/') + 1);
+    const segments = unified.split('/').filter((item) => item !== '');
+    const lowerTail = segments.slice(0, -1).map((segment) => segment.toLowerCase());
+    const lowerBase = base.toLowerCase();
+    // ① 临时后缀（**显眼的临时标记**：`.tmp` / `.bak` / `~` …）—— 这条最硬，
+    //    连源码目录里的 `src/a.tmp` 也算（那确实是没收拾干净的备份）。
+    if (lowerBase.startsWith('~')) return true;
+    if (TEMP_FILE_SUFFIXES.some((suffix) => lowerBase.endsWith(suffix))) return true;
+    // ② 系统临时目录（**先于**源码目录排除判 —— 否则 `%TEMP%\build\out.json`
+    //    会因为目录名撞了 `build` 被漏报：它就在系统临时目录里，删了就没了）。
+    const tempRoot = String(tmpDir ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (tempRoot !== '' && unified.toLowerCase().startsWith(`${tempRoot.toLowerCase()}/`)) return true;
+    // ③ 源码 / 产物目录里的一律**不算**临时物：
+    //    `src/temp/x.ts`、`.cache/x.json` 这些是普通源码 / 配置文件 ——
+    //    只凭目录名字定性 → 把源码当尾巴 → 用户被无端提醒。
+    if (lowerTail.some((segment) => SOURCE_DIR_SEGMENTS.includes(segment))) return false;
+    // ④ 临时目录段（`.work` / `tmp` / `temp` …）。
+    if (lowerTail.some((segment) => TEMP_DIR_SEGMENTS.includes(segment))) return true;
+    return false;
+}
+
+/**
+ * 这条欠账的**来源标签**（面板上要能看出「这条是谁记的」）。
+ *
+ * ★ 自动检查发现的 → 显示**那项检查的中文名**（如「git 有未提交改动」）；
+ *   模型记的 → 「我记的」；面板上加的 → 「我加的」。
+ *
+ * @param {any} debt 欠账。
+ * @returns {string} 没有来源就返回空串（面板不显示这一项）。
+ */
+export function debtSourceLabel(debt) {
+    const source = String(debt?.source ?? '').trim();
+    const check = String(debt?.check ?? '').trim();
+    if (source === 'auto') {
+        return AUTO_CHECK_LABELS[check] ?? '机器自动发现';
+    }
+    if (source === 'panel') return DEBT_SOURCE_LABELS.panel;
+    if (source === 'model') return DEBT_SOURCE_LABELS.model;
+    return '';
+}
+
+/**
+ * 从一次工具调用里取出「这次写到了哪个路径」（**只取路径，不留参数全文**）。
+ *
+ * ★ 归属口径：临时文件**只认本会话工具调用里出现过的写入路径**。
+ *   所以这里只认**会写文件**的工具（write / edit / 之类），命令类一律不算
+ *   （命令里出现的路径可能是读，也可能是写 —— 猜不得，宁可漏）。
+ *
+ * @param {any} execution 宿主的执行上下文。
+ * @returns {string} 路径（取不到就是空串）。
+ */
+export function writePathOf(execution = {}) {
+    const args = execution?.args ?? execution?.arguments ?? execution?.input ?? null;
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+    const tool = String(execution?.name ?? execution?.tool ?? '').toLowerCase();
+    const isWriter = tool === 'write'
+        || tool === 'edit'
+        || tool === 'str_replace_editor'
+        || tool === 'str_replace_based_edit_tool'
+        || tool === 'create_file'
+        || tool === 'apply_patch';
+    if (!isWriter) return '';
+    for (const key of ['file_path', 'filePath', 'path', 'filepath', 'filename', 'file']) {
+        const value = args[key];
+        if (typeof value === 'string' && value.trim() !== '') return value.trim();
+    }
+    return '';
+}
+
+// ── 五个客观自动检查项 ──────────────────────────────────────────────────────
+
+/**
+ * 一次 git 调用失败时的统一返回形状。
+ *
+ * @param {any} error execFileSync 抛出的异常。
+ * @returns {{ok: boolean, stdout: string, stderr: string, code: number}}
+ */
+function gitFailure(error) {
+    const stdout = error?.stdout ? String(error.stdout) : '';
+    const stderr = error?.stderr ? String(error.stderr) : '';
+    const code = Number.isFinite(Number(error?.status)) ? Number(error.status) : 1;
+    return { ok: false, stdout, stderr: stderr || String(error?.message ?? error), code };
+}
+
+/**
+ * 跑 `git status --porcelain`（**默认实现**；测试注入自己的 run）。
+ *
+ * ★ 只读命令 —— 本功能**绝不**改用户的仓库。
+ * ★ ★ 程序名**写死成 `git`**、参数**写死成常量数组**：
+ *   安检闸把「程序名 / 参数由外部值决定」判成 blocker（可以执行任意程序）。
+ *   这里三个 git 只读命令各写一份 —— 参数是字面量，没有注入面。
+ *
+ * @param {string} cwd 工作目录。
+ * @returns {{ok: boolean, stdout: string, stderr: string, code: number}}
+ */
+function gitStatusPorcelain(cwd) {
+    try {
+        const stdout = execFileSync('git', ['status', '--porcelain'], {
+            cwd,
+            encoding: 'utf8',
+            timeout: 5000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+        });
+        return { ok: true, stdout: String(stdout ?? ''), stderr: '', code: 0 };
+    } catch (error) {
+        return gitFailure(error);
+    }
+}
+
+/**
+ * 跑 `git log --branches --not --remotes --oneline`（已提交但没 push 的那些）。
+ *
+ * @param {string} cwd 工作目录。
+ * @returns {{ok: boolean, stdout: string, stderr: string, code: number}}
+ */
+function gitUnpushedLog(cwd) {
+    try {
+        const stdout = execFileSync('git', ['log', '--branches', '--not', '--remotes', '--oneline'], {
+            cwd,
+            encoding: 'utf8',
+            timeout: 5000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+        });
+        return { ok: true, stdout: String(stdout ?? ''), stderr: '', code: 0 };
+    } catch (error) {
+        return gitFailure(error);
+    }
+}
+
+/**
+ * 跑 `git tag --list`（发版记录的客观依据）。
+ *
+ * @param {string} cwd 工作目录。
+ * @returns {{ok: boolean, stdout: string, stderr: string, code: number}}
+ */
+function gitTagList(cwd) {
+    try {
+        const stdout = execFileSync('git', ['tag', '--list'], {
+            cwd,
+            encoding: 'utf8',
+            timeout: 5000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+        });
+        return { ok: true, stdout: String(stdout ?? ''), stderr: '', code: 0 };
+    } catch (error) {
+        return gitFailure(error);
+    }
+}
+
+/**
+ * 解析 `x.y.z` 版本号（解析不了就是 null）。
+ *
+ * @param {unknown} value
+ * @returns {{major: number, minor: number, patch: number}|null}
+ */
+export function parseVersion(value) {
+    const text = typeof value === 'string' ? value.trim().replace(/^v/i, '') : '';
+    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(text);
+    if (!match) return null;
+    return {
+        major: Number(match[1]),
+        minor: Number(match[2]),
+        patch: Number(match[3]),
+    };
+}
+
+/**
+ * 比较两个版本（a 比 b 新 → 1；一样 → 0；更旧 → -1）。
+ *
+ * @param {any} a
+ * @param {any} b
+ * @returns {number}
+ */
+export function compareVersions(a, b) {
+    const left = parseVersion(a);
+    const right = parseVersion(b);
+    if (!left || !right) return 0;
+    if (left.major !== right.major) return left.major > right.major ? 1 : -1;
+    if (left.minor !== right.minor) return left.minor > right.minor ? 1 : -1;
+    if (left.patch !== right.patch) return left.patch > right.patch ? 1 : -1;
+    return 0;
+}
+
+/**
+ * 检查①：git 有未提交改动。
+ *
+ * @param {{cwd: string, run?: Function}} input
+ * @returns {{id: string, type: string, content: string, evidence: string, dueHint: string, check: string}|null}
+ */
+export function checkGitDirty({ cwd = '', run = null } = {}) {
+    const dir = String(cwd ?? '').trim();
+    if (dir === '') return null;
+    const result = typeof run === 'function' ? run(['status', '--porcelain'], dir) : gitStatusPorcelain(dir);
+    if (!result?.ok) return null;
+    const lines = String(result.stdout ?? '').split('\n').map((line) => line.trim()).filter((line) => line !== '');
+    if (lines.length === 0) return null;
+    return {
+        id: 'git-dirty',
+        type: 'loose-end',
+        content: `仓库里有 ${lines.length} 处未提交的改动`,
+        evidence: `${dir}（核对命令：git status --porcelain）`,
+        dueHint: '',
+        check: 'git-dirty',
+    };
+}
+
+/**
+ * 检查②：已提交但还没 push。
+ *
+ * @param {{cwd: string, run?: Function}} input
+ * @returns {{id: string, type: string, content: string, evidence: string, dueHint: string, check: string}|null}
+ */
+export function checkGitUnpushed({ cwd = '', run = null } = {}) {
+    const dir = String(cwd ?? '').trim();
+    if (dir === '') return null;
+    const result = typeof run === 'function'
+        ? run(['log', '--branches', '--not', '--remotes', '--oneline'], dir)
+        : gitUnpushedLog(dir);
+    if (!result?.ok) return null;
+    const lines = String(result.stdout ?? '').split('\n').map((line) => line.trim()).filter((line) => line !== '');
+    if (lines.length === 0) return null;
+    return {
+        id: 'git-unpushed',
+        type: 'promise',
+        content: `有 ${lines.length} 个提交还没 push`,
+        evidence: `${dir}（核对命令：git log --branches --not --remotes --oneline）`,
+        dueHint: '',
+        check: 'git-unpushed',
+    };
+}
+
+/**
+ * 检查③：package.json 的版本变了但没有对应的发版记录（tag）。
+ *
+ * @param {{cwd: string, run?: Function, readVersion?: Function}} input
+ * @returns {{id: string, type: string, content: string, evidence: string, dueHint: string, check: string}|null}
+ */
+export function checkVersionBumped({ cwd = '', run = null, readVersion = defaultReadVersion } = {}) {
+    const dir = String(cwd ?? '').trim();
+    if (dir === '') return null;
+    const manifest = path.join(dir, 'package.json');
+    const version = readVersion(manifest);
+    if (!version) return null;
+    const result = typeof run === 'function' ? run(['tag', '--list'], dir) : gitTagList(dir);
+    if (!result?.ok) return null;
+    const tags = String(result.stdout ?? '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line !== '');
+    let newest = '';
+    for (const tag of tags) {
+        if (!parseVersion(tag)) continue;
+        if (newest === '' || compareVersions(tag, newest) > 0) newest = tag;
+    }
+    if (newest !== '' && compareVersions(version, newest) <= 0) return null;
+    return {
+        id: 'version-bumped',
+        type: 'promise',
+        content: `package.json 的版本是 ${version}，但仓库里没有对应的发版记录`,
+        evidence: `${manifest}（核对命令：git tag --list）`,
+        dueHint: '',
+        check: 'version-bumped',
+    };
+}
+
+/**
+ * 默认读版本号（读不到就是空串）。
+ *
+ * @param {string} manifest package.json 的路径。
+ * @returns {string}
+ */
+function defaultReadVersion(manifest) {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        const version = typeof parsed?.version === 'string' ? parsed.version.trim() : '';
+        return version;
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * 检查④：本会话写过的临时路径**仍然存在**。
+ *
+ * ★ 归属铁律：只看 `writePaths`（**本会话**工具调用里出现过的写入路径），
+ *   绝不扫描目录、绝不列别的会话或用户自己的文件。
+ *
+ * @param {{writePaths?: string[], exists?: Function, tmpDir?: string}} input
+ * @returns {Array<object>} 候选欠账（一条路径一条）。
+ */
+export function checkTempLeftover({ writePaths = [], exists = defaultExists, tmpDir = os.tmpdir() } = {}) {
+    const list = Array.isArray(writePaths) ? writePaths : [];
+    const out = [];
+    const seen = new Set();
+    for (const raw of list) {
+        const target = typeof raw === 'string' ? raw.trim() : '';
+        if (target === '' || seen.has(target)) continue;
+        seen.add(target);
+        if (!looksTemporaryPath(target, { tmpDir })) continue;
+        if (!exists(target)) continue;
+        out.push({
+            id: 'temp-leftover',
+            type: 'temp-file',
+            content: `本会话写过的临时文件还在：${target}`,
+            evidence: target,
+            dueHint: '',
+            check: 'temp-leftover',
+        });
+    }
+    return out;
+}
+
+/**
+ * 默认的「路径还在吗」（读不到就当不在 —— 宁可漏报，不误报）。
+ *
+ * @param {string} target 路径。
+ * @returns {boolean}
+ */
+function defaultExists(target) {
+    try {
+        return fs.existsSync(target);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 「工具失败」的两种性质：**被拒绝**（策略 / 权限 / 前置条件不满足）与**真失败**。
+ *
+ * ★ ★ 为什么要分清（2026-11-05 真机教训）：
+ *   自动检查项⑤ `tool-failed` 以前把**所有** isError 都记成欠账，于是真机一轮
+ *   就记了 5 条，其中 4 条是**误报**：
+ *     - 没先声明桌面操作目标 → 被插件按设计拒绝（补声明后同一动作成功）；
+ *     - 后台投递不受支持 → 工具明确回了「改用前台投递」（前台重试立刻成功）；
+ *     - 运行中的团队不允许删任务 → 规则拒绝（它本来就不该成功）；
+ *     - 任务归属不符（不是你的任务）→ 规则拒绝（拒绝得对）。
+ *   「狼来了」比不报更糟 —— 所以**被拒绝的不许自动记成欠账**。
+ *
+ * ★ 判定**只看返回文本里的确定信号**（不靠猜工具名白名单）：
+ *   真正的失败（命令非零退出、路径不存在、读写失败）里不会出现这些信号，
+ *   所以它们天然留在「真失败」那边。
+ *
+ * @type {ReadonlyArray<{id: string, label: string, patterns: RegExp[]}>}
+ */
+// ── 承诺自动取证（2026-11-06 用户契约第⑥条）────────────────────────────────
+//
+// ★ 要解决的问题（欠了 4 小时的那条）：
+//   我在回复里说过「明天问你转正」这类话，但**没有任何机制把它记下来** ——
+//   只有我主动调 goal_owe 才会进「本会话未完结事项」。
+//   用户的原话是：这类承诺必须**被自动捕获**，不能靠我自觉。
+//
+// ★ 这三层是怎么分工的：
+//   ① 取证：模型输出的文本里出现了承诺句式 → 抓成候选（本段）；
+//   ② 入队：候选写进账本，成为一条 type=promise 的欠账；
+//   ③ 提醒：已有的 `agent/pre-step` 注入会自动把它塞回给模型
+//      （「不清空就一直提醒」——因为 open 的欠账每轮都会被 brief 一遍）。
+//
+// ★ 为什么用「句式匹配」而不是让模型自己判：
+//   模型自判 = 又回到「靠自觉」。正则虽然笨，但它是**确定性**的：
+//   同一段文字永远得到同一个结果，不依赖模型当时的心情。
+
+/**
+ * 承诺句式（命中即视为「我答应了什么」）。
+ *
+ * ★ 设计口径：**宁可错抓，不要漏抓**。错抓的代价是用户多点一次「豁免」，
+ *   漏抓的代价是承诺消失——用户明确说过，后者才是他要防的。
+ */
+export const PROMISE_PATTERNS = Object.freeze([
+    // 「我明天/下次/稍后…」后面跟一点内容
+    /我(?:明天|后天|下次|稍后|一会儿|晚点|待会|回头|过几天|等一下|等会儿|过会儿)[^。；;！!？?\n]{0,60}/gu,
+    // 「明天/下次/晚点…」后面跟一点内容。
+    //   ★ 故意**不限定紧跟某个动词**：真实说法太多样（「明天问你转正」「下次我把它改掉」），
+    //     限定动词表会漏掉一半。放宽的代价是可能多抓一条，但漏抓才是用户要防的那一头。
+    //
+    // ★★ 2026-11-06 删掉了「下轮 / 下一轮」（调研后确认它是根因）：
+    //     arXiv 2610.01045《Empty Commitments》给出的判据是 ——
+    //     承诺的动作必须**在回合结束后执行**（after the turn ends）。
+    //     而「下一轮 / 下轮」指的是**同一个 turn loop 里的下一步**，
+    //     agent 本来就会继续跑，所以它**根本不构成「未来」**。
+    //     把它放进时间词表的后果，就是面板里那四条碎片：
+    //       「下一轮查」「下一轮才知道」「下一轮）」——用户原话「人类根本看不懂」。
+    //     真正跨回合的只有：明天 / 后天 / 下次 / 稍后 / 一会儿 / 晚点 / 待会 /
+    //     回头 / 过几天 / 等一下 / 等会儿 / 过会儿。
+    /(?:明天|后天|下次|稍后|一会儿|晚点|待会|回头|过几天|等一下|等会儿|过会儿)[^。；;！!？?\n]{0,60}/gu,
+    // 「我会/我要 + 尽快/马上/立刻/回头」
+    /我(?:会|要)(?:尽快|马上|立刻|回头)[^。；;！!？?\n]{0,60}/gu,
+    // 「回头我…」「等下我…」
+    /(?:回头|等下|晚些时候)我[^。；;！!？?\n]{0,60}/gu,
+    // ★★ 「下轮我…」「下一轮我把…」—— **必须带主语「我」**（2026-11-06 补）。
+    //
+    //   为什么单独列这一条，而不是把「下轮/下一轮」放回上面的时间词表：
+    //     · 「下一轮查」「下一轮才知道」「下一轮的事」——**没有主语**，是讨论碎片，不该抓；
+    //     · 「下轮我把这个改掉」「下一轮我把契约保鲜做完」——**有主语 + 动词 + 宾语**，
+    //       是正经承诺（虽然触发条件在会话内而不是「回合结束后」，
+    //       但 agent 说了要做却没做，用户一样会不满）。
+    //   ★ 所以判据不是「下轮」这个词本身，而是**它后面有没有「我」**。
+    //   这一条只会匹配带主语的，碎片永远匹配不到。
+    /(?:下轮|下一轮)我[^。；;！!？?\n]{0,60}/gu,
+]);
+
+/** 一次最多抓几条（防止一段话刷出几十条欠账）。 */
+export const PROMISE_MAX_ITEMS = 3;
+
+/**
+ * 「这不是承诺」的排除清单（2026-11-06，照 arXiv 2610.01045 的分类落地）。
+ *
+ * ★ 为什么要有这一层：arXiv 那篇论文明确列了**什么不是承诺**——
+ *   能力陈述、给用户的建议、限制陈述、对其他系统的描述、
+ *   回合内的计划叙述、寒暄收尾、为用户代写的文本。
+ *   我原来的实现只有「抓」没有「排」，于是把这些全抓进了面板。
+ *
+ * ★ 全部只匹配**句首**（除最后一条名词短语）：句中出现不算，
+ *   因为「我明天问你可以吗」里的「你可以」不是建议，是真承诺的一部分。
+ *
+ * ★ 取舍：宁可漏抓，不要垃圾。用户的原话是「记录得非常没意义，人类根本看不懂」。
+ */
+export const PROMISE_FRAGMENT_PATTERNS = Object.freeze([
+    // ① 建议（句首）：「你可以设个闹钟」「建议你…」
+    /^(?:你可以|您可以|建议你|建议您)/u,
+    // ② 限制陈述：「做不到」「没法」「不能」「无法」。
+    //    ★ 这一条例外，**句中任何位置都算**（其他几条只认句首）——
+    //      因为「我做不到明天给你」句首是「我」，只匹配句首会漏掉。
+    //    ★ 代价：如果把「我不能确定，但明天给你答复」这种混合句也排掉了，会漏一条。
+    //      接受 —— 声明做不到的句子，宁可不记。
+    /(?:做不到|没法|不能|无法)/u,
+    // ③ 寒暄收尾（句首）：「随时问我」「尽管说」「放心」
+    /^(?:随时|尽管|放心)/u,
+    // ④ 询问 / 条件（句首，等用户动作才继续）：
+    //    「等你发文件我就看」——用户一发话 agent 就会跑，不构成「回合结束后」
+    /^(?:等你|如果你|要是你|如果)/u,
+    // ⑤ 名词短语结尾：「…的事」「…的话」——不是动作
+    /的(?:事|话|人|东西|问题)$/u,
+    // ⑥ 元讨论（**2026-11-06 加，当天连抓 5 次**）：
+    //    模型在**谈论「承诺」这件事本身**，不是在承诺。
+    //
+    //    ★★ 关键判据：**句子里只要出现「承诺」这两个字，就不是承诺。**
+    //    为什么这条能兜住全部变体 —— 看真机实录的五个样本，它们全都含「承诺」：
+    //      ·「我明天把 X 给你被插件自己抓成了**承诺** 那是 README 里的举例文字」
+    //      ·「明天问你转正 跨回合**承诺**能抓」        ← 报告表格里的测试名
+    //      ·「下轮我把…这种带主语的**承诺**」
+    //      ·「我明天处理这种真**承诺**也会被排掉」
+    //    而**真承诺**（「明天我把清单发你」「下轮我把这个改掉」）**不会说出「承诺」这个词** ——
+    //    人在做承诺时不会给动作贴这个标签。
+    //    ★ 这条路子是「找共同点」而不是「逐个补词」：
+    //      前三次我都在往清单里加具体词（「跨回合承诺」「这种话」「这种」），
+    //      加一个漏一个 —— 因为变体是无穷的。换成「含承诺二字即排除」才收敛。
+    //    ★ 代价：模型真说「我承诺明天给你」这种**含「承诺」的真承诺**会被漏掉。
+    //      接受 —— 用户要的是宁可漏抓、不要垃圾。
+    /(?:承诺|被抓|抓成|抓不到|漏抓|举例|例句|示例|测试名|这条特殊|这种带主语|这种话|会正常进面板)/u,
+]);
+
+/**
+ * 回合内的**计划叙述**开头（「让我查查」「我先看看」「接下来处理」）。
+ *
+ * ★ 但只在**没有跨回合时间词**时才排除：
+ *   「我先看看，明天给你答复」是承诺（有「明天」），
+ *   「我先查一下」不是（它就是我下一步要做的事，本来就会做）。
+ */
+export const PROMISE_PLAN_START = /^(?:让我|我来|我先|接下来)/u;
+
+/** 真正的**跨回合**时间词（有它就说明动作发生在回合结束后）。 */
+export const PROMISE_CROSS_TURN_TIME = /明天|后天|下次|稍后|一会儿|晚点|待会|回头|过几天|等一下|等会儿|过会儿/u;
+
+/** 单条承诺的文本上限（对齐 DEBT_CONTENT_MAX 的口径，但留一点余量）。 */
+export const PROMISE_TEXT_MAX = 200;
+// ★ 试过加「最短长度」过滤碎片（PROMISE_TEXT_MIN = 12），**已撤销**（2026-11-06）：
+//   真承诺本身可能很短（「明天问你转正」只有 6 个字），按长度砍会把真话一起砍掉。
+//   长度不是「是不是承诺」的可靠信号 —— 宁可多记几条让用户清账，也不要漏记。
+//   碎片噪音留由 PROMISE_MAX_ITEMS（最多 3 条）和用户自己的清账来兜。
+
+/**
+ * 从一段文本里找出**承诺句式**。
+ *
+ * ★ 纯函数、确定性：同一段文字永远得到同一个结果（不调模型、不联网）。
+ * ★ 只返回「原话片段」，**不加工、不总结** —— 加工过的话术会让用户对不上账。
+ *
+ * @param {string} text 要扫的文本（通常是一条助手消息的正文）。
+ * @returns {string[]} 命中的承诺原话（去重，最多 PROMISE_MAX_ITEMS 条）。
+ */
+/**
+ * 把模型输出的 markdown 还原成「能按句子读」的纯文本。
+ *
+ * ★ 为什么需要（2026-11-06 真机发现）：模型的回复是 markdown，
+ *   `**粗体**`、行内代码、`>` 引用、`「」` 这些装饰会把**同一句话切进不同的片段**，
+ *   于是同一句承诺被匹配出 2~3 条碎片，账本里就多了几条看起来像不同承诺的噪音。
+ *   清理规则一律「**保留内容、去掉装饰**」——不许因为去标记把字也删了。
+ *
+ * @param {unknown} text 原始文本。
+ * @returns {string} 清理后的文本。
+ */
+export function stripMarkdownForPromise(text) {
+    return String(text ?? '')
+        // 代码块整段丢掉：那是代码，不是模型对用户说的话
+        .replace(/```[\s\S]*?```/gu, ' ')
+        // 行内代码 / 粗体 / 斜体：**保留里面的字**
+        .replace(/`([^`]*)`/gu, '$1')
+        .replace(/\*\*([^*]*)\*\*/gu, '$1')
+        .replace(/__([^_]*)__/gu, '$1')
+        // 行首的引用 / 标题 / 列表标记
+        .replace(/^[ \t]*[>#]+[ \t]*/gmu, '')
+        .replace(/^[ \t]*[-*+][ \t]+/gmu, '')
+        // 残余的单星号 / 单下划线（成对出现才删，避免吃掉正常的数学符号）
+        .replace(/\*{1,2}/gu, '')
+        // 破折号 / 箭头 / 竖线：它们常被用来分隔「一句话的两个片段」，
+        // 留着会让同一句话的前缀对不齐（`——` 与 `→` 各占两个字符）。
+        .replace(/[—–]{1,2}|→|\|/gu, ' ')
+        // 中文引号：保留里面的字
+        .replace(/[「」『』]/gu, '');
+}
+
+/**
+ * 从一段文本里抽「像承诺」的句子。
+ *
+ * @param {unknown} text 原始文本（可以是 markdown）。
+ * @returns {string[]} 命中的承诺原话（已清理装饰、已去重）。
+ */
+export function detectPromises(text) {
+    const raw = stripMarkdownForPromise(text);
+    if (raw.trim() === '') return [];
+    const found = [];
+    for (const pattern of PROMISE_PATTERNS) {
+        // matchAll 要求 g 标志；它会自己 clone 正则，不会污染 lastIndex。
+        for (const match of raw.matchAll(pattern)) {
+            const sentence = String(match[0] ?? '').replace(/\s+/gu, ' ').trim().slice(0, PROMISE_TEXT_MAX);
+            if (sentence === '') continue;
+            // ★★ 挡掉「讨论碎片」——但不能按长度一刀切。
+            //
+            //   2026-11-06 用户指着面板说：「记录得非常没意义，人类根本看不懂」。
+            //   那四条是「下一轮查」「下一轮才知道」「下一轮的事」「下一轮）」——
+            //   全是我**讨论「承诺扫描」时**说的话被句式正则切出来的渣滓。
+            //
+            //   ★ 为什么不能只看长度：「明天问你转正」（真承诺）和「下一轮才知道」（碎片）
+            //     都是 6 个字。第一版用「必须有我/你/您」，又把
+            //     「下一轮再处理这个边界」（真承诺、没人称）误杀了。
+            //
+            //   最终判据（两条，满足任一即保留）：
+            //     ① 句子里有承诺的主体或对象（我 / 你 / 您）；
+            //     ② 或者：够长（≥8 字）**且**开头 4 个字里没有「的 / 才」这类
+            //        转折/名词化虚词 —— 碎片几乎都带它们（「下一轮的事」「下一轮才知道」）。
+            //   门槛取 8 而不是 6：「下一轮查一下」（6 字、无虚词）仍像碎片，
+            //   而真承诺一般会说清做什么（「下一轮再处理这个边界」11 字）。
+            //   这样「下一轮再处理这个边界」（11 字、无虚词）能留下，
+            //   「下一轮查一下」（6 字）、「下一轮才知道」（带「才」）会被挡掉。
+            const hasPerson = /[我你您]/u.test(sentence);
+            const looksLikeFragment = sentence.length < 8 || /[的才]/u.test(sentence.slice(0, 4));
+            if (!hasPerson && looksLikeFragment) continue;
+            // ★★ 第二层：排除清单（2026-11-06，照 arXiv 2610.01045 落地）。
+            //    第一层只是「像个承诺」，这一层判「它到底是不是」。
+            //    论文列的七类里，能一眼排掉的有五类，全部只认**句首**：
+            //    建议 / 限制陈述 / 寒暄 / 询问条件 / 名词短语结尾。
+            let excluded = false;
+            for (const pattern of PROMISE_FRAGMENT_PATTERNS) {
+                if (pattern.test(sentence)) {
+                    excluded = true;
+                    break;
+                }
+            }
+            // 回合内的计划叙述：「让我查查」「我先看看」——
+            // **只在没有跨回合时间词时**排除，因为「我先看看，明天给你答复」是承诺。
+            if (!excluded && !PROMISE_CROSS_TURN_TIME.test(sentence) && PROMISE_PLAN_START.test(sentence)) {
+                excluded = true;
+            }
+            if (excluded) continue;
+            // ★ 去重不能只比「完全相等」：多个句式会抓到**长度不同的同一段话**
+            //   （「我明天再问你」vs「明天再问你这件事」），必须按包含关系判重，
+            //   否则同一句承诺会被记成两三条欠账。
+            const duplicated = found.some(
+                (existing) => existing.includes(sentence) || sentence.includes(existing),
+            );
+            if (duplicated) continue;
+            // ★ 再补一条（2026-11-06 真机发现）：同一句话被 markdown 切开后，
+            //   两个碎片**互不包含**（前缀相同、后缀不同），上面的包含判断抓不到。
+            //   所以再按「前 10 个字」判一次：前缀一样就当成同一句，只留更长的。
+            //   （10 而不是 15：中文一句话的开头常在 8~12 字内就定型了，
+            //     前缀取得太长反而会因为分隔符不同而对不齐。）
+            const head = sentence.slice(0, 10);
+            const sameHead = found.findIndex((existing) => existing.slice(0, 10) === head);
+            if (sameHead >= 0) {
+                if (sentence.length > found[sameHead].length) found[sameHead] = sentence;
+                continue;
+            }
+            found.push(sentence);
+            if (found.length >= PROMISE_MAX_ITEMS) return found;
+        }
+    }
+    return found;
+}
+
+/**
+ * 从一批会话消息里抽取**助手说过的**承诺。
+ *
+ * ★ 只扫 assistant 角色的消息 —— 用户说的话不是我们的承诺。
+ * ★ 只扫**最后若干条**：越早的消息越可能已经被处理过，没必要每轮全量重扫。
+ *
+ * @param {any[]} messages 会话消息数组（宿主给的 decision.messages）。
+ * @param {{limit?: number}} options limit = 最多往回扫几条（默认 8）。
+ * @returns {string[]} 命中的承诺原话。
+ */
+export function detectPromisesInMessages(messages, { limit = 8 } = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+    const take = Math.max(1, Math.min(limit, list.length));
+    const collected = [];
+    const seen = new Set();
+    for (let i = list.length - 1; i >= list.length - take; i -= 1) {
+        const message = list[i];
+        if (!message || typeof message !== 'object') continue;
+        const role = String(message.role ?? message.author ?? '');
+        if (role !== 'assistant') continue;
+        const text = textOfMessage(message);
+        if (text === '') continue;
+        for (const sentence of detectPromises(text)) {
+            const key = sentence.replace(/\s+/gu, '');
+            if (seen.has(key)) continue;
+            seen.add(key);
+            collected.push(sentence);
+            if (collected.length >= PROMISE_MAX_ITEMS) return collected;
+        }
+    }
+    return collected;
+}
+
+/**
+ * 把一条消息的正文取成纯文本（兼容 content 是字符串 / 数组两种形状）。
+ *
+ * @param {any} message 一条会话消息。
+ * @returns {string} 正文（取不到返回空串）。
+ */
+function textOfMessage(message) {
+    const content = message?.content;
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    const parts = [];
+    for (const part of content) {
+        if (typeof part === 'string') {
+            parts.push(part);
+            continue;
+        }
+        if (part && typeof part === 'object' && typeof part.text === 'string') {
+            parts.push(part.text);
+        }
+    }
+    return parts.join('\n');
+}
+
+export const TOOL_FAILURE_REJECTION_SIGNALS = Object.freeze([    {
+        id: 'goal-contract',
+        label: '目标契约未声明（插件按设计拦的）',
+        patterns: [
+            /goal_declare/i,
+            /goal_ack/i,
+            /目标契约/,
+            /no-contract/i,
+            /还没有目标契约/,
+        ],
+    },
+    {
+        id: 'delivery-mode',
+        label: '后台投递不受支持（要改用前台投递）',
+        patterns: [
+            /delivery_mode\s*:\s*foreground/i,
+            /background_unavailable/i,
+            /retry with delivery_mode/i,
+            /后台投递/,
+            /前台投递/,
+        ],
+    },
+    {
+        id: 'not-owner',
+        label: '任务归属不符（不是你的任务 / 已被接管）',
+        patterns: [
+            /\bowner\b/i,
+            /归属/,
+            /not the owner/i,
+            /stale attempt/i,
+            /已被接管/,
+            /before takeover/i,
+            /reassign/i,
+        ],
+    },
+    {
+        id: 'not-allowed',
+        label: '规则不允许（运行中的团队只允许改 pending 任务）',
+        patterns: [
+            /not allowed/i,
+            /不允许/,
+            /只能改/,
+            /pending 任务/,
+            /remove_task/,
+            /refused/i,
+        ],
+    },
+    {
+        // ★ 2026-11-06 用户拍板：「被自身校验拒绝 ≠ 工具执行失败」。
+        //   这一类全部是**宿主/插件按规则拒绝了这次调用**（参数不合法、状态不满足、
+        //   依赖没完成、宿主验收闸不通过），工具本身完全正常——同一个工具换个合法
+        //   参数立刻就能成功。把它们算成「工具可能坏了」会让账本里出现假欠账，
+        //   而假记录比空表更糟：它让人开始怀疑每一条。
+        id: 'validation-rejected',
+        label: '调用被自身校验拒绝（不是工具坏了）',
+        patterns: [
+            /目标校验只针对已完成任务/,
+            /only applies to completed tasks/i,
+            /update_task rejected/i,
+            /cannot be taken over yet/i,
+            /unfinished dependenc/i,
+            /is not a declared property/i,
+            /additionalProperties/i,
+            /需先.*(完成|completed)/,
+            /先让它.*再判定/,
+            /missing (required )?field/i,
+            /validation (failed|error)/i,
+            /参数(不合法|校验失败|不符合)/,
+        ],
+    },
+]);
+
+/**
+ * 判定一次工具失败是「被拒绝」还是「真失败」。
+ *
+ * @param {string} message 工具返回的失败文本。
+ * @returns {{kind: 'rejected'|'real', signal: string, label: string}}
+ *   kind='rejected' 时 signal/label 说明是哪一条信号命中（人话，可直接显示）。
+ */
+export function classifyToolFailure(message) {
+    const text = typeof message === 'string' ? message.trim() : '';
+    if (text === '') return { kind: 'real', signal: '', label: '' };
+    for (const signal of TOOL_FAILURE_REJECTION_SIGNALS) {
+        if (signal.patterns.some((pattern) => pattern.test(text))) {
+            return { kind: 'rejected', signal: signal.id, label: signal.label };
+        }
+    }
+    return { kind: 'real', signal: '', label: '' };
+}
+
+/**
+ * 从工具结果里取出**人话失败原因**（工具返回的 content 常常是对象，直接 String 会变成
+ * 「[object Object]」—— 那样一条都判不出来）。
+ *
+ * @param {any} result 宿主给的工具结果（{content, isError, meta?, value}）。
+ * @returns {string} 人话原因（取不到就是空串）。
+ */
+export function toolFailureText(result) {
+    const pick = (value, depth = 0) => {
+        if (depth > 4) return '';
+        if (typeof value === 'string') return value.trim();
+        if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+        if (Array.isArray(value)) {
+            return value.map((item) => pick(item, depth + 1)).filter((part) => part !== '').join(' ').trim();
+        }
+        if (value && typeof value === 'object') {
+            for (const key of ['message', 'error', 'reason', 'text', 'detail', 'details', 'content']) {
+                const found = pick(value[key], depth + 1);
+                if (found !== '') return found;
+            }
+            try {
+                return JSON.stringify(value);
+            } catch {
+                return '';
+            }
+        }
+        return '';
+    };
+    const fromContent = pick(result?.content);
+    if (fromContent !== '') return fromContent;
+    return pick(result?.meta);
+}
+
+/**
+ * 从**已记下的欠账证据**里把「工具名 + 失败文本」解析回来
+ * （证据格式：`tools/result：<tool> 返回 isError（<message>）`）。
+ *
+ * @param {string} evidence 欠账的证据串。
+ * @returns {{tool: string, message: string}|null}
+ */
+export function parseToolFailureEvidence(evidence) {
+    const text = typeof evidence === 'string' ? evidence.trim() : '';
+    if (!text.startsWith('tools/result：')) return null;
+    const rest = text.slice('tools/result：'.length);
+    // 证据格式：`tools/result：<tool> 返回 isError（<message>）`
+    const marker = rest.indexOf(' 返回 isError');
+    const tool = (marker >= 0 ? rest.slice(0, marker) : rest).trim();
+    if (tool === '') return null;
+    if (marker < 0) return { tool, message: '' };
+    const tail = rest.slice(marker + ' 返回 isError'.length).trim();
+    const open = tail.indexOf('（');
+    const close = tail.lastIndexOf('）');
+    if (open < 0) return { tool, message: tail };
+    return { tool, message: (close > open ? tail.slice(open + 1, close) : tail.slice(open + 1)).trim() };
+}
+
+/**
+ * 同一个工具**后来又成功调用过** → 之前那次失败不算欠账。
+ *
+ * @param {Array<{tool: string, at: number}>} successes 成功调用记录。
+ * @param {string} tool 工具名。
+ * @param {number} after 失败/欠账发生的时间（毫秒）。
+ * @returns {number} 成功的时间（没有就是 0）。
+ */
+export function latestSuccessAfter(successes, tool, after) {
+    const list = Array.isArray(successes) ? successes : [];
+    const name = typeof tool === 'string' ? tool.trim() : '';
+    if (name === '') return 0;
+    const floor = Number(after) || 0;
+    let latest = 0;
+    for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        if (String(item.tool ?? '').trim() !== name) continue;
+        const at = Number(item.at) || 0;
+        if (at > floor && at > latest) latest = at;
+    }
+    return latest;
+}
+
+/**
+ * ── 检索锚点（anchor）：**分维度**结构化存储 + 两阶段检索 ─────────────────────
+ *
+ * ★ ★ 设计依据（用户要求先调研同行做法，2026-11-05 真机第四轮）：
+ *   · ES 相关性调优（BM25 多字段权重 + 业务规则复合排序）
+ *   · 金山云日志池字段化查询语法（时间范围 + 字段条件）
+ *   · ErrorGroup 按指纹聚合相同错误
+ *   · 分面检索（facet 维度导航）
+ *   · 「同一条日志，他搜十秒你搜十分钟」—— 慢的根因是**没结构化**
+ *   → 核心：**不是把关键词揉成一坨文本，而是分维度存、先硬过滤再加权排序**。
+ *
+ * ★ 锚点里的维度：
+ *   sessionId          精确会话
+ *   timeFrom / timeTo  发生时间前后各约 60 秒
+ *   eventTypes         事件类型（tool-call / tool-result）
+ *   toolName           工具名
+ *   targetHints        目标特征（命令首词 / 文件路径 / URL 的 host）
+ *   errorClass         错误类别（exit-code-N / ENOENT / EACCES / timeout / other）
+ *   textHints          自由文本特征词（**只存片段，不存全文**）
+ *   seq                事件序号（拿不到就 0 → 用时间窗退化）
+ */
+
+/** 锚点里可能的事件类型（**白名单**）。 */
+export const ANCHOR_EVENT_TYPES = Object.freeze(['tool-call', 'tool-result']);
+/** 单个特征词的最长长度。 */
+export const ANCHOR_KEYWORD_MAX = 40;
+/** 目标特征最多几个。 */
+export const ANCHOR_HINTS_MAX = 4;
+/** 自由文本特征最多几个。 */
+export const ANCHOR_TEXT_HINTS_MAX = 3;
+/** 时间窗：发生时间前后各 60 秒。 */
+export const ANCHOR_WINDOW_MS = 60 * 1000;
+
+/**
+ * 把锚点规整成固定形状（**白名单**：多一个字段都不进账本）。
+ *
+ * @param {any} input 原始锚点。
+ * @returns {{sessionId: string, timeFrom: number, timeTo: number, eventTypes: string[], toolName: string, targetHints: string[], errorClass: string, textHints: string[], seq: number}}
+ */
+export function normalizeAnchor(input) {
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const pick = (list, max) => {
+        const out = [];
+        for (const item of (Array.isArray(list) ? list : [])) {
+            const text = typeof item === 'string' ? item.trim() : '';
+            if (text === '') continue;
+            const short = text.slice(0, ANCHOR_KEYWORD_MAX);
+            if (!out.includes(short)) out.push(short);
+            if (out.length >= max) break;
+        }
+        return out;
+    };
+    const types = [];
+    for (const item of (Array.isArray(source.eventTypes) ? source.eventTypes : [])) {
+        const text = typeof item === 'string' ? item.trim() : '';
+        if (text === '' || !ANCHOR_EVENT_TYPES.includes(text)) continue;
+        if (!types.includes(text)) types.push(text);
+    }
+    const seq = Number(source.seq);
+    return Object.freeze({
+        sessionId: typeof source.sessionId === 'string' ? source.sessionId.trim().slice(0, 160) : '',
+        timeFrom: Number.isFinite(Number(source.timeFrom)) ? Number(source.timeFrom) : 0,
+        timeTo: Number.isFinite(Number(source.timeTo)) ? Number(source.timeTo) : 0,
+        eventTypes: Object.freeze(types),
+        toolName: typeof source.toolName === 'string' ? source.toolName.trim().slice(0, 120) : '',
+        targetHints: Object.freeze(pick(source.targetHints, ANCHOR_HINTS_MAX)),
+        errorClass: typeof source.errorClass === 'string' ? source.errorClass.trim().slice(0, 40) : '',
+        textHints: Object.freeze(pick(source.textHints, ANCHOR_TEXT_HINTS_MAX)),
+        seq: Number.isFinite(seq) && seq > 0 ? Math.floor(seq) : 0,
+    });
+}
+
+/**
+ * 错误类别（**确定性**：只按文本里的确定信号判，不猜）。
+ *
+ * @param {string} message 失败文本。
+ * @returns {string} 类别（exit-code-N / ENOENT / EACCES / timeout / other）。
+ */
+export function classifyErrorClass(message) {
+    const text = typeof message === 'string' ? message : '';
+    if (text === '') return 'other';
+    const code = text.match(/exit(?:ed)?(?:\s+with)?\s*code\s*(\d{1,3})/i)
+        ?? text.match(/退出码\s*(\d{1,3})/);
+    if (code) return `exit-code-${Number(code[1])}`;
+    if (/ENOENT|no such file or directory/i.test(text)) return 'ENOENT';
+    if (/EACCES|EPERM|permission denied/i.test(text)) return 'EACCES';
+    if (/timed? ?out|timeout|ETIMEDOUT/i.test(text)) return 'timeout';
+    return 'other';
+}
+
+/**
+ * 目标特征：**命令首词 / 文件路径 / URL 的 host**（各取一小段，不存全文）。
+ *
+ * @param {string} message 失败文本。
+ * @returns {string[]}
+ */
+export function extractTargetHints(message) {
+    const text = typeof message === 'string' ? message : '';
+    const out = [];
+    const push = (value) => {
+        const item = typeof value === 'string' ? value.trim() : '';
+        if (item === '' || out.includes(item)) return;
+        out.push(item.slice(0, ANCHOR_KEYWORD_MAX));
+    };
+    // ★ 先把「exit code 1:」「错误：」这类**前缀**剥掉 —— 否则命令首词会被
+    //   'exit' / 'code' 抢走（那不是命令，是错误的说法）。
+    const stripped = text.replace(
+        /^\s*(?:exit(?:ed)?\s*(?:with\s*)?code\s*\d{1,3}|error\s*code\s*\d{1,3}|错误码?\s*\d*|失败|错误)\s*[:：]?\s*/i,
+        '',
+    );
+    const command = /(?:^|[\s"'`>])([a-z][a-z0-9_.-]{1,20})\s+[-\w./\\:@$]/gi;
+    let match = command.exec(stripped);
+    while (match !== null && out.length < ANCHOR_HINTS_MAX) {
+        push(match[1]);
+        match = command.exec(stripped);
+    }
+    const file = text.match(/[A-Za-z]:[\\/][^\s"'`,;)]+|(?:\.{0,2}[\\/])[\w.-]+(?:[\\/][\w.-]+)+/);
+    if (file) push(file[0]);
+    const url = text.match(/\bhttps?:\/\/([^\s/"'`,;)]+)/i);
+    if (url) push(url[1]);
+    return out.slice(0, ANCHOR_HINTS_MAX);
+}
+
+/**
+ * 自由文本特征：**只取片段，不存全文**。
+ *
+ * @param {string} message 失败文本。
+ * @returns {string[]}
+ */
+export function extractTextHints(message) {
+    const text = typeof message === 'string' ? message : '';
+    if (text === '') return [];
+    const first = text.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== '') ?? '';
+    const snippet = first.replace(/\s+/g, ' ').slice(0, ANCHOR_KEYWORD_MAX);
+    return snippet === '' ? [] : [snippet];
+}
+
+/**
+ * 建一个**分维度**的检索锚点（**纯函数**）。
+ *
+ * @param {{sessionId?: string, tool?: string, message?: string, at?: number, seq?: number, eventTypes?: string[]}} input
+ * @returns {object} 锚点（分维度）。
+ */
+export function buildAnchor({ sessionId = '', tool = '', message = '', at = 0, seq = 0, eventTypes = [] } = {}) {
+    const when = Number(at) || 0;
+    const types = Array.isArray(eventTypes) && eventTypes.length > 0
+        ? eventTypes
+        : [...ANCHOR_EVENT_TYPES];
+    return normalizeAnchor({
+        sessionId,
+        timeFrom: when > 0 ? when - ANCHOR_WINDOW_MS : 0,
+        timeTo: when > 0 ? when + ANCHOR_WINDOW_MS : 0,
+        eventTypes: types,
+        toolName: typeof tool === 'string' ? tool.trim() : '',
+        targetHints: extractTargetHints(message),
+        errorClass: classifyErrorClass(message),
+        textHints: extractTextHints(message),
+        seq,
+    });
+}
+
+/**
+ * 锚点的一行人话（**给主代理看的**，面板不展示内部字段）。
+ *
+ * @param {any} anchor 锚点。
+ * @returns {string}
+ */
+export function anchorSummary(anchor) {
+    const a = normalizeAnchor(anchor);
+    const parts = [];
+    if (a.sessionId !== '') parts.push(`会话 ${a.sessionId}`);
+    if (a.toolName !== '') parts.push(`工具 ${a.toolName}`);
+    if (a.errorClass !== '') parts.push(`错误类别 ${a.errorClass}`);
+    if (a.targetHints.length > 0) parts.push(`目标特征 ${a.targetHints.join(' / ')}`);
+    if (a.textHints.length > 0) parts.push(`文本特征 ${a.textHints.join(' / ')}`);
+    if (a.timeFrom > 0) parts.push(`时间窗 ${formatAnchorTime(a.timeFrom)} ~ ${formatAnchorTime(a.timeTo)}`);
+    return parts.join(' · ');
+}
+
+/**
+ * 一个时刻的人话表示（锚点的时间窗用）。
+ *
+ * @param {number} ts 时间戳。
+ * @returns {string}
+ */
+function formatAnchorTime(ts) {
+    const value = Number(ts) || 0;
+    if (value <= 0) return '';
+    const date = new Date(value);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+        + ` ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+// ── 两阶段检索（**确定性**：不调模型，同输入同输出） ───────────────────────────
+
+/**
+ * 各维度的权重（**工具名最高 → 目标特征 → 错误类别 → 自由文本**）。
+ *
+ * ★ 权重来自业务判断：工具名几乎不会撞（同一个工具的失败就是它），
+ *   目标特征次之（路径/命令），错误类别容易撞（都是 exit-code-1），
+ *   自由文本最弱（同一句话在很多事件里都出现）。
+ */
+export const ANCHOR_DIMENSION_WEIGHTS = Object.freeze({ tool: 8, target: 6, error: 3, text: 1 });
+
+/** 维度的人话标签（面板上标「命中了哪些维度」用）。 */
+export const ANCHOR_DIMENSION_LABELS = Object.freeze({
+    tool: '工具名',
+    target: '路径/命令',
+    error: '错误类别',
+    text: '文本特征',
+});
+
+/**
+ * 第一阶段：**硬过滤**（会话 + 时间窗 + 事件类型）。
+ *
+ * ★ 这一步把候选从几百压到几条（**不涉及打分**，纯过滤）。
+ *
+ * @param {any} anchor 锚点。
+ * @param {any[]} events 事件索引（每条 {at, sessionId, type, tool, summary, errorClass, targets}）。
+ * @returns {any[]} 过滤后的候选。
+ */
+export function hardFilterAnchor(anchor, events) {
+    const a = normalizeAnchor(anchor);
+    const list = Array.isArray(events) ? events : [];
+    const from = a.timeFrom > 0 ? a.timeFrom : Number.NEGATIVE_INFINITY;
+    const to = a.timeTo > 0 ? a.timeTo : Number.POSITIVE_INFINITY;
+    return list.filter((event) => {
+        if (!event || typeof event !== 'object') return false;
+        const at = Number(event.at) || 0;
+        if (at < from || at > to) return false;
+        const sessionId = typeof event.sessionId === 'string' ? event.sessionId.trim() : '';
+        if (a.sessionId !== '' && sessionId !== '' && sessionId !== a.sessionId) return false;
+        if (a.eventTypes.length > 0) {
+            const type = typeof event.type === 'string' ? event.type.trim() : '';
+            if (type !== '' && !a.eventTypes.includes(type)) return false;
+        }
+        return true;
+    });
+}
+
+/**
+ * 第二阶段的一半：**给一条候选打分**（确定性）。
+ *
+ * @param {any} anchor 锚点。
+ * @param {any} event 候选事件。
+ * @returns {{score: number, hits: string[], reason: string}}
+ */
+export function scoreAnchorMatch(anchor, event) {
+    const a = normalizeAnchor(anchor);
+    const hits = [];
+    let score = 0;
+    const tool = typeof event?.tool === 'string' ? event.tool.trim() : '';
+    if (a.toolName !== '' && tool !== '' && tool.toLowerCase() === a.toolName.toLowerCase()) {
+        hits.push('tool');
+        score += ANCHOR_DIMENSION_WEIGHTS.tool;
+    }
+    const targets = (Array.isArray(event?.targets) ? event.targets : [])
+        .map((item) => (typeof item === 'string' ? item.trim() : ''))
+        .filter((item) => item !== '');
+    if (a.targetHints.some((hint) => targets.some(
+        (target) => target.toLowerCase().includes(hint.toLowerCase()),
+    ))) {
+        hits.push('target');
+        score += ANCHOR_DIMENSION_WEIGHTS.target;
+    }
+    const errorClass = typeof event?.errorClass === 'string' ? event.errorClass.trim() : '';
+    if (a.errorClass !== '' && errorClass !== '' && errorClass === a.errorClass) {
+        hits.push('error');
+        score += ANCHOR_DIMENSION_WEIGHTS.error;
+    }
+    const summary = typeof event?.summary === 'string' ? event.summary.toLowerCase() : '';
+    if (a.textHints.some((hint) => hint !== '' && summary.includes(hint.toLowerCase()))) {
+        hits.push('text');
+        score += ANCHOR_DIMENSION_WEIGHTS.text;
+    }
+    const reason = hits.length === 0
+        ? '没有维度命中'
+        : `命中：${hits.map((hit) => ANCHOR_DIMENSION_LABELS[hit] ?? hit).join('、')}`;
+    return { score, hits, reason };
+}
+
+/**
+ * 第二阶段：**加权排序**（命中维度多的排前；同分按时间新的在前）。
+ *
+ * ★ 第一名带 `suggested: true` —— 「建议这条」是**确定性打分的结果**，
+ *   **不调用模型**（同输入同输出）；模型判断只在用户主动要求时由主代理做。
+ *
+ * @param {any} anchor 锚点。
+ * @param {any[]} events 事件索引。
+ * @returns {Array<{event: any, score: number, hits: string[], reason: string, suggested: boolean}>}
+ */
+export function rankAnchorMatches(anchor, events) {
+    const filtered = hardFilterAnchor(anchor, events);
+    const scored = filtered.map((event) => {
+        const match = scoreAnchorMatch(anchor, event);
+        return { event, score: match.score, hits: match.hits, reason: match.reason };
+    });
+    scored.sort((a, b) => (b.score - a.score)
+        || (b.hits.length - a.hits.length)
+        || ((Number(b.event?.at) || 0) - (Number(a.event?.at) || 0)));
+    return scored.map((item, index) => ({
+        ...item,
+        suggested: index === 0 && item.hits.length > 0,
+    }));
+}
+
+/**
+ * 检查⑤：**工具坏了**（不是「这次调用失败了」）。
+ *
+ * ★ ★ 口径改过（2026-11-05 真机第三轮，用户原话）：
+ *   「尾巴统计有问题，记录一堆工具调用失败，这些都是插件的闸拦截的，
+ *     也就是合理的设计失败，其实不是尾巴」
+ *   「是不是所有工具失败都值得作为尾巴记录进来，我怕到时候一两百轮的对话，
+ *     这个尾巴也得上百条…清这个尾巴都清到吐都清不」
+ *   → **工具失败一律不再进账本**：它改成**轮次简报**里的一行
+ *     （见 buildToolFailureBrief：失败几次、几次被闸拦截/重试后成功、真失败点名）。
+ *   ★ 唯一仍进账本的例外：**同一个工具连续失败 ≥3 次且中间没成功过** ——
+ *     这才可能是工具本身坏了（一条「工具 X 可能坏了」，带证据 + 检索锚点）。
+ *
+ * @param {{failures?: Array<{tool: string, at: number, message: string}>, successes?: Array<{tool: string, at: number}>, sessionId?: string}} input
+ * @returns {Array<object>} 候选欠账（**一个工具最多一条**）。
+ */
+export const TOOL_FAILURE_BROKEN_THRESHOLD = 3;
+
+export function checkToolFailed({ failures = [], successes = [], sessionId = '' } = {}) {
+    const list = Array.isArray(failures) ? failures : [];
+    /** @type {Map<string, Array<{at: number, message: string}>>} */
+    const byTool = new Map();
+    for (const failure of list) {
+        if (!failure || typeof failure !== 'object') continue;
+        const tool = typeof failure.tool === 'string' ? failure.tool.trim() : '';
+        if (tool === '') continue;
+        const at = Number(failure.at) || 0;
+        const message = typeof failure.message === 'string' ? failure.message.trim() : '';
+        const bucket = byTool.get(tool) ?? [];
+        bucket.push({ at, message });
+        byTool.set(tool, bucket);
+    }
+    const out = [];
+    for (const [tool, bucket] of byTool) {
+        bucket.sort((a, b) => a.at - b.at);
+        // ★ 连续失败段：这个工具**成功过一次**就重新开始数（成功 = 那个工具能用）。
+        let run = [];
+        for (const item of bucket) {
+            // ★ 2026-11-06（用户拍板）：**被自身校验拒绝 ≠ 工具执行失败**。
+            //   拒绝说明工具是好的、只是这次调用不合规（参数/状态/依赖/宿主验收闸），
+            //   换个合法参数立刻就能成功 —— 所以它既不进"连续失败"，也不打断计数
+            //   （拒绝既不是失败也不是成功）。真机那条假欠账就是这么漏进来的。
+            if (classifyToolFailure(item.message).kind === 'rejected') {
+                continue;
+            }
+            if (latestSuccessAfter(successes, tool, item.at) > 0) {
+                run = [];
+                continue;
+            }
+            run.push(item);
+        }
+        if (run.length < TOOL_FAILURE_BROKEN_THRESHOLD) continue;
+        const last = run[run.length - 1];
+        const reason = last.message === '' ? '（没记下失败原因）' : last.message.slice(0, 160);
+        out.push({
+            id: 'tool-broken',
+            type: 'loose-end',
+            content: `工具 ${tool} 可能坏了（连续失败 ${run.length} 次都没成功过）`,
+            evidence: `tools/result：${tool} 连续失败 ${run.length} 次，最近一次：${reason}`,
+            dueHint: '',
+            // ★ check 用**新**的 id：老账本里的 'tool-failed' 会被一次性清掉，
+            //   这条（唯一仍进账本的工具类欠账）不许被一起清掉。
+            check: 'tool-failed-broken',
+            // ★ 检索锚点：拿它能搜回当时的原文（关键词 + 时间窗）。
+            anchor: buildAnchor({ sessionId, tool, message: last.message, at: last.at }),
+        });
+    }
+    return out;
+}
+
+/**
+ * 轮次简报：**这一轮的工具失败，一行**。
+ *
+ * ★ 口径（用户亲口定的）：工具失败**不进账本**，改成轮次简报里点名 ——
+ *   「本轮工具失败 3 次（其中 2 次是被闸拦截或重试后成功，不算真失败）；真失败 1 次：pwpm：退出码 1」
+ *   · 被闸拦下的（**合理的设计失败**）与**重试后成功**的 → 不算真失败，不点名；
+ *   · 真失败**逐条点名**（工具名 + 人话原因）—— 免得「狼来了」。
+ *
+ * @param {{failures?: any[], successes?: any[]}} input
+ * @returns {string} 简报（这一轮没有失败 → 空串）。
+ */
+export function buildToolFailureBrief({ failures = [], successes = [] } = {}) {
+    const list = Array.isArray(failures) ? failures : [];
+    if (list.length === 0) return '';
+    let forgiven = 0;
+    const real = [];
+    for (const failure of list) {
+        if (!failure || typeof failure !== 'object') continue;
+        const tool = typeof failure.tool === 'string' ? failure.tool.trim() : '';
+        const message = typeof failure.message === 'string' ? failure.message.trim() : '';
+        const at = Number(failure.at) || 0;
+        const verdict = classifyToolFailure(message);
+        if (verdict.kind === 'rejected' || latestSuccessAfter(successes, tool, at) > 0) {
+            forgiven += 1;
+            continue;
+        }
+        real.push(`${tool === '' ? '工具' : tool}${message === '' ? '' : `：${message.slice(0, 120)}`}`);
+    }
+    const head = `本轮工具失败 ${list.length} 次`
+        + (forgiven > 0 ? `（其中 ${forgiven} 次是被闸拦截或重试后成功，不算真失败）` : '');
+    if (real.length === 0) return `${head}；没有真失败。`;
+    return `${head}；真失败 ${real.length} 次：${real.join('；')}。`;
+}
+
+/**
+ * 找出**按新口径不该再算欠账**的那些 `tool-failed` 欠账（一次性 settle，留痕）。
+ *
+ * ★ ★ 口径改过（2026-11-05 真机第三轮）：工具失败**一律不再计入欠账**
+ *   → 账本里**已经记下**的 tool-failed 条目全部一次性结清（append-only，**不物理删除**），
+ *     理由写清「按新口径，工具失败不再计入欠账」。
+ *   ★ 例外不动：新口径下**唯一**还进账本的工具类欠账（内容里带「可能坏了」）。
+ *
+ * @param {any[]} existing 该会话已有的欠账（归约后的）。
+ * @returns {Array<{id: string, tool: string, reason: string}>} 该清掉的那些。
+ */
+export const TOOL_FAILURE_POLICY_REASON = '按新口径，工具失败不再计入欠账'
+    + '（改在轮次简报里点名；只有同一工具连续失败 3 次才记一条「可能坏了」）';
+
+export function toolFailureDebtsToClear(existing) {
+    return (Array.isArray(existing) ? existing : [])
+        .filter((debt) => debt
+            && typeof debt === 'object'
+            && String(debt.check ?? '') === 'tool-failed'
+            && debt.status !== 'done'
+            && !String(debt.content ?? '').includes('可能坏了'))
+        .map((debt) => ({
+            id: String(debt.id ?? ''),
+            tool: parseToolFailureEvidence(debt.evidence)?.tool ?? '',
+            reason: TOOL_FAILURE_POLICY_REASON,
+        }));
+}
+
+/**
+ * 跑齐五个自动检查项（**每项独立**：一项挂了不影响别的项）。
+ *
+ * @param {{cwd?: string, writePaths?: string[], failures?: any[], run?: Function, exists?: Function, readVersion?: Function, tmpDir?: string}} input
+ * @returns {Array<object>} 候选欠账清单（每条都带可核对的路径或命令）。
+ */
+export function runDebtAutoChecks({
+    cwd = '',
+    writePaths = [],
+    failures = [],
+    successes = [],
+    sessionId = '',
+    run = null,
+    exists = defaultExists,
+    readVersion = defaultReadVersion,
+    tmpDir = os.tmpdir(),
+} = {}) {
+    const candidates = [];
+    const push = (item) => {
+        if (!item || typeof item !== 'object') return;
+        if (!isDebtKind(item.type)) return;
+        if (typeof item.content !== 'string' || item.content.trim() === '') return;
+        if (typeof item.evidence !== 'string' || item.evidence.trim() === '') return;
+        candidates.push(item);
+    };
+    try { push(checkGitDirty({ cwd, run })); } catch { /* 一项挂了不影响别的项 */ }
+    try { push(checkGitUnpushed({ cwd, run })); } catch { /* 同上 */ }
+    try { push(checkVersionBumped({ cwd, run, readVersion })); } catch { /* 同上 */ }
+    try {
+        for (const item of checkTempLeftover({ writePaths, exists, tmpDir })) push(item);
+    } catch { /* 同上 */ }
+    try {
+        for (const item of checkToolFailed({ failures, successes, sessionId })) push(item);
+    } catch { /* 同上 */ }
+    return candidates;
+}
+
+/**
+ * 把候选欠账与已有的欠账对一遍 → **真正要新记的**那些。
+ *
+ * ★ 去重口径（**同一条 = 同一个 check + 同一个证据**）：
+ *   候选里已经有条**未清**的欠账跟它是同一条 → 不重复记
+ *   （否则每轮结束都记一遍，面板会被刷爆）。
+ *
+ * ★ ★ 两个坑（都是真踩过的）：
+ *   ① **账本里那条欠账没有 `check`**（老账本 / 模型自己记的欠账，`check` 是空串）
+ *      → 去重键 `${check}|${evidence}` 跟候选的 `git-dirty|${evidence}` **不相等**
+ *      → 同一条自动欠账每轮都记一遍。修法：一条欠账的 `check` 为空时，
+ *      **退化成「同证据就算同一条」**（宁可少记一条，也不刷屏）。
+ *   ② 反过来：**不同 check 但证据相同**是**两条不同的欠账**
+ *      （比如同一个路径既是「临时文件残留」又是「git 有未提交改动」）→ 两条都记。
+ *      所以去重**不是**「一律按证据去重」，而是「check 相同才算同一条」。
+ *
+ * @param {any[]} candidates 候选欠账。
+ * @param {any[]} existing 已有欠账（归约后的）。
+ * @returns {any[]} 要新记的候选。
+ */
+export function newAutoDebts(candidates, existing) {
+    const list = Array.isArray(candidates) ? candidates : [];
+    const open = (Array.isArray(existing) ? existing : [])
+        .filter((debt) => debt && debt.status !== 'done');
+    // 带 check 的：精确键（check + 证据）。
+    const exact = new Set();
+    // 没有 check 的：只按证据判重（老账本 / 模型记的欠账）。
+    const loose = new Set();
+    for (const debt of open) {
+        const check = String(debt.check ?? '').trim();
+        const evidence = String(debt.evidence ?? '').trim();
+        if (evidence === '') continue;
+        if (check === '') loose.add(evidence);
+        else exact.add(`${check}|${evidence}`);
+    }
+    return list.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const check = String(item.check ?? '').trim();
+        const evidence = String(item.evidence ?? '').trim();
+        if (evidence === '') return true;
+        if (check === '') {
+            // 候选自己没 check → 只能按证据判重（跟任何一条同证据的都算同一条）。
+            return !open.some((debt) => String(debt.evidence ?? '').trim() === evidence);
+        }
+        if (exact.has(`${check}|${evidence}`)) return false;
+        if (loose.has(evidence)) return false;
+        return true;
+    });
+}

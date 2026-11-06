@@ -8,8 +8,94 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { GOAL_TOOL_NAMES, buildGoalToolDefinitions, goalIdOf } from '../src/tools.js';
-import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import {
+  DECISION_NATIVE_GOAL_DEGRADED,
+  GOAL_TOOL_NAMES,
+  NATIVE_GOAL_DEFAULT_ENABLED,
+  NATIVE_GOAL_REQUIRED_METHODS,
+  agentIdCandidates,
+  buildGoalToolDefinitions,
+  createNativeGoalSync,
+  goalIdOf,
+  isNativeGoalServiceAvailable,
+  isRootAgent,
+  nativeCompleteMessage,
+  nativeGoalMessage,
+  normalizeObjective,
+  planNativeGoalAction,
+  readNativeGoalState,
+  resolveNativeGoalEnabled,
+} from '../src/tools.js';
+import {
+  GOAL_STATES,
+  LEDGER_STATE_KINDS,
+  createLedger,
+  memoryLedgerPort,
+  reduceGoalState,
+} from '../src/ledger.js';
+import { actionFromExecution, evaluateAction } from '../src/rules.js';
+
+/**
+ * 假 goals 服务：**记录每一次调用**（调用序列就是本单要的证据）。
+ *
+ * @param {any} [initial] 初始的 GoalView（undefined = 还没有原生目标）。
+ */
+function fakeGoals(initial = undefined) {
+  const calls = [];
+  let current = initial;
+  const view = (over = {}) => ({
+    id: 'goal-1',
+    revision: 1,
+    objective: '看板目标',
+    phase: 'active',
+    roundsStarted: 0,
+    activation: 'armed',
+    maxGoalRounds: 0,
+    ...over,
+  });
+  return {
+    calls,
+    get current() { return current; },
+    get(agent) { calls.push(['get', agent]); return current; },
+    create(agent, request) {
+      calls.push(['create', agent, request]);
+      current = view({ objective: request.objective, revision: 1 });
+      return current;
+    },
+    edit(agent, ref, request) {
+      calls.push(['edit', agent, ref, request]);
+      current = view({ objective: request.objective, revision: (current?.revision ?? 0) + 1 });
+      return current;
+    },
+    resume(agent, ref) {
+      calls.push(['resume', agent, ref]);
+      current = view({ phase: 'active', revision: (current?.revision ?? 0) + 1 });
+      return current;
+    },
+    // ★ 收尾原生目标（goal_complete 走的就是它）。
+    complete(agent, ref) {
+      calls.push(['complete', agent, ref]);
+      current = view({
+        phase: 'complete',
+        activation: 'disarmed',
+        revision: (current?.revision ?? 0) + 1,
+      });
+      return current;
+    },
+  };
+}
+
+/**
+ * 假 agents 服务：**每个 id 都有活着的 agent**，但只有 roots 里的才是主会话。
+ *
+ * @param {string[]} [rootIds]
+ */
+function fakeAgents(rootIds = ['s1']) {
+  return {
+    get: (id) => ({ id }),
+    roots: () => rootIds.map((id) => ({ id })),
+  };
+}
 
 /** 一次工具调用所属的会话（goalId = 会话 id）。 */
 const EXEC = { agent: { session: { id: 's1' } } };
@@ -130,8 +216,7 @@ test('goal_amend 没有内容可改 → 报错且不写账本', async () => {
 
 test('goal_ack：记录理由但不改 revision', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool, , ackTool] = buildGoalToolDefinitions({ ledger });
-  await declareTool.execute({ objective: '做目标面板', allow: ['src/'] }, EXEC);
+  const [declareTool, , ackTool] = buildGoalToolDefinitions({ ledger });  await declareTool.execute({ objective: '做目标面板', allow: ['src/'] }, EXEC);
 
   const ack = await ackTool.execute({ reason: '在允许范围内试了一下新的写法' }, EXEC);
   assert.equal(ack.ok, true);
@@ -148,7 +233,15 @@ test('goal_ack：记录理由但不改 revision', async () => {
 
 test('goal_history：按时间正序返回完整条目，含 reason 与 from/to', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool, amendTool, ackTool, historyTool] = buildGoalToolDefinitions({ ledger });
+  // ★ 按**名字**取工具，不按位置解构：往中间加工具（如 goal_accept）会让位置整体后移，
+  //   位置解构会静默拿到隔壁的工具 —— 2026-11-06 就这么踩过一次。
+  const defs = buildGoalToolDefinitions({ ledger });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  const declareTool = named('goal_declare');
+  const amendTool = named('goal_amend');
+  const ackTool = named('goal_ack');
+  const historyTool = named('goal_history');
+  assert.ok(declareTool && amendTool && ackTool && historyTool, '四个工具都要按名字找到');
   await declareTool.execute({ objective: '做目标面板' }, EXEC);
   await amendTool.execute({ reason: '用户明确要求缩小改动范围', objective: '做目标面板（收窄）' }, EXEC);
   await ackTool.execute({ reason: '在允许范围内试了一下新的写法' }, EXEC);
@@ -209,4 +302,1260 @@ test('★ 回归：通知回调抛错不影响声明本身（账本照写、工�
   assert.equal(result.ok, true, '快照更新失败不能把声明判成失败');
   assert.equal((await ledger.history('s1')).length, 1, '账本照写');
   assert.ok(warns.some((message) => message.includes('boom')), '要有一行 warn');
+});
+
+// ── 人话一句（plainReason） ──────────────────────────────────────────────────
+
+test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话（台账原文不动）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool, amendTool] = buildGoalToolDefinitions({ ledger });
+  const declared = await declareTool.execute(
+    { objective: '做目标面板', plainReason: '这次要把面板做出来给用户看' },
+    EXEC,
+  );
+  assert.equal(declared.ok, true);
+  assert.equal(declared.plain, '这次要把面板做出来给用户看');
+  const entries = await ledger.history('s1');
+  assert.equal(entries[0].plain, '这次要把面板做出来给用户看');
+  assert.equal(entries[0].reason, '首次声明目标契约', '台账原文一个字不动');
+
+  const amended = await amendTool.execute(
+    { reason: '用户明确要求缩小改动范围', objective: '做目标看板', plainReason: '换成看板版本' },
+    EXEC,
+  );
+  assert.equal(amended.plain, '换成看板版本');
+  assert.equal((await ledger.history('s1')).at(-1).plain, '换成看板版本');
+});
+
+test('★ 人话一句：不带 plainReason → 条目里**没有**这个字段（不是空串）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool] = buildGoalToolDefinitions({ ledger });
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const entry = (await ledger.history('s1'))[0];
+  assert.equal('plain' in entry, false);
+});
+
+// ── 声明即校验（warnings / suggestedAllow） ──────────────────────────────────
+
+test('★ 声明即校验：allow 与 deny 撞车 → 给一条提醒', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool] = buildGoalToolDefinitions({ ledger });
+  const result = await declareTool.execute(
+    { objective: '做目标面板', allow: ['src/**'], deny: ['src/**'] },
+    EXEC,
+  );
+  assert.equal(result.ok, true, '校验只是提醒，不拦');
+  assert.ok(result.warnings.length >= 1);
+  assert.ok(result.warnings.some((w) => w.code === 'allow-and-deny-overlap'));
+});
+
+test('★ 声明即校验：相对 allow 条目 → 提醒并给一份可复制的 suggestedAllow', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool] = buildGoalToolDefinitions({ ledger });
+  const result = await declareTool.execute({ objective: '做目标面板', allow: ['src/**'] }, EXEC);
+  assert.equal(result.ok, true);
+  assert.ok(Array.isArray(result.suggestedAllow));
+});
+
+// ── 里程碑（goal_milestone） ─────────────────────────────────────────────────
+
+test('★ 里程碑：记一次进展，带 what，不改契约、不占修订号', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ ledger });
+  const milestoneTool = definitions.find((definition) => definition.name === 'goal_milestone');
+  assert.ok(milestoneTool, 'goal_milestone 要在工具表里');
+  assert.ok(milestoneTool.description.length <= 100, 'description 不超过 100 个字符');
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+
+  const result = await milestoneTool.execute({ what: '面板能显示台账了' }, EXEC);
+  assert.equal(result.ok, true);
+  assert.equal(result.kind, 'milestone');
+  assert.equal(result.what, '面板能显示台账了');
+  const entries = await ledger.history('s1');
+  const last = entries.at(-1);
+  assert.equal(last.kind, 'milestone');
+  assert.equal(last.what, '面板能显示台账了');
+  assert.equal(last.revision, 1, '里程碑不占修订号');
+  assert.deepEqual(last.from, last.to, '里程碑不改契约');
+  assert.equal(await ledger.currentRevision('s1'), 1, '里程碑之后修订号不变');
+});
+
+test('★ 里程碑：what 为空 → 报错且不写账本', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ ledger });
+  const milestoneTool = definitions.find((definition) => definition.name === 'goal_milestone');
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const result = await milestoneTool.execute({ what: '   ' }, EXEC);
+  assert.equal(result.ok, false);
+  assert.equal((await ledger.history('s1')).length, 1, '不写账本');
+});
+
+// ── 「用户同意过」的系统证据 ──────────────────────────────────────────────────
+
+test('★ 目标改了且窗口内有问句卡 → 条目带 userApproved（卡弹过 + 问题原文）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool, amendTool] = buildGoalToolDefinitions({
+    ledger,
+    approvalLookup: () => ({ at: 1000, question: '这次按哪个口径做？' }),
+  });
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await amendTool.execute({ reason: '用户明确要求换目标', objective: '做目标看板' }, EXEC);
+  const entry = (await ledger.history('s1')).at(-1);
+  assert.equal(entry.userApproved.question, '这次按哪个口径做？');
+  assert.equal(entry.userApproved.at, 1000);
+  assert.equal(entry.missingCard, undefined);
+});
+
+test('★ 目标改了却没有问句卡 → 条目带 missingCard，并回调留痕（不拦）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const missing = [];
+  const [declareTool, amendTool] = buildGoalToolDefinitions({
+    ledger,
+    approvalLookup: () => null,
+    onApprovalMissing: (info) => missing.push(info),
+  });
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const amended = await amendTool.execute({ reason: '用户明确要求换目标', objective: '做目标看板' }, EXEC);
+  assert.equal(amended.ok, true, '没有卡也不拦（口头同意也合法）');
+  const entry = (await ledger.history('s1')).at(-1);
+  assert.equal(entry.missingCard, true);
+  assert.equal('userApproved' in entry, false);
+  assert.equal(missing.length, 1, '要回调一次（留痕由它落）');
+  assert.equal(missing[0].goalId, 's1');
+});
+
+test('★ 只改 allow（目标没变）→ 不查问句卡、不带同意标记', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  let looked = 0;
+  const [declareTool, amendTool] = buildGoalToolDefinitions({
+    ledger,
+    approvalLookup: () => { looked += 1; return null; },
+  });
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await amendTool.execute({ reason: '用户要求把文档目录也纳入允许范围', allow: ['src/**', 'docs/**'] }, EXEC);
+  const entry = (await ledger.history('s1')).at(-1);
+  assert.equal(looked, 0, '目标没变就不用查问句卡');
+  assert.equal('missingCard' in entry, false);
+});
+
+// ── 原生目标（DSH goals 服务）联动 ───────────────────────────────────────────
+
+test('★ 开关关着 → goals 服务一次都不被调用（与本功能上线前逐字一致）', async () => {
+  const goals = fakeGoals();
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: false });
+  const result = await sync.sync({ objective: '看板目标', exec: EXEC });
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.reason, 'disabled');
+  assert.equal(goals.calls.length, 0, 'goals 服务必须 0 次调用');
+});
+
+test('★ 开关打开 → 主会话声明目标 → 自动创建同 objective 的原生目标（带默认的 maxGoalRounds=256）', async () => {
+  const goals = fakeGoals();
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  const result = await sync.sync({ objective: '看板目标', exec: EXEC });
+  assert.equal(result.status, 'created');
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create']);
+  assert.deepEqual(goals.calls[1][2], { objective: '看板目标', maxGoalRounds: 256 });
+  assert.equal(goals.calls[1][2].maxGoalRounds, 256, '默认的自动续轮上限就是 256（配置项 maxGoalRounds）');
+});
+
+test('★ phase 分支落到真实调用序列：active→edit / paused→edit+resume / blocked→edit+resume / complete→create', async () => {
+  const active = fakeGoals({ id: 'goal-1', revision: 3, objective: '旧目标', phase: 'active', roundsStarted: 1, activation: 'armed', maxGoalRounds: 0 });
+  const activeSync = createNativeGoalSync({ goals: active, agents: fakeAgents(), enabled: true });
+  const edited = await activeSync.sync({ objective: '新目标', exec: EXEC });
+  assert.equal(edited.status, 'edited');
+  assert.deepEqual(active.calls.map((call) => call[0]), ['get', 'edit']);
+  assert.deepEqual(active.calls[1][2], { id: 'goal-1', revision: 3 }, 'ref 用 get 到的最新修订号');
+
+  const paused = fakeGoals({ id: 'goal-1', revision: 5, objective: '旧目标', phase: 'paused', roundsStarted: 2, activation: 'disarmed', maxGoalRounds: 0 });
+  const pausedSync = createNativeGoalSync({ goals: paused, agents: fakeAgents(), enabled: true });
+  const resumed = await pausedSync.sync({ objective: '新目标', exec: EXEC });
+  assert.equal(resumed.status, 'edited-resumed');
+  assert.deepEqual(paused.calls.map((call) => call[0]), ['get', 'edit', 'resume']);
+  assert.deepEqual(paused.calls[2][2], { id: 'goal-1', revision: 6 }, 'resume 用 edit 之后的修订号');
+
+  const blocked = fakeGoals({ id: 'goal-2', revision: 7, objective: '旧目标', phase: 'blocked', roundsStarted: 4, activation: 'disarmed', maxGoalRounds: 0 });
+  const blockedSync = createNativeGoalSync({ goals: blocked, agents: fakeAgents(), enabled: true });
+  await blockedSync.sync({ objective: '新目标', exec: EXEC });
+  assert.deepEqual(blocked.calls.map((call) => call[0]), ['get', 'edit', 'resume']);
+
+  const done = fakeGoals({ id: 'goal-3', revision: 9, objective: '旧目标', phase: 'complete', roundsStarted: 9, activation: 'disarmed', maxGoalRounds: 0 });
+  const doneSync = createNativeGoalSync({ goals: done, agents: fakeAgents(), enabled: true });
+  const recreated = await doneSync.sync({ objective: '新目标', exec: EXEC });
+  assert.equal(recreated.status, 'created');
+  assert.deepEqual(done.calls.map((call) => call[0]), ['get', 'create']);
+});
+
+test('★ 成员会话不建原生目标；roots 拿不到 → 保守按「不创建」', async () => {
+  const memberGoals = fakeGoals();
+  const memberSync = createNativeGoalSync({ goals: memberGoals, agents: fakeAgents(['root-1']), enabled: true });
+  const member = await memberSync.sync({ objective: '成员目标', exec: { agent: { id: 'member-1' } } });
+  assert.equal(member.status, 'skipped');
+  assert.equal(member.reason, 'not-root-agent');
+  assert.equal(memberGoals.calls.length, 0, '成员会话不许建原生目标');
+
+  const noAgentsGoals = fakeGoals();
+  const noAgents = createNativeGoalSync({ goals: noAgentsGoals, agents: null, enabled: true });
+  const result = await noAgents.sync({ objective: '目标', exec: EXEC });
+  assert.equal(result.status, 'degraded');
+  assert.equal(noAgentsGoals.calls.length, 0);
+});
+
+test('★ 幂等：重复声明不会重复建（第二次目标文本一样 → 跳过）', async () => {
+  const goals = fakeGoals();
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  await sync.sync({ objective: '同一个目标', exec: EXEC });
+  await sync.sync({ objective: '同一个目标', exec: EXEC });
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create', 'get'], '第二次只读不建');
+});
+
+test('★ 服务后来才就绪：第一次取不到、第二次拿到 → 第二次必须真的同步（不是一次性快照）', async () => {
+  // ★ 这一条钉的是**真机缺陷 D**：插件 apply 挂载那一刻 goals 服务还没注册，
+  //   以前把那一刻的结果缓存成常量/布尔 → 服务后来注册了也永远拿不到。
+  const goals = fakeGoals();
+  let goalsReady = false;
+  const decisions = [];
+  const sync = createNativeGoalSync({
+    // ★ 惰性解析器：每次调用重新取（第一次 null，之后才是真服务）。
+    goals: () => (goalsReady ? goals : null),
+    agents: fakeAgents(),
+    enabled: true,
+    onDecision: (record) => decisions.push(record),
+  });
+
+  const first = await sync.sync({ objective: '看板目标', exec: EXEC });
+  assert.equal(first.status, 'degraded', '服务还没就绪 → 降级（绝不抛穿）');
+  assert.equal(decisions.length, 1, '降级要留一条判定记录');
+  assert.equal(decisions[0].decision, DECISION_NATIVE_GOAL_DEGRADED);
+  assert.equal(goals.calls.length, 0, '还没就绪时一次都不许调');
+
+  // ★ 服务后来注册了 → **第二次**必须拿到它（证明不是一次性快照）。
+  goalsReady = true;
+  const second = await sync.sync({ objective: '看板目标', exec: EXEC });
+  assert.equal(second.status, 'created', '第二次调用必须拿到服务并真的同步');
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create']);
+});
+
+test('★ agents 服务后来才就绪：第一次拿不到活着的 agent、第二次拿到 → 第二次必须同步成功', async () => {
+  const goals = fakeGoals();
+  let agentsReady = false;
+  const decisions = [];
+  const sync = createNativeGoalSync({
+    goals,
+    agents: () => (agentsReady ? fakeAgents() : null),
+    enabled: true,
+    onDecision: (record) => decisions.push(record),
+  });
+
+  const first = await sync.sync({ objective: '看板目标', exec: EXEC });
+  assert.equal(first.status, 'degraded', 'agents 还没就绪 → 降级');
+  assert.equal(first.reason, '拿不到活着的 agent');
+  assert.equal(goals.calls.length, 0, '拿不到 agent 时不许碰 goals');
+
+  agentsReady = true;
+  const second = await sync.sync({ objective: '看板目标', exec: EXEC });
+  assert.equal(second.status, 'created', '第二次必须拿到 agents 服务并真的同步');
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create']);
+});
+
+test('★ goals 服务可用性判定：方法齐 = true；缺方法 / 空 = false（按钮据此显示「无法同步」）', () => {
+  assert.deepEqual(
+    [...NATIVE_GOAL_REQUIRED_METHODS].sort(),
+    ['create', 'edit', 'get', 'resume'],
+  );
+  assert.equal(isNativeGoalServiceAvailable({ get() {}, create() {}, edit() {}, resume() {} }), true);
+  assert.equal(isNativeGoalServiceAvailable({ get() {}, create() {} }), false, '缺 edit/resume → 不可用');
+  assert.equal(isNativeGoalServiceAvailable({ get() {}, create() {}, edit() {}, resume: 'nope' }), false);
+  assert.equal(isNativeGoalServiceAvailable(null), false);
+  assert.equal(isNativeGoalServiceAvailable(undefined), false);
+});
+
+test('★ 降级：服务缺失 / 方法抛错 → 不抛穿，只降级 + 留一条判定记录', async () => {
+  const decisions = [];
+  const noService = createNativeGoalSync({
+    goals: null,
+    agents: fakeAgents(),
+    enabled: true,
+    onDecision: (record) => decisions.push(record),
+  });
+  const missing = await noService.sync({ objective: '目标', exec: EXEC });
+  assert.equal(missing.status, 'degraded');
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].decision, DECISION_NATIVE_GOAL_DEGRADED);
+
+  const throwing = {
+    get() { throw new Error('goal service exploded'); },
+    create() { throw new Error('goal service exploded'); },
+  };
+  const brokenDecisions = [];
+  const broken = createNativeGoalSync({
+    goals: throwing,
+    agents: fakeAgents(),
+    enabled: true,
+    onDecision: (record) => brokenDecisions.push(record),
+  });
+  const failed = await broken.sync({ objective: '目标', exec: EXEC });
+  assert.equal(failed.status, 'degraded');
+  assert.equal(brokenDecisions.length, 1);
+  assert.equal(brokenDecisions[0].decision, DECISION_NATIVE_GOAL_DEGRADED);
+});
+
+test('★ 反向不一致：原生目标与看板目标不同 → mismatch=true（带两边摘要）', () => {
+  const goals = fakeGoals({ id: 'goal-1', revision: 2, objective: '原生那个目标', phase: 'active', roundsStarted: 3, activation: 'armed', maxGoalRounds: 0 });
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  const state = sync.readState({ agentId: 's1', objective: '看板那个目标' });
+  assert.equal(state.mismatch, true);
+  assert.equal(state.boardObjective, '看板那个目标');
+  assert.equal(state.nativeObjective, '原生那个目标');
+  assert.equal(state.phase, 'active');
+  assert.equal(state.roundsStarted, 3);
+  const same = sync.readState({ agentId: 's1', objective: ' 原生那个目标 ' });
+  assert.equal(same.mismatch, false, '两边一样（规范化后）不算不一致');
+});
+
+test('★ 工具层：声明/修订会把同步结果说进返回消息；修订只在 objective 变了才同步', async () => {
+  const calls = [];
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({
+    ledger,
+    nativeSync: {
+      sync: async (input) => { calls.push(input); return { status: 'created' }; },
+    },
+  });
+  const [declareTool, amendTool] = definitions;
+  const declared = await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  assert.equal(calls.length, 1, '声明后要同步一次');
+  assert.equal(calls[0].objective, '做目标面板');
+  assert.match(declared.message, /已同步到原生目标/, '返回消息要提一句同步结果');
+
+  await amendTool.execute({ reason: '用户要求把文档目录也纳入允许范围', allow: ['src/**', 'docs/**'] }, EXEC);
+  assert.equal(calls.length, 1, 'allow 微调不许碰原生目标');
+
+  await amendTool.execute({ reason: '用户明确要求换目标', objective: '做目标看板' }, EXEC);
+  assert.equal(calls.length, 2, 'objective 变了才同步');
+  assert.equal(calls[1].objective, '做目标看板');
+});
+
+test('★ 工具层：同步器抛错也不许影响 goal_declare（看板写入优先）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool] = buildGoalToolDefinitions({
+    ledger,
+    nativeSync: {
+      sync: async () => { throw new Error('sync exploded'); },
+    },
+  });
+  const result = await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  assert.equal(result.ok, true, '同步失败不许让声明失败');
+  assert.match(result.message, /降级/);
+  assert.equal((await ledger.history('s1')).length, 1, '看板照样写进账本');
+});
+
+test('★ 开关：默认关（安装后不会自动建原生目标）；非布尔值按关处理并 warn', () => {
+  assert.equal(NATIVE_GOAL_DEFAULT_ENABLED, false, '默认必须是关（用户要求「不点不同步」）');
+  assert.deepEqual(resolveNativeGoalEnabled(undefined), { enabled: false, known: true, warning: null });
+  assert.deepEqual(resolveNativeGoalEnabled(null), { enabled: false, known: true, warning: null });
+  assert.equal(resolveNativeGoalEnabled(true).enabled, true);
+  assert.equal(resolveNativeGoalEnabled(false).enabled, false);
+
+  const warns = [];
+  const bogus = resolveNativeGoalEnabled('replace', { logger: { warn: (m) => warns.push(String(m)) } });
+  assert.equal(bogus.enabled, false, '未知值按关处理（不误开驱动）');
+  assert.equal(bogus.known, false);
+  assert.ok(warns.length > 0, '未知值要 warn 一条');
+});
+
+test('★ phase 分支（纯函数）：active→edit、paused/blocked→edit 后 resume、complete→create', () => {
+  const current = (phase, objective) => ({
+    id: 'goal-1', revision: 3, objective, phase, roundsStarted: 1, activation: 'armed', maxGoalRounds: 0,
+  });
+  assert.deepEqual(
+    planNativeGoalAction({ current: null, objective: 'X', enabled: true }),
+    { action: 'create', reason: 'no-native-goal' },
+  );
+  assert.deepEqual(
+    planNativeGoalAction({ current: current('active', '旧'), objective: '新', enabled: true }),
+    { action: 'edit', reason: 'objective-changed' },
+  );
+  assert.deepEqual(
+    planNativeGoalAction({ current: current('active', '同一个'), objective: '同一个', enabled: true }),
+    { action: 'skip', reason: 'same-objective' },
+  );
+  assert.deepEqual(
+    planNativeGoalAction({ current: current('paused', '旧'), objective: '新', enabled: true }),
+    { action: 'edit-and-resume', reason: 'native-goal-stopped' },
+  );
+  assert.deepEqual(
+    planNativeGoalAction({ current: current('blocked', '旧'), objective: '新', enabled: true }),
+    { action: 'edit-and-resume', reason: 'native-goal-stopped' },
+  );
+  assert.deepEqual(
+    planNativeGoalAction({ current: current('complete', '旧'), objective: '新', enabled: true }),
+    { action: 'create', reason: 'native-goal-complete' },
+  );
+  assert.deepEqual(
+    planNativeGoalAction({ current: null, objective: 'X', enabled: false }),
+    { action: 'skip', reason: 'disabled' },
+  );
+});
+
+test('★ 边界：objective 只做文本规范化；GoalView 字段不可信时逐个类型检查', () => {
+  assert.equal(normalizeObjective('  目标\n 文本  '), '目标 文本');
+  assert.equal(normalizeObjective(123), '');
+  assert.equal(readNativeGoalState(null), null);
+  assert.equal(readNativeGoalState({}), null, '什么都没有 → 没有可显示的状态');
+  const state = readNativeGoalState({ phase: 'active', roundsStarted: '2', revision: '4', objective: 'X', activation: 'armed' });
+  assert.equal(state.phase, 'active');
+  assert.equal(state.roundsStarted, 2);
+  assert.equal(state.revision, 4);
+  assert.equal(state.activation, 'armed');
+  assert.equal(readNativeGoalState({ phase: 'weird', objective: 'X' }).phase, '', '不认识的 phase 不要瞎显示');
+});
+
+test('★ 主会话判定：roots 里有它才算；拿不到 agents 服务 → 保守按「不是」', () => {
+  assert.equal(isRootAgent('s1', fakeAgents(['s1'])), true);
+  assert.equal(isRootAgent('s2', fakeAgents(['s1'])), false);
+  assert.equal(isRootAgent('s1', null), false);
+  assert.equal(isRootAgent('s1', { roots: () => { throw new Error('boom'); } }), false);
+  assert.deepEqual(agentIdCandidates({ agent: { id: 's1' } }), ['s1']);
+  assert.deepEqual(agentIdCandidates({ agent: { session: { id: 's2' } } }), ['s2']);
+});
+
+test('★ 文案：同步结果说成人话', () => {
+  assert.match(nativeGoalMessage({ status: 'created' }), /已同步到原生目标/);
+  assert.match(nativeGoalMessage({ status: 'edited' }), /更新了目标文本/);
+  assert.match(nativeGoalMessage({ status: 'edited-resumed' }), /恢复驱动/);
+  assert.match(nativeGoalMessage({ status: 'skipped', reason: 'disabled' }), /未联动原生目标/);
+  assert.match(nativeGoalMessage({ status: 'degraded', reason: '宿主没有 goals 服务' }), /降级/);
+});
+
+// ── 里程碑（goal_milestone）与人话一句 / 声明即校验 ────────────────────────────
+
+test('★ 里程碑工具：记一次进展，带 what，不改契约、不占修订号', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ ledger });
+  const milestoneTool = definitions.find((definition) => definition.name === 'goal_milestone');
+  assert.ok(milestoneTool, 'goal_milestone 要在工具表里');
+  assert.ok(milestoneTool.description.length <= 100, 'description 不超过 100 个字符');
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+
+  const result = await milestoneTool.execute({ what: '面板能显示台账了' }, EXEC);
+  assert.equal(result.ok, true);
+  assert.equal(result.kind, 'milestone');
+  const entry = (await ledger.history('s1')).at(-1);
+  assert.equal(entry.kind, 'milestone');
+  assert.equal(entry.what, '面板能显示台账了');
+  assert.equal(entry.revision, 1, '里程碑不占修订号');
+  assert.deepEqual(entry.from, entry.to, '里程碑不改契约');
+  assert.equal(await ledger.currentRevision('s1'), 1, '里程碑之后修订号不变');
+
+  // what 为空 → 报错且不写账本
+  const bad = await milestoneTool.execute({ what: '   ' }, EXEC);
+  assert.equal(bad.ok, false);
+  assert.equal((await ledger.history('s1')).length, 2, '失败的那次不写账本');
+});
+
+test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话（台账原文不动）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool, amendTool] = buildGoalToolDefinitions({ ledger });
+  const declared = await declareTool.execute(
+    { objective: '做目标面板', plainReason: '这次要把面板做出来给用户看' },
+    EXEC,
+  );
+  assert.equal(declared.ok, true);
+  assert.equal(declared.plain, '这次要把面板做出来给用户看');
+  const entries = await ledger.history('s1');
+  assert.equal(entries[0].plain, '这次要把面板做出来给用户看');
+  assert.equal(entries[0].reason, '首次声明目标契约', '台账原文一个字不动');
+
+  const amended = await amendTool.execute(
+    { reason: '用户明确要求缩小改动范围', objective: '做目标看板', plainReason: '换成看板版本' },
+    EXEC,
+  );
+  assert.equal(amended.plain, '换成看板版本');
+  assert.equal((await ledger.history('s1')).at(-1).plain, '换成看板版本');
+});
+
+test('★ 声明即校验：allow 与 deny 撞车 → 给一条提醒 + 一份可复制的 suggestedAllow', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const [declareTool] = buildGoalToolDefinitions({ ledger });
+  const result = await declareTool.execute(
+    { objective: '做目标面板', allow: ['src/**'], deny: ['src/**'] },
+    EXEC,
+  );
+  assert.equal(result.ok, true, '校验只是提醒，不拦');
+  assert.ok(Array.isArray(result.warnings));
+  assert.ok(result.warnings.some((warning) => warning.code === 'allow-and-deny-overlap'));
+  assert.ok(Array.isArray(result.suggestedAllow));
+});
+
+// ── 会话级开关：会话开关优先，回退全局 ────────────────────────────────────────
+
+test('★ 同步引擎：会话开关优先于全局默认；会话没设过才回退全局', async () => {
+  const goals = fakeGoals();
+  // 全局开着，但 s1 这个会话**显式关了** → 不建原生目标。
+  const off = createNativeGoalSync({
+    goals,
+    agents: fakeAgents(['s1', 's2']),
+    enabled: true,
+    sessionEnabled: (sessionId) => (sessionId === 's1' ? false : null),
+  });
+  const offResult = await off.sync({ objective: '看板目标', exec: { agent: { id: 's1' } } });
+  assert.equal(offResult.status, 'skipped', '会话显式关 → 不同步（哪怕全局是开的）');
+  assert.equal(goals.calls.length, 0, '关着时 goals 服务 0 次调用');
+
+  // 全局关着，但 s2 这个会话**显式开了** → 建。
+  const on = createNativeGoalSync({
+    goals,
+    agents: fakeAgents(['s1', 's2']),
+    enabled: false,
+    sessionEnabled: (sessionId) => (sessionId === 's2' ? true : null),
+  });
+  const onResult = await on.sync({ objective: '看板目标', exec: { agent: { id: 's2' } } });
+  assert.equal(onResult.status, 'created', '会话显式开 → 同步（哪怕全局是关的）');
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create']);
+
+  // 会话没设过 → 回退全局默认（全局关 → 不同步）。
+  const fallback = createNativeGoalSync({
+    goals,
+    agents: fakeAgents(['s1', 's2']),
+    enabled: false,
+    sessionEnabled: () => null,
+  });
+  const fallbackResult = await fallback.sync({ objective: '看板目标', exec: { agent: { id: 's3' } } });
+  assert.equal(fallbackResult.status, 'skipped', '没设过 → 回退全局（关）');
+});
+
+test('★ 同步引擎：成员会话即使会话开关开着也不自动同步', async () => {
+  const goals = fakeGoals();
+  const sync = createNativeGoalSync({
+    goals,
+    agents: fakeAgents(['root-1']),
+    enabled: true,
+    sessionEnabled: () => true,
+  });
+  const result = await sync.sync({ objective: '成员目标', exec: { agent: { id: 'member-1' } } });
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.reason, 'not-root-agent');
+  assert.equal(goals.calls.length, 0, '成员会话不许建原生目标');
+});
+
+test('★ 关闭同步只停止后续同步：不调 goals.clear / goals.pause', async () => {
+  const goals = fakeGoals({
+    id: 'goal-1', revision: 2, objective: '旧目标', phase: 'active', roundsStarted: 2, activation: 'armed', maxGoalRounds: 0,
+  });
+  const sync = createNativeGoalSync({
+    goals,
+    agents: fakeAgents(),
+    enabled: true,
+    sessionEnabled: (sessionId) => (sessionId === 's1' ? false : null),
+  });
+  const result = await sync.sync({ objective: '看板目标', exec: { agent: { id: 's1' } } });
+  assert.equal(result.status, 'skipped');
+  const names = goals.calls.map((call) => call[0]);
+  assert.equal(names.filter((name) => name === 'clear' || name === 'pause').length, 0,
+    '关闭同步绝不删除或暂停已建好的原生目标（0 次 clear/pause 调用）');
+  assert.deepEqual(names, [], '关着时连读都不读，更不会动它');
+});
+
+// ── 目标状态（active / complete / paused）与 goal_complete ────────────────────
+//
+// ★ 这一节钉的是本单的核心：**目标必须有状态，而且能真正结束**。
+//   以前五个工具没有 一个能结束目标 → 联动一开，原生目标永远没人结 →
+//   DSH 一轮轮自动续跑（用户说的「无限循环无法结束」）。
+
+test('★ 目标状态：状态归约（声明/修订 → 进行中；完成 → 已完成；脏数据不炸）', () => {
+  assert.deepEqual([...GOAL_STATES], ['active', 'complete', 'paused']);
+  assert.deepEqual([...LEDGER_STATE_KINDS], ['complete', 'pause']);
+
+  // 没有条目 → 进行中（还没开始 ≠ 已完成）。
+  assert.equal(reduceGoalState([]).state, 'active');
+  assert.equal(reduceGoalState(null).state, 'active');
+  assert.equal(reduceGoalState([null, 'oops', 42]).state, 'active');
+
+  // 声明 → 进行中；完成 → 已完成；再声明（重新开工）→ 回到进行中。
+  const entries = [
+    { kind: 'declare', at: 1000, reason: '首次声明目标契约', by: 'model', state: 'active' },
+    { kind: 'complete', at: 2000, reason: '做完了，验收通过', by: 'root', state: 'complete' },
+    { kind: 'declare', at: 3000, reason: '重新开工', by: 'model', state: 'active' },
+  ];
+  const reduced = reduceGoalState(entries);
+  assert.equal(reduced.state, 'active', '最后一条状态事件说了算（重新开工 → 进行中）');
+  assert.equal(reduced.at, 3000);
+  assert.equal(reduced.reason, '重新开工');
+  assert.equal(reduced.by, 'model');
+
+  // 完成事件带时刻与原因（面板要显示它们）。
+  const done = reduceGoalState(entries.slice(0, 2));
+  assert.equal(done.state, 'complete');
+  assert.equal(done.at, 2000);
+  assert.equal(done.reason, '做完了，验收通过');
+  assert.equal(done.by, 'root');
+
+  // ★ 脏数据：未知 kind 不改状态；白名单外的状态值整条丢弃（**不许炸**）。
+  assert.equal(reduceGoalState([{ kind: 'weird-kind', at: 1 }]).state, 'active');
+  assert.equal(
+    reduceGoalState([{ kind: 'complete', at: 2, state: 'not-a-state' }]).state,
+    'active',
+    '状态值不在白名单 → 这一条的状态变更整个丢掉',
+  );
+  // ack / milestone **不改状态**（记一笔进展 ≠ 目标变了）。
+  assert.equal(
+    reduceGoalState([
+      { kind: 'complete', at: 1, state: 'complete' },
+      { kind: 'ack', at: 2 },
+      { kind: 'milestone', at: 3 },
+    ]).state,
+    'complete',
+  );
+});
+
+test('★ goal_complete：完成 → 账本多一条 complete 记录 + goals.complete 调 1 次', async () => {
+  const goals = fakeGoals({
+    id: 'goal-1', revision: 3, objective: '看板目标', phase: 'active', roundsStarted: 2, activation: 'armed', maxGoalRounds: 0,
+  });
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  assert.ok(completeTool, 'goal_complete 要在工具表里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_complete'), '工具名清单里要有它');
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板', allow: ['src/**'] }, EXEC);
+  // 声明时联动已经建好 / 改过原生目标 → 记下它**当下**的修订号（complete 要用它）。
+  const revisionBefore = goals.current.revision;
+
+  const result = await completeTool.execute(
+    { reason: '面板做完了，验收全部通过', summary: '五个用例全绿' },
+    EXEC,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.kind, 'complete');
+  assert.equal(result.state, 'complete');
+  assert.equal(result.degraded, false);
+  assert.equal(result.native.status, 'completed', '原生目标要一并结掉');
+  assert.equal(result.native.phase, 'complete');
+
+  // ★ 原生目标真的被 complete 了（**1 次**，不多不少）。
+  const completeCalls = goals.calls.filter((call) => call[0] === 'complete');
+  assert.equal(completeCalls.length, 1, 'goals.complete 必须调 1 次');
+  assert.deepEqual(
+    completeCalls[0][2],
+    { id: 'goal-1', revision: revisionBefore },
+    'ref 用 get 到的最新修订号',
+  );
+
+  // ★ 账本多一条 complete 记录（带时刻、原因、来源）。
+  const history = await ledger.history('s1');
+  const last = history.at(-1);
+  assert.equal(last.kind, 'complete');
+  assert.equal(last.state, 'complete');
+  assert.equal(last.reason, '面板做完了，验收全部通过');
+  assert.equal(last.summary, '五个用例全绿');
+  assert.equal(last.by, 'root', '主会话标的完成 → by=root');
+  assert.ok(Number.isFinite(last.at), '完成记录要带时刻');
+  assert.equal(last.revision, 1, '完成不占修订号（契约四段一个字没改）');
+  assert.deepEqual(last.from, last.to, '完成不改契约');
+  assert.equal((await ledger.state('s1')).state, 'complete', '账本归约出来的状态是已完成');
+});
+
+test('★ goal_complete：还没有目标 → 不调 goals.complete（如实说「还没有目标」）', async () => {
+  const goals = fakeGoals();
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+
+  const result = await completeTool.execute({ reason: '做完了，验收全部通过' }, EXEC);
+  assert.equal(result.ok, false, '没有目标就不许完成');
+  assert.equal(result.status, 'error');
+  assert.match(result.message, /还没有目标/);
+  assert.equal(goals.calls.filter((call) => call[0] === 'complete').length, 0, '不许碰原生目标');
+  assert.equal((await ledger.history('s1')).length, 0, '不写账本');
+});
+
+test('★ goal_complete：重复完成 → 不重复调 goals.complete（也不多写账本）', async () => {
+  const goals = fakeGoals({
+    id: 'goal-1', revision: 3, objective: '看板目标', phase: 'active', roundsStarted: 2, activation: 'armed', maxGoalRounds: 0,
+  });
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+
+  const first = await completeTool.execute({ reason: '做完了，验收全部通过' }, EXEC);
+  assert.equal(first.ok, true);
+  const afterFirst = (await ledger.history('s1')).length;
+
+  const second = await completeTool.execute({ reason: '再做一遍，也不该重复完成' }, EXEC);
+  assert.equal(second.ok, false, '重复完成要挡下来');
+  assert.match(second.message, /已经完成过/);
+  assert.equal(goals.calls.filter((call) => call[0] === 'complete').length, 1, '只调 1 次 complete');
+  assert.equal((await ledger.history('s1')).length, afterFirst, '重复完成不多写账本');
+});
+
+test('★ goal_complete：reason 为空 → 拒绝，不写账本、不碰原生目标', async () => {
+  const goals = fakeGoals();
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const before = (await ledger.history('s1')).length;
+
+  const empty = await completeTool.execute({ reason: '   ' }, EXEC);
+  assert.equal(empty.ok, false);
+  assert.match(empty.message, /理由|不能为空/);
+  assert.equal((await ledger.history('s1')).length, before, '被拒的完成不写账本');
+  assert.equal(
+    goals.calls.filter((call) => call[0] === 'complete').length,
+    0,
+    '被拒的完成不碰原生目标（一次 complete 都不许调）',
+  );
+});
+
+test('★ goal_complete：原生目标服务不可用 → 照样记完成，但标 degraded（如实说，不许假称成功）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals: null, agents: fakeAgents(), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+
+  const result = await completeTool.execute({ reason: '做完了，验收全部通过' }, EXEC);
+  assert.equal(result.ok, true, '看板的完成记录照样写');
+  assert.equal(result.state, 'complete');
+  assert.equal(result.degraded, true, '原生侧失败必须标 degraded');
+  assert.equal(result.native.status, 'degraded');
+  assert.equal(result.native.reason, '宿主没有 goals 服务');
+  assert.match(result.message, /降级/, '返回消息要如实说降级');
+  assert.equal((await ledger.state('s1')).state, 'complete', '看板状态仍然是已完成');
+});
+
+test('★ goal_complete：子代理会话 → 原生侧 skipped（如实说，不假装完成）', async () => {
+  const goals = fakeGoals();
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(['root-1']), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  const memberExec = { agent: { id: 'member-1' } };
+  const [declareTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, memberExec);
+
+  const result = await completeTool.execute({ reason: '做完了，验收全部通过' }, memberExec);
+  assert.equal(result.ok, true);
+  assert.equal(result.native.status, 'skipped', '子代理会话不碰原生目标');
+  assert.equal(result.native.reason, 'not-root-agent');
+  assert.equal(result.degraded, false, '跳过不是降级');
+  assert.equal(goals.calls.length, 0, '子代理会话一次都不许调原生目标');
+  // ★ 子代理会话的账本键是它自己的会话 id（目标永远跟会话走）。
+  assert.equal((await ledger.history('member-1')).at(-1).by, 'member', 'by 记子代理来源');
+});
+
+test('★ 重新开工：完成后 goal_declare / goal_amend → 状态回到 active（有账本记录）', async () => {
+  const goals = fakeGoals({
+    id: 'goal-1', revision: 1, objective: '看板目标', phase: 'active', roundsStarted: 0, activation: 'armed', maxGoalRounds: 0,
+  });
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  const [declareTool, amendTool] = definitions;
+  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await completeTool.execute({ reason: '做完了，验收全部通过' }, EXEC);
+  assert.equal((await ledger.state('s1')).state, 'complete');
+
+  // 重新开工 → 状态回到进行中，账本里**留了这条记录**。
+  await declareTool.execute({ objective: '做目标面板（第二版）' }, EXEC);
+  assert.equal((await ledger.state('s1')).state, 'active', '重新声明 → 进行中');
+  const afterDeclare = await ledger.history('s1');
+  assert.equal(afterDeclare.at(-1).kind, 'amend');
+  assert.equal(afterDeclare.at(-1).state, 'active');
+
+  await amendTool.execute({ reason: '用户要求把验收条件补一条', acceptance: ['测试通过', '安检清零'] }, EXEC);
+  assert.equal((await ledger.state('s1')).state, 'active', '修订 → 进行中');
+  assert.equal((await ledger.history('s1')).at(-1).state, 'active');
+});
+
+test('★ 完成后闸判定不变：契约还在，allow 内的写操作照旧放行（不许把人锁死）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const sync = createNativeGoalSync({ goals: fakeGoals(), agents: fakeAgents(), enabled: true });
+  const definitions = buildGoalToolDefinitions({ ledger, nativeSync: sync });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  const [declareTool] = definitions;
+  await declareTool.execute(
+    { objective: '做目标面板', allow: ['C:/work/src/**'], deny: ['C:/work/dist/**'] },
+    EXEC,
+  );
+  const contractBefore = await ledger.read('s1');
+  const action = actionFromExecution({
+    name: 'write',
+    args: { file_path: 'C:/work/src/index.js', content: 'x' },
+    cwd: 'C:/work',
+  });
+  assert.equal(evaluateAction({ contract: contractBefore, action }).verdict, 'ok', '完成前：allow 内放行');
+
+  await completeTool.execute({ reason: '做完了，验收全部通过' }, EXEC);
+  assert.equal((await ledger.state('s1')).state, 'complete', '状态是已完成');
+
+  // ★ 完成后：契约四段一个字没改 → 闸的输入没变 → 判定也不变（照旧放行）。
+  const contractAfter = await ledger.read('s1');
+  assert.deepEqual(contractAfter, contractBefore, '完成不改契约（闸的输入不变）');
+  const verdict = evaluateAction({ contract: contractAfter, action });
+  assert.equal(verdict.verdict, 'ok', '完成后 allow 内的写操作照旧放行（不许把人锁死）');
+  const denied = evaluateAction({
+    contract: contractAfter,
+    action: actionFromExecution({
+      name: 'write',
+      args: { file_path: 'C:/work/dist/client.js', content: 'x' },
+      cwd: 'C:/work',
+    }),
+  });
+  assert.equal(denied.verdict, 'hard', '完成后 deny 仍然拦得住（闸没被放松）');
+});
+
+test('★ goal_complete 的工具契约：严格模式 + 新增字段全部写进 schema', () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ ledger });
+  const completeTool = definitions.find((definition) => definition.name === 'goal_complete');
+  assert.ok(completeTool);
+  // 输入契约：严格模式，reason 必填，summary 可选。
+  assert.equal(completeTool.parameters.type, 'object');
+  assert.equal(completeTool.parameters.additionalProperties, false);
+  assert.deepEqual(completeTool.parameters.required, ['reason']);
+  assert.deepEqual(Object.keys(completeTool.parameters.properties).sort(), ['reason', 'summary']);
+  // 输出契约：新增的返回字段**一个都不许漏**（漏了运行时直接炸）。
+  assert.ok(completeTool.output && typeof completeTool.output === 'object');
+  assert.ok(completeTool.output.schema, '缺 output.schema');
+  assert.equal(typeof completeTool.output.render, 'function', '缺 output.render');
+  for (const field of ['ok', 'status', 'message', 'state', 'at', 'reason', 'summary', 'degraded', 'native']) {
+    assert.ok(field in completeTool.output.schema.properties, `输出 schema 里必须声明 ${field}`);
+  }
+  assert.deepEqual(completeTool.output.schema.properties.state.enum, [...GOAL_STATES]);
+  assert.deepEqual(
+    completeTool.output.schema.properties.native.properties.status.enum,
+    ['completed', 'skipped', 'degraded'],
+  );
+  assert.equal(completeTool.output.schema.properties.native.additionalProperties, false);
+  // 目标永远跟会话走：契约里不许出现 goalId。
+  assert.ok(!('goalId' in completeTool.parameters.properties));
+  assert.ok(!('goalId' in completeTool.output.schema.properties));
+});
+
+// ── 验收员二审（2026-11-06 用户拍板的第⑤条）──────────────────────────
+//   背景：goal_accept 原先只验退出码。实测过的洞 —— 拿「查某个字段存在」的命令
+//   去标「行为正确」的里程碑，退出码确实是 0，但那句话根本没被证明。
+
+test('★ goal_accept：验收员说「不够」就必须拒绝记账（退回去补证）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  let asked = null;
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async (input) => {
+      asked = input;
+      return { verdict: 'insufficient', reason: '只证明了文件存在，没证明行为', degraded: false };
+    },
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  const result = await named('goal_accept').execute(
+    { index: 1, evidence: 'node --version' },
+    EXEC,
+  );
+
+  assert.equal(result.ok, false, '★ 验收员说不够就**不许记账**');
+  assert.match(result.message, /验收员说这份证据不够/u, '要把验收员的结论如实告诉模型');
+  assert.match(result.message, /没证明行为/u, '要带上它的理由');
+  assert.equal(asked?.milestone, 'A 真的能跑', '★ 验收员必须看到**这条验收条件的原文**');
+  assert.equal(asked?.exitCode, 0, '★ 也要看到真实退出码');
+  assert.equal(typeof asked?.output, 'string', '★ 还要看到命令的真实输出');
+  // 没有落成「完成」：历史里只有 declare + 一条 reject（失败要留痕，才能数补证次数）
+  const history = await named('goal_history').execute({}, EXEC);
+  assert.deepEqual(
+    history.entries.map((entry) => entry.kind),
+    ['declare', 'reject'],
+    '★ 拒绝时只能落「被拒」记录，绝不能落成完成',
+  );
+  const rejected = history.entries.find((entry) => entry.kind === 'reject');
+  assert.equal(rejected.accept.checked, false, '★ 被拒记录不许把里程碑点亮');
+  assert.equal(rejected.accept.index, 0, '★ 要记住是哪一条被拒（0 基）');
+});
+
+test('★ 行为：同一条里程碑补证 2 次仍不过 → 升级给用户，模型不许再自己试', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async () => ({ verdict: 'insufficient', reason: '证据答非所问', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  // 第 1、2 次：正常被拒（每次都落一条 reject）
+  const first = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  assert.equal(first.ok, false);
+  const second = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  assert.equal(second.ok, false);
+
+  // 第 3 次：已经到上限 → 不许再试，直接升级给用户
+  const third = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  assert.equal(third.ok, false, '★ 到上限之后一律拒绝');
+  assert.match(third.message, /已经升级给用户拍板/u, '★ 必须明说「已升级」，不许含糊');
+  assert.match(third.message, /不该再自己试|不许自己/u, '★ 要点名「不许自己放过」');
+
+  // 升级之后连命令都不该再跑了：账本里仍然只有 2 条 reject
+  const history = await named('goal_history').execute({}, EXEC);
+  const rejects = history.entries.filter((entry) => entry.kind === 'reject');
+  assert.equal(rejects.length, 2, '★ 到上限后不再产生新的尝试记录（第 3 次连跑都没跑）');
+});
+
+test('★ goal_accept：验收员说「够」才记账，并把结论写进返回', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async () => ({ verdict: 'pass', reason: '证据直接支持', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+
+  assert.equal(result.ok, true, '★ 证据跑通 + 验收员通过 = 记账');
+  assert.match(result.reviewNote ?? '', /验收员通过/u);
+  assert.equal(result.revision, 1, '★ 里程碑完成不改修订号');
+  const history = await named('goal_history').execute({}, EXEC);
+  assert.deepEqual(history.entries.map((entry) => entry.kind), ['declare', 'accept']);
+  const accept = history.entries.find((entry) => entry.kind === 'accept');
+  assert.equal(accept.accept.exitCode, 0, '账本里要留下真实退出码');
+  assert.equal(accept.accept.evidence, 'node --version', '账本里要留下证据原文');
+});
+
+test('★ goal_accept：验收员自己崩了也不许假装验过 —— 放行但如实标注', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async () => {
+      throw new Error('模型超时');
+    },
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+
+  assert.equal(result.ok, true, '二审崩了不该让正确的工作白做');
+  assert.match(result.reviewNote ?? '', /未评审/u, '★ 必须如实写「未评审」，绝不假装验过');
+  assert.match(result.reviewNote ?? '', /模型超时/u, '要留下失败原因');
+});
+
+test('★ goal_accept：没接验收员时也要如实说「只校验了退出码」', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const named = ((defs) => (name) => defs.find((tool) => tool.name === name))(
+    buildGoalToolDefinitions({ ledger }),
+  );
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+
+  assert.equal(result.ok, true);
+  assert.match(result.reviewNote ?? '', /未配置验收员/u, '★ 不假装有二审');
+});
+
+test('★ 回归：registerGoalTools 必须把验收员透传下去（真机上漏过这一手）', async () => {
+  // 2026-11-06 真机踩到的坑：给 buildGoalToolDefinitions 加了 reviewEvidence，
+  // 但 registerGoalTools 转发参数时漏了它 → 单测全绿，真机却一直显示
+  // 「未配置验收员（只校验了退出码）」。所以这条测试必须**走真实注册路径**，
+  // 不能只调 buildGoalToolDefinitions（那正是漏掉的地方）。
+  const { registerGoalTools } = await import('../src/tools.js');
+  const ledger = createLedger(memoryLedgerPort());
+  const registered = new Map();
+  const ctx = {
+    inject: (_deps, fn) => fn({
+      tools: {
+        register: (definition) => {
+          registered.set(definition.name, definition);
+          return () => {};
+        },
+      },
+    }),
+    on: () => {},
+  };
+
+  let reviewed = 0;
+  registerGoalTools(ctx, {
+    ledger,
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+    reviewEvidence: async () => {
+      reviewed += 1;
+      return { verdict: 'pass', reason: '真机路径也要过验收员', degraded: false };
+    },
+  });
+
+  const accept = registered.get('goal_accept');
+  assert.ok(accept, '★ goal_accept 要被真注册出来');
+  await registered.get('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  const result = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+
+  assert.equal(reviewed, 1, '★ 走真实注册路径时，验收员必须**真的被调用**（这就是真机上漏掉的那一手）');
+  assert.match(result.reviewNote ?? '', /验收员通过/u);
+  assert.doesNotMatch(result.reviewNote ?? '', /未配置验收员/u, '★ 不许再显示「未配置验收员」');
+});
+
+test('★ 行为：升级之后不该被永久锁死 —— 中间发生过任何别的记账，连续计数就清零', async () => {
+  // 2026-11-06 自己抓到的设计缺陷：如果按「累计」计数，一条里程碑被拒满 2 次之后
+  // 哪怕后来找到正确证据也永远标不上，这跟「升级给用户拍板」正好相反。
+  // 改成「连续」计数：中间只要发生别的记账（用户撤销、重标、任何动作），就重新算。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async () => ({ verdict: 'insufficient', reason: '证据答非所问', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  // 被拒 1 次
+  const first = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  assert.equal(first.ok, false);
+
+  // 中间插一次「撤销」——产生一条 accept 记录，等于「用户介入过」
+  const revoked = await named('goal_accept').execute(
+    { index: 1, revoke: true, reason: '换一种思路再来一次' },
+    EXEC,
+  );
+  assert.equal(revoked.ok, true);
+
+  // 再被拒 1 次：计数应该从 0 重新开始，所以这次仍然是「第 1 次」，不该被挡
+  const second = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  assert.equal(second.ok, false);
+  assert.match(second.message, /第 1 次被拒/u, '★ 计数必须从「撤销」之后重新算，不能累计');
+  assert.doesNotMatch(second.message, /已经升级给用户拍板/u, '★ 中间介入过就不该被判为升级');
+});
+
+test('★ 行为：证据退出码非 0 直接不算完成 —— 只看退出码，不听模型怎么说', async () => {
+  // 契约第④条第一句：「证据命令由 Host 亲自跑，退出码非 0 直接不算完成」。
+  // 2026-11-06 验收员指出这条**没有测试守着**（功能一直在，但没人钉住它）。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    // 就算验收员想说「够」，退出码非 0 也必须先被拦住 —— 根本走不到二审。
+    reviewEvidence: async () => ({ verdict: 'pass', reason: '硬层根本没该被问到', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  const result = await named('goal_accept').execute(
+    { index: 1, evidence: 'node -e "process.exit(3)"' },
+    EXEC,
+  );
+
+  assert.equal(result.ok, false, '★ 退出码 3 → 一律不算完成');
+  assert.match(result.message, /退出码 3/u, '★ 要把真实退出码说出来（3 是命令自己给的）');
+  assert.match(result.message, /不算完成/u, '★ 要明说「不算完成」');
+  // 账本里只能有 declare + reject，绝不能有一条 accept
+  const history = await named('goal_history').execute({}, EXEC);
+  assert.deepEqual(
+    history.entries.map((entry) => entry.kind),
+    ['declare', 'reject'],
+    '★ 非 0 退出码绝不许落成完成',
+  );
+  assert.equal(
+    history.entries.some((entry) => entry.kind === 'accept'),
+    false,
+    '★ 一条 accept 都不许有',
+  );
+});
+
+test('★ 里程碑机制：每条 acceptance 就是一个里程碑 —— 越界的 index 必须被拒', async () => {
+  // 契约第③条的映射关系：**没有独立的「里程碑表」**，acceptance 数组本身就是里程碑列表。
+  // 所以「第 N 条里程碑」就是指 acceptance[N-1]；超出范围必须拒绝，
+  // 否则模型可以凭空造一条不存在的里程碑给自己记账。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async () => ({ verdict: 'pass', reason: '不适用', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['第一条', '第二条'] }, EXEC);
+
+  const tooBig = await named('goal_accept').execute({ index: 5, evidence: 'node --version' }, EXEC);
+  assert.equal(tooBig.ok, false, '★ 越界的里程碑序号必须被拒');
+  assert.match(tooBig.message, /验收条件|超出|范围/u, '★ 拒绝理由要说明「验收条件只有那么多条」');
+
+  const zero = await named('goal_accept').execute({ index: 0, evidence: 'node --version' }, EXEC);
+  assert.equal(zero.ok, false, '★ 序号从 1 起（0 越界）');
+
+  // 两条 acceptance → 只有 1、2 是合法里程碑
+  const ok = await named('goal_accept').execute({ index: 2, evidence: 'node --version' }, EXEC);
+  assert.equal(ok.ok, true, '★ 第 2 条里程碑（acceptance[1]）必须能标');
+  assert.match(ok.milestoneText, /第二条/u, '★ 标的必须真的是 acceptance[1] 那条文字');
+});
+
+test('★ 里程碑机制：写不出可重跑证据就不许标完成（空证据直接拒、账本不动）', async () => {
+  // 契约第③条后半句：「每条必须写可被 Host 重跑的证据；写不出证据的里程碑不算完成」。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async () => ({ verdict: 'pass', reason: '不适用', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  for (const evidence of [undefined, '', '   ']) {
+    const result = await named('goal_accept').execute({ index: 1, evidence }, EXEC);
+    assert.equal(result.ok, false, `★ 证据为 ${JSON.stringify(evidence)} 时必须拒绝`);
+  }
+  const history = await named('goal_history').execute({}, EXEC);
+  assert.deepEqual(
+    history.entries.map((entry) => entry.kind),
+    ['declare'],
+    '★ 空证据一次都不许落账（连 reject 都不写：那是「没提交」，不是「被拒」）',
+  );
+});
+
+test('★ 端到端：契约每条 acceptance 都能标成里程碑 —— 每条真跑命令、真拿退出码、真落账；空证据与越界一律拒绝', async () => {
+  // ★ 这条测试是「第③条里程碑机制」的**端到端**证据（用户 2026-11-06 选 A）。
+  //
+  //   它要证明的是四件连在一起的事：
+  //     ① 契约里**每一条** acceptance 天然就是一条里程碑（没有独立的里程碑表，
+  //        `goal_accept({index: N})` 操作的就是 `acceptance[N-1]`）；
+  //     ② 每一条的完成**都必须由宿主亲自跑一条命令**、拿**真实退出码**（不是模型自报）；
+  //     ③ 证据要**真的落进账本**，事后能原样读回来核对，且三条互不干扰；
+  //     ④ **写不出可重跑证据就不许标**：空证据 / 越界序号一律拒绝，账本不新增。
+  //
+  //   ★ 故意用带随机标记的真命令：输出里能看见标记，说明命令真的被执行了
+  //     （而不是被伪造一条 exitCode:0）。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    reviewEvidence: async () => ({ verdict: 'pass', reason: '端到端用例', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+
+  const marker = `E2E-${Date.now().toString(36)}`;
+  const acceptance = [
+    '第一条：打印标记并退出 0',
+    '第二条：另一条独立命令',
+    '第三条：第三条独立命令',
+  ];
+  await named('goal_declare').execute({ objective: '端到端验证', acceptance }, EXEC);
+
+  // ── ①②③：**每一条** acceptance 都用一条真命令标上 ────────────────────────
+  for (let i = 1; i <= acceptance.length; i += 1) {
+    const evidence = `node -e "console.log('${marker}-${i}')"`;
+    const result = await named('goal_accept').execute({ index: i, evidence }, EXEC);
+    assert.equal(result.ok, true, `★ 第 ${i} 条必须能标成功：${result.message}`);
+    assert.equal(result.exitCode, 0, `★ 第 ${i} 条返回里必须有真实退出码 0`);
+    assert.equal(result.kind, 'accept', `★ 第 ${i} 条账本类型必须是 accept`);
+    assert.equal(result.milestone, i, `★ 第 ${i} 条的里程碑序号 = acceptance 下标 + 1`);
+    assert.equal(
+      result.milestoneText,
+      acceptance[i - 1],
+      `★ 第 ${i} 条标的必须真的是 acceptance[${i - 1}] 那段文字`,
+    );
+  }
+
+  // ── ③：三条证据都原样落库，回读能逐条对上 ────────────────────────────────
+  const history = await named('goal_history').execute({}, EXEC);
+  const accepted = history.entries.filter((entry) => entry.kind === 'accept');
+  assert.equal(accepted.length, acceptance.length, '★ 账本里必须正好三条 accept（一条 acceptance 一条）');
+  for (let i = 0; i < acceptance.length; i += 1) {
+    const entry = accepted.find((item) => item.accept.index === i);
+    assert.ok(entry, `★ 账本里必须有第 ${i + 1} 条的记录`);
+    assert.equal(entry.accept.checked, true, `★ 第 ${i + 1} 条必须是「已完成」`);
+    assert.equal(entry.accept.text, acceptance[i], `★ 第 ${i + 1} 条的里程碑文字要能对上契约`);
+    assert.equal(entry.accept.evidence, `node -e "console.log('${marker}-${i + 1}')"`,
+      `★ 第 ${i + 1} 条账本里必须存着那条可重跑的命令原文`);
+    assert.equal(entry.accept.exitCode, 0, `★ 第 ${i + 1} 条必须存着真实退出码`);
+  }
+
+  // ── ④：写不出可重跑证据 → 拒绝且账本不新增 ────────────────────────────────
+  const before = history.entries.length;
+  for (const evidence of [undefined, '', '   ']) {
+    const rejected = await named('goal_accept').execute({ index: 1, evidence }, EXEC);
+    assert.equal(rejected.ok, false, `★ 空证据 ${JSON.stringify(evidence)} 必须被拒`);
+  }
+  // 越界序号（第 4 条不存在）同样拒绝
+  const outOfRange = await named('goal_accept').execute({
+    index: acceptance.length + 1,
+    evidence: 'node --version',
+  }, EXEC);
+  assert.equal(outOfRange.ok, false, '★ 越界的里程碑序号必须被拒（不许凭空造里程碑）');
+
+  const after = await named('goal_history').execute({}, EXEC);
+  assert.equal(after.entries.length, before, '★ 被拒的那几次一条都不许写进账本');
+});
+
+test('★ 原生目标收尾的文案：completed / skipped / degraded 三种都要说人话', () => {  assert.match(nativeCompleteMessage({ status: 'completed' }), /已一并完成/);
+  assert.match(nativeCompleteMessage({ status: 'skipped', reason: 'no-native-goal' }), /未收尾/);
+  assert.match(nativeCompleteMessage({ status: 'degraded', reason: '宿主没有 goals 服务' }), /降级/);
+});
+
+test('★ 回归：结算必须真的把状态改成 done —— 否则欠账永远清不掉（2026-11-06 P3 真根因）', async () => {
+  // 真机现象：点了「豁免 / 清账」，面板上那条还在，欠账数量只增不减。
+  //
+  // 根因（在 src/tools.js 的 settle 写账本处）：`debt.status` 被**硬编码成 'open'**，
+  // 而真正的状态是 append 之后才算出来、只拿去打了一行日志。于是每条 settle 记录
+  // 写进账本时状态还是 open，归约（openDebts 只认 status !== 'done'）永远认为它没清。
+  //
+  // 账本里的铁证（同一条欠账的三条记录，全部 status=open）：
+  //   kind=owe    status=open  waivedBy=
+  //   kind=settle status=open  waivedBy=model
+  //   kind=settle status=open  waivedBy=model
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { apply } = await import('../src/index.js');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-settle-'));
+  try {
+    const handlers = new Map();
+    const ctx = {
+      logger: { info() {}, warn() {}, debug() {}, error() {} },
+      provide: () => {},
+      inject: (_deps, cb) => cb({
+        tools: { register: () => () => {}, guard: () => () => {} },
+        effect: () => {},
+      }),
+      on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+    };
+    const service = apply(ctx, { stateDir: dir });
+    const sessionId = 's-settle-regression';
+
+    const added = await service.debts.add({
+      sessionId,
+      type: 'loose-end',
+      content: '一条测试欠账',
+      evidence: '测试用',
+      source: 'auto',
+    });
+    const debtId = String(added?.id ?? added?.debt?.id ?? '');
+    assert.notEqual(debtId, '', '★ 新加的欠账必须带 id（否则连 settle 都没法调）');
+
+    const openBefore = (await service.debts.list(sessionId)).filter((d) => d.status !== 'done');
+    assert.equal(openBefore.length, 1, '加完之后应该有 1 条未清');
+
+    const settled = await service.debts.settle({
+      sessionId,
+      id: debtId,
+      action: 'waive',
+      why: '回归测试：验证豁免真的落盘',
+      source: 'model',
+    });
+    assert.equal(settled.ok, true, '结算本身应该成功');
+
+    const openAfter = (await service.debts.list(sessionId)).filter((d) => d.status !== 'done');
+    assert.equal(
+      openAfter.length,
+      0,
+      '★ 豁免之后归约必须认为它已清 —— 以前这里永远是 open，欠账只增不减（P3 真根因）',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

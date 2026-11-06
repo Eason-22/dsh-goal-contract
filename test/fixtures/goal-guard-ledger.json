@@ -1,0 +1,112 @@
+{
+  "session-fixture-0001": [
+    {
+      "goalId": "session-fixture-0001",
+      "revision": 16,
+      "at": 1793882297159,
+      "kind": "owe",
+      "from": null,
+      "reason": "工具 cua_driver_native__list_windows 刚失败过，还没处理",
+      "by": "model",
+      "debt": {
+        "id": "d1-mw3j7b5z",
+        "type": "loose-end",
+        "content": "（脱敏 fixture）欠一条",
+        "evidence": "docs/fixture.md",
+        "dueHint": "",
+        "status": "open",
+        "source": "auto",
+        "check": "",
+        "action": "",
+        "settleHow": "",
+        "waivedBy": "",
+        "waivedAt": 0,
+        "waiveReason": "",
+        "waivePending": false,
+        "items": [],
+        "count": 0
+      }
+    },
+    {
+      "goalId": "session-fixture-0001",
+      "revision": 16,
+      "at": 1793882509337,
+      "kind": "settle",
+      "from": null,
+      "reason": "done：工具 cua_driver_native__list_windows 刚失败过，还没处理",
+      "by": "user",
+      "debt": {
+        "id": "d1-mw3j7b5z",
+        "type": "loose-end",
+        "content": "（脱敏 fixture）欠一条",
+        "evidence": "docs/fixture.md",
+        "dueHint": "",
+        "status": "open",
+        "source": "model",
+        "check": "",
+        "action": "done",
+        "settleHow": "done",
+        "waivedBy": "",
+        "waivedAt": 0,
+        "waiveReason": "",
+        "waivePending": false,
+        "items": [],
+        "count": 0
+      }
+    },
+    {
+      "goalId": "session-fixture-0001",
+      "revision": 16,
+      "at": 1793882518330,
+      "kind": "owe",
+      "from": null,
+      "reason": "工具 cua_driver_native__list_windows 刚失败过，还没处理",
+      "by": "model",
+      "debt": {
+        "id": "d2-mw3jc1tm",
+        "type": "loose-end",
+        "content": "（脱敏 fixture）欠一条",
+        "evidence": "docs/fixture.md",
+        "dueHint": "",
+        "status": "open",
+        "source": "auto",
+        "check": "",
+        "action": "",
+        "settleHow": "",
+        "waivedBy": "",
+        "waivedAt": 0,
+        "waiveReason": "",
+        "waivePending": false,
+        "items": [],
+        "count": 0
+      }
+    },
+    {
+      "goalId": "session-fixture-0001",
+      "revision": 16,
+      "at": 1793883117673,
+      "kind": "owe",
+      "from": null,
+      "reason": "实测：这条是点按钮加进去的",
+      "by": "user",
+      "debt": {
+        "id": "d3-mw3jowa1",
+        "type": "promise",
+        "content": "（脱敏 fixture）欠一条",
+        "evidence": "docs/fixture.md",
+        "dueHint": "",
+        "status": "open",
+        "source": "panel",
+        "check": "",
+        "action": "",
+        "settleHow": "",
+        "waivedBy": "",
+        "waivedAt": 0,
+        "waiveReason": "",
+        "waivePending": false,
+        "items": [],
+        "count": 0
+      }
+    }
+  ]
+}

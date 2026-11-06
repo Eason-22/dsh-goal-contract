@@ -1,13 +1,32 @@
-# dsh-goal-board bundle patch
+# dsh-goal-guard bundle patch
 #
 # 组合层声明：本插件在宿主的 Cordis 组合里占一行。
-#   - id   —— 这一行的标识（profile 覆盖时按它定位）
-#   - name —— 插件包名，必须与 package.json 的 `name` 一致（Node 可解析）
+#   - id   —— 这一行的标识（profile 覆盖时按它定位）= 插件的 id = dsh-goal-guard
+#   - name —— **Node 解析键**（不是展示名）：宿主按它 require 这个包。
+#     ★ 这里**必须是 dsh-goal-guard**（2026-11-05 改）：profile 的 node_modules
+#       软链已经改名为 dsh-goal-guard（→ 指向 plugins/dsh-goal-board 这个目录），
+#       package.json 的 name、dist/client.js 的模块 id、src/index.js 的
+#       `export const name` 也都是 dsh-goal-guard。
+#       写成旧名 dsh-goal-board 会**解析失败** → 整行加载不到 →
+#       插件的宿主半与客户端半全都不存在（页签没有、goal_owe 等工具不在模型手里）。
+#       ★ 插件**目录名**仍是 dsh-goal-board（软链指向它）：目录名不影响解析键，
+#         解析键只看 name 字段。
 #   - config —— 组合层下发的配置；批次一没有配置项，先留空对象
 #
 # 想改配置时不要改本文件，而是在 profile 的 cordis.patch.yml 里按 id 覆盖
 # （config 整份替换、不做深合并，覆盖时要把需要的字段重写全）。
 - insert:
-    - id: dsh-goal-board
-      name: dsh-goal-board
+    - id: dsh-goal-guard
+      name: dsh-goal-guard
+      # ★ 配置项（组合层下发的配置；批次一没有配置项，先留空对象）。
+      #
+      # `maxGoalRounds`：**自动续轮上限**（同步到 DSH 原生目标时用）。
+      #   · 不填 → 默认 256；
+      #   · 填正整数（如 5）→ 就用这个数；
+      #   · 填 0（或 null）→ **不限制**轮数（同步时不传这个字段）；
+      #   · 填非法值（负数 / 非整数）→ 回落到 256，并在插件日志里写明回落原因。
+      #
+      # 改法：把下面这行取消注释、按需改数字（**这是示例，不填也能用**）：
+      # config:
+      #   maxGoalRounds: 256
       config: {}

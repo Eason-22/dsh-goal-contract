@@ -21,6 +21,7 @@ import {
   fileLedgerPort,
   memoryLedgerPort,
   normalizeContract,
+  resolveService,
 } from '../src/ledger.js';
 
 const CONTRACT = {
@@ -31,8 +32,126 @@ const CONTRACT = {
 };
 
 test('账本：三种条目类型与理由最短长度是写死的契约', () => {
-  assert.deepEqual([...LEDGER_KINDS], ['declare', 'amend', 'ack']);
+  assert.deepEqual([...LEDGER_KINDS], ['declare', 'amend', 'ack', 'milestone']);
   assert.equal(REASON_MIN_LENGTH, 8);
+});
+
+test('★ resolveService：函数**每次重新解析**（不是一次性快照）；抛错 / 非对象 → null（不抛穿）', () => {
+  // ★ 这一条钉的是「服务后来才就绪」：第一次取不到，第二次必须拿到。
+  let service = null;
+  assert.equal(resolveService(() => service), null, '还没注册 → null');
+  service = { get() {} };
+  assert.equal(resolveService(() => service), service, '注册之后 → 拿到服务');
+
+  // 解析器抛错 / 返回非对象 → 一律降级成 null，**绝不抛穿**调用方。
+  assert.equal(resolveService(() => { throw new Error('reflect exploded'); }), null);
+  assert.equal(resolveService(() => 42), null);
+  assert.equal(resolveService(() => undefined), null);
+  assert.equal(resolveService(null), null);
+  assert.equal(resolveService(undefined), null);
+  // 服务对象老用法照旧（不破坏既有用例）。
+  const direct = { get() {} };
+  assert.equal(resolveService(direct), direct);
+});
+
+test('★ 里程碑与同意标记：what / userApproved / missingCard 透传；老记录没有这些字段也不炸', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  // 老条目（没有 what / userApproved / missingCard）——字段**根本不存在**，不是空串。
+  const old = await ledger.append({
+    goalId: 'g1',
+    revision: 1,
+    at: 1000,
+    kind: 'declare',
+    from: null,
+    to: CONTRACT,
+    reason: '首次声明目标契约',
+    by: 'model',
+  });
+  assert.equal('what' in old, false, '老条目不该凭空多出 what');
+  assert.equal('userApproved' in old, false, '老条目不该凭空多出 userApproved');
+  assert.equal('missingCard' in old, false, '老条目不该凭空多出 missingCard');
+
+  const milestone = await ledger.append({
+    goalId: 'g1',
+    revision: 1,
+    at: 2000,
+    kind: 'milestone',
+    from: CONTRACT,
+    to: CONTRACT,
+    reason: '面板能显示台账了',
+    by: 'model',
+    what: '面板能显示台账了',
+    plain: '面板出了第一版',
+  });
+  assert.equal(milestone.kind, 'milestone');
+  assert.equal(milestone.what, '面板能显示台账了');
+  assert.equal(milestone.plain, '面板出了第一版');
+  assert.equal(await ledger.currentRevision('g1'), 1, '里程碑不占修订号');
+
+  const amended = await ledger.append({
+    goalId: 'g1',
+    revision: 2,
+    at: 3000,
+    kind: 'amend',
+    from: CONTRACT,
+    to: { ...CONTRACT, objective: '做目标看板' },
+    reason: '用户明确要求换目标',
+    by: 'model',
+    userApproved: { at: 2500, question: '这次按哪个口径做？' },
+  });
+  assert.deepEqual(amended.userApproved, { at: 2500, question: '这次按哪个口径做？' });
+
+  const noCard = await ledger.append({
+    goalId: 'g1',
+    revision: 3,
+    at: 4000,
+    kind: 'amend',
+    from: CONTRACT,
+    to: { ...CONTRACT, objective: '做目标看板（再改）' },
+    reason: '用户明确要求换目标',
+    by: 'model',
+    missingCard: true,
+  });
+  assert.equal(noCard.missingCard, true);
+  assert.equal('userApproved' in noCard, false, '没有卡就不该多出 userApproved');
+
+  // 读侧照样认得这些条目（历史不炸）。
+  const history = await ledger.history('g1');
+  assert.deepEqual(history.map((entry) => entry.kind), ['declare', 'milestone', 'amend', 'amend']);
+  assert.equal(await ledger.currentRevision('g1'), 3);
+});
+
+test('★ kind 白名单从常量数组派生：陌生 kind 不许写进去，但读侧要能收（历史不炸）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  await assert.rejects(
+    () => ledger.append({
+      goalId: 'g1',
+      revision: 1,
+      at: 1000,
+      kind: 'unknown-kind',
+      from: null,
+      to: CONTRACT,
+      reason: '没见过的类型',
+      by: 'model',
+    }),
+    /kind/,
+    '陌生 kind 不许写进账本',
+  );
+  // 读侧：端口里存着陌生 kind 时，历史照样读得出来（不当成契约）。
+  const port = memoryLedgerPort();
+  await port.append('g2', {
+    goalId: 'g2',
+    revision: 1,
+    at: 1000,
+    kind: 'future-kind',
+    from: null,
+    to: CONTRACT,
+    reason: '未来版本的条目',
+    by: 'model',
+  });
+  const other = createLedger(port);
+  assert.equal((await other.history('g2')).length, 1, '陌生 kind 的条目要能读出来');
+  assert.equal(await other.currentRevision('g2'), 0, '陌生 kind 不影响修订号');
 });
 
 test('账本：revision 递增（declare → amend），read 返回最新契约', async () => {
@@ -231,7 +350,7 @@ test('★ 回归：条目带归属标记 —— 别人的条目混进 key 时被
 });
 
 test('★ 回归：文件账本并发写不串（两个会话同时写，文件仍是合法 JSON）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-ledger-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ledger-'));
   const file = path.join(dir, 'ledger.json');
   try {
     const ledger = createLedger(fileLedgerPort({ file, logger: { warn() {} } }));
@@ -257,4 +376,221 @@ test('★ 回归：文件账本并发写不串（两个会话同时写，文件�
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ── 端口枚举与契约快照（启动预热要用） ──────────────────────────────────────
+
+test('账本端口：memory 与 file 都能列出目标 id', async () => {
+  const memory = memoryLedgerPort();
+  const memoryLedger = createLedger(memory);
+  await memoryLedger.append({
+    goalId: 'm1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: 'm1 首次声明目标契约', by: 'model',
+  });
+  await memoryLedger.append({
+    goalId: 'm2', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: 'm2 首次声明目标契约', by: 'model',
+  });
+  assert.deepEqual((await memory.listGoalIds()).sort(), ['m1', 'm2'], '内存端口列的是 store 的键');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ids-'));
+  try {
+    const file = path.join(dir, 'ledger.json');
+    fs.writeFileSync(file, JSON.stringify({
+      f1: [{ goalId: 'f1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT, reason: 'f1 首次声明目标契约', by: 'model' }],
+      f2: [{ goalId: 'f2', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT, reason: 'f2 首次声明目标契约', by: 'model' }],
+    }), 'utf8');
+    const port = fileLedgerPort({ file, logger: { warn() {} } });
+    assert.deepEqual(
+      (await port.listGoalIds()).sort(),
+      ['f1', 'f2'],
+      '文件端口列的是账本文件顶层的键（两个 goal 的 id 都要在）',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 回归：contractsSnapshot —— 两个目标各自取最后一条 declare/amend，别人的条目不串，空契约跳过', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-snap-'));
+  try {
+    const file = path.join(dir, 'ledger.json');
+    fs.writeFileSync(file, JSON.stringify({
+      s1: [
+        { goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: { ...CONTRACT, objective: 's1 第一版' }, reason: 's1 首次声明目标契约', by: 'model' },
+        { goalId: 's1', revision: 2, at: 2000, kind: 'amend', from: null, to: { ...CONTRACT, objective: 's1 最终版' }, reason: 's1 修订目标契约', by: 'model' },
+      ],
+      s2: [
+        { goalId: 's2', revision: 1, at: 1000, kind: 'declare', from: null, to: { ...CONTRACT, objective: 's2 的目标' }, reason: 's2 首次声明目标契约', by: 'model' },
+        // 别的会话的条目混在 s2 的 key 下 → ownedEntries 必须挡住（否则 s2 读到别人的）
+        { goalId: 'other', revision: 9, at: 3000, kind: 'amend', from: null, to: { ...CONTRACT, objective: '别人的目标' }, reason: '别的会话修订目标契约', by: 'model' },
+      ],
+      s3: [
+        { goalId: 's3', revision: 1, at: 1000, kind: 'declare', from: null, to: { objective: '', allow: [], deny: [], acceptance: [] }, reason: '空契约', by: 'model' },
+      ],
+    }), 'utf8');
+
+    const ledger = createLedger(fileLedgerPort({ file, logger: { warn() {} } }));
+    const snapshot = await ledger.contractsSnapshot();
+
+    assert.ok(snapshot instanceof Map, '快照是 Map');
+    assert.equal(snapshot.size, 2, '两个目标的非空契约都进快照，空契约不进');
+    assert.equal(snapshot.get('s1').objective, 's1 最终版', 's1 取最后一条 declare/amend');
+    assert.equal(snapshot.get('s2').objective, 's2 的目标', 's2 取自己那一条，别人的条目不串');
+    assert.equal(snapshot.has('s3'), false, '空契约不进快照');
+    assert.equal(snapshot.has('other'), false, '别人的目标不进快照');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('账本端口：domain-table 形态不可枚举 —— listGoalIds 返回 null，快照是空 Map 且不抛', async () => {
+  const ctx = {
+    reflect: {
+      get(name) {
+        if (name !== 'storage') return undefined;
+        return {
+          domain: {
+            get: () => ({
+              // 域的表只有 get / put —— 没有「列出所有键」的能力
+              table: () => ({
+                get: () => null,
+                put: async () => {},
+              }),
+            }),
+          },
+        };
+      },
+    },
+  };
+
+  const port = domainLedgerPort(ctx, { logger: { warn() {} } });
+  assert.equal(port.kind, 'domain-table', '应该是 domain-table 形态');
+
+  let ids = 'NOT-CALLED';
+  await assert.doesNotReject(async () => { ids = await port.listGoalIds(); });
+  assert.equal(ids, null, '不可枚举 → 显式返回 null（不是空数组，也不是抛错）');
+
+  const ledger = createLedger(port);
+  let snapshot = null;
+  await assert.doesNotReject(async () => { snapshot = await ledger.contractsSnapshot(); });
+  assert.ok(snapshot instanceof Map, '不可枚举 → 快照是空 Map');
+  assert.equal(snapshot.size, 0, '空 Map');
+
+  // 同步那条也一样：不可枚举 → 空 Map，不抛错。
+  let syncSnapshot = null;
+  await assert.doesNotReject(async () => { syncSnapshot = ledger.contractsSnapshotSync(); });
+  assert.ok(syncSnapshot instanceof Map);
+  assert.equal(syncSnapshot.size, 0, '同步快照也是空 Map');
+});
+
+test('★ 回归（缺陷 A）：同步快照与异步快照口径一致（同一份账本、同一套过滤）', async () => {
+  const port = memoryLedgerPort();
+  const ledger = createLedger(port);
+  await ledger.append({ kind: 'declare', revision: 1, to: CONTRACT, reason: '首次声明目标契约', by: 'model', goalId: 's1' });
+  await ledger.append({ kind: 'amend', revision: 2, to: { ...CONTRACT, objective: '改过的目标' }, reason: '用户明确要求换目标', by: 'model', goalId: 's1' });
+  await ledger.append({ kind: 'declare', revision: 1, to: CONTRACT, reason: '另一个会话的声明', by: 'model', goalId: 's2' });
+  // 账本被写串时：s1 的 key 下挂着 s2 的条目 → 归属标记要把它挡住。
+  await port.append('s1', {
+    goalId: 's2', kind: 'amend', revision: 99,
+    to: { ...CONTRACT, objective: '串进来的契约' },
+    reason: '串数据', by: 'model', at: 0,
+  });
+
+  const asyncSnapshot = await ledger.contractsSnapshot();
+  const syncSnapshot = ledger.contractsSnapshotSync();
+  assert.equal(syncSnapshot.size, asyncSnapshot.size, '同步与异步快照的条目数必须一致');
+  assert.equal(syncSnapshot.size, 2, '两个会话各一份契约');
+  assert.equal(syncSnapshot.get('s1').objective, '改过的目标', '取最后一条 declare/amend');
+  assert.equal(syncSnapshot.get('s2').objective, '做目标面板', '别的会话有自己的一份');
+  assert.notEqual(
+    JSON.stringify(syncSnapshot.get('s1')),
+    JSON.stringify(syncSnapshot.get('s2')),
+    '两个会话的契约不许串',
+  );
+});
+
+test('★ 回归（缺陷 A）：账本文件坏了 → 同步读容错（空快照 + 一行 warn，不抛穿）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-broken-'));
+  const file = path.join(dir, 'ledger.json');
+  const warns = [];
+  try {
+    fs.writeFileSync(file, '{ 这不是合法 JSON', 'utf8');
+    const port = fileLedgerPort({ file, logger: { warn: (message) => warns.push(String(message)) } });
+    const ledger = createLedger(port);
+    let snapshot = null;
+    assert.doesNotThrow(() => { snapshot = ledger.contractsSnapshotSync(); });
+    assert.ok(snapshot instanceof Map);
+    assert.equal(snapshot.size, 0, '读不出来 = 空快照');
+    assert.ok(warns.some((message) => /读不出来/.test(message)), '必须有一行 warn（不许静默当空账本）');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 回归（缺陷 A）：文件端口的同步读拿得到已声明的契约（热重载预热用）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-syncfile-'));
+  const file = path.join(dir, 'ledger.json');
+  try {
+    const port = fileLedgerPort({ file, logger: { warn() {} } });
+    const ledger = createLedger(port);
+    await ledger.append({ kind: 'declare', revision: 1, to: CONTRACT, reason: '首次声明目标契约', by: 'model', goalId: 's1' });
+    const snapshot = ledger.contractsSnapshotSync();
+    assert.equal(snapshot.size, 1, '同步读要能读出已声明的契约');
+    assert.equal(snapshot.get('s1').objective, '做目标面板');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 回归（2026-11-06 真机「勾了没反应」）：验收勾选必须真的存进账本并能读回来', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const goalId = 's-accept';
+
+  await ledger.append({
+    kind: 'accept',
+    goalId,
+    revision: 1,
+    reason: '勾选了一个验收条件',
+    by: 'user',
+    accept: { index: 0, checked: true, text: '第一条验收' },
+  });
+
+  const entries = await ledger.history(goalId);
+  const saved = entries.find((entry) => entry.kind === 'accept');
+  assert.ok(saved, '账本里必须有一条 accept 记录');
+
+  // ★ 这两条就是真机 bug 的核心：以前 accept 被字段白名单整块丢掉、at 变成 null。
+  assert.ok(saved.accept, 'accept 载荷必须落在账本里（以前整块被丢掉）');
+  assert.equal(saved.accept.index, 0, '要能读出「勾的是第几条」');
+  assert.equal(saved.accept.checked, true, '要能读出「勾还是取消」');
+  assert.equal(saved.accept.text, '第一条验收', '文本也要留');
+  assert.ok(Number.isFinite(saved.at) && saved.at > 0, 'at 必须是真时间戳（以前是 null）');
+
+  // 再写一条「取消勾选」：两条都在（append-only），最后一条说了算。
+  await ledger.append({
+    kind: 'accept',
+    goalId,
+    revision: 1,
+    reason: '取消勾选了一个验收条件',
+    by: 'user',
+    accept: { index: 0, checked: false, text: '第一条验收' },
+  });
+  const accepts = (await ledger.history(goalId)).filter((entry) => entry.kind === 'accept');
+  assert.equal(accepts.length, 2, '两条记录都在（不覆盖历史）');
+  assert.equal(accepts[accepts.length - 1].accept.checked, false, '最后一条说了算');
+
+  // 脏数据：index 非法 → 条目照记，但 accept 载荷不许进账本。
+  const before = (await ledger.history(goalId)).length;
+  await ledger.append({
+    kind: 'accept',
+    goalId,
+    revision: 1,
+    reason: '脏数据',
+    by: 'user',
+    accept: { index: -3, checked: true, text: 'x' },
+  });
+  const after = await ledger.history(goalId);
+  assert.equal(after.length, before + 1, '条目本身照记');
+  assert.equal(after[after.length - 1].accept, undefined, '非法 index 的 accept 不许进账本');
 });
