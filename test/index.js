@@ -53,6 +53,8 @@ import './stuck-wiring.test.mjs';
 import './reminder.test.mjs';
 // 动作轨迹采集（2026-11-07 用户拍板「先采数据」）：证明工具调用真的落进账本。
 import './action-trace.test.mjs';
+// 「同一动作反复重试」判据（第⑩条第二种）：拿真实账本数据当回归样本。
+import './repetition.test.mjs';
 // 上架通用性（契约第⑧条）：源码零生态名、依赖零他人插件、多端两半都在。
 import './universality.test.mjs';
 import './fallback-schema.test.mjs';

@@ -309,3 +309,67 @@ export function stuckInstruction(action, detail = {}) {
     }
     return '';
 }
+
+/**
+ * 判「**同一动作反复重试**」—— 契约第⑩条的第二种判据（2026-11-07 用户批准）。
+ *
+ * ★ 为什么需要它：原来的判据只看「工具报错」，而真机上大量卡住是「工具都成功、但同一个动作反复做」。
+ *   用户实测那个会话（13:00-13:21）里，**同一个工具、同一份参数**调了 3 次，
+ *   第 4 次才换签名 —— 这就是「返工 3 次」，但工具一次都没报错。
+ *
+ * ★ 判据两条，**必须同时满足**（单靠第一条会误报）：
+ *   ① 同一个签名在窗口里出现 ≥ threshold 轮（默认 3，跟 AgentLoopGuard 的默认值一致）；
+ *   ② **其中至少一轮「只有这一个动作」**（这一轮没干别的，纯粹在重试）。
+ *
+ *   为什么要第二条：真机数据里那个会话 turn=24 干了 **148 种**工具（在真干活），
+ *   如果只看①，turn 23（claim + glob）就已经算「重复 3 次」了 —— 但那时它是正常推进。
+ *   真正该拦的是 turn=25：**只有 claim_task 一件事**。
+ *
+ * ★ 阈值来源：LoopFuse 的 REPEAT（同一 (tool,args) N 次）+ AgentLoopGuard 的默认值（3 次）。
+ *   不是拍脑袋。
+ *
+ * @param {Array<{turn?: number, tools?: string[]}>} actions 账本里的 action 记录（按时间正序）。
+ * @param {{threshold?: number, window?: number}} [options]
+ * @returns {{hit: boolean, signature?: string, count?: number, thinTurns?: number[]}}
+ */
+export function detectRepetition(actions, options = {}) {
+    const threshold = Number.isFinite(Number(options.threshold))
+        ? Math.max(2, Math.floor(Number(options.threshold)))
+        : 3;
+    const window = Number.isFinite(Number(options.window))
+        ? Math.max(threshold, Math.floor(Number(options.window)))
+        : 10;
+    const list = (Array.isArray(actions) ? actions : []).slice(-window);
+
+    /** 签名 → 它出现在哪些「条」里（下标）。 */
+    const seen = new Map();
+    for (let i = 0; i < list.length; i += 1) {
+        const tools = Array.isArray(list[i]?.tools) ? list[i].tools : [];
+        for (const sig of tools) {
+            const arr = seen.get(sig) ?? [];
+            arr.push(i);
+            seen.set(sig, arr);
+        }
+    }
+
+    // 找出所有满足两条判据的签名，取「出现次数最多」的那个（最像卡住）
+    let best = null;
+    for (const [signature, indexes] of seen) {
+        if (indexes.length < threshold) continue;
+        const thin = indexes.filter((i) => {
+            const tools = Array.isArray(list[i]?.tools) ? list[i].tools : [];
+            return tools.length === 1;
+        });
+        if (thin.length === 0) continue;
+        if (best === null || indexes.length > best.count) {
+            best = {
+                signature,
+                count: indexes.length,
+                thinTurns: thin.map((i) => Number(list[i]?.turn ?? 0)),
+            };
+        }
+    }
+
+    if (best === null) return { hit: false };
+    return { hit: true, signature: best.signature, count: best.count, thinTurns: best.thinTurns };
+}

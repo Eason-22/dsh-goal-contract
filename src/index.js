@@ -2907,6 +2907,45 @@ const stuckFiredIn = new Map();
                                 }
                             }
                         }
+
+                    // ★★ 2026-11-07 新增（用户批准）：第二种判据 —— **同一动作反复重试**。
+                    //
+                    //   为什么需要它：原判据只看「工具报错」，而真机上大量卡住是
+                    //   「工具都成功、但同一个动作反复做」。用户实测那个会话
+                    //   （b498a98a，13:00-13:21）里**同一个工具、同一份参数**调了 3 次，
+                    //   第 4 次才换签名 —— 工具一次都没报错，原判据完全看不见。
+                    //
+                    //   数据源是**账本**（不是内存），所以跨重启也成立。
+                    if (stuckTip === '' && stuckConfig.enabled !== false) {
+                        const recentActions = (await ledger.history(sessionId, 400))
+                            .filter((entry) => String(entry?.kind ?? '') === 'action')
+                            .map((entry) => ({ turn: entry?.turn, tools: entry?.tools }))
+                            .slice(-10);
+                        const rep = detectRepetition(recentActions, { threshold: 3, window: 10 });
+                        if (rep.hit === true) {
+                            // 同一个签名只触发一次（跟跨轮判据同一个防刷屏机制）
+                            const firedKey = `rep:${rep.signature}`;
+                            if ((stuckFiredIn.get(sessionId) ?? '') !== firedKey) {
+                                stuckFiredIn.set(sessionId, firedKey);
+                                stuckTip = stuckInstruction(stuckConfig.action, {
+                                    count: rep.count,
+                                    toolName: String(rep.signature).split(':')[0],
+                                    reason: 'repeat',
+                                });
+                                if (stuckTip !== '') {
+                                    await debts.add({
+                                        sessionId,
+                                        type: 'loose-end',
+                                        content: `轮次控制触发：同一个动作「${rep.signature}」重复了 ${rep.count} 轮`
+                                            + `（第 ${rep.thinTurns.join('、')} 轮只干了它）— ${stuckConfig.action}`,
+                                        evidence: '账本 action 记录（窗口 10 轮）',
+                                        source: 'auto',
+                                    });
+                                }
+                            }
+                        }
+                    }
+
                     } catch (error) {
                         logger.warn?.(`[${name}] 轮次控制判定失败（本轮按未触发处理）：${error?.message ?? error}`);
                     }
