@@ -253,3 +253,22 @@ test('★ 元讨论不许进面板 —— 模型在「谈论承诺」时说的�
   const real = detectPromisesInMessages([{ role: 'assistant', content: '明天我把这份清单发你' }]);
   assert.equal(real.length, 1, '真承诺必须仍然抓得到');
 });
+test('★ 承诺识别：描述「清账」的句子不算新承诺（防「越清越多」的死循环）', () => {
+    // 真机实录（用户报的 bug）：我在报告里写「下次加字段会逐层 grep 一遍 已落实…清掉」，
+    // 这句话本身又被抓成一条新承诺 —— 于是清掉一条生两条，越清越多。
+    // 判据：真承诺不会说「已落实 / 清掉 / 误抓」这类结案语。
+    assert.deepEqual(
+        detectPromises('下次加字段会逐层 grep 一遍 已落实（今天靠它抓到路由漏字段） 清掉'),
+        [],
+        '描述「已落实并清掉」的句子不是新承诺',
+    );
+    assert.deepEqual(
+        detectPromises('明天还这么修 两次就问… 误抓（我解释概念时说的话） 清掉'),
+        [],
+        '描述「误抓并清掉」的句子不是新承诺',
+    );
+    // ★ 真承诺仍然必须抓到（不能因为放宽而漏）
+    assert.equal(detectPromises('下轮我把契约保鲜做完').length, 1, '带主语的跨轮承诺要抓到');
+    assert.equal(detectPromises('明天我把清单发你').length, 1, '带时间的真承诺要抓到');
+    assert.equal(detectPromises('晚点再处理这个边界情况').length, 1, '「晚点」开头的也要抓到');
+});
