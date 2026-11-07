@@ -51,6 +51,8 @@ import './stuck-wiring.test.mjs';
 // ★ 契约第⑥条**行为实测**（2026-11-07 验收员点名要的）：
 //   欠账没清就每 3 轮反复提醒（方案 C），清空后停止 —— 真的跑 7 轮看注入几次。
 import './reminder.test.mjs';
+// 动作轨迹采集（2026-11-07 用户拍板「先采数据」）：证明工具调用真的落进账本。
+import './action-trace.test.mjs';
 // 上架通用性（契约第⑧条）：源码零生态名、依赖零他人插件、多端两半都在。
 import './universality.test.mjs';
 import './fallback-schema.test.mjs';

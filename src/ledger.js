@@ -186,6 +186,16 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     ...LEDGER_DEBT_KINDS,
     ...LEDGER_ACCEPT_KINDS,
     ...LEDGER_REJECT_KINDS,
+    // ★ 2026-11-07 新增：**动作轨迹**（每轮调了哪些工具）。
+    //
+    //   为什么需要它：用户实测发现「同一个问题修了三四轮也没被轮次控制拦住」，
+    //   查下来是因为原来的判据只看「工具报错」，而那个会话工具几乎没失败。
+    //   调研了 LoopFuse / AgentLoopGuard / LoopBrake / loop-gate / AgentDiff 五个方案，
+    //   它们的判据全是「(工具, 参数) 签名重复」——而**账本里根本没有这个数据**。
+    //
+    //   所以这一版**只采集不判断**：先把轨迹攒下来，攒够真实数据再定判据和阈值。
+    //   ★ 只记**指纹**（sha256 前 8 位），不记参数原文。
+    'action',
 ]);
 
 
@@ -455,6 +465,12 @@ function freezeEntry(entry, goalId) {
         ...(missingCard ? { missingCard: true } : {}),
         ...(debt === null ? {} : { debt }),
         ...(accept === null ? {} : { accept }),
+        // ★ 2026-11-07：**动作轨迹**的两个字段（只在 kind='action' 上有）。
+        //   加它们的时候又踩了本文件 471 行记着的那个坑 —— 字段清单写死，
+        //   写入端带了 turn/tools 但这里没分支，读回来就是 undefined。
+        //   所以同样是「没有就不建字段」，绝不污染其它 kind。
+        ...(Number.isFinite(Number(entry.turn)) ? { turn: Number(entry.turn) } : {}),
+        ...(Array.isArray(entry.tools) ? { tools: Object.freeze(entry.tools.map(String)) } : {}),
     });
 }
 

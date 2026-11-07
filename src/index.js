@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 import { createLedger, contractIsEmpty, domainLedgerPort, reduceGoalState, serviceOf } from './ledger.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
@@ -1923,6 +1924,22 @@ export function apply(ctx, config = {}) {
     service.debts = debts;
     /** 本会话写过的路径（会话 id → 路径集合）。 */
     const sessionWrites = new Map();
+/**
+ * 会话 → **这一轮**已经调用过的 `(工具名, 参数指纹)` 集合。
+ *
+ * ★ 2026-11-07 新增（用户拍板方案 A「先采数据」）。
+ *
+ *   为什么不能复用 `sessionWrites`：那个是「本会话累计写过的路径」（给清账核对用的），
+ *   **只增不减**，算不出「这一轮改了什么」。
+ *
+ *   为什么要落盘：内存版重启就丢，而「连续 N 轮」的判据跨重启必须还成立。
+ *
+ *   数据结构：`'pwsh:3f2a8b1c'` 这种串（工具名 + 参数指纹），一轮结束就写进账本
+ *   的 `kind: 'action'` 记录，然后清空重新收集。
+ */
+const sessionActions = new Map();
+/** 会话 → 上一次把动作落盘时的轮次（同一轮只落一次，防止多步重复写）。 */
+const actionLandedAt = new Map();
     /** 本会话最近失败的工具调用（会话 id → 记录数组）。 */
     const sessionFailures = new Map();
     /**
@@ -2048,6 +2065,63 @@ const stuckFiredIn = new Map();
         const list = sessionWrites.get(sessionId) ?? new Set();
         list.add(target);
         sessionWrites.set(sessionId, list);
+    };
+
+    /**
+     * 把「这次工具调用」折成 `工具名:参数指纹` 记进**本轮**的集合。
+     *
+     * ★ 只记指纹不记原文：write/edit 取路径、pwsh 取命令前 300 字、其它取参数 JSON 前 300 字，
+     *   再算 sha256 前 8 位。账本要给用户看，命令里可能带路径/密钥，指纹足够判「是不是同一次调用」。
+     * ★ 2026-11-07 用户拍板「先采数据」：这一版**只采集不判断**。
+     */
+    const rememberAction = (sessionId, execution) => {
+        if (sessionId === '') return;
+        const tool = String(execution?.name ?? execution?.tool ?? '').trim();
+        if (tool === '') return;
+        const args = execution?.arguments ?? execution?.args ?? {};
+        let seed = '';
+        if (tool === 'write' || tool === 'edit') {
+            seed = String(args?.file_path ?? args?.path ?? args?.target ?? '');
+        } else if (tool === 'pwsh' || tool === 'shell' || tool === 'bash') {
+            seed = String(args?.command ?? args?.script ?? '').slice(0, 300);
+        } else {
+            try { seed = JSON.stringify(args ?? {}).slice(0, 300); } catch { seed = ''; }
+        }
+        const digest = createHash('sha256').update(tool + ':' + seed).digest('hex').slice(0, 8);
+        const set = sessionActions.get(sessionId) ?? new Set();
+        set.add(tool + ':' + digest);
+        sessionActions.set(sessionId, set);
+    };
+
+    /**
+     * 把**本轮**的动作指纹写进账本（kind=action），然后清空重新收集。
+     *
+     * 为什么不放在 pre-execute 里写：那里是同步回调（挂载主链不许 await），
+     * 而且一次调用一条会写爆账本。攒到「这一轮结束」写一条，量小且语义清晰。
+     * 为什么按 turn 去重：一轮里 pre-step 可能被调多次，不能重复落。
+     * 落盘失败绝不影响本轮（只 warn）—— 这是观察数据，不是工作流的一部分。
+     */
+    const landActions = async (sessionId, turn) => {
+        const set = sessionActions.get(sessionId);
+        if (!set || set.size === 0) return;
+        if (actionLandedAt.get(sessionId) === turn) return;
+        actionLandedAt.set(sessionId, turn);
+        const tools = [...set].sort();
+        sessionActions.delete(sessionId);
+        try {
+            await ledger.append({
+                goalId: sessionId,
+                revision: await ledger.currentRevision(sessionId),
+                at: Date.now(),
+                kind: 'action',
+                reason: `第 ${turn} 轮动了 ${tools.length} 种工具调用`,
+                by: 'model',
+                turn,
+                tools,
+            });
+        } catch (error) {
+            logger.warn?.(`[${name}] 动作轨迹落盘失败（不影响本轮）：${error?.message ?? error}`);
+        }
     };
 
     /**
@@ -2697,6 +2771,9 @@ const stuckFiredIn = new Map();
                         const counted = (turnCounters.get(sessionId) ?? 0) + 1;
                         turnCounters.set(sessionId, counted);
                         currentTurns.set(sessionId, Number.isFinite(rawTurn) ? rawTurn : counted);
+            // ★ 用 currentTurns 里刚算好的那个值，不要用 rawTurn ——
+            //   诊断证明 rawTurn 在这个位置还是 undefined（账本里 turn 字段一直空着）。
+            await landActions(sessionId, currentTurns.get(sessionId) ?? 0);
                     } catch {
                         // 记不到就按 -1 处理，不影响主流程
                     }
@@ -3102,6 +3179,7 @@ const stuckFiredIn = new Map();
                     const sessionId = sessionIdOf(execution);
                     if (sessionId !== '') {
                         rememberWrite(sessionId, writePathOf(execution));
+                    rememberAction(sessionId, execution);
                         // ★ 记一条「调用事件」（定位的语料：调用发生过）。
                         rememberEvent(sessionId, {
                             type: 'tool-call',
