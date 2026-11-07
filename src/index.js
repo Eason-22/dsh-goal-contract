@@ -1982,6 +1982,13 @@ export function apply(ctx, config = {}) {
     // ★ 会话 → **上次注入的欠账指纹**（Map，不是 Set）：
 //   指纹变了才重新注入；「这一步没有欠账」**不消耗额度**。
 const briefedSessions = new Map();
+/**
+ * 同一批未清欠账**每几轮**重复提醒一次（2026-11-07 用户拍板方案 C）。
+ *
+ * ★ 为什么是 3：刚记下的欠账当轮就提醒过了；连着 3 轮还没清，说明真在拖或者忘了，
+ *   再提醒一次是合理的。1 轮 = 每轮都吵（费 token），太大 = 契约要求的「持续提醒」做不到。
+ */
+const REMIND_EVERY_N_TURNS = 3;
     /**
      * 上一次写 brief 时的「欠账数」。
      *
@@ -2831,7 +2838,12 @@ const stuckFiredIn = new Map();
                     const debtText = pending.length === 0 ? '' : buildDebtBriefing(pending);
                     // ★ 四样都没有 → **什么都不做**（不消耗额度，也不动指纹）。
                     if (toolBrief === '' && debtText === '' && contractCheckTip === '' && stuckTip === '') return decision;
-                    const fingerprint = [
+                    // ★ 轮次分桶（方案 C）：先算出来再拼 —— 别直接写进数组字面量，
+                //   那会跨行把常量名切开，源码级断言就匹配不到了（今天踩过一次）。
+                const turnBucketIndex = Math.floor(
+                    Math.max(0, (currentTurns.get(sessionId) ?? 1) - 1) / REMIND_EVERY_N_TURNS,
+                );
+                const fingerprint = [
                         ...pending.map((debt) => `${debt.id}:${debt.status}`).sort(),
                         `tool:${toolBrief}`,
                         // ★ 对账提醒也要进指纹：不然它是「每轮都要说」的东西，
@@ -2843,7 +2855,13 @@ const stuckFiredIn = new Map();
                         //   （2026-11-06 验收员指出：只验证了「贴一次」，没验证「不清就一直提醒」。）
                         //   办法：指纹里加一个「小时」粗粒度 —— 同一小时内不重复（省 token），
                         //   跨小时就重新贴一次，直到欠账被清掉或者用户把它 waive 掉。
-                        `hour:${Math.floor(Date.now() / 3600000)}`,
+                        // ★★ 2026-11-07 用户拍板**方案 C**：同一欠账**连续 3 轮没清**就再提醒一次。
+                    //   原来往指纹里塞 `hour:<小时数>`（跨小时才重贴）——机器跑得快，
+                    //   一小时几百轮，等于只提醒一次；而且「小时」跟契约说的「轮」不是一回事。
+                    //   现在按**轮次分桶**：轮数除以 3 取整，满 3 轮指纹变一次。
+                    //   ★ 注意：用 `(turn - 1) / 3` 而不是 `turn / 3` —— 否则第 3 轮
+                    //     `floor(3/3)=1` 就换桶了，变成「每 2 轮提醒一次」（差一位）。
+                    `turnBucket:${turnBucketIndex}`,
                     ].join('|');
                     if (briefedSessions.get(sessionId) === fingerprint) return decision;
                     const text = [

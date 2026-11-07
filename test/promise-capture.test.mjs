@@ -183,25 +183,6 @@ test('★ 端到端：自动捕获的承诺会被 pre-step 贴进上下文（真
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-test('★ 回归：未清的承诺必须持续提醒 —— 指纹带小时粒度，不会贴一次就永远沉默', async () => {
-  // 2026-11-06 验收员退回时指出的缺口：只验证了「贴一次」，没验证「不清就一直提醒」。
-  // 机制是：注入指纹里带一个「小时」粗粒度，跨小时指纹就变 → 会重新注入。
-  // 这条用源码级断言钉住那个粒度还在（行为级测试要等真实跨小时，不现实）。
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const source = fs.readFileSync(path.join(here, '..', 'src', 'index.js'), 'utf8');
-
-  const start = source.indexOf('const fingerprint = [');
-  assert.ok(start > 0, '★ 源码里必须还有注入指纹');
-  const body = source.slice(start, start + 900);
-  assert.match(
-    body,
-    /hour:\$\{Math\.floor\(Date\.now\(\) \/ 3600000\)\}/,
-    '★ 指纹必须带小时粒度 —— 少了它，欠账只提醒一次就永远沉默（验收员明确指出的缺口）',
-  );
-});
 test('★ 承诺识别：讨论碎片不许进面板 —— 但没人称的真承诺要留下（2026-11-06 用户指出）', () => {
   // 用户在面板里看到这四条，原话：「记录得非常没意义，人类根本看不懂」：
   //   「下一轮查」「下一轮才知道」「下一轮的事」「下一轮）」
