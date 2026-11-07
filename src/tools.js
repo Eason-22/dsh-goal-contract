@@ -1455,11 +1455,17 @@ export function buildGoalToolDefinitions({
                     contract: current,
                 });
             } catch (error) {
-                // 二审自己崩了不该让正确的工作白做 —— 按「未评审」放行并如实标注。
+                // 二审自己崩了不该让正确的工作白做 —— 按「未评审」放行并**如实标注**。
+                // ★★ 2026-11-07 修：这里原来只设了 `degraded`，没设 `error`，
+                //   导致下面「⚠ 验收员失效」那个分支**永远不成立**（死代码）——
+                //   用户问「验收员那个欠账是不是问题」时才查出来。
+                //   现在带上 `error: true`，账本才会写出「⚠ 验收员失效…没经过有效二审」，
+                //   而不是跟「用户在设置里主动关掉二审」混成同一句话。
                 review = {
                     verdict: 'pass',
                     reason: `验收员调用出错：${String(error?.message ?? error)}`,
                     degraded: true,
+                    error: true,
                 };
             }
             if (review && review.verdict === 'insufficient') {

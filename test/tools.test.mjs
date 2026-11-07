@@ -1250,7 +1250,13 @@ test('★ goal_accept：验收员自己崩了也不许假装验过 —— 放行
   const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(result.ok, true, '二审崩了不该让正确的工作白做');
-  assert.match(result.reviewNote ?? '', /未评审/u, '★ 必须如实写「未评审」，绝不假装验过');
+  // ★ 2026-11-07 文案升级：验收员**出错**要跟「用户主动关掉二审」区分开，
+  //   所以现在写「⚠ 验收员失效…没有经过有效二审」。两个断言任一成立即可（兼容旧文案）。
+  assert.match(
+    result.reviewNote ?? '',
+    /验收员失效|未评审/u,
+    '★ 必须如实说这份证据没经过有效二审，绝不假装验过',
+  );
   assert.match(result.reviewNote ?? '', /模型超时/u, '要留下失败原因');
 });
 
