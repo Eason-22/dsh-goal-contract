@@ -50,19 +50,25 @@ const findAll = (tree, role, out = []) => {
 };
 const findOne = (tree, role) => findAll(tree, role)[0] ?? null;
 
-test('★ 页签里有两个子页签：「目标契约」与「本会话未完结事项」，默认契约、点一下能切过去', () => {
+test('★ 页签里有三个子页签：「目标契约」/「本会话未完结事项」/「设置」，默认契约、点一下能切过去', () => {
   // ★ 用户拍板改名：「欠账清单」容易跟 API 账单混 → 「本会话未完结事项」。
-  assert.deepEqual(GOAL_SUB_TABS.map((tab) => tab.label), ['目标契约', '本会话未完结事项']);
+  // ★ 2026-11-07 加第三个「设置」：用户原话「10的配置页没有做好啊…要不你把二审模型
+  //   和这个轮次的配置也放到同一个页面吧，就跟目标契约平级」。
+  assert.deepEqual(
+    GOAL_SUB_TABS.map((tab) => tab.label),
+    ['目标契约', '本会话未完结事项', '设置'],
+  );
   const { React, reset } = makeReact();
   const Tabs = createGoalTabs(React);
   const contractPage = { type: 'div', props: { 'data-role': 'contract-page' }, children: [] };
   const debtsPage = { type: 'div', props: { 'data-role': 'debts-page' }, children: [] };
-  const render = () => { reset(); return Tabs({ children: [contractPage, debtsPage] }); };
+  const settingsPage = { type: 'div', props: { 'data-role': 'settings-page' }, children: [] };
+  const render = () => { reset(); return Tabs({ children: [contractPage, debtsPage, settingsPage] }); };
 
   const tree = render();
   const tabs = findAll(tree, 'goal-tab');
-  assert.equal(tabs.length, 2, '两个子页签');
-  assert.deepEqual(tabs.map((tab) => tab.props['data-tab']), ['contract', 'debts']);
+  assert.equal(tabs.length, 3, '三个子页签');
+  assert.deepEqual(tabs.map((tab) => tab.props['data-tab']), ['contract', 'debts', 'settings']);
   assert.equal(tabs[0].props['aria-selected'], 'true', '默认选中「目标契约」');
   assert.equal(tabs[1].props['aria-selected'], 'false');
   // ★ 默认显示的是契约那一页（欠账那一页还没切过去）。

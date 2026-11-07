@@ -1,4 +1,4 @@
-/* source-sha256: 3345d853f5217127 */
+/* source-sha256: 8a499676ba0e9406 */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -934,6 +934,8 @@ window.__ModuleLoader__.load({
      *   宿主放行的 `/api/` 下面 —— 写成绝对路径会被 403（桌面版的老 bug）。
      */
     const CRITIC_CONFIG_ROUTE_PATH = 'api/dsh-goal-guard/critic-config';
+    /** 轮次控制配置的**写路由**（相对路径，与服务端 src/state-route.js 一致）。 */
+    const STUCK_CONFIG_ROUTE_PATH = 'api/dsh-goal-guard/stuck-config';
     
     /**
      * **模型清单**只读路由的路径（相对路径，与服务端一致）。
@@ -4568,6 +4570,11 @@ window.__ModuleLoader__.load({
     const GOAL_SUB_TABS = Object.freeze([
         { id: 'contract', label: '目标契约' },
         { id: 'debts', label: '本会话未完结事项' },
+        // ★ 2026-11-07（用户原话）：「10的配置页没有做好啊，我在目标最终里面没有看到啊，
+        //   要不你把二审模型和这个轮次的配置也放到同一个页面吧，就跟目标契约平级」。
+        //   → 二审（模型 + 轮次）与轮次控制（阈值 + 动作）不再散落在别处或压根没有 UI，
+        //     统一放进这个「设置」子页签，**与「目标契约」平级**。
+        { id: 'settings', label: '设置' },
     ]);
     
     /**
@@ -4584,18 +4591,54 @@ window.__ModuleLoader__.load({
      */
     function createGoalTabs(React) {
         const h = React.createElement;
-        const { useState } = React;
+        // ★ 只用 useState / useEffect：单测里的假 React 有这两个（没有 useRef）——
+        //   多解构一个不存在的钩子会在真机上直接 undefined 崩掉。
+        const { useEffect, useState } = React;
+    
         /**
-         * 子页签容器。
-         * @param {{children?: any}} props 两个子页签的正文（第一个契约 / 第二个欠账）。
-         * @returns {any} React 元素。
+         * 把**宿主那层**的滚动容器拉回顶部。
+         *
+         * ★ 2026-11-07 用户第二次报障：「目标追踪选项卡点进去的时候显示依旧不是顶端啊？
+         *   前面总有一部份没显示，要自己上滑才能看到」。
+         *   上一次（11-06）只把页签栏做成 sticky，解决了「按钮被滚出去」；
+         *   但**内容本身**仍停在上次的滚动位置 —— 滚动发生在宿主那一层，不是本插件。
+         *   所以从本节点往上找**第一个真的能滚**的祖先，把它的 scrollTop 归零。
+         *
+         * @param {any} node 起点（页签容器 / 别处的祖先）。
+         * @returns {boolean} 找到并归零了没有（找不到不抛错）。
          */
+        const resetHostScroll = (node) => {
+            let el = node;
+            while (el) {
+                if (typeof el.scrollHeight === 'number'
+                    && typeof el.clientHeight === 'number'
+                    && el.scrollHeight > el.clientHeight + 1) {
+                    el.scrollTop = 0;
+                    return true;
+                }
+                el = el.parentElement;
+            }
+            return false;
+        };
+    
         function GoalTabs(props) {
             const [active, setActive] = useState('contract');
             const pages = Array.isArray(props?.children)
                 ? props.children
                 : (props?.children === undefined ? [] : [props.children]);
-            const current = active === 'debts' ? (pages[1] ?? null) : (pages[0] ?? null);
+            // ★ 按 id 查索引（原来写死 `active === 'debts' ? pages[1] : pages[0]`，
+            //   加第三个子页签后那种写法会把「设置」永远渲染成「目标契约」）。
+            const activeIndex = Math.max(0, GOAL_SUB_TABS.findIndex((tab) => tab.id === active));
+            const current = pages[activeIndex] ?? null;
+            // ★ 点进「目标追踪」（本组件重新挂载）时，把宿主那层滚动位置归零 ——
+            //   否则内容停在上次的位置，用户要自己上滑才看得到开头。
+            //   用 useEffect 而不是 useRef：假 React 没有 useRef。
+            useEffect(() => {
+                if (typeof document === 'undefined' || !document.querySelectorAll) return;
+                for (const root of document.querySelectorAll('[data-role="goal-page-root"]')) {
+                    resetHostScroll(root.parentElement ?? root);
+                }
+            }, []);
             return h('div', {
                 'data-role': 'goal-tabs',
                 style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
@@ -4630,7 +4673,11 @@ window.__ModuleLoader__.load({
                         className: 'gb-focus',
                         role: 'tab',
                         'aria-selected': active === tab.id ? 'true' : 'false',
-                        onClick: () => setActive(tab.id),
+                        onClick: (event) => {
+                            setActive(tab.id);
+                            // ★ 切子页签也回顶：两页内容高度不同，停在上次的位置会「看不见开头」。
+                            resetHostScroll(event?.currentTarget ?? null);
+                        },
                         style: {
                             // ★ 用户原话：「这两个选项太小了，颜色也不明显，容易看不到」
                             //   → 字号 14px + 选中态**主色下划线** + 明显底色 + 加粗；
@@ -4655,11 +4702,310 @@ window.__ModuleLoader__.load({
                     }, tab.label))),
                 h('div', {
                     'data-role': 'goal-tabpage',
-                    'data-tab': active === 'debts' ? 'debts' : 'contract',
+                    'data-tab': active,
                     style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
                 }, current));
         }
         return GoalTabs;
+    }
+    
+    /**
+     * 「轮次控制」配置卡（「设置」子页签里的第二张卡）。
+     *
+     * ★ 2026-11-07 用户报障：「10的配置页没有做好啊，我在目标最终里面没有看到啊」。
+     *   根因：`stuck` 只在插件的 Config schema 里声明过（宿主设置页能渲染），
+     *   **本插件自己的面板里一行 UI 都没有** —— 用户在插件里改不到这两个参数。
+     *
+     * ★ 为什么做成**独立组件**：主面板的钩子是**按顺序**被单测里的假 React 喂状态的
+     *   （多挂一个就全错位）。自己的钩子挂自己身上，主面板一个都不多挂。
+     *
+     * @param {any} React 宿主模块表提供的 React。
+     * @returns {any} 卡片组件。
+     */
+    function createStuckCardSection(React) {
+        const h = React.createElement;
+        // ★ 只用 useState / useEffect：假 React 有这两个（没有 useRef）。
+        const { useEffect, useState } = React;
+    
+        /**
+         * @param {{stuck?: {threshold?: number, action?: string}}} props 当前配置（服务端给的）。
+         * @returns {any} React 元素。
+         */
+        function StuckCard(props) {
+            const current = props?.stuck && typeof props.stuck === 'object' ? props.stuck : null;
+            // ★ 2026-11-07 用户拍板：跨轮默认 **3**（原来 2 太敏感 —— 子代理内部跑 2 个 turn 很常见）；
+            //   同回合内默认 **6 次**（原地重试 6 次才停）。
+            const [enabled, setEnabled] = useState(true);
+            const [threshold, setThreshold] = useState('3');
+            const [action, setAction] = useState('research-after');
+            const [sameTurnMax, setSameTurnMax] = useState('6');
+            const [sameTurnAction, setSameTurnAction] = useState('research-docs');
+            const [saveText, setSaveText] = useState('');
+    
+            useEffect(() => {
+                if (!current) return;
+                setEnabled(current.enabled !== false);
+                if (Number.isFinite(Number(current.threshold))) setThreshold(String(current.threshold));
+                if (typeof current.action === 'string' && current.action !== '') setAction(current.action);
+                if (Number.isFinite(Number(current.sameTurnMax))) setSameTurnMax(String(current.sameTurnMax));
+                if (typeof current.sameTurnAction === 'string' && current.sameTurnAction !== '') {
+                    setSameTurnAction(current.sameTurnAction);
+                }
+            }, [
+                current?.enabled,
+                current?.threshold,
+                current?.action,
+                current?.sameTurnMax,
+                current?.sameTurnAction,
+            ]);
+    
+            const save = async () => {
+                const value = Number(threshold);
+                if (!Number.isInteger(value) || value < 1 || value > 10) {
+                    setSaveText('先选 1~10 之间的轮数');
+                    return;
+                }
+                setSaveText('保存中…');
+                try {
+                    const response = await fetch(STUCK_CONFIG_ROUTE_PATH, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            enabled,
+                            threshold: value,
+                            action,
+                            sameTurnMax: Number(sameTurnMax),
+                            sameTurnAction,
+                        }),
+                    });
+                    if (!response || response.ok !== true) {
+                        setSaveText('保存失败（服务端拒绝了，多半是值不合法）');
+                        return;
+                    }
+                    setSaveText('已保存，下一轮就按新参数判断');
+                } catch (error) {
+                    setSaveText(`保存失败：${String(error?.message ?? error).slice(0, 80)}`);
+                }
+            };
+    
+            const labelStyle = {
+                fontSize: '12px',
+                lineHeight: '18px',
+                color: 'var(--dsw-alias-label-secondary)',
+            };
+            const inputStyle = {
+                boxSizing: 'border-box',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border: '1px solid var(--dsw-alias-border-l2)',
+                background: 'var(--dsw-alias-bg-layer-1)',
+                color: 'var(--dsw-alias-label-primary)',
+                fontSize: '13px',
+                lineHeight: '18px',
+            };
+    
+            return h('div', {
+                'data-role': 'stuck-card',
+                style: {
+                    boxSizing: 'border-box',
+                    border: '1px solid var(--dsw-alias-border-l2)',
+                    borderRadius: '10px',
+                    background: 'var(--dsw-alias-bg-module-platform)',
+                    padding: '14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                    minWidth: '0',
+                },
+            },
+                // ★ 2026-11-07 用户要求：「这两个功能的开关要位置保持一致，都放在功能名字的右侧」
+                //   +「是否开启的这个状态就没必要留了，因为我看开关就知道了」。
+                //   → 标题与开关同一行（开关靠右），**不再显示「开启/关闭」字样**（勾选框本身看得懂）。
+                h('div', {
+                    style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
+                },
+                    h('h2', {
+                        style: {
+                            margin: '0',
+                            fontSize: '14px',
+                            fontWeight: '600',
+                            lineHeight: '20px',
+                            color: 'var(--dsw-alias-label-primary)',
+                        },
+                    }, '轮次控制'),
+                    h('label', {
+                        style: {
+                            marginLeft: 'auto',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            cursor: 'pointer',
+                            fontSize: '12px',
+                            color: 'var(--dsw-alias-label-secondary)',
+                            userSelect: 'none',
+                        },
+                    },
+                        h('input', {
+                            id: 'gb-stuck-enabled',
+                            'data-role': 'stuck-enabled',
+                            type: 'checkbox',
+                            checked: enabled,
+                            onChange: (event) => setEnabled(event?.target?.checked === true),
+                        }),
+                        h('span', {}, '启用'))),
+                h('div', { style: labelStyle },
+                    '同一个问题反复没进展就算「卡住」，卡住后强制换做法 —— 这条防的是「换个参数再试一次」。'),
+                // ★★ 2026-11-07 用户要求：「加上轮次跨轮和同轮的定义」。
+                //   两个判据管的是**不同病**，不写清楚用户没法判断该调哪个。
+                h('div', {
+                    'data-role': 'stuck-definitions',
+                    style: {
+                        display: 'grid',
+                        gap: '2px',
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                },
+                    h('span', { key: 'cross' },
+                        '· 跨轮：一次修复交回后没通过（或审核打回），再修一轮 —— 按「轮」数，默认 3 轮。'),
+                    h('span', { key: 'same' },
+                        '· 同轮：同一次修复里**原地重试**同一个错误（没换思路）—— 按「次」数，默认 6 次。')),
+                // ★ 轮数改成**下拉框**（用户原话：「我要的是下拉框，现在是填空框且没有默认值，下拉框除了1到10」）。
+                h('div', {
+                    style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                        opacity: enabled ? '1' : '0.5',
+                    },
+                },
+                    h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算卡住'),
+                    h('select', {
+                        id: 'gb-stuck-threshold',
+                        'data-role': 'stuck-threshold',
+                        value: threshold,
+                        disabled: !enabled,
+                        onChange: (event) => setThreshold(String(event?.target?.value ?? '')),
+                        style: { ...inputStyle, width: '110px' },
+                    },
+                        ...Array.from({ length: 10 }, (_, index) => String(index + 1)).map((value) =>
+                            h('option', { key: value, value }, `${value} 轮`))),
+                    h('span', { style: labelStyle }, '（默认 2 轮）')),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+                    h('label', { style: labelStyle, for: 'gb-stuck-action' }, '卡住后做什么'),
+                    h('select', {
+                        id: 'gb-stuck-action',
+                        'data-role': 'stuck-action',
+                        value: action,
+                        onChange: (event) => setAction(String(event?.target?.value ?? '')),
+                        style: { ...inputStyle, minWidth: '200px' },
+                    },
+                        h('option', { value: 'report-only' }, '只汇报'),
+                        h('option', { value: 'research' }, '调研后执行'),
+                        h('option', { value: 'research-after' }, '调研后汇报（默认）'))),
+                // ★ 2026-11-07 用户原话：「这个有点太长了，看能不能把细节显示在下方，
+                //   就是3个选项的直接都解释下，也就是框内就写调研后执行」。
+                //   → 下拉里只留短标签，三个选项的细节统一列在下面。
+                h('div', {
+                    'data-role': 'stuck-action-help',
+                    style: {
+                        display: 'grid',
+                        gap: '2px',
+                        paddingLeft: '2px',
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                },
+                    h('span', { key: 'a' }, '· 只汇报：停下来告诉你在哪一步卡住，不再自己试。'),
+                    h('span', { key: 'b' }, '· 调研后执行：先查资料（至少 3 份），按调研结果交叉对比后自己动手改。'),
+                    h('span', { key: 'c' }, '· 调研后汇报：同上，但先把调研结论汇报给你，再动手。')),
+                // ★★ 2026-11-07 新增：**同回合内**判据（专治「一个回合里原地重试几十次」）。
+                //   用户原话：「我昨天就遇到过一个子代理自己一直重试了几十次，耗时 1 小时」。
+                //   与上面「跨轮」是两个独立判据：一个管「方向错」，一个管「死循环」。
+                h('div', {
+                    style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                        marginTop: '4px',
+                        paddingTop: '10px',
+                        borderTop: '1px solid var(--dsw-alias-border-l2)',
+                        opacity: enabled ? '1' : '0.5',
+                    },
+                },
+                    h('label', { style: labelStyle, for: 'gb-stuck-same-turn-max' }, '同一回合内连续失败'),
+                    h('select', {
+                        id: 'gb-stuck-same-turn-max',
+                        'data-role': 'stuck-same-turn-max',
+                        value: sameTurnMax,
+                        disabled: !enabled,
+                        onChange: (event) => setSameTurnMax(String(event?.target?.value ?? '')),
+                        style: { ...inputStyle, width: '110px' },
+                    },
+                        ...Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) =>
+                            h('option', { key: value, value }, `${value} 次`))),
+                    h('span', { style: labelStyle }, '次算卡住（默认 6 次，不管跨不跨轮）')),
+                h('div', {
+                    style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                        opacity: enabled ? '1' : '0.5',
+                    },
+                },
+                    h('label', { style: labelStyle, for: 'gb-stuck-same-turn-action' }, '卡住后做什么'),
+                    h('select', {
+                        id: 'gb-stuck-same-turn-action',
+                        'data-role': 'stuck-same-turn-action',
+                        value: sameTurnAction,
+                        disabled: !enabled,
+                        onChange: (event) => setSameTurnAction(String(event?.target?.value ?? '')),
+                        style: { ...inputStyle, minWidth: '210px' },
+                    },
+                        h('option', { value: 'report-only' }, '停下汇报'),
+                        h('option', { value: 'research-docs' }, '查 DSH 文档 / 工具列表'))),
+                // ★ 2026-11-07 用户要求：「同轮的动作也要跟跨轮一样加文字解释」。
+                h('div', {
+                    'data-role': 'stuck-same-turn-help',
+                    style: {
+                        display: 'grid',
+                        gap: '2px',
+                        paddingLeft: '2px',
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                },
+                    h('span', { key: 'a' },
+                        '· 停下汇报：说清试过哪几种办法、每一种的结果、现在怀疑什么方向，不许再换参数试一次。'),
+                    h('span', { key: 'b' },
+                        '· 查 DSH 文档 / 工具列表：用 skill 看官方技能文档、用 cordis_inspect_* 看宿主实际能力、对照同类官方插件。')),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+                    h('button', {
+                        type: 'button',
+                        className: 'gb-focus',
+                        'data-role': 'stuck-save',
+                        onClick: save,
+                        style: {
+                            padding: '6px 16px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--dsw-alias-border-l2)',
+                            background: 'var(--dsw-alias-bg-layer-2)',
+                            color: 'var(--dsw-alias-label-primary)',
+                            fontSize: '13px',
+                            lineHeight: '18px',
+                            cursor: 'pointer',
+                        },
+                    }, '保存'),
+                    saveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, saveText)));
+        }
+    
+        return StuckCard;
     }
     
     /**
@@ -4677,6 +5023,8 @@ window.__ModuleLoader__.load({
         const DebtCardSection = createDebtCardSection(React);
         // ★ 子页签容器（**独立组件**：切页签的状态挂在自己身上，主面板不多挂一个）。
         const GoalTabs = createGoalTabs(React);
+        // ★ 轮次控制卡片（**独立组件**：输入框状态挂在自己身上，主面板不多挂一个）。
+        const StuckCard = createStuckCardSection(React);
         // ── 视觉常量（全部走宿主 CSS 变量；深浅色主题自动跟随） ───────────────────
         //
         // ★ 容器：整页留白 + 12px 卡片间距（三块内容之间不再糊成一片）。
@@ -4976,7 +5324,7 @@ window.__ModuleLoader__.load({
          * @param {object} catalog 模型清单状态（{options, unavailable, notice}）。
          * @returns {any} React 元素。
          */
-        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onSave, catalog) => {
+        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onEnabled, onSave, catalog) => {
             const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
             // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
             const criticDisabled = !critic.available || catalog.unavailable === true;
@@ -5012,8 +5360,38 @@ window.__ModuleLoader__.load({
                 },
             },
                 h('h2', { style: cardTitleStyle }, '二审设置'),
-                h('span', { style: { ...badgeStyle, marginLeft: 'auto' } },
-                    critic.available ? `状态：${critic.statusText}` : critic.statusText),
+                // ★ 2026-11-07 用户要「二审也要有一个总开关」。
+                //   关于原右上角那行「状态：xxx」的评估结论：**保留，但降级成开关的副标题**。
+                //   理由是开关本身只说开/关，而状态那行还带着「用哪个模型、几轮」，
+                //   关掉时显示「已关闭」也是有用信息 —— 所以合到同一行，不额外占一行。
+                h('label', {
+                    'data-role': 'critic-enabled-label',
+                    style: {
+                        marginLeft: 'auto',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        cursor: criticDisabled ? 'not-allowed' : 'pointer',
+                        fontSize: '12px',
+                        color: 'var(--dsw-alias-label-secondary)',
+                        userSelect: 'none',
+                    },
+                },
+                    h('input', {
+                        'data-role': 'critic-enabled',
+                        type: 'checkbox',
+                        checked: input.enabled !== false,
+                        disabled: criticDisabled,
+                        onChange: (event) => onEnabled(event?.target?.checked === true),
+                    }),
+                    h('span', {}, '启用')),
+                // ★ 2026-11-07 用户要求：「是否开启的这个状态就没必要留了，因为我看开关就知道了」。
+                //   → 正常情况下**不显示**状态文字（勾选框本身就是状态）。
+                //   只有**读不到二审配置**时才显示一句原因 —— 那时勾选框是灰的，
+                //   不给原因用户只会以为坏了。
+                critic.available === false
+                    ? h('span', { style: { ...badgeStyle } }, critic.statusText)
+                    : null,
                 // ★ 收起 / 展开：**真按钮**（键盘可达 + 有 :focus-visible 描边）。
                 h('button', {
                     'data-role': 'critic-toggle',
@@ -5511,7 +5889,10 @@ window.__ModuleLoader__.load({
                     setCriticDraft({ ...criticInput, rounds: value });
                 };
                 const toggleCritic = () => setCriticOpen((value) => value === true ? false : true);
-                const submitCritic = () => saveCriticConfig(criticInput);
+                // ★ 2026-11-07：接收可选 patch（二审「总开关」用它只改 enabled，不动其它字段）。
+        const submitCritic = (patch) => saveCriticConfig(
+            patch && typeof patch === 'object' ? { ...criticInput, ...patch } : criticInput,
+        );
                 // 原生目标（DSH goals 服务）状态：没有就整段不渲染。
                 const native = formatNativeGoalStatus(state?.nativeGoal);
                 // ★ 看板目标状态（进行中 / 已完成 / 已暂停）：账本归约 + 原生侧反向同步。
@@ -5912,23 +6293,44 @@ window.__ModuleLoader__.load({
                                     columns.template,
                                 )))));
     
-                // ★ 整页：① 状态徽标行（常驻，两个子页签都看得见）
-                //   → ② 子页签：「目标契约」/「欠账清单」。
+                // ★ 整页：① 状态徽标行（常驻，三个子页签都看得见）
+                //   → ② 子页签：「目标契约」/「本会话未完结事项」/「设置」。
                 //   ★ 顶层仍然只有**一个**页签（「目标追踪」）：子页签在它内部，
                 //     不新增顶层页签（conversation.view 的注册与 order 一律不动）。
-                return h('div', { className: 'gb-page', style: pageStyle },
+                //   ★ `data-role="goal-page-root"` 是给 GoalTabs 里的滚动复位找锚点用的。
+                return h('div', {
+                    className: 'gb-page',
+                    'data-role': 'goal-page-root',
+                    style: pageStyle,
+                },
                     statusBlock,
                     h(GoalTabs, null,
                         h('div', {
                             'data-role': 'goal-page-contract',
                             style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
                         },
-                            // ★ 二审设置卡片在**最上面**（常驻、默认展开）——
-                            //   「你藏到最底下根本就很难找到」→ 挪到页签顶部。
+                            contractCard,
+                            ledgerCard),
+                        h('div', {
+                            'data-role': 'goal-page-debts',
+                            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                        },
+                            // ★ 欠账清单卡片（可勾选、可新增、可豁免；写回只动欠账）。
+                            debtCard),
+                        // ★ 2026-11-07 用户原话：「10的配置页没有做好啊，我在目标最终里面没有看到啊，
+                        //   要不你把二审模型和这个轮次的配置也放到同一个页面吧，就跟目标契约平级」。
+                        //   → 二审卡片从「目标契约」页顶**搬到这里**，与轮次控制配置并列成「设置」页。
+                        h('div', {
+                            'data-role': 'goal-page-settings',
+                            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                        },
                             renderCriticCard(
                                 critic, criticInput, criticOpen, criticSave,
                                 toggleCritic, updateCriticRoute, updateCriticFallback,
-                                updateCriticRounds, submitCritic,
+                                updateCriticRounds,
+                                // ★ 二审总开关：只改 enabled，其它字段沿用面板当前值。
+                                (value) => submitCritic({ enabled: value }),
+                                submitCritic,
                                 // ★ 清单状态**逐项检查**（外部输入，形状不可信 → 不许面板崩）。
                                 isPlainObject(catalog)
                                     ? {
@@ -5944,14 +6346,7 @@ window.__ModuleLoader__.load({
                                         notice: MODEL_CATALOG_EMPTY_NOTICE,
                                     },
                             ),
-                            contractCard,
-                            ledgerCard),
-                        h('div', {
-                            'data-role': 'goal-page-debts',
-                            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
-                        },
-                            // ★ 欠账清单卡片（可勾选、可新增、可豁免；写回只动欠账）。
-                            debtCard)));
+                            h(StuckCard, { stuck: state?.stuck ?? null }))));
             };
     
             return renderPanel(props, sessionId, state, failure);

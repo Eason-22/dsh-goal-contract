@@ -7,7 +7,7 @@ import path from 'node:path';
 import { apply } from '../src/index.js';
 
 /**
- * 卡住闸（契约第⑩条）的**端到端**测试。
+ * 轮次控制（契约第⑩条）的**端到端**测试。
  *
  * ★ 为什么必须有这一条：纯逻辑（fingerprint / detectStuck / 指令文案）已经各自单测过了，
  *   但「接到回合流程里」这件事只能端到端验 —— 单测证明不了事件接线对不对。
@@ -72,13 +72,13 @@ test('★ 端到端：同一问题连续 2 轮失败 → pre-step 强制注入�
         const out = await pre(prePayload(sessionId, 3), async () => userDecision());
         assert.equal(out.messages.length, 2, '★ 达到阈值时必须注入一条消息');
         const injected = out.messages[1].content[0].text;
-        assert.match(injected, /卡住闸/, '★ 注入的必须是卡住闸的指令');
+        assert.match(injected, /轮次控制/, '★ 注入的必须是轮次控制的指令');
         assert.match(injected, /连续 2 轮/, '★ 必须给出真实轮数读数');
         assert.match(injected, /写进账本/, '★ research 动作必须要求留痕');
 
         // 欠账必须记下来（面板上看得见，不清完不许宣布完成）
         const debts = await service.debts.list(sessionId);
-        const stuckDebt = debts.filter((debt) => String(debt.content ?? '').includes('卡住闸'));
+        const stuckDebt = debts.filter((debt) => String(debt.content ?? '').includes('轮次控制'));
         assert.equal(stuckDebt.length, 1, '★ 触发必须记一条欠账（不是只喊一句）');
         assert.equal(stuckDebt[0].source, 'auto', '★ 来源必须是 auto（宿主自动发现，不是模型自报）');
     } finally {
@@ -108,10 +108,10 @@ test('★ 回归：同一指纹只触发一次 —— 不许每轮都重复刷�
             }
         }
 
-        // ★ 只认**指令**（`【卡住闸】`）—— 欠账简报里也会出现「卡住闸」三个字
-        //   （因为触发时记的那条欠账内容就叫「卡住闸触发：……」），
+        // ★ 只认**指令**（`【轮次控制】`）—— 欠账简报里也会出现「轮次控制」三个字
+        //   （因为触发时记的那条欠账内容就叫「轮次控制触发：……」），
         //   拿裸的三个字去匹配会把「欠账提醒」误算成「又一次触发」。
-        const stuckHits = injectedTexts.filter((text) => text.includes('【卡住闸】'));
+        const stuckHits = injectedTexts.filter((text) => text.includes('【轮次控制】'));
         assert.equal(
             stuckHits.length,
             1,
@@ -143,7 +143,7 @@ test('★ 不误报：问题换过就不算连续（A 轮、B 轮、A 轮 → �
 
         const out = await pre(prePayload(sessionId, 4), async () => userDecision());
         const text = out.messages.length === 2 ? out.messages[1].content[0].text : '';
-        assert.equal(text.includes('卡住闸'), false, '★ 中间换过问题就不该算「连续没进展」');
+        assert.equal(text.includes('轮次控制'), false, '★ 中间换过问题就不该算「连续没进展」');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

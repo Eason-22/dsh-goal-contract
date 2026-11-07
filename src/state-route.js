@@ -92,6 +92,8 @@ export const NATIVE_SYNC_MAX_BODY_BYTES = 8 * 1024;
  *   写路由与会话开关写路由**同一套口径**（POST + 同源判定 + 严查请求体）。
  */
 export const CRITIC_CONFIG_ROUTE_PATH = '/api/dsh-goal-guard/critic-config';
+/** 轮次控制配置的**写路由**（面板「设置」子页签保存时 POST 它）。 */
+export const STUCK_CONFIG_ROUTE_PATH = '/api/dsh-goal-guard/stuck-config';
 
 /**
  * **模型清单**只读路由的路径（宿主侧）。
@@ -227,16 +229,27 @@ export function parseCriticConfigRequestBody(raw) {
     }
     const keys = Object.keys(parsed);
     // ★ 白名单：多一个不认识的字段都拒绝（防止偷偷塞别的字段）。
-    const allowed = ['provider', 'model', 'reasoningEffort', 'fallback', 'rounds'];
+    const allowed = ['enabled', 'provider', 'model', 'reasoningEffort', 'fallback', 'rounds'];
     for (const key of keys) {
         if (!allowed.includes(key)) {
             return { ok: false, error: 'unexpected-fields', status: 400 };
         }
     }
-    if (!keys.includes('model') || !keys.includes('rounds')) {
+    // ★ 2026-11-07 二审「总开关」：只传 enabled 时**不要求** model / rounds
+    //   （保存函数会沿用当前值）。否则在面板上点一下勾选框就被判 400。
+    if (!keys.includes('enabled') && (!keys.includes('model') || !keys.includes('rounds'))) {
         return { ok: false, error: 'missing-fields', status: 400 };
     }
     const optionalText = (value) => (typeof value === 'string' ? value.trim() : '');
+    // ★★ 2026-11-07：面板上的「启用二审」勾选框只传 `{enabled}`。
+    //   这一支**短路**掉 model / rounds 的必填校验（保存函数会沿用当前值），
+    //   否则点一下勾选框就被判 400 —— 真机上实测就是这个现象。
+    if (keys.includes('enabled') && !keys.includes('model') && !keys.includes('rounds')) {
+        if (typeof parsed.enabled !== 'boolean') {
+            return { ok: false, error: 'invalid-enabled', status: 400 };
+        }
+        return { ok: true, value: { enabled: parsed.enabled } };
+    }
     const provider = optionalText(parsed.provider);
     const model = parsed.model;
     if (typeof model !== 'string') {
@@ -281,7 +294,15 @@ export function parseCriticConfigRequestBody(raw) {
     }
     return {
         ok: true,
-        value: { provider, model: trimmed, reasoningEffort, fallback, rounds: whole },
+        value: {
+            provider,
+            model: trimmed,
+            reasoningEffort,
+            fallback,
+            rounds: whole,
+            // ★ 完整保存时也把开关带上（面板可能一次改完所有字段）。
+            ...(typeof parsed.enabled === 'boolean' ? { enabled: parsed.enabled } : {}),
+        },
     };
 }
 
@@ -1458,7 +1479,7 @@ export function buildGoalStatus(input) {
     return { state, boardState, nativeState, at, reason, by, source: origin };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale } = {}) {
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale } = {}) {
     // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
     //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
     //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
@@ -1484,6 +1505,12 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         // 二审状态：形状不对就当「没有」（面板据此显示占位，不崩）。
         critic: critic && typeof critic === 'object' && !Array.isArray(critic)
             ? { ...critic }
+            : null,
+        // ★ 轮次控制配置（「设置」子页签那张卡片读它）：形状不对就当「没有」。
+        //   注意：**入参加一个字段必须同时写进返回值** —— 只加入参不写返回，
+        //   字段就永远到不了面板（本仓 2026-11-06 踩过：「字段加了、接口一直没有」）。
+        stuck: stuck && typeof stuck === 'object' && !Array.isArray(stuck)
+            ? { ...stuck }
             : null,
         // 原生目标（goals 服务）的状态：没有就是 null（面板整段不渲染，不是显示空值）。
         nativeGoal: nativeGoal && typeof nativeGoal === 'object' && !Array.isArray(nativeGoal)
@@ -1537,6 +1564,8 @@ export function createStateRouteHandler({
     stateDir = '',
     plainNotes = null,
     critic = null,
+    // ★ 轮次控制配置（面板「设置」子页签读它）：可以是函数（每次请求取最新值）。
+    stuck = null,
     nativeGoalState = null,
     onNativeMismatch = null,
     // ★ 目标变更闸（2026-11-06）：面板读「有没有在等我点头的变更」+ 我点「允许改这一版」。
@@ -1551,6 +1580,8 @@ export function createStateRouteHandler({
     describeSession = null,
     listRelatedSessions = null,
     updateCriticConfig = null,
+    // ★ 写轮次控制配置（面板「设置」页保存时调它）：成功返回改完后的状态，失败返回 null。
+    updateStuckConfig = null,
     // ★ 读模型清单的函数（宿主侧惰性解析 ctx.llm 后调它）。
     //   读不到 / 抛错 → 路由回 200 + 空清单 + error=llm-unavailable（**不抛**）。
     modelCatalog = null,
@@ -1653,6 +1684,18 @@ export function createStateRouteHandler({
         } catch (error) {
             logger?.warn?.(
                 `[dsh-goal-guard] 二审状态读取失败（按没有处理）: ${error?.message ?? error}`,
+            );
+            return null;
+        }
+    };
+    // ★ 轮次控制配置：与 loadCritic 同一形状（可以是函数，每次请求取最新值）。
+    const loadStuck = () => {
+        try {
+            const value = typeof stuck === 'function' ? stuck() : stuck;
+            return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-guard] 轮次控制配置读取失败（按没有处理）: ${error?.message ?? error}`,
             );
             return null;
         }
@@ -2160,6 +2203,67 @@ export function createStateRouteHandler({
             }
         }
 
+        // ── 写入路由：POST /api/dsh-goal-guard/stuck-config ────────────────
+        //   ★ 2026-11-07：轮次控制的两个参数（连续几轮算卡住 / 卡住后做什么）
+        //     原来只有 Config schema、面板没有 UI，用户在插件里改不到。
+        //     口径与二审写路由**完全一致**（POST + 同源判定 + 严查请求体）。
+        if (pathname === STUCK_CONFIG_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-guard] 轮次控制配置写入拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            }
+            const body = await readRequestBody(req);
+            let parsedBody;
+            try {
+                parsedBody = JSON.parse(body);
+            } catch {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({ ok: false, error: 'invalid-json' }));
+            }
+            if (typeof updateStuckConfig !== 'function') {
+                res.statusCode = 503;
+                return res.end(JSON.stringify({ ok: false, error: 'stuck-config-unavailable' }));
+            }
+            try {
+                // ★★ 2026-11-07：**这一层最容易漏** —— 面板传了、保存函数也支持，
+                //   但路由不转发，字段就凭空消失（今天第三次栽在这里）。
+                //   改成「**有值才传**」：缺字段会让保存函数沿用当前值，而不是被 NaN / 空串覆盖。
+                const patch = {};
+                if (typeof parsedBody?.enabled === 'boolean') patch.enabled = parsedBody.enabled;
+                if (Number.isFinite(Number(parsedBody?.threshold))) {
+                    patch.threshold = Number(parsedBody.threshold);
+                }
+                if (typeof parsedBody?.action === 'string') patch.action = parsedBody.action;
+                if (Number.isFinite(Number(parsedBody?.sameTurnMax))) {
+                    patch.sameTurnMax = Number(parsedBody.sameTurnMax);
+                }
+                if (typeof parsedBody?.sameTurnAction === 'string') {
+                    patch.sameTurnAction = parsedBody.sameTurnAction;
+                }
+                const next = updateStuckConfig(patch);
+                if (!next || typeof next !== 'object') {
+                    // 值不合法（threshold 不是 1~10 的整数 / action 不在三选一里）。
+                    res.statusCode = 400;
+                    return res.end(JSON.stringify({ ok: false, error: 'stuck-config-rejected' }));
+                }
+                res.statusCode = 200;
+                return res.end(JSON.stringify({ ok: true, stuck: { ...next } }));
+            } catch (error) {
+                logger?.warn?.(
+                    `[dsh-goal-guard] 轮次控制配置写入失败: ${error?.message ?? error}`,
+                );
+                res.statusCode = 500;
+                return res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
+            }
+        }
+
         if (pathname !== STATE_ROUTE_PATH) {
             res.statusCode = 404;
             return res.end(JSON.stringify({ ok: false, error: 'not-found' }));
@@ -2356,6 +2460,8 @@ export function createStateRouteHandler({
                 plainNotes: loadPlainNotes(),
                 // 二审状态（面板底部那行只读状态行的数据源）。
                 critic: loadCritic(),
+                    // ★ 轮次控制（「设置」子页签那张卡片读它）。
+                    stuck: loadStuck(),
                 // 原生目标状态（只读）+ 反向不一致的标记。
                 nativeGoal,
                 // 会话级同步开关（按钮三态的数据源：enabled / source / available）。
@@ -2423,6 +2529,8 @@ export function registerStateRoute(ctx, {
     logger = console,
     stateDir = '',
     critic = null,
+    // ★ 轮次控制配置（面板「设置」子页签读它）：可以是函数（每次请求取最新值）。
+    stuck = null,
     nativeGoalState = null,
     onNativeMismatch = null,
     syncStore = null,
@@ -2430,6 +2538,8 @@ export function registerStateRoute(ctx, {
     describeSession = null,
     listRelatedSessions = null,
     updateCriticConfig = null,
+    // ★ 写轮次控制配置（面板「设置」页保存时调它）：成功返回改完后的状态，失败返回 null。
+    updateStuckConfig = null,
     // ★ 读模型清单的函数（宿主侧惰性解析 ctx.llm 后调它）。
     modelCatalog = null,
     // ★ 欠账写回（面板勾掉 / 新增）。
@@ -2445,6 +2555,12 @@ export function registerStateRoute(ctx, {
         logger,
         stateDir,
         critic,
+        // ★★ 2026-11-07：这一行就是「设置页默认值永远空」的**真根因**。
+        //   registerStateRoute 收下了 stuck，却没往下传给 createStateRouteHandler →
+        //   解构默认值 null → buildStatePayload 吐 stuck: null → 面板拿不到 → 下拉框空。
+        //   （中间查了很多层：配置归一化正常、参数也传了、loadStuck 也没错，
+        //     唯独这一处漏了。以后加"穿透两层的参数"要连着改三处：收、传、用。）
+        stuck,
         nativeGoalState,
         onNativeMismatch,
         syncStore,
@@ -2453,6 +2569,8 @@ export function registerStateRoute(ctx, {
         describeSession,
         listRelatedSessions,
         updateCriticConfig,
+            // ★ 轮次控制配置的写入（「设置」子页签的保存按钮走它）。
+            updateStuckConfig,
         modelCatalog,
         applyDebtAction,
         listAllDebts,

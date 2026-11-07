@@ -11,7 +11,7 @@ import {
     stuckInstruction,
 } from '../src/stuck.js';
 
-test('★ 卡住闸配置：非法值一律退回默认，不许让插件装不上', () => {
+test('★ 轮次控制配置：非法值一律退回默认，不许让插件装不上', () => {
     const fallback = normalizeStuckConfig(undefined);
     assert.equal(fallback.threshold, DEFAULT_STUCK_CONFIG.threshold);
     assert.equal(fallback.action, DEFAULT_STUCK_CONFIG.action);
@@ -41,7 +41,7 @@ test('★ 卡住闸配置：非法值一律退回默认，不许让插件装不�
     assert.equal(ok.note, '');
 });
 
-test('★ 卡住闸指纹：同一个错误的不同样貌必须算同一个（路径/行号/数字不能把它拆开）', () => {
+test('★ 轮次控制指纹：同一个错误的不同样貌必须算同一个（路径/行号/数字不能把它拆开）', () => {
     const a = stuckFingerprint('pwsh', "Error: Cannot find module './package.json' at C:\\Users\\a\\x.cjs:12:5");
     const b = stuckFingerprint('pwsh', "Error: Cannot find module './package.json' at D:\\b\\y.cjs:99:1");
     assert.equal(a, b, '★ 只有路径和行号不同 → 必须归一化成同一个指纹');
@@ -60,7 +60,7 @@ test('★ 卡住闸指纹：同一个错误的不同样貌必须算同一个（�
     assert.equal(stuckFingerprint('', 'whatever'), '');
 });
 
-test('★ 卡住闸判定：连续才算卡住，中间断过就不算（防止「换了个问题也算」）', () => {
+test('★ 轮次控制判定：连续才算卡住，中间断过就不算（防止「换了个问题也算」）', () => {
     const fp = stuckFingerprint('write', 'permission denied');
     const other = stuckFingerprint('write', 'disk full');
 
@@ -93,13 +93,13 @@ test('★ 卡住闸判定：连续才算卡住，中间断过就不算（防止�
     assert.equal(sameTurn.hit, false);
 });
 
-test('★ 卡住闸文案：三种动作必须给出不同且可执行的指令，非法动作返回空串', () => {
+test('★ 轮次控制文案：三种动作必须给出不同且可执行的指令，非法动作返回空串', () => {
     const detail = { count: 3, toolName: 'write', reason: 'permission denied' };
     const texts = {};
     for (const action of STUCK_ACTIONS) {
         const text = stuckInstruction(action, detail);
         assert.ok(text.length > 20, `${action} 的指令不能是空话`);
-        assert.match(text, /卡住闸/, `${action} 必须自报身份`);
+        assert.match(text, /轮次控制/, `${action} 必须自报身份`);
         assert.match(text, /连续 3 轮/, `${action} 必须给出真实轮数读数`);
         texts[action] = text;
     }
@@ -116,4 +116,27 @@ test('★ 卡住闸文案：三种动作必须给出不同且可执行的指令�
     assert.match(texts['research-after'], /汇报/, 'research-after 必须同时要求汇报');
 
     assert.equal(stuckInstruction('auto-fix', detail), '', '非法动作返回空串，由调用方决定怎么办');
+});
+
+test('★ 轮次控制：同一回合里同一错误连续失败 6 次也算卡住（专治子代理原地重试）', () => {
+    // 用户原话：「记得要覆盖子代理，因为我昨天就遇到过一个子代理自己一直重试了几十次，耗时 1 小时」。
+    // 原来的判据只认「跨轮」，同轮内的重复失败会被去重合并 → streak 永远到不了阈值。
+    const sameTurn = [];
+    for (let i = 0; i < 6; i += 1) sameTurn.push({ fingerprint: 'write::t h r o w', turn: 3 });
+    const hit = detectStuck(sameTurn, { threshold: 2 });
+    assert.equal(hit.hit, true, '★ 6 次同轮失败必须触发');
+    assert.equal(hit.reason, 'same-turn', '★ 必须标明是「同轮」而不是「跨轮」');
+    assert.equal(hit.streak, 6);
+
+    const five = sameTurn.slice(0, 5);
+    assert.equal(detectStuck(five, { threshold: 2 }).hit, false, '5 次还没到 6，不触发');
+
+    // 跨轮判据仍然有效（不能被同轮判据顶掉）
+    const crossTurn = [
+        { fingerprint: 'write::t h r o w', turn: 1 },
+        { fingerprint: 'write::t h r o w', turn: 2 },
+    ];
+    const cross = detectStuck(crossTurn, { threshold: 2 });
+    assert.equal(cross.hit, true, '跨轮判据不许被同轮判据顶掉');
+    assert.notEqual(cross.reason, 'same-turn');
 });

@@ -1468,8 +1468,17 @@ export function buildGoalToolDefinitions({
                     + `请换一条能直接证明这条结论的命令再试。`,
                 );
             }
+            // ★★ 2026-11-07 收尾（用户报的问题）：验收员**出错**时仍然放行
+            //   （改成 fail-closed 会让一次网络抖动卡死工作流），但**必须在账本里留下醒目标记** ——
+            //   原来只写「未评审」，和「用户在设置里主动关掉二审」分不开，等于静默。
+            //   现在出错时带 ⚠ 前缀，读账本一眼能看出这次是「验收员坏了」而不是「你没开」。
+            //   ★ 想挂到面板上（记一条欠账）需要把 debts 穿过三层依赖（index → registerGoalTools
+            //     → buildGoalToolDefinitions），而 reviewEvidence 又在挂载主链文本区间里，
+            //     加 await 会触发「挂载链不许 await」守卫 —— 所以先用账本标记，未做欠账。
             reviewNote = review?.degraded
-                ? `验收员未评审（${review?.reason || '未知原因'}）`
+                ? (review?.error
+                    ? `⚠ 验收员失效（${review?.reason || '未知原因'}）—— 这份证据**没有经过有效二审**`
+                    : `验收员未评审（${review?.reason || '未知原因'}）`)
                 : `验收员通过${review?.reason ? `：${review.reason}` : ''}`;
         } else {
             reviewNote = '未配置验收员（只校验了退出码）';

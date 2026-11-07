@@ -1,5 +1,5 @@
 /**
- * 卡住闸：同一个问题连续 N 轮没修好 → 强制按配置执行一个动作。
+ * 轮次控制：同一个问题连续 N 轮没修好 → 强制按配置执行一个动作。
  *
  * ★ 为什么要有这个东西（2026-11-06 的真实教训）：
  *   AGENTS.md 第 9 条早就写了「同一个问题试两轮没结果就查资料」，
@@ -31,10 +31,41 @@ export const STUCK_ACTIONS = Object.freeze([
     'research-after',
 ]);
 
-/** 默认配置：2 轮、调研后汇报（与 AGENTS.md 第 9 条一致）。 */
+/**
+ * 同一轮内同一指纹最多忍几次（**2026-11-07 新增**）。
+ *
+ * ★ 为什么要有这条（用户原话）：「记得要覆盖子代理，因为我昨天就遇到过一个子代理
+ *   自己一直重试了几十次，耗时 1 小时」。
+ *
+ *   查清的事实：机制上**本来就覆盖子代理**（每个 agent 有自己的 sessionId，独立计数，
+ *   `agent/pre-step` 也都会触发）。真正漏的是**判据口径**：
+ *   原来的「跨轮」判据会把**同一轮内的重复失败合并成一条**（见 detectStuck 的 perTurn 去重），
+ *   于是「一轮里原地重试 30 次」只算 1 条，streak 永远到不了阈值 —— 一小时就这么烧掉了。
+ *
+ *   6 次是根据「同一个错误连着 6 遍还不变」判断：正常调试换思路很少连撞 6 次同一指纹。
+ */
+export const DEFAULT_STUCK_MAX_SAME_TURN = 6;
+
+/** 同回合内判据可选的动作（**只有 2 个**，2026-11-07 用户拍板）。 */
+export const SAME_TURN_ACTIONS = Object.freeze([
+    // 停下汇报：说清试过什么、结果如何、怀疑什么方向
+    'report-only',
+    // 查 DSH 文档 / 工具列表（新动作）：先把「宿主到底有什么」查清楚再动手
+    'research-docs',
+]);
+
+/** 默认配置：开启、3 轮、调研后汇报；同回合内 6 次、查文档。 */
 export const DEFAULT_STUCK_CONFIG = Object.freeze({
-    threshold: 2,
+    // ★ 2026-11-07 用户要的**总开关**：「这个设置搞个总开关，也就是要不要用这个轮次控制功能」。
+    //   关掉 = 整套轮次控制不动作（不记指纹、不注入提示），但配置值仍保留在面板上。
+    enabled: true,
+    // ★ 2026-11-07 用户拍板：默认从 2 改成 **3** —— 子代理内部跑 2 个 turn 很常见，2 太敏感。
+    threshold: 3,
     action: 'research-after',
+    // ★ 同回合内判据（专治「一个子代理在一轮里原地重试几十次」）：默认 6 次就停。
+    sameTurnMax: DEFAULT_STUCK_MAX_SAME_TURN,
+    // ★ 同回合内的动作只有 2 个可选，默认「查 DSH 文档 / 工具列表」。
+    sameTurnAction: 'research-docs',
 });
 
 /**
@@ -75,7 +106,32 @@ export function normalizeStuckConfig(raw) {
         action = DEFAULT_STUCK_CONFIG.action;
     }
 
-    return { threshold, action, note: notes.join('；') };
+    // ★ 总开关（2026-11-07 用户要求）：只有**显式 false** 才算关；
+    //   undefined / 缺字段 / 老配置一律当**开**（默认值与 DEFAULT_STUCK_CONFIG 一致）。
+    const enabled = source.enabled === undefined
+        ? DEFAULT_STUCK_CONFIG.enabled
+        : source.enabled !== false;
+
+    // ★ 同回合内判据（2026-11-07）：次数 + 动作，两个都独立可配。
+    let sameTurnMax = Number(source.sameTurnMax);
+    if (!Number.isInteger(sameTurnMax) || sameTurnMax < 2) {
+        if (source.sameTurnMax !== undefined) {
+            notes.push(`sameTurnMax=${JSON.stringify(source.sameTurnMax)} 不是 ≥2 的整数，已用默认 ${DEFAULT_STUCK_CONFIG.sameTurnMax}`);
+        }
+        sameTurnMax = DEFAULT_STUCK_CONFIG.sameTurnMax;
+    } else if (sameTurnMax > MAX_STUCK_THRESHOLD) {
+        notes.push(`sameTurnMax=${sameTurnMax} 超过上限 ${MAX_STUCK_THRESHOLD}，已按上限处理`);
+        sameTurnMax = MAX_STUCK_THRESHOLD;
+    }
+    let sameTurnAction = typeof source.sameTurnAction === 'string' ? source.sameTurnAction.trim() : '';
+    if (!SAME_TURN_ACTIONS.includes(sameTurnAction)) {
+        if (source.sameTurnAction !== undefined) {
+            notes.push(`sameTurnAction=${JSON.stringify(source.sameTurnAction)} 不在可选范围内`);
+        }
+        sameTurnAction = DEFAULT_STUCK_CONFIG.sameTurnAction;
+    }
+
+    return { enabled, threshold, action, sameTurnMax, sameTurnAction, note: notes.join('；') };
 }
 
 /**
@@ -126,6 +182,10 @@ export function detectStuck(records, options = {}) {
     const threshold = Number.isInteger(options.threshold) && options.threshold >= 1
         ? options.threshold
         : DEFAULT_STUCK_CONFIG.threshold;
+    // ★ 同轮判据的阈值（0 / 非法 = 关掉这条判据）。
+    const maxPerTurn = Number.isInteger(options.maxPerTurn) && options.maxPerTurn >= 2
+        ? options.maxPerTurn
+        : DEFAULT_STUCK_MAX_SAME_TURN;
     const list = Array.isArray(records) ? records : [];
     const nothing = { hit: false, fingerprint: '', streak: 0, turns: [] };
 
@@ -142,6 +202,39 @@ export function detectStuck(records, options = {}) {
         perTurn.push({ fingerprint, turn: t });
     }
     if (perTurn.length === 0) return nothing;
+
+    // ★★ 2026-11-07 同轮判据（专治「一个子代理在一轮里原地重试几十次」）：
+    //   上面 perTurn 的 `last.turn === t` 去重是为了算「跨轮连续」，
+    //   但副作用是把**同一轮内的重复失败抹平了** —— 一轮里撞 30 次同一错误只算 1 条，
+    //   streak 永远到不了阈值。真实代价：用户昨天烧掉 1 小时。
+    //   这里按**原始记录**数一次「同一个 (指纹, 轮) 出现了几次」，够数就算卡住。
+    if (maxPerTurn > 0 && list.length > 0) {
+        const counts = new Map();
+        for (const record of list) {
+            const fingerprint = String(record?.fingerprint ?? '');
+            if (fingerprint === '') continue;
+            const turn = Number(record?.turn);
+            const t = Number.isFinite(turn) ? turn : -1;
+            const key = `${fingerprint}\u0000${t}`;
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+        const lastRecord = list[list.length - 1];
+        const lastFingerprint = String(lastRecord?.fingerprint ?? '');
+        if (lastFingerprint !== '') {
+            const turn = Number(lastRecord?.turn);
+            const t = Number.isFinite(turn) ? turn : -1;
+            const same = counts.get(`${lastFingerprint}\u0000${t}`) ?? 0;
+            if (same >= maxPerTurn) {
+                return {
+                    hit: true,
+                    fingerprint: lastFingerprint,
+                    streak: same,
+                    turns: [t],
+                    reason: 'same-turn',
+                };
+            }
+        }
+    }
 
     // 末尾连续相同的指纹
     const tail = perTurn[perTurn.length - 1].fingerprint;
@@ -171,25 +264,47 @@ export function stuckInstruction(action, detail = {}) {
     const rounds = Number.isFinite(count) ? count : 0;
     const tool = String(detail.toolName ?? '').trim();
     const where = tool === '' ? '' : `（工具：${tool}）`;
-    const head = `【卡住闸】同一个问题已经连续 ${rounds} 轮没有进展${where}。`;
+    // ★ 2026-11-07：两种卡住要**说清楚是哪一种**，否则模型看到「连续 6 轮」会以为跨了 6 轮。
+    const head = detail.reason === 'same-turn'
+        ? `【轮次控制】同一个错误**在同一个回合里**已经连续失败 ${rounds} 次${where}`
+            + ' —— 你没有换思路，只是在原地重试。'
+        : `【轮次控制】同一个问题已经连续 ${rounds} 轮没有进展${where}。`;
 
     if (action === 'report-only') {
         return `${head}按当前配置：**立刻停下，向用户汇报**——说清已经试过哪几种办法、每一种的结果、你现在怀疑的方向。`
             + '不许再换参数试一次就当进展。汇报完把结论写进账本再继续。';
     }
     if (action === 'research') {
-        return `${head}按当前配置：**立刻停下改代码，先去查资料**——按顺序查这三处：`
+        // ★ 2026-11-07 用户要求「描述与行为一致，不一致以描述为准」：
+        //   描述是「先查资料（至少 3 份），按调研结果交叉对比后自己动手改」，
+        //   所以这里必须写明**份数**、**交叉对比**、**然后自己动手改**三件事。
+        return `${head}按当前配置：**立刻停下改代码，先去查资料**——本次**至少查 3 份**：`
             + '① 技能文档（cordis-plugin-development 等，看官方 API 说明）；'
             + '② 同类官方插件怎么用同一个 API（它们能跑，说明那样写是对的）；'
             + '③ 代码知识图谱（查真实调用关系，别凭直觉猜上下游）。'
+            + '**把这几份的结论交叉对比**：互相矛盾的地方要说明你采信哪一份、为什么；'
+            + '然后**按调研结果自己动手改**。'
             + '**查到的结论必须写进账本**（用 goal_owe 记一条，evidence 写你查了哪份文档/哪个文件的哪一行），否则不算调研过。';
     }
+    if (action === 'research-docs') {
+        // ★ 2026-11-07 新增动作（同回合内判据专用，用户拍板要这个措辞）：
+        //   光写「查文档」模型会随便翻两页交差，所以把三件事写死。
+        return `${head}按当前配置：**立刻停下改代码，先把「宿主到底有什么」查清楚**——三件事都做：`
+            + '① 用 `skill` 工具看官方技能文档（`cordis-plugin-development` / `cordis-composition-reference` 等）；'
+            + '② 用 `cordis_inspect_*` 看**宿主实际有什么**（服务列表、事件签名、Slot 树、配置 schema）—— 这比读代码准；'
+            + '③ 找**同类官方插件**看同一个 API 怎么用（它们能跑，说明那样写是对的）。'
+            + '**查到的结论必须写进账本**（goal_owe 记一条，evidence 写清看了哪份文档/哪个文件的哪一行），否则不算查过。';
+    }
     if (action === 'research-after') {
-        return `${head}按当前配置：**立刻停下改代码，先查资料、查完再汇报**——按顺序查这三处：`
+        // ★ 同上：描述是「同上，但先把调研结论汇报给你，再动手」——
+        //   所以顺序必须是 查资料 → 交叉对比 → **汇报** → 才动手（不是先改再汇报）。
+        return `${head}按当前配置：**先停下，查资料 → 交叉对比 → 汇报 → 再动手**——本次**至少查 3 份**：`
             + '① 技能文档（cordis-plugin-development 等）；'
             + '② 同类官方插件怎么用同一个 API；'
             + '③ 代码知识图谱。'
-            + '然后向用户汇报：查到了什么、原来的判断错在哪、接下来要改什么。'
+            + '**交叉对比**（矛盾处说明采信哪一份、为什么），'
+            + '**然后先向用户汇报**：查到了什么、原来的判断错在哪、接下来要改什么。'
+            + '**汇报完再动手改**（不许先改再汇报）。'
             + '**查到的结论必须写进账本**（goal_owe + evidence 写清查了哪份文档/哪个文件的哪一行），否则不算调研过。';
     }
     return '';

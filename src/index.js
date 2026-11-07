@@ -24,7 +24,7 @@ import path from 'node:path';
 import { createLedger, contractIsEmpty, domainLedgerPort, reduceGoalState, serviceOf } from './ledger.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
 import { readLastTurnAssistantText, textOfAssistantData } from './sessionlog.js';
-// ★ 卡住闸（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
+// ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
 import { detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction } from './stuck.js';
 import {
     DECISION_NATIVE_GOAL_DEGRADED,
@@ -486,6 +486,8 @@ export function writeCriticOverride(stateDir, patch, { logger = console } = {}) 
     if (file === '') return false;
     const payload = {};
     const text1 = (value) => (typeof value === 'string' ? value.trim() : '');
+    // ★ 2026-11-07：二审总开关也要落盘，否则重启后开关状态就丢了。
+    if (typeof patch?.enabled === 'boolean') payload.enabled = patch.enabled;
     const provider = text1(patch?.provider);
     if (provider !== '') payload.provider = provider;
     const model = text1(patch?.model);
@@ -509,6 +511,101 @@ export function writeCriticOverride(stateDir, patch, { logger = console } = {}) 
         return true;
     } catch (error) {
         logger?.warn?.(`[${name}] 二审配置覆盖写不进去（按没改处理）: ${file} — ${error?.message ?? error}`);
+        return false;
+    }
+}
+
+// ── 轮次控制（stuck）的覆盖配置 ─────────────────────────────────────────────
+//
+// ★ 2026-11-07 用户报障：「10的配置页没有做好啊，我在目标最终里面没有看到啊」。
+//   根因：`stuck` 只在 Config schema 里声明过（宿主设置页可渲染），
+//   **本插件自己的面板里一行 UI 都没有** —— grep `stuck` 在 client.js 里零结果。
+//   于是「连续几轮算卡住 / 卡住后做什么」这两个参数，用户在插件里根本改不到。
+//
+//   这里补上和二审同一套的「面板改 → 落盘 → 立刻生效」链路。
+//   刻意**不复用** critic-config.json：那个文件的写函数只认白名单字段，
+//   把 stuck 塞进去会被静默丢掉（写进去了、读不回来，最难查的一类 bug）。
+
+/** 轮次控制面板配置的落盘文件名（写在插件状态目录）。 */
+export const STUCK_OVERRIDE_FILE_NAME = 'stuck-config.json';
+
+/**
+ * 轮次控制配置的文件路径。
+ * @param {string} stateDir 插件状态目录。
+ * @returns {string} 绝对路径（空串 = 目录没给）。
+ */
+function stuckOverridePath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(dir, STUCK_OVERRIDE_FILE_NAME);
+}
+
+/**
+ * 读回面板改过的轮次控制配置（挂载时盖在宿主配置之上）。
+ * @param {string} stateDir 插件状态目录。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {{threshold?: number, action?: string}|null} 读不到 / 形状不对 → null。
+ */
+export function readStuckOverride(stateDir, { logger = console } = {}) {
+    const file = stuckOverridePath(stateDir);
+    if (file === '') return null;
+    let raw;
+    try {
+        raw = fs.readFileSync(file, 'utf8');
+    } catch {
+        return null;
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (error) {
+        logger?.warn?.(`[${name}] 轮次控制配置读不出来（按默认值处理）: ${file} — ${error?.message ?? error}`);
+        return null;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const out = {};
+    if (typeof parsed.enabled === 'boolean') out.enabled = parsed.enabled;
+    const threshold = Number(parsed.threshold);
+    if (Number.isInteger(threshold)) out.threshold = threshold;
+    if (typeof parsed.action === 'string' && parsed.action.trim() !== '') out.action = parsed.action.trim();
+    // ★ 2026-11-07：同回合内判据的两个字段也要读回来，否则重启后配置丢失。
+    const sameTurnMax = Number(parsed.sameTurnMax);
+    if (Number.isInteger(sameTurnMax)) out.sameTurnMax = sameTurnMax;
+    if (typeof parsed.sameTurnAction === 'string' && parsed.sameTurnAction.trim() !== '') {
+        out.sameTurnAction = parsed.sameTurnAction.trim();
+    }
+    return out;
+}
+
+/**
+ * 写面板改过的轮次控制配置（**先落盘、再改内存**，与二审同一口径）。
+ * @param {string} stateDir 插件状态目录。
+ * @param {{threshold?: number, action?: string}} patch 要写的项。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {boolean} 写成功没有。
+ */
+export function writeStuckOverride(stateDir, patch, { logger = console } = {}) {
+    const file = stuckOverridePath(stateDir);
+    if (file === '') return false;
+    const payload = {};
+    if (typeof patch?.enabled === 'boolean') payload.enabled = patch.enabled;
+    const threshold = Number(patch?.threshold);
+    if (Number.isInteger(threshold)) payload.threshold = threshold;
+    const action = typeof patch?.action === 'string' ? patch.action.trim() : '';
+    if (action !== '') payload.action = action;
+    // ★ 2026-11-07：同回合内判据的两个字段也要落盘，否则重启后配置丢失。
+    const sameTurnMax = Number(patch?.sameTurnMax);
+    if (Number.isInteger(sameTurnMax)) payload.sameTurnMax = sameTurnMax;
+    const sameTurnAction = typeof patch?.sameTurnAction === 'string' ? patch.sameTurnAction.trim() : '';
+    if (sameTurnAction !== '') payload.sameTurnAction = sameTurnAction;
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        fs.renameSync(tmp, file);
+        return true;
+    } catch (error) {
+        logger?.warn?.(`[${name}] 轮次控制配置写不进去（按没改处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
 }
@@ -558,7 +655,7 @@ export const Config = schemastery.object({
             .volatile()
             .description('二审节流：同会话每 N 轮最多复核一次'),
     }),
-    // ── 卡住闸（契约第⑩条）─────────────────────────────────────────────
+    // ── 轮次控制（契约第⑩条）─────────────────────────────────────────────
     //
     // ★ 为什么要有：AGENTS.md 第 9 条写了「同一个问题试两轮没结果就查资料」，
     //   但那条只靠模型自觉。2026-11-06 我在第⑥条上连续试了 18 轮才去调研，
@@ -1548,24 +1645,82 @@ export function apply(ctx, config = {}) {
      * @param {{provider?: string, model?: string, reasoningEffort?: string, fallback?: {provider?: string, model?: string, reasoningEffort?: string}, rounds?: number}} patch 要改的项。
      * @returns {object|null} 改完后的二审状态（写失败 → null）。
      */
+    // ★ 轮次控制（stuck）：面板「设置」页改的两个参数（阈值 / 卡住后做什么）。
+    //   与二审同一口径：**先落盘、再改内存**；落盘失败就什么都不改。
+    //   面板改过的值读回来盖在宿主配置之上（不然重启就丢，用户调过的参数白调）。
+    const stuckOverride = readStuckOverride(diagnosticDir, { logger });
+    let stuckState = normalizeStuckConfig({
+        ...(plain?.stuck && typeof plain.stuck === 'object' ? plain.stuck : {}),
+        ...(stuckOverride ?? {}),
+    });
+    service.stuckConfig = stuckState;
+    /**
+     * 面板写轮次控制配置（连续几轮没进展算卡住 / 卡住后做什么）：先落盘、再改内存。
+     *
+     * ★ 合法性判别用 normalizeStuckConfig 的 `note`：它会静默把非法值回落到默认值，
+     *   如果直接用它就不报错 —— 用户填了 99 却「保存成功」，实际存的是 10。
+     *   note 非空 = 原值被回落过 = 不合法 → 按没改处理（返回 null，路由回 400）。
+     *
+     * @param {{threshold?: number, action?: string}} patch 要改的项。
+     * @returns {object|null} 改完后的状态（写失败 / 值非法 → null）。
+     */
+    const updateStuckConfig = (patch) => {
+        // ★ 支持**只改开关**：没传 threshold / action 时沿用当前值，
+        //   否则用户在面板上只点一下「启用」也会因为缺字段被判参数不合法。
+        const enabled = patch?.enabled === undefined ? stuckState.enabled : patch.enabled !== false;
+        const threshold = patch?.threshold === undefined ? stuckState.threshold : Number(patch.threshold);
+        const action = patch?.action === undefined ? stuckState.action : String(patch.action).trim();
+        // ★ 2026-11-07：同回合内判据的两个字段，同样支持「没传就沿用当前值」。
+        const sameTurnMax = patch?.sameTurnMax === undefined
+            ? stuckState.sameTurnMax
+            : Number(patch.sameTurnMax);
+        const sameTurnAction = patch?.sameTurnAction === undefined
+            ? stuckState.sameTurnAction
+            : String(patch.sameTurnAction).trim();
+        const probe = normalizeStuckConfig({ enabled, threshold, action, sameTurnMax, sameTurnAction });
+        if (probe.note !== '') {
+            logger?.warn?.(`[${name}] 轮次控制参数不合法（按没改处理）: ${probe.note}`);
+            return null;
+        }
+        if (!writeStuckOverride(diagnosticDir, { enabled, threshold, action, sameTurnMax, sameTurnAction }, { logger })) return null;
+        stuckState = probe;
+        service.stuckConfig = stuckState;
+        logger.info?.(
+            `[${name}] 轮次控制已更新（连续 ${probe.threshold} 轮没进展算卡住 → ${probe.action}）`,
+        );
+        return { ...stuckState };
+    };
+
     const updateCriticConfig = (patch) => {
-        const model = typeof patch?.model === 'string' ? patch.model.trim() : '';
-        const rounds = Number(patch?.rounds);
+        // ★ 2026-11-07 用户要「二审也要有一个总开关」。
+        //   支持**只改开关**：没传 model / rounds 时沿用当前值，
+        //   否则面板上点一下复选框也会因为缺字段被判「参数不合法」。
+        const enabled = patch?.enabled === undefined ? criticState.enabled : patch.enabled !== false;
+        const model = typeof patch?.model === 'string' && patch.model.trim() !== ''
+            ? patch.model.trim()
+            : criticState.model;
+        const rounds = patch?.rounds === undefined ? criticState.rounds : Number(patch.rounds);
         if (model === '' || !Number.isFinite(rounds) || Math.floor(rounds) !== rounds || rounds <= 0) {
             logger?.warn?.(`[${name}] 二审配置参数不合法（按没改处理）: model=${model} rounds=${rounds}`);
             return null;
         }
         const provider = typeof patch?.provider === 'string' ? patch.provider.trim() : '';
-        const reasoningEffort = typeof patch?.reasoningEffort === 'string' ? patch.reasoningEffort.trim() : '';
-        const fallbackSource = patch?.fallback && typeof patch.fallback === 'object' && !Array.isArray(patch.fallback)
-            ? patch.fallback
-            : {};
-        const fallback = {
-            provider: typeof fallbackSource.provider === 'string' ? fallbackSource.provider.trim() : '',
-            model: typeof fallbackSource.model === 'string' ? fallbackSource.model.trim() : '',
-            reasoningEffort: typeof fallbackSource.reasoningEffort === 'string' ? fallbackSource.reasoningEffort.trim() : '',
-        };
-        const next = { ...criticState, provider: provider || criticState.provider, model, reasoningEffort, fallback, rounds };
+        // ★ 2026-11-07：**只在真的传了非空值时才覆盖**。
+        //   原来没传就写空串 —— 结果是「只点一下总开关」会把强度 / 兜底模型一起清空。
+        const reasoningEffort = typeof patch?.reasoningEffort === 'string' && patch.reasoningEffort.trim() !== ''
+            ? patch.reasoningEffort.trim()
+            : criticState.reasoningEffort;
+        // ★ 同一类问题：没传 fallback → 沿用当前值（不是写成空对象）。
+        const fallback = patch?.fallback && typeof patch.fallback === 'object' && !Array.isArray(patch.fallback)
+            ? {
+                provider: typeof patch.fallback.provider === 'string' ? patch.fallback.provider.trim() : '',
+                model: typeof patch.fallback.model === 'string' ? patch.fallback.model.trim() : '',
+                reasoningEffort: typeof patch.fallback.reasoningEffort === 'string' ? patch.fallback.reasoningEffort.trim() : '',
+            }
+            : (criticState.fallback && typeof criticState.fallback === 'object'
+                ? { ...criticState.fallback }
+                : { provider: '', model: '', reasoningEffort: '' });
+        const next = { ...criticState, enabled, provider: provider || criticState.provider, model, reasoningEffort, fallback, rounds };
         if (!writeCriticOverride(diagnosticDir, next, { logger })) return null;
         criticState = next;
         // ★ 节流闸的轮数是**建闸时**定下的 → 改了轮数要重建闸（否则新轮数不生效）。
@@ -1843,7 +1998,7 @@ const briefedSessions = new Map();
  * ★ 注入过一次就清掉（同一段简报不重复注入）。
  */
 const pendingBriefs = new Map();
-// ★ 卡住闸（契约第⑩条）的三张表：
+// ★ 轮次控制（契约第⑩条）的三张表：
 //   stuckRecords —— 每次工具失败的 {fingerprint, turn}，用来判「同一问题连续几轮没进展」
 //   currentTurns  —— 这个会话当前在第几轮（工具失败事件本身不带 turn，只能靠 pre-step 记）
 //   stuckFiredIn  —— 已经因为哪个指纹触发过（同一个指纹只触发一次，不刷屏）
@@ -2142,6 +2297,10 @@ const stuckFiredIn = new Map();
           //   那样会抛 `cannot get property "llm" without inject`。
           //   2026-11-06 真机踩过（同文件里 runCritic 早就是正确写法，我没照着抄）。
           const llm = serviceOf(ctx, 'llm');
+          // ★★ 2026-11-07：**这里不许再出现 await** —— 挂载主链守卫（rules.test.mjs）
+          //   用文本扫描把整段「warmup → done」都算作挂载链，任何 await 都会被判
+          //   「fiber 会 inactive」。所以「验收员失效要留痕」这件事挪到
+          //   `tools.js` 的 acceptMilestone 里做（那里不在挂载链上）。
           return reviewMilestoneEvidence({
             milestone,
             evidence,
@@ -2379,6 +2538,10 @@ const stuckFiredIn = new Map();
       critic: () => ({ ...criticState }),
       // ★ 面板写二审配置（模型名 / 轮数）：先落盘、再改内存。
       updateCriticConfig,
+      // ★ 轮次控制（「设置」子页签里的那张卡片）：读当前值 + 写回。
+      //   与二审同一套口径（先落盘、再改内存、落盘失败按没改处理）。
+      stuck: () => ({ ...stuckState }),
+      updateStuckConfig,
       // ★ 模型清单（面板的二审模型下拉的数据源）：惰性解析 ctx.llm。
       //   读不到 → 路由回 200 + 空清单 + error=llm-unavailable（面板据此禁用输入）。
       modelCatalog: readModelCatalog,
@@ -2508,7 +2671,7 @@ const stuckFiredIn = new Map();
                 try {
                     const sessionId = sessionIdOf(payload);
                     if (sessionId === '') return decision;
-                    // ★ 卡住闸（契约第⑩条）要知道「现在是第几轮」——而 `tools/result` 事件
+                    // ★ 轮次控制（契约第⑩条）要知道「现在是第几轮」——而 `tools/result` 事件
                     //   本身不带 turn，所以只能在这里（pre-step）记一份。
                     //   工具失败回调读这个值来给失败打轮次戳。
                     //
@@ -2604,7 +2767,7 @@ const stuckFiredIn = new Map();
                         logger.warn?.(`[${name}] 承诺自动取证失败（本轮继续）：${error?.message ?? error}`);
                     }
                     const pending = openDebts(await debts.list(sessionId));
-                    // ★ 卡住闸（契约第⑩条）：同一指纹连续 N 轮没进展 → 按配置强制一个动作。
+                    // ★ 轮次控制（契约第⑩条）：同一指纹连续 N 轮没进展 → 按配置强制一个动作。
                     //
                     //   判定放在这里（pre-step）而不是工具失败回调里，原因有两个：
                     //     ① 只有这里知道配置（threshold / action）；
@@ -2615,17 +2778,32 @@ const stuckFiredIn = new Map();
                     //     指纹变了（换了问题）或欠账被清掉后，重新允许触发。
                     let stuckTip = '';
                     try {
-                        const stuckConfig = normalizeStuckConfig(config?.stuck);
-                        const verdict = detectStuck(stuckRecords.get(sessionId) ?? [], {
-                            threshold: stuckConfig.threshold,
-                        });
+                        const stuckConfig = stuckState;
+                        // ★ 总开关：关掉就**整套不动作** —— 不算指纹、不注入提示、不记欠账。
+                        //   用户要的是「要不要用这个轮次控制功能」，不是「阈值调大当关闭」。
+                        const verdict = stuckConfig.enabled === false
+                            ? { hit: false }
+                            : detectStuck(stuckRecords.get(sessionId) ?? [], {
+                                threshold: stuckConfig.threshold,
+                                // ★ 同回合内判据（一次修复里原地重试几次算卡住）。
+                                maxPerTurn: stuckConfig.sameTurnMax,
+                            });
                         if (verdict.hit) {
                             const fired = stuckFiredIn.get(sessionId) ?? '';
                             if (fired !== verdict.fingerprint) {
                                 stuckFiredIn.set(sessionId, verdict.fingerprint);
-                                stuckTip = stuckInstruction(stuckConfig.action, {
+                                // ★ 2026-11-07 用户拍板：两种卡住**各有各的动作配置** ——
+                                //   跨轮用 `action`（三选一：只汇报 / 调研后执行 / 调研后汇报），
+                                //   同回合内用 `sameTurnAction`（二选一：只汇报 / 查 DSH 文档）。
+                                const effectiveAction = verdict.reason === 'same-turn'
+                                    ? stuckConfig.sameTurnAction
+                                    : stuckConfig.action;
+                                stuckTip = stuckInstruction(effectiveAction, {
                                     count: verdict.streak,
                                     toolName: verdict.fingerprint.split('::')[0],
+                                    // ★ 2026-11-07：区分「跨轮」与「同一轮内原地重试」，
+                                    //   后者正是用户说的「子代理自己一直重试了几十次」。
+                                    reason: verdict.reason,
                                 });
                                 // ★ 记一条**可见欠账**：光注入一句提醒还不够 ——
                                 //   下一轮上下文一变，模型可能就忘掉了。欠账会让它一直挂在面板上，
@@ -2634,7 +2812,11 @@ const stuckFiredIn = new Map();
                                     await debts.add({
                                         sessionId,
                                         type: 'loose-end',
-                                        content: `卡住闸触发：同一问题已连续 ${verdict.streak} 轮没进展（${stuckConfig.action}）`,
+                                        // ★ 2026-11-07：两种卡住分开写 —— 「同一回合内重试 N 次」
+                                        //   和「连续 N 轮没进展」不是一回事，混着写会误导人。
+                                        content: verdict.reason === 'same-turn'
+                                            ? `轮次控制触发：同一回合里同一个错误连续失败 ${verdict.streak} 次（${effectiveAction}）`
+                                            : `轮次控制触发：同一问题已连续 ${verdict.streak} 轮没进展（${effectiveAction}）`,
                                         evidence: `指纹 ${verdict.fingerprint}；轮次 ${verdict.turns.join(',')}`,
                                         source: 'auto',
                                     });
@@ -2642,7 +2824,7 @@ const stuckFiredIn = new Map();
                             }
                         }
                     } catch (error) {
-                        logger.warn?.(`[${name}] 卡住闸判定失败（本轮按未触发处理）：${error?.message ?? error}`);
+                        logger.warn?.(`[${name}] 轮次控制判定失败（本轮按未触发处理）：${error?.message ?? error}`);
                     }
                     // ★ 上一轮的**工具失败简报**（新口径：工具失败不进账本，只点名）。
                     const toolBrief = pendingBriefs.get(sessionId) ?? '';
@@ -2655,7 +2837,7 @@ const stuckFiredIn = new Map();
                         // ★ 对账提醒也要进指纹：不然它是「每轮都要说」的东西，
                         //   指纹不变就会被当成「已经提醒过」而静默丢掉。
                         `check:${contractCheckTip}`,
-                        // ★ 卡住闸的提醒同理：它必须每轮都出现，直到模型真的改变做法。
+                        // ★ 轮次控制的提醒同理：它必须每轮都出现，直到模型真的改变做法。
                         `stuck:${stuckTip}`,
                         // ★★ 未清的欠账必须**持续提醒**，不能贴一次就永远沉默。
                         //   （2026-11-06 验收员指出：只验证了「贴一次」，没验证「不清就一直提醒」。）
@@ -2942,7 +3124,7 @@ const stuckFiredIn = new Map();
                     }
                     const failureText = toolFailureText(result).slice(0, 200);
                     rememberFailure(sessionId, tool, failureText);
-                    // ★ 卡住闸（契约第⑩条）：记一条「这个指纹在第几轮失败过」。
+                    // ★ 轮次控制（契约第⑩条）：记一条「这个指纹在第几轮失败过」。
                     //   判定不在这里做（这里不知道配置，也不该在工具结果回调里插话），
                     //   只在 pre-step 里算 —— 见下面的 detectStuck 调用。
                     // ★★ 2026-11-06 修（P1 的另一半）：「用户主动要求继续规划」**不算模型卡住**。
@@ -2951,7 +3133,7 @@ const stuckFiredIn = new Map();
                     //   但那不是工具坏了、也不是模型绕不出来 —— 是**用户在看计划、想改**，
                     //   宿主把「继续规划」当成一次未通过。这属于正常的人机往返。
                     //
-                    //   以前这种情况会被记成「同一指纹连续失败」，两轮之后触发【卡住闸】
+                    //   以前这种情况会被记成「同一指纹连续失败」，两轮之后触发【轮次控制】
                     //   写一条「同一个问题已经连续 2 轮没有进展（工具：exit_plan_mode）」的欠账 ——
                     //   用户看到的是「我明明在改计划，插件却说模型卡住了」，纯属误报。
                     //   真机实录（session-5b8eac86）：连试三次 keep planning 就被判卡住。
@@ -3198,24 +3380,110 @@ const stuckFiredIn = new Map();
                     }
                     if (buffered !== '') {
                         const captured = detectPromises(buffered);
+
+                        // ★★ 2026-11-07 用户原话：
+                        //   「我抓到的是『明天我把这份清单给你』，老实说，我第二天来看这句话
+                        //     就完全看不懂，能不能写成后续也能看懂的？实在不行就让模型介入修改表述」。
+                        //
+                        //   病根：原来 content 存的是**正则切出来的片段**、evidence 是**一句固定模板**
+                        //   （「模型在本会话里说过的原话」）—— 每个字都对，但对想看懂的人毫无用处。
+                        //
+                        //   现在存三层：
+                        //     ① content  = 模型改写的人话（脱离上下文也看得懂）
+                        //     ② evidence = 原文 + 前后文 + 改写状态（溯源用，能对回原话）
+                        //   改写失败 → content 退回原句、evidence 写明「未改写」，绝不静默丢弃。
+
+                        /** 取某句话在整段输出里的前后文（各 160 字）。 */
+                        const promiseContextOf = (text, sentence) => {
+                            const idx = typeof text === 'string' ? text.indexOf(sentence) : -1;
+                            if (idx < 0) return { before: '', after: '' };
+                            const before = text.slice(Math.max(0, idx - 160), idx).replace(/\s+/gu, ' ').trim();
+                            const after = text.slice(idx + sentence.length, idx + sentence.length + 160)
+                                .replace(/\s+/gu, ' ').trim();
+                            return { before, after };
+                        };
+
+                        /** 让模型把「原句 + 前后文」改写成脱离上下文也看得懂的一句话；失败返回空串。 */
+                        const rewritePromiseSentence = async ({ sentence, before, after }) => {
+                            const llm = serviceOf(ctx, 'llm');
+                            if (!llm || typeof llm.stream !== 'function') return '';
+                            const provider = criticState.provider;
+                            const model = criticState.model;
+                            if (typeof model !== 'string' || model === '') return '';
+                            try {
+                                const stream = llm.stream({
+                                    provider,
+                                    model,
+                                    system: '你是文档编辑。把给你的「承诺原句」改写成一句**脱离上下文也能看懂**的话。'
+                                        + '要求：① 保留「什么时候做」和「做什么」；② 补出原句省略的对象（从前文判断）；'
+                                        + '③ 不超过 40 字；④ 只输出改写结果，不要解释、不要加引号。',
+                                    messages: [{
+                                        role: 'user',
+                                        content: [{
+                                            type: 'text',
+                                            text: `原句：${sentence}\n上一句：${before || '（无）'}\n下一句：${after || '（无）'}`,
+                                        }],
+                                    }],
+                                    temperature: 0,
+                                    maxTokens: 200,
+                                });
+                                let out = '';
+                                for await (const chunk of stream) {
+                                    if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') out += chunk.text;
+                                    if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') return '';
+                                }
+                                const text = out.replace(/\s+/gu, ' ').trim().replace(/^["「『]|["」』]$/gu, '');
+                                return text.length > 0 && text.length <= 120 ? text : '';
+                            } catch {
+                                return '';
+                            }
+                        };
+
+                        /**
+                         * 拼「线索」字段。
+                         *
+                         * ★ 2026-11-07 用户第二次否掉：「展示原文依旧是没有用的，全部报没线索，
+                         *   现在表达也够清楚了，不要这个展示原文也行」。
+                         *   → 不再写「上一句 / 下一句 / 改写状态」这些大段噪音（上一版就是这么写的，
+                         *     用户看完说没线索）。只留**一句原话**做溯源：够用来对回原文，又不占版面。
+                         */
+                        const buildPromiseEvidence = ({ sentence }) => `原话：「${sentence}」`;
+
                         if (captured.length > 0) {
                             const existing = await debts.list(sessionId);
+                            // ★ 去重按「原文」而不是 content：content 现在是模型改写的，
+                            //   同一句话两次改写的措辞可能不同 —— 拿 content 去重会重复记账。
                             const known = new Set(
-                                existing.map((debt) => String(debt?.content ?? '').replace(/\s+/gu, '')),
+                                existing.map((debt) => {
+                                    const raw = String(debt?.evidence ?? '').match(/原文：「(.+?)」/u);
+                                    return (raw ? raw[1] : String(debt?.content ?? '')).replace(/\s+/gu, '');
+                                }),
                             );
                             const added = [];
                             for (const sentence of captured) {
                                 const key = sentence.replace(/\s+/gu, '');
                                 if (known.has(key)) continue;
                                 known.add(key);
+                                const near = promiseContextOf(buffered, sentence);
+                                const rewritten = await rewritePromiseSentence({
+                                    sentence,
+                                    before: near.before,
+                                    after: near.after,
+                                });
+                                const readable = rewritten !== '' ? rewritten : sentence;
                                 await debts.add({
                                     sessionId,
                                     type: 'promise',
-                                    content: sentence,
-                                    evidence: '模型在本会话里说过的原话（宿主从 assistant-stream 自动捕获，不是模型自报）',
+                                    content: readable,
+                                    evidence: buildPromiseEvidence({
+                                        sentence,
+                                        before: near.before,
+                                        after: near.after,
+                                        rewritten,
+                                    }),
                                     source: 'auto',
                                 });
-                                added.push(sentence);
+                                added.push(readable);
                             }
                             // 留痕：捕获这件事本身要能被查到。
                             // 写文件而不是 logger —— logger 不落盘是实测过的（apply-error.log 里 0 条）。
