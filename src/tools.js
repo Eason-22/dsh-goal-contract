@@ -45,6 +45,7 @@ import {
     isDebtState,
     normalizeContract,
     resolveService,
+    reduceAcceptanceChecks,
 } from './ledger.js';
 import {
     DEBT_WAIVE_REASON_MIN,
@@ -175,6 +176,13 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★ 验收员（二审）的结论摘要：通过 / 未评审 + 理由。
             reviewNote: { type: 'string' },
             // ★ 证据命令实际在哪个目录执行（模型据此写绝对路径，别猜）。
+            // ★★ 2026-11-07 补（用户报的问题：「你设计没做好，导致模型看不到契约」）：
+            //   goal_history 以前只列账本流水，模型**读不到契约要求什么** ——
+            //   标里程碑时只能靠验收员的拒因反推，等于把「不靠自觉」做成了「靠猜」。
+            //   现在额外返回：当前契约四段 + 每条验收项 + 是否已标。
+            contract: { type: 'object' },
+            acceptance: { type: 'array', items: { type: 'object' } },
+            acceptanceSummary: { type: 'string' },
             cwd: { type: 'string' },
         },
         required: ['ok', 'status', 'message'],
@@ -1733,18 +1741,53 @@ export function buildGoalToolDefinitions({
         const limit = typeof args?.limit === 'number' && Number.isFinite(args.limit) && args.limit > 0
             ? Math.floor(args.limit)
             : undefined;
-        const entries = await ledger.history(goalId, limit);
-        if (entries.length === 0) {
+        // ★★ 2026-11-07 修（用户报的问题：模型看不到契约，标里程碑只能靠验收员拒因反推）：
+        //   1) 以前直接 `ledger.history(goalId, limit)` —— 拿到的只是「最近 N 条」，
+        //      而「开工前提醒」(brief) 这类自动简报会把真正的契约修订挤出视野。
+        //      现在**取全量**、过滤掉 brief/ping 噪音，`limit` 只作用在**返回给模型的流水**上。
+        //   2) 算勾选态必须看**全部** accept 记录（reduceAcceptanceChecks），所以不能截断，
+        //      acceptance 永远按全量算。
+        //   3) 额外返回：当前契约四段 + 每条验收项 + 是否已标 + 一行进度摘要。
+        const all = await ledger.history(goalId);
+        const NOISE = new Set(['brief', 'ping']);
+        const entries = all.filter((entry) => !NOISE.has(String(entry?.kind ?? '')));
+        const shown = typeof limit === 'number' ? entries.slice(-limit) : entries;
+        let contract = null;
+        for (const entry of all) {
+            if (entry?.kind === 'declare' || entry?.kind === 'amend') {
+                if (entry?.to && typeof entry.to === 'object') contract = entry.to;
+            }
+        }
+        const checks = reduceAcceptanceChecks(all);
+        const text = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
+        const acceptance = text.map((line, index) => {
+            const found = checks.get(index);
+            return {
+                index: index + 1,
+                text: String(line),
+                checked: found?.checked === true,
+                evidence: found?.checked === true ? String(found.text ?? '') : '',
+            };
+        });
+        const done = acceptance.filter((item) => item.checked).length;
+        const acceptanceSummary = acceptance.length === 0
+            ? '当前没有验收项。'
+            : `验收进度 ${done}/${acceptance.length}：`
+                + acceptance.map((item) => `${item.checked ? '✅' : '⬜'}${item.index}.${item.text}`).join(' ｜ ');
+        if (entries.length === 0 && acceptance.length === 0) {
             return {
                 ok: true,
                 status: 'ok',
                 goalId,
                 count: 0,
                 entries: [],
+                contract: null,
+                acceptance: [],
+                acceptanceSummary,
                 message: '这个会话还没有任何目标契约记录。',
             };
         }
-        const lines = entries.map((entry) => {
+        const lines = shown.map((entry) => {
             const changed = Object.keys(diffContracts(entry.from, entry.to));
             const detail = entry.kind === 'ack' || entry.kind === 'milestone'
                 ? '（不改契约）'
@@ -1755,9 +1798,12 @@ export function buildGoalToolDefinitions({
             ok: true,
             status: 'ok',
             goalId,
-            count: entries.length,
-            entries,
-            message: `目标契约共 ${entries.length} 条记录（按时间正序）：\n${lines.join('\n')}`,
+            count: shown.length,
+            entries: shown,
+            contract,
+            acceptance,
+            acceptanceSummary,
+            message: `${acceptanceSummary}\n\n契约流水 ${entries.length} 条（按时间正序）：\n${lines.join('\n')}`,
         };
     };
 

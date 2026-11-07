@@ -1559,3 +1559,39 @@ test('★ 回归：结算必须真的把状态改成 done —— 否则欠账永
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+test('★ goal_history：必须返回当前契约与验收项清单（以前模型读不到契约，只能靠猜）', async () => {
+  // 用户报的问题：「你设计没做好，导致你没有这个工具」——
+  // 当时 goal_history 只列账本流水，模型看不到「契约要求什么」，
+  // 标里程碑时只能从验收员的拒因反推，等于把「不靠自觉」做成了「靠猜」。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ ledger });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({
+    objective: '测试目标',
+    acceptance: ['第一条验收', '第二条验收', '第三条验收'],
+  }, EXEC);
+
+  const result = await named('goal_history').execute({}, EXEC);
+  assert.equal(result.acceptance.length, 3, '★ 必须返回三条验收项');
+  assert.equal(result.acceptance[0].text, '第一条验收', '验收项原文要能读到');
+  assert.equal(result.acceptance[0].checked, false, '没标过就是 false');
+  assert.ok(result.contract && typeof result.contract === 'object', '要返回当前契约四段');
+  assert.match(result.acceptanceSummary, /0\/3/, '摘要要写清进度（已标/总数）');
+  assert.match(result.message, /0\/3/, '给人看的那段也要有进度');
+});
+
+test('★ goal_history：不许让「开工前提醒」这类简报挤掉真正的契约', async () => {
+  // 真机症状：goal_history 只返回一条「#34 brief — 开工前提醒」，契约修订一条都看不到。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ ledger });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({
+    objective: '测试目标',
+    acceptance: ['唯一一条验收'],
+  }, EXEC);
+
+  const result = await named('goal_history').execute({ limit: 1 }, EXEC);
+  // 即使 limit=1，也不能把契约挤成零条：count 是**过滤后**的条数
+  assert.ok(result.count >= 1, 'limit=1 也要至少返回一条真记录');
+  assert.equal(result.acceptance.length, 1, 'limit 只裁流水，不裁验收项');
+});
