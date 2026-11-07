@@ -1,4 +1,4 @@
-/* source-sha256: 8a499676ba0e9406 */
+/* source-sha256: 15089931d5059998 */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -32,19 +32,19 @@ window.__ModuleLoader__.load({
      *
      * @module dsh-goal-guard/client
      */
-    
+
     /** 选项卡 id（宿主里唯一）。 */
     const GOAL_TAB_ID = 'dsh-goal-guard';
-    
+
     /** 选项卡名（中文）。 */
     const GOAL_TAB_LABEL = '目标追踪';
-    
+
     /**
      * 选项卡排序。原生三个选项卡在前，已装插件用 20（context）/ 30（fleet），
      * 本插件排在它们之后（40）。
      */
     const GOAL_TAB_ORDER = 40;
-    
+
     /**
      * 状态路由路径（与服务端 src/state-route.js 一致）。
      *
@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
      *   汇到**同一份**校验与返回逻辑。
      */
     const STATE_ROUTE_PATH = 'api/dsh-goal-guard/state';
-    
+
     // ── 目标变更浮窗（2026-11-06 用户口径：「约 3 秒倒计时自动关、也能手动关」）──────
     /** 每个会话上一次看到的**目标修订号**（用来判断「目标被调过」）。 */
     const lastGoalRevision = new Map();
@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
     /** 浮窗自动关闭的秒数（用户拍板「约 3 秒」）。 */
     // ★ 浮窗停留秒数（用户 2026-11-06 改：3 秒太短，来不及看清 → 5 秒）。
     const GOAL_TOAST_SECONDS = 5;
-    
+
     /**
      * 「这次读到的新数据要不要弹『目标已调整』」的**唯一判定**（纯函数，可单测）。
      *
@@ -94,7 +94,7 @@ window.__ModuleLoader__.load({
         if (!Number.isFinite(prev) || !Number.isFinite(next)) return false;
         return prev > 0 && next > prev;
     }
-    
+
     /**
      * 构造「读目标状态」的 fetch 参数（**POST + JSON 请求体**）。
      *
@@ -119,7 +119,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify(body),
         };
     }
-    
+
     // ── 取数失败的诊断（把「为什么拿不到」变成**看得见的话**） ────────────────────
     //
     // ★ 为什么要有这一段（真机现象）：
@@ -134,7 +134,7 @@ window.__ModuleLoader__.load({
     //   ③ HTTP 状态码 / 错误文本 / 数据格式不对。
     //
     // ★ 文案给人看：不说堆栈、不说内部字段名。
-    
+
     /**
      * 把「这次真正会请求到的地址」算出来（**只用于显示**，不改变实际请求）。
      *
@@ -176,7 +176,7 @@ window.__ModuleLoader__.load({
             return path;
         }
     }
-    
+
     /**
      * 从响应体里取出服务端给的**错误码**（纯函数：不碰 DOM、不发请求）。
      *
@@ -197,7 +197,7 @@ window.__ModuleLoader__.load({
         if (trimmed === '') return '';
         return flattenText(trimmed, 80);
     }
-    
+
     /**
      * 读一次状态请求的响应：把失败**分成几种**，并**带出服务端给的错误码**。
      *
@@ -226,7 +226,7 @@ window.__ModuleLoader__.load({
                 ? { ok: false, status, data: null, error: null, code: '', stage: 'status' }
                 : { ok: false, status, data: null, error, code: '', stage: 'parse' }));
     }
-    
+
     /**
      * 把一次取数失败说成**一句大白话**（纯函数：不碰 DOM、不发请求）。
      *
@@ -251,7 +251,7 @@ window.__ModuleLoader__.load({
         const serverCode = flattenText(typeof source.code === 'string' ? source.code.trim() : '', 80);
         // 只取 message（不取堆栈），压平成一行、最多 200 字。
         const errorText = flattenText(safeText(source.error?.message ?? source.error, ''), 200);
-    
+
         if (sessionId === '') {
             return '没拿到会话 id，没能发出请求，所以读不到目标（插件读不到当前会话就会这样）。';
         }
@@ -275,7 +275,7 @@ window.__ModuleLoader__.load({
         }
         return `请求 ${where} 没拿到目标数据。`;
     }
-    
+
     /**
      * 把一次取数失败拆成**几行人话**（页签的诊断块与按钮 tooltip 都用它）。
      *
@@ -308,7 +308,7 @@ window.__ModuleLoader__.load({
             resultText,
         };
     }
-    
+
     // ── 输入框上方的目标横幅（conversation.input.dock） ──────────────────────────
     //
     // ★ 为什么要有它（用户原话）：
@@ -319,7 +319,7 @@ window.__ModuleLoader__.load({
     //   宿主在同一位置已经有原生目标的横幅，我们那条是重复的 → 连注册带专属代码一起去掉。
     //   信息不丢：原生目标状态（phase / 已跑 N 轮）与「原生目标与看板不一致」都在「目标」页签里显示。
     //   未看计数（只服务横幅的 localStorage 逻辑）一并删除 —— 用户接受主页看不到变化数字。
-    
+
     // ── 视觉层：官方 design token + 分块卡片 + 真表格台账 ─────────────────────────
     //
     // ★ 用户原话：「选项卡的UI界面太简陋了…甚至难看…你去看下别的插件或者别人是怎么做的，优化下」。
@@ -330,7 +330,7 @@ window.__ModuleLoader__.load({
     //   ② **字号只用阶梯里的那几档**：11 / 12 / 13 / 14（行高 16 / 18 / 20 / 22）。
     //   ③ **能写进 inline style 的就写 inline style**；只有 `:hover` 与 `:focus-visible`
     //      这类**必须靠选择器**的规则才进注入的样式表（见 GOAL_BOARD_CSS）。
-    
+
     /**
      * 变更台账的**表格列宽**（真表格：时间 / 修订 / 为什么改 / 改成什么）。
      *
@@ -343,10 +343,10 @@ window.__ModuleLoader__.load({
      *   不许撑破表格；`minmax(0, …)` 保证它们能被压缩到 0（窄窗口不炸）。
      */
     const LEDGER_TABLE_TEMPLATE = 'minmax(104px, max-content) minmax(76px, max-content) minmax(0, 1fr) minmax(0, 1fr)';
-    
+
     /** 变更台账的表头（四列，顺序即列顺序）。 */
     const LEDGER_TABLE_HEADERS = Object.freeze(['时间', '修订', '为什么改', '改成什么']);
-    
+
     /**
      * **窄窗口**下的列模型：时间与修订合并成一列（外部输入第 6 条）。
      *
@@ -354,13 +354,13 @@ window.__ModuleLoader__.load({
      *   两列正文才有足够宽度；宽面板仍然是四列（默认）。
      */
     const LEDGER_NARROW_BREAKPOINT = 520;
-    
+
     /** 窄窗口的列宽（时间+修订合并 / 为什么改 / 改成什么）。 */
     const LEDGER_TABLE_TEMPLATE_NARROW = 'minmax(132px, max-content) minmax(0, 1fr) minmax(0, 1fr)';
-    
+
     /** 窄窗口的表头（三列）。 */
     const LEDGER_TABLE_HEADERS_NARROW = Object.freeze(['时间 / 修订', '为什么改', '改成什么']);
-    
+
     /**
      * 按可用宽度算出台账该用哪套列（**纯函数**：好单测、不碰 DOM）。
      *
@@ -374,12 +374,12 @@ window.__ModuleLoader__.load({
             ? { narrow: true, template: LEDGER_TABLE_TEMPLATE_NARROW, headers: LEDGER_TABLE_HEADERS_NARROW }
             : { narrow: false, template: LEDGER_TABLE_TEMPLATE, headers: LEDGER_TABLE_HEADERS };
     }
-    
+
     /**
      * 页签样式表里那条 `<style>` 的标记（重复注入只留一份）。
      */
     const GOAL_BOARD_CSS_MARKER = 'dsh-goal-guard/panel.css';
-    
+
     /**
      * 页签样式表（只有**选择器**才写得下的那几条规则）。
      *
@@ -411,7 +411,7 @@ window.__ModuleLoader__.load({
         display: flex;
     }
     `.trim();
-    
+
     /**
      * 把页签样式表注入宿主页面（**幂等**：重复调用只留一份）。
      *
@@ -444,7 +444,7 @@ window.__ModuleLoader__.load({
             return false;
         }
     }
-    
+
     /**
      * 把任意值安全地转成文本（转不了就返回兜底）。
      *
@@ -465,7 +465,7 @@ window.__ModuleLoader__.load({
             return fallback;
         }
     }
-    
+
     /**
      * 取 locale 文案；**取不到就用兜底文案**（永远不显示空按钮）。
      *
@@ -491,7 +491,7 @@ window.__ModuleLoader__.load({
         if (trimmed === '' || trimmed === key) return fallback;
         return trimmed;
     }
-    
+
     /**
      * 是不是「一个普通对象」（排除 null / 数组 / 其它原始值）。
      * @param {unknown} value
@@ -500,7 +500,7 @@ window.__ModuleLoader__.load({
     function isPlainObject(value) {
         return typeof value === 'object' && value !== null && !Array.isArray(value);
     }
-    
+
     /**
      * 把契约状态整理成「渲染行」。
      *
@@ -538,7 +538,7 @@ window.__ModuleLoader__.load({
             ],
         };
     }
-    
+
     /**
      * 把一条台账记录压成「from → to」摘要。
      *
@@ -564,7 +564,7 @@ window.__ModuleLoader__.load({
         }
         return parts.length > 0 ? parts.join('；') : '（内容未变）';
     }
-    
+
     /**
      * 时间格式化成 `YYYY-MM-DD HH:MM:SS`（本地时区；不依赖 locale，跨机器稳定）。
      *
@@ -579,7 +579,7 @@ window.__ModuleLoader__.load({
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
             + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
     }
-    
+
     /**
      * 时间的**短**写法（`MM-DD HH:MM`）——台账每行左上角那行小字用它。
      *
@@ -593,7 +593,7 @@ window.__ModuleLoader__.load({
         const pad = (value) => String(value).padStart(2, '0');
         return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
     }
-    
+
     /**
      * 取一条台账记录的**来源信息**（拿不到就标「来源未知」，**不许瞎猜**）。
      *
@@ -622,7 +622,7 @@ window.__ModuleLoader__.load({
             parentLabel: typeof raw.parentLabel === 'string' ? raw.parentLabel : '',
         };
     }
-    
+
     /**
      * 修订号的**来源前缀**（纯函数）。
      *
@@ -647,7 +647,7 @@ window.__ModuleLoader__.load({
         if (role === 'member') return label === '' ? '子代理' : `子代理 ${label}`;
         return '来源未知';
     }
-    
+
     /**
      * 台账的「含几个会话」说明（纯函数）。
      *
@@ -672,7 +672,7 @@ window.__ModuleLoader__.load({
             text: count > 1 ? `含 ${count} 个会话的记录（修订号各会话各自计）` : '',
         };
     }
-    
+
     /**
      * 台账筛选按钮的三个档（用户拍板的设计项②）。
      *
@@ -683,10 +683,10 @@ window.__ModuleLoader__.load({
         { id: 'root', label: '仅主代理' },
         { id: 'member', label: '仅子代理' },
     ]);
-    
+
     /** 默认筛选档（用户拍板：默认「全部」）。 */
     const DEFAULT_LEDGER_FILTER = 'all';
-    
+
     /**
      * 台账里**默认不显示**的记录类型（2026-11-06 用户反馈）。
      *
@@ -697,7 +697,7 @@ window.__ModuleLoader__.load({
      * ★ 只隐藏这一类；别的 kind 一律照旧显示，避免把真正重要的记录一起藏掉。
      */
     const LEDGER_HIDDEN_KINDS = Object.freeze(new Set(['brief']));
-    
+
     /**
      * 台账排序：**最新在上**（全局按时刻倒序）。
      *
@@ -719,7 +719,7 @@ window.__ModuleLoader__.load({
         // Array.prototype.sort 在现代引擎里是**稳定**的 → 时刻相同的不用再排。
         return list.sort((a, b) => timeOf(b) - timeOf(a));
     }
-    
+
     /**
      * 按筛选档过滤台账行（**只影响显示**，不影响数据）。
      *
@@ -737,13 +737,13 @@ window.__ModuleLoader__.load({
         if (id === 'member') return list.filter((row) => row?.sourceRole === 'member');
         return [...list];
     }
-    
+
     /** 单元格里的正文最多留多少字（超长折断，防止一句话把整列撑开）。 */
     const MAX_CELL_TEXT = 320;
-    
+
     /** 折叠区里的技术原文最多留多少字（够长，但仍有个上限）。 */
     const MAX_RAW_TEXT = 4000;
-    
+
     /**
      * 把任意值压成**一行纯文本**（换行压平 + 超长折断）。
      *
@@ -770,7 +770,7 @@ window.__ModuleLoader__.load({
         if (flat.length <= limit) return flat;
         return `${flat.slice(0, limit)}…`;
     }
-    
+
     /**
      * 变更摘要的**大白话版**（给非程序员看）。
      *
@@ -800,7 +800,7 @@ window.__ModuleLoader__.load({
         }
         return parts.length > 0 ? parts.join('；') : '内容没变';
     }
-    
+
     /**
      * 把台账条目整理成**两列表格**的渲染行。
      *
@@ -904,7 +904,7 @@ window.__ModuleLoader__.load({
         }
         return rows;
     }
-    
+
     /**
      * 二审状态的只读一行（面板底部那行）。
      *
@@ -926,7 +926,7 @@ window.__ModuleLoader__.load({
             text: `二审复核：${enabled ? '开启' : '关闭'} · ${model}`,
         };
     }
-    
+
     /**
      * 二审设置**写路由**的路径（相对路径，与服务端 src/state-route.js 一致）。
      *
@@ -936,26 +936,26 @@ window.__ModuleLoader__.load({
     const CRITIC_CONFIG_ROUTE_PATH = 'api/dsh-goal-guard/critic-config';
     /** 轮次控制配置的**写路由**（相对路径，与服务端 src/state-route.js 一致）。 */
     const STUCK_CONFIG_ROUTE_PATH = 'api/dsh-goal-guard/stuck-config';
-    
+
     /**
      * **模型清单**只读路由的路径（相对路径，与服务端一致）。
      *
      * ★ 二审模型不再**手填**：用户原话「二审模型你需要引用 DSH 的模型列表，而不是手填」。
      */
     const MODEL_CATALOG_ROUTE_PATH = 'api/dsh-goal-guard/model-catalog';
-    
+
     /**
      * 清单读不到时的**提示文案**（与宿主的成员模型设置同一口径）。
      */
     const MODEL_CATALOG_EMPTY_NOTICE = '没读到 DSH 的模型清单：请在 DSH 的 llm 配置里补上至少一个 provider/model，然后刷新本页。';
-    
+
     // ── 欠账清单（第四块卡片） ───────────────────────────────────────────────────
     //
     // ★ 这里的常量是**服务端 src/debts.js 的同款副本**（客户端产物是单文件，
     //   没有 import —— 构建段会把 import 全部剥掉，所以只能各留一份）。
     //   改一处就要改另一处：服务端那边是「白名单的唯一真相」，这边是「显示用的副本」。
     const DEBT_KINDS = Object.freeze(['promise', 'owed', 'loose-end', 'temp-file']);
-    
+
     /** 四类欠账的中文标签。 */
     const DEBT_KIND_LABELS = Object.freeze({
         promise: '承诺',
@@ -963,7 +963,7 @@ window.__ModuleLoader__.load({
         'loose-end': '尾巴',
         'temp-file': '临时文件',
     });
-    
+
     /** 五个自动检查项的中文名（服务端 src/debts.js 的同款副本）。 */
     const DEBT_CHECK_LABELS = Object.freeze({
         'git-dirty': 'git 有未提交改动',
@@ -973,26 +973,26 @@ window.__ModuleLoader__.load({
         'tool-failed': '最近有失败的工具调用',
         'tool-failed-broken': '这个工具可能坏了',
     });
-    
+
     /** 每条欠账的**来源标签**（模型记的 / 面板加的）。 */
     const DEBT_SOURCE_LABELS = Object.freeze({
         model: '我记的',
         panel: '我加的',
     });
-    
+
     /**
      * 欠账路由的路径（相对路径，与服务端 src/state-route.js 一致）。
      *
      * ★ GET → 读所有会话的欠账（左侧栏那页）；POST → 勾掉一条 / 新增一条。
      */
     const DEBTS_ROUTE_PATH = 'api/dsh-goal-guard/debts';
-    
+
     /** 欠了多久开始**标黄**（24 小时）。 */
     const DEBT_AGE_WARN_MS = 24 * 60 * 60 * 1000;
-    
+
     /** 欠了多久开始**标红**（72 小时）。 */
     const DEBT_AGE_ERROR_MS = 72 * 60 * 60 * 1000;
-    
+
     /**
      * 把「欠了多久」说成人话（小时 / 天）。
      *
@@ -1009,7 +1009,7 @@ window.__ModuleLoader__.load({
         const days = Math.floor(hours / 24);
         return `${days} 天`;
     }
-    
+
     /**
      * 把欠账清单整理成面板能显示的行（**纯函数**，好单测）。
      *
@@ -1064,7 +1064,7 @@ window.__ModuleLoader__.load({
         }
         return rows;
     }
-    
+
     /**
      * 「定位」路由（**只读**）：给某条欠账找当时的上下文。
      *
@@ -1072,7 +1072,7 @@ window.__ModuleLoader__.load({
      *   面板只负责把候选显示出来 —— **不展示锚点的内部字段**（用户只看按钮与结果）。
      */
     const LOCATE_ROUTE_PATH = '/api/dsh-goal-guard/locate';
-    
+
     /**
      * 客户端上下文（**只在点击时**用它惰性取服务）。
      *
@@ -1087,7 +1087,7 @@ window.__ModuleLoader__.load({
      *   没有就直说没有（并告诉用户去哪儿看证据）。
      */
     const NO_ORIGIN_MESSAGE = '这条欠账没有留下检索线索，找不到当时的原文 —— 你可以在「未完结事项」里看它的证据那一行';
-    
+
     /**
      * 把时间戳写成「第 N 轮 · 2026-11-06 07:23」里的那一段（给不出就返回空串）。
      *
@@ -1103,7 +1103,7 @@ window.__ModuleLoader__.load({
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
             + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
     }
-    
+
     /**
      * 归约「验收条件」的勾选态（**append-only**：最后一条 `accept` 记录说了算）。
      *
@@ -1128,7 +1128,7 @@ window.__ModuleLoader__.load({
         }
         return result;
     }
-    
+
     /**
      * 把账本条目整理成「**已完成的目标**」列表（按目标分组）。
      *
@@ -1180,7 +1180,7 @@ window.__ModuleLoader__.load({
         }
         return [...groups.values()].filter((group) => group.completed);
     }
-    
+
     /**
      * 「已完成的目标」折叠区**默认收起**（用户要的：列表太长，先收起来）。
      *
@@ -1190,9 +1190,9 @@ window.__ModuleLoader__.load({
      *   中间插一个会把后面所有状态错位（真机上表现为「面板全乱」）。
      */
     let completedGoalsOpen = false;
-    
+
     let clientContext = null;
-    
+
     /**
      * 记下客户端上下文（registerGoalBoard 时调用；**不碰服务本身**）。
      *
@@ -1201,7 +1201,7 @@ window.__ModuleLoader__.load({
     function registerWorkspaceService(ctx) {
         clientContext = ctx ?? null;
     }
-    
+
     /**
      * 真的打开一场会话（**真跳**：宿主把对话切到那一场）。
      *
@@ -1229,7 +1229,7 @@ window.__ModuleLoader__.load({
             return false;
         }
     }
-    
+
     /** 命中维度的中文标签（服务端给的是维度 id，这里翻成给人看的话）。 */
     const LOCATE_HIT_LABELS = Object.freeze({
         tool: '工具名',
@@ -1237,7 +1237,7 @@ window.__ModuleLoader__.load({
         error: '错误类别',
         text: '文本特征',
     });
-    
+
     /**
      * 把锚点写成**一行检索线索**（给主代理看的；面板不展示内部字段）。
      *
@@ -1261,7 +1261,7 @@ window.__ModuleLoader__.load({
         if (from > 0) parts.push(`时间窗 ${formatEntryTime(from)} ~ ${formatEntryTime(to)}`);
         return parts.join(' · ');
     }
-    
+
     /**
      * 构造「写欠账」的 fetch 参数（**POST + JSON 请求体**）。
      *
@@ -1283,7 +1283,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify(body),
         };
     }
-    
+
     // ── 欠账面板的共享件（页签版 / 左侧栏版共用同一份实现） ──────────────────────
     //
     // ★ 为什么要抽成共享件（不是复制两份）：
@@ -1294,7 +1294,7 @@ window.__ModuleLoader__.load({
     // ★ 写回的**唯一出口**是 {@link postDebtWrite}：
     //   新增 / 勾掉 / 豁免 / 撤销豁免都走它 —— 它**永远返回一句中文原因**
     //   （失败时 reason 非空），调用方必须把它显示出来（**不许静默无反应**）。
-    
+
     /**
      * 欠账写回失败时服务端给的**错误码 → 中文**（服务端给的是码，界面要给话）。
      *
@@ -1326,7 +1326,7 @@ window.__ModuleLoader__.load({
         'write-failed': '服务端写欠账时出错了',
         'ledger-unavailable': '服务端读不到账本',
     });
-    
+
     /**
      * 把一次写回失败说成一句**中文**（纯函数：不碰 DOM、不发请求）。
      *
@@ -1341,7 +1341,7 @@ window.__ModuleLoader__.load({
         // 服务端有时直接给一句中文 → 原样带回来（比任何翻译都准）。
         return text;
     }
-    
+
     /**
      * 写回一条欠账（**唯一**的写回出口：新增 / 勾掉 / 豁免 / 撤销豁免）。
      *
@@ -1383,7 +1383,7 @@ window.__ModuleLoader__.load({
             return { ok: false, reason: `写入失败：${safeText(error?.message ?? error)}` };
         }
     }
-    
+
     /**
      * 把「已豁免」那一列整理成面板能显示的行（**纯函数**：形状不可信就跳过那一条）。
      *
@@ -1417,9 +1417,9 @@ window.__ModuleLoader__.load({
         }
         return out;
     }
-    
+
     // ── 共享件用到的样式（颜色全走宿主 token；字号 11/12/13/14，行高 16/18/20） ──
-    
+
     /** 欠账类型胶囊。 */
     const DEBT_CHIP_STYLE = {
         boxSizing: 'border-box',
@@ -1434,7 +1434,7 @@ window.__ModuleLoader__.load({
         lineHeight: '16px',
         whiteSpace: 'nowrap',
     };
-    
+
     /** 欠账面板里的输入框。 */
     const DEBT_INPUT_STYLE = {
         flex: '1 1 160px',
@@ -1448,7 +1448,7 @@ window.__ModuleLoader__.load({
         fontSize: '12px',
         lineHeight: '18px',
     };
-    
+
     /** 欠账面板里的主按钮（新增 / 保存）。 */
     const DEBT_BUTTON_STYLE = {
         padding: '3px 12px',
@@ -1460,7 +1460,7 @@ window.__ModuleLoader__.load({
         lineHeight: '18px',
         cursor: 'pointer',
     };
-    
+
     /** 欠账面板里的小按钮（不追究了 / 撤销豁免）。 */
     const DEBT_SMALL_BUTTON_STYLE = {
         padding: '1px 6px',
@@ -1472,7 +1472,7 @@ window.__ModuleLoader__.load({
         lineHeight: '16px',
         cursor: 'pointer',
     };
-    
+
     /** 欠账的一行（勾选框 + 控件 + 内容 + 时间 + 证据）。 */
     const DEBT_ROW_STYLE = {
         display: 'flex',
@@ -1483,7 +1483,7 @@ window.__ModuleLoader__.load({
         padding: '6px 0',
         borderBottom: '1px solid var(--dsw-alias-border-l1)',
     };
-    
+
     /** 欠账面板里的说明文字。 */
     const DEBT_NOTE_STYLE = {
         margin: 0,
@@ -1491,7 +1491,7 @@ window.__ModuleLoader__.load({
         lineHeight: '18px',
         color: 'var(--dsw-alias-label-tertiary)',
     };
-    
+
     /** 行内失败原因（跟在那一行的末尾）。 */
     const DEBT_ERROR_STYLE = {
         flex: '1 1 100%',
@@ -1501,19 +1501,19 @@ window.__ModuleLoader__.load({
         lineHeight: '18px',
         overflowWrap: 'anywhere',
     };
-    
+
     // ── 表格（用户拍板：清单要**带表头**的表格，每一列是什么意思一眼就知道） ──
     //
     // ★ 「事项」列用 `minmax(0, 1fr)`：长路径在格子里换行，
     //   **不会把表格撑到要横向滚动**（用户原话：「不然每一列是什么意思都要想一下」）。
     // ★ 行首那个**结清勾选框**不属于 5 列（它是最常用的动作，单独占一格）。
-    
+
     /** 未完结表格的列宽模板（勾选 / 类型 / 事项 / 产生时间 / 操作）。 */
     const OPEN_TABLE_TEMPLATE = '28px 132px minmax(0, 1fr) 128px 84px';
-    
+
     /** 已完结表格的列宽模板（结清时间 / 类型 / 事项 / 谁结清的 / 理由 / 重开）。 */
     const CLOSED_TABLE_TEMPLATE = '128px 96px minmax(0, 1.4fr) 84px minmax(0, 1fr) 64px';
-    
+
     /** 表格表头单元格（11px 灰字，与宿主其它表格一致）。 */
     const DEBT_TABLE_HEAD_CELL = {
         minWidth: '0',
@@ -1526,7 +1526,7 @@ window.__ModuleLoader__.load({
         textAlign: 'left',
         whiteSpace: 'nowrap',
     };
-    
+
     /** 表格正文单元格。 */
     const DEBT_TABLE_CELL = {
         minWidth: '0',
@@ -1536,7 +1536,7 @@ window.__ModuleLoader__.load({
         lineHeight: '20px',
         overflowWrap: 'anywhere',
     };
-    
+
     /** 「事项」格里的灰色小字（证据 / 来源）。 */
     const DEBT_TABLE_SUBTEXT = {
         color: 'var(--dsw-alias-label-tertiary)',
@@ -1545,7 +1545,7 @@ window.__ModuleLoader__.load({
         overflowWrap: 'anywhere',
         marginTop: '2px',
     };
-    
+
     /**
      * 「新增一条」表单（**共享件**）：类型 / 内容 / 证据 / 什么时候还 / 挂到哪场会话 / 新增。
      *
@@ -1636,7 +1636,7 @@ window.__ModuleLoader__.load({
                 style: DEBT_BUTTON_STYLE,
             }, '新增'));
     }
-    
+
     /**
      * 每行的「不追究」控件（**共享件**）：理由输入框 + 「不追究了」按钮。
      *
@@ -1708,7 +1708,7 @@ window.__ModuleLoader__.load({
         }, '不追究了');
         return [input$, button];
     }
-    
+
     /**
      * 「已豁免」分区（**共享件**）：谁豁免的 / 什么时候 / 为什么 + 「撤销豁免」。
      *
@@ -1834,7 +1834,7 @@ window.__ModuleLoader__.load({
                     style: DEBT_SMALL_BUTTON_STYLE,
                 }, '撤销豁免'))));
     }
-    
+
     /**
      * 把清单摊平成**可选项**（与宿主的成员模型设置同一套算法）。
      *
@@ -1879,7 +1879,7 @@ window.__ModuleLoader__.load({
         }
         return options;
     }
-    
+
     /**
      * 这个模型支持哪些**思考强度**（空数组 = 不支持）。
      *
@@ -1893,7 +1893,7 @@ window.__ModuleLoader__.load({
         const found = list.find((option) => option.provider === provider && option.model === model);
         return found ? [...found.efforts] : [];
     }
-    
+
     /**
      * 把一个强度**夹到**当前模型支持的范围内（与宿主的成员模型设置同一套算法）。
      *
@@ -1917,7 +1917,7 @@ window.__ModuleLoader__.load({
         }
         return '';
     }
-    
+
     /**
      * 构造「写二审配置」的 fetch 参数（POST + JSON 请求体）。
      *
@@ -1952,7 +1952,7 @@ window.__ModuleLoader__.load({
             }),
         };
     }
-    
+
     /**
      * 二审设置**卡片**的模型（页签顶部那张常驻卡片，默认展开）。
      *
@@ -2000,9 +2000,9 @@ window.__ModuleLoader__.load({
             statusText: enabled ? '开启' : '关闭',
         };
     }
-    
+
     // ── 看板目标状态（进行中 / 已完成 / 已暂停） ─────────────────────────────────
-    
+
     /**
      * 目标状态的**唯一真相**：状态 → 中文文案 + 宿主配色变量。
      *
@@ -2027,7 +2027,7 @@ window.__ModuleLoader__.load({
             color: 'var(--dsw-alias-state-warn-primary)',
         },
     });
-    
+
     /**
      * 把服务端给的**目标状态**整理成面板能直接用的东西（字段不可信 → 逐个检查）。
      *
@@ -2058,9 +2058,9 @@ window.__ModuleLoader__.load({
             completedAtText: at !== null ? formatEntryTime(at) : '',
         };
     }
-    
+
     // ── 原生目标（DSH goals 服务）状态 ───────────────────────────────────────────
-    
+
     /**
      * 把原生目标的当前状态整理成**可显示**的一行（字段不可信 → 逐个类型检查）。
      *
@@ -2103,7 +2103,7 @@ window.__ModuleLoader__.load({
             nativeObjective: typeof source.nativeObjective === 'string' ? source.nativeObjective : '',
         };
     }
-    
+
     /**
      * 「同步目标」按钮所在的插槽：**输入框上方的整宽条目区**（`conversation.input.dock`）。
      *
@@ -2113,10 +2113,10 @@ window.__ModuleLoader__.load({
      *   就在这个槽里，我们的按钮取 **order=9**，正好落在它**正上方**、紧贴着。
      */
     const GOAL_SYNC_SLOT = 'conversation.input.dock';
-    
+
     /** 「同步目标」按钮在插槽里的 id。 */
     const GOAL_SYNC_BUTTON_ID = 'dsh-goal-guard-sync';
-    
+
     /**
      * 「同步目标」按钮的排序。
      *
@@ -2127,7 +2127,7 @@ window.__ModuleLoader__.load({
      *   于是渲染出来就是「原生目标横幅正上方」的那一行。
      */
     const GOAL_SYNC_BUTTON_ORDER = 9;
-    
+
     /**
      * 会话级开关的写入路由（服务端同源才收）。
      *
@@ -2135,7 +2135,7 @@ window.__ModuleLoader__.load({
      *   否则桌面版会被协议闸 403（跟读路由同一个坑）。
      */
     const NATIVE_SYNC_ROUTE_PATH = 'api/dsh-goal-guard/native-sync';
-    
+
     /**
      * 三态的**唯一真相**：稳定标识 + 图标名 + 中文兜底文案 + aria 状态语义。
      *
@@ -2166,7 +2166,7 @@ window.__ModuleLoader__.load({
             localeKey: 'sync.unavailable',
         },
     };
-    
+
     /**
      * 按钮旁**常驻**的说明行（11px 灰字；不依赖 tooltip）。
      *
@@ -2179,7 +2179,7 @@ window.__ModuleLoader__.load({
      * ★ 文案逐字固定（测试按字断言）：写错一个字就是假红/假绿。
      */
     const SYNC_BUTTON_HINT = '打开后，底部的『进行中目标』会跟随目标追踪内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒';
-    
+
     /**
      * 同步结果**原因码** → 人话（服务端也会给一份 `syncMessage`，这里是兜底）。
      *
@@ -2199,7 +2199,7 @@ window.__ModuleLoader__.load({
         'native-goal-stopped': '原生目标已暂停或阻塞，已更新并恢复',
         'objective-changed': '目标文本变了，已更新原生目标',
     });
-    
+
     /**
      * 「同步目标」写路由回的真实结果 → 按钮该怎么显示（**纯函数**）。
      *
@@ -2243,7 +2243,7 @@ window.__ModuleLoader__.load({
                 + ' · 关掉只停止后续同步，不会删除已建好的原生目标',
         };
     }
-    
+
     /**
      * 把会话级同步开关整理成按钮的三态。
      *
@@ -2322,7 +2322,7 @@ window.__ModuleLoader__.load({
                 : (failureReason !== '' ? `${text}：${failureReason}` : `${text}：${preset.aria}`),
         };
     }
-    
+
     // ── 「同步目标」按钮的横向对齐（按输入框**宽度**同宽 + 水平居中） ──────────────
     //
     // ★ 用户实测（两张截图对照）：没开右侧**边栏面板**的会话里，按钮在正文
@@ -2368,7 +2368,7 @@ window.__ModuleLoader__.load({
     // ★ 全程**静态布局**：不 portal、不做固定/绝对定位。
     //   ⚠ 这里的措辞刻意不写出「定位方式 + fixed/absolute」那种字面量组合 —— 注释会进产物，
     //     产物级用例按字面量断言「产物里不许出现固定/绝对定位」，注释写一样就自己撞自己。
-    
+
     /** 同步按钮那一行的类名（对齐规则在注入的样式表里，见 GOAL_BOARD_CSS）。 */
     const DOCK_ROW_CLASS = 'gb-dock-row';
     /**
@@ -2421,7 +2421,7 @@ window.__ModuleLoader__.load({
             h('path', { d: 'M13.5 8a5.5 5.5 0 1 1-1.6-3.9' }),
             h('path', { d: 'M13.5 2.5v3h-3' }));
     }
-    
+
     /**
      * 输入框上方那一行里的「同步目标」按钮（**会话级开关**）。
      *
@@ -2449,7 +2449,7 @@ window.__ModuleLoader__.load({
         const { useEffect, useState } = React;
         // ★ 样式表（焦点描边、dock 行对齐等）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
         ensureGoalBoardStyles();
-    
+
         /**
          * 行容器的**底子**：一列、靠左；不加整宽背景/边框。
          *
@@ -2513,7 +2513,7 @@ window.__ModuleLoader__.load({
             color: 'var(--dsw-alias-state-warn-primary)',
             borderColor: 'var(--dsw-alias-state-warn-primary)',
         };
-    
+
         // ★★ 「上次看到的契约修订号」**必须按会话各记各的**。
         //   2026-11-06 用户实测反馈：「目标变更的浮窗是全局通报的，所有会话都会收到，
         //   这样会误导人的，根本就不知道哪个会话变了，改成只出现在变更会话的里面显示」。
@@ -2543,7 +2543,7 @@ window.__ModuleLoader__.load({
             //   不是目标契约卡片里。数据不用跨组件传 —— 本组件本来就在请求同一个状态路由，
             //   响应里就有 revision；记住上次看到的修订号，变大就弹。
             const [goalToast, setGoalToast] = useState(null);
-    
+
             useEffect(() => {
                 let cancelled = false;
                 if (sessionId === '') {
@@ -2592,7 +2592,7 @@ window.__ModuleLoader__.load({
                     });
                 return () => { cancelled = true; };
             }, [sessionId]);
-    
+
             // ★ 浮窗倒计时：3 秒自动关；点「关闭」立刻关（把 goalToast 置空）。
             //   每次 left 变化都会重跑这个效果，所以一秒一秒地走，走到 0 自己消失。
             useEffect(() => {
@@ -2606,7 +2606,7 @@ window.__ModuleLoader__.load({
                 }, 1000);
                 return () => clearTimeout(timer);
             }, [goalToast]);
-    
+
             // ★ 轻量轮询修订号：目标一旦被调整，就在这条横幅旁弹出「目标已调整」。
             //   为什么需要它：上面那次取数只在挂载时跑，目标在会话中途被改是看不到的。
             useEffect(() => {
@@ -2632,7 +2632,7 @@ window.__ModuleLoader__.load({
                 const timer = setInterval(tick, 2500);
                 return () => { cancelled = true; clearInterval(timer); };
             }, [sessionId]);
-    
+
             // ★ 第 4 个参数：取数失败的诊断 → tooltip/aria-label 里带上**原因**。
             // ★ 第 5 个参数：这次同步的**真实结果**（outcome）+ 原生目标在不在（nativeGoal）
             //   —— 按钮据此显示真实结果，**不许**只凭开关就写「已同步」。
@@ -2640,7 +2640,7 @@ window.__ModuleLoader__.load({
                 outcome: syncOutcome,
                 nativeGoal,
             });
-    
+
             const toggle = () => {
                 if (sessionId === '' || busy) return;
                 setBusy(true);
@@ -2674,7 +2674,7 @@ window.__ModuleLoader__.load({
                     })
                     .finally(() => { setBusy(false); });
             };
-    
+
             // ★ 「这次没同步成」也用警告色（但**不禁用按钮**：还能再点一次重试）。
             const style = !view.available || view.failed || view.problem
                 ? offStyle
@@ -2793,7 +2793,7 @@ window.__ModuleLoader__.load({
                         },
                     }, '关闭')) : null));
         }
-    
+
         // 兜底：渲染出任何异常都不把原始错误抛给宿主。
         const FallbackButton = ({ message }) => h('button', {
             type: 'button',
@@ -2803,7 +2803,7 @@ window.__ModuleLoader__.load({
             'data-state': 'unavailable',
             disabled: true,
         }, createSyncIcon(h, 'warn'), h('span', { style: { whiteSpace: 'nowrap' } }, '无法同步'));
-    
+
         return function GoalSyncButtonWithFallback(props) {
             try {
                 return h(GoalSyncButton, props);
@@ -2812,7 +2812,7 @@ window.__ModuleLoader__.load({
             }
         };
     }
-    
+
     /**
      * 草稿态（还没有契约）：给出建议目标 + 「让模型确认」的提示。
      *
@@ -2829,7 +2829,7 @@ window.__ModuleLoader__.load({
                 + '（要改范围就让模型调 goal_amend 并写清理由）。',
         };
     }
-    
+
     /**
      * 从选项卡 props 里找出当前会话 id（不同版本的宿主字段名不一样，能取到几个算几个）。
      *
@@ -2848,7 +2848,7 @@ window.__ModuleLoader__.load({
         }
         return '';
     }
-    
+
     /**
      * 从选项卡 props 里找本会话的第一条用户消息（当建议目标）。
      *
@@ -2875,7 +2875,7 @@ window.__ModuleLoader__.load({
         }
         return '';
     }
-    
+
     // ── 左侧栏常驻入口（**已删**：2026-11-05 用户拍板） ─────────────────────────
     //
     // ★ 以前这里注册**两处**：`sidebar.panellist`（图标条目，id=dsh-goal-guard-debts）
@@ -2885,10 +2885,10 @@ window.__ModuleLoader__.load({
     //   ★ 组件本身（createDebtBoardPanel）**保留**（用例锁着它的行为），
     //     只是**不再注册**到任何插槽 —— 全局视野改由页签里的
     //     「其他会话的欠账」折叠区承担。
-    
+
     /** 欠账清单这一页的名字（左侧栏入口已删；留着给文案与历史记录用）。 */
     const SIDEBAR_PANEL_LABEL = '未完结事项';
-    
+
     /**
      * 建「欠账清单」**跨会话**那一页（**全局视图**：所有会话的未清欠账）。
      *
@@ -2954,7 +2954,7 @@ window.__ModuleLoader__.load({
             fontSize: '13px',
             lineHeight: '20px',
         };
-    
+
         function DebtBoard(props) {
             const currentSession = typeof props?.sessionId === 'string' ? props.sessionId : '';
             // ★ 钩子顺序**不要改**（用例按顺序喂状态）：
@@ -2970,7 +2970,7 @@ window.__ModuleLoader__.load({
             const [targetSession, setTargetSession] = useState('');
             // ★ 理由的**实时副本**（ref）：点「不追究了」那一刻读到的一定是用户刚输入的那句。
             const reasonsRef = typeof React.useRef === 'function' ? React.useRef({}) : { current: {} };
-    
+
             /**
              * 一行的**键**（会话 + id）：跨会话时两条欠账可能同 id。
              * @param {object} row 那一行。
@@ -2983,7 +2983,7 @@ window.__ModuleLoader__.load({
              * @returns {string}
              */
             const rowErrorOf = (key) => (typeof rowErrors[key] === 'string' ? rowErrors[key] : '');
-    
+
             useEffect(() => {
                 let cancelled = false;
                 fetch(DEBTS_ROUTE_PATH, { method: 'GET', headers: { 'content-type': 'application/json' } })
@@ -3003,7 +3003,7 @@ window.__ModuleLoader__.load({
                     });
                 return () => { cancelled = true; };
             }, [tick]);
-    
+
             /**
              * 写欠账（**唯一出口**）：失败一定带一句中文原因（显示在那一行上）。
              * @param {string} target 写给哪场会话。
@@ -3107,7 +3107,7 @@ window.__ModuleLoader__.load({
                 reasonsRef.current = { ...reasonsRef.current, [key]: value };
                 setWaiveReasons((prev) => ({ ...prev, [key]: value }));
             };
-    
+
             // ★ 新增一条可以挂到哪场会话：当前会话 + 清单里出现过的那些。
             const sessionOptions = [];
             const seenSessions = new Set();
@@ -3119,7 +3119,7 @@ window.__ModuleLoader__.load({
             };
             pushSession(currentSession, '本会话');
             for (const row of rows) pushSession(safeText(row?.sessionId), `会话 ${safeText(row?.sessionId)}`);
-    
+
             return h('div', { className: 'gb-page', 'data-role': 'debt-board', style: pageStyle },
                 h('div', { 'data-role': 'debt-board-card', className: 'gb-card', style: cardStyle },
                     h('h2', { style: titleStyle }, '未完结事项（一览）'),
@@ -3234,10 +3234,10 @@ window.__ModuleLoader__.load({
                         ? h('div', { 'data-role': 'debt-board-notice', style: noteStyle }, notice)
                         : null));
         }
-    
+
         return DebtBoard;
     }
-    
+
     // ── 勾选 = 结清（GitHub Issues 的 Closed 模型） ──────────────────────────────
     //
     // ★ 用户真机反馈（2026-11-05）：「每一个清单前面的打勾是直接清理掉的意思，
@@ -3247,20 +3247,20 @@ window.__ModuleLoader__.load({
     //
     // ★ KDE 人机界面指南说得对：复选框是**选择**语义，不该直接执行动作 ——
     //   所以面板上把「勾 = 结清」写清楚，消掉「勾选是批量选择」的歧义。
-    
+
     /** 撤销条在屏幕上停留多久（毫秒）：5 秒。 */
     const UNDO_WINDOW_MS = 5000;
-    
+
     /** 「全部不追究」批量豁免写进账本的理由（**留痕**：谁 / 什么时候 / 为什么）。 */
     const BULK_WAIVE_REASON = '用户在面板上点「全部不追究」确认（批量豁免）';
-    
+
     /** 谁结清的：账本条目上的 `by`（用户 / 模型 / 自动）→ 中文。 */
     const DEBT_SETTLED_BY_LABELS = Object.freeze({
         user: '用户',
         model: '模型',
         auto: '自动',
     });
-    
+
     /**
      * 一次写回之后的**回执文案**（按动作给话，别一律说「已清账」）。
      *
@@ -3275,7 +3275,7 @@ window.__ModuleLoader__.load({
         if (how === 'doing') return '已标记为在做';
         return '已结清（进已完结）';
     }
-    
+
     /**
      * 把「已完结」的欠账整理成面板能显示的行（**纯函数**：好单测）。
      *
@@ -3318,7 +3318,7 @@ window.__ModuleLoader__.load({
         rows.sort((a, b) => (b.settledAt - a.settledAt) || (b.id < a.id ? -1 : (b.id > a.id ? 1 : 0)));
         return rows;
     }
-    
+
     /**
      * 按关键词筛「已完结」的那些（**大小写不敏感**，搜内容 / 证据 / 原因）。
      *
@@ -3334,7 +3334,7 @@ window.__ModuleLoader__.load({
             safeText(field).toLowerCase().includes(text)
         )));
     }
-    
+
     /**
      * 建「已完结」分区（**共享件**）：折叠头（带条数）+ 搜索框 + **带表头的表格** + 「重开」。
      *
@@ -3489,7 +3489,7 @@ window.__ModuleLoader__.load({
                                 }, '重开'))))))
                 : null);
     }
-    
+
     /**
      * 建「不追究」的**小窗**（**共享件**）：写理由（可留空）→ 确认才写回；取消一条不动。
      *
@@ -3574,7 +3574,7 @@ window.__ModuleLoader__.load({
                     ? h('span', { style: { ...DEBT_NOTE_STYLE } }, '正在写回…')
                     : null));
     }
-    
+
     /**
      * 建顶部那条「撤销」提示条（**共享件**）：刚结清 1 条，5 秒内能撤销。
      *
@@ -3634,7 +3634,7 @@ window.__ModuleLoader__.load({
                 style: DEBT_SMALL_BUTTON_STYLE,
             }, '知道了'));
     }
-    
+
     /**
      * 建「全部不追究」的**二次确认层**（**共享件**）。
      *
@@ -3715,7 +3715,7 @@ window.__ModuleLoader__.load({
                     },
                 }, '确认全部不追究')));
     }
-    
+
     /**
      * 建「本会话未完结事项」卡片组件（**独立组件**：自己的钩子自己挂）。
      *
@@ -3780,7 +3780,7 @@ window.__ModuleLoader__.load({
             if (severity === 'warn') return 'var(--dsw-alias-state-warn-primary)';
             return 'var(--dsw-alias-label-secondary)';
         };
-    
+
         /**
          * 本会话未完结事项（面板「本会话未完结事项」子页的正文）。
          *
@@ -3820,7 +3820,7 @@ window.__ModuleLoader__.load({
             const [locateState, setLocateState] = useState({ status: 'idle', candidates: [], message: '' });
             // ★ 「全部不追究」的二次确认层（true = 确认层开着）。
             const [bulkConfirm, setBulkConfirm] = useState(false);
-    
+
             /**
              * 这一行属于哪场会话（**写回用**）。
              *
@@ -3846,7 +3846,7 @@ window.__ModuleLoader__.load({
              * @returns {string}
              */
             const rowErrorOf = (key) => (typeof rowErrors[key] === 'string' ? rowErrors[key] : '');
-    
+
             /**
              * 写欠账（**唯一出口**：postDebtWrite；失败一定带一句中文原因）。
              *
@@ -4115,7 +4115,7 @@ window.__ModuleLoader__.load({
                 });
                 if (result.ok) setDraft({ type: draft.type, content: '', evidence: '', dueHint: '' });
             };
-    
+
             // ★ 5 秒后撤销条自动消失（误触的反悔窗口就这 5 秒）。
             useEffect(() => {
                 if (undo === null) return undefined;
@@ -4124,7 +4124,7 @@ window.__ModuleLoader__.load({
                 if (timer && typeof timer.unref === 'function') timer.unref();
                 return () => { clearTimeout(timer); };
             }, [undo]);
-    
+
             // ★ 读**别的会话**的欠账（折叠区用）：默认只列本会话的，展开才看别的。
             useEffect(() => {
                 let cancelled = false;
@@ -4149,7 +4149,7 @@ window.__ModuleLoader__.load({
                     });
                 return () => { cancelled = true; };
             }, [sessionId, reloadTick]);
-    
+
             const openRows = formatDebtRows(props?.debts);
             // ★ 别的会话的：未清的（列在折叠区里）+ **已完结的**（也进「已完结」区 ——
             //   在哪儿结清的，就能在哪儿找回来）。
@@ -4173,7 +4173,7 @@ window.__ModuleLoader__.load({
             };
             pushSession(sessionId, '本会话');
             for (const row of otherRows) pushSession(safeText(row?.sessionId), `会话 ${safeText(row?.sessionId)}`);
-    
+
             /**
              * 未完结表格的**表头**（5 列 + 行首那个勾选框的位置）。
              * @returns {any} React 元素。
@@ -4193,7 +4193,7 @@ window.__ModuleLoader__.load({
                 h('div', { role: 'columnheader', 'data-role': 'debt-th-item', style: DEBT_TABLE_HEAD_CELL }, '事项'),
                 h('div', { role: 'columnheader', 'data-role': 'debt-th-created', style: DEBT_TABLE_HEAD_CELL }, '产生时间'),
                 h('div', { role: 'columnheader', 'data-role': 'debt-th-actions', style: DEBT_TABLE_HEAD_CELL }, '操作'));
-    
+
             /**
              * 未完结表格的**一行**（行首勾选框 + 5 列）。
              *
@@ -4373,7 +4373,7 @@ window.__ModuleLoader__.load({
                             }))
                         : null);
             };
-    
+
             return h('div', {
                 'data-role': 'debt-card',
                 className: 'gb-card',
@@ -4550,10 +4550,10 @@ window.__ModuleLoader__.load({
                     }, notice.text)
                     : null);
         }
-    
+
         return DebtCardSection;
     }
-    
+
     // ── 「目标追踪」页签里的两个子页签（目标契约 / 欠账清单） ──────────────────────
     //
     // ★ 为什么要子页签（用户拍板）：欠账清单以前占左侧栏一个位置，又在页签里占一块 ——
@@ -4561,7 +4561,7 @@ window.__ModuleLoader__.load({
     //   它里面并排放两个子页签。
     //
     // ★ **不新增顶层页签**：conversation.view 的注册与 order 一律不动（那是宿主的入口）。
-    
+
     /**
      * 两个子页签（id / 中文名；顺序即显示顺序）。
      *
@@ -4576,7 +4576,7 @@ window.__ModuleLoader__.load({
         //     统一放进这个「设置」子页签，**与「目标契约」平级**。
         { id: 'settings', label: '设置' },
     ]);
-    
+
     /**
      * 建「目标追踪」页签里的**子页签容器**（**独立组件**：自己的钩子自己挂）。
      *
@@ -4594,7 +4594,7 @@ window.__ModuleLoader__.load({
         // ★ 只用 useState / useEffect：单测里的假 React 有这两个（没有 useRef）——
         //   多解构一个不存在的钩子会在真机上直接 undefined 崩掉。
         const { useEffect, useState } = React;
-    
+
         /**
          * 把**宿主那层**的滚动容器拉回顶部。
          *
@@ -4620,7 +4620,7 @@ window.__ModuleLoader__.load({
             }
             return false;
         };
-    
+
         function GoalTabs(props) {
             const [active, setActive] = useState('contract');
             const pages = Array.isArray(props?.children)
@@ -4708,7 +4708,7 @@ window.__ModuleLoader__.load({
         }
         return GoalTabs;
     }
-    
+
     /**
      * 「轮次控制」配置卡（「设置」子页签里的第二张卡）。
      *
@@ -4726,7 +4726,7 @@ window.__ModuleLoader__.load({
         const h = React.createElement;
         // ★ 只用 useState / useEffect：假 React 有这两个（没有 useRef）。
         const { useEffect, useState } = React;
-    
+
         /**
          * @param {{stuck?: {threshold?: number, action?: string}}} props 当前配置（服务端给的）。
          * @returns {any} React 元素。
@@ -4741,7 +4741,7 @@ window.__ModuleLoader__.load({
             const [sameTurnMax, setSameTurnMax] = useState('6');
             const [sameTurnAction, setSameTurnAction] = useState('research-docs');
             const [saveText, setSaveText] = useState('');
-    
+
             useEffect(() => {
                 if (!current) return;
                 setEnabled(current.enabled !== false);
@@ -4758,7 +4758,7 @@ window.__ModuleLoader__.load({
                 current?.sameTurnMax,
                 current?.sameTurnAction,
             ]);
-    
+
             const save = async () => {
                 const value = Number(threshold);
                 if (!Number.isInteger(value) || value < 1 || value > 10) {
@@ -4787,7 +4787,7 @@ window.__ModuleLoader__.load({
                     setSaveText(`保存失败：${String(error?.message ?? error).slice(0, 80)}`);
                 }
             };
-    
+
             const labelStyle = {
                 fontSize: '12px',
                 lineHeight: '18px',
@@ -4803,7 +4803,7 @@ window.__ModuleLoader__.load({
                 fontSize: '13px',
                 lineHeight: '18px',
             };
-    
+
             return h('div', {
                 'data-role': 'stuck-card',
                 style: {
@@ -4854,23 +4854,7 @@ window.__ModuleLoader__.load({
                         }),
                         h('span', {}, '启用'))),
                 h('div', { style: labelStyle },
-                    '同一个问题反复没进展就算「卡住」，卡住后强制换做法 —— 这条防的是「换个参数再试一次」。'),
-                // ★★ 2026-11-07 用户要求：「加上轮次跨轮和同轮的定义」。
-                //   两个判据管的是**不同病**，不写清楚用户没法判断该调哪个。
-                h('div', {
-                    'data-role': 'stuck-definitions',
-                    style: {
-                        display: 'grid',
-                        gap: '2px',
-                        fontSize: '11px',
-                        lineHeight: '16px',
-                        color: 'var(--dsw-alias-label-tertiary)',
-                    },
-                },
-                    h('span', { key: 'cross' },
-                        '· 跨轮：一次修复交回后没通过（或审核打回），再修一轮 —— 按「轮」数，默认 3 轮。'),
-                    h('span', { key: 'same' },
-                        '· 同轮：同一次修复里**原地重试**同一个错误（没换思路）—— 按「次」数，默认 6 次。')),
+                    '同一个问题反复没进展就触发「拦截」，拦截后强制换做法 —— 这条防的是「换个参数再试一次」。'),
                 // ★ 轮数改成**下拉框**（用户原话：「我要的是下拉框，现在是填空框且没有默认值，下拉框除了1到10」）。
                 h('div', {
                     style: {
@@ -4881,7 +4865,7 @@ window.__ModuleLoader__.load({
                         opacity: enabled ? '1' : '0.5',
                     },
                 },
-                    h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算卡住'),
+                    h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算拦截'),
                     h('select', {
                         id: 'gb-stuck-threshold',
                         'data-role': 'stuck-threshold',
@@ -4892,9 +4876,17 @@ window.__ModuleLoader__.load({
                     },
                         ...Array.from({ length: 10 }, (_, index) => String(index + 1)).map((value) =>
                             h('option', { key: value, value }, `${value} 轮`))),
-                    h('span', { style: labelStyle }, '（默认 2 轮）')),
+                    h('span', { style: labelStyle }, '（默认 3 轮）'),
+                h('div', {
+                    'data-role': 'stuck-round-definition',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '· 什么算一轮：一次修复交回后没通过（或审核打回），再修一轮算一轮。')),
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                    h('label', { style: labelStyle, for: 'gb-stuck-action' }, '卡住后做什么'),
+                    h('label', { style: labelStyle, for: 'gb-stuck-action' }, '拦截后做什么'),
                     h('select', {
                         id: 'gb-stuck-action',
                         'data-role': 'stuck-action',
@@ -4919,7 +4911,7 @@ window.__ModuleLoader__.load({
                         color: 'var(--dsw-alias-label-tertiary)',
                     },
                 },
-                    h('span', { key: 'a' }, '· 只汇报：停下来告诉你在哪一步卡住，不再自己试。'),
+                    h('span', { key: 'a' }, '· 只汇报：停下来告诉你在哪一步被拦截，不再自己试。'),
                     h('span', { key: 'b' }, '· 调研后执行：先查资料（至少 3 份），按调研结果交叉对比后自己动手改。'),
                     h('span', { key: 'c' }, '· 调研后汇报：同上，但先把调研结论汇报给你，再动手。')),
                 // ★★ 2026-11-07 新增：**同回合内**判据（专治「一个回合里原地重试几十次」）。
@@ -4948,7 +4940,15 @@ window.__ModuleLoader__.load({
                     },
                         ...Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) =>
                             h('option', { key: value, value }, `${value} 次`))),
-                    h('span', { style: labelStyle }, '次算卡住（默认 6 次，不管跨不跨轮）')),
+                    h('span', { style: labelStyle }, '次触发拦截（默认 6 次）'),
+                h('div', {
+                    'data-role': 'stuck-failure-definition',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '· 什么算失败：同一次修复里原地重试同一个错误（没换思路）算一次。')),
                 h('div', {
                     style: {
                         display: 'flex',
@@ -4958,7 +4958,7 @@ window.__ModuleLoader__.load({
                         opacity: enabled ? '1' : '0.5',
                     },
                 },
-                    h('label', { style: labelStyle, for: 'gb-stuck-same-turn-action' }, '卡住后做什么'),
+                    h('label', { style: labelStyle, for: 'gb-stuck-same-turn-action' }, '拦截后做什么'),
                     h('select', {
                         id: 'gb-stuck-same-turn-action',
                         'data-role': 'stuck-same-turn-action',
@@ -5004,10 +5004,10 @@ window.__ModuleLoader__.load({
                     }, '保存'),
                     saveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, saveText)));
         }
-    
+
         return StuckCard;
     }
-    
+
     /**
      * 建面板组件（React 由宿主模块表提供，不额外安装）。
      *
@@ -5155,7 +5155,7 @@ window.__ModuleLoader__.load({
             lineHeight: '18px',
             color: 'var(--dsw-alias-label-secondary)',
         };
-    
+
         /**
          * 台账的**一行**：左上角小字（时间 + 第几次 + 人话版/技术原文）
          * ＋ 两列主体（左「为什么改」右「改成什么」）＋ 折叠的技术原文。
@@ -5263,7 +5263,7 @@ window.__ModuleLoader__.load({
                 },
             }, ...cells, meta, details);
         };
-    
+
         /**
          * 一条「模型路线」的**可选项**（纯数据：服务商 / 模型 / 思考强度）。
          *
@@ -5289,7 +5289,7 @@ window.__ModuleLoader__.load({
             }
             return { providerIds, modelIds, efforts: effortsOf(list, current.provider, current.model) };
         };
-    
+
         /** 下拉框的统一样式（颜色全走宿主变量）。 */
         const criticSelectStyle = {
             flex: '1 1 auto',
@@ -5303,7 +5303,7 @@ window.__ModuleLoader__.load({
             fontSize: '12px',
             lineHeight: '18px',
         };
-    
+
         /**
          * 二审设置**卡片**（页签**顶部**常驻、**默认展开**）。
          *
@@ -5538,7 +5538,7 @@ window.__ModuleLoader__.load({
                         '二审只记录、不拦截：它给漂移软信号做一次模型复核，复核结论不拦任何动作。'))
                 : null);
         };
-    
+
         function GoalPanel(props) {
             // 会话 id 的解析也包一层：props 形状怪不该让面板炸掉
             // （钩子必须照常跑完 —— 少一个钩子会引出另一个更抓狂的 React 报错）。
@@ -5706,7 +5706,7 @@ window.__ModuleLoader__.load({
                     setCriticSave(`保存失败：${safeText(error?.message ?? error)}`);
                 }
             };
-    
+
             /**
              * 读**模型清单**（打开卡片时拉一次）。
              *
@@ -5746,7 +5746,7 @@ window.__ModuleLoader__.load({
                     });
                 }
             };
-    
+
             // ★ 打开卡片时拉一次清单（拉过就不重复拉）。
             //   ★ 二审状态都读不到时**不拉**（卡片本来就不能编辑，拉了也白拉）。
             //   ★ 依赖里带 state：状态是**异步**到的，状态到了才拉清单。
@@ -5755,7 +5755,7 @@ window.__ModuleLoader__.load({
                 if (!isPlainObject(state?.critic)) return;
                 void loadCatalog();
             }, [criticOpen, catalog.loaded, state]);
-    
+
             useEffect(() => {
                 let cancelled = false;
                 if (sessionId === '') {
@@ -5779,7 +5779,7 @@ window.__ModuleLoader__.load({
                     });
                 return () => { cancelled = true; };
             }, [sessionId]);
-    
+
             // ★ 量一次台账容器的宽度 → 决定台账用四列还是三列（窄窗口合并「时间 / 修订」）。
             //   - 没有 DOM（测试环境 / SSR）→ 跳过，宽度保持 0 → 默认四列（不合并）；
             //   - 只**读**容器的可用宽度（clientWidth），**不写回**被量的那个元素
@@ -5798,7 +5798,7 @@ window.__ModuleLoader__.load({
                 window.addEventListener('resize', measure);
                 return () => window.removeEventListener('resize', measure);
             }, []);
-    
+
             // 渲染体单独抽出来：GoalPanel 整体包 try/catch 时，它就是那个「被包的核」。
             // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
             const renderPanel = (props, sessionId, state, failure) => {
@@ -5899,7 +5899,7 @@ window.__ModuleLoader__.load({
                 const goalStatus = formatGoalStatus(state?.goalStatus);
                 // 会话级同步开关（按钮三态 + 页签里那一句说明）。
                 const sync = formatSyncButtonState(state?.nativeSync);
-    
+
                 // ★ 取数失败 → 显示**可读诊断**（不再是一页空白）。
                 //   诊断块要说清三件事：① 会话 id 有没有 ② 请求发没发出去 ③ 状态码/错误文本。
                 if (failure !== null) {
@@ -5923,7 +5923,7 @@ window.__ModuleLoader__.load({
                             h('div', { style: noteStyle }, detail.resultText),
                             h('div', { style: noteStyle }, '把上面这几行发给模型就能定位。')));
                 }
-    
+
                 // ★ 台账的**列模型**：宽 → 四列（时间 / 修订 / 为什么改 / 改成什么）；
                 //   窄 → 「时间 / 修订」并成一列（外部输入第 6 条：四列要能压缩）。
                 const columns = ledgerTableColumns(tableWidth);
@@ -5931,7 +5931,7 @@ window.__ModuleLoader__.load({
                 const draft = contractView.hasContract
                     ? null
                     : formatDraftView({ sessionId, suggestion: resolveSuggestion(props) });
-    
+
                 // ── ① 顶部状态徽标行（**不是卡片**：就一行胶囊） ─────────────────────────
                 //   一眼看清：修订了几次 / 二审开没开 / 同步了没有 / 引擎什么状态。
                 const statusBlock = h('div', {
@@ -5983,7 +5983,7 @@ window.__ModuleLoader__.load({
                                 : '本会话未开启：点输入框左侧的「追踪目标设为本会话目标」按钮才会同步。')
                             : '宿主没有 goals 服务，这个会话没法同步到原生目标。',
                         ' 关掉同步只停止后续同步，不会删除或暂停已建好的原生目标。'));
-    
+
                 // ── ③ 目标契约卡片 ───────────────────────────────────────────────
                 const contractCard = h('div', {
                     'data-role': 'contract-card',
@@ -6189,7 +6189,7 @@ window.__ModuleLoader__.load({
                                     h('div', { style: noteStyle }, `原生：${flattenText(native.nativeObjective, 320)}`))
                                 : null)
                         : null);
-    
+
                 // ── ④ 欠账清单卡片（**独立组件**：可勾选、可新增；写回只动欠账） ──
                 const debtCard = h(DebtCardSection, {
                     debts: state?.debts,
@@ -6199,7 +6199,7 @@ window.__ModuleLoader__.load({
                     sessionId,
                     onChanged: reloadState,
                 });
-    
+
                 // ── ⑤ 变更台账卡片（**真表格**：表头行 + 对齐的列 + 行分隔线） ──────
                 const ledgerCard = h('div', {
                     'data-role': 'ledger-card',
@@ -6292,7 +6292,7 @@ window.__ModuleLoader__.load({
                                     columns.narrow,
                                     columns.template,
                                 )))));
-    
+
                 // ★ 整页：① 状态徽标行（常驻，三个子页签都看得见）
                 //   → ② 子页签：「目标契约」/「本会话未完结事项」/「设置」。
                 //   ★ 顶层仍然只有**一个**页签（「目标追踪」）：子页签在它内部，
@@ -6348,10 +6348,10 @@ window.__ModuleLoader__.load({
                             ),
                             h(StuckCard, { stuck: state?.stuck ?? null }))));
             };
-    
+
             return renderPanel(props, sessionId, state, failure);
         }
-    
+
         // ── 渲染兜底 ────────────────────────────────────────────────────────────
         //
         // 面板吃的是**宿主给的 JSON**，字段形状不受我们控制：契约可能是字符串、
@@ -6370,7 +6370,7 @@ window.__ModuleLoader__.load({
                     style: { ...cardTitleStyle, color: 'var(--dsw-alias-state-error-primary)' },
                 }, `面板渲染失败：${message}`),
                 h('div', { style: noteStyle }, '把这条消息发给模型即可定位。')));
-    
+
         return function GoalPanelWithFallback(props) {
             try {
                 return GoalPanel(props);
@@ -6379,7 +6379,7 @@ window.__ModuleLoader__.load({
             }
         };
     }
-    
+
     /**
      * 建「输入框上方的目标横幅」组件（React 由宿主模块表提供，不额外安装）。
      *
@@ -6435,7 +6435,7 @@ window.__ModuleLoader__.load({
             locale: GOAL_TAB_ID,
             label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
         }, createGoalPanel(React)));
-    
+
         // ★ 输入框上方那一行里的「同步目标」按钮（conversation.input.dock、order=9）。
         //   会话级开关：点了这个会话才把看板目标同步到 DSH 原生目标，不点就不同步。
         //   order=9 → 排在原生目标横幅（goal，order=10）**正上方**，紧贴着它。
@@ -6460,8 +6460,8 @@ window.__ModuleLoader__.load({
         //   ★ 跨会话的全局视野改由页签里的「其他会话的欠账」折叠区承担。
         return true;
     }
-    
-    
+
+
 
     return {
       inject: ['slots', 'locale'],

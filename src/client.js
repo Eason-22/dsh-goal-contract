@@ -4848,23 +4848,7 @@ export function createStuckCardSection(React) {
                     }),
                     h('span', {}, '启用'))),
             h('div', { style: labelStyle },
-                '同一个问题反复没进展就算「卡住」，卡住后强制换做法 —— 这条防的是「换个参数再试一次」。'),
-            // ★★ 2026-11-07 用户要求：「加上轮次跨轮和同轮的定义」。
-            //   两个判据管的是**不同病**，不写清楚用户没法判断该调哪个。
-            h('div', {
-                'data-role': 'stuck-definitions',
-                style: {
-                    display: 'grid',
-                    gap: '2px',
-                    fontSize: '11px',
-                    lineHeight: '16px',
-                    color: 'var(--dsw-alias-label-tertiary)',
-                },
-            },
-                h('span', { key: 'cross' },
-                    '· 跨轮：一次修复交回后没通过（或审核打回），再修一轮 —— 按「轮」数，默认 3 轮。'),
-                h('span', { key: 'same' },
-                    '· 同轮：同一次修复里**原地重试**同一个错误（没换思路）—— 按「次」数，默认 6 次。')),
+                '同一个问题反复没进展就触发「拦截」，拦截后强制换做法 —— 这条防的是「换个参数再试一次」。'),
             // ★ 轮数改成**下拉框**（用户原话：「我要的是下拉框，现在是填空框且没有默认值，下拉框除了1到10」）。
             h('div', {
                 style: {
@@ -4875,7 +4859,7 @@ export function createStuckCardSection(React) {
                     opacity: enabled ? '1' : '0.5',
                 },
             },
-                h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算卡住'),
+                h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算拦截'),
                 h('select', {
                     id: 'gb-stuck-threshold',
                     'data-role': 'stuck-threshold',
@@ -4886,9 +4870,17 @@ export function createStuckCardSection(React) {
                 },
                     ...Array.from({ length: 10 }, (_, index) => String(index + 1)).map((value) =>
                         h('option', { key: value, value }, `${value} 轮`))),
-                h('span', { style: labelStyle }, '（默认 2 轮）')),
+                h('span', { style: labelStyle }, '（默认 3 轮）'),
+            h('div', {
+                'data-role': 'stuck-round-definition',
+                style: {
+                    fontSize: '11px',
+                    lineHeight: '16px',
+                    color: 'var(--dsw-alias-label-tertiary)',
+                },
+            }, '· 什么算一轮：一次修复交回后没通过（或审核打回），再修一轮算一轮。')),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                h('label', { style: labelStyle, for: 'gb-stuck-action' }, '卡住后做什么'),
+                h('label', { style: labelStyle, for: 'gb-stuck-action' }, '拦截后做什么'),
                 h('select', {
                     id: 'gb-stuck-action',
                     'data-role': 'stuck-action',
@@ -4913,7 +4905,7 @@ export function createStuckCardSection(React) {
                     color: 'var(--dsw-alias-label-tertiary)',
                 },
             },
-                h('span', { key: 'a' }, '· 只汇报：停下来告诉你在哪一步卡住，不再自己试。'),
+                h('span', { key: 'a' }, '· 只汇报：停下来告诉你在哪一步被拦截，不再自己试。'),
                 h('span', { key: 'b' }, '· 调研后执行：先查资料（至少 3 份），按调研结果交叉对比后自己动手改。'),
                 h('span', { key: 'c' }, '· 调研后汇报：同上，但先把调研结论汇报给你，再动手。')),
             // ★★ 2026-11-07 新增：**同回合内**判据（专治「一个回合里原地重试几十次」）。
@@ -4942,7 +4934,15 @@ export function createStuckCardSection(React) {
                 },
                     ...Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) =>
                         h('option', { key: value, value }, `${value} 次`))),
-                h('span', { style: labelStyle }, '次算卡住（默认 6 次，不管跨不跨轮）')),
+                h('span', { style: labelStyle }, '次触发拦截（默认 6 次）'),
+            h('div', {
+                'data-role': 'stuck-failure-definition',
+                style: {
+                    fontSize: '11px',
+                    lineHeight: '16px',
+                    color: 'var(--dsw-alias-label-tertiary)',
+                },
+            }, '· 什么算失败：同一次修复里原地重试同一个错误（没换思路）算一次。')),
             h('div', {
                 style: {
                     display: 'flex',
@@ -4952,7 +4952,7 @@ export function createStuckCardSection(React) {
                     opacity: enabled ? '1' : '0.5',
                 },
             },
-                h('label', { style: labelStyle, for: 'gb-stuck-same-turn-action' }, '卡住后做什么'),
+                h('label', { style: labelStyle, for: 'gb-stuck-same-turn-action' }, '拦截后做什么'),
                 h('select', {
                     id: 'gb-stuck-same-turn-action',
                     'data-role': 'stuck-same-turn-action',
