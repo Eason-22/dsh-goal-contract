@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { apply } from '../src/index.js';
 
@@ -232,4 +233,260 @@ test('★ t36 反证：同一动作只有 2 次（不足阈值 3）→ 不命中
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+// ── t39 全仓接线（把 t36 的单模块检查推广到 src 下每个模块）─────────────────
+/** 读 src 下全部模块（文件名 → 源码文本）。 */
+function readSrcModules() {
+    const dir = fileURLToPath(new URL('../src/', import.meta.url));
+    const out = new Map();
+    for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.js')) continue;
+        out.set(name, fs.readFileSync(path.join(dir, name), 'utf8'));
+    }
+    return out;
+}
+
+/**
+ * 每个模块导出哪些名字（`export function` / `export const` / `export class` / `export {…}` / `export async function`）。
+ *
+ * @param {string} text 源码。
+ * @returns {string[]} 导出名（去重）。
+ */
+function exportsOf(text) {
+    const names = new Set();
+    for (const match of text.matchAll(/export\s+(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gu)) {
+        names.add(match[1]);
+    }
+    for (const match of text.matchAll(/export\s*\{([^}]*)\}/gu)) {
+        for (const part of String(match[1]).split(',')) {
+            const name = part.split(' as ').pop().trim();
+            if (name !== '') names.add(name);
+        }
+    }
+    return [...names];
+}
+
+/**
+ * 一个模块里「从别的模块 import 进来的名字」（只认相对路径 `./x.js`）。
+ *
+ * @param {string} text 源码。
+ * @returns {Set<string>} 导入名集合。
+ */
+function importedNamesOf(text) {
+    const names = new Set();
+    for (const match of text.matchAll(/import\s+([^;]+?)\s+from\s+'(\.\/[^']+)'/gu)) {
+        const clause = String(match[1]);
+        const braced = /\{([^}]*)\}/u.exec(clause);
+        if (braced) {
+            for (const part of String(braced[1]).split(',')) {
+                const name = part.split(' as ')[0].trim();
+                if (name !== '') names.add(name);
+            }
+        }
+        const dflt = clause.replace(/\{[^}]*\}/u, '').replace(/,/gu, ' ').trim();
+        if (/^[A-Za-z_$][\w$]*$/u.test(dflt)) names.add(dflt);
+    }
+    return names;
+}
+
+/**
+ * 本模块里「自己定义」的名字（函数 / 常量 / 类 / 形参 / 导入）：用于排除本地名字。
+ *
+ * @param {string} text 源码。
+ * @returns {Set<string>} 本地名字集合。
+ */
+function localNamesOf(text) {
+    const names = new Set();
+    for (const match of text.matchAll(/(?:^|[^\w$.])(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gu)) {
+        names.add(match[1]);
+    }
+    for (const match of text.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/gu)) {
+        names.add(match[1]);
+    }
+    for (const match of text.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}/gu)) {
+        for (const part of String(match[1]).split(',')) {
+            const name = part.split(':').pop().trim();
+            if (name !== '') names.add(name);
+        }
+    }
+    return names;
+}
+
+/**
+ * 把注释与**字符串字面量**抹成空格（保留换行，行号不变）。
+ *
+ * ★ 为什么必须抹：本仓有两类东西会骗过朴素的文本扫描 ——
+ *   ① import 名单里夹着 `// ★★ t30：…` 这种注释（注释被当成名字的一部分，真名字反而认不出）；
+ *   ② `src/client.js` 里有**代码模板字符串**（`'      apply(ctx) {'`），
+ *      里面那些 `xxx(` 根本不是调用，扫到就是假红。
+ *   两条都是我在写这条守卫时实测撞上的假阳性 —— 记在这里，别再加回来。
+ *
+ * @param {string} text 源码。
+ * @returns {string} 抹掉注释与字符串后的源码（等长、行数不变）。
+ */
+function stripNoise(text) {
+    const chars = [...text];
+    const blank = (from, to) => {
+        for (let i = from; i < to && i < chars.length; i += 1) {
+            if (chars[i] !== '\n' && chars[i] !== '\r') chars[i] = ' ';
+        }
+    };
+    let i = 0;
+    while (i < chars.length) {
+        const ch = chars[i];
+        const next = chars[i + 1];
+        if (ch === '/' && next === '/') {
+            const end = text.indexOf('\n', i);
+            blank(i, end < 0 ? chars.length : end);
+            i = end < 0 ? chars.length : end;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            const end = text.indexOf('*/', i + 2);
+            blank(i, end < 0 ? chars.length : end + 2);
+            i = end < 0 ? chars.length : end + 2;
+            continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+            let j = i + 1;
+            while (j < chars.length) {
+                if (chars[j] === '\\') { j += 2; continue; }
+                if (chars[j] === ch) break;
+                j += 1;
+            }
+            blank(i + 1, j);
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+    return chars.join('');
+}
+
+/**
+ * 只抹**注释**（字符串原样保留）—— 用来读 import 路径、导出名。
+ *
+ * ★ 为什么不能连字符串一起抹：`from './ledger.js'` 里的路径**就是字符串**，
+ *   抹掉之后 import 一条都读不出来，整条守卫会变成「所有名字都缺导入」的假红（实测撞过）。
+ *
+ * @param {string} text 源码。
+ * @returns {string} 去掉注释的源码（等长、行数不变）。
+ */
+function stripComments(text) {
+    const chars = [...text];
+    const blank = (from, to) => {
+        for (let i = from; i < to && i < chars.length; i += 1) {
+            if (chars[i] !== '\n' && chars[i] !== '\r') chars[i] = ' ';
+        }
+    };
+    let i = 0;
+    while (i < chars.length) {
+        const ch = chars[i];
+        const next = chars[i + 1];
+        if (ch === '/' && next === '/') {
+            const end = text.indexOf('\n', i);
+            blank(i, end < 0 ? chars.length : end);
+            i = end < 0 ? chars.length : end;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            const end = text.indexOf('*/', i + 2);
+            blank(i, end < 0 ? chars.length : end + 2);
+            i = end < 0 ? chars.length : end + 2;
+            continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+            let j = i + 1;
+            while (j < chars.length) {
+                if (chars[j] === '\\') { j += 2; continue; }
+                if (chars[j] === ch) break;
+                j += 1;
+            }
+            i = j + 1;   // ★ 字符串**跳过不抹**
+            continue;
+        }
+        i += 1;
+    }
+    return chars.join('');
+}
+
+/**
+ * ★★ t39：**全仓接线完整性**检查（纯函数，源码文本进、违规列表出）。
+ *
+ * 判据：某个名字**是别的模块导出的**，本模块**真的调用了它**（`name(`），
+ *   可本模块既没 import 它、也没自己定义它 → 运行时会抛 `ReferenceError`。
+ *
+ * ★ 为什么要有这一条：2026-11-09 `detectRepetition` 就是这样死的 ——
+ *   `stuck.js` 好好导出着，`index.js` 也在调，只是**导入语句里漏了它**，
+ *   而异常又被 catch 吞成「本轮按未触发处理」。**纯函数单测全绿，功能是死的。**
+ *
+ * @param {Map<string, string>} modules 文件名 → 源码。
+ * @returns {{file: string, line: number, name: string, owner: string}[]} 违规清单。
+ */
+function checkRepoWiring(modules) {
+    const noiseFree = new Map();      // 注释 + 字符串都抹掉 → 用来找**调用点**
+    const commentFree = new Map();    // 只抹注释、**保留字符串** → 用来读 import 路径与导出名
+    for (const [file, text] of modules) {
+        noiseFree.set(file, stripNoise(text));
+        commentFree.set(file, stripComments(text));
+    }
+
+    const owners = new Map();   // 导出名 → 提供它的文件（可能多个）
+    for (const [file, text] of commentFree) {
+        for (const name of exportsOf(text)) {
+            const list = owners.get(name) ?? [];
+            list.push(file);
+            owners.set(name, list);
+        }
+    }
+
+    const violations = [];
+    for (const [file, text] of noiseFree) {
+        const imported = importedNamesOf(commentFree.get(file) ?? '');
+        const local = localNamesOf(commentFree.get(file) ?? '');
+        const lines = text.split(/\r?\n/u);
+        lines.forEach((line, index) => {
+            for (const match of line.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/gu)) {
+                const name = match[1];
+                if (!owners.has(name)) continue;                      // 不是别处导出的
+                if (owners.get(name).includes(file)) continue;        // 本模块自己导出的（自用合法）
+                if (imported.has(name) || local.has(name)) continue;  // 已导入 / 本地定义
+                violations.push({ file, line: index + 1, name, owner: owners.get(name).join(', ') });
+            }
+        });
+    }
+    return violations;
+}
+
+test('★★ t39 全仓接线：调用了别的模块导出的名字，就必须真的 import 进来', async () => {
+    const modules = readSrcModules();
+    assert.ok(modules.size >= 10, `★ 至少要扫到 10 个模块，实际 ${modules.size}`);
+    const violations = checkRepoWiring(modules);
+    const text = violations.map((v) => `${v.file}:${v.line} 调用了 ${v.name}（由 ${v.owner} 导出）但没导入`);
+    assert.deepEqual(text, [],
+        `★★ 接线断裂 ${text.length} 处（运行时会 ReferenceError，再被 catch 吞掉）：\n` + text.join('\n'));
+});
+
+test('★★ t39 全仓接线复现：把 detectRepetition 从 index.js 的导入里删掉 → 必须红并点名', async () => {
+    const modules = readSrcModules();
+    const indexSrc = modules.get('index.js');
+    assert.ok(indexSrc, '★ 必须能读到 src/index.js');
+    assert.ok(/import\s*\{[^}]*detectRepetition/u.test(indexSrc), '★ 前提：它本来是在导入名单里的');
+
+    // ★ 只改**内存里的文本**，一个字节都不写盘（本单不改任何 src 文件）。
+    const broken = indexSrc.replace(/(import\s*\{[^}]*?)\bdetectRepetition\s*,\s*/u, '$1');
+    assert.notEqual(broken, indexSrc, '★ 反证必须真的改动到导入语句');
+    const mutated = new Map(modules);
+    mutated.set('index.js', broken);
+
+    const violations = checkRepoWiring(mutated);
+    const hit = violations.filter((item) => item.file === 'index.js' && item.name === 'detectRepetition');
+    assert.ok(hit.length >= 1, '★★ 删掉导入后必须报出 detectRepetition 的接线断裂（这就是 2026-11-09 那个 bug）');
+    assert.ok(hit[0].line > 0, '★ 必须点名行号');
+    assert.ok(hit[0].owner.includes('stuck.js'), '★ 必须点名是谁导出的');
+
+    // ★ 恢复原文 → 违规必须消失（证明报的是这次的改动，不是永远在报）
+    const restored = checkRepoWiring(modules);
+    assert.equal(restored.filter((item) => item.name === 'detectRepetition').length, 0, '★ 恢复后必须干净');
 });

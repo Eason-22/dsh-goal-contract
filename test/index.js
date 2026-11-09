@@ -92,6 +92,8 @@ import './collectors.test.mjs';
 import './member-tools.test.mjs';
 import './agentdriven-scope.test.mjs';
 import './evidence-matching.test.mjs';
+// ★★ t39：schema 漂移的全工具守卫（产出侧字段 ⊆ output.schema 声明）。
+import './output-schema-drift.test.mjs';
 import './acceptance-write.test.mjs';
 // A5：证据命令的 cwd 必须优先取会话工作区（真机上拿到的是 .dsh/profiles/desktop）。
 import './accept-evidence-cwd.test.mjs';
