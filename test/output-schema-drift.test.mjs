@@ -157,12 +157,11 @@ function cleanLedger() {
  *   它只允许**变短**，永远没法拿来藏新的漂移。
  */
 const KNOWN_DRIFT = Object.freeze([
-    {
-        tool: 'goal_history',
-        pattern: /contract: 应该是对象/u,
-        why: '空账本时产出 contract: null，而 schema 声明 contract 是 object（P0：新会话第一次调 goal_history 会被宿主拒绝）',
-        fixHint: '产出侧返回 {} 或 schema 改 oneOf [object, null]',
-    },
+    // ★★ t40：原本这里压着 `goal_history` 那条（空账本返回 contract: null）。
+    //   它已经被修掉了（空账本现在返回 `{}`），按设计**必须从白名单删掉**——
+    //   留着的话，下面「白名单必须过期」那条用例会当场红。
+    //   ★ 以后再有已知但暂不修的漂移，往这个数组里加**具体到工具 + 报错摘要**的条目，
+    //   并同时确认「过期断言」能因为它被修好而红。
 ]);
 
 
@@ -296,4 +295,20 @@ test('★★ t39 全部工具都配了 output.schema（register 时否则会静�
     } finally {
         fs.rmSync(workspace, { recursive: true, force: true });
     }
+});
+
+
+test('★★ t40 空账本命中：新会话还没有任何契约记录时，goal_history 的返回值必须过 schema', async () => {
+    // ★ 这条就是 2026-11-09 真机事故的复现路径：新会话第一次调 goal_history。
+    const tools = allTools();
+    const tool = tools.find((item) => item.name === 'goal_history');
+    assert.ok(tool, '★ 必须能拿到 goal_history');
+    const value = await tool.execute({}, EXEC);
+    assert.equal(value.ok, true, '★ 空账本也要正常返回（不是报错）');
+    assert.equal(value.count, 0, '★ 空账本 count=0');
+    assert.equal(typeof value.contract, 'object', '★★ contract 必须是对象（不能是 null —— 那会被宿主判 invalid output）');
+    assert.notEqual(value.contract, null, '★★ 不许再返回 null');
+    assert.deepEqual({ ...value.contract }, {}, '★ 空契约就是 {}');
+    // ★ 判定的最终依据仍是「过得了自己的 schema」
+    assertMatchesSchema(value, tool.output.schema, 'value');
 });

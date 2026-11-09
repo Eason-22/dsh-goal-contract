@@ -2398,7 +2398,15 @@ downgradeApproved = null,
                 goalId,
                 count: 0,
                 entries: [],
-                contract: null,
+                // ★★ t40（P0 真机事故）：这里原来返回 `null`，而 `GOAL_TOOL_OUTPUT` 声明的是
+                //   `contract: { type: 'object' }` —— 严格 schema（additionalProperties: false）下，
+                //   **新会话第一次调 goal_history 就被宿主判 invalid output**（整只工具报废）。
+                //   ★ 修法选「返回 `{}`」而不是「schema 允许 null」：
+                //     宿主的 schema 校验器**只支持单 type**，`type: ['object', 'null']` 会被直接拒
+                //     （见本文件头部的宿主契约说明），所以那条路根本走不通。
+                //   ★ 语义不变：所有消费方都是 `contract?.objective` 这种可选链，`{}` 与 `null` 等价；
+                //     `contractIsEmpty({})` 仍然是 true（空契约就是空契约）。
+                contract: {},
                 acceptance: [],
                 acceptanceSummary,
                 waived: [],
