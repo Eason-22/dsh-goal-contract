@@ -60,6 +60,8 @@ import './debt-id.test.mjs';
 import './temp-file-gone.test.mjs';
 // P0-3a：amend 换契约后，旧 ✅ 不许按序号继承。
 import './acceptance-reset.test.mjs';
+// P0-5：目标变更闸在重启后不许锁死会话。
+import './gate-after-restart.test.mjs';
 // 上架通用性（契约第⑧条）：源码零生态名、依赖零他人插件、多端两半都在。
 import './universality.test.mjs';
 import './fallback-schema.test.mjs';

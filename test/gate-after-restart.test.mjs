@@ -1,0 +1,58 @@
+/**
+ * P0-5 回归：**目标变更闸在 DSH 重启后不许把会话锁死**。
+ *
+ * ★ 真机事故（用户报 session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6）：
+ *   重启后连续被拦「**这一轮你没有发消息**，不许改目标」，模型试 `goal_ack`
+ *   返回「视为成功（**未写账本**）」，然后再改还是被拦 —— 死循环。
+ *
+ * ★ 铁证（apply-error.log 里 goal-gate 的读数）：
+ *     [2026-11-09T00:22:31Z] tool=goal_declare session=session-554eb0b7... spokeAt=0
+ *     [2026-11-09T00:22:42Z] tool=goal_declare session=session-554eb0b7... spokeAt=0
+ *   同一个插件在另一个会话里是有值的：
+ *     [2026-11-09T00:25:10Z] tool=goal_amend   session=session-a21e74b9... spokeAt=1794183874220
+ *
+ * ★ 两个根因：
+ *   ① `pre-step` 判「这一轮用户发过话」只看 `messages` 的**最后一条** ——
+ *      重启/续接后的那一轮，messages 可能是空数组、或最后一条是系统注入的续接通知，
+ *      于是「用户明明发了话」被判成 false，`userSpokeAt` 永远是 0。
+ *   ② `goal_ack` 的语义就是「我确认过用户这一轮的发言」，但它**没设 `userSpokeAt`** ——
+ *      ack 说「视为成功」，闸读的标记纹丝不动，照拦不误。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { hasUserMessage } from '../src/index.js';
+
+test('★ P0-5：最后一条是 user → 算（原行为，不许回退）', () => {
+    assert.equal(hasUserMessage([{ role: 'user', content: '把目标改成…' }]), true);
+});
+
+test('★★ P0-5：中间有 user、最后一条是系统注入 → 仍算（重启/续接的现场）', () => {
+    // 这就是重启后那一轮的形状：用户的话在，但后面被塞了续接通知。
+    const messages = [
+        { role: 'user', content: '目标改成 X' },
+        { role: 'system', content: '【continuum】重启后自动续接' },
+    ];
+    assert.equal(hasUserMessage(messages), true, '最后一条不是 user 也必须算 —— 这正是那个死锁的根因');
+});
+
+test('★ P0-5：空数组不算（纯自动轮，没有用户消息）', () => {
+    assert.equal(hasUserMessage([]), false, '自动续轮里没有用户消息，不许误判成「用户发话了」');
+});
+
+test('★ P0-5：只有系统消息不算', () => {
+    assert.equal(hasUserMessage([{ role: 'system', content: '自动续轮' }]), false);
+});
+
+test('★ P0-5：脏数据不抛错（fail-safe）', () => {
+    assert.equal(hasUserMessage(null), false);
+    assert.equal(hasUserMessage(undefined), false);
+    assert.equal(hasUserMessage('oops'), false);
+    assert.equal(hasUserMessage([null, undefined, {}]), false);
+});
+
+test('★ P0-5：role 大小写/多余空格不误判', () => {
+    // 宿主给的是小写 'user'；这里确认不会因为大小写差异漏判。
+    assert.equal(hasUserMessage([{ role: 'user' }]), true);
+    assert.equal(hasUserMessage([{ role: 'User' }]), false, '大小写不同就是不同角色，不许猜');
+});

@@ -2799,7 +2799,11 @@ const stuckFiredIn = new Map();
                         //   在这里扫模型输出是扫一个永远空的数组（2026-11-06 cordis_inspect 查证）。
                         //   这里只保留两件仍然成立的事：重建「用户发过话」+ 对账提醒。
                         const lastMessage = decision.messages[decision.messages.length - 1];
-                        const isUserTurn = String(lastMessage?.role ?? '') === 'user';
+                        // ★ 2026-11-10 修 P0-5（真机取证：session-554eb0b7 的 goal-gate 两次都是 spokeAt=0）：
+                        //   原来只看最后一条是不是 user。但重启/续接后的那一轮，messages 可能是空数组、
+                        //   或最后一条是系统注入的续接通知 —— 于是「用户明明发了话」被判 false，
+                        //   userSpokeAt 永远是 0，改目标永远被拦。改成：本轮上下文里出现过任何 user 就算。
+                        const isUserTurn = hasUserMessage(decision.messages);
                         if (isUserTurn) {
                             userSpokeAt.set(sessionId, Date.now());
                             pendingContractCheck.set(sessionId, Date.now());
@@ -3193,6 +3197,19 @@ const stuckFiredIn = new Map();
         // ★ 只记路径，**不留参数全文**。
         try {
             ctx.on('tools/pre-execute', async (execution, next) => {
+                // ★★ 2026-11-10 修 P0-5（用户报 session-554eb0b7：ack 完改目标还是被拦）：
+                //   `goal_ack` 的语义就是「我确认过这一轮用户的发言」，它本身就证明用户发过话。
+                //   但原来它只清 pendingContractCheck、**没设 userSpokeAt** ——
+                //   于是模型照做了 ack（还回「视为成功」），闸读的标记纹丝不动，照拦不误，死循环。
+                try {
+                    const ackTool = String(execution?.name ?? execution?.tool ?? '').trim();
+                    if (ackTool === 'goal_ack') {
+                        const ackSession = sessionIdOf(execution);
+                        if (ackSession !== '') userSpokeAt.set(ackSession, Date.now());
+                    }
+                } catch (error) {
+                    logger.debug?.(`[${name}] ack 回写「用户发话」失败: ${error?.message ?? error}`);
+                }
                 // ── ★ 目标变更硬闸（2026-11-06 用户口径）─────────────────────────
                 //
                 // 用户原话：「每次我发消息都要用闸来拦你，但是**是闸来问你，而不是你来问我**；
@@ -3758,4 +3775,21 @@ const stuckFiredIn = new Map();
     else logger.warn?.(message);
     throw err;
   }
+}
+
+/**
+ * 本轮上下文里有没有「用户发来的消息」。
+ *
+ * ★ 2026-11-10 修 P0-5 时抽出来的：原来写在 pre-step 里用 `messages[messages.length-1]`，
+ *   **只看最后一条**。真机取证（session-554eb0b7 的 goal-gate 日志两次都是 spokeAt=0）：
+ *   重启/续接后的那一轮，messages 可能是空数组、或最后一条是系统注入的续接通知，
+ *   于是「用户明明发了话」被判成 false → `userSpokeAt` 永远是 0 → 改目标永远被拦。
+ *   现在只要**出现过任何一条 user 消息**就算。
+ *
+ * @param {any[]} messages pre-step 的 decision.messages（类型是 UserMessage[]）。
+ * @returns {boolean}
+ */
+export function hasUserMessage(messages) {
+    if (!Array.isArray(messages)) return false;
+    return messages.some((message) => String(message?.role ?? '') === 'user');
 }
