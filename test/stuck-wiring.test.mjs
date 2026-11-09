@@ -148,3 +148,88 @@ test('★ 不误报：问题换过就不算连续（A 轮、B 轮、A 轮 → �
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+
+// ── t36：堵住「函数测了、接线没测」的那条缝 ─────────────────────────────
+/** 把 src/index.js 里 stuck.js 的导入名单 / 真被调用的名字 / stuck.js 的导出名单都抠出来。 */
+function stuckWiring() {
+    const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+    const importLine = src.split(/\r?\n/u).find((line) => line.includes("from './stuck.js'")) ?? '';
+    const body = importLine.replace(/^.*?\{/u, '').replace(/\}.*$/u, '');
+    const imported = body.split(',').map((item) => item.trim()).filter((item) => item !== '');
+    const stuckSrc = fs.readFileSync(new URL('../src/stuck.js', import.meta.url), 'utf8');
+    const exported = [...stuckSrc.matchAll(/export function ([A-Za-z_$][\w$]*)/gu)].map((m) => m[1]);
+    const mustImport = exported.filter((name) => new RegExp('(?<![.\\w$])' + name + '\\s*\\(', 'u').test(src));
+    return { src, importLine, imported, exported, mustImport };
+}
+
+test('★★ t36 接线完整性：stuck.js 导出的、index.js 真调用到的名字，必须全在导入名单里', async () => {
+    const { importLine, imported, mustImport } = stuckWiring();
+    assert.notEqual(importLine, '', '★ 必须能找到 stuck.js 的导入行');
+    assert.ok(mustImport.length > 0, '★ 至少该真的用到 stuck.js 里的某些函数');
+    for (const name of mustImport) {
+        assert.equal(imported.includes(name), true,
+            '★★ index.js 调用了 stuck.js 导出的 ' + name + ' 却没 import ——'
+            + ' 运行时会抛 ReferenceError，再被 catch 吞成「本轮按未触发处理」'
+            + '（2026-11-09 真机实锤：detectRepetition is not defined）。导入行：' + importLine.trim());
+    }
+    assert.equal(imported.includes('detectRepetition'), true, '★★ detectRepetition 必须在导入名单里');
+});
+
+/** 铺「同一签名连续 N 次」的账本 action 历史（真机形状：{ "<goalId>": [条目…] }）。 */
+function seedActions(dir, sessionId, times) {
+    const action = (turn) => ({
+        goalId: sessionId,
+        revision: 0,
+        at: Date.now() + turn,
+        kind: 'action',
+        from: null,
+        to: null,
+        reason: 'write → ok',
+        by: 'model',
+        turn,
+        tools: ['write'],
+    });
+    const list = Array.from({ length: times }, (_, i) => action(i + 1));
+    fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({ [sessionId]: list }), 'utf8');
+}
+
+test('★★ t36 行为：同一动作连续 3 次 → 重复判据真的命中（注入提醒 + 记欠账）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-rep-'));
+    try {
+        const sessionId = 's-rep-e2e';
+        seedActions(dir, sessionId, 3);
+        const { ctx, handlers } = makeCtx();
+        const service = apply(ctx, { stateDir: dir, stuck: { enabled: true, threshold: 9, action: 'research' } });
+        const pre = handlers.get('agent/pre-step');
+        const out = await pre(prePayload(sessionId, 4), async () => userDecision());
+        const injected = (out.messages ?? []).slice(1).map((m) => String(m?.content?.[0]?.text ?? '')).join('\n');
+        assert.ok(injected.includes('【轮次控制】'),
+            '★★ 重复判据必须真的命中并注入提醒（被 catch 吞掉时这里是空的）。实际注入：' + injected.slice(0, 160));
+        const debts = await service.debts.list(sessionId);
+        const repDebts = debts.filter((debt) => String(debt.content ?? '').includes('同一个动作'));
+        assert.equal(repDebts.length, 1, '★★ 命中时必须记一条「同一个动作重复」的欠账（不是只喊一句）');
+        assert.match(String(repDebts[0].content), /write/u, '★ 欠账里要点名是哪个签名');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★ t36 反证：同一动作只有 2 次（不足阈值 3）→ 不命中、不记欠账', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-rep-under-'));
+    try {
+        const sessionId = 's-rep-under';
+        seedActions(dir, sessionId, 2);
+        const { ctx, handlers } = makeCtx();
+        const service = apply(ctx, { stateDir: dir, stuck: { enabled: true, threshold: 9, action: 'research' } });
+        const pre = handlers.get('agent/pre-step');
+        const out = await pre(prePayload(sessionId, 3), async () => userDecision());
+        const injected = (out.messages ?? []).slice(1).map((m) => String(m?.content?.[0]?.text ?? '')).join('\n');
+        assert.equal(injected.includes('【轮次控制】'), false, '★ 不足 3 次不许命中');
+        const debts = await service.debts.list(sessionId);
+        assert.equal(debts.filter((debt) => String(debt.content ?? '').includes('同一个动作')).length, 0,
+            '★ 不足 3 次不许记欠账');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

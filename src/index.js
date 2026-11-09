@@ -41,7 +41,10 @@ import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules
 // ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
 import { canUseGoalTools, ACK_TOOL_NAMES, SETTLE_TOOL_NAMES } from './rules.js';
 // ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
-import { detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction } from './stuck.js';
+// ★★ t36：`detectRepetition` 以前**漏在这个导入里** —— 调用处抛 ReferenceError，
+//   又被外层 catch 吞成「本轮按未触发处理」，于是「同一动作反复做 → 强制提醒」
+//   在真机上**从未生效**（2026-11-09 日志实锤：detectRepetition is not defined）。
+import { detectRepetition, detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction } from './stuck.js';
 import {
     DECISION_NATIVE_GOAL_DEGRADED,
     DECISION_NATIVE_GOAL_MISMATCH,
@@ -3301,7 +3304,15 @@ const stuckFiredIn = new Map();
                             .filter((entry) => String(entry?.kind ?? '') === 'action')
                             .map((entry) => ({ turn: entry?.turn, tools: entry?.tools }))
                             .slice(-10);
-                        const rep = detectRepetition(recentActions, { threshold: 3, window: 10 });
+                        // ★★ t36：**这一层必须自己 catch**。以前它被最外层一并吞成「未触发」，
+                        //   连错误原文都没有 —— 正是「吞异常而不区分」让这条缝活了下来。
+                        let rep = { hit: false };
+                        try {
+                            rep = detectRepetition(recentActions, { threshold: 3, window: 10 });
+                        } catch (error) {
+                            // 行为不变（仍按未触发处理），但**日志必须说明这是缺陷、并带错误原文**。
+                            logger.warn?.(`[${name}] 重复动作判据**抛错**（本轮按未触发处理，但这是缺陷，不是正常未触发）：${error?.message ?? error}`);
+                        }
                         if (rep.hit === true) {
                             // 同一个签名只触发一次（跟跨轮判据同一个防刷屏机制）
                             const firedKey = `rep:${rep.signature}`;
@@ -3327,7 +3338,7 @@ const stuckFiredIn = new Map();
                     }
 
                     } catch (error) {
-                        logger.warn?.(`[${name}] 轮次控制判定失败（本轮按未触发处理）：${error?.message ?? error}`);
+                        logger.warn?.(`[${name}] 轮次控制判定**抛错**（本轮按未触发处理；正常「未触发」不会走到这条日志）：${error?.message ?? error}`);
                     }
                     // ★ 上一轮的**工具失败简报**（新口径：工具失败不进账本，只点名）。
                     const toolBrief = pendingBriefs.get(sessionId) ?? '';
