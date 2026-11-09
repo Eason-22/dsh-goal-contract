@@ -1170,13 +1170,34 @@ export function buildGoalToolDefinitions({
         //   不写账本是对的：没有 from/to 的 ack 记录会让归约多出一条无意义的空契约。
         const current = await ledger.read(goalId);
         if (!current) {
+            // ★ 2026-11-10 修 P0-5（验收员点名「ack 真写账本」）：
+            //   原来这里直接返回「视为成功（**未写账本**）」——契约语义上没错（避免空契约记录），
+            //   但真机后果是：账本里一个字都没有，事后既查不到「它到底对账过没有」，
+            //   也没法把它当「这一轮用户发过话」的证据。现在补一条**只记事实、不带契约**的 ack。
+            let appended = null;
+            try {
+                appended = await ledger.append({
+                    goalId,
+                    revision: await ledger.currentRevision(goalId),
+                    at: now(),
+                    kind: 'ack',
+                    from: null,
+                    to: null,
+                    reason,
+                    by: 'model',
+                });
+            } catch (error) {
+                // 落盘失败不许让 ack 本身失败（否则又是个「点了没反应」的死锁）。
+                logger?.warn?.(`[dsh-goal-guard] 无契约时的 ack 留痕失败（不影响本次成功）: ${error?.message ?? error}`);
+            }
             return {
                 ok: true,
                 status: 'ok',
                 goalId,
                 revision: await ledger.currentRevision(goalId),
                 kind: 'ack',
-                message: '这个会话本来就没有目标契约，所以不需要对账 —— 这次 goal_ack 视为成功（未写账本）。'
+                message: '这个会话本来就没有目标契约，所以不需要对账 —— 这次 goal_ack 视为成功'
+                    + (appended ? '，并已在账本里留了一条对账记录（不带契约，只证明「我对过账了」）。' : '（留痕失败，但不影响本次结果）。')
                     + '如果确实要立契约，再用 goal_declare。',
             };
         }

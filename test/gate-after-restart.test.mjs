@@ -22,6 +22,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { hasUserMessage, decideGoalChange } from '../src/index.js';
+import { buildGoalToolDefinitions } from '../src/tools.js';
+
+const EXEC = { agent: { session: { id: 'session-p05-0001' } } };
 
 test('★ P0-5：最后一条是 user → 算（原行为，不许回退）', () => {
     assert.equal(hasUserMessage([{ role: 'user', content: '把目标改成…' }]), true);
@@ -90,4 +93,29 @@ test('★ P0-5：ack 之后改目标要放行（ack 的语义就是「我确认�
     // 组合验证：ack 把 spokeThisTurn 置真之后，amend 不再被拦。
     const spokeAfterAck = true;
     assert.equal(decideGoalChange({ tool: 'goal_amend', spokeThisTurn: spokeAfterAck }), null);
+});
+
+test('★★ P0-5 ack 真写账本：没契约时 ack 也要在账本里留一条记录（验收员第二轮点名的）', async () => {
+    // ★ 原来这条分支直接返回「视为成功（**未写账本**）」—— 契约语义上没错，
+    //   但账本里一个字都没有，事后既查不到「它到底对账过没有」，
+    //   也没法把它当「这一轮用户发过话」的证据。现在必须真落一条 from/to 都为 null 的 ack。
+    const appended = [];
+    const ledger = {
+        read: async () => null,                      // ← 没契约（这正是出事的那种会话）
+        currentRevision: async () => 0,
+        append: async (entry) => { appended.push(entry); return entry; },
+        debts: async () => [],
+        allDebts: async () => [],
+        state: async () => ({ phase: 'active', activation: 'armed', revision: 0 }),
+    };
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_ack');
+    assert.ok(tool, 'goal_ack 必须注册');
+
+    const result = await tool.execute({ reason: '契约没变，这一轮只是问了个问题' }, EXEC);
+    assert.equal(result.ok, true);
+    assert.equal(appended.length, 1, 'ack 必须真写账本（不许再回「未写账本」）');
+    assert.equal(appended[0].kind, 'ack');
+    assert.equal(appended[0].from, null, '无契约时 from 为 null（不带契约，只记事实）');
+    assert.equal(appended[0].to, null, '无契约时 to 为 null（归约契约时会跳过它）');
+    assert.match(String(result.message), /留了一条对账记录/, '返回里要如实说已留痕');
 });
