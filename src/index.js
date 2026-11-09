@@ -3793,3 +3793,28 @@ export function hasUserMessage(messages) {
     if (!Array.isArray(messages)) return false;
     return messages.some((message) => String(message?.role ?? '') === 'user');
 }
+
+/**
+ * 目标变更闸的**纯判定**（抽出来是为了能单测「重启后还能不能改目标」）。
+ *
+ * ★ 2026-11-10 修 P0-5 时抽出：原来的判定写在 pre-execute 的事件回调闭包里，
+ *   直接读 `userSpokeAt` 这个内存 Map —— 重启即清空，于是「重启后能不能改目标」
+ *   这条最关键的结论**根本没法用测试钉住**（验收员第一轮拒的就是这点）。
+ *
+ * 返回 `null` = 放行；返回 `{kind:"deny", reason}` = 拦下。
+ *
+ * @param {{tool?: string, spokeThisTurn?: boolean, agentDriven?: boolean}} input
+ * @returns {null | {kind: string, reason: string}}
+ */
+export function decideGoalChange({ tool, spokeThisTurn, agentDriven } = {}) {
+    const name = String(tool ?? '').trim();
+    if (name !== 'goal_amend' && name !== 'goal_declare') return null;
+    if (spokeThisTurn === true) return null;
+    // 成员会话的授权来源是它接到的任务，不是「人说一句话」——不豁免会把它锁死。
+    if (agentDriven === true) return null;
+    return {
+        kind: 'deny',
+        reason: `目标变更被拦下：**这一轮你没有发消息**，不许改目标。`
+            + `想改的话，你说一句（比如「目标改成…」），我下一轮再动。`,
+    };
+}

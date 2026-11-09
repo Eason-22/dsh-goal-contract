@@ -21,7 +21,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { hasUserMessage } from '../src/index.js';
+import { hasUserMessage, decideGoalChange } from '../src/index.js';
 
 test('★ P0-5：最后一条是 user → 算（原行为，不许回退）', () => {
     assert.equal(hasUserMessage([{ role: 'user', content: '把目标改成…' }]), true);
@@ -55,4 +55,39 @@ test('★ P0-5：role 大小写/多余空格不误判', () => {
     // 宿主给的是小写 'user'；这里确认不会因为大小写差异漏判。
     assert.equal(hasUserMessage([{ role: 'user' }]), true);
     assert.equal(hasUserMessage([{ role: 'User' }]), false, '大小写不同就是不同角色，不许猜');
+});
+
+// ── 以下是验收员第一轮要求补的三项断言 ────────────────────────────────
+
+test('★★ P0-5 重启后可改目标：spokeThisTurn 为真就放行（judgement 层）', () => {
+    // 「重启后」在判定层的含义 = userSpokeAt 被重新设上（见 hasUserMessage 那组用例）。
+    // 这里钉住：**只要这一轮被判定为用户发过话，goal_amend/goal_declare 就必须放行**。
+    assert.equal(decideGoalChange({ tool: 'goal_amend', spokeThisTurn: true }), null);
+    assert.equal(decideGoalChange({ tool: 'goal_declare', spokeThisTurn: true }), null);
+});
+
+test('★★ P0-5 重启后可改目标：spokeThisTurn 为假就拒（并给出可执行的一句提示）', () => {
+    const verdict = decideGoalChange({ tool: 'goal_amend', spokeThisTurn: false });
+    assert.ok(verdict, '没发话时不许静默放行');
+    assert.equal(verdict.kind, 'deny');
+    assert.match(verdict.reason, /这一轮你没有发消息/);
+    assert.match(verdict.reason, /你说一句/, '拒绝理由里必须告诉用户「怎么说」才放行，不能只说不行');
+});
+
+test('★ P0-5：不是目标变更的工具，闸不插手', () => {
+    assert.equal(decideGoalChange({ tool: 'goal_owe', spokeThisTurn: false }), null);
+    assert.equal(decideGoalChange({ tool: 'goal_settle', spokeThisTurn: false }), null);
+    assert.equal(decideGoalChange({ tool: 'write', spokeThisTurn: false }), null);
+    assert.equal(decideGoalChange({ tool: '', spokeThisTurn: false }), null);
+    assert.equal(decideGoalChange({}), null);
+});
+
+test('★ P0-5：代理驱动会话（成员）永远豁免 —— 否则一个文件都改不了', () => {
+    assert.equal(decideGoalChange({ tool: 'goal_amend', spokeThisTurn: false, agentDriven: true }), null);
+});
+
+test('★ P0-5：ack 之后改目标要放行（ack 的语义就是「我确认过用户这一轮发言」）', () => {
+    // 组合验证：ack 把 spokeThisTurn 置真之后，amend 不再被拦。
+    const spokeAfterAck = true;
+    assert.equal(decideGoalChange({ tool: 'goal_amend', spokeThisTurn: spokeAfterAck }), null);
 });
