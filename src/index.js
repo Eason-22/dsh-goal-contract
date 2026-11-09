@@ -73,6 +73,13 @@ import {
     detectPromises,
     detectPromisesInMessages,
     promiseNoiseReport,
+    // ★★ t48：六道纯规则闸 + 「先提醒、后落账」用的待确认区。
+    //   命中但没过闸的候选**不进账本**，只进内存队列，下一轮 pre-step 注入一句
+    //   「疑似承诺（未入账）……」让主模型自己用 goal_owe 决定 —— 全程不调模型。
+    passesPromiseGates,
+    buildPromisePendingText,
+    agePromisePending,
+    pushPromisePending,
     extractTargetHints,
     normalizeAnchor,
     rankAnchorMatches,
@@ -2310,6 +2317,20 @@ const actionLandedAt = new Map();
 //   指纹变了才重新注入；「这一步没有欠账」**不消耗额度**。
 const briefedSessions = new Map();
 /**
+ * ★★ t48：**待确认区**（会话 → 命中但没过六道闸的疑似承诺）。
+ *
+ * 为什么要有它：用户原话「记录得非常没意义」—— 以前是「抓到就记账」，噪音直接进账本。
+ * 现在改成**先提醒、后落账**：命中但没全过闸的候选只进这个内存队列，下一轮
+ * pre-step 注入一句「疑似承诺（未入账）……如属实请用 goal_owe 记录，不实请忽略」。
+ *
+ * ★ 三条硬约束（用户批准的方案）：
+ *   1. **不写账本**：待确认区只在内存里，不新增任何 kind（避免 schema 漂移）；
+ *   2. **最多 3 条**：`PROMISE_PENDING_LIMIT`，多了只留最近的；
+ *   3. **会过期**：`agePromisePending` 每轮 +1，超过 3 轮没被确认就丢掉，不会无限累积。
+ * ★ 零额外模型调用：pre-step 本来就每轮在跑，这里只是多拼一段文字。
+ */
+const promisePending = new Map();
+/**
  * 同一批未清欠账**每几轮**重复提醒一次（2026-11-07 用户拍板方案 C）。
  *
  * ★ 为什么是 3：刚记下的欠账当轮就提醒过了；连着 3 轮还没清，说明真在拖或者忘了，
@@ -3342,6 +3363,13 @@ const stuckFiredIn = new Map();
                     }
                     // ★ 上一轮的**工具失败简报**（新口径：工具失败不进账本，只点名）。
                     const toolBrief = pendingBriefs.get(sessionId) ?? '';
+                    // ★★ t48：待确认区 —— 上一轮命中**但没过六道闸**的疑似承诺。
+                    //   这里只做三件事：每轮 +1 岁、过期的丢掉、剩下的拼成一段注入文字。
+                    //   ★ 不落账、不调模型、不新增 kind；主模型自己决定要不要 goal_owe。
+                    const promiseQueue = agePromisePending(promisePending.get(sessionId) ?? []);
+                    if (promiseQueue.length > 0) promisePending.set(sessionId, promiseQueue);
+                    else promisePending.delete(sessionId);
+                    const promiseTip = buildPromisePendingText(promiseQueue);
                     // ★★ t31（C1）：**拿不到 goal_settle 的成员不该被告知欠账清单** ——
                     //   它清不掉，只会一直看着一条永远挂着的尾巴（这也是「互相喂」的来源）。
                     //   ★ 口径同上：查不到 / 抛错 → 照旧注入。
@@ -3351,7 +3379,8 @@ const stuckFiredIn = new Map();
                     const canSettleNow = canUseGoalTools(serviceOf(ctx, 'tools'), settleToolExec, SETTLE_TOOL_NAMES);
                     const debtText = canSettleNow ? debtTextAll : '';
                     // ★ 四样都没有 → **什么都不做**（不消耗额度，也不动指纹）。
-                    if (toolBrief === '' && debtText === '' && contractCheckTip === '' && stuckTip === '') return decision;
+                    if (toolBrief === '' && debtText === '' && contractCheckTip === '' && stuckTip === ''
+                        && promiseTip === '') return decision;
                     // ★ 轮次分桶（方案 C）：先算出来再拼 —— 别直接写进数组字面量，
                 //   那会跨行把常量名切开，源码级断言就匹配不到了（今天踩过一次）。
                 const turnBucketIndex = Math.floor(
@@ -3365,6 +3394,9 @@ const stuckFiredIn = new Map();
                         `check:${contractCheckTip}`,
                         // ★ 轮次控制的提醒同理：它必须每轮都出现，直到模型真的改变做法。
                         `stuck:${stuckTip}`,
+                        // ★★ t48：待确认区也要进指纹 —— 它是「每轮都要提醒一次」的东西，
+                        //   指纹不变就会被当成「已经提醒过」而静默丢掉（过期机制那边还在数轮次）。
+                        `promise:${promiseTip}`,
                         // ★★ 未清的欠账必须**持续提醒**，不能贴一次就永远沉默。
                         //   （2026-11-06 验收员指出：只验证了「贴一次」，没验证「不清就一直提醒」。）
                         //   办法：指纹里加一个「小时」粗粒度 —— 同一小时内不重复（省 token），
@@ -3381,6 +3413,8 @@ const stuckFiredIn = new Map();
                     const text = [
                         contractCheckTip,
                         stuckTip,
+                        // ★★ t48：疑似承诺（未入账）—— 先提醒、后落账的那一半。
+                        promiseTip,
                         toolBrief === '' ? '' : `【上一轮工具失败简报】${toolBrief}`,
                         debtText,
                     ].filter((part) => part !== '').join('\n');
@@ -4142,8 +4176,7 @@ const stuckFiredIn = new Map();
                         const buildPromiseEvidence = ({ sentence }) => `原话：「${sentence}」`;
 
                         if (captured.length > 0) {
-                            const existing = await debts.list(sessionId);
-                            // ★ 去重按「原文」而不是 content：content 现在是模型改写的，
+                            const existing = await debts.list(sessionId);                            // ★ 去重按「原文」而不是 content：content 现在是模型改写的，
                             //   同一句话两次改写的措辞可能不同 —— 拿 content 去重会重复记账。
                             const known = new Set(
                                 existing.map((debt) => {
@@ -4152,11 +4185,26 @@ const stuckFiredIn = new Map();
                                 }),
                             );
                             const added = [];
+                            const heldBack = [];
                             for (const sentence of captured) {
                                 const key = sentence.replace(/\s+/gu, '');
                                 if (known.has(key)) continue;
+                                // ★★ t48：**过六道闸才落账**。
+                                //   没过闸的候选不进账本（用户原话：「记录得非常没意义」），
+                                //   只丢进内存待确认区 —— 下一轮 pre-step 会注入一句
+                                //   「疑似承诺（未入账）……如属实请用 goal_owe 记录，不实请忽略」。
+                                //   ★ 这里刻意不调模型、不写账本、不新增 kind：判定全是纯字符串规则。
+                                const nearForGate = promiseContextOf(buffered, sentence);
+                                const verdict = passesPromiseGates(sentence, {
+                                    context: `${nearForGate.before} ${nearForGate.after}`,
+                                    known: [...known],
+                                });
+                                if (!verdict.passed) {
+                                    heldBack.push({ sentence, gate: verdict.gate, reason: verdict.reason });
+                                    continue;
+                                }
                                 known.add(key);
-                                const near = promiseContextOf(buffered, sentence);
+                                const near = nearForGate;
                                 const rewritten = await rewritePromiseSentence({
                                     sentence,
                                     before: near.before,
@@ -4176,6 +4224,29 @@ const stuckFiredIn = new Map();
                                     source: 'auto',
                                 });
                                 added.push(readable);
+                            }
+                            // ★★ t48：没过闸的候选 —— **不写账本**，只进内存待确认区。
+                            //   下一轮 pre-step 注入「疑似承诺（未入账）…」，由主模型自己决定
+                            //   要不要用 goal_owe 记账（零额外模型调用：pre-step 本来就每轮在跑）。
+                            if (heldBack.length > 0) {
+                                let queue = promisePending.get(sessionId) ?? [];
+                                for (const item of heldBack) {
+                                    queue = pushPromisePending(queue, item.sentence);
+                                }
+                                promisePending.set(sessionId, queue);
+                                try {
+                                    const { appendFileSync } = await import('node:fs');
+                                    const { tmpdir } = await import('node:os');
+                                    const { join } = await import('node:path');
+                                    appendFileSync(
+                                        join(tmpdir(), 'goal-promise-capture.log'),
+                                        `${new Date().toISOString()} 未过闸（未入账）${heldBack.length} 条：`
+                                        + `${heldBack.map((item) => `${item.gate}:${item.sentence}`).join(' | ')}\n`,
+                                        'utf8',
+                                    );
+                                } catch {
+                                    // 留痕失败不影响主流程
+                                }
                             }
                             // 留痕：捕获这件事本身要能被查到。
                             // 写文件而不是 logger —— logger 不落盘是实测过的（apply-error.log 里 0 条）。

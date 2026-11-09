@@ -27,7 +27,41 @@
  * @module dsh-goal-guard/debts
  */
 
-import { isVanishedTempDebt } from './rules.js';
+/**
+ * ★★ t48：**本地版** `isVanishedTempDebt`（原先是从 `./rules.js` 静态导入）。
+ *
+ * 为什么要复制一份：`debts → rules → ledger → debts` 是一条**循环依赖**，而
+ * `ledger.js` 在模块顶层就读 `LEDGER_DEBT_KINDS`（本文件的导出）。于是「入口先求值
+ * debts」的那条路径必踩 TDZ：
+ *
+ *     ReferenceError: Cannot access 'LEDGER_DEBT_KINDS' before initialization
+ *
+ * 真机上 `node --test test/promise-capture.test.mjs` / `test/promise-noise.test.mjs`
+ * 单独跑就是这么挂的（t46 的 `closed.test.mjs` 是同一个病）。把这条边从 debts 侧
+ * 断掉，`import './debts.js'` 作为入口就安全了，其它模块（`ledger → debts`、
+ * `client → ledger → debts`）的求值顺序一点没变。
+ *
+ * ★ 逻辑与 `rules.js` 里的同名函数**逐字一致**；那边仍然是权威实现，本副本只用于
+ *   本文件的 `tempFileDebtsToClear`。改规则时两处一起改（`temp-file-gone.test.mjs`
+ *   会盯着行为）。
+ *
+ * @param {any} debt 一条归约后的欠账。
+ * @param {(target: string) => boolean} exists 路径还在吗。
+ * @returns {boolean}
+ */
+function isVanishedTempDebt(debt, exists) {
+    if (!debt || typeof debt !== 'object') return false;
+    if (String(debt.type ?? '') !== 'temp-file') return false;
+    if (String(debt.status ?? '') === 'done') return false;
+    const target = String(debt.evidence ?? '').trim();
+    if (target === '') return false;
+    if (typeof exists !== 'function') return false;
+    try {
+        return exists(target) !== true;
+    } catch {
+        return false;
+    }
+}
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1197,6 +1231,253 @@ export function detectPromisesInMessages(messages, { limit = 8 } = {}) {
         }
     }
     return collected;
+}
+
+/** ★★ t48：元话语词表 —— 这些词出现在**候选句前后**，说明那段话是在谈「检测/举例/规则」本身，不是在跟人许愿。 */
+export const PROMISE_GATE_META_WORDS = Object.freeze([
+    '举例', '例如', '比如', '示例', '噪音', '规则', '检测', '捕获', '判据', '原话', '欠账', '承诺', '证据', '关于 #',
+]);
+
+/** ★★ t48：自指词表 —— 句子**主语**就是系统自己时，那是描述实现，不是对用户的承诺。 */
+export const PROMISE_GATE_SELF_WORDS = Object.freeze([
+    '插件', '规则', '正则', '检测器', '用例', '断言', '测试', '字段', 'schema',
+]);
+
+/** ★★ t48：时间 / 条件词（G4 的一半）。 */
+export const PROMISE_GATE_TIME_WORDS = Object.freeze([
+    '明天', '后天', '回头', '稍后', '下周', '过几天', '等一下', '待会儿', '今晚', '之后', '今后',
+]);
+
+/** ★★ t48：动作词（G4 的另一半）。 */
+export const PROMISE_GATE_ACTION_WORDS = Object.freeze([
+    '发', '给', '补', '修', '查', '跑', '改', '加', '确认', '汇报', '处理', '验证',
+]);
+
+/** ★★ t48：义务词 —— 「必须做某事」的陈述，即使没有时间词也算承诺。 */
+export const PROMISE_GATE_OBLIGATION_WORDS = Object.freeze(['需', '要', '必须', '应当', '应该']);
+
+/** ★★ t48：待确认区每次最多注入几条。 */
+export const PROMISE_PENDING_LIMIT = 3;
+/** ★★ t48：待确认区的候选**最多活几轮**，超了自动丢弃（不会无限累积）。 */
+export const PROMISE_PENDING_ROUNDS = 3;
+
+/**
+ * ★★ t48 G1：句子完整性。
+ *
+ * 判据（按用户批准的方案，但**必须放行完整子句**，否则真欠账会被误杀）：
+ *   · 含 `…` → 丢（说明这句话是被截断的/是讨论碎片）；
+ *   · 长度 8–120 之外 → 丢；
+ *   · 以半角逗号 / 顿号 / 分号 / 冒号结尾 → 丢（半句话）；
+ *   · 引号 / 括号不成对 → 丢（典型：「我回头看看”这类）」）；
+ *   · 既没有句末标点（。！？）又不以右括号结尾 → 丢（不像一句完整的话）。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 空串 = 过；否则是丢它的理由。
+ */
+export function promiseGateSentence(sentence) {
+    const text = String(sentence ?? '').replace(/\s+/gu, ' ').trim();
+    if (text === '') return 'G1:空句子';
+    if (text.includes('…')) return 'G1:含省略号（被截断 / 讨论碎片）';
+    if (text.length < 8) return 'G1:太短（<8 字）';
+    if (text.length > 120) return 'G1:太长（>120 字）';
+    if (/[,、,;；:]$/u.test(text)) return 'G1:半句结尾（逗号 / 分号 / 冒号）';
+    const count = (ch) => [...text].filter((item) => item === ch).length;
+    for (const [open, close] of [['“', '”'], ['「', '」'], ['『', '』']]) {
+        if (count(open) !== count(close)) return 'G1:引号不成对';
+    }
+    if (count('（') !== count('）')) return 'G1:括号不成对';
+    if (!/[。！？!?）)】]$/u.test(text) && !/[。！？]/u.test(text)) {
+        return 'G1:不像一句完整的话（没有句末标点，也不以右括号结尾）';
+    }
+    return '';
+}
+
+/**
+ * ★★ t48 G2：元话语排除 —— **只看语境，不看候选句自身**。
+ *
+ * 为什么只判语境：真欠账里也会出现「账本」「规则」这些词（样本 7 就是
+ * 「账本并发写的重试窗口偏紧…」）；如果连候选句自身命中都算，真欠账会被误杀。
+ *
+ * @param {unknown} context 候选句**前后**的文本（不含候选句本身）。
+ * @returns {string} 空串 = 过；否则是丢它的理由。
+ */
+export function promiseGateMetaContext(context) {
+    const text = String(context ?? '');
+    if (text === '') return '';
+    for (const word of PROMISE_GATE_META_WORDS) {
+        if (text.includes(word)) return `G2:语境里在谈「${word}」（元话语，不是对用户的承诺）`;
+    }
+    return '';
+}
+
+/**
+ * ★★ t48 G5：自指排除 —— 句子**主语**是系统自己时不算承诺。
+ *
+ * ★ 比方案里那张表更窄：只认「句首就是系统名词」或「句中出现检测器/正则表达式/schema」。
+ *   否则样本 7（「账本并发写的重试窗口偏紧…」）会被误杀 —— 它讲的是账本这个**业务对象**。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 空串 = 过；否则是丢它的理由。
+ */
+export function promiseGateSelfReference(sentence) {
+    const text = String(sentence ?? '');
+    const head = text.slice(0, 4);
+    for (const word of PROMISE_GATE_SELF_WORDS) {
+        if (head.startsWith(word) && word !== '账本') return `G5:句子主语是系统自己（${word}）`;
+    }
+    if (/检测器|正则表达式|schema/iu.test(text)) return 'G5:在描述检测实现，不是对用户的承诺';
+    return '';
+}
+
+/** 归一化：去掉所有空白，用于 G6 比较。 */
+function normalizePromiseText(text) {
+    return String(text ?? '').replace(/\s+/gu, '');
+}
+
+/** 编辑距离（只用在小串上，长度上限已在 G1 卡过）。 */
+function promiseEditDistance(a, b) {
+    const left = [...a];
+    const right = [...b];
+    const rows = left.length + 1;
+    const cols = right.length + 1;
+    let prev = Array.from({ length: cols }, (_, index) => index);
+    for (let i = 1; i < rows; i += 1) {
+        const cur = [i];
+        for (let j = 1; j < cols; j += 1) {
+            const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+            cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    return prev[cols - 1];
+}
+
+/**
+ * ★★ t48 G6：重复排除 —— 与**已有欠账**互相包含，或编辑距离 ≤ 20% → 丢。
+ *
+ * @param {unknown} sentence 候选句。
+ * @param {string[]} [known] 已有欠账的归一化文本。
+ * @returns {string} 空串 = 过；否则是丢它的理由。
+ */
+export function promiseGateDuplicate(sentence, known = []) {
+    const mine = normalizePromiseText(sentence);
+    if (mine === '') return 'G6:空句子';
+    for (const item of Array.isArray(known) ? known : []) {
+        const other = normalizePromiseText(item);
+        if (other === '') continue;
+        if (other === mine) return 'G6:与已有欠账一模一样';
+        if (other.includes(mine) || mine.includes(other)) return 'G6:与已有欠账互相包含';
+        const longest = Math.max(mine.length, other.length);
+        if (longest > 0 && promiseEditDistance(mine, other) / longest <= 0.2) {
+            return 'G6:与已有欠账差异 ≤ 20%';
+        }
+    }
+    return '';
+}
+
+/**
+ * ★★ t48 G3：主体门 —— 得有个「谁」。
+ *
+ * ★ 比方案放宽了一步：除了 我/我们/你/您，**「需/要/必须」这类义务陈述**也算有主体
+ *   （样本 7 是一句技术欠账，主语是「重试窗口」，没有代词，但它确实是欠账）。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 空串 = 过；否则是丢它的理由。
+ */
+export function promiseGateSubject(sentence) {
+    const text = String(sentence ?? '');
+    if (/[我你您]/u.test(text)) return '';
+    for (const word of PROMISE_GATE_OBLIGATION_WORDS) {
+        if (text.includes(word)) return '';
+    }
+    return 'G3:没有主体（既没有「我/你/您」，也不是「必须做某事」的陈述）';
+}
+
+/**
+ * ★★ t48 G4：时间 × 动作共现 —— 要么「将来什么时候做什么」，要么「必须做什么」。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 空串 = 过；否则是丢它的理由。
+ */
+export function promiseGateTimeAction(sentence) {
+    const text = String(sentence ?? '');
+    const hasTime = PROMISE_GATE_TIME_WORDS.some((word) => text.includes(word));
+    const hasAction = PROMISE_GATE_ACTION_WORDS.some((word) => text.includes(word));
+    const hasObligation = PROMISE_GATE_OBLIGATION_WORDS.some((word) => text.includes(word));
+    if (hasTime && hasAction) return '';
+    if (hasObligation && hasAction) return '';
+    return 'G4:既没有「时间 + 动作」，也不是「必须做某事」的陈述';
+}
+
+/**
+ * ★★ t48：六道闸的总入口（纯函数，顺序 G1 → G2 → G5 → G6 → G3 → G4）。
+ *
+ * @param {unknown} sentence 候选句。
+ * @param {{context?: string, known?: string[]}} [options] context = 候选句前后的语境；known = 已有欠账。
+ * @returns {{passed: boolean, gate: string, reason: string}} 判定结果（gate 形如 'G1'）。
+ */
+export function passesPromiseGates(sentence, { context = '', known = [] } = {}) {
+    const checks = [
+        ['G1', () => promiseGateSentence(sentence)],
+        ['G2', () => promiseGateMetaContext(context)],
+        ['G5', () => promiseGateSelfReference(sentence)],
+        ['G6', () => promiseGateDuplicate(sentence, known)],
+        ['G3', () => promiseGateSubject(sentence)],
+        ['G4', () => promiseGateTimeAction(sentence)],
+    ];
+    for (const [gate, run] of checks) {
+        const reason = run();
+        if (reason !== '') return { passed: false, gate, reason };
+    }
+    return { passed: true, gate: '', reason: '' };
+}
+
+/**
+ * ★★ t48：待确认区 → 下一轮注入的那段文字（**最多 3 条**）。
+ *
+ * @param {Array<{sentence?: string}>} entries 待确认区。
+ * @returns {string} 空串 = 没有待确认的（不注入）。
+ */
+export function buildPromisePendingText(entries) {
+    const list = (Array.isArray(entries) ? entries : [])
+        .filter((item) => item && typeof item.sentence === 'string' && item.sentence.trim() !== '')
+        .slice(0, PROMISE_PENDING_LIMIT);
+    if (list.length === 0) return '';
+    const lines = list.map((item) => `疑似承诺（未入账）：${item.sentence.trim()}`);
+    lines.push('如属实请用 goal_owe 记录，不实请忽略。');
+    return lines.join('\n');
+}
+
+/**
+ * ★★ t48：待确认区的**过期机制** —— 每过一轮 +1，超过 `PROMISE_PENDING_ROUNDS` 轮就丢。
+ *
+ * @param {Array<object>} entries 待确认区。
+ * @param {number} [rounds] 本轮增加几轮（默认 1）。
+ * @returns {Array<object>} 过滤后的待确认区（不修改入参）。
+ */
+export function agePromisePending(entries, rounds = 1) {
+    const step = Number.isFinite(rounds) ? Math.max(0, Math.floor(rounds)) : 0;
+    return (Array.isArray(entries) ? entries : [])
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => ({ ...item, rounds: (Number(item.rounds) || 0) + step }))
+        .filter((item) => item.rounds <= PROMISE_PENDING_ROUNDS);
+}
+
+/**
+ * ★★ t48：往待确认区里加一条（去重 + 只留最近 N 条）。
+ *
+ * @param {Array<object>} entries 现有待确认区。
+ * @param {string} sentence 候选句。
+ * @param {{at?: number}} [options] at = 时间戳（测试可注入）。
+ * @returns {Array<object>} 新的待确认区。
+ */
+export function pushPromisePending(entries, sentence, { at = Date.now() } = {}) {
+    const text = String(sentence ?? '').trim();
+    if (text === '') return Array.isArray(entries) ? entries : [];
+    const list = (Array.isArray(entries) ? entries : []).filter((item) => item && typeof item === 'object');
+    if (list.some((item) => String(item.sentence ?? '').trim() === text)) return list;
+    const next = [...list, { sentence: text, at, rounds: 0 }];
+    return next.slice(-PROMISE_PENDING_LIMIT);
 }
 
 /**

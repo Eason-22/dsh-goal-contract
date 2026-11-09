@@ -1,0 +1,183 @@
+/**
+ * ★★ t48：承诺捕获的**六道纯规则闸** + 「先提醒、后落账」的待确认区。
+ *
+ * 为什么要这些闸：用户看着面板说「记录得非常没意义」。真机统计里 71% 的捕获是噪音
+ * （讨论片段、被截断的句子、代码、元话语）。本文件把七条**真实样本**逐条钉死：
+ *   5 条垃圾必须判否，2 条真欠账必须判是 —— 不是数量断言，是一条一条 assert。
+ *
+ * ★ 样本 5 与样本 6 只差一个「… 真的（关于 #18）」后缀：G1 的「含省略号丢弃」正是
+ *   区分它们的关键。这一条要是被谁改松了，本文件的第 5、6 条会同时红。
+ *
+ * ★ 为什么先 import ledger：ledger ↔ debts 是循环依赖，先求值 debts 会踩
+ *   `LEDGER_DEBT_KINDS` 的 TDZ（t46 的教训）。
+ */
+import '../src/ledger.js';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+    PROMISE_PENDING_LIMIT,
+    PROMISE_PENDING_ROUNDS,
+    agePromisePending,
+    buildPromisePendingText,
+    passesPromiseGates,
+    promiseGateDuplicate,
+    promiseGateMetaContext,
+    promiseGateSelfReference,
+    promiseGateSentence,
+    promiseGateSubject,
+    promiseGateTimeAction,
+    pushPromisePending,
+} from '../src/debts.js';
+
+/** 七条真实样本：真机 capture 日志里捞出来的原话（一个字都没改）。 */
+const SAMPLES = [
+    {
+        label: '样本 1（垃圾：代码/参数残片 + 省略号）',
+        sentence: '下次…" style promises from assistant text, filtered (callId/JSON',
+        keep: false,
+    },
+    {
+        label: '样本 2（垃圾：没有动作，只是一句评论）',
+        sentence: '过几天你还是看不懂',
+        keep: false,
+    },
+    {
+        label: '样本 3（垃圾：引号/括号都不成对）',
+        sentence: '我回头看看”这类）',
+        keep: false,
+    },
+    {
+        label: '样本 4（垃圾：同上 + 噪音残片）',
+        sentence: '我回头看看”这类） 纯噪音 noise',
+        keep: false,
+    },
+    {
+        label: '样本 5（垃圾：真欠账被截断，后面挂了「… 真的（关于 #18）」）',
+        sentence: '回头补验，或者你告诉我这条要求怎么算达标… 真的（关于 #18）',
+        keep: false,
+    },
+    {
+        label: '样本 6（真欠账：同一句话但完整）',
+        sentence: '回头补验，或者你告诉我这条要求怎么算达标（但改要求=降级，必须你明说）',
+        keep: true,
+    },
+    {
+        label: '样本 7（真欠账：技术欠账，主语不是人称）',
+        sentence: '账本并发写的重试窗口偏紧：4 次重试全落在同一次占用区间内，隔几秒再试就成功。'
+            + '需改指数退避 + 抖动，并在最终失败时报出「已等待毫秒数」。',
+        keep: true,
+    },
+];
+
+test('★ t48：七条真实样本逐条判定（5 条垃圾判否 / 2 条真欠账判是）', () => {
+    for (const sample of SAMPLES) {
+        const verdict = passesPromiseGates(sample.sentence, { context: '', known: [] });
+        assert.equal(
+            verdict.passed,
+            sample.keep,
+            `${sample.label} 判定错了：期望 ${sample.keep ? '留' : '丢'}，实际 `
+            + `${verdict.passed ? '留' : '丢'}（闸=${verdict.gate}，理由=${verdict.reason}）`,
+        );
+    }
+});
+
+test('★ t48：样本 5 与样本 6 的差别只在省略号 —— G1 必须真的把它当分界线', () => {
+    const truncated = SAMPLES[4].sentence;
+    const whole = SAMPLES[5].sentence;
+    assert.equal(passesPromiseGates(truncated).gate, 'G1', '被「…」截断的那条必须倒在 G1');
+    assert.equal(passesPromiseGates(whole).passed, true, '完整的那条必须过');
+    // 把后缀去掉之后，剩下那半句**应当被 G1 拦住**（它既没有句末标点、也不以右括号结尾）——
+    //   证明拦样本 5 的确实是「…」这条路，而不是被别的闸顺手蒙对的。
+    const withoutSuffix = truncated.replace('… 真的（关于 #18）', '');
+    assert.equal(passesPromiseGates(withoutSuffix).gate, 'G1', '去掉后缀后仍是被截断的半句');
+    // 给它补上句号（= 补成完整句子）就该能过：完整的话本来就是我们想要的。
+    assert.equal(passesPromiseGates(`${withoutSuffix}。`).passed, true, '补成完整句子后应当能过');
+});
+
+test('★ t48 G1：句子完整性（省略号 / 引号成对 / 括号成对 / 长度）', () => {
+    assert.match(promiseGateSentence('我明天把这份清单给你。'), /^$/, '完整句子必须放行');
+    assert.match(promiseGateSentence('我回头看看”这类）'), /引号不成对|括号不成对/);
+    assert.match(promiseGateSentence('明天给你。'), /太短/, '6 字以下当碎片');
+    assert.match(promiseGateSentence(`${'很长的句子'.repeat(30)}。`), /太长/);
+    assert.match(promiseGateSentence('我明天把清单给你,'), /半句结尾/);
+    assert.match(promiseGateSentence('我明天把清单给你'), /不像一句完整的话/, '没有句末标点也不以右括号结尾');
+    assert.equal(promiseGateSentence('回头补验（但改要求=降级，必须你明说）'), '', '以右括号结尾的完整句要放行');
+});
+
+test('★ t48 G2：元话语**只判语境**，不判候选句自身', () => {
+    const realDebt = SAMPLES[6].sentence;
+    assert.equal(promiseGateMetaContext(''), '', '没有语境 → 不拦');
+    assert.match(promiseGateMetaContext('这里举例：我明天给你。'), /元话语/, '语境在举例 → 拦');
+    assert.match(promiseGateMetaContext('例如：明天给你补一份。'), /元话语/, '语境用了「例如」→ 拦');
+    assert.match(promiseGateMetaContext('原话是「明天我给你」。'), /元话语/, '语境在引用原话 → 拦');
+    // 关键反例：候选句自身带「账本」「规则」也不能被这条闸误杀。
+    assert.equal(
+        passesPromiseGates(realDebt, { context: '（上一段是别的内容）', known: [] }).passed,
+        true,
+        '候选句自身含「账本」不算元话语',
+    );
+});
+
+test('★ t48 G5：自指排除只认「主语就是系统」，不认句子里出现系统名词', () => {
+    assert.match(promiseGateSelfReference('规则把这条吞掉了。'), /系统自己/, '句首是系统名词 → 拦');
+    assert.match(promiseGateSelfReference('这个检测器需要改一下。'), /检测实现/, '在描述检测实现 → 拦');
+    assert.equal(promiseGateSelfReference(SAMPLES[6].sentence), '', '「账本并发写的…」是业务欠账，不是自指');
+});
+
+test('★ t48 G3 + G4：主体门与「时间 × 动作」共现', () => {
+    assert.equal(promiseGateSubject('我明天把清单给你。'), '', '有我 → 过');
+    assert.match(promiseGateSubject('下一步怎么做还没定。'), /没有主体/);
+    assert.equal(promiseGateSubject('需改指数退避。'), '', '义务陈述也算有主体（样本 7 靠这条）');
+    assert.equal(promiseGateTimeAction('回头补验这件事。'), '', '时间 + 动作 → 过');
+    assert.equal(promiseGateTimeAction('需改指数退避。'), '', '义务 + 动作 → 过');
+    assert.match(promiseGateTimeAction('过几天你还是看不懂'), /G4/, '有时间没动作 → 拦');
+    assert.match(promiseGateTimeAction('这个方案还挺好。'), /G4/, '既没时间也没义务 → 拦');
+});
+
+test('★ t48 G6：重复排除（互相包含 / 编辑距离 ≤ 20%）', () => {
+    const known = ['我明天把这份清单给你。'];
+    assert.match(promiseGateDuplicate(known[0], known), /一模一样/);
+    assert.match(promiseGateDuplicate('我明天把这份清单给你', known), /包含/, '去掉句号也算重复');
+    assert.match(promiseGateDuplicate('我明天把这份清单给你啊。', known), /差异 ≤ 20%/);
+    assert.equal(promiseGateDuplicate('回头补验这件事。', known), '', '不相干的句子不能被当重复');
+});
+
+test('★ t48：待确认区里命中的候选**不写账本** —— 只靠 buildPromisePendingText 注入', () => {
+    // 这一条是「先提醒、后落账」的口径：函数本身只产文本，没有任何落账动作。
+    const text = buildPromisePendingText([{ sentence: SAMPLES[6].sentence }]);
+    assert.match(text, /疑似承诺（未入账）/);
+    assert.match(text, /如属实请用 goal_owe 记录，不实请忽略。/);
+    assert.equal(buildPromisePendingText([]), '', '空队列 → 不注入');
+});
+
+test('★ t48：注入文本**每次最多 3 条**，且带建议与豁免句', () => {
+    const entries = Array.from({ length: 7 }, (_, index) => ({ sentence: `第 ${index} 条疑似承诺。` }));
+    const text = buildPromisePendingText(entries);
+    const lines = text.split('\n');
+    assert.equal(PROMISE_PENDING_LIMIT, 3);
+    assert.equal(lines.length, 4, '3 条候选 + 1 句建议');
+    assert.match(lines[0], /第 0 条/);
+    assert.match(lines[2], /第 2 条/);
+    assert.equal(lines[3], '如属实请用 goal_owe 记录，不实请忽略。');
+});
+
+test('★ t48：过期机制 —— 超过 N 轮未确认自动丢弃，不会无限累积', () => {
+    assert.equal(PROMISE_PENDING_ROUNDS, 3);
+    let queue = pushPromisePending([], '回头补验这件事。', { at: 1 });
+    assert.equal(queue.length, 1);
+    for (let round = 1; round <= PROMISE_PENDING_ROUNDS; round += 1) {
+        queue = agePromisePending(queue);
+        assert.equal(queue.length, 1, `第 ${round} 轮还没到期，不该丢`);
+    }
+    queue = agePromisePending(queue);
+    assert.equal(queue.length, 0, `超过 ${PROMISE_PENDING_ROUNDS} 轮必须丢弃`);
+});
+
+test('★ t48：待确认区去重 —— 同一句只排一次队', () => {
+    const once = pushPromisePending([], '回头补验这件事。', { at: 1 });
+    const twice = pushPromisePending(once, '回头补验这件事。', { at: 2 });
+    assert.equal(twice.length, 1, '同一句不能排两次');
+    const other = pushPromisePending(twice, '明天把清单给你。', { at: 3 });
+    assert.equal(other.length, 2);
+});

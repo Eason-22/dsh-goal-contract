@@ -80,6 +80,8 @@ import './accept-env-failure.test.mjs';
 import './accept-evidence.test.mjs';
 import './temp-doc-gate.test.mjs';
 import './promise-noise.test.mjs';
+// ★★ t48：六道纯规则闸（七条真实样本 + 每道闸的反例）。
+import './promise-gate.test.mjs';
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-turn-ack.test.mjs';

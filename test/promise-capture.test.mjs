@@ -11,7 +11,21 @@ import {
     PROMISE_MAX_ITEMS,
     detectPromises,
     detectPromisesInMessages,
+    passesPromiseGates,
 } from '../src/debts.js';
+
+// ★★ t48：捕获之后的**第二道关**（六道纯规则闸）。这里只钉一条边界：
+//   「抓到了」不等于「该记账」—— 同一句话被截断后必须被判否，完整时才判是。
+//   （完整的规则表在 promise-gate.test.mjs；这条放在这里，是因为它守的是
+//     「捕获 → 记账」这条链路，改捕获口径的人一定会看见它。）
+test('★ t48：抓到的句子还要过六道闸 —— 被「…」截断的判否，完整的判是', () => {
+    const truncated = detectPromises('回头补验，或者你告诉我这条要求怎么算达标… 真的（关于 #18）');
+    const whole = detectPromises('回头补验，或者你告诉我这条要求怎么算达标（但改要求=降级，必须你明说）');
+    assert.equal(truncated.length >= 1, true, '句式层照样会抓到它（说明闸不是靠「抓不到」蒙的）');
+    assert.equal(whole.length >= 1, true, '完整的那句句式层也抓得到');
+    assert.equal(passesPromiseGates(truncated[0]).passed, false, '截断的那句不许记账');
+    assert.equal(passesPromiseGates(whole[0]).passed, true, '完整的那句必须留下');
+});
 
 test('★ 承诺识别：说「明天问你转正」这种话必须被抓到', () => {
     const found = detectPromises('这版先发预览，明天问你转正。');

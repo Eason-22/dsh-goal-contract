@@ -20,10 +20,20 @@ import {
   PROMISE_NOISE_MAX_LEN,
   detectPromises,
   isPromiseNoise,
+  passesPromiseGates,
   promiseNoiseReason,
   promiseNoiseReport,
   stripMarkdownForPromise,
 } from '../src/debts.js';
+
+// ★★ t48：噪声过滤（M6）之后再加一层**六道纯规则闸**。这条用例把两层串起来：
+//   「引号/括号都不成对的碎片」在句式层还能被抓到，但必须被闸判否 —— 两层都不许放它进账本。
+test('★ t48：M6 漏掉的碎片由六道闸兜住（引号括号不成对 / 含省略号）', () => {
+  for (const fragment of ['我回头看看”这类）', '回头补验，或者你告诉我这条要求怎么算达标… 真的（关于 #18）']) {
+    assert.equal(detectPromises(fragment).length >= 1, true, `句式层仍会抓到：${fragment}`);
+    assert.equal(passesPromiseGates(fragment).passed, false, `闸必须判否：${fragment}`);
+  }
+});
 
 // ── ① callId：整句基本就是一个调用编号 → 不算承诺 ──────────────────────────
 
