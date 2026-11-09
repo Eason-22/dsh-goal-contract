@@ -20,13 +20,21 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 
 装完重启 DSH 生效。插件零第三方依赖，只借用 DSH 自身的通用服务。
 
-## 当前状态：批次一 · 第 8 单（未完结事项表格化 + 检索锚点 + 查询工具）
+## 当前状态（2026-11-09 收口）
+
+- **用例：832 条**（`node test/index.js` → tests 832 / pass 814 / fail 16；那 16 条是**沙箱限制**导致的
+  `spawn EPERM`，在完全访问的会话里是 832/832 全绿，与本插件代码无关）。
+- **目标契约面板已真机验过**：状态条显示「修订 N 次 · 二审开启 · 引擎 active · 已跑 N 轮」，
+  验收清单逐条带勾，与账本归约结果一致。
+- **发版阻塞项（见文末）**：`package.json` 里的 `private=true` 会让 npm 直接拒收；
+  另缺 `repository` / `author` / `engines`，且没有 `CHANGELOG.md`。
+
 
 ### ✅ 已实现
 
 | 项 | 位置 | 说明 |
 | --- | --- | --- |
-| 插件包元数据 | `package.json` | `name=dsh-goal-guard`、`type=module`、`private=true`、`exports["."]=./src/index.js`（**不写 `main`**，原因见文末「源码目录为什么是 src/」）、`exports["./client"]=./dist/client.js`（客户端入口）、`exports["./locale/*.json"]`、`exports["./icon"]`；`dsh.client={platform:"web",immediately:true,inject:["@deepseek-ai/dsh-client-ui-conversation"]}`（照官方模板） |
+| 插件包元数据 | `package.json` | `name=dsh-goal-guard`、`type=module`、`private=true`（**⚠ 发版前必须删掉，否则 npm 拒收**）、`exports["."]=./src/index.js`（**不写 `main`**，原因见文末「源码目录为什么是 src/」）、`exports["./client"]=./dist/client.js`（客户端入口）、`exports["./locale/*.json"]`、`exports["./icon"]`；`dsh.client={platform:"web",immediately:true,inject:["@deepseek-ai/dsh-client-ui-conversation"]}`（照官方模板） |
 | 组合层声明 | `cordis.patch.yml` | `- insert: [{ id: dsh-goal-guard, name: dsh-goal-guard, config: {} }]`（解析键必须与包名一致） |
 | 展示资源 | `locale/en.json`、`locale/zh.json`、`icon.svg` | `meta.title` / `meta.description` 双语；图标是原创的圆环 + 靶心（不引外部资源） |
 | 插件入口 | `src/index.js` | `export const name` + `export function apply(ctx, config)`；挂载时建账本 → 注册目标工具 → 接漂移守卫 → 接 LLM 二审 → 注册只读状态路由 → `ctx.provide('goalBoard', …)` 注册服务 |
@@ -46,9 +54,27 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 | 已完成目标折叠区 | `src/client.js` | 按 goalId 分组只留有完成记录的目标；**默认折叠**（`aria-expanded='false'`），展开看 **目标一句话 / 完成时间 / 结案理由**；字段缺失显示 **「—」**（绝不出现 undefined）；同一目标内已完成条目**带删除线** |
 | ❌ 已移除：跳转会话 | —— | 曾经做过「点按钮切到另一场会话」，**已按用户口径删除**：原文就在当前会话，「跳到某一场会话」不是用户要的。现在叫「**展开原文**」，就地展开、**不切会话**（有用例断言 `openSession` 一次都没被调）。原因见下面「检索锚点」一节 |
 | 测试垫片 | `test/index.js` | Node v24 的 `node --test <目录>` 不展开目录，靠这个垫片把用例装进来；并自带「新增用例必须被引用」的防复发自检 |
-| 用例（547 条） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_debts` 真实路径、maxGoalRounds 配置） |
+| 用例（**832 条**） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_debts` 真实路径、maxGoalRounds 配置） |
 | 出处说明 | `ORIGIN.md` | 自建声明、契约四段、append-only 台账、硬信号 vs 软信号、模型只能提案、批次划分 |
 | 状态清单 | `README.md`（本文件） | 已实现 / 未实现 |
+
+### 🆕 2026-11-09 本次收口（上一版 README 完全没有记录的部分）
+
+这些能力**代码里早就存在或是当天补的，但文档里一个字都没有**。补在这里，避免下一个人重复踩。
+
+| 能力 | 位置 | 要点 |
+| --- | --- | --- |
+| **采集四维** | `src/ledger.js`（`COLLECTOR_DIMENSIONS`） | 四个证据维度：`contract` / `debt-lifecycle` / `phase` / `capture-sample`。**四维都必须在真机账本里有真实数据**，否则「采集』只是名字 |
+| **`capture-sample` 采样汇总** | `src/index.js`（`writeAckGateSample`） | ACK 闸放行时追加一条 `kind:'capture-sample'` 汇总。**曾经只有枚举与白名单、全仓零写入点**（空壳），2026-11-09 补上写入 |
+| **`phase` 阶段留痕** | `src/rules.js`（`phaseOfEntries` / `phaseChangeRecord`） | `active → complete` 之类的迁移记一条 `kind:'phase'`。**曾经的死因**：`phaseOfEntries` 起点写死 `'active'`，空账本被读成「已经是 active」，于是 `before` 永远等于 `after` → 78 次目标声明、**0 条记录** |
+| **降级闸** | `src/rules.js`（`contractDowngradeReasons`，L1395） | 三种算降级：① 验收条**变少** ② 任何**已有条目文本消失** ③ 目标陈述被改写。**未经用户明确许可一律拒**；追加、空白差异、改 allow/deny **不算**降级 |
+| **纯文档默认放行** | `src/rules.js`（`isDocExemptPath`，L492） | 扩展名 ∈ `.md/.markdown/.txt/.rst` **且**（路径含 `docs` 段 **或** 文件名 `README*.md` **或** 扩展名是 `.txt`/`.rst`）。`src/docs.js`、`docs/example.js`、根目录 `notes.md` **都不放行** |
+| **只读成员提示** | `src/index.js` | 只读工具策略的成员不可能写文件时，不再注入「请你改文件」这类做不到的指令 |
+| **schema 漂移守卫** | `test/output-schema-drift.test.mjs` | 遍历**全部 10 个工具**，按各自 `parameters.required` 自动造参数**真调一次**，再拿 `output.schema` 严格校验返回值。漂移与抛错都算红。**这条守卫上线后第一次回扫就抓到了 `goal_history` 的崩溃** |
+| **接线完整性守卫** | `test/stuck-wiring.test.mjs` | 扫 **10 个 src 模块**的导出与 import，逐调用点比对；「被调用但没导入」点出 `文件:行号`。**`detectRepetition` 被调用却漏导入、异常被 catch 吞掉三年**，就是这一类的漏网之鱼 |
+
+**这五个 P0 的共同形状（值得记住）**：**代码是对的、测试是绿的、功能是死的。**
+测试只验「零件本身」，不验「零件有没有被装上、会不会真的被触发」。
 
 ### ❌ 未实现（**还没有一行实现代码，不要当成已实现**）
 
@@ -56,6 +82,11 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 | --- | --- | --- |
 | 硬信号审批卡片（三选一：放行 / 修订契约 / 中止） | 批次一 | **还没做**；现在 hard 命中直接拒绝并给中文原因 |
 | 面板直接写目标契约 | —— | 面板仍**不能**改契约：只能由模型调 `goal_declare` / `goal_amend`（见下「面板的限制」） |
+| **`paused` 阶段不可达** | —— | `PHASE_VALUES` 声明了 `active/complete/paused`，`ledger.js` 也有 `kind:'pause' → paused` 的还原规则，**但全仓没有任何工具能发出 `pause`**（没有 `goal_pause` / `goal_resume`）。这个状态永远到不了 |
+| **`goal_complete` 不检查里程碑** | —— | 实测 `handleComplete`（`src/tools.js` L2220–2345）**零处**提到 acceptance / milestone，只挡「未清欠账」。也就是说**3/21 也能宣布完成**。是否该拦，是产品口径问题（拦了会挡住「先收工、后补勾」的用法） |
+| **`phase` 只对「新声明的目标」生效** | —— | 修复前的目标不会被补记（`active→active` 按规定不算变化）。所以历史会话的 phase 永远是 0，不是数据丢了 |
+| **「已豁免」分区未折叠** | —— | 「已完结」区默认折叠（`aria-expanded='false'`），但**已豁免那一摞是摊开的**，欠账多时噪音很大。用户已要求改成同样折叠 |
+| **自动捕获不做模型总结** | —— | 现在捕获的是**助手正文的原话片段**，不是总结。真机上已出现看不懂的碎片（详见上文「这段结论已被真机数据推翻」），方案待定 |
 
 ### 📌 LLM 二审的边界（如实说明）
 
@@ -106,14 +137,42 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 **这是有意的漏报**：「下一轮再处理这个边界」这种**无主语**的模糊句，正则区分不了，**宁可漏掉也不让它污染面板**。
 取舍依据是用户的原话：**「宁可漏抓，不要垃圾」**。
 
-#### 为什么不做「模型 judge」
+#### ~~为什么不做「模型 judge」~~ → **这段结论已被真机数据推翻**
 
-查过同类实现 [agent-claimcheck](https://github.com/)（Apache-2.0）的实测数据：
-纯规则 = 覆盖率 70%、漏 4/48、**0 误报、$0 成本**；加一个 flash 模型 → 漏 5/48（**变差**）；
-换 24B 小模型 → 漏 2/48，比 235B 大模型（漏 8/48）还好。**模型大小不是决定因素，准确性才是。**
+**曾经的依据**：查过同类实现 agent-claimcheck 的实测数据——纯规则 = 覆盖率 70%、漏 4/48、
+**0 误报、$0 成本**；加 flash 模型 → 漏 5/48（变差）。于是在没有标注数据的前提下判断
+「加模型无法证明自己更好」，**先不做**。
 
-在**没有标注数据**的前提下，「加模型」无法证明自己更好，只会引入不可预测的误报。
-所以这一步**先不做**——想加的话，得先攒一批人工标注的样本。
+**为什么这个结论不成立**：那组「0 误报」是**别人实现**的数据，不是本插件的。本插件真机上，
+面板**持续被碎片污染**。两条真实样本（2026-11-09，来自助手正文被机械截取）：
+
+```
+[承诺] 下次…" style promises from assistant text, filtered (callId/JSON
+[承诺] 过几天你还是看不懂
+```
+
+- 第一条：**英文括号里的内容被截断**，句子不成立；
+- 第二条：助手在**解释一个风险**（「否则过几天你还是看不懂」），被当成了一条承诺。
+
+**这两条都不是承诺。** 用户的原话是：
+
+> 「这些自动捕获的很多都写的不明所以的……经常都看不懂，这个没头没尾的，
+> 除非写进去的时候立刻对照着上下文来看，否则只要过一段时间再去看，根本就不知道这条消息写的是什么内容」
+
+**所以真实问题不是「覆盖率够不够」，而是「写进去的东西人看不懂」。** 覆盖率再高，
+写一条人看不懂的记录，等于制造噪音。
+
+**现在的状态：方案待定**（旧结论作废，新口径尚未落地）。三个候选：
+
+| 方案 | 做法 | 已知代价 |
+|---|---|---|
+| **A（推荐）** | 自动捕获只负责**发现**，不直接写；等模型下一轮把它**总结成一句带上下文的人话**再写 | 捕获会**延迟一轮**，当轮结束看不到 |
+| B | 捕获时**同步叫一次模型**总结后立即写 | 每轮多一次模型调用 → 更慢更贵 |
+| C | **不自动捕获**，只留模型主动写的 | 干净，但**会漏记**「我承诺过」 |
+
+**尚未决策的边界**：选 A 时，总结必须带「这句话是在说什么事」的上下文，
+而不是把原句换个说法——否则过几天照样看不懂。
+
 
 
 ### 📌 面板的限制（如实说明）
