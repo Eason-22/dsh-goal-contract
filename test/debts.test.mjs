@@ -59,6 +59,30 @@ const EXEC = { agent: { session: { id: 's1' } } };
 
 // ── 1. 数据模型 ─────────────────────────────────────────────────────────────
 
+/**
+ * ★★ t44：把「自动检查」看到的**工作区根**切到一个一次性空目录里。
+ *
+ * 前因（真实事故）：这几条用例走的自动检查会跑 `git status` / `git log --branches --not --remotes`
+ *   / `git tag --list`，读的是 **process.cwd()** —— 也就是这个仓库本人。于是「仓库脏不脏、
+ *   有没有未推提交、版本改了没打 tag」会让**额外冒出 1~3 条 promise 欠账**，
+ *   把「必须恰好 1 条」变成「实际 3~4 条」，看起来像临时文件检测失灵，其实完全无关。
+ *   （同一现象也能由 `%TEMP%` 里历史残留的 `dsh-goal-guard-*` 目录触发。）
+ *
+ * 口径：结论只该依赖用例自己造的数据 → 把 cwd 换成一个**不是 git 仓库**的空目录，
+ *   自动检查自然什么也发现不了。**断言一个字都不改**（仍是「恰好 1 条」）。
+ *
+ * @returns {() => void} 还原函数（必须放进 finally，否则后续用例会跑在错的 cwd 上）。
+ */
+const isolateWorkspace = () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ws-'));
+  const previous = process.cwd();
+  process.chdir(workspace);
+  return () => {
+    try { process.chdir(previous); } catch { /* 目录被删也要还原回去 */ }
+    try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* 清理失败不影响结论 */ }
+  };
+};
+
 test('欠账：四类类型 + 三个状态都在白名单里，别的值一律不认', () => {
   assert.deepEqual([...DEBT_KINDS], ['promise', 'owed', 'loose-end', 'temp-file']);
   assert.deepEqual([...DEBT_STATES], ['open', 'doing', 'done']);
@@ -652,6 +676,7 @@ test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下
 test('turn 结束（只记不拦）：本会话写过的临时文件还在 → 自动记一条 temp-file 欠账', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-turn-'));
   const tmp = path.join(dir, 'scratch.tmp');
+  const restoreWorkspace = isolateWorkspace();
   try {
     fs.writeFileSync(tmp, 'x', 'utf8');
     const handlers = new Map();
@@ -680,6 +705,7 @@ test('turn 结束（只记不拦）：本会话写过的临时文件还在 → �
     assert.equal(debts[0].type, 'temp-file');
     assert.equal(debts[0].evidence, tmp, '证据就是那个路径（可核对）');
   } finally {
+    restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -812,6 +838,7 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
   const dir = fs.mkdtempSync(path.join(process.cwd(), '.goal-guard-fixture-'));
   exitCleanup.push(() => fs.rmSync(dir, { recursive: true, force: true }));
   const src = path.join(dir, 'src', 'temp');
+  const restoreWorkspace = isolateWorkspace();
   try {
     fs.mkdirSync(src, { recursive: true });
     const file = path.join(src, 'x.ts');
@@ -835,6 +862,7 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
     const debts = await service.ledger.debts('s1');
     assert.equal(debts.length, 0, '源码文件不该被当成「临时文件欠账」');
   } finally {
+    restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -842,6 +870,7 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
 test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重不许失效）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-twice-'));
   const tmp = path.join(dir, 'scratch.tmp');
+  const restoreWorkspace = isolateWorkspace();
   try {
     fs.writeFileSync(tmp, 'x', 'utf8');
     const handlers = new Map();
@@ -867,6 +896,7 @@ test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重
     assert.equal(afterSecond.length, 1, `第二轮不许再记一条（实际 ${afterSecond.length} 条）`);
     assert.equal(afterSecond[0].check, 'temp-leftover', 'check 必须落盘（去重键的一半）');
   } finally {
+    restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1083,6 +1113,7 @@ test('R2-3 临时路径判定：系统临时目录**先于**源码目录排除�
 test('R2-3 真实链路：%TEMP%\\build\\out.json 被记成临时文件欠账（不再漏报）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-tmpdir-'));
   const file = path.join(dir, 'build', 'out.json');
+  const restoreWorkspace = isolateWorkspace();
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{}', 'utf8');
@@ -1107,6 +1138,7 @@ test('R2-3 真实链路：%TEMP%\\build\\out.json 被记成临时文件欠账（
     assert.equal(debts[0].type, 'temp-file');
     assert.equal(debts[0].evidence, file);
   } finally {
+    restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
