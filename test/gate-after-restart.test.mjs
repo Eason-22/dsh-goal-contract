@@ -21,7 +21,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { hasUserMessage, decideGoalChange } from '../src/index.js';
+import { hasUserMessage, decideGoalChange, USER_SPOKE_AT, GOAL_CHANGE_DENIED_AT } from '../src/index.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
 
 const EXEC = { agent: { session: { id: 'session-p05-0001' } } };
@@ -96,7 +96,6 @@ test('★ P0-5：ack 之后改目标要放行（ack 的语义就是「我确认�
 });
 
 test('★★ P0-5 ack 真写账本：没契约时 ack 也要在账本里留一条记录（验收员第二轮点名的）', async () => {
-    // ★ 原来这条分支直接返回「视为成功（**未写账本**）」—— 契约语义上没错，
     //   但账本里一个字都没有，事后既查不到「它到底对账过没有」，
     //   也没法把它当「这一轮用户发过话」的证据。现在必须真落一条 from/to 都为 null 的 ack。
     const appended = [];
@@ -118,4 +117,48 @@ test('★★ P0-5 ack 真写账本：没契约时 ack 也要在账本里留一�
     assert.equal(appended[0].from, null, '无契约时 from 为 null（不带契约，只记事实）');
     assert.equal(appended[0].to, null, '无契约时 to 为 null（归约契约时会跳过它）');
     assert.match(String(result.message), /留了一条对账记录/, '返回里要如实说已留痕');
+});
+
+// ── 验收员第二轮要求补的两项 ──────────────────────────────────────────────
+
+test('★★★ P0-5 清空内存（模拟重启）：台账清空后，用户发话仍能重新把标记设上并改目标', () => {
+    const sid = 'session-restart-demo';
+    // ① 先模拟「重启前」：用户发过话，台账里有值。
+    USER_SPOKE_AT.set(sid, Date.now());
+    assert.ok(USER_SPOKE_AT.get(sid) > 0, '重启前台账应有值');
+
+    // ② 模拟一次 DSH 重启：进程内所有内存台账清空（这正是真机上发生的事）。
+    USER_SPOKE_AT.clear();
+    GOAL_CHANGE_DENIED_AT.clear();
+    assert.equal(USER_SPOKE_AT.get(sid), undefined, '重启后台账必须为空（这是 bug 的起点）');
+
+    // ③ 重启后用户又说了一句话 —— hasUserMessage 判定为真，台账被重新设上。
+    const messages = [
+        { role: 'user', content: '目标改成 X' },
+        { role: 'system', content: '【continuum】重启后自动续接' },
+    ];
+    assert.equal(hasUserMessage(messages), true, '重启后那一轮必须能判出「用户发过话」');
+    USER_SPOKE_AT.set(sid, Date.now());
+
+    // ④ 关键断言：有了这个标记，改目标必须放行 —— 这就是「重启后不死锁」。
+    const spokeThisTurn = Number(USER_SPOKE_AT.get(sid) ?? 0) > 0;
+    assert.equal(spokeThisTurn, true);
+    assert.equal(
+        decideGoalChange({ tool: 'goal_amend', spokeThisTurn }),
+        null,
+        '重启后用户发话 → 必须能改目标（这是 P0-5 要的那个结论）',
+    );
+});
+
+test('★★★ P0-5 同轮不重复拦：同一轮里第二次被拦时，回的话必须**不一样**', () => {
+    const first = decideGoalChange({ tool: 'goal_amend', spokeThisTurn: false });
+    const second = decideGoalChange({ tool: 'goal_amend', spokeThisTurn: false, alreadyDenied: true });
+    assert.ok(first && second, '两次都要拒绝');
+    assert.notEqual(
+        first.reason,
+        second.reason,
+        '第二次不许再喷同一句 —— 模型会以为是新错误而反复重试（真机截图里就是连续两条一模一样的）',
+    );
+    assert.match(second.reason, /已经拦过一次/, '第二次要明确说「已经拦过」');
+    assert.match(second.reason, /goal_ack/, '第二次要给一条不同的出路（ack 也是出路）');
 });

@@ -1955,7 +1955,12 @@ const actionLandedAt = new Map();
     const sessionRoots = new Map();
     // ── ★ 目标变更硬闸的台账（2026-11-06）───────────────────────────────────
     /** 会话 → 最近一次**用户发来消息**的时刻。回合结束时清掉 = 「这一轮用户发过话」。 */
-    const userSpokeAt = new Map();
+        // ★ 2026-11-10 修 P0-5（验收员第二轮点名「未证清空内存后端到端」）：
+        //   这张表原来是 apply() 里的 `const Map` —— 闭包里藏得连测试都碰不到，
+        //   于是「清空内存（模拟重启）之后还能不能改目标」这条最关键的结论**没法验证**。
+        //   现在提到模块级并 export：测试可以直接 `.clear()` 精确模拟一次 DSH 重启。
+        //   key 是 sessionId，多个 apply() 实例共用一张表，语义不变。
+        const userSpokeAt = USER_SPOKE_AT;
         /**
          * 每个会话「待对账」的时间戳（契约第⑦条）。
          *
@@ -3806,15 +3811,46 @@ export function hasUserMessage(messages) {
  * @param {{tool?: string, spokeThisTurn?: boolean, agentDriven?: boolean}} input
  * @returns {null | {kind: string, reason: string}}
  */
-export function decideGoalChange({ tool, spokeThisTurn, agentDriven } = {}) {
+export function decideGoalChange({ tool, spokeThisTurn, agentDriven, alreadyDenied } = {}) {
     const name = String(tool ?? '').trim();
     if (name !== 'goal_amend' && name !== 'goal_declare') return null;
     if (spokeThisTurn === true) return null;
     // 成员会话的授权来源是它接到的任务，不是「人说一句话」——不豁免会把它锁死。
     if (agentDriven === true) return null;
+    // ★ 同一轮里已经拦过一次 → 换一句话回，别再喷同一句（避免看起来像死循环）。
+    if (alreadyDenied === true) {
+        return {
+            kind: 'deny',
+            reason: `目标变更还是被拦：**这一轮已经拦过一次了**，别再重复调同一个工具。`
+                + `要么说一句话（比如「目标改成…」），要么用 goal_ack 说明为什么这次不用改契约。`,
+        };
+    }
     return {
         kind: 'deny',
         reason: `目标变更被拦下：**这一轮你没有发消息**，不许改目标。`
             + `想改的话，你说一句（比如「目标改成…」），我下一轮再动。`,
     };
 }
+
+
+/**
+ * 「这一轮用户发过话」的台账（**模块级**，测试可以 clear() 模拟 DSH 重启）。
+ *
+ * ★ 2026-11-10 修 P0-5：原来它是 apply() 里的 const Map，藏在闭包里——
+ *   真机取证只能靠 apply-error.log 里的 spokeAt 读数，测试**完全碰不到它**，
+ *   于是验收员两次都说「未证清空内存后端到端」。提到模块级后，
+ *   `USER_SPOKE_AT.clear()` 就等价于「重启了一次」，可以直接断言。
+ */
+export const USER_SPOKE_AT = new Map();
+
+/**
+ * 同一轮里**已经拦过一次**的会话 → 上次拦截的时间戳。
+ *
+ * ★ 为什么要它（真机截图里连续两条一模一样的「这一轮你没有发消息」）：
+ *   模型被拦之后往往以为是新错误，于是换个工具再试、再被同一句话拦一次，
+ *   看上去像死循环。第二轮起改成回一句「已经拦过了，说明为什么不用改」——
+ *   信息量不同，模型不会把同一句话当新线索。
+ */
+export const GOAL_CHANGE_DENIED_AT = new Map();
+/** 同一轮判定的时间窗（毫秒）。取 5 分钟：足够覆盖一轮里连续重试，又不会跨到下一轮。 */
+export const GOAL_CHANGE_DENY_WINDOW_MS = 5 * 60 * 1000;
