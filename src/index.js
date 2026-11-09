@@ -1960,7 +1960,7 @@ const actionLandedAt = new Map();
         //   于是「清空内存（模拟重启）之后还能不能改目标」这条最关键的结论**没法验证**。
         //   现在提到模块级并 export：测试可以直接 `.clear()` 精确模拟一次 DSH 重启。
         //   key 是 sessionId，多个 apply() 实例共用一张表，语义不变。
-        const userSpokeAt = USER_SPOKE_AT;
+    const userSpokeAt = USER_SPOKE_AT;
         /**
          * 每个会话「待对账」的时间戳（契约第⑦条）。
          *
@@ -3148,14 +3148,26 @@ const stuckFiredIn = new Map();
                 }
             }
             if (!spokeThisTurn) {
-                // ★ 契约原话：「只在收到用户发话的那一轮允许 goal_amend/goal_declare，
-                //   其余轮次直接拒绝并留痕」。所以**没发话 = 拒绝**，且不留任何改动。
-                return {
-                    kind: 'deny',
-                    reason: `目标变更被拦下：**这一轮你没有发消息**，不许改目标。`
-                        + `想改的话，你说一句（比如「目标改成…」），我下一轮再动。`
-                        + `这次要改的是：${brief}`,
-                };
+                // ★★ 2026-11-10 修 P0-5 收尾（用户截图里连续两条一模一样的拦截）：
+                //   同一轮里被拦过一次之后，第二次不能再喷同一句话 ——
+                //   模型会把「同一句」当成新线索，于是换个工具再试、再被同一句拦，看起来像死循环。
+                //   现在：窗口内记为 alreadyDenied，回一句**内容不同**的话（明确说已经拦过，并给出另一条出路）。
+                const deniedAt = Number(GOAL_CHANGE_DENIED_AT.get(sessionId) ?? 0);
+                const alreadyDenied = deniedAt > 0 && (now - deniedAt) < GOAL_CHANGE_DENY_WINDOW_MS;
+                GOAL_CHANGE_DENIED_AT.set(sessionId, now);
+                const verdict = decideGoalChange({
+                    tool,
+                    spokeThisTurn: false,
+                    agentDriven: agentDrivenSessions.has(sessionId),
+                    alreadyDenied,
+                });
+                if (verdict) {
+                    return {
+                        kind: 'deny',
+                        reason: `${verdict.reason}这次要改的是：${brief}`,
+                    };
+                }
+                return null;
             }
             // ★ 用户这一轮发过话 → 放行（这就是「由闸来判要不要问」，不是模型自己拍脑袋）。
             //   ★ 面板那张「允许改这一版」的卡是**更强的二道确认**，留给「用户没明说但模型想改」

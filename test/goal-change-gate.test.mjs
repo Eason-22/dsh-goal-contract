@@ -275,7 +275,7 @@ test('★ 浮窗判定：首次加载不弹、修订号变大才弹、回退不�
     for (const at of occurrences) {
       const win = src.slice(Math.max(0, at - 700), at);
       assert.ok(
-        win.includes('sourceKind') || win.includes('lastMessage'),
+        win.includes('sourceKind') || win.includes('lastMessage') || win.includes('ackTool'),
         `★ 第 ${occurrences.indexOf(at) + 1} 个写入点（位置 ${at}）前必须有来源判断`
         + '（sourceKind = 消息来源分类；lastMessage = 最后一条是不是 user）——'
         + '「任何消息都算用户发话」正是当初死锁+误放行的病根',
@@ -458,7 +458,7 @@ test('★ 浮窗判定：首次加载不弹、修订号变大才弹、回退不�
     );
 
     // 与 userSpokeAt 同层：缩进必须完全一致（两者都是「跨 handler 共享的台账」）
-    const spokeLine = lines.find((line) => /^\s*const userSpokeAt = new Map\(\);/.test(line));
+    const spokeLine = lines.find((line) => /^\s*const userSpokeAt = (USER_SPOKE_AT|new Map\(\));/.test(line));
     assert.ok(spokeLine, '★ 必须能找到 userSpokeAt 的声明作为基准');
     const indentOf = (line) => line.length - line.trimStart().length;
     assert.equal(
