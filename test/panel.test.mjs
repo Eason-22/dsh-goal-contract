@@ -50,6 +50,7 @@ import {
   formatTimelineRows,
   // ★ t45：卡片里的「已豁免」分区（默认收起）要能单独验。
   createDebtCardSection,
+  createDebtClosedList,
   createDebtWaivedList,
   ledgerTableColumns,
   modelOptionsOf,
@@ -2046,7 +2047,7 @@ test('★ t45：卡片里的「已豁免」分区**默认收起**（aria-expande
   assert.equal(toggle.props['aria-expanded'], 'false', '★ 初次渲染必须是「收起」');
   assert.equal(collect(tree, 'debt-waived-row').length, 0, '★ 收起时不渲染明细行（用户要的就是别占地方）');
   assert.equal(collect(tree, 'debt-reopen').length, 0, '收起时「撤销豁免」也不铺在外面');
-  assert.match(JSON.stringify(toggle.children), /已豁免 2 条/, '折叠按钮上要写清有几条（信息不减）');
+  assert.match(JSON.stringify(toggle.children), /已豁免（2 条，可展开）/, '折叠按钮上要写清有几条（信息不减，格式与「已完结」一致）');
 
   // ② 点一下 → 展开：四个字段（谁 / 什么时候 / 为什么 / 撤销豁免）原样都在。
   toggle.props.onClick();
@@ -2076,4 +2077,48 @@ test('★ t45：没有已豁免条目 → 不渲染空分区（既有行为不�
   assert.equal(createDebtWaivedList(React, { items: [] }), null, '空列表 → 连分区都不渲染');
   assert.equal(createDebtWaivedList(React, { items: [], open: true }), null, '空列表即使 open 也不渲染');
   assert.equal(createDebtWaivedList(React, {}), null, '没传 items 也一样');
+});
+
+test('★ t47：「已豁免」与「已完结」的标签格式**必须同一套**（谁走偏就红）', () => {
+  // 用户真机原话：「胡说，已完结和已豁免不一样啊。已豁免在白框内，并且他们的括号位置不一样。
+  //   要跟已完结完全一样。」—— 这条用例把「一样」钉住：两边的收起态标签用**同一个正则**，
+  //   `已豁免 N 条（可展开）` 那种「数字在括号外」的老写法会被直接抓住。
+  const React = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) };
+  const textOf = (node) => (Array.isArray(node) ? node.map(textOf).join('') : (typeof node === 'string' ? node : (node?.children ?? []).map(textOf).join('')));
+  const toggleLabel = (tree, role) => {
+    const found = [];
+    const walk = (node) => {
+      if (Array.isArray(node)) { node.forEach(walk); return; }
+      if (!node || typeof node !== 'object') return;
+      if (node.props?.['data-role'] === role) found.push(node);
+      (node.children ?? []).forEach(walk);
+    };
+    walk(tree);
+    assert.equal(found.length, 1, `${role} 应该恰好有一个`);
+    return textOf(found[0].children).trim();
+  };
+
+  const waived = createDebtWaivedList(React, {
+    items: [
+      { id: 'w1', type: 'promise', content: '一条', waivedBy: 'user', waivedAtText: '1 分钟', waiveReason: '算了' },
+      { id: 'w2', type: 'temp-file', content: '两条', waivedBy: 'model', waivePending: true, waivedAtText: '2 分钟', waiveReason: '' },
+    ],
+    open: false,
+  });
+  const closed = createDebtClosedList(React, {
+    rows: [
+      { id: 'c1', sessionId: 's1', content: '一条', evidence: 'a', settledAtText: '1 分钟', typeLabel: '承诺', settledByLabel: '你', reason: '做完了' },
+      { id: 'c2', sessionId: 's1', content: '两条', evidence: 'b', settledAtText: '2 分钟', typeLabel: '欠账', settledByLabel: '你', reason: '' },
+    ],
+    open: false,
+  });
+
+  const waivedLabel = toggleLabel(waived, 'debt-waived-toggle');
+  const closedLabel = toggleLabel(closed, 'debt-closed-toggle');
+  // 同一个正则管两边：括号里是「N 条，可展开」，括号前**不许有数字**（老写法就是栽在这）。
+  const SAME_FORMAT = /^已[完豁][结免]（\d+ 条，可展开）$/;
+  assert.match(closedLabel, SAME_FORMAT, `已完结的收起态标签格式变了：${closedLabel}`);
+  assert.match(waivedLabel, SAME_FORMAT, `已豁免的收起态标签必须与已完结同格式，实际是：${waivedLabel}`);
+  // 逐字：只有两个字不同，其余一模一样。
+  assert.equal(waivedLabel, closedLabel.replace('已完结', '已豁免'), '两边标签除了「完结/豁免」两个字，其余必须逐字相同');
 });

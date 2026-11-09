@@ -1764,12 +1764,18 @@ export function createDebtWaivedList(React, input = {}) {
     };
     return h('div', {
         'data-role': 'debt-waived',
+        // ★ t47（用户真机截图：「已豁免在白框内，并且他们的括号位置不一样。要跟已完结完全一样」）：
+        //   外层容器**逐项照抄** createDebtClosedList 的样式 —— 无卡片背景 / 无卡片边框 / 无内边距，
+        //   只在顶部有一条分隔线。改之前这里是「白底圆角卡片」（margin + padding + border + background），
+        //   放在已完结旁边一眼就能看出不是一个东西。
         style: {
-            margin: '8px 0 0',
-            padding: '8px 10px',
-            borderRadius: 'var(--dsw-radius-md)',
-            border: '1px solid var(--dsw-alias-border-l2)',
-            background: 'var(--dsw-alias-bg-layer-1)',
+            marginTop: '4px',
+            paddingTop: '8px',
+            borderTop: '1px solid var(--dsw-alias-border-l1)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            minWidth: '0',
         },
     },
         h('div', {
@@ -1794,7 +1800,7 @@ export function createDebtWaivedList(React, input = {}) {
                     lineHeight: '18px',
                     cursor: 'pointer',
                 },
-            }, open ? `收起已豁免（${rows.length} 条）` : `已豁免 ${rows.length} 条（可展开）`)),
+            }, open ? `收起已豁免（${rows.length} 条）` : `已豁免（${rows.length} 条，可展开）`)),
         open
             ? h('div', { style: { fontWeight: '500', fontSize: '12px', lineHeight: '18px', marginTop: '6px' } }, waivedTitle)
             : null,
