@@ -81,6 +81,7 @@ import './accept-evidence.test.mjs';
 import './temp-doc-gate.test.mjs';
 import './promise-noise.test.mjs';
 // ★★ t48：六道纯规则闸（七条真实样本 + 每道闸的反例）。
+// ★★ t49：同一份文件里还钉了 C —— 六道闸的**跨轮去重**（下一轮再说同一句话不许记第二条）。
 import './promise-gate.test.mjs';
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';

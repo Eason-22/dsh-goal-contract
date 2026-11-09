@@ -2175,6 +2175,80 @@ export function runDebtAutoChecks({
 }
 
 /**
+ * ★★ t49 B：「没对账」欠账的**稳定检查项 id**。
+ *
+ * 为什么需要它：这条欠账的 evidence 里嵌了「用户发话于 <ISO 时间>」——
+ * 那是审计线索（必须留），但它让 `check|evidence` 这个去重键**每轮都不同**，
+ * 于是 `newAutoDebts` 从结构上永远判不了重。真机实录：同一句话记了 7 条。
+ *
+ * 口径：**时间戳留在 evidence 里，但不参与去重键**（见 `stableAutoDebtEvidence`）。
+ */
+export const CONTRACT_NO_ACK_CHECK_ID = 'contract-no-ack';
+
+/**
+ * ★★ t49 B：把自动欠账的 evidence 归一化成**稳定键的一部分**。
+ *
+ * 做法：把 ISO 时间戳 / 时分秒替换成占位符，再压空白。这样
+ *   「用户发话于 2026-11-09T04:40:13.441Z；账本里之后…」
+ *   「用户发话于 2026-11-09T04:48:03.082Z；账本里之后…」
+ * 得到同一个稳定串 → 去重键相同 → 判重成立。
+ *
+ * ★ 只用于**判重**，不改写落账的 evidence（审计线索一个字都不动）。
+ *
+ * @param {unknown} evidence 证据原文。
+ * @returns {string} 归一化后的稳定证据。
+ */
+export function stableAutoDebtEvidence(evidence) {
+    return String(evidence ?? '')
+        // ISO 8601 时间戳（带不带 Z 都算）
+        .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?/gu, '<ts>')
+        // 裸的时分秒（21:55 / 21:55:03）
+        .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/gu, '<t>')
+        .replace(/\s+/gu, ' ')
+        .trim();
+}
+
+/**
+ * ★★ t49 B：一条自动欠账的**稳定去重键**（check + 内容 + 归一化证据）。
+ *
+ * @param {any} candidate 候选 / 已有欠账。
+ * @returns {string} 稳定键。
+ */
+export function autoDebtDedupeKey(candidate) {
+    const check = String(candidate?.check ?? '').trim();
+    const content = String(candidate?.content ?? '').replace(/\s+/gu, '').trim();
+    const evidence = stableAutoDebtEvidence(candidate?.evidence);
+    return `${check}|${content}|${evidence}`;
+}
+
+/**
+ * ★★ t49 C：承诺去重（G6）的**跨轮种子** —— 从已有欠账里抽出「原话 + 内容」。
+ *
+ * 为什么要它：捕获时的 `known` 以前只装**当轮**刚抓到的句子，于是同一句话
+ * 隔一轮又说一遍就判不了重（真机实录：同句被记 2 次）。把已有欠账的内容
+ * 并进 known，G6 就能跨轮判重 —— **判定语义一个字没动，只是种子更全**。
+ *
+ * @param {any[]} existing 已有欠账（归约后的）。
+ * @returns {string[]} 归一化后的已知文本（可直接当 `passesPromiseGates` 的 `known`）。
+ */
+export function promiseKnownSeed(existing) {
+    const out = new Set();
+    for (const debt of Array.isArray(existing) ? existing : []) {
+        if (!debt || typeof debt !== 'object') continue;
+        // ① 优先取 evidence 里那句**原话**（承诺欠账一定带它）
+        const raw = String(debt.evidence ?? '').match(/原话：「(.+?)」/u);
+        if (raw) {
+            const sentence = raw[1].replace(/\s+/gu, '').trim();
+            if (sentence !== '') out.add(sentence);
+        }
+        // ② 再把 content 也并进来（模型改写过的、以及其它类型的欠账都覆盖）
+        const content = String(debt.content ?? '').replace(/\s+/gu, '').trim();
+        if (content !== '') out.add(content);
+    }
+    return [...out];
+}
+
+/**
  * 把候选欠账与已有的欠账对一遍 → **真正要新记的**那些。
  *
  * ★ 去重口径（**同一条 = 同一个 check + 同一个证据**）：
@@ -2204,7 +2278,8 @@ export function newAutoDebts(candidates, existing) {
     const loose = new Set();
     for (const debt of open) {
         const check = String(debt.check ?? '').trim();
-        const evidence = String(debt.evidence ?? '').trim();
+        // ★★ t49 B：判重用**归一化证据**（时间戳被换成占位符）—— 时间戳仍留在账本里。
+        const evidence = stableAutoDebtEvidence(debt.evidence);
         if (evidence === '') continue;
         if (check === '') loose.add(evidence);
         else exact.add(`${check}|${evidence}`);
@@ -2212,11 +2287,11 @@ export function newAutoDebts(candidates, existing) {
     return list.filter((item) => {
         if (!item || typeof item !== 'object') return false;
         const check = String(item.check ?? '').trim();
-        const evidence = String(item.evidence ?? '').trim();
+        const evidence = stableAutoDebtEvidence(item.evidence);
         if (evidence === '') return true;
         if (check === '') {
             // 候选自己没 check → 只能按证据判重（跟任何一条同证据的都算同一条）。
-            return !open.some((debt) => String(debt.evidence ?? '').trim() === evidence);
+            return !open.some((debt) => stableAutoDebtEvidence(debt.evidence) === evidence);
         }
         if (exact.has(`${check}|${evidence}`)) return false;
         if (loose.has(evidence)) return false;

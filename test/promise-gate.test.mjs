@@ -27,6 +27,7 @@ import {
     promiseGateSentence,
     promiseGateSubject,
     promiseGateTimeAction,
+    promiseKnownSeed,
     pushPromisePending,
 } from '../src/debts.js';
 
@@ -180,4 +181,28 @@ test('★ t48：待确认区去重 —— 同一句只排一次队', () => {
     assert.equal(twice.length, 1, '同一句不能排两次');
     const other = pushPromisePending(twice, '明天把清单给你。', { at: 3 });
     assert.equal(other.length, 2);
+});
+
+test('★★ t49 C：跨轮去重 —— 上一轮记过的原话，这一轮再说一遍必须被 G6 挡下', () => {
+    // 真机实录：同一句话被记了 2 次（x2）—— 因为 known 以前只装**当轮**句子。
+    const sentence = SAMPLES[5].sentence;
+    // 上一轮记下的那条欠账：content 是模型改写后的措辞（跟原话不同），evidence 里带原话。
+    const priorDebt = {
+        type: 'promise',
+        content: '回头补验这条要求怎么算达标（改写过的表述，与原文不同）',
+        evidence: `原话：「${sentence}」`,
+        status: 'open',
+    };
+    const seed = promiseKnownSeed([priorDebt]);
+    assert.equal(seed.length >= 1, true, '已知集合必须能从已有欠账里抽出东西来');
+    // ★ 关键：种子来自**已有欠账**（跨轮），不是当轮句子。
+    const verdict = passesPromiseGates(sentence, { context: '', known: seed });
+    assert.equal(verdict.passed, false, '★ 上一轮已经记过的话，这一轮不许再记一条');
+    assert.equal(verdict.gate, 'G6', '必须倒在 G6（重复排除），不是别的闸蒙对');
+    // 反证：没记过的话照样能过 —— 跨轮种子不许把真欠账一起挡掉。
+    assert.equal(
+        passesPromiseGates('明天把这份清单发给你。', { context: '', known: seed }).passed,
+        true,
+        '没记过的真欠账不许被这条种子误伤',
+    );
 });

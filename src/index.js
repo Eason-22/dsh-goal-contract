@@ -80,6 +80,10 @@ import {
     buildPromisePendingText,
     agePromisePending,
     pushPromisePending,
+    // ★★ t49：B 的稳定去重键与 C 的跨轮种子。
+    CONTRACT_NO_ACK_CHECK_ID,
+    autoDebtDedupeKey,
+    promiseKnownSeed,
     extractTargetHints,
     normalizeAnchor,
     rankAnchorMatches,
@@ -3225,17 +3229,26 @@ const stuckFiredIn = new Map();
                                 //   真机实录：同一会话里这条重复 9 次，证据一字不差，时间从 21:55 排到 22:14。
                                 //   改成按内容前缀匹配（前缀稳定，不受后半句措辞影响）。
                                 const DUPLICATE_KEY = '用户发过话，但没有对目标契约做对账';
+                                // ★★ t49 B：**第二层去重** —— 稳定键比对。
+                                //   第一层（内容前缀）只认这一条文案；这一层用
+                                //   `autoDebtDedupeKey`（check + 内容 + **归一化**证据），
+                                //   时间戳被换成占位符，所以「用户发话于 <每次不同>」不再撑破去重键。
+                                //   真机 7 条同文案的欠账，就是被那个时间戳一条条放过来的。
+                                const CANDIDATE = {
+                                    sessionId,
+                                    type: 'loose-end',
+                                    check: CONTRACT_NO_ACK_CHECK_ID,
+                                    content: '用户发过话，但没有对目标契约做对账（既没 amend 也没 ack）',
+                                    // ★ 时间戳照旧写进 evidence（审计线索），只是不参与判重。
+                                    evidence: `用户发话于 ${new Date(pendingAt).toISOString()}；`
+                                        + '账本里之后的 amend / ack 记录为 0 条',
+                                    source: 'auto',
+                                };
                                 const already = openNow.some((debt) =>
-                                    String(debt?.content ?? '').includes(DUPLICATE_KEY));
+                                    String(debt?.content ?? '').includes(DUPLICATE_KEY)
+                                    || autoDebtDedupeKey(debt) === autoDebtDedupeKey(CANDIDATE));
                                 if (!already) {
-                                    await debts.add({
-                                        sessionId,
-                                        type: 'loose-end',
-                                        content: '用户发过话，但没有对目标契约做对账（既没 amend 也没 ack）',
-                                        evidence: `用户发话于 ${new Date(pendingAt).toISOString()}；`
-                                            + '账本里之后的 amend / ack 记录为 0 条',
-                                        source: 'auto',
-                                    });
+                                    await debts.add(CANDIDATE);
                                 }
                             }
                         }
@@ -4178,12 +4191,11 @@ const stuckFiredIn = new Map();
                         if (captured.length > 0) {
                             const existing = await debts.list(sessionId);                            // ★ 去重按「原文」而不是 content：content 现在是模型改写的，
                             //   同一句话两次改写的措辞可能不同 —— 拿 content 去重会重复记账。
-                            const known = new Set(
-                                existing.map((debt) => {
-                                    const raw = String(debt?.evidence ?? '').match(/原文：「(.+?)」/u);
-                                    return (raw ? raw[1] : String(debt?.content ?? '')).replace(/\s+/gu, '');
-                                }),
-                            );
+                            // ★★ t49 C：**跨轮种子** —— known 不再只装当轮句子，而是先用
+                            //   `promiseKnownSeed(existing)` 把**已有欠账**（evidence 里的原话 +
+                            //   content）全部并进来。这样同一句话隔一轮又说一遍，G6 能判重。
+                            //   ★ 只换种子来源，六道闸的判定语义一个字没动。
+                            const known = new Set(promiseKnownSeed(existing));
                             const added = [];
                             const heldBack = [];
                             for (const sentence of captured) {

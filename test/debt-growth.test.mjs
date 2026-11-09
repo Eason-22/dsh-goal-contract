@@ -12,8 +12,10 @@ import assert from 'node:assert/strict';
 
 import { isVanishedTempDebt, newDebtIds } from '../src/rules.js';
 import {
+  CONTRACT_NO_ACK_CHECK_ID,
   TEMP_FILE_CLEARED_REASON,
   detectPromises,
+  autoDebtDedupeKey,
   newAutoDebts,
   reduceDebts,
   runDebtAutoChecks,
@@ -168,4 +170,33 @@ test('★★ 反证：确实还在的临时文件仍然记账（清理只对「�
     (target) => target === tmpPath,
   );
   assert.deepEqual(toClear, [], '★★ 文件还在 → 不许自动清账');
+});
+
+
+// ── ★★ t49 B：同一条「没对账」欠账不许刷屏 ────────────────────────────────
+test('★★ t49 B：连续两次结算（中间没有 amend/ack）→「没对账」欠账恰好 1 条', () => {
+  // 真机实录：d1 04:40、d2 04:48、d3 06:02 …… 同文案 7 条，evidence 各带一个时间戳。
+  const makeCandidate = (at) => ({
+    // ★ id 必须给：reduceDebts 会跳过没有 id 的条目（真机上 id 由 debts.add 生成）。
+    id: `d-${at}`,
+    sessionId: GOAL,
+    type: 'loose-end',
+    check: CONTRACT_NO_ACK_CHECK_ID,
+    content: '用户发过话，但没有对目标契约做对账（既没 amend 也没 ack）',
+    evidence: `用户发话于 ${new Date(at).toISOString()}；账本里之后的 amend / ack 记录为 0 条`,
+    source: 'auto',
+  });
+  const first = addCandidates([], [makeCandidate(Date.UTC(2026, 10, 9, 4, 40, 13, 441))]);
+  assert.equal(first.fresh.length, 1, '第 1 次必须记（不能漏）');
+  const second = addCandidates(first.entries, [makeCandidate(Date.UTC(2026, 10, 9, 4, 48, 3, 82))]);
+  assert.equal(second.fresh.length, 0, '★ 第 2 次必须被 newAutoDebts 挡住（时间戳不同也不行）');
+  assert.equal(openOf(second.entries).length, 1, '★ 最终「没对账」欠账恰好 1 条，不是 2 条');
+});
+
+test('★★ t49 B：时间戳只留在 evidence 里，不进去重键', () => {
+  const a = { sessionId: GOAL, check: CONTRACT_NO_ACK_CHECK_ID, content: '同一句话', evidence: '用户发话于 2026-11-09T04:40:13.441Z；之后 0 条' };
+  const b = { sessionId: GOAL, check: CONTRACT_NO_ACK_CHECK_ID, content: '同一句话', evidence: '用户发话于 2026-11-09T07:16:02.000Z；之后 0 条' };
+  assert.equal(autoDebtDedupeKey(a), autoDebtDedupeKey(b), '★ 时间戳不同也必须得到同一个稳定键');
+  assert.match(a.evidence, /2026-11-09T04:40:13.441Z/, '★ 审计线索（时间戳）不许从 evidence 里删掉');
+  assert.notEqual(autoDebtDedupeKey(a), autoDebtDedupeKey({ ...b, content: '另一句话' }), '内容不同就是两条');
 });
