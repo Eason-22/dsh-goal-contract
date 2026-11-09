@@ -2271,3 +2271,39 @@ export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DE
     }
     return null;
 }
+
+
+/**
+ * t30（M14）：**欠账生命周期**——从 `owe` / `settle` 事实条目推出迁移序列（纯函数）。
+ *
+ * 形如：`{debtId, from: "(none)", to: "open", action: "create", reason}`,
+ *       `{debtId, from: "open", to: "done", action: "done", reason}`。
+ * ★ 只投影事实，不再另写一条「debt-lifecycle」条目（避免同一事实两个源）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {{debtId: string, from: string, to: string, action: string, reason: string, at: number}[]}
+ */
+export function debtLifecycleTransitions(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const out = [];
+    let last = new Map();
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        const kind = String(entry.kind ?? '');
+        if (kind !== 'owe' && kind !== 'settle') continue;
+        const id = String(entry?.debt?.id ?? '');
+        const action = kind === 'owe' ? 'create' : String(entry?.debt?.action ?? 'done');
+        const from = last.get(id) ?? (kind === 'owe' ? '(none)' : '(none)');
+        const to = kind === 'owe' ? 'open' : (action === 'waive' ? 'waived' : action === 'reopen' ? 'open' : action === 'doing' ? 'doing' : 'done');
+        out.push({
+            debtId: id,
+            from,
+            to,
+            action,
+            reason: String(entry.reason ?? ''),
+            at: Number(entry.at) || 0,
+        });
+        last.set(id, to);
+    }
+    return out;
+}

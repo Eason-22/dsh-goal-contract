@@ -34,6 +34,8 @@ import {
     DEBT_STATES,
     GOAL_STATES,
     LEDGER_ALL_KINDS,
+    // ★★ t30（M14）：采集器四维覆盖（纯投影，不额外写条目）。
+    collectorCoverage,
     LEDGER_KINDS,
     LEDGER_STATE_KINDS,
     MAX_ACCEPT_ATTEMPTS,
@@ -178,6 +180,9 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★ enum 从**常量**派生（LEDGER_ALL_KINDS）：手写一份数组迟早漏项，
             //   漏项 = 宿主校验工具返回值时报「X is not a declared property」。
             kind: { type: 'string', enum: [...LEDGER_ALL_KINDS] },
+            // ★★ t30（M14）：采集器四维计数（contract / debt-lifecycle / phase / capture-sample）。
+            //   纯投影，不额外写条目 —— 同一桩事实不在账本里存两份。
+            collectors: { type: 'object' },
             // ★ 里程碑完成专用（goal_accept）：证据原文 + 宿主跑出来的真实退出码。
             evidence: { type: 'string' },
             exitCode: { type: 'integer' },
@@ -387,6 +392,8 @@ const GOAL_COMPLETE_OUTPUT = {
             at: { type: 'integer' },
             reason: { type: 'string' },
             summary: { type: 'string' },
+            // ★★ t30（M14）：采集器四维计数（缺哪维一眼看得见；kind enum 见 LEDGER_ALL_KINDS）。
+            collectors: { type: 'object' },
             degraded: { type: 'boolean' },
             // ★ 未清欠账清单（拒绝完成时带上）：模型据此知道「欠的是哪几条」。
             debts: {
@@ -2401,6 +2408,9 @@ downgradeApproved = null,
             waived: reduceWaivedAcceptance(all),
             // ★ 每条流水带 ordinal（顺序编号）；revision 原样保留，不丢信息。
             entries: shown.map((entry) => ({ ...entry, ordinal: ordinalOf.get(entry) ?? 0 })),
+            // ★★ t30（M14）：四维采集覆盖（contract / debt-lifecycle / phase / capture-sample）。
+            //   纯投影，不额外写条目 —— 免得同一桩事实在账本里存两份。
+            collectors: collectorCoverage(all),
             contract,
             acceptance,
             acceptanceSummary,

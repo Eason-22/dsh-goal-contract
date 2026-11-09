@@ -30,6 +30,8 @@ import {
     domainLedgerPort,
     reduceGoalState,
 reducePhaseTrail,
+    // ★★ t30（M14）：采集器四维覆盖（纯投影，重启后照样读得回来）。
+    collectorCoverage,
     serviceOf,
 } from './ledger.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
@@ -1485,6 +1487,8 @@ export function apply(ctx, config = {}) {
           reason: status.reason,
           by: status.by,
           phaseTrail,
+          // ★★ t30（M14）：采集器四维覆盖（contract / debt-lifecycle / phase / capture-sample）。
+          collectors: collectorCoverage(entries),
         });
       } catch (err) {
         logger.warn?.(`[${name}] 读取目标契约失败（守卫按「没有契约」放行）: ${err?.message ?? err}`);

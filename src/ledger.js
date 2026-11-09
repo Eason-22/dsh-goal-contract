@@ -342,6 +342,20 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     //   ★ 它**不参与** reduceGoalState 的状态归约（那边只认 declare/amend/complete/pause），
     //     所以新增这个 kind 不会改变任何现有 phase 的计算结果。
     'phase',
+    // ★★ t30（M14）：**采集器四类事件**（第五维 phase 见上，已存在，不重复造）。
+    //      · `contract`      —— 契约声明/修订事件（revision + 理由）；
+    //      · `debt-lifecycle`—— 欠账生命周期迁移（create → settle/waive，from/to）；
+    //      · `capture-sample`—— 采样（**只采集不判断**；与 ackgate-samples.jsonl 的分工：
+    //         那份 jsonl 是给诊断用的原文样本、不进账本；这条进账本只记摘要，重启后读得到）。
+    //   ★ 为什么 `contract` / `debt-lifecycle` **默认不另写一条**：
+    //     契约事件本身已由 `declare` / `amend` 承载（带 revision 与理由），
+    //     欠账迁移已由 `owe` / `settle` 承载（带 action 与理由）——
+    //     再复制一份只会让账本翻倍，并且把「一条事实两个事实源」的隐患引进来。
+    //     所以这两维在 {@link collectLedgerDimensions} 里**由事实条目投影**；
+    //     同时仍接受这一对同名字面 kind（外部/测试直接写也不报错）。
+    'contract',
+    'debt-lifecycle',
+    'capture-sample',
 ]);
 
 
@@ -1628,4 +1642,59 @@ export function readJsonFile(file) {
     } catch {
         return null;
     }
+}
+
+
+/**
+ * t30（M14）：**采集器的五个维度**（契约原文：contract / debt-lifecycle / phase / capture-sample）。
+ *
+ * ★ 为什么是「投影既有条目」而不是「另存一份内存采集」：
+ *   账本是 append-only 的文件，重启后照样读得回来；内存里的采样表重启就没了。
+ *   所以采集器 = 对账本条目的**只读投影**，它自己不持有任何状态。
+ */
+export const COLLECTOR_DIMENSIONS = Object.freeze(['contract', 'debt-lifecycle', 'phase', 'capture-sample']);
+
+/** 每一维由**哪些账本 kind**投影而来（写清楚，免得以后有人以为多了一份数据）。 */
+export const COLLECTOR_SOURCES = Object.freeze({
+    contract: Object.freeze(['declare', 'amend', 'contract']),
+    'debt-lifecycle': Object.freeze(['owe', 'settle', 'debt-lifecycle']),
+    phase: Object.freeze(['phase']),
+    'capture-sample': Object.freeze(['capture-sample']),
+});
+
+/**
+ * t30（M14）：把账本条目摊成四维采集结果（**纯函数**，同一份账本 → 同一结果，重启无关）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {{dimension: string, kind: string, from: string, to: string, reason: string, at: number}[]}
+ */
+export function collectLedgerDimensions(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const out = [];
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        const kind = String(entry.kind ?? '');
+        let dimension = '';
+        for (const name of COLLECTOR_DIMENSIONS) {
+            if (COLLECTOR_SOURCES[name].includes(kind)) { dimension = name; break; }
+        }
+        if (dimension === '') continue;
+        out.push({
+            dimension,
+            kind,
+            from: String(entry.from ?? ''),
+            to: typeof entry.to === 'string' ? entry.to : '',
+            reason: String(entry.reason ?? ''),
+            at: Number(entry.at) || 0,
+        });
+    }
+    return out;
+}
+
+/** t30（M14）：四维各自的条数（缺哪维一眼看得见）。 */
+export function collectorCoverage(entries) {
+    const counts = {};
+    for (const dimension of COLLECTOR_DIMENSIONS) counts[dimension] = 0;
+    for (const item of collectLedgerDimensions(entries)) counts[item.dimension] += 1;
+    return counts;
 }
