@@ -105,10 +105,18 @@ test('★★ 四维采集：契约 / 欠账生命周期 / phase / 采样 全都�
 
   assert.ok(byDim('contract').length >= 2, `★ 契约维度至少有 declare + amend（实际 ${byDim('contract').length}）`);
   assert.ok(byDim('debt-lifecycle').length >= 2, '★ 欠账维度至少有 owe + settle');
-  assert.equal(byDim('phase').length, 1, '★★ phase 维度只由 M11 那条记录提供，不重复造');
+  // ★★ t43：phase 旁注现在会记「目标诞生」那一步，所以这个 fixture 里是两条迁移
+  //   （空 → active 的诞生 + active → complete 的收尾）。断言改成**逐条点名迁移**，
+  //   比原来数个数更精确：既证明采集器没重复造，也证明它按账本顺序读到了真实的两次变化。
+  assert.deepEqual(
+    byDim('phase').map((item) => `${item.from}->${item.to}`),
+    ['->active', 'active->complete'],
+    '★★ phase 维度只由账本里的 phase 记录提供，且顺序与迁移必须逐条对上',
+  );
   assert.equal(byDim('capture-sample').length, 1, '★ 采样维度一条');
 
-  const phase = byDim('phase')[0];
+  // ★★ t43：第一条 phase 是「目标诞生」（from 为空），这里要看的是收尾那次迁移。
+  const phase = byDim('phase').at(-1);
   assert.equal(phase.from, 'active');
   assert.equal(phase.to, 'complete');
   assert.ok(phase.reason.length > 0);
@@ -116,7 +124,8 @@ test('★★ 四维采集：契约 / 欠账生命周期 / phase / 采样 全都�
   const shown = await history.execute({}, EXEC);
   assert.equal(shown.ok, true, `goal_history 要成功（实际：${shown.message}）`);
   assert.equal(shown.collectors.contract >= 2, true);
-  assert.equal(shown.collectors.phase, 1);
+  // ★★ t43：这条 fixture 里 phase 有**两次**迁移（诞生 + 收尾），采集器的计数要与账本一致。
+  assert.equal(shown.collectors.phase, 2);
   assert.equal(shown.collectors['capture-sample'], 1);
 });
 

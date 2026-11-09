@@ -2361,11 +2361,18 @@ downgradeApproved = null,
         //     · 一条 amend 造成的多行流水各自 +#（例如 #4 #5 #6），不会全都显示 #3；
         //     · 追加新条目只让编号往后长，既有条目的编号永不改变（不是整体重排）；
         //     · 跨重启一致（算的是账本顺序，不是内存计数器）。
-        //   ★ 必须先拿 all 编号、再用它去过滤/截断 —— 拿过滤后的数组编号会导致整体重排。
-        const ordinalOf = new Map();
-        for (const item of numberHistoryEntries(all)) ordinalOf.set(item.entry, item.ordinal);
-        const NOISE = new Set(['brief', 'ping']);
+        //   ★★ t43：改口径 —— 编号必须对**过滤掉旁注之后**的数组计算。
+        //     原来先 `numberHistoryEntries(all)` 再过滤（注释理由是「怕过滤导致整体重排」），
+        //     但 phase 一旦真的写进账本，就会出现 `#2 #3 #4` 这种「眼前根本没有 #1」的流水，
+        //     模型按编号找条目会直接找空。旁注（brief / ping / phase）本来就不该占号。
+        //     编号语义保持不变：**仍是账本顺序、追加只往后长、既有条目的编号永不改变**，
+        //     只是分母换成了「有资格占号的那些条目」。
+        // ★★ t43：`phase` 是**旁注**（谁把状态从什么改成了什么），与 brief / ping 同级别，
+        //   **不占 `#` 流水号**；但它照旧完整写在账本里（kind=phase，from/to/reason 齐全）。
+        const NOISE = new Set(['brief', 'ping', 'phase']);
         const entries = all.filter((entry) => !NOISE.has(String(entry?.kind ?? '')));
+        const ordinalOf = new Map();
+        for (const item of numberHistoryEntries(entries)) ordinalOf.set(item.entry, item.ordinal);
         const shown = typeof limit === 'number' ? entries.slice(-limit) : entries;
         let contract = null;
         for (const entry of all) {

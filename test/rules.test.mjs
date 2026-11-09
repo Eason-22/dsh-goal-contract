@@ -1380,7 +1380,8 @@ test('通用访问器 currentContractOf：只读 —— 调用它不改任何东
     contract.allow.push('dist/**');
     assert.deepEqual(service.contracts.get('s1').allow, ['src/**'], '快照不受调用方影响');
     assert.deepEqual(before.allow, ['src/**']);
-    assert.equal((await service.ledger.history('s1')).length, 1, '只读访问器不许写账本');
+    // ★★ t43：按 kind 精确计 —— phase 是旁注，只读访问器也没写它之外的东西。
+    assert.equal((await service.ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 1, '只读访问器不许写账本');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

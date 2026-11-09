@@ -1448,7 +1448,13 @@ export const PHASE_VALUES = Object.freeze(['active', 'complete', 'paused']);
  */
 export function phaseOfEntries(entries) {
     const list = Array.isArray(entries) ? entries : [];
-    let phase = 'active';
+    // ★★ t43（P0 三次 · t41/t42 实测纠正）：起点必须是**空串**（= 还没有过任何状态）。
+    //   原来写 'active'，于是空账本被读成「已经是 active」——目标诞生那一刻
+    //   before / after 都是 active，被判成「没变化」，**phase 留痕从上线到现在一条都没写出来**
+    //   （2026-11-09 全仓实测：322 会话 / 78 次 declare / phase 条目 0）。
+    //   ★ 与 reduceGoalState 的口径不冲突：那边回答「现在算什么状态」（没记录时兜 active 给面板），
+    //     这边回答「**变化之前**是什么状态」，没有过状态就必须是空串，否则「诞生」永远不可见。
+    let phase = '';
     for (const entry of list) {
         if (!entry || typeof entry !== 'object') continue;
         const kind = String(entry.kind ?? '');
@@ -1481,8 +1487,13 @@ export function phaseChangeRecord(before, after, trigger) {
     const from = String(before ?? '').trim();
     const to = String(after ?? '').trim();
     const by = String(trigger ?? '').trim();
-    const changed = from !== '' && to !== '' && from !== to;
-    const reason = changed ? 'phase 由 ' + (by === '' ? '未知操作' : by) + ' 触发：' + from + ' → ' + to : '';
+    // ★★ t43：去掉 `from !== ''` —— 空 from 表示「之前没有过状态」，
+    //   **那也是一种变化（目标诞生）**；`to` 为空仍不算（清空不是业务事件），
+    //   `active → active` 也不算（不刷噪音）。
+    const changed = to !== '' && from !== to;
+    // ★ t43：from 为空时写「无」，别写出「phase 由 goal_declare 触发： → active」这种带空白的句子。
+    const fromLabel = from === '' ? '无' : from;
+    const reason = changed ? 'phase 由 ' + (by === '' ? '未知操作' : by) + ' 触发：' + fromLabel + ' → ' + to : '';
     return { changed, from, to, reason };
 }
 

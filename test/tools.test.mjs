@@ -155,14 +155,16 @@ test('goal_declare 两次 → revision 2，账本记下 from/to 差异', async (
   assert.equal(second.revision, 2, '再次声明视为修订并递增修订号');
 
   const history = await ledger.history('s1');
-  assert.equal(history.length, 2);
-  assert.equal(history[0].kind, 'declare');
-  assert.equal(history[0].from, null);
-  assert.equal(history[1].kind, 'amend');
-  assert.equal(history[1].from.objective, '做目标面板');
-  assert.deepEqual(history[1].from.allow, ['src/']);
-  assert.deepEqual(history[1].to.allow, ['src/', 'test/']);
-  assert.equal(history[1].revision, 2);
+  // ★★ t43：phase 是**旁注**，不占契约条目位 —— 数「契约条目」（declare / amend）而不是原始条目数。
+  const contract = history.filter((entry) => entry.kind !== 'phase');
+  assert.equal(contract.length, 2, '两条契约条目：首次声明 + 一次修订');
+  assert.equal(contract[0].kind, 'declare');
+  assert.equal(contract[0].from, null);
+  assert.equal(contract[1].kind, 'amend');
+  assert.equal(contract[1].from.objective, '做目标面板');
+  assert.deepEqual(contract[1].from.allow, ['src/']);
+  assert.deepEqual(contract[1].to.allow, ['src/', 'test/']);
+  assert.equal(contract[1].revision, 2);
 });
 
 test('goal_declare 契约全空 → 报错且不写账本', async () => {
@@ -224,11 +226,13 @@ test('goal_ack：记录理由但不改 revision', async () => {
   assert.equal(await ledger.currentRevision('s1'), 1);
 
   const history = await ledger.history('s1');
-  assert.equal(history.length, 2);
-  assert.equal(history[1].kind, 'ack');
-  assert.equal(history[1].revision, 1);
-  assert.equal(history[1].reason, '在允许范围内试了一下新的写法');
-  assert.deepEqual(history[1].from, history[1].to, 'ack 不改契约');
+  // ★★ t43：数「契约 / 动作条目」，phase 旁注不计。
+  const contract = history.filter((entry) => entry.kind !== 'phase');
+  assert.equal(contract.length, 2);
+  assert.equal(contract[1].kind, 'ack');
+  assert.equal(contract[1].revision, 1);
+  assert.equal(contract[1].reason, '在允许范围内试了一下新的写法');
+  assert.deepEqual(contract[1].from, contract[1].to, 'ack 不改契约');
 });
 
 test('goal_history：按时间正序返回完整条目，含 reason 与 from/to', async () => {
@@ -300,7 +304,8 @@ test('★ 回归：通知回调抛错不影响声明本身（账本照写、工�
   });
   const result = await declareTool.execute({ objective: '做目标面板' }, EXEC);
   assert.equal(result.ok, true, '快照更新失败不能把声明判成失败');
-  assert.equal((await ledger.history('s1')).length, 1, '账本照写');
+  // ★★ t43：按 kind 精确计（phase 旁注不计）。
+  assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 1, '账本照写');
   assert.ok(warns.some((message) => message.includes('boom')), '要有一行 warn');
 });
 
@@ -316,15 +321,18 @@ test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话�
   assert.equal(declared.ok, true);
   assert.equal(declared.plain, '这次要把面板做出来给用户看');
   const entries = await ledger.history('s1');
-  assert.equal(entries[0].plain, '这次要把面板做出来给用户看');
-  assert.equal(entries[0].reason, '首次声明目标契约', '台账原文一个字不动');
+  // ★★ t43：账本里现在还有 phase 旁注，declare 条目必须按 kind 取，不能假设它是第 0 条。
+  const declareEntry = entries.find((entry) => entry.kind === 'declare');
+  assert.equal(declareEntry.plain, '这次要把面板做出来给用户看');
+  assert.equal(declareEntry.reason, '首次声明目标契约', '台账原文一个字不动');
 
   const amended = await amendTool.execute(
     { reason: '用户明确要求缩小改动范围', objective: '做目标看板', plainReason: '换成看板版本' },
     EXEC,
   );
   assert.equal(amended.plain, '换成看板版本');
-  assert.equal((await ledger.history('s1')).at(-1).plain, '换成看板版本');
+  // ★★ t43：取「最后一条契约条目」的 plain（phase 旁注不算）。
+  assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').at(-1).plain, '换成看板版本');
 });
 
 test('★ 人话一句：不带 plainReason → 条目里**没有**这个字段（不是空串）', async () => {
@@ -389,7 +397,8 @@ test('★ 里程碑：what 为空 → 报错且不写账本', async () => {
   await declareTool.execute({ objective: '做目标面板' }, EXEC);
   const result = await milestoneTool.execute({ what: '   ' }, EXEC);
   assert.equal(result.ok, false);
-  assert.equal((await ledger.history('s1')).length, 1, '不写账本');
+  // ★★ t43：按 kind 精确计（phase 旁注不计）。
+  assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 1, '不写账本');
 });
 
 // ── 「用户同意过」的系统证据 ──────────────────────────────────────────────────
@@ -649,7 +658,8 @@ test('★ 工具层：同步器抛错也不许影响 goal_declare（看板写入
   const result = await declareTool.execute({ objective: '做目标面板' }, EXEC);
   assert.equal(result.ok, true, '同步失败不许让声明失败');
   assert.match(result.message, /降级/);
-  assert.equal((await ledger.history('s1')).length, 1, '看板照样写进账本');
+  // ★★ t43：按 kind 精确计（phase 旁注不计）。
+  assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 1, '看板照样写进账本');
 });
 
 test('★ 开关：默认关（安装后不会自动建原生目标）；非布尔值按关处理并 warn', () => {
@@ -754,7 +764,8 @@ test('★ 里程碑工具：记一次进展，带 what，不改契约、不占�
   // what 为空 → 报错且不写账本
   const bad = await milestoneTool.execute({ what: '   ' }, EXEC);
   assert.equal(bad.ok, false);
-  assert.equal((await ledger.history('s1')).length, 2, '失败的那次不写账本');
+  // ★★ t43：按 kind 精确计 —— phase 是旁注，不计入契约条目。
+  assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 2, '失败的那次不写账本');
 });
 
 test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话（台账原文不动）', async () => {
@@ -767,15 +778,18 @@ test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话�
   assert.equal(declared.ok, true);
   assert.equal(declared.plain, '这次要把面板做出来给用户看');
   const entries = await ledger.history('s1');
-  assert.equal(entries[0].plain, '这次要把面板做出来给用户看');
-  assert.equal(entries[0].reason, '首次声明目标契约', '台账原文一个字不动');
+  // ★★ t43：账本里还有 phase 旁注，declare 条目按 kind 取（不再假设它是第 0 条）。
+  const declareEntry2 = entries.find((entry) => entry.kind === 'declare');
+  assert.equal(declareEntry2.plain, '这次要把面板做出来给用户看');
+  assert.equal(declareEntry2.reason, '首次声明目标契约', '台账原文一个字不动');
 
   const amended = await amendTool.execute(
     { reason: '用户明确要求缩小改动范围', objective: '做目标看板', plainReason: '换成看板版本' },
     EXEC,
   );
   assert.equal(amended.plain, '换成看板版本');
-  assert.equal((await ledger.history('s1')).at(-1).plain, '换成看板版本');
+  // ★★ t43：取「最后一条契约条目」的 plain（phase 旁注不算）。
+  assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').at(-1).plain, '换成看板版本');
 });
 
 test('★ 声明即校验：allow 与 deny 撞车 → 给一条提醒 + 一份可复制的 suggestedAllow', async () => {
