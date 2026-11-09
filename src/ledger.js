@@ -612,6 +612,19 @@ function freezeEntry(entry, goalId) {
     const waived = Array.isArray(entry.waived)
         ? Object.freeze(entry.waived.map((item) => String(item ?? '').trim()).filter((item) => item !== ''))
         : [];
+    // ★★ t35：采样摘要（kind=`capture-sample`）。本文件的字段清单是**写死**的 ——
+    //   不在这里加分支，写入端带了 capture 也读不回来（同一类坑见 471 行与 accept 那次）。
+    const capture = entry.capture && typeof entry.capture === 'object'
+        ? Object.freeze({
+            turn: Number.isFinite(Number(entry.capture.turn)) ? Number(entry.capture.turn) : 0,
+            messageCount: Math.max(0, Number(entry.capture.messageCount) || 0),
+            userCount: Math.max(0, Number(entry.capture.userCount) || 0),
+            kinds: Object.freeze(Array.isArray(entry.capture.kinds)
+                ? entry.capture.kinds.map((item) => String(item ?? '')).filter((item) => item !== '')
+                : []),
+            mark: String(entry.capture.mark ?? ''),
+        })
+        : null;
     const debt = normalizeDebtPayload(entry.debt);
     // ★ 验收勾选载荷（kind='accept'）。和 debt 一样**逐项严查**——
     //   白名单外的字段一律不进账本；index 不合法就整条丢掉（宁可少一条，不许造一条假的勾选）。
@@ -638,6 +651,7 @@ function freezeEntry(entry, goalId) {
         ...(missingCard ? { missingCard: true } : {}),
         ...(debt === null ? {} : { debt }),
         ...(accept === null ? {} : { accept }),
+        ...(capture === null ? {} : { capture }),
         // ★ 2026-11-07：**动作轨迹**的两个字段（只在 kind='action' 上有）。
         //   加它们的时候又踩了本文件 471 行记着的那个坑 —— 字段清单写死，
         //   写入端带了 turn/tools 但这里没分支，读回来就是 undefined。

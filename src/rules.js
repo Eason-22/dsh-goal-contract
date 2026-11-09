@@ -1695,3 +1695,72 @@ export function canUseGoalTools(toolsService, execution, toolNames = []) {
         return true;
     }
 }
+
+/** 采样条目的 kind（与 LEDGER_ALL_KINDS 里那一个同名，别写第二套字面量）。 */
+export const CAPTURE_SAMPLE_KIND = 'capture-sample';
+
+/**
+ * t35：一条采样里出现的**来源种类**（只取 `source.kind` 的**名字**，绝不取正文）。
+ *
+ * ★ 为什么只取种类：账本是长期留存的文件，用户原文不该被采样顺手抄进去。
+ *   「这条到底算不算人发话」靠种类就能判断，正文对判断没有增量。
+ *
+ * @param {any[]} messages 宿主这一轮给的 messages。
+ * @returns {string[]} 去重后的种类名（时间序，空串丢弃）。
+ */
+export function captureKindsOf(messages) {
+    const list = Array.isArray(messages) ? messages : [];
+    const out = [];
+    for (const message of list) {
+        const source = message && typeof message === 'object' ? message.source : null;
+        const kind = source && typeof source === 'object' && typeof source.kind === 'string'
+            ? source.kind.trim()
+            : '';
+        if (kind === '' || out.includes(kind)) continue;
+        out.push(kind);
+    }
+    return out;
+}
+
+/**
+ * t35：构造一条采样条目的**摘要**（纯函数）。
+ *
+ * 只含四样：来源种类 / 消息条数 / 轮次 / 时间由调用方补（账本 append 自己盖 at）。
+ * ★ 刻意**不含**用户原文 —— 返回值里没有一个字段来自 message 的正文。
+ *
+ * @param {{messageCount?: number, userCount?: number, turn?: number, mark?: string, kinds?: string[]}} input
+ * @returns {{turn: number, messageCount: number, userCount: number, kinds: string[], mark: string, reason: string}}
+ */
+export function buildCaptureSample({ messageCount = 0, userCount = 0, turn = 0, mark = '', kinds = [] } = {}) {
+    const count = Math.max(0, Number(messageCount) || 0);
+    const users = Math.max(0, Number(userCount) || 0);
+    const turnNo = Number.isFinite(Number(turn)) ? Number(turn) : 0;
+    const list = Array.isArray(kinds)
+        ? [...new Set(kinds.map((item) => String(item ?? '').trim()).filter((item) => item !== ''))]
+        : [];
+    const reason = `采样：消息 ${count} 条（其中 role=user ${users} 条）；轮次 ${turnNo}；`
+        + `来源种类 ${list.length === 0 ? '无' : list.join('/')}（只记种类与条数，不落原文）`;
+    return { turn: turnNo, messageCount: count, userCount: users, kinds: list, mark: String(mark ?? ''), reason };
+}
+
+/**
+ * t35：这一轮**该不该**再写一条采样（纯函数，按轮去重）。
+ *
+ * ★ 为什么必须按轮限一条：`writeAckGateSample` 每个 model step 都可能被调到，
+ *   不设闸就会把账本刷爆（真机上一次对话几十步）。同一会话同一轮 → **只留一条**。
+ *
+ * @param {any[]} entries 账本既有条目。
+ * @param {{turn?: number}} options 这一轮的轮次。
+ * @returns {boolean}
+ */
+export function shouldCaptureSample(entries, { turn = 0 } = {}) {
+    const list = Array.isArray(entries) ? entries : [];
+    const want = Number.isFinite(Number(turn)) ? Number(turn) : 0;
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (entry.kind !== CAPTURE_SAMPLE_KIND) continue;
+        const got = Number(entry?.capture?.turn);
+        if (Number.isFinite(got) && got === want) return false;
+    }
+    return true;
+}

@@ -22,6 +22,11 @@ import {
 } from '../src/ledger.js';
 import { debtLifecycleTransitions, openDebts, reduceDebts } from '../src/debts.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
+import { apply } from '../src/index.js';
+import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from '../src/rules.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const GOAL = 's-collect';
 const EXEC = { agent: { session: { id: GOAL } } };
@@ -165,4 +170,120 @@ test('★★ 反证：capture-sample 不出现在未清欠账（M12 的「欠账
     '★★ 采样不是欠账，不许进未清列表');
   assert.equal(open.some((debt) => String(debt.content).includes('把采集器补齐')), false,
     '★ 契约事件同理，不会被当成欠账');
+});
+
+
+// ── ⑤ capture-sample 的**真实写入点**（t35：不再是空壳维度）─────────────────
+/** 把 stateDir 下所有 jsonl 读成条目（账本文件名不重要，按内容找）。 */
+const entriesUnder = (dir) => {
+    const out = [];
+    const walk = (current) => {
+        for (const name of fs.readdirSync(current)) {
+            const full = path.join(current, name);
+            const stat = fs.statSync(full);
+            if (stat.isDirectory()) { walk(full); continue; }
+            if (!name.endsWith('.jsonl') && !name.endsWith('.json')) continue;
+            const text = fs.readFileSync(full, 'utf8').trim();
+            if (text === '') continue;
+            if (name.endsWith('.json')) {
+                try {
+                    const value = JSON.parse(text);
+                    // ★ 账本退化文件是 `{ "<goalId>": [条目...] }`（真机形状，2026-11-09 实测）；
+                    //   也可能是裸数组或 { entries: [...] } —— 三种都认，别只认一种。
+                    const push = (item) => { if (item && typeof item === 'object') out.push(item); };
+                    if (Array.isArray(value)) {
+                        for (const item of value) push(item);
+                    } else if (value && typeof value === 'object') {
+                        for (const item of Array.isArray(value.entries) ? value.entries : []) push(item);
+                        for (const [key, item] of Object.entries(value)) {
+                            if (key === 'entries') continue;
+                            if (Array.isArray(item)) for (const child of item) push(child);
+                        }
+                    }
+                } catch { /* 不是账本 */ }
+                continue;
+            }
+            for (const line of text.split(/\r?\n/u)) {
+                if (line.trim() === '') continue;
+                try {
+                    const item = JSON.parse(line);
+                    if (item && typeof item === "object") out.push(item);
+                } catch { /* 跳过坏行 */ }
+            }
+        }
+    };
+    walk(dir);
+    return out;
+};
+
+/** 起一个真插件（真 pre-step），拿 apply() 的 handlers。 */
+const bootPlugin = (dir) => {
+    const handlers = new Map();
+    const ctx = {
+        logger: { info() {}, warn() {}, debug() {}, error() {} },
+        provide: () => {},
+        inject: (_deps, cb) => cb({ tools: { register: () => () => {}, guard: () => () => {} }, effect: () => {} }),
+        on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+    };
+    apply(ctx, { stateDir: dir });
+    return handlers;
+};
+
+const humanMessage = (text, id = 'm-1') => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }], id });
+
+test("★★ t35 真实写入点：走 apply() 的真采样路径，账本里真的出现 capture-sample", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-cap-'));
+    try {
+        const handlers = bootPlugin(dir);
+        assert.ok(handlers.has('agent/pre-step'), '★ 要挂得上 pre-step');
+        const decision = { messages: [humanMessage("帮我改一下勾选的问题")] };
+        await handlers.get('agent/pre-step')({ agent: { session: { id: 's-cap' } }, turn: 1 }, async () => decision);
+
+        const entries = entriesUnder(dir);
+        const samples = entries.filter((entry) => entry.kind === 'capture-sample');
+        assert.equal(samples.length, 1, '★★ 采样必须真的写进账本（不是只挂白名单）：实际 ' + samples.length + ' 条');
+        const sample = samples[0];
+        assert.equal(sample.capture.turn, 1, '★ 摘要要带轮次');
+        assert.equal(sample.capture.messageCount, 1, '★ 摘要要带消息条数');
+        assert.equal(sample.capture.userCount, 1, '★ 摘要要带 user 条数');
+        assert.deepEqual([...sample.capture.kinds], ['user'], '★ 摘要要带来源种类');
+        assert.equal(sample.reason.includes('帮我改一下'), false, '★★ 账本不许落用户原文');
+        assert.match(sample.reason, /采样/u, '★ 人读摘要要写清是采样');
+
+        // 同轮重复采样 → 不许无限追加（按轮限一条）
+        await handlers.get('agent/pre-step')({ agent: { session: { id: 's-cap' } }, turn: 1 }, async () => ({ messages: [humanMessage('第二句话'), humanMessage('第三句话', 'm-2')] }));
+        const after = entriesUnder(dir).filter((entry) => entry.kind === 'capture-sample');
+        assert.equal(after.length, 1, '★★ 同一会话同一轮只许一条采样（否则账本会被刷爆）：实际 ' + after.length + ' 条');
+
+        // 换一轮 → 允许再写一条（去重是按轮，不是「一辈子一条」）
+        await handlers.get('agent/pre-step')({ agent: { session: { id: 's-cap' } }, turn: 2 }, async () => ({ messages: [humanMessage('第四句话')] }));
+        const third = entriesUnder(dir).filter((entry) => entry.kind === 'capture-sample');
+        assert.equal(third.length, 2, '★ 换一轮应当再留一条（按轮去重，不是永久闭嘴）');
+
+        // ★ 不进欠账：reduceDebts / openDebts 里没有它
+        const debts = reduceDebts(entriesUnder(dir));
+        const open = openDebts(debts);
+        assert.equal(open.length, 0, '★★ 采样不产生欠账（未清列表必须为空）：实际 ' + open.length + ' 条');
+        assert.equal(entriesUnder(dir).some((entry) => entry.kind === 'capture-sample' && entry.debt), false,
+            '★ 采样条目不许带 debt 载荷');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("★ t35 纯函数：摘要只含种类/条数/轮次，且按轮去重判得准", async () => {
+    const sample = buildCaptureSample({ messageCount: 3, userCount: 1, turn: 7, mark: '3:1', kinds: ['user', 'user', 'subagent', ''] });
+    assert.equal(sample.turn, 7);
+    assert.equal(sample.messageCount, 3);
+    assert.equal(sample.userCount, 1);
+    assert.deepEqual(sample.kinds, ['user', 'subagent'], '★ 种类去重且丢空串');
+    assert.equal(Object.values(sample).some((value) => typeof value === 'string' && value.includes('正文')), false);
+
+    assert.deepEqual(captureKindsOf([{ source: { kind: 'user' } }, { source: { kind: 'user' } }, { role: 'user' }]), ['user'],
+        '★ 种类去重；没有 source.kind 的直接跳过（不猜）');
+
+    const entries = [{ kind: 'capture-sample', capture: { turn: 7 } }];
+    assert.equal(shouldCaptureSample(entries, { turn: 7 }), false, '★ 同轮已写过 → 不再写');
+    assert.equal(shouldCaptureSample(entries, { turn: 8 }), true, '★ 换一轮 → 可以写');
+    assert.equal(shouldCaptureSample([], { turn: 7 }), true, '★ 空账本 → 可以写');
 });

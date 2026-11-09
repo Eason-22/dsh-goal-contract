@@ -183,6 +183,8 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★★ t30（M14）：采集器四维计数（contract / debt-lifecycle / phase / capture-sample）。
             //   纯投影，不额外写条目 —— 同一桩事实不在账本里存两份。
             collectors: { type: 'object' },
+            // ★★ t35：采样摘要（kind=capture-sample）：轮次 / 条数 / 来源种类，**不含原文**。
+            capture: { type: 'object' },
             // ★ 里程碑完成专用（goal_accept）：证据原文 + 宿主跑出来的真实退出码。
             evidence: { type: 'string' },
             exitCode: { type: 'integer' },

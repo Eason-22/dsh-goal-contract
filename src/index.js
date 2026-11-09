@@ -36,6 +36,8 @@ reducePhaseTrail,
 } from './ledger.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
 import { readLastTurnAssistantText, textOfAssistantData } from './sessionlog.js';
+// ★★ t35：采样摘要的纯函数（构造 / 来源种类 / 按轮去重）—— index.js 只负责 append。
+import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules.js';
 // ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
 import { canUseGoalTools, ACK_TOOL_NAMES, SETTLE_TOOL_NAMES } from './rules.js';
 // ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
@@ -2140,7 +2142,7 @@ const actionLandedAt = new Map();
     // ★ M1 安全降级（2026-11-09 15:1x）：把 pre-step 收到的**真实消息结构**采样落盘，
     //   供以后正确实现「人 vs 宿主注入」——这东西一直没拿到，前两轮修都只能靠猜。
     const ackGateSampleMarks = new Map();
-    const writeAckGateSample = (sessionId, messages) => {
+    const writeAckGateSample = async (sessionId, messages) => {
         if (sessionId === '' || diagnosticDir === '') return;
         try {
             const list = Array.isArray(messages) ? messages : [];
@@ -2173,6 +2175,42 @@ const actionLandedAt = new Map();
                 })),
             };
             fs.appendFileSync(path.join(diagnosticDir, 'ackgate-samples.jsonl'), JSON.stringify(record) + '\n', 'utf8');
+            // ★★ t35：**采样也进账本**（只记摘要，不落原文）——
+            //   以前 capture-sample 只挂在 kind 白名单里，全仓没有一处真的 append，
+            //   于是这一维**永远不会有真实数据**（空壳维度）。
+            //   ★ 按轮限一条：同一会话同一轮重复采样只留一条，绝不把账本刷爆。
+            try {
+                const turn = currentTurns.get(sessionId) ?? 0;
+                const entries = await ledger.history(sessionId);
+                if (shouldCaptureSample(entries, { turn })) {
+                    const sample = buildCaptureSample({
+                        messageCount: list.length,
+                        userCount,
+                        turn,
+                        mark,
+                        kinds: captureKindsOf(list),
+                    });
+                    await ledger.append({
+                        goalId: sessionId,
+                        revision: await ledger.currentRevision(sessionId),
+                        at: Date.now(),
+                        kind: 'capture-sample',
+                        from: '',
+                        to: sample.mark,
+                        reason: sample.reason,
+                        capture: {
+                            turn: sample.turn,
+                            messageCount: sample.messageCount,
+                            userCount: sample.userCount,
+                            kinds: sample.kinds,
+                            mark: sample.mark,
+                        },
+                        by: 'auto',
+                    });
+                }
+            } catch {
+                // ★ 采样写账本失败**静默**：诊断绝不影响真实流程（与 jsonl 同一个口径）。
+            }
         } catch {
             // ★ 采样失败**静默**：诊断信息绝不影响任何真实流程。
         }
@@ -3114,7 +3152,7 @@ const stuckFiredIn = new Map();
                             pendingContractCheck.set(sessionId, Date.now());
                             // ★★ M1 安全降级：先把这一轮的消息结构采样落盘（每轮最多一条，失败静默），
                             //   以后要做「人 vs 宿主注入」的正确判定，直接看 ackgate-samples.jsonl。
-                            writeAckGateSample(sessionId, decision.messages);
+                            await writeAckGateSample(sessionId, decision.messages);
                             // ★★ 2026-11-09 修 M1 真机死锁（14:29 亲测：goal_ack 成功、下一步 pwsh 仍被拦）：
                             //   原来这里是「上下文里有 user 消息就 ackGateArm(Date.now())」，而 **每个模型步都跑
                             //   一次 pre-step**、上下文里的 user 消息又一直还在 → armedAt 每步往前推，
