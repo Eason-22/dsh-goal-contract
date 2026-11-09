@@ -355,8 +355,19 @@ const DEBTS_QUERY_OUTPUT = {
                             ],
                             additionalProperties: false,
                         },
+                    // ★★ t38（P0 真机事故）：下面四个字段**产出侧一直在塞**，schema 里却一个都没声明 ——
+                    //   本仓输出是严格 schema（additionalProperties: false），于是 `goal_debts`
+                    //   每次调用都被宿主判为「invalid output」而**完全报废**（真机报错原文：
+                    //   "value.debts[0].check" is not a declared property）。
+                    //   ★ 类型照产出侧的真实类型写（check 是字符串，其余三个是布尔），不凭猜。
+                    check: { type: 'string' },
+                    //   ★ `gone` 只有 temp-file 类欠账才会被塞上（见产出侧那段实时核对），
+                    //   所以它**不能进 required** —— 声明成可选布尔才是真实形状。
+                    settleable: { type: 'boolean' },
+                    isTempDoc: { type: 'boolean' },
+                    gone: { type: 'boolean' },
                     },
-                    required: ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor'],
+                    required: ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor', 'check', 'settleable', 'isTempDoc'],
                     additionalProperties: false,
                 },
             },

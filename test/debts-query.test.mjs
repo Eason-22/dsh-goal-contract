@@ -235,3 +235,98 @@ test('★ 工具的输出 schema 里声明了 ledgerHealth（严格三值）', (
     assert.ok(property, 'schema 里必须有 ledgerHealth');
     assert.deepEqual(property.enum, ['ok', 'missing', 'unreadable'], '只允许这三个值');
 });
+
+
+// ── t38：**输出 schema 漂移**的通用守卫 ─────────────────────────────────
+/**
+ * 按宿主的严格规则校验一次工具返回值（`additionalProperties: false` 那一套）。
+ *
+ * ★ 为什么必须有它：宿主是拿 `output.schema` **校验返回值**的，
+ *   而本仓此前**没有任何一处**做这件事 —— 于是「产出侧塞了字段、schema 没声明」
+ *   这种漂移只能等真机调用时炸（2026-11-09 goal_debts 就是这样整只报废的）。
+ *
+ * @param {any} value 工具真实返回值。
+ * @param {any} schema 该工具的 output.schema。
+ * @param {string} at 报错用的位置前缀。
+ * @returns {void} 不合规直接抛。
+ */
+function assertMatchesSchema(value, schema, at = 'value') {
+    if (!schema || typeof schema !== 'object') return;
+    if (schema.enum && !schema.enum.includes(value)) {
+        throw new Error(`${at}: ${JSON.stringify(value)} 不在 enum 里`);
+    }
+    if (schema.type === 'object') {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+            throw new Error(`${at}: 应该是对象，实际是 ${value === null ? 'null' : typeof value}`);
+        }
+        const props = schema.properties ?? {};
+        for (const name of schema.required ?? []) {
+            if (!(name in value)) throw new Error(`${at}.${name}: required 但返回里没有`);
+        }
+        if (schema.additionalProperties === false) {
+            for (const name of Object.keys(value)) {
+                if (!(name in props)) {
+                    throw new Error(`${at}.${name}: 不在 schema 声明的属性里（additionalProperties: false）`);
+                }
+            }
+        }
+        for (const [name, sub] of Object.entries(props)) {
+            if (name in value && value[name] !== undefined) {
+                assertMatchesSchema(value[name], sub, `${at}.${name}`);
+            }
+        }
+        return;
+    }
+    if (schema.type === 'array') {
+        if (!Array.isArray(value)) throw new Error(`${at}: 应该是数组`);
+        if (schema.items) value.forEach((item, i) => assertMatchesSchema(item, schema.items, `${at}[${i}]`));
+        return;
+    }
+    if (schema.type === 'string' && typeof value !== 'string') throw new Error(`${at}: 应该是字符串`);
+    if (schema.type === 'boolean' && typeof value !== 'boolean') throw new Error(`${at}: 应该是布尔`);
+    if (schema.type === 'integer' && !Number.isInteger(value)) throw new Error(`${at}: 应该是整数`);
+    if (schema.type === 'number' && typeof value !== 'number') throw new Error(`${at}: 应该是数字`);
+}
+
+test('★★ t38 真机事故回归：goal_debts 的**真实返回值**必须过得了它自己的 output.schema', async () => {
+    const tool = queryTool(fileLedger(FIXTURE));
+    const result = await tool.execute({}, EXEC);
+    assert.equal(result.ok, true);
+    // ★ 这一句就是宿主在真机上做的事 —— 漂移一个字段就当场红。
+    assertMatchesSchema(result, tool.output.schema, 'value');
+    assert.ok(result.debts.length > 0, '★ fixture 里得有欠账，否则这条守卫等于空转');
+    // ★ 四个字段的值也要真的在（不是「声明了但没产出」）
+    const first = result.debts[0];
+    assert.equal(typeof first.check, 'string', '★ check 必须是字符串');
+    assert.equal(typeof first.settleable, 'boolean', '★ settleable 必须是布尔');
+    assert.equal(typeof first.isTempDoc, 'boolean', '★ isTempDoc 必须是布尔');
+});
+
+test('★★ t38 校验器不是摆设：多一个未声明字段必须当场抓到', async () => {
+    const tool = queryTool(fileLedger(FIXTURE));
+    const result = await tool.execute({}, EXEC);
+    const dirtied = {
+        ...result,
+        debts: result.debts.map((debt, i) => (i === 0 ? { ...debt, unexpectedField: 1 } : debt)),
+    };
+    assert.throws(
+        () => assertMatchesSchema(dirtied, tool.output.schema, 'value'),
+        /unexpectedField/u,
+        '★★ 校验器必须能抓到未声明字段（否则这条回归就是永远绿的空转）',
+    );
+});
+
+test('★★ t38 四个字段的类型声明与产出侧一致（防再次漂移）', async () => {
+    const tool = buildGoalToolDefinitions({ ledger: fileLedger(FIXTURE) }).find((item) => item.name === 'goal_debts');
+    const props = tool.output.schema.properties.debts.items.properties;
+    assert.equal(props.check.type, 'string', '★ check 声明成字符串');
+    assert.equal(props.settleable.type, 'boolean', '★ settleable 声明成布尔');
+    assert.equal(props.isTempDoc.type, 'boolean', '★ isTempDoc 声明成布尔');
+    assert.equal(props.gone.type, 'boolean', '★ gone 声明成布尔');
+    // ★ gone 只出现在 temp-file 类上，**不能**进 required（否则非临时欠账会被判缺字段）
+    const required = tool.output.schema.properties.debts.items.required;
+    assert.equal(required.includes('gone'), false, '★ gone 不能进 required');
+    for (const name of ['check', 'settleable', 'isTempDoc']) {
+        assert.equal(required.includes(name), true, `★ ${name} 每条都产出，必须进 required`);
+    }
+});
