@@ -47,6 +47,14 @@ import {
 import { buildDebtsPayload, buildStatePayload, parseDebtRequestBody } from '../src/state-route.js';
 import { DEBT_KINDS as CLIENT_DEBT_KINDS, createDebtCardSection, createGoalPanel, formatDebtRows } from '../src/client.js';
 
+/** 进程退出时兜底清理的一次性 fixture（t37：防止被 kill 的用例把目录留在 cwd）。 */
+const exitCleanup = [];
+process.once('exit', () => {
+    for (const run of exitCleanup) {
+        try { run(); } catch { /* 清理失败不影响退出码 */ }
+    }
+});
+
 const EXEC = { agent: { session: { id: 's1' } } };
 
 // ── 1. 数据模型 ─────────────────────────────────────────────────────────────
@@ -796,7 +804,13 @@ test('F-B2 临时路径判定：src/temp/x.ts 与 .cache/x.json **不是**临时
 test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临时候选', async () => {
   // ★ fixture **不在系统临时目录里**（%TEMP% 下的同名路径按规则算临时物 —— 见 R2-3），
   //   所以放在工作区根下的一个一次性目录里，测完就删。
+  // ★★ t37：这条 fixture **必须**在 cwd 下（放 %TEMP% 里按产品规则就算临时物了，
+  //   这条反例就测不出来）。代价是：用例跑着的时候**仓库/工作区是脏的**，
+  //   而 `finally` 只在正常走完时清理 —— 进程被杀（超时 / ^C）就会留下一个
+  //   `.goal-guard-fixture-*` 目录，下一次「全套」看到的世界就不一样了。
+  //   兜底：登记进 exitCleanup，进程退出时再清一遍（幂等，删不存在的也不报错）。
   const dir = fs.mkdtempSync(path.join(process.cwd(), '.goal-guard-fixture-'));
+  exitCleanup.push(() => fs.rmSync(dir, { recursive: true, force: true }));
   const src = path.join(dir, 'src', 'temp');
   try {
     fs.mkdirSync(src, { recursive: true });

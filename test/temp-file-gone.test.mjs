@@ -18,6 +18,23 @@ import path from 'node:path';
 
 import { buildGoalToolDefinitions } from '../src/tools.js';
 
+/**
+ * ★★ t37：每条用例一个**自己造的隔离根**（`os.tmpdir()` 下新建的 mkdtemp 目录）。
+ *
+ * 为什么不再用 `path.join(os.tmpdir(), `xxx-${process.pid}-${Date.now()}.sh`)`：
+ *   ① 同一进程里两条用例在同一毫秒取名时会撞名，撞上就互相删文件；
+ *   ② 名字是「猜」出来的，不保证那个位置干净 —— 残留会影响「文件仍在」类断言；
+ *   ③ 断言只该依赖**本用例自己造的东西**，不该依赖机器上先前的状态。
+ * 隔离根是新建的空目录，用完整棵删掉：用例之间零共享、零历史。
+ *
+ * @param {string} tag 用途标签（只用于目录名前缀，方便排查残留）。
+ * @returns {{dir: string, cleanup: () => void}} 隔离根与清理函数。
+ */
+function isolatedRoot(tag) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dsh-goal-guard-${tag}-`));
+    return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
 const SESSION = 'session-temp-file-0001';
 const EXEC = { agent: { session: { id: SESSION } } };
 
@@ -72,7 +89,8 @@ function debtsTool(ledger) {
 }
 
 test('★ P0-2：文件已删除 → 标「文件已删」并给批量清账提示', async () => {
-    const gone = path.join(os.tmpdir(), `dsh-goal-guard-gone-${process.pid}-${Date.now()}.sh`);
+    const root = isolatedRoot('gone');
+    const gone = path.join(root.dir, 'gone.sh');
     fs.rmSync(gone, { force: true }); // 确保它真的不存在
 
     const result = await debtsTool(ledgerWith([tempDebt(gone)])).execute({}, EXEC);
@@ -82,20 +100,22 @@ test('★ P0-2：文件已删除 → 标「文件已删」并给批量清账提�
 });
 
 test('★ P0-2：文件仍在 → 不标「文件已删」', async () => {
-    const alive = path.join(os.tmpdir(), `dsh-goal-guard-alive-${process.pid}-${Date.now()}.sh`);
+    const root = isolatedRoot('alive');
+    const alive = path.join(root.dir, 'alive.sh');
     fs.writeFileSync(alive, 'echo hi', 'utf8');
     try {
         const result = await debtsTool(ledgerWith([tempDebt(alive)])).execute({}, EXEC);
         assert.equal(result.ok, true);
         assert.ok(!result.message.includes('文件已删'), '文件还在就不许说它删了');
     } finally {
-        fs.rmSync(alive, { force: true });
+        root.cleanup();   // ★ t37：整棵隔离根一起删，不留残留
     }
 });
 
 test('★ P0-2：非 temp-file 类型不参与文件核对（不许误判）', async () => {
     // 一条 promise 欠账，evidence 里恰好是个不存在的路径 —— 它不该被标「文件已删」。
-    const fake = path.join(os.tmpdir(), `dsh-goal-guard-not-a-file-${process.pid}.txt`);
+    const root = isolatedRoot('not-a-file');
+    const fake = path.join(root.dir, 'not-a-file.txt');
     const result = await debtsTool(
         ledgerWith([
             {
@@ -122,8 +142,9 @@ test('★ P0-2：evidence 为空时不崩也不误标', async () => {
 });
 
 test('★ P0-2：混合场景 —— 一条已删、一条还在，只标已删的那条', async () => {
-    const alive = path.join(os.tmpdir(), `dsh-goal-guard-mix-alive-${process.pid}.sh`);
-    const gone = path.join(os.tmpdir(), `dsh-goal-guard-mix-gone-${process.pid}.sh`);
+    const root = isolatedRoot('mix');
+    const alive = path.join(root.dir, 'mix-alive.sh');
+    const gone = path.join(root.dir, 'mix-gone.sh');
     fs.writeFileSync(alive, 'echo hi', 'utf8');
     fs.rmSync(gone, { force: true });
     try {
@@ -139,6 +160,6 @@ test('★ P0-2：混合场景 —— 一条已删、一条还在，只标已删�
         assert.match(goneLine, /文件已删/, '已删的那条要标');
         assert.ok(!aliveLine.includes('文件已删'), '还在的那条不许标');
     } finally {
-        fs.rmSync(alive, { force: true });
+        root.cleanup();   // ★ t37：整棵隔离根一起删，不留残留
     }
 });
