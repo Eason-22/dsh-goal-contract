@@ -1103,10 +1103,16 @@ export function formatMomentText(value) {
  *
  * ★ 客户端自己归约一遍：账本条目本来就在状态里，不必等服务端再算一次。
  *
+ * ★ 2026-11-09 修 P0-3a（与 ledger.js 同一处修复，两端必须一致）：
+ *   原来只按 index 匹配 → amend 换掉文本后，旧 ✅ 会按序号长到新条目上。
+ *   现在必须 `accept.text` 与当前验收条件逐字一致才算；空 text 也**不认**。
+ *
  * @param {any[]} entries 账本条目（时间正序）。
+ * @param {string[]} [acceptance] 当前契约的验收条件原文（按下标对齐）。
  * @returns {Map<number, {checked: boolean, text: string}>}
  */
-export function reduceAcceptanceChecks(entries) {
+export function reduceAcceptanceChecks(entries, acceptance = null) {
+    const current = Array.isArray(acceptance) ? acceptance.map((line) => String(line)) : null;
     const result = new Map();
     for (const entry of Array.isArray(entries) ? entries : []) {
         if (!entry || typeof entry !== 'object') continue;
@@ -1115,10 +1121,12 @@ export function reduceAcceptanceChecks(entries) {
         if (!info || typeof info !== 'object') continue;
         const index = Number(info.index);
         if (!Number.isFinite(index) || index < 0) continue;
-        result.set(index, {
-            checked: info.checked === true,
-            text: typeof info.text === 'string' ? info.text : '',
-        });
+        const text = typeof info.text === 'string' ? info.text : '';
+        if (current !== null) {
+            if (text === '') continue;
+            if ((current[index] ?? null) !== text) continue;
+        }
+        result.set(index, { checked: info.checked === true, text });
     }
     return result;
 }
@@ -5800,11 +5808,13 @@ export function createGoalPanel(React) {
             // ★ 「已完成的目标」：按目标分组（默认折叠，展开才看细节）。
             const completedGoalGroups = buildCompletedGoals(state?.entries ?? []);
             // ★ 验收条件的勾选态（append-only：最后一条 accept 记录说了算）。
-            const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? []);
+            //   ★ 2026-11-09 P0-3a：先捞「当前验收项文本」，再归约 ——
+            //     归约必须拿到当前文本才能做比对，否则 amend 后旧 ✅ 会按序号长到新条目上。
             const acceptanceItems = (() => {
                 const row = (contractView.rows ?? []).find((item) => item?.label === '验收');
                 return Array.isArray(row?.items) ? row.items : [];
             })();
+            const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? [], acceptanceItems);
             const acceptanceDone = acceptanceItems
                 .filter((_, index) => acceptanceChecks.get(index)?.checked === true).length;
             /**

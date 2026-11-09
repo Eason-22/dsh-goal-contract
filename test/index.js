@@ -58,6 +58,8 @@ import './repetition.test.mjs';
 // P0-1 / P0-2 的验收测试（欠账带 id、临时文件实时核对）。
 import './debt-id.test.mjs';
 import './temp-file-gone.test.mjs';
+// P0-3a：amend 换契约后，旧 ✅ 不许按序号继承。
+import './acceptance-reset.test.mjs';
 // 上架通用性（契约第⑧条）：源码零生态名、依赖零他人插件、多端两半都在。
 import './universality.test.mjs';
 import './fallback-schema.test.mjs';

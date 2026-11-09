@@ -1766,8 +1766,10 @@ export function buildGoalToolDefinitions({
                 if (entry?.to && typeof entry.to === 'object') contract = entry.to;
             }
         }
-        const checks = reduceAcceptanceChecks(all);
         const text = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
+        // ★ 2026-11-09 修 P0-3a：把当前验收条件传进去，让 reduce 做**文本比对** ——
+        //   不然 amend 一改契约，旧契约下标过的 ✅ 会按序号长到新条目上（今晚实测两次）。
+        const checks = reduceAcceptanceChecks(all, text);
         const acceptance = text.map((line, index) => {
             const found = checks.get(index);
             return {

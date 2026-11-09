@@ -152,10 +152,20 @@ export function countRejections(entries, index) {
 /**
  * 归约「验收条件」的勾选态（**append-only**：同一条验收项最后一条记录说了算）。
  *
+ * ★ 2026-11-09 修 P0-3a（今晚实测复现两次的 bug：契约一 amend，旧 ✅ 就凭空长回来）：
+ *   原来的实现**只按 index 匹配** —— `accept` 记录说「第 1 条已标完成」，
+ *   而 amend 把第 1 条的文本换了，它照样算「第 1 条已完成」→ 新条目凭空变 ✅。
+ *   今晚 amend 两次，面板从 0 条变 10 条 ✅，全靠这个 bug。
+ *   现在**必须文本也一致**才算：`accept.text` 是「标这条时契约里的原文」，
+ *   和当前契约对不上 → 说明标的是**上一版契约**的同序号条目，不认。
+ *   空 text 也**不认**（老记录无法证明标的是哪一条，宁可漏认不可误认）。
+ *
  * @param {any[]} entries 账本条目（时间正序）。
+ * @param {string[]} [acceptance] 当前契约的验收条件原文（按下标对齐）。
  * @returns {Map<number, {checked: boolean, text: string}>} 验收项序号 → 勾选态。
  */
-export function reduceAcceptanceChecks(entries) {
+export function reduceAcceptanceChecks(entries, acceptance = null) {
+    const current = Array.isArray(acceptance) ? acceptance.map((line) => String(line)) : null;
     const result = new Map();
     for (const entry of Array.isArray(entries) ? entries : []) {
         if (!entry || typeof entry !== 'object') continue;
@@ -164,10 +174,13 @@ export function reduceAcceptanceChecks(entries) {
         if (!info || typeof info !== 'object') continue;
         const index = Number(info.index);
         if (!Number.isFinite(index) || index < 0) continue;
-        result.set(index, {
-            checked: info.checked === true,
-            text: typeof info.text === 'string' ? info.text : '',
-        });
+        const text = typeof info.text === 'string' ? info.text : '';
+        // ★ 文本校验：给了当前契约就必须逐字对上；没给（老调用方）保持旧行为。
+        if (current !== null) {
+            if (text === '') continue;
+            if ((current[index] ?? null) !== text) continue;
+        }
+        result.set(index, { checked: info.checked === true, text });
     }
     return result;
 }
