@@ -1172,7 +1172,24 @@ test('R2-1 豁免可见：面板上单列「已豁免」（谁/何时/为什么�
       },
     ],
   };
-  const tree = Card(props);
+  let tree = Card(props);
+  // ★★ t46：t45 起「已豁免」与「已完结」同一套折叠 —— **默认收起，明细不渲染**。
+  //   所以先断言「收起」，再点一下折叠按钮、重渲，下面那批原有断言才继续跑（断言本身一字未改）。
+  const collect0 = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect0(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect0(child, role, out);
+    return out;
+  };
+  const toggle = collect0(tree, 'debt-waived-toggle')[0];
+  assert.ok(toggle, '「已豁免」分区要有一个折叠按钮（不然收起来就没法展开）');
+  assert.equal(toggle.props['aria-expanded'], 'false', '★ 默认必须是收起的（用户要的：别摊在外面）');
+  assert.equal(collect0(tree, 'debt-waived-row').length, 0, '★ 收起时不渲染明细行');
+  toggle.props.onClick();
+  cursor = 0;
+  tree = Card(props);
+  assert.equal(collect0(tree, 'debt-waived-toggle')[0].props['aria-expanded'], 'true', '点一下要真的展开');
   const text = JSON.stringify(tree);
   assert.match(text, /debt-waived/, '卡片上要有「已豁免」分区');
   assert.match(text, /已豁免 2 条/, '分区要写清有几条被豁免了');

@@ -15,6 +15,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+// ★ t46：**先 import ledger.js** —— 顺序不能反，这是修崩溃的关键那一步。
+//   崩溃原文（单独跑本文件时）：`src/ledger.js:318 ...LEDGER_DEBT_KINDS` →
+//   `ReferenceError: Cannot access 'LEDGER_DEBT_KINDS' before initialization`。
+//   原因：ledger ↔ debts 是循环依赖，`ledger.js` 顶层 `LEDGER_ALL_KINDS` 要读
+//   `debts.js` 导出的 `LEDGER_DEBT_KINDS`。求值顺序决定成败：
+//     · 先求值 ledger → ledger 去加载 debts → debts 跑完 → 回到 ledger 读常量 ✅
+//     · 先求值 debts  → debts 去加载 ledger → ledger 跑起来就读 debts 的常量 ❌ TDZ
+//   以前只有 `test/index.js` 那条路径（`ledger.test.mjs` 先跑）才碰巧是对的；
+//   单独跑本文件时 client.js 先被求值，就走了错的那条。
+import '../src/ledger.js';
+import { reduceDebts } from '../src/debts.js';
 import {
   BULK_WAIVE_REASON,
   UNDO_WINDOW_MS,
@@ -23,7 +34,6 @@ import {
   formatClosedDebtRows,
   registerWorkspaceService,
 } from '../src/client.js';
-import { reduceDebts } from '../src/debts.js';
 
 // ── 假 React（状态能改：setState 之后重新渲染，模拟真实交互） ────────────────
 const makeReact = () => {

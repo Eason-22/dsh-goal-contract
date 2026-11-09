@@ -1730,7 +1730,7 @@ export function createDebtWaiveControls(React, input = {}) {
  *   重新参与完成 / 归档的拦截。
  *
  * @param {any} React 宿主的 React。
- * @param {{items?: any[], onReopen?: Function, onError?: Function}} input
+ * @param {{items?: any[], open?: boolean, onToggle?: Function, onReopen?: Function, onError?: Function}} input
  * @returns {any|null} React 元素（data-role = 'debt-waived'）或 null。
  */
 export function createDebtWaivedList(React, input = {}) {
@@ -1738,6 +1738,12 @@ export function createDebtWaivedList(React, input = {}) {
     const source = isPlainObject(input) ? input : {};
     const rows = formatWaivedDebtRows(source.items);
     if (rows.length === 0) return null;
+    // ★★ t45（用户原话：「你单列也可以，但是你要跟那个已完结一样把它折叠起来，
+    //   你全部放在外面的话，对我来说噪音很大！」）：
+    //   与「已完结」（createDebtClosedList）**同一套做法** —— 开关由父组件持有
+    //   （useState 默认 false），这里只按 `open` 决定渲不渲染明细，不另造一套机制。
+    //   收起时只留一个按钮，按钮上写着条数（不删信息）；点开才渲染明细那几行。
+    const open = source.open === true;
     // ★★ 2026-11-06 改（用户原话：「这些我不看就要一直挂着吗？能不能直接通过，就留记录」）：
     //   模型自动豁免的**不需要用户确认** —— 以前标签写「待你确认」却没有确认按钮，
     //   等于把条目标成永远等你，你不点就永远挂着。
@@ -1766,8 +1772,34 @@ export function createDebtWaivedList(React, input = {}) {
             background: 'var(--dsw-alias-bg-layer-1)',
         },
     },
-        h('div', { style: { fontWeight: '500', fontSize: '12px', lineHeight: '18px' } }, waivedTitle),
-        ...rows.map((item) => h('div', {
+        h('div', {
+            style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: '0' },
+        },
+            h('button', {
+                'data-role': 'debt-waived-toggle',
+                type: 'button',
+                className: 'gb-focus',
+                'aria-expanded': open ? 'true' : 'false',
+                onClick: () => {
+                    if (typeof source.onToggle === 'function') source.onToggle();
+                },
+                style: {
+                    padding: '3px 12px',
+                    borderRadius: '999px',
+                    border: '1px solid var(--dsw-alias-border-l2)',
+                    background: 'transparent',
+                    color: 'var(--dsw-alias-label-secondary)',
+                    fontSize: '12px',
+                    fontWeight: '500',
+                    lineHeight: '18px',
+                    cursor: 'pointer',
+                },
+            }, open ? `收起已豁免（${rows.length} 条）` : `已豁免 ${rows.length} 条（可展开）`)),
+        open
+            ? h('div', { style: { fontWeight: '500', fontSize: '12px', lineHeight: '18px', marginTop: '6px' } }, waivedTitle)
+            : null,
+        // ★ t45：收起时**不渲染明细**（与「已完结」一致：open 才渲表格）；点开后四个字段原样都在。
+        ...(open ? rows.map((item) => h('div', {
             key: item.id,
             'data-role': 'debt-waived-row',
             style: {
@@ -1845,7 +1877,7 @@ export function createDebtWaivedList(React, input = {}) {
                     }
                 },
                 style: DEBT_SMALL_BUTTON_STYLE,
-            }, '撤销豁免'))));
+            }, '撤销豁免'))) : []));
 }
 
 /**
@@ -3224,8 +3256,12 @@ export function createDebtBoardPanel(React) {
                                     }, `清不掉：${rowErrorOf(key)}`));
                         })),
                 // ── 已豁免的欠账（谁豁免的 / 什么时候 / 为什么 + 撤销豁免）────────
+                //   ★ t45：这一页**就是**「欠账清单」子页签（用户专门点进来就是要看清单），
+                //     所以这里**固定摊开**（open: true）—— 折叠是给「目标面板里那张卡片」用的
+                //     （那里的已豁免是旁注噪音）。卡片侧见 createDebtCardSection 的 waivedOpen。
                 createDebtWaivedList(React, {
                     items: waivedRows,
+                    open: true,
                     onReopen: (item) => reopen(item),
                     onError: (message) => setNotice(message),
                 }),
@@ -3819,6 +3855,9 @@ export function createDebtCardSection(React) {
         const [reloadTick, setReloadTick] = useState(0);
         // ★ 「已完结」区：默认折叠 + 搜索词。
         const [closedOpen, setClosedOpen] = useState(false);
+        // ★ t45：「已豁免」区与「已完结」**同一套折叠开关**（用户原话：「你要跟那个已完结
+        //   一样把它折叠起来，你全部放在外面的话，对我来说噪音很大！」）——默认收起。
+        const [waivedOpen, setWaivedOpen] = useState(false);
         const [closedKeyword, setClosedKeyword] = useState('');
         // ★ 5 秒撤销条（刚结清的那一条；null = 没有可撤销的）。
         const [undo, setUndo] = useState(null);
@@ -4494,6 +4533,9 @@ export function createDebtCardSection(React) {
             //     撤销后它回到未清，重新参与完成 / 归档的拦截。
             createDebtWaivedList(React, {
                 items: waivedRows,
+                // ★ t45：与「已完结」同一套折叠（默认收起，点按钮才展开明细）。
+                open: waivedOpen,
+                onToggle: () => { setWaivedOpen((value) => value === true ? false : true); },
                 onReopen: (item) => reopenDebt(item),
                 onError: (message) => { setNotice({ text: message, failed: true }); },
             }),

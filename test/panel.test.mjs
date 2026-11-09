@@ -48,6 +48,9 @@ import {
   formatSyncButtonState,
   formatSyncOutcome,
   formatTimelineRows,
+  // ★ t45：卡片里的「已豁免」分区（默认收起）要能单独验。
+  createDebtCardSection,
+  createDebtWaivedList,
   ledgerTableColumns,
   modelOptionsOf,
   registerGoalBoard,
@@ -2002,4 +2005,75 @@ test('★ 界面级：浮窗文案/倒计时真的在渲染结果里、点关闭
   };
   const banner = createGoalSyncButton(React2)({ sessionId: 's1' });
   assert.equal(collect(banner, 'goal-toast').length, 0, '★ 横幅旁那套浮窗已停用 —— 全仓只留主面板这一套');
+});
+
+// ── t45：「已豁免」分区与「已完结」同一套折叠（用户要的：噪音太大，先收起来）──────────
+
+test('★ t45：卡片里的「已豁免」分区**默认收起**（aria-expanded=false，且明细一行都不渲染）', () => {
+  // 假 React：useState 记住状态并能被 setter 改（点按钮后重新渲染才能看出折叠打开了）。
+  const states = [];
+  let cursor = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const i = cursor++;
+      if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+      const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
+      return [states[i], set];
+    },
+    useEffect: () => {},
+  };
+  const Card = createDebtCardSection(React);
+  const waived = [
+    { id: 'w1', type: 'promise', content: '模型自己豁免的尾巴', waivedBy: 'model', waivePending: true, waivedAtText: '2 分钟', waiveReason: '模型写的具体原因' },
+    { id: 'w2', type: 'temp-file', content: '用户豁免的临时文件', waivedBy: 'user', waivePending: false, waivedAtText: '1 分钟', waiveReason: '' },
+  ];
+  const props = { sessionId: 's1', onChanged: () => {}, debts: [], waived };
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+
+  // ① 初次渲染：分区在、折叠按钮在、展开标记是 false、**明细不渲染**。
+  let tree = Card(props);
+  assert.equal(collect(tree, 'debt-waived').length, 1, '「已豁免」分区还在（只是收起来了）');
+  const toggle = collect(tree, 'debt-waived-toggle')[0];
+  assert.ok(toggle, '要给一个折叠按钮（不然收起来就打不开了）');
+  assert.equal(toggle.type, 'button', '折叠按钮要是真按钮（键盘可达）');
+  assert.equal(toggle.props['aria-expanded'], 'false', '★ 初次渲染必须是「收起」');
+  assert.equal(collect(tree, 'debt-waived-row').length, 0, '★ 收起时不渲染明细行（用户要的就是别占地方）');
+  assert.equal(collect(tree, 'debt-reopen').length, 0, '收起时「撤销豁免」也不铺在外面');
+  assert.match(JSON.stringify(toggle.children), /已豁免 2 条/, '折叠按钮上要写清有几条（信息不减）');
+
+  // ② 点一下 → 展开：四个字段（谁 / 什么时候 / 为什么 / 撤销豁免）原样都在。
+  toggle.props.onClick();
+  cursor = 0;
+  tree = Card(props);
+  const opened = collect(tree, 'debt-waived-toggle')[0];
+  assert.equal(opened.props['aria-expanded'], 'true', '点一下要真的展开');
+  assert.equal(collect(tree, 'debt-waived-row').length, 2, '展开后两条明细都在，一条不少');
+  const text = JSON.stringify(tree);
+  assert.match(text, /模型自动豁免（已通过）/, '谁豁免的：模型自动豁免的要标「已通过」');
+  assert.match(text, /你豁免的/, '谁豁免的：用户自己豁免的单独标');
+  assert.match(text, /豁免于 2 分钟前/, '什么时候豁免的（人间可读的时间）');
+  assert.match(text, /理由：模型写的具体原因/, '为什么');
+  assert.match(text, /（没写理由）/, '没写理由就如实写没写（不编假理由）');
+  assert.equal(collect(tree, 'debt-reopen').length, 2, '每条的「撤销豁免」按钮都在（功能一个都没删）');
+
+  // ③ 再点一下 → 收回去。
+  opened.props.onClick();
+  cursor = 0;
+  tree = Card(props);
+  assert.equal(collect(tree, 'debt-waived-toggle')[0].props['aria-expanded'], 'false', '能再收起来');
+  assert.equal(collect(tree, 'debt-waived-row').length, 0, '收起来后明细又没了');
+});
+
+test('★ t45：没有已豁免条目 → 不渲染空分区（既有行为不许回退）', () => {
+  const React = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) };
+  assert.equal(createDebtWaivedList(React, { items: [] }), null, '空列表 → 连分区都不渲染');
+  assert.equal(createDebtWaivedList(React, { items: [], open: true }), null, '空列表即使 open 也不渲染');
+  assert.equal(createDebtWaivedList(React, {}), null, '没传 items 也一样');
 });
