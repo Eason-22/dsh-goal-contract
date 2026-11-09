@@ -70,6 +70,31 @@ import './contract-freshness.test.mjs';
 import './contract-trace.test.mjs';
 import './reviewer-parse.test.mjs';
 import './reviewer-retry.test.mjs';
+import './security-hardening.test.mjs';
+// 2026-11-09 修「里程碑更新不了」的三条确定性缺陷（每条都有真读数，不是读源码断言）：
+//   ① 账本写入：rename 退避重试 + 跨进程文件锁（真的起 3 个 node 进程并发写）；
+//   ② goal_accept：环境类失败（子进程没起来）不算补证失败、不写 reject、不锁死里程碑；
+//   ③ 面板勾选：服务端按契约原文取 text（不采信客户端），写回后必须能归约成已勾选。
+import './ledger-concurrent.test.mjs';
+import './accept-env-failure.test.mjs';
+import './accept-evidence.test.mjs';
+import './temp-doc-gate.test.mjs';
+import './promise-noise.test.mjs';
+import './downgrade-gate.test.mjs';
+import './debt-dedupe.test.mjs';
+import './auto-turn-ack.test.mjs';
+import './acceptance-recalc.test.mjs';
+import './history-numbering.test.mjs';
+import './phase-trace.test.mjs';
+import './debt-growth.test.mjs';
+import './docs-exempt.test.mjs';
+import './acceptance-write.test.mjs';
+// A5：证据命令的 cwd 必须优先取会话工作区（真机上拿到的是 .dsh/profiles/desktop）。
+import './accept-evidence-cwd.test.mjs';
+// A4：amend 只是插入/重排时，未改动的验收项必须保住已勾选（按文本匹配，不是按序号）。
+import './amend-keep-checked.test.mjs';
+// M1：用户发话后「先对账再干活」的硬闸（首调拦截 + 留痕 + 抗重启）。
+import './ack-gate.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

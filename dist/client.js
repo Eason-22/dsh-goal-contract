@@ -1,4 +1,4 @@
-/* source-sha256: 8b461051aae198e5 */
+/* source-sha256: bdd4c00f64128922 */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -70,6 +70,9 @@ window.__ModuleLoader__.load({
 
     // ── 目标变更浮窗（2026-11-06 用户口径：「约 3 秒倒计时自动关、也能手动关」）──────
     /** 每个会话上一次看到的**目标修订号**（用来判断「目标被调过」）。 */
+    // ★ 导出是为了让用例能**直接验「按会话隔离」这件事**——
+    //   否则这条只能靠 `src.includes(...)` 字符串守卫，而字符串守卫挡不住
+    //   「把 Map 换成一个全局标量但函数名不变」这种回归。
     const lastGoalRevision = new Map();
     /** 浮窗自增序号（同一个修订号只弹一次，重渲染也不会重复弹）。 */
     let goalToastSeq = 0;
@@ -696,7 +699,15 @@ window.__ModuleLoader__.load({
      * `brief` = 轮次简报 / 开工前提醒 / 工具失败简报 —— 过程性记录，不是目标变更。
      * ★ 只隐藏这一类；别的 kind 一律照旧显示，避免把真正重要的记录一起藏掉。
      */
-    const LEDGER_HIDDEN_KINDS = Object.freeze(new Set(['brief']));
+    const LEDGER_HIDDEN_KINDS = Object.freeze(new Set([
+        // ★ 过程性记录：轮次简报 / 开工前提醒 / 工具失败简报。
+        'brief',
+        // ★ 2026-11-11 新增：**目标变更被拒**的留痕（kind='deny'）。
+        //   用户原话（第 304 条截图反馈）：「台账里面有很多不需要的噪音……这里只记录目标」。
+        //   拒绝记录是**事后核查**用的（谁在哪一轮想改目标、被哪条规则拒了），
+        //   不是「目标变更」本身，所以进账本但**不进变更台账列表**。
+        'deny',
+    ]));
 
     /**
      * 台账排序：**最新在上**（全局按时刻倒序）。
@@ -2589,10 +2600,11 @@ window.__ModuleLoader__.load({
                         //   只有「本会话之前见过一个非 0 修订号」时才算「变大」，否则首次加载就误弹。
                         const rev = Number(result.data?.revision ?? 0);
                         if (Number.isFinite(rev) && rev > 0) {
-                            const seen = goalRevisionBySession.get(sessionId) ?? 0;
-                            if (seen > 0 && rev > seen) {
-                                setGoalToast({ text: `目标已调整（见目标追踪选项卡）`, left: GOAL_TOAST_SECONDS });
-                            }
+                            // ★ 2026-11-11 停用：**浮窗只由主面板那一套渲染**（它有 seq 防重复，
+                            //   且文案要带「调成什么了」）。这里以前也 setGoalToast —— 真机上同一次
+                            //   调整会**弹两个浮窗**，两套文案还不一样（一套「见目标追踪选项卡」、
+                            //   一套「修订 N」），秒数一个读常量一个写死 3。
+                            //   现在只记账（记住本会话看到过的修订号），不再弹。
                             goalRevisionBySession.set(sessionId, rev);
                         }
                         setFailed(false);
@@ -2628,11 +2640,7 @@ window.__ModuleLoader__.load({
                             if (cancelled || !result || !result.ok) return;
                             const rev = Number(result.data?.revision ?? 0);
                             if (Number.isFinite(rev) && rev > 0) {
-                                // ★ 只跟**本会话**上次看到的比：别的会话改目标与本会话无关。
-                                const seen = goalRevisionBySession.get(sessionId) ?? 0;
-                                if (seen > 0 && rev > seen) {
-                                    setGoalToast({ text: `目标已调整（见目标追踪选项卡）`, left: GOAL_TOAST_SECONDS });
-                                }
+                                // ★ 只记账，不弹窗（浮窗统一由主面板渲染，见上面那段注释）。
                                 goalRevisionBySession.set(sessionId, rev);
                             }
                         });
@@ -5656,11 +5664,23 @@ window.__ModuleLoader__.load({
                 const nextRev = Number(result.data?.revision ?? 0);
                 const goalChanged = shouldAnnounceGoalChange(prevRev, nextRev);
                 lastGoalRevision.set(sessionId, nextRev);
+                // ★ 文案要带上「调成什么了」那句话（验收要求「目标已调整：<一句话>」）。
+                //   取不到 objective（只改了验收条件 / 老账本没这个字段）就如实说「已更新」，
+                //   **不许**编一句话出来。
+                const objectiveText = typeof result.data?.contract?.objective === 'string'
+                    ? result.data.contract.objective.trim()
+                    : '';
+                const goalSummary = objectiveText === ''
+                    ? '（目标已更新）'
+                    : (objectiveText.length > 40 ? `${objectiveText.slice(0, 40)}…` : objectiveText);
+                const toastText = `目标已调整：${goalSummary}`;
                 setState((prev) => ({
                     ...result.data,
                     // 没变更就沿用手上还没消失的那个（别把用户正要关的窗重置掉）。
                     goalToast: goalChanged
-                        ? { text: `目标已调整（修订 ${nextRev}）`, left: 3, seq: ++goalToastSeq }
+                        // ★ 秒数**只认常量**（GOAL_TOAST_SECONDS）：这里写死过 3，与横幅那套的 5
+                        //   互相矛盾，真机上看起来像两个不同的功能。口径以常量那行注释为准。
+                        ? { text: toastText, left: GOAL_TOAST_SECONDS, seq: ++goalToastSeq }
                         : (prev?.goalToast ?? null),
                 }));
                 if (goalChanged) scheduleGoalToastCountdown();
@@ -5826,8 +5846,17 @@ window.__ModuleLoader__.load({
                 /**
                  * 勾上 / 取消勾一个验收条件（**只往账本追加一条记录**，绝不改历史）。
                  *
+                 * ★★ 2026-11-09（修「勾了刷新又变回未勾」）：请求体里的 `text` **只是诊断线索**，
+                 *   **不是权威** —— 服务端（state-route 的 handleAcceptanceWrite）一律按账本里的
+                 *   **当前契约 acceptance[index]** 取原文写入，客户端传什么都不采信。
+                 *   原因：读侧归约（reduceAcceptanceChecks）要求 `accept.text` 与当前契约
+                 *   **逐字一致**才算已勾选；而这里手里的 text 是**渲染那一刻**的文本，可能差一个
+                 *   空格 / 标点，也可能是 amend 之前的旧版本 —— 按它写回就会「写进去了却归约不上」。
+                 *   ★ 所以别在这里「修」文本一致性：真相在服务端，客户端只负责表达「第几条、勾没勾」。
+                 *   （传 text 仍有用：两边不一致时服务端会记一条 debug 日志，便于诊断契约漂移。）
+                 *
                  * @param {number} index 验收项序号。
-                 * @param {string} text 那条验收条件。
+                 * @param {string} text 那条验收条件（仅诊断用，服务端不采信）。
                  * @param {boolean} checked 勾没勾。
                  * @returns {Promise<void>}
                  */

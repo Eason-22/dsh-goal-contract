@@ -22,7 +22,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-import { createLedger, contractIsEmpty, domainLedgerPort, reduceGoalState, serviceOf } from './ledger.js';
+import {
+    ackGateBlockedThisTurn,
+    ackGateTimesFrom,
+    contractIsEmpty,
+    createLedger,
+    domainLedgerPort,
+    reduceGoalState,
+reducePhaseTrail,
+    serviceOf,
+} from './ledger.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
 import { readLastTurnAssistantText, textOfAssistantData } from './sessionlog.js';
 // ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
@@ -54,6 +63,7 @@ import {
     //   账本里一条承诺都没有（真机踩过）。
     detectPromises,
     detectPromisesInMessages,
+    promiseNoiseReport,
     extractTargetHints,
     normalizeAnchor,
     rankAnchorMatches,
@@ -61,19 +71,29 @@ import {
     openDebts,
     runDebtAutoChecks,
     toolFailureDebtsToClear,
+tempFileDebtsToClear,
     toolFailureText,
     writePathOf,
+downgradePendingDebt,
 } from './debts.js';
 import {
     MATCH_MODE_SUFFIX,
     RULE_COORDINATION_ALLOWED,
     RULE_NO_CONTRACT_DEGRADED,
+    ACK_GATE_PASS_TOOLS,
+    ackGateReminderFor,
+    ackGateWouldRemind,
+    isHumanUserMessage,
+    isHarnessInjectedMessage,
+    messageTextOf,
     actionFromExecution,
+    judgeAckGate,
     allowMatchMode,
     evaluateAction,
     evaluateNoContract,
     formatDenial,
     formatNoContractDenial,
+contractDowngradeReasons,
 } from './rules.js';
 import {
     createNativeSyncStore,
@@ -1297,6 +1317,107 @@ export function createPlaceholderService(config = {}, ledger = null) {
  * @param {Record<string, unknown>} config 组合层配置
  * @returns {Record<string, unknown>} 插件服务（**同步**返回；`await apply(...)` 照样拿到它）。
  */
+/**
+ * 「这个会话的工作区根」——证据命令的 cwd 由它给出（A5 接线，2026-11-09）。
+ *
+ * ★ 为什么必须有它（真机缺陷 A5 的**真正根因**）：
+ *   `resolveEvidenceCwd` 早就写好了「注入解析器优先」，但 `registerGoalTools` 那边
+ *   **一个解析器都没传**，于是它只能翻 exec 上的字段；翻不到就退回 `process.cwd()`，
+ *   真机上是 `.dsh/profiles/desktop`（宿主进程目录）→ 相对路径证据必然 MODULE_NOT_FOUND。
+ *
+ * ★ 取值来源（先官方接口，再本仓判定；都不是猜的字段顺序）：
+ *   ① **Host 官方 Service `workingDirectory`** 的 `get(session): string`
+ *      （cordis_inspect_query platform=host provider=Service service=workingDirectory 核过签名：
+ *       `get(session: Session): string`、「Read the committed directory without filesystem I/O」；
+ *       另有 `ensure(agent)` / `set(agent, path)` / `defaultDirectory`）。
+ *      ★ 服务是 `ctx.get('workingDirectory')` 这种**可选访问**（官方声明 requiresUndefinedCheck），
+ *        而且可能晚于本插件就绪 → **每次现取，绝不缓存服务引用**。
+ *   ② **宿主给的会话目录** `exec.agent.session.cwd` / `exec.session.cwd` —— 这条会话**记录下来的**
+ *      工作目录，比 `env.PWD` / `process.cwd()`（进程环境）权威得多；本仓 `resolveEvidenceCwd`
+ *      的候选列表本来也认这两个字段（口径统一，A5-F2：两边同源、同序）。
+ *   ③ **Host 官方 `Session.header.cwd`**（`SessionHeader` 的公开字段，同一份类型声明里就有）——
+ *      服务没注册时它仍然在会话本体上。
+ *   ④ `actionFromExecution(exec)`（src/rules.js:788）—— **允许范围闸用的就是这套判定**，
+ *      返回 `{ cwd, rootTrusted }`；只有 `rootTrusted === true` 才说明宿主真的告诉了会话根
+ *      （退化根 / 取不到时它是 false，绝不能拿去当工作目录）。
+ *   ⑤ 本会话的「可信根台账」`sessionRoots`（src/index.js:3288，只在 `rootTrusted === true`
+ *      时写入 `action.cwd`）—— 覆盖「这次 exec 没带根，但本会话之前有过可信调用」。
+ *      ★ 台账里存的是**根**（`action.cwd`）；「写过文件的子目录」在 `sessionWrites` 里，
+ *        两者不能混用 —— 拿子目录当根会让证据在错的目录里跑。
+ *   ⑥ 两边都拿不到 → 返回 `''`，交给 `resolveEvidenceCwd` 按 exec 字段 / fallback 兜底。
+ *
+ * ★ 为什么不做成工具参数：`goal_accept` 的参数是模型填的，让模型指定 cwd
+ *   等于给它「在任意目录跑任意命令」的逃逸口。这里只读宿主给的执行上下文。
+ *
+ * @param {any} exec 宿主的执行上下文。
+ * @param {{hostDirectoryOf?: Function, headerCwdOf?: Function, actionOf?: Function, rememberedOf?: Function}} [deps]
+ *   可注入（测试用）：①② 官方接口取目录，③④ 本仓判定兜底。
+ * @returns {string} 可信会话根；取不到返回 ''（绝不返回 ''.'' 之类猜出来的值）。
+ */
+/** 只认「绝对路径 + 真的是个目录」的会话目录，其它一律当没拿到。 */
+function usableSessionDir(value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (text === '' || !path.isAbsolute(text)) return '';
+    try {
+        return fs.statSync(text).isDirectory() ? text : '';
+    } catch {
+        return '';
+    }
+}
+
+export function sessionWorkspaceOf(exec = {}, {
+    hostDirectoryOf = null,
+    headerCwdOf = null,
+    actionOf = actionFromExecution,
+    rememberedOf = null,
+} = {}) {
+    // ① Host 官方服务 `workingDirectory.get(session)`
+    //    （cordis_inspect_query host/Service/workingDirectory 的签名：
+    //     `get(session: Session): string` —— 「Read the committed directory without filesystem I/O」）。
+    //    ★ 每次现取、**不缓存服务引用**：本服务可能晚于本插件就绪（懒解析）。
+    try {
+        const hosted = usableSessionDir(typeof hostDirectoryOf === 'function' ? hostDirectoryOf(exec) : '');
+        if (hosted !== '') return hosted;
+    } catch {
+        // 服务抛错 / 注销 → 继续往下降级，绝不让证据跑不了。
+    }
+    // ★② 宿主给的会话目录 `exec.agent.session.cwd` / `exec.session.cwd`
+    //    （= 这条会话**记录下来的**工作目录，比 `env.PWD` / `process.cwd()` 这种「进程环境」权威得多 ——
+    //      后者在桌面版上就是 `.dsh/profiles/desktop`）。
+    //    ★ 口径统一（A5-F2）：`resolveEvidenceCwd`（src/tools.js）的候选列表本来就认这两个字段，
+    //      注入方此前却不认 → 只说「注入优先」会在 `{agent:{session:{cwd}}}` 形状下漏掉最权威的答案；
+    //      更糟的是下面 ④ 的 `actionFromExecution` 会把 `env.PWD` / `DSH_WORKSPACE` 当可信根，
+    //      **压过** session.cwd。所以这两个字段必须排在「闸判定 / 环境变量」**之前**。
+    try {
+        const sessionCwd = usableSessionDir(exec?.agent?.session?.cwd ?? exec?.session?.cwd);
+        if (sessionCwd !== '') return sessionCwd;
+    } catch {
+        // 形状不对 / getter 抛错 → 继续往下降级。
+    }
+    // ③ Host 官方 `Session.header.cwd`（SessionHeader 的公开字段，见同一份类型声明）。
+    try {
+        const headerCwd = usableSessionDir(typeof headerCwdOf === 'function' ? headerCwdOf(exec) : '');
+        if (headerCwd !== '') return headerCwd;
+    } catch {
+        // 同上：读不到就继续降级。
+    }
+    // ④ 允许范围闸的可信根（actionFromExecution：rootTrusted === true 才算；含 env.PWD 兜底）。
+    try {
+        const action = typeof actionOf === 'function' ? actionOf(exec) : null;
+        const root = typeof action?.cwd === 'string' ? action.cwd.trim() : '';
+        if (action?.rootTrusted === true && root !== '') return root;
+    } catch {
+        // 判定本身出错 → 当作「没拿到」，不许因此让证据彻底跑不了。
+    }
+    // ⑤ 本会话「可信根台账」（只在 rootTrusted 为真时写入）。
+    try {
+        const remembered = typeof rememberedOf === 'function' ? rememberedOf(exec) : '';
+        return typeof remembered === 'string' ? remembered.trim() : '';
+    } catch {
+        return '';
+    }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -1355,11 +1476,15 @@ export function apply(ctx, config = {}) {
         else contracts.delete(goalId);
         // ★ 状态快照：同一次读里一起归约（active / complete / paused）。
         const status = reduceGoalState(entries);
+        // ★★ t26（M11）：**phase 的每一次变化都带原因的账**（kind=phase）；
+        //   面板状态快照里一起带上，事后能回答「什么时候从 active 变成 complete、为什么」。
+        const phaseTrail = reducePhaseTrail(entries);
         statuses.set(goalId, {
           state: status.state,
           at: status.at,
           reason: status.reason,
           by: status.by,
+          phaseTrail,
         });
       } catch (err) {
         logger.warn?.(`[${name}] 读取目标契约失败（守卫按「没有契约」放行）: ${err?.message ?? err}`);
@@ -1999,6 +2124,139 @@ const actionLandedAt = new Map();
     const goalChangeAllowances = new Map();
     /** 会话 → 待用户点头的变更请求（面板据此显示卡片）。 */
     const pendingGoalChanges = new Map();
+
+    // ── ★★ M1 契约对账硬闸的会话态（2026-11-09）─────────────────────────────
+    //   ★ 抗重启的关键：内存只缓存「已从账本重建过」的会话，**真相永远在账本**
+    //     （kind = ack-gate-armed / ack-gate-acked / ack-gate-blocked，见 ledger.js）。
+    const ackGateState = new Map();
+    // ★ 每个会话「上一次 arm 时的弧次标识」——同一个标识不重复 arm（M1 死锁修复的核心）。
+    const userTurnMarks = new Map();
+    // ★ M1 安全降级（2026-11-09 15:1x）：把 pre-step 收到的**真实消息结构**采样落盘，
+    //   供以后正确实现「人 vs 宿主注入」——这东西一直没拿到，前两轮修都只能靠猜。
+    const ackGateSampleMarks = new Map();
+    const writeAckGateSample = (sessionId, messages) => {
+        if (sessionId === '' || diagnosticDir === '') return;
+        try {
+            const list = Array.isArray(messages) ? messages : [];
+            const userCount = list.filter((message) => String(message?.role ?? message?.author ?? '') === 'user').length;
+            // ★ 每轮最多一条：同一会话「消息条数 + user 条数」没变就不再写。
+            const mark = `${list.length}:${userCount}`;
+            if (ackGateSampleMarks.get(sessionId) === mark) return;
+            ackGateSampleMarks.set(sessionId, mark);
+            const record = {
+                at: new Date().toISOString(),
+                sessionId,
+                count: list.length,
+                userCount,
+                messages: list.map((message) => ({
+                    // ★ 只记**字段名清单**（不记值，避免把用户内容整段抄进诊断文件）。
+                    fields: message && typeof message === 'object' ? Object.keys(message).slice(0, 30) : [],
+                    role: String(message?.role ?? message?.author ?? ''),
+                    // ★★ M1-FIX3：把 `source` 的**实际值**也记下来（以后继续取证用）。
+                    //   真机证据（2026-11-09 15:15 采样）：触发误判的那条 role=user 其实是
+                    //   「子代理完成通知」，区分它的唯一字段就是 source（官方 MessageSourceMap.kind）。
+                    sourceKind: (() => {
+                        const source = message && typeof message === 'object' ? message.source : null;
+                        return source && typeof source === 'object' && typeof source.kind === 'string' ? source.kind : '';
+                    })(),
+                    sourceKeys: (() => {
+                        const source = message && typeof message === 'object' ? message.source : null;
+                        return source && typeof source === 'object' ? Object.keys(source).slice(0, 20) : [];
+                    })(),
+                    text: messageTextOf(message).slice(0, 60),
+                })),
+            };
+            fs.appendFileSync(path.join(diagnosticDir, 'ackgate-samples.jsonl'), JSON.stringify(record) + '\n', 'utf8');
+        } catch {
+            // ★ 采样失败**静默**：诊断信息绝不影响任何真实流程。
+        }
+    };
+    const rebuildAckGate = async (sessionId) => {
+        const empty = { armedAt: 0, ackedAt: 0, blockedAt: 0, blockedTool: '', loaded: true };
+        if (sessionId === '') return empty;
+        const cached = ackGateState.get(sessionId);
+        if (cached && cached.loaded === true) return cached;
+        let times = { armedAt: 0, ackedAt: 0, blockedAt: 0, blockedTool: '' };
+        try {
+            // ★ 用 history（全部条目）而不是 read（read 返回的是「当前契约」）。
+            times = ackGateTimesFrom(await ledger.history(sessionId));
+        } catch {
+            // 读不到账本 → 当作「什么都没发生」，绝不因为读失败把模型锁死。
+        }
+        const next = { ...times, loaded: true };
+        ackGateState.set(sessionId, next);
+        return next;
+    };
+    const ackGateArm = async (sessionId, at) => {
+        if (sessionId === '') return;
+        // ★ 先同步写内存态（用户发话是这一轮唯一真相），再异步落账 ——
+        //   否则「工具调用抢在 append 之前」会让闸看不到这一轮的 armed。
+        const cached = ackGateState.get(sessionId);
+        const armedAt = Math.max(Number(cached?.armedAt ?? 0), Number(at));
+        ackGateState.set(sessionId, { ...(cached ?? {}), armedAt, loaded: true });
+        try {
+            await ledger.append({ kind: 'ack-gate-armed', at, goalId: sessionId, by: 'gate', reason: '用户发话，本轮待对账' });
+        } catch {
+            // 留痕失败不影响闸（内存态仍然拦得住这一次）。
+        }
+    };
+    /**
+     * 判定这次调用该不该被拦；被拦时**同时写账本留痕**。
+     *
+     * ★ 返回 null = 放行；返回 {kind:'deny', reason} = 拦下。
+     * ★ 判定本身出错时由调用方按放行处理（闸坏了不该把模型锁死）。
+     */
+    const ackGateDecision = async (execution) => {
+        const sessionId = sessionIdOf(execution ?? {});
+        if (sessionId === '') return null;
+        const tool = String(execution?.name ?? execution?.tool ?? '').trim();
+        if (tool === '') return null;
+        const state = await rebuildAckGate(sessionId);
+        if (ACK_GATE_PASS_TOOLS.includes(tool)) {
+            // 对账类工具本身：记「本轮已对账」（写账本 → 重启之后也作数），并放行。
+            const at = Date.now();
+            ackGateState.set(sessionId, { ...state, ackedAt: Math.max(Number(state.ackedAt ?? 0), at) });
+            try {
+                await ledger.append({ kind: 'ack-gate-acked', at, goalId: sessionId, from: tool, by: 'gate', reason: `本轮已对账（${tool}）` });
+            } catch {
+                // 留痕失败不影响放行。
+            }
+            return null;
+        }
+        // ★★ 口径：用户发话的**唯一真相**是账本里的 ack-gate-armed（内存只是缓存）。
+        //   不用模块级 USER_SPOKE_AT 兜底 —— 它按会话复用，会把「别的轮次发过话」带进来。
+        const spokeAt = Number(state.armedAt ?? 0);
+        // ★ 兜底：本轮已经拦过一次就放行（每轮最多拦一次）—— 即使 arm 再出偏差，
+        //   也绝不把模型钉死成「只能调对账类工具」（2026-11-09 14:29 真机死锁的教训）。
+        const blockedThisTurn = ackGateBlockedThisTurn(state);
+        // ★★ 2026-11-09 15:1x **恢复真拦截**（t13 的安全降级已结束）。
+        //   决定性证据来自采样（ackgate-samples.jsonl）：触发误判的那条消息 role 是 user，
+        //   但它是「子代理完成通知」—— 真正能区分的是 `source.kind`（官方 MessageSourceMap）。
+        //   所以：判「谁在说话」交给 isHumanUserMessage（source.kind === 'user'），
+        //   这里只负责「该拦就拦 + 留痕」。
+        //   ★ P0-5 的目标变更闸在别处（goalChangeGate），一行都没动。
+        const decision = judgeAckGate({
+            tool,
+            spokeThisTurn: spokeAt > 0,
+            acked: spokeAt > 0 && Number(state.ackedAt ?? 0) >= spokeAt,
+            blockedThisTurn,
+            agentDriven: agentDrivenSessions.has(sessionId),
+        });
+        if (!decision) return null;
+        const blockedAt = Date.now();
+        ackGateState.set(sessionId, { ...state, blockedAt, blockedTool: tool });
+        try {
+            await ledger.append({ kind: 'ack-gate-blocked', at: blockedAt, goalId: sessionId, from: tool, by: 'gate', reason: `用户发话后未对账，拦下了 ${tool}` });
+        } catch {
+            // 留痕失败也要照拦（安全方向：宁可多拦一次提醒，不可漏拦）。
+        }
+        try {
+            logger.warn?.(`[${name}] 对账闸拦下了 ${tool}（session=${sessionId}）：先对账再干活`);
+        } catch {
+            // 日志失败不影响拦截。
+        }
+        return decision;
+    };
     const GOAL_CHANGE_ALLOW_TTL_MS = 10 * 60 * 1000;
     /** 已经注入过开工简报的会话（同一会话只注入一次）。 */
     // ★ 会话 → **上次注入的欠账指纹**（Map，不是 Set）：
@@ -2360,6 +2618,30 @@ const stuckFiredIn = new Map();
         nativeSync,
         // ★★ 用户最近一次发话的时刻（毫秒）。「用户当面确认」那条通道靠它把关：
         //   只有用户这一轮真的发过话，才允许 byUser 标记里程碑完成。
+        // ★★ A5 接线（2026-11-09）：把「会话工作区」解析器**真的**交给 goal_accept。
+        //   不传的话 resolveEvidenceCwd 只能靠 exec 上的字段，真机上会退回
+        //   `.dsh/profiles/desktop` —— 证据里的相对路径必然「找不到模块」。
+        //   ★ 它只是**优先项**：返回 '' 或不可用目录时，tools 那边自动忽略并继续兜底。
+        sessionWorkspace: (exec) => sessionWorkspaceOf(exec, {
+          // ★① Host 官方服务（每次现取；服务可能晚于本插件就绪，早期缓存会永远查不到）。
+          hostDirectoryOf: (inner) => {
+            const service = (typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : null) ?? null;
+            if (service === null || typeof service.get !== 'function') return '';
+            const session = inner?.session ?? inner?.agent?.session ?? null;
+            if (session === null || typeof session !== 'object') return '';
+            return service.get(session);
+          },
+          // ★② Host 官方 SessionHeader.cwd（服务没注册时它还在会话本体上）。
+          headerCwdOf: (inner) => {
+            const session = inner?.session ?? inner?.agent?.session ?? null;
+            const cwd = session?.header?.cwd;
+            return typeof cwd === 'string' ? cwd : '';
+          },
+          rememberedOf: (inner) => {
+            const sessionId = sessionIdOf(inner ?? {});
+            return sessionId === '' ? '' : String(sessionRoots.get(sessionId) ?? '');
+          },
+        }),
         userSpokeAtLookup: (goalId) => Number(userSpokeAt.get(goalId) ?? 0),
         // ★★ 验收员（里程碑二审，2026-11-06）。
         //
@@ -2808,10 +3090,48 @@ const stuckFiredIn = new Map();
                         //   原来只看最后一条是不是 user。但重启/续接后的那一轮，messages 可能是空数组、
                         //   或最后一条是系统注入的续接通知 —— 于是「用户明明发了话」被判 false，
                         //   userSpokeAt 永远是 0，改目标永远被拦。改成：本轮上下文里出现过任何 user 就算。
-                        const isUserTurn = hasUserMessage(decision.messages);
+                        //   ★ 判定沿用 rules.js 已落地的 isHumanUserMessage，**不在这里另造一套猜测**。
+                        // ★★ t23（M8）：**先排掉宿主自己注入的消息**（续跑 `<goal_round>` / 恢复 / 系统提示），
+                        //   再看这一轮到底有没有 user 消息。注入消息的 role 也是 user，不排掉就会：
+                        //   ① 把自动轮当成「用户发话」→ 每轮 arm 对账闸（模型在自动轮里没机会对账）；
+                        //   ② 结算出一条「用户发过话但没对账」的尾巴欠账，越滚越多。
+                        //   ★ 判定复用 rules.js 已落地的 isHarnessInjectedMessage（三层并列，源码里写清了依据），
+                        //     **不在这里另造第二套猜测**。真人打字不会以尖括号标签开头，也不会带 source.kind=system。
+                        // ★ 先给这一轮的消息分个来源类别：**全是宿主注入** → 自动轮；否则只要有 user 消息就是真人轮。
+                        const sourceKind = decision.messages.length > 0
+                            && decision.messages.every((message) => isHarnessInjectedMessage(message) === true)
+                            ? 'injected'
+                            : 'user';
+                        const isUserTurn = sourceKind === 'user' && hasUserMessage(decision.messages);
                         if (isUserTurn) {
                             userSpokeAt.set(sessionId, Date.now());
                             pendingContractCheck.set(sessionId, Date.now());
+                            // ★★ M1 安全降级：先把这一轮的消息结构采样落盘（每轮最多一条，失败静默），
+                            //   以后要做「人 vs 宿主注入」的正确判定，直接看 ackgate-samples.jsonl。
+                            writeAckGateSample(sessionId, decision.messages);
+                            // ★★ 2026-11-09 修 M1 真机死锁（14:29 亲测：goal_ack 成功、下一步 pwsh 仍被拦）：
+                            //   原来这里是「上下文里有 user 消息就 ackGateArm(Date.now())」，而 **每个模型步都跑
+                            //   一次 pre-step**、上下文里的 user 消息又一直还在 → armedAt 每步往前推，
+                            //   判定 acked >= armedAt 永远不成立，对账完也放行不了写操作。
+                            //   现在：只有**用户真的发新话**才 arm —— 用消息自身的稳定标识去重。
+                            //   ★ 真机可用字段（`decision.messages` 元素即 UserMessage）：`role`（"user"）、
+                            //     少量版本用 `author`；时间/身份类字段命名不一，所以 userTurnMark 按
+                            //     `id` → `messageId` → `createdAt` → `at` → `time` 逐个试，
+                            //     **都没有就退回「user 消息条数」**（同一回合稳定，用户再发话才变）。
+                            const mark = userTurnMark(decision.messages);
+                            if (mark !== '' && userTurnMarks.get(sessionId) !== mark) {
+                                userTurnMarks.set(sessionId, mark);
+                                // ★ arm 写账本（抗重启）；同一标识不再重复 arm。
+                                //   ★★ 第二道兜底（与字段无关）：**上一轮还没对账就不推进 armedAt** ——
+                                //   即使「人 / 宿主」判定又出偏差，armedAt 也只停在第一次，
+                                //   不会每轮往后推（真机死锁的直接成因就是它一直往前推）。
+                                const gateState = ackGateState.get(sessionId) ?? null;
+                                const pendingArm = gateState !== null
+                                    && Number(gateState.armedAt ?? 0) > 0
+                                    && Number(gateState.ackedAt ?? 0) < Number(gateState.armedAt ?? 0)
+                                    && ackGateBlockedThisTurn(gateState) !== true;
+                                if (pendingArm !== true) void ackGateArm(sessionId, Date.now());
+                            }
                         }
                         // ★ ⑦ 从「提醒」升级成「记账」（2026-11-06）：
                         //   提醒是**可以被忽略**的（那还是靠自觉）。所以这里再往前一步 ——
@@ -3106,6 +3426,7 @@ const stuckFiredIn = new Map();
                 pendingGoalChanges.delete(sessionId);
                 return null;
             }
+            // ★★ t19：**降级 / 缩减**单独一道闸（比上面那道更硬，且有自己的兜底）。
             // ② 没有授权：记下「待点头」，并拒绝这次变更。
             let args = execution?.arguments;
             if (typeof args === 'string') {
@@ -3162,6 +3483,25 @@ const stuckFiredIn = new Map();
                     alreadyDenied,
                 });
                 if (verdict) {
+                    // ★ t22 验收第 5 条：**拒绝也要留痕**（写台账，带被拒原因 + 轮次来源）。
+                    //   以前这里只写了 apply-error.log —— 那个文件不进面板、也不随账本走，
+                    //   事后想查「哪个会话在哪一轮想改目标、被哪条规则拒了」基本查不到。
+                    //   ★ 不 await：闸必须**同步**返回 deny（pre-execute 拿它当返回值），
+                    //     写账本在后台完成；写失败只记 debug，绝不影响这次拒绝本身。
+                    void Promise.resolve()
+                        .then(async () => {
+                            await ledger.append({
+                                goalId: sessionId,
+                                revision: await ledger.currentRevision(sessionId),
+                                at: now,
+                                kind: 'deny',
+                                reason: `${verdict.reason}（要改的是：${brief}；轮次来源：`
+                                    + `${alreadyDenied ? '同一轮重复调用' : '本轮没有用户消息'}）`,
+                            });
+                        })
+                        .catch((error) => {
+                            logger.debug?.(`[${name}] 目标变更拒绝留痕失败: ${error?.message ?? error}`);
+                        });
                     return {
                         kind: 'deny',
                         reason: `${verdict.reason}这次要改的是：${brief}`,
@@ -3232,11 +3572,16 @@ const stuckFiredIn = new Map();
                 // 用户原话：「每次我发消息都要用闸来拦你，但是**是闸来问你，而不是你来问我**；
                 //   如有变更你就去弹窗。」
                 //
-                // 做法：改目标的工具（goal_amend / goal_declare）在真正执行前，
-                //   **由本插件返回 `ask`** —— 宿主弹审批卡让用户点头（不是模型在聊天里问）。
-                //   宿主文档写明：没有审批通道时 `ask` 会被当成拒绝（fail-closed），
-                //   所以「没人能点头」时**绝不会静默改掉目标**。
-                // ★ 拦截放在这里而不是 `ctx.tools.guard`：guard 只能返回拒绝串、**不能问人**。
+                // ★ 当前事实（2026-11-11 按代码改注释，别照着旧注释去找一张不存在的卡）：
+                //   改目标的工具（goal_amend / goal_declare）在真正执行前，闸**一律拒绝**，
+                //   返回 `{ kind: 'deny', reason }`（中文原因 +「这次要改的是什么」），
+                //   并把这次拒绝**写进账本**（kind='deny'，见下面那个 append）。
+                //   **本机不弹审批卡**：审批策略是 `never` 时宿主会把 `{kind:'ask'}` 确定性判成
+                //   rejected（见上面 pre-execute 注释），弹了也是「让你去点一个不存在的按钮」。
+                //   `allowGoalChange` / `readPendingGoalChange` 这条「用户点头」通道**保留**，
+                //   但默认不启用 —— 它是给「以后真要接审批卡」留的接口，不是现在的路径。
+                // ★ 拦截放在 pre-execute 而不是 `ctx.tools.guard`：guard 只能返回拒绝串、拿不到
+                //   工具参数（要判断「改的是什么」就得读参数）。
                 try {
                     const decision = goalChangeGate(execution);
                     if (decision) return decision;
@@ -3247,6 +3592,34 @@ const stuckFiredIn = new Map();
                         reason: `目标变更闸自身出错了（${error?.message ?? error}）——本次没有改目标。`
                             + '请把这句话原样告诉用户。',
                     };
+                }
+                // ── ★★ M1 契约对账硬闸（2026-11-09）─────────────────────────────
+                //   用户发话后的这一轮里，第一个「会改状态 / 推进工作」的调用如果不是对账类，
+                //   直接拒绝（文案带**可照抄**的 goal_ack 示例），并把这次拦截写进账本留痕。
+                //   ★ 放行：对账类 / 只读类 / 协作类 + 自动轮 —— 见 rules.js 的 judgeAckGate。
+                //   ★ 判定自身出错时**按放行**：闸坏了绝不把模型锁死。
+                try {
+                    // ── ★★ t21 降级闸（2026-11-09 用户口径）──────────────────────────────────
+                    //   ★ 为什么**不新开监听器**：`ctx.on` 在本机/测试宿主可能是按事件名覆盖式注册，
+                    //     再注册一个 `tools/pre-execute` 会把上面那个 handler 顶掉 —— 下游（动作轨迹、
+                    //     欠账自动检查、对账闸）全部不跑，表现为「期望 N 条 / 实际 0 条」。
+                    //     所以这里只做**一次函数调用**，链的控制权仍归原来那个 handler。
+                    //   ★ 返回 deny 而不是 `{kind:'ask'}`：本机会话审批策略是 never 时宿主会把 ask
+                    //     确定性判成 rejected（用户看不到卡片），deny + 完整原因 + 账本留痕同样 fail-closed。
+                    try {
+                        const downgradeDecision = await downgradeGateDecision(execution);
+                        if (downgradeDecision) return downgradeDecision;
+                    } catch (error) {
+                        logger.warn?.(`[${name}] 降级闸判定失败（按不放行处理）: ${error?.message ?? error}`);
+                        return {
+                            kind: 'deny',
+                            reason: '降级闸自身出错了（' + (error?.message ?? error) + '）—— 本次没有改目标。请把这句话原样告诉用户。',
+                        };
+                    }
+                    const ackDecision = await ackGateDecision(execution);
+                    if (ackDecision) return ackDecision;
+                } catch (error) {
+                    logger.warn?.(`[${name}] 对账闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
                 }
                 try {
                     const sessionId = sessionIdOf(execution);
@@ -3273,6 +3646,79 @@ const stuckFiredIn = new Map();
         } catch (error) {
             logger.warn?.(`[${name}] 写入路径归属挂不上: ${error?.message ?? error}`);
         }
+
+        // ── ★★ t20 降级问人通道（2026-11-09 用户口径）──────────────────────────
+        //   「降级需要人类许可；人类连着 N 轮没回应，就把别的目标先做完、最后统一汇报」。
+        //
+        // ★ 职责划分（本仓注释已给结论：`tools/pre-execute` 是**可扩展 waterfall**，
+        //   任何监听器都能放行，所以它**不是**硬边界）：
+        //     · **问人** → 只能放 pre-execute（`ctx.tools.guard` 只能返回拒绝串，问不了人）
+        //     · **硬拦截** → 在工具层 `tools.js` 的 handleAmend（未许可的降级一律拒）
+        //   也就是说：即使本 handler 被别的监听器翻掉，工具层仍会拒 —— 这里只负责「问」。
+        const GOAL_DOWNGRADE_PENDING_ROUNDS = (() => {
+            const raw = Number(process.env.DSH_GOAL_DOWNGRADE_PENDING_ROUNDS ?? '');
+            return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 10;
+        })();
+        
+            const downgradeGateDecision = async (execution) => {
+                const tool = String(execution?.name ?? execution?.tool ?? '').trim();
+                if (tool !== 'goal_amend') return null;
+                const sessionId = sessionIdOf(execution);
+                if (sessionId === '') return null;
+                let args = execution?.arguments;
+                if (typeof args === 'string') {
+                    try { args = JSON.parse(args); } catch { args = {}; }
+                }
+                const patch = {};
+                for (const field of ['objective', 'allow', 'deny', 'acceptance']) {
+                    if (args && args[field] !== undefined) patch[field] = args[field];
+                }
+                if (Object.keys(patch).length === 0) return null;
+                let before = null;
+                try { before = await ledger.read(sessionId); } catch { before = null; }
+                if (!before) return null;
+                const reasons = contractDowngradeReasons(before, { ...before, ...patch });
+                if (reasons.length === 0) return null;
+                const now = Date.now();
+                let history = [];
+                try { history = await ledger.history(sessionId); } catch { history = []; }
+                const lastApproved = [...history].reverse().find((entry) => entry?.kind === 'downgrade-approved');
+                const approvedAt = lastApproved ? Number(lastApproved.at) || 0 : 0;
+                if (approvedAt > 0 && now < approvedAt + GOAL_CHANGE_ALLOW_TTL_MS) return null;
+                // 轮次兜底：数「上次批准之后」连续的 downgrade-blocked（**落账本**，抗重启）。
+                let rounds = 0;
+                for (let i = history.length - 1; i >= 0; i -= 1) {
+                    const entry = history[i];
+                    if (entry?.kind === 'downgrade-approved') break;
+                    if (entry?.kind === 'downgrade-blocked') rounds += 1;
+                }
+                if (rounds + 1 >= GOAL_DOWNGRADE_PENDING_ROUNDS) {
+                    // ★ 兜底**不是**自动允许降级：只是停止纠缠、挂一条可见欠账，让模型去干别的活。
+                    try {
+                        await ledger.append({ goalId: sessionId, revision: 0, at: now, kind: 'downgrade-pending', reasons });
+                        await ledger.append({
+                            goalId: sessionId, revision: 0, at: now, kind: 'owe', by: 'system',
+                            debt: downgradePendingDebt({
+                                sessionId, rounds: rounds + 1, reasons, limit: GOAL_DOWNGRADE_PENDING_ROUNDS, at: now,
+                            }),
+                        });
+                    } catch (error) {
+                        logger.warn?.(`[${name}] 降级兜底留痕失败（不影响放行）: ${error?.message ?? error}`);
+                    }
+                    return null;
+                }
+                try { await ledger.append({ goalId: sessionId, revision: 0, at: now, kind: 'downgrade-blocked', reasons }); } catch { /* 留痕失败不影响拒绝 */ }
+                // ★ 返回 deny 而不是 ask：本机审批策略是 never，宿主会把 ask 确定性判成 rejected
+                //   （用户看不到卡片、模型只收到「用户拒绝了工具」）。deny + 完整原因 + 账本留痕
+                //   同样是 fail-closed，而且这次请求在面板/账本里真的看得见。
+                return {
+                    kind: 'deny',
+                    reason: '这次修订是**降级 / 缩减**（' + reasons.join('；') + '）—— 降级 / 缩减需要人类许可。'
+                        + '不改目标也完全可以继续做或先调研；'
+                        + '连续 ' + GOAL_DOWNGRADE_PENDING_ROUNDS + ' 轮没有人类回应就不再纠缠你（会记一条欠账提醒用户）。'
+                        + '审批通道不可用时会直接拒绝，绝不静默放行。',
+                };
+            };
 
         // ── 本会话失败的工具调用（tools/result） ─────────────────────────────
         //
@@ -3518,7 +3964,15 @@ const stuckFiredIn = new Map();
                                 buffered = fromLog.text;
                                 diag.found = fromLog.file !== null;
                                 diag.len = fromLog.text.length;
-                                if (buffered !== '') diag.captured = detectPromises(buffered).length;
+                                if (buffered !== '') {
+                                    diag.captured = detectPromises(buffered).length;
+                                    // ★★ M6（P1-3）：**噪声读数**。捕获 0 条时，这两个数字能立刻分清是
+                                    //   「压根没匹配上」还是「匹配上了但全被当噪声挡了」—— 两种病因，两种修法。
+                                    const noiseReport = promiseNoiseReport(buffered);
+                                    diag.candidates = noiseReport.candidates;
+                                    diag.noise = noiseReport.noise;
+                                    diag.noiseReasons = noiseReport.reasons;
+                                }
                             }
                             try {
                                 const { appendFileSync } = await import('node:fs');
@@ -3693,6 +4147,28 @@ const stuckFiredIn = new Map();
                         successes,
                         sessionId,
                     });
+                    // ★★ t27（M12）：**干活不该让欠账变多**。
+                    //   可测量的病根：干活写的临时脚本 / 临时文档删掉之后，没有任何自动清账路径 ——
+                    //   于是「未清欠账」只增不减，用户体感就是「越干活欠账越多」。
+                    //   修法：文件已经不在的 temp-file 欠账**自动清掉**（settle 成 done 留痕，不删历史）。
+                    //   ★ 只针对 temp-file；真承诺 / 真欠交付的清理门槛一点没动。
+                    for (const gone of tempFileDebtsToClear(await debts.list(sessionId))) {
+                        if (!gone.id) continue;
+                        try {
+                            const cleared = await debts.settle({
+                                sessionId,
+                                id: gone.id,
+                                action: 'done',
+                                why: gone.reason,
+                                source: 'auto',
+                            });
+                            if (cleared.ok) {
+                                logger.info?.(`[${name}] 自动清掉一条临时文件欠账（文件已删）：${gone.evidence}`);
+                            }
+                        } catch (error) {
+                            logger.debug?.(`[${name}] 自动清临时文件欠账失败（不影响本轮）: ${error?.message ?? error}`);
+                        }
+                    }
                     const existing = await debts.list(sessionId);
                     // ★ ★ 一次性清掉**老口径**记下的 tool-failed 欠账（append-only，留痕）：
                     //   新口径是「工具失败**不进账本**，只在轮次简报里点名」。
@@ -3809,6 +4285,36 @@ const stuckFiredIn = new Map();
 export function hasUserMessage(messages) {
     if (!Array.isArray(messages)) return false;
     return messages.some((message) => String(message?.role ?? '') === 'user');
+}
+
+/**
+ * 「这一弧次的稳定标识」——判断用户是不是**又发了新话**（M1 真机死锁修复用）。
+ *
+ * ★ 为什么不能用 hasUserMessage：那只说明**上下文里出现过** user 消息，而 pre-step 每个模型步都跑，
+ *   上下文里的 user 消息一直还在 → 每步都算「用户发话」，armedAt 一直往前推，
+ *   于是 acked >= armedAt 永远不成立（2026-11-09 14:29 真机：goal_ack 成功、下一步 pwsh 仍被拦）。
+ *
+ * ★ 字段口径（`decision.messages` 元素是 UserMessage；真机上确定能用的只有 role/author，
+ *   时间与 id 类字段各版本命名不一，所以**按顺序试**，全都没有就退回「user 消息条数」）：
+ *   `id` → `messageId` → `createdAt` → `at` → `time` → `count:<user 消息条数>`。
+ *   同一回合内这些值都不变；用户再发一句话，标识一定变。
+ *
+ * @param {any[]} messages pre-step 的 decision.messages。
+ * @returns {string} 标识；没有任何 user 消息时返回空串（调用方据此不 arm）。
+ */
+export function userTurnMark(messages) {
+    if (!Array.isArray(messages)) return '';
+    // ★★ 2026-11-09 15:0x 真机（session-4054790d）：goal 会话每轮都由宿主注入 `<goal_round>` 续跑消息，
+    //   `role` 也是 `user` —— 只按 role 过滤就会**每轮 arm 一次**，导致每个模型步都要重新对账。
+    //   所以这里只认**真人发话**（isHumanUserMessage 排掉宿主注入），注入消息一条都不算。
+    const users = messages.filter((message) => isHumanUserMessage(message));
+    if (users.length === 0) return '';
+    const last = users[users.length - 1];
+    for (const key of ['id', 'messageId', 'createdAt', 'at', 'time']) {
+        const value = last?.[key];
+        if (value !== undefined && value !== null && String(value) !== '') return `${key}:${String(value)}`;
+    }
+    return `count:${users.length}`;
 }
 
 /**

@@ -228,19 +228,51 @@ test('★ 回归：buildStatePayload 的返回值里必须真的带出这两个�
 
 test('★ 浮窗判定：首次加载不弹、修订号变大才弹、回退不弹', async () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  const mod = await import(join(here, '..', 'src', 'client.js')).catch(() => null);
-  // client.js 是**纯函数模块**，可直接 import；拿不到就退回「按同口径自测」。
-  const should = mod?.shouldAnnounceGoalChange ?? ((prev, next) => {
-    const p = Number(prev ?? 0);
-    const n = Number(next ?? 0);
-    return Number.isFinite(p) && Number.isFinite(n) && p > 0 && n > p;
-  });
+  // ★★ 2026-11-11 修「真·假绿灯」：原来这里是
+  //   `const mod = await import(join(...)).catch(() => null);`
+  //   `const should = mod?.shouldAnnounceGoalChange ?? ((prev, next) => …同口径复刻…);`
+  //   —— import 一失败就退回内联复刻，断言测的是那份复刻：
+  //   **把 src/client.js 里的 shouldAnnounceGoalChange 整个删掉，这条用例照样绿。**
+  //   现在：用 pathToFileURL 正确导入（Windows 盘符路径在 ESM 下不是合法 specifier，
+  //   这正是当初 import 会失败、又被 `??` 悄悄盖住的原因），导入失败就整条红。
+  const mod = await import(pathToFileURL(join(here, '..', 'src', 'client.js')).href);
+  assert.equal(
+    typeof mod.shouldAnnounceGoalChange,
+    'function',
+    '★ client.js 必须真的导出 shouldAnnounceGoalChange（不许有内联替身兜底）',
+  );
+  const should = mod.shouldAnnounceGoalChange;
   assert.equal(should(0, 18), false, '★ 首次加载（prev=0）不许弹 —— 否则每次进页面都弹一次');
   assert.equal(should(18, 19), true, '修订号变大 → 弹');
   assert.equal(should(18, 18), false, '没变 → 不弹');
   assert.equal(should(19, 18), false, '回退 → 不弹「已调整」');
   assert.equal(should(null, 3), false, '拿不到上次读数 → 不弹');
   assert.equal(should(1, Number.NaN), false, '脏数据 → 不弹');
+});
+
+test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒、发了就放、成员会话豁免、重复调用换一句话', async () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const mod = await import(pathToFileURL(join(here, '..', 'src', 'index.js')).href);
+  assert.equal(typeof mod.decideGoalChange, 'function', 'index.js 必须导出 decideGoalChange');
+  const decide = mod.decideGoalChange;
+
+  assert.equal(decide({ tool: 'goal_amend', spokeThisTurn: true }), null, '用户这一轮发过话 → 放行');
+  assert.equal(decide({ tool: 'goal_declare', spokeThisTurn: true }), null, 'goal_declare 同样放行');
+  assert.equal(
+    decide({ tool: 'goal_amend', spokeThisTurn: false, agentDriven: true }),
+    null,
+    '成员/子代理会话豁免（授权来源是任务，没人可说话）',
+  );
+  assert.equal(decide({ tool: 'pwsh', spokeThisTurn: false }), null, '不是改目标的工具 → 闸不管');
+
+  const denied = decide({ tool: 'goal_amend', spokeThisTurn: false, agentDriven: false });
+  assert.equal(denied?.kind, 'deny', '★ 没发话 → 一律拒绝（不是提醒）');
+  assert.match(denied.reason, /目标变更被拦下/, '拒绝原因要是中文人话');
+  assert.match(denied.reason, /没有发消息|发一句/, '要告诉调用方怎么才能改');
+
+  const again = decide({ tool: 'goal_amend', spokeThisTurn: false, agentDriven: false, alreadyDenied: true });
+  assert.equal(again?.kind, 'deny', '同一轮第二次仍然拒绝');
+  assert.notEqual(again.reason, denied.reason, '★ 第二次必须换一句话（同一句会让模型当新线索反复试）');
 });
 
   // ── 2026-11-06：成员会话死锁回归（成员会话真机报障）─────────────────
@@ -303,45 +335,79 @@ test('★ 浮窗判定：首次加载不弹、修订号变大才弹、回退不�
   //   用户原话：「目标变更台账里面有很多不需要的噪音，比如简报和开工前提醒的欠账，
   //   这些都是没必要显示在目标变更台账里面的，这里只记录目标，不然我找目标变更记录都找半天。」
   test('★ 回归：变更台账必须过滤掉 brief（简报 / 开工前提醒）这类过程性记录', async () => {
-    const { readFileSync } = await import('node:fs');
-    const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
-    assert.ok(
-      src.includes('LEDGER_HIDDEN_KINDS'),
-      '★ 必须有「台账默认隐藏哪些记录类型」的常量',
-    );
-    assert.ok(
-      src.includes("new Set(['brief'])"),
-      '★ brief（轮次简报 / 开工前提醒 / 工具失败简报）必须被隐藏',
-    );
-    assert.ok(
-      src.includes('LEDGER_HIDDEN_KINDS.has'),
-      '★ 过滤必须真的作用在渲染前的数据上',
-    );
+    // ★ 2026-11-11：从「源码里有没有这行字」改成**直接验常量内容**
+    //   （字符串守卫挡不住「常量还在、过滤没用上」）。
+    const here = dirname(fileURLToPath(import.meta.url));
+    const mod = await import(pathToFileURL(join(here, '..', 'src', 'client.js')).href);
+    const hidden = mod.LEDGER_HIDDEN_KINDS;
+    assert.ok(hidden && typeof hidden.has === 'function', '★ 必须导出「台账默认隐藏哪些记录类型」');
+    assert.equal(hidden.has('brief'), true, '★ brief（轮次简报 / 开工前提醒 / 工具失败简报）必须被隐藏');
+    assert.equal(hidden.has('deny'), true, '★ 目标变更被拒（deny）只进账本、不进变更台账');
+    assert.equal(hidden.has('amend'), false, '目标变更本身不许被隐藏');
   });
 
   // ── 2026-11-06：浮窗必须按会话隔离（用户实测：所有会话都在弹）─────────
   //   用户原话：「目标变更的浮窗是全局通报的，所有会话都会收到，这样会误导人的，
   //   根本就不知道哪个会话变了，改成只出现在变更会话的里面显示。」
   //   病根：修订号记忆原本是**一个模块级变量**，所有会话共用 → 互相覆盖 → 谁都可能弹。
-  test('★ 回归：浮窗的「上次看到的修订号」必须按会话隔离，不许全局共享', async () => {
+  test('★ 拒绝留痕（t22 验收第 5 条）：账本认得 kind=deny，写进去读得出来，且不影响当前契约', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const ledgerMod = await import(pathToFileURL(join(here, '..', 'src', 'ledger.js')).href);
+    assert.equal(
+      ledgerMod.LEDGER_ALL_KINDS.includes('deny'),
+      true,
+      '★ 账本必须认得 deny 这一类（否则「拒绝留痕」根本写不进去）',
+    );
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join: joinPath } = await import('node:path');
+    const dir = mkdtempSync(joinPath(tmpdir(), 'dsh-goal-deny-'));
+    const file = joinPath(dir, 'ledger.json');
+    try {
+      const ledger = ledgerMod.createLedger(ledgerMod.fileLedgerPort({ file, logger: { warn: () => {} } }));
+      await ledger.append({
+        goalId: 's1',
+        revision: 2,
+        at: Date.now(),
+        kind: 'deny',
+        reason: '目标变更被拦下：这一轮你没有发消息。（轮次来源：本轮没有用户消息）',
+      });
+      const hist = await ledger.history('s1');
+      assert.equal(hist.length, 1, '拒绝记录必须真的落进账本');
+      assert.equal(hist[0].kind, 'deny');
+      assert.match(hist[0].reason, /目标变更被拦下/, '★ 被拒原因要写进账本（事后能查）');
+      assert.match(hist[0].reason, /轮次来源/, '★ 轮次来源也要写（否则不知道是哪种情形被拒）');
+      // ★ deny 不算目标变更：当前契约不该被它改出来。
+      const contract = await ledger.read('s1');
+      assert.equal(contract, null, 'deny 记录不许被当成一次目标声明');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('★ 回归：浮窗的「上次看到的修订号」必须按会话隔离，不许全局共享', async () => {    // ★ 2026-11-11：从「源码里有没有这行字」改成**直接验那个 Map 的行为**。
+    //   原来只查 `src.includes('goalRevisionBySession.get(sessionId)')` ——
+    //   把 Map 换成一个全局标量、函数名照抄，它照样绿。
+    const here = dirname(fileURLToPath(import.meta.url));
+    const mod = await import(pathToFileURL(join(here, '..', 'src', 'client.js')).href);
+    const seen = mod.lastGoalRevision;
+    assert.ok(seen && typeof seen.get === 'function' && typeof seen.set === 'function',
+      '★ 必须导出「本会话上次看到的修订号」这张表（按会话各记各的）');
+    seen.delete('session-A');
+    seen.delete('session-B');
+    seen.set('session-A', 19);
+    seen.set('session-B', 4);
+    assert.equal(seen.get('session-A'), 19);
+    assert.equal(seen.get('session-B'), 4, '★ 两个会话的读数互不覆盖（这正是当初「所有会话一起弹」的病根）');
+    seen.delete('session-A');
+    seen.delete('session-B');
+    // 老病根不许回来：全局共享的单标量。
     const { readFileSync } = await import('node:fs');
     const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
     assert.equal(
       /lastSeenGoalRevision\s*=/.test(src),
       false,
       '★ 不许再出现全局共享的 lastSeenGoalRevision（那会让所有会话一起弹）',
-    );
-    assert.ok(
-      src.includes('goalRevisionBySession'),
-      '★ 必须按 sessionId 各记各的修订号',
-    );
-    assert.ok(
-      src.includes('goalRevisionBySession.get(sessionId)'),
-      '★ 比较时必须用**本会话**的旧值',
-    );
-    assert.ok(
-      src.includes('goalRevisionBySession.set(sessionId'),
-      '★ 更新时也必须写回**本会话**的键',
     );
   });
 

@@ -594,3 +594,45 @@ test('★ 回归（2026-11-06 真机「勾了没反应」）：验收勾选必�
   assert.equal(after.length, before + 1, '条目本身照记');
   assert.equal(after[after.length - 1].accept, undefined, '非法 index 的 accept 不许进账本');
 });
+
+// ── 2026-11-09：真实文件上的写入链路（原子写 + 锁）走一遍完整来回 ──────────────
+//
+// ★ 为什么这条放在这里（而不是只在新文件里测）：`fileLedgerPort` 的**退化路径**
+//   （宿主机没有 storage-domain 时）是用户真实会遇到的那条 —— 它必须能
+//   写进去、读回来、文件是合法 JSON、锁与临时文件一个都不留。
+test('★ 账本写入（真实文件）：append → history 读回、文件是合法 JSON、readHealth=ok、锁与临时文件都不留', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-file-'));
+  const file = path.join(dir, 'ledger.json');
+  const port = fileLedgerPort({ file, logger: { warn() {} } });
+  const ledger = createLedger(port);
+  await ledger.append({
+    goalId: 's1',
+    revision: 0,
+    at: 1700000000000,
+    kind: 'declare',
+    from: emptyContract(),
+    to: CONTRACT,
+    reason: '用例前置：初始声明',
+    by: 'model',
+  });
+  await ledger.append({
+    goalId: 's1',
+    revision: 0,
+    at: 1700000000001,
+    kind: 'accept',
+    accept: { index: 0, checked: true, text: '跑通测试套件' },
+  });
+  const entries = await ledger.history('s1');
+  assert.equal(entries.length, 2, `两次 append 都要读得回来（实际 ${entries.length} 条）`);
+  assert.deepEqual(entries.map((entry) => entry.kind), ['declare', 'accept'], '正序：先声明再勾选');
+  assert.equal(entries[1].accept.text, '跑通测试套件', 'accept 载荷要原样还在');
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8')); // 半截 JSON 会在这里当场炸
+  assert.equal(parsed.s1.length, 2, '磁盘上就是这两条');
+  assert.equal(await port.readHealth(), 'ok', 'readHealth 要如实说「读得到」');
+  assert.equal(fs.existsSync(`${file}.lock`), false, '★ 锁文件必须释放（残留 = 下次谁也拿不到锁）');
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((name) => name.endsWith('.tmp')),
+    [],
+    '★ 临时文件一个都不许留',
+  );
+});

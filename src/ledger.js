@@ -31,6 +31,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { findDuplicateDebt } from './debts.js';
 
 import {
     DEBT_KINDS,
@@ -43,6 +44,11 @@ import {
     reduceDebts,
 } from './debts.js';
 
+import { numberHistoryEntries } from './rules.js';
+import { reducePhaseTrail } from './rules.js';
+
+export { reducePhaseTrail };
+
 export {
     DEBT_KINDS,
     DEBT_SETTLE_ACTIONS,
@@ -53,6 +59,8 @@ export {
     normalizeAnchor,
     reduceDebts,
 };
+
+export { numberHistoryEntries };
 
 /**
  * 账本条目的四种类型（**唯一真相**：别处一律从这里派生，别再各写一份）。
@@ -107,6 +115,82 @@ export const LEDGER_ACCEPT_KINDS = Object.freeze(['accept']);
 export const LEDGER_REJECT_KINDS = Object.freeze(['reject']);
 
 /**
+ * 账本条目的**目标变更被拒**类型（`deny`）。
+ *
+ * ★ 为什么拒绝也要记账（t22 验收第 5 条原话）：
+ *   「拒绝改目标的场景要留痕（写台账，说明被拒原因与轮次来源），便于事后核查」。
+ *   以前只在 apply-error.log 里写一行诊断 —— 那个文件**不进面板、不随账本走**，
+ *   事后想查「哪个会话在哪一轮想改目标、被哪条规则拒了」基本查不到。
+ *
+ * ★ 它**不算变更**：`contractOfEntries` 只认 declare/amend，
+ *   所以 deny 记录不会改当前契约（这是故意的）。
+ * ★ 面板的变更台账**不渲染它**（client.js 的 LEDGER_HIDDEN_KINDS 里有 'deny'）：
+ *   用户明确要求台账「只记录目标」，拒绝记录是给核查用的。
+ */
+export const LEDGER_DENY_KINDS = Object.freeze(['deny']);
+
+/**
+ * M1 契约对账硬闸的三种留痕（2026-11-09）。
+ *
+ * ★ 为什么必须进账本（而不是只存内存）：闸要**抗重启** —— 重启之后
+ *   「这一轮用户发过话没有」「这一轮对过账没有」必须还能重建出来，
+ *   否则重启一次闸就失效（或反过来把模型锁死）。
+ *
+ * armed   —— 用户发话，本轮开始「待对账」；
+ * acked   —— 对账类工具被调用过（goal_ack / goal_amend / goal_history / goal_debts / goal_get）；
+ * blocked —— 被闸拦了一次（含被拦工具名）。
+ */
+export const ACK_GATE_KINDS = Object.freeze(['ack-gate-armed', 'ack-gate-acked', 'ack-gate-blocked']);
+
+/**
+ * 从账本条目里归约出「对账闸」需要的时间线（抗重启的唯一真相来源）。
+ *
+ * ★ 陌生 kind 一律忽略（历史账本里可能有以后才有的类型）—— **绝不许抛**，
+ *   一条读不懂的老记录不该让整道闸失效。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {{armedAt: number, ackedAt: number, blockedAt: number, blockedTool: string}}
+ */
+/**
+ * 「这一轮已经拦过一次了吗」——喂给 judgeAckGate 的 blockedThisTurn。
+ *
+ * ★ 2026-11-09 真机死锁的兜底：ackGateTimesFrom 把 blockedAt 带回来之后，
+ *   判定就能知道「同一轮已经拦过一次」，从而放行 —— 每轮最多拦一次，绝不锁死模型。
+ *
+ * @param {{armedAt?: number, blockedAt?: number}} times ackGateTimesFrom 的结果（或内存态）。
+ * @returns {boolean} 本轮（armedAt 之后）已经拦过一次 → true。
+ */
+export function ackGateBlockedThisTurn(times) {
+    const armedAt = Number(times?.armedAt ?? 0);
+    const blockedAt = Number(times?.blockedAt ?? 0);
+    if (!Number.isFinite(armedAt) || !Number.isFinite(blockedAt)) return false;
+    if (blockedAt <= 0) return false;
+    return blockedAt >= armedAt;
+}
+
+export function ackGateTimesFrom(entries = []) {
+    const out = { armedAt: 0, ackedAt: 0, blockedAt: 0, blockedTool: '', ackedTool: '' };
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry || typeof entry !== 'object') continue;
+        const at = Number(entry.at ?? 0);
+        if (!Number.isFinite(at)) continue;
+        // ★ 字段口径：`freezeEntry` 只保留白名单字段，所以「被拦的是哪个工具」写在 `from` 上
+        //   （`entry.tool` 只是兼容更早的写法，读取时优先用它），会话 id 就是 `goalId`。
+        const tool = String(entry.tool ?? entry.from ?? '').trim();
+        if (entry.kind === 'ack-gate-armed' && at > out.armedAt) out.armedAt = at;
+        if (entry.kind === 'ack-gate-acked' && at > out.ackedAt) {
+            out.ackedAt = at;
+            out.ackedTool = tool;
+        }
+        if (entry.kind === 'ack-gate-blocked' && at > out.blockedAt) {
+            out.blockedAt = at;
+            out.blockedTool = tool;
+        }
+    }
+    return out;
+}
+
+/**
  * 同一个里程碑「补证几次仍不过就该升级给用户」的上限。
  *
  * ★ 2 = 用户契约写的数字，不要随手调大：调大等于放宽「不许自己放过」。
@@ -152,33 +236,68 @@ export function countRejections(entries, index) {
 /**
  * 归约「验收条件」的勾选态（**append-only**：同一条验收项最后一条记录说了算）。
  *
- * ★ 2026-11-09 修 P0-3a（今晚实测复现两次的 bug：契约一 amend，旧 ✅ 就凭空长回来）：
- *   原来的实现**只按 index 匹配** —— `accept` 记录说「第 1 条已标完成」，
- *   而 amend 把第 1 条的文本换了，它照样算「第 1 条已完成」→ 新条目凭空变 ✅。
- *   今晚 amend 两次，面板从 0 条变 10 条 ✅，全靠这个 bug。
- *   现在**必须文本也一致**才算：`accept.text` 是「标这条时契约里的原文」，
- *   和当前契约对不上 → 说明标的是**上一版契约**的同序号条目，不认。
+ * ★ 2026-11-09 修 P0-3a：`accept.text` 是「标这条时契约里的原文」，文本对不上就不认
+ *   （否则 amend 一改文本，旧 ✅ 会凭空长回来；当晚实测 amend 两次面板冒出 10 条 ✅）。
  *   空 text 也**不认**（老记录无法证明标的是哪一条，宁可漏认不可误认）。
  *
+ * ★★ 2026-11-09 修 A4（真机实测：amend 中间插入一条 → 勾选全丢；交换顺序 → 勾选全丢）：
+ *   P0-3a 那一版是「index + 文本都要对上」—— 序号一位移，未改动的条目就全对不上了。
+ *   可**文本没变就说明还是同一条验收项**，凭什么丢？所以匹配口径改成：
+ *     ① 有当前契约时，**文本是身份**，序号只用来消歧「同一段文本出现多次」；
+ *     ② 按当前 `acceptance` 建「文本 → 出现序号队列」，历史 accept 记录按时间正序遍历，
+ *        每条用自己的 `text` 取队列里的**下一个**同文本位置 → 落勾选态；
+ *     ③ 队列空了（同文本记录比契约里的出现次数还多）→ 落到该文本**上一次命中的位置**，
+ *        这样「先勾后取消」仍成立（最后一条说了算），而不是把取消记录丢掉；
+ *     ④ 文本在当前契约里**根本不存在** → 丢弃（P0-3a 不回退：旧 ✅ 不跟到新文本上）。
+ *   结果：原样 / 中间插入 / 交换顺序 / 末尾追加 都保勾选；只有**文本真的变了**才重置。
+ *   ★ 没给 `acceptance` 的老调用方保持旧行为（只按 index 落，不做文本校验）。
+ *
  * @param {any[]} entries 账本条目（时间正序）。
- * @param {string[]} [acceptance] 当前契约的验收条件原文（按下标对齐）。
+ * @param {string[]} [acceptance] 当前契约的验收条件原文（**匹配基准**）。
  * @returns {Map<number, {checked: boolean, text: string}>} 验收项序号 → 勾选态。
  */
 export function reduceAcceptanceChecks(entries, acceptance = null) {
     const current = Array.isArray(acceptance) ? acceptance.map((line) => String(line)) : null;
     const result = new Map();
+    // ★ 文本 → 「当前契约里还没被占用的出现序号」队列（重复文本按出现顺序一一对应）。
+    const slots = new Map();
+    // ★ 文本 → 上一次命中的序号：队列空了以后，同文本的后续记录仍落回这个位置，
+    //   否则「先勾后取消」里的取消那一条会被丢掉 —— 等于勾选永远取消不掉。
+    const lastSlot = new Map();
+    if (current !== null) {
+        for (let i = 0; i < current.length; i += 1) {
+            const text = current[i];
+            if (text === '') continue;
+            const queue = slots.get(text);
+            if (queue) queue.push(i);
+            else slots.set(text, [i]);
+        }
+    }
     for (const entry of Array.isArray(entries) ? entries : []) {
         if (!entry || typeof entry !== 'object') continue;
         if (entry.kind !== 'accept') continue;
         const info = entry.accept;
         if (!info || typeof info !== 'object') continue;
-        const index = Number(info.index);
-        if (!Number.isFinite(index) || index < 0) continue;
         const text = typeof info.text === 'string' ? info.text : '';
-        // ★ 文本校验：给了当前契约就必须逐字对上；没给（老调用方）保持旧行为。
-        if (current !== null) {
-            if (text === '') continue;
-            if ((current[index] ?? null) !== text) continue;
+        // 老调用方（没给当前契约）：保持旧行为，只按 index 落，不做文本校验。
+        if (current === null) {
+            const index = Number(info.index);
+            if (!Number.isFinite(index) || index < 0) continue;
+            result.set(index, { checked: info.checked === true, text });
+            continue;
+        }
+        if (text === '') continue;
+        const queue = slots.get(text);
+        let index;
+        if (Array.isArray(queue) && queue.length > 0) {
+            index = queue.shift();
+            lastSlot.set(text, index);
+        } else if (lastSlot.has(text)) {
+            // 同文本的记录比契约里的出现次数还多：仍落回同一个序号，最后一条说了算。
+            index = lastSlot.get(text);
+        } else {
+            // 文本在当前契约里根本不存在 → 丢弃（P0-3a：旧 ✅ 绝不跟到新文本上）。
+            continue;
         }
         result.set(index, { checked: info.checked === true, text });
     }
@@ -199,6 +318,10 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     ...LEDGER_DEBT_KINDS,
     ...LEDGER_ACCEPT_KINDS,
     ...LEDGER_REJECT_KINDS,
+    // ★ 2026-11-11（t22）：目标变更**被拒**的留痕（不进契约归约、不进变更台账）。
+    ...LEDGER_DENY_KINDS,
+    // ★ M1 契约对账硬闸的三种留痕（见 ACK_GATE_KINDS 的说明）。
+    ...ACK_GATE_KINDS,
     // ★ 2026-11-07 新增：**动作轨迹**（每轮调了哪些工具）。
     //
     //   为什么需要它：用户实测发现「同一个问题修了三四轮也没被轮次控制拦住」，
@@ -209,6 +332,16 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     //   所以这一版**只采集不判断**：先把轨迹攒下来，攒够真实数据再定判据和阈值。
     //   ★ 只记**指纹**（sha256 前 8 位），不记参数原文。
     'action',
+    // ★ t19：降级闸留痕 —— 被拒一次记一条 blocked（同时充当「人类没回应」的轮次计数），
+    //   人类点头放行记一条 approved（把计数清掉）。
+    'downgrade-blocked',
+    'downgrade-approved',
+    'downgrade-pending',
+    // ★★ t26（M11）：**phase 变化留痕**（kind=phase，from/to 是 phase 值，reason 必填）。
+    //   有了它，「状态什么时候变的、为什么变、谁触发的」才查得到；
+    //   ★ 它**不参与** reduceGoalState 的状态归约（那边只认 declare/amend/complete/pause），
+    //     所以新增这个 kind 不会改变任何现有 phase 的计算结果。
+    'phase',
 ]);
 
 
@@ -454,6 +587,17 @@ function freezeEntry(entry, goalId) {
     // ★ `debt`（欠账载荷）：**只出现在欠账事件上**（owe / settle / archive-blocked / brief）。
     //   没有它时**连字段都不建** —— 老条目原样兼容，账本结构其余部分一个字没动。
     //   字段逐个严查：类型不在白名单 → 整条丢掉（宁可少一条，不许造一条假欠账）。
+    // ★★ t20（2026-11-09）：降级 / 兜底留痕的**原因**（人话数组）。
+    //   以前 freezeEntry 把它丢了，事后只能看到「被拒过一次」，查不出为什么被判成降级。
+    const reasons = Array.isArray(entry.reasons)
+        ? Object.freeze(entry.reasons.map((item) => String(item ?? '').trim()).filter((item) => item !== ''))
+        : [];
+    // ★★ t24（M9）：**被作废（waived）的验收条原文**，只出现在 amend 条目上。
+    //   它既不是「完成」也不是「删除」：条目一条没少，只是把「这条随目标改写不再适用」
+    //   明确记进账本 —— 事后能查、面板能显示，绝不偷偷丢。
+    const waived = Array.isArray(entry.waived)
+        ? Object.freeze(entry.waived.map((item) => String(item ?? '').trim()).filter((item) => item !== ''))
+        : [];
     const debt = normalizeDebtPayload(entry.debt);
     // ★ 验收勾选载荷（kind='accept'）。和 debt 一样**逐项严查**——
     //   白名单外的字段一律不进账本；index 不合法就整条丢掉（宁可少一条，不许造一条假的勾选）。
@@ -468,6 +612,8 @@ function freezeEntry(entry, goalId) {
         kind: entry.kind,
         from: entry.from === undefined ? null : entry.from,
         to: entry.to,
+        ...(reasons.length > 0 ? { reasons } : {}),
+        ...(waived.length > 0 ? { waived } : {}),
         reason: String(entry.reason ?? ''),
         by: String(entry.by ?? 'model'),
         ...(plain === '' ? {} : { plain }),
@@ -614,6 +760,176 @@ function defaultStateDir() {
     return path.join(home, 'storages', 'dsh-goal-guard');
 }
 
+// ── 原子写 + 跨进程互斥（2026-11-09 修「里程碑更新不了」的账本那一环）────────
+//
+// ★ 这是**两个不同**的丢数据原因，必须分开修：
+//   ① **单次 rename 在 Windows 上会失败**：目标文件被杀毒 / 索引器 / 另一个进程
+//      短暂占着时，`fsp.rename` 抛 EPERM / EACCES / EBUSY。以前一次就放弃、
+//      临时文件直接 rm 掉 —— 等于这条记录**静默消失**（调用方只看到一句 warn，
+//      用户看到的就是「里程碑更新不了」）。
+//      现在：退避 20 / 50 / 100ms 重试（最多 3 次）；仍失败就**抛错**，错误里带
+//      原始 code / 目标路径 / 尝试次数 —— 任何路径都不得在写失败后返回成功。
+//   ② **跨进程「读-改-写」交错**：本进程的 queue 只串行化**本进程**的写；另一个
+//      node 进程（另一个会话 / 面板）同时 append 时，两边各拿一份旧快照 →
+//      后写的覆盖先写的 = 丢记录。所以加一把**跨进程文件锁**：同目录
+//      `<target>.lock`，`open(..., 'wx')` 原子创建；拿到锁才做 read-modify-write。
+
+/** rename 失败时值得重试的错误码（Windows 上都是「文件被短暂占用」）。 */
+export const RENAME_RETRY_CODES = Object.freeze(['EPERM', 'EACCES', 'EBUSY']);
+
+/** 每次重试前的退避（毫秒）：20 / 50 / 100 —— 也就是最多重试 3 次。 */
+export const RENAME_RETRY_DELAYS_MS = Object.freeze([20, 50, 100]);
+
+/** 跨进程锁的等待退避（毫秒）：合计约 2s，拿不到就抛（不降级成无锁写）。 */
+export const LOCK_RETRY_DELAYS_MS = Object.freeze([10, 20, 40, 80, 120, 200, 300, 500, 730]);
+
+/** 锁文件多久没动就当**陈旧锁**（持有者崩了）可以抢占：30 秒。 */
+export const LOCK_STALE_MS = 30 * 1000;
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * **原子**把一份 JSON 写进目标文件：先写同目录临时文件，再同卷 rename。
+ *
+ * ★ 依赖可注入（`{fs, sleep}`）：测试要能确定性地造出「前两次 rename 抛 EPERM、
+ *   第三次成功」，以及「一直 EPERM → 必须抛错」这两条真实路径，而不是靠碰运气。
+ *
+ * ★ 失败口径（用户定的规矩：**不许静默丢记录**）：
+ *   - 拿到可重试的 code（EPERM / EACCES / EBUSY）→ 退避 20 / 50 / 100ms 重试，最多 3 次；
+ *   - 临时文件**每次尝试都清理**（失败留垃圾 = 用户看得见的尾巴）；
+ *   - 仍失败 → 抛 `Error`，message 里带 **原始 code / 目标路径 / 尝试次数**，
+ *     并把 `code` / `target` / `attempts` / `cause` 挂到错误对象上。
+ *   - **任何失败路径都不会返回成功值**（成功只有一条：`return` 在 rename 之后）。
+ *
+ * @param {string} target 目标文件（绝对路径最好）。
+ * @param {any} data 要写入的数据（JSON.stringify 的入参）。
+ * @param {{fs?: any, sleep?: (ms: number) => Promise<void>}} [options] 可注入依赖。
+ * @returns {Promise<void>}
+ */
+export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = defaultSleep } = {}) {
+    const where = String(target ?? '');
+    if (where === '') throw new Error('writeJsonAtomic: 目标路径是空的');
+    const body = JSON.stringify(data, null, 2) + '\n';
+    await fsImpl.mkdir(path.dirname(where), { recursive: true });
+    const maxAttempts = RENAME_RETRY_DELAYS_MS.length + 1;
+    let attemptsMade = 0;
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        attemptsMade = attempt + 1;
+        const tmp = `${where}.${process.pid}.${Date.now()}.${attempt}.tmp`;
+        try {
+            await fsImpl.writeFile(tmp, body, 'utf8');
+            await fsImpl.rename(tmp, where);
+            return;
+        } catch (error) {
+            lastError = error;
+            try {
+                await fsImpl.rm(tmp, { force: true });
+            } catch {
+                // 清理失败不掩盖真正的错（真正要抛的是 rename / writeFile 那个）。
+            }
+            const code = typeof error?.code === 'string' ? error.code : '';
+            const delay = RENAME_RETRY_DELAYS_MS[attempt];
+            if (!RENAME_RETRY_CODES.includes(code) || delay === undefined) break;
+            await sleep(delay);
+        }
+    }
+    const rawCode = typeof lastError?.code === 'string' ? lastError.code : String(lastError?.code ?? '');
+    const wrapped = new Error(
+        `账本写入失败（保留原始报错，不静默丢记录）：${lastError?.message ?? lastError}`
+        + `｜原始 code=${rawCode || '(无)'}`
+        + `｜目标路径=${where}`
+        + `｜已尝试 ${attemptsMade} 次（最多 ${maxAttempts} 次）`,
+    );
+    wrapped.code = lastError?.code ?? 'EUNKNOWN';
+    wrapped.target = where;
+    wrapped.attempts = attemptsMade;
+    wrapped.cause = lastError;
+    throw wrapped;
+}
+
+/**
+ * 锁文件是不是**陈旧**的（持有者崩了、锁留下）。
+ *
+ * @param {string} lockPath 锁文件。
+ * @param {any} fsImpl 文件系统实现（可注入）。
+ * @param {number} staleMs 超过多久算陈旧。
+ * @returns {Promise<boolean>}
+ */
+async function isStaleLock(lockPath, fsImpl, staleMs) {
+    try {
+        const info = await fsImpl.stat(lockPath);
+        const mtime = Number(info?.mtimeMs);
+        if (!Number.isFinite(mtime)) return true;
+        return Date.now() - mtime > staleMs;
+    } catch {
+        // 连 stat 都读不到 → 当它已经消失（下一次 open 会成功）。
+        return true;
+    }
+}
+
+/**
+ * 拿一把**跨进程**文件锁（`open 'wx'` 原子创建；同目录 `<target>.lock`）。
+ *
+ * ★ 三种情形分开处理（以前一条都没有，跨进程并发直接丢记录）：
+ *   ① 拿到了 → 返回 `release()`（关句柄 + 删锁文件）；
+ *   ② 别人拿着（EEXIST）→ 退避重试，合计约 2s；仍拿不到 → **抛错**；
+ *   ③ 锁文件的 mtime 超过 `staleMs`（30s）→ 视为持有者已崩，**抢占**（删掉再试）。
+ * ★ 除了 EEXIST 之外的错（比如目录不可写）**直接抛** —— 绝不允许「拿不到锁就无锁写」，
+ *   那等于把这道闸自己拆了。
+ *
+ * @param {string} lockPath 锁文件路径。
+ * @param {{fs?: any, sleep?: (ms: number) => Promise<void>, staleMs?: number}} [options] 可注入依赖。
+ * @returns {Promise<() => Promise<void>>} 释放函数。
+ */
+export async function acquireCrossProcessLock(
+    lockPath,
+    { fs: fsImpl = fsp, sleep = defaultSleep, staleMs = LOCK_STALE_MS } = {},
+) {
+    const where = String(lockPath ?? '');
+    if (where === '') throw new Error('acquireCrossProcessLock: 锁文件路径是空的');
+    await fsImpl.mkdir(path.dirname(where), { recursive: true });
+    let waited = 0;
+    for (let attempt = 0; ; attempt += 1) {
+        try {
+            const handle = await fsImpl.open(where, 'wx');
+            try {
+                await handle.writeFile(`${process.pid}\n`, 'utf8');
+            } catch {
+                // 写 pid 只为排查用；写不进去不影响锁本身。
+            }
+            return async () => {
+                try {
+                    await handle.close();
+                } catch {
+                    // 句柄已经关了 / 关了也就算了。
+                }
+                try {
+                    await fsImpl.rm(where, { force: true });
+                } catch {
+                    // 删不掉的话下次按 mtime 当陈旧锁抢占。
+                }
+            };
+        } catch (error) {
+            if (error?.code !== 'EEXIST') throw error;
+            if (await isStaleLock(where, fsImpl, staleMs)) {
+                try {
+                    await fsImpl.rm(where, { force: true });
+                } catch {
+                    // 抢不到就下一轮按 EEXIST 继续等。
+                }
+                continue;
+            }
+            const delay = LOCK_RETRY_DELAYS_MS[attempt];
+            if (delay === undefined) {
+                throw new Error(`拿不到账本跨进程锁（已等约 ${waited}ms，锁文件 ${where}）`);
+            }
+            await sleep(delay);
+            waited += delay;
+        }
+    }
+}
+
 /**
  * 文件端口：stateDir 下的 JSON 文件（`{ [goalId]: entries[] }`）。
  * 这是**退化路径** —— 只有拿不到宿主 storage-domain 时才会用。
@@ -698,15 +1014,33 @@ export function fileLedgerPort({ file, logger = console } = {}) {
         queue = run.then(() => undefined, () => undefined);
         return run;
     };
-    const writeAll = async (all) => {
-        await fsp.mkdir(path.dirname(target), { recursive: true });
-        const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    /**
+     * 把这本账**原子**写回磁盘（临时文件 + 同卷 rename，带退避重试）。
+     *
+     * ★ 以前这里「一次 rename 不成就放弃」，Windows 上撞到文件被短暂占用就抛 ——
+     *   调用方只看到一句 warn，记录静默消失。现在重试逻辑在 {@link writeJsonAtomic}，
+     *   失败**一律抛错**（不许在写失败后返回成功）。
+     */
+    const writeAll = async (all) => writeJsonAtomic(target, all);
+    /** 同目录跨进程锁文件（`<账本>.lock`）：read-modify-write 期间独占。 */
+    const lockPath = `${target}.lock`;
+    /**
+     * 在**跨进程互斥**里跑一段读-改-写。
+     *
+     * ★ 为什么本进程的 queue 不够：queue 只串行化**本进程**的写。另一个 node 进程
+     *   同时 append 时，两边各拿一份旧快照 → 后写的覆盖先写的（丢记录）。
+     *   ★ 拿不到锁就**抛错**（绝不降级成无锁写）；finally 一定释放。
+     *
+     * @template T
+     * @param {() => Promise<T>} task
+     * @returns {Promise<T>}
+     */
+    const withLock = async (task) => {
+        const release = await acquireCrossProcessLock(lockPath);
         try {
-            await fsp.writeFile(tmp, JSON.stringify(all, null, 2) + '\n', 'utf8');
-            await fsp.rename(tmp, target);
-        } catch (error) {
-            await fsp.rm(tmp, { force: true }).catch(() => {});
-            throw error;
+            return await task();
+        } finally {
+            await release();
         }
     };
     return {
@@ -719,13 +1053,15 @@ export function fileLedgerPort({ file, logger = console } = {}) {
             });
         },
         async append(goalId, entry) {
-            return enqueue(async () => {
+            // ★ 读-改-写必须在**跨进程锁**里做：本进程 queue 管不到别的 node 进程。
+            //   锁内失败**原样抛出**（调用方必须知道这条没写进去）。
+            return enqueue(() => withLock(async () => {
                 const all = await readAll();
                 const list = Array.isArray(all[goalId]) ? all[goalId] : [];
                 list.push(entry);
                 all[goalId] = list;
                 await writeAll(all);
-            });
+            }));
         },
         /**
          * 列出账本文件里所有目标的 id（文件顶层的键）。
@@ -1041,6 +1377,61 @@ export function createLedger(port, { logger = console } = {}) {
                     `账本条目 kind 必须是 ${LEDGER_ALL_KINDS.join(' / ')}`,
                 );
             }
+            // ★★ M15（2026-11-09）：**temp-doc 欠账必须带绝对路径**。
+            //   临时文档的「可清账」判定全靠这条路径去 filesystem 上核对 ——
+            //   路径是相对的，换个 cwd 就会核错文件，账本变成一本假账。
+            if (entry.kind === 'owe' && entry?.debt?.check === 'temp-doc') {
+                const evidence = String(entry.debt.evidence ?? '').trim();
+                if (evidence === '' || !path.isAbsolute(evidence)) {
+                    throw new Error(
+                        'temp-doc 欠账的证据必须是**绝对路径**（现在拿到的是 '
+                        + JSON.stringify(evidence) + '）—— 相对路径在清账核对时会核错文件',
+                    );
+                }
+            }
+            // ★★ M5（2026-11-09）：**账本层兜底** —— 证据没通过就绝不许落成「已勾选」。
+            //   工具层已经保证「先跑证据、非 0 就拒绝」，这条兜底挡的是另一类事故：
+            //   将来谁再写一条 accept 分支（面板 / 别的插件 / 手工脚本）时忘了校验退出码，
+            //   账本自己会拒 —— 里程碑的勾选权限不能被一行疏忽买走。
+            //
+            //   ★ 豁免只有两种，都不是「证据通过」而是别的合法权威：
+            //     ① `by: 'user'`（用户当面确认 / 面板手点）—— 权威高于证据；
+            //     ② 没有 `exitCode` 字段（老条目形状 / 面板写入）—— 不适用证据口径。
+            if (entry.kind === 'accept' && entry?.accept?.checked === true) {
+                const exitCode = entry.accept.exitCode;
+                const byUser = entry.by === 'user';
+                const hasExitCode = typeof exitCode === 'number' && Number.isFinite(exitCode);
+                if (!byUser && hasExitCode && exitCode !== 0) {
+                    throw new Error(
+                        `账本拒绝记录「已完成的里程碑」：证据退出码是 ${exitCode}（非 0），`
+                        + '没有通过的证据不许把验收条勾上（M5：证据必须真跑）',
+                    );
+                }
+            }
+            // ★★ t22（M7）：**欠账写入前去重**。
+            //   同类型 + 归一化内容相同 + 时间窗内 → 不再新增一条，直接把既有那条回报给调用方
+            //   （带 `deduped: true` 与 `mergedInto`）。
+            //   ★ 只跳过新增，**绝不修改/删除既有条目** —— 账本永远是 append-only。
+            if (entry.kind === 'owe') {
+                let prior = [];
+                try {
+                    prior = (await port.load(goalIdOf(entry.goalId))) ?? [];
+                } catch {
+                    prior = [];
+                }
+                const dup = findDuplicateDebt(
+                    prior.filter((item) => item?.kind === 'owe'),
+                    {
+                        type: entry?.debt?.type,
+                        content: entry?.debt?.content,
+                        at: Number(entry?.at),
+                        source: entry?.debt?.source,
+                    },
+                );
+                if (dup) {
+                    return Object.freeze({ ...dup, deduped: true, mergedInto: dup?.debt?.id ?? '' });
+                }
+            }
             const goalId = goalIdOf(entry.goalId);
             const frozen = freezeEntry(entry, goalId);
             await port.append(goalId, frozen);
@@ -1069,6 +1460,19 @@ export function createLedger(port, { logger = console } = {}) {
                 return entries.slice(-Math.floor(limit));
             }
             return [...entries];
+        },
+        /**
+         * t25（M10）：带**顺序编号**的账本读取（序号 = 追加位置，1 起）。
+         *
+         * ★ 拉全量再编号：调用方自己决定显示哪几条（过滤 brief/ping、按 limit 截断），
+         *   但编号必须由**全量顺序**决定 —— 否则一过滤编号就整体变了。
+         * @param {string} goalId
+         * @returns {Promise<{ordinal: number, entry: any}[]>}
+         */
+        async numberedHistory(goalId) {
+            const id = goalIdOf(goalId);
+            const entries = ownedEntries(id, await port.load(id));
+            return numberHistoryEntries(entries);
         },
         /**
          * 当前修订号（没有 declare/amend 时为 0）。

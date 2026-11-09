@@ -56,6 +56,8 @@ import {
     normalizeAnchor,
     normalizeDebtInput,
     openDebts,
+    isTempDocPath,
+findDuplicateDebt,
 } from './debts.js';
 import {
     COORDINATION_TOOL_NAMES,
@@ -65,7 +67,15 @@ import {
     foldPathCase,
     isAbsolutePath,
     isCoordinationTool,
+    isDegradedRoot,
     normalizePath,
+contractDowngradeReasons,
+acceptanceRecalcPlan,
+reduceWaivedAcceptance,
+numberHistoryEntries,
+phaseChangeRecord,
+phaseOfEntries,
+    isDocExemptPath,
 } from './rules.js';
 
 export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool };
@@ -184,6 +194,20 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             acceptance: { type: 'array', items: { type: 'object' } },
             acceptanceSummary: { type: 'string' },
             cwd: { type: 'string' },
+            // ★★ 2026-11-09 修「里程碑更新不了」的第②条缺陷：
+            //   证据命令**没跑起来**（当前会话权限 / 宿主拦了子进程）时，
+            //   必须能在返回值里一眼看出来 —— 这条**不算补证失败**、不写 reject、不占补证次数。
+            //   ★ 加字段必须同步声明在这里：宿主拿这份 schema 校验工具返回值，
+            //     严格模式下漏声明一个字段 = 整个工具在运行时报废（踩过的历史坑）。
+            envFailed: { type: 'boolean' },
+            // 证据执行的归类结果：ok（跑通）/ env（子进程没起来）/ timeout（超时）/ failed（有退出码）。
+            failureKind: { type: 'string', enum: ['ok', 'env', 'timeout', 'failed'] },
+            // ★★ t24（M9）：目标改写后被作废（waived）的旧验收条 + 重算结果。
+            waived: { type: 'array', items: { type: 'string' } },
+            recalc: { type: 'object' },
+            // ★★ t25（M10）：goal_history 每条流水的**顺序编号**（#1 #2 #3…，1 起）。
+            //   含义已改：以前行首那个 # 是契约修订号，现在是账本里的位置。revision 仍在。
+            ordinal: { type: 'integer' },
         },
         required: ['ok', 'status', 'message'],
         additionalProperties: true,
@@ -543,7 +567,9 @@ export function createDebtService({
             if (target !== '' && pathExists(target)) {
                 return {
                     ok: false,
-                    error: `这条欠账的临时文件还在（${target}）：先删掉（或挪走）再清账。`
+                    error: (debt.check === 'temp-doc' || isTempDocPath(target)
+                        ? `这条欠账的临时文档还在（${target}）：先删掉（或挪走）再清账。`
+                        : `这条欠账的临时文件还在（${target}）：先删掉（或挪走）再清账。`)
                         + '删除这一步仍要你自己确认 —— 本功能只记录，不会替你删东西。',
                 };
             }
@@ -654,6 +680,117 @@ function formatMoment(at) {
  */
 export const EVIDENCE_TIMEOUT_MS = 180000;
 
+/** 证据命令的输出上限（字节）：超了按失败处理，不让一条命令把内存撑爆。 */
+export const EVIDENCE_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+
+/** 证据命令的长度上限（字符）。 */
+export const EVIDENCE_COMMAND_MAX_CHARS = 4096;
+
+/**
+ * 证据命令里**一律拒绝**的 shell 元字符。
+ *
+ * ★ 为什么拒（安检 high，`tools.js:673`）：命令串来自模型（外部值），
+ *   而 `exec` 会把整条串交给 shell 解释 —— 一个 `;` 或 `&` 就能在后面
+ *   再挂一条命令。证据命令的正常用法是「一条命令」，用不到这些符号。
+ *
+ * ★★ 为什么**必须有裸 `&`**（2026-11-09 verifier 复核判出的 high）：
+ *   原来的表里只有 `'&&'`，而 `String.includes('&&')` **匹配不到单个 `&`**。
+ *   本插件在 Windows 上跑，`exec` 走的是 cmd.exe，而 **cmd.exe 的命令分隔符
+ *   正是单个 `&`**（`a & b` 依次执行两条）—— 也就是说 `node -e "1" & node -e "…"`
+ *   能通过检查并两条都执行，「一次只跑一条命令」这个承诺在它实际运行的平台上
+ *   根本不成立。裸 `&` 必须在表里，且要排在 `'&&'` **之后**（否则报错文案会把
+ *   `&&` 说成 `&`，不够具体）。
+ *
+ * ★★ 取舍：这里用 **naive `includes`（fail-closed）**，不做引号感知扫描。
+ *   代价是引号里的合法 `&` 也会被拒 —— 典型的就是带查询参数的 URL
+ *   （`curl "https://x/y?a=1&b=2"`）。明知会误拒，仍然这么选，理由三条：
+ *   ① **cmd.exe 与 sh 的引号/转义规则不同**（cmd 用 `^` 转义、`%VAR%` 展开、
+ *      双引号内也不是完全原样；sh 用 `\`、`'`、`"` 三套），写一个状态机要同时
+ *      正确覆盖两套，**猜错一处就等于开了一个绕过口** —— 而绕过口比误拒危险得多；
+ *   ② 旁边的 `>` / `<` 本来就是 naive 判的，混着两种口径只会让人误判哪条真生效；
+ *   ③ 证据命令的正规写法本来就是「一条命令 + 参数」，需要组合就落成脚本文件
+ *      （`node ./scripts/check.mjs`），而不该在命令行里拼。误拒的出口清楚、可操作。
+ *   所以拒绝文案必须**教人怎么改写**（见 {@link checkEvidenceCommand}）。
+ *
+ * ★ 判据是**白名单思维的反面**：不猜它想干什么，出现就拒跑并说清原因。
+ */
+export const EVIDENCE_FORBIDDEN_TOKENS = Object.freeze([
+    // ★ '&&' 必须排在 '&' 前面：先命中更具体的那个，文案才说得准。
+    '&&', '&',
+    ';', '||', '|', '$(', '${', '`', '>', '<', '\n', '\r', '\u0000',
+]);
+
+/**
+ * 跑之前先**静态检查**一条证据命令（纯函数，不执行任何东西）。
+ *
+ * @param {unknown} command 要检查的命令串。
+ * @returns {{ok: boolean, reason: string}} `ok=false` 时 `reason` 是给人看的中文。
+ */
+export function checkEvidenceCommand(command) {
+    if (typeof command !== 'string' || command.trim() === '') {
+        return { ok: false, reason: '证据命令是空的' };
+    }
+    if (command.length > EVIDENCE_COMMAND_MAX_CHARS) {
+        return {
+            ok: false,
+            reason: `证据命令太长（${command.length} 字符，上限 ${EVIDENCE_COMMAND_MAX_CHARS}）`,
+        };
+    }
+    for (const token of EVIDENCE_FORBIDDEN_TOKENS) {
+        if (command.includes(token)) {
+            return {
+                ok: false,
+                reason: `证据命令里不许出现 shell 元字符「${token}」——一次只跑一条命令，`
+                    + '而且不许把多条命令拼在命令行里（cmd.exe 下 `&` 就是命令分隔符）。'
+                    + '要组合请写成脚本文件再由 node 跑（例如 node ./scripts/check.mjs）；'
+                    + '带查询参数的网址（`?a=1&b=2` 里的 `&`）也会被一并拒掉 —— '
+                    + '把网址写进脚本的常量里，或改用单参数写法，不要放在命令行里。',
+            };
+        }
+    }
+    return { ok: true, reason: '' };
+}
+
+/**
+ * 子进程「根本没起来」时才会出现的错误码。
+ *
+ * ★ 这三个都**不是**「这条证据证明为假」，而是「这台机器 / 这个会话不让跑」：
+ *   EPERM / EACCES = 权限（受限权限的会话、宿主沙箱、杀毒拦了子进程）；
+ *   ENOENT = 程序本身不在（命令写错 / PATH 不对），同样没证伪任何东西。
+ *   把它们算成「补证失败」是错的 —— 两次就把里程碑锁死，而模型一次都没真证伪过。
+ */
+export const EVIDENCE_ENV_CODES = Object.freeze(['EPERM', 'EACCES', 'ENOENT']);
+
+/**
+ * 把一次证据执行的**失败**归成三类（纯函数：不跑命令、不看时间、可单测）。
+ *
+ * - `ok`      ：没有错误（根本没失败）。
+ * - `env`     ：**子进程没起来**（error.code 是 EPERM / EACCES / ENOENT）——
+ *               不算补证失败、不写 reject、不占补证次数。
+ * - `timeout` ：宿主中止（error.killed 为真或带 signal）—— 仍算失败，但文案要说清是超时。
+ * - `failed`  ：**有退出码**（命令跑起来了，自己返回非 0）—— 行为保持不变。
+ *
+ * ★ 判据顺序是故意的：先看「起没起来」（字符串 code），再看「是不是被中止」，
+ *   最后才是「跑完但失败」（数字 exitCode）。反过来的话，超时（killed + code=null）
+ *   会被错归成 failed，env 类会被数字码吞掉。
+ *
+ * @param {any} error exec 回调里的 error（可为 null）。
+ * @returns {{kind: 'ok'|'env'|'timeout'|'failed', code: string}}
+ */
+export function classifyEvidenceFailure(error) {
+    if (!error) return { kind: 'ok', code: '' };
+    const raw = error?.code;
+    if (typeof raw === "string" && EVIDENCE_ENV_CODES.includes(raw)) {
+        return { kind: 'env', code: raw };
+    }
+    const killed = error?.killed === true;
+    const signal = typeof error?.signal === 'string' ? error.signal : '';
+    if (killed || signal !== '') {
+        return { kind: 'timeout', code: typeof raw === 'string' ? raw : signal };
+    }
+    return { kind: 'failed', code: typeof raw === 'string' ? raw : '' };
+}
+
 /**
  * **由宿主亲自**跑一条证据命令，拿真实退出码。
  *
@@ -663,38 +800,109 @@ export const EVIDENCE_TIMEOUT_MS = 180000;
  *
  * ★ 为什么不用 execSync：同步会卡住宿主事件循环，而证据命令可能跑几十秒。
  *
+ * ★ 为什么必须过 shell（而不是 execFile + argv）：证据命令里常有引号包住的
+ *   带空格路径（Windows 上尤其多），自己拆 argv 得自己实现一套引号规则，
+ *   拆错就把正常命令跑坏。所以**保留 shell，但把注入面挡在前面**：
+ *   先过分字符黑名单（{@link checkEvidenceCommand}），再带上超时与输出上限。
+ *   残余风险与「模型本来就能跑命令」同源，不新增权限 —— 这一点已记进
+ *   `.security-scan-baseline.json` 供评审。
+ *
  * @param {string} command 要跑的命令（走系统 shell，Windows 上是 pwsh/cmd）。
  * @param {string} cwd 工作目录（空 → 进程默认目录）。
- * @returns {Promise<{exitCode: number, output: string}>} 退出码 + 合并后的输出。
+ * ★ 返回值除 `exitCode` / `output` 外还带**失败分类**（2026-11-09 修「里程碑更新不了」）：
+ *   `failureKind`（ok/env/timeout/failed）、`envFailed`（子进程没起来）、
+ *   `timedOut`（被宿主中止）、`errorCode`（原始错误码）。
+ *   没有它们，调用方**只能**看 exitCode —— 于是「命令没跑起来」和「命令证明为假」
+ *   长得一模一样，两次就被记成「补证 2 次失败」把里程碑锁死。
+ *
+ * ★ M5（2026-11-09）：除 `output`（合并版）外，**另外单独给 `stdout` / `stderr` 原文** ——
+ *   「拒绝时把真实输出回给调用方」不能只给一坨合并文本，否则分不清是命令打印的还是系统报的错。
+ *   截断由 {@link evidenceOutputOf} 做，这里不丢信息。
+ *
+ * @returns {Promise<{exitCode: number, output: string, stdout: string, stderr: string, failureKind: string, envFailed: boolean, timedOut: boolean, errorCode: string}>} 退出码 + 合并输出 + 两路原始输出 + 失败分类。
  */
 export function runEvidenceCommand(command, cwd) {
     return new Promise((resolve) => {
+        const check = checkEvidenceCommand(command);
+        if (!check.ok) {
+            // 黑名单拒跑**不是**环境问题：这条命令本身不该跑，算一次真失败。
+            resolve({
+                exitCode: 1,
+                output: `拒绝执行：${check.reason}`,
+                // ★ M5：stdout / stderr **分开**回传（合并输出只留给人读）。
+                stdout: '',
+                stderr: `拒绝执行：${check.reason}`,
+                failureKind: 'failed',
+                envFailed: false,
+                timedOut: false,
+                errorCode: 'BLACKLISTED',
+            });
+            return;
+        }
         try {
             exec(
                 command,
                 {
                     cwd: cwd && cwd !== '' ? cwd : undefined,
                     timeout: EVIDENCE_TIMEOUT_MS,
-                    maxBuffer: 4 * 1024 * 1024,
+                    maxBuffer: EVIDENCE_MAX_BUFFER_BYTES,
                     windowsHide: true,
-                    shell: true,
+                    // ★ 这里**故意不写 `shell: true`**（2026-11-09 verifier 复核 F3）：
+                    //   `exec` 本来就是「起一个 shell 再跑这条串」，`shell` 选项对它是
+                    //   空操作 —— 留着会让人误以为「不开 shell 就安全」，那是个假的
+                    //   安全开关。真正的开关是上面的 {@link checkEvidenceCommand} 黑名单。
+                    //   ⚠ 将来若重构成 `execFile(prog, args, { shell: true })`，扫描器会
+                    //   直接把这一处从 high 升成 **blocker**（程序名可外部选择时更糟），
+                    //   别以为只是换个 API。
                 },
                 (error, stdout, stderr) => {
                     const merged = `${stdout ?? ''}${stderr ?? ''}`.trim();
                     if (error) {
                         const rawCode = error?.code;
                         const exitCode = typeof rawCode === 'number' ? rawCode : 1;
+                        // ★ 失败必须**分类**（env / timeout / failed）：
+                        //   「子进程没起来」和「命令跑了但退出码非 0」是两件完全不同的事，
+                        //   混成一个 exitCode 就会把环境问题算成补证失败（用户看到的就是里程碑锁死）。
+                        const verdict = classifyEvidenceFailure(error);
                         resolve({
                             exitCode,
                             output: merged === '' ? String(error?.message ?? error) : merged,
+                            // ★ M5：**原始** stdout / stderr 各留一份（截断由 evidenceOutputOf 做）。
+                            stdout: String(stdout ?? ''),
+                            stderr: String(stderr ?? '') || (merged === '' ? String(error?.message ?? error) : ''),
+                            failureKind: verdict.kind,
+                            envFailed: verdict.kind === 'env',
+                            timedOut: verdict.kind === 'timeout',
+                            errorCode: verdict.code,
                         });
                         return;
                     }
-                    resolve({ exitCode: 0, output: merged });
+                    resolve({
+                        exitCode: 0,
+                        output: merged,
+                        // ★ M5：成功也把两路输出分别带出来。
+                        stdout: String(stdout ?? ''),
+                        stderr: String(stderr ?? ''),
+                        failureKind: 'ok',
+                        envFailed: false,
+                        timedOut: false,
+                        errorCode: '',
+                    });
                 },
             );
         } catch (error) {
-            resolve({ exitCode: 1, output: String(error?.message ?? error) });
+            // exec 自己同步抛（参数非法 / 起不了 shell）—— 同样要分类，不许一律当「证据失败」。
+            const verdict = classifyEvidenceFailure(error);
+            resolve({
+                exitCode: 1,
+                output: String(error?.message ?? error),
+                stdout: '',
+                stderr: String(error?.message ?? error),
+                failureKind: verdict.kind,
+                envFailed: verdict.kind === 'env',
+                timedOut: verdict.kind === 'timeout',
+                errorCode: verdict.code,
+            });
         }
     });
 }
@@ -717,6 +925,102 @@ export function workspaceRootOf(exec = {}) {
     } catch {
         return { root: '', trusted: false };
     }
+}
+
+/**
+ * 证据命令该在**哪个目录**执行（会话工作区优先）。
+ *
+ * ★★ 2026-11-09 真机缺陷 A5：`goal_accept` 以前直接用
+ *   `workspaceRootOf(exec).root || process.cwd()`。真机上宿主给的是
+ *   `.dsh/profiles/desktop`（进程目录，**不是**会话工作区），于是工具文档里
+ *   示范的相对路径（`node --test test/`）必然 MODULE_NOT_FOUND，
+ *   报错只说「找不到模块」，模型只能靠猜 —— 用户看到的就是「里程碑标不上」。
+ *
+ * 取值顺序（先到先用，**全部要求「绝对路径 + 真的是个目录 + 不是退化根」**）：
+ *   ① 注入的解析器（宿主若维护了会话根表，就由它给一个权威答案）；
+ *      ★ 真机接线见 src/index.js 的 `sessionWorkspaceOf`：它复用**允许范围闸同一套判定**
+ *      （src/rules.js:788 `actionFromExecution` 的 `{cwd, rootTrusted}`）与 index.js:3288
+ *      的「可信根台账」，不是另猜一套字段顺序。
+ *   ② 执行上下文自带的字段：
+ *      `exec.cwd` → `exec.workspaceRoot` → `exec.workspace`
+ *      → `exec.agent.cwd|workspaceRoot|workspace`
+ *      → `exec.agent.session.cwd|workspace|workspaceRoot`
+ *      → `exec.session.cwd|workspace|workspaceRoot`；
+ *   ③ 还是拿不到 → **fallback**（调用方传 `process.cwd()`）。
+ *
+ * ★ 为什么**不**直接复用 `detectWorkspaceRoot`：那个函数会把 `process.env.PWD` 与
+ *   `process.cwd()` 也算作候选，于是「一个根都没给」和「只给了退化根」两种情况
+ *   都会**静默**返回一个目录，调用方永远分不清「拿到了会话根」还是「什么都没拿到」。
+ *   这里宁可显式退回 fallback —— 判据单一、可测。
+ *
+ * ★ 为什么 cwd **不能**做成工具参数：`goal_accept` 的参数是模型能填的，
+ *   让模型指定 cwd 等于给它一条「在任意目录跑任意命令」的逃逸口。
+ *   所以只从**宿主给的执行上下文**里取，模型一个字段都改不了。
+ *
+ * @param {any} exec 宿主的执行上下文（可为空对象）。
+ * @param {string} [fallback] 都取不到时用什么目录（默认进程工作目录）。
+ * @param {((exec: any) => any)|null} [workspaceOf] 可选的「会话根解析器」注入。
+ * @returns {string} 一个可用的绝对目录（保证非空）。
+ */
+export function resolveEvidenceCwd(exec = {}, fallback = process.cwd(), workspaceOf = null) {
+    /** 只有「绝对 + 存在 + 是目录 + 不是退化根」才算候选。 */
+    const usable = (value) => {
+        const text = typeof value === 'string' ? value.trim() : '';
+        if (text === '') return '';
+        if (!isAbsolutePath(text)) return '';
+        try {
+            if (!fs.statSync(text).isDirectory()) return '';
+        } catch {
+            return '';
+        }
+        return isDegradedRoot(text) ? '' : text;
+    };
+    const candidates = [];
+    if (typeof workspaceOf === 'function') {
+        try {
+            const injected = workspaceOf(exec);
+            // ★ 注入方可以给「裸字符串」，也可以给「带可信标记的对象」——
+            //   后者是本仓里现成的两种形状：src/rules.js:788 `actionFromExecution` 返回
+            //   `{ cwd, rootTrusted }`、src/tools.js:887 `workspaceRootOf` 返回 `{ root, trusted }`。
+            //   ★ 给了 `trusted` / `rootTrusted: false` 就**明确不采信**（那是退化根 / 取不到），
+            //   继续往下找 —— 否则「注入优先」会变成「注入什么信什么」，等于把 A5 的根因又放回来。
+            if (injected !== null && typeof injected === 'object') {
+                const trusted = injected.trusted ?? injected.rootTrusted;
+                const value = injected.root ?? injected.cwd ?? injected.workspaceRoot;
+                if (trusted !== false) candidates.push(value);
+            } else {
+                candidates.push(injected);
+            }
+        } catch {
+            // 注入的解析器坏了不该让证据彻底跑不了：继续往下找。
+        }
+    }
+    candidates.push(
+        exec?.cwd,
+        exec?.workspaceRoot,
+        exec?.workspace,
+        exec?.agent?.cwd,
+        exec?.agent?.workspaceRoot,
+        exec?.agent?.workspace,
+        exec?.agent?.session?.cwd,
+        exec?.agent?.session?.workspace,
+        exec?.agent?.session?.workspaceRoot,
+        exec?.session?.cwd,
+        exec?.session?.workspace,
+        exec?.session?.workspaceRoot,
+        // ★ 口径统一（A5-F2）：`exec.agent.session.cwd` 就在本列表里（见上面几行），
+        //   注入方 `sessionWorkspaceOf` 也必须认它、且排在 `actionFromExecution`（含 env.PWD）之前；
+        //   两边顺序一致，才不会有「注入方一套、候选列表另一套」这种互相不说明的分叉。
+        // ★ Host 官方 `Session.header.cwd`（SessionHeader 的公开字段，与上面注入源的 ③ 同源）
+        exec?.session?.header?.cwd,
+        exec?.agent?.session?.header?.cwd,
+    );
+    for (const candidate of candidates) {
+        const resolved = usable(candidate);
+        if (resolved !== '') return resolved;
+    }
+    const rawFallback = typeof fallback === 'string' ? fallback.trim() : '';
+    return usable(rawFallback) || rawFallback || process.cwd();
 }
 
 /**
@@ -758,6 +1062,19 @@ export function canDeclareGoalTools(toolsService, execution) {
  * @param {{allow?: string[], deny?: string[], workspaceRoot?: string, rootTrusted?: boolean}} input
  * @returns {{warnings: Array<{code: string, entry: string, hint: string, suggestion: string|null}>, suggestedAllow: string[]}}
  */
+/**
+ * t28（M13）：这条 allow 条目是不是**已经在覆盖文档**了。
+ *
+ * ★ `docs/**` 这种目录条目本身不是文档文件，但它显然已经覆盖了 docs/ ——
+ *   所以这里按「路径段里有 docs」也算，避免对已经写好的契约重复唠叨。
+ */
+const mentionsDocsPath = (entry) => {
+    const value = String(entry ?? '').trim().toLowerCase().replace(/\\/gu, '/');
+    if (value === '') return false;
+    if (isDocExemptPath(entry)) return true;
+    return value.split('/').filter((item) => item !== '').includes('docs');
+};
+
 export function reviewContractPaths({ allow, deny, workspaceRoot = '', rootTrusted = true } = {}) {
     const warnings = [];
     const allowList = Array.isArray(allow) ? allow : [];
@@ -799,6 +1116,18 @@ export function reviewContractPaths({ allow, deny, workspaceRoot = '', rootTrust
             }
         }
     }
+    // ★★ t28（M13）：**纯文档路径已经默认放行**，不必把 docs/ 写进 allow。
+    //   这里只给一句说明（不是拦）：allow 里一条文档路径都没有时，告诉用户「写文档不用加」。
+    //   ★ 反过来说：源码 / 配置 / 脚本**不享受**这条豁免，仍然必须写进 allow。
+    if (allowList.length > 0 && !allowList.some((entry) => mentionsDocsPath(entry))) {
+        warnings.push({
+            code: 'docs-exempt-note',
+            entry: '',
+            hint: '纯文档路径（docs/**、README*.md、*.txt、*.rst）默认放行，不用写进 allow；'
+                + '但源码 / 配置 / 脚本仍然必须写进去。',
+            suggestion: null,
+        });
+    }
     return { warnings, suggestedAllow };
 }
 
@@ -810,6 +1139,8 @@ export function reviewContractPaths({ allow, deny, workspaceRoot = '', rootTrust
  * @returns {Array<{name: string, description: string, parameters: object, output: object, execute: Function}>}
  */
 export function buildGoalToolDefinitions({
+// ★ t19：降级许可查询（不传 = 没有许可通道 → 降级一律 fail-closed 拒绝）。
+downgradeApproved = null,
     ledger,
     logger = console,
     now = () => Date.now(),
@@ -828,6 +1159,15 @@ export function buildGoalToolDefinitions({
     //   「用户当面确认」这条通道靠它把关：只有用户真的刚说过话，才允许 byUser 标记。
     //   ★ 由 index.js 注入（它手上有 userSpokeAt 台账），工具层自己**不知道**这件事。
     userSpokeAtLookup = null,
+    // ★ 跑证据命令的实现（可注入，便于测试）：默认就是上面的 runEvidenceCommand。
+    //   注入它才能确定性地复现「子进程根本没起来（EPERM/EACCES/ENOENT）」与「超时」
+    //   这两条真实路径 —— 而不是等一台坏掉的机器。
+    //   签名：(command, cwd) => Promise<{exitCode, output, envFailed?, timedOut?, failureKind?, errorCode?}>
+    runEvidence = null,
+    // ★ 「这个会话的工作区根」解析器（可注入，便于宿主/测试给出权威答案）。
+    //   只是**优先项**：返回的不是可用目录时自动忽略，退回 exec 自带字段与 fallback。
+    //   签名：(exec) => string | {root: string} | null
+    sessionWorkspace = null,
 } = {}) {
     if (!ledger || typeof ledger.append !== 'function') {
         throw new Error('工具需要一个账本（ledger）');
@@ -855,12 +1195,25 @@ export function buildGoalToolDefinitions({
         }
     };
 
-    /** 出错时的统一返回：可读中文 + 不写账本。 */
-    const failure = (goalId, message) => ({
+    /**
+     * 出错时的统一返回：可读中文 + 不写账本。
+     *
+     * ★ `extra` 是**结构化标记**（envFailed / failureKind / exitCode / cwd）：
+     *   「命令没跑起来」与「命令真失败了」必须在返回值上就能区分，
+     *   否则模型只能靠读中文措辞猜，用户看到的就是「里程碑更新不了」却不知道卡在哪。
+     *   ★ 里面每个字段都必须声明在 GOAL_TOOL_OUTPUT 的 properties 里。
+     *
+     * @param {string} goalId 会话 id。
+     * @param {string} message 人话。
+     * @param {Record<string, any>|null} [extra] 结构化标记。
+     * @returns {any}
+     */
+    const failure = (goalId, message, extra = null) => ({
         ok: false,
         status: 'error',
         goalId,
         message,
+        ...(extra && typeof extra === 'object' ? extra : {}),
     });
 
     /**
@@ -935,6 +1288,32 @@ export function buildGoalToolDefinitions({
     };
 
     // ── goal_declare ────────────────────────────────────────────────────────
+    // ★★ t26（M11）：**phase 变化必须留痕**（kind=phase，from/to/reason 三样齐全）。
+    //   以前 declare / amend / complete 会顺带把状态改掉（declare/amend → active，
+    //   complete → complete），但账本里只能从那条记录自己推断「状态变了」——
+    //   「谁触发的、从哪个状态变成哪个」查不到。现在变了就补一条独立记录。
+    //   ★ 只在**真的变了**时写：不变就不写（否则每步一条噪音，反而更难追溯）。
+    //   ★ 写失败只 warn：留痕不能把主操作（声明 / 修订 / 完成）搞挂。
+    const recordPhaseChange = async ({ goalId, before, after, trigger }) => {
+        const change = phaseChangeRecord(before, after, trigger);
+        if (change.changed !== true) return null;
+        try {
+            return await ledger.append({
+                goalId,
+                revision: await ledger.currentRevision(goalId),
+                at: now(),
+                kind: 'phase',
+                from: change.from,
+                to: change.to,
+                reason: change.reason,
+                by: 'model',
+            });
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-guard] phase 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
+            return null;
+        }
+    };
+
     const handleDeclare = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
         let contract;
@@ -954,6 +1333,13 @@ export function buildGoalToolDefinitions({
             : '首次声明目标契约';
         // ★ 人话一句（可选）：面板默认显示它，台账原文一个字不动。
         const plain = typeof args?.plainReason === 'string' ? args.plainReason.trim() : '';
+        const phaseBefore = phaseOfEntries(await ledger.history(goalId));
+        await recordPhaseChange({
+            goalId,
+            before: phaseBefore,
+            after: 'active',
+            trigger: 'goal_declare',
+        });
         const entry = await ledger.append({
             goalId,
             revision,
@@ -1069,7 +1455,39 @@ export function buildGoalToolDefinitions({
                 + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend。',
             );
         }
+        // ★★ t19（2026-11-09 用户口径）：**降级必须人类许可**。
+        //   pre-execute 的闸是第一道；这里是**工具层兜底** —— 任何入口（面板 / 别的插件 / 直接调用）
+        //   走 handleAmend 想缩减验收，同样会被挡住。★ 拿不到许可就是**不放行**（fail-closed）。
+        const downgradeReasons = contractDowngradeReasons(current, next);
+        if (downgradeReasons.length > 0) {
+            // ★ 没有注入查询函数 = 由 pre-execute 的降级闸**独家**判定（那里已经拒过未许可的降级）。
+            //   注入了才在这里二次校验 —— 两条路都不会「静默放行未许可的降级」。
+            let approved = typeof downgradeApproved !== 'function';
+            if (typeof downgradeApproved === 'function') {
+                try {
+                    approved = (await downgradeApproved({ goalId, reasons: downgradeReasons })) === true;
+                } catch (error) {
+                    logger?.warn?.(`[dsh-goal-guard] 降级许可查询失败（按未许可处理）: ${error?.message ?? error}`);
+                    approved = false;
+                }
+            }
+            if (!approved) {
+                return failure(
+                    goalId,
+                    '拒绝：这次修订是**降级 / 缩减**（' + downgradeReasons.join('；') + '）。'
+                    + '降级需要**人类许可**（用户 2026-11-09 定的规矩）—— 本次没有写入账本。'
+                    + '不改目标也一样能继续：去做其余里程碑，或者先把关键信息调研清楚；'
+                    + '真要降级，请让用户点头（面板确认 / 用户本人发话）。'
+                );
+            }
+        }
         const objectiveChanged = changed.objective !== undefined;
+        // ★★ t24（M9）：**目标真的被改写之后**，把旧目标下才成立的验收条标成 waived。
+        //   顺序很关键：这段在降级闸**之后** —— 没拿到人类许可的 amend 根本走不到这里，
+        //   所以「重算」永远是许可之后的结果，不是绕开许可的捷径。
+        //   只追加验收条（objective 没动）时 plan.recalc === false，一个 waived 都不产生。
+        const recalc = acceptanceRecalcPlan(current, next);
+        const waived = recalc.recalc === true && Array.isArray(recalc.waived) ? recalc.waived : [];
         const revision = (await ledger.currentRevision(goalId)) + 1;
         const at = now();
         const plain = typeof args?.plainReason === 'string' ? args.plainReason.trim() : '';
@@ -1090,6 +1508,13 @@ export function buildGoalToolDefinitions({
             }
         }
         const missingCard = objectiveChanged && userApproved === null;
+        const phaseBefore = phaseOfEntries(await ledger.history(goalId));
+        await recordPhaseChange({
+            goalId,
+            before: phaseBefore,
+            after: 'active',
+            trigger: 'goal_amend',
+        });
         const entry = await ledger.append({
             goalId,
             revision,
@@ -1104,6 +1529,7 @@ export function buildGoalToolDefinitions({
             ...(plain === '' ? {} : { plain }),
             ...(userApproved === null ? {} : { userApproved }),
             ...(missingCard ? { missingCard: true } : {}),
+            ...(waived.length > 0 ? { waived } : {}),
         });
         // 快照同步更新：守卫下一眼就能看到修订后的契约（不等异步刷新）。
         notifyContractChanged(goalId, entry.to, entry);
@@ -1141,7 +1567,20 @@ export function buildGoalToolDefinitions({
             plain: entry.plain ?? '',
             warnings: review.warnings,
             suggestedAllow: review.suggestedAllow,
+            // ★★ t24（M9）：目标改写后**被作废（waived）的旧验收条**原文。
+            //   不是删除、也不是完成 —— 只是「这条随目标改写不再适用」。
+            waived,
+            recalc: {
+                recalc: recalc.recalc === true,
+                trigger: String(recalc.trigger ?? ''),
+                kept: recalc.kept,
+                waived,
+            },
             message: `目标契约已修订（revision ${entry.revision}，改动：${changedText}）。理由：${reason}`
+            + (waived.length > 0
+                ? `；另有 ${waived.length} 条旧验收条随目标改写被标为 waived（作废）——`
+                    + '它们没有被删掉、也没算完成，用 goal_history 查得回来。'
+                : '')
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
                 + (review.warnings.length > 0
@@ -1202,6 +1641,10 @@ export function buildGoalToolDefinitions({
             };
         }
         const revision = await ledger.currentRevision(goalId);
+        // ★★ t23（M8）：ack **永远不占修订号**，自动轮里对账也一样。
+        //   这里在写条目之前**现读一次**当前修订号 —— 上面那次读之后如果又落了 amend，
+        //   拿旧值写 ack 会让账本出现「修订号倒退」的条目（归约时会当成一次莫名回退）。
+        //   ★ 护栏：只要 kind === 'ack'，revision 必须等于写入那一刻的 currentRevision。
         const entry = await ledger.append({
             goalId,
             revision,
@@ -1447,10 +1890,83 @@ export function buildGoalToolDefinitions({
         //    `node --test plugins/xxx/test/` 这种相对路径会直接找不到文件，
         //    而报错只说「could not find」，看不出是目录问题。
         //    所以把 cwd 一起返回，模型下一眼就知道该用绝对路径。
-        const evidenceCwd = workspaceRootOf(execCtx).root || process.cwd();
-        const run = await runEvidenceCommand(evidence, evidenceCwd);
+        // ★★ 2026-11-09 修真机缺陷 A5：以前这里是 `workspaceRootOf(execCtx).root || process.cwd()`，
+        //   真机上拿到的是 `.dsh/profiles/desktop` → 相对路径证据必然 MODULE_NOT_FOUND。
+        //   现在交给 resolveEvidenceCwd：会话工作区优先，取不到才退回进程目录。
+        //   ★ cwd 仍然**不是**工具参数（模型不能指定），返回值里继续如实回显它。
+        const evidenceCwd = resolveEvidenceCwd(execCtx, process.cwd(), sessionWorkspace);
+        const run = typeof runEvidence === 'function'
+            ? await runEvidence(evidence, evidenceCwd)
+            : await runEvidenceCommand(evidence, evidenceCwd);
+        // ★★ 2026-11-09 修「里程碑更新不了」的第②条缺陷：**环境类失败不算补证失败**。
+        //
+        //   以前「子进程根本没起来」（受限权限的会话 / 宿主拦了子进程 →
+        //   EPERM / EACCES / ENOENT）和「命令真跑起来了但退出码非 0」走同一个分支：
+        //   都会写一条 reject。于是两次环境问题就把这条里程碑锁死（用户看到的就是
+        //   「里程碑更新不了」），而模型**一次都没真正证伪过**这条验收条件。
+        //
+        //   现在：env 类**不写 reject**（不占补证次数）、返回 envFailed=true、
+        //   正文直接给可执行的解法（把会话权限设为完全访问 / 用 byUser 通道）。
+        //   ★ 用户定过的两条规矩一个字不改：「必须带证据才可标完成」「补证 2 次升级给用户」。
+        // ★ M5：三类失败都先把「真实输出」整理成统一形状（stdout / stderr 各截断）。
+        const evidenceOutput = evidenceOutputOf(run);
+        if (run.envFailed === true) {
+            return failure(
+                goalId,
+                '证据命令**没跑起来**，是当前会话权限 / 宿主拦了子进程（'
+                + `${run.errorCode || 'EPERM/EACCES/ENOENT'}）——`
+                + '这条**不算补证失败**，也没写进账本、不占补证次数，这条里程碑仍未完成。'
+                + `命令执行目录：${evidenceCwd}`
+                + '｜解法（任选一条都能立刻继续）：'
+                + '① 把这个会话的权限设为**完全访问**，再重试同一条命令；'
+                + '② 如果用户本人当场确认过这条已经做到，改用 byUser:true（不需要证据）；'
+                + '③ 换一条不依赖子进程的证据（例如让宿主直接校验一个已有文件的脚本入口）。'
+                + `｜真实输出：\n${evidenceOutput.text}`,
+                {
+                    envFailed: true,
+                    // ★ M5：让调用方能直接拿原文，不用再解析人话。
+                    stdout: evidenceOutput.stdout,
+                    stderr: evidenceOutput.stderr,
+                    outputTruncated: evidenceOutput.truncated,
+                    failureKind: 'env',
+                    exitCode: run.exitCode,
+                    cwd: evidenceCwd,
+                },
+            );
+        }
         if (run.exitCode !== 0) {
-            await recordReject(`证据没通过（退出码 ${run.exitCode}）：${evidence}`, run.exitCode, evidence);
+            // 超时**仍算失败**（占一次补证），但必须说清是超时 ——
+            // 否则模型会拿「命令写错了」的思路一遍遍改命令，实际该缩小范围 / 改成脚本。
+            const timedOut = run.timedOut === true;
+            await recordReject(
+                timedOut
+                    ? `证据命令超时（超过 ${EVIDENCE_TIMEOUT_MS}ms 没跑完，按失败计）：${evidence}`
+                    : `证据没通过（退出码 ${run.exitCode}）：${evidence}`,
+                run.exitCode,
+                evidence,
+            );
+            if (timedOut) {
+                return failure(
+                    goalId,
+                    `证据命令**超时**了（超过 ${EVIDENCE_TIMEOUT_MS} 毫秒没跑完），这条里程碑**不算完成**`
+                    + '（没有写入账本）。超时算**失败**（占一次补证）。'
+                    + `命令执行目录：${evidenceCwd}`
+                    + `（涉及文件时请用**绝对路径**，相对路径是按这个目录算的）。`
+                    + `这是第 ${rejectedBefore + 1} 次被拒，最多 ${MAX_ACCEPT_ATTEMPTS} 次——`
+                    + `过了上限就该交给用户拍板，不许自己一遍遍试。`
+                    + '｜把命令改短 / 缩小扫描范围，或写成脚本再由 node 跑（别在命令行里跑长活）。'
+                    + `真实输出：\n${evidenceOutput.text}`,
+                    {
+                        envFailed: false,
+                        failureKind: 'timeout',
+                        stdout: evidenceOutput.stdout,
+                        stderr: evidenceOutput.stderr,
+                        outputTruncated: evidenceOutput.truncated,
+                        exitCode: run.exitCode,
+                        cwd: evidenceCwd,
+                    },
+                );
+            }
             return failure(
                 goalId,
                 `证据没通过（退出码 ${run.exitCode}），这条里程碑**不算完成**（没有写入账本）。`
@@ -1458,7 +1974,16 @@ export function buildGoalToolDefinitions({
                 + `（涉及文件时请用**绝对路径**，相对路径是按这个目录算的）。`
                 + `这是第 ${rejectedBefore + 1} 次被拒，最多 ${MAX_ACCEPT_ATTEMPTS} 次——`
                 + `过了上限就该交给用户拍板，不许自己一遍遍试。`
-                + `真实输出：${run.output.slice(-600) || '(无输出)'}`,
+                + `真实输出：\n${evidenceOutput.text}`,
+                {
+                    envFailed: false,
+                    failureKind: 'failed',
+                    stdout: evidenceOutput.stdout,
+                    stderr: evidenceOutput.stderr,
+                    outputTruncated: evidenceOutput.truncated,
+                    exitCode: run.exitCode,
+                    cwd: evidenceCwd,
+                },
             );
         }
         // ★★ 二审：退出码只证明「命令跑通了」，证明不了「跑通的命令证明了这条结论」。
@@ -1570,6 +2095,32 @@ export function buildGoalToolDefinitions({
                 `goal_owe 不接受这些字段：${unknown.join('、')}`
                 + `（只接受 ${OWE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
             );
+        }
+        // ★★ t22（M7）：先在既有欠账里查重 —— 同类型同内容同窗口 → 直接回报「合并到哪条」，不再新增。
+        const existingDebts = await debts.list(goalId);
+        const duplicate = findDuplicateDebt(existingDebts, {
+            type: args?.type,
+            content: args?.content,
+            at: now(),
+            source: 'model',
+        });
+        if (duplicate) {
+            const mergedId = duplicate?.debt?.id ?? duplicate?.id ?? '';
+            const open = openDebts(existingDebts);
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'owe',
+                debtId: mergedId,
+                debtType: duplicate?.debt?.type ?? '',
+                debtStatus: 'open',
+                openCount: open.length,
+                debts: open.map((debt) => debtSummary(debt)),
+                message: '这条欠账和既有的一条**完全同义**（同类型 + 同内容，且在去重时间窗内），'
+                    + '所以没有重复记 —— 已合并到既有欠账 ' + mergedId + '（清账仍用这个 id）。'
+                    + '这个会话现在有 ' + open.length + ' 条未清欠账。',
+            };
         }
         const result = await debts.add({
             sessionId: goalId,
@@ -1726,6 +2277,13 @@ export function buildGoalToolDefinitions({
             ? String(nativeSync.describeSource(exec))
             : 'unknown';
         const by = source === 'root' || source === 'member' ? source : 'unknown';
+        const phaseBefore = phaseOfEntries(await ledger.history(goalId));
+        await recordPhaseChange({
+            goalId,
+            before: phaseBefore,
+            after: 'complete',
+            trigger: 'goal_complete',
+        });
         const entry = await ledger.append({
             goalId,
             // ★ 完成**不占修订号**（契约四段一个字都没改）。
@@ -1778,6 +2336,14 @@ export function buildGoalToolDefinitions({
         //      acceptance 永远按全量算。
         //   3) 额外返回：当前契约四段 + 每条验收项 + 是否已标 + 一行进度摘要。
         const all = await ledger.history(goalId);
+        // ★★ t25（M10）：行号改成**顺序编号**（#1 #2 #3…），不再拿契约修订号当行号。
+        //   序号 = 条目在**全量账本**里的追加位置（1 起）：
+        //     · 一条 amend 造成的多行流水各自 +#（例如 #4 #5 #6），不会全都显示 #3；
+        //     · 追加新条目只让编号往后长，既有条目的编号永不改变（不是整体重排）；
+        //     · 跨重启一致（算的是账本顺序，不是内存计数器）。
+        //   ★ 必须先拿 all 编号、再用它去过滤/截断 —— 拿过滤后的数组编号会导致整体重排。
+        const ordinalOf = new Map();
+        for (const item of numberHistoryEntries(all)) ordinalOf.set(item.entry, item.ordinal);
         const NOISE = new Set(['brief', 'ping']);
         const entries = all.filter((entry) => !NOISE.has(String(entry?.kind ?? '')));
         const shown = typeof limit === 'number' ? entries.slice(-limit) : entries;
@@ -1815,6 +2381,7 @@ export function buildGoalToolDefinitions({
                 contract: null,
                 acceptance: [],
                 acceptanceSummary,
+                waived: [],
                 message: '这个会话还没有任何目标契约记录。',
             };
         }
@@ -1823,14 +2390,17 @@ export function buildGoalToolDefinitions({
             const detail = entry.kind === 'ack' || entry.kind === 'milestone'
                 ? '（不改契约）'
                 : changed.length > 0 ? `（改动：${changed.join('、')}）` : '';
-            return `#${entry.revision} ${entry.kind}${detail} — ${entry.reason}`;
+            return `#${ordinalOf.get(entry) ?? 0} ${entry.kind}${detail}（修订 r${entry.revision}）— ${entry.reason}`;
         });
         return {
             ok: true,
             status: 'ok',
             goalId,
             count: shown.length,
-            entries: shown,
+            // ★★ t24（M9）：**被作废的验收条**（不是完成、不是删除），单独一栏可查。
+            waived: reduceWaivedAcceptance(all),
+            // ★ 每条流水带 ordinal（顺序编号）；revision 原样保留，不丢信息。
+            entries: shown.map((entry) => ({ ...entry, ordinal: ordinalOf.get(entry) ?? 0 })),
             contract,
             acceptance,
             acceptanceSummary,
@@ -1926,6 +2496,10 @@ export function buildGoalToolDefinitions({
             source: String(debt?.source ?? 'model'),
             sessionId: String(debt?.sessionId ?? ''),
             anchor: normalizeAnchor(debt?.anchor),
+            // ★ M15：把检查项 id 带出来（区分 temp-leftover 与 temp-doc），并给一个明确的「可清账」字段。
+            check: String(debt?.check ?? ''),
+            settleable: false,
+            isTempDoc: false,
         }));
         // ★ 2026-11-07 修 P0-2：**temp-file 类实时核对**。
         //   原实现只存路径、查询时从不复查 —— 文件删光了账本还说「还在」，用户无法信任账本。
@@ -1935,6 +2509,10 @@ export function buildGoalToolDefinitions({
             const p = String(item.evidence ?? '').trim();
             if (p === '') continue;
             try { item.gone = !fs.existsSync(p); } catch { item.gone = false; }
+            // ★ M15：**可清账**是一个明确字段（不是让调用方去猜文案）：路径真的不在了 → true。
+            item.settleable = item.gone === true;
+            // ★ M15：模型自己记的 temp-file 欠账没有 check 字段 —— 按**路径特征**认临时文档。
+            item.isTempDoc = item.check === 'temp-doc' || isTempDocPath(p);
         }
         const goneCount = items.filter((item) => item.gone === true).length;
         if (items.length === 0) {
@@ -1956,7 +2534,9 @@ export function buildGoalToolDefinitions({
         // ★ 2026-11-07 修 P0-1：每条带 id（`d71-mw666d3s` 这种），否则 goal_settle 无从下手。
     const lines = items.map((item) => `- ${item.id === '' ? '' : `[${item.id}] `}[${debtKindLabel(item.kind)}] ${item.content}｜证据：${item.evidence}`
             + `｜产生于 ${formatMoment(item.createdAt)}｜状态 ${item.status}`
-        + (item.gone === true ? '｜**文件已删**（这条可以清账了）' : '')
+        + (item.gone === true
+            ? (item.isTempDoc === true ? '｜**文档已删**（这条可以清账了）' : '｜**文件已删**（这条可以清账了）')
+            : '')
             + (anchorSummary(item.anchor) === ''
                 ? ''
                 : `｜检索线索：${anchorSummary(item.anchor)}`));
@@ -2146,6 +2726,9 @@ export function registerGoalTools(ctx, {
     reviewEvidence = null,
     // ★ 用户最近一次发话时刻（毫秒）——由 index.js 注入，工具层自己不掌握这件事。
     userSpokeAtLookup = null,
+    // ★ 与 reviewEvidence 同样的坑：中间层不转手，单测全绿、真机永远拿不到。
+    runEvidence = null,
+    sessionWorkspace = null,
 } = {}) {
     const definitions = buildGoalToolDefinitions({
         ledger,
@@ -2161,6 +2744,8 @@ export function registerGoalTools(ctx, {
         // ★ 这一行和上面 reviewEvidence 一样：**必须在中间层也转一手**，
         //   否则单测全绿、真机永远拿不到（2026-11-06 已经因为这个坑翻过一次车）。
         ...(typeof userSpokeAtLookup === 'function' ? { userSpokeAtLookup } : {}),
+        ...(typeof runEvidence === 'function' ? { runEvidence } : {}),
+        ...(typeof sessionWorkspace === 'function' ? { sessionWorkspace } : {}),
     });
     ctx?.inject?.(['tools'], (tctx) => {
         if (typeof tctx?.tools?.register !== 'function') {
@@ -2782,4 +3367,64 @@ export function createNativeGoalSync({
     };
 
     return { enabled, resolveEnabled, sync, readState, complete, describeSource };
+}
+
+// ★★ M1（2026-11-09）契约对账硬闸：放行清单与判定**只有一份**（在 rules.js）。
+//   工具层从这里再导出一次，是为了让「工具 / 闸 / 测试」三方永远读同一个名单 ——
+//   本仓已经因为「两处各写一套清单」翻过车（验收员、runEvidence 都漏过转手）。
+export { ACK_GATE_PASS_TOOLS, ACK_GATE_READONLY_TOOLS, ackGateNextStep, judgeAckGate } from './rules.js';
+
+/**
+ * 证据命令输出回给模型时，每路最多留多少字。
+ *
+ * ★ 为什么要上限：失败的证据命令可能打印几 MB 日志（跑全量测试时很常见），
+ *   原样塞进拒绝理由会把模型窗口撑爆，反而看不清真正那行报错。
+ *   2000 字足够放下「断言失败 + 堆栈前几层」，又不会淹没下一句该做什么。
+ */
+export const EVIDENCE_OUTPUT_LIMIT = 2000;
+
+/**
+ * 截断一段输出（保留**开头**，末尾另留一小段 —— 汇总 / 退出信息通常在末尾）。
+ *
+ * @param {unknown} text 原始输出。
+ * @param {number} [limit] 上限（默认 {@link EVIDENCE_OUTPUT_LIMIT}）。
+ * @returns {{text: string, truncated: boolean}} 截断后的文本 + 是否发生截断。
+ */
+export function truncateEvidenceOutput(text, limit = EVIDENCE_OUTPUT_LIMIT) {
+    const raw = typeof text === 'string' ? text : (text === undefined || text === null ? '' : String(text));
+    const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : EVIDENCE_OUTPUT_LIMIT;
+    if (raw.length <= max) return { text: raw, truncated: false };
+    const tailSize = Math.min(200, Math.floor(max / 4));
+    const tail = raw.slice(-tailSize);
+    const head = raw.slice(0, max - tailSize);
+    return {
+        text: `${head}\n…（中间省略 ${raw.length - max} 字）…\n${tail}`,
+        truncated: true,
+    };
+}
+
+/**
+ * 把一次证据执行的结果整理成「回给调用方的真实输出块」。
+ *
+ * ★ 三类失败（证据真失败 / 环境性失败 / 超时）**都用它**，回传形状一致：
+ *   `{ stdout, stderr, truncated, text }` —— `text` 是拼好的、可直接放进拒绝理由的段落。
+ * ★ 注入的执行器可能只给 `output`（没有分开的 stdout / stderr）：退回用 `output`，
+ *   但**绝不假装有输出**（真的空就明说「(无输出)」）。
+ *
+ * @param {{stdout?: unknown, stderr?: unknown, output?: unknown}} run 执行结果。
+ * @returns {{stdout: string, stderr: string, truncated: boolean, text: string}}
+ */
+export function evidenceOutputOf(run = {}) {
+    const hasSplit = typeof run?.stdout === 'string' || typeof run?.stderr === 'string';
+    const rawOut = hasSplit ? (run?.stdout ?? '') : '';
+    const rawErr = hasSplit ? (run?.stderr ?? '') : (run?.output ?? '');
+    const out = truncateEvidenceOutput(rawOut);
+    const err = truncateEvidenceOutput(rawErr);
+    const stdout = out.text.trim();
+    const stderr = err.text.trim();
+    const text = [
+        `stdout：${stdout === '' ? '(无输出)' : stdout}`,
+        `stderr：${stderr === '' ? '(无输出)' : stderr}`,
+    ].join('\n');
+    return { stdout, stderr, truncated: out.truncated || err.truncated, text };
 }

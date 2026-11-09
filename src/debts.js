@@ -27,6 +27,7 @@
  * @module dsh-goal-guard/debts
  */
 
+import { isVanishedTempDebt } from './rules.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -556,7 +557,7 @@ export const TEMP_FILE_SUFFIXES = Object.freeze([
 export function looksTemporaryPath(target, { tmpDir = os.tmpdir() } = {}) {
     const raw = typeof target === 'string' ? target.trim() : '';
     if (raw === '') return false;
-    const unified = raw.replace(/\\/g, '/');
+    const unified = raw.split('\\').join('/');
     const base = unified.slice(unified.lastIndexOf('/') + 1);
     const segments = unified.split('/').filter((item) => item !== '');
     const lowerTail = segments.slice(0, -1).map((segment) => segment.toLowerCase());
@@ -1063,6 +1064,10 @@ export function stripMarkdownForPromise(text) {
     return String(text ?? '')
         // 代码块整段丢掉：那是代码，不是模型对用户说的话
         .replace(/```[\s\S]*?```/gu, ' ')
+        // ★★ M6（P1-3）：**未闭合**的围栏（输出被截断时很常见）——从围栏起到结尾整段丢掉。
+        //   不丢的表现：半截代码块里的字会被当成承诺记进账本。
+        .replace(/```[\s\S]*$/u, ' ')
+        .replace(/~~~[\s\S]*$/u, ' ')
         // 行内代码 / 粗体 / 斜体：**保留里面的字**
         .replace(/`([^`]*)`/gu, '$1')
         .replace(/\*\*([^*]*)\*\*/gu, '$1')
@@ -1132,6 +1137,10 @@ export function detectPromises(text) {
                 excluded = true;
             }
             if (excluded) continue;
+            // ★★ M6（P1-3）：**四类噪声**一律不算承诺（callId / JSON / 代码块 / 超长）。
+            //   前两层判「像不像承诺」，这一层判「它根本不是在跟人说话」。
+            const noiseReason = promiseNoiseReason(sentence);
+            if (noiseReason !== '') continue;
             // ★ 去重不能只比「完全相等」：多个句式会抓到**长度不同的同一段话**
             //   （「我明天再问你」vs「明天再问你这件事」），必须按包含关系判重，
             //   否则同一句承诺会被记成两三条欠账。
@@ -1821,6 +1830,29 @@ export function toolFailureDebtsToClear(existing) {
         }));
 }
 
+/** 自动清账时写进账本的理由（要能解释「为什么这条不用再追」）。 */
+export const TEMP_FILE_CLEARED_REASON = '这条临时文件已经删掉了（自动核对：路径不存在），尾巴收掉';
+
+/**
+ * t27（M12）：**该自动清掉的临时文件欠账** —— 文件已经不在的那些。
+ *
+ * 与 {@link toolFailureDebtsToClear} 同一套路：append-only，只 settle 成 done 留痕，不删历史。
+ * 目的：干活写的临时脚本删掉之后，未清欠账要**跟着减少**，而不是只增不减。
+ *
+ * @param {any[]} existing 归约后的欠账。
+ * @param {(target: string) => boolean} exists 路径还在吗（默认按 fs 判断）。
+ * @returns {Array<{id: string, evidence: string, reason: string}>}
+ */
+export function tempFileDebtsToClear(existing, exists = defaultExists) {
+    return (Array.isArray(existing) ? existing : [])
+        .filter((debt) => isVanishedTempDebt(debt, exists))
+        .map((debt) => ({
+            id: String(debt.id ?? ''),
+            evidence: String(debt.evidence ?? ''),
+            reason: TEMP_FILE_CLEARED_REASON,
+        }));
+}
+
 /**
  * 跑齐五个自动检查项（**每项独立**：一项挂了不影响别的项）。
  *
@@ -1851,6 +1883,9 @@ export function runDebtAutoChecks({
     try { push(checkVersionBumped({ cwd, run, readVersion })); } catch { /* 同上 */ }
     try {
         for (const item of checkTempLeftover({ writePaths, exists, tmpDir })) push(item);
+        // ★ M15（P0-4）：docs/ 下的**临时文档**（交接 / 问题清单 / 排查 / 诊断…）另记一条 temp-doc 欠账。
+        //   ★ 不按「文件是否已存在」过滤：记账发生在**写入时**，查询时再按路径核对能不能清账。
+        for (const item of checkTempDoc({ writePaths, root: cwd, exists })) push(item);
     } catch { /* 同上 */ }
     try {
         for (const item of checkToolFailed({ failures, successes, sessionId })) push(item);
@@ -1906,4 +1941,333 @@ export function newAutoDebts(candidates, existing) {
         if (loose.has(evidence)) return false;
         return true;
     });
+}
+
+/**
+ * 临时文档的检查项 id（欠账类型**仍是** `temp-file`，不新造 kind）。
+ */
+export const TEMP_DOC_CHECK_ID = 'temp-doc';
+
+/**
+ * 「临时文档」的路径特征（小写比较，命中任一即算）。
+ *
+ * ★ 为什么只认这几个词：交接文档 / 问题清单 / 排查记录 / 诊断日志是**一次性产物**，
+ *   用完就该删；而 `docs/plugin-market-listing.md`、`README.md` 这类是**正式文档**，
+ *   记成欠账只会制造噪音（用户会关掉这个功能）。
+ */
+export const TEMP_DOC_PATTERNS = Object.freeze([
+    'handoff',
+    'issues',
+    'checklist',
+    'diagnos',
+    'troubleshoot',
+    '交接',
+    '问题清单',
+    '排查',
+    '诊断',
+]);
+
+/**
+ * 这条路径算不算「临时文档」。
+ *
+ * 判定两条**同时**满足才算：
+ *   ① 路径里**有 `docs` 目录段**（`docs/`、`docs\\`、`…/docs/…` 都算）；
+ *   ② 文件名或路径命中 {@link TEMP_DOC_PATTERNS} 之一。
+ * ★ 只认 `docs` 段，是为了不误伤代码文件（`src/handoff.ts` 不记欠账）。
+ *
+ * @param {unknown} target 目标路径（相对 / 绝对都行）。
+ * @param {{root?: string}} [options] 相对路径的解析根（默认进程工作目录）。
+ * @returns {boolean}
+ */
+export function isTempDocPath(target, { root = '' } = {}) {
+    const raw = typeof target === 'string' ? target.trim() : '';
+    if (raw === '') return false;
+    const normalized = raw.replace(/\\\\/g, '/');
+    const base = typeof root === 'string' && root.trim() !== '' ? root.trim() : process.cwd();
+    let absolute = '';
+    try {
+        absolute = path.isAbsolute(normalized) ? normalized : path.resolve(base, normalized);
+    } catch {
+        absolute = normalized;
+    }
+    const posix = absolute.split('\\').join('/').toLowerCase();
+    // ① 必须有 docs 目录段。
+    if (!posix.split('/').includes('docs')) return false;
+    // ② 命中临时文档特征词。
+    return TEMP_DOC_PATTERNS.some((pattern) => posix.includes(pattern.toLowerCase()));
+}
+
+/**
+ * 检查⑥：本会话写过的**临时文档**（docs/ 下的一次性产物）。
+ *
+ * ★ 与 {@link checkTempLeftover} 的区别：这一项**不按存在性过滤** ——
+ *   记账发生在「要写它」的时候（那时文件可能还没落地），
+ *   能不能清账由**查询时**按路径核对（见 goal_debts 的 settleable 字段）。
+ *
+ * @param {{writePaths?: string[], root?: string, exists?: Function}} input
+ * @returns {Array<object>} 候选欠账（一条路径一条，evidence 一律**绝对路径**）。
+ */
+export function checkTempDoc({ writePaths = [], root = '', exists = defaultExists } = {}) {
+    const list = Array.isArray(writePaths) ? writePaths : [];
+    const out = [];
+    const seen = new Set();
+    const base = typeof root === 'string' && root.trim() !== '' ? root.trim() : process.cwd();
+    for (const raw of list) {
+        const target = typeof raw === 'string' ? raw.trim() : '';
+        if (target === '' || seen.has(target)) continue;
+        if (!isTempDocPath(target, { root: base })) continue;
+        seen.add(target);
+        let absolute = target;
+        try {
+            absolute = path.isAbsolute(target) ? path.normalize(target) : path.resolve(base, target);
+        } catch {
+            absolute = target;
+        }
+        // ★ 留着活口：调用方想知道「现在还在不在」时可以直接看这个字段（默认不参与筛选）。
+        let existsNow = false;
+        try { existsNow = exists(absolute) === true; } catch { existsNow = false; }
+        out.push({
+            id: TEMP_DOC_CHECK_ID,
+            type: 'temp-file',
+            content: `本会话写过的临时文档还在：${absolute}`
+                + '（交接 / 问题清单 / 排查记录这类一次性产物，用完请删掉再清账）',
+            evidence: absolute,
+            dueHint: '',
+            check: TEMP_DOC_CHECK_ID,
+            existsNow,
+        });
+    }
+    return out;
+}
+
+// ── 承诺捕获的**噪声**过滤（M6 / P1-3，2026-11-09）──────────────────────────
+//
+// ★ 要解决的病：宿主会扫模型自己的输出、命中句式就记欠账。可是模型的输出里
+//   混着**根本不是对用户说的话**的东西，于是账本里出现这类垃圾条目：
+//     · `call_abc123`（工具调用编号，被句式正则切出来的碎片）
+//     · `{"next": "明天我把它改掉"}`（JSON 片段：那是数据结构，不是承诺）
+//     · 代码块里的注释 / 字符串（``` 围栏内是代码）
+//     · 一整段 200+ 字的报告正文（超长段落里撞上一个时间词就整段被记）
+//
+// ★ 判据全部**客观、可复算**（不调模型、不联网），取舍方向与 PROMISE_FRAGMENT_PATTERNS 一致：
+//   宁可漏抓，不要垃圾。
+
+/**
+ * 句子多长就算「超长噪声」（超过就不当承诺）。
+ *
+ * ★ 为什么是 120：真承诺是**一句人话**（「明天我把清单发你」11 字），
+ *   而会被切成 120+ 字的，基本都是报告正文 / 说明段落被句式正则从中间切下来的。
+ */
+export const PROMISE_NOISE_MAX_LEN = 120;
+
+/**
+ * 工具调用编号（`call_xxx` / `tool_xxx` / `msg_xxx` …）。
+ *
+ * ★ 什么算「整句基本就是它」：把编号 token 挖掉之后，剩下的**实质字符**（非空白非标点）
+ *   不足 6 个 —— 那这句话就是在念一个编号，不是承诺。
+ */
+export const PROMISE_CALLID_PATTERN = /\b(?:call|tool|msg|req|run)[_-][A-Za-z0-9_-]{3,}\b/gu;
+
+/**
+ * JSON 片段的特征：`"key":` 这种「带引号的键 + 冒号」。
+ *
+ * ★ 为什么不只看首尾大括号：模型常把 JSON **截一半**贴出来（`{"a":1`），
+ *   首尾括号对不上，但 `"key":` 这条特征还在。
+ */
+export const PROMISE_JSON_KEY_PATTERN = /"[^"\n]{1,40}"\s*:/u;
+
+/**
+ * 这句话是不是**噪声**（不是承诺）。返回命中的原因，空串表示「不噪声」。
+ *
+ * 五类，命中任一即噪声（与检查单一一对应）：
+ *   ① `callId`：整句基本就是一个调用编号；
+ *   ② `json`：看起来是 JSON 片段（`"key":` 或首尾成对括号）；
+ *   ③ `code`：句子里有代码围栏（``` / `~~~`）或代码残片；
+ *   ④ `too-long`：长度 > {@link PROMISE_NOISE_MAX_LEN}。
+ *
+ * @param {unknown} text 一句话（通常是句式正则切出来的片段）。
+ * @returns {string} 噪声原因（`callId` / `json` / `code` / `too-long` / 空串）。
+ */
+export function promiseNoiseReason(text) {
+    const raw = typeof text === 'string' ? text : (text === undefined || text === null ? '' : String(text));
+    const sentence = raw.replace(/\s+/gu, ' ').trim();
+    if (sentence === '') return '';
+    // ④ 超长（先判：几十 KB 的段落没必要再跑别的正则）。
+    if (sentence.length > PROMISE_NOISE_MAX_LEN) return 'too-long';
+    // ③ 代码块 / 代码残片。
+    if (/```|~~~/u.test(sentence)) return 'code';
+    // ② JSON：带引号的键 + 冒号，或整句就是一对括号。
+    if (PROMISE_JSON_KEY_PATTERN.test(sentence)) return 'json';
+    if (/^\s*[[{][\s\S]*[\]}]\s*$/u.test(sentence)) return 'json';
+    // ① 调用编号：挖掉编号后剩下的实质字符太少 → 这就是在念编号。
+    const withoutIds = sentence.replace(PROMISE_CALLID_PATTERN, ' ');
+    if (withoutIds !== sentence) {
+        const rest = withoutIds.replace(/[\s\p{P}\p{S}]/gu, '');
+        if (rest.length < 6) return 'callId';
+    }
+    return '';
+}
+
+/**
+ * 这句话是不是噪声（布尔版）。
+ *
+ * @param {unknown} text 一句话。
+ * @returns {boolean}
+ */
+export function isPromiseNoise(text) {
+    return promiseNoiseReason(text) !== '';
+}
+
+/**
+ * 一段文本里「候选句」被噪声挡掉多少条（**只用于诊断**，不影响捕获结果）。
+ *
+ * ★ 为什么要有它：真机上要能回答「这轮为什么一条承诺都没记」——
+ *   是压根没匹配上，还是匹配上了但全被当噪声挡了。两个答案的处理方式完全不同。
+ *
+ * @param {unknown} text 原始文本（可以是 markdown）。
+ * @returns {{candidates: number, noise: number, kept: number, reasons: Record<string, number>}}
+ */
+export function promiseNoiseReport(text) {
+    const cleaned = stripMarkdownForPromise(text);
+    const reasons = {};
+    let candidates = 0;
+    let noise = 0;
+    if (cleaned.trim() !== '') {
+        const seen = new Set();
+        for (const pattern of PROMISE_PATTERNS) {
+            for (const match of cleaned.matchAll(pattern)) {
+                const sentence = String(match[0] ?? '').replace(/\s+/gu, ' ').trim().slice(0, PROMISE_TEXT_MAX);
+                if (sentence === '' || seen.has(sentence)) continue;
+                seen.add(sentence);
+                candidates += 1;
+                const reason = promiseNoiseReason(sentence);
+                if (reason === '') continue;
+                noise += 1;
+                reasons[reason] = (reasons[reason] ?? 0) + 1;
+            }
+        }
+    }
+    return { candidates, noise, kept: candidates - noise, reasons };
+}
+
+
+// ── 降级请求挂起的**可见欠账**（t20，2026-11-09）────────────────────────────
+//
+// ★ 语义（用户口径）：「降级需要人类许可……人类连着 N 轮没回应，就把别的目标先做完、
+//   最后统一汇报」。所以兜底**不是**自动允许降级 —— 它只是停止纠缠、把这件事变成
+//   面板上一条看得见的欠账，让模型去干别的活儿。
+//
+// ★ 为什么放在 debts.js 而不是 index.js：欠账载荷的形状（type / evidence / check）
+//   是本模块的领域知识，index.js 只负责在正确的时机调用它。
+
+/** 兜底欠账的检查项 id（面板按它显示来源）。 */
+export const DOWNGRADE_PENDING_CHECK_ID = 'downgrade-pending';
+
+/**
+ * 造一条「降级请求已挂起 N 轮」的欠账载荷（type=owed）。
+ *
+ * @param {{sessionId?: string, rounds?: number, reasons?: string[], limit?: number, at?: number}} input
+ * @returns {{id: string, type: string, content: string, evidence: string, dueHint: string, check: string, source: string, sessionId: string}}
+ */
+export function downgradePendingDebt({ sessionId = '', rounds = 0, reasons = [], limit = 10, at = Date.now() } = {}) {
+    // ★★ t21：这个函数被 `runDebtAutoChecks` 之类的自动链路调用，**任何异常都不能抛出去** ——
+    //   调用方 catch 之后往往会退化成「0 条欠账」，看起来像「检查没跑」，排查成本极高。
+    //   所以这里整体兜住：算不出来就给一条最小可用的欠账，绝不让调用方拿到异常。
+    try {
+        const why = (Array.isArray(reasons) ? reasons : [])
+            .map((item) => String(item ?? '').trim())
+            .filter((item) => item !== '');
+        const safeRounds = Number.isFinite(Number(rounds)) ? Math.max(0, Math.floor(Number(rounds))) : 0;
+        const cap = Number.isFinite(Number(limit)) ? Math.max(1, Math.floor(Number(limit))) : 10;
+        const stamp = Number.isFinite(Number(at)) ? Number(at) : Date.now();
+        return {
+            id: 'd' + stamp.toString(36) + '-downgrade',
+            type: 'owed',
+            content: '降级请求已挂起 ' + safeRounds + ' 轮未获人类回应：' + (why.join('；') || '（原因未记录）'),
+            evidence: '降级永远需要人类点头；不改目标也能继续：其余里程碑照做，最后统一汇报（上限 ' + cap + ' 轮）',
+            dueHint: '',
+            check: DOWNGRADE_PENDING_CHECK_ID,
+            source: 'system',
+            sessionId: String(sessionId ?? ''),
+        };
+    } catch {
+        // 连自己算都炸了：给一条最小欠账，保证「这件事仍然可见」，且不打断调用方。
+        return {
+            id: 'd-downgrade',
+            type: 'owed',
+            content: '降级请求已挂起若干轮未获人类回应（原因未能读出）',
+            evidence: '降级永远需要人类点头；不改目标也能继续做其余里程碑',
+            dueHint: '',
+            check: DOWNGRADE_PENDING_CHECK_ID,
+            source: 'system',
+            sessionId: String(sessionId ?? ''),
+        };
+    }
+}
+
+// ── 欠账去重（t22 / M7，2026-11-09）──────────────────────────────────────────
+//
+// ★ 起因：同一句承诺被捕获器连抓两次，欠账清单里出现两条同义条目，清单失去意义。
+// ★ 口径：**同类型 + 归一化内容相同 + 时间窗内** 才算重复；「尾巴」另有同来源同秒特例。
+// ★ 铁律：去重只决定「这次要不要新增」，**绝不修改或删除账本里已有的条目**。
+
+/** 去重时间窗（默认 30 分钟，可用 `DSH_DEBT_DEDUPE_WINDOW_MS` 覆盖）。 */
+export const DEBT_DEDUPE_WINDOW_MS = (() => {
+    // ★ 注意：`Number('') === 0`，直接把空串喂给 Number 会把窗口变成 0（一条都判不重）。
+    const text = String(process.env.DSH_DEBT_DEDUPE_WINDOW_MS ?? '').trim();
+    const raw = text === '' ? NaN : Number(text);
+    return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 30 * 60 * 1000;
+})();
+
+/**
+ * 归一化欠账内容：去首尾空白、连续空白压成一个空格、统一小写、去掉句末标点。
+ *
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function normalizeDebtContent(text) {
+    return String(text ?? '')
+        .replace(/\s+/gu, ' ')
+        .trim()
+        .toLowerCase()
+        .replace(/[。．.！!？?；;，,、：:]+$/u, '')
+        .trim();
+}
+
+/** 一条账本条目 / 欠账对象里的 debt 载荷。 */
+const debtOfEntry = (entry) => (entry && typeof entry === 'object' ? (entry.debt ?? entry) : null);
+
+/**
+ * 在既有条目里找「这次算重复」的那一条。
+ *
+ * 三条同时满足才算重复：① 同 type；② 归一化 content 相同；③ 时间差在窗口内。
+ * 特例：`type === 'loose-end'` 且**同来源 + 同秒时间戳** → 直接算重复（不受窗口限制）。
+ *
+ * @param {Array<any>} existing 既有条目（账本条目或欠账对象混排都行）。
+ * @param {{type?: string, content?: string, at?: number, source?: string}} candidate
+ * @param {{windowMs?: number}} [options]
+ * @returns {any|null} 命中的既有条目；没有则 null。
+ */
+export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DEDUPE_WINDOW_MS } = {}) {
+    const list = Array.isArray(existing) ? existing : [];
+    const type = String(candidate?.type ?? '').trim();
+    const content = normalizeDebtContent(candidate?.content);
+    const at = Number.isFinite(Number(candidate?.at)) ? Number(candidate.at) : Date.now();
+    const source = String(candidate?.source ?? '').trim();
+    if (type === '' || content === '') return null;
+    const cap = Number.isFinite(Number(windowMs)) ? Math.max(0, Math.floor(Number(windowMs))) : DEBT_DEDUPE_WINDOW_MS;
+    for (const entry of list) {
+        const debt = debtOfEntry(entry);
+        if (!debt) continue;
+        if (String(debt.type ?? '').trim() !== type) continue;
+        if (normalizeDebtContent(debt.content) !== content) continue;
+        const entryAt = Number.isFinite(Number(entry?.at)) ? Number(entry.at) : Number(debt.at);
+        const sameSecond = Number.isFinite(entryAt) && Math.floor(entryAt / 1000) === Math.floor(at / 1000);
+        if (type === 'loose-end' && sameSecond && String(debt.source ?? '').trim() === source) return entry;
+        // ★ 尾巴只认「同来源 + 同秒」这一种重复；不同来源的尾巴**不许**被时间窗合并掉。
+        if (type === 'loose-end') continue;
+        if (!Number.isFinite(entryAt)) continue;
+        if (Math.abs(at - entryAt) <= cap) return entry;
+    }
+    return null;
 }

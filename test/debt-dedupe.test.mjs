@@ -1,0 +1,109 @@
+/**
+ * t22 / M7（P1-4）：**欠账去重**。
+ *
+ * 口径：同类型 + 归一化内容相同 + 时间窗内 → 只留一条；
+ *   「尾巴」（loose-end）同来源同秒 → 也只留一条；其余情况一律各自保留。
+ * ★ 铁律：去重只决定「这次要不要新增」，**绝不修改/删除账本里已有的条目**。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+import {
+  DEBT_DEDUPE_WINDOW_MS,
+  findDuplicateDebt,
+  normalizeDebtContent,
+} from '../src/debts.js';
+import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+
+const OWE = (over) => ({ goalId: 'g1', revision: 0, kind: 'owe', by: 'model', debt: over });
+
+// ── ① 归一化：证明「同义才算重」────────────────────────────────────────────
+test('★ 归一化：空白/大小写/句末标点不同的两句 → 归一化后相同（同义）', () => {
+  assert.equal(normalizeDebtContent('把  发布流程\n补齐。'), '把 发布流程 补齐');
+  assert.equal(normalizeDebtContent('把 发布流程 补齐'), '把 发布流程 补齐');
+  assert.equal(normalizeDebtContent('把 发布流程 补齐！'), '把 发布流程 补齐');
+  assert.equal(normalizeDebtContent('  FIX   the doc. '), 'fix the doc');
+});
+
+// ── ② 三条同时满足才算重复 ─────────────────────────────────────────────────
+test('★★ 同类型 + 同内容 + 窗口内 → 判重；反证：内容不同 / 类型不同 / 超出窗口 → 各自保留', () => {
+  const t0 = 1_700_000_000_000;
+  const existing = [OWE({ id: 'd1', type: 'promise', content: '把发布流程补齐。', source: 'model', at: t0 })];
+
+  const hit = findDuplicateDebt(existing, { type: 'promise', content: '把发布流程补齐', at: t0 + 60_000, source: 'model' });
+  assert.equal(hit?.debt?.id, 'd1', '★★ 同类型同内容窗口内必须判重');
+
+  assert.equal(
+    findDuplicateDebt(existing, { type: 'promise', content: '把发布流程回滚', at: t0 + 60_000, source: 'model' }),
+    null,
+    '★ 内容不同不能合并',
+  );
+  assert.equal(
+    findDuplicateDebt(existing, { type: 'owed', content: '把发布流程补齐', at: t0 + 60_000, source: 'model' }),
+    null,
+    '★ 类型不同不能合并',
+  );
+  assert.equal(
+    findDuplicateDebt(existing, { type: 'promise', content: '把发布流程补齐', at: t0 + DEBT_DEDUPE_WINDOW_MS + 60_000, source: 'model' }),
+    null,
+    '★ 超出时间窗不能合并',
+  );
+  assert.equal(
+    findDuplicateDebt(
+      [OWE({ id: 'd2', type: 'promise', content: '同一句', at: t0 })],
+      { type: 'promise', content: '同一句', at: t0 + 60_000 },
+      { windowMs: 30_000 },
+    ),
+    null,
+    '★ 窗口必须可配置',
+  );
+});
+
+// ── ③ 尾巴特例：同来源 + 同秒 → 只留一条 ───────────────────────────────────
+test('★★ 「尾巴」同来源同秒 → 判重；来源不同则保留（不受 30 分钟窗口限制）', () => {
+  const t0 = 1_700_000_000_400;
+  const existing = [OWE({ id: 'd1', type: 'loose-end', content: '还有一处没验证。', source: 'auto', at: t0 })];
+  assert.equal(
+    findDuplicateDebt(existing, { type: 'loose-end', content: '还有一处没验证', at: t0 + 300, source: 'auto' })?.debt?.id,
+    'd1',
+    '★★ 同来源同秒的尾巴只留一条',
+  );
+  assert.equal(
+    findDuplicateDebt(existing, { type: 'loose-end', content: '还有一处没验证', at: t0 + 300, source: 'model' }),
+    null,
+    '★ 来源不同不能合并',
+  );
+});
+
+// ── ④ 账本层：重复不再新增，且历史一条不删 ─────────────────────────────────
+test('★★ 账本层去重：同一件事写两次只落一条，返回里看得出「合并到哪条」', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const first = await ledger.append(OWE({
+    id: 'd-first', type: 'promise', content: '把发布流程补齐。', evidence: 'docs/x.md', source: 'model', at: Date.now(),
+  }));
+  assert.equal(first.deduped, undefined, '第一条正常写入');
+
+  const second = await ledger.append(OWE({
+    id: 'd-second', type: 'promise', content: ' 把发布流程补齐 ', evidence: 'docs/x.md', source: 'model', at: Date.now(),
+  }));
+  assert.equal(second.deduped, true, '★★ 重复条目必须被判重（不新增）');
+  assert.equal(second.mergedInto, 'd-first', '★ 返回里要能看出合并到哪条');
+
+  const history = await ledger.history('g1');
+  assert.equal(history.length, 1, '★★ 账本里只留一条（历史不被删、也不重复）');
+
+  await ledger.append(OWE({
+    id: 'd-third', type: 'promise', content: '把发布流程回滚', evidence: 'docs/y.md', source: 'model', at: Date.now(),
+  }));
+  assert.equal((await ledger.history('g1')).length, 2, '★ 内容不同必须各自保留');
+});
+
+// ── ⑤ 工具层：goal_owe 命中重复时给「已合并」提示 ──────────────────────────
+test('★ 工具层：goal_owe 命中重复时不再新增，并说明合并到哪条（源码守卫）', () => {
+  const source = fs.readFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
+  assert.match(source, /findDuplicateDebt/u, '★ goal_owe 必须接去重判定');
+  assert.match(source, /已合并到既有欠账/u, '★ 命中重复要在返回里说清合并到哪条');
+  assert.match(source, /debts\.list\(/u, '★ 判重要看既有欠账');
+});

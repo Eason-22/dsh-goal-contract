@@ -47,7 +47,12 @@ import {
   resolveRouteSessionId,
   writeNativeSyncStore,
 } from '../src/state-route.js';
-import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import {
+  createLedger,
+  emptyContract,
+  memoryLedgerPort,
+  reduceAcceptanceChecks,
+} from '../src/ledger.js';
 // ★ 真正建 / 改原生目标的同步器（tools.js 的 createNativeGoalSync）——
 //   写路由要调的就是它（index.js 里把 nativeSync.sync 接进去的那条线）。
 import { createNativeGoalSync } from '../src/tools.js';
@@ -2194,5 +2199,72 @@ test('★ 状态路由：还没声明目标的会话 → 状态是进行中（�
   assert.equal(payload.goalStatus.state, 'active');
   assert.equal(payload.goalStatus.at, null);
   assert.equal(payload.goalStatus.reason, '');
+});
+
+// ── 2026-11-09：勾选写回 → 刷新读回，端到端（用户看到的症状在这条链上）──────
+//
+// ★ 为什么必须有这条：单测「写进账本的 text 是契约原文」只证明了一半 ——
+//   用户真正看到的是**刷新后**面板按账本归约出来的勾选态。所以这里走完整的
+//   POST（写回，客户端故意传错文本）→ GET（刷新读回）→ 归约 三步。
+test('★★ 状态路由端到端：勾选写回（客户端传错文本）→ 刷新读回来仍是已勾选', async () => {
+  const contract = {
+    objective: '把看板做对',
+    allow: [],
+    deny: [],
+    acceptance: ['跑通测试套件（node --test）'],
+  };
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1',
+    revision: 0,
+    at: 1700000000000,
+    kind: 'declare',
+    from: emptyContract(),
+    to: contract,
+    reason: '用例前置：初始声明',
+    by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    logger: { debug() {}, warn() {}, info() {}, error() {} },
+  });
+  // ① 写回：客户端手里的文本与契约**不一致**（真机上就是这么对不上的）
+  let writeBody = '';
+  const writeRes = { statusCode: 0, end(value) { writeBody = value; return this; } };
+  await handler({
+    method: 'POST',
+    url: STATE_ROUTE_PATH,
+    headers: { host: '127.0.0.1:50308', origin: 'http://127.0.0.1:50308' },
+    body: JSON.stringify({
+      op: 'acceptance',
+      sessionId: 's1',
+      index: 0,
+      text: '跑通测试套件',
+      checked: true,
+    }),
+  }, writeRes);
+  assert.equal(writeRes.statusCode, 200, `写回必须成功（实际 body：${writeBody}）`);
+  // ② 刷新读回（面板重开时走的就是这条 GET）
+  let readBody = '';
+  const readRes = { statusCode: 0, end(value) { readBody = value; return this; } };
+  await handler({
+    method: 'GET',
+    url: `${STATE_ROUTE_PATH}?sessionId=s1`,
+    headers: { host: '127.0.0.1:50308', origin: 'http://127.0.0.1:50308' },
+  }, readRes);
+  assert.equal(readRes.statusCode, 200, `读回必须成功（实际 body：${readBody}）`);
+  const payload = JSON.parse(readBody);
+  const entries = Array.isArray(payload.entries) ? payload.entries : [];
+  const lastAccept = [...entries].reverse().find((entry) => entry?.kind === 'accept');
+  assert.ok(lastAccept, '★ 读回来的条目里必须有那条 accept');
+  assert.equal(
+    lastAccept.accept.text,
+    contract.acceptance[0],
+    '★ 账本里存的必须是契约原文（写客户端那份就永远归约不上）',
+  );
+  // ③ 归约（面板就是这么算 ✅ 的）
+  const checks = reduceAcceptanceChecks(entries, contract.acceptance);
+  assert.equal(checks.get(0)?.checked, true, '★★ 刷新后必须仍是已勾选 —— 这就是用户报的那个症状');
 });
 

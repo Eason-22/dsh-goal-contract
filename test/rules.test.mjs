@@ -75,11 +75,13 @@ const CONTRACT = {
 test('规则：写类动作的路径不在 allow → hard / path-not-allowed', () => {
   const verdict = evaluateAction({
     contract: CONTRACT,
-    action: { kind: 'write', path: 'docs/readme.md', tool: 'write_file' },
+    // ★ t28（M13）起「纯文档路径默认放行」，所以这里换成一条**源码**路径来验证
+    //   「不在 allow 里就拦」这条规则本身（docs/readme.md 现在属于默认放行）。
+    action: { kind: 'write', path: 'scripts/build.js', tool: 'write_file' },
   });
   assert.equal(verdict.verdict, 'hard');
   assert.equal(verdict.rule, RULE_PATH_NOT_ALLOWED);
-  assert.match(verdict.detail, /docs\/readme\.md/);
+  assert.match(verdict.detail, /scripts\/build\.js/);
 });
 
 test('规则：路径命中 deny → hard / path-denied（deny 比 allow 先判）', () => {

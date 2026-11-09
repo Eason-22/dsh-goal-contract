@@ -263,3 +263,41 @@ test('★ 回归（2026-11-06 真机假欠账）：**被自身校验拒绝 ≠ �
     '真失败仍然要记（别把这次修正做成「什么都不记」）',
   );
 });
+
+test('★ 交替：校验拒绝**既不计入也不重置**连续失败（既不奖也不罚）', () => {
+  const tool = 'agent_teams_update_task';
+  const real = (at) => ({ tool, at, message: `exit code 1: 第 ${at} 毫秒这次真没跑成` });
+  const rejected = (at) => ({
+    tool,
+    at,
+    message: 'Error: 目标校验只针对已完成任务：t19 当前状态是 failed，先让它 completed 再判定。',
+  });
+
+  // ① 真失败 ×2，中间夹一次校验拒绝 → 真失败只有 2 次 → 不产生（拒绝没有把前两次「续上」成第 3 次）。
+  assert.equal(
+    checkToolFailed({ failures: [real(1000), rejected(2000), real(3000)], successes: [], sessionId: 's1' }).length,
+    0,
+    '交替时真失败不足 3 次 → 不该记「工具可能坏了」',
+  );
+
+  // ② 真失败 ×3，中间夹一次校验拒绝 → 仍然产生（拒绝**不清空**连续计数）。
+  const produced = checkToolFailed({
+    failures: [real(1000), rejected(2000), real(3000), real(4000)],
+    successes: [],
+    sessionId: 's1',
+  });
+  assert.equal(produced.length, 1, '校验拒绝不许把已经连起来的真失败打断');
+  assert.match(produced[0].content, /连续失败 3 次/, '只数真失败（4 条里 3 条真失败）');
+  assert.match(produced[0].evidence, /真没跑成/, '证据取的是最后一次**真失败**，不是那句校验拒绝');
+
+  // ③ 反过来：真失败 ×1 + 校验拒绝 ×3 → 还是不足 3 次 → 不产生。
+  assert.equal(
+    checkToolFailed({
+      failures: [real(1000), rejected(2000), rejected(3000), rejected(4000)],
+      successes: [],
+      sessionId: 's1',
+    }).length,
+    0,
+    '校验拒绝一条都不许被算成失败次数',
+  );
+});

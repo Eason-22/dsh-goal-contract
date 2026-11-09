@@ -1926,3 +1926,80 @@ test('★ 界面级：「已完成的目标」默认折叠；展开后三样字�
   assert.ok(doneItem, '★ 同一目标内已完成的条目带删除线');
   assert.equal(textOf(tree).join('').includes('undefined'), false, '★ 界面里不许出现 undefined');
 });
+
+// ── 界面级断言（t22）：浮窗必须真的渲染出来，不许只有「源码里有这个词」 ──────────
+//   以前的用例全是 `client.includes('goal-toast')` 那种源码字符串守卫 ——
+//   把渲染整段删掉、只留字符串常量，它照样绿。这组断言**只看渲染结果**。
+test('★ 界面级：浮窗文案/倒计时真的在渲染结果里、点关闭真的消失、且不会同时出现两个浮窗', () => {
+  const states = [];
+  let cursor = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const i = cursor++;
+      if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+      const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
+      return [states[i], set];
+    },
+    useEffect: () => {},
+  };
+  const render = () => { cursor = 0; return createGoalPanel(React)({ sessionId: 's1' }); };
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+  const textOf = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) textOf(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) textOf(child, out);
+    return out;
+  };
+
+  // ① 目标没被调整（没有 goalToast）→ 一个浮窗都不许有。
+  states[0] = { contract: { objective: '做面板', acceptance: [] }, revision: 19, entries: [] };
+  let tree = render();
+  assert.equal(collect(tree, 'goal-toast').length, 0, '★ 没有调整 → 不弹（读取目标也不许弹）');
+
+  // ② 目标被调整 → **恰好一个**浮窗，文案与倒计时都在渲染结果里。
+  states[0] = {
+    contract: { objective: '做面板', acceptance: [] },
+    revision: 20,
+    entries: [],
+    goalToast: { text: '目标已调整：把面板做完，并补上浮窗', left: 5, seq: 1 },
+  };
+  tree = render();
+  const toasts = collect(tree, 'goal-toast');
+  assert.equal(toasts.length, 1, '★ 同一时刻只许有一个浮窗（以前横幅那套也会弹 → 真机出现两个）');
+  assert.equal(
+    textOf(collect(tree, 'goal-toast-text')[0]).join(''),
+    '目标已调整：把面板做完，并补上浮窗',
+    '★ 文案必须带「调成什么了」那句话（不是只有「修订 N」）',
+  );
+  assert.match(
+    textOf(collect(tree, 'goal-toast-countdown')[0]).join(''),
+    /5 秒后自动关闭/,
+    '★ 倒计时数字必须真的渲染出来，且读 GOAL_TOAST_SECONDS（不是写死的 3）',
+  );
+  const closeButton = collect(tree, 'goal-toast-close')[0];
+  assert.ok(closeButton, '浮窗必须有手动关闭按钮');
+  assert.equal(closeButton.type, 'button', '关闭要是真按钮（键盘可达）');
+
+  // ③ 点关闭 → 渲染结果里真的没了。
+  closeButton.props.onClick();
+  tree = render();
+  assert.equal(collect(tree, 'goal-toast').length, 0, '★ 点关闭后浮窗必须真的消失');
+
+  // ④ 横幅那个组件（createGoalSyncButton）不许再自带一个浮窗（否则又是两个）。
+  let cursor2 = 0;
+  const React2 = {
+    createElement: React.createElement,
+    useState: (initial) => { const i = cursor2++; return [typeof initial === 'function' ? initial() : initial, () => {}]; },
+    useEffect: () => {},
+  };
+  const banner = createGoalSyncButton(React2)({ sessionId: 's1' });
+  assert.equal(collect(banner, 'goal-toast').length, 0, '★ 横幅旁那套浮窗已停用 —— 全仓只留主面板这一套');
+});

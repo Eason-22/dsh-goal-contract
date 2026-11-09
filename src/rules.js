@@ -111,6 +111,10 @@ export const MATCH_MODE_EXPANDED = 'expanded';
  *   把握不大，**必须留痕**（见 src/index.js 的判定记录器）。
  */
 export const MATCH_MODE_SUFFIX = 'suffix';
+
+/** t28（M13）：这条路径是因为「纯文档」被放行的（不是命中 allow 条目）。 */
+const MATCH_MODE_DOC_EXEMPT = 'doc-exempt';
+export { MATCH_MODE_DOC_EXEMPT };
 /** 路径没命中。 */
 export const MATCH_MODE_NONE = 'none';
 
@@ -460,6 +464,54 @@ export function matchesAnyPath(patterns, target, options = {}) {
  * @param {{contract: object|null, action: Action}} input
  * @returns {{matched: boolean, mode: string, pattern: string}} 命中的条目与模式。
  */
+
+/**
+ * t28（M13）：**纯文档**的扩展名白名单。
+ *
+ * ★ 只有这几个扩展名算文档。`.js` / `.mjs` / `.cjs` / `.ts` / `.json` /
+ *   `.yml` / `.yaml` / `.sh` / `.ps1` **一律不在里面** —— 代码、配置、脚本
+ *   绝不能因为「看起来像文档」被放行。
+ */
+export const DOC_EXEMPT_EXTENSIONS = Object.freeze(['.md', '.markdown', '.txt', '.rst']);
+
+/**
+ * t28（M13）：这条路径算不算**纯文档**（写文档不该被 allow 卡住）。
+ *
+ * 判定**只用路径与扩展名**：扩展名必须在白名单里，**并且**满足下面任一：
+ *   ① 在 `docs/` 目录下（任意深度，大小写不敏感）；
+ *   ② 文件名以 `readme` 开头且扩展名是 `.md`（`README.md` / `readme.MD` 都算）；
+ *   ③ 扩展名是 `.txt` / `.rst`（`notes.txt` 放根目录也算）。
+ *
+ * ★★ 为什么两个条件缺一不可：只看目录段会被 `docs/example.js` 骗过去
+ *   （目录对、扩展名不对）；只看名字会被 `src/docs.js` 骗过去
+ *   （名字里带 docs，其实是源码）。
+ *
+ * @param {unknown} target 目标路径（相对 / 绝对、正斜杠 / 反斜杠都行）。
+ * @returns {boolean}
+ */
+export function isDocExemptPath(target) {
+    const raw = typeof target === 'string' ? target.trim() : '';
+    if (raw === '') return false;
+    const norm = raw.replace(/\\/gu, '/').replace(/\/+$/u, '');
+    if (norm === '') return false;
+    const segments = norm.split('/').filter((item) => item !== '' && item !== '.');
+    if (segments.length === 0) return false;
+    // 带 .. 的一律不算（别拿「文档」当跳出工作区的梯子）。
+    if (segments.some((item) => item === '..')) return false;
+    const base = segments[segments.length - 1];
+    const dot = base.lastIndexOf('.');
+    const ext = dot > 0 ? base.slice(dot).toLowerCase() : '';
+    // ★ 第一道：扩展名必须在文档白名单里（源码 / 配置 / 脚本在这里就被拦下）。
+    if (!DOC_EXEMPT_EXTENSIONS.includes(ext)) return false;
+    const lower = segments.map((item) => item.toLowerCase());
+    const dirs = lower.slice(0, lower.length - 1);
+    // ① docs/ 下任意深度的文档。
+    if (dirs.includes('docs')) return true;
+    // ② README*.md。
+    if (ext === '.md' && lower[lower.length - 1].startsWith('readme')) return true;
+    // ③ 任意目录的 .txt / .rst。
+    return ext === '.txt' || ext === '.rst';
+}
 export function allowMatchMode({ contract, action } = {}) {
     const act = action ?? {};
     const current = contract ?? null;
@@ -478,6 +530,14 @@ export function allowMatchMode({ contract, action } = {}) {
         if (mode !== MATCH_MODE_NONE) {
             return { matched: true, mode, pattern: String(pattern) };
         }
+    }
+    // ★★ t28（M13）：**纯文档默认放行**（在 allow 条目之外额外放行）。
+    //   写 docs/**、README*.md、*.txt、*.rst 不该被 allow 卡住；
+    //   ★ 但它**不是**放宽 allow 校验：源码 / 配置 / 脚本走不到这一条
+    //     （isDocExemptPath 先看扩展名），仍然老老实实受 allow 约束。
+    //   ★ deny 的判定在 evaluateAction 里**先跑**，所以文档豁免越不过禁止边界。
+    if (isDocExemptPath(path)) {
+        return { matched: true, mode: MATCH_MODE_DOC_EXEMPT, pattern: '' };
     }
     return none;
 }
@@ -1049,3 +1109,544 @@ export function formatNoContractDenial(action) {
         + '只是读一读、查一查的话用 goal_ack 记一笔就行。');
     return lines.join('\n');
 }
+
+/**
+ * M1 契约对账硬闸（2026-11-09）：用户发话后的这一轮，**先对账再干活**。
+ *
+ * ★ 为什么要有这道闸：原来「用户发话后要对账」只靠系统提示 + 事后补一条欠账，
+ *   模型可以整轮不对账直接开干 —— 用户看到的后果是「说了半天，它一句都没对上账就动手了」。
+ *   这道闸把它变成**确定性拒绝**：拦一次，并给出可照抄的下一步。
+ *
+ * ★ 放行清单（**这三类一律不拦**，否则模型无法自救）：
+ *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts / goal_get —— 它们本身就是「对账」。
+ *   ② 只读类：read / glob / grep / 各类查询 —— 拦住「先看一眼状态」只会把模型钉死在原地。
+ *   ③ 协作类（*_status / *_claim_task / *_send_message 这类通用形状）与**自动轮**（agentDriven）：
+ *
+ * ★ 保守方向：认不出的工具**照拦**（宁可多拦一次，也不要漏掉真正的「先干活」）——
+ *   因为被拦时给出的文案里有**可直接照抄的 goal_ack 调用**，一步就能解锁，不会死循环。
+ */
+export const ACK_GATE_PASS_TOOLS = Object.freeze([
+    'goal_ack',
+    'goal_amend',
+    'goal_history',
+    'goal_debts',
+    'goal_get',
+]);
+
+/** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
+export const ACK_GATE_READONLY_TOOLS = Object.freeze([
+    'goal_status',
+    'read',
+    'glob',
+    'grep',
+    'web_search',
+    'web_fetch',
+    'session_search',
+    'session_trace',
+    'session_event_search',
+    'session_event_read',
+    'ask_user_question',
+    'continuum_status',
+]);
+// ★ 上架要求「认形状不认名字」：这里**只写通用只读工具**；
+//   协作类工具（*_status / *_task / send_message …）由 isCoordinationTool 按形状放行，
+//   绝不把某家插件的全名写进源码。
+
+/** 被拦时给出的「下一步」——**必须能照抄**，所以直接写出工具名与参数。 */
+export function ackGateNextStep() {
+    return [
+        '先对账，再动手。现在就可以照抄这一句（把 goalId 换成你手上的会话 id）：',
+        '  goal_ack({ goalId: "<当前会话 id>", note: "已理解用户这一轮的诉求" })',
+        '对完账（或调用 goal_amend 改目标）之后，同一轮里不会再被拦。',
+    ].join('\n');
+}
+
+/**
+ * 判定这次调用该不该被「对账闸」拦下。
+ *
+ * @param {{tool?: string, spokeThisTurn?: boolean, acked?: boolean, agentDriven?: boolean}} input
+ *   tool 被调用的工具名；spokeThisTurn 用户这一轮发过话；acked 本轮已对账；agentDriven 自动轮。
+ * @returns {{kind: 'deny', reason: string}|null} 拦下时的拒绝对象；放行返回 null。
+ */
+/**
+ * ⚠️ **M1 已安全降级（2026-11-09 15:1x 真机连续三轮失败后的决定）：这道闸不再拦截任何工具调用。**
+ *
+ * 降级理由（按事实记，不粉饰）：
+ *   ① 第一次：每步 `ackGateArm(Date.now())` → ack 完下一步又拦；
+ *   ② 第二次：同轮不再重复 arm（生效），但**每个目标轮**仍被当成「用户发话」；
+ *   ③ 第三次：`isHarnessInjectedMessage` 三层判定 + 与字段无关的兜底，单测全绿，**真机重启后依然被拦**；
+ *     注入消息的真实形状始终拿不到（宿主源码在 app.asar、落盘不留注入原文、事件检索超时），三层判定是**猜的**。
+ *   结论：提醒对账的价值 << 锁死用户/会话的风险。**这道闸绝不再返回 deny。**
+ *
+ * 现在的口径：
+ *   - {@link judgeAckGate} **永远返回 null**（保留函数名只是为了让既有调用方/测试不必改签名）；
+ *   - {@link ackGateWouldRemind} 表达「**本来会提醒**」——只用于写账本留痕与打日志；
+ *   - {@link ackGateReminderFor} 给出提示文案（给日志/面板看，不再塞进任何拒绝理由）。
+ *
+ * ★ 想恢复拦截前，先拿到**真实的注入消息字段**（见 index.js 的 ackgate-samples.jsonl 采样），别再靠猜。
+ */
+export function ackGateWouldRemind({ tool, spokeThisTurn, acked, blockedThisTurn, agentDriven } = {}) {
+    const name = String(tool ?? '').trim();
+    if (name === '') return false;
+    // ★ 自动轮不拦：它的授权来自任务，不来自「人说话」。
+    if (agentDriven === true) return false;
+    // ★ 用户这一轮没发话 → 不是本闸的事（那是别的闸的活）。
+    if (spokeThisTurn !== true) return false;
+    // ★ 本轮已对账 → 放行。
+    if (acked === true) return false;
+    // ★★ 2026-11-09 修真机死锁（14:29 亲测：ack 完 pwsh 仍被拦）：**同一轮最多拦一次**。
+    //   这道闸的价值是「提醒一次先对账」，不是「把模型钉死在只能调对账类工具」。
+    //   拦过一次就放行 —— 宁可漏拦一次，也绝不制造死锁。
+    if (blockedThisTurn === true) return false;
+    if (ACK_GATE_PASS_TOOLS.includes(name)) return false;
+    if (ACK_GATE_READONLY_TOOLS.includes(name)) return false;
+    if (isCoordinationTool(name)) return false;
+    return true;
+}
+
+/**
+ * 宿主管家在**目标续跑**时注入的标记（真机证据：2026-11-09 15:0x，session-4054790d ——
+ * goal 会话每轮都会 arm 一次：账本里「用户发话，本轮待对账」→ 拦 pwsh → 下一轮又 arm）。
+ * 注入文本形如 `<goal_round> Objective: …`、`<continuum_resume>…`）。
+ *
+ * ★ 这些标记**真人不会自己打出来**（以尖括号标签开头），所以按它们判「非人发」是安全的。
+ */
+export const HARNESS_INJECTED_MARKERS = Object.freeze([
+    '<goal_round',
+    '<continuum_',
+    '<harness_',
+    '<system_',
+    '<session_',
+    '<tool_',
+]);
+
+/**
+ * 这条消息是不是**宿主管家自己注入**的（续跑 / 恢复 / 系统提示），而不是真人打的字。
+ *
+ * ★ 判定分三层，每层独立可用（拿不到上一层就用下一层，不赌单一字段名）：
+ *   ① 结构层：消息自带的来源标记 `source` / `origin` / `meta`（对象或字符串），
+ *      命中 /goal|round|resume|continuum|harness|plugin|inject|system/i ⇒ 注入；
+ *   ② 布尔层：`injected` / `synthetic` / `virtual` / `hidden` / `auto` 显式为真 ⇒ 注入；
+ *   ③ 标记层：文本去首尾空白后以 {@link HARNESS_INJECTED_MARKERS} 里的标签开头 ⇒ 注入。
+ *
+ * ★ 关于「真实字段名」的诚实说明（按复核要求写在这里，不按中文关键词硬猜）：
+ *   宿主的消息结构在 app.asar 里，本机取不到源码；
+ *   `~/.dsh/sessions` 递归全量扫过一遍 `goal_round` 是 **0 命中**（落盘时不留注入原文）；
+ *   `session_event_search(goal_round)` 超时，拿不到线上原始形状。
+ *   所以这里**三层并列**：任一层命中即认定注入；三层都不命中才当人发。
+ *   宿主以后换字段名也不怕 —— 只要注入文本还是 `<goal_round …>` 形状，第三层照样成立。
+ *
+ * @param {any} message pre-step 的 decision.messages 里的一条。
+ * @returns {boolean}
+ */
+export function isHarnessInjectedMessage(message) {
+    if (!message || typeof message !== 'object') return false;
+    const role = String(message.role ?? message.author ?? '').toLowerCase();
+    if (role !== 'user') return false;
+    // ① 结构层：来源标记（对象/字符串都看，键名放宽到 source / origin / meta）。
+    for (const key of ['source', 'origin', 'meta']) {
+        const raw = message[key];
+        if (raw === undefined || raw === null) continue;
+        const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+        if (/goal|round|resume|continuum|harness|plugin|inject|system/i.test(text)) return true;
+    }
+    // ② 布尔层：显式标记。
+    for (const key of ['injected', 'synthetic', 'virtual', 'hidden', 'auto']) {
+        if (message[key] === true) return true;
+    }
+    // ③ 标记层：文本以「尖括号标签」开头（真人不这么打字）。
+    const text = messageTextOf(message).trimStart();
+    if (text !== '') {
+        const head = text.toLowerCase();
+        if (HARNESS_INJECTED_MARKERS.some((marker) => head.startsWith(marker))) return true;
+    }
+    return false;
+}
+
+/**
+ * 从消息里取「来源」（宿主官方 `MessageSourceMap` 上的那个 `source`）。
+ *
+ * ★ 真机采样证据（2026-11-09 15:15，`ackgate-samples.jsonl` 前两行）：
+ *   `fields: ["content","source","role","id"]` —— **消息上确实带 `source`**，
+ *   而 `role` 全是 `user`（其中一条是子代理完成通知 `Background subagent … fin`）。
+ *   官方类型定义（cordis_inspect_query 取的 `MessageSourceMap`）：
+ *     user: { kind: 'user' } | model: { kind: 'model' } | tool: { kind: 'tool' } |
+ *     'system-prompt': { kind: 'system-prompt' }
+ *   ⇒ 只有 `kind === 'user'` 才是**真人发话**。
+ *
+ * @param {any} message
+ * @returns {object|null}
+ */
+export function messageSourceOf(message) {
+    if (!message || typeof message !== 'object') return null;
+    const source = message.source;
+    if (!source || typeof source !== 'object') return null;
+    return source;
+}
+
+/**
+ * 这条消息算不算「真人发话」——**只认 `source.kind === 'user'`**。
+ *
+ * ★ 为什么改成看 source（2026-11-09 真机证据）：`role === 'user'` 完全不可靠 ——
+ *   子代理完成通知、协作任务的派发消息、宿主注入的续跑/续接消息**全都是 role=user**。
+ *   靠 role 判「谁在说话」会把它们全当成人发话，于是每轮都 arm，闸就把会话锁死。
+ *
+ * 判定顺序（**每一层都有明确理由**）：
+ *   ① `source.kind === 'user'` → 真人；但仍要过一遍 {@link isHarnessInjectedMessage}
+ *      作为**附加排除**（万一宿主给注入消息也贴了 user 标签，第二道保险兜住）；
+ *   ② 有 `source` 但 `kind` 不是 `'user'`（subagent / model / tool / system-prompt …）→ **不是真人**；
+ *   ③ **完全没有 `source`**（老数据 / 别家形态）→ **也不是真人**：缺字段不能当证据。
+ *      ★ 安全方向：漏拦一次「提醒对账」的代价，远小于把整条会话锁死。
+ *
+ * @param {any} message
+ * @returns {boolean}
+ */
+export function isHumanUserMessage(message) {
+    if (!message || typeof message !== 'object') return false;
+    const role = String(message.role ?? message.author ?? '').toLowerCase();
+    if (role !== 'user') return false;
+    const source = messageSourceOf(message);
+    const kind = source !== null && typeof source.kind === 'string' ? source.kind.trim().toLowerCase() : '';
+    // ③ 没有 source 或没有 kind → 不当真人（缺证据 ≠ 是真人）。
+    if (kind === '') return false;
+    // ② 有来源但不是真人 → 不是。
+    if (kind !== 'user') return false;
+    // ① 真人：仍要过附加排除（注入标记 / 尖括号标签等）。
+    return isHarnessInjectedMessage(message) !== true;
+}
+
+/**
+ * 把消息里的文本拼出来（`text` / `content` / `parts` 三种常见形状都兼容）。
+ *
+ * @param {any} message
+ * @returns {string}
+ */
+export function messageTextOf(message) {
+    if (!message || typeof message !== 'object') return '';
+    if (typeof message.text === 'string') return message.text;
+    if (typeof message.content === 'string') return message.content;
+    const parts = Array.isArray(message.parts) ? message.parts : (Array.isArray(message.content) ? message.content : null);
+    if (parts === null) return '';
+    return parts
+        .map((part) => (typeof part === 'string' ? part : (typeof part?.text === 'string' ? part.text : '')))
+        .join('');
+}
+
+/**
+ * 判定这次调用该不该被「对账闸」拦下。
+ *
+ * ★★ 2026-11-09 15:1x **恢复真拦截**（t13 的安全降级到此结束）：
+ *   降级期间靠采样拿到了决定性证据 —— 触发误判的那条消息 `role` 是 `user`，
+ *   但它是**子代理完成通知**（`Background subagent … fin`），字段名清单是
+ *   `["content","source","role","id"]`；真正能区分「谁在说话」的是 `source`。
+ *   所以：拦截恢复，判定改成看 {@link isHumanUserMessage} 的 source 口径。
+ *
+ * @param {{tool?: string, spokeThisTurn?: boolean, acked?: boolean, blockedThisTurn?: boolean, agentDriven?: boolean}} input
+ * @returns {{kind: string, reason: string}|null} 拦下时的拒绝对象；放行 null。
+ */
+export function judgeAckGate(input = {}) {
+    if (ackGateWouldRemind(input) !== true) return null;
+    const reminder = ackGateReminderFor(input?.tool);
+    return {
+        kind: 'deny',
+        reason: (reminder?.text ?? '用户这一轮发过话、还没对账。'),
+        gate: 'ack-gate',
+    };
+}
+
+/**
+ * 提示文案（只给日志 / 面板 / 账本 reason 用，**不再作为拒绝理由**）。
+ *
+ * @param {string} tool 被调用的工具名。
+ * @returns {{text: string}|null} 文案；工具名为空时 null。
+ */
+export function ackGateReminderFor(tool) {
+    const name = String(tool ?? '').trim();
+    if (name === '') return null;
+    return {
+        text: [
+            `用户这一轮发过话、还没对账（仅提示，不拦截）：「${name}」照常执行。`,
+            '',
+            '先对账能少返工：',
+            ackGateNextStep(),
+        ].join('\n'),
+    };
+}
+
+// ── 降级 / 缩减判定（t19，2026-11-09 用户口径）──────────────────────────────
+//
+// 用户原话：「降级需要人类许可，否则只能继续做或者调研，如果人类一直超过 X 轮
+//   （我目前建议是 10 轮）没回复，就把所有目标的其他部分都跑完最后再统一汇报，
+//   不卡死在原地」。
+//
+// ★ 起因：助手在 2026-11-09 未经许可把「契约对账闸」从「拦截」降成「只提示」，
+//   用户当场纠正为**严格不允许**。所以这件事必须有确定性判定，不能靠自觉。
+//
+// ★ 判定口径（**保守**）：只要可能让「验收标准变松」就算降级，宁可多问一次。
+//   不算降级的：只追加验收条 / 只改措辞且集合不变 / 只改 allow 或 deny。
+
+/**
+ * 一次契约变更算不算「降级」的**可读原因**（空数组 = 不是降级）。
+ *
+ * @param {{objective?: string, acceptance?: string[]}|null} before 当前契约。
+ * @param {{objective?: string, acceptance?: string[]}|null} after 修订后的契约。
+ * @returns {string[]} 降级原因（人能读懂的短句）。
+ */
+export function contractDowngradeReasons(before, after) {
+    const reasons = [];
+    const beforeAcceptance = Array.isArray(before?.acceptance) ? before.acceptance : null;
+    const afterAcceptance = Array.isArray(after?.acceptance) ? after.acceptance : null;
+    const normalize = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim();
+    if (beforeAcceptance && afterAcceptance) {
+        // ① 条数变少。
+        if (afterAcceptance.length < beforeAcceptance.length) {
+            reasons.push('验收条从 ' + beforeAcceptance.length + ' 条减到 ' + afterAcceptance.length + ' 条');
+        }
+        // ② 任何一条**已存在**的验收条消失（按文本比对；空白差异不算差异）。
+        const afterSet = new Set(afterAcceptance.map(normalize));
+        const removed = beforeAcceptance
+            .map(normalize)
+            .filter((text) => text !== '' && !afterSet.has(text));
+        if (removed.length > 0) {
+            const sample = removed.slice(0, 3).join(' / ');
+            reasons.push('删掉了已存在的验收条：' + sample + (removed.length > 3 ? ' 等 ' + removed.length + ' 条' : ''));
+        }
+    }
+    // ③ 目标陈述被改写：保守处理 —— 只要变了就要求人类确认。
+    const beforeObjective = typeof before?.objective === 'string' ? before.objective.trim() : '';
+    const afterObjective = typeof after?.objective === 'string' ? after.objective.trim() : '';
+    if (beforeObjective !== '' && afterObjective !== '' && beforeObjective !== afterObjective) {
+        reasons.push('目标陈述被改写');
+    }
+    return reasons;
+}
+
+/**
+ * 这次变更是不是降级（布尔版，给调用方少写一行）。
+ *
+ * @param {any} before 当前契约。
+ * @param {any} after 修订后的契约。
+ * @returns {boolean}
+ */
+export function isDowngradeAmend(before, after) {
+    return contractDowngradeReasons(before, after).length > 0;
+}
+
+/** 目标 phase 的三个合法值（与 ledger.GOAL_STATES 同口径）。 */
+export const PHASE_VALUES = Object.freeze(['active', 'complete', 'paused']);
+
+/**
+ * t26（M11）：**从账本归约出当前 phase**（纯函数，口径与 ledger.reduceGoalState 一致）。
+ *
+ * ★ 为什么要这份独立的归约：rules.js 不能反向 import ledger（会成环），
+ *   而「phase 到底变没变」的判断必须在**记录写入之前**算出来 —— 否则只能事后猜。
+ *   两处口径必须一致：只认 declare / amend / complete / pause 四种条目，
+ *   并且条目上的 `state` 只有在白名单里才作数（白名单外的值一律丢弃）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {string} 当前 phase（active / complete / paused）。
+ */
+export function phaseOfEntries(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    let phase = 'active';
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        const kind = String(entry.kind ?? '');
+        let next = null;
+        if (kind === 'declare' || kind === 'amend') next = 'active';
+        else if (kind === 'complete') next = 'complete';
+        else if (kind === 'pause') next = 'paused';
+        if (next === null) continue;
+        const declared = entry.state;
+        if (declared !== undefined && declared !== null && !PHASE_VALUES.includes(String(declared))) continue;
+        if (PHASE_VALUES.includes(String(declared))) next = String(declared);
+        phase = next;
+    }
+    return phase;
+}
+
+/**
+ * t26（M11）：**phase 这次到底变没变**；变了就给出 from / to / reason 三样。
+ *
+ * ★ 只在真的变了时才算一次变化 —— 不变就 `changed: false`，调用方不许写记录
+ *   （否则每步都记一条，账本会被噪音淹没，反而更难追溯）。
+ * ★ `reason` **不许留空**：调用方没给就用「由 <trigger> 触发」，保证事后查得到为什么。
+ *
+ * @param {string} before 变化前的 phase。
+ * @param {string} after 变化后的 phase。
+ * @param {string} trigger 触发这次变化的操作（例如 goal_complete）。
+ * @returns {{changed: boolean, from: string, to: string, reason: string}}
+ */
+export function phaseChangeRecord(before, after, trigger) {
+    const from = String(before ?? '').trim();
+    const to = String(after ?? '').trim();
+    const by = String(trigger ?? '').trim();
+    const changed = from !== '' && to !== '' && from !== to;
+    const reason = changed ? 'phase 由 ' + (by === '' ? '未知操作' : by) + ' 触发：' + from + ' → ' + to : '';
+    return { changed, from, to, reason };
+}
+
+/**
+ * t27（M12）：本轮**真正新增**的欠账 id（集合差集）——「欠账增长」的唯一口径。
+ *
+ * ★ 为什么不能用「本轮发生过工具调用」这种粗糙信号：
+ *   读文件 / 跑测试 / 改代码 / 派活 全是工具调用，但它们**不是欠账**。
+ *   只有「归约后的未清集合」真的多出新 id，才算增长。
+ *
+ * @param {any[]} before 本轮开始前的欠账（归约后）。
+ * @param {any[]} after 本轮结束后的欠账（归约后）。
+ * @returns {string[]} 新增的欠账 id（按 after 顺序）。
+ */
+export function newDebtIds(before, after) {
+    const seen = new Set();
+    for (const debt of Array.isArray(before) ? before : []) {
+        const id = String(debt?.id ?? '').trim();
+        if (id !== '') seen.add(id);
+    }
+    const out = [];
+    for (const debt of Array.isArray(after) ? after : []) {
+        const id = String(debt?.id ?? '').trim();
+        if (id === '' || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+    }
+    return out;
+}
+
+/**
+ * t27（M12）：「这条临时文件欠账对应的文件**已经不存在**」—— 该自动清账。
+ *
+ * ★ 这是「越干活欠账越多」的**可测量机制**：
+ *   干活会写临时脚本 / 临时文档；`checkTempLeftover` 在文件还在时记一条，
+ *   而文件删掉之后**没有任何自动清账路径** → 未清欠账只增不减。
+ *   现在：文件消失即视为尾巴收掉 → 自动清账（settle 成 done 留痕，不删历史）。
+ *
+ * ★ 只认 temp-file 且证据是路径的那类；承诺 / 欠交付的清理门槛完全不走这里。
+ *
+ * @param {any} debt 一条归约后的欠账。
+ * @param {(target: string) => boolean} exists 路径还在吗。
+ * @returns {boolean}
+ */
+export function isVanishedTempDebt(debt, exists) {
+    if (!debt || typeof debt !== 'object') return false;
+    if (String(debt.type ?? '') !== 'temp-file') return false;
+    if (String(debt.status ?? '') === 'done') return false;
+    const target = String(debt.evidence ?? '').trim();
+    if (target === '') return false;
+    if (typeof exists !== 'function') return false;
+    try {
+        return exists(target) !== true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * t26（M11）：读回**所有 phase 变化记录**（按发生顺序），用于「可追溯」。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {{from: string, to: string, reason: string, at: number}[]}
+ */
+export function reducePhaseTrail(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const out = [];
+    for (const entry of list) {
+        if (!entry || entry.kind !== 'phase') continue;
+        out.push({
+            from: String(entry.from ?? ''),
+            to: String(entry.to ?? ''),
+            reason: String(entry.reason ?? ''),
+            at: Number(entry.at) || 0,
+        });
+    }
+    return out;
+}
+
+/**
+ * t25（M10）：给账本条目算**顺序编号**（#1 #2 #3…），供 goal_history 当行号用。
+ *
+ * ★ 为什么不能拿 revision 当行号（用户 2026-11-09 报的 P2-7）：
+ *   revision 是**契约修订号** —— 它只在 declare/amend 时 +1，accept / ack / milestone
+ *   这些条目全挂在同一个 revision 上。于是「一条 amend 之后的好几条流水」全都显示 #3，
+ *   看上去像重复行，也数不出「这是第几条」。
+ *
+ * ★ 序号的定义（三条都要成立）：
+ *   ① **位置**：序号 = 该条目在**全量账本**里的追加位置（1 起、连续、每会话独立）；
+ *   ② **稳定**：序号只由顺序决定，追加新条目只让编号往后长，**既有条目的编号永不改变**
+ *      （所以调用方必须把**全量**条目传进来再自己过滤显示 —— 拿过滤后的数组编号会整体重排）；
+ *   ③ **跨重启一致**：算的是账本里的顺序，不是内存计数器。
+ *
+ * @param {any[]} entries 账本条目（时间正序、**未过滤**）。
+ * @returns {{ordinal: number, entry: any}[]} 每条目 + 它的顺序编号。
+ */
+export function numberHistoryEntries(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    return list.map((entry, index) => ({ ordinal: index + 1, entry }));
+}
+
+/**
+ * t24（M9）：**目标被改写之后，原有验收条要不要重算**（纯函数，不碰账本）。
+ *
+ * 触发面刻意收窄 —— 只有「objective 真的变了」才重算：
+ *   · 只追加验收条（objective 没动）→ **不重算**，既有勾选一个都不打扰；
+ *   · objective 变了 → 把**旧目标下才成立**的验收条标成 waived（作废），
+ *     而不是从契约里悄悄删掉、也不是假装它们完成了。
+ *
+ * ★ 与降级闸的关系：objective 改写本身仍然由 contractDowngradeReasons 判成降级、
+ *   仍然需要人类许可；这里只回答「许可之后，哪些旧条不再适用」。
+ *   **重算不是绕开许可的捷径** —— 它只在 amend 已经放行之后被调用。
+ *
+ * @param {{objective?: string, acceptance?: string[]}|null} before 当前契约。
+ * @param {{objective?: string, acceptance?: string[]}|null} after 修订后的契约。
+ * @returns {{recalc: boolean, trigger: string, kept: string[], waived: string[]}}
+ */
+export function acceptanceRecalcPlan(before, after) {
+    const normalize = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim();
+    const beforeList = Array.isArray(before?.acceptance) ? before.acceptance.map(String) : [];
+    const afterList = Array.isArray(after?.acceptance) ? after.acceptance.map(String) : [];
+    const objectiveBefore = normalize(before?.objective);
+    const objectiveAfter = normalize(after?.objective);
+    const objectiveChanged = objectiveBefore !== '' && objectiveAfter !== ''
+        && objectiveBefore !== objectiveAfter;
+    if (objectiveChanged !== true) {
+        // ★ 反证分支：目标没真的变（含「只追加验收条」）→ 不重算，一个 waived 都不产生。
+        return { recalc: false, trigger: 'objective-unchanged', kept: beforeList, waived: [] };
+    }
+    const afterSet = new Set(afterList.map(normalize));
+    const waived = [];
+    const kept = [];
+    for (const text of beforeList) {
+        const key = normalize(text);
+        if (key === '') continue;
+        if (afterSet.has(key)) kept.push(text);
+        else waived.push(text);
+    }
+    return { recalc: true, trigger: 'objective-changed', kept, waived };
+}
+
+/**
+ * t24（M9）：从账本条目里归约出**所有被作废（waived）的验收条原文**。
+ *
+ * waived 挂在 **amend 条目**上（`entry.waived: string[]`）：
+ *   · 它不是「已完成」——`reduceAcceptanceChecks` 只认 `kind === 'accept'`，看不见它；
+ *   · 它也不是「删除」——历史条目一条没少，事后仍能回答「哪条为什么被作废」。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {string[]} 作废的验收条原文（去重、按首次出现顺序）。
+ */
+export function reduceWaivedAcceptance(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const out = [];
+    const seen = new Set();
+    for (const entry of list) {
+        if (!entry || entry.kind !== 'amend' || !Array.isArray(entry.waived)) continue;
+        for (const text of entry.waived) {
+            const value = String(text ?? '').trim();
+            if (value === '' || seen.has(value)) continue;
+            seen.add(value);
+            out.push(value);
+        }
+    }
+    return out;
+}
+

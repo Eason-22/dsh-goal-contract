@@ -1895,17 +1895,59 @@ export function createStateRouteHandler({
             res.end(JSON.stringify({ ok: false, error: 'session-not-current' }));
             return true;
         }
+        // ★★ 2026-11-09 修「勾选写回不生效」（刷新后又变回未勾）：
+        //   **服务端按契约取 text，不采信客户端传来的 text**。
+        //
+        //   以前直接把 body.text 写进账本 —— 而读侧归约（reduceAcceptanceChecks）
+        //   要求 `accept.text` 与**当前契约**的 acceptance[index] **逐字一致**
+        //   （P0-3a 定的判据，防「amend 之后旧 ✅ 凭空长回来」）。
+        //   客户端传的是它自己渲染那一刻手里的文本：可能差一个空格 / 一个标点，
+        //   也可能是 amend 之前的旧版本 → 记录写进去了，却永远归约不成「已勾选」，
+        //   刷新后又变回未勾（用户在面板上看到的就是「勾选更新不了」）。
+        //   现在：账本里的当前契约是**唯一真相**；客户端那个 text 只记日志，不采信。
+        let entry = null;
         try {
-            const entry = await ledger.append({
+            const contract = await ledger.read(sessionId);
+            const contractAcceptance = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
+            const zeroIndex = Math.floor(index);
+            if (zeroIndex >= contractAcceptance.length) {
+                res.statusCode = 400;
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: 'acceptance-index-out-of-range',
+                    message: `验收项序号越界：这份契约只有 ${contractAcceptance.length} 条验收条件`
+                        + `（请求的是第 ${zeroIndex + 1} 条）`,
+                }));
+                return true;
+            }
+            const contractText = String(contractAcceptance[zeroIndex] ?? '');
+            if (contractText === '') {
+                res.statusCode = 400;
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: 'acceptance-text-empty',
+                    message: `第 ${zeroIndex + 1} 条验收条件在契约里是空的，勾不了`,
+                }));
+                return true;
+            }
+            if (typeof body?.text === 'string' && body.text !== contractText) {
+                logger?.debug?.(
+                    '[dsh-goal-guard] 勾选写回：客户端 text 与契约原文不一致（服务端不采信客户端）'
+                    + `｜契约=${JSON.stringify(contractText)}｜客户端=${JSON.stringify(body.text)}`,
+                );
+            }
+            entry = await ledger.append({
                 kind: 'accept',
                 goalId: sessionId,
                 revision: await ledger.currentRevision(sessionId),
                 reason: body?.checked === true ? '勾选了一个验收条件' : '取消勾选了一个验收条件',
                 by: 'user',
                 accept: {
-                    index: Math.floor(index),
+                    index: zeroIndex,
                     checked: body?.checked === true,
-                    text: typeof body?.text === 'string' ? body.text : '',
+                    // ★ 写**契约原文**：这样 reduceAcceptanceChecks(entries, 当前契约)
+                    //   才能把这一条归约成 checked=true（写客户端的文本就不一定对得上）。
+                    text: contractText,
                 },
             });
             res.statusCode = 200;
