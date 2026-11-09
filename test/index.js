@@ -89,6 +89,7 @@ import './phase-trace.test.mjs';
 import './debt-growth.test.mjs';
 import './docs-exempt.test.mjs';
 import './collectors.test.mjs';
+import './member-tools.test.mjs';
 import './acceptance-write.test.mjs';
 // A5：证据命令的 cwd 必须优先取会话工作区（真机上拿到的是 .dsh/profiles/desktop）。
 import './accept-evidence-cwd.test.mjs';

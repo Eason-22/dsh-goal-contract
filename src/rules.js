@@ -1650,3 +1650,48 @@ export function reduceWaivedAcceptance(entries) {
     return out;
 }
 
+
+
+/** 对账类工具的**名字**（拿不到它就说不清「契约仍然准确」）。 */
+export const ACK_TOOL_NAMES = Object.freeze(['goal_ack']);
+
+/** 清账类工具的**名字**（拿不到它就清不掉欠账）。 */
+export const SETTLE_TOOL_NAMES = Object.freeze(['goal_settle']);
+
+/**
+ * t31（C1）：这个调用方**能不能拿到**这些目标工具（口径照抄 {@link canDeclareGoalTools}）。
+ *
+ * ★ 为什么需要它（真机缺陷 C1）：只读成员（如 verifier）的工具白名单里**没有**
+ *   `goal_ack` / `goal_settle`，而插件每轮仍注入「不改就 goal_ack」「做完了调 goal_settle 清掉」——
+ *   它永远做不到，于是背一条清不掉的尾巴，两个成员还会互相喂。
+ *   所以注入这类指引之前必须先问一句：**你拿得到那个工具吗？**
+ *
+ * ★ 取值口径（与 canDeclareGoalTools **完全一致**，别写第二套）：
+ *   - **明确拿不到**（`get(name)` 返回 undefined / null）→ **做不到** → 不注入该指引；
+ *   - **查不到这个信息**（没有 tools 服务 / 没有 agent / get 抛错）→ 按**能做到**
+ *     → 照旧注入（宁可多提醒一句，也不要因为探测失败就静默少提醒）。
+ *
+ * @param {any} toolsService 宿主的 tools 服务（拿不到就按「查不到」处理）。
+ * @param {any} execution 宿主给的执行上下文（里面有 agent）。
+ * @param {string[]} toolNames 需要的工具名（**全都**拿得到才算 true；空数组 = true）。
+ * @returns {boolean}
+ */
+export function canUseGoalTools(toolsService, execution, toolNames = []) {
+    try {
+        if (!toolsService || typeof toolsService.get !== 'function') return true;
+        const agent = execution?.agent ?? null;
+        if (!agent) return true;
+        const names = Array.isArray(toolNames)
+            ? toolNames.filter((item) => typeof item === 'string' && item.trim() !== '')
+            : [];
+        if (names.length === 0) return true;
+        for (const name of names) {
+            const found = toolsService.get(name, agent);
+            // 明确拿不到（undefined / null）→ 他做不到；其它情况（查不到 / 抛错）→ 假设能做到。
+            if (found === undefined || found === null) return false;
+        }
+        return true;
+    } catch {
+        return true;
+    }
+}

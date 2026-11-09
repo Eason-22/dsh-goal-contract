@@ -36,6 +36,8 @@ reducePhaseTrail,
 } from './ledger.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
 import { readLastTurnAssistantText, textOfAssistantData } from './sessionlog.js';
+// ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
+import { canUseGoalTools, ACK_TOOL_NAMES, SETTLE_TOOL_NAMES } from './rules.js';
 // ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
 import { detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction } from './stuck.js';
 import {
@@ -3176,9 +3178,16 @@ const stuckFiredIn = new Map();
                             }
                         }
                         if (isUserTurn) {
+                            // ★★ t31（C1）：**拿不到 goal_ack 的成员不该被要求对账** ——
+                            //   它做不了这件事，注入只会让它背一条永远清不掉的尾巴（还会两个成员互相喂）。
+                            //   ★ 口径与 canDeclareGoalTools 一致：查不到 / 抛错 → 照旧注入（宁可多提醒）。
+                            const ackToolExec = { agent: payload?.agent ?? null };
+                            const canAckNow = canUseGoalTools(serviceOf(ctx, 'tools'), ackToolExec, ACK_TOOL_NAMES);
+                            if (isUserTurn && canAckNow) {
                             contractCheckTip = '【契约对账】这一轮用户发过话：先确认目标契约是否仍然准确 ——'
                                 + '要改就 goal_amend（带理由），不改就 goal_ack（说明为什么仍然准确）。'
                                 + '沉默即违规，且会留下一条可见欠账。';
+                            }
                         }
                     } catch (error) {
                         logger.warn?.(`[${name}] 承诺自动取证失败（本轮继续）：${error?.message ?? error}`);
@@ -3284,7 +3293,14 @@ const stuckFiredIn = new Map();
                     }
                     // ★ 上一轮的**工具失败简报**（新口径：工具失败不进账本，只点名）。
                     const toolBrief = pendingBriefs.get(sessionId) ?? '';
-                    const debtText = pending.length === 0 ? '' : buildDebtBriefing(pending);
+                    // ★★ t31（C1）：**拿不到 goal_settle 的成员不该被告知欠账清单** ——
+                    //   它清不掉，只会一直看着一条永远挂着的尾巴（这也是「互相喂」的来源）。
+                    //   ★ 口径同上：查不到 / 抛错 → 照旧注入。
+                    //   ★ 拆成两行是**故意的**：上面那行原文一个字不动（既有源码级断言认它）。
+                    const debtTextAll = pending.length === 0 ? '' : buildDebtBriefing(pending);
+                    const settleToolExec = { agent: payload?.agent ?? null };
+                    const canSettleNow = canUseGoalTools(serviceOf(ctx, 'tools'), settleToolExec, SETTLE_TOOL_NAMES);
+                    const debtText = canSettleNow ? debtTextAll : '';
                     // ★ 四样都没有 → **什么都不做**（不消耗额度，也不动指纹）。
                     if (toolBrief === '' && debtText === '' && contractCheckTip === '' && stuckTip === '') return decision;
                     // ★ 轮次分桶（方案 C）：先算出来再拼 —— 别直接写进数组字面量，
