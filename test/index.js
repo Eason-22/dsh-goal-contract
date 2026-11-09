@@ -55,6 +55,9 @@ import './reminder.test.mjs';
 import './action-trace.test.mjs';
 // 「同一动作反复重试」判据（第⑩条第二种）：拿真实账本数据当回归样本。
 import './repetition.test.mjs';
+// P0-1 / P0-2 的验收测试（欠账带 id、临时文件实时核对）。
+import './debt-id.test.mjs';
+import './temp-file-gone.test.mjs';
 // 上架通用性（契约第⑧条）：源码零生态名、依赖零他人插件、多端两半都在。
 import './universality.test.mjs';
 import './fallback-schema.test.mjs';

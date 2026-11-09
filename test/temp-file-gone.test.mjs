@@ -1,0 +1,144 @@
+/**
+ * P0-2 回归：**temp-file 类欠账查询时要实时核对文件是否还在**。
+ *
+ * ★ 真机事故（2026-11-07 那个会话）：
+ *   用户把 `.tmp` 下 44 个临时脚本**全部删掉**（核对两次：删前 11 个 → 删后 0 个），
+ *   但 `goal_debts(kind="temp-file")` 仍返回 40 条，措辞还是「**本会话写过的临时文件还在**」，
+ *   指向的文件全部已不存在 —— 账本在说谎，用户无法信任它。
+ *
+ * ★ 设计取舍（写进代码而不是只写在文档里）：
+ *   查询时**不自动把状态改成 settled** —— 怕 evidence 路径写错就误清掉一条真欠账。
+ *   只补一个「可清账」的标记 + 一句批量清理提示，**清不清由调用方决定**。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { buildGoalToolDefinitions } from '../src/tools.js';
+
+const SESSION = 'session-temp-file-0001';
+const EXEC = { agent: { session: { id: SESSION } } };
+
+/**
+ * 造一个内存账本。
+ *
+ * @param {any[]} debts 账本里的欠账条目。
+ * @returns {any} 账本。
+ */
+function ledgerWith(debts) {
+    return {
+        debts: async () => debts,
+        append: async () => ({}),
+        currentRevision: async () => 1,
+        allDebts: async () => debts,
+        list: async () => debts,
+    };
+}
+
+/**
+ * 造一条 temp-file 欠账（evidence 就是那个路径）。
+ *
+ * @param {string} filePath 文件路径。
+ * @param {object} patch 覆盖字段。
+ * @returns {any} 欠账。
+ */
+function tempDebt(filePath, patch = {}) {
+    return {
+        id: 'tmp-aaaa1111',
+        type: 'temp-file',
+        content: `本会话写过的临时文件还在：${filePath}`,
+        evidence: filePath,
+        status: 'open',
+        at: Date.now() - 3600_000,
+        sessionId: SESSION,
+        source: 'auto',
+        anchor: null,
+        ...patch,
+    };
+}
+
+/**
+ * 拿 goal_debts 工具。
+ *
+ * @param {any} ledger 账本。
+ * @returns {any} 工具定义。
+ */
+function debtsTool(ledger) {
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_debts');
+    assert.ok(tool, 'goal_debts 必须注册');
+    return tool;
+}
+
+test('★ P0-2：文件已删除 → 标「文件已删」并给批量清账提示', async () => {
+    const gone = path.join(os.tmpdir(), `dsh-goal-guard-gone-${process.pid}-${Date.now()}.sh`);
+    fs.rmSync(gone, { force: true }); // 确保它真的不存在
+
+    const result = await debtsTool(ledgerWith([tempDebt(gone)])).execute({}, EXEC);
+    assert.equal(result.ok, true);
+    assert.match(result.message, /文件已删/, '文件不在了就必须标出来，否则账本在说谎');
+    assert.match(result.message, /goal_settle/, '要给一句怎么清账的话（用户不知道下一步做什么）');
+});
+
+test('★ P0-2：文件仍在 → 不标「文件已删」', async () => {
+    const alive = path.join(os.tmpdir(), `dsh-goal-guard-alive-${process.pid}-${Date.now()}.sh`);
+    fs.writeFileSync(alive, 'echo hi', 'utf8');
+    try {
+        const result = await debtsTool(ledgerWith([tempDebt(alive)])).execute({}, EXEC);
+        assert.equal(result.ok, true);
+        assert.ok(!result.message.includes('文件已删'), '文件还在就不许说它删了');
+    } finally {
+        fs.rmSync(alive, { force: true });
+    }
+});
+
+test('★ P0-2：非 temp-file 类型不参与文件核对（不许误判）', async () => {
+    // 一条 promise 欠账，evidence 里恰好是个不存在的路径 —— 它不该被标「文件已删」。
+    const fake = path.join(os.tmpdir(), `dsh-goal-guard-not-a-file-${process.pid}.txt`);
+    const result = await debtsTool(
+        ledgerWith([
+            {
+                id: 'prm-bbbb2222',
+                type: 'promise',
+                content: '下次我把文档补上',
+                evidence: `原话：「下次我把文档补上」；顺便提了一句 ${fake}`,
+                status: 'open',
+                at: Date.now() - 3600_000,
+                sessionId: SESSION,
+                source: 'model',
+                anchor: null,
+            },
+        ]),
+    ).execute({}, EXEC);
+    assert.equal(result.ok, true);
+    assert.ok(!result.message.includes('文件已删'), '承诺类欠账的 evidence 不是路径，不许当文件核对');
+});
+
+test('★ P0-2：evidence 为空时不崩也不误标', async () => {
+    const result = await debtsTool(ledgerWith([tempDebt('')])).execute({}, EXEC);
+    assert.equal(result.ok, true);
+    assert.ok(!result.message.includes('文件已删'), '没有路径就没有「文件已删」这回事');
+});
+
+test('★ P0-2：混合场景 —— 一条已删、一条还在，只标已删的那条', async () => {
+    const alive = path.join(os.tmpdir(), `dsh-goal-guard-mix-alive-${process.pid}.sh`);
+    const gone = path.join(os.tmpdir(), `dsh-goal-guard-mix-gone-${process.pid}.sh`);
+    fs.writeFileSync(alive, 'echo hi', 'utf8');
+    fs.rmSync(gone, { force: true });
+    try {
+        const result = await debtsTool(
+            ledgerWith([
+                tempDebt(gone, { id: 'tmp-gone0001', content: '已删的那个' }),
+                tempDebt(alive, { id: 'tmp-alive001', content: '还在的那个' }),
+            ]),
+        ).execute({}, EXEC);
+        assert.equal(result.ok, true);
+        const goneLine = result.message.split('\n').find((line) => line.includes('已删的那个')) ?? '';
+        const aliveLine = result.message.split('\n').find((line) => line.includes('还在的那个')) ?? '';
+        assert.match(goneLine, /文件已删/, '已删的那条要标');
+        assert.ok(!aliveLine.includes('文件已删'), '还在的那条不许标');
+    } finally {
+        fs.rmSync(alive, { force: true });
+    }
+});

@@ -1,0 +1,109 @@
+/**
+ * P0-1 回归：**欠账列表必须带 id**。
+ *
+ * ★ 真机事故（2026-11-07 那个会话）：
+ *   `goal_complete` 被拒 → 提示「先把这些欠账处理掉（做完了调 goal_settle 清账，**id 见上**）」
+ *   → 但列表里**一条 id 都没有** → `goal_settle` 无从下手 → 目标永远关不掉。
+ *   同一个坑 `goal_debts` 的输出也有（人读的 message 里没有 id，只有结构化 debts[] 里有）。
+ *
+ * ★ 这个文件钉两件事：
+ *   ① 两处列表（complete 拒绝 + debts 输出）都带 `[id]`；
+ *   ② **只在 id 非空时才加前缀** —— 老账本里的记录可能没 id，不能显示成 `[]` 或 `[undefined]`。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { buildGoalToolDefinitions } from '../src/tools.js';
+
+const SESSION = 'session-debt-id-0001';
+const EXEC = { agent: { session: { id: SESSION } } };
+
+/**
+ * 造一个内存账本：端口只实现工具要用到的那几个方法。
+ *
+ * @param {any[]} debts 账本里的欠账条目。
+ * @returns {any} 账本。
+ */
+function ledgerWith(debts) {
+    return {
+        debts: async () => debts,
+        // ★ goal_complete 会先读契约（read）和阶段（state），缺一个就抛 TypeError。
+        read: async () => ({ entries: [], contract: null, acceptance: [], revision: 1 }),
+        state: async () => ({ phase: 'active', activation: 'armed', revision: 1 }),
+        append: async () => ({}),
+        currentRevision: async () => 1,
+        allDebts: async () => debts,
+        list: async () => debts,
+    };
+}
+
+/**
+ * 造一条形状正确的欠账（与 freezeEntry 落盘后的形状一致）。
+ *
+ * @param {object} patch 覆盖字段。
+ * @returns {any} 欠账。
+ */
+function debt(patch = {}) {
+    return {
+        id: 'd71-mw666d3s',
+        type: 'promise',
+        content: '下次我把那个 bug 修掉',
+        evidence: '原话：「下次我把那个 bug 修掉」',
+        status: 'open',
+        at: Date.now() - 3600_000,
+        sessionId: SESSION,
+        source: 'model',
+        anchor: null,
+        ...patch,
+    };
+}
+
+/**
+ * 拿指定名字的工具。
+ *
+ * @param {any} ledger 账本。
+ * @param {string} name 工具名。
+ * @returns {any} 工具定义。
+ */
+function toolOf(ledger, name) {
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === name);
+    assert.ok(tool, `${name} 必须注册`);
+    return tool;
+}
+
+test('★ P0-1：goal_debts 的人读 message 里每条都带 [id]', async () => {
+    const tool = toolOf(ledgerWith([debt()]), 'goal_debts');
+    const result = await tool.execute({}, EXEC);
+    assert.equal(result.ok, true);
+    assert.match(result.message, /\[d71-mw666d3s\]/, 'message 里必须出现 [id]（这是 goal_settle 要的参数）');
+});
+
+test('★ P0-1：goal_complete 被拒时，列出的每条欠账都带 [id]', async () => {
+    // 有未清欠账 → complete 一定被拒，拒绝信息里会列出这些欠账。
+    const tool = toolOf(ledgerWith([debt()]), 'goal_complete');
+    const result = await tool.execute({ reason: '活都干完了，收工' }, EXEC);
+    assert.notEqual(result.ok, true, '有未清欠账时 complete 必须被拒');
+    const text = String(result.message ?? '');
+    assert.match(text, /\[d71-mw666d3s\]/, '拒绝信息里必须给出 id，否则用户清不了账');
+});
+
+test('★ P0-1：老记录（无 id）不显示空括号', async () => {
+    const tool = toolOf(ledgerWith([debt({ id: '' })]), 'goal_debts');
+    const result = await tool.execute({}, EXEC);
+    assert.equal(result.ok, true);
+    assert.ok(!result.message.includes('[]'), '没有 id 时不许出现空括号');
+    assert.ok(!result.message.includes('[undefined]'), '没有 id 时不许出现 [undefined]');
+});
+
+test('★ P0-1：多条欠账，每条各自带自己的 id（不许串号）', async () => {
+    const tool = toolOf(
+        ledgerWith([
+            debt({ id: 'aaa-11111111', content: '第一条' }),
+            debt({ id: 'bbb-22222222', content: '第二条' }),
+        ]),
+        'goal_debts',
+    );
+    const result = await tool.execute({}, EXEC);
+    assert.match(result.message, /\[aaa-11111111\][^\n]*第一条/);
+    assert.match(result.message, /\[bbb-22222222\][^\n]*第二条/);
+});

@@ -1654,7 +1654,9 @@ export function buildGoalToolDefinitions({
         //   免得模型只知道「有欠账」却不知道该去清哪一条。
         const pendingDebts = await debts.open(goalId);
         if (pendingDebts.length > 0) {
-            const lines = pendingDebts.map((debt) => `- ${describeDebt(debt)}｜证据：${debt.evidence}`);
+            // ★ 2026-11-07 修 P0-1：**必须带 id** —— 不然用户拿不到 goal_settle 要的参数，目标永远关不掉。
+    const idTag = (debt) => (String(debt?.id ?? '') === '' ? '' : `[${debt.id}] `);
+    const lines = pendingDebts.map((debt) => `- ${idTag(debt)}${describeDebt(debt)}｜证据：${debt.evidence}`);
             // ★ 留痕（面板上查得到）：「尝试完成被拒 + 还欠哪几条」。
             //   只是拒一次却什么都不留 → 用户只看到工具返回的一句话，过会儿就忘了。
             try {
@@ -1902,6 +1904,16 @@ export function buildGoalToolDefinitions({
             sessionId: String(debt?.sessionId ?? ''),
             anchor: normalizeAnchor(debt?.anchor),
         }));
+        // ★ 2026-11-07 修 P0-2：**temp-file 类实时核对**。
+        //   原实现只存路径、查询时从不复查 —— 文件删光了账本还说「还在」，用户无法信任账本。
+        //   这里不改状态（怕路径写错就误清），只补一个 `gone` 标记供输出用。
+        for (const item of items) {
+            if (item.kind !== 'temp-file') continue;
+            const p = String(item.evidence ?? '').trim();
+            if (p === '') continue;
+            try { item.gone = !fs.existsSync(p); } catch { item.gone = false; }
+        }
+        const goneCount = items.filter((item) => item.gone === true).length;
         if (items.length === 0) {
             // ★ 账本不健康时**绝不说「没有欠账」** —— 那会把「读不到」说成「干净」。
             const message = health === 'ok'
@@ -1918,15 +1930,20 @@ export function buildGoalToolDefinitions({
                 debts: [],
             };
         }
-        const lines = items.map((item) => `- [${debtKindLabel(item.kind)}] ${item.content}｜证据：${item.evidence}`
+        // ★ 2026-11-07 修 P0-1：每条带 id（`d71-mw666d3s` 这种），否则 goal_settle 无从下手。
+    const lines = items.map((item) => `- ${item.id === '' ? '' : `[${item.id}] `}[${debtKindLabel(item.kind)}] ${item.content}｜证据：${item.evidence}`
             + `｜产生于 ${formatMoment(item.createdAt)}｜状态 ${item.status}`
+        + (item.gone === true ? '｜**文件已删**（这条可以清账了）' : '')
             + (anchorSummary(item.anchor) === ''
                 ? ''
                 : `｜检索线索：${anchorSummary(item.anchor)}`));
         return {
             ok: true,
             status: 'ok',
-            message: `欠账 ${items.length} 条（范围内共 ${sorted.length} 条，会话 ${scope}）：\n${lines.join('\n')}`,
+            message: `欠账 ${items.length} 条（范围内共 ${sorted.length} 条，会话 ${scope}）：\n${lines.join('\n')}`
+            + (goneCount > 0
+                ? `\n\n其中 ${goneCount} 条**临时文件已经删掉了**，可以直接 goal_settle(id, how="done") 清掉。`
+                : ''),
             ledgerHealth: health,
             count: items.length,
             total: sorted.length,
