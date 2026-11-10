@@ -14,6 +14,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// ★★★ t64：白名单里的每个工具都要能在**真实注册表**里找到（防幽灵工具再混进来）。
+import { GOAL_TOOL_NAMES } from '../src/tools.js';
+
 import {
   ACK_GATE_PASS_TOOLS,
   ACK_GATE_READONLY_TOOLS,
@@ -95,9 +98,20 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
   }
   assert.deepEqual(
     [...ACK_GATE_PASS_TOOLS].sort(),
-    ['goal_ack', 'goal_amend', 'goal_debts', 'goal_get', 'goal_history'],
-    '★ 对账类名单就是单据里约定的这五个',
+    // ★★★ t64：删掉幽灵 `goal_get`（tools.js 从未注册过它），补上**合并闸的出口**
+    //   `goal_board_claim` 与无契约闸的出口 `goal_declare` —— 否则「照抄这一句就够」是假的：
+    //   模型按提示去调 goal_board_claim，它自己先被对账闸拦。
+    ['goal_ack', 'goal_amend', 'goal_board_claim', 'goal_debts', 'goal_declare', 'goal_history'],
+    '★ 对账类名单：既有对账动作，也含两条**自救出口**（claim / declare）',
   );
+  // ★★★ t64：白名单里**每一个**工具都必须在真实工具注册表里存在（防幽灵工具再混进来）。
+  for (const tool of ACK_GATE_PASS_TOOLS) {
+    assert.equal(
+      GOAL_TOOL_NAMES.includes(tool),
+      true,
+      `★ ${tool} 不在真实注册表 GOAL_TOOL_NAMES 里 —— 白名单不许写不存在的工具`,
+    );
+  }
 });
 
 // ── ③ 只读类永不拦 ──────────────────────────────────────────────────────

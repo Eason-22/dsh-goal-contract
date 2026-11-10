@@ -3549,34 +3549,11 @@ const stuckFiredIn = new Map();
                 }
                 // ★★ t56：记住「这个会话还活着」（看板闸只在 ≥2 个会话活跃时才启用）。
                 boardActiveSessions.set(sessionId, Date.now());
-                // ★★★ t56 看板闸（合并闸）：只在「多会话同时活动」且本会话还没 claim 时拦一次，
-                //   文案只给一条命令（`goal_board_claim`），照抄就能过。闸自身出错按放行。
-                try {
-                    const gateSession = sessionIdOf(execution);
-                    const gateTool = String(execution?.name ?? execution?.tool ?? '');
-                    // ★ 正在调工具 = 这个会话活着（pre-step 之外的第二条登记来源，避免漏记）。
-                    if (gateSession !== '') boardActiveSessions.set(gateSession, Date.now());
-                    const isWriteish = /^(write|edit)$/u.test(gateTool) || /_create_task$/u.test(gateTool);
-                    if (isWriteish && gateSession !== ''
-                        && shouldEnforceBoardGate({ activeSessions: boardActiveSessions.size })
-                        && !hasBoardClaim(gateSession)) {
-                        boardGateBlockedCount += 1;
-                        try {
-                            await ledger.append(gateSession, {
-                                kind: 'deny',
-                                at: Date.now(),
-                                reason: 'board-gate',
-                                from: gateTool,
-                                text: '看板闸：多会话同时活动且本会话未登记占用',
-                            });
-                        } catch (ledgerError) {
-                            logger.debug?.(`[${name}] 看板闸留痕失败: ${ledgerError?.message ?? ledgerError}`);
-                        }
-                        return { kind: 'deny', reason: boardGateNextStep({ tool: gateTool }) };
-                    }
-                } catch (boardGateError) {
-                    logger.debug?.(`[${name}] 看板闸判定失败（按放行）: ${boardGateError?.message ?? boardGateError}`);
-                }
+                // ★★★ t64：这里原本还有一段 pre-step 看板闸 —— 它引用了**这个作用域里不存在的
+                //   `execution`**（pre-step 拿的是 payload，没有 execution），所以永远 ReferenceError，
+                //   再被 catch 吞成「按放行」：**一条死闸**（真机账本里 reason='board-gate' 0 条即为铁证）。
+                //   活的看板闸在 pre-execute 里（带父子会话判定），这一段删掉，不留第二道。
+                //   ★ 别把它"修好"复活：两道闸并存会凭空多拦一次。
                 const toolBrief = pendingBriefs.get(sessionId) ?? '';
                     // ★★ t48：待确认区 —— 上一轮命中**但没过六道闸**的疑似承诺。
                     //   这里只做三件事：每轮 +1 岁、过期的丢掉、剩下的拼成一段注入文字。
@@ -3880,7 +3857,11 @@ const stuckFiredIn = new Map();
                     const ackTool = String(execution?.name ?? execution?.tool ?? '').trim();
                     if (ackTool === 'goal_ack') {
                         const ackSession = sessionIdOf(execution);
-                        if (ackSession !== '') userSpokeAt.set(ackSession, Date.now());
+                        // ★★★ t64（安全）：**绝不把 goal_ack 当成「用户刚发过话」的证据**。
+                        //   以前这里写 `userSpokeAt.set(ackSession, Date.now())` —— 模型只要调一次
+                        //   goal_ack，就能自己证明"用户说了话"，从而解开「改目标需要用户发话」那道闸。
+                        //   铁律：`userSpokeAt` 只能由**真实的用户输入**写入；ack 只写自己的 ackedAt
+                        //   （ackGateState 那边已经在 markAcked 里记了，这里不再重复写时间）。
                     }
                 } catch (error) {
                     logger.debug?.(`[${name}] ack 回写「用户发话」失败: ${error?.message ?? error}`);

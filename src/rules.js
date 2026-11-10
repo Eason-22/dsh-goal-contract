@@ -1130,7 +1130,11 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     'goal_amend',
     'goal_history',
     'goal_debts',
-    'goal_get',
+    // ★★★ t64：**合并闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
+    //   用户发话后对账闸 armed，模型按提示去调 goal_board_claim，它自己先被拦。
+    'goal_board_claim',
+    // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_declare。
+    'goal_declare',
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
