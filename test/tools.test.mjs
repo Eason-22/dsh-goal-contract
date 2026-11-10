@@ -2022,3 +2022,99 @@ test('★★ t76 回归：round / ack / declare 三类字段集合不变', async
     }
   }
 });
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ t77：字段契约守卫 ——「消费者读的字段，生产者必须写」
+//
+// 今天连着三个 bug 都是「一端在等，另一端从来没送」：
+//   ① 降级闸：index.js 注入了 downgradeApproved，registerGoalTools 没转发；
+//   ② 账本条目内容全空：归一化白名单没放行字段；
+//   ③ 轮次证据永远为空：消费者读 tool/ok/changed，rememberAction 一个都不写。
+// 每个半边单独测都是绿的 —— 只有把两端对起来断言才防得住。
+// ───────────────────────────────────────────────────────────────────────────
+import { readFileSync } from 'node:fs';
+
+/** 生产端（index.js 的 landActions）**确实取不到**的字段：必须写明原因，否则守卫红。 */
+const NOT_AVAILABLE_AT_PRODUCER = {
+    ok: 'rememberAction 挂在 pre-execute 上（execution 只有 name/arguments），此时还没有执行结果；要拿到需改成 post-execute 钩子或让宿主透传成败',
+    newFile: '同上：是否新建文件要看 write 的结果；需 post-execute 或读文件系统比对',
+    testReadingChanged: '同上：测试读数变化要看本次命令输出；需 post-execute 拿 stdout',
+};
+
+test('★★★ t77 字段契约守卫：roundEvidenceFromActions 读的每个字段，生产端要么写了、要么登记为取不到', () => {
+    const base = new URL('../src/', import.meta.url);
+    const ledgerSrc = readFileSync(new URL('ledger.js', base), 'utf8');
+    const indexSrc = readFileSync(new URL('index.js', base), 'utf8');
+
+    // ① 消费者：从 roundEvidenceFromActions 正文里正则提取 `action.<字段>`。
+    const fnStart = ledgerSrc.indexOf('export function roundEvidenceFromActions');
+    assert.ok(fnStart >= 0, '找不到 roundEvidenceFromActions（守卫要跟着它走）');
+    const fnEnd = ledgerSrc.indexOf('\n}', fnStart);
+    const fnBody = ledgerSrc.slice(fnStart, fnEnd);
+    const readFields = [...new Set([...fnBody.matchAll(/\baction[?]?\.([A-Za-z_$][\w$]*)/gu)].map((m) => m[1]))];
+    assert.ok(readFields.includes('tool'), `守卫自己要先认得出 tool（实际读到：${readFields.join(',')}）`);
+
+    // ② 生产者：landActions 里那次 append 的对象字面量。
+    const landStart = indexSrc.indexOf('const landActions');
+    assert.ok(landStart >= 0, '找不到 landActions（生产者搬家了就把守卫一起搬）');
+    const landEnd = indexSrc.indexOf('const rememberFailure', landStart);
+    const producer = indexSrc.slice(landStart, landEnd);
+
+    // ③ 逐个对：写了 → 过；没写 → 必须在 NOT_AVAILABLE_AT_PRODUCER 里有**带原因**的登记。
+    const missing = [];
+    const excused = [];
+    for (const field of readFields) {
+        // 两种写法都算「写了」：`field: value` 与简写 `field,`（即 `{ tools, }` 这种）。
+        const written = new RegExp(`(^|[{,\\s])${field}\\s*[:,]`, 'mu').test(producer);
+        if (written) continue;
+        const reason = NOT_AVAILABLE_AT_PRODUCER[field];
+        if (typeof reason === 'string' && reason.trim().length >= 10) {
+            excused.push(field);
+            continue;
+        }
+        missing.push(field);
+    }
+    assert.deepEqual(
+        missing,
+        [],
+        `★ 消费者读、生产者没写、也没登记原因的字段：${missing.join(', ')}`
+        + '（这就是「一端在等、另一端从没送」——要么补写，要么在 NOT_AVAILABLE_AT_PRODUCER 里写明为什么取不到）',
+    );
+    assert.ok(excused.length <= 3, `取不到的字段太多了（${excused.join(',')}），先确认是不是钩子挂错了位置`);
+});
+
+test('★★★ t77 真实链路：生产端形状的 action（tool+changed）经账本往返后能被认成进展证据', async () => {
+    const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+    // ★ 形状取自 index.js landActions 现在真正写的那几个字段（不含手工编造的值）。
+    await ledger.append({
+        kind: 'action',
+        goalId: 's77',
+        at: Date.now(),
+        reason: '第 2 轮动了 1 种工具调用',
+        by: 'model',
+        turn: 2,
+        tools: ['write:deadbeef'],
+        tool: 'write',
+        changed: true,
+    });
+    const entries = (await ledger.history('s77', 5)).filter((item) => item.kind === 'action');
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].tool, 'write', 'tool 必须落盘');
+    assert.equal(entries[0].changed, true, 'changed 必须落盘');
+
+    const evidence = roundLedgerNS.roundEvidenceFromActions(entries);
+    assert.ok(evidence.writes > 0, `★ 生产者写的形状必须能被消费者认成进展（实际 writes=${evidence.writes}）`);
+    assert.ok(
+        evidence.writes + evidence.edits + evidence.commandsChanged + evidence.goalWrites
+            + evidence.newFiles + evidence.testReadings > 0,
+        '★ positive 必须 > 0',
+    );
+});
+
+test('★★ t77 判定口径：write/edit→true，纯读→false，判不准→不写（不许编值）', async () => {
+    const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+    // 生产端对「判不准」的处理就是**不写这个字段**；这里断言归一化不会替它编一个。
+    await ledger.append({ kind: 'action', goalId: 's77b', at: Date.now(), tool: 'some-unknown-tool' });
+    const [entry] = await ledger.history('s77b', 5);
+    assert.equal(entry.tool, 'some-unknown-tool');
+    assert.equal(Object.hasOwn(entry, 'changed'), false, '★ 判不准时 changed 必须缺席，而不是 false');
+});

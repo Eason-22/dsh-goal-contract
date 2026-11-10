@@ -2573,7 +2573,29 @@ const stuckFiredIn = new Map();
      *   再算 sha256 前 8 位。账本要给用户看，命令里可能带路径/密钥，指纹足够判「是不是同一次调用」。
      * ★ 2026-11-07 用户拍板「先采数据」：这一版**只采集不判断**。
      */
-    const rememberAction = (sessionId, execution) => {
+    /**
+ * ★★★ t77：本轮动作的附加信息（会话 id → { lastTool, changed }）。
+ *
+ * 为什么需要：轮次判定（roundEvidenceFromActions）要读 `tool` 与 `changed`，
+ * 但 rememberAction 以前只把「工具名:指纹」塞进 Set，这两个字段一个都没落账 ——
+ * 「消费者要读、生产者不写」，证据于是永远为空（今天第三次遇到同类断线）。
+ *
+ * changed 的口径（**判不准就不写**，不许编）：
+ *   · 本轮出现过 write / edit → true
+ *   · 只出现过纯读工具        → false
+ *   · 出现过未登记的工具      → 不写（保持 null）
+ *
+ * ★ 此处**故意不写**、也确实取不到的字段：
+ *   ok / newFile / testReadingChanged —— 它们要**执行之后**才知道（成败、是否新建文件、
+ *   测试读数是否变化），而 rememberAction 挂在 pre-execute 上（execution 只有 name/arguments）。
+ *   要拿到需改成 post-execute 钩子，或让宿主把执行结果透传给 pre-execute。
+ */
+const sessionActionMeta = new Map();
+/** 有副作用的工具：出现即判「本轮有改动」。 */
+const MUTATING_TOOLS = new Set(['write', 'edit', 'notebook_edit']);
+/** 纯读工具：只出现它们 → 本轮判「没有改动」。 */
+const READ_ONLY_TOOLS = new Set(['read', 'glob', 'grep', 'list', 'web_search', 'web_fetch', 'read_image']);
+const rememberAction = (sessionId, execution) => {
         if (sessionId === '') return;
         const tool = String(execution?.name ?? execution?.tool ?? '').trim();
         if (tool === '') return;
@@ -2590,6 +2612,17 @@ const stuckFiredIn = new Map();
         const set = sessionActions.get(sessionId) ?? new Set();
         set.add(tool + ':' + digest);
         sessionActions.set(sessionId, set);
+        // ★ t77：记下「最近一次工具名」与「本轮是否改动过」（口径见 sessionActionMeta 注释）。
+        const meta = sessionActionMeta.get(sessionId) ?? { lastTool: '', changed: null };
+        meta.lastTool = tool;
+        if (MUTATING_TOOLS.has(tool)) {
+            meta.changed = true;
+        } else if (READ_ONLY_TOOLS.has(tool)) {
+            if (meta.changed !== true) meta.changed = false;
+        } else if (meta.changed !== true) {
+            meta.changed = null;
+        }
+        sessionActionMeta.set(sessionId, meta);
     };
 
     /**
@@ -2607,6 +2640,8 @@ const stuckFiredIn = new Map();
         actionLandedAt.set(sessionId, turn);
         const tools = [...set].sort();
         sessionActions.delete(sessionId);
+        const metaForLand = sessionActionMeta.get(sessionId) ?? null;
+        sessionActionMeta.delete(sessionId);
         try {
             await ledger.append({
                 goalId: sessionId,
@@ -2617,6 +2652,9 @@ const stuckFiredIn = new Map();
                 by: 'model',
                 turn,
                 tools,
+                // ★ t77：轮次判定直接读这两个（以前一个都没写 → 证据永远为空）。
+                ...(metaForLand?.lastTool ? { tool: metaForLand.lastTool } : {}),
+                ...(typeof metaForLand?.changed === 'boolean' ? { changed: metaForLand.changed } : {}),
             });
         } catch (error) {
             logger.warn?.(`[${name}] 动作轨迹落盘失败（不影响本轮）：${error?.message ?? error}`);
