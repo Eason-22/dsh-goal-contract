@@ -2218,3 +2218,85 @@ test('★★★ t78 指纹查询：多次 ack 之间指纹变没变、每次的 
   assert.equal(trail2.changed, true, '★ 契约改过 → changed=true');
   assert.equal(trail2.distinct, 2, '出现两种指纹');
 });
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ t79：轮次控制的主判据换成「声明的 intent 连续未进展」（两级：提醒 3 / 中断 5）
+//
+// 为什么换：旧判据 detectRepetition 的签名是「工具名:参数哈希」——
+// 真实干活每轮参数都不同 → 签名永不重复 → 永不触发（实测连续 6 轮卡同一件事，一次没拦）；
+// 偶尔参数真重复，又被「某轮只调一个工具」挡掉。两个方向都瞎。
+// 「同一件事」只存在于**声明的意图**里，所以数 kind=round 的连续未进展。
+// ───────────────────────────────────────────────────────────────────────────
+import * as roundStuck from '../src/stuck.js';
+import * as roundRules from '../src/rules.js';
+
+test('★★★ t79 3 条同 intent 的 no-progress → 触发提醒（不拦截）', () => {
+  const rounds = [
+    { intent: '修账本并发写', effectiveOutcome: 'no-progress' },
+    { intent: '修账本并发写', effectiveOutcome: 'no-progress' },
+    { intent: '修账本并发写', effectiveOutcome: 'no-progress' },
+  ];
+  const stall = roundStuck.judgeRoundStall(rounds);
+  assert.equal(stall.level, 'remind', '3 轮 → 只提醒');
+  assert.equal(stall.streak, 3);
+  assert.equal(stall.intent, '修账本并发写');
+  assert.equal(stall.remindAt, 3, '提醒阈值默认 3');
+  assert.equal(stall.stopAt, 5, '中断阈值默认 5');
+  const text = roundRules.roundStallReminderText(stall);
+  assert.match(text, /连续 3 轮/u);
+  assert.match(text, /换一个办法|卡点/u, '要给方向');
+  assert.equal(/⛔/u.test(text), false, '提醒级不许用中断符号');
+});
+
+test('★★★ t79 第 4 条 progressed → 清零，不再提醒', () => {
+  const rounds = [
+    { intent: '修账本并发写', effectiveOutcome: 'no-progress' },
+    { intent: '修账本并发写', effectiveOutcome: 'no-progress' },
+    { intent: '修账本并发写', effectiveOutcome: 'no-progress' },
+    { intent: '修账本并发写', effectiveOutcome: 'progressed' },
+  ];
+  const stall = roundStuck.judgeRoundStall(rounds);
+  assert.equal(stall.level, 'none', 'progressed 打断连续段');
+  assert.equal(stall.streak, 0);
+});
+
+test('★★★ t79 不同 intent 交替（A/B/A/B）→ 不误报成中断', () => {
+  const rounds = [
+    { intent: 'A', effectiveOutcome: 'no-progress' },
+    { intent: 'B', effectiveOutcome: 'no-progress' },
+    { intent: 'A', effectiveOutcome: 'no-progress' },
+    { intent: 'B', effectiveOutcome: 'no-progress' },
+  ];
+  const stall = roundStuck.judgeRoundStall(rounds);
+  assert.equal(stall.level, 'remind', '4 轮连续未进展 → 最多提醒级');
+  assert.notEqual(stall.level, 'stop', '交替 4 轮不许判中断');
+});
+test('★★★ t79 5 条连续未进展 → 中断，拒绝文案带两条可执行出口', () => {
+  const rounds = Array.from({ length: 5 }, () => ({ intent: '同一个报错反复试', effectiveOutcome: 'no-progress' }));
+  const stall = roundStuck.judgeRoundStall(rounds);
+  assert.equal(stall.level, 'stop', '5 轮 → 中断');
+  assert.equal(stall.streak, 5);
+  const text = roundRules.roundStallStopText(stall);
+  assert.match(text, /⛔/u, '中断级要有明确符号');
+  assert.match(text, /goal_round/u, '出口 1：用 goal_round 记新意图');
+  assert.match(text, /换了什么办法/u);
+  assert.match(text, /用户/u, '出口 2：向用户说明卡点');
+});
+
+test('★★ t79 阈值可配：提醒 2 / 中断 4 也成立；配反了自动抬到提醒阈值', () => {
+  const three = Array.from({ length: 3 }, () => ({ intent: 'X', effectiveOutcome: 'no-progress' }));
+  assert.equal(roundStuck.judgeRoundStall(three, { remindAt: 2, stopAt: 4 }).level, 'remind');
+  const four = Array.from({ length: 4 }, () => ({ intent: 'X', effectiveOutcome: 'no-progress' }));
+  assert.equal(roundStuck.judgeRoundStall(four, { remindAt: 2, stopAt: 4 }).level, 'stop');
+  const fixed = roundStuck.judgeRoundStall(four, { remindAt: 5, stopAt: 2 });
+  assert.equal(fixed.stopAt, 5, 'stopAt 被抬到 remindAt');
+  assert.equal(fixed.level, 'none', '4 轮 < 5，不触发');
+});
+
+test('★★ t79 旧判据停用但本体保留：detectRepetition 仍可调用', () => {
+  assert.equal(typeof roundStuck.detectRepetition, 'function', '函数本体不许删');
+  const rep = roundStuck.detectRepetition(
+    [{ turn: 1, tools: ['write:abcd'] }, { turn: 2, tools: ['write:abcd'] }, { turn: 3, tools: ['write:abcd'] }],
+    { threshold: 3, window: 10 },
+  );
+  assert.equal(typeof rep.hit, 'boolean');
+});

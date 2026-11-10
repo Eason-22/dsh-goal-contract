@@ -332,6 +332,58 @@ export function stuckInstruction(action, detail = {}) {
  * @param {{threshold?: number, window?: number}} [options]
  * @returns {{hit: boolean, signature?: string, count?: number, thinTurns?: number[]}}
  */
+/** ★★★ t79：中断阈值默认值（提醒阈值沿用 DEFAULT_STUCK_CONFIG.threshold = 3）。 */
+export const DEFAULT_STUCK_STOP_THRESHOLD = 5;
+
+/** 计入「未进展」的折算结果（核对称 suspicious 的已被折成 no-progress）。 */
+const STALL_OUTCOMES = new Set(['no-progress', 'blocked', 'failed']);
+
+/**
+ * ★★★ t79：**主判据** —— 同一 intent 连续几轮没进展。
+ *
+ * 为什么不用 detectRepetition：那个签名是「工具名:参数哈希」，真实干活每轮参数都不同 →
+ * 永不重复 → 永不触发（实测连续 6 轮卡同一件事，一次没拦）；偶尔参数真重复，
+ * 又被「某轮只调一个工具」挡掉。两个方向都瞎。
+ * 「同一件事」只存在于**声明的意图**里 —— 所以数 kind=round 的连续未进展。
+ *
+ * ★ 两级（用户明确要求，不许做成一级）：
+ *   · streak >= remindAt（默认 3） → level='remind'，**只提醒、不拦**；
+ *   · streak >= stopAt（默认 5）   → level='stop'，升级为硬性停止。
+ *   · 中间出现 progressed → 连续段被打断，自然清零。
+ *
+ * @param {Array<object>} rounds 账本里 kind=round 的条目（时间正序）。
+ * @param {{remindAt?: number, stopAt?: number}} [options] 两级阈值。
+ * @returns {{level: string, streak: number, intent: string, remindAt: number, stopAt: number}}
+ */
+export function judgeRoundStall(rounds, options = {}) {
+    const list = (Array.isArray(rounds) ? rounds : []).filter((entry) => entry && typeof entry === 'object');
+    const remindAt = Number.isInteger(Number(options.remindAt)) && Number(options.remindAt) >= 1
+        ? Number(options.remindAt)
+        : DEFAULT_STUCK_CONFIG.threshold;
+    const rawStop = Number.isInteger(Number(options.stopAt)) && Number(options.stopAt) >= 1
+        ? Number(options.stopAt)
+        : DEFAULT_STUCK_STOP_THRESHOLD;
+    const stopAt = Math.max(rawStop, remindAt);
+    let streak = 0;
+    let intent = '';
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const outcome = String(list[i]?.effectiveOutcome ?? list[i]?.outcome ?? '');
+        if (!STALL_OUTCOMES.has(outcome)) break;
+        streak += 1;
+        intent = String(list[i]?.intent ?? '');
+    }
+    let level = 'none';
+    if (streak >= stopAt) level = 'stop';
+    else if (streak >= remindAt) level = 'remind';
+    return { level, streak, intent, remindAt, stopAt };
+}
+
+/**
+ * ★★★ t79：旧的「工具签名重复」判据。
+ *
+ * ★ 自 t79 起**不再驱动拦截**（evidence 留档，函数本体保留）——
+ *   主判据已换成 judgeRoundStall（按声明的 intent 连续未进展）。
+ */
 export function detectRepetition(actions, options = {}) {
     const threshold = Number.isFinite(Number(options.threshold))
         ? Math.max(2, Math.floor(Number(options.threshold)))

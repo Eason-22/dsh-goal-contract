@@ -512,6 +512,30 @@ export function isDocExemptPath(target) {
     // ③ 任意目录的 .txt / .rst。
     return ext === '.txt' || ext === '.rst';
 }
+/**
+ * ★★★ t79：**提醒级**文案（达到提醒阈值，默认 3 轮）。
+ *
+ * ★ 只提醒、不拦 —— 用户要的是「3 轮轻提醒，继续才升级」，不许把两级做成一级。
+ */
+export function roundStallReminderText({ intent, streak, remindAt } = {}) {
+    const count = Number(streak) || Number(remindAt) || 3;
+    const what = String(intent ?? '').trim();
+    return `【轮次控制】⚠ 你已连续 ${count} 轮围绕同一件事没有进展（「${what || '（未写意图）'}」）。`
+        + '先别重复同样的做法：换一个办法，或者把卡点说清楚（卡在哪一步、报错原文、你已经排除了什么）。';
+}
+
+/**
+ * ★★★ t79：**中断级**文案（达到中断阈值，默认 5 轮）——必须带可执行出口。
+ */
+export function roundStallStopText({ intent, streak, stopAt } = {}) {
+    const count = Number(streak) || Number(stopAt) || 5;
+    const what = String(intent ?? '').trim();
+    return `⛔ 已连续 ${count} 轮围绕同一件事没有进展（「${what || '（未写意图）'}」），先停下来。\n`
+        + '两条出口，任选一条再继续：\n'
+        + '  1) 用 goal_round 记一条新意图，写清「换了什么办法」（换了方法就能继续）；\n'
+        + '  2) 把卡点说给用户：卡在哪、报错原文、你已经排除了什么。';
+}
+
 export function allowMatchMode({ contract, action } = {}) {
     const act = action ?? {};
     const current = contract ?? null;

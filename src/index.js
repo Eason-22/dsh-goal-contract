@@ -44,7 +44,10 @@ import { canUseGoalTools, ACK_TOOL_NAMES, SETTLE_TOOL_NAMES } from './rules.js';
 // ★★ t36：`detectRepetition` 以前**漏在这个导入里** —— 调用处抛 ReferenceError，
 //   又被外层 catch 吞成「本轮按未触发处理」，于是「同一动作反复做 → 强制提醒」
 //   在真机上**从未生效**（2026-11-09 日志实锤：detectRepetition is not defined）。
-import { detectRepetition, detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction } from './stuck.js';
+// ★★★ t79：主判据换成「声明的 intent 连续未进展」（两级：提醒 / 中断）。
+//   detectRepetition 保留导入仅为留档兼容（不再驱动拦截）。
+import { detectRepetition, detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction, judgeRoundStall, DEFAULT_STUCK_STOP_THRESHOLD } from './stuck.js';
+import { roundStallReminderText, roundStallStopText } from './rules.js';
 import {
     DECISION_NATIVE_GOAL_DEGRADED,
     DECISION_NATIVE_GOAL_MISMATCH,
@@ -3547,7 +3550,50 @@ const rememberAction = (sessionId, execution) => {
                     //   第 4 次才换签名 —— 工具一次都没报错，原判据完全看不见。
                     //
                     //   数据源是**账本**（不是内存），所以跨重启也成立。
+                    //
+                    // ★★★ t79：**主判据换成「声明的 intent 连续未进展」**（两级：提醒 / 中断）。
+                    //
+                    //   为什么换：旧判据的签名是「工具名:参数哈希」——真实干活每轮参数都不同 →
+                    //   签名永不重复 → 永不触发（实测连续 6 轮卡同一件事，一次没拦）；
+                    //   偶尔参数真重复，又被「某轮只调一个工具」挡掉。两个方向都瞎。
+                    //   「同一件事」只存在于**声明的意图**里 → 数 kind=round 的连续未进展。
+                    //
+                    //   ★ 两级（不许做成一级）：
+                    //     streak >= threshold（默认 3）    → 只注入一句提醒，**不拦**；
+                    //     streak >= stopThreshold（默认 5）→ 升级为硬性停止（带两条可执行出口）。
                     if (stuckTip === '' && stuckConfig.enabled !== false) {
+                        const roundEntries = (await ledger.history(sessionId, 400))
+                            .filter((entry) => String(entry?.kind ?? '') === 'round');
+                        const stall = judgeRoundStall(roundEntries, {
+                            remindAt: stuckConfig.threshold,
+                            stopAt: Number.isInteger(stuckConfig.stopThreshold)
+                                ? stuckConfig.stopThreshold
+                                : DEFAULT_STUCK_STOP_THRESHOLD,
+                        });
+                        if (stall.level !== 'none') {
+                            // 同一级 + 同一意图只触发一次（沿用旧判据的防刷屏机制）。
+                            const firedKey = `round:${stall.level}:${stall.intent}`;
+                            if ((stuckFiredIn.get(sessionId) ?? '') !== firedKey) {
+                                stuckFiredIn.set(sessionId, firedKey);
+                                stuckTip = stall.level === 'stop'
+                                    ? roundStallStopText(stall)
+                                    : roundStallReminderText(stall);
+                                await debts.add({
+                                    sessionId,
+                                    type: 'loose-end',
+                                    content: stall.level === 'stop'
+                                        ? `轮次控制中断：同一件事已连续 ${stall.streak} 轮没进展（${stall.intent}）`
+                                        : `轮次控制提醒：同一件事已连续 ${stall.streak} 轮没进展（${stall.intent}）`,
+                                    evidence: `round 账本连续未进展 ${stall.streak} 轮；意图「${stall.intent}」`,
+                                    source: 'auto',
+                                });
+                            }
+                        }
+                    }
+                    // ★★★ t79：旧判据（工具签名重复）**停用**——不再驱动拦截。
+                    //   函数本体仍保留在 stuck.js（有测试/留档），这里只把开关关掉。
+                    const LEGACY_SIGNATURE_JUDGE = false;
+                    if (LEGACY_SIGNATURE_JUDGE && stuckTip === '' && stuckConfig.enabled !== false) {
                         const recentActions = (await ledger.history(sessionId, 400))
                             .filter((entry) => String(entry?.kind ?? '') === 'action')
                             .map((entry) => ({ turn: entry?.turn, tools: entry?.tools }))

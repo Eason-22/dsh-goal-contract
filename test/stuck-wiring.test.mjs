@@ -177,40 +177,49 @@ test('★★ t36 接线完整性：stuck.js 导出的、index.js 真调用到的
     assert.equal(imported.includes('detectRepetition'), true, '★★ detectRepetition 必须在导入名单里');
 });
 
-/** 铺「同一签名连续 N 次」的账本 action 历史（真机形状：{ "<goalId>": [条目…] }）。 */
+/**
+ * ★★★ t79：铺「同一 intent 连续 N 轮没进展」的 **round** 账本历史。
+ *
+ * 原来铺的是 kind=action（工具签名判据）。t79 把主判据换成「声明的 intent 连续未进展」，
+ * 所以这里改成 round 条目（真机形状不变：{ "<goalId>": [条目…] }）。
+ * 旧判据 detectRepetition 仍保留在 stuck.js，但**不再驱动拦截**。
+ */
 function seedActions(dir, sessionId, times) {
-    const action = (turn) => ({
+    const round = (turn) => ({
         goalId: sessionId,
         revision: 0,
         at: Date.now() + turn,
-        kind: 'action',
+        kind: 'round',
         from: null,
         to: null,
-        reason: 'write → ok',
+        reason: '第 N 轮没进展',
         by: 'model',
-        turn,
-        tools: ['write'],
+        intent: '修账本并发写',
+        outcome: 'no-progress',
+        effectiveOutcome: 'no-progress',
+        suspicious: false,
     });
-    const list = Array.from({ length: times }, (_, i) => action(i + 1));
+    const list = Array.from({ length: times }, (_, i) => round(i + 1));
     fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({ [sessionId]: list }), 'utf8');
 }
 
-test('★★ t36 行为：同一动作连续 3 次 → 重复判据真的命中（注入提醒 + 记欠账）', async () => {
+test('★★ t79 行为：同一 intent 连续 3 轮没进展 → 提醒级判据真的命中（注入提醒 + 记欠账）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-rep-'));
     try {
         const sessionId = 's-rep-e2e';
         seedActions(dir, sessionId, 3);
         const { ctx, handlers } = makeCtx();
-        const service = apply(ctx, { stateDir: dir, stuck: { enabled: true, threshold: 9, action: 'research' } });
+        // ★ t79：提醒阈值 = 3（默认值），3 轮同 intent 未进展 → 只提醒、不拦。
+        const service = apply(ctx, { stateDir: dir, stuck: { enabled: true, threshold: 3, action: 'research' } });
         const pre = handlers.get('agent/pre-step');
         const out = await pre(prePayload(sessionId, 4), async () => userDecision());
         const injected = (out.messages ?? []).slice(1).map((m) => String(m?.content?.[0]?.text ?? '')).join('\n');
         assert.ok(injected.includes('【轮次控制】'),
-            '★★ 重复判据必须真的命中并注入提醒（被 catch 吞掉时这里是空的）。实际注入：' + injected.slice(0, 160));
+            '★★ 提醒级判据必须真的命中并注入提醒（被 catch 吞掉时这里是空的）。实际注入：' + injected.slice(0, 160));
         const debts = await service.debts.list(sessionId);
-        const repDebts = debts.filter((debt) => String(debt.content ?? '').includes('同一个动作'));
-        assert.equal(repDebts.length, 1, '★★ 命中时必须记一条「同一个动作重复」的欠账（不是只喊一句）');
-        assert.match(String(repDebts[0].content), /write/u, '★ 欠账里要点名是哪个签名');
+        const repDebts = debts.filter((debt) => String(debt.content ?? '').includes('轮次控制'));
+        assert.equal(repDebts.length, 1, '★★ 命中时必须记一条「轮次控制」欠账（不是只喊一句）');
+        assert.match(String(repDebts[0].content), /修账本并发写/u, '★ 欠账里要点名是哪件事（intent）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
