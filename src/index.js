@@ -117,6 +117,9 @@ import {
 // ★★ t54：把锁状态读取器注册给路由层 —— `LOCKS_ROUTE_PATH` 的分发分支在 state-route.js，
 //   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
 import { setLocksReader } from './state-route.js';
+// ★★ t56：看板闸（合并闸）—— 判定函数与文案都在 rules.js，登记表在 tools.js（同一模块实例）。
+import { boardGateNextStep, shouldEnforceBoardGate } from './rules.js';
+import { hasBoardClaim, readBoardClaims } from './tools.js';
 import {
     MATCH_MODE_SUFFIX,
     RULE_COORDINATION_ALLOWED,
@@ -2412,6 +2415,12 @@ function releaseTaskWriteLock(taskId, reason = '任务已终结') {
 /** ★★ t55：观察到的跨会话写冲突次数（只记账，不拦截）。 */
 let lockObservedCount = 0;
 
+/** ★★ t56：最近活动过的会话（看板闸的「多会话同时活动」判据；只增不减，重启即清）。 */
+const boardActiveSessions = new Map();
+
+/** ★★ t56：看板闸拦过几次（面板/用例可见，防止它静默失效）。 */
+let boardGateBlockedCount = 0;
+
 /**
  * ★★ t55：自动登记占用 —— 派活工具（名字以 `_create_task` 结尾的那个）带 `inScope` 时**不用人再记一笔**。
  *   ★ 认形状不认名字：这里写后缀 `_create_task`，不写死某家插件的全名（换生态不废）。
@@ -3538,6 +3547,36 @@ const stuckFiredIn = new Map();
                 } catch (sweepError) {
                     logger.debug?.(`[${name}] 写锁安全阀清扫失败（不影响本轮）: ${sweepError?.message ?? sweepError}`);
                 }
+                // ★★ t56：记住「这个会话还活着」（看板闸只在 ≥2 个会话活跃时才启用）。
+                boardActiveSessions.set(sessionId, Date.now());
+                // ★★★ t56 看板闸（合并闸）：只在「多会话同时活动」且本会话还没 claim 时拦一次，
+                //   文案只给一条命令（`goal_board_claim`），照抄就能过。闸自身出错按放行。
+                try {
+                    const gateSession = sessionIdOf(execution);
+                    const gateTool = String(execution?.name ?? execution?.tool ?? '');
+                    // ★ 正在调工具 = 这个会话活着（pre-step 之外的第二条登记来源，避免漏记）。
+                    if (gateSession !== '') boardActiveSessions.set(gateSession, Date.now());
+                    const isWriteish = /^(write|edit)$/u.test(gateTool) || /_create_task$/u.test(gateTool);
+                    if (isWriteish && gateSession !== ''
+                        && shouldEnforceBoardGate({ activeSessions: boardActiveSessions.size })
+                        && !hasBoardClaim(gateSession)) {
+                        boardGateBlockedCount += 1;
+                        try {
+                            await ledger.append(gateSession, {
+                                kind: 'deny',
+                                at: Date.now(),
+                                reason: 'board-gate',
+                                from: gateTool,
+                                text: '看板闸：多会话同时活动且本会话未登记占用',
+                            });
+                        } catch (ledgerError) {
+                            logger.debug?.(`[${name}] 看板闸留痕失败: ${ledgerError?.message ?? ledgerError}`);
+                        }
+                        return { kind: 'deny', reason: boardGateNextStep({ tool: gateTool }) };
+                    }
+                } catch (boardGateError) {
+                    logger.debug?.(`[${name}] 看板闸判定失败（按放行）: ${boardGateError?.message ?? boardGateError}`);
+                }
                 const toolBrief = pendingBriefs.get(sessionId) ?? '';
                     // ★★ t48：待确认区 —— 上一轮命中**但没过六道闸**的疑似承诺。
                     //   这里只做三件事：每轮 +1 岁、过期的丢掉、剩下的拼成一段注入文字。
@@ -3937,6 +3976,43 @@ const stuckFiredIn = new Map();
                                 repoRoot: lockRoot,
                                 filePath: lockPath,
                             });
+                            // ★★★ t56 看板闸（合并闸）真正生效的地方：pre-execute 里才有 execution。
+                            //   只在「多会话同时活动」且本会话还没 claim 时拦一次，
+                            //   文案只给一条命令（`goal_board_claim`），照抄就能过。出错按放行。
+                            try {
+                                const gateTool = String(execution?.name ?? execution?.tool ?? '');
+                                const isWriteish = /^(write|edit)$/u.test(gateTool) || /_create_task$/u.test(gateTool);
+                                // ★★ t56：冲突判据直接用**锁引擎的判定结果**（`lockDecision.ok === false`
+                                //   就是「别的会话正占着这个文件」），不再自己算 scope 重叠 —— 重复实现
+                                //   一套路径比较只会让两处口径漂移。没有冲突就不拦（人数本身不是理由）。
+                                // ★★ t56：拦的条件是「有人**认领过**这个占用，而你还没认领」——
+                                //   不是「有人随手写过」。原因：t55 的契约是「跨会话写同一文件只观察、
+                                //   不拒绝」，只有真的走看板登记这条线才该拦，两条契约才不打架。
+                                const claims = readBoardClaims();
+                                const claimedByOthers = claims.some((row) => String(row?.sessionId ?? '') !== lockSession);
+                                const hasConflict = lockDecision.ok === false && claimedByOthers;
+                                // ★ 正在调工具 = 这个会话活着（pre-step 之外的第二条登记来源）。
+                                if (lockSession !== '') boardActiveSessions.set(lockSession, Date.now());
+                                if (isWriteish && hasConflict && lockSession !== ''
+                                    && shouldEnforceBoardGate({ activeSessions: boardActiveSessions.size })
+                                    && !hasBoardClaim(lockSession)) {
+                                    boardGateBlockedCount += 1;
+                                    try {
+                                        await ledger.append(lockSession, {
+                                            kind: 'deny',
+                                            at: Date.now(),
+                                            reason: 'board-gate',
+                                            from: gateTool,
+                                            text: '看板闸：多会话同时活动且本会话未登记占用',
+                                        });
+                                    } catch (ledgerError) {
+                                        logger.debug?.(`[${name}] 看板闸留痕失败: ${ledgerError?.message ?? ledgerError}`);
+                                    }
+                                    return { kind: 'deny', reason: boardGateNextStep({ tool: gateTool }) };
+                                }
+                            } catch (boardGateError) {
+                                logger.debug?.(`[${name}] 看板闸判定失败（按放行）: ${boardGateError?.message ?? boardGateError}`);
+                            }
                             if (lockDecision.ok === false) {
                                 // ★★ t55：**不再拒绝**。用户拍板「锁的方案可以不用了，改用占用看板」——
                                 //   跨会话写同一文件只**记账观察**（面板与账本能看见冲突发生过），

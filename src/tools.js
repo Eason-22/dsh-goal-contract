@@ -94,6 +94,8 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_owe',
     'goal_settle',
     'goal_debts',
+    // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
+    'goal_board_claim',
 ]);
 
 /**
@@ -151,6 +153,88 @@ export function debtSummary(debt) {
 function strictObject(properties, required = []) {
     return { type: 'object', properties, required, additionalProperties: false };
 }
+
+// ── ★★ t56：占用看板（进程内登记表）───────────────────────────────────────────
+//   ★ 为什么放在 tools.js：工具处理函数在这里，闸在 index.js —— 两边 import 的是
+//     **同一个模块实例**，所以这一份 Map 就是两边共享的唯一真相。
+const boardClaims = new Map();
+
+/**
+ * ★★ t56：登记「本会话已经 claim 过占用」。
+ *
+ * @param {string} sessionId 会话。
+ * @param {string} repo 仓库。
+ * @param {string[]} scope 即将动的路径。
+ * @param {number} at 时刻。
+ * @returns {object} 登记后的条目。
+ */
+export function registerBoardClaim(sessionId, repo, scope, at = Date.now(), taskId = '') {
+    const entry = { sessionId, repo, scope: [...scope], at, taskId: String(taskId ?? '') };
+    boardClaims.set(sessionId, entry);
+    return entry;
+}
+
+/** ★★ t56：某个会话 claim 过没有（看板闸用）。 */
+export function hasBoardClaim(sessionId) {
+    return boardClaims.has(sessionId);
+}
+
+/** ★★ t56：当前全部登记（看板 / 用例 / 面板用）。 */
+export function readBoardClaims() {
+    return [...boardClaims.values()].map((entry) => ({ ...entry, scope: [...entry.scope] }));
+}
+
+/** ★★ t56：清掉一条登记（任务终结 / 会话结束时用）。 */
+export function releaseBoardClaim(sessionId) {
+    return boardClaims.delete(sessionId);
+}
+
+/**
+ * ★★ t56：`goal_board_claim` 的输出契约。
+ *
+ * ★ 本仓踩过「输出 schema 漂移把整个工具打废」的坑：这里逐字段声明，且
+ *   `additionalProperties: true`（返回值可能比声明多，宿主校验只认声明的键）。
+ */
+const BOARD_CLAIM_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            ok: { type: 'boolean' },
+            acked: { type: 'boolean' },
+            board: {
+                type: 'object',
+                properties: {
+                    occupations: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                sessionId: { type: 'string' },
+                                // ★ 契约要求 occupations 带 task（谁在改哪些文件）；拿不到任务 id 时给空串。
+                                taskId: { type: 'string' },
+                                repo: { type: 'string' },
+                                scope: { type: 'array', items: { type: 'string' } },
+                                since: { type: 'integer' },
+                            },
+                        },
+                    },
+                },
+            },
+            claimed: {
+                type: 'object',
+                properties: {
+                    repo: { type: 'string' },
+                    scope: { type: 'array', items: { type: 'string' } },
+                },
+            },
+        },
+        additionalProperties: true,
+    },
+    render: (value) => {
+        const counts = Array.isArray(value?.board?.occupations) ? value.board.occupations.length : 0;
+        return `已对账并登记占用（看板上共 ${counts} 条登记）：${String(value?.claimed?.repo ?? '')} ← ${(value?.claimed?.scope ?? []).join(', ')}`;
+    },
+};
 
 /**
  * 五个工具共用的输出契约。
@@ -3027,6 +3111,65 @@ downgradeApproved = null,
             }, ['id', 'how']),
             output: DEBT_TOOL_OUTPUT,
             execute: handleSettle,
+        },
+        {
+            // ★★ t56：合并闸 —— 一次调用同时完成「对账 + 查看板 + 登记占用」。
+            //   用户拍板：不要再让人先 goal_ack 再记看板两件事。
+            name: 'goal_board_claim',
+            description: '开工/派活前调用一次，一次完成三件事：①记一次对账（本轮不再被对账闸拦）；'
+                + '②返回当前占用看板（谁在改哪些文件）；③把「本会话要动的 repo + scope」登记进看板，'
+                + '干完由任务终结/会话结束自动清掉，不用手工清。',
+            parameters: strictObject({
+                repo: { type: 'string', description: '仓库根（绝对路径）或仓名。' },
+                scope: { type: 'array', items: { type: 'string' }, description: '本会话/本任务即将动的文件或目录列表。' },
+                note: { type: 'string', description: '可选：这次占用的一句话说明（只留痕，不参与判定）。' },
+            }, ['repo', 'scope']),
+            output: BOARD_CLAIM_OUTPUT,
+            execute: async (input, toolCtx) => {
+                const sessionId = String(toolCtx?.sessionId ?? toolCtx?.session?.id ?? '');
+                const repo = String(input?.repo ?? '');
+                const scope = Array.isArray(input?.scope)
+                    ? input.scope.filter((item) => typeof item === 'string' && item.trim() !== '')
+                    : [];
+                // ① 对账：写一条与 goal_ack 同形的留痕（对账闸就是靠这类条目判「本轮已对账」）。
+                //   ★ 账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`
+                //     （见 ledger.js / ack-gate.test.mjs 的口径）。写成两参会在真账本上静默失败。
+                let acked = false;
+                try {
+                    await ledger.append({
+                        kind: 'ack-gate-acked',
+                        at: now(),
+                        goalId: sessionId === '' ? 'unknown' : sessionId,
+                        from: 'goal_board_claim',
+                        reason: String(input?.note ?? '已对账（goal_board_claim）'),
+                    });
+                    acked = true;
+                } catch (error) {
+                    logger.warn?.(`[dsh-goal-guard] goal_board_claim 对账留痕失败: ${error?.message ?? error}`);
+                }
+                // ③ 登记占用（闸与看板都读这一份）。
+                const claimed = sessionId === ''
+                    ? { repo, scope }
+                    : (() => {
+                        const entry = registerBoardClaim(sessionId, repo, scope, now());
+                        return { repo: entry.repo, scope: entry.scope };
+                    })();
+                // ② 返回看板。
+                return {
+                    ok: true,
+                    acked,
+                    board: {
+                        occupations: readBoardClaims().map((entry) => ({
+                            sessionId: entry.sessionId,
+                            taskId: entry.taskId,
+                            repo: entry.repo,
+                            scope: entry.scope,
+                            since: entry.at,
+                        })),
+                    },
+                    claimed,
+                };
+            },
         },
         {
             name: 'goal_debts',
