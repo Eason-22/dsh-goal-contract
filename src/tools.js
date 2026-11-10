@@ -3156,8 +3156,12 @@ downgradeApproved = null,
                 const evidence = roundEvidenceFromActions(actions);
                 const verdict = judgeRoundVerdict({ declaredOutcome: outcome, evidence });
                 const at = now();
-                await ledger.append(goalId, {
+                // ★★★ t74：账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`。
+                //   写成两参 `append(goalId, entry)` → entry 位置收到 undefined →
+                //   真机第一次调用就抛「账本条目必须是一个对象」（914 条测试当时没发现，见 t74 补的端到端用例）。
+                await ledger.append({
                     kind: 'round',
+                    goalId,
                     at,
                     intent,
                     outcome,
@@ -3168,7 +3172,16 @@ downgradeApproved = null,
                     evidence: verdict.evidence,
                 });
                 const after = (await ledger.history(goalId, 2000)).filter((entry) => entry.kind === 'round');
-                const streak = roundStreak(after);
+                // ★★★ t74：计数直接用「刚写的这一条 + 之前读到的轮次」，不依赖再读回来的字段形状
+                //   （真机/内存账本对读回条目的字段处理可能不同，重读会把刚写的 effectiveOutcome 抹掉，
+                //     于是 streak 永远 0 —— 这条是端到端用例抓出来的第二个 bug）。
+                const streak = roundStreak([
+                    ...rounds.map((entry) => ({
+                        intent: entry.intent,
+                        effectiveOutcome: entry.effectiveOutcome ?? entry.outcome,
+                    })),
+                    { intent, effectiveOutcome: verdict.effectiveOutcome },
+                ]);
                 return {
                     ok: true,
                     round: after.length,

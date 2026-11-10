@@ -635,6 +635,18 @@ function freezeEntry(entry, goalId) {
     // ★ 验收勾选载荷（kind='accept'）。和 debt 一样**逐项严查**——
     //   白名单外的字段一律不进账本；index 不合法就整条丢掉（宁可少一条，不许造一条假的勾选）。
     const accept = normalizeAcceptPayload(entry.accept);
+    // ★★★ t75：**按 kind 放行声明过的额外字段**（唯一真相见文件末尾的 LEDGER_KIND_EXTRA_FIELDS）。
+    //   以前归一化的字段清单是写死的：写入端带了 intent/outcome 之类，读回来全是 undefined ——
+    //   「返回 ok、账本多一条、但内容全空」，比直接报错更难发现（本文件 471/661 行记着同一个坑）。
+    //   ★ 只加不减：其它 kind 不在表里 → extraFields 为空对象 → 行为逐字节不变。
+    const extraFields = {};
+    for (const field of LEDGER_KIND_EXTRA_FIELDS[String(entry.kind ?? '')] ?? []) {
+        const value = entry[field];
+        if (value === undefined || value === null) continue;
+        extraFields[field] = value !== null && typeof value === 'object' && !Object.isFrozen(value)
+            ? Object.freeze({ ...value })
+            : value;
+    }
     return Object.freeze({
         goalId: String(goalId ?? ''),
         revision: Number(entry.revision),
@@ -664,6 +676,8 @@ function freezeEntry(entry, goalId) {
         //   所以同样是「没有就不建字段」，绝不污染其它 kind。
         ...(Number.isFinite(Number(entry.turn)) ? { turn: Number(entry.turn) } : {}),
         ...(Array.isArray(entry.tools) ? { tools: Object.freeze(entry.tools.map(String)) } : {}),
+        // ★★★ t75：按 kind 放行的额外字段（表里没有的 kind → 空对象，行为不变）。
+        ...extraFields,
     });
 }
 
@@ -1514,7 +1528,10 @@ export function createLedger(port, { logger = console } = {}) {
             const goalId = goalIdOf(entry.goalId);
             const frozen = freezeEntry(entry, goalId);
             await port.append(goalId, frozen);
-            logger?.debug?.(`[dsh-goal-guard] 账本追加 ${goalId} #${frozen.revision} ${frozen.kind}`);
+            // ★★★ t75：round 这类条目没有 revision，原来会打成「#NaN」——看着像序号坏了。
+                //   没有 revision 就不打这一段（不动 revision 语义，只改日志文案）。
+                const revisionTag = Number.isFinite(Number(frozen.revision)) ? `#${frozen.revision}` : '#-';
+                logger?.debug?.(`[dsh-goal-guard] 账本追加 ${goalId} ${revisionTag} ${frozen.kind}`);
             return frozen;
         },
         /**
@@ -1798,7 +1815,10 @@ export function roundEvidenceFromActions(actions = []) {
     const counts = { writes: 0, edits: 0, commandsOk: 0, commandsChanged: 0, goalWrites: 0, newFiles: 0, testReadings: 0 };
     for (const action of Array.isArray(actions) ? actions : []) {
         if (!action || typeof action !== 'object') continue;
-        const tool = String(action.tool ?? '');
+        // ★★★ t75：账本归一化**只保留** `tools` 数组（单数 `tool` 会被丢掉，见 LEDGER_KIND_EXTRA_FIELDS），
+        //   所以证据折算要认数组；单数 `tool` 仍兼容（老账本 / 直接调本函数的调用方）。
+        const listed = Array.isArray(action.tools) ? action.tools.map((item) => String(item ?? '')) : [];
+        const tool = String(action.tool ?? listed[0] ?? '');
         const ok = action.ok !== false;
         if (tool === 'write' && ok) counts.writes += 1;
         else if (tool === 'edit' && ok) counts.edits += 1;
@@ -1893,7 +1913,11 @@ export function pruneRounds(rounds = [], { keep = 50 } = {}) {
     // ★ 幂等的关键：不超上限就原样返回（否则第二次跑会继续从尾部切）。
     if (list.length <= limit) return { kept: list, archived: [], removed: 0, keep: limit, protected: tail };
     const protectedFrom = Math.max(0, list.length - tail);
-    const keepFrom = Math.max(protectedFrom, list.length - limit);
+    // ★★★ t74：这里必须是 **min**，不是 max。
+    //   `Math.max(protectedFrom, len - limit)` 在两个都没触底时会取**靠后**的下标，
+    //   于是 60 条全有进展、keep=50 时会从下标 60 开始切 → kept = 0 条（t74 的用例抓出来的真 bug）。
+    //   语义是：「至少保留 limit 条，且**一定**保住尾部那 tail 条」→ 起点取两者中**更靠前**的那个。
+    const keepFrom = Math.min(protectedFrom, list.length - limit);
     return {
         kept: list.slice(keepFrom),
         archived: list.slice(0, keepFrom),
@@ -1902,3 +1926,17 @@ export function pruneRounds(rounds = [], { keep = 50 } = {}) {
         protected: tail,
     };
 }
+
+/**
+ * ★★★ t75：**按 kind 放行的额外字段**（唯一真相）。
+ *
+ * 背景：归一化的字段清单是写死的，写入端多带的字段读回来就是 undefined ——
+ * 「写入成功、内容没了」。t75 实测：round 的 intent/outcome/effectiveOutcome/suspicious/
+ * blocker/evidence/verdict 全被丢，而轮次判定完全依赖这些字段。
+ *
+ * ★ 规则：**只加不减**。表里没有的 kind 得到空数组 → extraFields 为空对象 → 行为逐字节不变。
+ * ★ 新增 kind 要额外字段时，在这里登记（并同步它们的校验口径）。
+ */
+export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
+    round: Object.freeze(['intent', 'outcome', 'effectiveOutcome', 'suspicious', 'blocker', 'evidence', 'verdict']),
+});

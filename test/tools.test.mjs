@@ -1659,3 +1659,266 @@ test('★ goal_history：不许让「开工前提醒」这类简报挤掉真正�
   assert.ok(result.count >= 1, 'limit=1 也要至少返回一条真记录');
   assert.equal(result.acceptance.length, 1, 'limit 只裁流水，不裁验收项');
 });
+
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ t74：轮次记录（goal_round）——核对 / 计数 / 清理 / **端到端**
+//
+// 为什么并进本文件而不是新建一个：会话契约的 allow 是精确文件名单，新文件写不进去。
+// ★ 端到端那条是本单的关键证据：真机上 goal_round 第一次调用就抛
+//   「账本条目必须是一个对象」（append 传了双参数），914 条测试却全绿——
+//   因为当时没有任何用例真的走一遍「工具 → 账本」这条路。
+// ───────────────────────────────────────────────────────────────────────────
+import * as roundLedgerNS from '../src/ledger.js';
+import * as roundToolsNS from '../src/tools.js';
+
+const ROUND_EXEC = { agent: { session: { id: 's-round-t74' } } };
+const roundDefs = () => roundToolsNS.buildGoalToolDefinitions({
+  ledger: roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort()),
+});
+const roundTool = (defs) => defs.find((def) => def.name === 'goal_round');
+
+test('★★ t74 goal_round 已注册，intent/outcome 必填，outcome 枚举由常量派生', () => {
+  assert.ok(roundToolsNS.GOAL_TOOL_NAMES.includes('goal_round'), '工具名清单里要有 goal_round');
+  const tool = roundTool(roundDefs());
+  assert.ok(tool, 'goal_round 必须真的被构造出来');
+  const props = tool.parameters?.properties ?? {};
+  assert.deepEqual(Object.keys(props).sort(), ['blocker', 'intent', 'outcome']);
+  assert.deepEqual(props.outcome.enum, [...roundLedgerNS.ROUND_OUTCOMES], '枚举必须由 ROUND_OUTCOMES 派生');
+  const required = tool.parameters?.required ?? [];
+  assert.ok(required.includes('intent'), 'intent 必填');
+  assert.ok(required.includes('outcome'), 'outcome 必填');
+  assert.equal(required.includes('blocker'), false, 'blocker 可选');
+});
+
+test('★★ t74 输出 schema 严格模式，12 个字段全声明，render 返回内容数组', () => {
+  const tool = roundTool(roundDefs());
+  const schema = tool.output?.schema ?? {};
+  assert.equal(schema.additionalProperties, false, '★ 输出 schema 必须是严格模式');
+  const declared = schema.properties ?? {};
+  for (const key of [
+    'ok', 'message', 'round', 'intent', 'outcome', 'effectiveOutcome',
+    'suspicious', 'note', 'blocker', 'streak', 'streakIntent', 'evidence',
+  ]) {
+    assert.ok(Object.hasOwn(declared, key), `★ 字段 ${key} 必须在输出 schema 里声明`);
+  }
+  const rendered = tool.output.render({}, { ok: true, round: 2, intent: 'x', outcome: 'progressed', streak: 0 });
+  assert.ok(Array.isArray(rendered), '★ render 必须返回内容数组');
+  assert.equal(rendered[0].type, 'text');
+});
+
+test('★★ t74 证据折算：写入/改动命令算数，只跑通只读命令不算，失败一律不算', () => {
+  const { roundEvidenceFromActions } = roundLedgerNS;
+  const writes = roundEvidenceFromActions([{ tool: 'write', ok: true }, { tool: 'edit', ok: true }]);
+  assert.equal(writes.writes, 1);
+  assert.equal(writes.edits, 1);
+
+  const readOnly = roundEvidenceFromActions([
+    { tool: 'pwsh', ok: true },
+    { tool: 'read', ok: true },
+    { tool: 'goal_history', ok: true },
+  ]);
+  assert.equal(readOnly.commandsOk, 1);
+  assert.equal(readOnly.commandsChanged, 0, '★ 只跑通只读命令不算进展');
+  assert.equal(readOnly.goalWrites, 0, '★ 只读的 goal_* 不算写');
+
+  const changed = roundEvidenceFromActions([
+    { tool: 'pwsh', ok: true, changed: true },
+    { tool: 'goal_amend', ok: true },
+    { tool: 'write', ok: true, newFile: true },
+    { tool: 'pwsh', ok: true, testReadingChanged: true },
+  ]);
+  assert.equal(changed.commandsChanged, 1);
+  assert.equal(changed.goalWrites, 1);
+  assert.equal(changed.newFiles, 1);
+  assert.equal(changed.testReadings, 1);
+
+  const failed = roundEvidenceFromActions([
+    { tool: 'write', ok: false },
+    { tool: 'pwsh', ok: false, changed: true },
+  ]);
+  assert.equal(failed.writes, 0);
+  assert.equal(failed.commandsOk, 0);
+});
+
+test('★★★ t74 核对四类：有写入算进展 / 只读声称进展→可疑 / 零证据→可疑 / 模型认没进展→以模型为准', () => {
+  const { judgeRoundVerdict } = roundLedgerNS;
+
+  const progressed = judgeRoundVerdict({ declaredOutcome: 'progressed', evidence: { writes: 1 } });
+  assert.equal(progressed.verdict, 'consistent');
+  assert.equal(progressed.suspicious, false);
+  assert.equal(progressed.effectiveOutcome, 'progressed');
+  assert.equal(progressed.evidence.positive, 1);
+
+  const readOnlyClaim = judgeRoundVerdict({
+    declaredOutcome: 'progressed',
+    evidence: { commandsOk: 3, commandsChanged: 0 },
+  });
+  assert.equal(readOnlyClaim.suspicious, true, '★ 只跑通只读命令不能算进展');
+  assert.equal(readOnlyClaim.effectiveOutcome, 'no-progress');
+
+  const noEvidence = judgeRoundVerdict({ declaredOutcome: 'progressed', evidence: {} });
+  assert.equal(noEvidence.verdict, 'suspicious');
+  assert.equal(noEvidence.suspicious, true, '★ 声称有进展但零证据必须标可疑');
+  assert.equal(noEvidence.effectiveOutcome, 'no-progress', '★ 后续计数按 no-progress 算');
+  assert.equal(noEvidence.evidence.positive, 0);
+  assert.match(noEvidence.note, /找不到任何进展证据/u);
+
+  const modelSaysNo = judgeRoundVerdict({ declaredOutcome: 'no-progress', evidence: { writes: 2 } });
+  assert.equal(modelSaysNo.verdict, 'model-wins');
+  assert.equal(modelSaysNo.suspicious, false);
+  assert.equal(modelSaysNo.effectiveOutcome, 'no-progress', '★ 不替模型洗白成 progressed');
+  assert.equal(modelSaysNo.evidence.positive, 2, '证据要如实记着');
+});
+
+test('★★ t74 roundStreak：3 连未进展→3 且取最早那条意图，遇到 progressed 清零', () => {
+  const { roundStreak } = roundLedgerNS;
+  const rounds = [
+    { intent: 'A', effectiveOutcome: 'progressed' },
+    { intent: 'B', effectiveOutcome: 'no-progress' },
+    { intent: 'C', effectiveOutcome: 'no-progress' },
+    { intent: 'D', effectiveOutcome: 'blocked' },
+  ];
+  const streak = roundStreak(rounds);
+  assert.equal(streak.streak, 3);
+  assert.equal(streak.intent, 'B', '取这段连续里最早那条的意图');
+  assert.equal(roundStreak([...rounds, { intent: 'E', effectiveOutcome: 'progressed' }]).streak, 0);
+});
+
+test('★★★ t74 pruneRounds 幂等 + 尾部保护 + 不超上限原样返回', () => {
+  const { pruneRounds } = roundLedgerNS;
+
+  const many = Array.from({ length: 60 }, (_, i) => ({ intent: `r${i}`, effectiveOutcome: 'progressed' }));
+  const first = pruneRounds(many, { keep: 50 });
+  const second = pruneRounds(first.kept, { keep: 50 });
+  assert.equal(first.kept.length, 50, '保留最近 50 轮');
+  assert.equal(first.archived.length, 10, '归档 10 轮');
+  assert.equal(second.kept.length, 50, '★ 幂等：第二次条数不变');
+  assert.equal(second.archived.length, 0);
+  assert.deepEqual(second.kept.map((r) => r.intent), first.kept.map((r) => r.intent), '★ 幂等：内容不变');
+
+  const withTail = [
+    ...Array.from({ length: 60 }, (_, i) => ({ intent: `ok${i}`, effectiveOutcome: 'progressed' })),
+    { intent: 'X', effectiveOutcome: 'no-progress' },
+    { intent: 'Y', effectiveOutcome: 'no-progress' },
+    { intent: 'Z', effectiveOutcome: 'no-progress' },
+  ];
+  const pruned = pruneRounds(withTail, { keep: 5 });
+  const kept = pruned.kept.map((r) => r.intent);
+  assert.deepEqual(kept.slice(-3), ['X', 'Y', 'Z'], '★ 计数尾部必须保住');
+  assert.equal(pruned.protected, 3);
+  assert.deepEqual(pruneRounds(pruned.kept, { keep: 5 }).kept.map((r) => r.intent), kept, '★ 再跑一次不动');
+
+  const small = [{ intent: 'a', effectiveOutcome: 'progressed' }];
+  const tiny = pruneRounds(small, { keep: 50 });
+  assert.deepEqual(tiny.kept, small);
+  assert.equal(tiny.removed, 0);
+});
+
+test('★★★ t74 端到端：真账本调 goal_round 不再抛错，落一条 kind=round 且返回带 streak', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  const tool = roundTool(roundToolsNS.buildGoalToolDefinitions({ ledger }));
+
+  // ★ 这一行就是真机路径。t74 之前它抛「账本条目必须是一个对象」（append 传了双参数）。
+  const first = await tool.execute({ intent: '修 bug', outcome: 'progressed' }, ROUND_EXEC);
+  assert.equal(first.ok, true, `★ 调用必须成功（实际：${first.message}）`);
+  assert.equal(first.round, 1, '序号从 1 起');
+  assert.equal(first.suspicious, true, '★ 零证据的 progressed 被判可疑');
+  assert.equal(first.effectiveOutcome, 'no-progress');
+  assert.equal(first.streak, 1, '★ 返回里带连续未进展次数');
+
+  // 账本里真的多了一条 kind=round，且字段齐。
+  const rounds = (await ledger.history('s-round-t74', 50)).filter((entry) => entry.kind === 'round');
+  assert.equal(rounds.length, 1, '★ 账本必须真的多一条 round');
+  assert.equal(rounds[0].intent, '修 bug');
+  assert.equal(rounds[0].outcome, 'progressed');
+  assert.equal(rounds[0].effectiveOutcome, 'no-progress');
+  assert.equal(rounds[0].suspicious, true);
+
+  // 补一条真实的 action 证据（write 成功）→ 第二轮声称进展应当判 consistent、streak 归零。
+  // ★★★ t75：账本归一化只保留 `tools` 数组（单数 tool 会被丢），所以证据按真实可保存的形状写。
+    await ledger.append({ kind: 'action', at: Date.now() + 1, goalId: 's-round-t74', tools: ['write'], turn: 1 });
+  const second = await tool.execute({ intent: '继续修', outcome: 'progressed' }, ROUND_EXEC);
+  assert.equal(second.round, 2);
+  assert.equal(second.suspicious, false, '★ 有 write 证据就该判进展');
+  assert.equal(second.effectiveOutcome, 'progressed');
+  assert.equal(second.evidence.writes, 1);
+  assert.equal(second.streak, 0, '★ 有进展 → 计数清零');
+
+  // 第三轮 blocked → blocker 落账、计数重新开始。
+  const third = await tool.execute({ intent: '同一报错', outcome: 'blocked', blocker: '报错没变' }, ROUND_EXEC);
+  assert.equal(third.round, 3);
+  assert.equal(third.streak, 1);
+  const all = (await ledger.history('s-round-t74', 50)).filter((entry) => entry.kind === 'round');
+  assert.equal(all.length, 3);
+  assert.equal(all[2].blocker, '报错没变');
+
+  // 参数校验：空 intent / 非法 outcome 必须被拒，且不写账本。
+  const badIntent = await tool.execute({ intent: '   ', outcome: 'progressed' }, ROUND_EXEC);
+  assert.equal(badIntent.ok, false);
+  const badOutcome = await tool.execute({ intent: 'x', outcome: 'made-up' }, ROUND_EXEC);
+  assert.equal(badOutcome.ok, false);
+  assert.match(String(badOutcome.message), /progressed/u);
+  assert.equal(
+    (await ledger.history('s-round-t74', 50)).filter((entry) => entry.kind === 'round').length,
+    3,
+    '★ 被拒的两次不许写账本',
+  );
+});
+test('★★★ t75 读写往返：round 的 7 个字段必须原样读回（t75 核心证据）', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  await ledger.append({
+    kind: 'round',
+    goalId: 's75',
+    at: Date.now(),
+    intent: 'INTENT-X',
+    outcome: 'progressed',
+    effectiveOutcome: 'no-progress',
+    suspicious: true,
+    blocker: '卡在报错',
+    verdict: 'suspicious',
+    evidence: { writes: 1, edits: 0, commandsOk: 2, commandsChanged: 0, goalWrites: 0, newFiles: 0, testReadings: 0, positive: 1 },
+  });
+  const [entry] = await ledger.history('s75', 5);
+  assert.ok(entry, '要能读回一条');
+  assert.equal(entry.intent, 'INTENT-X', '★ intent 不许被归一化丢掉');
+  assert.equal(entry.outcome, 'progressed');
+  assert.equal(entry.effectiveOutcome, 'no-progress');
+  assert.equal(entry.suspicious, true);
+  assert.equal(entry.blocker, '卡在报错');
+  assert.equal(entry.verdict, 'suspicious');
+  assert.deepEqual(
+    { ...entry.evidence },
+    { writes: 1, edits: 0, commandsOk: 2, commandsChanged: 0, goalWrites: 0, newFiles: 0, testReadings: 0, positive: 1 },
+    '★ evidence 也要原样读回',
+  );
+});
+
+test('★★ t75 回归：其它 kind 的归一化字段集合不变（round 字段不许漏到别人身上）', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  await ledger.append({ kind: 'ack', goalId: 's75b', at: Date.now(), reason: '对账理由' });
+  await ledger.append({ kind: 'declare', goalId: 's75b', at: Date.now() + 1, revision: 1, reason: '声明理由' });
+  const history = await ledger.history('s75b', 10);
+  const ack = history.find((item) => item.kind === 'ack');
+  const declare = history.find((item) => item.kind === 'declare');
+  assert.ok(ack, 'ack 条目要在');
+  assert.ok(declare, 'declare 条目要在');
+
+  for (const entry of [ack, declare]) {
+    for (const key of ['goalId', 'kind', 'at', 'reason', 'by']) {
+      assert.ok(Object.hasOwn(entry, key), `${entry.kind} 必须保留既有字段 ${key}`);
+    }
+    for (const leaked of ['intent', 'outcome', 'effectiveOutcome', 'suspicious', 'blocker', 'evidence', 'verdict']) {
+      assert.equal(Object.hasOwn(entry, leaked), false, `★ ${entry.kind} 不许出现 round 专属字段 ${leaked}`);
+    }
+  }
+});
+
+test('★★ t75 pruneRounds 现状留存：60 条 keep=50 → kept=50 / 归档 10（t74 的 min 修复）', () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ intent: `r${i}`, effectiveOutcome: 'progressed' }));
+  const once = roundLedgerNS.pruneRounds(many, { keep: 50 });
+  const twice = roundLedgerNS.pruneRounds(once.kept, { keep: 50 });
+  assert.equal(once.kept.length, 50);
+  assert.equal(once.archived.length, 10);
+  assert.equal(twice.kept.length, 50, '幂等');
+  assert.equal(twice.archived.length, 0);
+});
