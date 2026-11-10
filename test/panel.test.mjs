@@ -51,6 +51,7 @@ import {
   // ★ t45：卡片里的「已豁免」分区（默认收起）要能单独验。
   createDebtCardSection,
   createDebtClosedList,
+  createDebtLockSection,
   createDebtWaivedList,
   ledgerTableColumns,
   modelOptionsOf,
@@ -2203,4 +2204,48 @@ test('★ t51 已完结 / 已豁免 两区：不排序、也不显示评分', ()
   assert.equal(collect(tree, 'debt-waived-row').length, 0, '已豁免默认收起（t45 的行为不许回退）');
   assert.equal(collect(tree, 'debt-priority').length, 0, '★ 历史区不显示评分');
   assert.equal(collect(tree, 'debt-row').length, 0, '历史区不混进未结清表');
+});
+
+// ── t52：写锁区块（谁持有 / 谁在排队 / shell 绕过如实写）────────────────────────
+
+test('★ t52 面板：写锁区块显示持有者与排队方，并如实写出 shell 绕过的局限', () => {
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+  };
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+
+  // ① 没有锁也没有排队 → 不渲染（不占地方）。
+  assert.equal(createDebtLockSection(React, { holds: [], pending: [] }), null, '空的时候整块不渲染');
+
+  // ② 有锁 + 有排队 → 谁持有、锁范围、谁在等，都要看得见。
+  const holds = [{
+    key: 'c:/repo/alpha|t-A', sessionId: 'sess-A', taskId: 't-A', member: 'impl-A',
+    scope: ['src/client.js', 'src/tools.js'], since: 0, heartbeatAt: 0,
+  }];
+  const pending = [{
+    sessionId: 'sess-B', taskId: 't-B', member: 'impl-B', path: 'src/client.js',
+    holderKey: 'c:/repo/alpha|t-A', holderTaskId: 't-A', holderSessionId: 'sess-A', at: 0,
+  }];
+  const tree = createDebtLockSection(React, { holds, pending });
+  const text = JSON.stringify(tree);
+  assert.equal(collect(tree, 'debt-locks').length, 1, '要有独立的锁区块');
+  assert.match(text, /写锁：1 个持有中 · 1 个排队/, '标题要写清几个持有、几个排队');
+  assert.equal(collect(tree, 'debt-lock-hold').length, 1);
+  assert.match(text, /impl-A · 会话 sess-A · 任务 t-A/, '要说清是谁在写');
+  assert.match(text, /锁范围：src\/client\.js、src\/tools\.js/, '要显示锁范围');
+  assert.equal(collect(tree, 'debt-lock-pending').length, 1);
+  assert.match(text, /排队中：impl-B · 任务 t-B 等 src\/client\.js（持有者任务 t-A）/, '要说清谁在等哪个文件');
+
+  // ③ ★ 局限必须写在面板上（不许假装覆盖 shell）。
+  const note = collect(tree, 'debt-locks-note')[0];
+  assert.ok(note, '必须有局限说明');
+  const noteText = JSON.stringify(note.children);
+  assert.match(noteText, /bash \/ pwsh/, '要写清 shell 绕得过');
+  assert.match(noteText, /没有物理强制层/, '不许假装有物理强制层');
 });

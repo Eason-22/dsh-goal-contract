@@ -1,0 +1,338 @@
+/**
+ * ★★ t52：跨会话写锁 —— 任务级单锁 + 无限等待 + 释放后通知。
+ *
+ * 用户立的三条硬口径：
+ *   1. **无限等待**：持有者活着就一直等，不许用超时砍掉合法占用。
+ *   2. **判据是「持有者还在不在」**：会话结束 / 任务终结 / 进程消失 → 立即释放并通知排队方。
+ *   3. **动手那一刻**才占锁；inScope 只用来确定锁的范围。
+ *
+ * ★ 这里全是对纯函数的验证（不碰宿主、不联网、不调模型）。
+ */
+import '../src/ledger.js';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { apply } from '../src/index.js';
+import { LOCKS_ROUTE_PATH, buildLocksPayload } from '../src/state-route.js';
+
+import {
+    LOCK_HEARTBEAT_MS,
+    acquireWriteLock,
+    createLockStore,
+    formatLockConflict,
+    lockCovers,
+    lockStatus,
+    normalizeRepoPath,
+    pathWithinScope,
+    releaseBySession,
+    releaseByTask,
+    releaseHold,
+    sweepOrphanHolds,
+    writePathOf,
+} from '../src/tools.js';
+
+const ROOT_A = 'C:\\repo\\alpha';
+const ROOT_B = 'D:\\work\\alpha'; // 另一个仓库根，但目录同名 —— 用来验「不许只按文件名判」
+const MINUTE = 60 * 1000;
+const KEY_A = 'c:/repo/alpha|t-A';
+
+/** 造一个「A 会话的任务已经占了锁」的现场。 */
+function heldByA(now = 1_000_000) {
+    const store = createLockStore();
+    const result = acquireWriteLock(store, {
+        repoRoot: ROOT_A,
+        sessionId: 'sess-A',
+        taskId: 't-A',
+        member: 'impl-A',
+        filePath: 'src/client.js',
+        scope: ['src/client.js', 'src/tools.js'],
+        now,
+    });
+    assert.equal(result.ok, true, 'A 第一次写应该拿到锁');
+    return { store, now };
+}
+
+test('★ t52 ①冲突：别的会话写同一文件被拒，拒绝文案含持有者 / 锁范围 / 已排队', () => {
+    const { store, now } = heldByA();
+    const blocked = acquireWriteLock(store, {
+        repoRoot: ROOT_A,
+        sessionId: 'sess-B',
+        taskId: 't-B',
+        member: 'impl-B',
+        filePath: 'C:\\repo\\alpha\\src\\client.js',
+        scope: ['src/client.js'],
+        now: now + MINUTE,
+    });
+    assert.equal(blocked.ok, false, '★ 跨会话写同一文件必须被拒');
+    assert.equal(blocked.holder.sessionId, 'sess-A', '要说清是谁占着');
+    assert.match(blocked.notice, /impl-A/, '拒绝文案要写持有者（成员名）');
+    assert.match(blocked.notice, /会话 sess-A/, '拒绝文案要写持有者会话');
+    assert.match(blocked.notice, /任务 t-A/, '拒绝文案要写持有者任务');
+    assert.match(blocked.notice, /锁范围：src\/client\.js、src\/tools\.js/, '拒绝文案要写锁范围');
+    assert.match(blocked.notice, /已为你排队，收到通知再改，先做别的/, '★ 要说清「已排队」');
+    assert.equal(store.pending.length, 1, '排队条目要登记');
+    assert.equal(store.pending[0].taskId, 't-B');
+    // 同一路径再撞一次：不重复排队（否则面板会被刷屏）。
+    acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: now + 2 * MINUTE,
+    });
+    assert.equal(store.pending.length, 1, '同一个人等同一把锁只排一条');
+});
+
+test('★ t52 ②同会话不锁：同一会话的两个任务写同一文件都能过（自己不能卡自己）', () => {
+    const { store, now } = heldByA();
+    const same = acquireWriteLock(store, {
+        repoRoot: ROOT_A,
+        sessionId: 'sess-A', // ★ 同一个会话
+        taskId: 't-A2',
+        member: 'impl-A2',
+        filePath: 'src/client.js',
+        scope: ['src/client.js'],
+        now: now + MINUTE,
+    });
+    assert.equal(same.ok, true, '★ 同会话内不互锁（任务图已经管了先后）');
+    assert.equal(store.pending.length, 0, '同会话不产生排队');
+});
+
+test('★ t52 ③真无限等待：持有 90 分钟仍然锁定（心跳只判活，不限制持有时间）', () => {
+    const { store, now } = heldByA();
+    const ninety = now + 90 * MINUTE;
+    // 持有者一直在心跳（活着）。
+    const alive = acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-A', taskId: 't-A', member: 'impl-A',
+        filePath: 'src/client.js', scope: ['src/client.js', 'src/tools.js'], now: ninety,
+    });
+    assert.equal(alive.ok, true, '持有者自己续写当然能过');
+    // 90 分钟过去了，B 还是不能抢。
+    const blocked = acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: ninety,
+    });
+    assert.equal(blocked.ok, false, '★ 90 分钟也不算超时——持有者活着就一直等');
+    // 存活探测也不能误伤：会话还活着 → 扫地不动它。
+    const swept = sweepOrphanHolds(store, { aliveSessions: ['sess-A'], now: ninety, heartbeatMs: LOCK_HEARTBEAT_MS });
+    assert.equal(swept.released.length, 0, '★ 会话还活着就不许释放（心跳不是我抢锁的理由）');
+    assert.equal(store.holds.size, 1, '锁还在');
+});
+
+test('★ t52 ④孤儿释放·任务终结：任务完成 → 立刻释放并通知排队方', () => {
+    const { store, now } = heldByA();
+    acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/tools.js', scope: ['src/tools.js'], now: now + MINUTE,
+    });
+    const notices = releaseByTask(store, 't-A', '任务已完成', now + 2 * MINUTE);
+    assert.equal(store.holds.size, 0, '任务终结 → 锁没了');
+    assert.equal(notices.length, 1, '排队方要收到一条通知');
+    assert.match(notices[0].text, /src\/tools\.js 已释放/, '通知要写清哪个文件释放了');
+    assert.match(notices[0].text, /可以继续/, '★ 通知要写「可以继续」');
+    assert.equal(store.pending.length, 0, '★ 队列条目清除');
+});
+
+test('★ t52 ④孤儿释放·会话结束：会话从活性列表消失 → 立刻释放并通知', () => {
+    const { store, now } = heldByA();
+    acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: now + MINUTE,
+    });
+    const swept = sweepOrphanHolds(store, { aliveSessions: ['sess-B'], now: now + 3 * MINUTE });
+    assert.equal(swept.released.length, 1, '★ 持有者会话不在活性列表里 → 判孤儿');
+    assert.equal(swept.notices.length, 1, '要有通知');
+    assert.match(swept.notices[0].reason, /会话已结束/);
+    assert.equal(store.holds.size, 0);
+    assert.equal(store.pending.length, 0, '队列条目清除');
+});
+
+test('★ t52 ④孤儿释放·进程消失：心跳超时 → 释放（这是存活探测，不是业务超时）', () => {
+    const { store, now } = heldByA();
+    acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: now + MINUTE,
+    });
+    // 心跳窗口内：不放。
+    assert.equal(sweepOrphanHolds(store, { now: now + 1000, heartbeatMs: LOCK_HEARTBEAT_MS }).released.length, 0,
+        '心跳还没超时，不许释放');
+    // 超过窗口：判进程没了。
+    const swept = sweepOrphanHolds(store, { now: now + LOCK_HEARTBEAT_MS + 1000, heartbeatMs: LOCK_HEARTBEAT_MS });
+    assert.equal(swept.released.length, 1, '★ 心跳超时 = 持有进程消失');
+    assert.match(swept.notices[0].reason, /心跳超时/);
+    assert.equal(store.pending.length, 0, '队列条目清除');
+});
+
+test('★ t52 ⑤无死锁：任务级单锁 —— A 持锁时 B 只会被拒，绝不会让 A 排队等 B', () => {
+    const { store, now } = heldByA();
+    // B 想写的文件在 A 的范围里 → 拒（B 不占任何锁）。
+    const b1 = acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/tools.js', scope: ['src/client.js'], now: now + MINUTE,
+    });
+    assert.equal(b1.ok, false);
+    assert.equal(store.holds.size, 1, '★ 被拒的一方**不持锁**（这就是无死锁的根：没人能「持着 X 等 Y」）');
+    // A 继续写自己范围内的另一个文件：**永远能拿到**（不会反过来等 B）。
+    const a2 = acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-A', taskId: 't-A', member: 'impl-A',
+        filePath: 'src/tools.js', scope: ['src/client.js', 'src/tools.js'], now: now + 2 * MINUTE,
+    });
+    assert.equal(a2.ok, true, '★ A 不会被 B 堵住（任务级单锁：一个任务同时只有一把锁）');
+    // 一个任务再申请也是同一把锁（同一个 key）。
+    assert.equal(store.holds.size, 1, '一个任务同一时刻只持有一把锁');
+});
+
+test('★ t52 ⑥释放后通知：排队方收到注入文案，队列清空（文案含「已释放，可以继续」）', () => {
+    const { store, now } = heldByA();
+    acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: now + MINUTE,
+    });
+    const hold = [...store.holds.values()][0];
+    const { notices } = releaseHold(store, hold.key, '任务已终结', now + 2 * MINUTE);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].toSessionId, 'sess-B', '通知要发给排队的那个人');
+    assert.equal(notices[0].taskId, 't-B');
+    assert.match(notices[0].text, /【写锁】/, '文案带统一前缀');
+    assert.match(notices[0].text, /已释放（任务 t-A 结束：任务已终结），可以继续。/, '★ 逐字要能看出「已释放，可以继续」');
+    assert.equal(store.pending.length, 0);
+    // 释放后 B 就能拿到锁了。
+    const retry = acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: now + 3 * MINUTE,
+    });
+    assert.equal(retry.ok, true, '释放后重试必须成功（不然排队方永远改不了）');
+});
+
+test('★ t52 ⑦路径归一化含仓库根：两个不同仓库根下的同名文件不冲突', () => {
+    // 归一化本身
+    assert.deepEqual(normalizeRepoPath(ROOT_A, 'C:\\repo\\alpha\\src\\client.js'), { root: 'c:/repo/alpha', rel: 'src/client.js' });
+    assert.deepEqual(normalizeRepoPath(ROOT_A, 'src/client.js'), { root: 'c:/repo/alpha', rel: 'src/client.js' });
+    // 目录前缀覆盖
+    assert.equal(pathWithinScope('src/client.js', 'src'), true, '目录前缀要覆盖子文件');
+    assert.equal(pathWithinScope('src/client.js', 'src/'), true, '带尾斜杠也要覆盖');
+    assert.equal(pathWithinScope('test/a.mjs', 'src'), false, '不在范围内就是不在');
+    // ★ 关键：A 在 repo alpha 里持锁，B 在另一个仓库根（目录也叫 alpha）写同名文件 → **不冲突**
+    const { store, now } = heldByA();
+    const otherRoot = acquireWriteLock(store, {
+        repoRoot: ROOT_B,
+        sessionId: 'sess-B',
+        taskId: 't-B',
+        member: 'impl-B',
+        filePath: 'src/client.js',
+        scope: ['src/client.js'],
+        now: now + MINUTE,
+    });
+    assert.equal(otherRoot.ok, true, '★ 不同仓库根下的同名文件不许判冲突（不许只用文件名比）');
+    assert.equal(store.holds.size, 2, '两个仓库各持一把锁');
+    assert.equal(lockCovers(store.holds.get(KEY_A), normalizeRepoPath(ROOT_B, 'src/client.js')), false,
+        '锁只覆盖自己那个仓库根');
+});
+
+test('★ t52 shell 绕过要如实标注：bash / pwsh 不在拦截范围，面板要写明', () => {
+    assert.equal(writePathOf('write', { file_path: 'a.txt' }), 'a.txt', 'write 能拦');
+    assert.equal(writePathOf('edit', { file_path: 'a.txt' }), 'a.txt', 'edit 能拦');
+    assert.equal(writePathOf('bash', { command: 'echo hi > a.txt' }), '', '★ bash 不在拦截范围（不许假装覆盖）');
+    assert.equal(writePathOf('pwsh', { command: 'Set-Content a.txt hi' }), '', '★ pwsh 同上');
+    const status = lockStatus(createLockStore());
+    assert.match(status.shellBypassNote, /bash \/ pwsh/, '面板提示要写清 shell 绕得过');
+    assert.match(status.shellBypassNote, /没有物理强制层/, '不许假装有物理强制层');
+});
+
+test('★ t52 快照：面板能拿到「谁持有哪把锁 / 谁在排队」', () => {
+    const { store, now } = heldByA();
+    acquireWriteLock(store, {
+        repoRoot: ROOT_A, sessionId: 'sess-B', taskId: 't-B', member: 'impl-B',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: now + MINUTE,
+    });
+    const status = lockStatus(store);
+    assert.equal(status.holds.length, 1);
+    assert.equal(status.holds[0].taskId, 't-A');
+    assert.equal(status.holds[0].member, 'impl-A');
+    assert.deepEqual(status.holds[0].scope, ['src/client.js', 'src/tools.js']);
+    assert.equal(status.pending.length, 1);
+    assert.equal(status.pending[0].path, 'src/client.js');
+    assert.equal(status.pending[0].holderTaskId, 't-A');
+    // ★ 快照是**只读拷贝**：面板改它不影响锁仓。
+    status.holds[0].scope.push('hack');
+    assert.equal(store.holds.get(KEY_A).scope.length, 2, '快照不许泄漏内部数组');
+});
+
+test('★ t52 会话结束：releaseBySession 一次放掉该会话所有锁', () => {
+    const { store, now } = heldByA();
+    acquireWriteLock(store, {
+        repoRoot: ROOT_B, sessionId: 'sess-A', taskId: 't-A2', member: 'impl-A',
+        filePath: 'src/client.js', scope: ['src/client.js'], now: now + MINUTE,
+    });
+    assert.equal(store.holds.size, 2);
+    const notices = releaseBySession(store, 'sess-A', '会话已结束', now + 2 * MINUTE);
+    assert.equal(store.holds.size, 0, '该会话的锁全放掉');
+    assert.equal(Array.isArray(notices), true);
+});
+
+test('★ t52 拒绝文案格式化是纯函数（面板/工具层共用同一份措辞）', () => {
+    const hold = {
+        key: KEY_A, repoRoot: 'c:/repo/alpha', sessionId: 'sess-A', taskId: 't-A',
+        member: '', scope: ['src/a.js'], since: 0, heartbeatAt: 0,
+    };
+    const text = formatLockConflict(hold, { root: 'c:/repo/alpha', rel: 'src/a.js' }, {});
+    assert.match(text, /会话 sess-A · 任务 t-A/, '没有成员名时退化成「会话 · 任务」');
+    assert.match(text, /同一个文件同一时刻只让一个会话改/, '要说清规则');
+});
+
+// ── ★★★ t53：接线（走真实的 tools/pre-execute，不是直接调引擎）─────────────────────
+
+test('★★★ t53 真实 pre-execute：另一个会话写同一文件 → 真的返回 deny', async () => {
+    // ★ 和上面 13 条的区别：那些证明**引擎对**，这条证明**接线通了** ——
+    //   走的是 `apply()` 注册出来的真实 handler。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-lock-'));
+    try {
+        const handlers = new Map();
+        apply({
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: () => () => {}, guard: () => () => {} },
+                effect: () => {},
+            }),
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        }, { stateDir: dir });
+        const pre = handlers.get('tools/pre-execute');
+        assert.ok(typeof pre === 'function', '★ 要能挂上 tools/pre-execute');
+
+        const target = path.join(dir, 'x.txt');
+        const call = (sessionId, name, args) => pre(
+            { name, args, agent: { session: { id: sessionId } } },
+            async () => undefined,
+        );
+
+        // ① 会话 A 先动手 → 放行。
+        assert.equal(await call('sess-lock-A', 'write', { file_path: target }), undefined, 'A 第一次写应放行');
+
+        // ② 会话 B 写同一文件 → **必须 deny**。
+        const denied = await call('sess-lock-B', 'write', { file_path: target });
+        assert.equal(denied?.kind, 'deny', '★ 另一个会话写同一文件必须被真实 handler 拦下');
+        assert.match(denied.reason, /【写锁】/, '拒绝文案要带统一前缀');
+        assert.match(denied.reason, /sess-lock-A/, '★ 要写清持有者会话');
+        assert.match(denied.reason, /已为你排队/, '★ 要说清「已为你排队」');
+
+        // ③ 同一会话再写同一文件 → 放行（同会话不互锁）。
+        assert.equal(await call('sess-lock-A', 'write', { file_path: target }), undefined, '同会话不互锁');
+
+        // ④ 非写工具 → 永不被锁拦（哪怕 file_path 一样）。
+        assert.equal(await call('sess-lock-B', 'read', { file_path: target }), undefined, '★ read 不进锁判定');
+        assert.equal(await call('sess-lock-B', 'grep', { pattern: 'x', path: dir }), undefined);
+        assert.equal(await call('sess-lock-B', 'glob', { pattern: '**/*.txt' }), undefined);
+
+        // ⑤ 面板路由：`LOCKS_ROUTE_PATH` 的 payload 必须含 activeHolds / waiting。
+        const payload = buildLocksPayload({}, () => ({
+            holds: [{ taskId: 't-A' }], pending: [{ path: 'x.txt' }], shellBypassNote: 'shell 绕得过',
+        }));
+        assert.equal(LOCKS_ROUTE_PATH, '/api/dsh-goal-guard/locks');
+        assert.deepEqual(payload.activeHolds, [{ taskId: 't-A' }], '★ 路由要返回 activeHolds');
+        assert.deepEqual(payload.waiting, [{ path: 'x.txt' }], '★ 路由要返回 waiting');
+        assert.equal(payload.shellBypassNote, 'shell 绕得过');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

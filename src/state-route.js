@@ -918,6 +918,40 @@ export async function readRequestBody(req) {
  *   客户端按官方插件的写法用**相对路径** `api/dsh-goal-guard/…`（无前导斜杠）
  *   去 fetch，解析出来正好是 `dsh-app://app/api/dsh-goal-guard/…`。
  */
+/**
+ * ★★ t52：写锁状态（面板要显示「谁持有哪把锁 / 谁在排队」）。
+ *
+ * ★ 局限如实说：只有 write / edit 这类带 file_path 的工具会被拦；
+ *   在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。
+ */
+export const LOCKS_ROUTE_PATH = '/api/dsh-goal-guard/locks';
+
+/**
+ * ★★ t52：锁状态路由的 payload（纯函数，方便用例直接断言）。
+ *
+ * @param {any} store 锁仓（`createLockStore()` 的产物）。
+ * @param {(store: any) => {holds: object[], pending: object[], shellBypassNote: string}} readStatus 读状态（tools.js 的 lockStatus）。
+ * @returns {{ok: boolean, holds: object[], pending: object[], shellBypassNote: string}} 面板数据。
+ */
+export function buildLocksPayload(store, readStatus) {
+    if (typeof readStatus !== 'function') {
+        return { ok: true, holds: [], pending: [], shellBypassNote: '' };
+    }
+    const status = readStatus(store) ?? {};
+    const holds = Array.isArray(status.holds) ? status.holds : [];
+    const pending = Array.isArray(status.pending) ? status.pending : [];
+    return {
+        ok: true,
+        // ★★ t53：面板/路由统一用这两个名字（`activeHolds` / `waiting`），
+        //   旧名字保留是为了 t52 已写好的字段不丢。
+        activeHolds: holds,
+        waiting: pending,
+        holds,
+        pending,
+        shellBypassNote: typeof status.shellBypassNote === 'string' ? status.shellBypassNote : '',
+    };
+}
+
 export const STATE_ROUTE_PREFIX = '/api/dsh-goal-guard';
 
 /** 状态路由的完整路径。 */

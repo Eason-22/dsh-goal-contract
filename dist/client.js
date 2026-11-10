@@ -1,4 +1,4 @@
-/* source-sha256: a6351bbc6d10709f */
+/* source-sha256: cf4ff353a5a6fca6 */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -1107,6 +1107,66 @@ window.__ModuleLoader__.load({
         P1: { color: 'var(--dsw-alias-state-warn-primary)' },
         P2: { color: 'var(--dsw-alias-label-tertiary)' },
     });
+
+    /**
+     * ★★ t52：写锁区块（谁持有哪把锁 / 谁在排队）。
+     *
+     * ★ 局限**必须在面板上如实写**：只有 `write` / `edit` 这类带 `file_path` 的工具会被拦；
+     *   在 `bash` / `pwsh` 里跑脚本改文件绕得过锁 —— 没有物理强制层，不许假装覆盖了。
+     *
+     * @param {any} React React（真宿主或测试用的假 React）。
+     * @param {{holds?: object[], pending?: object[], note?: string}} props 面板数据。
+     * @returns {any} 元素；没有锁也没有排队时返回 null（不占地方）。
+     */
+    function createDebtLockSection(React, props = {}) {
+        const h = React.createElement;
+        const holds = Array.isArray(props.holds) ? props.holds : [];
+        const pending = Array.isArray(props.pending) ? props.pending : [];
+        if (holds.length === 0 && pending.length === 0) return null;
+        const note = typeof props.note === 'string' && props.note !== ''
+            ? props.note
+            : '只有 write / edit 这类带 file_path 的工具会被拦；在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。';
+        const rowStyle = {
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '6px',
+            alignItems: 'baseline',
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-secondary)',
+        };
+        return h('div', {
+            'data-role': 'debt-locks',
+            style: {
+                marginTop: '4px',
+                paddingTop: '8px',
+                borderTop: '1px solid var(--dsw-alias-border-l1)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                minWidth: '0',
+            },
+        },
+            h('div', { 'data-role': 'debt-locks-title', style: { fontSize: '12px', fontWeight: '600', color: 'var(--dsw-alias-label-primary)' } },
+                `写锁：${holds.length} 个持有中${pending.length === 0 ? '' : ` · ${pending.length} 个排队`}`),
+            ...holds.map((hold) => h('div', {
+                key: `h-${hold.key ?? hold.taskId}`,
+                'data-role': 'debt-lock-hold',
+                'data-task': hold.taskId,
+                style: rowStyle,
+            },
+                h('span', { style: { color: 'var(--dsw-alias-label-primary)' } },
+                    `${hold.member || '成员'} · 会话 ${hold.sessionId} · 任务 ${hold.taskId}`),
+                h('span', { 'data-role': 'debt-lock-scope' },
+                    `锁范围：${Array.isArray(hold.scope) && hold.scope.length > 0 ? hold.scope.join('、') : '（空）'}`))),
+            ...pending.map((entry) => h('div', {
+                key: `p-${entry.sessionId}-${entry.taskId}-${entry.path}`,
+                'data-role': 'debt-lock-pending',
+                style: rowStyle,
+            }, h('span', null,
+                `排队中：${entry.member || '成员'} · 任务 ${entry.taskId} 等 ${entry.path}（持有者任务 ${entry.holderTaskId}）`))),
+            h('div', { 'data-role': 'debt-locks-note', style: rowStyle }, note));
+    }
 
     function formatDebtRows(debts, now = Date.now()) {
         const list = Array.isArray(debts) ? debts : [];

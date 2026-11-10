@@ -86,6 +86,8 @@ import './promise-noise.test.mjs';
 import './promise-gate.test.mjs';
 // ★★ t51：欠账评分与 P0/P1/P2 档位（未结清列表按轻重排）。
 import './debt-priority.test.mjs';
+// ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知 + shell 绕过如实标注）。
+import './lock-conflict.test.mjs';
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-turn-ack.test.mjs';

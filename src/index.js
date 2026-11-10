@@ -99,6 +99,20 @@ tempFileDebtsToClear,
     writePathOf,
 downgradePendingDebt,
 } from './debts.js';
+
+// ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知）。
+//   ★ 注意：`writePathOf` 这个名字在 debts.js 那边已经有了（判断「这次工具调用是不是写文件」的另一种语义），
+//     所以这里起别名，免得两份实现被混用。
+import {
+    acquireWriteLock,
+    createLockStore,
+    lockStatus as readLockStatusOf,
+    normalizeRepoPath as normalizeWriteRepoPath,
+    releaseBySession,
+    releaseByTask,
+    sweepOrphanHolds,
+    writePathOf as writeToolPathOf,
+} from './tools.js';
 import {
     MATCH_MODE_SUFFIX,
     RULE_COORDINATION_ALLOWED,
@@ -2337,6 +2351,68 @@ const briefedSessions = new Map();
  * ★ 零额外模型调用：pre-step 本来就每轮在跑，这里只是多拼一段文字。
  */
 const promisePending = new Map();
+
+/**
+ * ★★ t52：跨会话写锁的锁仓（**进程内**）。
+ *
+ * 为什么不落盘：锁表示「此刻谁在写」，进程一没锁就该没了（天然释放）；
+ * 落盘反而会留下「最后一把锁永远不放」的假历史，也与「不新增账本 kind」冲突。
+ */
+const writeLocks = createLockStore();
+
+/**
+ * ★★ t52：给工具层用的一次写入裁决（申请 / 放行 / 拒绝 + 排队）。
+ *
+ * @param {{repoRoot: string, sessionId: string, taskId: string, member?: string, toolName: string, args?: object, scope?: string[]}} request 一次写入。
+ * @returns {{allowed: boolean, notice?: string, hold?: object}} 裁决。
+ */
+function decideWriteLock(request = {}) {
+    // ★★ t53：pre-execute 那边已经有算好的 `file_path`（`writePathOf(execution)`），
+    //   直接收 `filePath` 就够；只有从「工具名 + 参数」这一侧调用时才回退去解析。
+    const filePath = typeof request.filePath === 'string' && request.filePath !== ''
+        ? request.filePath
+        : writeToolPathOf(request.toolName, request.args ?? {});
+    // ★ 只有 write / edit 这类带 file_path 的工具能被拦；bash / pwsh 绕得过（README 与面板都写清了）。
+    if (filePath === '') return { ok: true };
+    // ★★ t53：没给 inScope 时，这把锁**只覆盖它自己这次要写的那个文件**（归一化成仓库相对路径）。
+    //   为什么要兜这一层：范围为空等于「不覆盖任何东西」，锁会形同虚设；而拿不到任务 inScope 时，
+    //   退化成「逐文件锁」是安全的（同会话不互锁，所以不会自己卡自己）。
+    const scope = Array.isArray(request.scope) && request.scope.length > 0
+        ? request.scope
+        : [normalizeWriteRepoPath(request.repoRoot, filePath).rel];
+    const result = acquireWriteLock(writeLocks, { ...request, filePath, scope });
+    if (result.ok) return { ok: true, hold: result.hold };
+    // ★ 拒绝时把 `notice` 同时挂成 `reason`：pre-execute 要的就是 `{ kind:'deny', reason }`。
+    return { ok: false, reason: result.notice, notice: result.notice, holder: result.holder };
+}
+
+/**
+ * ★★ t52：任务终结 → 立刻释放它那把锁，并把「已释放，可以继续」的通知交给宿主注入。
+ *
+ * @param {string} taskId 任务。
+ * @param {string} reason 原因（completed / failed / cancelled）。
+ * @returns {object[]} 要给排队方注入的通知。
+ */
+function releaseTaskWriteLock(taskId, reason = '任务已终结') {
+    return releaseByTask(writeLocks, taskId, reason);
+}
+
+/**
+ * ★★ t52：会话结束 → 放掉它所有锁；顺便做一次**孤儿清扫**（心跳判活，不限制持有时间）。
+ *
+ * @param {Iterable<string>|null} aliveSessions 当前还活着的会话（null = 不按会话判）。
+ * @returns {object[]} 要注入的通知。
+ */
+function sweepWriteLocks(aliveSessions = null) {
+    const bySession = aliveSessions === null ? [] : [...aliveSessions].flatMap((id) => releaseBySession(writeLocks, id, ''));
+    const swept = sweepOrphanHolds(writeLocks, { aliveSessions });
+    return [...bySession, ...swept.notices];
+}
+
+/** ★★ t52：锁状态快照（面板 / 路由用）。 */
+function readWriteLockStatus() {
+    return lockStatus(writeLocks);
+}
 /**
  * 同一批未清欠账**每几轮**重复提醒一次（2026-11-07 用户拍板方案 C）。
  *
@@ -3739,6 +3815,70 @@ const stuckFiredIn = new Map();
                     if (ackDecision) return ackDecision;
                 } catch (error) {
                     logger.warn?.(`[${name}] 对账闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
+                }
+                // ── ★★ t52/t53 跨会话写锁闸（任务级单锁；**这里只做一次函数调用**）──────────────
+                //   为什么放 pre-execute 而不是 `ctx.tools.guard`：guard 拿不到工具参数，
+                //   而锁判定必须读 `file_path`（见本文件 L3766 记的结论）。
+                //   ★ 顺序：目标变更闸 → 降级闸 → 对账闸 → **锁闸** → 记写入路径。
+                //     锁闸放最后：它最便宜，也最不该抢在契约类闸前面。
+                //   ★ 判定自身出错**按放行**（照抄对账闸的写法）：闸坏了绝不把模型锁死。
+                //   ★ 非写工具一律放行（没有 file_path 的调用根本不进锁判定）。
+                try {
+                    const lockSession = sessionIdOf(execution);
+                    const lockPath = writeToolPathOf(
+                        String(execution?.name ?? execution?.tool ?? ''),
+                        execution?.args ?? {},
+                    );
+                    if (lockSession !== '' && lockPath !== '') {
+                        const action = actionFromExecution(execution);
+                        const lockRoot = action.rootTrusted === true && action.cwd !== ''
+                            ? action.cwd
+                            : (sessionRoots.get(lockSession) ?? '');
+                        if (lockRoot !== '') {
+                            // ★ 任务 id 取得到就用它；取不到就**如实降级为按会话判**（同会话不互锁，所以
+                            //   退化成会话级锁仍然安全：不会自己卡自己）。
+                            const lockTaskId = String(execution?.taskId ?? execution?.task_id ?? '').trim() || lockSession;
+                            const lockDecision = decideWriteLock({
+                                sessionId: lockSession,
+                                taskId: lockTaskId,
+                                member: String(execution?.member ?? execution?.agentName ?? '').trim(),
+                                repoRoot: lockRoot,
+                                filePath: lockPath,
+                            });
+                            if (lockDecision.ok === false) {
+                                // ★ 先把这次拦截写进账本（与对账闸同一套留痕做法），再拒绝。
+                                //   拒绝文案沿用 t52 已写好的那一条，逐字不改。
+                                try {
+                                    await ledger.append(sessionIdOf(execution), {
+                                        kind: 'deny',
+                                        at: Date.now(),
+                                        reason: 'write-lock',
+                                        text: lockDecision.reason,
+                                    });
+                                } catch (ledgerError) {
+                                    logger.debug?.(`[${name}] 写锁拦截留痕失败: ${ledgerError?.message ?? ledgerError}`);
+                                }
+                                return { kind: 'deny', reason: lockDecision.reason };
+                            }
+                        }
+                    }
+                } catch (error) {
+                    logger.warn?.(`[${name}] 写锁闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
+                }
+                // ★★ t53：任务终结即释放 —— agents-team 把任务标成终态的那次调用，先把它的锁放掉，
+                //   把「已释放，可以继续」的通知挂到锁仓里（面板与下一次注入都能看到）。
+                try {
+                    const terminalStatus = String(execution?.args?.status ?? execution?.args?.state ?? '').trim();
+                    const terminalTask = String(execution?.args?.task_id ?? execution?.args?.taskId ?? '').trim();
+                    if (terminalTask !== ''
+                        && ['completed', 'failed', 'cancelled', 'done'].includes(terminalStatus)) {
+                        const released = releaseTaskWriteLock(terminalTask, `任务已终结（${terminalStatus}）`);
+                        if (released.length > 0) {
+                            logger.info?.(`[${name}] 任务 ${terminalTask} 终结，释放写锁并通知 ${released.length} 个排队方`);
+                        }
+                    }
+                } catch (error) {
+                    logger.debug?.(`[${name}] 任务终结释放写锁失败（不影响工具调用）: ${error?.message ?? error}`);
                 }
                 try {
                     const sessionId = sessionIdOf(execution);

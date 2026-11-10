@@ -834,6 +834,25 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * @param {{fs?: any, sleep?: (ms: number) => Promise<void>}} [options] 可注入依赖。
  * @returns {Promise<void>}
  */
+/**
+ * ★★ t52：写锁事件的**统一文案**（锁本身活在进程内存里，不新增账本 kind、不落条目）。
+ *
+ * 为什么只给文案：锁是「此刻谁在写」的瞬时状态，进程一没锁就该没（天然释放）；
+ * 把它写进账本反而会留下「永远是最后一把锁」的假历史，与「不新增 kind」的约束也冲突。
+ *
+ * @param {{action?: string, holder?: {sessionId?: string, taskId?: string, member?: string}, path?: string, reason?: string}} event 事件。
+ * @returns {string} 一行文案（工具层拒绝信息与面板共用）。
+ */
+export function buildLockEventNote({ action = '', holder = {}, path = '', reason = '' } = {}) {
+    const who = String(holder?.member ?? '') !== ''
+        ? `${holder.member}（会话 ${holder.sessionId ?? '?'} · 任务 ${holder.taskId ?? '?'}）`
+        : `会话 ${holder?.sessionId ?? '?'} · 任务 ${holder?.taskId ?? '?'}`;
+    const what = String(action ?? '');
+    const target = String(path ?? '');
+    const tail = String(reason ?? '') === '' ? '' : `（${reason}）`;
+    return `写锁 ${what}：${target} ← ${who}${tail}`;
+}
+
 export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = defaultSleep } = {}) {
     const where = String(target ?? '');
     if (where === '') throw new Error('writeJsonAtomic: 目标路径是空的');

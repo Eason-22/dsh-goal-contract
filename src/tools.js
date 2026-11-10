@@ -459,6 +459,313 @@ const GOAL_COMPLETE_OUTPUT = {
  *   settle: (input: {sessionId: string, id: string, action: string, source?: string}) => Promise<{ok: boolean, error?: string, status?: string, debt?: any}>,
  * }}
  */
+/**
+ * ★★ t52：**跨会话写锁**（任务级单锁 + 无限等待 + 释放后通知）。
+ *
+ * 用户立的三条硬口径（原话）：
+ *   1. **无限等待**：持有者活着就一直等，**不许用超时砍掉合法占用**。
+ *   2. **判据是「持有者还在不在」，不是「等了多久」**：会话结束 / 任务终结 / 进程消失 → 立即释放并通知排队方。
+ *   3. **动手那一刻**才占锁；`inScope` 只用来确定锁的范围。
+ *
+ * 结构（队长定的，不要改）：
+ *   - **锁的单位 = 任务**：键 = `<仓库根绝对路径>|<任务 id>`，范围 = 该任务的 inScope。
+ *     为什么不是逐文件：逐文件会死锁（A 持 X 等 Y、B 持 Y 等 X）；任务级天然无死锁。
+ *   - **冲突** = 别的会话的写入路径落在我的锁范围内（路径必须归一化成「仓库根 + 相对路径」，
+ *     **不许只用文件名** —— 否则不同仓库里的同名文件会误判）。
+ *   - **只管跨会话**：同会话成员之间不锁（任务图已经管了），否则会自己卡自己。
+ *
+ * ★★ 存活探测 ≠ 业务超时（这两件事必须分开，别混成「等太久就抢锁」）：
+ *   `LOCK_HEARTBEAT_MS` **只用来判断持有进程是否还活着**（心跳停了 = 进程没了 → 立刻释放）；
+ *   它**绝不会**因为「等得久了」而释放别人合法的锁 —— 持有者活着就一直等，哪怕 90 分钟、几小时。
+ */
+
+/** ★★ t52：能拦的写工具 → 它的路径参数名。**只有这类工具能被拦截**。 */
+export const WRITE_TOOL_PATH_KEYS = Object.freeze({
+    write: 'file_path',
+    edit: 'file_path',
+});
+
+/**
+ * ★★ t52：**存活探测**窗口（毫秒）。心跳 = 持有者进程还在的证明。
+ *
+ * ★ 这不是业务超时：它只回答「持有者还活着吗」，不回答「等太久了要不要抢」。
+ */
+export const LOCK_HEARTBEAT_MS = 30 * 1000;
+
+/** ★★ t52：锁相关文案前缀（面板与拒绝信息共用）。 */
+export const LOCK_NOTICE_PREFIX = '【写锁】';
+
+/**
+ * ★★ t52：把一次写入归一化成「仓库根 + 仓库内相对路径」。
+ *
+ * @param {string} repoRoot 仓库根（绝对路径）。
+ * @param {string} filePath 工具收到的 file_path（可能是绝对路径，也可能是相对路径）。
+ * @returns {{root: string, rel: string}} 归一化结果（root 统一正斜杠、无尾斜杠、小写盘符）。
+ */
+export function normalizeRepoPath(repoRoot, filePath) {
+    const root = String(repoRoot ?? '').replace(/\\/gu, '/').replace(/\/+$/u, '').toLowerCase();
+    let rel = String(filePath ?? '').replace(/\\/gu, '/').trim();
+    const cwdRoot = String(repoRoot ?? '').replace(/\\/gu, '/').replace(/\/+$/u, '');
+    if (rel.toLowerCase().startsWith(`${root}/`)) {
+        rel = rel.slice(root.length + 1);
+    } else if (cwdRoot !== '' && rel.toLowerCase().startsWith(`${cwdRoot.toLowerCase()}/`)) {
+        rel = rel.slice(cwdRoot.length + 1);
+    }
+    rel = rel.replace(/^(?:\.\/)+/u, '').replace(/\/+$/u, '');
+    return { root, rel };
+}
+
+/**
+ * ★★ t52：这条写入路径是否落在某个 inScope 条目里（支持目录前缀）。
+ *
+ * @param {string} rel 归一化后的相对路径（小写比较）。
+ * @param {string} scopeEntry inScope 条目（workspace 相对路径，可能是文件，也可能是目录）。
+ * @returns {boolean} true = 落在范围内。
+ */
+export function pathWithinScope(rel, scopeEntry) {
+    const target = String(rel ?? '').replace(/\\/gu, '/').replace(/^\.\//u, '').toLowerCase();
+    const scope = String(scopeEntry ?? '').replace(/\\/gu, '/').replace(/^\.\//u, '').replace(/\/+$/u, '').toLowerCase();
+    if (target === '' || scope === '') return false;
+    if (target === scope) return true;
+    // 目录前缀：`src/` 覆盖 `src/a.js`；`src` 也一样（真机里两种写法都有）。
+    return target.startsWith(`${scope}/`);
+}
+
+/**
+ * ★★ t52：这次写入是否与某把锁冲突。
+ *
+ * @param {object} hold 锁。
+ * @param {{root: string, rel: string}} normalized 归一化后的写入路径。
+ * @returns {boolean} true = 冲突。
+ */
+export function lockCovers(hold, normalized) {
+    if (!hold || !normalized) return false;
+    // ★ 仓库根必须相同：不同仓库根下的同名文件**不冲突**。
+    if (String(hold.repoRoot ?? '') === '' || String(hold.repoRoot) !== normalized.root) return false;
+    const scope = Array.isArray(hold.scope) ? hold.scope : [];
+    // 范围为空 = 这把锁不覆盖任何东西（不给全仓库上锁，避免一锁锁死所有人）。
+    return scope.some((entry) => pathWithinScope(normalized.rel, entry));
+}
+
+/**
+ * ★★ t52：建一个进程内的锁仓（不落账本、不新增 kind；进程没了锁自然就没了）。
+ *
+ * @returns {{holds: Map<string, any>, pending: object[]}} 锁仓。
+ */
+export function createLockStore() {
+    return { holds: new Map(), pending: [] };
+}
+
+/**
+ * ★★ t52：申请写锁（任务级：同一任务只持一把；成功过就不再申请）。
+ *
+ * @param {any} store 锁仓。
+ * @param {{repoRoot: string, sessionId: string, taskId: string, member?: string, filePath: string, scope?: string[], now?: number}} request 申请。
+ * @returns {{ok: boolean, hold?: object, holder?: object, notice?: string, queued?: object|null}} 结果。
+ */
+export function acquireWriteLock(store, request = {}) {
+    const now = Number(request.now) || Date.now();
+    const sessionId = String(request.sessionId ?? '');
+    const taskId = String(request.taskId ?? '');
+    const repoRoot = String(request.repoRoot ?? '').replace(/\\/gu, '/').replace(/\/+$/u, '').toLowerCase();
+    const scope = Array.isArray(request.scope) ? request.scope.map((entry) => String(entry)) : [];
+    const normalized = normalizeRepoPath(request.repoRoot, request.filePath);
+    const key = `${repoRoot}|${taskId}`;
+    // ① 这个任务已经持有锁 → 直接放行（B：同一任务内后续写入不用再申请）。
+    const mine = store.holds.get(key);
+    if (mine) {
+        mine.heartbeatAt = now;
+        return { ok: true, hold: mine, queued: null };
+    }
+    // ② 找冲突：**别的会话**的锁覆盖这条路径。
+    for (const hold of store.holds.values()) {
+        if (String(hold.sessionId) === sessionId) continue; // E：同会话不锁
+        if (!lockCovers(hold, normalized)) continue;
+        const entry = {
+            sessionId,
+            taskId,
+            member: String(request.member ?? ''),
+            path: normalized.rel,
+            repoRoot: normalized.root,
+            holderKey: hold.key,
+            holderTaskId: hold.taskId,
+            holderSessionId: hold.sessionId,
+            at: now,
+        };
+        const duplicate = store.pending.some((item) => item.sessionId === entry.sessionId
+            && item.taskId === entry.taskId
+            && item.path === entry.path
+            && item.holderKey === entry.holderKey);
+        if (!duplicate) store.pending.push(entry);
+        return { ok: false, holder: hold, notice: formatLockConflict(hold, normalized, entry), queued: entry };
+    }
+    // ③ 没人跟它抢 → 占锁。
+    const hold = {
+        key,
+        repoRoot,
+        sessionId,
+        taskId,
+        member: String(request.member ?? ''),
+        scope,
+        since: now,
+        heartbeatAt: now,
+    };
+    store.holds.set(key, hold);
+    return { ok: true, hold, queued: null };
+}
+
+/**
+ * ★★ t52：拒绝文案（必须含：持有者是谁 + 锁范围 + 「已为你排队」）。
+ *
+ * @param {object} hold 持有者。
+ * @param {{root: string, rel: string}} normalized 归一化路径。
+ * @param {object} pending 排队条目。
+ * @returns {string} 拒绝文案。
+ */
+export function formatLockConflict(hold, normalized, pending) {
+    const who = String(hold?.member ?? '') !== ''
+        ? `${hold.member}（会话 ${hold.sessionId} · 任务 ${hold.taskId}）`
+        : `会话 ${hold?.sessionId ?? '?'} · 任务 ${hold?.taskId ?? '?'}`;
+    const scope = Array.isArray(hold?.scope) ? hold.scope : [];
+    const hint = '已为你排队，收到通知再改，先做别的';
+    return `${LOCK_NOTICE_PREFIX} ${normalized?.rel ?? '?'} 现在被 ${who} 占着，`
+        + `锁范围：${scope.length === 0 ? '（空）' : scope.join('、')}。`
+        + `同一个文件同一时刻只让一个会话改，${hint}。`;
+}
+
+/**
+ * ★★ t52：释放某把锁，并**给排队方发通知**（队列条目清除）。
+ *
+ * @param {any} store 锁仓。
+ * @param {string} key 锁键。
+ * @param {string} reason 释放原因（任务终结 / 会话结束 / 进程消失）。
+ * @param {number} [now] 当前时间。
+ * @returns {{released: object|null, notices: object[]}} 释放掉的锁 + 通知。
+ */
+export function releaseHold(store, key, reason = '', now = Date.now()) {
+    const hold = store.holds.get(key);
+    if (!hold) return { released: null, notices: [] };
+    store.holds.delete(key);
+    const notices = [];
+    store.pending = store.pending.filter((entry) => {
+        if (entry.holderKey !== key) return true;
+        notices.push({
+            toSessionId: entry.sessionId,
+            taskId: entry.taskId,
+            member: entry.member,
+            path: entry.path,
+            releasedAt: now,
+            reason: String(reason ?? ''),
+            text: `${LOCK_NOTICE_PREFIX} ${entry.path} 已释放（任务 ${hold.taskId} 结束：${reason || '已终结'}），可以继续。`,
+        });
+        return false; // ★ 队列条目清除
+    });
+    return { released: hold, notices };
+}
+
+/**
+ * ★★ t52：按会话释放（会话结束 → 它持有的锁全放）。
+ *
+ * @param {any} store 锁仓。
+ * @param {string} sessionId 会话。
+ * @param {string} reason 原因。
+ * @param {number} [now] 当前时间。
+ * @returns {object[]} 通知。
+ */
+export function releaseBySession(store, sessionId, reason = '', now = Date.now()) {
+    const notices = [];
+    for (const [key, hold] of [...store.holds.entries()]) {
+        if (String(hold.sessionId) !== String(sessionId)) continue;
+        notices.push(...releaseHold(store, key, reason, now).notices);
+    }
+    return notices;
+}
+
+/**
+ * ★★ t52：按任务释放（任务终结 → 它那把锁放掉）。
+ *
+ * @param {any} store 锁仓。
+ * @param {string} taskId 任务。
+ * @param {string} reason 原因。
+ * @param {number} [now] 当前时间。
+ * @returns {object[]} 通知。
+ */
+export function releaseByTask(store, taskId, reason = '', now = Date.now()) {
+    const notices = [];
+    for (const [key, hold] of [...store.holds.entries()]) {
+        if (String(hold.taskId) !== String(taskId)) continue;
+        notices.push(...releaseHold(store, key, reason, now).notices);
+    }
+    return notices;
+}
+
+/**
+ * ★★ t52：**孤儿释放**（三条路都靠「持有者还在不在」，不靠等了多久）。
+ *
+ * ① 任务终结 / ② 会话结束：由 `releaseByTask` / `releaseBySession` 主动调用；
+ * ③ 进程消失：心跳超时（`LOCK_HEARTBEAT_MS`）——**这是存活探测，不是业务超时**。
+ *
+ * ★ 心跳只管「活着没」，**永远不会因为等得久就抢走别人合法的锁**。
+ *
+ * @param {any} store 锁仓。
+ * @param {{aliveSessions?: Iterable<string>, now?: number, heartbeatMs?: number}} [options] 活性信息。
+ * @returns {{released: object[], notices: object[]}} 被判定为孤儿而释放的锁 + 通知。
+ */
+export function sweepOrphanHolds(store, { aliveSessions = null, now = Date.now(), heartbeatMs = LOCK_HEARTBEAT_MS } = {}) {
+    const alive = aliveSessions === null ? null : new Set([...aliveSessions].map((id) => String(id)));
+    const released = [];
+    const notices = [];
+    for (const [key, hold] of [...store.holds.entries()]) {
+        const sessionGone = alive !== null && !alive.has(String(hold.sessionId));
+        const processGone = Number(now) - Number(hold.heartbeatAt) > Number(heartbeatMs);
+        const reason = sessionGone ? '会话已结束' : (processGone ? '持有进程已消失（心跳超时）' : '');
+        if (reason === '') continue;
+        const result = releaseHold(store, key, reason, now);
+        if (result.released) released.push(result.released);
+        notices.push(...result.notices);
+    }
+    return { released, notices };
+}
+
+/**
+ * ★★ t52：给面板 / 路由用的只读快照。
+ *
+ * @param {any} store 锁仓。
+ * @returns {{holds: object[], pending: object[], shellBypassNote: string}} 快照。
+ */
+export function lockStatus(store) {
+    const holds = [...(store?.holds?.values?.() ?? [])].map((hold) => ({
+        key: hold.key,
+        sessionId: hold.sessionId,
+        taskId: hold.taskId,
+        member: hold.member,
+        scope: [...hold.scope],
+        since: hold.since,
+        heartbeatAt: hold.heartbeatAt,
+    }));
+    const pending = (store?.pending ?? []).map((entry) => ({ ...entry }));
+    return {
+        holds,
+        pending,
+        // ★ 局限如实说：只有 write / edit 这类带 file_path 的工具能被拦；shell 里改文件绕得过。
+        shellBypassNote: '只有 write / edit 这类带 file_path 的工具会被拦；在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。',
+    };
+}
+
+/**
+ * ★★ t52：这条写入要不要申请锁（拿工具名 + 参数判）。
+ *
+ * @param {string} toolName 工具名。
+ * @param {object} args 工具参数。
+ * @returns {string} 要检查的路径（空串 = 这个工具管不着）。
+ */
+export function writePathOf(toolName, args = {}) {
+    const key = WRITE_TOOL_PATH_KEYS[String(toolName ?? '')];
+    if (!key) return '';
+    const value = args?.[key];
+    return typeof value === 'string' ? value.trim() : '';
+}
+
 export function createDebtService({
     ledger,
     logger = console,
