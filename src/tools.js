@@ -51,6 +51,9 @@ import {
     contractFingerprint,
     isLazyAckReason,
     ackFingerprintTrail,
+    // ★ t81：契约久未变更（同一指纹连续 ack 次数 + 去重标记）。
+    ackStaleness,
+    ACK_STALENESS_THRESHOLD,
 } from './ledger.js';
 import {
     DEBT_WAIVE_REASON_MIN,
@@ -2189,10 +2192,18 @@ downgradeApproved = null,
             };
         }
         const revision = await ledger.currentRevision(goalId);
-        // ★★ t23（M8）：ack **永远不占修订号**，自动轮里对账也一样。
-        //   这里在写条目之前**现读一次**当前修订号 —— 上面那次读之后如果又落了 amend，
-        //   拿旧值写 ack 会让账本出现「修订号倒退」的条目（归约时会当成一次莫名回退）。
-        //   ★ 护栏：只要 kind === 'ack'，revision 必须等于写入那一刻的 currentRevision。
+        // ★★★ t81：契约久未变更的提示（非阻断、按指纹去重）。
+        //
+        //   治的是「用 goal_ack 顶着不改契约」里**唯一能确定性判定**的那一半：
+        //   同一契约指纹已经连续对账多少次没变。**不做「契约 vs 实际工作」的漂移比对**——
+        //   工作侧数据（round 的 intent）还不够，数据不够就判必然瞎报。
+        //   ★ 语气是陈述事实（「这份契约已经很久没变」），不是指控（不说「你漂移了」）。
+        const fingerprintNow = contractFingerprint(current);
+        const stale = ackStaleness(ackTrailAll, fingerprintNow);
+        const staleTip = stale.streak + 1 >= ACK_STALENESS_THRESHOLD && stale.warned !== true
+            ? ` 这份契约已经连续 ${stale.streak + 1} 次对账没有变过。`
+                + '它现在还准确描述你在做的事吗？如果已经不是，请用 goal_amend 更新它（改目标需要你本人发话）。'
+            : '';
         const entry = await ledger.append({
             goalId,
             revision,
@@ -2202,8 +2213,10 @@ downgradeApproved = null,
             to: current,
             reason,
             by: 'model',
-            contractFingerprint: contractFingerprint(current),
+            contractFingerprint: fingerprintNow,
             roundIntent,
+            // ★ t81：提醒过就记下来 —— 同一指纹不再重复提醒（否则每轮都烦，用户会学会无视它）。
+            ...(staleTip === '' ? {} : { stalenessWarned: true }),
         });
         return {
             ok: true,
@@ -2211,7 +2224,7 @@ downgradeApproved = null,
             goalId,
             revision: entry.revision,
             kind: entry.kind,
-            message: `已记录一次「允许范围内的探索」（revision 不变，仍是 ${entry.revision}）。理由：${reason}${lazyHint}`,
+            message: `已记录一次「允许范围内的探索」（revision 不变，仍是 ${entry.revision}）。理由：${reason}${lazyHint}${staleTip}`,
         };
     };
 

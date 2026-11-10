@@ -1950,7 +1950,7 @@ export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     // ★ t76：降级兜底留痕里 reasons 本来就在白名单内，缺的是证据对象。
     'downgrade-pending': Object.freeze(['evidence']),
     // ★★★ t78：ack 变成「可被事后推翻的断言」——记下当场契约指纹与当期 round intent。
-    ack: Object.freeze(['contractFingerprint', 'roundIntent']),
+    ack: Object.freeze(['contractFingerprint', 'roundIntent', 'stalenessWarned']),
 });
 
 /** 契约的稳定文本（只取 objective + acceptance，**不含时间戳/修订号/随机量**）。 */
@@ -1965,6 +1965,35 @@ const contractStableText = (contract) => JSON.stringify({
  * 为什么不用 crypto：这里只要「同一契约必得同值、改一个字必不同」，
  * 纯 FNV-1a 双路足够，且零依赖、跨进程稳定（不掺时间/随机量）。
  */
+/** ★★★ t81：「同一契约连续 N 次对账没变」的默认阈值（可配：传 threshold 即可）。 */
+export const ACK_STALENESS_THRESHOLD = 20;
+
+/**
+ * ★★★ t81：数「同一契约指纹已经连续对账多少次没变」。
+ *
+ * 只数**尾部连续**、且指纹与当前契约相同的 ack；遇到指纹不同的 ack 就停
+ * （契约 amend 后指纹变了 → 计数自然从头开始，不需要额外清理）。
+ * `warned` 表示这个指纹是否**已经提醒过**（ack 落账时记的 `stalenessWarned`）——用来去重，
+ * 否则每轮都提醒一次，用户很快学会无视它。
+ *
+ * @param {Array<object>} entries 该会话的账本条目。
+ * @param {string} fingerprint 当前契约指纹。
+ * @returns {{streak: number, warned: boolean}}
+ */
+export function ackStaleness(entries, fingerprint) {
+    const target = String(fingerprint ?? '');
+    const acks = (Array.isArray(entries) ? entries : [])
+        .filter((entry) => String(entry?.kind ?? '') === 'ack');
+    let streak = 0;
+    let warned = false;
+    for (let i = acks.length - 1; i >= 0; i -= 1) {
+        if (String(acks[i]?.contractFingerprint ?? '') !== target) break;
+        streak += 1;
+        if (acks[i]?.stalenessWarned === true) warned = true;
+    }
+    return { streak, warned };
+}
+
 export function contractFingerprint(contract) {
     const text = contractStableText(contract);
     let h1 = 0x811c9dc5;

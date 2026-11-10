@@ -2300,3 +2300,72 @@ test('★★ t79 旧判据停用但本体保留：detectRepetition 仍可调用'
   );
   assert.equal(typeof rep.hit, 'boolean');
 });
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ t81：契约久未变更提醒（同一指纹连续 N 次 ack 没变 → 只提醒一次）
+//
+// 真实数据：本会话 129 次对账、契约只变更过 5 次，**连续 121 次同一契约没变**。
+// ★ 只陈述事实（「这份契约很久没变了」），不指控（不说「你漂移了」）——后者是判断。
+// ★ 不做「契约 vs 实际工作」的漂移比对：工作侧数据还不够，数据不够就判必然瞎报。
+// ───────────────────────────────────────────────────────────────────────────
+
+test('★★ t81 纯函数：连击历史里同一指纹能数对（121 连击实算）', () => {
+    const fp = 'fp-121';
+    const entries = [
+        { kind: 'declare', at: 1 },
+        ...Array.from({ length: 121 }, (_, i) => ({ kind: 'ack', at: 10 + i, contractFingerprint: fp })),
+    ];
+    const stale = roundLedgerNS.ackStaleness(entries, fp);
+    assert.equal(stale.streak, 121, '★ 121 次连续未变更要数成 121');
+    assert.equal(stale.warned, false, '一次都没提醒过');
+    // 中间插一条别的指纹 → 连续段从那条之后重新算。
+    const mixed = [...entries, { kind: 'ack', at: 999, contractFingerprint: 'fp-other' }, { kind: 'ack', at: 1000, contractFingerprint: fp }];
+    assert.equal(roundLedgerNS.ackStaleness(mixed, fp).streak, 1, '★ 指纹变了就重新计');
+    assert.equal(roundLedgerNS.ACK_STALENESS_THRESHOLD, 20, '默认阈值 20');
+});
+
+test('★★★ t81 未达阈值不提醒（19 次）', async () => {
+    const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_ack');
+    const exec = { agent: { session: { id: 's81a' } } };
+    await ledger.append({ kind: 'declare', goalId: 's81a', revision: 1, at: Date.now(), reason: '立契约',
+        to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] } });
+    for (let i = 0; i < 18; i += 1) await ackTool.execute({ reason: '对应验收第 1 条：核对契约' }, exec);
+    const res = await ackTool.execute({ reason: '对应验收第 1 条：核对契约' }, exec);
+    assert.equal(res.ok, true);
+    assert.equal(/次对账没有变过/u.test(String(res.message)), false, '★ 第 19 次还不够（阈值 20），不该提醒');
+});
+
+test('★★★ t81 达到阈值提醒一次，且 ack 照旧成功落账', async () => {
+    const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_ack');
+    const exec = { agent: { session: { id: 's81b' } } };
+    await ledger.append({ kind: 'declare', goalId: 's81b', revision: 1, at: Date.now(), reason: '立契约',
+        to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] } });
+    for (let i = 0; i < 19; i += 1) await ackTool.execute({ reason: '对应验收第 1 条：核对契约' }, exec);
+    const res = await ackTool.execute({ reason: '对应验收第 1 条：核对契约' }, exec);
+    assert.equal(res.ok, true, '★ 非阻断：ack 必须成功');
+    assert.match(String(res.message), /这份契约已经连续 20 次对账没有变过/u, '★ 第 20 次要提醒');
+    assert.match(String(res.message), /goal_amend/u, '★ 要给出下一步（改契约要走 amend）');
+    assert.equal(/你漂移了/u.test(String(res.message)), false, '★ 只陈述事实，不指控');
+    const acks = (await ledger.history('s81b', 100)).filter((item) => item.kind === 'ack');
+    assert.equal(acks.length, 20, '★ 20 条 ack 全部落账');
+    assert.equal(acks[19].stalenessWarned, true, '★ 提醒过要留痕（用于去重）');
+});
+
+test('★★★ t81 第 21 次 ack 不再重复提醒；amend 后可再提醒一次', async () => {
+    const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_ack');
+    const exec = { agent: { session: { id: 's81c' } } };
+    await ledger.append({ kind: 'declare', goalId: 's81c', revision: 1, at: Date.now(), reason: '立契约',
+        to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] } });
+    for (let i = 0; i < 20; i += 1) await ackTool.execute({ reason: '对应验收第 1 条：核对契约' }, exec);
+    const again = await ackTool.execute({ reason: '对应验收第 1 条：继续对账' }, exec);
+    assert.equal(/次对账没有变过/u.test(String(again.message)), false, '★ 同一指纹只提醒一次');
+
+    // 改契约 → 指纹变化 → 计数与提醒状态重置
+    await ledger.append({ kind: 'amend', goalId: 's81c', revision: 2, at: Date.now(), reason: '改了目标',
+        to: { objective: '目标X2', acceptance: ['验收1'], allow: [], deny: [] } });
+    for (let i = 0; i < 19; i += 1) await ackTool.execute({ reason: '对应验收第 1 条：新契约对账' }, exec);
+    const fresh = await ackTool.execute({ reason: '对应验收第 1 条：新契约第 20 次' }, exec);
+    assert.match(String(fresh.message), /这份契约已经连续 20 次对账没有变过/u, '★ 新契约可以再提醒一次');
+});
