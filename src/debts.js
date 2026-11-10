@@ -1397,7 +1397,82 @@ export function detectPromisesInMessages(messages, { limit = 8 } = {}) {
     return collected;
 }
 
-/** ★★ t48：元话语词表 —— 这些词出现在**候选句前后**，说明那段话是在谈「检测/举例/规则」本身，不是在跟人许愿。 */
+/** ★★ t51：按类型的基础分（欠的是「责任」，所以 owed 最重、temp-file 最轻）。 */
+export const DEBT_TYPE_BASE = Object.freeze({
+    owed: 5,
+    promise: 4,
+    'loose-end': 3,
+    'temp-file': 2,
+});
+
+/** ★★ t51：未知类型的基础分（兜底）。 */
+export const DEBT_TYPE_BASE_FALLBACK = 3;
+
+/** ★★ t51：档位阈值 —— **恰好等于阈值时进高一档**。 */
+export const DEBT_PRIORITY_P0_SCORE = 10;
+export const DEBT_PRIORITY_P1_SCORE = 5;
+
+/** ★★ t51：年龄封顶（天）与单日权重。 */
+export const DEBT_SCORE_AGE_CAP_DAYS = 14;
+export const DEBT_SCORE_AGE_WEIGHT = 0.5;
+/** ★★ t51：同一内容重复出现的封顶次数与单次权重。 */
+export const DEBT_SCORE_HITS_CAP = 3;
+export const DEBT_SCORE_HITS_WEIGHT = 1.5;
+/** ★★ t51：有 `check`（可自动核对）的加分。 */
+export const DEBT_SCORE_CHECK_BONUS = 2;
+/** ★★ t51：未结清且没有证据的加分。 */
+export const DEBT_SCORE_NO_EVIDENCE_BONUS = 1;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * ★★ t51：算一条欠账的分（**公式严格照用户批过的那版，不自己发挥**）。
+ *
+ *   score = base
+ *         + min(ageDays, 14) * 0.5
+ *         + min(sameContentCount - 1, 3) * 1.5
+ *         + (check ? 2 : 0)
+ *         + (status 为 open 且 evidence 为空 ? 1 : 0)
+ *
+ * ★ 为什么「无证据」加分：没有证据的欠账**更需要人看一眼**才能判断真假。
+ *
+ * @param {any} debt 欠账（`type` / `at` / `check` / `status` / `evidence`）。
+ * @param {{now?: number, sameContentCount?: number}} [options] now = 当前时间；sameContentCount = 同内容出现次数。
+ * @returns {number} 分数（可能带小数）。
+ */
+export function debtScore(debt, { now = Date.now(), sameContentCount = 1 } = {}) {
+    const type = String(debt?.type ?? '');
+    const base = Number.isFinite(DEBT_TYPE_BASE[type]) ? DEBT_TYPE_BASE[type] : DEBT_TYPE_BASE_FALLBACK;
+    const at = Number(debt?.at) || 0;
+    const nowMs = Number(now) || Date.now();
+    const ageDays = at > 0 && nowMs > at ? (nowMs - at) / DAY_MS : 0;
+    const agePart = Math.min(Math.max(ageDays, 0), DEBT_SCORE_AGE_CAP_DAYS) * DEBT_SCORE_AGE_WEIGHT;
+    const count = Number(sameContentCount);
+    const hits = Math.max(0, (Number.isFinite(count) && count > 0 ? count : 1) - 1);
+    const hitsPart = Math.min(hits, DEBT_SCORE_HITS_CAP) * DEBT_SCORE_HITS_WEIGHT;
+    const checkPart = String(debt?.check ?? '').trim() !== '' ? DEBT_SCORE_CHECK_BONUS : 0;
+    const evidence = String(debt?.evidence ?? '').trim();
+    const status = String(debt?.status ?? 'open');
+    const barePart = status === 'open' && evidence === '' ? DEBT_SCORE_NO_EVIDENCE_BONUS : 0;
+    return base + agePart + hitsPart + checkPart + barePart;
+}
+
+/**
+ * ★★ t51：分 → 档位（**恰好等于阈值进高一档**：10 → P0，5 → P1）。
+ *
+ * @param {unknown} score 分数。
+ * @returns {'P0'|'P1'|'P2'} 档位。
+ */
+export function debtPriority(score) {
+    const value = Number(score);
+    const safe = Number.isFinite(value) ? value : 0;
+    if (safe >= DEBT_PRIORITY_P0_SCORE) return 'P0';
+    if (safe >= DEBT_PRIORITY_P1_SCORE) return 'P1';
+    return 'P2';
+}
+
+/**
+ * ★★ t51：元话语词表 —— 这些词出现在**候选句前后**，说明那段话是在谈「检测/举例/规则」本身，不是在跟人许愿。 */
 export const PROMISE_GATE_META_WORDS = Object.freeze([
     '举例', '例如', '比如', '示例', '噪音', '规则', '检测', '捕获', '判据', '原话', '欠账', '承诺', '证据', '关于 #',
 ]);

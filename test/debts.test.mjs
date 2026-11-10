@@ -1583,3 +1583,19 @@ test('★ 同工具不同时间窗 / 同时间窗不同工具：时间窗外的�
   assert.equal(ranked[1].event.tool, 'read');
   assert.ok(!ranked.some((item) => item.event.at === 300000), '时间窗外的那个不进候选');
 });
+
+// ── t51：评分只在面板排序，服务端顺序不动 ─────────────────────────────────────
+
+test('★ t51 边界：服务端不排序 —— 排序只发生在面板（reduceDebts 保持账本顺序）', async () => {
+  const { reduceDebts } = await import('../src/debts.js');
+  const now = Date.UTC(2026, 10, 10, 0, 0, 0);
+  const DAY = 24 * 60 * 60 * 1000;
+  // 故意把「轻的」放前面、「重的」放后面。
+  const entries = [
+    { kind: 'owe', at: now, debt: { id: 'light', type: 'temp-file', content: '临时文件', evidence: 'x', status: 'open' } },
+    { kind: 'owe', at: now - 20 * DAY, debt: { id: 'heavy', type: 'owed', content: '最重的欠交付', evidence: '', status: 'open' } },
+  ];
+  const listed = reduceDebts(entries);
+  assert.deepEqual(listed.map((debt) => debt.id), ['light', 'heavy'],
+    '★ 服务端保持账本顺序（排序是面板的事，改到这里会打乱账本语义）');
+});

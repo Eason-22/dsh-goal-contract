@@ -2122,3 +2122,85 @@ test('★ t47：「已豁免」与「已完结」的标签格式**必须同一�
   // 逐字：只有两个字不同，其余一模一样。
   assert.equal(waivedLabel, closedLabel.replace('已完结', '已豁免'), '两边标签除了「完结/豁免」两个字，其余必须逐字相同');
 });
+
+// ── t51：欠账评分与排序（P0 / P1 / P2）────────────────────────────────────────
+
+test('★ t51 卡片：未结清按分数降序 + 每行带 P0/P1/P2 徽章 + P0 有可辨识标记', () => {
+  const now = Date.UTC(2026, 10, 10, 0, 0, 0);
+  const DAY = 24 * 60 * 60 * 1000;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: () => {},
+  };
+  const Card = createDebtCardSection(React);
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+  const textOf = (node) => JSON.stringify(node.children);
+
+  const debts = [
+    // 临时文件 + 30 天（封顶 14 天）= 2 + 7 = 9 → P1
+    { id: 'older-temp', type: 'temp-file', status: 'open', at: now - 30 * DAY, evidence: 'x', content: '旧的临时文件' },
+    // 欠交付 + 14 天 + 可核对 + 无证据 = 5 + 7 + 2 + 1 = 15 → P0
+    { id: 'heavy-owed', type: 'owed', status: 'open', at: now - 14 * DAY, check: 'git-dirty', evidence: '', content: '最该先处理的欠交付' },
+    // 承诺 + 刚产生 + 有证据 = 4 → P2
+    { id: 'fresh-promise', type: 'promise', status: 'open', at: now, evidence: '有证据', content: '刚许的承诺' },
+  ];
+  const props = { sessionId: 's1', onChanged: () => {}, debts, waived: [] };
+  const tree = Card(props);
+
+  const rows = collect(tree, 'debt-row');
+  assert.equal(rows.length, 3, '三条未结清都要渲染出来');
+  // ★ 顺序 = 分数降序：15（P0） > 9（P1） > 4（P2）
+  assert.deepEqual(rows.map((row) => row.props['data-priority']), ['P0', 'P1', 'P2'], '★ 未结清列表必须按轻重排');
+
+  // 徽章：档位 + 分数（`P0 · 15`）
+  const badges = collect(tree, 'debt-priority');
+  assert.equal(badges.length, 3, '每行都要有徽章');
+  assert.match(textOf(badges[0]), /P0 · 15/, '第一行徽章要写「P0 · 15」');
+  assert.match(textOf(badges[1]), /P1 · 9/, '第二行徽章要写「P1 · 9」');
+  assert.match(textOf(badges[2]), /P2 · 4/, '第三行徽章要写「P2 · 4」');
+
+  // ★ P0 要有**不靠文字**也能认出来的标记：左侧主题色竖线 + 浅底；非 P0 不画线。
+  assert.match(String(rows[0].props.style.borderLeft), /var\(--dsw-alias-state-error-primary\)/, '★ P0 必须有主题色标记');
+  assert.equal(rows[0].props.style.background, 'var(--dsw-alias-bg-layer-1)', 'P0 还铺一层浅底（深浅主题都用 token）');
+  assert.equal(rows[1].props.style.borderLeft, '3px solid transparent', '非 P0 不画线（保持对齐）');
+  assert.equal(rows[2].props.style.borderLeft, '3px solid transparent');
+  // 颜色一律走 theme token，不许硬编码（`#rrggbb` / `rgb(`）。
+  const styleText = JSON.stringify(rows.map((row) => row.props.style));
+  assert.equal(/#[0-9a-fA-F]{3,8}/.test(styleText), false, '★ 不许硬编码颜色');
+});
+
+test('★ t51 已完结 / 已豁免 两区：不排序、也不显示评分', () => {
+  const now = Date.UTC(2026, 10, 10, 0, 0, 0);
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const value = typeof initial === 'function' ? initial() : initial;
+      return [value, () => {}];
+    },
+    useEffect: () => {},
+  };
+  const Card = createDebtCardSection(React);
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+  const waived = [
+    { id: 'w-old', type: 'owed', content: '先豁免的那条', waivedBy: 'user', waivedAtText: '1 小时', waiveReason: 'r' },
+    { id: 'w-new', type: 'temp-file', content: '后豁免的那条', waivedBy: 'model', waiveAtText: '1 分钟', waivedAtText: '1 分钟', waiveReason: '' },
+  ];
+  const tree = Card({ sessionId: 's1', onChanged: () => {}, debts: [], waived });
+  // 「已豁免」默认收起：连明细都不渲染 → 自然也没有评分徽章。
+  assert.equal(collect(tree, 'debt-waived-row').length, 0, '已豁免默认收起（t45 的行为不许回退）');
+  assert.equal(collect(tree, 'debt-priority').length, 0, '★ 历史区不显示评分');
+  assert.equal(collect(tree, 'debt-row').length, 0, '历史区不混进未结清表');
+});

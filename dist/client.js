@@ -1,4 +1,4 @@
-/* source-sha256: 2a2a5882f0765549 */
+/* source-sha256: a6351bbc6d10709f */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -1032,6 +1032,82 @@ window.__ModuleLoader__.load({
      * @param {number} [now] 当前时刻。
      * @returns {Array<object>}
      */
+    /**
+     * ★★ t51：欠账评分（**面板侧**，与 `src/debts.js` 的 `debtScore` 同一套公式）。
+     *
+     * 为什么要有一份本地实现：`client.js` 是**独立打包**的前端模块（不 import 服务端代码），
+     * 所以公式在这里复刻一份；`test/debt-priority.test.mjs` 里有一条**双实现一致性用例**
+     * 逐条比两边的分数，改一处忘了另一处会当场变红。
+     *
+     *   score = base + min(ageDays, 14) * 0.5 + min(hits - 1, 3) * 1.5
+     *         + (check ? 2 : 0) + (open 且 evidence 为空 ? 1 : 0)
+     */
+    const DEBT_PRIORITY_BASE = Object.freeze({
+        owed: 5,
+        promise: 4,
+        'loose-end': 3,
+        'temp-file': 2,
+    });
+    const DEBT_PRIORITY_BASE_FALLBACK = 3;
+    const DEBT_PRIORITY_DAY_MS = 24 * 60 * 60 * 1000;
+
+    /**
+     * ★★ t51：算一条（已格式化的）欠账的分。
+     *
+     * @param {object} row `formatDebtRows` 产出的行。
+     * @param {number} [now] 当前时间。
+     * @param {number} [sameContentCount] 同一内容出现次数（默认 1）。
+     * @returns {number} 分数。
+     */
+    function debtScoreOf(row, now = Date.now(), sameContentCount = 1) {
+        const type = safeText(row?.type);
+        const base = Number.isFinite(DEBT_PRIORITY_BASE[type]) ? DEBT_PRIORITY_BASE[type] : DEBT_PRIORITY_BASE_FALLBACK;
+        const at = Number(row?.at) || 0;
+        const current = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+        const ageDays = at > 0 && current > at ? (current - at) / DEBT_PRIORITY_DAY_MS : 0;
+        const agePart = Math.min(Math.max(ageDays, 0), 14) * 0.5;
+        const count = Number(sameContentCount);
+        const hits = Math.max(0, (Number.isFinite(count) && count > 0 ? count : 1) - 1);
+        const hitsPart = Math.min(hits, 3) * 1.5;
+        const checkPart = safeText(row?.check) !== '' ? 2 : 0;
+        const barePart = (row?.status ?? 'open') === 'open' && safeText(row?.evidence) === '' ? 1 : 0;
+        return base + agePart + hitsPart + checkPart + barePart;
+    }
+
+    /**
+     * ★★ t51：分 → 档位（**恰好等于阈值进高一档**：10 → P0，5 → P1）。
+     *
+     * @param {number} score 分数。
+     * @returns {'P0'|'P1'|'P2'} 档位。
+     */
+    function debtPriorityOf(score) {
+        const value = Number(score);
+        const safe = Number.isFinite(value) ? value : 0;
+        if (safe >= 10) return 'P0';
+        if (safe >= 5) return 'P1';
+        return 'P2';
+    }
+
+    /**
+     * ★★ t51：把分数格式化成徽章上的小数（一位小数，去掉多余的 `.0`）。
+     *
+     * @param {number} score 分数。
+     * @returns {string} 例：`12.5` / `8`。
+     */
+    function formatDebtScore(score) {
+        const value = Number(score);
+        if (!Number.isFinite(value)) return '0';
+        const rounded = Math.round(value * 10) / 10;
+        return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    }
+
+    /** ★★ t51：P0 徽章配色（全部用现有 theme token，深浅色都能看）。 */
+    const DEBT_PRIORITY_BADGE_STYLE = Object.freeze({
+        P0: { color: 'var(--dsw-alias-state-error-primary)' },
+        P1: { color: 'var(--dsw-alias-state-warn-primary)' },
+        P2: { color: 'var(--dsw-alias-label-tertiary)' },
+    });
+
     function formatDebtRows(debts, now = Date.now()) {
         const list = Array.isArray(debts) ? debts : [];
         const current = Number.isFinite(Number(now)) ? Number(now) : Date.now();
@@ -1073,6 +1149,14 @@ window.__ModuleLoader__.load({
                     : (DEBT_SOURCE_LABELS[source] ?? ''),
             });
         }
+        // ★★ t51：算出分数与档位，并**只在这里按轻重排序**（已完结 / 已豁免 走别的函数，不受影响）。
+        //   同分时 `at` 更新的排前面。
+        for (const row of rows) {
+            row.score = debtScoreOf(row, current);
+            row.priority = debtPriorityOf(row.score);
+        }
+        rows.sort((left, right) => (right.score - left.score)
+            || ((Number(right.at) || 0) - (Number(left.at) || 0)));
         return rows;
     }
 
@@ -4264,9 +4348,11 @@ window.__ModuleLoader__.load({
              */
             const renderRow = (row, foreign = false) => {
                 const key = rowKeyOf(row);
+                const priority = safeText(row?.priority) || 'P2';
                 return h('div', {
                     key,
                     'data-role': 'debt-row',
+                    'data-priority': priority,
                     role: 'row',
                     className: 'gb-row',
                     style: {
@@ -4276,6 +4362,14 @@ window.__ModuleLoader__.load({
                         alignItems: 'start',
                         minWidth: '0',
                         borderBottom: '1px solid var(--dsw-alias-border-l1)',
+                        // ★★ t51：P0 必须**一眼能认出来**（不只是文字）——
+                        //   左侧一条主题色的竖线 + 浅浅一层底色，深浅色主题都用 token，不硬编码颜色。
+                        borderLeft: priority === 'P0'
+                            ? '3px solid var(--dsw-alias-state-error-primary)'
+                            : '3px solid transparent',
+                        background: priority === 'P0'
+                            ? 'var(--dsw-alias-bg-layer-1)'
+                            : 'transparent',
                     },
                 },
                     // ── 行首：结清勾选框（**不属于那 5 列** —— 它是最常用的动作） ──────
@@ -4302,6 +4396,25 @@ window.__ModuleLoader__.load({
                     //     检索用的，用户只看「跳转原文」按钮与结果 —— 显示出来既啰嗦，
                     //     又会在锚点为空时露出 "检索线索：undefined"。
                     h('div', { role: 'cell', 'data-role': 'debt-item', style: DEBT_TABLE_CELL },
+                        // ★★ t51：轻重徽章（例：`P0 · 12.5`）—— 排在前面的就是最该先处理的。
+                        h('span', {
+                            'data-role': 'debt-priority',
+                            'data-priority': safeText(row?.priority) || 'P2',
+                            title: '轻重（分数越高越该先处理）：' + (safeText(row?.priority) || 'P2'),
+                            style: {
+                                display: 'inline-block',
+                                marginRight: '6px',
+                                padding: '0 6px',
+                                borderRadius: '999px',
+                                border: '1px solid var(--dsw-alias-border-l2)',
+                                fontSize: '11px',
+                                lineHeight: '16px',
+                                fontWeight: '600',
+                                whiteSpace: 'nowrap',
+                                ...(DEBT_PRIORITY_BADGE_STYLE[safeText(row?.priority) || 'P2']
+                                    ?? DEBT_PRIORITY_BADGE_STYLE.P2),
+                            },
+                        }, `${safeText(row?.priority) || 'P2'} · ${formatDebtScore(row?.score)}`),
                         foreign
                             ? h('div', { 'data-role': 'debt-foreign-session', style: DEBT_TABLE_SUBTEXT }, `会话 ${safeText(row.sessionId)}`)
                             : null,

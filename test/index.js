@@ -84,6 +84,8 @@ import './promise-noise.test.mjs';
 // ★★ t49：同一份文件里还钉了 C —— 六道闸的**跨轮去重**（下一轮再说同一句话不许记第二条）。
 // ★★ t50：还有**归属闸**（注入区域不算承诺，样本 8/9）+ 逗号分句 + 主体剥离。
 import './promise-gate.test.mjs';
+// ★★ t51：欠账评分与 P0/P1/P2 档位（未结清列表按轻重排）。
+import './debt-priority.test.mjs';
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-turn-ack.test.mjs';
