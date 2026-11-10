@@ -357,6 +357,11 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     'contract',
     'debt-lifecycle',
     'capture-sample',
+    // ★★★ t72：**一轮**（goal_round 写的结构化轮次记录）。
+    //   ★ 这里写字面量而不是展开 `LEDGER_ROUND_KINDS`：那个常量声明在文件末尾，
+    //     在模块求值阶段展开会踩 TDZ（`Cannot access before initialization`，实测踩过）。
+    //     唯一真相仍是常量本身（枚举 schema、测试都引用它），这里只是同一份取值。
+    'round',
 ]);
 
 
@@ -1757,4 +1762,143 @@ export function collectorCoverage(entries) {
     for (const dimension of COLLECTOR_DIMENSIONS) counts[dimension] = 0;
     for (const item of collectLedgerDimensions(entries)) counts[item.dimension] += 1;
     return counts;
+}
+// ★★★ t72：**轮次记录**（一小步：记得住、核得准、清得掉）。
+//
+//   ★ 为什么要有它：原来的轮次控制拿「工具名:参数哈希」当签名，真实工作时每轮参数都不同，
+//     永远命中不了；偶尔参数真重复又被「某轮只调一个工具」挡掉 —— 两个方向都瞎。
+//     「同一件事」只存在于**声明的意图**里，工具层推断不出来，所以这里先把意图与结果记下来。
+//
+//   ★ 唯一真相是 `ROUND_OUTCOMES`：工具参数的 enum、产出侧的统计、核对函数全部由它派生。
+export const ROUND_OUTCOMES = Object.freeze(['progressed', 'no-progress', 'blocked', 'failed']);
+
+/** 「一轮」这种账本条目的 kind（唯一真相：这里是唯一写死的地方）。 */
+export const LEDGER_ROUND_KINDS = Object.freeze(['round']);
+
+/** 由常量派生的枚举 schema（工具参数直接引用它，不许各处手写数组）。 */
+export const ROUND_OUTCOME_SCHEMA = Object.freeze({ type: 'string', enum: [...ROUND_OUTCOMES] });
+
+/** 参与「连续未进展」计数的取值（suspicious 已折算成 no-progress，不在这个集合里）。 */
+export const ROUND_STREAK_OUTCOMES = Object.freeze(['no-progress', 'blocked', 'failed']);
+
+/**
+ * 把「这一轮调过的工具」折算成证据计数（纯函数，不读文件、不猜）。
+ *
+ * ★ 口径刻意从严：只认**能留下物证**的动作。
+ *   - `write` / `edit` 成功 → 有过文件改动；
+ *   - 命令类（pwsh / shell / bash / terminal_send）**退出码 0 且有改动标记**才算「改了东西」；
+ *     只是跑通一条只读命令（ls / grep）**不算进展**；
+ *   - `goal_*` 的**写**操作（history / debts 这种只读的不算）；
+ *   - `newFile: true`（新文件产生）、`testReadingChanged: true`（测试读数变化）由调用方标记。
+ *
+ * @param {Array<object>} actions 该轮内的 action 条目。
+ * @returns {{writes:number,edits:number,commandsOk:number,commandsChanged:number,goalWrites:number,newFiles:number,testReadings:number}}
+ */
+export function roundEvidenceFromActions(actions = []) {
+    const counts = { writes: 0, edits: 0, commandsOk: 0, commandsChanged: 0, goalWrites: 0, newFiles: 0, testReadings: 0 };
+    for (const action of Array.isArray(actions) ? actions : []) {
+        if (!action || typeof action !== 'object') continue;
+        const tool = String(action.tool ?? '');
+        const ok = action.ok !== false;
+        if (tool === 'write' && ok) counts.writes += 1;
+        else if (tool === 'edit' && ok) counts.edits += 1;
+        else if ((tool === 'pwsh' || tool === 'shell' || tool === 'bash' || tool === 'terminal_send') && ok) {
+            counts.commandsOk += 1;
+            if (action.changed === true) counts.commandsChanged += 1;
+        }
+        if (tool.startsWith('goal_') && ok && tool !== 'goal_history' && tool !== 'goal_debts') counts.goalWrites += 1;
+        if (action.newFile === true) counts.newFiles += 1;
+        if (action.testReadingChanged === true) counts.testReadings += 1;
+    }
+    return counts;
+}
+
+/**
+ * ★★★ 本单最重要：**核对 outcome 是否属实**（纯函数）。
+ *
+ * - 模型说 `progressed`，但这一轮**没有任何进展证据** → `suspicious: true`，
+ *   并且 `effectiveOutcome = 'no-progress'`（后续计数一律按它算）；
+ * - 核对说「有进展」但模型自己写的是 `no-progress` / `blocked` / `failed` → **以模型为准**
+ *   （`verdict: 'model-wins'`）——不替模型洗白，也不把它的判断改写成好看的样子；
+ * - 其余情况 `consistent`。
+ *
+ * ⚠ 口径不放宽：证据不足就是证据不足，不许为了「判定好看」把 commandsOk 也算进进展。
+ *
+ * @param {{declaredOutcome?: string, evidence?: object}} input
+ * @returns {{verdict:string, suspicious:boolean, effectiveOutcome:string, evidence:object, note:string}}
+ */
+export function judgeRoundVerdict({ declaredOutcome, evidence } = {}) {
+    const declared = ROUND_OUTCOMES.includes(String(declaredOutcome ?? '')) ? String(declaredOutcome) : 'no-progress';
+    const source = evidence && typeof evidence === 'object' ? evidence : {};
+    const num = (key) => (Number.isFinite(Number(source[key])) ? Math.max(0, Number(source[key])) : 0);
+    const positive = num('writes') + num('edits') + num('commandsChanged') + num('goalWrites')
+        + num('newFiles') + num('testReadings');
+    const hasProgress = positive > 0;
+    const merged = { ...source, positive };
+    if (declared === 'progressed' && !hasProgress) {
+        return {
+            verdict: 'suspicious',
+            suspicious: true,
+            effectiveOutcome: 'no-progress',
+            evidence: merged,
+            note: '声称有进展，但这一轮找不到任何进展证据（无成功写入 / 无改动命令 / 无 goal_* 写 / 无新文件 / 无测试读数变化）→ 按 no-progress 计',
+        };
+    }
+    if (declared !== 'progressed' && hasProgress) {
+        return {
+            verdict: 'model-wins',
+            suspicious: false,
+            effectiveOutcome: declared,
+            evidence: merged,
+            note: '核对发现这一轮其实有进展证据，但模型自己写的是「没进展 / 卡住 / 失败」→ 以模型为准（不替模型洗白）',
+        };
+    }
+    return { verdict: 'consistent', suspicious: false, effectiveOutcome: declared, evidence: merged, note: '' };
+}
+
+/**
+ * 「同一件事连续未进展次数」——从末尾往前数，**effectiveOutcome** 落在
+ * `ROUND_STREAK_OUTCOMES` 里的一连串。suspicious 已折算成 no-progress，所以它天然算在内。
+ *
+ * @param {Array<object>} rounds 时间正序的轮次条目。
+ * @returns {{streak:number, intent:string}} `intent` 是这段连续里**最早那条**的意图。
+ */
+export function roundStreak(rounds = []) {
+    const list = Array.isArray(rounds) ? rounds : [];
+    let streak = 0;
+    let intent = '';
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+        const round = list[index] ?? {};
+        const effective = String(round.effectiveOutcome ?? round.outcome ?? '');
+        if (!ROUND_STREAK_OUTCOMES.includes(effective)) break;
+        streak += 1;
+        intent = String(round.intent ?? '');
+    }
+    return { streak, intent };
+}
+
+/**
+ * ★★ 清理：保留最近 N 轮（默认 50），**幂等**（对结果再跑一次不变），
+ * 且**绝不清掉仍参与「连续未进展计数」的尾部那几轮** ——
+ * 否则清理会把计数悄悄清零，等于把卡住判定废掉。
+ *
+ * @param {Array<object>} rounds 时间正序的轮次条目。
+ * @param {{keep?: number}} [options]
+ * @returns {{kept:Array<object>, archived:Array<object>, removed:number, keep:number, protected:number}}
+ */
+export function pruneRounds(rounds = [], { keep = 50 } = {}) {
+    const list = (Array.isArray(rounds) ? rounds : []).filter((round) => round && typeof round === 'object');
+    const limit = Number.isFinite(Number(keep)) && Number(keep) >= 0 ? Math.floor(Number(keep)) : 50;
+    const tail = roundStreak(list).streak;
+    // ★ 幂等的关键：不超上限就原样返回（否则第二次跑会继续从尾部切）。
+    if (list.length <= limit) return { kept: list, archived: [], removed: 0, keep: limit, protected: tail };
+    const protectedFrom = Math.max(0, list.length - tail);
+    const keepFrom = Math.max(protectedFrom, list.length - limit);
+    return {
+        kept: list.slice(keepFrom),
+        archived: list.slice(0, keepFrom),
+        removed: keepFrom,
+        keep: limit,
+        protected: tail,
+    };
 }

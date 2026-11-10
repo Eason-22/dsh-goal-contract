@@ -82,6 +82,15 @@ phaseOfEntries,
 
 export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool };
 
+// ★★★ t72：轮次记录相关（核对是纯函数，工具层只负责「折算证据 + 落账」）。
+import {
+    ROUND_OUTCOMES,
+    ROUND_OUTCOME_SCHEMA,
+    judgeRoundVerdict,
+    roundEvidenceFromActions,
+    roundStreak,
+} from './ledger.js';
+
 /** 本插件拥有的模型侧工具名。 */
 export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
@@ -96,6 +105,8 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_debts',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     'goal_board_claim',
+    // ★★★ t72：一轮一条结构化记录（intent + outcome，供后续按**声明的意图**判定卡住）。
+    'goal_round',
 ]);
 
 /**
@@ -260,6 +271,57 @@ const BOARD_CLAIM_OUTPUT = {
         return [{
             type: 'text',
             text: `已对账并登记占用（看板上共 ${counts} 条登记）：${repo} ← ${scope}`,
+        }];
+    },
+};
+
+/**
+ * ★★★ t72：`goal_round` 的输出契约（**严格模式** `additionalProperties: false`）。
+ *
+ * ★ 为什么严格：宿主拿这份 schema 校验返回值，**没声明的字段会让整个工具在真机直接报废**。
+ *   所以每个可能出现的字段都写在这里，并且 handler **只返回这些字段**
+ *   （错误路径也不借用别的 helper，免得它顺手带出未声明字段）。
+ */
+const ROUND_TOOL_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            ok: { type: 'boolean' },
+            message: { type: 'string' },
+            round: { type: 'integer' },
+            intent: { type: 'string' },
+            outcome: ROUND_OUTCOME_SCHEMA,
+            effectiveOutcome: ROUND_OUTCOME_SCHEMA,
+            suspicious: { type: 'boolean' },
+            note: { type: 'string' },
+            blocker: { type: 'string' },
+            streak: { type: 'integer' },
+            streakIntent: { type: 'string' },
+            evidence: {
+                type: 'object',
+                properties: {
+                    writes: { type: 'integer' },
+                    edits: { type: 'integer' },
+                    commandsOk: { type: 'integer' },
+                    commandsChanged: { type: 'integer' },
+                    goalWrites: { type: 'integer' },
+                    newFiles: { type: 'integer' },
+                    testReadings: { type: 'integer' },
+                    positive: { type: 'integer' },
+                },
+                additionalProperties: false,
+            },
+        },
+        additionalProperties: false,
+    },
+    render: (_args, value) => {
+        if (value?.ok === false) return [{ type: 'text', text: `轮次没记上：${String(value?.message ?? '')}` }];
+        const flags = value?.suspicious === true ? '（★ 标为可疑：声称有进展但找不到证据，按没进展计）' : '';
+        const streak = Number(value?.streak ?? 0);
+        const tail = streak > 0 ? `；同一件事连续未进展 ${streak} 轮（${String(value?.streakIntent ?? '')}）` : '';
+        return [{
+            type: 'text',
+            text: `第 ${Number(value?.round ?? 0)} 轮已记账：${String(value?.intent ?? '')} → ${String(value?.outcome ?? '')}${flags}${tail}`,
         }];
     },
 };
@@ -3065,6 +3127,62 @@ downgradeApproved = null,
             }, ['reason']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAck,
+        },
+        {
+            name: 'goal_round',
+            description: '★★ 记一轮：写清「这一轮想解决什么（intent）」与「结果如何（outcome）」。'
+                + '★ 这不是流程仪式：「同一件事反复没进展」只能靠**声明出来的意图**判定，工具层推断不出来。'
+                + '★ outcome=progressed 但账本里找不到任何进展证据时，这条会被标 suspicious 并按 no-progress 计。',
+            parameters: strictObject({
+                intent: { type: 'string', description: '这一轮想解决什么（一句话，原样进账本）。' },
+                outcome: ROUND_OUTCOME_SCHEMA,
+                blocker: { type: 'string', description: '卡在哪（可选，一句话）。' },
+            }, ['intent', 'outcome']),
+            output: ROUND_TOOL_OUTPUT,
+            execute: async (args, exec) => {
+                const goalId = goalIdOf(exec);
+                const intent = String(args?.intent ?? '').trim();
+                const outcome = String(args?.outcome ?? '').trim();
+                const blocker = String(args?.blocker ?? '').trim();
+                if (intent === '') return { ok: false, message: '必须写清 intent：这一轮想解决什么（一句话）' };
+                if (!ROUND_OUTCOMES.includes(outcome)) {
+                    return { ok: false, message: `outcome 只能是 ${ROUND_OUTCOMES.join(' / ')}` };
+                }
+                // 证据只看「上一轮之后、这一轮之前」的 action 条目（不跨轮、不重复计）。
+                const history = await ledger.history(goalId, 2000);
+                const rounds = history.filter((entry) => entry.kind === 'round');
+                const lastAt = rounds.length > 0 ? Number(rounds[rounds.length - 1].at) || 0 : 0;
+                const actions = history.filter((entry) => entry.kind === 'action' && (Number(entry.at) || 0) > lastAt);
+                const evidence = roundEvidenceFromActions(actions);
+                const verdict = judgeRoundVerdict({ declaredOutcome: outcome, evidence });
+                const at = now();
+                await ledger.append(goalId, {
+                    kind: 'round',
+                    at,
+                    intent,
+                    outcome,
+                    ...(blocker === '' ? {} : { blocker }),
+                    verdict: verdict.verdict,
+                    suspicious: verdict.suspicious,
+                    effectiveOutcome: verdict.effectiveOutcome,
+                    evidence: verdict.evidence,
+                });
+                const after = (await ledger.history(goalId, 2000)).filter((entry) => entry.kind === 'round');
+                const streak = roundStreak(after);
+                return {
+                    ok: true,
+                    round: after.length,
+                    intent,
+                    outcome,
+                    effectiveOutcome: verdict.effectiveOutcome,
+                    suspicious: verdict.suspicious,
+                    note: verdict.note,
+                    blocker,
+                    streak: streak.streak,
+                    streakIntent: streak.intent,
+                    evidence: verdict.evidence,
+                };
+            },
         },
         {
             name: 'goal_milestone',
