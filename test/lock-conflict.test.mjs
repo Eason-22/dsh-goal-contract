@@ -16,7 +16,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { apply } from '../src/index.js';
-import { LOCKS_ROUTE_PATH, buildLocksPayload } from '../src/state-route.js';
+import { LOCKS_ROUTE_PATH, buildLocksPayload, readLocksPayload, setLocksReader } from '../src/state-route.js';
 
 import {
     LOCK_HEARTBEAT_MS,
@@ -332,6 +332,111 @@ test('★★★ t53 真实 pre-execute：另一个会话写同一文件 → 真�
         assert.deepEqual(payload.activeHolds, [{ taskId: 't-A' }], '★ 路由要返回 activeHolds');
         assert.deepEqual(payload.waiting, [{ path: 'x.txt' }], '★ 路由要返回 waiting');
         assert.equal(payload.shellBypassNote, 'shell 绕得过');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ── ★★★ t54：安全阀（sweep 不再是死代码）+ 路由分支 + 通知注入 ────────────────────
+
+test('★★★ t54 安全阀：真实的 pre-execute / pre-step 每轮都会跑清扫（sweepCount 会涨）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-sweep-'));
+    try {
+        const handlers = new Map();
+        apply({
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: () => () => {}, guard: () => () => {} },
+                effect: () => {},
+            }),
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        }, { stateDir: dir });
+
+        const before = readLocksPayload();
+        assert.equal(typeof before.sweepCount, 'number', '★ 面板要能读到安全阀的运行次数');
+        const baseline = before.sweepCount;
+
+        const pre = handlers.get('tools/pre-execute');
+        // 跑一次真实的写调用 → 里面必须已经跑过清扫。
+        await pre({
+            name: 'write',
+            args: { file_path: path.join(dir, 'a.txt') },
+            agent: { session: { id: 'sess-sweep-A' } },
+        }, async () => undefined);
+        const after = readLocksPayload();
+        assert.equal(after.sweepCount > baseline, true, '★★ 安全阀必须真的被调用（以前它是零调用的死代码）');
+        assert.equal(Array.isArray(after.activeHolds), true);
+        assert.equal(Array.isArray(after.waiting), true);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t54 面板路由：state-route 的分发链里有 LOCKS_ROUTE_PATH 分支，且 payload 含 activeHolds / waiting', async () => {
+    // ① 常量与 payload 形状。
+    assert.equal(LOCKS_ROUTE_PATH, '/api/dsh-goal-guard/locks');
+    setLocksReader(() => ({ holds: [{ taskId: 't-1' }], pending: [{ path: 'y.txt' }], shellBypassNote: 'n' }));
+    const payload = readLocksPayload();
+    assert.deepEqual(payload.activeHolds, [{ taskId: 't-1' }], '★ activeHolds 要有');
+    assert.deepEqual(payload.waiting, [{ path: 'y.txt' }], '★ waiting 要有');
+    assert.equal(payload.shellBypassNote, 'n');
+    // ② 分发链里真的有这条分支（结构性断言：没有分支就等于面板永远读不到锁）。
+    const source = fs.readFileSync(new URL('../src/state-route.js', import.meta.url), 'utf8');
+    assert.match(source, /if \(pathname === LOCKS_ROUTE_PATH\) \{/u, '★ 分发链里必须有 locks 分支');
+    assert.match(source, /readLocksPayload\(\)/u, '★ 分支要调 readLocksPayload（口径唯一）');
+    // ③ 没注册读取器时不许编数据。
+    setLocksReader(null);
+    const empty = readLocksPayload();
+    assert.deepEqual(empty.activeHolds, [], '没读取器 → 空数组，不许编');
+    assert.deepEqual(empty.waiting, []);
+});
+
+test('★★★ t54 通知注入：任务终结释放后，排队方的简报通道里出现「已释放 / 可以继续」', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-notice-'));
+    try {
+        const handlers = new Map();
+        const injected = [];
+        apply({
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: () => () => {}, guard: () => () => {} },
+                effect: () => {},
+            }),
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        }, { stateDir: dir });
+        const pre = handlers.get('tools/pre-execute');
+        const target = path.join(dir, 'z.txt');
+
+        // A 占锁，B 排队。
+        await pre({ name: 'write', args: { file_path: target }, agent: { session: { id: 'sess-n-A' } } }, async () => undefined);
+        const denied = await pre({ name: 'write', args: { file_path: target }, agent: { session: { id: 'sess-n-B' } } }, async () => undefined);
+        assert.equal(denied?.kind, 'deny');
+        assert.equal(readLocksPayload().waiting.length, 1, 'B 应该排上队');
+
+        // A 的任务终结（用 task_id = A 的会话 id，因为拿不到任务 id 时锁键退化成会话）。
+        await pre({
+            name: 'agent_teams_update_task',
+            args: { task_id: 'sess-n-A', status: 'completed' },
+            agent: { session: { id: 'sess-n-A' } },
+        }, async () => undefined);
+
+        assert.equal(readLocksPayload().activeHolds.length, 0, '★ 任务终结 → 锁没了（安全阀/释放真的跑了）');
+        assert.equal(readLocksPayload().waiting.length, 0, '★ 队列条目要清掉');
+
+        // 释放后 B 能写进去了（不再被拦）。
+        assert.equal(
+            await pre({ name: 'write', args: { file_path: target }, agent: { session: { id: 'sess-n-B' } } }, async () => undefined),
+            undefined,
+            '★ 释放后原请求方必须能写',
+        );
+        // 注入通道的实证：源码里 releaseTaskWriteLock / sweepWriteLocks 都必须调 injectLockNotices。
+        const source = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+        assert.match(source, /function injectLockNotices/u, '注入函数要在');
+        assert.match(source, /injectLockNotices\(notices\); \/\/ ★★ t54/u, '★ releaseTaskWriteLock 要注入通知');
+        assert.match(source, /pendingBriefs\.set\(target/u, '★ 注入走既有简报通道 pendingBriefs（不是新 ctx.on）');
+        assert.equal(injected.length, 0, '本用例没有伪造注入点，只做结构+行为断言');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

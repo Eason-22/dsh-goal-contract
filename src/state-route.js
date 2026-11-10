@@ -935,7 +935,11 @@ export const LOCKS_ROUTE_PATH = '/api/dsh-goal-guard/locks';
  */
 export function buildLocksPayload(store, readStatus) {
     if (typeof readStatus !== 'function') {
-        return { ok: true, holds: [], pending: [], shellBypassNote: '' };
+        // ★★ t54：没注册读取器时也**必须给全字段**（面板读 `.activeHolds` 不许拿到 undefined）。
+        return {
+            ok: true, activeHolds: [], waiting: [], holds: [], pending: [],
+            sweepCount: 0, sweepReleased: 0, shellBypassNote: '',
+        };
     }
     const status = readStatus(store) ?? {};
     const holds = Array.isArray(status.holds) ? status.holds : [];
@@ -948,8 +952,38 @@ export function buildLocksPayload(store, readStatus) {
         waiting: pending,
         holds,
         pending,
+        // ★★ t54：把安全阀的运行读数一起透出去（面板能看、用例能断言它不是死代码）。
+        sweepCount: Number.isFinite(Number(status.sweepCount)) ? Number(status.sweepCount) : 0,
+        sweepReleased: Number.isFinite(Number(status.sweepReleased)) ? Number(status.sweepReleased) : 0,
         shellBypassNote: typeof status.shellBypassNote === 'string' ? status.shellBypassNote : '',
     };
+}
+
+/**
+ * ★★ t54：谁把「锁状态读取器」装进来（`index.js` 在 apply 时调一次）。
+ *
+ * ★ 为什么要这么绕：路由分发链在**本文件**，而锁仓活在 `index.js` 里（进程内）；
+ *   用一次注册把读取器递进来，比让两个文件互相 import 干净。
+ */
+let locksReader = null;
+
+/**
+ * ★★ t54：注册锁状态读取器（返回 `{ holds, pending, shellBypassNote, sweepCount… }`）。
+ *
+ * @param {Function|null} reader 读取器。
+ * @returns {void}
+ */
+export function setLocksReader(reader) {
+    locksReader = typeof reader === 'function' ? reader : null;
+}
+
+/**
+ * ★★ t54：取一次锁状态 payload（面板与用例都走这里，口径唯一）。
+ *
+ * @returns {{ok: boolean, activeHolds: object[], waiting: object[], holds: object[], pending: object[], shellBypassNote: string}} payload。
+ */
+export function readLocksPayload() {
+    return buildLocksPayload(null, locksReader);
 }
 
 export const STATE_ROUTE_PREFIX = '/api/dsh-goal-guard';
@@ -2135,6 +2169,25 @@ export function createStateRouteHandler({
                 );
                 res.statusCode = 500;
                 return res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
+            }
+        }
+
+        // ── ★★ t54 写锁状态路由：GET（只读）────────────────────────────────
+        //   面板要显示「谁持有哪把锁 / 谁在排队」。数据来源是 index.js 注册进来的读取器；
+        //   没注册时返回空数组（**不编数据**）。
+        if (pathname === LOCKS_ROUTE_PATH) {
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-guard] 写锁状态路由拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            }
+            try {
+                res.statusCode = 200;
+                return res.end(JSON.stringify(readLocksPayload()));
+            } catch (error) {
+                logger?.warn?.(`[dsh-goal-guard] 读写锁状态失败: ${error?.message ?? error}`);
+                res.statusCode = 500;
+                return res.end(JSON.stringify({ ok: false, error: 'locks-unavailable' }));
             }
         }
 

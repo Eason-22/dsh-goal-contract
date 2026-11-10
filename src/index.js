@@ -113,6 +113,10 @@ import {
     sweepOrphanHolds,
     writePathOf as writeToolPathOf,
 } from './tools.js';
+
+// ★★ t54：把锁状态读取器注册给路由层 —— `LOCKS_ROUTE_PATH` 的分发分支在 state-route.js，
+//   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
+import { setLocksReader } from './state-route.js';
 import {
     MATCH_MODE_SUFFIX,
     RULE_COORDINATION_ALLOWED,
@@ -2394,7 +2398,9 @@ function decideWriteLock(request = {}) {
  * @returns {object[]} 要给排队方注入的通知。
  */
 function releaseTaskWriteLock(taskId, reason = '任务已终结') {
-    return releaseByTask(writeLocks, taskId, reason);
+    const notices = releaseByTask(writeLocks, taskId, reason);
+    injectLockNotices(notices); // ★★ t54：通知真的进会话（不再只 return）
+    return notices;
 }
 
 /**
@@ -2406,12 +2412,53 @@ function releaseTaskWriteLock(taskId, reason = '任务已终结') {
 function sweepWriteLocks(aliveSessions = null) {
     const bySession = aliveSessions === null ? [] : [...aliveSessions].flatMap((id) => releaseBySession(writeLocks, id, ''));
     const swept = sweepOrphanHolds(writeLocks, { aliveSessions });
-    return [...bySession, ...swept.notices];
+    const notices = [...bySession, ...swept.notices];
+    // ★★ t54：安全阀**真的每轮跑**（`sweepCount` 让用例能证明它不是死代码），
+    //   释放出来的通知立刻注入既有简报通道 —— 排队方下一轮就能看到「可以继续」。
+    lockSweepCount += 1;
+    lockSweepReleased += notices.length;
+    injectLockNotices(notices);
+    return notices;
+}
+
+/** ★★ t54：安全阀跑过几次 / 放掉过几条（面板与用例都看得到 —— 防止它再变回死代码）。 */
+let lockSweepCount = 0;
+let lockSweepReleased = 0;
+
+// ★★ t54：模块加载时就把读取器交给路由层（`/api/dsh-goal-guard/locks` 才拿得到真数据）。
+setLocksReader(() => readWriteLockStatus());
+
+/**
+ * ★★ t54：把「锁已释放」的通知塞进**既有**的简报通道（`pendingBriefs`）。
+ *
+ * ★ 为什么用 pendingBriefs：本仓已经用它把「上一轮工具失败简报」注入进下一轮上下文，
+ *   我只需要往同一个 Map 里追加一行 —— **绝不新起第二个 ctx.on**。
+ *
+ * @param {object[]} notices 释放通知。
+ * @returns {number} 真正注入了几条。
+ */
+function injectLockNotices(notices) {
+    if (!Array.isArray(notices) || notices.length === 0) return 0;
+    let injected = 0;
+    for (const notice of notices) {
+        const target = String(notice?.toSessionId ?? '');
+        const text = String(notice?.text ?? '');
+        if (target === '' || text === '') continue;
+        const previous = pendingBriefs.get(target) ?? '';
+        pendingBriefs.set(target, previous === '' ? text : `${previous}\n${text}`);
+        injected += 1;
+    }
+    return injected;
 }
 
 /** ★★ t52：锁状态快照（面板 / 路由用）。 */
 function readWriteLockStatus() {
-    return lockStatus(writeLocks);
+    return {
+        ...readLockStatusOf(writeLocks),
+        // ★★ t54：安全阀的运行证据（面板能看、用例能断言它不是死代码）。
+        sweepCount: lockSweepCount,
+        sweepReleased: lockSweepReleased,
+    };
 }
 /**
  * 同一批未清欠账**每几轮**重复提醒一次（2026-11-07 用户拍板方案 C）。
@@ -3454,7 +3501,15 @@ const stuckFiredIn = new Map();
                         logger.warn?.(`[${name}] 轮次控制判定**抛错**（本轮按未触发处理；正常「未触发」不会走到这条日志）：${error?.message ?? error}`);
                     }
                     // ★ 上一轮的**工具失败简报**（新口径：工具失败不进账本，只点名）。
-                    const toolBrief = pendingBriefs.get(sessionId) ?? '';
+                    // ★★ t54 安全阀（每轮一次）：会话结束 / 进程消失的锁当场放掉，
+                //   释放通知走既有简报通道（`pendingBriefs`）注入给排队方 —— **没有新起 ctx.on**。
+                //   ★ 判据只有「活不活」（心跳 + 会话存在性），**永不因为「等太久」抢锁**。
+                try {
+                    sweepWriteLocks(null);
+                } catch (sweepError) {
+                    logger.debug?.(`[${name}] 写锁安全阀清扫失败（不影响本轮）: ${sweepError?.message ?? sweepError}`);
+                }
+                const toolBrief = pendingBriefs.get(sessionId) ?? '';
                     // ★★ t48：待确认区 —— 上一轮命中**但没过六道闸**的疑似承诺。
                     //   这里只做三件事：每轮 +1 岁、过期的丢掉、剩下的拼成一段注入文字。
                     //   ★ 不落账、不调模型、不新增 kind；主模型自己决定要不要 goal_owe。
@@ -3825,6 +3880,14 @@ const stuckFiredIn = new Map();
                 //   ★ 非写工具一律放行（没有 file_path 的调用根本不进锁判定）。
                 try {
                     const lockSession = sessionIdOf(execution);
+                    // ★★ t54 安全阀：**每次写之前**轻量清扫一次（心跳判进程存活）。
+                    //   ★ 绝不按「等多久」抢锁：持有者活着就一直等，这条只放「进程没了 / 会话没了」的锁。
+                    //   ★ 清扫自身出错按放行（不因为清扫失败就锁死别人）。
+                    try {
+                        sweepWriteLocks(null);
+                    } catch (sweepError) {
+                        logger.debug?.(`[${name}] 写锁安全阀清扫失败（按放行）: ${sweepError?.message ?? sweepError}`);
+                    }
                     const lockPath = writeToolPathOf(
                         String(execution?.name ?? execution?.tool ?? ''),
                         execution?.args ?? {},
