@@ -230,9 +230,19 @@ const BOARD_CLAIM_OUTPUT = {
         },
         additionalProperties: true,
     },
-    render: (value) => {
+    // ★★★ t57：**render 的签名是 `(args, value)`，返回值必须是内容数组，不是字符串。**
+    //   ★ 曾经这里写成 `(value) => '已对账…'`：只有一个形参（收到的是 args，不是 value）+ 返回字符串，
+    //     宿主把它当内容数组并调 `content.some(...)`，真机直接抛 `content.some is not a function`。
+    //   ★ 教训：只检查 `{schema, render}` 两个键是否存在**不够**（output-schema-drift 就这样放过了它），
+    //     必须按真实调用形状跑一遍并检查返回的是数组 —— 见 `test/render-contract.test.mjs`。
+    render: (_args, value) => {
         const counts = Array.isArray(value?.board?.occupations) ? value.board.occupations.length : 0;
-        return `已对账并登记占用（看板上共 ${counts} 条登记）：${String(value?.claimed?.repo ?? '')} ← ${(value?.claimed?.scope ?? []).join(', ')}`;
+        const repo = String(value?.claimed?.repo ?? '');
+        const scope = Array.isArray(value?.claimed?.scope) ? value.claimed.scope.join(', ') : '';
+        return [{
+            type: 'text',
+            text: `已对账并登记占用（看板上共 ${counts} 条登记）：${repo} ← ${scope}`,
+        }];
     },
 };
 

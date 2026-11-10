@@ -90,6 +90,8 @@ import './debt-priority.test.mjs';
 import './lock-conflict.test.mjs';
 // ★★ t55：合并闸 / 占用看板 / 提示文案必须能照抄。
 import './board-claim.test.mjs';
+// ★★★ t57：全工具 render 契约守卫（返回值必须是内容数组，不是字符串）。
+import './render-contract.test.mjs';
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-turn-ack.test.mjs';
