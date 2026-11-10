@@ -1894,33 +1894,41 @@ downgradeApproved = null,
                 + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend。',
             );
         }
+/**
+ * ★★★ t65：**降级许可的唯一判定口**（导出只是为了能被用例直接钉住）。
+ *
+ * 语义（用户 2026-11-09 的口径）：**本会话 10 分钟内，用户本人真的发过话**才算许可。
+ * ★ fail-closed：回调**没注入**（宿主/调用方忘了接线）时返回 `false` —— 拒绝，绝不静默放行。
+ *   以前这里是 `typeof downgradeApproved !== 'function'` ＝ 恒真，等于把这道锁整个打开。
+ *
+ * @param {Function|null} downgradeApproved 由 index.js 注入的查询函数。
+ * @param {{goalId: string, reasons: string[]}} request 查询参数。
+ * @param {{warn?: Function}} [hooks] 日志出口（查询抛错时留痕，但仍按未许可处理）。
+ * @returns {Promise<boolean>}
+ */
         // ★★ t19（2026-11-09 用户口径）：**降级必须人类许可**。
+
+
         //   pre-execute 的闸是第一道；这里是**工具层兜底** —— 任何入口（面板 / 别的插件 / 直接调用）
         //   走 handleAmend 想缩减验收，同样会被挡住。★ 拿不到许可就是**不放行**（fail-closed）。
         const downgradeReasons = contractDowngradeReasons(current, next);
         if (downgradeReasons.length > 0) {
-            // ★ 没有注入查询函数 = 由 pre-execute 的降级闸**独家**判定（那里已经拒过未许可的降级）。
-            //   注入了才在这里二次校验 —— 两条路都不会「静默放行未许可的降级」。
-            let approved = typeof downgradeApproved !== 'function';
-            if (typeof downgradeApproved === 'function') {
-                try {
-                    approved = (await downgradeApproved({ goalId, reasons: downgradeReasons })) === true;
-                } catch (error) {
-                    logger?.warn?.(`[dsh-goal-guard] 降级许可查询失败（按未许可处理）: ${error?.message ?? error}`);
-                    approved = false;
-                }
-            }
+            // ★★★ t65：**fail-closed** —— 回调没注入就是「拿不到许可」，必须拒绝。
+            const approved = await resolveDowngradeApproval(
+                downgradeApproved,
+                { goalId, reasons: downgradeReasons },
+                { warn: (message) => logger?.warn?.(message) },
+            );
             if (!approved) {
                 return failure(
                     goalId,
                     '拒绝：这次修订是**降级 / 缩减**（' + downgradeReasons.join('；') + '）。'
                     + '降级需要**人类许可**（用户 2026-11-09 定的规矩）—— 本次没有写入账本。'
                     + '不改目标也一样能继续：去做其余里程碑，或者先把关键信息调研清楚；'
-                    + '真要降级，请让用户点头（**用户本人发话**即可）。'
-                    // ★★★ t64：以前这里还写着「面板确认」——**那个通道根本不存在**
-                    //   （client.js 无入口、state-route 无路由、downgrade-approved 从未写入）。
-                    //   指引一个不存在的出口比被拦更让人困惑，已删。真实行为：连撞上限后自动放行。
-
+                    // ★★★ t65：只给**真实可执行**的出口。面板没有确认通道（client.js / state-route
+                    //   都没有），所以这里不再提它；唯一出口就是用户本人发话（10 分钟内有效）。
+                    + '真要降级，必须**你本人发话确认**（10 分钟内有效）：由用户本人说一句「可以降」，'
+                    + '这一轮就能过。'
                 );
             }
         }
@@ -3272,6 +3280,11 @@ export function registerGoalTools(ctx, {
     // ★ 与 reviewEvidence 同样的坑：中间层不转手，单测全绿、真机永远拿不到。
     runEvidence = null,
     sessionWorkspace = null,
+    // ★★★ t69：**降级许可查询**（由 index.js 注入：本会话 10 分钟内用户本人发过话）。
+    //   2026-11-10 实测踩过：只注到了这里、**没转发给 buildGoalToolDefinitions** →
+    //   真机上 `downgradeApproved` 恒为 null → 降级闸永远拒绝，用户说了「可以降」也过不去。
+    //   t69 起由「接线守卫」用例遍历比对，断一个名字就红。
+    downgradeApproved = null,
 } = {}) {
     const definitions = buildGoalToolDefinitions({
         ledger,
@@ -3289,6 +3302,8 @@ export function registerGoalTools(ctx, {
         ...(typeof userSpokeAtLookup === 'function' ? { userSpokeAtLookup } : {}),
         ...(typeof runEvidence === 'function' ? { runEvidence } : {}),
         ...(typeof sessionWorkspace === 'function' ? { sessionWorkspace } : {}),
+        // ★★★ t69：这一行是「接线守卫」钉住的那一手 —— 中间层必须转发，否则真机拿不到。
+        ...(typeof downgradeApproved === 'function' ? { downgradeApproved } : {}),
     });
     ctx?.inject?.(['tools'], (tctx) => {
         if (typeof tctx?.tools?.register !== 'function') {
@@ -3970,4 +3985,25 @@ export function evidenceOutputOf(run = {}) {
         `stderr：${stderr === '' ? '(无输出)' : stderr}`,
     ].join('\n');
     return { stdout, stderr, truncated: out.truncated || err.truncated, text };
+}
+
+/**
+ * ★★★ t65：**降级许可的唯一判定口**（模块级导出，只为能被用例直接钉住）。
+ *
+ * 语义（用户 2026-11-09 的口径）：**本会话 10 分钟内，用户本人真的发过话**才算许可。
+ * ★ fail-closed：回调**没注入**（宿主/调用方忘了接线）时返回 false —— 拒绝，绝不静默放行。
+ *
+ * @param {Function|null} downgradeApproved 由 index.js 注入的查询函数。
+ * @param {{goalId: string, reasons: string[]}} request 查询参数。
+ * @param {{warn?: Function}} [hooks] 日志出口（查询抛错时留痕，但仍按未许可处理）。
+ * @returns {Promise<boolean>}
+ */
+export async function resolveDowngradeApproval(downgradeApproved, request, hooks = {}) {
+    if (typeof downgradeApproved !== 'function') return false;
+    try {
+        return (await downgradeApproved(request)) === true;
+    } catch (error) {
+        hooks.warn?.('[dsh-goal-guard] 降级许可查询失败（按未许可处理）: ' + String(error?.message ?? error));
+        return false;
+    }
 }

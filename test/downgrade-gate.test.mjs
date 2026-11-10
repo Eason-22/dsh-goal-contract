@@ -202,3 +202,132 @@ test('★ 源码守卫：index.js 里必须真的挂了降级问人 handler（�
   assert.match(source, /contractDowngradeReasons/u, '★ 判定必须走 rules.js 的纯函数');
   assert.match(source, /const goalChangeGate = \(execution\) => \{/u, '★★ P0-5 的闸必须仍是同步函数（本单没动它）');
 });
+
+// ★★★ t65：降级许可的唯一判定口（fail-closed）—— 这三条是「这道闸真的会拦」的守卫。
+import { resolveDowngradeApproval } from '../src/tools.js';
+
+test('★★★ t65 用户 10 分钟内发过话 → 降级允许', async () => {
+    const ok = await resolveDowngradeApproval(
+        async ({ goalId }) => goalId === 'goal-t65',
+        { goalId: 'goal-t65', reasons: ['删掉一条验收'] },
+    );
+    assert.equal(ok, true, '用户本人刚发过话 → 允许降级');
+});
+
+test('★★★ t65 用户没发过话 → 拒绝（文案由工具层给出「本人发话」）', async () => {
+    const ok = await resolveDowngradeApproval(
+        async () => false,
+        { goalId: 'goal-t65', reasons: ['降低目标要求'] },
+    );
+    assert.equal(ok, false, '没发话就是没许可，必须拒绝');
+});
+
+test('★★★ t65 回调**未注入** → fail-closed 拒绝（防止将来又变回恒真）', async () => {
+    assert.equal(
+        await resolveDowngradeApproval(undefined, { goalId: 'goal-t65', reasons: ['缩减范围'] }),
+        false,
+        '★ 未注入必须是拒绝，不是放行',
+    );
+    assert.equal(
+        await resolveDowngradeApproval(null, { goalId: 'goal-t65', reasons: ['缩减范围'] }),
+        false,
+        '★ null 同样按未注入处理',
+    );
+});
+
+test('★★ t65 回调抛错 → 拒绝（留痕但不放行）', async () => {
+    const warned = [];
+    const ok = await resolveDowngradeApproval(
+        async () => { throw new Error('lookup-boom'); },
+        { goalId: 'goal-t65', reasons: [] },
+        { warn: (message) => warned.push(message) },
+    );
+    assert.equal(ok, false, '查询失败按未许可处理');
+    assert.equal(warned.length, 1, '失败要留痕');
+});
+// ── ★★★ t69：接线守卫 + 工具层三条守卫 ─────────────────────────────────
+
+/** 取一段源码里「对象字面量的键」（按行首缩进取，注释行跳过）。 */
+function keysAtIndent(text, indent) {
+  const out = new Set();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/\/\/.*$/u, '');
+    if (line.trim() === '') continue;
+    const m = new RegExp('^\\s{' + indent + '}([A-Za-z_$][\\w$]*)\\s*(?:[,:=])', 'u').exec(line);
+    if (m) out.add(m[1]);
+  }
+  return out;
+}
+
+/**
+ * ★★★ t69 接线守卫：**index.js 注入给 registerGoalTools 的每一个键**，
+ * 都必须在 registerGoalTools 的参数表和它对 buildGoalToolDefinitions 的调用里**同时出现**。
+ *
+ * 为什么要有这条：2026-11-10 实测发现 `downgradeApproved` 只注到了 registerGoalTools，
+ * 中间层没转发 → 真机上降级闸永远拿不到许可 → **用户说了「可以降」也过不去**。
+ * 同一个病已经复发过三次（reviewEvidence / userSpokeAtLookup / 现在这个），
+ * 所以这里**遍历键名比对**，不是只钉那一个名字。
+ */
+test('★★★ t69 接线守卫：注入 registerGoalTools 的每个键都必须层层转发到 buildGoalToolDefinitions', () => {
+  const indexSource = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  const toolsSource = fs.readFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
+
+  // ① index.js 里 registerGoalTools(ctx, { … }) 的键（8 空格缩进）。
+  const callAt = indexSource.indexOf('registerGoalTools(ctx, {');
+  assert.ok(callAt > 0, 'index.js 里要能找到 registerGoalTools(ctx, { 调用');
+  const callEnd = indexSource.indexOf('\n      });', callAt);
+  assert.ok(callEnd > callAt, 'index.js 的调用块要有明确的收尾');
+  const injected = keysAtIndent(indexSource.slice(callAt, callEnd), 8);
+  assert.ok(injected.size >= 5, `注入键要能解析出来（实际 ${injected.size} 个）`);
+
+  // ② tools.js：参数表 / 转发调用 两段。
+  const registerAt = toolsSource.indexOf('export function registerGoalTools(ctx, {');
+  assert.ok(registerAt > 0, 'tools.js 里要能找到 registerGoalTools 定义');
+  const forwardAt = toolsSource.indexOf('const definitions = buildGoalToolDefinitions({', registerAt);
+  assert.ok(forwardAt > registerAt, 'registerGoalTools 里要能找到 buildGoalToolDefinitions 调用');
+  const paramKeys = keysAtIndent(toolsSource.slice(registerAt, forwardAt), 4);
+  // ★ 转发既可能是「平铺 + 默认值」，也可能是 `...(typeof x === 'function' ? { x } : {})` 这种条件转发，
+  //   所以这里同时认两种写法：行首键名，以及对象里的 `{ x }` 短写。
+  const forwardText = toolsSource.slice(forwardAt, forwardAt + 4000).replace(/\/\/.*$/gmu, '');
+  const forwardKeys = new Set(keysAtIndent(forwardText, 8));
+  for (const key of injected) {
+    if (new RegExp('[{,]\\s*' + key + '\\s*[},:]', 'u').test(forwardText)) forwardKeys.add(key);
+  }
+  // ★ 中间层自己消费、按设计不往下转发的键（写清原因，别拿来当漏转发的遮羞布）。
+  const NOT_FORWARDED_BY_DESIGN = new Set([
+    'onToolsRegistered', // 它是 registerGoalTools 自己的注册回调，buildGoalToolDefinitions 不需要它
+  ]);
+
+  const missingParam = [...injected].filter((key) => !paramKeys.has(key));
+  const missingForward = [...injected]
+    .filter((key) => !NOT_FORWARDED_BY_DESIGN.has(key))
+    .filter((key) => !forwardKeys.has(key));
+  assert.deepEqual(missingParam, [], `★ 这些键注入了却没在 registerGoalTools 参数表里：${missingParam.join('、')}`);
+  assert.deepEqual(missingForward, [], `★ 这些键在中间层断线（没转发给 buildGoalToolDefinitions）：${missingForward.join('、')}`);
+});
+
+test('★★★ t69 工具层：未注入降级许可 → 改写目标必须被拒（fail-closed）', async () => {
+  const { defs } = await declared();
+  const amended = await toolOf(defs, 'goal_amend').execute({
+    reason: '用户要求换一个目标陈述',
+    objective: '换一个不同的目标陈述（会触发降级判定）',
+  }, EXEC);
+  assert.equal(amended.ok, false, '★ 未注入 = 没有许可，必须拒绝');
+  assert.match(String(amended.message ?? ''), /本人发话/u, '★ 文案要告诉用户真实出口：本人发话');
+});
+
+test('★★★ t69 工具层：注入「未许可」→ 拒绝；注入「已许可」→ 放行', async () => {
+  const denied = await declared({ downgradeApproved: async () => false });
+  const rejected = await toolOf(denied.defs, 'goal_amend').execute({
+    reason: '用户要求换一个目标陈述',
+    objective: '换一个不同的目标陈述（会触发降级判定）',
+  }, EXEC);
+  assert.equal(rejected.ok, false, '★ 回调说没许可就必须拒');
+
+  const allowed = await declared({ downgradeApproved: async () => true });
+  const accepted = await toolOf(allowed.defs, 'goal_amend').execute({
+    reason: '用户要求换一个目标陈述',
+    objective: '换一个不同的目标陈述（会触发降级判定）',
+  }, EXEC);
+  assert.equal(accepted.ok, true, `★ 回调说已许可就必须放行（实际：${accepted.message}）`);
+});

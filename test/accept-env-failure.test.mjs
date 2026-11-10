@@ -41,7 +41,8 @@ const toolOf = (defs, name) => defs.find((def) => def.name === name);
  */
 async function declaredLedger() {
   const ledger = createLedger(memoryLedgerPort());
-  const declare = toolOf(buildGoalToolDefinitions({ ledger }), 'goal_declare');
+  const declare = toolOf(buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger }), 'goal_declare');
   const declared = await declare.execute({ objective: '看板目标', acceptance: ACCEPTANCE }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
   return ledger;
@@ -103,6 +104,7 @@ test('★ 证据失败分类：正常命令的返回值也带分类字段（ok /
 test('★ goal_accept：env 类失败不写 reject（补证次数不动），返回 envFailed=true + 可执行解法', async () => {
   const ledger = await declaredLedger();
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     runEvidence: async () => ({
       exitCode: 1,
@@ -148,6 +150,7 @@ test('★★ goal_accept：连着 3 次环境类失败也不许升级 —— 里
   let mode = 'env';
   const ledger = await declaredLedger();
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     runEvidence: async () => (mode === 'env'
       ? {
@@ -185,6 +188,7 @@ test('★★ goal_accept：连着 3 次环境类失败也不许升级 —— 里
 test('★ goal_accept：超时仍算失败（写 reject），但正文与账本记录都要说清是超时', async () => {
   const ledger = await declaredLedger();
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     runEvidence: async () => ({
       exitCode: 1,
@@ -215,6 +219,7 @@ test('★ goal_accept：超时仍算失败（写 reject），但正文与账本�
 test('★ goal_accept：真失败（有退出码）行为不变 —— 写 reject、2 次后升级给用户', async () => {
   const ledger = await declaredLedger();
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     runEvidence: async () => ({
       exitCode: 3,
@@ -249,7 +254,8 @@ test('★ goal_accept：真失败（有退出码）行为不变 —— 写 rejec
 // ── ⑤ 严格输出 schema：新字段必须声明（历史坑：漏声明 = 整个工具报废）──────
 
 test('★ 输出 schema：goal_accept 的 envFailed / failureKind 必须声明在 properties 里', () => {
-  const defs = buildGoalToolDefinitions({ ledger: createLedger(memoryLedgerPort()) });
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   const accept = toolOf(defs, 'goal_accept');
   assert.ok(accept?.output?.schema, '★ goal_accept 必须有 output.schema');
   const properties = accept.output.schema.properties;

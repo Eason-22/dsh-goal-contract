@@ -45,7 +45,8 @@ test('★★ 判定沿用既有规则：宿主注入的续跑消息被排掉，�
 // ── ② 自动轮里 goal_ack 可以用，且不动修订号 ────────────────────────────────
 test('★★ 自动轮里调 goal_ack：成功、写入 ack 条目，但**修订号不变**', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ ledger });
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger });
   const declare = defs.find((def) => def.name === 'goal_declare');
   const ack = defs.find((def) => def.name === 'goal_ack');
 

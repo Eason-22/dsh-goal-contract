@@ -33,6 +33,7 @@ const EXEC = { agent: { session: { id: GOAL } } };
 const REASON = '把采集维度补齐，顺便验证能不能扛住重启';
 
 const makeTools = (ledger) => buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
   ledger,
   syncNativeGoal: async () => '原生目标已同步',
   approvalLookup: () => null,

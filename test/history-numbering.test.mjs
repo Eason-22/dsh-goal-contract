@@ -23,6 +23,7 @@ const EXEC = { agent: { session: { id: GOAL } } };
 const REASON = '编号口径测试：这次修订只为了推进修订号';
 
 const makeTools = (ledger) => buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
   ledger,
   syncNativeGoal: async () => '原生目标已同步',
   approvalLookup: () => null,

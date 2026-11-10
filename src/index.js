@@ -2850,6 +2850,17 @@ const stuckFiredIn = new Map();
         // 「用户同意过」的系统证据：问句卡记录（守卫那边记，这里查）。
         approvalLookup,
         onApprovalMissing,
+        // ★★★ t65：**真的把降级许可查询注入进来**。以前它有形参、却从来没被传 —— 于是
+        //   `approved` 恒真，这道「降级必须人类许可」的闸一次都没拦过（用户 2026-11-09 的明令形同虚设）。
+        //   语义与 `goal_accept` 的 byUser 同一套口径：**本会话 10 分钟内用户本人真的发过话**。
+        //   时间源复用 `userSpokeAt`（t64 起只有真实用户输入会写它，模型伪造不了）。
+        downgradeApproved: async ({ goalId: targetGoalId } = {}) => {
+          const target = String(targetGoalId ?? '').trim();
+          if (target === '') return false;
+          const spokeAt = Number(userSpokeAt.get(target) ?? 0);
+          if (!Number.isFinite(spokeAt) || spokeAt <= 0) return false;
+          return Date.now() - spokeAt <= GOAL_CHANGE_ALLOW_TTL_MS;
+        },
         // 原生目标联动（开关关着时**一个字节都不碰**）。
         nativeSync,
         // ★★ 用户最近一次发话的时刻（毫秒）。「用户当面确认」那条通道靠它把关：

@@ -124,6 +124,7 @@ test('★ 口径自证：白名单只有 pass / insufficient；非结构化回�
 
 // ── ④ 账本层：insufficient 时账本里没有 accept ────────────────────────────
 const makeTools = (ledger, reviewEvidence) => buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     reviewEvidence,
     syncNativeGoal: async () => '原生目标已同步',

@@ -23,8 +23,11 @@ const EXEC = { agent: { session: { id: GOAL } } };
 const REASON = '目标被改写：这条验收条件在新目标下不再适用';
 
 const makeTools = (extra = {}) => buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
   ledger: extra.ledger,
-  downgradeApproved: extra.downgradeApproved,
+  // ★ t67：默认给「已许可」，否则 t65 的 fail-closed 会拒掉这些「本应成功」的用例；
+  //   需要测「不许降级」的用例显式传 `downgradeApproved: async () => false`。
+  downgradeApproved: extra.downgradeApproved ?? (async () => true),
   // 原生目标 / 问句卡 / 契约快照都做成无副作用，测试只关心账本。
   syncNativeGoal: async () => '原生目标已同步',
   approvalLookup: () => null,

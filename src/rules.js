@@ -1118,7 +1118,8 @@ export function formatNoContractDenial(action) {
  *   这道闸把它变成**确定性拒绝**：拦一次，并给出可照抄的下一步。
  *
  * ★ 放行清单（**这三类一律不拦**，否则模型无法自救）：
- *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts / goal_get —— 它们本身就是「对账」。
+ *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts，以及两条**自救出口**
+ *      goal_board_claim / goal_declare（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
  *   ② 只读类：read / glob / grep / 各类查询 —— 拦住「先看一眼状态」只会把模型钉死在原地。
  *   ③ 协作类（*_status / *_claim_task / *_send_message 这类通用形状）与**自动轮**（agentDriven）：
  *

@@ -40,6 +40,7 @@ const toolOf = (defs, name) => defs.find((def) => def.name === name);
 async function declaredLedger(options = {}) {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     ...(typeof options.runEvidence === 'function' ? { runEvidence: options.runEvidence } : {}),
   });

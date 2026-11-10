@@ -271,12 +271,14 @@ test('★★ 相对路径证据：cwd 指向临时目录时 `node check.mjs` 跑
 test('★★ handleAccept：证据命令的执行目录 = 会话工作区（不是宿主进程目录）', async () => {
   const dir = tempDir('accept-cwd');
   const ledger = createLedger(memoryLedgerPort());
-  const declare = buildGoalToolDefinitions({ ledger })
+  const declare = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger })
     .find((def) => def.name === 'goal_declare');
   await declare.execute({ objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
 
   const seen = [];
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     runEvidence: async (command, cwd) => {
       seen.push({ command, cwd });
@@ -305,12 +307,14 @@ test('★★ handleAccept：注入的 sessionWorkspace 优先于 exec 里的根�
   const a = tempDir('accept-injected-A');
   const b = tempDir('accept-exec-B');
   const ledger = createLedger(memoryLedgerPort());
-  const declare = buildGoalToolDefinitions({ ledger })
+  const declare = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger })
     .find((def) => def.name === 'goal_declare');
   await declare.execute({ objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
 
   const seen = [];
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     sessionWorkspace: () => a,
     runEvidence: async (command, cwd) => {
@@ -332,11 +336,13 @@ test('★ handleAccept：cwd 仍然**不是**工具参数（模型传了也不�
   const dir = tempDir('accept-cwd-param');
   const evil = tempDir('accept-cwd-evil');
   const ledger = createLedger(memoryLedgerPort());
-  const declare = buildGoalToolDefinitions({ ledger })
+  const declare = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger })
     .find((def) => def.name === 'goal_declare');
   await declare.execute({ objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
   const seen = [];
   const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
     ledger,
     runEvidence: async (command, cwd) => {
       seen.push(cwd);

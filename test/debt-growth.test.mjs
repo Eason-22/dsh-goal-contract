@@ -129,7 +129,8 @@ test('★★ 干活写的临时文件删掉后 → 自动清账，未清数回�
 // ── ③ 反证：真承诺 / 真临时文件仍然记账 ──────────────────────────────────
 test('★★ 反证：真承诺仍然被抓出来 → 欠账 +1（不许为了不增长把记账关掉）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ ledger });
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger });
   const declare = defs.find((def) => def.name === 'goal_declare');
   const owe = defs.find((def) => def.name === 'goal_owe');
 

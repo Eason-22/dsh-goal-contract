@@ -21,6 +21,9 @@ import * as plugin from '../src/index.js';
 import { apply, name, PLUGIN_VERSION, SERVICE_NAME, createGoalBoardService } from '../src/index.js';
 // ★ 工具清单从常量派生：手写数字会在加工具时漂（2026-11-06 加 goal_accept 就漂了一次）。
 import { GOAL_TOOL_NAMES } from '../src/tools.js';
+// ★★★ t67：复用既有导出（不是新造）—— 模拟「用户本人这一轮发过话」，
+//   降级闸（t65 起唯一出口就是用户本人发话）才会放行。
+import { USER_SPOKE_AT } from '../src/index.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -349,6 +352,7 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
     const declareTool = definitions.find((definition) => definition.name === 'goal_declare');
     const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
     const exec = { agent: { session: { id: 's1' } } };
+  USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
     await declareTool.execute({ objective: '做目标面板' }, exec);
     const amended = await amendTool.execute(
       { reason: '用户明确要求换目标', objective: '做目标看板' },
@@ -382,6 +386,7 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
     const declareTool = definitions.find((definition) => definition.name === 'goal_declare');
     const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
     const exec = { agent: { session: { id: 's1' } } };
+  USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
     await declareTool.execute({ objective: '做目标面板' }, exec);
     const amended = await amendTool.execute(
       { reason: '用户明确要求换目标', objective: '做目标看板' },

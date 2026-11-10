@@ -7,7 +7,7 @@
 //   没有账本记录，事后无法判断「这一轮到底对账了没有」。
 //
 // ★ 入口说明（我第一版写错了一次）：工具不是挂在 `apply()` 返回的 service 上，
-//   而是 `buildGoalToolDefinitions({ ledger })` 返回的数组，每项有 `{ name, execute }`。
+// ({ ledger })` 返回的数组，每项有 `{ name, execute }`。
 //   账本用 `createLedger(memoryLedgerPort())`。这与 tools.test.mjs 的用法一致。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +21,8 @@ const EXEC = { agent: { session: { id: 's-trace-1' } } };
 const toolOf = (defs, name) => defs.find((d) => d.name === name);
 
 test('★ 留痕：goal_declare 必须写进账本，并能从 goal_history 读回来', async () => {
-  const definitions = buildGoalToolDefinitions({ ledger: createLedger(memoryLedgerPort()) });
+  const definitions = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   const declared = await toolOf(definitions, 'goal_declare').execute({
     objective: '把浮窗挪到输入框上方',
     allow: ['plugins/dsh-goal-board/'],
@@ -37,7 +38,8 @@ test('★ 留痕：goal_declare 必须写进账本，并能从 goal_history 读�
 });
 
 test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要留痕）', async () => {
-  const definitions = buildGoalToolDefinitions({ ledger: createLedger(memoryLedgerPort()) });
+  const definitions = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   await toolOf(definitions, 'goal_declare').execute({
     objective: '把浮窗挪到输入框上方',
     allow: ['plugins/dsh-goal-board/'],
@@ -57,7 +59,8 @@ test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要�
 });
 
 test('★ 留痕：goal_amend 必须留下理由（不是只改内容不记录理由）', async () => {
-  const definitions = buildGoalToolDefinitions({ ledger: createLedger(memoryLedgerPort()) });
+  const definitions = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   await toolOf(definitions, 'goal_declare').execute({
     objective: '把浮窗挪到输入框上方',
     allow: ['plugins/dsh-goal-board/'],

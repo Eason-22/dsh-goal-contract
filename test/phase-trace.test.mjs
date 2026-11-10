@@ -29,6 +29,7 @@ const EXEC = { agent: { session: { id: GOAL } } };
 const REASON = '把目标收尾，顺便验证 phase 留痕';
 
 const makeTools = (ledger) => buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
   ledger,
   syncNativeGoal: async () => '原生目标已同步',
   approvalLookup: () => null,

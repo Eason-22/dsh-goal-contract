@@ -94,6 +94,10 @@ import './board-claim.test.mjs';
 import './render-contract.test.mjs';
 // ★★ t58：账本改名重试的退避 / 抖动 / 报文（累计等待毫秒数）。
 import './rename-backoff.test.mjs';
+// ★★★ t69：这里还钉了「注入参数必须层层转发」的接线守卫 + 降级闸工具层三条守卫
+//   （未注入 → 拒 / 注入 false → 拒 / 注入 true → 放行）。
+//   起因：`downgradeApproved` 只注到了 registerGoalTools、中间层没转发 → 真机上降级闸
+//   永远拿不到许可，用户说了「可以降」也过不去。同一个病已复发三次，所以守卫是**遍历键名**比对的。
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-turn-ack.test.mjs';
