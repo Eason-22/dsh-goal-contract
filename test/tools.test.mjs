@@ -1922,3 +1922,103 @@ test('★★ t75 pruneRounds 现状留存：60 条 keep=50 → kept=50 / 归档 
   assert.equal(twice.kept.length, 50, '幂等');
   assert.equal(twice.archived.length, 0);
 });
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ t76：证据源头 —— action 等三类条目不许在归一化时丢字段
+//
+// t75 只放行了 round 的字段；本单把「进展证据」真正依赖的字段也放行，
+// 否则 roundEvidenceFromActions 拿到的 action 条目里没有 tool/ok/changed，
+// 「这一轮到底做没做事」永远判不出来（只能退回看形状粗糙的 tools 数组）。
+// ───────────────────────────────────────────────────────────────────────────
+
+test('★★★ t76 action 读写往返：tool/ok/changed/newFile/testReadingChanged 全都不许丢', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  await ledger.append({
+    kind: 'action',
+    goalId: 's76',
+    at: Date.now(),
+    turn: 3,
+    tools: ['write', 'pwsh'],
+    tool: 'write',
+    ok: true,
+    changed: true,
+    newFile: true,
+    testReadingChanged: true,
+  });
+  const [entry] = await ledger.history('s76', 5);
+  assert.ok(entry, '要能读回一条 action');
+  assert.equal(entry.tool, 'write', '★ tool 不许被归一化丢掉（证据判定的关键字段）');
+  assert.equal(entry.ok, true, '★ ok 不许丢');
+  assert.equal(entry.changed, true, '★ changed 不许丢');
+  assert.equal(entry.newFile, true, '★ newFile 不许丢');
+  assert.equal(entry.testReadingChanged, true, '★ testReadingChanged 不许丢');
+  assert.deepEqual([...entry.tools], ['write', 'pwsh'], '既有的 tools 数组照旧在');
+  assert.equal(entry.turn, 3, '既有的 turn 照旧在');
+});
+
+test('★★★ t76 链路：账本里读回来的 action 必须能被 roundEvidenceFromActions 认成进展证据', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  // ★ 真实链路：写入 → 归一化 → 读回 → 喂给证据折算（不再手工造对象）。
+  await ledger.append({ kind: 'action', goalId: 's76b', at: Date.now(), tool: 'write', ok: true });
+  const entries = (await ledger.history('s76b', 10)).filter((item) => item.kind === 'action');
+  assert.equal(entries.length, 1, '要读回一条 action');
+
+  const evidence = roundLedgerNS.roundEvidenceFromActions(entries);
+  assert.ok(evidence.writes > 0, `★ 账本读回的 write 必须算进展证据（实际 writes=${evidence.writes}）`);
+  assert.ok(
+    evidence.writes + evidence.edits + evidence.commandsChanged + evidence.goalWrites
+      + evidence.newFiles + evidence.testReadings > 0,
+    '★ positive 必须 > 0（证明证据源头真的接通了）',
+  );
+
+  // 失败的动作仍然不算进展（口径不能放宽）。
+  const ledger2 = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  await ledger2.append({ kind: 'action', goalId: 's76c', at: Date.now(), tool: 'write', ok: false });
+  const failed = roundLedgerNS.roundEvidenceFromActions(
+    (await ledger2.history('s76c', 10)).filter((item) => item.kind === 'action'),
+  );
+  assert.equal(failed.writes, 0, '★ ok:false 不算进展');
+});
+
+test('★★ t76 另两类 kind 也不再丢字段：ack-gate-blocked / downgrade-pending', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  await ledger.append({
+    kind: 'ack-gate-blocked',
+    goalId: 's76d',
+    at: Date.now(),
+    blockedTool: 'write',
+    spokeAt: 1700000000000,
+  });
+  await ledger.append({
+    kind: 'downgrade-pending',
+    goalId: 's76d',
+    at: Date.now() + 1,
+    reasons: ['验收条变少'],
+    evidence: { rounds: 3 },
+  });
+  const history = await ledger.history('s76d', 10);
+  const blocked = history.find((item) => item.kind === 'ack-gate-blocked');
+  const pending = history.find((item) => item.kind === 'downgrade-pending');
+  assert.equal(blocked.blockedTool, 'write', '★ ack-gate-blocked 的 blockedTool 不许丢');
+  assert.equal(blocked.spokeAt, 1700000000000, '★ ack-gate-blocked 的 spokeAt 不许丢');
+  assert.deepEqual([...pending.reasons], ['验收条变少'], '既有的 reasons 照旧在');
+  assert.deepEqual({ ...pending.evidence }, { rounds: 3 }, '★ downgrade-pending 的 evidence 不许丢');
+});
+
+test('★★ t76 回归：round / ack / declare 三类字段集合不变', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  await ledger.append({ kind: 'round', goalId: 's76e', at: Date.now(), intent: 'I', outcome: 'progressed' });
+  await ledger.append({ kind: 'ack', goalId: 's76e', at: Date.now() + 1, reason: 'r' });
+  await ledger.append({ kind: 'declare', goalId: 's76e', at: Date.now() + 2, revision: 1, reason: 'r2' });
+  const history = await ledger.history('s76e', 10);
+  const round = history.find((item) => item.kind === 'round');
+  const ack = history.find((item) => item.kind === 'ack');
+  const declare = history.find((item) => item.kind === 'declare');
+
+  assert.equal(round.intent, 'I', 'round 的 intent 仍在');
+  assert.equal(round.outcome, 'progressed', 'round 的 outcome 仍在');
+  for (const entry of [ack, declare]) {
+    for (const leaked of ['tool', 'ok', 'changed', 'newFile', 'testReadingChanged', 'blockedTool', 'spokeAt', 'evidence']) {
+      assert.equal(Object.hasOwn(entry, leaked), false, `★ ${entry.kind} 不许出现别的 kind 的字段 ${leaked}`);
+    }
+  }
+});

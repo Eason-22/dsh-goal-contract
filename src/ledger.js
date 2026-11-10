@@ -1939,4 +1939,14 @@ export function pruneRounds(rounds = [], { keep = 50 } = {}) {
  */
 export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     round: Object.freeze(['intent', 'outcome', 'effectiveOutcome', 'suspicious', 'blocker', 'evidence', 'verdict']),
+    // ★★★ t76：**进展证据的源头**。轮次判定（roundEvidenceFromActions）要读 action 条目的
+    //   tool / ok / changed / newFile / testReadingChanged —— 这些以前一律被归一化丢掉，
+    //   于是「这一轮到底做没做事」判不出来，只能退回看粗粒度的 tools 数组。
+    //   ★ 注意（t76 实地核对写入端）：index.js 的 rememberAction 目前只写 reason/by/turn/tools，
+    //     并不写这五个字段；这里放行是**保证不丢**（缺席就不建字段），等 producer 真写时即生效。
+    action: Object.freeze(['tool', 'ok', 'changed', 'newFile', 'testReadingChanged']),
+    // ★ t76：对账闸拦下的现场（index.js 写的是 from/reason；blockedTool/spokeAt 是诊断侧口径）。
+    'ack-gate-blocked': Object.freeze(['blockedTool', 'spokeAt']),
+    // ★ t76：降级兜底留痕里 reasons 本来就在白名单内，缺的是证据对象。
+    'downgrade-pending': Object.freeze(['evidence']),
 });
