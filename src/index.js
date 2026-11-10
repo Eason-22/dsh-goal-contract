@@ -84,6 +84,9 @@ import {
     CONTRACT_NO_ACK_CHECK_ID,
     autoDebtDedupeKey,
     promiseKnownSeed,
+    // ★★ t50：归属闸 + 逗号分句（借鉴 dsh-intent-debt-radar 的成熟机制）。
+    stripInjectedRegions,
+    pickPromiseClause,
     extractTargetHints,
     normalizeAnchor,
     rankAnchorMatches,
@@ -4118,6 +4121,13 @@ const stuckFiredIn = new Map();
                         }
                     }
                     if (buffered !== '') {
+                        // ★★ t50 归属闸：**先把注入区域剥掉再判定**。
+                        //   注入的都是「喂给模型的东西」（欠账提醒 / 契约对账 / 疑似承诺 / 记忆文件…），
+                        //   里面的句子不是真人说的，不算承诺。剥完为空 → 整条消息跳过。
+                        const owned = stripInjectedRegions(buffered);
+                        buffered = owned.text;
+                    }
+                    if (buffered !== '') {
                         const captured = detectPromises(buffered);
 
                         // ★★ 2026-11-07 用户原话：
@@ -4198,7 +4208,10 @@ const stuckFiredIn = new Map();
                             const known = new Set(promiseKnownSeed(existing));
                             const added = [];
                             const heldBack = [];
-                            for (const sentence of captured) {
+                            for (const rawSentence of captured) {
+                                // ★★ t50 逗号分句：候选句把两件事粘在一起时，只取第一句
+                                //   （「这个先放着，我现在有事」→ 只要「这个先放着」，不粘借口）。
+                                const sentence = pickPromiseClause(rawSentence);
                                 const key = sentence.replace(/\s+/gu, '');
                                 if (known.has(key)) continue;
                                 // ★★ t48：**过六道闸才落账**。

@@ -1119,13 +1119,177 @@ export function stripMarkdownForPromise(text) {
 }
 
 /**
+ * ★★ t50：**归属闸** —— 先把「喂给模型的注入区域」整块剥掉，再谈承诺判定。
+ *
+ * 为什么必须做：用户立的规矩是「必须是只有真人，任何插件或者目标自动触发的都不算」。
+ * 真机对照实验里，同类插件 `dsh-intent-debt-radar` 在本会话抓了 2 张卡，**2 张都是假阳性**——
+ * 它按 role 判断说话人，而 DSH 把大量内容以 user 角色注入（欠账提醒、记忆文件……）。
+ *
+ * ★ 判据是**块边界**，不是关键词命中：正常对话里出现「欠账提醒」四个字不算注入。
+ */
+export const INJECTION_LINE_MARKERS = Object.freeze([
+    // 我们自己注入的四段提示（pre-step 拼出来的 text）
+    '【欠账提醒】',
+    '【契约对账】',
+    '【轮次控制】',
+    '【上一轮工具失败简报】',
+    // t48 的「先提醒、后落账」注入
+    '疑似承诺（未入账）：',
+    '如属实请用 goal_owe 记录，不实请忽略。',
+]);
+
+/** ★★ t50：段落级注入（从这一行起，**到文末**都不是真人的话）。 */
+export const INJECTION_SECTION_MARKERS = Object.freeze([
+    'MNEMON RUNTIME MEMORY SNAPSHOT',
+    'MNEMON VIEW TOOLS',
+    'Instructions from: AGENTS.md',
+]);
+
+/**
+ * ★★ t50：剥掉注入区域。
+ *
+ * @param {unknown} text 原始文本。
+ * @returns {{text: string, hadInjection: boolean}} 剥完的正文 + 有没有剥到东西。
+ */
+export function stripInjectedRegions(text) {
+    let hadInjection = false;
+    let working = String(text ?? '');
+    // ① 成对标签块：按**块边界**整段剥（不是关键词命中）
+    const blockPatterns = [
+        /<system-reminder>[\s\S]*?<\/system-reminder>/gu,
+        /<runtime-memory-file\b[^>]*>[\s\S]*?<\/runtime-memory-file>/gu,
+        /<!--[\s\S]*?-->/gu,
+    ];
+    for (const pattern of blockPatterns) {
+        working = working.replace(pattern, () => {
+            hadInjection = true;
+            return '\n';
+        });
+    }
+    // ② 行级 + 块级：标记行**连同它后面同段的行**（直到空行）整块丢。
+    //   ★ 为什么不能只丢标记那一行：真机的注入是「标题行 + 一串项目符号」，
+    //     正文（`· 回头补验，…`）在第二行开始 —— 只丢标题等于没剥。
+    const kept = [];
+    let inSection = false;
+    let inBlock = false;
+    for (const line of working.split(/\r?\n/u)) {
+        const trimmed = line.trim();
+        if (INJECTION_SECTION_MARKERS.some((marker) => trimmed.startsWith(marker))) {
+            hadInjection = true;
+            inSection = true;
+            continue;
+        }
+        if (inSection) continue;
+        if (trimmed === '') {
+            // 空行 = 注入块的边界
+            inBlock = false;
+            kept.push(line);
+            continue;
+        }
+        if (INJECTION_LINE_MARKERS.some((marker) => trimmed.startsWith(marker))) {
+            hadInjection = true;
+            inBlock = true;
+            continue;
+        }
+        if (inBlock) {
+            hadInjection = true;
+            continue;
+        }
+        kept.push(line);
+    }
+    return { text: kept.join('\n'), hadInjection };
+}
+
+/**
+ * ★★ t50：逗号分句（借鉴 dsh-intent-debt-radar 的 `clausesOf`）。
+ *
+ * 为什么：「这个先放着，我现在有事」只能取「这个先放着」——
+ * 借口/补充不能跟欠的东西粘成一句（我们现存的问题就是半句被粘上别的）。
+ *
+ * @param {unknown} text 文本。
+ * @returns {string[]} 子句（已去空白、已丢空串）。
+ */
+export function clausesOf(text) {
+    return String(text ?? '')
+        .split(/[。！？!?；;\n，,]/u)
+        .map((clause) => clause.replace(/\s+/gu, ' ').trim())
+        .filter((clause) => clause !== '');
+}
+
+/** ★★ t50：只有「骨架主体」的句子不足以成卡。 */
+export const STUB_SUBJECTS = Object.freeze([
+    '这个', '那个', '它', '这件事', '这个事', '那个事', '这东西', '那个东西',
+    '这', '那', '啊', '呀', '哦', '嗯', '是的', '好', '行', '可以',
+]);
+
+/** ★★ t50：句子尾部要剥掉的语气词 / 泛动词（长的先剥，避免「一下」被「下」拆坏）。 */
+export const SUBJECT_TAIL_WORDS = Object.freeze([
+    '处理', '看看', '琢磨', '一下', '一点', '一会', '吧', '呢', '啊', '嘛', '了', '的',
+    '会', '要', '得', '先', '再', '就', '弄', '做', '搞', '看', '说', '补', '改', '写', '聊',
+]);
+
+/**
+ * ★★ t50：主体剥离（借鉴 `subjectOf`）。
+ *
+ * @param {unknown} clause 子句。
+ * @returns {string} 剥掉语气词 / 泛动词之后的骨架。
+ */
+export function subjectOf(clause) {
+    let text = String(clause ?? '').replace(/\s+/gu, ' ').trim();
+    const tails = [...SUBJECT_TAIL_WORDS].sort((left, right) => right.length - left.length);
+    let changed = true;
+    while (changed && text !== '') {
+        changed = false;
+        for (const tail of tails) {
+            if (text.length > tail.length && text.endsWith(tail)) {
+                text = text.slice(0, -tail.length).trim();
+                changed = true;
+            }
+        }
+    }
+    return text;
+}
+
+/**
+ * ★★ t50：这句剥完主体之后，是不是只剩骨架（不足以说明欠了什么）。
+ *
+ * @param {unknown} clause 子句。
+ * @returns {boolean} true = 不足以成卡。
+ */
+export function isStubSubject(clause) {
+    const skeleton = subjectOf(clause);
+    if (skeleton === '') return true;
+    return STUB_SUBJECTS.includes(skeleton);
+}
+
+/**
+ * ★★ t50：句子里含多个子句时，取**第一个能独立成句**的子句（≥8 字）。
+ *
+ * ★ 只用于「候选句太长、明显把两件事粘在一起」的情况；取不到就原样返回。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 用来落账 / 判定的句子。
+ */
+export function pickPromiseClause(sentence) {
+    const text = String(sentence ?? '').trim();
+    const clauses = clausesOf(text);
+    if (clauses.length <= 1) return text;
+    const first = clauses[0] ?? '';
+    if (first.length >= 8) return first;
+    return text;
+}
+
+/**
  * 从一段文本里抽「像承诺」的句子。
  *
  * @param {unknown} text 原始文本（可以是 markdown）。
  * @returns {string[]} 命中的承诺原话（已清理装饰、已去重）。
  */
 export function detectPromises(text) {
-    const raw = stripMarkdownForPromise(text);
+    // ★★ t50 归属闸：先剥注入区域，再谈判定。剥完只剩注入 → 整条跳过。
+    const stripped = stripInjectedRegions(text);
+    if (stripped.text.trim() === '') return [];
+    const raw = stripMarkdownForPromise(stripped.text);
     if (raw.trim() === '') return [];
     const found = [];
     for (const pattern of PROMISE_PATTERNS) {

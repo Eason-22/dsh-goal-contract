@@ -20,7 +20,11 @@ import {
     PROMISE_PENDING_ROUNDS,
     agePromisePending,
     buildPromisePendingText,
+    clausesOf,
+    detectPromises,
+    isStubSubject,
     passesPromiseGates,
+    pickPromiseClause,
     promiseGateDuplicate,
     promiseGateMetaContext,
     promiseGateSelfReference,
@@ -29,6 +33,8 @@ import {
     promiseGateTimeAction,
     promiseKnownSeed,
     pushPromisePending,
+    stripInjectedRegions,
+    subjectOf,
 } from '../src/debts.js';
 
 /** 七条真实样本：真机 capture 日志里捞出来的原话（一个字都没改）。 */
@@ -183,8 +189,7 @@ test('★ t48：待确认区去重 —— 同一句只排一次队', () => {
     assert.equal(other.length, 2);
 });
 
-test('★★ t49 C：跨轮去重 —— 上一轮记过的原话，这一轮再说一遍必须被 G6 挡下', () => {
-    // 真机实录：同一句话被记了 2 次（x2）—— 因为 known 以前只装**当轮**句子。
+test('★★ t49 C：跨轮去重 —— 上一轮记过的原话，这一轮再说一遍必须被 G6 挡下', () => {    // 真机实录：同一句话被记了 2 次（x2）—— 因为 known 以前只装**当轮**句子。
     const sentence = SAMPLES[5].sentence;
     // 上一轮记下的那条欠账：content 是模型改写后的措辞（跟原话不同），evidence 里带原话。
     const priorDebt = {
@@ -205,4 +210,88 @@ test('★★ t49 C：跨轮去重 —— 上一轮记过的原话，这一轮再
         true,
         '没记过的真欠账不许被这条种子误伤',
     );
+});
+
+// ── ★★ t50：归属闸（注入区域不算承诺）+ 逗号分句 + 主体剥离 ─────────────────
+
+/** t50 样本 8：真机上被同类插件当成承诺的那句，来自【欠账提醒】注入块。 */
+const INJECTED_DEBT_BLOCK = [
+    '【欠账提醒】以下 3 条还没清（点开面板可看细节）',
+    '· 回头补验，或者你告诉我这条要求怎么算达标（但改要求=降级，必须你明说）（欠了 13 小时）｜证据：原话：「回头补验',
+    '',
+    '下面是模型真正说的话：明天我把这份清单发给你。',
+].join('\n');
+
+/** t50 样本 9：来自 <runtime-memory-file name="USER.md"> 注入块。 */
+const INJECTED_MEMORY_BLOCK = [
+    '<runtime-memory-file name="USER.md">',
+    '名字：松哥。偏好：先给结论。',
+    '再让他在方案上拍板——没看到方案就问「做到哪一步／选哪个范围」',
+    '</runtime-memory-file>',
+    '',
+    '下面是模型真正说的话：明天我把这份清单发给你。',
+].join('\n');
+
+test('★★ t50 归属闸：注入块里的文字一律不算承诺（样本 8：欠账提醒）', () => {
+    // 改前实测：整块喂进去会抓出「回头补验…（欠了 13 小时）｜证据：原话：回头补验」这条假阳性。
+    const stripped = stripInjectedRegions(INJECTED_DEBT_BLOCK);
+    assert.equal(stripped.hadInjection, true, '必须识别出这是注入块');
+    assert.equal(stripped.text.includes('回头补验'), false, '注入块正文必须被剥掉');
+    assert.deepEqual(
+        detectPromises(INJECTED_DEBT_BLOCK).filter((item) => item.includes('回头补验') || item.includes('证据')),
+        [],
+        '★ 注入块里的那句假阳性（样本 8）一句都不许抓',
+    );
+    assert.equal(detectPromises(stripped.text).length >= 1, true, '块外那句真话照样要抓得到');
+});
+
+test('★★ t50 归属闸：<runtime-memory-file> 整块剥掉（样本 9）', () => {
+    const stripped = stripInjectedRegions(INJECTED_MEMORY_BLOCK);
+    assert.equal(stripped.hadInjection, true, '必须识别出记忆文件块');
+    assert.equal(stripped.text.includes('做到哪一步'), false, '记忆文件正文必须被剥掉');
+    const captured = detectPromises(INJECTED_MEMORY_BLOCK);
+    assert.deepEqual(
+        captured.filter((item) => item.includes('做到哪一步') || item.includes('范围')),
+        [],
+        '★ 记忆文件里的那句（样本 9）一句都不许抓',
+    );
+    assert.equal(captured.includes('明天我把这份清单发给你'), true, '块外那句真话必须照常抓到');
+});
+
+test('★ t50 归属闸按块边界剥：正常对话里提到「欠账提醒」不算注入', () => {
+    const normal = '我明天把欠账提醒那段的文案改一下。';
+    const stripped = stripInjectedRegions(normal);
+    assert.equal(stripped.hadInjection, false, '★ 关键词命中不等于注入块');
+    assert.equal(stripped.text, normal, '正文必须原样保留');
+});
+
+test('★ t50 归属闸：其余注入标记都能剥（契约对账 / 轮次控制 / 疑似承诺 / system-reminder）', () => {
+    const cases = [
+        '【契约对账】这一轮用户发过话：先确认目标契约是否仍然准确',
+        '【轮次控制】同一问题已连续 3 轮没进展（提醒）',
+        '疑似承诺（未入账）：回头补验这条要求怎么算达标',
+        '<system-reminder>工作区规则基线</system-reminder>',
+    ];
+    for (const block of cases) {
+        const stripped = stripInjectedRegions(block);
+        assert.equal(stripped.hadInjection, true, `必须识别注入：${block.slice(0, 12)}`);
+        assert.equal(stripped.text.trim(), '', `剥完必须为空：${block.slice(0, 12)}`);
+    }
+});
+
+test('★ t50 逗号分句：借口不许跟欠的东西粘成一句', () => {
+    assert.deepEqual(clausesOf('这个先放着，我现在有事'), ['这个先放着', '我现在有事']);
+    assert.deepEqual(clausesOf('第一件事。第二件事；第三件事'), ['第一件事', '第二件事', '第三件事']);
+    assert.equal(pickPromiseClause('回头补验这条要求怎么算达标，你今晚别等我'), '回头补验这条要求怎么算达标');
+    assert.equal(pickPromiseClause('回头补验'), '回头补验', '只有一个短子句就原样返回，不许切没');
+});
+
+test('★ t50 主体剥离：只有骨架主体的句子不足以成卡', () => {
+    assert.equal(isStubSubject('这个'), true);
+    assert.equal(isStubSubject('那个吧'), true);
+    assert.equal(isStubSubject('这件事呢'), true);
+    assert.equal(isStubSubject('它'), true);
+    assert.equal(subjectOf('这个吧'), '这个');
+    assert.equal(isStubSubject('回头补验这条要求怎么算达标'), false, '真欠账不许被当骨架');
+    assert.equal(isStubSubject('明天把清单发给你'), false);
 });
