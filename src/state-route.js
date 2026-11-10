@@ -1337,7 +1337,39 @@ export function parseDebtRequestBody(raw) {
  * @param {number} [now] 当前时刻。
  * @returns {Array<object>}
  */
-export function buildDebtsPayload(debts, now = Date.now()) {
+/**
+ * ★★★ t80：把「轮次流水」折成面板要的展示数据（**不新增工具名**，走既有 state 路由）。
+ *
+ * 只给展示需要的字段，不把整条账本丢给前端。
+ * 连续未进展计数与判定同口径（尾部连续 effectiveOutcome ∈ no-progress/blocked/failed）。
+ *
+ * @param {Array<object>} entries 该会话的账本条目。
+ * @param {number} [limit] 最多给几轮（默认 20）。
+ * @returns {{total: number, streak: number, rounds: Array<object>}}
+ */
+export function buildRoundsPayload(entries, limit = 20) {
+    const size = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 20;
+    const all = (Array.isArray(entries) ? entries : []).filter((entry) => String(entry?.kind ?? '') === 'round');
+    const STALL = new Set(['no-progress', 'blocked', 'failed']);
+    let streak = 0;
+    for (let i = all.length - 1; i >= 0; i -= 1) {
+        const outcome = String(all[i]?.effectiveOutcome ?? all[i]?.outcome ?? '');
+        if (!STALL.has(outcome)) break;
+        streak += 1;
+    }
+    const rounds = all.slice(-size).map((entry) => ({
+        at: Number(entry?.at) || 0,
+        intent: String(entry?.intent ?? ''),
+        outcome: String(entry?.outcome ?? ''),
+        effectiveOutcome: String(entry?.effectiveOutcome ?? entry?.outcome ?? ''),
+        suspicious: entry?.suspicious === true,
+        blocker: String(entry?.blocker ?? ''),
+    }));
+    return { total: all.length, streak, rounds };
+}
+
+export function buildDebtsPayload(
+debts, now = Date.now()) {
     const list = Array.isArray(debts) ? debts : [];
     const out = [];
     for (const debt of list) {
@@ -1566,6 +1598,8 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         // ★ 欠账清单（面板「欠账清单」子页的数据源）：已清的**也在**里面，
         //   由面板决定只显示未清的那些（服务端不做显示决策）。
         debts: buildDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
+        // ★★★ t80：轮次流水（面板「轮次」区的数据源，不新增工具名）。
+        rounds: buildRoundsPayload(entries),
         // ★ 被豁免的欠账**单列一份**（谁豁免的 / 什么时候 / 为什么；模型豁免的标「待你确认」）。
         waived: buildWaivedDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
         // ★ 「两个出口被拦」的留痕（归档被拦 / 标完成被拒）：面板上要看得见。

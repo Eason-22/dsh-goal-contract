@@ -1,4 +1,4 @@
-/* source-sha256: cf4ff353a5a6fca6 */
+/* source-sha256: fa9a78e5b820a56f */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -3088,6 +3088,85 @@ window.__ModuleLoader__.load({
     const SIDEBAR_PANEL_LABEL = '未完结事项';
 
     /**
+     * ★★★ t80：「轮次」区（面板）。
+     *
+     * 数据来自既有 state 路由的 `rounds`（**不新增工具名**）：{ total, streak, rounds[] }。
+     * 样式照抄仓库里债务区/里程碑区的白卡片写法（同样的 theme token，不硬编码颜色）。
+     *
+     * @param {*} React hyperscript 工厂。
+     * @param {{state?: object, rounds?: object}|null} props 面板 props（宽进：拿不到就空态）。
+     */
+    function createRoundSection(React, props) {
+        const h = React.createElement;
+        const source = props && typeof props === 'object' ? props : {};
+        const payload = source.rounds && typeof source.rounds === 'object'
+            ? source.rounds
+            : ((source.state && typeof source.state === 'object' && source.state.rounds) || {});
+        const rows = Array.isArray(payload.rounds) ? payload.rounds : [];
+        const streak = Number.isFinite(Number(payload.streak)) ? Number(payload.streak) : 0;
+        const card = {
+            boxSizing: 'border-box',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderRadius: '10px',
+            background: 'var(--dsw-alias-bg-module-platform)',
+            padding: '12px 14px',
+            minWidth: '0',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+        };
+        const title = {
+            margin: 0,
+            fontSize: '14px',
+            fontWeight: '500',
+            lineHeight: '20px',
+            color: 'var(--dsw-alias-label-primary)',
+        };
+        const note = {
+            margin: 0,
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-tertiary)',
+        };
+        const rowStyle = {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '2px',
+            padding: '6px 0',
+            borderTop: '1px solid var(--dsw-alias-border-l1)',
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-secondary)',
+        };
+        const warnStyle = { color: 'var(--dsw-alias-label-error)', fontWeight: '600' };
+        return h('div', { className: 'gb-card', 'data-role': 'round-board-card', style: card },
+            h('h2', { style: title }, '轮次'),
+            h('p', { style: note, 'data-role': 'round-board-summary' },
+                streak > 0 ? `当前连续未进展 ${streak} 轮` : '当前没有连续未进展的轮次'),
+            rows.length === 0
+                ? h('div', { style: note, 'data-role': 'round-board-empty' },
+                    '还没有轮次记录：每轮开始时用 goal_round 记一句「这一轮想解决什么」。')
+                : h('div', { 'data-role': 'round-board-list', style: { display: 'flex', flexDirection: 'column', minWidth: '0' } },
+                    ...rows.map((row, index) => h('div', {
+                        key: `round-${index}`,
+                        'data-role': 'round-board-row',
+                        style: rowStyle,
+                    },
+                        h('span', { 'data-role': 'round-board-intent' },
+                            `第 ${rows.length - index} 轮 · ${String(row?.intent ?? '').trim() || '（没写意图）'}`),
+                        h('span', { 'data-role': 'round-board-outcome' },
+                            `判定：${String(row?.outcome ?? '').trim() || '（未知）'}`
+                            + `　实际计：${String(row?.effectiveOutcome ?? '').trim() || '（未知）'}`,
+                            row?.suspicious === true ? h('span', { style: warnStyle }, '　⚠ 可疑') : null),
+                        row?.suspicious === true
+                            ? h('span', { style: note }, '声称有进展但没找到证据，已按「没进展」计。')
+                            : null,
+                        String(row?.blocker ?? '').trim() !== ''
+                            ? h('span', { style: note }, `卡点：${String(row.blocker).trim()}`)
+                            : null))));
+    }
+
+    /**
      * 建「欠账清单」**跨会话**那一页（**全局视图**：所有会话的未清欠账）。
      *
      * ★ 2026-11-05：左侧栏那条入口**已删**（用户拍板：欠账清单进「目标追踪」页签的
@@ -3319,6 +3398,12 @@ window.__ModuleLoader__.load({
             for (const row of rows) pushSession(safeText(row?.sessionId), `会话 ${safeText(row?.sessionId)}`);
 
             return h('div', { className: 'gb-page', 'data-role': 'debt-board', style: pageStyle },
+                // ★★★ t80：轮次区放在这一页顶部（同一套卡片语言；数据来自 state 路由的 rounds）。
+                //   `typeof` 守卫：这个页面在有些装配路径上拿不到 props/React，拿不到就返回 null，
+                //   绝不让「轮次」区把整页渲染搞崩。
+                typeof React !== 'undefined'
+                    ? createRoundSection(React, typeof props !== 'undefined' ? props : {})
+                    : null,
                 h('div', { 'data-role': 'debt-board-card', className: 'gb-card', style: cardStyle },
                     h('h2', { style: titleStyle }, '未完结事项（一览）'),
                     h('p', { style: noteStyle },

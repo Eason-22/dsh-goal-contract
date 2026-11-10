@@ -53,6 +53,8 @@ import {
   createDebtClosedList,
   createDebtLockSection,
   createDebtWaivedList,
+  // ★ t80：面板「轮次」区（数据来自 state 路由的 rounds，不新增工具名）。
+  createRoundSection,
   ledgerTableColumns,
   modelOptionsOf,
   registerGoalBoard,
@@ -2074,7 +2076,7 @@ test('★ t45：卡片里的「已豁免」分区**默认收起**（aria-expande
 });
 
 test('★ t45：没有已豁免条目 → 不渲染空分区（既有行为不许回退）', () => {
-  const React = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) };
+  const React = { createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }) };
   assert.equal(createDebtWaivedList(React, { items: [] }), null, '空列表 → 连分区都不渲染');
   assert.equal(createDebtWaivedList(React, { items: [], open: true }), null, '空列表即使 open 也不渲染');
   assert.equal(createDebtWaivedList(React, {}), null, '没传 items 也一样');
@@ -2084,7 +2086,7 @@ test('★ t47：「已豁免」与「已完结」的标签格式**必须同一�
   // 用户真机原话：「胡说，已完结和已豁免不一样啊。已豁免在白框内，并且他们的括号位置不一样。
   //   要跟已完结完全一样。」—— 这条用例把「一样」钉住：两边的收起态标签用**同一个正则**，
   //   `已豁免 N 条（可展开）` 那种「数字在括号外」的老写法会被直接抓住。
-  const React = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) };
+  const React = { createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }) };
   const textOf = (node) => (Array.isArray(node) ? node.map(textOf).join('') : (typeof node === 'string' ? node : (node?.children ?? []).map(textOf).join('')));
   const toggleLabel = (tree, role) => {
     const found = [];
@@ -2248,4 +2250,71 @@ test('★ t52 面板：写锁区块显示持有者与排队方，并如实写出
   const noteText = JSON.stringify(note.children);
   assert.match(noteText, /bash \/ pwsh/, '要写清 shell 绕得过');
   assert.match(noteText, /没有物理强制层/, '不许假装有物理强制层');
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ t80：面板「轮次」区（数据来自 state 路由的 rounds；可疑要一眼看出）
+// ───────────────────────────────────────────────────────────────────────────
+import { buildRoundsPayload } from '../src/state-route.js';
+
+test('★★★ t80 轮次数据：只给展示字段，连续未进展与判定同口径', () => {
+    const entries = [
+        { kind: 'round', at: 1, intent: 'A', outcome: 'progressed', effectiveOutcome: 'progressed', suspicious: false },
+        { kind: 'round', at: 2, intent: 'B', outcome: 'progressed', effectiveOutcome: 'no-progress', suspicious: true, blocker: '报错没变' },
+        { kind: 'round', at: 3, intent: 'C', outcome: 'no-progress', effectiveOutcome: 'no-progress', suspicious: false },
+        { kind: 'amend', at: 4 },
+    ];
+    const payload = buildRoundsPayload(entries, 20);
+    assert.equal(payload.total, 3, '只数 kind=round');
+    assert.equal(payload.streak, 2, '★ 尾部连续未进展 = 2（与 judgeRoundStall 同口径）');
+    assert.equal(payload.rounds.length, 3);
+    assert.deepEqual(Object.keys(payload.rounds[0]).sort(),
+        ['at', 'blocker', 'effectiveOutcome', 'intent', 'outcome', 'suspicious']);
+    assert.equal(payload.rounds[1].suspicious, true);
+    assert.equal(payload.rounds[1].effectiveOutcome, 'no-progress', '★ 可疑要显示「实际按什么计」');
+    // 截断：只给最近 N 条
+    assert.equal(buildRoundsPayload(entries, 2).rounds.length, 2);
+    assert.equal(buildRoundsPayload(entries, 2).rounds[1].intent, 'C');
+});
+
+test('★★★ t80 面板轮次区：空态说人话（不是空白）', () => {
+    const React = { createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }) };
+    const tree = createRoundSection(React, { rounds: { total: 0, streak: 0, rounds: [] } });
+    assert.equal(tree.props['data-role'], 'round-board-card', '要有轮次卡片');
+    assert.equal(tree.children[0].children[0], '轮次', '★ 区块标题');
+    const summary = String(tree.children[1].children[0] ?? '');
+    assert.match(summary, /当前没有连续未进展/u, '★ 汇总行要在');
+    const empty = tree.children[2];
+    assert.equal(empty.props['data-role'], 'round-board-empty', '★ 空态要有专门节点');
+    const emptyText = String(empty.children[0] ?? '');
+    assert.match(emptyText, /还没有轮次记录/u, '★ 空态要说人话');
+    assert.match(emptyText, /goal_round/u, '★ 空态要告诉人怎么开始记');
+});
+
+test('★★★ t80 面板轮次区：可疑轮次有标记，并显示实际按什么计', () => {
+    const React = { createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children }, children }) };
+    const tree = createRoundSection(React, {
+        state: {
+            rounds: {
+                total: 2,
+                streak: 1,
+                rounds: [
+                    { at: 1, intent: '修账本并发写', outcome: 'progressed', effectiveOutcome: 'no-progress', suspicious: true, blocker: '' },
+                    { at: 2, intent: '换个办法', outcome: 'no-progress', effectiveOutcome: 'no-progress', suspicious: false, blocker: '卡在报错' },
+                ],
+            },
+        },
+    });
+    assert.match(String(tree.children[1].children[0] ?? ''), /当前连续未进展 1 轮/u, '★ 汇总与判定同口径');
+    const list = tree.children[2];
+    assert.equal(list.props['data-role'], 'round-board-list');
+    const first = list.children[0];
+    assert.match(String(first.children[0].children[0] ?? ''), /修账本并发写/u, '要显示 intent');
+    const outcomeText = String(first.children[1].children[0] ?? '');
+    assert.match(outcomeText, /实际计：no-progress/u, '★ 要显示实际按什么计');
+    const warn = first.children[1].children[1];
+    assert.equal(String(warn?.children?.[0] ?? '').includes('⚠ 可疑'), true, '★ 可疑必须一眼看出');
+    assert.match(String(first.children[2].children[0] ?? ''), /声称有进展但没找到证据/u);
+    const second = list.children[1];
+    assert.match(String(second.children.at(-1).children[0] ?? ''), /卡点：卡在报错/u);
 });
