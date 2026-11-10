@@ -92,6 +92,8 @@ import './lock-conflict.test.mjs';
 import './board-claim.test.mjs';
 // ★★★ t57：全工具 render 契约守卫（返回值必须是内容数组，不是字符串）。
 import './render-contract.test.mjs';
+// ★★ t58：账本改名重试的退避 / 抖动 / 报文（累计等待毫秒数）。
+import './rename-backoff.test.mjs';
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-turn-ack.test.mjs';

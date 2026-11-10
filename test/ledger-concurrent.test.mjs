@@ -64,7 +64,7 @@ const fsFailingRename = (times, code) => {
 
 // ── ① 原子写：rename 退避重试 ───────────────────────────────────────────────
 
-test('★ 原子写：rename 前两次 EPERM、第三次成功 → 退避 20/50ms，数据真的落盘', async () => {
+test('★ 原子写：rename 前两次 EPERM、第三次成功 → 按基准退避，数据真的落盘', async () => {
   const dir = tempDir('atomic-retry');
   const target = path.join(dir, 'ledger.json');
   const { fsImpl, calls } = fsFailingRename(2, 'EPERM');
@@ -72,11 +72,14 @@ test('★ 原子写：rename 前两次 EPERM、第三次成功 → 退避 20/50m
   await writeJsonAtomic(target, { 'goal-a': [{ kind: 'accept' }] }, {
     fs: fsImpl,
     sleep: async (ms) => { delays.push(ms); },
+    // ★★ t58：退避现在带抖动（基准 × [0.5,1.5]）；把随机源固定成 0.5 → 系数 1.0，
+    //   实际等待恰好等于基准，断言仍可精确比对。
+    random: () => 0.5,
   });
   assert.deepEqual(
     delays,
     [RENAME_RETRY_DELAYS_MS[0], RENAME_RETRY_DELAYS_MS[1]],
-    '★ 前两次失败要按 20 / 50ms 退避（不是立刻重试、也不是一次就放弃）',
+    '★ 前两次失败要按基准退避（不是立刻重试、也不是一次就放弃）',
   );
   assert.equal(calls(), 3, '★ 第三次才成功（说明真的重试了两次）');
   const parsed = JSON.parse(readFileSync(target, 'utf8'));
@@ -91,18 +94,27 @@ test('★ 原子写：rename 一直 EPERM → 必须抛错（带 code / 目标�
   const delays = [];
   let caught = null;
   try {
-    await writeJsonAtomic(target, { a: 1 }, { fs: fsImpl, sleep: async (ms) => { delays.push(ms); } });
+    await writeJsonAtomic(target, { a: 1 }, {
+      fs: fsImpl,
+      sleep: async (ms) => { delays.push(ms); },
+      // ★★ t58：随机源固定 0.5 → 抖动系数 1.0（实际等待 = 基准）。
+      random: () => 0.5,
+    });
   } catch (error) {
     caught = error;
   }
+  const expectedAttempts = RENAME_RETRY_DELAYS_MS.length + 1;
   assert.ok(caught, '★ 写失败**必须抛错** —— 任何路径都不许在写失败后返回成功（那就是静默丢记录）');
   assert.equal(caught.code, 'EPERM', '★ 错误对象上要保留原始 code');
-  assert.equal(caught.attempts, 4, '★ 1 次原始尝试 + 3 次重试 = 4 次');
-  assert.equal(calls(), 4, `★ 真实尝试次数必须是 4（实际 ${calls()}）`);
-  assert.deepEqual(delays, [...RENAME_RETRY_DELAYS_MS], '★ 退避必须是 20 / 50 / 100ms');
+  assert.equal(caught.attempts, expectedAttempts, `★ 1 次原始尝试 + ${RENAME_RETRY_DELAYS_MS.length} 次重试`);
+  assert.equal(calls(), expectedAttempts, `★ 真实尝试次数必须对上（实际 ${calls()}）`);
+  assert.deepEqual(delays, [...RENAME_RETRY_DELAYS_MS], '★ 退避序列必须等于基准序列（t58 起是 30/80/200/500/1200）');
   assert.ok(caught.message.includes('EPERM'), `★ message 里要带原始 code（实际：${caught.message}）`);
   assert.ok(caught.message.includes(target), `★ message 里要带目标路径（实际：${caught.message}）`);
-  assert.ok(caught.message.includes('4 次'), `★ message 里要带尝试次数（实际：${caught.message}）`);
+  assert.ok(caught.message.includes(`${expectedAttempts} 次`), `★ message 里要带尝试次数（实际：${caught.message}）`);
+  // ★★ t58：报错必须含「累计等待 Xms」——下次真失败时一眼看出是等得不够还是不是占用问题。
+  assert.ok(/累计等待 \d+ms/u.test(caught.message), `★ message 里要带累计等待毫秒数（实际：${caught.message}）`);
+  assert.equal(caught.waitedMs, delays.reduce((sum, ms) => sum + ms, 0), '★ 报出来的累计等待必须等于真实睡掉的和');
   assert.equal(fs.existsSync(target), false, '★ 失败时目标文件不许出现（宁可没有，也不要半截）');
   assert.deepEqual(tmpLeftovers(dir), [], '★ 临时文件一个都不许留');
 });

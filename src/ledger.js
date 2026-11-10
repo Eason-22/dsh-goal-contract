@@ -805,8 +805,25 @@ function defaultStateDir() {
 /** rename 失败时值得重试的错误码（Windows 上都是「文件被短暂占用」）。 */
 export const RENAME_RETRY_CODES = Object.freeze(['EPERM', 'EACCES', 'EBUSY']);
 
-/** 每次重试前的退避（毫秒）：20 / 50 / 100 —— 也就是最多重试 3 次。 */
-export const RENAME_RETRY_DELAYS_MS = Object.freeze([20, 50, 100]);
+/**
+ * ★★ t58：每次重试前的**基准**退避（毫秒）：30 / 80 / 200 / 500 / 1200 —— 累计约 2010ms。
+ *
+ * ★ 为什么从 `[20, 50, 100]`（累计只有 170ms）改掉：Windows 上杀毒 / 索引器占用文件通常
+ *   持续 0.2–2 秒，原来 4 次重试全落在**同一次占用区间**里，所以真机上「已尝试 4 次」照样
+ *   失败（欠账 d30 记录的原话）。同一份代码里抢锁愿意等 2 秒，改名却只肯等 170 毫秒 ——
+ *   这个不对称就是 bug 本身。
+ * ★ 实际等待还要乘抖动系数（见 `RENAME_JITTER_MIN/MAX`），避免多个会话同频重试一起撞。
+ */
+export const RENAME_RETRY_DELAYS_MS = Object.freeze([30, 80, 200, 500, 1200]);
+
+/**
+ * ★★ t58：抖动的下界 / 上界系数 —— 实际等待 = 基准 × [0.5, 1.5]。
+ *
+ * ★ 为什么必须抖动：多个会话同时撞同一个占用时，固定间隔会让它们**同频重试**、
+ *   一起撞、一起失败；错开才有机会让其中一个先过。
+ */
+export const RENAME_JITTER_MIN = 0.5;
+export const RENAME_JITTER_MAX = 1.5;
 
 /** 跨进程锁的等待退避（毫秒）：合计约 2s，拿不到就抛（不降级成无锁写）。 */
 export const LOCK_RETRY_DELAYS_MS = Object.freeze([10, 20, 40, 80, 120, 200, 300, 500, 730]);
@@ -853,13 +870,15 @@ export function buildLockEventNote({ action = '', holder = {}, path = '', reason
     return `写锁 ${what}：${target} ← ${who}${tail}`;
 }
 
-export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = defaultSleep } = {}) {
+export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = defaultSleep, random = Math.random } = {}) {
     const where = String(target ?? '');
     if (where === '') throw new Error('writeJsonAtomic: 目标路径是空的');
     const body = JSON.stringify(data, null, 2) + '\n';
     await fsImpl.mkdir(path.dirname(where), { recursive: true });
     const maxAttempts = RENAME_RETRY_DELAYS_MS.length + 1;
     let attemptsMade = 0;
+    // ★★ t58：累计真正睡掉的毫秒数（失败时报出去，好一眼判断是「等得不够」还是「根本不是占用」）。
+    let waitedMs = 0;
     let lastError = null;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         attemptsMade = attempt + 1;
@@ -876,8 +895,12 @@ export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = 
                 // 清理失败不掩盖真正的错（真正要抛的是 rename / writeFile 那个）。
             }
             const code = typeof error?.code === 'string' ? error.code : '';
-            const delay = RENAME_RETRY_DELAYS_MS[attempt];
-            if (!RENAME_RETRY_CODES.includes(code) || delay === undefined) break;
+            const base = RENAME_RETRY_DELAYS_MS[attempt];
+            if (!RENAME_RETRY_CODES.includes(code) || base === undefined) break;
+            // ★ 抖动：基准 × [RENAME_JITTER_MIN, RENAME_JITTER_MAX]；随机源可注入（用例要确定性）。
+            const factor = RENAME_JITTER_MIN + (random() * (RENAME_JITTER_MAX - RENAME_JITTER_MIN));
+            const delay = Math.max(0, Math.round(base * factor));
+            waitedMs += delay;
             await sleep(delay);
         }
     }
@@ -886,11 +909,14 @@ export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = 
         `账本写入失败（保留原始报错，不静默丢记录）：${lastError?.message ?? lastError}`
         + `｜原始 code=${rawCode || '(无)'}`
         + `｜目标路径=${where}`
-        + `｜已尝试 ${attemptsMade} 次（最多 ${maxAttempts} 次）`,
+        + `｜已尝试 ${attemptsMade} 次（最多 ${maxAttempts} 次）`
+        // ★★ t58：这一条最关键 —— 下次真失败时，一眼看出是「等得不够」还是「不是占用问题」。
+        + `｜累计等待 ${waitedMs}ms`,
     );
     wrapped.code = lastError?.code ?? 'EUNKNOWN';
     wrapped.target = where;
     wrapped.attempts = attemptsMade;
+    wrapped.waitedMs = waitedMs;
     wrapped.cause = lastError;
     throw wrapped;
 }
