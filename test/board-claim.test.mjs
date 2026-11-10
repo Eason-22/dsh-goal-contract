@@ -44,12 +44,14 @@ import { readLocksPayload } from '../src/state-route.js';
 /** 造一个能挂 handler 的假 ctx（和 lock-conflict.test.mjs 同一套写法）。
  *  ★ t56：顺便把 `tools.register` 收到的定义收集起来 —— 这是「工具表里真实可调」的证据来源。
  */
-function makeHarness(stateDir) {
+function makeHarness(stateDir, options = {}) {
     const handlers = new Map();
     const registered = [];
     apply({
         logger: { info() {}, warn() {}, debug() {}, error() {} },
         provide: () => {},
+        // ★★ t61：让用例能注入假的宿主 agents 服务（会话谱系 `header.parentSession` 从这里来）。
+        get: (name) => (name === 'agents' ? (options.agents ?? null) : null),
         inject: (_deps, cb) => cb({
             tools: {
                 register: (definition) => { registered.push(definition); return () => {}; },
@@ -257,6 +259,87 @@ test('★★★ t59 连续调用两次：不产生重复脏记录（每条 goalI
         releaseBoardClaim('sess-twice');
     } finally {
         releaseBoardClaim('sess-twice');
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+/** ★★ t61：假宿主 agents 服务 —— 只回答会话谱系（`session.header.parentSession`）。 */
+function fakeAgents(parents = {}) {
+    return {
+        get: (id) => {
+            if (!Object.prototype.hasOwnProperty.call(parents, id)) return null;
+            const parent = parents[id];
+            return { session: { header: parent === '' ? {} : { parentSession: parent } } };
+        },
+    };
+}
+
+test('★★★ t61 父会话不被自己子会话的 claim 拦（同一棵会话树）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-lineage-'));
+    // 谱系：sess-parent 是根；sess-child 的父会话是它。
+    const agents = fakeAgents({ 'sess-parent': '', 'sess-child': 'sess-parent' });
+    try {
+        const handlers = makeHarness(dir, { agents });
+        const pre = handlers.get('tools/pre-execute');
+        const write = (id) => pre(
+            { name: 'write', args: { file_path: path.join(dir, 'same.txt') }, agent: { session: { id } } },
+            async () => undefined,
+        );
+        // 父会话先动一次（让「活跃会话数 ≥ 2」这条前提成立，并占住锁）。
+        await write('sess-parent');
+        // ★ 子会话（子代理）登记了同一批文件。
+        registerBoardClaim('sess-child', dir, ['same.txt']);
+        // 子会话自己写过：它有 claim，放行。
+        assert.equal(await write('sess-child'), undefined, '子会话自己有 claim，不许拦');
+        // ★★ 关键断言：父会话再写同一文件 —— 子会话的 claim **不是别人**，必须放行。
+        assert.equal(await write('sess-parent'), undefined, '★★ 父会话不许被自己子会话的 claim 拦住');
+        releaseBoardClaim('sess-child');
+    } finally {
+        releaseBoardClaim('sess-child');
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t61 另一棵无关会话树 claim 过 → 仍然拦（不许放宽成谁都拦不住）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-othertree-'));
+    // 两棵互不相干的树：sess-root-a 与 sess-other（各自是根）。
+    const agents = fakeAgents({ 'sess-root-a': '', 'sess-other': '' });
+    try {
+        const handlers = makeHarness(dir, { agents });
+        const pre = handlers.get('tools/pre-execute');
+        const write = (id) => pre(
+            { name: 'write', args: { file_path: path.join(dir, 'shared.txt') }, agent: { session: { id } } },
+            async () => undefined,
+        );
+        await write('sess-other');
+        registerBoardClaim('sess-other', dir, ['shared.txt']);
+        const result = await write('sess-root-a');
+        assert.equal(result?.kind, 'deny', '★★ 无关会话 claim 过同一批文件 → 仍必须拦');
+        assert.match(String(result?.reason ?? ''), /goal_board_claim/u, '拒绝文案要给出可照抄的命令');
+        releaseBoardClaim('sess-other');
+    } finally {
+        releaseBoardClaim('sess-other');
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t61 拿不到会话谱系 → 降级为「按别人处理」（宁可多拦一次）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-nolineage-'));
+    try {
+        // ★ 故意不给 agents（宿主没这个服务 / 会话已归档）→ 谱系一律不明。
+        const handlers = makeHarness(dir, { agents: null });
+        const pre = handlers.get('tools/pre-execute');
+        const write = (id) => pre(
+            { name: 'write', args: { file_path: path.join(dir, 'ghost.txt') }, agent: { session: { id } } },
+            async () => undefined,
+        );
+        await write('sess-ghost-claim');
+        registerBoardClaim('sess-ghost-claim', dir, ['ghost.txt']);
+        const result = await write('sess-blank');
+        assert.equal(result?.kind, 'deny', '★★ 谱系不明时按「别人」处理：宁可多拦一次，也不漏判');
+        releaseBoardClaim('sess-ghost-claim');
+    } finally {
+        releaseBoardClaim('sess-ghost-claim');
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

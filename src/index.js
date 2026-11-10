@@ -3989,7 +3989,43 @@ const stuckFiredIn = new Map();
                                 //   不是「有人随手写过」。原因：t55 的契约是「跨会话写同一文件只观察、
                                 //   不拒绝」，只有真的走看板登记这条线才该拦，两条契约才不打架。
                                 const claims = readBoardClaims();
-                                const claimedByOthers = claims.some((row) => String(row?.sessionId ?? '') !== lockSession);
+                                // ★★★ t61：**父子会话感知** —— 本会话自己的子会话（子代理）claim
+                                //   不算「别人」。谱系来源是宿主会话头自己的字段
+                                //   `agent.session.header.parentSession`（与 `describeSessionDeep` 同一个字段，
+                                //   见 src/index.js:1721-1727），沿父链走到根，再比「根」而不是比叶子。
+                                const sessionTreeRootOf = (sid) => {
+                                    const id = String(sid ?? '').trim();
+                                    if (id === '') return '';
+                                    let agents = null;
+                                    try { agents = serviceOf(ctx, 'agents'); } catch { agents = null; }
+                                    if (!agents) {
+                                        try { agents = typeof ctx?.get === 'function' ? (ctx.get('agents') ?? null) : null; } catch { agents = null; }
+                                    }
+                                    if (!agents || typeof agents.get !== 'function') return '';
+                                    let cursor = id;
+                                    const seen = new Set();
+                                    for (let depth = 0; depth < 8; depth += 1) {
+                                        if (seen.has(cursor)) break;
+                                        seen.add(cursor);
+                                        let agent = null;
+                                        try { agent = agents.get(cursor); } catch { agent = null; }
+                                        // 第 0 层查不到 = 谱系不明；更深层查不到 = 上一层就是已知最高根。
+                                        if (!agent || typeof agent !== 'object') return depth === 0 ? '' : cursor;
+                                        const parent = String(agent?.session?.header?.parentSession ?? '').trim();
+                                        if (parent === '') return cursor;
+                                        cursor = parent;
+                                    }
+                                    return cursor;
+                                };
+                                const myTreeRoot = sessionTreeRootOf(lockSession) || lockSession;
+                                const claimedByOthers = claims.some((row) => {
+                                    const rowSession = String(row?.sessionId ?? '').trim();
+                                    if (rowSession === '' || rowSession === lockSession) return false;
+                                    const rowRoot = sessionTreeRootOf(rowSession);
+                                    // ★ 拿不到谱系 → 按「别人」处理：宁可多拦一次，也不漏判。
+                                    if (rowRoot === '') return true;
+                                    return rowRoot !== myTreeRoot;
+                                });
                                 const hasConflict = lockDecision.ok === false && claimedByOthers;
                                 // ★ 正在调工具 = 这个会话活着（pre-step 之外的第二条登记来源）。
                                 if (lockSession !== '') boardActiveSessions.set(lockSession, Date.now());

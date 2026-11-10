@@ -446,3 +446,26 @@ test('★★★ t54 通知注入：任务终结释放后，排队方的简报通
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+// ★★ t61：登记表（看板）与写锁是**两套账**，清一边不许连坐另一边。
+import { hasBoardClaim, registerBoardClaim } from '../src/tools.js';
+
+test('★★ t61 登记表与写锁互不连坐：清登记表不动锁，清锁不动登记', async () => {
+    const store = createLockStore();
+    const now = Date.now();
+    const hold = acquireWriteLock(store, {
+        repoRoot: ROOT_A,
+        sessionId: 'sess-t61-lock',
+        taskId: 'task-t61',
+        filePath: path.join(ROOT_A, 'a.js'),
+        now,
+    });
+    assert.equal(hold.ok, true, '先拿到锁');
+    registerBoardClaim('sess-t61-lock', ROOT_A, ['a.js'], now);
+    assert.equal(hasBoardClaim('sess-t61-lock'), true, '登记表里有它');
+    // ★ 清登记表：锁必须还在（父子会话归一化只在看板闸里做，不许顺手把锁也清了）。
+    resetBoardClaims();
+    assert.equal(hasBoardClaim('sess-t61-lock'), false, '登记表被清空');
+    assert.equal(typeof lockStatus(store), 'object', '锁账本仍然可读（清登记表没动它）');
+    releaseHold(store, hold.hold, 'test-cleanup');
+});

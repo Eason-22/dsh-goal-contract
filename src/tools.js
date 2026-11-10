@@ -169,6 +169,10 @@ const boardClaims = new Map();
  * @returns {object} 登记后的条目。
  */
 export function registerBoardClaim(sessionId, repo, scope, at = Date.now(), taskId = '') {
+    // ★★ t61：登记时把「这条记录属于哪个会话」原样存下来。**父子会话的归一化不在这里做** ——
+    //   谱系只有宿主（agents 服务的 `session.header.parentSession`）知道，统一的解析在
+    //   `src/index.js` 的看板闸里（沿父链走到根再比）。这里只存叶子 id，不做猜测，
+    //   免得两个地方各发明一套归属规则。
     const entry = { sessionId, repo, scope: [...scope], at, taskId: String(taskId ?? '') };
     boardClaims.set(sessionId, entry);
     return entry;
