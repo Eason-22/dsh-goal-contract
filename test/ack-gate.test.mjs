@@ -584,3 +584,40 @@ test('★★ M1 安全降级（真实链路）：未对账调写工具 → 放�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ───────────────────────────────────────────────────────────────────────────
+// ★★ t78：ack 现在带 contractFingerprint / roundIntent —— 这两个字段不许把「对账」搞坏
+//
+// 对账闸判定的是「有没有一条 ack 记录」，而 t78 往 ack 条目里加了字段。
+// 这里钉住三件事：① 契约没有被 ack 冲掉；② 新字段读得回来；③ 修订号不倒退。
+// ───────────────────────────────────────────────────────────────────────────
+import * as ackLedgerNS from '../src/ledger.js';
+
+test('★★ t78 带指纹的 ack：契约不被冲掉、新字段读得回、修订号不倒退', async () => {
+    const ledger = ackLedgerNS.createLedger(ackLedgerNS.memoryLedgerPort());
+    const goalId = 's78-ack-gate';
+    await ledger.append({
+        kind: 'declare', goalId, revision: 1, at: Date.now(), reason: '立契约',
+        to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] },
+    });
+    const contract = await ledger.read(goalId);
+    assert.ok(contract, '契约要能读到');
+    const fingerprint = ackLedgerNS.contractFingerprint(contract);
+
+    const revisionBefore = await ledger.currentRevision(goalId);
+    await ledger.append({
+        kind: 'ack', goalId, revision: revisionBefore, at: Date.now(),
+        from: contract, to: contract, reason: '本轮做的是验收第 1 条',
+        by: 'model', contractFingerprint: fingerprint, roundIntent: '先修账本并发写',
+    });
+
+    // ① ack 之后契约还在（ack 不许把契约写成空）。
+    const after = await ledger.read(goalId);
+    assert.equal(after?.objective, '目标X', '★ ack 不许冲掉契约');
+    // ② 新字段读得回来。
+    const ack = (await ledger.history(goalId, 10)).filter((item) => item.kind === 'ack').pop();
+    assert.equal(ack.contractFingerprint, fingerprint, '★ 指纹要落盘');
+    assert.equal(ack.roundIntent, '先修账本并发写', '★ round intent 要落盘');
+    // ③ 修订号不倒退。
+    assert.equal(await ledger.currentRevision(goalId), revisionBefore, '★ ack 不占修订号');
+});

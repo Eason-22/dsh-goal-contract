@@ -2118,3 +2118,103 @@ test('★★ t77 判定口径：write/edit→true，纯读→false，判不准�
     assert.equal(entry.tool, 'some-unknown-tool');
     assert.equal(Object.hasOwn(entry, 'changed'), false, '★ 判不准时 changed 必须缺席，而不是 false');
 });
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ t78：goal_ack 变成**可被事后推翻的断言**
+//
+// 用户的病：契约漂移了，按一下 ack 说「还准」，事就过去了 —— ack 是自证，没人核对。
+// 本单只做**记录 + 提示**：落账时记下当场契约指纹与当期 round intent；
+// 理由敷衍时给一句提示（**不拒绝**，用户明确讨厌「看着很凶实际瞎拦」）。
+// ───────────────────────────────────────────────────────────────────────────
+
+test('★★★ t78 契约指纹必须确定性：同一契约算两次逐字节相同，改一个字就不同', () => {
+  const contract = {
+    objective: '修 dsh-goal-board 的里程碑更新不了',
+    acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断'],
+  };
+  const a = roundLedgerNS.contractFingerprint(contract);
+  const b = roundLedgerNS.contractFingerprint({
+    objective: '修 dsh-goal-board 的里程碑更新不了',
+    acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断'],
+  });
+  assert.equal(a, b, '★ 同一契约两次指纹必须完全相同（不许含时间戳/随机量）');
+  assert.match(a, /^[0-9a-f]{16}$/u, '指纹是 16 位十六进制');
+
+  const changedText = roundLedgerNS.contractFingerprint({
+    objective: '修 dsh-goal-board 的里程碑更新不了！',
+    acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断'],
+  });
+  assert.notEqual(changedText, a, '★ objective 改一个字 → 指纹必须变');
+
+  const changedAcceptance = roundLedgerNS.contractFingerprint({
+    objective: '修 dsh-goal-board 的里程碑更新不了',
+    acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断（改）'],
+  });
+  assert.notEqual(changedAcceptance, a, '★ acceptance 改一个字 → 指纹必须变');
+});
+
+test('★★ t78 敷衍理由识别：空/纯套话算敷衍，带依据的不算', () => {
+  const { isLazyAckReason } = roundLedgerNS;
+  for (const lazy of ['', '   ', '仍准确', '契约没变。', '没问题！', '照旧']) {
+    assert.equal(isLazyAckReason(lazy), true, `「${lazy}」应判敷衍`);
+  }
+  for (const concrete of [
+    '本轮做的是 t78 的第 2 条验收：ack 落账记指纹',
+    '对齐 arch-doc 插件的面板勾选写回，对应验收第 3 条',
+    '没变，因为这一轮只补测试，契约里没有测试条目',
+  ]) {
+    assert.equal(isLazyAckReason(concrete), false, `「${concrete}」有依据，不该判敷衍`);
+  }
+});
+
+test('★★★ t78 ack 落账记指纹与 roundIntent，且读得回来；敷衍理由只提示不拒绝', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  const defs = roundToolsNS.buildGoalToolDefinitions({ ledger });
+  const ackTool = defs.find((def) => def.name === 'goal_ack');
+  const roundTool = defs.find((def) => def.name === 'goal_round');
+
+  // 先立契约 + 落一条 round，再 ack（走真工具，不手工造对象）。
+  await ledger.append({ kind: 'declare', goalId: 's78', revision: 1, at: Date.now(), reason: '立契约',
+    to: { objective: '修里程碑更新不了', acceptance: ['账本并发写重试'], allow: [], deny: [] } });
+  await roundTool.execute({ intent: '先修账本并发写', outcome: 'progressed' }, { agent: { session: { id: 's78' } } });
+
+  const res = await ackTool.execute({ reason: '仍准确' }, { agent: { session: { id: 's78' } } });
+  assert.equal(res.ok, true, '★ 敷衍理由也必须**成功**（这是提示不是闸）');
+  assert.match(String(res.message), /没有说明/u, '★ 返回里要附一句「理由没说清依据」的提示');
+
+  const acks = (await ledger.history('s78', 50)).filter((item) => item.kind === 'ack');
+  assert.ok(acks.length >= 1);
+  const last = acks[acks.length - 1];
+  assert.match(String(last.contractFingerprint), /^[0-9a-f]{16}$/u, '★ 账本里必须留下契约指纹');
+  assert.equal(last.roundIntent, '先修账本并发写', '★ 必须记下当期 round intent');
+});
+
+test('★★★ t78 指纹查询：多次 ack 之间指纹变没变、每次的 roundIntent 一目了然', async () => {
+  const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+  const defs = roundToolsNS.buildGoalToolDefinitions({ ledger });
+  const ackTool = defs.find((def) => def.name === 'goal_ack');
+  const exec = { agent: { session: { id: 's78b' } } };
+
+  await ledger.append({ kind: 'declare', goalId: 's78b', revision: 1, at: Date.now(), reason: '立契约',
+    to: { objective: '目标A', acceptance: ['验收1'], allow: [], deny: [] } });
+  await ackTool.execute({ reason: '对应验收第 1 条：先核对契约' }, exec);
+  await ackTool.execute({ reason: '仍在验收第 1 条上，没有新条目' }, exec);
+
+  const entries = await ledger.history('s78b', 50);
+  const trail = roundLedgerNS.ackFingerprintTrail(entries, 10);
+  assert.equal(trail.acks.length, 2, '两次 ack 都要在');
+  assert.equal(trail.changed, false, '★ 契约没变过 → changed=false');
+  assert.equal(trail.distinct, 1, '只有一种指纹');
+  assert.equal(trail.acks[0].contractFingerprint, trail.acks[1].contractFingerprint, '两次指纹相同');
+  for (const row of trail.acks) {
+    assert.ok(Object.hasOwn(row, 'roundIntent'), '每行都要带 roundIntent（没有就是 null）');
+  }
+
+  // 契约改一条 → 再 ack，指纹必须变。
+  await ledger.append({ kind: 'amend', goalId: 's78b', revision: 2, at: Date.now(), reason: '加一条验收',
+    to: { objective: '目标A', acceptance: ['验收1', '验收2'], allow: [], deny: [] } });
+  await ackTool.execute({ reason: '新增验收第 2 条之后仍在范围内' }, exec);
+  const trail2 = roundLedgerNS.ackFingerprintTrail(await ledger.history('s78b', 50), 10);
+  assert.equal(trail2.acks.length, 3);
+  assert.equal(trail2.changed, true, '★ 契约改过 → changed=true');
+  assert.equal(trail2.distinct, 2, '出现两种指纹');
+});

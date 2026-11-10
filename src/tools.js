@@ -48,6 +48,9 @@ import {
     normalizeContract,
     resolveService,
     reduceAcceptanceChecks,
+    contractFingerprint,
+    isLazyAckReason,
+    ackFingerprintTrail,
 } from './ledger.js';
 import {
     DEBT_WAIVE_REASON_MIN,
@@ -1917,6 +1920,21 @@ downgradeApproved = null,
     const handleAmend = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
         const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
+        // ★★★ t78：把 ack 从「自证」变成「可被事后推翻的断言」——
+        //   记下当期 round intent（最近一条 kind=round 的 intent，没有就 null），
+        //   理由敷衍时**只提示不拒绝**。
+        // ★ 容错：测试里的账本桩可能只有 append/read/currentRevision，没有 history。
+        let ackTrailAll = [];
+        try { ackTrailAll = await ledger.history(goalId, 500); } catch { ackTrailAll = []; }
+        const roundIntent = (() => {
+            for (let i = ackTrailAll.length - 1; i >= 0; i -= 1) {
+                if (String(ackTrailAll[i]?.kind ?? '') === 'round') return String(ackTrailAll[i]?.intent ?? '');
+            }
+            return null;
+        })();
+        const lazyHint = isLazyAckReason(reason)
+            ? ' ⚠ 对账理由没有说明「本轮做的事对应契约的哪一条」。本次已记账，但下轮可能被要求解释。'
+            : '';
         if (reason.length < REASON_MIN_LENGTH) {
             return failure(
                 goalId,
@@ -2107,6 +2125,21 @@ downgradeApproved = null,
     const handleAck = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
         const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
+        // ★★★ t78：ack 从「自证」变成「可被事后推翻的断言」——
+        //   落账时记下当期 round intent（最近一条 kind=round 的 intent，没有就 null）；
+        //   理由敷衍时**只提示、不拒绝**（用户明确讨厌「看着很凶实际瞎拦」）。
+        let ackTrailAll = [];
+        try { ackTrailAll = await ledger.history(goalId, 500); } catch { ackTrailAll = []; }
+        const roundIntent = (() => {
+            for (let i = ackTrailAll.length - 1; i >= 0; i -= 1) {
+                if (String(ackTrailAll[i]?.kind ?? '') === 'round') return String(ackTrailAll[i]?.intent ?? '');
+            }
+            return null;
+        })();
+        const lazyHint = isLazyAckReason(reason)
+            ? ' ⚠ 对账理由没有说明「本轮做的事对应契约的哪一条」。本次已记账，但下轮可能被要求解释。'
+            : '';
+
         if (reason === '') {
             return failure(goalId, 'goal_ack 需要写清这次探索为什么在允许范围内（reason 不能为空）');
         }
@@ -2137,6 +2170,8 @@ downgradeApproved = null,
                     to: null,
                     reason,
                     by: 'model',
+                    contractFingerprint: null,
+                    roundIntent,
                 });
             } catch (error) {
                 // 落盘失败不许让 ack 本身失败（否则又是个「点了没反应」的死锁）。
@@ -2167,6 +2202,8 @@ downgradeApproved = null,
             to: current,
             reason,
             by: 'model',
+            contractFingerprint: contractFingerprint(current),
+            roundIntent,
         });
         return {
             ok: true,
@@ -2174,7 +2211,7 @@ downgradeApproved = null,
             goalId,
             revision: entry.revision,
             kind: entry.kind,
-            message: `已记录一次「允许范围内的探索」（revision 不变，仍是 ${entry.revision}）。理由：${reason}`,
+            message: `已记录一次「允许范围内的探索」（revision 不变，仍是 ${entry.revision}）。理由：${reason}${lazyHint}`,
         };
     };
 
@@ -2868,6 +2905,9 @@ downgradeApproved = null,
         const ordinalOf = new Map();
         for (const item of numberHistoryEntries(entries)) ordinalOf.set(item.entry, item.ordinal);
         const shown = typeof limit === 'number' ? entries.slice(-limit) : entries;
+        // ★★★ t78：ack 指纹轨迹（只读视图，不新增工具名）——
+        //   一眼看到「最近 N 次 ack 的契约指纹变没变过」与「每次 ack 时的 round intent」。
+        const ackTrail = ackFingerprintTrail(all, 10);
         let contract = null;
         for (const entry of all) {
             if (entry?.kind === 'declare' || entry?.kind === 'amend') {
@@ -2922,6 +2962,8 @@ downgradeApproved = null,
             return `#${ordinalOf.get(entry) ?? 0} ${entry.kind}${detail}（修订 r${entry.revision}）— ${entry.reason}`;
         });
         return {
+            // ★ t78：ack 指纹轨迹（只读视图）——指纹变没变、每次 ack 时的 round intent。
+            ackTrail,
             ok: true,
             status: 'ok',
             goalId,

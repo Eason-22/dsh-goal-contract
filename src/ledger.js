@@ -1949,4 +1949,74 @@ export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     'ack-gate-blocked': Object.freeze(['blockedTool', 'spokeAt']),
     // ★ t76：降级兜底留痕里 reasons 本来就在白名单内，缺的是证据对象。
     'downgrade-pending': Object.freeze(['evidence']),
+    // ★★★ t78：ack 变成「可被事后推翻的断言」——记下当场契约指纹与当期 round intent。
+    ack: Object.freeze(['contractFingerprint', 'roundIntent']),
 });
+
+/** 契约的稳定文本（只取 objective + acceptance，**不含时间戳/修订号/随机量**）。 */
+const contractStableText = (contract) => JSON.stringify({
+    objective: String(contract?.objective ?? ''),
+    acceptance: (Array.isArray(contract?.acceptance) ? contract.acceptance : []).map((item) => String(item ?? '')),
+});
+
+/**
+ * ★★★ t78：契约指纹（确定性，16 位十六进制）。
+ *
+ * 为什么不用 crypto：这里只要「同一契约必得同值、改一个字必不同」，
+ * 纯 FNV-1a 双路足够，且零依赖、跨进程稳定（不掺时间/随机量）。
+ */
+export function contractFingerprint(contract) {
+    const text = contractStableText(contract);
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < text.length; i += 1) {
+        const c = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 + c, 0x85ebca6b) >>> 0;
+    }
+    return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+}
+
+/** 明显敷衍的对账理由（只有套话、没有任何具体依据）。 */
+const LAZY_ACK_PATTERNS = Object.freeze([
+    /^(仍准确|仍然准确|还准确|没问题|没问题了|契约没变|没变化|没变|照旧|如旧|同上|ok|fine|okay)[\s。.!！~～]*$/iu,
+]);
+
+/**
+ * ★★★ t78：判断一条 ack 理由是不是「敷衍」。
+ *
+ * ★ 只用来**提示**，绝不拦人 —— 用户明确讨厌「看着很凶实际瞎拦」。
+ */
+export function isLazyAckReason(reason) {
+    const text = String(reason ?? '').trim();
+    if (text === '') return true;
+    if ([...text].length < 6) return true;
+    return LAZY_ACK_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/**
+ * ★★★ t78：ack 指纹轨迹（只读）。
+ *
+ * 给人一眼看：最近 N 次 ack 的契约指纹**变没变过**、每次 ack 时的 round intent 是什么。
+ * 不做任何判定（漂移比对放下一单）。
+ */
+export function ackFingerprintTrail(entries, limit = 10) {
+    const size = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 10;
+    const acks = (Array.isArray(entries) ? entries : [])
+        .filter((entry) => String(entry?.kind ?? '') === 'ack')
+        .slice(-size)
+        .map((entry) => ({
+            at: Number(entry?.at) || 0,
+            revision: Number.isFinite(Number(entry?.revision)) ? Number(entry.revision) : null,
+            contractFingerprint: typeof entry?.contractFingerprint === 'string' ? entry.contractFingerprint : '',
+            roundIntent: typeof entry?.roundIntent === 'string' ? entry.roundIntent : null,
+            reason: String(entry?.reason ?? ''),
+        }));
+    const fingerprints = [...new Set(acks.map((row) => row.contractFingerprint).filter((item) => item !== ''))];
+    return {
+        acks,
+        distinct: fingerprints.length,
+        changed: fingerprints.length > 1,
+        fingerprints,
+    };
+}

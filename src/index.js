@@ -3474,6 +3474,7 @@ const rememberAction = (sessionId, execution) => {
                             if (isUserTurn && canAckNow) {
                             contractCheckTip = '【契约对账】这一轮用户发过话：先确认目标契约是否仍然准确 ——'
                                 + '要改就 goal_amend（带理由），不改就 goal_ack（说明为什么仍然准确）。'
+                        // ★ t78：ack 的理由要写清「本轮做的事对应契约的哪一条」——账本会记下当时的契约指纹与 round intent，敷衍理由会被提示（但不会拒绝）。
                                 + '沉默即违规，且会留下一条可见欠账。';
                             }
                         }
