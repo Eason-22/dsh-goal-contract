@@ -2409,6 +2409,35 @@ function releaseTaskWriteLock(taskId, reason = '任务已终结') {
  * @param {Iterable<string>|null} aliveSessions 当前还活着的会话（null = 不按会话判）。
  * @returns {object[]} 要注入的通知。
  */
+/** ★★ t55：观察到的跨会话写冲突次数（只记账，不拦截）。 */
+let lockObservedCount = 0;
+
+/**
+ * ★★ t55：自动登记占用 —— 派活工具（名字以 `_create_task` 结尾的那个）带 `inScope` 时**不用人再记一笔**。
+ *   ★ 认形状不认名字：这里写后缀 `_create_task`，不写死某家插件的全名（换生态不废）。
+ *
+ * 用户原话：「每次干活/派活也要在占用面板记一笔，干完还得记得清掉」——
+ * 登记挂在「派活那一刻」，清除挂在「任务终结那一刻」（`releaseTaskWriteLock`）。
+ *
+ * @param {{sessionId?: string, repoRoot?: string, taskId?: string, scope?: string[]}} input 登记信息。
+ * @returns {boolean} true = 真的登记了。
+ */
+function autoRegisterClaimFromTask({ sessionId = '', repoRoot = '', taskId = '', scope = [] } = {}) {
+    const paths = Array.isArray(scope)
+        ? scope.filter((item) => typeof item === 'string' && item.trim() !== '')
+        : [];
+    if (sessionId === '' || repoRoot === '' || paths.length === 0) return false;
+    const registered = acquireWriteLock(writeLocks, {
+        repoRoot,
+        sessionId,
+        taskId: taskId === '' ? `${sessionId}#claim` : taskId,
+        member: '',
+        filePath: paths[0],
+        scope: paths,
+    });
+    return registered.ok === true;
+}
+
 function sweepWriteLocks(aliveSessions = null) {
     const bySession = aliveSessions === null ? [] : [...aliveSessions].flatMap((id) => releaseBySession(writeLocks, id, ''));
     const swept = sweepOrphanHolds(writeLocks, { aliveSessions });
@@ -3909,24 +3938,47 @@ const stuckFiredIn = new Map();
                                 filePath: lockPath,
                             });
                             if (lockDecision.ok === false) {
-                                // ★ 先把这次拦截写进账本（与对账闸同一套留痕做法），再拒绝。
-                                //   拒绝文案沿用 t52 已写好的那一条，逐字不改。
+                                // ★★ t55：**不再拒绝**。用户拍板「锁的方案可以不用了，改用占用看板」——
+                                //   跨会话写同一文件只**记账观察**（面板与账本能看见冲突发生过），
+                                //   但调用照常放行。锁的存储与看板照旧复用，引擎一行没删。
                                 try {
                                     await ledger.append(sessionIdOf(execution), {
-                                        kind: 'deny',
+                                        kind: 'note',
                                         at: Date.now(),
-                                        reason: 'write-lock',
-                                        text: lockDecision.reason,
+                                        reason: 'write-lock-observed',
+                                        text: `观察：${lockDecision.reason}（t55 起只记账、不拦截）`,
                                     });
+                                    lockObservedCount += 1;
                                 } catch (ledgerError) {
-                                    logger.debug?.(`[${name}] 写锁拦截留痕失败: ${ledgerError?.message ?? ledgerError}`);
+                                    logger.debug?.(`[${name}] 写锁观察留痕失败: ${ledgerError?.message ?? ledgerError}`);
                                 }
-                                return { kind: 'deny', reason: lockDecision.reason };
                             }
                         }
                     }
                 } catch (error) {
                     logger.warn?.(`[${name}] 写锁闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
+                }
+                // ★★ t55 自动登记占用：派活那一刻就把范围记进看板（不用人再记一笔）。
+                //   清除走下面那段「任务终结即释放」。
+                try {
+                    const callName = String(execution?.name ?? execution?.tool ?? '');
+                    const callArgs = execution?.args ?? {};
+                    if (/_create_task$/u.test(callName)) {
+                        const claimedSession = sessionIdOf(execution);
+                        const claimedAction = actionFromExecution(execution);
+                        const claimedRoot = claimedAction.rootTrusted === true && claimedAction.cwd !== ''
+                            ? claimedAction.cwd
+                            : (sessionRoots.get(claimedSession) ?? '');
+                        const ok = autoRegisterClaimFromTask({
+                            sessionId: claimedSession,
+                            repoRoot: claimedRoot,
+                            taskId: String(callArgs?.task_id ?? callArgs?.taskId ?? ''),
+                            scope: Array.isArray(callArgs?.inScope) ? callArgs.inScope : [],
+                        });
+                        if (ok) logger.debug?.(`[${name}] 已自动登记占用（create_task 带 inScope）`);
+                    }
+                } catch (error) {
+                    logger.debug?.(`[${name}] 自动登记占用失败（不影响工具调用）: ${error?.message ?? error}`);
                 }
                 // ★★ t53：任务终结即释放 —— agents-team 把任务标成终态的那次调用，先把它的锁放掉，
                 //   把「已释放，可以继续」的通知挂到锁仓里（面板与下一次注入都能看到）。

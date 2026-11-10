@@ -309,12 +309,11 @@ test('★★★ t53 真实 pre-execute：另一个会话写同一文件 → 真�
         // ① 会话 A 先动手 → 放行。
         assert.equal(await call('sess-lock-A', 'write', { file_path: target }), undefined, 'A 第一次写应放行');
 
-        // ② 会话 B 写同一文件 → **必须 deny**。
-        const denied = await call('sess-lock-B', 'write', { file_path: target });
-        assert.equal(denied?.kind, 'deny', '★ 另一个会话写同一文件必须被真实 handler 拦下');
-        assert.match(denied.reason, /【写锁】/, '拒绝文案要带统一前缀');
-        assert.match(denied.reason, /sess-lock-A/, '★ 要写清持有者会话');
-        assert.match(denied.reason, /已为你排队/, '★ 要说清「已为你排队」');
+        // ② 会话 B 写同一文件 → ★★ t55 起**不再拒绝**（用户拍板弃用写锁，改占用看板）：
+        //   调用放行，但看板上能看见 B 在排队等这把占用（这就是「只记账观察」）。
+        const observed = await call('sess-lock-B', 'write', { file_path: target });
+        assert.equal(observed, undefined, '★★ t55：跨会话写同一文件不再 deny（写锁的拒绝行为已移除）');
+        assert.equal(readLocksPayload().waiting.length >= 1, true, '★ 但要留下观察记录（看板上能看见有人在等）');
 
         // ③ 同一会话再写同一文件 → 放行（同会话不互锁）。
         assert.equal(await call('sess-lock-A', 'write', { file_path: target }), undefined, '同会话不互锁');
@@ -409,11 +408,11 @@ test('★★★ t54 通知注入：任务终结释放后，排队方的简报通
         const pre = handlers.get('tools/pre-execute');
         const target = path.join(dir, 'z.txt');
 
-        // A 占锁，B 排队。
+        // A 占住占用登记，B 想写同一文件 → t55 起放行但上排队观察。
         await pre({ name: 'write', args: { file_path: target }, agent: { session: { id: 'sess-n-A' } } }, async () => undefined);
-        const denied = await pre({ name: 'write', args: { file_path: target }, agent: { session: { id: 'sess-n-B' } } }, async () => undefined);
-        assert.equal(denied?.kind, 'deny');
-        assert.equal(readLocksPayload().waiting.length, 1, 'B 应该排上队');
+        const second = await pre({ name: 'write', args: { file_path: target }, agent: { session: { id: 'sess-n-B' } } }, async () => undefined);
+        assert.equal(second, undefined, 't55：不再拒绝（只观察）');
+        assert.equal(readLocksPayload().waiting.length, 1, 'B 应该排上队（观察记录）');
 
         // A 的任务终结（用 task_id = A 的会话 id，因为拿不到任务 id 时锁键退化成会话）。
         await pre({

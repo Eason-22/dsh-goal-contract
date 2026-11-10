@@ -1152,12 +1152,50 @@ export const ACK_GATE_READONLY_TOOLS = Object.freeze([
 //   协作类工具（*_status / *_task / send_message …）由 isCoordinationTool 按形状放行，
 //   绝不把某家插件的全名写进源码。
 
+/** ★★ t55：合并闸的工具名（一次调用完成「对账 + 查看板 + 登记占用」）。 */
+export const BOARD_CLAIM_TOOL_NAME = 'goal_board_claim';
+
+/** ★★ t55：看板闸只在「多会话同时活动」时启用（单会话必须完全无感）。 */
+export const BOARD_GATE_MIN_ACTIVE_SESSIONS = 2;
+
+/**
+ * ★★ t55：这条写入 / 派活要不要看板闸拦。
+ *
+ * 用户口径：「单开一个会话干活必须完全无感」。所以只有**≥2 个会话在最近有活动**时才启用。
+ *
+ * @param {{activeSessions?: number}} input 当前活跃会话数。
+ * @returns {boolean} true = 启用看板闸。
+ */
+export function shouldEnforceBoardGate({ activeSessions = 0 } = {}) {
+    return Number(activeSessions) >= BOARD_GATE_MIN_ACTIVE_SESSIONS;
+}
+
+/**
+ * ★★ t55：被看板闸拦下时给的「下一步」——**只有一条命令**，而且必须能照抄成功。
+ *
+ * @param {{tool?: string}} [input] 被拦的工具名（只用于说明，不影响命令）。
+ * @returns {string} 提示文案。
+ */
+export function boardGateNextStep({ tool = '' } = {}) {
+    const what = String(tool ?? '') === '' ? '这条操作' : `\`${tool}\``;
+    return [
+        `先看一眼占用看板，再动手：${what}会改共享文件，而现在有别的会话也在干活。`,
+        '照抄这一句就够（一条命令同时完成对账 + 看板 + 登记占用）：',
+        `  ${BOARD_CLAIM_TOOL_NAME}({ repo: "<仓库绝对路径>", scope: ["<你要动的文件或目录>"] })`,
+        '调用成功后，本轮剩下的写 / 派活都不会再被拦。',
+    ].join('\n');
+}
+
 /** 被拦时给出的「下一步」——**必须能照抄**，所以直接写出工具名与参数。 */
 export function ackGateNextStep() {
+    // ★★ t55：这里曾经写的是 `goal_ack({ goalId: ..., note: ... })` —— **那个签名根本不存在**
+    //   （真实工具只有 `reason` 一个必填参数），照抄必然失败，这就是用户「反复试了几次才搞对」的
+    //   直接原因。现在只给一条真实签名；并且删掉了「仅提示、不拦截 / 照常执行」那种与实际行为
+    //   矛盾的措辞（拒绝就是拒绝）。
     return [
-        '先对账，再动手。现在就可以照抄这一句（把 goalId 换成你手上的会话 id）：',
-        '  goal_ack({ goalId: "<当前会话 id>", note: "已理解用户这一轮的诉求" })',
-        '对完账（或调用 goal_amend 改目标）之后，同一轮里不会再被拦。',
+        '先对账，再动手。照抄这一句就够（唯一必填参数是 reason）：',
+        '  goal_ack({ reason: "已理解用户这一轮的诉求，按这个口径继续" })',
+        '对完账之后，同一轮里不会再被拦。要改目标就改用 goal_amend({ reason: "...", ... })——两者选一个，不要都调。',
     ].join('\n');
 }
 

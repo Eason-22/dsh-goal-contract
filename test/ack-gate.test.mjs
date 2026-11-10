@@ -73,9 +73,9 @@ test('★★ M1（恢复拦截后）首调被拦：没对账就干活 → 拒绝
 test('★★ M1 提示文案里仍给出**可照抄**的下一步', () => {
   const reminder = ackGateReminderFor(WORK_TOOL);
   assert.match(reminder.text, /goal_ack/u, '★ 必须点名 goal_ack');
-  assert.match(reminder.text, /goal_ack\(\{ goalId:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
+  assert.match(reminder.text, /goal_ack\(\{ reason:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
   const hint = ackGateNextStep();
-  assert.match(hint, /goal_ack\(\{ goalId: "/u);
+  assert.match(hint, /goal_ack\(\{ reason: "/u);
   assert.match(hint, /不会再被拦/u, '★ 要讲清「对完账就放行」，否则模型会以为永远过不去');
 });
 
