@@ -190,6 +190,20 @@ export function releaseBoardClaim(sessionId) {
 }
 
 /**
+ * ★★ t60：**只给测试用**的清空入口 —— 生产路径绝不要调用它。
+ *
+ * 为什么需要：`boardClaims` 是**模块级 Map**（生产里这是有意设计：看板要跨会话共享），
+ * 于是同一个进程里跑多个测试文件时，前一个文件用例留下的 claim 会让后一个文件的
+ * 看板闸把它当成「别人 claim 过」而误拦 —— 表现为「单文件跑全绿、全量跑 3 红」。
+ * 用例在每例前后各调一次，隔离就干净了。
+ */
+export function resetBoardClaims() {
+    const cleared = boardClaims.size;
+    boardClaims.clear();
+    return cleared;
+}
+
+/**
  * ★★ t56：`goal_board_claim` 的输出契约。
  *
  * ★ 本仓踩过「输出 schema 漂移把整个工具打废」的坑：这里逐字段声明，且
@@ -3136,7 +3150,29 @@ downgradeApproved = null,
             }, ['repo', 'scope']),
             output: BOARD_CLAIM_OUTPUT,
             execute: async (input, toolCtx) => {
-                const sessionId = String(toolCtx?.sessionId ?? toolCtx?.session?.id ?? '');
+                // ★★★ t59：会话 id 必须走 `goalIdOf(exec)` —— 和本文件其它工具同一个取法。
+                //   ★ 曾经写的是 `toolCtx?.sessionId ?? toolCtx?.session?.id`：**这两个字段名都不存在**，
+                //     于是 sessionId 永远是空串 → 对账写到 goalId='unknown' 名下、占用根本没登记，
+                //     看板永远 0 条（真机表现：刚登记完却显示「共 0 条登记」）。
+                //   ★ 注意 `goalIdOf` 在拿不到任何字段时会**退化到 DEFAULT_GOAL_ID**，
+                //     所以「有没有拿到」要按它相同的字段顺序单独判一次，不能只看返回值。
+                const rawSessionId = String(
+                    toolCtx?.agent?.session?.id
+                    ?? toolCtx?.agent?.id
+                    ?? toolCtx?.sessionId
+                    ?? toolCtx?.session?.id
+                    ?? '',
+                ).trim();
+                // ★ 取不到就**明确失败**，绝不往账本写无法归属的脏记录
+                //   （那即无法归属，又会让调用方误以为已经对账）。
+                if (rawSessionId === '') {
+                    return {
+                        ok: false,
+                        message: '拿不到当前会话标识，这次没有登记占用，也没有记对账——请重试；'
+                            + '若持续出现，说明插件拿不到执行上下文。',
+                    };
+                }
+                const sessionId = goalIdOf(toolCtx);
                 const repo = String(input?.repo ?? '');
                 const scope = Array.isArray(input?.scope)
                     ? input.scope.filter((item) => typeof item === 'string' && item.trim() !== '')
@@ -3149,7 +3185,7 @@ downgradeApproved = null,
                     await ledger.append({
                         kind: 'ack-gate-acked',
                         at: now(),
-                        goalId: sessionId === '' ? 'unknown' : sessionId,
+                        goalId: sessionId,
                         from: 'goal_board_claim',
                         reason: String(input?.note ?? '已对账（goal_board_claim）'),
                     });

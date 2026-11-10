@@ -15,6 +15,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { resetBoardClaims } from '../src/tools.js';
+
+// ★★ t60：登记表跨文件共享 → 每例前后清空，避免「单文件绿、全量红」。
+test.beforeEach(() => { resetBoardClaims(); });
+test.afterEach(() => { resetBoardClaims(); });
+
 import { apply } from '../src/index.js';
 import { LOCKS_ROUTE_PATH, buildLocksPayload, readLocksPayload, setLocksReader } from '../src/state-route.js';
 

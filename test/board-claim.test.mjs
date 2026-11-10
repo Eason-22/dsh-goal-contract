@@ -17,6 +17,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { resetBoardClaims } from '../src/tools.js';
+
+// ★★ t60：登记表是**模块级 Map**，用例之间必须自己清干净，否则全量跑会串味。
+test.beforeEach(() => { resetBoardClaims(); });
+test.afterEach(() => { resetBoardClaims(); });
+
 import { apply } from '../src/index.js';
 import {
     ACK_GATE_PASS_TOOLS,
@@ -147,6 +153,8 @@ test('★★★ t56 看板闸：多会话且未 claim 时拦一次，文案里�
         registerBoardClaim('sess-gate-2', dir, ['x.txt']);
         assert.equal(await write('sess-gate-2'), undefined, '★ claim 之后必须放行');
     } finally {
+        // ★ 这条用例自己登记过 sess-gate-1，必须清掉：登记表是**进程内共享**的，
+        //   留一条别人的 claim 会让后面的用例被看板闸误拦（t59 加用例后暴露出来的串味）。
         releaseBoardClaim('sess-gate-1');
         releaseBoardClaim('sess-gate-2');
         fs.rmSync(dir, { recursive: true, force: true });
@@ -168,6 +176,87 @@ test('★★ t55 写锁改观察：跨会话写同一文件返回 undefined（�
         assert.equal(await call('sess-claim-B'), undefined, '★★ t55：不再 deny（写锁拒绝行为已移除）');
         assert.equal(readLocksPayload().waiting.length >= 1, true, '★ 但观察记录要在');
     } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是本会话（不是 unknown）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-sid-'));
+    try {
+        const handlers = makeHarness(dir);
+        const tool = handlers.registered.find((item) => item.name === 'goal_board_claim');
+        assert.ok(tool, '必须先注册到 goal_board_claim');
+        // ★ 真实执行上下文形状：会话 id 在 `exec.agent.session.id`（goalIdOf 就是这么读的）。
+        const result = await tool.execute({ repo: dir, scope: ['src/ledger.js'] }, { agent: { session: { id: 'sess-t59' } } });
+        assert.equal(result.ok, true, '★ 有会话 id 时必须成功');
+        assert.equal(result.acked, true, '★ 对账必须真的记下');
+        // ★ 登记生效：看板里能看到自己。
+        assert.equal(
+            result.board.occupations.some((row) => row.sessionId === 'sess-t59'),
+            true,
+            '★★ 看板 occupations 里必须能看到本会话自己（t59 之前这里是空的）',
+        );
+        // ★ 对账生效：账本里新增记录的 goalId 必须是本会话，不是 unknown。
+        const ledgerFile = path.join(dir, 'ledger.json');
+        assert.equal(fs.existsSync(ledgerFile), true, '账本文件应该被写出来');
+        const raw = fs.readFileSync(ledgerFile, 'utf8');
+        assert.match(raw, /"goalId": "sess-t59"/u, '★ 账本记录的 goalId 必须是本会话 id');
+        assert.equal(/"goalId": "unknown"/u.test(raw), false, '★ 不许再出现 goalId=unknown 的脏记录');
+        releaseBoardClaim('sess-t59');
+    } finally {
+        releaseBoardClaim('sess-t59');
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t59 拿不到会话 id：返回 ok:false，且账本条目一条都不增加', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-nosid-'));
+    try {
+        const handlers = makeHarness(dir);
+        const tool = handlers.registered.find((item) => item.name === 'goal_board_claim');
+        const ledgerFile = path.join(dir, 'ledger.json');
+        const countEntries = () => {
+            if (!fs.existsSync(ledgerFile)) return 0;
+            const raw = fs.readFileSync(ledgerFile, 'utf8').trim();
+            if (raw === '') return 0;
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) return parsed.length;
+                if (parsed && typeof parsed === 'object') return Object.keys(parsed).length;
+            } catch { /* 读不出来按 0 条算 */ }
+            return 0;
+        };
+        const before = countEntries();
+        // ★ 空执行上下文：拿不到任何会话 id。
+        const result = await tool.execute({ repo: dir, scope: ['src/a.js'] }, {});
+        assert.equal(result.ok, false, '★★ 拿不到会话 id 时必须明确失败（不许静默写脏数据）');
+        assert.match(String(result.message), /拿不到当前会话标识/u, '要说清为什么没登记');
+        assert.equal(countEntries(), before, '★★ 账本条目数不许增加（不许写 goalId=unknown）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t59 连续调用两次：不产生重复脏记录（每条 goalId 都是本会话）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-twice-'));
+    try {
+        const handlers = makeHarness(dir);
+        const tool = handlers.registered.find((item) => item.name === 'goal_board_claim');
+        const exec = { agent: { session: { id: 'sess-twice' } } };
+        await tool.execute({ repo: dir, scope: ['src/a.js'] }, exec);
+        const second = await tool.execute({ repo: dir, scope: ['src/b.js'] }, exec);
+        assert.equal(second.ok, true);
+        // 登记表按会话去重：同一会话只留一条（不会越点越多）。
+        assert.equal(
+            second.board.occupations.filter((row) => row.sessionId === 'sess-twice').length,
+            1,
+            '★ 同一会话只占一条登记，不许重复堆',
+        );
+        const raw = fs.readFileSync(path.join(dir, 'ledger.json'), 'utf8');
+        assert.equal(/"goalId": "unknown"/u.test(raw), false, '★ 两次调用都不许产生 unknown 脏记录');
+        releaseBoardClaim('sess-twice');
+    } finally {
+        releaseBoardClaim('sess-twice');
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
