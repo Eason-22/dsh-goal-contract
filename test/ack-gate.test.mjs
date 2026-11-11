@@ -59,17 +59,14 @@ const notHumanMessage = (text, kind, extra = {}) => ({
 
 // ── ① 首调被拦：文案必须能照着做 ────────────────────────────────────────
 
-test('★★ M1（恢复拦截后）首调被拦：没对账就干活 → 拒绝，并给中文「先对账」说明', () => {
+test('★★ t2：首调**不再被拦** —— 用户发话后没对账也照常干活（对账闸已移除）', () => {
   const decision = judgeAckGate({ tool: WORK_TOOL, spokeThisTurn: true, acked: false });
-  assert.ok(decision, '★★ 没对账就干活必须被拦（t13 的降级到此结束）');
-  assert.equal(decision.kind, 'deny');
-  assert.match(decision.reason, /对账/u, '★ 中文说明里必须出现「对账」');
-  assert.match(decision.reason, new RegExp(WORK_TOOL, 'u'), '★ 要点名被拦的是哪个工具');
-  // 「本来会提醒」这件事与拦截保持一致。
+  assert.equal(decision, null, '★★ 没对账也不再被拦（对账闸已移除）');
+  // 「本来会提醒」这件事与拦截保持一致：都不做。
   assert.equal(
     ackGateWouldRemind({ tool: WORK_TOOL, spokeThisTurn: true, acked: false }),
-    true,
-    '★ 会拦 = 会提醒',
+    false,
+    '★ 不拦 = 也不提醒',
   );
 });
 
@@ -217,14 +214,16 @@ test('★★ M1 抗重启：重启后从账本重建「待对账 / 已对账 / �
     false,
     '★ 对账在发话之后 → 不提醒',
   );
+  // ★★ t2：闸已移除 —— 无论对账发生在发话之前还是之后，都不再提醒、不再拦。
   assert.equal(
     ackGateWouldRemind({ tool: WORK_TOOL, spokeThisTurn: true, acked: 190 >= 200 }),
-    true,
-    '★★ 对账发生在这次发话**之前**（上一轮的对账）→ 仍会提醒',
+    false,
+    '★★ t2：对账闸已移除，不再提醒',
   );
-  assert.ok(
+  assert.equal(
     judgeAckGate({ tool: WORK_TOOL, spokeThisTurn: true, acked: false }),
-    '★★ 未对账 → 恢复成真拦截（重启后同样从账本重建出这个结论）',
+    null,
+    '★★ t2：未对账也不再被拦（重启后同样不再拦）',
   );
 });
 
@@ -315,12 +314,13 @@ test('★★ M1 死锁回归③：arm(T1) → 被拦(T2) → 同轮再调(T3) �
   assert.equal(ackGateBlockedThisTurn(fresh), false);
   assert.equal(
     ackGateWouldRemind({ tool: 'pwsh', spokeThisTurn: true, acked: false, blockedThisTurn: ackGateBlockedThisTurn(fresh) }),
-    true,
-    '★ 本轮第一次会提醒',
+    false,
+    '★ t2：不再提醒',
   );
-  assert.ok(
+  assert.equal(
     judgeAckGate({ tool: 'pwsh', spokeThisTurn: true, acked: false, blockedThisTurn: false }),
-    '★★ 本轮第一次会拦（恢复拦截后：拦住一次提醒，不是拦住所有工作）',
+    null,
+    '★★ t2：不再拦',
   );
   // 反证：上一轮拦过、这一轮没拦 → 不算「本轮拦过」。
   const lastTurnOnly = ackGateTimesFrom([
@@ -411,7 +411,7 @@ test('★★ M1-FIX2：goal 轮**不 arm**（注入消息算不出弧次标识�
   assert.equal(userTurnMark(mixedStep3), '', '★ 多轮续跑也不该 arm');
 });
 
-test('★★ M1-FIX2/FIX3 反证：真人发话（source.kind=user）→ 算得出标识（会 arm）→ 首调**被拒**', () => {
+test('★★ M1-FIX2/FIX3 反证（t2）：真人发话 → 算得出标识（会 arm）→ 首调**不再被拒**', () => {
   const humanTurn = [humanMessage('顺便把安检也跑一下')];
   const mark = userTurnMark(humanTurn);
   assert.equal(mark, 'count:1', '★★ 真人发话必须算得出标识（否则闸永远不会触发）');
@@ -423,15 +423,14 @@ test('★★ M1-FIX2/FIX3 反证：真人发话（source.kind=user）→ 算得�
     acked: state.ackedAt >= state.armedAt,
     blockedThisTurn: ackGateBlockedThisTurn(state),
   });
-  assert.equal(reminder, true, '★★ 真人发话后第一个写工具会提醒');
+  assert.equal(reminder, false, '★★ t2：真人发话后第一个写工具也不再提醒');
   const denied = judgeAckGate({
     tool: 'pwsh',
     spokeThisTurn: state.armedAt > 0,
     acked: state.ackedAt >= state.armedAt,
     blockedThisTurn: ackGateBlockedThisTurn(state),
   });
-  assert.ok(denied, '★★ 反证：真人发话后第一个写工具**必须被拒** —— 闸没被修没');
-  assert.equal(denied.kind, 'deny');
+  assert.equal(denied, null, '★★ t2：真人发话后第一个写工具**不再被拒** —— 对账闸已移除');
 });
 
 test('★★★ M1-FIX3 反证：非真人消息（source.kind≠user）→ 不 arm、写工具**放行**', () => {
@@ -502,7 +501,7 @@ test('★★★ 白名单口径：真机原型消息在 userTurnMark 上也得�
 //   确认「未对账调写工具 → 放行」且「账本仍多一条 ack-gate-blocked」，
 //   同时 `<stateDir>/ackgate-samples.jsonl` 落了一行真实消息结构。
 
-test('★★ M1 安全降级（真实链路）：未对账调写工具 → 放行，账本留痕，采样落盘', async () => {
+test('★★ t2（真实链路）：未对账调写工具 → 放行，无拦截留痕，采样仍落盘', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ackgate-'));
   try {
     const handlers = new Map();
@@ -538,7 +537,7 @@ test('★★ M1 安全降级（真实链路）：未对账调写工具 → 放�
     assert.equal(sample.messages[0].sourceKind, 'user', '★★ 采样要记下 source.kind 实际值');
     assert.deepEqual(sample.messages[0].sourceKeys, ['kind'], '★ 采样要记下 source 的键名清单');
 
-    // ② 没对账就调写工具 → **必须被拒**（恢复拦截），账本留痕。
+    // ② 没对账就调写工具 → **放行**（t2：对账闸已移除），账本里也不再有拦截留痕。
     const denyResult = await handlers.get('tools/pre-execute')(
       {
         name: 'write',
@@ -547,15 +546,12 @@ test('★★ M1 安全降级（真实链路）：未对账调写工具 → 放�
       },
       async () => undefined,
     );
-    assert.ok(denyResult, '★★ 未对账就写 → 必须被拒（闸恢复成真闸）');
-    assert.equal(denyResult.kind, 'deny', '★ 拒绝对象形状不变');
+    assert.equal(denyResult, undefined, '★★ t2：未对账也放行（对账闸已移除）');
 
-    // ③ 提示仍在：账本多一条 ack-gate-blocked（含义已改成「仅提示」）。
+    // ③ 没有拦截 → 账本里也不再有 ack-gate-blocked 留痕。
     const entries = await service.ledger.history('s-ackgate');
     const blocked = entries.filter((entry) => entry.kind === 'ack-gate-blocked');
-    assert.equal(blocked.length, 1, '★★ 账本仍要留痕');
-    assert.equal(blocked[0].from, 'write', '★ 被拦的工具名要记下来');
-    assert.match(blocked[0].reason, /未对账/u, '★ reason 说清是因为「未对账」被拦');
+    assert.equal(blocked.length, 0, '★★ t2：不再有拦截留痕');
 
     // ④ 子代理完成通知（role=user + source.kind=subagent）→ **不 arm、不拦**（本次真机 bug 的回归）。
     const subagentSession = 's-ackgate-subagent';

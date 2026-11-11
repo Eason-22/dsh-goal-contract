@@ -1876,6 +1876,150 @@ test('★ 界面级：验收条件勾上后 → 该行确实带删除线，进�
   }
 });
 
+test('★ 界面级（t84）：目标卡显示 objective / doing / done / next，并带「自动生成于 HH:MM」；新想法队列也在', () => {
+  const states = [];
+  let cursor = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const i = cursor++;
+      if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+      const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
+      return [states[i], set];
+    },
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const render = () => { cursor = 0; return createGoalPanel(React)({ sessionId: 's1' }); };
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+  const textOf = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) textOf(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) textOf(child, out);
+    return out;
+  };
+  states[0] = {
+    contract: { objective: '把面板做完' },
+    revision: 1,
+    entries: [],
+    card: {
+      objective: '把面板做完',
+      doing: ['跑通测试'],
+      done: ['写文档'],
+      next: '跑通测试',
+      quote: '把按钮改大点',
+      hint: '界面细节',
+      near: '跑通测试',
+      conf: 0.9,
+      notes: [],
+      at: Date.now(),
+    },
+    queue: [{
+      id: 'q1', text: '顺便把文档也补了', quote: '顺便把文档也补了', hint: '', near: '', conf: 0.5, status: 'open', source: 'unclear', at: Date.now(),
+    }],
+  };
+  const tree = render();
+  assert.equal(collect(tree, 'goal-card').length, 1, '★ 目标卡渲染出来了');
+  assert.equal(textOf(collect(tree, 'goal-card-objective')[0]).join(''), '把面板做完', '★ 目标卡显示 objective');
+  assert.match(textOf(collect(tree, 'goal-card-doing')[0]).join(''), /跑通测试/u, '★ 显示 doing');
+  assert.match(textOf(collect(tree, 'goal-card-done')[0]).join(''), /写文档/u, '★ 显示 done');
+  assert.match(textOf(collect(tree, 'goal-card-next')[0]).join(''), /跑通测试/u, '★ 显示 next');
+  assert.match(textOf(collect(tree, 'goal-card-at')[0]).join(''), /自动生成于 \d{2}:\d{2}/u, '★ 带「自动生成于 HH:MM」');
+  assert.equal(collect(tree, 'idea-queue-item').length, 1, '★ 新想法队列渲染出来了');
+  assert.match(textOf(collect(tree, 'idea-queue-item')[0]).join(''), /顺便把文档也补了/u);
+  assert.match(textOf(collect(tree, 'idea-queue-item')[0]).join(''), /原话/u, '★ 队列区显示用户原话');
+});
+
+test('★ 界面级（t83）：验收条目下面挂着里程碑 → 两层都渲染出来，里程碑能单独勾', async () => {
+  const states = [];
+  let cursor = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const i = cursor++;
+      if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+      const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
+      return [states[i], set];
+    },
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const sent = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        entry: {
+          kind: 'accept',
+          at: 1,
+          accept: { index: 0, checked: true, text: '跑通测试', milestone: 'm1', milestoneText: '单测全绿' },
+        },
+      }),
+    };
+  };
+  try {
+    const render = () => { cursor = 0; return createGoalPanel(React)({ sessionId: 's1' }); };
+    // 契约里那条验收带两个里程碑（两层形状）。
+    states[0] = {
+      contract: {
+        objective: '做面板',
+        acceptance: [{
+          title: '跑通测试',
+          milestones: [{ id: 'm1', title: '单测全绿' }, { id: 'm2', title: '真机跑一遍' }],
+        }],
+      },
+      revision: 1,
+      entries: [],
+    };
+    const collect = (node, role, out = []) => {
+      if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+      if (!node || typeof node !== 'object') return out;
+      if (node.props?.['data-role'] === role) out.push(node);
+      for (const child of node.children ?? []) collect(child, role, out);
+      return out;
+    };
+    const textOf = (node, out = []) => {
+      if (typeof node === 'string') { out.push(node); return out; }
+      if (Array.isArray(node)) { for (const item of node) textOf(item, out); return out; }
+      if (!node || typeof node !== 'object') return out;
+      for (const child of node.children ?? []) textOf(child, out);
+      return out;
+    };
+    let tree = render();
+    assert.equal(collect(tree, 'acceptance-check').length, 1, '★ 验收条目自己有一个复选框');
+    assert.equal(collect(tree, 'acceptance-milestone-check').length, 2, '★★ 两个里程碑各有一个复选框');
+    assert.deepEqual(
+      collect(tree, 'acceptance-milestone-text').map((node) => textOf(node).join('')),
+      ['单测全绿', '真机跑一遍'],
+      '★★ 里程碑标题要渲染出来',
+    );
+    assert.equal(collect(tree, 'acceptance-done').length, 0, '里程碑没做完 → 不许提前说「可以结案了」');
+
+    // 勾第一个里程碑 → 请求里必须带上它的 id。
+    collect(tree, 'acceptance-milestone-check')[0].props.onChange();
+    for (let i = 0; i < 100; i += 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+      if (sent.length > 0) break;
+    }
+    assert.equal(sent.length > 0, true, '★ 勾里程碑要发请求');
+    assert.equal(sent[0].milestone, 'm1', '★★ 请求里必须带里程碑 id（服务端按契约核对）');
+    assert.equal(sent[0].index, 0, '★ 条目序号照旧传');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('★ 界面级：「已完成的目标」默认折叠；展开后三样字段都在，已完成条目带删除线', () => {
   const states = [];
   let cursor = 0;

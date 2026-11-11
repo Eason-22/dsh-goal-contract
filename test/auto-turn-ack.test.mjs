@@ -71,7 +71,7 @@ test('★★ 自动轮里调 goal_ack：成功、写入 ack 条目，但**修订
 });
 
 // ── ③ 反证：真人没对账时仍然拦（「沉默即违规」没被废掉）──────────────────────
-test('★★ 反证：真人发话且没对账 → 对账闸仍然拒绝；自动轮不拦；对完账放行', () => {
+test('★★ t2 反证：真人发话且没对账 → **不再拒绝**（对账闸已移除）；自动轮同样放行', () => {
   const decision = judgeAckGate({
     tool: 'pwsh',
     spokeThisTurn: true,
@@ -79,9 +79,7 @@ test('★★ 反证：真人发话且没对账 → 对账闸仍然拒绝；自�
     blockedThisTurn: false,
     agentDriven: false,
   });
-  assert.ok(decision, '★★ 真人发话没对账时必须有判定结果');
-  assert.equal(decision.kind, 'deny', '★★ 真人在场 -> 仍然是拦截');
-  assert.equal(decision.gate, 'ack-gate');
+  assert.equal(decision, null, '★★ t2：真人发话没对账也不再被拦');
 
   assert.equal(
     judgeAckGate({ tool: 'pwsh', spokeThisTurn: true, acked: true, blockedThisTurn: false, agentDriven: false }),
@@ -96,7 +94,7 @@ test('★★ 反证：真人发话且没对账 → 对账闸仍然拒绝；自�
 });
 
 // ── ④ 源码守卫：arm 走「排注入 + 看 user 消息」，且尾巴逻辑还在 ─────────────
-test('★ 源码守卫：自动轮不许被当成「用户发话」，尾巴欠账逻辑不许被删', () => {
+test('★ 源码守卫（t2）：自动轮不许被当成「用户发话」；「没对账」欠账的记账逻辑已删除', () => {
   const source = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
   assert.match(source, /isHarnessInjectedMessage\(message\)/u,
     '★★ arm 前必须先判宿主注入（自动轮不算发话）');
@@ -106,5 +104,6 @@ test('★ 源码守卫：自动轮不许被当成「用户发话」，尾巴欠�
     '★ 判定必须先把「宿主注入 / 真人」分类出来（sourceKind）');
   assert.match(source, /const isUserTurn = sourceKind === 'user' && hasUserMessage\(decision\.messages\);/u,
     '★ 只有非注入轮 + 有 user 消息才算「用户发话」');
-  assert.match(source, /用户发过话，但没有对目标契约做对账/u, '★★ 尾巴欠账的记账逻辑不许被删掉');
+  // ★★ t2：那道「用户发过话但没对账」的欠账**整条删掉**了 —— 源码里不该再出现。
+  assert.doesNotMatch(source, /用户发过话，但没有对目标契约做对账/u, '★★ t2：「没对账」欠账的记账逻辑已删除');
 });

@@ -64,7 +64,7 @@ function tempDir() {
     return fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-freshness-'));
 }
 
-test('★ 契约保鲜：用户发话那一轮必须出现【契约对账】提醒', async () => {
+test('★ t2：用户发话那一轮**不再出现**【契约对账】提醒（对账闸已移除）', async () => {
     const dir = tempDir();
     try {
         const { ctx, handlers } = makeCtx();
@@ -83,8 +83,8 @@ test('★ 契约保鲜：用户发话那一轮必须出现【契约对账】提�
         const userTurn = await runPreStep(handlers, sessionId, 2, 'user');
         assert.equal(
             userTurn.includes('契约对账'),
-            true,
-            '用户发话后必须提醒「要改就 amend、不改就 ack」——沉默即违规',
+            false,
+            '★ t2：用户发话后不再注入【契约对账】提醒',
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

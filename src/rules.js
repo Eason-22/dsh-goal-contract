@@ -51,6 +51,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { contractIsEmpty } from './ledger.js';
+// ★★ 目标路由闸（goal-route-gate）：「这句话挂不上现有验收条」的判定。
+//   ★ 只从 goal-card.js 拿**两个**常量/纯函数（CARD_CONF_MIN / findNearItem）——
+//     那边**零 import**（整个文件不 import 任何东西），所以这里不会形成环。
+//   ★ 门槛与「命中口径」必须与目标卡**同一把尺子**：两处各写一套就会漂
+//     （模型说 near 命中了、代码说不命中 → 卡片与路由闸互相打脸）。
+import { CARD_CONF_MIN, findNearItem } from './goal-card.js';
 
 /** 规则名：写类动作的目标路径不在允许范围内。 */
 export const RULE_PATH_NOT_ALLOWED = 'path-not-allowed';
@@ -612,8 +618,32 @@ const DISPATCH_TOOL_PATTERN = new RegExp(
  * 「命令类」工具：跑一条命令就能改世界（写文件、装包、推远端 …）。
  *
  * 闸门前不猜命令的意图：**能跑命令 = 能改状态** → 一律当改状态的动作。
+ *
+ * ★ 2026-11-11（goal-route-gate 复核）：从**精确名单**改成**分段匹配** ——
+ *   名单永远追不上宿主的工具命名（`exec` / `run` / `run_command` / `python` / `node` …），
+ *   精确名单 = 一条现成的绕过路（闸认不出的工具名 → 判定「只读」→ 放行）。
+ *   分段边界（`(^|[._-])…([._-]|$)`）是刻意的：宽松的子串匹配会把
+ *   `brunch` 认成 `run`（见下面 WRITE_TOOL_NAME_PATTERN 的同一条理由）。
  */
-const COMMAND_TOOL_PATTERN = /^(pwsh|bash|shell|sh|zsh|cmd|powershell|terminal_open|terminal_send|terminal_signal)$/;
+const COMMAND_TOOL_PATTERN = /(^|[._-])(exec|run|run_command|python|node|pwsh|bash|shell|sh|zsh|cmd|powershell|terminal_open|terminal_send|terminal_signal)([._-]|$)/;
+
+/**
+ * 「命令文本」可能待在哪几个参数键里（**不同宿主叫法不一样**）。
+ *
+ * ★ 2026-11-11：扩到 `code` / `input` / `program` / `source` ——
+ *   另一套宿主把要执行的代码放在这几个键里（`exec` 带 `code`、`run` 带 `input`…），
+ *   键名认不出来 → 命令文本取不到 → **命令边界检查整条失效**（又是一个绕过口）。
+ */
+export const COMMAND_ARG_KEYS = Object.freeze([
+    'command',
+    'cmd',
+    'shell',
+    'script',
+    'code',
+    'input',
+    'program',
+    'source',
+]);
 
 /**
  * 「写文件类」工具名（按**工具名**判定，不依赖参数长什么样）。
@@ -895,9 +925,15 @@ export function actionFromExecution(execution = {}) {
         ? ''
         : (pick(args, ['path', 'file', 'file_path', 'filePath', 'filepath', 'filename'])
             || pick(execution, ['path', 'file', 'file_path', 'filePath']));
+    // ★ 命令文本：先取老键名（command/cmd/shell/script），
+    //   **命令族工具**再取扩展键名（code/input/program/source）——
+    //   另一套宿主把要执行的代码放在那几个键里，认不出来 → 命令边界检查整条失效。
+    //   ★ 扩展键**只对命令族工具生效**：否则一个带 `source` 字段的普通工具
+    //   会被误判成「命令类」→ 无契约硬闸把它也拦了（误伤）。
     const command = planIntent
         ? ''
         : (pick(args, ['command', 'cmd', 'shell', 'script'])
+            || (isCommandTool(tool) ? pick(args, COMMAND_ARG_KEYS) : '')
             || pick(execution, ['command', 'cmd']));
     let kind = 'other';
     if (planIntent) {
@@ -1236,7 +1272,7 @@ export function ackGateNextStep() {
  * @returns {{kind: 'deny', reason: string}|null} 拦下时的拒绝对象；放行返回 null。
  */
 /**
- * ⚠️ **M1 已安全降级（2026-11-09 15:1x 真机连续三轮失败后的决定）：这道闸不再拦截任何工具调用。**
+ * ⚠️ **2026-11-11（t2）：这道闸已被拆掉** —— 不拦人、不提醒、不注入（开关 `ACK_GATE_ENABLED` 常关）。
  *
  * 降级理由（按事实记，不粉饰）：
  *   ① 第一次：每步 `ackGateArm(Date.now())` → ack 完下一步又拦；
@@ -1247,12 +1283,25 @@ export function ackGateNextStep() {
  *
  * 现在的口径：
  *   - {@link judgeAckGate} **永远返回 null**（保留函数名只是为了让既有调用方/测试不必改签名）；
- *   - {@link ackGateWouldRemind} 表达「**本来会提醒**」——只用于写账本留痕与打日志；
+ *   - {@link ackGateWouldRemind} 表达「**本来会提醒**」——**开关关着，恒返回 false**；
  *   - {@link ackGateReminderFor} 给出提示文案（给日志/面板看，不再塞进任何拒绝理由）。
  *
  * ★ 想恢复拦截前，先拿到**真实的注入消息字段**（见 index.js 的 ackgate-samples.jsonl 采样），别再靠猜。
  */
+/**
+ * ★★ 这道对账闸的**总开关**（2026-11-11 t2 起常关）。
+ *
+ * ★ 为什么留着一个开关：这道闸的判定逻辑（哪些工具放行、哪些拦）本身是对的，
+ *   错的是**它凭什么有拦截权** —— 「用户这一轮发过话没有」在真机上判不准，
+ *   判错就把用户的会话锁死。所以闸拆掉了，但**判定逻辑原样存档**，
+ *   将来若拿到可靠的「谁在说话」字段，把这里改成 true 就能原样恢复。
+ */
+const ACK_GATE_ENABLED = false;
 export function ackGateWouldRemind({ tool, spokeThisTurn, acked, blockedThisTurn, agentDriven } = {}) {
+    // ★★ 闸已移除：恒返回 false（不再提醒，也不再有人拿它去拦）。
+    //   ↓↓↓ 下面那段是「这道闸本来会怎么判」的存档 —— 逻辑一个字没动，只是走不到。
+    if (ACK_GATE_ENABLED !== true) return false;
+
     const name = String(tool ?? '').trim();
     if (name === '') return false;
     // ★ 自动轮不拦：它的授权来自任务，不来自「人说话」。
@@ -1402,7 +1451,7 @@ export function messageTextOf(message) {
 /**
  * 判定这次调用该不该被「对账闸」拦下。
  *
- * ★★ 2026-11-09 15:1x **恢复真拦截**（t13 的安全降级到此结束）：
+ * ★★ 2026-11-11（t2）**这道闸已移除**（不拦人、不提醒、不注入）：
  *   降级期间靠采样拿到了决定性证据 —— 触发误判的那条消息 `role` 是 `user`，
  *   但它是**子代理完成通知**（`Background subagent … fin`），字段名清单是
  *   `["content","source","role","id"]`；真正能区分「谁在说话」的是 `source`。
@@ -1412,6 +1461,9 @@ export function messageTextOf(message) {
  * @returns {{kind: string, reason: string}|null} 拦下时的拒绝对象；放行 null。
  */
 export function judgeAckGate(input = {}) {
+    // ★★ 闸已移除：恒返回 null（放行）。下面那段是「本来会怎么拦」的存档。
+    if (ACK_GATE_ENABLED !== true) return null;
+
     if (ackGateWouldRemind(input) !== true) return null;
     const reminder = ackGateReminderFor(input?.tool);
     return {
@@ -1440,6 +1492,196 @@ export function ackGateReminderFor(tool) {
     };
 }
 
+// ── 验收条目 / 里程碑（两层形状的唯一口径，t83）──────────────────────────────
+//
+// ★ 为什么要有这一层：
+//   契约的 acceptance 从「字符串数组」升级成「验收条目 + 其下里程碑」两层：
+//     旧形状：['跑通测试', '写文档']                            ← 纯文本，没有里程碑
+//     新形状：[{ title: '跑通测试', milestones: [
+//                 { id: 'm1', title: '单测全绿', evidence: '', done: false, doneAt: 0 },
+//               ]}]
+//
+// ★ **旧账本不迁移**：磁盘上历史条目的 acceptance 还是 string[]，
+//   所以读侧必须两种形状都读得出来（{@link acceptanceItems} 是唯一的摊平口径）；
+//   写侧（{@link normalizeAcceptanceItems}）是**抛错**版 —— 模型传了看不懂的东西就报错，
+//   绝不猜着存进去（账本里绝不能出现半懂不懂的脏数据）。
+//
+// ★ 为什么放在 rules.js 而不是新建一个文件：ledger.js 已经 import rules.js，
+//   共享口径放这里就不用新建模块（少一份文件、少一条 import 环的风险）。
+
+/**
+ * @typedef {object} AcceptanceMilestone
+ * @property {string} id 里程碑 id（**条目内唯一**；身份就是它）。
+ * @property {string} title 里程碑标题。
+ * @property {string} evidence 完成证据（命令原文）。
+ * @property {boolean} done 是否已完成（**声明值**；真相在账本的 accept 记录里）。
+ * @property {number} doneAt 完成时刻（epoch 毫秒；0 = 没完成）。
+ */
+
+/**
+ * @typedef {object} AcceptanceItem
+ * @property {string} title 验收条目标题。
+ * @property {AcceptanceMilestone[]} milestones 该条下的里程碑（旧式条目为空数组）。
+ */
+
+/**
+ * 把一个里程碑输入规整成规范形状（缺 id 补一个、缺 title 用 id 顶上）。
+ *
+ * @param {any} input 原始里程碑。
+ * @param {string} [fallbackId] 缺 id 时用的兜底 id。
+ * @returns {AcceptanceMilestone}
+ */
+export function normalizeMilestone(input, fallbackId = '') {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('里程碑必须是对象（{id,title,evidence,done,doneAt}）');
+    }
+    const id = typeof input.id === 'string' && input.id.trim() !== ''
+        ? input.id.trim()
+        : String(fallbackId ?? '');
+    const title = typeof input.title === 'string' ? input.title.trim() : '';
+    return {
+        id,
+        title: title === '' ? id : title,
+        evidence: typeof input.evidence === 'string' ? input.evidence : '',
+        done: input.done === true,
+        doneAt: Number.isFinite(Number(input.doneAt)) ? Number(input.doneAt) : 0,
+    };
+}
+
+/**
+ * 把一条验收条目规整成规范形状。
+ *
+ * ★ 旧形状（字符串）→ `{title: 原文, milestones: []}`：**一字不改**地保留原文
+ *   （老账本里的验收条不能因为「升级成两层」就被洗白）。
+ *
+ * @param {any} input 字符串（旧形状）或 `{title, milestones}`（新形状）。
+ * @param {number} [itemIndex] 条目序号（报错文案 + 里程碑 id 兜底用）。
+ * @returns {AcceptanceItem}
+ */
+export function normalizeAcceptanceItem(input, itemIndex = 0) {
+    if (typeof input === 'string') {
+        return { title: input, milestones: [] };
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('验收条目只能是字符串，或 {title, milestones} 对象');
+    }
+    // ★ 标题**一字不改**地保留（和旧式字符串一个待遇）：洗白一个字就可能让
+    //   「按文本匹配」的勾选态对不上（P0-3a 的教训）。
+    const title = typeof input.title === 'string' ? input.title : '';
+    if (title.trim() === '') {
+        throw new Error(`第 ${itemIndex + 1} 条验收缺少 title（要写文字就写 title）`);
+    }
+    const raw = input.milestones === undefined || input.milestones === null ? [] : input.milestones;
+    if (!Array.isArray(raw)) {
+        throw new Error(`第 ${itemIndex + 1} 条验收的 milestones 必须是数组`);
+    }
+    const used = new Set();
+    const milestones = raw.map((one, index) => {
+        const milestone = normalizeMilestone(one, `m${index + 1}`);
+        // ★ id 在条目内必须唯一：重了就在后面加序号（-2 / -3 …），绝不覆盖先来的那条。
+        let id = milestone.id;
+        let suffix = 2;
+        while (used.has(id)) {
+            id = `${milestone.id}-${suffix}`;
+            suffix += 1;
+        }
+        used.add(id);
+        return { ...milestone, id };
+    });
+    return { title, milestones };
+}
+
+/**
+ * 把整个 acceptance 规整成规范条目数组（**写侧**：非法输入直接抛错）。
+ *
+ * @param {any} input 验收条件数组（每项是字符串，或 `{title, milestones}`）。
+ * @returns {AcceptanceItem[]}
+ */
+export function normalizeAcceptanceItems(input) {
+    if (!Array.isArray(input)) {
+        throw new Error('契约里的 acceptance 必须是数组（每项是字符串，或 {title, milestones} 对象）');
+    }
+    return input.map((item, index) => normalizeAcceptanceItem(item, index));
+}
+
+/**
+ * 读侧口径：把任意形状的 acceptance 摊平成条目数组（**永不抛错**）。
+ *
+ * ★ 为什么读侧不抛错：磁盘上的旧账本（string[]）、手工改坏的账本、
+ *   别的插件写进来的奇怪形状 —— **一条读不懂的老记录不该让整个面板炸掉**。
+ *
+ * @param {any} acceptance 契约里的 acceptance（两种形状都吃）。
+ * @returns {AcceptanceItem[]}
+ */
+export function acceptanceItems(acceptance) {
+    if (!Array.isArray(acceptance)) return [];
+    return acceptance.map((raw) => {
+        if (typeof raw === 'string') return { title: raw, milestones: [] };
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return { title: String(raw ?? ''), milestones: [] };
+        }
+        const title = typeof raw.title === 'string' ? raw.title : '';
+        const list = Array.isArray(raw.milestones) ? raw.milestones : [];
+        const milestones = list.map((one, index) => {
+            const id = typeof one?.id === 'string' && one.id.trim() !== ''
+                ? one.id.trim()
+                : `m${index + 1}`;
+            return {
+                id,
+                title: typeof one?.title === 'string' && one.title.trim() !== '' ? one.title.trim() : id,
+                evidence: typeof one?.evidence === 'string' ? one.evidence : '',
+                done: one?.done === true,
+                doneAt: Number.isFinite(Number(one?.doneAt)) ? Number(one.doneAt) : 0,
+            };
+        });
+        return { title, milestones };
+    });
+}
+
+/**
+ * 读侧口径：只取每条验收的标题（旧式字符串 → 标题就是它自己）。
+ *
+ * @param {any} acceptance
+ * @returns {string[]}
+ */
+export function acceptanceTitles(acceptance) {
+    return acceptanceItems(acceptance).map((item) => item.title);
+}
+
+/**
+ * 读侧口径：里程碑总数（降级判定按它比 —— 删一条里程碑就是降级）。
+ *
+ * @param {any} acceptance
+ * @returns {number}
+ */
+export function acceptanceMilestoneTotal(acceptance) {
+    return acceptanceItems(acceptance).reduce((sum, item) => sum + item.milestones.length, 0);
+}
+
+/**
+ * 在一条验收条目里找里程碑：**先按序号（1 起），再按 id**。
+ *
+ * ★ 序号优先是有意的：模型最常说「第 2 个里程碑」，id 是给面板用的稳定身份。
+ *
+ * @param {AcceptanceItem} item 验收条目。
+ * @param {number|string} wanted 序号（1 起）或里程碑 id。
+ * @returns {{found: boolean, milestone: AcceptanceMilestone|null, index: number}}
+ */
+export function findMilestone(item, wanted) {
+    const list = Array.isArray(item?.milestones) ? item.milestones : [];
+    const raw = typeof wanted === 'string' ? wanted.trim() : wanted;
+    const asNumber = Number(raw);
+    if (raw !== '' && raw !== null && raw !== undefined
+        && Number.isInteger(asNumber) && asNumber >= 1 && asNumber <= list.length) {
+        return { found: true, milestone: list[asNumber - 1], index: asNumber - 1 };
+    }
+    const id = String(raw ?? '');
+    const index = list.findIndex((one) => one.id === id);
+    return index >= 0
+        ? { found: true, milestone: list[index], index }
+        : { found: false, milestone: null, index: -1 };
+}
+
 // ── 降级 / 缩减判定（t19，2026-11-09 用户口径）──────────────────────────────
 //
 // 用户原话：「降级需要人类许可，否则只能继续做或者调研，如果人类一直超过 X 轮
@@ -1465,18 +1707,40 @@ export function contractDowngradeReasons(before, after) {
     const afterAcceptance = Array.isArray(after?.acceptance) ? after.acceptance : null;
     const normalize = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim();
     if (beforeAcceptance && afterAcceptance) {
+        // ★★ t83：验收现在是**两层**（条目 + 其下里程碑），所以降级判定也得分两层看。
+        //   两种形状（新式对象 / 旧式字符串）都摊平成同一种条目再比 —— 口径只有一份。
+        const beforeItems = acceptanceItems(beforeAcceptance);
+        const afterItems = acceptanceItems(afterAcceptance);
         // ① 条数变少。
-        if (afterAcceptance.length < beforeAcceptance.length) {
-            reasons.push('验收条从 ' + beforeAcceptance.length + ' 条减到 ' + afterAcceptance.length + ' 条');
+        if (afterItems.length < beforeItems.length) {
+            reasons.push('验收条从 ' + beforeItems.length + ' 条减到 ' + afterItems.length + ' 条');
         }
-        // ② 任何一条**已存在**的验收条消失（按文本比对；空白差异不算差异）。
-        const afterSet = new Set(afterAcceptance.map(normalize));
-        const removed = beforeAcceptance
-            .map(normalize)
+        // ② 任何一条**已存在**的验收条消失（按标题比对；空白差异不算差异）。
+        const afterSet = new Set(afterItems.map((item) => normalize(item.title)));
+        const removed = beforeItems
+            .map((item) => normalize(item.title))
             .filter((text) => text !== '' && !afterSet.has(text));
         if (removed.length > 0) {
             const sample = removed.slice(0, 3).join(' / ');
             reasons.push('删掉了已存在的验收条：' + sample + (removed.length > 3 ? ' 等 ' + removed.length + ' 条' : ''));
+        }
+        // ③ ★★ **里程碑总数变少** = 降级（删掉一条里程碑就是把验收标准放松了）。
+        //   追加里程碑**不算**降级（总数变多）。
+        const beforeMilestones = acceptanceMilestoneTotal(beforeAcceptance);
+        const afterMilestones = acceptanceMilestoneTotal(afterAcceptance);
+        if (afterMilestones < beforeMilestones) {
+            reasons.push('验收里程碑总数从 ' + beforeMilestones + ' 条减到 ' + afterMilestones + ' 条');
+        }
+        // ④ 某条验收下的**里程碑消失**（总数没减、但换掉了其中一条 —— 同样是降级）。
+        //   ★ 里程碑的**身份是 id**：改了标题（还留着 id）不算删，id 不见了才算。
+        for (const item of beforeItems) {
+            if (item.milestones.length === 0) continue;
+            const afterItem = afterItems.find((one) => normalize(one.title) === normalize(item.title));
+            if (!afterItem) continue; // 这条验收本身没了 → ② 已经报过
+            const lost = item.milestones.filter((one) => !afterItem.milestones.some((keep) => keep.id === one.id));
+            if (lost.length > 0) {
+                reasons.push('删掉了已存在的里程碑：' + lost.map((one) => one.id).slice(0, 3).join(' / '));
+            }
         }
     }
     // ③ 目标陈述被改写：保守处理 —— 只要变了就要求人类确认。
@@ -1680,8 +1944,10 @@ export function numberHistoryEntries(entries) {
  */
 export function acceptanceRecalcPlan(before, after) {
     const normalize = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim();
-    const beforeList = Array.isArray(before?.acceptance) ? before.acceptance.map(String) : [];
-    const afterList = Array.isArray(after?.acceptance) ? after.acceptance.map(String) : [];
+    // ★ t83：验收可能是旧式字符串数组，也可能是「条目 + 里程碑」两层 ——
+    //   统一取**标题**再比（两种形状比的是同一件事）。
+    const beforeList = acceptanceTitles(before?.acceptance);
+    const afterList = acceptanceTitles(after?.acceptance);
     const objectiveBefore = normalize(before?.objective);
     const objectiveAfter = normalize(after?.objective);
     const objectiveChanged = objectiveBefore !== '' && objectiveAfter !== ''
@@ -1841,4 +2107,384 @@ export function shouldCaptureSample(entries, { turn = 0 } = {}) {
         if (Number.isFinite(got) && got === want) return false;
     }
     return true;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★ 目标路由闸（goal-route-gate）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ 这套机制的病根（用户口径）：**代码把用户的话静默塞进队列，模型被蒙在鼓里** ——
+//   等于换了个方式绕过。所以改成「**拦住模型**，把用户说了什么摆到它面前，
+//   逼它三选一（并入目标 / 排队 / 跳过），选完才放行」。
+//
+// ★ 为什么用「拦」而不是「提示」（真机与账本实测）：
+//   靠模型自觉的机制（goal_accept 在 536 个会话里只被调 35 次）永远会被绕过；
+//   会被拦住的机制（goal_ack 被调 371 次）才会被执行。
+
+/** 路由闸的三个动作（模型必须三选一；**没有 replace** —— 换目标只能排队）。 */
+export const ROUTE_ACTIONS = Object.freeze(['append', 'queue', 'skip']);
+
+/** 路由闸的置信度门槛（与目标卡同一个常量，避免两处漂）。 */
+export const ROUTE_CONF_MIN = CARD_CONF_MIN;
+
+/**
+ * 待处理路由的**有效期**（毫秒）。
+ *
+ * ★ 为什么要有（不许卡死）：模型这一轮可能**根本不理**这道闸（直接结束回合）。
+ *   没有有效期的话，下一轮的第一个写操作会被一直拦下去 —— 那就是「把用户锁死」。
+ *   ★ 选了哪种兜底：**有效期到了自动按 queue 处理**（用户的原话进队列，一个字不丢），
+ *   并在账本里留一条「自动兜底」的路由记录。
+ *   理由：比「只对下一次工具调用生效」更稳 —— 那口径下模型只要先调一个只读工具，
+ *   闸就自己失效了，等于形同虚设；而「有效期 + 自动 queue」保证
+ *   **用户的原话一定会被处理掉**（进队列），会话最多被拦一个有效期。
+ */
+export const ROUTE_PENDING_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * 会被路由闸拦下的「**改账本**」类目标工具。
+ *
+ * ★ 为什么必须显式列：写类判定（{@link isMutatingAction}）按**工具名**认
+ *   write / edit / pwsh 这类，认不出 `goal_ack` / `goal_milestone` 这种名字 ——
+ *   而它们**确实**在改账本（任务说「任何会改账本的动作」都要拦）。
+ *
+ * ★ 只读的目标工具（goal_history / goal_debts）**不在**这里 → 不拦
+ *   （模型需要先看清楚情况再决定）。
+ */
+export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
+    'goal_declare',
+    'goal_amend',
+    'goal_ack',
+    'goal_milestone',
+    'goal_accept',
+    'goal_complete',
+    'goal_owe',
+    'goal_settle',
+    'goal_board_claim',
+    'goal_round',
+]);
+
+/**
+ * **桌面控制族**的工具名前缀（R2）。
+ *
+ * ★ 为什么必须显式列：它们能点、能打字、能跑程序、能装应用 ——
+ *   全是「会改变外部世界」的动作，可写类判定（按工具名认 write / edit / pwsh）**认不出**它们，
+ *   于是它们成了一条**现成的绕过路**：闸拦着写文件，模型却能直接去点桌面。
+ *   ★ 口径：这一族**一律算有副作用**（宁可多拦一次）。
+ *   想先看桌面截图？先 goal_route 把这句话处理完，再看 —— 那正是这道闸的用意。
+ */
+export const ROUTE_DESKTOP_TOOL_PREFIXES = Object.freeze([
+    'cua_driver',
+    'cua_',
+    'computer_control',
+    'computer_use',
+    'desktop_control',
+]);
+
+/**
+ * 「会改世界」的**其它工具族**（分段匹配，不是精确名单）。
+ *
+ * ★ 网络族（http / https / curl / fetch / upload / download / request）：
+ *   能把话**送出去**或把东西**拉下来** → 在「用户那句话还没处理」的时候，
+ *   这类调用就可能把那句没处理的话悄悄带出去（正是这道闸要堵的绕过）。
+ * ★ 杀后台任务（job_kill / kill_app / kill_process）：真会改世界。
+ * ★ 只读的搜索类（web_search / session_search）**不在**这里 —— 它们不改世界。
+ *
+ * ★ 分段边界（`(^|[._-])…([._-]|$)`）与写类判定同一条理由：
+ *   宽松的子串匹配会把 `brunch` 认成 `run`。
+ */
+export const ROUTE_SIDE_EFFECT_TOOL_PATTERN = new RegExp(
+    '(^|[._-])('
+    + [
+        // 网络族
+        'http', 'https', 'curl', 'fetch', 'upload', 'download', 'request',
+        // 杀后台任务
+        'job_kill', 'kill_app', 'kill_process', 'terminate',
+    ].join('|')
+    + ')([._-]|$)',
+);
+
+/**
+ * 「纯应答」噪声词表（单独出现时**不值得**路由）。
+ *
+ * ★ 只在「拿不到模型置信度」的两条路径上用（没有验收条 / 没有 llm）：
+ *   那两条路径上「挂不挂得上」是未知的，我们按「挂不上」处理（不许丢话），
+ *   但那样每句「好的」都会弹闸 —— 用这张表把纯应答挡在外面。
+ */
+export const ROUTE_NOISE_STATEMENTS = Object.freeze([
+    '好的', '好', '行', '行吧', '是的', '是', '对', '对的', '嗯', '嗯嗯', '哦', '哦哦',
+    'ok', 'okay', 'k', 'yes', 'no', '继续', '接着', '收到', '收到啦', '明白', '明白了',
+    '了解', '知道了', '可以', '没问题', '完成', '好了', '谢谢', '多谢', '辛苦', '拜拜',
+    '继续吧', '等等', '等一下', '稍等', 'bye', 'good', 'fine',
+]);
+
+/**
+ * 这句话**挂不上**现有任何验收条吗（**只看模型抽取的结果**时用这个）。
+ *
+ * ★ 判据（与用户口径逐字对应）：
+ *   - 置信度 `conf >= ROUTE_CONF_MIN`（0.6）—— 低于它就是「好的」「继续」这类闲聊，
+ *     **不拦**（否则每轮都弹，闸变成噪音）；
+ *   - 且 `near` 为空、或 `near` 没命中任何验收条目。
+ *
+ * ★ 「命中」由**代码**核对（{@link findNearItem}），模型说了不算 ——
+ *   与目标卡路由（routeExtraction）用的是同一把尺子。
+ *
+ * ★ ★ 这只是**判据的一小块**：闸的触发条件见 {@link decideRouteTrigger} ——
+ *   那个函数**不依赖「卡片是否生成成功」**（R1：闸挂在抽取成功之后 = 最该拦的时候闸不亮）。
+ *
+ * @param {{conf?: number, near?: string, items?: any[]}} input
+ * @returns {boolean} true = 挂不上（需要模型三选一）。
+ */
+export function isUnroutableStatement({ conf, near, items = [] } = {}) {
+    const value = Number(conf ?? 0);
+    if (!Number.isFinite(value) || value < ROUTE_CONF_MIN) return false;
+    const text = String(near ?? '').trim();
+    if (text === '') return true;
+    return findNearItem(text, items) === null;
+}
+
+/**
+ * 「像不像一句正经要求」的**确定性**判据（噪声词表）。
+ *
+ * ★ 为什么需要它：闸有两条路径**拿不到**模型的置信度 ——
+ *   ① 验收条为空 / 没有契约（**根本没有清单可比**）；
+ *   ② 没有 llm 服务（抽取不可用）。
+ *   这两条路径上「挂不挂得上」是**未知**的，我们按「挂不上」处理（宁可多拦，不许丢话），
+ *   但那样每句「好的」都会弹闸 —— 于是用这张表把**纯应答**挡在外面。
+ *
+ * ★ 判据：去掉空白与标点后，
+ *   - 少于 2 个字 → 不是一句要求（「好」「嗯」「行」）；
+ *   - 整句落在 {@link ROUTE_NOISE_STATEMENTS} 里 → 不是一句要求。
+ *
+ * @param {string} text 用户这一轮的原话。
+ * @returns {boolean}
+ */
+export function isSubstantiveStatement(text) {
+    const raw = String(text ?? '').trim();
+    if (raw === '') return false;
+    const content = raw.replace(/[\s\p{P}\p{S}]/gu, '');
+    if (content.length < 2) return false;
+    return !ROUTE_NOISE_STATEMENTS.includes(content.toLowerCase());
+}
+
+/**
+ * 路由闸的**触发判定**（★ 与「目标卡是否生成成功」**完全解耦**）。
+ *
+ * ★★ R1（设计级缺陷的修法）：闸原来的唯一 arm 点在「目标卡抽取成功之后」，
+ *   而抽取有四条早退 —— 无契约 / **验收条为空** / 无 llm / 原话没接地。
+ *   其中「验收条为空」恰恰是「一句话都挂不上任何验收条」的**必然**场景：
+ *   **最该拦的时候闸正好不亮**（与「让模型抄一份它看不见的清单」同一类错误 ——
+ *   机制挂在一条走不到的路径上）。
+ *   所以这里把判定拆成两件事：
+ *     ① **挂不挂得上**（能不能挂到某条验收上）；
+ *     ② **有没有东西可挂**（清单是不是空的）。
+ *   「没有东西可挂」本身就是「挂不上」—— 它不需要模型抽取来确认。
+ *
+ * 判据表：
+ *
+ * | 场景 | 判定 | 理由 |
+ * |---|---|---|
+ * | **没有目标契约** | **不拦** | 没有目标就没有「影响目标」这回事（t84 的同一条原则：没契约就没有目标，也就没有卡）。而且闸若把 `goal_declare` 也拦住，模型就只剩「排队/跳过」——把「开目标」逼成了噪音 |
+ * | 有契约 + **验收条为空** | **要拦**（前提：这句话像一句正经要求） | 一句话都挂不上任何验收条 —— **必然**成立 |
+ * | 有契约 + 抽取可用 + conf≥0.6 + near 空/未命中 | **要拦** | 老口径（模型说了不算，命中由代码核对） |
+ * | 有契约 + 抽取可用 + conf<0.6 | 不拦 | 置信度低 → 多半是闲聊（防噪音） |
+ * | 有契约 + 抽取可用 + near 命中某条 | 不拦 | 挂得上 |
+ * | 有契约 + **抽取不可用**（无 llm / 抽取失败） | **要拦**（前提：像一句正经要求） | 挂不上是「未知」，而抽取失败时用户的话**一个字节都留不下**（既不写卡也不写队列）—— 宁可多拦一次，不许丢话 |
+ *
+ * ★ 「原话没接地」这条早退**不影响**闸：接地门守的是「别把模型编的 quote 写进账本」，
+ *   而闸摆到模型面前的是**用户原话**（我们自己手里就有），near/conf 仍可用于判定。
+ *
+ * @param {{statement?: string, acceptanceItems?: any[], extraction?: any, hasContract?: boolean}} input
+ * @returns {{needed: boolean, reason: string}}
+ */
+export function decideRouteTrigger({
+    statement = '',
+    acceptanceItems = [],
+    extraction = null,
+    hasContract = true,
+} = {}) {
+    const items = Array.isArray(acceptanceItems) ? acceptanceItems : [];
+    const substantive = isSubstantiveStatement(statement);
+    if (hasContract !== true) {
+        // ★ 没有目标 = 没有「影响目标」这回事 → 闸不亮（但**这不是**「闸失效」：
+        //   闸的触发条件与卡片是否生成成功无关，见上面那张表）。
+        return { needed: false, reason: '没有目标契约（没有目标就没有「影响目标」这回事）' };
+    }
+    if (items.length === 0) {
+        // ★ 没有清单 = **挂不上是必然的**（不是「不知道」）。
+        return {
+            needed: substantive,
+            reason: substantive
+                ? '没有验收条可挂 —— 这句话挂不上任何验收条（必然）'
+                : '没有验收条可挂，但这句话不像一句正经要求（不拦）',
+        };
+    }
+    if (!extraction || typeof extraction !== 'object') {
+        // ★ 抽取不可用 → 挂不上是「未知」；而抽取失败时用户的话**彻底消失** → 当「挂不上」处理。
+        return {
+            needed: substantive,
+            reason: substantive
+                ? '抽取不可用（没有模型结果可核），而这句话会没有落点 —— 按「挂不上」处理'
+                : '抽取不可用，但这句话不像一句正经要求（不拦）',
+        };
+    }
+    const unroutable = isUnroutableStatement({
+        conf: extraction.conf,
+        near: extraction.near,
+        items,
+    });
+    if (!unroutable) {
+        return { needed: false, reason: '挂得上（或置信度低）' };
+    }
+    const conf = Number(extraction.conf ?? 0);
+    const near = String(extraction.near ?? '').trim();
+    return {
+        needed: true,
+        reason: near === ''
+            ? `置信度 ${conf} 但 near 留空 —— 说不清挂在哪条验收上`
+            : `置信度 ${conf}，near「${near}」没命中任何验收条`,
+    };
+}
+
+/**
+ * 闸与出口**共用的会话 id 取法**（R4）。
+ *
+ * ★ 为什么必须统一：闸按会话 id 找「待处理路由」，出口（goal_route）也按会话 id 读账本。
+ *   两边取法不同（顺序与 fallback 都不同）→ 宿主形状一变就成了
+ *   **「有闸无出口」**：闸拦住了，模型却找不到那条路由，永远解不开（死锁）。
+ *   ★ 现在两边都走这一个函数，**同一个形状 → 同一个 id**。
+ *
+ * @param {any} payload 宿主载荷（execution / agent / 事件 payload / 工具执行上下文）。
+ * @returns {string} 会话 id；取不到就是**空串**（调用方据此降级放行，不猜）。
+ */
+export function sessionIdFrom(payload) {
+    const candidates = [
+        payload?.sessionId,
+        payload?.agent?.session?.id,
+        payload?.session?.id,
+        payload?.agent?.id,
+        payload?.header?.id,
+    ];
+    for (const candidate of candidates) {
+        if (typeof candidate === 'string' && candidate.trim() !== '') return candidate.trim();
+    }
+    return '';
+}
+
+/**
+ * 原生 `update_goal` 这一次调用**是不是真在改目标文本**（O2）。
+ *
+ * ★ 原生目标工具的形状：`{ goal_id, revision, objective, status }`。
+ *   只改 `status`（完成 / 暂停）**不改目标** → 不该被当「改目标」拦；
+ *   带了 `objective` → **真的在改目标** → 必须走 goal_route（只追加）那套流程，
+ *   否则模型就能绕过闸去改目标（这正是 O2 指的漏洞）。
+ *
+ * @param {any} args 这次调用的参数。
+ * @returns {boolean}
+ */
+export function nativeGoalRewritesObjective(args) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+    for (const key of ['objective', 'goal', 'goalText', 'text']) {
+        const value = args[key];
+        if (typeof value === 'string' && value.trim() !== '') return true;
+    }
+    return false;
+}
+
+/**
+ * 这个工具调用**要不要被路由闸拦下**？
+ *
+ * ★ 口径（宁可漏拦，不许锁死）：
+ *   - `goal_route` 本身**永不拦**（它是出口，拦了就是死锁）；
+ *   - 改账本的目标工具 → 拦（见 {@link ROUTE_LEDGER_TOOL_NAMES}）；
+ *   - **桌面控制族**（`cua_driver_native__*` 等）→ 拦（R2：它们能点、能打字、能跑程序，
+ *     原来不在判定表里 —— 是一条现成的绕过路：模型可以绕过闸直接操作桌面）；
+ *   - 原生 `update_goal` → **按它是否真改目标判**（O2：只改 status 放行，
+ *     带了 objective 就拦 —— 否则模型能用原生工具偷偷改目标）；
+ *   - 会改东西的动作（写文件 / 跑命令 / 派活 / 改宿主状态）→ 拦；
+ *   - **其余一律放行**（只读工具、认不出的工具）—— 未知工具默认放行是本仓的硬原则。
+ *
+ * @param {string} tool 工具名。
+ * @param {any} [action] `actionFromExecution` 的结果（认不出时按工具名兜底）。
+ * @param {any} [args] 这次调用的参数（判 update_goal 要用）。
+ * @returns {boolean}
+ */
+export function isRouteBlockingTool(tool, action = null, args = null) {
+    const name = String(tool ?? '').trim();
+    if (name === '') return false;
+    if (name === 'goal_route') return false;
+    if (ROUTE_LEDGER_TOOL_NAMES.includes(name)) return true;
+    // ★ R2：桌面控制族 —— 能点、能打字、能跑程序 → 一律算有副作用。
+    if (ROUTE_DESKTOP_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))) return true;
+    // ★ 网络族 + 杀后台任务（能把话送出去 / 真会改世界）。
+    if (ROUTE_SIDE_EFFECT_TOOL_PATTERN.test(name)) return true;
+    // ★ O2：原生 update_goal —— 按「它是不是真在改目标」判，不当「计划类」无脑放行。
+    if (name === 'update_goal') return nativeGoalRewritesObjective(args);
+    return isMutatingAction(action ?? { tool: name });
+}
+
+/**
+ * 这一轮是**人类回合**吗（真人发话，不是宿主注入的续跑）？
+ *
+ * ★ 判定**复用**已有的两把尺子（不另造一套）：
+ *   ① `isHumanUserMessage`（`source.kind === 'user'` 且不是注入消息）；
+ *   ② `isHarnessInjectedMessage`（宿主注入的 `<goal_round>` 之类）。
+ *
+ * ★ 为什么要看**最后一条**：自动续轮里，宿主会在上下文**末尾**追加一条注入消息
+ *   （`<goal_round …>`），而真人那句话还留在上下文**中间**。
+ *   只看「有没有真人消息」会把自动轮判成人类回合 → 自动续轮里也能改目标
+ *   （用户口径明令禁止）。
+ *
+ * @param {any[]} messages pre-step 的 decision.messages。
+ * @returns {boolean}
+ */
+export function isHumanTurnMessages(messages) {
+    const list = Array.isArray(messages) ? messages : [];
+    if (list.length === 0) return false;
+    const last = list[list.length - 1];
+    if (isHarnessInjectedMessage(last) === true) return false;
+    return list.some((message) => isHumanUserMessage(message) === true);
+}
+
+/**
+ * 路由闸的**拦截提示**（模型必须能照着做）。
+ *
+ * ★ 三段缺一不可（用户口径）：
+ *   ① 用户原话（**逐字**）—— 不给原话，模型就不知道自己在处理什么；
+ *   ② 现有验收条标题清单 —— 不给清单，模型只能瞎猜「挂哪一条」；
+ *   ③ 三个选项**及后果** —— 不给后果，模型会挑最省事那个（跳过）。
+ *
+ * @param {{userText?: string, titles?: string[]}} route 待处理路由。
+ * @param {string} [tool] 被拦下的工具名（写进提示里，便于模型对照）。
+ * @returns {string}
+ */
+export function routeGatePrompt(route, tool = '') {
+    const userText = String(route?.userText ?? '').trim();
+    const titles = (Array.isArray(route?.titles) ? route.titles : [])
+        .map((one) => String(one ?? '').trim())
+        .filter((one) => one !== '');
+    const list = titles.length === 0
+        ? '（当前目标没有验收条）'
+        : titles.map((one, index) => `${index + 1}. ${one}`).join('\n');
+    const blocked = String(tool ?? '').trim();
+    return [
+        '【目标路由闸】用户这一轮说的话**挂不上现有任何验收条** —— 先处理它，再干别的。',
+        blocked === '' ? '' : `（这次被拦下的是：${blocked}）`,
+        '',
+        '【用户原话（逐字）】',
+        userText === '' ? '（取不到原话 —— 用 goal_history 看这一轮的原文）' : userText,
+        '',
+        '【现有验收条清单】',
+        list,
+        '',
+        '【你必须三选一（用 goal_route，选完才放行）】',
+        '1) append —— 并入目标：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）。',
+        '   goal_route({ action: "append", appendText: "要追加的那句话" })',
+        '2) queue  —— 排队：目标不动，这句话进新想法队列，等它成为下一个目标时再处理。',
+        '   goal_route({ action: "queue", reason: "为什么先排队" })',
+        '3) skip   —— 跳过：这轮话不需要进目标（**必须写一句理由**，理由会进账本、可审计）。',
+        '   goal_route({ action: "skip", reason: "为什么可以跳过" })',
+        '',
+        '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_history 看清楚再决定。',
+        '★ 没有 replace：想换目标只能**排队**，等它成为下一个目标。',
+    ].filter((line) => line !== '').join('\n');
 }

@@ -177,7 +177,7 @@ test('动作抽取：从执行上下文里找出路径 / 命令 / 写类工具',
   assert.equal(read.kind, 'read');
 });
 
-test('守卫接线：hard 命中 → 返回中文拒绝文本；放行 → undefined', async () => {
+test('守卫接线（t2）：hard 命中仍拦；**没有契约不再拦**；放行 → undefined', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-guard-'));
   const logs = [];
   const registered = [];
@@ -240,9 +240,8 @@ test('守卫接线：hard 命中 → 返回中文拒绝文本；放行 → undef
       args: { path: 'dist/other.js' },
       agent: { session: { id: 's2' } },
     });
-    assert.equal(typeof noContractDenial, 'string', '没有契约时改东西要被拦下');
-    assert.match(noContractDenial, /no-contract/);
-    assert.match(noContractDenial, /goal_declare/);
+    // ★★ t2：无契约硬闸**默认关闭** —— 没有契约时改东西不再被拦。
+    assert.equal(noContractDenial, undefined, '★ t2：没有契约时改东西不再被拦（无契约硬闸默认关闭）');
 
     // 只读动作永远放行（读一读不需要先立规矩）
     assert.equal(guard({
@@ -646,21 +645,19 @@ test('★ 回归：goal_declare 之后紧接着的写动作必须放行（快照
     const declareTool = registered.find((definition) => definition.name === 'goal_declare');
     assert.ok(declareTool, '四个工具要注册上');
 
-    // ① 没声明契约时：写文件与跑命令都被拦
+    // ① 没声明契约时：写文件与跑命令**都不再被拦**（t2：无契约硬闸默认关闭）
     const blockedWrite = guard({
       name: 'write',
       args: { file_path: 'src/a.js', content: 'x' },
       agent: { session: { id: 's1' } },
     });
-    assert.equal(typeof blockedWrite, 'string', '无契约时 write 必须被拦');
-    assert.match(blockedWrite, /no-contract/);
+    assert.equal(blockedWrite, undefined, '★ t2：无契约时 write 不再被拦');
     const blockedCommand = guard({
       name: 'pwsh',
       args: { command: 'ls' },
       agent: { session: { id: 's1' } },
     });
-    assert.equal(typeof blockedCommand, 'string', '无契约时 pwsh 必须被拦');
-    assert.match(blockedCommand, /no-contract/);
+    assert.equal(blockedCommand, undefined, '★ t2：无契约时 pwsh 不再被拦');
 
     // ② 声明契约（工具写入的 key 与守卫查的 key 必须是同一个）
     const declared = await declareTool.execute({
@@ -886,7 +883,8 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不
     }),
   };
   try {
-    apply(ctx, { stateDir: tmp });
+    // ★ t2：无契约硬闸默认关闭，这三条路径要显式打开才还在（回归与排障留的出口）。
+    apply(ctx, { stateDir: tmp, requireContract: true });
     assert.equal(typeof guard, 'function');
 
     // ① 协调 / 通信 / 提问类：无契约也放行（真机：连求助都被拦 → 死锁）。
@@ -920,7 +918,7 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不
   }
 });
 
-test('★ 回归（缺陷 B）：守卫接线层 —— 能拿到 goal_declare 的调用方照样被拦（闸还是闸）', () => {
+test('★ 回归（缺陷 B，t2）：守卫接线层 —— **默认不再拦**；显式 requireContract:true 才恢复旧行为', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-gate-on-'));
   let guard = null;
   const toolsService = {
@@ -943,8 +941,8 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 能拿到 goal_declare �
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },
       agent: { id: 'member-1' },
     });
-    assert.equal(typeof denial, 'string', '能声明的调用方：写类动作必须被拦');
-    assert.match(denial, /no-contract/);
+    // ★★ t2：无契约硬闸默认关闭 —— 能拿到 goal_declare 的调用方也**不再**被拦。
+    assert.equal(denial, undefined, '★ t2：默认配置下没有契约时写类动作不再被拦');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1047,7 +1045,8 @@ test('判定记录：降级放行（拿不到 goal_declare）落成一行 JSONL'
     }),
   };
   try {
-    apply(ctx, { stateDir: tmp });
+    // ★ t2：判定记录这三条路径要显式打开无契约硬闸才还在（默认关闭）。
+    apply(ctx, { stateDir: tmp, requireContract: true });
     assert.equal(typeof guard, 'function');
 
     const verdict = guard({
@@ -1092,7 +1091,7 @@ test('判定记录：协调 / 通信类工具放行也留痕（求助永远开�
     }),
   };
   try {
-    apply(ctx, { stateDir: tmp });
+    apply(ctx, { stateDir: tmp, requireContract: true });
     const verdict = guard({
       name: 'agent_teams_send_message',
       args: { to: 'captain', content: 'hi' },
@@ -1249,7 +1248,7 @@ test('判定记录：写失败只降级（warn + 继续），绝不抛穿守卫�
     assert.equal(warns.length, 1, '要有一行 warn（说明是降级，不是静默）');
 
     // ② 守卫：记录写不进去**不许影响判定**，更不许抛穿（抛穿会把宿主 fiber 拖垮）。
-    apply(ctx, { stateDir: blocker });
+    apply(ctx, { stateDir: blocker, requireContract: true });
     const verdict = guard({
       name: 'write',
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },

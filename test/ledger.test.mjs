@@ -32,7 +32,12 @@ const CONTRACT = {
 };
 
 test('账本：三种条目类型与理由最短长度是写死的契约', () => {
-  assert.deepEqual([...LEDGER_KINDS], ['declare', 'amend', 'ack', 'milestone']);
+  // ★ 2026-11-11（goal-route-gate）：新增 'route'（一次目标路由决定的留痕）。
+  //   kind 白名单是**严格**的 —— 漏了它，工具的返回值会被宿主判成 invalid output（整个工具报废）。
+  assert.deepEqual(
+    [...LEDGER_KINDS],
+    ['declare', 'amend', 'ack', 'milestone', 'card', 'queue', 'route'],
+  );
   assert.equal(REASON_MIN_LENGTH, 8);
 });
 
@@ -168,7 +173,8 @@ test('账本：revision 递增（declare → amend），read 返回最新契约'
   });
   assert.equal(first.revision, 1);
   assert.equal(await ledger.currentRevision('g1'), 1);
-  assert.deepEqual(await ledger.read('g1'), CONTRACT);
+  assert.deepEqual(await ledger.read('g1'), normalizeContract(CONTRACT),
+    '★ t83：读回来的契约是**两层形状**（验收条目 + 里程碑）；旧式字符串被摊平成「没有里程碑的条目」');
 
   const second = await ledger.append({
     goalId: 'g1',
@@ -235,7 +241,7 @@ test('账本：ack 不改 revision，read 仍是当前契约', async () => {
     reason: '这次探索在允许范围内', by: 'model',
   });
   assert.equal(await ledger.currentRevision('g1'), 1, 'ack 不递增 revision');
-  assert.deepEqual(await ledger.read('g1'), CONTRACT, 'ack 不改契约');
+  assert.deepEqual(await ledger.read('g1'), normalizeContract(CONTRACT), 'ack 不改契约');
   const history = await ledger.history('g1');
   assert.equal(history.length, 2);
   assert.equal(history[1].kind, 'ack');

@@ -40,6 +40,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { DEBT_KINDS, DEBT_SETTLE_ACTIONS, GOAL_STATES, reduceGoalState } from './ledger.js';
+// ★★ t84：目标卡与新想法队列（面板只读展示，数据源就是账本里的 card / queue 条目）。
+import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
+// ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
+import { acceptanceItems, findMilestone } from './ledger.js';
 import {
     DEBT_WAIVE_REASON_MIN,
     buildBlockNotices,
@@ -1600,6 +1604,11 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         debts: buildDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
         // ★★★ t80：轮次流水（面板「轮次」区的数据源，不新增工具名）。
         rounds: buildRoundsPayload(entries),
+        // ★★ t84：自动目标卡（最后一张，模型抽的四字段 + 代码算的 objective/doing/done/next）。
+        //   没有卡就是 null（面板显示「还没生成」）。
+        card: reduceGoalCard(entries),
+        // ★★ t84：新想法队列（按 id 取最后一条状态；已处理的不再显示）。
+        queue: reduceGoalQueue(entries),
         // ★ 被豁免的欠账**单列一份**（谁豁免的 / 什么时候 / 为什么；模型豁免的标「待你确认」）。
         waived: buildWaivedDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
         // ★ 「两个出口被拦」的留痕（归档被拦 / 标完成被拒）：面板上要看得见。
@@ -2010,7 +2019,8 @@ export function createStateRouteHandler({
         let entry = null;
         try {
             const contract = await ledger.read(sessionId);
-            const contractAcceptance = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
+            // ★★ t83：验收是两层 —— 摊平成条目再取（**旧账本**的 string[] 也吃）。
+            const contractAcceptance = acceptanceItems(contract?.acceptance);
             const zeroIndex = Math.floor(index);
             if (zeroIndex >= contractAcceptance.length) {
                 res.statusCode = 400;
@@ -2022,7 +2032,7 @@ export function createStateRouteHandler({
                 }));
                 return true;
             }
-            const contractText = String(contractAcceptance[zeroIndex] ?? '');
+            const contractText = String(contractAcceptance[zeroIndex]?.title ?? '');
             if (contractText === '') {
                 res.statusCode = 400;
                 res.end(JSON.stringify({
@@ -2031,6 +2041,25 @@ export function createStateRouteHandler({
                     message: `第 ${zeroIndex + 1} 条验收条件在契约里是空的，勾不了`,
                 }));
                 return true;
+            }
+            // ★★ t83：可选的 milestone（id 或序号）—— 勾的是**这条验收下面的某一个里程碑**。
+            //   不给 = 勾整条验收（载荷与从前逐字节相同）。
+            const milestoneArg = body?.milestone;
+            const wantsMilestone = milestoneArg !== undefined && milestoneArg !== null
+                && String(milestoneArg).trim() !== '';
+            let milestoneFields = {};
+            if (wantsMilestone) {
+                const found = findMilestone(contractAcceptance[zeroIndex], milestoneArg);
+                if (!found.found) {
+                    res.statusCode = 400;
+                    res.end(JSON.stringify({
+                        ok: false,
+                        error: 'acceptance-milestone-not-found',
+                        message: `第 ${zeroIndex + 1} 条验收下找不到里程碑「${String(milestoneArg)}」`,
+                    }));
+                    return true;
+                }
+                milestoneFields = { milestone: found.milestone.id, milestoneText: found.milestone.title };
             }
             if (typeof body?.text === 'string' && body.text !== contractText) {
                 logger?.debug?.(
@@ -2050,6 +2079,7 @@ export function createStateRouteHandler({
                     // ★ 写**契约原文**：这样 reduceAcceptanceChecks(entries, 当前契约)
                     //   才能把这一条归约成 checked=true（写客户端的文本就不一定对得上）。
                     text: contractText,
+                    ...milestoneFields,
                 },
             });
             res.statusCode = 200;

@@ -32,6 +32,8 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { findDuplicateDebt } from './debts.js';
+// ★ t84：新想法队列的条目形状（纯函数模块，账本这边只借它的口径）。
+import { normalizeQueueEntry, reduceQueueEntries } from './queue.js';
 
 import {
     DEBT_KINDS,
@@ -46,8 +48,28 @@ import {
 
 import { numberHistoryEntries } from './rules.js';
 import { reducePhaseTrail } from './rules.js';
+// ★★ t83：验收「条目 + 里程碑」两层的共享口径（规则的**唯一真相**在 rules.js）。
+//   账本这边只做「读旧账本 / 写新契约」两件事，口径本身不重写一份。
+import {
+    acceptanceItems,
+    acceptanceMilestoneTotal,
+    acceptanceTitles,
+    findMilestone,
+    normalizeAcceptanceItems,
+    normalizeMilestone,
+} from './rules.js';
 
 export { reducePhaseTrail };
+
+// ★★ t83：两层验收的形状助手（对外一个入口，免得各处 import 路径写错）。
+export {
+    acceptanceItems,
+    acceptanceMilestoneTotal,
+    acceptanceTitles,
+    findMilestone,
+    normalizeAcceptanceItems,
+    normalizeMilestone,
+};
 
 export {
     DEBT_KINDS,
@@ -63,17 +85,26 @@ export {
 export { numberHistoryEntries };
 
 /**
- * 账本条目的四种类型（**唯一真相**：别处一律从这里派生，别再各写一份）。
+ * 账本条目的类型（**唯一真相**：别处一律从这里派生，别再各写一份）。
  *
  * - `declare` / `amend`：契约变更（占修订号）。
  * - `ack`：一次被允许的探索（不改契约、不占修订号）。
  * - `milestone`：一次进展（**记「干成了什么」**，不改契约、不占修订号）。
+ * - `card`：一张**自动目标卡**（模型只抽取四个字段，objective 来自契约）。
+ * - `queue`：一条**新想法队列**条目（代码路由过来的新想法）。
+ * - `route`：一次**目标路由**的决定（append / queue / skip）——
+ *   「用户这句话挂不上任何验收条」时，模型必须三选一；选了什么、为什么，
+ *   都记在这一条里（跳过也要记理由 —— 没有理由的跳过等于默认放行）。
  *
  * ★ 为什么「里程碑」也算账本条目：账本以前只记目标变更，用户干了两天
  *   回来看进度，只看到一堆「目标改过几次」——**干了什么没处可查**。
  *   里程碑补的就是这一段：台账从此也是任务日记。
+ *
+ * ★ card / queue **不是契约变更**：它们不改契约、不占修订号
+ *   （`contractOfEntries` 只认 declare/amend），也不进变更台账列表
+ *   （面板的 `LEDGER_HIDDEN_KINDS` 把它们藏起来 —— 台账只记目标）。
  */
-export const LEDGER_KINDS = Object.freeze(['declare', 'amend', 'ack', 'milestone']);
+export const LEDGER_KINDS = Object.freeze(['declare', 'amend', 'ack', 'milestone', 'card', 'queue', 'route']);
 
 /**
  * 账本条目的**状态事件**类型（与上面那四种「契约变更」分开列）。
@@ -213,11 +244,14 @@ export const MAX_ACCEPT_ATTEMPTS = 2;
  *
  * @param {any[]} entries 账本条目（时间正序）。
  * @param {number} index 验收项序号（0 基）。
+ * @param {string} [milestoneId] 里程碑 id（t83 两层：补证次数**按里程碑各算各的**）。
+ *   不给 = 数「整条验收」的次数（与从前一致）。
  * @returns {number} 连续被拒次数。
  */
-export function countRejections(entries, index) {
+export function countRejections(entries, index, milestoneId = '') {
     const wanted = Number(index);
     if (!Number.isFinite(wanted)) return 0;
+    const wantedMilestone = String(milestoneId ?? '').trim();
     const list = Array.isArray(entries) ? entries : [];
     let count = 0;
     for (let i = list.length - 1; i >= 0; i -= 1) {
@@ -229,6 +263,9 @@ export function countRejections(entries, index) {
         if (!info || typeof info !== 'object') break;
         // 别的里程碑的 reject 也算断开（这是「这一条」连试几次）。
         if (Number(info.index) !== wanted) break;
+        // ★★ t83：里程碑级拒绝与「整条验收」的拒绝**分开计数** ——
+        //   勾第 2 个里程碑不该被第 1 个里程碑的失败次数挡住。
+        if (String(info.milestone ?? '').trim() !== wantedMilestone) break;
         count += 1;
     }
     return count;
@@ -258,7 +295,10 @@ export function countRejections(entries, index) {
  * @returns {Map<number, {checked: boolean, text: string}>} 验收项序号 → 勾选态。
  */
 export function reduceAcceptanceChecks(entries, acceptance = null) {
-    const current = Array.isArray(acceptance) ? acceptance.map((line) => String(line)) : null;
+    // ★★ t83：验收可能是旧式字符串数组、也可能是「条目 + 里程碑」两层 ——
+    //   统一摊平成条目（{title, milestones}）再算：**两种形状同一套口径**。
+    const items = acceptanceItems(acceptance);
+    const current = acceptance === null ? null : items.map((item) => item.title);
     const result = new Map();
     // ★ 文本 → 「当前契约里还没被占用的出现序号」队列（重复文本按出现顺序一一对应）。
     const slots = new Map();
@@ -274,6 +314,8 @@ export function reduceAcceptanceChecks(entries, acceptance = null) {
             else slots.set(text, [i]);
         }
     }
+    // ★★ t83：里程碑的勾选态（条目序号 → 里程碑 id → 状态；最后一条记录说了算）。
+    const milestoneChecks = new Map();
     for (const entry of Array.isArray(entries) ? entries : []) {
         if (!entry || typeof entry !== 'object') continue;
         if (entry.kind !== 'accept') continue;
@@ -300,9 +342,87 @@ export function reduceAcceptanceChecks(entries, acceptance = null) {
             // 文本在当前契约里根本不存在 → 丢弃（P0-3a：旧 ✅ 绝不跟到新文本上）。
             continue;
         }
-        result.set(index, { checked: info.checked === true, text });
+        // ★★ t83：**里程碑级**记录（带 milestone id）只管那一个里程碑，
+        //   **不把整条验收算成已勾上**（否则「勾了第 1 个里程碑」会点亮整条）。
+        const milestoneId = String(info.milestone ?? '').trim();
+        if (milestoneId === '') {
+            result.set(index, { checked: info.checked === true, text });
+            continue;
+        }
+        // 条目本身要在场（面板要看得见它下面那些里程碑），但**不算被勾上**。
+        if (!result.has(index)) result.set(index, { checked: false, text });
+        // ★ 里程碑的**身份是 id**（不是序号、也不是标题 ——
+        //   序号会随插入位移，标题会被改写，id 才是稳定的那个）。
+        //   契约里已经没有这个 id → 丢弃（旧 ✅ 不跟到新里程碑上，同 P0-3a 的口径）。
+        const hit = (items[index]?.milestones ?? []).find((one) => one.id === milestoneId);
+        if (!hit) continue;
+        const bucket = milestoneChecks.get(index) ?? new Map();
+        bucket.set(milestoneId, {
+            checked: info.checked === true,
+            text: hit.title,
+            evidence: typeof info.evidence === 'string' ? info.evidence : '',
+            exitCode: Number.isFinite(Number(info.exitCode)) ? Number(info.exitCode) : -1,
+        });
+        milestoneChecks.set(index, bucket);
+    }
+    // 把里程碑状态挂回每个条目：**条目本身勾上了 → 它的里程碑全部算完成**
+    //   （「勾整条」与「勾其中一条里程碑」是同一种「这条做到了」的两种说法）。
+    for (const [index, value] of result) {
+        const own = milestoneChecks.get(index);
+        value.milestones = (items[index]?.milestones ?? []).map((one) => {
+            const found = own?.get(one.id);
+            return {
+                id: one.id,
+                title: one.title,
+                checked: value.checked === true || found?.checked === true,
+                evidence: found?.evidence ?? '',
+                exitCode: found?.exitCode ?? -1,
+            };
+        });
     }
     return result;
+}
+
+/**
+ * 验收两层的**完整视图**（每条验收 + 每条里程碑 + 各自的勾选态）。
+ *
+ * ★ 为什么要有它：{@link reduceAcceptanceChecks} 只覆盖「有 accept 记录」的条目；
+ *   面板与 goal_complete 需要**每一条**验收、**每一个**里程碑都在场
+ *   （没标过就是未完成 —— 少一条就等于把「还差什么」说漏了）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {any} [acceptance] 当前契约的 acceptance（旧式字符串数组 / 两层对象数组都吃）。
+ * @returns {{items: Array<{index: number, title: string, checked: boolean, milestones: Array<{id: string, title: string, checked: boolean, evidence: string, exitCode: number}>}>, done: number, total: number, milestoneDone: number, milestoneTotal: number}}
+ */
+export function reduceAcceptanceState(entries, acceptance = null) {
+    const items = acceptanceItems(acceptance);
+    const checks = reduceAcceptanceChecks(entries, acceptance);
+    const list = items.map((item, index) => {
+        const found = checks.get(index);
+        const itemChecked = found?.checked === true;
+        return {
+            index: index + 1,
+            title: item.title,
+            checked: itemChecked,
+            milestones: item.milestones.map((one) => {
+                const hit = (found?.milestones ?? []).find((m) => m.id === one.id);
+                return {
+                    id: one.id,
+                    title: one.title,
+                    checked: itemChecked || hit?.checked === true,
+                    evidence: hit?.evidence ?? '',
+                    exitCode: hit?.exitCode ?? -1,
+                };
+            }),
+        };
+    });
+    return {
+        items: list,
+        done: list.filter((one) => one.checked).length,
+        total: list.length,
+        milestoneDone: list.reduce((sum, one) => sum + one.milestones.filter((m) => m.checked).length, 0),
+        milestoneTotal: list.reduce((sum, one) => sum + one.milestones.length, 0),
+    };
 }
 
 /**
@@ -537,7 +657,13 @@ export function normalizeContract(input, base = null) {
         objective,
         allow: listOf(input.allow, source.allow),
         deny: listOf(input.deny, source.deny),
-        acceptance: listOf(input.acceptance, source.acceptance),
+        // ★★ t83：验收升级成「验收条目 + 其下里程碑」两层。
+        //   写侧**两种形状都收**：旧式字符串数组、新式 {title, milestones} 对象数组；
+        //   统一成内部形状（每条都是 `{title, milestones}`）。
+        //   ★ 基线（source）可能来自**旧账本**（string[]）→ 先用容错的读侧口径摊平再规范化。
+        acceptance: normalizeAcceptanceItems(
+            input.acceptance === undefined ? acceptanceItems(source.acceptance) : input.acceptance,
+        ),
     };
 }
 
@@ -555,6 +681,31 @@ export function contractIsEmpty(contract) {
 }
 
 /**
+ * 两段的「值算不算一样」——**验收段按两层摊平后**再比。
+ *
+ * ★ 为什么验收要单独比：磁盘上的旧账本里，acceptance 还是 `string[]`；
+ *   新契约里是 `{title, milestones}` 对象数组。直接比 JSON 会把
+ *   「旧形状 → 新形状」误判成「验收条件变了」（于是空修订闸误报、面板误报改动）。
+ *   摊平成同一种条目再比，两种形状比的就是同一件事。
+ *
+ * @param {string} field 契约段名。
+ * @param {any} before 变更前的值。
+ * @param {any} after 变更后的值。
+ * @returns {boolean}
+ */
+function sameContractField(field, before, after) {
+    if (field !== 'acceptance') {
+        return JSON.stringify(before ?? null) === JSON.stringify(after ?? null);
+    }
+    const beforeList = Array.isArray(before) ? before : null;
+    const afterList = Array.isArray(after) ? after : null;
+    if (beforeList === null || afterList === null) {
+        return JSON.stringify(before ?? null) === JSON.stringify(after ?? null);
+    }
+    return JSON.stringify(acceptanceItems(beforeList)) === JSON.stringify(acceptanceItems(afterList));
+}
+
+/**
  * 两个契约的差异（只列真正变了的段）。
  * @param {Contract|null} from
  * @param {Contract|null} to
@@ -565,7 +716,7 @@ export function diffContracts(from, to) {
     for (const field of CONTRACT_FIELDS) {
         const before = from?.[field];
         const after = to?.[field];
-        if (JSON.stringify(before ?? null) === JSON.stringify(after ?? null)) continue;
+        if (sameContractField(field, before, after)) continue;
         out[field] = { from: before ?? null, to: after ?? null };
     }
     return out;
@@ -635,6 +786,9 @@ function freezeEntry(entry, goalId) {
     // ★ 验收勾选载荷（kind='accept'）。和 debt 一样**逐项严查**——
     //   白名单外的字段一律不进账本；index 不合法就整条丢掉（宁可少一条，不许造一条假的勾选）。
     const accept = normalizeAcceptPayload(entry.accept);
+    // ★ t84：目标卡与新想法队列的载荷（同样**逐项严查**：形状不对就不建字段）。
+    const card = normalizeCardPayload(entry.card);
+    const queue = normalizeQueuePayload(entry.queue);
     // ★★★ t75：**按 kind 放行声明过的额外字段**（唯一真相见文件末尾的 LEDGER_KIND_EXTRA_FIELDS）。
     //   以前归一化的字段清单是写死的：写入端带了 intent/outcome 之类，读回来全是 undefined ——
     //   「返回 ok、账本多一条、但内容全空」，比直接报错更难发现（本文件 471/661 行记着同一个坑）。
@@ -669,6 +823,8 @@ function freezeEntry(entry, goalId) {
         ...(missingCard ? { missingCard: true } : {}),
         ...(debt === null ? {} : { debt }),
         ...(accept === null ? {} : { accept }),
+        ...(card === null ? {} : { card }),
+        ...(queue === null ? {} : { queue }),
         ...(capture === null ? {} : { capture }),
         // ★ 2026-11-07：**动作轨迹**的两个字段（只在 kind='action' 上有）。
         //   加它们的时候又踩了本文件 471 行记着的那个坑 —— 字段清单写死，
@@ -701,13 +857,97 @@ export function normalizeAcceptPayload(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
     const index = Number(input.index);
     if (!Number.isFinite(index) || index < 0) return null;
+    // ★★ t83：里程碑级勾选是**可选**的 —— 不给就只勾整条验收，
+    //   载荷形状与从前**逐字节相同**（老记录原样兼容，不多建字段）。
+    const milestone = typeof input.milestone === 'string' ? input.milestone.trim() : '';
+    const milestoneText = typeof input.milestoneText === 'string' ? input.milestoneText : '';
     return Object.freeze({
         index: Math.floor(index),
         checked: input.checked === true,
         text: typeof input.text === 'string' ? input.text : '',
         evidence: typeof input.evidence === 'string' ? input.evidence : '',
         exitCode: Number.isFinite(Number(input.exitCode)) ? Number(input.exitCode) : -1,
+        ...(milestone === '' ? {} : { milestone }),
+        ...(milestoneText === '' ? {} : { milestoneText }),
     });
+}
+
+/**
+ * 把「目标卡」载荷规整成能进账本的形状（**逐项严查**）。
+ *
+ * ★ objective 只是**抄**进来的（调用方从契约取）—— 这里不做任何加工，
+ *   更**没有**从模型输出取 objective 的路径（模型输出碰不到这张卡的目标）。
+ *
+ * @param {any} input 原始载荷。
+ * @returns {{objective: string, doing: string[], done: string[], next: string, quote: string, hint: string, near: string, conf: number, notes: any[], at: number}|null}
+ */
+export function normalizeCardPayload(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const list = (value) => (Array.isArray(value)
+        ? value.map((one) => String(one ?? '')).filter((one) => one !== '')
+        : []);
+    const conf = Number(input.conf);
+    const notes = Array.isArray(input.notes)
+        ? Object.freeze(input.notes
+            .filter((note) => note && typeof note === 'object' && !Array.isArray(note))
+            .map((note) => Object.freeze({
+                near: typeof note.near === 'string' ? note.near : '',
+                title: typeof note.title === 'string' ? note.title : '',
+                text: typeof note.text === 'string' ? note.text : '',
+                at: Number.isFinite(Number(note.at)) ? Number(note.at) : 0,
+            })))
+        : Object.freeze([]);
+    return Object.freeze({
+        objective: typeof input.objective === 'string' ? input.objective : '',
+        doing: Object.freeze(list(input.doing)),
+        done: Object.freeze(list(input.done)),
+        next: typeof input.next === 'string' ? input.next : '',
+        quote: typeof input.quote === 'string' ? input.quote : '',
+        hint: typeof input.hint === 'string' ? input.hint : '',
+        near: typeof input.near === 'string' ? input.near : '',
+        conf: Number.isFinite(conf) ? Math.min(1, Math.max(0, conf)) : 0,
+        notes,
+        at: Number.isFinite(Number(input.at)) ? Number(input.at) : 0,
+    });
+}
+
+/**
+ * 把「新想法队列」载荷规整成能进账本的形状（逐项严查，形状不对就丢）。
+ *
+ * @param {any} input 原始载荷。
+ * @returns {object|null}
+ */
+export function normalizeQueuePayload(input) {
+    return normalizeQueueEntry(input);
+}
+
+/**
+ * 归约「**当前**目标卡」（最后一条 card 条目说了算 —— 同 accept 的口径）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {object|null} 卡片载荷（没有就 null）。
+ */
+export function reduceGoalCard(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const entry = list[i];
+        if (!entry || typeof entry !== 'object') continue;
+        if (entry.kind !== 'card') continue;
+        const payload = normalizeCardPayload(entry.card);
+        if (payload === null) continue;
+        return payload;
+    }
+    return null;
+}
+
+/**
+ * 归约「**当前**新想法队列」（按 id 取最后一条的状态）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {any[]} 队列条目（done / dropped 的不再显示）。
+ */
+export function reduceGoalQueue(entries) {
+    return reduceQueueEntries(entries);
 }
 
 /**
@@ -1431,7 +1671,12 @@ export function createLedger(port, { logger = console } = {}) {
         for (let index = owned.length - 1; index >= 0; index -= 1) {
             const entry = owned[index];
             if (entry?.kind === 'declare' || entry?.kind === 'amend') {
-                return entry.to ?? null;
+                const contract = entry.to ?? null;
+                if (!contract || typeof contract !== 'object') return contract;
+                // ★★ t83：旧账本里的 acceptance 还是 string[] —— 读的时候摊平成两层形状，
+                //   **磁盘上的原文一个字都不改**（只读兼容，不迁移）。
+                //   新账本本来就是两层形状，摊平是恒等的（幂等）。
+                return { ...contract, acceptance: acceptanceItems(contract.acceptance) };
             }
         }
         return null;
@@ -1951,12 +2196,20 @@ export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     'downgrade-pending': Object.freeze(['evidence']),
     // ★★★ t78：ack 变成「可被事后推翻的断言」——记下当场契约指纹与当期 round intent。
     ack: Object.freeze(['contractFingerprint', 'roundIntent', 'stalenessWarned']),
+    // ★★ 目标路由闸（goal-route-gate）：一次路由决定的**细节**。
+    //   action   —— 选了什么（append / queue / skip）
+    //   quote    —— 被处理的那句**用户原话**（逐字；跳过也要留痕 → 可审计）
+    //   appendText —— append 时追加到目标末尾的那段文字
+    //   hint / near / conf —— 模型当时的抽取结果（为什么挂不上）
+    route: Object.freeze(['action', 'quote', 'appendText', 'hint', 'near', 'conf']),
 });
 
 /** 契约的稳定文本（只取 objective + acceptance，**不含时间戳/修订号/随机量**）。 */
 const contractStableText = (contract) => JSON.stringify({
     objective: String(contract?.objective ?? ''),
-    acceptance: (Array.isArray(contract?.acceptance) ? contract.acceptance : []).map((item) => String(item ?? '')),
+    // ★★ t83：验收按**两层摊平后**比 —— 里程碑增删要能改掉指纹
+    //   （不然「改了里程碑但指纹没变」→「契约没变」的提醒就漏了）。
+    acceptance: acceptanceItems(contract?.acceptance),
 });
 
 /**

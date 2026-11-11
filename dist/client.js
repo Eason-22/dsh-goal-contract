@@ -1,4 +1,4 @@
-/* source-sha256: fa9a78e5b820a56f */
+/* source-sha256: a89be23195447347 */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -508,7 +508,7 @@ window.__ModuleLoader__.load({
      * 把契约状态整理成「渲染行」。
      *
      * @param {{contract?: object|null, revision?: number}} state
-     * @returns {{hasContract: boolean, revision: number, objective: string, allow: string[], deny: string[], acceptance: string[], rows: Array<{label: string, value: string, items?: string[]}>}}
+     * @returns {{hasContract: boolean, revision: number, objective: string, allow: string[], deny: string[], acceptance: string[], acceptanceItems: Array<{title: string, milestones: Array<object>}>, rows: Array<{label: string, value: string, items?: string[]}>}}
      */
     function formatContractView(state) {
         const source = isPlainObject(state) ? state : {};
@@ -518,7 +518,11 @@ window.__ModuleLoader__.load({
         const objective = typeof contract?.objective === 'string' ? contract.objective : '';
         const allow = list(contract?.allow);
         const deny = list(contract?.deny);
-        const acceptance = list(contract?.acceptance);
+        // ★★ t83：验收可能是旧式字符串数组，也可能是「条目 + 里程碑」两层 ——
+        //   统一摊平：`acceptance` 给**标题**（老视图一个字没变），
+        //   `acceptanceItems` 给**两层**（渲染里程碑用）。
+        const acceptanceEntries = acceptanceItems(contract?.acceptance);
+        const acceptance = acceptanceEntries.map((item) => safeText(item.title));
         const hasContract = Boolean(contract) && (objective.trim() !== '' || allow.length > 0 || deny.length > 0 || acceptance.length > 0);
         // ★ 契约保鲜（第⑦条）：用户发过话但还没对账 → 契约可能过期，面板要亮红。
         //   判据来自 state.contractStale（宿主侧从账本推导，不是客户端猜的）。
@@ -531,6 +535,7 @@ window.__ModuleLoader__.load({
             allow,
             deny,
             acceptance,
+            acceptanceItems: acceptanceEntries,
             rows: [
                 ...(stale ? [{ label: '⚠ 契约待对账', value: '用户发过话，但还没 amend 或 ack —— 契约可能已经过时' }] : []),
                 { label: '目标', value: objective },
@@ -540,6 +545,78 @@ window.__ModuleLoader__.load({
                 { label: '验收', value: '', items: acceptance },
             ],
         };
+    }
+
+    /**
+     * 时刻 → `HH:MM`（目标卡上的「自动生成于」用；坏值 → 「—」）。
+     *
+     * @param {number} at epoch 毫秒。
+     * @returns {string}
+     */
+    function formatCardTime(at) {
+        const stamp = Number(at);
+        if (!Number.isFinite(stamp) || stamp <= 0) return '—';
+        const date = new Date(stamp);
+        const pad = (value) => String(value).padStart(2, '0');
+        return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    }
+
+    /**
+     * 把账本里的目标卡整理成面板能直接用的形状（**逐项严查**：形状不对就当没有卡）。
+     *
+     * ★ 卡片四栏：**objective / doing / done / next** —— 全部由服务端（代码）算的，
+     *   模型只提供了 quote / hint / near / conf 四个字段（那句原话、它的解释、
+     *   它靠近哪一条、有多确定）。objective **不是**模型给的（那是契约里的目标）。
+     *
+     * @param {any} card 账本里的卡片载荷。
+     * @returns {object|null}
+     */
+    function formatGoalCard(card) {
+        if (!isPlainObject(card)) return null;
+        const list = (value) => (Array.isArray(value) ? value.map((one) => safeText(one)) : []);
+        return {
+            objective: safeText(card.objective),
+            doing: list(card.doing),
+            done: list(card.done),
+            next: safeText(card.next),
+            quote: safeText(card.quote),
+            hint: safeText(card.hint),
+            near: safeText(card.near),
+            conf: Number.isFinite(Number(card.conf)) ? Number(card.conf) : 0,
+            notes: (Array.isArray(card.notes) ? card.notes : [])
+                .filter((note) => isPlainObject(note))
+                .map((note) => ({
+                    near: safeText(note.near),
+                    title: safeText(note.title),
+                    text: safeText(note.text),
+                })),
+            at: Number.isFinite(Number(card.at)) ? Number(card.at) : 0,
+            atText: formatCardTime(card.at),
+        };
+    }
+
+    /**
+     * 把新想法队列整理成面板能直接用的形状（**只读**：本任务不加写接口）。
+     *
+     * @param {any} queue 队列条目数组。
+     * @returns {Array<object>}
+     */
+    function formatIdeaQueue(queue) {
+        const list = Array.isArray(queue) ? queue : [];
+        return list
+            .filter((item) => isPlainObject(item))
+            .map((item) => ({
+                id: safeText(item.id),
+                text: safeText(item.text),
+                // ★ t84 review：用户原话也带出来（队列里显示的应该是用户自己说的话）。
+                quote: safeText(item.quote),
+                hint: safeText(item.hint),
+                near: safeText(item.near),
+                conf: Number.isFinite(Number(item.conf)) ? Number(item.conf) : 0,
+                status: safeText(item.status),
+                source: safeText(item.source),
+                at: Number.isFinite(Number(item.at)) ? Number(item.at) : 0,
+            }));
     }
 
     /**
@@ -558,8 +635,12 @@ window.__ModuleLoader__.load({
             parts.push(`目标：${safeText(from.objective) || '(空)'} → ${safeText(to.objective) || '(空)'}`);
         }
         for (const field of ['allow', 'deny', 'acceptance']) {
-            const before = Array.isArray(from[field]) ? from[field].map((item) => safeText(item)) : [];
-            const after = Array.isArray(to[field]) ? to[field].map((item) => safeText(item)) : [];
+            // ★★ t83：验收按**标题**比（两种形状比的是同一件事；直接比会把对象拼成 [object Object]）。
+            const pick = (value) => (field === 'acceptance'
+                ? acceptanceItems(value).map((item) => safeText(item.title))
+                : (Array.isArray(value) ? value.map((item) => safeText(item)) : []));
+            const before = pick(from[field]);
+            const after = pick(to[field]);
             const added = after.filter((item) => !before.includes(item));
             const removed = before.filter((item) => !after.includes(item));
             if (added.length > 0) parts.push(`${field} +${added.join('、')}`);
@@ -707,6 +788,10 @@ window.__ModuleLoader__.load({
         //   拒绝记录是**事后核查**用的（谁在哪一轮想改目标、被哪条规则拒了），
         //   不是「目标变更」本身，所以进账本但**不进变更台账列表**。
         'deny',
+        // ★★ t84：目标卡与新想法队列**不是目标变更** —— 它们各有自己的展示区，
+        //   不进变更台账列表（台账只记目标）。
+        'card',
+        'queue',
     ]));
 
     /**
@@ -1260,6 +1345,42 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 把任意形状的 acceptance 摊平成「验收条目 + 其下里程碑」两层（**读侧口径**）。
+     *
+     * ★ 为什么客户端要自己摊平一份：服务端给的契约可能是**旧账本**（`string[]`），
+     *   也可能是**新契约**（`{title, milestones}` 对象数组）—— 两种都得读得出来。
+     *   ★ 口径与服务端 rules.js 的同名函数**逐字一致**（客户端不能 import 服务端模块：
+     *     产物是浏览器里的普通脚本，不许有模块语法）。
+     *
+     * @param {any} acceptance 契约里的 acceptance（两种形状都吃）。
+     * @returns {Array<{title: string, milestones: Array<{id: string, title: string, evidence: string, done: boolean, doneAt: number}>}>}
+     */
+    function acceptanceItems(acceptance) {
+        if (!Array.isArray(acceptance)) return [];
+        return acceptance.map((raw) => {
+            if (typeof raw === 'string') return { title: raw, milestones: [] };
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                return { title: String(raw ?? ''), milestones: [] };
+            }
+            const title = typeof raw.title === 'string' ? raw.title : '';
+            const list = Array.isArray(raw.milestones) ? raw.milestones : [];
+            const milestones = list.map((one, index) => {
+                const id = typeof one?.id === 'string' && one.id.trim() !== ''
+                    ? one.id.trim()
+                    : `m${index + 1}`;
+                return {
+                    id,
+                    title: typeof one?.title === 'string' && one.title.trim() !== '' ? one.title.trim() : id,
+                    evidence: typeof one?.evidence === 'string' ? one.evidence : '',
+                    done: one?.done === true,
+                    doneAt: Number.isFinite(Number(one?.doneAt)) ? Number(one.doneAt) : 0,
+                };
+            });
+            return { title, milestones };
+        });
+    }
+
+    /**
      * 归约「验收条件」的勾选态（**append-only**：最后一条 `accept` 记录说了算）。
      *
      * ★ 客户端自己归约一遍：账本条目本来就在状态里，不必等服务端再算一次。
@@ -1268,13 +1389,19 @@ window.__ModuleLoader__.load({
      *   原来只按 index 匹配 → amend 换掉文本后，旧 ✅ 会按序号长到新条目上。
      *   现在必须 `accept.text` 与当前验收条件逐字一致才算；空 text 也**不认**。
      *
+     * ★★ t83：验收是「条目 + 里程碑」两层 —— 这里额外归约**里程碑级**的勾选态
+     *   （里程碑的**身份是 id**：序号会随插入位移，标题会被改写）。
+     *
      * @param {any[]} entries 账本条目（时间正序）。
-     * @param {string[]} [acceptance] 当前契约的验收条件原文（按下标对齐）。
-     * @returns {Map<number, {checked: boolean, text: string}>}
+     * @param {any} [acceptance] 当前契约的验收条件（旧式字符串数组 / 两层对象数组都吃）。
+     * @returns {Map<number, {checked: boolean, text: string, milestones: Array<{id: string, title: string, checked: boolean, evidence: string}>}>}
      */
     function reduceAcceptanceChecks(entries, acceptance = null) {
-        const current = Array.isArray(acceptance) ? acceptance.map((line) => String(line)) : null;
+        const items = acceptanceItems(acceptance);
+        const current = acceptance === null ? null : items.map((item) => item.title);
         const result = new Map();
+        // ★ 里程碑级勾选态：条目序号 → 里程碑 id → 状态。
+        const milestoneChecks = new Map();
         for (const entry of Array.isArray(entries) ? entries : []) {
             if (!entry || typeof entry !== 'object') continue;
             if (entry.kind !== 'accept') continue;
@@ -1287,7 +1414,35 @@ window.__ModuleLoader__.load({
                 if (text === '') continue;
                 if ((current[index] ?? null) !== text) continue;
             }
-            result.set(index, { checked: info.checked === true, text });
+            // ★★ t83：里程碑级记录（带 milestone id）**不点亮整条验收**。
+            const milestoneId = String(info.milestone ?? '').trim();
+            if (milestoneId === '') {
+                result.set(index, { checked: info.checked === true, text });
+                continue;
+            }
+            if (!result.has(index)) result.set(index, { checked: false, text });
+            if (current === null) continue;
+            const hit = (items[index]?.milestones ?? []).find((one) => one.id === milestoneId);
+            if (!hit) continue;
+            const bucket = milestoneChecks.get(index) ?? new Map();
+            bucket.set(milestoneId, {
+                checked: info.checked === true,
+                evidence: typeof info.evidence === 'string' ? info.evidence : '',
+            });
+            milestoneChecks.set(index, bucket);
+        }
+        // 里程碑状态挂回每个条目（**条目勾上了 → 它的里程碑全算完成**）。
+        for (const [index, value] of result) {
+            const own = milestoneChecks.get(index);
+            value.milestones = (items[index]?.milestones ?? []).map((one) => {
+                const found = own?.get(one.id);
+                return {
+                    id: one.id,
+                    title: one.title,
+                    checked: value.checked === true || found?.checked === true,
+                    evidence: found?.evidence ?? '',
+                };
+            });
         }
         return result;
     }
@@ -6137,18 +6292,25 @@ window.__ModuleLoader__.load({
             // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
             const renderPanel = (props, sessionId, state, failure) => {
                 const contractView = formatContractView(state ?? {});
+                // ★★ t84：自动目标卡 + 新想法队列（**只读展示**：本任务不加写接口）。
+                const goalCard = formatGoalCard(state?.card);
+                const ideaQueue = formatIdeaQueue(state?.queue);
                 // ★ 「已完成的目标」：按目标分组（默认折叠，展开才看细节）。
                 const completedGoalGroups = buildCompletedGoals(state?.entries ?? []);
                 // ★ 验收条件的勾选态（append-only：最后一条 accept 记录说了算）。
                 //   ★ 2026-11-09 P0-3a：先捞「当前验收项文本」，再归约 ——
                 //     归约必须拿到当前文本才能做比对，否则 amend 后旧 ✅ 会按序号长到新条目上。
-                const acceptanceItems = (() => {
-                    const row = (contractView.rows ?? []).find((item) => item?.label === '验收');
-                    return Array.isArray(row?.items) ? row.items : [];
-                })();
-                const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? [], acceptanceItems);
-                const acceptanceDone = acceptanceItems
-                    .filter((_, index) => acceptanceChecks.get(index)?.checked === true).length;
+                // ★★ t83：验收是「条目 + 里程碑」两层 —— 渲染用两层视图（标题行 + 子里程碑）。
+                const acceptanceEntries = Array.isArray(contractView.acceptanceItems) ? contractView.acceptanceItems : [];
+                const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? [], acceptanceEntries);
+                // ★ 一条验收算「已完成」：整条被勾上了，**或者**它下面的里程碑全做完了。
+                const isAcceptanceDone = (index) => {
+                    const found = acceptanceChecks.get(index);
+                    if (found?.checked === true) return true;
+                    const milestones = found?.milestones ?? [];
+                    return milestones.length > 0 && milestones.every((one) => one.checked === true);
+                };
+                const acceptanceDone = acceptanceEntries.filter((_, index) => isAcceptanceDone(index)).length;
                 /**
                  * 勾上 / 取消勾一个验收条件（**只往账本追加一条记录**，绝不改历史）。
                  *
@@ -6166,12 +6328,20 @@ window.__ModuleLoader__.load({
                  * @param {boolean} checked 勾没勾。
                  * @returns {Promise<void>}
                  */
-                const toggleAcceptance = async (index, text, checked) => {
+                const toggleAcceptance = async (index, text, checked, milestoneId = '') => {
                     try {
                         const response = await fetch(STATE_ROUTE_PATH, {
                             method: 'POST',
                             headers: { 'content-type': 'application/json' },
-                            body: JSON.stringify({ op: 'acceptance', sessionId, index, text, checked }),
+                            body: JSON.stringify({
+                                op: 'acceptance',
+                                sessionId,
+                                index,
+                                text,
+                                checked,
+                                // ★★ t83：勾**某一个里程碑**时带上它的 id（服务端按契约核对）。
+                                ...(milestoneId === '' ? {} : { milestone: milestoneId }),
+                            }),
                         });
                         const data = await response.json();
                         if (!response.ok || data?.ok !== true) {
@@ -6394,26 +6564,66 @@ window.__ModuleLoader__.load({
                                     'data-role': 'acceptance-list',
                                     style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
                                 },
-                                    row.items.map((item, index) => {
-                                        const checked = acceptanceChecks.get(index)?.checked === true;
-                                        return h('label', {
+                                    acceptanceEntries.map((entry, index) => {
+                                        const found = acceptanceChecks.get(index);
+                                        const checked = found?.checked === true;
+                                        const milestones = Array.isArray(entry?.milestones) ? entry.milestones : [];
+                                        return h('div', {
                                             key: `acc-${index}`,
                                             'data-role': 'acceptance-item',
-                                            style: { display: 'flex', gap: '6px', alignItems: 'flex-start', cursor: 'pointer' },
+                                            style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
                                         },
+                                            h('label', {
+                                                'data-role': 'acceptance-item-row',
+                                                style: { display: 'flex', gap: '6px', alignItems: 'flex-start', cursor: 'pointer' },
+                                            },
                                             h('input', {
                                                 type: 'checkbox',
                                                 checked,
                                                 'data-role': 'acceptance-check',
-                                                'aria-label': `验收条件：${item}`,
-                                                onChange: () => { void toggleAcceptance(index, item, !checked); },
+                                                'aria-label': `验收条件：${entry.title}`,
+                                                onChange: () => { void toggleAcceptance(index, entry.title, !checked); },
                                             }),
                                             h('span', {
                                                 'data-role': 'acceptance-item-text',
                                                 style: checked
                                                     ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
                                                     : undefined,
-                                            }, item));
+                                            }, entry.title)),
+                                            // ★★ t83：**里程碑子项**（两层渲染 —— 条目下面挂着它的里程碑）。
+                                            milestones.length > 0
+                                                ? h('div', {
+                                                    'data-role': 'acceptance-milestones',
+                                                    style: {
+                                                        display: 'flex',
+                                                        flexDirection: 'column',
+                                                        gap: '2px',
+                                                        paddingLeft: '18px',
+                                                        minWidth: '0',
+                                                    },
+                                                }, milestones.map((one, mIndex) => {
+                                                    const mChecked = (found?.milestones ?? [])
+                                                        .find((m) => m.id === one.id)?.checked === true;
+                                                    return h('label', {
+                                                        key: `acc-${index}-m-${mIndex}`,
+                                                        'data-role': 'acceptance-milestone',
+                                                        style: { display: 'flex', gap: '6px', alignItems: 'flex-start', cursor: 'pointer' },
+                                                    },
+                                                        h('input', {
+                                                            type: 'checkbox',
+                                                            checked: mChecked,
+                                                            'data-role': 'acceptance-milestone-check',
+                                                            'aria-label': `里程碑：${one.title}`,
+                                                            onChange: () => { void toggleAcceptance(index, entry.title, !mChecked, one.id); },
+                                                        }),
+                                                        h('span', {
+                                                            'data-role': 'acceptance-milestone-text',
+                                                            style: mChecked
+                                                                ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
+                                                                : undefined,
+                                                        }, one.title));
+                                                }))
+                                                : null);
                                     }),
                                     h('div', {
                                         'data-role': 'acceptance-progress',
@@ -6449,6 +6659,64 @@ window.__ModuleLoader__.load({
                                 ? h('div', { style: { marginTop: '4px' } }, `建议目标：${draft.suggestion}`)
                                 : null,
                             h('div', { style: { marginTop: '4px' } }, draft.hint)),
+                    // ── ★★ t84：自动目标卡（**只读**）──────────────────────────────────
+                    //   四栏齐全：objective / doing / done / next，外加「自动生成于 HH:MM」。
+                    //   ★ 模型生成失败时服务端**保留旧卡**，面板显示的仍然是上一张（不是空）。
+                    goalCard === null
+                        ? h('div', { 'data-role': 'goal-card-empty', style: noteStyle },
+                            '还没有自动目标卡（用户发话或一轮结束时自动生成）')
+                        : h('div', {
+                            'data-role': 'goal-card',
+                            style: {
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '4px',
+                                padding: '8px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--dsw-alias-border-l2)',
+                            },
+                        },
+                            h('div', { 'data-role': 'goal-card-objective', style: fieldValueStyle },
+                                goalCard.objective === '' ? '（契约里还没有目标）' : goalCard.objective),
+                            h('div', { 'data-role': 'goal-card-doing', style: noteStyle },
+                                `在做：${goalCard.doing.length > 0 ? goalCard.doing.join('、') : '（没有在做的事）'}`),
+                            h('div', { 'data-role': 'goal-card-done', style: noteStyle },
+                                `已做：${goalCard.done.length > 0 ? goalCard.done.join('、') : '（还没做完什么）'}`),
+                            h('div', { 'data-role': 'goal-card-next', style: noteStyle },
+                                `下一步：${goalCard.next === '' ? '（没有）' : goalCard.next}`),
+                            goalCard.quote === '' && goalCard.hint === ''
+                                ? null
+                                : h('div', { 'data-role': 'goal-card-extract', style: noteStyle },
+                                    `${goalCard.quote === '' ? '' : `原话：${goalCard.quote}`}`
+                                    + `${goalCard.hint === '' ? '' : `｜意思：${goalCard.hint}`}`
+                                    + `${goalCard.near === '' ? '' : `｜靠近：${goalCard.near}`}`
+                                    + `${goalCard.conf > 0 ? `（把握 ${Math.round(goalCard.conf * 100)}%）` : ''}`),
+                            goalCard.notes.length > 0
+                                ? h('div', { 'data-role': 'goal-card-notes', style: noteStyle },
+                                    `挂在验收上的新想法：${goalCard.notes
+                                        .map((note) => `${note.title || note.near}：${note.text}`)
+                                        .join('；')}`)
+                                : null,
+                            h('div', { 'data-role': 'goal-card-at', style: noteStyle },
+                                `自动生成于 ${goalCard.atText}`)),
+                    // ── ★★ t84：新想法队列（**只读**）────────────────────────────────────
+                    h('div', {
+                        'data-role': 'idea-queue',
+                        style: { display: 'flex', flexDirection: 'column', gap: '4px' },
+                    },
+                        h('div', { style: fieldLabelStyle }, '新想法队列'),
+                        ideaQueue.length === 0
+                            ? h('div', { 'data-role': 'idea-queue-empty', style: noteStyle }, '（队列是空的）')
+                            : ideaQueue.map((item) => h('div', {
+                                key: item.id,
+                                'data-role': 'idea-queue-item',
+                                style: noteStyle,
+                            },
+                                // ★ t84 review：队列里显示**用户原话**（模型只给解释）。
+                                `${item.quote !== '' ? `原话：${item.quote}` : (item.text === '' ? '（没抽到文字）' : item.text)}`
+                                + `${item.quote !== '' && item.text !== '' && item.text !== item.quote ? `｜${item.text}` : ''}`
+                                + `${item.near === '' ? '' : `｜靠近：${item.near}`}`
+                                + `（把握 ${Math.round(item.conf * 100)}% · ${item.source === '' ? '未分类' : item.source}）`))),
                     // ★ 已完成时：把**完成时刻与原因**写清楚（这一行是给人看的证据）。
                     goalStatus.state === 'complete'
                         ? h('div', { 'data-role': 'goal-completion', style: noteStyle },

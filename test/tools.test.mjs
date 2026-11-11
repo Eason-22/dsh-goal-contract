@@ -31,6 +31,7 @@ import {
   LEDGER_STATE_KINDS,
   createLedger,
   memoryLedgerPort,
+  reduceAcceptanceChecks,
   reduceGoalState,
 } from '../src/ledger.js';
 import { actionFromExecution, evaluateAction } from '../src/rules.js';
@@ -2368,4 +2369,166 @@ test('★★★ t81 第 21 次 ack 不再重复提醒；amend 后可再提醒一
     for (let i = 0; i < 19; i += 1) await ackTool.execute({ reason: '对应验收第 1 条：新契约对账' }, exec);
     const fresh = await ackTool.execute({ reason: '对应验收第 1 条：新契约第 20 次' }, exec);
     assert.match(String(fresh.message), /这份契约已经连续 20 次对账没有变过/u, '★ 新契约可以再提醒一次');
+});
+
+// ── ★★★ t83：验收升级成「验收条目 + 子里程碑」两层 ─────────────────────────────
+//
+// ★ 这一组的验收口径：
+//   ① 契约的 acceptance 收**两种形状**（旧字符串数组 / 新 {title, milestones}），
+//      同一份账本里两种都读得出来，**磁盘上的旧条目一个字都不改**；
+//   ② goal_accept 能按里程碑勾选；**不带 milestone 时行为与从前完全一致**；
+//   ③ 验收条目下还有未完成里程碑时，goal_complete 拒绝并**逐条列出还差哪几条**。
+
+test('★★★ t83：契约的 acceptance 收两种形状；同一份账本里两种都读得出来', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const amend = definitions.find((d) => d.name === 'goal_amend');
+  const exec = { agent: { session: { id: 's83a' } } };
+
+  // ① 旧形状：字符串数组（老会话一直在用）。
+  const legacy = await declare.execute({
+    objective: '两层验收',
+    acceptance: ['跑通测试', '写文档'],
+  }, exec);
+  assert.equal(legacy.ok, true, `旧形状必须照旧能声明（实际：${legacy.message}）`);
+  const legacyContract = await ledger.read('s83a');
+  assert.deepEqual(legacyContract.acceptance, [
+    { title: '跑通测试', milestones: [] },
+    { title: '写文档', milestones: [] },
+  ], '★ 旧形状读出来是「没有里程碑的验收条目」');
+
+  // ② 新形状：验收条目 + 子里程碑。
+  const layered = await amend.execute({
+    reason: '把验收细化成里程碑',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿' },
+        { id: 'm2', title: '真机跑一遍' },
+      ],
+    }],
+  }, exec);
+  assert.equal(layered.ok, true, `新形状必须能修订（实际：${layered.message}）`);
+  const layeredContract = await ledger.read('s83a');
+  assert.equal(layeredContract.acceptance.length, 1, '★ 新形状只有一条验收');
+  assert.equal(layeredContract.acceptance[0].title, '跑通测试');
+  assert.equal(layeredContract.acceptance[0].milestones.length, 2, '★ 里程碑要读得出来');
+  assert.equal(layeredContract.acceptance[0].milestones[0].id, 'm1');
+  assert.equal(layeredContract.acceptance[0].milestones[1].title, '真机跑一遍');
+
+  // ③ **旧版本写的账本**（acceptance 还是 string[]）：同一份账本里两种都能读出来。
+  await ledger.append({
+    goalId: 's83b', revision: 1, at: Date.now(), kind: 'declare', from: null,
+    to: { objective: '老账本', allow: [], deny: [], acceptance: ['老条目'] },
+    reason: '旧版本声明', by: 'model',
+  });
+  const oldEntries = await ledger.history('s83b');
+  assert.deepEqual(oldEntries[0].to.acceptance, ['老条目'], '★★ 磁盘上的旧条目一个字都不许改（不迁移）');
+  assert.deepEqual(
+    (await ledger.read('s83b')).acceptance,
+    [{ title: '老条目', milestones: [] }],
+    '★★ 旧账本（string[]）也读得出来 —— 摊平成两层形状',
+  );
+  // 同一份账本里两种形状都有：s83b 是旧的字符串形状，s83a 是新的两层形状。
+  assert.equal((await ledger.read('s83a')).acceptance[0].milestones.length, 2, '★ 新账本读的是两层形状');
+});
+
+test('★★★ t83：goal_accept 能按里程碑勾选；不带 milestone 时行为与从前完全一致', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    // 证据命令：注入一个恒成功的执行器（不真的起子进程）。
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
+  });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const accept = definitions.find((d) => d.name === 'goal_accept');
+  const exec = { agent: { session: { id: 's83c' } } };
+  await declare.execute({
+    objective: '按里程碑验收',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [{ id: 'm1', title: '单测全绿' }, { id: 'm2', title: '真机跑一遍' }],
+    }],
+  }, exec);
+
+  // ① 勾**其中一个**里程碑（按 id）。
+  const one = await accept.execute({ index: 1, milestone: 'm1', evidence: 'node --test' }, exec);
+  assert.equal(one.ok, true, `按里程碑勾必须成功（实际：${one.message}）`);
+  const entries = await ledger.history('s83c');
+  const acceptEntry = entries.find((entry) => entry.kind === 'accept');
+  assert.equal(acceptEntry.accept.milestone, 'm1', '★★ 账本里要记清楚勾的是哪一个里程碑');
+  assert.equal(acceptEntry.accept.index, 0);
+  assert.equal(acceptEntry.accept.text, '跑通测试', '★★ 条目原文照旧写进去（读侧按文本匹配）');
+
+  // ② 里程碑级勾选**不点亮整条验收**（否则「勾了第 1 个」会变成「整条都好了」）。
+  const checks = reduceAcceptanceChecks(entries, (await ledger.read('s83c')).acceptance);
+  assert.equal(checks.get(0)?.checked, false, '★ 只勾了一个里程碑 → 整条验收不算完成');
+  assert.equal(checks.get(0)?.milestones?.[0]?.checked, true, '★ 那个里程碑算完成');
+  assert.equal(checks.get(0)?.milestones?.[1]?.checked, false, '★ 另一个还没做');
+
+  // ③ 不带 milestone → **行为与从前完全一致**（载荷里连 milestone 字段都不建）。
+  const whole = await accept.execute({ index: 1, evidence: 'node --test' }, exec);
+  assert.equal(whole.ok, true, `整条验收照旧能标（实际：${whole.message}）`);
+  const entries2 = await ledger.history('s83c');
+  const last = entries2[entries2.length - 1];
+  assert.equal(last.accept.milestone, undefined, '★★ 不带 milestone 时载荷与从前逐字节一致');
+  assert.equal(last.accept.text, '跑通测试');
+  const checks2 = reduceAcceptanceChecks(entries2, (await ledger.read('s83c')).acceptance);
+  assert.equal(checks2.get(0)?.checked, true, '★ 整条被勾上了');
+  assert.equal(checks2.get(0)?.milestones?.[0]?.checked, true, '★ 勾整条 → 它的里程碑全算完成');
+
+  // ④ 里程碑不存在 → 拒绝并说清有哪些可选。
+  const bad = await accept.execute({ index: 1, milestone: 'm9', evidence: 'node --test' }, exec);
+  assert.equal(bad.ok, false, '★ 找不到的里程碑必须拒绝');
+  assert.match(String(bad.message), /找不到里程碑/u, '★ 拒绝文案要说清是「找不到」');
+  assert.match(String(bad.message), /m1/u, '★ 要列出可选的里程碑');
+});
+
+test('★★★ t83：验收条目下还有未完成里程碑时，goal_complete 拒绝并逐条列出还差哪几条', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
+  });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const accept = definitions.find((d) => d.name === 'goal_accept');
+  const complete = definitions.find((d) => d.name === 'goal_complete');
+  const exec = { agent: { session: { id: 's83d' } } };
+  await declare.execute({
+    objective: '收尾前要验收',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [{ id: 'm1', title: '单测全绿' }, { id: 'm2', title: '真机跑一遍' }],
+    }],
+  }, exec);
+
+  await accept.execute({ index: 1, milestone: 'm1', evidence: 'node --test' }, exec);
+  const blocked = await complete.execute({ reason: '做完了可以收尾了吧' }, exec);
+  assert.equal(blocked.ok, false, '★★ 验收没过不许宣布完成');
+  assert.match(String(blocked.message), /验收还没做完/u, '★ 拒绝文案要说清是「验收没过」');
+  assert.match(String(blocked.message), /m2/u, '★★ 要逐条说出还差哪几个（id）');
+  assert.match(String(blocked.message), /真机跑一遍/u, '★★ 里程碑标题也要说清');
+  assert.equal(blocked.pendingMilestones?.length, 1, '★ 结构化差额也要给出来');
+  assert.equal(blocked.pendingMilestones?.[0]?.id, 'm2');
+  const history = await ledger.history('s83d');
+  assert.equal(history.some((entry) => entry.kind === 'complete'), false, '★★ 拒绝不许写完成记录');
+
+  // 全做完了 → 放行。
+  await accept.execute({ index: 1, milestone: 'm2', evidence: 'node --test' }, exec);
+  const done = await complete.execute({ reason: '验收全做完了，可以收尾', }, exec);
+  assert.equal(done.ok, true, `验收做完必须能收尾（实际：${done.message}）`);
+});
+
+test('★★★ t83：旧式验收条（没有里程碑）**不拦**收尾 —— 老会话不许突然关不掉', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const complete = definitions.find((d) => d.name === 'goal_complete');
+  const exec = { agent: { session: { id: 's83e' } } };
+  await declare.execute({ objective: '老会话收尾', acceptance: ['跑通测试'] }, exec);
+  const done = await complete.execute({ reason: '老会话照旧能收尾' }, exec);
+  assert.equal(done.ok, true, `旧式验收条不该拦收尾（实际：${done.message}）`);
 });

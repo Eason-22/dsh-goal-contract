@@ -48,6 +48,11 @@ import {
     normalizeContract,
     resolveService,
     reduceAcceptanceChecks,
+    // ★★ t83：验收「条目 + 里程碑」两层的口径（读侧摊平 / 按里程碑找）。
+    acceptanceItems,
+    acceptanceTitles,
+    findMilestone,
+    reduceAcceptanceState,
     contractFingerprint,
     isLazyAckReason,
     ackFingerprintTrail,
@@ -84,7 +89,14 @@ numberHistoryEntries,
 phaseChangeRecord,
 phaseOfEntries,
     isDocExemptPath,
+    // ★★ 目标路由闸（goal-route-gate）：三个动作的白名单 + **闸与出口共用的会话 id 取法**。
+    ROUTE_ACTIONS,
+    sessionIdFrom,
 } from './rules.js';
+// ★★ 目标路由闸：queue 动作要写一条**形状完全一致**的队列条目
+    //   （和 t84 自动路由进队列用的是同一套规整函数 —— 两套形状迟早漂）。
+    //   ★ queueStatusAfterRoute：三选一之后队列条目的状态该跟着走（R5）。
+    import { makeQueueId, normalizeQueueEntry, queueStatusAfterRoute, reduceQueueEntries, updateQueueEntry } from './queue.js';
 
 export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool };
 
@@ -113,6 +125,9 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_board_claim',
     // ★★★ t72：一轮一条结构化记录（intent + outcome，供后续按**声明的意图**判定卡住）。
     'goal_round',
+    // ★★ 目标路由闸：挂不上任何验收条的**用户发言**，模型必须三选一
+    //   （append 只追加 / queue 排队 / skip 须写理由）。
+    'goal_route',
 ]);
 
 /**
@@ -330,6 +345,50 @@ const ROUND_TOOL_OUTPUT = {
             text: `第 ${Number(value?.round ?? 0)} 轮已记账：${String(value?.intent ?? '')} → ${String(value?.outcome ?? '')}${flags}${tail}`,
         }];
     },
+};
+
+/**
+ * 验收条件（`acceptance`）的**输入契约**：两种形状都收。
+ *
+ * ★ 为什么是 `oneOf`：契约的验收从「字符串数组」升级成「验收条目 + 其下里程碑」两层，
+ *   而**旧账本 / 老会话**还在用字符串数组 —— 两种都得能声明。
+ *   ★ 宿主的 schema 关键字子集里**有 oneOf**（见本文件头部：type / oneOf / properties /
+ *     required / additionalProperties / items / enum / const），所以这里写得下。
+ */
+const ACCEPTANCE_SCHEMA = {
+    type: 'array',
+    items: {
+        oneOf: [
+            { type: 'string' },
+            {
+                type: 'object',
+                properties: {
+                    title: { type: 'string', description: '这条验收叫什么。' },
+                    milestones: {
+                        type: 'array',
+                        description: '这条验收下面的里程碑（可核对的子步骤，能一条条标完成）。',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                id: { type: 'string', description: '里程碑 id（条目内唯一；不给就自动补 m1、m2…）。' },
+                                title: { type: 'string', description: '这个里程碑要做什么。' },
+                                evidence: { type: 'string', description: '完成证据（命令原文；可留空，之后用 goal_accept 记）。' },
+                                done: { type: 'boolean', description: '是否已完成（一般让 goal_accept 记，不用手写）。' },
+                                doneAt: { type: 'integer', description: '完成时刻（epoch 毫秒；一般不用手写）。' },
+                            },
+                            required: [],
+                            additionalProperties: false,
+                        },
+                    },
+                },
+                required: ['title'],
+                additionalProperties: false,
+            },
+        ],
+    },
+    description: '怎么算做对了（可核对的验收条件）。'
+        + '两种写法都行：① 一句话一条；② {title, milestones:[{id,title}]} ——'
+        + '每个里程碑能单独标完成（goal_accept 带 milestone），收尾时没做完会被挡下来。',
 };
 
 /**
@@ -614,6 +673,21 @@ const GOAL_COMPLETE_OUTPUT = {
                 },
                 required: ['status'],
                 additionalProperties: false,
+            },
+            // ★★ t83：验收没过时的**逐条差额**（模型据此知道还差哪几个里程碑）。
+            pendingMilestones: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        item: { type: 'integer' },
+                        itemTitle: { type: 'string' },
+                        id: { type: 'string' },
+                        title: { type: 'string' },
+                    },
+                    required: ['item', 'id'],
+                    additionalProperties: false,
+                },
             },
         },
         required: ['ok', 'status', 'message'],
@@ -1139,16 +1213,22 @@ export function createDebtService({
 /**
  * 工具调用属于哪个目标（一次会话一份契约）。
  *
- * ★ 取 id 的优先级：宿主给工具的上下文里 `agent` 可能是 `{ session: { id } }`
- *   也可能直接是 `{ id }`；两种都得认，否则会话会掉进 'default' 那本账。
+ * ★ 2026-11-11（goal-route-gate 复核 · R4）：**全插件统一成一个取法** ——
+ *   以前这里自己取一遍（`agent.session.id → agent.id → sessionId → session.id`），
+ *   闸那边（index.js 的 sessionIdOf）又是另一套顺序 → 宿主形状一变，
+ *   闸认到的会话和工具认到的会话**不是同一个** → 「有闸无出口」的死锁。
+ *   现在两边都走 rules.js 的 {@link sessionIdFrom}。
+ *   ★ 顺带修掉一个隐患：老顺序把 `agent.id` 排在 `sessionId` 前面 ——
+ *     而 `agent.id` 是**子代理**的 id（不是会话 id）→ 子代理的账本会落到另一本账上。
+ *
+ * ★ 兜底不变：取不到就落 `DEFAULT_GOAL_ID`（工具总得有个落点；
+ *   路由闸的出口另有一条安全阀：取不到会话 id 就**明确失败**，不猜）。
  *
  * @param {any} exec 宿主的执行上下文。
  * @returns {string}
  */
 export function goalIdOf(exec = {}) {
-    const agent = exec?.agent ?? null;
-    const sessionId = agent?.session?.id ?? agent?.id ?? exec?.sessionId ?? exec?.session?.id ?? null;
-    const id = String(sessionId ?? '').trim();
+    const id = sessionIdFrom(exec);
     return id === '' ? DEFAULT_GOAL_ID : id;
 }
 
@@ -1163,7 +1243,10 @@ function contractLine(contract) {
     if (String(contract.objective ?? '').trim() !== '') parts.push(`目标：${contract.objective}`);
     if ((contract.allow?.length ?? 0) > 0) parts.push(`允许：${contract.allow.join('、')}`);
     if ((contract.deny?.length ?? 0) > 0) parts.push(`禁止：${contract.deny.join('、')}`);
-    if ((contract.acceptance?.length ?? 0) > 0) parts.push(`验收：${contract.acceptance.join('、')}`);
+    if ((contract.acceptance?.length ?? 0) > 0) {
+        // ★★ t83：验收可能是两层对象数组 —— 取**标题**拼这一行（别把对象拼成 [object Object]）。
+        parts.push(`验收：${acceptanceTitles(contract.acceptance).join('、')}`);
+    }
     return parts.length > 0 ? parts.join('；') : '（空）';
 }
 
@@ -1675,6 +1758,11 @@ downgradeApproved = null,
     //   只是**优先项**：返回的不是可用目录时自动忽略，退回 exec 自带字段与 fallback。
     //   签名：(exec) => string | {root: string} | null
     sessionWorkspace = null,
+    // ★★ 目标路由闸的**会话态**（由 index.js 注入；工具层自己不知道「待处理路由」在哪）。
+    //   形状：`{ pending(goalId) => 待处理路由|null, drop(goalId, decision) => void }`
+    //   ★ 与 t69 的 downgradeApproved 同一个坑：**中间层不转手，单测全绿、真机永远拿不到**。
+    //     所以 registerGoalTools 也必须转手（接线守卫用例会遍历键名比对）。
+    routeState = null,
 } = {}) {
     if (!ledger || typeof ledger.append !== 'function') {
         throw new Error('工具需要一个账本（ledger）');
@@ -2294,15 +2382,48 @@ downgradeApproved = null,
         if (acceptance.length === 0) {
             return failure(goalId, '这份契约没有任何验收条件（acceptance 是空的），先补上再标里程碑');
         }
+        // ★★ t83：验收是「条目 + 里程碑」两层 —— 摊平成条目再按序号取。
+        const acceptanceEntries = acceptanceItems(acceptance);
         const humanIndex = Number(args?.index);
-        if (!Number.isFinite(humanIndex) || humanIndex < 1 || humanIndex > acceptance.length) {
+        if (!Number.isFinite(humanIndex) || humanIndex < 1 || humanIndex > acceptanceEntries.length) {
             return failure(
                 goalId,
-                `里程碑序号必须是 1~${acceptance.length}（这份契约有 ${acceptance.length} 条验收条件）`,
+                `里程碑序号必须是 1~${acceptanceEntries.length}（这份契约有 ${acceptanceEntries.length} 条验收条件）`,
             );
         }
         const zeroIndex = Math.floor(humanIndex) - 1;
-        const text = String(acceptance[zeroIndex] ?? '');
+        const acceptanceEntry = acceptanceEntries[zeroIndex];
+        const text = String(acceptanceEntry?.title ?? '');
+        // ★★ t83：可选的 `milestone` —— 勾「这条验收下面的某一个里程碑」。
+        //   **不给 = 勾整条验收**（行为与从前逐字节一致：载荷里连字段都不多建）。
+        //   给了就按「序号（1 起）或里程碑 id」找那一个。
+        const milestoneArg = args?.milestone;
+        const wantsMilestone = milestoneArg !== undefined && milestoneArg !== null
+            && String(milestoneArg).trim() !== '';
+        let milestone = null;
+        if (wantsMilestone) {
+            const found = findMilestone(acceptanceEntry, milestoneArg);
+            if (!found.found) {
+                const available = (acceptanceEntry?.milestones ?? [])
+                    .map((one, index) => `${index + 1}.${one.id}（${one.title}）`)
+                    .join(' / ');
+                return failure(
+                    goalId,
+                    `第 ${humanIndex} 条验收下找不到里程碑「${String(milestoneArg)}」`
+                    + (available === ''
+                        ? '（这条验收下面没有里程碑 —— 不用带 milestone 参数，直接标这条验收即可）'
+                        : `（可选：${available}）`),
+                );
+            }
+            milestone = { id: found.milestone.id, title: found.milestone.title, index: found.index };
+        }
+        // ★ 勾选载荷里的里程碑字段（没有里程碑就**不建字段** —— 载荷形状与从前完全一样）。
+        const milestoneFields = milestone === null
+            ? {}
+            : { milestone: milestone.id, milestoneText: milestone.title };
+        const milestoneLabel = milestone === null
+            ? ''
+            : ` 的里程碑 ${milestone.index + 1}（${milestone.title}）`;
         const evidence = typeof args?.evidence === 'string' ? args.evidence.trim() : '';
         // ★ 撤销：标错了 / 证据对不上，就把这条勾掉。
         //   撤销**不需要证据**（错的是我，不需要证明什么），但**要理由**（留痕可追溯）。
@@ -2325,7 +2446,7 @@ downgradeApproved = null,
                 to: current,
                 reason: `撤销里程碑 ${humanIndex}：${revokeReason}`,
                 by: 'model',
-                accept: { index: zeroIndex, checked: false, text, evidence: '', exitCode: -1 },
+                accept: { index: zeroIndex, checked: false, text, evidence: '', exitCode: -1, ...milestoneFields },
             });
             return {
                 ok: true,
@@ -2335,7 +2456,7 @@ downgradeApproved = null,
                 kind: entry.kind,
                 milestone: Math.floor(humanIndex),
                 milestoneText: text,
-                message: `已撤销里程碑 ${humanIndex}（修订号不变，仍是 ${entry.revision}）：${text}`
+                message: `已撤销里程碑 ${humanIndex}${milestoneLabel}（修订号不变，仍是 ${entry.revision}）：${text}`
                     + `｜理由：${revokeReason}`,
             };
         }
@@ -2371,7 +2492,7 @@ downgradeApproved = null,
                 to: current,
                 reason: '用户当面确认这条里程碑已完成（byUser 通道，不需要模型提供证据）',
                 by: 'user',
-                accept: { index: zeroIndex, checked: true, text, evidence: '', exitCode: -1 },
+                accept: { index: zeroIndex, checked: true, text, evidence: '', exitCode: -1, ...milestoneFields },
             });
             return {
                 ok: true,
@@ -2381,7 +2502,7 @@ downgradeApproved = null,
                 kind: entry.kind,
                 milestone: Math.floor(humanIndex),
                 milestoneText: text,
-                message: `里程碑 ${humanIndex} 已按**用户当面确认**记为完成`
+                message: `里程碑 ${humanIndex}${milestoneLabel} 已按**用户当面确认**记为完成`
                     + `（修订号不变，仍是 ${entry.revision}）：${text}`,
             };
         }
@@ -2402,7 +2523,9 @@ downgradeApproved = null,
         //   ★ 放在跑命令**之前**：升级之后连命令都不跑了（省时间，也断了"再试一次"的念头）。
         //   ★ 撤销不受它限制：用户随时可以把一条里程碑撤掉，那不是"再试一次"。
         const historyEntries = await ledger.history(goalId);
-        const rejectedBefore = countRejections(historyEntries, zeroIndex);
+        // ★★ t83：补证次数**按里程碑各算各的**（勾第 2 个里程碑不该被第 1 个的失败次数挡住）。
+        //   不带 milestone 时算的是「整条验收」的次数（与从前一致）。
+        const rejectedBefore = countRejections(historyEntries, zeroIndex, milestone?.id ?? '');
         if (rejectedBefore >= MAX_ACCEPT_ATTEMPTS) {
             return failure(
                 goalId,
@@ -2440,6 +2563,7 @@ downgradeApproved = null,
                         text,
                         evidence: evidenceUsed,
                         exitCode,
+                        ...milestoneFields,
                     },
                 });
             } catch {
@@ -2624,6 +2748,7 @@ downgradeApproved = null,
                 text,
                 evidence,
                 exitCode: run.exitCode,
+                ...milestoneFields,
             },
         });
         return {
@@ -2638,7 +2763,7 @@ downgradeApproved = null,
             exitCode: 0,
             cwd: evidenceCwd,
             reviewNote,
-            message: `里程碑 ${humanIndex} 已完成（修订号不变，仍是 ${entry.revision}）：${text}`
+            message: `里程碑 ${humanIndex}${milestoneLabel} 已完成（修订号不变，仍是 ${entry.revision}）：${text}`
                 + `｜证据已由宿主执行，退出码 0（执行目录 ${evidenceCwd}）｜${reviewNote}`,
         };
     };
@@ -2834,6 +2959,72 @@ downgradeApproved = null,
                     + '本次没有写入账本。',
             };
         }
+        // ★★ t83：验收没过就**不许宣布完成** —— 「goal_complete 认验收」的那一半。
+        //   口径（**保守**）：只有**带里程碑**的验收条会被卡。
+        //   · 旧式纯文本验收条没有里程碑 → 按从前口径不拦（老会话不许突然收不了尾）；
+        //   · 一条验收下面还有**未完成的里程碑** → 拒绝，并**逐条列出还差哪几个**；
+        //   · 整条验收自己被勾上了 → 它的里程碑全算完成（勾整条 = 这条做到了）。
+        const acceptanceState = reduceAcceptanceState(await ledger.history(goalId), current.acceptance);
+        const pendingMilestones = [];
+        for (const item of acceptanceState.items) {
+            if (item.milestones.length === 0) continue;
+            if (item.checked) continue;
+            for (const one of item.milestones) {
+                if (one.checked) continue;
+                pendingMilestones.push({ item, milestone: one });
+            }
+        }
+        if (pendingMilestones.length > 0) {
+            const lines = pendingMilestones.map(({ item, milestone }) =>
+                `- 第 ${item.index} 条「${item.title}」的里程碑 ${milestone.id}（${milestone.title}）还没完成`);
+            // ★ 留痕（面板上查得到）：「尝试完成被拒 + 还差哪几个里程碑」。
+            try {
+                const blockedAt = now();
+                await ledger.append({
+                    goalId,
+                    revision: await ledger.currentRevision(goalId),
+                    at: blockedAt,
+                    kind: 'complete-blocked',
+                    reason: `标完成被拒：验收还差 ${pendingMilestones.length} 个里程碑`,
+                    by: 'model',
+                    debt: {
+                        id: `complete-acceptance-${blockedAt.toString(36)}`,
+                        type: '',
+                        content: `标完成被拒（验收还差 ${pendingMilestones.length} 个里程碑）`,
+                        evidence: pendingMilestones
+                            .map(({ item, milestone }) => `${item.index}.${milestone.id}`)
+                            .join(','),
+                        status: 'open',
+                        source: 'complete-blocked',
+                        count: pendingMilestones.length,
+                        items: pendingMilestones.map(({ item, milestone }) => ({
+                            id: String(milestone.id ?? ''),
+                            label: `第 ${item.index} 条「${item.title}」的里程碑 ${milestone.title}`,
+                        })),
+                    },
+                });
+            } catch (error) {
+                logger?.debug?.(`[dsh-goal-guard] complete-blocked（验收）留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
+            }
+            return {
+                ok: false,
+                status: 'error',
+                goalId,
+                kind: 'complete',
+                revision: await ledger.currentRevision(goalId),
+                acceptance: acceptanceState.items,
+                pendingMilestones: pendingMilestones.map(({ item, milestone }) => ({
+                    item: item.index,
+                    itemTitle: item.title,
+                    id: milestone.id,
+                    title: milestone.title,
+                })),
+                openCount: pendingMilestones.length,
+                message: `这个目标还不能标完成：验收还没做完（还差 ${pendingMilestones.length} 个里程碑）。\n${lines.join('\n')}\n`
+                    + '用 goal_accept 逐条标完成（要带 evidence；带 index + milestone 指定是哪一个），'
+                    + '再调用 goal_complete。本次没有写入账本。',
+            };
+        }
         const at = now();
         const summary = typeof args?.summary === 'string' ? args.summary.trim() : '';
         // ★ `by` 记**谁**标的完成（主会话 / 子代理会话 / 拿不到 → unknown）。
@@ -2930,21 +3121,30 @@ downgradeApproved = null,
         const text = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
         // ★ 2026-11-09 修 P0-3a：把当前验收条件传进去，让 reduce 做**文本比对** ——
         //   不然 amend 一改契约，旧契约下标过的 ✅ 会按序号长到新条目上（今晚实测两次）。
-        const checks = reduceAcceptanceChecks(all, text);
-        const acceptance = text.map((line, index) => {
-            const found = checks.get(index);
-            return {
-                index: index + 1,
-                text: String(line),
-                checked: found?.checked === true,
-                evidence: found?.checked === true ? String(found.text ?? '') : '',
-            };
-        });
-        const done = acceptance.filter((item) => item.checked).length;
+        // ★★ t83：验收是两层（条目 + 里程碑）—— 用完整视图，每条验收、每个里程碑都在场。
+        const acceptanceState = reduceAcceptanceState(all, text);
+        const acceptance = acceptanceState.items.map((item) => ({
+            index: item.index,
+            text: item.title,
+            checked: item.checked,
+            evidence: item.checked ? item.title : '',
+            // ★ 这条验收下面的里程碑（逐个的勾选态 + 证据）。
+            milestones: item.milestones.map((one) => ({
+                id: one.id,
+                title: one.title,
+                checked: one.checked,
+                evidence: one.evidence,
+                exitCode: one.exitCode,
+            })),
+        }));
+        const done = acceptanceState.done;
         const acceptanceSummary = acceptance.length === 0
             ? '当前没有验收项。'
             : `验收进度 ${done}/${acceptance.length}：`
-                + acceptance.map((item) => `${item.checked ? '✅' : '⬜'}${item.index}.${item.text}`).join(' ｜ ');
+                + acceptance.map((item) => `${item.checked ? '✅' : '⬜'}${item.index}.${item.text}`).join(' ｜ ')
+                + (acceptanceState.milestoneTotal > 0
+                    ? `（里程碑 ${acceptanceState.milestoneDone}/${acceptanceState.milestoneTotal}）`
+                    : '');
         if (entries.length === 0 && acceptance.length === 0) {
             return {
                 ok: true,
@@ -3142,6 +3342,272 @@ downgradeApproved = null,
         };
     };
 
+    // ── goal_route（★★ 目标路由闸）──────────────────────────────────────────
+    //
+    // ★ 它是路由闸的**唯一出口**：有「待处理路由」时，闸会拦下有副作用的调用，
+    //   直到模型用这个工具三选一（append / queue / skip）为止。
+    //
+    // ★ 三条铁律：
+    //   ① **只允许追加**（append）：objective 末尾追加，原有文字一个字都不改
+    //      （不许重写 —— 重写会让目标与里程碑错位）。
+    //   ② **skip 必须写理由**：没有理由的跳过 = 默认放行（等于闸被绕过）。
+    //   ③ **append 只在人类回合允许**：待处理路由**只可能**由人类回合产生，
+    //      所以「有路由」= 「现在就是人类那一轮」；没有路由时调 append 直接拒。
+    const handleRoute = async (args = {}, exec = {}) => {
+        // ★★ R4：出口与闸**用同一个取法**（rules.js 的 sessionIdFrom）。
+        //   以前这里用 goalIdOf（顺序与 fallback 都与闸不同）→ 宿主形状一变就成了
+        //   **「有闸无出口」**：闸拦住了，模型却找不到那条路由，永远解不开（死锁）。
+        //   ★ 安全阀：取不到会话 id 就**明确失败**（绝不猜一个 'default' 写进别人的账本）。
+        const goalId = sessionIdFrom(exec);
+        const action = String(args?.action ?? '').trim();
+        const reason = String(args?.reason ?? '').trim();
+        const appendText = String(args?.appendText ?? '').trim();
+        if (goalId === '') {
+            return failure(
+                goalId,
+                '拿不到当前会话标识：这次没有写入任何记录，也没有处理任何路由。'
+                + '（闸与出口必须认到同一个会话 —— 认错了就会出现「有闸无出口」的死锁。）',
+            );
+        }
+        if (!ROUTE_ACTIONS.includes(action)) {
+            return failure(
+                goalId,
+                `action 只能是 ${ROUTE_ACTIONS.join(' / ')} —— 必须三选一`
+                + '（没有 replace：想换目标只能排队，等它成为下一个目标）',
+            );
+        }
+        // ★ skip 必须带理由 —— **在查路由之前就拒**：理由缺失是「这次调用本身不合法」，
+        //   与「有没有待处理路由」无关。
+        if (action === 'skip' && reason === '') {
+            return failure(
+                goalId,
+                '跳过（skip）必须写一句理由：这次为什么不需要进目标。'
+                + '理由会原样记进账本（可审计），空理由不算数 —— 这次没有写入任何记录，'
+                + '待处理路由还在（可以补一句理由再调一次）。',
+            );
+        }
+        // ★ 待处理路由（由 index.js 注入的会话态；工具层自己不知道它在哪）。
+        const pending = typeof routeState?.pending === 'function' ? routeState.pending(goalId) : null;
+        if (!pending) {
+            return failure(
+                goalId,
+                action === 'append'
+                    ? '目标只能在人类发话的那一轮修改：现在**没有待处理的路由**'
+                        + '（这一轮用户没有发话，或那句话已经处理过了）—— 这次没有写入任何记录。'
+                    : '现在**没有待处理的路由**（这一轮用户没有发话，或那句话已经处理过了）'
+                        + '—— 不用路由，什么都没写。',
+            );
+        }
+        if (action === 'append' && appendText === '') {
+            return failure(
+                goalId,
+                'append 必须带 appendText：要追加到目标末尾的那段文字'
+                + '（原有目标一个字都不改，只在末尾追加）。',
+            );
+        }
+        const at = now();
+        const revision = await ledger.currentRevision(goalId);
+        const quote = String(pending.quote ?? '').trim();
+        const hint = String(pending.hint ?? '').trim();
+        const near = String(pending.near ?? '').trim();
+        const conf = Number(pending.conf ?? 0);
+
+        // ① append：先确认有契约（没有就别写路由记录 —— 那只是一次无效调用）。
+        let current = null;
+        if (action === 'append') {
+            current = await ledger.read(goalId);
+            if (!current) {
+                return failure(goalId, '这个会话还没有目标契约：先用 goal_declare 声明，再追加。');
+            }
+        }
+        // ② 路由决定**一定**留痕（append / queue / skip 都记一条 kind='route'）：
+        //   「跳过了哪句话 + 理由」必须可审计 —— 没有理由的跳过等于闸被绕过。
+        await ledger.append({
+            goalId,
+            revision,
+            at,
+            kind: 'route',
+            action,
+            quote,
+            ...(appendText === '' ? {} : { appendText }),
+            hint,
+            near,
+            conf: Number.isFinite(conf) ? conf : 0,
+            reason: reason === '' ? `目标路由：${action}` : `目标路由：${action} —— ${reason}`,
+            by: 'model',
+        });
+        // ★★ R5：**队列条目的状态跟着三选一走**（append → noted；skip → dropped）。
+        //   不做的话，三选一的结果与队列现状对不上（skip 之后那句话还以 open 留在队列里）
+        //   —— 账本会说假话，比不拦更糟。
+        await settleQueueStatus(
+            goalId,
+            action,
+            [quote, String(pending.userText ?? '').trim()],
+            at,
+            revision,
+        );
+        // ③ 动作本身的**效果**。
+        if (action === 'append') {
+            const before = String(current.objective ?? '');
+            // ★★ **只追加**：原有文字一个字都不改（不许重写 —— 重写会让目标与里程碑错位）。
+            const after = before === '' ? appendText : `${before}\n${appendText}`;
+            const next = { ...current, objective: after };
+            const amended = await ledger.append({
+                goalId,
+                revision: revision + 1,
+                at,
+                kind: 'amend',
+                state: 'active',
+                from: current,
+                to: next,
+                reason: `目标路由 append（只追加，原有目标一个字都没改）：${appendText}`,
+                by: 'model',
+            });
+            // 快照同步更新：守卫下一眼就能看到追加后的目标（不等异步刷新）。
+            notifyContractChanged(goalId, amended.to, amended);
+            // ★ 清掉待处理路由（无论哪个动作，处理完都必须清 —— 否则下一轮还拦）。
+            resolvePendingRoute(goalId, { action, reason, appendText, at });
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'route',
+                action,
+                revision: amended.revision,
+                message: `已并入目标（append）：目标末尾追加了「${appendText}」（原有目标一个字都没改）。`
+                    + `目标现在是 revision ${amended.revision}。`
+                    + (reason === '' ? '' : `理由：${reason}`),
+            };
+        }
+        if (action === 'queue') {
+            // ★ quote || hint 之后**再回落到用户原话**（pending.userText）：
+            //   抽取不可用 / 原话没接地时，quote 与 hint 都可能是空的 ——
+            //   那时队列条目就**写不出来**（用户的原话彻底消失）。
+            //   回落值**同时写进 quote 字段**（队列里留的必须是用户自己说的那句）。
+            const fallback = quote || hint || String(pending.userText ?? '').trim();
+            const entry = normalizeQueueEntry({
+                // ★ id 只由**想法文本**决定（与 t84 自动路由同一口径）——
+                //   同一句话不会在队列里出现两条。
+                id: makeQueueId(fallback),
+                text: fallback,
+                quote: fallback,
+                hint,
+                near,
+                conf: Number.isFinite(conf) ? conf : 0,
+                status: 'open',
+                source: 'route',
+                at,
+            });
+            if (entry !== null) {
+                await ledger.append({
+                    goalId,
+                    revision,
+                    at,
+                    kind: 'queue',
+                    queue: entry,
+                    reason: reason === '' ? '目标路由 queue（模型没写理由）' : `目标路由 queue：${reason}`,
+                    by: 'model',
+                });
+            }
+            resolvePendingRoute(goalId, { action, reason, appendText, at });
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'route',
+                action,
+                message: '已排队（queue）：目标一个字都没改，这句话进了新想法队列，'
+                    + '等它成为下一个目标时再处理。'
+                    + (reason === '' ? '' : `理由：${reason}`),
+            };
+        }
+        // skip：路由记录本身就是全部留痕（跳过了哪句话 + 理由）。
+        resolvePendingRoute(goalId, { action, reason, appendText, at });
+        return {
+            ok: true,
+            status: 'ok',
+            goalId,
+            kind: 'route',
+            action,
+            message: '已跳过（skip）：目标一个字都没改，这句话不进目标。理由已记进账本。'
+                + (reason === '' ? '' : `理由：${reason}`),
+        };
+    };
+
+    /**
+     * 清掉待处理路由（三个动作处理完都要调 —— 不清就会一直拦）。
+     *
+     * @param {string} goalId 会话 id。
+     * @param {any} decision 这次的决定（只留痕，不参与判定）。
+     * @returns {void}
+     */
+    const resolvePendingRoute = (goalId, decision) => {
+        if (typeof routeState?.drop !== 'function') return;
+        try {
+            routeState.drop(goalId, decision);
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-guard] 清待处理路由失败（闸可能还会拦一次）: ${error?.message ?? error}`);
+        }
+    };
+
+    /**
+     * ★★ R5：三选一之后，**队列条目的状态跟着走**。
+     *
+     * ★ 为什么必须有：路由闸让模型三选一，但**队列的现状没跟着走** ——
+     *   `skip` 之后那句话还以 `open` 留在队列里（用户回看队列时它还在那儿）；
+     *   `append` 之后它已经并进目标了，却还挂在队列里当一条待办。
+     *   **三选一的结果与队列现状对不上 = 账本会说假话**（比不拦更糟）。
+     *   于是：append → `noted`（已并入目标）；skip → `dropped`（明确丢弃）；
+     *   queue → `open`（继续留在队列里等下一个目标）。
+     *
+     * ★ 队列是 append-only 的：状态变化靠**再写一条同 id 的条目**体现，
+     *   读侧按 id 取最后一条说了算（见 reduceQueueEntries）。
+     *
+     * @param {string} goalId 会话 id。
+     * @param {string} action 路由动作。
+     * @param {string[]} texts 可能对应这条队列条目的文本（模型 quote + 用户原话）。
+     * @param {number} at 时刻。
+     * @param {number} revision 当前修订号。
+     * @returns {Promise<boolean>} 有没有真的改到状态。
+     */
+    const settleQueueStatus = async (goalId, action, texts, at, revision) => {
+        const status = queueStatusAfterRoute(action);
+        // `queue` 的目标状态就是 open —— 什么都不用做（它本来就开着）。
+        if (status === 'open') return false;
+        try {
+            const history = await ledger.history(goalId, 500);
+            const entries = reduceQueueEntries(history);
+            const ids = new Set(
+                (Array.isArray(texts) ? texts : [])
+                    .map((one) => String(one ?? '').trim())
+                    .filter((one) => one !== '')
+                    .map((one) => makeQueueId(one)),
+            );
+            if (ids.size === 0) return false;
+            const target = entries.find((entry) => ids.has(String(entry?.id ?? '')));
+            if (!target) return false;
+            if (String(target.status ?? '') === status) return false;
+            const updated = updateQueueEntry(entries, target.id, { status });
+            const payload = updated.find((entry) => String(entry?.id ?? '') === String(target.id ?? ''));
+            if (!payload) return false;
+            await ledger.append({
+                goalId,
+                revision,
+                at,
+                kind: 'queue',
+                queue: payload,
+                reason: `目标路由 ${action}：队列条目状态改为 ${status}`
+                    + `（${String(target.quote ?? target.text ?? '')}）`,
+                by: 'model',
+            });
+            return true;
+        } catch (error) {
+            // ★ 队列状态迁移失败**不许让整个路由失败**（路由本身已经记完账了）。
+            logger?.warn?.(`[dsh-goal-guard] 队列状态迁移失败（不影响本次路由）: ${error?.message ?? error}`);
+            return false;
+        }
+    };
+
     return [
         {
             name: 'goal_declare',
@@ -3152,7 +3618,7 @@ downgradeApproved = null,
                 objective: { type: 'string', description: '这次到底要交付什么，一句话。' },
                 allow: { type: 'array', items: { type: 'string' }, description: '允许动的东西（路径 / 文件 / 命令）。' },
                 deny: { type: 'array', items: { type: 'string' }, description: '明确不许动的东西。' },
-                acceptance: { type: 'array', items: { type: 'string' }, description: '怎么算做对了（可核对的验收条件）。' },
+                acceptance: ACCEPTANCE_SCHEMA,
                 plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
             }, ['objective']),
             output: GOAL_TOOL_OUTPUT,
@@ -3167,7 +3633,7 @@ downgradeApproved = null,
                 objective: { type: 'string', description: '新的目标陈述（不改就别传）。' },
                 allow: { type: 'array', items: { type: 'string' }, description: '新的允许范围（不给就不改）。' },
                 deny: { type: 'array', items: { type: 'string' }, description: '新的禁止范围（不给就不改）。' },
-                acceptance: { type: 'array', items: { type: 'string' }, description: '新的验收条件（不给就不改）。' },
+                acceptance: ACCEPTANCE_SCHEMA,
                 plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
             }, ['reason']),
             output: GOAL_TOOL_OUTPUT,
@@ -3270,9 +3736,19 @@ downgradeApproved = null,
                 + '不通过就拒绝并回真实输出，不许记账。'
                 + '★ 这个动作**不改契约、不占修订号** —— 里程碑完成永远不该让目标文本变化；'
                 + '想改目标请用 goal_amend。index 从 1 起（对应契约里 acceptance 的第几条）。'
+                + '★★ 验收可以挂**子里程碑**（acceptance 里写了 milestones 时）：'
+                + '再带 milestone（序号或 id）就是「只标这一个子里程碑」；不带就是「整条验收都做到了」。'
                 + '★ 标错了（证据与条目不匹配）就用 revoke:true + reason 撤销，别把错的留在账上。',
             parameters: strictObject({
                 index: { type: 'integer', description: '第几条验收条件（从 1 起，对应契约 acceptance 的顺序）。' },
+                milestone: {
+                    oneOf: [
+                        { type: 'integer' },
+                        { type: 'string' },
+                    ],
+                    description: '可选：这条验收下面的**哪一个子里程碑**（序号从 1 起，或里程碑 id）。'
+                        + '不给 = 整条验收标完成（与从前行为完全一致）。',
+                },
                 evidence: {
                     type: 'string',
                     description: '可被宿主重跑的证据命令（退出码 0 = 通过）；'
@@ -3303,7 +3779,9 @@ downgradeApproved = null,
             description: '标记本次会话的目标已完成：写进账本（带完成时刻与原因），'
                 + '并把 DSH 原生目标一并收尾（自动续跑随之停止）。'
                 + '必须写清理由（至少 8 个字符）；已完成过的目标不用重复完成。'
-                + '★ 有未清欠账时**会被拒绝** —— 先用 goal_settle 把欠账清掉。',
+                + '★ 有未清欠账时**会被拒绝** —— 先用 goal_settle 把欠账清掉。'
+                + '★★ 验收没做完（挂着的里程碑还有没标完成的）时**也会被拒绝**，'
+                + '并逐条告诉你还差哪几个 —— 先用 goal_accept 标完再收尾。',
             parameters: strictObject({
                 reason: { type: 'string', description: `为什么这个目标算完成（至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）。` },
                 summary: { type: 'string', description: '一句话收尾说明（可选，进台账给面板显示）。' },
@@ -3435,6 +3913,35 @@ downgradeApproved = null,
             output: DEBTS_QUERY_OUTPUT,
             execute: handleDebtsQuery,
         },
+        {
+            // ★★ 目标路由闸：**唯一**的出口（闸拦住有副作用的调用，直到你三选一）。
+            name: 'goal_route',
+            description: '处理「用户这一轮说的话挂不上现有任何验收条」这件事 —— 必须三选一，选完才放行。'
+                + '① append：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加；'
+                + '**没有 replace** —— 想换目标只能排队，等它成为下一个目标）；'
+                + '② queue：目标不动，这句话进新想法队列；'
+                + '③ skip：这轮话不需要进目标（**必须写一句理由**，理由进账本、可审计）。'
+                + '★ append 只在**人类发话的那一轮**允许（自动续轮里调它会被拒）。',
+            parameters: strictObject({
+                action: {
+                    type: 'string',
+                    enum: [...ROUTE_ACTIONS],
+                    description: '三选一：append（并入目标末尾）/ queue（排队）/ skip（跳过，必须写理由）。',
+                },
+                reason: {
+                    type: 'string',
+                    description: '一句话理由：**skip 时必填且非空**（理由会进账本，可审计）；'
+                        + 'append / queue 时可选。',
+                },
+                appendText: {
+                    type: 'string',
+                    description: 'append 时要追加到目标末尾的文字（**append 必填**）；'
+                        + '只追加，不许改写原有目标。',
+                },
+            }, ['action']),
+            output: GOAL_TOOL_OUTPUT,
+            execute: handleRoute,
+        },
     ];
 }
 
@@ -3471,6 +3978,10 @@ export function registerGoalTools(ctx, {
     //   真机上 `downgradeApproved` 恒为 null → 降级闸永远拒绝，用户说了「可以降」也过不去。
     //   t69 起由「接线守卫」用例遍历比对，断一个名字就红。
     downgradeApproved = null,
+    // ★★ 目标路由闸的会话态（由 index.js 注入）。
+    //   ★ 与 t69 同一个坑：**中间层不转手，单测全绿、真机永远拿不到**（闸会一直拦、
+    //   goal_route 看不到待处理路由）。所以这里必须转手，接线守卫会遍历键名比对。
+    routeState = null,
 } = {}) {
     const definitions = buildGoalToolDefinitions({
         ledger,
@@ -3490,6 +4001,8 @@ export function registerGoalTools(ctx, {
         ...(typeof sessionWorkspace === 'function' ? { sessionWorkspace } : {}),
         // ★★★ t69：这一行是「接线守卫」钉住的那一手 —— 中间层必须转发，否则真机拿不到。
         ...(typeof downgradeApproved === 'function' ? { downgradeApproved } : {}),
+        // ★★ 目标路由闸：同样必须转发（否则 goal_route 永远看不到待处理路由）。
+        ...(routeState && typeof routeState === 'object' ? { routeState } : {}),
     });
     ctx?.inject?.(['tools'], (tctx) => {
         if (typeof tctx?.tools?.register !== 'function') {

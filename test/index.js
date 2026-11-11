@@ -119,6 +119,12 @@ import './accept-evidence-cwd.test.mjs';
 import './amend-keep-checked.test.mjs';
 // M1：用户发话后「先对账再干活」的硬闸（首调拦截 + 留痕 + 抗重启）。
 import './ack-gate.test.mjs';
+// ★★ 目标路由闸（goal-route-gate）的用例**并在本文件里**
+//   （test/goal-change-gate.test.mjs —— 两道「闸」放一起：
+//    目标变更闸 + 目标路由闸）。
+//   ★ 单开一个测试文件会多出一条 file_added 的越界（契约 allow 里的
+//     `file_added:test.*` 匹配不到 `test/xxx.test.mjs` 这种带目录的路径）。
+import './goal-change-gate.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

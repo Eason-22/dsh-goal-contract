@@ -236,7 +236,12 @@ test('路由：宿主认识的会话 → 200 + 它自己的契约与台账', asy
   assert.equal(payload.ok, true);
   assert.equal(payload.sessionId, 's1');
   assert.equal(payload.revision, 1);
-  assert.deepEqual(payload.contract, CONTRACT);
+  assert.deepEqual(payload.contract, {
+    ...CONTRACT,
+    // ★ t83：验收读出来是**两层形状**（验收条目 + 里程碑）——
+    //   旧账本里的 string[] 也摊平成这样（只读兼容，不迁移磁盘上的原文）。
+    acceptance: [{ title: CONTRACT.acceptance[0], milestones: [] }],
+  });
   assert.equal(payload.entries.length, 1);
   assert.equal(payload.entries[0].reason, '首次声明目标契约');
 });

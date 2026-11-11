@@ -80,6 +80,64 @@ test('★★ 反证：只追加验收条 / 只改措辞且集合不变 / 只改 
   assert.deepEqual(contractDowngradeReasons(before, { ...before, allow: ['a.js'], deny: ['b.js'] }), []);
 });
 
+// ── ★★★ t83：降级判定按**里程碑总数**比较（两层验收）──────────────────────────
+
+test('★★★ t83：删一条里程碑算降级；追加里程碑不算；删整条验收仍算降级', () => {
+  const before = {
+    objective: '同一句目标',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [{ id: 'm1', title: '单测全绿' }, { id: 'm2', title: '真机跑一遍' }],
+    }],
+  };
+  // ① 删一条里程碑 → 降级。
+  const fewer = {
+    ...before,
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  };
+  assert.equal(isDowngradeAmend(before, fewer), true, '★★ 删里程碑必须算降级');
+  assert.match(contractDowngradeReasons(before, fewer).join('；'), /里程碑总数/u, '★ 要说清是里程碑少了');
+
+  // ② 追加里程碑 → **不算**降级（总数变多）。
+  const more = {
+    ...before,
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿' },
+        { id: 'm2', title: '真机跑一遍' },
+        { id: 'm3', title: '再补一条' },
+      ],
+    }],
+  };
+  assert.deepEqual(contractDowngradeReasons(before, more), [], '★ 追加里程碑不算降级');
+
+  // ③ 删掉整条验收 → 仍算降级。
+  const dropped = { ...before, acceptance: [] };
+  assert.equal(isDowngradeAmend(before, dropped), true, '★★ 删验收条目仍算降级');
+
+  // ④ 里程碑**改名**（id 还在）→ 不算降级（它还在，只是换了说法）。
+  const reworded = {
+    ...before,
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [{ id: 'm1', title: '单测全绿（改个说法）' }, { id: 'm2', title: '真机跑一遍' }],
+    }],
+  };
+  assert.deepEqual(contractDowngradeReasons(before, reworded), [], '★ 里程碑改名不算降级（id 还在）');
+
+  // ⑤ 里程碑**换掉**（id 变了、总数没变）→ 算降级（总数没减，但少了一个）。
+  const swapped = {
+    ...before,
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [{ id: 'm1', title: '单测全绿' }, { id: 'm9', title: '换个说法' }],
+    }],
+  };
+  assert.equal(isDowngradeAmend(before, swapped), true, '★★ 里程碑被换掉也算降级');
+  assert.match(contractDowngradeReasons(before, swapped).join('；'), /删掉了已存在的里程碑/u);
+});
+
 // ── ② 工具层：未许可的降级被拒且不写账本 ────────────────────────────────────
 
 test('★★ 未获人类许可的降级 → goal_amend 被拒、账本一条都没写', async () => {
@@ -112,7 +170,8 @@ test('★★ 拿到人类许可后，同一个降级照常执行（并真的写�
     '★ 放行后修订号必须 +1（账本真的写了）',
   );
   const current = await ledger.read(EXEC.agent.session.id);
-  assert.deepEqual(current.acceptance, ['里程碑一：跑通测试']);
+  // ★ t83：验收读出来是**两层形状**（验收条目 + 里程碑）；旧式字符串被摊平成「没有里程碑的条目」。
+  assert.deepEqual(current.acceptance, [{ title: '里程碑一：跑通测试', milestones: [] }]);
 });
 
 // ── ④ 反证：不减少验收条的普通 amend 不需要许可 ─────────────────────────────

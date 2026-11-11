@@ -19,7 +19,25 @@ import {
   collectLedgerDimensions,
   createLedger,
   memoryLedgerPort,
+  reduceGoalCard,
+  reduceGoalQueue,
 } from '../src/ledger.js';
+import {
+  CARD_ACCEPTANCE_HEADING,
+  CARD_SYSTEM_PROMPT,
+  acceptanceTitles,
+  buildCardInput,
+  buildGoalCard,
+  collectStream,
+  describePreviousCard,
+  findNearItem,
+  isQuoteGrounded,
+  normalizeText,
+  parseCardExtraction,
+  routeExtraction,
+  validateExtraction,
+} from '../src/goal-card.js';
+import { makeQueueId, normalizeQueueEntry } from '../src/queue.js';
 import { debtLifecycleTransitions, openDebts, reduceDebts } from '../src/debts.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { apply } from '../src/index.js';
@@ -27,6 +45,10 @@ import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from '../src/
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** 插件的 src 目录（t84：用来 grep「有没有给 contract.objective 赋值的路径」）。 */
+const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
 
 const GOAL = 's-collect';
 const EXEC = { agent: { session: { id: GOAL } } };
@@ -190,10 +212,19 @@ const entriesUnder = (dir) => {
     const walk = (current) => {
         for (const name of fs.readdirSync(current)) {
             const full = path.join(current, name);
-            const stat = fs.statSync(full);
+            // ★ 文件可能**刚好被换掉**（账本原子写：先写 .tmp 再 rename）——
+            //   扫到一半文件没了是**正常**的，不许因此把整个用例炸掉。
+            let stat = null;
+            let text = '';
+            try {
+                stat = fs.statSync(full);
+                if (!stat.isDirectory() && (name.endsWith('.jsonl') || name.endsWith('.json'))) {
+                    text = fs.readFileSync(full, 'utf8').trim();
+                }
+            } catch {
+                continue;
+            }
             if (stat.isDirectory()) { walk(full); continue; }
-            if (!name.endsWith('.jsonl') && !name.endsWith('.json')) continue;
-            const text = fs.readFileSync(full, 'utf8').trim();
             if (text === '') continue;
             if (name.endsWith('.json')) {
                 try {
@@ -296,4 +327,841 @@ test("★ t35 纯函数：摘要只含种类/条数/轮次，且按轮去重判�
     assert.equal(shouldCaptureSample(entries, { turn: 7 }), false, '★ 同轮已写过 → 不再写');
     assert.equal(shouldCaptureSample(entries, { turn: 8 }), true, '★ 换一轮 → 可以写');
     assert.equal(shouldCaptureSample([], { turn: 7 }), true, '★ 空账本 → 可以写');
+});
+
+// ── ★★★ t84：自动目标卡 + 新想法队列（**模型只抽取，代码做路由**）──────────────
+
+test('★★★ t84：模型只认四个字段 —— 多余字段丢掉、缺一个就判失败', () => {
+    const parsed = parseCardExtraction('{"quote":"原话","hint":"意思","near":"跑通测试","conf":0.8,"objective":"模型想偷偷改的目标"}');
+    assert.deepEqual(parsed, { quote: '原话', hint: '意思', near: '跑通测试', conf: 0.8 });
+    assert.equal('objective' in parsed, false, '★★ 模型多返回的字段一律丢掉（不给「改目标」留口子）');
+    assert.equal(parseCardExtraction('{"quote":"a","hint":"b","near":"c"}'), null, '★ 缺 conf → 判失败');
+    assert.equal(parseCardExtraction('{"quote":"a","hint":"b","conf":0.5}'), null, '★ 缺 near → 判失败');
+    assert.equal(parseCardExtraction('{"quote":"a","near":"c","conf":0.5}'), null, '★ 缺 hint → 判失败');
+    assert.equal(parseCardExtraction('这不是 JSON'), null, '★ 不是 JSON → 判失败');
+    assert.equal(parseCardExtraction(''), null, '★ 空回复 → 判失败');
+});
+
+test('★★★ t84：路由是代码定的 —— 命中某条挂 note，其余（unclear / 低置信）进队列', () => {
+    const items = [{ index: 1, title: '跑通测试' }, { index: 2, title: '写文档' }];
+    const byTitle = routeExtraction({ extraction: { near: '跑通测试', conf: 0.9 }, items });
+    assert.equal(byTitle.route, 'note', '★★ 命中某条 → 挂 note');
+    assert.equal(byTitle.kind, 'detail_tweak');
+    assert.equal(byTitle.matched.title, '跑通测试');
+    const byOrdinal = routeExtraction({ extraction: { near: '第 2 条', conf: 0.9 }, items });
+    assert.equal(byOrdinal.route, 'note');
+    assert.equal(byOrdinal.matched.title, '写文档', '★ 「第 N 条」也算命中');
+    const unclear = routeExtraction({ extraction: { near: '', conf: 0.9 }, items });
+    assert.equal(unclear.route, 'queue', '★★ 说不清 → 进队列');
+    assert.equal(unclear.kind, 'unclear');
+    const lowConf = routeExtraction({ extraction: { near: '跑通测试', conf: 0.2 }, items });
+    assert.equal(lowConf.route, 'queue', '★★ 低置信 → 进队列（哪怕 near 命中了）');
+    assert.equal(lowConf.kind, 'low_conf');
+    const unmatched = routeExtraction({ extraction: { near: '不存在的验收', conf: 0.9 }, items });
+    assert.equal(unmatched.route, 'queue', '★★ near 没命中 → 进队列');
+    assert.equal(unmatched.kind, 'unmatched');
+});
+
+test('★★★ t84：卡片的 objective 只从契约取 —— 模型给的 objective 进不来', () => {
+    const card = buildGoalCard({
+        contract: { objective: '契约里的目标' },
+        acceptanceState: {
+            items: [
+                { index: 1, title: '跑通测试', checked: true, milestones: [] },
+                { index: 2, title: '写文档', checked: false, milestones: [{ id: 'm1', title: '起草', checked: false }] },
+            ],
+        },
+        extraction: { quote: '原话', hint: '意思', near: '写文档', conf: 0.7, objective: '模型想改的目标' },
+        at: 1000,
+    });
+    assert.equal(card.objective, '契约里的目标', '★★ objective 只能来自契约');
+    assert.deepEqual(card.done, ['跑通测试']);
+    assert.deepEqual(card.doing, ['起草'], '★ doing 显示的是还没做完的里程碑');
+    assert.equal(card.next, '起草', '★ next 就是下一件该做的事');
+    assert.equal(card.quote, '原话');
+    assert.equal(card.conf, 0.7);
+});
+
+test('★★★ t84：objective 永不自动改写 —— 全仓没有给 contract.objective 赋值的路径', () => {
+    const source = ['goal-card.js', 'index.js', 'tools.js', 'ledger.js', 'state-route.js', 'queue.js']
+        .map((name) => fs.readFileSync(path.join(SRC_DIR, name), 'utf8'))
+        .join('\n');
+    assert.equal(/contract\s*\.\s*objective\s*=/.test(source), false,
+        '★★ 全仓不许出现「给 contract.objective 赋值」的代码');
+    assert.equal(/\bobjective\s*:\s*(extraction|model)\b/.test(source), false,
+        '★★ 不许把模型输出直接当 objective');
+});
+
+test('★★★ t84：用户发话与轮末各生成一张卡；命中则挂 note，未命中则进队列', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-card-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const replies = [
+            JSON.stringify({ quote: '把按钮改大一点', hint: '界面细节调整', near: '跑通测试', conf: 0.9 }),
+            JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 }),
+        ];
+        let call = 0;
+        const ctx = {
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: {
+                    register: (definition) => { registered.push(definition); return () => {}; },
+                    guard: () => () => {},
+                },
+                effect: () => {},
+            }),
+            reflect: {
+                get: (name) => (name === 'llm' ? {
+                    stream: () => ({
+                        async *[Symbol.asyncIterator]() {
+                            const text = replies[Math.min(call, replies.length - 1)];
+                            call += 1;
+                            yield { type: 'text-delta', text };
+                            yield { type: 'finish' };
+                        },
+                    }),
+                } : undefined),
+            },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir });
+        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        assert.ok(declare, '★ 目标工具应该注册上了');
+        const exec = { agent: { session: { id: 's1' } } };
+        const declared = await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
+
+        // ① 用户发话 → 生成一张卡；② 一轮结束 → 再生成一张卡。
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            // ★ 真人发话的口径：`source.kind === 'user'`（插件只认这一种，见 rules.js 的 isHumanUserMessage）。
+            // ★ 2026-11-11（t84 接地修复）：这一轮用户说了**两件事** ——
+            //   两个触发点各抽一句，而「原话接地」这道门要求 quote 必须是
+            //   **本轮用户消息的子串**（模型说了不算）→ 两句都得在用户嘴里。
+            //   （旧版这里只写「把按钮改大一点」，第二轮抽的「顺便把文档也补了」不在用户嘴里 → 被门挡住。）
+            messages: [{
+                role: 'user',
+                source: { kind: 'user' },
+                content: [{ type: 'text', text: '把按钮改大一点，顺便把文档也补了' }],
+            }],
+        }));
+        for (let i = 0; i < 600; i += 1) {
+            if (entriesUnder(dir).filter((entry) => entry.kind === 'card').length >= 1) break;
+            await new Promise((resolve) => { setTimeout(resolve, 10); });
+        }
+        await handlers.get('agent/turn-stopping')(exec);
+        for (let i = 0; i < 600; i += 1) {
+            // ★ 等两张卡**和**队列条目都落盘（队列条目在卡片之后写，要等齐）。
+            const now = entriesUnder(dir);
+            if (now.filter((entry) => entry.kind === 'card').length >= 2
+                && now.filter((entry) => entry.kind === 'queue').length >= 1) break;
+            await new Promise((resolve) => { setTimeout(resolve, 10); });
+        }
+
+        const entries = entriesUnder(dir);
+        const cards = entries.filter((entry) => entry.kind === 'card');
+        assert.equal(cards.length, 2, '★★ 用户发话与轮末各触发一次卡片生成');
+        assert.equal(cards[0].card.objective, '把面板做完', '★★ 卡片 objective 来自契约');
+        assert.deepEqual(cards[0].card.doing, ['跑通测试'], '★ doing 来自契约的验收条目');
+        assert.equal(cards[0].card.next, '跑通测试');
+        assert.equal(cards[0].card.quote, '把按钮改大一点');
+        assert.equal(cards[0].card.notes.length, 1, '★★ 命中某条 → 挂 note');
+        assert.equal(cards[0].card.notes[0].title, '跑通测试');
+        assert.equal(cards[1].card.notes.length, 1, '★★ 卡片锚定上一版：上一张挂的 note 不会丢');
+        assert.equal(cards[1].card.notes[0].title, '跑通测试', '★ 锚定的是上一版那条 note');
+        assert.equal(cards[1].card.quote, '顺便把文档也补了', '★ 第二张卡是第二次抽取的结果');
+        const queue = entries.filter((entry) => entry.kind === 'queue');
+        assert.equal(queue.length, 1, '★★ 其余新想法进队列（命中那条只挂 note，不进队列）');
+        assert.equal(queue[0].queue.source, 'unclear', '★ 队列条目带着路由标签');
+        assert.equal(queue[0].queue.text, '顺便把文档也补了', '★ t84 review：text 优先取用户原话');
+        assert.equal(queue[0].queue.quote, '顺便把文档也补了', '★ 队列条目留住用户原话');
+        assert.equal(queue[0].queue.hint, '另一件事', '★ 模型的解释也留着');
+        assert.equal(reduceGoalCard(entries).quote, '顺便把文档也补了', '★ 当前卡片取最后一张');
+        assert.equal(reduceGoalQueue(entries).length, 1, '★ 当前队列');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t84：宿主没有 llm 服务 → 不写卡、不写队列（保留旧值）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-card-fail-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const ctx = {
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: {
+                    register: (definition) => { registered.push(definition); return () => {}; },
+                    guard: () => () => {},
+                },
+                effect: () => {},
+            }),
+            // ★ 没有 llm 服务（宿主没注册）→ 卡片生成必须降级而不是抛错。
+            reflect: { get: () => undefined },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir });
+        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        const exec = { agent: { session: { id: 's1' } } };
+        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        const before = entriesUnder(dir).length;
+
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{
+                role: 'user',
+                source: { kind: 'user' },
+                content: [{ type: 'text', text: '说句话' }],
+            }],
+        }));
+        await handlers.get('agent/turn-stopping')(exec);
+        for (let i = 0; i < 200; i += 1) {
+            await new Promise((resolve) => { setTimeout(resolve, 10); });
+        }
+        const entries = entriesUnder(dir);
+        assert.equal(entries.filter((entry) => entry.kind === 'card').length, 0, '★★ 没有 llm → 不写卡（保留旧值）');
+        assert.equal(entries.filter((entry) => entry.kind === 'queue').length, 0, '★ 也不写队列条目');
+        assert.equal(reduceGoalCard(entries), null, '★ 当前没有卡（面板显示「还没生成」）');
+        assert.equal(entries.filter((entry) => entry.kind === 'card' || entry.kind === 'queue').length, 0,
+            '★★ 失败不许写脏数据（卡与队列一条都不许多）');
+        assert.ok(entries.length >= before, '★ 轮末自己的自动检查记录照旧写（与卡片无关）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t84：队列条目形状固定（id/text/quote/hint/near/conf/status/source/at），不合格就丢', () => {
+    const entry = normalizeQueueEntry({
+        id: 'q-1', text: '把按钮改大一点', quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试',
+        conf: 0.9, status: 'open', source: 'unclear', at: 1000,
+    });
+    assert.deepEqual(Object.keys(entry).sort(), ['at', 'conf', 'hint', 'id', 'near', 'quote', 'source', 'status', 'text']);
+    assert.equal(entry.conf, 0.9);
+    assert.equal(normalizeQueueEntry({ id: '', text: 'x' }), null, '★ 没有 id → 丢');
+    assert.equal(normalizeQueueEntry({ id: 'q-1', text: '' }), null, '★ 没有正文 → 丢');
+    assert.equal(normalizeQueueEntry(null), null, '★ 形状不对 → 丢');
+});
+
+// ── ★★★ t84 review（repair round 2）：t5 复核提的五条，逐条落地 ───────────────
+
+test('★★★ t84 review：队列条目留住用户原话（text 优先取 quote）', () => {
+    const entry = normalizeQueueEntry({
+        id: 'q-1', text: '模型给的转述', quote: '把按钮改大一点', hint: '界面细节',
+        near: '', conf: 0.5, status: 'open', source: 'unclear', at: 1000,
+    });
+    assert.equal(entry.quote, '把按钮改大一点', '★★ 队列条目必须留住用户原话');
+    assert.equal(entry.text, '把按钮改大一点', '★ text 优先取 quote（quote || hint）');
+    assert.equal(entry.hint, '界面细节', '★ hint 仍保留模型的解释');
+    assert.deepEqual(Object.keys(entry).sort(), ['at', 'conf', 'hint', 'id', 'near', 'quote', 'source', 'status', 'text'],
+        '★ 形状固定（白名单内的九个字段）');
+    assert.equal(normalizeQueueEntry({ id: 'q-2', text: '', hint: '只有解释', conf: 0.5, at: 1 }).text, '只有解释',
+        '★ 没有原话时 text 取 hint');
+});
+
+test('★★★ t84 review：队列 id 只由想法文本决定 —— 同一想法跨触发点只进一条', () => {
+    assert.equal(makeQueueId('把按钮改大一点'), makeQueueId('把按钮改大一点'),
+        '★★ 同一段文字 → 同一个 id（不带时刻）');
+    assert.notEqual(makeQueueId('想法甲'), makeQueueId('想法乙'), '★ 不同想法 → 不同 id');
+    const entries = [
+        { kind: 'queue', queue: { id: 'q-x', text: '同一件事', hint: '解释', conf: 0.5, status: 'open', source: 'unclear', at: 1 } },
+        { kind: 'queue', queue: { id: 'q-x', text: '同一件事', hint: '解释', conf: 0.5, status: 'open', source: 'unclear', at: 2 } },
+    ];
+    assert.equal(reduceGoalQueue(entries).length, 1, '★★ 同一个 id 的两条 → 队列里只剩一条');
+});
+
+test('★★★ t84 review：卡片输入带着上一版卡片；提示词要求「仍然准确就原样返回」', () => {
+    const input = buildCardInput({
+        userMessage: '继续',
+        // ★ 2026-11-11（t84 接地修复）：输入现在**必须**带验收条目清单 ——
+        //   没有清单就没有可挂的验收条 → 不生成卡片（输入是空串）。
+        acceptanceItems: [{ title: '跑通测试' }],
+        previous: {
+            objective: '把面板做完',
+            doing: ['跑通测试'],
+            next: '跑通测试',
+            notes: [{ title: '跑通测试', text: '按钮改大点' }],
+        },
+    });
+    assert.match(input, /上一版目标卡/u, '★★ 输入里要带上一版卡片');
+    assert.match(input, /把面板做完/u, '★ 上一版的目标在输入里');
+    assert.match(input, /跑通测试/u, '★ 上一版在做的事在输入里');
+    assert.match(input, /按钮改大点/u, '★ 上一版挂的 note 在输入里');
+    assert.match(CARD_SYSTEM_PROMPT, /上一版仍然准确就原样返回/u, '★★ 提示词要写明「仍然准确就原样返回」');
+    assert.match(CARD_SYSTEM_PROMPT, /不许在这一轮编造新内容/u, '★★ 提示词要禁止在这一轮编新内容');
+    assert.equal(describePreviousCard(null), '', '★ 没有上一版 → 空串（输入里不留空块）');
+    assert.equal(buildCardInput({ userMessage: '继续', acceptanceItems: [{ title: '跑通测试' }] }).includes('上一版目标卡'), false,
+        '★ 没有上一版时输入里不该出现那一段');
+});
+
+test('★★★ t84 review：模型流不结束 → 到点判超时（并 abort），不抛错', async () => {
+    const endless = {
+        async *[Symbol.asyncIterator]() {
+            // ★ 永远不 yield：模拟「模型挂住 / 半截 / 断线」。
+            await new Promise(() => {});
+        },
+    };
+    let aborted = false;
+    const started = Date.now();
+    const collected = await collectStream(endless, {
+        timeoutMs: 60,
+        onTimeout: () => { aborted = true; },
+    });
+    assert.match(collected.error, /超时/u, '★★ 到点判超时');
+    assert.equal(collected.text, '', '★ 超时不算拿到了内容');
+    assert.equal(aborted, true, '★ 到点要 abort');
+    assert.ok(Date.now() - started < 5000, '★ 到点就返回（不能一直等）');
+});
+
+test('★★★ t84 review：端到端 —— 同一想法在 pre-step 与 turn-stopping 各触发一次 → 队列只进一条', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-card-same-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const logs = [];
+        // ★ 两个触发点抽到**同一句**原话（near 空 → 进队列）。
+        const reply = JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 });
+        const ctx = {
+            logger: { info() {}, warn(m) { logs.push(String(m)); }, debug(m) { logs.push(String(m)); }, error(m) { logs.push(String(m)); } },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: (d) => { registered.push(d); return () => {}; }, guard: () => () => {} },
+                effect: () => {},
+            }),
+            reflect: {
+                get: (name) => (name === 'llm' ? {
+                    stream: () => ({
+                        async *[Symbol.asyncIterator]() {
+                            yield { type: 'text-delta', text: reply };
+                            yield { type: 'finish' };
+                        },
+                    }),
+                } : undefined),
+            },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir });
+        const declare = registered.find((d) => d.name === 'goal_declare');
+        const exec = { agent: { session: { id: 's1' } } };
+        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '顺便把文档也补了' }] }],
+        }));
+        await handlers.get('agent/turn-stopping')(exec);
+        for (let i = 0; i < 600; i += 1) {
+            if (entriesUnder(dir).filter((e) => e.kind === 'queue').length >= 1) break;
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        for (let i = 0; i < 200; i += 1) {
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        const entries = entriesUnder(dir);
+        const queue = reduceGoalQueue(entries);
+        assert.equal(queue.length, 1, '★★ 同一想法跨两个触发点 → 队列里只剩一条');
+        assert.equal(queue[0].quote, '顺便把文档也补了', '★ 队列条目留住用户原话');
+        assert.equal(queue[0].text, '顺便把文档也补了', '★ text 优先取 quote');
+        assert.equal(logs.some((m) => m.includes('保留上一版')), false, '★ 这一轮没有降级（两次都成功）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t84 review：端到端 —— 模型返回非法 JSON → 不写卡、不写队列、面板仍显示上一张卡', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-card-badjson-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const logs = [];
+        let call = 0;
+        const replies = [
+            JSON.stringify({ quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试', conf: 0.9 }),
+            '这不是 JSON',
+        ];
+        const ctx = {
+            logger: { info() {}, warn(m) { logs.push(String(m)); }, debug(m) { logs.push(String(m)); }, error(m) { logs.push(String(m)); } },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: (d) => { registered.push(d); return () => {}; }, guard: () => () => {} },
+                effect: () => {},
+            }),
+            reflect: {
+                get: (name) => (name === 'llm' ? {
+                    stream: () => ({
+                        async *[Symbol.asyncIterator]() {
+                            const text = replies[Math.min(call, replies.length - 1)];
+                            call += 1;
+                            yield { type: 'text-delta', text };
+                            yield { type: 'finish' };
+                        },
+                    }),
+                } : undefined),
+            },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir });
+        const declare = registered.find((d) => d.name === 'goal_declare');
+        const exec = { agent: { session: { id: 's1' } } };
+        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
+        }));
+        for (let i = 0; i < 600; i += 1) {
+            if (entriesUnder(dir).filter((e) => e.kind === 'card').length >= 1) break;
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        await handlers.get('agent/turn-stopping')(exec);
+        for (let i = 0; i < 300; i += 1) {
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        const entries = entriesUnder(dir);
+        assert.equal(entries.filter((e) => e.kind === 'card').length, 1, '★★ 不写新的 card 条目');
+        assert.equal(entries.filter((e) => e.kind === 'queue').length, 0, '★ 不写 queue 条目');
+        assert.equal(reduceGoalCard(entries).quote, '把按钮改大一点', '★★ 面板仍显示上一张卡');
+        assert.equal(logs.some((m) => m.includes('保留上一版')), true, '★ 走的是降级路径（不是炸了）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t84 review：端到端 —— 模型少返回字段 → 不写卡、不写队列、面板仍显示上一张卡', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-card-missing-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const logs = [];
+        let call = 0;
+        const replies = [
+            JSON.stringify({ quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试', conf: 0.9 }),
+            // ★ 少了 conf → 四字段不齐 → 判失败。
+            JSON.stringify({ quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试' }),
+        ];
+        const ctx = {
+            logger: { info() {}, warn(m) { logs.push(String(m)); }, debug(m) { logs.push(String(m)); }, error(m) { logs.push(String(m)); } },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: (d) => { registered.push(d); return () => {}; }, guard: () => () => {} },
+                effect: () => {},
+            }),
+            reflect: {
+                get: (name) => (name === 'llm' ? {
+                    stream: () => ({
+                        async *[Symbol.asyncIterator]() {
+                            const text = replies[Math.min(call, replies.length - 1)];
+                            call += 1;
+                            yield { type: 'text-delta', text };
+                            yield { type: 'finish' };
+                        },
+                    }),
+                } : undefined),
+            },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir });
+        const declare = registered.find((d) => d.name === 'goal_declare');
+        const exec = { agent: { session: { id: 's1' } } };
+        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
+        }));
+        for (let i = 0; i < 600; i += 1) {
+            if (entriesUnder(dir).filter((e) => e.kind === 'card').length >= 1) break;
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        await handlers.get('agent/turn-stopping')(exec);
+        for (let i = 0; i < 300; i += 1) {
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        const entries = entriesUnder(dir);
+        assert.equal(entries.filter((e) => e.kind === 'card').length, 1, '★★ 不写新的 card 条目');
+        assert.equal(entries.filter((e) => e.kind === 'queue').length, 0, '★ 不写 queue 条目');
+        assert.equal(reduceGoalCard(entries).quote, '把按钮改大一点', '★★ 面板仍显示上一张卡');
+        assert.equal(logs.some((m) => m.includes('保留上一版')), true, '★ 走的是降级路径（不是炸了）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t84 review：端到端 —— 模型流不结束即超时 → 不写卡、不写队列、面板仍显示上一张卡', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-card-hang-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const logs = [];
+        let call = 0;
+        const ctx = {
+            logger: { info() {}, warn(m) { logs.push(String(m)); }, debug(m) { logs.push(String(m)); }, error(m) { logs.push(String(m)); } },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: (d) => { registered.push(d); return () => {}; }, guard: () => () => {} },
+                effect: () => {},
+            }),
+            reflect: {
+                get: (name) => (name === 'llm' ? {
+                    stream: () => ({
+                        async *[Symbol.asyncIterator]() {
+                            call += 1;
+                            if (call === 1) {
+                                yield { type: 'text-delta', text: JSON.stringify({ quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试', conf: 0.9 }) };
+                                yield { type: 'finish' };
+                                return;
+                            }
+                            // ★ 第二轮：流**永远不结束**（挂住 / 半截 / 断线）。
+                            await new Promise(() => {});
+                        },
+                    }),
+                } : undefined),
+            },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir, card: { timeoutMs: 120 } });
+        const declare = registered.find((d) => d.name === 'goal_declare');
+        const exec = { agent: { session: { id: 's1' } } };
+        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
+        }));
+        for (let i = 0; i < 600; i += 1) {
+            if (entriesUnder(dir).filter((e) => e.kind === 'card').length >= 1) break;
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        const before = entriesUnder(dir).filter((e) => e.kind === 'card').length;
+        await handlers.get('agent/turn-stopping')(exec);
+        for (let i = 0; i < 300; i += 1) {
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        const entries = entriesUnder(dir);
+        assert.equal(entries.filter((e) => e.kind === 'card').length, before, '★★ 超时不写新的 card 条目');
+        assert.equal(entries.filter((e) => e.kind === 'queue').length, 0, '★ 超时不写 queue 条目');
+        assert.equal(reduceGoalCard(entries).quote, '把按钮改大一点', '★★ 面板仍显示上一张卡');
+        assert.equal(logs.some((m) => m.includes('保留上一版')), true, '★ 走的是降级路径（不是炸了）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ── ★★★ t84 接地修复（2026-11-11）：验收清单进输入 + 原话接地与 near 逐字校验 ──────
+//
+// ★ 真机实测暴露的两个病根，都在这一节钉死：
+//   ① 8 张卡的 notes 全空 —— 提示词要模型「照抄那条验收的标题」，可组装输入时
+//      **压根没把条目清单给模型**（模型看不到可抄的东西 → 只能留空）；
+//   ② 队列里 8 条有 5 条是占位词「没看到」 —— 模型的占位词被当成用户原话收进了账本。
+// ★ 修法（业界 support-quote 校验实践）：清单喂给模型，模型逐字复制一条；
+//   代码只做**确定性校验** —— **唯一硬门是原话接地**（quote 归一化后必须是用户消息的
+//   子串；找不到 → 不写 card、不写 queue）；near 不命中 / 置信度低 / near 留空 →
+//   **不挂 note，但一律进队列**（unmatched / low_conf / unclear）—— 用户的原话不许丢。
+// ★ 下面的端到端用例都**自起一个真插件**（假 llm + 真 pre-step），
+//   不新增具名辅助函数（每个用例自带一份假宿主，形状与本文件既有用例一致）。
+
+test('★★★ t84 接地：模型输入里带「验收条目清单」（带序号与标题）；清单为空 → 不生成卡片', () => {
+    const input = buildCardInput({
+        userMessage: '把按钮改大一点',
+        acceptanceItems: [{ index: 1, title: '跑通测试' }, { index: 2, title: '写文档' }],
+    });
+    assert.ok(input.includes(CARD_ACCEPTANCE_HEADING), '★★ 输入里必须有验收条目清单（这是根因）');
+    assert.match(input, /1\. 跑通测试/u, '★ 清单要带序号与标题');
+    assert.match(input, /2\. 写文档/u, '★ 第二条也要在');
+    assert.match(CARD_SYSTEM_PROMPT, /逐字复制/u, '★★ 提示词要写明「逐字复制」');
+    // ★ 清单为空 = 没有可挂的验收条 → 不生成卡片（输入是空串，调用方直接跳过这一轮）。
+    assert.equal(buildCardInput({ userMessage: '把按钮改大一点', acceptanceItems: [] }), '', '★★ 清单为空 → 输入为空');
+    assert.equal(buildCardInput({ userMessage: '把按钮改大一点' }), '', '★ 不给清单 = 没有可挂的验收条');
+    assert.deepEqual(acceptanceTitles([{ title: '跑通测试' }, { title: '  ' }, '写文档']), ['跑通测试', '写文档'],
+        '★ 清单只取标题，空的丢掉');
+});
+
+test('★★★ t84 接地：原话接地（唯一硬门）+ near 逐字门（findNearItem 是唯一裁决点）', () => {
+    // 归一化：去首尾空白 + 连续空白压成一个 + 忽略大小写。
+    assert.equal(normalizeText('  把按钮   改大一点  '), '把按钮 改大一点');
+    assert.equal(normalizeText('ABC  Def'), 'abc def');
+    // 原话接地：必须是本轮用户消息的子串（模型说了不算）。
+    assert.equal(isQuoteGrounded('把按钮改大一点', '把按钮改大一点，顺便写文档'), true);
+    assert.equal(isQuoteGrounded('把按钮改大一点', '把按钮改成大一点'), false, '★★ 改写一个字就不算原话');
+    assert.equal(isQuoteGrounded('没看到', '把按钮改大一点'), false, '★★ 占位词「没看到」不是原话');
+    assert.equal(isQuoteGrounded('', '把按钮改大一点'), false, '★ 空引用不算原话');
+    assert.equal(isQuoteGrounded('把按钮改大一点', ''), false, '★ 用户这一轮没说话 → 无从接地');
+    // near 逐字门：归一化后**完全相等**（不是模糊匹配、不算相似度）。
+    const items = [{ index: 1, title: '跑通测试' }, { index: 2, title: '写文档' }];
+    assert.equal(findNearItem('跑通测试', items)?.title, '跑通测试', '★ 逐字命中');
+    assert.equal(findNearItem('  跑通测试 ', items)?.title, '跑通测试', '★ 归一化后相等就算命中');
+    assert.equal(findNearItem('跑通测试。', items), null, '★★ 改写不算命中');
+    assert.equal(findNearItem('把按钮调大', items), null, '★★ 编造不算命中');
+    assert.equal(findNearItem('', items), null, '★ 留空 = 说不清（不是命中，也不是编造）');
+    assert.equal(findNearItem('1. 跑通测试', items), null, '★★ 带了序号的 near 不命中（模型照抄清单行就落这里）');
+    assert.equal(findNearItem('跑通测试（第 1 条）', items), null, '★★ 序号必须整串就是「第 N 条」（夹带别的字算改写）');
+    // ★ F3 豁免：整串「第 N 条」/纯数字 N 也算**确定性引用**（越界即拒）。
+    assert.equal(findNearItem('第 2 条', items)?.title, '写文档', '★ 「第 N 条」也算确定性引用');
+    assert.equal(findNearItem('第 9 条', items), null, '★ 越界的序号一律拒');
+    assert.equal(routeExtraction({ extraction: { near: '跑通测试（第 1 条）', conf: 0.9 }, items }).route, 'queue',
+        '★★ near 不命中 → 进队列（不挂 note），绝不丢弃');
+});
+
+test('★★★ t84 接地：硬门只有一道 —— 只有原话不接地才判失败；其余放行进队列', () => {
+    const userMessage = '把按钮改大一点';
+    const passed = validateExtraction({
+        extraction: { quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试', conf: 0.9 },
+        userMessage,
+    });
+    assert.equal(passed.ok, true, '★★ 原话接地 → 放行');
+    const badQuote = validateExtraction({
+        extraction: { quote: '没看到', hint: '界面细节', near: '跑通测试', conf: 0.9 },
+        userMessage,
+    });
+    assert.equal(badQuote.ok, false, '★★ 原话不接地 → 判失败（什么都不写）');
+    assert.equal(badQuote.kind, 'ungrounded_quote');
+    // ★ near 不命中 / 置信度低 / near 留空 —— **都不是硬门**：
+    //   它们只决定「不挂 note」，一律由路由进队列（用户的原话不许消失）。
+    const badNear = validateExtraction({
+        extraction: { quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试。', conf: 0.9 },
+        userMessage,
+    });
+    assert.equal(badNear.ok, true, '★★ near 不命中 → 放行（进队列，不挂 note）');
+    const lowConf = validateExtraction({
+        extraction: { quote: '把按钮改大一点', hint: '界面细节', near: '跑通测试', conf: 0.2 },
+        userMessage,
+    });
+    assert.equal(lowConf.ok, true, '★★ 置信度低 → 放行（进队列，不挂 note）');
+    const unclear = validateExtraction({
+        extraction: { quote: '把按钮改大一点', hint: '界面细节', near: '', conf: 0.9 },
+        userMessage,
+    });
+    assert.equal(unclear.ok, true, '★★ near 留空 → 放行（说不清 ≠ 编造）');
+});
+
+test('★★★ t84 接地：端到端 —— 真调用时模型收到的输入里真的有验收条目清单（根因修好）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-ground-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const requests = [];
+        const ctx = {
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: {
+                    register: (definition) => { registered.push(definition); return () => {}; },
+                    guard: () => () => {},
+                },
+                effect: () => {},
+            }),
+            reflect: {
+                get: (name) => (name === 'llm' ? {
+                    stream: (request) => {
+                        requests.push(request);
+                        return ({
+                            async *[Symbol.asyncIterator]() {
+                                yield { type: 'text-delta', text: JSON.stringify({ quote: '把按钮改大一点', hint: '界面细节调整', near: '跑通测试', conf: 0.9 }) };
+                                yield { type: 'finish' };
+                            },
+                        });
+                    },
+                } : undefined),
+            },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir });
+        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        const exec = { agent: { session: { id: 's-ground' } } };
+        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试', '写文档'] }, exec);
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
+        }));
+        for (let i = 0; i < 600; i += 1) {
+            if (entriesUnder(dir).some((entry) => entry.kind === 'card')) break;
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        const entries = entriesUnder(dir);
+        assert.ok(requests.length >= 1, '★ 模型被调用了');
+        const sent = String(requests[0]?.messages?.[0]?.content?.[0]?.text ?? '');
+        assert.ok(sent.includes(CARD_ACCEPTANCE_HEADING), '★★ 模型收到的输入里必须有验收条目清单');
+        assert.ok(sent.includes('1. 跑通测试'), '★ 清单第一条在输入里');
+        assert.ok(sent.includes('2. 写文档'), '★ 清单第二条在输入里');
+        // ★ 清单在输入里 → near 能逐字命中 → 挂 note（这条路现在真的通了）。
+        const cards = entries.filter((entry) => entry.kind === 'card');
+        assert.equal(cards.length, 1, '★★ 写了一张卡');
+        assert.equal(cards[0].card.notes.length, 1, '★★ 命中某条 → 挂 note（真机 8 张卡 notes 全空的老病）');
+        assert.equal(cards[0].card.notes[0].title, '跑通测试', '★ note 挂在清单里那一条上');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t84 接地：两种硬拒 —— 占位词原话 / 模型改写原话，账本零新增（旧卡原样保留）', async () => {
+    const cases = [
+        {
+            name: '占位词原话（模型没抽到东西，回了「没看到」）',
+            reply: { quote: '没看到', hint: '材料里没有', near: '跑通测试', conf: 0.9 },
+        },
+        {
+            name: '模型改写原话（用户说「把按钮改大一点」，模型写成「把按钮改成大一点」）',
+            reply: { quote: '把按钮改成大一点', hint: '界面细节调整', near: '跑通测试', conf: 0.9 },
+        },
+    ];
+    for (const one of cases) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-ground-'));
+        try {
+            const handlers = new Map();
+            const registered = [];
+            const logs = [];
+            const reply = JSON.stringify(one.reply);
+            const ctx = {
+                logger: { info() {}, warn(m) { logs.push(String(m)); }, debug(m) { logs.push(String(m)); }, error(m) { logs.push(String(m)); } },
+                provide: () => {},
+                inject: (_deps, cb) => cb({
+                    tools: {
+                        register: (definition) => { registered.push(definition); return () => {}; },
+                        guard: () => () => {},
+                    },
+                    effect: () => {},
+                }),
+                reflect: {
+                    get: (name) => (name === 'llm' ? {
+                        stream: () => ({
+                            async *[Symbol.asyncIterator]() {
+                                yield { type: 'text-delta', text: reply };
+                                yield { type: 'finish' };
+                            },
+                        }),
+                    } : undefined),
+                },
+                on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+            };
+            apply(ctx, { stateDir: dir });
+            const declare = registered.find((definition) => definition.name === 'goal_declare');
+            const exec = { agent: { session: { id: 's-ground' } } };
+            await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+            await handlers.get('agent/pre-step')(exec, async () => ({
+                messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
+            }));
+            // ★ 卡片生成是 fire-and-forget → 等降级日志出现（硬拒 = 什么都不写）。
+            for (let i = 0; i < 600; i += 1) {
+                if (logs.some((m) => m.includes('保留上一版'))) break;
+                await new Promise((r) => { setTimeout(r, 10); });
+            }
+            await new Promise((r) => { setTimeout(r, 200); });
+            const entries = entriesUnder(dir);
+            assert.equal(entries.filter((entry) => entry.kind === 'card').length, 0, `★★ ${one.name} → 不写 card`);
+            assert.equal(entries.filter((entry) => entry.kind === 'queue').length, 0, `★★ ${one.name} → 不写 queue`);
+            assert.equal(reduceGoalCard(entries), null, `★ ${one.name} → 面板没有卡`);
+            assert.ok(logs.some((m) => m.includes('保留上一版')), `★ ${one.name} → 走的是降级路径（不是炸了）`);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('★★★ t84 接地：四种进队列 —— near 编造 / near 改写 / 低置信 / near 带序号：写 1 条 queue，用户原话不丢', async () => {
+    const cases = [
+        { name: 'near 编造（清单里没有这一条）', source: 'unmatched', reply: { quote: '把按钮改大一点', hint: '界面细节调整', near: '把按钮调大', conf: 0.9 } },
+        { name: 'near 改写（清单里那条被改写了）', source: 'unmatched', reply: { quote: '把按钮改大一点', hint: '界面细节调整', near: '跑通测试。', conf: 0.9 } },
+        { name: '置信度低于门槛', source: 'low_conf', reply: { quote: '把按钮改大一点', hint: '界面细节调整', near: '跑通测试', conf: 0.4 } },
+        { name: 'near 带了清单行的序号（模型照抄了「1. 跑通测试」）', source: 'unmatched', reply: { quote: '把按钮改大一点', hint: '界面细节调整', near: '1. 跑通测试', conf: 0.9 } },
+    ];
+    for (const one of cases) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-ground-'));
+        try {
+            const handlers = new Map();
+            const registered = [];
+            const logs = [];
+            const reply = JSON.stringify(one.reply);
+            const ctx = {
+                logger: { info() {}, warn(m) { logs.push(String(m)); }, debug(m) { logs.push(String(m)); }, error(m) { logs.push(String(m)); } },
+                provide: () => {},
+                inject: (_deps, cb) => cb({
+                    tools: {
+                        register: (definition) => { registered.push(definition); return () => {}; },
+                        guard: () => () => {},
+                    },
+                    effect: () => {},
+                }),
+                reflect: {
+                    get: (name) => (name === 'llm' ? {
+                        stream: () => ({
+                            async *[Symbol.asyncIterator]() {
+                                yield { type: 'text-delta', text: reply };
+                                yield { type: 'finish' };
+                            },
+                        }),
+                    } : undefined),
+                },
+                on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+            };
+            apply(ctx, { stateDir: dir });
+            const declare = registered.find((definition) => definition.name === 'goal_declare');
+            const exec = { agent: { session: { id: 's-ground' } } };
+            await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+            await handlers.get('agent/pre-step')(exec, async () => ({
+                messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
+            }));
+            // 卡片生成是 fire-and-forget → 等队列条目落盘。
+            for (let i = 0; i < 600; i += 1) {
+                if (entriesUnder(dir).some((entry) => entry.kind === 'queue')) break;
+                await new Promise((r) => { setTimeout(r, 10); });
+            }
+            await new Promise((r) => { setTimeout(r, 200); });
+            const entries = entriesUnder(dir);
+            const cards = entries.filter((entry) => entry.kind === 'card');
+            const queues = entries.filter((entry) => entry.kind === 'queue');
+            // ★ 挂不上 / 没把握 → 只影响**去哪**，不影响**写不写**。
+            assert.equal(cards.length, 1, `★★ ${one.name} → 卡片照写（不挂 note）`);
+            assert.equal(cards[0].card.notes.length, 0, `★★ ${one.name} → 不挂 note`);
+            assert.equal(queues.length, 1, `★★ ${one.name} → 写 1 条 queue（不丢用户原话）`);
+            assert.equal(queues[0].queue.source, one.source, `★★ ${one.name} → 路由标签`);
+            assert.equal(queues[0].queue.quote, '把按钮改大一点', `★★ ${one.name} → 队列里留着用户原话`);
+            assert.equal(queues[0].queue.text, '把按钮改大一点', `★ ${one.name} → text 优先取用户原话`);
+            assert.equal(reduceGoalCard(entries).quote, '把按钮改大一点', `★ ${one.name} → 卡片上也是用户原话`);
+            assert.equal(logs.some((m) => m.includes('保留上一版')), false, `★ ${one.name} → 不是硬拒（没走降级路径）`);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('★★★ t84 接地：验收清单为空 → 不调模型、不生成卡片（没有可挂的验收条）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-ground-'));
+    try {
+        const handlers = new Map();
+        const registered = [];
+        const requests = [];
+        const ctx = {
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: {
+                    register: (definition) => { registered.push(definition); return () => {}; },
+                    guard: () => () => {},
+                },
+                effect: () => {},
+            }),
+            reflect: {
+                get: (name) => (name === 'llm' ? {
+                    stream: (request) => {
+                        requests.push(request);
+                        return ({
+                            async *[Symbol.asyncIterator]() {
+                                yield { type: 'text-delta', text: JSON.stringify({ quote: '把按钮改大一点', hint: '界面细节调整', near: '', conf: 0.9 }) };
+                                yield { type: 'finish' };
+                            },
+                        });
+                    },
+                } : undefined),
+            },
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        apply(ctx, { stateDir: dir });
+        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        const exec = { agent: { session: { id: 's-ground' } } };
+        await declare.execute({ objective: '把面板做完', acceptance: [] }, exec);
+        await handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
+        }));
+        for (let i = 0; i < 200; i += 1) {
+            await new Promise((r) => { setTimeout(r, 10); });
+        }
+        const entries = entriesUnder(dir);
+        assert.equal(requests.length, 0, '★★ 没有验收条 → 根本不调模型');
+        assert.equal(entries.filter((entry) => entry.kind === 'card').length, 0, '★★ 不写 card');
+        assert.equal(entries.filter((entry) => entry.kind === 'queue').length, 0, '★★ 不写 queue');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

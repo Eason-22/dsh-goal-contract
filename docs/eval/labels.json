@@ -1,0 +1,1027 @@
+{
+ "cases": {
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#214": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "验收浮窗的新配色与尺寸：秒数颜色像素级细节，永远不碰目标"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#219": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "浮窗 3 秒改 5 秒：口径文档里的典型案例，调参数不碰目标"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#230": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "实测浮窗会话隔离：是已有第①条验收的验证方式细化，还是新加一条验收，两个标签都说得通"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#231": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "同上第 2 步收尾"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#232": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "查看关闭按钮修好后的浮窗排版"
+  },
+  "amend:session-3089dd44-be0b-4392-83bf-7a6f57b7697f#1": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户点头改 git user.email：当前目标里没有这件事"
+  },
+  "amend:session-3089dd44-be0b-4392-83bf-7a6f57b7697f#2": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户指出文档结论错了，要改这一份文档"
+  },
+  "amend:session-3089dd44-be0b-4392-83bf-7a6f57b7697f#3": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户批准方案 B，要改 lib/github.js 并补测试"
+  },
+  "amend:session-3089dd44-be0b-4392-83bf-7a6f57b7697f#5": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要开新会话确认 spawn 并本地 commit"
+  },
+  "amend:session-665e0d24-aa03-4511-b845-7c1d64da1733#3": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "disputed": true,
+   "note": "更新本地草稿注释：算一条新的文档交付，还是当前条目的小改，两个标签都说得通"
+  },
+  "amend:session-fdd9ee02-7e74-439d-8f8d-35d0ef6335fb#167": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "补齐备份进度这一半的证据：补已有条目的证据算细节调整，还是算新增交付物"
+  },
+  "amend:session-585c967b-4e3f-4dba-b2bf-3edad01c67f8#17": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求真停服 WSL：执行范围从给方案变成实际停服"
+  },
+  "amend:session-0a3c3890-826f-4373-8370-d2ced1840a18#143": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求补相对路径诊断并排查同类误导性报错"
+  },
+  "amend:session-0a3c3890-826f-4373-8370-d2ced1840a18#149": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求修 CodeKG 闸的报错文案"
+  },
+  "amend:session-663029c9-ee56-4ee4-aacd-6c2a987c42c7#64": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求把修复步骤做成桌面一次性脚本"
+  },
+  "amend:session-663029c9-ee56-4ee4-aacd-6c2a987c42c7#160": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求把待办写进目标与里程碑，追加四条验收"
+  },
+  "amend:session-74f5d1f3-563c-4535-b129-49f468fec794#1": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户确认继续实施修复方案，范围从只读放开到改源码并部署"
+  },
+  "amend:session-4054790d-0810-4269-89bd-f565670adf8c#47": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "把剩余 13 条里程碑追加进契约：新增验收条目"
+  },
+  "amend:session-98f01875-5861-4765-9c1a-80c9aef237e9#27": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "真机暴露新现象，原目标不覆盖，目标换成先定根因再修"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#171": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "goal_declare 重复调用：没有任何用户要求可读，典型的不该改目标"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#13": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "实时性验收已通过：陈述验收完成，不是提要求"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#11": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "profile 同步已完成并验证：陈述完成"
+  },
+  "amend:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#14": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "后缀匹配判定记录验收通过：陈述完成"
+  },
+  "amend:session-b443e1c6-0252-4d1a-8d4f-1d3bf6796a0f#3": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "守卫对 docs 目录路径不匹配：纯机制问题，没有用户要求"
+  },
+  "ack:session-c47f8aa0-c67b-4aed-a84d-74bcc572cb03#191": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问扫描器新插件怎么会被别的会话改到：纯澄清提问"
+  },
+  "ack:session-c47f8aa0-c67b-4aed-a84d-74bcc572cb03#183": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "第③项已完成并复核通过：陈述完成"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#380": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户指出未完结事项面板记录没意义要求修抓取质量：验收条件没变所以不改目标，但活是新增的"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#389": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户要求先调研承诺怎么抓再动手：执行方式调整"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#412": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户报新 bug 要求按文档修：新缺陷但目标与验收没变"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#429": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要求把模型豁免的欠账改成直接算已完结加标识加筛选标签：口径调整"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#595": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户指出三个真问题：样本没显示、排序不对、展示没线索"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#642": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户要三件：下拉框加默认值、加总开关、去掉展示原文"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#645": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要五件：改名、选项框写短句、二审也加总开关、评估状态栏"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#652": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "三个要求全是外观与文案：开关位置统一、删掉多余文字、核对描述"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#653": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户要模型解释跨轮和同轮的区别：概念澄清"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#656": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户纠正模型对跨轮的解释：纠正概念，没有提新要求"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#875": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户指出交接文档只写要做什么没写为什么和弯路"
+  },
+  "ack:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#884": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户指出模型在打补丁，要求系统性找出还漏了什么"
+  },
+  "ack:session-cacef9bd-00fc-4c1c-aac7-a83d61e63450#90": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户选路 B：给 secret-vault 加往已有 PR 追加提交的能力，是目标自然延伸所以不改目标"
+  },
+  "ack:session-fdd9ee02-7e74-439d-8f8d-35d0ef6335fb#76": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户补充面板形态：太宽、大段留白、卡片消失，宽度贴合内容属于外观细节"
+  },
+  "ack:session-98f01875-5861-4765-9c1a-80c9aef237e9#5": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "实测数字比卡片里写的更严格：口径细化不是目标变更"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#110": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户拍板两件事：web 端实测是发版前置，闪光窗口并入 0.9.5，目标口径因此扩展"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#114": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户补充风险判据：算已有条目的验收口径细化，还是算要求变了要改目标"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#132": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要求先在 web 端触发一次真实重启"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#144": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户指出 web 端没有实质推进，要求真正跑起来"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#153": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求先修文档里两处错：软链说法与文件名，属于措辞细节"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#157": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求所有实测必须实际跑不许省略：验收方式收紧"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#168": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要求补 web 端逐帧快照"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#177": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户确认重启闪光窗口已消失：确认完成"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#181": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户纠正发布文案：删掉做不到的那句、标题写可选、npm 描述给中文、重复句先修"
+  },
+  "ack:session-554eb0b7-a6f8-40e6-9bba-e1f54ed9dfb6#186": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户三点：追问截图反馈、文档修正不该写进 Release、npm 描述去掉 AI 生成那句"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#74": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户确认面板是对的：确认完成"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#119": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求优先修 M1 对账闸死锁：第 7 条内的优先级调整"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#129": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户要求修好再打开，模型已重新启用并验证代码修复：要求与完成混在一句"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#173": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户指出另一个会话仍在被拦：新缺陷"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#178": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户指出拦截是对的，只需剔除自动续跑消息：判定口径改细"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#526": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户指出两处外观不一致要求完全一样：白框与标签位置"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#537": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户确认两处一致：确认完成"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#561": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户提出评估自动捕获需要多大模型并给出裁判模型打分方案"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#644": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户选 A：装上 intent-debt-radar 做对照实验"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#675": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问账本退避具体是什么：概念澄清"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#692": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户纠正排队无上限并改判据为持有者是否存活：口径细化"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#721": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户拍板放弃写锁改用占用看板，并把记录清除交给子代理：方案与能力都变了"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#747": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户拍板这件做完直接做账本退避：追加一条待办"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#792": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户拍板要进插件市场所以先做 web 端适配"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#798": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户同意并行：web 适配与闸栈审计同时推进"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#834": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户指出轮次控制没装上反复撞同一件事：新缺陷"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#850": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户提出用任务面板记录轮次：新增交付物"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#907": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户指出模型用 ack 绕过了真正的 amend 导致契约漂移，问怎么根治"
+  },
+  "ack:session-4054790d-0810-4269-89bd-f565670adf8c#941": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户指出仅提示不拦截的提示实际以 Error 呈现"
+  },
+  "ack:session-585c967b-4e3f-4dba-b2bf-3edad01c67f8#25": {
+   "label": "new_deliverable",
+   "should_route": "queue",
+   "note": "用户要求恢复向日葵进程：与当前目标完全无关的另一件事，进新想法队列不动当前目标"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#58": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户确认两件事都跑并把拆分信号换成行业四条依据：换判据口径"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#89": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说 codekg 已修好现在可以在 WSL 用了：确认完成"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#120": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户指出模型重复问了同一个问题：纠正行为"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#136": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户确认移到回收箱可以的：确认完成"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#220": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求先抽查 20% 的坑验证真假：验收方式细化"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#251": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户指出依赖那 20 条还没核：催办"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#263": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求核剩下两类：既有核验任务的推进"
+  },
+  "ack:session-cf04f284-4839-4476-b599-03be12085fe1#275": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求只读核实四个问题并提出把重复不合理识别出来做标注的新方向",
+   "disputed": true
+  },
+  "ack:session-0a3c3890-826f-4373-8370-d2ced1840a18#104": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求把 agent-teams 安装方式改成与 codekg 一致的软链接：本轮新增明确需求"
+  },
+  "ack:session-663029c9-ee56-4ee4-aacd-6c2a987c42c7#100": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户指出演示的是闸拒绝而不是排队重启，他要的是后者：要排队重启的能力"
+  },
+  "ack:session-663029c9-ee56-4ee4-aacd-6c2a987c42c7#112": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户提四个问题，其中一条是真 bug 要改"
+  },
+  "ack:session-663029c9-ee56-4ee4-aacd-6c2a987c42c7#126": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户确认可以并追问指纹是否落盘：批准加追问"
+  },
+  "ack:session-663029c9-ee56-4ee4-aacd-6c2a987c42c7#146": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户新需求：关机也要有插件安装守卫：范围扩展"
+  },
+  "ack:session-663029c9-ee56-4ee4-aacd-6c2a987c42c7#156": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求把待办写进目标和里程碑不许绕过"
+  },
+  "ack:session-af1e1aac-a1fb-47ce-9fc8-ca64d5a379eb#58": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户问两条技术细节并明确要求清理两个残留链接"
+  },
+  "ack:session-41640697-daeb-498d-bac1-9715130fea04#13": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问目标插件的结构，以及新想法该改目标记未完结事项还是排队：提问"
+  },
+  "ask:ackgate#31#2": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要求把施工纪律记录下来作为未完结事项：要记一条欠账，但当前目标不变"
+  },
+  "ask:ackgate#104#5": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要核实 web 端有没有浮窗，并在 readme 里写清楚：核实加文档"
+  },
+  "ask:ackgate#114#6": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说文档两处错先修：把已有交付物改对"
+  },
+  "ask:ackgate#149#8": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户要求所有实测都要真跑不能省略：验收方式收紧"
+  },
+  "ask:ackgate#152#9": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求全部实测做完不要一个个问：执行方式"
+  },
+  "ask:ackgate#201#10": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说已确认过重启的闪窗没有了：确认完成"
+  },
+  "ask:ackgate#205#11": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求删掉没做到的那句描述：文案措辞"
+  },
+  "ask:ackgate#225#14": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说没问题了就这样发正式版：既是确认完成也是推进发版"
+  },
+  "ask:ackgate#297#16": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求单列但要跟已完结一样折叠起来，说噪音太大：呈现细节"
+  },
+  "ask:ackgate#299#17": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户说交接文档太简陋，很多需求没写清原委"
+  },
+  "ask:ackgate#301#18": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户说你得搞清楚到底还漏了什么：要求系统性查缺口"
+  },
+  "ask:ackgate#305#19": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户要模型重读插件 readme 看是不是漏了很多细节：质检请求"
+  },
+  "ask:ackgate#309#20": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说 A 加 B 一起做并把今天做完的先 commit：新增两件事"
+  },
+  "ask:ackgate#328#22": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户认为自动捕获最好用独立子模型，并要确认多小的模型能胜任：新增架构决定",
+   "disputed": true
+  },
+  "ask:ackgate#334#24": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说已完结和已豁免不一样，要完全一样：外观细节"
+  },
+  "ask:ackgate#344#26": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说我看过了是一致的：确认完成"
+  },
+  "ask:ackgate#347#27": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要求调研行业内优秀的自动捕获怎么做、用什么模型：新增调研"
+  },
+  "ask:ackgate#351#28": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户只贴了两个会话 id：上下文不足"
+  },
+  "ask:ackgate#353#29": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要评估要多大的模型并用裁判模型打分：新增评估交付"
+  },
+  "ask:ackgate#355#30": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "用户说我关掉这个插件了：陈述一个已完成的动作"
+  },
+  "ask:ackgate#359#31": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要换思路，找社区里的类似插件看他们怎么做：新增调研"
+  },
+  "ask:ackgate#365#33": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要一个简单的不加模型的方案：换方案"
+  },
+  "ask:ackgate#369#34": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户问受理门为什么一直拦截，怀疑是 bug：报缺陷"
+  },
+  "ask:ackgate#384#37": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户让模型看另一个插件是不是比我们的重启更好"
+  },
+  "ask:ackgate#400#42": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户让模型看 intent-debt-radar 这个插件"
+  },
+  "ask:ackgate#406#44": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说按 A 来，他设计得好的地方我们也可以借鉴取长补短：新增借鉴"
+  },
+  "ask:ackgate#416#46": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要对比 arch-doc 插件与我们的 codekg 插件"
+  },
+  "ask:ackgate#418#47": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说已卸载要看有没有残留，并把债务平分排序也做进去：两件事"
+  },
+  "ask:ackgate#430#48": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户要大白话解释两个可借鉴点，并提出通过插件把 mini-hr 每个代码模块都整理成文档：明确新需求"
+  },
+  "ask:ackgate#437#51": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说现在的文档不一定对，要趁机会重建一次并二次核实差异"
+  },
+  "ask:ackgate#444#52": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说重建思路不对，要完全重建并根据目标来分：改思路"
+  },
+  "ask:ackgate#448#53": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户纠正排队没有上限所以文件锁也要无限：口径纠正"
+  },
+  "ask:ackgate#458#54": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户提几个要调整的地方：期望层文档也由模型写并分部分"
+  },
+  "ask:ackgate#467#56": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说文档样例非常好但有两个细节要调整：细节调整"
+  },
+  "ask:ackgate#479#58": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说锁方案不用了改用占用面板，干活派活都要记一笔干完清掉：换方案加新机制"
+  },
+  "ask:ackgate#485#59": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户纠正样例不是实际的，并说只要有代码就要写文档：口径补充"
+  },
+  "ask:ackgate#498#61": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说两个都拍，并把拆分信号改成行业四条依据：换判据"
+  },
+  "ask:ackgate#517#62": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户补充项目有两个环境，问是不是两套 DB 并要求如果是就修"
+  },
+  "ask:ackgate#521#64": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说那是生产目录，确认没问题就合并：授权改生产代码"
+  },
+  "ask:ackgate#529#65": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说这件做完就直接做账本退避：追加待办"
+  },
+  "ask:ackgate#552#68": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户指出 codekg 插件处理不了那个场景：新增支持"
+  },
+  "ask:ackgate#585#73": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户说反正不影响你并行做就好：执行安排"
+  },
+  "ask:ackgate#636#76": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说打错字，是 6 轮：更正数字"
+  },
+  "ask:ackgate#706#84": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说 codekg 修好了现在可以在 WSL 用来：确认完成"
+  },
+  "ask:ackgate#738#89": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说似乎已经生效了并顺带问会不会重新排队"
+  },
+  "ask:ackgate#739#90": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户选 A 但到临近 21 天再改回每天：阈值调整"
+  },
+  "ask:ackgate#744#92": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户说这个问题不是回复过了吗离职当月要算薪：纠正重复提问"
+  },
+  "ask:ackgate#766#98": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说重启好了你继续：确认完成"
+  },
+  "ask:ackgate#787#103": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户说不是让你整理文档吗怎么开始改仓库代码了：纠正行为"
+  },
+  "ask:ackgate#814#108": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问嘴上说只是提醒实际是不是还是拦截：提问"
+  },
+  "ask:ackgate#820#109": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户纠正模型理解错了：纠正"
+  },
+  "ask:ackgate#868#127": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要求先抽查 20% 的坑看是不是真的：验收方式细化"
+  },
+  "ask:ackgate#878#131": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问写表假阳性还有优化空间吗：提问"
+  },
+  "ask:ackgate#882#132": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户说依赖的部分不是还没搞清楚吗：催办"
+  },
+  "ask:ackgate#896#138": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说两个公积金放同一行加括号写别称才不会被误解，个税模式也漏了一个：写法细节"
+  },
+  "ask:ackgate#942#148": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户说记忆插件在别的会话修好了，并问是不是就差市场安装那项"
+  },
+  "ask:ackgate#1000#151": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说期望的是排队重启，现在这样是直接拒绝了：要排队重启的能力"
+  },
+  "ask:ackgate#1019#157": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户要配置项放到上次重启下面并问要不要搞双行好看：布局细节"
+  },
+  "ask:ackgate#1025#158": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说折叠更多设置要把重启窗口那个设置也包括进去：折叠内容细节"
+  },
+  "ask:ackgate#1034#160": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户补充关机也要覆盖插件安装检查：范围扩展"
+  },
+  "ask:ackgate#1036#161": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "disputed": true,
+   "note": "用户要求目标跟里程碑都把要做的事更新进去不许绕过"
+  },
+  "ask:ackgate#1078#162": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户报两个新问题，其中一个会话有目标在跑却自己停住"
+  },
+  "ask:ackgate#1100#164": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问是不是目标让暂停的并要求排查日志：排查请求"
+  },
+  "ask:ackgate#1110#165": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说只收养本次重启窗口内被终止的目标就够了：口径收窄"
+  },
+  "ask:ackgate#1125#166": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问为什么所有步骤都是自己跑没用 agent-team：流程追问"
+  },
+  "ask:ackgate#1127#167": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要查 agent-team 插件完整性，说重构后丢了不少东西"
+  },
+  "ask:ackgate#1131#169": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "用户说目标插件形同虚设，动态目标更新几乎没起作用：功能缺失，要改目标"
+  },
+  "ask:ackgate#1133#170": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户说这堆报错也是 bug，找路回复要花很长时间：报缺陷"
+  },
+  "ask:ackgate#1148#171": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户问自动生成的方案怎么做、是不是每次回复都生成、要不要单独配模型：提问"
+  },
+  "ask:ackgate#1158#172": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户要评估现在目标插件的目标结构是不是包含目标与里程碑"
+  },
+  "ask:ackgate#1162#173": {
+   "label": "new_deliverable",
+   "should_route": "keep_goal",
+   "note": "用户报另一个会话一直改代码没被拦：报缺陷"
+  },
+  "ask:ackgate#1164#174": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户问 description 会不会被 npm 截断，是不是只写英文：文案细节"
+  },
+  "ask:ackgate#1169#175": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说第 1 步这样写不对，你得写清楚不能超多少"
+  },
+  "ask:ackgate#1172#176": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "用户说写客观事实把最低最高写进去就行，不要加主观区间：文案细节"
+  },
+  "declare:session-3089dd44-be0b-4392-83bf-7a6f57b7697f#0": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "首次立目标：用户要的整件事，目标从无到有"
+  },
+  "declare:session-0a3c3890-826f-4373-8370-d2ced1840a18#7": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "首次立目标：用户要的整件事，目标从无到有"
+  },
+  "declare:session-0c272dbf-1179-410d-99fa-ca93115fcb84#8": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "首次立目标：用户要的整件事，目标从无到有"
+  },
+  "declare:session-1177c470-c290-472b-96c2-845c6adc973f#5": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "首次立目标：用户要的整件事，目标从无到有"
+  },
+  "question:decisions#26": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "用户被问什么情况下才该拦：这是模型问用户的问题，不是用户提要求"
+  },
+  "question:decisions#31": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "同步目标按钮放哪：位置细节"
+  },
+  "question:decisions#36": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "输入框上方那条横幅怎么处理：位置与呈现算细节，还是算新的一节"
+  },
+  "question:decisions#39": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "没装官方电脑控制插件时提示几次：次数细节"
+  },
+  "question:decisions#40": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "选哪个位置：位置细节"
+  },
+  "question:decisions#148": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "intake-gate 串会话 bug 想怎么处理：要用户拍板的新处置"
+  },
+  "question:decisions#149": {
+   "label": "new_deliverable",
+   "should_route": "amend",
+   "note": "国际化想做到哪一步：范围要用户定"
+  },
+  "question:decisions#217": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "欠账清单表头这几列行不行：列细节"
+  },
+  "question:decisions#219": {
+   "label": "unclear",
+   "should_route": "keep_goal",
+   "note": "工具调用失败还要不要进账本：口径提问"
+  },
+  "question:decisions#224": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "真跳转做出来了按钮叫什么：文案细节"
+  },
+  "question:decisions#6208": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "note": "阈值 3 轮的判定口径要用户定：算口径细化还是改要求"
+  },
+  "question:decisions#6215": {
+   "label": "detail_tweak",
+   "should_route": "keep_goal",
+   "disputed": true,
+   "note": "3 轮时提醒一下还是 3 轮直接拦住：行为档位细节"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#242": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#247": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#255": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#263": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#267": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#270": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#277": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#292": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户当面确认这条里程碑已完成：确认完成"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#294": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#310": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-4054790d-0810-4269-89bd-f565670adf8c#28": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-4054790d-0810-4269-89bd-f565670adf8c#60": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-4054790d-0810-4269-89bd-f565670adf8c#299": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-4054790d-0810-4269-89bd-f565670adf8c#338": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "accept:session-4054790d-0810-4269-89bd-f565670adf8c#782": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "用户勾选了一条验收条目：标里程碑完成，不碰目标"
+  },
+  "milestone:session-fdd9ee02-7e74-439d-8f8d-35d0ef6335fb#160": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "真机验证通过并报出读数：标里程碑完成，不碰目标"
+  },
+  "milestone:session-5b8eac86-a594-444d-8e5b-d3e2f6ee777b#126": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "真机验收通过并报出读数：标里程碑完成，不碰目标"
+  },
+  "milestone:session-2948a55a-ff33-448a-ac79-04e42e547276#17": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "面板恢复并确认为在线：标里程碑完成，不碰目标"
+  },
+  "complete:session-98f01875-5861-4765-9c1a-80c9aef237e9#15": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "目标已达成并逐项验过：标目标完成，契约文本一个字不改"
+  },
+  "complete:session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d#164": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "原始目标四块全部落地并验证过：标目标完成，不碰目标"
+  },
+  "complete:4192a14e-35dd-448c-b9ff-26988b1b5165#1": {
+   "label": "completion_claim",
+   "should_route": "keep_goal",
+   "note": "实现测试文档同步全部完成并验证通过：标目标完成"
+  },
+  "ask:ackgate#805#106": {
+   "label": "new_deliverable",
+   "should_route": "queue",
+   "disputed": true,
+   "note": "用户反馈 agent-team 插件的团队页面消失：与当轮的 goal-board 改造是另一件事，进新想法队列"
+  },
+  "ask:ackgate#703#83": {
+   "label": "new_deliverable",
+   "should_route": "queue",
+   "disputed": true,
+   "note": "用户说清那两个备份加归档团队就行：与当轮的插件优化是另一件事，进新想法队列"
+  }
+ },
+ "meta": {
+  "gaps": "本评测集的 200 条**全部**来自 dsh-goal-guard 历史账本及其两个附属文件，**没有缺口**。但有几件必须如实说明的事：\n\n**1. 真正的「用户原话」只有 76 条。**\n`ask:` 开头的 76 条来自 `ackgate-samples.jsonl` 抓到的会话原文，是**用户逐字说的话**。\n其余 124 条的 `user_ask` 是**模型在账本 `reason` 里对用户要求的转述**（`amend` / `ack` / `declare` / `accept` 的 reason）。\n任务要求「原话或最接近的原文片段」，转述属于后者。评分时必须知道这点：模型要判断的是「这句话在要求什么」，不是复述字面。\n\n**2. `prev_objective` / `prev_milestones` 是回查账本补出来的。**\n原始用户原话那批样本本身不带契约上下文，脚本按「同一会话、该时刻之前最后一次生效的契约」回查补上。\n结果：**189 / 200 条有前序契约**，11 条为空 —— 10 条原始用户原话所在会话在账本里没有可回查的契约记录（会话 id 对不上或那条消息早于该会话首次 declare），1 条同理。\n`declare:` 那 4 条按定义前序契约为空（首次立目标之前没有契约），**不参与回填**。\n\n**3. `unclear`（24 条）里约一半是「模型自己的机械动作」，根本不是用户发话。**\n账本里有大量 `amend` 只是把 `allow` 从相对路径改成绝对路径、给 codekg 写一份授权清单、跑接口级探针、切换到下一张工单。\n这些标成 `unclear` + `keep_goal`：正确行为是**目标一个字都不动**。这批题专门用来抓「模型过度触发 amend」的毛病。\n\n**4. `queue` 只有 3 条 —— 这是事实，不是数据缺陷。**\n这段历史里用户提的绝大多数事**就是当前目标要做的事**（所以是 `amend` 或 `keep_goal`）。\n真正「提了一件与当前目标无关的新事」的只有三条：恢复向日葵进程、agent-team 团队页面消失、清备份加归档团队。\n**评 `queue` 这一档必须单独看，不要让它拉低总分** —— 样本量太少，分数不具统计意义。\n\n**5. 删减类要求（「这个不用做了，删掉」）四分类里没有这一档。**\n按四分类口径归到 `unclear`，但路由按口径文档判成 `amend`（文档明写「用户说『这个不用做了，删掉』→ 改目标（删一条验收）」）。本集只有 1 条这种样本。\n\n**6. `unclear` 一律配 `keep_goal`。**\n除非原文明确说「契约写错了 / 要求变了」，否则读不出要做什么时，默认不动目标 —— 宁可漏改，不要乱改。\n\n**7. 有分歧样本 20 条（上限 20）。**\n两个标签都说得通的那些题，才是真正能把 4B 与 8B 分开的部分。评分时应单独统计这一批。"
+ }
+}
