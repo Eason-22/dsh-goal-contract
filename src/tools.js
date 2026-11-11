@@ -3440,12 +3440,21 @@ downgradeApproved = null,
         // ★ 待处理路由（由 index.js 注入的会话态；工具层自己不知道它在哪）。
         const pending = typeof routeState?.pending === 'function' ? routeState.pending(goalId) : null;
         if (!pending) {
+            // ★★ t22：「没有待处理的路由」有两种情形，**必须说清是哪一种** ——
+            //   ① 从没 arm 过（这一轮用户没发话 / 那句话已经处理过了）；
+            //   ② 被系统**兜底结算**了（这句话已被按 queue 处理，原话在队列里）。
+            //   以前两种都说同一句 → 模型在「闸拦了但出口说没路由」时**无处可去**（卡死）。
+            const settled = typeof routeState?.settled === 'function' ? routeState.settled(goalId) : null;
+            const because = settled !== null
+                ? `这句话已被系统按 queue 兜底处理了（原因：${String(settled.why ?? '没处理')}）`
+                    + '—— 用户的原话在队列里，一个字不丢；要去队列里看'
+                : '这一轮用户没有发话，或那句话已经处理过了';
             return failure(
                 goalId,
                 action === 'append'
                     ? '目标只能在人类发话的那一轮修改：现在**没有待处理的路由**'
-                        + '（这一轮用户没有发话，或那句话已经处理过了）—— 这次没有写入任何记录。'
-                    : '现在**没有待处理的路由**（这一轮用户没有发话，或那句话已经处理过了）'
+                        + `（${because}）—— 这次没有写入任何记录。`
+                    : `现在**没有待处理的路由**（${because}）`
                         + '—— 不用路由，什么都没写。',
             );
         }

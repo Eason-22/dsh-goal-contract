@@ -1569,6 +1569,43 @@ export function apply(ctx, config = {}) {
     //   「模型没有处理这句话」的兜底记录 —— 而模型**明明处理过了**。
     //   **审计会说假话，比不拦更糟。** 所以处理过的话不再 arm。
     const routeHandledKeys = new Map();
+    // ★★ t22：**被兜底结算掉**的那些话（会话 → 最近一条结算留痕）。
+    //   为什么要有：goal_route 报「没有待处理的路由」时，模型分不清
+    //   「这句话从来没 arm 过」与「这句话被系统按 queue 结算了」——
+    //   后者该告诉它「去队列里看」，否则那句话无处可去（模型卡死）。
+    const settledRoutes = new Map();
+
+    /**
+     * 这一轮「宿主注入消息」的**身份**（同一轮里是同一个 → 下一模型步不算换轮）。
+     *
+     * ★★ t22（F-D 死锁的真凶）：goal 会话**每轮末尾**都有宿主注入的 `<goal_round>`，
+     *   pre-step **每个模型步**都跑一次 → 「最后一条是不是人类消息」在 goal 会话里**恒为 false**。
+     *   以前把「不是人类回合」当轮末信号 → 恰恰在模型要三选一的那一步把待处理路由结算掉
+     *   → 模型再调 goal_route 只得到「没有待处理的路由」→ **有闸无出口**的死锁。
+     *   ★ 所以轮末**不能**看「是不是人类回合」，要看「宿主注入消息换没换」——
+     *   换了 = 真的进入了新一轮；没换 = 还是这一轮（模型正在被闸拦着做三选一）。
+     *
+     * @param {any[]} messages pre-step 的 decision.messages。
+     * @returns {string} 身份串；这一轮没有宿主注入消息时返回空串。
+     */
+    const routeTurnIdentityOf = (messages) => {
+        const list = Array.isArray(messages) ? messages : [];
+        for (let index = list.length - 1; index >= 0; index -= 1) {
+            const message = list[index];
+            if (isHarnessInjectedMessage(message) !== true) continue;
+            for (const key of ['id', 'messageId', 'createdAt', 'at', 'time']) {
+                const value = message?.[key];
+                if (value !== undefined && value !== null && String(value) !== '') {
+                    return `inj:${key}:${String(value)}`;
+                }
+            }
+            const parts = Array.isArray(message?.content)
+                ? message.content.map((part) => String(part?.text ?? part ?? '')).join(' ')
+                : String(message?.content ?? '');
+            return `inj:content:${parts.trim()}`;
+        }
+        return '';
+    };
 
     /**
      * 一句话的**去重键**（同一个 key = 同一句话、同一轮）。
@@ -1599,6 +1636,7 @@ export function apply(ctx, config = {}) {
         titles = [],
         mark = '',
         key = '',
+        turnIdentity = '',
     }) => {
         const at = Date.now();
         const route = {
@@ -1613,6 +1651,10 @@ export function apply(ctx, config = {}) {
             titles: [...(Array.isArray(titles) ? titles : [])].map((one) => String(one ?? '')),
             // ★ 回合标识：用来判「用户又发新话了」（同一条 mark = 同一轮）。
             mark: String(mark ?? ''),
+            // ★★ t22：**这一轮的身份**（宿主注入消息的身份）——
+            //   用来判「是不是进了新一轮」。同一轮里它不变（模型正在被闸拦着做三选一）→
+            //   绝不结算；换了 = 真的新一轮 → 上一轮确实没处理 → 兜底结算。
+            turnIdentity: String(turnIdentity ?? ''),
             // ★ 去重键（R3）：同一句话只 arm 一次。
             key: String(key ?? ''),
             at,
@@ -1620,6 +1662,33 @@ export function apply(ctx, config = {}) {
         };
         pendingRoutes.set(route.sessionId, route);
         return route;
+    };
+
+    /**
+     * 写一条 route 闸的**诊断面包屑**（写文件，不是 logger —— logger 不落盘）。
+     *
+     * ★★ t22：route 闸以前**一条诊断都不写** → 真机复现只能靠口述。
+     *   arm / 结算 / 被新话顶掉 三个动作各写一行，事后读文件就有铁证。
+     *
+     * @param {string} action 发生了什么（arm / settle / superseded）。
+     * @param {string} sessionId 会话 id。
+     * @param {any} route 那条路由。
+     * @param {string} extra 额外说明。
+     * @returns {void}
+     */
+    const writeRouteGateDiagnostic = (action, sessionId, route, extra = '') => {
+        try {
+            writeApplyDiagnostic(diagnosticDir, {
+                stage: 'route-gate',
+                error: new Error(
+                    `action=${action} session=${sessionId} key=${String(route?.key ?? '')} `
+                    + `mark=${String(route?.mark ?? '')} turn=${String(route?.turnIdentity ?? '')} `
+                    + `at=${Number(route?.at ?? 0)} ${extra}`,
+                ),
+            });
+        } catch {
+            // 取证失败绝不影响闸的判定。
+        }
     };
 
     /**
@@ -1659,28 +1728,50 @@ export function apply(ctx, config = {}) {
     /**
      * 结算「这一轮还没处理」的待处理路由（**不许卡死**的兜底）。
      *
-     * ★ 结算条件（两个都满足才留）：
-     *   - **有效期到了**（ROUTE_PENDING_TTL_MS）—— 模型一直不理它；
-     *   - **这一轮过去了**：不是人类回合（自动续轮）→ 上一轮已经结束；
-     *     或者用户又发新话（mark 变了）→ 上一句已经是旧账。
-     *   同一轮里（mark 没变、还是人类回合）**不结算** —— 那正是模型要三选一的时候。
+     * ★★ t22（F-D 真凶）：结算条件**不再看「是不是人类回合」**。
+     *   以前是 `humanTurn !== true || …` —— 而 goal 会话**每轮末尾**都有宿主注入的
+     *   `<goal_round>`，`isHumanTurnMessages` 在这种上下文里**恒为 false**
+     *   → 下一模型步的 pre-step 把路由结算掉 → 模型再调 goal_route 只得到
+     *   「没有待处理的路由」→ **有闸无出口**的死锁（那句话无处可去）。
+     *
+     * ★ 现在的结算条件（三个都兜得住）：
+     *   - **有效期到了**（ROUTE_PENDING_TTL_MS = 5 分钟）—— 模型一直不理它；
+     *   - **用户又发新话**（mark 变了）→ 上一句已经是旧账；
+     *   - **真的进了新一轮**（宿主注入消息的身份变了）→ 上一轮确实结束了。
+     *   同一轮里（注入消息没换、mark 没变）**绝不结算** —— 那正是模型要三选一的时候。
      *
      * @param {string} sessionId 会话 id。
-     * @param {{humanTurn?: boolean, mark?: string}} input 这一轮的判据。
+     * @param {{humanTurn?: boolean, mark?: string, turnIdentity?: string, why?: string}} input 这一轮的判据。
      * @returns {Promise<any|null>} 还在的待处理路由（结算掉了就是 null）。
      */
-    const settlePendingRoute = async (sessionId, { humanTurn = false, mark = '' } = {}) => {
+    const settlePendingRoute = async (sessionId, { humanTurn = false, mark = '', turnIdentity = '', why = '', force = false } = {}) => {
         const route = pendingRoutes.get(sessionId);
         if (!route) return null;
         const expired = Date.now() > route.expiresAt;
-        const turnEnded = humanTurn !== true || (mark !== '' && mark !== route.mark);
-        if (!expired && !turnEnded) return route;
+        const spokeAgain = mark !== '' && mark !== route.mark;
+        const newTurn = (route.turnIdentity !== '' || turnIdentity !== '')
+            && route.turnIdentity !== turnIdentity;
+        const turnEnded = spokeAgain || newTurn;
+        if (!force && !expired && !turnEnded) return route;
         pendingRoutes.delete(sessionId);
         // ★ R3：这句话**已经结清**了（兜底也算处理过）→ 记进「已处理」表，
         //   免得轮末再 arm 一次、下一轮又结算一次（那会留下一条假的「未处理」记录）。
         markRouteHandled(sessionId, route.key);
-        await recordAutoRoute(sessionId, route, expired ? '超过有效期还没处理' : '这一轮结束还没处理');
-        logger.info?.(`[${name}] 目标路由兜底结算（${expired ? '超时' : '回合结束'}）：已按 queue 处理，待处理路由已清除`);
+        const reason = why !== ''
+            ? why
+            : (expired ? '超过有效期还没处理' : (spokeAgain ? '用户又发新话了，上一句还没处理' : '新一轮开始，上一轮还没处理'));
+        await recordAutoRoute(sessionId, route, reason);
+        // ★★ t22：留一条「这句话被结算了」的会话态 —— goal_route 报「没有待处理的路由」时
+        //   要能区分「从没 arm 过」与「被兜底结算了」（后者该提示去队列里看）。
+        settledRoutes.set(sessionId, {
+            at: Date.now(),
+            why: reason,
+            quote: String(route.quote ?? route.userText ?? ''),
+            key: String(route.key ?? ''),
+        });
+        // ★★ t22：结算也写诊断面包屑（写文件，不是 logger —— logger 不落盘）。
+        writeRouteGateDiagnostic('settle', sessionId, route, `why=${reason}`);
+        logger.info?.(`[${name}] 目标路由兜底结算（${reason}）：已按 queue 处理，待处理路由已清除`);
         return null;
     };
 
@@ -1936,7 +2027,7 @@ export function apply(ctx, config = {}) {
      * @param {{sessionId: string, statement?: string, mark?: string, outcome?: any}} input
      * @returns {any|null} 挂上了就返回那条待处理路由；没挂返回 null。
      */
-    const considerRouteGate = ({ sessionId, statement = '', mark = '', outcome = null }) => {
+    const considerRouteGate = async ({ sessionId, statement = '', mark = '', outcome = null, turnIdentity = '' }) => {
         try {
             if (sessionId === '') return null;
             const verdict = decideRouteTrigger({
@@ -1956,6 +2047,18 @@ export function apply(ctx, config = {}) {
             // ★ R3：同一句已经 arm 过（轮末触发会再跑一次）→ 不重复 arm。
             const existing = pendingRoutes.get(sessionId);
             if (existing && existing.key === key) return existing;
+            // ★★ t22：arm 新路由前，**先把旧路由结算留痕**（不许静默覆盖 ——
+            //   以前 pendingRoutes.set 直接盖掉旧的那条：不结算、不留痕、没兜底记录 →
+            //   用户那句话同样凭空消失）。结算后记进「已处理」表 + 写一条兜底记录。
+            if (existing) {
+                writeRouteGateDiagnostic('superseded', sessionId, existing, '被新话顶掉');
+                await settlePendingRoute(sessionId, {
+                    mark: '',
+                    turnIdentity,
+                    why: '被新话顶掉了（上一句还没处理）',
+                    force: true,
+                });
+            }
             const grounded = outcome?.early !== 'ungrounded';
             const extraction = outcome?.extraction ?? null;
             const route = armPendingRoute({
@@ -1970,7 +2073,10 @@ export function apply(ctx, config = {}) {
                 titles: outcome?.acceptanceTitles ?? [],
                 mark,
                 key,
+                turnIdentity,
             });
+            // ★★ t22：arm 也写诊断面包屑（写文件，不是 logger —— logger 不落盘）。
+            writeRouteGateDiagnostic('arm', sessionId, route, `reason=${verdict.reason}`);
             logger.info?.(`[${name}] 目标路由闸已挂上：${verdict.reason}`);
             return route;
         } catch (error) {
@@ -2665,6 +2771,10 @@ const actionLandedAt = new Map();
     //   会把**模型已经处理过**的那句再 arm 一次 → 下一轮结算时留下一条
     //   「模型没有处理这句话」的假记录（审计会说假话，比不拦更糟）。
     const lastUserMarks = new Map();
+    // ★★ t22：这一轮的**身份**（宿主注入消息的身份）——
+    //   轮末触发要用**同一个**身份，否则它认不出「还是这一轮」→ 会把
+    //   **模型还没来得及处理**的那条路由当成上一轮的旧账结算掉（有闸无出口的死锁）。
+    const lastTurnIdentities = new Map();
     // ★ M1 安全降级（2026-11-09 15:1x）：把 pre-step 收到的**真实消息结构**采样落盘，
     //   供以后正确实现「人 vs 宿主注入」——这东西一直没拿到，前两轮修都只能靠猜。
     const ackGateSampleMarks = new Map();
@@ -3364,9 +3474,20 @@ const rememberAction = (sessionId, execution) => {
                 //   轮末触发会对**同一句**再 arm 一次；不记这一笔，下一轮结算时
                 //   就会留下一条「模型没有处理这句话」的**假**记录（审计会说假话，比不拦更糟）。
                 markRouteHandled(id, route?.key ?? '');
+                // ★★ t22：模型处理掉了 → 这条不再是「被结算掉」的，别留在结算表里。
+                settledRoutes.delete(id);
                 logger.info?.(
                     `[${name}] 目标路由已处理（${String(decision?.action ?? '')}）：待处理路由已清除，后续调用恢复正常`,
                 );
+            },
+            // ★★ t22：**最近一次被兜底结算掉**的那条路由（没有 → null）。
+            //   goal_route 报「没有待处理的路由」时要能区分两种情形：
+            //   「从没 arm 过」与「被系统按 queue 结算了」—— 后者该提示「去队列里看」，
+            //   否则那句话无处可去（模型卡死）。
+            settled: (goalId) => {
+                const id = String(goalId ?? '');
+                const record = settledRoutes.get(id);
+                return record ? { ...record } : null;
             },
         },
         // ★★ 验收员（里程碑二审，2026-11-06）。
@@ -3827,11 +3948,18 @@ const rememberAction = (sessionId, execution) => {
                         //     sourceKind 挤出窗口，那条守卫就是被这次改动顶坏的）。
                         const humanTurn = isHumanTurnMessages(decision.messages);
                         const routeMark = userTurnMark(decision.messages);
+                        // ★★ t22：**这一轮的身份**（宿主注入消息的身份）——
+                        //   同一轮里它不变（模型正在被闸拦着做三选一）→ 绝不结算这条路由；
+                        //   换了 = 真的进了新一轮 → 上一轮确实没处理 → 才兜底结算。
+                        const routeTurnId = routeTurnIdentityOf(decision.messages);
+                        lastTurnIdentities.set(sessionId, routeTurnId);
                         // ★★ 目标路由闸：**上一轮**留下的待处理路由（如果这一轮已经过去了）
                         //   先兜底结算掉（自动按 queue 处理）—— 不许把会话锁死。
-                        //   ★ 同一轮里（mark 没变、还是人类回合）**不结算**：那正是模型要三选一的时候。
+                        //   ★ 同一轮里**不结算**：那正是模型要三选一的时候（t22：不再看
+                        //     「是不是人类回合」—— goal 会话每轮末尾都有宿主注入，恒为 false，
+                        //     以前恰恰在模型要三选一的那一步把它结算了 → 有闸无出口的死锁）。
                         if (pendingRoutes.has(sessionId)) {
-                            await settlePendingRoute(sessionId, { humanTurn, mark: routeMark });
+                            await settlePendingRoute(sessionId, { humanTurn, mark: routeMark, turnIdentity: routeTurnId });
                         }
                         // ★ 先给这一轮的消息分个来源类别：**全是宿主注入** → 自动轮；否则只要有 user 消息就是真人轮。
                         const sourceKind = decision.messages.length > 0
@@ -3887,11 +4015,12 @@ const rememberAction = (sessionId, execution) => {
                                 //   判定只看「这句话挂不挂得上任何验收条」。
                                 //   「验收条为空 / 无契约 / 无 llm / 原话没接地」四条早退路径下，
                                 //   闸照样该亮（最该拦的时候闸不能不亮）。
-                                considerRouteGate({
+                                await considerRouteGate({
                                     sessionId,
                                     statement: spoken,
                                     mark: routeMark,
                                     outcome,
+                                    turnIdentity: routeTurnId,
                                 });
                             }
                         }
@@ -5294,7 +5423,15 @@ const rememberAction = (sessionId, execution) => {
                     });
                     // ★★ R1 + R3：轮末也走同一套判定（与卡片是否生成成功无关），
                     //   但**已经处理过的话不会再 arm**（否则会造一条假的「未处理」记录）。
-                    considerRouteGate({ sessionId, statement, mark, outcome });
+                    await considerRouteGate({
+                        sessionId,
+                        statement,
+                        mark,
+                        outcome,
+                        // ★★ t22：轮末要用**这一轮的身份**（pre-step 记下的那个）——
+                        //   否则它认不出「还是这一轮」，会把模型还没处理的那条路由当成旧账结算掉。
+                        turnIdentity: lastTurnIdentities.get(sessionId) ?? '',
+                    });
                 })();
                 return undefined;
             });

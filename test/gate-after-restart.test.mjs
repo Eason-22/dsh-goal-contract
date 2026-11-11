@@ -20,8 +20,17 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { hasUserMessage, decideGoalChange, USER_SPOKE_AT, GOAL_CHANGE_DENIED_AT } from '../src/index.js';
+import {
+    apply,
+    hasUserMessage,
+    decideGoalChange,
+    USER_SPOKE_AT,
+    GOAL_CHANGE_DENIED_AT,
+} from '../src/index.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
 
 const EXEC = { agent: { session: { id: 'session-p05-0001' } } };
@@ -162,4 +171,188 @@ test('★★★ P0-5 同轮不重复拦：同一轮里第二次被拦时，回�
     );
     assert.match(second.reason, /已经拦过一次/, '第二次要明确说「已经拦过」');
     assert.match(second.reason, /goal_ack/, '第二次要给一条不同的出路（ack 也是出路）');
+});
+
+// ── ★★ t22（F-D）：「有闸无出口」的死锁 ──────────────────────────────────────────
+//
+// 真机症状：闸把模型拦住了（写文件被拒），模型改调 goal_route 却被回一句
+// 「现在没有待处理的路由」—— 那句话无处可去，模型卡死。
+//
+// 根因（t21 逐行取证，不要重复调研）：pre-step 的「轮末结算」判据是
+//   turnEnded = humanTurn !== true || …
+// 而 goal 会话**每轮末尾**都有宿主注入的 `<goal_round>` → isHumanTurnMessages 恒为 false
+// → 下一个模型步的 pre-step 把这条路由结算掉了 → 模型再调 goal_route 只看到「没有路由」。
+//
+// ★ 用例必须能区分修前修后（修前红、修后绿）：修完，**同一轮**里的下一个模型步
+//   不许结算这条路由（宿主注入消息没换 = 还是这一轮）。
+
+const T22_SESSION = 'session-t22-route-0001';
+
+/** 真人发的消息（宿主官方 MessageSourceMap 的 user 形态）。 */
+const t22Human = (text, extra = {}) => ({
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'text', text }],
+    ...extra,
+});
+
+/** 宿主注入的续跑消息（自动续轮；source.kind 不是 user）。 */
+const t22Injected = (text = '<goal_round> Objective: 继续') => ({
+    role: 'user',
+    source: { kind: 'goal-round' },
+    content: [{ type: 'text', text }],
+});
+
+/** 假 llm：只回那四个字段（quote / hint / near / conf）。 */
+const t22FakeLlm = (extraction) => ({
+    stream: async function* stream() {
+        yield { type: 'text-delta', text: JSON.stringify(extraction) };
+    },
+});
+
+/** 起一个真插件（apply）+ 一份有验收条的契约。 */
+async function t22Boot() {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'dsh-goal-route-t22-'));
+    const handlers = new Map();
+    const registered = [];
+    const ctx = {
+        logger: { info() {}, warn() {}, debug() {}, error() {} },
+        provide: () => {},
+        reflect: {
+            get: (name) => (name === 'llm'
+                ? t22FakeLlm({
+                    quote: '顺便把 README 也更新一下',
+                    hint: '还想顺手更新 README',
+                    near: '',
+                    conf: 0.9,
+                })
+                : undefined),
+        },
+        inject: (_deps, cb) => cb({
+            tools: {
+                register: (definition) => {
+                    registered.push(definition);
+                    return () => {};
+                },
+                guard: () => () => {},
+            },
+            effect: () => {},
+        }),
+        on: (event, handler) => {
+            handlers.set(event, handler);
+            return () => {};
+        },
+    };
+    const service = await apply(ctx, { stateDir: dir });
+    await service.ledger.append({
+        goalId: T22_SESSION,
+        revision: 1,
+        at: Date.now(),
+        kind: 'declare',
+        to: { objective: '原始目标', allow: [], deny: [], acceptance: ['跑通测试'] },
+    });
+    const routeTool = registered.find((one) => one.name === 'goal_route');
+    assert.ok(routeTool, '★ goal_route 必须真的注册上（否则闸没有出口）');
+    return {
+        dir,
+        service,
+        handlers,
+        routeTool,
+        exec: { agent: { session: { id: T22_SESSION } } },
+        cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+    };
+}
+
+/** 跑一次模型步（pre-step）。 */
+const t22Step = (handlers, messages) => handlers.get('agent/pre-step')(
+    { agent: { session: { id: T22_SESSION } } },
+    async () => ({ messages }),
+);
+
+/** 跑一次工具调用（pre-execute）。 */
+const t22Call = (handlers, name, args = {}) => handlers.get('tools/pre-execute')(
+    { name, args, agent: { session: { id: T22_SESSION } } },
+    async () => undefined,
+);
+
+test('★★ t22 F-D：被闸拦 → 下一模型步不结算这条路由 → goal_route 看得见并能处理掉', async () => {
+    const ctx = await t22Boot();
+    try {
+        const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
+        const injected = t22Injected();
+        // ① 真人发话（goal 会话形状：上下文末尾带宿主注入的 <goal_round>）→ arm。
+        await t22Step(ctx.handlers, [human, injected]);
+        // ② 模型调工具 → **被闸拦住**。
+        const denied = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.ok(denied, '★ 有待处理路由时写文件必须被拦');
+        assert.equal(denied.kind, 'deny');
+        // ③ **下一个模型步**（还是这一轮：宿主注入消息没换）→ 这条路由**不许**被结算掉。
+        await t22Step(ctx.handlers, [human, injected]);
+        // ④ 出口必须看得见它（修前：已被结算掉 → 只剩「没有待处理的路由」→ 死锁）。
+        const routed = await ctx.routeTool.execute(
+            { action: 'skip', reason: '这句话不用进目标' },
+            ctx.exec,
+        );
+        assert.equal(routed.ok, true, `★★ goal_route 必须看得见这条路由（修前：已被结算 → 死锁）：${routed.message}`);
+        // ⑤ 处理完之后闸必须放行（不许卡死）。
+        const after = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(after, undefined, '★ 处理完就不许再拦');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+test('★★ t22：旧路由不许静默消失 —— 换轮时要结算留痕，goal_route 的说法要分清两种情形', async () => {
+    const ctx = await t22Boot();
+    try {
+        const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮')]);
+        // ★ 宿主注入了**新的一条**续跑消息 = 真的进了新一轮 → 上一轮确实没处理 → 兜底结算。
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮')]);
+        const history = await ctx.service.ledger.history(T22_SESSION);
+        const auto = history.find((entry) => entry.kind === 'route' && entry.by === 'auto');
+        assert.ok(auto, '★ 旧路由必须留痕（不许静默消失）');
+        assert.match(String(auto.reason), /还没处理/u, '★ 留痕里要说清是「还没处理」');
+        assert.equal(auto.action, 'queue', '★ 兜底按 queue 处理（用户的原话在队列里）');
+        // ★ goal_route 的「没有路由」要区分「被兜底结算了」与「从没 arm 过」。
+        const afterSettled = await ctx.routeTool.execute(
+            { action: 'skip', reason: '先看看队列' },
+            ctx.exec,
+        );
+        assert.equal(afterSettled.ok, false, '★ 没有待处理路由时必须失败');
+        assert.match(String(afterSettled.message), /已被系统按 queue 兜底处理/u, '★ 要说清「这句话已被兜底处理」');
+        assert.match(String(afterSettled.message), /队列/u, '★ 要告诉模型「去队列里看」');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+test('★ t22：route 闸写诊断面包屑（arm / settle 都写文件，logger 不落盘）', async () => {
+    const ctx = await t22Boot();
+    try {
+        const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮')]);
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮')]);
+        const log = fs.readFileSync(join(ctx.dir, 'apply-error.log'), 'utf8');
+        assert.match(log, /stage=route-gate/u, '★ route 闸必须写诊断面包屑（写文件，不是 logger）');
+        assert.match(log, /action=arm/u, '★ arm 这一步要有面包屑');
+        assert.match(log, /action=settle/u, '★ 结算这一步要有面包屑');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+test('★ t22：从来没 arm 过时，goal_route 的说法与「被兜底结算」不同', async () => {
+    const ctx = await t22Boot();
+    try {
+        const out = await ctx.routeTool.execute(
+            { action: 'skip', reason: '看看有没有路由' },
+            ctx.exec,
+        );
+        assert.equal(out.ok, false, '★ 没有待处理路由时必须失败');
+        assert.match(String(out.message), /没有待处理的路由/u, '★ 说法要写清是「没有待处理的路由」');
+        assert.equal(/已被系统按 queue 兜底处理/u.test(String(out.message)), false, '★ 从没 arm 过 → 不许说成「被兜底处理了」');
+    } finally {
+        ctx.cleanup();
+    }
 });
