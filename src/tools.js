@@ -52,6 +52,9 @@ import {
     acceptanceItems,
     acceptanceTitles,
     findMilestone,
+    // ★★ t85（F-3）：契约里「自带 done:true」的里程碑清单（= 无证据的自我宣布完成）。
+    //   ★ 从 ledger.js 这个**统一入口**拿（跟上面几个形状助手同一族），别从 rules.js 直连。
+    milestonesDeclaredDone,
     reduceAcceptanceState,
     contractFingerprint,
     isLazyAckReason,
@@ -1926,6 +1929,63 @@ downgradeApproved = null,
         if (contractIsEmpty(contract)) {
             return failure(goalId, '目标契约不能是空的：至少写 objective，或 allow / deny / acceptance 之一（本次没有写入账本）');
         }
+        // ★★ t85（F-3）：**首次声明**里带 `done: true` 的里程碑 = **放松验收标准** → 要人类点头。
+        //   为什么首次声明也要过这道（降级闸在这里帮不上忙）：
+        //     · 里程碑的「完成」只能由账本里的 **accept 记录**说了算 ——
+        //       要么带一条宿主亲自跑过、退出码为 0 的证据命令，
+        //       要么是**用户本人当面确认**（goal_accept 带 byUser:true）。
+        //     · 契约里写一个 `done: true` 是**模型自己宣布验收完成**：账本里没有任何
+        //       accept 记录（没有证据），读侧却照样把它当完成（面板与卡片都点亮），
+        //       它从此不再进 goal_complete 的拦截清单 —— **无证据的自我宣布完成**。
+        //     · 修订路径由 rules.js 的判据 ⑥ 拦（新增带 done:true 的里程碑 = 降级）；
+        //       但**首次声明**没有基线可比 —— 模型只要从零声明一份带 done:true 的契约，
+        //       就把整道降级闸绕开了（「声明的那一刻就已经完成」天然是无证据自证）。
+        //   ★ 所以这里跟修订走**同一把尺子**：要人类许可（用户 2026-11-09 定的规矩），
+        //     「别的放松动作都要人类点头，唯独这个不用 —— 不一致」（rules.js 原注释）。
+        //   ★ 拿不到许可 = fail-closed（拒绝，账本一字不写）。
+        //   ★ 正确路径（消息里写清楚，别让模型反复试）：先声明（不带 done），
+        //     再用 goal_accept 记完成（带证据，或用户当面确认时带 byUser:true）。
+        if (current === null) {
+            const declaredDone = milestonesDeclaredDone(contract.acceptance);
+            if (declaredDone.length > 0) {
+                const reasons = [
+                    '契约里有里程碑自带 done: true（'
+                    + declaredDone.slice(0, 3).map((one) => `${one.id}（${one.title}）`).join(' / ')
+                    + (declaredDone.length > 3 ? ' 等 ' + declaredDone.length + ' 条' : '')
+                    + '）',
+                ];
+                const approved = await resolveDowngradeApproval(
+                    downgradeApproved,
+                    { goalId, reasons },
+                    { warn: (message) => logger?.warn?.(message) },
+                );
+                if (!approved) {
+                    return failure(
+                        goalId,
+                        '拒绝：这份契约里有里程碑**自带 done: true**（'
+                        + declaredDone.slice(0, 3).map((one) => `${one.id}（${one.title}）`).join(' / ')
+                        + (declaredDone.length > 3 ? ' 等 ' + declaredDone.length + ' 条' : '')
+                        + '）—— 里程碑的「完成」只能由 **goal_accept** 记'
+                        + '（带一条宿主能亲自重跑、退出码为 0 的证据命令；'
+                        + '或用户本人当面确认时带 byUser:true），'
+                        + '契约里自己写一个 done 只是**声明**，账本里没有任何证据'
+                        + '（本次没有写入账本）。'
+                        + '★ 这种「声明即已完成」也算**降级 / 缩减**，需要**人类许可**。'
+                        // ★★ t5（F-T1）：文案必须与实现**逐字对齐** ——
+                        //   以前这里写的是「用户说一句『可以』就当场放行」的口径，
+                        //   但实现的口径是「用户必须**在闸问过之后**才说话」——
+                        //   闸问的那一刻，你**之前**那句话必然排在它前面 → 不算数。
+                        //   所以「第一次必然被拒」是**设计后果**，必须写进文案，
+                        //   否则用户体感是「插件在跟我对着干」。
+                        + '⚠ **第一次一定会被拒**（不是故障）：闸问你的那一刻，'
+                        + '你**之前**那句话必然排在它前面 → 不算数。'
+                        + '出口有两个：① 在**面板**上点「允许改这一版」（最明确，一次一用）；'
+                        + '② 在闸问过之后**再说一句话**。'
+                        + '不想等许可就把里程碑**不带 done** 先声明，再用 goal_accept 逐条标完成。',
+                    );
+                }
+            }
+        }
         // ★★ t7（F-E）：**重复 declare = 实质修订** → 也要过降级闸（跟 goal_amend 同一道）。
         //   为什么必须接：重复 declare 记进账本的是 kind='amend' 的条目（见下面的 kind），
         //   走的却是**没有闸**的那条路 —— 模型把里程碑写成 done:true、改调 goal_declare
@@ -1966,8 +2026,11 @@ downgradeApproved = null,
                         + '降级需要**人类许可**（用户 2026-11-09 定的规矩）—— 本次没有写入账本。'
                         + '要改契约请用 goal_amend（带理由），别用 goal_declare 重复声明；'
                         + '不改目标也一样能继续：去做其余里程碑，或者先把关键信息调研清楚。'
-                        + '真要降级，必须**你本人发话确认**（10 分钟内有效）：由用户本人说一句「可以降」，'
-                        + '这一轮就能过。'
+                        // ★★ t5（F-T1）：文案与实现**逐字对齐**（旧的十分钟窗口 / 当场放行口径已过时）。
+                        + '⚠ **第一次一定会被拒**（不是故障）：闸问你的那一刻，'
+                        + '你**之前**那句话必然排在它前面 → 不算数。'
+                        + '出口有两个：① 在**面板**上点「允许改这一版」（最明确，一次一用）；'
+                        + '② 在闸问过之后**再说一句话**。'
                     );
                 }
             }
@@ -2147,10 +2210,16 @@ downgradeApproved = null,
                     '拒绝：这次修订是**降级 / 缩减**（' + downgradeReasons.join('；') + '）。'
                     + '降级需要**人类许可**（用户 2026-11-09 定的规矩）—— 本次没有写入账本。'
                     + '不改目标也一样能继续：去做其余里程碑，或者先把关键信息调研清楚；'
-                    // ★★★ t65：只给**真实可执行**的出口。面板没有确认通道（client.js / state-route
-                    //   都没有），所以这里不再提它；唯一出口就是用户本人发话（10 分钟内有效）。
-                    + '真要降级，必须**你本人发话确认**（10 分钟内有效）：由用户本人说一句「可以降」，'
-                    + '这一轮就能过。'
+                    // ★★★ t65：只给**真实可执行**的出口。
+                    // ★★ t5（F-T1）：出口现在有**两个**（面板那条通道 2026-11-11 补上了按钮，
+                    //   以前这里写「面板没有确认通道」是**过时**的 —— 面板**有**通道，
+                    //   而且它是更明确的那个（用户亲手点，不靠插件猜他那句话是什么意思）。
+                    //   同时：旧的十分钟窗口 / 当场放行也是旧口径 ——
+                    //   实现的口径是「用户必须**在闸问过之后**才说话」。
+                    + '⚠ **第一次一定会被拒**（不是故障）：闸问你的那一刻，'
+                    + '你**之前**那句话必然排在它前面 → 不算数。'
+                    + '出口有两个：① 在**面板**上点「允许改这一版」（最明确，一次一用）；'
+                    + '② 在闸问过之后**再说一句话**。'
                 );
             }
         }
@@ -2733,7 +2802,14 @@ downgradeApproved = null,
             let review = null;
             try {
                 review = await reviewEvidence({
-                    milestone: text,
+                    // ★★ t85（F-1）：二审要看的是**这条里程碑自己的原文**。
+                    //   以前这里传的是 `text`（= 整条验收的**父标题**），
+                    //   于是二审一直在判「整条验收做到了吗」，而里程碑的原文**从没给过它**
+                    //   —— 两层契约下它连验收条都只看得见 `[object Object]`，
+                    //   于是判「证据不足」→ 补证两次 → 这条里程碑**再也标不上**。
+                    //   ★ 父条目标题**通过契约本身**一起给（`contract: current` 早就在传）：
+                    //     二审从契约里就能看出「这条里程碑属于哪条验收」。
+                    milestone: milestone?.title || text,
                     evidence,
                     exitCode: run.exitCode,
                     output: run.output,

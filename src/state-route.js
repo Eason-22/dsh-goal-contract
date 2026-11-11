@@ -2737,6 +2737,16 @@ export function registerStateRoute(ctx, {
     modelCatalog = null,
     // ★ 欠账写回（面板勾掉 / 新增）。
     applyDebtAction = null,
+    // ★★ t5（2026-11-11）：目标变更闸的**点头通道**（面板上的「允许改这一版」按钮）。
+    //   ★ 为什么这里必须收：以前 index.js 把这两个回调传进来了，
+    //     **registerStateRoute 没收、也没往下传给 createStateRouteHandler** ——
+    //     于是面板那条通道整个是死的（POST 一律 400 no-pending）。
+    //     面板上也因此**永远看不到**「待点头」那张卡（goalChangePending 恒为 null）。
+    //   这两个回调是那条通道的**唯一出入口**：不转发 = 按钮点了没反应。
+    goalChangePending = null,
+    allowGoalChange = null,
+    // ★ 闸的诊断读数（只读，给面板看「这一轮用户发过话没有」）。
+    goalGateDebug = null,
     // ★ 读**所有会话**的欠账（左侧栏那页用）。
     listAllDebts = null,
     // ★ 「定位」（面板点「定位」按钮 → 服务端按锚点检索当时的上下文）。
@@ -2762,6 +2772,10 @@ export function registerStateRoute(ctx, {
         describeSession,
         listRelatedSessions,
         updateCriticConfig,
+        // ★★ t5：把「点头通道」这两个回调**真的传下去**（不传 = 面板那条通道是死的）。
+        goalChangePending,
+        allowGoalChange,
+        goalGateDebug,
             // ★ 轮次控制配置的写入（「设置」子页签的保存按钮走它）。
             updateStuckConfig,
         modelCatalog,

@@ -1236,6 +1236,201 @@ test('★ goal_accept：验收员说「不够」就必须拒绝记账（退回�
   assert.equal(rejected.accept.index, 0, '★ 要记住是哪一条被拒（0 基）');
 });
 
+// ── t85（F-1 + F-3）────────────────────────────────────────────────────────
+//   背景：用户抱怨「里程碑几乎从不更新」——**最后一个真凶**是「二审拿不到里程碑原文」：
+//     ① goal_accept 传给验收员的是**父条目标题**（整条验收的标题），
+//        里程碑自己的标题**从没给过**二审 → 它一直在判「整条验收做到了吗」；
+//     ② 两层契约被渲染成 `[object Object]`，二审连验收条原文都看不见。
+//   两条叠在一起 → 二审判「证据不足」→ 补证两次 → 这条里程碑**再也标不上**。
+
+test('★ goal_accept（两层契约）：验收员看到的是**里程碑自己的原文**，不是父条目标题', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  let asked = null;
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    reviewEvidence: async (input) => {
+      asked = input;
+      return { verdict: 'pass', reason: '证据直接支持', degraded: false };
+    },
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  }, EXEC);
+
+  const result = await named('goal_accept').execute(
+    { index: 1, milestone: 'm1', evidence: 'node --version' },
+    EXEC,
+  );
+
+  assert.equal(result.ok, true, '★ 两层契约下的里程碑也要能标上');
+  assert.equal(asked?.milestone, '单测全绿', '★ 验收员看到的是**这条里程碑的原文**');
+  assert.notEqual(asked?.milestone, '跑通测试', '★ 绝不能是父条标题（那等于在判「整条做到了吗」）');
+  // ★ 父条目标题**也要给**（二审需要知道它属于哪条验收）—— 契约早就在传参里带着。
+  assert.ok(asked?.contract, '★ 契约要一起给验收员（两层结构：验收条 + 它的里程碑）');
+  assert.match(JSON.stringify(asked?.contract?.acceptance ?? []), /跑通测试/u, '★ 契约里要有父条标题');
+  assert.match(JSON.stringify(asked?.contract?.acceptance ?? []), /单测全绿/u, '★ 契约里要有里程碑标题');
+});
+
+test('★ goal_accept（两层契约）：标**整条**验收时，验收员看到的是这条验收的原文', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  let asked = null;
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    reviewEvidence: async (input) => {
+      asked = input;
+      return { verdict: 'pass', reason: '证据直接支持', degraded: false };
+    },
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  }, EXEC);
+
+  // 不带 milestone = 勾整条验收（行为与从前逐字一致）。
+  await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+
+  assert.equal(asked?.milestone, '跑通测试', '★ 勾整条时看到的就是这条验收的原文');
+});
+
+test('★ F-3：首次声明带 done:true 的里程碑 = 降级（没人类许可就拒，账本一字不写）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => false, // 人类没点头
+    ledger,
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+
+  const rejected = await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
+  }, EXEC);
+
+  assert.equal(rejected.ok, false, '★ 声明里自带 done:true 必须被拒（无证据的自我宣布完成）');
+  assert.match(rejected.message, /done/u, '★ 要说清是哪个字段');
+  assert.match(rejected.message, /goal_accept/u, '★ 要给出正确路径（用 goal_accept 记完成）');
+  assert.match(rejected.message, /人类许可/u, '★ 要说清这是要人类许可的放松动作');
+  assert.equal(await ledger.read('s1'), null, '★ 拒绝时账本里一个字都不许留');
+
+  // ★ 正确路径必须还通：先声明（不带 done），再标完成。
+  const declared = await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  }, EXEC);
+  assert.equal(declared.ok, true, '★ 不带 done 的正常声明照旧放行');
+  assert.ok(await ledger.read('s1'), '★ 契约落账了');
+});
+
+test('★ F-3：人类点头后，首次声明带 done:true 的里程碑可以落地（闸不许变成死锁）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, // 人类点头了
+    ledger,
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+
+  const declared = await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
+  }, EXEC);
+
+  assert.equal(declared.ok, true, '★ 有许可必须放行');
+  const current = await ledger.read('s1');
+  assert.equal(current?.acceptance?.[0]?.milestones?.[0]?.done, true, '★ 声明里的 done 原样落契约');
+});
+
+test('★ F-3：修订时「新增一条带 done:true 的里程碑」算降级（要人类点头）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => false, // 人类没点头 → 必须拦
+    ledger,
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  }, EXEC);
+
+  const amended = await named('goal_amend').execute({
+    reason: '用户明确要求把验收条件补一条',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿' },
+        { id: 'm2', title: '文档补好了', done: true },
+      ],
+    }],
+  }, EXEC);
+
+  assert.equal(amended.ok, false, '★ 新增带 done:true 的里程碑 = 降级 = 没许可就不许写');
+  assert.match(amended.message, /降级/u, '★ 要说清这是降级');
+  const after = await ledger.read('s1');
+  assert.equal(
+    after?.acceptance?.[0]?.milestones?.length,
+    1,
+    '★ 契约里不许留下那条「凭空完成」的里程碑',
+  );
+});
+
+test('★ F-3：人类点头后，修订里新增带 done:true 的里程碑可以落地', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, // 人类点头了
+    ledger,
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  }, EXEC);
+
+  const amended = await named('goal_amend').execute({
+    reason: '用户明确要求把验收条件补一条',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿' },
+        { id: 'm2', title: '文档补好了', done: true },
+      ],
+    }],
+  }, EXEC);
+
+  assert.equal(amended.ok, true, '★ 人类点头了就得放行（闸不许变成死锁）');
+  const after = await ledger.read('s1');
+  assert.equal(after?.acceptance?.[0]?.milestones?.length, 2, '★ 里程碑加上了');
+});
+
+test('★ F-3：追加**不带 done** 的里程碑不算降级（不许把闸变成死锁）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => false,
+    ledger,
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_declare').execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  }, EXEC);
+
+  const amended = await named('goal_amend').execute({
+    reason: '用户明确要求把验收条件补一条',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿' },
+        { id: 'm2', title: '文档补好了' },
+      ],
+    }],
+  }, EXEC);
+
+  assert.equal(amended.ok, true, '★ 只是把验收拆细（不带 done）= 不是放松，照旧放行');
+  assert.equal((await ledger.read('s1'))?.acceptance?.[0]?.milestones?.length, 2);
+});
+
 test('★ 行为：同一条里程碑补证 2 次仍不过 → 升级给用户，模型不许再自己试', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({

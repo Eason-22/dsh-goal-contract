@@ -5545,6 +5545,23 @@ export function createStuckCardSection(React) {
  * @param {any} React
  * @returns {(props: any) => any} 面板组件
  */
+/**
+ * 「允许改这一版」被服务端拒了 → 一句**人话**（别把 error code 直接甩给用户）。
+ *
+ * ★ 服务端返回的是机器码（expired / no-pending / not-ready…），用户看到
+ *   「点头没存上：expired」只会更困惑 —— 这里翻成他能行动的句子。
+ *
+ * @param {any} code 服务端给的 error / message。
+ * @returns {string} 人话。
+ */
+export function describeGoalChangeError(code) {
+    const raw = safeText(code ?? '');
+    if (raw === '' || raw === 'not-ready') return '服务端还没准备好（稍后再点一次）';
+    if (raw === 'expired') return '这张待确认的变更已经过期了（超过 10 分钟）—— 让模型再发起一次';
+    if (raw === 'no-pending') return '现在没有待确认的目标变更';
+    return raw;
+}
+
 export function createGoalPanel(React) {
     const h = React.createElement;
     const { useEffect, useState } = React;
@@ -6346,6 +6363,9 @@ export function createGoalPanel(React) {
         // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
         const renderPanel = (props, sessionId, state, failure) => {
             const contractView = formatContractView(state ?? {});
+            // ★★ t5（F-T2）：「待点头的目标变更」（面板据此显示「允许改这一版」按钮）。
+            //   服务端在闸问用户时建这张卡（goalChangePending），点头后由服务端吃掉。
+            const goalChangePending = state?.goalChangePending ?? null;
             // ★★ t84：自动目标卡 + 新想法队列（**只读展示**：本任务不加写接口）。
             const goalCard = formatGoalCard(state?.card);
             const ideaQueue = formatIdeaQueue(state?.queue);
@@ -6415,6 +6435,42 @@ export function createGoalPanel(React) {
                     setState((prev) => ({
                         ...(prev ?? {}),
                         acceptanceError: `勾选没存上：${safeText(error?.message ?? error)}`,
+                    }));
+                }
+            };
+            /**
+             * 点「允许改这一版」→ 记下用户的点头（目标变更闸的许可通道）。
+             *
+             * ★★ t5（F-T2）：这条通道**以前后端有、面板上没有** ——
+             *   用户在真机上**点不到**那个按钮（client.js 零引用），于是
+             *   「降级必须人类许可」只剩「用户再说一句话」那条难用的路。
+             *   现在面板上有按钮了：点一下 = **明确的同意**（不用插件猜他那句话
+             *   是「可以」还是「干活」）→ 下一次目标变更调用直接放行（一次一用）。
+             *
+             * @returns {Promise<void>}
+             */
+            const allowGoalChange = async () => {
+                try {
+                    const response = await fetch(STATE_ROUTE_PATH, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ op: 'goal-change-allow', sessionId }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || data?.ok !== true) {
+                        setState((prev) => ({
+                            ...(prev ?? {}),
+                            goalChangeError: `点头没存上：${describeGoalChangeError(data?.error ?? data?.message)}`,
+                        }));
+                        return;
+                    }
+                    setState((prev) => ({ ...(prev ?? {}), goalChangeError: '' }));
+                    // ★ 重新取一次状态（待点头那张卡已被服务端吃掉 → 面板上的按钮消失）。
+                    await reloadState();
+                } catch (error) {
+                    setState((prev) => ({
+                        ...(prev ?? {}),
+                        goalChangeError: `点头没存上：${safeText(error?.message ?? error)}`,
                     }));
                 }
             };
@@ -6605,6 +6661,60 @@ export function createGoalPanel(React) {
                 contractView.hasContract
                     ? h('p', { style: cardDescStyle },
                         '这个会话的契约边界（只读；要改由模型调 goal_declare / goal_amend）')
+                    : null,
+                // ★★ t5（F-T2）：**目标变更待确认** → 面板上给出「允许改这一版」按钮。
+                //   ★ 为什么必须有它：降级/缩减要人类许可，而「许可」只有两条真出口 ——
+                //     ① 用户在**面板上点这个按钮**（明确的同意，一次一用）；
+                //     ② 用户在闸问过之后**再说一句话**。
+                //     以前这个按钮**后端有、面板上没有** → 真机上点不到，
+                //     用户只剩「再说一句话」那条难用的路（插件还得猜他那句话什么意思）。
+                goalChangePending
+                    ? h('div', {
+                        'data-role': 'goal-change-pending',
+                        style: {
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px',
+                            alignItems: 'flex-start',
+                            padding: '10px 12px',
+                            margin: '6px 0',
+                            border: '1px solid var(--dsw-alias-label-secondary)',
+                            borderRadius: '6px',
+                        },
+                    },
+                        h('div', { 'data-role': 'goal-change-pending-text' },
+                            '目标变更待确认：模型想'
+                            + (goalChangePending.tool === 'goal_amend' ? '修订' : '声明')
+                            + '这个目标'
+                            + (safeText(goalChangePending.objective) !== ''
+                                ? `（${safeText(goalChangePending.objective)}）`
+                                : '（只改允许范围或验收条件，目标那句话没变）')
+                            + '。'),
+                        h('button', {
+                            'data-role': 'goal-change-allow',
+                            type: 'button',
+                            style: {
+                                border: '1px solid var(--dsw-alias-label-secondary)',
+                                background: 'transparent',
+                                color: 'var(--dsw-alias-label-primary)',
+                                cursor: 'pointer',
+                                fontSize: '13px',
+                                padding: '4px 10px',
+                            },
+                            onClick: () => { void allowGoalChange(); },
+                        }, '允许改这一版'),
+                        h('div', {
+                            'data-role': 'goal-change-pending-hint',
+                            style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+                        },
+                            '点这个按钮＝你明确同意这一次目标变更（一次一用，用掉即失效）。'
+                            + '或者在闸问过之后再说一句话，闸也会放行。'),
+                        safeText(state?.goalChangeError) !== ''
+                            ? h('div', {
+                                'data-role': 'goal-change-error',
+                                style: { color: 'var(--dsw-alias-label-secondary)' },
+                            }, safeText(state?.goalChangeError))
+                            : null)
                     : null,
                 contractView.hasContract
                     ? contractView.rows.map((row) => h('div', {

@@ -55,6 +55,8 @@ import {
     acceptanceMilestoneTotal,
     acceptanceTitles,
     findMilestone,
+    // ★★ t85（F-3）：契约里「自带 done:true」的里程碑清单（= 无证据的自我宣布完成）。
+    milestonesDeclaredDone,
     normalizeAcceptanceItems,
     normalizeMilestone,
 } from './rules.js';
@@ -62,11 +64,14 @@ import {
 export { reducePhaseTrail };
 
 // ★★ t83：两层验收的形状助手（对外一个入口，免得各处 import 路径写错）。
+// ★★ t85（F-3）：milestonesDeclaredDone 也归这一族 —— 它同样是「读契约里的里程碑」的形状助手，
+//   各处（tools.js 等）照旧只从**这个入口**拿，别从 rules.js 直连（免得两处入口各走一半）。
 export {
     acceptanceItems,
     acceptanceMilestoneTotal,
     acceptanceTitles,
     findMilestone,
+    milestonesDeclaredDone,
     normalizeAcceptanceItems,
     normalizeMilestone,
 };

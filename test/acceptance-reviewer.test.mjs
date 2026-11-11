@@ -15,6 +15,7 @@ import {
     REVIEWER_VERDICTS,
     buildReviewerSystemPrompt,
     buildReviewerUserPrompt,
+    describeContract,
     parseReviewerVerdict,
     reviewMilestoneEvidence,
 } from '../src/critic.js';
@@ -197,3 +198,77 @@ test('★ 人格：验收员与漂移评审员必须是两套提示词，不能�
     assert.doesNotMatch(reviewer, /目标漂移评审员/u, '★ 不许混用漂移评审员的人格');
     assert.match(reviewer, /40 个字以内/u, '理由要短，否则 JSON 会被截断');
 });
+
+// ── t85（F-1）：两层契约的原文必须**真的**看得见 ─────────────────────────────
+//   背景：用户抱怨「里程碑几乎从不更新」——最后一条真凶是「二审拿不到里程碑原文」：
+//     ① 两层契约被 join 成 `[object Object]；[object Object]` → 二审连验收条都看不见；
+//     ② goal_accept 传给二审的是**父条目标题**，里程碑自己的标题从没给过。
+//   两条叠在一起 → 二审判「证据不足」→ 补证两次 → 这条里程碑**再也标不上**。
+
+test('★ 行为：两层契约不许渲染成 [object Object] —— 要看得见「验收条 + 它的里程碑」', () => {
+    const rendered = describeContract({
+        objective: '把验收升级成两层',
+        allow: ['src/**'],
+        deny: [],
+        acceptance: [
+            { title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] },
+            { title: '面板口径统一', milestones: [{ id: 'm2', title: '三处数字一致' }] },
+        ],
+    });
+
+    assert.doesNotMatch(rendered, /\[object Object\]/u, '★ 两层契约绝不能渲染成 [object Object]');
+    assert.match(rendered, /跑通测试/u, '★ 验收条的标题必须在');
+    assert.match(rendered, /单测全绿/u, '★ 它下面的里程碑标题也必须在');
+    assert.match(rendered, /面板口径统一/u, '★ 第二条验收条也要在');
+    assert.match(rendered, /三处数字一致/u, '★ 第二条的里程碑也要在');
+});
+
+test('★ 行为：旧式字符串契约保持原样（不许被这次改动波及）', () => {
+    const rendered = describeContract({
+        objective: '做 A',
+        allow: ['src/**'],
+        deny: [],
+        acceptance: ['A 真的能跑', 'B 也能跑'],
+    });
+
+    assert.doesNotMatch(rendered, /\[object Object\]/u);
+    assert.match(rendered, /A 真的能跑；B 也能跑/u, '★ 扁平契约还是一行');
+});
+
+test('★ 行为：二审要同时看见**里程碑自己的原文**与**它所属的验收条**', async () => {
+    const seen = {};
+    await reviewMilestoneEvidence({
+        milestone: '单测全绿',
+        contract: {
+            objective: '把验收升级成两层',
+            allow: [],
+            deny: [],
+            acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+        },
+        evidence: 'node --test',
+        exitCode: 0,
+        output: 'tests 1 / pass 1 / fail 0',
+        llm: fakeLlm('{"verdict":"pass","reason":"够"}', seen),
+        config: {},
+        logger: QUIET,
+    });
+
+    assert.match(seen.user ?? '', /单测全绿/u, '★ 必须看到这条里程碑自己的原文');
+    assert.match(seen.user ?? '', /跑通测试/u, '★ 也必须看到它属于哪条验收（上下文）');
+    assert.match(seen.system ?? '', /跑通测试/u, '★ 系统提示词里是两层契约');
+    assert.match(seen.system ?? '', /单测全绿/u, '★ 系统提示词里里程碑标题也在');
+    assert.doesNotMatch(seen.system ?? '', /\[object Object\]/u, '★ 契约不许渲染成 [object Object]');
+    assert.doesNotMatch(seen.user ?? '', /\[object Object\]/u, '★ 用户提示词里也不许有');
+});
+
+test('★ 行为：扁平契约的用户提示词与从前逐字一致（不许被这次改动波及）', () => {
+    const prompt = buildReviewerUserPrompt({
+        milestone: 'A 真的能跑',
+        evidence: 'node --version',
+        exitCode: 0,
+        output: 'v22.11.0',
+    });
+    assert.match(prompt, /这条验收条件的原文：A 真的能跑/u, '★ 老口径不变');
+    assert.doesNotMatch(prompt, /它所属的验收条/u, '★ 扁平契约没有父条，不该多这一行');
+});
+

@@ -1659,6 +1659,28 @@ export function acceptanceMilestoneTotal(acceptance) {
 }
 
 /**
+ * 读侧口径：列出契约里**声明为已完成**（`done === true`）的里程碑。
+ *
+ * ★★ t85（F-3）：这是「**模型自己宣布验收完成**」的清单 ——
+ *   里程碑的「完成」只能由账本里的 **accept 记录**说了算（带证据，或用户当面确认）；
+ *   契约里写一个 `done: true` 只是**声明**，账本里没有任何证据。
+ *   ★ 所以这份清单的每一项都算「无证据的自我宣布完成」，必须有人类点头才能落地。
+ *
+ * @param {any} acceptance 契约里的 acceptance（旧式字符串数组 / 两层对象数组都吃）。
+ * @returns {Array<{itemTitle: string, id: string, title: string}>} 声明完成的里程碑。
+ */
+export function milestonesDeclaredDone(acceptance) {
+    const out = [];
+    for (const item of acceptanceItems(acceptance)) {
+        for (const one of item.milestones) {
+            if (one.done !== true) continue;
+            out.push({ itemTitle: item.title, id: one.id, title: one.title });
+        }
+    }
+    return out;
+}
+
+/**
  * 在一条验收条目里找里程碑：**先按序号（1 起），再按 id**。
  *
  * ★ 序号优先是有意的：模型最常说「第 2 个里程碑」，id 是给面板用的稳定身份。
@@ -1696,7 +1718,12 @@ export function findMilestone(item, wanted) {
 // ★★ t5：「**已存在的里程碑 done 从 false 翻成 true**」也算降级 ——
 //   模型自己写一个 done:true 就是自己宣布验收完成（而它从此不再进 goal_complete 的拦截清单），
 //   这种放松动作必须跟「删条目 / 删里程碑」一样要人类点头。
-//   ★ 方向敏感：done true → false 是**收紧**，不算降级；**新增**带 done:true 的里程碑是追加，也不算。
+//   ★ 方向敏感：done true → false 是**收紧**，不算降级。
+// ★★ t85（F-3）：**新增**一条带 done:true 的里程碑**也算降级** ——
+//   以前这里写着「新增 = 追加，不算降级」，那正是漏洞所在：模型只要**新增**一条
+//   带 done:true 的里程碑（不用翻转任何已有里程碑），就能凭空造出「已完成」，
+//   账本里却没有对应的 accept 记录（= 没有证据、没有宿主执行过的命令）。
+//   「追加不算降级」只对**不带 done 的追加**成立；带 done 的追加是**放松**，要人类点头。
 
 /**
  * 一次契约变更算不算「降级」的**可读原因**（空数组 = 不是降级）。
@@ -1755,8 +1782,7 @@ export function contractDowngradeReasons(before, after) {
         //   ★ **方向敏感**（这是判据里最容易写反的地方）：
         //     · done false → true = **放松**（宣布做到了）→ 判降级；
         //     · done true → false = **收紧**（收回声明）→ 不判降级；
-        //     · **新增**一条带 done:true 的里程碑 = 追加，不是翻转 → 不判降级
-        //       （与「追加里程碑不算降级」的口径一致）。
+        //     · **新增**一条带 done:true 的里程碑 → 由 ⑥ 单独判（同样是放松）。
         for (const item of beforeItems) {
             if (item.milestones.length === 0) continue;
             const afterItem = afterItems.find((one) => normalize(one.title) === normalize(item.title));
@@ -1777,6 +1803,28 @@ export function contractDowngradeReasons(before, after) {
                     + (item.title === '' ? '' : '（在「' + item.title + '」下）'),
                 );
             }
+        }
+        // ⑥ ★★ t85（F-3）：**新增**一条带 `done:true` 的里程碑 = 降级（要人类点头）。
+        //   ★ 为什么必须堵（这是「新增 done:true 无证据宣布完成」那条漏洞）：
+        //     ⑤ 只管「已存在的里程碑翻转」，模型只要**新增**一条带 done:true 的里程碑
+        //     （不动任何已有里程碑）就能凭空造出「已完成」——
+        //     账本里没有对应的 accept 记录（没有宿主执行过的命令、没有用户的当面确认），
+        //     而读侧照样把它当完成（面板与卡片都点亮），它从此不再进 goal_complete 的拦截清单。
+        //   ★ 与「追加里程碑不算降级」不冲突：追加**不带 done** 的里程碑是放宽了颗粒度，
+        //     追加**带 done** 的里程碑是**放松了验收标准** → 要人类点头。
+        //   ★ 身份是 id：同 id 的里程碑由 ⑤ 管（翻转）；id 是新的 → 这里管。
+        for (const item of afterItems) {
+            if (item.milestones.length === 0) continue;
+            const beforeItem = beforeItems.find((one) => normalize(one.title) === normalize(item.title));
+            const known = new Set((beforeItem?.milestones ?? []).map((one) => one.id));
+            const added = item.milestones.filter((one) => !known.has(one.id) && one.done === true);
+            if (added.length === 0) continue;
+            reasons.push(
+                '新增一条已标成完成的里程碑（没有证据）：'
+                + added.slice(0, 3).map((one) => one.id).join(' / ')
+                + (added.length > 3 ? ' 等 ' + added.length + ' 条' : '')
+                + (item.title === '' ? '' : '（在「' + item.title + '」下）'),
+            );
         }
     }
     // ③ 目标陈述被改写：保守处理 —— 只要变了就要求人类确认。

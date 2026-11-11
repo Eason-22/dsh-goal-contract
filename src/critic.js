@@ -21,6 +21,9 @@
  * @module dsh-goal-guard/critic
  */
 
+// ★★ t85（F-1）：两层验收的摊平口径**只认 rules.js 那一份**（别在这里重写一份）。
+import { acceptanceItems } from './rules.js';
+
 /** 默认评审 provider（可配）。 */
 export const CRITIC_DEFAULT_PROVIDER = 'deepseek-account';
 
@@ -108,17 +111,36 @@ export function resolveCriticConfig(config = {}) {
 /**
  * 契约四段的文字化（给模型看的）。
  *
+ * ★★ t85（F-1）：验收现在是「**验收条目 + 其下里程碑**」两层 ——
+ *   以前这里直接 `value.join('；')`，两层对象数组被 join 成
+ *   `[object Object]；[object Object]` → **二审连验收条原文都看不见**
+ *   （它只看到一堆 `[object Object]`，于是判「证据不足」→ 里程碑永远标不上）。
+ *   现在**两层展开**：先列条目标题，再缩进列出它的里程碑标题。
+ *
+ * ★ 摊平口径用 {@link module:dsh-goal-guard/rules.acceptanceItems}（**唯一真相**）：
+ *   旧式字符串数组与新式两层对象数组走同一套口径，两种形状都读得出来。
+ *
  * @param {object|null} contract
  * @returns {string}
  */
 export function describeContract(contract) {
     if (!contract) return '（这个会话还没有目标契约）';
     const list = (value) => (Array.isArray(value) && value.length > 0 ? value.join('；') : '（无）');
+    const items = acceptanceItems(contract.acceptance);
+    // ★ 旧式（全是字符串）的契约保持**一行**的写法（逐字兼容从前，别白改老账本的观感）；
+    //   两层契约才展开成多行（每条验收 + 它的里程碑）。
+    const flat = items.every((item) => item.milestones.length === 0);
+    const acceptanceText = flat
+        ? list(contract.acceptance)
+        : items.map((item) => [
+            `- ${item.title}`,
+            ...item.milestones.map((one) => `  - 里程碑 ${one.id}：${one.title}`),
+        ].join('\n')).join('\n');
     return [
         `目标 objective：${contract.objective || '（无）'}`,
         `允许 allow：${list(contract.allow)}`,
         `禁止 deny：${list(contract.deny)}`,
-        `验收 acceptance：${list(contract.acceptance)}`,
+        `验收 acceptance：${acceptanceText}`,
     ].join('\n');
 }
 
@@ -477,6 +499,29 @@ export function buildReviewerSystemPrompt(contract) {
 }
 
 /**
+ * 找出**这条里程碑属于哪条验收条**（给二审当上下文）。
+ *
+ * ★★ t85（F-1）：二审必须知道「这个里程碑属于哪条验收」——
+ *   以前它拿到的是**父条目标题**（在判「整条验收做到了吗」），里程碑自己的原文从没给过。
+ *   现在 `milestone` 传的是里程碑标题，父条就靠**契约本身**反查回来
+ *   （契约早就在传参里带着：`contract: current` —— 不用新增字段，
+ *   也就不用改中间那层接线）。
+ *
+ * @param {object|null} contract 当前契约。
+ * @param {string} milestoneTitle 里程碑标题。
+ * @returns {string} 父条目标题（认不出来时返回空串 —— 宁可不给，也不给错的）。
+ */
+export function parentAcceptanceTitle(contract, milestoneTitle) {
+    const want = String(milestoneTitle ?? '').trim();
+    if (want === '') return '';
+    const hits = acceptanceItems(contract?.acceptance)
+        .filter((item) => item.milestones.some((one) => one.title === want))
+        .map((item) => item.title);
+    // 多条验收下有**同名**里程碑 → 指认会指错 → 宁可不给（系统提示词里已经有完整两层契约）。
+    return hits.length === 1 ? hits[0] : '';
+}
+
+/**
  * 验收员的 user 提示词：只喂**事实**（里程碑原文 + 命令 + 退出码 + 真实输出）。
  *
  * ★ 故意**不喂**模型的自我陈述（「我已经做完了」「测试全过了」）——
@@ -487,10 +532,24 @@ export function buildReviewerSystemPrompt(contract) {
  *   两次都判「证据不够，缺 XXX 的证据」，而那些测试明明就在输出里。
  *   截断策略决定了它能不能看见证据，这是语义问题，不是性能问题。
  *
- * @param {{milestone?: string, evidence?: string, exitCode?: number, output?: string}} input
+ * ★★ t85（F-1）：**里程碑自己的原文** + **它所属的验收条**（上下文）一起给。
+ *   以前这里只有一行「这条验收条件的原文」，而传进来的其实是**父条目标题** ——
+ *   于是二审在判「整条验收做到了吗」，而不是判「这个里程碑做到了吗」。
+ *   两层契约下再叠上「契约被渲染成 `[object Object]`」，
+ *   二审等于**什么原文都没看见** → 判「证据不足」→ 里程碑永远标不上。
+ *
+ * @param {{milestone?: string, acceptanceTitle?: string, contract?: object|null,
+ *          evidence?: string, exitCode?: number, output?: string}} input
  * @returns {string}
  */
-export function buildReviewerUserPrompt({ milestone = '', evidence = '', exitCode = -1, output = '' } = {}) {
+export function buildReviewerUserPrompt({
+    milestone = '',
+    acceptanceTitle = '',
+    contract = null,
+    evidence = '',
+    exitCode = -1,
+    output = '',
+} = {}) {
     const raw = String(output ?? '');
     const BUDGET = 3000;
     const HEAD = 1400;
@@ -502,8 +561,17 @@ export function buildReviewerUserPrompt({ milestone = '', evidence = '', exitCod
         const omitted = raw.length - HEAD - TAIL;
         clipped = `${raw.slice(0, HEAD)}\n…（中间省略 ${omitted} 字）…\n${raw.slice(-TAIL)}`;
     }
+    // ★ 两层契约：里程碑原文 ≠ 父条目标题 → 两行都给（二审要靠上下文判断这条证据够不够）。
+    //   父条从**契约**里反查（契约早就在传参里带着），不用新增字段。
+    //   扁平契约（老式字符串数组）查不到父条 → 保持从前那一行，行为逐字不变。
+    const milestoneText = String(milestone ?? '');
+    const parentText = String(acceptanceTitle ?? '').trim()
+        || parentAcceptanceTitle(contract, milestoneText);
+    const head = (parentText !== '' && parentText !== milestoneText.trim())
+        ? [`这条里程碑的原文：${milestoneText}`, `它所属的验收条：${parentText}`]
+        : [`这条验收条件的原文：${milestoneText}`];
     return [
-        `这条验收条件的原文：${milestone}`,
+        ...head,
         '',
         `提交的证据命令：${evidence}`,
         `宿主执行的真实退出码：${exitCode}`,
@@ -552,12 +620,13 @@ export function parseReviewerVerdict(text) {
  *   理由：硬证据（退出码）已经是最强那一层；二审是软层，
  *   软层坏掉不该让整个功能不可用，但**绝不能假装它跑过了**。
  *
- * @param {{milestone?: string, evidence?: string, exitCode?: number, output?: string,
+ * @param {{milestone?: string, acceptanceTitle?: string, evidence?: string, exitCode?: number, output?: string,
  *          contract?: object|null, llm?: any, config?: object, logger?: any}} input
  * @returns {Promise<{verdict: string, reason: string, degraded: boolean, model: string, provider: string}>}
  */
 export async function reviewMilestoneEvidence({
     milestone = '',
+    acceptanceTitle = '',
     evidence = '',
     exitCode = -1,
     output = '',
@@ -613,7 +682,14 @@ export async function reviewMilestoneEvidence({
                     role: 'user',
                     content: [{
                         type: 'text',
-                        text: buildReviewerUserPrompt({ milestone, evidence, exitCode, output }),
+                        text: buildReviewerUserPrompt({
+                            milestone,
+                            acceptanceTitle,
+                            contract,
+                            evidence,
+                            exitCode,
+                            output,
+                        }),
                     }],
                 }],
                 temperature: 0,

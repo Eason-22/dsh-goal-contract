@@ -2760,6 +2760,11 @@ const actionLandedAt = new Map();
     const goalChangeAllowances = new Map();
     /** 会话 → 待用户点头的变更请求（面板据此显示卡片）。 */
     const pendingGoalChanges = new Map();
+    // ★★ F-R1（2026-11-11 t3）：面板那张「允许改这一版」被**用掉**的时刻。
+    //   ★ 为什么单独一张表：闸把授权用掉之后，工具层的降级闸（tools.js 的
+    //     resolveDowngradeApproval）也要认这份许可 —— 否则用户点了面板还是过不了
+    //     降级闸 = 白点。**一次一用**：闸的下一次调用会清掉它。
+    const goalChangeApprovedAt = new Map();
 
     // ── ★★ M1 契约对账硬闸的会话态（2026-11-09）─────────────────────────────
     //   ★ 抗重启的关键：内存只缓存「已从账本重建过」的会话，**真相永远在账本**
@@ -2875,6 +2880,15 @@ const actionLandedAt = new Map();
      * ★ 判定本身出错时由调用方按放行处理（闸坏了不该把模型锁死）。
      */
     const GOAL_CHANGE_ALLOW_TTL_MS = 10 * 60 * 1000;
+    /**
+     * 「待点头」这张卡的**寿命**（毫秒）。
+     *
+     * ★★ t5（F-T4）：以前这张卡回合末**故意不清**（面板上还要留着等你点），
+     *   于是 `askedAt` 变成**永久有效** —— 用户几小时后的任何一句新话都算一次许可
+     *   （窗口从「10 分钟」变成「无限」）。现在过期就作废：要重新问。
+     *   ★ 口径与 {@link GOAL_CHANGE_ALLOW_TTL_MS} 一样（10 分钟）。
+     */
+    const GOAL_CHANGE_ASK_TTL_MS = 10 * 60 * 1000;
     /** 已经注入过开工简报的会话（同一会话只注入一次）。 */
     // ★ 会话 → **上次注入的欠账指纹**（Map，不是 Set）：
 //   指纹变了才重新注入；「这一步没有欠账」**不消耗额度**。
@@ -3424,9 +3438,28 @@ const rememberAction = (sessionId, execution) => {
         downgradeApproved: async ({ goalId: targetGoalId } = {}) => {
           const target = String(targetGoalId ?? '').trim();
           if (target === '') return false;
-          const spokeAt = Number(userSpokeAt.get(target) ?? 0);
-          if (!Number.isFinite(spokeAt) || spokeAt <= 0) return false;
-          return Date.now() - spokeAt <= GOAL_CHANGE_ALLOW_TTL_MS;
+          // ★★ F-R1（2026-11-11 t3）：许可必须**由本次请求引起**，不是「用户 10 分钟内说过话」。
+          //   ① 面板那张「允许改这一版」刚被这一次调用用掉 → 许可（一次一用，用掉即失效）。
+          //   ② 用户是在**闸问过之后**才说话 → 他在回应闸 → 许可。
+          //      只是**之前**说过话 → **不算**许可（那正是 F-R1 那个「许可恒真」的洞：
+          //      模型恰恰只能在用户说话那一轮声明契约，于是这个许可几乎恒真）。
+          // ★★ t5（F-T4）：这张「待点头」的卡有**寿命** —— 过期就不算许可了
+          //   （以前它回合末也不清 → 用户几小时后的任何一句新话都算一次许可 =
+          //    窗口从「10 分钟」变成「无限」）。过期后要重新问。
+          const pending = pendingGoalChanges.get(target) ?? null;
+          const askedAt = Number(pending?.askedAt ?? 0);
+          const askedAlive = askedAt > 0 && (Date.now() - askedAt) <= GOAL_CHANGE_ASK_TTL_MS;
+          const approvedAt = Number(goalChangeApprovedAt.get(target) ?? 0);
+          const granted = isHumanApprovalGranted({
+            spokeAt: Number(userSpokeAt.get(target) ?? 0),
+            askedAt: askedAlive ? askedAt : 0,
+            approvedAt,
+          });
+          if (granted && approvedAt > 0) {
+            // 面板许可**一次一用**：用掉即失效（否则它能飘到后面的调用上）。
+            goalChangeApprovedAt.delete(target);
+          }
+          return granted;
         },
         // 原生目标联动（开关关着时**一个字节都不碰**）。
         nativeSync,
@@ -3561,6 +3594,12 @@ const rememberAction = (sessionId, execution) => {
     //   而 TDZ 一旦被 catch 兜住，就会把**所有工具**都拒掉。
     //   所以：先放一个 null，闸定义好之后再挂上去；没挂上 = 不改变既有行为。
     let goalChangeGateRef = null;
+    // ★★ t5：面板那条「允许改这一版」通道的两个回调（**可变引用**）。
+    //   为什么不用直接写函数名：它们跟闸定义在**更内层的块**里，
+    //   外层根本看不见那个名字（直接写会 ReferenceError —— 面板那条通道整个是死的）。
+    let allowGoalChangeRef = null;
+    let readPendingGoalChangeRef = null;
+    let goalGateDebugRef = null;
     stage = 'guard';
     try {
       ctx?.inject?.(['tools'], (tctx) => {
@@ -3774,10 +3813,23 @@ const rememberAction = (sessionId, execution) => {
       //   allowGoalChange   = 我点了「允许改这一版」。
       //   ★ 用箭头函数包一层是必须的：这两个函数在本函数体里**后面**才定义，
       //     直接写值会踩 TDZ；写成闭包只在真正调用时取值，安全。
-      goalChangePending: (sessionId) => readPendingGoalChange(sessionId),
-      allowGoalChange: (sessionId) => allowGoalChange(sessionId),
+      // ★★ t5：这里必须走**可变引用**（goalChangePendingRef / allowGoalChangeRef）——
+      //   闸与这两个函数定义在**更内层的块**里，外层根本看不见那个名字：
+      //   直接写 `allowGoalChange(sessionId)` 一调用就是 ReferenceError
+      //   （面板那条通道整个是死的：POST 一律 no-pending / 面板永远看不到待点头的卡）。
+      goalChangePending: (sessionId) => (
+        typeof readPendingGoalChangeRef === 'function' ? readPendingGoalChangeRef(sessionId) : null
+      ),
+      allowGoalChange: (sessionId) => (
+        typeof allowGoalChangeRef === 'function'
+            ? allowGoalChangeRef(sessionId)
+            : { ok: false, error: 'not-ready' }
+      ),
       // ★ 闸的诊断读数（真机上判断「自动续轮算不算用户发话」靠它）。
-      goalGateDebug: (sessionId) => goalGateDebug(sessionId),
+      //   ★ 同样走**可变引用**（它也定义在更内层的块里）。
+      goalGateDebug: (sessionId) => (
+        typeof goalGateDebugRef === 'function' ? goalGateDebugRef(sessionId) : null
+      ),
       // ★ 会话级开关的存储（写入路由 + payload 的 nativeSync 都用它）。
       syncStore: nativeSyncStore,
       // ★★★ 把「真正建 / 改原生目标」的函数接进写路由：
@@ -3974,7 +4026,14 @@ const rememberAction = (sessionId, execution) => {
                             : 'user';
                         const isUserTurn = sourceKind === 'user' && hasUserMessage(decision.messages);
                         if (isUserTurn) {
-                            userSpokeAt.set(sessionId, Date.now());
+                            // ★★ F-R1（2026-11-11 t3）：**只在本轮还没记过时才写** ——
+                            //   记的必须是「用户消息**到达**的那一刻」，不是「现在」。
+                            //   以前每个模型步都把它刷成 now → 降级闸那套「10 分钟内说过话」
+                            //   **几乎恒真**（模型恰恰只能在用户说话那一轮声明契约）→
+                            //   无证据的 done:true 也能落地。
+                            //   ★ 真正的到达时刻由 agent/inbox/claimed 那个监听写（更准）；
+                            //     这里只是兜底（那个事件没来时）。
+                            if (!userSpokeAt.has(sessionId)) userSpokeAt.set(sessionId, Date.now());
                             // ★★ M1 安全降级：先把这一轮的消息结构采样落盘（每轮最多一条，失败静默），
                             //   以后要做「人 vs 宿主注入」的正确判定，直接看 ackgate-samples.jsonl。
                             await writeAckGateSample(sessionId, decision.messages);
@@ -4366,16 +4425,27 @@ const rememberAction = (sessionId, execution) => {
                 // 取证失败绝不影响判定
             }
             const now = Date.now();
+            // ★★ F-R1（2026-11-11 t3）：上一次调用留下的「面板许可已用掉」标记
+            //   **只对那一次调用有效** —— 这一轮先清掉（别让它飘到后面的调用上）。
+            goalChangeApprovedAt.delete(sessionId);
             // ① 用户已经点过「允许」→ 放行（一次一用，用掉即失效）。
             const allowance = goalChangeAllowances.get(sessionId);
             if (allowance && now < allowance.expiresAt) {
                 goalChangeAllowances.delete(sessionId);
                 pendingGoalChanges.delete(sessionId);
+                // ★ F-R1：这份许可已经被**这一次调用**用掉了 → 工具层的降级闸
+                //   （tools.js 的 resolveDowngradeApproval）也要认它，
+                //   否则用户点过面板还是过不了降级闸 = 白点。
+                goalChangeApprovedAt.set(sessionId, now);
                 return null;
             }
             // ★★ t19：**降级 / 缩减**单独一道闸（比上面那道更硬，且有自己的兜底）。
             // ② 没有授权：记下「待点头」，并拒绝这次变更。
-            let args = execution?.arguments;
+            // ★★ t7：**参数键两个都要认** —— 宿主在 pre-execute 里给的是 `args`
+            //   （本文件别处也这么读），工具执行时给的是 `arguments`。
+            //   以前这里只认 `arguments` → 真机上这张卡的 objective **永远是空的**
+            //   （面板只能显示「目标那句话没变」），跟实际要改的东西对不上。
+            let args = execution?.args ?? execution?.arguments;
             if (typeof args === 'string') {
                 try {
                     args = JSON.parse(args);
@@ -4386,11 +4456,21 @@ const rememberAction = (sessionId, execution) => {
             const objective = typeof args?.objective === 'string' ? args.objective.trim() : '';
             const spokeAt = Number(userSpokeAt.get(sessionId) ?? 0);
             const spokeThisTurn = spokeAt > 0;
+            // ★★ F-R1：记下「闸**问过用户**的时刻」（askedAt）——
+            //   ★ **第一次问的时间算数**（同一张待点头的卡不刷新）：
+            //     模型反复重试时不能把问的时刻往后推，否则用户在闸问过之后说的那句
+            //     「可以降」就永远排在问之前 → 许可永远拿不到（闸变成死锁）。
+            //   ★ 这张卡被点掉（授权被用掉）就重新开始问（下一轮 askedAt = now）。
+            // ★★ t5（F-T4）：**过期的卡不算数**（窗口不再是「无限」）→ 过期就重新问一次。
+            const previousAskedAt = Number(pendingGoalChanges.get(sessionId)?.askedAt ?? 0);
+            const askedAlive = previousAskedAt > 0 && (now - previousAskedAt) <= GOAL_CHANGE_ASK_TTL_MS;
+            const askedAt = askedAlive ? previousAskedAt : now;
             pendingGoalChanges.set(sessionId, {
                 tool,
                 objective,
                 at: now,
                 spokeThisTurn,
+                askedAt,
             });
             const brief = objective === ''
                 ? '（只改允许范围或验收条件，目标那句话本身没变）'
@@ -4466,6 +4546,13 @@ const rememberAction = (sessionId, execution) => {
         /** 面板/接口拿到用户点头时调用（一次一用，10 分钟过期）。 */        const allowGoalChange = (sessionId) => {
             const pending = pendingGoalChanges.get(sessionId);
             if (!pending) return { ok: false, error: 'no-pending' };
+            // ★★ t5（F-T4）：**过期的卡不算数** —— 用户几小时后回来点一个陈旧的
+            //   「允许改这一版」，不该把当时的许可复活（那张卡早该作废了）。
+            const askedAt = Number(pending.askedAt ?? 0);
+            if (askedAt > 0 && (Date.now() - askedAt) > GOAL_CHANGE_ASK_TTL_MS) {
+                pendingGoalChanges.delete(sessionId);
+                return { ok: false, error: 'expired' };
+            }
             goalChangeAllowances.set(sessionId, {
                 at: Date.now(),
                 expiresAt: Date.now() + GOAL_CHANGE_ALLOW_TTL_MS,
@@ -4473,8 +4560,18 @@ const rememberAction = (sessionId, execution) => {
             });
             return { ok: true, pending };
         };
-        /** 面板读「有没有待点头的变更」。 */
-        const readPendingGoalChange = (sessionId) => pendingGoalChanges.get(sessionId) ?? null;
+        /** 面板读「有没有待点头的变更」（过期的卡不显示 —— 它已经作废了）。 */
+        const readPendingGoalChange = (sessionId) => {
+            const pending = pendingGoalChanges.get(sessionId) ?? null;
+            if (pending === null) return null;
+            const askedAt = Number(pending.askedAt ?? 0);
+            if (askedAt > 0 && (Date.now() - askedAt) > GOAL_CHANGE_ASK_TTL_MS) return null;
+            return pending;
+        };
+        // ★★ t5：面板那条「允许改这一版」通道的两个回调**挂到外层引用**上。
+        //   不挂 = 状态路由拿不到它们 → 面板那个按钮点了没反应（通道整个是死的）。
+        allowGoalChangeRef = allowGoalChange;
+        readPendingGoalChangeRef = readPendingGoalChange;
         /**
          * 目标变更闸的**诊断读数**（只读，给面板/排查用）。
          *
@@ -4493,6 +4590,8 @@ const rememberAction = (sessionId, execution) => {
                 hasPending: pendingGoalChanges.has(sessionId),
             };
         };
+        // ★★ t5：诊断读数也挂到外层引用上（同理：它定义在更内层的块里）。
+        goalGateDebugRef = goalGateDebug;
 
         // ── 本会话写过的路径（tools/pre-execute） ─────────────────────────────
         //
@@ -4810,6 +4909,11 @@ const rememberAction = (sessionId, execution) => {
                 const reasons = contractDowngradeReasons(before, { ...before, ...patch });
                 if (reasons.length === 0) return null;
                 const now = Date.now();
+                // ★★ t5（F-T2）：面板上点过「允许改这一版」→ 这份许可**也是**降级许可。
+                //   为什么必须在这里也认：不然用户点了面板上的按钮，还是过不了这道闸 ——
+                //   那个按钮是**给人用的出口**，不能是「点了没反应」。
+                const panelApprovedAt = Number(goalChangeApprovedAt.get(sessionId) ?? 0);
+                if (panelApprovedAt > 0 && now < panelApprovedAt + GOAL_CHANGE_ALLOW_TTL_MS) return null;
                 let history = [];
                 try { history = await ledger.history(sessionId); } catch { history = []; }
                 const lastApproved = [...history].reverse().find((entry) => entry?.kind === 'downgrade-approved');
@@ -5570,6 +5674,40 @@ export function decideGoalChange({ tool, spokeThisTurn, agentDriven, alreadyDeni
  *   `USER_SPOKE_AT.clear()` 就等价于「重启了一次」，可以直接断言。
  */
 export const USER_SPOKE_AT = new Map();
+
+/**
+ * 「人类许可」判定（F-R1，2026-11-11 t3 · 复核单 t2 判出的 medium）。
+ *
+ * ★ 为什么要有它（病根，逐行推演）：
+ *   以前的信号是「**本会话 10 分钟内用户发过话**」。而模型**恰恰只能在用户说话那一轮**
+ *   声明契约（否则 pre-execute 的目标变更闸直接 deny）——
+ *   于是这个许可**几乎恒真**：模型只要在用户刚说完话的那一轮声明一份带
+ *   `done: true` 的里程碑，就能**无证据**落地（降级闸形同虚设）。
+ *
+ * ★ 现在的语义：许可必须**由本次请求引起**（两条，缺一不可）：
+ *   ① **面板那张「允许改这一版」刚被点掉**（approvedAt > 0）→ 许可（一次一用）；
+ *   ② **用户是在闸问过之后才说话**（spokeAt > askedAt）→ 他在回应闸 → 许可；
+ *   ③ 只是**之前**说过话（spokeAt <= askedAt）→ **不算**许可。
+ *
+ * ★ 纯函数（不读任何台账）→ 可以被用例直接钉住，index.js 那边只做「取数 + 调用」。
+ *
+ * @param {{spokeAt?: number, askedAt?: number, approvedAt?: number}} input
+ *   - `spokeAt`：用户**这一轮**发话的时刻（0 = 没发话）。
+ *   - `askedAt`：闸**问过用户**的时刻（0 = 还没问过）。
+ *   - `approvedAt`：面板许可被用掉的时刻（0 = 没点过）。
+ * @returns {boolean} 算不算「人类许可」。
+ */
+export function isHumanApprovalGranted({ spokeAt = 0, askedAt = 0, approvedAt = 0 } = {}) {
+    // ① 面板点过「允许改这一版」→ 许可（用户亲手点的，最硬）。
+    if (Number(approvedAt ?? 0) > 0) return true;
+    // ② 用户是在闸问过之后才说话 → 他在回应闸 → 许可。
+    //    ★ 只是之前说过话（spokeAt <= askedAt）→ 不算。
+    // ★★ t5（F-T3）：**没有卡（askedAt === 0）就是没有许可** ——
+    //   以前这里有个 fail-open（「没有卡就按老口径放行」），真机上虽然不可达
+    //   （pre-execute 每次都先建卡），但隐性回退不该留着：闸一旦没被调用就等于没有许可。
+    const asked = Number(askedAt ?? 0);
+    return asked > 0 && Number(spokeAt ?? 0) > asked;
+}
 
 /**
  * 同一轮里**已经拦过一次**的会话 → 上次拦截的时间戳。
