@@ -525,6 +525,48 @@ test('★ t11：首次 declare 不受影响（同样的内容，第二次才被�
   assert.match(second.message, /没有任何字段真的变化/u, '★ 拒因要说清是空修订');
 });
 
+// ── ★★ t13（F-L）：继承链必须保全 milestones[].done ───────────────────────────────
+//
+// t3 让契约里的 `milestones[].done` 真正生效了；但「重复 declare 的继承路径会不会把 done
+// 悄悄抹掉」这件事**只有代码推演**（rules.js acceptanceItems → normalizeMilestone 保留 done），
+// 全仓没有一条用例钉住它 —— 而这正是 t3 刚治好的那个病：不钉住，下次谁改继承逻辑都可能悄悄弄丢。
+//
+// ★ 用例的关键：**重复 declare 不能传 acceptance**（传了就变成「我重新指定」，done 是我自己写的，
+//   测不到继承链）；只改 objective → 验收清单走**继承** → 那条 done:true 的里程碑必须还在。
+
+test('★★ t13 F-L：继承链保全 milestones[].done —— 放行前后都必须是 true', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
+  const declare = toolOf(defs, 'goal_declare');
+  const declared = await declare.execute({
+    objective: '把里程碑做完并真机验证',
+    acceptance: [{
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿', done: true },
+        { id: 'm2', title: '真机跑一遍' },
+      ],
+    }],
+  }, EXEC);
+  assert.equal(declared.ok, true, `首次声明必须成功（实际：${declared.message}）`);
+
+  // ★ 放行**前**先证明它本来是 true —— 否则用例分不清「继承成功」与「本来就没有」。
+  const before = await ledger.read(EXEC.agent.session.id);
+  assert.equal(before.acceptance[0].milestones[0].done, true, '★ 放行前那条里程碑的 done 就是 true');
+  assert.equal(before.acceptance[0].milestones[1].done, false, '★ 另一条里程碑的 done 是 false（别一起被置真）');
+
+  // ★ 重复 declare：**不传 acceptance**（让它走继承），只改 objective（有实质改动 → 会放行）。
+  const repeated = await declare.execute({ objective: '把里程碑做完并真机验证（换个说法）' }, EXEC);
+  assert.equal(repeated.ok, true, `★★ 有实质改动的重复 declare 必须放行（实际：${repeated.message}）`);
+
+  // ★ 放行**后**再断言：那条 done:true 的里程碑**仍然是 true**（不许被继承链悄悄抹掉）。
+  const after = await ledger.read(EXEC.agent.session.id);
+  assert.equal(after.acceptance[0].milestones[0].done, true, '★★ 继承过来的 done:true 必须保住');
+  assert.equal(after.acceptance[0].milestones[1].done, false, '★ 另一条里程碑的 done 仍是 false');
+  assert.equal(after.acceptance[0].milestones.length, 2, '★ 里程碑一条不少');
+  assert.equal(after.objective, '把里程碑做完并真机验证（换个说法）', '★ 确实放行了（目标陈述真的改了）');
+});
+
 // ── ② 工具层：未许可的降级被拒且不写账本 ────────────────────────────────────
 
 test('★★ 未获人类许可的降级 → goal_amend 被拒、账本一条都没写', async () => {
