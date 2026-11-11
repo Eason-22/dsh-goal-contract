@@ -1911,16 +1911,67 @@ downgradeApproved = null,
 
     const handleDeclare = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
+        // ★★ t9（F-I）：**已有契约时以它为基线**（与 handleAmend 的 normalizeContract(patch, current) 一致）——
+        //   否则「没给的字段」会被**清空**：重复 declare 只带 objective 就会静默清空 allow / deny。
+        //   ★ deny 是**禁止项**：清空它 = 范围变宽 = 实质放松，而降级判定按设计不看 allow / deny，
+        //     所以那把闸根本拦不住 —— 只能从「不让它被清空」这一侧堵。
+        //   ★ 首次声明没有基线 → 仍用 emptyContract()（**显式分支**，别让首次声明继承一个空壳）。
+        const current = await ledger.read(goalId);
         let contract;
         try {
-            contract = normalizeContract(args, emptyContract());
+            contract = normalizeContract(args, current ? current : emptyContract());
         } catch (error) {
             return failure(goalId, `目标契约格式不对：${error?.message ?? error}（本次没有写入账本）`);
         }
         if (contractIsEmpty(contract)) {
             return failure(goalId, '目标契约不能是空的：至少写 objective，或 allow / deny / acceptance 之一（本次没有写入账本）');
         }
-        const current = await ledger.read(goalId);
+        // ★★ t7（F-E）：**重复 declare = 实质修订** → 也要过降级闸（跟 goal_amend 同一道）。
+        //   为什么必须接：重复 declare 记进账本的是 kind='amend' 的条目（见下面的 kind），
+        //   走的却是**没有闸**的那条路 —— 模型把里程碑写成 done:true、改调 goal_declare
+        //   就能绕过 goal_amend 的闸，账本里还没有任何人类许可记录。
+        //   ★ 闸在**写账本之前**（与 handleAmend 同一顺序）：拒绝 → 账本一字不写。
+        //   ★ 首次声明（current 为 null）不受影响 —— 那是声明，不是修订。
+        if (current) {
+            // ★★ t11（F-K）：**空修订硬拒绝** —— 与 handleAmend **同一把尺子**（判据逐字照抄：
+            //   diffContracts 为空 = 没有任何字段真的变化）。
+            //   为什么必须补：重复 declare 走的是**修订**路径，写出的条目带 state:'active' ——
+            //   所以「内容原样再传一遍」会把**已完成的目标重开成进行中**，
+            //   还多一条 phase 留痕、修订号 +1（纯噪音）。
+            //   ★ 用户 2026-11-06 在 amend 那边亲手抓到过这条绕过路径 ——
+            //     同一个语义、两个入口，不该只有一边有守卫。
+            //   ★ 必须在**写账本之前**拒（否则修订号已经被噪音污染）。
+            const changed = diffContracts(current, contract);
+            if (Object.keys(changed).length === 0) {
+                return failure(
+                    goalId,
+                    '拒绝：这次重复声明**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
+                    + '里程碑完成或进展请用 goal_milestone；'
+                    + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend（别用 goal_declare 重复声明）。',
+                );
+            }
+            const downgradeReasons = contractDowngradeReasons(current, contract);
+            if (downgradeReasons.length > 0) {
+                // ★★★ fail-closed：回调没注入就是「拿不到许可」，必须拒绝（不放行）。
+                const approved = await resolveDowngradeApproval(
+                    downgradeApproved,
+                    { goalId, reasons: downgradeReasons },
+                    { warn: (message) => logger?.warn?.(message) },
+                );
+                if (!approved) {
+                    return failure(
+                        goalId,
+                        '拒绝：这次 goal_declare 其实是**修订**（账本里记成 amend），'
+                        + '而它是**降级 / 缩减**（' + downgradeReasons.join('；') + '）。'
+                        + '降级需要**人类许可**（用户 2026-11-09 定的规矩）—— 本次没有写入账本。'
+                        + '要改契约请用 goal_amend（带理由），别用 goal_declare 重复声明；'
+                        + '不改目标也一样能继续：去做其余里程碑，或者先把关键信息调研清楚。'
+                        + '真要降级，必须**你本人发话确认**（10 分钟内有效）：由用户本人说一句「可以降」，'
+                        + '这一轮就能过。'
+                    );
+                }
+            }
+        }
         const revision = (await ledger.currentRevision(goalId)) + 1;
         const kind = current ? 'amend' : 'declare';
         const reason = current

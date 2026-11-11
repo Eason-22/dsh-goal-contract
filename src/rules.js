@@ -1693,6 +1693,10 @@ export function findMilestone(item, wanted) {
 //
 // ★ 判定口径（**保守**）：只要可能让「验收标准变松」就算降级，宁可多问一次。
 //   不算降级的：只追加验收条 / 只改措辞且集合不变 / 只改 allow 或 deny。
+// ★★ t5：「**已存在的里程碑 done 从 false 翻成 true**」也算降级 ——
+//   模型自己写一个 done:true 就是自己宣布验收完成（而它从此不再进 goal_complete 的拦截清单），
+//   这种放松动作必须跟「删条目 / 删里程碑」一样要人类点头。
+//   ★ 方向敏感：done true → false 是**收紧**，不算降级；**新增**带 done:true 的里程碑是追加，也不算。
 
 /**
  * 一次契约变更算不算「降级」的**可读原因**（空数组 = 不是降级）。
@@ -1740,6 +1744,38 @@ export function contractDowngradeReasons(before, after) {
             const lost = item.milestones.filter((one) => !afterItem.milestones.some((keep) => keep.id === one.id));
             if (lost.length > 0) {
                 reasons.push('删掉了已存在的里程碑：' + lost.map((one) => one.id).slice(0, 3).join(' / '));
+            }
+        }
+        // ⑤ ★★ t5：**已存在的里程碑 `done` 从 false 翻成 true** = 降级。
+        //   ★ 为什么必须堵：里程碑的 `done` 是「这条验收已经做到了」的**声明**——
+        //     模型自己写一个 done:true，就等于自己宣布验收完成，
+        //     而这个动作从今往后不再进 goal_complete 的验收拦截清单
+        //     （账本里没有对应的 accept 记录，只有契约里的声明）。
+        //     别的放松动作（删条目、删里程碑）都要人类点头，唯独这个不用 —— 不一致。
+        //   ★ **方向敏感**（这是判据里最容易写反的地方）：
+        //     · done false → true = **放松**（宣布做到了）→ 判降级；
+        //     · done true → false = **收紧**（收回声明）→ 不判降级；
+        //     · **新增**一条带 done:true 的里程碑 = 追加，不是翻转 → 不判降级
+        //       （与「追加里程碑不算降级」的口径一致）。
+        for (const item of beforeItems) {
+            if (item.milestones.length === 0) continue;
+            const afterItem = afterItems.find((one) => normalize(one.title) === normalize(item.title));
+            if (!afterItem) continue; // 这条验收本身没了 → ② 已经报过
+            const flipped = [];
+            for (const beforeOne of item.milestones) {
+                // 只看**两边都在**的里程碑：id 不见了 → ④ 已经报过（删掉，不是翻转）。
+                const afterOne = afterItem.milestones.find((keep) => keep.id === beforeOne.id);
+                if (!afterOne) continue;
+                // 旧的不是「已完成」→ 新的成了「已完成」= 自己宣布做到了。
+                if (beforeOne.done !== true && afterOne.done === true) flipped.push(beforeOne.id);
+            }
+            if (flipped.length > 0) {
+                reasons.push(
+                    '把已存在的里程碑标成已完成：'
+                    + flipped.slice(0, 3).join(' / ')
+                    + (flipped.length > 3 ? ' 等 ' + flipped.length + ' 个' : '')
+                    + (item.title === '' ? '' : '（在「' + item.title + '」下）'),
+                );
             }
         }
     }

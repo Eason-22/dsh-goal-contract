@@ -402,6 +402,7 @@ export function routeExtraction({ extraction, items = [] } = {}) {
  * ★ 这里是「objective 永不自动改写」的**唯一**落点：
  *   目标卡的 objective = `contract.objective`（**模型输出碰不到这里**）。
  *   doing / done / next 全部由**代码**从验收条目与勾选态算出来。
+ *   ★ done 的口径 = 客户端 isAcceptanceDone：整条勾了 **或** 该条里程碑全做完了。
  *
  * @param {{contract?: any, acceptanceState?: any, extraction?: any, notes?: any[], at?: number}} input
  * @returns {{objective: string, doing: string[], done: string[], next: string, quote: string, hint: string, near: string, conf: number, notes: any[], at: number}}
@@ -412,11 +413,20 @@ export function buildGoalCard({ contract, acceptanceState, extraction, notes = [
     const doing = [];
     for (const item of items) {
         const title = String(item?.title ?? '');
-        if (item?.checked === true) {
+        const milestones = Array.isArray(item?.milestones) ? item.milestones : [];
+        // ★★ done 的口径**必须与客户端 isAcceptanceDone 一致**（2026-11-11 真机修）：
+        //   一条验收算「已完成」= 整条被勾上了，**或者**它下面的里程碑全做完了。
+        //   ★ 为什么以前只认「整条勾了」会出事：里程碑全勾完时，
+        //     ① 不进 done（整条没勾）；② pending 被过滤光 → 走 else 分支把**整条标题**塞进 doing
+        //     —— 结果「明明做完了却不在 done、明明没活干了却挂在 doing」，卡片上自相矛盾，
+        //     看起来就是「里程碑勾了但卡片上看不到」（这条从卡片上消失了）。
+        const milestonesAllDone = milestones.length > 0
+            && milestones.every((one) => one?.checked === true);
+        if (item?.checked === true || milestonesAllDone) {
             done.push(title);
             continue;
         }
-        const pending = (Array.isArray(item?.milestones) ? item.milestones : [])
+        const pending = milestones
             .filter((one) => one?.checked !== true)
             .map((one) => String(one?.title ?? ''))
             .filter((one) => one !== '');

@@ -16,7 +16,8 @@ import {
   reduceWaivedAcceptance,
 } from '../src/rules.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
-import { createLedger, memoryLedgerPort, reduceAcceptanceChecks } from '../src/ledger.js';
+import { createLedger, memoryLedgerPort, reduceAcceptanceChecks, reduceAcceptanceState } from '../src/ledger.js';
+import { reduceAcceptanceChecks as reduceClientAcceptanceChecks } from '../src/client.js';
 
 const GOAL = 's-recalc';
 const EXEC = { agent: { session: { id: GOAL } } };
@@ -181,4 +182,100 @@ test('★★ 反证（端到端）：只追加验收条时 amend 不重算、不
   );
   const checks = reduceAcceptanceChecks(all, ['条 A', '条 B']);
   assert.equal(checks.get(0)?.checked, true, '★★ 既有勾选不许被追加动作打扰');
+});
+
+// ── ⑤ t3（2026-11-11 真机修）：契约里写的 milestones[].done **真的生效** ──────────
+// 真机实测：契约 amend 时给「node --test 全绿」那条里程碑写了 done: true，
+// 但服务端 reduceAcceptanceState 与客户端 reduceAcceptanceChecks **都不读它** ——
+// 两边都是 0。字段**能写、写了无效、还不提示**（会骗人的字段）。
+// 口径：**契约里写的 done 是初始状态；账本里的 accept 记录覆盖它**（含 checked:false 的撤销）。
+
+test('★★ t3：只有契约里写的 done → 两端都算完成（修之前两边都是 0）', () => {
+  const contract = [
+    {
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿', evidence: '', done: true, doneAt: 0 },
+        { id: 'm2', title: '真机跑一遍', evidence: '', done: false, doneAt: 0 },
+      ],
+    },
+  ];
+  const state = reduceAcceptanceState([], contract);
+  assert.equal(state.items[0].milestones[0].checked, true, '★★ 服务端：契约里 done:true 的里程碑算完成');
+  assert.equal(state.items[0].milestones[1].checked, false, '★ 服务端：没写 done 的里程碑仍是未完成');
+  assert.equal(state.milestoneDone, 1, '★★ 服务端 milestoneDone 必须算上契约声明的那一个');
+  assert.equal(state.milestoneTotal, 2, '★ 里程碑总数不受影响');
+  assert.equal(state.done, 0, '★ 条目没勾、里程碑也没全做完 → 条目不算完成');
+
+  const checks = reduceClientAcceptanceChecks([], contract);
+  assert.equal(checks.size, 1, '★★ 客户端：没勾过的条目也必须在场（否则面板上连里程碑都不显示）');
+  assert.equal(checks.get(0)?.milestones?.[0]?.checked, true, '★★ 客户端：契约里 done:true 的里程碑算完成');
+  assert.equal(checks.get(0)?.milestones?.[1]?.checked, false, '★ 客户端：没写 done 的里程碑仍是未完成');
+});
+
+test('★★ t3：只有 accept 记录 → 两端都算完成（契约没写 done 也不影响）', () => {
+  const contract = [
+    { title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', evidence: '', done: false, doneAt: 0 }] },
+  ];
+  const entries = [
+    { kind: 'accept', at: 2, accept: { index: 0, checked: true, text: '跑通测试', milestone: 'm1', evidence: 'node --test', exitCode: 0 } },
+  ];
+  const state = reduceAcceptanceState(entries, contract);
+  assert.equal(state.items[0].milestones[0].checked, true, '★★ 服务端：accept 记录算完成');
+  assert.equal(state.milestoneDone, 1, '★★ 服务端：里程碑完成数算上它');
+  assert.equal(state.done, 1, '★★ 里程碑全做完 = 这条完成（与客户端 isAcceptanceDone 同一口径）');
+
+  const checks = reduceClientAcceptanceChecks(entries, contract);
+  assert.equal(checks.get(0)?.milestones?.[0]?.checked, true, '★★ 客户端：accept 记录算完成');
+});
+
+test('★★ t3：两者冲突时 **accept 记录优先** —— 撤销能把契约的 done:true 盖回去', () => {
+  const contract = [
+    { title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', evidence: '', done: true, doneAt: 0 }] },
+  ];
+  const entries = [
+    { kind: 'accept', at: 2, accept: { index: 0, checked: true, text: '跑通测试', milestone: 'm1', evidence: 'node --test', exitCode: 0 } },
+    { kind: 'accept', at: 3, accept: { index: 0, checked: false, text: '跑通测试', milestone: 'm1', evidence: '', exitCode: 0 } },
+  ];
+  const state = reduceAcceptanceState(entries, contract);
+  assert.equal(state.items[0].milestones[0].checked, false, '★★ 服务端：撤销记录覆盖契约的 done:true');
+  assert.equal(state.milestoneDone, 0, '★★ 服务端：撤销之后不算完成');
+  assert.equal(state.done, 0, '★ 里程碑没完成 → 条目不算完成');
+
+  const checks = reduceClientAcceptanceChecks(entries, contract);
+  assert.equal(checks.get(0)?.milestones?.[0]?.checked, false, '★★ 客户端：撤销记录覆盖契约的 done:true');
+});
+
+test('★★ t3：同一份数据下，服务端 done 数与客户端算出的 done 数必须相等', () => {
+  const contract = [
+    {
+      title: '跑通测试',
+      milestones: [
+        { id: 'm1', title: '单测全绿', evidence: '', done: true, doneAt: 0 },
+        { id: 'm2', title: '真机跑一遍', evidence: '', done: false, doneAt: 0 },
+      ],
+    },
+    {
+      title: '写文档',
+      milestones: [{ id: 'm1', title: '起草', evidence: '', done: false, doneAt: 0 }],
+    },
+  ];
+  const entries = [
+    { kind: 'accept', at: 2, accept: { index: 1, checked: true, text: '写文档', milestone: 'm1', evidence: 'node -e 0', exitCode: 0 } },
+  ];
+  const state = reduceAcceptanceState(entries, contract);
+  const checks = reduceClientAcceptanceChecks(entries, contract);
+  // 客户端 isAcceptanceDone 的口径：整条勾了 **或** 里程碑全做完。
+  const clientDone = contract.filter((_, index) => {
+    const found = checks.get(index);
+    if (found?.checked === true) return true;
+    const milestones = found?.milestones ?? [];
+    return milestones.length > 0 && milestones.every((one) => one.checked === true);
+  }).length;
+  const clientMilestoneDone = contract.reduce((sum, _, index) => sum
+    + (checks.get(index)?.milestones ?? []).filter((m) => m.checked === true).length, 0);
+  assert.equal(clientDone, state.done, '★★ 两端 done 数必须相等（同一份数据、同一口径）');
+  assert.equal(state.done, 1, '★ 「写文档」里程碑全做完 → 算完成；「跑通测试」还差一个 → 不算');
+  assert.equal(clientMilestoneDone, state.milestoneDone, '★★ 两端里程碑完成数也必须相等');
+  assert.equal(state.milestoneDone, 2, '★ 契约声明 1 个 + accept 记录 1 个');
 });

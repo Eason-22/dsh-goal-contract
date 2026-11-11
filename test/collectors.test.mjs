@@ -382,6 +382,76 @@ test('★★★ t84：卡片的 objective 只从契约取 —— 模型给的 ob
     assert.equal(card.conf, 0.7);
 });
 
+// ── 2026-11-11 真机修：done 口径与客户端 isAcceptanceDone 对齐 ──────────────────
+// 真机实证：标了验收第 7 条的 m1（该条里程碑全做完）→ 面板 API 返回 done: []，
+// 而同一条又以**整条标题**出现在 doing 里（自相矛盾：明明做完了却挂在 doing）。
+// 根因：客户端 isAcceptanceDone 认两种（整条勾了 **或** 里程碑全做完），
+//       卡片 buildGoalCard 只认一种（整条勾了）—— 两处口径不一致。
+// 下面三条把三种形态钉死（断言的是**具体内容**，不是长度）。
+
+test('★★ done 口径：整条勾完 → 进 done，且不进 doing', () => {
+    const card = buildGoalCard({
+        contract: { objective: '契约里的目标' },
+        acceptanceState: {
+            items: [
+                { index: 1, title: '跑通测试', checked: true, milestones: [{ id: 'm1', title: '单测全绿', checked: true }] },
+                { index: 2, title: '写文档', checked: false, milestones: [] },
+            ],
+        },
+        extraction: { quote: '原话', hint: '意思', near: '写文档', conf: 0.7 },
+        at: 1000,
+    });
+    assert.deepEqual(card.done, ['跑通测试'], '★★ 整条勾完 → 进 done');
+    assert.deepEqual(card.doing, ['写文档'], '★★ 整条勾完的条目不许出现在 doing');
+    assert.equal(card.next, '写文档', '★ next 指向还没做完的那条');
+});
+
+test('★★ done 口径：里程碑全勾完 → 也进 done（与客户端 isAcceptanceDone 一致），且不进 doing', () => {
+    const card = buildGoalCard({
+        contract: { objective: '契约里的目标' },
+        acceptanceState: {
+            items: [
+                {
+                    index: 7,
+                    title: '验收第 7 条',
+                    checked: false,
+                    milestones: [{ id: 'm1', title: '里程碑一', checked: true }],
+                },
+            ],
+        },
+        extraction: { quote: '原话', hint: '意思', near: '验收第 7 条', conf: 0.7 },
+        at: 1000,
+    });
+    assert.deepEqual(card.done, ['验收第 7 条'], '★★ 里程碑全做完 = 整条完成 → 进 done（修之前这里是空数组）');
+    assert.deepEqual(card.doing, [], '★★ 里程碑全做完的条目不许再出现在 doing（不许在两栏里重复出现）');
+    assert.equal(card.next, '', '★ 没有活干了 → next 为空');
+});
+
+test('★★ done 口径：里程碑部分完成 → 未完成的里程碑标题进 doing（不是整条标题）', () => {
+    const card = buildGoalCard({
+        contract: { objective: '契约里的目标' },
+        acceptanceState: {
+            items: [
+                {
+                    index: 1,
+                    title: '跑通测试',
+                    checked: false,
+                    milestones: [
+                        { id: 'm1', title: '单测全绿', checked: true },
+                        { id: 'm2', title: '真机跑一遍', checked: false },
+                    ],
+                },
+            ],
+        },
+        extraction: { quote: '原话', hint: '意思', near: '跑通测试', conf: 0.7 },
+        at: 1000,
+    });
+    assert.deepEqual(card.done, [], '★★ 里程碑没全做完 → 不进 done');
+    assert.deepEqual(card.doing, ['真机跑一遍'], '★★ doing 显示的是**还没做完的里程碑**');
+    assert.equal(card.doing.includes('跑通测试'), false, '★★ 整条标题不许混进 doing');
+    assert.equal(card.next, '真机跑一遍', '★ next 就是下一件该做的事');
+});
+
 test('★★★ t84：objective 永不自动改写 —— 全仓没有给 contract.objective 赋值的路径', () => {
     const source = ['goal-card.js', 'index.js', 'tools.js', 'ledger.js', 'state-route.js', 'queue.js']
         .map((name) => fs.readFileSync(path.join(SRC_DIR, name), 'utf8'))

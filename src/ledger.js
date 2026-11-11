@@ -374,7 +374,12 @@ export function reduceAcceptanceChecks(entries, acceptance = null) {
             return {
                 id: one.id,
                 title: one.title,
-                checked: value.checked === true || found?.checked === true,
+                // ★★ t3：契约里写的 `milestones[].done` 是**声明的初始状态** ——
+                //   以前这个字段**完全没人读**（能写、写了无效、还不提示），
+                //   现在它当「初始勾上」用；**有 accept 记录时以记录为准**
+                //   （含 checked:false 的撤销 —— 不能被初始值盖回去）。
+                checked: value.checked === true
+                    || (found ? found.checked === true : one.done === true),
                 evidence: found?.evidence ?? '',
                 exitCode: found?.exitCode ?? -1,
             };
@@ -389,6 +394,11 @@ export function reduceAcceptanceChecks(entries, acceptance = null) {
  * ★ 为什么要有它：{@link reduceAcceptanceChecks} 只覆盖「有 accept 记录」的条目；
  *   面板与 goal_complete 需要**每一条**验收、**每一个**里程碑都在场
  *   （没标过就是未完成 —— 少一条就等于把「还差什么」说漏了）。
+ *
+ * ★★ t3（2026-11-11 真机修）：契约里写的 `milestones[].done` 现在**真的生效** ——
+ *   它是**声明的初始状态**（以前没人读 → 能写、写了无效、还不提示），
+ *   账本里的 accept 记录**覆盖**它（包括 checked:false 的撤销）。
+ *   `done` 数与客户端 isAcceptanceDone **同一口径**（整条勾了 **或** 里程碑全做完）。
  *
  * @param {any[]} entries 账本条目（时间正序）。
  * @param {any} [acceptance] 当前契约的 acceptance（旧式字符串数组 / 两层对象数组都吃）。
@@ -409,7 +419,12 @@ export function reduceAcceptanceState(entries, acceptance = null) {
                 return {
                     id: one.id,
                     title: one.title,
-                    checked: itemChecked || hit?.checked === true,
+                    // ★★ t3：契约里写的 `milestones[].done` 是**声明的初始状态**
+                    //   （以前没人读它 → 写了完全无效）。这里当「初始勾上」用；
+                    //   **有 accept 记录时以记录为准** —— 包括 checked:false 的撤销，
+                    //   不能被契约里的初始值盖回去。
+                    checked: itemChecked
+                        || (hit ? hit.checked === true : one.done === true),
                     evidence: hit?.evidence ?? '',
                     exitCode: hit?.exitCode ?? -1,
                 };
@@ -418,7 +433,11 @@ export function reduceAcceptanceState(entries, acceptance = null) {
     });
     return {
         items: list,
-        done: list.filter((one) => one.checked).length,
+        // ★★ t3：done 数与**客户端 isAcceptanceDone 同一口径** ——
+        //   一条验收算「已完成」= 整条被勾上了，**或者**它下面的里程碑全做完了。
+        //   （以前服务端只数「整条勾了」，客户端数两种 → 同一份数据两个数字对不上。）
+        done: list.filter((one) => one.checked
+            || (one.milestones.length > 0 && one.milestones.every((m) => m.checked))).length,
         total: list.length,
         milestoneDone: list.reduce((sum, one) => sum + one.milestones.filter((m) => m.checked).length, 0),
         milestoneTotal: list.reduce((sum, one) => sum + one.milestones.length, 0),

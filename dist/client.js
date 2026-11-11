@@ -1,4 +1,4 @@
-/* source-sha256: a89be23195447347 */
+/* source-sha256: 46925eace5cdcc81 */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -1392,6 +1392,13 @@ window.__ModuleLoader__.load({
      * ★★ t83：验收是「条目 + 里程碑」两层 —— 这里额外归约**里程碑级**的勾选态
      *   （里程碑的**身份是 id**：序号会随插入位移，标题会被改写）。
      *
+     * ★★ t3（2026-11-11 真机修）：契约里写的 `milestones[].done` 现在**真的生效** ——
+     *   它是**声明的初始状态**（以前没人读 → 能写、写了无效、还不提示），
+     *   账本里的 accept 记录**覆盖**它（包括 checked:false 的撤销）。
+     *   ★ 因此这里**所有契约条目都初始化**（不只「有 accept 记录的」那些）：
+     *     没勾过的条目也得有里程碑状态，契约里写的 done 才落得到面板上。
+     *   ★ 口径与服务端 reduceAcceptanceState **逐条一致**（同一个数字）。
+     *
      * @param {any[]} entries 账本条目（时间正序）。
      * @param {any} [acceptance] 当前契约的验收条件（旧式字符串数组 / 两层对象数组都吃）。
      * @returns {Map<number, {checked: boolean, text: string, milestones: Array<{id: string, title: string, checked: boolean, evidence: string}>}>}
@@ -1400,6 +1407,16 @@ window.__ModuleLoader__.load({
         const items = acceptanceItems(acceptance);
         const current = acceptance === null ? null : items.map((item) => item.title);
         const result = new Map();
+        // ★★ t3：**所有契约条目都初始化**（不只「有 accept 记录的那些」）。
+        //   为什么必须：契约里写的 `milestones[].done` 是**声明的初始状态** ——
+        //   而「从没勾过的条目」原本连一条里程碑记录都不在 map 里，
+        //   面板上那些里程碑永远显示未勾，写在契约里的 done 完全不显示
+        //   （能写、写了无效、还不提示 —— 真机踩过的坑）。
+        if (current !== null) {
+            for (let index = 0; index < current.length; index += 1) {
+                result.set(index, { checked: false, text: current[index] });
+            }
+        }
         // ★ 里程碑级勾选态：条目序号 → 里程碑 id → 状态。
         const milestoneChecks = new Map();
         for (const entry of Array.isArray(entries) ? entries : []) {
@@ -1439,7 +1456,12 @@ window.__ModuleLoader__.load({
                 return {
                     id: one.id,
                     title: one.title,
-                    checked: value.checked === true || found?.checked === true,
+                    // ★★ t3：契约里写的 `milestones[].done` 是**声明的初始状态**
+                    //   （以前没人读它 → 写了完全无效）。这里当「初始勾上」用；
+                    //   **有 accept 记录时以记录为准** —— 包括 checked:false 的撤销，
+                    //   不能被契约里的初始值盖回去。
+                    checked: value.checked === true
+                        || (found ? found.checked === true : one.done === true),
                     evidence: found?.evidence ?? '',
                 };
             });
