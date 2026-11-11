@@ -197,10 +197,11 @@ const t22Human = (text, extra = {}) => ({
 });
 
 /** 宿主注入的续跑消息（自动续轮；source.kind 不是 user）。 */
-const t22Injected = (text = '<goal_round> Objective: 继续') => ({
+const t22Injected = (text = '<goal_round> Objective: 继续', extra = {}) => ({
     role: 'user',
     source: { kind: 'goal-round' },
     content: [{ type: 'text', text }],
+    ...extra,
 });
 
 /** 假 llm：只回那四个字段（quote / hint / near / conf）。 */
@@ -306,9 +307,11 @@ test('★★ t22：旧路由不许静默消失 —— 换轮时要结算留痕�
     const ctx = await t22Boot();
     try {
         const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮')]);
-        // ★ 宿主注入了**新的一条**续跑消息 = 真的进了新一轮 → 上一轮确实没处理 → 兜底结算。
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮')]);
+        // ★ t24：换轮的判据是**宿主注入消息的身份字段**变了（id），不是内容变了 ——
+        //   内容在同一轮里也会变（宿主更新续跑提示），拿内容当身份会把同一轮误判成新轮（F-T）。
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮', { id: 'inj-1' })]);
+        // ★ 宿主注入了**新的一条**续跑消息（身份变了）= 真的进了新一轮 → 上一轮确实没处理 → 兜底结算。
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮', { id: 'inj-2' })]);
         const history = await ctx.service.ledger.history(T22_SESSION);
         const auto = history.find((entry) => entry.kind === 'route' && entry.by === 'auto');
         assert.ok(auto, '★ 旧路由必须留痕（不许静默消失）');
@@ -331,8 +334,8 @@ test('★ t22：route 闸写诊断面包屑（arm / settle 都写文件，logger
     const ctx = await t22Boot();
     try {
         const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮')]);
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮')]);
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮', { id: 'inj-1' })]);
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮', { id: 'inj-2' })]);
         const log = fs.readFileSync(join(ctx.dir, 'apply-error.log'), 'utf8');
         assert.match(log, /stage=route-gate/u, '★ route 闸必须写诊断面包屑（写文件，不是 logger）');
         assert.match(log, /action=arm/u, '★ arm 这一步要有面包屑');
@@ -352,6 +355,73 @@ test('★ t22：从来没 arm 过时，goal_route 的说法与「被兜底结算
         assert.equal(out.ok, false, '★ 没有待处理路由时必须失败');
         assert.match(String(out.message), /没有待处理的路由/u, '★ 说法要写清是「没有待处理的路由」');
         assert.equal(/已被系统按 queue 兜底处理/u.test(String(out.message)), false, '★ 从没 arm 过 → 不许说成「被兜底处理了」');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+// ── ★★ t24（F-T）：身份判据不许拿内容兜底 ───────────────────────────────────────
+//
+// 真机注入消息通常**没有 id 字段** → 早先的兜底链最后落到 content →
+// 同一轮里宿主更新续跑提示、或 continuum 追加一条续接消息 → **内容就变了** →
+// 身份跟着变 → 误判成新轮 → t22 修掉的「有闸无出口」死锁**可能复发**
+// （只剩 TTL 5 分钟兜底 —— 那是兜底，不是修复）。
+//
+// ★ 内容不是身份：注入消息没有身份字段时**返回空串**（判不出换轮），
+//   真的换轮必然伴随**用户发新话** → mark 变 → spokeAgain 已经覆盖。
+
+test('★★ t24 F-T：同一轮里注入消息的**内容变了**（真机注入消息通常没有 id）→ 不许误判成新轮', async () => {
+    const ctx = await t22Boot();
+    try {
+        const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
+        // ① 真人发话 + 宿主注入的续跑消息（**没有身份字段** —— 真机就是这样）。
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 继续')]);
+        const denied = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.ok(denied, '★ 有待处理路由时写文件必须被拦');
+        assert.equal(denied.kind, 'deny');
+        // ② 还是**同一轮**，但宿主更新了续跑提示 → 注入消息的**内容变了**（身份字段仍然没有）。
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 继续（宿主更新了提示）')]);
+        // ③ 路由**不许**被结算掉（修前：靠 content 兜底 → 内容一变 → 误判新轮 → 结算 → 死锁复发）。
+        const routed = await ctx.routeTool.execute(
+            { action: 'skip', reason: '这句话不用进目标' },
+            ctx.exec,
+        );
+        assert.equal(
+            routed.ok,
+            true,
+            `★★ 同一轮里不许把路由结算掉（修前：内容一变 → 误判新轮 → 结算 → 有闸无出口）：${routed.message}`,
+        );
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+test('★★ t24 F-U：arm 覆盖分支 —— 用户连说两句不同的话，旧路由先结算留痕（不许静默覆盖）', async () => {
+    const ctx = await t22Boot();
+    try {
+        // ① 真人发话 → arm 第一条路由（key = mark:id:m-1）。
+        await t22Step(ctx.handlers, [
+            t22Human('顺便把 README 也更新一下', { id: 'm-1' }),
+            t22Injected('<goal_round> 继续'),
+        ]);
+        // ② 用户**又发了一句不同的话**（新的 mark → 新的 key）→ 走 arm 覆盖分支。
+        await t22Step(ctx.handlers, [
+            t22Human('另外把 CHANGELOG 也补一下', { id: 'm-2' }),
+            t22Injected('<goal_round> 继续'),
+        ]);
+        // ③ 旧路由必须**先结算留痕**（修前是静默覆盖 → 账本里什么记录都没有）。
+        const history = await ctx.service.ledger.history(T22_SESSION);
+        const auto = history.find((entry) => entry.kind === 'route' && entry.by === 'auto');
+        assert.ok(auto, '★ 旧路由必须留痕（修前是静默覆盖 → 没有 by=auto 的记录）');
+        assert.equal(auto.action, 'queue', '★ 兜底按 queue 处理（用户的原话在队列里）');
+        assert.match(String(auto.reason), /顶掉|还没处理/u, '★ 留痕里要说清是「被新话顶掉 / 还没处理」');
+        // ④ 诊断里必须有 action=superseded（arm 覆盖这一步的面包屑）。
+        const log = fs.readFileSync(join(ctx.dir, 'apply-error.log'), 'utf8');
+        assert.match(log, /action=superseded/u, '★ arm 覆盖必须写诊断面包屑');
+        // ⑤ 新的那条路由仍然是活的（闸还在拦，模型还能处理它）。
+        const stillDenied = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.ok(stillDenied, '★ 新路由要照常挂着（闸还在等模型三选一）');
+        assert.equal(stillDenied.kind, 'deny');
     } finally {
         ctx.cleanup();
     }

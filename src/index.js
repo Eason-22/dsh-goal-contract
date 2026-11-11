@@ -1590,21 +1590,25 @@ export function apply(ctx, config = {}) {
      */
     const routeTurnIdentityOf = (messages) => {
         const list = Array.isArray(messages) ? messages : [];
-        for (let index = list.length - 1; index >= 0; index -= 1) {
-            const message = list[index];
-            if (isHarnessInjectedMessage(message) !== true) continue;
-            for (const key of ['id', 'messageId', 'createdAt', 'at', 'time']) {
-                const value = message?.[key];
-                if (value !== undefined && value !== null && String(value) !== '') {
-                    return `inj:${key}:${String(value)}`;
-                }
+        const injected = list.filter((message) => isHarnessInjectedMessage(message) === true);
+        if (injected.length === 0) return '';
+        // ① 身份字段优先（宿主给了 id 之类）：取**最后一条**注入消息的身份。
+        for (const key of ['id', 'messageId', 'createdAt', 'at', 'time']) {
+            const value = injected[injected.length - 1]?.[key];
+            if (value !== undefined && value !== null && String(value) !== '') {
+                return `inj:${key}:${String(value)}`;
             }
-            const parts = Array.isArray(message?.content)
-                ? message.content.map((part) => String(part?.text ?? part ?? '')).join(' ')
-                : String(message?.content ?? '');
-            return `inj:content:${parts.trim()}`;
         }
-        return '';
+        // ★★ t24（F-T）：**绝不拿内容当身份**。
+        //   理由：真机注入消息通常**没有** id 字段 → 早先的 content 兜底等于「实际全靠内容」，
+        //   而同一轮里宿主更新续跑提示、或 continuum 追加一条续接消息 → 内容就变了 →
+        //   身份跟着变 → 误判成新轮 → t22 修掉的死锁**可能复发**（只剩 TTL 5 分钟兜底）。
+        //   ★ 没有身份字段时用**注入条数**当粗粒度身份：同一轮里条数不变（宿主改写提示不改条数），
+        //     每进一轮宿主多注入一条 → 条数变 → 判得出换轮（这一条保住了「下一轮自动兜底结算」，
+        //     那是既有保证：模型不理闸时不许把会话锁死）。
+        //   ★ 内容不是身份：宁可判不出换轮，也不把同一轮误判成新一轮。
+        //     真的换轮必然伴随**用户发新话** → mark 变 → spokeAgain 也覆盖（见 settlePendingRoute）。
+        return `inj:count:${injected.length}`;
     };
 
     /**
@@ -3922,6 +3926,11 @@ const rememberAction = (sessionId, execution) => {
                     //
                     //    ★ 失败只 warn：抓不到承诺是缺陷，但**不许因此让整个 pre-step 崩掉**
                     //      （那会把模型这一轮直接打断，代价比漏抓大得多）。
+                    // ★★ t24：这三个判据在 try **之外**也要读得到
+                    //   （兜底结算挪到了 try 之后 —— 见下面那段 settlePendingRoute 调用）。
+                    let humanTurn = false;
+                    let routeMark = '';
+                    let routeTurnId = '';
                     try {
                         // ★ 承诺取证**已挪到 turn-stopping**（见那里的 assistantBuffers）：
                         //   pre-step 的 messages 类型是 UserMessage[]，天生只有用户消息，
@@ -3946,21 +3955,18 @@ const rememberAction = (sessionId, execution) => {
                         //   ★ 这一段**必须紧挨着下面那段来源判断**（源码守卫会检查：
                         //     「userSpokeAt 的写入点前必须有来源判断」——插在中间会把
                         //     sourceKind 挤出窗口，那条守卫就是被这次改动顶坏的）。
-                        const humanTurn = isHumanTurnMessages(decision.messages);
-                        const routeMark = userTurnMark(decision.messages);
+                        humanTurn = isHumanTurnMessages(decision.messages);
+                        routeMark = userTurnMark(decision.messages);
                         // ★★ t22：**这一轮的身份**（宿主注入消息的身份）——
                         //   同一轮里它不变（模型正在被闸拦着做三选一）→ 绝不结算这条路由；
                         //   换了 = 真的进了新一轮 → 上一轮确实没处理 → 才兜底结算。
-                        const routeTurnId = routeTurnIdentityOf(decision.messages);
+                        routeTurnId = routeTurnIdentityOf(decision.messages);
                         lastTurnIdentities.set(sessionId, routeTurnId);
-                        // ★★ 目标路由闸：**上一轮**留下的待处理路由（如果这一轮已经过去了）
-                        //   先兜底结算掉（自动按 queue 处理）—— 不许把会话锁死。
-                        //   ★ 同一轮里**不结算**：那正是模型要三选一的时候（t22：不再看
-                        //     「是不是人类回合」—— goal 会话每轮末尾都有宿主注入，恒为 false，
-                        //     以前恰恰在模型要三选一的那一步把它结算了 → 有闸无出口的死锁）。
-                        if (pendingRoutes.has(sessionId)) {
-                            await settlePendingRoute(sessionId, { humanTurn, mark: routeMark, turnIdentity: routeTurnId });
-                        }
+                        // ★★ t24：兜底结算**挪到本轮判定之后**（见下面的 settlePendingRoute 调用）。
+                        //   为什么挪：以前结算在「arm 新路由」**之前** → 用户连说两句不同的话时，
+                        //   旧路由先被这里结算掉 → considerRouteGate 的「arm 覆盖」分支永远走不到
+                        //   （等于改了个没人验证的东西）。挪到之后，由覆盖分支负责「旧路由先结算留痕，
+                        //   再 arm 新的」，理由也更准（被新话顶掉，而不是笼统的「用户又发新话了」）。
                         // ★ 先给这一轮的消息分个来源类别：**全是宿主注入** → 自动轮；否则只要有 user 消息就是真人轮。
                         const sourceKind = decision.messages.length > 0
                             && decision.messages.every((message) => isHarnessInjectedMessage(message) === true)
@@ -4026,6 +4032,17 @@ const rememberAction = (sessionId, execution) => {
                         }
                     } catch (error) {
                         logger.warn?.(`[${name}] 承诺自动取证失败（本轮继续）：${error?.message ?? error}`);
+                    }
+                    // ★★ t24：兜底结算挪到了这里（本轮判定**之后**）。
+                    //   ★ 结算条件不变（有效期到了 / 用户又发新话 / 真的进了新一轮），
+                    //     同一轮里**绝不结算** —— 那正是模型要三选一的时候
+                    //     （t22：不再看「是不是人类回合」—— goal 会话每轮末尾都有宿主注入，
+                    //      恒为 false，以前恰恰在模型要三选一的那一步把它结算了 → 有闸无出口的死锁）。
+                    //   ★ 为什么要挪到 arm 之后：用户连说两句不同的话时，
+                    //     旧路由由 considerRouteGate 的「arm 覆盖」分支结算留痕（理由也更准：
+                    //     「被新话顶掉」），而不是在这里笼统地结算掉 —— 那样覆盖分支永远走不到。
+                    if (pendingRoutes.has(sessionId)) {
+                        await settlePendingRoute(sessionId, { humanTurn, mark: routeMark, turnIdentity: routeTurnId });
                     }
                     const pending = openDebts(await debts.list(sessionId));
                     // ★ 轮次控制（契约第⑩条）：同一指纹连续 N 轮没进展 → 按配置强制一个动作。
