@@ -279,3 +279,61 @@ test('★★ t3：同一份数据下，服务端 done 数与客户端算出的 d
   assert.equal(clientMilestoneDone, state.milestoneDone, '★★ 两端里程碑完成数也必须相等');
   assert.equal(state.milestoneDone, 2, '★ 契约声明 1 个 + accept 记录 1 个');
 });
+
+// ── ★★ t19（F-P）：客户端与服务端的验收归约必须**同一套规则**（文本即身份）──────────
+//
+// 复核 t2 / t15 两次报出：客户端按**位置**匹配 accept 记录（current[index] === accept.text），
+// 服务端按**文本**匹配 —— amend 在中间插入一条验收后，后面所有条目位置都移位，
+// 客户端的勾选被挤掉 → **两端算出的 done 数对不上**（面板显示与服务端不一致）。
+// ★ 用例必须覆盖**插入 / 重排**（只在末尾追加测不出这个病 —— 末尾追加不改前面条目的位置）。
+
+test('★★ t19 F-P：amend 在中间插入一条验收后，服务端与客户端算出的 done 数逐条相等', () => {
+  // ① 条目级：先给「条 B」打勾（accept 记录里的 index 是**标的那一版契约里的位置**，text 才是身份）。
+  const entries = [
+    { kind: 'accept', at: 2, accept: { index: 1, checked: true, text: '条 B', evidence: 'node -e 0', exitCode: 0 } },
+  ];
+  // ★ amend 在**中间**插入一条 → 后面所有条目的位置都移位了。
+  const after = ['条 A', '插进来的', '条 B'];
+  const state = reduceAcceptanceState(entries, after);
+  const checks = reduceClientAcceptanceChecks(entries, after);
+  // 客户端 isAcceptanceDone 的口径：整条勾了 **或** 里程碑全做完。
+  const clientDone = after.filter((_, index) => {
+    const found = checks.get(index);
+    if (found?.checked === true) return true;
+    const milestones = found?.milestones ?? [];
+    return milestones.length > 0 && milestones.every((one) => one.checked === true);
+  }).length;
+  assert.equal(clientDone, state.done, '★★ 两端算出的 done 数必须逐条相等');
+  assert.equal(state.done, 1, '★ 「条 B」的打勾必须保住（插一条不该把勾选挤掉）');
+  assert.equal(checks.get(2)?.checked, true, '★★ 客户端：「条 B」在新位置（第 3 条）仍是已勾');
+  assert.equal(checks.get(1)?.checked, false, '★ 新插进来的那条没勾');
+});
+
+test('★★ t19 F-P：里程碑级也一样 —— 插入后那条里程碑的勾选两端都保住', () => {
+  const contract = [
+    { title: '条 A', milestones: [{ id: 'm1', title: '子一' }] },
+    { title: '条 B', milestones: [{ id: 'm1', title: '子二' }] },
+  ];
+  const entries = [
+    { kind: 'accept', at: 2, accept: { index: 1, checked: true, text: '条 B', milestone: 'm1', evidence: 'node -e 0', exitCode: 0 } },
+  ];
+  const after = [
+    { title: '条 A', milestones: [{ id: 'm1', title: '子一' }] },
+    { title: '插进来的', milestones: [] },
+    { title: '条 B', milestones: [{ id: 'm1', title: '子二' }] },
+  ];
+  const state = reduceAcceptanceState(entries, after);
+  const checks = reduceClientAcceptanceChecks(entries, after);
+  const clientMilestoneDone = after.reduce((sum, _, index) => sum
+    + (checks.get(index)?.milestones ?? []).filter((one) => one.checked === true).length, 0);
+  const clientDone = after.filter((_, index) => {
+    const found = checks.get(index);
+    if (found?.checked === true) return true;
+    const milestones = found?.milestones ?? [];
+    return milestones.length > 0 && milestones.every((one) => one.checked === true);
+  }).length;
+  assert.equal(clientMilestoneDone, state.milestoneDone, '★★ 两端算出的里程碑完成数必须相等');
+  assert.equal(state.milestoneDone, 1, '★ 「条 B」的 m1 勾选必须保住');
+  assert.equal(clientDone, state.done, '★★ 两端的 done 数也必须相等');
+  assert.equal(checks.get(2)?.milestones?.[0]?.checked, true, '★★ 客户端：那条里程碑仍算完成');
+});

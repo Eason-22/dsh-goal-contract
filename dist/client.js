@@ -1,4 +1,4 @@
-/* source-sha256: 46925eace5cdcc81 */
+/* source-sha256: c5e789fc50b1ef0a */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -1399,6 +1399,11 @@ window.__ModuleLoader__.load({
      *     没勾过的条目也得有里程碑状态，契约里写的 done 才落得到面板上。
      *   ★ 口径与服务端 reduceAcceptanceState **逐条一致**（同一个数字）。
      *
+     * ★★★ t19（F-P）：accept 记录按**验收条文本**匹配（**文本即身份**）——
+     *   与服务端 ledger.js 的 reduceAcceptanceChecks **同一套规则**。
+     *   ★ 以前客户端按**位置**匹配（current[index] === accept.text）→ amend 在中间插入一条后，
+     *     后面所有条目位置全错位 → 勾选被挤掉，**两端算出的 done 数对不上**。
+     *
      * @param {any[]} entries 账本条目（时间正序）。
      * @param {any} [acceptance] 当前契约的验收条件（旧式字符串数组 / 两层对象数组都吃）。
      * @returns {Map<number, {checked: boolean, text: string, milestones: Array<{id: string, title: string, checked: boolean, evidence: string}>}>}
@@ -1417,6 +1422,27 @@ window.__ModuleLoader__.load({
                 result.set(index, { checked: false, text: current[index] });
             }
         }
+        // ★★★ t19（F-P）：**文本即身份** —— 与服务端 ledger.js 的 reduceAcceptanceChecks
+        //   **同一套匹配规则**（两端必须逐字对齐，否则同一份数据算出两个 done 数）。
+        //   ① 文本 → 「当前契约里还没被占用的出现序号」队列（重复文本按出现顺序一一对应）；
+        //   ② accept 记录按**文本**取队列里的下一个位置（序号只用来消歧同文本多次出现）；
+        //   ③ 队列空了（同文本记录比契约里的出现次数还多）→ 落到该文本**上一次命中的位置**
+        //      （这样「先勾后取消」仍成立：最后一条说了算，而不是把取消记录丢掉）；
+        //   ④ 文本在当前契约里根本不存在 → 丢弃（旧 ✅ 绝不跟到新文本上）。
+        //   ★ 为什么以前按**位置**匹配是错的：accept 记录里的 index 是**标的那一版契约里的位置**，
+        //     amend 在中间插入一条后，后面所有条目的位置都移位了 → 勾选全被挤掉，
+        //     面板（客户端）与服务端算出的 done 数对不上。
+        const slots = new Map();
+        const lastSlot = new Map();
+        if (current !== null) {
+            for (let index = 0; index < current.length; index += 1) {
+                const text = current[index];
+                if (text === '') continue;
+                const queue = slots.get(text);
+                if (queue) queue.push(index);
+                else slots.set(text, [index]);
+            }
+        }
         // ★ 里程碑级勾选态：条目序号 → 里程碑 id → 状态。
         const milestoneChecks = new Map();
         for (const entry of Array.isArray(entries) ? entries : []) {
@@ -1424,12 +1450,24 @@ window.__ModuleLoader__.load({
             if (entry.kind !== 'accept') continue;
             const info = entry.accept;
             if (!info || typeof info !== 'object') continue;
-            const index = Number(info.index);
-            if (!Number.isFinite(index) || index < 0) continue;
             const text = typeof info.text === 'string' ? info.text : '';
-            if (current !== null) {
+            let index;
+            if (current === null) {
+                // 老调用方（没给当前契约）：保持旧行为，只按 index 落，不做文本校验。
+                index = Number(info.index);
+                if (!Number.isFinite(index) || index < 0) continue;
+            } else {
                 if (text === '') continue;
-                if ((current[index] ?? null) !== text) continue;
+                const queue = slots.get(text);
+                if (Array.isArray(queue) && queue.length > 0) {
+                    index = queue.shift();
+                    lastSlot.set(text, index);
+                } else if (lastSlot.has(text)) {
+                    index = lastSlot.get(text);
+                } else {
+                    // 文本在当前契约里根本不存在 → 丢弃（旧 ✅ 不跟到新文本上）。
+                    continue;
+                }
             }
             // ★★ t83：里程碑级记录（带 milestone id）**不点亮整条验收**。
             const milestoneId = String(info.milestone ?? '').trim();
