@@ -1704,6 +1704,91 @@ export function findMilestone(item, wanted) {
         : { found: false, milestone: null, index: -1 };
 }
 
+// ── 里程碑措辞预检（**只提醒，绝不拦截**）──────────────────────────────────
+//
+// ★ 为什么要有这一段（真机事故链，用户 2026-11-12 亲自复盘）：
+//   ① 模型声明里程碑时，schema 只说「这个里程碑要做什么」，**没说要可验证**；
+//      于是它写出「ACK_GATE_ENABLED=false」这种**代码实现细节**；
+//   ② 验收员（critic）的判据是「证据必须能证明**这一条行为**」→ 判「证据不够」；
+//   ③ 补证两次后该里程碑**锁死**（不许再试）；
+//   ④ 唯一出路是改措辞（goal_amend），而目标变更闸**要人类发话**；
+//   → **用户陷入死循环，每次都得亲自救场**。这不是孤例：**每次模型写里程碑都可能踩**。
+//
+// ★ 本函数是**纯函数**，只返回**提示**（不抛错、不返回错误、不改任何东西）：
+//   命中也只是把「这句话像实现细节」当场说清，让模型自己改。
+//   ★★ 绝不能因为措辞就拒绝声明 —— 那只会变成**新的死锁**（改不掉措辞就被拦死）。
+//     「提醒 ≠ 拦截」是这一段唯一的硬规矩。
+
+/**
+ * 「像代码实现细节」的特征表（每条：一条正则 + 一句人话标签）。
+ *
+ * ★ 口径刻意**保守**：宁可漏报（少提醒一次），不可误报成「你的里程碑写错了」——
+ *   误报会教会模型忽略提醒，漏报只是少一次提醒。
+ * ★ 中文相邻一律不算命中：「如果用户发话后…」里的「如果」**不算** `if` 代码片段
+ *   （所以正则两边都排除 CJK 相邻），「返回 null」也不算 `return` 代码片段。
+ *
+ * @type {ReadonlyArray<{code: string, label: string, pattern: RegExp}>}
+ */
+export const MILESTONE_WORDING_PATTERNS = Object.freeze([
+    // ① 全大写下划线常量（ACK_GATE_ENABLED / HTTP_STATUS …）——最典型的实现细节。
+    {
+        code: 'const-name',
+        label: '全大写下划线常量名',
+        pattern: /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/u,
+    },
+    // ② 比较表达式（=== true / !== null / == false …）——「某个变量等于什么」不是行为。
+    {
+        code: 'compare',
+        label: '比较表达式',
+        pattern: /(?:===|!==|==|!=)\s*(?:true|false|null|undefined)\b|\b(?:true|false|null|undefined)\s*(?:===|!==|==|!=)/u,
+    },
+    // ③ 赋值形状（xxx: yyy / xxx=yyy）——这是「配置项长什么样」，不是「行为是什么」。
+    {
+        code: 'assign',
+        label: '赋值形状',
+        pattern: /\b[A-Za-z_$][A-Za-z0-9_$]*\s*[:=]\s*[^\s]/u,
+    },
+    // ④ 代码片段（if ( / return  / const  …）——不可观察。
+    {
+        code: 'code-fragment',
+        label: '代码片段',
+        pattern: /(?<![一-鿿A-Za-z0-9_$])(?:if|else|for|while|switch|catch|function|return|const|let|var|await|async|throw|class|def|import|export)(?![一-鿿A-Za-z0-9_$])/u,
+    },
+]);
+
+/**
+ * 列出「写得像代码实现细节」的里程碑，并给出**人话提示**（**不拦截**）。
+ *
+ * ★ 命中判据 = 里程碑标题里出现了 {@link MILESTONE_WORDING_PATTERNS} 里的特征。
+ *   正例（「用户发话后不再注入【契约对账】提示」/「judgeAckGate 对任何输入都返回 null」）
+ *   一条都不命中 → 不提醒。
+ * ★ 返回**空数组**表示「没看出问题」——**不是**「通过 / 不通过」，
+ *   所以调用方**绝不能**拿它当闸（当闸就变成了新的死锁）。
+ *
+ * @param {any} acceptance 契约里的 acceptance（旧式字符串数组 / 两层对象数组都吃）。
+ * @returns {string[]} 人话提示（每条一个里程碑一条；没命中就是空数组）。
+ */
+export function milestoneWordingHints(acceptance) {
+    const hints = [];
+    for (const item of acceptanceItems(acceptance)) {
+        for (const one of item.milestones) {
+            const title = String(one?.title ?? '').trim();
+            if (title === '') continue;
+            const labels = MILESTONE_WORDING_PATTERNS
+                .filter((rule) => rule.pattern.test(title))
+                .map((rule) => rule.label);
+            if (labels.length === 0) continue;
+            hints.push(
+                `里程碑 ${String(one?.id ?? '')}「${title}」像是代码实现细节（${labels.join('、')}）`
+                + ' —— 建议改写成「用户 / 系统能看到什么变了」，并保证**一条命令能直接证明**这个行为；'
+                + '否则验收员可能判「证据不够」，补证两次后这条里程碑会被锁死。'
+                + '（这只是提醒，不会阻塞这次声明。）',
+            );
+        }
+    }
+    return hints;
+}
+
 // ── 降级 / 缩减判定（t19，2026-11-09 用户口径）──────────────────────────────
 //
 // 用户原话：「降级需要人类许可，否则只能继续做或者调研，如果人类一直超过 X 轮

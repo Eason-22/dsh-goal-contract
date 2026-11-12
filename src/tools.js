@@ -92,6 +92,10 @@ numberHistoryEntries,
 phaseChangeRecord,
 phaseOfEntries,
     isDocExemptPath,
+    // ★★ 里程碑措辞预检（**只提醒，不拦截**）：模型写里程碑时容易写成代码实现细节，
+    //   验收员会判「证据不够」→ 补证两次后锁死 → 改措辞又被目标变更闸拦（要人类发话）
+    //   → 用户陷入死循环。声明期就把这件事说清楚，**但绝不因为措辞拒绝声明**。
+    milestoneWordingHints,
     // ★★ 目标路由闸（goal-route-gate）：三个动作的白名单 + **闸与出口共用的会话 id 取法**。
     ROUTE_ACTIONS,
     sessionIdFrom,
@@ -369,12 +373,26 @@ const ACCEPTANCE_SCHEMA = {
                     title: { type: 'string', description: '这条验收叫什么。' },
                     milestones: {
                         type: 'array',
-                        description: '这条验收下面的里程碑（可核对的子步骤，能一条条标完成）。',
+                        description: '这条验收下面的里程碑（可核对的子步骤，能一条条标完成）。'
+                            + '★ 每一条都必须写成**可观察的行为**（用户 / 系统能看到什么变了），'
+                            + '并且**能被一条命令直接证明** —— 写实现细节等于把这条里程碑送进死锁。',
                         items: {
                             type: 'object',
                             properties: {
                                 id: { type: 'string', description: '里程碑 id（条目内唯一；不给就自动补 m1、m2…）。' },
-                                title: { type: 'string', description: '这个里程碑要做什么。' },
+                                title: {
+                                    type: 'string',
+                                    description: '这个里程碑要做什么 —— ★ **必须写成可观察的行为**（用户 / 系统能看到什么变了），'
+                                        + '**不是代码实现细节**；'
+                                        + '★ **必须能被一条命令直接证明**（测试 / grep / 脚本都行），'
+                                        + '且证据要证明「行为」而不是「某个变量等于什么」；'
+                                        + '★ 正例：「用户发话后不再注入【契约对账】提示」、'
+                                        + '「judgeAckGate 对任何输入都返回 null」；'
+                                        + '★ 反例：「ACK_GATE_ENABLED=false」（实现细节，命令证明不了行为）、'
+                                        + '「代码里加了一个 if」（不可观察）。'
+                                        + '★ 写错了不会拒绝声明，但验收员会判「证据不够」，'
+                                        + '补证两次后这条里程碑会被锁死 —— 那时只能改措辞，而改措辞要人类发话。',
+                                },
                                 evidence: { type: 'string', description: '完成证据（命令原文；可留空，之后用 goal_accept 记）。' },
                                 done: { type: 'boolean', description: '是否已完成（一般让 goal_accept 记，不用手写）。' },
                                 doneAt: { type: 'integer', description: '完成时刻（epoch 毫秒；一般不用手写）。' },
@@ -391,7 +409,10 @@ const ACCEPTANCE_SCHEMA = {
     },
     description: '怎么算做对了（可核对的验收条件）。'
         + '两种写法都行：① 一句话一条；② {title, milestones:[{id,title}]} ——'
-        + '每个里程碑能单独标完成（goal_accept 带 milestone），收尾时没做完会被挡下来。',
+        + '每个里程碑能单独标完成（goal_accept 带 milestone），收尾时没做完会被挡下来。'
+        + '★ 里程碑要写成**可观察的行为**、且**能被一条命令直接证明**：'
+        + '验收员只认「证据能证明这一条行为」，写成代码实现细节会被判「证据不够」，'
+        + '补证两次后那条里程碑就锁死了。',
 };
 
 /**
@@ -457,6 +478,9 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★★ t25（M10）：goal_history 每条流水的**顺序编号**（#1 #2 #3…，1 起）。
             //   含义已改：以前行首那个 # 是契约修订号，现在是账本里的位置。revision 仍在。
             ordinal: { type: 'integer' },
+            // ★★ 里程碑措辞提醒（**只提醒，不拦截**）：声明 / 修订时发现里程碑标题
+            //   写得像代码实现细节，就在这里说一句人话 —— 声明**照旧成功**。
+            wordingHints: { type: 'array', items: { type: 'string' } },
         },
         required: ['ok', 'status', 'message'],
         additionalProperties: true,
@@ -2086,6 +2110,11 @@ downgradeApproved = null,
                 suggestion: null,
             });
         }
+        // ★★ 里程碑措辞预检（**只提醒，不拦截**）。
+        //   治的是这条死循环：里程碑写成代码实现细节 → 验收员判「证据不够」
+        //   → 补证两次后锁死 → 只能改措辞 → 改措辞要人类发话 → 用户每次亲自救场。
+        //   ★ 声明**照旧成功**：因为措辞就拒绝声明 = 新的死锁（模型改不掉措辞就被拦死）。
+        const wordingHints = milestoneWordingHints(contract.acceptance);
         return {
             ok: true,
             status: 'ok',
@@ -2094,11 +2123,17 @@ downgradeApproved = null,
             kind: entry.kind,
             plain: entry.plain ?? '',
             warnings,
+            wordingHints,
             suggestedAllow: review.suggestedAllow,
             message: `${prefix}（revision ${entry.revision}）。${contractLine(entry.to)}。`
                 + '后续所有改动都要落在这份契约里；要改它请调用 goal_amend 并写清理由。'
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
+                + (wordingHints.length > 0
+                    // ★ 措辞提醒**不阻塞**：声明已经成功了，这里只是把「怎么写才对」说清楚。
+                    ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次声明已经生效**）：\n`
+                        + wordingHints.map((hint) => `  - ${hint}`).join('\n')
+                    : '')
                 + (warnings.length > 0
                     // ★★ 2026-11-06 修（P5）：以前这里只拼 `w.code`（键名），人看见的是
                     //   「有 2 条提醒（relative-allow、relative-allow）」——
@@ -2300,6 +2335,9 @@ downgradeApproved = null,
             workspaceRoot: workspace.root,
             rootTrusted: workspace.trusted,
         });
+        // ★★ 里程碑措辞预检（**只提醒，不拦截**）—— 与 handleDeclare 同一把尺子。
+        //   ★ 修订**照旧成功**：因为措辞就拒绝 = 新的死锁。
+        const wordingHints = milestoneWordingHints(next.acceptance);
         return {
             ok: true,
             status: 'ok',
@@ -2308,6 +2346,7 @@ downgradeApproved = null,
             kind: entry.kind,
             plain: entry.plain ?? '',
             warnings: review.warnings,
+            wordingHints,
             suggestedAllow: review.suggestedAllow,
             // ★★ t24（M9）：目标改写后**被作废（waived）的旧验收条**原文。
             //   不是删除、也不是完成 —— 只是「这条随目标改写不再适用」。
@@ -2325,6 +2364,11 @@ downgradeApproved = null,
                 : '')
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
+                + (wordingHints.length > 0
+                    // ★ 措辞提醒**不阻塞**：修订已经生效，这里只是把「怎么写才对」说清楚。
+                    ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次修订已经生效**）：\n`
+                        + wordingHints.map((hint) => `  - ${hint}`).join('\n')
+                    : '')
                 + (review.warnings.length > 0
                     ? `⚠ 有 ${review.warnings.length} 条提醒（${review.warnings.map((w) => w.code).join('、')}）：`
                         + '照 warnings 里的 suggestion 改一版，用 suggestedAllow 整份复制去 goal_amend。'

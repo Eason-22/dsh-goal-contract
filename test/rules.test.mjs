@@ -37,6 +37,7 @@ import {
   isDegradedRoot,
   isMutatingAction,
   matchesAnyPath,
+  milestoneWordingHints,
   normalizePath,
   pathMatchMode,
   pathMatches,
@@ -1400,3 +1401,85 @@ test('开源零耦合：src/ 里不出现 agent-teams 字样（通用 API 不是
     );
   }
 });
+
+// ── 里程碑措辞预检（只提醒，不拦截）────────────────────────────────────────
+//
+// ★ 治的死循环（用户 2026-11-12 亲自复盘）：里程碑写成「ACK_GATE_ENABLED=false」
+//   这种实现细节 → 验收员判「证据不够」→ 补证两次后锁死 → 唯一出路是改措辞
+//   （goal_amend）→ 目标变更闸要人类发话 → 用户每次都得亲自救场。
+// ★ 所以声明期就要说清「里程碑该写成什么」，并对像实现细节的写法给一句提醒。
+
+test('★ 里程碑措辞预检：反例（实现细节）命中提醒，正例（可观察行为）不命中', () => {
+  // 反例：实现细节 —— 一条命令证明不了「行为」。
+  const bad = milestoneWordingHints([
+    { title: '跑通测试', milestones: [{ id: 'm1', title: 'ACK_GATE_ENABLED=false' }] },
+  ]);
+  assert.equal(bad.length, 1, '★ 「ACK_GATE_ENABLED=false」必须被提醒（这是本单治的那个坑）');
+  assert.match(bad[0], /ACK_GATE_ENABLED=false/u, '★ 提醒里要带上原文（模型才知道改哪句）');
+  assert.match(bad[0], /m1/u, '★ 提醒里要带里程碑 id');
+  assert.match(bad[0], /可观察|能看到什么/u, '★ 提醒要说清「该改成什么」');
+  assert.match(bad[0], /一条命令/u, '★ 提醒要说清「怎么证明」');
+  assert.match(bad[0], /不会阻塞|只是提醒/u, '★ 提醒必须说清「不阻塞」');
+
+  // 正例：可观察的行为 —— 一条命令能直接证明。
+  assert.deepEqual(
+    milestoneWordingHints([
+      { title: '跑通测试', milestones: [{ id: 'm1', title: '用户发话后不再注入【契约对账】提示' }] },
+    ]),
+    [],
+    '★ 「用户发话后不再注入提示」是**可观察的行为**，不许被提醒',
+  );
+  assert.deepEqual(
+    milestoneWordingHints([
+      { title: '跑通测试', milestones: [{ id: 'm1', title: 'judgeAckGate 对任何输入都返回 null' }] },
+    ]),
+    [],
+    '★ 「judgeAckGate 对任何输入都返回 null」也是正例（能一条命令证明），不许被提醒',
+  );
+  assert.deepEqual(
+    milestoneWordingHints([{ title: '跑通测试', milestones: [{ id: 'm1', title: '用户看到的 X 不再发生' }] }]),
+    [],
+    '★ 「用户看到的 X 不再发生」不许被提醒',
+  );
+});
+
+test('★ 里程碑措辞预检：中文相邻不算代码片段（不许把中文句子误判成实现细节）', () => {
+  // 「如果」里的 if、「返回」里的 return —— 都是中文词，不是代码。
+  assert.deepEqual(
+    milestoneWordingHints([
+      { title: '跑通测试', milestones: [{ id: 'm1', title: '如果用户发话后不再注入提示，那条提示就不出现' }] },
+    ]),
+    [],
+    '★ 中文里的「如果」不许被当成 if 代码片段',
+  );
+  assert.deepEqual(
+    milestoneWordingHints([
+      { title: '跑通测试', milestones: [{ id: 'm1', title: 'judgeAckGate 返回 null' }] },
+    ]),
+    [],
+    '★ 中文里的「返回」不许被当成 return 代码片段',
+  );
+  // 真正的代码片段还是会被提醒。
+  assert.equal(
+    milestoneWordingHints([
+      { title: '跑通测试', milestones: [{ id: 'm1', title: '代码里加了一个 if' }] },
+    ]).length,
+    1,
+    '★ 「代码里加了一个 if」是反例，必须被提醒',
+  );
+});
+
+test('★ 里程碑措辞预检：每条里程碑各给一条提醒，且对旧式字符串验收不炸', () => {
+  const hints = milestoneWordingHints([
+    { title: '跑通测试', milestones: [{ id: 'm1', title: 'ACK_GATE_ENABLED=false' }, { id: 'm2', title: '用户发话后不再注入提示' }] },
+    { title: '另一条', milestones: [{ id: 'm1', title: 'mode === true' }] },
+  ]);
+  assert.equal(hints.length, 2, '★ 两条反例各一条提醒，正例不产生提醒');
+  assert.match(hints[0], /ACK_GATE_ENABLED=false/u);
+  assert.match(hints[1], /mode === true/u);
+  // 旧形状（字符串数组）与空输入都不许炸。
+  assert.deepEqual(milestoneWordingHints(['一条老验收']), []);
+  assert.deepEqual(milestoneWordingHints(undefined), []);
+  assert.deepEqual(milestoneWordingHints([]), []);
+});
+

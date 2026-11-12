@@ -2727,3 +2727,93 @@ test('★★★ t83：旧式验收条（没有里程碑）**不拦**收尾 —�
   const done = await complete.execute({ reason: '老会话照旧能收尾' }, exec);
   assert.equal(done.ok, true, `旧式验收条不该拦收尾（实际：${done.message}）`);
 });
+
+// ── 里程碑措辞：schema 说清「必须可验证」+ 声明期给提示（只提醒，不拦截）────
+//
+// ★ 治的死循环（用户 2026-11-12 亲自复盘）：里程碑写成「ACK_GATE_ENABLED=false」
+//   这种实现细节 → 验收员判「证据不够」→ 补证两次后锁死 → 唯一出路是改措辞
+//   → 目标变更闸要人类发话 → 用户每次都得亲自救场。
+// ★ 从源头修：① schema 告诉模型「里程碑要写成什么」；② 声明期给一句提醒（**不拦**）。
+
+test('★ 里程碑 schema：milestones[].title 的描述必须说清「可观察」+「一条命令」+ 正反例', () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const acceptance = declare?.parameters?.properties?.acceptance;
+  assert.ok(acceptance, '★ goal_declare 必须声明 acceptance 的输入契约');
+  const objectBranch = (acceptance.items?.oneOf ?? []).find((branch) => branch.type === 'object');
+  assert.ok(objectBranch, '★ acceptance 必须有 {title, milestones} 那一支');
+  const titleSchema = objectBranch.properties?.milestones?.items?.properties?.title;
+  assert.ok(titleSchema, '★ milestones[].title 必须有描述');
+  const description = String(titleSchema.description ?? '');
+  assert.match(description, /可观察/u, '★ 描述必须写清「必须是可观察的行为」');
+  assert.match(description, /一条命令/u, '★ 描述必须写清「能被一条命令直接证明」');
+  assert.match(description, /实现细节/u, '★ 描述必须点明「不是代码实现细节」');
+  assert.match(description, /用户发话后不再注入/u, '★ 描述必须给正例');
+  assert.match(description, /judgeAckGate/u, '★ 描述必须给正例');
+  assert.match(description, /ACK_GATE_ENABLED/u, '★ 描述必须给反例');
+  assert.match(description, /代码里加了一个 if/u, '★ 描述必须给反例');
+  // ★ goal_amend 用的是**同一份** schema —— 改措辞的路也必须看得见同样的说明。
+  const amend = definitions.find((d) => d.name === 'goal_amend');
+  assert.deepEqual(
+    amend?.parameters?.properties?.acceptance,
+    acceptance,
+    '★ goal_amend 的 acceptance 契约必须与 goal_declare 同一份（改措辞时也要看得见说明）',
+  );
+});
+
+test('★ 声明期预检：里程碑写成实现细节 → 返回里有提醒，但**声明照旧成功**', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const exec = { agent: { session: { id: 'sw1' } } };
+
+  const declared = await declare.execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: 'ACK_GATE_ENABLED=false' }] }],
+  }, exec);
+
+  assert.equal(declared.ok, true, '★★ 措辞不对**不许**拒绝声明（拒绝 = 新的死锁）');
+  assert.ok(await ledger.read('sw1'), '★★ 契约照旧落账（声明没有被拦）');
+  assert.equal(declared.wordingHints?.length, 1, '★ 返回里要带一条措辞提醒');
+  assert.match(declared.wordingHints[0], /ACK_GATE_ENABLED=false/u, '★ 提醒里要带上原文');
+  assert.match(String(declared.message), /ACK_GATE_ENABLED=false/u, '★ message 里也要说（模型只看得见 message）');
+  assert.match(String(declared.message), /不会阻塞|只是提醒/u, '★ message 要说清「不阻塞」');
+});
+
+test('★ 声明期预检：里程碑写成可观察的行为 → 一条提醒都不给', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const exec = { agent: { session: { id: 'sw2' } } };
+
+  const declared = await declare.execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '用户发话后不再注入【契约对账】提示' }] }],
+  }, exec);
+
+  assert.equal(declared.ok, true);
+  assert.deepEqual(declared.wordingHints ?? [], [], '★ 正例不该被提醒');
+  assert.doesNotMatch(String(declared.message), /措辞提醒/u, '★ 正例不该出现措辞提醒段落');
+});
+
+test('★ 修订期预检：里程碑写成实现细节 → 提醒照给，修订**照旧成功**', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const amend = definitions.find((d) => d.name === 'goal_amend');
+  const exec = { agent: { session: { id: 'sw3' } } };
+  await declare.execute({
+    objective: '做 A',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
+  }, exec);
+
+  const amended = await amend.execute({
+    reason: '用户明确要求把里程碑改成可观察的行为',
+    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: 'ACK_GATE_ENABLED=false' }] }],
+  }, exec);
+
+  assert.equal(amended.ok, true, '★★ 修订**不许**因为措辞被拒');
+  assert.equal(amended.wordingHints?.length, 1, '★ 修订也要给措辞提醒');
+  assert.match(String(amended.message), /ACK_GATE_ENABLED=false/u, '★ message 里也要说');
+});
