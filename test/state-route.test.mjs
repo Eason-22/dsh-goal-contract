@@ -16,6 +16,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  // ★★ t4：审批卡片的服务端接线（载荷字段 + 两个选择的写回）。
+  APPROVAL_CHOICE_ALLOW,
+  APPROVAL_CHOICE_DENY,
+  APPROVAL_DECISION_OP,
+  GOAL_CONTRACT_SERVICE_NAME,
   CRITIC_CONFIG_ROUTE_PATH,
   MODEL_CATALOG_ROUTE_PATH,
   NATIVE_SYNC_FILE_NAME,
@@ -59,7 +64,10 @@ import { createNativeGoalSync } from '../src/tools.js';
 // ★ 会话判定（isKnownSession）的接线用例要用**真实挂载**跑一遍（见文件末尾那一节）：
 //   路由是 index.js 注册的，判定逻辑也在 index.js 里 —— 只测 createStateRouteHandler
 //   注入的那个替身，测不到「宿主会话表 + 账本」这条真正的判定链。
-import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride } from '../src/index.js';
+import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride, SERVICE_NAME } from '../src/index.js';
+// ★★ t4：面板那个渲染函数（载荷里的条目要能被它认出来）+ 确定性分类器（写回之后不再被判越界）。
+import { formatApprovalCard, APPROVAL_CHOICE_ALLOW as CLIENT_APPROVAL_CHOICE_ALLOW } from '../src/client.js';
+import { classifyToolCall } from '../src/rules.js';
 
 const CONTRACT = {
   objective: '做目标面板',
@@ -2271,5 +2279,242 @@ test('★★ 状态路由端到端：勾选写回（客户端传错文本）→ 
   // ③ 归约（面板就是这么算 ✅ 的）
   const checks = reduceAcceptanceChecks(entries, contract.acceptance);
   assert.equal(checks.get(0)?.checked, true, '★★ 刷新后必须仍是已勾选 —— 这就是用户报的那个症状');
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ t4：审批卡片的服务端接线
+//   （载荷带出「待拍板」条目 + 面板那两个选择的写回）
+// ════════════════════════════════════════════════════════════════════════════
+
+test('★★ t4：载荷里带上「待拍板」条目（字段名 state.approvalPending），结构与面板那张卡对得上', async () => {
+  const PENDING = {
+    sessionId: 's1',
+    tool: 'write',
+    rule: 'path-not-allowed',
+    reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（src/**）。',
+    question: '【越界 · 等用户拍板】写操作的目标路径 plugins/y/src/a.js 不在允许范围（二审意见：用户多半不知道）。',
+    at: 1700000000000,
+  };
+  // ① 纯函数：载荷里确实有这个字段。
+  const payload = buildStatePayload({
+    sessionId: 's1', contract: CONTRACT, revision: 1, entries: [], approvalPending: PENDING,
+  });
+  assert.deepEqual(payload.approvalPending, PENDING, '★ 载荷里必须带着那条待拍板（面板按这个字段名读）');
+  assert.equal(
+    buildStatePayload({ sessionId: 's1', entries: [] }).approvalPending,
+    null,
+    '★ 没有待拍板 → null（面板就不显示那张卡）',
+  );
+  // ② 结构与面板那个渲染函数对得上（直接拿载荷喂它）。
+  const card = formatApprovalCard(payload.approvalPending);
+  assert.ok(card, '★ 面板那个渲染函数认这条数据');
+  assert.equal(card.title, '待你拍板');
+  assert.deepEqual(
+    card.lines.map((line) => line.label),
+    ['它想做什么', '约定为什么拦', '你这轮说了什么', '二审怎么看'],
+    '★ 四行缺一不可',
+  );
+  assert.equal(card.options.length, 2, '★ 只有两个选项');
+  assert.equal(card.allowEntry, 'plugins/y/src/a.js', '★ 要加进允许范围的就是那条路径');
+  // ③ 真路由：GET 的载荷里确实有它。
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    approvalPending: () => PENDING,
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(value) { text = value; return this; } };
+  await handler({
+    method: 'GET',
+    url: `${STATE_ROUTE_PATH}?sessionId=s1`,
+    headers: { host: '127.0.0.1:50308', origin: 'http://127.0.0.1:50308' },
+  }, res);
+  assert.equal(res.statusCode, 200, `读回必须成功（实际 body：${text}）`);
+  assert.deepEqual(JSON.parse(text).approvalPending, PENDING, '★ 真路由的载荷里也要有它');
+});
+
+test('★★ t4：选「加到契约」→ 那一条路径写进允许范围（之后不再被判越界）', async () => {
+  const PENDING = {
+    sessionId: 's1',
+    tool: 'write',
+    rule: 'path-not-allowed',
+    reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（src/**）。',
+    question: '【越界 · 等用户拍板】写操作的目标路径 plugins/y/src/a.js 不在允许范围（二审意见：用户多半不知道）。',
+    at: 1700000000000,
+  };
+  const decided = [];
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    approvalPending: () => PENDING,
+    // t2 的 service.allowApprovalDecision 干的就是「记录这次拍板 + 吃掉待拍板那条」。
+    allowApprovalDecision: (sessionId, choice) => {
+      decided.push({ sessionId, choice });
+      return { ok: true, choice, pending: PENDING };
+    },
+  });
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(value) { text = value; return this; } };
+  await handler({
+    method: 'POST',
+    url: STATE_ROUTE_PATH,
+    headers: { host: '127.0.0.1:50308', origin: 'http://127.0.0.1:50308' },
+    body: JSON.stringify({
+      op: APPROVAL_DECISION_OP,
+      sessionId: 's1',
+      choice: APPROVAL_CHOICE_ALLOW,
+      entry: 'plugins/y/src/a.js',
+    }),
+  }, res);
+  assert.equal(res.statusCode, 200, `「加到契约」必须成功（实际 body：${text}）`);
+  assert.deepEqual(decided, [{ sessionId: 's1', choice: APPROVAL_CHOICE_ALLOW }], '★ 拍板通道要被调到');
+  const afterAllow = await ledger.read('s1');
+  assert.deepEqual(
+    afterAllow.allow,
+    ['src/**', 'plugins/y/src/a.js'],
+    '★★ 只多这一条路径（不许顺手把父目录或通配符加进去）',
+  );
+  assert.equal(afterAllow.objective, CONTRACT.objective, '★ 目标一个字不许动');
+  // 账本里确实多了一条 amend（而且是用户点的）。
+  const history = await ledger.history('s1');
+  const amends = history.filter((entry) => entry?.kind === 'amend');
+  assert.equal(amends.length, 1, '★ 账本里要有一条 amend');
+  assert.equal(amends[0].by, 'user', '★ 这是用户点的');
+  assert.deepEqual(amends[0].to.allow, ['src/**', 'plugins/y/src/a.js'], '★ amend 里带的就是新的允许范围');
+  // ③ 之后同一路径不再被判越界（**确定性分类器**说了算）。
+  assert.equal(
+    classifyToolCall({ tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract: afterAllow }),
+    'allow',
+    '★★ 「加到契约」之后同一路径不再被判越界',
+  );
+});
+
+test('★★ t4：选「不许」→ 只记录，契约一个字不动（与「加到契约」结果不同）', async () => {
+  const PENDING = {
+    sessionId: 's1',
+    tool: 'write',
+    rule: 'path-not-allowed',
+    reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（src/**）。',
+    question: '【越界 · 等用户拍板】写操作的目标路径 plugins/y/src/a.js 不在允许范围（二审意见：用户多半不知道）。',
+    at: 1700000000000,
+  };
+  const decided = [];
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    approvalPending: () => PENDING,
+    allowApprovalDecision: (sessionId, choice) => {
+      decided.push({ sessionId, choice });
+      return { ok: true, choice, pending: PENDING };
+    },
+  });
+  // ★ 前后**读回来**的契约要比（账本读出来的是归一化后的形状，不是那个原始常量）。
+  const beforeDeny = await ledger.read('s1');
+  let text = '';
+  const res = { statusCode: 0, setHeader() {}, end(value) { text = value; return this; } };
+  await handler({
+    method: 'POST',
+    url: STATE_ROUTE_PATH,
+    headers: { host: '127.0.0.1:50308', origin: 'http://127.0.0.1:50308' },
+    body: JSON.stringify({
+      op: APPROVAL_DECISION_OP,
+      sessionId: 's1',
+      choice: APPROVAL_CHOICE_DENY,
+    }),
+  }, res);
+  assert.equal(res.statusCode, 200, `「不许」必须成功（实际 body：${text}）`);
+  assert.deepEqual(decided, [{ sessionId: 's1', choice: APPROVAL_CHOICE_DENY }], '★ 拍板通道要被调到');
+  const afterDeny = await ledger.read('s1');
+  assert.deepEqual(afterDeny.allow, CONTRACT.allow, '★★ 「不许」→ 允许范围一个字不许动');
+  assert.deepEqual(afterDeny, beforeDeny, '★★ 「不许」→ 契约整体都不许动（前后读回来逐字相同）');
+  const history = await ledger.history('s1');
+  assert.equal(history.filter((entry) => entry?.kind === 'amend').length, 0, '★ 不许有 amend');
+  // 之后那条路径**仍然**被判越界（不许因为点过「不许」就放开了）。
+  assert.equal(
+    classifyToolCall({ tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract: afterDeny }),
+    'askable',
+    '★★ 「不许」之后同一路径仍然判越界',
+  );
+});
+
+test('★★ t4：只许放行「这次被拦的那一条」—— 通配符 / 别的路径一律拒（不许顺手放宽）', async () => {
+  const PENDING = {
+    sessionId: 's1',
+    tool: 'write',
+    rule: 'path-not-allowed',
+    reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（src/**）。',
+    question: '【越界 · 等用户拍板】写操作的目标路径 plugins/y/src/a.js 不在允许范围（二审意见：用户多半不知道）。',
+    at: 1700000000000,
+  };
+  const decided = [];
+  const ledger = createLedger(memoryLedgerPort());
+  await ledger.append({
+    goalId: 's1', revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+    reason: '首次声明目标契约', by: 'model',
+  });
+  const handler = createStateRouteHandler({
+    ledger,
+    isKnownSession: () => true,
+    approvalPending: () => PENDING,
+    allowApprovalDecision: (sessionId, choice) => {
+      decided.push({ sessionId, choice });
+      return { ok: true, choice, pending: PENDING };
+    },
+  });
+  const post = async (entry) => {
+    let text = '';
+    const res = { statusCode: 0, setHeader() {}, end(value) { text = value; return this; } };
+    await handler({
+      method: 'POST',
+      url: STATE_ROUTE_PATH,
+      headers: { host: '127.0.0.1:50308', origin: 'http://127.0.0.1:50308' },
+      body: JSON.stringify({
+        op: APPROVAL_DECISION_OP,
+        sessionId: 's1',
+        choice: APPROVAL_CHOICE_ALLOW,
+        entry,
+      }),
+    }, res);
+    return { status: res.statusCode, body: JSON.parse(text) };
+  };
+  const wildcard = await post('plugins/**');
+  assert.equal(wildcard.status, 400, '★ 带通配符的必须被拒');
+  assert.equal(wildcard.body.error, 'entry-has-wildcard');
+  const other = await post('plugins/z/other.js');
+  assert.equal(other.status, 400, '★ 不是这次被拦的那一条必须被拒');
+  assert.equal(other.body.error, 'entry-not-in-pending');
+  const contract = await ledger.read('s1');
+  assert.deepEqual(contract.allow, CONTRACT.allow, '★★ 被拒的两次都不许动契约');
+  assert.deepEqual(decided, [], '★ 写坏的那一次不许把拍板吃掉（用户还能重试）');
+});
+
+test('★★ t4：服务名与两个选择 id 与面板那边逐字一致（接口漂了就红）', () => {
+  assert.equal(
+    GOAL_CONTRACT_SERVICE_NAME,
+    SERVICE_NAME,
+    '★ state-route 里的服务名必须与 index.js 的 SERVICE_NAME 一致（两边各写一份，不一致就接不上）',
+  );
+  assert.equal(
+    APPROVAL_CHOICE_ALLOW,
+    CLIENT_APPROVAL_CHOICE_ALLOW,
+    '★ 「加到契约」这个 id：服务端与面板必须一致',
+  );
+  assert.equal(APPROVAL_CHOICE_DENY, 'not-allowed', '★ 「不许」这个 id');
+  assert.equal(APPROVAL_DECISION_OP, 'approval-allow', '★ 面板发过来的那个 op 名');
 });
 

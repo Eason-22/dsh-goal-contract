@@ -19,7 +19,17 @@ import {
   reviewMilestoneEvidence,
   reviewSoftSignal,
   signalFingerprint,
+  // ★★ t2（审批卡片第 3 层）：「要不要弹卡问用户」二审 —— **只产二值**。
+  ASK_REVIEW_ASK,
+  ASK_REVIEW_DECISIONS,
+  ASK_REVIEW_NO_ASK,
+  buildAskReviewSystemPrompt,
+  buildAskReviewUserPrompt,
+  parseAskReviewDecision,
+  reviewAskDecision,
 } from '../src/critic.js';
+// ★★ t2：审批卡片闸的接线（危险类直接拒 / 越界 → 二审 → 交给用户）。
+import { approvalCardDecision, decideApprovalCardAction } from '../src/index.js';
 
 const CONTRACT = {
   objective: '做目标面板',
@@ -271,4 +281,174 @@ test('★★ t35：验收员（里程碑证据）同样带 sessionId；没传就
   });
   assert.equal('sessionId' in calls[1], false, '★ 没传就不带这个键（不是 undefined、不是空串）');
   assert.equal(without.degraded, false, '★ 没有 sessionId 也照常出结论（不抛错、不降级）');
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// ★★ t2（审批卡片第 3 层）：二审**只**回答「要不要弹卡问用户」，结构上没有放行权。
+// ───────────────────────────────────────────────────────────────────────────
+
+/** 接线用例用的契约（allow 用 `plugins/x/**`：后缀兜底也匹配不到 `plugins/y/**`）。 */
+const WIRING_CONTRACT = {
+  objective: '做目标面板',
+  allow: ['plugins/x/**'],
+  deny: [],
+  acceptance: ['测试通过'],
+};
+
+/** 不许出现的「放行语义」字段名（用例直接对**键名**断言）。 */
+const RELEASE_WORD = /pass|allow|approve|permit|release|grant|放行|通过|允许/iu;
+
+test('★★ t2：二审只有「建议询问 / 建议不问」两种，返回值里**没有**任何放行字段', async () => {
+  assert.deepEqual([...ASK_REVIEW_DECISIONS], ['ask', 'no-ask']);
+
+  const calls = [];
+  const llm = {
+    stream: (options) => {
+      calls.push(options);
+      return (async function* generator() {
+        yield { type: 'text-delta', index: 0, text: '{"decision":"ask","reason":"用户多半不知道他要动范围外的东西"}' };
+      }());
+    },
+  };
+  const review = await reviewAskDecision({
+    classification: { class: 'askable', rule: 'path-not-allowed', reason: '写操作的目标路径 X 不在允许范围' },
+    contract: CONTRACT,
+    llm,
+    logger: { warn() {}, info() {} },
+  });
+  assert.equal(review.decision, ASK_REVIEW_ASK);
+  assert.equal(review.reason, '用户多半不知道他要动范围外的东西');
+  assert.equal(review.degraded, false);
+  // ★★★ **核心断言**：二审的返回值里不许出现任何「放行」语义的字段（直接对键名断言）。
+  for (const key of Object.keys(review)) {
+    assert.doesNotMatch(key, RELEASE_WORD, `★ 二审的返回值里不许有「放行」语义的字段：${key}`);
+  }
+  // ★ 结论本身也只有这两种。
+  assert.ok(ASK_REVIEW_DECISIONS.includes(review.decision), '★ 结论只能是两种之一');
+  assert.equal(calls.length, 1);
+  // ★ 「你没有放行权」写进提示词（不靠调用方记着）。
+  assert.match(calls[0].system, /没有放行权/);
+  assert.match(calls[0].system, /做目标面板/);
+  assert.match(calls[0].messages[0].content[0].text, /path-not-allowed/);
+});
+
+test('★★ t2：二审解析只认两种值；「放行 / 通过」不是合法结论；认不出来 → 降级成「建议不问」', async () => {
+  assert.deepEqual(parseAskReviewDecision('{"decision":"ask","reason":"r"}'), { decision: 'ask', reason: 'r' });
+  assert.deepEqual(
+    parseAskReviewDecision('```json\n{"decision":"no-ask","reason":"r2"}\n```'),
+    { decision: 'no-ask', reason: 'r2' },
+  );
+  assert.equal(parseAskReviewDecision('{"decision":"allow"}'), null, '★ 「放行」不是合法结论');
+  assert.equal(parseAskReviewDecision('{"decision":"pass"}'), null, '★ 「通过」不是合法结论');
+  assert.equal(parseAskReviewDecision('{"verdict":"none"}'), null, '★ 漂移评审员那套结论不认');
+  assert.equal(parseAskReviewDecision('我看了一下，没问题'), null);
+  assert.equal(parseAskReviewDecision(''), null);
+
+  const noLlm = await reviewAskDecision({
+    classification: { class: 'askable', rule: 'path-not-allowed', reason: 'r' },
+    contract: CONTRACT,
+    llm: null,
+    logger: { warn() {}, info() {} },
+  });
+  assert.equal(noLlm.decision, ASK_REVIEW_NO_ASK, '★ 拿不准就不打扰人');
+  assert.equal(noLlm.degraded, true);
+  const garbage = await reviewAskDecision({
+    classification: { class: 'askable', rule: 'path-not-allowed', reason: 'r' },
+    contract: CONTRACT,
+    llm: {
+      stream: () => (async function* generator() {
+        yield { type: 'text-delta', index: 0, text: '看起来没问题，可以放行' };
+      }()),
+    },
+    logger: { warn() {}, info() {} },
+  });
+  assert.equal(garbage.decision, ASK_REVIEW_NO_ASK, '★ 没看懂模型的回复 → 降级成「建议不问」');
+  assert.equal(garbage.degraded, true);
+});
+
+test('★★ t2：接线 —— 危险类**根本不调用二审**（调用次数 = 0），直接拒', async () => {
+  let reviewCalls = 0;
+  let pendingCalls = 0;
+  const decision = await approvalCardDecision(
+    { tool: 'pwsh', args: { command: 'git push origin main' }, contract: WIRING_CONTRACT, sessionId: 's1' },
+    {
+      logger: { warn() {}, info() {}, debug() {} },
+      review: async () => { reviewCalls += 1; return { decision: ASK_REVIEW_ASK, reason: 'x' }; },
+      onPending: () => { pendingCalls += 1; },
+    },
+  );
+  assert.equal(reviewCalls, 0, '★ 危险类时二审调用次数必须是 0');
+  assert.equal(pendingCalls, 0, '★ 危险类永远不进「待拍板」通道（不许弹卡）');
+  assert.ok(decision, '★ 危险类必须被拒');
+  assert.equal(decision.kind, 'deny');
+  assert.match(decision.reason, /危险类/);
+  assert.match(decision.reason, /不会.*弹卡/u);
+});
+
+test('★★ t2：接线 —— 越界 + 二审建议询问 → 记一条「待拍板」，把选择权交给用户', async () => {
+  const pending = [];
+  let reviewCalls = 0;
+  const decision = await approvalCardDecision(
+    { tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract: WIRING_CONTRACT, sessionId: 's1' },
+    {
+      logger: { warn() {}, info() {}, debug() {} },
+      review: async () => { reviewCalls += 1; return { decision: ASK_REVIEW_ASK, reason: '用户多半不知道' }; },
+      onPending: (item) => { pending.push(item); },
+    },
+  );
+  assert.equal(reviewCalls, 1, '★ 越界可询问必须调二审（一次）');
+  assert.equal(pending.length, 1, '★ 必须记一条「待拍板」（这就是插件自己的 ask 通道）');
+  assert.equal(pending[0].sessionId, 's1');
+  assert.ok(decision, '★ 越界且建议询问 → 必须有处置');
+  assert.equal(decision.kind, 'deny');
+  assert.match(decision.reason, /选择权在用户/);
+  assert.match(decision.reason, /用户多半不知道/);
+});
+
+test('★★ t2：接线 —— 二审「建议不问」→ 本闸不管（交回既有的闸，**不等于放行**）', async () => {
+  let reviewCalls = 0;
+  const decision = await approvalCardDecision(
+    { tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract: WIRING_CONTRACT, sessionId: 's1' },
+    {
+      logger: { warn() {}, info() {}, debug() {} },
+      review: async () => { reviewCalls += 1; return { decision: ASK_REVIEW_NO_ASK, reason: '小出入' }; },
+      onPending: () => { throw new Error('建议不问时不该记待拍板'); },
+    },
+  );
+  assert.equal(reviewCalls, 1);
+  assert.equal(decision, null, '★ 「建议不问」= 本闸不处置（越界照样被确定性规则挡住）');
+});
+
+test('★★ t2：接线 —— 放行档连二审都不调', async () => {
+  let reviewCalls = 0;
+  const decision = await approvalCardDecision(
+    { tool: 'write', args: { file_path: 'plugins/x/src/a.js' }, contract: WIRING_CONTRACT, sessionId: 's1' },
+    {
+      logger: { warn() {}, info() {}, debug() {} },
+      review: async () => { reviewCalls += 1; return { decision: ASK_REVIEW_ASK, reason: 'x' }; },
+      onPending: () => { throw new Error('放行档不该记待拍板'); },
+    },
+  );
+  assert.equal(reviewCalls, 0, '★ 放行档不该调二审');
+  assert.equal(decision, null);
+});
+
+test('★★ t2：纯函数处置 —— 危险类恒拒、越界看二审、放行不管', () => {
+  const danger = decideApprovalCardAction({ classification: { class: 'danger', reason: '动了密钥目录' } });
+  assert.equal(danger.kind, 'deny');
+  assert.match(danger.reason, /危险类/);
+  // ★ 处置对象的键名里也不许有「放行」语义。
+  for (const key of Object.keys(danger)) {
+    assert.doesNotMatch(key, RELEASE_WORD, `★ 处置对象里不许有「放行」语义的字段：${key}`);
+  }
+  assert.equal(decideApprovalCardAction({ classification: { class: 'allow' } }), null);
+  assert.equal(
+    decideApprovalCardAction({ classification: { class: 'askable' }, review: { decision: ASK_REVIEW_NO_ASK } }),
+    null,
+    '★ 「建议不问」不是放行档，只是本闸不处置',
+  );
+  assert.equal(
+    decideApprovalCardAction({ classification: { class: 'askable' }, review: { decision: ASK_REVIEW_ASK } }).kind,
+    'deny',
+  );
 });

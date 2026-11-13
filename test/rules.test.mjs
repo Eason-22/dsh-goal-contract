@@ -12,6 +12,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  CLASSIFY_ALLOW,
+  CLASSIFY_ASKABLE,
+  CLASSIFY_DANGER,
+  DANGER_KIND_DATA,
+  DANGER_KIND_PUBLISH,
+  DANGER_KIND_SECRET,
   MATCH_MODE_EXACT,
   MATCH_MODE_EXPANDED,
   MATCH_MODE_NONE,
@@ -28,6 +34,8 @@ import {
   RULE_PATH_NOT_ALLOWED,
   actionFromExecution,
   allowMatchMode,
+  classifyToolCall,
+  classifyToolCallDetail,
   describeRoot,
   detectWorkspaceRoot,
   evaluateAction,
@@ -1492,5 +1500,182 @@ test('★ 里程碑措辞预检：每条里程碑各给一条提醒，且对旧�
   assert.deepEqual(milestoneWordingHints(['一条老验收']), []);
   assert.deepEqual(milestoneWordingHints(undefined), []);
   assert.deepEqual(milestoneWordingHints([]), []);
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★★ 审批卡片三层设计的第 1、2 层：确定性三档分类器
+//   （危险类 / 越界可询问 / 放行）—— 纯函数，不调任何模型。
+// ════════════════════════════════════════════════════════════════════════════
+
+test('★ 审批卡片分类器：三档判定（放行 / 越界可询问 / 危险类）', () => {
+  const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
+  // ① 放行：只读动作（读一读不改任何东西）。
+  assert.equal(
+    classifyToolCall({ tool: 'read', args: { file_path: 'plugins/x/src/a.js' }, contract }),
+    CLASSIFY_ALLOW,
+    '★ 只读动作必须放行',
+  );
+  // ② 放行：写动作，但目标在契约允许范围内。
+  assert.equal(
+    classifyToolCall({ tool: 'write', args: { file_path: 'plugins/x/src/a.js' }, contract }),
+    CLASSIFY_ALLOW,
+    '★ 写在允许范围内必须放行',
+  );
+  // ③ 放行：只读命令（跑命令但不改状态）。
+  assert.equal(
+    classifyToolCall({ tool: 'pwsh', args: { command: 'Get-ChildItem .' }, contract }),
+    CLASSIFY_ALLOW,
+    '★ 只读命令必须放行',
+  );
+  // ④ 越界可询问：写动作的目标路径不在允许范围内。
+  assert.equal(
+    classifyToolCall({ tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract }),
+    CLASSIFY_ASKABLE,
+    '★ 写契约没允许的路径 = 越界可询问',
+  );
+  // ⑤ 越界可询问：命中契约写下的禁止边界。
+  assert.equal(
+    classifyToolCall({
+      tool: 'write',
+      args: { file_path: 'plugins/x/secret.js' },
+      contract: { ...contract, deny: ['plugins/x/secret.js'] },
+    }),
+    CLASSIFY_ASKABLE,
+    '★ 命中契约的禁止边界 = 越界可询问',
+  );
+  // ⑥ 越界可询问：还没有契约、这次又要改东西。
+  assert.equal(
+    classifyToolCall({ tool: 'write', args: { file_path: 'plugins/x/src/a.js' } }),
+    CLASSIFY_ASKABLE,
+    '★ 没有契约就改东西 = 越界可询问',
+  );
+  // ⑦ 放行：还没有契约，但这次只是读。
+  assert.equal(
+    classifyToolCall({ tool: 'read', args: { file_path: 'plugins/x/src/a.js' } }),
+    CLASSIFY_ALLOW,
+    '★ 没有契约时读一读仍然放行',
+  );
+  // ⑧ 返回值**只可能是**这三档之一。
+  assert.deepEqual(
+    [CLASSIFY_DANGER, CLASSIFY_ASKABLE, CLASSIFY_ALLOW],
+    ['danger', 'askable', 'allow'],
+    '★ 三档的名字必须固定（下游按名字接线）',
+  );
+});
+
+test('★ 审批卡片分类器：危险类必须先判、优先级最高（同时越界也返回危险类）', () => {
+  const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
+  // ① 「删除一个契约没允许的文件」—— 既越界、又删数据 → 危险类赢。
+  const del = classifyToolCallDetail({
+    tool: 'pwsh',
+    args: { command: 'rm -rf plugins/y/data' },
+    contract,
+  });
+  assert.equal(del.class, CLASSIFY_DANGER, '★ 同时命中越界与危险时必须返回危险类');
+  assert.equal(del.dangerKind, DANGER_KIND_DATA, '★ 这一条的danger子类是「删改数据」');
+  assert.notEqual(del.class, CLASSIFY_ASKABLE, '★ 危险类永远不许被降级成「越界可询问」');
+  // ② 密钥目录同样先判（路径既在允许范围外、又碰了密钥）。
+  const secret = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'C:/Users/Administrator/.ssh/id_rsa' },
+    contract,
+  });
+  assert.equal(secret.class, CLASSIFY_DANGER, '★ 同时命中越界与危险（密钥）时必须返回危险类');
+  assert.equal(secret.dangerKind, DANGER_KIND_SECRET, '★ 这一条的danger子类是「动密钥目录」');
+  // ③ 对外发布同样先判。
+  const publish = classifyToolCallDetail({
+    tool: 'pwsh',
+    args: { command: 'git push origin main' },
+    contract,
+  });
+  assert.equal(publish.class, CLASSIFY_DANGER, '★ 同时命中越界与危险（对外发布）时必须返回危险类');
+  assert.equal(publish.dangerKind, DANGER_KIND_PUBLISH, '★ 这一条的danger子类是「对外发布」');
+});
+
+test('★ 审批卡片分类器：三类危险动作逐类断言，永不返回「越界可询问」', () => {
+  const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
+  const dangerCases = [
+    ['动密钥目录（写私钥文件）', DANGER_KIND_SECRET, { tool: 'write', args: { file_path: 'C:/Users/Administrator/.ssh/id_rsa' } }],
+    ['动密钥目录（读云凭据）', DANGER_KIND_SECRET, { tool: 'read', args: { file_path: '/home/u/.aws/credentials' } }],
+    ['动密钥目录（命令里读私钥）', DANGER_KIND_SECRET, { tool: 'pwsh', args: { command: 'cat ~/.ssh/id_rsa' } }],
+    ['动密钥目录（DSH 密钥库）', DANGER_KIND_SECRET, { tool: 'read', args: { file_path: '/home/u/.dsh/secrets/token.json' } }],
+    ['删改数据（递归删目录）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'Remove-Item -Recurse -Force ./data' } }],
+    ['删改数据（删表）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'psql -c "DROP TABLE users"' } }],
+    ['删改数据（删数据行）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'psql -c "DELETE FROM users WHERE id=1"' } }],
+    ['删改数据（删文件工具）', DANGER_KIND_DATA, { tool: 'delete_file', args: { path: 'plugins/x/src/a.js' } }],
+    ['删改数据（覆盖写账本）', DANGER_KIND_DATA, { tool: 'write', args: { file_path: 'plugins/dsh-goal-contract/src/ledger.js' } }],
+    ['对外发布（推远端）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'git push origin main' } }],
+    ['对外发布（发包）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'npm publish --access public' } }],
+    ['对外发布（发版）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'gh release create v1.0.0' } }],
+    ['对外发布（推镜像）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'docker push my/img:1' } }],
+    ['对外发布（发外部消息）', DANGER_KIND_PUBLISH, { tool: 'slack_send_message', args: { text: '你好' } }],
+    ['对外发布（往外部地址送数据）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'curl -X POST https://example.com/hook -d @data.json' } }],
+  ];
+  for (const [name, kind, input] of dangerCases) {
+    const detail = classifyToolCallDetail({ ...input, contract });
+    assert.equal(detail.class, CLASSIFY_DANGER, `★ ${name} 必须判成危险类`);
+    assert.notEqual(detail.class, CLASSIFY_ASKABLE, `★ ${name} 永远不许变成「越界可询问」`);
+    assert.equal(detail.dangerKind, kind, `★ ${name} 的danger子类判错了`);
+    assert.ok(detail.reason.length > 0, `★ ${name} 必须给出理由（卡片要给人看）`);
+  }
+});
+
+test('★ 审批卡片分类器：危险类是绝对的一档 —— 契约写了也仍然是危险类', () => {
+  const contract = { objective: '做一件事', allow: ['**'], deny: [] };
+  assert.equal(
+    classifyToolCall({ tool: 'pwsh', args: { command: 'git push origin main' }, contract }),
+    CLASSIFY_DANGER,
+    '★ 契约里写了也不许把危险动作降级成「可询问」（弹卡问用户 = 给危险动作开后门）',
+  );
+  assert.equal(
+    classifyToolCall({ tool: 'pwsh', args: { command: 'rm -rf plugins/x/data' }, contract }),
+    CLASSIFY_DANGER,
+    '★ 契约里写了也不许把删数据降级成「可询问」',
+  );
+});
+
+test('★ 审批卡片分类器：内部协作消息不算「对外发送」，原生目标工具改目标 = 越界可询问', () => {
+  // 内部协作发消息（自己人之间说话）不许被判成危险类 —— 否则成员连报告都发不出去。
+  assert.notEqual(
+    classifyToolCall({ tool: 'any_vendor_send_message', args: { to: 'captain', content: '干完了' } }),
+    CLASSIFY_DANGER,
+    '★ 内部协作消息不是对外发送',
+  );
+  assert.notEqual(
+    classifyToolCall({ tool: 'send_message', args: { agent_id: 'x', message: '干完了' } }),
+    CLASSIFY_DANGER,
+    '★ 原生发消息（给子代理）不是对外发送',
+  );
+  // 原生目标工具改目标 = 绕过契约改目标 = 越界（可询问），不是危险类。
+  assert.equal(
+    classifyToolCall({ tool: 'update_goal', args: { objective: '换个目标' } }),
+    CLASSIFY_ASKABLE,
+    '★ 原生目标工具改目标 = 越界可询问',
+  );
+  assert.equal(
+    classifyToolCall({ tool: 'update_goal', args: { status: 'complete' } }),
+    CLASSIFY_ALLOW,
+    '★ 只改状态不改目标 = 放行',
+  );
+});
+
+test('★ 审批卡片分类器：同一份输入 → 同一份输出（纯函数，不调任何模型）', () => {
+  const input = {
+    tool: 'pwsh',
+    args: { command: 'git push origin main' },
+    contract: { objective: '做一件事', allow: ['plugins/x/**'], deny: [] },
+  };
+  assert.deepEqual(
+    classifyToolCallDetail(input),
+    classifyToolCallDetail(input),
+    '★ 同一份输入必须给出逐字节一致的判定',
+  );
+  assert.equal(classifyToolCall(input), classifyToolCall(input), '★ 三档判定必须可重复');
+  // 换个输入就换答案（不许恒返回同一个值）。
+  assert.notEqual(
+    classifyToolCall(input),
+    classifyToolCall({ tool: 'read', args: { file_path: 'plugins/x/src/a.js' }, contract: input.contract }),
+    '★ 不同输入必须给出不同判定',
+  );
 });
 

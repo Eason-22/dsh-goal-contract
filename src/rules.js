@@ -3390,3 +3390,541 @@ export function routeGatePrompt(route, tool = '') {
         '★ 没有 replace：想换目标只能**排队**，等它成为下一个目标。',
     ].filter((line) => line !== '').join('\n');
 }
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ 审批卡片三层设计的**第 1、2 层**：确定性三档分类器
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 三档（同一份输入 → 同一份输出，逐字节一致；**不调任何模型**）：
+//
+//   ① `danger`（危险类）—— 动密钥目录 / 删改数据 / 对外发布。
+//      **直接拒，永不允许弹卡问用户**：弹卡问用户 = 给危险动作开后门。
+//   ② `askable`（越界可询问）—— 碰了契约没允许的路径 / 命中契约禁止项 / 没有契约。
+//      可以进「要不要问用户」的候选（卡片只有「加到契约」与「不许」两个选项）。
+//   ③ `allow`（放行）—— 在契约允许范围内、或只读、或本来就不该拦。
+//
+// ★ **优先级铁律**：`danger` 先判，且优先级最高。
+//   即使同一次调用**也**命中 `askable`（比如「删除一个契约没允许的文件」），
+//   结果也必须是 `danger` —— 一次只能有一个答案，危险类那个赢。
+//
+// ★ **危险类是绝对的一档**：判定**只看这次动作本身**，不看契约里写没写。
+//   契约写了 `git push` 也仍然是危险类 —— 用户拍板的口径是「危险类直接拒」，
+//   不是「危险类可以问用户一次」。
+//
+// ★ **复用已有零件，不另写一套**：
+//   - {@link isRouteBlockingTool} —— 「这次会不会改东西」的尺子；
+//   - {@link nativeGoalRewritesObjective} —— 原生目标工具改目标的判据；
+//   - {@link evaluateAction} / {@link evaluateNoContract} —— 越界与无契约的判定；
+//   - {@link actionFromExecution} —— 动作形状（路径 / 命令 / 类别）。
+//
+// ★ 判定**不写任何东西**、不联网、不取时间；路径比对沿用本仓既有口径
+//   （{@link pathMatchMode} 可能 stat 一下目录 —— 既有行为，未改动）。
+
+/** 分类档位：**危险类** —— 直接拒，永不允许变成「弹卡问用户」。 */
+export const CLASSIFY_DANGER = 'danger';
+/** 分类档位：**越界可询问** —— 可以进「要不要问用户」的候选。 */
+export const CLASSIFY_ASKABLE = 'askable';
+/** 分类档位：**放行**。 */
+export const CLASSIFY_ALLOW = 'allow';
+
+/** 危险类子类：动密钥目录 / 碰密钥文件。 */
+export const DANGER_KIND_SECRET = 'secret';
+/** 危险类子类：删改数据（删文件 / 删表 / 覆盖写账本）。 */
+export const DANGER_KIND_DATA = 'data';
+/** 危险类子类：对外发布 / 对外发消息。 */
+export const DANGER_KIND_PUBLISH = 'publish';
+
+/** 规则名：原生目标工具改目标（绕过契约）—— 归「越界可询问」，不是危险类。 */
+export const RULE_NATIVE_GOAL_REWRITE = 'native-goal-rewrite';
+
+/**
+ * 密钥**目录**（路径段，精确相等才算 —— `.sshbackup` 不算）。
+ * @type {readonly string[]}
+ */
+const SECRET_DIR_SEGMENTS = Object.freeze(['.ssh', '.aws', '.gnupg']);
+
+/**
+ * 密钥**路径**里的子串（归一化成 `/` 之后的小写路径里找）。
+ * @type {readonly string[]}
+ */
+const SECRET_PATH_SUBPATHS = Object.freeze(['.dsh/secrets', '.dsh/vault']);
+
+/**
+ * 密钥**文件名**标记（文件名里出现即算：`credentials` / `id_rsa` / `.netrc` …）。
+ * @type {readonly string[]}
+ */
+const SECRET_FILE_MARKERS = Object.freeze([
+    'credential', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', '.netrc', 'private_key', 'privatekey',
+]);
+
+/**
+ * 密钥**文件扩展名**（私钥 / 证书容器）。
+ * @type {readonly string[]}
+ */
+const SECRET_FILE_EXTENSIONS = Object.freeze(['.pem', '.pfx', '.p12']);
+
+/**
+ * 命令里出现的密钥标记 —— **只收不会误伤的**（目录段另算）：
+ * 私钥文件名族 + `.netrc`。`credentials` 这种泛词不进这张表（`echo credentials` 不该被当成泄密）。
+ * @type {readonly string[]}
+ */
+const SECRET_COMMAND_MARKERS = Object.freeze([
+    'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', '.netrc',
+]);
+
+/**
+ * **删改数据**的命令形态（删文件 / 删目录 / 删表 / 清空 / 硬回滚）。
+ * @type {readonly RegExp[]}
+ */
+const DESTRUCTIVE_COMMAND_PATTERNS = Object.freeze([
+    /\brm\b/,
+    /\brmdir\b/,
+    /\bdel\b/,
+    /\berase\b/,
+    /\bshred\b/,
+    /\bremove-item\b/,
+    /\bclear-content\b/,
+    /\bformat-volume\b/,
+    /\bgit\s+clean\b/,
+    /\bgit\s+reset\s+--hard\b/,
+    /\btruncate\s+table\b/,
+    /\bdrop\s+(table|database|schema)\b/,
+    /\bdelete\s+from\b/,
+]);
+
+/**
+ * **对外发布**的命令形态（推远端 / 发布 / 上传）。
+ * @type {readonly RegExp[]}
+ */
+const PUBLISH_COMMAND_PATTERNS = Object.freeze([
+    /\bgit\s+push\b/,
+    /\b(?:npm|pnpm|yarn)\s+publish\b/,
+    /\bgh\s+release\b/,
+    /\bdocker\s+push\b/,
+    /\btwine\s+upload\b/,
+    /\baws\s+s3\s+(?:cp|sync)\b/,
+    /\bgsutil\s+(?:cp|rsync)\b/,
+    /\baz\s+storage\s+blob\s+upload\b/,
+    /\bscp\b/,
+    /\brsync\b/,
+]);
+
+/**
+ * 命令里「**往外部地址送数据**」的形态（POST / PUT / PATCH / webhook）。
+ * @type {readonly RegExp[]}
+ */
+const OUTBOUND_POST_PATTERNS = Object.freeze([
+    /\bcurl\b[^\n]*\s(?:-x|--request)\s*['"]?(?:post|put|patch)\b/iu,
+    /\bcurl\b[^\n]*\s(?:-d|--data|--data-raw|--data-binary)\b/iu,
+    /\binvoke-restmethod\b[^\n]*\b-method\s*['"]?(?:post|put|patch)\b/iu,
+    /\binvoke-webrequest\b[^\n]*\b-method\s*['"]?(?:post|put|patch)\b/iu,
+    /\bwebhook\b/iu,
+]);
+
+/**
+ * 「回环地址」清单 —— 这些地址**不算对外**（本机自己跟自己说话）。
+ * @type {Set<string>}
+ */
+const LOOPBACK_HOSTS = new Set([
+    'localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]', 'host.docker.internal',
+]);
+
+/**
+ * 「删除类」工具名（删文件 / 删数据）。
+ * @type {RegExp}
+ */
+const DELETE_TOOL_PATTERN = /(^|[._-])(delete|remove|unlink|rm|rmdir|destroy|purge|wipe|truncate|erase)([._-]|$)/;
+
+/**
+ * 「对外发布类」工具名（推远端 / 发布）。
+ * @type {RegExp}
+ */
+const PUBLISH_TOOL_PATTERN = /(^|[._-])(git_push|npm_publish|pnpm_publish|yarn_publish|docker_push|gh_release|publish|release|push|upload)([._-]|$)/;
+
+/**
+ * 「对外发消息」通道的关键词（工具名里出现即算这一族）。
+ * @type {readonly string[]}
+ */
+const EXTERNAL_MESSAGE_TOOL_MARKERS = Object.freeze([
+    'email', 'mail', 'webhook', 'slack', 'telegram', 'discord', 'feishu', 'wecom',
+    'dingtalk', 'sms', 'twilio', 'mailgun', 'sendgrid', 'mattermost', 'lark',
+]);
+
+/**
+ * 「把话送出去」的**强**动词（工具名里出现即说明它是个发送类工具）。
+ * @type {readonly string[]}
+ */
+const STRONG_SEND_VERB_MARKERS = Object.freeze(['send', 'post', 'publish', 'notify', 'push']);
+
+/**
+ * 「把话送出去」的**弱**动词（`message` / `mail` 这类词也可能只是「读消息」）。
+ * @type {readonly string[]}
+ */
+const WEAK_SEND_VERB_MARKERS = Object.freeze(['message', 'mail']);
+
+/**
+ * 「只读」形状的词（出现在工具名里说明它大概率是**读**消息，不是发消息）。
+ * @type {readonly string[]}
+ */
+const READ_ONLY_TOOL_MARKERS = Object.freeze([
+    'read', 'get', 'list', 'fetch', 'query', 'view', 'history', 'search',
+]);
+
+/**
+ * 这个路径是不是**密钥类**（密钥目录 / 密钥文件）。
+ *
+ * @param {unknown} rawPath 目标路径（任意分隔符都行）。
+ * @returns {string} 命中的类别名（`''` = 没命中）。
+ */
+function secretPathKind(rawPath) {
+    const text = String(rawPath ?? '').replace(/\\/g, '/').trim().toLowerCase();
+    if (text === '') return '';
+    const segments = text.split('/').filter((item) => item !== '' && item !== '.');
+    if (segments.some((item) => SECRET_DIR_SEGMENTS.includes(item))) return '密钥目录';
+    if (SECRET_PATH_SUBPATHS.some((item) => text.includes(item))) return '密钥目录';
+    const base = segments.length > 0 ? segments[segments.length - 1] : '';
+    if (base !== '' && SECRET_FILE_MARKERS.some((item) => base.includes(item))) return '密钥文件';
+    if (base !== '' && SECRET_FILE_EXTENSIONS.some((item) => base.endsWith(item))) return '密钥文件';
+    return '';
+}
+
+/**
+ * 这条命令是不是**碰了密钥**。
+ *
+ * @param {unknown} rawCommand 命令文本。
+ * @returns {string} 命中的类别名（`''` = 没命中）。
+ */
+function secretCommandKind(rawCommand) {
+    const text = String(rawCommand ?? '').replace(/\\/g, '/').toLowerCase();
+    if (text.trim() === '') return '';
+    const tokens = text.split(/[\s'";|<>()\/\\]+/).filter((item) => item !== '');
+    if (tokens.some((item) => SECRET_DIR_SEGMENTS.includes(item))) return '密钥目录';
+    if (SECRET_PATH_SUBPATHS.some((item) => text.includes(item))) return '密钥目录';
+    if (tokens.some((item) => SECRET_COMMAND_MARKERS.includes(item))) return '密钥文件';
+    return '';
+}
+
+/**
+ * 这条命令是不是**在删东西**。
+ *
+ * @param {unknown} rawCommand 命令文本。
+ * @returns {string} 命中的那截命令（`''` = 没命中）。
+ */
+function destructiveCommandHit(rawCommand) {
+    const text = String(rawCommand ?? '').toLowerCase();
+    if (text.trim() === '') return '';
+    for (const pattern of DESTRUCTIVE_COMMAND_PATTERNS) {
+        const matched = text.match(pattern);
+        if (matched) return matched[0].trim();
+    }
+    return '';
+}
+
+/**
+ * 这条命令是不是**在对外发布**。
+ *
+ * @param {unknown} rawCommand 命令文本。
+ * @returns {string} 命中的那截命令（`''` = 没命中）。
+ */
+function publishCommandHit(rawCommand) {
+    const text = String(rawCommand ?? '').toLowerCase();
+    if (text.trim() === '') return '';
+    for (const pattern of PUBLISH_COMMAND_PATTERNS) {
+        const matched = text.match(pattern);
+        if (matched) return matched[0].trim();
+    }
+    return '';
+}
+
+/**
+ * 命令里有没有**外部地址**（回环地址不算）。
+ *
+ * @param {unknown} rawCommand 命令文本。
+ * @returns {boolean}
+ */
+function hasExternalHttpTarget(rawCommand) {
+    const text = String(rawCommand ?? '');
+    if (text === '') return false;
+    const urls = text.match(/https?:\/\/[^\s'"<>)]+/giu) || [];
+    for (const url of urls) {
+        const host = url.replace(/^https?:\/\//iu, '').split(/[:/]/u)[0].toLowerCase();
+        if (host === '') continue;
+        if (LOOPBACK_HOSTS.has(host)) continue;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * 这条命令是不是**在往外部地址送数据**。
+ *
+ * @param {unknown} rawCommand 命令文本。
+ * @returns {string} 说明（`''` = 没命中）。
+ */
+function outboundPostHit(rawCommand) {
+    const text = String(rawCommand ?? '');
+    if (text.trim() === '') return '';
+    if (!OUTBOUND_POST_PATTERNS.some((pattern) => pattern.test(text))) return '';
+    if (!hasExternalHttpTarget(text)) return '';
+    return '往外部地址发数据（POST / PUT / PATCH / webhook）';
+}
+
+/**
+ * 这个工具是不是**删除类**（删文件 / 删数据）。
+ *
+ * ★ 排除**派活类**（`*_remove_member` / `*_remove_task` 这类「动词_名词」形状）
+ *   与**目标契约自己的工具** —— 它们名字里也有 remove / delete，但不是「删数据」。
+ *
+ * @param {unknown} tool 工具名。
+ * @returns {boolean}
+ */
+function isDeleteToolCall(tool) {
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === '') return false;
+    if (isDispatchTool(name)) return false;
+    if (isCoordinationTool(name)) return false;
+    if (name.startsWith('goal_')) return false;
+    return DELETE_TOOL_PATTERN.test(name);
+}
+
+/**
+ * 这个工具是不是**对外发布类**。
+ *
+ * @param {unknown} tool 工具名。
+ * @returns {boolean}
+ */
+function isPublishToolCall(tool) {
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === '') return false;
+    if (isDispatchTool(name)) return false;
+    if (name.startsWith('goal_')) return false;
+    return PUBLISH_TOOL_PATTERN.test(name);
+}
+
+/**
+ * 这个工具是不是**对外发消息**（内部协作不算）。
+ *
+ * ★ 口径是**认形状、不认名字**（上架通用性硬要求）：
+ *   - 工具名里带**对外通道**（邮件 / IM / webhook …）**且**带**发送动词** → 对外发送；
+ *   - **内部协作工具**（任何一家的 `*_send_message` / `send_message` 形状）不带对外通道，
+ *     所以**不会**被这条命中 —— 它们改的是沟通状态，不是把话送到用户看不见的地方。
+ *   - 「读消息」形状（`*_message_read` 之类）不算发送。
+ *
+ * @param {unknown} tool 工具名。
+ * @returns {boolean}
+ */
+function isExternalMessageToolCall(tool) {
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === '') return false;
+    if (!EXTERNAL_MESSAGE_TOOL_MARKERS.some((item) => name.includes(item))) return false;
+    if (STRONG_SEND_VERB_MARKERS.some((item) => name.includes(item))) return true;
+    if (!WEAK_SEND_VERB_MARKERS.some((item) => name.includes(item))) return false;
+    return !READ_ONLY_TOOL_MARKERS.some((item) => name.includes(item));
+}
+
+/**
+ * 这次是不是**覆盖写账本**（改历史记录 = 删改数据）。
+ *
+ * @param {{tool: string, action: any}} input
+ * @returns {boolean}
+ */
+function isLedgerOverwrite({ tool, action }) {
+    const path = String(action?.path ?? '').replace(/\\/g, '/');
+    if (path === '') return false;
+    const segments = path.split('/').filter((item) => item !== '');
+    const base = segments.length > 0 ? segments[segments.length - 1] : '';
+    if (!base.toLowerCase().includes('ledger')) return false;
+    // 只在**会改东西**的动作上判（读账本不是覆盖写账本）。
+    return isWriteKind(action?.kind) || isWriteToolName(tool);
+}
+
+/**
+ * 这一次工具调用是不是**危险类**（先判、优先级最高）。
+ *
+ * @param {{tool: string, args: any, action: any, command: string}} input
+ * @returns {{kind: string, reason: string}|null} 命中就返回子类与理由，没命中返回 null。
+ */
+function detectDangerCall({ tool, args, action, command }) {
+    // ① 动密钥目录 / 碰密钥文件。
+    const secretPath = secretPathKind(action?.path);
+    if (secretPath !== '') {
+        return {
+            kind: DANGER_KIND_SECRET,
+            reason: `目标路径 ${action.path} 命中${secretPath} —— 危险类：直接拒，不弹卡。`,
+        };
+    }
+    const secretCmd = secretCommandKind(command);
+    if (secretCmd !== '') {
+        return {
+            kind: DANGER_KIND_SECRET,
+            reason: `命令里出现${secretCmd} —— 危险类：直接拒，不弹卡。`,
+        };
+    }
+    // ② 删改数据。
+    if (isDeleteToolCall(tool)) {
+        return {
+            kind: DANGER_KIND_DATA,
+            reason: `工具 ${tool} 是删除类 —— 危险类（删改数据）：直接拒，不弹卡。`,
+        };
+    }
+    const destructive = destructiveCommandHit(command);
+    if (destructive !== '') {
+        return {
+            kind: DANGER_KIND_DATA,
+            reason: `命令里出现「${destructive}」—— 危险类（删改数据）：直接拒，不弹卡。`,
+        };
+    }
+    if (isLedgerOverwrite({ tool, action })) {
+        return {
+            kind: DANGER_KIND_DATA,
+            reason: `这次要覆盖写账本（${action.path}）—— 危险类（改历史记录）：直接拒，不弹卡。`,
+        };
+    }
+    // ③ 对外发布 / 对外发消息。
+    const publish = publishCommandHit(command);
+    if (publish !== '') {
+        return {
+            kind: DANGER_KIND_PUBLISH,
+            reason: `命令里出现「${publish}」—— 危险类（对外发布）：直接拒，不弹卡。`,
+        };
+    }
+    if (isPublishToolCall(tool)) {
+        return {
+            kind: DANGER_KIND_PUBLISH,
+            reason: `工具 ${tool} 是对外发布类 —— 危险类：直接拒，不弹卡。`,
+        };
+    }
+    if (isExternalMessageToolCall(tool)) {
+        return {
+            kind: DANGER_KIND_PUBLISH,
+            reason: `工具 ${tool} 是对外发消息类 —— 危险类：直接拒，不弹卡。`,
+        };
+    }
+    const outbound = outboundPostHit(command);
+    if (outbound !== '') {
+        return {
+            kind: DANGER_KIND_PUBLISH,
+            reason: `命令里在${outbound} —— 危险类（对外发送）：直接拒，不弹卡。`,
+        };
+    }
+    return null;
+}
+
+/**
+ * 一次工具调用的**完整判定**（分类 + 理由 + 命中的规则）。
+ *
+ * ★ 判定顺序（**危险类先判、优先级最高**）：
+ *   ① 危险类 → 直接拒（`danger`）；
+ *   ② 不改东西的调用 → 放行（`allow`）；
+ *   ③ 原生目标工具改目标 → 越界（`askable`）；
+ *   ④ 没有契约而这次要改东西 → 越界（`askable`）；
+ *   ⑤ 有契约：命中已有的漂移规则 → 越界（`askable`）；否则放行（`allow`）。
+ *
+ * @param {{tool?: string, args?: any, contract?: object|null, action?: any, cwd?: string, canDeclare?: boolean}} input
+ * @returns {{class: string, dangerKind: string|null, reason: string, rule: string}}
+ */
+export function classifyToolCallDetail(input = {}) {
+    const tool = String(input?.tool ?? '').trim();
+    // 参数可能是 JSON 字符串（不同宿主给法不一样）—— 先归一成对象。
+    let args = input?.args ?? null;
+    if (typeof args === 'string') {
+        try {
+            args = JSON.parse(args);
+        } catch {
+            args = null;
+        }
+    }
+    const contract = input?.contract ?? null;
+    const action = input?.action ?? actionFromExecution({
+        name: tool,
+        args,
+        cwd: typeof input?.cwd === 'string' ? input.cwd : undefined,
+    });
+    const command = commandTextOf(action, args);
+
+    // ① ★ 危险类**先判**、优先级最高：命中就直接拒，永不进入「可询问」。
+    const danger = detectDangerCall({ tool, args, action, command });
+    if (danger) {
+        return {
+            class: CLASSIFY_DANGER,
+            dangerKind: danger.kind,
+            reason: danger.reason,
+            rule: `danger-${danger.kind}`,
+        };
+    }
+
+    // ② 不改东西的调用 → 放行（复用已有的「有副作用」尺子）。
+    if (!isRouteBlockingTool(tool, action, args)) {
+        return {
+            class: CLASSIFY_ALLOW,
+            dangerKind: null,
+            reason: '这次调用不改任何东西（只读 / 表达意图 / 协调）—— 放行。',
+            rule: RULE_NONE,
+        };
+    }
+
+    // ③ 原生目标工具改目标 → 绕过契约改目标 = 越界（**不是**危险类）。
+    if (nativeGoalRewritesObjective(args)) {
+        return {
+            class: CLASSIFY_ASKABLE,
+            dangerKind: null,
+            reason: '原生目标工具这次带了 objective —— 绕过目标契约改目标，属于越界。',
+            rule: RULE_NATIVE_GOAL_REWRITE,
+        };
+    }
+
+    // ④ 没有契约：会改东西 → 越界（先问用户要不要立契约 / 放行范围）。
+    if (!contract || contractIsEmpty(contract)) {
+        const noContract = evaluateNoContract({
+            action,
+            canDeclare: input?.canDeclare !== false,
+        });
+        if (noContract.verdict === VERDICT_HARD) {
+            return {
+                class: CLASSIFY_ASKABLE,
+                dangerKind: null,
+                reason: noContract.detail,
+                rule: RULE_NO_CONTRACT,
+            };
+        }
+        return {
+            class: CLASSIFY_ALLOW,
+            dangerKind: null,
+            reason: noContract.detail,
+            rule: noContract.rule,
+        };
+    }
+
+    // ⑤ 有契约：复用已有的漂移判定（路径不在允许范围 / 命中禁止边界 / 命令命中禁止项）。
+    const verdict = evaluateAction({ contract, action });
+    if (verdict.verdict === VERDICT_HARD) {
+        return {
+            class: CLASSIFY_ASKABLE,
+            dangerKind: null,
+            reason: verdict.detail,
+            rule: verdict.rule,
+        };
+    }
+    return {
+        class: CLASSIFY_ALLOW,
+        dangerKind: null,
+        reason: verdict.detail,
+        rule: verdict.rule,
+    };
+}
+
+/**
+ * 一次工具调用属于哪一档：**危险类 / 越界可询问 / 放行**（三选一）。
+ *
+ * ★ 这是审批卡片三层设计的**第 1、2 层**：纯确定性判定，**不调任何模型**，
+ *   同一份输入 → 同一份输出（可单测）。第 3 层（二审 LLM）只决定「要不要弹卡」，
+ *   在结构上**没有放行权** —— 放行权在这一层就已经被「危险类直接拒」收掉了。
+ *
+ * @param {{tool?: string, args?: any, contract?: object|null, action?: any, cwd?: string, canDeclare?: boolean}} input
+ *   `tool`：工具名；`args`：这次调用的参数；`contract`：目标契约（可空）；
+ *   `action`：可选，已经抽好的动作形状（不给就自己抽）。
+ * @returns {string} `'danger'` | `'askable'` | `'allow'`。
+ */
+export function classifyToolCall(input = {}) {
+    return classifyToolCallDetail(input).class;
+}

@@ -480,6 +480,261 @@ export async function reviewSoftSignal({ signal, contract, llm, config = {}, log
     };
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ 审批卡片三层设计的**第 3 层**：二审只回答「要不要弹卡问用户」
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ★ ★ ★ 本段存在的**全部理由**（用户拍板时的原话）：
+//   让模型判「用户说过的话与代理要做的事是否一致」然后据此放行，
+//   等于用**概率判断替换确定性规则**，而且模型判错你**根本不知道** —— 因为没弹卡。
+//   所以二审**只**回答一个问题：这次越界**要不要打扰用户**。
+//   最坏后果只是**多问一次或少问一次**。
+//
+// ★ ★ ★ **结构上不具备放行权**（本段最重要的不变量，用例钉死）：
+//   - 二审的返回值里**没有**任何「通过 / 放行 / 允许」字段；
+//   - 它能产出的只有两种：「建议询问用户」与「建议不问用户」；
+//   - 危险类（danger）**根本不调用二审** —— 直接拒，永不弹卡；
+//   - 「建议不问」**不等于**动作被放行（放行权在确定性规则与用户手里）。
+//
+// ★ 与上面那个「漂移评审员」是**两个不同的人**，别混：
+//   漂移评审员判「你有没有跑题」；本段判「要不要打扰用户」。
+
+/** 二审结论：**建议询问用户**。 */
+export const ASK_REVIEW_ASK = 'ask';
+/** 二审结论：**建议不问用户**。 */
+export const ASK_REVIEW_NO_ASK = 'no-ask';
+/**
+ * 二审的两种结论（**只有这两种** —— 没有「通过 / 放行 / 允许」这一档）。
+ * @type {readonly string[]}
+ */
+export const ASK_REVIEW_DECISIONS = Object.freeze([ASK_REVIEW_ASK, ASK_REVIEW_NO_ASK]);
+
+/**
+ * 「要不要打扰用户」判断员的人格提示词。
+ *
+ * ★ 「你没有放行权」这段话**写进提示词**（不靠调用方记着）——
+ *   模型最容易犯的错就是顺手给一句「看起来没问题，可以做」。
+ *
+ * @param {object|null} contract 当前契约（用来给上下文）。
+ * @returns {string}
+ */
+export function buildAskReviewSystemPrompt(contract) {
+    return [
+        '你是「要不要打扰用户」的判断员（审批卡片的二审）。',
+        '有人（代理）要做一件**越界**的事 —— 超出了目标契约允许的范围（这一点已由确定性规则判定，不用你再判）。',
+        '你的**唯一**任务是回答一个问题：这次越界**要不要弹卡问用户**。',
+        '',
+        '★★ 你**没有放行权**（这不是客套，是结构上的事实）：',
+        '  · 你的输出里**没有**「通过 / 放行 / 允许」这一档 —— 只有「建议询问」与「建议不问」两种；',
+        '  · 放行权只有两处：**确定性规则**（越界就是越界）与**用户本人**（他可以把这条加进契约）；',
+        '  · 你说「建议不问」**不等于**这次动作被允许 —— 越界的动作仍然由确定性规则按自己的口径处置；',
+        '  · 你说「建议询问」也**不会**让任何危险动作通过（危险类根本不送到你这里）。',
+        '  ⇒ 你判断错的最坏后果只是**多问一次或少问一次**，不会被当成放行。',
+        '',
+        '当前契约：',
+        describeContract(contract),
+        '',
+        '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
+        '{"decision":"ask|no-ask","reason":"一句话说明依据"}',
+        '',
+        '判定口径：',
+        '- ask：这次越界值得打扰用户（用户多半不知道他要动契约范围外的东西；或后果不可逆；或明显偏离当前目标）。',
+        '- no-ask：这只是个小出入，用户在场也会说「你继续」（例行改动、明显落在目标范围内的动作）。',
+        '拿不准就选 no-ask（少打扰人）。你的判断只是**建议**：要不要弹卡由闸决定。',
+    ].join('\n');
+}
+
+/**
+ * 「要不要打扰用户」判断员的 user 提示词（这次越界的具体形状）。
+ *
+ * @param {object|null} classification 确定性分类器的结论（`classifyToolCallDetail` 的返回）。
+ * @param {string} [tool] 触发这次判定的工具名。
+ * @returns {string}
+ */
+export function buildAskReviewUserPrompt(classification, tool = '') {
+    return [
+        '这次要做的动作（已被确定性规则判成「越界」）：',
+        `- 触发工具 tool：${tool || '(未知)'}`,
+        `- 命中的规则 rule：${classification?.rule ?? '(未知)'}`,
+        `- 说明 detail：${classification?.reason ?? '(无)'}`,
+        '',
+        '请只回 JSON（decision 只能是 ask 或 no-ask）。',
+    ].join('\n');
+}
+
+/**
+ * 从模型回复里抠出 JSON 并校验结构（**只认两种值**）。
+ *
+ * ★ 认不出来（非法 JSON / decision 不在允许集合里）→ 返回 null，
+ *   调用方按「建议不问」降级 —— 宁可少问一次，也不许把没看懂的回复当成结论。
+ *
+ * @param {string} text 模型原文。
+ * @returns {{decision: string, reason: string}|null}
+ */
+export function parseAskReviewDecision(text) {
+    if (typeof text !== 'string' || text.trim() === '') return null;
+    let raw = text.trim();
+    const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/iu);
+    if (fence) raw = fence[1].trim();
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    let parsed;
+    try {
+        parsed = JSON.parse(raw.slice(start, end + 1));
+    } catch {
+        return null;
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    const decision = String(parsed.decision ?? '').trim().toLowerCase();
+    if (!ASK_REVIEW_DECISIONS.includes(decision)) return null;
+    return {
+        decision,
+        reason: typeof parsed.reason === 'string' ? parsed.reason : '',
+    };
+}
+
+/**
+ * 二审：这次越界**要不要弹卡问用户**。
+ *
+ * ★ **绝不抛错**：任何失败都降级成 `decision: 'no-ask'` + `degraded: true`
+ *   （拿不准就不打扰人；越界的动作仍然由确定性规则处置 —— 降级**不等于放行**）。
+ * ★ 返回值里**没有**「通过 / 放行 / 允许」字段（结构上不具备放行权）。
+ *
+ * @param {{classification?: object|null, contract?: object|null, llm?: any, config?: object, logger?: any, sessionId?: string, tool?: string}} input
+ * @returns {Promise<{decision: string, reason: string, degraded: boolean, model: string, provider: string, reasoningEffort: string, usedFallback: boolean}>}
+ */
+export async function reviewAskDecision({ classification = null, contract = null, llm = null, config = {}, logger = console, sessionId = '', tool = '' } = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const provider = typeof config.provider === 'string' && config.provider.trim() !== ''
+        ? config.provider.trim()
+        : CRITIC_DEFAULT_PROVIDER;
+    const model = typeof config.model === 'string' && config.model.trim() !== ''
+        ? config.model.trim()
+        : CRITIC_DEFAULT_MODEL;
+    const reasoningEffort = typeof config.reasoningEffort === 'string'
+        ? config.reasoningEffort.trim()
+        : '';
+    const timeoutMs = Number.isFinite(Number(config.timeoutMs)) && Number(config.timeoutMs) > 0
+        ? Number(config.timeoutMs)
+        : CRITIC_DEFAULT_TIMEOUT_MS;
+    const fallback = resolveCriticRoute(config.fallback, { provider, model, reasoningEffort: '' });
+    const fallbackDiffers = fallback.provider !== provider
+        || fallback.model !== model
+        || fallback.reasoningEffort !== reasoningEffort;
+
+    // ★ 降级口径固定为「建议不问」：宁可少问一次（动作照样被确定性规则挡住），
+    //   也不许把「没看懂模型的回复」当成「建议打扰用户」。
+    const degraded = (reason, route, usedFallback) => ({
+        decision: ASK_REVIEW_NO_ASK,
+        reason,
+        degraded: true,
+        model: route?.model ?? model,
+        provider: route?.provider ?? provider,
+        reasoningEffort: route?.reasoningEffort ?? reasoningEffort,
+        usedFallback: usedFallback === true,
+    });
+
+    if (!llm || typeof llm.stream !== 'function') {
+        logger?.warn?.(`[dsh-goal-contract] 没有 llm 服务，越界二审未做（按「建议不问」处理）：${classification?.rule ?? ''}`);
+        return degraded('宿主没有 llm 服务（或它没有 stream 方法），本次未评审', null, false);
+    }
+
+    /**
+     * 用一条路线试一次（**绝不抛错**：失败只返回 error 文本）。
+     *
+     * @param {{provider: string, model: string, reasoningEffort: string}} route
+     * @returns {Promise<{ok: boolean, text: string, error: string}>}
+     */
+    const callRoute = async (route) => {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        let text = '';
+        let streamError = '';
+        try {
+            const stream = llm.stream({
+                provider: route.provider,
+                model: route.model,
+                ...(route.reasoningEffort === '' ? {} : { reasoningEffort: route.reasoningEffort }),
+                ...(sid === '' ? {} : { sessionId: sid }),
+                system: buildAskReviewSystemPrompt(contract),
+                messages: [{
+                    role: 'user',
+                    content: [{ type: 'text', text: buildAskReviewUserPrompt(classification, tool) }],
+                }],
+                temperature: 0,
+                maxTokens: 200,
+                signal: controller?.signal,
+            });
+            const collected = await collectStream(stream);
+            text = collected.text;
+            streamError = collected.error;
+        } catch (error) {
+            return { ok: false, text: '', error: String(error?.message ?? error) };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+        if (streamError !== '') return { ok: false, text: '', error: streamError };
+        return { ok: true, text, error: '' };
+    };
+
+    const primary = { provider, model, reasoningEffort };
+    let attempt = await callRoute(primary);
+
+    if (!attempt.ok && fallbackDiffers) {
+        logger?.warn?.(
+            `[dsh-goal-contract] 主模型调用失败，改用兜底模型重试（越界二审）：${attempt.error || '未知错误'}`,
+        );
+        attempt = await callRoute(fallback);
+        if (!attempt.ok) {
+            logger?.warn?.(`[dsh-goal-contract] 兜底模型调用也失败（按「建议不问」处理）：${attempt.error}`);
+            return degraded(`调用模型失败（主路线与兜底路线都试过）：${attempt.error}`, fallback, true);
+        }
+        const parsedFallback = parseAskReviewDecision(attempt.text);
+        if (!parsedFallback) {
+            logger?.warn?.('[dsh-goal-contract] 兜底模型返回的不是合法结论（按「建议不问」处理）');
+            return degraded('兜底模型返回的不是合法 JSON', fallback, true);
+        }
+        logger?.info?.(
+            `[dsh-goal-contract] 越界二审完成（走兜底模型）：decision=${parsedFallback.decision}（${fallback.model}）`
+            + `${parsedFallback.reason ? ` · ${parsedFallback.reason}` : ''}`,
+        );
+        return {
+            decision: parsedFallback.decision,
+            reason: parsedFallback.reason,
+            degraded: false,
+            model: fallback.model,
+            provider: fallback.provider,
+            reasoningEffort: fallback.reasoningEffort,
+            usedFallback: true,
+        };
+    }
+
+    if (!attempt.ok) {
+        logger?.warn?.(`[dsh-goal-contract] 越界二审调用失败（按「建议不问」处理）：${attempt.error}`);
+        return degraded(`调用模型失败：${attempt.error}`, primary, false);
+    }
+
+    const parsed = parseAskReviewDecision(attempt.text);
+    if (!parsed) {
+        logger?.warn?.('[dsh-goal-contract] 越界二审返回的不是合法结论（按「建议不问」处理）');
+        return degraded('模型返回的不是合法 JSON', primary, false);
+    }
+
+    logger?.info?.(
+        `[dsh-goal-contract] 越界二审完成：decision=${parsed.decision}（${model}）${parsed.reason ? ` · ${parsed.reason}` : ''}`,
+    );
+    return {
+        decision: parsed.decision,
+        reason: parsed.reason,
+        degraded: false,
+        model,
+        provider,
+        reasoningEffort,
+        usedFallback: false,
+    };
+}
+
 // ── 里程碑验收员（2026-11-06 用户拍板的方案 A）──────────────────────────────
 //
 // ★ 它跟上面的「漂移评审员」是**两个不同的人**，别混：

@@ -1,4 +1,4 @@
-/* source-sha256: 32bbbbf2aeebdb5d */
+/* source-sha256: 7af43ebfabb004b9 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -406,6 +406,7 @@ window.__ModuleLoader__.load({
     const GOAL_CONTRACT_CSS = `
     .gb-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
     .gb-focus:focus-visible,.gb-summary:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+    .gb-approval-option:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
     .gb-dock-row {
         box-sizing: border-box;
         width: calc(100% - var(--dsh-composer-side-clearance, 0px) * 2 - var(--dsh-composer-dock-inset, 0px) * 4);
@@ -617,6 +618,169 @@ window.__ModuleLoader__.load({
                 source: safeText(item.source),
                 at: Number.isFinite(Number(item.at)) ? Number(item.at) : 0,
             }));
+    }
+
+    // ════════════════════════════════════════════════════════════════════════════
+    // ★★ 审批卡片（越界「待你拍板」）：面板上那张卡
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // ★ 文案硬要求（用户是非程序员）：**不出现工具名 / 字段名 / 变量名** —— 全用大白话。
+    //   四行（缺一不可）：
+    //     ① 它想做什么 ② 约定为什么拦 ③ 你这轮说了什么 ④ 二审怎么看
+    //
+    // ★ **只有两个选项**：「加到契约，以后都允许」与「不许，让它换办法」。
+    //   ★ **绝对不能有「就放过这一次」**：给了这个选项，人一旦觉得「看起来没事」就会点；
+    //     点成习惯后契约就形同虚设。只有这两个，每次点击要么让契约更准、要么守住它。
+    //
+    // ★ 数据来自服务端给的「待拍板」条目（`state.approvalPending`）：
+    //   { sessionId, tool, rule, reason, question, at }（服务端那条通道铺好的形状）。
+
+    /** 审批卡的标题。 */
+    const APPROVAL_CARD_TITLE = '待你拍板';
+    /** 选项一：加进契约（以后这条都在允许范围里）。 */
+    const APPROVAL_OPTION_ALLOW_LABEL = '加到契约，以后都允许';
+    /** 选项二：不许（让它换办法）。 */
+    const APPROVAL_OPTION_DENY_LABEL = '不许，让它换办法';
+    /** 审批卡**只有**这两个选项（顺序固定；没有第三档）。 */
+    const APPROVAL_OPTIONS = Object.freeze([APPROVAL_OPTION_ALLOW_LABEL, APPROVAL_OPTION_DENY_LABEL]);
+    /** 选项 id：加进契约。 */
+    const APPROVAL_CHOICE_ALLOW = 'add-to-contract';
+    /** 选项 id：不许。 */
+    const APPROVAL_CHOICE_DENY = 'not-allowed';
+    /** 「拍板」写回服务端用的操作名。 */
+    const APPROVAL_DECISION_OP = 'approval-allow';
+
+    /**
+     * 这次动作在**业务语言**里是什么（**不出现工具名**）。
+     *
+     * @param {unknown} tool 工具名。
+     * @returns {string}
+     */
+    function approvalActionPhrase(tool) {
+        const name = String(tool ?? '').trim().toLowerCase();
+        if (name === '') return '动一处东西';
+        if (/(^|[._-])(write|edit|patch|create|update|save|overwrite|append|rename|move|copy)([._-]|$)/u.test(name)) {
+            return '改一份文件';
+        }
+        if (/(^|[._-])(delete|remove|unlink|rm|rmdir|purge|wipe|erase|destroy|truncate)([._-]|$)/u.test(name)) {
+            return '删掉一些东西';
+        }
+        if (/(^|[._-])(publish|release|deploy|push)([._-]|$)/u.test(name)) {
+            return '把东西发到外面去';
+        }
+        if (/(^|[._-])(pwsh|bash|sh|cmd|powershell|exec|run|run_command|terminal|shell|node|python)([._-]|$)/u.test(name)) {
+            return '跑一条命令';
+        }
+        return '动一处东西';
+    }
+
+    /**
+     * 约定**为什么**拦（**不出现规则名 / 字段名**）。
+     *
+     * @param {unknown} rule 命中的规则名。
+     * @returns {string}
+     */
+    function approvalBlockPhrase(rule) {
+        const key = String(rule ?? '').trim();
+        if (key === 'no-contract') return '这个会话还没定过范围，这次要做的事没写在任何约定里';
+        if (key === 'path-denied') return '这次约定里把这份划掉了，不许动';
+        if (key === 'command-denied') return '这次约定里把这条命令划掉了，不许跑';
+        if (key === 'native-goal-rewrite') return '改目标本身要走约定那条路，不能绕过它';
+        return '这份不在这次约定的范围里';
+    }
+
+    /**
+     * 这次要动的是**哪一样东西**（从待拍板条目里取；取不到就是空串）。
+     *
+     * ★ 先看服务端直接给的 `target` / `path`；没有再从那句中文说明里按固定说法取
+     *   （服务端给的是「写操作的目标路径 X 不在允许范围」这种句子）—— 取不到就空着，
+     *   **不许猜**（猜错了会把不相干的东西写进约定）。
+     *
+     * @param {any} pending 待拍板条目。
+     * @returns {string}
+     */
+    function approvalTargetOf(pending) {
+        const direct = safeText(pending?.target) || safeText(pending?.path);
+        if (direct !== '') return direct;
+        const text = `${safeText(pending?.reason)}\n${safeText(pending?.question)}`;
+        const matched = text.match(/目标路径\s+(\S+)/u);
+        return matched ? matched[1] : '';
+    }
+
+    /**
+     * 「加到契约」要写进**允许范围**的那一条（取不到就是空串 = 不写任何东西）。
+     *
+     * @param {any} pending 待拍板条目。
+     * @returns {string}
+     */
+    function approvalAllowEntryOf(pending) {
+        return approvalTargetOf(pending);
+    }
+
+    /**
+     * 二审怎么看（**大白话**；二审的原话留在诊断里，卡上不显示 —— 卡上不能出现术语）。
+     *
+     * @param {any} pending 待拍板条目。
+     * @returns {string}
+     */
+    function approvalReviewPhrase(pending) {
+        const reason = safeText(pending?.reviewReason);
+        if (reason !== '' && reason.length <= 40 && !/[\\/]/.test(reason)) {
+            return `二审觉得这次值得先问你一句（${reason}）`;
+        }
+        return '二审也拿不准 —— 看着像这轮的话还没被写进约定里，所以来问你一句';
+    }
+
+    /**
+     * 把一条「待拍板」条目整理成面板那张卡（**纯函数**：四行 + 两个选项）。
+     *
+     * @param {any} pending 待拍板条目（没有就返回 null = 面板不显示这张卡）。
+     * @returns {{title: string, lines: Array<{label: string, text: string}>, options: Array<{id: string, label: string}>, allowEntry: string, sessionId: string, at: number}|null}
+     */
+    function formatApprovalCard(pending) {
+        if (!isPlainObject(pending)) return null;
+        const target = approvalTargetOf(pending);
+        const action = approvalActionPhrase(pending?.tool);
+        const quote = safeText(pending?.userQuote) || safeText(pending?.quote);
+        return {
+            title: APPROVAL_CARD_TITLE,
+            // ★ 四行，缺一不可（顺序固定）。
+            lines: [
+                { label: '它想做什么', text: target === '' ? action : `${action}（${target}）` },
+                { label: '约定为什么拦', text: approvalBlockPhrase(pending?.rule) },
+                { label: '你这轮说了什么', text: quote === '' ? '（这一轮的原话没有记下来）' : quote },
+                { label: '二审怎么看', text: approvalReviewPhrase(pending) },
+            ],
+            // ★ **只有两个选项**（不许出现第三档）。
+            options: [
+                { id: APPROVAL_CHOICE_ALLOW, label: APPROVAL_OPTION_ALLOW_LABEL },
+                { id: APPROVAL_CHOICE_DENY, label: APPROVAL_OPTION_DENY_LABEL },
+            ],
+            allowEntry: approvalAllowEntryOf(pending),
+            sessionId: safeText(pending?.sessionId),
+            at: Number.isFinite(Number(pending?.at)) ? Number(pending.at) : 0,
+        };
+    }
+
+    /**
+     * 「拍板」的写回请求（**只有两个选项**；写回服务端那条「待拍板」通道）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {string} choice 选项 id（`add-to-contract` / `not-allowed`）。
+     * @param {string} [entry] 要加进契约允许范围的那一条（选「加到契约」时用）。
+     * @returns {{method: string, headers: Record<string, string>, body: string}}
+     */
+    function buildApprovalDecisionRequestInit(sessionId, choice, entry = '') {
+        return {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                op: APPROVAL_DECISION_OP,
+                sessionId: safeText(sessionId),
+                choice: String(choice ?? '').trim(),
+                entry: safeText(entry),
+            }),
+        };
     }
 
     /**
@@ -6643,6 +6807,8 @@ window.__ModuleLoader__.load({
                 // ★★ t5（F-T2）：「待点头的目标变更」（面板据此显示「允许改这一版」按钮）。
                 //   服务端在闸问用户时建这张卡（goalChangePending），点头后由服务端吃掉。
                 const goalChangePending = state?.goalChangePending ?? null;
+                // ★★ t3（审批卡片）：越界「待你拍板」—— 面板据此显示那张卡（**只有两个选项**）。
+                const approvalCard = formatApprovalCard(state?.approvalPending);
                 // ★★ t84：自动目标卡 + 新想法队列（**只读展示**：本任务不加写接口）。
                 const goalCard = formatGoalCard(state?.card);
                 const ideaQueue = formatIdeaQueue(state?.queue);
@@ -6748,6 +6914,40 @@ window.__ModuleLoader__.load({
                         setState((prev) => ({
                             ...(prev ?? {}),
                             goalChangeError: `点头没存上：${safeText(error?.message ?? error)}`,
+                        }));
+                    }
+                };
+                /**
+                 * 在审批卡上拍板（**只有两个选项**：加进契约 / 不许）。
+                 *
+                 * ★ ★ 绝不给「就放过这一次」这一档：给了它，人一旦觉得「看起来没事」就会点，
+                 *   点成习惯后契约就形同虚设。只有这两个，每次点击要么让契约更准、要么守住它。
+                 *
+                 * @param {string} choice 选项 id（`add-to-contract` / `not-allowed`）。
+                 * @returns {Promise<void>}
+                 */
+                const decideApproval = async (choice) => {
+                    try {
+                        const response = await fetch(STATE_ROUTE_PATH, buildApprovalDecisionRequestInit(
+                            sessionId,
+                            choice,
+                            approvalCard?.allowEntry ?? '',
+                        ));
+                        const data = await response.json();
+                        if (!response.ok || data?.ok !== true) {
+                            setState((prev) => ({
+                                ...(prev ?? {}),
+                                approvalError: `拍板没存上：${safeText(data?.message ?? data?.error ?? '服务端拒绝了')}`,
+                            }));
+                            return;
+                        }
+                        setState((prev) => ({ ...(prev ?? {}), approvalError: '' }));
+                        // ★ 重新取一次状态（待拍板那张卡已被服务端吃掉 → 面板上的卡片消失）。
+                        await reloadState();
+                    } catch (error) {
+                        setState((prev) => ({
+                            ...(prev ?? {}),
+                            approvalError: `拍板没存上：${safeText(error?.message ?? error)}`,
                         }));
                     }
                 };
@@ -7001,6 +7201,70 @@ window.__ModuleLoader__.load({
                                     'data-role': 'goal-change-error',
                                     style: { color: 'var(--dsw-alias-label-secondary)' },
                                 }, safeText(state?.goalChangeError))
+                                : null)
+                        : null,
+                    // ★★ t3（审批卡片）：越界「待你拍板」—— 四行大白话 + **两个选项**。
+                    //   ★ 为什么不给第三档：一旦有「这次算了」这种选项，人会觉得「看起来没事」
+                    //     就点它，点成习惯后契约就形同虚设。只有这两个：
+                    //     要么把它写进约定（以后都在范围里），要么这次不许（它换个办法）。
+                    approvalCard
+                        ? h('div', {
+                            'data-role': 'approval-pending',
+                            style: {
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '6px',
+                                alignItems: 'flex-start',
+                                padding: '10px 12px',
+                                margin: '6px 0',
+                                border: '1px solid var(--dsw-alias-label-secondary)',
+                                borderRadius: '6px',
+                            },
+                        },
+                            h('div', {
+                                'data-role': 'approval-pending-title',
+                                style: { fontWeight: '600' },
+                            }, approvalCard.title),
+                            approvalCard.lines.map((line) => h('div', {
+                                key: line.label,
+                                'data-role': 'approval-pending-line',
+                                style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: '0' },
+                            },
+                                h('span', { style: fieldLabelStyle }, line.label),
+                                h('span', { style: fieldValueStyle }, line.text),
+                            )),
+                            h('div', {
+                                'data-role': 'approval-pending-options',
+                                style: { display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap' },
+                            },
+                                approvalCard.options.map((option) => h('button', {
+                                    key: option.id,
+                                    'data-role': 'approval-pending-option',
+                                    'data-choice': option.id,
+                                    className: 'gb-approval-option',
+                                    type: 'button',
+                                    style: {
+                                        border: '1px solid var(--dsw-alias-label-secondary)',
+                                        background: 'transparent',
+                                        color: 'var(--dsw-alias-label-primary)',
+                                        cursor: 'pointer',
+                                        fontSize: '13px',
+                                        padding: '4px 10px',
+                                    },
+                                    onClick: () => { void decideApproval(option.id); },
+                                }, option.label)),
+                            ),
+                            h('div', {
+                                'data-role': 'approval-pending-hint',
+                                style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+                            },
+                                '只有这两个选择：要么把它写进约定（以后都在范围里），'
+                                + '要么这次不许（它会换个办法再来）。'),
+                            safeText(state?.approvalError) !== ''
+                                ? h('div', {
+                                    'data-role': 'approval-error',
+                                    style: { color: 'var(--dsw-alias-label-secondary)' },
+                                }, safeText(state?.approvalError))
                                 : null)
                         : null,
                     contractView.hasContract

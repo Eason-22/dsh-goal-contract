@@ -13,6 +13,18 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import {
+  // ★★ t3（审批卡片）：面板上那张「待你拍板」的卡（四个选项里只有两个）。
+  APPROVAL_CARD_TITLE,
+  APPROVAL_CHOICE_ALLOW,
+  APPROVAL_CHOICE_DENY,
+  APPROVAL_OPTION_ALLOW_LABEL,
+  APPROVAL_OPTION_DENY_LABEL,
+  APPROVAL_OPTIONS,
+  approvalActionPhrase,
+  approvalAllowEntryOf,
+  approvalBlockPhrase,
+  buildApprovalDecisionRequestInit,
+  formatApprovalCard,
   DOCK_ROW_CLASS,
   DEFAULT_LEDGER_FILTER,
   GOAL_CONTRACT_CSS,
@@ -2909,4 +2921,145 @@ test('★★ t30 面板：全部里程碑 / 阶段已完成时，要告诉用户
     const hintAt = source.indexOf("'data-role': 'acceptance-reopen-hint'");
     const doneAt = source.indexOf("'data-role': 'acceptance-done'");
     assert.ok(hintAt > 0 && doneAt > 0 && hintAt > doneAt, '★ 提示挨着「可以结案了」那一行（只在全部做完时出现）');
+});
+
+// ── ★★ t3：审批卡片（越界「待你拍板」）—— 四行大白话 + 只有两个选项 ─────────────
+
+test('★★ t3：审批卡是四行大白话（不出现工具名 / 字段名 / 规则名）', () => {
+  const card = formatApprovalCard({
+    sessionId: 's1',
+    tool: 'write',
+    rule: 'path-not-allowed',
+    reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（plugins/x/**）。',
+    question: '【越界 · 等用户拍板】写操作的目标路径 plugins/y/src/a.js 不在允许范围（二审意见：用户多半不知道）。',
+    at: 1,
+  });
+  assert.ok(card, '★ 待拍板条目要能整理成一张卡');
+  assert.equal(card.title, APPROVAL_CARD_TITLE);
+  assert.equal(card.title, '待你拍板');
+  // ★ 四行缺一不可，顺序固定。
+  assert.deepEqual(
+    card.lines.map((line) => line.label),
+    ['它想做什么', '约定为什么拦', '你这轮说了什么', '二审怎么看'],
+    '★ 四行缺一不可',
+  );
+  // ★ 卡上不许出现工具名 / 字段名 / 规则名（用户是非程序员）。
+  const text = card.lines.map((line) => line.text).join('\n');
+  for (const banned of ['write', 'pwsh', 'path-not-allowed', 'no-contract', 'userApproved', 'approvalPending', 'sessionId', 'tool', 'rule']) {
+    assert.doesNotMatch(text, new RegExp(banned, 'u'), `★ 卡上不许出现「${banned}」这类术语`);
+  }
+  // ★ 大白话本身要对。
+  assert.match(card.lines[0].text, /改一份文件/, '★ 第一行说人话（不是工具名）');
+  assert.match(card.lines[0].text, /plugins\/y\/src\/a\.js/, '★ 第一行要让人知道动的是哪一样东西');
+  assert.match(card.lines[1].text, /不在这次约定的范围里/, '★ 第二行说清为什么拦');
+  assert.match(card.lines[3].text, /二审/, '★ 第四行说二审怎么看');
+  // ★ 工具名 → 业务语言的映射（认形状不认名字）。
+  assert.equal(approvalActionPhrase('write'), '改一份文件');
+  assert.equal(approvalActionPhrase('delete_file'), '删掉一些东西');
+  assert.equal(approvalActionPhrase('pwsh'), '跑一条命令');
+  assert.equal(approvalBlockPhrase('no-contract'), '这个会话还没定过范围，这次要做的事没写在任何约定里');
+});
+
+test('★★ t3：审批卡只有两个选项（加到契约 / 不许），没有第三档', () => {
+  assert.deepEqual([...APPROVAL_OPTIONS], ['加到契约，以后都允许', '不许，让它换办法']);
+  const card = formatApprovalCard({
+    sessionId: 's1',
+    tool: 'write',
+    rule: 'path-not-allowed',
+    reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（plugins/x/**）。',
+    question: '【越界 · 等用户拍板】…',
+    at: 1,
+  });
+  assert.equal(card.options.length, 2, '★ 只有两个选项');
+  assert.deepEqual(card.options.map((one) => one.label), ['加到契约，以后都允许', '不许，让它换办法']);
+  assert.deepEqual(card.options.map((one) => one.id), [APPROVAL_CHOICE_ALLOW, APPROVAL_CHOICE_DENY]);
+  // ★ 任何一个选项都不许是「这次就算了」那一类。
+  for (const option of card.options) {
+    assert.doesNotMatch(option.label, /放过|算了|就这一次|这次就行/u, `★ 不许出现第三档选项：${option.label}`);
+  }
+  assert.doesNotMatch(JSON.stringify(card.options), /放过|算了/u, '★ 选项里不许有「放过」这类语义');
+});
+
+test('★★ t3：选「加到契约」→ 把该路径写进契约允许范围（请求体里带着那一条）', () => {
+  const pending = {
+    sessionId: 's1',
+    tool: 'write',
+    rule: 'path-not-allowed',
+    reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（plugins/x/**）。',
+    question: '【越界 · 等用户拍板】…',
+    at: 1,
+  };
+  const card = formatApprovalCard(pending);
+  assert.equal(card.allowEntry, 'plugins/y/src/a.js', '★ 要加进允许范围的就是那个路径');
+  assert.equal(approvalAllowEntryOf(pending), 'plugins/y/src/a.js');
+  const request = buildApprovalDecisionRequestInit('s1', APPROVAL_CHOICE_ALLOW, card.allowEntry);
+  assert.equal(request.method, 'POST');
+  const body = JSON.parse(request.body);
+  assert.equal(body.op, 'approval-allow');
+  assert.equal(body.choice, 'add-to-contract');
+  assert.equal(body.entry, 'plugins/y/src/a.js', '★ 请求里必须带着要写进允许范围的那一条');
+  // 「不许」这一档不带任何路径（不许就是不许，不许写进约定）。
+  const denyBody = JSON.parse(buildApprovalDecisionRequestInit('s1', APPROVAL_CHOICE_DENY, '').body);
+  assert.equal(denyBody.choice, 'not-allowed');
+  assert.equal(denyBody.entry, '', '★ 「不许」不许顺手写进任何东西');
+});
+
+test('★★ t3 界面级：面板上真的出现那张「待你拍板」的卡（四行 + 两个按钮）', () => {
+  const states = [];
+  let cursor = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => {
+      const i = cursor++;
+      if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+      const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
+      return [states[i], set];
+    },
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  // 第一个 useState = 状态路由的载荷（这里带一条「待拍板」）。
+  states[0] = {
+    contract: { objective: '做面板', allow: ['plugins/x/**'], acceptance: [] },
+    revision: 1,
+    entries: [],
+    approvalPending: {
+      sessionId: 's1',
+      tool: 'write',
+      rule: 'path-not-allowed',
+      reason: '写操作的目标路径 plugins/y/src/a.js 不在允许范围（plugins/x/**）。',
+      question: '【越界 · 等用户拍板】写操作的目标路径 plugins/y/src/a.js 不在允许范围（二审意见：用户多半不知道）。',
+      at: 1,
+    },
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+  const textOf = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) textOf(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) textOf(child, out);
+    return out;
+  };
+  assert.equal(collect(tree, 'approval-pending').length, 1, '★ 面板上要出现那张「待你拍板」的卡');
+  const lines = collect(tree, 'approval-pending-line');
+  assert.equal(lines.length, 4, '★ 四行缺一不可');
+  const options = collect(tree, 'approval-pending-option');
+  assert.equal(options.length, 2, '★ 只有两个按钮');
+  assert.deepEqual(
+    options.map((one) => textOf(one).join('')),
+    ['加到契约，以后都允许', '不许，让它换办法'],
+    '★ 两个按钮的文案逐字固定',
+  );
+  // 没有待拍板条目 → 面板上不出现这张卡。
+  states[0] = { contract: { objective: '做面板', allow: ['plugins/x/**'], acceptance: [] }, revision: 1, entries: [] };
+  cursor = 0;
+  const emptyTree = createGoalPanel(React)({ sessionId: 's1' });
+  assert.equal(collect(emptyTree, 'approval-pending').length, 0, '★ 没有待拍板条目就不该有这张卡');
 });

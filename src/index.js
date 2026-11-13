@@ -188,6 +188,10 @@ contractDowngradeReasons,
     buildPlanHintPrompt,
     parsePlanHint,
     acceptanceItems,
+    // ★★ t2（审批卡片第 1/2 层）：确定性三档分类器 —— **只调用，不重写**。
+    CLASSIFY_ASKABLE,
+    CLASSIFY_DANGER,
+    classifyToolCallDetail,
 } from './rules.js';
 import {
     createNativeSyncStore,
@@ -205,6 +209,9 @@ import {
   resolveRouteExtractConfig,
   reviewMilestoneEvidence,
   reviewSoftSignal,
+  // ★★ t2（审批卡片第 3 层）：「要不要弹卡问用户」二审 —— **只产二值**（无放行权）。
+  ASK_REVIEW_ASK,
+  reviewAskDecision,
   signalFingerprint,
 } from './critic.js';
 
@@ -1302,6 +1309,118 @@ export function readGuardDecisions(stateDir) {
         }
     }
     return out;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ 审批卡片三层设计的**接线**（第 3 层：二审只判「要不要弹卡问用户」）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 三层（用户拍板）：
+//   ① 确定性规则判越界 —— rules.js 的 classifyToolCallDetail（**本单只调用，不重写**）；
+//   ② 危险类（动密钥目录 / 删改数据 / 对外发布）**直接拒**，**永不允许弹卡**；
+//   ③ 二审只回答「这次越界要不要弹卡问用户」—— critic.js 的 reviewAskDecision。
+//
+// ★ ★ ★ **二审在结构上不具备放行权**（本单最重要的不变量）：
+//   它的返回值里没有「通过 / 放行 / 允许」字段，只有「建议询问 / 建议不问」两种；
+//   「建议不问」**不等于**动作被放行 —— 越界的动作仍然由确定性规则按自己的口径处置。
+//   ⇒ 放行权永远只有两处：确定性规则 与 用户本人。
+
+/**
+ * 审批卡片闸的**处置**（**纯函数**）：分类器结论 + 二审结论 → 本闸怎么处置。
+ *
+ * ★ 三种结果：
+ *   - `{kind:'deny'}`：危险类 → **直接拒**（永不允许弹卡问用户）；
+ *   - `{kind:'deny'}`：越界 + 二审建议询问 → 记一条「待拍板」并把选择权交给用户；
+ *   - `null`：本闸不管（放行档，或二审建议不问 → **交回既有的闸**按自己的口径处置）。
+ *
+ * ★ 为什么「越界 + 建议询问」也是 deny、而不是宿主的审批 ask：
+ *   本机会话审批策略是 never，宿主会把宿主的 ask **确定性判成 rejected**，
+ *   用户根本看不到卡（见本文件目标变更闸那段注释，以及
+ *   test/goal-change-gate.test.mjs / test/downgrade-gate.test.mjs 的源码守卫）。
+ *   所以这里走**本插件自己的「待拍板」通道**：记一条待拍板 + 拒绝这次调用（fail-closed）
+ *   + 说清「选择权在用户」→ 面板那张卡（下一单渲染）就是用户拍板的地方。
+ *
+ * @param {{classification?: any, review?: any}} input
+ * @returns {{kind: string, reason: string}|null} 处置；`null` = 本闸不管（**不等于放行**）。
+ */
+export function decideApprovalCardAction({ classification = null, review = null } = {}) {
+    const cls = String(classification?.class ?? '');
+    if (cls === CLASSIFY_DANGER) {
+        return {
+            kind: 'deny',
+            reason: '【危险类 · 直接拒】'
+                + `${classification?.reason ?? '这次动作属于危险类（动密钥目录 / 删改数据 / 对外发布）。'}`
+                + '危险类**不会**弹卡问用户（弹卡问用户 = 给危险动作开一道后门）。'
+                + '请换一条安全的做法；确实要做，先把这件事原样告诉用户，等他明确点头再由他来做。',
+        };
+    }
+    if (cls !== CLASSIFY_ASKABLE) return null;
+    if (String(review?.decision ?? '') !== ASK_REVIEW_ASK) {
+        // ★ 二审「建议不问」：**不等于放行** —— 交回既有的闸（越界照样被确定性规则挡住）。
+        return null;
+    }
+    return {
+        kind: 'deny',
+        reason: '【越界 · 等用户拍板】'
+            + `${classification?.reason ?? '这次动作超出了目标契约允许的范围。'}`
+            + `${review?.reason ? `（二审意见：${review.reason}）` : ''}`
+            + '这次**选择权在用户**：把你要做的事原样说给他，等他明确拍板；'
+            + '他同意后用 goal_amend 把这条加进契约再重试（审批卡上也是这两个选项：加到契约 / 不许）。',
+    };
+}
+
+/**
+ * 审批卡片闸（**接线**）：确定性分类 → 二审「要不要问」→ 本闸的处置。
+ *
+ * ★ 判定顺序（**危险类先判、优先级最高**）：
+ *   ① 分类器说 danger → **直接拒**，**二审根本不调用**（这一步在调用二审之前就 return 了）；
+ *   ② 分类器说 allow → 本闸不管；
+ *   ③ 分类器说 askable → 调二审：建议询问 → 交给用户（记一条待拍板）；建议不问 → 交回既有的闸。
+ *
+ * @param {{tool?: string, args?: any, contract?: object|null, sessionId?: string}} input
+ * @param {{review?: (classification: any) => Promise<any>, logger?: any, onPending?: (item: any) => void}} deps
+ *   `review`：注入的二审（默认不给 = 不问）；`onPending`：记「待拍板」的回调。
+ * @returns {Promise<{kind: string, reason: string}|null>}
+ */
+export async function approvalCardDecision(input = {}, deps = {}) {
+    const tool = String(input?.tool ?? '').trim();
+    const args = input?.args ?? null;
+    const contract = input?.contract ?? null;
+    const sessionId = String(input?.sessionId ?? '').trim();
+    const logger = deps?.logger ?? console;
+    const classification = classifyToolCallDetail({ tool, args, contract });
+    // ★ ① 危险类：**二审根本不调用**（这一步在下面调用二审之前就 return 了）。
+    if (classification.class === CLASSIFY_DANGER) {
+        return decideApprovalCardAction({ classification });
+    }
+    // ★ ② 放行档：本闸不管（别的闸照旧处置）。
+    if (classification.class !== CLASSIFY_ASKABLE) return null;
+    // ★ ③ 越界可询问 → 二审只回答「要不要弹卡问用户」。
+    if (typeof deps?.review !== 'function') return null;
+    let review = null;
+    try {
+        review = await deps.review(classification);
+    } catch (error) {
+        logger?.warn?.(`[${name}] 越界二审失败（按「建议不问」处理）: ${error?.message ?? error}`);
+        return null;
+    }
+    const wantsAsk = String(review?.decision ?? '') === ASK_REVIEW_ASK;
+    const action = decideApprovalCardAction({ classification, review });
+    if (wantsAsk && action && sessionId !== '' && typeof deps?.onPending === 'function') {
+        try {
+            deps.onPending({
+                sessionId,
+                tool,
+                rule: classification.rule,
+                reason: classification.reason,
+                question: action.reason,
+                at: Date.now(),
+            });
+        } catch (error) {
+            logger?.warn?.(`[${name}] 记「待拍板」失败（不影响这次拒绝）: ${error?.message ?? error}`);
+        }
+    }
+    return action;
 }
 
 /**
@@ -2703,6 +2822,9 @@ export function apply(ctx, config = {}) {
     criticState.routeExtract = resolveRouteExtractConfig(criticState, plain?.card ?? {});
     service.criticConfig = criticState;
     let criticGate = createCriticGate({ rounds: criticState.rounds });
+    // ★★ t2（审批卡片）：**越界二审自己的节流闸**（与软信号二审同一把尺子，但**分开建闸** ——
+    //   两个用途各占各的窗口，免得软信号把「要不要问用户」那一问吃掉）。
+    let approvalGate = createCriticGate({ rounds: criticState.rounds });
     /**
      * 面板写二审配置（服务商 / 模型 / 思考强度 / 兜底 / 轮数）：**先落盘、再改内存**。
      *
@@ -2808,6 +2930,8 @@ export function apply(ctx, config = {}) {
         criticState = next;
         // ★ 节流闸的轮数是**建闸时**定下的 → 改了轮数要重建闸（否则新轮数不生效）。
         criticGate = createCriticGate({ rounds });
+        // ★★ t2：越界二审的节流闸也按新轮数重建（否则新轮数对它不生效）。
+        approvalGate = createCriticGate({ rounds });
         service.criticConfig = criticState;
         logger.info?.(
             `[${name}] 二审设置已更新（模型：${provider || criticState.provider}/${model}`
@@ -4940,6 +5064,61 @@ const rememberAction = (sessionId, execution) => {
         // ★★ t5：诊断读数也挂到外层引用上（同理：它定义在更内层的块里）。
         goalGateDebugRef = goalGateDebug;
 
+        // ── ★★ 审批卡片：待拍板（**选择权在用户手里**）────────────────────────
+        //
+        // ★ 这就是本插件自己的「ask 通道」，与「目标变更闸」同一条路子：
+        //   记一条待拍板 + 拒绝这次调用（fail-closed）+ 说清「选择权在用户」。
+        // ★ 为什么不用宿主的审批 ask：本机会话审批策略是 never，宿主会把它
+        //   **确定性判成 rejected**，用户根本看不到卡（见上面目标变更闸那段注释，
+        //   以及 test/goal-change-gate.test.mjs / test/downgrade-gate.test.mjs 的源码守卫）。
+        const approvalPending = new Map();
+        /** 面板读「有没有待拍板的越界」（下一单的审批卡用它）。 */
+        const readPendingApproval = (sessionId) => {
+            const id = String(sessionId ?? '').trim();
+            if (id === '') return null;
+            return approvalPending.get(id) ?? null;
+        };
+        /**
+         * 用户在审批卡上拍板（下一单的卡片按钮调它）：
+         * `'add-to-contract'`（加到契约）| `'not-allowed'`（不许）。
+         *
+         * ★ 拍板结果**写进账本**（复用账本**已有**的 `userApproved` 字段，账本结构一个字没改）：
+         *   事后能查「这次越界问过没有、用户选了哪个」。
+         */
+        const allowApprovalDecision = (sessionId, choice) => {
+            const id = String(sessionId ?? '').trim();
+            if (id === '') return { ok: false, error: 'no-session' };
+            const pending = approvalPending.get(id);
+            if (!pending) return { ok: false, error: 'no-pending' };
+            const picked = String(choice ?? '').trim();
+            if (picked !== 'add-to-contract' && picked !== 'not-allowed') {
+                return { ok: false, error: 'bad-choice' };
+            }
+            const decided = { ...pending, choice: picked, decidedAt: Date.now() };
+            approvalPending.delete(id);
+            // 留痕：用户拍板这件事进账本（不 await：闸必须同步返回 deny）。
+            void Promise.resolve()
+                .then(async () => {
+                    await ledger.append({
+                        goalId: id,
+                        revision: await ledger.currentRevision(id),
+                        at: decided.decidedAt,
+                        kind: 'deny',
+                        reason: `用户在审批卡上拍板：${picked === 'add-to-contract' ? '加到契约' : '不许'}`
+                            + `（要问的动作：${pending.tool}；${pending.rule}）`,
+                        userApproved: { at: decided.decidedAt, question: String(pending.question ?? '') },
+                    });
+                })
+                .catch((error) => {
+                    logger.debug?.(`[${name}] 审批卡拍板留痕失败: ${error?.message ?? error}`);
+                });
+            return { ok: true, choice: picked, pending: decided };
+        };
+        // 面板（下一单的审批卡）从服务上取这两条通道。
+        service.approvalPending = approvalPending;
+        service.readPendingApproval = readPendingApproval;
+        service.allowApprovalDecision = allowApprovalDecision;
+
         // ── 本会话写过的路径（tools/pre-execute） ─────────────────────────────
         //
         // ★ 只从**写文件类**工具里取路径（write / edit / …）；命令类一律不算
@@ -4978,6 +5157,75 @@ const rememberAction = (sessionId, execution) => {
                 } catch (error) {
                     // ★ 闸自己出错**按放行**（绝不锁死模型 —— 闸不得存在解不开的状态）。
                     logger.warn?.(`[${name}] 目标路由闸判定失败（按放行处理）: ${error?.message ?? error}`);
+                }
+                // ── ★★ 审批卡片闸（三层设计）────────────────────────────────────
+                //
+                // ① 确定性规则判越界（rules.js 的 classifyToolCallDetail —— 本单只调用）；
+                // ② 危险类（动密钥目录 / 删改数据 / 对外发布）→ **直接拒**，
+                //    **二审根本不调用**（调用点在下面那段 review 里 —— 危险类在那之前就 return 了）；
+                // ③ 二审只回答「要不要弹卡问用户」（critic.js 的 reviewAskDecision）——
+                //    它**没有放行权**：说「建议不问」= 交回既有的闸，不是放行。
+                //
+                // ★ 放在**路由闸之后**（有「待处理路由」时，用户那句话更优先）。
+                try {
+                    const approvalSession = sessionIdOf(execution);
+                    const approvalTool = String(execution?.name ?? execution?.tool ?? '').trim();
+                    // ★ 读契约失败**按没有契约处理**（危险类的判定不依赖契约，照样拦得住）。
+                    let approvalContract = null;
+                    try {
+                        approvalContract = approvalSession === '' ? null : await ledger.read(approvalSession);
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 读目标契约失败（按没有契约处理）: ${error?.message ?? error}`);
+                    }
+                    const approvalDecision = await approvalCardDecision(
+                        {
+                            tool: approvalTool,
+                            args: argsOfExecution(execution),
+                            contract: approvalContract,
+                            sessionId: approvalSession,
+                        },
+                        {
+                            logger,
+                            review: async (classification) => {
+                                // ★ 二审自己也有节流：同一会话、同一越界**不重复问模型**
+                                //   （问一百遍也不会有新答案 —— 与软信号二审同一把尺子，
+                                //   但**分开建闸**：两个用途各占各的窗口）。
+                                const round = sessionRounds.get(approvalSession) ?? 0;
+                                const gate = approvalGate.allow({
+                                    goalId: approvalSession === '' ? 'default' : approvalSession,
+                                    fingerprint: signalFingerprint({
+                                        rule: classification.rule,
+                                        detail: classification.reason,
+                                    }),
+                                    round,
+                                });
+                                if (!gate.allowed) {
+                                    logger.debug?.(`[${name}] 越界二审跳过（${gate.reason}）`);
+                                    return {
+                                        decision: ASK_REVIEW_NO_ASK,
+                                        reason: `跳过二审（${gate.reason}）`,
+                                        degraded: true,
+                                    };
+                                }
+                                return reviewAskDecision({
+                                    classification,
+                                    contract: approvalContract,
+                                    tool: approvalTool,
+                                    llm: serviceOf(ctx, 'llm'),
+                                    // 解析后的值盖在上面，但保留别的键（旧配置不丢东西）。
+                                    config: { ...(plain?.critic ?? {}), ...criticState },
+                                    logger,
+                                    sessionId: approvalSession,
+                                });
+                            },
+                            onPending: (item) => {
+                                approvalPending.set(item.sessionId, item);
+                            },
+                        },
+                    );
+                    if (approvalDecision) return approvalDecision;
+                } catch (error) {
+                    logger.warn?.(`[${name}] 审批卡片闸判定失败（按放行处理）: ${error?.message ?? error}`);
                 }
                 // ── ★★ t33：无契约会话的「你还没有目标」提醒（**提醒，不是闸**）────────
                 //

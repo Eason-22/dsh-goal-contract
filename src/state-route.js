@@ -39,7 +39,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { DEBT_KINDS, DEBT_SETTLE_ACTIONS, GOAL_STATES, reduceGoalState } from './ledger.js';
+import { DEBT_KINDS, DEBT_SETTLE_ACTIONS, GOAL_STATES, reduceGoalState, serviceOf } from './ledger.js';
 // ★★ t84：目标卡与新想法队列（面板只读展示，数据源就是账本里的 card / queue 条目）。
 import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
 // ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
@@ -50,6 +50,25 @@ import {
     debtSeverity,
     formatDebtAge,
 } from './debts.js';
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ t4：审批卡片的服务端接线（载荷带出「待拍板」+ 两种选择的写回）
+// ════════════════════════════════════════════════════════════════════════════
+
+/**
+ * 插件自己的服务名（**这里必须自己写一份**）。
+ *
+ * ★ 为什么不能从 index.js import 过来：index.js → state-route.js 是**单向依赖**
+ *   （反过来 import 会成环，模块加载直接炸）。所以这里写一份，并用例会断言
+ *   它与 index.js 的 `SERVICE_NAME` **逐字相同**（漂了就红）。
+ */
+export const GOAL_CONTRACT_SERVICE_NAME = 'goalContract';
+
+/** 审批卡片的两个选择（**只有两个**；没有「就放过这一次」）。 */
+export const APPROVAL_CHOICE_ALLOW = 'add-to-contract';
+export const APPROVAL_CHOICE_DENY = 'not-allowed';
+/** 面板写回用的操作名。 */
+export const APPROVAL_DECISION_OP = 'approval-allow';
 
 /**
  * 会话级「同步目标」开关的文件名（与账本、人话附注同在插件状态目录下）。
@@ -1625,7 +1644,7 @@ export function buildGoalStatus(input) {
     return { state, boardState, nativeState, at, reason, by, source: origin };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale } = {}) {
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending } = {}) {
     // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
     //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
     //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
@@ -1687,6 +1706,9 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         //     （2026-11-06 就是这样：字段「加了」，接口却一直没有，白查了三轮）。
         goalChangePending: goalChangePending ?? null,
         goalGateDebug: goalGateDebug ?? null,
+        // ★★ t4：审批卡片的「待拍板」条目（**面板按这个字段名读**）：
+        //   没有待拍板 → null（面板就不显示那张卡）。
+        approvalPending: approvalPending ?? null,
         // ★ 契约保鲜（第⑦条）：用户发过话但还没对账 → 面板亮红。
         //   判据来自账本里的自动欠账（kind=owe、source=auto、内容含「契约对账」），
         //   所以它是**纯数据推导**，不依赖内存状态（重启后仍在）。
@@ -1726,6 +1748,13 @@ export function createStateRouteHandler({
     //     用户看不到卡片 —— 所以点头这件事走插件自己的面板卡片，这两个回调就是它的出入口。
     goalChangePending = null,
     allowGoalChange = null,
+    // ★★ t4：审批卡片的两条通道（读「待拍板」条目 / 写回用户的两种选择）。
+    //   ★ 这两个回调由 registerStateRoute 从**插件自己的服务**上接过来
+    //     （服务是 t2 挂在 ctx 上的那个 goalContract 服务；这里不 import index.js —— 那是单向依赖）。
+    //   approvalPending：`(sessionId) => 待拍板条目 | null`（面板载荷的 approvalPending 字段）。
+    //   allowApprovalDecision：`(sessionId, choice) => {ok, pending, …}`（记录这次拍板）。
+    approvalPending = null,
+    allowApprovalDecision = null,
     // ★ 闸的诊断读数（只读）：真机上判断「自动续轮算不算用户发话」靠它。
     goalGateDebug = null,
     syncStore = null,
@@ -2133,6 +2162,175 @@ export function createStateRouteHandler({
                 ok: false,
                 error: 'acceptance-write-failed',
                 message: `勾选没存上：${error?.message ?? error}`,
+            }));
+        }
+        return true;
+    };
+    /**
+     * 审批卡片的写回（面板上那两个按钮：「加到契约，以后都允许」/「不许，让它换办法」）。
+     *
+     * ★ ★ 两种选择的**结果完全不同**：
+     *   - `add-to-contract`：把那**一条**路径写进契约的允许范围（账本追加一条 amend）；
+     *   - `not-allowed`：**只记录**（用户点了「不许」），契约一个字不动。
+     *
+     * ★ ★★ 写进允许范围的**只有那一条路径**：不许顺手把父目录或通配符加进去 ——
+     *   一次点击只放宽一点，这是「加到契约」这个设计的全部意义。
+     *   所以服务端**不采信客户端说放行哪条**：必须就是「这次被拦的那一条」。
+     *
+     * @param {any} req 请求。
+     * @param {any} res 响应。
+     * @param {any} probe 已解析的请求体。
+     * @returns {Promise<boolean>} 是否已处理完（true = 已回包）。
+     */
+    const handleApprovalDecision = async (req, res, probe) => {
+        const method = String(req?.method ?? 'GET').toUpperCase();
+        if (method !== 'POST') {
+            res.statusCode = 405;
+            res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            return true;
+        }
+        // ★ 同源检查（跟欠账写回、验收勾选同一条规矩）：
+        //   这条写回会**放宽契约**（把一条路径加进允许范围）—— 必须是本机面板自己发出来的。
+        if (!isSameOriginRequest(req)) {
+            logger?.debug?.('[dsh-goal-contract] 审批卡写回拒绝：非同源请求');
+            res.statusCode = 403;
+            res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            return true;
+        }
+        const sessionId = typeof probe?.sessionId === 'string' ? probe.sessionId.trim() : '';
+        if (sessionId === '') {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, error: 'session-id-required' }));
+            return true;
+        }
+        // ★ 宿主不认识这个会话 → 不许替它放宽契约（这条写回会**改**契约，比读更重）。
+        if (typeof isKnownSession === 'function') {
+            let knownSession = false;
+            try {
+                knownSession = Boolean(await isKnownSession(sessionId));
+            } catch {
+                knownSession = false;
+            }
+            if (!knownSession) {
+                res.statusCode = 403;
+                res.end(JSON.stringify({ ok: false, error: 'session-unknown' }));
+                return true;
+            }
+        }
+        const choice = typeof probe?.choice === 'string' ? probe.choice.trim() : '';
+        // ★ **只有两个选择**（没有「就放过这一次」）：认不出来的一律拒。
+        if (choice !== APPROVAL_CHOICE_ALLOW && choice !== APPROVAL_CHOICE_DENY) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, error: 'bad-choice' }));
+            return true;
+        }
+        const entry = typeof probe?.entry === 'string' ? probe.entry.trim() : '';
+        // ★ 先验「放行哪一条」，**再**记录拍板 —— 顺序反了的话，
+        //   一条写坏的 entry 会把待拍板那条吃掉，用户连重试的机会都没有。
+        let pending = null;
+        if (choice === APPROVAL_CHOICE_ALLOW) {
+            if (entry === '') {
+                res.statusCode = 400;
+                res.end(JSON.stringify({ ok: false, error: 'entry-required' }));
+                return true;
+            }
+            // ★ 不许带通配符（否则一次点击就把整个目录放开了）。
+            if (/[*?]/.test(entry)) {
+                res.statusCode = 400;
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: 'entry-has-wildcard',
+                    message: '只许放行一条具体路径，不许带通配符',
+                }));
+                return true;
+            }
+            pending = typeof approvalPending === 'function' ? (approvalPending(sessionId) ?? null) : null;
+            if (!pending) {
+                res.statusCode = 404;
+                res.end(JSON.stringify({ ok: false, error: 'no-pending' }));
+                return true;
+            }
+            // ★ 服务端**不采信客户端**说放行哪条：必须就是「这次被拦的那一条」。
+            const known = String(pending?.target ?? '').trim() === entry
+                || `${String(pending?.reason ?? '')}\n${String(pending?.target ?? '')}`.includes(entry);
+            if (!known) {
+                res.statusCode = 400;
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: 'entry-not-in-pending',
+                    message: '只能放行这次被拦的那一条',
+                }));
+                return true;
+            }
+        }
+        // ★ 记录这次拍板（t2 铺好的那条通道：写账本 + 复用已有的 userApproved 字段）。
+        let outcome = null;
+        try {
+            outcome = typeof allowApprovalDecision === 'function'
+                ? await allowApprovalDecision(sessionId, choice)
+                : { ok: false, error: 'not-ready' };
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-contract] 审批卡拍板没存上: ${error?.message ?? error}`);
+            res.statusCode = 500;
+            res.end(JSON.stringify({
+                ok: false,
+                error: 'approval-failed',
+                message: `拍板没存上：${error?.message ?? error}`,
+            }));
+            return true;
+        }
+        if (outcome?.ok !== true) {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ ok: false, error: outcome?.error ?? 'no-pending' }));
+            return true;
+        }
+        // ★ 「不许」→ 到此为止：契约一个字不动（只留了拍板记录）。
+        if (choice === APPROVAL_CHOICE_DENY) {
+            res.statusCode = 200;
+            res.end(JSON.stringify({ ok: true, choice, entry: '' }));
+            return true;
+        }
+        // ★ 「加到契约」→ 把那**一条**路径写进契约的允许范围。
+        try {
+            const current = await ledger.read(sessionId);
+            if (!current || typeof current !== 'object') {
+                res.statusCode = 400;
+                res.end(JSON.stringify({
+                    ok: false,
+                    error: 'no-contract',
+                    message: '这个会话还没有目标契约，没什么可加',
+                }));
+                return true;
+            }
+            const currentAllow = Array.isArray(current.allow) ? current.allow.map((one) => String(one)) : [];
+            if (!currentAllow.includes(entry)) {
+                const at = Date.now();
+                await ledger.append({
+                    goalId: sessionId,
+                    revision: (await ledger.currentRevision(sessionId)) + 1,
+                    at,
+                    kind: 'amend',
+                    state: 'active',
+                    from: current,
+                    // ★ 只多这一条：原来允许什么还是允许什么，只**加**这一条路径。
+                    to: { ...current, allow: [...currentAllow, entry] },
+                    reason: `用户在审批卡上点了「加到契约，以后都允许」：放行 ${entry}`,
+                    by: 'user',
+                    userApproved: {
+                        at,
+                        question: String(outcome?.pending?.question ?? pending?.question ?? ''),
+                    },
+                });
+            }
+            res.statusCode = 200;
+            res.end(JSON.stringify({ ok: true, choice, entry }));
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-contract] 「加到契约」写不进账本: ${error?.message ?? error}`);
+            res.statusCode = 500;
+            res.end(JSON.stringify({
+                ok: false,
+                error: 'approval-write-failed',
+                message: `没存上：${error?.message ?? error}`,
             }));
         }
         return true;
@@ -2564,6 +2762,12 @@ export function createStateRouteHandler({
                     res.end(JSON.stringify(outcome ?? { ok: false }));
                     return undefined;
                 }
+                // ★★ t4：审批卡片的两个选择（面板上那两个按钮）。
+                //   形状：{ op:'approval-allow', sessionId, choice:'add-to-contract'|'not-allowed', entry:'<要加进允许范围的路径>' }
+                if (probe.op === APPROVAL_DECISION_OP) {
+                    await handleApprovalDecision(req, res, probe);
+                    return undefined;
+                }
                 // ★ 验收条件的勾选/取消勾选（**append-only**：只追加，不改历史）。
                 if (probe.op === 'acceptance') {
                     await handleAcceptanceWrite(req, res, body);
@@ -2730,6 +2934,10 @@ export function createStateRouteHandler({
                 goalChangePending: typeof goalChangePending === 'function'
                     ? (goalChangePending(wanted) ?? null)
                     : null,
+                // ★★ t4：审批卡片：有没有在等我拍板的越界（面板据此显示那张「待你拍板」卡）。
+                approvalPending: typeof approvalPending === 'function'
+                    ? (approvalPending(wanted) ?? null)
+                    : null,
                 // ★ 闸的诊断读数（只读）：`spokeThisTurn` 用来在真机上判断
                 //   「自动续轮（goal round）算不算用户发话」——如果它一直是 true，
                 //   说明续轮也触发 `agent/inbox/claimed`，闸会被架空，必须改判据。
@@ -2800,6 +3008,18 @@ export function registerStateRoute(ctx, {
     // ★ 「定位」（面板点「定位」按钮 → 服务端按锚点检索当时的上下文）。
     locateDebt = null,
 } = {}) {
+    // ★★ t4：审批卡片的两条通道 —— 从**插件自己的服务**上取（t2 挂在 ctx 上的那个 goalContract 服务）。
+    //   ★ 每次请求时**现取**（不缓存快照）：那三个通道是服务挂上之后才有的，
+    //     路由注册早于它们就绪时，缓存下来的会是个半成品。
+    //   ★ 服务名这里自己写一份（index.js → state-route.js 是**单向依赖**，反过来 import 会成环）；
+    //     用例会断言它与 index.js 的 SERVICE_NAME 逐字相同（漂了就红）。
+    const resolveApprovalService = () => {
+        try {
+            return serviceOf(ctx, GOAL_CONTRACT_SERVICE_NAME);
+        } catch {
+            return null;
+        }
+    };
     const handler = createStateRouteHandler({
         ledger,
         isKnownSession,
@@ -2823,6 +3043,21 @@ export function registerStateRoute(ctx, {
         // ★★ t5：把「点头通道」这两个回调**真的传下去**（不传 = 面板那条通道是死的）。
         goalChangePending,
         allowGoalChange,
+        // ★★ t4：把审批卡片那两条通道**真的传下去**（不传 = 面板那张卡永远读不到内容、点了也没反应）。
+        approvalPending: (sessionId) => {
+            const reader = resolveApprovalService()?.readPendingApproval;
+            if (typeof reader !== 'function') return null;
+            try {
+                return reader(sessionId) ?? null;
+            } catch {
+                return null;
+            }
+        },
+        allowApprovalDecision: async (sessionId, choice) => {
+            const decide = resolveApprovalService()?.allowApprovalDecision;
+            if (typeof decide !== 'function') return { ok: false, error: 'not-ready' };
+            return decide(sessionId, choice);
+        },
         goalGateDebug,
             // ★ 轮次控制配置的写入（「设置」子页签的保存按钮走它）。
             updateStuckConfig,
