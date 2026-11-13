@@ -1320,7 +1320,7 @@ export function readGuardDecisions(stateDir) {
  * @param {any} ledger 目标账本
  * @returns {Record<string, unknown>} 插件服务
  */
-export function createGoalBoardService(config = {}, ledger = null) {
+export function createGoalContractService(config = {}, ledger = null) {
   // 守卫用的契约快照（goalId → 契约）。宿主守卫是**同步**的，而账本读是异步的
   // → 守卫查这里，异步刷新它。访问器 currentContractOf 也读它。
   const contracts = new Map();
@@ -1496,10 +1496,10 @@ export function createGoalBoardService(config = {}, ledger = null) {
  * @param {Record<string, unknown>} config 组合层下发的配置
  * @param {any} ledger 目标账本
  * @returns {Record<string, unknown>} 插件服务
- * @deprecated 用 {@link createGoalBoardService}。
+ * @deprecated 用 {@link createGoalContractService}。
  */
 export function createPlaceholderService(config = {}, ledger = null) {
-  return createGoalBoardService(config, ledger);
+  return createGoalContractService(config, ledger);
 }
 
 /**
@@ -1672,7 +1672,7 @@ export function apply(ctx, config = {}) {
     stage = 'ledger';
     const port = domainLedgerPort(ctx, { stateDir: ledgerStateDir, logger });
     const ledger = createLedger(port, { logger });
-    const service = createGoalBoardService(config, ledger);
+    const service = createGoalContractService(config, ledger);
 
     // ── ★★★ t84：自动目标卡 + 新想法队列（模型只抽取，代码做路由）────────────────
     //
@@ -5093,7 +5093,7 @@ const rememberAction = (sessionId, execution) => {
                             });
                             // ★★★ t56 看板闸（合并闸）真正生效的地方：pre-execute 里才有 execution。
                             //   只在「多会话同时活动」且本会话还没 claim 时拦一次，
-                            //   文案只给一条命令（`goal_board_claim`），照抄就能过。出错按放行。
+                            //   文案只给一条命令（`goal_contract_claim`），照抄就能过。出错按放行。
                             try {
                                 const gateTool = String(execution?.name ?? execution?.tool ?? '');
                                 const isWriteish = /^(write|edit)$/u.test(gateTool) || /_create_task$/u.test(gateTool);

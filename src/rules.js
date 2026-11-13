@@ -1182,7 +1182,7 @@ export function formatNoContractDenial(action) {
  *
  * ★ 放行清单（**这三类一律不拦**，否则模型无法自救）：
  *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts，以及两条**自救出口**
- *      goal_board_claim / goal_declare（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
+ *      goal_contract_claim / goal_declare（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
  *   ② 只读类：read / glob / grep / 各类查询 —— 拦住「先看一眼状态」只会把模型钉死在原地。
  *   ③ 协作类（*_status / *_claim_task / *_send_message 这类通用形状）与**自动轮**（agentDriven）：
  *
@@ -1195,8 +1195,8 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     'goal_history',
     'goal_debts',
     // ★★★ t64：**合并闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
-    //   用户发话后对账闸 armed，模型按提示去调 goal_board_claim，它自己先被拦。
-    'goal_board_claim',
+    //   用户发话后对账闸 armed，模型按提示去调 goal_contract_claim，它自己先被拦。
+    'goal_contract_claim',
     // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_declare。
     'goal_declare',
 ]);
@@ -1221,7 +1221,7 @@ export const ACK_GATE_READONLY_TOOLS = Object.freeze([
 //   绝不把某家插件的全名写进源码。
 
 /** ★★ t55：合并闸的工具名（一次调用完成「对账 + 查看板 + 登记占用」）。 */
-export const BOARD_CLAIM_TOOL_NAME = 'goal_board_claim';
+export const CONTRACT_CLAIM_TOOL_NAME = 'goal_contract_claim';
 
 /** ★★ t55：看板闸只在「多会话同时活动」时启用（单会话必须完全无感）。 */
 export const BOARD_GATE_MIN_ACTIVE_SESSIONS = 2;
@@ -1249,7 +1249,7 @@ export function boardGateNextStep({ tool = '' } = {}) {
     return [
         `先看一眼占用看板，再动手：${what}会改共享文件，而现在有别的会话也在干活。`,
         '照抄这一句就够（一条命令同时完成对账 + 看板 + 登记占用）：',
-        `  ${BOARD_CLAIM_TOOL_NAME}({ repo: "<仓库绝对路径>", scope: ["<你要动的文件或目录>"] })`,
+        `  ${CONTRACT_CLAIM_TOOL_NAME}({ repo: "<仓库绝对路径>", scope: ["<你要动的文件或目录>"] })`,
         '调用成功后，本轮剩下的写 / 派活都不会再被拦。',
     ].join('\n');
 }
@@ -2345,7 +2345,7 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     'goal_complete',
     'goal_owe',
     'goal_settle',
-    'goal_board_claim',
+    'goal_contract_claim',
     'goal_round',
 ]);
 

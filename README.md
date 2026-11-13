@@ -38,7 +38,7 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 | 组合层声明 | `cordis.patch.yml` | `- insert: [{ id: dsh-goal-contract, name: dsh-goal-contract, config: {} }]`（解析键必须与包名一致） |
 | 展示资源 | `locale/en.json`、`locale/zh.json`、`icon.svg` | `meta.title` / `meta.description` 双语；图标是原创的圆环 + 靶心（不引外部资源） |
 | 插件入口 | `src/index.js` | `export const name` + `export function apply(ctx, config)`；挂载时建账本 → 注册目标工具 → 接漂移守卫 → 接 LLM 二审 → 注册只读状态路由 → `ctx.provide('goalContract', …)` 注册服务 |
-| 插件服务 | `src/index.js` | `createGoalBoardService()`：带账本、工具清单、当前会话 id、软信号清单、二审结论清单 |
+| 插件服务 | `src/index.js` | `createGoalContractService()`：带账本、工具清单、当前会话 id、软信号清单、二审结论清单 |
 | 目标契约存储 | `src/ledger.js` | 四段契约 `objective/allow/deny/acceptance` + 规整/差异/空契约判定（纯函数）；**验收是两层**（验收条目 + 其下里程碑），旧账本的字符串验收**只读兼容、不迁移**（见下「验收条目 + 里程碑」） |
 | append-only 变更台账 | `src/ledger.js` | 条目 `{revision, at, kind:'declare'|'amend'|'ack', from, to, reason, by}`；只追加、记录冻结；端口：内存端口（测试）+ 生产端口（宿主 storage-domain，拿不到就退化成 stateDir 下的 JSON 文件并 **warn**） |
 | 目标工具 | `src/tools.js` | `goal_declare` / `goal_amend`（**reason 必填且 ≥ 8 字**，不合格不写账本）/ `goal_ack` / `goal_history`；宿主契约：output 一律 `{schema, render}` |

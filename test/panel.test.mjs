@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DOCK_ROW_CLASS,
   DEFAULT_LEDGER_FILTER,
-  GOAL_BOARD_CSS,
+  GOAL_CONTRACT_CSS,
   GOAL_STATUS_BADGES,
   GOAL_TAB_ID,
   GOAL_TAB_LABEL,
@@ -65,7 +65,7 @@ import {
   createRoundSection,
   ledgerTableColumns,
   modelOptionsOf,
-  registerGoalBoard,
+  registerGoalContract,
   resolveSessionId,
   resolveSuggestion,
   sortLedgerRowsNewestFirst,
@@ -165,7 +165,7 @@ test('注册 conversation.view：name / id / order / label', () => {
     },
     locale: { register: () => {}, bind: () => () => '目标' },
   }, ['slots', 'locale']);
-  const registered = registerGoalBoard(ctx, { createElement: () => null });
+  const registered = registerGoalContract(ctx, { createElement: () => null });
   assert.equal(registered, true);
   // ★ 两处注册：页签 + 输入框横幅。
   //   （左侧栏那条「欠账清单」入口**已删**：欠账清单收进「目标追踪」页签的子页签。）
@@ -203,7 +203,7 @@ test('★ 回归：左侧栏「欠账清单」入口**已删**（欠账清单进
     },
     locale: { register: () => {}, bind: () => () => '目标' },
   }, ['slots', 'locale']);
-  assert.equal(registerGoalBoard(ctx, { createElement: () => null }), true);
+  assert.equal(registerGoalContract(ctx, { createElement: () => null }), true);
 
   // ① 左侧栏那两处**都不许**再注入。
   assert.ok(!injections.includes('sidebar.panellist'), '不许再注入 sidebar.panellist（左栏图标已删）');
@@ -228,7 +228,7 @@ test('★ 回归：没声明 locale 的 ctx 上注册也不许抛（只能用 ct
     },
     locale: { register: () => {}, bind: () => () => '目标' },
   }, ['slots']); // ← 故意不声明 locale
-  const registered = registerGoalBoard(ctx, { createElement: () => null });
+  const registered = registerGoalContract(ctx, { createElement: () => null });
   assert.equal(registered, true);
   assert.equal(registrations.length, 2, '页签 + 横幅，两处注册（左侧栏欠账入口已删）');
   assert.equal(registrations[0].label(), '目标', '拿不到 locale 时用兜底文案');
@@ -328,7 +328,7 @@ test('构建产物：已落盘、非空、且与当前源码同步', () => {
   assert.ok(artifact.length > 0, '客户端产物必须先构建出来（npm run build:client）');
   assert.match(artifact, /window\.__ModuleLoader__\.load\(/);
   assert.match(artifact, /id: 'dsh-goal-contract'/);
-  assert.match(artifact, /registerGoalBoard\(ctx, React\)/);
+  assert.match(artifact, /registerGoalContract\(ctx, React\)/);
 
   // ★ 模块导出的形状照官方模板：`{ inject, apply }` —— 模板**不导出 name**，
   //   插件身份由 `window.__ModuleLoader__.load({ id: '<包名>' })` 的 id 决定。
@@ -1115,12 +1115,12 @@ test('★ 同步按钮：读数失败时 tooltip 带上原因（不只有一句�
 //   宿主把输入框那张卡的宽度**以 CSS 变量**暴露出来了 → 照抄参考实现即可。
 
 test('★ 对齐：样式表逐字含宿主的三个变量 + 两处 calc + margin: 0 auto（照抄参考实现）', () => {
-  assert.ok(GOAL_BOARD_CSS.includes('--dsh-composer-card-max-width'), '用了宿主的卡片最大宽度变量');
-  assert.ok(GOAL_BOARD_CSS.includes('--dsh-composer-side-clearance'), '用了宿主的两侧留白变量');
-  assert.ok(GOAL_BOARD_CSS.includes('--dsh-composer-dock-inset'), '用了宿主的 dock 内边距变量');
-  assert.equal((GOAL_BOARD_CSS.match(/calc\(/g) || []).length, 2, '两处 calc（宽度 + 上限）');
-  assert.ok(GOAL_BOARD_CSS.includes('margin: 0 auto'), '水平居中（margin: 0 auto）');
-  assert.ok(GOAL_BOARD_CSS.includes(`.${DOCK_ROW_CLASS}`), '行容器用的就是这条类');
+  assert.ok(GOAL_CONTRACT_CSS.includes('--dsh-composer-card-max-width'), '用了宿主的卡片最大宽度变量');
+  assert.ok(GOAL_CONTRACT_CSS.includes('--dsh-composer-side-clearance'), '用了宿主的两侧留白变量');
+  assert.ok(GOAL_CONTRACT_CSS.includes('--dsh-composer-dock-inset'), '用了宿主的 dock 内边距变量');
+  assert.equal((GOAL_CONTRACT_CSS.match(/calc\(/g) || []).length, 2, '两处 calc（宽度 + 上限）');
+  assert.ok(GOAL_CONTRACT_CSS.includes('margin: 0 auto'), '水平居中（margin: 0 auto）');
+  assert.ok(GOAL_CONTRACT_CSS.includes(`.${DOCK_ROW_CLASS}`), '行容器用的就是这条类');
 });
 
 test('★ 对齐：源码里搜不到 JS 量布局的代码（测量时代的产物全删了）', () => {

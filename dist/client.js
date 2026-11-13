@@ -1,4 +1,4 @@
-/* source-sha256: 5b7385b7b5daf6fe */
+/* source-sha256: 32bbbbf2aeebdb5d */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -332,7 +332,7 @@ window.__ModuleLoader__.load({
     //      本文件**不许**出现任何硬编码颜色（十六进制 / rgb / hsl 一律不许）。
     //   ② **字号只用阶梯里的那几档**：11 / 12 / 13 / 14（行高 16 / 18 / 20 / 22）。
     //   ③ **能写进 inline style 的就写 inline style**；只有 `:hover` 与 `:focus-visible`
-    //      这类**必须靠选择器**的规则才进注入的样式表（见 GOAL_BOARD_CSS）。
+    //      这类**必须靠选择器**的规则才进注入的样式表（见 GOAL_CONTRACT_CSS）。
 
     /**
      * 变更台账的**表格列宽**（真表格：时间 / 修订 / 为什么改 / 改成什么）。
@@ -381,7 +381,7 @@ window.__ModuleLoader__.load({
     /**
      * 页签样式表里那条 `<style>` 的标记（重复注入只留一份）。
      */
-    const GOAL_BOARD_CSS_MARKER = 'dsh-goal-contract/panel.css';
+    const GOAL_CONTRACT_CSS_MARKER = 'dsh-goal-contract/panel.css';
 
     /**
      * 页签样式表（只有**选择器**才写得下的那几条规则）。
@@ -403,7 +403,7 @@ window.__ModuleLoader__.load({
      *     诊断里的「行」却还是上一帧的 708px，按钮因此比输入框左边缘内缩 120px）。
      *   ★ 三个变量、两个 `calc(...)`、`margin: 0 auto` **逐字照抄**参考实现，不许改写。
      */
-    const GOAL_BOARD_CSS = `
+    const GOAL_CONTRACT_CSS = `
     .gb-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
     .gb-focus:focus-visible,.gb-summary:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
     .gb-dock-row {
@@ -426,20 +426,20 @@ window.__ModuleLoader__.load({
      *
      * @returns {boolean} 注入成功（或已存在）返回 true；没有 DOM（Node 测试环境）返回 false。
      */
-    function ensureGoalBoardStyles() {
+    function ensureGoalContractStyles() {
         try {
             if (typeof document === 'undefined' || !document || typeof document.createElement !== 'function') return false;
             const head = document.head
                 || (typeof document.getElementsByTagName === 'function' ? document.getElementsByTagName('head')[0] : null);
             if (!head || typeof head.appendChild !== 'function') return false;
             if (typeof document.querySelector === 'function'
-                && document.querySelector(`style[data-plugin-css="${GOAL_BOARD_CSS_MARKER}"]`)) {
+                && document.querySelector(`style[data-plugin-css="${GOAL_CONTRACT_CSS_MARKER}"]`)) {
                 return true;
             }
             const style = document.createElement('style');
             style.setAttribute('data-plugin', 'dsh-goal-contract');
-            style.setAttribute('data-plugin-css', GOAL_BOARD_CSS_MARKER);
-            style.textContent = GOAL_BOARD_CSS;
+            style.setAttribute('data-plugin-css', GOAL_CONTRACT_CSS_MARKER);
+            style.textContent = GOAL_CONTRACT_CSS;
             head.appendChild(style);
             return true;
         } catch {
@@ -1572,7 +1572,7 @@ window.__ModuleLoader__.load({
     let clientContext = null;
 
     /**
-     * 记下客户端上下文（registerGoalBoard 时调用；**不碰服务本身**）。
+     * 记下客户端上下文（registerGoalContract 时调用；**不碰服务本身**）。
      *
      * @param {any} ctx 客户端上下文。
      */
@@ -2900,14 +2900,14 @@ window.__ModuleLoader__.load({
     //   的那段 CSS：width / max-width 两个 calc(...) + margin: 0 auto，
     //   那一行就与输入框卡片**同宽居中** → **按钮左边缘 = 输入框左边缘**，
     //   与祖先层级、面板开合、窗口宽度都**无关**。
-    //   ★ 规则写在注入的样式表里（`GOAL_BOARD_CSS` 的 `.gb-dock-row`）；
+    //   ★ 规则写在注入的样式表里（`GOAL_CONTRACT_CSS` 的 `.gb-dock-row`）；
     //     插件里**不再有任何读元素尺寸 / 监听尺寸变化的代码**（测量时代的产物全删了）。
     //
     // ★ 全程**静态布局**：不 portal、不做固定/绝对定位。
     //   ⚠ 这里的措辞刻意不写出「定位方式 + fixed/absolute」那种字面量组合 —— 注释会进产物，
     //     产物级用例按字面量断言「产物里不许出现固定/绝对定位」，注释写一样就自己撞自己。
 
-    /** 同步按钮那一行的类名（对齐规则在注入的样式表里，见 GOAL_BOARD_CSS）。 */
+    /** 同步按钮那一行的类名（对齐规则在注入的样式表里，见 GOAL_CONTRACT_CSS）。 */
     const DOCK_ROW_CLASS = 'gb-dock-row';
     /**
      * 画「同步目标」按钮的三态图标（**内联 SVG**，纯 React 元素）。
@@ -2986,13 +2986,13 @@ window.__ModuleLoader__.load({
         const h = React.createElement;
         const { useEffect, useState } = React;
         // ★ 样式表（焦点描边、dock 行对齐等）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
-        ensureGoalBoardStyles();
+        ensureGoalContractStyles();
 
         /**
          * 行容器的**底子**：一列、靠左；不加整宽背景/边框。
          *
          * ★ **宽度与居中不在内联 style 里** —— 走注入样式表里的 `.gb-dock-row`
-         *   （宿主给的 CSS 变量算宽度，见 GOAL_BOARD_CSS）：内联 style 会盖掉类名，
+         *   （宿主给的 CSS 变量算宽度，见 GOAL_CONTRACT_CSS）：内联 style 会盖掉类名，
          *   所以这里**不许**再写 width / max-width / margin。
          * ★ 右边距 / 上边距沿用旧值（8px / 2px），行高不受影响。
          */
@@ -5694,7 +5694,7 @@ window.__ModuleLoader__.load({
         const h = React.createElement;
         const { useEffect, useState } = React;
         // ★ 样式表（行 hover / 焦点描边）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
-        ensureGoalBoardStyles();
+        ensureGoalContractStyles();
         // ★ 欠账清单卡片（**独立组件**：它自己的钩子自己挂，主面板不多挂一个）。
         const DebtCardSection = createDebtCardSection(React);
         // ★ 子页签容器（**独立组件**：切页签的状态挂在自己身上，主面板不多挂一个）。
@@ -7479,7 +7479,7 @@ window.__ModuleLoader__.load({
      * @param {any} React
      * @returns {(props: any) => any} 横幅组件
      */
-    function registerGoalBoard(ctx, React) {
+    function registerGoalContract(ctx, React) {
         const slots = ctx?.slots;
         if (!slots || typeof slots.inject !== 'function' || typeof slots.register !== 'function') {
             return false;
@@ -7552,7 +7552,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        registerGoalBoard(ctx, React);
+        registerGoalContract(ctx, React);
       },
     };
   },

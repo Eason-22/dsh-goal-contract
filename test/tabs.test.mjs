@@ -17,7 +17,7 @@ import {
   createDebtCardSection,
   createGoalTabs,
   postDebtWrite,
-  registerGoalBoard,
+  registerGoalContract,
 } from '../src/client.js';
 
 // ── 假 React（状态能改：setState 之后重新渲染，模拟真实交互） ────────────────
@@ -101,7 +101,7 @@ test('★ 顶层只有一个页签、左侧栏没有欠账入口（欠账清单�
       register: (options, component) => { registrations.push({ options, component }); return () => {}; },
     },
   };
-  assert.equal(registerGoalBoard(ctx, { createElement: () => null }), true);
+  assert.equal(registerGoalContract(ctx, { createElement: () => null }), true);
   assert.ok(injections.includes('conversation.view'), '页签照旧注册');
   assert.ok(injections.includes('conversation.input.dock'), '同步按钮照旧注册');
   assert.ok(!injections.includes('sidebar.panellist'), '左侧栏不再有图标条目');

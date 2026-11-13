@@ -18,7 +18,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as plugin from '../src/index.js';
-import { apply, name, PLUGIN_VERSION, SERVICE_NAME, createGoalBoardService } from '../src/index.js';
+import { apply, name, PLUGIN_VERSION, SERVICE_NAME, createGoalContractService } from '../src/index.js';
 // ★ 工具清单从常量派生：手写数字会在加工具时漂（2026-11-06 加 goal_accept 就漂了一次）。
 import { GOAL_TOOL_NAMES } from '../src/tools.js';
 // ★★★ t67：复用既有导出（不是新造）—— 模拟「用户本人这一轮发过话」，
@@ -75,9 +75,9 @@ test('apply 在没有 provide / 没有 logger 的上下文下也不抛错', asyn
   });
 });
 
-test('createGoalBoardService 是纯函数，不共享可变状态', () => {
-  const a = createGoalBoardService({ x: 1 });
-  const b = createGoalBoardService({ x: 2 });
+test('createGoalContractService 是纯函数，不共享可变状态', () => {
+  const a = createGoalContractService({ x: 1 });
+  const b = createGoalContractService({ x: 2 });
   a.implemented.push('tampered');
   assert.deepEqual(b.implemented, ['contract-ledger', 'goal-tools', 'drift-rules', 'goal-tab', 'llm-critic', 'debt-ledger'], '两次调用不应共享同一个数组');
   assert.deepEqual(a.config, { x: 1 });

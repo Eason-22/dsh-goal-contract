@@ -96,9 +96,9 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
   assert.deepEqual(
     [...ACK_GATE_PASS_TOOLS].sort(),
     // ★★★ t64：删掉幽灵 `goal_get`（tools.js 从未注册过它），补上**合并闸的出口**
-    //   `goal_board_claim` 与无契约闸的出口 `goal_declare` —— 否则「照抄这一句就够」是假的：
-    //   模型按提示去调 goal_board_claim，它自己先被对账闸拦。
-    ['goal_ack', 'goal_amend', 'goal_board_claim', 'goal_debts', 'goal_declare', 'goal_history'],
+    //   `goal_contract_claim` 与无契约闸的出口 `goal_declare` —— 否则「照抄这一句就够」是假的：
+    //   模型按提示去调 goal_contract_claim，它自己先被对账闸拦。
+    ['goal_ack', 'goal_amend', 'goal_contract_claim', 'goal_debts', 'goal_declare', 'goal_history'],
     '★ 对账类名单：既有对账动作，也含两条**自救出口**（claim / declare）',
   );
   // ★★★ t64：白名单里**每一个**工具都必须在真实工具注册表里存在（防幽灵工具再混进来）。

@@ -1,7 +1,7 @@
 /**
  * ★★★ t57：**所有工具的 render 契约守卫**。
  *
- * 为什么要有这条：`goal_board_claim` 的 render 曾经写成
+ * 为什么要有这条：`goal_contract_claim` 的 render 曾经写成
  *   `render: (value) => '已对账…'`
  * ——一个形参（收到的是 args，不是 value）+ 返回**字符串**。宿主把它当内容数组、
  * 调 `content.some(...)`，真机直接抛 **`content.some is not a function`**。
@@ -86,8 +86,8 @@ test('★★★ t57 所有工具的 render 必须是内容数组（不许返回�
 });
 
 test('★★ t57 守卫确实能判出「返回字符串」这种写法（负向自检）', () => {
-    // 造一个和当初 `goal_board_claim` 一样写错的 render，确认这套断言判得出来。
-    const broken = { name: 'goal_board_claim', output: { render: (value) => `已对账：${value}` } };
+    // 造一个和当初 `goal_contract_claim` 一样写错的 render，确认这套断言判得出来。
+    const broken = { name: 'goal_contract_claim', output: { render: (value) => `已对账：${value}` } };
     const content = broken.output.render({ repo: 'r', scope: [] }, { ok: true });
     assert.equal(typeof content, 'string', '（负向样例：这里确实是字符串）');
     assert.equal(Array.isArray(content), false, '★ 字符串不是内容数组 —— 守卫要在这里判红');

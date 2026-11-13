@@ -132,7 +132,7 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_settle',
     'goal_debts',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
-    'goal_board_claim',
+    'goal_contract_claim',
     // ★★★ t72：一轮一条结构化记录（intent + outcome，供后续按**声明的意图**判定卡住）。
     'goal_round',
     // ★★ 目标路由闸：挂不上任何验收条的**用户发言**，模型必须三选一
@@ -250,7 +250,7 @@ export function resetBoardClaims() {
 }
 
 /**
- * ★★ t56：`goal_board_claim` 的输出契约。
+ * ★★ t56：`goal_contract_claim` 的输出契约。
  *
  * ★ 本仓踩过「输出 schema 漂移把整个工具打废」的坑：这里逐字段声明，且
  *   `additionalProperties: true`（返回值可能比声明多，宿主校验只认声明的键）。
@@ -4179,7 +4179,7 @@ downgradeApproved = null,
         {
             // ★★ t56：合并闸 —— 一次调用同时完成「对账 + 查看板 + 登记占用」。
             //   用户拍板：不要再让人先 goal_ack 再记看板两件事。
-            name: 'goal_board_claim',
+            name: 'goal_contract_claim',
             description: '开工/派活前调用一次，一次完成三件事：①记一次对账（本轮不再被对账闸拦）；'
                 + '②返回当前占用看板（谁在改哪些文件）；③把「本会话要动的 repo + scope」登记进看板，'
                 + '干完由任务终结/会话结束自动清掉，不用手工清。',
@@ -4226,12 +4226,12 @@ downgradeApproved = null,
                         kind: 'ack-gate-acked',
                         at: now(),
                         goalId: sessionId,
-                        from: 'goal_board_claim',
-                        reason: String(input?.note ?? '已对账（goal_board_claim）'),
+                        from: 'goal_contract_claim',
+                        reason: String(input?.note ?? '已对账（goal_contract_claim）'),
                     });
                     acked = true;
                 } catch (error) {
-                    logger.warn?.(`[dsh-goal-contract] goal_board_claim 对账留痕失败: ${error?.message ?? error}`);
+                    logger.warn?.(`[dsh-goal-contract] goal_contract_claim 对账留痕失败: ${error?.message ?? error}`);
                 }
                 // ③ 登记占用（闸与看板都读这一份）。
                 const claimed = sessionId === ''
