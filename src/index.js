@@ -167,6 +167,9 @@ contractDowngradeReasons,
     isHumanTurnMessages,
     isRouteBlockingTool,
     routeGatePrompt,
+    // ★★ t1（常驻拦原生 update_goal 改目标）：判据与文案都在 rules.js（这里是**接线**）。
+    nativeGoalRewritesObjective,
+    nativeGoalObjectiveDenyText,
     noGoalReminderText,
     ROUTE_PENDING_TTL_MS,
     // ★★ R4：闸与出口**共用**这一个会话 id 取法（两处各取各的 = 宿主形状一变就成了
@@ -2069,6 +2072,28 @@ export function apply(ctx, config = {}) {
         // ★★ R4 **安全阀**：取不到会话 id → **降级放行**（照 RULE_NO_CONTRACT_DEGRADED 的思路：
         //   拿不准时放行，绝不把模型锁死）。
         if (sessionId === '') return null;
+        // ── ★★ t1（常驻判定）：原生 `update_goal` 改目标 —— **不依赖路由闸是否 arm** ──
+        //
+        // ★ 为什么要常驻（真机事故，不是猜）：用户拍板「目标插件替换掉 DSH 原生目标工具，
+        //   原生只保留展示与推动」；但这条判定以前只挂在「路由闸已 arm」那条路上
+        //   —— 下面 `if (!route) return null` 之前没有它 → **平时一路放行**。
+        //   真机证据：有个会话把 DSH 原生目标改到第 5 版，而插件账本里那个会话的
+        //   契约类条目 = 0（真假两个账本都查过）—— 原生目标被改了，契约账本里一条都没有。
+        // ★ 口径：**只改 status 放行**（原生目标工具要负责「展示与推动」），
+        //   **带 objective 一律拒绝**（那是在绕过目标契约偷改目标）。
+        //   判据复用 nativeGoalRewritesObjective（**不另写一套**）。
+        if (tool === 'update_goal' && nativeGoalRewritesObjective(argsOfExecution(execution))) {
+            // ★ 有没有契约 → 决定文案指向 goal_amend（有契约）还是 goal_declare（无契约）。
+            let hasContract = false;
+            try {
+                hasContract = Boolean(await ledger.read(sessionId));
+            } catch (error) {
+                // ★ 读契约失败**不等于**放行：这条判定是常驻的（拦住改目标这件事本身），
+                //   只是「指向哪个工具」退回到「还没有契约」这一档。
+                logger.debug?.(`[${name}] 读目标契约失败（按「无契约」处理，仍拒绝改目标）: ${error?.message ?? error}`);
+            }
+            return { kind: 'deny', reason: nativeGoalObjectiveDenyText(hasContract) };
+        }
         const route = pendingRoutes.get(sessionId);
         if (!route) return null;
         // ★ 有效期到了 → 自动按 queue 处理并放行（绝不把会话锁死）。

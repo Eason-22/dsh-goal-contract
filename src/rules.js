@@ -2643,6 +2643,37 @@ export function nativeGoalRewritesObjective(args) {
 }
 
 /**
+ * 常驻拦「原生 `update_goal` 改目标」的**拒绝文案**（2026-11-13 t1）。
+ *
+ * ★ 用户拍板的口径：「目标插件要替换掉 DSH 原生目标工具，原生只保留**展示与推动**」。
+ *   既然原生目标工具不再负责「目标本身」，模型拿它改目标就是在绕过目标契约。
+ * ★ 病根（真机事故）：以前这条判定只挂在「路由闸已 arm」那条路上 ——
+ *   平时（没有待处理路由）一路放行。真机上有个会话把 DSH 原生目标改到第 5 版，
+ *   而插件账本里那个会话的契约类条目 = 0（真假两个账本都查过）——
+ *   **原生目标被改了，目标契约账本里一条都没有**。
+ * ★ 两句文案的**唯一区别**是「该指向哪个工具」：
+ *   有契约 → `goal_amend`（修订本会话的目标契约）；没有契约 → `goal_declare`（先声明目标）。
+ */
+export const NATIVE_GOAL_AMEND_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
+    + '这次调用带了 objective，等于绕过目标契约偷偷改目标。'
+    + '请改用 goal_amend（修订本会话的目标契约）。';
+
+/** 同上，但这个会话**还没有目标契约** —— 出口是 `goal_declare`（先声明目标）。 */
+export const NATIVE_GOAL_DECLARE_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
+    + '这次调用带了 objective，等于绕过目标契约偷偷改目标。'
+    + '本会话还没有目标契约，请改用 goal_declare（声明这次要交付什么）。';
+
+/**
+ * 这次拒绝该指向哪个工具？
+ *
+ * @param {boolean} hasContract 这个会话有没有目标契约。
+ * @returns {string} 中文拒绝文案（**成句**，说清为什么，不许只给工具名）。
+ */
+export function nativeGoalObjectiveDenyText(hasContract) {
+    return hasContract ? NATIVE_GOAL_AMEND_DENY_TEXT : NATIVE_GOAL_DECLARE_DENY_TEXT;
+}
+
+/**
  * 这个工具是不是「**用户明确要求的派活**」（建团队 / 建任务 / 加成员）？
  *
  * ★★★ 2026-11-12 真机事故（用户原话：「正常的工作被路由闸拦截了也是 bug 吧？」）：

@@ -1443,6 +1443,76 @@ test('★★ O2：原生 update_goal 只改状态 → 放行（不是改目标�
     }
 });
 
+// ── t1：常驻拦原生 update_goal 改目标（**不依赖路由闸是否 arm**）────────────
+//
+// ★ 病根（用户口径 + 真机证据）：以前「拦原生 update_goal 改目标」只挂在
+//   「路由闸已 arm」那条路上（routeGateDecision 里 `if (!route) return null`
+//   之前没有这道判定）→ **平时一路放行**。
+//   真机：有个会话把 DSH 原生目标改到第 5 版，而插件账本里那个会话的
+//   契约类条目 = 0（真假两个账本都查过）。
+// ★ 所以下面三组用例**故意不调 route2Speak**（= 没有待处理路由 = 闸没 arm）：
+//   拦得住才算「常驻」，否则就还是原来那条老路。
+
+test('★★ t1 常驻拦：有契约的会话调 update_goal 带 objective → 被拒，文案点名 goal_amend', async () => {
+    const ctx = await route2Boot();
+    try {
+        // ★ 关键：**不调 route2Speak** —— 没有待处理路由（闸没 arm），以前这条路径直接放行。
+        const denied = await route2Call(ctx.handlers, 'update_goal', {
+            goal_id: 'g-1',
+            revision: 2,
+            objective: '偷偷换掉的目标',
+        });
+        assert.ok(denied, '★ 带 objective 的 update_goal 必须被拦（闸没 arm 也要拦）');
+        assert.equal(denied.kind, 'deny');
+        assert.match(denied.reason, /goal_amend/, '★ 有契约 → 文案点名 goal_amend');
+        assert.match(
+            denied.reason,
+            /原生目标工具只负责展示与推动/,
+            '★ 拒绝原因要成句中文（说清「为什么」，不许只给工具名）',
+        );
+        // ★ 目标一个字都不许被原生工具改掉（原生目标只负责展示与推动）。
+        const contract = await ctx.service.ledger.read(SESSION_R2);
+        assert.equal(contract.objective, '原始目标', '★ 原生 update_goal 不许改目标契约');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+test('★★ t1 常驻拦：没有任何契约的会话调 update_goal 带 objective → 同样被拒，文案点名 goal_declare', async () => {
+    const ctx = await route2Boot({ contract: false });
+    try {
+        const denied = await route2Call(ctx.handlers, 'update_goal', {
+            goal_id: 'g-1',
+            revision: 2,
+            objective: '偷偷换掉的目标',
+        });
+        assert.ok(denied, '★ 没有契约也要拦（原生目标工具只负责展示与推动）');
+        assert.equal(denied.kind, 'deny');
+        assert.match(denied.reason, /goal_declare/, '★ 没有契约 → 文案点名 goal_declare');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+test('★★ t1 常驻拦：只改 status（不带 objective）仍放行；goal_route 与只读工具不被误伤', async () => {
+    const ctx = await route2Boot();
+    try {
+        const allowed = await route2Call(ctx.handlers, 'update_goal', {
+            goal_id: 'g-1',
+            revision: 2,
+            status: 'complete',
+        });
+        assert.equal(allowed, undefined, '★ 只改 status（不改目标）必须放行');
+        // ★ 其它工具零影响：出口与只读工具一个都不许被这次改动误伤。
+        for (const name of ['goal_route', 'read', 'grep', 'goal_history']) {
+            const ok = await route2Call(ctx.handlers, name, { file_path: join(ctx.dir, 'x.txt') });
+            assert.equal(ok, undefined, `★ ${name} 不该被这次改动误伤`);
+        }
+    } finally {
+        ctx.cleanup();
+    }
+});
+
 // ── 纯函数：触发判定 ────────────────────────────────────────────────────
 
 test('★★ decideRouteTrigger：早退路径下都判「要拦」（该亮时不能不亮）', () => {
