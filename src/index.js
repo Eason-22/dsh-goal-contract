@@ -1763,6 +1763,41 @@ export function sessionWorkspaceOf(exec = {}, {
     }
 }
 
+/**
+ * ★★ 首句引导：没有目标契约时，**第一句话**就把「建一个目标对你有好处」摆出来。
+ *
+ * ★ 为什么要有（用户报障 + 真机数据）：934 个会话里只有 112 个有契约（12%）。
+ *   根因不是模型不愿意建 —— 是**从来没人告诉它该建**：
+ *   它只有在想改目标时才会被拦，而它一开始不动目标，插件就没有任何理由提示它。
+ *   于是会话跑完一天，账本上还是一条目标都没有（做到哪一步没人知道）。
+ *
+ * ★ 文案**本身就是验收项**（用户原话：「你的引导要写得好一点，别 AI 看了都不愿意做」），
+ *   口径四条：
+ *   ① 只讲**收益**（超范围时先问你 / 不会直接拒你 / 面板上看得见），不讲后果；
+ *   ② **不许**出现威胁句式（「必须」「否则拒绝」「不建就……」）——
+ *      那种写法只会让模型敷衍地建一个空目标应付，比不建更糟；
+ *   ③ ≤ 3 行：长了没人读；
+ *   ④ 明确「不建也不拦你，照常干活」—— 让它敢跳过，而不是怕被卡住。
+ *
+ * ★ 与 t33 的「你还没有目标」提醒是**两件事**，不重复：
+ *   t33 = 已经动手了还是没目标（事后提醒，六行，带工具调用示例）；
+ *   本条 = 第一句话就把好处说清楚（事前引导，三行，不给示例）。
+ *
+ * @param {any} [contract] 当前契约（读账本的结果）。
+ * @returns {string} 要注入的引导文本；**已有契约时返回空串**（一个字都不注入）。
+ */
+export function firstGoalGuideText(contract) {
+    // ★ 已经有契约 → 一个字都不注入：每轮念一遍会变成背景噪音，
+    //   模型对重复的流程提示会形成免疫力，效果反而更差。
+    // ★ 判「有没有契约」复用账本那把尺子（contractIsEmpty），**不另造一套口径**。
+    if (!contractIsEmpty(contract)) return '';
+    return [
+        '【建目标有好处】',
+        '这个会话现在没有目标：建一个对你有好处 —— 你要动的东西一旦超出范围，系统会先问你、不会直接拒你；用户也能在面板上看见你做到哪一步。',
+        '想建就用 goal_declare 说清「这次要交付什么」和「做完怎么算好了」，一句话的事；不建也不拦你，照常干活。',
+    ].join('\n');
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -1821,6 +1856,10 @@ export function apply(ctx, config = {}) {
     // ★★ t33：无契约会话**动过手**的标记（sessionId → true）。
     //   由 tools/pre-execute 置位（只读命令不置位），由 pre-step 消费（注入一次提醒）。
     const noGoalWork = new Map();
+    // ★★ 首句引导：**已经提醒过**的会话（sessionId → true）。
+    //   语义与 noGoalWork 同款（进程内会话态，不落盘）：同一会话只说一次，
+    //   说第二遍就是噪音 —— 模型对重复的流程提示会形成免疫力，效果反而更差。
+    const firstGuideSessions = new Map();
     // ★★ R3：**已经处理过**的那些话（会话 → 它们的 key 集合）。
     //   为什么要有：轮末触发会对**同一句**再 arm 一次 → 下一轮结算时留下一条
     //   「模型没有处理这句话」的兜底记录 —— 而模型**明明处理过了**。
@@ -4382,7 +4421,8 @@ const rememberAction = (sessionId, execution) => {
         try {
             ctx.on('agent/pre-step', async (payload, next) => {
                 // ★ next() 只调用一次（调用两次 = 宿主这一步跑两遍）。
-                const decision = typeof next === 'function' ? await next() : undefined;
+                // ★ 用 let：首句引导要往 decision.messages 里追加一条（下面会重新赋值）。
+                let decision = typeof next === 'function' ? await next() : undefined;
                 try {
                     const sessionId = sessionIdOf(payload);
                     if (sessionId === '') return decision;
@@ -4539,6 +4579,54 @@ const rememberAction = (sessionId, execution) => {
                         }
                     } catch (error) {
                         logger.warn?.(`[${name}] 承诺自动取证失败（本轮继续）：${error?.message ?? error}`);
+                    }
+                    // ── ★★ 首句引导：没有契约时，**第一句话**就说清「建目标对你有好处」────
+                    //
+                    // ★ 病根（真机数据）：934 个会话里只有 112 个有契约（12%）。
+                    //   不是模型不愿意建 —— 是**从来没人告诉它该建**：它只有在想改目标时
+                    //   才会被拦，而它一开始不动目标，插件就没有任何理由提示它。
+                    //   于是会话跑完一天，账本上还是一条目标都没有。
+                    //
+                    // ★ 触发条件（三个都要满足，缺一不注入）：
+                    //   ① 这一轮是**人类回合**（真人发了话）—— 判据**复用** isHumanTurnMessages，
+                    //      **不另造一套**；自动续轮不是「第一句话」，不注入。
+                    //   ② 这个会话**还没有契约**（读账本；「空契约」用 contractIsEmpty 判）。
+                    //   ③ 这个会话**还没提醒过**（firstGuideSessions）—— 每个会话只说一次。
+                    //
+                    // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
+                    //   一条 source.kind='system' 的消息），**不另造一套机制**。
+                    //   ★ 为什么不并进既有简报文本：那条通道有「指纹去重 + 空返回」契约，
+                    //     并进去会被它的指纹挡住（首句引导会随机丢失）；单独一条更稳，
+                    //     也让模型一眼认出「这是给你的建议，不是用户说的话」。
+                    let firstGoalTip = '';
+                    try {
+                        if (humanTurn === true && firstGuideSessions.get(sessionId) !== true) {
+                            const contract = await ledger.read(sessionId);
+                            // ★ 已有契约 → 函数返回空串 → 一个字都不注入。
+                            firstGoalTip = firstGoalGuideText(contract);
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 首句引导判定失败（按不注入处理）：${error?.message ?? error}`);
+                    }
+                    if (firstGoalTip !== '') {
+                        // ★ 记「已提醒」**在注入的这一刻**（不是判定的那一刻）——
+                        //   注入失败（下面抛错）不算「已提醒」，下一轮还能补上。
+                        firstGuideSessions.set(sessionId, true);
+                        // ★ 落在既有注入通道上：decision.messages 末尾追加一条系统消息。
+                        //   放在这里算，下面那条简报通道的每一个 return 都会把它一起带走
+                        //   （不必去改那条通道的空返回 / 指纹去重契约）。
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                {
+                                    role: 'user',
+                                    source: { kind: 'system' },
+                                    content: [{ type: 'text', text: firstGoalTip }],
+                                },
+                            ],
+                        };
+                        logger.info?.(`[${name}] 首句引导：这个会话还没有目标，已提示一次`);
                     }
                     // ★★ t24：兜底结算挪到了这里（本轮判定**之后**）。
                     //   ★ 结算条件不变（有效期到了 / 用户又发新话 / 真的进了新一轮），

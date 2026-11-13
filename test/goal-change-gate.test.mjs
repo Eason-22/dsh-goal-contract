@@ -1024,6 +1024,8 @@ test('★★ 目标路由闸 routeGatePrompt 三段齐全：用户原话 + 验�
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { apply } from '../src/index.js';
+// ★★ 首句引导（没有契约 → 第一句话就说清「建目标对你有好处」）。
+import { firstGoalGuideText } from '../src/index.js';
 import { GOAL_TOOL_NAMES, buildGoalToolDefinitions } from '../src/tools.js';
 import { LEDGER_ALL_KINDS, LEDGER_KINDS } from '../src/ledger.js';
 import {
@@ -3200,6 +3202,65 @@ test('★★ t33：已经有目标的会话 → 完全不受影响（不注入�
         assert.equal(allowed, undefined, '★ 有目标 → 行为与以前一致（挂得上就不拦）');
         const decision = await routeSpeak(ctx.handlers, '跑通测试', 'm-has-2');
         assert.doesNotMatch(injectedText(decision), /还没有目标/, '★ 有契约 → 不提醒');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+// ── ★ 首句引导：没有契约时，**第一句话**就说清「建目标对你有好处」 ─────────────
+//
+// ★ 病根（真机数据）：934 个会话里只有 112 个有契约（12%）。
+//   不是模型不愿意建 —— 是**从来没人告诉它该建**：它只有在想改目标时才会被拦，
+//   而它一开始不动目标，插件就没有任何理由提示它。会话跑完一天，账本上还是空的。
+// ★ 与 t33 的提醒是**两件事**，不重复：
+//   t33 = 已经动手了还是没目标（**事后**提醒，六行，带工具调用示例）；
+//   首句引导 = 第一句话就把好处摆出来（**事前**引导，三行，不给示例）。
+
+test('★★ 首句引导：文案要有收益、没有威胁、不超过 3 行（用户原话：「别 AI 看了都不愿意做」）', () => {
+    const text = firstGoalGuideText(null);
+    assert.ok(text !== '', '★ 没有契约 → 必须给一条引导');
+    // ① 收益表述在 —— 说清「建了对你有什么用」
+    assert.match(text, /先问你|不会直接拒/, '★ 必须说清「建了对你有什么好处」');
+    assert.match(text, /面板/, '★ 还要说清「用户看得见」');
+    // ② 威胁式措辞不在 —— 那种写法只会让模型敷衍建个空目标应付，比不建更糟
+    assert.doesNotMatch(text, /必须|否则拒绝|不建就/, '★ 不许用威胁句式');
+    // ③ 不超过 3 行 —— 长了就没人读
+    const lines = text.split('\n');
+    assert.ok(lines.length <= 3, `★ 引导不超过 3 行（实际 ${lines.length} 行）`);
+    // ④ 要说清下一步怎么做（模型得知道用哪个工具）
+    assert.match(text, /goal_declare/, '★ 要给出可操作的下一步');
+});
+
+test('★★ 首句引导：已经有契约 → 返回空串（每轮念一遍会变成噪音，模型会对流程提示免疫）', () => {
+    assert.equal(
+        firstGoalGuideText({ objective: '原始目标', allow: [], deny: [], acceptance: ['跑通测试'] }),
+        '',
+        '★ 有契约 → 一个字都不注入',
+    );
+});
+
+test('★★ 首句引导：没有契约 → 第一句话就注入一次引导，之后不再重复', async () => {
+    const ctx = await routeBoot({
+        extraction: { quote: '帮我把 X 改一下', hint: '改一下', near: '', conf: 0.9 },
+        withContract: false,
+    });
+    try {
+        const first = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-guide-1');
+        assert.match(injectedText(first), /建目标有好处/, '★ 没有契约 → 第一句话就要给引导');
+        const second = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-guide-2');
+        assert.doesNotMatch(injectedText(second), /建目标有好处/, '★ 只说一次，不重复刷屏');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+test('★★ 首句引导：已经有契约 → 一句都不注入（零回归）', async () => {
+    const ctx = await routeBoot({
+        extraction: { quote: '跑通测试', hint: '就是那条验收', near: '跑通测试', conf: 0.9 },
+    });
+    try {
+        const decision = await routeSpeak(ctx.handlers, '跑通测试', 'm-guide-has');
+        assert.doesNotMatch(injectedText(decision), /建目标有好处/, '★ 有契约 → 不注入引导');
     } finally {
         ctx.cleanup();
     }
