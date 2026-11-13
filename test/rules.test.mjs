@@ -26,12 +26,15 @@ import {
   NO_PROGRESS_ROUNDS,
   RULE_COMMAND_DENIED,
   RULE_COORDINATION_ALLOWED,
+  RULE_NATIVE_GOAL_REWRITE,
   RULE_NO_CONTRACT,
   RULE_NO_CONTRACT_DEGRADED,
   RULE_NO_PROGRESS,
   RULE_NONE,
+  RULE_OWN_TOOL,
   RULE_PATH_DENIED,
   RULE_PATH_NOT_ALLOWED,
+  OWN_TOOL_NAMES,
   actionFromExecution,
   allowMatchMode,
   classifyToolCall,
@@ -44,6 +47,7 @@ import {
   formatNoContractDenial,
   isDegradedRoot,
   isMutatingAction,
+  isOwnTool,
   matchesAnyPath,
   milestoneWordingHints,
   normalizePath,
@@ -1677,5 +1681,107 @@ test('★ 审批卡片分类器：同一份输入 → 同一份输出（纯函�
     classifyToolCall({ tool: 'read', args: { file_path: 'plugins/x/src/a.js' }, contract: input.contract }),
     '★ 不同输入必须给出不同判定',
   );
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★★ 2026-11-13 t1 真机死锁修复：本插件自有工具不被契约闸拦
+//
+//   真机现象：用户让模型建目标 → 模型调 goal_declare → 被守卫拒：
+//   「当前会话还没有目标契约，代理却要用原生工具写入 objective」——
+//   **契约永远建不起来**（真机数据：934 个会话里只有 112 个有契约）。
+//   根因：第 ③ 条（native-goal-rewrite）只看参数有没有 objective，
+//          **完全不看工具是谁** → 声明契约的入口被自己的闸锁死。
+// ════════════════════════════════════════════════════════════════════════════
+
+test('★★ 死锁修复：没有契约时调 goal_declare（带 objective）判 allow，不再被拦', () => {
+  const detail = classifyToolCallDetail({
+    tool: 'goal_declare',
+    args: { objective: '这次要做成什么', acceptance: ['做完怎么算好了'] },
+  });
+  assert.equal(detail.class, CLASSIFY_ALLOW, '★ goal_declare 是声明契约的入口，绝不许被契约闸拦');
+  assert.notEqual(detail.class, CLASSIFY_ASKABLE, '★ 契约永远建不起来就是这条拦的');
+  assert.equal(detail.rule, RULE_OWN_TOOL, '★ 放行理由必须写明「这是本插件自己的工具」');
+  assert.equal(detail.dangerKind, null, '★ 放行不是危险类');
+  // 修订目标（goal_amend）同理：它也是管理契约的工具。
+  assert.equal(
+    classifyToolCallDetail({
+      tool: 'goal_amend',
+      args: { objective: '换个说法', reason: '理由写够八个字' },
+    }).class,
+    CLASSIFY_ALLOW,
+    '★ goal_amend 也是管理契约的工具 —— 不许被契约闸拦',
+  );
+});
+
+test('★★ 放行名单自证：名单里每个工具都必须判 allow（带 objective 也一样）', () => {
+  assert.ok(OWN_TOOL_NAMES.length > 0, '★ 名单不许是空的');
+  for (const name of OWN_TOOL_NAMES) {
+    const detail = classifyToolCallDetail({ tool: name, args: { objective: '这次要做成什么' } });
+    assert.equal(detail.class, CLASSIFY_ALLOW, `★ 自有工具 ${name} 必须判 allow（不许被契约闸拦）`);
+    assert.notEqual(detail.class, CLASSIFY_ASKABLE, `★ 自有工具 ${name} 不许判越界可询问`);
+  }
+  // 名单不许与实际注册的工具漂移（tools.js 的 GOAL_TOOL_NAMES 才是注册真相）。
+  assert.deepEqual(
+    [...OWN_TOOL_NAMES].sort(),
+    [...GOAL_TOOL_NAMES].sort(),
+    '★ 放行名单必须与本插件实际注册的工具一一对应（漂移当场变红）',
+  );
+});
+
+test('★★ 原有拦截不许被顺手破坏：原生目标工具带 objective 仍判 askable（rule=native-goal-rewrite）', () => {
+  const detail = classifyToolCallDetail({ tool: 'update_goal', args: { objective: '换个目标' } });
+  assert.equal(detail.class, CLASSIFY_ASKABLE, '★ 原生目标工具改目标仍是越界可询问');
+  assert.equal(detail.rule, RULE_NATIVE_GOAL_REWRITE, '★ 命中的规则名不许变');
+  assert.equal(detail.dangerKind, null, '★ 它不是危险类');
+  // 只改状态不改目标 → 放行（原有行为不变）。
+  assert.equal(
+    classifyToolCallDetail({ tool: 'update_goal', args: { status: 'complete' } }).class,
+    CLASSIFY_ALLOW,
+    '★ 只改状态不改目标 = 放行',
+  );
+});
+
+test('★★ 危险类优先级不变：命中危险类时即使工具在放行名单里也必须判 danger', () => {
+  // ① 自有工具 + 删数据命令 → 危险类（不是放行）。
+  const del = classifyToolCallDetail({
+    tool: 'goal_declare',
+    args: { objective: '这次要做成什么', command: 'rm -rf plugins/x/data' },
+  });
+  assert.equal(del.class, CLASSIFY_DANGER, '★ 放行名单不许盖住危险类');
+  assert.equal(del.dangerKind, DANGER_KIND_DATA, '★ 危险子类是「删改数据」');
+  assert.notEqual(del.class, CLASSIFY_ALLOW, '★ 拿契约工具去做危险的事，照样直接拒');
+  // ② 自有工具 + 碰密钥目录 → 危险类。
+  const secret = classifyToolCallDetail({
+    tool: 'goal_amend',
+    args: {
+      objective: '换个说法',
+      reason: '理由写够八个字',
+      path: 'C:/Users/Administrator/.ssh/id_rsa',
+    },
+  });
+  assert.equal(secret.class, CLASSIFY_DANGER, '★ 放行名单不许盖住危险类（密钥）');
+  assert.equal(secret.dangerKind, DANGER_KIND_SECRET, '★ 危险子类是「动密钥目录」');
+  // ③ 契约写了也不许降级（危险类是绝对的一档）。
+  const withContract = classifyToolCallDetail({
+    tool: 'goal_declare',
+    args: { objective: '这次要做成什么', command: 'git push origin main' },
+    contract: { objective: '做一件事', allow: ['**'], deny: [] },
+  });
+  assert.equal(withContract.class, CLASSIFY_DANGER, '★ 契约写了也不许把危险动作降级');
+  assert.equal(withContract.dangerKind, DANGER_KIND_PUBLISH, '★ 危险子类是「对外发布」');
+});
+
+test('★★ 归属判定：认「工具属于哪个插件」，不是认名字长得像不像', () => {
+  assert.equal(isOwnTool('goal_declare'), true, '★ 本插件的工具认得出来');
+  assert.equal(isOwnTool('GOAL_DECLARE'), true, '★ 大小写不该影响归属');
+  assert.equal(
+    isOwnTool('dsh_goal_contract__goal_declare'),
+    true,
+    '★ 宿主挂命名空间时也要认得出来（换个前缀不漏）',
+  );
+  assert.equal(isOwnTool('update_goal'), false, '★ 原生目标工具不是本插件的');
+  assert.equal(isOwnTool('other_plugin__goal_declare'), false, '★ 别的插件的工具不许被当成自己的');
+  assert.equal(isOwnTool('goal_something_else'), false, '★ 名字像但不在名单里 → 不是自己的');
+  assert.equal(isOwnTool(''), false, '★ 空名不是自己的');
 });
 

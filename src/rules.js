@@ -2643,6 +2643,95 @@ export function nativeGoalRewritesObjective(args) {
 }
 
 /**
+ * 本插件（目标契约插件）自己注册给模型侧的工具名 ——
+ * **「这个工具属于哪个插件」的判定依据**（2026-11-13 t1 真机死锁）。
+ *
+ * ★★★ 为什么要有这张表（真机死锁，用户已确认是设计问题不是模型问题）：
+ *   「没有契约就不许改东西」与「原生工具带 objective = 绕过契约改目标」这两条闸，
+ *   以前**只看参数**（有没有 objective），**完全不看工具是谁** ——
+ *   于是 `goal_declare({ objective: '…' })`（**声明契约的唯一入口**）被自己的闸拦下：
+ *   「当前会话还没有目标契约，代理却要用原生工具写入 objective」——
+ *   **契约永远建不起来**（真机数据：934 个会话里只有 112 个有契约）。
+ *
+ * ★ 判据是「**这个工具属于哪个插件**」，不是「名字长得像不像」：
+ *   ① **精确匹配**本插件自己注册的工具名（= tools.js 的 `GOAL_TOOL_NAMES`；
+ *      用例逐条对账，两边漂移当场变红）；
+ *   ② 宿主若把本插件的工具挂进命名空间（`<插件名>__<工具名>`），**也认作自己人**
+ *      —— 前缀猜测法（`startsWith('goal_')`）在这里会漏，也会误认别人的工具。
+ *
+ * ★ 这张表**只豁免契约闸的两条**（没有契约 / 原生工具改目标）：
+ *   **危险类不受它影响** —— 放行名单解决的是「管理契约的工具不该被契约闸拦」，
+ *   不解决「拿它去做危险的事」。
+ *
+ * @type {readonly string[]}
+ */
+export const OWN_TOOL_NAMES = Object.freeze([
+    'goal_declare',
+    'goal_amend',
+    'goal_ack',
+    'goal_milestone',
+    'goal_accept',
+    'goal_history',
+    'goal_complete',
+    'goal_owe',
+    'goal_settle',
+    'goal_debts',
+    'goal_contract_claim',
+    'goal_round',
+    'goal_route',
+]);
+
+/**
+ * 本插件的包名（宿主挂命名空间时按它归一）。
+ * @type {string}
+ */
+export const OWN_PLUGIN_NAME = 'dsh-goal-contract';
+
+const OWN_TOOL_NAME_SET = new Set(OWN_TOOL_NAMES);
+
+/**
+ * 把插件名 / 命名空间归一成「下划线形式」（`dsh-goal-contract` → `dsh_goal_contract`）。
+ *
+ * @param {unknown} name
+ * @returns {string}
+ */
+function normalizePluginNamespace(name) {
+    return String(name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+}
+
+/**
+ * 本插件**可能**出现的命名空间形式（宿主挂载方式不同，前缀就不同）。
+ * @type {ReadonlySet<string>}
+ */
+const OWN_PLUGIN_NAMESPACES = new Set([
+    normalizePluginNamespace(OWN_PLUGIN_NAME),
+    'goal_contract',
+]);
+
+/**
+ * 这个工具是不是**本插件自己的**（= 管理契约的那些工具）。
+ *
+ * ★ 认「属于哪个插件」，不认「名字像不像」：
+ *   ① 精确命中本插件注册的工具名（{@link OWN_TOOL_NAMES}）；
+ *   ② 命中「本插件命名空间 + 本插件工具名」的挂载形式（`dsh_goal_contract__goal_declare`）。
+ *
+ * @param {unknown} tool 工具名。
+ * @returns {boolean}
+ */
+export function isOwnTool(tool) {
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === '') return false;
+    if (OWN_TOOL_NAME_SET.has(name)) return true;
+    // 命名空间形式：`<命名空间>__<工具名>`（按**最后**一段 `__` 切，插件名里允许含分隔符）。
+    const cut = name.lastIndexOf('__');
+    if (cut <= 0) return false;
+    const namespace = name.slice(0, cut);
+    const tail = name.slice(cut + 2);
+    if (!OWN_TOOL_NAME_SET.has(tail)) return false;
+    return OWN_PLUGIN_NAMESPACES.has(normalizePluginNamespace(namespace));
+}
+
+/**
  * 常驻拦「原生 `update_goal` 改目标」的**拒绝文案**（2026-11-13 t1）。
  *
  * ★ 用户拍板的口径：「目标插件要替换掉 DSH 原生目标工具，原生只保留**展示与推动**」。
@@ -3438,6 +3527,13 @@ export const DANGER_KIND_PUBLISH = 'publish';
 export const RULE_NATIVE_GOAL_REWRITE = 'native-goal-rewrite';
 
 /**
+ * 规则名：**本插件自己的工具**（管理契约的那些）→ 放行，不被契约闸拦。
+ *
+ * ★ 只豁免契约闸（没有契约 / 原生工具改目标），**不豁免危险类**。
+ */
+export const RULE_OWN_TOOL = 'own-tool';
+
+/**
  * 密钥**目录**（路径段，精确相等才算 —— `.sshbackup` 不算）。
  * @type {readonly string[]}
  */
@@ -3816,9 +3912,16 @@ function detectDangerCall({ tool, args, action, command }) {
  * ★ 判定顺序（**危险类先判、优先级最高**）：
  *   ① 危险类 → 直接拒（`danger`）；
  *   ② 不改东西的调用 → 放行（`allow`）；
- *   ③ 原生目标工具改目标 → 越界（`askable`）；
+ *   ③ 原生目标工具改目标 → 越界（`askable`）——**只对非本插件自有工具生效**；
+ *   ③ ★ 本插件**自有工具**（管理契约的那些）→ 放行（`allow`）；
  *   ④ 没有契约而这次要改东西 → 越界（`askable`）；
  *   ⑤ 有契约：命中已有的漂移规则 → 越界（`askable`）；否则放行（`allow`）。
+ *
+ * ★★ 2026-11-13 t1 真机死锁：③ 以前**只看参数**（有没有 objective），不看工具是谁 ——
+ *   `goal_declare({ objective })`（声明契约的唯一入口）被自己的闸拦下，
+ *   **契约永远建不起来**。现在 ③ 认「工具属于哪个插件」（见 {@link isOwnTool}），
+ *   并且本插件自有工具整体放行（③④⑤ 都不拦它）——
+ *   **但危险类（①）照样先判**：放行名单只解决「管理契约的工具不该被契约闸拦」。
  *
  * @param {{tool?: string, args?: any, contract?: object|null, action?: any, cwd?: string, canDeclare?: boolean}} input
  * @returns {{class: string, dangerKind: string|null, reason: string, rule: string}}
@@ -3864,12 +3967,30 @@ export function classifyToolCallDetail(input = {}) {
     }
 
     // ③ 原生目标工具改目标 → 绕过契约改目标 = 越界（**不是**危险类）。
-    if (nativeGoalRewritesObjective(args)) {
+    //    ★ 只对「**不是本插件自有工具**」的调用生效（2026-11-13 t1 真机死锁）：
+    //      本插件的工具（goal_declare / goal_amend …）就是用来**管理契约**的，
+    //      它们带 objective 是天经地义 —— 以前这条只看参数不看工具是谁，
+    //      于是「声明契约的入口」被自己的闸锁死（契约永远建不起来）。
+    if (!isOwnTool(tool) && nativeGoalRewritesObjective(args)) {
         return {
             class: CLASSIFY_ASKABLE,
             dangerKind: null,
             reason: '原生目标工具这次带了 objective —— 绕过目标契约改目标，属于越界。',
             rule: RULE_NATIVE_GOAL_REWRITE,
+        };
+    }
+
+    // ③ ★★ 本插件**自有工具**（管理契约的那些）→ 放行。
+    //    ★ 位置在**危险类之后**：放行名单只解决「管理契约的工具不该被契约闸拦」，
+    //      不解决「拿它去做危险的事」—— 命中危险类时照样直接拒。
+    //    ★ 这一条同时兜住下面两条闸（没有契约 / 契约漂移）：
+    //      自有工具改的是**契约本身**，不是用户的工作成果。
+    if (isOwnTool(tool)) {
+        return {
+            class: CLASSIFY_ALLOW,
+            dangerKind: null,
+            reason: '这是本插件自己的目标管理工具（管理契约本身）—— 放行，不被契约闸拦。',
+            rule: RULE_OWN_TOOL,
         };
     }
 
