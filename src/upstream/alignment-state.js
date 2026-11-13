@@ -9,7 +9,7 @@
  *   - **逻辑一行未改**：函数名、判定顺序、返回值形状全部与上游一致，
  *     便于将来与上游 diff。
  *
- * @module dsh-goal-board/upstream/alignment-state
+ * @module dsh-goal-contract/upstream/alignment-state
  */
 
 /**

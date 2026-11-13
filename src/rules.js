@@ -43,7 +43,7 @@
  *   只按根展开的话相对条目永远命不中 → 写文件被误判越界。
  *   根可信时按根严格展开；根不可信时按**路径后缀**兜底。
  *
- * @module dsh-goal-board/rules
+ * @module dsh-goal-contract/rules
  */
 
 import fs from 'node:fs';

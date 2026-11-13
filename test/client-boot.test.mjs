@@ -17,7 +17,7 @@
  *   ② 用**按 Cordis 语义会抛**的代理 ctx 调 `apply(ctx)`，断言不抛、且真的注册了「目标」选项卡；
  *   ③ 反向断言：同一个代理 ctx 读未声明的服务**确实会抛** —— 否则 ② 里的「不抛」是摆设。
  *
- * 不依赖网络、不依赖 DSH 运行时：`node --test plugins/dsh-goal-board/test/` 直接跑。
+ * 不依赖网络、不依赖 DSH 运行时：`node --test plugins/dsh-goal-contract/test/` 直接跑。
  *
  * ⚠ 本文件**有**命名辅助函数（cordisLikeCtx / fakeRequire / loadArtifact）：
  *   本任务的 allow 含 `fn_added:*`，图谱闸不会把它们算成未授权改动。
@@ -115,7 +115,7 @@ function loadArtifact() {
 
 test('★ 启动：宿主加载器能加载产物（id / factory 形状）', () => {
   const captured = loadArtifact();
-  assert.equal(captured.id, 'dsh-goal-guard');
+  assert.equal(captured.id, 'dsh-goal-contract');
   assert.equal(typeof captured.factory, 'function');
 });
 
@@ -183,14 +183,14 @@ test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标�
   // ★ 左侧栏**不再**有「欠账清单」：图标条目与 keyed 正文都没了。
   assert.ok(!injections.includes('sidebar.panellist'), '不许再注入 sidebar.panellist（左栏图标已删）');
   assert.ok(!injections.includes('main'), '不许再注入 main（左栏正文已删）');
-  assert.ok(!injections.includes('main.dsh-goal-guard-debts'), 'main.<key> 不是真插槽名（那样注入会白注入、正文永远不出现）');
+  assert.ok(!injections.includes('main.dsh-goal-contract-debts'), 'main.<key> 不是真插槽名（那样注入会白注入、正文永远不出现）');
   assert.ok(!registrations.some((item) => item.opts.name === 'sidebar.panellist'), '没有左栏图标条目');
   assert.ok(!registrations.some((item) => item.opts.name === 'main'), '没有左栏正文条目');
-  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-guard-debts'), '没有那个图标 id');
-  assert.ok(!registrations.some((item) => item.opts.key === 'dsh-goal-guard-debts'), '没有那个键位');
+  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-contract-debts'), '没有那个图标 id');
+  assert.ok(!registrations.some((item) => item.opts.key === 'dsh-goal-contract-debts'), '没有那个键位');
 
   // ① 页签那条：老样子。
-  const tab = registrations.find((item) => item.opts.id === 'dsh-goal-guard');
+  const tab = registrations.find((item) => item.opts.id === 'dsh-goal-contract');
   assert.ok(tab, '「目标」选项卡要注册上');
   assert.equal(tab.opts.name, 'conversation.view');
   assert.equal(tab.opts.order, 40);
@@ -201,14 +201,14 @@ test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标�
   assert.equal(typeof tab.comp, 'function', '必须注册一个组件');
 
   // ② 同步按钮那条：输入框**上方**那一行、order=9（原生目标横幅正上方）。
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
   assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
   assert.equal(syncButton.opts.name, 'conversation.input.dock');
   assert.equal(syncButton.opts.order, 9, 'order=9：比原生目标横幅 goal(10) 小 → 正好在它正上方');
   assert.equal(typeof syncButton.opts.label, 'function');
   assert.equal(typeof syncButton.comp, 'function', '同步按钮必须注册一个组件');
   // ★ 横幅已整条删掉（用户拍板 A）：注册清单里不许再有它。
-  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-guard-banner'), '横幅已删除，不许再注册');
+  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-contract-banner'), '横幅已删除，不许再注册');
 });
 
 test('★ 启动：宿主没装 locale 服务时 apply 也不抛（降级不许炸）', () => {
@@ -248,7 +248,7 @@ test('★ 启动：横幅挂载失败不许连累「目标」页签（横幅是�
 
   assert.doesNotThrow(() => mod.apply(ctx), '横幅挂不上不许让整个 client 入口激活失败');
   assert.ok(
-    registrations.some((item) => item.opts.id === 'dsh-goal-guard'),
+    registrations.some((item) => item.opts.id === 'dsh-goal-contract'),
     '横幅挂了不影响页签注册',
   );
 });
@@ -347,7 +347,7 @@ test('★ 启动：产物里的同步按钮 = 图标 + 文字（三态标识 / a
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
 
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
   assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
   const element = syncButton.comp({ sessionId: 's1' });
   const tree = element.type(element.props);
@@ -417,7 +417,7 @@ test('★ 启动：产物里仍是静态布局（无 createPortal / 无 fixed / 
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
 
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
   assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
   const element = syncButton.comp({ sessionId: 's1' });
   const tree = element.type(element.props);
@@ -459,7 +459,7 @@ test('★ 启动：产物里的「目标」页签在取数失败时显示诊断�
   // 第 1 个 useState = state（null），第 2 个 = failure（诊断）。
   const React = recordingReact([null, {
     sessionId: 's1',
-    url: 'http://127.0.0.1:54030/api/dsh-goal-guard/state',
+    url: 'http://127.0.0.1:54030/api/dsh-goal-contract/state',
     status: 403,
     error: null,
     code: 'session-not-current',
@@ -478,7 +478,7 @@ test('★ 启动：产物里的「目标」页签在取数失败时显示诊断�
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
 
-  const tab = registrations.find((item) => item.opts.id === 'dsh-goal-guard');
+  const tab = registrations.find((item) => item.opts.id === 'dsh-goal-contract');
   assert.ok(tab, '「目标」页签要注册上');
   // ★ 产物里的面板组件直接返回渲染好的树（不是元素）。
   const tree = tab.comp({ sessionId: 's1' });
@@ -487,7 +487,7 @@ test('★ 启动：产物里的「目标」页签在取数失败时显示诊断�
   assert.match(text, /会话 id：s1/, '产物：失败态要写清会话 id');
   assert.match(text, /403/, '产物：失败态要写清状态码');
   assert.match(text, /session-not-current/, '产物：失败态要显示服务端返回的错误码');
-  assert.match(text, /api\/dsh-goal-guard\/state/, '产物：失败态要写清实际请求地址');
+  assert.match(text, /api\/dsh-goal-contract\/state/, '产物：失败态要写清实际请求地址');
   assert.doesNotMatch(text, /还没有目标契约/, '产物：失败态不许再显示「还没有目标契约」');
 });
 
@@ -497,7 +497,7 @@ test('★ 启动：产物里的同步按钮在取数失败时 tooltip 带原因�
   // （2026-11-05 起少了「对齐读数」那一格 —— 对齐改成纯 CSS，不再有读数状态。）
   const React = recordingReact([null, false, false, {
     sessionId: 's1',
-    url: 'http://127.0.0.1:54030/api/dsh-goal-guard/state',
+    url: 'http://127.0.0.1:54030/api/dsh-goal-contract/state',
     status: 403,
     error: null,
     code: 'session-not-current',
@@ -516,7 +516,7 @@ test('★ 启动：产物里的同步按钮在取数失败时 tooltip 带原因�
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
 
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-guard-sync');
+  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
   assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
   const element = syncButton.comp({ sessionId: 's1' });
   const tree = element.type(element.props);
@@ -525,7 +525,7 @@ test('★ 启动：产物里的同步按钮在取数失败时 tooltip 带原因�
   assert.equal(button.props['data-state'], 'unavailable', '失败态仍是不可用态');
   assert.match(button.props.title, /403/, '产物：tooltip 要写清状态码');
   assert.match(button.props.title, /会话 id/, '产物：tooltip 要写清会话 id');
-  assert.match(button.props.title, /api\/dsh-goal-guard\/state/, '产物：tooltip 要写清实际请求地址');
+  assert.match(button.props.title, /api\/dsh-goal-contract\/state/, '产物：tooltip 要写清实际请求地址');
   assert.match(button.props.title, /session-not-current/, '产物：tooltip 要带上服务端返回的错误码');
   assert.doesNotMatch(button.props.title, /宿主没有 goals 服务/, '产物：失败时不该再归因为「宿主没有 goals 服务」');
 });
@@ -536,18 +536,18 @@ test('★ 启动：客户端源码与产物里都不再拿旧前缀当 fetch 目
 
   // ★ 旧前缀 `/_dsh/goal-board` 在桌面版会被协议/路径闸 403：
   //   宿主的 webServer 只放行 `/api/` 下的路径（实测：请求旧路径 → 403，
-  //   请求 `/api/dsh-goal-guard/state` → 通过路径闸）。
+  //   请求 `/api/dsh-goal-contract/state` → 通过路径闸）。
   //   客户端源码与产物里**都不许**再出现它 —— 出现即回归。
   assert.doesNotMatch(source, /\/_dsh\/goal-board/, '客户端源码里不许再出现旧前缀');
   assert.doesNotMatch(artifact, /\/_dsh\/goal-board/, '浏览器产物里不许再出现旧前缀');
 
   // ★ fetch 实参必须是 `api/` 开头的**相对路径**（无前导斜杠）：
-  //   在 `dsh-app://app/` 下解析成 `dsh-app://app/api/dsh-goal-guard/state`，
+  //   在 `dsh-app://app/` 下解析成 `dsh-app://app/api/dsh-goal-contract/state`，
   //   正好落在宿主放行的 `/api/` 下面；写了前导斜杠就变回 403。
-  assert.match(source, /export const STATE_ROUTE_PATH = 'api\/dsh-goal-guard\/state';/, '源码：读路由要是 api/ 开头的相对路径');
-  assert.match(source, /export const NATIVE_SYNC_ROUTE_PATH = 'api\/dsh-goal-guard\/native-sync';/, '源码：写路由要是 api/ 开头的相对路径');
-  assert.match(artifact, /const STATE_ROUTE_PATH = 'api\/dsh-goal-guard\/state';/, '产物：读路由要是 api/ 开头的相对路径');
-  assert.match(artifact, /const NATIVE_SYNC_ROUTE_PATH = 'api\/dsh-goal-guard\/native-sync';/, '产物：写路由要是 api/ 开头的相对路径');
+  assert.match(source, /export const STATE_ROUTE_PATH = 'api\/dsh-goal-contract\/state';/, '源码：读路由要是 api/ 开头的相对路径');
+  assert.match(source, /export const NATIVE_SYNC_ROUTE_PATH = 'api\/dsh-goal-contract\/native-sync';/, '源码：写路由要是 api/ 开头的相对路径');
+  assert.match(artifact, /const STATE_ROUTE_PATH = 'api\/dsh-goal-contract\/state';/, '产物：读路由要是 api/ 开头的相对路径');
+  assert.match(artifact, /const NATIVE_SYNC_ROUTE_PATH = 'api\/dsh-goal-contract\/native-sync';/, '产物：写路由要是 api/ 开头的相对路径');
   // ★ 产物里两处 fetch 的实参都不许是绝对路径（带前导斜杠）。
   assert.doesNotMatch(artifact, /fetch\(\s*['"`]\//, '产物：fetch 实参不许用绝对路径（带前导斜杠）');
 });
@@ -598,7 +598,7 @@ test('★ 启动：产物里带着页签重排的三件事（二审置顶 / 台�
     assert.match(text, /来源未知/, `${name}：拿不到归属要标「来源未知」`);
     assert.match(text, /'data-role': row\.isChild \? 'ledger-row-child' : 'ledger-row'/, `${name}：子代理的记录要单独标记`);
     // 二审配置写路由（相对路径，落在 /api/ 下）。
-    assert.match(text, /api\/dsh-goal-guard\/critic-config/, `${name}：二审写路由要是 api/ 开头的相对路径`);
+    assert.match(text, /api\/dsh-goal-contract\/critic-config/, `${name}：二审写路由要是 api/ 开头的相对路径`);
   }
 
   // ★ 产物里 fetch 的实参仍然不许是绝对路径。

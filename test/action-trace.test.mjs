@@ -50,7 +50,7 @@ function readLedger(dir) {
 }
 
 test('★ 动作轨迹：工具调用会按「工具名:指纹」落进账本（kind=action）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-action-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-action-'));
     try {
         const { ctx, handlers } = makeCtx();
         apply(ctx, { stateDir: dir });

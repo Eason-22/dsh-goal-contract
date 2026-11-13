@@ -68,7 +68,7 @@ test('★ 证据命令：引号里带 `&` 的网址也一并拒（这是 fail-cl
 
 test('★ 证据命令：正常的一条命令要放行（含引号包住的带空格路径）', () => {
   for (const command of [
-    'node --test plugins/dsh-goal-board/test/',
+    'node --test plugins/dsh-goal-contract/test/',
     'node "C:\\Users\\Administrator\\a b\\security_scan.mjs" "C:\\path with space\\plugins"',
     'git status',
     'pnpm test',
@@ -97,7 +97,7 @@ test('★ 证据命令：真的跑一条安全命令，拿到真实退出码 0',
 });
 
 test('★ 证据命令：带元字符的命令**真的一次也不执行**', async () => {
-  const marker = path.join(os.tmpdir(), `dsh-goal-guard-evidence-${process.pid}-${Date.now()}.txt`);
+  const marker = path.join(os.tmpdir(), `dsh-goal-contract-evidence-${process.pid}-${Date.now()}.txt`);
   try {
     const result = await runEvidenceCommand(`node -e "1" ; node -e "require('fs').writeFileSync('${marker.replace(/\\/g, '\\\\')}','x')"`);
     assert.equal(result.exitCode, 1, '拒跑要按失败算');
@@ -112,7 +112,7 @@ test('★ 证据命令：**裸 `&`** 拼接时，第二条命令一个字都不�
   // 这是 verifier 判出的 high 的端到端回归：`&&` 能挡、单个 `&` 挡不住时，
   // 在 cmd.exe 上 `a & b` 会依次执行两条 —— 光断言「返回了错误」证明不了没执行，
   // 所以这里用标记文件断言文件系统事实。
-  const marker = path.join(os.tmpdir(), `dsh-goal-guard-amp-${process.pid}-${Date.now()}.txt`);
+  const marker = path.join(os.tmpdir(), `dsh-goal-contract-amp-${process.pid}-${Date.now()}.txt`);
   const escaped = marker.replace(/\\/g, '\\\\');
   try {
     const commands = [
@@ -149,7 +149,7 @@ test('★ 路径段：.. / . / 分隔符 / 空 / 非字符串一律拒', () => {
 });
 
 test('★ findSessionLog：带 .. 的 sessionId 不许走出会话根', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-sesslog-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sesslog-'));
   try {
     // 在根**外面**放一个"真文件"，如果路径能串出去就会被读到。
     const outsideDir = path.join(root, '..', `outside-${process.pid}-${Date.now()}`);

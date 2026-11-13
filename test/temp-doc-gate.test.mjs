@@ -71,7 +71,7 @@ test('★★ 反证：正式文档、普通代码文件、没有临时特征的 
     'docs/web-dev-instance.md',
     'README.md',
     'src/handoff.ts',
-    'plugins/dsh-goal-board/src/issues.js',
+    'plugins/dsh-goal-contract/src/issues.js',
     'docs/architecture.md',
     'docs/guide.md',
     '',
@@ -210,4 +210,130 @@ test('★★ 反证（端到端）：正式文档与普通代码文件都不产�
   assert.equal(auto.filter((item) => item.check === TEMP_DOC_CHECK_ID).length, 0);
   // buildBlockNotices 也不该因此产生噪音（保留既有签名，只为证明没有副作用）。
   assert.deepEqual(buildBlockNotices([]), []);
+});
+
+// ── ⑥ t2（修「假欠账」）：解析基准必须是**会话工作区**，取不到就不落账 ─────────
+//
+// 病根（真机实录）：账本把相对路径按 **profile 目录** 解析
+// （`process.cwd()` 兜底 = `~/.dsh/profiles/desktop`），
+// 于是留下一条指向 `~/.dsh/profiles/desktop/docs/x.md` 的欠账 ——
+// 那条路径**从来不存在**（用户体感：「我没欠账，它却说我欠账」）。
+//
+// 四条必须同时成立：
+//   ① 给得出根 → 相对路径按**工作区根**解析（evidence = `<根>/docs/...`）；
+//   ② 给不出根 → **一条都不记**（宁可漏报，也不制造指向 profile 目录的假账）；
+//   ③ git 三项仍用原来的 cwd（拆的是「欠账判定基准」，不是 git 的工作目录）；
+//   ④ 绝对路径不需要根（照旧记账 —— 别把真欠账也漏掉）。
+
+/** 读插件源码（接线用源码断言钉死）。 */
+const sourceOf = (file) => fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+/** 归一化成 `/` 分隔（Windows 上好比对）。 */
+const slash = (value) => String(value ?? '').replace(/\\/g, '/');
+/** 造一个临时目录（当「会话工作区根」用）。 */
+const tempRoot = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `dsh-goal-${tag}-`));
+
+test('★★ t2：给得出根 → 相对路径按会话工作区根解析（evidence = <根>/docs/...）', () => {
+  const root = tempRoot('wsroot');
+  try {
+    const out = checkTempDoc({ writePaths: ['docs/handoff-2026.md'], root });
+    assert.equal(out.length, 1, '★ 临时文档仍要记一条欠账');
+    assert.equal(out[0].check, TEMP_DOC_CHECK_ID);
+    assert.equal(path.isAbsolute(out[0].evidence), true, '★★ evidence 必须是绝对路径');
+    assert.equal(out[0].evidence, path.resolve(root, 'docs/handoff-2026.md'),
+      '★★ 相对路径必须按**给的那个根**展开');
+    assert.ok(!slash(out[0].evidence).includes('/.dsh/profiles/'),
+      '★★ 绝不能落在 DSH profile 目录里（那正是假欠账的病根）');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('★★★ t2：给不出根 → 相对路径**一条欠账都不记**（不许出现指向 profile 目录的假账）', () => {
+  const out = checkTempDoc({ writePaths: ['docs/handoff-2026.md', 'docs/issues.md'], root: '' });
+  assert.deepEqual(out, [], '★★ 取不到根 → 相对路径一条都不许落账（宁可漏报）');
+
+  // 自动检查那条链路也一样（debtRoot 明确给 ''）。
+  const auto = runDebtAutoChecks({
+    cwd: '',
+    debtRoot: '',
+    writePaths: ['docs/handoff-2026.md'],
+    run: () => ({ ok: true, stdout: '' }),
+    readVersion: () => '',
+    exists: () => true,
+  });
+  assert.equal(auto.filter((item) => item.check === TEMP_DOC_CHECK_ID).length, 0,
+    '★★ 自动检查里也不许出现 temp-doc 假账');
+  for (const item of auto) {
+    assert.ok(!slash(item.evidence).includes('/.dsh/profiles/'),
+      `★★ 任何一条欠账都不许指向 profile 目录（实际：${item.evidence}）`);
+  }
+});
+
+test('★★★ t2：源码钉死 —— checkTempDoc / isTempDocPath 不许再拿 process.cwd() 兜底', () => {
+  const source = sourceOf('debts.js');
+  const from = source.indexOf('export function isTempDocPath(');
+  const to = source.indexOf('// ── 承诺捕获的**噪声**过滤');
+  assert.ok(from >= 0 && to > from, '★ 定位这两个函数的源码区间');
+  // 只看**代码行**：注释里提到旧口径是允许的（那正是要留的说明）。
+  const codeLines = source.slice(from, to)
+    .split('\n')
+    .map((line) => line.replace(/\/\/.*$/, '').trim())
+    .filter((line) => line !== '' && !line.startsWith('*'));
+  assert.ok(!codeLines.some((line) => line.includes('process.cwd()')),
+    '★★ 这两个函数的代码里不许再出现 process.cwd()（那 = DSH profile 目录）');
+});
+
+test('★★ t2：git 三项仍用原来的 cwd（拆的是「欠账判定基准」，不是 git 的工作目录）', () => {
+  const seen = [];
+  const fakeRun = (argv, dir) => {
+    seen.push({ argv, dir });
+    return { ok: true, stdout: '' };
+  };
+  const gitDir = path.join(os.tmpdir(), 'dsh-goal-gitcwd');
+  const wsDir = path.join(os.tmpdir(), 'dsh-goal-wsdir');
+  const candidates = runDebtAutoChecks({
+    cwd: gitDir,
+    debtRoot: wsDir,
+    writePaths: ['docs/handoff-2026.md'],
+    run: fakeRun,
+    readVersion: () => '',
+    exists: () => true,
+  });
+  assert.ok(seen.length >= 1, '★ git 检查必须照旧跑起来');
+  for (const call of seen) {
+    assert.equal(call.dir, gitDir, '★★ git 三项的工作目录必须还是 cwd');
+  }
+  const tempDoc = candidates.filter((item) => item.check === TEMP_DOC_CHECK_ID);
+  assert.equal(tempDoc.length, 1, '★ 欠账候选照旧产生');
+  assert.equal(tempDoc[0].evidence, path.resolve(wsDir, 'docs/handoff-2026.md'),
+    '★★ 欠账按**会话工作区根**解析（与 git 的 cwd 无关）');
+});
+
+test('★★ t2 反证：绝对路径照旧记账（它自己就是绝对路径，不需要根）', () => {
+  const abs = path.join(os.tmpdir(), 'dsh-goal-abs', 'docs', 'handoff.md');
+  const out = checkTempDoc({ writePaths: [abs], root: '' });
+  assert.equal(out.length, 1, '★★ 绝对路径不许被「取不到根」连累');
+  assert.equal(out[0].evidence, path.normalize(abs));
+});
+
+test('★★ t2：取不到根时 isTempDocPath 仍按路径本身判特征（面板口径不许变）', () => {
+  assert.equal(isTempDocPath('docs/handoff-2026.md'), true, '★ 相对路径按自身特征判');
+  assert.equal(isTempDocPath('docs/plugin-market-listing.md'), false, '★ 正式文档仍不算');
+  assert.equal(isTempDocPath('README.md'), false);
+  assert.equal(isTempDocPath('src/handoff.ts'), false);
+});
+
+test('★★ t2 接线：index.js 的 turn-stopping 把「会话工作区根」作为 debtRoot 传进去', () => {
+  const source = sourceOf('index.js');
+  assert.ok(
+    /debtRoot:\s*sessionWorkspaceRootOf\(payload\)/.test(source),
+    '★★ 自动欠账必须用会话工作区根当解析基准（不许再共用 git 的 cwd）',
+  );
+  const start = source.indexOf('const sessionWorkspaceRootOf = (exec) =>');
+  assert.ok(start >= 0, '★ 必须有独立的会话工作区根解析器');
+  const body = source.slice(start, start + 2500);
+  assert.ok(body.includes('sessionWorkspaceOf(exec, {'),
+    '★★ 必须复用现成的 sessionWorkspaceOf（不新写解析器）');
+  assert.ok(/isDegradedRoot\(text\)/.test(body),
+    '★★ 退化根（DSH profile 目录）必须被拒 —— 它不是会话工作区');
 });

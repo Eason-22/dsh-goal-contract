@@ -1,23 +1,23 @@
-# dsh-goal-guard bundle patch
+# dsh-goal-contract bundle patch
 #
 # 组合层声明：本插件在宿主的 Cordis 组合里占一行。
-#   - id   —— 这一行的标识（profile 覆盖时按它定位）= 插件的 id = dsh-goal-guard
+#   - id   —— 这一行的标识（profile 覆盖时按它定位）= 插件的 id = dsh-goal-contract
 #   - name —— **Node 解析键**（不是展示名）：宿主按它 require 这个包。
-#     ★ 这里**必须是 dsh-goal-guard**（2026-11-05 改）：profile 的 node_modules
-#       软链已经改名为 dsh-goal-guard（→ 指向 plugins/dsh-goal-board 这个目录），
+#     ★ 这里**必须是 dsh-goal-contract**（2026-11-05 改）：profile 的 node_modules
+#       软链已经改名为 dsh-goal-contract（→ 指向 plugins/dsh-goal-contract 这个目录），
 #       package.json 的 name、dist/client.js 的模块 id、src/index.js 的
-#       `export const name` 也都是 dsh-goal-guard。
-#       写成旧名 dsh-goal-board 会**解析失败** → 整行加载不到 →
+#       `export const name` 也都是 dsh-goal-contract。
+#       写成旧名 dsh-goal-contract 会**解析失败** → 整行加载不到 →
 #       插件的宿主半与客户端半全都不存在（页签没有、goal_owe 等工具不在模型手里）。
-#       ★ 插件**目录名**仍是 dsh-goal-board（软链指向它）：目录名不影响解析键，
+#       ★ 插件**目录名**仍是 dsh-goal-contract（软链指向它）：目录名不影响解析键，
 #         解析键只看 name 字段。
 #   - config —— 组合层下发的配置；批次一没有配置项，先留空对象
 #
 # 想改配置时不要改本文件，而是在 profile 的 cordis.patch.yml 里按 id 覆盖
 # （config 整份替换、不做深合并，覆盖时要把需要的字段重写全）。
 - insert:
-    - id: dsh-goal-guard
-      name: dsh-goal-guard
+    - id: dsh-goal-contract
+      name: dsh-goal-contract
       # ★ 配置项（组合层下发的配置；批次一没有配置项，先留空对象）。
       #
       # `maxGoalRounds`：**自动续轮上限**（同步到 DSH 原生目标时用）。

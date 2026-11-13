@@ -41,7 +41,7 @@ function userDecision() {
 }
 
 test('★ ⑥ 行为实测：欠账没清就每 3 轮反复提醒，清空后停止', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-remind-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-remind-'));
     try {
         const { ctx, handlers } = makeCtx();
         const service = apply(ctx, { stateDir: dir });

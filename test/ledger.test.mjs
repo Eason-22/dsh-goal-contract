@@ -356,7 +356,7 @@ test('★ 回归：条目带归属标记 —— 别人的条目混进 key 时被
 });
 
 test('★ 回归：文件账本并发写不串（两个会话同时写，文件仍是合法 JSON）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ledger-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ledger-'));
   const file = path.join(dir, 'ledger.json');
   try {
     const ledger = createLedger(fileLedgerPort({ file, logger: { warn() {} } }));
@@ -399,7 +399,7 @@ test('账本端口：memory 与 file 都能列出目标 id', async () => {
   });
   assert.deepEqual((await memory.listGoalIds()).sort(), ['m1', 'm2'], '内存端口列的是 store 的键');
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ids-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ids-'));
   try {
     const file = path.join(dir, 'ledger.json');
     fs.writeFileSync(file, JSON.stringify({
@@ -418,7 +418,7 @@ test('账本端口：memory 与 file 都能列出目标 id', async () => {
 });
 
 test('★ 回归：contractsSnapshot —— 两个目标各自取最后一条 declare/amend，别人的条目不串，空契约跳过', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-snap-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-snap-'));
   try {
     const file = path.join(dir, 'ledger.json');
     fs.writeFileSync(file, JSON.stringify({
@@ -517,7 +517,7 @@ test('★ 回归（缺陷 A）：同步快照与异步快照口径一致（同�
 });
 
 test('★ 回归（缺陷 A）：账本文件坏了 → 同步读容错（空快照 + 一行 warn，不抛穿）', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-broken-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-broken-'));
   const file = path.join(dir, 'ledger.json');
   const warns = [];
   try {
@@ -535,7 +535,7 @@ test('★ 回归（缺陷 A）：账本文件坏了 → 同步读容错（空快
 });
 
 test('★ 回归（缺陷 A）：文件端口的同步读拿得到已声明的契约（热重载预热用）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-syncfile-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-syncfile-'));
   const file = path.join(dir, 'ledger.json');
   try {
     const port = fileLedgerPort({ file, logger: { warn() {} } });
@@ -607,7 +607,7 @@ test('★ 回归（2026-11-06 真机「勾了没反应」）：验收勾选必�
 //   （宿主机没有 storage-domain 时）是用户真实会遇到的那条 —— 它必须能
 //   写进去、读回来、文件是合法 JSON、锁与临时文件一个都不留。
 test('★ 账本写入（真实文件）：append → history 读回、文件是合法 JSON、readHealth=ok、锁与临时文件都不留', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-file-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-file-'));
   const file = path.join(dir, 'ledger.json');
   const port = fileLedgerPort({ file, logger: { warn() {} } });
   const ledger = createLedger(port);

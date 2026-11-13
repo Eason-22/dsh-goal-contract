@@ -24,7 +24,7 @@
  * 与本插件的**四段契约不是同一套 taxonomy**（本插件多了 `deny` 与 `acceptance`），
  * 所以这里保持本插件自己的形状、不做有损映射；上游内核留给漂移状态机那一单用。
  *
- * @module dsh-goal-guard/ledger
+ * @module dsh-goal-contract/ledger
  */
 
 import fs from 'node:fs';
@@ -641,7 +641,7 @@ export const DEFAULT_GOAL_ID = 'default';
 export const CONTRACT_FIELDS = Object.freeze(['objective', 'allow', 'deny', 'acceptance']);
 
 /** storage-domain 里的域名（宿主已打开同名域时直接用它）。 */
-export const DOMAIN_NAME = 'dsh-goal-board';
+export const DOMAIN_NAME = 'dsh-goal-contract';
 
 /**
  * @typedef {object} Contract
@@ -1108,7 +1108,7 @@ function defaultStateDir() {
     const home = process.env.DSH_HOME && process.env.DSH_HOME.trim()
         ? process.env.DSH_HOME.trim()
         : path.join(os.homedir(), '.dsh');
-    return path.join(home, 'storages', 'dsh-goal-guard');
+    return path.join(home, 'storages', 'dsh-goal-contract');
 }
 
 // ── 原子写 + 跨进程互斥（2026-11-09 修「里程碑更新不了」的账本那一环）────────
@@ -1345,7 +1345,7 @@ export function fileLedgerPort({ file, logger = console } = {}) {
             // 存在但读不出来 / 坏了 → warn 一次（数据可能没读进来，不能静默当空）。
             if (error?.code !== 'ENOENT') {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 账本文件读不出来（按空账本处理）: ${target} — ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 账本文件读不出来（按空账本处理）: ${target} — ${error?.message ?? error}`,
                 );
             }
             return {};
@@ -1368,7 +1368,7 @@ export function fileLedgerPort({ file, logger = console } = {}) {
         } catch (error) {
             if (error?.code !== 'ENOENT') {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 账本文件读不出来（同步预热按空账本处理）: ${target} — ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 账本文件读不出来（同步预热按空账本处理）: ${target} — ${error?.message ?? error}`,
                 );
             }
             return {};
@@ -1569,7 +1569,7 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
         facility = serviceOf(ctx, 'storage')?.domain ?? null;
     } catch (error) {
         logger?.warn?.(
-            `[dsh-goal-guard] 取 storage 的 domain 形态失败（按「没有 storage-domain」处理）: ${error?.message ?? error}`,
+            `[dsh-goal-contract] 取 storage 的 domain 形态失败（按「没有 storage-domain」处理）: ${error?.message ?? error}`,
         );
         facility = null;
     }
@@ -1578,7 +1578,7 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
         try {
             domain = facility.get(domainName) ?? null;
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] 取 storage-domain 失败：${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 取 storage-domain 失败：${error?.message ?? error}`);
             domain = null;
         }
     }
@@ -1659,7 +1659,7 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
         ? path.join(stateDir, 'ledger.json')
         : path.join(defaultStateDir(), 'ledger.json');
     logger?.warn?.(
-        `[dsh-goal-guard] 宿主没有可用的 storage-domain（ctx.storage.domain 不可用或没有已打开的 ${domainName} 域）`
+        `[dsh-goal-contract] 宿主没有可用的 storage-domain（ctx.storage.domain 不可用或没有已打开的 ${domainName} 域）`
         + ` → 目标账本退化为 stateDir 下的 JSON 文件：${file}`,
     );
     return fileLedgerPort({ file, logger });
@@ -1839,7 +1839,7 @@ export function createLedger(port, { logger = console } = {}) {
             // ★★★ t75：round 这类条目没有 revision，原来会打成「#NaN」——看着像序号坏了。
                 //   没有 revision 就不打这一段（不动 revision 语义，只改日志文案）。
                 const revisionTag = Number.isFinite(Number(frozen.revision)) ? `#${frozen.revision}` : '#-';
-                logger?.debug?.(`[dsh-goal-guard] 账本追加 ${goalId} ${revisionTag} ${frozen.kind}`);
+                logger?.debug?.(`[dsh-goal-contract] 账本追加 ${goalId} ${revisionTag} ${frozen.kind}`);
             return frozen;
         },
         /**

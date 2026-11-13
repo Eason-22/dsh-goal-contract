@@ -24,7 +24,7 @@
  *     ④ `temp-leftover` 本会话写过的临时路径还在 → 该路径本身
  *     ⑤ `tool-failed`   最近有失败的工具调用    → `tools/result` 的 isError
  *
- * @module dsh-goal-guard/debts
+ * @module dsh-goal-contract/debts
  */
 
 /**
@@ -2381,6 +2381,12 @@ export function tempFileDebtsToClear(existing, exists = defaultExists) {
  */
 export function runDebtAutoChecks({
     cwd = '',
+    // ★★★ t2（修「假欠账」）：欠账判定用的**根**与 git 三项用的 cwd **拆成两个参数**。
+    //   · 不给（null / undefined）→ 沿用 cwd（老调用方不用改签名，行为不变）；
+    //   · 显式给 '' → 取不到会话工作区根 → 相对路径**一条欠账都不记**
+    //     （旧口径拿 process.cwd() 兜底 = DSH profile 目录 → 假欠账的病根）。
+    //   ★ git 三项仍然拿 cwd（**行为一个字没动**）—— 拆的是「判定基准」，不是 git 的工作目录。
+    debtRoot = null,
     writePaths = [],
     failures = [],
     successes = [],
@@ -2405,7 +2411,10 @@ export function runDebtAutoChecks({
         for (const item of checkTempLeftover({ writePaths, exists, tmpDir })) push(item);
         // ★ M15（P0-4）：docs/ 下的**临时文档**（交接 / 问题清单 / 排查 / 诊断…）另记一条 temp-doc 欠账。
         //   ★ 不按「文件是否已存在」过滤：记账发生在**写入时**，查询时再按路径核对能不能清账。
-        for (const item of checkTempDoc({ writePaths, root: cwd, exists })) push(item);
+        //   ★★ t2（修「假欠账」）：解析根 = **会话工作区**（debtRoot），**不是** git 用的 cwd。
+        //      取不到根（debtRoot 明确给 ''）→ 相对路径一条都不记（宁可漏报，也不制造假账）。
+        const debtBase = typeof debtRoot === 'string' ? debtRoot : cwd;
+        for (const item of checkTempDoc({ writePaths, root: debtBase, exists })) push(item);
     } catch { /* 同上 */ }
     try {
         for (const item of checkToolFailed({ failures, successes, sessionId })) push(item);
@@ -2570,19 +2579,32 @@ export const TEMP_DOC_PATTERNS = Object.freeze([
  *   ② 文件名或路径命中 {@link TEMP_DOC_PATTERNS} 之一。
  * ★ 只认 `docs` 段，是为了不误伤代码文件（`src/handoff.ts` 不记欠账）。
  *
+ * ★★★ t2（修「假欠账」）：**取不到解析根时不再退回 `process.cwd()`**。
+ *   旧的兜底是 DSH profile 目录（真机实测 `~/.dsh/profiles/desktop`）——
+ *   相对路径 `docs/x.md` 会被解析成 `~/.dsh/profiles/desktop/docs/x.md`，
+ *   账本里于是留下一条指向**从来不存在**的路径的欠账（假欠账）。
+ *   现在：根为空时**只按路径本身**判特征（docs 段 + 特征词），绝不解析到 profile 目录。
+ *
  * @param {unknown} target 目标路径（相对 / 绝对都行）。
- * @param {{root?: string}} [options] 相对路径的解析根（默认进程工作目录）。
+ * @param {{root?: string}} [options] 相对路径的解析根（**空 = 取不到**，不退回进程目录）。
  * @returns {boolean}
  */
 export function isTempDocPath(target, { root = '' } = {}) {
     const raw = typeof target === 'string' ? target.trim() : '';
     if (raw === '') return false;
     const normalized = raw.replace(/\\\\/g, '/');
-    const base = typeof root === 'string' && root.trim() !== '' ? root.trim() : process.cwd();
+    const base = typeof root === 'string' ? root.trim() : '';
     let absolute = '';
-    try {
-        absolute = path.isAbsolute(normalized) ? normalized : path.resolve(base, normalized);
-    } catch {
+    if (path.isAbsolute(normalized) || path.isAbsolute(raw)) {
+        absolute = normalized;
+    } else if (base !== '') {
+        try {
+            absolute = path.resolve(base, normalized);
+        } catch {
+            absolute = normalized;
+        }
+    } else {
+        // ★★★ t2：取不到根 → **不解析**（旧口径拿 process.cwd() 兜底 = DSH profile 目录）。
         absolute = normalized;
     }
     const posix = absolute.split('\\').join('/').toLowerCase();
@@ -2599,6 +2621,13 @@ export function isTempDocPath(target, { root = '' } = {}) {
  *   记账发生在「要写它」的时候（那时文件可能还没落地），
  *   能不能清账由**查询时**按路径核对（见 goal_debts 的 settleable 字段）。
  *
+ * ★★★ t2（修「假欠账」）：**取不到会话工作区根时，这条欠账一条都不记**。
+ *   旧口径拿 `process.cwd()` 兜底（真机 = DSH profile 目录），
+ *   于是 `docs/x.md` 被解析成 `~/.dsh/profiles/desktop/docs/x.md` ——
+ *   账本里留下一条指向**从来不存在**的路径的欠账（用户体感：「我没欠账它却说我欠账」）。
+ *   现在：相对路径 + 取不到根 ⇒ **不落账**（宁可漏报，也不制造假账）；
+ *   绝对路径照旧记账（它自己就是绝对路径，不需要根）。
+ *
  * @param {{writePaths?: string[], root?: string, exists?: Function}} input
  * @returns {Array<object>} 候选欠账（一条路径一条，evidence 一律**绝对路径**）。
  */
@@ -2606,18 +2635,23 @@ export function checkTempDoc({ writePaths = [], root = '', exists = defaultExist
     const list = Array.isArray(writePaths) ? writePaths : [];
     const out = [];
     const seen = new Set();
-    const base = typeof root === 'string' && root.trim() !== '' ? root.trim() : process.cwd();
+    const base = typeof root === 'string' ? root.trim() : '';
     for (const raw of list) {
         const target = typeof raw === 'string' ? raw.trim() : '';
         if (target === '' || seen.has(target)) continue;
         if (!isTempDocPath(target, { root: base })) continue;
-        seen.add(target);
-        let absolute = target;
-        try {
-            absolute = path.isAbsolute(target) ? path.normalize(target) : path.resolve(base, target);
-        } catch {
-            absolute = target;
+        const normalized = target.replace(/\\/g, '/');
+        let absolute = '';
+        if (path.isAbsolute(normalized) || path.isAbsolute(target)) {
+            try { absolute = path.normalize(target); } catch { absolute = target; }
+        } else if (base !== '') {
+            try { absolute = path.resolve(base, target); } catch { absolute = target; }
+        } else {
+            // ★★★ t2：相对路径 + **取不到会话工作区根** → 不记这条欠账。
+            //   （旧口径在这里拿 process.cwd() 兜底 = DSH profile 目录 ⇒ 假欠账。）
+            continue;
         }
+        seen.add(target);
         // ★ 留着活口：调用方想知道「现在还在不在」时可以直接看这个字段（默认不参与筛选）。
         let existsNow = false;
         try { existsNow = exists(absolute) === true; } catch { existsNow = false; }

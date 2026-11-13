@@ -34,7 +34,7 @@ const readJson = (rel) => JSON.parse(readText(rel));
 // ── 1. 插件导出契约 ────────────────────────────────────────────────────────
 
 test('插件导出符合 Cordis 插件契约', () => {
-  assert.equal(name, 'dsh-goal-guard');
+  assert.equal(name, 'dsh-goal-contract');
   assert.equal(typeof apply, 'function');
   // apply 至少吃 ctx 一个参数（Cordis 会传 (ctx, config)）
   assert.ok(apply.length >= 1, 'apply 必须接受宿主上下文');
@@ -87,7 +87,7 @@ test('createGoalBoardService 是纯函数，不共享可变状态', () => {
 
 test('package.json 元数据正确', () => {
   const pkg = readJson('package.json');
-  assert.equal(pkg.name, 'dsh-goal-guard');
+  assert.equal(pkg.name, 'dsh-goal-contract');
   assert.equal(pkg.version, '0.1.0');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.private, true);
@@ -134,8 +134,8 @@ test('package.json 的入口字段不指向任何子目录（否则源码在图�
 test('cordis.patch.yml 声明了本插件', () => {
   const yml = readText('cordis.patch.yml');
   assert.match(yml, /^- insert:/m, '组合层语法必须是 insert');
-  assert.match(yml, /id:\s*dsh-goal-guard/, '必须给这一行一个 id（与插件 id 一致，官方模板的形状）');
-  assert.match(yml, /name:\s*dsh-goal-guard/, 'name 是 Node 解析键（profile 的 node_modules 软链已改名为 dsh-goal-guard：写旧名 dsh-goal-board 会解析失败、整行加载不到）');
+  assert.match(yml, /id:\s*dsh-goal-contract/, '必须给这一行一个 id（与插件 id 一致，官方模板的形状）');
+  assert.match(yml, /name:\s*dsh-goal-contract/, 'name 是 Node 解析键（profile 的 node_modules 软链已改名为 dsh-goal-contract：写旧名 dsh-goal-contract 会解析失败、整行加载不到）');
   assert.match(yml, /config:/, '必须声明 config（批次一为空对象）');
 });
 
@@ -197,7 +197,7 @@ const makeFakeCtx = (extra = {}) => {
 };
 
 test('★ 回归：启动预热 —— 重启后第一个写操作不再被 no-contract 拦', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-warmup-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-warmup-'));
   try {
     fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
       'sess-warm': [{
@@ -248,7 +248,7 @@ test('★ 回归：启动预热 —— 重启后第一个写操作不再被 no-c
 });
 
 test('★ 回归：空契约不进预热快照（空契约等于「还没声明」）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-empty-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-empty-'));
   try {
     fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
       'sess-empty': [{
@@ -274,7 +274,7 @@ test('★ 回归：空契约不进预热快照（空契约等于「还没声明�
 });
 
 test('★ 回归：预热失败只 warn —— 挂载继续，四个工具照常注册', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-warmfail-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-warmfail-'));
   try {
     // 假域：global.get() 直接抛错（模拟端口读盘异常）。
     const { ctx, registered, logs } = makeFakeCtx({
@@ -311,7 +311,7 @@ test('★ 回归：预热失败只 warn —— 挂载继续，四个工具照常
 });
 
 test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（系统证据，只标记不拦）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-card-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-card-'));
   try {
     const definitions = [];
     let guard = null;
@@ -383,7 +383,7 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
 });
 
 test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一条判定记录（不拦）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-nocard-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-nocard-'));
   try {
     const definitions = [];
     let guard = null;

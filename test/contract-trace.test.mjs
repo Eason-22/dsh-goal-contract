@@ -25,7 +25,7 @@ test('★ 留痕：goal_declare 必须写进账本，并能从 goal_history 读�
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   const declared = await toolOf(definitions, 'goal_declare').execute({
     objective: '把浮窗挪到输入框上方',
-    allow: ['plugins/dsh-goal-board/'],
+    allow: ['plugins/dsh-goal-contract/'],
     acceptance: ['浮窗在输入框上方出现'],
     reason: '用户明确要求挪位置',
   }, EXEC);
@@ -42,7 +42,7 @@ test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要�
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   await toolOf(definitions, 'goal_declare').execute({
     objective: '把浮窗挪到输入框上方',
-    allow: ['plugins/dsh-goal-board/'],
+    allow: ['plugins/dsh-goal-contract/'],
     acceptance: ['浮窗在输入框上方出现'],
     reason: '用户明确要求挪位置',
   }, EXEC);
@@ -63,7 +63,7 @@ test('★ 留痕：goal_amend 必须留下理由（不是只改内容不记录�
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   await toolOf(definitions, 'goal_declare').execute({
     objective: '把浮窗挪到输入框上方',
-    allow: ['plugins/dsh-goal-board/'],
+    allow: ['plugins/dsh-goal-contract/'],
     acceptance: ['浮窗在输入框上方出现'],
     reason: '用户明确要求挪位置',
   }, EXEC);

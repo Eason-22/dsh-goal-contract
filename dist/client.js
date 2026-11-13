@@ -1,7 +1,7 @@
-/* source-sha256: ef27f010ac1cda8f */
-/* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
+/* source-sha256: 5b7385b7b5daf6fe */
+/* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
-  id: 'dsh-goal-guard',
+  id: 'dsh-goal-contract',
   factory(require) {
     const React = require('react');
     /**
@@ -30,11 +30,11 @@ window.__ModuleLoader__.load({
      * 本版本是**只读**的：面板只展示契约与台账，不替用户改契约
      * （要改由模型调 goal_declare / goal_amend —— 理由见 README.md）。
      *
-     * @module dsh-goal-guard/client
+     * @module dsh-goal-contract/client
      */
 
     /** 选项卡 id（宿主里唯一）。 */
-    const GOAL_TAB_ID = 'dsh-goal-guard';
+    const GOAL_TAB_ID = 'dsh-goal-contract';
 
     /** 选项卡名（中文）。 */
     const GOAL_TAB_LABEL = '目标追踪';
@@ -51,10 +51,10 @@ window.__ModuleLoader__.load({
      * ★ **不带前导斜杠**（这是修「目标」页签空白 / 按钮无法同步的关键）：
      *   桌面版渲染进程的页面协议是 `dsh-app://app/`，宿主的 webServer **只放行
      *   `/api/` 下的路径**（实测：请求 `/_dsh/…` → **403**，
-     *   请求 `/api/dsh-goal-guard/state` → 通过路径闸，只是缺会话 cookie → 401）。
+     *   请求 `/api/dsh-goal-contract/state` → 通过路径闸，只是缺会话 cookie → 401）。
      *   官方插件（dsh-context）用的写法就是 `fetch(\`api/dsh-context/detail\`)` ——
      *   **相对路径、无前导斜杠**：在 `dsh-app://app/` 下解析成
-     *   `dsh-app://app/api/dsh-goal-guard/state`，正好落在 `/api/` 下面。
+     *   `dsh-app://app/api/dsh-goal-contract/state`，正好落在 `/api/` 下面。
      *   ★ 写了前导斜杠就变成绝对路径 `dsh-app://app/_dsh/…` → 403（老 bug）。
      *
      * ★ **取数方式 = POST + JSON 请求体**（2026-11-05，照抄 dsh-context）：
@@ -66,7 +66,7 @@ window.__ModuleLoader__.load({
      *   服务端**同时**保留 GET（托管模式 / 外部调用 / 老测试还在用），两种方式
      *   汇到**同一份**校验与返回逻辑。
      */
-    const STATE_ROUTE_PATH = 'api/dsh-goal-guard/state';
+    const STATE_ROUTE_PATH = 'api/dsh-goal-contract/state';
 
     // ── 目标变更浮窗（2026-11-06 用户口径：「约 3 秒倒计时自动关、也能手动关」）──────
     /** 每个会话上一次看到的**目标修订号**（用来判断「目标被调过」）。 */
@@ -102,7 +102,7 @@ window.__ModuleLoader__.load({
      * 构造「读目标状态」的 fetch 参数（**POST + JSON 请求体**）。
      *
      * ★ 为什么**不**用 GET + 查询字符串（真机实测的 403）：
-     *   桌面版页面协议是 `dsh-app://app/`，相对路径 `api/dsh-goal-guard/state`
+     *   桌面版页面协议是 `dsh-app://app/`，相对路径 `api/dsh-goal-contract/state`
      *   解析过去正好落在宿主放行的 `/api/` 下面 —— 路径这一关本来就过；
      *   真正过不去的是「GET + 查询串」这个**请求形态**本身：
      *   同 profile 里能跑通的 dsh-context 用的正是 **POST + 请求体**。
@@ -142,8 +142,8 @@ window.__ModuleLoader__.load({
      * 把「这次真正会请求到的地址」算出来（**只用于显示**，不改变实际请求）。
      *
      * ★ 为什么必须算出来：页面协议是 Electron 的 `dsh-app://app/`，
-     *   相对路径 `api/dsh-goal-guard/state` 在渲染进程里会解析到
-     *   `dsh-app://app/api/dsh-goal-guard/state` —— 这**正是**宿主 webServer
+     *   相对路径 `api/dsh-goal-contract/state` 在渲染进程里会解析到
+     *   `dsh-app://app/api/dsh-goal-contract/state` —— 这**正是**宿主 webServer
      *   放行的那条路（`/_dsh/…` 那种前缀会被协议闸 403）。
      *   把解析后的完整地址显示出来，一眼就能看出请求打到哪儿去了。
      *
@@ -381,7 +381,7 @@ window.__ModuleLoader__.load({
     /**
      * 页签样式表里那条 `<style>` 的标记（重复注入只留一份）。
      */
-    const GOAL_BOARD_CSS_MARKER = 'dsh-goal-guard/panel.css';
+    const GOAL_BOARD_CSS_MARKER = 'dsh-goal-contract/panel.css';
 
     /**
      * 页签样式表（只有**选择器**才写得下的那几条规则）。
@@ -437,7 +437,7 @@ window.__ModuleLoader__.load({
                 return true;
             }
             const style = document.createElement('style');
-            style.setAttribute('data-plugin', 'dsh-goal-guard');
+            style.setAttribute('data-plugin', 'dsh-goal-contract');
             style.setAttribute('data-plugin-css', GOAL_BOARD_CSS_MARKER);
             style.textContent = GOAL_BOARD_CSS;
             head.appendChild(style);
@@ -1029,16 +1029,16 @@ window.__ModuleLoader__.load({
      * ★ 桌面版的页面协议是 `dsh-app://app/`：相对路径（**无前导斜杠**）才落在
      *   宿主放行的 `/api/` 下面 —— 写成绝对路径会被 403（桌面版的老 bug）。
      */
-    const CRITIC_CONFIG_ROUTE_PATH = 'api/dsh-goal-guard/critic-config';
+    const CRITIC_CONFIG_ROUTE_PATH = 'api/dsh-goal-contract/critic-config';
     /** 轮次控制配置的**写路由**（相对路径，与服务端 src/state-route.js 一致）。 */
-    const STUCK_CONFIG_ROUTE_PATH = 'api/dsh-goal-guard/stuck-config';
+    const STUCK_CONFIG_ROUTE_PATH = 'api/dsh-goal-contract/stuck-config';
 
     /**
      * **模型清单**只读路由的路径（相对路径，与服务端一致）。
      *
      * ★ 二审模型不再**手填**：用户原话「二审模型你需要引用 DSH 的模型列表，而不是手填」。
      */
-    const MODEL_CATALOG_ROUTE_PATH = 'api/dsh-goal-guard/model-catalog';
+    const MODEL_CATALOG_ROUTE_PATH = 'api/dsh-goal-contract/model-catalog';
 
     /**
      * 清单读不到时的**提示文案**（与宿主的成员模型设置同一口径）。
@@ -1081,7 +1081,7 @@ window.__ModuleLoader__.load({
      *
      * ★ GET → 读所有会话的欠账（左侧栏那页）；POST → 勾掉一条 / 新增一条。
      */
-    const DEBTS_ROUTE_PATH = 'api/dsh-goal-guard/debts';
+    const DEBTS_ROUTE_PATH = 'api/dsh-goal-contract/debts';
 
     /** 欠了多久开始**标黄**（24 小时）。 */
     const DEBT_AGE_WARN_MS = 24 * 60 * 60 * 1000;
@@ -1311,7 +1311,7 @@ window.__ModuleLoader__.load({
      * ★ 服务端做两阶段检索（硬过滤 + 加权排序，**确定性、零模型调用**），
      *   面板只负责把候选显示出来 —— **不展示锚点的内部字段**（用户只看按钮与结果）。
      */
-    const LOCATE_ROUTE_PATH = '/api/dsh-goal-guard/locate';
+    const LOCATE_ROUTE_PATH = '/api/dsh-goal-contract/locate';
 
     /**
      * 客户端上下文（**只在点击时**用它惰性取服务）。
@@ -2653,7 +2653,7 @@ window.__ModuleLoader__.load({
     const GOAL_SYNC_SLOT = 'conversation.input.dock';
 
     /** 「同步目标」按钮在插槽里的 id。 */
-    const GOAL_SYNC_BUTTON_ID = 'dsh-goal-guard-sync';
+    const GOAL_SYNC_BUTTON_ID = 'dsh-goal-contract-sync';
 
     /**
      * 「同步目标」按钮的排序。
@@ -2672,7 +2672,7 @@ window.__ModuleLoader__.load({
      * ★ 同样**不带前导斜杠**：写路由也是 `/api/` 下的路径，
      *   否则桌面版会被协议闸 403（跟读路由同一个坑）。
      */
-    const NATIVE_SYNC_ROUTE_PATH = 'api/dsh-goal-guard/native-sync';
+    const NATIVE_SYNC_ROUTE_PATH = 'api/dsh-goal-contract/native-sync';
 
     /**
      * 三态的**唯一真相**：稳定标识 + 图标名 + 中文兜底文案 + aria 状态语义。
@@ -3413,8 +3413,8 @@ window.__ModuleLoader__.load({
 
     // ── 左侧栏常驻入口（**已删**：2026-11-05 用户拍板） ─────────────────────────
     //
-    // ★ 以前这里注册**两处**：`sidebar.panellist`（图标条目，id=dsh-goal-guard-debts）
-    //   与 keyed 的 `main`（正文，key=dsh-goal-guard-debts）。
+    // ★ 以前这里注册**两处**：`sidebar.panellist`（图标条目，id=dsh-goal-contract-debts）
+    //   与 keyed 的 `main`（正文，key=dsh-goal-contract-debts）。
     //   现在**两处都删了**：欠账清单收进「目标追踪」页签内的子页签，
     //   左侧栏不再有「欠账清单」这个条目（顶层只有一个「目标追踪」页签）。
     //   ★ 组件本身（createDebtBoardPanel）**保留**（用例锁着它的行为），
@@ -7535,11 +7535,11 @@ window.__ModuleLoader__.load({
                 label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
             }, createGoalSyncButton(React, translate)));
         } catch (error) {
-            console.warn('[dsh-goal-guard] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
+            console.warn('[dsh-goal-contract] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
         }
         // ★ 左侧栏那条「欠账清单」入口**已删**（2026-11-05 用户拍板）：
-        //   以前注册两处 —— `sidebar.panellist`（图标条目，id=dsh-goal-guard-debts）
-        //   与 keyed 的 `main`（正文，key=dsh-goal-guard-debts）。
+        //   以前注册两处 —— `sidebar.panellist`（图标条目，id=dsh-goal-contract-debts）
+        //   与 keyed 的 `main`（正文，key=dsh-goal-contract-debts）。
         //   现在欠账清单在**「目标追踪」页签内部**（子页签「欠账清单」），
         //   左侧栏不再有它 —— 顶层只剩一个「目标追踪」页签。
         //   ★ **不再注册** `sidebar.panellist` / `main`（留着就还是一个左侧栏条目）。

@@ -55,7 +55,7 @@ function minimalValueFor() {
 }
 
 test('★★★ t57 所有工具的 render 必须是内容数组（不许返回字符串）', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-render-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-render-'));
     try {
         const tools = registeredTools(dir);
         assert.equal(tools.length > 0, true, '★ 得先注册到工具才谈得上守卫');

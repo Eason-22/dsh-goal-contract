@@ -196,7 +196,7 @@ test('★★ 真跑（不注入）：runEvidenceCommand 把 stdout / stderr 分�
   // ★ 真跑一个**真的会同时写两路输出并退出 3** 的脚本。
   //   不用 `node -e "…"`：那层引号在 Windows 的 cmd.exe 里会被吃掉（本条用例自己踩过），
   //   用「绝对路径脚本文件」才是跨平台稳的写法。
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-evidence-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-evidence-'));
   try {
     const script = path.join(dir, 'probe.mjs');
     fs.writeFileSync(

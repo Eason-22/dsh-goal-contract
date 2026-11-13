@@ -79,7 +79,7 @@ test('★ 证据失败分类：有退出码（命令跑起来了、自己返回�
 
 test('★ 证据失败分类：**真的**跑一条不可能起来的命令（cwd 不存在）→ 真实读数是 env', async () => {
   // ★ 这不是注入的假数据：exec 在 chdir 到不存在的目录时**真的**会 ENOENT。
-  const missingDir = path.join(os.tmpdir(), `dsh-goal-guard-no-such-dir-${process.pid}-${Date.now()}`);
+  const missingDir = path.join(os.tmpdir(), `dsh-goal-contract-no-such-dir-${process.pid}-${Date.now()}`);
   const result = await runEvidenceCommand('node --version', missingDir);
   assert.notEqual(result.exitCode, 0, '★ 必须算失败（退出码非 0）');
   assert.equal(result.failureKind, 'env', `★ 真实读数是 env（实际 ${result.failureKind}，输出 ${result.output}）`);

@@ -96,7 +96,7 @@ test('★★ t55 多会话才拦：单会话必须完全无感', () => {
 });
 
 test('★★★ t56 真实 handler：goal_board_claim 一次调用返回 acked + board + claimed', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-tool-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-tool-'));
     try {
         // ★ 走**真实注册路径**：`apply()` 会把工具定义交给 `ctx.tools.register`，
         //   我把它收集下来直接调 —— 这就是「工具表里真实可调」的证据。
@@ -133,7 +133,7 @@ test('★★★ t56 真实 handler：goal_board_claim 一次调用返回 acked +
 });
 
 test('★★★ t56 看板闸：多会话且未 claim 时拦一次，文案里的命令抄完就放行', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-gate-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-gate-'));
     try {
         const handlers = makeHarness(dir);
         const pre = handlers.get('tools/pre-execute');
@@ -164,7 +164,7 @@ test('★★★ t56 看板闸：多会话且未 claim 时拦一次，文案里�
 });
 
 test('★★ t55 写锁改观察：跨会话写同一文件返回 undefined（只记账，不拒绝）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-claim-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-claim-'));
     try {
         const handlers = makeHarness(dir);
         const pre = handlers.get('tools/pre-execute');
@@ -183,7 +183,7 @@ test('★★ t55 写锁改观察：跨会话写同一文件返回 undefined（�
 });
 
 test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是本会话（不是 unknown）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-sid-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sid-'));
     try {
         const handlers = makeHarness(dir);
         const tool = handlers.registered.find((item) => item.name === 'goal_board_claim');
@@ -212,7 +212,7 @@ test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是
 });
 
 test('★★★ t59 拿不到会话 id：返回 ok:false，且账本条目一条都不增加', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-nosid-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-nosid-'));
     try {
         const handlers = makeHarness(dir);
         const tool = handlers.registered.find((item) => item.name === 'goal_board_claim');
@@ -240,7 +240,7 @@ test('★★★ t59 拿不到会话 id：返回 ok:false，且账本条目一条
 });
 
 test('★★★ t59 连续调用两次：不产生重复脏记录（每条 goalId 都是本会话）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-twice-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-twice-'));
     try {
         const handlers = makeHarness(dir);
         const tool = handlers.registered.find((item) => item.name === 'goal_board_claim');
@@ -275,7 +275,7 @@ function fakeAgents(parents = {}) {
 }
 
 test('★★★ t61 父会话不被自己子会话的 claim 拦（同一棵会话树）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-lineage-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-lineage-'));
     // 谱系：sess-parent 是根；sess-child 的父会话是它。
     const agents = fakeAgents({ 'sess-parent': '', 'sess-child': 'sess-parent' });
     try {
@@ -301,7 +301,7 @@ test('★★★ t61 父会话不被自己子会话的 claim 拦（同一棵会�
 });
 
 test('★★★ t61 另一棵无关会话树 claim 过 → 仍然拦（不许放宽成谁都拦不住）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-othertree-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-othertree-'));
     // 两棵互不相干的树：sess-root-a 与 sess-other（各自是根）。
     const agents = fakeAgents({ 'sess-root-a': '', 'sess-other': '' });
     try {
@@ -324,7 +324,7 @@ test('★★★ t61 另一棵无关会话树 claim 过 → 仍然拦（不许放
 });
 
 test('★★★ t61 拿不到会话谱系 → 降级为「按别人处理」（宁可多拦一次）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-nolineage-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-nolineage-'));
     try {
         // ★ 故意不给 agents（宿主没这个服务 / 会话已归档）→ 谱系一律不明。
         const handlers = makeHarness(dir, { agents: null });
@@ -345,7 +345,7 @@ test('★★★ t61 拿不到会话谱系 → 降级为「按别人处理」（�
 });
 
 test('★★ t55 自动登记 / 自动清除：create_task 带 inScope 时登记，任务终结即清除', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-auto-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-auto-'));
     try {
         const handlers = makeHarness(dir);
         const pre = handlers.get('tools/pre-execute');
@@ -372,7 +372,7 @@ test('★★ t55 自动登记 / 自动清除：create_task 带 inScope 时登记
 });
 
 test('★★ t55 单会话不拦：只有本会话活动时，写调用一律放行', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-single-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-single-'));
     try {
         const handlers = makeHarness(dir);
         const pre = handlers.get('tools/pre-execute');

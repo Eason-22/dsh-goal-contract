@@ -1,5 +1,5 @@
-dsh-goal-board
-Copyright (c) 2026 the dsh-goal-board authors
+dsh-goal-contract
+Copyright (c) 2026 the dsh-goal-contract authors
 
 本产品包含来自以下第三方项目的代码：
 
@@ -43,4 +43,4 @@ Copyright (c) 2026 the dsh-goal-board authors
 
 上游 MIT 许可证全文见 https://github.com/jiezeng2004-design/dsh-requirements-alignment/blob/main/LICENSE
 （上游 LICENSE 原文：`MIT License` / `Copyright (c) 2026` / 其余条款与本仓 `LICENSE` 一致）。
-本仓 `LICENSE` 为本项目自身的 MIT 许可证（版权行：the dsh-goal-board authors）。
+本仓 `LICENSE` 为本项目自身的 MIT 许可证（版权行：the dsh-goal-contract authors）。

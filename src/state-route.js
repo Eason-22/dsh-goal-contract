@@ -4,8 +4,8 @@
  * 面板（客户端）要看当前会话的目标契约与变更台账，就得有一条从浏览器回到
  * 宿主的只读通道。本文件就是那条通道：
  *
- *   GET  /api/dsh-goal-guard/state?sessionId=<会话 id>
- *   POST /api/dsh-goal-guard/state        （请求体 JSON：{ sessionId }）
+ *   GET  /api/dsh-goal-contract/state?sessionId=<会话 id>
+ *   POST /api/dsh-goal-contract/state        （请求体 JSON：{ sessionId }）
  *   → 200 { ok, sessionId, contract, revision, entries, goalStatus, … }
  *
  * ★ **两种入口，一份逻辑**（2026-11-05）：
@@ -33,7 +33,7 @@
  * `ctx.inject(['webServer'], …)` → `webServer.register({ kind, path, handler })`，
  * handler 自己按 `url.pathname` 分派。
  *
- * @module dsh-goal-guard/state-route
+ * @module dsh-goal-contract/state-route
  */
 
 import fs from 'node:fs';
@@ -72,12 +72,12 @@ export const NATIVE_SYNC_FILE_NAME = 'native-sync.json';
  *   桌面版的渲染进程跑在自定义协议 `dsh-app://app/` 下，
  *   而宿主的 webServer **只把 `/api/` 下的路径当作应用接口**（其余路径走静态资源，
  *   拿不到应用数据）。所以路由前缀必须是 `/api/…` —— 客户端再按官方插件的写法
- *   用**相对路径** `api/dsh-goal-guard/…` 去 fetch（无前导斜杠），
- *   解析出来正好是 `dsh-app://app/api/dsh-goal-guard/…`。
+ *   用**相对路径** `api/dsh-goal-contract/…` 去 fetch（无前导斜杠），
+ *   解析出来正好是 `dsh-app://app/api/dsh-goal-contract/…`。
  *   ★ 老的 `/_dsh/…` 前缀**已经整条废弃**（客户端不再请求它），
  *     保留它只会多出一条谁也不走的死路由。
  */
-export const NATIVE_SYNC_ROUTE_PATH = '/api/dsh-goal-guard/native-sync';
+export const NATIVE_SYNC_ROUTE_PATH = '/api/dsh-goal-contract/native-sync';
 
 /**
  * 写入路由允许的**最大请求体**（字节）。
@@ -95,9 +95,9 @@ export const NATIVE_SYNC_MAX_BODY_BYTES = 8 * 1024;
  *   模型名与轮数 —— 一张只读卡片满足不了「当场调参」。
  *   写路由与会话开关写路由**同一套口径**（POST + 同源判定 + 严查请求体）。
  */
-export const CRITIC_CONFIG_ROUTE_PATH = '/api/dsh-goal-guard/critic-config';
+export const CRITIC_CONFIG_ROUTE_PATH = '/api/dsh-goal-contract/critic-config';
 /** 轮次控制配置的**写路由**（面板「设置」子页签保存时 POST 它）。 */
-export const STUCK_CONFIG_ROUTE_PATH = '/api/dsh-goal-guard/stuck-config';
+export const STUCK_CONFIG_ROUTE_PATH = '/api/dsh-goal-contract/stuck-config';
 
 /**
  * **模型清单**只读路由的路径（宿主侧）。
@@ -108,7 +108,7 @@ export const STUCK_CONFIG_ROUTE_PATH = '/api/dsh-goal-guard/stuck-config';
  *
  * ★ 这是**只读**路由：清单是宿主级配置（不是会话数据），所以**不带 sessionId**。
  */
-export const MODEL_CATALOG_ROUTE_PATH = '/api/dsh-goal-guard/model-catalog';
+export const MODEL_CATALOG_ROUTE_PATH = '/api/dsh-goal-contract/model-catalog';
 
 /**
  * **欠账写回**路由的路径（面板勾掉一条 / 新增一条走这里）。
@@ -120,14 +120,14 @@ export const MODEL_CATALOG_ROUTE_PATH = '/api/dsh-goal-guard/model-catalog';
  * ★ 同源判定用的是**同一份** isSameOriginRequest（含桌面桥剥掉来源头的兜底
  *   isTrustedLocalRequest）—— 一条都不放宽。
  */
-export const DEBTS_ROUTE_PATH = '/api/dsh-goal-guard/debts';
+export const DEBTS_ROUTE_PATH = '/api/dsh-goal-contract/debts';
 /**
  * 「定位」路由：给某条欠账找当时的上下文（两阶段、确定性）。
  *
  * ★ 面板只发一个**只读**的 GET（不改账本）：服务端按欠账的分维度锚点检索
  *   本会话的事件索引 → 硬过滤 + 加权排序 → 返回候选（带命中维度与建议）。
  */
-export const LOCATE_ROUTE_PATH = '/api/dsh-goal-guard/locate';
+export const LOCATE_ROUTE_PATH = '/api/dsh-goal-contract/locate';
 
 /**
  * 欠账写回请求体允许的**最大字节数**（与会话开关那条同一个上限）。
@@ -385,7 +385,7 @@ export function readNativeSyncStore(file, { logger = console } = {}) {
     } catch (error) {
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(
-                `[dsh-goal-guard] 会话同步开关读不出来（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
+                `[dsh-goal-contract] 会话同步开关读不出来（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
             );
         }
         return {};
@@ -395,12 +395,12 @@ export function readNativeSyncStore(file, { logger = console } = {}) {
         parsed = JSON.parse(text);
     } catch (error) {
         logger?.warn?.(
-            `[dsh-goal-guard] 会话同步开关 JSON 解析失败（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
+            `[dsh-goal-contract] 会话同步开关 JSON 解析失败（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
         );
         return {};
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        logger?.warn?.(`[dsh-goal-guard] 会话同步开关格式不对（按没有显式设置处理）: ${target}`);
+        logger?.warn?.(`[dsh-goal-contract] 会话同步开关格式不对（按没有显式设置处理）: ${target}`);
         return {};
     }
     const out = {};
@@ -422,7 +422,7 @@ export function readNativeSyncStore(file, { logger = console } = {}) {
     Object.assign(out, Object.fromEntries(entries));
     if (skipped > 0) {
         logger?.warn?.(
-            `[dsh-goal-guard] 会话同步开关里有 ${skipped} 条值不是布尔（已跳过这 ${skipped} 条，其余照常）: ${target}`,
+            `[dsh-goal-contract] 会话同步开关里有 ${skipped} 条值不是布尔（已跳过这 ${skipped} 条，其余照常）: ${target}`,
         );
     }
     return out;
@@ -458,7 +458,7 @@ export function writeNativeSyncStore(file, store, { logger = console } = {}) {
         return true;
     } catch (error) {
         logger?.warn?.(
-            `[dsh-goal-guard] 会话同步开关写不进去（按没写成功处理）: ${target} — ${error?.message ?? error}`,
+            `[dsh-goal-contract] 会话同步开关写不进去（按没写成功处理）: ${target} — ${error?.message ?? error}`,
         );
         return false;
     }
@@ -517,7 +517,7 @@ export function createNativeSyncStore({
             return available === true;
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 原生目标可用性判定失败（按不可用处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 原生目标可用性判定失败（按不可用处理）: ${error?.message ?? error}`,
             );
             return false;
         }
@@ -555,7 +555,7 @@ export function createNativeSyncStore({
             }
         }).catch((error) => {
             logger?.warn?.(
-                `[dsh-goal-guard] 会话同步开关写入队列出错（按没写成功处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 会话同步开关写入队列出错（按没写成功处理）: ${error?.message ?? error}`,
             );
         });
         return queue.then(() => get(key));
@@ -602,7 +602,7 @@ export function readSyncAvailability(syncStore, logger = console) {
         return syncStore.available !== false;
     } catch (error) {
         logger?.warn?.(
-            `[dsh-goal-guard] 原生目标可用性读取失败（按不可用处理）: ${error?.message ?? error}`,
+            `[dsh-goal-contract] 原生目标可用性读取失败（按不可用处理）: ${error?.message ?? error}`,
         );
         return false;
     }
@@ -788,7 +788,7 @@ export function describeNativeSyncOutcome(status, reason) {
  *
  * ★ 判定口径（两个条件**都要**成立）：
  *   ① **Host 头是本机回环地址**（127.0.0.1 / localhost / [::1]，端口随便）；
- *   ② **路径在本插件自己的前缀下**（`/api/dsh-goal-guard`）。
+ *   ② **路径在本插件自己的前缀下**（`/api/dsh-goal-contract`）。
  *
  * ★ 为什么这不等于「谁都能写」（残余风险如实说，不吹成「绝对安全」）：
  *   回环地址**只有本机能连上**（外网根本到不了），路径又限定在本插件自己的
@@ -825,7 +825,7 @@ export function isTrustedLocalRequest(req) {
  *   ② **桌面渲染进程来源**（`dsh-app://app`）—— 只有 DSH 自己的渲染进程能产生；
  *      判定细节与残余风险见 `isTrustedDshAppSource` 的注释。
  *   ③ **本机可信调用**（两个来源头**都缺失**，且 Host 是回环地址 + 路径在
- *      `/api/dsh-goal-guard` 下）—— 桌面版的桥把来源头**全剥掉**时走这条；
+ *      `/api/dsh-goal-contract` 下）—— 桌面版的桥把来源头**全剥掉**时走这条；
  *      判定细节见 `isTrustedLocalRequest` 的注释。
  *   ★ **带外部来源头的一律拒绝**：③ 只兜「两个头都没有」的情况，
  *     别的网站发来的跨源请求（必带 Origin）仍然被挡住。
@@ -961,8 +961,8 @@ export async function readRequestBody(req) {
  * ★ 必须是 `/api/` 开头（真机实测的 403 根因）：
  *   桌面版渲染进程的页面协议是 `dsh-app://app/`，宿主的 webServer 只把
  *   `/api/` 下的路径当作应用接口；`/_dsh/…` 那种自定义前缀取不到数据。
- *   客户端按官方插件的写法用**相对路径** `api/dsh-goal-guard/…`（无前导斜杠）
- *   去 fetch，解析出来正好是 `dsh-app://app/api/dsh-goal-guard/…`。
+ *   客户端按官方插件的写法用**相对路径** `api/dsh-goal-contract/…`（无前导斜杠）
+ *   去 fetch，解析出来正好是 `dsh-app://app/api/dsh-goal-contract/…`。
  */
 /**
  * ★★ t52：写锁状态（面板要显示「谁持有哪把锁 / 谁在排队」）。
@@ -970,7 +970,7 @@ export async function readRequestBody(req) {
  * ★ 局限如实说：只有 write / edit 这类带 file_path 的工具会被拦；
  *   在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。
  */
-export const LOCKS_ROUTE_PATH = '/api/dsh-goal-guard/locks';
+export const LOCKS_ROUTE_PATH = '/api/dsh-goal-contract/locks';
 
 /**
  * ★★ t52：锁状态路由的 payload（纯函数，方便用例直接断言）。
@@ -1032,10 +1032,10 @@ export function readLocksPayload() {
     return buildLocksPayload(null, locksReader);
 }
 
-export const STATE_ROUTE_PREFIX = '/api/dsh-goal-guard';
+export const STATE_ROUTE_PREFIX = '/api/dsh-goal-contract';
 
 /** 状态路由的完整路径。 */
-export const STATE_ROUTE_PATH = '/api/dsh-goal-guard/state';
+export const STATE_ROUTE_PATH = '/api/dsh-goal-contract/state';
 
 /**
  * 人话附注的文件名（与账本同在插件状态目录下）。
@@ -1087,7 +1087,7 @@ export function readPlainNotes(file, { logger = console } = {}) {
         // 文件不存在 → 还没有附注（正常起步，不吵）；读不出来 → warn 一行。
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(
-                `[dsh-goal-guard] 人话附注读不出来（按没有附注处理）: ${target} — ${error?.message ?? error}`,
+                `[dsh-goal-contract] 人话附注读不出来（按没有附注处理）: ${target} — ${error?.message ?? error}`,
             );
         }
         return {};
@@ -1097,12 +1097,12 @@ export function readPlainNotes(file, { logger = console } = {}) {
         parsed = JSON.parse(text);
     } catch (error) {
         logger?.warn?.(
-            `[dsh-goal-guard] 人话附注 JSON 解析失败（按没有附注处理）: ${target} — ${error?.message ?? error}`,
+            `[dsh-goal-contract] 人话附注 JSON 解析失败（按没有附注处理）: ${target} — ${error?.message ?? error}`,
         );
         return {};
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        logger?.warn?.(`[dsh-goal-guard] 人话附注格式不对（按没有附注处理）: ${target}`);
+        logger?.warn?.(`[dsh-goal-contract] 人话附注格式不对（按没有附注处理）: ${target}`);
         return {};
     }
     const out = {};
@@ -1120,7 +1120,7 @@ export function readPlainNotes(file, { logger = console } = {}) {
     }
     if (skipped > 0) {
         logger?.warn?.(
-            `[dsh-goal-guard] 人话附注里有 ${skipped} 条值不是字符串（已跳过这 ${skipped} 条，其余照常）: ${target}`,
+            `[dsh-goal-contract] 人话附注里有 ${skipped} 条值不是字符串（已跳过这 ${skipped} 条，其余照常）: ${target}`,
         );
     }
     return out;
@@ -1791,7 +1791,7 @@ export function createStateRouteHandler({
             };
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 会话来源信息读取失败（按「来源未知」处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 会话来源信息读取失败（按「来源未知」处理）: ${error?.message ?? error}`,
             );
             return unknown;
         }
@@ -1820,7 +1820,7 @@ export function createStateRouteHandler({
             return out;
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 相关会话解析失败（按「没有相关会话」处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 相关会话解析失败（按「没有相关会话」处理）: ${error?.message ?? error}`,
             );
             return [];
         }
@@ -1836,7 +1836,7 @@ export function createStateRouteHandler({
             return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 二审状态读取失败（按没有处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 二审状态读取失败（按没有处理）: ${error?.message ?? error}`,
             );
             return null;
         }
@@ -1848,7 +1848,7 @@ export function createStateRouteHandler({
             return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 轮次控制配置读取失败（按没有处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 轮次控制配置读取失败（按没有处理）: ${error?.message ?? error}`,
             );
             return null;
         }
@@ -1867,7 +1867,7 @@ export function createStateRouteHandler({
             return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 原生目标状态读取失败（按没有处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 原生目标状态读取失败（按没有处理）: ${error?.message ?? error}`,
             );
             return null;
         }
@@ -1889,7 +1889,7 @@ export function createStateRouteHandler({
             return readPlainNotes(plainNotesPath(stateDir), { logger });
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 人话附注读取失败（按没有附注处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 人话附注读取失败（按没有附注处理）: ${error?.message ?? error}`,
             );
             return {};
         }
@@ -1910,7 +1910,7 @@ export function createStateRouteHandler({
      */
     const syncNativeGoalNow = async (sessionId) => {
         if (typeof syncNativeGoal !== 'function') {
-            logger?.warn?.('[dsh-goal-guard] 原生目标同步通道不可用（开关照常写成功，如实回报降级）');
+            logger?.warn?.('[dsh-goal-contract] 原生目标同步通道不可用（开关照常写成功，如实回报降级）');
             return describeNativeSyncOutcome('degraded', 'sync-unavailable');
         }
         // ① 从账本读这个会话的目标原文（没有 → 不许造空目标）。
@@ -1920,7 +1920,7 @@ export function createStateRouteHandler({
             objective = typeof contract?.objective === 'string' ? contract.objective.trim() : '';
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 读账本里的目标失败（按「还没声明目标」处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 读账本里的目标失败（按「还没声明目标」处理）: ${error?.message ?? error}`,
             );
             return describeNativeSyncOutcome('skipped', 'no-contract');
         }
@@ -1936,7 +1936,7 @@ export function createStateRouteHandler({
             );
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 原生目标同步失败（降级，不影响开关写入）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 原生目标同步失败（降级，不影响开关写入）: ${error?.message ?? error}`,
             );
             return describeNativeSyncOutcome('degraded', String(error?.message ?? error));
         }
@@ -1969,7 +1969,7 @@ export function createStateRouteHandler({
             };
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 会话同步开关读取失败（按没有开关处理）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 会话同步开关读取失败（按没有开关处理）: ${error?.message ?? error}`,
             );
             return null;
         }
@@ -2011,7 +2011,7 @@ export function createStateRouteHandler({
             return true;
         }
         if (!isSameOriginRequest(req)) {
-            logger?.debug?.('[dsh-goal-guard] 验收勾选路由拒绝：非同源请求');
+            logger?.debug?.('[dsh-goal-contract] 验收勾选路由拒绝：非同源请求');
             res.statusCode = 403;
             res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
             return true;
@@ -2039,7 +2039,7 @@ export function createStateRouteHandler({
             try {
                 knownSession = Boolean(await isKnownSession(sessionId));
             } catch (error) {
-                logger?.warn?.(`[dsh-goal-guard] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-contract] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
                 knownSession = false;
             }
         }
@@ -2105,7 +2105,7 @@ export function createStateRouteHandler({
             }
             if (typeof body?.text === 'string' && body.text !== contractText) {
                 logger?.debug?.(
-                    '[dsh-goal-guard] 勾选写回：客户端 text 与契约原文不一致（服务端不采信客户端）'
+                    '[dsh-goal-contract] 勾选写回：客户端 text 与契约原文不一致（服务端不采信客户端）'
                     + `｜契约=${JSON.stringify(contractText)}｜客户端=${JSON.stringify(body.text)}`,
                 );
             }
@@ -2127,7 +2127,7 @@ export function createStateRouteHandler({
             res.statusCode = 200;
             res.end(JSON.stringify({ ok: true, entry }));
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] 验收勾选写不进账本: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 验收勾选写不进账本: ${error?.message ?? error}`);
             res.statusCode = 500;
             res.end(JSON.stringify({
                 ok: false,
@@ -2146,14 +2146,14 @@ export function createStateRouteHandler({
             return true;
         }
         if (!isSameOriginRequest(req)) {
-            logger?.debug?.('[dsh-goal-guard] 欠账写入路由拒绝：非同源请求');
+            logger?.debug?.('[dsh-goal-contract] 欠账写入路由拒绝：非同源请求');
             res.statusCode = 403;
             res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
             return true;
         }
         const parsed = parseDebtRequestBody(rawBody);
         if (!parsed.ok) {
-            logger?.debug?.(`[dsh-goal-guard] 欠账写入路由拒绝：${parsed.error}`);
+            logger?.debug?.(`[dsh-goal-contract] 欠账写入路由拒绝：${parsed.error}`);
             res.statusCode = parsed.status;
             res.end(JSON.stringify({ ok: false, error: parsed.error }));
             return true;
@@ -2169,7 +2169,7 @@ export function createStateRouteHandler({
             try {
                 knownSession = Boolean(await isKnownSession(parsed.value.sessionId));
             } catch (error) {
-                logger?.warn?.(`[dsh-goal-guard] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-contract] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
                 knownSession = false;
             }
         }
@@ -2197,7 +2197,7 @@ export function createStateRouteHandler({
             }));
             return true;
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] 欠账写入失败: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 欠账写入失败: ${error?.message ?? error}`);
             res.statusCode = 500;
             res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
             return true;
@@ -2215,7 +2215,7 @@ export function createStateRouteHandler({
         }
         const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
-        // ── 写入路由：POST /api/dsh-goal-guard/native-sync ──────────────────
+        // ── 写入路由：POST /api/dsh-goal-contract/native-sync ──────────────────
         //   改的是「这个会话要不要同步到原生目标」——服务端状态，所以口径最严：
         //   只收 POST、必须同源、请求体恰好两个字段且类型都对。
         if (pathname === NATIVE_SYNC_ROUTE_PATH) {
@@ -2227,14 +2227,14 @@ export function createStateRouteHandler({
             }
             // ★ 同源校验：缺失或不同源 → 一律 403（不做「缺失即放行」）。
             if (!isSameOriginRequest(req)) {
-                logger?.debug?.('[dsh-goal-guard] 会话开关写入路由拒绝：非同源请求');
+                logger?.debug?.('[dsh-goal-contract] 会话开关写入路由拒绝：非同源请求');
                 res.statusCode = 403;
                 return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
             }
             const body = await readRequestBody(req);
             const parsed = parseNativeSyncRequestBody(body);
             if (!parsed.ok) {
-                logger?.debug?.(`[dsh-goal-guard] 会话开关写入路由拒绝：${parsed.error}`);
+                logger?.debug?.(`[dsh-goal-contract] 会话开关写入路由拒绝：${parsed.error}`);
                 res.statusCode = parsed.status;
                 return res.end(JSON.stringify({ ok: false, error: parsed.error }));
             }
@@ -2271,7 +2271,7 @@ export function createStateRouteHandler({
                 }));
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 会话开关写入失败: ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 会话开关写入失败: ${error?.message ?? error}`,
                 );
                 res.statusCode = 500;
                 return res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
@@ -2283,7 +2283,7 @@ export function createStateRouteHandler({
         //   没注册时返回空数组（**不编数据**）。
         if (pathname === LOCKS_ROUTE_PATH) {
             if (!isSameOriginRequest(req)) {
-                logger?.debug?.('[dsh-goal-guard] 写锁状态路由拒绝：非同源请求');
+                logger?.debug?.('[dsh-goal-contract] 写锁状态路由拒绝：非同源请求');
                 res.statusCode = 403;
                 return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
             }
@@ -2291,7 +2291,7 @@ export function createStateRouteHandler({
                 res.statusCode = 200;
                 return res.end(JSON.stringify(readLocksPayload()));
             } catch (error) {
-                logger?.warn?.(`[dsh-goal-guard] 读写锁状态失败: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-contract] 读写锁状态失败: ${error?.message ?? error}`);
                 res.statusCode = 500;
                 return res.end(JSON.stringify({ ok: false, error: 'locks-unavailable' }));
             }
@@ -2305,7 +2305,7 @@ export function createStateRouteHandler({
             const method = String(req?.method ?? 'GET').toUpperCase();
             if (method === 'GET') {
                 if (!isSameOriginRequest(req)) {
-                    logger?.debug?.('[dsh-goal-guard] 欠账读取路由拒绝：非同源请求');
+                    logger?.debug?.('[dsh-goal-contract] 欠账读取路由拒绝：非同源请求');
                     res.statusCode = 403;
                     return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
                 }
@@ -2319,7 +2319,7 @@ export function createStateRouteHandler({
                         waived: buildWaivedDebtsPayload(listed),
                     }));
                 } catch (error) {
-                    logger?.warn?.(`[dsh-goal-guard] 读欠账清单失败: ${error?.message ?? error}`);
+                    logger?.warn?.(`[dsh-goal-contract] 读欠账清单失败: ${error?.message ?? error}`);
                     res.statusCode = 500;
                     return res.end(JSON.stringify({ ok: false, error: 'debts-unavailable' }));
                 }
@@ -2329,7 +2329,7 @@ export function createStateRouteHandler({
             return undefined;
         }
 
-        // ── 「定位」路由：POST /api/dsh-goal-guard/locate ──────────────────────
+        // ── 「定位」路由：POST /api/dsh-goal-contract/locate ──────────────────────
         //   请求体：{sessionId, debtId}（**POST + JSON**，与本仓其它路由同一套写法）。
         //   按欠账的**分维度锚点**检索这个会话的事件（硬过滤 + 加权排序，**确定性**）。
         //   ★ 只读：不改账本。
@@ -2341,7 +2341,7 @@ export function createStateRouteHandler({
                 return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed', candidates: [] }));
             }
             if (!isSameOriginRequest(req)) {
-                logger?.debug?.('[dsh-goal-guard] 定位路由拒绝：非同源请求');
+                logger?.debug?.('[dsh-goal-contract] 定位路由拒绝：非同源请求');
                 res.statusCode = 403;
                 return res.end(JSON.stringify({ ok: false, error: 'cross-origin', candidates: [] }));
             }
@@ -2363,13 +2363,13 @@ export function createStateRouteHandler({
                     candidates: Array.isArray(result?.candidates) ? result.candidates : [],
                 }));
             } catch (error) {
-                logger?.warn?.(`[dsh-goal-guard] 定位失败: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-contract] 定位失败: ${error?.message ?? error}`);
                 res.statusCode = 500;
                 return res.end(JSON.stringify({ ok: false, error: 'locate-failed', candidates: [] }));
             }
         }
 
-        // ── 只读路由：POST|GET /api/dsh-goal-guard/model-catalog ──────────────
+        // ── 只读路由：POST|GET /api/dsh-goal-contract/model-catalog ──────────────
         //   列宿主的**模型清单**（服务商 / 模型 / 每个模型的思考强度）。
         //   ★ 不带 sessionId：清单是宿主级配置，不是会话数据。
         //   ★ 读不到（ctx.llm 不在 / 抛错）→ **200 + 空清单 + error=llm-unavailable**
@@ -2387,14 +2387,14 @@ export function createStateRouteHandler({
                 return res.end(JSON.stringify(buildModelCatalogPayload(catalog)));
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 读模型清单失败（降级成空清单，不抛）: ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 读模型清单失败（降级成空清单，不抛）: ${error?.message ?? error}`,
                 );
                 res.statusCode = 200;
                 return res.end(JSON.stringify(emptyModelCatalogPayload()));
             }
         }
 
-        // ── 写入路由：POST /api/dsh-goal-guard/critic-config ────────────────
+        // ── 写入路由：POST /api/dsh-goal-contract/critic-config ────────────────
         //   改的是「二审用哪个模型 / 每 N 轮复核一次」—— 也是服务端状态，
         //   口径与会话开关写路由**完全一致**（POST + 同源判定 + 严查请求体）。
         if (pathname === CRITIC_CONFIG_ROUTE_PATH) {
@@ -2406,14 +2406,14 @@ export function createStateRouteHandler({
             }
             // ★ 同源判定：与同步开关写路由**同一份**逻辑（含桌面桥剥掉来源头的兜底）。
             if (!isSameOriginRequest(req)) {
-                logger?.debug?.('[dsh-goal-guard] 二审配置写入路由拒绝：非同源请求');
+                logger?.debug?.('[dsh-goal-contract] 二审配置写入路由拒绝：非同源请求');
                 res.statusCode = 403;
                 return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
             }
             const body = await readRequestBody(req);
             const parsed = parseCriticConfigRequestBody(body);
             if (!parsed.ok) {
-                logger?.debug?.(`[dsh-goal-guard] 二审配置写入路由拒绝：${parsed.error}`);
+                logger?.debug?.(`[dsh-goal-contract] 二审配置写入路由拒绝：${parsed.error}`);
                 res.statusCode = parsed.status;
                 return res.end(JSON.stringify({ ok: false, error: parsed.error }));
             }
@@ -2437,14 +2437,14 @@ export function createStateRouteHandler({
                 return res.end(JSON.stringify({ ok: true, critic: { ...next } }));
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 二审配置写入失败: ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 二审配置写入失败: ${error?.message ?? error}`,
                 );
                 res.statusCode = 500;
                 return res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
             }
         }
 
-        // ── 写入路由：POST /api/dsh-goal-guard/stuck-config ────────────────
+        // ── 写入路由：POST /api/dsh-goal-contract/stuck-config ────────────────
         //   ★ 2026-11-07：轮次控制的两个参数（连续几轮算卡住 / 卡住后做什么）
         //     原来只有 Config schema、面板没有 UI，用户在插件里改不到。
         //     口径与二审写路由**完全一致**（POST + 同源判定 + 严查请求体）。
@@ -2456,7 +2456,7 @@ export function createStateRouteHandler({
                 return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
             }
             if (!isSameOriginRequest(req)) {
-                logger?.debug?.('[dsh-goal-guard] 轮次控制配置写入拒绝：非同源请求');
+                logger?.debug?.('[dsh-goal-contract] 轮次控制配置写入拒绝：非同源请求');
                 res.statusCode = 403;
                 return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
             }
@@ -2498,7 +2498,7 @@ export function createStateRouteHandler({
                 return res.end(JSON.stringify({ ok: true, stuck: { ...next } }));
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 轮次控制配置写入失败: ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 轮次控制配置写入失败: ${error?.message ?? error}`,
                 );
                 res.statusCode = 500;
                 return res.end(JSON.stringify({ ok: false, error: 'write-failed' }));
@@ -2574,7 +2574,7 @@ export function createStateRouteHandler({
             }
             const parsed = parseStateRequestBody(body);
             if (!parsed.ok) {
-                logger?.debug?.(`[dsh-goal-guard] 状态路由拒绝（POST）：${parsed.error}`);
+                logger?.debug?.(`[dsh-goal-contract] 状态路由拒绝（POST）：${parsed.error}`);
                 res.statusCode = parsed.status;
                 return res.end(JSON.stringify({ ok: false, error: parsed.error }));
             }
@@ -2586,7 +2586,7 @@ export function createStateRouteHandler({
 
         // ★ 只认请求里**显式带来**的 sessionId：没有身份 = 不给数据。
         if (wanted === '') {
-            logger?.debug?.('[dsh-goal-guard] 状态路由拒绝：请求里没有 sessionId');
+            logger?.debug?.('[dsh-goal-contract] 状态路由拒绝：请求里没有 sessionId');
             res.statusCode = 403;
             return res.end(JSON.stringify({ ok: false, error: 'session-id-required' }));
         }
@@ -2603,12 +2603,12 @@ export function createStateRouteHandler({
             try {
                 knownSession = Boolean(await isKnownSession(wanted));
             } catch (error) {
-                logger?.warn?.(`[dsh-goal-guard] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-contract] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
                 knownSession = false;
             }
         }
         if (!knownSession) {
-            logger?.debug?.(`[dsh-goal-guard] 状态路由拒绝：宿主没见过的会话 ${wanted}`);
+            logger?.debug?.(`[dsh-goal-contract] 状态路由拒绝：宿主没见过的会话 ${wanted}`);
             res.statusCode = 403;
             return res.end(JSON.stringify({
                 ok: false,
@@ -2635,7 +2635,7 @@ export function createStateRouteHandler({
                     otherEntries = await ledger.history(other);
                 } catch (error) {
                     logger?.warn?.(
-                        `[dsh-goal-guard] 相关会话 ${other} 的台账读不出来（跳过这一段）: ${error?.message ?? error}`,
+                        `[dsh-goal-contract] 相关会话 ${other} 的台账读不出来（跳过这一段）: ${error?.message ?? error}`,
                     );
                 }
                 for (const entry of (Array.isArray(otherEntries) ? otherEntries : [])) {
@@ -2654,7 +2654,7 @@ export function createStateRouteHandler({
             });
             if (foreign.length > 0) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 状态路由拒绝：账本里混进了别的会话的条目（${foreign.length} 条），`
+                    `[dsh-goal-contract] 状态路由拒绝：账本里混进了别的会话的条目（${foreign.length} 条），`
                     + '已按串数据处理（不返回任何契约内容）',
                 );
                 res.statusCode = 403;
@@ -2686,7 +2686,7 @@ export function createStateRouteHandler({
                     });
                 } catch (error) {
                     logger?.warn?.(
-                        `[dsh-goal-guard] 不一致留痕失败（不影响状态返回）: ${error?.message ?? error}`,
+                        `[dsh-goal-contract] 不一致留痕失败（不影响状态返回）: ${error?.message ?? error}`,
                     );
                 }
             }
@@ -2738,7 +2738,7 @@ export function createStateRouteHandler({
                     : null,
             })));
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] 状态路由读取账本失败: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 状态路由读取账本失败: ${error?.message ?? error}`);
             res.statusCode = 500;
             return res.end(JSON.stringify({ ok: false, error: 'ledger-unavailable' }));
         }
@@ -2751,7 +2751,7 @@ export function createStateRouteHandler({
  * ★ 必须**等 webServer 就绪再注册**（`ctx.inject(['webServer'], …)`）：
  *   插件挂载那一刻 webServer 往往还没起来。早期版本在 `apply` 里**同步**取
  *   `serviceOf(ctx, 'webServer')`，取不到就 warn 并放弃 → 路由**从未注册**，
- *   面板去取状态时拿到 404（实测：`GET /api/dsh-goal-guard/state` → status 404、
+ *   面板去取状态时拿到 404（实测：`GET /api/dsh-goal-contract/state` → status 404、
  *   content-type 空、body 空 —— 「目标」页签读不到数据）。
  *   改成 inject 之后：webServer 什么时候就绪，路由就什么时候挂上；
  *   一直没就绪（无头模式）也只是**不挂这条路由**，插件的其它能力照常工作。
@@ -2833,7 +2833,7 @@ export function registerStateRoute(ctx, {
     });
     const inject = ctx?.inject;
     if (typeof inject !== 'function') {
-        logger?.warn?.('[dsh-goal-guard] 宿主上下文没有 inject，目标状态路由未排上（面板会提示不可用）');
+        logger?.warn?.('[dsh-goal-contract] 宿主上下文没有 inject，目标状态路由未排上（面板会提示不可用）');
         return false;
     }
     try {
@@ -2841,7 +2841,7 @@ export function registerStateRoute(ctx, {
             try {
                 const server = tctx?.webServer;
                 if (!server || typeof server.register !== 'function') {
-                    logger?.warn?.('[dsh-goal-guard] 宿主没有 webServer，目标状态路由未挂上（面板会提示不可用）');
+                    logger?.warn?.('[dsh-goal-contract] 宿主没有 webServer，目标状态路由未挂上（面板会提示不可用）');
                     return;
                 }
                 const unregister = server.register({
@@ -2852,16 +2852,16 @@ export function registerStateRoute(ctx, {
                 if (typeof unregister === 'function' && typeof tctx?.effect === 'function') {
                     tctx.effect(() => () => {
                         try { unregister(); } catch { /* 注销失败不影响卸载 */ }
-                    }, 'dsh-goal-guard: state route');
+                    }, 'dsh-goal-contract: state route');
                 }
-                logger?.info?.('[dsh-goal-guard] 目标状态路由已挂上（webServer 就绪）');
+                logger?.info?.('[dsh-goal-contract] 目标状态路由已挂上（webServer 就绪）');
             } catch (error) {
-                logger?.warn?.(`[dsh-goal-guard] 目标状态路由注册失败: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-contract] 目标状态路由注册失败: ${error?.message ?? error}`);
             }
         });
         return true;
     } catch (error) {
-        logger?.warn?.(`[dsh-goal-guard] 目标状态路由排注册失败: ${error?.message ?? error}`);
+        logger?.warn?.(`[dsh-goal-contract] 目标状态路由排注册失败: ${error?.message ?? error}`);
         return false;
     }
 }

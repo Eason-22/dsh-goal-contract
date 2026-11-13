@@ -15,7 +15,7 @@
  *   `establish_baseline` / `report_drift`；本插件的工具名由接线单确定，
  *   届时需要把这套提示词里的工具名对齐到本插件的命名（否则模型会去调不存在的工具）。
  *
- * @module dsh-goal-guard/upstream/policy-text
+ * @module dsh-goal-contract/upstream/policy-text
  */
 
 /** 自动模式的策略全文：执行期的漂移守卫（不是执行前的前置对齐）。 */

@@ -25,7 +25,7 @@ check('① 取证：真承诺被抓到', caught.length > 0, caught[0] ?? '');
 check('① 取证：元讨论不误抓', detectPromises('这条承诺已落实，清掉。').length === 0);
 
 // ② 真机：账本里有没有插件自己抓的（source=auto）
-const ledgerPath = 'C:/Users/Administrator/.dsh/storages/dsh-goal-guard/ledger.json';
+const ledgerPath = 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json';
 if (fs.existsSync(ledgerPath)) {
     const sid = 'session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d';
     const data = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
@@ -44,7 +44,7 @@ if (fs.existsSync(ledgerPath)) {
 }
 
 // ③④ 行为：真的跑 pre-step，看注入节奏
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-acc6-'));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-acc6-'));
 try {
     const handlers = new Map();
     const ctx = {

@@ -350,7 +350,7 @@ test('★★ M1-FIX2 三层判定：宿主注入的续跑消息被认出来（�
   // ① 结构层：来源标记（不赌字段名，source / origin / meta 都看）。
   assert.equal(isHarnessInjectedMessage({ role: 'user', source: { kind: 'goal-round' } }), true);
   assert.equal(isHarnessInjectedMessage({ role: 'user', origin: 'harness' }), true);
-  assert.equal(isHarnessInjectedMessage({ role: 'user', meta: { plugin: 'dsh-goal-guard' } }), true);
+  assert.equal(isHarnessInjectedMessage({ role: 'user', meta: { plugin: 'dsh-goal-contract' } }), true);
   // ② 布尔层：显式标记。
   assert.equal(isHarnessInjectedMessage({ role: 'user', injected: true }), true);
   assert.equal(isHarnessInjectedMessage({ role: 'user', synthetic: true }), true);
@@ -502,7 +502,7 @@ test('★★★ 白名单口径：真机原型消息在 userTurnMark 上也得�
 //   同时 `<stateDir>/ackgate-samples.jsonl` 落了一行真实消息结构。
 
 test('★★ t2（真实链路）：未对账调写工具 → 放行，无拦截留痕，采样仍落盘', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ackgate-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ackgate-'));
   try {
     const handlers = new Map();
     const ctx = {

@@ -20,7 +20,7 @@
     **不改契约、不占 revision**（里程碑完成永远不该让目标文本变化）。
  *   - goal_history：按时间正序读回账本。
  *
- * @module dsh-goal-guard/tools
+ * @module dsh-goal-contract/tools
  */
 
 import fs from 'node:fs';
@@ -1129,7 +1129,7 @@ export function createDebtService({
                 anchor: normalizeAnchor(anchor),
             },
         });
-        logger?.debug?.(`[dsh-goal-guard] 记了一条欠账 ${id}（${normalized.type}）`);
+        logger?.debug?.(`[dsh-goal-contract] 记了一条欠账 ${id}（${normalized.type}）`);
         return { ok: true, debtId: id, debt: entry.debt, at };
     };
 
@@ -1229,7 +1229,7 @@ export function createDebtService({
         const status = (action === 'done' || action === 'waive')
             ? 'done'
             : (action === 'doing' ? 'doing' : 'open');
-        logger?.debug?.(`[dsh-goal-guard] 欠账 ${debtId} → ${status}`);
+        logger?.debug?.(`[dsh-goal-contract] 欠账 ${debtId} → ${status}`);
         // ★ 2026-11-06 真机回归：以前这里直接返回**输入的那个 debt 对象**，
         //   它身上的 `settleHow` 还是旧的（豁免时是空串）→ 调用方据此判定
         //   「已清账 vs 已豁免」，于是**豁免也被说成「已清账」**，
@@ -1815,7 +1815,7 @@ downgradeApproved = null,
             onContractChanged(goalId, contract, entry);
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 契约快照更新失败（守卫将退回异步刷新）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 契约快照更新失败（守卫将退回异步刷新）: ${error?.message ?? error}`,
             );
         }
     };
@@ -1857,7 +1857,7 @@ downgradeApproved = null,
             onStatusChanged(goalId, status);
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 目标状态快照更新失败（不影响完成记录）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 目标状态快照更新失败（不影响完成记录）: ${error?.message ?? error}`,
             );
         }
     };
@@ -1881,7 +1881,7 @@ downgradeApproved = null,
             };
         } catch (error) {
             logger?.warn?.(
-                `[dsh-goal-guard] 原生目标收尾异常（降级，看板完成记录照写）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 原生目标收尾异常（降级，看板完成记录照写）: ${error?.message ?? error}`,
             );
             return { status: 'degraded', reason: String(error?.message ?? error), phase: '' };
         }
@@ -1906,7 +1906,7 @@ downgradeApproved = null,
         } catch (error) {
             // ★ 同步器自己已经兜过一遍了；这里再兜一层：原生目标出问题**不许**影响看板。
             logger?.warn?.(
-                `[dsh-goal-guard] 原生目标同步异常（降级，不影响看板）: ${error?.message ?? error}`,
+                `[dsh-goal-contract] 原生目标同步异常（降级，不影响看板）: ${error?.message ?? error}`,
             );
             return '原生目标联动降级（不影响看板）';
         }
@@ -1934,7 +1934,7 @@ downgradeApproved = null,
                 by: 'model',
             });
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] phase 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] phase 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
             return null;
         }
     };
@@ -2283,7 +2283,7 @@ downgradeApproved = null,
                 }
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 问句卡查询失败（按没有卡处理）: ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 问句卡查询失败（按没有卡处理）: ${error?.message ?? error}`,
                 );
             }
         }
@@ -2318,7 +2318,7 @@ downgradeApproved = null,
                 onApprovalMissing({ goalId, at, entry });
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 「目标改了却没有问句卡」留痕失败（不影响修订）: ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 「目标改了却没有问句卡」留痕失败（不影响修订）: ${error?.message ?? error}`,
                 );
             }
         }
@@ -2433,7 +2433,7 @@ downgradeApproved = null,
                 });
             } catch (error) {
                 // 落盘失败不许让 ack 本身失败（否则又是个「点了没反应」的死锁）。
-                logger?.warn?.(`[dsh-goal-guard] 无契约时的 ack 留痕失败（不影响本次成功）: ${error?.message ?? error}`);
+                logger?.warn?.(`[dsh-goal-contract] 无契约时的 ack 留痕失败（不影响本次成功）: ${error?.message ?? error}`);
             }
             return {
                 ok: true,
@@ -3122,7 +3122,7 @@ downgradeApproved = null,
                     },
                 });
             } catch (error) {
-                logger?.debug?.(`[dsh-goal-guard] complete-blocked 留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
+                logger?.debug?.(`[dsh-goal-contract] complete-blocked 留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
             }
             return {
                 ok: false,
@@ -3182,7 +3182,7 @@ downgradeApproved = null,
                     },
                 });
             } catch (error) {
-                logger?.debug?.(`[dsh-goal-guard] complete-blocked（验收）留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
+                logger?.debug?.(`[dsh-goal-contract] complete-blocked（验收）留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
             }
             return {
                 ok: false,
@@ -3901,7 +3901,7 @@ downgradeApproved = null,
         try {
             routeState.drop(goalId, decision);
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] 清待处理路由失败（闸可能还会拦一次）: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 清待处理路由失败（闸可能还会拦一次）: ${error?.message ?? error}`);
         }
     };
 
@@ -3958,7 +3958,7 @@ downgradeApproved = null,
             return true;
         } catch (error) {
             // ★ 队列状态迁移失败**不许让整个路由失败**（路由本身已经记完账了）。
-            logger?.warn?.(`[dsh-goal-guard] 队列状态迁移失败（不影响本次路由）: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 队列状态迁移失败（不影响本次路由）: ${error?.message ?? error}`);
             return false;
         }
     };
@@ -4231,7 +4231,7 @@ downgradeApproved = null,
                     });
                     acked = true;
                 } catch (error) {
-                    logger.warn?.(`[dsh-goal-guard] goal_board_claim 对账留痕失败: ${error?.message ?? error}`);
+                    logger.warn?.(`[dsh-goal-contract] goal_board_claim 对账留痕失败: ${error?.message ?? error}`);
                 }
                 // ③ 登记占用（闸与看板都读这一份）。
                 const claimed = sessionId === ''
@@ -4378,7 +4378,7 @@ export function registerGoalTools(ctx, {
     });
     ctx?.inject?.(['tools'], (tctx) => {
         if (typeof tctx?.tools?.register !== 'function') {
-            logger?.warn?.('[dsh-goal-guard] 宿主没有提供 ctx.tools.register，目标工具未注册');
+            logger?.warn?.('[dsh-goal-contract] 宿主没有提供 ctx.tools.register，目标工具未注册');
             onToolsRegistered?.(0);
             return;
         }
@@ -4390,11 +4390,11 @@ export function registerGoalTools(ctx, {
                 if (typeof unregister === 'function' && typeof tctx?.effect === 'function') {
                     tctx.effect(() => () => {
                         try { unregister(); } catch { /* 注销失败不影响卸载 */ }
-                    }, `dsh-goal-guard: ${definition.name}`);
+                    }, `dsh-goal-contract: ${definition.name}`);
                 }
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 工具 ${definition.name} 注册失败：`,
+                    `[dsh-goal-contract] 工具 ${definition.name} 注册失败：`,
                     error?.message ?? error,
                 );
             }
@@ -4486,17 +4486,17 @@ export function resolveMaxGoalRounds(value, { logger } = {}) {
     const numeric = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
     if (typeof numeric !== 'number' || !Number.isFinite(numeric)) {
         const warning = `maxGoalRounds 配置不是数字（收到 ${JSON.stringify(value)}）→ 回落到默认 ${DEFAULT_MAX_GOAL_ROUNDS}`;
-        logger?.warn?.(`[dsh-goal-guard] ${warning}`);
+        logger?.warn?.(`[dsh-goal-contract] ${warning}`);
         return { rounds: DEFAULT_MAX_GOAL_ROUNDS, known: false, warning };
     }
     if (!Number.isInteger(numeric)) {
         const warning = `maxGoalRounds 配置不是整数（收到 ${numeric}）→ 回落到默认 ${DEFAULT_MAX_GOAL_ROUNDS}`;
-        logger?.warn?.(`[dsh-goal-guard] ${warning}`);
+        logger?.warn?.(`[dsh-goal-contract] ${warning}`);
         return { rounds: DEFAULT_MAX_GOAL_ROUNDS, known: false, warning };
     }
     if (numeric < 0) {
         const warning = `maxGoalRounds 配置是负数（收到 ${numeric}）→ 回落到默认 ${DEFAULT_MAX_GOAL_ROUNDS}`;
-        logger?.warn?.(`[dsh-goal-guard] ${warning}`);
+        logger?.warn?.(`[dsh-goal-contract] ${warning}`);
         return { rounds: DEFAULT_MAX_GOAL_ROUNDS, known: false, warning };
     }
     // ★ 0 = 不限制（**不传**这个字段 → 原生服务按自己的默认走）。
@@ -4555,7 +4555,7 @@ export function resolveNativeGoalEnabled(value, { logger } = {}) {
         return { enabled: value, known: true, warning: null };
     }
     const warning = `nativeGoal 配置不是布尔（收到 ${typeof value}）→ 按关处理（不联动原生目标）`;
-    logger?.warn?.(`[dsh-goal-guard] ${warning}`);
+    logger?.warn?.(`[dsh-goal-contract] ${warning}`);
     return { enabled: false, known: false, warning };
 }
 
@@ -4767,7 +4767,7 @@ export function createNativeGoalSync({
                 if (value === false) return { enabled: false, source: 'session' };
             } catch (error) {
                 logger?.warn?.(
-                    `[dsh-goal-guard] 会话同步开关读取失败（按全局默认处理）: ${error?.message ?? error}`,
+                    `[dsh-goal-contract] 会话同步开关读取失败（按全局默认处理）: ${error?.message ?? error}`,
                 );
             }
         }
@@ -4778,7 +4778,7 @@ export function createNativeGoalSync({
         try {
             onDecision?.(record);
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] 判定记录写入失败（不影响同步）: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 判定记录写入失败（不影响同步）: ${error?.message ?? error}`);
         }
     };
 
@@ -4820,7 +4820,7 @@ export function createNativeGoalSync({
         const goalsService = resolveGoals();
         if (!goalsService || typeof goalsService.get !== 'function' || typeof goalsService.create !== 'function') {
             const reason = '宿主没有 goals 服务';
-            logger?.warn?.(`[dsh-goal-guard] ${reason}（不联动原生目标，看板照常工作）`);
+            logger?.warn?.(`[dsh-goal-contract] ${reason}（不联动原生目标，看板照常工作）`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' });
             return { status: 'degraded', reason };
         }
@@ -4828,7 +4828,7 @@ export function createNativeGoalSync({
         const agent = liveAgentOf(candidates);
         if (!agent) {
             const reason = '拿不到活着的 agent';
-            logger?.warn?.(`[dsh-goal-guard] ${reason}（不联动原生目标，看板照常工作）`);
+            logger?.warn?.(`[dsh-goal-contract] ${reason}（不联动原生目标，看板照常工作）`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' });
             return { status: 'degraded', reason };
         }
@@ -4874,7 +4874,7 @@ export function createNativeGoalSync({
             return { status: 'edited-resumed', view: readNativeGoalState(resumed) };
         } catch (error) {
             const reason = String(error?.message ?? error);
-            logger?.warn?.(`[dsh-goal-guard] 原生目标同步失败（降级，不影响看板）: ${reason}`);
+            logger?.warn?.(`[dsh-goal-contract] 原生目标同步失败（降级，不影响看板）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' });
             return { status: 'degraded', reason };
         }
@@ -4912,7 +4912,7 @@ export function createNativeGoalSync({
                 nativeObjective: native.slice(0, 200),
             };
         } catch (error) {
-            logger?.warn?.(`[dsh-goal-guard] 读原生目标状态失败（按没有状态处理）: ${error?.message ?? error}`);
+            logger?.warn?.(`[dsh-goal-contract] 读原生目标状态失败（按没有状态处理）: ${error?.message ?? error}`);
             return null;
         }
     };
@@ -4937,7 +4937,7 @@ export function createNativeGoalSync({
         const goalsService = resolveGoals();
         if (!goalsService || typeof goalsService.get !== 'function' || typeof goalsService.complete !== 'function') {
             const reason = '宿主没有 goals 服务';
-            logger?.warn?.(`[dsh-goal-guard] ${reason}（原生目标没收尾，看板的完成记录照写）`);
+            logger?.warn?.(`[dsh-goal-contract] ${reason}（原生目标没收尾，看板的完成记录照写）`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
             return { status: 'degraded', reason };
         }
@@ -4945,7 +4945,7 @@ export function createNativeGoalSync({
         const agent = liveAgentOf(candidates);
         if (!agent) {
             const reason = '拿不到活着的 agent';
-            logger?.warn?.(`[dsh-goal-guard] ${reason}（原生目标没收尾，看板的完成记录照写）`);
+            logger?.warn?.(`[dsh-goal-contract] ${reason}（原生目标没收尾，看板的完成记录照写）`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
             return { status: 'degraded', reason };
         }
@@ -4958,7 +4958,7 @@ export function createNativeGoalSync({
             current = readNativeGoalState(goalsService.get(agent));
         } catch (error) {
             const reason = String(error?.message ?? error);
-            logger?.warn?.(`[dsh-goal-guard] 读原生目标状态失败（按降级处理）: ${reason}`);
+            logger?.warn?.(`[dsh-goal-contract] 读原生目标状态失败（按降级处理）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
             return { status: 'degraded', reason };
         }
@@ -4971,7 +4971,7 @@ export function createNativeGoalSync({
             return { status: 'completed', view: readNativeGoalState(view) };
         } catch (error) {
             const reason = String(error?.message ?? error);
-            logger?.warn?.(`[dsh-goal-guard] 原生目标收尾失败（降级，看板的完成记录照写）: ${reason}`);
+            logger?.warn?.(`[dsh-goal-contract] 原生目标收尾失败（降级，看板的完成记录照写）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
             return { status: 'degraded', reason };
         }
@@ -5074,7 +5074,7 @@ export async function resolveDowngradeApproval(downgradeApproved, request, hooks
     try {
         return (await downgradeApproved(request)) === true;
     } catch (error) {
-        hooks.warn?.('[dsh-goal-guard] 降级许可查询失败（按未许可处理）: ' + String(error?.message ?? error));
+        hooks.warn?.('[dsh-goal-contract] 降级许可查询失败（按未许可处理）: ' + String(error?.message ?? error));
         return false;
     }
 }

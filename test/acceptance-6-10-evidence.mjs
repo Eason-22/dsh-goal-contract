@@ -27,7 +27,7 @@ if (which === '6' || which === 'all') {
     check('取证：真承诺被抓到', caught.length > 0, caught[0] ?? '');
     const notCaught = detectPromises('这条承诺已落实，清掉。');
     check('取证：元讨论不误抓', notCaught.length === 0, `抓到 ${notCaught.length} 条`);
-    const ledgerPath = 'C:/Users/Administrator/.dsh/storages/dsh-goal-guard/ledger.json';
+    const ledgerPath = 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json';
     if (fs.existsSync(ledgerPath)) {
         const sid = 'session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d';
         const data = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));

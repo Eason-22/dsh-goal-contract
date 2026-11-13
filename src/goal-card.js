@@ -33,7 +33,7 @@
  *   一律返回 `{ok:false}`，调用方**不写账本**，面板继续显示上一版卡片。
  *   （绝不写半截卡片 —— 脏数据比没有卡片更坏。）
  *
- * @module dsh-goal-guard/goal-card
+ * @module dsh-goal-contract/goal-card
  */
 
 /** 组装给模型的输入时的**上限**（约 4KB：再多模型也读不完，还慢）。 */
@@ -781,7 +781,7 @@ export async function generateGoalCard({ llm, config = {}, input = '', logger = 
         : CARD_DEFAULT_MAX_TOKENS;
 
     if (!llm || typeof llm.stream !== 'function') {
-        logger?.debug?.('[dsh-goal-guard] 没有 llm 服务，目标卡保持上一版（不写账本）');
+        logger?.debug?.('[dsh-goal-contract] 没有 llm 服务，目标卡保持上一版（不写账本）');
         return { ok: false, reason: '宿主没有 llm 服务（或它没有 stream 方法）' };
     }
 

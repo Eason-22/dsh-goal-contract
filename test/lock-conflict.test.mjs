@@ -291,7 +291,7 @@ test('★ t52 拒绝文案格式化是纯函数（面板/工具层共用同一�
 test('★★★ t53 真实 pre-execute：另一个会话写同一文件 → 真的返回 deny', async () => {
     // ★ 和上面 13 条的区别：那些证明**引擎对**，这条证明**接线通了** ——
     //   走的是 `apply()` 注册出来的真实 handler。
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-lock-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-lock-'));
     try {
         const handlers = new Map();
         apply({
@@ -333,7 +333,7 @@ test('★★★ t53 真实 pre-execute：另一个会话写同一文件 → 真�
         const payload = buildLocksPayload({}, () => ({
             holds: [{ taskId: 't-A' }], pending: [{ path: 'x.txt' }], shellBypassNote: 'shell 绕得过',
         }));
-        assert.equal(LOCKS_ROUTE_PATH, '/api/dsh-goal-guard/locks');
+        assert.equal(LOCKS_ROUTE_PATH, '/api/dsh-goal-contract/locks');
         assert.deepEqual(payload.activeHolds, [{ taskId: 't-A' }], '★ 路由要返回 activeHolds');
         assert.deepEqual(payload.waiting, [{ path: 'x.txt' }], '★ 路由要返回 waiting');
         assert.equal(payload.shellBypassNote, 'shell 绕得过');
@@ -345,7 +345,7 @@ test('★★★ t53 真实 pre-execute：另一个会话写同一文件 → 真�
 // ── ★★★ t54：安全阀（sweep 不再是死代码）+ 路由分支 + 通知注入 ────────────────────
 
 test('★★★ t54 安全阀：真实的 pre-execute / pre-step 每轮都会跑清扫（sweepCount 会涨）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-sweep-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sweep-'));
     try {
         const handlers = new Map();
         apply({
@@ -380,7 +380,7 @@ test('★★★ t54 安全阀：真实的 pre-execute / pre-step 每轮都会跑
 
 test('★★★ t54 面板路由：state-route 的分发链里有 LOCKS_ROUTE_PATH 分支，且 payload 含 activeHolds / waiting', async () => {
     // ① 常量与 payload 形状。
-    assert.equal(LOCKS_ROUTE_PATH, '/api/dsh-goal-guard/locks');
+    assert.equal(LOCKS_ROUTE_PATH, '/api/dsh-goal-contract/locks');
     setLocksReader(() => ({ holds: [{ taskId: 't-1' }], pending: [{ path: 'y.txt' }], shellBypassNote: 'n' }));
     const payload = readLocksPayload();
     assert.deepEqual(payload.activeHolds, [{ taskId: 't-1' }], '★ activeHolds 要有');
@@ -398,7 +398,7 @@ test('★★★ t54 面板路由：state-route 的分发链里有 LOCKS_ROUTE_PA
 });
 
 test('★★★ t54 通知注入：任务终结释放后，排队方的简报通道里出现「已释放 / 可以继续」', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-board-notice-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-notice-'));
     try {
         const handlers = new Map();
         const injected = [];

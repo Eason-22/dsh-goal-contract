@@ -64,6 +64,17 @@ const PROFILE_DIR = 'C:/Users/Administrator/.dsh/profiles/desktop';
 /** 本仓根目录（绝对路径样例用它；跨机器不写死）。 */
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\\/g, '/').replace(/\/+$/, '');
 
+/**
+ * 「插件目录下的文件」这条 allow 条目 —— **从 ROOT 派生，不写死目录名**。
+ *
+ * ★ 为什么不能写死：目录名会跟着插件改名一起变（目录改名是宿主层的事），
+ *   而 ROOT 是**真实路径**（`new URL('..', import.meta.url)` 算出来的）。
+ *   写死的话，改名前后总有一边对不上：写死新名 → 目录还没改时后缀匹配失配、
+ *   写操作被误判成越界；写死旧名 → 目录改完之后同样失配。
+ *   派生的写法两边都对：目录叫什么，这条 allow 就叫什么。
+ */
+const PLUGIN_DIR_ALLOW = `plugins/${path.basename(ROOT)}/**`;
+
 const CONTRACT = {
   revision: 1,
   objective: '做目标面板',
@@ -179,7 +190,7 @@ test('动作抽取：从执行上下文里找出路径 / 命令 / 写类工具',
 });
 
 test('守卫接线（t2）：hard 命中仍拦；**没有契约不再拦**；放行 → undefined', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-guard-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-guard-'));
   const logs = [];
   const registered = [];
   let guard = null;
@@ -366,7 +377,7 @@ test('★ 真机事故回归：计划模式不能被无契约闸拦（真机事�
 });
 
 test('★ 真机事故回归（接线层）：exit_plan_mode 不返回任何拒绝文案', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-planmode-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-planmode-'));
   let guard = null;
   const toolsService = {
     register: () => () => {},
@@ -504,7 +515,7 @@ test('硬闸：拒绝文案点名 goal_declare，并说清是哪条规则', () =
 });
 
 test('硬闸：config.requireContract === false → 不做无契约拦截（只读照常放行）', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-nogate-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-nogate-'));
   let guard = null;
   const ctx = {
     logger: { info() {}, warn() {}, debug() {} },
@@ -627,7 +638,7 @@ test('★ 回归：改状态的判定覆盖 write / edit / pwsh / bash / agent_t
 });
 
 test('★ 回归：goal_declare 之后紧接着的写动作必须放行（快照同步更新，不靠异步刷新）', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-sync-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sync-'));
   const registered = [];
   let guard = null;
   const ctx = {
@@ -709,11 +720,11 @@ test('★ 回归（缺陷 1）：相对 allow 条目与「根」无关地命中�
 
 test('★ 回归（缺陷 1）：守卫层 —— 根不可信时相对 allow 条目也能放行写操作', () => {
   const verdict = evaluateAction({
-    contract: { objective: 'x', allow: ['plugins/dsh-goal-board/**'], deny: [], acceptance: [] },
+    contract: { objective: 'x', allow: ['plugins/dsh-goal-contract/**'], deny: [], acceptance: [] },
     action: {
       kind: 'write',
       tool: 'write',
-      path: 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-board/.gb-probe.mjs',
+      path: 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract/.gb-probe.mjs',
       cwd: PROFILE_DIR,
       rootTrusted: false,
     },
@@ -762,7 +773,7 @@ test('★ 回归（缺陷 3）：target 不再被当成路径（codekg_impact �
 
   // 连带修好：plugin_manager 的 target 以前被当成路径 → 动作被判成「只读」，
   // 无契约硬闸就把它放过去了（装卸插件是改宿主状态，必须被拦）。
-  const manage = actionFromExecution({ name: 'plugin_manager', args: { action: 'set_plugin', target: 'dsh-goal-board' } });
+  const manage = actionFromExecution({ name: 'plugin_manager', args: { action: 'set_plugin', target: 'dsh-goal-contract' } });
   assert.equal(manage.path, '', 'target 不该被当成路径');
   assert.equal(manage.kind, 'manage');
   assert.equal(isMutatingAction(manage), true, '装卸插件必须算改状态');
@@ -808,7 +819,7 @@ test('★ 回归（缺陷 2）：拦截文案要自带「本次用的根」与�
 });
 
 test('★ 回归（缺陷 A）：apply 的注册一定发生在**同步执行期**（await 之后 ctx.inject 会抛 inactive context）', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-sync-mount-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sync-mount-'));
   const registered = [];
   let guard = null;
   const ctx = {
@@ -862,7 +873,7 @@ test('★ 回归（缺陷 A）：挂载主链里不许出现 await（源码级�
 });
 
 test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不到 goal_declare」的调用方都放行并留 warn', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-deadlock-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-deadlock-'));
   const logs = [];
   let guard = null;
   // 假工具服务：这个作用域里**看不见** goal_declare（白名单剥掉了 goal_*）。
@@ -920,7 +931,7 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不
 });
 
 test('★ 回归（缺陷 B，t2）：守卫接线层 —— **默认不再拦**；显式 requireContract:true 才恢复旧行为', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-gate-on-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-gate-on-'));
   let guard = null;
   const toolsService = {
     register: () => () => {},
@@ -972,28 +983,28 @@ test('★ 回归：pathMatchMode 说清「靠哪一档命中」（exact / expand
 });
 
 test('★ 回归：allowMatchMode 说清「靠哪条 allow、哪一档模式放行的」', () => {
-  const contract = { objective: 'x', allow: ['plugins/dsh-goal-board/**'], deny: [], acceptance: [] };
+  const contract = { objective: 'x', allow: ['plugins/dsh-goal-contract/**'], deny: [], acceptance: [] };
   // 根不可信 → 靠后缀兜底命中（这一档必须留痕）。
   const suffix = allowMatchMode({
     contract,
     action: {
       kind: 'write',
       tool: 'write',
-      path: 'C:/anywhere/plugins/dsh-goal-board/src/index.js',
+      path: 'C:/anywhere/plugins/dsh-goal-contract/src/index.js',
       cwd: PROFILE_DIR,
       rootTrusted: false,
     },
   });
   assert.equal(suffix.matched, true);
   assert.equal(suffix.mode, MATCH_MODE_SUFFIX);
-  assert.equal(suffix.pattern, 'plugins/dsh-goal-board/**');
+  assert.equal(suffix.pattern, 'plugins/dsh-goal-contract/**');
   // 根可信 + 按根展开命中 → expanded（不是后缀兜底，不该被记成「把握不大」）。
   const expanded = allowMatchMode({
     contract,
     action: {
       kind: 'write',
       tool: 'write',
-      path: '/abs/plugins/dsh-goal-board/src/index.js',
+      path: '/abs/plugins/dsh-goal-contract/src/index.js',
       cwd: '/abs',
       rootTrusted: true,
     },
@@ -1010,7 +1021,7 @@ test('★ 回归：allowMatchMode 说清「靠哪条 allow、哪一档模式放�
   // 只读动作不查 allow（与 evaluateAction 同一口径）。
   const read = allowMatchMode({
     contract,
-    action: { kind: 'read', tool: 'read', path: '/abs/plugins/dsh-goal-board/src/index.js', cwd: '/abs', rootTrusted: true },
+    action: { kind: 'read', tool: 'read', path: '/abs/plugins/dsh-goal-contract/src/index.js', cwd: '/abs', rootTrusted: true },
   });
   assert.equal(read.matched, false);
 });
@@ -1024,7 +1035,7 @@ test('★ 回归：allowMatchMode 说清「靠哪条 allow、哪一档模式放�
 //   下面这几条把三条路径都钉住：每条都必须在插件状态目录里留下一行 JSON。
 
 test('判定记录：降级放行（拿不到 goal_declare）落成一行 JSONL', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-decision-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-decision-'));
   const logs = [];
   let guard = null;
   // 假工具服务：这个作用域里**看不见** goal_declare（白名单剥掉了 goal_*）。
@@ -1076,7 +1087,7 @@ test('判定记录：降级放行（拿不到 goal_declare）落成一行 JSONL'
 });
 
 test('判定记录：协调 / 通信类工具放行也留痕（求助永远开着，但要能查）', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-coord-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-coord-'));
   let guard = null;
   const toolsService = {
     register: () => () => {},
@@ -1111,7 +1122,7 @@ test('判定记录：协调 / 通信类工具放行也留痕（求助永远开�
 });
 
 test('判定记录：根不可信时靠后缀匹配放行的写操作也留痕（带 matchMode 与根）', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-suffix-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-suffix-'));
   const savedProfile = process.env.DSH_PROFILE_DIR;
   const savedWorkspace = process.env.DSH_WORKSPACE;
   const savedWorkspaceRoot = process.env.DSH_WORKSPACE_ROOT;
@@ -1144,7 +1155,7 @@ test('判定记录：根不可信时靠后缀匹配放行的写操作也留痕�
     assert.ok(declareTool, '四个工具要注册上');
     const declared = await declareTool.execute({
       objective: '做目标面板',
-      allow: ['plugins/dsh-goal-board/**'],
+      allow: [PLUGIN_DIR_ALLOW],
       deny: [],
     }, { agent: { session: { id: 's1' } } });
     assert.equal(declared.ok, true);
@@ -1166,7 +1177,7 @@ test('判定记录：根不可信时靠后缀匹配放行的写操作也留痕�
     assert.equal(record.matchMode, 'suffix', '必须标出是靠后缀命中的');
     assert.equal(record.root, PROFILE_DIR, '必须带上本次用的根');
     assert.equal(record.rootTrusted, false, '必须带上根的可信度');
-    assert.equal(record.pattern, 'plugins/dsh-goal-board/**', '必须带上命中的那条 allow');
+    assert.equal(record.pattern, PLUGIN_DIR_ALLOW, '必须带上命中的那条 allow');
     assert.equal(record.goalId, 's1');
     assert.equal(record.tool, 'write');
   } finally {
@@ -1185,7 +1196,7 @@ test('判定记录：根不可信时靠后缀匹配放行的写操作也留痕�
 });
 
 test('判定记录：追加式 —— 已有记录不会被覆盖，一行一条可 grep', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-append-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-append-'));
   try {
     assert.equal(writeGuardDecision(tmp, {
       goalId: 's1', tool: 'write', decision: DECISION_DEGRADED_ALLOWED, reason: '第一条',
@@ -1216,7 +1227,7 @@ test('判定记录：追加式 —— 已有记录不会被覆盖，一行一条
 });
 
 test('判定记录：写失败只降级（warn + 继续），绝不抛穿守卫回调', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-writefail-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-writefail-'));
   const logs = [];
   let guard = null;
   // 状态目录指向一个**文件** → 目录建不出来 → 记录写不进去。
@@ -1266,7 +1277,7 @@ test('判定记录：写失败只降级（warn + 继续），绝不抛穿守卫�
 });
 
 test('判定记录：坏行（并发写截断）跳过，其余照读 —— 读记录的人不被一条坏行卡住', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-badline-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-badline-'));
   try {
     const file = guardDecisionsLogPath(tmp);
     fs.mkdirSync(tmp, { recursive: true });
@@ -1285,7 +1296,7 @@ test('判定记录：坏行（并发写截断）跳过，其余照读 —— 读
 });
 
 test('判定记录与诊断日志落在**同一个**状态目录（排查只有一个地方要看）', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-samedir-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-samedir-'));
   try {
     // 显式给的 stateDir：两个文件都落在它下面。
     assert.equal(path.dirname(guardDecisionsLogPath(tmp)), path.dirname(applyErrorLogPath(tmp)));
@@ -1293,15 +1304,15 @@ test('判定记录与诊断日志落在**同一个**状态目录（排查只有�
     assert.equal(path.basename(guardDecisionsLogPath(tmp)), GUARD_DECISIONS_LOG_NAME);
     assert.equal(path.basename(applyErrorLogPath(tmp)), 'apply-error.log');
     // 不给 stateDir 时：默认目录也一样（插件自己的 storages 子目录）。
-    assert.ok(guardDecisionsLogPath().endsWith(path.join('dsh-goal-guard', GUARD_DECISIONS_LOG_NAME)));
-    assert.ok(applyErrorLogPath().endsWith(path.join('dsh-goal-guard', 'apply-error.log')));
+    assert.ok(guardDecisionsLogPath().endsWith(path.join('dsh-goal-contract', GUARD_DECISIONS_LOG_NAME)));
+    assert.ok(applyErrorLogPath().endsWith(path.join('dsh-goal-contract', 'apply-error.log')));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
 test('通用访问器 currentContractOf：有契约 → 五项；无契约 → null', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-accessor-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-accessor-'));
   const registered = [];
   let guard = null;
   const ctx = {
@@ -1351,7 +1362,7 @@ test('通用访问器 currentContractOf：有契约 → 五项；无契约 → n
 });
 
 test('通用访问器 currentContractOf：只读 —— 调用它不改任何东西', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-readonly-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-readonly-'));
   const registered = [];
   const ctx = {
     logger: { info() {}, warn() {}, debug() {} },

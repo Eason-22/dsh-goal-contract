@@ -1,11 +1,11 @@
-# 出处与设计意图（dsh-goal-board）
+# 出处与设计意图（dsh-goal-contract）
 
 > 本文件回答两个问题：**这个插件从哪来**、**它到底要干什么**。
 > 代码作者与许可证见 `package.json`；当前实现到哪一步见 `README.md`。
 
 ## 1. 出处：自建插件，不是上游 fork
 
-- 本插件是**从零新建**的 DeepSeek Harness 插件，位于 `plugins/dsh-goal-board/`。
+- 本插件是**从零新建**的 DeepSeek Harness 插件，位于 `plugins/dsh-goal-contract/`。
 - 它**不是**任何上游插件的 fork、复制或改名：
   - 与 `plugins/dsh-goal-local/`（`@goodandready/dsh-goal`，上游 dsh-goal 的本地化分支）**没有任何继承关系**：
     没有拷贝其代码、没有 import 其私有模块、没有沿用它的包名 / 服务名 / 配置项。
@@ -22,7 +22,7 @@
 ### 1.1 目录布局：源码在 `src/`，不在 `lib/`
 
 ```
-plugins/dsh-goal-board/
+plugins/dsh-goal-contract/
 ├─ package.json          # 包元数据（入口走 exports["."] → ./src/index.js）+ scripts.test
 ├─ cordis.patch.yml      # 组合层声明（insert 一行）
 ├─ src/

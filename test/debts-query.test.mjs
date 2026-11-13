@@ -111,7 +111,7 @@ test('★ 各种参数组合都不崩（() / limit / status / kind / sessionId�
 });
 
 test('★ 账本里一条欠账都没有 → count=0 + debts:[] + 一句中文说明', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-empty-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-empty-'));
     const file = path.join(dir, 'ledger.json');
     fs.writeFileSync(file, JSON.stringify({}), 'utf8');
     try {
@@ -128,7 +128,7 @@ test('★ 账本里一条欠账都没有 → count=0 + debts:[] + 一句中文�
 });
 
 test('★ 账本文件缺失 → 不崩（当空账本）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-missing-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-missing-'));
     const file = path.join(dir, 'ledger.json');
     try {
         const query = queryTool(fileLedger(file));
@@ -144,7 +144,7 @@ test('★ 账本文件缺失 → 不崩（当空账本）', async () => {
 });
 
 test('★ 账本文件损坏（不是合法 JSON）→ 不崩，返回空清单 + 有中文说明', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-broken-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-broken-'));
     const file = path.join(dir, 'ledger.json');
     fs.writeFileSync(file, '{ 这不是 JSON', 'utf8');
     try {
@@ -202,7 +202,7 @@ test('★ ledgerHealth：正常账本 → ok（读得到）', async () => {
 });
 
 test('★ ledgerHealth：账本文件不存在 → missing，且**不许说「没有欠账」**', async () => {
-    const missingFile = path.join(os.tmpdir(), `dsh-goal-guard-missing-${process.pid}-${Date.now()}.json`);
+    const missingFile = path.join(os.tmpdir(), `dsh-goal-contract-missing-${process.pid}-${Date.now()}.json`);
     const result = await queryTool(fileLedger(missingFile)).execute({}, EXEC);
     assert.equal(result.ledgerHealth, 'missing', '文件不存在 → missing');
     assert.equal(result.count, 0);
@@ -214,7 +214,7 @@ test('★ ledgerHealth：账本文件不存在 → missing，且**不许说「�
 });
 
 test('★ ledgerHealth：账本是坏 JSON → unreadable，且**不许说「没有欠账」**', async () => {
-    const brokenFile = path.join(os.tmpdir(), `dsh-goal-guard-broken-${process.pid}-${Date.now()}.json`);
+    const brokenFile = path.join(os.tmpdir(), `dsh-goal-contract-broken-${process.pid}-${Date.now()}.json`);
     fs.writeFileSync(brokenFile, '{ 这不是 JSON', 'utf8');
     try {
         const result = await queryTool(fileLedger(brokenFile)).execute({}, EXEC);

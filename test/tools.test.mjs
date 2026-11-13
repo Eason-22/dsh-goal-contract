@@ -1770,7 +1770,7 @@ test('★ 回归：结算必须真的把状态改成 done —— 否则欠账永
   const path = await import('node:path');
   const { apply } = await import('../src/index.js');
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-settle-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-settle-'));
   try {
     const handlers = new Map();
     const ctx = {
@@ -2324,25 +2324,25 @@ test('★★ t77 判定口径：write/edit→true，纯读→false，判不准�
 
 test('★★★ t78 契约指纹必须确定性：同一契约算两次逐字节相同，改一个字就不同', () => {
   const contract = {
-    objective: '修 dsh-goal-board 的里程碑更新不了',
+    objective: '修 dsh-goal-contract 的里程碑更新不了',
     acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断'],
   };
   const a = roundLedgerNS.contractFingerprint(contract);
   const b = roundLedgerNS.contractFingerprint({
-    objective: '修 dsh-goal-board 的里程碑更新不了',
+    objective: '修 dsh-goal-contract 的里程碑更新不了',
     acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断'],
   });
   assert.equal(a, b, '★ 同一契约两次指纹必须完全相同（不许含时间戳/随机量）');
   assert.match(a, /^[0-9a-f]{16}$/u, '指纹是 16 位十六进制');
 
   const changedText = roundLedgerNS.contractFingerprint({
-    objective: '修 dsh-goal-board 的里程碑更新不了！',
+    objective: '修 dsh-goal-contract 的里程碑更新不了！',
     acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断'],
   });
   assert.notEqual(changedText, a, '★ objective 改一个字 → 指纹必须变');
 
   const changedAcceptance = roundLedgerNS.contractFingerprint({
-    objective: '修 dsh-goal-board 的里程碑更新不了',
+    objective: '修 dsh-goal-contract 的里程碑更新不了',
     acceptance: ['账本并发写重试', 'goal_accept 环境类失败可诊断（改）'],
   });
   assert.notEqual(changedAcceptance, a, '★ acceptance 改一个字 → 指纹必须变');

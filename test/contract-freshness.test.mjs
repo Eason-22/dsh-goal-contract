@@ -61,7 +61,7 @@ async function runPreStep(handlers, sessionId, turn, kind) {
 }
 
 function tempDir() {
-    return fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-freshness-'));
+    return fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-freshness-'));
 }
 
 test('★ t2：用户发话那一轮**不再出现**【契约对账】提醒（对账闸已移除）', async () => {

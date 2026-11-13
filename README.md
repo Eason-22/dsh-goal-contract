@@ -1,4 +1,4 @@
-# dsh-goal-board
+# dsh-goal-contract
 
 **会话目标的「宪法 + 违宪审查」** —— 给一次会话立一份目标契约（objective / allow / deny / acceptance），
 把 append-only 变更台账记下来，用**确定性规则**找出偏离（路径 / 命令 / 无理由改目标 / 长期无进展），
@@ -15,7 +15,7 @@
 ## 安装
 
 ```bash
-dsh plugin --profile <你的 profile 名> add dsh-goal-guard
+dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 ```
 
 装完重启 DSH 生效。插件零第三方依赖，只借用 DSH 自身的通用服务。
@@ -34,10 +34,10 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 
 | 项 | 位置 | 说明 |
 | --- | --- | --- |
-| 插件包元数据 | `package.json` | `name=dsh-goal-guard`、`type=module`、`private=true`（**⚠ 发版前必须删掉，否则 npm 拒收**）、`exports["."]=./src/index.js`（**不写 `main`**，原因见文末「源码目录为什么是 src/」）、`exports["./client"]=./dist/client.js`（客户端入口）、`exports["./locale/*.json"]`、`exports["./icon"]`；`dsh.client={platform:"web",immediately:true,inject:["@deepseek-ai/dsh-client-ui-conversation"]}`（照官方模板） |
-| 组合层声明 | `cordis.patch.yml` | `- insert: [{ id: dsh-goal-guard, name: dsh-goal-guard, config: {} }]`（解析键必须与包名一致） |
+| 插件包元数据 | `package.json` | `name=dsh-goal-contract`、`type=module`、`private=true`（**⚠ 发版前必须删掉，否则 npm 拒收**）、`exports["."]=./src/index.js`（**不写 `main`**，原因见文末「源码目录为什么是 src/」）、`exports["./client"]=./dist/client.js`（客户端入口）、`exports["./locale/*.json"]`、`exports["./icon"]`；`dsh.client={platform:"web",immediately:true,inject:["@deepseek-ai/dsh-client-ui-conversation"]}`（照官方模板） |
+| 组合层声明 | `cordis.patch.yml` | `- insert: [{ id: dsh-goal-contract, name: dsh-goal-contract, config: {} }]`（解析键必须与包名一致） |
 | 展示资源 | `locale/en.json`、`locale/zh.json`、`icon.svg` | `meta.title` / `meta.description` 双语；图标是原创的圆环 + 靶心（不引外部资源） |
-| 插件入口 | `src/index.js` | `export const name` + `export function apply(ctx, config)`；挂载时建账本 → 注册目标工具 → 接漂移守卫 → 接 LLM 二审 → 注册只读状态路由 → `ctx.provide('goalBoard', …)` 注册服务 |
+| 插件入口 | `src/index.js` | `export const name` + `export function apply(ctx, config)`；挂载时建账本 → 注册目标工具 → 接漂移守卫 → 接 LLM 二审 → 注册只读状态路由 → `ctx.provide('goalContract', …)` 注册服务 |
 | 插件服务 | `src/index.js` | `createGoalBoardService()`：带账本、工具清单、当前会话 id、软信号清单、二审结论清单 |
 | 目标契约存储 | `src/ledger.js` | 四段契约 `objective/allow/deny/acceptance` + 规整/差异/空契约判定（纯函数）；**验收是两层**（验收条目 + 其下里程碑），旧账本的字符串验收**只读兼容、不迁移**（见下「验收条目 + 里程碑」） |
 | append-only 变更台账 | `src/ledger.js` | 条目 `{revision, at, kind:'declare'|'amend'|'ack', from, to, reason, by}`；只追加、记录冻结；端口：内存端口（测试）+ 生产端口（宿主 storage-domain，拿不到就退化成 stateDir 下的 JSON 文件并 **warn**） |
@@ -45,19 +45,19 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 | **欠账查询工具** | `src/tools.js` | **`goal_debts`**（只读）：按 `kind` / `status` / `sessionId` 过滤、`limit` 限条数；返回每条欠账含**检索锚点**。给主代理一条**不用点界面**的查询通道 |
 | 确定性漂移规则 | `src/rules.js` | `evaluateAction({contract, action})` → `{verdict:'ok'|'soft'|'hard', rule, detail}`；规则：`path-denied` / `path-not-allowed` / `command-denied`（hard）、`no-progress`（≥6 轮，soft）；路径归一化 + `**` 前缀匹配；**纯函数、零副作用、同输入同输出** |
 | 漂移守卫接线 | `src/index.js` | 挂在宿主 `ctx.tools.guard`（单调守卫：被拒就不会被别的监听器翻回来）；hard → 中文拒绝文本（规则名 + 命中边界 + 怎么办）；soft → 不拦，记 warn 并进 `service.softSignals`；**没有契约 → 一律放行** |
-| 只读状态路由 | `src/state-route.js` | `GET /api/dsh-goal-guard/state?sessionId=…`；**只允许当前会话**（别的 id → 403，不回任何契约内容）；没有契约 → 200 + 空契约 |
-| 「目标追踪」选项卡 | `src/client.js` | 注册 `conversation.view`；**产物导出 `{ inject, apply }`**（插件身份由 `window.__ModuleLoader__.load({ id: 'dsh-goal-guard' })` 的 id 决定）；页签内两个子页签；视觉只用 `var(--dsw-*)` 变量 |
+| 只读状态路由 | `src/state-route.js` | `GET /api/dsh-goal-contract/state?sessionId=…`；**只允许当前会话**（别的 id → 403，不回任何契约内容）；没有契约 → 200 + 空契约 |
+| 「目标追踪」选项卡 | `src/client.js` | 注册 `conversation.view`；**产物导出 `{ inject, apply }`**（插件身份由 `window.__ModuleLoader__.load({ id: 'dsh-goal-contract' })` 的 id 决定）；页签内两个子页签；视觉只用 `var(--dsw-*)` 变量 |
 | 客户端构建 | `src/client.js`（构建段）→ `dist/client.js` | `npm run build:client`（= `node src/client.js`）：零依赖、确定性、可重复执行；产物带源码 sha256，源码改了没重建会被用例当场发现。**只校验不写盘**：`node src/client.js --check`（产物不同步 → 退出码 1） |
 | LLM 二审（软信号） | `src/critic.js` | 软漂移信号交给云端模型做一次独立判断：用 `ctx.get('llm')` 的 `stream()`；**只记录不拦截**；**失败一律降级**；节流：同会话每 N 轮最多一次 |
 | 本会话未完结事项 | `src/debts.js` + `src/tools.js` + `src/state-route.js` + `src/index.js` | 四类欠账（promise / owed / loose-end / temp-file）+ 两个写工具（`goal_owe` / `goal_settle`）+ 一个只读查询工具（`goal_debts`）+ **证据必填** + **goal_complete 硬拦** + **归档硬拦**（`workspace/session-activity`）+ **开工前注入（最多 3 条）** + **五个客观自动检查项**（turn 结束只记不拦）+ 面板**带表头的表格**；详见下面「本会话未完结事项」一节 |
-| 验收可勾选（结案） | `src/client.js` + `src/ledger.js` + `src/state-route.js` | 验收点每条一个复选框：勾上 → **删除线 + 变灰**；卡片显示 **「已完成 N/M」**；全勾 → 「全部里程碑 / 阶段已完成，可以结案了」，没全勾 → 「还差 N 条」（**不静默禁用**）。状态走**账本新条目 `accept`**：**只追加不改历史**，归约时**最后一条说了算**，所以刷新/重启后勾选态仍在 |
+| 验收可勾选（结案） | `src/client.js` + `src/ledger.js` + `src/state-route.js` | 验收点每条一个复选框：勾上 → **删除线 + 变灰**；卡片显示 **「已完成 N/M」**；全勾 → 「全部里程碑 / 阶段已完成，可以结案了」，没全勾 → 「还差 N 个里程碑 / 阶段没勾」（**不静默禁用**）。状态走**账本新条目 `accept`**：**只追加不改历史**，归约时**最后一条说了算**，所以刷新/重启后勾选态仍在 |
 | **验收条目 + 里程碑（两层）** | `src/rules.js`（形状口径）+ `src/ledger.js`（归约）+ `src/tools.js`（`goal_accept` / `goal_complete`）+ `src/state-route.js`（面板勾选）+ `src/client.js`（两层渲染） | 每条验收可以挂**若干里程碑**（`{id,title,evidence,done,doneAt}`）：`goal_accept` 多一个可选的 `milestone`（序号或 id）→ **只标那一个里程碑**；`goal_complete` 遇到**没做完的里程碑**会拒绝并**逐条列出还差哪几条**；降级判定改按**里程碑总数**比（删一条 = 降级，追加不算）；面板把里程碑渲染成条目下面的子项，可单独勾。**旧式字符串验收照旧能用**（摊平成「没有里程碑的条目」，收尾不拦） |
 | **自动目标卡 + 新想法队列** | `src/goal-card.js` + `src/queue.js` + `src/index.js`（两个钩子）+ `src/ledger.js`（kind `card` / `queue`）+ `src/state-route.js` + `src/client.js` | **模型只抽取** quote/hint/near/conf 四个字段，**路由全在代码**：命中某条且置信度够 → 挂 note；其余 → 进队列；`objective` **只从契约取**（全仓没有改它的路径，用例 grep 源码钉住）。用户发话后与轮末**各触发一次**；失败（没 llm / 超时 / 非法 JSON / 字段缺失）→ **保留旧卡**。面板只读展示目标卡与队列 |
 | 已完成目标折叠区 | `src/client.js` | 按 goalId 分组只留有完成记录的目标；**默认折叠**（`aria-expanded='false'`），展开看 **目标一句话 / 完成时间 / 结案理由**；字段缺失显示 **「—」**（绝不出现 undefined）；同一目标内已完成条目**带删除线** |
 | **目标路由闸（拦住模型三选一）** | `src/rules.js`（判定）+ `src/index.js`（待处理路由 + pre-execute 拦截）+ `src/tools.js`（`goal_route`）+ `src/ledger.js`（kind `route`） | 人类回合里「这句话挂不上任何验收条」→ 生成**待处理路由** → 拦住**有副作用**的调用（写文件 / 跑命令 / 派活 / 改账本 / **桌面控制族** / 真在改目标的原生 `update_goal`），只读工具与 `goal_route` 本身不拦 → 模型必须三选一：**append**（`objective` **只追加**）/ **queue**（进队列，状态跟着走）/ **skip**（**必须写理由**，理由进账本）。没有 `replace`；`append` **只在人类回合允许**；**有效期 + 回合边界**两层兜底（自动按 queue 处理）→ 不会卡死；**同一句话不会重复 arm**（已处理的不再 arm → 审计不说假话）。★ 闸的触发**与「卡片有没有生成成功」彻底解耦**（验收条为空 / 无 llm / 原话没接地时照样亮）。★ **目标已完成**时再多两个出口：**reopen**（重开某条已做完的里程碑）/ **add**（新增一条里程碑）—— 目标做完了又来新工作不许直接放行（详见下面「目标路由闸」一节） |
 | ❌ 已移除：跳转会话 | —— | 曾经做过「点按钮切到另一场会话」，**已按用户口径删除**：原文就在当前会话，「跳到某一场会话」不是用户要的。现在叫「**展开原文**」，就地展开、**不切会话**（有用例断言 `openSession` 一次都没被调）。原因见下面「检索锚点」一节 |
 | 测试垫片 | `test/index.js` | Node v24 的 `node --test <目录>` 不展开目录，靠这个垫片把用例装进来；并自带「新增用例必须被引用」的防复发自检 |
-| 用例（**全量**；条数以 `node --test plugins/dsh-goal-board/test/index.js` 的实跑输出为准，2026-11-11 实跑 **1020** 条：既有 996 条 + 新增 24 条「目标路由闸」用例） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_debts` 真实路径、maxGoalRounds 配置）/ **验收两层**（两种形状、按里程碑勾选、里程碑没做完不许收尾、按里程碑总数判降级、面板两层渲染）/ **自动目标卡 + 新想法队列**（四字段抽取、代码路由、objective 不被改写、队列留原话、id 按文本去重、硬超时兜级、上一版卡片入输入）/ **目标路由闸**（两道闸放一起，都放在 `test/goal-change-gate.test.mjs`：拦截生效、三个 action 各一条、skip 缺理由被拒、非人类回合 append 被拒、选完解锁、兜底不卡死；**复核修复 R1-R5 + O2**：验收条为空仍亮、无 llm 仍亮、原话没接地仍亮且摆用户原话、桌面控制族被拦、已处理的话不再重复 arm、闸与出口同取会话 id、队列状态跟着三选一走、`update_goal` 按是否真改目标判；**再复核 t5**：抽取不可用时队列/路由/兜底三处都留用户原话、`goalIdOf === sessionIdFrom` 守卫、闸与出口取到同一个会话、命令执行族 + 网络族 + job_kill 算有副作用） |
+| 用例（**全量**；条数以 `node --test plugins/dsh-goal-contract/test/index.js` 的实跑输出为准，2026-11-11 实跑 **1020** 条：既有 996 条 + 新增 24 条「目标路由闸」用例） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_debts` 真实路径、maxGoalRounds 配置）/ **验收两层**（两种形状、按里程碑勾选、里程碑没做完不许收尾、按里程碑总数判降级、面板两层渲染）/ **自动目标卡 + 新想法队列**（四字段抽取、代码路由、objective 不被改写、队列留原话、id 按文本去重、硬超时兜级、上一版卡片入输入）/ **目标路由闸**（两道闸放一起，都放在 `test/goal-change-gate.test.mjs`：拦截生效、三个 action 各一条、skip 缺理由被拒、非人类回合 append 被拒、选完解锁、兜底不卡死；**复核修复 R1-R5 + O2**：验收条为空仍亮、无 llm 仍亮、原话没接地仍亮且摆用户原话、桌面控制族被拦、已处理的话不再重复 arm、闸与出口同取会话 id、队列状态跟着三选一走、`update_goal` 按是否真改目标判；**再复核 t5**：抽取不可用时队列/路由/兜底三处都留用户原话、`goalIdOf === sessionIdFrom` 守卫、闸与出口取到同一个会话、命令执行族 + 网络族 + job_kill 算有副作用） |
 | 出处说明 | `ORIGIN.md` | 自建声明、契约四段、append-only 台账、硬信号 vs 软信号、模型只能提案、批次划分 |
 | 状态清单 | `README.md`（本文件） | 已实现 / 未实现 |
 
@@ -367,7 +367,7 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 1. **支持 JSON 输出**（不能靠正则从散文里刨字段）；
 2. **能关思考**（`enable_thinking:false`）：对 Qwen3 是 **14027ms → 694ms（约 20 倍）**；
 3. **≥7B**（4B 实测全部超时）；
-4. **不用推理模型**（R1 实测 12916ms 且准确率最低）。
+4. **不用推理模型**（R1 实测 12916ms；在**能正常产出 JSON 的候选**里准确率最低 —— 表里 25% 的 XingChen 29B 输出 JSON 畸形、Qwen3.5-4B 全部超时，都不算「能正常产出 JSON 的候选」）。
 
 **★ 模型 + 代码兜底组合 → 92%**（比单模型 83% 高）：模型给不准的那部分，
 由代码兜底（接地校验 / 字段缺失 / 非法 JSON 一律降级成「没抽到」，不猜、不编）。
@@ -638,7 +638,7 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-guard
 工作区根目录：
 
 ```bash
-node --test plugins/dsh-goal-board/test/
+node --test plugins/dsh-goal-contract/test/
 ```
 
 插件目录内：
@@ -657,8 +657,8 @@ npm test          # 等价于 node --test test/
 
 ```yaml
 - insert:
-    - id: dsh-goal-guard
-      name: dsh-goal-guard
+    - id: dsh-goal-contract
+      name: dsh-goal-contract
       config: {}
 ```
 
@@ -680,12 +680,12 @@ npm test          # 等价于 node --test test/
 - **`0`（或 `null`）** → **不限制**轮数（同步建 / 改原生目标时**不传**这个字段，由原生 goals 服务自己决定）。
 - **非法值**（负数、非整数、NaN、不是数字的字符串）→ **回落到 256**，并且**插件日志里会写明回落原因**。
 
-改法：在组合层的 `cordis.patch.yml` 里按 `id: dsh-goal-guard` 覆盖 `config` 段（**整段替换，不做深合并**）：
+改法：在组合层的 `cordis.patch.yml` 里按 `id: dsh-goal-contract` 覆盖 `config` 段（**整段替换，不做深合并**）：
 
 ```yaml
 - insert:
-    - id: dsh-goal-guard
-      name: dsh-goal-guard
+    - id: dsh-goal-contract
+      name: dsh-goal-contract
       config:
         maxGoalRounds: 5     # ← 举例：自动续轮最多 5 轮；不填这一行就是 256
 ```
@@ -707,8 +707,8 @@ npm test          # 等价于 node --test test/
 
 ```yaml
 - insert:
-    - id: dsh-goal-guard
-      name: dsh-goal-guard
+    - id: dsh-goal-contract
+      name: dsh-goal-contract
       config:
         requireContract: true   # ← 无契约硬闸恢复；「对账闸」不再有开关（要恢复得改代码）
 ```
@@ -741,7 +741,7 @@ node src/client.js --check               # 只校验不写盘：产物与源码�
 ## 目录结构
 
 ```
-plugins/dsh-goal-board/
+plugins/dsh-goal-contract/
 ├─ package.json          # 包元数据 + scripts.build:client / scripts.test
 ├─ cordis.patch.yml      # 组合层声明（insert 一行）
 ├─ src/

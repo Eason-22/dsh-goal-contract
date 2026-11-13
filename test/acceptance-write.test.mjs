@@ -44,7 +44,7 @@ function fakeLedger(contract = CONTRACT) {
 }
 
 /**
- * 造一次同源的 POST /api/dsh-goal-guard/state 请求与假响应对象。
+ * 造一次同源的 POST /api/dsh-goal-contract/state 请求与假响应对象。
  *
  * @param {any} payload 请求体（会被 JSON.stringify）。
  * @param {{origin?: string}} [options]

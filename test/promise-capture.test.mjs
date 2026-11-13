@@ -159,7 +159,7 @@ test('★ 端到端：自动捕获的承诺会被 pre-step 贴进上下文（真
   const path = await import('node:path');
   const { apply } = await import('../src/index.js');
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-e2e-promise-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-e2e-promise-'));
   try {
     const handlers = new Map();
     const ctx = {

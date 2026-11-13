@@ -22,7 +22,7 @@
  *   模型说不清、置信度低、near 没命中 —— 这些**不是错误**，
  *   丢掉就等于用户的原话消失了；收进队列，人有空再看。
  *
- * @module dsh-goal-guard/queue
+ * @module dsh-goal-contract/queue
  */
 
 /** 队列条目的合法状态（白名单：白名单外的值一律当 'open'）。 */

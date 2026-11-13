@@ -30,13 +30,13 @@ const check = await checkClientArtifact({ sourcePath, outPath });
 
 if (check.ok === true) {
     process.stdout.write(
-        `[dsh-goal-guard] 客户端产物与源码同步（源哈希 ${check.hash}）：${outPath}\n`,
+        `[dsh-goal-contract] 客户端产物与源码同步（源哈希 ${check.hash}）：${outPath}\n`,
     );
     process.exit(0);
 }
 
 process.stderr.write(
-    `[dsh-goal-guard] 客户端产物与源码不同步：${check.reason ?? '未知原因'}`
+    `[dsh-goal-contract] 客户端产物与源码不同步：${check.reason ?? '未知原因'}`
     + `（源哈希 ${check.hash}）\n`
     + '  → 请重跑：node src/client.js\n',
 );

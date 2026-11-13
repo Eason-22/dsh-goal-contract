@@ -76,16 +76,16 @@ const CONTRACT_S2 = {
 };
 
 test('路由常量：前缀与状态路径对得上', () => {
-  assert.equal(STATE_ROUTE_PREFIX, '/api/dsh-goal-guard');
-  assert.equal(STATE_ROUTE_PATH, '/api/dsh-goal-guard/state');
+  assert.equal(STATE_ROUTE_PREFIX, '/api/dsh-goal-contract');
+  assert.equal(STATE_ROUTE_PATH, '/api/dsh-goal-contract/state');
   assert.ok(STATE_ROUTE_PATH.startsWith(STATE_ROUTE_PREFIX));
 });
 
 test('会话 id 解析：只认请求里显式带来的那个（没有回退到「当前会话」）', () => {
-  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state?sessionId=s9')), 's9');
-  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state')), '');
-  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state?sessionId=')), '');
-  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-guard/state?sessionId=%20s9%20')), 's9');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-contract/state?sessionId=s9')), 's9');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-contract/state')), '');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-contract/state?sessionId=')), '');
+  assert.equal(resolveRouteSessionId(new URL('http://x/api/dsh-goal-contract/state?sessionId=%20s9%20')), 's9');
 });
 
 test('响应体：有契约时带契约与修订号，没有契约时是空壳（不报错）', () => {
@@ -142,7 +142,7 @@ test('★ 路由：二审状态随响应一起回（面板底部那行要读得�
     statusCode: 0,
     end(payload) { body = payload; return this; },
   };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
   assert.equal(res.statusCode, 200);
   const parsed = JSON.parse(body);
   assert.equal(parsed.ok, true);
@@ -192,7 +192,7 @@ test('★ 路由：原生目标状态随响应一起回；不一致要留痕（�
   });
   let body = '';
   const res = { statusCode: 0, end(payload) { body = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
   assert.equal(res.statusCode, 200);
   const parsed = JSON.parse(body);
   assert.equal(parsed.nativeGoal.phase, 'active');
@@ -212,7 +212,7 @@ test('★ 路由：读原生目标状态抛错 → 只降级，不影响状态�
   });
   let body = '';
   const res = { statusCode: 0, end(payload) { body = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
   assert.equal(res.statusCode, 200);
   assert.equal(JSON.parse(body).nativeGoal, null, '读不到就当没有原生目标');
 });
@@ -229,7 +229,7 @@ test('路由：宿主认识的会话 → 200 + 它自己的契约与台账', asy
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(res.body);
@@ -263,7 +263,7 @@ test('★ 回归：两会话各自声明后，各查各的（s1 的 id → s1 �
   });
 
   const res1 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res1);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res1);
   assert.equal(res1.statusCode, 200);
   const payload1 = JSON.parse(res1.body);
   assert.equal(payload1.sessionId, 's1');
@@ -271,7 +271,7 @@ test('★ 回归：两会话各自声明后，各查各的（s1 的 id → s1 �
   assert.equal(payload1.entries.length, 1);
 
   const res2 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s2', headers: { host: 'localhost' } }, res2);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s2', headers: { host: 'localhost' } }, res2);
   assert.equal(res2.statusCode, 200);
   const payload2 = JSON.parse(res2.body);
   assert.equal(payload2.sessionId, 's2');
@@ -302,7 +302,7 @@ test('★ 回归：账本里混进别的会话的条目 → 拒绝（403）且�
     logger: { warn: (m) => warns.push(String(m)), debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 403, '串数据必须拒绝');
   const payload = JSON.parse(res.body);
@@ -320,7 +320,7 @@ test('路由：没有契约的会话 → 200 + 空契约（不是错误）', asy
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(res.body);
@@ -342,7 +342,7 @@ test('路由：宿主不认识的会话 → 403（不泄露任何契约内容）
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=other', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=other', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 403);
   const payload = JSON.parse(res.body);
@@ -367,12 +367,12 @@ test('★ 路由：isKnownSession 返回 Promise（异步判定）→ 照样按�
   });
 
   const allowed = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, allowed);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, allowed);
   assert.equal(allowed.statusCode, 200, '异步判定为真 → 放行');
   assert.equal(JSON.parse(allowed.body).contract.objective, CONTRACT.objective);
 
   const denied = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=other', headers: { host: 'localhost' } }, denied);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=other', headers: { host: 'localhost' } }, denied);
   assert.equal(denied.statusCode, 403, '异步判定为假 → 拒绝');
   assert.equal(JSON.parse(denied.body).error, 'session-not-current');
   assert.equal(JSON.parse(denied.body).contract, undefined, '拒绝时不能回任何契约内容');
@@ -391,7 +391,7 @@ test('★ 路由：会话判定自己抛错 → 按「不认识」处理（403�
     logger: { warn: (m) => warns.push(String(m)), debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 403, '判定失败时宁可 403，也不要在身份不明时给数据');
   assert.equal(JSON.parse(res.body).error, 'session-not-current');
@@ -410,7 +410,7 @@ test('路由：请求里没带 sessionId → 403（没有身份 = 不给数据�
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 403);
   const payload = JSON.parse(res.body);
@@ -427,13 +427,13 @@ test('路由：路径不对 → 404；不支持的方法 → 405（只收 GET �
     logger: { warn() {}, debug() {} },
   });
   const res2 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/other', headers: { host: 'localhost' } }, res2);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/other', headers: { host: 'localhost' } }, res2);
   assert.equal(res2.statusCode, 404);
 
   // ★ 这条路由**只读**：只收 GET（查询串）与 POST（JSON 请求体），
   //   其它方法（PUT / DELETE …）一律 405。
   const res3 = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'PUT', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res3);
+  await handler({ method: 'PUT', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res3);
   assert.equal(res3.statusCode, 405, '只收 GET 与 POST');
   assert.equal(JSON.parse(res3.body).error, 'method-not-allowed');
 });
@@ -459,13 +459,13 @@ test('★ POST 入口：请求体里的 sessionId → 与 GET 同一份数据（
   });
 
   const getRes = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, getRes);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, getRes);
   assert.equal(getRes.statusCode, 200, 'GET 入口照常可用（兼容不能被改 POST 破坏）');
 
   const postRes = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
   await handler({
     method: 'POST',
-    url: '/api/dsh-goal-guard/state',
+    url: '/api/dsh-goal-contract/state',
     headers: { host: 'localhost' },
     body: JSON.stringify({ sessionId: 's1' }),
   }, postRes);
@@ -494,7 +494,7 @@ test('★ POST 入口：宿主不认识的会话 → 403（与 GET 同一个错�
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
   await handler({
     method: 'POST',
-    url: '/api/dsh-goal-guard/state',
+    url: '/api/dsh-goal-contract/state',
     headers: { host: 'localhost' },
     body: JSON.stringify({ sessionId: 'other' }),
   }, res);
@@ -529,7 +529,7 @@ test('★ POST 入口：账本里混进别的会话的条目 → 403 ledger-mism
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
   await handler({
     method: 'POST',
-    url: '/api/dsh-goal-guard/state',
+    url: '/api/dsh-goal-contract/state',
     headers: { host: 'localhost' },
     body: JSON.stringify({ sessionId: 's1' }),
   }, res);
@@ -560,7 +560,7 @@ test('★ POST 入口：请求体不是 JSON / 缺 sessionId / sessionId 不是�
   for (const [body, status, error] of cases) {
     const res = { statusCode: 0, body: '', end(text) { this.body = text; return this; } };
     await handler({
-      method: 'POST', url: '/api/dsh-goal-guard/state', headers: { host: 'localhost' }, body,
+      method: 'POST', url: '/api/dsh-goal-contract/state', headers: { host: 'localhost' }, body,
     }, res);
     assert.equal(res.statusCode, status, `请求体「${body}」的状态码`);
     assert.equal(JSON.parse(res.body).error, error, `请求体「${body}」的错误码`);
@@ -674,7 +674,7 @@ test('★ 人话附注：按 String(entry.at) 合并进对应条目的 plain（�
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res);
 
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(res.body);
@@ -696,7 +696,7 @@ test('★ 人话附注：文件不存在 → 降级（200，条目没有人话�
     logger: { warn() {}, debug() {} },
   });
   const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res);
   assert.equal(res.statusCode, 200, '附注文件缺失不许影响台账本身');
   const payload = JSON.parse(res.body);
   assert.equal('plain' in payload.entries[0], false);
@@ -718,7 +718,7 @@ test('★ 人话附注：JSON 坏了 / 顶层不是对象 / 值不是字符串 �
       logger: { warn: (m) => warns.push(String(m)), debug() {} },
     });
     const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-    await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'localhost' } }, res);
+    await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } }, res);
     assert.equal(res.statusCode, 200, '坏附注不许让路由失败');
     const payload = JSON.parse(res.body);
     assert.equal('plain' in payload.entries[0], false, '坏附注 → 那条没有人话');
@@ -831,7 +831,7 @@ test('★ 写入路由：只收 POST、必须同源、请求体恰好两个字�
   assert.equal(cross.status, 403);
 
   // ④ Origin / Referer 都缺失 → **本机可信调用**（Bug A）：
-  //   Host 是回环地址 + 路径在 /api/dsh-goal-guard 下 → 放行。
+  //   Host 是回环地址 + 路径在 /api/dsh-goal-contract 下 → 放行。
   //   （桌面版的桥把 origin 与 referer **都剥掉**时，收到的就是这种请求。）
   const missing = await call('POST', JSON.stringify({ sessionId: 's2', enabled: true }), {});
   assert.equal(missing.status, 200, '本机回环 + 自己的路径 → 放行（桌面桥剥掉来源头的真机形态）');
@@ -1004,7 +1004,7 @@ test('★ 写路由在桌面版真能写进去：referer=dsh-app://app/… 的 P
   assert.deepEqual(store.get('s1'), { enabled: true, source: 'session' }, '被拒的请求一个都没写进去');
 
   // ③ 两个头都缺失 → **本机可信调用**（Bug A）：Host 是回环地址 + 路径在
-  //   /api/dsh-goal-guard 下 → 放行（桌面桥把两个来源头都剥掉时的真机形态）。
+  //   /api/dsh-goal-contract 下 → 放行（桌面桥把两个来源头都剥掉时的真机形态）。
   const missing = await call('POST', JSON.stringify({ sessionId: 's2', enabled: true }), {});
   assert.equal(missing.status, 200, '两头都缺失但来自本机 → 放行（Bug A）');
   assert.equal(missing.body.nativeSync.enabled, true);
@@ -1017,7 +1017,7 @@ test('★ 状态路由 payload：带 nativeSync（enabled / source / available�
   const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
   let text = '';
   const res = { statusCode: 0, end(payload) { text = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'x' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'x' } }, res);
   const parsed = JSON.parse(text);
   assert.deepEqual(parsed.nativeSync, { enabled: true, source: 'default', available: false, lastSync: null },
     'nativeSync 带 enabled / source / available（lastSync = 最近一次同步的真实结果，没有就是 null）');
@@ -1036,7 +1036,7 @@ test('★ available 是**动态**判定：服务后来才就绪 → 下一次请
   const call = async () => {
     let text = '';
     const res = { statusCode: 0, end(payload) { text = payload; return this; } };
-    await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'x' } }, res);
+    await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'x' } }, res);
     return JSON.parse(text);
   };
 
@@ -1072,7 +1072,7 @@ test('★ available 判定降级：判定函数抛错 → 按不可用处理（�
   const handler = createStateRouteHandler({ ledger, isKnownSession: () => true, syncStore: store });
   let text = '';
   const res = { statusCode: 0, end(payload) { text = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: { host: 'x' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'x' } }, res);
   assert.equal(res.statusCode, 200, '判定炸了也不能让请求失败');
   assert.equal(JSON.parse(text).nativeSync.available, false, '判定失败 → 不可用（按钮「无法同步」）');
 });
@@ -1155,7 +1155,7 @@ const makeRes = () => ({
 });
 
 test('★ 回归：重启后内存表为空 —— 账本里认得 → 路由 200（不是 403 session-not-current）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-restart-ledger-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-restart-ledger-'));
   try {
     // 重启**之前**上个会话声明过的契约：磁盘上还在，内存里已经没了。
     fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
@@ -1183,7 +1183,7 @@ test('★ 回归：重启后内存表为空 —— 账本里认得 → 路由 20
 
     const res = makeRes();
     await captured.route.handler(
-      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-restart', headers: { host: 'localhost' } },
+      { method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=sess-restart', headers: { host: 'localhost' } },
       res,
     );
 
@@ -1199,7 +1199,7 @@ test('★ 回归：重启后内存表为空 —— 账本里认得 → 路由 20
 });
 
 test('★ 回归：重启后内存表为空 —— 宿主真实会话表里认得 → 路由 200（账本里没有它）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-restart-host-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-restart-host-'));
   try {
     const { ctx, captured } = makeHost({
       get: (id) => (id === 'sess-live' ? { id: 'sess-live', status: 'running' } : undefined),
@@ -1211,7 +1211,7 @@ test('★ 回归：重启后内存表为空 —— 宿主真实会话表里认�
 
     const res = makeRes();
     await captured.route.handler(
-      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-live', headers: { host: 'localhost' } },
+      { method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=sess-live', headers: { host: 'localhost' } },
       res,
     );
 
@@ -1226,7 +1226,7 @@ test('★ 回归：重启后内存表为空 —— 宿主真实会话表里认�
 });
 
 test('★ 回归：agents 服务要每次现取（真机缺陷 D —— 挂载之后才出现的会话也要认）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-lazy-agents-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-lazy-agents-'));
   try {
     const live = new Map();
     const { ctx, captured } = makeHost({ get: (id) => live.get(id) });
@@ -1237,7 +1237,7 @@ test('★ 回归：agents 服务要每次现取（真机缺陷 D —— 挂载�
     live.set('sess-late', { id: 'sess-late', status: 'running' });
     const res = makeRes();
     await captured.route.handler(
-      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-late', headers: { host: 'localhost' } },
+      { method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=sess-late', headers: { host: 'localhost' } },
       res,
     );
     assert.equal(res.statusCode, 200, 'agents 服务不能被缓存成挂载那一刻的快照');
@@ -1247,7 +1247,7 @@ test('★ 回归：agents 服务要每次现取（真机缺陷 D —— 挂载�
 });
 
 test('★ 安全：编造的 sessionId（宿主没有、账本也没有）→ 仍然 403 session-not-current', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ghost-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ghost-'));
   try {
     fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({
       'sess-restart': [{
@@ -1270,7 +1270,7 @@ test('★ 安全：编造的 sessionId（宿主没有、账本也没有）→ �
 
     const res = makeRes();
     await captured.route.handler(
-      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-ghost', headers: { host: 'localhost' } },
+      { method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=sess-ghost', headers: { host: 'localhost' } },
       res,
     );
 
@@ -1286,7 +1286,7 @@ test('★ 安全：编造的 sessionId（宿主没有、账本也没有）→ �
 });
 
 test('★ 安全：宿主没有 agents 服务、账本也没有 → 编造的会话仍然 403', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-no-agents-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-no-agents-'));
   try {
     const { ctx, captured } = makeHost(null);
     await apply(ctx, { stateDir: dir });
@@ -1294,7 +1294,7 @@ test('★ 安全：宿主没有 agents 服务、账本也没有 → 编造的会
 
     const res = makeRes();
     await captured.route.handler(
-      { method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=sess-ghost', headers: { host: 'localhost' } },
+      { method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=sess-ghost', headers: { host: 'localhost' } },
       res,
     );
 
@@ -1310,11 +1310,11 @@ test('★ 安全：宿主没有 agents 服务、账本也没有 → 编造的会
 // ★ 真机现象：桌面版点「同步目标」→ 按钮变「⚠ 无法同步」。
 //   根因：桌面桥转发写请求时把 **origin 与 referer 都剥掉了** →
 //   老口径「两个头都缺失 → 拒绝」→ 403 cross-origin。
-// ★ 新口径：**Host 是本机回环地址 + 路径在 /api/dsh-goal-guard 下**
+// ★ 新口径：**Host 是本机回环地址 + 路径在 /api/dsh-goal-contract 下**
 //   → 视为本机可信调用放行；带外部来源头的一律仍拒绝。
 
 test('★ Bug A：写路由四种来源形态逐条钉住（本机可信调用放行 / 外部来源仍拒绝）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-buga-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-buga-'));
   try {
     const ledger = createLedger(memoryLedgerPort());
     const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
@@ -1382,19 +1382,19 @@ test('★ Bug A：isLoopbackHost / isTrustedLocalRequest 纯函数逐条钉住',
   assert.equal(isLoopbackHost(undefined), false);
 
   // 本机可信调用：回环 Host + 我们的路径
-  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard/native-sync' }), true);
-  assert.equal(isTrustedLocalRequest({ headers: { host: 'localhost:55794' }, url: '/api/dsh-goal-guard/state' }), true);
-  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard' }), true);
-  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard/x?y=1' }), true);
-  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-guard-evil/x' }), false, '前缀边界要严');
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-contract/native-sync' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: 'localhost:55794' }, url: '/api/dsh-goal-contract/state' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-contract' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-contract/x?y=1' }), true);
+  assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/api/dsh-goal-contract-evil/x' }), false, '前缀边界要严');
   assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' }, url: '/other' }), false);
   assert.equal(isTrustedLocalRequest({ headers: { host: '127.0.0.1:55794' } }), false, '没有路径 → 不认');
-  assert.equal(isTrustedLocalRequest({ headers: {}, url: '/api/dsh-goal-guard/state' }), false, 'Host 缺失 → 不认');
-  assert.equal(isTrustedLocalRequest({ headers: { host: 'evil.example' }, url: '/api/dsh-goal-guard/state' }), false);
+  assert.equal(isTrustedLocalRequest({ headers: {}, url: '/api/dsh-goal-contract/state' }), false, 'Host 缺失 → 不认');
+  assert.equal(isTrustedLocalRequest({ headers: { host: 'evil.example' }, url: '/api/dsh-goal-contract/state' }), false);
 });
 
 test('★ Bug B：写入 session X 后读状态 → nativeSync 是这个会话自己的（enabled / source=session）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-bugb-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-bugb-'));
   try {
     const ledger = createLedger(memoryLedgerPort());
     const store = createNativeSyncStore({ stateDir: dir, defaultEnabled: false });
@@ -1416,7 +1416,7 @@ test('★ Bug B：写入 session X 后读状态 → nativeSync 是这个会话�
     const readRes = { statusCode: 0, end(payload) { text = payload; return this; } };
     await handler({
       method: 'GET',
-      url: '/api/dsh-goal-guard/state?sessionId=sess-x',
+      url: '/api/dsh-goal-contract/state?sessionId=sess-x',
       headers: { host: '127.0.0.1:55794' },
     }, readRes);
     assert.equal(readRes.statusCode, 200);
@@ -1458,7 +1458,7 @@ test('★ 状态路由 payload：带 sources（主代理 / 子代理 / 未知）
   });
   let text = '';
   const res = { statusCode: 0, end(payload) { text = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s-root', headers: { host: 'x' } }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s-root', headers: { host: 'x' } }, res);
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(text);
   assert.equal(payload.entries.length, 2, '主代理与子代理的记录都要在台账里');
@@ -1667,7 +1667,7 @@ test('★ 读模型清单：listProviders / listModels / resolveModelInfo 三次
 });
 
 test('★ 二审配置落盘：旧配置读得到；保存后升级成四类字段', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-critic-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-critic-'));
   try {
     // 旧形状：只有 enabled/provider/model/timeoutMs/rounds。
     fs.writeFileSync(path.join(dir, 'critic-config.json'), JSON.stringify({
@@ -2102,7 +2102,7 @@ test('★ 建好目标后：下一次读状态就能读到刚建的原生目标�
   const readRes = { statusCode: 0, end(payload) { text = payload; return this; } };
   await handler({
     method: 'GET',
-    url: '/api/dsh-goal-guard/state?sessionId=s1',
+    url: '/api/dsh-goal-contract/state?sessionId=s1',
     headers: { host: '127.0.0.1:55794' },
   }, readRes);
   const payload = JSON.parse(text);
@@ -2161,7 +2161,7 @@ test('★ 状态路由 payload：带 goalStatus（账本归约 + 原生侧反向
   });
   let body = '';
   const res = { statusCode: 0, end(payload) { body = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(body);
   assert.ok(payload.goalStatus, 'payload 里要带看板目标状态');
@@ -2183,7 +2183,7 @@ test('★ 状态路由：账本里标了完成 → 看板状态已完成，带�
   const handler = createStateRouteHandler({ ledger, isKnownSession: () => true });
   let body = '';
   const res = { statusCode: 0, end(payload) { body = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(body);
   assert.equal(payload.goalStatus.state, 'complete');
@@ -2198,7 +2198,7 @@ test('★ 状态路由：还没声明目标的会话 → 状态是进行中（�
   const handler = createStateRouteHandler({ ledger, isKnownSession: () => true });
   let body = '';
   const res = { statusCode: 0, end(payload) { body = payload; return this; } };
-  await handler({ method: 'GET', url: '/api/dsh-goal-guard/state?sessionId=s1', headers: {} }, res);
+  await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
   assert.equal(res.statusCode, 200);
   const payload = JSON.parse(body);
   assert.equal(payload.goalStatus.state, 'active');

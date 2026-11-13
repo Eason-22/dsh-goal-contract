@@ -13,7 +13,7 @@
  *   - **逻辑与错误文案逐字未改**（文案里的 `establish_baseline` / `report_drift`
  *     是上游的工具名，保持原样以便与上游 diff；本插件的工具名由接线单决定）。
  *
- * @module dsh-goal-board/upstream/drift-card
+ * @module dsh-goal-contract/upstream/drift-card
  */
 
 import { DRIFT_REASONS } from './contract-types.js';

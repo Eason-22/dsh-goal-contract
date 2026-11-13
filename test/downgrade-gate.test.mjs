@@ -38,7 +38,7 @@ async function declared(options = {}) {
       : {}),
   });
   const declaredResult = await toolOf(defs, 'goal_declare').execute({
-    objective: '修 dsh-goal-board 的「里程碑更新不了」：账本并发写、证据环境类失败、面板勾选一致',
+    objective: '修 dsh-goal-contract 的「里程碑更新不了」：账本并发写、证据环境类失败、面板勾选一致',
     acceptance: ACCEPTANCE,
   }, EXEC);
   assert.equal(declaredResult.ok, true, `声明契约必须成功（实际：${declaredResult.message}）`);
@@ -454,8 +454,8 @@ test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收�
   const declare = toolOf(defs, 'goal_declare');
   await declare.execute({
     objective: '把里程碑做完并真机验证',
-    allow: ['plugins/dsh-goal-board/src/'],
-    deny: ['plugins/dsh-goal-board/dist/'],
+    allow: ['plugins/dsh-goal-contract/src/'],
+    deny: ['plugins/dsh-goal-contract/dist/'],
     acceptance: MILESTONE_ACCEPTANCE,
   }, EXEC);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
@@ -465,8 +465,8 @@ test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收�
   assert.equal(refused.ok, false, '★★ 没许可的重复 declare 必须被拒');
   assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore, '★★ 修订号不动');
   let current = await ledger.read(EXEC.agent.session.id);
-  assert.deepEqual(current.deny, ['plugins/dsh-goal-board/dist/'], '★★ deny 不许被静默清空');
-  assert.deepEqual(current.allow, ['plugins/dsh-goal-board/src/'], '★★ allow 不许被静默清空');
+  assert.deepEqual(current.deny, ['plugins/dsh-goal-contract/dist/'], '★★ deny 不许被静默清空');
+  assert.deepEqual(current.allow, ['plugins/dsh-goal-contract/src/'], '★★ allow 不许被静默清空');
   assert.equal(current.acceptance.length, 1, '★★ 验收条一条不少');
 
   // ② 有许可：放行了，但**照样不许把 deny 悄悄清掉**（未给字段 = 继承，不是清空）。
@@ -474,8 +474,8 @@ test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收�
   const allowed = await toolOf(allowedDefs, 'goal_declare').execute({ objective: '换个目标先做别的' }, EXEC);
   assert.equal(allowed.ok, true, `★★ 有许可必须放行（实际：${allowed.message}）`);
   current = await ledger.read(EXEC.agent.session.id);
-  assert.deepEqual(current.deny, ['plugins/dsh-goal-board/dist/'], '★★ 有许可也不许静默清空 deny');
-  assert.deepEqual(current.allow, ['plugins/dsh-goal-board/src/'], '★★ 有许可也不许静默清空 allow');
+  assert.deepEqual(current.deny, ['plugins/dsh-goal-contract/dist/'], '★★ 有许可也不许静默清空 deny');
+  assert.deepEqual(current.allow, ['plugins/dsh-goal-contract/src/'], '★★ 有许可也不许静默清空 allow');
   assert.equal(current.acceptance.length, 1, '★★ 验收条也一条不少');
   assert.equal(current.objective, '换个目标先做别的', '★ 改掉的目标陈述确实写进去了（只有未给字段才继承）');
 
@@ -485,8 +485,8 @@ test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收�
   assert.equal(same.ok, false, '★★ 空转修订必须被拒（t11 的空修订硬拒绝）');
   assert.match(same.message, /没有任何字段真的变化/u, '★ 拒因要说清是空修订');
   current = await ledger.read(EXEC.agent.session.id);
-  assert.deepEqual(current.deny, ['plugins/dsh-goal-board/dist/'], '★★ 空转修订也不许清空 deny');
-  assert.deepEqual(current.allow, ['plugins/dsh-goal-board/src/'], '★★ 空转修订也不许清空 allow');
+  assert.deepEqual(current.deny, ['plugins/dsh-goal-contract/dist/'], '★★ 空转修订也不许清空 deny');
+  assert.deepEqual(current.allow, ['plugins/dsh-goal-contract/src/'], '★★ 空转修订也不许清空 allow');
   assert.equal(current.acceptance.length, 1, '★★ 验收条一条不少');
 });
 
@@ -531,8 +531,8 @@ test('★★ t11 反例：有实质改动的重复 declare 正常放行（不被
   const declare = toolOf(defs, 'goal_declare');
   await declare.execute({
     objective: '把面板做完',
-    allow: ['plugins/dsh-goal-board/src/'],
-    deny: ['plugins/dsh-goal-board/dist/'],
+    allow: ['plugins/dsh-goal-contract/src/'],
+    deny: ['plugins/dsh-goal-contract/dist/'],
     acceptance: ['跑通测试'],
   }, EXEC);
 
@@ -545,11 +545,11 @@ test('★★ t11 反例：有实质改动的重复 declare 正常放行（不被
   assert.equal(acceptanceChanged.ok, true, `★★ 改验收条不该被空修订守卫误伤（实际：${acceptanceChanged.message}）`);
 
   // ③ 改 allow。
-  const allowChanged = await declare.execute({ allow: ['plugins/dsh-goal-board/src/', 'plugins/dsh-goal-board/test/'] }, EXEC);
+  const allowChanged = await declare.execute({ allow: ['plugins/dsh-goal-contract/src/', 'plugins/dsh-goal-contract/test/'] }, EXEC);
   assert.equal(allowChanged.ok, true, `★★ 改 allow 不该被空修订守卫误伤（实际：${allowChanged.message}）`);
 
   // ④ 改 deny。
-  const denyChanged = await declare.execute({ deny: ['plugins/dsh-goal-board/dist/', 'plugins/dsh-goal-board/node_modules/'] }, EXEC);
+  const denyChanged = await declare.execute({ deny: ['plugins/dsh-goal-contract/dist/', 'plugins/dsh-goal-contract/node_modules/'] }, EXEC);
   assert.equal(denyChanged.ok, true, `★★ 改 deny 不该被空修订守卫误伤（实际：${denyChanged.message}）`);
 
   const current = await ledger.read(EXEC.agent.session.id);
@@ -660,7 +660,7 @@ test('★★ 普通 amend（只追加验收条 / 只改 allow）不需要人类�
 
   const scopeOnly = await toolOf(defs, 'goal_amend').execute({
     reason: '只调允许范围，不动验收',
-    allow: ['plugins/dsh-goal-board/src/rules.js'],
+    allow: ['plugins/dsh-goal-contract/src/rules.js'],
   }, EXEC);
   assert.equal(scopeOnly.ok, true, `★★ 只改 allow 不该被拦（实际：${scopeOnly.message}）`);
 });
@@ -1049,7 +1049,7 @@ test('★★ t5 F-T2（端到端）：面板点「允许改这一版」→ 工�
         const getRes = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
         await app.routeHandler({
             method: 'GET',
-            url: `/api/dsh-goal-guard/state?sessionId=${app.sessionId}`,
+            url: `/api/dsh-goal-contract/state?sessionId=${app.sessionId}`,
             headers: { host: 'localhost' },
         }, getRes);
         assert.equal(getRes.statusCode, 200, `★ 面板取状态要通（实际：${getRes.body}）`);
@@ -1062,7 +1062,7 @@ test('★★ t5 F-T2（端到端）：面板点「允许改这一版」→ 工�
         const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
         await app.routeHandler({
             method: 'POST',
-            url: '/api/dsh-goal-guard/state',
+            url: '/api/dsh-goal-contract/state',
             headers: { host: 'localhost' },
             body: JSON.stringify({ op: 'goal-change-allow', sessionId: app.sessionId }),
         }, res);

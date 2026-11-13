@@ -33,7 +33,7 @@ import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 const EXEC = { agent: { session: { id: 's1' } } };
 
 /** 造一个临时目录（当作「会话工作区」）。 */
-const tempDir = (label) => fs.mkdtempSync(path.join(os.tmpdir(), `dsh-goal-guard-${label}-`));
+const tempDir = (label) => fs.mkdtempSync(path.join(os.tmpdir(), `dsh-goal-contract-${label}-`));
 
 /** 读一份源文件（接线断言用）。 */
 const sourceOf = (name) =>

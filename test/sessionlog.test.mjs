@@ -62,7 +62,7 @@ test('★ 会话日志取证：能从注入的「假日志」里端到端读到�
     const fs = await import('node:fs');
     const os = await import('node:os');
     const path = await import('node:path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-sessionlog-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sessionlog-'));
     try {
         const sessionId = 'session-fake';
         const sessionDir = path.join(dir, 'some-workspace', sessionId);

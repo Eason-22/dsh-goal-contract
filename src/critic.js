@@ -18,7 +18,7 @@
  * 节流：同会话每 N 轮最多评审一次（默认 10，可配）；同一个信号指纹
  * （rule + detail）不重复调用 —— 同一个问题问一百遍模型也不会有新答案。
  *
- * @module dsh-goal-guard/critic
+ * @module dsh-goal-contract/critic
  */
 
 // ★★ t85（F-1）：两层验收的摊平口径**只认 rules.js 那一份**（别在这里重写一份）。
@@ -108,7 +108,7 @@ const FINGERPRINT_CAP = 64;
  *
  * ★ 为什么要有它（以前配置写在代码里、界面上看不到）：
  *   现在二审的 provider / model / timeoutMs / rounds 由 profile 配置下发，
- *   声明在 {@link module:dsh-goal-guard/index.Config} 里，宿主设置页可看可改。
+ *   声明在 {@link module:dsh-goal-contract/index.Config} 里，宿主设置页可看可改。
  *   但配置是**外部输入**：字段可能缺、类型可能错、值可能非法 ——
  *   **每一项都必须带默认回退**，而且**默认值一个都不能变**
  *   （deepseek-account / deepseek-flash / 10 轮 / 15 秒），
@@ -154,7 +154,7 @@ export function resolveCriticConfig(config = {}) {
  *   （它只看到一堆 `[object Object]`，于是判「证据不足」→ 里程碑永远标不上）。
  *   现在**两层展开**：先列条目标题，再缩进列出它的里程碑标题。
  *
- * ★ 摊平口径用 {@link module:dsh-goal-guard/rules.acceptanceItems}（**唯一真相**）：
+ * ★ 摊平口径用 {@link module:dsh-goal-contract/rules.acceptanceItems}（**唯一真相**）：
  *   旧式字符串数组与新式两层对象数组走同一套口径，两种形状都读得出来。
  *
  * @param {object|null} contract
@@ -376,7 +376,7 @@ export async function reviewSoftSignal({ signal, contract, llm, config = {}, log
     });
 
     if (!llm || typeof llm.stream !== 'function') {
-        logger?.warn?.(`[dsh-goal-guard] 没有 llm 服务，软信号未做二审（按 none 处理）：${signal?.rule ?? ''}`);
+        logger?.warn?.(`[dsh-goal-contract] 没有 llm 服务，软信号未做二审（按 none 处理）：${signal?.rule ?? ''}`);
         return degraded('宿主没有 llm 服务（或它没有 stream 方法），本次未评审', null, false);
     }
 
@@ -426,20 +426,20 @@ export async function reviewSoftSignal({ signal, contract, llm, config = {}, log
     // ★ 主路线失败 → 换兜底路线再试一次（兜底与主路线相同时不重复试）。
     if (!attempt.ok && fallbackDiffers) {
         logger?.warn?.(
-            `[dsh-goal-guard] 主模型调用失败，改用兜底模型重试：${attempt.error || '未知错误'}`,
+            `[dsh-goal-contract] 主模型调用失败，改用兜底模型重试：${attempt.error || '未知错误'}`,
         );
         attempt = await callRoute(fallback);
         if (!attempt.ok) {
-            logger?.warn?.(`[dsh-goal-guard] 兜底模型调用也失败（按 none 处理，不判罪）：${attempt.error}`);
+            logger?.warn?.(`[dsh-goal-contract] 兜底模型调用也失败（按 none 处理，不判罪）：${attempt.error}`);
             return degraded(`调用模型失败（主路线与兜底路线都试过）：${attempt.error}`, fallback, true);
         }
         const parsedFallback = parseCriticVerdict(attempt.text);
         if (!parsedFallback) {
-            logger?.warn?.('[dsh-goal-guard] 兜底模型返回的不是合法 JSON（按 none 处理，不判罪）');
+            logger?.warn?.('[dsh-goal-contract] 兜底模型返回的不是合法 JSON（按 none 处理，不判罪）');
             return degraded('兜底模型返回的不是合法 JSON', fallback, true);
         }
         logger?.info?.(
-            `[dsh-goal-guard] 软信号二审完成（走兜底模型）：verdict=${parsedFallback.verdict}（${fallback.model}）`
+            `[dsh-goal-contract] 软信号二审完成（走兜底模型）：verdict=${parsedFallback.verdict}（${fallback.model}）`
             + `${parsedFallback.reason ? ` · ${parsedFallback.reason}` : ''}`,
         );
         return {
@@ -455,18 +455,18 @@ export async function reviewSoftSignal({ signal, contract, llm, config = {}, log
     }
 
     if (!attempt.ok) {
-        logger?.warn?.(`[dsh-goal-guard] 软信号二审调用失败（按 none 处理，不判罪）：${attempt.error}`);
+        logger?.warn?.(`[dsh-goal-contract] 软信号二审调用失败（按 none 处理，不判罪）：${attempt.error}`);
         return degraded(`调用模型失败：${attempt.error}`, primary, false);
     }
 
     const parsed = parseCriticVerdict(attempt.text);
     if (!parsed) {
-        logger?.warn?.('[dsh-goal-guard] 软信号二审返回的不是合法 JSON（按 none 处理，不判罪）');
+        logger?.warn?.('[dsh-goal-contract] 软信号二审返回的不是合法 JSON（按 none 处理，不判罪）');
         return degraded('模型返回的不是合法 JSON', primary, false);
     }
 
     logger?.info?.(
-        `[dsh-goal-guard] 软信号二审完成：verdict=${parsed.verdict}（${model}）${parsed.reason ? ` · ${parsed.reason}` : ''}`,
+        `[dsh-goal-contract] 软信号二审完成：verdict=${parsed.verdict}（${model}）${parsed.reason ? ` · ${parsed.reason}` : ''}`,
     );
     return {
         verdict: parsed.verdict,
@@ -704,7 +704,7 @@ export async function reviewMilestoneEvidence({
     });
 
     if (!llm || typeof llm.stream !== 'function') {
-        logger?.warn?.('[dsh-goal-guard] 没有 llm 服务，里程碑证据未做二审（照常记账，但会标注未评审）');
+        logger?.warn?.('[dsh-goal-contract] 没有 llm 服务，里程碑证据未做二审（照常记账，但会标注未评审）');
         return degraded('宿主没有 llm 服务，这份证据没有经过验收员评审');
     }
 
@@ -764,7 +764,7 @@ export async function reviewMilestoneEvidence({
             //   没有它，事后只能看到「不是合法 JSON」六个字，永远查不出模型到底回了什么。
             //   原文截 300 字足够看清「是包了文字、还是被截断、还是压根没给 JSON」。
             logger?.warn?.(
-                `[dsh-goal-guard] 验收员第 ${attempt + 1} 次没按 JSON 回（原文前 300 字）：`
+                `[dsh-goal-contract] 验收员第 ${attempt + 1} 次没按 JSON 回（原文前 300 字）：`
                 + String(text ?? '').slice(0, 300),
             );
         }
@@ -772,12 +772,12 @@ export async function reviewMilestoneEvidence({
     if (timer) clearTimeout(timer);
 
     if (!parsed) {
-        logger?.warn?.('[dsh-goal-guard] 验收员两次都没返回合法 JSON（照常记账，但标注未评审）');
+        logger?.warn?.('[dsh-goal-contract] 验收员两次都没返回合法 JSON（照常记账，但标注未评审）');
         return degraded('验收员返回的不是合法 JSON，这份证据没有经过有效评审');
     }
 
     logger?.info?.(
-        `[dsh-goal-guard] 里程碑验收员完成：verdict=${parsed.verdict}（${model}）`
+        `[dsh-goal-contract] 里程碑验收员完成：verdict=${parsed.verdict}（${model}）`
         + `${parsed.reason ? ` · ${parsed.reason}` : ''}`,
     );
     return {

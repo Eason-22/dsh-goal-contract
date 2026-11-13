@@ -1,5 +1,5 @@
 /**
- * dsh-goal-guard —— 会话目标的「宪法 + 违宪审查」
+ * dsh-goal-contract —— 会话目标的「宪法 + 违宪审查」
  *
  * ★ 当前状态：**批次一 · 第 2 单 —— 目标账本 + 五个工具**。
  *   这个文件只做三件事：建账本、注册工具、把服务挂出去。
@@ -14,7 +14,7 @@
  *   - 不跨仓 import 其它插件的私有模块；写法可以抄，代码不共用
  *     （见 ORIGIN.md 第 1 节的出处说明）。
  *
- * @module dsh-goal-guard
+ * @module dsh-goal-contract
  */
 
 import fs from 'node:fs';
@@ -154,6 +154,8 @@ import {
     isHarnessInjectedMessage,
     messageTextOf,
     actionFromExecution,
+    // ★★★ t2（修「假欠账」）：欠账判定用的根**不许**是退化根（DSH profile 目录）。
+    isDegradedRoot,
     allowMatchMode,
     evaluateAction,
     evaluateNoContract,
@@ -204,13 +206,13 @@ import {
 } from './critic.js';
 
 /** 插件名。组合层（cordis.patch.yml）里的包名与此对应。 */
-export const name = 'dsh-goal-guard';
+export const name = 'dsh-goal-contract';
 
 /**
  * 对外提供的服务名。
  * 与插件名分开：插件名是「这一行是谁」，服务名是「别人能拿到什么」。
  */
-export const SERVICE_NAME = 'goalBoard';
+export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
 export const PLUGIN_VERSION = '0.1.0';
@@ -435,7 +437,7 @@ export function fallbackSchemastery() {
             // ★ standard-schema：宿主（resolveConfig）只认这一套。
             schema['~standard'] = {
                 version: 1,
-                vendor: 'dsh-goal-guard',
+                vendor: 'dsh-goal-contract',
                 validate: (input) => ({ value: apply(schema, input) }),
             };
             return schema;
@@ -860,8 +862,8 @@ export const APPLY_ERROR_LOG_NAME = 'apply-error.log';
  *
  * 定位顺序（先到先用）：
  *   1. 调用方显式给的 `stateDir`（组合层配置）；
- *   2. 环境变量 `DSH_HOME` → `<DSH_HOME>/storages/dsh-goal-guard`；
- *   3. 已知默认 `~/.dsh/storages/dsh-goal-guard`（取不到就退回这里）。
+ *   2. 环境变量 `DSH_HOME` → `<DSH_HOME>/storages/dsh-goal-contract`；
+ *   3. 已知默认 `~/.dsh/storages/dsh-goal-contract`（取不到就退回这里）。
  *
  * ★ 为什么诊断日志与判定记录必须走**同一个**目录：
  *   「插件出事了，去哪儿看证据」只能有一个答案。分成两个目录，
@@ -877,7 +879,7 @@ export function resolveStateDir(stateDir) {
 }
 
 /** 状态目录名（现名：插件改名之后统一用它）。 */
-export const STATE_DIR_NAME = 'dsh-goal-guard';
+export const STATE_DIR_NAME = 'dsh-goal-contract';
 
 /**
  * 旧状态目录名（改名之前的老目录）：**只读**。
@@ -901,7 +903,7 @@ function dshHomeDir() {
 }
 
 /**
- * 现用的状态目录：`~/.dsh/storages/dsh-goal-guard`。
+ * 现用的状态目录：`~/.dsh/storages/dsh-goal-contract`。
  * @returns {string}
  */
 export function stateDirPath() {
@@ -1009,7 +1011,7 @@ export function migrateLegacyStateDir({ logger = console } = {}) {
 }
 
 /**
- * 诊断日志的默认状态目录：`~/.dsh/storages/dsh-goal-guard`。
+ * 诊断日志的默认状态目录：`~/.dsh/storages/dsh-goal-contract`。
  * @returns {string}
  */
 export function defaultDiagnosticDir() {
@@ -1051,7 +1053,7 @@ export function routeGateLogPath(stateDir) {
 /**
  * 往路由闸诊断日志里追加**一行**（JSON Lines：一次事件一行）。
  *
- * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-guard`）。
+ * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-contract`）。
  * @param {Record<string, any>} record 这一行的内容。
  * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛）。
  */
@@ -1090,7 +1092,7 @@ export function writePlanHintNote(stateDir, goalId, hint, { logger = console } =
         return true;
     } catch (error) {
         logger?.warn?.(
-            `[dsh-goal-guard] 计划建议写不进附注文件（按没有建议处理）: ${file} — ${error?.message ?? error}`,
+            `[dsh-goal-contract] 计划建议写不进附注文件（按没有建议处理）: ${file} — ${error?.message ?? error}`,
         );
         return false;
     }
@@ -1117,7 +1119,7 @@ export function writeRouteGateLog(stateDir, record = {}) {
  *     Error: 某某错误
  *         at ...（完整堆栈）
  *
- * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-guard`）。
+ * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-contract`）。
  * @param {{stage?: string, error?: any}} [info] 失败发生在哪一步 + 真实异常。
  * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛）。
  */
@@ -1246,7 +1248,7 @@ export function guardDecisionsLogPath(stateDir) {
  * 每条至少含：时间戳（at）、会话（goalId）、工具名（tool）、判定（decision）、原因（reason）。
  * 后缀匹配那一档额外带 `matchMode` / `root` / `rootTrusted` / `pattern`。
  *
- * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-guard`）。
+ * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-contract`）。
  * @param {Record<string, any>} record 这一条判定（时间戳由记录器盖章）。
  * @param {{logger?: any}} [options]
  * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛）。
@@ -1305,7 +1307,7 @@ export function readGuardDecisions(stateDir) {
  * 为什么**升级**成真服务（而不是保留占位服务）：
  *   下一单的「目标」选项卡要读当前契约与历史记录，漂移规则也要读账本 ——
  *   它们需要一个**能取到账本**的入口。占位服务只有一个空壳，拿不到账本，
- *   下一单就得再开一条旁路；升级成真服务后，UI/漂移规则都从 `ctx.goalBoard.ledger` 拿，
+ *   下一单就得再开一条旁路；升级成真服务后，UI/漂移规则都从 `ctx.goalContract.ledger` 拿，
  *   入口只有一个。
  *
  * `implemented` 清单必须与代码同步：任何后续单据落地能力时，
@@ -1515,7 +1517,7 @@ export function createPlaceholderService(config = {}, ledger = null) {
  *   预热失败（端口读盘异常）只 warn —— 挂载继续，守卫退回「没有契约」的保守口径。
  *
  * ★ 这里多一层**自诊断**：挂载失败时先把「走到哪一步 + 真实异常堆栈」写进
- *   `<stateDir>/apply-error.log`（默认 `~/.dsh/storages/dsh-goal-guard/apply-error.log`），
+ *   `<stateDir>/apply-error.log`（默认 `~/.dsh/storages/dsh-goal-contract/apply-error.log`），
  *   再把原异常**原样抛出** —— 诊断不掩盖失败，宿主看到的行为与以前完全一致。
  *   （诊断文件本身写失败也绝不抛：写不进去也不能把挂载搞得更糟。）
  *
@@ -1645,7 +1647,7 @@ export function apply(ctx, config = {}) {
   //   直接读会拿到一个对象（永远不等于 false），开关就关不掉。
   //   所以读配置一律读拆过的这一份（plainConfig）。
   const plain = plainConfig(config ?? {});
-  // 诊断目录：组合层给了 stateDir 就用它，否则用默认的 ~/.dsh/storages/dsh-goal-guard。
+  // 诊断目录：组合层给了 stateDir 就用它，否则用默认的 ~/.dsh/storages/dsh-goal-contract。
   const explicitStateDir = typeof plain?.stateDir === 'string' && plain.stateDir.trim() !== ''
     ? plain.stateDir.trim()
     : '';
@@ -1717,7 +1719,7 @@ export function apply(ctx, config = {}) {
      *   于是**同一轮里**身份每个模型步都变 → `settlePendingRoute` 的 newTurn 判成真 →
      *   闸刚拦下工具、模型正要调 `goal_route` 三选一，那条待处理路由就被「兜底结算」掉了
      *   → 模型调 goal_route 只得到「**没有待处理的路由**」。
-     *   ★ 铁证（2026-11-12 读真机账本 `~/.dsh/storages/dsh-goal-guard/ledger.json`）：
+     *   ★ 铁证（2026-11-12 读真机账本 `~/.dsh/storages/dsh-goal-contract/ledger.json`）：
      *     26 条 route 记录**全部**是 `by='auto'`（兜底结算），**一条** `by='model'` 都没有 ——
      *     模型一次都没能三选一成功过。
      *   ★ 另一份铁证（同一天读同一份账本）：`kind=action` 记录里的轮次号 102→103→104…
@@ -1736,12 +1738,12 @@ export function apply(ctx, config = {}) {
      *        turn: number; step: number; signal: AbortSignal; modelSelection: … }, next)`
      *      → `turn`（回合号）与 `step`（回合内步数）是**两个独立字段**，
      *      宿主按契约就该给 `turn`。
-     *   ② **真机上它每回合才 +1**（读 `~/.dsh/storages/dsh-goal-guard/ledger.json`）：
+     *   ② **真机上它每回合才 +1**（读 `~/.dsh/storages/dsh-goal-contract/ledger.json`）：
      *      `kind=action` 记录里的轮次号是 102 → 103 → 104 → …（2026-11-12 00:30 → 00:34 →
      *      00:41 → 00:43 → 00:44 → 00:53 → 01:02 → 01:07 → 01:35 → 01:46），
      *      **一个用户回合 +1**；而同一段时间里 pre-step 的 brief 记录（每个模型步一条）
      *      有十几条 —— 回合号明显**不是**模型步计数。
-     *   ③ **反面读数（为什么不能拿注入 id 当轮身份）**：`~/.dsh/storages/dsh-goal-guard/
+     *   ③ **反面读数（为什么不能拿注入 id 当轮身份）**：`~/.dsh/storages/dsh-goal-contract/
      *      apply-error.log` 里成对的 route 闸面包屑（arm / settle）**相隔约 11 秒**
      *      （≈ 一个模型步），而两条记录里的 `turn=inj:id:…` **完全相同** ——
      *      说明结算发生时「当前注入身份」已经与 arm 时不同：**注入 id 在同一回合内就会变**
@@ -3302,7 +3304,7 @@ function sweepWriteLocks(aliveSessions = null) {
 let lockSweepCount = 0;
 let lockSweepReleased = 0;
 
-// ★★ t54：模块加载时就把读取器交给路由层（`/api/dsh-goal-guard/locks` 才拿得到真数据）。
+// ★★ t54：模块加载时就把读取器交给路由层（`/api/dsh-goal-contract/locks` 才拿得到真数据）。
 setLocksReader(() => readWriteLockStatus());
 
 /**
@@ -4051,7 +4053,7 @@ const rememberAction = (sessionId, execution) => {
           if (typeof unregister === 'function' && typeof tctx?.effect === 'function') {
             tctx.effect(() => () => {
               try { unregister(); } catch { /* 注销失败不影响卸载 */ }
-            }, 'dsh-goal-guard: drift guard');
+            }, 'dsh-goal-contract: drift guard');
           }
         } catch (err) {
           service.guardInstalled = false;
@@ -4153,7 +4155,7 @@ const rememberAction = (sessionId, execution) => {
     const canListen = typeof ctx?.on === 'function';
     if (!canListen) {
         logger.warn?.(
-            '[dsh-goal-guard] 宿主没有提供 ctx.on，归档硬拦与开工注入挂不上'
+            '[dsh-goal-contract] 宿主没有提供 ctx.on，归档硬拦与开工注入挂不上'
             + '（欠账仍可记、仍会拦住 goal_complete）',
         );
     } else {
@@ -5497,6 +5499,48 @@ const rememberAction = (sessionId, execution) => {
                 }
             });
 
+            // ★★★ t2（修「假欠账」）：本会话的**工作区根**（欠账判定用的解析基准）。
+            //   病根：欠账的相对路径按 **profile 目录** 解析（`process.cwd()` 兜底），
+            //   于是账本里留下一条指向 `~/.dsh/profiles/desktop/docs/...` 的欠账 ——
+            //   那条路径**从来不存在**（用户体感：「我没欠账，它却说我欠账」）。
+            //   现在：根只认**会话工作区**（复用 `sessionWorkspaceOf` —— 与 goal_accept 同一套解析，
+            //   不另写解析器），退化根（DSH profile 目录）一律不算；
+            //   取不到就交出**空串** ⇒ 相对路径**一条欠账都不记**（宁可漏报，也不制造假账）。
+            const sessionWorkspaceRootOf = (exec) => {
+                let resolved = '';
+                try {
+                    resolved = sessionWorkspaceOf(exec, {
+                        // ★① Host 官方服务（每次现取；服务可能晚于本插件就绪，早期缓存会永远查不到）。
+                        hostDirectoryOf: (inner) => {
+                            const service = (typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : null) ?? null;
+                            if (service === null || typeof service.get !== 'function') return '';
+                            const session = inner?.session ?? inner?.agent?.session ?? null;
+                            if (session === null || typeof session !== 'object') return '';
+                            return service.get(session);
+                        },
+                        // ★② Host 官方 SessionHeader.cwd（服务没注册时它还在会话本体上）。
+                        headerCwdOf: (inner) => {
+                            const session = inner?.session ?? inner?.agent?.session ?? null;
+                            const cwd = session?.header?.cwd;
+                            return typeof cwd === 'string' ? cwd : '';
+                        },
+                        // ★③ 本会话的**可信根台账**（只在 rootTrusted 为真时写入）。
+                        rememberedOf: (inner) => {
+                            const innerSessionId = sessionIdOf(inner ?? {});
+                            return innerSessionId === '' ? '' : String(sessionRoots.get(innerSessionId) ?? '');
+                        },
+                    });
+                } catch {
+                    // 解析器坏了 → 当作「没拿到根」（相对路径不落账），不让回合崩掉。
+                    return '';
+                }
+                const text = typeof resolved === 'string' ? resolved.trim() : '';
+                // ★★ 退化根（DSH profile 目录）**不是**会话工作区 —— 拿它当基准，
+                //   `docs/x.md` 就会变成 `~/.dsh/profiles/desktop/docs/x.md`（假欠账的病根）。
+                if (text === '' || isDegradedRoot(text)) return '';
+                return text;
+            };
+
             ctx.on('agent/turn-stopping', async (payload) => {
                 // ★★ 承诺取证（契约第⑥条）：读**本轮**模型说了什么。
                 //   数据源是会话持久化日志（见 sessionlog.js 头部说明）；
@@ -5838,7 +5882,11 @@ const rememberAction = (sessionId, execution) => {
                     const failures = sessionFailures.get(sessionId) ?? [];
                     const successes = successesOf(sessionId);
                     const candidates = runDebtAutoChecks({
+                        // ★ git 三项：照旧用**可信根台账**（行为一个字没动）。
                         cwd: root,
+                        // ★★ t2（修「假欠账」）：欠账判定用的根 = **会话工作区**，
+                        //   与 git 三项的 cwd **拆开**（取不到就交空串 ⇒ 相对路径不落账）。
+                        debtRoot: sessionWorkspaceRootOf(payload),
                         writePaths,
                         failures,
                         successes,

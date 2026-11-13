@@ -15,7 +15,7 @@
  *     这里补一个常量数组让「三态」在运行时可断言。
  *   - 逻辑与常量值与上游逐字一致（DRIFT_REASONS 的 8 项与顺序未改）。
  *
- * @module dsh-goal-board/upstream/contract-types
+ * @module dsh-goal-contract/upstream/contract-types
  */
 
 /**

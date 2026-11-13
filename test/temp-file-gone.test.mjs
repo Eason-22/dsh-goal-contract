@@ -31,7 +31,7 @@ import { buildGoalToolDefinitions } from '../src/tools.js';
  * @returns {{dir: string, cleanup: () => void}} 隔离根与清理函数。
  */
 function isolatedRoot(tag) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dsh-goal-guard-${tag}-`));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dsh-goal-contract-${tag}-`));
     return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 

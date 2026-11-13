@@ -3,7 +3,7 @@
 // 验收员拒绝过一次：「单测通过，但缺真机会话中被自动捕获的运行证据」。
 import fs from 'node:fs';
 
-const LEDGER = 'C:/Users/Administrator/.dsh/storages/dsh-goal-guard/ledger.json';
+const LEDGER = 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json';
 const SID = 'session-a21e74b9-47fc-41ca-8075-ecebb25b4c2d';
 
 const raw = fs.readFileSync(LEDGER, 'utf8');

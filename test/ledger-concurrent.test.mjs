@@ -38,7 +38,7 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LEDGER_URL = pathToFileURL(path.join(HERE, '..', 'src', 'ledger.js')).href;
 
-const tempDir = (label) => mkdtempSync(path.join(os.tmpdir(), `dsh-goal-guard-${label}-`));
+const tempDir = (label) => mkdtempSync(path.join(os.tmpdir(), `dsh-goal-contract-${label}-`));
 
 const tmpLeftovers = (dir) => readdirSync(dir).filter((name) => name.endsWith('.tmp'));
 

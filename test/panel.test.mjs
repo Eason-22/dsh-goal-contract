@@ -72,7 +72,7 @@ import {
   sourceOf,
 } from '../src/client.js';
 // ★ 整包也看一眼：用例要断言「导出表里没有 computeRowAlignment」（测量时代的函数不许复活）。
-import * as goalBoardClient from '../src/client.js';
+import * as goalContractClient from '../src/client.js';
 // ★ 状态目录的改名口径（新目录 / 旧目录只读兼容）—— 都在 src/index.js 里。
 import {
   LEGACY_STATE_DIR_NAME,
@@ -121,10 +121,10 @@ const ENTRIES = [
 ];
 
 test('选项卡常量：id / label / order / 路由路径', () => {
-  assert.equal(GOAL_TAB_ID, 'dsh-goal-guard');
+  assert.equal(GOAL_TAB_ID, 'dsh-goal-contract');
   assert.equal(GOAL_TAB_LABEL, '目标追踪');
   assert.ok(GOAL_TAB_ORDER > 30, '排在已装插件（context 20 / fleet 30）之后');
-  assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-guard/state');
+  assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-contract/state');
 });
 
 /**
@@ -176,7 +176,7 @@ test('注册 conversation.view：name / id / order / label', () => {
   assert.equal(registrations.length, 2);
   const options = registrations[0].options;
   assert.equal(options.name, 'conversation.view');
-  assert.equal(options.id, 'dsh-goal-guard');
+  assert.equal(options.id, 'dsh-goal-contract');
   assert.equal(options.order, GOAL_TAB_ORDER);
   assert.equal(options.label(), '目标');
   assert.equal(typeof registrations[0].component, 'function');
@@ -185,8 +185,8 @@ test('注册 conversation.view：name / id / order / label', () => {
   assert.ok(!injections.includes('main'), '左侧栏不再注入 keyed 正文');
   assert.ok(!registrations.some((item) => item.options.name === 'sidebar.panellist'), '没有左栏图标条目');
   assert.ok(!registrations.some((item) => item.options.name === 'main'), '没有左栏正文条目');
-  assert.ok(!registrations.some((item) => item.options.id === 'dsh-goal-guard-debts'), '没有那个图标 id');
-  assert.ok(!registrations.some((item) => item.options.key === 'dsh-goal-guard-debts'), '没有那个键位');
+  assert.ok(!registrations.some((item) => item.options.id === 'dsh-goal-contract-debts'), '没有那个图标 id');
+  assert.ok(!registrations.some((item) => item.options.key === 'dsh-goal-contract-debts'), '没有那个键位');
 });
 
 test('★ 回归：左侧栏「欠账清单」入口**已删**（欠账清单进「目标追踪」页签的子页签）', () => {
@@ -213,8 +213,8 @@ test('★ 回归：左侧栏「欠账清单」入口**已删**（欠账清单进
   // ② 注册清单里也不许有那个图标 id / 键位。
   assert.ok(!registrations.some((item) => item.options.name === 'sidebar.panellist'), '没有左栏图标条目');
   assert.ok(!registrations.some((item) => item.options.name === 'main'), '没有左栏正文条目');
-  assert.ok(!registrations.some((item) => item.options.id === 'dsh-goal-guard-debts'), '没有那个图标 id');
-  assert.ok(!registrations.some((item) => item.options.key === 'dsh-goal-guard-debts'), '没有那个键位');
+  assert.ok(!registrations.some((item) => item.options.id === 'dsh-goal-contract-debts'), '没有那个图标 id');
+  assert.ok(!registrations.some((item) => item.options.key === 'dsh-goal-contract-debts'), '没有那个键位');
 });
 
 test('★ 回归：没声明 locale 的 ctx 上注册也不许抛（只能用 ctx.get 取值）', () => {
@@ -327,7 +327,7 @@ test('构建产物：已落盘、非空、且与当前源码同步', () => {
   }
   assert.ok(artifact.length > 0, '客户端产物必须先构建出来（npm run build:client）');
   assert.match(artifact, /window\.__ModuleLoader__\.load\(/);
-  assert.match(artifact, /id: 'dsh-goal-guard'/);
+  assert.match(artifact, /id: 'dsh-goal-contract'/);
   assert.match(artifact, /registerGoalBoard\(ctx, React\)/);
 
   // ★ 模块导出的形状照官方模板：`{ inject, apply }` —— 模板**不导出 name**，
@@ -345,7 +345,7 @@ test('构建产物：已落盘、非空、且与当前源码同步', () => {
     .replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(codeOnly, /ctx\?\.locale|ctx\.locale\b/, '产物里不许直接读 ctx.locale（会抛）');
   assert.match(codeOnly, /ctx\.get\('locale'\)/, '产物必须用 ctx.get 取 locale');
-  assert.doesNotMatch(artifact, /name: 'dsh-goal-guard'/, '模块导出不导出 name（官方模板形状）');
+  assert.doesNotMatch(artifact, /name: 'dsh-goal-contract'/, '模块导出不导出 name（官方模板形状）');
 
   // 产物里不能有模块语法（浏览器按普通脚本加载）
   assert.doesNotMatch(artifact, /^\s*export\s/m);
@@ -816,7 +816,7 @@ test('★ 二审卡片：读不到二审状态 → 显示「未启用 / 读不�
 });
 
 test('★ 模型清单路由：相对路径、无前导斜杠（桌面版相对路径才落在 /api/ 下面）', () => {
-  assert.equal(MODEL_CATALOG_ROUTE_PATH, 'api/dsh-goal-guard/model-catalog');
+  assert.equal(MODEL_CATALOG_ROUTE_PATH, 'api/dsh-goal-contract/model-catalog');
   assert.equal(MODEL_CATALOG_ROUTE_PATH.startsWith('/'), false, '带前导斜杠会被 403');
 });
 
@@ -1128,7 +1128,7 @@ test('★ 对齐：源码里搜不到 JS 量布局的代码（测量时代的产
   for (const token of ['getBoundingClientRect', 'ResizeObserver', 'computeRowAlignment', 'measureRowAlignment']) {
     assert.equal(source.includes(token), false, `源码里不该再出现 ${token}`);
   }
-  assert.equal('computeRowAlignment' in goalBoardClient, false, '导出表里也不许再有 computeRowAlignment');
+  assert.equal('computeRowAlignment' in goalContractClient, false, '导出表里也不许再有 computeRowAlignment');
 });
 
 test('★ 对齐：行元素带静态属性 data-align="css"，界面不再有「对齐 OK / 对齐未生效」', () => {
@@ -1677,7 +1677,7 @@ test('★ 面板：该模型没有强度 → 不渲染强度项（不给无效�
 test('★ 面板：读不到数据 → 渲染失败诊断卡片（不白屏、不崩）', () => {
   const states = [
     null,
-    { sessionId: 's1', url: 'api/dsh-goal-guard/state', status: 403, error: null, code: 'session-not-current', stage: 'status' },
+    { sessionId: 's1', url: 'api/dsh-goal-contract/state', status: 403, error: null, code: 'session-not-current', stage: 'status' },
     'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
   ];
   let index = 0;
@@ -1707,7 +1707,7 @@ test('★ 面板：读不到数据 → 渲染失败诊断卡片（不白屏、�
   const shown = text(card).join('|');
   assert.match(shown, /403/, '写明状态码');
   assert.match(shown, /session-not-current/, '写明服务端给的错误码');
-  assert.match(shown, /api\/dsh-goal-guard\/state/, '写明实际请求地址');
+  assert.match(shown, /api\/dsh-goal-contract\/state/, '写明实际请求地址');
 });
 
 test('★ 台账时间线：里程碑条目标「进展」，不改契约', () => {
@@ -1814,7 +1814,7 @@ test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕�
   assert.equal(table.props['aria-label'], '变更台账', '表格的 aria-label 也是它');
 });
 
-// ── 改名后的新口径用例（dsh-goal-board → dsh-goal-guard） ──────────────────────
+// ── 改名后的新口径用例（dsh-goal-contract → dsh-goal-contract） ──────────────────────
 //
 // ★ 用户拍板三件事：
 //   ① 包名 / 页签 id / 槽位 id / 路由前缀全改新名；
@@ -1824,9 +1824,9 @@ test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕�
 
 test('★ 改名：页签 label 逐字等于「目标追踪」，id / 路由前缀都是新名', () => {
   assert.equal(GOAL_TAB_LABEL, '目标追踪');
-  assert.equal(GOAL_TAB_ID, 'dsh-goal-guard');
-  assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-guard/state');
-  assert.equal(MODEL_CATALOG_ROUTE_PATH, 'api/dsh-goal-guard/model-catalog');
+  assert.equal(GOAL_TAB_ID, 'dsh-goal-contract');
+  assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-contract/state');
+  assert.equal(MODEL_CATALOG_ROUTE_PATH, 'api/dsh-goal-contract/model-catalog');
 });
 
 test('★ 改名：按钮文案逐字等于「追踪目标设为本会话目标」（11 个字）', () => {
@@ -1882,7 +1882,7 @@ test('★ 改名：按钮旁常驻一行 11px 灰色说明（不依赖 tooltip�
 });
 
 test('★ 状态目录：新目录存在 → 用新目录；只有旧目录 → 读旧目录；都不存在 → 用新目录（新建）', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-statedir-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-statedir-'));
   const previous = process.env.DSH_HOME;
   process.env.DSH_HOME = home;
   try {
@@ -1917,7 +1917,7 @@ test('★ 状态目录：新目录存在 → 用新目录；只有旧目录 → 
 });
 
 test('★ 状态目录：旧目录只读兼容 —— 复制到新目录，旧文件一个字节都不动', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-migrate-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-migrate-'));
   const previous = process.env.DSH_HOME;
   process.env.DSH_HOME = home;
   try {

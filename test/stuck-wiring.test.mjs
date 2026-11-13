@@ -51,7 +51,7 @@ function userDecision() {
 }
 
 test('★ 端到端：同一问题连续 2 轮失败 → pre-step 强制注入卡住指令并记一条欠账', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-stuck-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-stuck-'));
     try {
         const { ctx, handlers } = makeCtx();
         const service = apply(ctx, { stateDir: dir, stuck: { threshold: 2, action: 'research' } });
@@ -88,7 +88,7 @@ test('★ 端到端：同一问题连续 2 轮失败 → pre-step 强制注入�
 });
 
 test('★ 回归：同一指纹只触发一次 —— 不许每轮都重复刷同一条提醒', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-stuck-once-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-stuck-once-'));
     try {
         const { ctx, handlers } = makeCtx();
         apply(ctx, { stateDir: dir, stuck: { threshold: 2, action: 'research' } });
@@ -124,7 +124,7 @@ test('★ 回归：同一指纹只触发一次 —— 不许每轮都重复刷�
 });
 
 test('★ 不误报：问题换过就不算连续（A 轮、B 轮、A 轮 → 不触发）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-stuck-alt-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-stuck-alt-'));
     try {
         const { ctx, handlers } = makeCtx();
         apply(ctx, { stateDir: dir, stuck: { threshold: 2, action: 'research' } });
@@ -204,7 +204,7 @@ function seedActions(dir, sessionId, times) {
 }
 
 test('★★ t79 行为：同一 intent 连续 3 轮没进展 → 提醒级判据真的命中（注入提醒 + 记欠账）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-rep-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-rep-'));
     try {
         const sessionId = 's-rep-e2e';
         seedActions(dir, sessionId, 3);
@@ -226,7 +226,7 @@ test('★★ t79 行为：同一 intent 连续 3 轮没进展 → 提醒级判�
 });
 
 test('★ t36 反证：同一动作只有 2 次（不足阈值 3）→ 不命中、不记欠账', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-rep-under-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-rep-under-'));
     try {
         const sessionId = 's-rep-under';
         seedActions(dir, sessionId, 2);

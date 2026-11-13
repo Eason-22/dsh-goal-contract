@@ -66,7 +66,7 @@ const EXEC = { agent: { session: { id: 's1' } } };
  *   / `git tag --list`，读的是 **process.cwd()** —— 也就是这个仓库本人。于是「仓库脏不脏、
  *   有没有未推提交、版本改了没打 tag」会让**额外冒出 1~3 条 promise 欠账**，
  *   把「必须恰好 1 条」变成「实际 3~4 条」，看起来像临时文件检测失灵，其实完全无关。
- *   （同一现象也能由 `%TEMP%` 里历史残留的 `dsh-goal-guard-*` 目录触发。）
+ *   （同一现象也能由 `%TEMP%` 里历史残留的 `dsh-goal-contract-*` 目录触发。）
  *
  * 口径：结论只该依赖用例自己造的数据 → 把 cwd 换成一个**不是 git 仓库**的空目录，
  *   自动检查自然什么也发现不了。**断言一个字都不改**（仍是「恰好 1 条」）。
@@ -74,7 +74,7 @@ const EXEC = { agent: { session: { id: 's1' } } };
  * @returns {() => void} 还原函数（必须放进 finally，否则后续用例会跑在错的 cwd 上）。
  */
 const isolateWorkspace = () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ws-'));
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ws-'));
   const previous = process.cwd();
   process.chdir(workspace);
   return () => {
@@ -569,7 +569,7 @@ test('面板：第四块「欠账清单」卡片 —— 类型 · 内容 · 何�
 });
 
 test('归档硬拦：该会话有未清欠账 → session-activity 返回非空（归档被拒），并写一条 archive-blocked 记录', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-archive-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-archive-'));
   try {
     const handlers = new Map();
     const ctx = {
@@ -610,7 +610,7 @@ test('归档硬拦：该会话有未清欠账 → session-activity 返回非空�
 });
 
 test('归档硬拦：这个会话没有欠账 → 返回下游的结果（不添乱）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-archive2-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-archive2-'));
   try {
     const handlers = new Map();
     const ctx = {
@@ -635,7 +635,7 @@ test('归档硬拦：这个会话没有欠账 → 返回下游的结果（不添
 });
 
 test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下文（同一会话只注入一次）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-brief-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-brief-'));
   try {
     const handlers = new Map();
     const ctx = {
@@ -674,7 +674,7 @@ test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下
 });
 
 test('turn 结束（只记不拦）：本会话写过的临时文件还在 → 自动记一条 temp-file 欠账', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-turn-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-turn-'));
   const tmp = path.join(dir, 'scratch.tmp');
   const restoreWorkspace = isolateWorkspace();
   try {
@@ -713,7 +713,7 @@ test('turn 结束（只记不拦）：本会话写过的临时文件还在 → �
 // ── 9. 第二轮修复（F-A ~ F-F） ────────────────────────────────────────────
 
 test('F-A 开工前注入：先无债跑一次 pre-step（不消耗额度）→ 记一条欠账 → 再跑 pre-step 必须注入（账本里有一条 brief）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-faa-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-faa-'));
   try {
     const handlers = new Map();
     const ctx = {
@@ -868,7 +868,7 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
 });
 
 test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重不许失效）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-twice-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-twice-'));
   const tmp = path.join(dir, 'scratch.tmp');
   const restoreWorkspace = isolateWorkspace();
   try {
@@ -902,7 +902,7 @@ test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重
 });
 
 test('F-E 标完成被拒：账本里留一条 complete-blocked（面板上查得到）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-cb-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-cb-'));
   try {
     const handlers = new Map();
     const ctx = {
@@ -948,7 +948,7 @@ test('F-E 标完成被拒：账本里留一条 complete-blocked（面板上查�
 });
 
 test('F-D 归档被拦：账本留一条 archive-blocked（带要清的那几条），面板能查到', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-ab-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ab-'));
   try {
     const handlers = new Map();
     const ctx = {
@@ -1111,7 +1111,7 @@ test('R2-3 临时路径判定：系统临时目录**先于**源码目录排除�
 });
 
 test('R2-3 真实链路：%TEMP%\\build\\out.json 被记成临时文件欠账（不再漏报）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-tmpdir-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-tmpdir-'));
   const file = path.join(dir, 'build', 'out.json');
   const restoreWorkspace = isolateWorkspace();
   try {
@@ -1205,7 +1205,7 @@ test('R2-1 豁免可见：面板上单列「已豁免」（谁/何时/为什么�
 });
 
 test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并重新参与硬拦（真实链路）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-guard-waive-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-waive-'));
   try {
     const handlers = new Map();
     const ctx = {

@@ -7,9 +7,9 @@
  * 于是目录解析会落到这里，由它把全部用例显式装进来，让约定的验收命令
  * 在工作区根目录照常工作：
  *
- *     node --test plugins/dsh-goal-board/test/
+ *     node --test plugins/dsh-goal-contract/test/
  *
- * 单独跑某一份也照旧：node --test plugins/dsh-goal-board/test/smoke.test.mjs
+ * 单独跑某一份也照旧：node --test plugins/dsh-goal-contract/test/smoke.test.mjs
  *
  * ⚠ 防复发（这条才是本文件存在的另一半理由）
  *   目录里每多一份 `*.test.mjs`，这里就必须多一次引用。否则新用例**根本不在
@@ -170,6 +170,6 @@ if (missing.length > 0) {
   throw new Error(
     `测试文件未被 index.js 引用: ${missing.join(', ')}`
       + '（新增用例后必须在本垫片里引用，否则验收命令 node --test '
-      + 'plugins/dsh-goal-board/test/ 跑不到它）',
+      + 'plugins/dsh-goal-contract/test/ 跑不到它）',
   );
 }

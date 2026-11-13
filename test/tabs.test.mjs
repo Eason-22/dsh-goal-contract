@@ -106,8 +106,8 @@ test('★ 顶层只有一个页签、左侧栏没有欠账入口（欠账清单�
   assert.ok(injections.includes('conversation.input.dock'), '同步按钮照旧注册');
   assert.ok(!injections.includes('sidebar.panellist'), '左侧栏不再有图标条目');
   assert.ok(!injections.includes('main'), '左侧栏不再有 keyed 正文');
-  assert.ok(!registrations.some((item) => item.options.id === 'dsh-goal-guard-debts'), '没有那个图标 id');
-  assert.ok(!registrations.some((item) => item.options.key === 'dsh-goal-guard-debts'), '没有那个键位');
+  assert.ok(!registrations.some((item) => item.options.id === 'dsh-goal-contract-debts'), '没有那个图标 id');
+  assert.ok(!registrations.some((item) => item.options.key === 'dsh-goal-contract-debts'), '没有那个键位');
 });
 
 test('★ 欠账子页：载荷里没有 sessionId 时，「不追究了」照样写回**本会话**（真机「点了没反应」的根因）', async () => {
