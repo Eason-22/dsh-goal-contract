@@ -2623,12 +2623,62 @@ export function sessionIdFrom(payload) {
 }
 
 /**
+ * DSH **原生**目标工具（宿主自带的，不是本插件的 `goal_*`）—— **唯一真相**。
+ *
+ * ★★★ 为什么必须有这张表（2026-11-13 t1 真机误拦，根因就在这）：
+ *   「原生工具改目标」这条判定以前**只看参数**（参数里有没有 objective / goal），
+ *   **完全不看工具是谁** —— 于是**任何**带 goal 参数的第三方工具都被当成
+ *   「原生工具在改目标」而被拦。真机例子：电脑控制的 `computer_control_goal`
+ *   （参数正好叫 `goal`，含义是「当前桌面操作目标」，与目标契约毫无关系）被误判。
+ *   **参数内容证明不了工具的性质** —— 只有工具身份能。
+ *
+ * ★ 口径：**先判工具身份，再判参数**（两把尺子分工明确）：
+ *   - 「是不是原生目标工具」→ 查这张表（{@link isNativeGoalTool}）；
+ *   - 「这次有没有改目标文本」→ 查 {@link nativeGoalRewritesObjective}。
+ *   路由闸（{@link isRouteBlockingTool}）与分类器（{@link classifyToolCallDetail}）
+ *   **两处都用同一个 {@link isNativeGoalTool}** —— 一处改了另一处不会忘。
+ *
+ * ★ 这张表列的是**宿主自己的原生目标工具**（封闭的一族，宿主拥有），
+ *   **不是第三方工具的黑名单**：换个第三方插件注册一个带 goal 参数的工具，
+ *   这里不需要（也不该）加一行 —— 它压根不是原生目标工具。
+ *
+ * @type {readonly string[]}
+ */
+export const NATIVE_GOAL_TOOL_NAMES = Object.freeze([
+    'create_goal',
+    'get_goal',
+    'update_goal',
+]);
+
+const NATIVE_GOAL_TOOL_NAME_SET = new Set(NATIVE_GOAL_TOOL_NAMES);
+
+/**
+ * 这个工具是不是 **DSH 原生目标工具**（宿主自带的那些）。
+ *
+ * ★ 判据 = **精确匹配**宿主原生目标工具名（**不猜前缀、不猜命名空间**）：
+ *   猜名字会把第三方工具误认成原生的（那正是这次要修的病）；
+ *   命名空间形式（`<插件名>__update_goal`）**不算**原生 —— 那是别的插件的工具。
+ *
+ * @param {unknown} tool 工具名。
+ * @returns {boolean}
+ */
+export function isNativeGoalTool(tool) {
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === '') return false;
+    return NATIVE_GOAL_TOOL_NAME_SET.has(name);
+}
+
+/**
  * 原生 `update_goal` 这一次调用**是不是真在改目标文本**（O2）。
  *
  * ★ 原生目标工具的形状：`{ goal_id, revision, objective, status }`。
  *   只改 `status`（完成 / 暂停）**不改目标** → 不该被当「改目标」拦；
  *   带了 `objective` → **真的在改目标** → 必须走 goal_route（只追加）那套流程，
  *   否则模型就能绕过闸去改目标（这正是 O2 指的漏洞）。
+ *
+ * ★ ★ 这把尺子**只管参数**，不管工具是谁 ——
+ *   所以它**必须**配合 {@link isNativeGoalTool}（工具身份）一起用：
+ *   单独拿它判「是不是在改目标」，就会把任何带 goal 参数的第三方工具误判成改目标。
  *
  * @param {any} args 这次调用的参数。
  * @returns {boolean}
@@ -3211,6 +3261,7 @@ export function commandTextOf(action, args = null) {
  *     原来不在判定表里 —— 是一条现成的绕过路：模型可以绕过闸直接操作桌面）；
  *   - 原生 `update_goal` → **按它是否真改目标判**（O2：只改 status 放行，
  *     带了 objective 就拦 —— 否则模型能用原生工具偷偷改目标）；
+ *     ★ 工具身份用**唯一判定** {@link isNativeGoalTool}（与分类器第 ③ 条同一把尺子）。
  *   - **命令类工具 → 看命令内容**（2026-11-12 真机事故）：`pwsh` 能跑只读命令，
  *     以前一刀切按工具名判「有副作用」→ 把 `Get-ChildItem` / `git status` 全拦了。
  *     现在按 {@link isReadOnlyShellCommand} 判：**只读命令放行**，写类照拦；
@@ -3233,8 +3284,13 @@ export function isRouteBlockingTool(tool, action = null, args = null) {
     if (ROUTE_DESKTOP_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))) return true;
     // ★ 网络族 + 杀后台任务（能把话送出去 / 真会改世界）。
     if (ROUTE_SIDE_EFFECT_TOOL_PATTERN.test(name)) return true;
-    // ★ O2：原生 update_goal —— 按「它是不是真在改目标」判，不当「计划类」无脑放行。
-    if (name === 'update_goal') return nativeGoalRewritesObjective(args);
+    // ★ O2：原生目标工具 —— 按「它是不是真在改目标」判，不当「计划类」无脑放行。
+    //   ★ 工具身份走**唯一判定**（{@link isNativeGoalTool}，与分类器第 ③ 条同一把尺子）：
+    //     先判「是不是原生目标工具」，再判参数有没有改目标文本。
+    //     ★ 为什么不能只看参数：参数内容证明不了工具的性质 ——
+    //       电脑控制的 `computer_control_goal` 参数正好叫 `goal`（含义是「桌面操作目标」），
+    //       只看参数就会把它当成「原生工具在改目标」而误拦（2026-11-13 t1 真机事故）。
+    if (isNativeGoalTool(name)) return nativeGoalRewritesObjective(args);
     // ★ 命令类：**看命令内容**（真机教训：按工具名一刀切把只读工作也拦了）。
     if (isCommandTool(name)) {
         const command = commandTextOf(action, args);
@@ -3912,16 +3968,26 @@ function detectDangerCall({ tool, args, action, command }) {
  * ★ 判定顺序（**危险类先判、优先级最高**）：
  *   ① 危险类 → 直接拒（`danger`）；
  *   ② 不改东西的调用 → 放行（`allow`）；
- *   ③ 原生目标工具改目标 → 越界（`askable`）——**只对非本插件自有工具生效**；
+ *   ③ 原生目标工具改目标 → 越界（`askable`）—— 判据 = 「**原生目标工具**
+ *     （{@link isNativeGoalTool}）+ 带 objective」；
  *   ③ ★ 本插件**自有工具**（管理契约的那些）→ 放行（`allow`）；
  *   ④ 没有契约而这次要改东西 → 越界（`askable`）；
  *   ⑤ 有契约：命中已有的漂移规则 → 越界（`askable`）；否则放行（`allow`）。
  *
- * ★★ 2026-11-13 t1 真机死锁：③ 以前**只看参数**（有没有 objective），不看工具是谁 ——
- *   `goal_declare({ objective })`（声明契约的唯一入口）被自己的闸拦下，
- *   **契约永远建不起来**。现在 ③ 认「工具属于哪个插件」（见 {@link isOwnTool}），
- *   并且本插件自有工具整体放行（③④⑤ 都不拦它）——
- *   **但危险类（①）照样先判**：放行名单只解决「管理契约的工具不该被契约闸拦」。
+ * ★ ★★ 2026-11-13 t1（两起真机事故，同一个根因）：
+ *   ① ③ 以前**只看参数**（有没有 objective），不看工具是谁 ——
+ *      `goal_declare({ objective })`（声明契约的唯一入口）被自己的闸拦下，
+ *      **契约永远建不起来**（真机数据：934 个会话里只有 112 个有契约）；
+ *      后来加的 {@link isOwnTool} 豁免只解决了自家工具这一族 ——
+ *      **第三方工具带 goal 参数照样被误拦**（真机：电脑控制的
+ *      `computer_control_goal`，参数正好叫 `goal`，含义是「当前桌面操作目标」，
+ *      与目标契约毫无关系，却被判成 native-goal-rewrite）。
+ *   ② 根因是同一句话：**参数内容证明不了工具的性质**。
+ *      现在 ③ 判「**是不是 DSH 原生目标工具**」（{@link isNativeGoalTool}，唯一真相，
+ *      路由闸那道判定用的是同一个函数）**再**看参数 ——
+ *      第三方工具带 goal 参数一律放行，原生 `update_goal` 带 objective 照拦。
+ *   ★ 本插件自有工具整体放行（③④⑤ 都不拦它）——
+ *      **但危险类（①）照样先判**：放行名单只解决「管理契约的工具不该被契约闸拦」。
  *
  * @param {{tool?: string, args?: any, contract?: object|null, action?: any, cwd?: string, canDeclare?: boolean}} input
  * @returns {{class: string, dangerKind: string|null, reason: string, rule: string}}
@@ -3967,11 +4033,17 @@ export function classifyToolCallDetail(input = {}) {
     }
 
     // ③ 原生目标工具改目标 → 绕过契约改目标 = 越界（**不是**危险类）。
-    //    ★ 只对「**不是本插件自有工具**」的调用生效（2026-11-13 t1 真机死锁）：
-    //      本插件的工具（goal_declare / goal_amend …）就是用来**管理契约**的，
-    //      它们带 objective 是天经地义 —— 以前这条只看参数不看工具是谁，
-    //      于是「声明契约的入口」被自己的闸锁死（契约永远建不起来）。
-    if (!isOwnTool(tool) && nativeGoalRewritesObjective(args)) {
+    //    ★ ★ 判据 = 「**工具身份** + 参数」两把尺子一起用（2026-11-13 t1 真机误拦）：
+    //      ① 工具身份：是不是 **DSH 原生目标工具**（见 {@link isNativeGoalTool}，
+    //         唯一真相，路由闸那道判定用的是同一个函数）；
+    //      ② 参数：这次有没有真的改目标文本（见 {@link nativeGoalRewritesObjective}）。
+    //    ★ 为什么**不能只看参数**：参数内容证明不了工具的性质 ——
+    //      电脑控制的 `computer_control_goal` 参数正好叫 `goal`（含义是「当前桌面操作目标」，
+    //      与目标契约毫无关系），只看参数就会把它当成「原生工具在改目标」而误拦。
+    //      真机症状：用户想用电脑控制，调用被目标插件拦下。
+    //    ★ 为什么**不能把 ③ 整条删掉**：原生 `update_goal` 带 objective 正是
+    //      「绕过契约偷偷改目标」的那条路（用户口径：原生只做展示与推动），必须照拦。
+    if (isNativeGoalTool(tool) && nativeGoalRewritesObjective(args)) {
         return {
             class: CLASSIFY_ASKABLE,
             dangerKind: null,

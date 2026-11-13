@@ -24,6 +24,7 @@ import {
   MATCH_MODE_SUFFIX,
   NO_CONTRACT_MESSAGE,
   NO_PROGRESS_ROUNDS,
+  NATIVE_GOAL_TOOL_NAMES,
   RULE_COMMAND_DENIED,
   RULE_COORDINATION_ALLOWED,
   RULE_NATIVE_GOAL_REWRITE,
@@ -47,7 +48,9 @@ import {
   formatNoContractDenial,
   isDegradedRoot,
   isMutatingAction,
+  isNativeGoalTool,
   isOwnTool,
+  isRouteBlockingTool,
   matchesAnyPath,
   milestoneWordingHints,
   normalizePath,
@@ -1783,5 +1786,104 @@ test('★★ 归属判定：认「工具属于哪个插件」，不是认名字�
   assert.equal(isOwnTool('other_plugin__goal_declare'), false, '★ 别的插件的工具不许被当成自己的');
   assert.equal(isOwnTool('goal_something_else'), false, '★ 名字像但不在名单里 → 不是自己的');
   assert.equal(isOwnTool(''), false, '★ 空名不是自己的');
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★★ 2026-11-13 t1 真机误拦修复：「原生工具改目标」必须**先判工具身份**、再判参数
+//
+//   真机现象：用户在另一个会话里想用电脑控制，`computer_control_goal` 的参数正好叫
+//   **`goal`**（含义是「当前桌面操作目标」，跟目标契约毫无关系）→ 被目标插件拦下，
+//   读数是 class=askable / rule=native-goal-rewrite（应该 allow）。
+//   根因：分类器第 ③ 条把「参数里有没有 objective/goal」当成了「是不是在改目标」——
+//   **参数内容证明不了工具的性质**：换个第三方工具（同样带 goal 参数）照样被误拦。
+//   修法：「哪些工具算 DSH 原生目标工具」收敛成**唯一判定**（isNativeGoalTool），
+//        路由闸（isRouteBlockingTool）与分类器（classifyToolCallDetail）都用它；
+//        第 ③ 条 = 「**原生目标工具** 且 带 objective」。
+// ════════════════════════════════════════════════════════════════════════════
+
+test('★★ 第三方工具带 goal 参数不再被误拦（无契约 / 有契约都判 allow）', () => {
+    const contract = { objective: '做一件事', allow: [], deny: [], acceptance: ['跑通测试'] };
+    for (const [label, one] of [['无契约', null], ['有契约', contract]]) {
+        const detail = classifyToolCallDetail({
+            tool: 'computer_control_goal',
+            args: { goal: '点开设置面板' },
+            contract: one,
+        });
+        assert.equal(detail.class, CLASSIFY_ALLOW, `★ 电脑控制的 goal 参数必须放行（${label}）`);
+        assert.notEqual(detail.rule, RULE_NATIVE_GOAL_REWRITE, `★ 不许再判成「原生工具改目标」（${label}）`);
+        assert.equal(detail.dangerKind, null, `★ 放行不是危险类（${label}）`);
+    }
+});
+
+test('★★ 不是黑名单：换个第三方工具名（同样带 goal / objective 参数）照样放行', () => {
+    const contract = { objective: '做一件事', allow: [], deny: [], acceptance: ['跑通测试'] };
+    for (const tool of [
+        'some_plugin__set_goal',
+        'x_goal',
+        'my_goal_tool',
+        'goalish_thing',
+        'cua_driver_native__click',
+    ]) {
+        const detail = classifyToolCallDetail({
+            tool,
+            args: { goal: '随便什么', objective: '也是随便什么' },
+            contract,
+        });
+        assert.equal(detail.class, CLASSIFY_ALLOW, `★ ${tool} 不该被当成「原生工具改目标」`);
+        assert.notEqual(detail.rule, RULE_NATIVE_GOAL_REWRITE, `★ ${tool} 不该命中 native-goal-rewrite`);
+    }
+});
+
+test('★★ 拦截与放行两头都不许被顺手破坏（t1 误拦修复后）：原生 update_goal 带 objective 仍 askable，自家工具仍 own-tool', () => {
+    const detail = classifyToolCallDetail({ tool: 'update_goal', args: { objective: '换个目标' } });
+    assert.equal(detail.class, CLASSIFY_ASKABLE, '★ 原生目标工具改目标仍是越界可询问');
+    assert.equal(detail.rule, RULE_NATIVE_GOAL_REWRITE, '★ 命中的规则名不许变');
+    assert.equal(detail.dangerKind, null, '★ 它不是危险类');
+    // 只改状态不改目标 → 放行（原有行为不变）。
+    assert.equal(
+        classifyToolCallDetail({ tool: 'update_goal', args: { status: 'complete' } }).class,
+        CLASSIFY_ALLOW,
+        '★ 只改状态不改目标 = 放行',
+    );
+    // 自有工具照旧走 own-tool 放行（这条不许被改坏）。
+    assert.equal(
+        classifyToolCallDetail({ tool: 'goal_declare', args: { objective: '这次要做成什么' } }).rule,
+        RULE_OWN_TOOL,
+        '★ 自家工具照旧走 own-tool 放行',
+    );
+});
+
+test('★★ 单一真相：原生目标工具的判定只有一处（路由闸与分类器不许各判一套）', () => {
+    for (const name of NATIVE_GOAL_TOOL_NAMES) {
+        assert.equal(isNativeGoalTool(name), true, `★ ${name} 是 DSH 原生目标工具`);
+    }
+    // 路由闸：原生目标工具带 objective → 有副作用（与分类器同一把尺子）。
+    assert.equal(
+        isRouteBlockingTool('update_goal', null, { objective: '改一下目标' }),
+        true,
+        '★ 原生 update_goal 带 objective → 路由闸必须当有副作用',
+    );
+    assert.equal(
+        isRouteBlockingTool('create_goal', null, { objective: '立一个目标' }),
+        true,
+        '★ 原生 create_goal 带 objective → 路由闸必须当有副作用',
+    );
+    assert.equal(
+        isRouteBlockingTool('get_goal', null, {}),
+        false,
+        '★ 只读目标工具不带 objective → 不拦',
+    );
+    // 第三方工具带同样的参数 → 路由闸不许因为「参数里有 objective/goal」就拦。
+    assert.equal(
+        isRouteBlockingTool('some_plugin__set_goal', null, { objective: '改一下目标', goal: 'x' }),
+        false,
+        '★ 第三方工具不许因为参数里带 objective/goal 就被路由闸拦',
+    );
+    // 工具身份只看工具名（不猜前缀、不猜命名空间）。
+    assert.equal(isNativeGoalTool('computer_control_goal'), false, '★ 电脑控制不是原生目标工具');
+    assert.equal(isNativeGoalTool('goal_declare'), false, '★ 本插件的工具不是原生目标工具');
+    assert.equal(isNativeGoalTool('other_plugin__update_goal'), false, '★ 命名空间形式不是原生目标工具');
+    assert.equal(isNativeGoalTool(''), false, '★ 空名不是原生目标工具');
+    assert.equal(isNativeGoalTool(null), false, '★ 拿不到工具名 → 不是原生目标工具');
 });
 
