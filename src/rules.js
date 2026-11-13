@@ -53,10 +53,13 @@ import path from 'node:path';
 import { contractIsEmpty } from './ledger.js';
 // ★★ 目标路由闸（goal-route-gate）：「这句话挂不上现有验收条」的判定。
 //   ★ 只从 goal-card.js 拿**两个**常量/纯函数（CARD_CONF_MIN / findNearItem）——
-//     那边**零 import**（整个文件不 import 任何东西），所以这里不会形成环。
+//     那边**只 import 叶子模块**（不 import 本文件，也没有任何仓内依赖），所以这里不会形成环。
 //   ★ 门槛与「命中口径」必须与目标卡**同一把尺子**：两处各写一套就会漂
 //     （模型说 near 命中了、代码说不命中 → 卡片与路由闸互相打脸）。
-import { CARD_CONF_MIN, findNearItem } from './goal-card.js';
+import { CARD_CONF_MIN, findNearItem, resolveExtractionLayers } from './goal-card.js';
+// ★★ t19：注入标记名单的**唯一真相**（叶子模块，不 import 任何仓内模块）——
+//   本文件与 goal-card.js 都从它导入，一致性不再靠人肉同步（见该文件的注释）。
+import { INJECTED_MARKERS } from './injected-markers.js';
 
 /** 规则名：写类动作的目标路径不在允许范围内。 */
 export const RULE_PATH_NOT_ALLOWED = 'path-not-allowed';
@@ -1321,20 +1324,19 @@ export function ackGateWouldRemind({ tool, spokeThisTurn, acked, blockedThisTurn
 }
 
 /**
- * 宿主管家在**目标续跑**时注入的标记（真机证据：2026-11-09 15:0x，session-4054790d ——
- * goal 会话每轮都会 arm 一次：账本里「用户发话，本轮待对账」→ 拦 pwsh → 下一轮又 arm）。
- * 注入文本形如 `<goal_round> Objective: …`、`<continuum_resume>…`）。
+ * 宿主注入消息的**标记名单**。
  *
- * ★ 这些标记**真人不会自己打出来**（以尖括号标签开头），所以按它们判「非人发」是安全的。
+ * ★★ t19：这份名单现在是**叶子模块 `src/injected-markers.js`** 里的**唯一一份实现**
+ *   （`goal-card.js` 也从它导入 —— 以前两边各存一份，靠一条 deepEqual 用例钉着，
+ *    结果同一个 bug 修了两次：t9 修了这边，t11 才发现那边还有一份）。
+ *   口径与「为什么不能反向 import rules.js」的完整说明都在**叶子模块**的注释里。
+ *
+ * ★ 名单内容（`<` + 单词本体，不带尾部分隔符；真机注入的是连字符写法）：
+ *   **只在叶子模块里写这一份** —— 别在本文件再抄一份（要抄就又变回两份真相了）。
+ *
+ * @type {readonly string[]}
  */
-export const HARNESS_INJECTED_MARKERS = Object.freeze([
-    '<goal_round',
-    '<continuum_',
-    '<harness_',
-    '<system_',
-    '<session_',
-    '<tool_',
-]);
+export const HARNESS_INJECTED_MARKERS = INJECTED_MARKERS;
 
 /**
  * 这条消息是不是**宿主管家自己注入**的（续跑 / 恢复 / 系统提示），而不是真人打的字。
@@ -2290,8 +2292,23 @@ export function shouldCaptureSample(entries, { turn = 0 } = {}) {
 //   靠模型自觉的机制（goal_accept 在 536 个会话里只被调 35 次）永远会被绕过；
 //   会被拦住的机制（goal_ack 被调 371 次）才会被执行。
 
-/** 路由闸的三个动作（模型必须三选一；**没有 replace** —— 换目标只能排队）。 */
+/**
+ * 路由闸的动作（模型必须选一个；**没有 replace** —— 换目标只能排队）。
+ *
+ * ★ 这三个是**任何时候都允许**的（目标还在进行中时就是这三选一，口径一个字没变）。
+ */
 export const ROUTE_ACTIONS = Object.freeze(['append', 'queue', 'skip']);
+
+/**
+ * ★★ t30：**目标已经完成**时才多出来的两个动作：
+ *   - `reopen` —— **重开某条已做完的里程碑**（旧功能又坏了 → 把那条拉回「没做完」）；
+ *   - `add`    —— **新增一条里程碑**（要的是新东西 → 加进里程碑清单）。
+ *   目标**还在进行中**时，这两个动作**不出现**（文案与行为一个字都不变）。
+ */
+export const ROUTE_COMPLETED_ACTIONS = Object.freeze(['reopen', 'add']);
+
+/** 工具参数里 `action` 的全部合法取值（三 + 二）。 */
+export const ROUTE_ALL_ACTIONS = Object.freeze([...ROUTE_ACTIONS, ...ROUTE_COMPLETED_ACTIONS]);
 
 /** 路由闸的置信度门槛（与目标卡同一个常量，避免两处漂）。 */
 export const ROUTE_CONF_MIN = CARD_CONF_MIN;
@@ -2392,7 +2409,10 @@ export const ROUTE_NOISE_STATEMENTS = Object.freeze([
  * ★ 判据（与用户口径逐字对应）：
  *   - 置信度 `conf >= ROUTE_CONF_MIN`（0.6）—— 低于它就是「好的」「继续」这类闲聊，
  *     **不拦**（否则每轮都弹，闸变成噪音）；
- *   - 且 `near` 为空、或 `near` 没命中任何验收条目。
+ *   - ★★ t27（**两层**）：先看**第一层** `attach`（能不能挂到现有目标下）——
+ *     说 `no` → 挂不上；再看**第二层** `action`（改已有那条 amend / 新增一条 add）——
+ *     `add` → 现有验收条里**没有**它该挂的地方（新想法）→ 挂不上；
+ *     `amend` → 由**代码**核对 `near` 命中没有（模型说了不算）。
  *
  * ★ 「命中」由**代码**核对（{@link findNearItem}），模型说了不算 ——
  *   与目标卡路由（routeExtraction）用的是同一把尺子。
@@ -2400,13 +2420,19 @@ export const ROUTE_NOISE_STATEMENTS = Object.freeze([
  * ★ ★ 这只是**判据的一小块**：闸的触发条件见 {@link decideRouteTrigger} ——
  *   那个函数**不依赖「卡片是否生成成功」**（R1：闸挂在抽取成功之后 = 最该拦的时候闸不亮）。
  *
- * @param {{conf?: number, near?: string, items?: any[]}} input
+ * @param {{conf?: number, near?: string, items?: any[], attach?: string, action?: string}} input
  * @returns {boolean} true = 挂不上（需要模型三选一）。
  */
-export function isUnroutableStatement({ conf, near, items = [] } = {}) {
+export function isUnroutableStatement({ conf, near, items = [], attach, action } = {}) {
     const value = Number(conf ?? 0);
     if (!Number.isFinite(value) || value < ROUTE_CONF_MIN) return false;
-    const text = String(near ?? '').trim();
+    // ★ 与目标卡路由**同一把尺子**（两层归一在 goal-card.js 里，兼容层也在那儿）。
+    const layers = resolveExtractionLayers({ conf: value, near, attach, action });
+    // 第一层：挂不到现有目标下 → 挂不上。
+    if (layers.attach === 'no') return true;
+    // 第二层：新增一条里程碑 → 现有验收条里没有它挂的地方 → 挂不上。
+    if (layers.action === 'add') return true;
+    const text = layers.near;
     if (text === '') return true;
     return findNearItem(text, items) === null;
 }
@@ -2433,6 +2459,30 @@ export function isSubstantiveStatement(text) {
     const content = raw.replace(/[\s\p{P}\p{S}]/gu, '');
     if (content.length < 2) return false;
     return !ROUTE_NOISE_STATEMENTS.includes(content.toLowerCase());
+}
+
+/**
+ * 这句话挂上的那条验收**是不是已经做完了**（**只用于「目标已完成」那一条路**）。
+ *
+ * ★ 口径与面板一致（`reduceAcceptanceState` / 客户端 `isAcceptanceDone`）：
+ *   一条算「已完成」= 整条被勾上了，**或者**它下面的里程碑全做完了。
+ *
+ * @param {any} extraction 抽取结果。
+ * @param {any[]} items 验收条目（`reduceAcceptanceState` 的 items）。
+ * @returns {{index: number, title: string}|null} 命中且已完成的那条；没有就 null。
+ */
+export function doneNearItem(extraction, items = []) {
+    const near = String(extraction?.near ?? '').trim();
+    if (near === '') return null;
+    const list = Array.isArray(items) ? items : [];
+    const matched = findNearItem(near, list);
+    if (matched === null) return null;
+    const item = list[matched.index];
+    if (!item) return null;
+    const milestones = Array.isArray(item.milestones) ? item.milestones : [];
+    const done = item.checked === true
+        || (milestones.length > 0 && milestones.every((one) => one?.checked === true));
+    return done ? { index: matched.index, title: matched.title } : null;
 }
 
 /**
@@ -2470,6 +2520,7 @@ export function decideRouteTrigger({
     acceptanceItems = [],
     extraction = null,
     hasContract = true,
+    goalCompleted = false,
 } = {}) {
     const items = Array.isArray(acceptanceItems) ? acceptanceItems : [];
     const substantive = isSubstantiveStatement(statement);
@@ -2499,13 +2550,45 @@ export function decideRouteTrigger({
     const unroutable = isUnroutableStatement({
         conf: extraction.conf,
         near: extraction.near,
+        // ★ t27：两层判断也**透给**判据（闸与卡片用同一把尺子，不许两处漂）。
+        attach: extraction.attach,
+        action: extraction.action,
         items,
     });
     if (!unroutable) {
+        // ★★ t30：目标**已经完成**时，这句话虽然挂得上某条验收 ——
+        //   但挂上的那条**已经做完了** → 把新工作塞进一条已勾上的里程碑，
+        //   等于把用户的原话藏进抽屉（没人看得见）→ **要拦**，让模型选
+        //   「重开它」还是「新增一条里程碑」。
+        // ★ 目标还在进行中时，这一段**一个字都不走**（零回归）。
+        if (goalCompleted === true) {
+            const done = doneNearItem(extraction, items);
+            if (done !== null) {
+                return {
+                    needed: true,
+                    reason: `目标已完成，而这句话挂上的「第 ${done.index + 1} 条：${done.title}」已经做完了`
+                        + ' —— 要重开它（拉回没做完），或者新增一条里程碑',
+                };
+            }
+        }
         return { needed: false, reason: '挂得上（或置信度低）' };
     }
     const conf = Number(extraction.conf ?? 0);
     const near = String(extraction.near ?? '').trim();
+    // ★ t27：理由里说清是**哪一层**挂不上（模型/用户看的第一现场）。
+    const layers = resolveExtractionLayers(extraction);
+    if (layers.attach === 'no') {
+        return {
+            needed: true,
+            reason: `置信度 ${conf}，模型判断这句话**挂不到现有目标下** —— 要模型三选一（并入目标 / 排队 / 跳过）`,
+        };
+    }
+    if (layers.action === 'add') {
+        return {
+            needed: true,
+            reason: `置信度 ${conf}，模型判断这是**新增一条里程碑**（现有验收条里没有它挂的地方） —— 要模型三选一`,
+        };
+    }
     return {
         needed: true,
         reason: near === ''
@@ -2560,27 +2643,471 @@ export function nativeGoalRewritesObjective(args) {
 }
 
 /**
+ * 这个工具是不是「**用户明确要求的派活**」（建团队 / 建任务 / 加成员）？
+ *
+ * ★★★ 2026-11-12 真机事故（用户原话：「正常的工作被路由闸拦截了也是 bug 吧？」）：
+ *   用户在一次对话里被路由闸拦了 **4 次**，其中一次拦的是他**明确要求**的
+ *   「建团队派活」—— 那不是「偷偷改世界」，那是**用户点名要干的活**。
+ *   闸把它拦了 = 把用户锁死（模型既不能干活、又要先处理那句话，用户两头等）。
+ *
+ * ★ 口径（**认形状，不认名字** —— 上架通用性硬要求）：
+ *   - `…_create_task` / `…_add_member` —— 「派活的第一步」（建一条任务、加一个人）；
+ *   - `…_create` 且前缀说的是 team / group —— 「建一个团队/小组」；
+ *   - 其余派活工具（改任务状态、删成员…）**照拦** ——
+ *     宁可漏拦这一条，也不许把闸整个拆了。
+ *   ★ 为什么不写具体前缀：换个生态就废了（那正是本仓「上架零耦合」那条硬要求）。
+ *
+ * @param {string} tool 工具名。
+ * @returns {boolean}
+ */
+export function isUserRequestedDispatchTool(tool) {
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === '') return false;
+    if (/_(create|add)_(task|member)$/.test(name)) return true;
+    if (/(^|_)(team|group)s?_create$/.test(name)) return true;
+    return false;
+}
+
+/**
+ * 「只读命令」的**命令头**白名单（PowerShell cmdlet 与 POSIX 命令都收）。
+ *
+ * ★ 为什么要有这张表（2026-11-12 真机事故）：
+ *   路由闸以前**只看工具名** → `pwsh` 一律算「会改东西」→ 连
+ *   `Get-ChildItem` / `Select-String` / `git status` 这类**纯只读**命令都被拦。
+ *   用户要的是「正常的工作别被拦」，不是「把闸拆了」——
+ *   所以这里只放**明确只读**的命令头，其余照旧按「有副作用」处理。
+ *
+ * @type {Set<string>}
+ */
+const READ_ONLY_COMMAND_HEADS = new Set([
+    // PowerShell：读文件 / 查属性 / 管道筛选 / 测试存在性。
+    'get-childitem', 'get-content', 'get-item', 'get-itemproperty', 'get-location',
+    'get-date', 'get-command', 'get-help', 'get-alias', 'get-process', 'get-filehash',
+    'get-member', 'get-module', 'get-service', 'get-error', 'get-winevent',
+    'get-computerinfo', 'get-ciminstance', 'get-psdrive', 'get-volume',
+    'select-string', 'select-object', 'where-object', 'measure-object', 'sort-object',
+    'group-object', 'compare-object', 'format-list', 'format-table', 'format-wide',
+    'test-path', 'resolve-path', 'import-csv', 'convertfrom-json', 'convertfrom-csv',
+    'write-host', 'write-output', 'write-verbose',
+    // POSIX：看文件 / 搜内容 / 看状态。
+    'ls', 'dir', 'cat', 'type', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'rg',
+    'ag', 'find', 'fd', 'file', 'stat', 'du', 'df', 'ps', 'pwd',
+    'cd', 'which', 'where', 'whoami', 'id', 'date', 'diff', 'cmp', 'sort', 'uniq',
+    'cut', 'awk', 'jq', 'tree', 'printenv', 'nl', 'basename', 'dirname',
+    'realpath', 'readlink', 'sleep', 'true', 'false',
+    // ★ **不收** echo / printf：它们最常见的用法就是拼进重定向（`echo x > file`）。
+    //   重定向那条判据能兜住，但这里**保守一点**：少放行一条只读命令的代价，
+    //   远小于多放行一条写盘命令的代价（宁可漏拦，不许锁死反过来也不成立 ——
+    //   这里是「宁可多拦一条只读」，因为写盘才是真事故）。
+]);
+
+/**
+ * `git` 的**只读子命令**（其余一律算有副作用：commit / push / add / reset …）。
+ * @type {Set<string>}
+ */
+const READ_ONLY_GIT_SUBCOMMANDS = new Set([
+    'status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'describe',
+    'blame', 'shortlog', 'reflog', 'cat-file', 'grep', 'whatchanged', 'name-rev',
+    'count-objects', 'for-each-ref', 'show-ref', 'symbolic-ref', 'var', 'help',
+    'version', 'diff-tree', 'diff-index', 'verify-commit', 'check-ignore', 'merge-base',
+]);
+
+/**
+ * ★★ t5（R1）：**写盘选项** `--output`（`=` 与空格两种写法都要认）。
+ *
+ * ★ 为什么对**所有** git 子命令统一排除：
+ *   `git diff --output=out.txt` / `git log --output=out.txt` / `git archive --output=x` …
+ *   都是**把结果写进文件** —— 以前只按子命令名单放行，`--output` 是个**漏网的口子**。
+ *
+ * @type {RegExp}
+ */
+const OUTPUT_OPTION = /--output(?:=|\s|$)/i;
+
+/**
+ * ★★ t5（R1）：明确会**写盘 / 写仓库**的 git 子命令。
+ *
+ * ★ 大部分本来就不在只读名单里（默认就是拦），这里**写出来**是为了：
+ *   ① 以后有人把它们加进只读名单时，这里还能拦住；
+ *   ② 让「archive / format-patch 的 -o」这类写法有据可查。
+ *
+ * @type {Set<string>}
+ */
+const GIT_WRITE_SUBCOMMANDS = new Set([
+    'archive', 'format-patch', 'bundle', 'am', 'apply', 'cherry-pick', 'revert',
+    'replace', 'notes', 'gc', 'prune', 'pack-objects', 'update-ref', 'write-tree',
+    'commit-tree', 'hash-object', 'mktree', 'verify-pack',
+]);
+
+/**
+ * ★★ t5（R1）：`git reflog` 里**改 reflog** 的子用法（expire / delete …）。
+ * @type {Set<string>}
+ */
+const GIT_REFLOG_WRITE_SUBS = new Set(['expire', 'delete', 'write']);
+
+/**
+ * ★★ t5（R2）：**带可执行脚本块**的只读命令。
+ *
+ * ★ `Where-Object { … }` / `Select-Object { … }` 的花括号里是**任意 PowerShell 表达式**
+ *   （能调 .NET、能写文件）→ 见到 `{` / `}` 就按「有副作用」处理。
+ *   ★ 同类的 `ForEach-Object` 之类**本来就不在只读名单里**（默认拦）。
+ *
+ * @type {Set<string>}
+ */
+const SCRIPTABLE_READ_ONLY_HEADS = new Set(['where-object', 'select-object']);
+
+/**
+ * ★★ t5（R2）：`-f <脚本文件>`（sed / awk）—— **脚本内容看不见**。
+ *
+ * ★ 与既有口径一致：`node script.js` 不认（脚本内容看不见 → 不放行）。
+ * @type {RegExp}
+ */
+const SCRIPT_FILE_OPTION = /(?:\s-f(?:\s|\S|$))|(?:\s--file(?:=|\s|$))/;
+
+/**
+ * 命令串里**明确会改东西**的标记（命中就判「有副作用」，不再逐段分析）。
+ *
+ * ★ 为什么要「先扫一遍标记」：命令可以任意拼接（`x && y`、`a; b`、管道 …），
+ *   逐段判定防不住「前半段只读、后半段写盘」这种组合。
+ *
+ * @type {RegExp}
+ */
+const MUTATING_COMMAND_MARKER = new RegExp([
+    // POSIX 写类。
+    '\\brm\\s+-', '\\brmdir\\b', '\\bdel\\b', '\\bmv\\b', '\\bcp\\b', '\\btouch\\b',
+    '\\bchmod\\b', '\\bchown\\b', '\\bmkdir\\b', '\\bdd\\b', '\\btee\\b', '\\btruncate\\b',
+    '\\bsed\\s+-i\\b',
+    // 包管理 / 发布。
+    '\\bnpm\\s+(publish|install|i|uninstall|add|remove|update|ci)\\b',
+    '\\bpnpm\\s+(add|remove|install|publish|update)\\b',
+    '\\byarn\\s+(add|remove|install|publish)\\b',
+    '\\bpip\\s+install\\b',
+    // git 写类。
+    '\\bgit\\s+(commit|push|add|rm|mv|reset|checkout|switch|restore|clean|merge|rebase|cherry-pick|revert|apply|am|clone|init|pull|fetch|gc|prune|filter-branch|update-index|notes\\s+add|stage|unstage)\\b',
+    // PowerShell 写类。
+    '\\bRemove-Item\\b', '\\bSet-Content\\b', '\\bAdd-Content\\b', '\\bOut-File\\b',
+    '\\bNew-Item\\b', '\\bMove-Item\\b', '\\bCopy-Item\\b', '\\bRename-Item\\b',
+    '\\bClear-Content\\b', '\\bExport-Csv\\b', '\\bExport-Clixml\\b', '\\bTee-Object\\b',
+    '\\bSet-ItemProperty\\b', '\\bNew-ItemProperty\\b', '\\bStart-Process\\b',
+    '\\bStop-Process\\b', '\\bInstall-[A-Za-z]+\\b', '\\bUninstall-[A-Za-z]+\\b',
+    '\\bInvoke-WebRequest\\b', '\\bInvoke-RestMethod\\b', '\\bStart-BitsTransfer\\b',
+].join('|'), 'i');
+
+/**
+ * 内联代码（`node -e` / `python -c`）里的**写/执行**标记。
+ *
+ * ★ t3 补齐（复核意见）：以前漏了「**打开文件写盘**」这一整类 ——
+ *   `open(path, 'w')` / `openSync(path, 'a')` / `os.open(...)` / `io.open(...)`
+ *   / Python 的 `open(...).write(...)` / `write_text` / `write_bytes` ……
+ *   这些**名字里根本没有 "writeFile"**，旧表全漏过去 → 一条
+ *   `node -e "open('a.txt','w')"` 就能把闸绕过去。
+ *
+ * @type {RegExp}
+ */
+const INLINE_WRITE_MARKER = new RegExp([
+    'writeFile', 'appendFile', 'createWriteStream', 'unlink', 'rmSync', 'rmdir',
+    'mkdir', 'rename', 'copyFile', 'chmod', 'chown', 'symlink', 'truncate',
+    'spawnSync', 'execSync', 'child_process', 'fs\\.rm', 'os\\.remove', 'os\\.rename',
+    'os\\.makedirs', 'shutil\\.rmtree', 'shutil\\.move', 'shutil\\.copy', 'subprocess\\.',
+    'requests\\.(post|put|delete|patch)', 'urlopen', 'https?\\.request',
+    // ↓ t3 新增：打开文件写盘（**含 'w' / 'a' 打开模式** —— 模式出现在参数里，
+    //   所以这里连「打开」本身一起禁掉，不去猜模式）。
+    'openSync', '(?<![A-Za-z0-9_])open\\s*\\(', 'os\\.open', 'io\\.open',
+    'write_text', 'write_bytes', 'writeFileSync', 'appendFileSync',
+    'os\\.write', 'fs\\.write', '\\.write\\s*\\(',
+].join('|'), 'i');
+
+/**
+ * 内联代码里**明确的只读 API**（白名单口径：只有命中这些才放行）。
+ *
+ * ★ t3 改成白名单口径的理由：黑名单永远追不上新写法（`open()`、`write_text`…），
+ *   而「只读」是可以**正面列举**的：读文件、读目录、打日志、打印。
+ *   ★ 命中白名单**还不够** —— 还要**不命中** {@link INLINE_WRITE_MARKER}。
+ *
+ * @type {RegExp}
+ */
+const READ_ONLY_INLINE_API = new RegExp([
+    '\\breadFileSync\\b', '\\breadFile\\b', '\\breaddirSync\\b', '\\breaddir\\b',
+    '\\bconsole\\.(log|info|warn|error|debug)\\b',
+    '\\bprint\\s*\\(', '\\bos\\.listdir\\b', '\\bos\\.readdir\\b',
+    '\\bglobSync\\b', '\\bglob\\s*\\(',
+].join('|'), 'i');
+
+/**
+ * `sed` 的 **`w` 命令**（把匹配结果写进文件 —— `sed 's/a/b/w out.txt' f`）。
+ * @type {RegExp}
+ */
+const SED_WRITE_COMMAND = /['"][^'"]*\bw\b\s*\S/i;
+
+/**
+ * 命令串里有没有**写文件的重定向**（`>` / `>>`）。
+ *
+ * ★ 要点：`2>&1` / `>&1` / `>$null` 是**流重定向**（不写文件），不能算「改东西」；
+ *   `->` / `=>` / `>=` 也不是重定向。
+ *
+ * @param {string} text 命令串。
+ * @returns {boolean}
+ */
+function hasFileRedirect(text) {
+    const cleaned = String(text ?? '')
+        .replace(/\d?\s*>&(?:\d|\$null)/gi, ' ')
+        .replace(/>\s*\$null/gi, ' ')
+        .replace(/->|=>|>=/g, ' ');
+    return /(^|[^<>])>{1,2}([^=&]|$)/.test(cleaned);
+}
+
+/**
+ * 一条命令片段是不是**只读**。
+ *
+ * @param {string} segment 一条片段（已按 `;` / `&&` / `||` / 换行切开）。
+ * @returns {boolean}
+ */
+function isReadOnlyCommandSegment(segment) {
+    const text = String(segment ?? '').trim();
+    if (text === '') return true;
+    const tokens = text.split(/\s+/);
+    // 跳过前导的环境变量赋值（`FOO=bar cmd`）。
+    let head = '';
+    for (const token of tokens) {
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+        head = token;
+        break;
+    }
+    if (head === '') return false;
+    const base = head.replace(/^.*[\\/]/, '').toLowerCase();
+    if (base === 'git') return isReadOnlyGitCommand(text);
+    if (base === 'node' || base === 'python' || base === 'python3' || base === 'py') {
+        return isReadOnlyInlineCode(text);
+    }
+    if (base === 'npm') return /^(npm\s+(view|ls|list|outdated|ping|help|root|whoami)\b|npm$)/i.test(text);
+    if (base === 'pnpm' || base === 'yarn') {
+        return /^(pnpm|yarn)\s+(list|ls|outdated|info|why)\b/i.test(text);
+    }
+    // ★ t3：`sed` 的 **`w` 命令**也会写盘（`sed 's/a/b/w out.txt' f` → 写出 out.txt）。
+    // ★ t5（R2）：`-f <脚本文件>` → **脚本内容看不见** → 与 `node script.js` 同一口径，判有副作用。
+    if (base === 'sed') {
+        return !/\s-i(\s|$)/.test(text) && !SED_WRITE_COMMAND.test(text) && !SCRIPT_FILE_OPTION.test(text);
+    }
+    // ★ t5（R2）：`awk -f <脚本文件>` → 脚本内容看不见 → 判有副作用。
+    if (base === 'awk') return !SCRIPT_FILE_OPTION.test(text);
+    // ★ t3：`find` 的 **`-fprint` / `-fprintf` / `-fls`** 会把结果写进文件。
+    if (base === 'find') {
+        return !/-(delete|exec|execdir|ok|okdir|fprintf|fprint|fls)\b/.test(text);
+    }
+    // ★ t3：`sort -o` 写文件（**`-o` 可以紧贴参数**：`-oout.txt` 也要认出来）。
+    if (base === 'sort') {
+        return !/\s-o(?:\S|\s)/.test(text) && !/\s--output(?:\s|$)/.test(text);
+    }
+    // ★ t3：`yq -i` 是**原地改写**（in-place）→ 写盘；不带 -i 的 yq 只输出到 stdout。
+    if (base === 'yq') return !/\s-i(\s|$)/.test(text);
+    if (base === 'tee') return false;
+    // ★★ t5（R1）：通用只读头 `diff` 也要排除 `--output`（GNU diff 的 --output=FILE 会写文件）。
+    if (base === 'diff') return !OUTPUT_OPTION.test(text);
+    // ★★ t5（R2）：带**可执行脚本块**的只读命令（`Where-Object { … }` / `Select-Object { … }`）
+    //   → 花括号里能跑任意表达式（甚至写文件）→ 一律按有副作用处理。
+    if (SCRIPTABLE_READ_ONLY_HEADS.has(base) && /[{}]/.test(text)) return false;
+    // ★★ t7：`env` **移出只读名单** —— 它会**执行后面的命令**
+    //   （`env node -e "…writeFileSync…"` = 用改过的环境跑一条写盘命令）。
+    //   ★ 根因：内联黑名单只对「段首就是 node/python」的段生效；段首是 `env` 时看不见后面那段。
+    //   ★ 只放行**不执行任何命令**的纯环境查询（`env` / `env VAR=val` / `env PATH`）。
+    if (base === 'env') return isPureEnvQuery(text);
+    return READ_ONLY_COMMAND_HEADS.has(base);
+}
+
+/**
+ * ★★ t7：`env` 是不是**纯环境查询**（不执行任何命令）。
+ *
+ * ★ `env <命令>` = 用改过的环境**执行那个命令** —— 段首是 `env` 时，
+ *   内联黑名单看不见后面那段（`env node -e "…writeFileSync…"` 就能把闸绕过去）。
+ *   ★ 只放行这三种形态：
+ *     ① `env`（什么参数都没有）；
+ *     ② `env VAR=val …`（只改环境变量，不执行命令）；
+ *     ③ `env PATH`（环境变量名按惯例是**大写**）—— 小写的单词一律当成「要执行的命令」。
+ *
+ * @param {string} text 命令串。
+ * @returns {boolean}
+ */
+function isPureEnvQuery(text) {
+    const tokens = String(text ?? '').trim().split(/\s+/).slice(1);
+    if (tokens.length === 0) return true;
+    return tokens.every((token) => (
+        // VAR=val 赋值。
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)
+        // 环境变量名（惯例大写）；小写单词 = 要执行的命令 → 不放行。
+        || /^[A-Z][A-Z0-9_]*$/.test(token)
+    ));
+}
+
+/**
+ * 一条 `git` 命令是不是**只读**。
+ *
+ * @param {string} text 命令串。
+ * @returns {boolean}
+ */
+function isReadOnlyGitCommand(text) {
+    const tokens = text.trim().split(/\s+/);
+    if (tokens.length < 2) return false;
+    const sub = tokens[1].toLowerCase();
+    // ★★ t5（R1）：**所有** git 子命令统一排除写盘选项 `--output`
+    //   （`--output=out.txt` 与 `--output out.txt` 两种写法都认）。
+    if (OUTPUT_OPTION.test(text)) return false;
+    // ★★ t5（R1）：明确会写盘 / 写仓库的子命令（archive / format-patch 的 -o 也在其中）。
+    if (GIT_WRITE_SUBCOMMANDS.has(sub)) return false;
+    if (READ_ONLY_GIT_SUBCOMMANDS.has(sub)) {
+        // `git config` 也能写（`git config user.name x`）→ 只放行「读」的用法。
+        if (sub === 'config') return /(--get|--list|-l\b|--get-all|--get-regexp)/.test(text);
+        // ★★ t5（R1）：`git symbolic-ref <name> <ref>` = **改引用**（会动 HEAD）→ 拦；
+        //   只带一个名字（`git symbolic-ref --short HEAD`）是读 → 放行。
+        if (sub === 'symbolic-ref') {
+            const positional = tokens.slice(2).filter((token) => !token.startsWith('-'));
+            return positional.length < 2;
+        }
+        // ★★ t5（R1）：`git reflog expire / delete` = **改 reflog** → 拦；
+        //   `git reflog` / `git reflog show` 是读 → 放行。
+        if (sub === 'reflog') {
+            const subSub = tokens.slice(2).find((token) => !token.startsWith('-'));
+            if (subSub !== undefined && GIT_REFLOG_WRITE_SUBS.has(subSub.toLowerCase())) return false;
+        }
+        return true;
+    }
+    if (sub === 'branch') {
+        return !/(\s-[dDmM]\b|--delete|--move|--copy|--edit|--set-upstream|--unset-upstream)/.test(text);
+    }
+    if (sub === 'tag') return !/(\s-[daAsf]\b|--delete|--annotate|--sign|--force)/.test(text);
+    if (sub === 'remote') return /^(git\s+remote\s+(show|get-url)\b|git\s+remote\s+-v\b|git\s+remote$)/i.test(text);
+    if (sub === 'stash') return /^(git\s+stash\s+(list|show)\b|git\s+stash$)/i.test(text);
+    if (sub === 'worktree') return /^(git\s+worktree\s+list\b|git\s+worktree$)/i.test(text);
+    if (sub === 'submodule') return /^(git\s+submodule\s+status\b|git\s+submodule$)/i.test(text);
+    return false;
+}
+
+/**
+ * 一条内联代码命令（`node -e "..."` / `python -c "..."`）是不是**只读**。
+ *
+ * ★ 口径（用户要求原文：「`node -e` 且不含写操作」→ 放行）：
+ *   必须**带内联开关**（`-e` / `--eval` / `-c`），且代码里**不含**写/执行标记。
+ *   `node script.js` 这种**不认**（脚本内容看不见 → 按「有副作用」处理）。
+ *
+ * @param {string} text 命令串。
+ * @returns {boolean}
+ */
+function isReadOnlyInlineCode(text) {
+    const match = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(node|python3?|py)\s+(?:-[A-Za-z-]+\s+)*(?:-e|--eval|-c)\s+([\s\S]+)$/i.exec(text.trim());
+    if (!match) return false;
+    const code = match[2];
+    if (code.trim() === '') return false;
+    // ① 黑名单：命中写/执行标记 → 不是只读。
+    if (INLINE_WRITE_MARKER.test(code)) return false;
+    // ② ★ t3 **白名单口径**：必须**命中明确的只读 API** 才放行
+    //   （读文件 / 读目录 / 打日志 / 打印）。
+    //   ★ 为什么不再只靠黑名单：黑名单追不上新写法（`open()` / `write_text` / `os.open`…），
+    //     而「只读」可以正面列举 —— 认不出来就不放行（宁可多拦一条，也不给写盘留口子）。
+    return READ_ONLY_INLINE_API.test(code);
+}
+
+/**
+ * 这条命令是不是**纯只读**（不写任何东西、不送任何东西出去）。
+ *
+ * ★ 判据（宁可漏拦，也不许锁死）：
+ *   ① 命中**写类标记** → 不是只读（`Remove-Item` / `git commit` / `npm publish` /
+ *      写文件重定向 … 一律照拦）；
+ *   ② 否则**逐段**判定：每一段都必须是白名单里的只读命令
+ *      （`Get-ChildItem` / `Select-String` / `git status` / `node -e` 读文件 …）；
+ *   ③ 认不出来 → **不是只读**（按「有副作用」处理 —— 这一层仍然拦，
+ *      但白名单已经覆盖了真机上最常见的只读命令）。
+ *
+ * ★★★★ **已知边界（给未来的维护者看，别当成「这里已经穷尽了」）**：
+ *   ① **按命令文本枚举只读，本身就不可能穷尽**。命令有别名、有脚本文件、
+ *      有环境变量、有一百种绕过写法（`sh -c`、管道、here-doc、base64 …）。
+ *      本文件是**枚举式防御**：每修一个已知绕过，就多补一条判据；
+ *      它**不是**安全边界，也挡不住下一个绕过。
+ *   ② **真正的解法是「默认拦截 + 显式放行」**：凡是认不出来的一律按有副作用处理
+ *      （本函数第 ③ 条就是这个口径）—— 白名单只用来**减少误伤**，
+ *      不用来证明「这条绝对安全」。
+ *   ③ **本插件不是安全边界**：路由闸的职责是**逼模型三选一**（这句话挂不上哪条验收条 →
+ *      追加 / 改目标 / 归队列），不是阻止写盘。真正的写盘管控在别处（工具层、
+ *      沙箱、权限）。所以这里的判据只要**够用**（别锁死正常只读、别放行明显写盘）就够了。
+ *
+ * ★★★★ **已知实例（按「已知边界」放行，**故意没有**加规则）**：
+ *   - `Get-ChildItem | Format-Table @{n='X';e={[IO.File]::WriteAllText('a','b')}}`
+ *     —— `format-table` / `format-list` / `format-wide` / `sort-object` /
+ *     `measure-object` / `group-object` / `compare-object` 这 7 个头**也能带脚本块**，
+ *     但它们**没有**进 {@link SCRIPTABLE_READ_ONLY_HEADS}（只收了 where-object / select-object）
+ *     → 这一类仍放行。
+ *   - ★ **为什么不补**：枚举式防御追不完（每发现一个带脚本块的头就要补一条规则），
+ *     而这里的目标只是「别放行明显写盘 + 别锁死正常只读」，不是「证明这条绝对安全」。
+ *     真解法是**默认拦截 + 显式放行**（认不出来的按有副作用处理）。
+ *
+ * @param {string} command 命令串。
+ * @returns {boolean}
+ */
+export function isReadOnlyShellCommand(command) {
+    const text = String(command ?? '').trim();
+    if (text === '') return false;
+    if (MUTATING_COMMAND_MARKER.test(text)) return false;
+    if (hasFileRedirect(text)) return false;
+    const segments = text
+        .split(/[;\r\n]+|\|\||&&|\|/g)
+        .map((one) => one.trim())
+        .filter((one) => one !== '');
+    if (segments.length === 0) return false;
+    return segments.every((one) => isReadOnlyCommandSegment(one));
+}
+
+/**
+ * 从动作 / 参数里取这次的**命令文本**（认不出就是空串）。
+ *
+ * @param {any} action `actionFromExecution` 的结果。
+ * @param {any} args 这次调用的参数。
+ * @returns {string}
+ */
+export function commandTextOf(action, args = null) {
+    const fromAction = String(action?.command ?? '').trim();
+    if (fromAction !== '') return fromAction;
+    let source = args;
+    if (typeof source === 'string') {
+        try {
+            source = JSON.parse(source);
+        } catch {
+            source = null;
+        }
+    }
+    if (!source || typeof source !== 'object') return '';
+    for (const key of COMMAND_ARG_KEYS) {
+        const value = source[key];
+        if (typeof value === 'string' && value.trim() !== '') return value.trim();
+    }
+    return '';
+}
+
+/**
  * 这个工具调用**要不要被路由闸拦下**？
  *
  * ★ 口径（宁可漏拦，不许锁死）：
  *   - `goal_route` 本身**永不拦**（它是出口，拦了就是死锁）；
+ *   - **用户明确要求的派活**（建团队 / 建任务 / 加成员）→ 放行
+ *     （见 {@link ROUTE_USER_DISPATCH_TOOL_NAMES}：那是用户点名要干的活，拦了就是锁死）；
  *   - 改账本的目标工具 → 拦（见 {@link ROUTE_LEDGER_TOOL_NAMES}）；
  *   - **桌面控制族**（`cua_driver_native__*` 等）→ 拦（R2：它们能点、能打字、能跑程序，
  *     原来不在判定表里 —— 是一条现成的绕过路：模型可以绕过闸直接操作桌面）；
  *   - 原生 `update_goal` → **按它是否真改目标判**（O2：只改 status 放行，
  *     带了 objective 就拦 —— 否则模型能用原生工具偷偷改目标）；
- *   - 会改东西的动作（写文件 / 跑命令 / 派活 / 改宿主状态）→ 拦；
+ *   - **命令类工具 → 看命令内容**（2026-11-12 真机事故）：`pwsh` 能跑只读命令，
+ *     以前一刀切按工具名判「有副作用」→ 把 `Get-ChildItem` / `git status` 全拦了。
+ *     现在按 {@link isReadOnlyShellCommand} 判：**只读命令放行**，写类照拦；
+ *   - 会改东西的动作（写文件 / 派活 / 改宿主状态）→ 拦；
  *   - **其余一律放行**（只读工具、认不出的工具）—— 未知工具默认放行是本仓的硬原则。
  *
  * @param {string} tool 工具名。
  * @param {any} [action] `actionFromExecution` 的结果（认不出时按工具名兜底）。
- * @param {any} [args] 这次调用的参数（判 update_goal 要用）。
+ * @param {any} [args] 这次调用的参数（判 update_goal / 命令内容都要用）。
  * @returns {boolean}
  */
 export function isRouteBlockingTool(tool, action = null, args = null) {
     const name = String(tool ?? '').trim();
     if (name === '') return false;
     if (name === 'goal_route') return false;
+    // ★ 用户明确要求的派活 → 放行（不是「偷偷改世界」）。
+    if (isUserRequestedDispatchTool(name)) return false;
     if (ROUTE_LEDGER_TOOL_NAMES.includes(name)) return true;
     // ★ R2：桌面控制族 —— 能点、能打字、能跑程序 → 一律算有副作用。
     if (ROUTE_DESKTOP_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))) return true;
@@ -2588,6 +3115,12 @@ export function isRouteBlockingTool(tool, action = null, args = null) {
     if (ROUTE_SIDE_EFFECT_TOOL_PATTERN.test(name)) return true;
     // ★ O2：原生 update_goal —— 按「它是不是真在改目标」判，不当「计划类」无脑放行。
     if (name === 'update_goal') return nativeGoalRewritesObjective(args);
+    // ★ 命令类：**看命令内容**（真机教训：按工具名一刀切把只读工作也拦了）。
+    if (isCommandTool(name)) {
+        const command = commandTextOf(action, args);
+        if (command !== '' && isReadOnlyShellCommand(command)) return false;
+        return true;
+    }
     return isMutatingAction(action ?? { tool: name });
 }
 
@@ -2615,6 +3148,137 @@ export function isHumanTurnMessages(messages) {
 }
 
 /**
+ * 「**正文写了计划，就必须同步落里程碑**」的硬要求（提示词片段）。
+ *
+ * ★ 为什么要有（实测证据：2026-11-12 mini-hr 会话，截图）——
+ *   模型在正文里写了「下一轮的开工顺序」表格，**里程碑却一条没动**：
+ *   用户看到的看板还是旧进度（"正文写了计划，但里程碑纹丝不动"）。
+ *   ★ 靠模型自觉**不管用**（真机账本：goal_accept 在 536 个会话里只被调 35 次），
+ *     所以这条要**写进给它的提示词**里，而且**每次**都写。
+ *
+ * ★ 口径：**要么落、要么说清为什么不落** —— 不许默默跳过
+ *   （默默跳过 = 看板与正文对不上 = 用户看到的进度是假的）。
+ *
+ * @type {string}
+ */
+export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
+    '★ **正文里写了「计划 / 开工顺序 / 下一步清单」，就必须同步把进度落到里程碑**',
+    '  （用 goal_accept 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
+    '  ★ 真的一条都落不了（计划还不确定 / 还没动手）：**在正文里写一句为什么不落** —— 不许默默跳过。',
+].join('\n');
+
+/**
+ * 「计划 / 进度」抽取的**超时上限**（毫秒）。
+ *
+ * ★ 为什么要超时：抽取跑在 `agent/turn-stopping`（回合结束）里 ——
+ *   模型卡住不能把回合结束拖住（那是**新**的卡死面）。
+ * ★ 真机参考：Qwen3-8B 关思考 ≈ 827ms（实测）→ 8 秒是宽裕的。
+ *
+ * @type {number}
+ */
+export const PLAN_HINT_TIMEOUT_MS = 8000;
+
+/**
+ * 「计划 / 进度」**建议条目**在人话附注文件（`<stateDir>/plain-notes.json`）里的键前缀。
+ *
+ * ★ 为什么不写进账本：新增账本 kind / 改工具 schema 会把关联面从 13 处扩到 26 处；
+ *   而「计划 / 进度」只是**给人看的参考**，**不是审计证据** → 复用已有的附注存储。
+ *
+ * @type {string}
+ */
+export const PLAN_HINT_NOTE_PREFIX = 'plan-hint:';
+
+/**
+ * 抽取「计划 / 进度」的**系统提示词**。
+ *
+ * ★ 口径：只抄原文里真有的内容，**不许自己编计划**；没有就两个字段都空
+ *   （调用方按「没有计划内容」**静默跳过**，不写脏数据）。
+ *
+ * @type {string}
+ */
+export const PLAN_HINT_EXTRACT_SYSTEM = [
+    '你是进度记录员。从模型最后一段输出里抽出「它接下来打算做什么 / 已经做到哪」。',
+    '只输出一个 JSON 对象，形如 {"plan":"接下来要做的","progress":"已经做到哪"}；',
+    '两个字段都没有就都写空串。',
+    '★ 只抄原文里真有的内容，不许自己编计划，不许加解释，不许输出别的字段。',
+].join('');
+
+/**
+ * 拼抽取用的 user 文本（模型最后一段输出 + 当前里程碑清单）。
+ *
+ * @param {{text?: string, milestones?: string[]}} input
+ * @returns {string}
+ */
+export function buildPlanHintPrompt({ text = '', milestones = [] } = {}) {
+    const list = (Array.isArray(milestones) ? milestones : [])
+        .map((one) => String(one ?? '').trim())
+        .filter((one) => one !== '');
+    return [
+        '【模型最后一段输出】',
+        String(text ?? '').trim() || '（空）',
+        '',
+        '【当前里程碑清单（只读，用来对齐措辞；**不许**勾选任何一条）】',
+        list.length === 0
+            ? '（当前目标没有里程碑）'
+            : list.map((one, index) => `${index + 1}. ${one}`).join('\n'),
+    ].join('\n');
+}
+
+/**
+ * 严格解析抽取结果（**critic 范式**：抠 JSON + 校验结构，抠不出来就 null）。
+ *
+ * ★ 两个字段都空 → 返回 null（**没有计划内容** → 调用方静默跳过，不写脏数据）。
+ *
+ * @param {string} text 模型原文。
+ * @returns {{plan: string, progress: string}|null}
+ */
+export function parsePlanHint(text) {
+    if (typeof text !== 'string' || text.trim() === '') return null;
+    let raw = text.trim();
+    const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence) raw = fence[1].trim();
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    let parsed;
+    try {
+        parsed = JSON.parse(raw.slice(start, end + 1));
+    } catch {
+        return null;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const plan = typeof parsed.plan === 'string' ? parsed.plan.trim() : '';
+    const progress = typeof parsed.progress === 'string' ? parsed.progress.trim() : '';
+    // ★ 两个都空 = 没有计划内容 → 返回 null（调用方按「静默跳过」处理）。
+    if (plan === '' && progress === '') return null;
+    return { plan, progress };
+}
+
+/**
+ * 「你还没有目标」的提醒文案（★ **提醒，不是闸** —— 工具照常执行，绝不拦）。
+ *
+ * ★ 为什么要有（t33，用户报障）：无契约会话**完全没人管** ——
+ *   用户实测有个会话跑了 14.5 小时、33 个子会话，却从未 declare 过目标：
+ *   没有任何里程碑、没有任何验收，做到哪一步没人知道。
+ *   契约第 1 条把「无契约硬闸」拆掉了（不能因为没目标就什么都不许干）✓，
+ *   但拆完不能变成另一个极端：**一句提醒都不给**。
+ *
+ * ★ 用大白话：用户是 HR/SSC 专家、非程序员 —— 不写 contract / acceptance item。
+ *
+ * @returns {string}
+ */
+export function noGoalReminderText() {
+    return [
+        '【提醒 · 你还没有目标】',
+        '这个会话**还没有目标**：你这次干的活**没有里程碑、也没有验收** —— 做完了也留不下「做到哪一步」的痕迹。',
+        '★ **这不是拦截**：你的工具照常能调，照常能干活（这条提醒只说这一次，后面不再重复）。',
+        '★ 要接着干、要交给别人接着干，或者想让这事有验收标准 —— **先起一个目标**：',
+        '   goal_declare({ objective: "这次要做成什么", acceptance: ["做完怎么算好了"] })',
+        '★ 不想管目标也行 —— 提醒一次就完了，不拦你。',
+    ].join('\n');
+}
+
+/**
  * 路由闸的**拦截提示**（模型必须能照着做）。
  *
  * ★ 三段缺一不可（用户口径）：
@@ -2635,6 +3299,42 @@ export function routeGatePrompt(route, tool = '') {
         ? '（当前目标没有验收条）'
         : titles.map((one, index) => `${index + 1}. ${one}`).join('\n');
     const blocked = String(tool ?? '').trim();
+    // ★★ t30：**目标已经完成**时的文案 —— 出口是**两个**（重开 / 新增），
+    //   不是「只让模型 append 了事」。目标还在进行中时，下面那段老文案**一个字都不变**。
+    if (route?.completed === true) {
+        const doneItems = (Array.isArray(route?.doneItems) ? route.doneItems : [])
+            .map((one) => ({
+                index: Number(one?.index ?? 0),
+                title: String(one?.title ?? '').trim(),
+            }))
+            .filter((one) => one.title !== '');
+        const doneList = doneItems.length === 0
+            ? '（没有已完成的里程碑可重开 —— 直接用下面第 2 项「新增一条里程碑」）'
+            : doneItems.map((one) => `${one.index}. ${one.title}`).join('\n');
+        return [
+            '【目标路由闸】这个目标**已经做完了**，而用户这一轮说的是**新工作** —— 先把它归位，再干别的。',
+            blocked === '' ? '' : `（这次被拦下的是：${blocked}）`,
+            '',
+            '【用户原话（逐字）】',
+            userText === '' ? '（取不到原话 —— 用 goal_history 看这一轮的原文）' : userText,
+            '',
+            '【已经做完的里程碑 / 阶段（可以重开）】',
+            doneList,
+            '',
+            '【两个出口（用 goal_route，选完才放行）】',
+            '1) reopen —— **重开某一条已做完的里程碑**：旧功能又坏了 → 把那条拉回「没做完」，目标回到「进行中」。',
+            '   goal_route({ action: "reopen", reopenText: "第 1 条：跑通测试", reason: "为什么重开它" })',
+            '   ★ reopenText 写清单里的「第 N 条」（序号是**完整清单**里的序号）或那条标题原文，一个字都别改。',
+            '2) add    —— **新增一条里程碑**：这是要的新东西（不是旧的那条坏了）→ 加进里程碑清单末尾，目标回到「进行中」。',
+            '   goal_route({ action: "add", addText: "新增的里程碑标题", reason: "为什么新增" })',
+            '',
+            '（也可以走老路：queue 排队 / skip 跳过 —— 跟以前一样：'
+                + 'goal_route({ action: "queue", reason: "为什么先排队" })）',
+            // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
+            MILESTONE_PLAN_SYNC_REQUIREMENT,
+            '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_history 看清楚再决定。',
+        ].filter((line) => line !== '').join('\n');
+    }
     return [
         '【目标路由闸】用户这一轮说的话**挂不上现有任何验收条** —— 先处理它，再干别的。',
         blocked === '' ? '' : `（这次被拦下的是：${blocked}）`,
@@ -2653,6 +3353,8 @@ export function routeGatePrompt(route, tool = '') {
         '3) skip   —— 跳过：这轮话不需要进目标（**必须写一句理由**，理由会进账本、可审计）。',
         '   goal_route({ action: "skip", reason: "为什么可以跳过" })',
         '',
+        // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
+        MILESTONE_PLAN_SYNC_REQUIREMENT,
         '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_history 看清楚再决定。',
         '★ 没有 replace：想换目标只能**排队**，等它成为下一个目标。',
     ].filter((line) => line !== '').join('\n');

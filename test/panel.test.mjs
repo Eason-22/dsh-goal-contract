@@ -24,11 +24,19 @@ import {
   LEDGER_TABLE_HEADERS,
   MODEL_CATALOG_EMPTY_NOTICE,
   MODEL_CATALOG_ROUTE_PATH,
+  // ★ t23：路由抽取（目标卡抽取）那一路 —— 默认模型 / 两个来源 / 来源推导。
+  ROUTE_EXTRACT_DEFAULT_MODEL,
+  ROUTE_EXTRACT_DEFAULT_PROVIDER,
+  ROUTE_EXTRACT_SOURCES,
+  routeExtractSourceOf,
   STATE_ROUTE_PATH,
   SYNC_BUTTON_HINT,
   SYNC_BUTTON_STATES,
   buildClientArtifact,
   buildCriticConfigRequestInit,
+  // ★★ t28：保存失败时把服务端的具体错误码显示出来（不再只说「服务端拒绝了」）。
+  CRITIC_CONFIG_ERROR_TEXT,
+  criticSaveErrorText,
   clampEffort,
   createGoalPanel,
   createGoalSyncButton,
@@ -238,7 +246,7 @@ test('★ 回归：真 Cordis 语义下读未声明的服务会抛（证明上�
   assert.equal(ctx.get('没装的服务'), undefined, 'ctx.get 取没装的服务返回 undefined');
 });
 
-test('面板内容：有契约时列出 目标 / 修订号 / 允许 / 禁止 / 验收', () => {
+test('面板内容：有契约时列出 目标 / 修订号 / 允许 / 禁止 / 里程碑 / 阶段', () => {
   const view = formatContractView({ contract: CONTRACT, revision: 3 });
   assert.equal(view.hasContract, true);
   assert.equal(view.revision, 3);
@@ -246,7 +254,9 @@ test('面板内容：有契约时列出 目标 / 修订号 / 允许 / 禁止 / �
   assert.deepEqual(view.allow, ['src/**', 'test/**']);
   assert.deepEqual(view.deny, ['dist/**']);
   assert.deepEqual(view.acceptance, ['测试通过']);
-  assert.deepEqual(view.rows.map((row) => row.label), ['目标', '修订号', '允许', '禁止', '验收']);
+  // ★ 2026-11-12：父项在界面上叫「里程碑 / 阶段」（用户原话：
+  //   「父项在 ui 界面要叫『里程碑/阶段』，子项叫验收点没问题」）。
+  assert.deepEqual(view.rows.map((row) => row.label), ['目标', '修订号', '允许', '禁止', '里程碑 / 阶段']);
   assert.equal(view.rows[1].value, '3');
   assert.deepEqual(view.rows[2].items, ['src/**', 'test/**']);
 });
@@ -668,6 +678,134 @@ test('★ 二审配置：写路由的请求体带 服务商 / 模型 / 思考强
     reasoningEffort: '',
     rounds: 10,
   });
+});
+
+// ★★ t28（用户报障「点了保存提示服务的拒绝了」的真因）：前端原来写
+//   `rounds: Number(source.rounds ?? rounds)` —— 取不到时 = NaN → `JSON.stringify` = `{"rounds":null}`
+//   → 服务端判 `invalid-rounds` **400 拒收** → 面板只显示「服务端拒绝了」。
+test('★★ t28：rounds 取不到时前端也必须发合法值（请求体里绝不能出现 rounds:null）', () => {
+    const cases = [
+        { name: '对象里没有 rounds', init: buildCriticConfigRequestInit({ provider: 'p', model: 'm' }) },
+        { name: 'rounds 是 undefined', init: buildCriticConfigRequestInit({ provider: 'p', model: 'm', rounds: undefined }) },
+        { name: 'rounds 是 0（读不到状态时面板给的就是 0）', init: buildCriticConfigRequestInit({ provider: 'p', model: 'm', rounds: 0 }) },
+        { name: '旧签名、轮数也没给', init: buildCriticConfigRequestInit('deepseek-flash') },
+    ];
+    for (const one of cases) {
+        const body = JSON.parse(one.init.body);
+        assert.equal(typeof body.rounds, 'number', `★ ${one.name}：rounds 必须是数字（不是 null）`);
+        assert.ok(
+            Number.isFinite(body.rounds) && body.rounds > 0,
+            `★ ${one.name}：rounds 必须是正整数 —— 实际 ${one.init.body}`,
+        );
+        assert.ok(
+            !one.init.body.includes('"rounds":null'),
+            `★ ${one.name}：请求体里绝不能出现 rounds:null —— 实际 ${one.init.body}`,
+        );
+    }
+});
+
+test('★★ t28：保存失败时显示服务端的具体错误码与中文原因（不再只说「服务端拒绝了」）', () => {
+    // ① 服务端会回的这几个码，映射表里都要有中文说法。
+    for (const code of [
+        'invalid-rounds',
+        'invalid-model',
+        'invalid-enabled',
+        'missing-fields',
+        'invalid-params',
+        'unexpected-fields',
+        'write-failed',
+        'critic-config-rejected',
+        'critic-config-unavailable',
+        'cross-origin',
+        'method-not-allowed',
+    ]) {
+        assert.ok(
+            typeof CRITIC_CONFIG_ERROR_TEXT[code] === 'string' && CRITIC_CONFIG_ERROR_TEXT[code] !== '',
+            `★ 缺 ${code} 的中文说法`,
+        );
+    }
+    // ② 显示的话里**带错误码**（报障时能直接定位）+ 带中文原因。
+    const rounds = criticSaveErrorText('invalid-rounds');
+    assert.match(rounds, /invalid-rounds/u, '★ 要带错误码');
+    assert.match(rounds, /复核轮数/u, '★ 要带中文原因');
+    assert.match(criticSaveErrorText('unexpected-fields'), /unexpected-fields/u);
+    assert.match(criticSaveErrorText('write-failed'), /write-failed/u);
+    // ③ 码没拿到时**不装懂**：明说「没说是为什么」。
+    assert.match(criticSaveErrorText(''), /服务端/u);
+    // ④ 表里没有的码 → 原样带回来（不吞掉）。
+    assert.match(criticSaveErrorText('some-new-code'), /some-new-code/u);
+});
+
+// ★★ t32（用户报障：「二审模型设置点了保存就返回之前的模型了，而不是我选的模型」）：
+//   服务端已经存对了（写盘 + 回读都对），坏的是**面板显示** —— 保存成功后原来只清草稿，
+//   草稿一清空就回落到**保存前**的 state ⇒ 面板显示旧值。
+//   ★ 这条用例在改动前**会失败**：那时 states[0].critic 仍是保存前的旧值。
+test('★★ t32：二审保存成功后，面板显示刚保存的值（不是保存前的旧值）', async () => {
+    const { React, states, collect, reset } = makePanelHarness();
+    const originalFetch = globalThis.fetch;
+    const saved = { provider: 'opencode-go', model: 'deepseek-v4.1-flash', rounds: 10, enabled: true };
+    globalThis.fetch = async (url, init) => {
+        const body = init && typeof init.body === 'string' ? init.body : '';
+        if (String(url).includes('critic-config')) {
+            // ★ 请求体里必须带上用户**刚选**的服务商与模型。
+            assert.ok(body.includes('opencode-go'), `★ 请求体要带上刚选的服务商 —— ${body}`);
+            assert.ok(body.includes('deepseek-v4.1-flash'), `★ 请求体要带上刚选的模型 —— ${body}`);
+            return { ok: true, status: 200, json: async () => ({ ok: true, critic: saved }) };
+        }
+        // 其它路由（state / 模型清单）：都给个能用的空响应。
+        return { ok: true, status: 200, json: async () => ({ ok: true, data: { revision: 1, entries: [], critic: saved } }) };
+    };
+    try {
+        states[0] = {
+            contract: {
+                objective: '做面板',
+                acceptance: [{ title: '甲', milestones: [{ id: 'm1', title: '甲-1' }] }],
+            },
+            revision: 1,
+            entries: [],
+            // ★ 保存**前**的状态：老的 服务商 / 模型。
+            critic: {
+                provider: 'deepseek-account',
+                model: 'deepseek-flash',
+                rounds: 10,
+                enabled: true,
+                fallback: { provider: '', model: '', reasoningEffort: '' },
+            },
+        };
+        // ① 先渲染一次：靠下拉的 onChange 找到「二审草稿」那份 state 的位置。
+        const first = createGoalPanel(React)({ sessionId: 's1' });
+        collect(first, 'critic-provider')[0].props.onChange({ target: { value: 'opencode-go' } });
+        const draftIndex = states.findIndex(
+            (value) => value !== null && typeof value === 'object' && typeof value.provider === 'string',
+        );
+        assert.ok(draftIndex > 0, '★ 要能找到二审草稿那份 state');
+        // ② 草稿 = 用户刚选的值（保存前的 state 里仍是旧值）。
+        states[draftIndex] = {
+            ...states[draftIndex],
+            provider: 'opencode-go',
+            model: 'deepseek-v4.1-flash',
+            rounds: 10,
+        };
+        // ③ 重新渲染（假 React 的事件处理函数绑的是**渲染那一刻**的状态 ⇒ 要重渲一次）。
+        reset();
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        // ④ 点保存，等它跑完。
+        await collect(tree, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        // ⑤ 面板上的值必须是**刚保存的**那个，不是保存前的旧值。
+        assert.equal(
+            states[0].critic.provider,
+            'opencode-go',
+            '★ 保存后面板要显示刚保存的服务商（以前显示的是保存前的旧值）',
+        );
+        assert.equal(
+            states[0].critic.model,
+            'deepseek-v4.1-flash',
+            '★ 保存后面板要显示刚保存的模型（以前显示的是保存前的旧值）',
+        );
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
 });
 
 test('★ 二审卡片：读不到二审状态 → 显示「未启用 / 读不到」（不空白、不崩）', () => {
@@ -2466,4 +2604,309 @@ test('★★★ t80 面板轮次区：可疑轮次有标记，并显示实际按
     assert.match(String(first.children[2].children[0] ?? ''), /声称有进展但没找到证据/u);
     const second = list.children[1];
     assert.match(String(second.children.at(-1).children[0] ?? ''), /卡点：卡在报错/u);
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ 2026-11-12：面板称呼（父项「里程碑 / 阶段」、子项「验收点」）+ 父子勾选态一致
+//
+//   用户原话：
+//   ·「父项在 ui 界面要叫『里程碑/阶段』，子项叫验收点没问题」
+//   ·「汇总说全完、框却空着」（子项全勾上时，父项的框还是空的）
+// ───────────────────────────────────────────────────────────────────────────
+
+/** 造一个「面板渲染」用的最小 React 替身 + 收集器。 */
+function makePanelHarness() {
+    const states = [];
+    let cursor = 0;
+    const React = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => {
+            const i = cursor++;
+            if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+            const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
+            return [states[i], set];
+        },
+        useEffect: () => {},
+        useRef: () => ({ current: null }),
+    };
+    const collect = (node, role, out = []) => {
+        if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        if (node.props?.['data-role'] === role) out.push(node);
+        for (const child of node.children ?? []) collect(child, role, out);
+        return out;
+    };
+    const textOf = (node, out = []) => {
+        if (typeof node === 'string') { out.push(node); return out; }
+        if (Array.isArray(node)) { for (const item of node) textOf(item, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        for (const child of node.children ?? []) textOf(child, out);
+        return out;
+    };
+    return { React, states, collect, textOf, reset: () => { cursor = 0; } };
+}
+
+test('★★★ 面板称呼：父项叫「里程碑 / 阶段」、子项叫「验收点」（用户原话）', () => {
+    const { React, states, collect } = makePanelHarness();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    try {
+        states[0] = {
+            contract: {
+                objective: '做面板',
+                acceptance: [{
+                    title: '甲',
+                    milestones: [{ id: 'm1', title: '甲-1' }, { id: 'm2', title: '甲-2' }],
+                }],
+            },
+            revision: 1,
+            entries: [],
+        };
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        const parent = collect(tree, 'acceptance-check')[0];
+        assert.ok(parent, '父项必须有一个复选框');
+        assert.equal(parent.props['aria-label'], '里程碑 / 阶段：甲', '★ 父项的 aria-label 要叫「里程碑 / 阶段」');
+        const points = collect(tree, 'acceptance-milestone-check');
+        assert.equal(points.length, 2, '两个验收点各有一个复选框');
+        assert.equal(points[0].props['aria-label'], '验收点：甲-1', '★ 子项的 aria-label 要叫「验收点」');
+        assert.equal(points[1].props['aria-label'], '验收点：甲-2');
+        assert.equal(parent.props.checked, false, '两个验收点都没勾 → 父项不勾');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('★★★ 父子勾选态一致：验收点全勾 → 父项也显示勾上（不再「汇总说全完、框却空着」）', () => {
+    const { React, states, collect, textOf } = makePanelHarness();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    try {
+        states[0] = {
+            contract: {
+                objective: '做面板',
+                acceptance: [{
+                    title: '甲',
+                    milestones: [{ id: 'm1', title: '甲-1' }, { id: 'm2', title: '甲-2' }],
+                }],
+            },
+            revision: 1,
+            // 两条**里程碑级** accept 记录（父项自己没有记录）。
+            entries: [
+                { kind: 'accept', at: 1, accept: { index: 0, checked: true, text: '甲', milestone: 'm1' } },
+                { kind: 'accept', at: 2, accept: { index: 0, checked: true, text: '甲', milestone: 'm2' } },
+            ],
+        };
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        const parent = collect(tree, 'acceptance-check')[0];
+        const points = collect(tree, 'acceptance-milestone-check');
+        assert.equal(points[0].props.checked, true, '验收点 m1 已勾');
+        assert.equal(points[1].props.checked, true, '验收点 m2 已勾');
+        assert.equal(
+            parent.props.checked,
+            true,
+            '★ 子项全勾 → 父项的框也要勾上（以前是「汇总说全完、框却空着」）',
+        );
+        assert.equal(
+            textOf(collect(tree, 'acceptance-progress')[0]).join(''),
+            '已完成 1/1',
+            '★ 汇总与父项显示态必须是同一个口径',
+        );
+        assert.equal(
+            collect(tree, 'acceptance-item-text')[0].props.style?.textDecoration,
+            'line-through',
+            '★ 父项显示为已完成时，那一行也要带删除线',
+        );
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+// ── ★ t23：路由抽取（目标卡抽取）那一路 ──────────────────────────────────────
+
+test('★ t23：路由抽取默认模型 = DSH 已配置的硅基流动免费模型 siliconflow / Qwen3-8B（二审那组一个字都不许动）', () => {
+  assert.equal(ROUTE_EXTRACT_DEFAULT_PROVIDER, 'siliconflow');
+  assert.equal(ROUTE_EXTRACT_DEFAULT_MODEL, 'Qwen/Qwen3-8B');
+  // 服务端那一份（真相只有一份：goal-card.js）也要一样。
+  const cardSrc = fs.readFileSync(path.join(ROOT, 'src', 'goal-card.js'), 'utf8');
+  assert.match(cardSrc, /CARD_DEFAULT_PROVIDER = 'siliconflow'/, '★ goal-card.js 的默认服务商必须是 siliconflow');
+  assert.match(cardSrc, /CARD_DEFAULT_MODEL = 'Qwen\/Qwen3-8B'/, '★ goal-card.js 的默认模型必须是 Qwen3-8B');
+  // ★ 二审（critic）自己的默认值**保持不动**。
+  const criticSrc = fs.readFileSync(path.join(ROOT, 'src', 'critic.js'), 'utf8');
+  assert.match(criticSrc, /CRITIC_DEFAULT_PROVIDER = 'deepseek-account'/, '★ 二审的服务商默认不许被改');
+  assert.match(criticSrc, /CRITIC_DEFAULT_MODEL = 'deepseek-flash'/, '★ 二审的模型默认不许被改');
+});
+
+test('★ t23：二审卡片读到的路由抽取配置：服务端没给 → 回落默认；给了 → 用给的值', () => {
+  const fallback = formatCriticCard({ enabled: true, provider: 'deepseek-account', model: 'deepseek-flash', rounds: 10 });
+  assert.deepEqual(
+    fallback.routeExtract,
+    { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
+    '★ 服务端没给 → 回落默认（别让人以为没配）',
+  );
+  const given = formatCriticCard({
+    enabled: true,
+    provider: 'deepseek-account',
+    model: 'deepseek-flash',
+    rounds: 10,
+    routeExtract: { provider: 'ollama', model: 'qwen3:8b' },
+  });
+  assert.deepEqual(given.routeExtract, { provider: 'ollama', model: 'qwen3:8b' }, '★ 配了就用配的');
+  assert.deepEqual(
+    formatCriticCard(null).routeExtract,
+    { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
+    '★ 读不到二审状态 → 也给默认（不空白、不崩）',
+  );
+});
+
+test('★ t23：路由抽取的来源按「在不在 DSH 清单里」推导（不另存一份真相）', () => {
+  const options = modelOptionsOf({
+    providers: [{ id: 'siliconflow', models: [{ id: 'Qwen/Qwen3-8B', name: 'Qwen3-8B' }] }],
+  });
+  assert.equal(routeExtractSourceOf({ provider: 'siliconflow', model: 'Qwen/Qwen3-8B' }, options), 'dsh-builtin');
+  assert.equal(routeExtractSourceOf({ provider: 'ollama', model: 'qwen3:8b' }, options), 'local-model');
+  assert.equal(
+    routeExtractSourceOf({ provider: 'ollama', model: 'qwen3:8b' }, []),
+    'dsh-builtin',
+    '★ 清单读不到 → 一律按 DSH 已配置模型（下拉是禁用的，猜「本地模型」只会让人以为模型没了）',
+  );
+});
+
+test('★ t23：面板「路由抽取模型」设置项：来源二选一 + 服务商/模型（选项来自清单，不硬编码）', () => {
+  const options = modelOptionsOf({
+    providers: [{ id: 'siliconflow', models: [{ id: 'Qwen/Qwen3-8B', name: 'Qwen3-8B' }] }],
+  });
+  const states = [
+    {
+      contract: CONTRACT,
+      revision: 2,
+      entries: ENTRIES,
+      critic: {
+        enabled: true,
+        provider: 'deepseek-account',
+        model: 'deepseek-flash',
+        reasoningEffort: '',
+        fallback: { provider: '', model: '', reasoningEffort: '' },
+        rounds: 10,
+        routeExtract: { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
+      },
+    },
+    null, 'all', true, null, '', { loaded: true, options, unavailable: false, notice: '' }, 0,
+  ];
+  let index = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states[index++], () => {}],
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+  assert.ok(collect(tree, 'route-extract-row')[0], '★ 二审设置旁边要有「路由抽取模型」这一行');
+  const source = collect(tree, 'route-extract-source')[0];
+  assert.ok(source, '★ 要有「来源」下拉');
+  assert.deepEqual(
+    source.children.map((child) => child.props.value),
+    ['dsh-builtin', 'local-model'],
+    '★ 来源就两种：DSH 已配置模型 / 本地模型',
+  );
+  assert.deepEqual(
+    ROUTE_EXTRACT_SOURCES.map((one) => one.label),
+    ['DSH 已配置模型', '本地模型'],
+    '★ 两个来源的中文名要说清',
+  );
+  const provider = collect(tree, 'route-extract-provider')[0];
+  const model = collect(tree, 'route-extract-model')[0];
+  assert.ok(provider, '★ 要有服务商下拉');
+  assert.ok(model, '★ 要有模型下拉');
+  assert.equal(provider.type, 'select');
+  assert.equal(provider.props.value, 'siliconflow');
+  assert.deepEqual(
+    provider.children.map((child) => child.props.value),
+    ['siliconflow'],
+    '★ 选项来自清单，不硬编码',
+  );
+  assert.equal(model.props.value, 'Qwen/Qwen3-8B');
+  assert.deepEqual(model.children.map((child) => child.props.value), ['Qwen/Qwen3-8B']);
+});
+
+test('★ t23：来源选「本地模型」→ 服务商/模型变成手填（清单里没有的本地权重）', () => {
+  const options = modelOptionsOf({
+    providers: [{ id: 'siliconflow', models: [{ id: 'Qwen/Qwen3-8B', name: 'Qwen3-8B' }] }],
+  });
+  const states = [
+    {
+      contract: CONTRACT,
+      revision: 2,
+      entries: ENTRIES,
+      critic: {
+        enabled: true,
+        provider: 'deepseek-account',
+        model: 'deepseek-flash',
+        reasoningEffort: '',
+        fallback: { provider: '', model: '', reasoningEffort: '' },
+        rounds: 10,
+        routeExtract: { provider: 'ollama', model: 'qwen3:8b' },
+      },
+    },
+    null, 'all', true, null, '', { loaded: true, options, unavailable: false, notice: '' }, 0,
+  ];
+  let index = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states[index++], () => {}],
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, role, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (node.props?.['data-role'] === role) out.push(node);
+    for (const child of node.children ?? []) collect(child, role, out);
+    return out;
+  };
+  assert.equal(collect(tree, 'route-extract-source')[0].props.value, 'local-model', '★ 清单里没有 → 本地模型');
+  const provider = collect(tree, 'route-extract-provider')[0];
+  const model = collect(tree, 'route-extract-model')[0];
+  assert.equal(provider.type, 'input', '★ 本地模型 → 服务商手填');
+  assert.equal(provider.props.value, 'ollama');
+  assert.equal(model.type, 'input', '★ 本地模型 → 模型手填');
+  assert.equal(model.props.value, 'qwen3:8b');
+});
+
+test('★ t23：保存时把「路由抽取模型」写进请求体的独立字段（不覆盖二审那组）', () => {
+  const body = JSON.parse(buildCriticConfigRequestInit({
+    provider: 'deepseek-account',
+    model: 'deepseek-flash',
+    reasoningEffort: '',
+    fallback: { provider: '', model: '', reasoningEffort: '' },
+    rounds: 10,
+    routeExtract: { provider: 'siliconflow', model: 'Qwen/Qwen3-8B', source: 'dsh-builtin' },
+  }).body);
+  assert.deepEqual(
+    Object.keys(body.routeExtract).sort(),
+    ['model', 'provider'],
+    '★ 只发服务商与模型（服务端白名单外的字段一律拒绝）',
+  );
+  assert.deepEqual(body.routeExtract, { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' });
+  assert.equal(body.provider, 'deepseek-account', '★ 二审那组一个字节都不许被路由抽取那组覆盖');
+  assert.equal(body.model, 'deepseek-flash');
+  assert.equal(body.rounds, 10);
+  // 没给这一路 → 请求体里**不带**这个键（老调用不受影响）。
+  const legacy = JSON.parse(buildCriticConfigRequestInit('deepseek-flash', 10).body);
+  assert.equal('routeExtract' in legacy, false, '★ 老调用不许多出一个键');
+});
+test('★★ t30 面板：全部里程碑 / 阶段已完成时，要告诉用户怎么重开、怎么新增一条', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+    assert.match(source, /'data-role': 'acceptance-reopen-hint'/, '★ 面板要有「重开提示」这一行');
+    assert.match(source, /取消勾选/, '★ 要说清怎么重开（取消勾选 → 回到「没做完」）');
+    assert.match(source, /新增一条里程碑/, '★ 另一个出口也要写清（新增一条里程碑）');
+    const hintAt = source.indexOf("'data-role': 'acceptance-reopen-hint'");
+    const doneAt = source.indexOf("'data-role': 'acceptance-done'");
+    assert.ok(hintAt > 0 && doneAt > 0 && hintAt > doneAt, '★ 提示挨着「可以结案了」那一行（只在全部做完时出现）');
 });

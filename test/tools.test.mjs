@@ -2817,3 +2817,46 @@ test('★ 修订期预检：里程碑写成实现细节 → 提醒照给，修�
   assert.equal(amended.wordingHints?.length, 1, '★ 修订也要给措辞提醒');
   assert.match(String(amended.message), /ACK_GATE_ENABLED=false/u, '★ message 里也要说');
 });
+
+// ── ★ t30：goal_route 的两个新动作（reopen / add）+ 面板的重开提示 ──────────────
+
+test('★★ t30 goal_route：reopen / add 缺参数当场被拒；还没做完的那条不许重开', async () => {
+    const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
+    const defs = roundToolsNS.buildGoalToolDefinitions({
+        ledger,
+        routeState: {
+            pending: () => ({
+                quote: '跑通测试',
+                hint: '那条又坏了',
+                near: '跑通测试',
+                conf: 0.9,
+                userText: '跑通测试',
+            }),
+            settled: () => null,
+            resolve: () => {},
+        },
+    });
+    const tool = defs.find((one) => one.name === 'goal_route');
+    assert.ok(tool, '★ 必须有 goal_route');
+    const exec = { agent: { session: { id: 's-t30' } } };
+    // ① reopen 缺 reopenText → 当场拒（不许「重开第 0 条」这种含糊调用）。
+    const missing = await tool.execute({ action: 'reopen' }, exec);
+    assert.notEqual(missing?.ok, true, '★ reopen 缺 reopenText → 必须拒');
+    assert.match(String(missing?.message ?? ''), /reopenText/, '★ 要说清缺什么');
+    // ② add 缺 addText → 当场拒。
+    const missingAdd = await tool.execute({ action: 'add' }, exec);
+    assert.notEqual(missingAdd?.ok, true, '★ add 缺 addText → 必须拒');
+    assert.match(String(missingAdd?.message ?? ''), /addText/, '★ 要说清缺什么');
+    // ③ 重开一条**还没做完**的 → 拒（那条没做完，重开它没有意义）。
+    await ledger.append({
+        goalId: 's-t30',
+        revision: 1,
+        at: Date.now(),
+        kind: 'declare',
+        to: { objective: '目标', allow: [], deny: [], acceptance: ['跑通测试'] },
+    });
+    const notDone = await tool.execute({ action: 'reopen', reopenText: '第 1 条', reason: '想重开' }, exec);
+    assert.notEqual(notDone?.ok, true, '★ 那条还没做完 → 不许重开');
+    assert.match(String(notDone?.message ?? ''), /还没做完/, '★ 要说清为什么不行');
+});
+

@@ -1,4 +1,4 @@
-/* source-sha256: 92a1a9d3e34fa04a */
+/* source-sha256: ef27f010ac1cda8f */
 /* dsh-goal-guard 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-guard',
@@ -542,7 +542,7 @@ window.__ModuleLoader__.load({
                 { label: '修订号', value: hasContract ? String(revision) : '—' },
                 { label: '允许', value: '', items: allow },
                 { label: '禁止', value: '', items: deny },
-                { label: '验收', value: '', items: acceptance },
+                { label: '里程碑 / 阶段', value: '', items: acceptance },
             ],
         };
     }
@@ -885,7 +885,7 @@ window.__ModuleLoader__.load({
         if (safeText(from.objective) !== safeText(to.objective)) {
             parts.push(`目标改成了：${safeText(to.objective) || '(空)'}`);
         }
-        const labels = { allow: '允许动的范围', deny: '不许动的范围', acceptance: '验收条件' };
+        const labels = { allow: '允许动的范围', deny: '不许动的范围', acceptance: '里程碑 / 阶段' };
         for (const field of ['allow', 'deny', 'acceptance']) {
             const before = Array.isArray(from[field]) ? from[field].map((item) => safeText(item)) : [];
             const after = Array.isArray(to[field]) ? to[field].map((item) => safeText(item)) : [];
@@ -2339,21 +2339,81 @@ window.__ModuleLoader__.load({
      *
      * ★ 请求体字段：`provider` / `model` / `reasoningEffort` / `fallback` / `rounds`
      *   —— 服务端严查，**白名单外**的字段一律拒绝。
+     * ★★ t23：还有 `routeExtract`（路由抽取那一路，**独立**于二审那组）。
+     *   **只在调用方给了它的时候才带上**（没给就不发这个键）——
+     *   否则老调用（旧签名 / 只改二审那组）的请求体会多出一个键。
      *
      * @param {object|string} config 配置对象（或旧的模型名字符串）。
      * @param {number} [rounds] 复核轮数（只在传旧签名时用）。
      * @returns {{method: string, headers: Record<string, string>, body: string}}
      */
+    /**
+     * 二审「复核轮数」的默认兜底值（前端拿不到轮数时用它）。
+     *
+     * ★ 与服务端 `src/critic.js` 的 `CRITIC_DEFAULT_ROUNDS` 是同一个值（面板是**独立打包**的
+     *   单文件、没有 import —— 只能各留一份；`test/panel.test.mjs` 有双实现一致性用例钉住它）。
+     */
+    const CRITIC_CONFIG_DEFAULT_ROUNDS = 10;
+
+    /**
+     * 二审设置保存失败时**服务端会回的错误码** → 中文说法。
+     *
+     * ★★ t28（用户报障：「二审模型我想修改来着，点了保存提示服务的拒绝了」）：
+     *   服务端明明回了 `invalid-rounds` / `unexpected-fields` / `write-failed` 这些**能定位的码**，
+     *   面板却一律显示同一句「服务端拒绝了」→ 用户没法判断是自己填错还是服务端坏了。
+     *   ★ 复用欠账那套中文映射（`DEBT_ERROR_TEXT`）+ 补上二审专属的码。
+     */
+    const CRITIC_CONFIG_ERROR_TEXT = Object.freeze({
+        ...DEBT_ERROR_TEXT,
+        'invalid-rounds': '复核轮数不对（要 1 以上的整数）',
+        'invalid-model': '模型名不合法',
+        'invalid-enabled': '开关的值不对',
+        'missing-fields': '请求少了必填字段（模型名或复核轮数）',
+        'invalid-params': '参数不合法（模型名或复核轮数不对）',
+        'critic-config-rejected': '服务端不认这次修改',
+        'critic-config-unavailable': '服务端现在写不了二审设置',
+    });
+
+    /**
+     * 把服务端返回的错误码变成**给用户看的一句话**（纯函数，好单测）。
+     *
+     * @param {string} code 服务端返回的 `error` / `code`（空串 = 没拿到）。
+     * @returns {string} 一句话（**带错误码** —— 报障时能直接定位）。
+     */
+    function criticSaveErrorText(code) {
+        const key = typeof code === 'string' ? code.trim() : '';
+        if (key === '') return '保存失败（服务端拒绝了，但没说是为什么）';
+        const text = CRITIC_CONFIG_ERROR_TEXT[key];
+        if (text === undefined) return `保存失败：${key}（服务端拒收了，原因不明）`;
+        return `保存失败：${text}（${key}）`;
+    }
+
     function buildCriticConfigRequestInit(config, rounds) {
         const source = config && typeof config === 'object' && !Array.isArray(config)
             ? config
             : { model: config, rounds };
         const text = (value) => (typeof value === 'string' ? value.trim() : '');
+        // ★★ t28（用户报障「点了保存提示服务的拒绝了」的**真因之一**）：
+        //   原来写 `rounds: Number(source.rounds ?? rounds)` —— 两边都取不到时 = **NaN**，
+        //   而 `JSON.stringify({rounds: NaN})` 会变成 **`{"rounds":null}`** →
+        //   服务端 `parseCriticConfigRequestBody` 判 `invalid-rounds` **400 拒收**。
+        //   ★ 现在**永远发一个合法的正整数**（取不到就用默认值）→ 不再发 null / NaN / 0。
+        const roundsRaw = Number(source.rounds ?? rounds);
+        const roundsValue = Number.isFinite(roundsRaw) && Math.floor(roundsRaw) === roundsRaw && roundsRaw > 0
+            ? roundsRaw
+            : CRITIC_CONFIG_DEFAULT_ROUNDS;
         const fallback = source.fallback && typeof source.fallback === 'object' && !Array.isArray(source.fallback)
             ? {
                 provider: text(source.fallback.provider),
                 model: text(source.fallback.model),
                 reasoningEffort: text(source.fallback.reasoningEffort),
+            }
+            : null;
+        // ★★ t23：路由抽取那一路（服务商 / 模型两件套）。
+        const routeExtract = source.routeExtract && typeof source.routeExtract === 'object' && !Array.isArray(source.routeExtract)
+            ? {
+                provider: text(source.routeExtract.provider),
+                model: text(source.routeExtract.model),
             }
             : null;
         return {
@@ -2364,9 +2424,57 @@ window.__ModuleLoader__.load({
                 model: text(source.model),
                 reasoningEffort: text(source.reasoningEffort),
                 ...(fallback === null ? {} : { fallback }),
-                rounds: Number(source.rounds ?? rounds),
+                rounds: roundsValue,
+                ...(routeExtract === null ? {} : { routeExtract }),
             }),
         };
+    }
+
+    /**
+     * 路由抽取（目标卡抽取）的**默认**服务商 / 模型。
+     *
+     * ★ 与服务端 `src/goal-card.js` 的 `CARD_DEFAULT_PROVIDER` / `CARD_DEFAULT_MODEL`
+     *   是同一份真相（面板是**独立打包**的单文件，没有 import —— 只能各留一份；
+     *   改一处就要改另一处，`test/panel.test.mjs` 里有双实现一致性用例钉住它）。
+     * ★ 默认值：**DSH 已配置的硅基流动免费模型** `siliconflow` / `Qwen/Qwen3-8B`
+     *   （实测 83% 准确 / 827ms，见 README「模型选型」一节）。
+     */
+    const ROUTE_EXTRACT_DEFAULT_PROVIDER = 'siliconflow';
+    const ROUTE_EXTRACT_DEFAULT_MODEL = 'Qwen/Qwen3-8B';
+
+    /**
+     * 路由抽取模型的**两个来源**（面板下拉）。
+     *
+     * ★ 契约第 10 条 m2：模型后端定稿为两种 —— `dsh-builtin`（含 siliconflow 免费模型）/
+     *   `local-model`（本地权重，数据不出机器）。
+     *   · `dsh-builtin` → 从 **DSH 的模型清单**里选（选项来自清单，**不硬编码**）；
+     *   · `local-model` → 清单里没有的本地权重 → **手填**服务商与模型名。
+     */
+    const ROUTE_EXTRACT_SOURCES = Object.freeze([
+        { id: 'dsh-builtin', label: 'DSH 已配置模型' },
+        { id: 'local-model', label: '本地模型' },
+    ]);
+
+    /**
+     * 路由抽取那一路的**来源**（纯函数，好单测）。
+     *
+     * ★ 口径：**不另存一份真相** —— 按当前选中的 provider+model 推：
+     *   在 DSH 的模型清单里 → `dsh-builtin`；不在 → `local-model`。
+     * ★ 清单读不到（空清单）→ 一律按 `dsh-builtin`（那时下拉是禁用的，
+     *   猜「本地模型」只会让用户以为自己的模型不见了）。
+     *
+     * @param {{provider?: string, model?: string}} route 当前选中的服务商与模型。
+     * @param {Array<object>} options modelOptionsOf 的结果。
+     * @returns {string} 'dsh-builtin' | 'local-model'
+     */
+    function routeExtractSourceOf(route, options) {
+        const list = Array.isArray(options) ? options : [];
+        const provider = typeof route?.provider === 'string' ? route.provider.trim() : '';
+        const model = typeof route?.model === 'string' ? route.model.trim() : '';
+        if (list.length === 0) return 'dsh-builtin';
+        if (provider === '' || model === '') return 'dsh-builtin';
+        const found = list.find((option) => option.provider === provider && option.model === model);
+        return found === undefined ? 'local-model' : 'dsh-builtin';
     }
 
     /**
@@ -2376,7 +2484,7 @@ window.__ModuleLoader__.load({
      *   卡片显示「未启用 / 读不到」—— **不空白、不崩**（用户外部输入第 5 条）。
      *
      * @param {any} critic 状态路由给的已解析二审状态。
-     * @returns {{available: boolean, enabled: boolean, provider: string, model: string, reasoningEffort: string, fallback: {provider: string, model: string, reasoningEffort: string}, rounds: number, statusText: string}}
+     * @returns {{available: boolean, enabled: boolean, provider: string, model: string, reasoningEffort: string, fallback: {provider: string, model: string, reasoningEffort: string}, rounds: number, routeExtract: {provider: string, model: string}, statusText: string}}
      */
     function formatCriticCard(critic) {
         const source = isPlainObject(critic) ? critic : null;
@@ -2389,6 +2497,11 @@ window.__ModuleLoader__.load({
                 reasoningEffort: '',
                 fallback: { provider: '', model: '', reasoningEffort: '' },
                 rounds: 0,
+                // ★★ t23：路由抽取那一路**独立**（读不到时也给出默认，别让人以为没配）。
+                routeExtract: {
+                    provider: ROUTE_EXTRACT_DEFAULT_PROVIDER,
+                    model: ROUTE_EXTRACT_DEFAULT_MODEL,
+                },
                 statusText: '未启用 / 读不到',
             };
         }
@@ -2399,6 +2512,10 @@ window.__ModuleLoader__.load({
         const rounds = Number(source.rounds);
         const whole = Number.isFinite(rounds) && rounds > 0 ? Math.floor(rounds) : 0;
         const fallbackSource = isPlainObject(source.fallback) ? source.fallback : {};
+        // ★★ t23：路由抽取（目标卡抽取）那一路 —— **独立于**二审那组。
+        const routeSource = isPlainObject(source.routeExtract) ? source.routeExtract : {};
+        const routeProvider = typeof routeSource.provider === 'string' ? routeSource.provider.trim() : '';
+        const routeModel = typeof routeSource.model === 'string' ? routeSource.model.trim() : '';
         return {
             available: true,
             enabled,
@@ -2413,6 +2530,11 @@ window.__ModuleLoader__.load({
                     : '',
             },
             rounds: whole > 0 ? whole : 10,
+            // 服务端没给（老配置 / 没配过）→ 回落**默认**（siliconflow / Qwen3-8B）。
+            routeExtract: {
+                provider: routeProvider !== '' ? routeProvider : ROUTE_EXTRACT_DEFAULT_PROVIDER,
+                model: routeModel !== '' ? routeModel : ROUTE_EXTRACT_DEFAULT_MODEL,
+            },
             statusText: enabled ? '开启' : '关闭',
         };
     }
@@ -5858,6 +5980,20 @@ window.__ModuleLoader__.load({
             lineHeight: '18px',
         };
 
+        /** 文本输入框的统一样式（与下拉框同一套配色）。 */
+        const criticInputStyle = {
+            flex: '1 1 auto',
+            minWidth: '0',
+            padding: '3px 8px',
+            borderRadius: 'var(--dsw-radius-md)',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-primary)',
+            fontFamily: 'inherit',
+            fontSize: '12px',
+            lineHeight: '18px',
+        };
+
         /**
          * 二审设置**卡片**（页签**顶部**常驻、**默认展开**）。
          *
@@ -5876,14 +6012,45 @@ window.__ModuleLoader__.load({
          * @param {Function} onRounds 改轮数。
          * @param {Function} onSave 点「保存」。
          * @param {object} catalog 模型清单状态（{options, unavailable, notice}）。
+         * @param {Function} onRouteExtract 改「路由抽取模型」那一路（来源 / 服务商 / 模型）。
          * @returns {any} React 元素。
          */
-        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onEnabled, onSave, catalog) => {
+        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onEnabled, onSave, catalog, onRouteExtract) => {
             const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
             // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
             const criticDisabled = !critic.available || catalog.unavailable === true;
             const primaryChoices = routeChoices({ provider: input.provider, model: input.model }, catalogOptions);
             const fallbackChoices = routeChoices({ provider: input.fallback.provider, model: input.fallback.model }, catalogOptions);
+            // ★★ t23：路由抽取（目标卡抽取）那一路 —— **独立**于二审那组。
+            //   来源由「当前选中的 provider+model 在不在清单里」推导（不另存一份真相）。
+            const routeExtract = {
+                provider: typeof input.routeExtract?.provider === 'string' ? input.routeExtract.provider : '',
+                model: typeof input.routeExtract?.model === 'string' ? input.routeExtract.model : '',
+                source: typeof input.routeExtract?.source === 'string' ? input.routeExtract.source : '',
+            };
+            const routeExtractSource = routeExtract.source !== ''
+                ? routeExtract.source
+                : routeExtractSourceOf(routeExtract, catalogOptions);
+            const routeExtractLocal = routeExtractSource === 'local-model';
+            const routeExtractChoices = routeChoices(routeExtract, catalogOptions);
+            // ★★ 当前选中的服务商 / 模型**一定**在选项里 ——
+            //   清单里没有它时，下拉会**显示第一项**，用户一保存就把模型悄悄换掉了
+            //   （静默改配置是最坏的一种 bug）。
+            const routeProviderIds = routeExtractChoices.providerIds.includes(routeExtract.provider)
+                ? routeExtractChoices.providerIds
+                : (routeExtract.provider === ''
+                    ? routeExtractChoices.providerIds
+                    : [routeExtract.provider, ...routeExtractChoices.providerIds]);
+            const routeModelIds = routeExtractChoices.modelIds.includes(routeExtract.model)
+                ? routeExtractChoices.modelIds
+                : (routeExtract.model === ''
+                    ? routeExtractChoices.modelIds
+                    : [routeExtract.model, ...routeExtractChoices.modelIds]);
+            // ★ 换服务商 → 模型跟着换成这个服务商的第一个（清单里没这个服务商就不换）。
+            const pickRouteExtractProvider = (provider) => {
+                const first = catalogOptions.find((option) => option.provider === provider);
+                return { provider, model: first ? first.model : routeExtract.model };
+            };
             // ★ 换服务商 → 模型跟着换成这个服务商的第一个；旧强度夹回合法值。
             const pickProvider = (route, provider) => {
                 const first = catalogOptions.find((option) => option.provider === provider);
@@ -6050,6 +6217,63 @@ window.__ModuleLoader__.load({
                                     h('option', { key: '__default', value: '' }, '默认'),
                                     ...fallbackChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))
                                 : null)),
+                    // ── 路由抽取模型：目标卡抽取那一路（**独立于**二审那组） ────────────
+                    //   来源二选一：DSH 已配置模型（从**清单**里选）/ 本地模型（清单里没有 → 手填）。
+                    //   ★ 选项**来自清单**（routeChoices + catalogOptions），**绝不硬编码**。
+                    h('div', {
+                        'data-role': 'route-extract-row',
+                        style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
+                    },
+                        h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '路由抽取模型'),
+                        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0', flexWrap: 'wrap' } },
+                            h('select', {
+                                'data-role': 'route-extract-source',
+                                className: 'gb-focus',
+                                value: routeExtractSource,
+                                disabled: criticDisabled,
+                                onChange: (event) => onRouteExtract({ source: event.target.value }),
+                                style: criticSelectStyle,
+                            },
+                                ...ROUTE_EXTRACT_SOURCES.map((source) => h('option', { key: source.id, value: source.id }, source.label))),
+                            // 「DSH 已配置模型」→ 下拉（选项来自清单）；「本地模型」→ 手填。
+                            routeExtractLocal
+                                ? h('input', {
+                                    'data-role': 'route-extract-provider',
+                                    className: 'gb-focus',
+                                    value: routeExtract.provider,
+                                    disabled: criticDisabled,
+                                    onChange: (event) => onRouteExtract({ provider: event.target.value }),
+                                    style: criticInputStyle,
+                                })
+                                : h('select', {
+                                    'data-role': 'route-extract-provider',
+                                    className: 'gb-focus',
+                                    value: routeExtract.provider,
+                                    disabled: criticDisabled,
+                                    onChange: (event) => onRouteExtract(pickRouteExtractProvider(event.target.value)),
+                                    style: criticSelectStyle,
+                                },
+                                    ...routeProviderIds.map((id) => h('option', { key: id, value: id }, id))),
+                            routeExtractLocal
+                                ? h('input', {
+                                    'data-role': 'route-extract-model',
+                                    className: 'gb-focus',
+                                    value: routeExtract.model,
+                                    disabled: criticDisabled,
+                                    onChange: (event) => onRouteExtract({ model: event.target.value }),
+                                    style: criticInputStyle,
+                                })
+                                : h('select', {
+                                    'data-role': 'route-extract-model',
+                                    className: 'gb-focus',
+                                    value: routeExtract.model,
+                                    disabled: criticDisabled,
+                                    onChange: (event) => onRouteExtract({ model: event.target.value }),
+                                    style: criticSelectStyle,
+                                },
+                                    ...routeModelIds.map((id) => h('option', { key: id, value: id }, id)))),
+                        h('div', { style: noteStyle },
+                            '目标卡抽取用的模型：默认 DSH 已配置的硅基流动免费模型 siliconflow / Qwen3-8B；跟二审那组互不影响。')),
                     h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
                         h('span', { style: fieldLabelStyle }, '轮数'),
                         h('input', {
@@ -6250,6 +6474,27 @@ window.__ModuleLoader__.load({
             // ★ 量宽度的 ref（假 React 没有 useRef → 退化成「不量」。
             const tableRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null };
             /**
+             * 从「保存二审设置」的响应里读出**服务端存好的那组值**（读不到就 null）。
+             *
+             * ★★ t32（用户报障：「我点了保存就返回之前的模型了，而不是我选的模型」）：
+             *   服务端其实已经存对了（写盘 + 回读都对），坏的是**面板显示** ——
+             *   保存成功后原来只 `setCriticDraft(null)`，草稿一清空就回落到**保存前**的 state，
+             *   于是面板显示旧值。现在把服务端回的这组值**写回本地 state** ✓。
+             *
+             * @param {any} response fetch 的响应（要有 json()）。
+             * @returns {Promise<object|null>} 服务端存好的二审配置（读不到 → null）。
+             */
+            const readSavedCritic = async (response) => {
+                if (!response || typeof response.json !== 'function') return null;
+                try {
+                    const body = await response.json();
+                    if (!isPlainObject(body) || !isPlainObject(body.critic)) return null;
+                    return body.critic;
+                } catch {
+                    return null;
+                }
+            };
+            /**
              * 保存二审设置（模型名 / 轮数）——写路由与服务端同一套口径。
              *
              * @param {string} model 模型名。
@@ -6263,10 +6508,36 @@ window.__ModuleLoader__.load({
                         buildCriticConfigRequestInit(config),
                     );
                     if (!response || response.ok !== true) {
-                        setCriticSave('保存失败（服务端拒绝了）');
+                        // ★★ t28：把服务端回的**错误码**读出来（别再一律显示「服务端拒绝了」）。
+                        //   读不到码（响应不是 JSON / 没带 error）→ 退回笼统说法，但**不装懂**。
+                        let code = '';
+                        try {
+                            const body = await response.json();
+                            code = String(body?.error ?? body?.code ?? '').trim();
+                        } catch {
+                            code = '';
+                        }
+                        setCriticSave(criticSaveErrorText(code));
                         return;
                     }
                     setCriticSave('已保存');
+                    // ★★ t32：保存成功后**把服务端存好的值写回本地 state**（失败路径不走这里 ✓）。
+                    //   原来只清草稿 → 面板回落到**保存前**的旧值（用户看到「选了 A 又变回 B」）。
+                    const saved = await readSavedCritic(response);
+                    if (saved !== null) {
+                        setState((prev) => (prev && typeof prev === 'object'
+                            ? {
+                                ...prev,
+                                critic: {
+                                    ...(isPlainObject(prev.critic) ? prev.critic : {}),
+                                    ...saved,
+                                },
+                            }
+                            : (prev ?? {})));
+                    } else {
+                        // ★ 响应里没带新值（老服务端 / 形状变了）→ 老实重新拉一次 state（面板已有这条路径）。
+                        await reloadState();
+                    }
                     setCriticDraft(null);
                 } catch (error) {
                     setCriticSave(`保存失败：${safeText(error?.message ?? error)}`);
@@ -6503,6 +6774,16 @@ window.__ModuleLoader__.load({
                     reasoningEffort: critic.reasoningEffort,
                     fallback: { ...critic.fallback },
                     rounds: critic.rounds,
+                    // ★★ t23：路由抽取（目标卡抽取）那一路 —— **独立**的一组。
+                    routeExtract: { ...critic.routeExtract },
+                };
+                // ★★ t23：改「路由抽取模型」那一路（来源 / 服务商 / 模型）。
+                //   ★ 只动 routeExtract 这一组，**不碰**二审那组（两组互不影响）。
+                const updateRouteExtract = (patch) => {
+                    setCriticDraft({
+                        ...criticInput,
+                        routeExtract: { ...criticInput.routeExtract, ...patch },
+                    });
                 };
                 // ★ 二审输入框的三个动作（改路线 / 改轮数 / 保存）。
                 const updateCriticRoute = (patch) => {
@@ -6694,7 +6975,7 @@ window.__ModuleLoader__.load({
                                 + '这个目标'
                                 + (safeText(goalChangePending.objective) !== ''
                                     ? `（${safeText(goalChangePending.objective)}）`
-                                    : '（只改允许范围或验收条件，目标那句话没变）')
+                                    : '（只改允许范围或里程碑 / 阶段，目标那句话没变）')
                                 + '。'),
                             h('button', {
                                 'data-role': 'goal-change-allow',
@@ -6728,7 +7009,7 @@ window.__ModuleLoader__.load({
                             style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: '0' },
                         },
                             h('span', { style: fieldLabelStyle }, row.label),
-                            row.label === '验收' && Array.isArray(row.items) && row.items.length > 0
+                            row.label === '里程碑 / 阶段' && Array.isArray(row.items) && row.items.length > 0
                                 // ★ 验收条件：**可勾选**（勾上 → 删除线 + 变灰），带进度与结案提示。
                                 ? h('div', {
                                     'data-role': 'acceptance-list',
@@ -6736,8 +7017,13 @@ window.__ModuleLoader__.load({
                                 },
                                     acceptanceEntries.map((entry, index) => {
                                         const found = acceptanceChecks.get(index);
-                                        const checked = found?.checked === true;
                                         const milestones = Array.isArray(entry?.milestones) ? entry.milestones : [];
+                                        // ★★ 2026-11-12（用户反馈：「汇总说全完、框却空着」）：
+                                        //   父项的勾选态与**进度汇总用同一口径**（isAcceptanceDone：
+                                        //   整条勾了 **或** 里程碑全做完）→ 子项全勾时父项也显示勾上。
+                                        //   ★ 只改**显示层**：账本里**不伪造**任何记录
+                                        //     （点父项时写回的仍是父项自己的那条 accept 记录）。
+                                        const checked = isAcceptanceDone(index);
                                         return h('div', {
                                             key: `acc-${index}`,
                                             'data-role': 'acceptance-item',
@@ -6751,8 +7037,12 @@ window.__ModuleLoader__.load({
                                                 type: 'checkbox',
                                                 checked,
                                                 'data-role': 'acceptance-check',
-                                                'aria-label': `验收条件：${entry.title}`,
-                                                onChange: () => { void toggleAcceptance(index, entry.title, !checked); },
+                                                // ★ 称呼（用户原话：「父项在 ui 界面要叫『里程碑/阶段』，
+                                                //   子项叫验收点没问题」）：父项 = 里程碑 / 阶段，子项 = 验收点。
+                                                'aria-label': `里程碑 / 阶段：${entry.title}`,
+                                                // ★ 写回时按**父项自己那条记录**翻转（不按显示态翻转）：
+                                                //   否则「只是里程碑全做完」时点一下会写出反直觉的取消记录。
+                                                onChange: () => { void toggleAcceptance(index, entry.title, found?.checked !== true); },
                                             }),
                                             h('span', {
                                                 'data-role': 'acceptance-item-text',
@@ -6783,7 +7073,8 @@ window.__ModuleLoader__.load({
                                                             type: 'checkbox',
                                                             checked: mChecked,
                                                             'data-role': 'acceptance-milestone-check',
-                                                            'aria-label': `里程碑：${one.title}`,
+                                                            // ★ 称呼（2026-11-12）：子项叫「验收点」。
+                                                            'aria-label': `验收点：${one.title}`,
                                                             onChange: () => { void toggleAcceptance(index, entry.title, !mChecked, one.id); },
                                                         }),
                                                         h('span', {
@@ -6800,11 +7091,21 @@ window.__ModuleLoader__.load({
                                         style: { color: 'var(--dsw-alias-label-secondary)' },
                                     }, `已完成 ${acceptanceDone}/${row.items.length}`),
                                     acceptanceDone === row.items.length
-                                        ? h('div', { 'data-role': 'acceptance-done' }, '全部验收条件已完成，可以结案了')
+                                        ? h('div', { 'data-role': 'acceptance-done' }, '全部里程碑 / 阶段已完成，可以结案了')
                                         : h('div', {
                                             'data-role': 'acceptance-pending',
                                             style: { color: 'var(--dsw-alias-label-secondary)' },
-                                        }, `还差 ${row.items.length - acceptanceDone} 条验收条件没勾`),
+                                        }, `还差 ${row.items.length - acceptanceDone} 个里程碑 / 阶段没勾`),
+                                    // ★★ t30：目标做完了又来新工作的**两个出口**，面板这一侧给用户看的大白话：
+                                    //   ① 旧功能又坏了 → 在面板上取消勾选那一条，它就回到「没做完」；
+                                    //   ② 要加新的活儿 → 让模型新增一条里程碑。
+                                    //   ★ 只在「全部做完」时出现（做完才是「要不要重开」的场合）。
+                                    acceptanceDone === row.items.length
+                                        ? h('div', {
+                                            'data-role': 'acceptance-reopen-hint',
+                                            style: { color: 'var(--dsw-alias-label-secondary)' },
+                                        }, '旧功能又坏了？在面板上取消勾选那一条，它就回到「没做完」；要加新的活儿，让模型新增一条里程碑。')
+                                        : null,
                                     safeText(state?.acceptanceError) !== ''
                                         ? h('div', { 'data-role': 'acceptance-error' }, safeText(state?.acceptanceError))
                                         : null)
@@ -7128,6 +7429,8 @@ window.__ModuleLoader__.load({
                                         unavailable: true,
                                         notice: MODEL_CATALOG_EMPTY_NOTICE,
                                     },
+                                // ★★ t23：路由抽取（目标卡抽取）那一路的改动回调。
+                                updateRouteExtract,
                             ),
                             h(StuckCard, { stuck: state?.stuck ?? null }))));
             };

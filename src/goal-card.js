@@ -2,11 +2,14 @@
  * 「自动目标卡」：**模型只做抽取，代码做路由**。
  *
  * ★ 这条分工是整个模块的底线（用户口径）：
- *   - **模型只返回四个字段**：`quote`（用户原话）/ `hint`（这到底是什么意思）/
- *     `near`（它靠近哪一条验收）/ `conf`（置信度 0..1）。
- *     多返回一个字段都不认（`parseCardExtraction` 只取这四个，其余**一律丢掉**）。
+ *   - **模型只返回这几个字段**：`quote`（用户原话）/ `hint`（这到底是什么意思）/
+ *     `attach`（**第一层**：能不能挂到现有目标下）/ `action`（**第二层**：改已有那条
+ *     `amend` 还是新增一条 `add`）/ `near`（**仅 action=amend 时**才有意义：
+ *     它靠近哪一条验收）/ `conf`（置信度 0..1）。
+ *     多返回一个字段都不认（`parseCardExtraction` 只取这些，其余**一律丢掉**）。
+ *     ★ t27：拆的是**两个独立判断**，**不是拆两次调用** —— 仍然**一次**调用全要回来。
  *   - **代码做确定性路由**：模型说了不算，代码按固定规则判它去哪儿
- *     （`routeExtraction`）：命中某条且置信度够 → 挂 note；其余 → 进队列。
+ *     （`routeExtraction`）：attach=yes + amend + near 命中 → 挂 note；其余 → 进队列。
  *   - **objective 永不自动改写**：目标卡里的 objective **只从契约取**
  *     （`buildGoalCard` 里那一行 `contract?.objective`）——
  *     模型没有任何一条路径能把输出写进 contract.objective。
@@ -19,7 +22,8 @@
  *   ★ **其余一律进队列**（队长口径）：quote 是真的，但 near 留空 / near 不命中清单 /
  *     置信度低于门槛 —— 这些**不是错误**，丢掉就等于用户的原话消失了。
  *     所以它们只是**不挂 note**，而是写成 `kind:'queue'`
- *     （`unclear` 说不清 / `unmatched` 没命中 / `low_conf` 置信度低）。
+ *     （`unclear` 说不清 / `unmatched` 没命中 / `low_conf` 置信度低 /
+ *       `new_milestone` 新增一条里程碑）。
  *     ★ 挂不挂得上、把握大不大，只决定它**去哪**，不决定**写不写**。
  *   ★ 「验收条目清单」现在**真的进了模型输入**（`buildCardInput`）——
  *     以前提示词要模型「照抄那条验收的标题」，可清单压根没给 → 模型只能留空，
@@ -33,6 +37,10 @@
  */
 
 /** 组装给模型的输入时的**上限**（约 4KB：再多模型也读不完，还慢）。 */
+// ★★ t19：注入标记名单的**唯一真相**在叶子模块里（它不 import 任何仓内模块）。
+//   本文件**只能** import 这个叶子模块 —— **不能** import rules.js（会成环 → TDZ 崩，详见下面名单的注释）。
+import { INJECTED_MARKERS } from './injected-markers.js';
+
 export const CARD_INPUT_MAX = 4096;
 
 /** **上一版卡片**摘要的长度上限（它只是上下文，不是主角）。 */
@@ -59,21 +67,51 @@ export const CARD_ACCEPTANCE_MAX_ITEMS = 20;
  */
 export const CARD_REJECT_KINDS = Object.freeze(['ungrounded_quote']);
 
-/** 模型**只**允许返回的四个字段（其余字段一律丢掉）。 */
-export const CARD_EXTRACT_FIELDS = Object.freeze(['quote', 'hint', 'near', 'conf']);
+/**
+ * 模型**只**允许返回的字段（其余字段一律丢掉 —— 尤其任何「改目标」的建议）。
+ *
+ * ★★ t27（路由提问原子化）：字段从四个扩成**六个**，但**不是一次问六件事** ——
+ *   拆的是「**两个独立判断**」（用户原话：目标和里程碑要轻微分开，路由得分两层）：
+ *     · `attach` —— **第一层**：这句话**能不能挂到现有目标下**（`yes` / `no`）；
+ *     · `action` —— **第二层**：attach=yes 时，这条话是**改已有的一条里程碑**（`amend`）
+ *                    还是**新增一条里程碑**（`add`）；
+ *     · `near`   —— **仅在 action=amend 时才有意义**（从清单逐字复制一条标题）。
+ *   ★ **llm 调用次数不翻倍**：仍然**一次**调用把这些字段全要回来 ——
+ *     一次约 800ms，翻倍会让每次交互明显变慢；而且两次调用之间模型看不到前一次的结论。
+ *     拆分只体现在「字段独立 + 代码按层裁决」。
+ */
+export const CARD_EXTRACT_FIELDS = Object.freeze(['quote', 'hint', 'attach', 'action', 'near', 'conf']);
+
+/**
+ * **必填**字段（缺一个 → 判失败 → 保留旧卡，不写脏数据）。
+ *
+ * ★ t27 **兼容层**：`attach` / `action` **不在必填里** ——
+ *   旧格式（模型只回 quote/hint/near/conf）照样能解析、照样走原有裁决路径，
+ *   两层判断由 {@link resolveExtractionLayers} 在**裁决时**按旧口径推导。
+ */
+export const CARD_REQUIRED_FIELDS = Object.freeze(['quote', 'hint', 'near', 'conf']);
+
+/** `attach` 的合法取值（模型回别的 → 当「没给」→ 兼容层推导）。 */
+export const CARD_ATTACH_VALUES = Object.freeze(['yes', 'no']);
+
+/** `action` 的合法取值（`''` = 没给；attach=no 时本来就是空串）。 */
+export const CARD_ACTION_VALUES = Object.freeze(['amend', 'add', '']);
 
 /** 置信度低于这个值 → 不信任，路由进队列（不挂 note）。 */
 export const CARD_CONF_MIN = 0.6;
 
 /** 路由标签（写进队列条目的 `source`）。 */
-export const CARD_ROUTE_KINDS = Object.freeze(['detail_tweak', 'unclear', 'low_conf', 'unmatched']);
+export const CARD_ROUTE_KINDS = Object.freeze(['detail_tweak', 'unclear', 'low_conf', 'unmatched', 'new_milestone']);
 
 /** 目标卡自己的字段（objective / doing / done / next —— 全部由代码算，模型碰不到）。 */
 export const CARD_FIELDS = Object.freeze(['objective', 'doing', 'done', 'next']);
 
 /** 卡片默认的路线（provider / model 与二审同一套默认，省得另配一份）。 */
-export const CARD_DEFAULT_PROVIDER = 'deepseek-account';
-export const CARD_DEFAULT_MODEL = 'deepseek-flash';
+// ★★ t23：路由抽取（目标卡抽取）的**默认模型**换成 DSH 已配置的**硅基流动免费模型**
+//   （`siliconflow` / `Qwen/Qwen3-8B`）—— 实测 83% 准确 / 827ms，是这一档里最快最准的
+//   （见 README「模型选型」一节；参数量不是预测指标：8B Qwen3 赢 29B XingChen）。
+export const CARD_DEFAULT_PROVIDER = 'siliconflow';
+export const CARD_DEFAULT_MODEL = 'Qwen/Qwen3-8B';
 export const CARD_DEFAULT_TIMEOUT_MS = 15000;
 export const CARD_DEFAULT_MAX_TOKENS = 300;
 
@@ -92,12 +130,15 @@ export const CARD_DEFAULT_MAX_TOKENS = 300;
  */
 export const CARD_SYSTEM_PROMPT = [
     '你是一个「目标卡抽取器」。你**只做抽取**，不做决定。',
-    '请阅读下面这一轮的材料，只输出一个 JSON 对象，且**只有**这四个字段：',
+    '请阅读下面这一轮的材料，只输出一个 JSON 对象，且**只有**这六个字段（**一次全回**，不要分两次问）：',
     '  quote —— 用户原话里最能代表他意图的一句（**逐字照抄**，不要改写、不要概括；用户这一轮没说过这句话就把 quote 留空）。',
     '  hint  —— 上面那句话到底想表达什么（一句话）。',
-    `  near  —— 它靠近契约里的哪一条验收（**从下面${CARD_ACCEPTANCE_HEADING}里逐字复制那条的标题本身**，一个字都别改；**不要带前面的序号** —— 写「跑通测试」，不要写「1. 跑通测试」；也可以写「第 N 条」）；判断不了就留空字符串。`,
+    '  attach —— **第一层判断**：这句话**能不能挂到现有目标下**？只要它是在说这个目标要做的事、或是对它某一条要求的细化/补充，就填 yes；跟这个目标完全无关（闲聊、问别的、夸一句、说了一件别的事）就填 no。',
+    '  action —— **第二层判断**：attach=yes 时**必填** —— 这句话是**改已有的一条里程碑**（amend）还是**新增一条里程碑**（add）。attach=no 时留空字符串。',
+    `  near  —— **仅在 action=amend 时才有意义**：它靠近契约里的哪一条验收（**从下面${CARD_ACCEPTANCE_HEADING}里逐字复制那条的标题本身**，一个字都别改；**不要带前面的序号** —— 写「跑通测试」，不要写「1. 跑通测试」；也可以写「第 N 条」）；action=add 或 attach=no 时**留空字符串**。`,
     '  conf  —— 0 到 1 之间的数字，表示你对这次抽取的把握。',
     '★ 不许输出别的字段（尤其不许输出 objective / 目标 / 改目标的建议）。',
+    '★ **两个判断按顺序来**：先答 attach（能不能挂到现有目标下），attach=yes 才答 action（改还是加）；attach=no 时 action 留空。',
     '★ 你没有改目标的权限：目标由人决定。',
     '★ 如果给了「上一版目标卡」：**上一版仍然准确就原样返回**那四个字段（不要重新措辞、不要重写一遍）。',
     '★ 不许在这一轮编造新内容 —— 材料里没有的东西就**留空**（quote 留空、near 留空），**不要写「没看到」「无」这类占位词**。',
@@ -251,7 +292,9 @@ export function buildCardInput({
     const listLines = shown.map((title, index) => `${index + 1}. ${title}`);
     const dropped = titles.length - shown.length;
     if (dropped > 0) listLines.push(`…（还有 ${dropped} 条没列出来）`);
-    const listBlock = `${CARD_ACCEPTANCE_HEADING}（near 只能从这里**逐字复制**一条标题，一个字都别改；**每行前面的数字只是序号，复制时不要带上** —— 写「跑通测试」，不要写「1. 跑通测试」；也可以写「第 N 条」；判断不了就把 near 留空）\n${listLines.join('\n')}`;
+    // ★ t27：清单是**第二层**（action=amend）才用的素材 ——
+    //   action=add（新增一条里程碑）时 near 留空；attach=no 时也留空。
+    const listBlock = `${CARD_ACCEPTANCE_HEADING}（near 只在 action=amend（改已有那条）时才用；action=add 或 attach=no 时把 near 留空。near 只能从这里**逐字复制**一条标题，一个字都别改；**每行前面的数字只是序号，复制时不要带上** —— 写「跑通测试」，不要写「1. 跑通测试」；也可以写「第 N 条」；判断不了就把 near 留空）\n${listLines.join('\n')}`;
     // ★ t84 review：把**上一版卡片**也喂进去（模型才知道上一轮说了什么）。
     const previousText = describePreviousCard(previous);
     const previousBlock = previousText === ''
@@ -277,13 +320,15 @@ export function buildCardInput({
 }
 
 /**
- * 解析模型回复里的四字段抽取结果。
+ * 解析模型回复里的抽取结果（**四个必填 + 两个可选**）。
  *
- * ★ **四个字段缺一个就返回 null**（字段缺失 → 失败 → 保留旧卡，不写脏数据）。
+ * ★ 必填四个（quote/hint/near/conf）—— 缺一个就返回 null（字段缺失 → 失败 → 保留旧卡）。
+ * ★ t27：`attach` / `action` **可选**（兼容层）—— 给了就校验，不给**不算失败**：
+ *   旧格式（模型只回四个字段）照样解析得出、照样走原有裁决路径。
  * ★ 模型多返回的字段**一律丢掉**（尤其是任何「改目标」的建议 —— 收到就扔）。
  *
  * @param {string} text 模型原文。
- * @returns {{quote: string, hint: string, near: string, conf: number}|null}
+ * @returns {{quote: string, hint: string, near: string, conf: number, attach?: string, action?: string}|null}
  */
 export function parseCardExtraction(text) {
     if (typeof text !== 'string' || text.trim() === '') return null;
@@ -300,8 +345,8 @@ export function parseCardExtraction(text) {
         return null;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    // ★ 四个字段必须**都在**（near 允许是空串 —— 「说不清」也是一种合法答案）。
-    for (const field of CARD_EXTRACT_FIELDS) {
+    // ★ 必填的四个必须**都在**（near 允许是空串 —— 「说不清」也是一种合法答案）。
+    for (const field of CARD_REQUIRED_FIELDS) {
         if (!Object.prototype.hasOwnProperty.call(parsed, field)) return null;
     }
     if (typeof parsed.quote !== 'string') return null;
@@ -309,12 +354,64 @@ export function parseCardExtraction(text) {
     if (typeof parsed.near !== 'string') return null;
     const conf = Number(parsed.conf);
     if (!Number.isFinite(conf)) return null;
-    return {
+    const base = {
         quote: parsed.quote.trim(),
         hint: parsed.hint.trim(),
         near: parsed.near.trim(),
         conf: Math.min(1, Math.max(0, conf)),
     };
+    // ★ t27：attach / action —— 认不出来的值（模型乱写）一律当「没给」，
+    //   由裁决层按旧口径推导；**绝不**因为它把整条抽取判失败。
+    const attachRaw = String(parsed.attach ?? '').trim().toLowerCase();
+    const actionRaw = String(parsed.action ?? '').trim().toLowerCase();
+    const attach = CARD_ATTACH_VALUES.includes(attachRaw) ? attachRaw : '';
+    const action = CARD_ACTION_VALUES.includes(actionRaw) ? actionRaw : '';
+    // ★ 旧格式（两个字段都没给）→ 返回值形状**一个字都不变**
+    //   （老用例按四个键断言，改形状就是回归）。
+    if (attach === '' && action === '') return base;
+    return { ...base, attach, action };
+}
+
+/**
+ * 两层判断的**归一**（★ 兼容层在这里，不在解析层）。
+ *
+ * ★ t27：把抽取结果里的 `attach` / `action` 归一成
+ *   `{attach: 'yes'|'no', action: 'amend'|'add'|''}`，供 {@link routeExtraction} 按层裁决。
+ *
+ * ★ **兼容层（旧格式）** —— 旧模型只回 quote/hint/near/conf：
+ *   · 有 `near` 且有 `conf` → 视作 `attach=yes, action=amend`（老口径：命中就挂 note）；
+ *   · `near` 空              → 视作 `attach=no`（老口径：说不清 → 进队列）。
+ *   于是**旧格式的裁决结果与改造前逐字一致**（零回归）。
+ *
+ * ★ 另外两条兜底（模型给了半截）：
+ *   · 只给了 `action`（没给 attach）→ attach='yes'（action 只在 attach=yes 时才有意义）；
+ *   · 给了 attach=yes 但没给 action → action='amend'（老口径只可能 amend）。
+ *
+ * @param {any} extraction 抽取结果（parseCardExtraction 的返回值）。
+ * @returns {{attach: string, action: string, near: string, conf: number}}
+ */
+export function resolveExtractionLayers(extraction) {
+    const source = extraction && typeof extraction === 'object' && !Array.isArray(extraction)
+        ? extraction
+        : {};
+    const near = String(source.near ?? '').trim();
+    const conf = Number(source.conf ?? 0);
+    const attachRaw = String(source.attach ?? '').trim().toLowerCase();
+    const actionRaw = String(source.action ?? '').trim().toLowerCase();
+    let attach = CARD_ATTACH_VALUES.includes(attachRaw) ? attachRaw : '';
+    let action = CARD_ACTION_VALUES.includes(actionRaw) ? actionRaw : '';
+    if (attach === '' && action !== '') {
+        // 只给了 action → 它只可能在 attach=yes 时才有意义。
+        attach = 'yes';
+    } else if (attach === '') {
+        // ★ 兼容层：旧格式（有 near 且有 conf → yes/amend；near 空 → no）。
+        attach = (near !== '' && Number.isFinite(conf)) ? 'yes' : 'no';
+    }
+    if (action === '' && attach === 'yes') {
+        // ★ 兼容层：只给了 attach=yes 没给 action → 老口径只可能 amend。
+        action = 'amend';
+    }
+    return { attach, action, near, conf: Number.isFinite(conf) ? conf : 0 };
 }
 
 /**
@@ -349,28 +446,34 @@ export function findNearItem(near, items = []) {
 }
 
 /**
- * 路由：**代码按固定规则**判这条新想法去哪儿。
+ * 路由：**代码按固定规则**判这条新想法去哪儿（★ t27：按**两层**顺序裁决）。
  *
- * ★ 规则（只有这四条，顺序即优先级）：
- *   ① 置信度低于 `CARD_CONF_MIN`            → 进队列（标签 `low_conf`）
- *   ② `near` 为空（模型说不清）              → 进队列（标签 `unclear`）
- *   ③ `near` 命中了某条验收                  → **挂 note**（标签 `detail_tweak`）
- *   ④ `near` 有值但没命中任何一条             → 进队列（标签 `unmatched`）
+ * ★ 两层（用户口径：目标和里程碑轻微分开，路由得分两层）：
+ *   ① **第一层 · attach**：这句话**能不能挂到现有目标下**？
+ *      · `no`  → 进队列（`unclear`：模型说不清 / `unmatched`：说了但没命中）；
+ *   ② **第二层 · action**（attach=yes 时）：
+ *      · `add`  → 进队列（新想法：它是**新增**一条里程碑，不是改已有那条；
+ *                  **objective 一个字都不许改**）；
+ *      · `amend` → 它改的是已有某一条 → **由代码**核对 `near` 命中没有（模型说了不算）：
+ *                  命中 → **挂 note**（`detail_tweak`）；没命中 → 进队列（`unmatched`）。
  *
+ * ★ 置信度门槛**仍在最前**（老口径不变）：低于 `CARD_CONF_MIN` → 进队列（`low_conf`）。
  * ★ **分类 = 去哪，不是写不写**（2026-11-11，repair round 2）：
  *   本函数只负责「这是哪种不确定」，**分类逻辑一个字没改**；
  *   写账本之前的**唯一硬门**是 {@link validateExtraction} 的原话接地
  *   （找不到 → **不写 card、不写 queue**，保留旧卡）。
  *   其余**全部照写**：`detail_tweak` 挂 note；
- *   `unclear`（说不清）/ `unmatched`（near 没命中）/ `low_conf`（置信度低）写进队列 ——
- *   这三类里 quote 都是用户真说过的话，丢掉就等于用户的原话消失了。
+ *   `unclear`（说不清）/ `unmatched`（near 没命中）/ `low_conf`（置信度低）/
+ *   `new_milestone`（新增一条里程碑）写进队列 ——
+ *   这几类里 quote 都是用户真说过的话，丢掉就等于用户的原话消失了。
+ * ★ **旧格式零回归**：`attach` / `action` 缺失时由 {@link resolveExtractionLayers}
+ *   按老口径推导 → 裁决结果与改造前**逐字一致**。
  *
- * @param {{extraction: {near?: string, conf?: number}, items?: any[]}} input
+ * @param {{extraction: {near?: string, conf?: number, attach?: string, action?: string}, items?: any[]}} input
  * @returns {{route: 'note'|'queue', kind: string, near: string, matched: {index: number, title: string}|null, reason: string}}
  */
 export function routeExtraction({ extraction, items = [] } = {}) {
-    const near = String(extraction?.near ?? '').trim();
-    const conf = Number(extraction?.conf ?? 0);
+    const { attach, action, near, conf } = resolveExtractionLayers(extraction);
     if (!Number.isFinite(conf) || conf < CARD_CONF_MIN) {
         return {
             route: 'queue',
@@ -380,9 +483,29 @@ export function routeExtraction({ extraction, items = [] } = {}) {
             reason: `置信度 ${Number.isFinite(conf) ? conf : 0} 低于 ${CARD_CONF_MIN}`,
         };
     }
-    if (near === '') {
-        return { route: 'queue', kind: 'unclear', near, matched: null, reason: '模型没说清它靠近哪一条' };
+    // ① 第一层：能不能挂到现有目标下。
+    if (attach === 'no') {
+        return {
+            route: 'queue',
+            kind: near === '' ? 'unclear' : 'unmatched',
+            near,
+            matched: null,
+            reason: near === ''
+                ? '模型判断：这句话挂不到现有目标下（也没说清是哪一条）'
+                : `模型判断：这句话挂不到现有目标下（near「${near}」也没命中任何验收条）`,
+        };
     }
+    // ② 第二层：是新增一条里程碑，还是改已有的一条。
+    if (action === 'add') {
+        return {
+            route: 'queue',
+            kind: 'new_milestone',
+            near,
+            matched: null,
+            reason: '模型判断：这是要新增一条里程碑（objective 一个字都不改）',
+        };
+    }
+    // ③ amend：命中由**代码**核对（模型说了不算）。
     const matched = findNearItem(near, items);
     if (matched === null) {
         return { route: 'queue', kind: 'unmatched', near, matched: null, reason: `near「${near}」没命中任何验收条` };
@@ -448,11 +571,122 @@ export function buildGoalCard({ contract, acceptanceState, extraction, notes = [
 }
 
 /**
+ * 宿主注入消息的**文本标记**（尖括号标签）—— **别名**：真身是叶子模块 `src/injected-markers.js`。
+ *
+ * ★★★ t19：这份名单以前在**本文件里存了第二份**（靠 `test/goal-change-gate.test.mjs` 的
+ *   「两处名单必须一致」用例钉着）—— **两份真相 = 同一个 bug 修两次**：
+ *   t9 修了 rules.js 那份的 `<system_` → `<system`，t11 才发现这里还有一份没改。
+ *   现在两边都从**叶子模块**导入 ⇒ 一致性由「同一个数组对象」保证，不再靠人肉同步。
+ *
+ * ★★ **为什么不能 `import` rules.js**（2026-11-12 t11 实测过的依赖图，**别再试这条**）：
+ *   rules.js **已经** import 本文件（`import { CARD_CONF_MIN, findNearItem } from './goal-card.js'`）
+ *   → 反向 import 就是**循环依赖**；而 rules.js 在**模块顶层**就用了 CARD_CONF_MIN
+ *   （`export const ROUTE_CONF_MIN = CARD_CONF_MIN`）→ 循环初始化时那是 **TDZ 崩溃**
+ *   （本仓 index.js 先 import goal-card.js，goal-card.js 先被求值 → 正好踩这条）。
+ *   ⇒ 抽成叶子模块（谁都不依赖）就绕开了环 ✓。
+ *
+ * ★ 名单口径（**只保留 `<` + 单词本体，不带尾部分隔符**）：`_` / `-` / 空格 / 直接结尾都命中。
+ *   （真机上宿主注入的是 `<system-reminder>`（连字符）；早期写成 `<system_`（下划线）→ 漏判，
+ *    害得路由闸把提醒文本当成「用户原话」。）
+ *
+ * @type {readonly string[]}
+ */
+export const INJECTED_TEXT_MARKERS = INJECTED_MARKERS;
+
+/**
+ * 把一组 part（字符串或 `{text}`）拼成一段文本（口径与 rules.js 的 `messageTextOf` 一致）。
+ *
+ * @param {any[]} parts
+ * @returns {string}
+ */
+function joinMessageParts(parts) {
+    return parts
+        .map((part) => (typeof part === 'string'
+            ? part
+            : (typeof part?.text === 'string' ? part.text : '')))
+        .join('')
+        .trim();
+}
+
+/**
+ * 把一条消息里的**纯文本**取出来。
+ *
+ * ★★★ **形状集合与 rules.js 的 `messageTextOf` 完全一致**（2026-11-12 t13 对齐）：
+ *   ① `message.content` 是非空字符串；
+ *   ② `message.content` 是数组（part 是字符串或 `{text}`）；
+ *   ③ `message.parts` 是数组（part 是字符串或 `{text}`）—— ★ t13 补上的这一支：
+ *      宿主把文本放 `parts` 里时，取不到文本会有**两个**后果：
+ *      ① 「用户原话」这条消息被跳过 → extractUserText 返回**更早一条**（可能过期）；
+ *      ② **标记层看不见文本 → 注入消息排不掉**（更严重：`parts` 里的 `<system-reminder>`
+ *         会被当成真人话）。
+ *   ④ `message.text` 是非空字符串。
+ *
+ * ★ 与 rules.js 那边的**两处有意差异**（用途不同，写清楚免得下一个人以为写错了）：
+ *   ① **取用顺序**：这里 `content` 优先（真人话就在 `content` 里），`parts` / `text` 兜底；
+ *      rules.js 那边是 `text` → `content` → parts（它只要「有没有标记文本」）。
+ *   ② **空串处理**：这里**跳过空形状继续找下一个**（要拿到**有内容**的那一句）；
+ *      rules.js 那边 `text` 是字符串就立即返回（哪怕是空串）。
+ *
+ * @param {any} message
+ * @returns {string}
+ */
+export function messagePlainText(message) {
+    if (!message || typeof message !== 'object') return '';
+    const content = message.content;
+    if (typeof content === 'string' && content.trim() !== '') return content.trim();
+    if (Array.isArray(content)) {
+        const text = joinMessageParts(content);
+        if (text !== '') return text;
+    }
+    // ★ t13：`message.parts` 数组（宿主另一种放文本的形状）。
+    if (Array.isArray(message.parts)) {
+        const text = joinMessageParts(message.parts);
+        if (text !== '') return text;
+    }
+    if (typeof message.text === 'string' && message.text.trim() !== '') return message.text.trim();
+    return '';
+}
+
+/**
+ * 这条消息是不是**宿主注入的**（而不是真人打的字）。
+ *
+ * ★ 两层判据（与 rules.js 的 `isHarnessInjectedMessage` 同一口径）：
+ *   ① 来源层：宿主官方 `source.kind` 里**只有 `'user'` 才是真人**
+ *      （user / model / tool / 'system-prompt'）—— 有 source 且 kind 不是 user ⇒ 注入。
+ *   ② 标记层：文本以宿主注入标签开头（见 {@link INJECTED_TEXT_MARKERS}）⇒ 注入
+ *      （★ 这一层是兜底：宿主给 `<system-reminder>` 也贴了 `source.kind='user'` 时，只有它能排掉）。
+ *
+ * @param {any} message
+ * @returns {boolean}
+ */
+function isInjectedMessage(message) {
+    if (!message || typeof message !== 'object') return false;
+    // ① 来源层。
+    const source = message.source;
+    if (source && typeof source === 'object' && typeof source.kind === 'string') {
+        const kind = source.kind.trim().toLowerCase();
+        if (kind !== '' && kind !== 'user') return true;
+    }
+    // ② 标记层。
+    const text = messagePlainText(message).trimStart();
+    if (text !== '') {
+        const head = text.toLowerCase();
+        if (INJECTED_TEXT_MARKERS.some((marker) => head.startsWith(marker))) return true;
+    }
+    return false;
+}
+
+/**
  * 从 pre-step 的消息数组里取出**用户这一轮说的话**（真人说的那条）。
  *
  * ★ pre-step 的 `decision.messages` 类型是 `UserMessage[]`（**只有用户消息**），
  *   但内容形状各版本不一（字符串 / 文本块数组）—— 这里**防御式**取文本，
  *   取不到就返回空串（卡片少了用户原话，不影响别的字段）。
+ *
+ * ★★ t11（真机 bug）：**宿主注入的 `<system-reminder>` 消息 `role` 也是 `user`** ——
+ *   以前这里只按 role 过滤，于是「用户原话」记成了提醒文本（真机 route-gate.jsonl 的
+ *   `quote` 字段记的是 `<system-reminder>` 的内容，不是用户那句「今天天气不错呢」）。
+ *   ★ 现在**跳过注入消息**：从后往前找**第一条既 role=user 又不是注入**的消息。
  *
  * @param {any[]} messages pre-step 的消息数组。
  * @returns {string}
@@ -464,18 +698,10 @@ export function extractUserText(messages) {
         if (!message || typeof message !== 'object') continue;
         const role = String(message.role ?? message.author ?? '').toLowerCase();
         if (role !== 'user' && role !== 'human') continue;
-        const content = message.content;
-        if (typeof content === 'string' && content.trim() !== '') return content.trim();
-        if (Array.isArray(content)) {
-            const text = content
-                .map((part) => (typeof part === 'string'
-                    ? part
-                    : (typeof part?.text === 'string' ? part.text : '')))
-                .join(' ')
-                .trim();
-            if (text !== '') return text;
-        }
-        if (typeof message.text === 'string' && message.text.trim() !== '') return message.text.trim();
+        // ★ 跳过宿主注入的消息（它的 role 也是 user）。
+        if (isInjectedMessage(message)) continue;
+        const text = messagePlainText(message);
+        if (text !== '') return text;
     }
     return '';
 }

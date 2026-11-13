@@ -357,7 +357,7 @@ test('★★ M1-FIX2 三层判定：宿主注入的续跑消息被认出来（�
   // 非 user 消息一律不算「真人发话」，但也不是「注入」。
   assert.equal(isHarnessInjectedMessage({ role: 'assistant', text: '<goal_round>' }), false);
   assert.equal(isHumanUserMessage({ role: 'assistant', text: '好的' }), false);
-  assert.ok(HARNESS_INJECTED_MARKERS.includes('<goal_round'), '★ 标记表里要有真机见到的那个');
+  assert.ok(HARNESS_INJECTED_MARKERS.includes('<goal'), '★ 标记表里要有真机见到的那个前缀（<goal 已覆盖 <goal_round）');
 });
 
 test('★★ M1-FIX2 反证：真人打的话仍然算人发（闸不能被修没）', () => {

@@ -233,26 +233,66 @@ export function parseCriticConfigRequestBody(raw) {
     }
     const keys = Object.keys(parsed);
     // ★ 白名单：多一个不认识的字段都拒绝（防止偷偷塞别的字段）。
-    const allowed = ['enabled', 'provider', 'model', 'reasoningEffort', 'fallback', 'rounds'];
+    //   ★★ t23：`routeExtract`（面板「路由抽取模型」那一路）也在白名单里 ——
+    //   它跟二审那组**互不影响**，落在**自己的字段**上。
+    const allowed = ['enabled', 'provider', 'model', 'reasoningEffort', 'fallback', 'rounds', 'routeExtract'];
     for (const key of keys) {
         if (!allowed.includes(key)) {
             return { ok: false, error: 'unexpected-fields', status: 400 };
         }
     }
+    // ★★ t23：`routeExtract` **可以单独提交** —— 只改它不该被
+    //   「必须带 model / rounds」拦下（那一组跟它没关系）。
+    const hasRouteExtract = keys.includes('routeExtract');
+    const criticBodyMissing = !keys.includes('model') || !keys.includes('rounds');
     // ★ 2026-11-07 二审「总开关」：只传 enabled 时**不要求** model / rounds
     //   （保存函数会沿用当前值）。否则在面板上点一下勾选框就被判 400。
-    if (!keys.includes('enabled') && (!keys.includes('model') || !keys.includes('rounds'))) {
+    if (!keys.includes('enabled') && criticBodyMissing && !hasRouteExtract) {
         return { ok: false, error: 'missing-fields', status: 400 };
     }
     const optionalText = (value) => (typeof value === 'string' ? value.trim() : '');
-    // ★★ 2026-11-07：面板上的「启用二审」勾选框只传 `{enabled}`。
+    // ── 路由抽取那一路：形状校验（provider / model 都是**普通字符串**）────────
+    //   ★ 只做形状校验（长度 + 控制字符）：它俩**绝不**被拼进任何文件路径或命令。
+    let routeExtract = null;
+    if (hasRouteExtract) {
+        const rawRoute = parsed.routeExtract;
+        if (!rawRoute || typeof rawRoute !== 'object' || Array.isArray(rawRoute)) {
+            return { ok: false, error: 'invalid-route-extract', status: 400 };
+        }
+        for (const key of Object.keys(rawRoute)) {
+            if (!['provider', 'model'].includes(key)) {
+                return { ok: false, error: 'invalid-route-extract', status: 400 };
+            }
+        }
+        const routeProvider = optionalText(rawRoute.provider);
+        const routeModel = optionalText(rawRoute.model);
+        if (routeProvider.length > CRITIC_MODEL_MAX_LENGTH || routeModel.length > CRITIC_MODEL_MAX_LENGTH) {
+            return { ok: false, error: 'invalid-route-extract', status: 400 };
+        }
+        if (/[\u0000-\u001f\u007f]/.test(routeProvider) || /[\u0000-\u001f\u007f]/.test(routeModel)) {
+            return { ok: false, error: 'invalid-route-extract', status: 400 };
+        }
+        routeExtract = { provider: routeProvider, model: routeModel };
+    }
+    // ★★ t23：只带 `routeExtract`（没带二审那组）→ 二审那组**原样沿用当前值**
+    //   （服务端 updateCriticConfig 的口径：不传就不改）。
+    if (!keys.includes('model') && !keys.includes('rounds')) {
+        return { ok: true, value: { routeExtract } };
+    }
+    // ★ 2026-11-07：面板上的「启用二审」勾选框只传 `{enabled}`。
     //   这一支**短路**掉 model / rounds 的必填校验（保存函数会沿用当前值），
     //   否则点一下勾选框就被判 400 —— 真机上实测就是这个现象。
     if (keys.includes('enabled') && !keys.includes('model') && !keys.includes('rounds')) {
         if (typeof parsed.enabled !== 'boolean') {
             return { ok: false, error: 'invalid-enabled', status: 400 };
         }
-        return { ok: true, value: { enabled: parsed.enabled } };
+        return {
+            ok: true,
+            value: {
+                enabled: parsed.enabled,
+                ...(routeExtract === null ? {} : { routeExtract }),
+            },
+        };
     }
     const provider = optionalText(parsed.provider);
     const model = parsed.model;
@@ -306,6 +346,8 @@ export function parseCriticConfigRequestBody(raw) {
             rounds: whole,
             // ★ 完整保存时也把开关带上（面板可能一次改完所有字段）。
             ...(typeof parsed.enabled === 'boolean' ? { enabled: parsed.enabled } : {}),
+            // ★★ t23：路由抽取那一路**单独**一个字段（不覆盖二审那组）。
+            ...(routeExtract === null ? {} : { routeExtract }),
         },
     };
 }
@@ -2382,8 +2424,14 @@ export function createStateRouteHandler({
             try {
                 const next = updateCriticConfig(parsed.value);
                 if (!next || typeof next !== 'object') {
-                    res.statusCode = 500;
-                    return res.end(JSON.stringify({ ok: false, error: 'critic-config-rejected' }));
+                    // ★★ t28：把**具体**错误码回给前端（以前一律 'critic-config-rejected'，
+                    //   面板只能显示「服务端拒绝了」，用户没法定位）。
+                    //   `updateCriticConfig` 失败时返回**错误码字符串**（如 'invalid-params' / 'write-failed'）。
+                    const code = typeof next === 'string' && next.trim() !== ''
+                        ? next.trim()
+                        : 'critic-config-rejected';
+                    res.statusCode = code === 'invalid-params' ? 400 : 500;
+                    return res.end(JSON.stringify({ ok: false, error: code }));
                 }
                 res.statusCode = 200;
                 return res.end(JSON.stringify({ ok: true, critic: { ...next } }));

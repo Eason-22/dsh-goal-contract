@@ -16,7 +16,7 @@
  *   - goal_amend：修订契约；**reason 必填且 ≥ 8 字**，否则不写账本。
  *   - goal_ack：记一次「允许范围内的探索」；**不改 revision**。
  *   - goal_milestone：记一次进展（**记「干成了什么」**）；**不改契约、不占 revision**。
-  - goal_accept：**标记某条验收条件完成**——必须带一条宿主亲自执行、退出码为 0 的证据；
+  - goal_accept：**标记某条验收点完成**——必须带一条宿主亲自执行、退出码为 0 的证据；
     **不改契约、不占 revision**（里程碑完成永远不该让目标文本变化）。
  *   - goal_history：按时间正序读回账本。
  *
@@ -97,8 +97,11 @@ phaseOfEntries,
     //   → 用户陷入死循环。声明期就把这件事说清楚，**但绝不因为措辞拒绝声明**。
     milestoneWordingHints,
     // ★★ 目标路由闸（goal-route-gate）：三个动作的白名单 + **闸与出口共用的会话 id 取法**。
-    ROUTE_ACTIONS,
+    ROUTE_ALL_ACTIONS,
     sessionIdFrom,
+    // ★★ t15/t16：「正文写了计划就必须同步落里程碑」这条硬要求（**同一个常量，三处共用**）：
+    //   工具描述（模型每轮都看得见）+ 路由闸提示词 + pre-step 注入。
+    MILESTONE_PLAN_SYNC_REQUIREMENT,
 } from './rules.js';
 // ★★ 目标路由闸：queue 动作要写一条**形状完全一致**的队列条目
     //   （和 t84 自动路由进队列用的是同一套规整函数 —— 两套形状迟早漂）。
@@ -407,7 +410,7 @@ const ACCEPTANCE_SCHEMA = {
             },
         ],
     },
-    description: '怎么算做对了（可核对的验收条件）。'
+    description: '怎么算做对了（可核对的验收点）。'
         + '两种写法都行：① 一句话一条；② {title, milestones:[{id,title}]} ——'
         + '每个里程碑能单独标完成（goal_accept 带 milestone），收尾时没做完会被挡下来。'
         + '★ 里程碑要写成**可观察的行为**、且**能被一条命令直接证明**：'
@@ -2858,6 +2861,10 @@ downgradeApproved = null,
                     exitCode: run.exitCode,
                     output: run.output,
                     contract: current,
+                    // ★★ t35：会话 id 透传给验收员 —— opencode-go 这类 provider
+                    //   **严格校验** sessionId，缺了就报 MissingSessionID。
+                    //   ★ 用本文件统一口径 `goalIdOf(execCtx)` 的结果（目标永远跟会话走）。
+                    sessionId: goalId,
                 });
             } catch (error) {
                 // 二审自己崩了不该让正确的工作白做 —— 按「未评审」放行并**如实标注**。
@@ -3533,6 +3540,9 @@ downgradeApproved = null,
         const action = String(args?.action ?? '').trim();
         const reason = String(args?.reason ?? '').trim();
         const appendText = String(args?.appendText ?? '').trim();
+        // ★★ t30：两个新动作各自的参数（重开哪一条 / 新增哪一条）。
+        const reopenText = String(args?.reopenText ?? '').trim();
+        const addText = String(args?.addText ?? '').trim();
         if (goalId === '') {
             return failure(
                 goalId,
@@ -3540,10 +3550,11 @@ downgradeApproved = null,
                 + '（闸与出口必须认到同一个会话 —— 认错了就会出现「有闸无出口」的死锁。）',
             );
         }
-        if (!ROUTE_ACTIONS.includes(action)) {
+        if (!ROUTE_ALL_ACTIONS.includes(action)) {
             return failure(
                 goalId,
-                `action 只能是 ${ROUTE_ACTIONS.join(' / ')} —— 必须三选一`
+                `action 只能是 ${ROUTE_ALL_ACTIONS.join(' / ')} —— 必须选一个`
+                + '（目标还在进行中时：append / queue / skip；目标已完成时还能 reopen / add）'
                 + '（没有 replace：想换目标只能排队，等它成为下一个目标）',
             );
         }
@@ -3558,7 +3569,20 @@ downgradeApproved = null,
             );
         }
         // ★ 待处理路由（由 index.js 注入的会话态；工具层自己不知道它在哪）。
-        const pending = typeof routeState?.pending === 'function' ? routeState.pending(goalId) : null;
+        // ★★ 2026-11-12（加固「有闸无出口」那一类故障）：**出口没接上**与**没有待处理路由**
+        //   是两件事，必须分开说 —— 以前两者都说「没有待处理的路由」，
+        //   接线一旦断（routeState 没注入 / pending 不成形），模型会被误导成
+        //   「闸在说谎」，于是改去别处找路 → 真正的死锁。
+        //   断线时要说清是**接线断了**（这是要修代码的），不是「没什么可路由的」。
+        if (!routeState || typeof routeState.pending !== 'function') {
+            return failure(
+                goalId,
+                '目标路由的**出口没接上**（这一层拿不到待处理路由的会话态）'
+                + '—— 这不是「没有待处理的路由」，是接线断了。'
+                + '这次没有写入任何记录；请把这句话原样报给用户（要查的是接线，不是路由）。',
+            );
+        }
+        const pending = routeState.pending(goalId);
         if (!pending) {
             // ★★ t22：「没有待处理的路由」有两种情形，**必须说清是哪一种** ——
             //   ① 从没 arm 过（这一轮用户没发话 / 那句话已经处理过了）；
@@ -3585,6 +3609,20 @@ downgradeApproved = null,
                 + '（原有目标一个字都不改，只在末尾追加）。',
             );
         }
+        // ★★ t30：reopen / add 各自的必填参数（缺了就是这次调用本身不合法）。
+        if (action === 'reopen' && reopenText === '') {
+            return failure(
+                goalId,
+                'reopen 必须带 reopenText：写要重开的那条 —— 「第 N 条」（N 是里程碑清单里的序号）'
+                + '或那条的标题原文（一个字都别改）。',
+            );
+        }
+        if (action === 'add' && addText === '') {
+            return failure(
+                goalId,
+                'add 必须带 addText：要新增的那条里程碑标题（一句话，写清楚要做什么）。',
+            );
+        }
         const at = now();
         const revision = await ledger.currentRevision(goalId);
         const quote = String(pending.quote ?? '').trim();
@@ -3592,12 +3630,42 @@ downgradeApproved = null,
         const near = String(pending.near ?? '').trim();
         const conf = Number(pending.conf ?? 0);
 
-        // ① append：先确认有契约（没有就别写路由记录 —— 那只是一次无效调用）。
+        // ① append / reopen / add：先确认有契约（没有就别写路由记录 —— 那只是一次无效调用）。
         let current = null;
-        if (action === 'append') {
+        if (action === 'append' || action === 'reopen' || action === 'add') {
             current = await ledger.read(goalId);
             if (!current) {
-                return failure(goalId, '这个会话还没有目标契约：先用 goal_declare 声明，再追加。');
+                return failure(goalId, action === 'append'
+                    ? '这个会话还没有目标契约：先用 goal_declare 声明，再追加。'
+                    : `这个会话还没有目标契约：先用 goal_declare 声明，再${action === 'reopen' ? '重开里程碑' : '新增里程碑'}。`);
+            }
+        }
+        // ★★ t30：reopen 的目标**先找出来**（找不到 / 那条还没做完 → 就别写路由记录 ——
+        //   写一条「已重开」的假记录，账本会说假话）。
+        let reopenTarget = null;
+        if (action === 'reopen') {
+            const acc = reduceAcceptanceState(await ledger.history(goalId), current.acceptance);
+            const wanted = reopenText.replace(/^第\s*/, '').replace(/\s*条$/, '').trim();
+            const ordinal = wanted.match(/^(\d+)$/);
+            reopenTarget = ordinal
+                ? (acc.items[Number(ordinal[1]) - 1] ?? null)
+                : (acc.items.find((one) => String(one.title ?? '').trim() === reopenText) ?? null);
+            if (reopenTarget === null) {
+                return failure(
+                    goalId,
+                    `找不到要重开的那条（reopenText「${reopenText}」）—— 里程碑清单：\n`
+                    + acc.items.map((one, index) => `  ${index + 1}. ${one.title}`).join('\n'),
+                );
+            }
+            const alreadyDone = reopenTarget.checked === true
+                || (reopenTarget.milestones.length > 0
+                    && reopenTarget.milestones.every((one) => one.checked === true));
+            if (!alreadyDone) {
+                return failure(
+                    goalId,
+                    `第 ${reopenTarget.index} 条「${reopenTarget.title}」还没做完，不用重开 —— `
+                    + '要是它是这次要做的事，用 add 新增一条。',
+                );
             }
         }
         // ② 路由决定**一定**留痕（append / queue / skip 都记一条 kind='route'）：
@@ -3610,6 +3678,9 @@ downgradeApproved = null,
             action,
             quote,
             ...(appendText === '' ? {} : { appendText }),
+            // ★★ t30：两个新动作各自的参数也留痕（事后查得到「重开了哪条 / 新增了哪条」）。
+            ...(reopenText === '' ? {} : { reopenText }),
+            ...(addText === '' ? {} : { addText }),
             hint,
             near,
             conf: Number.isFinite(conf) ? conf : 0,
@@ -3656,6 +3727,110 @@ downgradeApproved = null,
                 revision: amended.revision,
                 message: `已并入目标（append）：目标末尾追加了「${appendText}」（原有目标一个字都没改）。`
                     + `目标现在是 revision ${amended.revision}。`
+                    + (reason === '' ? '' : `理由：${reason}`),
+            };
+        }
+        // ★★ t30：**reopen** —— 把某条已做完的里程碑拉回「没做完」，目标回到「进行中」。
+        //   ★ 「重开」= **撤销那条的勾选**（条目 + 它下面的验收点都要撤）——
+        //     只撤条目的话，「里程碑全做完」那条口径仍然算它做完（白撤）。
+        if (action === 'reopen') {
+            const zeroIndex = reopenTarget.index - 1;
+            const why = reason === '' ? '（没写理由）' : reason;
+            await ledger.append({
+                goalId,
+                revision,
+                at,
+                kind: 'accept',
+                from: current,
+                to: current,
+                reason: `重开里程碑：第 ${reopenTarget.index} 条「${reopenTarget.title}」拉回没做完 —— ${why}`,
+                by: 'model',
+                accept: { index: zeroIndex, checked: false, text: reopenTarget.title, evidence: '', exitCode: -1 },
+            });
+            for (const one of reopenTarget.milestones) {
+                await ledger.append({
+                    goalId,
+                    revision,
+                    at,
+                    kind: 'accept',
+                    from: current,
+                    to: current,
+                    reason: `重开里程碑：第 ${reopenTarget.index} 条「${reopenTarget.title}」的验收点「${one.title}」拉回没做完 —— ${why}`,
+                    by: 'model',
+                    accept: {
+                        index: zeroIndex,
+                        checked: false,
+                        text: reopenTarget.title,
+                        milestone: one.id,
+                        milestoneText: one.title,
+                        evidence: '',
+                        exitCode: -1,
+                    },
+                });
+            }
+            // ★ 目标从「已完成」拉回「进行中」（目标那句话一个字都不改）。
+            const phaseBefore = phaseOfEntries(await ledger.history(goalId));
+            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal_route reopen' });
+            const amended = await ledger.append({
+                goalId,
+                revision: revision + 1,
+                at,
+                kind: 'amend',
+                state: 'active',
+                from: current,
+                to: current,
+                reason: `目标路由 reopen：重开第 ${reopenTarget.index} 条「${reopenTarget.title}」`
+                    + '（目标回到进行中，目标那句话一个字都没改）',
+                by: 'model',
+            });
+            notifyContractChanged(goalId, amended.to, amended);
+            resolvePendingRoute(goalId, { action, reason, reopenText, at });
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'route',
+                action,
+                revision: amended.revision,
+                message: `已重开第 ${reopenTarget.index} 条「${reopenTarget.title}」：它回到「没做完」，`
+                    + '目标也回到「进行中」（目标那句话一个字都没改）。'
+                    + (reason === '' ? '' : `理由：${reason}`),
+            };
+        }
+        // ★★ t30：**add** —— 新增一条里程碑（加到里程碑清单末尾），目标回到「进行中」。
+        if (action === 'add') {
+            const list = Array.isArray(current.acceptance) ? current.acceptance : [];
+            const items = list.map((one) => (typeof one === 'string'
+                ? { title: one, milestones: [] }
+                : {
+                    title: String(one?.title ?? ''),
+                    milestones: Array.isArray(one?.milestones) ? one.milestones : [],
+                }));
+            const next = { ...current, acceptance: [...items, { title: addText, milestones: [] }] };
+            const phaseBefore = phaseOfEntries(await ledger.history(goalId));
+            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal_route add' });
+            const amended = await ledger.append({
+                goalId,
+                revision: revision + 1,
+                at,
+                kind: 'amend',
+                state: 'active',
+                from: current,
+                to: next,
+                reason: `目标路由 add：新增一条里程碑「${addText}」`
+                    + '（目标回到进行中，原有目标一个字都没改）',
+                by: 'model',
+            });
+            notifyContractChanged(goalId, amended.to, amended);
+            resolvePendingRoute(goalId, { action, reason, addText, at });
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'route',
+                action,
+                revision: amended.revision,
+                message: `已新增一条里程碑「${addText}」，目标回到「进行中」（原有目标一个字都没改）。`
                     + (reason === '' ? '' : `理由：${reason}`),
             };
         }
@@ -3911,16 +4086,20 @@ downgradeApproved = null,
         },
         {
             name: 'goal_accept',
-            description: '标记**某一条验收条件**（里程碑）已经完成。'
+            description: '标记**某一条验收点**（里程碑）已经完成。'
                 + '★ 必须带 evidence：一条宿主会**亲自执行**的命令，退出码为 0 才算完成；'
                 + '不通过就拒绝并回真实输出，不许记账。'
                 + '★ 这个动作**不改契约、不占修订号** —— 里程碑完成永远不该让目标文本变化；'
                 + '想改目标请用 goal_amend。index 从 1 起（对应契约里 acceptance 的第几条）。'
                 + '★★ 验收可以挂**子里程碑**（acceptance 里写了 milestones 时）：'
                 + '再带 milestone（序号或 id）就是「只标这一个子里程碑」；不带就是「整条验收都做到了」。'
-                + '★ 标错了（证据与条目不匹配）就用 revoke:true + reason 撤销，别把错的留在账上。',
+                + '★ 标错了（证据与条目不匹配）就用 revoke:true + reason 撤销，别把错的留在账上。'
+                // ★★ t15/t16：**工具表是模型每一轮都看得见的通道** —— 注入提示有去重、有空返回，
+                //   只有这里能保证「正文写了计划就必须落里程碑」这条要求**每轮必达**。
+                //   ★ 与路由闸提示词用**同一个常量**（rules.js 导出），不复制一份文本。
+                + ' ' + MILESTONE_PLAN_SYNC_REQUIREMENT,
             parameters: strictObject({
-                index: { type: 'integer', description: '第几条验收条件（从 1 起，对应契约 acceptance 的顺序）。' },
+                index: { type: 'integer', description: '第几条验收点（从 1 起，对应契约 acceptance 的顺序）。' },
                 milestone: {
                     oneOf: [
                         { type: 'integer' },
@@ -4094,29 +4273,42 @@ downgradeApproved = null,
             execute: handleDebtsQuery,
         },
         {
-            // ★★ 目标路由闸：**唯一**的出口（闸拦住有副作用的调用，直到你三选一）。
+            // ★★ 目标路由闸：**唯一**的出口（闸拦住有副作用的调用，直到你选一个）。
             name: 'goal_route',
-            description: '处理「用户这一轮说的话挂不上现有任何验收条」这件事 —— 必须三选一，选完才放行。'
+            description: '处理「用户这一轮说的话挂不上现有任何验收条」这件事 —— 必须选一个，选完才放行。'
                 + '① append：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加；'
                 + '**没有 replace** —— 想换目标只能排队，等它成为下一个目标）；'
                 + '② queue：目标不动，这句话进新想法队列；'
                 + '③ skip：这轮话不需要进目标（**必须写一句理由**，理由进账本、可审计）。'
+                + '★ **目标已经完成**时还有两个出口（只有这时才用得上）：'
+                + '④ reopen：**重开某条已做完的里程碑**（旧功能又坏了 → 把那条拉回「没做完」，目标回到「进行中」）；'
+                + '⑤ add：**新增一条里程碑**（要的是新东西 → 加进里程碑清单末尾，目标回到「进行中」）。'
                 + '★ append 只在**人类发话的那一轮**允许（自动续轮里调它会被拒）。',
             parameters: strictObject({
                 action: {
                     type: 'string',
-                    enum: [...ROUTE_ACTIONS],
-                    description: '三选一：append（并入目标末尾）/ queue（排队）/ skip（跳过，必须写理由）。',
+                    enum: [...ROUTE_ALL_ACTIONS],
+                    description: '选一个：append（并入目标末尾）/ queue（排队）/ skip（跳过，必须写理由）；'
+                        + '**目标已完成时**还能 reopen（重开某条已做完的里程碑）/ add（新增一条里程碑）。',
                 },
                 reason: {
                     type: 'string',
                     description: '一句话理由：**skip 时必填且非空**（理由会进账本，可审计）；'
-                        + 'append / queue 时可选。',
+                        + 'append / queue 时可选，reopen / add 时也建议写（为什么重开 / 为什么新增）。',
                 },
                 appendText: {
                     type: 'string',
                     description: 'append 时要追加到目标末尾的文字（**append 必填**）；'
                         + '只追加，不许改写原有目标。',
+                },
+                reopenText: {
+                    type: 'string',
+                    description: 'reopen 时**必填**：要重开的那条 —— 写「第 N 条」（N 是里程碑清单里的序号）'
+                        + '或那条的标题原文（一个字都别改）。',
+                },
+                addText: {
+                    type: 'string',
+                    description: 'add 时**必填**：要新增的那条里程碑标题（一句话，写清楚要做什么）。',
                 },
             }, ['action']),
             output: GOAL_TOOL_OUTPUT,

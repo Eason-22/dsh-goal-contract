@@ -592,6 +592,45 @@ export function reduceGoalState(entries) {
     return { state, at, reason, by };
 }
 
+/**
+ * 这个目标**完成了吗**（**全仓唯一的判据**：别在三处各写一套）。
+ *
+ * ★ 口径（两条都算完成）：
+ *   ① **状态是 complete**（账本里有人写过「完成」）；
+ *   ② **所有验收条都勾完了**（条条做完，只是没人点「完成」）。
+ *   只看 ① 会漏掉「活干完了但忘了点完成」；只看 ② 会漏掉「验收条为空、状态被人标成完成」。
+ *
+ * ★ 顺带给出**已经做完的那几条**（重开要用）—— 面板上的称呼是「里程碑 / 阶段」。
+ *
+ * @param {any[]} entries 账本条目（正序）。
+ * @param {any} [acceptance] 当前契约的验收条（用来判 ②）。
+ * @returns {{completed: boolean, state: string, done: number, total: number, doneItems: Array<{index: number, title: string, milestones: Array<{id: string, title: string, checked: boolean}>}>}}
+ */
+export function goalCompletion(entries, acceptance = null) {
+    const state = reduceGoalState(entries);
+    const acc = reduceAcceptanceState(entries, acceptance);
+    const doneItems = acc.items
+        .filter((item) => item.checked === true
+            || (item.milestones.length > 0 && item.milestones.every((one) => one.checked === true)))
+        .map((item) => ({
+            index: item.index,
+            title: item.title,
+            milestones: item.milestones.map((one) => ({
+                id: one.id,
+                title: one.title,
+                checked: one.checked,
+            })),
+        }));
+    const allDone = acc.total > 0 && acc.done >= acc.total;
+    return {
+        completed: state.state === 'complete' || allDone,
+        state: state.state,
+        done: acc.done,
+        total: acc.total,
+        doneItems,
+    };
+}
+
 /** 修订理由的最短长度（少于这个长度 = 没有理由 = 不算一次修订）。 */
 export const REASON_MIN_LENGTH = 8;
 
@@ -2225,7 +2264,9 @@ export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     //   quote    —— 被处理的那句**用户原话**（逐字；跳过也要留痕 → 可审计）
     //   appendText —— append 时追加到目标末尾的那段文字
     //   hint / near / conf —— 模型当时的抽取结果（为什么挂不上）
-    route: Object.freeze(['action', 'quote', 'appendText', 'hint', 'near', 'conf']),
+    //   reopenText —— reopen 时要重开的那条（「第 N 条」或标题原文）
+    //   addText    —— add 时新增的那条里程碑标题
+    route: Object.freeze(['action', 'quote', 'appendText', 'hint', 'near', 'conf', 'reopenText', 'addText']),
 });
 
 /** 契约的稳定文本（只取 objective + acceptance，**不含时间戳/修订号/随机量**）。 */

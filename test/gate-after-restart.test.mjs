@@ -264,9 +264,19 @@ async function t22Boot() {
     };
 }
 
-/** 跑一次模型步（pre-step）。 */
-const t22Step = (handlers, messages) => handlers.get('agent/pre-step')(
-    { agent: { session: { id: T22_SESSION } } },
+/**
+ * 跑一次模型步（pre-step）。
+ *
+ * ★ t3：`turn` 可选 —— 宿主给的**回合号**。
+ *   「换轮」的权威信号是 `payload.turn`；注入消息的 id 在**同一回合内每个模型步都会变**
+ *   （真机上宿主每个模型步重新注入一条 `<goal_round>`）→ 拿它判「换轮」就是
+ *   「有闸无出口」的根因（路由在模型还没来得及三选一时就被结算掉）。
+ */
+const t22Step = (handlers, messages, turn) => handlers.get('agent/pre-step')(
+    {
+        agent: { session: { id: T22_SESSION } },
+        ...(turn === undefined ? {} : { turn }),
+    },
     async () => ({ messages }),
 );
 
@@ -307,11 +317,14 @@ test('★★ t22：旧路由不许静默消失 —— 换轮时要结算留痕�
     const ctx = await t22Boot();
     try {
         const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
-        // ★ t24：换轮的判据是**宿主注入消息的身份字段**变了（id），不是内容变了 ——
-        //   内容在同一轮里也会变（宿主更新续跑提示），拿内容当身份会把同一轮误判成新轮（F-T）。
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮', { id: 'inj-1' })]);
-        // ★ 宿主注入了**新的一条**续跑消息（身份变了）= 真的进了新一轮 → 上一轮确实没处理 → 兜底结算。
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮', { id: 'inj-2' })]);
+        // ★ t3：**换轮用宿主回合号表达**（turn 1 → 2）。
+        //   以前这条用例靠「注入消息的 id 变了」判换轮 —— 那正是真机事故的根因：
+        //   宿主每个模型步都重新注入一条 <goal_round>（新 id），同一回合内 id 也会变，
+        //   拿它判「换轮」→ 路由在模型还没来得及三选一时就被结算掉（有闸无出口）。
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮', { id: 'inj-1' })], 1);
+        // ★ 宿主注入了**新的一条**续跑消息，**而且回合号也变了** = 真的进了新一轮
+        //   → 上一轮确实没处理 → 兜底结算。
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮', { id: 'inj-2' })], 2);
         const history = await ctx.service.ledger.history(T22_SESSION);
         const auto = history.find((entry) => entry.kind === 'route' && entry.by === 'auto');
         assert.ok(auto, '★ 旧路由必须留痕（不许静默消失）');
@@ -334,8 +347,8 @@ test('★ t22：route 闸写诊断面包屑（arm / settle 都写文件，logger
     const ctx = await t22Boot();
     try {
         const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮', { id: 'inj-1' })]);
-        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮', { id: 'inj-2' })]);
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮', { id: 'inj-1' })], 1);
+        await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮', { id: 'inj-2' })], 2);
         const log = fs.readFileSync(join(ctx.dir, 'apply-error.log'), 'utf8');
         assert.match(log, /stage=route-gate/u, '★ route 闸必须写诊断面包屑（写文件，不是 logger）');
         assert.match(log, /action=arm/u, '★ arm 这一步要有面包屑');

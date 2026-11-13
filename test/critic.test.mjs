@@ -16,6 +16,7 @@ import {
   buildCriticUserPrompt,
   createCriticGate,
   parseCriticVerdict,
+  reviewMilestoneEvidence,
   reviewSoftSignal,
   signalFingerprint,
 } from '../src/critic.js';
@@ -202,4 +203,72 @@ test('节流：轮数可配，默认 10', () => {
   assert.equal(tight.allow({ goalId: 's1', fingerprint: 'a', round: 0 }).allowed, true);
   assert.equal(tight.allow({ goalId: 's1', fingerprint: 'b', round: 1 }).allowed, false);
   assert.equal(tight.allow({ goalId: 's1', fingerprint: 'b', round: 2 }).allowed, true);
+});
+
+// ── t35：opencode-go 这类 provider 会**严格校验** sessionId（缺了报 MissingSessionID）。
+//   口径：**传了就带、没传就不带这个键**（不是 undefined、不是空串 —— 别给 provider 传空串）。
+test('★★ t35：二审传了 sessionId → llm.stream 收到它；没传就不带这个键', async () => {
+  const calls = [];
+  const llm = {
+    stream: (options) => {
+      calls.push(options);
+      return (async function* generator() {
+        yield { type: 'text-delta', index: 0, text: '{"verdict":"soft","reason":"像是在绕路","suggestion":"看一眼"}' };
+      }());
+    },
+  };
+  const withId = await reviewSoftSignal({
+    signal: SIGNAL,
+    contract: CONTRACT,
+    llm,
+    sessionId: 'session-abc-123',
+    logger: { warn() {}, info() {} },
+  });
+  assert.equal(calls[0].sessionId, 'session-abc-123', '★ 传了就必须原样带过去');
+  assert.equal(withId.degraded, false, '★ 带了 sessionId 照常出结论（不降级）');
+
+  const without = await reviewSoftSignal({
+    signal: SIGNAL,
+    contract: CONTRACT,
+    llm,
+    logger: { warn() {}, info() {} },
+  });
+  assert.equal('sessionId' in calls[1], false, '★ 没传就不带这个键（不是 undefined、不是空串）');
+  assert.equal(without.degraded, false, '★ 没有 sessionId 也照常出结论（不抛错、不降级）');
+});
+
+test('★★ t35：验收员（里程碑证据）同样带 sessionId；没传就不带这个键', async () => {
+  const calls = [];
+  const llm = {
+    stream: (options) => {
+      calls.push(options);
+      return (async function* generator() {
+        yield { type: 'text-delta', index: 0, text: '{"verdict":"pass","reason":"证据充分"}' };
+      }());
+    },
+  };
+  const withId = await reviewMilestoneEvidence({
+    milestone: '甲-1',
+    acceptanceTitle: '甲',
+    evidence: 'exit 0',
+    exitCode: 0,
+    contract: CONTRACT,
+    llm,
+    sessionId: 'session-abc-123',
+    logger: { warn() {}, info() {} },
+  });
+  assert.equal(calls[0].sessionId, 'session-abc-123', '★ 验收员也要带上会话 id');
+  assert.equal(withId.degraded, false, '★ 带了 sessionId 照常出结论（不降级）');
+
+  const without = await reviewMilestoneEvidence({
+    milestone: '甲-1',
+    acceptanceTitle: '甲',
+    evidence: 'exit 0',
+    exitCode: 0,
+    contract: CONTRACT,
+    llm,
+    logger: { warn() {}, info() {} },
+  });
+  assert.equal('sessionId' in calls[1], false, '★ 没传就不带这个键（不是 undefined、不是空串）');
+  assert.equal(without.degraded, false, '★ 没有 sessionId 也照常出结论（不抛错、不降级）');
 });

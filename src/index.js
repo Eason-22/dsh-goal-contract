@@ -34,6 +34,7 @@ reducePhaseTrail,
     serviceOf,
     // ★★ t84：目标卡与新想法队列的归约（当前卡片 / 当前队列）。
     reduceAcceptanceState,
+    goalCompletion,
     reduceGoalCard,
 } from './ledger.js';
 // ★★ t84：自动目标卡（模型只抽取四个字段，路由全在代码里）与新想法队列。
@@ -41,6 +42,12 @@ import {
     acceptanceTitles,
     buildCardInput,
     buildGoalCard,
+    // ★★ t25：Config schema 里 `card.provider` / `card.model` 的默认值
+    //   **直接引用 goal-card.js 的常量**（不再各写一份字面量）——
+    //   改默认模型只改一处（goal-card.js），schema 跟着走；两处漂了会立刻被用例钉住。
+    //   ★ goal-card.js 只 import 叶子模块（injected-markers.js）→ 这里 import 它**不成环**。
+    CARD_DEFAULT_MODEL,
+    CARD_DEFAULT_PROVIDER,
     extractUserText,
     generateGoalCard,
     routeExtraction,
@@ -158,20 +165,39 @@ contractDowngradeReasons,
     isHumanTurnMessages,
     isRouteBlockingTool,
     routeGatePrompt,
+    noGoalReminderText,
     ROUTE_PENDING_TTL_MS,
     // ★★ R4：闸与出口**共用**这一个会话 id 取法（两处各取各的 = 宿主形状一变就成了
     //   「有闸无出口」的死锁）。
     sessionIdFrom,
+    // ★★ t14/t19：「正文写了计划就要落里程碑」这条硬要求（**同一个常量，两处引用**）：
+    //   **工具描述**（src/tools.js 的 goal_accept —— 模型每一轮都看得见）
+    //   + **路由闸提示词**（src/rules.js 的 routeGatePrompt）。
+    //   ★ **不在这里 import**：pre-step 的「开工前提醒」注入通道有**去重与空返回契约**
+    //   （没欠账 / 没卡住 / 没承诺 → 不注入；且按指纹去重）⇒ 普通回合模型看不到，
+    //   塞进去会打红 3 条既有用例（t15 实测，已完全回退；详见 src/index.js 那段注释）。
+    // ★★ t15：「计划 / 进度」建议条目的抽取（提示词 + 严格解析）。
+    PLAN_HINT_NOTE_PREFIX,
+    PLAN_HINT_EXTRACT_SYSTEM,
+    PLAN_HINT_TIMEOUT_MS,
+    buildPlanHintPrompt,
+    parsePlanHint,
+    acceptanceItems,
 } from './rules.js';
 import {
     createNativeSyncStore,
     registerStateRoute,
     STATE_ROUTE_PREFIX,
     STATE_ROUTE_PATH,
+    // ★★ t15：人话附注文件（plain-notes.json）的现成读法 —— 建议条目就存在这里。
+    plainNotesPath,
+    readPlainNotes,
 } from './state-route.js';
 import {
   createCriticGate,
   resolveCriticConfig,
+  // ★★ t23：路由抽取（目标卡抽取）那一路配置 —— **独立于二审**（面板「路由抽取模型」）。
+  resolveRouteExtractConfig,
   reviewMilestoneEvidence,
   reviewSoftSignal,
   signalFingerprint,
@@ -516,6 +542,8 @@ export function criticOverridePath(stateDir) {
  * ★ 兼容两种形状：
  *   - 旧的 `{model, rounds}` → 照样读得到（服务商/强度按默认）；
  *   - 新的 `{provider, model, reasoningEffort, fallback:{…}, rounds}` → 全量读。
+ *   - ★★ t23：还有**第三种** —— `{routeExtract:{provider, model}}`（路由抽取那一路，
+ *     **独立于**二审那组）；旧文件没有这个字段 → 读出来就没有 → 回落默认。
  *
  * @param {string} [stateDir] 状态目录。
  * @param {{logger?: any}} [options]
@@ -559,6 +587,15 @@ export function readCriticOverride(stateDir, { logger = console } = {}) {
     }
     const rounds = Number(parsed.rounds);
     if (Number.isFinite(rounds) && Math.floor(rounds) === rounds && rounds > 0) out.rounds = rounds;
+    // ★★ t23：路由抽取（目标卡抽取）是**独立**的一路 —— 存在 `routeExtract` 字段里，
+    //   **不覆盖**二审那组（provider / model / fallback / rounds 各是各的）。
+    //   旧配置文件没有这个字段 → 读出来就是没有 → 回落默认（siliconflow / Qwen3-8B）。
+    if (parsed.routeExtract && typeof parsed.routeExtract === 'object' && !Array.isArray(parsed.routeExtract)) {
+        out.routeExtract = {
+            provider: text1(parsed.routeExtract.provider),
+            model: text1(parsed.routeExtract.model),
+        };
+    }
     return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -592,6 +629,16 @@ export function writeCriticOverride(stateDir, patch, { logger = console } = {}) 
     }
     const rounds = Number(patch?.rounds);
     if (Number.isFinite(rounds) && Math.floor(rounds) === rounds && rounds > 0) payload.rounds = rounds;
+    // ★★ t23：路由抽取是**独立**的一路 → 落在**自己的字段** `routeExtract` 里，
+    //   二审那组（provider / model / fallback / rounds）一个字都不动。
+    //   两项都空 → 不写这个字段（保持旧文件的样子，也便于回落默认）。
+    if (patch?.routeExtract && typeof patch.routeExtract === 'object' && !Array.isArray(patch.routeExtract)) {
+        const routeProvider = text1(patch.routeExtract.provider);
+        const routeModel = text1(patch.routeExtract.model);
+        if (routeProvider !== '' || routeModel !== '') {
+            payload.routeExtract = { provider: routeProvider, model: routeModel };
+        }
+    }
     try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const tmp = `${file}.tmp`;
@@ -751,13 +798,13 @@ export const Config = schemastery.object({
     //   不写这一段，`card.timeoutMs` 之类的设置在真机上**根本到不了插件**。
     card: schemastery.object({
         provider: schemastery.string()
-            .default('deepseek-account')
+            .default(CARD_DEFAULT_PROVIDER)
             .volatile()
-            .description('自动目标卡使用的 provider'),
+            .description('自动目标卡（路由抽取）使用的 provider；默认 DSH 已配置的硅基流动免费模型'),
         model: schemastery.string()
-            .default('deepseek-flash')
+            .default(CARD_DEFAULT_MODEL)
             .volatile()
-            .description('自动目标卡使用的模型'),
+            .description('自动目标卡（路由抽取）使用的模型；默认 Qwen3-8B（实测 83% 准确 / 827ms，见 README「模型选型」）'),
         timeoutMs: schemastery.number()
             .default(15000)
             .volatile()
@@ -976,6 +1023,89 @@ export function defaultDiagnosticDir() {
  */
 export function applyErrorLogPath(stateDir) {
     return path.join(resolveStateDir(stateDir), APPLY_ERROR_LOG_NAME);
+}
+
+/**
+ * 路由闸诊断日志的**文件名**（状态目录里一个**一眼能认出来**的文件）。
+ *
+ * ★★ 2026-11-12 真机事故（用户原话：「诊断文件从未生成」）：
+ *   以前 route 闸的诊断写进的是 `apply-error.log` —— 那是个**挂载失败**日志，
+ *   文件名里根本没有 "route"，内容还是一段伪装成报错的堆栈 →
+ *   用户在状态目录里翻不到任何 route 相关文件，只以为「从没写过」。
+ *   现在 route 闸的每一次动作（arm / settle / superseded）都往**这个**文件里写一行 JSON：
+ *   时间、会话、动作、理由，一行一件事，事后直接读文件就有铁证。
+ *
+ * @type {string}
+ */
+export const ROUTE_GATE_LOG_NAME = 'route-gate.jsonl';
+
+/**
+ * 路由闸诊断日志的完整路径。
+ * @param {string} [stateDir] 状态目录（不给或给空串就用默认的）。
+ * @returns {string}
+ */
+export function routeGateLogPath(stateDir) {
+    return path.join(resolveStateDir(stateDir), ROUTE_GATE_LOG_NAME);
+}
+
+/**
+ * 往路由闸诊断日志里追加**一行**（JSON Lines：一次事件一行）。
+ *
+ * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-guard`）。
+ * @param {Record<string, any>} record 这一行的内容。
+ * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛）。
+ */
+/**
+ * 把「计划 / 进度」**建议**写进人话附注文件（`<stateDir>/plain-notes.json`）。
+ *
+ * ★★★ 硬红线：只写附注文件 —— **不碰账本、不碰契约、不碰任何里程碑的 done 状态**。
+ *   自动勾选 = 模型自证，与契约第 6 条冲突。
+ * ★ 建议只是**给人看的参考**，不是审计证据 → 所以复用已有的附注存储
+ *   （不新增账本 kind、不改工具 schema —— 那会把关联面从 13 处扩到 26 处）。
+ * ★ 写不进去只降级（返回 false + 一行 warn），绝不抛错。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {string} goalId 目标（会话）id。
+ * @param {{plan?: string, progress?: string}} hint 抽取结果。
+ * @param {{logger?: any}} [options]
+ * @returns {boolean} 写成功与否。
+ */
+export function writePlanHintNote(stateDir, goalId, hint, { logger = console } = {}) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    const id = typeof goalId === 'string' ? goalId.trim() : '';
+    if (dir === '' || id === '') return false;
+    const file = plainNotesPath(dir);
+    if (file === '') return false;
+    const plan = String(hint?.plan ?? '').trim();
+    const progress = String(hint?.progress ?? '').trim();
+    if (plan === '' && progress === '') return false;
+    const body = [
+        plan === '' ? '' : `计划：${plan}`,
+        progress === '' ? '' : `进度：${progress}`,
+    ].filter((one) => one !== '').join(' ｜ ');
+    try {
+        const notes = { ...readPlainNotes(file, { logger }) };
+        notes[`${PLAN_HINT_NOTE_PREFIX}${id}`] = `（模型自述，未经确认）${body}`;
+        fs.writeFileSync(file, `${JSON.stringify(notes, null, 2)}\n`, 'utf8');
+        return true;
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-guard] 计划建议写不进附注文件（按没有建议处理）: ${file} — ${error?.message ?? error}`,
+        );
+        return false;
+    }
+}
+
+export function writeRouteGateLog(stateDir, record = {}) {
+    try {
+        const file = routeGateLogPath(stateDir);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8');
+        return true;
+    } catch {
+        // 取证失败绝不影响闸的判定。
+        return false;
+    }
 }
 
 /**
@@ -1564,6 +1694,9 @@ export function apply(ctx, config = {}) {
     //   落盘反而麻烦：重启后一条「待处理路由」会变成隔天的旧账，把会话锁死。
     //   兜底见 {@link settlePendingRoute}（有效期到了 / 这一轮过去了 → 自动按 queue 处理）。
     const pendingRoutes = new Map();
+    // ★★ t33：无契约会话**动过手**的标记（sessionId → true）。
+    //   由 tools/pre-execute 置位（只读命令不置位），由 pre-step 消费（注入一次提醒）。
+    const noGoalWork = new Map();
     // ★★ R3：**已经处理过**的那些话（会话 → 它们的 key 集合）。
     //   为什么要有：轮末触发会对**同一句**再 arm 一次 → 下一轮结算时留下一条
     //   「模型没有处理这句话」的兜底记录 —— 而模型**明明处理过了**。
@@ -1576,39 +1709,121 @@ export function apply(ctx, config = {}) {
     const settledRoutes = new Map();
 
     /**
-     * 这一轮「宿主注入消息」的**身份**（同一轮里是同一个 → 下一模型步不算换轮）。
+     * 这一轮的**身份**（同一轮里是同一个 → 下一模型步不算换轮）。
      *
-     * ★★ t22（F-D 死锁的真凶）：goal 会话**每轮末尾**都有宿主注入的 `<goal_round>`，
-     *   pre-step **每个模型步**都跑一次 → 「最后一条是不是人类消息」在 goal 会话里**恒为 false**。
-     *   以前把「不是人类回合」当轮末信号 → 恰恰在模型要三选一的那一步把待处理路由结算掉
-     *   → 模型再调 goal_route 只得到「没有待处理的路由」→ **有闸无出口**的死锁。
-     *   ★ 所以轮末**不能**看「是不是人类回合」，要看「宿主注入消息换没换」——
-     *   换了 = 真的进入了新一轮；没换 = 还是这一轮（模型正在被闸拦着做三选一）。
+     * ★★★ 2026-11-12 真机事故（**「有闸无出口」的真凶**）：
+     *   以前这个身份是**只**从「最后一条宿主注入消息」算出来的（取它的 id，没有 id 就取注入条数）。
+     *   而真机上宿主**每个模型步都会重新注入一条 `<goal_round>`**（新 id）——
+     *   于是**同一轮里**身份每个模型步都变 → `settlePendingRoute` 的 newTurn 判成真 →
+     *   闸刚拦下工具、模型正要调 `goal_route` 三选一，那条待处理路由就被「兜底结算」掉了
+     *   → 模型调 goal_route 只得到「**没有待处理的路由**」。
+     *   ★ 铁证（2026-11-12 读真机账本 `~/.dsh/storages/dsh-goal-guard/ledger.json`）：
+     *     26 条 route 记录**全部**是 `by='auto'`（兜底结算），**一条** `by='model'` 都没有 ——
+     *     模型一次都没能三选一成功过。
+     *   ★ 另一份铁证（同一天读同一份账本）：`kind=action` 记录里的轮次号 102→103→104…
+     *     **每个用户回合才 +1**（而 pre-step 每个模型步都跑一次）→ 宿主给的
+     *     `payload.turn` 就是**回合号**（同一回合内不变、换回合就变）—— 这是权威信号。
+     *
+     * ★ 现在的口径（**三段拼在一起**，比较时按可靠度取用）：
+     *   `turn:<宿主回合号>` —— 权威：有它就以它为准（同一回合内不变）。
+     *   `human:<真人那句话的标识>` —— 用户又发话了就变（与 mark 的判据一致）。
+     *   `inj:<注入消息的身份>` —— 旧口径：宿主没给回合号时的兜底（自动续轮那一轮没有真人发话）。
+     *
+     * ★★★ 真机证据（2026-11-12，两条独立读数）：
+     *   ① **宿主契约里 `payload.turn` 是存在的**（cordis_inspect_query 取 Host 的
+     *      `agent/pre-step` 事件契约）：
+     *      `'agent/pre-step'(this, payload: { agent: Agent; messages: UserMessage[];
+     *        turn: number; step: number; signal: AbortSignal; modelSelection: … }, next)`
+     *      → `turn`（回合号）与 `step`（回合内步数）是**两个独立字段**，
+     *      宿主按契约就该给 `turn`。
+     *   ② **真机上它每回合才 +1**（读 `~/.dsh/storages/dsh-goal-guard/ledger.json`）：
+     *      `kind=action` 记录里的轮次号是 102 → 103 → 104 → …（2026-11-12 00:30 → 00:34 →
+     *      00:41 → 00:43 → 00:44 → 00:53 → 01:02 → 01:07 → 01:35 → 01:46），
+     *      **一个用户回合 +1**；而同一段时间里 pre-step 的 brief 记录（每个模型步一条）
+     *      有十几条 —— 回合号明显**不是**模型步计数。
+     *   ③ **反面读数（为什么不能拿注入 id 当轮身份）**：`~/.dsh/storages/dsh-goal-guard/
+     *      apply-error.log` 里成对的 route 闸面包屑（arm / settle）**相隔约 11 秒**
+     *      （≈ 一个模型步），而两条记录里的 `turn=inj:id:…` **完全相同** ——
+     *      说明结算发生时「当前注入身份」已经与 arm 时不同：**注入 id 在同一回合内就会变**
+     *      （宿主每个模型步重新注入一条 `<goal_round>`）→ 拿它判「换轮」= 每步误结算一次
+     *      = **有闸无出口**。
+     *   ④ **兜底**：`payload.turn` 在某些宿主路径下可能缺失 → 此时**按同一轮处理**
+     *      （宁可多留一轮，也不误结算）—— 比较顺序见 {@link routeTurnChanged}。
      *
      * @param {any[]} messages pre-step 的 decision.messages。
-     * @returns {string} 身份串；这一轮没有宿主注入消息时返回空串。
+     * @param {any} [turn] 宿主给的回合号（`payload.turn`）。
+     * @returns {string} 身份串；三个信号都认不出时返回空串（调用方据此**不结算**，宁可多留一轮也不误杀）。
      */
-    const routeTurnIdentityOf = (messages) => {
+    const routeTurnIdentityOf = (messages, turn = null) => {
         const list = Array.isArray(messages) ? messages : [];
+        // ① 宿主自己的回合号（同一回合内不变、换回合就变）。
+        const turnNumber = Number(turn);
+        const turnPart = Number.isFinite(turnNumber) && turnNumber > 0 ? `turn:${turnNumber}` : '';
+        // ② 真人那句话的标识（用户又发话了就变）。
+        const mark = userTurnMark(list);
+        const humanPart = mark === '' ? '' : `human:${mark}`;
+        // ③ 宿主注入消息的身份（自动续轮那一轮没有真人发话时用得上）。
         const injected = list.filter((message) => isHarnessInjectedMessage(message) === true);
-        if (injected.length === 0) return '';
-        // ① 身份字段优先（宿主给了 id 之类）：取**最后一条**注入消息的身份。
-        for (const key of ['id', 'messageId', 'createdAt', 'at', 'time']) {
-            const value = injected[injected.length - 1]?.[key];
-            if (value !== undefined && value !== null && String(value) !== '') {
-                return `inj:${key}:${String(value)}`;
+        let injPart = '';
+        if (injected.length > 0) {
+            let found = '';
+            for (const key of ['id', 'messageId', 'createdAt', 'at', 'time']) {
+                const value = injected[injected.length - 1]?.[key];
+                if (value !== undefined && value !== null && String(value) !== '') {
+                    found = `${key}:${String(value)}`;
+                    break;
+                }
             }
+            // ★ 绝不拿内容当身份（内容在同一回合里也会变）。
+            injPart = found === '' ? `inj:count:${injected.length}` : `inj:${found}`;
         }
-        // ★★ t24（F-T）：**绝不拿内容当身份**。
-        //   理由：真机注入消息通常**没有** id 字段 → 早先的 content 兜底等于「实际全靠内容」，
-        //   而同一轮里宿主更新续跑提示、或 continuum 追加一条续接消息 → 内容就变了 →
-        //   身份跟着变 → 误判成新轮 → t22 修掉的死锁**可能复发**（只剩 TTL 5 分钟兜底）。
-        //   ★ 没有身份字段时用**注入条数**当粗粒度身份：同一轮里条数不变（宿主改写提示不改条数），
-        //     每进一轮宿主多注入一条 → 条数变 → 判得出换轮（这一条保住了「下一轮自动兜底结算」，
-        //     那是既有保证：模型不理闸时不许把会话锁死）。
-        //   ★ 内容不是身份：宁可判不出换轮，也不把同一轮误判成新一轮。
-        //     真的换轮必然伴随**用户发新话** → mark 变 → spokeAgain 也覆盖（见 settlePendingRoute）。
-        return `inj:count:${injected.length}`;
+        if (turnPart === '' && humanPart === '' && injPart === '') return '';
+        return `${turnPart}|${humanPart}|${injPart}`;
+    };
+
+    /**
+     * 两个身份**是不是换了回合**（比较时按可靠度取用）。
+     *
+     * ★★ t3 修正（复核意见：比较顺序错了 —— 老顺序把「注入消息身份」排在「真人那句话」前面）。
+     *   现在的顺序（**从可靠到不可靠**）：
+     *     ① 两边都有**宿主回合号**（`payload.turn`）→ **只比它**：
+     *        同一回合内它不变 → 这一轮**不会**被误结算（这正是真机事故的根因）。
+     *     ② 没有回合号 → 比**真人那句话的标识**（`userTurnMark`）：
+     *        同一用户回合内稳定、**用户再发话才变** → 判「换了回合」可靠。
+     *     ③ human 也拿不到（自动续轮那一轮没有真人发话）→ 才退到**注入消息的身份**（老口径）。
+     *     ④ 全都拿不准 → **视作同一轮**（宁可多留一轮，也不误结算 —— 误结算就是「有闸无出口」）。
+     *
+     * ★★ 「**inj 变了但 human 没变**」现在判成**不是**换轮（② 先于 ③）：
+     *   这正是真机事故的形态 —— 宿主每个模型步都重新注入一条 `<goal_round>`（新 id），
+     *   而真人那句话没变；老口径拿 inj 判「换轮」→ 路由在模型还没来得及三选一时就被结算掉
+     *   → **有闸无出口**。
+     *
+     * @param {string} stored 上一次记下的身份。
+     * @param {string} current 这一次的身份。
+     * @returns {boolean}
+     */
+    const routeTurnChanged = (stored, current) => {
+        const text1 = String(stored ?? '');
+        const text2 = String(current ?? '');
+        if (text1 === '' || text2 === '') return false;
+        const parse = (text) => {
+            const parts = String(text).split('|');
+            return {
+                turn: String(parts[0] ?? '').startsWith('turn:') ? String(parts[0]).slice(5) : '',
+                human: String(parts[1] ?? '').startsWith('human:') ? String(parts[1]).slice(6) : '',
+                inj: String(parts[2] ?? '').startsWith('inj:') ? String(parts[2]).slice(4) : '',
+            };
+        };
+        const a = parse(text1);
+        const b = parse(text2);
+        // ① 宿主回合号：两边都有就以它为准（同一回合内它不变）。
+        if (a.turn !== '' && b.turn !== '') return a.turn !== b.turn;
+        // ② 真人那句话：同一用户回合内稳定、用户再发话才变。
+        if (a.human !== '' && b.human !== '') return a.human !== b.human;
+        // ③ human 拿不到 → 才退到注入消息的身份（自动续轮那一轮才走到这里）。
+        if (a.inj !== '' && b.inj !== '') return a.inj !== b.inj;
+        // ④ 拿不准 → 视作同一轮（宁可多留一轮，也不误结算）。
+        return false;
     };
 
     /**
@@ -1627,7 +1842,7 @@ export function apply(ctx, config = {}) {
     /**
      * 记一条「待处理路由」（用户这句话挂不上任何验收条）。
      *
-     * @param {{sessionId: string, userText?: string, quote?: string, hint?: string, near?: string, conf?: number, titles?: string[], mark?: string, key?: string}} input
+     * @param {{sessionId: string, userText?: string, quote?: string, hint?: string, near?: string, conf?: number, titles?: string[], completed?: boolean, doneItems?: any[], mark?: string, key?: string}} input
      * @returns {any} 待处理路由。
      */
     const armPendingRoute = ({
@@ -1638,6 +1853,8 @@ export function apply(ctx, config = {}) {
         near = '',
         conf = 0,
         titles = [],
+        completed = false,
+        doneItems = [],
         mark = '',
         key = '',
         turnIdentity = '',
@@ -1653,6 +1870,18 @@ export function apply(ctx, config = {}) {
             near: String(near ?? ''),
             conf: Number(conf ?? 0),
             titles: [...(Array.isArray(titles) ? titles : [])].map((one) => String(one ?? '')),
+            // ★★ t30：**目标是不是已经做完了**（拦截提示要据此给「重开 / 新增」两个出口）。
+            completed: completed === true,
+            // ★ 已经做完的那几条里程碑（重开要从这里选）。
+            doneItems: (Array.isArray(doneItems) ? doneItems : []).map((one) => ({
+                index: Number(one?.index ?? 0),
+                title: String(one?.title ?? ''),
+                milestones: (Array.isArray(one?.milestones) ? one.milestones : []).map((m) => ({
+                    id: String(m?.id ?? ''),
+                    title: String(m?.title ?? ''),
+                    checked: m?.checked === true,
+                })),
+            })),
             // ★ 回合标识：用来判「用户又发新话了」（同一条 mark = 同一轮）。
             mark: String(mark ?? ''),
             // ★★ t22：**这一轮的身份**（宿主注入消息的身份）——
@@ -1674,13 +1903,31 @@ export function apply(ctx, config = {}) {
      * ★★ t22：route 闸以前**一条诊断都不写** → 真机复现只能靠口述。
      *   arm / 结算 / 被新话顶掉 三个动作各写一行，事后读文件就有铁证。
      *
+     * ★★ 2026-11-12（诊断文件「从未生成」那一条）：**写两个地方**：
+     *   ① `route-gate.jsonl`（状态目录里**一眼能认出来**的那个文件）：一行一件 JSON，
+     *      带时间 / 会话 / 动作 / 理由 —— 用户翻状态目录能直接找到它；
+     *   ② `apply-error.log`（老面包屑，保留）：`stage=route-gate` 那一行不许消失
+     *      （既有用例钉着它，也是别的排障路径的入口）。
+     *
      * @param {string} action 发生了什么（arm / settle / superseded）。
      * @param {string} sessionId 会话 id。
      * @param {any} route 那条路由。
-     * @param {string} extra 额外说明。
+     * @param {string} extra 额外说明（**理由**）。
      * @returns {void}
      */
     const writeRouteGateDiagnostic = (action, sessionId, route, extra = '') => {
+        const at = Date.now();
+        writeRouteGateLog(diagnosticDir, {
+            at: new Date(at).toISOString(),
+            atMs: at,
+            action: String(action ?? ''),
+            sessionId: String(sessionId ?? ''),
+            key: String(route?.key ?? ''),
+            mark: String(route?.mark ?? ''),
+            turnIdentity: String(route?.turnIdentity ?? ''),
+            quote: String(route?.quote ?? route?.userText ?? '').slice(0, 200),
+            reason: String(extra ?? ''),
+        });
         try {
             writeApplyDiagnostic(diagnosticDir, {
                 stage: 'route-gate',
@@ -1753,8 +2000,10 @@ export function apply(ctx, config = {}) {
         if (!route) return null;
         const expired = Date.now() > route.expiresAt;
         const spokeAgain = mark !== '' && mark !== route.mark;
-        const newTurn = (route.turnIdentity !== '' || turnIdentity !== '')
-            && route.turnIdentity !== turnIdentity;
+        // ★★ 2026-11-12：换轮判据换成 routeTurnChanged（**按可靠度取信号**）：
+        //   宿主给了回合号就以它为准（同一回合内它不变 → 这一轮不会被误结算），
+        //   没有才退回旧的「注入消息换了」口径（自动续轮那一轮没有真人发话时用得上）。
+        const newTurn = routeTurnChanged(route.turnIdentity, turnIdentity);
         const turnEnded = spokeAgain || newTurn;
         if (!force && !expired && !turnEnded) return route;
         pendingRoutes.delete(sessionId);
@@ -1870,6 +2119,9 @@ export function apply(ctx, config = {}) {
             extraction: null,
             acceptanceItems: [],
             acceptanceTitles: [],
+            // ★★ t30：目标完成态（判据只有一处：ledger.goalCompletion）。
+            completion: null,
+            completed: false,
             early: '',
         };
         if (sessionId === '') return outcome;
@@ -1887,6 +2139,11 @@ export function apply(ctx, config = {}) {
             const acceptanceState = reduceAcceptanceState(history, contract.acceptance);
             outcome.acceptanceItems = acceptanceState.items;
             outcome.acceptanceTitles = acceptanceTitles(acceptanceState.items);
+            // ★★ t30：**目标是不是已经做完了**（判据只有一处：ledger.goalCompletion）。
+            //   目标做完了又来新工作 → 闸要给「重开某条 / 新增一条」两个出口，
+            //   而且这句话就算挂得上某条**已经做完**的验收，也不能再静静挂上去（没人看得见）。
+            outcome.completion = goalCompletion(history, contract.acceptance);
+            outcome.completed = outcome.completion.completed === true;
             // ★ 最近用过的工具名（从账本里的 action 条目读 —— 不另开一份状态）。
             const toolNames = [...new Set(history
                 .filter((entry) => entry?.kind === 'action')
@@ -1915,7 +2172,10 @@ export function apply(ctx, config = {}) {
             }
             const generated = await generateGoalCard({
                 llm: serviceOf(ctx, 'llm'),
-                config: cardConfig,
+                // ★★ t23：路由抽取用**独立**的一路配置（面板「路由抽取模型」）；
+                //   没配 → 回落 goal-card.js 的默认（siliconflow / Qwen3-8B）；
+                //   二审那组（criticState.provider/model）**不受影响**。
+                config: { ...cardConfig, ...resolveRouteExtractConfig(service.criticConfig ?? {}, cardConfig) },
                 input,
                 logger,
             });
@@ -2040,6 +2300,9 @@ export function apply(ctx, config = {}) {
                 extraction: outcome?.extraction ?? null,
                 // ★ 没有契约 = 没有目标 → 闸不亮（详见 decideRouteTrigger 的判据表）。
                 hasContract: outcome?.early !== 'no-contract',
+                // ★★ t30：**目标是不是已经做完了**（判据只有一处：ledger.goalCompletion）。
+                //   做完了又来新工作 → 要拦，并给「重开某条 / 新增一条」两个出口。
+                goalCompleted: outcome?.completed === true,
             });
             if (verdict.needed !== true) return null;
             const key = routeKeyOf(mark, statement);
@@ -2075,6 +2338,9 @@ export function apply(ctx, config = {}) {
                 near: String(extraction?.near ?? ''),
                 conf: Number(extraction?.conf ?? 0),
                 titles: outcome?.acceptanceTitles ?? [],
+                // ★★ t30：目标完成态 + 已经做完的那几条（拦截提示据此给两个出口）。
+                completed: outcome?.completed === true,
+                doneItems: outcome?.completion?.doneItems ?? [],
                 mark,
                 key,
                 turnIdentity,
@@ -2402,6 +2668,12 @@ export function apply(ctx, config = {}) {
     const criticOverride = readCriticOverride(diagnosticDir, { logger });
     // ★ 用 `let`：面板改设置时要**立刻生效**（下面 updateCriticConfig 会重设它）。
     let criticState = { ...criticConfig, ...(criticOverride ?? {}) };
+    // ★★ t23：路由抽取（目标卡抽取）是**独立**的一路 —— 这里解析成**具体值**
+    //   （面板要显示「当前用哪个模型」、抽取调用要直接用）。
+    //   旧配置文件没有 `routeExtract` → 回落宿主配置（card）→ 再回落默认
+    //   （siliconflow / Qwen/Qwen3-8B，DSH 已配置的硅基流动免费模型）。
+    //   ★ 这一路**不碰**二审那组（provider / model / fallback / rounds 各是各的）。
+    criticState.routeExtract = resolveRouteExtractConfig(criticState, plain?.card ?? {});
     service.criticConfig = criticState;
     let criticGate = createCriticGate({ rounds: criticState.rounds });
     /**
@@ -2472,7 +2744,8 @@ export function apply(ctx, config = {}) {
         const rounds = patch?.rounds === undefined ? criticState.rounds : Number(patch.rounds);
         if (model === '' || !Number.isFinite(rounds) || Math.floor(rounds) !== rounds || rounds <= 0) {
             logger?.warn?.(`[${name}] 二审配置参数不合法（按没改处理）: model=${model} rounds=${rounds}`);
-            return null;
+            // ★★ t28：失败原因**带出去**（路由层要回具体错误码，别笼统的「服务端拒绝了」）。
+            return 'invalid-params';
         }
         const provider = typeof patch?.provider === 'string' ? patch.provider.trim() : '';
         // ★ 2026-11-07：**只在真的传了非空值时才覆盖**。
@@ -2490,8 +2763,21 @@ export function apply(ctx, config = {}) {
             : (criticState.fallback && typeof criticState.fallback === 'object'
                 ? { ...criticState.fallback }
                 : { provider: '', model: '', reasoningEffort: '' });
-        const next = { ...criticState, enabled, provider: provider || criticState.provider, model, reasoningEffort, fallback, rounds };
-        if (!writeCriticOverride(diagnosticDir, next, { logger })) return null;
+        // ★★ t23：路由抽取是**独立**的一路（面板「路由抽取模型」）—— 存在 `routeExtract` 字段里，
+        //   **不覆盖**二审那组（provider / model / fallback / rounds 原样保留）。
+        //   缺项沿用**当前值**（跟二审那组一个口径：不传就不改）。
+        const routeExtract = resolveRouteExtractConfig(
+            { routeExtract: patch?.routeExtract },
+            {
+                provider: criticState.routeExtract?.provider ?? '',
+                model: criticState.routeExtract?.model ?? '',
+            },
+        );
+        const next = { ...criticState, enabled, provider: provider || criticState.provider, model, reasoningEffort, fallback, rounds, routeExtract };
+        if (!writeCriticOverride(diagnosticDir, next, { logger })) {
+            // ★★ t28：写盘失败也有**明确的码**（面板能显示「服务端写盘失败」，不是笼统拒绝）。
+            return 'write-failed';
+        }
         criticState = next;
         // ★ 节流闸的轮数是**建闸时**定下的 → 改了轮数要重建闸（否则新轮数不生效）。
         criticGate = createCriticGate({ rounds });
@@ -2503,7 +2789,9 @@ export function apply(ctx, config = {}) {
         return criticState;
     };
     const sessionRounds = new Map();
-    const runCritic = async (signal, contract) => {
+    // ★★ t35：sessionId **可选**（默认空串 = 不带这个键）—— opencode-go 这类
+    //   provider 缺了它会报 MissingSessionID，别的 provider 不在意。
+    const runCritic = async (signal, contract, sessionId = '') => {
       // 开关关掉 → 一次模型调用都不发（省 token，也省得评审器自己吓自己）。
       if (!criticState.enabled) {
         logger.debug?.(`[${name}] 二审已关闭（config.critic.enabled=false），本次不评审`);
@@ -2523,6 +2811,8 @@ export function apply(ctx, config = {}) {
         // 解析后的值盖在上面，但保留别的键（例如 actions）—— 旧配置不丢东西。
         config: { ...(plain?.critic ?? {}), ...criticState },
         logger,
+        // ★★ t35：把会话 id 传下去（严格校验的 provider 需要它）。
+        sessionId,
       });
       signal.critic = review;
       service.criticReviews.push({ ...signal, critic: review });
@@ -3537,7 +3827,7 @@ const rememberAction = (sessionId, execution) => {
         //     但**人格与口径不同**：验收员是「拿不准就说不够」，有牙齿（说不够就退回补证）。
         //   ★ 配置关掉二审（critic.enabled=false）时，验收员也不跑 —— 那就退化成「只验退出码」，
         //     返回里会如实写「未评审」，不假装验过。
-        reviewEvidence: async ({ milestone, evidence, exitCode, output, contract } = {}) => {
+        reviewEvidence: async ({ milestone, evidence, exitCode, output, contract, sessionId = '' } = {}) => {
           if (criticState?.enabled === false) {
             return {
               verdict: 'pass',
@@ -3562,6 +3852,8 @@ const rememberAction = (sessionId, execution) => {
             llm,
             config: criticState,
             logger,
+            // ★★ t35：会话 id 透传给验收员（opencode-go 缺它就报 MissingSessionID）。
+            sessionId,
           });
         },
         onToolsRegistered: (count) => {
@@ -3744,7 +4036,8 @@ const rememberAction = (sessionId, execution) => {
                 service.softSignals.push(signal);
                 logger.warn?.(`[${name}] 漂移软信号（不拦截，留给 LLM 二审）：${verdict.detail}`);
                 // 交给模型做一次独立二审（只记录、不拦截；失败一律降级为 none）
-                void runCritic(signal, contract);
+                // ★★ t35：带上当前会话 id（严格校验的 provider 需要它）。
+                void runCritic(signal, contract, sessionIdOf(execution));
               }
               return undefined;
             });
@@ -4012,7 +4305,11 @@ const rememberAction = (sessionId, execution) => {
                         // ★★ t22：**这一轮的身份**（宿主注入消息的身份）——
                         //   同一轮里它不变（模型正在被闸拦着做三选一）→ 绝不结算这条路由；
                         //   换了 = 真的进了新一轮 → 上一轮确实没处理 → 才兜底结算。
-                        routeTurnId = routeTurnIdentityOf(decision.messages);
+                        // ★★★ 2026-11-12：身份改用**宿主的轮次号**（`payload.turn`）。
+                        //   以前是从「最后一条宿主注入消息」算的 → 真机上每个模型步都重新注入一条
+                        //   （新 id）→ 同一轮里身份每个模型步都变 → 待处理路由在模型还没来得及
+                        //   三选一时就被结算掉 → **有闸无出口**（闸说有路由，goal_route 说没有）。
+                        routeTurnId = routeTurnIdentityOf(decision.messages, payload?.turn);
                         lastTurnIdentities.set(sessionId, routeTurnId);
                         // ★★ t24：兜底结算**挪到本轮判定之后**（见下面的 settlePendingRoute 调用）。
                         //   为什么挪：以前结算在「arm 新路由」**之前** → 用户连说两句不同的话时，
@@ -4281,13 +4578,33 @@ const rememberAction = (sessionId, execution) => {
                     //   它清不掉，只会一直看着一条永远挂着的尾巴（这也是「互相喂」的来源）。
                     //   ★ 口径同上：查不到 / 抛错 → 照旧注入。
                     //   ★ 拆成两行是**故意的**：上面那行原文一个字不动（既有源码级断言认它）。
+                    // ★★ t33：无契约会话的「你还没有目标」提醒（**提醒，不是闸**）。
+                    //   ① 触发条件：这个会话**动过手**（tools/pre-execute 记下的标记：
+                    //      只读命令不记）**且** 到现在还没有契约；
+                    //   ② **只注入一次**（标记用完即清 + 指纹去重）；
+                    //   ③ **绝不拦**：这一段只是往上下文里加一句话，工具照常执行。
+                    let noGoalTip = '';
+                    try {
+                        if (noGoalWork.get(sessionId) === true) {
+                            noGoalWork.delete(sessionId);
+                            const contract = await ledger.read(sessionId);
+                            // ★ 中途 declare 了目标 → 不用提醒了（提醒会变成假话）。
+                            if (!contract) noGoalTip = noGoalReminderText();
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 「你还没有目标」提醒判定失败（按不提醒处理）: ${error?.message ?? error}`);
+                    }
                     const debtTextAll = pending.length === 0 ? '' : buildDebtBriefing(pending);
                     const settleToolExec = { agent: payload?.agent ?? null };
                     const canSettleNow = canUseGoalTools(serviceOf(ctx, 'tools'), settleToolExec, SETTLE_TOOL_NAMES);
                     const debtText = canSettleNow ? debtTextAll : '';
                     // ★ 四样都没有 → **什么都不做**（不消耗额度，也不动指纹）。
+                    //   ★ t15/t16 复核结论：这条注入通道**不能**用来传「正文写了计划就要落里程碑」——
+                    //   它有空返回 + 指纹去重 → 普通回合（没欠账 / 没卡住 / 没承诺）模型看不到。
+                    //   ★ 那条硬要求现在挂在 **goal_accept 的工具描述**上（src/tools.js）
+                    //   —— 工具表是模型**每一轮**都看得见的通道。
                     if (toolBrief === '' && debtText === '' && stuckTip === ''
-                        && promiseTip === '') return decision;
+                        && promiseTip === '' && noGoalTip === '') return decision;
                     // ★ 轮次分桶（方案 C）：先算出来再拼 —— 别直接写进数组字面量，
                 //   那会跨行把常量名切开，源码级断言就匹配不到了（今天踩过一次）。
                 const turnBucketIndex = Math.floor(
@@ -4301,6 +4618,8 @@ const rememberAction = (sessionId, execution) => {
                         // ★★ t48：待确认区也要进指纹 —— 它是「每轮都要提醒一次」的东西，
                         //   指纹不变就会被当成「已经提醒过」而静默丢掉（过期机制那边还在数轮次）。
                         `promise:${promiseTip}`,
+                        // ★★ t33：「你还没有目标」的提醒也进指纹（它只该出现一次）。
+                        `noGoal:${noGoalTip}`,
                         // ★★ 未清的欠账必须**持续提醒**，不能贴一次就永远沉默。
                         //   （2026-11-06 验收员指出：只验证了「贴一次」，没验证「不清就一直提醒」。）
                         //   办法：指纹里加一个「小时」粗粒度 —— 同一小时内不重复（省 token），
@@ -4316,7 +4635,8 @@ const rememberAction = (sessionId, execution) => {
                     if (briefedSessions.get(sessionId) === fingerprint) return decision;
                     const text = [
                         stuckTip,
-                        // ★★ t48：疑似承诺（未入账）—— 先提醒、后落账的那一半。
+                        // ★★ t33：「你还没有目标」的提醒（提醒，不是闸）。
+                        noGoalTip,
                         promiseTip,
                         toolBrief === '' ? '' : `【上一轮工具失败简报】${toolBrief}`,
                         debtText,
@@ -4473,7 +4793,7 @@ const rememberAction = (sessionId, execution) => {
                 askedAt,
             });
             const brief = objective === ''
-                ? '（只改允许范围或验收条件，目标那句话本身没变）'
+                ? '（只改允许范围或里程碑 / 阶段，目标那句话本身没变）'
                 : (objective.length > 100 ? `${objective.slice(0, 100)}…` : objective);
             // ★★ 代理驱动会话豁免（2026-11-06，成员会话真机报障）：
             //   这类会话的授权来源是**它接到的任务**，不是"人说一句话"。
@@ -4631,6 +4951,31 @@ const rememberAction = (sessionId, execution) => {
                 } catch (error) {
                     // ★ 闸自己出错**按放行**（绝不锁死模型 —— 闸不得存在解不开的状态）。
                     logger.warn?.(`[${name}] 目标路由闸判定失败（按放行处理）: ${error?.message ?? error}`);
+                }
+                // ── ★★ t33：无契约会话的「你还没有目标」提醒（**提醒，不是闸**）────────
+                //
+                // ★ **绝不拦**：这里只**记一个标记**（工具照常执行 ✓）。
+                //   标记由下一个模型步的 pre-step 消费 → 往上下文里注入**一次**提醒。
+                // ★ 「有副作用」的判定**复用路由闸那把尺子**（isRouteBlockingTool）：
+                //   它已经会看只读 shell 命令（Get-ChildItem / git status…）→ 只读不触发 ✓。
+                try {
+                    const noGoalSession = sessionIdOf(execution);
+                    const noGoalTool = String(execution?.name ?? execution?.tool ?? '').trim();
+                    if (noGoalSession !== '' && noGoalTool !== ''
+                        && noGoalWork.get(noGoalSession) !== true) {
+                        const sideEffecting = isRouteBlockingTool(
+                            noGoalTool,
+                            actionFromExecution(execution),
+                            argsOfExecution(execution),
+                        );
+                        if (sideEffecting) {
+                            const contract = await ledger.read(noGoalSession);
+                            // ★ 没有契约 = 这个会话干的活没有里程碑、也没有验收 → 记一笔，等着提醒它。
+                            if (!contract) noGoalWork.set(noGoalSession, true);
+                        }
+                    }
+                } catch (error) {
+                    logger.debug?.(`[${name}] 「你还没有目标」标记失败（按不提醒处理）: ${error?.message ?? error}`);
                 }
                 // ── ★ 目标变更硬闸（2026-11-06 用户口径）─────────────────────────
                 //
@@ -5162,6 +5507,8 @@ const rememberAction = (sessionId, execution) => {
                 //     被外层 catch 静默吞掉 —— 表现是「手工调用能读到、插件里一条都没有」。
                 //     任何在这个处理器里加代码的人，先确认这一行还在。
                 const sessionId = sessionIdOf(payload);
+                // ★★ t15：**先取**（不删）本轮模型输出 —— 下面承诺捕获那段会把它 delete 掉。
+                const planSourceText = assistantBuffers.get(sessionId) ?? '';
                 // ★★ 入口诊断（2026-11-06，临时）：证明这个处理器在**真机回合**里到底跑不跑。
                 //   如果连 `[enter]` 都不出现，说明事件根本没触发 —— 那么问题就不在承诺扫描逻辑里，
                 //   而在「这个事件在当前 DSH 版本下什么时候才发」。这一行是无条件写的，
@@ -5410,6 +5757,76 @@ const rememberAction = (sessionId, execution) => {
                     // 抓不到承诺是缺陷，但不许因此让整个 turn-stopping 崩掉。
                     logger.warn?.(`[${name}] 承诺捕获失败（本轮继续）：${error?.message ?? error}`);
                 }
+                // ★★ t15：回合结束时抽一次「计划 / 进度」，落成**一条建议**（给人看）。
+                //   ★★★ 硬红线：抽取结果**只进人话附注文件**（plain-notes.json）——
+                //     **绝不碰契约 / 验收条 / 任何里程碑的 done 状态**
+                //     （自动勾选 = 模型自证，与契约第 6 条冲突）。
+                //   ★ 失败（没有 llm / 超时 / 非法输出 / 没有计划内容）→ **静默跳过**：
+                //     不抛错、不写脏数据、不打断回合结束。
+                try {
+                    // ★ 数据源：内存里的本轮输出（session/event 累积）；拿不到再读持久化日志
+                    //   （readLastTurnAssistantText 返回 {text, file}）。
+                    let lastText = typeof planSourceText === 'string' ? planSourceText : '';
+                    if (lastText.trim() === '') {
+                        try {
+                            const fromLog = await readLastTurnAssistantText(sessionId);
+                            lastText = typeof fromLog?.text === 'string' ? fromLog.text : '';
+                        } catch {
+                            lastText = '';
+                        }
+                    }
+                    if (lastText.trim() !== '') {
+                        const llm = serviceOf(ctx, 'llm');
+                        const provider = criticState.provider;
+                        const model = criticState.model;
+                        if (llm && typeof llm.stream === 'function'
+                            && typeof model === 'string' && model !== '') {
+                            const contract = await ledger.read(sessionId);
+                            const milestones = acceptanceItems(contract?.acceptance ?? [])
+                                .flatMap((item) => (Array.isArray(item?.milestones) ? item.milestones : [])
+                                    .map((one) => String(one?.title ?? '').trim()))
+                                .filter((one) => one !== '');
+                            // ★ 超时兜底（critic 范式）：抽取跑在回合结束里，不能把回合结束拖住。
+                            const controller = typeof AbortController === 'function'
+                                ? new AbortController()
+                                : null;
+                            const timer = controller
+                                ? setTimeout(() => controller.abort(), PLAN_HINT_TIMEOUT_MS)
+                                : null;
+                            let out = '';
+                            try {
+                                const stream = llm.stream({
+                                    provider,
+                                    model,
+                                    system: PLAN_HINT_EXTRACT_SYSTEM,
+                                    messages: [{
+                                        role: 'user',
+                                        content: [{
+                                            type: 'text',
+                                            text: buildPlanHintPrompt({ text: lastText, milestones }),
+                                        }],
+                                    }],
+                                    temperature: 0,
+                                    maxTokens: 300,
+                                    signal: controller?.signal,
+                                });
+                                for await (const chunk of stream) {
+                                    if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                                        out += chunk.text;
+                                    }
+                                }
+                            } finally {
+                                if (timer) clearTimeout(timer);
+                            }
+                            // ★ 严格解析（critic 范式）：不是合法 JSON / 两个字段都空 → null → 不写。
+                            const hint = parsePlanHint(out);
+                            if (hint) writePlanHintNote(diagnosticDir, sessionId, hint, { logger });
+                        }
+                    }
+                } catch (error) {
+                    // 抽不出来是常态（没有 llm / 超时 / 非法输出）—— 只留一行 warn，不许打断回合结束。
+                    logger.warn?.(`[${name}] 计划建议抽取失败（本轮继续）：${error?.message ?? error}`);
+                }
                 try {
                     const sessionId = sessionIdOf(payload);
                     if (sessionId === '') return undefined;
@@ -5519,6 +5936,24 @@ const rememberAction = (sessionId, execution) => {
                     }
                 } catch (error) {
                     logger.warn?.(`[${name}] turn 结束自动检查失败（不影响这一轮）: ${error?.message ?? error}`);
+                }
+                // ★★★ 2026-11-12：**轮末结算**还没处理的待处理路由（这一轮真的结束了）。
+                //   ★ 为什么必须在这里结算（而不是只靠 pre-step 判「轮身份变了」）：
+                //     真机上宿主**每个模型步都会重新注入**一条 `<goal_round>`（新 id），
+                //     以前那个「轮身份」每个模型步都变 → 路由在模型还没来得及三选一时
+                //     就被结算掉 → 闸说有路由、goal_route 说没有（**有闸无出口**）。
+                //     轮身份改用宿主自己的轮次号以后，pre-step 只在「轮次号真的变了」时结算；
+                //     **轮末由这个事件结算** —— 它才是权威的「这一轮结束了」信号。
+                //   ★ 结算 = 按 queue 处理（用户的原话进队列，一个字不丢），
+                //     模型不理闸时**绝不把会话锁死**（这一条是本闸的底线，不能破）。
+                if (pendingRoutes.has(sessionId)) {
+                    await settlePendingRoute(sessionId, {
+                        humanTurn: false,
+                        mark: '',
+                        turnIdentity: lastTurnIdentities.get(sessionId) ?? '',
+                        why: '这一轮结束还没处理',
+                        force: true,
+                    });
                 }
                 // ★★ t84：轮末也触发一次目标卡（与「用户发话」那次**各触发一次**）。
                 //   ★ 用户原话沿用 pre-step 记下来的那一句（两个触发点看到同一件事）。

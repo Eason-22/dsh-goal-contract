@@ -23,6 +23,43 @@
 
 // ★★ t85（F-1）：两层验收的摊平口径**只认 rules.js 那一份**（别在这里重写一份）。
 import { acceptanceItems } from './rules.js';
+// ★★ t23：路由抽取（目标卡抽取）的默认 provider / model —— **真相只有一份**（goal-card.js），
+//   这里只是再导出给配置层用（goal-card.js 零 import ⇒ 这里 import 它不成环）。
+//
+// ★★ 坑（踩过一次）：`export { X as Y } from './m.js'` **只导出、不在本文件里建局部绑定** ——
+//   在本文件里写 `Y` 会抛 `Y is not defined`（ReferenceError）。
+//   所以这里必须**先 import 成局部名、再 export 出去**。
+import {
+    CARD_DEFAULT_PROVIDER as ROUTE_EXTRACT_DEFAULT_PROVIDER,
+    CARD_DEFAULT_MODEL as ROUTE_EXTRACT_DEFAULT_MODEL,
+} from './goal-card.js';
+
+export { ROUTE_EXTRACT_DEFAULT_PROVIDER, ROUTE_EXTRACT_DEFAULT_MODEL };
+
+/**
+ * 解析「路由抽取」那一路配置（**独立于二审** —— 两组互不覆盖）。
+ *
+ * ★ 口径：面板上的「路由抽取模型」写在**同一个配置文件**的 `routeExtract` 字段里
+ *   （`{provider, model}`）；旧配置文件没有这个字段 → 回落 goal-card.js 的默认
+ *   （siliconflow / Qwen/Qwen3-8B，DSH 已配置的硅基流动免费模型）。
+ *
+ * @param {any} config 含 `routeExtract` 的配置对象。
+ * @param {{provider?: string, model?: string}} [fallback] 中间回落（profile 里的 card 配置）。
+ * @returns {{provider: string, model: string}}
+ */
+export function resolveRouteExtractConfig(config = {}, fallback = {}) {
+    const source = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+    const route = source.routeExtract && typeof source.routeExtract === 'object' && !Array.isArray(source.routeExtract)
+        ? source.routeExtract
+        : {};
+    const text = (value, fallbackText) => (typeof value === 'string' && value.trim() !== ''
+        ? value.trim()
+        : fallbackText);
+    return {
+        provider: text(route.provider, text(fallback.provider, ROUTE_EXTRACT_DEFAULT_PROVIDER)),
+        model: text(route.model, text(fallback.model, ROUTE_EXTRACT_DEFAULT_MODEL)),
+    };
+}
 
 /** 默认评审 provider（可配）。 */
 export const CRITIC_DEFAULT_PROVIDER = 'deepseek-account';
@@ -301,10 +338,14 @@ async function collectStream(stream) {
  * ★ 现在多了一条**兜底路线**：主模型调不通（抛错 / 返回错误）时，
  *   自动改用兜底那条（同一套 服务商/模型/强度 三件套）；兜底也不通才降级。
  *
- * @param {{signal: object, contract: object|null, llm: any, config?: object, logger?: any}} input
+ * @param {{signal: object, contract: object|null, llm: any, config?: object, logger?: any, sessionId?: string}} input
  * @returns {Promise<{verdict: string, reason: string, suggestion: string, degraded: boolean, model: string, provider: string, reasoningEffort: string, usedFallback: boolean}>}
  */
-export async function reviewSoftSignal({ signal, contract, llm, config = {}, logger = console } = {}) {
+export async function reviewSoftSignal({ signal, contract, llm, config = {}, logger = console, sessionId = '' } = {}) {
+    // ★★ t35：当前会话 id（**可选**）。opencode-go 这类 provider 会**严格校验** sessionId，
+    //   缺了就报 MissingSessionID；deepseek-account / siliconflow 不在意这个字段。
+    //   ⇒ 空串就**不带这个键**（与 reasoningEffort 同一口径：别给 provider 传空串）。
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
     const provider = typeof config.provider === 'string' && config.provider.trim() !== ''
         ? config.provider.trim()
         : CRITIC_DEFAULT_PROVIDER;
@@ -356,6 +397,8 @@ export async function reviewSoftSignal({ signal, contract, llm, config = {}, log
                 model: route.model,
                 // ★ 思考强度：只有选定了才带（空串 = 用模型自己的默认）。
                 ...(route.reasoningEffort === '' ? {} : { reasoningEffort: route.reasoningEffort }),
+                // ★★ t35：会话 id 同理 —— **只有非空才带**（严格校验的 provider 才需要它）。
+                ...(sid === '' ? {} : { sessionId: sid }),
                 system: buildCriticSystemPrompt(contract),
                 messages: [{
                     role: 'user',
@@ -634,7 +677,11 @@ export async function reviewMilestoneEvidence({
     llm = null,
     config = {},
     logger = console,
+    // ★★ t35：当前会话 id（**可选**）—— opencode-go 这类 provider 缺了它会报 MissingSessionID。
+    sessionId = '',
 } = {}) {
+    // ★ 空串 = 不带这个键（与 reasoningEffort 同一口径：别给 provider 传空串）。
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
     const provider = typeof config.provider === 'string' && config.provider.trim() !== ''
         ? config.provider.trim()
         : CRITIC_DEFAULT_PROVIDER;
@@ -677,6 +724,8 @@ export async function reviewMilestoneEvidence({
                 provider,
                 model,
                 ...(reasoningEffort === '' ? {} : { reasoningEffort }),
+                // ★★ t35：会话 id —— **只有非空才带**（严格校验的 provider 才需要它）。
+                ...(sid === '' ? {} : { sessionId: sid }),
                 system: buildReviewerSystemPrompt(contract),
                 messages: [{
                     role: 'user',
