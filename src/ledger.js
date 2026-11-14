@@ -1196,7 +1196,7 @@ export function buildLockEventNote({ action = '', holder = {}, path = '', reason
 export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = defaultSleep, random = Math.random } = {}) {
     const where = String(target ?? '');
     if (where === '') throw new Error('writeJsonAtomic: 目标路径是空的');
-    const body = JSON.stringify(data, null, 2) + '\n';
+    const body = JSON.stringify(data) + '\n';
     await fsImpl.mkdir(path.dirname(where), { recursive: true });
     const maxAttempts = RENAME_RETRY_DELAYS_MS.length + 1;
     let attemptsMade = 0;

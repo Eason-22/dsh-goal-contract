@@ -182,6 +182,18 @@ test('★★ t55 写锁改观察：跨会话写同一文件返回 undefined（�
     }
 });
 
+/** ★ 读账本里所有记录的 goalId：只看**内容**（JSON.parse 之后），不绑死落盘的缩进/紧凑格式。 */
+function readLedgerGoalIds(ledgerFile) {
+    if (!fs.existsSync(ledgerFile)) return [];
+    const raw = fs.readFileSync(ledgerFile, 'utf8').trim();
+    if (raw === '') return [];
+    const parsed = JSON.parse(raw);
+    const entries = Array.isArray(parsed) ? parsed : Object.values(parsed).flat();
+    return entries
+        .map((entry) => entry && entry.goalId)
+        .filter((value) => value !== undefined && value !== null);
+}
+
 test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是本会话（不是 unknown）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sid-'));
     try {
@@ -201,9 +213,11 @@ test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是
         // ★ 对账生效：账本里新增记录的 goalId 必须是本会话，不是 unknown。
         const ledgerFile = path.join(dir, 'ledger.json');
         assert.equal(fs.existsSync(ledgerFile), true, '账本文件应该被写出来');
-        const raw = fs.readFileSync(ledgerFile, 'utf8');
-        assert.match(raw, /"goalId": "sess-t59"/u, '★ 账本记录的 goalId 必须是本会话 id');
-        assert.equal(/"goalId": "unknown"/u.test(raw), false, '★ 不许再出现 goalId=unknown 的脏记录');
+        // ★ 断言只看**内容**（JSON.parse 之后的 goalId），不绑死落盘格式：
+        //   账本落盘改成紧凑 JSON 后，原始文本正则断言会误伤（落盘格式不是这条用例的考点）。
+        const goalIds = readLedgerGoalIds(ledgerFile);
+        assert.equal(goalIds.includes('sess-t59'), true, '★ 账本记录的 goalId 必须是本会话 id');
+        assert.equal(goalIds.includes('unknown'), false, '★ 不许再出现 goalId=unknown 的脏记录');
         releaseBoardClaim('sess-t59');
     } finally {
         releaseBoardClaim('sess-t59');
@@ -254,8 +268,10 @@ test('★★★ t59 连续调用两次：不产生重复脏记录（每条 goalI
             1,
             '★ 同一会话只占一条登记，不许重复堆',
         );
-        const raw = fs.readFileSync(path.join(dir, 'ledger.json'), 'utf8');
-        assert.equal(/"goalId": "unknown"/u.test(raw), false, '★ 两次调用都不许产生 unknown 脏记录');
+        // ★ 同样只看内容（JSON.parse 之后的 goalId），不绑死落盘格式。
+        const goalIds = readLedgerGoalIds(path.join(dir, 'ledger.json'));
+        assert.equal(goalIds.includes('unknown'), false, '★ 两次调用都不许产生 unknown 脏记录');
+        assert.equal(goalIds.every((id) => id === 'sess-twice'), true, '★ 每条记录的 goalId 都必须是本会话 id');
         releaseBoardClaim('sess-twice');
     } finally {
         releaseBoardClaim('sess-twice');
