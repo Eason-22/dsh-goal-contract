@@ -136,6 +136,8 @@ import './native-sync-agentid.test.mjs';
 import './queue-open-only.test.mjs';
 // ★ task-6：写侧看得见 noted —— 队列状态结算（settleQueueStatus）不再只认 open。
 import './queue-settle-noted.test.mjs';
+// ★ task-7：面板队列的显示层截断（几百字的原话在面板上要能一眼扫完；数据层一个字都不动）。
+import './queue-truncate.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

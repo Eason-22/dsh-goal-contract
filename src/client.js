@@ -5848,6 +5848,32 @@ export function describeGoalChangeError(code) {
     return raw;
 }
 
+/** ★ 队列里「用户原话」的显示上限（码点数）—— 用户说队列条目是「几百字的作文，看不懂」。 */
+export const QUEUE_QUOTE_MAX_CHARS = 50;
+/** 队列里「模型解释」的显示上限（码点数）。 */
+export const QUEUE_TEXT_MAX_CHARS = 40;
+/** 队列里「靠近」的显示上限（码点数）。 */
+export const QUEUE_NEAR_MAX_CHARS = 24;
+
+/**
+ * ★ 显示层截断：把队列里那一大段话砍到能一眼扫完的长度。
+ *
+ * **只动显示**：数据层（queue / ledger）一个字都不改。
+ * 按**码点**算（不是 UTF-16 单元）→ emoji 不会被砍成半个。
+ * 没超长就**原样返回**（不 trim、不加省略号）；超长才截断并在末尾加「…」。
+ *
+ * @param {any} text 原始文字。
+ * @param {number} max 最多留多少个码点（<= 0 / 非数字 / 非有限数都当无效）。
+ * @returns {string} 截断后的文字。
+ */
+export function truncateQueueField(text, max) {
+    if (typeof text !== 'string' || text === '') return '';
+    if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) return '';
+    const chars = Array.from(text);
+    if (chars.length <= max) return text;
+    return `${chars.slice(0, max).join('')}…`;
+}
+
 export function createGoalPanel(React) {
     const h = React.createElement;
     const { useEffect, useState } = React;
@@ -7442,9 +7468,10 @@ export function createGoalPanel(React) {
                             style: noteStyle,
                         },
                             // ★ t84 review：队列里显示**用户原话**（模型只给解释）。
-                            `${item.quote !== '' ? `原话：${item.quote}` : (item.text === '' ? '（没抽到文字）' : item.text)}`
-                            + `${item.quote !== '' && item.text !== '' && item.text !== item.quote ? `｜${item.text}` : ''}`
-                            + `${item.near === '' ? '' : `｜靠近：${item.near}`}`
+                            // ★ 显示层截断：原话可能是几百字，面板上要能一眼扫完（数据层一个字都不动）。
+                            `${item.quote !== '' ? `原话：${truncateQueueField(item.quote, QUEUE_QUOTE_MAX_CHARS)}` : (item.text === '' ? '（没抽到文字）' : truncateQueueField(item.text, QUEUE_TEXT_MAX_CHARS))}`
+                            + `${item.quote !== '' && item.text !== '' && item.text !== item.quote ? `｜${truncateQueueField(item.text, QUEUE_TEXT_MAX_CHARS)}` : ''}`
+                            + `${item.near === '' ? '' : `｜靠近：${truncateQueueField(item.near, QUEUE_NEAR_MAX_CHARS)}`}`
                             + `（把握 ${Math.round(item.conf * 100)}% · ${item.source === '' ? '未分类' : item.source}）`))),
                 // ★ 已完成时：把**完成时刻与原因**写清楚（这一行是给人看的证据）。
                 goalStatus.state === 'complete'
