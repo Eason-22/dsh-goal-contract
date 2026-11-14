@@ -2638,7 +2638,14 @@ downgradeApproved = null,
                         : `（可选：${available}）`),
                 );
             }
-            milestone = { id: found.milestone.id, title: found.milestone.title, index: found.index };
+            // ★ 把契约里这条里程碑写的 evidence 一起带出来（读侧 normalizeMilestone 已保留它）。
+            //   载荷形状不变：下面的 milestoneFields 仍然只挑 id / title 两个字段。
+            milestone = {
+                id: found.milestone.id,
+                title: found.milestone.title,
+                index: found.index,
+                evidence: typeof found.milestone.evidence === 'string' ? found.milestone.evidence : '',
+            };
         }
         // ★ 勾选载荷里的里程碑字段（没有里程碑就**不建字段** —— 载荷形状与从前完全一样）。
         const milestoneFields = milestone === null
@@ -2647,7 +2654,13 @@ downgradeApproved = null,
         const milestoneLabel = milestone === null
             ? ''
             : ` 的里程碑 ${milestone.index + 1}（${milestone.title}）`;
-        const evidence = typeof args?.evidence === 'string' ? args.evidence.trim() : '';
+        // ★ 证据回落（2026-11-15 task-21）：调用方**没传** evidence 时，用契约里这条里程碑写的命令。
+        //   显式传的优先（trim 后非空才算「传了」）；两边都空才落到下面的「必须带 evidence」失败分支。
+        const callerEvidence = typeof args?.evidence === 'string' ? args.evidence.trim() : '';
+        const contractEvidence = milestone === null || typeof milestone.evidence !== 'string'
+            ? ''
+            : milestone.evidence.trim();
+        const evidence = callerEvidence !== '' ? callerEvidence : contractEvidence;
         // ★ 撤销：标错了 / 证据对不上，就把这条勾掉。
         //   撤销**不需要证据**（错的是我，不需要证明什么），但**要理由**（留痕可追溯）。
         if (args?.revoke === true) {
@@ -4377,7 +4390,8 @@ downgradeApproved = null,
                     type: 'string',
                     description: '可被宿主重跑的证据命令（退出码 0 = 通过）；'
                         + '比如「node --test test/」或「grep -q 某段文本 某文件」。'
-                        + '撤销时不用给。',
+                        + '撤销时不用给。'
+                        + '★ 可省略：省略时用契约里该里程碑写的命令（契约里也没写才失败）。',
                 },
                 revoke: { type: 'boolean', description: 'true = 撤销这条里程碑的完成标记（标错了/证据不匹配时用）。' },
                 reason: { type: 'string', description: `撤销理由（撤销时必填，至少 ${REASON_MIN_LENGTH} 个字符）。` },

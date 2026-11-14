@@ -81,6 +81,8 @@ import './security-hardening.test.mjs';
 //   ③ 面板勾选：服务端按契约原文取 text（不采信客户端），写回后必须能归约成已勾选。
 import './ledger-concurrent.test.mjs';
 import './accept-env-failure.test.mjs';
+// ★ task-21：goal_accept 的 evidence 省略时回落到契约里那条里程碑写的命令。
+import './accept-evidence-fallback.test.mjs';
 import './accept-evidence.test.mjs';
 import './temp-doc-gate.test.mjs';
 import './promise-noise.test.mjs';
