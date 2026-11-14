@@ -541,7 +541,7 @@ test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒�
 //
 // ★ 病根（用户口径）：代码把用户的话**静默塞进队列**，模型被蒙在鼓里 ——
 //   等于换了个方式绕过。这次改成「拦住模型，把用户说了什么摆到它面前，
-//   逼它三选一（并入目标 / 排队 / 跳过），选完才放行」。
+//   逼它选一个（并入目标 / 整段替换 / 排队 / 跳过），选完才放行」。
 //
 // ★ 这几组用例走**真实链路**（apply() → 真的 pre-step / 真的 pre-execute /
 //   真的工具注册），不用「照着实现复刻一份」—— 复刻版测的是复刻版，
@@ -2294,7 +2294,7 @@ test('★★ t14：给模型的目标提示里必须有「正文写了计划就�
     // ④ 提示词原有的三段不许被这次改动挤掉。
     assert.match(prompt, /【用户原话（逐字）】/u);
     assert.match(prompt, /【现有验收条清单】/u);
-    assert.match(prompt, /【你必须三选一（用 goal_route，选完才放行）】/u);
+    assert.match(prompt, /【你必须选一个（用 goal_route，选完才放行）】/u);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3033,7 +3033,7 @@ test('★★ t30：目标已完成但用户只是闲聊 → 不 arm（不误拦�
     }
 });
 
-test('★★ t30：目标还在进行中 → 闸的行为一个字都不变（老的三选一，不出现 reopen/add）', async () => {
+test('★★ t30：目标还在进行中 → 闸只给进行中的动作（append / replace / queue / skip），不出现 reopen/add', async () => {
     const hit = await routeBoot({
         extraction: { quote: '跑通测试', hint: '就是那条验收', near: '跑通测试', conf: 0.9 },
     });
@@ -3051,7 +3051,7 @@ test('★★ t30：目标还在进行中 → 闸的行为一个字都不变（�
         await routeSpeak(miss.handlers);
         const denied = await routeCall(miss.handlers, 'write', { file_path: join(miss.dir, 'x.txt') });
         assert.ok(denied, '★ 挂不上 → 照旧要拦');
-        assert.match(denied.reason, /三选一/, '★ 进行中的目标还是老的三选一文案');
+        assert.match(denied.reason, /【你必须选一个（用 goal_route，选完才放行）】/u, '★ 进行中的目标给的是「你必须选一个」那套文案');
         assert.doesNotMatch(denied.reason, /reopen/, '★ 进行中的目标不许出现 reopen');
         assert.doesNotMatch(denied.reason, /"add"/, '★ 进行中的目标不许出现 add');
     } finally {
