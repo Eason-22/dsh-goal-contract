@@ -128,6 +128,8 @@ import './ack-gate.test.mjs';
 import './goal-change-gate.test.mjs';
 // ★★ t31：goal_route 的第六个动作 replace（整段替换目标文字）的用例。
 import './goal-route-replace.test.mjs';
+// ★★ t32：replace 的 100 字上限硬校验（按码点算；append 等其它动作不受限）。
+import './goal-route-replace-length.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

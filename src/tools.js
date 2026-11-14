@@ -3518,6 +3518,13 @@ downgradeApproved = null,
         const addText = String(args?.addText ?? '').trim();
         // ★★ t31：replace 的参数 —— 替换后的**整段**目标文字（不是追加的一段）。
         const replaceText = String(args?.replaceText ?? '').trim();
+        // ★★ t32：replace 的**字数上限**（按码点算 = 用户嘴里的「字」）。
+        //   目标是一句话 —— 写太长它就不是目标，是需求清单；细节该进里程碑，不该塞进目标。
+        //   ★ 只限 replace 这一个动作：append / reopen / add / queue / skip 五个动作
+        //     一个字都不许受限（本常量不许出现在那些分支里）。
+        //   ★ 计数用 Array.from(...).length（码点），不用 .length（UTF-16 码元）：
+        //     一个 emoji 占 2 个码元但只算 1 个字，用 .length 会把 100 字算成 200。
+        const REPLACE_MAX_CHARS = 100;
         if (goalId === '') {
             return failure(
                 goalId,
@@ -3595,6 +3602,23 @@ downgradeApproved = null,
                 'replace 必须带 replaceText：替换后的整段目标文字'
                 + '（整段替换，不是追加；旧目标会原样留在账本里，可用 goal_history 查回）。',
             );
+        }
+        // ★★ t32：replace 的**字数上限**（硬校验）。
+        //   ★ 位置要紧：**空值校验之后、任何 ledger.append 之前** —— 超限时账本一笔都不写
+        //     （不许出现「目标没换掉、账本里却留下一条路由留痕」这种半截状态）。
+        //   ★ 只判 replace 这一个动作：append / reopen / add / queue / skip 都不受限。
+        //   ★ 字数按**码点**算（Array.from(...).length），不是 UTF-16 码元（.length）：
+        //     一个 emoji 占 2 个码元但只算 1 个字 —— 用 .length 会把 100 字误判成 200 字。
+        if (action === 'replace') {
+            const charCount = Array.from(replaceText).length;
+            if (charCount > REPLACE_MAX_CHARS) {
+                return failure(
+                    goalId,
+                    `目标最多 ${REPLACE_MAX_CHARS} 字，你这次写了 ${charCount} 字。`
+                    + `请把这句话压到 ${REPLACE_MAX_CHARS} 字以内；`
+                    + '细节改写成里程碑（一条一个动作，30 字以内），别塞进目标。',
+                );
+            }
         }
         // ★★ t30：reopen / add 各自的必填参数（缺了就是这次调用本身不合法）。
         if (action === 'reopen' && reopenText === '') {
@@ -4351,7 +4375,8 @@ downgradeApproved = null,
                 replaceText: {
                     type: 'string',
                     description: 'replace 时**必填**：替换后的**整段**目标文字（整段替换，不是追加；'
-                        + '旧目标会原样留在账本里，可用 goal_history 查回）。',
+                        + '旧目标会原样留在账本里，可用 goal_history 查回）；**最多 100 字**（按字算，'
+                        + 'emoji 也算 1 个字 —— 超了会被当场拒，细节请写进里程碑，别塞进目标）。',
                 },
                 reopenText: {
                     type: 'string',
