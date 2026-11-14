@@ -24,6 +24,8 @@ import {
   resolveService,
 } from '../src/ledger.js';
 
+import { CLASSIFY_DANGER, DANGER_KIND_DATA, classifyToolCallDetail } from '../src/rules.js';
+
 const CONTRACT = {
   objective: '做目标面板',
   allow: ['src/'],
@@ -641,4 +643,52 @@ test('★ 账本写入（真实文件）：append → history 读回、文件是
     [],
     '★ 临时文件一个都不许留',
   );
+});
+
+// ── 2026-11-14：危险类闸「覆盖写账本」只认账本数据文件，不误伤源码 / 测试 / 产物 ──
+//
+// ★ 为什么这条放在这里：旧口径只看「基名含 ledger」，把「改插件自己的源码
+//   src/ledger.js」也判成「覆盖写账本」直接拒掉 —— 那不是删改数据，是改代码。
+test('★ 危险类闸：写插件自己的源码 src/ledger.js 不许判成「覆盖写账本」', () => {
+  const detail = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract/src/ledger.js' },
+  });
+  assert.notEqual(detail.class, CLASSIFY_DANGER, '★ 写插件自己的源码不是危险类（那是改代码，不是改历史记录）');
+  assert.notEqual(detail.dangerKind, DANGER_KIND_DATA, '★ 写插件自己的源码不许判成「删改数据」');
+});
+
+test('★ 危险类闸：写测试 / 产物里的 ledger.* 同样不许判成「覆盖写账本」', () => {
+  for (const file of [
+    'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract/test/ledger.test.mjs',
+    'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract/dist/ledger.js',
+    'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract/src/ledger.js',
+  ]) {
+    const detail = classifyToolCallDetail({ tool: 'write', args: { file_path: file } });
+    assert.notEqual(detail.class, CLASSIFY_DANGER, '★ ' + file + ' 不是危险类');
+    assert.notEqual(detail.dangerKind, DANGER_KIND_DATA, '★ ' + file + ' 不许判成「删改数据」');
+  }
+});
+
+test('★ 危险类闸：写真实账本文件仍然直接拒（危险类 · 改历史记录），文案不许变', () => {
+  for (const file of [
+    'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json',
+    'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.jsonl',
+    'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json.migrated-20260101-120000',
+    'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.backup.json',
+  ]) {
+    const detail = classifyToolCallDetail({ tool: 'write', args: { file_path: file } });
+    assert.equal(detail.class, CLASSIFY_DANGER, '★ 覆盖写账本仍然必须是危险类：' + file);
+    assert.equal(detail.dangerKind, DANGER_KIND_DATA, '★ 危险子类必须是「删改数据」：' + file);
+    assert.match(detail.reason, /覆盖写账本/, '★ 文案不许改：' + file);
+    assert.match(detail.reason, /危险类（改历史记录）：直接拒，不弹卡/, '★ 文案不许改：' + file);
+  }
+});
+
+test('★ 危险类闸：读账本不算覆盖写（只有会改东西的动作才判）', () => {
+  const detail = classifyToolCallDetail({
+    tool: 'read',
+    args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json' },
+  });
+  assert.notEqual(detail.class, CLASSIFY_DANGER, '★ 读账本不是覆盖写账本');
 });

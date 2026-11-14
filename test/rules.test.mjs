@@ -1610,7 +1610,7 @@ test('★ 审批卡片分类器：三类危险动作逐类断言，永不返回�
     ['删改数据（删表）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'psql -c "DROP TABLE users"' } }],
     ['删改数据（删数据行）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'psql -c "DELETE FROM users WHERE id=1"' } }],
     ['删改数据（删文件工具）', DANGER_KIND_DATA, { tool: 'delete_file', args: { path: 'plugins/x/src/a.js' } }],
-    ['删改数据（覆盖写账本）', DANGER_KIND_DATA, { tool: 'write', args: { file_path: 'plugins/dsh-goal-contract/src/ledger.js' } }],
+    ['删改数据（覆盖写账本）', DANGER_KIND_DATA, { tool: 'write', args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json' } }],
     ['对外发布（推远端）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'git push origin main' } }],
     ['对外发布（发包）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'npm publish --access public' } }],
     ['对外发布（发版）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'gh release create v1.0.0' } }],
@@ -1625,6 +1625,21 @@ test('★ 审批卡片分类器：三类危险动作逐类断言，永不返回�
     assert.equal(detail.dangerKind, kind, `★ ${name} 的danger子类判错了`);
     assert.ok(detail.reason.length > 0, `★ ${name} 必须给出理由（卡片要给人看）`);
   }
+});
+
+test('★ 危险类闸：写插件自己的源码 src/ledger.js 不再被当成「覆盖写账本」（旧口径只看基名含 ledger）', () => {
+  const source = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'plugins/dsh-goal-contract/src/ledger.js' },
+  });
+  assert.notEqual(source.class, CLASSIFY_DANGER, '★ 改插件自己的源码不是「改历史记录」，不许直接拒');
+  assert.notEqual(source.dangerKind, DANGER_KIND_DATA, '★ 源码不许判成「删改数据」');
+  const ledger = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json' },
+  });
+  assert.equal(ledger.class, CLASSIFY_DANGER, '★ 真账本仍然是危险类（不许被这次收窄顺手放宽）');
+  assert.equal(ledger.dangerKind, DANGER_KIND_DATA, '★ 真账本的danger子类是「删改数据」');
 });
 
 test('★ 审批卡片分类器：危险类是绝对的一档 —— 契约写了也仍然是危险类', () => {

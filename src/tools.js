@@ -138,6 +138,9 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     // ★★ 目标路由闸：挂不上任何验收条的**用户发言**，模型必须三选一
     //   （append 只追加 / queue 排队 / skip 须写理由）。
     'goal_route',
+    // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
+    //   ★ 只读：查一次不动账本、不写状态 —— 可以放心反复调。
+    'goal_status',
 ]);
 
 /**
@@ -645,6 +648,86 @@ const DEBTS_QUERY_OUTPUT = {
         additionalProperties: false,
     },
     render: (_args, value) => [{ type: 'text', text: String(value?.message ?? JSON.stringify(value)) }],
+};
+
+/**
+ * `goal_status`（只读仪表盘）的输出契约。
+ *
+ * ★ 严格 schema（`additionalProperties: false`）：**返回值里有的字段，这里一个不落** ——
+ *   漏写一个字段，宿主拿这份 schema 校验工具返回值时就可能炸
+ *   （「X is not a declared property」），而且单测往往发现不了。
+ *
+ * 字段口径（与 handler 的 JSDoc 一致）：
+ *   - `scope`：查的是哪一场会话的目标（**只读**，查一次不动账本）。
+ *   - `hasContract`：这个会话有没有目标契约（没有 declare/amend 记录 → false，**不报错**）。
+ *   - `revision`：契约的修订号（账本里最后一条 declare/amend 的 revision）。
+ *   - `doneCount` / `totalCount`：**计数单元**的完成数 / 总数。
+ *   - `progress`：`totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100)`（0~100 的整数）。
+ *   - `items`：验收条目清单（`index` 从 1 开始），每条带自己的里程碑清单。
+ */
+const GOAL_STATUS_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            ok: { type: 'boolean' },
+            scope: { type: 'string' },
+            hasContract: { type: 'boolean' },
+            revision: { type: 'integer' },
+            objective: { type: 'string' },
+            doneCount: { type: 'integer' },
+            totalCount: { type: 'integer' },
+            progress: { type: 'integer' },
+            message: { type: 'string' },
+            items: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        index: { type: 'integer' },
+                        title: { type: 'string' },
+                        done: { type: 'boolean' },
+                        milestones: {
+                            type: 'array',
+                            items: {
+                                type: 'object',
+                                properties: {
+                                    title: { type: 'string' },
+                                    done: { type: 'boolean' },
+                                },
+                                required: ['title', 'done'],
+                                additionalProperties: false,
+                            },
+                        },
+                    },
+                    required: ['index', 'title', 'done', 'milestones'],
+                    additionalProperties: false,
+                },
+            },
+        },
+        required: ['ok', 'scope', 'hasContract', 'revision', 'objective', 'doneCount', 'totalCount', 'progress', 'message', 'items'],
+        additionalProperties: false,
+    },
+    // ★ 兜底：宿主会用一份「最小样例值」调 render（那里面没有本工具的字段），
+    //   所以这里不能假设 value.items / value.progress 一定存在 —— 缺了就退化成一句人话。
+    render: (_args, value) => {
+        const doneCount = Number(value?.doneCount ?? 0);
+        const totalCount = Number(value?.totalCount ?? 0);
+        const progress = Number(value?.progress ?? 0);
+        const objective = String(value?.objective ?? '').trim();
+        const items = Array.isArray(value?.items) ? value.items : [];
+        const lines = [
+            objective === '' ? '（这个会话还没有目标契约）' : `目标：${objective}`,
+            `完成度：${doneCount}/${totalCount}（${progress}%）`,
+        ];
+        for (const item of items) {
+            const milestones = Array.isArray(item?.milestones) ? item.milestones : [];
+            const head = `${item?.done === true ? '[x]' : '[ ]'} ${item?.index ?? ''}. ${String(item?.title ?? '')}`;
+            lines.push(milestones.length === 0
+                ? head
+                : `${head}\n    ${milestones.map((one) => `${one?.done === true ? '[x]' : '[ ]'} ${String(one?.title ?? '')}`).join('\n    ')}`);
+        }
+        return [{ type: 'text', text: lines.join('\n') }];
+    },
 };
 
 /**
@@ -3493,6 +3576,120 @@ downgradeApproved = null,
         };
     };
 
+    // ── goal_status（★★ 只读仪表盘）──────────────────────────────────────────
+    //
+    // ★ 它**只读**：只调 ledger.read / ledger.history / ledger.currentRevision，
+    //   不 append、不 amend、不写队列、不写状态文件 —— 查一次不动账本。
+    //
+    // ★ 统计口径（面板上「完成 X/Y（Z%）」就是这么来的）：
+    //   - **计数单元**：一条验收如果带里程碑 → 按它的里程碑个数计；
+    //     不带里程碑（老式一句话验收）→ 该条按 1 条计。
+    //   - `totalCount` = 所有验收的计数单元总数。
+    //   - `doneCount`  = 这些单元里 done === true 的个数。
+    //   - `progress`   = `totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100)`。
+    //
+    // ★ done 的来源：契约里声明的 `milestones[].done`（**声明的初始状态**）
+    //   叠加账本里的 accept 记录（**真实勾选**，且覆盖初始状态）——
+    //   归约与 `reduceAcceptanceState` 同一口径（里程碑：整条勾上 **或** 它自己被勾上）。
+    const handleStatus = async (args = {}, exec = {}) => {
+        const fallbackId = goalIdOf(exec);
+        const asked = String(args?.sessionId ?? '').trim();
+        const goalId = asked === '' ? fallbackId : asked;
+        let contract = null;
+        try {
+            contract = typeof ledger?.read === 'function' ? await ledger.read(goalId) : null;
+        } catch (error) {
+            // 读不出来就说读不出来 —— 但**不能**说成「一条验收都没有」。
+            return {
+                ok: false,
+                scope: goalId,
+                hasContract: false,
+                revision: 0,
+                objective: '',
+                doneCount: 0,
+                totalCount: 0,
+                progress: 0,
+                message: `账本读不出来（${error?.message ?? error}）——这不代表一条验收都不存在。`,
+                items: [],
+            };
+        }
+        if (!contract) {
+            // 没有契约不是错误：如实说「还没有契约」，计数全 0。
+            return {
+                ok: true,
+                scope: goalId,
+                hasContract: false,
+                revision: 0,
+                objective: '',
+                doneCount: 0,
+                totalCount: 0,
+                progress: 0,
+                message: '这个会话还没有目标契约（账本里没有 declare / amend 记录）。',
+                items: [],
+            };
+        }
+        let revision = Number(contract?.revision) || 0;
+        try {
+            if (typeof ledger?.currentRevision === 'function') {
+                revision = Number(await ledger.currentRevision(goalId)) || 0;
+            }
+        } catch {
+            revision = Number(contract?.revision) || 0;
+        }
+        // 骨架 = 契约里声明的验收条目（acceptanceItems 摊平两层，永远不抛错）。
+        const declared = acceptanceItems(contract.acceptance);
+        // 真实状态 = 账本里的 accept 记录覆盖声明的初始 done（拿不到就退回「只按声明」）。
+        let stateItems = null;
+        try {
+            if (typeof ledger?.history === 'function') {
+                const entries = await ledger.history(goalId);
+                const state = reduceAcceptanceState(Array.isArray(entries) ? entries : [], contract.acceptance);
+                stateItems = Array.isArray(state?.items) ? state.items : null;
+            }
+        } catch {
+            stateItems = null;
+        }
+        const items = declared.map((item, index) => {
+            const stateItem = stateItems ? stateItems[index] : null;
+            const milestones = (Array.isArray(item?.milestones) ? item.milestones : []).map((one, mIndex) => {
+                const hit = stateItem?.milestones?.[mIndex];
+                const done = stateItem
+                    ? hit?.checked === true
+                    : one?.done === true;
+                return { title: String(one?.title ?? ''), done };
+            });
+            const allMilestonesDone = milestones.length > 0 && milestones.every((one) => one.done === true);
+            const done = stateItem
+                ? stateItem?.checked === true || allMilestonesDone
+                : allMilestonesDone;
+            return { index: index + 1, title: String(item?.title ?? ''), done, milestones };
+        });
+        let totalCount = 0;
+        let doneCount = 0;
+        for (const item of items) {
+            if (item.milestones.length > 0) {
+                totalCount += item.milestones.length;
+                doneCount += item.milestones.filter((one) => one.done === true).length;
+            } else {
+                totalCount += 1;
+                if (item.done === true) doneCount += 1;
+            }
+        }
+        const progress = totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100);
+        return {
+            ok: true,
+            scope: goalId,
+            hasContract: true,
+            revision,
+            objective: String(contract?.objective ?? ''),
+            doneCount,
+            totalCount,
+            progress,
+            message: `完成 ${doneCount}/${totalCount}（${progress}%）｜契约第 ${revision} 版｜验收 ${items.length} 条`,
+            items,
+        };
+    };
+
     // ── goal_route（★★ 目标路由闸）──────────────────────────────────────────
     //
     // ★ 它是路由闸的**唯一出口**：有「待处理路由」时，闸会拦下有副作用的调用，
@@ -4390,6 +4587,20 @@ downgradeApproved = null,
             }, ['action']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleRoute,
+        },
+        {
+            // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
+            name: 'goal_status',
+            description: '查目标做到哪一步 —— **只读**：不改账本、不写任何状态，可以放心反复调。'
+                + '返回目标文字、验收条目清单（每条带它自己的里程碑清单）、完成条数 / 总条数与百分比。'
+                + '★ 统计口径：一条验收带里程碑就按它的里程碑个数计，不带里程碑就按 1 条计；'
+                + 'progress = totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100)。'
+                + '★ 没有目标契约时如实说「还没有契约」，不报错。',
+            parameters: strictObject({
+                sessionId: { type: 'string', description: '查哪一场会话的目标（不传 = 本会话；只读，不会写任何账本）。' },
+            }),
+            output: GOAL_STATUS_OUTPUT,
+            execute: handleStatus,
         },
     ];
 }

@@ -142,6 +142,10 @@ import './queue-truncate.test.mjs';
 import './report-format-tip.test.mjs';
 // task-2：注入上下文硬预算上限（injection-budget）。
 import './injection-budget.test.mjs';
+// ★ task-12：面板「允许 / 禁止」两行的路径清单默认收起（显示层折叠，数据层一个字都不动）。
+import './contract-paths-collapse.test.mjs';
+// ★ task-11：goal_status 只读仪表盘（目标 + 里程碑完成度）——只读，账本一个字都不动。
+import './goal-status.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

@@ -1,4 +1,4 @@
-/* source-sha256: 68bf4604646c9e57 */
+/* source-sha256: 2200d81a0fe4d810 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -6539,8 +6539,16 @@ window.__ModuleLoader__.load({
             });
             // ★ 台账容器的可用宽度（0 = 还没量到）：窄窗口时把「时间 / 修订」并成一列
             //   （外部输入第 6 条：四列要能压缩，必要时合并）。
-            //   ★ 这个 useState 排在**最后**：假 React 的第 1 个 useState 才拿得到预设状态。
+            //   ★ 这个 useState 排在**倒数第二个**：假 React 的第 1 个 useState 才拿得到预设状态，
+            //     后面新挂的 hook 一律接在它**后面**（插到中间会打乱前面 hook 的顺序 —— 踩过的坑）。
             const [tableWidth, setTableWidth] = useState(0);
+            // ★★ 「允许 / 禁止」两行的路径清单**默认收起来**（动辄几十条路径，占满一屏）。
+            //   折叠状态是这个组件里的**局部 state**：不写契约、不落盘，
+            //   也不改 formatContractView 的返回值（数据层一个字都不动）。
+            //   ★ 挂在**最后**：假 React 按**调用顺序**喂状态，插到中间会打乱前面 hook 的顺序。
+            const [expandedPathsRaw, setExpandedPaths] = useState({});
+            // ★ 有些假 React 只喂了固定几个状态（多出来的那个是 undefined）→ 这里兜住，别炸。
+            const expandedPaths = expandedPathsRaw ?? {};
             /**
              * 把一次取数结果**落到状态里**（读路径与「写完再取一次」共用这一份）。
              *
@@ -7294,11 +7302,33 @@ window.__ModuleLoader__.load({
                                 : null)
                         : null,
                     contractView.hasContract
-                        ? contractView.rows.map((row) => h('div', {
-                            key: row.label,
-                            style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: '0' },
-                        },
-                            h('span', { style: fieldLabelStyle }, row.label),
+                        ? contractView.rows.map((row) => {
+                            // ★ 这一行是不是「路径清单」行（允许 / 禁止）：items 非空、且不是里程碑那一行
+                            //   （里程碑 / 阶段 走下面那条验收勾选分支，不归这里管）。
+                            const isPathList = Array.isArray(row.items)
+                                && row.items.length > 0
+                                && row.label !== '里程碑 / 阶段';
+                            // ★ 折叠状态是**面板内的局部 state**：不写契约、不落盘、
+                            //   也不改 formatContractView 的返回值（数据层原样不动）。
+                            const expanded = isPathList && expandedPaths[row.label] === true;
+                            return h('div', {
+                                key: row.label,
+                                style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: '0' },
+                            },
+                                // ★ 路径清单行**默认收起**：收起时只留一行摘要（标签并进摘要里，
+                                //   免得界面上出现两个「允许」）。
+                                isPathList
+                                    ? h('span', {
+                                        'data-role': 'contract-paths-summary',
+                                        style: {
+                                            flex: '0 0 auto',
+                                            color: 'var(--dsw-alias-label-tertiary)',
+                                            fontSize: '12px',
+                                            lineHeight: '18px',
+                                            whiteSpace: 'nowrap',
+                                        },
+                                    }, `${row.label}（${row.items.length} 条）`)
+                                    : h('span', { style: fieldLabelStyle }, row.label),
                             row.label === '里程碑 / 阶段' && Array.isArray(row.items) && row.items.length > 0
                                 // ★ 验收条件：**可勾选**（勾上 → 删除线 + 变灰），带进度与结案提示。
                                 ? h('div', {
@@ -7401,12 +7431,51 @@ window.__ModuleLoader__.load({
                                         : null)
                                 : (Array.isArray(row.items)
                                     ? (row.items.length > 0
-                                        ? h('span', {
-                                            style: { display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: '0' },
-                                        },
-                                            row.items.map((item) => h('span', { key: item, style: chipStyle }, item)))
+                                        ? (isPathList
+                                            // ★★★ 「允许 / 禁止」**默认收起**：收起时界面上只留
+                                            //     一行摘要 + 一个「展开」；展开后逐条列出原始路径，
+                                            //     末尾给「收起」。折叠状态在 expandedPaths 里
+                                            //     （面板内的局部 state，不落盘、不写契约）。
+                                            ? h('span', {
+                                                'data-role': 'contract-paths',
+                                                style: {
+                                                    display: 'flex',
+                                                    flexWrap: 'wrap',
+                                                    gap: '4px',
+                                                    minWidth: '0',
+                                                    alignItems: 'center',
+                                                },
+                                            },
+                                                expanded
+                                                    ? row.items.map((item) => h('span', { key: item, style: chipStyle }, item))
+                                                    : null,
+                                                h('button', {
+                                                    'data-role': 'contract-paths-toggle',
+                                                    type: 'button',
+                                                    className: 'gb-focus',
+                                                    'aria-expanded': expanded ? 'true' : 'false',
+                                                    onClick: () => {
+                                                        setExpandedPaths((prev) => ({ ...(prev ?? {}), [row.label]: !expanded }));
+                                                    },
+                                                    style: {
+                                                        padding: '1px 8px',
+                                                        borderRadius: '999px',
+                                                        border: '1px solid var(--dsw-alias-border-l2)',
+                                                        background: 'transparent',
+                                                        color: 'var(--dsw-alias-label-secondary)',
+                                                        fontSize: '11px',
+                                                        fontWeight: '500',
+                                                        lineHeight: '16px',
+                                                        cursor: 'pointer',
+                                                    },
+                                                }, expanded ? '收起' : '展开'))
+                                            : h('span', {
+                                                style: { display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: '0' },
+                                            },
+                                                row.items.map((item) => h('span', { key: item, style: chipStyle }, item))))
                                         : h('span', { style: fieldValueStyle }, '—'))
-                                    : h('span', { style: fieldValueStyle }, row.value || '—'))))
+                                    : h('span', { style: fieldValueStyle }, row.value || '—')));
+                        })
                         // ★ 空状态：虚线框 + 居中 + 上下 32px 留白（不是一行光秃秃的文字）。
                         : h('div', { style: emptyStyle },
                             h('div', {
