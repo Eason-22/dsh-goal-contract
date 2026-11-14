@@ -293,10 +293,9 @@ test('★★ t22 F-D：被闸拦 → 下一模型步不结算这条路由 → go
         const injected = t22Injected();
         // ① 真人发话（goal 会话形状：上下文末尾带宿主注入的 <goal_round>）→ arm。
         await t22Step(ctx.handlers, [human, injected]);
-        // ② 模型调工具 → **被闸拦住**。
-        const denied = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 有待处理路由时写文件必须被拦');
-        assert.equal(denied.kind, 'deny');
+        // ② 模型调工具 → **路由闸不再拦**（2026-11-14「去闸」第一刀：只记一笔，不拦）。
+        const allowed = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 路由闸不再拦（只记一笔，放行）');
         // ③ **下一个模型步**（还是这一轮：宿主注入消息没换）→ 这条路由**不许**被结算掉。
         await t22Step(ctx.handlers, [human, injected]);
         // ④ 出口必须看得见它（修前：已被结算掉 → 只剩「没有待处理的路由」→ 死锁）。
@@ -389,9 +388,9 @@ test('★★ t24 F-T：同一轮里注入消息的**内容变了**（真机注�
         const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
         // ① 真人发话 + 宿主注入的续跑消息（**没有身份字段** —— 真机就是这样）。
         await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 继续')]);
-        const denied = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 有待处理路由时写文件必须被拦');
-        assert.equal(denied.kind, 'deny');
+        // ★ 2026-11-14「去闸」第一刀：路由闸不再拦（只记一笔，放行）。
+        const allowed = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 路由闸不再拦（只记一笔，放行）');
         // ② 还是**同一轮**，但宿主更新了续跑提示 → 注入消息的**内容变了**（身份字段仍然没有）。
         await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 继续（宿主更新了提示）')]);
         // ③ 路由**不许**被结算掉（修前：靠 content 兜底 → 内容一变 → 误判新轮 → 结算 → 死锁复发）。
@@ -431,10 +430,13 @@ test('★★ t24 F-U：arm 覆盖分支 —— 用户连说两句不同的话，
         // ④ 诊断里必须有 action=superseded（arm 覆盖这一步的面包屑）。
         const log = fs.readFileSync(join(ctx.dir, 'apply-error.log'), 'utf8');
         assert.match(log, /action=superseded/u, '★ arm 覆盖必须写诊断面包屑');
-        // ⑤ 新的那条路由仍然是活的（闸还在拦，模型还能处理它）。
-        const stillDenied = await t22Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(stillDenied, '★ 新路由要照常挂着（闸还在等模型三选一）');
-        assert.equal(stillDenied.kind, 'deny');
+        // ⑤ 新的那条路由仍然是活的（模型还能处理它 → **出口**看得见它）。
+        //   ★ 2026-11-14「去闸」第一刀：路由闸不再拦，所以「还活着」改由出口来证。
+        const routed = await ctx.routeTool.execute(
+            { action: 'skip', reason: '新路由还活着' },
+            ctx.exec,
+        );
+        assert.equal(routed.ok, true, `★ 新路由要照常挂着（出口还看得见它）：${routed.message}`);
     } finally {
         ctx.cleanup();
     }

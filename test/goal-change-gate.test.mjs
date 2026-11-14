@@ -663,30 +663,30 @@ async function routeCall(handlers, name, args = {}) {
 
 // ── ① 生成「待处理路由」+ 拦截生效 ──────────────────────────────────────
 
-test('★★ 目标路由闸：人类回合 + conf≥0.6 + near 空 → 生成待处理路由，有副作用的工具被拦', async () => {
+test('★★ 目标路由闸：人类回合 + conf≥0.6 + near 空 → 生成待处理路由，路由闸不再拦（只记一笔）', async () => {
     const ctx = await routeBoot({
         extraction: { quote: '顺便把 README 也更新一下', hint: '还想顺手更新 README', near: '', conf: 0.9 },
     });
     try {
         await routeSpeak(ctx.handlers);
-        const denied = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 有待处理路由时，写文件必须被拦');
-        assert.equal(denied.kind, 'deny');
-        // ① 用户原话（逐字）② 现有验收条清单 ③ 三个选项及后果
-        assert.match(denied.reason, /顺便把 README 也更新一下/, '★ 提示里必须有用户原话');
-        assert.match(denied.reason, /跑通测试/, '★ 提示里必须有现有验收条清单');
-        assert.match(denied.reason, /append/, '★ 提示里必须有 append 选项');
-        assert.match(denied.reason, /queue/, '★ 提示里必须有 queue 选项');
-        assert.match(denied.reason, /skip/, '★ 提示里必须有 skip 选项');
-        // 跑命令 / 改文件 / 改账本 —— 全都拦。
+        // ★★ 2026-11-14（用户 m03693 质询后的「去闸」第一刀）：路由闸**不再拦**。
+        //   「拦模型」改成「事后提醒」：这一轮只记一笔，轮末提醒一次。
+        const allowed = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 路由闸不再拦：写文件照常放行（只记一笔，轮末提醒）');
+        // ★ 但「待处理路由」确实生成了（出口还在，用户那句话没丢）→ 三选一照常可用。
+        const pending = await ctx.routeTool.execute(
+            { action: 'skip', reason: '随口一提，不属于这个目标' },
+            ctx.exec,
+        );
+        assert.equal(pending.ok, true, `★ 待处理路由必须还在（出口不许断）：${pending.message}`);
+        // 跑命令 / 改文件 / 改账本 —— 全都放行（闸不再拦）。
         for (const [name, args] of [
             ['pwsh', { command: 'echo hi' }],
             ['edit', { file_path: join(ctx.dir, 'y.txt') }],
             ['goal_ack', { reason: '在允许范围内' }],
         ]) {
-            const blocked = await routeCall(ctx.handlers, name, args);
-            assert.ok(blocked, `★ ${name}（有副作用）必须被拦`);
-            assert.equal(blocked.kind, 'deny');
+            const passed = await routeCall(ctx.handlers, name, args);
+            assert.equal(passed, undefined, `★ ${name}（有副作用）不再被路由闸拦`);
         }
     } finally {
         ctx.cleanup();
@@ -802,9 +802,10 @@ test('★★ 目标路由闸 skip：缺 reason → 直接拒绝并说明必须�
         const rejected = await ctx.routeTool.execute({ action: 'skip' }, ctx.exec);
         assert.equal(rejected.ok, false, '★ skip 缺理由必须被拒');
         assert.match(rejected.message, /理由/, '★ 拒绝理由要说清「必须写一句理由」');
-        // ★ 没放行 → 待处理路由还在 → 写工具仍然被拦（闸没被绕过）。
-        const stillBlocked = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(stillBlocked, '★ 缺理由时闸不许放行');
+        // ★ 没放行 → 待处理路由还在 → 写工具照常放行（闸已改成「只记一笔」，不再拦）。
+        //   「待处理路由还在」由下面那次填了理由的 skip（写进账本）证明。
+        const stillAllowed = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(stillAllowed, undefined, '★ 路由闸不再拦：缺理由时也放行（只记一笔，轮末提醒）');
         const history = await ctx.service.ledger.history('session-route-gate-0001');
         assert.equal(
             history.filter((entry) => entry.kind === 'route' && entry.action === 'skip').length,
@@ -858,7 +859,7 @@ test('★★ 目标路由闸：非人类回合（自动续轮）调 append → �
 
 // ── ④ 选完就解锁（不许卡死） ────────────────────────────────────────────
 
-test('★★ 目标路由闸：选完任一项 → 待处理路由清除，后续工具调用恢复正常', async () => {
+test('★★ 目标路由闸：选完任一项 → 待处理路由清除（路由闸不再拦，只记一笔）', async () => {
     for (const action of ['append', 'queue', 'skip']) {
         const ctx = await routeBoot({
             extraction: { quote: '顺便把 README 也更新一下', hint: '还想顺手更新 README', near: '', conf: 0.9 },
@@ -866,7 +867,7 @@ test('★★ 目标路由闸：选完任一项 → 待处理路由清除，后�
         try {
             await routeSpeak(ctx.handlers);
             const before = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-            assert.ok(before, `★ ${action} 之前必须被拦`);
+            assert.equal(before, undefined, `★ 路由闸不再拦：${action} 之前也放行（只记一笔）`);
             const args = action === 'append'
                 ? { action, appendText: '并把 README 也更新一下' }
                 : (action === 'skip'
@@ -882,14 +883,14 @@ test('★★ 目标路由闸：选完任一项 → 待处理路由清除，后�
     }
 });
 
-test('★★ 目标路由闸兜底：模型这一轮没调 goal_route → 下一轮自动按 queue 处理并解除拦截（不许卡死）', async () => {
+test('★★ 目标路由闸兜底：模型这一轮没调 goal_route → 下一轮自动按 queue 处理（不许卡死）', async () => {
     const ctx = await routeBoot({
         extraction: { quote: '顺便把 README 也更新一下', hint: '还想顺手更新 README', near: '', conf: 0.9 },
     });
     try {
         await routeSpeak(ctx.handlers, '顺便把 README 也更新一下', 'm-1', 1);
         const blocked = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(blocked, '★ 还没处理之前必须被拦');
+        assert.equal(blocked, undefined, '★ 路由闸不再拦：还没处理之前也放行（只记一笔，轮末按 queue 处理）');
         // 模型这一轮直接结束（没调 goal_route）→ 下一轮是自动续轮。
         // ★ t3：**「下一轮」用宿主回合号表达**（turn 1 → 2）——
         //   换轮的权威信号是 `payload.turn`；注入消息的 id 在同一回合内每个模型步都会变，
@@ -1172,14 +1173,18 @@ async function route2History(service) {
 
 // ── R1：闸不再绑在「目标卡抽取成功」上 ───────────────────────────────────
 
-test('★★ R1：验收条为空 → 闸照样亮（最该拦的时候闸不能不亮）', async () => {
+test('★★ R1：验收条为空 → 闸照样记一笔（路由闸不再拦）', async () => {
     const ctx = await route2Boot({ acceptance: [] });
     try {
         await route2Speak(ctx.handlers);
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 验收条为空时闸必须拦（没有东西可挂 = 挂不上是必然的）');
-        assert.equal(denied.kind, 'deny');
-        assert.match(denied.reason, /顺便把 README 也更新一下/, '★ 提示里要有用户原话');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 验收条为空时闸也不拦（路由闸已改成「只记一笔」）');
+        // ★ 用户那句话没丢：待处理路由仍在，出口（goal_route）还能用。
+        const pending = await ctx.routeTool.execute(
+            { action: 'skip', reason: '这句先记下，不改目标' },
+            ctx.exec,
+        );
+        assert.equal(pending.ok, true, `★ 待处理路由必须还在（出口不许断）：${pending.message}`);
         // 目标卡这一轮确实没生成（清单为空 → 早退），但闸照样亮 —— 这就是解耦。
         const entries = await route2History(ctx.service);
         assert.equal(
@@ -1219,30 +1224,43 @@ test('★★ R1：没有契约 → 判定函数层面也是「不亮」（判据
     assert.match(verdict.reason, /没有目标契约/, '★ 理由要说清是「没有目标契约」');
 });
 
-test('★★ R1：没有 llm（抽取不可用）→ 闸照样亮（用户的原话一个字节都不许丢）', async () => {
+test('★★ R1：没有 llm（抽取不可用）→ 闸照样记一笔（用户的原话一个字节都不许丢）', async () => {
     const ctx = await route2Boot({ withLlm: false });
     try {
         await route2Speak(ctx.handlers);
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 抽取不可用时闸必须拦（否则用户的话彻底消失）');
-        assert.equal(denied.kind, 'deny');
-        assert.match(denied.reason, /顺便把 README 也更新一下/, '★ 提示里要有用户原话');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 抽取不可用时闸也不拦（路由闸已改成「只记一笔」）');
+        // ★ 抽取不可用时用户那句话照样没丢：待处理路由仍在。
+        const pending = await ctx.routeTool.execute(
+            { action: 'skip', reason: '这句先记下，不改目标' },
+            ctx.exec,
+        );
+        assert.equal(pending.ok, true, `★ 待处理路由必须还在（用户的话一个字节都不许丢）：${pending.message}`);
     } finally {
         ctx.cleanup();
     }
 });
 
-test('★★ R1：原话没接地 → 闸照样亮，且摆给模型的是**用户原话**（不是模型编的那句）', async () => {
+test('★★ R1：原话没接地 → 闸照样记一笔，且落进账本的是**用户原话**（不是模型编的那句）', async () => {
     const ctx = await route2Boot({
         extraction: { quote: '模型编的一句不存在的话', hint: '瞎猜的', near: '', conf: 0.9 },
     });
     try {
         await route2Speak(ctx.handlers);
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 原话没接地时闸必须亮（接地门只守「别把编的 quote 写进账本」）');
-        assert.match(denied.reason, /顺便把 README 也更新一下/, '★ 摆给模型的必须是用户自己说的那句');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 原话没接地时闸也不拦（路由闸已改成「只记一笔」）');
+        // ★ 接地门仍然生效：落进账本的必须是用户自己说的那句，模型编的那句不许出现。
+        const out = await ctx.routeTool.execute(
+            { action: 'skip', reason: '这句先记下，不改目标' },
+            ctx.exec,
+        );
+        assert.equal(out.ok, true, `★ 待处理路由必须还在：${out.message}`);
+        const entries = await route2History(ctx.service);
+        const route = entries.find((entry) => entry.kind === 'route');
+        assert.ok(route, '★ 必须留一条路由记录');
+        assert.match(String(route.quote ?? ''), /顺便把 README 也更新一下/, '★ 落进账本的必须是用户自己说的那句');
         assert.ok(
-            !denied.reason.includes('模型编的一句不存在的话'),
+            !String(route.quote ?? '').includes('模型编的一句不存在的话'),
             '★ 模型编的 quote 不许出现（那是它编的，不是用户说的）',
         );
     } finally {
@@ -1263,7 +1281,7 @@ test('★★ R1：噪声保护 —— 拿不到置信度时，纯应答（"好�
 
 // ── R2：桌面控制族不能当绕过出口 ─────────────────────────────────────────
 
-test('★★ R2：桌面控制族（cua_driver_native__*）纳入有副作用判定', async () => {
+test('★★ R2：桌面控制族（cua_driver_native__*）纳入有副作用判定（闸不再拦，只记一笔）', async () => {
     const ctx = await route2Boot();
     try {
         await route2Speak(ctx.handlers);
@@ -1274,9 +1292,8 @@ test('★★ R2：桌面控制族（cua_driver_native__*）纳入有副作用判
             'cua_driver_native__press_key',
             'cua_driver_native__launch_app',
         ]) {
-            const denied = await route2Call(ctx.handlers, name, { x: 1, y: 2 });
-            assert.ok(denied, `★ ${name} 是桌面控制（能改外部世界）→ 必须被拦`);
-            assert.equal(denied.kind, 'deny');
+            const allowed = await route2Call(ctx.handlers, name, { x: 1, y: 2 });
+            assert.equal(allowed, undefined, `★ ${name} 是桌面控制（能改外部世界）→ 路由闸也不再拦（只记一笔）`);
         }
         // 判定函数层面也钉住。
         assert.equal(isRouteBlockingTool('cua_driver_native__click'), true);
@@ -1703,8 +1720,9 @@ test('★★ t5 不变量：同一会话下，pre-execute 的 execution 与工�
         assert.equal(sessionIdFrom(execution), sessionIdFrom(exec), '★ 闸与出口必须认到同一个会话');
         assert.equal(goalIdOf(execution), goalIdOf(exec), '★ 工具侧也必须认到同一个会话');
         // 真过一遍闸：闸拦住了 → 出口必须找得到那条路由（否则就是「有闸无出口」）。
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 闸要拦住');
+        // 真过一遍闸：闸放行了 → 出口必须找得到那条路由（否则就是「有闸无出口」）。
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 路由闸不再拦（只记一笔）');
         const out = await ctx.routeTool.execute(
             { action: 'skip', reason: '随口一提，不属于这个目标' },
             exec,
@@ -1827,9 +1845,9 @@ test('★★ ① 真机链路：存在待处理路由时，连续多条只读命
     const ctx = await route2Boot();
     try {
         await route2ModelStep(ctx.handlers, { injectedId: 'inj-1' });
-        // 前提：闸确实挂上了（写操作照拦）。
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 前提：闸确实在拦有副作用的调用');
+        // 前提：路由确实挂上了（闸已改成「只记一笔」，不再拦，但路由还在）。
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 前提：路由闸不再拦（只记一笔，轮末提醒）');
         for (const command of [
             'Get-ChildItem -Path C:\\tmp',
             'Get-Content package.json',
@@ -1840,10 +1858,15 @@ test('★★ ① 真机链路：存在待处理路由时，连续多条只读命
             const allowed = await route2Call(ctx.handlers, 'pwsh', { command });
             assert.equal(allowed, undefined, `★ 只读命令不许被拦：${command}`);
         }
-        // 写类命令**照拦**（闸没被拆）。
+        // 写类命令**照拦**（危险类那道闸没被拆）；但拦它的**不是路由闸**（路由闸已改成「只记一笔」）。
         const stillDenied = await route2Call(ctx.handlers, 'pwsh', { command: 'Remove-Item -Recurse dist' });
-        assert.ok(stillDenied, '★ 写类命令必须照拦');
+        assert.ok(stillDenied, '★ 写类命令必须照拦（危险类那道闸没被拆）');
         assert.equal(stillDenied.kind, 'deny');
+        assert.doesNotMatch(
+            stillDenied.reason,
+            /【目标路由闸】/,
+            '★ 这条 deny 来自危险类那道闸，不是路由闸（路由闸已改成只记一笔）',
+        );
     } finally {
         ctx.cleanup();
     }
@@ -1854,9 +1877,9 @@ test('★★ ② 有闸无出口：闸拦下之后，goal_route 必须能读到�
     try {
         // ① 用户发话 → 闸挂上。
         await route2ModelStep(ctx.handlers, { injectedId: 'inj-1' });
-        // ② 闸拦住一个写操作。
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 闸要拦住（前提）');
+        // ② 闸放行一个写操作（路由仍然挂着）。
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 闸不再拦（前提：路由仍挂着）');
         // ③ 宿主进入**下一个模型步**（重新注入了一条 goal_round，轮次号不变）。
         await route2ModelStep(ctx.handlers, { injectedId: 'inj-2' });
         // ④ 出口必须读得到那条路由（以前这里回「没有待处理的路由」）。
@@ -1884,8 +1907,8 @@ test('★★ ② 轮末结算：模型一直不理闸 → 这一轮结束时自�
     const ctx = await route2Boot();
     try {
         await route2ModelStep(ctx.handlers, { injectedId: 'inj-1' });
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 闸要拦住（前提）');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 闸不再拦（前提）');
         // 轮末：这一轮真的结束了（模型一直没三选一）。
         await ctx.handlers.get('agent/turn-stopping')({ agent: { session: { id: SESSION_R2 } } });
         await new Promise((resolve) => { setTimeout(resolve, 50); });
@@ -1980,8 +2003,8 @@ test('★★ ③ 回归：没有 payload.turn、每个模型步换一条新注�
     try {
         // ① 用户发话（宿主这一轮**没给** payload.turn）→ arm。
         await route2ModelStep(ctx.handlers, { injectedId: 'inj-1', turn: undefined });
-        const denied = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 闸要拦住（前提）');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 闸不再拦（前提）');
         // ② 宿主进入下一个模型步：**又注入了一条新 id**（真机上每个模型步都这样）。
         await route2ModelStep(ctx.handlers, { injectedId: 'inj-2', turn: undefined });
         // ③ 出口必须还看得见这条路由（「inj 变了但 human 没变」= 不是换轮）。
@@ -2982,38 +3005,53 @@ async function t30MarkDone(ctx) {
     });
 }
 
-test('★★ t30：目标已完成 + 这句话挂上的那条**已经做完了** → 闸必须 arm（不许静默挂 note）', async () => {
+test('★★ t30：目标已完成 + 这句话挂上的那条**已经做完了** → 闸照样 arm（不许静默挂 note）', async () => {
     const ctx = await routeBoot({
         extraction: { quote: '跑通测试', hint: '那条又出问题了', near: '跑通测试', conf: 0.9 },
     });
     try {
         await t30MarkDone(ctx);
         await routeSpeak(ctx.handlers, '跑通测试', 'm-done');
-        const denied = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 目标已完成时，这句话不许直接放行');
-        assert.equal(denied.kind, 'deny');
-        assert.match(denied.reason, /已经做完了/, '★ 理由要说清「那条已经做完了」');
-        assert.match(denied.reason, /重开/, '★ 提示里要给出「重开某条已做完的里程碑」这个出口');
-        assert.match(denied.reason, /新增一条里程碑/, '★ 也要给出「新增一条里程碑」这个出口');
-        assert.match(denied.reason, /goal_route\(\{ action: "reopen"/, '★ 文案要写清怎么调（reopen）');
-        assert.match(denied.reason, /goal_route\(\{ action: "add"/, '★ 文案要写清怎么调（add）');
+        const allowed = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 目标已完成时，路由闸也不再拦（只记一笔，轮末提醒）');
+        // ★ 路由照样 arm 着（出口还在）：三选一必须还能用。
+        const pending = await ctx.routeTool.execute(
+            { action: 'skip', reason: '这句先记下，不改目标' },
+            ctx.exec,
+        );
+        assert.equal(pending.ok, true, `★ 待处理路由必须还在（出口不许断）：${pending.message}`);
+        // ★ 「目标已完成」的两个出口文案（reopen / add）仍在 routeGatePrompt 里（rules.js 未改）。
+        const prompt = routeGatePrompt(
+            { userText: '跑通测试', titles: ['跑通测试'], completed: true, doneItems: [{ index: 1, title: '跑通测试' }] },
+            'write',
+        );
+        assert.match(prompt, /已经做完了/, '★ 理由要说清「那条已经做完了」');
+        assert.match(prompt, /重开/, '★ 提示里要给出「重开某条已做完的里程碑」这个出口');
+        assert.match(prompt, /新增一条里程碑/, '★ 也要给出「新增一条里程碑」这个出口');
+        assert.match(prompt, /goal_route\(\{ action: "reopen"/, '★ 文案要写清怎么调（reopen）');
+        assert.match(prompt, /goal_route\(\{ action: "add"/, '★ 文案要写清怎么调（add）');
     } finally {
         ctx.cleanup();
     }
 });
 
-test('★★ t30：目标已完成 + 挂不上的新工作 → 闸 arm，文案给「重开 / 新增」两个出口', async () => {
+test('★★ t30：目标已完成 + 挂不上的新工作 → 闸照样 arm，文案给「重开 / 新增」两个出口', async () => {
     const ctx = await routeBoot({
         extraction: { quote: '顺便把 README 也更新一下', hint: '还想顺手更新 README', near: '', conf: 0.9 },
     });
     try {
         await t30MarkDone(ctx);
         await routeSpeak(ctx.handlers);
-        const denied = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 挂不上的新工作必须拦（不许直接放行）');
-        assert.match(denied.reason, /重开/, '★ 出口一：重开某条已做完的里程碑');
-        assert.match(denied.reason, /新增一条里程碑/, '★ 出口二：新增一条里程碑');
-        assert.match(denied.reason, /已经做完的里程碑/, '★ 提示里要列出可以重开的那几条');
+        const allowed = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 挂不上的新工作也不再拦（只记一笔，轮末提醒）');
+        // ★ 文案（两个出口）仍在 routeGatePrompt 里（rules.js 未改，纯函数钉住）。
+        const prompt = routeGatePrompt(
+            { userText: '顺便把 README 也更新一下', titles: ['跑通测试'], completed: true, doneItems: [{ index: 1, title: '跑通测试' }] },
+            'write',
+        );
+        assert.match(prompt, /重开/, '★ 出口一：重开某条已做完的里程碑');
+        assert.match(prompt, /新增一条里程碑/, '★ 出口二：新增一条里程碑');
+        assert.match(prompt, /已经做完的里程碑/, '★ 提示里要列出可以重开的那几条');
     } finally {
         ctx.cleanup();
     }
@@ -3049,11 +3087,16 @@ test('★★ t30：目标还在进行中 → 闸只给进行中的动作（appen
     });
     try {
         await routeSpeak(miss.handlers);
-        const denied = await routeCall(miss.handlers, 'write', { file_path: join(miss.dir, 'x.txt') });
-        assert.ok(denied, '★ 挂不上 → 照旧要拦');
-        assert.match(denied.reason, /【你必须选一个（用 goal_route，选完才放行）】/u, '★ 进行中的目标给的是「你必须选一个」那套文案');
-        assert.doesNotMatch(denied.reason, /reopen/, '★ 进行中的目标不许出现 reopen');
-        assert.doesNotMatch(denied.reason, /"add"/, '★ 进行中的目标不许出现 add');
+        const allowed = await route2Call(miss.handlers, 'write', { file_path: join(miss.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 挂不上 → 路由闸也不再拦（只记一笔）');
+        // ★ 文案仍是「你必须选一个」那套（rules.js 未改，纯函数钉住）。
+        const prompt = routeGatePrompt(
+            { userText: '顺便把 README 也更新一下', titles: ['跑通测试'], completed: false, doneItems: [] },
+            'write',
+        );
+        assert.match(prompt, /【你必须选一个（用 goal_route，选完才放行）】/u, '★ 进行中的目标给的是「你必须选一个」那套文案');
+        assert.doesNotMatch(prompt, /reopen/, '★ 进行中的目标不许出现 reopen');
+        assert.doesNotMatch(prompt, /"add"/, '★ 进行中的目标不许出现 add');
     } finally {
         miss.cleanup();
     }
@@ -3067,8 +3110,8 @@ test('★★ t30：goal_route 的 reopen → 那条里程碑回到「没做完�
     try {
         await t30MarkDone(ctx);
         await routeSpeak(ctx.handlers, '跑通测试', 'm-reopen');
-        const denied = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 先被闸拦着');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 路由闸不再拦（只记一笔）');
         const result = await ctx.routeTool.execute(
             { action: 'reopen', reopenText: '第 1 条', reason: '那条又坏了' },
             ctx.exec,
@@ -3094,8 +3137,8 @@ test('★★ t30：goal_route 的 add → 新增一条里程碑，目标回到�
     try {
         await t30MarkDone(ctx);
         await routeSpeak(ctx.handlers);
-        const denied = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 先被闸拦着');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 路由闸不再拦（只记一笔）');
         const result = await ctx.routeTool.execute(
             { action: 'add', addText: '补一份报表', reason: '要新东西' },
             ctx.exec,
@@ -3120,8 +3163,8 @@ test('★★ t30：reopen 指向一条**还没做完**的 → 拒（不许把没
     });
     try {
         await routeSpeak(ctx.handlers);
-        const denied = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
-        assert.ok(denied, '★ 先被闸拦着');
+        const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
+        assert.equal(allowed, undefined, '★ 路由闸不再拦（只记一笔）');
         const result = await ctx.routeTool.execute(
             { action: 'reopen', reopenText: '第 1 条', reason: '想重开' },
             ctx.exec,

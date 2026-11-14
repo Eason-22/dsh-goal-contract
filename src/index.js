@@ -2299,7 +2299,11 @@ export function apply(ctx, config = {}) {
         // ★★ R2 / O2：判定要看得见**参数**（桌面控制族 / 原生 update_goal 是否真改目标）。
         const args = argsOfExecution(execution);
         if (!isRouteBlockingTool(tool, actionFromExecution(execution), args)) return null;
-        return { kind: 'deny', reason: routeGatePrompt(route, tool) };
+        // ★★ 2026-11-14（用户 m03693 质询后的「去闸」第一刀）：**不再拦**。
+        //   「拦模型」改成「事后提醒」：这里只记一笔，下一张单在回合末提醒一次。
+        //   轮末结算（:6428）仍按 queue 处理，用户原话一个字不丢。
+        logger.info?.(`[${name}] 路由闸放行（不再拦）：${tool}；这一轮有新想法待归档，轮末按 queue 处理`);
+        return null;
     };
 
     /**
