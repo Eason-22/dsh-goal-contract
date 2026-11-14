@@ -134,6 +134,8 @@ import './goal-route-replace-length.test.mjs';
 import './native-sync-agentid.test.mjs';
 // ★ task-5：当前队列只留 open —— noted（已并入目标）/ dropped 不再出现在队列里。
 import './queue-open-only.test.mjs';
+// ★ task-6：写侧看得见 noted —— 队列状态结算（settleQueueStatus）不再只认 open。
+import './queue-settle-noted.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

@@ -106,7 +106,7 @@ phaseOfEntries,
 // ★★ 目标路由闸：queue 动作要写一条**形状完全一致**的队列条目
     //   （和 t84 自动路由进队列用的是同一套规整函数 —— 两套形状迟早漂）。
     //   ★ queueStatusAfterRoute：三选一之后队列条目的状态该跟着走（R5）。
-    import { makeQueueId, normalizeQueueEntry, queueStatusAfterRoute, reduceQueueEntries, updateQueueEntry } from './queue.js';
+    import { makeQueueId, normalizeQueueEntry, queueStatusAfterRoute, reduceAllQueueEntries, reduceQueueEntries, updateQueueEntry } from './queue.js';
 
 export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool };
 
@@ -3999,7 +3999,7 @@ downgradeApproved = null,
         if (status === 'open') return false;
         try {
             const history = await ledger.history(goalId, 500);
-            const entries = reduceQueueEntries(history);
+            const entries = reduceAllQueueEntries(history);
             const ids = new Set(
                 (Array.isArray(texts) ? texts : [])
                     .map((one) => String(one ?? '').trim())

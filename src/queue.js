@@ -207,3 +207,27 @@ export function reduceQueueEntries(entries) {
     }
     return [...byId.values()].filter((item) => item.status === 'open');
 }
+
+/**
+ * 归约账本条目 → **全部**队列条目（按 id 取最后一条，**不按状态过滤**）。
+ *
+ * ★ 与 {@link reduceQueueEntries} 的唯一差别：**没有最后那行 `.filter(...)`**。
+ *   读侧（面板 / accept）只展示 open 的条目 → 继续用 reduceQueueEntries；
+ *   写侧（settleQueueStatus 改条目状态）必须能**看见** noted / done / dropped 的条目，
+ *   否则「要改的那一条」根本找不到，改动就写不回账本。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {any[]} 全部队列条目（按进入顺序，含各种状态）。
+ */
+export function reduceAllQueueEntries(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const byId = new Map();
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (entry.kind !== 'queue') continue;
+        const payload = normalizeQueueEntry(entry.queue);
+        if (payload === null) continue;
+        byId.set(payload.id, payload);
+    }
+    return [...byId.values()];
+}
