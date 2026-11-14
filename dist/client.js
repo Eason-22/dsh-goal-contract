@@ -1,4 +1,4 @@
-/* source-sha256: 2200d81a0fe4d810 */
+/* source-sha256: 81f8eff8c21e1b88 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3245,6 +3245,10 @@ window.__ModuleLoader__.load({
             //   不是目标契约卡片里。数据不用跨组件传 —— 本组件本来就在请求同一个状态路由，
             //   响应里就有 revision；记住上次看到的修订号，变大就弹。
             const [goalToast, setGoalToast] = useState(null);
+            // ★ 当前目标契约（里程碑清单的来源）—— 与主面板同一份数据。
+            const [contract, setContract] = useState(null);
+            // ★ 账本条目（里程碑「已完成」靠它判定）—— 与主面板同一份数据。
+            const [ledgerEntries, setLedgerEntries] = useState([]);
 
             useEffect(() => {
                 let cancelled = false;
@@ -3278,6 +3282,9 @@ window.__ModuleLoader__.load({
                         }
                         setNativeSync(isPlainObject(result.data?.nativeSync) ? result.data.nativeSync : null);
                         setNativeGoal(isPlainObject(result.data?.nativeGoal) ? result.data.nativeGoal : null);
+                        // ★ 契约 + 账本条目：进度条按**面板同一口径**算里程碑完成度。
+                        setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
+                        setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
                         // ★ 修订号变大 = **本会话**目标被调整过 → 弹浮窗（就在这条横幅旁边）。
                         //   按 sessionId 各记各的：别的会话改目标，本会话不该弹。
                         //   只有「本会话之前见过一个非 0 修订号」时才算「变大」，否则首次加载就误弹。
@@ -3326,6 +3333,9 @@ window.__ModuleLoader__.load({
                                 // ★ 只记账，不弹窗（浮窗统一由主面板渲染，见上面那段注释）。
                                 goalRevisionBySession.set(sessionId, rev);
                             }
+                            // ★ 轮询也要刷新契约 + 账本条目 —— 不然进度条会在下一次轮询后消失。
+                            setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
+                            setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
                         });
                 };
                 const timer = setInterval(tick, 2500);
@@ -3382,6 +3392,66 @@ window.__ModuleLoader__.load({
             //   —— 内联 style 只留与对齐无关的排版（内联会盖掉类名，所以不许写 width/margin）。
             //   按钮因此**恒在**输入框卡片的左边缘：面板开合、窗口宽度、祖先层级都不影响。
             const rowStyle = { ...baseRowStyle };
+            // ★ 里程碑完成度（口径与主面板**完全一致**，见 src/client.js:6849-6858）：
+            //   契约里的验收条目 + 账本里的里程碑勾选 → done / total。
+            const acceptanceEntries = acceptanceItems(contract?.acceptance);
+            const acceptanceChecks = reduceAcceptanceChecks(ledgerEntries ?? [], acceptanceEntries);
+            const acceptanceDone = acceptanceEntries.filter((_, index) => {
+                const found = acceptanceChecks.get(index);
+                if (found?.checked === true) return true;
+                const milestones = found?.milestones ?? [];
+                return milestones.length > 0 && milestones.every((one) => one.checked === true);
+            }).length;
+            const acceptanceTotal = acceptanceEntries.length;
+            const milestoneProgress = acceptanceTotal === 0
+                ? 0
+                : Math.round((acceptanceDone / acceptanceTotal) * 100);
+            // ★ 右侧插槽：同步**还没开** → 常驻说明文字；同步**开了** → 里程碑完成度进度条。
+            //   （进度条样式参考费用插件 dsh-cost-meter 的进度条；不放定位属性 —— 本仓测试禁止 fixed/absolute。）
+            const rightSlot = view.enabled !== true
+                ? h('div', {
+                    style: { ...hintStyle, flex: '1 1 auto', minWidth: 0, marginTop: 0 },
+                    'data-role': 'sync-hint',
+                }, SYNC_BUTTON_HINT)
+                : h('div', {
+                    style: { display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 auto', minWidth: 0 },
+                    'data-role': 'milestone-progress-slot',
+                },
+                    h('div', {
+                        'data-role': 'milestone-progress',
+                        role: 'progressbar',
+                        'aria-label': `里程碑完成度 ${acceptanceDone}/${acceptanceTotal}`,
+                        'aria-valuemin': 0,
+                        'aria-valuemax': 100,
+                        'aria-valuenow': milestoneProgress,
+                        'aria-valuetext': `${acceptanceDone}/${acceptanceTotal}`,
+                        style: {
+                            flex: '1 1 auto',
+                            minWidth: '40px',
+                            height: '6px',
+                            borderRadius: '99px',
+                            background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-bg-layer-2))',
+                            overflow: 'hidden',
+                        },
+                    }, h('span', {
+                        'data-role': 'milestone-progress-fill',
+                        style: {
+                            display: 'block',
+                            height: '100%',
+                            width: `${milestoneProgress}%`,
+                            background: 'var(--dsw-alias-state-business-primary)',
+                            borderRadius: 'inherit',
+                        },
+                    })),
+                    h('span', {
+                        'data-role': 'milestone-progress-text',
+                        style: {
+                            fontSize: '11px',
+                            color: 'var(--dsw-alias-label-tertiary)',
+                            flex: '0 0 auto',
+                            whiteSpace: 'nowrap',
+                        },
+                    }, `${acceptanceDone}/${acceptanceTotal}`));
             return h('div', {
                 style: rowStyle,
                 className: DOCK_ROW_CLASS,
@@ -3414,12 +3484,11 @@ window.__ModuleLoader__.load({
                             textAlign: 'left',
                         },
                     }, view.text)),
-                // ★ 说明行**常驻**在按钮下方（11px 灰字）：不依赖 tooltip ——
-                //   tooltip 要悬停才看得到，用户点完按钮就走了，说明必须一直在。
-                h('div', {
-                    style: hintStyle,
-                    'data-role': 'sync-hint',
-                }, SYNC_BUTTON_HINT),
+                    // ★ 右侧插槽：同步**还没开** → 常驻说明文字（11px 灰字，不依赖 tooltip ——
+                    //   tooltip 要悬停才看得到，用户点完按钮就走了，说明必须一直在）；
+                    //   同步**开了** → 那句说明讲的是「同步之前」的事，对用户已无用 → 换成
+                    //   「里程碑完成度」进度条（样式参考费用插件 dsh-cost-meter 的进度条）。
+                    rightSlot,
                 // ★★「目标已调整」浮窗：贴在**输入框上方这条目标横幅**旁边（用户纠正过的位置），
                 //   3 秒倒计时自动关，也能点「关闭」立刻关。不放定位属性（本仓测试禁止 fixed/absolute）。
                 goalToast ? h('div', {

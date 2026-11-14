@@ -150,6 +150,8 @@ import './contract-paths-collapse.test.mjs';
 import './goal-status.test.mjs';
 // ★ task-15：回合末真结算了新想法 → 下一轮注入一句提醒（不拦工具，但别忘）。
 import './turn-end-tip.test.mjs';
+// ★ task-16：同步按钮右侧的「里程碑完成度」进度条（同步开了才显示；目标浮窗原样保留）。
+import './goal-sync-progress.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
