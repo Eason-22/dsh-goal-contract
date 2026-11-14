@@ -36,7 +36,7 @@ export const QUEUE_STATUSES = Object.freeze(['open', 'noted', 'done', 'dropped']
  *   `append` 之后它已经并进目标了，却还挂在队列里当一条待办。
  *   **三选一的结果与队列现状对不上 = 账本会说假话**。
  *   于是：
- *   - `append` → `noted`（已并入目标，不再是待办）；
+ *   - `append` → `noted`（已并入目标，不再是待办，也不再出现在队列里）；
  *   - `skip`   → `dropped`（明确丢弃，不再以 open 留着）；
  *   - `queue`  → `open`（继续留在队列里等下一个目标）。
  *
@@ -190,7 +190,7 @@ export function removeQueueEntry(entries, id) {
  * 归约账本条目 → **当前**队列（按 id 取最后一条的状态）。
  *
  * ★ 口径与 accept 一样：**最后一条说了算**（append-only 账本只追加、不改写）。
- *   被标成 done / dropped 的条目**不再出现在队列里**（但历史条目还在账本里）。
+ *   被标成 done / dropped / noted 的条目**不再出现在队列里**（但历史条目还在账本里）。
  *
  * @param {any[]} entries 账本条目（时间正序）。
  * @returns {any[]} 当前队列（按进入顺序）。
@@ -205,5 +205,5 @@ export function reduceQueueEntries(entries) {
         if (payload === null) continue;
         byId.set(payload.id, payload);
     }
-    return [...byId.values()].filter((item) => item.status === 'open' || item.status === 'noted');
+    return [...byId.values()].filter((item) => item.status === 'open');
 }
