@@ -19,12 +19,14 @@ import {
   goalIdOf,
   isNativeGoalServiceAvailable,
   isRootAgent,
+  lastRootAgentDegradeRecord,
   nativeCompleteMessage,
   nativeGoalMessage,
   normalizeObjective,
   planNativeGoalAction,
   readNativeGoalState,
   resolveNativeGoalEnabled,
+  rootAgentVerdict,
 } from '../src/tools.js';
 import {
   GOAL_STATES,
@@ -87,14 +89,29 @@ function fakeGoals(initial = undefined) {
 }
 
 /**
- * 假 agents 服务：**每个 id 都有活着的 agent**，但只有 roots 里的才是主会话。
+ * 假 agents 服务（**按宿主的真实形状**）。
  *
- * @param {string[]} [rootIds]
+ * ★ 宿主的 agents 服务只有 `get` / `list`（**没有 `roots()`**），
+ *   活着的 agent 上带着**会话头** `session.header`
+ *   （`origin` / `parentSession` / `delegationDepth` —— 宿主自己标子代理）。
+ *
+ * @param {string[]} [rootIds] 主会话 id（会话头没有 origin → 主会话）。
  */
 function fakeAgents(rootIds = ['s1']) {
+  const roots = new Set(rootIds.map((id) => String(id)));
   return {
-    get: (id) => ({ id }),
-    roots: () => rootIds.map((id) => ({ id })),
+    get: (id) => {
+      const key = String(id);
+      const header = { id: key, version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 };
+      if (!roots.has(key)) {
+        // 子代理会话：宿主自己标 origin / parentSession / delegationDepth。
+        header.origin = 'subagent';
+        header.parentSession = 'session-root-1';
+        header.delegationDepth = 1;
+      }
+      return { id: key, session: { header } };
+    },
+    list: () => [...roots].map((id) => ({ id: String(id) })),
   };
 }
 
@@ -516,7 +533,7 @@ test('★ phase 分支落到真实调用序列：active→edit / paused→edit+r
   assert.deepEqual(done.calls.map((call) => call[0]), ['get', 'create']);
 });
 
-test('★ 成员会话不建原生目标；roots 拿不到 → 保守按「不创建」', async () => {
+test('★ 成员会话（会话头 origin=subagent）不建原生目标；拿不到 agents 服务 → 保守按「不创建」', async () => {
   const memberGoals = fakeGoals();
   const memberSync = createNativeGoalSync({ goals: memberGoals, agents: fakeAgents(['root-1']), enabled: true });
   const member = await memberSync.sync({ objective: '成员目标', exec: { agent: { id: 'member-1' } } });
@@ -529,6 +546,175 @@ test('★ 成员会话不建原生目标；roots 拿不到 → 保守按「不�
   const result = await noAgents.sync({ objective: '目标', exec: EXEC });
   assert.equal(result.status, 'degraded');
   assert.equal(noAgentsGoals.calls.length, 0);
+});
+
+test('★ 回归：宿主 agents 服务只有 get/list（没有 roots）→ 主会话照样建原生目标', async () => {
+  // ★★ 这就是 2026-11-12 起的那个坑：老实现依赖 `agents.roots()`，
+  //    而宿主 agents 服务**根本没有 roots()** → 判定永远 false
+  //    → sync 永远 skipped / not-root-agent → 原生目标一次都没建过。
+  const hostAgents = {
+    get: (id) => ({
+      id,
+      session: { header: { id, version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 } },
+    }),
+    list: () => [],
+  };
+  assert.equal(typeof hostAgents.roots, 'undefined', '宿主 agents 服务确实没有 roots()');
+
+  const goals = fakeGoals();
+  const sync = createNativeGoalSync({ goals, agents: hostAgents, enabled: true });
+  const result = await sync.sync({ objective: '主会话目标', exec: EXEC });
+  assert.equal(result.status, 'created', '主会话必须能建原生目标（老实现这里永远是 skipped）');
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create']);
+});
+
+test('★ 判不了主会话 → 降级不建目标，但**留痕**（日志里有会话 id 与原因）', async () => {
+  // ① agent 上读不到 session.header。
+  const noHeaderGoals = fakeGoals();
+  const noHeaderWarnings = [];
+  const noHeaderDecisions = [];
+  const noHeader = createNativeGoalSync({
+    goals: noHeaderGoals,
+    agents: { get: (id) => ({ id }), list: () => [] },
+    logger: { warn: (message) => noHeaderWarnings.push(message) },
+    onDecision: (record) => noHeaderDecisions.push(record),
+    enabled: true,
+  });
+  const noHeaderResult = await noHeader.sync({ objective: '目标', exec: EXEC });
+  assert.equal(noHeaderResult.status, 'degraded', '判不了主会话 → 降级，不许静默放行');
+  assert.match(noHeaderResult.reason, /no-session-header/);
+  assert.equal(noHeaderGoals.calls.length, 0, '降级时一次 goals 服务都不许调');
+  assert.ok(
+    noHeaderWarnings.some((message) => String(message).includes('s1') && String(message).includes('no-session-header')),
+    '降级日志里必须能查到：哪个会话（s1）、因为什么（no-session-header）',
+  );
+  assert.equal(noHeaderDecisions[0]?.decision, DECISION_NATIVE_GOAL_DEGRADED, '降级要记进判定台账');
+});
+
+test('★ 宿主新建顶层会话的默认头（没有 delegationDepth 键）→ **主会话**，照常建原生目标', async () => {
+  // ★★ 宿主 `snapshotSessionHeader` 的默认头就是 `{version, id, createdAt, isSeeded}` ——
+  //    **没有** delegationDepth / origin / parentSession。缺键 ⇒ 0 ⇒ 主会话。
+  //    （把它当降级 = 把 2026-11-12 那个坑换个形状重来：主会话永远建不了原生目标。）
+  const hostHeader = { id: 's1', version: 4, createdAt: 0, isSeeded: false };
+  const hostAgents = {
+    get: (id) => ({ id, session: { header: hostHeader } }),
+    list: () => [],
+  };
+  assert.equal(rootAgentVerdict('s1', hostAgents).role, 'root', '缺 delegationDepth 键 ⇒ 按 0 ⇒ 主会话');
+  assert.equal(isRootAgent('s1', hostAgents), true);
+
+  const goals = fakeGoals();
+  const warnings = [];
+  const sync = createNativeGoalSync({
+    goals,
+    agents: hostAgents,
+    logger: { warn: (message) => warnings.push(message) },
+    enabled: true,
+  });
+  const result = await sync.sync({ objective: '主会话目标', exec: EXEC });
+  assert.equal(result.status, 'created', '主会话必须能建原生目标（缺键不算降级）');
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create']);
+  assert.ok(
+    warnings.some((message) => String(message).includes('delegationDepth')),
+    '缺键只告警（留痕），**不许拦** —— 日志里要能查到 delegationDepth',
+  );
+});
+
+test('★ origin 不是 subagent（如 fork）→ 仍是主会话，照常建原生目标（**不许降级**）', async () => {
+  // ★★ 宿主将来给某类会话打第三种 origin（今天类型里只有 'subagent'，但宿主是活的）时，
+  //    官方口径仍然是「只有 origin === 'subagent' 才算子代理」→ 我们也当主会话。
+  //    绝不能降级：降级 = 这类会话的原生目标**永远**建不出来
+  //    （与 2026-11-12 那个坑同型，只是触发条件从「缺键」换成「新增取值」）。
+  const forkAgents = {
+    get: (id) => ({ id, session: { header: { id, version: 4, createdAt: 0, isSeeded: false, origin: 'fork' } } }),
+    list: () => [],
+  };
+  const verdict = rootAgentVerdict('s-fork', forkAgents);
+  assert.equal(verdict.role, 'root', 'origin 不是 subagent ⇒ 不是子代理 ⇒ 主会话');
+  assert.equal(verdict.reason, 'root-session');
+  assert.match(verdict.notice, /origin="fork"/, '要告警（留痕），但不许拦');
+  assert.equal(isRootAgent('s-fork', forkAgents), true);
+
+  const goals = fakeGoals();
+  const warnings = [];
+  const decisions = [];
+  const sync = createNativeGoalSync({
+    goals,
+    agents: forkAgents,
+    logger: { warn: (message) => warnings.push(message) },
+    onDecision: (record) => decisions.push(record),
+    enabled: true,
+  });
+  const result = await sync.sync({ objective: 'fork 会话目标', exec: { agent: { id: 's-fork' } } });
+  assert.equal(result.status, 'created', '这种会话**不许**降级（原生目标照常建）');
+  assert.deepEqual(goals.calls.map((call) => call[0]), ['get', 'create']);
+  assert.equal(decisions.length, 0, '没降级 ⇒ 不许写降级台账');
+  assert.ok(
+    warnings.some((message) => String(message).includes('origin="fork"')),
+    '告警里要能查到 origin 的实际取值',
+  );
+});
+
+test('★ 降级只记一次：同一会话同一原因不重复写账，不同会话/不同原因照写', async () => {
+  // ★ 降级一多就把真降级淹了 → 台账里同一个会话的同一个原因只记一次。
+  //   s1 → get 返回 null（拿不到活着的 agent）；s3 → agent 活着但没有会话头（另一个原因）。
+  const decisions = [];
+  const warnings = [];
+  const goals = fakeGoals();
+  const sync = createNativeGoalSync({
+    goals,
+    agents: {
+      get: (id) => (id === 's3' ? { id: 's3' } : null),
+      list: () => [],
+    },
+    logger: { warn: (message) => warnings.push(message) },
+    onDecision: (record) => decisions.push(record),
+    enabled: true,
+  });
+
+  const first = await sync.sync({ agentId: 's1', objective: '目标' });
+  assert.equal(first.status, 'degraded');
+  assert.equal(decisions.length, 1, '第一次降级要写账');
+  assert.equal(decisions[0].decision, DECISION_NATIVE_GOAL_DEGRADED);
+
+  await sync.sync({ agentId: 's1', objective: '目标' });
+  assert.equal(decisions.length, 1, '★ 同一会话 + 同一原因 → 不许再写账（防刷屏）');
+
+  await sync.sync({ agentId: 's2', objective: '目标' });
+  assert.equal(decisions.length, 2, '不同会话 + 同一原因 → 照写（那是另一个会话的事）');
+
+  await sync.sync({ agentId: 's3', objective: '目标' });
+  assert.equal(decisions.length, 3, '同一会话 + 不同原因 → 照写');
+  assert.equal(decisions[2].reason.includes('no-session-header'), true);
+
+  await sync.sync({ agentId: 's3', objective: '目标' });
+  assert.equal(decisions.length, 3, '★ 同一会话 + 同一原因 → 不许再写账（第二个原因同理）');
+
+  assert.equal(goals.calls.length, 0, '降级时不该碰 goals 服务');
+  assert.ok(warnings.length >= 1, '降级要留日志（能查到会话与原因）');
+});
+
+test('★ goal_complete：判不了主会话 → 降级（**不与成员混成一个 false**）', async () => {
+  const goals = fakeGoals();
+  const warnings = [];
+  const decisions = [];
+  const sync = createNativeGoalSync({
+    goals,
+    agents: { get: (id) => ({ id }), list: () => [] },
+    logger: { warn: (message) => warnings.push(message) },
+    onDecision: (record) => decisions.push(record),
+    enabled: true,
+  });
+  const result = await sync.complete({ exec: EXEC });
+  assert.equal(result.status, 'degraded', '判不了主会话 → 降级（不是 skipped / not-root-agent）');
+  assert.match(result.reason, /no-session-header/);
+  assert.notEqual(result.reason, 'not-root-agent', '降级与成员必须分开说（不许共用一个 false）');
+  assert.equal(goals.calls.length, 0, '降级时不许调 goals 服务');
+  assert.ok(
+    warnings.some((message) => String(message).includes('s1') && String(message).includes('no-session-header')),
+    '降级日志里必须能查到：哪个会话（s1）、因为什么（no-session-header）',
+  );
+  assert.equal(decisions[0]?.decision, DECISION_NATIVE_GOAL_DEGRADED);
 });
 
 test('★ 幂等：重复声明不会重复建（第二次目标文本一样 → 跳过）', async () => {
@@ -744,11 +930,45 @@ test('★ 边界：objective 只做文本规范化；GoalView 字段不可信时
   assert.equal(readNativeGoalState({ phase: 'weird', objective: 'X' }).phase, '', '不认识的 phase 不要瞎显示');
 });
 
-test('★ 主会话判定：roots 里有它才算；拿不到 agents 服务 → 保守按「不是」', () => {
-  assert.equal(isRootAgent('s1', fakeAgents(['s1'])), true);
-  assert.equal(isRootAgent('s2', fakeAgents(['s1'])), false);
-  assert.equal(isRootAgent('s1', null), false);
-  assert.equal(isRootAgent('s1', { roots: () => { throw new Error('boom'); } }), false);
+test('★ 主会话判定：按宿主会话头（origin / delegationDepth）+ 降级可观测', () => {
+  const withHeader = (id, header) => ({ get: () => ({ id, session: { header } }) });
+  // 主会话：会话头没有 origin、delegationDepth = 0。
+  assert.equal(isRootAgent('s1', withHeader('s1', { id: 's1', version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 })), true);
+  assert.equal(rootAgentVerdict('s1', withHeader('s1', { id: 's1', version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 })).role, 'root');
+  // 子代理（实测 3211 例那一桶）：origin = 'subagent' + parentSession + delegationDepth = 1。
+  assert.equal(rootAgentVerdict('s2', withHeader('s2', { id: 's2', origin: 'subagent', parentSession: 'session-s1', delegationDepth: 1 })).role, 'member');
+  // 子代理（实测 34 例那一桶）：只有 origin = 'subagent'，没有 parentSession、delegationDepth = 0。
+  assert.equal(rootAgentVerdict('s3', withHeader('s3', { id: 's3', origin: 'subagent', delegationDepth: 0 })).role, 'member');
+  // 子代理：只有 delegationDepth > 0。
+  assert.equal(rootAgentVerdict('s4', withHeader('s4', { id: 's4', delegationDepth: 2 })).role, 'member');
+  // ★ 只有 parentSession（fork 分支也带它）→ **仍是主会话**（与宿主判定会话归属的权威口径逐字一致）。
+  assert.equal(rootAgentVerdict('s5', withHeader('s5', { id: 's5', parentSession: 'session-s1', delegationDepth: 0 })).role, 'root');
+  // ★★ 缺 delegationDepth 键（宿主新建顶层会话的默认头）→ **主会话**（缺键 = 0），**不许**当降级。
+  assert.equal(rootAgentVerdict('s6', withHeader('s6', { id: 's6', version: 4, createdAt: 0, isSeeded: false })).role, 'root');
+  assert.equal(isRootAgent('s6', withHeader('s6', { id: 's6', version: 4, createdAt: 0, isSeeded: false })), true);
+  // ★ 四种降级（**读不到状态**才降级；读得到但取值不认识 → 按主会话，见 s8）。
+  assert.equal(rootAgentVerdict('s7', { get: () => ({ id: 's7' }) }).reason, 'no-session-header');
+  assert.equal(rootAgentVerdict('s9', null).reason, 'agents-service-unavailable');
+  assert.equal(rootAgentVerdict('s10', { get: () => { throw new Error('boom'); } }).reason, 'agents-get-failed');
+  assert.equal(rootAgentVerdict('s11', { get: () => undefined }).reason, 'agent-not-live');
+  // 降级 → 一律按「不是主会话」处理（保守：不误建目标）。
+  assert.equal(isRootAgent('s7', { get: () => ({ id: 's7' }) }), false);
+  // ★★ origin 存在但**不是** 'subagent'（宿主将来给某类会话打第三种 origin 时就是这个形状）
+  //    → **仍是主会话**，**不许**降级（降级 = 原生目标永远建不出来 = 这张单的由来），
+  //    只告警（notice 里能查到 origin 的实际取值）。
+  const forkVerdict = rootAgentVerdict('s8', withHeader('s8', { id: 's8', version: 4, createdAt: 0, isSeeded: false, origin: 'fork' }));
+  assert.equal(forkVerdict.role, 'root');
+  assert.equal(forkVerdict.reason, 'root-session');
+  assert.match(forkVerdict.notice, /origin="fork"/);
+  assert.equal(isRootAgent('s8', withHeader('s8', { id: 's8', version: 4, createdAt: 0, isSeeded: false, origin: 'fork' })), true);
+  // ★ 降级必须留痕：哪个会话、因为什么（宿主运行时可查）。
+  const degradeRecord = lastRootAgentDegradeRecord();
+  assert.equal(degradeRecord.role, 'degraded');
+  assert.equal(degradeRecord.agentId, 's7');
+  assert.equal(degradeRecord.reason, 'no-session-header');
+  assert.ok(degradeRecord.at, '降级记录要有时间戳');
+  // ★ 宿主 agents 服务没有 roots()（老实现依赖它 → 永远 false → 原生目标一次都没建过）。
+  assert.equal(typeof fakeAgents(['s1']).roots, 'undefined');
   assert.deepEqual(agentIdCandidates({ agent: { id: 's1' } }), ['s1']);
   assert.deepEqual(agentIdCandidates({ agent: { session: { id: 's2' } } }), ['s2']);
 });
@@ -1343,10 +1563,20 @@ test('★ F-3：人类点头后，首次声明带 done:true 的里程碑可以�
   assert.equal(current?.acceptance?.[0]?.milestones?.[0]?.done, true, '★ 声明里的 done 原样落契约');
 });
 
-test('★ F-3：修订时「新增一条带 done:true 的里程碑」算降级（要人类点头）', async () => {
+// ★★ 2026-11-14 用户拍板（m00357）：「有目标和里程碑变更记账和浮窗提示就行，
+//   其他的降级相关拦截都不要了」。下面这条原来断言「没人类点头就必须拦」，
+//   现在改成「放行、账本照记」——但**判定能力保留**：新增带 done:true 的里程碑
+//   仍然被 contractDowngradeReasons 判成降级（纯函数断言在 downgrade-gate.test.mjs 里全绿）。
+//
+// ★★ 改动来源声明（写在这里，免得以后误算进别的单子）：
+//   这条用例（以及它下面 `amended.ok` 从 false 改成 true 的断言）**不是**「修主会话判定」
+//   那轮改的——那是更早一轮「降级不再拦」任务留下的未提交改动（2026-11-14 14:39 前后）。
+//   「修主会话判定」那轮只动了本文件里的主会话判定相关用例（fakeAgents 桩、
+//   主会话判定单元用例、三条原生目标同步/降级用例）与 import 列表。
+test('★ F-3：修订时「新增一条带 done:true 的里程碑」→ 放行、账本照记（2026-11-14 起不再拦）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
-    downgradeApproved: async () => false, // 人类没点头 → 必须拦
+    downgradeApproved: async () => false, // 就算人类没点头，也不再拦
     ledger,
   });
   const named = (name) => defs.find((tool) => tool.name === name);
@@ -1366,13 +1596,12 @@ test('★ F-3：修订时「新增一条带 done:true 的里程碑」算降级�
     }],
   }, EXEC);
 
-  assert.equal(amended.ok, false, '★ 新增带 done:true 的里程碑 = 降级 = 没许可就不许写');
-  assert.match(amended.message, /降级/u, '★ 要说清这是降级');
+  assert.equal(amended.ok, true, '★ 降级闸已取消：没人类点头也照常放行');
   const after = await ledger.read('s1');
   assert.equal(
     after?.acceptance?.[0]?.milestones?.length,
-    1,
-    '★ 契约里不许留下那条「凭空完成」的里程碑',
+    2,
+    '★ 放行就必须真的落地（那条里程碑要在契约里）',
   );
 });
 

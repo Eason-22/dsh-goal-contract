@@ -3043,7 +3043,19 @@ function isReadOnlyCommandSegment(segment) {
         break;
     }
     if (head === '') return false;
-    const base = head.replace(/^.*[\\/]/, '').toLowerCase();
+    // ★★ 2026-11-14：命令头会被 PowerShell 语法**包一层壳**，以前直接用整个 token 去比白名单，
+    //   于是明明名单里有这个命令，还是判成「有副作用」：
+    //     ① 子表达式：`(Get-Content a.json -Raw).Length` → 头变成 `(Get-Content`
+    //     ② 属性访问：`… | ConvertFrom-Json).description` → 头变成 `ConvertFrom-Json).description`
+    //     ③ 数组 / 调用：`@(Get-ChildItem).Count`、`& 'x.exe'`
+    //   → 白名单里 `get-content` / `convertfrom-json` 一直都在，只是永远比不中。
+    //
+    //   ★ 这里**只剥壳，不参与任何放行判断**：剥出来的仍然是同一个词，白名单一个成员都没放宽。
+    //     `(Remove-Item x)` 剥出来还是 `remove-item` → 照旧拦；`& 'C:\x.exe'` 剥不出词 → 照旧拦。
+    //   ★ 先剥路径、再剥前导符号（顺序不能反：`C:\bin\Get-Content` 要先丢掉路径才能认出 get-content）。
+    const lexical = head.replace(/^.*[\\/]/, '');
+    const word = lexical.match(/^[^A-Za-z]*([A-Za-z_][A-Za-z0-9_-]*)/);
+    const base = word ? word[1].toLowerCase() : '';
     if (base === 'git') return isReadOnlyGitCommand(text);
     if (base === 'node' || base === 'python' || base === 'python3' || base === 'py') {
         return isReadOnlyInlineCode(text);

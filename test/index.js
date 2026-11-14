@@ -84,6 +84,7 @@ import './promise-noise.test.mjs';
 // ★★ t49：同一份文件里还钉了 C —— 六道闸的**跨轮去重**（下一轮再说同一句话不许记第二条）。
 // ★★ t50：还有**归属闸**（注入区域不算承诺，样本 8/9）+ 逗号分句 + 主体剥离。
 import './promise-gate.test.mjs';
+import './inject-message-id.test.mjs';
 // ★★ t51：欠账评分与 P0/P1/P2 档位（未结清列表按轻重排）。
 import './debt-priority.test.mjs';
 // ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知 + shell 绕过如实标注）。
@@ -125,6 +126,8 @@ import './ack-gate.test.mjs';
 //   ★ 单开一个测试文件会多出一条 file_added 的越界（契约 allow 里的
 //     `file_added:test.*` 匹配不到 `test/xxx.test.mjs` 这种带目录的路径）。
 import './goal-change-gate.test.mjs';
+// ★★ t31：goal_route 的第六个动作 replace（整段替换目标文字）的用例。
+import './goal-route-replace.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

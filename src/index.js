@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
     ackGateBlockedThisTurn,
@@ -167,7 +167,12 @@ contractDowngradeReasons,
     isHumanTurnMessages,
     isRouteBlockingTool,
     routeGatePrompt,
-    // ★★ t1（常驻拦原生 update_goal 改目标）：判据与文案都在 rules.js（这里是**接线**）。
+    // ★★ t1（常驻拦原生改目标）：判据与文案都在 rules.js（这里是**接线**）。
+    //   ★ 2026-11-14：**工具身份**改用 isNativeGoalTool（create_goal / get_goal / update_goal
+    //     精确名），不再写死 'update_goal' —— 分类器（rules.js 的 classifyToolCallDetail）
+    //     早就用的是它，唯独下面那条常驻判定写死了名字 ⇒ `create_goal({objective})`
+    //     能从常驻闸溜过去，两条路的宽严就不一致了。
+    isNativeGoalTool,
     nativeGoalRewritesObjective,
     nativeGoalObjectiveDenyText,
     noGoalReminderText,
@@ -216,6 +221,23 @@ import {
 } from './critic.js';
 
 /** 插件名。组合层（cordis.patch.yml）里的包名与此对应。 */
+/**
+ * 2026-11-13：往会话里注入「系统说的话」时，消息必须带稳定 id。
+ * 宿主会把 decision.messages 里的每条消息落成 user/message 事件（surfaceOp: append），
+ * 会话校验（assertMessageEventShape）要求 data.id 是非空字符串；缺 id 会让整个会话被判 corrupt，
+ * 真机现象是打不开这个会话，报 session event at seq N lacks an identified message。
+ * 本插件过去有两个注入点漏了 id（首句引导 / 开工前提醒），是这条故障第三次复发的根因；
+ * 所以两条注入通道统一收敛到这个 helper，并由 test/inject-message-id.test.mjs 盯着。
+ */
+export function injectedSessionMessage(text) {
+    return {
+        id: randomUUID(),
+        role: 'user',
+        source: { kind: 'system' },
+        content: [{ type: 'text', text }],
+    };
+}
+
 export const name = 'dsh-goal-contract';
 
 /**
@@ -1407,6 +1429,15 @@ export async function approvalCardDecision(input = {}, deps = {}) {
     const wantsAsk = String(review?.decision ?? '') === ASK_REVIEW_ASK;
     const action = decideApprovalCardAction({ classification, review });
     if (wantsAsk && action && sessionId !== '' && typeof deps?.onPending === 'function') {
+        // ★★ 2026-11-14：把「用户这一轮说了什么」一起记进待拍板条目。
+        //   面板那张卡片有一句「你这轮说了什么」，客户端一直读 `pending.userQuote`，
+        //   而这里从来没写过 → 那句话永远显示兜底文案（用户看不到自己的原话，
+        //   就没法判断「它拦的这一步，是不是我那句要的东西」）。
+        //   ★ 这里**只是读**；写那张表的唯一入口在 pre-step 的人类回合判定里（模型伪造不了）。
+        //   ★ 取不到（比如会话刚起、用户还没说话）就填空串，客户端会自己走兜底文案。
+        const userQuote = typeof deps?.userQuoteOf === 'function'
+            ? String(deps.userQuoteOf(sessionId) ?? '').trim()
+            : '';
         try {
             deps.onPending({
                 sessionId,
@@ -1414,6 +1445,7 @@ export async function approvalCardDecision(input = {}, deps = {}) {
                 rule: classification.rule,
                 reason: classification.reason,
                 question: action.reason,
+                userQuote,
                 at: Date.now(),
             });
         } catch (error) {
@@ -2230,7 +2262,7 @@ export function apply(ctx, config = {}) {
         // ★★ R4 **安全阀**：取不到会话 id → **降级放行**（照 RULE_NO_CONTRACT_DEGRADED 的思路：
         //   拿不准时放行，绝不把模型锁死）。
         if (sessionId === '') return null;
-        // ── ★★ t1（常驻判定）：原生 `update_goal` 改目标 —— **不依赖路由闸是否 arm** ──
+        // ── ★★ t1（常驻判定）：原生目标工具改目标 —— **不依赖路由闸是否 arm** ──
         //
         // ★ 为什么要常驻（真机事故，不是猜）：用户拍板「目标插件替换掉 DSH 原生目标工具，
         //   原生只保留展示与推动」；但这条判定以前只挂在「路由闸已 arm」那条路上
@@ -2240,7 +2272,12 @@ export function apply(ctx, config = {}) {
         // ★ 口径：**只改 status 放行**（原生目标工具要负责「展示与推动」），
         //   **带 objective 一律拒绝**（那是在绕过目标契约偷改目标）。
         //   判据复用 nativeGoalRewritesObjective（**不另写一套**）。
-        if (tool === 'update_goal' && nativeGoalRewritesObjective(argsOfExecution(execution))) {
+        // ★★ 2026-11-14：**工具身份**改用 isNativeGoalTool（create_goal / get_goal / update_goal
+        //   精确名），不再写死 `tool === 'update_goal'`。以前那条写法与分类器
+        //   （rules.js 的 classifyToolCallDetail，用的是 isNativeGoalTool）宽严不一：
+        //   `create_goal({objective})` 在分类器那边被拦、却能从这条常驻闸溜过去。
+        //   ★ 不用 `tool.startsWith(...)` 猜前缀 —— 精确名单对得上才算（换第三方工具不会误伤）。
+        if (isNativeGoalTool(tool) && nativeGoalRewritesObjective(argsOfExecution(execution))) {
             // ★ 有没有契约 → 决定文案指向 goal_amend（有契约）还是 goal_declare（无契约）。
             let hasContract = false;
             try {
@@ -3210,6 +3247,11 @@ const actionLandedAt = new Map();
         //   现在提到模块级并 export：测试可以直接 `.clear()` 精确模拟一次 DSH 重启。
         //   key 是 sessionId，多个 apply() 实例共用一张表，语义不变。
     const userSpokeAt = USER_SPOKE_AT;
+        // ★★ 2026-11-14：与 userSpokeAt **同构**的第二张表 —— 「用户这一轮说了什么」。
+        //   用途：面板「待你拍板」卡片上那句「你这轮说了什么」。以前客户端一直读
+        //   `pending.userQuote`，而写入侧从来没写过这个字段 → 那句话永远是兜底文案。
+        //   ★ 写入点也只有一处（pre-step 的人类回合分支），与 userSpokeAt 完全同一处。
+        const lastUserText = LAST_USER_TEXT;
         /**
          * 每个会话**本轮**助手输出的累积文本（承诺取证的真正数据源）。
          *
@@ -4522,6 +4564,23 @@ const rememberAction = (sessionId, execution) => {
                             //   ★ 真正的到达时刻由 agent/inbox/claimed 那个监听写（更准）；
                             //     这里只是兜底（那个事件没来时）。
                             if (!userSpokeAt.has(sessionId)) userSpokeAt.set(sessionId, Date.now());
+                            // ★★ 2026-11-14：同一次判定里顺手记住「用户这一轮说了什么」——
+                            //   面板「待你拍板」卡片要用它回显用户原话（见 LAST_USER_TEXT 的注释）。
+                            //   ★ 写在这里而不是别处，是因为**这里是全仓唯一「确认过是人类回合」的地方**：
+                            //     `isUserTurn` 已经要求 sourceKind 为 user（模型伪造不了），
+                            //     再叠 `isHumanUserMessage` 排掉宿主注入的合成消息（↻继续、goal 提示之类）——
+                            //     否则卡片上会显示「（系统）继续」这种不是用户说的话。
+                            //   ★ 取**最后一条**人类消息：一轮里用户可能连发几句，卡片要显示最后那句（最接近他当下的意思）。
+                            //   ★ 失败只 warn，绝不影响 pre-step 主流程（这里是旁路记账，不是判定）。
+                            try {
+                                const spoken = [...decision.messages]
+                                    .reverse()
+                                    .find((one) => isHumanUserMessage(one) === true);
+                                const said = spoken ? messageTextOf(spoken).trim() : '';
+                                if (said !== '') lastUserText.set(sessionId, said.slice(0, LAST_USER_TEXT_MAX));
+                            } catch (error) {
+                                logger?.warn?.(`[${name}] 记「用户本轮原话」失败（不影响判定）: ${error?.message ?? error}`);
+                            }
                             // ★★ M1 安全降级：先把这一轮的消息结构采样落盘（每轮最多一条，失败静默），
                             //   以后要做「人 vs 宿主注入」的正确判定，直接看 ackgate-samples.jsonl。
                             await writeAckGateSample(sessionId, decision.messages);
@@ -4619,11 +4678,7 @@ const rememberAction = (sessionId, execution) => {
                             ...decision,
                             messages: [
                                 ...decision.messages,
-                                {
-                                    role: 'user',
-                                    source: { kind: 'system' },
-                                    content: [{ type: 'text', text: firstGoalTip }],
-                                },
+                                injectedSessionMessage(firstGoalTip),
                             ],
                         };
                         logger.info?.(`[${name}] 首句引导：这个会话还没有目标，已提示一次`);
@@ -4933,7 +4988,7 @@ const rememberAction = (sessionId, execution) => {
                         ...decision,
                         messages: [
                             ...decision.messages,
-                            { role: 'user', source: { kind: 'system' }, content: [{ type: 'text', text }] },
+                            injectedSessionMessage(text),
                         ],
                     };
                 } catch (error) {
@@ -5309,6 +5364,10 @@ const rememberAction = (sessionId, execution) => {
                             onPending: (item) => {
                                 approvalPending.set(item.sessionId, item);
                             },
+                            // ★★ 2026-11-14：面板「你这轮说了什么」的数据来源。
+                            //   只读那张由 pre-step 人类回合写入的表（模型没有任何写入口）。
+                            //   取不到就返回空串，客户端会自己走兜底文案。
+                            userQuoteOf: (sid) => lastUserText.get(sid) ?? '',
                         },
                     );
                     if (approvalDecision) return approvalDecision;
@@ -5616,6 +5675,17 @@ const rememberAction = (sessionId, execution) => {
                 if (!before) return null;
                 const reasons = contractDowngradeReasons(before, { ...before, ...patch });
                 if (reasons.length === 0) return null;
+                // ★★ 2026-11-14 用户拍板：降级**不再拦截**（原话「再把降级判断去掉，
+                //   降级的闸不要了，误判率太高了」；口径同 tools.js 的 handleDeclare / handleAmend）。
+                //   这道 pre-execute 闸以前会把 goal_amend 挡在门外，要等用户去面板点
+                //   「允许改这一版」、或者在闸问过之后再说一句话才放行 —— 而误判来源是判定
+                //   口径本身（改一句措辞、调一个里程碑 id、两条验收合一条都会被判降级），
+                //   于是每次正常改目标都要多走一轮人机往返。
+                //   ⇒ 这里**直接放行**：算出来的原因不再用于拦人。
+                //   ★ 下面的许可查询 / 轮次兜底逻辑**整段保留不删** —— 用户要的是「别拦」，
+                //     不是「把能力删干净」；将来真要恢复，删掉这一句 return null 就回来了。
+                //   ★ 记账与浮窗提示由账本与面板另一条路负责，不依赖这个函数。
+                return null;
                 const now = Date.now();
                 // ★★ t5（F-T2）：面板上点过「允许改这一版」→ 这份许可**也是**降级许可。
                 //   为什么必须在这里也认：不然用户点了面板上的按钮，还是过不了这道闸 ——
@@ -6518,6 +6588,27 @@ export function decideGoalChange({ tool, spokeThisTurn, agentDriven, alreadyDeni
  *   `USER_SPOKE_AT.clear()` 就等价于「重启了一次」，可以直接断言。
  */
 export const USER_SPOKE_AT = new Map();
+
+/**
+ * 「用户这一轮**说了什么**」的台账（会话 id → 原话文本，模块级，测试可 clear）。
+ *
+ * ★★ 2026-11-14（用户拍板要修的面板缺口）：
+ *   面板上那张「待你拍板」卡片有一句「你这轮说了什么」。`client.js` 一直在读
+ *   `pending.userQuote`，但**写入侧从来没写过这个字段**（`onPending` 只写 6 个键），
+ *   于那句话永远显示兜底文案 —— 用户看不到自己说过的话，就没法判断「我这句是不是那个意思」。
+ *
+ * ★ 写入口**只有一个**：`agent/pre-step` 里判定为**人类回合**（`isHumanUserMessage`）
+ *   且**第一次**记这一轮时才写（与 {@link USER_SPOKE_AT} 同一个判定块、同一处写入点）。
+ *   ★★ 铁律：**模型没有任何工具能写这张表** —— 与 `USER_SPOKE_AT` 完全一致。
+ *      否则模型可以自己编一句「用户说过的话」塞进卡片，那就是伪造证据。
+ *
+ * ★ 只存**截断后**的短文本（见 {@link LAST_USER_TEXT_MAX}）：卡片上只显示一句摘要，
+ *   存整段长文没有价值，反而会让内存随对话无限增长。
+ */
+export const LAST_USER_TEXT = new Map();
+
+/** 「用户这一轮说了什么」最多存多少字（卡片上是一行摘要，不是聊天记录）。 */
+export const LAST_USER_TEXT_MAX = 200;
 
 /**
  * 「人类许可」判定（F-R1，2026-11-11 t3 · 复核单 t2 判出的 medium）。

@@ -116,8 +116,12 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
   assert.equal(reduceWaivedAcceptance(all).join('|'), '条 B');
 });
 
-// ── ③ 降级闸不被绕过 ───────────────────────────────────────────────────────
-test('★★ 重算不绕降级闸：未获人类许可时 amend 被拒，账本一个字都不写', async () => {
+// ── ③ 降级不再拦（2026-11-14 用户拍板）─────────────────────────────────────
+// ★★ 用户原话（m00357）：「有目标和里程碑变更记账和浮窗提示就行(这个我记得现在就是有的)
+//    其他的降级相关拦截都不要了」。所以这条从「重算不绕过闸、必须被拒」改成
+//    「重算照常执行、账本照记」——**判定能力保留**（下面最后一段仍在断言 objective 改写算降级），
+//    删掉的只是「拿这个判定去拒绝模型」那一步。
+test('★★ 重算不绕判定：降级不再拦 → amend 照常执行、账本照记（2026-11-14 起）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger, downgradeApproved: async () => false });
   const declare = defs.find((def) => def.name === 'goal_declare');
@@ -126,26 +130,26 @@ test('★★ 重算不绕降级闸：未获人类许可时 amend 被拒，账本
   await declareContract(declare, ['条 A', '条 B']);
   const before = await ledger.currentRevision(GOAL);
 
-  const denied = await amend.execute({
+  const allowed = await amend.execute({
     objective: '把里程碑 1 换成另一条路线',
     acceptance: ['条 A'],
     reason: REASON,
   }, EXEC);
-  assert.equal(denied.ok, false, '★★ 没有人类许可的降级必须被拒');
-  assert.match(denied.message, /降级|人类许可/u, '★ 拒因要说清是降级闸拦的');
-  assert.equal(await ledger.currentRevision(GOAL), before, '★★ 修订号不许变（没写账本）');
+  assert.equal(allowed.ok, true,
+    '★★ 降级闸已取消：即使 downgradeApproved 说「不许」，也照常放行');
+  assert.equal(await ledger.currentRevision(GOAL), before + 1,
+    '★★ 放行就必须真的写账本（修订号 +1）');
 
   const all = await ledger.history(GOAL);
-  assert.equal(all.filter((entry) => entry.kind === 'amend').length, 0,
-    '★★ 被拒的修订不许留下 amend 条目');
-  assert.deepEqual(reduceWaivedAcceptance(all), [], '★★ 也不许产生任何 waived');
+  assert.equal(all.filter((entry) => entry.kind === 'amend').length, 1,
+    '★★ 放行之后账本里要有 amend 条目（记账仍在，浮窗才有东西可显示）');
 
-  // 目标改写本身仍然被判成降级（判定口径没被放宽）。
+  // 目标改写本身仍然被判成降级（判定口径没被放宽，只是不再拿它拒绝）。
   const reasons = contractDowngradeReasons(
     { objective: '把里程碑 1 做到能被验收', acceptance: ['条 A', '条 B'] },
     { objective: '把里程碑 1 换成另一条路线', acceptance: ['条 A'] },
   );
-  assert.match(reasons.join('；'), /目标陈述被改写/u, '★★ objective 改写仍然算降级');
+  assert.match(reasons.join('；'), /目标陈述被改写/u, '★★ objective 改写仍然算降级（判定能力保留）');
 });
 
 // ── ④ 反证（端到端）：只追加验收条 → 不产生 waived ─────────────────────────

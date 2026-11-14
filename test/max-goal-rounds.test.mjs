@@ -53,11 +53,26 @@ function fakeGoals(initial = undefined) {
   };
 }
 
-/** 假 agents 服务（只有 roots 里的才是主会话）。 */
+/**
+ * 假 agents 服务（宿主真实形状：只有 get/list，**没有 roots**）。
+ *
+ * ★ 只有 rootIds 里的会话是主会话：它们的会话头没有 origin / parentSession；
+ *   其余会话带头 `origin: 'subagent'` → 子代理会话。
+ */
 function fakeAgents(rootIds = ['s1']) {
+  const roots = new Set(rootIds.map((id) => String(id)));
   return {
-    get: (id) => ({ id }),
-    roots: () => rootIds.map((id) => ({ id })),
+    get: (id) => {
+      const key = String(id);
+      const header = { id: key, version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 };
+      if (!roots.has(key)) {
+        header.origin = 'subagent';
+        header.parentSession = 'session-root-1';
+        header.delegationDepth = 1;
+      }
+      return { id: key, session: { header } };
+    },
+    list: () => [...roots].map((id) => ({ id: String(id) })),
   };
 }
 

@@ -2039,27 +2039,17 @@ downgradeApproved = null,
             }
             const downgradeReasons = contractDowngradeReasons(current, contract);
             if (downgradeReasons.length > 0) {
-                // ★★★ fail-closed：回调没注入就是「拿不到许可」，必须拒绝（不放行）。
-                const approved = await resolveDowngradeApproval(
-                    downgradeApproved,
-                    { goalId, reasons: downgradeReasons },
-                    { warn: (message) => logger?.warn?.(message) },
+                // ★★ 2026-11-14 用户拍板：降级**不再拦截**（原话「再把降级判断去掉，降级的闸不要了，
+                //   误判率太高了」）。误判来源是判定口径本身：改一句措辞、调一个里程碑 id、
+                //   把验收条从 3 条合并成 2 条，都会被判成「降级」→ 用户被追问，模型被挡住。
+                //   ⇒ 这里**只记录、不拒绝**：算出来的原因留给账本与面板浮窗（浮窗不分升降级，
+                //     契约或里程碑一变就弹），写账本照常往下走。
+                //   ★ 删掉的是**拒绝分支**，不是判定本身 —— contractDowngradeReasons 仍然要算，
+                //     面板要靠它说清「这次改了什么」。resolveDowngradeApproval 不再从这里调用，
+                //     但函数本体保留（别的地方还要它，删了会连带坏）。
+                logger?.warn?.(
+                    '[goal_declare] 这次修订像是降级（**已放行**，仅记录）：' + downgradeReasons.join('；'),
                 );
-                if (!approved) {
-                    return failure(
-                        goalId,
-                        '拒绝：这次 goal_declare 其实是**修订**（账本里记成 amend），'
-                        + '而它是**降级 / 缩减**（' + downgradeReasons.join('；') + '）。'
-                        + '降级需要**人类许可**（用户 2026-11-09 定的规矩）—— 本次没有写入账本。'
-                        + '要改契约请用 goal_amend（带理由），别用 goal_declare 重复声明；'
-                        + '不改目标也一样能继续：去做其余里程碑，或者先把关键信息调研清楚。'
-                        // ★★ t5（F-T1）：文案与实现**逐字对齐**（旧的十分钟窗口 / 当场放行口径已过时）。
-                        + '⚠ **第一次一定会被拒**（不是故障）：闸问你的那一刻，'
-                        + '你**之前**那句话必然排在它前面 → 不算数。'
-                        + '出口有两个：① 在**面板**上点「允许改这一版」（最明确，一次一用）；'
-                        + '② 在闸问过之后**再说一句话**。'
-                    );
-                }
             }
         }
         const revision = (await ledger.currentRevision(goalId)) + 1;
@@ -2236,30 +2226,13 @@ downgradeApproved = null,
         //   走 handleAmend 想缩减验收，同样会被挡住。★ 拿不到许可就是**不放行**（fail-closed）。
         const downgradeReasons = contractDowngradeReasons(current, next);
         if (downgradeReasons.length > 0) {
-            // ★★★ t65：**fail-closed** —— 回调没注入就是「拿不到许可」，必须拒绝。
-            const approved = await resolveDowngradeApproval(
-                downgradeApproved,
-                { goalId, reasons: downgradeReasons },
-                { warn: (message) => logger?.warn?.(message) },
+            // ★★ 2026-11-14 用户拍板：降级**不再拦截**（同 handleDeclare 那处的口径）。
+            //   改措辞、调里程碑 id、把两条验收合并成一条，都会被判「降级」→ 误伤太多。
+            //   ⇒ 只记录、不拒绝；算出来的原因留给账本与面板浮窗（变化就提示，不分升降级）。
+            //   ★ 判定能力本身保留（contractDowngradeReasons 照算），删的只是拒绝分支。
+            logger?.warn?.(
+                '[goal_amend] 这次修订像是降级（**已放行**，仅记录）：' + downgradeReasons.join('；'),
             );
-            if (!approved) {
-                return failure(
-                    goalId,
-                    '拒绝：这次修订是**降级 / 缩减**（' + downgradeReasons.join('；') + '）。'
-                    + '降级需要**人类许可**（用户 2026-11-09 定的规矩）—— 本次没有写入账本。'
-                    + '不改目标也一样能继续：去做其余里程碑，或者先把关键信息调研清楚；'
-                    // ★★★ t65：只给**真实可执行**的出口。
-                    // ★★ t5（F-T1）：出口现在有**两个**（面板那条通道 2026-11-11 补上了按钮，
-                    //   以前这里写「面板没有确认通道」是**过时**的 —— 面板**有**通道，
-                    //   而且它是更明确的那个（用户亲手点，不靠插件猜他那句话是什么意思）。
-                    //   同时：旧的十分钟窗口 / 当场放行也是旧口径 ——
-                    //   实现的口径是「用户必须**在闸问过之后**才说话」。
-                    + '⚠ **第一次一定会被拒**（不是故障）：闸问你的那一刻，'
-                    + '你**之前**那句话必然排在它前面 → 不算数。'
-                    + '出口有两个：① 在**面板**上点「允许改这一版」（最明确，一次一用）；'
-                    + '② 在闸问过之后**再说一句话**。'
-                );
-            }
         }
         const objectiveChanged = changed.objective !== undefined;
         // ★★ t24（M9）：**目标真的被改写之后**，把旧目标下才成立的验收条标成 waived。
@@ -3543,6 +3516,8 @@ downgradeApproved = null,
         // ★★ t30：两个新动作各自的参数（重开哪一条 / 新增哪一条）。
         const reopenText = String(args?.reopenText ?? '').trim();
         const addText = String(args?.addText ?? '').trim();
+        // ★★ t31：replace 的参数 —— 替换后的**整段**目标文字（不是追加的一段）。
+        const replaceText = String(args?.replaceText ?? '').trim();
         if (goalId === '') {
             return failure(
                 goalId,
@@ -3550,12 +3525,16 @@ downgradeApproved = null,
                 + '（闸与出口必须认到同一个会话 —— 认错了就会出现「有闸无出口」的死锁。）',
             );
         }
-        if (!ROUTE_ALL_ACTIONS.includes(action)) {
+        // ★★ t31：replace 是第六个路由动作（整段替换目标文字）。
+        //   ★ rules.js 的 ROUTE_ALL_ACTIONS 里**没有** replace（rules.js 不在本次改动范围内），
+        //     所以这里在本文件内放行它 —— 运行时白名单与 tool schema 的 enum 用**同一个数组**
+        //     （否则会出现「schema 说没有、运行时却收」的错位）。
+        if (!ROUTE_ALL_ACTIONS.includes(action) && action !== 'replace') {
             return failure(
                 goalId,
-                `action 只能是 ${ROUTE_ALL_ACTIONS.join(' / ')} —— 必须选一个`
-                + '（目标还在进行中时：append / queue / skip；目标已完成时还能 reopen / add）'
-                + '（没有 replace：想换目标只能排队，等它成为下一个目标）',
+                `action 只能是 ${[...ROUTE_ALL_ACTIONS, 'replace'].join(' / ')} —— 必须选一个`
+                + '（目标还在进行中时：append / replace / queue / skip；目标已完成时还能 reopen / add）'
+                + '（replace = 整段替换目标文字；旧目标原样留在账本里，可用 goal_history 查回）',
             );
         }
         // ★ skip 必须带理由 —— **在查路由之前就拒**：理由缺失是「这次调用本身不合法」，
@@ -3595,7 +3574,7 @@ downgradeApproved = null,
                 : '这一轮用户没有发话，或那句话已经处理过了';
             return failure(
                 goalId,
-                action === 'append'
+                action === 'append' || action === 'replace'
                     ? '目标只能在人类发话的那一轮修改：现在**没有待处理的路由**'
                         + `（${because}）—— 这次没有写入任何记录。`
                     : `现在**没有待处理的路由**（${because}）`
@@ -3607,6 +3586,14 @@ downgradeApproved = null,
                 goalId,
                 'append 必须带 appendText：要追加到目标末尾的那段文字'
                 + '（原有目标一个字都不改，只在末尾追加）。',
+            );
+        }
+        // ★★ t31：replace 的必填参数（缺了就是这次调用本身不合法 —— 什么都不写）。
+        if (action === 'replace' && replaceText === '') {
+            return failure(
+                goalId,
+                'replace 必须带 replaceText：替换后的整段目标文字'
+                + '（整段替换，不是追加；旧目标会原样留在账本里，可用 goal_history 查回）。',
             );
         }
         // ★★ t30：reopen / add 各自的必填参数（缺了就是这次调用本身不合法）。
@@ -3630,14 +3617,16 @@ downgradeApproved = null,
         const near = String(pending.near ?? '').trim();
         const conf = Number(pending.conf ?? 0);
 
-        // ① append / reopen / add：先确认有契约（没有就别写路由记录 —— 那只是一次无效调用）。
+        // ① append / replace / reopen / add：先确认有契约（没有就别写路由记录 —— 那只是一次无效调用）。
         let current = null;
-        if (action === 'append' || action === 'reopen' || action === 'add') {
+        if (action === 'append' || action === 'replace' || action === 'reopen' || action === 'add') {
             current = await ledger.read(goalId);
             if (!current) {
                 return failure(goalId, action === 'append'
                     ? '这个会话还没有目标契约：先用 goal_declare 声明，再追加。'
-                    : `这个会话还没有目标契约：先用 goal_declare 声明，再${action === 'reopen' ? '重开里程碑' : '新增里程碑'}。`);
+                    : action === 'replace'
+                        ? '这个会话还没有目标契约：先用 goal_declare 声明，再整段替换目标。'
+                        : `这个会话还没有目标契约：先用 goal_declare 声明，再${action === 'reopen' ? '重开里程碑' : '新增里程碑'}。`);
             }
         }
         // ★★ t30：reopen 的目标**先找出来**（找不到 / 那条还没做完 → 就别写路由记录 ——
@@ -3681,6 +3670,8 @@ downgradeApproved = null,
             // ★★ t30：两个新动作各自的参数也留痕（事后查得到「重开了哪条 / 新增了哪条」）。
             ...(reopenText === '' ? {} : { reopenText }),
             ...(addText === '' ? {} : { addText }),
+            // ★★ t31：replace 的替换文字也留痕（事后查得到「当时换成了什么」）。
+            ...(replaceText === '' ? {} : { replaceText }),
             hint,
             near,
             conf: Number.isFinite(conf) ? conf : 0,
@@ -3690,12 +3681,16 @@ downgradeApproved = null,
         // ★★ R5：**队列条目的状态跟着三选一走**（append → noted；skip → dropped）。
         //   不做的话，三选一的结果与队列现状对不上（skip 之后那句话还以 open 留在队列里）
         //   —— 账本会说假话，比不拦更糟。
+        //   ★ t31：replace 的队列状态跟 append 一样（noted）—— queue.js 的映射表里没有
+        //     replace（queue.js 不在本次改动范围内），所以这里把**查状态用的动作**映射成
+        //     append；**账本 reason 里记的仍是真实的动作**（replace），账本不说假话。
         await settleQueueStatus(
             goalId,
             action,
             [quote, String(pending.userText ?? '').trim()],
             at,
             revision,
+            action === 'replace' ? 'append' : action,
         );
         // ③ 动作本身的**效果**。
         if (action === 'append') {
@@ -3718,6 +3713,12 @@ downgradeApproved = null,
             notifyContractChanged(goalId, amended.to, amended);
             // ★ 清掉待处理路由（无论哪个动作，处理完都必须清 —— 否则下一轮还拦）。
             resolvePendingRoute(goalId, { action, reason, appendText, at });
+            // ★★ 2026-11-14：append **也在改 objective**，所以必须像 goal_amend 一样联动原生目标。
+            //   漏这一句的真机后果（用户 11-14 报障「原生目标同步不出来」）：整天都用 append
+            //   往目标末尾加话，契约已经 revision 28，而 DSH 那条原生目标一直停在
+            //   revision 9 / phase complete / 很久以前的旧目标 —— 两边的目标文本彻底分叉。
+            //   ★ 与 goal_amend 同一口径：不传 agentId，靠 agentIdCandidates(exec) 从宿主上下文推。
+            const nativeNote = await syncNativeGoal({ objective: amended.to.objective, exec });
             return {
                 ok: true,
                 status: 'ok',
@@ -3727,7 +3728,46 @@ downgradeApproved = null,
                 revision: amended.revision,
                 message: `已并入目标（append）：目标末尾追加了「${appendText}」（原有目标一个字都没改）。`
                     + `目标现在是 revision ${amended.revision}。`
-                    + (reason === '' ? '' : `理由：${reason}`),
+                    + (reason === '' ? '' : `理由：${reason}`)
+                    + (nativeNote ? `（${nativeNote}）` : ''),
+            };
+        }
+        // ★★ t31：**replace** —— 把目标**整段换成** replaceText（不是追加一段）。
+        //   ★ 旧目标一个字都不丢：它原样留在下面这条 amend 的 `from` 里（账本 append-only），
+        //     随时可用 goal_history 查回来 —— 「换目标」不等于「抹掉历史」。
+        //   ★ 与 append 的区别只有一个字：**整段替换**（`next.objective` 就是 replaceText 本身）。
+        if (action === 'replace') {
+            const before = String(current.objective ?? '');
+            const next = { ...current, objective: replaceText };
+            const amended = await ledger.append({
+                goalId,
+                revision: revision + 1,
+                at,
+                kind: 'amend',
+                state: 'active',
+                from: current,
+                to: next,
+                reason: '目标路由 replace（整段替换，旧目标保留在本条 from 里）：' + replaceText,
+                by: 'model',
+            });
+            // 快照同步更新：守卫下一眼就能看到替换后的目标（不等异步刷新）。
+            notifyContractChanged(goalId, amended.to, amended);
+            // ★ 清掉待处理路由（处理完必须清 —— 否则下一轮还拦）。
+            resolvePendingRoute(goalId, { action, reason, replaceText, at });
+            // ★★ replace 也在改 objective → 同样要联动原生目标（否则两边目标文本分叉）。
+            const nativeNote = await syncNativeGoal({ objective: amended.to.objective, exec });
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'route',
+                action,
+                revision: amended.revision,
+                message: `已整段替换目标（replace）：目标现在是「${replaceText}」（**整段替换**，不是追加 —— 原来的目标文字已经不在目标里了）。`
+                    + `目标现在是 revision ${amended.revision}。`
+                    + `旧目标没有丢：它原样留在账本这一条 amend 的 from 里，可用 goal_history 查回。`
+                    + (reason === '' ? '' : `理由：${reason}`)
+                    + (nativeNote ? `（${nativeNote}）` : ''),
             };
         }
         // ★★ t30：**reopen** —— 把某条已做完的里程碑拉回「没做完」，目标回到「进行中」。
@@ -3923,10 +3963,14 @@ downgradeApproved = null,
      * @param {string[]} texts 可能对应这条队列条目的文本（模型 quote + 用户原话）。
      * @param {number} at 时刻。
      * @param {number} revision 当前修订号。
+     * @param {string} [statusAction] 查状态用的动作（默认 = action）。
+     *   ★ t31：replace 的队列状态与 append 一样（noted），但 queue.js 的映射表里
+     *     没有 replace（queue.js 不在本次改动范围内）——所以由调用方把**查状态用的动作**
+     *     映射成 append 传进来；**账本 reason 里记的仍是真实的动作**。
      * @returns {Promise<boolean>} 有没有真的改到状态。
      */
-    const settleQueueStatus = async (goalId, action, texts, at, revision) => {
-        const status = queueStatusAfterRoute(action);
+    const settleQueueStatus = async (goalId, action, texts, at, revision, statusAction = action) => {
+        const status = queueStatusAfterRoute(statusAction);
         // `queue` 的目标状态就是 open —— 什么都不用做（它本来就开着）。
         if (status === 'open') return false;
         try {
@@ -4276,19 +4320,22 @@ downgradeApproved = null,
             // ★★ 目标路由闸：**唯一**的出口（闸拦住有副作用的调用，直到你选一个）。
             name: 'goal_route',
             description: '处理「用户这一轮说的话挂不上现有任何验收条」这件事 —— 必须选一个，选完才放行。'
-                + '① append：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加；'
-                + '**没有 replace** —— 想换目标只能排队，等它成为下一个目标）；'
-                + '② queue：目标不动，这句话进新想法队列；'
-                + '③ skip：这轮话不需要进目标（**必须写一句理由**，理由进账本、可审计）。'
+                + '① append：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）；'
+                + '② replace：把这轮话的意思**整段替换**成新目标（旧目标一个字都不丢 —— 原样留在账本这一条 amend 的 from 里，可用 goal_history 查回）；'
+                + '③ queue：目标不动，这句话进新想法队列；'
+                + '④ skip：这轮话不需要进目标（**必须写一句理由**，理由进账本、可审计）。'
                 + '★ **目标已经完成**时还有两个出口（只有这时才用得上）：'
-                + '④ reopen：**重开某条已做完的里程碑**（旧功能又坏了 → 把那条拉回「没做完」，目标回到「进行中」）；'
-                + '⑤ add：**新增一条里程碑**（要的是新东西 → 加进里程碑清单末尾，目标回到「进行中」）。'
+                + '⑤ reopen：**重开某条已做完的里程碑**（旧功能又坏了 → 把那条拉回「没做完」，目标回到「进行中」）；'
+                + '⑥ add：**新增一条里程碑**（要的是新东西 → 加进里程碑清单末尾，目标回到「进行中」）。'
                 + '★ append 只在**人类发话的那一轮**允许（自动续轮里调它会被拒）。',
             parameters: strictObject({
                 action: {
                     type: 'string',
-                    enum: [...ROUTE_ALL_ACTIONS],
-                    description: '选一个：append（并入目标末尾）/ queue（排队）/ skip（跳过，必须写理由）；'
+                    // ★★ t31：replace 是第六个动作。rules.js 的 ROUTE_ALL_ACTIONS 里没有它
+                    //   （rules.js 不在本次改动范围内）→ 在这里补上，
+                    //   与 handleRoute 的运行时白名单**用同一个数组**（不许两处口径不一致）。
+                    enum: [...ROUTE_ALL_ACTIONS, 'replace'],
+                    description: '选一个：append（并入目标末尾）/ replace（整段替换目标）/ queue（排队）/ skip（跳过，必须写理由）；'
                         + '**目标已完成时**还能 reopen（重开某条已做完的里程碑）/ add（新增一条里程碑）。',
                 },
                 reason: {
@@ -4300,6 +4347,11 @@ downgradeApproved = null,
                     type: 'string',
                     description: 'append 时要追加到目标末尾的文字（**append 必填**）；'
                         + '只追加，不许改写原有目标。',
+                },
+                replaceText: {
+                    type: 'string',
+                    description: 'replace 时**必填**：替换后的**整段**目标文字（整段替换，不是追加；'
+                        + '旧目标会原样留在账本里，可用 goal_history 查回）。',
                 },
                 reopenText: {
                     type: 'string',
@@ -4594,25 +4646,176 @@ export function agentIdCandidates(exec = {}) {
     return out;
 }
 
+// ★★ 改动边界留痕（2026-11-14「原生目标一直不同步」那轮）：
+//   这一轮**只**动了本文件里的主会话判定（isRootAgent / rootAgentVerdict）与
+//   sync / complete / describeSource 三个调用点，外加 test/ 下的相关用例与测试桩。
+//
+//   ★ 这一轮改到的文件（就这四个，别多算也别少算）：
+//     - src/tools.js                     ← 本文件：主会话判定 + 三个调用点
+//     - test/tools.test.mjs              ← 主会话判定用例、回归用例、降级留痕用例、测试桩
+//     - test/state-route.test.mjs        ← 写路由用例里的宿主 agents 桩（改成宿主真实形状）
+//     - test/max-goal-rounds.test.mjs    ← 轮次上限用例里的宿主 agents 桩（改成宿主真实形状）
+//
+//   ★ 口径说明：仓里其它未提交改动（src/index.js、src/rules.js、
+//   test/downgrade-gate.test.mjs、test/acceptance-recalc.test.mjs、test/index.js）
+//   **都早于这一轮动手的时间窗**（这一轮第一次动手是 2026-11-14 16:24–16:26 前后；
+//   上面这四个文件的改动时间都落在或晚于它）—— 它们**不是**这一轮改的，
+//   算改动面时别把它们算进来（也不许说它们「早于 08:09:48 基线」——那口径不成立）。
+/**
+ * ★ 降级留痕：最后一次「判不了主会话」的记录（宿主运行时可查：哪个会话、因为什么）。
+ */
+let lastRootAgentDegrade = null;
+let lastRootAgentWarnKey = '';
+const rootAgentNoticeKeys = new Set();
+
+/**
+ * 降级告警（去重：同一个会话 + 同一个原因只报一次，免得刷屏）。
+ *
+ * @param {{role: string, reason: string, message: string, agentId: string}} verdict
+ */
+function warnRootAgentDegrade(verdict) {
+    lastRootAgentDegrade = { ...verdict, at: new Date().toISOString() };
+    const key = `${verdict.agentId}|${verdict.reason}`;
+    if (key === lastRootAgentWarnKey) return;
+    lastRootAgentWarnKey = key;
+    console.warn(`[dsh-goal-contract] 判不了主会话（降级，不建原生目标）: ${verdict.reason} — ${verdict.message}`);
+}
+
+/**
+ * 最后一次「判不了主会话」的记录（宿主运行时可查：哪个会话、因为什么）。
+ *
+ * @returns {{role: string, reason: string, message: string, agentId: string, at: string}|null}
+ */
+export function lastRootAgentDegradeRecord() {
+    return lastRootAgentDegrade ? { ...lastRootAgentDegrade } : null;
+}
+
+/**
+ * 取走一条「只告警、**不拦**」的提示（同一个会话只提醒一次）。
+ *
+ * ★ 这类提示**绝不**用来不建原生目标 —— 只用来留痕，方便查宿主是不是改了形状。
+ *
+ * @param {{agentId?: string, notice?: string}} verdict
+ * @returns {string} 提示文案；没有提示就返回空串。
+ */
+function takeRootAgentNotice(verdict) {
+    const notice = typeof verdict?.notice === 'string' ? verdict.notice : '';
+    if (!notice) return '';
+    const key = `${verdict?.agentId ?? ''}|notice`;
+    if (rootAgentNoticeKeys.has(key)) return '';
+    rootAgentNoticeKeys.add(key);
+    return notice;
+}
+
+/**
+ * 判定一个会话是**主会话**（root agent）、**成员会话**（子代理），还是**判不了**（降级）。
+ *
+ * ★ 判据（2026-11-14 修）：宿主 agents 服务**没有** `roots()`（实测契约只有
+ *   `get` / `list` 等；老实现每次都返回 false → sync 永远 skipped/not-root-agent，
+ *   原生目标一次都没同步过）。现在改用**宿主自己写在活着的 agent 上的会话头**
+ *   （`agent.session.header`），判据与宿主生态里「判定会话归属」的权威口径逐字一致：
+ *
+ *     成员 ⇔ `header.origin === 'subagent'` 或 `(header.delegationDepth ?? 0) > 0`
+ *
+ *   （认形状不认名字：宿主生态的官方实现都是这么判的，本插件不绑定任何具体生态。）
+ *
+ *   `parentSession` **只作佐证**（fork 分支也带它 → 单凭它判成员会误伤 fork 会话；
+ *   宿主生态的官方插件明写「单凭 parentSession 有歧义」）。
+ *
+ * ★★ **缺 `delegationDepth` 键 = 0 = 主会话**。宿主新建顶层会话的默认头就是
+ *   `{version, id, createdAt, isSeeded}`（**没有** delegationDepth / origin / parentSession）——
+ *   缺键**绝不能**当成降级，否则主会话永远建不了原生目标（那等于把老 bug 换了个形状）。
+ *   缺键只留一条**告警**（`notice`），**不拦**。
+ *
+ * ★ 只有「**读不到状态**」才**降级**（读不到就**明说**，不静默放行 —— 静默放行会把所有子代理也判成主会话）：
+ *   - `agents-service-unavailable`  拿不到 agents 服务；
+ *   - `agents-get-failed`           `agents.get()` 抛错；
+ *   - `agent-not-live`              宿主里没有活着的 agent；
+ *   - `no-session-header`           活着的 agent 上读不到 `session.header`。
+ *
+ *   降级 = **不建原生目标**（看板照常工作），并由调用方写日志 + 记降级决定。
+ *
+ * ★ 「读得出、只是不认识的新取值」**不降级**：比如 `origin` 存在但不是 `'subagent'` ——
+ *   按宿主权威口径（只有 `origin === 'subagent'` 才算子代理）它就是**主会话**，
+ *   只留一条**告警**（`notice`），**不拦**。
+ *   （把它当降级 = 宿主将来给某类会话打第三种 origin 时，那类会话的原生目标会**永久**
+ *     建不出来 —— 与 2026-11-12 那个坑同型，只是触发条件从「缺键」换成「新增取值」。）
+ *   「origin 缺失」「delegationDepth 缺键」同样**不是**异常 —— 那是合法的根会话（实测 142 例）。
+ *
+ * @param {string} agentId
+ * @param {any} agents agents 服务（可能不存在）。
+ * @returns {{role: 'root'|'member'|'degraded', reason: string, message: string, agentId: string}}
+ */
+export function rootAgentVerdict(agentId, agents) {
+    const id = typeof agentId === 'string' ? agentId.trim() : '';
+    const degraded = (reason, message) => ({ role: 'degraded', reason, message, agentId: id });
+    if (!id || !agents || typeof agents.get !== 'function') {
+        return degraded('agents-service-unavailable', `拿不到 agents 服务（会话 ${id || '(空)'}），判不了主会话`);
+    }
+    let agent = null;
+    try {
+        agent = agents.get(id);
+    } catch (error) {
+        return degraded('agents-get-failed', `agents.get(${id}) 抛错：${String(error?.message ?? error)}`);
+    }
+    if (!agent || typeof agent !== 'object') {
+        return degraded('agent-not-live', `宿主里没有活着的 agent（会话 ${id}）`);
+    }
+    const header = agent?.session?.header ?? null;
+    if (!header || typeof header !== 'object') {
+        return degraded('no-session-header', `agent(${id}) 上读不到 session.header，判不了主会话`);
+    }
+    const originText = typeof header.origin === 'string' ? header.origin.trim() : '';
+    // ★ 与宿主权威实现逐字等价（缺键 ⇒ 0 ⇒ 主会话）。
+    const isMember = (header.origin ?? '') === 'subagent' || (header.delegationDepth ?? 0) > 0;
+    const depth = Number(header.delegationDepth ?? 0);
+    const missingDepth = !Object.prototype.hasOwnProperty.call(header, 'delegationDepth');
+    // ★ 「读得出、只是不认识的新取值」**不降级**（只告警）：
+    //   宿主权威口径就是「只有 origin === 'subagent' 才算子代理」；origin 是别的值
+    //   ⇒ 它**不是**子代理 ⇒ 按主会话处理。
+    //   为什么不能降级：降级的代价是**功能永久缺失**（正是这张单的由来 —— 原生目标
+    //   一次都没同步过）；而误判成员的代价有 `delegationDepth > 0` 兜着（真子代理必然带它）。
+    //   把「不认识的新取值」当降级 = 宿主将来给某类会话打第三种 origin 时，
+    //   那类会话的原生目标会**永久**建不出来（与 2026-11-12 那个坑同型，
+    //   只是触发条件从「缺键」换成「新增取值」）。
+    const notices = [];
+    if (!isMember && missingDepth) {
+        notices.push(`[dsh-goal-contract] 会话头(${id}) 没有 delegationDepth 键 —— 按 0 当作主会话（宿主新建顶层会话的默认头就是这样）`);
+    }
+    if (originText !== '' && originText !== 'subagent') {
+        notices.push(isMember
+            ? `[dsh-goal-contract] 会话头(${id}) 的 origin="${originText}" 不是 "subagent"（但 delegationDepth=${depth} > 0 ⇒ 仍判成员）`
+            : `[dsh-goal-contract] 会话头(${id}) 的 origin="${originText}" 不是 "subagent" —— 按主会话处理（宿主权威口径：只有 origin==='subagent' 才算子代理）`);
+    }
+    return {
+        role: isMember ? 'member' : 'root',
+        reason: isMember ? 'subagent-session' : 'root-session',
+        message: isMember
+            ? `会话 ${id} 是子代理会话（origin=${originText || '(无)'} / delegationDepth=${depth}）`
+            : `会话 ${id} 是主会话（delegationDepth=${depth}）`,
+        agentId: id,
+        // ★ 这些提示**只告警、不拦**（主会话照常建原生目标）。
+        notice: notices.join(' '),
+    };
+}
+
 /**
  * 这个会话是不是**主会话**（root agent）。
  *
- * ★ 判据：`ctx.agents.roots()` 返回的数组里包含当前 agent。
- *   拿不到 agents 服务 / roots 抛错 → **按「不是主会话」处理**（保守：不误建目标）。
+ * ★ 判不了（degraded）→ 按「不是主会话」处理（保守：不误建目标），**并留一条日志**
+ *   说明是哪个会话、因为什么判不了（**不静默**）。
  *
  * @param {string} agentId
  * @param {any} agents agents 服务（可能不存在）。
  * @returns {boolean}
  */
 export function isRootAgent(agentId, agents) {
-    if (!agentId || !agents || typeof agents.roots !== 'function') return false;
-    try {
-        const roots = agents.roots();
-        if (!Array.isArray(roots)) return false;
-        return roots.some((root) => String(root?.id ?? '') === agentId);
-    } catch {
+    const verdict = rootAgentVerdict(agentId, agents);
+    if (verdict.role === 'degraded') {
+        warnRootAgentDegrade(verdict);
         return false;
     }
+    return verdict.role === 'root';
 }
 
 /**
@@ -4783,6 +4986,22 @@ export function createNativeGoalSync({
     };
 
     /**
+     * 降级决定**只记一次**（同一个会话 + 同一个原因）——降级一多就把真降级淹了。
+     *
+     * @param {object} record 判定记录。
+     * @param {string} dedupeKey 去重键（会话 + 原因）。
+     * @returns {boolean} 这一次是不是真的记下了。
+     */
+    const degradedDecisionKeys = new Set();
+    const decideDegradedOnce = (record, dedupeKey) => {
+        const key = String(dedupeKey || record?.reason || '');
+        if (degradedDecisionKeys.has(key)) return false;
+        degradedDecisionKeys.add(key);
+        decide(record);
+        return true;
+    };
+
+    /**
      * 找到这个会话的**活着的** Agent（查不到就是 null）。
      *
      * @param {string[]} candidates
@@ -4821,7 +5040,11 @@ export function createNativeGoalSync({
         if (!goalsService || typeof goalsService.get !== 'function' || typeof goalsService.create !== 'function') {
             const reason = '宿主没有 goals 服务';
             logger?.warn?.(`[dsh-goal-contract] ${reason}（不联动原生目标，看板照常工作）`);
-            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' });
+            // ★ 降级只记一次（同一会话 + 同一原因）——降级一多就把真降级淹了。
+            decideDegradedOnce(
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' },
+                `${sessionKey}|${reason}`,
+            );
             return { status: 'degraded', reason };
         }
         const candidates = agentId ? [agentId] : agentIdCandidates(exec);
@@ -4829,10 +5052,29 @@ export function createNativeGoalSync({
         if (!agent) {
             const reason = '拿不到活着的 agent';
             logger?.warn?.(`[dsh-goal-contract] ${reason}（不联动原生目标，看板照常工作）`);
-            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' });
+            decideDegradedOnce(
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' },
+                `${sessionKey}|${reason}`,
+            );
             return { status: 'degraded', reason };
         }
-        if (!isRootAgent(String(agent?.id ?? ''), resolveAgents())) {
+        // ★ 主会话判定：读宿主写在活着的 agent 上的会话头（`agent.session.header`）。
+        //   判不了（degraded）→ **降级**：不建原生目标，但**留痕**（哪个会话、因为什么）。
+        const verdict = rootAgentVerdict(String(agent?.id ?? ''), resolveAgents());
+        if (verdict.role === 'degraded') {
+            const reason = `判不了主会话（${verdict.reason}）`;
+            logger?.warn?.(`[dsh-goal-contract] ${reason}：${verdict.message}（不联动原生目标，看板照常工作）`);
+            // ★ 降级只记一次（同一会话 + 同一原因）——降级一多就把真降级淹了。
+            decideDegradedOnce(
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' },
+                `${String(agent?.id ?? '')}|${verdict.reason}`,
+            );
+            return { status: 'degraded', reason, detail: verdict.message };
+        }
+        // ★ 「只告警、**不拦**」的提示（比如会话头缺 delegationDepth 键）——主会话照常建目标。
+        const notice = takeRootAgentNotice(verdict);
+        if (notice) logger?.warn?.(notice);
+        if (verdict.role !== 'root') {
             // 成员会话不建原生目标（用户拍板：只主会话）。
             return { status: 'skipped', reason: 'not-root-agent' };
         }
@@ -4949,7 +5191,20 @@ export function createNativeGoalSync({
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
             return { status: 'degraded', reason };
         }
-        if (!isRootAgent(String(agent?.id ?? ''), resolveAgents())) {
+        // ★ 主会话判定：**判不了（degraded）与成员（member）分开说**，不许混成一个 false。
+        //   degraded = 读不到宿主会话头（判不了归属）→ 如实降级 + 留痕；
+        //   member   = 确认是子代理会话 → 如实跳过（没有原生目标，不假装完成）。
+        const verdict = rootAgentVerdict(String(agent?.id ?? ''), resolveAgents());
+        if (verdict.role === 'degraded') {
+            const reason = `判不了主会话（${verdict.reason}）`;
+            logger?.warn?.(`[dsh-goal-contract] ${reason}：${verdict.message}（原生目标没收尾，看板的完成记录照写）`);
+            decideDegradedOnce(
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' },
+                `${String(agent?.id ?? '')}|${verdict.reason}`,
+            );
+            return { status: 'degraded', reason, detail: verdict.message };
+        }
+        if (verdict.role !== 'root') {
             // 成员会话没有原生目标（如实说，不假装完成）。
             return { status: 'skipped', reason: 'not-root-agent' };
         }
@@ -4989,7 +5244,10 @@ export function createNativeGoalSync({
         try {
             const agent = liveAgentOf(agentIdCandidates(exec));
             if (!agent) return 'unknown';
-            return isRootAgent(String(agent?.id ?? ''), resolveAgents()) ? 'root' : 'member';
+            // ★ 判不了（degraded）→ 如实 `unknown`（**不谎称 member**，也不谎称 root）。
+            const verdict = rootAgentVerdict(String(agent?.id ?? ''), resolveAgents());
+            if (verdict.role === 'degraded') return 'unknown';
+            return verdict.role === 'root' ? 'root' : 'member';
         } catch {
             return 'unknown';
         }

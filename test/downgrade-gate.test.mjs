@@ -232,7 +232,11 @@ test('★★ t5 反证②（t85 F-3 已改口径）：新增一条带 done:true 
   assert.deepEqual(contractDowngradeReasons(before, plainAdd), [], '★★ 追加不带 done 的里程碑不算降级');
 });
 
-test('★★ t5：模型用 goal_amend 把里程碑标成已完成 → 没人类许可就拒、账本一字不写', async () => {
+// ★★ 2026-11-14 用户拍板（原话：「再把降级判断去掉，降级的闸不要了，误判率太高了」；
+//    追问「要不要至少留一句提示」→「有目标和里程碑变更记账和浮窗提示就行，其他的降级相关拦截都不要了」）：
+//    降级**不再拦截**，但判定能力仍然保留（纯函数那几条测试还在测原因文案），
+//    账本照写、面板照弹 —— 所以这条从「必须被拒」改成「必须放行且账本真的写了」。
+test('★★ t5：模型用 goal_amend 把里程碑标成已完成 → **放行**、账本照记（2026-11-14 起降级闸不拦）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => false });
   const declaredResult = await toolOf(defs, 'goal_declare').execute({
@@ -245,11 +249,14 @@ test('★★ t5：模型用 goal_amend 把里程碑标成已完成 → 没人类
     reason: '这条其实已经做完了，我先标上',
     acceptance: MILESTONE_ACCEPTANCE_M1_DONE,
   }, EXEC);
-  assert.equal(result.ok, false, '★★ 没人类许可就自己标完成必须被拒');
-  assert.match(result.message, /降级/u, '★ 拒因要说清是降级');
-  assert.match(result.message, /人类许可/u, '★ 拒因要说清要人类许可');
-  assert.match(result.message, /标成已完成/u, '★ 拒因要说清是哪一条动作');
-  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore, '★★ 没写账本、修订号不动');
+  assert.equal(result.ok, true, `★★ 降级闸已取消：没人类许可也要放行（实际：${result.message}）`);
+  assert.equal(
+    await ledger.currentRevision(EXEC.agent.session.id),
+    revisionBefore + 1,
+    '★★ 放行后账本照记（修订号 +1）—— 用户要的是「有记账和浮窗提示就行」',
+  );
+  const current = await ledger.read(EXEC.agent.session.id);
+  assert.equal(current.acceptance[0].milestones[0].done, true, '★ 契约里那条里程碑真的被标成已完成');
 });
 
 test('★★ t5：拿到人类许可后，同一个「标成已完成」照常执行（闸被触发了，不是硬拦）', async () => {
@@ -311,7 +318,7 @@ test('★ t5（t85 F-3 已改口径）：拿到人类许可后，首次声明带
 // 模型把里程碑写成 done:true、改调 goal_declare 就能绕过 goal_amend 的闸。
 // ★ 顺序跟 handleAmend 一样：闸在**写账本之前**（拒绝 → 账本一字不写）。
 
-test('★★ t7：重复 goal_declare 把里程碑标成已完成 → 没人类许可就拒、账本一字不写', async () => {
+test('★★ t7：重复 goal_declare 把里程碑标成已完成 → **放行**、账本照记（2026-11-14 起降级闸不拦）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => false });
   const declare = toolOf(defs, 'goal_declare');
@@ -321,20 +328,20 @@ test('★★ t7：重复 goal_declare 把里程碑标成已完成 → 没人类�
   }, EXEC);
   assert.equal(declared.ok, true, `首次声明必须成功（实际：${declared.message}）`);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const entriesBefore = (await ledger.history(EXEC.agent.session.id)).length;
-  // ★ 换个工具名（goal_declare 而不是 goal_amend）把 m1 写成 done:true —— 一样的绕过手段。
+  // ★ 换个工具名（goal_declare 而不是 goal_amend）把 m1 写成 done:true —— 以前是一条绕过闸的路，
+  //   现在闸本身取消，两条路都放行；这条测试保证「换工具名」不会再有任何差异。
   const result = await declare.execute({
     objective: '把里程碑做完并真机验证',
     acceptance: MILESTONE_ACCEPTANCE_M1_DONE,
   }, EXEC);
-  assert.equal(result.ok, false, '★★ 重复 declare 也必须被降级闸拦住');
-  assert.match(result.message, /降级/u, '★ 拒因要说清是降级');
-  assert.match(result.message, /人类许可/u, '★ 拒因要说清要人类许可');
-  assert.match(result.message, /标成已完成/u, '★ 拒因要说清是哪一条动作');
-  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore, '★★ 没写账本、修订号不动');
-  const entries = await ledger.history(EXEC.agent.session.id);
-  assert.equal(entries.length, entriesBefore, '★★ 账本一条都没多（连 phase 留痕都不许有）');
-  assert.equal(entries.filter((entry) => entry.kind === 'amend').length, 0, '★★ 不许留下 amend 条目');
+  assert.equal(result.ok, true, `★★ 降级闸已取消：重复 declare 也必须放行（实际：${result.message}）`);
+  assert.equal(
+    await ledger.currentRevision(EXEC.agent.session.id),
+    revisionBefore + 1,
+    '★★ 放行后账本照记（修订号 +1）',
+  );
+  const current = await ledger.read(EXEC.agent.session.id);
+  assert.equal(current.acceptance[0].milestones[0].done, true, '★ 契约里那条里程碑真的被标成已完成');
 });
 
 test('★★ t7：重复 goal_declare 但没有降级改动（只追加一条验收）→ 正常通过', async () => {
@@ -414,7 +421,7 @@ test('★ t7：首次 declare（current 为 null）记的是 declare，不是修
 //   修法：已有契约时 base = current（与 handleAmend 的 normalizeContract(patch, current) 一致）——
 //   **没给 = 继承**，不是清空。
 
-test('★★ t9 F-H：重复 declare 想清空验收清单 → 被拒、账本零写入、验收条一条不少', async () => {
+test('★★ t9 F-H：重复 declare 想清空验收清单 → **放行**、账本照记（2026-11-14 起降级闸不拦）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => false });
   const declare = toolOf(defs, 'goal_declare');
@@ -425,27 +432,39 @@ test('★★ t9 F-H：重复 declare 想清空验收清单 → 被拒、账本�
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
   const entriesBefore = (await ledger.history(EXEC.agent.session.id)).length;
 
-  // ① **显式**把验收清单清空 → 必须被拒（降级：验收条从 1 条减到 0 条）。
+  // ① **显式**把验收清单清空 → 现在放行（降级闸已取消），账本照记。
+  //    ★★ 这是用户 2026-11-14 亲口认下的代价：「有目标和里程碑变更记账和浮窗提示就行，
+  //       其他的降级相关拦截都不要了」。所以这里要**钉住放行 + 记账**，
+  //       而不是继续断言「必须被拒」——后者测的是已经不存在的闸。
   const cleared = await declare.execute({
     objective: '把里程碑做完并真机验证',
     acceptance: [],
   }, EXEC);
-  assert.equal(cleared.ok, false, '★★ 清空验收清单必须被降级闸拦下');
-  assert.match(cleared.message, /减到 0 条/u, '★ 拒因要说清是验收条被清空');
-  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore, '★★ 没写账本、修订号不动');
-  assert.equal((await ledger.history(EXEC.agent.session.id)).length, entriesBefore, '★★ 账本一条都没多');
+  assert.equal(cleared.ok, true, `★★ 降级闸已取消：清空验收清单也必须放行（实际：${cleared.message}）`);
+  assert.equal(
+    await ledger.currentRevision(EXEC.agent.session.id),
+    revisionBefore + 1,
+    '★★ 放行后账本照记（修订号 +1）',
+  );
+  assert.equal(
+    (await ledger.history(EXEC.agent.session.id)).length,
+    entriesBefore + 1,
+    '★★ 账本真的多了一条（变更可追）',
+  );
   let current = await ledger.read(EXEC.agent.session.id);
-  assert.equal(current.acceptance.length, 1, '★★ 读回来的验收条一条不少');
-  assert.equal(current.acceptance[0].milestones.length, 2, '★★ 里程碑也一条不少');
+  assert.equal(current.acceptance.length, 0, '★ 验收条确实被清空（这是这个决定的真实后果，不许装作没发生）');
 
-  // ② **只带 objective**（目标陈述改了）→ 同样被拒（降级：目标陈述被改写），
-  //    验收清单照样一条不少（没给 = 继承，不是清空）。
+  // ② **只带 objective**（目标陈述改了）→ 同样放行；未给的字段仍然继承（不是清空）。
   const onlyObjective = await declare.execute({ objective: '换个目标先做别的' }, EXEC);
-  assert.equal(onlyObjective.ok, false, '★★ 只带 objective 的重复 declare 也要过闸');
-  assert.match(onlyObjective.message, /降级/u, '★ 拒因要说清是降级');
-  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore, '★★ 修订号仍然不动');
+  assert.equal(onlyObjective.ok, true, `★★ 只带 objective 的重复 declare 也必须放行（实际：${onlyObjective.message}）`);
+  assert.equal(
+    await ledger.currentRevision(EXEC.agent.session.id),
+    revisionBefore + 2,
+    '★★ 修订号再 +1',
+  );
   current = await ledger.read(EXEC.agent.session.id);
-  assert.equal(current.acceptance.length, 1, '★★ 验收条一条不少');
+  assert.equal(current.objective, '换个目标先做别的', '★ 目标陈述真的改了');
+  assert.equal(current.acceptance.length, 0, '★ 未给 acceptance = 继承（上一轮已经是 0 条，不是被这次清掉的）');
 });
 
 test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收条都不许被静默清空', async () => {
@@ -460,28 +479,29 @@ test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收�
   }, EXEC);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
 
-  // ① 无许可：目标陈述改了 → 降级 → 拒（账本零写入，契约一字不动）。
-  const refused = await declare.execute({ objective: '换个目标先做别的' }, EXEC);
-  assert.equal(refused.ok, false, '★★ 没许可的重复 declare 必须被拒');
-  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore, '★★ 修订号不动');
+  // ① 改目标陈述 → 现在放行（降级闸已取消），但**不许把 deny / allow 悄悄清掉**
+  //    （未给字段 = 继承，不是清空 —— 这条与降级闸无关，是 normalizeContract 的继承语义）。
+  const passed = await declare.execute({ objective: '换个目标先做别的' }, EXEC);
+  assert.equal(passed.ok, true, `★★ 降级闸已取消：只带 objective 的重复 declare 必须放行（实际：${passed.message}）`);
+  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore + 1, '★★ 放行后账本照记');
   let current = await ledger.read(EXEC.agent.session.id);
   assert.deepEqual(current.deny, ['plugins/dsh-goal-contract/dist/'], '★★ deny 不许被静默清空');
   assert.deepEqual(current.allow, ['plugins/dsh-goal-contract/src/'], '★★ allow 不许被静默清空');
   assert.equal(current.acceptance.length, 1, '★★ 验收条一条不少');
 
-  // ② 有许可：放行了，但**照样不许把 deny 悄悄清掉**（未给字段 = 继承，不是清空）。
+  // ② 再改一次目标陈述（换个新句子，避免撞上 t11 的空修订守卫）→ 照样放行、未给字段照样继承。
   const allowedDefs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
-  const allowed = await toolOf(allowedDefs, 'goal_declare').execute({ objective: '换个目标先做别的' }, EXEC);
-  assert.equal(allowed.ok, true, `★★ 有许可必须放行（实际：${allowed.message}）`);
+  const allowed = await toolOf(allowedDefs, 'goal_declare').execute({ objective: '再换个说法试试' }, EXEC);
+  assert.equal(allowed.ok, true, `★★ 改目标陈述必须放行（实际：${allowed.message}）`);
   current = await ledger.read(EXEC.agent.session.id);
-  assert.deepEqual(current.deny, ['plugins/dsh-goal-contract/dist/'], '★★ 有许可也不许静默清空 deny');
-  assert.deepEqual(current.allow, ['plugins/dsh-goal-contract/src/'], '★★ 有许可也不许静默清空 allow');
+  assert.deepEqual(current.deny, ['plugins/dsh-goal-contract/dist/'], '★★ 也不许静默清空 deny');
+  assert.deepEqual(current.allow, ['plugins/dsh-goal-contract/src/'], '★★ 也不许静默清空 allow');
   assert.equal(current.acceptance.length, 1, '★★ 验收条也一条不少');
-  assert.equal(current.objective, '换个目标先做别的', '★ 改掉的目标陈述确实写进去了（只有未给字段才继承）');
+  assert.equal(current.objective, '再换个说法试试', '★ 改掉的目标陈述确实写进去了（只有未给字段才继承）');
 
   // ③ 只带 objective、目标陈述**不变** → 什么都没变（空转修订）→ **被 t11 的空修订守卫拒**
   //    （拒因不是降级，是「没有任何字段真的变化」），但契约一条都没被动过。
-  const same = await toolOf(allowedDefs, 'goal_declare').execute({ objective: '换个目标先做别的' }, EXEC);
+  const same = await toolOf(allowedDefs, 'goal_declare').execute({ objective: '再换个说法试试' }, EXEC);
   assert.equal(same.ok, false, '★★ 空转修订必须被拒（t11 的空修订硬拒绝）');
   assert.match(same.message, /没有任何字段真的变化/u, '★ 拒因要说清是空修订');
   current = await ledger.read(EXEC.agent.session.id);
@@ -612,20 +632,25 @@ test('★★ t13 F-L：继承链保全 milestones[].done —— 放行前后都�
   assert.equal(after.objective, '把里程碑做完并真机验证（换个说法）', '★ 确实放行了（目标陈述真的改了）');
 });
 
-// ── ② 工具层：未许可的降级被拒且不写账本 ────────────────────────────────────
+// ── ② 工具层：降级**不再拦**（2026-11-14 用户拍板）────────────────────────────
 
-test('★★ 未获人类许可的降级 → goal_amend 被拒、账本一条都没写', async () => {
+test('★★ 降级不再拦：goal_amend 缩减验收标准 → **放行**、账本照记', async () => {
   const { ledger, defs } = await declared({ downgradeApproved: async () => false });
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
   const result = await toolOf(defs, 'goal_amend').execute({
     reason: '想先把验收标准降一降，做不完',
     acceptance: ['里程碑一：跑通测试'],
   }, EXEC);
-  assert.equal(result.ok, false, '★★ 没许可的降级必须被拒');
-  assert.match(result.message, /降级/u);
-  assert.match(result.message, /人类许可/u, '★ 拒绝文案要说清「需要人类许可」');
-  assert.match(result.message, /不改目标也一样能继续/u, '★ 要给另一条出路（继续做 / 调研）');
-  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), revisionBefore, '★★ 没写账本、修订号不动');
+  // ★★ 用户 2026-11-14 原话：「再把降级判断去掉，降级的闸不要了，误判率太高了」
+  //    +「有目标和里程碑变更记账和浮窗提示就行，其他的降级相关拦截都不要了」。
+  //    → 这里钉住的是「连 downgradeApproved 回调说 false 也照样放行」，
+  //      证明闸不是在「有许可时放行」，而是**根本不拦**。
+  assert.equal(result.ok, true, `★★ 降级闸已取消：连「没许可」也必须放行（实际：${result.message}）`);
+  assert.equal(
+    await ledger.currentRevision(EXEC.agent.session.id),
+    revisionBefore + 1,
+    '★★ 放行后账本照记（修订号 +1，变更可追）',
+  );
 });
 
 // ── ③ 反证：拿到许可后同一个降级被放行 ─────────────────────────────────────
@@ -839,36 +864,44 @@ test('★★★ t69 接线守卫：注入 registerGoalTools 的每个键都必�
   assert.deepEqual(missingForward, [], `★ 这些键在中间层断线（没转发给 buildGoalToolDefinitions）：${missingForward.join('、')}`);
 });
 
-test('★★★ t69 工具层：未注入降级许可 → 改写目标必须被拒（fail-closed）', async () => {
-  const { defs } = await declared();
+// ★★ 2026-11-14：这两条原本钉的是「未注入降级许可 → fail-closed 拒」。
+//    用户当天拍板取消降级闸（原话「再把降级判断去掉，降级的闸不要了，误判率太高了」
+//    +「有目标和里程碑变更记账和浮窗提示就行，其他的降级相关拦截都不要了」），
+//    于是「改写目标陈述」不再需要任何许可 —— 这两条改成钉住「放行 + 账本照记」。
+//    ★ 关键：`downgradeApproved` 回调**根本不参与判定**了，所以现在连「不存在这个回调」
+//      和「回调说 false」都必须放行。这才是「闸真的没了」，不是「闸变松了」。
+
+test('★★★ t69 工具层：未注入降级许可 → 改写目标照常放行（2026-11-14 起不再 fail-closed）', async () => {
+  const { ledger, defs } = await declared();
+  const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
   const amended = await toolOf(defs, 'goal_amend').execute({
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
-  assert.equal(amended.ok, false, '★ 未注入 = 没有许可，必须拒绝');
-  // ★★ t5（F-T1）：文案必须与实现**逐字对齐** —— 出口现在是**两个**
-  //   （面板上的「允许改这一版」+ 闸问过之后再说话），不再是旧的「本人发话 / 10 分钟窗口」。
-  assert.match(String(amended.message ?? ''), /允许改这一版/u, '★ 文案要告诉用户第一个出口：面板上点「允许改这一版」');
-  assert.match(String(amended.message ?? ''), /闸问过之后/u, '★ 文案要告诉用户第二个出口：闸问过之后再说话');
-  assert.doesNotMatch(String(amended.message ?? ''), /10 分钟内有效/u, '★★ 旧口径「10 分钟内有效」不许再出现');
-  assert.doesNotMatch(String(amended.message ?? ''), /这一轮就能过/u, '★★ 旧口径「这一轮就能过」不许再出现');
-  assert.match(String(amended.message ?? ''), /第一次一定会被拒/u, '★ 必须说清「第一次必然被拒」是设计后果');
+  assert.equal(amended.ok, true, `★★ 降级闸已取消：未注入许可也必须放行（实际：${amended.message}）`);
+  assert.equal(
+    await ledger.currentRevision(EXEC.agent.session.id),
+    revisionBefore + 1,
+    '★★ 放行后账本照记（修订号 +1）',
+  );
+  const current = await ledger.read(EXEC.agent.session.id);
+  assert.equal(current.objective, '换一个不同的目标陈述（会触发降级判定）', '★ 目标陈述真的改了');
 });
 
-test('★★★ t69 工具层：注入「未许可」→ 拒绝；注入「已许可」→ 放行', async () => {
+test('★★★ t69 工具层：注入「未许可」也放行，注入「已许可」也放行（回调不再参与判定）', async () => {
   const denied = await declared({ downgradeApproved: async () => false });
-  const rejected = await toolOf(denied.defs, 'goal_amend').execute({
+  const passedAnyhow = await toolOf(denied.defs, 'goal_amend').execute({
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
-  assert.equal(rejected.ok, false, '★ 回调说没许可就必须拒');
+  assert.equal(passedAnyhow.ok, true, `★★ 回调说「没许可」也必须放行（实际：${passedAnyhow.message}）`);
 
   const allowed = await declared({ downgradeApproved: async () => true });
   const accepted = await toolOf(allowed.defs, 'goal_amend').execute({
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
-  assert.equal(accepted.ok, true, `★ 回调说已许可就必须放行（实际：${accepted.message}）`);
+  assert.equal(accepted.ok, true, `★ 回调说已许可照常放行（实际：${accepted.message}）`);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

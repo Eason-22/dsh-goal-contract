@@ -997,7 +997,8 @@ test('★★ 目标路由闸 goal_route 的参数 schema 必须严格（动作 +
     assert.equal(tool.parameters.additionalProperties, false, '★ 参数必须是严格 schema');
     assert.deepEqual(tool.parameters.required, ['action'], '★ 只有 action 是必填（skip 的理由由工具层判）');
     // ★ t30：动作多了两个（目标已完成时才用得上）—— 老的三选一**一个都没少**。
-    assert.deepEqual(tool.parameters.properties.action.enum, ['append', 'queue', 'skip', 'reopen', 'add']);
+    // ★★ t31：再加第六个动作 replace（整段替换目标文字）—— 前五个**一个都没少、一个都没改**。
+    assert.deepEqual(tool.parameters.properties.action.enum, ['append', 'queue', 'skip', 'reopen', 'add', 'replace']);
     assert.ok(tool.parameters.properties.reason, '★ 必须声明 reason');
     assert.ok(tool.parameters.properties.appendText, '★ 必须声明 appendText');
     assert.ok(tool.parameters.properties.reopenText, '★ 必须声明 reopenText（重开哪一条）');

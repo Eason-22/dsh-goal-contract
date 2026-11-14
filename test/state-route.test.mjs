@@ -1764,8 +1764,12 @@ test('★ 写路由：开关打开 → 真的建原生目标（create 调 1 次�
     complete() { calls.complete += 1; },
   };
   const agents = {
-    get(id) { return id === 's1' ? { id: 's1' } : null; },
-    roots() { return [{ id: 's1' }]; },
+    // ★ 宿主 agents 服务只有 get/list（**没有 roots**）；活着的 agent 带会话头。
+    get(id) {
+      if (id !== 's1') return null;
+      return { id: 's1', session: { header: { id: 's1', version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 } } };
+    },
+    list() { return [{ id: 's1' }]; },
   };
   const nativeSync = createNativeGoalSync({
     goals,
@@ -1818,8 +1822,12 @@ test('★ 写路由：账本里没有目标契约 → 不许建空目标（creat
     complete() { calls.complete += 1; },
   };
   const agents = {
-    get(id) { return id === 's1' ? { id: 's1' } : null; },
-    roots() { return [{ id: 's1' }]; },
+    // ★ 宿主 agents 服务只有 get/list（**没有 roots**）；活着的 agent 带会话头。
+    get(id) {
+      if (id !== 's1') return null;
+      return { id: 's1', session: { header: { id: 's1', version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 } } };
+    },
+    list() { return [{ id: 's1' }]; },
   };
   const nativeSync = createNativeGoalSync({
     goals,
@@ -1883,8 +1891,12 @@ test('★ 写路由：开关关闭 → 只关开关（clear / pause / complete �
     complete() { calls.complete += 1; },
   };
   const agents = {
-    get(id) { return id === 's1' ? { id: 's1' } : null; },
-    roots() { return [{ id: 's1' }]; },
+    // ★ 宿主 agents 服务只有 get/list（**没有 roots**）；活着的 agent 带会话头。
+    get(id) {
+      if (id !== 's1') return null;
+      return { id: 's1', session: { header: { id: 's1', version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 } } };
+    },
+    list() { return [{ id: 's1' }]; },
   };
   const nativeSync = createNativeGoalSync({
     goals,
@@ -2018,9 +2030,12 @@ test('★ 写路由：子代理会话 → 如实跳过（skipped / not-root-agen
     create() { calls.create += 1; },
   };
   const agents = {
-    // ★ s2 不在 roots 里 → 它是子代理会话（用户拍板：只主会话建原生目标）。
-    get(id) { return id === 's2' ? { id: 's2' } : null; },
-    roots() { return [{ id: 's1' }]; },
+    // ★ s2 的会话头标了 origin=subagent → 它是子代理会话（用户拍板：只主会话建原生目标）。
+    get(id) {
+      if (id !== 's2') return null;
+      return { id: 's2', session: { header: { id: 's2', version: 4, createdAt: 0, isSeeded: false, origin: 'subagent', parentSession: 'session-s1', delegationDepth: 1 } } };
+    },
+    list() { return []; },
   };
   const nativeSync = createNativeGoalSync({
     goals,
@@ -2075,8 +2090,12 @@ test('★ 建好目标后：下一次读状态就能读到刚建的原生目标�
     },
   };
   const agents = {
-    get(id) { return id === 's1' ? { id: 's1' } : null; },
-    roots() { return [{ id: 's1' }]; },
+    // ★ 宿主 agents 服务只有 get/list（**没有 roots**）；活着的 agent 带会话头。
+    get(id) {
+      if (id !== 's1') return null;
+      return { id: 's1', session: { header: { id: 's1', version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 } } };
+    },
+    list() { return [{ id: 's1' }]; },
   };
   const nativeSync = createNativeGoalSync({
     goals,
