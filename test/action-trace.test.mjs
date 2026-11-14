@@ -44,6 +44,23 @@ function prePayload(sessionId, turn) {
 }
 
 function readLedger(dir) {
+    // ★ S2b：宿主没有 storage-domain 时账本退化成**分片**后端 ——
+    //   账本落在 <dir>/ledger/<goalId>.jsonl（一行一条 entry）；
+    //   老的整本 <dir>/ledger.json 只在被显式指定时才会出现，这里两种都能读。
+    const shardDir = path.join(dir, 'ledger');
+    if (fs.existsSync(shardDir)) {
+        const out = {};
+        for (const name of fs.readdirSync(shardDir)) {
+            if (!name.endsWith('.jsonl')) continue;
+            let goalId = name.slice(0, -'.jsonl'.length);
+            try { goalId = decodeURIComponent(goalId); } catch { /* 保留原名 */ }
+            out[goalId] = fs.readFileSync(path.join(shardDir, name), 'utf8')
+                .split('\n')
+                .filter((line) => line.trim() !== '')
+                .map((line) => JSON.parse(line));
+        }
+        return out;
+    }
     const file = path.join(dir, 'ledger.json');
     if (!fs.existsSync(file)) return {};
     return JSON.parse(fs.readFileSync(file, 'utf8'));

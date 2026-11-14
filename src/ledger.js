@@ -1775,6 +1775,170 @@ export function resolveService(source) {
 }
 
 /**
+ * 这个路径是不是一个目录？（不存在 / 读不出来 / 不是目录 ⇒ false，**绝不抛穿**）
+ *
+ * @param {string} target 路径。
+ * @returns {boolean} 是目录就是 true。
+ */
+function isDirectoryPath(target) {
+    try {
+        return fs.statSync(target).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 随机抽最多 `limit` 个目标 id（Fisher–Yates 洗牌取前 `limit` 个）。
+ *
+ * @param {string[]} goalIds 候选目标 id。
+ * @param {number} limit 最多抽几个。
+ * @returns {string[]} 抽出来的目标 id（不足 `limit` 就全给）。
+ */
+function sampleGoalIds(goalIds, limit) {
+    const pool = [...goalIds];
+    if (pool.length <= limit) return pool;
+    for (let i = 0; i < limit; i += 1) {
+        const j = i + Math.floor(Math.random() * (pool.length - i));
+        const tmp = pool[i];
+        pool[i] = pool[j];
+        pool[j] = tmp;
+    }
+    return pool.slice(0, limit);
+}
+
+/**
+ * 读一个 `.jsonl` 分片里的全部记录。
+ *
+ * ★ 解析不了就**抛**：迁移时抛 = 这份分片不可信 = 迁移失败（不许默默当空账本）。
+ *
+ * @param {string} file 分片文件路径。
+ * @returns {any[]} 记录数组。
+ */
+function readJsonlEntries(file) {
+    const text = fs.readFileSync(file, 'utf8');
+    const entries = [];
+    for (const line of text.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        entries.push(JSON.parse(trimmed));
+    }
+    return entries;
+}
+
+/**
+ * 一次性迁移：把整本 `ledger.json` 拆成分片目录（**一个目标一个 `.jsonl`，一条 entry 一行**）。
+ *
+ * ★★ 幂等判据**只有一条**：「`<stateDir>/ledger/` 目录在不在」。
+ *   - 不写标记文件、不改名 `ledger.json`、**不删原文件** —— 原文件留着当**迁移前的冻结快照**；
+ *     ⚠ 但它**不是**回退办法：删掉 `ledger/` 目录后再拉起端口，会用这份旧快照重建分片目录，
+ *       迁移后的写入会被旧快照覆盖（丢数据）—— 所以**不要删 `ledger/` 目录**；
+ *   - 调用方只在「目录不在、整本 `ledger.json` 在」时才调本函数 ⇒ 天然不会重复迁移。
+ *
+ * ★★ 写盘顺序是「先写临时目录 → 逐条核对 → 整体改名成 `ledger/`」：
+ *   这样「`ledger/` 目录存在」就等于「迁移**完整**成功」。
+ *   中途崩了 / 写坏了 ⇒ 只留一个临时目录（下次启动会重试迁移），**绝不会**留半截账本
+ *   （半截账本会让下一次启动误判成「已迁移」，那比迁移失败更危险）。
+ *
+ * @param {{file: string, dir: string, logger?: any}} options
+ *   file=整本账本 JSON 的路径；dir=分片目录（迁移成功后它才第一次出现）。
+ * @returns {{goals: number, sampled: number}} 迁移统计（目标数、抽样核对数）。
+ * @throws {Error} 任何一步失败都抛（调用方负责回退到文件账本 + warn）。
+ */
+function migrateLedgerFileToShards({ file, dir, logger }) {
+    // ── ① 先把整本账本读出来并**验形状**（读不出 / 形状不对 ⇒ 迁移失败，一个字节都不写）──
+    let raw = '';
+    try {
+        raw = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+        throw new Error(`读不出账本文件 ${file}：${error?.message ?? error}`);
+    }
+    let parsed = null;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (error) {
+        throw new Error(`账本文件不是合法 JSON（${file}）：${error?.message ?? error}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`账本文件不是「目标 id → 记录数组」的对象（${file}）`);
+    }
+    /** @type {Map<string, any[]>} 目标 id → 记录数组 */
+    const byGoal = new Map();
+    for (const [goalId, list] of Object.entries(parsed)) {
+        if (!Array.isArray(list)) {
+            throw new Error(`账本文件里 ${goalId} 的记录不是数组（${file}）`);
+        }
+        byGoal.set(goalId, list);
+    }
+
+    // ── ② 写进临时目录 → 核对 → 整体改名（此刻 `ledger/` 才第一次出现）──
+    const parentDir = path.dirname(dir);
+    const tmpPrefix = `.${path.basename(dir)}.migrating-`;
+    // ★ 先清掉**上次崩掉留下的孤儿临时目录**（反复崩会越积越多）。
+    //   只删同前缀的目录，别的文件一个都不碰；清不掉就跳过
+    //   （残留目录不参与判定：只有 `ledger/` 目录本身才算「已迁移」）。
+    //   ⚠ 并发跑迁移时可能误删对方的临时目录 ⇒ 对方改名失败 ⇒ 回退文件账本 + warn（不丢数据）。
+    let removedOrphans = 0;
+    try {
+        for (const name of fs.readdirSync(parentDir)) {
+            if (!name.startsWith(tmpPrefix)) continue;
+            const orphan = path.join(parentDir, name);
+            try {
+                if (fs.statSync(orphan).isDirectory()) {
+                    fs.rmSync(orphan, { recursive: true, force: true });
+                    removedOrphans += 1;
+                }
+            } catch { /* 清不掉就跳过 */ }
+        }
+    } catch { /* 父目录读不出来 ⇒ 没有孤儿可清 */ }
+    const tmpDir = path.join(
+        parentDir,
+        `${tmpPrefix}${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
+    );
+    try {
+        fs.mkdirSync(tmpDir, { recursive: true });
+        for (const [goalId, list] of byGoal) {
+            // ★ 空数组也写文件（写空文件）：分片端口的 `listGoalIds()` 只认**存在的文件**，
+            //   不写就会让「有条目的目标」在迁移后凭空消失（迁移前后目标数必须一致）。
+            const text = list.map((entry) => `${JSON.stringify(entry)}\n`).join('');
+            fs.writeFileSync(path.join(tmpDir, `${encodeGoalId(goalId)}.jsonl`), text, 'utf8');
+        }
+
+        // ── ③ 逐条核对：目标数一致 + 抽样比条目数与内容 ──
+        const names = fs.readdirSync(tmpDir).filter((name) => name.endsWith('.jsonl'));
+        if (names.length !== byGoal.size) {
+            throw new Error(`迁移后分片数对不上（分片 ${names.length} 个，原账本 ${byGoal.size} 个目标）`);
+        }
+        const sample = sampleGoalIds([...byGoal.keys()], 20);
+        for (const goalId of sample) {
+            const got = readJsonlEntries(path.join(tmpDir, `${encodeGoalId(goalId)}.jsonl`));
+            const want = byGoal.get(goalId);
+            if (got.length !== want.length) {
+                throw new Error(`迁移后 ${goalId} 的条目数对不上（分片 ${got.length} 条，原 ${want.length} 条）`);
+            }
+            for (let i = 0; i < want.length; i += 1) {
+                if (JSON.stringify(got[i]) !== JSON.stringify(want[i])) {
+                    throw new Error(`迁移后 ${goalId} 第 ${i + 1} 条记录与原账本不一致`);
+                }
+            }
+        }
+
+        // ── ④ 核对通过 ⇒ 整体改名（`ledger/` 目录此刻才出现 = 「已迁移」的唯一标记）──
+        fs.renameSync(tmpDir, dir);
+        return { goals: byGoal.size, sampled: sample.length, removedOrphans };
+    } catch (error) {
+        // 失败 ⇒ 清理临时目录（**原 `ledger.json` 一个字节都不动**）。
+        let cleanupNote = '';
+        try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch (cleanupError) {
+            cleanupNote = `（另外临时目录没清掉，请手工删：${tmpDir}：${cleanupError?.message ?? cleanupError}）`;
+        }
+        throw new Error(`${error?.message ?? error}${cleanupNote}`);
+    }
+}
+
+/**
  * 生产端口：优先用宿主的 storage-domain（`ctx.storage.domain`），
  * 拿不到就退化成 stateDir 下的 JSON 文件并 **warn**。
  *
@@ -1890,15 +2054,77 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
         };
     }
 
-    // 路径 C：退化到文件 —— **必须 warn**，不让数据悄悄消失
-    const file = stateDir
-        ? path.join(stateDir, 'ledger.json')
-        : path.join(defaultStateDir(), 'ledger.json');
+    // 路径 C：宿主没有 storage-domain → 退到 stateDir 下的本地账本（**必须 warn**，不让数据悄悄消失）
+    //
+    // ★★ S2b：这里按「分片优先」选后端，并做**一次性迁移**：
+    //   ① `<stateDir>/ledger/` 目录在 ⇒ 已经迁移过（或本来就是分片账本）⇒ 直接用分片端口；
+    //   ② 目录不在、但 `<stateDir>/ledger.json` 在 ⇒ 先把整本账本迁成分片，
+    //      **全部写成功**才切端口；迁移中途任何一步失败 ⇒ 回退到文件账本（现状不动）+ warn；
+    //   ③ 两个都不在 ⇒ 空分片账本（等价新装）。
+    //
+    // ★★ 幂等判据**只有一条**：「`ledger/` 目录在不在」——
+    //   不写标记文件、不改名 `ledger.json`、不删原文件（原文件留着当**迁移前的冻结快照**）。
+    //   ⚠ 原文件**不是**回退办法：删掉 `ledger/` 目录后再拉起端口，会用这份旧快照重建分片目录，
+    //     迁移后的写入被旧快照覆盖（丢数据）—— 所以**不要删 `ledger/` 目录**。
+    const stateRoot = stateDir ? stateDir : defaultStateDir();
+    const legacyFile = path.join(stateRoot, 'ledger.json');
+    const shardDir = path.join(stateRoot, 'ledger');
+    const noDomain = `宿主没有可用的 storage-domain（ctx.storage.domain 不可用或没有已打开的 ${domainName} 域）`;
+
+    // ① 分片目录已经在 ⇒ 幂等命中，**绝不重复迁移**
+    if (isDirectoryPath(shardDir)) {
+        // ★★ 目录在、但里面**一个 `.jsonl` 都没有**，而旧整本 `ledger.json` 还存在且非空
+        //   ⇒ 账本可能被清空过（此时端口会安安静静返回一个空账本 = 静默丢数据）。
+        //   **判据不变**（仍是「`ledger/` 目录在不在」）：这里只补一条告警，不改口径、不拿旧文件兜底。
+        let shardFileCount = -1;
+        try {
+            shardFileCount = fs.readdirSync(shardDir).filter((name) => name.endsWith('.jsonl')).length;
+        } catch { shardFileCount = -1; }
+        if (shardFileCount === 0 && fs.existsSync(legacyFile)) {
+            let legacyHasEntries = false;
+            try {
+                const parsedLegacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
+                legacyHasEntries = !!parsedLegacy && typeof parsedLegacy === 'object' && !Array.isArray(parsedLegacy)
+                    && Object.keys(parsedLegacy).length > 0;
+            } catch { legacyHasEntries = true; }   // 旧文件读不出来 ⇒ 也当可疑，一并告警
+            if (legacyHasEntries) {
+                logger?.warn?.(
+                    `[dsh-goal-contract] ⚠ 分片目录为空（${shardDir} 里 0 个 .jsonl），但旧账本文件 ${legacyFile} 仍存在且非空`
+                    + `：账本可能被清空过。分片目录仍按「已迁移」处理（不拿旧文件兜底，以免旧快照覆盖现状），请检查账本是否被误删。`,
+                );
+            }
+        }
+        logger?.warn?.(
+            `[dsh-goal-contract] ${noDomain} → 目标账本走 stateDir 下的分片账本：${shardDir}`,
+        );
+        return shardLedgerPort({ dir: shardDir, logger });
+    }
+
+    // ② 分片目录不在、整本 `ledger.json` 在 ⇒ 一次性迁移（成功才切端口，失败回退）
+    if (fs.existsSync(legacyFile)) {
+        try {
+            const stat = migrateLedgerFileToShards({ file: legacyFile, dir: shardDir, logger });
+            logger?.warn?.(
+                `[dsh-goal-contract] ${noDomain} → 已把整本账本一次性迁移成分片账本：${legacyFile} → ${shardDir}`
+                + `（${stat.goals} 个目标，抽样核对 ${stat.sampled} 个`
+                + `${stat.removedOrphans > 0 ? `；另清理了 ${stat.removedOrphans} 个上次崩掉留下的临时目录` : ''}）。`
+                + `⚠ 迁移后原 ledger.json 变成**迁移前的冻结快照、不再更新**；**不要删除 ledger/ 目录**`
+                + ` —— 一旦删除，下次拉起端口会用这份旧快照重建分片目录，**迁移后的写入会被旧快照覆盖（丢数据）**。`,
+            );
+            return shardLedgerPort({ dir: shardDir, logger });
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-contract] ${noDomain} → 账本迁移成分片失败（回退到 JSON 文件账本，现有数据不动）：${error?.message ?? error}`,
+            );
+            return fileLedgerPort({ file: legacyFile, logger });
+        }
+    }
+
+    // ③ 两个都不在 ⇒ 空分片账本（等价新装）
     logger?.warn?.(
-        `[dsh-goal-contract] 宿主没有可用的 storage-domain（ctx.storage.domain 不可用或没有已打开的 ${domainName} 域）`
-        + ` → 目标账本退化为 stateDir 下的 JSON 文件：${file}`,
+        `[dsh-goal-contract] ${noDomain} → 目标账本走 stateDir 下的分片账本（全新空账本）：${shardDir}`,
     );
-    return fileLedgerPort({ file, logger });
+    return shardLedgerPort({ dir: shardDir, logger });
 }
 
 /**

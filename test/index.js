@@ -26,6 +26,8 @@ import './upstream.test.mjs';
 import './ledger.test.mjs';
 // 分片账本后端（shardLedgerPort）：一个目标一个 .jsonl，append 只追加一行（O(1)）。
 import './ledger-shard.test.mjs';
+// 账本一次性迁移（domainLedgerPort 路径 C）：整本 ledger.json → 分片目录；幂等 + 失败回退。
+import './ledger-migrate.test.mjs';
 import './tools.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';

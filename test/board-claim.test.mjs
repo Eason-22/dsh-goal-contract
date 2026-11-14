@@ -182,8 +182,28 @@ test('★★ t55 写锁改观察：跨会话写同一文件返回 undefined（�
     }
 });
 
-/** ★ 读账本里所有记录的 goalId：只看**内容**（JSON.parse 之后），不绑死落盘的缩进/紧凑格式。 */
-function readLedgerGoalIds(ledgerFile) {
+/** ★ 读账本里所有记录的 goalId：只看**内容**（JSON.parse 之后），不绑死落盘的缩进/紧凑格式。
+ *  ★ S2b：宿主没有 storage-domain 时账本退化成**分片**后端 —— 账本落在
+ *    <ledgerDir>/ledger/<goalId>.jsonl（一行一条 entry）；老的整本 <ledgerDir>/ledger.json
+ *    仍然兼容（显式指定时才会出现）。两种布局都按**内容**读 goalId。
+ */
+function readLedgerGoalIds(ledgerDir) {
+    const shardDir = path.join(ledgerDir, 'ledger');
+    if (fs.existsSync(shardDir)) {
+        const entries = [];
+        for (const name of fs.readdirSync(shardDir)) {
+            if (!name.endsWith('.jsonl')) continue;
+            const raw = fs.readFileSync(path.join(shardDir, name), 'utf8');
+            for (const line of raw.split('\n')) {
+                if (line.trim() === '') continue;
+                entries.push(JSON.parse(line));
+            }
+        }
+        return entries
+            .map((entry) => entry && entry.goalId)
+            .filter((value) => value !== undefined && value !== null);
+    }
+    const ledgerFile = path.join(ledgerDir, 'ledger.json');
     if (!fs.existsSync(ledgerFile)) return [];
     const raw = fs.readFileSync(ledgerFile, 'utf8').trim();
     if (raw === '') return [];
@@ -211,11 +231,17 @@ test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是
             '★★ 看板 occupations 里必须能看到本会话自己（t59 之前这里是空的）',
         );
         // ★ 对账生效：账本里新增记录的 goalId 必须是本会话，不是 unknown。
-        const ledgerFile = path.join(dir, 'ledger.json');
-        assert.equal(fs.existsSync(ledgerFile), true, '账本文件应该被写出来');
+        // ★ S2b：退化端口已换成**分片**后端 —— 账本落在 <dir>/ledger/<goalId>.jsonl。
+        const shardDir = path.join(dir, 'ledger');
+        const legacyLedgerFile = path.join(dir, 'ledger.json');
+        assert.equal(
+            fs.existsSync(shardDir) || fs.existsSync(legacyLedgerFile),
+            true,
+            '账本文件应该被写出来',
+        );
         // ★ 断言只看**内容**（JSON.parse 之后的 goalId），不绑死落盘格式：
-        //   账本落盘改成紧凑 JSON 后，原始文本正则断言会误伤（落盘格式不是这条用例的考点）。
-        const goalIds = readLedgerGoalIds(ledgerFile);
+        //   账本落盘改成紧凑 JSON / 分片 jsonl 后，原始文本正则断言会误伤（落盘格式不是这条用例的考点）。
+        const goalIds = readLedgerGoalIds(dir);
         assert.equal(goalIds.includes('sess-t59'), true, '★ 账本记录的 goalId 必须是本会话 id');
         assert.equal(goalIds.includes('unknown'), false, '★ 不许再出现 goalId=unknown 的脏记录');
         releaseBoardClaim('sess-t59');
@@ -231,7 +257,12 @@ test('★★★ t59 拿不到会话 id：返回 ok:false，且账本条目一条
         const handlers = makeHarness(dir);
         const tool = handlers.registered.find((item) => item.name === 'goal_contract_claim');
         const ledgerFile = path.join(dir, 'ledger.json');
+        const shardDir = path.join(dir, 'ledger');
         const countEntries = () => {
+            // ★ S2b：分片布局下「一条记录」= 一个 <goalId>.jsonl 文件（一个目标一个文件）。
+            if (fs.existsSync(shardDir)) {
+                return fs.readdirSync(shardDir).filter((name) => name.endsWith('.jsonl')).length;
+            }
             if (!fs.existsSync(ledgerFile)) return 0;
             const raw = fs.readFileSync(ledgerFile, 'utf8').trim();
             if (raw === '') return 0;
@@ -269,7 +300,7 @@ test('★★★ t59 连续调用两次：不产生重复脏记录（每条 goalI
             '★ 同一会话只占一条登记，不许重复堆',
         );
         // ★ 同样只看内容（JSON.parse 之后的 goalId），不绑死落盘格式。
-        const goalIds = readLedgerGoalIds(path.join(dir, 'ledger.json'));
+        const goalIds = readLedgerGoalIds(dir);
         assert.equal(goalIds.includes('unknown'), false, '★ 两次调用都不许产生 unknown 脏记录');
         assert.equal(goalIds.every((id) => id === 'sess-twice'), true, '★ 每条记录的 goalId 都必须是本会话 id');
         releaseBoardClaim('sess-twice');

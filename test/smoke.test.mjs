@@ -31,6 +31,17 @@ const ROOT = path.resolve(HERE, '..');
 const readText = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const readJson = (rel) => JSON.parse(readText(rel));
 
+// ★★ S2b（重要）：**不给 stateDir** 时状态目录会落到 DSH home —— 真机账本就在那儿
+//   （~/.dsh/storages/dsh-goal-contract/ledger.json），退化端口建起来时会做一次性迁移
+//   （整本 ledger.json → ledger/ 分片）。本文件里有用例**故意不传 stateDir**，
+//   其中「真实 Cordis 里能挂载本插件」更是让 Cordis 自己调 apply(ctx)，根本没有机会传 stateDir。
+//   所以重定向必须放在**模块顶层**、覆盖整个文件：测试绝不许碰真机账本。
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-home-'));
+process.env.DSH_HOME = TEST_HOME;
+process.on('exit', () => {
+  try { fs.rmSync(TEST_HOME, { recursive: true, force: true }); } catch { /* 清理失败不影响退出码 */ }
+});
+
 // ── 1. 插件导出契约 ────────────────────────────────────────────────────────
 
 test('插件导出符合 Cordis 插件契约', () => {
@@ -43,6 +54,8 @@ test('插件导出符合 Cordis 插件契约', () => {
 });
 
 test('apply 在最小上下文下不抛错，注册服务并返回它', async () => {
+  // ★★ S2b：DSH_HOME 已在**模块顶层**指向临时目录（见文件上方），
+  //   这里不传 stateDir 也不会落到真机账本。
   const provided = [];
   const logs = [];
   const ctx = {
@@ -69,6 +82,7 @@ test('apply 在最小上下文下不抛错，注册服务并返回它', async ()
 });
 
 test('apply 在没有 provide / 没有 logger 的上下文下也不抛错', async () => {
+  // ★★ S2b：同上 —— DSH_HOME 在模块顶层已指向临时目录，不传 stateDir 也碰不到真机账本。
   await assert.doesNotReject(async () => {
     await apply({}, {});
     await apply(undefined, undefined);

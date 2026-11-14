@@ -261,10 +261,15 @@ test('账本：不同目标互不干扰，没有记录的目标 read 返回 null
   assert.equal(await ledger.currentRevision('g2'), 0);
 });
 
-test('账本端口：storage 的 .domain 访问即抛时不炸，退化到文件账本', () => {
+test('账本端口：storage 的 .domain 访问即抛时不炸，退化到 stateDir 下的分片账本', () => {
   // 真机根因（2026-11-04 自诊断实测）：这个 profile 没挂 storage 的 domain 形态，
   // 读 storage.domain 直接抛 StorageError。原来这一句在 try/catch 之外 →
   // 异常一路抛穿 apply → 插件 fiber failed → 四个 goal_* 工具全没注册。
+  // ★ 2026-11-15（S2b 账本分片）：退化路径改成「stateDir 下的分片账本」——
+  //   ledger/ 目录在就用它；整本 ledger.json 在则先一次性迁移过去。
+  // ★ 必须传临时 stateDir：不传就落到 defaultStateDir()（= 真实生产账本
+  //   C:/Users/Administrator/.dsh/storages/dsh-goal-contract），
+  //   测试会把生产账本整个迁走。
   const warns = [];
   const ctx = {
     reflect: {
@@ -280,17 +285,22 @@ test('账本端口：storage 的 .domain 访问即抛时不炸，退化到文件
     },
   };
 
-  let port = null;
-  assert.doesNotThrow(() => {
-    port = domainLedgerPort(ctx, { logger: { warn: (...args) => warns.push(args.join(' ')) } });
-  }, '读不到 .domain 也不能抛 —— 抛出去就会把 apply 拖死');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-port-'));
+  try {
+    let port = null;
+    assert.doesNotThrow(() => {
+      port = domainLedgerPort(ctx, { stateDir, logger: { warn: (...args) => warns.push(args.join(' ')) } });
+    }, '读不到 .domain 也不能抛 —— 抛出去就会把 apply 拖死');
 
-  assert.ok(port, '应该拿到一个账本端口');
-  assert.equal(port.kind, 'file', '退化到文件账本（不是 domain 端口）');
-  assert.ok(
-    warns.some((line) => line.includes("storage form 'domain' is not mounted")),
-    '要留一行 warn（说明是主动退化，不是静默丢数据）',
-  );
+    assert.ok(port, '应该拿到一个账本端口');
+    assert.equal(port.kind, 'shard', '退化到 stateDir 下的分片账本（不是 domain 端口，也不是文件账本）');
+    assert.ok(
+      warns.some((line) => line.includes("storage form 'domain' is not mounted")),
+      '要留一行 warn（说明是主动退化，不是静默丢数据）',
+    );
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 test('契约工具函数：空契约判定、规整与差异', () => {
@@ -452,7 +462,11 @@ test('★ 回归：contractsSnapshot —— 两个目标各自取最后一条 de
   }
 });
 
-test('账本端口：domain-table 形态不可枚举 —— listGoalIds 返回 null，快照是空 Map 且不抛', async () => {
+test('账本端口：domain-table 形态不可枚举 —— listGoalIds 返回 null，快照是空 Map 且不抛', async (t) => {
+  // ★ S2b：这条路径虽然走的是 domain-table（不读盘），但**也必须给一个临时 stateDir** ——
+  //   不给的话 stateDir 会落到 DSH home（真机账本就在那儿），S2b 的迁移逻辑会在真账本上跑一遍。
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-port-'));
+  t.after(() => { fs.rmSync(stateDir, { recursive: true, force: true }); });
   const ctx = {
     reflect: {
       get(name) {
@@ -472,7 +486,7 @@ test('账本端口：domain-table 形态不可枚举 —— listGoalIds 返回 n
     },
   };
 
-  const port = domainLedgerPort(ctx, { logger: { warn() {} } });
+  const port = domainLedgerPort(ctx, { stateDir, logger: { warn() {} } });
   assert.equal(port.kind, 'domain-table', '应该是 domain-table 形态');
 
   let ids = 'NOT-CALLED';
