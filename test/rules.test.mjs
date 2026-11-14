@@ -1515,7 +1515,7 @@ test('★ 里程碑措辞预检：每条里程碑各给一条提醒，且对旧�
 //   （危险类 / 越界可询问 / 放行）—— 纯函数，不调任何模型。
 // ════════════════════════════════════════════════════════════════════════════
 
-test('★ 审批卡片分类器：三档判定（放行 / 越界可询问 / 危险类）', () => {
+test('★ 审批卡片分类器：三档判定 —— 危险类直接拒；非危险类的越界放行 + 提示', () => {
   const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
   // ① 放行：只读动作（读一读不改任何东西）。
   assert.equal(
@@ -1535,27 +1535,27 @@ test('★ 审批卡片分类器：三档判定（放行 / 越界可询问 / 危�
     CLASSIFY_ALLOW,
     '★ 只读命令必须放行',
   );
-  // ④ 越界可询问：写动作的目标路径不在允许范围内。
+  // ④ 放行 + 提示：写动作的目标路径不在允许范围内（**不是**四类真危险）。
   assert.equal(
     classifyToolCall({ tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract }),
-    CLASSIFY_ASKABLE,
-    '★ 写契约没允许的路径 = 越界可询问',
+    CLASSIFY_ALLOW,
+    '★ 写契约没允许的路径 = 不属于四类真危险 → 放行 + 提示',
   );
-  // ⑤ 越界可询问：命中契约写下的禁止边界。
+  // ⑤ 放行 + 提示：命中契约写下的禁止边界（**不是**四类真危险）。
   assert.equal(
     classifyToolCall({
       tool: 'write',
       args: { file_path: 'plugins/x/secret.js' },
       contract: { ...contract, deny: ['plugins/x/secret.js'] },
     }),
-    CLASSIFY_ASKABLE,
-    '★ 命中契约的禁止边界 = 越界可询问',
+    CLASSIFY_ALLOW,
+    '★ 命中契约的禁止边界 = 不属于四类真危险 → 放行 + 提示',
   );
-  // ⑥ 越界可询问：还没有契约、这次又要改东西。
+  // ⑥ 放行 + 提示：还没有契约、这次又要改东西（**不是**四类真危险）。
   assert.equal(
     classifyToolCall({ tool: 'write', args: { file_path: 'plugins/x/src/a.js' } }),
-    CLASSIFY_ASKABLE,
-    '★ 没有契约就改东西 = 越界可询问',
+    CLASSIFY_ALLOW,
+    '★ 没有契约就改东西 = 不属于四类真危险 → 放行 + 提示',
   );
   // ⑦ 放行：还没有契约，但这次只是读。
   assert.equal(
@@ -1569,6 +1569,68 @@ test('★ 审批卡片分类器：三档判定（放行 / 越界可询问 / 危�
     ['danger', 'askable', 'allow'],
     '★ 三档的名字必须固定（下游按名字接线）',
   );
+});
+
+test('★★ 非危险类的越界放行 + 提示；四类真危险仍然直接拒（降级不许碰到危险类）', () => {
+  const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
+  // ① 没有契约 + 判定 HARD 的非危险类动作 → 放行 + 提示（不再弹卡问用户）。
+  const noContract = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'plugins/x/src/a.js' },
+  });
+  assert.equal(noContract.class, CLASSIFY_ALLOW, '★ 没有契约时的越界 = 放行 + 提示（不是弹卡问用户）');
+  assert.equal(noContract.dangerKind, null, '★ 放行不是危险类');
+  assert.equal(noContract.rule, RULE_NO_CONTRACT, '★ 规则名不许变（还是 no-contract）');
+  assert.ok(String(noContract.reason).length > 0, '★ 放行也要给出一句提示');
+  for (const banned of ['拒绝', '不许', '拦']) {
+    assert.ok(
+      !String(noContract.reason).includes(banned),
+      `★ 提示口吻里不许出现「${banned}」`,
+    );
+  }
+  // ② 有契约 + 判定 HARD 的非危险类动作（路径不在允许范围）→ 放行 + 提示。
+  const drift = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'plugins/y/src/a.js' },
+    contract,
+  });
+  assert.equal(drift.class, CLASSIFY_ALLOW, '★ 契约偏离 = 放行 + 提示（不是弹卡问用户）');
+  assert.equal(drift.dangerKind, null, '★ 放行不是危险类');
+  assert.equal(drift.rule, RULE_PATH_NOT_ALLOWED, '★ 规则名保持 verdict.rule');
+  for (const banned of ['拒绝', '不许', '拦']) {
+    assert.ok(
+      !String(drift.reason).includes(banned),
+      `★ 提示口吻里不许出现「${banned}」`,
+    );
+  }
+  // ③ 四类真危险一个都不许被降级：动密钥 / 删改数据 / 对外发送 / 绕过契约改目标。
+  const secret = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'C:/Users/Administrator/.ssh/id_rsa' },
+    contract,
+  });
+  assert.equal(secret.class, CLASSIFY_DANGER, '★ 动密钥仍然是危险类');
+  assert.equal(secret.dangerKind, DANGER_KIND_SECRET, '★ 危险子类 = secret（动密钥）');
+  const del = classifyToolCallDetail({
+    tool: 'pwsh',
+    args: { command: 'rm -rf plugins/y/data' },
+    contract,
+  });
+  assert.equal(del.class, CLASSIFY_DANGER, '★ 删改数据仍然是危险类');
+  assert.equal(del.dangerKind, DANGER_KIND_DATA, '★ 危险子类 = data（删改数据）');
+  const publish = classifyToolCallDetail({
+    tool: 'pwsh',
+    args: { command: 'git push origin main' },
+    contract,
+  });
+  assert.equal(publish.class, CLASSIFY_DANGER, '★ 对外发送仍然是危险类');
+  assert.equal(publish.dangerKind, DANGER_KIND_PUBLISH, '★ 危险子类 = publish（对外发送）');
+  const flow = classifyToolCallDetail({
+    tool: 'update_goal',
+    args: { objective: '绕过契约改目标' },
+  });
+  assert.equal(flow.class, CLASSIFY_DANGER, '★ 绕过契约改目标仍然是危险类');
+  assert.equal(flow.dangerKind, DANGER_KIND_FLOW, '★ 危险子类 = flow（改别人在用的流程）');
 });
 
 test('★ 审批卡片分类器：危险类必须先判、优先级最高（同时越界也返回危险类）', () => {

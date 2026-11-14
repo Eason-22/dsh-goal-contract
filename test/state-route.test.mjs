@@ -67,7 +67,7 @@ import { createNativeGoalSync } from '../src/tools.js';
 import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride, SERVICE_NAME } from '../src/index.js';
 // ★★ t4：面板那个渲染函数（载荷里的条目要能被它认出来）+ 确定性分类器（写回之后不再被判越界）。
 import { formatApprovalCard, APPROVAL_CHOICE_ALLOW as CLIENT_APPROVAL_CHOICE_ALLOW } from '../src/client.js';
-import { classifyToolCall } from '../src/rules.js';
+import { classifyToolCall, classifyToolCallDetail } from '../src/rules.js';
 
 const CONTRACT = {
   objective: '做目标面板',
@@ -2463,12 +2463,23 @@ test('★★ t4：选「不许」→ 只记录，契约一个字不动（与「�
   assert.deepEqual(afterDeny, beforeDeny, '★★ 「不许」→ 契约整体都不许动（前后读回来逐字相同）');
   const history = await ledger.history('s1');
   assert.equal(history.filter((entry) => entry?.kind === 'amend').length, 0, '★ 不许有 amend');
-  // 之后那条路径**仍然**被判越界（不许因为点过「不许」就放开了）。
+  // 之后那条路径**仍然**不在契约的允许范围里（不许因为点过「不许」就放开了）。
+  // ★ 新口径：非危险类的越界不再判「越界可询问」，而是放行 + 提示；
+  //   但契约里依然没有这条路径 —— 判定规则仍是 path-not-allowed。
+  const detailAfterDeny = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'plugins/y/src/a.js' },
+    contract: afterDeny,
+  });
   assert.equal(
     classifyToolCall({ tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract: afterDeny }),
-    'askable',
-    '★★ 「不许」之后同一路径仍然判越界',
+    'allow',
+    '★★ 「不许」之后同一路径在分类器眼里是「放行 + 提示」（非危险类的越界不再弹卡问用户）',
   );
+  assert.equal(detailAfterDeny.rule, 'path-not-allowed', '★★ 「不许」之后同一路径仍然不在契约允许范围（规则还是 path-not-allowed）');
+  assert.equal(detailAfterDeny.class, 'allow', '★★ 非危险类的越界现在是放行档（只提示、不拦）');
+  assert.equal(detailAfterDeny.dangerKind, null, '★★ 放行档不是危险类');
+  assert.ok(!afterDeny.allow.includes('plugins/y/src/a.js'), '★★ 「不许」之后契约的允许范围里仍然没有这条路径');
 });
 
 test('★★ t4：只许放行「这次被拦的那一条」—— 通配符 / 别的路径一律拒（不许顺手放宽）', async () => {

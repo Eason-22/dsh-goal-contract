@@ -385,7 +385,7 @@ test('★★ t2：接线 —— 危险类**根本不调用二审**（调用次�
   assert.match(decision.reason, /不会.*弹卡/u);
 });
 
-test('★★ t2：接线 —— 越界 + 二审建议询问 → 记一条「待拍板」，把选择权交给用户', async () => {
+test('★★ t2：接线 —— 非危险类的越界（契约偏离）现在放行档：二审不调、不记「待拍板」', async () => {
   const pending = [];
   let reviewCalls = 0;
   const decision = await approvalCardDecision(
@@ -396,27 +396,30 @@ test('★★ t2：接线 —— 越界 + 二审建议询问 → 记一条「待�
       onPending: (item) => { pending.push(item); },
     },
   );
-  assert.equal(reviewCalls, 1, '★ 越界可询问必须调二审（一次）');
-  assert.equal(pending.length, 1, '★ 必须记一条「待拍板」（这就是插件自己的 ask 通道）');
-  assert.equal(pending[0].sessionId, 's1');
-  assert.ok(decision, '★ 越界且建议询问 → 必须有处置');
-  assert.equal(decision.kind, 'deny');
-  assert.match(decision.reason, /选择权在用户/);
-  assert.match(decision.reason, /用户多半不知道/);
+  // ★★ 分类器现在只把**四类真危险**判成「要拦的」；契约偏离（不属于那四类）落在放行档
+  //    → 本闸不处置、二审不被调用、也不记「待拍板」。
+  assert.equal(reviewCalls, 0, '★ 非危险类的越界现在放行档，二审一次都不调');
+  assert.equal(pending.length, 0, '★ 非危险类的越界不记「待拍板」（弹卡问用户只留给真需要人拍板的场合）');
+  assert.equal(pending[0], undefined, '★ 「待拍板」列表必须为空');
+  assert.equal(decision, null, '★ 放行档 → 本闸不处置（别的闸照旧）');
+  assert.equal(decision?.kind ?? null, null, '★ 没有处置就没有 kind');
+  assert.doesNotMatch(String(decision?.reason ?? ''), /选择权在用户/, '★ 放行档不该再出现「选择权在用户」');
+  assert.doesNotMatch(String(decision?.reason ?? ''), /用户多半不知道/, '★ 二审意见不该出现在放行档的处置里');
 });
 
-test('★★ t2：接线 —— 二审「建议不问」→ 本闸不管（交回既有的闸，**不等于放行**）', async () => {
+test('★★ t2：接线 —— 非危险类的越界不再问二审（本闸不处置；真危险另有分支）', async () => {
   let reviewCalls = 0;
   const decision = await approvalCardDecision(
     { tool: 'write', args: { file_path: 'plugins/y/src/a.js' }, contract: WIRING_CONTRACT, sessionId: 's1' },
     {
       logger: { warn() {}, info() {}, debug() {} },
       review: async () => { reviewCalls += 1; return { decision: ASK_REVIEW_NO_ASK, reason: '小出入' }; },
-      onPending: () => { throw new Error('建议不问时不该记待拍板'); },
+      onPending: () => { throw new Error('不该记待拍板'); },
     },
   );
-  assert.equal(reviewCalls, 1);
-  assert.equal(decision, null, '★ 「建议不问」= 本闸不处置（越界照样被确定性规则挡住）');
+  // ★ 非危险类的越界现在落在放行档 → 二审根本不被调用（这一档的处置是「本闸不管」）。
+  assert.equal(reviewCalls, 0, '★ 非危险类的越界现在放行档，二审不被调用');
+  assert.equal(decision, null, '★ 放行档 → 本闸不处置（危险类才走「直接拒」那条分支）');
 });
 
 test('★★ t2：接线 —— 放行档连二审都不调', async () => {

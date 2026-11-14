@@ -4018,11 +4018,11 @@ function detectDangerCall({ tool, args, action, command }) {
  * ★ 判定顺序（**危险类先判、优先级最高**）：
  *   ① 危险类 → 直接拒（`danger`）；
  *   ② 不改东西的调用 → 放行（`allow`）；
- *   ③ 原生目标工具改目标 → 越界（`askable`）—— 判据 = 「**原生目标工具**
+ *   ③ 原生目标工具改目标 → 危险类（`danger` · flow）—— 判据 = 「**原生目标工具**
  *     （{@link isNativeGoalTool}）+ 带 objective」；
  *   ③ ★ 本插件**自有工具**（管理契约的那些）→ 放行（`allow`）；
- *   ④ 没有契约而这次要改东西 → 越界（`askable`）；
- *   ⑤ 有契约：命中已有的漂移规则 → 越界（`askable`）；否则放行（`allow`）。
+ *   ④ 没有契约而这次要改东西 → 放行 + 提示（`allow`；**不是**四类真危险）；
+ *   ⑤ 有契约：命中已有的漂移规则 → 放行 + 提示（`allow`；**不是**四类真危险）；否则放行（`allow`）。
  *
  * ★ ★★ 2026-11-13 t1（两起真机事故，同一个根因）：
  *   ① ③ 以前**只看参数**（有没有 objective），不看工具是谁 ——
@@ -4082,7 +4082,7 @@ export function classifyToolCallDetail(input = {}) {
         };
     }
 
-    // ③ 原生目标工具改目标 → 绕过契约改目标 = 越界（**不是**危险类）。
+    // ③ 原生目标工具改目标 → 绕过契约改目标 = 危险类（flow · 改别人在用的流程）。
     //    ★ ★ 判据 = 「**工具身份** + 参数」两把尺子一起用（2026-11-13 t1 真机误拦）：
     //      ① 工具身份：是不是 **DSH 原生目标工具**（见 {@link isNativeGoalTool}，
     //         唯一真相，路由闸那道判定用的是同一个函数）；
@@ -4116,7 +4116,8 @@ export function classifyToolCallDetail(input = {}) {
         };
     }
 
-    // ④ 没有契约：会改东西 → 越界（先问用户要不要立契约 / 放行范围）。
+    // ④ 没有契约：会改东西 → 放行 + 提示（不再弹卡问用户）。
+    //    ★ 危险类已在 ① 先判走完，这里剩下的越界**不是**四类真危险 → 只给提示，继续放行。
     if (!contract || contractIsEmpty(contract)) {
         const noContract = evaluateNoContract({
             action,
@@ -4124,9 +4125,10 @@ export function classifyToolCallDetail(input = {}) {
         });
         if (noContract.verdict === VERDICT_HARD) {
             return {
-                class: CLASSIFY_ASKABLE,
+                class: CLASSIFY_ALLOW,
                 dangerKind: null,
-                reason: noContract.detail,
+                reason: '这次调用不在四类真危险内 —— 放行；提示：当前还没有目标契约，'
+                    + '可以先调用 goal_declare 声明目标与范围再继续。',
                 rule: RULE_NO_CONTRACT,
             };
         }
@@ -4139,12 +4141,14 @@ export function classifyToolCallDetail(input = {}) {
     }
 
     // ⑤ 有契约：复用已有的漂移判定（路径不在允许范围 / 命中禁止边界 / 命令命中禁止项）。
+    //    ★ 危险类已在 ① 先判走完，这里剩下的越界**不是**四类真危险 → 只给提示，继续放行。
     const verdict = evaluateAction({ contract, action });
     if (verdict.verdict === VERDICT_HARD) {
         return {
-            class: CLASSIFY_ASKABLE,
+            class: CLASSIFY_ALLOW,
             dangerKind: null,
-            reason: verdict.detail,
+            reason: '这次调用不在四类真危险内 —— 放行；提示：这次动作与目标契约有偏离，'
+                + '请留意目标范围再继续。',
             rule: verdict.rule,
         };
     }
