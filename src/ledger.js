@@ -1506,6 +1506,219 @@ export function fileLedgerPort({ file, logger = console } = {}) {
     };
 }
 
+// ── 分片账本后端（S2a）──────────────────────────────────────────────────────────
+//
+// ★ 为什么要有它：现在的账本是**一本**大 JSON（`ledger.json`，实测约 17.9 MB /
+//   1149 个目标 / 15239 条记录）。`fileLedgerPort.append` 每追加一条都要
+//   「读整本 → 改 → 重新序列化整本 → 原子写回」—— 一次几百 KB 到 18 MB 的
+//   读写，宿主 CPU 直接被拉满。
+//
+// ★ 分片账本：**一个目标一个文件**（`<dir>/<encodeGoalId(goalId)>.jsonl`），
+//   一行一条记录。append 只往自己那个文件末尾追加一行 —— O(1)，
+//   不读整本、不重写别人的记录。
+//
+// ★ 本单是**纯新增**：不改 `fileLedgerPort` / `domainLedgerPort`，不接线。
+//   运行时行为完全不变（`domainLedgerPort` 仍然返回文件账本）。
+
+/**
+ * 目标 id → 分片文件名片段。
+ *
+ * ★ 用 `encodeURIComponent`：它把 `/` `\` `:` `%` 等路径敏感字符全部转义，
+ *   所以 goalId 里带斜杠也不会逃出目录（写不到别的目标名下）。
+ *
+ * @param {string} goalId 目标 id。
+ * @returns {string} 文件名片段（不含 `.jsonl` 后缀）。
+ */
+export function encodeGoalId(goalId) {
+    return encodeURIComponent(String(goalId ?? ''));
+}
+
+/**
+ * 分片文件名片段 → 目标 id（`encodeGoalId` 的逆运算）。
+ *
+ * ★ 解不出来（文件名不是我们编码出来的）时**原样返回**，绝不抛穿 ——
+ *   一个坏文件名不该让整本账本读不出来。
+ *
+ * @param {string} encoded 文件名片段。
+ * @returns {string} 目标 id。
+ */
+export function decodeGoalId(encoded) {
+    const raw = String(encoded ?? '');
+    try {
+        return decodeURIComponent(raw);
+    } catch {
+        return raw;
+    }
+}
+
+/**
+ * 分片账本端口：一个目标一个 `.jsonl` 文件。
+ *
+ * ★ 与 {@link fileLedgerPort} **六个键一一对应**（`kind` / `readHealth` /
+ *   `load` / `append` / `listGoalIds` / `snapshotSync`），调用方可以无缝替换。
+ *
+ * ★ 与文件端口的关键差别：
+ *   - `append` 是 **O(1)**：只往目标自己的分片文件末尾追加一行，
+ *     **绝不读整本文件、绝不重写别人的记录**（这正是本后端存在的意义）。
+ *   - `append` **不用跨进程锁**：不同目标各写各的文件；同一目标的并发追加
+ *     是「往末尾追加一行」，不涉及读-改-写交错。这里只保留**本进程**的
+ *     串行队列，保证同一个进程里两次追加不会交错。
+ *
+ * @param {{dir?: string, logger?: any}} [options] dir=分片目录（缺省用状态目录下的 `ledger`）。
+ * @returns {any} 与文件账本同形的账本端口。
+ */
+export function shardLedgerPort({ dir, logger = console } = {}) {
+    const root = dir ?? path.join(defaultStateDir(), 'ledger');
+    /**
+     * 本进程的串行队列（写法照 `fileLedgerPort`）：追加必须一条一条来。
+     */
+    let queue = Promise.resolve();
+    /**
+     * 账本整体健在吗？
+     *
+     * ★ 分片账本的「整体」就是**目录**：目录在 = 账本在；目录不在 = 一条记录都没有。
+     *   刻意**不**逐个分片校验内容 —— 那等于把整本账本读一遍，正是本后端要消灭的动作；
+     *   某个分片内容坏了由 `load` 单独 warn 出来。
+     *
+     * @returns {Promise<'ok'|'missing'|'unreadable'>}
+     */
+    const readHealth = async () => {
+        try {
+            const st = await fsp.stat(root);
+            return st.isDirectory() ? 'ok' : 'unreadable';
+        } catch (error) {
+            if (error?.code === 'ENOENT') return 'missing';
+            return 'unreadable';
+        }
+    };
+    return {
+        kind: 'shard',
+        readHealth,
+        /**
+         * 读一个目标的全部记录。
+         *
+         * 走同一条串行队列 —— 不会读到「正写到一半」的那一行。
+         *
+         * @param {string} goalId 目标 id。
+         * @returns {Promise<any[]>} 记录数组；分片不存在 = 空数组。
+         */
+        async load(goalId) {
+            const run = queue.then(async () => {
+                const file = path.join(root, `${encodeGoalId(goalId)}.jsonl`);
+                let text;
+                try {
+                    text = await fsp.readFile(file, 'utf8');
+                } catch (error) {
+                    if (error?.code === 'ENOENT') return [];
+                    logger?.warn?.(`[dsh-goal-contract] 分片账本读不出来（按空账本处理）：${file} — ${error?.message ?? error}`);
+                    return [];
+                }
+                const entries = [];
+                for (const line of text.split('\n')) {
+                    const trimmed = line.trim();
+                    if (!trimmed) continue;
+                    let parsed;
+                    try {
+                        parsed = JSON.parse(trimmed);
+                    } catch (error) {
+                        // ★ 有一行坏了 = 这份分片不可信：整份按「读不出来」处理，
+                        //   **不**静默当成空账本（那会让主代理说「没有欠账」，比报错更危险）。
+                        logger?.warn?.(`[dsh-goal-contract] 分片账本有一行解析不了（整份按读不出来处理）：${file} — ${error?.message ?? error}`);
+                        return [];
+                    }
+                    entries.push(parsed);
+                }
+                return entries;
+            });
+            queue = run.then(() => undefined, () => undefined);
+            return run;
+        },
+        /**
+         * 追加一条记录 —— **O(1)**。
+         *
+         * ★ 只往目标自己的分片文件末尾追加一行。绝不读整本文件、绝不重写别人的记录。
+         *
+         * @param {string} goalId 目标 id。
+         * @param {any} entry 要写入的记录。
+         * @returns {Promise<void>} 写完即 resolve。
+         */
+        async append(goalId, entry) {
+            const run = queue.then(async () => {
+                await fsp.mkdir(root, { recursive: true });
+                const file = path.join(root, `${encodeGoalId(goalId)}.jsonl`);
+                await fsp.appendFile(file, JSON.stringify(entry) + '\n');
+            });
+            queue = run.then(() => undefined, () => undefined);
+            return run;
+        },
+        /**
+         * 列出账本里所有目标的 id（= 分片文件名反解出来的）。
+         *
+         * ★ **不做缓存**：分片文件随时可能被别人删加，缓存会给出过期的 id 列表。
+         *
+         * @returns {Promise<string[]>}
+         */
+        async listGoalIds() {
+            let names;
+            try {
+                names = await fsp.readdir(root);
+            } catch (error) {
+                if (error?.code === 'ENOENT') return [];
+                logger?.warn?.(`[dsh-goal-contract] 分片账本目录读不出来（按空账本处理）：${root} — ${error?.message ?? error}`);
+                return [];
+            }
+            const ids = [];
+            for (const name of names) {
+                if (!name.endsWith('.jsonl')) continue;
+                ids.push(decodeGoalId(name.slice(0, -'.jsonl'.length)));
+            }
+            return ids;
+        },
+        /**
+         * **同步**读出整本账本（挂载期的同步预热用）。
+         *
+         * ★ 逐个分片读、逐行 parse，坏行跳过（快照是「尽力而为」的预热，
+         *   不该让一个坏分片把整本快照废掉）。
+         *
+         * @returns {Record<string, any[]>} 目标 id → 记录数组。
+         */
+        snapshotSync() {
+            const out = {};
+            let dirents;
+            try {
+                dirents = fs.readdirSync(root, { withFileTypes: true });
+            } catch (error) {
+                if (error?.code === 'ENOENT') return {};
+                logger?.warn?.(`[dsh-goal-contract] 分片账本目录读不出来（快照按空处理）：${root} — ${error?.message ?? error}`);
+                return {};
+            }
+            for (const dirent of dirents) {
+                if (!dirent.isFile() || !dirent.name.endsWith('.jsonl')) continue;
+                const file = path.join(root, dirent.name);
+                let text;
+                try {
+                    text = fs.readFileSync(file, 'utf8');
+                } catch (error) {
+                    logger?.warn?.(`[dsh-goal-contract] 分片账本读不出来（快照跳过这一个）：${file} — ${error?.message ?? error}`);
+                    continue;
+                }
+                const entries = [];
+                for (const line of text.split('\n')) {
+                    const trimmed = line.trim();
+                    if (!trimmed) continue;
+                    try {
+                        entries.push(JSON.parse(trimmed));
+                    } catch (error) {
+                        logger?.warn?.(`[dsh-goal-contract] 分片账本有一行解析不了（快照跳过这一行）：${file} — ${error?.message ?? error}`);
+                    }
+                }
+                out[decodeGoalId(dirent.name.slice(0, -'.jsonl'.length))] = entries;
+            }
+            return out;
+        },
+    };
+}
+
 /**
  * 安全地取一个宿主服务。
  *

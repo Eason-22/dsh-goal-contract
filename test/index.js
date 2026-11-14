@@ -24,6 +24,8 @@ import { fileURLToPath } from 'node:url';
 import './smoke.test.mjs';
 import './upstream.test.mjs';
 import './ledger.test.mjs';
+// 分片账本后端（shardLedgerPort）：一个目标一个 .jsonl，append 只追加一行（O(1)）。
+import './ledger-shard.test.mjs';
 import './tools.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';
@@ -146,6 +148,8 @@ import './injection-budget.test.mjs';
 import './contract-paths-collapse.test.mjs';
 // ★ task-11：goal_status 只读仪表盘（目标 + 里程碑完成度）——只读，账本一个字都不动。
 import './goal-status.test.mjs';
+// ★ task-15：回合末真结算了新想法 → 下一轮注入一句提醒（不拦工具，但别忘）。
+import './turn-end-tip.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

@@ -2020,6 +2020,20 @@ export function apply(ctx, config = {}) {
     //   「这句话从来没 arm 过」与「这句话被系统按 queue 结算了」——
     //   后者该告诉它「去队列里看」，否则那句话无处可去（模型卡死）。
     const settledRoutes = new Map();
+    // ★★ 回合末提醒：**上一轮真的结算了一条新想法**的会话（sessionId → 结算时刻）。
+    //   语义与 reportFormatMarks 同款（进程内会话态，不落盘）：
+    //   轮末把待处理路由结算掉之后**置位**，下一轮 pre-step **消费一次**就清掉
+    //   → 「一次一条、同轮不重复」；
+    //   没有路由被结算 → **不置位**（不能变成每轮必响的噪音）。
+    const turnEndTips = new Map();
+    /**
+     * 回合末提醒的**一句话**（上一轮真的结算了一条新想法时，注入下一轮）。
+     *
+     * ★ 口径：**只讲做法，不讲后果**（同 reportFormatTip 的口径 ②）：
+     *   不写「必须」「否则拒绝」「不建就」这类威胁句式 —— 那只会让模型敷衍一句应付。
+     * @returns {string} 一行短提示（≤ 40 字）。
+     */
+    const turnEndTip = () => '上一轮的新想法已按队列收好，下次汇报时跟用户提一句。';
 
     /**
      * 这一轮的**身份**（同一轮里是同一个 → 下一模型步不算换轮）。
@@ -4844,6 +4858,26 @@ const rememberAction = (sessionId, execution) => {
                         };
                         logger.info?.(`[${name}] 汇报格式：这个会话有目标，已提示用表格汇报进度`);
                     }
+                    // ── ★★ 回合末提醒：上一轮**真的结算了一条新想法** → 这一轮提一句 ──────
+                    //
+                    // ★ 触发条件：**上一轮结算掉了待处理路由**（轮末置位 turnEndTips）。
+                    //   没有路由被结算 → 一个字都不注入（不能变成每轮必响的噪音）。
+                    // ★ 只注入一次：注入的同时把置位清掉 —— pre-step 每个模型步都跑一次，
+                    //   不清掉就是刷屏（会话态去重，口径与 reportFormatMarks 同款）。
+                    // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
+                    //   一条 source.kind='system' 的消息），**不另造一套机制**；
+                    //   消息体用 injectedSessionMessage（带稳定 id），不手写 role/content。
+                    if (turnEndTips.has(sessionId)) {
+                        turnEndTips.delete(sessionId);
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(turnEndTip()),
+                            ],
+                        };
+                        logger.info?.(`[${name}] 回合末提醒：上一轮的新想法已进队列，提醒模型下次汇报时提一句`);
+                    }
                     // ★★ t24：兜底结算挪到了这里（本轮判定**之后**）。
                     //   ★ 结算条件不变（有效期到了 / 用户又发新话 / 真的进了新一轮），
                     //     同一轮里**绝不结算** —— 那正是模型要三选一的时候
@@ -6604,6 +6638,12 @@ const rememberAction = (sessionId, execution) => {
                         why: '这一轮结束还没处理',
                         force: true,
                     });
+                    // ★★ 回合末提醒（上一轮有新想法被结算 → 下一轮提一句）：
+                    //   **只有这一轮真的结算掉了待处理路由**才置位 —— 没有路由就不置位，
+                    //   下一轮 pre-step 一个字都不注入（不能变成每轮必响的噪音）。
+                    //   ★ 判据用「结算前有、结算后没有」：settlePendingRoute 的返回值
+                    //     在「本来就没有路由」与「结算掉了」两种情况下都是 null，分不开。
+                    if (!pendingRoutes.has(sessionId)) turnEndTips.set(sessionId, Date.now());
                 }
                 // ★★ t84：轮末也触发一次目标卡（与「用户发话」那次**各触发一次**）。
                 //   ★ 用户原话沿用 pre-step 记下来的那一句（两个触发点看到同一件事）。
