@@ -8,6 +8,17 @@
  *   ③ 完成度口径与主面板**完全一致**（契约的验收条目 + 账本里的里程碑勾选 → done / total）；
  *   ④ 目标 / 里程碑变更的浮窗（goal-toast）**原样保留**。
  *
+ * ★ task-20（用户 2026-11-15 真机反馈后追加，两条硬要求）：
+ *   ⑤ **双读数**：进度条右侧文字写 `1/3 项 · 2/6 点` ——
+ *      前面是**验收条目**的完成数，后面是**子里程碑点位**的完成数；
+ *      `aria-label` / `aria-valuetext` 用**同一句**文案；
+ *      **条宽按点位算**（2/6 → 33%）。
+ *      ★ 退化口径：契约的验收项都没挂子里程碑（一个点位都没有）时
+ *        只写 `1/2 项`（**不写「· 0/0 点」** —— 0/0 无意义，还会被误读成 0%），
+ *        条宽退回按条目算（1/2 → 50%）。
+ *   ⑥ **右侧拉满**：进度条铺到横幅末尾（槽与条都 `flex: '1 1 auto'` + `minWidth: 0`
+ *      + `width: '100%'`）—— 以前条子只有 40px 下限，右边一大片留白没有意义。
+ *
  * ★ 钉住的方式（**真渲染**，不是只测 helper）：
  *   ① 真渲染 `createGoalSyncButton(React)({ sessionId: 's1' })`（假 React），
  *      mock `globalThis.fetch` 返回真实形状的 state 响应，遍历渲染树找 `role="progressbar"`；
@@ -30,7 +41,8 @@ const DIST_PATH = new URL('../dist/client.js', import.meta.url);
 const DIST_TEXT = fs.existsSync(DIST_PATH) ? fs.readFileSync(DIST_PATH, 'utf8') : '';
 
 /**
- * 一份契约：3 条验收，第 1 条的两个里程碑都已完成 → 完成度 1/3 → 33%。
+ * 一份契约：3 条验收，其中 2 条挂了子里程碑、共 6 个点位；
+ * 第 1 条的 2 个里程碑都已完成 → **条目 1/3 · 点位 2/6** → 条宽按点位算 = 33%。
  * （账本为空：里程碑只认契约里声明的 done —— 与主面板同一套归约。）
  */
 const CONTRACT = {
@@ -45,9 +57,27 @@ const CONTRACT = {
         },
         {
             title: 'A2',
-            milestones: [{ id: 'm3', title: 'M3', done: false }],
+            milestones: [
+                { id: 'm3', title: 'M3', done: false },
+                { id: 'm4', title: 'M4', done: false },
+                { id: 'm5', title: 'M5', done: false },
+                { id: 'm6', title: 'M6', done: false },
+            ],
         },
         { title: 'A3', milestones: [] },
+    ],
+};
+
+/**
+ * ★ task-20 退化用例：验收项**一个子里程碑都没挂**（点位总数 = 0）。
+ *   B1 被账本勾上了、B2 没有 → 条目 1/2 → 文字只写 `1/2 项`（不写「· 0/0 点」），
+ *   条宽退回按条目算 = 50%。
+ */
+const CONTRACT_NO_MILESTONE = {
+    objective: '没有里程碑的契约',
+    acceptance: [
+        { title: 'B1', milestones: [] },
+        { title: 'B2', milestones: [] },
     ],
 };
 
@@ -147,9 +177,11 @@ const FLUSH = [
 ];
 
 /**
- * ★ 界面级：同步**开了** → 按钮右侧是「里程碑完成度」进度条（1/3 → 33%）。
+ * ★ 界面级：同步**开了** → 按钮右侧是「里程碑完成度」进度条。
+ *   ★ task-20：**双读数** `1/3 项 · 2/6 点`；条宽按**点位**算（2/6 → 33%）；
+ *     进度条**右侧拉满**（`flex: '1 1 auto'` + `minWidth: 0` + `width: '100%'`，没有 40px 下限）。
  */
-test('★★ 同步开了 → 按钮右侧是「里程碑完成度」进度条（1/3 → 33%）', async () => {
+test('★★ 同步开了 → 按钮右侧是双读数进度条（1/3 项 · 2/6 点 → 33%）', async () => {
     const harness = { list: [], cursor: 0, cleanups: [] };
     const originalFetch = globalThis.fetch;
     const payload = {
@@ -174,16 +206,30 @@ test('★★ 同步开了 → 按钮右侧是「里程碑完成度」进度条�
         assert.equal(bars.length, 1, '★★ 界面上有且只有一个 progressbar');
         const bar = bars[0].node;
         assert.equal(bar.props['data-role'], 'milestone-progress', '★★ 进度条有自己的标记');
-        assert.equal(bar.props['aria-valuenow'], 33, '★★ aria-valuenow = 1/3 → 33');
+        assert.equal(bar.props['aria-valuenow'], 33, '★★ aria-valuenow 按**点位**算（2/6 → 33）');
         assert.equal(bar.props['aria-valuemin'], 0, '★★ aria-valuemin = 0');
         assert.equal(bar.props['aria-valuemax'], 100, '★★ aria-valuemax = 100');
-        assert.equal(bar.props['aria-valuetext'], '1/3', '★★ aria-valuetext = 1/3');
-        assert.equal(bar.props['aria-label'], '里程碑完成度 1/3', '★★ aria-label 说清楚是里程碑完成度');
+        assert.equal(bar.props['aria-valuetext'], '1/3 项 · 2/6 点', '★★ aria-valuetext 是双读数');
+        assert.equal(bar.props['aria-label'], '1/3 项 · 2/6 点', '★★ aria-label 与 aria-valuetext 同一句');
 
         const label = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-text');
-        assert.ok(label, '★★ 有「1/3」那个数字');
-        assert.equal(TEXT[0](label.node), '1/3', '★★ 数字就是 1/3');
+        assert.ok(label, '★★ 有「1/3 项 · 2/6 点」那个读数');
+        assert.equal(TEXT[0](label.node), '1/3 项 · 2/6 点', '★★ 读数是双读数（条目 + 点位）');
         assert.equal(label.node.props.style.fontSize, '11px', '★★ 数字是 11px 小字');
+
+        // ★ task-20：右侧拉满 —— 槽与条都占满余下空间，没有 40px 下限。
+        const slot = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-slot');
+        assert.ok(slot, '★★ 找得到进度条右侧的槽');
+        assert.equal(slot.node.props.style.flex, '1 1 auto', '★★ 槽占满余下空间');
+        assert.equal(slot.node.props.style.minWidth, 0, '★★ 槽没有最小宽度下限');
+        const trackStyle = bar.props.style ?? {};
+        assert.equal(trackStyle.flex, '1 1 auto', '★★ 条占满槽里的空间');
+        assert.equal(trackStyle.minWidth, 0, '★★ 条没有 40px 下限');
+        assert.equal(trackStyle.width, '100%', '★★ 条铺满槽');
+        assert.ok(
+            !JSON.stringify(trackStyle).includes('40px'),
+            '★★ 条的样式里不再有 40px 下限（右侧留白没有意义）',
+        );
 
         const fill = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-fill');
         assert.ok(fill, '★★ 有填充条');
@@ -198,6 +244,13 @@ test('★★ 同步开了 → 按钮右侧是「里程碑完成度」进度条�
             WALK[0](row).some((entry) => entry.node.type === 'button'),
             '★★ 按钮和进度条在同一行（不是另起一行）',
         );
+        // ★ task-20（复核打回的第 5 条）：承载进度条的**那一行**必须占满横幅宽度。
+        //   它是列容器（dock 行 alignItems:'flex-start'）的子项 —— 不拉伸就只按内容宽排，
+        //   槽的 flex:'1 1 auto' 没有余量可长 → 条永远只是一小截、右侧全是留白。
+        assert.ok(
+            row.props.style.alignSelf === 'stretch' || row.props.style.width === '100%',
+            '★★ 那一行占满横幅宽度（alignSelf:stretch 或 width:100%）',
+        );
 
         // 同步开了 → 那句说明让位给进度条。
         const hints = nodes.filter((entry) => entry.node.props?.['data-role'] === 'sync-hint');
@@ -209,6 +262,59 @@ test('★★ 同步开了 → 按钮右侧是「里程碑完成度」进度条�
         assert.equal(dock.node.props.style.width, undefined, '★★ dock 行没有 inline width');
         assert.equal(dock.node.props.style.margin, undefined, '★★ dock 行没有 inline margin');
         assert.equal(dock.node.props.style.marginTop, undefined, '★★ dock 行没有 inline marginTop');
+    } finally {
+        for (const cleanup of harness.cleanups) {
+            try { cleanup(); } catch { /* 清理失败不影响结论 */ }
+        }
+        globalThis.fetch = originalFetch;
+    }
+});
+
+/**
+ * ★ task-20（复核打回的第 5 条，单独钉一条用例）：承载进度条的**那一行**必须占满横幅宽度。
+ *   那一行是 dock 行（列容器，alignItems:'flex-start'）的直接子项 —— 不拉伸就只按内容宽排，
+ *   行内自由空间 = 0，槽的 flex:'1 1 auto' 没有余量可长 → 条永远只是一小截、右侧全是留白
+ *   （2026-11-15 真机反馈：「右边拉长到整条横幅的尽头，不然那么多留白没有意义」）。
+ *   独立成一个用例：哪天上有人把 alignSelf 去掉，这个用例**单独红**。
+ */
+test('★★ 承载进度条的那一行占满横幅宽度（否则条只有一小截、右侧全是留白）', async () => {
+    const harness = { list: [], cursor: 0, cleanups: [] };
+    const originalFetch = globalThis.fetch;
+    const payload = {
+        ok: true,
+        nativeSync: { available: true, enabled: true },
+        nativeGoal: null,
+        contract: CONTRACT,
+        entries: [],
+        revision: 1,
+    };
+    try {
+        globalThis.fetch = async () => ({ status: 200, json: async () => payload });
+
+        RENDER[0](harness);
+        await FLUSH[0]();
+        const tree = RENDER[0](harness);
+        const nodes = WALK[0](tree);
+
+        const bars = nodes.filter((entry) => entry.node.props?.role === 'progressbar');
+        assert.equal(bars.length, 1, '★★ 界面上有且只有一个 progressbar');
+        const row = bars[0].grand;
+        assert.ok(row, '★★ 进度条上面有行容器');
+        assert.equal(row.props.style.display, 'flex', '★★ 那一行是横排的 flex');
+        assert.ok(
+            row.props.style.alignSelf === 'stretch' || row.props.style.width === '100%',
+            '★★ 那一行占满横幅宽度（alignSelf:stretch 或 width:100%）',
+        );
+
+        // 承载行拉满之后，槽与条才有余量可长（否则 flex 拉伸无处可用）。
+        const slot = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-slot');
+        assert.ok(slot, '★★ 找得到进度条右侧的槽');
+        assert.equal(slot.node.props.style.flex, '1 1 auto', '★★ 槽占满余下空间');
+        assert.equal(slot.node.props.style.minWidth, 0, '★★ 槽没有最小宽度下限');
+        const trackStyle = bars[0].node.props.style ?? {};
+        assert.equal(trackStyle.flex, '1 1 auto', '★★ 条占满槽里的空间');
+        assert.equal(trackStyle.minWidth, 0, '★★ 条没有最小宽度下限');
+        assert.equal(trackStyle.width, '100%', '★★ 条铺满槽');
     } finally {
         for (const cleanup of harness.cleanups) {
             try { cleanup(); } catch { /* 清理失败不影响结论 */ }
@@ -248,6 +354,54 @@ test('★★ 同步没开 → 右侧仍是那句常驻说明（一个字都不�
 
         const bars = nodes.filter((entry) => entry.node.props?.role === 'progressbar');
         assert.equal(bars.length, 0, '★★ 同步没开 → 不该有进度条');
+    } finally {
+        for (const cleanup of harness.cleanups) {
+            try { cleanup(); } catch { /* 清理失败不影响结论 */ }
+        }
+        globalThis.fetch = originalFetch;
+    }
+});
+
+/**
+ * ★ task-20 退化口径：契约的验收项**一个子里程碑都没挂**（点位总数 = 0）。
+ *   文字只写 `1/2 项`（**不写「· 0/0 点」** —— 0/0 无意义，还会被误读成 0%），
+ *   条宽退回按**条目**算（1/2 → 50%）。
+ */
+test('★★ 退化：契约没有子里程碑 → 只写「1/2 项」，条宽按条目算（50%）', async () => {
+    const harness = { list: [], cursor: 0, cleanups: [] };
+    const originalFetch = globalThis.fetch;
+    const payload = {
+        ok: true,
+        nativeSync: { available: true, enabled: true },
+        nativeGoal: null,
+        contract: CONTRACT_NO_MILESTONE,
+        // 账本里勾了 B1（按文本匹配，与服务端同一套规则）。
+        entries: [{ kind: 'accept', accept: { text: 'B1', checked: true } }],
+        revision: 1,
+    };
+    try {
+        globalThis.fetch = async () => ({ status: 200, json: async () => payload });
+
+        RENDER[0](harness);
+        await FLUSH[0]();
+        const tree = RENDER[0](harness);
+        const nodes = WALK[0](tree);
+
+        const bars = nodes.filter((entry) => entry.node.props?.role === 'progressbar');
+        assert.equal(bars.length, 1, '★★ 界面上有且只有一个 progressbar');
+        const bar = bars[0].node;
+        assert.equal(bar.props['aria-valuenow'], 50, '★★ 没有点位 → 条宽退回按条目算（1/2 → 50）');
+        assert.equal(bar.props['aria-valuetext'], '1/2 项', '★★ aria-valuetext 只写条目读数');
+        assert.equal(bar.props['aria-label'], '1/2 项', '★★ aria-label 与 aria-valuetext 同一句');
+
+        const label = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-text');
+        assert.ok(label, '★★ 有那个读数');
+        assert.equal(TEXT[0](label.node), '1/2 项', '★★ 没有点位 → 不写「· 0/0 点」');
+        assert.ok(!TEXT[0](label.node).includes('点'), '★★ 退化时文字里不出现「点」');
+
+        const fill = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-fill');
+        assert.ok(fill, '★★ 有填充条');
+        assert.equal(fill.node.props.style.width, '50%', '★★ 填充宽度按条目算 = 50%');
     } finally {
         for (const cleanup of harness.cleanups) {
             try { cleanup(); } catch { /* 清理失败不影响结论 */ }

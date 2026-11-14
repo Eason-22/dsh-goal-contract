@@ -1,4 +1,4 @@
-/* source-sha256: 81f8eff8c21e1b88 */
+/* source-sha256: 71cb2cce610c7e4e */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3403,9 +3403,37 @@ window.__ModuleLoader__.load({
                 return milestones.length > 0 && milestones.every((one) => one.checked === true);
             }).length;
             const acceptanceTotal = acceptanceEntries.length;
-            const milestoneProgress = acceptanceTotal === 0
+            // ★★ 双读数（用户 2026-11-15 拍板口径 C）：**条目级 + 点级**两个都显示。
+            //   点级口径与服务端 src/ledger.js 的 reduceAcceptanceState **逐条一致**
+            //   （同一条归约：里程碑勾选态 = 条目勾上了 || 里程碑自己勾上了 ||
+            //     契约里声明的初始 done；有账本记录时以记录为准）。
+            //   ★ 客户端产物是**浏览器普通脚本**（不许有模块语法）⇒ 这里照抄同一判据本地数一遍，
+            //     不另发明统计法（数出来的数与服务端同一个数）。
+            const milestoneTotal = acceptanceEntries.reduce(
+                (sum, item) => sum + item.milestones.length,
+                0,
+            );
+            const milestoneDone = acceptanceEntries.reduce((sum, item, index) => {
+                const found = acceptanceChecks.get(index);
+                // 找不到账本归约结果时，回退到契约里声明的初始状态（one.done）。
+                const list = found?.milestones ?? item.milestones.map((one) => ({
+                    id: one.id,
+                    checked: one.done === true,
+                }));
+                return sum + list.filter((one) => one.checked === true).length;
+            }, 0);
+            // ★ 条宽：按**点位**算；契约的验收项都没挂子里程碑（没有点位）→ 退回按条目算。
+            const entryProgress = acceptanceTotal === 0
                 ? 0
                 : Math.round((acceptanceDone / acceptanceTotal) * 100);
+            const milestoneProgress = milestoneTotal === 0
+                ? entryProgress
+                : Math.round((milestoneDone / milestoneTotal) * 100);
+            // ★ 文案：双读数 `1/3 项 · 2/6 点`；
+            //   **没有点位时不写「· 0/0 点」**（0/0 无意义，还会被误读成 0%）。
+            const progressText = milestoneTotal === 0
+                ? `${acceptanceDone}/${acceptanceTotal} 项`
+                : `${acceptanceDone}/${acceptanceTotal} 项 · ${milestoneDone}/${milestoneTotal} 点`;
             // ★ 右侧插槽：同步**还没开** → 常驻说明文字；同步**开了** → 里程碑完成度进度条。
             //   （进度条样式参考费用插件 dsh-cost-meter 的进度条；不放定位属性 —— 本仓测试禁止 fixed/absolute。）
             const rightSlot = view.enabled !== true
@@ -3420,14 +3448,17 @@ window.__ModuleLoader__.load({
                     h('div', {
                         'data-role': 'milestone-progress',
                         role: 'progressbar',
-                        'aria-label': `里程碑完成度 ${acceptanceDone}/${acceptanceTotal}`,
+                        'aria-label': progressText,
                         'aria-valuemin': 0,
                         'aria-valuemax': 100,
                         'aria-valuenow': milestoneProgress,
-                        'aria-valuetext': `${acceptanceDone}/${acceptanceTotal}`,
+                        'aria-valuetext': progressText,
                         style: {
+                            // ★ 右侧拉满（用户 2026-11-15 真机反馈：「右侧拉长到整条横幅的尽头」）
+                            //   —— 去掉 minWidth 下限、宽度交给父槽，条子铺到横幅末尾。
                             flex: '1 1 auto',
-                            minWidth: '40px',
+                            minWidth: 0,
+                            width: '100%',
                             height: '6px',
                             borderRadius: '99px',
                             background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-bg-layer-2))',
@@ -3451,14 +3482,21 @@ window.__ModuleLoader__.load({
                             flex: '0 0 auto',
                             whiteSpace: 'nowrap',
                         },
-                    }, `${acceptanceDone}/${acceptanceTotal}`));
+                    }, progressText));
             return h('div', {
                 style: rowStyle,
                 className: DOCK_ROW_CLASS,
                 // ★ 机器可读的对齐方式（真机排查用；纯 CSS，不靠量）。
                 'data-align': 'css',
             },
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
+                // ★★★ 撑满整行（task-20 真机反馈「右边一大片留白没有意义」）：
+                //   这一行是 **dock 行**（列容器，alignItems:'flex-start'）的直接子项 ——
+                //   不拉伸就只按内容宽排，行内自由空间 = 0，里面槽的 flex:'1 1 auto'
+                //   无处可长，进度条永远只是一小截（复核打回的第 5 条）。
+                //   alignSelf:'stretch' 让这一行占满横幅宽度 —— dock 行的宽度由 .gb-dock-row
+                //   的 calc() 给定（definite 宽度），stretch 能解析出整行宽度。
+                //   ★ dock 行容器**自己**的宽度仍然由样式表决定，这里不碰它的 width/margin。
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, alignSelf: 'stretch' } },
                     h('button', {
                         type: 'button',
                         // ★ 焦点描边（:focus-visible）走注入的样式表。
