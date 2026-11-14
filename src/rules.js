@@ -3898,10 +3898,17 @@ function isExternalMessageToolCall(tool) {
  * - **算账本**：① 基名正好是 `ledger.json` / `ledger.jsonl`（迁移留下的
  *   `ledger.json.migrated-<时间戳>` 装的也是旧账本，一并算）；
  *   ② 路径落在本插件账本存储目录 `storages/dsh-goal-contract/` 下、基名以 `ledger` 开头
- *   （`ledger.json` / `ledger.jsonl` / `ledger.backup.json` …）—— 那里装的就是账本数据。
+ *   （`ledger.json` / `ledger.jsonl` / `ledger.backup.json` …）—— 那里装的就是账本数据；
+ *   ③ 路径落在**账本分片目录** `storages/dsh-goal-contract/ledger/` 下、基名以 `.jsonl` 结尾
+ *   （`ledger/<encodeURIComponent(goalId)>.jsonl`）—— 账本按 goal 分片之后，分片文件名里
+ *   没有 `ledger` 字样，光看基名认不出来，真账本数据文件会漏过「改历史记录」这条危险类闸。
  * - **不算账本**：源码 / 测试 / 产物里的同名文件（`src/ledger.js`、`test/ledger.test.mjs`、
  *   `dist/ledger.js`）—— 那是**代码**，写它不涉及任何历史记录。旧口径只看「基名含 ledger」，
  *   会把「改插件自己的源码」也当成「覆盖写账本」直接拒掉。
+ * - ★ ③ 必须按**路径段**判「落在 `ledger/` 目录下」，不能用 `includes('ledger')`：否则插件自己的
+ *   `plugins/dsh-goal-contract/src/ledger/x.jsonl` 会被误判成真账本；审计日志
+ *   （`guard-decisions.jsonl` / `route-gate.jsonl` / `ackgate-samples.jsonl`）不在 `ledger/`
+ *   目录下，也不受影响 —— 没有把「任何 .jsonl」都当成账本。
  *
  * @param {{tool: string, action: any}} input
  * @returns {boolean}
@@ -3912,13 +3919,19 @@ function isLedgerOverwrite({ tool, action }) {
     const segments = path.split('/').filter((item) => item !== '');
     const base = segments.length > 0 ? segments[segments.length - 1] : '';
     const lowerBase = base.toLowerCase();
-    if (!lowerBase.includes('ledger')) return false;
+    // 账本存储根目录段：…/storages/dsh-goal-contract/（stateDir 落在这段上）。
+    const storageIndex = segments.findIndex((item, index) => item === 'storages' && segments[index + 1] === 'dsh-goal-contract');
     // ① 账本数据文件：基名正好是 ledger.json / ledger.jsonl（迁移副本也算）。
     const isLedgerDataFile = /^ledger\.jsonl?(\.migrated-[^/]*)?$/.test(lowerBase);
     // ② 本插件账本存储目录（storages/dsh-goal-contract/）下的 ledger* 文件。
-    const inLedgerStorage = segments.some((item, index) => item === 'storages' && segments[index + 1] === 'dsh-goal-contract');
-    const isLedgerData = isLedgerDataFile || (inLedgerStorage && lowerBase.startsWith('ledger'));
-    // ③ 其余「基名带 ledger」的文件 = 源码 / 测试 / 产物 / fixture（src/ledger.js、
+    const inLedgerStorage = storageIndex >= 0;
+    const isLedgerStorageFile = inLedgerStorage && lowerBase.startsWith('ledger');
+    // ③ 账本分片：<stateDir>/ledger/<encodeURIComponent(goalId)>.jsonl（按路径段判目录，
+    //    不能只看基名 / 不能 includes('ledger')）。
+    const inLedgerShardDir = inLedgerStorage && segments[storageIndex + 2] === 'ledger';
+    const isLedgerShardFile = inLedgerShardDir && lowerBase.endsWith('.jsonl');
+    const isLedgerData = isLedgerDataFile || isLedgerStorageFile || isLedgerShardFile;
+    // ④ 其余「基名带 ledger」的文件 = 源码 / 测试 / 产物 / fixture（src/ledger.js、
     //    test/ledger.test.mjs、dist/ledger.js）—— 那是代码，不是历史记录，不算覆盖写账本。
     if (!isLedgerData) return false;
     // 只在**会改东西**的动作上判（读账本不是覆盖写账本）。

@@ -1642,6 +1642,48 @@ test('★ 危险类闸：写插件自己的源码 src/ledger.js 不再被当成�
   assert.equal(ledger.dangerKind, DANGER_KIND_DATA, '★ 真账本的danger子类是「删改数据」');
 });
 
+test('★ 危险类闸：账本分片 ledger/<goalId>.jsonl 是真账本（分片名里没有 ledger 字样）', () => {
+  const shard = 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger/goal-20261115-abc123.jsonl';
+  for (const tool of ['write', 'edit']) {
+    const detail = classifyToolCallDetail({ tool, args: { file_path: shard } });
+    assert.equal(detail.class, CLASSIFY_DANGER, `★ ${tool} 覆盖写账本分片必须是危险类（不许放过）`);
+    assert.equal(detail.dangerKind, DANGER_KIND_DATA, `★ ${tool} 覆盖写账本分片的danger子类是「删改数据」`);
+  }
+  const encoded = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger/goal%3A20261115.jsonl' },
+  });
+  assert.equal(encoded.class, CLASSIFY_DANGER, '★ goalId 经过 encodeURIComponent 之后（%3A 等）仍然是真账本分片');
+  const readOnly = classifyToolCallDetail({ tool: 'read', args: { file_path: shard } });
+  assert.notEqual(readOnly.class, CLASSIFY_DANGER, '★ 读账本不是覆盖写账本，不许判危险类');
+});
+
+test('★ 危险类闸：旧账本文件（ledger.json / ledger.jsonl / 迁移副本）不许回归', () => {
+  for (const name of ['ledger.json', 'ledger.jsonl', 'ledger.json.backup.json', 'ledger.json.migrated-20261114', 'ledger.backup.json']) {
+    const detail = classifyToolCallDetail({
+      tool: 'write',
+      args: { file_path: `C:/Users/Administrator/.dsh/storages/dsh-goal-contract/${name}` },
+    });
+    assert.equal(detail.class, CLASSIFY_DANGER, `★ 旧账本 ${name} 仍然是危险类`);
+    assert.equal(detail.dangerKind, DANGER_KIND_DATA, `★ 旧账本 ${name} 的danger子类是「删改数据」`);
+  }
+});
+
+test('★ 危险类闸：审计日志与插件仓里的 .jsonl 不许被当成账本', () => {
+  for (const p of [
+    'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/guard-decisions.jsonl',
+    'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/route-gate.jsonl',
+    'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ackgate-samples.jsonl',
+    'plugins/dsh-goal-contract/src/ledger/x.jsonl',
+    'plugins/dsh-goal-contract/test/ledger/x.jsonl',
+    'plugins/dsh-goal-contract/dist/ledger/x.jsonl',
+  ]) {
+    const detail = classifyToolCallDetail({ tool: 'write', args: { file_path: p } });
+    assert.notEqual(detail.class, CLASSIFY_DANGER, `★ ${p} 不是账本数据文件，不许判危险类`);
+    assert.notEqual(detail.dangerKind, DANGER_KIND_DATA, `★ ${p} 不许判成「删改数据」`);
+  }
+});
+
 test('★ 审批卡片分类器：危险类是绝对的一档 —— 契约写了也仍然是危险类', () => {
   const contract = { objective: '做一件事', allow: ['**'], deny: [] };
   assert.equal(
