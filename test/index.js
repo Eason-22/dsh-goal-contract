@@ -130,6 +130,8 @@ import './goal-change-gate.test.mjs';
 import './goal-route-replace.test.mjs';
 // ★★ t32：replace 的 100 字上限硬校验（按码点算；append 等其它动作不受限）。
 import './goal-route-replace-length.test.mjs';
+// ★★ t33：原生目标同步的 agentId 透传（工具层包装函数 + 面板写路由）。
+import './native-sync-agentid.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

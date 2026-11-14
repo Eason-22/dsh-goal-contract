@@ -1897,10 +1897,10 @@ downgradeApproved = null,
      * @param {{objective: string, exec: any}} input
      * @returns {Promise<string|null>} 给模型看的一句人话（没有同步就 null）。
      */
-    const syncNativeGoal = async ({ objective, exec }) => {
+    const syncNativeGoal = async ({ objective, exec, agentId }) => {
         if (!nativeSync || typeof nativeSync.sync !== 'function') return null;
         try {
-            const result = await nativeSync.sync({ objective, exec });
+            const result = await nativeSync.sync({ objective, exec, agentId });
             const text = nativeGoalMessage(result);
             return text ?? null;
         } catch (error) {
