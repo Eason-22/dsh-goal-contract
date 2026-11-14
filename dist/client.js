@@ -1,4 +1,4 @@
-/* source-sha256: 71cb2cce610c7e4e */
+/* source-sha256: 047128d98806be3a */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3422,13 +3422,29 @@ window.__ModuleLoader__.load({
                 }));
                 return sum + list.filter((one) => one.checked === true).length;
             }, 0);
-            // ★ 条宽：按**点位**算；契约的验收项都没挂子里程碑（没有点位）→ 退回按条目算。
+            // ★ 条宽（task-25 改口径）：**每条验收等权**（一条验收 = 一份权重），
+            //   条内再按它自己的子里程碑细分：
+            //     整条已勾 → 该条算 1；否则按该条自己里程碑的完成比例；该条没有里程碑 → 0。
+            //   ★ 为什么不能「所有子里程碑平铺成一个池子」（旧口径 milestoneDone/milestoneTotal）：
+            //     整条勾上 ⇒ 它的里程碑**全部**算完成（reduceAcceptanceChecks 的归约），
+            //     于是「6 条验收做完 3 条、且这 3 条都挂了里程碑」会算成 6/6 = 100%
+            //     （用户 2026-11-15 真机反馈：明明只做完一半，条却拉满了）。
             const entryProgress = acceptanceTotal === 0
                 ? 0
                 : Math.round((acceptanceDone / acceptanceTotal) * 100);
-            const milestoneProgress = milestoneTotal === 0
+            const perEntryValues = acceptanceEntries.map((item, index) => {
+                const found = acceptanceChecks.get(index);
+                if (found?.checked === true) return 1;
+                const children = found?.milestones ?? [];
+                if (children.length === 0) return 0;
+                return children.filter((one) => one.checked === true).length / children.length;
+            });
+            const weightedDone = perEntryValues.reduce((sum, one) => sum + one, 0);
+            // ★ milestoneProgress 是**条宽与三个 aria 的唯一来源**（不许各算各的 ——
+            //   否则会出现「条宽 50%、aria 却说 100%」这种自相矛盾）。
+            const milestoneProgress = acceptanceTotal === 0
                 ? entryProgress
-                : Math.round((milestoneDone / milestoneTotal) * 100);
+                : Math.round((weightedDone / acceptanceTotal) * 100);
             // ★ 文案：双读数 `1/3 项 · 2/6 点`；
             //   **没有点位时不写「· 0/0 点」**（0/0 无意义，还会被误读成 0%）。
             const progressText = milestoneTotal === 0

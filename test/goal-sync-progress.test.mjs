@@ -82,6 +82,63 @@ const CONTRACT_NO_MILESTONE = {
 };
 
 /**
+ * ★ task-25（用户 2026-11-15 真机反馈后的场景）：**6 条验收**，
+ *   前 3 条各挂 2 个里程碑、后 3 条没有里程碑。
+ *   账本里把前 3 条**整条**勾上 —— 旧口径（所有子里程碑平铺成一个池子）会把
+ *   这 3 条的里程碑全算完成 ⇒ 6/6 = 100%（明明只做完一半，条却拉满了）。
+ *   新口径（每条验收等权 + 条内按子里程碑细分）= (1+1+1+0+0+0) / 6 = 50%。
+ */
+const CONTRACT_SIX_ENTRIES = {
+    objective: '六条验收，三条整条勾上',
+    acceptance: [
+        {
+            title: 'A1',
+            milestones: [
+                { id: 'm1', title: 'M1', done: false },
+                { id: 'm2', title: 'M2', done: false },
+            ],
+        },
+        {
+            title: 'A2',
+            milestones: [
+                { id: 'm3', title: 'M3', done: false },
+                { id: 'm4', title: 'M4', done: false },
+            ],
+        },
+        {
+            title: 'A3',
+            milestones: [
+                { id: 'm5', title: 'M5', done: false },
+                { id: 'm6', title: 'M6', done: false },
+            ],
+        },
+        { title: 'A4', milestones: [] },
+        { title: 'A5', milestones: [] },
+        { title: 'A6', milestones: [] },
+    ],
+};
+
+/**
+ * ★ task-25 场景二：**3 条验收**，第 1 条挂了 2 个子里程碑、只完成 1 个，
+ *   第 2/3 条没挂里程碑也没勾。
+ *   新口径 = (0.5 + 0 + 0) / 3 = 16.67% → **17%**（旧口径按点位算是 1/2 = 50%）。
+ */
+const CONTRACT_HALF_MILESTONE = {
+    objective: '三条验收，第一条做了一半',
+    acceptance: [
+        {
+            title: 'C1',
+            milestones: [
+                { id: 'm1', title: 'M1', done: true },
+                { id: 'm2', title: 'M2', done: false },
+            ],
+        },
+        { title: 'C2', milestones: [] },
+        { title: 'C3', milestones: [] },
+    ],
+};
+
+/**
  * 取一个节点的**纯文本**（假 React 的 children 就是 createElement 剩下的实参）。
  * @param {any} node
  * @returns {string}
@@ -420,4 +477,118 @@ test('★★ 源码级：不许 fixed / absolute 定位；目标浮窗还在；�
     assert.ok(SOURCE_TEXT.includes('goalToast ?'), '★★ 浮窗的显示条件还在');
     assert.ok(SOURCE_TEXT.includes("'data-role': 'milestone-progress'"), '★★ 源码里有进度条标记');
     assert.ok(DIST_TEXT.includes('milestone-progress'), '★★ dist/client.js 已重建（含新的进度条标记）');
+});
+
+/**
+ * ★ task-25（用户 2026-11-15 真机反馈）：进度条口径从「所有子里程碑平铺成一个池子」
+ *   改成「**每条验收等权 + 条内按子里程碑细分**」。
+ *
+ * ★ 本用例钉住用户报的那个场景：**6 条验收**，其中 3 条（A1/A2/A3）各挂了 2 个子里程碑、
+ *   并且**整条被账本勾上**，另外 3 条（A4/A5/A6）没有里程碑。
+ *     旧口径（点 6/6）= 100% ⇒ 明明只做完一半，条却拉满了 ★ 这就是要钉死的 bug；
+ *     新口径（每条等权）= (1+1+1+0+0+0) / 6 = **50%**。
+ *   文案仍是双读数：条目 3/6 · 点位 6/6。
+ */
+test('★★ task-25：6 条验收做完 3 条（这 3 条都挂了里程碑）→ 条宽 50%，不是 100%', async () => {
+    const harness = { list: [], cursor: 0, cleanups: [] };
+    const originalFetch = globalThis.fetch;
+    const payload = {
+        ok: true,
+        nativeSync: { available: true, enabled: true },
+        nativeGoal: null,
+        contract: CONTRACT_SIX_ENTRIES,
+        // 账本里把前三条**整条**勾上（用户真机上的操作路径）。
+        entries: [
+            { kind: 'accept', accept: { text: 'A1', checked: true } },
+            { kind: 'accept', accept: { text: 'A2', checked: true } },
+            { kind: 'accept', accept: { text: 'A3', checked: true } },
+        ],
+        revision: 1,
+    };
+    try {
+        globalThis.fetch = async () => ({ status: 200, json: async () => payload });
+
+        RENDER[0](harness);
+        await FLUSH[0]();
+        const tree = RENDER[0](harness);
+        const nodes = WALK[0](tree);
+
+        const bars = nodes.filter((entry) => entry.node.props?.role === 'progressbar');
+        assert.equal(bars.length, 1, '★★ 界面上有且只有一个 progressbar');
+        const bar = bars[0].node;
+        assert.equal(bar.props['aria-valuenow'], 50, '★★ 每条验收等权 → 3/6 = 50%（旧口径会算成 100%）');
+        assert.equal(bar.props['aria-valuetext'], '3/6 项 · 6/6 点', '★★ 文案仍是双读数（条目 + 点位）');
+        assert.equal(bar.props['aria-label'], '3/6 项 · 6/6 点', '★★ aria-label 与 aria-valuetext 同一句');
+
+        const fill = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-fill');
+        assert.ok(fill, '★★ 有填充条');
+        assert.equal(fill.node.props.style.width, '50%', '★★ 填充宽度 = 50%（不是 100%）');
+        assert.equal(
+            fill.node.props.style.width,
+            `${bar.props['aria-valuenow']}%`,
+            '★★ 条宽与 aria-valuenow 同源（不许各算各的）',
+        );
+
+        const label = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-text');
+        assert.ok(label, '★★ 有那个读数');
+        assert.equal(TEXT[0](label.node), '3/6 项 · 6/6 点', '★★ 读数是双读数（条目 + 点位）');
+    } finally {
+        for (const cleanup of harness.cleanups) {
+            try { cleanup(); } catch { /* 清理失败不影响结论 */ }
+        }
+        globalThis.fetch = originalFetch;
+    }
+});
+
+/**
+ * ★ task-25 场景二：**3 条验收**，第 1 条（C1）挂了 2 个子里程碑、只完成 1 个，
+ *   第 2/3 条没挂里程碑、也没勾。
+ *     旧口径（点 1/2）= 50% ⇒ 一条验收做一半，条却显示一半（口径不对）；
+ *     新口径（每条等权 + 条内细分）= (0.5+0+0) / 3 = 16.67% → **17%**。
+ */
+test('★★ task-25：3 条验收、第 1 条里 2 个子里程碑只完成 1 个 → 条宽 17%（不是 50%）', async () => {
+    const harness = { list: [], cursor: 0, cleanups: [] };
+    const originalFetch = globalThis.fetch;
+    const payload = {
+        ok: true,
+        nativeSync: { available: true, enabled: true },
+        nativeGoal: null,
+        contract: CONTRACT_HALF_MILESTONE,
+        // 账本为空：唯一完成的是契约里声明 done:true 的那个子里程碑。
+        entries: [],
+        revision: 1,
+    };
+    try {
+        globalThis.fetch = async () => ({ status: 200, json: async () => payload });
+
+        RENDER[0](harness);
+        await FLUSH[0]();
+        const tree = RENDER[0](harness);
+        const nodes = WALK[0](tree);
+
+        const bars = nodes.filter((entry) => entry.node.props?.role === 'progressbar');
+        assert.equal(bars.length, 1, '★★ 界面上有且只有一个 progressbar');
+        const bar = bars[0].node;
+        assert.equal(bar.props['aria-valuenow'], 17, '★★ 每条验收等权 → (0.5+0+0)/3 ≈ 17%（旧口径会算成 50%）');
+        assert.equal(bar.props['aria-valuetext'], '0/3 项 · 1/2 点', '★★ 文案仍是双读数（条目 + 点位）');
+        assert.equal(bar.props['aria-label'], '0/3 项 · 1/2 点', '★★ aria-label 与 aria-valuetext 同一句');
+
+        const fill = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-fill');
+        assert.ok(fill, '★★ 有填充条');
+        assert.equal(fill.node.props.style.width, '17%', '★★ 填充宽度 = 17%（不是 50%）');
+        assert.equal(
+            fill.node.props.style.width,
+            `${bar.props['aria-valuenow']}%`,
+            '★★ 条宽与 aria-valuenow 同源（不许各算各的）',
+        );
+
+        const label = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-text');
+        assert.ok(label, '★★ 有那个读数');
+        assert.equal(TEXT[0](label.node), '0/3 项 · 1/2 点', '★★ 读数是双读数（条目 + 点位）');
+    } finally {
+        for (const cleanup of harness.cleanups) {
+            try { cleanup(); } catch { /* 清理失败不影响结论 */ }
+        }
+        globalThis.fetch = originalFetch;
+    }
 });
