@@ -3595,8 +3595,10 @@ export const DANGER_KIND_SECRET = 'secret';
 export const DANGER_KIND_DATA = 'data';
 /** 危险类子类：对外发布 / 对外发消息。 */
 export const DANGER_KIND_PUBLISH = 'publish';
+/** 危险类子类：改别人在用的流程（绕过契约改目标 / 改流程本身）。 */
+export const DANGER_KIND_FLOW = 'flow';
 
-/** 规则名：原生目标工具改目标（绕过契约）—— 归「越界可询问」，不是危险类。 */
+/** 规则名：原生目标工具改目标（绕过契约）—— 危险类（子类 flow：改别人在用的流程）。 */
 export const RULE_NATIVE_GOAL_REWRITE = 'native-goal-rewrite';
 
 /**
@@ -4093,9 +4095,9 @@ export function classifyToolCallDetail(input = {}) {
     //      「绕过契约偷偷改目标」的那条路（用户口径：原生只做展示与推动），必须照拦。
     if (isNativeGoalTool(tool) && nativeGoalRewritesObjective(args)) {
         return {
-            class: CLASSIFY_ASKABLE,
-            dangerKind: null,
-            reason: '原生目标工具这次带了 objective —— 绕过目标契约改目标，属于越界。',
+            class: CLASSIFY_DANGER,
+            dangerKind: DANGER_KIND_FLOW,
+            reason: '原生目标工具这次带了 objective —— 绕过目标契约改目标，属于危险类（改别人在用的流程）。',
             rule: RULE_NATIVE_GOAL_REWRITE,
         };
     }

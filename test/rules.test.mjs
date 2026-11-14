@@ -16,6 +16,7 @@ import {
   CLASSIFY_ASKABLE,
   CLASSIFY_DANGER,
   DANGER_KIND_DATA,
+  DANGER_KIND_FLOW,
   DANGER_KIND_PUBLISH,
   DANGER_KIND_SECRET,
   MATCH_MODE_EXACT,
@@ -1698,7 +1699,7 @@ test('★ 审批卡片分类器：危险类是绝对的一档 —— 契约写�
   );
 });
 
-test('★ 审批卡片分类器：内部协作消息不算「对外发送」，原生目标工具改目标 = 越界可询问', () => {
+test('★ 审批卡片分类器：内部协作消息不算「对外发送」，原生目标工具改目标 = 危险类（flow）', () => {
   // 内部协作发消息（自己人之间说话）不许被判成危险类 —— 否则成员连报告都发不出去。
   assert.notEqual(
     classifyToolCall({ tool: 'any_vendor_send_message', args: { to: 'captain', content: '干完了' } }),
@@ -1710,11 +1711,11 @@ test('★ 审批卡片分类器：内部协作消息不算「对外发送」，�
     CLASSIFY_DANGER,
     '★ 原生发消息（给子代理）不是对外发送',
   );
-  // 原生目标工具改目标 = 绕过契约改目标 = 越界（可询问），不是危险类。
+  // 原生目标工具改目标 = 绕过契约改目标 = 危险类（改别人在用的流程），直接拒，不弹卡问用户。
   assert.equal(
     classifyToolCall({ tool: 'update_goal', args: { objective: '换个目标' } }),
-    CLASSIFY_ASKABLE,
-    '★ 原生目标工具改目标 = 越界可询问',
+    CLASSIFY_DANGER,
+    '★ 原生目标工具改目标 = 危险类（flow）',
   );
   assert.equal(
     classifyToolCall({ tool: 'update_goal', args: { status: 'complete' } }),
@@ -1788,17 +1789,26 @@ test('★★ 放行名单自证：名单里每个工具都必须判 allow（带 
   );
 });
 
-test('★★ 原有拦截不许被顺手破坏：原生目标工具带 objective 仍判 askable（rule=native-goal-rewrite）', () => {
+test('★★ 原有拦截不许被顺手破坏：原生目标工具带 objective 仍判危险类（rule=native-goal-rewrite）', () => {
   const detail = classifyToolCallDetail({ tool: 'update_goal', args: { objective: '换个目标' } });
-  assert.equal(detail.class, CLASSIFY_ASKABLE, '★ 原生目标工具改目标仍是越界可询问');
+  assert.equal(detail.class, CLASSIFY_DANGER, '★ 原生目标工具改目标 = 危险类（不再降级成「越界可询问」）');
   assert.equal(detail.rule, RULE_NATIVE_GOAL_REWRITE, '★ 命中的规则名不许变');
-  assert.equal(detail.dangerKind, null, '★ 它不是危险类');
+  assert.equal(detail.dangerKind, DANGER_KIND_FLOW, '★ 危险子类 = flow（改别人在用的流程）');
   // 只改状态不改目标 → 放行（原有行为不变）。
   assert.equal(
     classifyToolCallDetail({ tool: 'update_goal', args: { status: 'complete' } }).class,
     CLASSIFY_ALLOW,
     '★ 只改状态不改目标 = 放行',
   );
+});
+
+test('★★ 危险类新增子类 flow：原生目标工具带 objective = 危险类 · flow（直接拒，不弹卡问用户）', () => {
+  const detail = classifyToolCallDetail({ tool: 'update_goal', args: { objective: '绕过契约改目标' } });
+  assert.equal(detail.class, CLASSIFY_DANGER, '★ 原生目标工具改目标必须判危险类');
+  assert.equal(detail.dangerKind, DANGER_KIND_FLOW, '★ 危险子类 = flow（改别人在用的流程）');
+  assert.equal(detail.rule, RULE_NATIVE_GOAL_REWRITE, '★ 命中的规则名不许变');
+  // 危险类不许被降级成「越界可询问」（弹卡问用户 = 给危险动作开后门）。
+  assert.notEqual(detail.class, CLASSIFY_ASKABLE, '★ 危险类永远不许被降级成「越界可询问」');
 });
 
 test('★★ 危险类优先级不变：命中危险类时即使工具在放行名单里也必须判 danger', () => {
@@ -1891,11 +1901,11 @@ test('★★ 不是黑名单：换个第三方工具名（同样带 goal / objec
     }
 });
 
-test('★★ 拦截与放行两头都不许被顺手破坏（t1 误拦修复后）：原生 update_goal 带 objective 仍 askable，自家工具仍 own-tool', () => {
+test('★★ 拦截与放行两头都不许被顺手破坏（t1 误拦修复后）：原生 update_goal 带 objective 仍危险类，自家工具仍 own-tool', () => {
     const detail = classifyToolCallDetail({ tool: 'update_goal', args: { objective: '换个目标' } });
-    assert.equal(detail.class, CLASSIFY_ASKABLE, '★ 原生目标工具改目标仍是越界可询问');
+    assert.equal(detail.class, CLASSIFY_DANGER, '★ 原生目标工具改目标 = 危险类（不再降级成「越界可询问」）');
     assert.equal(detail.rule, RULE_NATIVE_GOAL_REWRITE, '★ 命中的规则名不许变');
-    assert.equal(detail.dangerKind, null, '★ 它不是危险类');
+    assert.equal(detail.dangerKind, DANGER_KIND_FLOW, '★ 危险子类 = flow（改别人在用的流程）');
     // 只改状态不改目标 → 放行（原有行为不变）。
     assert.equal(
         classifyToolCallDetail({ tool: 'update_goal', args: { status: 'complete' } }).class,
