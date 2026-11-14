@@ -21,10 +21,20 @@ test('两次注入的 id 互不相同（每条都是新事件）', () => {
     assert.notEqual(first.id, second.id);
 });
 
-test('源码里两条注入通道都收敛到 helper', () => {
+test('源码里每条注入通道都收敛到 helper', () => {
     const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
     const calls = source.match(/injectedSessionMessage\(/g) || [];
-    assert.equal(calls.length, 3, '期望 3 处（定义 + 两个注入点）');
+    const appends = source.match(/\.\.\.decision\.messages,/g) || [];
+    // ★ 2026-11-14（task-9 汇报格式提醒加了第三条注入通道）**不再写死「几条通道」**：
+    //   每加一条通道就得改一次断言，改着改着就没人看了 —— 那是**假绿灯**。
+    //   真正要守的是**不变量**：每个往 decision.messages 追加的地方都走 helper
+    //   （漏一个 → 那条消息没 id → 整个会话被判 corrupt，再也打不开）。
+    assert.equal(
+        calls.length - 1,
+        appends.length,
+        '每条注入通道都必须走 injectedSessionMessage（helper 定义 1 处 + 注入点 N 处 = 追加点 N 处）',
+    );
+    assert.ok(calls.length >= 4, '至少要有：helper 定义 + 三条注入通道（首句引导 / 汇报格式提醒 / 开工前简报）');
     assert.ok(source.includes('id: randomUUID()'), 'helper 里必须用 randomUUID 生成 id');
     assert.ok(/import \{[^}]*randomUUID[^}]*\} from 'node:crypto'/.test(source), '必须从 node:crypto 导入 randomUUID');
 });

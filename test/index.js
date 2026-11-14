@@ -138,6 +138,10 @@ import './queue-open-only.test.mjs';
 import './queue-settle-noted.test.mjs';
 // ★ task-7：面板队列的显示层截断（几百字的原话在面板上要能一眼扫完；数据层一个字都不动）。
 import './queue-truncate.test.mjs';
+// ★ task-9：汇报格式写进插件注入（目标 + 里程碑表格）—— 首句引导文案 + pre-step 一行提示。
+import './report-format-tip.test.mjs';
+// task-2：注入上下文硬预算上限（injection-budget）。
+import './injection-budget.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

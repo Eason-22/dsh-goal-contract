@@ -238,6 +238,100 @@ export function injectedSessionMessage(text) {
     };
 }
 
+// ── 注入体量的硬预算（task-2）────────────────────────────────────────────────
+//
+// ★ 为什么必须有这一层（真机事故）：注入文本是**直接进 decision.messages** 的，
+//   那一轮要送的还包含整个会话历史。真机上撞过
+//   `maximum context length is 1048576 tokens`（那次请求 5,448,793 token）——
+//   账本/简报把注入撑爆，模型请求直接被宿主拒掉，整轮作废。
+//   所以注入文本**必须有一个硬上限**：不管下面拼出多少字符，
+//   塞进 messages 的那一段永远 ≤ 预算。
+//
+// ★ 三条口径（缺一不可）：
+//   ① 硬上限：结果长度**永远** ≤ budget（不是「尽量」，是保证）。
+//   ② 超预算时**只保留最近 N 条**（更早的条目丢掉，不是全塞进去再截半截）。
+//   ③ 超预算要**留痕**：注入文本里写明被截断 + 打一条 WARN 日志。
+
+/** 注入文本的硬预算（字符数）。 */
+export const INJECTION_BUDGET_CHARS = 6000;
+
+/** 超预算时最多保留多少条（最近的那些）。 */
+export const INJECTION_KEEP_RECENT = 12;
+
+/**
+ * 把若干条注入内容压进硬预算。
+ *
+ * @param {Array<string|{label?: string, text: string}>} entries 注入条目（按展示顺序）。
+ * @param {{budget?: number, keepRecent?: number, logger?: {warn?: Function}, label?: string, prefix?: string}} [options]
+ * @returns {{text: string, truncated: boolean, kept: number, dropped: number, originalLength: number, budget: number}}
+ */
+export function fitInjectionBudget(entries, {
+    budget = INJECTION_BUDGET_CHARS,
+    keepRecent = INJECTION_KEEP_RECENT,
+    logger = null,
+    label = '注入',
+    prefix = '',
+} = {}) {
+    const limit = Number.isFinite(Number(budget)) && Number(budget) > 0
+        ? Math.floor(Number(budget))
+        : INJECTION_BUDGET_CHARS;
+    const keep = Number.isFinite(Number(keepRecent)) && Number(keepRecent) > 0
+        ? Math.floor(Number(keepRecent))
+        : INJECTION_KEEP_RECENT;
+    const list = (Array.isArray(entries) ? entries : [])
+        .map((entry) => (typeof entry === 'string'
+            ? { label: '', text: entry }
+            : { label: String(entry?.label ?? ''), text: String(entry?.text ?? '') }))
+        .filter((entry) => entry.text !== '');
+    const originalLength = list.reduce((sum, entry) => sum + entry.text.length, 0)
+        + Math.max(0, list.length - 1);
+    if (list.length === 0) {
+        return { text: '', truncated: false, kept: 0, dropped: 0, originalLength: 0, budget: limit };
+    }
+    const join = (items) => items.map((entry) => entry.text).join('\n');
+    // ★ 没超预算：原文照发（一个字都不动），也不打 WARN。
+    if (originalLength <= limit) {
+        return {
+            text: join(list),
+            truncated: false,
+            kept: list.length,
+            dropped: 0,
+            originalLength,
+            budget: limit,
+        };
+    }
+    // ★ 超预算：只保留**最近**的 N 条（从尾往前取），单条再按剩余预算硬切。
+    const noticeFor = (keptCount) => `【${label}已截断】原始 ${originalLength} 字符，超过预算 ${limit} 字符；`
+        + `只保留最近 ${keep} 条（实际保留 ${keptCount} 条），其余内容已省略。`;
+    const bodyBudget = Math.max(0, limit - noticeFor(keep).length - 1);
+    const kept = [];
+    let used = 0;
+    for (let i = list.length - 1; i >= 0 && kept.length < keep; i -= 1) {
+        const entry = list[i];
+        const sep = kept.length > 0 ? 1 : 0;
+        const room = bodyBudget - used - sep;
+        if (room <= 0) break;
+        const text = entry.text.length > room
+            ? `${entry.text.slice(0, Math.max(0, room - 1))}…`
+            : entry.text;
+        kept.unshift({ ...entry, text });
+        used += sep + text.length;
+    }
+    const dropped = list.length - kept.length;
+    let text = `${noticeFor(kept.length)}\n${join(kept)}`;
+    if (text.length > limit) text = text.slice(0, limit);
+    logger?.warn?.(`${prefix} ${label}超预算，已截断：原始 ${originalLength} 字符 > 预算 ${limit} 字符；`
+        + `只保留最近 ${kept.length} 条（共 ${list.length} 条，丢掉 ${dropped} 条）`);
+    return {
+        text,
+        truncated: true,
+        kept: kept.length,
+        dropped,
+        originalLength,
+        budget: limit,
+    };
+}
+
 export const name = 'dsh-goal-contract';
 
 /**
@@ -1811,6 +1905,14 @@ export function sessionWorkspaceOf(exec = {}, {
  *   ③ ≤ 3 行：长了没人读；
  *   ④ 明确「不建也不拦你，照常干活」—— 让它敢跳过，而不是怕被卡住。
  *
+ * ★ 第三行末尾多了一句**汇报格式**规矩（2026-11-14 加）：目标建起来之后，模型汇报进度的
+ *   **形状**由这一句定下来 —— 表格、每行一条里程碑、✅完成 / ⬜未完成。
+ *   ★ 为什么写进引导（而不是只靠 pre-step 那一轮一句提醒）：引导是「建目标的那一刻」
+ *     说的话，那正是模型第一次决定「进度怎么报」的时候 —— 少说一句，形状就不一定一样。
+ *   ★ 为什么不另起一行：口径 ③ 是「≤ 3 行」（长了没人读，这一条是用户拍板过的）——
+ *     宁可把两句并进同一行，也不动那条已经定死的口径。
+ *   ★ 口径同 ②：只讲做法，**不许**威胁句式。
+ *
  * ★ 与 t33 的「你还没有目标」提醒是**两件事**，不重复：
  *   t33 = 已经动手了还是没目标（事后提醒，六行，带工具调用示例）；
  *   本条 = 第一句话就把好处说清楚（事前引导，三行，不给示例）。
@@ -1826,7 +1928,7 @@ export function firstGoalGuideText(contract) {
     return [
         '【建目标有好处】',
         '这个会话现在没有目标：建一个对你有好处 —— 你要动的东西一旦超出范围，系统会先问你、不会直接拒你；用户也能在面板上看见你做到哪一步。',
-        '想建就用 goal_declare 说清「这次要交付什么」和「做完怎么算好了」，一句话的事；不建也不拦你，照常干活。',
+        '想建就用 goal_declare 说清「这次要交付什么」和「做完怎么算好了」，一句话的事；不建也不拦你，照常干活。汇报进度用表格列出目标与各里程碑（✅完成 / ⬜未完成），一眼看到进度。',
     ].join('\n');
 }
 
@@ -1892,6 +1994,22 @@ export function apply(ctx, config = {}) {
     //   语义与 noGoalWork 同款（进程内会话态，不落盘）：同一会话只说一次，
     //   说第二遍就是噪音 —— 模型对重复的流程提示会形成免疫力，效果反而更差。
     const firstGuideSessions = new Map();
+    // ★★ 汇报格式提醒：**已经提醒过**的回合（sessionId → 那一轮的标识）。
+    //   语义与 firstGuideSessions 同款（进程内会话态，不落盘），但去重键不是「会话」：
+    //   pre-step **每个模型步**都跑一次，同一轮会跑好几次 —— 用「用户这一轮说了什么」的
+    //   稳定标识（userTurnMark）当键：同一轮内不变，用户再发一句话才会变
+    //   → 于是「一轮只说一句」，用户换话再问时又能再说一次。
+    const reportFormatMarks = new Map();
+    /**
+     * 汇报格式提醒的**一句话**（有契约 + 人类回合时注入）。
+     *
+     * ★ 为什么要有：进度该长什么样，**写进提示**才稳 —— 靠模型自觉，
+     *   真机上每次汇报的形状都不一样（用户看到的是一段流水账，看不出做到哪一步）。
+     * ★ 口径：**只讲做法，不讲后果**（同首句引导的口径 ②）：
+     *   不写「必须」「否则拒绝」这类威胁句式 —— 那只会让模型敷衍地摆个空表格应付。
+     * @returns {string} 一行短提示（≤ 45 字）。
+     */
+    const reportFormatTip = () => '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成），让用户一眼看到进度。';
     // ★★ R3：**已经处理过**的那些话（会话 → 它们的 key 集合）。
     //   为什么要有：轮末触发会对**同一句**再 arm 一次 → 下一轮结算时留下一条
     //   「模型没有处理这句话」的兜底记录 —— 而模型**明明处理过了**。
@@ -4687,6 +4805,45 @@ const rememberAction = (sessionId, execution) => {
                         };
                         logger.info?.(`[${name}] 首句引导：这个会话还没有目标，已提示一次`);
                     }
+                    // ── ★★ 汇报格式提醒：有契约 + 人类回合 → 一行短提示 ─────────────
+                    //
+                    // ★ 触发条件（两个都要满足，缺一不注入）：
+                    //   ① 这个会话**有契约**（读账本；「空契约」用 contractIsEmpty 判）——
+                    //     没有契约时**不注入**：那一轮走的是首句引导，引导里已经带这条规矩。
+                    //   ② 这一轮是**人类回合**（判据**复用** isHumanTurnMessages，
+                    //     **不另造一套**）—— 自动续轮不注入（模型自己续跑时不用被提醒）。
+                    //
+                    // ★ 同一轮只注入一次：去重键用 routeMark（= userTurnMark，同一回合内不变，
+                    //   用户再发话才变）—— pre-step 每个模型步都跑一次，不去重就是刷屏。
+                    //
+                    // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
+                    //   一条 source.kind='system' 的消息），**不另造一套机制**。
+                    let reportFormatText = '';
+                    let reportFormatMark = '';
+                    try {
+                        if (humanTurn === true && routeMark !== '') {
+                            const contract = await ledger.read(sessionId);
+                            // ★ 有契约才提醒：没契约时首句引导已经覆盖了。
+                            if (!contractIsEmpty(contract) && reportFormatMarks.get(sessionId) !== routeMark) {
+                                reportFormatText = reportFormatTip();
+                                reportFormatMark = routeMark;
+                            }
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 汇报格式提醒判定失败（按不注入处理）：${error?.message ?? error}`);
+                    }
+                    if (reportFormatText !== '') {
+                        // ★ 记「已提醒」**在注入的这一刻**（同首句引导的口径）。
+                        reportFormatMarks.set(sessionId, reportFormatMark);
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(reportFormatText),
+                            ],
+                        };
+                        logger.info?.(`[${name}] 汇报格式：这个会话有目标，已提示用表格汇报进度`);
+                    }
                     // ★★ t24：兜底结算挪到了这里（本轮判定**之后**）。
                     //   ★ 结算条件不变（有效期到了 / 用户又发新话 / 真的进了新一轮），
                     //     同一轮里**绝不结算** —— 那正是模型要三选一的时候
@@ -4931,14 +5088,24 @@ const rememberAction = (sessionId, execution) => {
                     `turnBucket:${turnBucketIndex}`,
                     ].join('|');
                     if (briefedSessions.get(sessionId) === fingerprint) return decision;
-                    const text = [
-                        stuckTip,
+                                        // ★★ 注入体量的硬预算（task-2）：注入文本直接进 decision.messages，
+                    //   撑爆会把整轮请求顶掉（真机：maximum context length is 1048576 tokens）。
+                    //   所以这里过一道硬闸：超预算只保留最近 N 条 + 文本写明被截断 + WARN 留痕。
+                    const budgeted = fitInjectionBudget([
+                        { label: '卡住提醒', text: stuckTip },
                         // ★★ t33：「你还没有目标」的提醒（提醒，不是闸）。
-                        noGoalTip,
-                        promiseTip,
-                        toolBrief === '' ? '' : `【上一轮工具失败简报】${toolBrief}`,
-                        debtText,
-                    ].filter((part) => part !== '').join('\n');
+                        { label: '目标提醒', text: noGoalTip },
+                        { label: '待确认承诺', text: promiseTip },
+                        { label: '工具失败简报', text: toolBrief === '' ? '' : `【上一轮工具失败简报】${toolBrief}` },
+                        { label: '欠账清单', text: debtText },
+                    ], {
+                        budget: INJECTION_BUDGET_CHARS,
+                        keepRecent: INJECTION_KEEP_RECENT,
+                        logger,
+                        label: '开工前注入',
+                        prefix: `[${name}]`,
+                    });
+                    const text = budgeted.text;
                     if (text === '') return decision;
                     // ★ 2026-11-07 改：**欠账数没变就不写**。
                     //   原来每轮都追一条 brief，真机实测 279 轮 = 279 条、3.5 MB 账本里占 55%。

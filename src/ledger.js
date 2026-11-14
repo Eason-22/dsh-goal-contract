@@ -1335,12 +1335,26 @@ export async function acquireCrossProcessLock(
  */
 export function fileLedgerPort({ file, logger = console } = {}) {
     const target = file ?? path.join(defaultStateDir(), 'ledger.json');
+    // ---- ledger read cache: keyed by mtime + size + inode ----
+    // Every tool call used to readFile()+JSON.parse() the whole ledger, even when
+    // nothing had changed since the previous call. A cache hit costs one stat().
+    // Only a SUCCESSFUL read is cached; a failed read drops the cache.
+    let cache = null;
+    const cacheKeyOf = (st) => st.mtimeMs + ":" + st.size + ":" + (st.ino ?? 0);
+    const invalidateCache = () => { cache = null; };
     const readAll = async () => {
         try {
+            // cache first: a hit costs one stat() and no JSON.parse.
+            const st = await fsp.stat(target);
+            const key = cacheKeyOf(st);
+            if (cache && cache.key === key) return cache.data;
             const text = await fsp.readFile(target, 'utf8');
             const parsed = JSON.parse(text);
-            return parsed && typeof parsed === 'object' ? parsed : {};
+            const data = parsed && typeof parsed === "object" ? parsed : {};
+            cache = { key, data };
+            return data;
         } catch (error) {
+            invalidateCache();
             // 文件不存在 → 空账本（正常起步，不吵）。
             // 存在但读不出来 / 坏了 → warn 一次（数据可能没读进来，不能静默当空）。
             if (error?.code !== 'ENOENT') {
@@ -1362,10 +1376,17 @@ export function fileLedgerPort({ file, logger = console } = {}) {
      */
     const readAllSync = () => {
         try {
+            // same cache as readAll (the sync warm-up must not parse again).
+            const st = fs.statSync(target);
+            const key = cacheKeyOf(st);
+            if (cache && cache.key === key) return cache.data;
             const text = fs.readFileSync(target, 'utf8');
             const parsed = JSON.parse(text);
-            return parsed && typeof parsed === 'object' ? parsed : {};
+            const data = parsed && typeof parsed === "object" ? parsed : {};
+            cache = { key, data };
+            return data;
         } catch (error) {
+            invalidateCache();
             if (error?.code !== 'ENOENT') {
                 logger?.warn?.(
                     `[dsh-goal-contract] 账本文件读不出来（同步预热按空账本处理）: ${target} — ${error?.message ?? error}`,
@@ -1454,9 +1475,11 @@ export function fileLedgerPort({ file, logger = console } = {}) {
             return enqueue(() => withLock(async () => {
                 const all = await readAll();
                 const list = Array.isArray(all[goalId]) ? all[goalId] : [];
-                list.push(entry);
-                all[goalId] = list;
-                await writeAll(all);
+                // Do NOT mutate in place: all may be the cached object, and mutating
+                // it would corrupt the cache (reads would show unwritten entries).
+                const next = { ...all, [goalId]: [...list, entry] };
+                await writeAll(next);
+                invalidateCache();
             }));
         },
         /**
