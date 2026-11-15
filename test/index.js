@@ -156,6 +156,8 @@ import './goal-status.test.mjs';
 import './turn-end-tip.test.mjs';
 // ★ task-16：同步按钮右侧的「里程碑完成度」进度条（同步开了才显示；目标浮窗原样保留）。
 import './goal-sync-progress.test.mjs';
+// ★ task-31：三个工具 description 的「判据 + 正例/反例」文案钉住（goal_amend / goal_route / goal_accept）。
+import './tool-descriptions.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
