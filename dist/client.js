@@ -1,4 +1,4 @@
-/* source-sha256: d3955086e3d99da1 */
+/* source-sha256: 48258df536d31575 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3343,6 +3343,12 @@ window.__ModuleLoader__.load({
                         .catch(() => null)
                         .then((result) => {
                             if (cancelled || !result || !result.ok) return;
+                            // ★ 把这次**成功**取到的那份存进首屏缓存（按会话 id 存）。
+                            //   为什么后台轮询也要写：目标契约面板可能**从没打开过**，
+                            //   但横幅一直挂着、每 2.5 秒就取一次数 —— 写进缓存后，
+                            //   面板打开时 `useState(goalStateCache.get(sessionId) ?? null)` 直接拿到最新的一份 ⇒ 首屏就有内容。
+                            //   ★ 只在成功分支写：失败分支一个字都不动（失败时不清缓存 = 另一处语义改动，另开单）。
+                            goalStateCache.set(sessionId, result.data);
                             const rev = Number(result.data?.revision ?? 0);
                             if (Number.isFinite(rev) && rev > 0) {
                                 // ★ 只记账，不弹窗（浮窗统一由主面板渲染，见上面那段注释）。

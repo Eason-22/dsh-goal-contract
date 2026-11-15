@@ -160,6 +160,7 @@ import './goal-sync-progress.test.mjs';
 import './tool-descriptions.test.mjs';
 // ★ 里程碑 14：欠账挂靠「已完成验收」→ goal_debts 把这类条目挪进 coveredByMilestone。
 import './debt-milestone.test.mjs';
+import './goal-cache-background.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
