@@ -2703,8 +2703,14 @@ export function isNativeGoalTool(tool) {
 /**
  * 原生 `update_goal` 这一次调用**是不是真在改目标文本**（O2）。
  *
- * ★ 原生目标工具的形状：`{ goal_id, revision, objective, status }`。
- *   只改 `status`（完成 / 暂停）**不改目标** → 不该被当「改目标」拦；
+ * ★ 原生目标工具的形状（★ **以宿主真实实现为准**，不是照着旧注释抄的）：
+ *   `{ goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason? }`
+ *   其中 `action ∈ edit | pause | resume | complete | blocked`。
+ *   （宿主原文：`update_goal(goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason?)`，
+ *     `objective` / `max_goal_rounds` **只在 `edit` 时生效**，其它 action 一律忽略。）
+ *   ★★ **宿主没有 `status` 这个参数** —— 2026-11-15 复核查出本文件旧注释把它写错了，
+ *     害得闸去拦一个宿主压根不接受的键（真「宣布完成」路径反而放行）。已按宿主形状更正。
+ *   只改状态（`action` 是 pause / resume / blocked）**不改目标** → 不该被当「改目标」拦；
  *   带了 `objective` → **真的在改目标** → 必须走 goal_route（只追加）那套流程，
  *   否则模型就能绕过闸去改目标（这正是 O2 指的漏洞）。
  *
@@ -2843,6 +2849,74 @@ export const NATIVE_GOAL_DECLARE_DENY_TEXT = '原生目标工具只负责展示�
  */
 export function nativeGoalObjectiveDenyText(hasContract) {
     return hasContract ? NATIVE_GOAL_AMEND_DENY_TEXT : NATIVE_GOAL_DECLARE_DENY_TEXT;
+}
+
+/**
+ * 原生 `update_goal` 是不是在**宣布完成**（2026-11-15 task-37）。
+ *
+ * ★ 为什么必须由**人**来判「做完没做完」：模型说「做完了」时，它只是**自己觉得**做完了；
+ *   验收没过、还有尾巴、用户还想再加一件事 —— 模型都不知道。一旦它能自己按「完成」，
+ *   横幅消失 + 自动续跑停 → **没做完的活就没人推进了**。所以「宣布完成」这件事只归用户。
+ *
+ * ★ 与 `nativeGoalRewritesObjective` 的区别（**别把两条合成一条**）：
+ *   - `nativeGoalRewritesObjective` 判的是**改内容**（改目标文本本身）→ 拦，理由是「不许偷偷改目标」；
+ *   - 本函数判的是**改状态**（把状态改成 complete）→ 也拦，理由是「不许自己宣布收尾」；
+ *   - 只改 `pause` / `resume` / `blocked` → **不拦**（用户要能暂停；顺手把暂停也拦了就没人能暂停了）。
+ *
+ * ★★ **认两个键**（2026-11-15 task-37 复核打回后改的）：
+ *   - `action` —— **宿主真实的参数**：`update_goal(goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason?)`，
+ *     `action ∈ edit | pause | resume | complete | blocked`。模型真要「宣布完成」时发的是 `action:'complete'`，
+ *     **第一版只认 `status` ⇒ 拦的键宿主压根不接受，真路径反而放行**（已修）。
+ *   - `status` —— 历史键名（宿主并不认），**一并认**：万一宿主将来补上这个键，顺手就挡住了。
+ *   两个键各自 trim + 小写后等于 'complete' 才算「宣布完成」；任一命中即 true。
+ *
+ * @param {any} args 原生工具调用的参数对象。
+ * @returns {boolean} 只有 `action` 或 `status` 归一化（trim + 小写）后等于 'complete' 才返回 true。
+ */
+export function nativeGoalSetsComplete(args) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+    for (const key of ['action', 'status']) {
+        const value = args[key];
+        if (typeof value !== 'string') continue;
+        if (value.trim().toLowerCase() === 'complete') return true;
+    }
+    return false;
+}
+
+/**
+ * 拒绝「原生 `update_goal(status:'complete')`」的**拒绝文案**（2026-11-15 task-37）。
+ *
+ * ★ 跟 `nativeGoalObjectiveDenyText` 那两句**不是一回事**：那两句治「偷偷改目标」，
+ *   这句治「自己宣布完成」。所以文案也要分开写，不能复用。
+ *
+ * ★ 文案按 `docs/model-guidance-first.md` 第 2 节六条手法写：
+ *   ① 原则（谁说了算）→ ② 现在该做什么（三种情形，每种都给得出下一步）
+ *   → ③ 后果（标成完成之后会发生什么）→ ④ 不写威胁句式
+ *   （闸一拆规矩就没人读了，文案要**教**模型怎么做，不是吓它）。
+ */
+export const NATIVE_GOAL_COMPLETE_DENY_TEXT = '目标是否完成由用户判断，模型不能自己宣布收尾。'
+    + '还有活没干完：先用 goal_route(action="add") 把没做完的事加进目标，再继续做 —— '
+    + '你脑子里那些『还没做的几件事』要先落进目标或 goal_owe，不能只写在汇报正文里 —— 系统看不见正文。'
+    + '里程碑都做完了：在汇报里直接问用户「还有没有什么要补充的？还有没有什么问题？」，'
+    + '拿到「没有 / 通过 / 可以」这类肯定答复才算完成。'
+    + '已经拿到肯定答复：让用户在面板上点完成，或用 goal_complete 写清 reason，不要用原生 update_goal。'
+    + '标成完成后横幅会消失、自动续跑会停，没做完的事就没人推进了。';
+
+/**
+ * 同上，但这个会话**还没有目标契约** —— 先声明目标，才谈得上完成。
+ */
+export const NATIVE_GOAL_COMPLETE_NO_CONTRACT_TEXT = '这个会话还没有目标契约：先 goal_declare 声明这次要交付什么。';
+
+/**
+ * 这次拒绝该给哪段文案？
+ *
+ * @param {boolean} hasContract 这个会话有没有目标契约。
+ * @returns {string} 中文拒绝文案（**成句**，说清谁说了算 + 现在该做什么 + 后果）。
+ */
+export function nativeGoalCompleteDenyText(hasContract) {
+    return hasContract
+        ? NATIVE_GOAL_COMPLETE_DENY_TEXT
+        : NATIVE_GOAL_COMPLETE_NO_CONTRACT_TEXT + NATIVE_GOAL_COMPLETE_DENY_TEXT;
 }
 
 /**

@@ -175,6 +175,8 @@ contractDowngradeReasons,
     isNativeGoalTool,
     nativeGoalRewritesObjective,
     nativeGoalObjectiveDenyText,
+    nativeGoalSetsComplete,
+    nativeGoalCompleteDenyText,
     noGoalReminderText,
     ROUTE_PENDING_TTL_MS,
     // ★★ R4：闸与出口**共用**这一个会话 id 取法（两处各取各的 = 宿主形状一变就成了
@@ -2457,6 +2459,19 @@ export function apply(ctx, config = {}) {
                 logger.debug?.(`[${name}] 读目标契约失败（按「无契约」处理，仍拒绝改目标）: ${error?.message ?? error}`);
             }
             return { kind: 'deny', reason: nativeGoalObjectiveDenyText(hasContract) };
+        }
+        // ── ★★ task-37（常驻判定）：原生目标工具**宣布完成** —— 完成与否由用户判断 ──
+        //   ★ 与上面那条**分开写、不合并**：上面治「偷偷改目标（改内容）」，
+        //   这条治「自己宣布收尾（改状态）」——理由不同，出口不同。
+        //   ★ 只改 paused / active 照旧放行（用户要能暂停）。
+        if (isNativeGoalTool(tool) && nativeGoalSetsComplete(argsOfExecution(execution))) {
+            let hasContract = false;
+            try {
+                hasContract = Boolean(await ledger.read(sessionId));
+            } catch (error) {
+                logger.debug?.(`[${name}] 读目标契约失败（按「无契约」处理，仍拒绝宣布完成）: ${error?.message ?? error}`);
+            }
+            return { kind: 'deny', reason: nativeGoalCompleteDenyText(hasContract) };
         }
         const route = pendingRoutes.get(sessionId);
         if (!route) return null;

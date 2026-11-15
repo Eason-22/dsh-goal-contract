@@ -1441,20 +1441,22 @@ test('★★ O2：原生 update_goal 带 objective → 拦（不许绕过闸偷�
     }
 });
 
-test('★★ O2：原生 update_goal 只改状态 → 放行（不是改目标就别拦）', async () => {
+test('★★ O2：原生 update_goal 只改状态（≠宣布完成）→ 放行（不是改目标就别拦）', async () => {
     const ctx = await route2Boot();
     try {
         await route2Speak(ctx.handlers);
         const allowed = await route2Call(ctx.handlers, 'update_goal', {
             goal_id: 'g-1',
             revision: 2,
-            status: 'complete',
+            // ★ task-37：原来这里测的是 `status:'complete'` 放行，现在它必须被拒 —— 见 `test/native-complete-gate.test.mjs`。
+            //   「宣布完成」由新闸单独拦；这里测的是「只改状态 ≠ 改目标」。
+            status: 'paused',
         });
-        assert.equal(allowed, undefined, '★ 只改状态不该被拦');
+        assert.equal(allowed, undefined, '★ 只改状态（不是宣布完成）不该被拦');
         assert.equal(
             isRouteBlockingTool('update_goal', null, { status: 'complete' }),
             false,
-            '★ 判定函数层面：只改 status 要放行',
+            '★ 判定函数层面（路由闸的「拦路」判定，不是 task-37 的「宣布完成」判定）：只改 status 要放行',
         );
         assert.equal(isRouteBlockingTool('update_goal', null, {}), false);
         assert.equal(isRouteBlockingTool('update_goal', null, null), false);
@@ -1514,15 +1516,17 @@ test('★★ t1 常驻拦：没有任何契约的会话调 update_goal 带 objec
     }
 });
 
-test('★★ t1 常驻拦：只改 status（不带 objective）仍放行；goal_route 与只读工具不被误伤', async () => {
+test('★★ t1 常驻拦：只改 status（不带 objective，且不是宣布完成）仍放行；goal_route 与只读工具不被误伤', async () => {
     const ctx = await route2Boot();
     try {
         const allowed = await route2Call(ctx.handlers, 'update_goal', {
             goal_id: 'g-1',
             revision: 2,
-            status: 'complete',
+            // ★ task-37：原来这里测的是 `status:'complete'` 放行，现在它必须被拒 —— 见 `test/native-complete-gate.test.mjs`。
+            //   「宣布完成」由新闸单独拦；这里只测「只改状态 ≠ 改目标」。
+            status: 'paused',
         });
-        assert.equal(allowed, undefined, '★ 只改 status（不改目标）必须放行');
+        assert.equal(allowed, undefined, '★ 只改 status（不改目标、也不是宣布完成）必须放行');
         // ★ 其它工具零影响：出口与只读工具一个都不许被这次改动误伤。
         for (const name of ['goal_route', 'read', 'grep', 'goal_history']) {
             const ok = await route2Call(ctx.handlers, name, { file_path: join(ctx.dir, 'x.txt') });

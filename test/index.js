@@ -167,6 +167,8 @@ import './acceptance-trigger.test.mjs';
 import './goal-new-goal-prompt.test.mjs';
 // ★ task-36：goal_amend 里「改代码里的某个值」≠「改验收条」的边界（第二层判据）。
 import './amend-scope-boundary.test.mjs';
+// ★ task-37：原生 update_goal(status=complete) 被拒 —— 完成与否由用户判断，模型不许自己宣布收尾。
+import './native-complete-gate.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
