@@ -413,6 +413,11 @@ const ACCEPTANCE_SCHEMA = {
                             additionalProperties: false,
                         },
                     },
+                    trigger: {
+                        type: 'string',
+                        description: '这条验收是用户**哪句话**让你加的（用户原话摘录，可选）。'
+                            + '★ 用来回溯「这条验收是从哪句需求来的」；不写完全不影响任何行为。',
+                    },
                 },
                 required: ['title'],
                 additionalProperties: false,
@@ -424,7 +429,8 @@ const ACCEPTANCE_SCHEMA = {
         + '每个里程碑能单独标完成（goal_accept 带 milestone），收尾时没做完会被挡下来。'
         + '★ 里程碑要写成**可观察的行为**、且**能被一条命令直接证明**：'
         + '验收员只认「证据能证明这一条行为」，写成代码实现细节会被判「证据不够」，'
-        + '补证两次后那条里程碑就锁死了。',
+        + '补证两次后那条里程碑就锁死了。'
+        + '★ 每条验收还可以带一个**可选的 trigger**（用户原话摘录）：写上它，将来就能回溯「这条验收是用户哪句话让你加的」；不写完全不影响任何行为。',
 };
 
 /**
@@ -722,6 +728,7 @@ const GOAL_STATUS_OUTPUT = {
                         index: { type: 'integer' },
                         title: { type: 'string' },
                         done: { type: 'boolean' },
+                        trigger: { type: 'string' },
                         milestones: {
                             type: 'array',
                             items: {
@@ -735,7 +742,7 @@ const GOAL_STATUS_OUTPUT = {
                             },
                         },
                     },
-                    required: ['index', 'title', 'done', 'milestones'],
+                    required: ['index', 'title', 'done', 'milestones', 'trigger'],
                     additionalProperties: false,
                 },
             },
@@ -757,10 +764,13 @@ const GOAL_STATUS_OUTPUT = {
         ];
         for (const item of items) {
             const milestones = Array.isArray(item?.milestones) ? item.milestones : [];
+            const trigger = String(item?.trigger ?? '').trim();
             const head = `${item?.done === true ? '[x]' : '[ ]'} ${item?.index ?? ''}. ${String(item?.title ?? '')}`;
+            // ★ trigger 为空时**一个字都不加** —— 老输出必须逐字不变。
+            const headWithTrigger = trigger === '' ? head : `${head}（用户原话：${trigger}）`;
             lines.push(milestones.length === 0
-                ? head
-                : `${head}\n    ${milestones.map((one) => `${one?.done === true ? '[x]' : '[ ]'} ${String(one?.title ?? '')}`).join('\n    ')}`);
+                ? headWithTrigger
+                : `${headWithTrigger}\n    ${milestones.map((one) => `${one?.done === true ? '[x]' : '[ ]'} ${String(one?.title ?? '')}`).join('\n    ')}`);
         }
         return [{ type: 'text', text: lines.join('\n') }];
     },
@@ -3807,7 +3817,7 @@ downgradeApproved = null,
             const done = stateItem
                 ? stateItem?.checked === true || allMilestonesDone
                 : allMilestonesDone;
-            return { index: index + 1, title: String(item?.title ?? ''), done, milestones };
+            return { index: index + 1, title: String(item?.title ?? ''), done, milestones, trigger: String(item?.trigger ?? '') };
         });
         let totalCount = 0;
         let doneCount = 0;

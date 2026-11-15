@@ -161,6 +161,8 @@ import './tool-descriptions.test.mjs';
 // ★ 里程碑 14：欠账挂靠「已完成验收」→ goal_debts 把这类条目挪进 coveredByMilestone。
 import './debt-milestone.test.mjs';
 import './goal-cache-background.test.mjs';
+// ★ task-34：验收条目上的可选 trigger（用户原话摘录）——写侧收、读侧带回、goal_status 回显、渲染逐字不变。
+import './acceptance-trigger.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

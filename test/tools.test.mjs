@@ -2818,8 +2818,9 @@ test('★★★ t83：契约的 acceptance 收两种形状；同一份账本里�
   assert.equal(legacy.ok, true, `旧形状必须照旧能声明（实际：${legacy.message}）`);
   const legacyContract = await ledger.read('s83a');
   assert.deepEqual(legacyContract.acceptance, [
-    { title: '跑通测试', milestones: [] },
-    { title: '写文档', milestones: [] },
+    // ★ task-34：验收条目的内部形状多了第三个字段 trigger（用户原话摘录），没写就是空串。
+    { title: '跑通测试', milestones: [], trigger: '' },
+    { title: '写文档', milestones: [], trigger: '' },
   ], '★ 旧形状读出来是「没有里程碑的验收条目」');
 
   // ② 新形状：验收条目 + 子里程碑。
@@ -2851,7 +2852,7 @@ test('★★★ t83：契约的 acceptance 收两种形状；同一份账本里�
   assert.deepEqual(oldEntries[0].to.acceptance, ['老条目'], '★★ 磁盘上的旧条目一个字都不许改（不迁移）');
   assert.deepEqual(
     (await ledger.read('s83b')).acceptance,
-    [{ title: '老条目', milestones: [] }],
+    [{ title: '老条目', milestones: [], trigger: '' }],
     '★★ 旧账本（string[]）也读得出来 —— 摊平成两层形状',
   );
   // 同一份账本里两种形状都有：s83b 是旧的字符串形状，s83a 是新的两层形状。

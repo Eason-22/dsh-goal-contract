@@ -670,7 +670,8 @@ test('★★ 拿到人类许可后，同一个降级照常执行（并真的写�
   );
   const current = await ledger.read(EXEC.agent.session.id);
   // ★ t83：验收读出来是**两层形状**（验收条目 + 里程碑）；旧式字符串被摊平成「没有里程碑的条目」。
-  assert.deepEqual(current.acceptance, [{ title: '里程碑一：跑通测试', milestones: [] }]);
+  // ★ task-34：验收条目的内部形状多了第三个字段 trigger（用户原话摘录），没写就是空串。
+  assert.deepEqual(current.acceptance, [{ title: '里程碑一：跑通测试', milestones: [], trigger: '' }]);
 });
 
 // ── ④ 反证：不减少验收条的普通 amend 不需要许可 ─────────────────────────────

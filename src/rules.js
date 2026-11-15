@@ -1524,6 +1524,7 @@ export function ackGateReminderFor(tool) {
  * @typedef {object} AcceptanceItem
  * @property {string} title 验收条目标题。
  * @property {AcceptanceMilestone[]} milestones 该条下的里程碑（旧式条目为空数组）。
+ * @property {string} trigger 这条验收是用户**哪句话**让你加的（用户原话摘录；可选项，没有就是空串）。
  */
 
 /**
@@ -1551,6 +1552,31 @@ export function normalizeMilestone(input, fallbackId = '') {
 }
 
 /**
+ * 验收条目上可选字段 `trigger`（用户原话摘录）的长度上限（**按码点算**）。
+ *
+ * ★ 为什么必须按**码点**、不能用 `String.slice(0, 200)`：`slice` 按 UTF-16 **码元**切，
+ *   一个 emoji（代理对 = 2 个码元）会被劈成半个 —— 半个代理对落进 JSON 就是乱码。
+ *   `Array.from(s)` 按**码点**拆，`.slice(0, MAX)` 才是「一个字一个字」地切。
+ */
+export const ACCEPTANCE_TRIGGER_MAX = 200;
+
+/**
+ * 把 `trigger` 输入规整成规范形状（**永不抛错**：脏数据一律退化成空串）。
+ *
+ * ★ 这是写侧 / 读侧**共用的唯一口径**：两边算出来的 trigger 必须一模一样，
+ *   否则「写进去的原话」和「读回来的原话」会对不上（追溯就废了）。
+ *
+ * @param {any} value 原始 trigger（用户原话摘录；可缺省）。
+ * @returns {string} 规整后的文本（非字符串 / 缺失 → `''`；超长按**码点**截断）。
+ */
+export function normalizeAcceptanceTrigger(value) {
+    if (typeof value !== 'string') return '';
+    const text = value.trim();
+    const points = Array.from(text);
+    return points.length <= ACCEPTANCE_TRIGGER_MAX ? text : points.slice(0, ACCEPTANCE_TRIGGER_MAX).join('');
+}
+
+/**
  * 把一条验收条目规整成规范形状。
  *
  * ★ 旧形状（字符串）→ `{title: 原文, milestones: []}`：**一字不改**地保留原文
@@ -1562,7 +1588,7 @@ export function normalizeMilestone(input, fallbackId = '') {
  */
 export function normalizeAcceptanceItem(input, itemIndex = 0) {
     if (typeof input === 'string') {
-        return { title: input, milestones: [] };
+        return { title: input, milestones: [], trigger: '' };
     }
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         throw new Error('验收条目只能是字符串，或 {title, milestones} 对象');
@@ -1590,7 +1616,9 @@ export function normalizeAcceptanceItem(input, itemIndex = 0) {
         used.add(id);
         return { ...milestone, id };
     });
-    return { title, milestones };
+    // ★ trigger 是**可选项**：缺失 / 不是字符串 → 空串（老账本读回来也照样有这一项）。
+    const trigger = normalizeAcceptanceTrigger(input.trigger);
+    return { title, milestones, trigger };
 }
 
 /**
@@ -1618,9 +1646,9 @@ export function normalizeAcceptanceItems(input) {
 export function acceptanceItems(acceptance) {
     if (!Array.isArray(acceptance)) return [];
     return acceptance.map((raw) => {
-        if (typeof raw === 'string') return { title: raw, milestones: [] };
+        if (typeof raw === 'string') return { title: raw, milestones: [], trigger: '' };
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-            return { title: String(raw ?? ''), milestones: [] };
+            return { title: String(raw ?? ''), milestones: [], trigger: '' };
         }
         const title = typeof raw.title === 'string' ? raw.title : '';
         const list = Array.isArray(raw.milestones) ? raw.milestones : [];
@@ -1636,7 +1664,9 @@ export function acceptanceItems(acceptance) {
                 doneAt: Number.isFinite(Number(one?.doneAt)) ? Number(one.doneAt) : 0,
             };
         });
-        return { title, milestones };
+        // ★ 读侧也要带出 trigger（用**同一个**口径算），否则 goal_status 从契约读回来就把它丢了。
+        const trigger = normalizeAcceptanceTrigger(raw.trigger);
+        return { title, milestones, trigger };
     });
 }
 

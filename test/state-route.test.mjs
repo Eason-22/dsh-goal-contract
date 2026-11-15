@@ -248,7 +248,8 @@ test('路由：宿主认识的会话 → 200 + 它自己的契约与台账', asy
     ...CONTRACT,
     // ★ t83：验收读出来是**两层形状**（验收条目 + 里程碑）——
     //   旧账本里的 string[] 也摊平成这样（只读兼容，不迁移磁盘上的原文）。
-    acceptance: [{ title: CONTRACT.acceptance[0], milestones: [] }],
+    // ★ task-34：验收条目的内部形状还有第三个字段 trigger（用户原话摘录），没写就是空串。
+    acceptance: [{ title: CONTRACT.acceptance[0], milestones: [], trigger: '' }],
   });
   assert.equal(payload.entries.length, 1);
   assert.equal(payload.entries[0].reason, '首次声明目标契约');
