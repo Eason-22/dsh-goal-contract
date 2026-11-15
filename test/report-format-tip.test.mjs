@@ -65,11 +65,12 @@ const prePayload = (sessionId, turn = 1) => ({
  *   首句引导里也有一句汇报格式的规矩（措辞不同），断言必须只认 pre-step 这一条，
  *   否则「没有契约时首句引导覆盖」那条用例会误判。
  * ★ 2026-11-15：文案扩成**两件事**（表格 / 做完用 goal_accept 勾里程碑），
+ *   后来又扩成**三件事**（加上「用户提新要求时先判并入现有目标还是排队」），
  *   所以这条字面量跟着变 —— 钉住的仍然是「注入的到底是哪一条」。
  *   ★ 「目标压到 100 字」**不在**这一条里：那条只在建目标时讲一次（firstGoalGuideText），
  *   已经建好、只是超过 100 字时，才由 objectiveOverLimitText 在后面补一句（用户 2026-11-15 定稿口径）。
  */
-const TIP = '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成）；做完一条里程碑就用 goal_accept 勾上，别只在正文里写「完成了」，用户在面板上才看得见进度。';
+const TIP = '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成）；做完一条里程碑就用 goal_accept 勾上，用户在面板上才看得见进度；用户提新要求时，先判并入现有目标（goal_amend 加里程碑）还是排队（goal_route），别开工把要求丢了。';
 
 /** 把 pre-step 注入的消息文本拼起来（每条注入消息一行）。 */
 function injectedText(decision) {
@@ -210,11 +211,11 @@ test('★★ 非人类回合（宿主注入的自动续轮）→ 不注入「汇
     }
 });
 
-// ── ⑤ 这一行提示现在讲两件事：表格 / 做完用 goal_accept 勾里程碑 ─────────────────
+// ── ⑤ 这一行提示现在讲三件事：表格 / 做完用 goal_accept 勾里程碑 / 新要求先判并入还是排队 ──
 // ★ 「目标压到 100 字」**不在**这一条里：那条只在建目标时讲一次（firstGoalGuideText），
 //   已经建好、只是超过 100 字时，才由 objectiveOverLimitText 在后面补一句（用户 2026-11-15 定稿口径）。
 
-test('★★ pre-step 提示：讲清两件事（表格 / goal_accept），不再每轮念「压目标」，单行、≤ 90 字、不用威胁句式', async () => {
+test('★★ pre-step 提示：讲清三件事（表格 / goal_accept / 新要求先判并入还是排队），不再每轮念「压目标」，单行、≤ 130 字、不用威胁句式', async () => {
     const sessionId = 's-report-format-two-things';
     const ctx = await boot({ sessionId, withContract: true });
     try {
@@ -235,16 +236,23 @@ test('★★ pre-step 提示：讲清两件事（表格 / goal_accept），不�
         console.log('── reportFormatTip() 正文 ──');
         console.log(tip);
         console.log(`── 码点数 ${Array.from(tip).length} ──`);
-        // ① 两件事都在
+        // ① 三件事都在
         assert.match(tip, /表格/, '★ 要说清「用表格汇报」');
         assert.match(tip, /goal_accept/, '★ 要说清「做完一条里程碑就用 goal_accept 勾上」');
+        assert.match(tip, /goal_amend/, '★ 第三件事：并入现有目标 → goal_amend');
+        assert.match(tip, /goal_route/, '★ 第三件事：排队（先别直接开工）→ goal_route');
+        assert.match(tip, /并入|排队|进队列/, '★ 第三件事：要给出判据（并入 / 排队）');
+        // ★ 措辞护栏：正文里不许出现「队列」二字 —— 另一处用例（test/turn-end-tip.test.mjs:33）
+        //   用 /队列|新想法/ 按**正文形状**挑「回合末提醒」，这句每回合都念的提示一旦带
+        //   「队列」就会被误数（详见 src/index.js 里 reportFormatTip 的 JSDoc）。
+        assert.doesNotMatch(tip, /队列/, '★ 这句每回合提示不许出现「队列」二字（会干扰回合末提醒用例的计数）');
         // ② 「目标压到 100 字」不在每轮提示里 —— 每轮念就成了噪音
         assert.doesNotMatch(tip, /100 字/, '★ 每轮提示不再念「目标压到 100 字」');
-        // ③ 还是单行、还在 90 字以内
+        // ③ 还是单行、还在 130 字以内
         assert.ok(!tip.includes('\n'), '★ 提示必须仍是单行（不许出现换行符）');
         assert.ok(
-            Array.from(tip).length <= 90,
-            `★ 提示不超过 90 字（实际 ${Array.from(tip).length} 字）`,
+            Array.from(tip).length <= 130,
+            `★ 提示不超过 130 字（实际 ${Array.from(tip).length} 字）`,
         );
         // ④ 不许威胁句式
         assert.doesNotMatch(tip, /必须|否则拒绝|不建就|会被拦/, '★ 不许用威胁句式');
@@ -278,4 +286,45 @@ test('★★ 首句引导：仍是 ≤ 3 行且第 3 行带「100 字以内」�
     assert.equal(lines.length, 3, `★ 引导仍是 3 行（实际 ${lines.length} 行）`);
     assert.match(lines[2], /目标一句话说清，100 字以内。/, '★ 第 3 行末尾逐字说清「目标一句话说清，100 字以内。」');
     assert.equal(firstGoalGuideText({ objective: '把汇报格式写进插件' }), '', '★ 已有契约 → 返回空串');
+});
+
+// ── ⑧ 第三条规矩只挂在「每回合都出现」的那一句上，不许塞进一次性的首句引导 ──────────
+// ★ 2026-11-15 bug：用户针对**现有目标**提了 4 条修补要求，模型一条里程碑都没加，
+//   直接开工改代码，把要求丢了 —— 因为插件对模型说的四句引导里没有任何一句讲
+//   「用户提新要求时先判并入现有目标还是排队」。
+//   修法：把它挂到 reportFormatTip（**有契约时每个用户回合都会出现**的那一条）上，
+//   而不是 firstGoalGuideText（只在没有契约时注入一次）—— 挂在一次性的引导上，
+//   模型早就忘了，这条规矩等于没挂。
+
+test('★★ 第三条规矩在每回合提示里；首句引导（一次性）里没有它，且有契约时仍返回空串', async () => {
+    const sessionId = 's-report-format-third-rule';
+    const ctx = await boot({ sessionId, withContract: true });
+    try {
+        const decision = await ctx.pre(
+            prePayload(sessionId, 1),
+            async () => ({ messages: [humanMessage('用户提了新要求', { id: 'm-1' })] }),
+        );
+        const tip = (decision?.messages ?? [])
+            .filter((one) => one?.source?.kind === 'system')
+            .map((one) => (Array.isArray(one?.content) ? one.content : [])
+                .map((part) => String(part?.text ?? '')).join('\n'))
+            .filter((text) => text.includes('汇报进度'))
+            .join('\n');
+        assert.ok(tip.length > 0, '★ 有契约时应注入「汇报进度」提示');
+        // ① 第三件事真在正文里：两个工具名 + 判据词
+        assert.match(tip, /goal_amend/, '★ 正文要出现 goal_amend（并入现有目标 → 加里程碑）');
+        assert.match(tip, /goal_route/, '★ 正文要出现 goal_route（排队）');
+        assert.match(tip, /并入|排队|进队列/, '★ 正文要给出判据词（并入 / 排队）');
+        // ② 反向断言：新规矩**没有**被塞进一次性的首句引导
+        assert.equal(
+            firstGoalGuideText({ objective: '把汇报格式写进插件' }),
+            '',
+            '★ 已有契约 → 首句引导仍返回空串（一个字都不注入）',
+        );
+        const once = firstGoalGuideText(null);
+        assert.doesNotMatch(once, /goal_amend/, '★ 首句引导（无契约时那一次）不许带新规矩');
+        assert.doesNotMatch(once, /goal_route/, '★ 首句引导（无契约时那一次）不许带新规矩');
+    } finally {
+        ctx.cleanup();
+    }
 });
