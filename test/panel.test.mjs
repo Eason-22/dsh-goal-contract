@@ -2026,7 +2026,7 @@ test('★ 界面级：验收条件勾上后 → 该行确实带删除线，进�
   }
 });
 
-test('★ 界面级（t84）：目标卡显示 objective / doing / done / next，并带「自动生成于 HH:MM」；新想法队列也在', () => {
+test('★ 界面级（t84）：目标卡已从面板去掉（objective / doing / done / next 与「自动生成于 HH:MM」都不再渲染）；新想法队列还在', () => {
   const states = [];
   let cursor = 0;
   const React = {
@@ -2076,12 +2076,13 @@ test('★ 界面级（t84）：目标卡显示 objective / doing / done / next�
     }],
   };
   const tree = render();
-  assert.equal(collect(tree, 'goal-card').length, 1, '★ 目标卡渲染出来了');
-  assert.equal(textOf(collect(tree, 'goal-card-objective')[0]).join(''), '把面板做完', '★ 目标卡显示 objective');
-  assert.match(textOf(collect(tree, 'goal-card-doing')[0]).join(''), /跑通测试/u, '★ 显示 doing');
-  assert.match(textOf(collect(tree, 'goal-card-done')[0]).join(''), /写文档/u, '★ 显示 done');
-  assert.match(textOf(collect(tree, 'goal-card-next')[0]).join(''), /跑通测试/u, '★ 显示 next');
-  assert.match(textOf(collect(tree, 'goal-card-at')[0]).join(''), /自动生成于 \d{2}:\d{2}/u, '★ 带「自动生成于 HH:MM」');
+  assert.equal(collect(tree, 'goal-card').length, 0, '★ 目标卡不再渲染了');
+  assert.equal(collect(tree, 'goal-card-objective').length, 0, '★ 不再显示 objective');
+  assert.equal(collect(tree, 'goal-card-doing').length, 0, '★ 不再显示 doing');
+  assert.equal(collect(tree, 'goal-card-done').length, 0, '★ 不再显示 done');
+  assert.equal(collect(tree, 'goal-card-next').length, 0, '★ 不再显示 next');
+  assert.equal(collect(tree, 'goal-card-at').length, 0, '★ 不再显示「自动生成于 HH:MM」');
+  assert.equal(collect(tree, 'goal-card-empty').length, 0, '★ 也没有「还没有自动目标卡」那个空态');
   assert.equal(collect(tree, 'idea-queue-item').length, 1, '★ 新想法队列渲染出来了');
   assert.match(textOf(collect(tree, 'idea-queue-item')[0]).join(''), /顺便把文档也补了/u);
   assert.match(textOf(collect(tree, 'idea-queue-item')[0]).join(''), /原话/u, '★ 队列区显示用户原话');

@@ -331,13 +331,13 @@ test('★★ 首屏缓存：第二次打开立刻有上次的目标（不用等�
         // ── 第二次打开：**全新实例**，而且**不等**那次请求回来（不 flush）。
         const tree = RENDER_PANEL[0](second);
         const objectives = FIND_BY_ROLE[0](tree, 'goal-card-objective');
-        assert.equal(objectives.length, 1, '★★ 首屏就有目标卡（不是空白页）');
+        assert.equal(objectives.length, 0, '★★ 目标卡已从面板去掉：首屏不再渲染目标卡');
         assert.equal(
-            NODE_TEXT[0](objectives[0]),
-            PAYLOAD_ONE.card.objective,
-            '★★ 首屏显示的是上次那个目标（不用等 2~3 秒）',
+            DEEP_TEXT[0](tree).includes(PAYLOAD_ONE.contract.objective),
+            true,
+            '★★ 首屏显示的是上次缓存里那份契约目标（不用等 2~3 秒）',
         );
-        assert.equal(FIND_BY_ROLE[0](tree, 'goal-card-empty').length, 0, '★ 首屏不是「还没有自动目标卡」那个空态');
+        assert.equal(FIND_BY_ROLE[0](tree, 'goal-card-empty').length, 0, '★ 也没有「还没有自动目标卡」那个空态');
         assert.equal(FIND_BY_ROLE[0](tree, 'failure-card').length, 0, '★ 首屏不是失败卡片');
         assert.equal(calls.count, 2, '★ 第二次打开照样发了请求（后台刷新照旧）');
     } finally {
@@ -370,11 +370,11 @@ test('★★ 后台照旧刷新：第二次打开照样请求，回来后新数�
         // ★ 同一个实例重渲染（cursor 归零、states 保留）⇒ 屏幕上就是新数据了。
         const tree = RENDER_PANEL[0](second);
         const objectives = FIND_BY_ROLE[0](tree, 'goal-card-objective');
-        assert.equal(objectives.length, 1, '★ 目标卡还在');
+        assert.equal(objectives.length, 0, '★ 目标卡已从面板去掉（面板里不再渲染目标卡）');
         assert.equal(
-            NODE_TEXT[0](objectives[0]),
-            PAYLOAD_TWO.card.objective,
-            '★★ 后台回来的新数据盖掉了首屏那份旧内容',
+            DEEP_TEXT[0](tree).includes(PAYLOAD_TWO.contract.objective),
+            true,
+            '★★ 后台回来的新数据盖掉了首屏那份旧内容（契约目标已经换成新的那份）',
         );
     } finally {
         for (const cleanup of first.cleanups) cleanup();
@@ -410,7 +410,7 @@ test('★★ 失败分支一个字没变：请求失败仍然是失败卡片（�
             DEEP_TEXT[0](failures[0]).includes('没读到目标状态'),
             '★ 失败卡片说的是「没读到目标状态」',
         );
-        assert.equal(FIND_BY_ROLE[0](tree, 'goal-card').length, 0, '★ 失败时不渲染目标卡（和从前一样）');
+        assert.equal(FIND_BY_ROLE[0](tree, 'goal-card').length, 0, '★ 失败时不渲染目标卡（目标卡已整个去掉）');
         // ★ 本单的口径：**只缓存成功的那份**；失败时**不动**缓存（清缓存是另一张单）。
         assert.equal(goalStateCache.has(sessionId), true, '★ 失败不动首屏缓存');
         assert.equal(

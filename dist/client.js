@@ -1,4 +1,4 @@
-/* source-sha256: db845f08b034c24b */
+/* source-sha256: d3955086e3d99da1 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -6990,8 +6990,7 @@ window.__ModuleLoader__.load({
                 const goalChangePending = state?.goalChangePending ?? null;
                 // ★★ t3（审批卡片）：越界「待你拍板」—— 面板据此显示那张卡（**只有两个选项**）。
                 const approvalCard = formatApprovalCard(state?.approvalPending);
-                // ★★ t84：自动目标卡 + 新想法队列（**只读展示**：本任务不加写接口）。
-                const goalCard = formatGoalCard(state?.card);
+                // ★★ t84：新想法队列（**只读展示**：本任务不加写接口）。
                 const ideaQueue = formatIdeaQueue(state?.queue);
                 // ★ 「已完成的目标」：按目标分组（默认折叠，展开才看细节）。
                 const completedGoalGroups = buildCompletedGoals(state?.entries ?? []);
@@ -7636,46 +7635,6 @@ window.__ModuleLoader__.load({
                                 ? h('div', { style: { marginTop: '4px' } }, `建议目标：${draft.suggestion}`)
                                 : null,
                             h('div', { style: { marginTop: '4px' } }, draft.hint)),
-                    // ── ★★ t84：自动目标卡（**只读**）──────────────────────────────────
-                    //   四栏齐全：objective / doing / done / next，外加「自动生成于 HH:MM」。
-                    //   ★ 模型生成失败时服务端**保留旧卡**，面板显示的仍然是上一张（不是空）。
-                    goalCard === null
-                        ? h('div', { 'data-role': 'goal-card-empty', style: noteStyle },
-                            '还没有自动目标卡（用户发话或一轮结束时自动生成）')
-                        : h('div', {
-                            'data-role': 'goal-card',
-                            style: {
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '4px',
-                                padding: '8px',
-                                borderRadius: '6px',
-                                border: '1px solid var(--dsw-alias-border-l2)',
-                            },
-                        },
-                            h('div', { 'data-role': 'goal-card-objective', style: fieldValueStyle },
-                                goalCard.objective === '' ? '（契约里还没有目标）' : goalCard.objective),
-                            h('div', { 'data-role': 'goal-card-doing', style: noteStyle },
-                                `在做：${goalCard.doing.length > 0 ? goalCard.doing.join('、') : '（没有在做的事）'}`),
-                            h('div', { 'data-role': 'goal-card-done', style: noteStyle },
-                                `已做：${goalCard.done.length > 0 ? goalCard.done.join('、') : '（还没做完什么）'}`),
-                            h('div', { 'data-role': 'goal-card-next', style: noteStyle },
-                                `下一步：${goalCard.next === '' ? '（没有）' : goalCard.next}`),
-                            goalCard.quote === '' && goalCard.hint === ''
-                                ? null
-                                : h('div', { 'data-role': 'goal-card-extract', style: noteStyle },
-                                    `${goalCard.quote === '' ? '' : `原话：${goalCard.quote}`}`
-                                    + `${goalCard.hint === '' ? '' : `｜意思：${goalCard.hint}`}`
-                                    + `${goalCard.near === '' ? '' : `｜靠近：${goalCard.near}`}`
-                                    + `${goalCard.conf > 0 ? `（把握 ${Math.round(goalCard.conf * 100)}%）` : ''}`),
-                            goalCard.notes.length > 0
-                                ? h('div', { 'data-role': 'goal-card-notes', style: noteStyle },
-                                    `挂在验收上的新想法：${goalCard.notes
-                                        .map((note) => `${note.title || note.near}：${note.text}`)
-                                        .join('；')}`)
-                                : null,
-                            h('div', { 'data-role': 'goal-card-at', style: noteStyle },
-                                `自动生成于 ${goalCard.atText}`)),
                     // ── ★★ t84：新想法队列（**只读**）────────────────────────────────────
                     h('div', {
                         'data-role': 'idea-queue',
