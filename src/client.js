@@ -68,6 +68,21 @@ export const STATE_ROUTE_PATH = 'api/dsh-goal-contract/state';
 //   否则这条只能靠 `src.includes(...)` 字符串守卫，而字符串守卫挡不住
 //   「把 Map 换成一个全局标量但函数名不变」这种回归。
 export const lastGoalRevision = new Map();
+
+/**
+ * 面板**首屏缓存**（按会话 id 存最近一次**成功**取到的目标状态）。
+ *
+ * ★ 为什么要有它（用户原话：「每次点进去它都是空的，然后可能要过 2~3 秒它才会弹出内容来」）：
+ *   GoalPanel 每次打开都是**全新的组件实例**，`useState(null)` ⇒ 首屏**必空白**，
+ *   要等后台那次取数回来才有内容。这里把上一次成功取到的那份先放着，
+ *   面板挂载时先从缓存里取 —— 第二次打开**首屏就有内容**，后台那次取数照旧跑（用来刷新）。
+ *
+ * ★ 边界（口径写死，别顺手扩大）：
+ *   - **只缓存成功的那份**（失败分支一个字都不改：失败时不清缓存，那是另一处语义改动，另开单）；
+ *   - 这里**只负责 get / set**，**不负责失效策略**（什么时候该丢弃由别的单子定）。
+ */
+export const goalStateCache = new Map();
+
 /** 浮窗自增序号（同一个修订号只弹一次，重渲染也不会重复弹）。 */
 let goalToastSeq = 0;
 /** 浮窗自动关闭的秒数（用户拍板「约 3 秒」）。 */
@@ -6633,7 +6648,12 @@ export function createGoalPanel(React) {
         } catch {
             sessionId = '';
         }
-        const [state, setState] = useState(null);
+        // ★ 首屏先从缓存里取（同一个会话上一次成功取到的那份）—— 第二次打开**首屏就有内容**，
+        //   不用等后台那次取数（用户原话：「每次点进去它都是空的，然后可能要过 2~3 秒它才会弹出内容来」）。
+        //   ★ **只改初值表达式，不新增钩子**：假 React 的第 1 个 useState 才拿得到预设状态，
+        //   后面新挂的 hook 一律接在它后面（插到中间会打乱前面 hook 的顺序 —— 踩过的坑）。
+        //   ★ 缓存里没有（第一次打开）就是 null —— 与从前一模一样。
+        const [state, setState] = useState(goalStateCache.get(sessionId) ?? null);
         // ★ 取数失败的诊断（对象：会话 id / 请求地址 / 状态码或错误文本）。
         //   没有失败时是 null —— **诊断只在失败时出现**，取到数据时界面与从前一字不差。
         const [failure, setFailure] = useState(null);
@@ -6741,6 +6761,10 @@ export function createGoalPanel(React) {
             const nextRev = Number(result.data?.revision ?? 0);
             const goalChanged = shouldAnnounceGoalChange(prevRev, nextRev);
             lastGoalRevision.set(sessionId, nextRev);
+            // ★ 把这次**成功**取到的那份存进首屏缓存（按会话 id 存）。
+            //   下次打开面板时 `useState(goalStateCache.get(sessionId) ?? null)` 直接拿到它 ⇒ 首屏就有内容。
+            //   ★ 只在成功分支写：失败分支一个字都不动（失败时不清缓存 = 另一处语义改动，另开单）。
+            goalStateCache.set(sessionId, result.data);
             // ★ 文案要带上「调成什么了」那句话（验收要求「目标已调整：<一句话>」）。
             //   取不到 objective（只改了验收条件 / 老账本没这个字段）就如实说「已更新」，
             //   **不许**编一句话出来。
