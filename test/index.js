@@ -165,6 +165,8 @@ import './goal-cache-background.test.mjs';
 import './acceptance-trigger.test.mjs';
 // ★ 里程碑 15：目标做完后引导开新目标（goal_status 的 newGoalPrompt）—— 只是引导，不是闸。
 import './goal-new-goal-prompt.test.mjs';
+// ★ task-36：goal_amend 里「改代码里的某个值」≠「改验收条」的边界（第二层判据）。
+import './amend-scope-boundary.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
