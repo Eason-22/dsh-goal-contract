@@ -171,6 +171,13 @@ export const DEBT_EVIDENCE_MAX = 400;
 export const DEBT_CHECK_MAX = 64;
 
 /**
+ * `milestone`（这条欠账并入了哪条验收/里程碑）的最大长度（截断用）。
+ *
+ * ★ 用户既可能写验收条序号（`"3"`），也可能写验收标题原文 —— 所以给到 120 字。
+ */
+export const DEBT_MILESTONE_MAX = 120;
+
+/**
  * 这个值是不是认识的欠账类型。
  *
  * @param {unknown} value
@@ -220,7 +227,7 @@ export function makeDebtId(seq, at) {
  *   （证据必填 —— 没有可核对的位置就不算一条欠账）。
  *
  * @param {any} input 原始输入。
- * @returns {{type: string, content: string, evidence: string, dueHint: string}}
+ * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string, milestone: string}}
  */
 export function normalizeDebtInput(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -242,13 +249,82 @@ export function normalizeDebtInput(input) {
     // ★ `check` = 「这条欠账是哪个自动检查项发现的」（模型自己记的欠账留空）。
     //   它是**去重键的一半**：不落盘的话，自动检查每轮都会把同一条再记一遍。
     const check = typeof input.check === 'string' ? input.check.trim() : '';
+    // ★ `milestone` = 「这条欠账并入了哪条验收/里程碑」（**可选**，默认空串）。
+    //   非字符串 / 空 → 一律当没挂（空串）：**脏数据不许把整条欠账卡住**
+    //   （挂不上只是少一层视图，丢掉这条账才是真事故）。
+    const milestone = typeof input.milestone === 'string' ? input.milestone.trim() : '';
     return {
         type,
         content: content.slice(0, DEBT_CONTENT_MAX),
         evidence: evidence.slice(0, DEBT_EVIDENCE_MAX),
         dueHint: dueHint.slice(0, 120),
         check: check.slice(0, DEBT_CHECK_MAX),
+        milestone: milestone.slice(0, DEBT_MILESTONE_MAX),
     };
+}
+
+/**
+ * 里程碑挂靠的**落盘载体前缀**（挂在 entry 级 `plain` 字段上）。
+ *
+ * ★★ 为什么需要这个载体（账本把直接写字段的路挡住了）：
+ *   账本对欠账载荷是**逐字段白名单**的 —— src/ledger.js:1025 `normalizeDebtPayload`
+ *   只放行 id / type / content / evidence / dueHint / status / source / check /
+ *   action / settleHow / waivedBy / waivedAt / waiveReason / waivePending /
+ *   items / count / anchor，**白名单外的值一律丢掉** → 直接写 `debt.milestone`
+ *   会在落盘时**当场消失**（freezeEntry 用归一化后的载荷整体覆盖原载荷）。
+ *   entry 级的额外字段表（LEDGER_KIND_EXTRA_FIELDS）里也**没有 'owe'** 这一档。
+ *   唯一对所有 kind 都原样保留、又不改变别人在用的语义的通道，是 entry 级 `plain`
+ *   （人话一句；freezeEntry:881「没有就不建字段」，面板默认显示它，非程序员看得懂）。
+ *   → 所以：写入端把里程碑写进 `plain`（`并入验收：<序号或标题>`），读回端解析它。
+ *   ★ 等账本白名单放行了 `milestone` 字段，这里就可以退化成「只读 debt.milestone」。
+ */
+export const DEBT_MILESTONE_CARRIER = '并入验收：';
+
+/**
+ * 把里程碑串写成**落盘载体**（给 entry 级 `plain` 用）。
+ *
+ * @param {string} milestone 里程碑串（用户原样写的内容）。
+ * @returns {string} 载体文本（空串 = 没挂里程碑 → 不写 plain，账本一个字都不多）。
+ */
+export function debtMilestoneCarrier(milestone) {
+    const wanted = typeof milestone === 'string' ? milestone.trim() : '';
+    if (wanted === '') return '';
+    return `${DEBT_MILESTONE_CARRIER}${wanted}`;
+}
+
+/**
+ * 从**落盘载体**里读回里程碑串（**纯函数**：只读，不改任何东西）。
+ *
+ * @param {string} plain entry 级 `plain` 文本。
+ * @returns {string} 里程碑串（空串 = 没挂 / 不是载体 → 当没挂，欠账留在主列表）。
+ */
+export function parseDebtMilestoneCarrier(plain) {
+    const text = typeof plain === 'string' ? plain.trim() : '';
+    if (!text.startsWith(DEBT_MILESTONE_CARRIER)) return '';
+    return text.slice(DEBT_MILESTONE_CARRIER.length).trim();
+}
+
+/**
+ * 这条欠账挂的里程碑，是不是已经「完成」了（**纯函数**：只读，不改任何东西）。
+ *
+ * ★ 匹配口径写死为「**字符串完全相等**」：既比验收条序号，也比验收条标题原文，
+ *   **不做子串匹配**。为什么不用子串：'3' 会命中第 13 / 23 条、或命中标题里带 '3'
+ *   的别的验收条 → 把**还没做完**的欠账误吞进 coveredByMilestone（吞错了用户就再也
+ *   看不到那条欠账）。口径原则：**宁可多显示，不可误吞** —— 匹配不上就一律留在主列表。
+ *
+ * @param {string} milestone 欠账上挂的里程碑串（用户原样写的内容）。
+ * @param {Array<{index?: number, title?: string, done?: boolean}>} targets 契约里的验收条及其完成状态。
+ * @returns {string} 命中的验收条标题（空串 = 没命中 = 这条欠账留在主列表）。
+ */
+export function matchCompletedMilestone(milestone, targets) {
+    const wanted = typeof milestone === 'string' ? milestone.trim() : '';
+    if (wanted === '') return '';
+    const list = Array.isArray(targets) ? targets : [];
+    const hit = list.find((one) => one && one.done === true
+        && (String(one.index ?? '') === wanted || String(one.title ?? '').trim() === wanted));
+    if (!hit) return '';
+    const title = String(hit.title ?? '').trim();
+    return title !== '' ? title : `第 ${hit.index} 条`;
 }
 
 /**
@@ -304,6 +380,14 @@ export function reduceDebts(entries) {
                 settleReason: '',
                 source: typeof debt.source === 'string' && debt.source !== '' ? debt.source : 'model',
                 check: typeof debt.check === 'string' ? debt.check : '',
+                // ★ 挂靠的里程碑（可选）：这条欠账并入了契约里的哪条验收/里程碑。
+                //   老账本里没有这个字段 → 空串（= 没挂，主清单照旧显示）。
+                                // ★ 挂靠的里程碑（可选）：优先读载荷里的 `debt.milestone`；载荷白名单没放行时
+                //   （src/ledger.js normalizeDebtPayload 会丢掉白名单外的值），
+                //   从 entry 级 `plain` 载体里读回来 —— 见 DEBT_MILESTONE_CARRIER 的说明。
+                milestone: typeof debt.milestone === 'string' && debt.milestone.trim() !== ''
+                    ? debt.milestone
+                    : parseDebtMilestoneCarrier(entry.plain),
                 // ★ 检索锚点（拿它能搜回当时的上下文；没有就是空锚点）。
                 anchor: normalizeAnchor(debt.anchor),
                 waivedBy: '',

@@ -74,6 +74,12 @@ import {
     openDebts,
     isTempDocPath,
 findDuplicateDebt,
+    // ★★ M14：把「挂在**已完成**验收里程碑上」的欠账从主清单里摘出去时用的匹配器。
+    //   ★ 放 debts.js 而不是 tools.js：debts.js 零依赖（不能 import ledger.js —— 会成环）。
+    matchCompletedMilestone,
+    // ★ M14：把里程碑挂靠写进账本的**载体**（entry 级 `plain`）——账本载荷白名单会丢掉
+    //   直接写在 debt.milestone 上的值（见 debts.js 的 DEBT_MILESTONE_CARRIER 注释）。
+    debtMilestoneCarrier,
 } from './debts.js';
 import {
     COORDINATION_TOOL_NAMES,
@@ -166,7 +172,7 @@ function defaultPathExists(target) {
  * ★ 为什么模型不能自己指定 `goalId`：目标永远跟会话走
  *   （`goalIdOf(exec)`）—— 它要是以为能传 goalId，就会以为能往别的会话的账本上写。
  */
-export const OWE_ALLOWED_KEYS = Object.freeze(['type', 'content', 'evidence', 'dueHint', 'check']);
+export const OWE_ALLOWED_KEYS = Object.freeze(['type', 'content', 'evidence', 'dueHint', 'check', 'milestone']);
 
 /** `goal_settle` 允许的**参数键**（白名单）。 */
 export const SETTLE_ALLOWED_KEYS = Object.freeze(['id', 'how', 'why']);
@@ -580,6 +586,62 @@ export function matchesDebtQueryStatus(debt, wanted) {
  * ★ 每条欠账带 `anchor`（检索线索：会话 / 关键词 / 时间窗 / 事件序号）——
  *   拿它去 `session_event_search` 就能把当时的原文搜回来。
  */
+/**
+ * 单条欠账在输出里的字段形状（**严格 schema**：返回值里有的字段，这里一个不落）。
+ *
+ * ★ M14：主清单（`debts`）与「已并入已完成里程碑」（`coveredByMilestone`）**共用同一份形状** ——
+ *   两个列表里装的**都是欠账**，区别只在于「这条还该不该继续挡路」。
+ *   ★ 所以这里抽成一份常量：新增字段时只改一处，两个列表不会走样。
+ */
+const DEBT_ITEM_PROPERTIES = {
+    id: { type: 'string' },
+    kind: { type: 'string', enum: [...DEBT_KINDS] },
+    content: { type: 'string' },
+    evidence: { type: 'string' },
+    createdAt: { type: 'integer' },
+    status: { type: 'string', enum: [...DEBT_STATES] },
+    source: { type: 'string' },
+    sessionId: { type: 'string' },
+    anchor: {
+        type: 'object',
+        properties: {
+            sessionId: { type: 'string' },
+            timeFrom: { type: 'integer' },
+            timeTo: { type: 'integer' },
+            eventTypes: { type: 'array', items: { type: 'string' } },
+            toolName: { type: 'string' },
+            targetHints: { type: 'array', items: { type: 'string' } },
+            errorClass: { type: 'string' },
+            textHints: { type: 'array', items: { type: 'string' } },
+            seq: { type: 'integer' },
+        },
+        required: [
+            'sessionId', 'timeFrom', 'timeTo', 'eventTypes',
+            'toolName', 'targetHints', 'errorClass', 'textHints', 'seq',
+        ],
+        additionalProperties: false,
+    },
+    // ★★ t38（P0 真机事故）：下面四个字段**产出侧一直在塞**，schema 里却一个都没声明 ——
+    //   本仓输出是严格 schema（additionalProperties: false），于是 `goal_debts`
+    //   每次调用都被宿主判为「invalid output」而**完全报废**（真机报错原文：
+    //   "value.debts[0].check" is not a declared property）。
+    //   ★ 类型照产出侧的真实类型写（check 是字符串，其余三个是布尔），不凭猜。
+    check: { type: 'string' },
+    //   ★ `gone` 只有 temp-file 类欠账才会被塞上（见产出侧那段实时核对），
+    //   所以它**不能进 required** —— 声明成可选布尔才是真实形状。
+    settleable: { type: 'boolean' },
+    isTempDoc: { type: 'boolean' },
+    gone: { type: 'boolean' },
+    // ★ M14：这条欠账挂靠的验收里程碑（可选；没挂就是空串）+ 它是不是已被「已完成的里程碑」覆盖。
+    //   ★ 不进 required：老账本里没有这个字段时它就是空串，产出侧永远会填。
+    milestone: { type: 'string' },
+    covered: { type: 'boolean' },
+    //   ★ `coveredBy` 只在 coveredByMilestone 那份列表里出现（写清它并进了哪条验收）。
+    coveredBy: { type: 'string' },
+};
+
+const DEBT_ITEM_REQUIRED = ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor', 'check', 'settleable', 'isTempDoc'];
+
 const DEBTS_QUERY_OUTPUT = {
     schema: {
         type: 'object',
@@ -599,47 +661,21 @@ const DEBTS_QUERY_OUTPUT = {
                 type: 'array',
                 items: {
                     type: 'object',
-                    properties: {
-                        id: { type: 'string' },
-                        kind: { type: 'string', enum: [...DEBT_KINDS] },
-                        content: { type: 'string' },
-                        evidence: { type: 'string' },
-                        createdAt: { type: 'integer' },
-                        status: { type: 'string', enum: [...DEBT_STATES] },
-                        source: { type: 'string' },
-                        sessionId: { type: 'string' },
-                        anchor: {
-                            type: 'object',
-                            properties: {
-                                sessionId: { type: 'string' },
-                                timeFrom: { type: 'integer' },
-                                timeTo: { type: 'integer' },
-                                eventTypes: { type: 'array', items: { type: 'string' } },
-                                toolName: { type: 'string' },
-                                targetHints: { type: 'array', items: { type: 'string' } },
-                                errorClass: { type: 'string' },
-                                textHints: { type: 'array', items: { type: 'string' } },
-                                seq: { type: 'integer' },
-                            },
-                            required: [
-                                'sessionId', 'timeFrom', 'timeTo', 'eventTypes',
-                                'toolName', 'targetHints', 'errorClass', 'textHints', 'seq',
-                            ],
-                            additionalProperties: false,
-                        },
-                    // ★★ t38（P0 真机事故）：下面四个字段**产出侧一直在塞**，schema 里却一个都没声明 ——
-                    //   本仓输出是严格 schema（additionalProperties: false），于是 `goal_debts`
-                    //   每次调用都被宿主判为「invalid output」而**完全报废**（真机报错原文：
-                    //   "value.debts[0].check" is not a declared property）。
-                    //   ★ 类型照产出侧的真实类型写（check 是字符串，其余三个是布尔），不凭猜。
-                    check: { type: 'string' },
-                    //   ★ `gone` 只有 temp-file 类欠账才会被塞上（见产出侧那段实时核对），
-                    //   所以它**不能进 required** —— 声明成可选布尔才是真实形状。
-                    settleable: { type: 'boolean' },
-                    isTempDoc: { type: 'boolean' },
-                    gone: { type: 'boolean' },
-                    },
-                    required: ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor', 'check', 'settleable', 'isTempDoc'],
+                    properties: DEBT_ITEM_PROPERTIES,
+                    required: DEBT_ITEM_REQUIRED,
+                    additionalProperties: false,
+                },
+            },
+            // ★★ M14：挂在**已完成**验收里程碑上的欠账（**不在主清单里**）。
+            //   为什么必须声明：严格 schema（additionalProperties: false），返回了却没声明
+            //   → 宿主直接判「invalid output」，整个工具报废（2026-11-09 真机事故同款）。
+            //   ★ 不进 required：老调用方（只看 debts）不受影响，新字段属于**加法**。
+            coveredByMilestone: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: DEBT_ITEM_PROPERTIES,
+                    required: DEBT_ITEM_REQUIRED,
                     additionalProperties: false,
                 },
             },
@@ -1167,13 +1203,13 @@ export function createDebtService({
     /**
      * 记一条欠账（**证据必填**；不合格就返回 error，不写账本）。
      *
-     * @param {{sessionId: string, type: string, content: string, evidence: string, dueHint?: string, source?: string, check?: string, anchor?: object|null}} input
+     * @param {{sessionId: string, type: string, content: string, evidence: string, dueHint?: string, source?: string, check?: string, milestone?: string, anchor?: object|null}} input
      * @returns {Promise<{ok: boolean, error?: string, debtId?: string, debt?: any}>}
      */
-    const add = async ({ sessionId, type, content, evidence, dueHint = '', source = 'model', check = '', anchor = null }) => {
+    const add = async ({ sessionId, type, content, evidence, dueHint = '', source = 'model', check = '', milestone = '', anchor = null }) => {
         let normalized;
         try {
-            normalized = normalizeDebtInput({ type, content, evidence, dueHint, check });
+            normalized = normalizeDebtInput({ type, content, evidence, dueHint, check, milestone });
         } catch (error) {
             return { ok: false, error: `欠账记不下来：${error?.message ?? error}（本次没有写入账本）` };
         }
@@ -1197,6 +1233,11 @@ export function createDebtService({
             kind: 'owe',
             reason: normalized.content,
             by: source === 'panel' ? 'user' : (source === 'auto' ? 'auto' : 'model'),
+            // ★ M14：里程碑挂靠的**落盘载体**（entry 级 `plain`）。
+            //   账本对欠账载荷是**逐字段白名单**的（src/ledger.js normalizeDebtPayload），
+            //   直接写在 debt.milestone 上的值落盘时会被丢掉 → 挂靠必须走这个载体。
+            //   空串 = 没挂里程碑 → 不写这个字段，账本一个字都不多。
+            plain: debtMilestoneCarrier(normalized.milestone),
             debt: {
                 id,
                 type: normalized.type,
@@ -1208,6 +1249,9 @@ export function createDebtService({
                 // ★ `check` 必须**落盘**：它是去重键的一半（见 newAutoDebts）。
                 //   不落盘 → 账本里那条的 check 是空串 → 每轮都判成「新的」→ 刷屏。
                 check: normalized.check,
+                // ★ 挂靠的里程碑（可选）：这条欠账并入契约里的哪条验收。
+                //   空串 = 没挂 → goal_debts 永远把它留在主清单里。
+                milestone: normalized.milestone,
                 // ★ 检索锚点（拿它能搜回当时的上下文；没有就是空锚点）。
                 anchor: normalizeAnchor(anchor),
             },
@@ -1298,6 +1342,8 @@ export function createDebtService({
                 content: debt.content,
                 evidence: debt.evidence,
                 dueHint: debt.dueHint,
+                // ★ 挂靠的里程碑原样带过来（结算不解除挂靠；归约时以最后一次记录为准）。
+                milestone: typeof debt.milestone === 'string' ? debt.milestone : '',
                 status: nextStatus,
                 action,
                 settleHow: action,
@@ -3066,6 +3112,9 @@ downgradeApproved = null,
             dueHint: typeof args?.dueHint === 'string' ? args.dueHint : '',
             // ★ `check`（哪个自动检查项发现的）：可选，模型自己记的欠账留空。
             check: typeof args?.check === 'string' ? args.check : '',
+            // ★ `milestone`（并入契约里的哪条验收）：可选，写验收序号（如 '3'）或标题原文。
+            //   挂上之后，那条验收**做完了**，这条欠账就不再占 goal_debts 的主清单。
+            milestone: typeof args?.milestone === 'string' ? args.milestone : '',
             source: 'model',
         });
         if (!result.ok) return failure(goalId, result.error);
@@ -3446,6 +3495,47 @@ downgradeApproved = null,
     //
     // ★ 用户原话：「需要给一个工具给主代理快速查询而不是要调用电脑控制插件」
     //   —— 面板是给人看的；主代理要能**自己**查：按类型 / 状态 / 会话过滤，带条数上限。
+    // ── M14：算「哪些验收条已经做完」────────────────────────────────────────
+    //
+    // ★ 口径与 goal_status **完全一致**（同一套归约：整条验收被 accept 勾上
+    //   **或** 它自己的里程碑全做完 = 已完成）—— 两处口径必须一样，否则面板说做完、
+    //   欠账清单还在挡路，主代理会以为自己记错了。
+    // ★ 契约读不到 / 没有契约 / 归约不出来 → 返回空表 → **一条都不覆盖**。
+    //   （宁可多显示，不可误吞：欠账被误吞 = 用户以为这件事已经做完了。）
+    const completedAcceptanceTargets = async (sessionId) => {
+        const targets = [];
+        let contract = null;
+        try {
+            contract = typeof ledger?.read === 'function' ? await ledger.read(sessionId) : null;
+        } catch {
+            return targets;
+        }
+        if (!contract || typeof contract !== 'object') return targets;
+        const declared = acceptanceItems(contract.acceptance);
+        if (!Array.isArray(declared) || declared.length === 0) return targets;
+        let stateItems = null;
+        try {
+            if (typeof ledger?.history === 'function') {
+                const entries = await ledger.history(sessionId);
+                const state = reduceAcceptanceState(Array.isArray(entries) ? entries : [], contract.acceptance);
+                stateItems = Array.isArray(state?.items) ? state.items : null;
+            }
+        } catch {
+            stateItems = null;
+        }
+        return declared.map((item, index) => {
+            const stateItem = stateItems ? stateItems[index] : null;
+            const milestones = (Array.isArray(item?.milestones) ? item.milestones : []).map((one, mIndex) => {
+                const hit = stateItem?.milestones?.[mIndex];
+                const done = stateItem ? hit?.checked === true : one?.done === true;
+                return { done };
+            });
+            const allMilestonesDone = milestones.length > 0 && milestones.every((one) => one.done === true);
+            const done = stateItem ? (stateItem?.checked === true || allMilestonesDone) : allMilestonesDone;
+            return { index: index + 1, title: String(item?.title ?? ''), done: done === true };
+        });
+    };
+
     // ★ **只读**：不写账本、不改状态、不记新欠账。
     // ★ 每条带 `anchor`（检索线索：会话 / 关键词 / 时间窗 / 事件序号）——
     //   拿它去 `session_event_search` 就能把当时的原文搜回来。
@@ -3470,6 +3560,8 @@ downgradeApproved = null,
             total: 0,
             scope,
             debts: [],
+            // ★ M14：分层键永远在（哪怕是空数组）—— 调用方不用判「有没有这个键」。
+            coveredByMilestone: [],
         });
         if (kind !== '' && !DEBT_KINDS.includes(kind)) {
             return fail(`kind 只能是 ${DEBT_KINDS.join(' / ')}（不传就是全部）`);
@@ -3520,25 +3612,53 @@ downgradeApproved = null,
             if (doneA !== doneB) return doneA - doneB;
             return (Number(b?.at) || 0) - (Number(a?.at) || 0);
         });
-        const items = sorted.slice(0, limit).map((debt) => ({
-            id: String(debt?.id ?? ''),
-            kind: String(debt?.type ?? ''),
-            content: String(debt?.content ?? ''),
-            evidence: String(debt?.evidence ?? ''),
-            createdAt: Number(debt?.at) || 0,
-            status: String(debt?.status ?? 'open'),
-            source: String(debt?.source ?? 'model'),
-            sessionId: String(debt?.sessionId ?? ''),
-            anchor: normalizeAnchor(debt?.anchor),
-            // ★ M15：把检查项 id 带出来（区分 temp-leftover 与 temp-doc），并给一个明确的「可清账」字段。
-            check: String(debt?.check ?? ''),
-            settleable: false,
-            isTempDoc: false,
-        }));
+        // ★ M14：算每条欠账「挂在哪条验收上」+「那条验收是不是已经做完了」。
+        //   ★ 匹配口径：字符串**完全相等**（验收序号 '3' 或验收标题原文）——
+        //     故意**不做子串匹配**（'3' 会命中第 13/23 条 → 误吞 → 用户以为做完了）。
+        //   ★ 契约读不到 / 没有契约 / 匹配不上 → 一律留在主列表（宁可多显示，不可误吞）。
+        const targetCache = new Map();
+        const coveredByList = [];
+        for (const debt of sorted) {
+            const wanted = String(debt?.milestone ?? '').trim();
+            if (wanted === '') {
+                coveredByList.push('');
+                continue;
+            }
+            const sid = String(debt?.sessionId ?? goalId);
+            if (!targetCache.has(sid)) {
+                targetCache.set(sid, await completedAcceptanceTargets(sid));
+            }
+            coveredByList.push(matchCompletedMilestone(wanted, targetCache.get(sid)));
+        }
+        const allItems = sorted.map((debt, index) => {
+            const coveredBy = coveredByList[index] ?? '';
+            return {
+                id: String(debt?.id ?? ''),
+                kind: String(debt?.type ?? ''),
+                content: String(debt?.content ?? ''),
+                evidence: String(debt?.evidence ?? ''),
+                createdAt: Number(debt?.at) || 0,
+                status: String(debt?.status ?? 'open'),
+                source: String(debt?.source ?? 'model'),
+                sessionId: String(debt?.sessionId ?? ''),
+                anchor: normalizeAnchor(debt?.anchor),
+                // ★ M15：把检查项 id 带出来（区分 temp-leftover 与 temp-doc），并给一个明确的「可清账」字段。
+                check: String(debt?.check ?? ''),
+                settleable: false,
+                isTempDoc: false,
+                // ★ M14：挂在哪条验收上（空串 = 没挂）+ 它是不是已被那条验收覆盖。
+                milestone: String(debt?.milestone ?? ''),
+                covered: coveredBy !== '',
+                coveredBy,
+            };
+        });
+        // ★ M14：**不删数据**，只是把「已并入已完成验收」的挪到 coveredByMilestone（账本里原样还在）。
+        const items = allItems.filter((one) => one.covered !== true).slice(0, limit);
+        const coveredItems = allItems.filter((one) => one.covered === true).slice(0, limit);
         // ★ 2026-11-07 修 P0-2：**temp-file 类实时核对**。
         //   原实现只存路径、查询时从不复查 —— 文件删光了账本还说「还在」，用户无法信任账本。
         //   这里不改状态（怕路径写错就误清），只补一个 `gone` 标记供输出用。
-        for (const item of items) {
+        for (const item of allItems) {
             if (item.kind !== 'temp-file') continue;
             const p = String(item.evidence ?? '').trim();
             if (p === '') continue;
@@ -3551,8 +3671,13 @@ downgradeApproved = null,
         const goneCount = items.filter((item) => item.gone === true).length;
         if (items.length === 0) {
             // ★ 账本不健康时**绝不说「没有欠账」** —— 那会把「读不到」说成「干净」。
+            // ★ M14：主清单空了但有「已并入已完成验收」的 → 说清它们去哪了，
+            //   别让主代理以为「账是空的」（其实有条，只是被验收覆盖了）。
+            const coveredHint = coveredItems.length > 0
+                ? `（另有 ${coveredItems.length} 条已并入**已完成**的验收，不在主清单里，见 coveredByMilestone）`
+                : '';
             const message = health === 'ok'
-                ? `这个范围（${scope}）里没有欠账。`
+                ? `这个范围（${scope}）里没有欠账${coveredHint}。`
                 : `账本${health === 'missing' ? '文件不存在（还没建过账本）' : '读不出来（数据可能没读进来）'}——这不代表一条欠账都不存在`;
             return {
                 ok: true,
@@ -3560,9 +3685,11 @@ downgradeApproved = null,
                 message,
                 ledgerHealth: health,
                 count: 0,
-                total: 0,
+                total: sorted.length,
                 scope,
                 debts: [],
+                // ★ M14：分层键永远在（哪怕是空数组）。
+                coveredByMilestone: coveredItems,
             };
         }
         // ★ 2026-11-07 修 P0-1：每条带 id（`d71-mw666d3s` 这种），否则 goal_settle 无从下手。
@@ -3580,12 +3707,17 @@ downgradeApproved = null,
             message: `欠账 ${items.length} 条（范围内共 ${sorted.length} 条，会话 ${scope}）：\n${lines.join('\n')}`
             + (goneCount > 0
                 ? `\n\n其中 ${goneCount} 条**临时文件已经删掉了**，可以直接 goal_settle(id, how="done") 清掉。`
+                : '')
+            + (coveredItems.length > 0
+                ? `\n\n另有 ${coveredItems.length} 条**已并入已完成的验收**（不在主清单里，见 coveredByMilestone）—— 它们还在账本里，只是那条验收做完了，不用再追。`
                 : ''),
             ledgerHealth: health,
             count: items.length,
             total: sorted.length,
             scope,
             debts: items,
+            // ★ M14：分层键永远在（哪怕是空数组）。
+            coveredByMilestone: coveredItems,
         };
     };
 
@@ -4445,6 +4577,8 @@ downgradeApproved = null,
             description: '记一条「欠账」：说过要做还没做的事。'
                 + '四种类型：promise（承诺）/ owed（欠交付）/ loose-end（尾巴）/ temp-file（临时文件）。'
                 + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
+                + '★ 这笔账其实是某条验收没做完的一部分 → 把验收序号/标题写进 milestone（可选）：'
+                + '那条验收做完，这笔账就不再占 goal_debts 的主清单（自动挪进 coveredByMilestone）。'
                 + '记完会返回这条欠账的 id —— 清账时用 goal_settle 带上这个 id。',
             parameters: strictObject({
                 type: { type: 'string', enum: [...DEBT_KINDS], description: '欠账类型（承诺 / 欠交付 / 尾巴 / 临时文件）。' },
@@ -4452,6 +4586,9 @@ downgradeApproved = null,
                 evidence: { type: 'string', description: '证据：在哪里能核对（路径 / 命令 / 链接）——必填。' },
                 dueHint: { type: 'string', description: '什么时候还（可选，比如「周三前」）。' },
                 check: { type: 'string', description: '这条欠账是哪个自动检查项发现的（可选，比如 git-dirty）。' },
+                milestone: { type: 'string', description: '这条欠账并入契约里的哪条验收（可选）。写验收**序号**（如 \'3\'，从 1 起）或验收**标题原文**（逐字照抄）。'
+                    + '★ 该挂就挂：「这笔账就是第 3 条验收没做完」→ 挂 \'3\'，那条验收做完后它自动退出 goal_debts 的主清单（挪进 coveredByMilestone，标 covered=true + coveredBy），不再一直挡路。'
+                    + '★ 别乱挂：挂错的那条验收一旦完成，这笔账会被当成已完成而误吞；挂不上（序号写错、验收还没做）时它照旧留在主清单里，不会被吞。' },
             }, ['type', 'content', 'evidence']),
             output: DEBT_TOOL_OUTPUT,
             execute: handleOwe,
@@ -4554,7 +4691,9 @@ downgradeApproved = null,
             description: '查欠账清单（**只读**：不改账本、不记新欠账）。'
                 + '可按类型（promise 承诺 / owed 欠交付 / loose-end 尾巴 / temp-file 临时文件）、'
                 + '状态（open 未清 / settled 已清 / waived 已豁免）、会话过滤，带 limit 上限（默认 50）。'
-                + '★ 每条带 anchor（检索线索：关键词 + 时间窗）—— 拿它去 session_event_search 能把当时的原文搜回来。',
+                + '★ 每条带 anchor（检索线索：关键词 + 时间窗）—— 拿它去 session_event_search 能把当时的原文搜回来。'
+                + '★ 挂在**已完成**验收上的欠账不在主清单里（另放 coveredByMilestone，标 covered=true + coveredBy）——'
+                + '主清单只剩真正还没完结的；账本里那条账原样还在，随时 goal_settle。',
             parameters: strictObject({
                 kind: { type: 'string', enum: [...DEBT_KINDS], description: '只看某一类欠账（不传就是全部）。' },
                 status: { type: 'string', enum: [...DEBTS_QUERY_STATUSES], description: '只看某个状态（不传就是全部）。' },
