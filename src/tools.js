@@ -693,6 +693,43 @@ const DEBTS_QUERY_OUTPUT = {
 };
 
 /**
+ * 「目标全做完了，接下来要不要开新目标」的**引导文案**。
+ *
+ * ★ 这是**引导**（docs/model-guidance-first.md 第 0 节：先引导，后上闸），**不是闸**：
+ *   它只是一段给模型看的建议 —— 不拦任何工具调用、不改任何状态，模型照做或忽略都可以。
+ * ★ 文案里**不写威胁句**：威胁句只会把模型推去「找绕路的办法」，而不是去把事做完。
+ * ★ 什么时候给：见 `handleStatus` —— 有契约 + 验收全做完 + 这场会话还有没清的欠账；
+ *   其余情况一律 `''`（空串，**不是** null、**不是**缺字段）。
+ */
+const NEW_GOAL_PROMPT = '目标全部完成。'
+    + '去 goal_debts 看看还剩哪些没做完的事，挑 1–2 条最相关、最要紧的问用户要不要开个新目标来做。'
+    + '用户说不用，就把那几条逐条 goal_settle({how:"waive", why:"用户确认不用做"}) 关掉 —— 关掉之后就不会再提醒了。';
+
+/**
+ * 这场会话**还没清**的欠账（**只读**：不写账本）。
+ *
+ * ★ 口径与 `goal_debts` 面板里 `status='open'` 的过滤**完全一致** ——
+ *   所以这里直接调同一个过滤器 `matchesDebtQueryStatus(debt, 'open')`，
+ *   而不是自己另写一套「什么算未清」：两处分叉 = 面板看到的和模型看到的对不上。
+ * ★ 拿不到就当没有（空数组）：读不出来 ≠ 有欠账，更不该因此让仪表盘报错。
+ *
+ * @param {any} debts 欠账服务（`createDebtService` 的返回值）。
+ * @param {string} goalId 哪一场会话。
+ * @returns {Promise<Array<any>>}
+ */
+async function unsettledDebts(debts, goalId) {
+    if (!debts || typeof debts.list !== 'function') return [];
+    let rows = [];
+    try {
+        rows = await debts.list(goalId);
+    } catch {
+        return [];
+    }
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((debt) => matchesDebtQueryStatus(debt, 'open'));
+}
+
+/**
  * `goal_status`（只读仪表盘）的输出契约。
  *
  * ★ 严格 schema（`additionalProperties: false`）：**返回值里有的字段，这里一个不落** ——
@@ -706,6 +743,11 @@ const DEBTS_QUERY_OUTPUT = {
  *   - `doneCount` / `totalCount`：**计数单元**的完成数 / 总数。
  *   - `progress`：`totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100)`（0~100 的整数）。
  *   - `items`：验收条目清单（`index` 从 1 开始），每条带自己的里程碑清单。
+ *   - `newGoalPrompt`：验收全做完、但这场会话还有没清的欠账时，给模型的一句**引导**
+ *     （问用户要不要开新目标）。其余情况一律 `''`（空串，**不是** null、**不是**缺字段）。
+ *     它只是建议，**不拦任何工具调用、不改任何状态**。
+ *     ★ 这句引导会由下面的 `render` 写进渲染文本 —— 宿主只把 render 的产物交给模型，
+ *     光有字段模型看不见（`dsh-tools/src/pipeline.ts` createSuccessResult → content = render(...)）。
  */
 const GOAL_STATUS_OUTPUT = {
     schema: {
@@ -720,6 +762,7 @@ const GOAL_STATUS_OUTPUT = {
             totalCount: { type: 'integer' },
             progress: { type: 'integer' },
             message: { type: 'string' },
+            newGoalPrompt: { type: 'string' },
             items: {
                 type: 'array',
                 items: {
@@ -747,7 +790,7 @@ const GOAL_STATUS_OUTPUT = {
                 },
             },
         },
-        required: ['ok', 'scope', 'hasContract', 'revision', 'objective', 'doneCount', 'totalCount', 'progress', 'message', 'items'],
+        required: ['ok', 'scope', 'hasContract', 'revision', 'objective', 'doneCount', 'totalCount', 'progress', 'message', 'newGoalPrompt', 'items'],
         additionalProperties: false,
     },
     // ★ 兜底：宿主会用一份「最小样例值」调 render（那里面没有本工具的字段），
@@ -772,6 +815,12 @@ const GOAL_STATUS_OUTPUT = {
                 ? headWithTrigger
                 : `${headWithTrigger}\n    ${milestones.map((one) => `${one?.done === true ? '[x]' : '[ ]'} ${String(one?.title ?? '')}`).join('\n    ')}`);
         }
+        // ★ 引导要真的到模型眼前：宿主只把 render 的产物交给模型
+        //   （dsh-tools/src/pipeline.ts createSuccessResult → content = tool.output.render(...)），
+        //   光有字段模型看不见 —— 所以 newGoalPrompt 非空时把它写进渲染文本；
+        //   空的时候一个字都不加，老输出逐字不变。
+        const prompt = String(value?.newGoalPrompt ?? '').trim();
+        if (prompt !== '') lines.push(prompt);
         return [{ type: 'text', text: lines.join('\n') }];
     },
 };
@@ -3765,6 +3814,7 @@ downgradeApproved = null,
                 totalCount: 0,
                 progress: 0,
                 message: `账本读不出来（${error?.message ?? error}）——这不代表一条验收都不存在。`,
+                newGoalPrompt: '',
                 items: [],
             };
         }
@@ -3780,6 +3830,7 @@ downgradeApproved = null,
                 totalCount: 0,
                 progress: 0,
                 message: '这个会话还没有目标契约（账本里没有 declare / amend 记录）。',
+                newGoalPrompt: '',
                 items: [],
             };
         }
@@ -3831,6 +3882,14 @@ downgradeApproved = null,
             }
         }
         const progress = totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100);
+        // ★ 引导（**不是**闸）：验收全做完、且这场会话还有没清的欠账时，给模型一句建议。
+        //   其余三种情况一律 ''（空串，**不是** null、**不是**缺字段）：
+        //   没契约、还没做完、没有未清欠账 —— 都不给引导。
+        let newGoalPrompt = '';
+        if (totalCount > 0 && doneCount === totalCount) {
+            const pending = await unsettledDebts(debts, goalId);
+            if (pending.length > 0) newGoalPrompt = NEW_GOAL_PROMPT;
+        }
         return {
             ok: true,
             scope: goalId,
@@ -3841,6 +3900,7 @@ downgradeApproved = null,
             totalCount,
             progress,
             message: `完成 ${doneCount}/${totalCount}（${progress}%）｜契约第 ${revision} 版｜验收 ${items.length} 条`,
+            newGoalPrompt,
             items,
         };
     };
@@ -4703,7 +4763,8 @@ downgradeApproved = null,
                 + '状态（open 未清 / settled 已清 / waived 已豁免）、会话过滤，带 limit 上限（默认 50）。'
                 + '★ 每条带 anchor（检索线索：关键词 + 时间窗）—— 拿它去 session_event_search 能把当时的原文搜回来。'
                 + '★ 挂在**已完成**验收上的欠账不在主清单里（另放 coveredByMilestone，标 covered=true + coveredBy）——'
-                + '主清单只剩真正还没完结的；账本里那条账原样还在，随时 goal_settle。',
+                + '主清单只剩真正还没完结的；账本里那条账原样还在，随时 goal_settle。'
+                + '★ 豁免（waive）掉的欠账以后不会再出现在「未清」里，也就不会再来提醒你。',
             parameters: strictObject({
                 kind: { type: 'string', enum: [...DEBT_KINDS], description: '只看某一类欠账（不传就是全部）。' },
                 status: { type: 'string', enum: [...DEBTS_QUERY_STATUSES], description: '只看某个状态（不传就是全部）。' },
@@ -4779,7 +4840,8 @@ downgradeApproved = null,
                 + '返回目标文字、验收条目清单（每条带它自己的里程碑清单）、完成条数 / 总条数与百分比。'
                 + '★ 统计口径：一条验收带里程碑就按它的里程碑个数计，不带里程碑就按 1 条计；'
                 + 'progress = totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100)。'
-                + '★ 没有目标契约时如实说「还没有契约」，不报错。',
+                + '★ 没有目标契约时如实说「还没有契约」，不报错。'
+                + '★ newGoalPrompt 有内容时是一句建议：要不要开新目标来做。它只是一句话，不改变任何工具的行为。',
             parameters: strictObject({
                 sessionId: { type: 'string', description: '查哪一场会话的目标（不传 = 本会话；只读，不会写任何账本）。' },
             }),
