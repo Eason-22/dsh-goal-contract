@@ -1912,6 +1912,8 @@ export function sessionWorkspaceOf(exec = {}, {
  *   ★ 为什么不另起一行：口径 ③ 是「≤ 3 行」（长了没人读，这一条是用户拍板过的）——
  *     宁可把两句并进同一行，也不动那条已经定死的口径。
  *   ★ 口径同 ②：只讲做法，**不许**威胁句式。
+ *   ★ 2026-11-15 在第三行末尾追加「目标一句话说清，100 字以内。」：目标写得越长，
+ *     用户越难一眼看完；仍并进第三行末尾、不另起第 4 行 —— 口径 ③「≤ 3 行」是用户拍板过的。
  *
  * ★ 与 t33 的「你还没有目标」提醒是**两件事**，不重复：
  *   t33 = 已经动手了还是没目标（事后提醒，六行，带工具调用示例）；
@@ -1928,9 +1930,29 @@ export function firstGoalGuideText(contract) {
     return [
         '【建目标有好处】',
         '这个会话现在没有目标：建一个对你有好处 —— 你要动的东西一旦超出范围，系统会先问你、不会直接拒你；用户也能在面板上看见你做到哪一步。',
-        '想建就用 goal_declare 说清「这次要交付什么」和「做完怎么算好了」，一句话的事；不建也不拦你，照常干活。汇报进度用表格列出目标与各里程碑（✅完成 / ⬜未完成），一眼看到进度。',
+        '想建就用 goal_declare 说清「这次要交付什么」和「做完怎么算好了」，一句话的事；不建也不拦你，照常干活。汇报进度用表格列出目标与各里程碑（✅完成 / ⬜未完成），一眼看到进度。目标一句话说清，100 字以内。',
     ].join('\n');
 }
+
+// ★ 目标长度上限：与 src/rules.js:3542 的提示文案（「最多 100 字」）同一口径。
+export const OBJECTIVE_MAX_CHARS = 100;
+
+/**
+ * 目标超过 100 字时才补的那一句（用户 2026-11-15 定稿口径）。
+ *
+ * ★ 口径：**没超长就一个字都不提** —— 每轮念「目标要压短」会变成背景噪音，
+ *   模型对重复的流程提示会形成免疫力（这正是 firstGoalGuideText 注释里写过的教训）。
+ * ★ 为什么放**模块级**（不在 apply() 里）：测试要能直接 import 它验三条边界；
+ *   注入点（apply 内）调的是**同一个**函数 —— 只有一份真相。
+ * @param {any} contract 会话契约（可能是 null / {}）。
+ * @returns {string} 超长时的提示文本；没超长返回空串。
+ */
+export const objectiveOverLimitText = (contract) => {
+    const objective = String(contract?.objective ?? '').trim();
+    const length = Array.from(objective).length;
+    if (length <= OBJECTIVE_MAX_CHARS) return '';
+    return `当前目标 ${length} 字，超过 ${OBJECTIVE_MAX_CHARS} 字上限 —— 用 goal_route({ action: "replace", replaceText: "…" }) 压成一句话，细节挪进里程碑。`;
+};
 
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
@@ -2007,9 +2029,14 @@ export function apply(ctx, config = {}) {
      *   真机上每次汇报的形状都不一样（用户看到的是一段流水账，看不出做到哪一步）。
      * ★ 口径：**只讲做法，不讲后果**（同首句引导的口径 ②）：
      *   不写「必须」「否则拒绝」这类威胁句式 —— 那只会让模型敷衍地摆个空表格应付。
-     * @returns {string} 一行短提示（≤ 45 字）。
+     * @returns {string} 一行短提示（≤ 90 字）。
+     *   ★ 为什么把上限从 45 字放宽到 90 字：这一句现在要装**两件事**
+     *     （表格 / 做完一条里程碑就用 goal_accept 勾上）—— 两件事挤不进 45 字。
+     *   ★「目标压短」不在这里每轮念 —— 那条只在建目标时讲一次（见 firstGoalGuideText）；
+     *     已经在目标上、只是超过 100 字时，才由下面的 objectiveOverLimitText 补一句
+     *     （用户 2026-11-15 定稿口径）。
      */
-    const reportFormatTip = () => '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成），让用户一眼看到进度。';
+    const reportFormatTip = () => '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成）；做完一条里程碑就用 goal_accept 勾上，别只在正文里写「完成了」，用户在面板上才看得见进度。';
     // ★★ R3：**已经处理过**的那些话（会话 → 它们的 key 集合）。
     //   为什么要有：轮末触发会对**同一句**再 arm 一次 → 下一轮结算时留下一条
     //   「模型没有处理这句话」的兜底记录 —— 而模型**明明处理过了**。
@@ -4839,7 +4866,7 @@ const rememberAction = (sessionId, execution) => {
                             const contract = await ledger.read(sessionId);
                             // ★ 有契约才提醒：没契约时首句引导已经覆盖了。
                             if (!contractIsEmpty(contract) && reportFormatMarks.get(sessionId) !== routeMark) {
-                                reportFormatText = reportFormatTip();
+                                reportFormatText = reportFormatTip() + objectiveOverLimitText(contract);
                                 reportFormatMark = routeMark;
                             }
                         }

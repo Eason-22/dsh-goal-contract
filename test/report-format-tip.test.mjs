@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { apply, firstGoalGuideText } from '../src/index.js';
+import { apply, firstGoalGuideText, objectiveOverLimitText } from '../src/index.js';
 
 /**
  * 「汇报进度时用表格列出目标与各里程碑」这条规矩**写进插件注入**的用例。
@@ -64,8 +64,12 @@ const prePayload = (sessionId, turn = 1) => ({
  * ★ 为什么写死在这里而不是从源码里读：这一条要钉住的是「注入的到底是哪一条」——
  *   首句引导里也有一句汇报格式的规矩（措辞不同），断言必须只认 pre-step 这一条，
  *   否则「没有契约时首句引导覆盖」那条用例会误判。
+ * ★ 2026-11-15：文案扩成**两件事**（表格 / 做完用 goal_accept 勾里程碑），
+ *   所以这条字面量跟着变 —— 钉住的仍然是「注入的到底是哪一条」。
+ *   ★ 「目标压到 100 字」**不在**这一条里：那条只在建目标时讲一次（firstGoalGuideText），
+ *   已经建好、只是超过 100 字时，才由 objectiveOverLimitText 在后面补一句（用户 2026-11-15 定稿口径）。
  */
-const TIP = '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成），让用户一眼看到进度。';
+const TIP = '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成）；做完一条里程碑就用 goal_accept 勾上，别只在正文里写「完成了」，用户在面板上才看得见进度。';
 
 /** 把 pre-step 注入的消息文本拼起来（每条注入消息一行）。 */
 function injectedText(decision) {
@@ -204,4 +208,74 @@ test('★★ 非人类回合（宿主注入的自动续轮）→ 不注入「汇
     } finally {
         ctx.cleanup();
     }
+});
+
+// ── ⑤ 这一行提示现在讲两件事：表格 / 做完用 goal_accept 勾里程碑 ─────────────────
+// ★ 「目标压到 100 字」**不在**这一条里：那条只在建目标时讲一次（firstGoalGuideText），
+//   已经建好、只是超过 100 字时，才由 objectiveOverLimitText 在后面补一句（用户 2026-11-15 定稿口径）。
+
+test('★★ pre-step 提示：讲清两件事（表格 / goal_accept），不再每轮念「压目标」，单行、≤ 90 字、不用威胁句式', async () => {
+    const sessionId = 's-report-format-two-things';
+    const ctx = await boot({ sessionId, withContract: true });
+    try {
+        const decision = await ctx.pre(
+            prePayload(sessionId, 1),
+            async () => ({ messages: [humanMessage('汇报一下进度', { id: 'm-1' })] }),
+        );
+        // ★ 取注入的那一条**系统消息**的正文 —— 它就是 reportFormatTip() 的返回值
+        //   （injectedSessionMessage 把 text 原样放进 content，不做任何改写）。
+        const tips = (decision?.messages ?? [])
+            .filter((one) => one?.source?.kind === 'system')
+            .map((one) => (Array.isArray(one?.content) ? one.content : [])
+                .map((part) => String(part?.text ?? '')).join('\n'))
+            .filter((text) => text.includes('汇报进度'));
+        assert.equal(tips.length, 1, '★ 只应注入一条「汇报进度」提示');
+        const tip = tips[0];
+        // ★ 打印出来，方便人直接看这一行长什么样
+        console.log('── reportFormatTip() 正文 ──');
+        console.log(tip);
+        console.log(`── 码点数 ${Array.from(tip).length} ──`);
+        // ① 两件事都在
+        assert.match(tip, /表格/, '★ 要说清「用表格汇报」');
+        assert.match(tip, /goal_accept/, '★ 要说清「做完一条里程碑就用 goal_accept 勾上」');
+        // ② 「目标压到 100 字」不在每轮提示里 —— 每轮念就成了噪音
+        assert.doesNotMatch(tip, /100 字/, '★ 每轮提示不再念「目标压到 100 字」');
+        // ③ 还是单行、还在 90 字以内
+        assert.ok(!tip.includes('\n'), '★ 提示必须仍是单行（不许出现换行符）');
+        assert.ok(
+            Array.from(tip).length <= 90,
+            `★ 提示不超过 90 字（实际 ${Array.from(tip).length} 字）`,
+        );
+        // ④ 不许威胁句式
+        assert.doesNotMatch(tip, /必须|否则拒绝|不建就|会被拦/, '★ 不许用威胁句式');
+    } finally {
+        ctx.cleanup();
+    }
+});
+
+// ── ⑥ 目标超长时才补那一句（没超长一个字都不提） ──────────────────────────────
+
+test('★★ objectiveOverLimitText：50 字不提 / 恰好 100 字不提 / 101 字才提并说清怎么压', () => {
+    const fifty = objectiveOverLimitText({ objective: '目'.repeat(50) });
+    assert.equal(fifty, '', '★ 50 字 → 不提（目标不长就别打扰用户）');
+    const hundred = objectiveOverLimitText({ objective: '目'.repeat(100) });
+    assert.equal(hundred, '', '★ 恰好 100 字 → 不提（边界：不超就不提示）');
+    const over = objectiveOverLimitText({ objective: '目'.repeat(101) });
+    assert.notEqual(over, '', '★ 101 字 → 要补一句');
+    assert.match(over, /101 字/, '★ 要说清当前多少字');
+    assert.match(over, /goal_route/, '★ 要给出能直接用的下一步（goal_route 压短）');
+    assert.doesNotMatch(over, /必须|否则拒绝|不建就|会被拦/, '★ 不许用威胁句式');
+    console.log('── objectiveOverLimitText(101 字) 正文 ──');
+    console.log(over);
+    console.log(`── 码点数 ${Array.from(over).length} ──`);
+});
+
+// ── ⑦ 首句引导：仍是 3 行，第 3 行末尾说清「目标 100 字以内」；已有契约时返回空串 ──
+
+test('★★ 首句引导：仍是 ≤ 3 行且第 3 行带「100 字以内」；已有契约时返回空串', () => {
+    const text = firstGoalGuideText(null);
+    const lines = text.split('\n');
+    assert.equal(lines.length, 3, `★ 引导仍是 3 行（实际 ${lines.length} 行）`);
+    assert.match(lines[2], /目标一句话说清，100 字以内。/, '★ 第 3 行末尾逐字说清「目标一句话说清，100 字以内。」');
+    assert.equal(firstGoalGuideText({ objective: '把汇报格式写进插件' }), '', '★ 已有契约 → 返回空串');
 });
