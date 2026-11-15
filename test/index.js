@@ -169,6 +169,8 @@ import './goal-new-goal-prompt.test.mjs';
 import './amend-scope-boundary.test.mjs';
 // ★ task-37：原生 update_goal(status=complete) 被拒 —— 完成与否由用户判断，模型不许自己宣布收尾。
 import './native-complete-gate.test.mjs';
+// ★ task-38：同步按钮第四态「同步丢了」（开关还开着，但 DSH 原生目标已经不在了）。
+import './sync-button-lost.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

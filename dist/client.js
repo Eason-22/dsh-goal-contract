@@ -1,4 +1,4 @@
-/* source-sha256: 48258df536d31575 */
+/* source-sha256: 42380c40fdc3d6ab */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -2854,7 +2854,7 @@ window.__ModuleLoader__.load({
     const NATIVE_SYNC_ROUTE_PATH = 'api/dsh-goal-contract/native-sync';
 
     /**
-     * 三态的**唯一真相**：稳定标识 + 图标名 + 中文兜底文案 + aria 状态语义。
+     * 四态的**唯一真相**：稳定标识 + 图标名 + 中文兜底文案 + aria 状态语义。
      *
      * ★ 为什么把「图标名」也放进数据里（而不是写在渲染代码里）：
      *   渲染层只按 `icon` 画图、测试只按 `icon` / `state` 断言 ——
@@ -2881,6 +2881,17 @@ window.__ModuleLoader__.load({
             text: '无法同步',
             aria: '宿主没有 goals 服务，没法把目标同步到 DSH 原生目标',
             localeKey: 'sync.unavailable',
+        },
+        // ★ 第四态：**开关还开着，但 DSH 原生目标已经不在了**（被标成完成、或被外部删掉）。
+        //   这时按钮不能继续写「已同步」——用户要看见的是「目标没了」，好去把它补回来。
+        //   ★ 注意：补回来要**连点两下**（第一下 toggle 只是关开关，第二下才真重建）⇒ 文案不许说「点一下补回来」。
+        //   图标复用 'warn'（与 unavailable 同一个警告三角：两者都是「有 trouble」）。
+        lost: {
+            state: 'lost',
+            icon: 'warn',
+            text: '同步丢了',
+            aria: '开关还开着，但 DSH 原生目标已经不在了（可能被标成完成、或被外部删掉），要连点两下才能重新同步补回来',
+            localeKey: 'sync.lost',
         },
     };
 
@@ -2924,23 +2935,23 @@ window.__ModuleLoader__.load({
      *   「我点了同步目标，它就直接显示已同步，它不会挂一个 DSH 原生的目标横幅出来」
      *   —— 以前按钮只看**开关**，开关一开就写「已同步」，哪怕原生目标根本没建起来。
      *   现在按钮看**这次同步的真实结果**：
-     *     - created / edited / edited-resumed → 成功（「已同步」由三态那一套给）；
+     *     - created / edited / edited-resumed → 成功（「已同步」由四态那一套给）；
      *     - skipped / degraded → **显示原因**（不许假称已同步）；
-     *     - disabled（关开关）→ 不是失败，按开关的三态走；
+     *     - disabled（关开关）→ 不是失败，按开关的四态走；
      *     - 原生目标**已经在**（nativeGoal 存在）→ 横幅就挂着，
      *       不用失败理由盖掉「已同步」。
      *
      * @param {any} outcome 写路由回的结果（{status, reason, message}）。
      * @param {boolean} [nativeGoalPresent] 原生目标**现在存在**吗（存在 → 横幅已挂）。
-     * @returns {{text: string, detail: string, tooltip: string}|null} null = 不用覆盖三态。
+     * @returns {{text: string, detail: string, tooltip: string}|null} null = 不用覆盖四态。
      */
     function formatSyncOutcome(outcome, nativeGoalPresent = false) {
         if (!isPlainObject(outcome)) return null;
         const raw = String(outcome.status ?? '').trim();
         if (raw === '') return null;
-        // 关开关不是失败（按三态走：开关关 → 「同步目标」）。
+        // 关开关不是失败（按四态走：开关关 → 「同步目标」）。
         if (raw === 'disabled' || raw === 'switch-off') return null;
-        // 成功 → 不用失败理由覆盖（「已同步」由三态那一套给）。
+        // 成功 → 不用失败理由覆盖（「已同步」由四态那一套给）。
         if (raw === 'created' || raw === 'edited' || raw === 'edited-resumed') return null;
         // 原生目标已经在 → 横幅就挂着，不该说「没同步」。
         if (nativeGoalPresent === true) return null;
@@ -2962,12 +2973,13 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 把会话级同步开关整理成按钮的三态。
+     * 把会话级同步开关整理成按钮的四态。
      *
-     * ★ 三态口径：
+     * ★ 四态口径：
      *   - 不可用（宿主没有 goals 服务 / 刚才那次写入失败）→ 「无法同步」＋警告图标；
      *   - 已开 → 「已同步」＋对勾图标；
-     *   - 没开 → 「同步目标」＋循环/同步图标。
+     *   - 没开 → 「同步目标」＋循环/同步图标；
+     *   - **开着但原生目标已经不在** → 「同步丢了」＋警告图标（判定见下面的 `syncKnown`）。
      * ★ ★ 但**光看开关不够**：开关开着不代表原生目标真建起来了。
      *   所以第 5 个参数把**这次同步的真实结果**带进来：
      *   失败（skipped / degraded）→ 显示**真实原因**，绝不显示「已同步」。
@@ -2984,6 +2996,10 @@ window.__ModuleLoader__.load({
      * @param {any} [sync] 同步现场（{ outcome, nativeGoal }）：
      *   `outcome` = 这次同步的真实结果（写路由回的，或状态里带的 lastSync）；
      *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）。
+     *   ★ 这个参数**可以不传**（面板那处就不传）：不传 = 不知道原生目标还在不在，
+     *     只能按开关判定，**绝不会被误判成「同步丢了」**；
+     *     传了才按 `hasOwnProperty('nativeGoal')` 作数：键在且值是对象 = 原生目标在，
+     *     键在但值为 null = 原生目标没了 → 第四态「同步丢了」。
      * @returns {{available: boolean, enabled: boolean, failed: boolean, problem: boolean, state: string, icon: string, text: string, tooltip: string, ariaLabel: string}}
      */
     function formatSyncButtonState(nativeSync, failed = false, translate = null, loadFailure = null, sync = null) {
@@ -2998,13 +3014,23 @@ window.__ModuleLoader__.load({
         const outcome = syncInfo && isPlainObject(syncInfo.outcome)
             ? syncInfo.outcome
             : (source && isPlainObject(source.lastSync) ? source.lastSync : null);
-        // ★ 失败 → 用**真实原因**覆盖三态（不许假称「已同步」）。
+        // ★ 失败 → 用**真实原因**覆盖四态（不许假称「已同步」）。
         const problem = formatSyncOutcome(outcome, nativeGoalPresent);
+        // ★ 「原生目标还在不在」**只有调用方真的带了这个字段才作数**：
+        //   `sync` 参数有两个调用点 —— 横幅那处带 `{ outcome, nativeGoal }`，
+        //   面板那处（`formatSyncButtonState(state?.nativeSync)`）**根本不传 sync**。
+        //   所以必须用 `hasOwnProperty` 判「键在不在」，
+        //   绝不能只看 `syncInfo !== null`（那会把「只知道开关开着」的调用误判成「同步丢了」）。
+        const syncKnown = syncInfo !== null && Object.prototype.hasOwnProperty.call(syncInfo, 'nativeGoal');
+        // ★ 开关还开着，但原生目标已经不在了（被标成完成、或被外部删掉）→ 第四态「同步丢了」。
+        const nativeGoalLost = syncKnown && !nativeGoalPresent;
         const state = problem
             ? 'unavailable'
             : ((!available || broken)
                 ? 'unavailable'
-                : (enabled ? 'synced' : 'idle'));
+                : (enabled
+                    ? (nativeGoalLost ? 'lost' : 'synced')
+                    : 'idle'));
         const preset = SYNC_BUTTON_STATES[state];
         // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
         const text = problem ? problem.text : pickLocaleText(translate, preset.localeKey, preset.text);
@@ -3021,7 +3047,9 @@ window.__ModuleLoader__.load({
                     : (!available
                         ? '宿主没有 goals 服务，这个会话没法把目标同步到 DSH 原生目标；关掉只停止后续同步，不会删除已建好的原生目标'
                         : (enabled
-                            ? '本会话的目标已同步到 DSH 原生目标（替换+联动一起生效）。再点一次可关闭：关掉只停止后续同步，不会删除已建好的原生目标'
+                            ? (nativeGoalLost
+                                ? '开关还开着，但 DSH 原生目标已经不在了（可能被标成完成、或被外部删掉）。点一下会先关掉同步开关，再点一下才会重新同步、把原生目标补回来：关掉只停止后续同步，不会删除已建好的原生目标'
+                                : '本会话的目标已同步到 DSH 原生目标（替换+联动一起生效）。再点一次可关闭：关掉只停止后续同步，不会删除已建好的原生目标')
                             : '点一下，本会话的目标才会同步到 DSH 原生目标（默认不同步）。关闭只停止后续同步，不会删除已建好的原生目标'))));
         return {
             available,
@@ -3033,7 +3061,7 @@ window.__ModuleLoader__.load({
             icon: preset.icon,
             text,
             tooltip,
-            // ★ aria-label 必须**随三态变化**：屏幕阅读器读到的是它，不是可见文字。
+            // ★ aria-label 必须**随四态变化**：屏幕阅读器读到的是它，不是可见文字。
             ariaLabel: problem
                 ? `${text}：${problem.detail}`
                 : (failureReason !== '' ? `${text}：${failureReason}` : `${text}：${preset.aria}`),
@@ -3089,7 +3117,7 @@ window.__ModuleLoader__.load({
     /** 同步按钮那一行的类名（对齐规则在注入的样式表里，见 GOAL_CONTRACT_CSS）。 */
     const DOCK_ROW_CLASS = 'gb-dock-row';
     /**
-     * 画「同步目标」按钮的三态图标（**内联 SVG**，纯 React 元素）。
+     * 画「同步目标」按钮的状态图标（四态共用三张 SVG，**内联**，纯 React 元素）。
      *
      * ★ 为什么内联而不是引官方图标包（这是查过之后的结论，不是偷懒）：
      *   官方包 `@deepseek-ai/dsh-client-ui-primitives` **确实有**现成的三态图标：
@@ -3118,7 +3146,7 @@ window.__ModuleLoader__.load({
             strokeLinejoin: 'round',
             // ★ 图标本身对屏幕阅读器**不可见**（状态语义由按钮的 aria-label 承担）。
             'aria-hidden': 'true',
-            // ★ 稳定标识：测试按它断言三态，不靠颜色。
+            // ★ 稳定标识：测试按它断言四态，不靠颜色。
             'data-icon': icon,
             style: { display: 'block', flex: '0 0 auto' },
         };
@@ -3152,8 +3180,9 @@ window.__ModuleLoader__.load({
      *   右侧留空，不挤压原生横幅；行本身**不**加整宽背景/边框（避免变成突兀的横条）。
      *   ★ 行的**宽度**跟着输入框走（maxWidth + 水平居中）—— 按钮左边缘因此恒等于输入框左边缘。
      *
-     * ★ 三态 = **图标 + 文字**：未同步「同步目标」+循环图标 / 已同步「已同步」+对勾图标 /
-     *   不可用「无法同步」+警告图标；按钮高度仍是 26px（加图标不撑高行）。
+     * ★ 四态 = **图标 + 文字**：未同步「同步目标」+循环图标 / 已同步「已同步」+对勾图标 /
+     *   不可用「无法同步」+警告图标 / 同步丢了「同步丢了」+警告图标；
+     *   按钮高度仍是 26px（加图标不撑高行）。
      * ★ 按钮里**没有** input/textarea（就是个 button）。
      * ★ 点击 → 写路由（POST，同源）→ 成功就地更新（不整页刷新）；失败显示「无法同步」并保留原状态。
      *
@@ -3405,8 +3434,10 @@ window.__ModuleLoader__.load({
                     .finally(() => { setBusy(false); });
             };
 
-            // ★ 「这次没同步成」也用警告色（但**不禁用按钮**：还能再点一次重试）。
-            const style = !view.available || view.failed || view.problem
+            // ★ 「这次没同步成」和「同步丢了」也用警告色（但**不禁用按钮**：还能再点）。
+            //   ★ lost 走警告色而不是「已同步」的绿色：开关还开着但原生目标已经不在，
+            //     按钮再绿就是在骗人（绿色 = 「一切正常」）。
+            const style = !view.available || view.failed || view.problem || view.state === 'lost'
                 ? offStyle
                 : (view.enabled ? onStyle : buttonStyle);
             // ★ 行内容器：宽度与居中**全在样式表里**（`.gb-dock-row`，宿主 CSS 变量算宽度）
@@ -3540,11 +3571,11 @@ window.__ModuleLoader__.load({
                         className: 'gb-focus',
                         style,
                         title: view.tooltip,
-                        // ★ aria-label 随三态变化（含当前状态语义）；图标的语义不重复读给屏幕阅读器。
+                        // ★ aria-label 随四态变化（含当前状态语义）；图标的语义不重复读给屏幕阅读器。
                         'aria-label': view.ariaLabel,
                         'aria-pressed': view.enabled ? 'true' : 'false',
                         'aria-disabled': (!view.available || busy) ? 'true' : 'false',
-                        // ★ 稳定的三态标识（测试与 DOM 都靠它认状态，不靠颜色）。
+                        // ★ 稳定的四态标识（测试与 DOM 都靠它认状态，不靠颜色）。
                         'data-state': view.state,
                         disabled: !view.available || busy,
                         onClick: toggle,
@@ -7195,7 +7226,7 @@ window.__ModuleLoader__.load({
                 const native = formatNativeGoalStatus(state?.nativeGoal);
                 // ★ 看板目标状态（进行中 / 已完成 / 已暂停）：账本归约 + 原生侧反向同步。
                 const goalStatus = formatGoalStatus(state?.goalStatus);
-                // 会话级同步开关（按钮三态 + 页签里那一句说明）。
+                // 会话级同步开关（按钮四态 + 页签里那一句说明）。
                 const sync = formatSyncButtonState(state?.nativeSync);
 
                 // ★ 取数失败 → 显示**可读诊断**（不再是一页空白）。
@@ -7971,16 +8002,18 @@ window.__ModuleLoader__.load({
             locale?.register?.(GOAL_TAB_ID, {
                 zh: {
                     'tab.goal': GOAL_TAB_LABEL,
-                    // ★ 同步按钮的三态文案（缺翻译时按钮回退中文常量，不会是空按钮）。
+                    // ★ 同步按钮的四态文案（缺翻译时按钮回退中文常量，不会是空按钮）。
                     'sync.goal': '追踪目标设为本会话目标',
                     'sync.done': '已同步',
                     'sync.unavailable': '无法同步',
+                    'sync.lost': '同步丢了',
                 },
                 en: {
                     'tab.goal': 'Goal Tracking',
                     'sync.goal': 'Set Tracked Goal as Session Goal',
                     'sync.done': 'Synced',
                     'sync.unavailable': 'Cannot Sync',
+                    'sync.lost': 'Sync Lost',
                 },
             });
         } catch {
