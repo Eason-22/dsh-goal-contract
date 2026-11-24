@@ -3184,6 +3184,10 @@ export function formatSyncOutcome(outcome, nativeGoalPresent = false) {
  * @param {any} [sync] 同步现场（{ outcome, nativeGoal }）：
  *   `outcome` = 这次同步的真实结果（写路由回的，或状态里带的 lastSync）；
  *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）。
+ *   `contractCompleted` = **契约是不是全做完了**（调用方按「契约 + 账本」自己归约，
+ *   口径见 {@link formatContractCompletion}，与服务端 ledger.goalCompletion 的 ② 一致）：
+ *   true ⇒ 按「已完成」显示，**不许**再写「已同步 · 推进中」
+ *   （2026-11-24 真机：7 条验收 / 18 个里程碑全做完，按钮还写「推进中」）。
  *   ★ 这个参数**可以不传**（面板那处就不传）：不传 = 不知道原生目标还在不在，
  *     只能按开关判定，**绝不会被误判成「同步丢了」**；
  *     传了才按 `hasOwnProperty('nativeGoal')` 作数：键在且值是对象 = 原生目标在，
@@ -3225,7 +3229,18 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
         : '';
     const nativeDone = nativeStateRaw === 'complete' || nativeStateRaw === 'completed';
     const nativePaused = nativeStateRaw === 'paused' || nativeStateRaw === 'blocked';
-    const finished = goalDone || nativeDone;
+    // ★★ task-16（2026-11-24 用户报障）：**契约全做完**也算完成。
+    //   为什么必须加这一条（原来只看 phase，所以真机一直写「推进中」）：
+    //     · 原生目标的 phase 只有宿主能改，而本插件的闸**不许**模型自行把原生目标
+    //       标成完成（rules.js 的 nativeGoalSetsComplete → 拒绝）⇒ 它永远是 'active'；
+    //     · 账本 phase 也只有 goal_complete 落地才会变 'complete'
+    //       （reduceGoalState 只认 declare / amend / complete / pause 四种条目）。
+    //   于是「7 条验收 / 18 个里程碑全勾完」时两个 phase 都还是 'active'，
+    //   按钮一路写「已同步 · 推进中」——活干完了还说在推进。
+    //   ★ 判据与**服务端 ledger.goalCompletion 的 ②**一致（所有验收条都勾完了就算完成），
+    //   由调用方按「契约 + 账本」自己归约（见 formatContractCompletion），不另发明一套。
+    const contractCompleted = syncInfo !== null && syncInfo.contractCompleted === true;
+    const finished = goalDone || nativeDone || contractCompleted;
     // ★ 目标在推进（用户要看见「推进中」，不是干巴巴一句「已同步」）。
     // ★★ 第二道防线（2026-11-23 用户报障）：**目标已经完成时一律不许写「推进中」**
     //   （goalDone / nativeDone 任一为真都不许）—— 将来谁改了状态机，
@@ -3647,9 +3662,15 @@ export function createGoalSyncButton(React, translate = null) {
         // ★ 第 4 个参数：取数失败的诊断 → tooltip/aria-label 里带上**原因**。
         // ★ 第 5 个参数：这次同步的**真实结果**（outcome）+ 原生目标在不在（nativeGoal）
         //   —— 按钮据此显示真实结果，**不许**只凭开关就写「已同步」。
+        // ★★ task-16（2026-11-24 用户报障）：再加一条「**契约是不是全做完了**」
+        //   （contractCompleted）—— 真机：7 条验收 / 18 个里程碑全勾完了，
+        //   按钮还写「已同步 · 推进中」（phase 判据与「做没做完」脱钩，
+        //   详见 formatContractCompletion 的注释）。
+        const contractCompletion = formatContractCompletion(contract, ledgerEntries);
         const view = formatSyncButtonState(nativeSync, failed, translate, loadFailure, {
             outcome: syncOutcome,
             nativeGoal,
+            contractCompleted: contractCompletion.completed,
         });
 
         const toggle = () => {
@@ -3751,6 +3772,18 @@ export function createGoalSyncButton(React, translate = null) {
             : Math.round((weightedDone / acceptanceTotal) * 100);
         // ★ 文案：双读数 `1/3 项 · 2/6 点`；
         //   **没有点位时不写「· 0/0 点」**（0/0 无意义，还会被误读成 0%）。
+        // ★★★ task-16 事实记录（2026-11-24 用户截图：
+        //   「✅ 已同步 · 推进中            7/7 项 · 18/18 点」）：
+        //   **这一行上的两半都是本插件画的** ——
+        //     · 左边「✅ 已同步 · 推进中」= 同步按钮**自己的文案**
+        //       （formatSyncButtonState 里的 '已同步 · 推进中'；左边那个 ✓ 是按钮的
+        //        'check' 图标，createSyncIcon 画的）；
+        //     · 右边「7/7 项 · 18/18 点」= 这段双读数（就是下面这个 progressText）。
+        //   DSH 原生横幅**不可能**产生这两句文案（它不知道本插件的同步开关，
+        //   更不知道「验收条目 / 里程碑」这两个概念）⇒ 不是「原生横幅嵌了我们的数字」。
+        //   ★ 而 composer.dock 上那条**独立进度条**（task-15 的 m2）在原生目标存在时
+        //     整条不渲染（formatContractProgress → null，节点数 0），
+        //     「一个屏幕不许两个进度」这条规矩**没被破坏**。
         const progressText = milestoneTotal === 0
             ? `${acceptanceDone}/${acceptanceTotal} 项`
             : `${acceptanceDone}/${acceptanceTotal} 项 · ${milestoneDone}/${milestoneTotal} 点`;
@@ -4032,6 +4065,63 @@ export function formatContractProgress(contract, nativeGoal, entries = []) {
         total,
         percent: Math.round((done / total) * 100),
         text: `${done}/${total} 已完成`,
+    };
+}
+
+/**
+ * 算「契约是不是**全部做完**」（**纯函数**：客户端自己归约账本，不必等服务端再算一次）。
+ *
+ * ★★★ task-16（2026-11-24 用户报障）：「7 条验收 / 18 个里程碑全做完，
+ *   输入框上方还写『已同步 · 推进中』」—— 根因就在这里：
+ *   按钮的「推进中 / 已完成」判据**只看 phase**（账本 phase + 原生目标 phase），
+ *   而 phase 与「里程碑做没做完」**完全脱钩**：
+ *     · 账本 phase 只认 declare / amend / complete / pause 四种条目
+ *       （ledger.reduceGoalState / rules.phaseOfEntries）；
+ *     · 原生目标的 phase 由宿主管，而本插件的闸**不许**模型自行标完成
+ *       （rules.js 的 nativeGoalSetsComplete → 拒绝）⇒ 它一直是 'active'。
+ *   所以「全做完」这件事必须**从契约这一侧**单独判一次。
+ *
+ * ★ 口径与**服务端 ledger.goalCompletion 的 ②**逐字一致
+ *   （那边是「全仓唯一的判据」：① phase 是 complete ② 所有验收条都勾完了）：
+ *   · 一条验收算「已完成」= 整条被勾上，**或者**它下面的里程碑全做完；
+ *   · **没有里程碑的验收条**（纯文字验收）算不算完成，看它自己有没有被勾上 ——
+ *     判据**不许只判里程碑**（7 条验收里有的没有里程碑，只判里程碑会漏掉它们）。
+ *
+ * @param {any} contract 插件自己的目标契约（state.contract）。
+ * @param {any[]} [entries] 账本条目（state.entries）：勾选态的来源。
+ * @returns {{completed: boolean, done: number, total: number, milestoneDone: number, milestoneTotal: number}}
+ */
+export function formatContractCompletion(contract, entries = []) {
+    const source = isPlainObject(contract) ? contract : null;
+    const empty = { completed: false, done: 0, total: 0, milestoneDone: 0, milestoneTotal: 0 };
+    if (!source) return empty;
+    const raw = Array.isArray(source.acceptance) ? source.acceptance : [];
+    const items = acceptanceItems(raw);
+    const checks = reduceAcceptanceChecks(Array.isArray(entries) ? entries : [], raw);
+    let done = 0;
+    let milestoneDone = 0;
+    let milestoneTotal = 0;
+    for (let index = 0; index < items.length; index += 1) {
+        const found = checks.get(index);
+        const itemChecked = found?.checked === true;
+        const list = found?.milestones ?? items[index].milestones.map((one) => ({
+            id: one.id,
+            checked: one.done === true,
+        }));
+        const allMilestonesDone = list.length > 0 && list.every((one) => one.checked === true);
+        // ★ 与服务端 reduceAcceptanceState 的 done 口径一致（整条勾上 **或** 里程碑全做完）。
+        if (itemChecked || allMilestonesDone) done += 1;
+        milestoneTotal += items[index].milestones.length;
+        milestoneDone += list.filter((one) => one.checked === true).length;
+    }
+    const total = items.length;
+    // ★ 一条验收都没有 → 不许说「做完了」（那只是「没有目标」）。
+    return {
+        completed: total > 0 && done >= total,
+        done,
+        total,
+        milestoneDone,
+        milestoneTotal,
     };
 }
 

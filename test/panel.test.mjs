@@ -66,6 +66,8 @@ import {
   filterLedgerRows,
   flattenText,
   formatChangeSummary,
+  // ★★ task-16：契约「是不是全做完了」（按钮的「已完成 / 推进中」判据）。
+  formatContractCompletion,
   // ★ task-15：插件自己的进度读数（原生横幅在时不显示）。
   formatContractProgress,
   formatContractView,
@@ -4136,4 +4138,151 @@ test('★ task-15 进度条：没有契约 → 整条不渲染（不许出现「
   const element = createGoalProgressEntry(React)({ sessionId: 's1' });
   const tree = element.type(element.props);
   assert.equal(tree, null, '★ 没有契约 → 这条不渲染（节点数 0）');
+});
+
+// ── task-16：「全做完」却还写「推进中」（2026-11-24 真机报障） ───────────────────
+//
+// ★ 用户真机截图（逐字）：
+//   「✅ 已同步 · 推进中            7/7 项 · 18/18 点」
+//   —— 契约 7 条验收 / 18 个里程碑**全部完成**，按钮却还写「推进中」。
+//
+// ★ 根因（查出来的，不是猜的）：
+//   按钮的「推进中 / 已完成」判据**只看 phase**（账本 phase + 原生目标 phase），
+//   而 phase 与「里程碑做没做完」**脱钩**：
+//     · 账本 phase 只认 declare / amend / complete / pause 四种条目
+//       （ledger.reduceGoalState / rules.phaseOfEntries）；
+//     · 原生目标的 phase 由宿主管，而本插件的闸**不许**模型自行标完成
+//       （rules.js 的 nativeGoalSetsComplete → 拒绝）⇒ 它一直是 'active'。
+//   ⇒ 「全做完」这件事必须**从契约这一侧**单独判一次（formatContractCompletion）。
+//
+// ★ 契约样本：7 条验收 / 18 个里程碑，其中**最后一条没有里程碑**（纯文字验收）
+//   —— 真机现场就是 7 条验收里有的没有 milestones，判据不许只判里程碑。
+const TASK16_CONTRACT = {
+    objective: '目标插件二审验收与优化方案',
+    acceptance: [
+        { title: 'A1 查清根因', milestones: [{ id: 'a1m1', title: 'M1' }, { id: 'a1m2', title: 'M2' }, { id: 'a1m3', title: 'M3' }] },
+        { title: 'A2 修好', milestones: [{ id: 'a2m1', title: 'M1' }, { id: 'a2m2', title: 'M2' }, { id: 'a2m3', title: 'M3' }, { id: 'a2m4', title: 'M4' }] },
+        { title: 'A3 验收', milestones: [{ id: 'a3m1', title: 'M1' }, { id: 'a3m2', title: 'M2' }, { id: 'a3m3', title: 'M3' }] },
+        { title: 'A4 回归', milestones: [{ id: 'a4m1', title: 'M1' }, { id: 'a4m2', title: 'M2' }, { id: 'a4m3', title: 'M3' }] },
+        { title: 'A5 产物', milestones: [{ id: 'a5m1', title: 'M1' }, { id: 'a5m2', title: 'M2' }] },
+        { title: 'A6 报告', milestones: [{ id: 'a6m1', title: 'M1' }, { id: 'a6m2', title: 'M2' }, { id: 'a6m3', title: 'M3' }] },
+        { title: 'A7 纯文字验收（没有里程碑）' },
+    ],
+};
+// ★ 账本里 18 个里程碑全勾上 + 那条纯文字验收也勾上（真机现场：goal_accept 记的账）。
+const TASK16_ALL_DONE = [
+    { kind: 'accept', accept: { text: 'A1 查清根因', milestone: 'a1m1', checked: true } },
+    { kind: 'accept', accept: { text: 'A1 查清根因', milestone: 'a1m2', checked: true } },
+    { kind: 'accept', accept: { text: 'A1 查清根因', milestone: 'a1m3', checked: true } },
+    { kind: 'accept', accept: { text: 'A2 修好', milestone: 'a2m1', checked: true } },
+    { kind: 'accept', accept: { text: 'A2 修好', milestone: 'a2m2', checked: true } },
+    { kind: 'accept', accept: { text: 'A2 修好', milestone: 'a2m3', checked: true } },
+    { kind: 'accept', accept: { text: 'A2 修好', milestone: 'a2m4', checked: true } },
+    { kind: 'accept', accept: { text: 'A3 验收', milestone: 'a3m1', checked: true } },
+    { kind: 'accept', accept: { text: 'A3 验收', milestone: 'a3m2', checked: true } },
+    { kind: 'accept', accept: { text: 'A3 验收', milestone: 'a3m3', checked: true } },
+    { kind: 'accept', accept: { text: 'A4 回归', milestone: 'a4m1', checked: true } },
+    { kind: 'accept', accept: { text: 'A4 回归', milestone: 'a4m2', checked: true } },
+    { kind: 'accept', accept: { text: 'A4 回归', milestone: 'a4m3', checked: true } },
+    { kind: 'accept', accept: { text: 'A5 产物', milestone: 'a5m1', checked: true } },
+    { kind: 'accept', accept: { text: 'A5 产物', milestone: 'a5m2', checked: true } },
+    { kind: 'accept', accept: { text: 'A6 报告', milestone: 'a6m1', checked: true } },
+    { kind: 'accept', accept: { text: 'A6 报告', milestone: 'a6m2', checked: true } },
+    { kind: 'accept', accept: { text: 'A6 报告', milestone: 'a6m3', checked: true } },
+    { kind: 'accept', accept: { text: 'A7 纯文字验收（没有里程碑）', checked: true } },
+];
+
+test('★★ task-16：7 条验收 / 18 个里程碑全做完 → 按钮必须写「已完成」，绝不许写「推进中」', () => {
+    // ① 契约这一侧的完成判定（与服务端 ledger.goalCompletion 的 ② 同一口径）。
+    const completion = formatContractCompletion(TASK16_CONTRACT, TASK16_ALL_DONE);
+    assert.equal(completion.total, 7, '★ 7 条验收');
+    assert.equal(completion.done, 7, '★ 7 条验收全做完');
+    assert.equal(completion.milestoneTotal, 18, '★ 18 个里程碑');
+    assert.equal(completion.milestoneDone, 18, '★ 18 个里程碑全做完');
+    assert.equal(completion.completed, true, '★ 全做完 ⇒ 算完成');
+    // ② 按钮：phase 仍然是 'active'（原生目标被闸挡着不许自行标完成），
+    //   但契约全做完 ⇒ 必须显示「已完成」（真机：这里原来写「已同步 · 推进中」）。
+    const view = formatSyncButtonState(
+        { available: true, enabled: true, goalState: 'active' },
+        false,
+        null,
+        null,
+        { outcome: null, nativeGoal: { state: 'active', phase: 'active' }, contractCompleted: completion.completed },
+    );
+    assert.equal(view.state, 'done', '★ 完成态');
+    assert.equal(view.text, '已完成', '★ 头部状态文案是「已完成」');
+    assert.ok(!/推进中/u.test(view.text), '★ 全做完了，不许写「推进中」');
+});
+
+test('★ task-16：还差一条没做完 → 仍写「已同步 · 推进中」（不许提前报完成）', () => {
+    // ★ 对照组：把 A1 的第三个里程碑的勾选撤掉 → 那条验收就不算做完。
+    const partial = TASK16_ALL_DONE.filter((one) => one.accept.milestone !== 'a1m3');
+    const completion = formatContractCompletion(TASK16_CONTRACT, partial);
+    assert.equal(completion.done, 6, '★ 只做完 6 条验收');
+    assert.equal(completion.milestoneDone, 17, '★ 只做完 17 个里程碑');
+    assert.equal(completion.completed, false, '★ 没全做完');
+    const view = formatSyncButtonState(
+        { available: true, enabled: true, goalState: 'active' },
+        false,
+        null,
+        null,
+        { outcome: null, nativeGoal: { state: 'active', phase: 'active' }, contractCompleted: completion.completed },
+    );
+    assert.equal(view.state, 'synced');
+    assert.equal(view.text, '已同步 · 推进中', '★ 还没做完 ⇒ 照旧写「推进中」');
+});
+
+test('★ task-16：没有里程碑的验收条没勾上 → 不许算「做完了」（判据不许只判里程碑）', () => {
+    // ★ 关键反例：18 个里程碑**全做完**，但那条纯文字验收（A7）还没勾。
+    const partial = TASK16_ALL_DONE.filter((one) => one.accept.text !== 'A7 纯文字验收（没有里程碑）');
+    const completion = formatContractCompletion(TASK16_CONTRACT, partial);
+    assert.equal(completion.milestoneDone, 18, '★ 里程碑确实全做完了');
+    assert.equal(completion.done, 6, '★ 但那条没有里程碑的验收还没勾');
+    assert.equal(completion.completed, false, '★ 只判里程碑会漏掉没有里程碑的那条');
+});
+
+test('★ task-16：没有契约 → 不许说「已完成」（那只是「没有目标」）', () => {
+    const completion = formatContractCompletion(null, TASK16_ALL_DONE);
+    assert.equal(completion.completed, false);
+    assert.equal(completion.total, 0);
+});
+
+test('★ task-16 疑点 A：「已同步 · 推进中」与「N/M 项 · N/M 点」都出自本插件（原生横幅画不出这两句）', () => {
+    // ① 左半句 = 同步按钮**自己**的文案（formatSyncButtonState 的 '已同步 · 推进中'）。
+    const view = formatSyncButtonState(
+        { available: true, enabled: true, goalState: 'active' },
+        false,
+        null,
+        null,
+        { outcome: null, nativeGoal: { state: 'active' } },
+    );
+    assert.equal(view.text, '已同步 · 推进中', '★ 左半句是本插件按钮自己的文案');
+    // ② 右半句的双读数模板也在本插件源码里 ——
+    //   DSH 原生横幅不认识「验收条目 / 里程碑」这两个概念，不可能产生「项 / 点」读数。
+    const clientSource = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+    assert.ok(clientSource.includes('${acceptanceDone}/${acceptanceTotal} 项'), '★ 右半句的「项」读数出自本插件源码');
+    assert.ok(clientSource.includes('${milestoneDone}/${milestoneTotal} 点'), '★ 右半句的「点」读数出自本插件源码');
+});
+
+test('★ task-16 疑点 A：原生目标存在 + 有契约 → composer.dock 那条独立进度条节点数 0', () => {
+    // ★ 纯函数判据：有原生目标 → 整条不渲染（task-15 的 m2，一个屏幕不许两个进度）。
+    assert.equal(
+        formatContractProgress(TASK16_CONTRACT, { state: 'active' }, TASK16_ALL_DONE),
+        null,
+        '★ 有原生目标 → 插件这条进度条不显示',
+    );
+    // ★ 渲染层：节点数 = 0。
+    const React = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: () => [{
+            sessionId: 's1',
+            contract: TASK16_CONTRACT,
+            nativeGoal: { state: 'active', phase: 'active' },
+            entries: TASK16_ALL_DONE,
+        }, () => {}],
+        useEffect: () => {},
+    };
+    const element = createGoalProgressEntry(React)({ sessionId: 's1' });
+    const tree = element.type(element.props);
+    assert.equal(tree, null, '★ 有原生目标 → 这条不渲染（节点数 0）');
 });
