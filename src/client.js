@@ -3402,11 +3402,30 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //   由调用方按「契约 + 账本」自己归约（见 formatContractCompletion），不另发明一套。
     const contractCompleted = syncInfo !== null && syncInfo.contractCompleted === true;
     const finished = goalDone || nativeDone || contractCompleted;
+    // ★★ 2026-11-24（用户报障）：「已同步」之后目标**一次都没跑过**，界面却写「推进中」。
+    //   真机读数：nativeGoal = { phase: 'active', activation: 'armed', roundsStarted: 0 }
+    //   —— `resume()` 只是把引信重新装好（解除暂停），**不会打出第一轮**；
+    //   真正跑轮的是宿主自己的 round driver，它没被触发过，所以 roundsStarted 一直是 0。
+    //   ★ 判据取 `roundsStarted === 0`：目标在、没完成、却一轮没跑 = **还没真正启动**。
+    //     此时说「推进中」是假话（用户在等，机器没动）。
+    //   ★★ 「不知道」≠「是 0」—— 和上面 nativeGoalPresent 同一个教训（这里踩过第二次）：
+    //     少数字段的调用方（老测试夹具 `{ nativeGoal: { id: 'x' } }`）根本不会带这个键，
+    //     直接当 0 会把「已同步」误降成「待启动」。所以必须用 hasOwnProperty 判**键在不在**。
+    const nativeRoundsKnown = nativeGoalPresent
+        && Object.prototype.hasOwnProperty.call(syncInfo.nativeGoal, 'roundsStarted');
+    const nativeRoundsStarted = nativeRoundsKnown
+        ? (Number.isFinite(Number(syncInfo.nativeGoal.roundsStarted))
+            ? Number(syncInfo.nativeGoal.roundsStarted)
+            : 0)
+        : 0;
+    const nativeNotStarted = nativeRoundsKnown && nativeRoundsStarted === 0;
     // ★ 目标在推进（用户要看见「推进中」，不是干巴巴一句「已同步」）。
     // ★★ 第二道防线（2026-11-23 用户报障）：**目标已经完成时一律不许写「推进中」**
     //   （goalDone / nativeDone 任一为真都不许）—— 将来谁改了状态机，
     //   也不会又冒出「已完成 · 推进中」。
-    const running = !goalDone && !nativeDone
+    // ★★ 第三道防线（2026-11-24 用户报障）：**一轮都没跑过时也不许写「推进中」**
+    //   ——「连上了」和「在走」是两件事，混在一句话里就是假话。
+    const running = !goalDone && !nativeDone && !nativeNotStarted
         && (goalStateRaw === 'active' || nativeStateRaw === 'active');
     const state = problem
         ? 'unavailable'
@@ -3419,11 +3438,16 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
                 : 'idle'));
     const preset = SYNC_BUTTON_STATES[state];
     // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
+    // ★★ 2026-11-24：「已同步」有两层意思，必须分开说 ——
+    //   跑过轮次 → 「已同步 · 推进中」；一轮没跑 → 「已同步 · 待启动」。
+    //   后者是**如实描述**：目标挂上去了、连上了，但机器还没动。
     const text = problem
         ? problem.text
         : (state === 'synced' && running
             ? '已同步 · 推进中'
-            : pickLocaleText(translate, preset.localeKey, preset.text));
+            : (state === 'synced' && nativeNotStarted
+                ? '已同步 · 待启动'
+                : pickLocaleText(translate, preset.localeKey, preset.text)));
     // ★ 取数失败的诊断（读不到状态 → 原因必须**看得见**）。
     const detail = isPlainObject(loadFailure) ? formatLoadFailureDetails(loadFailure) : null;
     const failureReason = detail ? detail.reason : '';

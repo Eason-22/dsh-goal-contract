@@ -427,3 +427,45 @@ test('★ 面板：同步开关关着 ⇒ 徽标是「未同步」，不许报�
   assert.equal(text(badge).join(''), '未同步', '开关关着 ⇒ 「未同步」');
   assert.equal(text(tree).join('').includes('同步丢了'), false, '开关关着不是「同步丢了」');
 });
+
+// ★★★★★★★ 2026-11-24（用户报障）：同步后目标一轮都没跑，界面却写「推进中」 ★★★★★★★
+//
+// ★ 真机读数：nativeGoal = { phase: 'active', activation: 'armed', roundsStarted: 0 }
+//   —— `goalsService.resume()` 只是把引信重新装好（解除暂停），**不会打出第一轮**；
+//     真正跑轮的是宿主自己的 round driver，它没被触发过，所以 roundsStarted 一直是 0。
+//   ⇒ 旧判据只问「phase 是不是 active」，于是把「连上了但没动」说成「推进中」。
+//
+// ★ 判据：目标在 + 没完成 + **roundsStarted === 0** ⇒ 还没真正启动，文案「已同步 · 待启动」。
+//
+// ★★ 最容易做错的一处（这里踩过第二次）：「不知道」≠「是 0」。
+//   少数字段的调用方（本文件上面那些老夹具 `{ nativeGoal: { id: 'x' } }`）根本不会带
+//   `roundsStarted` 这个键 —— 直接当 0 会把「已同步」误降成「待启动」（6 条老用例当场红）。
+//   所以实现必须用 hasOwnProperty 判**键在不在**。
+
+test('★★ 2026-11-24：目标在、phase 是 active、但 roundsStarted 是 0 → 「已同步 · 待启动」（不许说推进中）', () => {
+  const view = formatSyncButtonState(ON, false, null, null, {
+    nativeGoal: { id: 'x', phase: 'active', state: 'active', activation: 'armed', roundsStarted: 0 },
+  });
+  assert.equal(view.state, 'synced', '目标确实在、开关开着 ⇒ 仍是 synced 态（不是丢了）');
+  assert.equal(view.text, '已同步 · 待启动', '★ 一轮没跑 ⇒ 如实说「待启动」，不许说「推进中」');
+  assert.doesNotMatch(view.text, /推进中/, '★ 这个断言是这条用例的正题');
+  assert.equal(view.icon, 'check', '图标不变：连上了就是连上了');
+});
+
+test('★ 2026-11-24 对照组：roundsStarted 大于 0 → 仍是「已同步 · 推进中」（真在走才说在走）', () => {
+  const view = formatSyncButtonState(ON, false, null, null, {
+    nativeGoal: { id: 'x', phase: 'active', state: 'active', activation: 'armed', roundsStarted: 3 },
+  });
+  assert.equal(view.state, 'synced');
+  assert.equal(view.text, '已同步 · 推进中', '★ 真跑过轮次 ⇒ 照旧说「推进中」');
+});
+
+test('★ 2026-11-24 第三道防线：没带 roundsStarted 这个键 → 不许判成「待启动」（不知道 ≠ 是 0）', () => {
+  const view = formatSyncButtonState(ON, false, null, null, { nativeGoal: { id: 'x', phase: 'active', state: 'active' } });
+  assert.equal(view.state, 'synced');
+  assert.equal(
+    view.text,
+    '已同步 · 推进中',
+    '★ 键不在 = 不知道跑没跑过 ⇒ 保持旧行为（不许凭「没有这个字段」就降级成待启动）',
+  );
+});
