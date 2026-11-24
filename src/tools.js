@@ -118,7 +118,7 @@ phaseOfEntries,
 // ★★ 目标路由闸：queue 动作要写一条**形状完全一致**的队列条目
     //   （和 t84 自动路由进队列用的是同一套规整函数 —— 两套形状迟早漂）。
     //   ★ queueStatusAfterRoute：三选一之后队列条目的状态该跟着走（R5）。
-    import { makeQueueId, normalizeQueueEntry, queueStatusAfterRoute, reduceAllQueueEntries, reduceQueueEntries, updateQueueEntry } from './queue.js';
+    import { makeQueueId, normalizeQueueEntry, QUEUE_STATUSES, queueStatusAfterRoute, reduceAllQueueEntries, reduceQueueEntries, updateQueueEntry } from './queue.js';
 
 export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool };
 
@@ -5689,22 +5689,83 @@ downgradeApproved = null,
         const status = queueStatusAfterRoute(statusAction);
         // `queue` 的目标状态就是 open —— 什么都不用做（它本来就开着）。
         if (status === 'open') return false;
+        // ★ 状态值只许用白名单（QUEUE_STATUSES）：白名单外的一律丢弃，不写进账本。
+        if (!QUEUE_STATUSES.includes(status)) {
+            logger?.warn?.(
+                '[dsh-goal-contract] 队列状态迁移跳过：目标状态不在白名单内'
+                + `（goalId=${goalId} 动作=${statusAction}）`,
+            );
+            return false;
+        }
         try {
             const history = await ledger.history(goalId, 500);
             const entries = reduceAllQueueEntries(history);
-            const ids = new Set(
-                (Array.isArray(texts) ? texts : [])
-                    .map((one) => String(one ?? '').trim())
-                    .filter((one) => one !== '')
-                    .map((one) => makeQueueId(one)),
-            );
-            if (ids.size === 0) return false;
-            const target = entries.find((entry) => ids.has(String(entry?.id ?? '')));
-            if (!target) return false;
+            const textList = (Array.isArray(texts) ? texts : [])
+                .map((one) => String(one ?? '').trim())
+                .filter((one) => one !== '');
+            const ids = new Set(textList.map((one) => makeQueueId(one)));
+            // ★★ texts 全空 = 这次路由**没有任何可对账的引文** → 不许去动队列里别人的待办。
+            //   （早退放在兜底**之前**：不然一次没引文的路由会把最近一条 open 直接销掉 ——
+            //     作用面被放大，账本会说假话。）
+            //   这不是失败，是「无事可做」，但要让日志能看出来，别静默。
+            if (ids.size === 0) {
+                logger?.warn?.(
+                    `[dsh-goal-contract] settleQueueStatus 跳过：texts 全空（goalId=${goalId}, 目标状态=${status}）`,
+                );
+                return false;
+            }
+            // ★ 失败时要说清「本来想改哪一条」：摘要截到 60 字内。
+            const summary = textList.join(' / ').slice(0, 60);
+            // ★★ 真失败时的唯一出口：warn 说清是哪一次、哪条、为什么，账本也留一条
+            //   （append-only：只追加，不改历史条目）。
+            const recordFailure = async (why, closest) => {
+                logger?.warn?.(
+                    `[dsh-goal-contract] 队列状态迁移失败：${why}`
+                    + `（goalId=${goalId} status=${status} 候选=${entries.length} texts="${summary}"）`,
+                );
+                await ledger.append({
+                    goalId,
+                    revision,
+                    at,
+                    kind: 'queue',
+                    queue: closest ?? null,
+                    reason: `兜底也失败：${why}`
+                        + `（goalId=${goalId} status=${status} 候选=${entries.length} texts="${summary}"）`,
+                    by: 'model',
+                });
+                return false;
+            };
+            // ① 先按 id 找（老逻辑一个字没动：id 只由文字决定，文字对得上就是它）。
+            let target = entries.find((entry) => ids.has(String(entry?.id ?? ''))) ?? null;
+            // ② ★★ 兜底：按 id 找不到（模型 quote 与当初记进队列的原话不完全一致）时，
+            //   退回「账本写入顺序里最后一条还 open 的条目」——
+            //   三选一的结果与队列现状对不上 = 账本会说假话（比不拦更糟），
+            //   所以宁可对上最近这条，也不许让队列条目永远停在 open。
+            let byFallback = false;
+            if (!target) {
+                const openEntries = reduceQueueEntries(history);
+                if (openEntries.length > 0) {
+                    target = openEntries[openEntries.length - 1];
+                    byFallback = true;
+                }
+            }
+            // ③ 一条 open 都没有 → 真失败（不许静默 return false：账本要留痕）。
+            if (!target) {
+                return await recordFailure(
+                    '没有可结算的队列条目（按 id 没匹配上，也没有 open 的条目可兜底）',
+                    entries.length > 0 ? entries[entries.length - 1] : null,
+                );
+            }
+            // ④ 目标状态已经是它了 → 什么都不用改（不是失败）。
             if (String(target.status ?? '') === status) return false;
             const updated = updateQueueEntry(entries, target.id, { status });
             const payload = updated.find((entry) => String(entry?.id ?? '') === String(target.id ?? ''));
-            if (!payload) return false;
+            if (!payload) {
+                return await recordFailure(
+                    '找到条目但改不出新状态（updateQueueEntry 没给出改后的条目）',
+                    target,
+                );
+            }
             await ledger.append({
                 goalId,
                 revision,
@@ -5712,13 +5773,18 @@ downgradeApproved = null,
                 kind: 'queue',
                 queue: payload,
                 reason: `目标路由 ${action}：队列条目状态改为 ${status}`
-                    + `（${String(target.quote ?? target.text ?? '')}）`,
+                    + `（${String(target.quote ?? target.text ?? '')}）`
+                    + (byFallback ? ' —— ★ 按 id 没匹配上，退回最近一条 open 兜底结算' : ''),
                 by: 'model',
             });
             return true;
         } catch (error) {
             // ★ 队列状态迁移失败**不许让整个路由失败**（路由本身已经记完账了）。
-            logger?.warn?.(`[dsh-goal-contract] 队列状态迁移失败（不影响本次路由）: ${error?.message ?? error}`);
+            //   ★ 这里**不**再 append 账本：catch 抓的很可能就是账本写失败，
+            //     再写一次会递归失败 —— 只把 warn 说全（哪次、什么状态、什么原因）。
+            logger?.warn?.(
+                `[dsh-goal-contract] 队列状态迁移失败（不影响本次路由）: goalId=${goalId} 目标状态=${status} 原因=${error?.message ?? error}`,
+            );
             return false;
         }
     };

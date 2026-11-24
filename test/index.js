@@ -167,6 +167,8 @@ import './native-sync-agentid.test.mjs';
 import './queue-open-only.test.mjs';
 // ★ task-6：写侧看得见 noted —— 队列状态结算（settleQueueStatus）不再只认 open。
 import './queue-settle-noted.test.mjs';
+// ★ task-18：settleQueueStatus 的兜底结算 / 失败留痕 / texts 全空早退（四个场景）。
+import './queue-settle-fallback.test.mjs';
 // ★ task-7：面板队列的显示层截断（几百字的原话在面板上要能一眼扫完；数据层一个字都不动）。
 import './queue-truncate.test.mjs';
 // ★ task-9：汇报格式写进插件注入（目标 + 里程碑表格）—— 首句引导文案 + pre-step 一行提示。
