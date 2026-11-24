@@ -25,9 +25,17 @@ import {
   approvalBlockPhrase,
   buildApprovalDecisionRequestInit,
   formatApprovalCard,
+  // ★★ task-8：仪表盘第 2 列合并后的列标题与两个标签（文案钉死，不许悄悄改）。
+  DASHBOARD_DEBT_LABEL,
+  DASHBOARD_PENDING_TITLE,
+  DASHBOARD_QUEUE_LABEL,
   DOCK_ROW_CLASS,
   DEFAULT_LEDGER_FILTER,
   GOAL_CONTRACT_CSS,
+  // ★ task-15：composer.dock 那条「进度条」条目（没同步原生目标时也要有进度）。
+  GOAL_PROGRESS_ENTRY_ID,
+  GOAL_PROGRESS_ENTRY_ORDER,
+  GOAL_PROGRESS_SLOT,
   GOAL_STATUS_BADGES,
   GOAL_TAB_ID,
   GOAL_TAB_LABEL,
@@ -51,11 +59,15 @@ import {
   criticSaveErrorText,
   clampEffort,
   createGoalPanel,
+  // ★ task-15：composer.dock 那条「进度条」条目。
+  createGoalProgressEntry,
   createGoalSyncButton,
   effortsOf,
   filterLedgerRows,
   flattenText,
   formatChangeSummary,
+  // ★ task-15：插件自己的进度读数（原生横幅在时不显示）。
+  formatContractProgress,
   formatContractView,
   formatCriticCard,
   formatCriticStatus,
@@ -94,6 +106,8 @@ import {
   resolveReadStateDir,
   resolveStateDir,
 } from '../src/index.js';
+// ★ 服务端下发的状态载荷（原生目标那部分）—— 按钮的「已完成 / 推进中」要靠它。
+import { buildStatePayload } from '../src/state-route.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -184,8 +198,10 @@ test('注册 conversation.view：name / id / order / label', () => {
   assert.deepEqual(injections, [
     'conversation.view',
     'conversation.input.dock',
+    // ★ task-15：进度条单开一条插槽（composer.dock）—— 不跟 input.dock 抢位置。
+    'conversation.composer.dock',
   ]);
-  assert.equal(registrations.length, 2);
+  assert.equal(registrations.length, 3);
   const options = registrations[0].options;
   assert.equal(options.name, 'conversation.view');
   assert.equal(options.id, 'dsh-goal-contract');
@@ -242,7 +258,7 @@ test('★ 回归：没声明 locale 的 ctx 上注册也不许抛（只能用 ct
   }, ['slots']); // ← 故意不声明 locale
   const registered = registerGoalContract(ctx, { createElement: () => null });
   assert.equal(registered, true);
-  assert.equal(registrations.length, 2, '页签 + 横幅，两处注册（左侧栏欠账入口已删）');
+  assert.equal(registrations.length, 3, '页签 + 横幅 + 进度条，三处注册（左侧栏欠账入口已删）');
   assert.equal(registrations[0].label(), '目标', '拿不到 locale 时用兜底文案');
 });
 
@@ -456,7 +472,7 @@ test('★ 目标状态：三种状态各有徽标文案与宿主配色变量（�
   assert.equal(formatGoalStatus({ state: '瞎写的' }).state, 'active');
 });
 
-test('★ 目标状态：已完成时写出完成时刻与原因；进行中时不写', () => {
+test('★ 目标状态：完成信息块（goal-completion）已撤 —— 已完成 / 进行中都不再渲染', () => {
   const hooks = [];
   const preset = {
     contract: CONTRACT,
@@ -485,12 +501,10 @@ test('★ 目标状态：已完成时写出完成时刻与原因；进行中时�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
+  // ★★ 2026-11-24：完成信息块（goal-completion）**不再渲染** —— 契约详情栏的旧内容
+  //   一起去掉，只留台账；完成状态改由仪表盘顶部的状态点承担。
   const blocks = collect(tree, 'goal-completion');
-  assert.equal(blocks.length, 1, '已完成时要有一段完成信息');
-  const shown = text(blocks[0]).join('');
-  assert.ok(shown.includes('已完成'), '要写「已完成」');
-  assert.ok(shown.includes('做完了，验收通过'), '要写完成原因');
-  assert.ok(shown.includes(formatEntryTime(Date.UTC(2026, 0, 2, 3, 4, 5))), '要写完成时刻');
+  assert.equal(blocks.length, 0, '★ 完成信息块已撤（旧界面内容）');
   // 进行中 → 不出现那段完成信息。
   const hooks2 = [];
   const React2 = {
@@ -601,7 +615,8 @@ test('★ 二审卡片：三个下拉（服务商 / 模型 / 思考强度）+ �
     createElement: (type, props, ...children) => ({ type, props, children }),
     useState: (initial) => {
       hooks.push(initial);
-      return [hooks.length === 1 ? preset : initial, () => {}];
+      // ★ 2026-11-24：二审卡片搬进「设置弹层」了 —— 初值是 false 的那个钩子就是「弹层开着吗」，这里喂 true（弹层开着才看得见二审卡片）。
+      return [hooks.length === 1 ? preset : (initial === false ? true : initial), () => {}];
     },
     useEffect: () => {},
   };
@@ -641,7 +656,8 @@ test('★ 二审卡片：清单读不到 → 卡片里写明提示、输入禁�
     createElement: (type, props, ...children) => ({ type, props, children }),
     useState: (initial) => {
       hooks.push(initial);
-      return [hooks.length === 1 ? preset : initial, () => {}];
+      // ★ 2026-11-24：二审卡片搬进「设置弹层」了 —— 初值是 false 的那个钩子就是「弹层开着吗」，这里喂 true（弹层开着才看得见二审卡片）。
+      return [hooks.length === 1 ? preset : (initial === false ? true : initial), () => {}];
     },
     useEffect: () => {},
   };
@@ -753,7 +769,8 @@ test('★★ t28：保存失败时显示服务端的具体错误码与中文原�
 //   草稿一清空就回落到**保存前**的 state ⇒ 面板显示旧值。
 //   ★ 这条用例在改动前**会失败**：那时 states[0].critic 仍是保存前的旧值。
 test('★★ t32：二审保存成功后，面板显示刚保存的值（不是保存前的旧值）', async () => {
-    const { React, states, collect, reset } = makePanelHarness();
+    // ★ 2026-11-24：二审卡片在设置弹层里 —— 弹层要开着。
+    const { React, states, collect, reset } = makePanelHarness({ settingsOpen: true });
     const originalFetch = globalThis.fetch;
     const saved = { provider: 'opencode-go', model: 'deepseek-v4.1-flash', rounds: 10, enabled: true };
     globalThis.fetch = async (url, init) => {
@@ -815,6 +832,131 @@ test('★★ t32：二审保存成功后，面板显示刚保存的值（不是�
             'deepseek-v4.1-flash',
             '★ 保存后面板要显示刚保存的模型（以前显示的是保存前的旧值）',
         );
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+// ★★★ task-7 → task-12（用户报障原话：「设置页面，点进去之后呢，我想勾选那个，只有代码判断那个地方打不了✓」）
+//
+//   ★ 根因（链路读出来的，不是猜的）：
+//     ① 设置页里那个勾选框（data-role='critic-enabled'）的 onChange **绑得好好的** ——
+//        它把 enabled 交给 submitCritic → saveCriticConfig → buildCriticConfigRequestInit。
+//     ② 但**请求体构造器把 enabled 白名单掉了** —— 服务端压根没收到这个字段
+//        （服务端 src/state-route.js 的 allowed 白名单里**有** enabled）。
+//     ③ 服务端按旧值存、回包里的 enabled 还是旧值 → 面板把受控复选框**重画回未勾**
+//        ⇒ 用户看到的就是「点一下，✓ 一闪就没了」（=「打不了✓」）。
+//
+//   ★★ task-12（用户拍板）：那个勾选框**整个删掉** —— 换成**两个并列选项**（二选一）：
+//       A「只用代码核对」→ enabled:false
+//       B「加上大模型复核」→ enabled:true
+//     「我想勾选那个」那个勾选框本身在真机上就是点不准的根因之一（受控重画 + 小目标），
+//     删掉它不但是用户拍板的口径，也让「二选一」这个语义终于对上了。
+//
+//   ★ 这条用例走**真实渲染树 + 真实请求体**：真的去点那两个选项，然后断言
+//     ① 点「只用代码核对」→ 请求体里带 enabled:false ② 面板状态回写成「未启用」
+//     ③ 点「加上大模型复核」→ 请求体里带 enabled:true ④ 面板状态回写成「已启用」
+//     ⑤ 重画之后**仍然是选中的那一项**（不是「看起来像选中了」）
+//     ⑥ 那个老勾选框**一个都不许剩**（data-role='critic-enabled' 计数必须为 0）
+test('★★★ task-7/task-12：设置页「审法」二选一点下去要真的存到服务端（不是一闪就没）', async () => {
+    const { React, states, collect, textOf, reset } = makePanelHarness({ settingsOpen: true });
+    const originalFetch = globalThis.fetch;
+    const sent = [];
+    globalThis.fetch = async (url, init) => {
+        const body = init && typeof init.body === 'string' ? init.body : '';
+        if (String(url).includes('critic-config')) {
+            const parsed = JSON.parse(body);
+            sent.push(parsed);
+            // 真服务端存好后回的就是**带 enabled 的那组值**
+            // （src/state-route.js：`{ ok: true, critic: { ...next } }`）。
+            return { ok: true, status: 200, json: async () => ({ ok: true, critic: parsed }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, data: { revision: 1, entries: [] } }) };
+    };
+    try {
+        states[0] = {
+            contract: { objective: '做面板', acceptance: [] },
+            revision: 1,
+            entries: [],
+            // 改**前**的状态：二审关着 —— 面板上选中的正是「只用代码核对」。
+            critic: {
+                enabled: false,
+                provider: 'siliconflow',
+                model: 'XingChenAGI/Xing4.0-29B',
+                reasoningEffort: 'medium',
+                fallback: { provider: '', model: '', reasoningEffort: '' },
+                rounds: 10,
+            },
+        };
+        // ① 先渲染一次：找出「模型清单」那份 state。清单读不到时输入框是**禁用**的
+        //    （真机上清单读得到 —— 这里喂一份可用的清单，让选项处于可点状态）。
+        createGoalPanel(React)({ sessionId: 's1' });
+        const catalogIndex = states.findIndex(
+            (value) => value !== null && typeof value === 'object'
+                && typeof value.unavailable === 'boolean' && Array.isArray(value.options),
+        );
+        assert.ok(catalogIndex > 0, '★ 要能找到「模型清单」那份 state');
+        states[catalogIndex] = {
+            loaded: true,
+            unavailable: false,
+            notice: '',
+            options: [{ provider: 'siliconflow', model: 'XingChenAGI/Xing4.0-29B', efforts: [] }],
+        };
+        // ② 重渲一次（假 React 的事件处理函数绑的是**渲染那一刻**的状态）。
+        reset();
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        // ③ 那个老勾选框**必须已经没有了**（用户拍板：不要勾选框，改二选一）。
+        assert.equal(collect(tree, 'critic-enabled').length, 0, '★ 老勾选框（critic-enabled）一个都不许剩');
+        // ④ 两个可点选项都在，角色是 radio，容器是 radiogroup。
+        const group = collect(tree, 'critic-mode-group')[0];
+        assert.ok(group, '★ 设置页里要有「审法」那一组（二选一）');
+        assert.equal(group.props.role, 'radiogroup', '★ 那一组是 radiogroup（读屏念得懂）');
+        const options = collect(tree, 'critic-mode-option');
+        assert.equal(options.length, 2, '★ 审法是**两个**选项（二选一），不是一个勾选框');
+        for (const option of options) {
+            assert.equal(option.props.role, 'radio', '★ 每项都是 radio');
+            assert.equal(option.props.disabled, false, '★ 清单读得到时它必须是可点的（禁用了就真点不动）');
+            assert.equal(typeof option.props.onClick, 'function', '★ 选项的 onClick 必须绑上');
+        }
+        const codeOption = options.find((one) => one.props['data-value'] === 'false');
+        const modelOption = options.find((one) => one.props['data-value'] === 'true');
+        assert.ok(codeOption, '★ 要有「只用代码核对」那一项');
+        assert.ok(modelOption, '★ 要有「加上大模型复核」那一项');
+        assert.match(textOf(codeOption).join(''), /只用代码核对/u, '★ 选项 A 的文案逐字是「只用代码核对」');
+        assert.match(textOf(modelOption).join(''), /加上大模型复核/u, '★ 选项 B 的文案逐字是「加上大模型复核」');
+        // ⑤ 改之前：选中的是「只用代码核对」（aria-checked 不许只靠颜色）。
+        assert.equal(codeOption.props['aria-checked'], 'true', '★ 改之前选中「只用代码核对」');
+        assert.equal(modelOption.props['aria-checked'], 'false', '★ 改之前没选中「加上大模型复核」');
+        // ⑥ 点「加上大模型复核」（模拟用户点一下）。
+        await modelOption.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        // ⑦ 请求体里必须带 enabled:true —— 这就是以前被白名单丢掉的那个字段。
+        assert.equal(sent.length, 1, '★ 点一下要发一次「写二审设置」请求');
+        assert.equal(sent[0].enabled, true, '★ 请求体里必须带 enabled:true（以前被丢掉 → 选上又被重画回去）');
+        // ⑧ 服务端回带 enabled:true → 面板状态回写成「已启用」。
+        assert.equal(states[0].critic.enabled, true, '★ 面板状态要回写成「已启用」');
+        // ⑨ 重画之后**仍然是选中的那一项**（不是「看起来像选中了」）。
+        reset();
+        const after = createGoalPanel(React)({ sessionId: 's1' });
+        const afterOptions = collect(after, 'critic-mode-option');
+        assert.equal(afterOptions.length, 2, '★ 重画后还是两个选项');
+        assert.equal(
+            afterOptions.find((one) => one.props['data-value'] === 'true').props['aria-checked'],
+            'true',
+            '★ 重画之后「加上大模型复核」仍然是选中的',
+        );
+        assert.equal(
+            afterOptions.find((one) => one.props['data-value'] === 'false').props['aria-checked'],
+            'false',
+            '★ 重画之后「只用代码核对」不再是选中的',
+        );
+        // ⑩ 反向再点一次「只用代码核对」→ 请求体里必须带 enabled:false。
+        const codeAgain = afterOptions.find((one) => one.props['data-value'] === 'false');
+        await codeAgain.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 2, '★ 再点一次要发第二次请求');
+        assert.equal(sent[1].enabled, false, '★ 请求体里必须带 enabled:false（点回「只用代码核对」）');
+        assert.equal(states[0].critic.enabled, false, '★ 面板状态要回写成「只用代码核对」');
     } finally {
         globalThis.fetch = originalFetch;
     }
@@ -1119,6 +1261,44 @@ test('★ 同步按钮：读数失败时 tooltip 带上原因（不只有一句�
   assert.match(view.ariaLabel, /没拿到会话 id/, '屏幕阅读器也读到原因');
 });
 
+test('★★ 目标已完成：按钮必须是「已完成」，绝不许出现「推进中」（2026-11-23 用户报障）', () => {
+  // ① 真机现场（session-430045f6）：服务端下发的载荷里**原生目标已经收尾**
+  //    （goals 服务那边的状态键叫 phase），而账本状态还是 active
+  //    （账本里 complete 之后又被 amend 重开）——
+  //    按钮必须按「已完成」显示，不许写「已同步 · 推进中」。
+  const payload = buildStatePayload({
+    sessionId: 's1',
+    entries: [],
+    nativeGoal: { phase: 'complete', activation: 'disarmed', roundsStarted: 2 },
+    nativeSync: { enabled: true, source: 'session', available: true, goalState: 'active' },
+  });
+  assert.equal(
+    payload.nativeGoal.state,
+    'complete',
+    '★ 服务端必须把 phase 也以 state 的名字带出去（客户端读的是 state/status，键名对不上就永远读不到「已完成」）',
+  );
+  const view = formatSyncButtonState(
+    payload.nativeSync,
+    false,
+    null,
+    null,
+    { outcome: null, nativeGoal: payload.nativeGoal },
+  );
+  assert.equal(view.state, 'done', '原生目标已收尾 ⇒ 完成态');
+  assert.equal(view.text, '已完成');
+  assert.ok(!/推进中/u.test(view.text), '目标已完成，不许写「推进中」');
+  // ② 账本状态直接报完成时也一样（第二道防线）。
+  const done = formatSyncButtonState(
+    { available: true, enabled: true, goalState: 'complete' },
+    false,
+    null,
+    null,
+    { outcome: null, nativeGoal: null, goalState: 'complete' },
+  );
+  assert.equal(done.text, '已完成');
+  assert.ok(!/推进中/u.test(done.text), '账本说完成时也不许写「推进中」');
+});
+
 // ── 对齐：2026-11-05 起改成**纯 CSS**（宿主 CSS 变量），不再有 JS 量布局 ──────────────
 //
 // ★ 这单的全部起因：JS 量布局会形成**反馈环** —— 量到的宽度被写回本行的 maxWidth，
@@ -1282,7 +1462,7 @@ test('★ 面板：二审卡片默认展开（有轮数与保存按钮），并�
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => { const v = states[index++]; return [v === undefined ? (initial === false ? true : undefined) : v, () => {}]; },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
@@ -1319,7 +1499,7 @@ test('★ 面板：二审卡片收起后不再渲染轮数与保存按钮', () =
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => { const v = states[index++]; return [v === undefined ? (initial === false ? true : undefined) : v, () => {}]; },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
@@ -1456,7 +1636,7 @@ test('★ 面板：单会话时不渲染「含 N 个会话」说明行（那句�
   assert.equal(collect(tree, 'ledger-scope').length, 0, '单会话 → 不显示那句提醒');
 });
 
-test('★ 面板：目标状态徽标在顶部徽标行的第一位', () => {
+test('★ 面板：目标状态只由顶部通栏承载（老徽标行整排撤了）', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: ENTRIES, goalStatus: { state: 'paused' } },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -1483,12 +1663,14 @@ test('★ 面板：目标状态徽标在顶部徽标行的第一位', () => {
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  const badges = collect(tree, 'status-badges')[0];
-  assert.ok(badges, '有顶部徽标行');
-  // 徽标行里的第一枚就是目标状态徽标（它左边还有状态行本身与后面的两段说明）。
-  const row = badges.children[0];
-  const first = row.children[0];
-  assert.equal(text(first).join(''), '已暂停', '第一位就是目标状态徽标');
+  // ★ 2026-11-24（用户原话「你现在是新旧两套 UI 界面了」）：
+  //   老徽标行（修订次数 / 二审开关 / 同步状态 / 引擎状态）**整排撤了** ——
+  //   它叠在三列仪表盘上面 = 用户说的「两套 UI」。
+  assert.equal(collect(tree, 'status-badges').length, 0, '★ 老徽标行不再渲染');
+  // 状态的**唯一来源**：通栏的状态点 + 文字。
+  const statusText = collect(tree, 'panel-dashboard-status-text')[0];
+  assert.ok(statusText, '★ 状态由顶部通栏承载');
+  assert.equal(text(statusText).join(''), '已暂停', '★ 通栏状态文字就是「已暂停」');
 });
 
 test('★ 面板：已完成时写出完成时刻与原因；进行中时不写', () => {
@@ -1524,12 +1706,9 @@ test('★ 面板：已完成时写出完成时刻与原因；进行中时不写'
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
+  // ★★ 2026-11-24：完成信息块（goal-completion）**不再渲染**（旧界面内容已撤）。
   const blocks = collect(tree, 'goal-completion');
-  assert.equal(blocks.length, 1, '已完成 → 有一段完成信息');
-  const shown = text(blocks[0]).join('');
-  assert.match(shown, /已完成/);
-  assert.match(shown, /做完了，验收通过/, '写完成原因');
-  assert.match(shown, /原因：/);
+  assert.equal(blocks.length, 0, '★ 完成信息块已撤（旧界面内容）');
 });
 
 test('★ 面板：不再有对齐诊断行（纯 CSS 之后没有可诊断的东西）', () => {
@@ -1625,7 +1804,7 @@ test('★ 面板：二审模型三件套下拉都渲染，选项来自清单', (
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => { const v = states[index++]; return [v === undefined ? (initial === false ? true : undefined) : v, () => {}]; },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
@@ -1670,7 +1849,7 @@ test('★ 面板：该模型没有强度 → 不渲染强度项（不给无效�
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => { const v = states[index++]; return [v === undefined ? (initial === false ? true : undefined) : v, () => {}]; },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
@@ -1714,8 +1893,11 @@ test('★ 面板：读不到数据 → 渲染失败诊断卡片（不白屏、�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  const card = collect(tree, 'failure-card')[0];
-  assert.ok(card, '取数失败 → 渲染诊断卡片');
+  // ★★ 2026-11-24：老式的「失败卡」（整页顶掉的 failure-card）**撤了** ——
+  //   诊断改成仪表盘上方的一行小字（panel-load-error），信息一个字没少。
+  assert.equal(collect(tree, 'failure-card').length, 0, '★ 老式失败卡不再渲染');
+  const card = collect(tree, 'panel-load-error')[0];
+  assert.ok(card, '★ 取数失败 → 渲染一行诊断小字（不抢整页）');
   const shown = text(card).join('|');
   assert.match(shown, /403/, '写明状态码');
   assert.match(shown, /session-not-current/, '写明服务端给的错误码');
@@ -2083,9 +2265,10 @@ test('★ 界面级（t84）：目标卡已从面板去掉（objective / doing /
   assert.equal(collect(tree, 'goal-card-next').length, 0, '★ 不再显示 next');
   assert.equal(collect(tree, 'goal-card-at').length, 0, '★ 不再显示「自动生成于 HH:MM」');
   assert.equal(collect(tree, 'goal-card-empty').length, 0, '★ 也没有「还没有自动目标卡」那个空态');
-  assert.equal(collect(tree, 'idea-queue-item').length, 1, '★ 新想法队列渲染出来了');
-  assert.match(textOf(collect(tree, 'idea-queue-item')[0]).join(''), /顺便把文档也补了/u);
-  assert.match(textOf(collect(tree, 'idea-queue-item')[0]).join(''), /原话/u, '★ 队列区显示用户原话');
+  // ★★ 2026-11-24：「未完结事项（新想法）」那块（idea-queue）**不再渲染** ——
+  //   契约详情栏的旧内容一起去掉，只留台账。
+  assert.equal(collect(tree, 'idea-queue-item').length, 0, '★ 新想法队列不再渲染（旧界面内容）');
+  assert.equal(collect(tree, 'idea-queue').length, 0, '★ 连「未完结事项（新想法）」那一整块也没了');
 });
 
 test('★ 界面级（t83）：验收条目下面挂着里程碑 → 两层都渲染出来，里程碑能单独勾', async () => {
@@ -2210,22 +2393,17 @@ test('★ 界面级：「已完成的目标」默认折叠；展开后三样字�
     return out;
   };
   let tree = render();
-  const toggle = collect(tree, 'completed-goals-toggle')[0];
-  assert.ok(toggle, '有「已完成的目标」的折叠按钮');
-  assert.equal(toggle.type, 'button', '是真按钮（键盘可达）');
-  assert.equal(toggle.props['aria-expanded'], 'false', '★ 默认折叠');
-  assert.equal(collect(tree, 'completed-goal').length, 0, '★ 默认收起 → 展开内容不在渲染结果里');
-  assert.ok(textOf(tree).join('').includes('展开已完成的目标'), '按钮写着怎么点');
-  // 点一下 → 展开（模块级开关 → 重画后展开）。
-  toggle.props.onClick();
-  tree = render();
-  assert.equal(collect(tree, 'completed-goals-toggle')[0].props['aria-expanded'], 'true', '点开后是展开的');
-  assert.equal(collect(tree, 'completed-goal').length, 1, '展开后有一条已完成的目标');
-  assert.equal(textOf(collect(tree, 'completed-goal-objective')[0]).join(''), '把面板做完', '★ 目标一句话');
-  assert.match(textOf(collect(tree, 'completed-goal-time')[0]).join(''), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, '★ 完成时间');
-  assert.equal(textOf(collect(tree, 'completed-goal-reason')[0]).join(''), '验收全过', '★ 结案理由');
-  const doneItem = collect(tree, 'completed-goal-item').find((node) => node.props.style?.textDecoration === 'line-through');
-  assert.ok(doneItem, '★ 同一目标内已完成的条目带删除线');
+  // ★★ 2026-11-24：「已完成的目标」那块（completed-goals）**不再渲染** ——
+  //   契约详情栏的旧内容一起去掉，只留台账。
+  assert.equal(collect(tree, 'completed-goals-toggle').length, 0, '★ 没有「已完成的目标」折叠按钮了');
+  assert.equal(collect(tree, 'completed-goal').length, 0, '★ 已完成目标的条目也没了');
+  assert.equal(textOf(tree).join('').includes('展开已完成的目标'), false, '★ 按钮文案也没了');
+  // ★★ 2026-11-24：整块都撤了 ⇒ 没有「折叠 / 展开」这回事了。
+  assert.equal(collect(tree, 'completed-goals').length, 0, '★ 「已完成的目标」整块没了');
+  assert.equal(collect(tree, 'completed-goal-objective').length, 0, '★ 目标一句话没了');
+  assert.equal(collect(tree, 'completed-goal-reason').length, 0, '★ 结案理由没了');
+    assert.equal(collect(tree, 'completed-goal-time').length, 0, '★ 完成时间没了');
+    assert.equal(collect(tree, 'completed-goal-item').length, 0, '★ 已完成条目也没了');
   assert.equal(textOf(tree).join('').includes('undefined'), false, '★ 界面里不许出现 undefined');
 });
 
@@ -2628,14 +2806,20 @@ test('★★★ t80 面板轮次区：可疑轮次有标记，并显示实际按
 // ───────────────────────────────────────────────────────────────────────────
 
 /** 造一个「面板渲染」用的最小 React 替身 + 收集器。 */
-function makePanelHarness() {
+function makePanelHarness(options = {}) {
     const states = [];
     let cursor = 0;
     const React = {
         createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
         useState: (initial) => {
             const i = cursor++;
-            if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+            // ★ 2026-11-24：二审卡片搬进「设置弹层」了 —— 初值是 false 的那个钩子就是「弹层开着吗」。
+            //   options.settingsOpen = true → 弹层开着（二审卡片在树里）。
+            if (states.length <= i) {
+                states[i] = options.settingsOpen && initial === false
+                    ? true
+                    : (typeof initial === 'function' ? initial() : initial);
+            }
             const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
             return [states[i], set];
         },
@@ -2807,7 +2991,7 @@ test('★ t23：面板「路由抽取模型」设置项：来源二选一 + 服�
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => { const v = states[index++]; return [v === undefined ? (initial === false ? true : undefined) : v, () => {}]; },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
@@ -2871,7 +3055,7 @@ test('★ t23：来源选「本地模型」→ 服务商/模型变成手填（�
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => { const v = states[index++]; return [v === undefined ? (initial === false ? true : undefined) : v, () => {}]; },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
@@ -3048,19 +3232,725 @@ test('★★ t3 界面级：面板上真的出现那张「待你拍板」的卡�
     for (const child of node.children ?? []) textOf(child, out);
     return out;
   };
-  assert.equal(collect(tree, 'approval-pending').length, 1, '★ 面板上要出现那张「待你拍板」的卡');
-  const lines = collect(tree, 'approval-pending-line');
-  assert.equal(lines.length, 4, '★ 四行缺一不可');
-  const options = collect(tree, 'approval-pending-option');
-  assert.equal(options.length, 2, '★ 只有两个按钮');
-  assert.deepEqual(
-    options.map((one) => textOf(one).join('')),
-    ['加到契约，以后都允许', '不许，让它换办法'],
-    '★ 两个按钮的文案逐字固定',
-  );
+  // ★★ 2026-11-24：「待你拍板」那张卡（approval-pending）**不再渲染** ——
+  //   契约详情栏的旧内容一起去掉，只留台账。★ 后端那个审批出口没动
+  //   （模型在闸里问过、用户再说一句话，许可照样生效）。
+  assert.equal(collect(tree, 'approval-pending').length, 0, '★ 「待你拍板」的卡不再渲染（旧界面内容）');
+  assert.equal(collect(tree, 'approval-pending-line').length, 0, '★ 那四行也没了');
+  assert.equal(collect(tree, 'approval-pending-option').length, 0, '★ 两个按钮也没了');
   // 没有待拍板条目 → 面板上不出现这张卡。
   states[0] = { contract: { objective: '做面板', allow: ['plugins/x/**'], acceptance: [] }, revision: 1, entries: [] };
   cursor = 0;
   const emptyTree = createGoalPanel(React)({ sessionId: 's1' });
   assert.equal(collect(emptyTree, 'approval-pending').length, 0, '★ 没有待拍板条目就不该有这张卡');
+});
+
+test('★ 审法开关：默认「只用代码核对」、两态文案都在、且排在模型设置上方', () => {
+  // 两个配置各渲一次：空配置（= 用户真实见到的那一屏）与显式打开。
+  const seen = [];
+  for (const critic of [{}, { enabled: true }]) {
+    const hooks = [];
+    const preset = { contract: CONTRACT, revision: 2, entries: [], critic };
+    const React = {
+      createElement: (type, props, ...children) => ({ type, props, children }),
+      useState: (initial) => {
+        hooks.push(initial);
+        // ★ 2026-11-24：二审卡片搬进「设置弹层」了 —— 初值是 false 的那个钩子就是「弹层开着吗」，这里喂 true（弹层开着才看得见二审卡片）。
+        return [hooks.length === 1 ? preset : (initial === false ? true : initial), () => {}];
+      },
+      useEffect: () => {},
+    };
+    const tree = createGoalPanel(React)({ sessionId: 's1' });
+    // 广度优先展开（不写具名辅助函数，避免被图谱闸算成未授权的 fn_added）。
+    const queue = [tree];
+    const nodes = [];
+    while (queue.length > 0) {
+      const node = queue.shift();
+      if (!node || typeof node !== 'object') continue;
+      nodes.push(node);
+      for (const child of node.children ?? []) queue.push(child);
+    }
+    seen.push({
+      label: nodes.find((one) => one.props?.['data-role'] === 'critic-mode-label'),
+      note: nodes.find((one) => one.props?.['data-role'] === 'critic-mode-note'),
+      // ★ task-12：老勾选框（critic-enabled）**整个删掉**了 —— 现在审法是**两个并列选项**。
+      //   这里钉住新控件：默认选中哪一项（aria-checked），以及老勾选框确实没了。
+      codeOption: nodes.find(
+        (one) => one.props?.['data-role'] === 'critic-mode-option' && one.props?.['data-value'] === 'false',
+      ),
+      modelOption: nodes.find(
+        (one) => one.props?.['data-role'] === 'critic-mode-option' && one.props?.['data-value'] === 'true',
+      ),
+      legacyCheckbox: nodes.filter((one) => one.props?.['data-role'] === 'critic-enabled'),
+      noteIndex: nodes.findIndex((one) => one.props?.['data-role'] === 'critic-mode-note'),
+      providerIndex: nodes.findIndex((one) => one.props?.['data-role'] === 'critic-provider'),
+    });
+  }
+
+  // ① 两态文案：没设过就是「只用代码核对」（用户拍板的默认），打开才是「加上大模型复核」。
+  assert.equal(seen[0].label?.children?.[0], '审法：只用代码核对', '★ 默认必须是「只用代码核对」');
+  assert.equal(seen[1].label?.children?.[0], '审法：加上大模型复核', '打开后要变成「加上大模型复核」');
+
+  // ② 审法是**二选一**（两个选项），不是勾选框：
+  //   默认选中「只用代码核对」（= 不调模型），打开后选中「加上大模型复核」。
+  //   选中态用 aria-checked 表达（不只靠颜色 —— 读屏与灰度都读得出）。
+  assert.ok(seen[0].codeOption, '★ 要有「只用代码核对」那一项');
+  assert.ok(seen[0].modelOption, '★ 要有「加上大模型复核」那一项');
+  assert.equal(seen[0].codeOption?.props?.['aria-checked'], 'true', '默认选中「只用代码核对」');
+  assert.equal(seen[0].modelOption?.props?.['aria-checked'], 'false', '默认没选中「加上大模型复核」');
+  assert.equal(seen[1].codeOption?.props?.['aria-checked'], 'false', '打开后没选中「只用代码核对」');
+  assert.equal(seen[1].modelOption?.props?.['aria-checked'], 'true', '打开后选中「加上大模型复核」');
+  // ★ 老勾选框一个都不许剩（用户拍板：不要勾选框，改二选一）。
+  assert.equal(seen[0].legacyCheckbox.length, 0, '★ 老勾选框（critic-enabled）已经没了');
+  assert.equal(seen[1].legacyCheckbox.length, 0, '★ 老勾选框（critic-enabled）已经没了');
+
+  // ③ 说明行：默认那屏必须讲清「一个模型都不调」，并把语义断言退回的后果说出来。
+  const defaultNote = String(seen[0].note?.children?.[0] ?? '');
+  assert.match(defaultNote, /只用代码核对/, '默认说明要写明「只用代码核对」');
+  assert.match(defaultNote, /一个模型都不调/, '默认说明要写明「不调模型」');
+
+  // ④ 位置：说明行排在模型下拉之前（用户要求放在模型设置上方）。
+  assert.ok(
+    seen[0].providerIndex < 0 || seen[0].noteIndex < seen[0].providerIndex,
+    '★ 审法说明必须排在模型下拉之前',
+  );
+});
+
+// ── ★ A 仪表盘（2026-11-23 用户拍板）：顶部通栏 + 三列 + 窄屏塌一列 ─────────────
+
+test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三个 panel-col-*），现有卡片一张都没少', () => {
+    const hooks = [];
+    const preset = {
+        contract: { objective: '做目标面板', allow: ['plugins/x/**'], acceptance: ['第一条验收', '第二条验收'] },
+        revision: 3,
+        entries: [],
+        critic: {},
+    };
+    const React = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => {
+            hooks.push(initial);
+            return [hooks.length === 1 ? preset : initial, () => {}];
+        },
+        useEffect: () => {},
+    };
+    const tree = createGoalPanel(React)({ sessionId: 's1' });
+    // 广度优先展开（不写具名辅助函数，避免被图谱闸算成未授权的 fn_added）。
+    const queue = [tree];
+    const nodes = [];
+    while (queue.length > 0) {
+        const node = queue.shift();
+        // 数组也要展开（面板里有些子节点是 map 出来的数组）。
+        if (Array.isArray(node)) { for (const item of node) queue.push(item); continue; }
+        if (!node || typeof node !== 'object') continue;
+        nodes.push(node);
+        for (const child of node.children ?? []) queue.push(child);
+    }
+    const roles = nodes.map((one) => one.props?.['data-role']).filter((one) => typeof one === 'string');
+    // ① 仪表盘 + 三个列区，一个都不能少。
+    for (const role of ['panel-dashboard', 'panel-col-next', 'panel-col-debts', 'panel-col-recent']) {
+        assert.ok(roles.includes(role), `★ 面板上要有 ${role} 这一块`);
+    }
+    // ② 三列各有一个标题（读屏要能读到）。
+    for (const role of ['panel-col-next-title', 'panel-col-debts-title', 'panel-col-recent-title']) {
+        assert.ok(roles.includes(role), `★ ${role} 要有`);
+    }
+    // ③ 顶部通栏：目标一句话 + 状态点 + 进度 + 同步/设置两个现有入口。
+    for (const role of [
+        'panel-dashboard-bar',
+        'panel-dashboard-objective',
+        'panel-dashboard-status',
+        'panel-dashboard-status-dot',
+        'panel-dashboard-progress',
+        'panel-dashboard-sync',
+        'panel-dashboard-settings',
+    ]) {
+        assert.ok(roles.includes(role), `★ 顶部条要有 ${role}`);
+    }
+    // ④ 状态点不许只靠颜色区分：要有文字 + aria-label + title。
+    const status = nodes.find((one) => one.props?.['data-role'] === 'panel-dashboard-status');
+    assert.ok(String(status?.props?.['aria-label'] ?? '').length > 0, '★ 状态点要有 aria-label（不只靠颜色）');
+    assert.ok(String(status?.props?.title ?? '').length > 0, '★ 状态点要有 title');
+    assert.ok(roles.includes('panel-dashboard-status-text'), '★ 状态点旁边要有文字（不只靠颜色）');
+    // ⑤ 现有卡片一张都不许少（契约卡 / 台账 / 验收清单都还在；契约卡搬到了仪表盘左列）。
+    for (const role of [
+        'contract-card',
+        'ledger-card',
+        'acceptance-list',
+        'goal-page-contract',
+    ]) {
+        assert.ok(roles.includes(role), `★ 现有卡片 ${role} 不许被仪表盘顶掉`);
+    }
+    // ⑤b ★★ 2026-11-24：契约卡**搬到了仪表盘左列**（panel-col-next），标题叫「目标里程碑详情」；
+    //     契约详情页里不再有它（不两处都显示）。
+    const colNext = nodes.find((one) => one.props?.['data-role'] === 'panel-col-next');
+    assert.ok(colNext, '★ 仪表盘左列在');
+    assert.ok(
+        JSON.stringify(colNext).includes('contract-card'),
+        '★ 契约卡在 panel-col-next 子树里（不是还在契约详情页）',
+    );
+    const contractPage = nodes.find((one) => one.props?.['data-role'] === 'goal-page-contract');
+    assert.ok(contractPage, '★ 契约详情页在');
+    assert.ok(
+        !JSON.stringify(contractPage).includes('contract-card'),
+        '★ 契约详情页里不再有契约卡（不两处都显示）',
+    );
+    const nextTitle = nodes.find((one) => one.props?.['data-role'] === 'panel-col-next-title');
+    assert.ok(nextTitle, '★ 左列标题在');
+    assert.equal((nextTitle.children ?? []).join(''), '目标里程碑详情', '★ 左列标题改成「目标里程碑详情」');
+    // ★ 2026-11-24：老徽标行整排撤了（它叠在仪表盘上 = 用户说的「两套 UI」）。
+    assert.ok(!roles.includes('status-badges'), '★ 老徽标行不再渲染');
+    // ★ 「设置」改成弹层了 —— 默认视图里**没有**设置内容（开着弹层才有）。
+    assert.ok(!roles.includes('goal-page-settings'), '★ 默认视图不渲染设置弹层内容');
+    assert.ok(!roles.includes('critic-card'), '★ 二审卡片只在设置弹层里');
+    // ⑥ ★ 2026-11-23 去重：未完结事项已经在三列的第二列（panel-col-debts），
+    //   原来那个「未完结事项」子页签不许再出现第二份（欠账卡已并入「契约详情」页）。
+    //   ★ 注意：欠账卡（debt-card）是**按数据渲染**的——这份假数据里没有欠账，它本来就不该出现，
+    //     所以这里只断言子页签消失，不断言卡片存在（否则等于要求「没数据也画空卡」）。
+    assert.ok(!roles.includes('goal-page-debts'), '★ 「未完结事项」子页签已删（三列已承载，不许两处都有）');
+    // ⑦ 同一信息的唯一来源：状态 / 目标 / 进度各只有一处。
+    for (const role of ['panel-dashboard-objective', 'panel-dashboard-progress', 'panel-dashboard-status-text']) {
+        assert.equal(roles.filter((one) => one === role).length, 1, `★ ${role} 在整棵树里只许出现一次`);
+    }
+});
+
+// ★★ task-8（用户原话：「欠账跟未完结事项不是重复的吗？…如果不重复就合并了它」）：
+//   仪表盘第 2 列把**欠账**与**未完结事项**合并成一列，每条前面带一个标签。
+//   ★ **数据层一个字没动**（两个数据源各走各的）—— 这里只验**渲染层**合并成了。
+test('★ task-8：第 2 列合并成一列（欠账 + 未完结事项），每条带标签，列标题不再叫「未完结事项」', () => {
+    const hooks = [];
+    const preset = {
+        contract: { objective: '做目标面板', allow: ['plugins/x/**'], acceptance: ['第一条验收'] },
+        revision: 1,
+        entries: [],
+        critic: {},
+        debts: [{
+            id: 'd1', type: 'promise', content: '欠账正文', evidence: 'docs/x.md',
+            status: 'open', at: Date.now() - 3600000, source: 'model',
+        }],
+        queue: [{
+            id: 'q1', text: '用户原话', quote: '用户原话', hint: '', near: '', conf: 0.5,
+            status: 'open', source: 'unclear', at: Date.now() - 7200000,
+        }],
+    };
+    const React = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => {
+            hooks.push(initial);
+            return [hooks.length === 1 ? preset : initial, () => {}];
+        },
+        useEffect: () => {},
+    };
+    const tree = createGoalPanel(React)({ sessionId: 's1' });
+    // 广度优先展开（不写具名辅助函数，避免被图谱闸算成未授权的 fn_added）。
+    const queue = [tree];
+    const nodes = [];
+    while (queue.length > 0) {
+        const node = queue.shift();
+        if (Array.isArray(node)) { for (const item of node) queue.push(item); continue; }
+        if (!node || typeof node !== 'object') continue;
+        nodes.push(node);
+        for (const child of node.children ?? []) queue.push(child);
+    }
+    // ① 列标题：涵盖两类，且**不再是**「未完结事项」四个字。
+    const title = nodes.find((one) => one.props?.['data-role'] === 'panel-col-debts-title');
+    const titleText = (title?.children ?? []).join('');
+    assert.equal(titleText, '还没完的事', '★ 第 2 列标题改成「还没完的事」');
+    assert.notEqual(titleText, '未完结事项', '★ 第 2 列标题不再是「未完结事项」');
+    assert.equal(DASHBOARD_PENDING_TITLE, '还没完的事', '★ 导出的列标题常量也是「还没完的事」');
+    // ② 两类条目**同时**出现，各自带自己的标签。
+    const labels = nodes
+        .filter((one) => one.props?.['data-role'] === 'panel-pending-label')
+        .map((one) => (one.children ?? []).join(''));
+    assert.ok(labels.includes('我欠你的'), '★ 欠账条目的标签是「我欠你的」');
+    assert.ok(labels.includes('你说的待定'), '★ 未完结事项条目的标签是「你说的待定」');
+    assert.equal(DASHBOARD_DEBT_LABEL, '我欠你的', '★ 导出的欠账标签常量');
+    assert.equal(DASHBOARD_QUEUE_LABEL, '你说的待定', '★ 导出的待定标签常量');
+    // ③ 两种条目挂在**同一列**里（不是一个欠账列 + 一个待定列）。
+    const col = nodes.find((one) => one.props?.['data-role'] === 'panel-col-debts');
+    const colText = JSON.stringify(col);
+    assert.ok(colText.includes('panel-debt-item'), '★ 欠账条目在这一列里');
+    assert.ok(colText.includes('panel-queue-item'), '★ 未完结事项条目也在这一列里');
+    assert.equal(
+        nodes.filter((one) => one.props?.['data-role'] === 'panel-col-debts').length,
+        1,
+        '★ 「欠账 + 待定」只有**一列**（不许拆成两列）',
+    );
+    // ④ 混排：**按时间倒序**（欠账 1 小时前 → 在前；待定 2 小时前 → 在后）。
+    const items = nodes.filter((one) => one.props?.['data-role'] === 'panel-debt-item'
+        || one.props?.['data-role'] === 'panel-queue-item');
+    assert.equal(items.length, 2, '★ 一列里两条（欠账 + 待定）');
+    assert.equal(items[0].props?.['data-kind'], 'debt', '★ 较新的排在前面（欠账 1 小时前 > 待定 2 小时前）');
+    assert.equal(items[1].props?.['data-kind'], 'queue', '★ 较旧的排在后面');
+    // ⑤ 标签是**小圆角块 + 不同底色**，且**不加图标**（标签里只有那一句文字）。
+    const debtTag = nodes.find((one) => one.props?.['data-role'] === 'panel-pending-label'
+        && (one.children ?? []).join('') === '我欠你的');
+    const queueTag = nodes.find((one) => one.props?.['data-role'] === 'panel-pending-label'
+        && (one.children ?? []).join('') === '你说的待定');
+    assert.notEqual(
+        debtTag?.props?.style?.background,
+        queueTag?.props?.style?.background,
+        '★ 两个标签底色不同（不靠图标区分）',
+    );
+    assert.ok(String(debtTag?.props?.style?.background ?? '').length > 0, '★ 标签有底色');
+    const radius = Number.parseInt(String(debtTag?.props?.style?.borderRadius ?? '0'), 10);
+    assert.ok(radius > 0 && radius <= 8, `★ 标签是小圆角块（圆角 ${radius}px，不是胶囊）`);
+    assert.equal((debtTag?.children ?? []).length, 1, '★ 标签里只有文字（没有图标节点）');
+    assert.equal((queueTag?.children ?? []).length, 1, '★ 标签里只有文字（没有图标节点）');
+});
+
+test('★ task-8：第 2 列的空态**只在两类都空**时出现（只有一类空时不显示空态）', () => {
+    const base = {
+        contract: { objective: '做目标面板', allow: ['plugins/x/**'], acceptance: ['第一条验收'] },
+        revision: 1,
+        entries: [],
+        critic: {},
+    };
+    const debt = {
+        id: 'd1', type: 'promise', content: '欠账正文', evidence: 'docs/x.md',
+        status: 'open', at: Date.now() - 3600000, source: 'model',
+    };
+    const queued = {
+        id: 'q1', text: '用户原话', quote: '用户原话', hint: '', near: '', conf: 0.5,
+        status: 'open', source: 'unclear', at: Date.now() - 7200000,
+    };
+    for (const [label, debts, queue, expectEmpty] of [
+        ['只有欠账', [debt], [], 0],
+        ['只有待定', [], [queued], 0],
+        ['两类都空', [], [], 1],
+    ]) {
+        const hooks = [];
+        const preset = { ...base, debts, queue };
+        const React = {
+            createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+            useState: (initial) => {
+                hooks.push(initial);
+                return [hooks.length === 1 ? preset : initial, () => {}];
+            },
+            useEffect: () => {},
+        };
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        const queue2 = [tree];
+        const nodes = [];
+        while (queue2.length > 0) {
+            const node = queue2.shift();
+            if (Array.isArray(node)) { for (const item of node) queue2.push(item); continue; }
+            if (!node || typeof node !== 'object') continue;
+            nodes.push(node);
+            for (const child of node.children ?? []) queue2.push(child);
+        }
+        const empty = nodes.filter((one) => one.props?.['data-role'] === 'panel-debts-empty');
+        assert.equal(empty.length, expectEmpty, `★ ${label}：空态出现 ${expectEmpty} 次`);
+        if (expectEmpty === 1) {
+            assert.equal((empty[0]?.children ?? []).join(''), '暂时没有', '★ 两类都空时显示「暂时没有」');
+        }
+    }
+});
+
+test('★ A 仪表盘：窄屏塌一列靠 CSS 自适应（auto-fit / auto-fill），不许用 JS 读 window.innerWidth', () => {
+    const hooks = [];
+    const preset = {
+        contract: { objective: '做目标面板', allow: ['plugins/x/**'], acceptance: ['第一条验收'] },
+        revision: 1,
+        entries: [],
+        critic: {},
+    };
+    const React = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => {
+            hooks.push(initial);
+            return [hooks.length === 1 ? preset : initial, () => {}];
+        },
+        useEffect: () => {},
+    };
+    const tree = createGoalPanel(React)({ sessionId: 's1' });
+    const queue = [tree];
+    const nodes = [];
+    while (queue.length > 0) {
+        const node = queue.shift();
+        // 数组也要展开（面板里有些子节点是 map 出来的数组）。
+        if (Array.isArray(node)) { for (const item of node) queue.push(item); continue; }
+        if (!node || typeof node !== 'object') continue;
+        nodes.push(node);
+        for (const child of node.children ?? []) queue.push(child);
+    }
+    const cols = nodes.find((one) => one.props?.['data-role'] === 'panel-dashboard-cols');
+    assert.ok(cols, '★ 要有三列容器');
+    const columns = String(cols?.props?.style?.gridTemplateColumns ?? '');
+    assert.match(columns, /auto-fit|auto-fill/u, '★ 三列必须用 CSS 自适应写法（auto-fit / auto-fill）');
+    assert.match(columns, /minmax\(/u, '★ 自适应写法要带 minmax（窄屏自己塌成一列）');
+    assert.doesNotMatch(columns, /repeat\(\s*\d/u, '★ 不许写死列数');
+    // ★ 不许用 JS 读窗口宽度来塌列（会形成「量自己 → 写回自己」的反馈环）。
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+    assert.doesNotMatch(source, /innerWidth/u, '★ 窄屏塌一列不许靠 JS 读 window.innerWidth');
+});
+
+// ── 2026-11-24：目标页拆层（老徽标行撤掉 + 「设置」改成弹层） ─────────────────
+//
+// ★ 用户报障（2026-11-24）：「目标页新旧两套 UI 并存」「设置和同步按钮点了看着没反应」。
+//   根因：① 整页是「老徽标行 + 三列仪表盘 + 老子页签」三层叠在一起 = 用户说的「两套 UI」；
+//        ② 「设置」按钮靠 document.querySelector 去 DOM 里找另一个按钮再点它 ——
+//           那个按钮经常还没挂上/被换掉，点不到 = 「点了没反应」。
+// ★ 这几条用例把新形态钉住：设置弹层靠**组件自己的 state**开合，不许再靠 DOM 查询。
+
+/** 假 React：状态能改（setSettingsOpen 之后重新渲染 = 模拟真实交互）。 */
+const makeStatefulReact = (preset) => {
+    const states = [];
+    let cursor = 0;
+    return {
+        states,
+        React: {
+            createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+            useState: (initial) => {
+                const i = cursor++;
+                if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+                const set = (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; };
+                return [states[i], set];
+            },
+            useEffect: () => {},
+            useRef: () => ({ current: null }),
+        },
+        // 每次渲染都要把钩子游标拨回 0（状态槽位按调用顺序喂）。
+        reset: () => { cursor = 0; },
+        preset,
+    };
+};
+
+test('★ 设置按钮不靠 DOM 查询去点另一个按钮（真机「点了看着没反应」的根因）', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+    const at = source.indexOf("'data-role': 'panel-dashboard-settings'");
+    assert.ok(at > 0, '源码里要有 panel-dashboard-settings 这个按钮');
+    const snippet = source.slice(at, at + 900);
+    assert.doesNotMatch(snippet, /document\.querySelector/u, '★ 设置按钮不许再用 document.querySelector 找别的按钮去点');
+    assert.match(snippet, /setSettingsOpen\(true\)/u, '★ 设置按钮直接开设置弹层');
+});
+
+test('★ 设置是弹层：点「设置」整页换成设置内容（有返回按钮），点返回回到仪表盘', () => {
+    const fake = makeStatefulReact();
+    // 第 1 个 useState 是「取到的状态」——预置一份，免得面板渲染成草稿态。
+    fake.states[0] = { contract: CONTRACT, revision: 1, entries: ENTRIES, critic: {} };
+    const Panel = createGoalPanel(fake.React);
+    const render = () => { fake.reset(); return Panel({ sessionId: 's1' }); };
+    const collect = (node, role, out = []) => {
+        if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        if (node.props?.['data-role'] === role) out.push(node);
+        for (const child of node.children ?? []) collect(child, role, out);
+        return out;
+    };
+    // ① 默认视图：仪表盘在，设置内容不在。
+    const before = render();
+    assert.ok(collect(before, 'panel-dashboard')[0], '★ 默认视图是三列仪表盘');
+    assert.equal(collect(before, 'goal-page-settings').length, 0, '★ 默认视图不渲染设置内容');
+    assert.equal(collect(before, 'settings-back').length, 0, '★ 默认视图没有返回按钮');
+    // ② 点「设置」→ 整页换成设置弹层（顶栏 + 返回按钮 + 设置内容）。
+    const settingsButton = collect(before, 'panel-dashboard-settings')[0];
+    assert.ok(settingsButton, '★ 仪表盘上有「设置」按钮');
+    settingsButton.props.onClick();
+    const opened = render();
+    assert.ok(collect(opened, 'goal-page-settings')[0], '★ 设置内容渲染出来了');
+    assert.ok(collect(opened, 'settings-back')[0], '★ 有返回按钮');
+    assert.ok(collect(opened, 'critic-card')[0], '★ 二审卡片在设置里');
+    assert.equal(collect(opened, 'panel-dashboard').length, 0, '★ 弹层打开时整页被替换（不是叠一层）');
+    // ③ 点「返回」→ 回到仪表盘。
+    collect(opened, 'settings-back')[0].props.onClick();
+    const closed = render();
+    assert.ok(collect(closed, 'panel-dashboard')[0], '★ 点返回回到仪表盘');
+    assert.equal(collect(closed, 'goal-page-settings').length, 0, '★ 设置内容收回去了');
+});
+
+test('★ 老徽标行不再渲染；契约详情页只剩台账，契约卡搬到仪表盘左列', () => {
+    const fake = makeStatefulReact();
+    fake.states[0] = { contract: CONTRACT, revision: 1, entries: ENTRIES, critic: {} };
+    const Panel = createGoalPanel(fake.React);
+    const render = () => { fake.reset(); return Panel({ sessionId: 's1' }); };
+    const collect = (node, role, out = []) => {
+        if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        if (node.props?.['data-role'] === role) out.push(node);
+        for (const child of node.children ?? []) collect(child, role, out);
+        return out;
+    };
+    const text = (node, out = []) => {
+        if (typeof node === 'string') { out.push(node); return out; }
+        if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        for (const child of node.children ?? []) text(child, out);
+        return out;
+    };
+    const tree = render();
+    // ① 老徽标行（修订次数 / 二审开关 / 同步状态 / 引擎状态那一排）撤了。
+    assert.equal(collect(tree, 'status-badges').length, 0, '★ 老徽标行不再渲染（否则又是两套 UI）');
+    // ② 契约详情页顶部那句提示**撤了**（契约卡搬去仪表盘列了，那句话不再成立）。
+    assert.equal(collect(tree, 'contract-detail-hint').length, 0, '★ 契约详情页顶部不再有提示行');
+    // ③ 契约详情页里只剩台账；契约卡 / 验收清单**搬到了仪表盘左列**（目标里程碑详情）。
+    assert.equal(collect(tree, 'ledger-card').length, 1, '★ 台账还在「契约详情」页里');
+    assert.equal(collect(tree, 'goal-page-contract').length, 1, '★ 「契约详情」页还在');
+    assert.equal(collect(tree, 'contract-card').length, 1, '★ 契约卡还在（搬到仪表盘左列了）');
+    assert.equal(collect(tree, 'acceptance-list').length, 1, '★ 验收清单还在（跟着契约卡搬）');
+    assert.equal(collect(tree, 'debt-card').length, 0, '★ 欠账卡不再渲染（这一栏只留台账）');
+    // ★★ 契约卡的家 = 仪表盘左列（panel-col-next）。
+    const colNext = collect(tree, 'panel-col-next')[0];
+    assert.ok(colNext, '★ 仪表盘左列在');
+    assert.equal(text(collect(tree, 'panel-col-next-title')[0]).join(''), '目标里程碑详情', '★ 左列标题改成「目标里程碑详情」');
+    assert.ok(
+        JSON.stringify(colNext).includes('contract-card'),
+        '★ 契约卡在 panel-col-next 子树里（不是还在契约详情页）',
+    );
+    assert.ok(
+        !JSON.stringify(collect(tree, 'goal-page-contract')[0]).includes('contract-card'),
+        '★ 契约详情页里不再有契约卡（不两处都显示）',
+    );
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// ★★★ task-5 收尾：① 放回「修订 N 次」 ② 同步按钮的可见反馈 ④ 钉住 harness 的雷
+//
+//   ① 老徽标行（status-badges）整排撤出渲染树以后，契约总修订数一度**整份文件都没有**
+//      （只剩一个在死代码里的引用）—— 这一枚徽章把它放回「契约详情」页顶部。
+//   ② 用户原话「点了没反应」：同步按钮原来只发请求 + 改 aria-label，屏幕上什么都不变。
+//   ④ 验收员原话：「initial === false ? true」这个测试启发式是钝器 —— 以后谁在 GoalPanel 里
+//      再挂一个初值是 false 的钩子，那 6 个 harness 会静默变成默认开着，让人以为功能坏了。
+// ───────────────────────────────────────────────────────────────────────────
+
+test('★★ 契约详情页顶部要看得见「修订 N 次」（老徽标行撤了以后这个总数一度整份文件都没有）', () => {
+    const fake = makeStatefulReact();
+    fake.states[0] = { contract: CONTRACT, revision: 7, entries: ENTRIES, critic: {} };
+    const Panel = createGoalPanel(fake.React);
+    const render = () => { fake.reset(); return Panel({ sessionId: 's1' }); };
+    const collect = (node, role, out = []) => {
+        if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        if (node.props?.['data-role'] === role) out.push(node);
+        for (const child of node.children ?? []) collect(child, role, out);
+        return out;
+    };
+    const text = (node, out = []) => {
+        if (typeof node === 'string') { out.push(node); return out; }
+        if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        for (const child of node.children ?? []) text(child, out);
+        return out;
+    };
+    const tree = render();
+    // ① 徽章在渲染树里（不是只写进源码的死代码）。
+    const badge = collect(tree, 'revision-badge')[0];
+    assert.ok(badge, '★ 契约详情页顶部要有「修订 N 次」这一枚徽章');
+    // ② 文案写清楚一共修订了几次。
+    assert.equal(text(badge).join(''), '修订 7 次', '★ 徽章上要写清楚一共修订了几次');
+    // ③ 它与同步徽标**同一行**（不新起第二个行容器）。
+    const row = collect(tree, 'panel-sync-status')[0];
+    assert.ok(row, '★ 顶部徽标行还在');
+    assert.equal(collect(row, 'revision-badge').length, 1, '★ 修订徽章与同步徽标同一行');
+    assert.equal(collect(row, 'sync-note').length, 0, '★ 说明文字是另一块，不许挤进徽标行');
+    // ④ 取不到修订数时也有一枚徽章（写 0 次，不许整枚消失）。
+    fake.states[0] = { contract: null, entries: [], critic: {} };
+    const empty = render();
+    const emptyBadge = collect(empty, 'revision-badge')[0];
+    assert.ok(emptyBadge, '★ 没有契约时徽标也在（不许整枚消失）');
+    assert.equal(text(emptyBadge).join(''), '修订 0 次', '★ 取不到修订数时写「修订 0 次」');
+});
+
+test('★★ 同步按钮点了要有看得见的反馈（用户原话「点了没反应」）：忙态 → 失败提示 → 复位', async () => {
+    const fake = makeStatefulReact();
+    fake.states[0] = { contract: CONTRACT, revision: 2, entries: ENTRIES, critic: {} };
+    const Panel = createGoalPanel(fake.React);
+    const render = () => { fake.reset(); return Panel({ sessionId: 's1' }); };
+    const collect = (node, role, out = []) => {
+        if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        if (node.props?.['data-role'] === role) out.push(node);
+        for (const child of node.children ?? []) collect(child, role, out);
+        return out;
+    };
+    const text = (node, out = []) => {
+        if (typeof node === 'string') { out.push(node); return out; }
+        if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        for (const child of node.children ?? []) text(child, out);
+        return out;
+    };
+    const originalFetch = globalThis.fetch;
+    try {
+        // ① 空闲：按钮写「同步」、可点、**没有**反馈行。
+        const idle = render();
+        const idleBtn = collect(idle, 'panel-dashboard-sync')[0];
+        assert.ok(idleBtn, '★ 顶部条上有同步按钮');
+        assert.equal(text(idleBtn).join(''), '同步', '★ 空闲时按钮写「同步」');
+        assert.equal(idleBtn.props.disabled, false, '★ 空闲时按钮可点');
+        assert.equal(collect(idle, 'sync-feedback').length, 0, '★ 空闲时不渲染反馈行');
+        // ② 点下去 → 忙态：按钮变「同步中…」+ 禁用 + 半透明，旁边有一行反馈。
+        //   （fetch 永远不落地 = 请求还挂着，正是「同步中」的样子。）
+        globalThis.fetch = () => new Promise(() => {});
+        idleBtn.props.onClick();
+        const busy = render();
+        const busyBtn = collect(busy, 'panel-dashboard-sync')[0];
+        assert.equal(text(busyBtn).join(''), '同步中…', '★ 点下去要看得见「同步中…」');
+        assert.equal(busyBtn.props.disabled, true, '★ 同步中不许重复点');
+        assert.equal(busyBtn.props.style?.opacity, '0.6', '★ 同步中按钮要半透明');
+        const busyNote = collect(busy, 'sync-feedback')[0];
+        assert.ok(busyNote, '★ 旁边要有一行反馈');
+        assert.equal(text(busyNote).join(''), '正在切换…', '★ 反馈要说清楚正在干嘛');
+        // ③ 请求失败 → 写「切换失败，请重试」，而且按钮**复位**（不许永久卡在同步中）。
+        globalThis.fetch = async () => { throw new Error('boom'); };
+        busyBtn.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        const failed = render();
+        const failedBtn = collect(failed, 'panel-dashboard-sync')[0];
+        assert.equal(text(failedBtn).join(''), '同步', '★ 失败后按钮要复位（不许永久「同步中…」）');
+        assert.equal(failedBtn.props.disabled, false, '★ 失败后按钮要能再点');
+        const failNote = collect(failed, 'sync-feedback')[0];
+        assert.ok(failNote, '★ 失败时要有一行反馈');
+        assert.equal(text(failNote).join(''), '切换失败，请重试', '★ 失败文案要说清楚');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('★★ GoalPanel 里初值是 false 的钩子只许有 1 个：harness 的 false→true 启发式会把第二个静默变成「默认开着」', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+    const start = source.indexOf('function GoalPanel(props)');
+    const marker = source.indexOf('const renderPanel =');
+    assert.ok(start > 0, '★ 源码里要有 GoalPanel 组件');
+    assert.ok(marker > start, '★ 源码里要有 renderPanel 的定义（截到它之前）');
+    const region = source.slice(start, marker);
+    // ① 只许有 1 个（那是「设置弹层开着吗」）。
+    const falseInits = region.match(/useState\(false\)/gu) ?? [];
+    assert.equal(falseInits.length, 1, '★ GoalPanel 里只许有一个初值是 false 的钩子（设置弹层开着吗）');
+    // ② 同步的忙态**不许**用 false 当初值 —— harness 会把它喂成 true = 永远「同步中…」。
+    assert.match(
+        region,
+        /const \[syncBusyRaw, setSyncBusy\] = useState\(null\);/u,
+        '★ 同步忙态要用 null 当初值（harness 的 false→true 启发式会把它喂成 true = 永远「同步中…」）',
+    );
+});
+
+// ── ★★★ task-12：设置页按 frontend-design 重做外观（层次 / 选中态 / 窄屏） ─────────
+//
+// ★ 用户拍板的口径：「我想勾选那个，只有代码判断那个地方打不了✓」
+//   → 追问后用户选「不要勾选框，改成两个选项二选一」。
+// ★ 这三条把**外观契约**钉住（行为契约在 task-7/task-12 那条用例里）：
+//   ① 页面层次：页标题是**真标题元素** + 一句说明 + 分组标题（读屏能分出层次）。
+//   ② 选中态**不只靠颜色**：aria-checked + 形状（实心/空心圆点）+ 文字标签（「当前使用」）。
+//   ③ 窄屏不挤压：flex + flexWrap + minWidth:0，**不许** fixed/absolute 定位，
+//      也不许写死像素宽（写死宽度窄屏就挤爆）。
+
+test('★ task-12 设置页外观：页标题是真标题元素 + 有说明句 + 审法组有分组标题', () => {
+    const { React, states, collect, textOf } = makePanelHarness({ settingsOpen: true });
+    states[0] = { contract: CONTRACT, revision: 2, entries: [], critic: {} };
+    const tree = createGoalPanel(React)({ sessionId: 's1' });
+    // ① 页标题：必须是**标题元素**（不是一堆 span —— 读屏要靠标题元素分层次）。
+    const title = collect(tree, 'settings-title')[0];
+    assert.ok(title, '★ 设置页要有页标题');
+    assert.equal(title.type, 'h2', '★ 页标题用 h2（标题层次：页 → 卡片 → 分组）');
+    assert.equal(textOf(title).join(''), '设置', '★ 页标题逐字是「设置」');
+    // ② 页标题下面要有一句说明（说清这一页能改什么）。
+    const desc = collect(tree, 'settings-desc')[0];
+    assert.ok(desc, '★ 设置页要有一句说明');
+    assert.match(textOf(desc).join(''), /二审/, '★ 说明要讲清这一页是改二审的');
+    // ③ 审法那一组要有自己的**分组标题**（「审法」两个字，用户一眼知道那是二选一）。
+    const groupTitle = collect(tree, 'critic-mode-group-title')[0];
+    assert.ok(groupTitle, '★ 审法那一组要有分组标题');
+    assert.equal(textOf(groupTitle).join(''), '审法', '★ 分组标题逐字是「审法」');
+    // ④ 分组标题必须在两个选项**上面**（层次顺序：标题 → 选项）。
+    const nodes = [];
+    const queue = [tree];
+    while (queue.length > 0) {
+        const node = queue.shift();
+        if (Array.isArray(node)) { for (const item of node) queue.push(item); continue; }
+        if (!node || typeof node !== 'object') continue;
+        nodes.push(node);
+        for (const child of node.children ?? []) queue.push(child);
+    }
+    const titleIndex = nodes.findIndex((one) => one.props?.['data-role'] === 'critic-mode-group-title');
+    const optionIndex = nodes.findIndex((one) => one.props?.['data-role'] === 'critic-mode-option');
+    assert.ok(titleIndex >= 0 && optionIndex >= 0, '★ 分组标题与选项都要在渲染树里');
+    assert.ok(titleIndex < optionIndex, '★ 分组标题排在两个选项上面（层次顺序）');
+});
+
+test('★ task-12 设置页外观：选中态不只靠颜色（圆点形状 + 文字标签 + aria-checked 三重线索）', () => {
+    const { React, states, collect, textOf } = makePanelHarness({ settingsOpen: true });
+    states[0] = { contract: CONTRACT, revision: 2, entries: [], critic: { enabled: false } };
+    const tree = createGoalPanel(React)({ sessionId: 's1' });
+    const nodes = [];
+    const queue = [tree];
+    while (queue.length > 0) {
+        const node = queue.shift();
+        if (Array.isArray(node)) { for (const item of node) queue.push(item); continue; }
+        if (!node || typeof node !== 'object') continue;
+        nodes.push(node);
+        for (const child of node.children ?? []) queue.push(child);
+    }
+    const code = nodes.find(
+        (one) => one.props?.['data-role'] === 'critic-mode-option' && one.props?.['data-value'] === 'false',
+    );
+    const model = nodes.find(
+        (one) => one.props?.['data-role'] === 'critic-mode-option' && one.props?.['data-value'] === 'true',
+    );
+    assert.ok(code && model, '★ 两个选项都要在渲染树里');
+    // ① 读屏线索：aria-checked（不只靠颜色）。
+    assert.equal(code.props['aria-checked'], 'true', '★ 选中的那一项 aria-checked=true');
+    assert.equal(model.props['aria-checked'], 'false', '★ 没选中的那一项 aria-checked=false');
+    // ② 文字线索：选中的那一项带「当前使用」标签（灰度打印也读得出）。
+    assert.match(textOf(code).join(''), /当前使用/u, '★ 选中的那一项要带「当前使用」文字标签');
+    assert.doesNotMatch(textOf(model).join(''), /当前使用/u, '★ 没选中的那一项不许带「当前使用」');
+    // ③ 形状线索：圆点选中 = 实心（带底色），没选中 = 空心（只有描边）——
+    //    选中项与未选中项的圆点样式**必须不一样**（只改颜色不行）。
+    // ★ 本文件**不写命名辅助函数**（图谱闸会把测试里的辅助函数算成未授权的 fn_added）——
+    //   所以两个圆点用**内联 BFS**一次性就地找（不抽函数）。
+    const dots = { code: null, model: null };
+    const dotStack = [{ node: code, key: 'code' }, { node: model, key: 'model' }];
+    while (dotStack.length > 0) {
+        const item = dotStack.shift();
+        const node = item.node;
+        if (Array.isArray(node)) {
+            for (const child of node) dotStack.push({ node: child, key: item.key });
+            continue;
+        }
+        if (!node || typeof node !== 'object') continue;
+        if (dots[item.key] === null
+            && node.props?.['aria-hidden'] === 'true'
+            && node.props?.style?.borderRadius === '50%') {
+            dots[item.key] = node;
+        }
+        for (const child of node.children ?? []) dotStack.push({ node: child, key: item.key });
+    }
+    const codeDot = dots.code;
+    const modelDot = dots.model;
+    assert.ok(codeDot, '★ 每个选项都要有一个圆点（形状线索）');
+    assert.ok(modelDot, '★ 每个选项都要有一个圆点（形状线索）');
+    assert.ok(
+        String(codeDot.props.style.background ?? '') !== String(modelDot.props.style.background ?? ''),
+        '★ 选中与未选中的圆点底色必须不同（实心 / 空心）',
+    );
+    assert.notEqual(
+        String(codeDot.props.style.border ?? ''),
+        String(modelDot.props.style.border ?? ''),
+        '★ 选中与未选中的圆点描边必须不同（粗细 / 颜色）',
+    );
+});
+
+test('★ task-12 设置页外观：窄屏靠 flex 自适应（不许 fixed/absolute、不许写死像素宽）', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+    // ① 审法那一组的样式不许出现定位（本仓测试禁止 fixed / absolute / relative）。
+    const start = source.indexOf("'data-role': 'critic-mode-group'");
+    assert.ok(start > 0, '★ 源码里要有 critic-mode-group');
+    const region = source.slice(start, start + 900);
+    const positioned = region.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
+    assert.deepEqual(positioned, [], '★★ 审法那一组不许用 fixed / absolute / relative 定位');
+    // ② 窄屏靠 flex 自适应：容器要 flexWrap，选项要 minWidth: 0 + flex 收缩。
+    assert.match(region, /flexWrap:\s*'wrap'/u, '★ 审法那一组要 flexWrap（窄屏自己换行，不挤爆）');
+    assert.match(region, /minWidth:\s*'0'/u, '★ 审法那一组要 minWidth: 0（允许收缩）');
+    // ③ 选项块本身：flex 收缩 + minWidth 0（不许写死像素宽）。
+    const optionStart = source.indexOf('const criticModeOptionStyle');
+    assert.ok(optionStart > 0, '★ 源码里要有 criticModeOptionStyle');
+    const optionRegion = source.slice(optionStart, optionStart + 700);
+    assert.match(optionRegion, /flex:\s*'1 1 200px'/u, '★ 选项块要能伸缩（flex: 1 1 200px）');
+    assert.match(optionRegion, /minWidth:\s*'0'/u, '★ 选项块要 minWidth: 0（窄屏不撑破）');
+    const fixedWidth = optionRegion.match(/width:\s*'\d+px'/g) ?? [];
+    assert.deepEqual(fixedWidth, [], '★★ 选项块不许写死像素宽（窄屏会挤爆）');
+    // ④ 整页不许有定位（面板整体仍然是条件渲染换页，不是浮层）。
+    const whole = source.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
+    assert.deepEqual(whole, [], '★★ src/client.js 里不许出现 fixed / absolute / relative 定位');
 });

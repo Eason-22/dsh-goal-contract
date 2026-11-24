@@ -27,11 +27,13 @@ import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
 // HEAD（2947a66）里 goal_amend description 的逐字快照（运行时真值，311 码点）。
+// ★ 2026-11-23 #85：只把「queue 排进想法队列」这一句换成新口径「记入未完结事项（新想法）」，
+//   其余四段一字未动 —— 快照随之更新，回归守卫的作用不变（再有人删既有段落就会红）。
 const HEAD_DESCRIPTION =
     '修订目标契约。必须写清理由（至少 8 个字符）：没有理由的修订不算数，也不会写进账本。修订会让修订号 +1，并把变更前后都记进 append-only 台账。'
     + '★★ 什么时候用：用户是在**改你已有的目标** —— 加一条里程碑、修正某条验收、补充一条约束，这时用本工具。'
     + '✗ 反例：用户提的是**另一件事**、跟当前目标无关（比如顺手让你查一份日志），这时用 goal_route：'
-    + 'append 并入目标末尾，还是 queue 排进想法队列，由你判断哪个更贴切。'
+    + 'append 并入目标末尾，还是记入未完结事项（新想法），由你判断哪个更贴切。'
     + '★ 后果：修订号 +1 是预期的；**换掉整个 acceptance 数组**会让旧里程碑的勾选丢失，'
     + '所以改完再调一次 goal_status 核对，缺的补勾上。';
 

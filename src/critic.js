@@ -71,7 +71,13 @@ export const CRITIC_DEFAULT_MODEL = 'deepseek-flash';
 export const CRITIC_DEFAULT_ROUNDS = 10;
 
 /** 默认超时（毫秒）。超时按 none 处理。 */
-export const CRITIC_DEFAULT_TIMEOUT_MS = 15000;
+export const CRITIC_DEFAULT_TIMEOUT_MS = 70000;
+
+/** ★ 二审的**总时长预算**（毫秒）：主路线 + 兜底路线 + 各自重试，加起来不许超过它。
+ *  为什么必须单独有一个总预算：单次调用超时 15 秒、路线最多 2 条、每条最多重试 1 次
+ *  → 最坏 60 秒；用户报障「二审老把别的会话卡死」走的就是这条最坏路径。
+ *  到预算就**立刻**降级成「未评审」（goal_accept 照常记欠账、提示用户），不许继续等。 */
+export const CRITIC_DEFAULT_BUDGET_MS = 90000;
 
 /** 评审结论的三个取值。 */
 export const CRITIC_VERDICTS = Object.freeze(['none', 'soft', 'hard']);
@@ -132,8 +138,11 @@ export function resolveCriticConfig(config = {}) {
     const model = text(source.model, CRITIC_DEFAULT_MODEL);
     const reasoningEffort = text(source.reasoningEffort, '');
     return {
-        // 默认开启：以前二审一直在跑，声明 schema 之后默认行为不许变。
-        enabled: source.enabled !== false,
+        // ★ 2026-11-23 甲方案（用户拍板）：**默认关** —— 默认「只用代码核对」
+        //   （命令退出码 / 文件里有没有那段字 / 账本记录），一个模型都不调，
+        //   所以不会再因为等模型几十秒而卡住别的会话。
+        //   要用大模型做语义复核，必须在设置里显式打开「加上大模型复核」。
+        enabled: source.enabled === true,
         provider,
         model,
         reasoningEffort,
@@ -141,6 +150,8 @@ export function resolveCriticConfig(config = {}) {
         //   强度**不跟着主路线继承** —— 兜底可能是另一个模型，强度不一定认。
         fallback: resolveCriticRoute(source.fallback, { provider, model, reasoningEffort: '' }),
         timeoutMs: positive(source.timeoutMs, CRITIC_DEFAULT_TIMEOUT_MS),
+        // ★ 总预算：整次评审（含兜底与重试）最多花多久，超了就按「未评审」降级。
+        budgetMs: positive(source.budgetMs, CRITIC_DEFAULT_BUDGET_MS),
         rounds: Math.floor(positive(source.rounds, CRITIC_DEFAULT_ROUNDS)),
     };
 }
@@ -788,8 +799,32 @@ export function buildReviewerSystemPrompt(contract) {
         '',
         '你只能要求补证，**不能否决这条验收条件本身**（那是用户定的，你没有这个权力）。',
         '',
+        // ★★ 甲方案③（2026-11-23 用户拍板）：**判据锁契约 + 一条一断言**。
+        //   堵的洞：验收员可以拿契约外的标准加码（新增要求）、或把多条断言并成一条打钩（漏判）。
+        //   三条全部「写死」在提示词里（每次请求都发），并给出可执行口径 + 正反例。
+        '判据锁（三条硬规矩，先锁死再判）：',
+        '- **只许用契约里的判据**：够不够，只拿上面契约里这一条的**原文**当判据；',
+        '  契约里没写的要求一律不算判据。',
+        '- **一次列全各断言过/不过**：把这一条原文拆成它包含的每一个断言，',
+        '  在 assertions 里逐条标「过 / 不过」，一条不许漏、不许几条并成一条（合并 = 漏判）。',
+        '- **不得新增要求**：不许加码、不许拿你自己的标准当门槛；',
+        '  判 insufficient 时只许说「哪条断言缺什么证据」，不许提契约外的新条件。',
+        '',
+        '结论由断言汇总：全部过 → pass；任何一条不过、或拿不准 → insufficient。',
+        '正例：原文「A 且 B」→ assertions 列两条（A、B 各标过/不过），A 过 B 不过 → insufficient。',
+        '反例：只回「基本都齐了」不逐条列断言 —— 不合格；把几条断言并成一条打钩 —— 不合格。',
+        '',
+        // ★★ 2026-11-23 用户报障：另一会话的契约把「增量扩展做完了没」写成「用户确认」，
+        //   验收员只能照契约问 → 把技术判断题抛给了非程序员用户（他确认不了）。
+        //   口径：技术结论只能靠可观察事实判，不许让用户替它担保；契约里写了「用户确认」也不算判据缺口。
+        '★ 契约若要求「用户确认」技术性事项（代码对不对、逻辑成不成立、结果正不正确）：',
+        '  不得把技术判断题抛给用户 —— 用户不判断技术结论。改用可观察事实判',
+        '  （命令退出码、跑出来的结果一致/不一致、文件里有没有那段文字）；',
+        '  证据够就 pass，不够就 insufficient 并说清缺哪条可观察证据。',
+        '  把「用户还没点头」当作证据不足的理由，不合格。',
+        '',
         '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
-        '{"verdict":"pass|insufficient","reason":"一句话说明依据（判 insufficient 时说清缺什么证据）"}',
+        '{"assertions":[{"断言":"原文短语（≤20 字）","过":true|false}],"verdict":"pass|insufficient","reason":"判 insufficient 时说清哪条断言缺什么证据"}',
         '',
         '★ reason **控制在 40 个字以内**：太长会把 JSON 截断，那份证据就只能按「未评审」处理，',
         '反而帮不上忙。宁可短，也要把 JSON 完整给出来。',
@@ -950,96 +985,147 @@ export async function reviewMilestoneEvidence({
         ? Number(config.timeoutMs)
         : CRITIC_DEFAULT_TIMEOUT_MS;
 
-    const degraded = (reason) => ({
+    // ★ 总预算（2026-11-23，用户报障「二审老把别的会话卡死」）：
+    //   单次超时 × 路线数 × 每条重试次数 = 最坏 60 秒，验收这一步会把整条会话拖住。
+    //   这里给整次验收一个**硬预算**：到点立刻停手、按「未评审」降级，会话继续往下走。
+    const budgetMs = Number.isFinite(Number(config.budgetMs)) && Number(config.budgetMs) > 0
+        ? Number(config.budgetMs)
+        : CRITIC_DEFAULT_BUDGET_MS;
+    const deadline = Date.now() + budgetMs;
+    let budgetHit = false;
+
+    // ★ 兜底路线（2026-11-23 加）：主路线调不通、或两次都没回合法 JSON 时，换 config.fallback 再走一轮。
+    //   与 reviewSoftSignal 同一口径：没配、或兜底与主路线完全相同 → 不重复走同一条。
+    //   为什么必须加：真机实测主路线 429 / 输出不是 JSON 时，原来的实现直接降级成「未评审 → 照常放行」，
+    //   等于这条证据根本没被二审过；兜底能让限流与偶发格式失败不再吃掉整次评审。
+    const fallbackRoute = resolveCriticRoute(config.fallback, { provider, model, reasoningEffort: '' });
+    const fallbackDiffers = fallbackRoute.provider !== provider
+        || fallbackRoute.model !== model
+        || fallbackRoute.reasoningEffort !== reasoningEffort;
+    const routes = fallbackDiffers
+        ? [{ provider, model, reasoningEffort }, fallbackRoute]
+        : [{ provider, model, reasoningEffort }];
+
+    // ★ 返回值的键集是被 acceptance-reviewer.test.mjs 写死的**安全不变量**（只许「够不够 + 谁审的」，
+    //   任何能改验收条件的字段都不许出现）——别为了省事往里加字段；兜底与否看 model/provider 即可。
+    const degraded = (reason, route) => ({
         verdict: 'pass',
         reason,
         degraded: true,
-        model,
-        provider,
+        model: route?.model ?? model,
+        provider: route?.provider ?? provider,
     });
 
     if (!llm || typeof llm.stream !== 'function') {
         logger?.warn?.('[dsh-goal-contract] 没有 llm 服务，里程碑证据未做二审（照常记账，但会标注未评审）');
-        return degraded('宿主没有 llm 服务，这份证据没有经过验收员评审');
+        return degraded('宿主没有 llm 服务，这份证据没有经过验收员评审', routes[0]);
     }
 
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    let text = '';
     let parsed = null;
-    // ★ 2026-11-07（欠账 d56）：**解析失败重试一次**。
-    //   为什么加：解析器本身已证明健壮（reviewer-parse.test.mjs 8 条边界全过），
-    //   所以「不是合法 JSON」只可能是模型偶发没按格式回（包了文字 / 回了中文结论 / 没给 JSON）。
-    //   这种情况重试一次很可能就对了，比直接降级成「未评审」得体。
-    //   为什么只重试 1 次：验收员只在标里程碑时调，频率极低；但也不能无限重试 ——
-    //   两次都失败说明不是偶发，该如实降级并留原文给人看。
-    for (let attempt = 0; attempt < 2 && !parsed; attempt += 1) {
-        try {
-            const stream = llm.stream({
-                provider,
-                model,
-                ...(reasoningEffort === '' ? {} : { reasoningEffort }),
-                // ★★ t35：会话 id —— **只有非空才带**（严格校验的 provider 才需要它）。
-                ...(sid === '' ? {} : { sessionId: sid }),
-                system: buildReviewerSystemPrompt(contract),
-                messages: [{
-                    role: 'user',
-                    content: [{
-                        type: 'text',
-                        text: buildReviewerUserPrompt({
-                            milestone,
-                            acceptanceTitle,
-                            contract,
-                            evidence,
-                            exitCode,
-                            output,
-                        }),
-                    }],
-                }],
-                temperature: 0,
-                // ★ 800 而不是 300（2026-11-06 真机踩过）：给 300 时理由一写长，
-                //   JSON 就被 token 上限从中间切断 → 解析失败 → 静默降级成「未评审」。
-                //   验收员的输出本来就短（一条 verdict + 一句话），给足额度不浪费。
-                maxTokens: 800,
-                signal: controller?.signal,
-            });
-            const collected = await collectStream(stream);
-            if (collected.error) {
-                if (timer) clearTimeout(timer);
-                return degraded(`验收员调用失败：${collected.error}`);
-            }
-            text = collected.text;
-        } catch (error) {
-            if (timer) clearTimeout(timer);
-            return degraded(`验收员调用失败：${String(error?.message ?? error)}`);
+    let usedFallback = false;
+    let lastFailure = '';
+    let lastRoute = routes[0];
+    let triedFallback = false;
+    for (let routeIndex = 0; routeIndex < routes.length && !parsed && !budgetHit; routeIndex += 1) {
+        const route = routes[routeIndex];
+        lastRoute = route;
+        if (routeIndex > 0) {
+            triedFallback = true;
+            usedFallback = true;
+            logger?.warn?.(`[dsh-goal-contract] 主验收路线不可用，改走兜底路线：${route.provider}/${route.model}`);
         }
-        parsed = parseReviewerVerdict(text);
-        if (!parsed) {
-            // ★ 降级时必须留原文（2026-11-07 加）。
-            //   没有它，事后只能看到「不是合法 JSON」六个字，永远查不出模型到底回了什么。
-            //   原文截 300 字足够看清「是包了文字、还是被截断、还是压根没给 JSON」。
-            logger?.warn?.(
-                `[dsh-goal-contract] 验收员第 ${attempt + 1} 次没按 JSON 回（原文前 300 字）：`
-                + String(text ?? '').slice(0, 300),
-            );
+        // ★ 2026-11-07（欠账 d56）：**每一条路线解析失败重试一次**。
+        //   解析器本身已证明健壮，所以「不是合法 JSON」只可能是模型偶发没按格式回；
+        //   两次都失败说明不是偶发，该换下一条路线，最后由兜底结论如实降级。
+        for (let attempt = 0; attempt < 2 && !parsed && !budgetHit; attempt += 1) {
+            // ★ 每次尝试前先看总预算还剩多少；剩多少等多少，绝不让单次调用把预算撑破。
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+                budgetHit = true;
+                lastFailure = `二审总时长超过 ${budgetMs >= 1000 ? `${Math.round(budgetMs / 1000)} 秒` : `${budgetMs} 毫秒`}预算`;
+                logger?.warn?.(`[dsh-goal-contract] ${lastFailure}，停止重试，按「未评审」降级`);
+                break;
+            }
+            const attemptTimeout = Math.min(timeoutMs, remaining);
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = controller ? setTimeout(() => controller.abort(), attemptTimeout) : null;
+            let text = '';
+            try {
+                const stream = llm.stream({
+                    provider: route.provider,
+                    model: route.model,
+                    ...(route.reasoningEffort === '' ? {} : { reasoningEffort: route.reasoningEffort }),
+                    // ★★ t35：会话 id —— **只有非空才带**（严格校验的 provider 才需要它）。
+                    ...(sid === '' ? {} : { sessionId: sid }),
+                    system: buildReviewerSystemPrompt(contract),
+                    messages: [{
+                        role: 'user',
+                        content: [{
+                            type: 'text',
+                            text: buildReviewerUserPrompt({
+                                milestone,
+                                acceptanceTitle,
+                                contract,
+                                evidence,
+                                exitCode,
+                                output,
+                            }),
+                        }],
+                    }],
+                    temperature: 0,
+                    // ★ 800 而不是 300：给 300 时理由一写长，JSON 会被 token 上限从中间切断 → 解析失败。
+                    maxTokens: 800,
+                    signal: controller?.signal,
+                });
+                const collected = await collectStream(stream);
+                if (collected.error) {
+                    lastFailure = `调用失败：${collected.error}`;
+                    logger?.warn?.(`[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`);
+                    break;
+                }
+                text = collected.text;
+            } catch (error) {
+                lastFailure = `调用失败：${String(error?.message ?? error)}`;
+                logger?.warn?.(`[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`);
+                break;
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+            parsed = parseReviewerVerdict(text);
+            if (!parsed) {
+                lastFailure = '返回的不是合法 JSON';
+                // ★ 降级时必须留原文：否则事后只看到「不是合法 JSON」，查不出模型到底回了什么。
+                logger?.warn?.(
+                    `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）第 ${attempt + 1} 次没按 JSON 回（原文前 300 字）：`
+                    + String(text ?? '').slice(0, 300),
+                );
+            }
         }
     }
-    if (timer) clearTimeout(timer);
 
     if (!parsed) {
-        logger?.warn?.('[dsh-goal-contract] 验收员两次都没返回合法 JSON（照常记账，但标注未评审）');
-        return degraded('验收员返回的不是合法 JSON，这份证据没有经过有效评审');
+        logger?.warn?.(
+            `[dsh-goal-contract] 验收员${triedFallback ? '（主路线与兜底路线都试过）' : ''}没能给出有效结论：`
+            + `${lastFailure || '未知原因'}（照常记账，但标注未评审）`,
+        );
+        return degraded(
+            triedFallback
+                ? `验收员主路线与兜底路线都没给出有效结论（最后失败：${lastFailure || '未知原因'}），这份证据没有经过有效评审`
+                : `验收员${lastFailure || '返回的不是合法 JSON'}，这份证据没有经过有效评审`,
+            lastRoute,
+        );
     }
 
     logger?.info?.(
-        `[dsh-goal-contract] 里程碑验收员完成：verdict=${parsed.verdict}（${model}）`
+        `[dsh-goal-contract] 里程碑验收员完成：verdict=${parsed.verdict}（${lastRoute.provider}/${lastRoute.model}`
+        + `${usedFallback ? '，兜底路线' : ''}）`
         + `${parsed.reason ? ` · ${parsed.reason}` : ''}`,
     );
     return {
         verdict: parsed.verdict,
         reason: parsed.reason,
         degraded: false,
-        model,
-        provider,
+        model: lastRoute.model,
+        provider: lastRoute.provider,
     };
 }

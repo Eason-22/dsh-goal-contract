@@ -1660,7 +1660,7 @@ test('★ F-3：追加**不带 done** 的里程碑不算降级（不许把闸变
   assert.equal((await ledger.read('s1'))?.acceptance?.[0]?.milestones?.length, 2);
 });
 
-test('★ 行为：同一条里程碑补证 2 次仍不过 → 升级给用户，模型不许再自己试', async () => {
+test('★ 行为：同一条里程碑补证 2 次仍不过 → 换一条新证据仍然可以试（不再硬锁死）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
@@ -1676,16 +1676,20 @@ test('★ 行为：同一条里程碑补证 2 次仍不过 → 升级给用户�
   const second = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(second.ok, false);
 
-  // 第 3 次：已经到上限 → 不许再试，直接升级给用户
-  const third = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
-  assert.equal(third.ok, false, '★ 到上限之后一律拒绝');
-  assert.match(third.message, /已经升级给用户拍板/u, '★ 必须明说「已升级」，不许含糊');
-  assert.match(third.message, /不该再自己试|不许自己/u, '★ 要点名「不许自己放过」');
+  // 第 3 次：换一条**不同**的证据 → 照常执行 + 二审，只是如实标「已经补证很多次」
+  const third = await named('goal_accept').execute({ index: 1, evidence: 'node --test test/tools.test.mjs' }, EXEC);
+  assert.equal(third.ok, false, '★ 证据本身不过仍然不算完成');
+  assert.equal(third.escalated, true, '★ 到阈值状态照实回显');
+  assert.equal(third.rejections, 2, '★ 阈值前的连续被拒次数');
+  assert.match(third.message, /不拦你继续试/u, '★ 文案必须说清「还能继续试」');
+  assert.doesNotMatch(third.message, /已经升级给用户拍板/u, '★ 不再把「升级给用户」当成拒绝理由');
 
-  // 升级之后连命令都不该再跑了：账本里仍然只有 2 条 reject
+  // 第 4 次：把第 3 次那条**原样**再交 → 直接退回、不跑命令、不占次数
+  const fourth = await named('goal_accept').execute({ index: 1, evidence: 'node --test test/tools.test.mjs' }, EXEC);
+  assert.equal(fourth.repeatEvidence, true, '★ 原样重复必须被识别');
   const history = await named('goal_history').execute({}, EXEC);
   const rejects = history.entries.filter((entry) => entry.kind === 'reject');
-  assert.equal(rejects.length, 2, '★ 到上限后不再产生新的尝试记录（第 3 次连跑都没跑）');
+  assert.equal(rejects.length, 3, '★ 三次真尝试 = 三条 reject（原样重复不新增）');
 });
 
 test('★ goal_accept：验收员说「够」才记账，并把结论写进返回', async () => {
@@ -1710,7 +1714,10 @@ test('★ goal_accept：验收员说「够」才记账，并把结论写进返�
   assert.equal(accept.accept.evidence, 'node --version', '账本里要留下证据原文');
 });
 
-test('★ goal_accept：验收员自己崩了也不许假装验过 —— 放行但如实标注', async () => {
+// ★★ 2026-11-23 甲方案①（用户拍板）：旧口径「验收员崩了→放行但如实标注」被推翻 ——
+//   未评审 ≠ 通过（8B 实测的假证据放行就是这个洞）。新行为的完整用例在
+//   reviewer-down.test.mjs；这条留守 tools.test.mjs 只核对「崩了也不许假装验过」的底线。
+test('★ goal_accept：验收员自己崩了也不许假装验过 —— 不落完成 + 欠账 + 提示', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
@@ -1724,15 +1731,15 @@ test('★ goal_accept：验收员自己崩了也不许假装验过 —— 放行
 
   const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
 
-  assert.equal(result.ok, true, '二审崩了不该让正确的工作白做');
-  // ★ 2026-11-07 文案升级：验收员**出错**要跟「用户主动关掉二审」区分开，
-  //   所以现在写「⚠ 验收员失效…没有经过有效二审」。两个断言任一成立即可（兼容旧文案）。
+  assert.equal(result.ok, false, '★ 未评审不许落完成（旧口径「放行」已被用户拍板推翻）');
+  // ★ 2026-11-23 文案升级：挂掉要明说没审过 + 请提示用户，绝不假装验过。
   assert.match(
-    result.reviewNote ?? '',
+    result.message ?? '',
     /验收员失效|未评审/u,
     '★ 必须如实说这份证据没经过有效二审，绝不假装验过',
   );
-  assert.match(result.reviewNote ?? '', /模型超时/u, '要留下失败原因');
+  assert.match(result.message ?? '', /请提示用户/u, '★ 不许静默');
+  assert.match(result.message ?? '', /模型超时/u, '要留下失败原因');
 });
 
 test('★ goal_accept：没接验收员时也要如实说「只校验了退出码」', async () => {
@@ -1789,10 +1796,12 @@ test('★ 回归：registerGoalTools 必须把验收员透传下去（真机上�
   assert.doesNotMatch(result.reviewNote ?? '', /未配置验收员/u, '★ 不许再显示「未配置验收员」');
 });
 
-test('★ 行为：升级之后不该被永久锁死 —— 中间发生过任何别的记账，连续计数就清零', async () => {
+test('★ 行为：升级状态不该被永久锁死 —— 中间发生过任何别的记账，连续计数就清零', async () => {
   // 2026-11-06 自己抓到的设计缺陷：如果按「累计」计数，一条里程碑被拒满 2 次之后
-  // 哪怕后来找到正确证据也永远标不上，这跟「升级给用户拍板」正好相反。
+  // 哪怕后来找到正确证据也永远标不上。
   // 改成「连续」计数：中间只要发生别的记账（用户撤销、重标、任何动作），就重新算。
+  // ★ 2026-11-22：到阈值本身**不再拦人**，但这个「连续」口径仍然要守住，否则
+  //   escalated 会一直挂在一个早就被人处理过的里程碑上。
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
@@ -1817,7 +1826,7 @@ test('★ 行为：升级之后不该被永久锁死 —— 中间发生过任�
   const second = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(second.ok, false);
   assert.match(second.message, /第 1 次被拒/u, '★ 计数必须从「撤销」之后重新算，不能累计');
-  assert.doesNotMatch(second.message, /已经升级给用户拍板/u, '★ 中间介入过就不该被判为升级');
+  assert.equal(second.escalated, undefined, '★ 中间介入过就不该被判为「已到阈值」');
 });
 
 test('★ 行为：证据退出码非 0 直接不算完成 —— 只看退出码，不听模型怎么说', async () => {

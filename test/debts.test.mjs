@@ -547,25 +547,11 @@ test('面板：第四块「欠账清单」卡片 —— 类型 · 内容 · 何�
         }
         for (const child of (Array.isArray(node.children) ? node.children : [])) stack.push(child);
     }
-    assert.ok(section, '面板里要有「未完结事项」那块');
-    const text = JSON.stringify(section.type(section.props));
-    assert.match(text, /debt-card/, '那一块标着 debt-card');
-    assert.match(text, /debt-settle/, '每行有勾选框（勾掉 = 结清）');
-    assert.match(text, /debt-add-submit/, '有「新增」按钮');
-    assert.match(text, /补 README/, '显示内容');
-    assert.match(text, /docs\/README\.md/, '显示证据');
-    assert.match(text, /debt-th-created/, '表头有「产生时间」这一列');
-    assert.match(text, /产生时间/, '表头写清「产生时间」');
-    assert.ok(!text.includes('已欠 '), '★ 不再有「已欠多久」列（用户：不在乎欠多久了）');
-    assert.ok(!text.includes('debt-th-age'), '表头里没有「已欠多久」');
-    assert.match(text, /承诺/, '显示类型标签');
-    // ★ 表格化（用户拍板）：表头 5 列 + 证据并入「事项」下面的小字。
-    assert.match(text, /debt-table-head/, '有表头行');
-    assert.match(text, /debt-th-type/, '表头：类型');
-    assert.match(text, /debt-th-item/, '表头：事项');
-    assert.ok(!text.includes('debt-th-age'), '★ 没有「已欠多久」这一列（用户：不在乎欠多久了）');
-    assert.match(text, /debt-th-actions/, '表头：操作');
-    assert.match(text, /debt-item/, '有「事项」那一列');
+    // ★★ 2026-11-24：面板上**不再有欠账卡** —— 用户口径「最后只留那个台账」。
+    // ★★ 2026-11-24：那些「卡里长什么样」的断言**跟着卡一起从面板上撤走了** ——
+    //   卡本身还在（createDebtCardSection 仍导出，本文件后面有用例直接钉它），
+    //   只是**面板上不再渲染它**（用户口径：「最后只留那个台账」）。
+    assert.equal(section, null, '★ 面板上不再有欠账卡（旧界面内容已撤）');
 });
 
 test('归档硬拦：该会话有未清欠账 → session-activity 返回非空（归档被拒），并写一条 archive-blocked 记录', async () => {

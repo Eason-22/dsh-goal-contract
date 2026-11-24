@@ -40,7 +40,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { DEBT_KINDS, DEBT_SETTLE_ACTIONS, GOAL_STATES, reduceGoalState, serviceOf } from './ledger.js';
-// ★★ t84：目标卡与新想法队列（面板只读展示，数据源就是账本里的 card / queue 条目）。
+// ★★ t84：目标卡与未完结（新想法）事项（面板只读展示，数据源就是账本里的 card / queue 条目）。
 import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
 // ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
 import { acceptanceItems, findMilestone } from './ledger.js';
@@ -1668,7 +1668,7 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         // ★★ t84：自动目标卡（最后一张，模型抽的四字段 + 代码算的 objective/doing/done/next）。
         //   没有卡就是 null（面板显示「还没生成」）。
         card: reduceGoalCard(entries),
-        // ★★ t84：新想法队列（按 id 取最后一条状态；已处理的不再显示）。
+        // ★★ t84：未完结（新想法）事项（按 id 取最后一条状态；已处理的不再显示）。
         queue: reduceGoalQueue(entries),
         // ★ 被豁免的欠账**单列一份**（谁豁免的 / 什么时候 / 为什么；模型豁免的标「待你确认」）。
         waived: buildWaivedDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
@@ -1685,8 +1685,22 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
             ? { ...stuck }
             : null,
         // 原生目标（goals 服务）的状态：没有就是 null（面板整段不渲染，不是显示空值）。
+        // ★★ 2026-11-23（用户报障「目标已完成，横幅按钮还写已同步 · 推进中」）：
+        //   goals 服务那边的原生目标状态键叫 **`phase`**（tools.js readState 的形状：
+        //   { phase, activation, roundsStarted, revision, objective, maxGoalRounds, id }），
+        //   而**客户端按钮读的是 `state` / `status`**（client.js formatSyncButtonState）——
+        //   两边键名对不上 ⇒ 真机上「原生目标已收尾（phase=complete）」这个事实
+        //   **根本传不到按钮判定**（nativeDone / nativePaused 恒为 false），
+        //   按钮只剩账本状态可看 ⇒ 账本在 complete 之后被 amend 重开时就一直写「推进中」。
+        //   ⇒ 这里把 phase **同时以 `state` 的名字**带出去（两个键都在：
+        //   读 phase 的老消费者一点不受影响，读 state/status 的也能拿到真值）。
         nativeGoal: nativeGoal && typeof nativeGoal === 'object' && !Array.isArray(nativeGoal)
-            ? { ...nativeGoal }
+            ? {
+                ...nativeGoal,
+                state: typeof nativeGoal.state === 'string'
+                    ? nativeGoal.state
+                    : (typeof nativeGoal.phase === 'string' ? nativeGoal.phase : ''),
+            }
             : null,
         // 会话级同步开关：按钮三态的数据源（enabled / source / available）。
         nativeSync: nativeSync && typeof nativeSync === 'object' && !Array.isArray(nativeSync)
@@ -1977,7 +1991,7 @@ export function createStateRouteHandler({
      * @param {any} [nativeGoal] 原生目标当前状态（有 → 横幅已经挂着）。
      * @returns {{enabled: boolean, source: 'session'|'default', available: boolean, lastSync: object|null}|null}
      */
-    const loadNativeSync = (sessionId, nativeGoal = null) => {
+    const loadNativeSync = (sessionId, nativeGoal = null, goalState = '') => {
         if (!syncStore || typeof syncStore.get !== 'function') return null;
         try {
             const state = syncStore.get(sessionId);
@@ -1995,6 +2009,9 @@ export function createStateRouteHandler({
                 available: readSyncAvailability(syncStore, logger),
                 // ★ 最近一次同步的**真实结果**（面板据此显示「已同步」或真实原因）。
                 lastSync: failed && !goalPresent ? last : null,
+                // ★★ 2026-11-23：**账本里的目标状态**（active / complete / paused）一起下发。
+                //   没有它，按钮只能看「链接在不在」→ 目标正常完成也会显示「同步丢了」。
+                goalState: typeof goalState === 'string' ? goalState : '',
             };
         } catch (error) {
             logger?.warn?.(
@@ -2913,7 +2930,7 @@ export function createStateRouteHandler({
                 // ★ **必须传 wanted**（Bug B）：以前这里是 `loadNativeSync()`（无参），
                 //   于是永远读的是「全局默认值」—— 写进去的是这个会话，
                 //   读回来却是 `source: 'default'`，按钮一直显示「没开」。
-                nativeSync: loadNativeSync(wanted, nativeGoal),
+                nativeSync: loadNativeSync(wanted, nativeGoal, boardStatus?.state),
                 // ★ 看板目标状态：账本归约出来的（权威）+ 原生侧反向同步。
                 //   只用**本会话自己**的条目归约（相关会话的记录不参与 ——
                 //   别的会话完成目标，不该把本会话标成已完成）。

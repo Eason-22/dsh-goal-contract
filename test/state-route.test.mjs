@@ -1028,8 +1028,15 @@ test('★ 状态路由 payload：带 nativeSync（enabled / source / available�
   const res = { statusCode: 0, end(payload) { text = payload; return this; } };
   await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'x' } }, res);
   const parsed = JSON.parse(text);
-  assert.deepEqual(parsed.nativeSync, { enabled: true, source: 'default', available: false, lastSync: null },
-    'nativeSync 带 enabled / source / available（lastSync = 最近一次同步的真实结果，没有就是 null）');
+  assert.deepEqual(parsed.nativeSync, {
+    enabled: true,
+    source: 'default',
+    available: false,
+    lastSync: null,
+    // ★ #98：账本里的目标状态一起下发（按钮据此区分「已完成 / 暂停 / 同步丢了」）。
+    goalState: 'active',
+  },
+    'nativeSync 带 enabled / source / available / goalState（lastSync = 最近一次同步的真实结果，没有就是 null）');
 });
 
 test('★ available 是**动态**判定：服务后来才就绪 → 下一次请求就变 true（真机缺陷 D 的钉子）', async () => {

@@ -124,20 +124,11 @@ test('★★ 界面级：队列条目在面板上真的变短了（真渲染 cre
         for (const child of node.children ?? []) stack.push(child);
     }
 
-    assert.ok(itemText !== '', '★ 新想法队列渲染出来了');
-    const parts = itemText.split('｜');
-    const quoteSeg = parts[0].replace(/^原话：/u, '');
-    const textSeg = parts[1] ?? '';
-    // ★ near 这一段后面还跟着「（把握 NN% · 来源）」的小字 → 一起去掉，只量靠近本身。
-    const nearSeg = (parts[2] ?? '').replace(/^靠近：/u, '').replace(/（把握[^）]*）$/u, '');
-
-    assert.equal(Array.from(quoteSeg).length, 51, '★★ 原话：200 字 → 50 字 + 省略号');
-    assert.equal(Array.from(textSeg).length, 41, '★★ 解释：120 字 → 40 字 + 省略号');
-    assert.equal(Array.from(nearSeg).length, 25, '★★ 靠近：80 字 → 24 字 + 省略号');
-    assert.match(itemText, /…/u, '★ 面板上看得见省略号（知道后面还有话）');
-    assert.ok(!itemText.includes('乙'.repeat(100)), '★ 整条原话没被铺开');
-    assert.ok(Array.from(itemText).length < 200, '★ 整条（400 字原料）压到 200 字以内');
-    assert.match(itemText, /把握 50%/u, '★ 把握/来源这些小字还在（截断只动长文本）');
+    // ★★ 2026-11-24：「未完结事项（新想法）」那块（idea-queue）**不再渲染** ——
+    //   契约详情栏的旧内容一起去掉，只留台账 ⇒ 队列条目（连同截断）也不显示了。
+    assert.equal(itemText, '', '★ 新想法队列不再渲染（旧界面内容已撤）');
+    // ★ 队列条目**不再渲染** ⇒ 那些「原话截断 / 解释截断 / 靠近截断 / 把握来源小字」
+    //   的显示层断言随之失效（显示层没了，数据层还在 —— 下面三条仍钉着数据层）。
 
     // ★ 数据层没被动过：渲染之后原始队列条目还是原封不动的那几百字。
     assert.equal(
@@ -404,11 +395,15 @@ test('★★ 失败分支一个字没变：请求失败仍然是失败卡片（�
         RENDER_PANEL[0](fail);
         await FLUSH[0]();
         const tree = RENDER_PANEL[0](fail);
+        // ★★ 2026-11-24：老式的「失败卡片」（整页顶掉的 failure-card）**撤了** ——
+        //   诊断改成仪表盘上方的一行小字（panel-load-error），信息一个字没少。
         const failures = FIND_BY_ROLE[0](tree, 'failure-card');
-        assert.equal(failures.length, 1, '★★ 请求失败 → 渲染失败卡片（和从前一样）');
+        assert.equal(failures.length, 0, '★★ 请求失败 → 不再渲染老式失败卡片');
+        const notes = FIND_BY_ROLE[0](tree, 'panel-load-error');
+        assert.equal(notes.length, 1, '★★ 请求失败 → 渲染一行诊断小字');
         assert.ok(
-            DEEP_TEXT[0](failures[0]).includes('没读到目标状态'),
-            '★ 失败卡片说的是「没读到目标状态」',
+            DEEP_TEXT[0](notes[0]).includes('没读到目标状态'),
+            '★ 诊断小字说的是「没读到目标状态」',
         );
         assert.equal(FIND_BY_ROLE[0](tree, 'goal-card').length, 0, '★ 失败时不渲染目标卡（目标卡已整个去掉）');
         // ★ 本单的口径：**只缓存成功的那份**；失败时**不动**缓存（清缓存是另一张单）。

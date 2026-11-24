@@ -369,8 +369,9 @@ test('★★ t2：二审解析只认两种值；「放行 / 通过」不是合�
 test('★★ t2：接线 —— 危险类**根本不调用二审**（调用次数 = 0），直接拒', async () => {
   let reviewCalls = 0;
   let pendingCalls = 0;
+  // ★ 2026-11-21 撞车修复后，**仍然直接拒**的只有 flow 类（原生目标工具绕过契约改目标）。
   const decision = await approvalCardDecision(
-    { tool: 'pwsh', args: { command: 'git push origin main' }, contract: WIRING_CONTRACT, sessionId: 's1' },
+    { tool: 'update_goal', args: { objective: '换个目标' }, contract: WIRING_CONTRACT, sessionId: 's1' },
     {
       logger: { warn() {}, info() {}, debug() {} },
       review: async () => { reviewCalls += 1; return { decision: ASK_REVIEW_ASK, reason: 'x' }; },
@@ -383,6 +384,22 @@ test('★★ t2：接线 —— 危险类**根本不调用二审**（调用次�
   assert.equal(decision.kind, 'deny');
   assert.match(decision.reason, /危险类/);
   assert.match(decision.reason, /不会.*弹卡/u);
+});
+
+test('★★ t2 补充：与受理门重叠的四类已降级 —— 不再本闸直接拒、也不调二审', async () => {
+  let reviewCalls = 0;
+  let pendingCalls = 0;
+  const decision = await approvalCardDecision(
+    { tool: 'pwsh', args: { command: 'git push origin main' }, contract: WIRING_CONTRACT, sessionId: 's1' },
+    {
+      logger: { warn() {}, info() {}, debug() {} },
+      review: async () => { reviewCalls += 1; return { decision: ASK_REVIEW_ASK, reason: 'x' }; },
+      onPending: () => { pendingCalls += 1; },
+    },
+  );
+  assert.equal(decision, null, '★ 四类降级为放行档：本闸不处置（执行权交给受理门）');
+  assert.equal(reviewCalls, 0, '★ 放行档不调二审');
+  assert.equal(pendingCalls, 0, '★ 放行档不记「待拍板」');
 });
 
 test('★★ t2：接线 —— 非危险类的越界（契约偏离）现在放行档：二审不调、不记「待拍板」', async () => {

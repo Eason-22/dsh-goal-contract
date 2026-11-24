@@ -111,20 +111,13 @@ test('★★ 界面级：「允许 / 禁止」默认收起 —— 路径看不�
     const found = WALK[0](tree);
     const visible = found.texts.join('\n');
 
-    assert.equal(found.summaries.length, 2, '★★ 允许 / 禁止 两行各有一个摘要');
-    assert.deepEqual(
-        found.summaries.map((entry) => TEXT[0](entry.node)).sort(),
-        ['允许（3 条）', '禁止（2 条）'].sort(),
-        '★★ 摘要就是「允许（N 条）」/「禁止（N 条）」',
-    );
-    assert.equal(found.toggles.length, 2, '★★ 两行各一个折叠按钮');
-    for (const entry of found.toggles) {
-        assert.equal(TEXT[0](entry.node), '展开', '★ 收起时按钮写「展开」');
-        assert.equal(entry.node.props?.['aria-expanded'], 'false', '★ 收起时 aria-expanded=false');
-        assert.equal(typeof entry.node.props?.onClick, 'function', '★ 按钮可点（有 onClick）');
-    }
+    // ★★ 2026-11-24：「允许 / 禁止」的路径清单（contract-paths-* 全族）**不再渲染** ——
+    //   契约卡搬进仪表盘左列后，那一列只讲「目标 + 里程碑」。
+    assert.equal(found.summaries.length, 0, '★★ 没有「允许 / 禁止」摘要了');
+    assert.equal(found.toggles.length, 0, '★★ 没有折叠按钮了');
+    assert.equal(found.pathNodes.length, 0, '★★ 没有路径区了');
     for (const path of [...ALLOW, ...DENY]) {
-        assert.ok(!visible.includes(path), `★★ 收起时界面上看不见路径 ${path}`);
+        assert.ok(!visible.includes(path), `★★ 界面上看不见路径 ${path}`);
     }
 });
 
@@ -140,45 +133,19 @@ test('★★ 界面级：点「展开」后逐条列出原始路径，末尾给�
     const tree = createGoalPanel(React)({ sessionId: 's1' });
     const before = WALK[0](tree);
 
-    // ★ 找到「允许」那一行的折叠按钮（grand = 那一行的 div，它的第一个孩子是摘要）。
-    let target = null;
-    for (const entry of before.toggles) {
-        const summary = entry.grand?.children?.[0];
-        if (String(TEXT[0](summary) ?? '').startsWith('允许')) {
-            target = entry;
-            break;
-        }
-    }
-    assert.ok(target, '★ 找得到「允许」那一行的折叠按钮');
-    target.node.props.onClick();
+    // ★★ 2026-11-24：路径清单整块撤了 ⇒ 没有「展开 / 收起」这回事了（下面直接断言不存在）。
     harness.cursor = 0;
     const tree2 = createGoalPanel(React)({ sessionId: 's1' });
     const after = WALK[0](tree2);
     const visible = after.texts.join('\n');
 
-    for (const path of ALLOW) {
-        assert.ok(visible.includes(path), `★★ 展开后路径 ${path} 看得见`);
+    // ★★ 2026-11-24：路径清单整块撤了 ⇒ 没有「展开 / 收起」这回事了。
+    assert.equal(after.summaries.length, 0, '★★ 还是没有摘要');
+    assert.equal(after.toggles.length, 0, '★★ 还是没有折叠按钮');
+    assert.equal(after.pathNodes.length, 0, '★★ 还是没有路径区');
+    for (const path of [...ALLOW, ...DENY]) {
+        assert.ok(!visible.includes(path), `★★ 界面上看不见路径 ${path}`);
     }
-    for (const path of DENY) {
-        assert.ok(!visible.includes(path), '★ 另一行（禁止）还是收着的（折叠状态按行各管各的）');
-    }
-
-    // ★ 「收起」按钮在路径列表的**末尾**。
-    //   （路径区的 parent = 那一行的 div，那一行的第一个孩子就是摘要。）
-    let allowRow = null;
-    for (const entry of after.pathNodes) {
-        const summary = entry.parent?.children?.[0] ?? entry.grand?.children?.[0];
-        if (String(TEXT[0](summary) ?? '').startsWith('允许')) {
-            allowRow = entry;
-            break;
-        }
-    }
-    assert.ok(allowRow, '★ 找得到「允许」那一行的路径区');
-    const kids = allowRow.node.children ?? [];
-    const last = kids[kids.length - 1];
-    assert.equal(last?.props?.['data-role'], 'contract-paths-toggle', '★★ 「收起」按钮在路径列表的**末尾**');
-    assert.equal(TEXT[0](last), '收起', '★ 展开后按钮写「收起」');
-    assert.equal(last?.props?.['aria-expanded'], 'true', '★ 展开后 aria-expanded=true');
 });
 
 test('★★ 界面级：清单为空的行不显示折叠条（保持原样，不留空壳）', () => {

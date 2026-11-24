@@ -2,9 +2,20 @@
 // 缺 id 会让整个会话被判 corrupt（session event at seq N lacks an identified message），会话再也打不开。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 
-import { injectedSessionMessage } from '../src/index.js';
+import {
+    injectedSessionMessage,
+    apply,
+    CAPTURE_NOTICE_TEMPLATE,
+    captureNoticeText,
+    captureAdjudicatedIn,
+    createCaptureReminderStore,
+} from '../src/index.js';
 
 test('注入消息带非空字符串 id，形状仍是 user + system 来源', () => {
     const message = injectedSessionMessage('测试文本');
@@ -37,5 +48,323 @@ test('源码里每条注入通道都收敛到 helper', () => {
     assert.ok(calls.length >= 4, '至少要有：helper 定义 + 三条注入通道（首句引导 / 汇报格式提醒 / 开工前简报）');
     assert.ok(source.includes('id: randomUUID()'), 'helper 里必须用 randomUUID 生成 id');
     assert.ok(/import \{[^}]*randomUUID[^}]*\} from 'node:crypto'/.test(source), '必须从 node:crypto 导入 randomUUID');
+});
+
+// ══ ★★ task-3：捕获提醒（注入 + 同一句只提醒一次 + 未裁决自动流转）══════════
+//
+// ★ 用户口径（2026-11-23 原话）：「各个会话还是不会主动去更新目标和里程碑……
+//   能不能捕获之后注入一条信息提示说捕获了什么内容，请评估要不要更新目标和里程碑，
+//   不更新将自动流转到未完结事项之类的？」
+//
+// ★ 病根：兜底（模型没处理用户那句话）以前**只写台账**，模型永远看不见 ——
+//   所以「各会话不主动更新目标」不是模型不配合，是提醒根本没进过会话。
+//
+// ★ 三条硬约束（缺一条就退回）：
+//   ① 文案**逐字**照任务单写定（不许改措辞、不许删反例与优先级那两句）；
+//   ② 同一句原话**只提醒一次**（刷屏 = 模型直接当噪音）；
+//   ③ **纯引导不是闸**：任何路径都不拒绝模型的工具调用（只往上下文里加一句话）。
+
+/** ★ 任务单写定的注入文案（**逐字，不许改**）。 */
+const EXPECTED_CAPTURE_NOTICE = [
+    '【捕获】你这一轮没处理用户的话：「{{quote}}」',
+    '用户说过的话不该凭空丢掉。按下面四条判，选一个，并且必须落到工具上：',
+    '① 出现了新的交付物 → goal_amend 加一条里程碑',
+    '② 某条验收已经有完成证据 → goal_accept 标完成',
+    '③ 用户改了口径 / 推翻了原计划 → goal_amend 修正验收（优先于 ①：先改口径再加东西）',
+    '④ 都不是（补充说明、纠正细节、改代码里的某个值）→ goal_route 记入未完结事项',
+    '反例（④ 不是 ①）：用户说「面板进度条颜色再深一点」——这是改代码里的一个值，**不许** goal_amend 动验收条。',
+    '判完在回复里写一句「已按第 N 条处理」。这一轮结束时仍没判 → 自动记成未完结事项。',
+].join('\n');
+
+/** 真人说的话。 */
+const humanMessage = (text) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
+/** 宿主注入的消息（不是真人说话 → 不触发「首句引导 / 汇报格式」那两条注入）。 */
+const injectedMessage = (text) => ({ role: 'user', source: { kind: 'goal-round' }, content: [{ type: 'text', text }] });
+/** 会话句柄。 */
+const sessionOf = (sessionId) => ({ agent: { session: { id: sessionId } } });
+/** 取一条消息的正文。 */
+const messageText = (message) => String(message?.content?.[0]?.text ?? '');
+/** 挑出「捕获提醒」那种消息（只认正文形状，不认位置）。 */
+const captureMessages = (decision) => (decision?.messages ?? []).filter((one) => messageText(one).startsWith('【捕获】'));
+
+/**
+ * 假宿主：带 llm 桩（arm 路由要用模型抽取）+ 工具定义收集。
+ * ★ 照 turn-end-tip.test.mjs 里那条**已验证**的配方抄的，别自己另发明。
+ */
+const makeCtx = ({ reply }) => {
+    const handlers = new Map();
+    const registered = [];
+    const logs = [];
+    const ctx = {
+        logger: {
+            info() {},
+            warn(m) { logs.push(String(m)); },
+            debug(m) { logs.push(String(m)); },
+            error(m) { logs.push(String(m)); },
+        },
+        provide: () => {},
+        inject: (_deps, cb) => cb({
+            tools: { register: (d) => { registered.push(d); return () => {}; }, guard: () => () => {} },
+            effect: () => {},
+        }),
+        reflect: {
+            get: (name) => (name === 'llm' ? {
+                stream: () => ({
+                    async *[Symbol.asyncIterator]() {
+                        yield { type: 'text-delta', text: reply };
+                        yield { type: 'finish' };
+                    },
+                }),
+            } : undefined),
+        },
+        on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+    };
+    return { ctx, handlers, registered, logs };
+};
+
+/** 读账本（分片后端：<dir>/ledger/<goalId>.jsonl，一行一条）。 */
+function readLedgerEntries(dir, goalId) {
+    const shardDir = path.join(dir, 'ledger');
+    if (fs.existsSync(shardDir)) {
+        for (const name of fs.readdirSync(shardDir)) {
+            if (!name.endsWith('.jsonl')) continue;
+            let id = name.slice(0, -'.jsonl'.length);
+            try { id = decodeURIComponent(id); } catch { /* 保留原名 */ }
+            if (id !== goalId) continue;
+            return fs.readFileSync(path.join(shardDir, name), 'utf8')
+                .split('\n')
+                .filter((line) => line.trim() !== '')
+                .map((line) => JSON.parse(line));
+        }
+        return [];
+    }
+    const file = path.join(dir, 'ledger.json');
+    if (!fs.existsSync(file)) return [];
+    const all = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(all[goalId]) ? all[goalId] : [];
+}
+
+test('★★ 捕获提醒文案：逐字等于任务单原文，≤400 码点，四个工具名都在', () => {
+    const quote = '面板进度条颜色再深一点';
+    const text = captureNoticeText(quote);
+    // ★ 逐字：模板一个字都不许改（含反例与「③ 优先于 ①」那两句）。
+    assert.equal(
+        CAPTURE_NOTICE_TEMPLATE,
+        EXPECTED_CAPTURE_NOTICE,
+        '★★ 注入文案模板必须逐字等于任务单写定的那一段',
+    );
+    assert.equal(
+        text,
+        EXPECTED_CAPTURE_NOTICE.replace('{{quote}}', quote),
+        '★★ 注入文案必须逐字等于「模板 + 用户原话」',
+    );
+    // ★ 用户原话**逐字带进去，一个字都不截断**。
+    assert.ok(text.includes(`「${quote}」`), '★★ 用户原话要原样出现在文案里');
+    // ★ 长度：模板本体 ≤400 码点（用户原话按「逐字不截断」另算）。
+    assert.ok(
+        [...CAPTURE_NOTICE_TEMPLATE].length <= 400,
+        `★ 文案模板 ≤400 码点（实际 ${[...CAPTURE_NOTICE_TEMPLATE].length}）`,
+    );
+    assert.ok(
+        [...text].length <= 400,
+        `★ 文案 + 原话 ≤400 码点（实际 ${[...text].length}）`,
+    );
+    // ★ 四个工具名都在（判据要能落到工具上）。
+    for (const tool of ['goal_amend', 'goal_accept', 'goal_route']) {
+        assert.ok(text.includes(tool), `★★ 文案里必须有 ${tool}（模型才知道落到哪个工具）`);
+    }
+    // ★ 四条判据 + 反例 + 优先级，一句都不许少。
+    for (const part of ['①', '②', '③', '④', '反例', '优先于 ①', '已按第 N 条处理']) {
+        assert.ok(text.includes(part), `★★ 文案里必须有「${part}」`);
+    }
+});
+
+test('★★ 同一句原话只登记一次、只提醒一次（第二次不注入）', () => {
+    const store = createCaptureReminderStore();
+    const sid = 'capture-dedupe-unit-1';
+    const quote = '顺便把部署说明也补了';
+    assert.ok(store.register(sid, quote), '★ 第一次登记成功');
+    assert.equal(
+        store.register(sid, quote),
+        null,
+        '★★ 同一句原话第二次**不登记**（否则就是刷屏）',
+    );
+    // ★ 第一轮：这一轮没有回合末提醒 → 立刻把四条判据给出去。
+    const first = store.step(sid, [], { turnEndPending: false });
+    assert.equal(first.remind.length, 1, '★★ 恰好提醒一次');
+    assert.equal(first.remind[0].text, captureNoticeText(quote), '★★ 提醒正文就是那条文案');
+    assert.equal(first.flow.length, 0, '★ 刚提醒过不该自动流转');
+    // ★ 第二轮：已经提醒过了 → **不再注入**；这一轮仍没裁决 → 自动流转一条。
+    const second = store.step(sid, [], { turnEndPending: false });
+    assert.equal(second.remind.length, 0, '★★ 同一句原话第二次**不注入**');
+    assert.equal(second.flow.length, 1, '★★ 提醒过了仍没裁决 → 自动流转一条');
+    assert.equal(second.flow[0].quote, quote, '★★ 自动流转的是同一句原话');
+    // ★ 第三轮：已经流转完了 → 一句都不说。
+    const third = store.step(sid, [], { turnEndPending: false });
+    assert.equal(third.remind.length, 0, '★★ 不重复提醒');
+    assert.equal(third.flow.length, 0, '★★ 不重复流转');
+});
+
+test('★★ 台账里出现 amend/accept/route ⇒ 算「已裁决」（不提醒、不自动流转）', () => {
+    const store = createCaptureReminderStore();
+    const now = Date.now();
+    // ★ 模型动了目标契约（goal_amend / goal_accept / goal_route 都算）。
+    for (const kind of ['amend', 'accept', 'route']) {
+        assert.equal(
+            captureAdjudicatedIn([{ kind, at: now, reason: '模型处理了' }], now - 1),
+            true,
+            `★★ kind=${kind} 算「已裁决」`,
+        );
+    }
+    // ★ goal_route 的 queue 动作在账本里落的是 kind='queue'（reason 前缀「目标路由 」）。
+    assert.equal(
+        captureAdjudicatedIn([{ kind: 'queue', at: now, reason: '目标路由 queue：记入未完结事项' }], now - 1),
+        true,
+        '★★ 模型自己路由的 queue 算「已裁决」',
+    );
+    // ★ **我们自己**写的记录不算（不然兜底自己把提醒挡掉了，功能就是死的）。
+    assert.equal(
+        captureAdjudicatedIn([{ kind: 'route', at: now, reason: '目标路由兜底（这一轮结束还没处理）：模型没有处理这句话' }], now - 1),
+        false,
+        '★★ 兜底自己写的记录不算「已裁决」',
+    );
+    assert.equal(
+        captureAdjudicatedIn([{ kind: 'queue', at: now, reason: '捕获未裁决自动流转：…' }], now - 1),
+        false,
+        '★★ 自动流转自己写的记录不算「已裁决」',
+    );
+    // ★ 目标卡那一步系统自动进队列的也不算（那是系统动作，不是模型裁决）。
+    assert.equal(
+        captureAdjudicatedIn([{ kind: 'queue', at: now, reason: '新想法进队列（unmatched · user-message）：…' }], now - 1),
+        false,
+        '★★ 系统自动进队列的不算「已裁决」',
+    );
+    // ★ 早于提醒时刻的记录不算（那是上一轮的事）。
+    assert.equal(
+        captureAdjudicatedIn([{ kind: 'amend', at: now - 100000, reason: '很早以前' }], now),
+        false,
+        '★★ 提醒之前发生的记录不算「已裁决」',
+    );
+
+    // ★ 端到端：模型裁决过 → 一句都不提醒、也不自动流转。
+    const sid2 = 'capture-adjudicated-unit-2';
+    store.register(sid2, '再补一份部署说明');
+    const step = store.step(sid2, [{ kind: 'amend', at: Date.now(), reason: '加了一条里程碑' }], { turnEndPending: false });
+    assert.equal(step.remind.length, 0, '★★ 已裁决 → 一句都不提醒');
+    assert.equal(step.flow.length, 0, '★★ 已裁决 → 不自动流转');
+});
+
+test('★★ 端到端：兜底（模型没处理）→ 真的把捕获提醒注入会话，且只注入一次', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-capture-'));
+    try {
+        // ★ near 留空 → 模型判断这句话挂不到现有目标下 → 这句话进队列（兜底会结算它）。
+        const reply = JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 });
+        const { ctx, handlers, registered } = makeCtx({ reply });
+        apply(ctx, { stateDir: dir });
+
+        const declare = registered.find((d) => d.name === 'goal_declare');
+        assert.ok(declare, '★ 拿到 goal_declare 工具定义');
+        const sessionId = 's-capture-e2e-1';
+        const session = sessionOf(sessionId);
+        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, session);
+
+        // ── 第一轮：真人说了那句 → pre-step 把它 arm 成一条待处理路由。
+        await handlers.get('agent/pre-step')(session, async () => ({
+            messages: [humanMessage('顺便把文档也补了')],
+        }));
+
+        // ── 回合末：那条路由被兜底结算 → 台账留痕 + 登记一条捕获提醒。
+        await handlers.get('agent/turn-stopping')(session);
+
+        // ★ 台账里必须有兜底那条留痕（写台账的老行为没丢）。
+        const afterSettle = readLedgerEntries(dir, sessionId);
+        assert.ok(
+            afterSettle.some((e) => String(e?.kind ?? '') === 'route'
+                && String(e?.reason ?? '').includes('目标路由兜底')),
+            `★★ 兜底必须留痕（kind=route）：${JSON.stringify(afterSettle.map((e) => e?.kind))}`,
+        );
+
+        // ── 下一轮：回合末提醒先出（同一件事说两遍是噪音）→ 捕获提醒推迟一轮。
+        const second = await handlers.get('agent/pre-step')(session, async () => ({
+            messages: [injectedMessage('<goal_round> Objective: 继续')],
+        }));
+        assert.equal(captureMessages(second).length, 0, '★★ 回合末提醒这一轮 → 捕获提醒不重复出');
+
+        // ── 再下一轮：模型还没动目标 → 四条判据给出去。
+        const third = await handlers.get('agent/pre-step')(session, async () => ({
+            messages: [injectedMessage('<goal_round> Objective: 继续')],
+        }));
+        const notices = captureMessages(third);
+        assert.equal(notices.length, 1, `★★ 恰好注入一条捕获提醒（实际 ${notices.length}）`);
+        const notice = notices[0];
+        assert.equal(notice.source?.kind, 'system', '★★ 走 injectedSessionMessage → source.kind=system');
+        assert.equal(typeof notice.id, 'string', '★★ 注入消息带稳定 id');
+        assert.ok(String(notice.id).length > 0, '★★ id 不许是空串（空了整段会话会被判 corrupt）');
+        assert.equal(
+            messageText(notice),
+            captureNoticeText('顺便把文档也补了'),
+            '★★ 注入正文 = 四条判据那条文案（带用户原话）',
+        );
+
+        // ── 再下一轮：提醒过了仍没裁决 → 自动流转到未完结事项；**不再注入第二条**。
+        const fourth = await handlers.get('agent/pre-step')(session, async () => ({
+            messages: [injectedMessage('<goal_round> Objective: 继续')],
+        }));
+        assert.equal(captureMessages(fourth).length, 0, '★★ 同一句原话第二次不注入');
+        const fifth = await handlers.get('agent/pre-step')(session, async () => ({
+            messages: [injectedMessage('<goal_round> Objective: 继续')],
+        }));
+        assert.equal(captureMessages(fifth).length, 0, '★★ 同一句原话第三次仍不注入');
+
+        // ★ 台账里必须有**可辨认**的自动流转记录，且 kind 是现有白名单值。
+        const entries = readLedgerEntries(dir, sessionId);
+        const flow = entries.filter((e) => String(e?.reason ?? '').startsWith('捕获未裁决自动流转'));
+        assert.equal(flow.length, 1, `★★ 自动流转要留一条可辨认的记录（实际 ${flow.length}）`);
+        assert.equal(flow[0].kind, 'route', '★★ 自动流转那条用现有白名单 kind（route）');
+        assert.equal(flow[0].action, 'queue', '★★ 动作是 queue = 记入未完结事项');
+        // ★ 台账 kind 绝不许新增（插件工具 schema 是 additionalProperties:false，
+        //   新增一个取值会让整个工具在运行时直接报废）—— 白名单以账本自己那份为准。
+        const { LEDGER_ALL_KINDS } = await import('../src/ledger.js');
+        for (const entry of entries) {
+            assert.ok(
+                LEDGER_ALL_KINDS.includes(String(entry?.kind ?? '')),
+                `★★ 台账 kind 只能用现有白名单值（发现新值 ${String(entry?.kind ?? '')}）`,
+            );
+        }
+        // ★ 用户的原话一个字节都不丢（要么在未完结事项的队列条目里，
+        //   要么在自动流转那条路由记录的 quote 字段里）。
+        const carriesQuote = entries.some((e) => (
+            String(e?.queue?.quote ?? e?.queue?.text ?? e?.quote ?? '').includes('顺便把文档也补了')
+        ));
+        assert.ok(carriesQuote, '★★ 用户原话要留在账本里（队列条目或路由记录的 quote）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ 纯引导不是闸：捕获提醒**不许**拦模型的工具调用', () => {
+    const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+    // ★ 锚点：回合末提醒那一段**之前**的最后一个「捕获提醒」标题 ——
+    //   模块级那块同名标题在文件更早处，用 lastIndexOf 才是 pre-step 里真正注入的那段。
+    const end = source.indexOf('回合末提醒：上一轮');
+    assert.ok(end > 0, '★ 找到回合末提醒那一段');
+    const start = source.lastIndexOf('捕获提醒（写台账 → 注入会话 → 未裁决自动流转）', end);
+    assert.ok(start > 0 && start < end, '★ 找到 pre-step 里捕获提醒那块代码');
+    const snippet = source.slice(start, end);
+    // ★ 先确认这段**真的是** pre-step 里注入的那块（认回合末提醒 + 认注入通道），
+    //   再看它有没有拒绝语义 —— 认错了块就给出短报错，别把整个文件甩出来。
+    assert.match(
+        snippet,
+        /turnEndTips/u,
+        '★★ 捕获提醒那块要认回合末提醒（同一件事不重复说）',
+    );
+    assert.match(snippet, /injectedSessionMessage\(/u, '★★ 注入走 injectedSessionMessage（带稳定 id）');
+    // ★ 这一段只许往 decision.messages 里加消息，不许出现任何拒绝语义。
+    assert.doesNotMatch(
+        snippet,
+        /kind:\s*'deny'|kind:\s*"deny"|return\s*\{\s*kind:\s*'deny'/u,
+        '★★ 捕获提醒不许拒绝任何工具调用（它是纯引导）',
+    );
+    assert.doesNotMatch(snippet, /guard|pre-execute|routeGateDecision/u, '★★ 捕获提醒不许挂在闸的路径上');
 });
 

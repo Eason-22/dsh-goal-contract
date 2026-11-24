@@ -44,6 +44,14 @@ import './max-goal-rounds.test.mjs';
 import './goal-change-gate.test.mjs';
 // 验收员（里程碑二审）的**行为级**用例：真调用 reviewMilestoneEvidence，不只看源码字样。
 import './acceptance-reviewer.test.mjs';
+// 甲方案①（2026-11-23）：验收员挂掉/未评审 → 不落完成 + owed 欠账 +「请提示用户」。
+import './reviewer-down.test.mjs';
+// 甲方案②（2026-11-23）：报告隔离 —— 验收员只看宿主采集事实，模型自述（label）不进二审输入。
+import './report-isolation.test.mjs';
+// 甲方案③（2026-11-23）：判据锁契约 + 一条一断言 —— 只许用契约判据、逐条列断言、不得新增要求。
+import './critic-locked-criteria.test.mjs';
+// 甲方案④（结构化声明 + 机器核对前置）：命令/文件/记录/语义四类声明，机器先核、全过才调语义评审
+import './structured-claims.test.mjs';
 // 承诺自动取证（契约第⑥条）：宿主扫模型自己说过的话。
 import './promise-capture.test.mjs';
 // 会话日志取证（契约第⑥条的真正数据源）：从 session.v4.jsonl.zstd 读最后一轮助手输出。
@@ -74,6 +82,7 @@ import './contract-freshness.test.mjs';
 import './contract-trace.test.mjs';
 import './reviewer-parse.test.mjs';
 import './reviewer-retry.test.mjs';
+import './critic-fallback.test.mjs';
 import './security-hardening.test.mjs';
 // 2026-11-09 修「里程碑更新不了」的三条确定性缺陷（每条都有真读数，不是读源码断言）：
 //   ① 账本写入：rename 退避重试 + 跨进程文件锁（真的起 3 个 node 进程并发写）；
@@ -124,6 +133,22 @@ import './acceptance-write.test.mjs';
 import './accept-evidence-cwd.test.mjs';
 // A4：amend 只是插入/重排时，未改动的验收项必须保住已勾选（按文本匹配，不是按序号）。
 import './amend-keep-checked.test.mjs';
+import './amend-migrate-done.test.mjs';import './amend-migrate-done.test.mjs';
+// ★★ B层★★★-2：里程碑补证锁死时返回结构化 A/B/C 出路（补证/改措辞/弃）。
+import './milestone-lock-options.test.mjs';
+// B层★（task-166）：补证锁死自动记欠账（幂等）。
+import './milestone-lock-debt.test.mjs';
+// B层★（task-168）：goal_complete 欠账闸与 goal_debts 主清单同口径（coveredByMilestone 判定对齐）。
+import "./complete-debt-coverage.test.mjs";
+// ★★ B层★★-1：多条证据（证据数组）的分项结论（五面覆盖 + 严格 schema 兼容）。
+import './multi-evidence.test.mjs';
+// 证据数组被序列化成 JSON 字符串时的还原（2026-11-24 真机踩坑：白试 5 次才定位）。
+import './evidence-json-string.test.mjs';
+// 审法默认「只用代码核对」（2026-11-23 甲方案）：关掉二审时命令证据照过、
+// 语义断言被退回要它换机器可核的证据、而「模型失效」仍按未评审处理（两者不许混）。
+import './code-first-review.test.mjs';
+// B层★★-2：纯文字验收条目自动包可勾子项（id 稳定 / 按 id 可勾 / 落盘契约不变 / 老形状不变）。
+import './plain-accept-auto.test.mjs';
 // M1：用户发话后「先对账再干活」的硬闸（首调拦截 + 留痕 + 抗重启）。
 import './ack-gate.test.mjs';
 // ★★ 目标路由闸（goal-route-gate）的用例**并在本文件里**
@@ -171,6 +196,14 @@ import './amend-scope-boundary.test.mjs';
 import './native-complete-gate.test.mjs';
 // ★ task-38：同步按钮第四态「同步丢了」（开关还开着，但 DSH 原生目标已经不在了）。
 import './sync-button-lost.test.mjs';
+// ★ 里程碑5（防作假自检）：哨兵诱饵 + 变异自证（交假证据必须被拒）。
+import './anti-fake.test.mjs';
+// ★ #85：目标完成后把「未完结事项（新想法）」逐项摆出来裁决。
+import './ideas-on-complete.test.mjs';
+// ★ 二审总时长预算：预算用完立刻降级，别把会话拖住（用户报障）。
+import './reviewer-budget.test.mjs';
+// ★ #98 同步按钮按「目标生命周期」显示（已完成 / 已暂停 / 推进中）。
+import './sync-goal-lifecycle.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

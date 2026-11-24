@@ -450,6 +450,155 @@ export function reduceAcceptanceState(entries, acceptance = null) {
 }
 
 /**
+ * 修订 acceptance 时把旧里程碑的**完成态**（done / doneAt）迁移到新里程碑上（★ B层★★★-1）。
+ *
+ * ★ 要修的真 bug（用户 2026-11-22 拍板按方案 B 执行）：
+ *   `goal_amend` 全量替换 acceptance 数组时，旧里程碑的完成态被整段冲掉 ——
+ *   真机实测：契约修订前面板 6/6，修订后掉成 0/6（用户看着像白干了一遍）。
+ *   根因：写侧只认「新数组」，旧数组里的 done / doneAt 直接丢掉。
+ *
+ * ★ 身份口径（**里程碑 id 才是稳定身份**：序号会随插入位移、标题会被改写）：
+ *   ① **同 id** → 迁移（id 不变、只改了标题也迁移）；
+ *   ② id 对不上 → **按标题兜底**（id 换了但标题没换 → 迁移）；
+ *   ③ 两者都对不上 → 这个旧勾选**作废**，由调用方在返回值里明示「作废 N 个勾」（不许静默丢）。
+ *
+ * ★ 「旧勾选」= 旧里程碑的**有效完成态**（口径与读侧 {@link reduceAcceptanceChecks} 逐字一致）：
+ *   · 契约里写的 `milestones[].done`（声明的初始状态）；
+ *   · 账本里的 accept 记录（`accept.milestone` = 里程碑 id + `accept.text` = 条目标题）；
+ *   · 条目本身被勾上 → 它下面的里程碑全算完成（读侧同一把尺）。
+ *   ★ 只看契约里的 done 不够：真机上多数勾是 `goal_accept` 记在账本里的，
+ *     契约里的 done 常年是 false —— 只迁声明值 = 勾照样丢。
+ *   ★ 账本里的**撤销**（checked:false）同样算数 → 撤销过的那条**不迁**（别把取消又勾回来）。
+ *
+ * ★ 新条目自己写了 `done: true` → 尊重它（本来就是完成的）。
+ *   新条目写 `done: false` → **仍然迁移**：契约里的 done 只是「声明的初始状态」，
+ *   模型改契约时通常会把整份清单重抄一遍（抄出来的 done 多半是 false），
+ *   照着它就等于把已经挣来的勾又抹掉 —— 正是这次要修的 bug。
+ *   ★ 想取消某个里程碑的完成态，正确做法是 `goal_accept` 的 reopen
+ *   （账本里落一条 checked:false 的记录，读侧以账本为准），不是「修订里写 done:false」。
+ *
+ * @param {any} beforeAcceptance 旧契约的 acceptance（两种形状都吃）。
+ * @param {any} rawAfterAcceptance 模型这次给的 acceptance **原始输入**（字符串数组 / {title,milestones} 都吃）。
+ * @param {{entries?: any[]}} [options] 账本条目（时间正序）—— 用来认「账本里勾过的那几条」。
+ * @returns {{acceptance: any[], kept: number, voided: number, voidedItems: string[]}}
+ */
+export function migrateAcceptanceMilestones(beforeAcceptance, rawAfterAcceptance, options = {}) {
+    const entries = Array.isArray(options.entries) ? options.entries : [];
+    const rawList = Array.isArray(rawAfterAcceptance) ? rawAfterAcceptance : [];
+    const oldItems = acceptanceItems(beforeAcceptance);
+    if (oldItems.length === 0 || rawList.length === 0) {
+        return { acceptance: rawList, kept: 0, voided: 0, voidedItems: [] };
+    }
+    // ── ① 旧里程碑池：每条带「有效完成态」+「完成时刻」 ──────────────────────
+    const oldChecks = reduceAcceptanceChecks(entries, beforeAcceptance);
+    const pool = [];
+    oldItems.forEach((item, itemIndex) => {
+        const found = oldChecks.get(itemIndex);
+        const itemChecked = found?.checked === true;
+        for (const ms of item.milestones) {
+            const hit = (found?.milestones ?? []).find((one) => one.id === ms.id);
+            // ★ 与读侧同一把尺：条目勾上了 → 它下面的里程碑全算完成；
+            //   否则看这条里程碑自己的记录（账本里的撤销也在这个记录里）；
+            //   没有记录才看契约里声明的 done。
+            const done = itemChecked || (hit ? hit.checked === true : ms.done === true);
+            pool.push({
+                index: pool.length,
+                itemIndex,
+                itemTitle: item.title,
+                id: ms.id,
+                title: ms.title,
+                done,
+                doneAt: Number.isFinite(Number(ms.doneAt)) ? Number(ms.doneAt) : 0,
+                claimed: false,
+            });
+        }
+    });
+    if (pool.length === 0) {
+        return { acceptance: rawList, kept: 0, voided: 0, voidedItems: [] };
+    }
+    // ── ② 验收条目按**标题**配对（同名的按出现顺序一一对应，与账本「文本即身份」同口径） ──
+    const oldByTitle = new Map();
+    oldItems.forEach((item, index) => {
+        const queue = oldByTitle.get(item.title);
+        if (queue) queue.push(index);
+        else oldByTitle.set(item.title, [index]);
+    });
+    const itemPair = rawList.map((raw) => {
+        const title = typeof raw === 'string' ? raw : String(raw?.title ?? '');
+        const queue = oldByTitle.get(title);
+        if (Array.isArray(queue) && queue.length > 0) return queue.shift();
+        return -1;
+    });
+    // ── ③ 一条条对：新里程碑找它的「旧同一条」 ────────────────────────────────
+    let kept = 0;
+    const acceptance = rawList.map((raw, itemIndex) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+        const rawMilestones = Array.isArray(raw.milestones) ? raw.milestones : [];
+        if (rawMilestones.length === 0) return raw;
+        const oldItemIndex = itemPair[itemIndex];
+        const milestones = rawMilestones.map((one, msIndex) => {
+            if (!one || typeof one !== 'object' || Array.isArray(one)) return one;
+            const explicitId = typeof one.id === 'string' && one.id.trim() !== '';
+            const id = explicitId ? one.id.trim() : '';
+            const title = typeof one.title === 'string' ? one.title.trim() : '';
+            const hit = matchOldMilestone(pool, oldItemIndex, id, title, explicitId);
+            if (!hit) return one;
+            hit.claimed = true;
+            if (!hit.done) return one;              // 旧的没完成 / 撤销过 → 不迁
+            if (one.done === true) return one;      // 新条目自己写了 done:true → 尊重
+            kept += 1;
+            return { ...one, done: true, doneAt: hit.doneAt };
+        });
+        return { ...raw, milestones };
+    });
+    // ── ④ 对不上的旧勾选 = 作废（必须报出来，不许静默丢） ──────────────────────
+    const voidedItems = [];
+    for (const p of pool) {
+        if (p.claimed || !p.done) continue;
+        voidedItems.push(`${p.itemTitle} / ${p.title}（id: ${p.id}）`);
+    }
+    return { acceptance, kept, voided: voidedItems.length, voidedItems };
+}
+
+/**
+ * 给一条新里程碑找它的「旧同一条」（**id 优先，标题兜底**）。
+ *
+ * ★ 为什么跨验收的兜底要求「唯一命中」：里程碑 id 只在**条目内**唯一
+ *   （m1 在每条验收下面都有一份）⇒ 跨条目按 id 认人必须唯一命中才敢认。
+ *
+ * @param {any[]} pool 旧里程碑池。
+ * @param {number} oldItemIndex 配对上的旧验收条目序号（-1 = 没配上）。
+ * @param {string} id 新里程碑**显式**写的 id（没写就是空串）。
+ * @param {string} title 新里程碑的标题。
+ * @param {boolean} explicitId 新里程碑有没有显式写 id。
+ * @returns {any|null} 命中的旧里程碑（没命中返回 null）。
+ */
+function matchOldMilestone(pool, oldItemIndex, id, title, explicitId) {
+    const free = (p) => !p.claimed;
+    // ① 同一条验收里、同 id（只认**显式** id：缺 id 时那个 id 是按位置补的 m1/m2，位置一移就认错人）。
+    if (explicitId) {
+        const hit = pool.find((p) => free(p) && p.itemIndex === oldItemIndex && p.id === id);
+        if (hit) return hit;
+    }
+    // ② 同一条验收里、同标题。
+    if (oldItemIndex >= 0) {
+        const hit = pool.find((p) => free(p) && p.itemIndex === oldItemIndex && p.title === title);
+        if (hit) return hit;
+    }
+    // ③ 跨验收：同 id **且**同标题（唯一命中才认）。
+    if (explicitId && title !== '') {
+        const hits = pool.filter((p) => free(p) && p.id === id && p.title === title);
+        if (hits.length === 1) return hits[0];
+    }
+    // ④ 跨验收：同标题（同样要求唯一命中）。
+    if (title !== '') {
+        const hits = pool.filter((p) => free(p) && p.title === title);
+        if (hits.length === 1) return hits[0];
+    }
+    return null;
+}
+
+/**
  * 账本条目的**全部**类型（契约变更 + 状态事件 + 欠账事件）。
  *
  * ★ 为什么要单独派生一份：工具的输出契约里 `kind` 的 enum 必须**逐字**等于

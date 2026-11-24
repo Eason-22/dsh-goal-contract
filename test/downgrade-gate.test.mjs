@@ -1178,25 +1178,35 @@ test('★★ t5 源码守卫：面板按钮 + 文案 + 去掉 fail-open（不许
     const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
     const index = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
     const tools = readFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
-    // ① 面板上**真的有**那个按钮（以前 client.js 对这个 op 零引用 → 真机上点不到）。
+    // ① ★★ 2026-11-24：面板上那个「允许改这一版」按钮**撤了**（契约详情栏的旧内容
+    //   一起去掉，只留台账）。★ 但**后端那个 op 一个字没动** —— 模型在闸里问过用户、
+    //   用户再说一句话，许可照样生效（下面两条断言继续守着这条命）。
     assert.ok(
-        client.includes("'data-role': 'goal-change-allow'"),
-        '★ 面板上要有「允许改这一版」按钮（data-role）',
+        !client.includes("'data-role': 'goal-change-allow'"),
+        '★ 面板上不再有「允许改这一版」按钮（旧界面内容已撤）',
     );
-    assert.ok(
-        client.includes('允许改这一版'),
-        '★ 按钮文案要说清是干什么的',
-    );
+    // ★ 文案「允许改这一版」在 client.js 里**还有**（闸的报错说明里用得到），
+    //   所以这条只能钉 data-role（上面那条）；面板上那个按钮本身已经撤了。
     assert.ok(
         client.includes("op: 'goal-change-allow'"),
-        '★ 点了要真的发那个 op 给 state 路由',
+        '★ 后端那个 op 还在（闸里问过 + 用户再说一句话 → 许可照样生效）',
     );
-    // ★★ t7：面板读的就是**同一个键**（服务端 payload 里那个 goalChangePending）。
-    //   这一条只防「把这段删了」—— 真正的行为由 F-T2 那条真链路兜着
-    //   （同一个真路由 handler：GET 看得到卡 → POST 点得掉 → 闸放行）。
+    // ★★ task-11：面板上那个「允许改这一版」按钮**撤了**（task-6：契约详情栏只留台账）
+    //   → 面板侧那段「待点头」的读侧死代码（`const goalChangePending = ...`）也一起清掉了。
+    //   ★ 所以这条守卫的**方向**反过来了：客户端**不许再读**这个键
+    //   （留着就是一份没人用的死代码 —— 面板上已经没有那个键的用处了）。
+    //   ★ 后端那条通道**一个字没动**：服务端照样把「待点头」那张卡带给面板，
+    //   闸照样认「允许改这一版」（下面那条 op 断言继续守着这条命）。
     assert.ok(
-        client.includes('state?.goalChangePending'),
-        '★★ 面板必须读服务端 payload 里的 goalChangePending（同一个键）',
+        !client.includes('state?.goalChangePending'),
+        '★★ 死代码已清，不许再出现（面板不再读服务端 payload 里那个键）',
+    );
+    // ★★ task-11：发送侧那个死函数（点按钮 → POST 那个 op）也一起清了。
+    //   ★ op 本身**还活着**：客户端侧的唯一出处是那个纯请求构造函数
+    //   （`buildGoalChangeAllowRequestInit`），服务端认这个 op —— 下面那条断言守着。
+    assert.ok(
+        !client.includes('allowGoalChange'),
+        '★★ 死代码已清，不许再出现（面板上已经没有那个点按钮的处理器）',
     );
     // ② fail-open 不许回来。
     //   ★★ t7：以前这里是一句**逐字正则**（钉死实现写法）—— 改个缩进就假失败、
@@ -1218,7 +1228,12 @@ test('★★ t5 源码守卫：面板按钮 + 文案 + 去掉 fail-open（不许
     // ③ 拒因文案不许再出现旧口径。
     assert.doesNotMatch(tools, /10 分钟内有效/u, '★★ 旧口径「10 分钟内有效」不许再出现');
     assert.doesNotMatch(tools, /这一轮就能过/u, '★★ 旧口径「这一轮就能过」不许再出现');
-    assert.match(tools, /允许改这一版/u, '★ 文案要指向面板那个按钮');
+    // ★★ 2026-11-24（task-10）：这条守卫的**方向**反过来了 ——
+    //   以前是「文案必须指向面板那个『允许改这一版』按钮」；现在面板上**那个按钮已经撤了**
+    //   （task-6 把 goal-change-pending 整块移除），文案也**必须**跟着改（task-9 已改成
+    //   「闸问过之后，在对话里说一句同意的话」）。★ 所以现在守的是**反方向**：文案**不许**
+    //   再指向一个用户点不到的按钮 —— 指向了就是把用户领到一条死路上。
+    assert.doesNotMatch(tools, /允许改这一版/u, '★ 文案不许再指向已撤掉的面板按钮');
     assert.match(tools, /第一次一定会被拒/u, '★ 文案要说清「第一次必然被拒」是设计后果');
 });
 

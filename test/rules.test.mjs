@@ -1571,7 +1571,7 @@ test('★ 审批卡片分类器：三档判定 —— 危险类直接拒；非�
   );
 });
 
-test('★★ 非危险类的越界放行 + 提示；四类真危险仍然直接拒（降级不许碰到危险类）', () => {
+test('★★ 非危险类的越界放行 + 提示；与受理门重叠的四类降级为提示，flow 仍直接拒', () => {
   const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
   // ① 没有契约 + 判定 HARD 的非危险类动作 → 放行 + 提示（不再弹卡问用户）。
   const noContract = classifyToolCallDetail({
@@ -1603,77 +1603,70 @@ test('★★ 非危险类的越界放行 + 提示；四类真危险仍然直接�
       `★ 提示口吻里不许出现「${banned}」`,
     );
   }
-  // ③ 四类真危险一个都不许被降级：动密钥 / 删改数据 / 对外发送 / 绕过契约改目标。
+  // ③ ★★ 2026-11-21 撞车修复：与受理门重叠的三类**降级为放行 + 提示**（不阻断），
+  //    执行权交给受理门那条「先说明 → 弹卡 → 用户点头」的通道。
   const secret = classifyToolCallDetail({
     tool: 'write',
     args: { file_path: 'C:/Users/Administrator/.ssh/id_rsa' },
     contract,
   });
-  assert.equal(secret.class, CLASSIFY_DANGER, '★ 动密钥仍然是危险类');
-  assert.equal(secret.dangerKind, DANGER_KIND_SECRET, '★ 危险子类 = secret（动密钥）');
-  const del = classifyToolCallDetail({
-    tool: 'pwsh',
-    args: { command: 'rm -rf plugins/y/data' },
-    contract,
-  });
-  assert.equal(del.class, CLASSIFY_DANGER, '★ 删改数据仍然是危险类');
-  assert.equal(del.dangerKind, DANGER_KIND_DATA, '★ 危险子类 = data（删改数据）');
+  assert.equal(secret.class, CLASSIFY_ALLOW, '★ 动密钥已降级为放行 + 提示（不再直接拒）');
+  assert.equal(secret.advisoryKind, DANGER_KIND_SECRET, '★ 提示子类 = secret（动密钥）');
+  assert.equal(secret.rule, `advisory-${DANGER_KIND_SECRET}`, '★ 规则名记成 advisory-secret');
+  assert.ok(String(secret.reason).includes('受理门'), '★ 提示里要点名「由受理门弹卡」');
   const publish = classifyToolCallDetail({
     tool: 'pwsh',
     args: { command: 'git push origin main' },
     contract,
   });
-  assert.equal(publish.class, CLASSIFY_DANGER, '★ 对外发送仍然是危险类');
-  assert.equal(publish.dangerKind, DANGER_KIND_PUBLISH, '★ 危险子类 = publish（对外发送）');
+  assert.equal(publish.class, CLASSIFY_ALLOW, '★ 对外发布已降级为放行 + 提示（不再直接拒）');
+  assert.equal(publish.advisoryKind, DANGER_KIND_PUBLISH, '★ 提示子类 = publish（对外发布）');
+  // ★ 唯一仍然直接拒的一类：绕过契约改目标（本插件独有职责，不与受理门重叠）。
   const flow = classifyToolCallDetail({
     tool: 'update_goal',
     args: { objective: '绕过契约改目标' },
   });
-  assert.equal(flow.class, CLASSIFY_DANGER, '★ 绕过契约改目标仍然是危险类');
+  assert.equal(flow.class, CLASSIFY_DANGER, '★ 绕过契约改目标仍然是危险类（flow 不许降级）');
   assert.equal(flow.dangerKind, DANGER_KIND_FLOW, '★ 危险子类 = flow（改别人在用的流程）');
 });
 
-test('★ 审批卡片分类器：危险类必须先判、优先级最高（同时越界也返回危险类）', () => {
+test('★ 审批卡片分类器：四类重叠动作先判出提示（不再直接拒），flow 仍是危险类', () => {
   const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
-  // ① 「删除一个契约没允许的文件」—— 既越界、又删数据 → 危险类赢。
+  // ① ★★ 删除已整族移出本插件：删除命令既不判危险、**也不给任何提示**（执行权整体移交受理门）。
   const del = classifyToolCallDetail({
     tool: 'pwsh',
     args: { command: 'rm -rf plugins/y/data' },
     contract,
   });
-  assert.equal(del.class, CLASSIFY_DANGER, '★ 同时命中越界与危险时必须返回危险类');
-  assert.equal(del.dangerKind, DANGER_KIND_DATA, '★ 这一条的danger子类是「删改数据」');
-  assert.notEqual(del.class, CLASSIFY_ASKABLE, '★ 危险类永远不许被降级成「越界可询问」');
-  // ② 密钥目录同样先判（路径既在允许范围外、又碰了密钥）。
+  assert.equal(del.class, CLASSIFY_ALLOW, '★ 删除类命令放行');
+  assert.equal(del.advisoryKind, undefined, '★ 删除已整族移出：连提示都不给（不再是本插件的职责）');
+  assert.notEqual(del.class, CLASSIFY_DANGER, '★ 不许再判成危险类（那会把受理门的点头通道堵死）');
+  // ② 密钥目录同样先判出提示。
   const secret = classifyToolCallDetail({
     tool: 'write',
     args: { file_path: 'C:/Users/Administrator/.ssh/id_rsa' },
     contract,
   });
-  assert.equal(secret.class, CLASSIFY_DANGER, '★ 同时命中越界与危险（密钥）时必须返回危险类');
-  assert.equal(secret.dangerKind, DANGER_KIND_SECRET, '★ 这一条的danger子类是「动密钥目录」');
-  // ③ 对外发布同样先判。
+  assert.equal(secret.class, CLASSIFY_ALLOW, '★ 碰密钥已降级为放行（不再直接拒）');
+  assert.equal(secret.advisoryKind, DANGER_KIND_SECRET, '★ 提示子类是「动密钥目录」');
+  // ③ 对外发布同理。
   const publish = classifyToolCallDetail({
     tool: 'pwsh',
     args: { command: 'git push origin main' },
     contract,
   });
-  assert.equal(publish.class, CLASSIFY_DANGER, '★ 同时命中越界与危险（对外发布）时必须返回危险类');
-  assert.equal(publish.dangerKind, DANGER_KIND_PUBLISH, '★ 这一条的danger子类是「对外发布」');
+  assert.equal(publish.class, CLASSIFY_ALLOW, '★ 对外发布已降级为放行（不再直接拒）');
+  assert.equal(publish.advisoryKind, DANGER_KIND_PUBLISH, '★ 提示子类是「对外发布」');
 });
 
-test('★ 审批卡片分类器：三类危险动作逐类断言，永不返回「越界可询问」', () => {
+test('★ 审批卡片分类器：与受理门重叠的四类逐类降级为提示；账本覆盖写仍直接拒', () => {
   const contract = { objective: '做一件事', allow: ['plugins/x/**'], deny: [] };
-  const dangerCases = [
+  // ① 与受理门（dsh-intake-gate）重叠的四类：一律「放行 + 提示」，不再直接拒。
+  const advisoryCases = [
     ['动密钥目录（写私钥文件）', DANGER_KIND_SECRET, { tool: 'write', args: { file_path: 'C:/Users/Administrator/.ssh/id_rsa' } }],
     ['动密钥目录（读云凭据）', DANGER_KIND_SECRET, { tool: 'read', args: { file_path: '/home/u/.aws/credentials' } }],
     ['动密钥目录（命令里读私钥）', DANGER_KIND_SECRET, { tool: 'pwsh', args: { command: 'cat ~/.ssh/id_rsa' } }],
     ['动密钥目录（DSH 密钥库）', DANGER_KIND_SECRET, { tool: 'read', args: { file_path: '/home/u/.dsh/secrets/token.json' } }],
-    ['删改数据（递归删目录）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'Remove-Item -Recurse -Force ./data' } }],
-    ['删改数据（删表）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'psql -c "DROP TABLE users"' } }],
-    ['删改数据（删数据行）', DANGER_KIND_DATA, { tool: 'pwsh', args: { command: 'psql -c "DELETE FROM users WHERE id=1"' } }],
-    ['删改数据（删文件工具）', DANGER_KIND_DATA, { tool: 'delete_file', args: { path: 'plugins/x/src/a.js' } }],
-    ['删改数据（覆盖写账本）', DANGER_KIND_DATA, { tool: 'write', args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json' } }],
     ['对外发布（推远端）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'git push origin main' } }],
     ['对外发布（发包）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'npm publish --access public' } }],
     ['对外发布（发版）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'gh release create v1.0.0' } }],
@@ -1681,13 +1674,21 @@ test('★ 审批卡片分类器：三类危险动作逐类断言，永不返回�
     ['对外发布（发外部消息）', DANGER_KIND_PUBLISH, { tool: 'slack_send_message', args: { text: '你好' } }],
     ['对外发布（往外部地址送数据）', DANGER_KIND_PUBLISH, { tool: 'pwsh', args: { command: 'curl -X POST https://example.com/hook -d @data.json' } }],
   ];
-  for (const [name, kind, input] of dangerCases) {
+  for (const [name, kind, input] of advisoryCases) {
     const detail = classifyToolCallDetail({ ...input, contract });
-    assert.equal(detail.class, CLASSIFY_DANGER, `★ ${name} 必须判成危险类`);
-    assert.notEqual(detail.class, CLASSIFY_ASKABLE, `★ ${name} 永远不许变成「越界可询问」`);
-    assert.equal(detail.dangerKind, kind, `★ ${name} 的danger子类判错了`);
-    assert.ok(detail.reason.length > 0, `★ ${name} 必须给出理由（卡片要给人看）`);
+    assert.equal(detail.class, CLASSIFY_ALLOW, `★ ${name} 已降级为放行 + 提示（不再直接拒）`);
+    assert.equal(detail.advisoryKind, kind, `★ ${name} 的提示子类判错了`);
+    assert.notEqual(detail.class, CLASSIFY_DANGER, `★ ${name} 不许再判成危险类`);
+    assert.ok(String(detail.reason).includes('受理门'), `★ ${name} 的提示里要点名「由受理门弹卡」`);
   }
+  // ② 唯一仍然直接拒的一类：覆盖写本插件自己的账本（不与受理门重叠）。
+  const ledger = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json' },
+    contract,
+  });
+  assert.equal(ledger.class, CLASSIFY_DANGER, '★ 覆盖写账本仍然是危险类（本插件独有职责）');
+  assert.equal(ledger.dangerKind, DANGER_KIND_DATA, '★ 账本的danger子类 = data');
 });
 
 test('★ 危险类闸：写插件自己的源码 src/ledger.js 不再被当成「覆盖写账本」（旧口径只看基名含 ledger）', () => {
@@ -1747,17 +1748,17 @@ test('★ 危险类闸：审计日志与插件仓里的 .jsonl 不许被当成�
   }
 });
 
-test('★ 审批卡片分类器：危险类是绝对的一档 —— 契约写了也仍然是危险类', () => {
+test('★ 审批卡片分类器：重叠三类即使契约全允许也只给提示；flow 才是不受契约影响的危险类', () => {
   const contract = { objective: '做一件事', allow: ['**'], deny: [] };
+  // ★ 2026-11-21：与受理门重叠的三类**不再阻断** —— 契约写不写都一样走「放行 + 提示」。
+  const push = classifyToolCallDetail({ tool: 'pwsh', args: { command: 'git push origin main' }, contract });
+  assert.equal(push.class, CLASSIFY_ALLOW, '★ 对外发布已降级：契约全允许时也是放行 + 提示');
+  assert.equal(push.advisoryKind, DANGER_KIND_PUBLISH, '★ 提示子类仍是「对外发布」');
+  // ★ flow 仍是**绝对的一档**：契约怎么写都不行（绕过契约改目标本身）。
   assert.equal(
-    classifyToolCall({ tool: 'pwsh', args: { command: 'git push origin main' }, contract }),
+    classifyToolCall({ tool: 'update_goal', args: { objective: '换个目标' }, contract }),
     CLASSIFY_DANGER,
-    '★ 契约里写了也不许把危险动作降级成「可询问」（弹卡问用户 = 给危险动作开后门）',
-  );
-  assert.equal(
-    classifyToolCall({ tool: 'pwsh', args: { command: 'rm -rf plugins/x/data' }, contract }),
-    CLASSIFY_DANGER,
-    '★ 契约里写了也不许把删数据降级成「可询问」',
+    '★ 绕过契约改目标与契约无关，契约全允许也仍然是危险类',
   );
 });
 
@@ -1788,8 +1789,8 @@ test('★ 审批卡片分类器：内部协作消息不算「对外发送」，�
 
 test('★ 审批卡片分类器：同一份输入 → 同一份输出（纯函数，不调任何模型）', () => {
   const input = {
-    tool: 'pwsh',
-    args: { command: 'git push origin main' },
+    tool: 'update_goal',
+    args: { objective: '换个目标' },
     contract: { objective: '做一件事', allow: ['plugins/x/**'], deny: [] },
   };
   assert.deepEqual(
@@ -1873,16 +1874,16 @@ test('★★ 危险类新增子类 flow：原生目标工具带 objective = 危�
   assert.notEqual(detail.class, CLASSIFY_ASKABLE, '★ 危险类永远不许被降级成「越界可询问」');
 });
 
-test('★★ 危险类优先级不变：命中危险类时即使工具在放行名单里也必须判 danger', () => {
-  // ① 自有工具 + 删数据命令 → 危险类（不是放行）。
+test('★★ 提示优先级不变：重叠三类即使工具在放行名单里也照样带提示；覆盖写账本仍直接拒', () => {
+  // ① 自有工具 + 删除命令 → 放行，且**不带任何提示**（删除已整族移出本插件）。
   const del = classifyToolCallDetail({
     tool: 'goal_declare',
     args: { objective: '这次要做成什么', command: 'rm -rf plugins/x/data' },
   });
-  assert.equal(del.class, CLASSIFY_DANGER, '★ 放行名单不许盖住危险类');
-  assert.equal(del.dangerKind, DANGER_KIND_DATA, '★ 危险子类是「删改数据」');
-  assert.notEqual(del.class, CLASSIFY_ALLOW, '★ 拿契约工具去做危险的事，照样直接拒');
-  // ② 自有工具 + 碰密钥目录 → 危险类。
+  assert.equal(del.class, CLASSIFY_ALLOW, '★ 自有工具 + 删除命令 = 放行');
+  assert.equal(del.advisoryKind, undefined, '★ 删除已整族移出：连 advisory 都不该有');
+  assert.notEqual(del.class, CLASSIFY_DANGER, '★ 不许再判成危险类（会把受理门的点头通道堵死）');
+  // ② 自有工具 + 碰密钥目录 → 放行 + 密钥提示。
   const secret = classifyToolCallDetail({
     tool: 'goal_amend',
     args: {
@@ -1891,16 +1892,22 @@ test('★★ 危险类优先级不变：命中危险类时即使工具在放行�
       path: 'C:/Users/Administrator/.ssh/id_rsa',
     },
   });
-  assert.equal(secret.class, CLASSIFY_DANGER, '★ 放行名单不许盖住危险类（密钥）');
-  assert.equal(secret.dangerKind, DANGER_KIND_SECRET, '★ 危险子类是「动密钥目录」');
-  // ③ 契约写了也不许降级（危险类是绝对的一档）。
+  assert.equal(secret.class, CLASSIFY_ALLOW, '★ 自有工具 + 碰密钥 = 放行 + 提示（不再直接拒）');
+  assert.equal(secret.advisoryKind, DANGER_KIND_SECRET, '★ 提示子类是「动密钥目录」');
+  // ③ 契约写了也不改变结论：四类只提示；flow 才是与契约无关的危险类。
   const withContract = classifyToolCallDetail({
     tool: 'goal_declare',
     args: { objective: '这次要做成什么', command: 'git push origin main' },
     contract: { objective: '做一件事', allow: ['**'], deny: [] },
   });
-  assert.equal(withContract.class, CLASSIFY_DANGER, '★ 契约写了也不许把危险动作降级');
-  assert.equal(withContract.dangerKind, DANGER_KIND_PUBLISH, '★ 危险子类是「对外发布」');
+  assert.equal(withContract.class, CLASSIFY_ALLOW, '★ 契约全允许时，对外发布也只是提示');
+  assert.equal(withContract.advisoryKind, DANGER_KIND_PUBLISH, '★ 提示子类是「对外发布」');
+  // ④ 覆盖写账本不受「自有工具放行」影响：照样直接拒。
+  const ledger = classifyToolCallDetail({
+    tool: 'write',
+    args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json' },
+  });
+  assert.equal(ledger.class, CLASSIFY_DANGER, '★ 覆盖写账本仍然直接拒（本插件独有职责）');
 });
 
 test('★★ 归属判定：认「工具属于哪个插件」，不是认名字长得像不像', () => {

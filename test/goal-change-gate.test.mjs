@@ -1862,12 +1862,18 @@ test('★★ ① 真机链路：存在待处理路由时，连续多条只读命
             const allowed = await route2Call(ctx.handlers, 'pwsh', { command });
             assert.equal(allowed, undefined, `★ 只读命令不许被拦：${command}`);
         }
-        // 写类命令**照拦**（危险类那道闸没被拆）；但拦它的**不是路由闸**（路由闸已改成「只记一笔」）。
+        // ★ 2026-11-21 撞车修复：删除类命令已**降级为放行 + 提示**（执行权交给受理门），
+        //   所以这里不再被本插件的危险类闸拦住。
         const stillDenied = await route2Call(ctx.handlers, 'pwsh', { command: 'Remove-Item -Recurse dist' });
-        assert.ok(stillDenied, '★ 写类命令必须照拦（危险类那道闸没被拆）');
-        assert.equal(stillDenied.kind, 'deny');
+        assert.equal(stillDenied, undefined, '★ 删除类命令已降级为放行（由受理门弹卡点头）');
+        // ★ 但另一道闸必须还在：覆盖写本插件账本仍然直接拒（本插件独有职责，不在降级范围内）。
+        const ledgerDenied = await route2Call(ctx.handlers, 'write', {
+            file_path: join(ctx.dir, 'storages', 'dsh-goal-contract', 'ledger.json'),
+        });
+        assert.ok(ledgerDenied, '★ 覆盖写账本必须照拦（危险类那道闸没被整个拆掉）');
+        assert.equal(ledgerDenied.kind, 'deny');
         assert.doesNotMatch(
-            stillDenied.reason,
+            ledgerDenied.reason,
             /【目标路由闸】/,
             '★ 这条 deny 来自危险类那道闸，不是路由闸（路由闸已改成只记一笔）',
         );
@@ -3255,21 +3261,23 @@ test('★★ t33：已经有目标的会话 → 完全不受影响（不注入�
     }
 });
 
-// ── ★ 首句引导：没有契约时，**第一句话**就说清「建目标对你有好处」 ─────────────
+// ── ★ 首句引导：没有契约时，**第一句话**就说清「动手前先定目标和里程碑」 ─────────
 //
 // ★ 病根（真机数据）：934 个会话里只有 112 个有契约（12%）。
 //   不是模型不愿意建 —— 是**从来没人告诉它该建**：它只有在想改目标时才会被拦，
 //   而它一开始不动目标，插件就没有任何理由提示它。会话跑完一天，账本上还是空的。
 // ★ 与 t33 的提醒是**两件事**，不重复：
 //   t33 = 已经动手了还是没目标（**事后**提醒，六行，带工具调用示例）；
-//   首句引导 = 第一句话就把好处摆出来（**事前**引导，三行，不给示例）。
+//   首句引导 = 第一句话就说清「先定目标和里程碑」（**事前**引导，三行，不给示例）。
+// ★ 2026-11-24：用户定稿了这段文案（标题改成「【干活前先定目标】」），
+//   下面的断言跟着定稿改 —— 不放宽、不删用例。
 
 test('★★ 首句引导：文案要有收益、没有威胁、不超过 3 行（用户原话：「别 AI 看了都不愿意做」）', () => {
     const text = firstGoalGuideText(null);
     assert.ok(text !== '', '★ 没有契约 → 必须给一条引导');
-    // ① 收益表述在 —— 说清「建了对你有什么用」
-    assert.match(text, /先问你|不会直接拒/, '★ 必须说清「建了对你有什么好处」');
-    assert.match(text, /面板/, '★ 还要说清「用户看得见」');
+    // ① 收益表述在 —— 说清「建了对你有什么用」（定稿版：用户能不能看到实时进度）
+    assert.match(text, /实时进度/, '★ 必须说清「建了对你有什么好处」');
+    assert.match(text, /极简的任务/, '★ 还要说清「什么情况不用建」');
     // ② 威胁式措辞不在 —— 那种写法只会让模型敷衍建个空目标应付，比不建更糟
     assert.doesNotMatch(text, /必须|否则拒绝|不建就/, '★ 不许用威胁句式');
     // ③ 不超过 3 行 —— 长了就没人读
@@ -3294,9 +3302,9 @@ test('★★ 首句引导：没有契约 → 第一句话就注入一次引导�
     });
     try {
         const first = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-guide-1');
-        assert.match(injectedText(first), /建目标有好处/, '★ 没有契约 → 第一句话就要给引导');
+        assert.match(injectedText(first), /干活前先定目标/, '★ 没有契约 → 第一句话就要给引导');
         const second = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-guide-2');
-        assert.doesNotMatch(injectedText(second), /建目标有好处/, '★ 只说一次，不重复刷屏');
+        assert.doesNotMatch(injectedText(second), /干活前先定目标/, '★ 只说一次，不重复刷屏');
     } finally {
         ctx.cleanup();
     }
@@ -3308,7 +3316,7 @@ test('★★ 首句引导：已经有契约 → 一句都不注入（零回归�
     });
     try {
         const decision = await routeSpeak(ctx.handlers, '跑通测试', 'm-guide-has');
-        assert.doesNotMatch(injectedText(decision), /建目标有好处/, '★ 有契约 → 不注入引导');
+        assert.doesNotMatch(injectedText(decision), /干活前先定目标/, '★ 有契约 → 不注入引导');
     } finally {
         ctx.cleanup();
     }

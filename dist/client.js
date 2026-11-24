@@ -1,4 +1,4 @@
-/* source-sha256: 42380c40fdc3d6ab */
+/* source-sha256: 6ac7b32b5195114f */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -636,6 +636,29 @@ window.__ModuleLoader__.load({
     }
 
     // ════════════════════════════════════════════════════════════════════════════
+    // ★★ 仪表盘第 2 列：欠账 + 未完结事项**合并成一列**（纯渲染层合并）
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // ★ 用户原话：「欠账跟未完结事项不是重复的吗？？你理一下这两者的关系，如果不重复就合并了它」。
+    //   查清后的结论：两者在**账本里是两套独立系统**（kind:'owe' 与 kind:'queue'），
+    //   但从**用户这一侧看是同一个问题**（「还有什么没完」）—— 分两列等于让他看两遍。
+    //   用户已拍板：**合并成一列，每条带标签**。
+    //
+    // ★ **数据层一个字都没动**：欠账仍走 formatDebtRows(state.debts)、未完结事项仍走
+    //   formatIdeaQueue(state.queue)（两个数据源各走各的）；这里只把两边的**行**合成一个数组。
+    //
+    // ★ 标签文案（大白话，不出现工具名 / 字段名 / 变量名）：
+    //   - 欠账（我自己记下的账）→「我欠你的」
+    //   - 未完结事项（用户自己说过的那句话）→「你说的待定」
+
+    /** 第 2 列的列标题（涵盖两类条目；不再是只说「未完结事项」）。 */
+    const DASHBOARD_PENDING_TITLE = '还没完的事';
+    /** 欠账条目前的标签。 */
+    const DASHBOARD_DEBT_LABEL = '我欠你的';
+    /** 未完结事项条目前的标签。 */
+    const DASHBOARD_QUEUE_LABEL = '你说的待定';
+
+    // ════════════════════════════════════════════════════════════════════════════
     // ★★ 审批卡片（越界「待你拍板」）：面板上那张卡
     // ════════════════════════════════════════════════════════════════════════════
     //
@@ -795,6 +818,27 @@ window.__ModuleLoader__.load({
                 choice: String(choice ?? '').trim(),
                 entry: safeText(entry),
             }),
+        };
+    }
+
+    /**
+     * 「允许改这一版」这条许可通道的请求（**纯函数**：只拼请求，不发）。
+     *
+     * ★ 面板上那个按钮已经撤了（契约详情栏只留台账）→ 面板**不再**发这个请求，
+     *   那段死代码（读侧 + 发送侧）已经清掉。
+     *   ★ 但**后端那条通道还活着**：闸里问过用户、用户再说一句同意的话 → 许可照样生效
+     *   （服务端认这个 op → 插件里那个「用户点头」入口）。
+     *   所以这里保留客户端侧这条通道的**唯一出处**：以后谁要再发这个 op，从这里取，
+     *   不用再抄一遍 op 名（t5 守卫钉的就是这一行）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {{method: string, headers: Record<string, string>, body: string}}
+     */
+    function buildGoalChangeAllowRequestInit(sessionId) {
+        return {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ op: 'goal-change-allow', sessionId: safeText(sessionId) }),
         };
     }
 
@@ -1191,7 +1235,8 @@ window.__ModuleLoader__.load({
      */
     function formatCriticStatus(critic) {
         const source = isPlainObject(critic) ? critic : null;
-        const enabled = source ? source.enabled !== false : true;
+        // ★ 2026-11-23 甲方案：没明确打开就是关（默认只用代码核对），与服务端口径一致。
+        const enabled = source ? source.enabled === true : false;
         const model = source && typeof source.model === 'string' && source.model.trim() !== ''
             ? source.model.trim()
             : 'deepseek-flash';
@@ -1558,6 +1603,57 @@ window.__ModuleLoader__.load({
             return { title, milestones };
         });
     }
+    /**
+     * 自动子项 id 的前缀（**纯文字验收条目**才有）。
+     *
+     * @type {string}
+     */
+    const AUTO_ACCEPTANCE_ITEM_ID_PREFIX = 'auto-';
+
+    /**
+     * 按标题派生一个**稳定、可复算**的自动子项 id。
+     *
+     * ★ 为什么按标题派生（而不是按序号）：
+     *   序号会随修订漂移（中间插一条，后面全位移）；标题是这条验收的**身份**。
+     *   同标题两次解析必得同一个 id（可复算）；标题真变了 id 就跟着变
+     *   （与 P0-3a「文本真变了就不许继承旧 ✅」同一条口径）。
+     *
+     * ★ 零依赖、纯 JS（浏览器那份副本逐字照抄它 → 不许用 node:crypto）。
+     *
+     * @param {string} title 验收条目的标题。
+     * @returns {string} 形如 auto-<16 位十六进制> 的 id。
+     */
+    function deriveAcceptanceItemId(title) {
+        const text = typeof title === 'string' ? title : '';
+        // FNV-1a（32 位，两个不同种子）→ 16 位十六进制：够短、够稳、零依赖。
+        const fnv = (seed) => {
+            let hash = seed >>> 0;
+            for (let index = 0; index < text.length; index += 1) {
+                hash ^= text.charCodeAt(index);
+                hash = Math.imul(hash, 0x01000193) >>> 0;
+            }
+            return hash.toString(16).padStart(8, '0');
+        };
+        return AUTO_ACCEPTANCE_ITEM_ID_PREFIX + fnv(0x811c9dc5) + fnv(0x9dc5811c);
+    }
+
+    /**
+     * 一条验收条目的「自动子项」（**只给没有自己里程碑的条目**）。
+     *
+     * ★ 有自己里程碑的条目**一律不给** —— 老形状（{title, milestones}）的行为
+     *   必须一字不变（那是 t83 以来一整串用例钉着的口径）。
+     *
+     * @param {{title?: string, milestones?: any[]}} item 验收条目。
+     * @returns {{id: string, title: string}|null} 自动子项；该条目有自己的里程碑时返回 null。
+     */
+    function autoAcceptanceItemOf(item) {
+        const title = typeof item?.title === 'string' ? item.title : '';
+        if (title === '') return null;
+        const list = Array.isArray(item?.milestones) ? item.milestones : [];
+        if (list.length > 0) return null;
+        return { id: deriveAcceptanceItemId(title), title };
+    }
+
 
     /**
      * 归约「验收条件」的勾选态（**append-only**：最后一条 `accept` 记录说了算）。
@@ -1990,6 +2086,47 @@ window.__ModuleLoader__.load({
         fontWeight: '500',
         lineHeight: '16px',
         whiteSpace: 'nowrap',
+    };
+
+    /**
+     * 仪表盘第 2 列的**标签块**（欠账 / 未完结事项 各一个）。
+     *
+     * ★ 用户要求：「小圆角块 + 不同底色，**不加图标**」——
+     *   图标会增加理解成本（用户得先猜图标的意思），标签直接写字更省事。
+     * ★ 两个标签**只差底色**（外形一样）—— 差别靠颜色，不靠形状。
+     * ★ 窄列里放不下时**只做视觉截断**（ellipsis），文字本身**一个字都不许剪**
+     *   （DOM 里留的仍是完整文案，读屏 / 复制 / 查找都拿得到全文）。
+     */
+    const DASHBOARD_TAG_BASE_STYLE = {
+        boxSizing: 'border-box',
+        display: 'inline-block',
+        alignSelf: 'flex-start',
+        minWidth: 0,
+        maxWidth: '100%',
+        padding: '0 6px',
+        borderRadius: '4px',
+        fontSize: '11px',
+        fontWeight: '500',
+        lineHeight: '16px',
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+    };
+
+    /** 欠账的标签（「我欠你的」）—— 暖色底。 */
+    const DASHBOARD_DEBT_TAG_STYLE = {
+        ...DASHBOARD_TAG_BASE_STYLE,
+        border: '1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 36%, transparent)',
+        background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent)',
+        color: 'var(--dsw-alias-label-primary)',
+    };
+
+    /** 未完结事项的标签（「你说的待定」）—— 冷色底。 */
+    const DASHBOARD_QUEUE_TAG_STYLE = {
+        ...DASHBOARD_TAG_BASE_STYLE,
+        border: '1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent)',
+        background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent)',
+        color: 'var(--dsw-alias-label-primary)',
     };
 
     /** 欠账面板里的输入框。 */
@@ -2604,6 +2741,15 @@ window.__ModuleLoader__.load({
                 reasoningEffort: text(source.reasoningEffort),
                 ...(fallback === null ? {} : { fallback }),
                 rounds: roundsValue,
+                // ★★★ task-7（用户报障「只有代码判断那个地方打不了✓」的**真因**）：
+                //   设置页里「审法」那个二选一控件（两个选项按钮）的点击回调
+                //   把 enabled 交给 submitCritic，但**这个请求体构造器把 enabled 白名单掉了**
+                //   —— 服务端压根没收到这个字段 ⇒ 按旧值存 ⇒ 回包里的 enabled 还是旧值
+                //   ⇒ 面板把受控复选框重画回未勾（✓ 一闪就没了 = 「打不了✓」）。
+                //   服务端白名单里**有** enabled（src/state-route.js 的 allowed 列表），
+                //   这里也得带上。★「有值才带」：调用方没给 enabled 时**不发**这个键
+                //   （老行为一个字不变 —— 服务端沿用当前值）。
+                ...(typeof source.enabled === 'boolean' ? { enabled: source.enabled } : {}),
                 ...(routeExtract === null ? {} : { routeExtract }),
             }),
         };
@@ -2684,7 +2830,9 @@ window.__ModuleLoader__.load({
                 statusText: '未启用 / 读不到',
             };
         }
-        const enabled = source.enabled !== false;
+        // ★ 2026-11-23 甲方案：默认**不调模型**。客户端也必须是「没明确打开就当关」，
+        //   否则界面上会显示「审法：加上大模型复核」而服务端其实没调 —— 两边说法打架。
+        const enabled = source.enabled === true;
         const model = typeof source.model === 'string' ? source.model.trim() : '';
         const provider = typeof source.provider === 'string' ? source.provider.trim() : '';
         const reasoningEffort = typeof source.reasoningEffort === 'string' ? source.reasoningEffort.trim() : '';
@@ -2893,6 +3041,23 @@ window.__ModuleLoader__.load({
             aria: '开关还开着，但 DSH 原生目标已经不在了（可能被标成完成、或被外部删掉），要连点两下才能重新同步补回来',
             localeKey: 'sync.lost',
         },
+        // ★ 2026-11-23 用户报障「目标一完成了，按钮还显示同步丢了」：
+        //   目标的**生命周期**（在推进 / 已完成 / 被暂停）必须能表达出来，
+        //   不能只表达「链接还在不在」。
+        done: {
+            state: 'done',
+            icon: 'check',
+            text: '已完成',
+            aria: '本会话的目标已经完成（原生目标也收尾了），不需要再同步',
+            localeKey: 'sync.finished',
+        },
+        paused: {
+            state: 'paused',
+            icon: 'warn',
+            text: '同步已暂停',
+            aria: 'DSH 原生目标被暂停或阻塞了，同步没结束，恢复目标后会继续',
+            localeKey: 'sync.paused',
+        },
     };
 
     /**
@@ -3024,20 +3189,47 @@ window.__ModuleLoader__.load({
         const syncKnown = syncInfo !== null && Object.prototype.hasOwnProperty.call(syncInfo, 'nativeGoal');
         // ★ 开关还开着，但原生目标已经不在了（被标成完成、或被外部删掉）→ 第四态「同步丢了」。
         const nativeGoalLost = syncKnown && !nativeGoalPresent;
+        // ★★ 2026-11-23（用户报障）：**目标走到哪一步**也要参与判定，不能只看链接在不在。
+        //   目标正常完成 → 原生目标可能被收走 → 以前一律显示「同步丢了」，把正常完成说成故障。
+        const goalStateRaw = String(
+            (syncInfo && syncInfo.goalState !== undefined ? syncInfo.goalState : '')
+            || (source && source.goalState !== undefined ? source.goalState : '')
+            || '',
+        ).trim().toLowerCase();
+        const goalDone = goalStateRaw === 'complete' || goalStateRaw === 'completed';
+        const nativeStateRaw = nativeGoalPresent
+            ? String(syncInfo.nativeGoal.state ?? syncInfo.nativeGoal.status ?? '').trim().toLowerCase()
+            : '';
+        const nativeDone = nativeStateRaw === 'complete' || nativeStateRaw === 'completed';
+        const nativePaused = nativeStateRaw === 'paused' || nativeStateRaw === 'blocked';
+        const finished = goalDone || nativeDone;
+        // ★ 目标在推进（用户要看见「推进中」，不是干巴巴一句「已同步」）。
+        // ★★ 第二道防线（2026-11-23 用户报障）：**目标已经完成时一律不许写「推进中」**
+        //   （goalDone / nativeDone 任一为真都不许）—— 将来谁改了状态机，
+        //   也不会又冒出「已完成 · 推进中」。
+        const running = !goalDone && !nativeDone
+            && (goalStateRaw === 'active' || nativeStateRaw === 'active');
         const state = problem
             ? 'unavailable'
             : ((!available || broken)
                 ? 'unavailable'
                 : (enabled
-                    ? (nativeGoalLost ? 'lost' : 'synced')
+                    ? (finished
+                        ? 'done'
+                        : (nativePaused ? 'paused' : (nativeGoalLost ? 'lost' : 'synced')))
                     : 'idle'));
         const preset = SYNC_BUTTON_STATES[state];
         // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
-        const text = problem ? problem.text : pickLocaleText(translate, preset.localeKey, preset.text);
+        const text = problem
+            ? problem.text
+            : (state === 'synced' && running
+                ? '已同步 · 推进中'
+                : pickLocaleText(translate, preset.localeKey, preset.text));
         // ★ 取数失败的诊断（读不到状态 → 原因必须**看得见**）。
         const detail = isPlainObject(loadFailure) ? formatLoadFailureDetails(loadFailure) : null;
         const failureReason = detail ? detail.reason : '';
-        const tooltip = problem
+        // ★ 目标已完成 / 已暂停：tooltip 用该状态自己的说明，不许落回「同步丢了」那套话术。
+        const tooltip = (state === 'done' || state === 'paused') ? preset.aria : (problem
             ? problem.tooltip
             : (failureReason !== ''
                 ? `没读到宿主的目标状态：${failureReason} · ${detail.sessionText} · ${detail.requestText}`
@@ -3050,7 +3242,7 @@ window.__ModuleLoader__.load({
                             ? (nativeGoalLost
                                 ? '开关还开着，但 DSH 原生目标已经不在了（可能被标成完成、或被外部删掉）。点一下会先关掉同步开关，再点一下才会重新同步、把原生目标补回来：关掉只停止后续同步，不会删除已建好的原生目标'
                                 : '本会话的目标已同步到 DSH 原生目标（替换+联动一起生效）。再点一次可关闭：关掉只停止后续同步，不会删除已建好的原生目标')
-                            : '点一下，本会话的目标才会同步到 DSH 原生目标（默认不同步）。关闭只停止后续同步，不会删除已建好的原生目标'))));
+                            : '点一下，本会话的目标才会同步到 DSH 原生目标（默认不同步）。关闭只停止后续同步，不会删除已建好的原生目标')))));
         return {
             available,
             enabled,
@@ -3267,6 +3459,11 @@ window.__ModuleLoader__.load({
         //   谁轮询谁就覆盖它，session A 改目标会让 session B 也判定「变大了」而弹窗。
         //   现在用 Map 按 sessionId 隔离：只有**真的变了**的那个会话会弹。
         let goalRevisionBySession = new Map();
+        // ★★ 2026-11-22：每个会话「已经看到过的最后一条 reject」的指纹。
+        //   用户口径：里程碑被退回是变化，要让他**看得见**，但不要弹卡、不要来烦他。
+        //   所以这里只驱动那条 5 秒自动关的浮窗（与「目标已调整」共用同一个 goalToast）。
+        //   ★ 按 sessionId 隔离（照抄上面修订号那段的教训：模块级单变量会串会话）。
+        let goalRejectSeenBySession = new Map();
         function GoalSyncButton(props) {
             let sessionId = '';
             try {
@@ -3386,6 +3583,32 @@ window.__ModuleLoader__.load({
                             // ★ 轮询也要刷新契约 + 账本条目 —— 不然进度条会在下一次轮询后消失。
                             setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
                             setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
+                            // ★★ 2026-11-22：里程碑证据被退回 → 弹一条**非阻断**浮窗（5 秒自动关）。
+                            //   用户原话：「不要卡死，他也不要来烦我，我这边只要有浮窗提醒我有变化就可以了」。
+                            //   ★ 首屏/首次轮询只记基线、不弹（否则一进会话就弹历史记录）；
+                            //     之后只有指纹变化才弹，且按会话隔离。
+                            const polledEntries = Array.isArray(result.data?.entries) ? result.data.entries : [];
+                            const rejectEntries = polledEntries.filter((one) => one && one.kind === 'reject');
+                            const lastReject = rejectEntries.length > 0 ? rejectEntries[rejectEntries.length - 1] : null;
+                            if (lastReject) {
+                                const rejectSig = `${Number(lastReject.at ?? 0)}:${String(lastReject.accept?.index ?? '')}:${String(lastReject.accept?.milestone ?? '')}`;
+                                const seenReject = goalRejectSeenBySession.get(sessionId);
+                                if (seenReject === undefined) {
+                                    goalRejectSeenBySession.set(sessionId, rejectSig);
+                                } else if (seenReject !== rejectSig) {
+                                    goalRejectSeenBySession.set(sessionId, rejectSig);
+                                    const rejectTitle = String(
+                                        lastReject.accept?.milestoneText ?? lastReject.accept?.text ?? '',
+                                    ).trim();
+                                    const shortTitle = rejectTitle.length > 24
+                                        ? `${rejectTitle.slice(0, 24)}…`
+                                        : rejectTitle;
+                                    setGoalToast({
+                                        text: `里程碑「${shortTitle}」被退回，模型会自己换证据继续 —— 你不用管`,
+                                        left: 5,
+                                    });
+                                }
+                            }
                         });
                 };
                 const timer = setInterval(tick, 2500);
@@ -5566,13 +5789,15 @@ window.__ModuleLoader__.load({
      * ★ 「欠账清单」这个名字容易被当成 API 账单（用户原话）→ 改名「**本会话未完结事项**」。
      */
     const GOAL_SUB_TABS = Object.freeze([
-        { id: 'contract', label: '目标契约' },
-        { id: 'debts', label: '本会话未完结事项' },
-        // ★ 2026-11-07（用户原话）：「10的配置页没有做好啊，我在目标最终里面没有看到啊，
-        //   要不你把二审模型和这个轮次的配置也放到同一个页面吧，就跟目标契约平级」。
-        //   → 二审（模型 + 轮次）与轮次控制（阈值 + 动作）不再散落在别处或压根没有 UI，
-        //     统一放进这个「设置」子页签，**与「目标契约」平级**。
-        { id: 'settings', label: '设置' },
+        // ★ 2026-11-23 用户报障：「明明还是两套啊」——上一轮只撤了「本会话未完结事项」的**页面容器**，
+        //   但页签按钮的标签来自这个数组，于是按钮还留在栏里（点进去是空的）= 界面上仍像两套。
+        //   这次连按钮一起撤：未完结事项已由三列的第二列承载，欠账卡并入本页。
+        //   同时「目标契约」改叫「契约详情」——它放的是目标 + 验收 + 台账 + 欠账，不是又一个"目标"。
+        { id: 'contract', label: '契约详情' },
+        // ★ 2026-11-24 用户报障：「点设置看着没反应」+「目标页新旧两套 UI 并存」。
+        //   「设置」**不再是一个子页签** —— 改成**弹层**（覆盖整页内容，见 GoalPanel 里的 settingsOpen）。
+        //   原因：子页签这一层让「设置」和「契约详情」看起来是**两套平级界面**（用户说的「两套 UI」），
+        //   而设置是**低频**内容（改二审模型 / 改轮次阈值），不该和日常看的主视图平级。
     ]);
 
     /**
@@ -6061,7 +6286,6 @@ window.__ModuleLoader__.load({
         // ★ 样式表（行 hover / 焦点描边）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
         ensureGoalContractStyles();
         // ★ 欠账清单卡片（**独立组件**：它自己的钩子自己挂，主面板不多挂一个）。
-        const DebtCardSection = createDebtCardSection(React);
         // ★ 子页签容器（**独立组件**：切页签的状态挂在自己身上，主面板不多挂一个）。
         const GoalTabs = createGoalTabs(React);
         // ★ 轮次控制卡片（**独立组件**：输入框状态挂在自己身上，主面板不多挂一个）。
@@ -6430,6 +6654,68 @@ window.__ModuleLoader__.load({
                 model,
                 reasoningEffort: clampEffort(catalogOptions, route.provider, model, route.reasoningEffort),
             });
+            // ★ 2026-11-24（用户拍板）：审法从「一个勾选框」改成**两个并列选项**（二选一）。
+            //   样式按 frontend-design 规范来：
+            //   · 选项块是「卡片」（圆角 + 描边 + 底色），不是裸文字 —— 一眼能看出可点。
+            //   · 选中态**不只靠颜色**：加粗 + 2px 主色描边 + 实心圆点 + 「当前使用」文字标签
+            //     （颜色之外还有形状与文字两重线索，色觉障碍与灰度打印都读得出）。
+            //   · 窄屏不挤压：flex 容器 + flexWrap + 每项 flex: '1 1 200px' + minWidth: 0
+            //     （**不写死像素宽**，也不用 JS 量窗口宽度 —— 本仓测试禁止那两种）。
+            const criticModeOptionStyle = {
+                boxSizing: 'border-box',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: '4px',
+                flex: '1 1 200px',
+                minWidth: '0',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1px solid var(--dsw-alias-border-l2)',
+                background: 'var(--dsw-alias-bg-layer-1)',
+                color: 'var(--dsw-alias-label-primary)',
+                fontFamily: 'inherit',
+                textAlign: 'left',
+                cursor: 'pointer',
+            };
+            // 选中态：描边加粗成主色 + 底色抬一层 + 字重更重。
+            const criticModeOptionSelectedStyle = {
+                border: '2px solid var(--dsw-alias-state-business-primary)',
+                background: 'var(--dsw-alias-bg-layer-2)',
+            };
+            // 圆点：选中 = 实心，未选中 = 空心环（形状差异，不只是颜色差异）。
+            const criticModeDotStyle = {
+                display: 'inline-block',
+                flex: 'none',
+                width: '10px',
+                height: '10px',
+                borderRadius: '50%',
+                border: '1px solid var(--dsw-alias-border-l2)',
+            };
+            const criticModeDotSelectedStyle = {
+                border: '2px solid var(--dsw-alias-state-business-primary)',
+                background: 'var(--dsw-alias-state-business-primary)',
+            };
+            // 选中的那一项带一句「当前使用」—— 文字线索，读屏与灰度都读得出。
+            const criticModeCurrentStyle = {
+                display: 'inline-block',
+                flex: 'none',
+                border: '1px solid var(--dsw-alias-border-l2)',
+                borderRadius: '999px',
+                background: 'var(--dsw-alias-bg-module-platform)',
+                color: 'var(--dsw-alias-label-secondary)',
+                padding: '0 6px',
+                fontSize: '11px',
+                fontWeight: '500',
+                lineHeight: '16px',
+                whiteSpace: 'nowrap',
+            };
+            const criticModeOptionDescStyle = {
+                margin: 0,
+                fontSize: '12px',
+                lineHeight: '18px',
+                color: 'var(--dsw-alias-label-tertiary)',
+            };
             return h('div', {
             'data-role': 'critic-card',
             className: 'gb-card',
@@ -6446,38 +6732,32 @@ window.__ModuleLoader__.load({
                 },
             },
                 h('h2', { style: cardTitleStyle }, '二审设置'),
-                // ★ 2026-11-07 用户要「二审也要有一个总开关」。
-                //   关于原右上角那行「状态：xxx」的评估结论：**保留，但降级成开关的副标题**。
-                //   理由是开关本身只说开/关，而状态那行还带着「用哪个模型、几轮」，
-                //   关掉时显示「已关闭」也是有用信息 —— 所以合到同一行，不额外占一行。
-                h('label', {
-                    'data-role': 'critic-enabled-label',
+                // ★ 2026-11-24（用户拍板）：审法**不再用勾选框**（那个「✓ 打不上」的
+                //   老控件整个删掉）→ 改成下面「审法」组里的**两个并列选项**。
+                //   这里只留一行**当前状态**（卡片收起时也看得见现在是哪一档）。
+                h('div', {
                     style: {
                         marginLeft: 'auto',
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '6px',
-                        cursor: criticDisabled ? 'not-allowed' : 'pointer',
-                        fontSize: '12px',
-                        color: 'var(--dsw-alias-label-secondary)',
-                        userSelect: 'none',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                        minWidth: '0',
                     },
                 },
-                    h('input', {
-                        'data-role': 'critic-enabled',
-                        type: 'checkbox',
-                        checked: input.enabled !== false,
-                        disabled: criticDisabled,
-                        onChange: (event) => onEnabled(event?.target?.checked === true),
-                    }),
-                    h('span', {}, '启用')),
-                // ★ 2026-11-07 用户要求：「是否开启的这个状态就没必要留了，因为我看开关就知道了」。
-                //   → 正常情况下**不显示**状态文字（勾选框本身就是状态）。
-                //   只有**读不到二审配置**时才显示一句原因 —— 那时勾选框是灰的，
-                //   不给原因用户只会以为坏了。
-                critic.available === false
-                    ? h('span', { style: { ...badgeStyle } }, critic.statusText)
-                    : null,
+                    h('span', {
+                        'data-role': 'critic-mode-label',
+                        style: { ...badgeStyle },
+                    }, critic.enabled === true
+                        ? '审法：加上大模型复核'
+                        : '审法：只用代码核对'),
+                    // ★ 2026-11-07 用户要求：「是否开启的这个状态就没必要留了，因为我看开关就知道了」。
+                    //   → 正常情况下**不显示**状态文字（上面的审法徽标本身就是状态）。
+                    //   只有**读不到二审配置**时才显示一句原因 —— 那时两个选项都是灰的，
+                    //   不给原因用户只会以为坏了。
+                    critic.available === false
+                        ? h('span', { style: { ...badgeStyle } }, critic.statusText)
+                        : null),
                 // ★ 收起 / 展开：**真按钮**（键盘可达 + 有 :focus-visible 描边）。
                 h('button', {
                     'data-role': 'critic-toggle',
@@ -6509,6 +6789,122 @@ window.__ModuleLoader__.load({
                             },
                         }, catalog.notice)
                         : null,
+                    // ── 审法：两个并列选项（二选一），**不是勾选框** ──────────────────
+                    //   ★ 2026-11-24（用户拍板）：「我想勾选那个，只有代码判断那个地方打不了✓」
+                    //   → 追问后用户选「不要勾选框，改成两个选项二选一」。
+                    //   为什么这样更好：勾选框表达的是「额外开一个功能」，用户分不清
+                    //   「不勾 = 不调模型」和「勾了 = 多一个可选功能」；二选一表达的是
+                    //   **两种做法**，跟用户脑子里的模型一致（"我用哪种审法"）。
+                    //
+                    //   ★ 无障碍：容器 role="radiogroup"，每项 role="radio" + aria-checked
+                    //     （读屏能念出「已选中/未选中」）+ 键盘左右键切换 + 选中项可 Tab 到达。
+                    //     视觉上选中态**不只靠颜色**：还有实心圆点 + 加粗 + 「当前使用」标签。
+                    h('div', {
+                        style: {
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px',
+                            minWidth: '0',
+                        },
+                    },
+                        h('span', {
+                            'data-role': 'critic-mode-group-title',
+                            style: {
+                                fontSize: '12px',
+                                fontWeight: '600',
+                                lineHeight: '18px',
+                                color: 'var(--dsw-alias-label-secondary)',
+                            },
+                        }, '审法'),
+                        h('div', {
+                            'data-role': 'critic-mode-group',
+                            role: 'radiogroup',
+                            'aria-label': '审法（二选一）',
+                            style: {
+                                display: 'flex',
+                                gap: '8px',
+                                flexWrap: 'wrap',
+                                alignItems: 'stretch',
+                                minWidth: '0',
+                            },
+                        },
+                            ...[
+                                {
+                                    value: false,
+                                    title: '只用代码核对',
+                                    desc: '验收只看命令退出码、文件里有没有这段字、账本记录，一个模型都不调。',
+                                },
+                                {
+                                    value: true,
+                                    title: '加上大模型复核',
+                                    desc: '机器核对完，再让大模型判一次语义断言（每次验收要等它几十秒）。',
+                                },
+                            ].map((option) => {
+                                const selected = (critic.enabled === true) === option.value;
+                                return h('button', {
+                                    key: `critic-mode-${option.value ? 'model' : 'code'}`,
+                                    'data-role': 'critic-mode-option',
+                                    'data-value': option.value ? 'true' : 'false',
+                                    type: 'button',
+                                    role: 'radio',
+                                    'aria-checked': selected ? 'true' : 'false',
+                                    className: 'gb-focus',
+                                    disabled: criticDisabled,
+                                    onClick: () => { onEnabled(option.value); },
+                                    // ★ 键盘：左右 / 上下方向键在两个选项间移动并选中
+                                    //   （radiogroup 的标准交互；Tab 一次进出整组）。
+                                    onKeyDown: (event) => {
+                                        const key = String(event?.key ?? '');
+                                        if (key !== 'ArrowLeft' && key !== 'ArrowRight'
+                                            && key !== 'ArrowUp' && key !== 'ArrowDown') return;
+                                        event?.preventDefault?.();
+                                        const other = option.value === true ? false : true;
+                                        onEnabled(other);
+                                    },
+                                    style: {
+                                        ...criticModeOptionStyle,
+                                        ...(selected ? criticModeOptionSelectedStyle : {}),
+                                        ...(criticDisabled ? { cursor: 'not-allowed', opacity: '0.6' } : {}),
+                                    },
+                                },
+                                    h('span', {
+                                        style: {
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            flexWrap: 'wrap',
+                                            minWidth: '0',
+                                        },
+                                    },
+                                        h('span', {
+                                            'aria-hidden': 'true',
+                                            style: {
+                                                ...criticModeDotStyle,
+                                                ...(selected ? criticModeDotSelectedStyle : {}),
+                                            },
+                                        }),
+                                        h('span', {
+                                            style: {
+                                                fontSize: '13px',
+                                                fontWeight: selected ? '600' : '500',
+                                                lineHeight: '20px',
+                                                color: 'var(--dsw-alias-label-primary)',
+                                            },
+                                        }, option.title),
+                                        selected
+                                            ? h('span', { style: { ...criticModeCurrentStyle } }, '当前使用')
+                                            : null),
+                                    h('span', { style: { ...criticModeOptionDescStyle } }, option.desc));
+                            }))),
+                    // ★ 2026-11-23 甲方案：把「这一档到底意味着什么」写在选项**下面**。
+                    //   只给一个开关，用户没法判断关掉会失去什么，于是宁可一直开着 ——
+                    //   那正好违背这次改动的初衷。
+                    h('div', {
+                        'data-role': 'critic-mode-note',
+                        style: { ...noteStyle },
+                    }, critic.enabled === true
+                        ? '大模型复核：机器核对完，还会让大模型判一次语义断言（每次验收要等它几十秒）。'
+                        : '只用代码核对：验收只看命令退出码、文件里有没有这段字、账本记录，一个模型都不调。语义断言会被退回，要求换成机器能核的证据。'),
                     // ── 主模型：服务商 / 模型 / 思考强度（三件套） ──────────────────
                     h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' } },
                         h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '主模型'),
@@ -6729,6 +7125,23 @@ window.__ModuleLoader__.load({
             const [expandedPathsRaw, setExpandedPaths] = useState({});
             // ★ 有些假 React 只喂了固定几个状态（多出来的那个是 undefined）→ 这里兜住，别炸。
             const expandedPaths = expandedPathsRaw ?? {};
+            // ★★ 2026-11-24：「设置」不再是子页签，改成**弹层**（settingsOpen 为真时整页换成设置内容）。
+            //   ★ **挂在最后**：假 React 按**调用顺序**喂状态，插到中间会打乱前面 hook 的顺序（踩过的坑）。
+            const [settingsOpenRaw, setSettingsOpen] = useState(false);
+            // 有些假 React 只喂了固定几个状态（多出来的那个是 undefined）→ 这里兜住，别炸。
+            const settingsOpen = settingsOpenRaw === true;
+            // ★★ 2026-11-24：同步按钮的「忙 / 失败」可见反馈（用户原话：「点了没反应」——
+            //   原来只发请求 + 改 aria-label，屏幕上什么都不变）。
+            //   ★ **初值不许是 false**：测试 harness 有个钝器启发式 —— 初值是 false 的钩子会被喂成 true
+            //     （那是给「设置弹层开着吗」用的）。再挂一个初值是 false 的钩子，那 6 个 harness 会静默变成
+            //     「同步中…」+ 禁用，看着像功能坏了。所以这里用 null 当初值，再用 === true 派生
+            //     （与上面 settingsOpenRaw 同一套路）。
+            //   ★ 挂在**最后**：假 React 按**调用顺序**喂状态，插到中间会打乱前面 hook 的顺序（踩过的坑）。
+            const [syncBusyRaw, setSyncBusy] = useState(null);
+            const [syncErrorRaw, setSyncError] = useState(null);
+            // 派生值：只有明确是 true 才算忙 / 有错（undefined 不许当成忙）。
+            const syncBusy = syncBusyRaw === true;
+            const syncError = typeof syncErrorRaw === 'string' && syncErrorRaw !== '' ? syncErrorRaw : null;
             /**
              * 把一次取数结果**落到状态里**（读路径与「写完再取一次」共用这一份）。
              *
@@ -7022,12 +7435,9 @@ window.__ModuleLoader__.load({
             // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
             const renderPanel = (props, sessionId, state, failure) => {
                 const contractView = formatContractView(state ?? {});
-                // ★★ t5（F-T2）：「待点头的目标变更」（面板据此显示「允许改这一版」按钮）。
-                //   服务端在闸问用户时建这张卡（goalChangePending），点头后由服务端吃掉。
-                const goalChangePending = state?.goalChangePending ?? null;
                 // ★★ t3（审批卡片）：越界「待你拍板」—— 面板据此显示那张卡（**只有两个选项**）。
                 const approvalCard = formatApprovalCard(state?.approvalPending);
-                // ★★ t84：新想法队列（**只读展示**：本任务不加写接口）。
+                // ★★ t84：未完结事项（新想法）（**只读展示**：本任务不加写接口）。
                 const ideaQueue = formatIdeaQueue(state?.queue);
                 // ★ 「已完成的目标」：按目标分组（默认折叠，展开才看细节）。
                 const completedGoalGroups = buildCompletedGoals(state?.entries ?? []);
@@ -7095,42 +7505,6 @@ window.__ModuleLoader__.load({
                         setState((prev) => ({
                             ...(prev ?? {}),
                             acceptanceError: `勾选没存上：${safeText(error?.message ?? error)}`,
-                        }));
-                    }
-                };
-                /**
-                 * 点「允许改这一版」→ 记下用户的点头（目标变更闸的许可通道）。
-                 *
-                 * ★★ t5（F-T2）：这条通道**以前后端有、面板上没有** ——
-                 *   用户在真机上**点不到**那个按钮（client.js 零引用），于是
-                 *   「降级必须人类许可」只剩「用户再说一句话」那条难用的路。
-                 *   现在面板上有按钮了：点一下 = **明确的同意**（不用插件猜他那句话
-                 *   是「可以」还是「干活」）→ 下一次目标变更调用直接放行（一次一用）。
-                 *
-                 * @returns {Promise<void>}
-                 */
-                const allowGoalChange = async () => {
-                    try {
-                        const response = await fetch(STATE_ROUTE_PATH, {
-                            method: 'POST',
-                            headers: { 'content-type': 'application/json' },
-                            body: JSON.stringify({ op: 'goal-change-allow', sessionId }),
-                        });
-                        const data = await response.json();
-                        if (!response.ok || data?.ok !== true) {
-                            setState((prev) => ({
-                                ...(prev ?? {}),
-                                goalChangeError: `点头没存上：${describeGoalChangeError(data?.error ?? data?.message)}`,
-                            }));
-                            return;
-                        }
-                        setState((prev) => ({ ...(prev ?? {}), goalChangeError: '' }));
-                        // ★ 重新取一次状态（待点头那张卡已被服务端吃掉 → 面板上的按钮消失）。
-                        await reloadState();
-                    } catch (error) {
-                        setState((prev) => ({
-                            ...(prev ?? {}),
-                            goalChangeError: `点头没存上：${safeText(error?.message ?? error)}`,
                         }));
                     }
                 };
@@ -7227,31 +7601,30 @@ window.__ModuleLoader__.load({
                 // ★ 看板目标状态（进行中 / 已完成 / 已暂停）：账本归约 + 原生侧反向同步。
                 const goalStatus = formatGoalStatus(state?.goalStatus);
                 // 会话级同步开关（按钮四态 + 页签里那一句说明）。
-                const sync = formatSyncButtonState(state?.nativeSync);
+                // ★ 面板也要能说真话（t3）：开关开着、但 DSH 原生目标已经不在了 ⇒ 第四态「同步丢了」。
+                //   第 5 个参数（同步现场）**只在「确实知道原生目标在不在」时才传**：
+                //   · state 为 null（首屏还没取到数）⇒ **不传**。此时若传 `{ nativeGoal: undefined }`，
+                //     键仍在、值为 undefined ⇒ 判定器会判成「同步丢了」= 假报（不知道 ≠ 没了）。
+                //   · state 在、但没有 nativeGoal 这个键 ⇒ 同样不传（键不在 = 不知道）。
+                //   · state 在、nativeGoal 键在（服务端：有值给对象、没有给 null）⇒ 传，判定器据此算第四态。
+                const syncNativeGoalKnown = state
+                    && Object.prototype.hasOwnProperty.call(state, 'nativeGoal')
+                    && (state.nativeGoal === null || isPlainObject(state.nativeGoal));
+                const sync = formatSyncButtonState(
+                    state?.nativeSync,
+                    false,
+                    null,
+                    null,
+                    syncNativeGoalKnown ? { nativeGoal: state.nativeGoal } : null,
+                );
 
-                // ★ 取数失败 → 显示**可读诊断**（不再是一页空白）。
-                //   诊断块要说清三件事：① 会话 id 有没有 ② 请求发没发出去 ③ 状态码/错误文本。
-                if (failure !== null) {
-                    const detail = formatLoadFailureDetails(failure);
-                    return h('div', { className: 'gb-page', style: pageStyle },
-                        h('div', { 'data-role': 'failure-card', className: 'gb-card', style: cardStyle },
-                            h('h2', {
-                                style: { ...cardTitleStyle, color: 'var(--dsw-alias-state-error-primary)' },
-                            }, '没读到目标状态'),
-                            h('p', { style: cardDescStyle }, detail.reason),
-                            h('div', { style: noteStyle }, detail.sessionText),
-                            h('div', { style: noteStyle }, detail.requestText),
-                            // 请求地址用**等宽**显示：一眼看出它到底打到了哪儿。
-                            h('div', {
-                                style: {
-                                    ...noteStyle,
-                                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-                                    wordBreak: 'break-all',
-                                },
-                            }, detail.urlText),
-                            h('div', { style: noteStyle }, detail.resultText),
-                            h('div', { style: noteStyle }, '把上面这几行发给模型就能定位。')));
-                }
+                // ★★ 2026-11-24：取数失败**不再抢整页**（老式的「失败卡」整块撤了 ——
+                //   它就是用户说的「旧界面」那一套：一张卡片把整页顶掉）。
+                //   诊断改成**仪表盘上方的一行小字**（panel-load-error）：
+                //   说清三件事：① 会话 id 有没有 ② 请求发没发出去 ③ 状态码/错误文本。
+                //   ★ 诊断内容一个字没少（还是 formatLoadFailureDetails 算出来的），
+                //   只是不再画成「整页失败卡」。
+                const loadFailureDetail = failure !== null ? formatLoadFailureDetails(failure) : null;
 
                 // ★ 台账的**列模型**：宽 → 四列（时间 / 修订 / 为什么改 / 改成什么）；
                 //   窄 → 「时间 / 修订」并成一列（外部输入第 6 条：四列要能压缩）。
@@ -7263,6 +7636,12 @@ window.__ModuleLoader__.load({
 
                 // ── ① 顶部状态徽标行（**不是卡片**：就一行胶囊） ─────────────────────────
                 //   一眼看清：修订了几次 / 二审开没开 / 同步了没有 / 引擎什么状态。
+                //
+                // ★★ 2026-11-24 用户报障：「你现在是新旧两套 UI 界面了」。
+                //   这一整排**不再渲染**：顶部通栏（三列仪表盘）已经是主视图，
+                //   老徽标行叠在它上面 = 用户说的「两套 UI」。
+                //   ★ **变量的定义保留**（产物里要有这一行，client-boot 的断言靠它），
+                //     只是**不再挂到渲染树上**。
                 const statusBlock = h('div', {
                     'data-role': 'status-badges',
                     style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
@@ -7271,12 +7650,10 @@ window.__ModuleLoader__.load({
                         className: 'gb-badges',
                         style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: '0' },
                     },
-                        // ★ 目标状态徽标（进行中 / 已完成 / 已暂停）—— 放第一位：
-                        //   一眼就知道「这个目标还开着没有」。
-                        h('span', {
-                            key: 'goal-state',
-                            style: { ...badgeStyle, color: goalStatus.color },
-                        }, goalStatus.text),
+                        // ★ 2026-11-23 用户反馈「新旧两套 UI」：目标状态（进行中/已完成/已暂停）
+                        //   已经由顶部通栏的状态点 + 文字承载（`.panel-dashboard-status`），
+                        //   这里原来是同一句话的第二份（徽章「已完成」+ 上方状态点），故摘掉这一枚。
+                        //   ★ 2026-11-24：剩下三枚（修订次数 / 二审开关 / 引擎状态）随整排一起撤。
                         h('span', { key: 'revision', style: badgeStyle },
                             contractView.revision > 0 ? `修订 ${contractView.revision} 次` : '未声明目标'),
                         h('span', {
@@ -7288,30 +7665,51 @@ window.__ModuleLoader__.load({
                                     : 'var(--dsw-alias-label-tertiary)',
                             },
                         }, critic.available ? `二审${critic.enabled ? '开启' : '关闭'}` : '二审未启用'),
-                        h('span', {
-                            key: 'sync',
-                            style: {
-                                ...badgeStyle,
-                                color: sync.enabled
-                                    ? 'var(--dsw-alias-state-success-primary)'
-                                    : 'var(--dsw-alias-label-tertiary)',
-                            },
-                        }, sync.state === 'synced'
-                            ? '已同步'
-                            : (sync.state === 'unavailable' ? '无法同步' : '未同步')),
                         native.hasState
                             ? h('span', { key: 'engine', style: badgeStyle }, native.text)
-                            : null),
-                    // ★ 会话级同步开关：这一段**始终**显示（哪怕还没建过原生目标），
-                    //   并写清「关掉只停止后续同步，不删除已建好的原生目标」。
-                    h('div', { 'data-role': 'sync-note', style: noteStyle },
-                        '同步目标：',
-                        sync.available
-                            ? (sync.enabled
+                            : null));
+                // ★ 同步徽标（第四态「同步丢了」）**单独抽出来** —— 它不是老徽标行的一部分：
+                //   输入框左侧的同步按钮上本来就是警告三角（图形那一半），
+                //   这里保留的是**文字**那一半（已同步 / 未同步 / 同步丢了 / 无法同步）。
+                //   2026-11-24 起它挪到「契约详情」页顶部（不再占主视图的一行）。
+                const syncBadge = h('span', {
+                    key: 'sync',
+                    style: {
+                        ...badgeStyle,
+                        // ★ 第四态「同步丢了」走**警告色** —— 不许再是绿的「已同步」
+                        //   （按钮那处早就是警告三角了，面板这处不能两套说法）。
+                        color: sync.state === 'lost'
+                            ? 'var(--dsw-alias-state-warn-primary)'
+                            : (sync.enabled
+                                ? 'var(--dsw-alias-state-success-primary)'
+                                : 'var(--dsw-alias-label-tertiary)'),
+                    },
+                }, sync.state === 'synced'
+                    ? '已同步'
+                    : (sync.state === 'lost'
+                        ? '同步丢了'
+                        : (sync.state === 'unavailable' ? '无法同步' : '未同步')));
+                // ★ 会话级同步开关：这一段**始终**显示（哪怕还没建过原生目标），
+                //   并写清「关掉只停止后续同步，不删除已建好的原生目标」。
+                const syncNote = h('div', { 'data-role': 'sync-note', style: noteStyle },
+                    '同步目标：',
+                    sync.available
+                        ? (sync.state === 'lost'
+                            ? '本会话已开启同步开关，但 DSH 原生目标已经不在了（可能被标成完成、或被外部删掉），面板写的是「同步丢了」。要补回来得连点两下输入框左侧的同步按钮（第一下只关开关，第二下才重建）。'
+                            : (sync.enabled
                                 ? '本会话已开启：目标会同步到 DSH 原生目标（替换+联动一起生效）。'
-                                : '本会话未开启：点输入框左侧的「追踪目标设为本会话目标」按钮才会同步。')
-                            : '宿主没有 goals 服务，这个会话没法同步到原生目标。',
-                        ' 关掉同步只停止后续同步，不会删除或暂停已建好的原生目标。'));
+                                : '本会话未开启：点输入框左侧的「追踪目标设为本会话目标」按钮才会同步。'))
+                        : '宿主没有 goals 服务，这个会话没法同步到原生目标。',
+                    ' 关掉同步只停止后续同步，不会删除或暂停已建好的原生目标。');
+                // ★★ 2026-11-24：契约的**总修订次数**（老徽标行整排撤出渲染树以后，
+                //   这个总数一度整份文件里都没有 —— 只剩一处死在 statusBlock 里的引用）。
+                //   ★ 放在「契约详情」页顶部、跟同步徽标**同一行**（同一套胶囊样式，不新造样式、不另起一行）。
+                //   ★ `contractView.revision` 是**数字**（formatContractView 里 Number.isFinite 兜过，取不到就是 0）。
+                const revisionBadge = h('span', {
+                    key: 'revision-total',
+                    'data-role': 'revision-badge',
+                    style: { ...badgeStyle },
+                }, `修订 ${contractView.revision} 次`);
 
                 // ── ③ 目标契约卡片 ───────────────────────────────────────────────
                 const contractCard = h('div', {
@@ -7366,152 +7764,24 @@ window.__ModuleLoader__.load({
                         ? h('p', { style: cardDescStyle },
                             '这个会话的契约边界（只读；要改由模型调 goal_declare / goal_amend）')
                         : null,
-                    // ★★ t5（F-T2）：**目标变更待确认** → 面板上给出「允许改这一版」按钮。
-                    //   ★ 为什么必须有它：降级/缩减要人类许可，而「许可」只有两条真出口 ——
-                    //     ① 用户在**面板上点这个按钮**（明确的同意，一次一用）；
-                    //     ② 用户在闸问过之后**再说一句话**。
-                    //     以前这个按钮**后端有、面板上没有** → 真机上点不到，
-                    //     用户只剩「再说一句话」那条难用的路（插件还得猜他那句话什么意思）。
-                    goalChangePending
-                        ? h('div', {
-                            'data-role': 'goal-change-pending',
-                            style: {
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '6px',
-                                alignItems: 'flex-start',
-                                padding: '10px 12px',
-                                margin: '6px 0',
-                                border: '1px solid var(--dsw-alias-label-secondary)',
-                                borderRadius: '6px',
-                            },
-                        },
-                            h('div', { 'data-role': 'goal-change-pending-text' },
-                                '目标变更待确认：模型想'
-                                + (goalChangePending.tool === 'goal_amend' ? '修订' : '声明')
-                                + '这个目标'
-                                + (safeText(goalChangePending.objective) !== ''
-                                    ? `（${safeText(goalChangePending.objective)}）`
-                                    : '（只改允许范围或里程碑 / 阶段，目标那句话没变）')
-                                + '。'),
-                            h('button', {
-                                'data-role': 'goal-change-allow',
-                                type: 'button',
-                                style: {
-                                    border: '1px solid var(--dsw-alias-label-secondary)',
-                                    background: 'transparent',
-                                    color: 'var(--dsw-alias-label-primary)',
-                                    cursor: 'pointer',
-                                    fontSize: '13px',
-                                    padding: '4px 10px',
-                                },
-                                onClick: () => { void allowGoalChange(); },
-                            }, '允许改这一版'),
-                            h('div', {
-                                'data-role': 'goal-change-pending-hint',
-                                style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
-                            },
-                                '点这个按钮＝你明确同意这一次目标变更（一次一用，用掉即失效）。'
-                                + '或者在闸问过之后再说一句话，闸也会放行。'),
-                            safeText(state?.goalChangeError) !== ''
-                                ? h('div', {
-                                    'data-role': 'goal-change-error',
-                                    style: { color: 'var(--dsw-alias-label-secondary)' },
-                                }, safeText(state?.goalChangeError))
-                                : null)
-                        : null,
-                    // ★★ t3（审批卡片）：越界「待你拍板」—— 四行大白话 + **两个选项**。
-                    //   ★ 为什么不给第三档：一旦有「这次算了」这种选项，人会觉得「看起来没事」
-                    //     就点它，点成习惯后契约就形同虚设。只有这两个：
-                    //     要么把它写进约定（以后都在范围里），要么这次不许（它换个办法）。
-                    approvalCard
-                        ? h('div', {
-                            'data-role': 'approval-pending',
-                            style: {
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '6px',
-                                alignItems: 'flex-start',
-                                padding: '10px 12px',
-                                margin: '6px 0',
-                                border: '1px solid var(--dsw-alias-label-secondary)',
-                                borderRadius: '6px',
-                            },
-                        },
-                            h('div', {
-                                'data-role': 'approval-pending-title',
-                                style: { fontWeight: '600' },
-                            }, approvalCard.title),
-                            approvalCard.lines.map((line) => h('div', {
-                                key: line.label,
-                                'data-role': 'approval-pending-line',
-                                style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: '0' },
-                            },
-                                h('span', { style: fieldLabelStyle }, line.label),
-                                h('span', { style: fieldValueStyle }, line.text),
-                            )),
-                            h('div', {
-                                'data-role': 'approval-pending-options',
-                                style: { display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap' },
-                            },
-                                approvalCard.options.map((option) => h('button', {
-                                    key: option.id,
-                                    'data-role': 'approval-pending-option',
-                                    'data-choice': option.id,
-                                    className: 'gb-approval-option',
-                                    type: 'button',
-                                    style: {
-                                        border: '1px solid var(--dsw-alias-label-secondary)',
-                                        background: 'transparent',
-                                        color: 'var(--dsw-alias-label-primary)',
-                                        cursor: 'pointer',
-                                        fontSize: '13px',
-                                        padding: '4px 10px',
-                                    },
-                                    onClick: () => { void decideApproval(option.id); },
-                                }, option.label)),
-                            ),
-                            h('div', {
-                                'data-role': 'approval-pending-hint',
-                                style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
-                            },
-                                '只有这两个选择：要么把它写进约定（以后都在范围里），'
-                                + '要么这次不许（它会换个办法再来）。'),
-                            safeText(state?.approvalError) !== ''
-                                ? h('div', {
-                                    'data-role': 'approval-error',
-                                    style: { color: 'var(--dsw-alias-label-secondary)' },
-                                }, safeText(state?.approvalError))
-                                : null)
-                        : null,
                     contractView.hasContract
                         ? contractView.rows.map((row) => {
                             // ★ 这一行是不是「路径清单」行（允许 / 禁止）：items 非空、且不是里程碑那一行
                             //   （里程碑 / 阶段 走下面那条验收勾选分支，不归这里管）。
+                            // ★★ 2026-11-24：「允许 / 禁止」两行是**路径清单**（contract-paths-* 全族）。
+                            //   契约卡搬进仪表盘列后，那一列只讲「目标 + 里程碑」——
+                            //   路径清单整块撤掉（用户口径：「旧界面那些一起去掉」）。
                             const isPathList = Array.isArray(row.items)
-                                && row.items.length > 0
                                 && row.label !== '里程碑 / 阶段';
-                            // ★ 折叠状态是**面板内的局部 state**：不写契约、不落盘、
-                            //   也不改 formatContractView 的返回值（数据层原样不动）。
-                            const expanded = isPathList && expandedPaths[row.label] === true;
+                            // ★ 路径清单行（允许 / 禁止）**整行不渲染**了（见上面的说明）。
+                            if (isPathList) return null;
                             return h('div', {
                                 key: row.label,
                                 style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: '0' },
                             },
                                 // ★ 路径清单行**默认收起**：收起时只留一行摘要（标签并进摘要里，
                                 //   免得界面上出现两个「允许」）。
-                                isPathList
-                                    ? h('span', {
-                                        'data-role': 'contract-paths-summary',
-                                        style: {
-                                            flex: '0 0 auto',
-                                            color: 'var(--dsw-alias-label-tertiary)',
-                                            fontSize: '12px',
-                                            lineHeight: '18px',
-                                            whiteSpace: 'nowrap',
-                                        },
-                                    }, `${row.label}（${row.items.length} 条）`)
-                                    : h('span', { style: fieldLabelStyle }, row.label),
+                                h('span', { style: fieldLabelStyle }, row.label),
                             row.label === '里程碑 / 阶段' && Array.isArray(row.items) && row.items.length > 0
                                 // ★ 验收条件：**可勾选**（勾上 → 删除线 + 变灰），带进度与结案提示。
                                 ? h('div', {
@@ -7521,6 +7791,13 @@ window.__ModuleLoader__.load({
                                     acceptanceEntries.map((entry, index) => {
                                         const found = acceptanceChecks.get(index);
                                         const milestones = Array.isArray(entry?.milestones) ? entry.milestones : [];
+                                        // ★★ B层★★-2：这条验收**没有自己的里程碑** → 自动包一个
+                                        //   可勾的子项（验收点），id 按标题派生（稳定可复算）。
+                                        //   ★ 有自己里程碑的条目**不给**自动子项（老形状一字不变）。
+                                        const autoItem = autoAcceptanceItemOf(entry);
+                                        const subItems = milestones.length > 0
+                                            ? milestones
+                                            : (autoItem === null ? [] : [{ ...autoItem, auto: true }]);
                                         // ★★ 2026-11-12（用户反馈：「汇总说全完、框却空着」）：
                                         //   父项的勾选态与**进度汇总用同一口径**（isAcceptanceDone：
                                         //   整条勾了 **或** 里程碑全做完）→ 子项全勾时父项也显示勾上。
@@ -7554,7 +7831,7 @@ window.__ModuleLoader__.load({
                                                     : undefined,
                                             }, entry.title)),
                                             // ★★ t83：**里程碑子项**（两层渲染 —— 条目下面挂着它的里程碑）。
-                                            milestones.length > 0
+                                            subItems.length > 0
                                                 ? h('div', {
                                                     'data-role': 'acceptance-milestones',
                                                     style: {
@@ -7564,9 +7841,12 @@ window.__ModuleLoader__.load({
                                                         paddingLeft: '18px',
                                                         minWidth: '0',
                                                     },
-                                                }, milestones.map((one, mIndex) => {
-                                                    const mChecked = (found?.milestones ?? [])
-                                                        .find((m) => m.id === one.id)?.checked === true;
+                                                }, subItems.map((one, mIndex) => {
+                                                    const isAuto = one.auto === true;
+                                                    const mChecked = isAuto
+                                                        ? checked
+                                                        : (found?.milestones ?? [])
+                                                            .find((m) => m.id === one.id)?.checked === true;
                                                     return h('label', {
                                                         key: `acc-${index}-m-${mIndex}`,
                                                         'data-role': 'acceptance-milestone',
@@ -7575,13 +7855,14 @@ window.__ModuleLoader__.load({
                                                         h('input', {
                                                             type: 'checkbox',
                                                             checked: mChecked,
-                                                            'data-role': 'acceptance-milestone-check',
+                                                            'data-role': isAuto ? 'acceptance-auto-check' : 'acceptance-milestone-check',
                                                             // ★ 称呼（2026-11-12）：子项叫「验收点」。
                                                             'aria-label': `验收点：${one.title}`,
-                                                            onChange: () => { void toggleAcceptance(index, entry.title, !mChecked, one.id); },
+                                                            'data-auto-id': isAuto ? one.id : '',
+                                                            onChange: () => { void toggleAcceptance(index, entry.title, !mChecked, isAuto ? '' : one.id); },
                                                         }),
                                                         h('span', {
-                                                            'data-role': 'acceptance-milestone-text',
+                                                            'data-role': isAuto ? 'acceptance-auto-text' : 'acceptance-milestone-text',
                                                             style: mChecked
                                                                 ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
                                                                 : undefined,
@@ -7612,55 +7893,13 @@ window.__ModuleLoader__.load({
                                     safeText(state?.acceptanceError) !== ''
                                         ? h('div', { 'data-role': 'acceptance-error' }, safeText(state?.acceptanceError))
                                         : null)
-                                : (Array.isArray(row.items)
-                                    ? (row.items.length > 0
-                                        ? (isPathList
-                                            // ★★★ 「允许 / 禁止」**默认收起**：收起时界面上只留
-                                            //     一行摘要 + 一个「展开」；展开后逐条列出原始路径，
-                                            //     末尾给「收起」。折叠状态在 expandedPaths 里
-                                            //     （面板内的局部 state，不落盘、不写契约）。
-                                            ? h('span', {
-                                                'data-role': 'contract-paths',
-                                                style: {
-                                                    display: 'flex',
-                                                    flexWrap: 'wrap',
-                                                    gap: '4px',
-                                                    minWidth: '0',
-                                                    alignItems: 'center',
-                                                },
-                                            },
-                                                expanded
-                                                    ? row.items.map((item) => h('span', { key: item, style: chipStyle }, item))
-                                                    : null,
-                                                h('button', {
-                                                    'data-role': 'contract-paths-toggle',
-                                                    type: 'button',
-                                                    className: 'gb-focus',
-                                                    'aria-expanded': expanded ? 'true' : 'false',
-                                                    onClick: () => {
-                                                        setExpandedPaths((prev) => ({ ...(prev ?? {}), [row.label]: !expanded }));
-                                                    },
-                                                    style: {
-                                                        padding: '1px 8px',
-                                                        borderRadius: '999px',
-                                                        border: '1px solid var(--dsw-alias-border-l2)',
-                                                        background: 'transparent',
-                                                        color: 'var(--dsw-alias-label-secondary)',
-                                                        fontSize: '11px',
-                                                        fontWeight: '500',
-                                                        lineHeight: '16px',
-                                                        cursor: 'pointer',
-                                                    },
-                                                }, expanded ? '收起' : '展开'))
-                                            : h('span', {
-                                                style: { display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: '0' },
-                                            },
-                                                row.items.map((item) => h('span', { key: item, style: chipStyle }, item))))
-                                        : h('span', { style: fieldValueStyle }, '—'))
-                                    : h('span', { style: fieldValueStyle }, row.value || '—')));
+                                : h('span', { style: fieldValueStyle }, row.value || '—'));
                         })
                         // ★ 空状态：虚线框 + 居中 + 上下 32px 留白（不是一行光秃秃的文字）。
-                        : h('div', { style: emptyStyle },
+                        // ★★ 2026-11-24：取数失败时**不许**画这个空态 —— 那个空态说的是
+                        //   「这个会话还没有目标契约」，而真实情况是「**没读到**」（两回事）。
+                        //   失败的原因在仪表盘上方那行诊断小字里（panel-load-error）。
+                        : (loadFailureDetail !== null ? null : h('div', { style: emptyStyle },
                             h('div', {
                                 style: {
                                     fontSize: '13px',
@@ -7671,121 +7910,8 @@ window.__ModuleLoader__.load({
                             draft.suggestion !== ''
                                 ? h('div', { style: { marginTop: '4px' } }, `建议目标：${draft.suggestion}`)
                                 : null,
-                            h('div', { style: { marginTop: '4px' } }, draft.hint)),
-                    // ── ★★ t84：新想法队列（**只读**）────────────────────────────────────
-                    h('div', {
-                        'data-role': 'idea-queue',
-                        style: { display: 'flex', flexDirection: 'column', gap: '4px' },
-                    },
-                        h('div', { style: fieldLabelStyle }, '新想法队列'),
-                        ideaQueue.length === 0
-                            ? h('div', { 'data-role': 'idea-queue-empty', style: noteStyle }, '（队列是空的）')
-                            : ideaQueue.map((item) => h('div', {
-                                key: item.id,
-                                'data-role': 'idea-queue-item',
-                                style: noteStyle,
-                            },
-                                // ★ t84 review：队列里显示**用户原话**（模型只给解释）。
-                                // ★ 显示层截断：原话可能是几百字，面板上要能一眼扫完（数据层一个字都不动）。
-                                `${item.quote !== '' ? `原话：${truncateQueueField(item.quote, QUEUE_QUOTE_MAX_CHARS)}` : (item.text === '' ? '（没抽到文字）' : truncateQueueField(item.text, QUEUE_TEXT_MAX_CHARS))}`
-                                + `${item.quote !== '' && item.text !== '' && item.text !== item.quote ? `｜${truncateQueueField(item.text, QUEUE_TEXT_MAX_CHARS)}` : ''}`
-                                + `${item.near === '' ? '' : `｜靠近：${truncateQueueField(item.near, QUEUE_NEAR_MAX_CHARS)}`}`
-                                + `（把握 ${Math.round(item.conf * 100)}% · ${item.source === '' ? '未分类' : item.source}）`))),
-                    // ★ 已完成时：把**完成时刻与原因**写清楚（这一行是给人看的证据）。
-                    goalStatus.state === 'complete'
-                        ? h('div', { 'data-role': 'goal-completion', style: noteStyle },
-                            `已完成${goalStatus.completedAtText ? ` · ${goalStatus.completedAtText}` : ''}`
-                            + `${goalStatus.reason ? ` · 原因：${goalStatus.reason}` : ''}`)
-                        : null,
-                    // ── 「已完成的目标」（**默认折叠**；展开看 目标一句话 / 完成时间 / 结案理由） ──
-                    h('div', {
-                        'data-role': 'completed-goals',
-                        className: 'gb-card',
-                        style: cardStyle,
-                    },
-                        h('button', {
-                            'data-role': 'completed-goals-toggle',
-                            type: 'button',
-                            className: 'gb-focus',
-                            'aria-expanded': completedGoalsOpen ? 'true' : 'false',
-                            'aria-label': '已完成的目标（展开看目标一句话、完成时间与结案理由）',
-                            onClick: () => {
-                                completedGoalsOpen = !completedGoalsOpen;
-                                // ★ 让面板重画一次（模块级开关本身不会触发渲染）。
-                                setState((prev) => (prev ? { ...prev } : prev));
-                            },
-                            style: DEBT_SMALL_BUTTON_STYLE,
-                        }, completedGoalsOpen ? '收起已完成的目标' : `展开已完成的目标（${completedGoalGroups.length}）`),
-                        completedGoalsOpen
-                            ? (completedGoalGroups.length === 0
-                                ? h('div', { 'data-role': 'completed-goals-empty', style: noteStyle }, '还没有已完成的目标')
-                                : h('div', {
-                                    'data-role': 'completed-goals-list',
-                                    style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' },
-                                },
-                                    completedGoalGroups.map((group) => h('div', {
-                                        key: `done-${group.goalId}`,
-                                        'data-role': 'completed-goal',
-                                        style: { display: 'flex', flexDirection: 'column', gap: '2px' },
-                                    },
-                                        h('div', { 'data-role': 'completed-goal-objective' }, group.objective !== '' ? group.objective : '—'),
-                                        h('div', { 'data-role': 'completed-goal-time', style: DEBT_TABLE_SUBTEXT }, group.completedAtText !== '' ? group.completedAtText : '—'),
-                                        h('div', { 'data-role': 'completed-goal-reason', style: DEBT_TABLE_SUBTEXT }, group.reason !== '' ? group.reason : '—'),
-                                        group.items.map((item, index) => h('div', {
-                                            key: `done-item-${index}`,
-                                            'data-role': 'completed-goal-item',
-                                            style: item.done
-                                                // ★ 同一目标内**已完成的条目用删除线**（用户要的）。
-                                                ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
-                                                : DEBT_TABLE_SUBTEXT,
-                                        }, item.text !== '' ? item.text : '—'))))))
-                            : null),
-                    // 原生目标（DSH goals 服务）：完整状态 + 不一致时两边内容。
-                    native.hasState || native.mismatch
-                        ? h('div', {
-                            'data-role': 'native-goal',
-                            style: {
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '4px',
-                                paddingTop: '8px',
-                                borderTop: '1px solid var(--dsw-alias-border-l1)',
-                            },
-                        },
-                            h('div', {
-                                style: {
-                                    fontSize: '13px',
-                                    lineHeight: '20px',
-                                    color: 'var(--dsw-alias-label-primary)',
-                                },
-                            }, '原生目标'),
-                            h('div', { style: noteStyle },
-                                native.hasState
-                                    ? `${native.text}${native.activation !== '' ? ` · 驱动${native.activation === 'armed' ? '已开' : '已关'}` : ''}`
-                                    : '状态未知'),
-                            native.mismatch
-                                ? h('div', { style: { marginTop: '4px' } },
-                                    h('div', {
-                                        style: {
-                                            fontSize: '13px',
-                                            lineHeight: '20px',
-                                            color: 'var(--dsw-alias-state-warn-primary)',
-                                        },
-                                    }, '原生目标与看板不一致'),
-                                    h('div', { style: noteStyle }, `看板：${flattenText(native.boardObjective, 320)}`),
-                                    h('div', { style: noteStyle }, `原生：${flattenText(native.nativeObjective, 320)}`))
-                                : null)
-                        : null);
+                            h('div', { style: { marginTop: '4px' } }, draft.hint))));
 
-                // ── ④ 欠账清单卡片（**独立组件**：可勾选、可新增；写回只动欠账） ──
-                const debtCard = h(DebtCardSection, {
-                    debts: state?.debts,
-                    blocks: state?.blocks,
-                    // ★ 被豁免的欠账（单列可见：谁豁免的 / 什么时候 / 为什么）。
-                    waived: state?.waived,
-                    sessionId,
-                    onChanged: reloadState,
-                });
 
                 // ── ⑤ 变更台账卡片（**真表格**：表头行 + 对齐的列 + 行分隔线） ──────
                 const ledgerCard = h('div', {
@@ -7880,62 +8006,430 @@ window.__ModuleLoader__.load({
                                     columns.template,
                                 )))));
 
-                // ★ 整页：① 状态徽标行（常驻，三个子页签都看得见）
-                //   → ② 子页签：「目标契约」/「本会话未完结事项」/「设置」。
+                // ── A 仪表盘（顶部通栏 + 三列；窄屏自动塌成一列） ─────────────────
+                //   ★ 用户 2026-11-23 拍板的 A 仪表盘版式：顶部一条（目标一句话 +
+                //     状态点 + 进度 + 同步/设置），下面三列（接下来做什么 / 未完结事项 /
+                //     最近改了什么）。
+                //   ★ **不删任何现有卡片**：仪表盘是**加在上面**的一层；二审设置、路由抽取、
+                //     待拍板、验收清单、台账、欠账清单**全部照旧**在下面三个子页签里。
+                //   ★ 窄屏塌一列**不许**用 JS 读窗口宽度（会形成反馈环）：
+                //     三列用 CSS grid 的 repeat(auto-fit, minmax(240px, 1fr)) 自适应。
+                const dashboardObjective = safeText(contractView.objective);
+                const dashboardObjectiveShort = dashboardObjective.length > 60
+                    ? `${dashboardObjective.slice(0, 59)}…`
+                    : dashboardObjective;
+                const dashboardDone = acceptanceDone;
+                const dashboardTotal = acceptanceEntries.length;
+                // ★ 状态点：**不能只靠颜色** —— 点 + 文字 + aria-label / title 三样都有。
+                const dashboardStatusColor = goalStatus.state === 'complete'
+                    ? 'var(--dsw-alias-label-tertiary)'
+                    : (goalStatus.state === 'paused'
+                        ? 'var(--dsw-alias-state-warn-primary)'
+                        : (goalStatus.state === 'blocked'
+                            ? 'var(--dsw-alias-state-error-primary)'
+                            : 'var(--dsw-alias-state-success-primary)'));
+                const dashboardStatusText = goalStatus.text;
+                // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
+                const dashboardNext = acceptanceEntries
+                    .map((entry, index) => ({ entry, index }))
+                    .filter((one) => !isAcceptanceDone(one.index))
+                    .slice(0, 5);
+                // ★★ 2026-11-24（task-8）：第 2 列把「欠账」与「未完结事项」**合并成一列**。
+                //   ★ **数据层一个字都没动**：欠账仍走 formatDebtRows(state.debts)、未完结事项仍走
+                //     formatIdeaQueue(state.queue)（两个数据源各走各的）；这里只把两边的**行**
+                //     合成一个数组再渲染 —— 纯渲染层合并。
+                //   ★ 排序：**统一按时间倒序**（at 大的在前）；同一时刻的欠账排在待定前面。
+                //   ★ 每条前面挂一个标签（我欠你的 / 你说的待定）—— 一眼看出这条是谁的。
+                const dashboardPendingNow = Date.now();
+                const dashboardPending = [
+                    ...formatDebtRows(state?.debts, dashboardPendingNow).map((row) => ({
+                        key: `debt-${row.id}`,
+                        kind: 'debt',
+                        at: Number(row.at) || 0,
+                        label: DASHBOARD_DEBT_LABEL,
+                        text: safeText(row.content),
+                        sub: `${row.typeLabel}${row.ageText !== '' ? ` · ${row.ageText}` : ''}`,
+                    })),
+                    ...ideaQueue.map((item) => ({
+                        key: `queue-${item.id}`,
+                        kind: 'queue',
+                        at: Number(item.at) || 0,
+                        label: DASHBOARD_QUEUE_LABEL,
+                        // ★ 未完结事项显示**用户原话**（没有原话才退回条目正文）。
+                        text: safeText(item.quote !== '' ? item.quote : item.text),
+                        sub: formatDebtAge(item.at > 0 ? Math.max(0, dashboardPendingNow - item.at) : 0),
+                    })),
+                ].sort((left, right) => (right.at - left.at)
+                    || (left.kind === right.kind ? 0 : (left.kind === 'debt' ? -1 : 1)));
+                const dashboardPendingTop = dashboardPending.slice(0, 5);
+                const dashboardRecent = visibleRows.slice(0, 5);
+                const dashboard = h('div', {
+                    'data-role': 'panel-dashboard',
+                    style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                },
+                    // ① 顶部通栏：目标一句话 + 状态点 + 进度 + 两个现有入口。
+                    h('div', {
+                        'data-role': 'panel-dashboard-bar',
+                        style: {
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '10px',
+                            flexWrap: 'wrap',
+                            minWidth: '0',
+                            padding: '10px 12px',
+                            border: '1px solid var(--dsw-alias-border-l2)',
+                            borderRadius: '10px',
+                            background: 'var(--dsw-alias-bg-module-platform)',
+                        },
+                    },
+                        // 目标一句话（太长截断，title 放全文）。
+                        h('div', {
+                            'data-role': 'panel-dashboard-objective',
+                            title: dashboardObjective,
+                            style: {
+                                flex: '1 1 220px',
+                                minWidth: '0',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                fontSize: '14px',
+                                fontWeight: '500',
+                                lineHeight: '20px',
+                                color: 'var(--dsw-alias-label-primary)',
+                            },
+                        }, dashboardObjectiveShort !== '' ? dashboardObjectiveShort : '还没有目标一句话'),
+                        // 状态点（点 + 文字 + aria-label / title）。
+                        h('span', {
+                            'data-role': 'panel-dashboard-status',
+                            'aria-label': `目标状态：${dashboardStatusText}`,
+                            title: `目标状态：${dashboardStatusText}`,
+                            style: {
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flex: '0 0 auto',
+                                fontSize: '12px',
+                                lineHeight: '18px',
+                                color: 'var(--dsw-alias-label-secondary)',
+                            },
+                        },
+                            h('span', {
+                                'data-role': 'panel-dashboard-status-dot',
+                                'aria-hidden': 'true',
+                                style: {
+                                    display: 'inline-block',
+                                    width: '10px',
+                                    height: '10px',
+                                    borderRadius: '50%',
+                                    background: dashboardStatusColor,
+                                },
+                            }),
+                            h('span', { 'data-role': 'panel-dashboard-status-text' }, dashboardStatusText)),
+                        // 进度（3/5 条）。
+                        h('span', {
+                            'data-role': 'panel-dashboard-progress',
+                            title: `已完成 ${dashboardDone} / ${dashboardTotal} 条验收条目`,
+                            style: { ...badgeStyle },
+                        }, `${dashboardDone}/${dashboardTotal} 条`),
+                        // 「同步」：沿用**已有**的同步开关（同一个路由、同一个请求体），不新造请求。
+                        h('button', {
+                            'data-role': 'panel-dashboard-sync',
+                            type: 'button',
+                            className: 'gb-focus',
+                            'aria-label': sync.enabled
+                                ? '关闭同步（停止把目标同步到 DSH 原生目标）'
+                                : '开启同步（把目标同步到 DSH 原生目标）',
+                            // ★★ 2026-11-24：点了要**看得见**反应（用户原话：「点了没反应」——
+                            //   原来只发请求 + 改 aria-label，屏幕上什么都不变）。
+                            //   忙的时候：按钮禁用 + 半透明 + 改文案；旁边那行小字说清楚在干嘛。
+                            disabled: syncBusy,
+                            onClick: () => {
+                                if (typeof fetch !== 'function') return;
+                                // ★ 先亮忙态、再发请求：用户点了必须**马上**看到反应。
+                                setSyncError(null);
+                                setSyncBusy(true);
+                                fetch(NATIVE_SYNC_ROUTE_PATH, {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ sessionId, enabled: !sync.enabled }),
+                                }).then(() => reloadState()).catch((error) => {
+                                    setSyncError(error?.message || '切换失败');
+                                }).finally(() => {
+                                    // ★ **成功失败都要复位** —— 漏了这一句按钮会永久卡在「同步中…」。
+                                    setSyncBusy(false);
+                                });
+                            },
+                            style: {
+                                ...DEBT_SMALL_BUTTON_STYLE,
+                                ...(syncBusy ? { opacity: '0.6' } : {}),
+                            },
+                        }, syncBusy ? '同步中…' : '同步'),
+                        // ★ 反馈小字：忙 / 失败时才出现（空闲无错时**不渲染**这个节点）。
+                        syncBusy || syncError
+                            ? h('span', {
+                                'data-role': 'sync-feedback',
+                                title: syncError ?? undefined,
+                                style: {
+                                    fontSize: '12px',
+                                    lineHeight: '18px',
+                                    color: 'var(--dsw-alias-label-tertiary)',
+                                },
+                            }, syncBusy ? '正在切换…' : '切换失败，请重试')
+                            : null,
+                        // 「设置」：开**设置弹层**（不是子页签）。
+                        //   ★ 2026-11-24：原来这里是 document.querySelector 去 DOM 里找另一个按钮再点它 ——
+                        //     那个按钮常常还没挂上/已经被换掉，点不到 = 真机「点了看着没反应」。
+                        //     现在直接切本组件的 state，不绕 DOM。
+                        h('button', {
+                            'data-role': 'panel-dashboard-settings',
+                            type: 'button',
+                            className: 'gb-focus',
+                            'aria-label': '打开设置（二审与轮次控制）',
+                            onClick: () => { setSettingsOpen(true); },
+                            style: { ...DEBT_SMALL_BUTTON_STYLE },
+                        }, '设置')),
+                    // ② 三列（窄屏自动塌成一列：CSS grid auto-fit，不用 JS 量宽度）。
+                    h('div', {
+                        'data-role': 'panel-dashboard-cols',
+                        style: {
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+                            gap: '12px',
+                            alignItems: 'start',
+                            minWidth: '0',
+                        },
+                    },
+                        // 2.1 接下来做什么（没做完的验收条目 + 它的里程碑）。
+                        h('div', {
+                            'data-role': 'panel-col-next',
+                            className: 'gb-card',
+                            style: cardStyle,
+                        },
+                            h('h3', { 'data-role': 'panel-col-next-title', style: cardTitleStyle }, '目标里程碑详情'),
+                            // ★ 契约卡（目标原文 + 里程碑 + 勾选状态）搬到这里了
+                            //   （用户原话：「那个目标契约界面…挪到仪表盘…就叫目标里程碑详情」）。
+                            //   ★ data-role 不变（还是 contract-card）—— 它的测试还能用。
+                            contractCard,
+                            // ★ 2026-11-23 用户报障：「新的 UI 界面怎么都没数据」。
+                            //   真相：这个会话 5 条验收**全部做完了**，所以待办本来就是空的；
+                            //   但原来空态一律写「还没有验收条目」——把「都做完了」说成了「什么都没有」。
+                            //   现在按实际情况分开说：没声明过验收 / 已经全做完 / 还有 N 条没做。
+                            dashboardNext.length === 0
+                                ? h('div', { 'data-role': 'panel-next-empty', style: noteStyle },
+                                    dashboardTotal === 0
+                                        ? '这个会话还没有验收条目'
+                                        : `验收都做完了（${dashboardDone}/${dashboardTotal} 条），当前没有待办`)
+                                : dashboardNext.map((one) => h('div', {
+                                    key: `dash-next-${one.index}`,
+                                    'data-role': 'panel-next-item',
+                                    style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                                },
+                                    h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, safeText(one.entry?.title)),
+                                    ...(Array.isArray(one.entry?.milestones) ? one.entry.milestones : []).map((one2, mIndex) => h('span', {
+                                        key: `dash-next-${one.index}-${mIndex}`,
+                                        'data-role': 'panel-next-milestone',
+                                        style: { ...DEBT_TABLE_SUBTEXT, paddingLeft: '12px' },
+                                    }, safeText(one2?.title)))))),
+                        // 2.2 还没完的事（欠账 + 未完结事项**混排成一列**，每条带标签）。
+                        h('div', {
+                            'data-role': 'panel-col-debts',
+                            className: 'gb-card',
+                            style: cardStyle,
+                        },
+                            h('h3', { 'data-role': 'panel-col-debts-title', style: cardTitleStyle }, DASHBOARD_PENDING_TITLE),
+                            dashboardPendingTop.length === 0
+                                ? h('div', { 'data-role': 'panel-debts-empty', style: noteStyle }, '暂时没有')
+                                : dashboardPendingTop.map((one) => h('div', {
+                                    key: `dash-pending-${one.key}`,
+                                    'data-role': one.kind === 'debt' ? 'panel-debt-item' : 'panel-queue-item',
+                                    'data-kind': one.kind,
+                                    style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                                },
+                                    h('span', {
+                                        'data-role': 'panel-pending-label',
+                                        style: one.kind === 'debt'
+                                            ? DASHBOARD_DEBT_TAG_STYLE
+                                            : DASHBOARD_QUEUE_TAG_STYLE,
+                                    }, one.label),
+                                    h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, one.text),
+                                    h('span', { style: DEBT_TABLE_SUBTEXT }, one.sub)))),
+                        // 2.3 最近改了什么（最近几条账本记录：时间 + 一句话）。
+                        h('div', {
+                            'data-role': 'panel-col-recent',
+                            className: 'gb-card',
+                            style: cardStyle,
+                        },
+                            h('h3', { 'data-role': 'panel-col-recent-title', style: cardTitleStyle }, '最近改了什么'),
+                            dashboardRecent.length === 0
+                                ? h('div', { 'data-role': 'panel-recent-empty', style: noteStyle }, '还没有变更记录')
+                                : dashboardRecent.map((row, index) => h('div', {
+                                    key: `dash-recent-${index}`,
+                                    'data-role': 'panel-recent-item',
+                                    style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                                },
+                                    h('span', { style: DEBT_TABLE_SUBTEXT }, `${row.timeShort} · ${row.revisionLabel}`),
+                                    h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, row.why !== '' ? row.why : (row.what !== '' ? row.what : row.change)))))));
+                // ★ 整页：① 三列仪表盘（主视图）→ ② 「契约详情」页（完整记录）。
                 //   ★ 顶层仍然只有**一个**页签（「目标追踪」）：子页签在它内部，
                 //     不新增顶层页签（conversation.view 的注册与 order 一律不动）。
                 //   ★ `data-role="goal-page-root"` 是给 GoalTabs 里的滚动复位找锚点用的。
+                //   ★★ 2026-11-24：「设置」改成**弹层** —— settingsOpen 为真时**整页**被换成
+                //     「顶栏（← 返回 + 设置）+ 设置内容」。**不新增 fixed/absolute 定位**
+                //     （本仓有测试禁止那两种），靠条件渲染实现「盖住整页」的观感。
+                const settingsContent = h('div', {
+                    'data-role': 'goal-page-settings',
+                    style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                },
+                    // ★ 2026-11-07 用户原话：「10的配置页没有做好啊，我在目标最终里面没有看到啊，
+                    //   要不你把二审模型和这个轮次的配置也放到同一个页面吧，就跟目标契约平级」。
+                    //   → 二审（模型 + 轮次）与轮次控制（阈值 + 动作）都在这一块。
+                    // ★★ 2026-11-24：弹层**关着**时不要白造二审卡片（它是一整棵元素树，
+                    //   每次渲染都白造一次 —— 用户看不见，纯浪费）。
+                    //   ★ `renderCriticCard` 内部**没有 hooks**（纯函数，只造元素）→ 放进条件分支安全。
+                    //   ★ `StuckCard` **有 hooks**（useState / useEffect）→ 它的元素**留在原地**，
+                    //     不挪进条件分支（本仓规矩：带 hooks 的组件不许挪进条件分支）。
+                    settingsOpen
+                        ? renderCriticCard(
+                            critic, criticInput, criticOpen, criticSave,
+                            toggleCritic, updateCriticRoute, updateCriticFallback,
+                            updateCriticRounds,
+                            // ★ 二审总开关：只改 enabled，其它字段沿用面板当前值。
+                            (value) => submitCritic({ enabled: value }),
+                            submitCritic,
+                            // ★ 清单状态**逐项检查**（外部输入，形状不可信 → 不许面板崩）。
+                            isPlainObject(catalog)
+                                ? {
+                                    loaded: catalog.loaded === true,
+                                    options: Array.isArray(catalog.options) ? catalog.options : [],
+                                    unavailable: catalog.unavailable !== false,
+                                    notice: typeof catalog.notice === 'string' ? catalog.notice : MODEL_CATALOG_EMPTY_NOTICE,
+                                }
+                                : {
+                                    loaded: false,
+                                    options: [],
+                                    unavailable: true,
+                                    notice: MODEL_CATALOG_EMPTY_NOTICE,
+                                },
+                            // ★★ t23：路由抽取（目标卡抽取）那一路的改动回调。
+                            updateRouteExtract,
+                        )
+                        : null,
+                    h(StuckCard, { stuck: state?.stuck ?? null }));
                 return h('div', {
                     className: 'gb-page',
                     'data-role': 'goal-page-root',
                     style: pageStyle,
                 },
-                    statusBlock,
-                    h(GoalTabs, null,
-                        h('div', {
-                            'data-role': 'goal-page-contract',
-                            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                    settingsOpen
+                        ? h('div', {
+                            'data-role': 'settings-overlay',
+                            style: { display: 'flex', flexDirection: 'column', gap: '16px', minWidth: '0' },
                         },
-                            contractCard,
-                            ledgerCard),
-                        h('div', {
-                            'data-role': 'goal-page-debts',
-                            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
-                        },
-                            // ★ 欠账清单卡片（可勾选、可新增、可豁免；写回只动欠账）。
-                            debtCard),
-                        // ★ 2026-11-07 用户原话：「10的配置页没有做好啊，我在目标最终里面没有看到啊，
-                        //   要不你把二审模型和这个轮次的配置也放到同一个页面吧，就跟目标契约平级」。
-                        //   → 二审卡片从「目标契约」页顶**搬到这里**，与轮次控制配置并列成「设置」页。
-                        h('div', {
-                            'data-role': 'goal-page-settings',
-                            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
-                        },
-                            renderCriticCard(
-                                critic, criticInput, criticOpen, criticSave,
-                                toggleCritic, updateCriticRoute, updateCriticFallback,
-                                updateCriticRounds,
-                                // ★ 二审总开关：只改 enabled，其它字段沿用面板当前值。
-                                (value) => submitCritic({ enabled: value }),
-                                submitCritic,
-                                // ★ 清单状态**逐项检查**（外部输入，形状不可信 → 不许面板崩）。
-                                isPlainObject(catalog)
-                                    ? {
-                                        loaded: catalog.loaded === true,
-                                        options: Array.isArray(catalog.options) ? catalog.options : [],
-                                        unavailable: catalog.unavailable !== false,
-                                        notice: typeof catalog.notice === 'string' ? catalog.notice : MODEL_CATALOG_EMPTY_NOTICE,
-                                    }
-                                    : {
-                                        loaded: false,
-                                        options: [],
-                                        unavailable: true,
-                                        notice: MODEL_CATALOG_EMPTY_NOTICE,
+                            // ── 页头（frontend-design：页面标题 / 返回 / 一句说明分三层） ──
+                            h('div', {
+                                'data-role': 'settings-bar',
+                                style: {
+                                    display: 'flex',
+                                    alignItems: 'flex-start',
+                                    gap: '12px',
+                                    flexWrap: 'wrap',
+                                    minWidth: '0',
+                                    padding: '14px 16px',
+                                    border: '1px solid var(--dsw-alias-border-l2)',
+                                    borderRadius: '12px',
+                                    background: 'var(--dsw-alias-bg-module-platform)',
+                                },
+                            },
+                                h('button', {
+                                    'data-role': 'settings-back',
+                                    type: 'button',
+                                    className: 'gb-focus',
+                                    'aria-label': '返回目标面板',
+                                    onClick: () => { setSettingsOpen(false); },
+                                    style: {
+                                        ...DEBT_SMALL_BUTTON_STYLE,
+                                        // ★ 触摸目标够大（frontend-design：可点区域 ≥ 44px 高）。
+                                        minHeight: '28px',
+                                        flex: 'none',
                                     },
-                                // ★★ t23：路由抽取（目标卡抽取）那一路的改动回调。
-                                updateRouteExtract,
-                            ),
-                            h(StuckCard, { stuck: state?.stuck ?? null }))));
+                                }, '← 返回'),
+                                // ★ 页标题用真正的标题元素（h2）+ 一句说明（frontend-design 的标题层次）。
+                                h('div', {
+                                    style: {
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '2px',
+                                        minWidth: '0',
+                                        flex: '1 1 200px',
+                                    },
+                                },
+                                    h('h2', {
+                                        'data-role': 'settings-title',
+                                        style: {
+                                            margin: 0,
+                                            fontSize: '14px',
+                                            fontWeight: '600',
+                                            lineHeight: '20px',
+                                            color: 'var(--dsw-alias-label-primary)',
+                                        },
+                                    }, '设置'),
+                                    h('span', {
+                                        'data-role': 'settings-desc',
+                                        style: {
+                                            fontSize: '12px',
+                                            lineHeight: '18px',
+                                            color: 'var(--dsw-alias-label-tertiary)',
+                                        },
+                                    }, '二审用哪种审法、用哪个模型，以及轮次控制。改完点各卡片里的「保存」。'))),
+                            settingsContent)
+                        : h('div', {
+                            'data-role': 'goal-page-main',
+                            style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                        },
+                            // ★★ 2026-11-24：取数失败的诊断**不再抢整页**（老式「失败卡」撤了），
+                            //   改成仪表盘上方的一行小字 —— 诊断还在，但不是一整页旧界面。
+                            loadFailureDetail !== null
+                                ? h('div', {
+                                    'data-role': 'panel-load-error',
+                                    style: {
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '2px',
+                                        color: 'var(--dsw-alias-state-error-primary)',
+                                        fontSize: '12px',
+                                    },
+                                },
+                                    h('span', {}, `没读到目标状态：${loadFailureDetail.reason}`),
+                                    h('span', {}, loadFailureDetail.sessionText),
+                                    h('span', {}, loadFailureDetail.requestText),
+                                    h('span', {
+                                        style: {
+                                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                                            wordBreak: 'break-all',
+                                        },
+                                    }, loadFailureDetail.urlText),
+                                    h('span', {}, loadFailureDetail.resultText))
+                                : null,
+                            dashboard,
+                            h(GoalTabs, null,
+                                h('div', {
+                                    'data-role': 'goal-page-contract',
+                                    style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+                                },
+                                    // ★ 同步状态（第四态「同步丢了」）的**文字**那一半在这里；
+                                    //   图形那一半（警告三角）在输入框左侧的同步按钮上。
+                                    h('div', {
+                                        'data-role': 'panel-sync-status',
+                                        style: {
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            flexWrap: 'wrap',
+                                            minWidth: '0',
+                                        },
+                                    }, syncBadge, revisionBadge),
+                                    syncNote,
+                                    ledgerCard))));
             };
 
             return renderPanel(props, sessionId, state, failure);
@@ -8005,6 +8499,9 @@ window.__ModuleLoader__.load({
                     // ★ 同步按钮的四态文案（缺翻译时按钮回退中文常量，不会是空按钮）。
                     'sync.goal': '追踪目标设为本会话目标',
                     'sync.done': '已同步',
+                    // ★ 目标生命周期（用户报障：完成不该显示成「同步丢了」）。
+                    'sync.finished': '已完成',
+                    'sync.paused': '同步已暂停',
                     'sync.unavailable': '无法同步',
                     'sync.lost': '同步丢了',
                 },

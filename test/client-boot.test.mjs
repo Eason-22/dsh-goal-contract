@@ -177,9 +177,9 @@ test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标�
   // ★ 「同步目标」按钮现在注册在 conversation.input.dock、order=9（原生目标横幅 goal(10) 的正上方）。
   assert.ok(injections.includes('conversation.input.dock'), '必须注入 conversation.input.dock 插槽（输入框上方那一行）');
   assert.ok(!injections.includes('conversation.input.left'), '不许再注册 conversation.input.left（已移到 dock）');
-  // ★ 两条注册：页签 + 同步按钮。
+  // ★ 三条注册：页签 + 同步按钮 + 进度条（task-15 新增 composer.dock 那条）。
   //   （左侧栏那条「欠账清单」入口**已删**：欠账清单收进「目标追踪」页签的子页签。）
-  assert.equal(registrations.length, 2, '页签 + 同步按钮，两条注册');
+  assert.equal(registrations.length, 3, '页签 + 同步按钮 + 进度条，三条注册');
   // ★ 左侧栏**不再**有「欠账清单」：图标条目与 keyed 正文都没了。
   assert.ok(!injections.includes('sidebar.panellist'), '不许再注入 sidebar.panellist（左栏图标已删）');
   assert.ok(!injections.includes('main'), '不许再注入 main（左栏正文已删）');
@@ -225,7 +225,7 @@ test('★ 启动：宿主没装 locale 服务时 apply 也不抛（降级不许�
   const ctx = cordisLikeCtx(services, mod.inject);
 
   assert.doesNotThrow(() => mod.apply(ctx), '没有 locale 服务时 apply 也不许抛');
-  assert.equal(registrations.length, 2, '页签 + 同步按钮，两处注册（左侧栏欠账入口已删）');
+  assert.equal(registrations.length, 3, '页签 + 同步按钮 + 进度条，三处注册（左侧栏欠账入口已删）');
   assert.ok(registrations[0].opts.label().length > 0, '降级文案不许是空串');
 });
 

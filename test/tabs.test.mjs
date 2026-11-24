@@ -50,45 +50,38 @@ const findAll = (tree, role, out = []) => {
 };
 const findOne = (tree, role) => findAll(tree, role)[0] ?? null;
 
-test('★ 页签里有三个子页签：「目标契约」/「本会话未完结事项」/「设置」，默认契约、点一下能切过去', () => {
-  // ★ 用户拍板改名：「欠账清单」容易跟 API 账单混 → 「本会话未完结事项」。
-  // ★ 2026-11-07 加第三个「设置」：用户原话「10的配置页没有做好啊…要不你把二审模型
-  //   和这个轮次的配置也放到同一个页面吧，就跟目标契约平级」。
+test('★ 页签里只剩「契约详情」一个子页签：「设置」改成弹层了', () => {
+  // ★ 2026-11-24 用户报障：「设置」点了看着没反应 +「目标页新旧两套 UI 并存」。
+  //   「设置」**不再是子页签** —— 它现在是**弹层**（GoalPanel 的 settingsOpen：
+  //   点「设置」整页换成设置内容，点「← 返回」回到仪表盘）。
   assert.deepEqual(
     GOAL_SUB_TABS.map((tab) => tab.label),
-    ['目标契约', '本会话未完结事项', '设置'],
+    ['契约详情'],
   );
   const { React, reset } = makeReact();
   const Tabs = createGoalTabs(React);
   const contractPage = { type: 'div', props: { 'data-role': 'contract-page' }, children: [] };
-  const debtsPage = { type: 'div', props: { 'data-role': 'debts-page' }, children: [] };
   const settingsPage = { type: 'div', props: { 'data-role': 'settings-page' }, children: [] };
-  const render = () => { reset(); return Tabs({ children: [contractPage, debtsPage, settingsPage] }); };
+  const render = () => { reset(); return Tabs({ children: [contractPage, settingsPage] }); };
 
   const tree = render();
   const tabs = findAll(tree, 'goal-tab');
-  assert.equal(tabs.length, 3, '三个子页签');
-  assert.deepEqual(tabs.map((tab) => tab.props['data-tab']), ['contract', 'debts', 'settings']);
-  assert.equal(tabs[0].props['aria-selected'], 'true', '默认选中「目标契约」');
-  assert.equal(tabs[1].props['aria-selected'], 'false');
-  // ★ 默认显示的是契约那一页（欠账那一页还没切过去）。
+  assert.equal(tabs.length, 1, '只留「契约详情」一个子页签（「设置」改成弹层了）');
+  assert.deepEqual(tabs.map((tab) => tab.props['data-tab']), ['contract']);
+  assert.equal(tabs[0].props['aria-selected'], 'true', '默认选中「契约详情」');
+  // ★ 默认显示的是契约那一页。
   assert.equal(findOne(tree, 'goal-tabpage').props['data-tab'], 'contract');
   assert.ok(findOne(tree, 'contract-page'), '契约页在');
-  assert.equal(findOne(tree, 'debts-page'), null, '欠账页此刻不显示');
-
-  // ★ 点「本会话未完结事项」→ 切过去（换的是真按钮，不是假数据）。
-  const debtsTab = findAll(render(), 'goal-tab')[1];
-  assert.equal(debtsTab.type, 'button', '是**真按钮**（键盘可达）');
-  debtsTab.props.onClick();
-  const after = render();
-  assert.equal(findOne(after, 'goal-tabpage').props['data-tab'], 'debts', '切到未完结事项');
-  assert.ok(findOne(after, 'debts-page'), '未完结事项页在');
-  assert.equal(findOne(after, 'contract-page'), null, '契约页此刻不显示');
+  assert.equal(findOne(tree, 'settings-page'), null, '设置页不再由子页签承载');
+  // ★ 「设置」不许再是子页签（否则又是两套平级界面 = 用户说的「两套 UI」）。
+  assert.equal(
+    findAll(tree, 'goal-tab').some((tab) => tab.props['data-tab'] === 'settings'),
+    false,
+    '「设置」不许还是子页签',
+  );
   // ★ 子页签要**一眼能看到**（用户原话：太小、太淡）：字号 14px + 选中态主色下划线。
   assert.equal(tabs[0].props.style.fontSize, '14px', '子页签字号加大到 14px');
   assert.match(String(tabs[0].props.style.borderBottom), /business-primary/, '选中态有主色下划线');
-  assert.notEqual(String(tabs[1].props.style.borderBottom), String(tabs[0].props.style.borderBottom), '未选中态没有那条下划线（但字仍然可读）');
-  assert.equal(tabs[1].props.style.color, 'var(--dsw-alias-label-secondary)', '未选中态保持可读对比度');
 });
 
 test('★ 顶层只有一个页签、左侧栏没有欠账入口（欠账清单进子页签了）', () => {

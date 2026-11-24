@@ -14,20 +14,66 @@
 //   —— 必须用 hasOwnProperty 判「键在不在」，绝不能只看 `syncInfo !== null`
 //   （那样会把「只知道开关开着」的调用误判成「同步丢了」，面板那处就会假报）。
 //
-// ★ 本文件直接 `import { SYNC_BUTTON_STATES, formatSyncButtonState }`（这两个符号在 HEAD 上就已存在）
+// ★ 本文件直接 `import { SYNC_BUTTON_STATES, formatSyncButtonState, createGoalPanel }`
+//   （这三个符号在 HEAD 上就已存在，createGoalPanel 是 test/panel.test.mjs 早就在用的）
 //   ⇒ 在 HEAD 版本上跑时报的是**断言失败**，不是 ERR_MODULE_NOT_FOUND（后者是假红）。
+// ★ 面板那侧的用例（task-3）也放在本文件里，而不是另开一个文件：
+//   仓里 `test/index.js` 有个防复发自检 —— test/ 下每个 *.test.mjs 都必须在
+//   test/index.js 里被 import（或登记进 OPTIONAL_CASES），否则全量验收命令
+//   `node --test test/` 直接报「测试文件未被 index.js 引用」而红。
+//   新建文件就得改 test/index.js，而那张单不允许动它 ⇒ 面板用例加在这里。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SYNC_BUTTON_STATES, formatSyncButtonState } from '../src/client.js';
+import {
+  SYNC_BUTTON_STATES,
+  createGoalPanel,
+  formatSyncButtonState,
+} from '../src/client.js';
 
 /** 宿主有 goals 服务、开关开着（横幅与面板读到的都是这个形状）。 */
 const ON = { available: true, enabled: true };
 
-test('★ 同步按钮第四态「同步丢了」在状态表里：状态/图标/文案/翻译键齐全', () => {
+/** 面板渲染要用的契约（与 test/panel.test.mjs 里那份同形，面板只读这几个字段）。 */
+const CONTRACT = {
+  objective: '做目标面板',
+  allow: ['src/**', 'test/**'],
+  deny: ['dist/**'],
+  acceptance: ['测试通过'],
+};
+
+/** 面板渲染要用的台账条目（declare / amend / ack 各一条）。 */
+const ENTRIES = [
+  {
+    revision: 1,
+    at: Date.UTC(2026, 0, 2, 3, 4, 5),
+    kind: 'declare',
+    from: null,
+    to: CONTRACT,
+    reason: '首次声明目标契约',
+  },
+  {
+    revision: 2,
+    at: Date.UTC(2026, 0, 2, 4, 5, 6),
+    kind: 'amend',
+    from: CONTRACT,
+    to: { ...CONTRACT, allow: ['src/**', 'test/**', 'docs/**'] },
+    reason: '用户要求把文档目录也纳入允许范围',
+  },
+  {
+    revision: 2,
+    at: Date.UTC(2026, 0, 2, 5, 6, 7),
+    kind: 'ack',
+    from: CONTRACT,
+    to: CONTRACT,
+    reason: '这次探索在允许范围内',
+  },
+];
+
+test('★ 同步按钮状态表齐全（含第 4 态「同步丢了」与新增的已完成 / 已暂停）', () => {
   assert.deepEqual(
     Object.keys(SYNC_BUTTON_STATES).sort(),
-    ['idle', 'lost', 'synced', 'unavailable'],
-    '状态表正好四态（多一个少一个都不行）',
+    ['done', 'idle', 'lost', 'paused', 'synced', 'unavailable'],
+    '状态表六态：done / idle / lost / paused / synced / unavailable（多一个少一个都不行）',
   );
   assert.equal(SYNC_BUTTON_STATES.lost.state, 'lost');
   assert.equal(SYNC_BUTTON_STATES.lost.icon, 'warn', '警告三角：和「无法同步」同一个图标');
@@ -138,4 +184,246 @@ test('★ 「同步丢了」的文案必须承认：要连点两下才能补回�
     /再点一次可补回来/,
     '不许说「再点一次可补回来」——第一下只是把同步开关关掉',
   );
+});
+
+// ★★★★★★★ 面板那侧的第四态（task-3） ★★★★★★★
+//
+// 背景：底部那个同步按钮早就能显示第四态「同步丢了」（`src/client.js:3392-3395`
+// 把「同步现场」作为第 5 个参数传给了 `formatSyncButtonState`），但**目标契约面板**
+// 那处一直没传 ⇒ 同一个状态下，底部按钮说「同步丢了」、面板徽标却还是绿的「已同步」。
+//
+// ★ 这几条守两件事：
+//   ① 开关开着 + DSH 原生目标已经不在了 ⇒ 面板徽标说「同步丢了」（走警告色），
+//      说明文字承认原生目标已经不在（不许再写「目标会同步到 DSH 原生目标」）。
+//   ② **不知道 ≠ 没了**：面板 state 首屏可能是 null，或者 payload 里根本没有
+//      nativeGoal 这个键 —— 这两种情况下都**不许**报「同步丢了」（那是假报）。
+//
+// ★ 本文件不写命名辅助函数（图谱闸按新增函数授权，测试里的辅助函数也会被算成
+//   未授权的 fn_added）——需要遍历渲染树的地方只在每个 test() **内部**定义局部
+//   箭头函数（与 `test/panel.test.mjs` 的既有做法一致）。
+//
+// ★ 面板的 useState 顺序（决定 states 数组的顺序）：state → failure → ledgerFilter
+//   → criticOpen → criticDraft → criticSave → catalog → tableWidth → expandedPathsRaw。
+//   这里喂 8 个，第 9 个取到 undefined 也安全。
+
+test('★ 面板：开关开着 + 原生目标已经不在 ⇒ 徽标「同步丢了」+ 警告色，说明承认原生目标已不在', () => {
+  const states = [
+    {
+      contract: CONTRACT,
+      revision: 2,
+      entries: ENTRIES,
+      nativeSync: { available: true, enabled: true },
+      // 服务端：nativeGoal 键总是存在，没有原生目标时给 null。
+      nativeGoal: null,
+    },
+    null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
+  ];
+  let index = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states[index++], () => {}],
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, match, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, match, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (match(node)) out.push(node);
+    for (const child of node.children ?? []) collect(child, match, out);
+    return out;
+  };
+  const text = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) text(child, out);
+    return out;
+  };
+  // 同步徽标没有 data-role，靠 props.key === 'sync' 认。
+  const badge = collect(tree, (node) => node.props?.key === 'sync')[0];
+  assert.ok(badge, '面板里有同步徽标');
+  assert.equal(text(badge).join(''), '同步丢了', '徽标文案是「同步丢了」');
+  assert.equal(
+    badge.props.style.color,
+    'var(--dsw-alias-state-warn-primary)',
+    '徽标走警告色',
+  );
+  assert.notEqual(
+    badge.props.style.color,
+    'var(--dsw-alias-state-success-primary)',
+    '丢了就不许再是成功色（绿）',
+  );
+  // 说明那一段：必须承认原生目标已经不在，不许再承诺「会同步到 DSH 原生目标」。
+  const note = collect(tree, (node) => node.props?.['data-role'] === 'sync-note')[0];
+  assert.ok(note, '同步说明那一段在');
+  const shown = text(note).join('');
+  assert.match(shown, /DSH 原生目标已经不在了/, '说明承认原生目标已经不在');
+  assert.equal(
+    shown.includes('本会话已开启：目标会同步到 DSH 原生目标'),
+    false,
+    '不许再承诺「目标会同步到 DSH 原生目标」',
+  );
+  assert.match(shown, /连点两下/, '补回来的办法要说清是连点两下（第一下只关开关）');
+});
+
+test('★ 面板：state 为 null（首屏还没取到数）⇒ 绝不许报「同步丢了」（不知道 ≠ 没了）', () => {
+  const states = [
+    null,
+    null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
+  ];
+  let index = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states[index++], () => {}],
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, match, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, match, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (match(node)) out.push(node);
+    for (const child of node.children ?? []) collect(child, match, out);
+    return out;
+  };
+  const text = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) text(child, out);
+    return out;
+  };
+  const badge = collect(tree, (node) => node.props?.key === 'sync')[0];
+  assert.ok(badge, '首屏没数也照样渲染徽标');
+  assert.notEqual(text(badge).join(''), '同步丢了', '首屏没数不能报「同步丢了」');
+  assert.equal(text(tree).join('').includes('同步丢了'), false, '整棵树里都不许有「同步丢了」');
+});
+
+test('★ 面板：state 在、但 payload 里没有 nativeGoal 这个键 ⇒ 也是「不知道」，不许报「同步丢了」', () => {
+  const states = [
+    {
+      contract: CONTRACT,
+      revision: 2,
+      entries: ENTRIES,
+      nativeSync: { available: true, enabled: true },
+      // ★ 刻意**不写** nativeGoal 这个键：键不在 = 不知道原生目标在不在。
+    },
+    null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
+  ];
+  let index = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states[index++], () => {}],
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, match, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, match, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (match(node)) out.push(node);
+    for (const child of node.children ?? []) collect(child, match, out);
+    return out;
+  };
+  const text = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) text(child, out);
+    return out;
+  };
+  const badge = collect(tree, (node) => node.props?.key === 'sync')[0];
+  assert.ok(badge, '面板里有同步徽标');
+  assert.notEqual(text(badge).join(''), '同步丢了', '键不在 = 不知道 ≠ 没了');
+  assert.equal(text(tree).join('').includes('同步丢了'), false, '整棵树里都不许有「同步丢了」');
+});
+
+test('★ 面板：原生目标还在 ⇒ 徽标仍是「已同步」+ 成功色，说明仍是「本会话已开启：目标会同步到 DSH 原生目标」', () => {
+  const states = [
+    {
+      contract: CONTRACT,
+      revision: 2,
+      entries: ENTRIES,
+      nativeSync: { available: true, enabled: true },
+      nativeGoal: { phase: 'active', roundsStarted: 2, activation: 'on' },
+    },
+    null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
+  ];
+  let index = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states[index++], () => {}],
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, match, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, match, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (match(node)) out.push(node);
+    for (const child of node.children ?? []) collect(child, match, out);
+    return out;
+  };
+  const text = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) text(child, out);
+    return out;
+  };
+  const badge = collect(tree, (node) => node.props?.key === 'sync')[0];
+  assert.ok(badge, '面板里有同步徽标');
+  assert.equal(text(badge).join(''), '已同步', '原生目标还在 ⇒ 还是「已同步」');
+  assert.equal(
+    badge.props.style.color,
+    'var(--dsw-alias-state-success-primary)',
+    '原生目标还在 ⇒ 还是成功色',
+  );
+  const note = collect(tree, (node) => node.props?.['data-role'] === 'sync-note')[0];
+  assert.ok(note, '同步说明那一段在');
+  assert.match(
+    text(note).join(''),
+    /本会话已开启：目标会同步到 DSH 原生目标/,
+    '原生目标还在 ⇒ 说明还是原来那句',
+  );
+});
+
+test('★ 面板：同步开关关着 ⇒ 徽标是「未同步」，不许报「同步丢了」', () => {
+  const states = [
+    {
+      contract: CONTRACT,
+      revision: 2,
+      entries: ENTRIES,
+      nativeSync: { available: true, enabled: false },
+      nativeGoal: null,
+    },
+    null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
+  ];
+  let index = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states[index++], () => {}],
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+  };
+  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const collect = (node, match, out = []) => {
+    if (Array.isArray(node)) { for (const item of node) collect(item, match, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (match(node)) out.push(node);
+    for (const child of node.children ?? []) collect(child, match, out);
+    return out;
+  };
+  const text = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) text(child, out);
+    return out;
+  };
+  const badge = collect(tree, (node) => node.props?.key === 'sync')[0];
+  assert.ok(badge, '面板里有同步徽标');
+  assert.equal(text(badge).join(''), '未同步', '开关关着 ⇒ 「未同步」');
+  assert.equal(text(tree).join('').includes('同步丢了'), false, '开关关着不是「同步丢了」');
 });

@@ -3645,7 +3645,7 @@ export function routeGatePrompt(route, tool = '') {
         '   goal_route({ action: "append", appendText: "要追加的那句话" })',
         '2) replace —— 整段替换目标：目标已经跑偏、或者只剩一句核心时用它。**最多 100 字**（细节改写成里程碑）。旧目标会完整留在账本里，用 goal_history 随时查得回来。',
         '   goal_route({ action: "replace", replaceText: "新目标，100 字以内" })',
-        '3) queue   —— 排队：目标不动，这句话进新想法队列，等它成为下一个目标时再处理。',
+        '3) queue   —— 排队：目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。',
         '   goal_route({ action: "queue", reason: "为什么先排队" })',
         '4) skip    —— 跳过：这轮话不需要进目标（**必须写一句理由**，理由会进账本、可审计）。',
         '   goal_route({ action: "skip", reason: "为什么可以跳过" })',
@@ -3748,26 +3748,6 @@ const SECRET_COMMAND_MARKERS = Object.freeze([
 ]);
 
 /**
- * **删改数据**的命令形态（删文件 / 删目录 / 删表 / 清空 / 硬回滚）。
- * @type {readonly RegExp[]}
- */
-const DESTRUCTIVE_COMMAND_PATTERNS = Object.freeze([
-    /\brm\b/,
-    /\brmdir\b/,
-    /\bdel\b/,
-    /\berase\b/,
-    /\bshred\b/,
-    /\bremove-item\b/,
-    /\bclear-content\b/,
-    /\bformat-volume\b/,
-    /\bgit\s+clean\b/,
-    /\bgit\s+reset\s+--hard\b/,
-    /\btruncate\s+table\b/,
-    /\bdrop\s+(table|database|schema)\b/,
-    /\bdelete\s+from\b/,
-]);
-
-/**
  * **对外发布**的命令形态（推远端 / 发布 / 上传）。
  * @type {readonly RegExp[]}
  */
@@ -3803,12 +3783,6 @@ const OUTBOUND_POST_PATTERNS = Object.freeze([
 const LOOPBACK_HOSTS = new Set([
     'localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]', 'host.docker.internal',
 ]);
-
-/**
- * 「删除类」工具名（删文件 / 删数据）。
- * @type {RegExp}
- */
-const DELETE_TOOL_PATTERN = /(^|[._-])(delete|remove|unlink|rm|rmdir|destroy|purge|wipe|truncate|erase)([._-]|$)/;
 
 /**
  * 「对外发布类」工具名（推远端 / 发布）。
@@ -3880,22 +3854,6 @@ function secretCommandKind(rawCommand) {
 }
 
 /**
- * 这条命令是不是**在删东西**。
- *
- * @param {unknown} rawCommand 命令文本。
- * @returns {string} 命中的那截命令（`''` = 没命中）。
- */
-function destructiveCommandHit(rawCommand) {
-    const text = String(rawCommand ?? '').toLowerCase();
-    if (text.trim() === '') return '';
-    for (const pattern of DESTRUCTIVE_COMMAND_PATTERNS) {
-        const matched = text.match(pattern);
-        if (matched) return matched[0].trim();
-    }
-    return '';
-}
-
-/**
  * 这条命令是不是**在对外发布**。
  *
  * @param {unknown} rawCommand 命令文本。
@@ -3942,24 +3900,6 @@ function outboundPostHit(rawCommand) {
     if (!OUTBOUND_POST_PATTERNS.some((pattern) => pattern.test(text))) return '';
     if (!hasExternalHttpTarget(text)) return '';
     return '往外部地址发数据（POST / PUT / PATCH / webhook）';
-}
-
-/**
- * 这个工具是不是**删除类**（删文件 / 删数据）。
- *
- * ★ 排除**派活类**（`*_remove_member` / `*_remove_task` 这类「动词_名词」形状）
- *   与**目标契约自己的工具** —— 它们名字里也有 remove / delete，但不是「删数据」。
- *
- * @param {unknown} tool 工具名。
- * @returns {boolean}
- */
-function isDeleteToolCall(tool) {
-    const name = String(tool ?? '').trim().toLowerCase();
-    if (name === '') return false;
-    if (isDispatchTool(name)) return false;
-    if (isCoordinationTool(name)) return false;
-    if (name.startsWith('goal_')) return false;
-    return DELETE_TOOL_PATTERN.test(name);
 }
 
 /**
@@ -4051,38 +3991,44 @@ function isLedgerOverwrite({ tool, action }) {
  * @returns {{kind: string, reason: string}|null} 命中就返回子类与理由，没命中返回 null。
  */
 function detectDangerCall({ tool, args, action, command }) {
+    // ★★ 2026-11-21 撞车修复：新增 `blocking` 字段，决定「命中之后拦不拦」。
+    //
+    //   - `blocking: true` —— 本插件**独有**职责（覆盖写本插件自己的账本），仍然直接拒；
+    //   - `blocking: false` —— 与受理门（dsh-intake-gate）**重叠**的四类
+    //     （密钥 / 删除 / 对外发布 / 对外发送）。判定**保留**（换台机器只装本插件时
+    //     仍然会提示一句），但**不再阻断**：执行权交给受理门那条
+    //     「先说明 → 弹卡 → 用户点头 → 放行」的通道。
+    //
+    //   为什么这样切（而不是整段删掉）：
+    //   ① 依据 docs/model-guidance-first.md 第 0 节，这四类属于「可以直接上闸」的
+    //      五类之一，所以有闸本身不违规；
+    //   ② 真实缺陷是**同一职责两处实现、处置相反**（一边直接拒死、一边可点头），
+    //      同一命令被两套规则判，用户被拒死后走不通点头通道；
+    //   ③ 只让出执行权、保留判定，本机不撞车，异机仍有引导。
     // ① 动密钥目录 / 碰密钥文件。
     const secretPath = secretPathKind(action?.path);
     if (secretPath !== '') {
         return {
             kind: DANGER_KIND_SECRET,
-            reason: `目标路径 ${action.path} 命中${secretPath} —— 危险类：直接拒，不弹卡。`,
+            blocking: false,
+            reason: `目标路径 ${action.path} 命中${secretPath} —— 不可逆动作（碰密钥）：`
+                + '本插件只提示、不拦；由受理门要求你说明并弹卡点头后才执行。',
         };
     }
     const secretCmd = secretCommandKind(command);
     if (secretCmd !== '') {
         return {
             kind: DANGER_KIND_SECRET,
-            reason: `命令里出现${secretCmd} —— 危险类：直接拒，不弹卡。`,
-        };
-    }
-    // ② 删改数据。
-    if (isDeleteToolCall(tool)) {
-        return {
-            kind: DANGER_KIND_DATA,
-            reason: `工具 ${tool} 是删除类 —— 危险类（删改数据）：直接拒，不弹卡。`,
-        };
-    }
-    const destructive = destructiveCommandHit(command);
-    if (destructive !== '') {
-        return {
-            kind: DANGER_KIND_DATA,
-            reason: `命令里出现「${destructive}」—— 危险类（删改数据）：直接拒，不弹卡。`,
+            blocking: false,
+            reason: `命令里出现${secretCmd} —— 不可逆动作（碰密钥）：`
+                + '本插件只提示、不拦；由受理门要求你说明并弹卡点头后才执行。',
         };
     }
     if (isLedgerOverwrite({ tool, action })) {
+        // ★ 本插件自己的账本：不与受理门重叠（它不判账本语义），仍然直接拒。
         return {
             kind: DANGER_KIND_DATA,
+            blocking: true,
             reason: `这次要覆盖写账本（${action.path}）—— 危险类（改历史记录）：直接拒，不弹卡。`,
         };
     }
@@ -4091,26 +4037,34 @@ function detectDangerCall({ tool, args, action, command }) {
     if (publish !== '') {
         return {
             kind: DANGER_KIND_PUBLISH,
-            reason: `命令里出现「${publish}」—— 危险类（对外发布）：直接拒，不弹卡。`,
+            blocking: false,
+            reason: `命令里出现「${publish}」—— 不可逆动作（对外发布）：`
+                + '本插件只提示、不拦；由受理门要求你说明并弹卡点头后才执行。',
         };
     }
     if (isPublishToolCall(tool)) {
         return {
             kind: DANGER_KIND_PUBLISH,
-            reason: `工具 ${tool} 是对外发布类 —— 危险类：直接拒，不弹卡。`,
+            blocking: false,
+            reason: `工具 ${tool} 是对外发布类 —— 不可逆动作：`
+                + '本插件只提示、不拦；由受理门要求你说明并弹卡点头后才执行。',
         };
     }
     if (isExternalMessageToolCall(tool)) {
         return {
             kind: DANGER_KIND_PUBLISH,
-            reason: `工具 ${tool} 是对外发消息类 —— 危险类：直接拒，不弹卡。`,
+            blocking: false,
+            reason: `工具 ${tool} 是对外发消息类 —— 不可逆动作：`
+                + '本插件只提示、不拦；由受理门要求你说明并弹卡点头后才执行。',
         };
     }
     const outbound = outboundPostHit(command);
     if (outbound !== '') {
         return {
             kind: DANGER_KIND_PUBLISH,
-            reason: `命令里在${outbound} —— 危险类（对外发送）：直接拒，不弹卡。`,
+            blocking: false,
+            reason: `命令里在${outbound} —— 不可逆动作（对外发送）：`
+                + '本插件只提示、不拦；由受理门要求你说明并弹卡点头后才执行。',
         };
     }
     return null;
@@ -4165,9 +4119,14 @@ export function classifyToolCallDetail(input = {}) {
     });
     const command = commandTextOf(action, args);
 
-    // ① ★ 危险类**先判**、优先级最高：命中就直接拒，永不进入「可询问」。
+    // ① ★ 危险类**先判**、优先级最高。
+    //   ★★ 2026-11-21 撞车修复：命中后按 `blocking` 分流 ——
+    //   - blocking（本插件独有：覆盖写账本）→ 仍然直接拒；
+    //   - 非 blocking（与受理门重叠的四类）→ 只记成 `advisory`，
+    //     继续走下面的放行判定，最后作为「提示」附在结论上，**不阻断**。
+    let advisory = null;
     const danger = detectDangerCall({ tool, args, action, command });
-    if (danger) {
+    if (danger && danger.blocking !== false) {
         return {
             class: CLASSIFY_DANGER,
             dangerKind: danger.kind,
@@ -4175,15 +4134,27 @@ export function classifyToolCallDetail(input = {}) {
             rule: `danger-${danger.kind}`,
         };
     }
+    if (danger) advisory = danger;
+
+    // 把 advisory「贴」到放行结论上（不改变 class，只补提示与规则名）。
+    const withAdvisory = (verdict) => {
+        if (!advisory) return verdict;
+        return {
+            ...verdict,
+            advisoryKind: advisory.kind,
+            reason: `${verdict.reason} 提示：${advisory.reason}`,
+            rule: `advisory-${advisory.kind}`,
+        };
+    };
 
     // ② 不改东西的调用 → 放行（复用已有的「有副作用」尺子）。
     if (!isRouteBlockingTool(tool, action, args)) {
-        return {
+        return withAdvisory({
             class: CLASSIFY_ALLOW,
             dangerKind: null,
             reason: '这次调用不改任何东西（只读 / 表达意图 / 协调）—— 放行。',
             rule: RULE_NONE,
-        };
+        });
     }
 
     // ③ 原生目标工具改目标 → 绕过契约改目标 = 危险类（flow · 改别人在用的流程）。
@@ -4212,12 +4183,12 @@ export function classifyToolCallDetail(input = {}) {
     //    ★ 这一条同时兜住下面两条闸（没有契约 / 契约漂移）：
     //      自有工具改的是**契约本身**，不是用户的工作成果。
     if (isOwnTool(tool)) {
-        return {
+        return withAdvisory({
             class: CLASSIFY_ALLOW,
             dangerKind: null,
             reason: '这是本插件自己的目标管理工具（管理契约本身）—— 放行，不被契约闸拦。',
             rule: RULE_OWN_TOOL,
-        };
+        });
     }
 
     // ④ 没有契约：会改东西 → 放行 + 提示（不再弹卡问用户）。
@@ -4228,40 +4199,40 @@ export function classifyToolCallDetail(input = {}) {
             canDeclare: input?.canDeclare !== false,
         });
         if (noContract.verdict === VERDICT_HARD) {
-            return {
+            return withAdvisory({
                 class: CLASSIFY_ALLOW,
                 dangerKind: null,
                 reason: '这次调用不在四类真危险内 —— 放行；提示：当前还没有目标契约，'
                     + '可以先调用 goal_declare 声明目标与范围再继续。',
                 rule: RULE_NO_CONTRACT,
-            };
+            });
         }
-        return {
+        return withAdvisory({
             class: CLASSIFY_ALLOW,
             dangerKind: null,
             reason: noContract.detail,
             rule: noContract.rule,
-        };
+        });
     }
 
     // ⑤ 有契约：复用已有的漂移判定（路径不在允许范围 / 命中禁止边界 / 命令命中禁止项）。
     //    ★ 危险类已在 ① 先判走完，这里剩下的越界**不是**四类真危险 → 只给提示，继续放行。
     const verdict = evaluateAction({ contract, action });
     if (verdict.verdict === VERDICT_HARD) {
-        return {
+        return withAdvisory({
             class: CLASSIFY_ALLOW,
             dangerKind: null,
             reason: '这次调用不在四类真危险内 —— 放行；提示：这次动作与目标契约有偏离，'
                 + '请留意目标范围再继续。',
             rule: verdict.rule,
-        };
+        });
     }
-    return {
+    return withAdvisory({
         class: CLASSIFY_ALLOW,
         dangerKind: null,
         reason: verdict.detail,
         rule: verdict.rule,
-    };
+    });
 }
 
 /**

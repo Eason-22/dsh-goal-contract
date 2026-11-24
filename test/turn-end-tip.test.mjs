@@ -12,7 +12,8 @@ import { apply } from '../src/index.js';
  *
  * ★ 为什么要有这一条（用户口径）：回合末把用户那句新想法按 queue 收进队列时，
  *   **模型自己并不知道**这件事发生了 —— 它下一轮照旧汇报，用户以为那句话被丢了。
- *   所以要在**下一轮**补一句提醒：那条新想法已按队列收好，下次汇报时跟用户提一句。
+ *   所以要在**下一轮**补一句提醒：那条新想法已**记入未完结事项**，
+ *   主目标完成后**逐项裁决**（能并入里程碑的并入，不能的再建新目标）。
  *
  * ★ 三条硬约束（缺一条就退回）：
  *   ① 只在**真的结算了**的时候才说话 —— 没有路由就不许注入（否则变成每轮噪音）；
@@ -29,8 +30,14 @@ const SRC = path.join(HERE, '..', 'src', 'index.js');
 
 /** 威胁词（任务单口径）：文案里出现就退回。 */
 const THREAT = /必须|否则拒绝|不建就/;
-/** 「回合末提醒」的形状：正文里提到「队列」或「新想法」。 */
-const TIPISH = /队列|新想法/;
+/** 「回合末提醒」的形状：正文里提到「新想法」或「未完结事项」。 */
+const TIPISH = /队列|新想法|未完结事项/;
+/**
+ * ★★ #85：轮末提醒的**新语义**（任务单原话，一字不改）。
+ *   不再是「下次汇报时跟用户提一句」的小事 —— 它已经**记入未完结事项**，
+ *   主目标完成后**逐项裁决**：能并入里程碑的并入，不能的再建新目标。
+ */
+const EXPECTED_TIP = '上一轮的新想法已记入未完结事项；主目标完成后逐项裁决——能并入里程碑的并入，不能的再建新目标。';
 
 /** 取一条消息的正文。 */
 const messageText = (message) => String(message?.content?.[0]?.text ?? '');
@@ -116,10 +123,17 @@ test('★★ 回合末真结算了新想法 → 下一轮注入**恰好一条**�
     assert.ok(String(tip.id).length > 0, '★★ id 不许是空串（空了整段会话会被判 corrupt）');
 
     const text = messageText(tip);
-    assert.ok([...text].length <= 40, `★ 文案 ≤40 码点（实际 ${[...text].length}）：${text}`);
+    // ★★ #85：正文必须是**新语义**那一句（逐字相等）——
+    //   「记入未完结事项」+「逐项裁决」缺一不可（少了就是回到旧口径）。
+    assert.equal(text, EXPECTED_TIP, `★★ 轮末提醒逐字等于新语义文案：${text}`);
+    assert.ok([...text].length <= 60, `★ 文案 ≤60 码点（实际 ${[...text].length}）：${text}`);
     assert.equal(text.includes('\n'), false, '★ 单行');
     assert.equal(THREAT.test(text), false, `★ 不带威胁词：${text}`);
-    assert.match(text, TIPISH, '★ 正文要提到「队列」或「新想法」');
+    assert.match(text, TIPISH, '★ 正文要提到「新想法」或「未完结事项」');
+    // ★★ #85 新语义的三条硬判据（任缺一条就退回旧口径）：
+    assert.match(text, /记入未完结事项/u, '★★ 要说清「已记入未完结事项」');
+    assert.match(text, /逐项裁决/u, '★★ 要说清「主目标完成后逐项裁决」');
+    assert.doesNotMatch(text, /汇报时|提一句/u, '★★ 不许再说「下次汇报时提一句」');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -4,7 +4,7 @@
  * 病根：`runEvidenceCommand` 以前只回 `{exitCode, output}` —— 于是
  *   「子进程根本没起来」（受限权限的会话 / 宿主拦了子进程 → EPERM / EACCES / ENOENT）
  *   和「命令真跑起来了但退出码非 0」在返回值上**长得一模一样**，
- *   handleAccept 就一律记一条 reject。两次环境问题 → 补证次数用完 → 里程碑锁死，
+ *   handleAccept 就一律记一条 reject。两次环境问题 → 补证次数用完 → 里程碑被锁死，
  *   而模型**一次都没真正证伪过**这条验收条件（用户看到的就是「更新不了」）。
  *
  * 现在：失败分三类（env / timeout / failed）：
@@ -12,7 +12,7 @@
  *   - timeout → 仍算失败（写 reject），但文案必须说清是超时；
  *   - failed  → 行为保持不变（写 reject、算一次补证）。
  *
- * ★ 两条用户定过的规矩一个字不改：「必须带证据才可标完成」「补证 2 次升级给用户」。
+ * ★ 两条用户定过的规矩：「必须带证据才可标完成」「补证不再硬锁死 —— 只有原样重复会被退回」。
  */
 
 import { test } from 'node:test';
@@ -244,10 +244,18 @@ test('★ goal_accept：真失败（有退出码）行为不变 —— 写 rejec
     '★ 真失败两次就是两条 reject（补证规矩一个字不改）',
   );
   const third = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
-  assert.equal(third.ok, false);
-  assert.ok(
-    third.message.includes('升级给用户'),
-    `★ 补证 2 次必须升级给用户（实际：${third.message}）`,
+  assert.equal(third.ok, false, '★ 同一条证据原样再交仍然不算完成');
+  assert.equal(third.repeatEvidence, true, '★ 到上限后「原样重复」会被直接退回');
+  assert.equal(third.escalated, true, '★ 已经到阈值（如实回显）');
+  assert.match(third.message, /一模一样/u, '★ 要说清这次没跑命令是因为证据一模一样');
+  assert.match(third.message, /不会拦你继续试/u, '★ 不再把用户拍板当成唯一出路');
+
+  // 原样重复不跑命令 → 账本里仍然只有 2 条 reject
+  const afterRepeat = await ledger.history('s1');
+  assert.equal(
+    afterRepeat.filter((entry) => entry.kind === 'reject').length,
+    2,
+    '★ 原样重复不占补证次数（不写新 reject）',
   );
 });
 

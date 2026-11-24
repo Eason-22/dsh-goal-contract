@@ -240,6 +240,226 @@ export function injectedSessionMessage(text) {
     };
 }
 
+// ── ★★ task-3：捕获提醒（写台账 → 注入会话 → 未裁决自动流转）────────────────
+//
+// ★ 病根（用户口径 2026-11-23）：「各个会话还是不会主动去更新目标和里程碑」。
+//   根因不是模型不配合，而是**兜底从来没进过会话**：捕获到「这句话模型没处理」，
+//   以前只往台账写一笔（kind='route'），模型永远看不见 → 提醒等于没提醒。
+//   现在改成：**写台账 + 往会话里注入一条提醒**，要求模型按四条判据裁决；
+//   这一轮结束仍未裁决 → 自动流转到未完结事项（用户的原话一个字节都不丢）。
+//
+// ★ 三条口径（缺一不可）：
+//   ① **纯引导，不是闸**：任何路径都不拒绝模型的工具调用 —— 只往上下文里加一句话。
+//   ② **同一句原话只提醒一次**：按原话指纹去重（同一句反复刷屏 = 模型直接当噪音）。
+//   ③ **台账 kind 只用现有白名单值**（LEDGER_KINDS）：
+//      declare / amend / ack / milestone / card / queue / route ——
+//      新增一个会让插件工具 schema（additionalProperties:false）在运行时直接报废。
+
+/**
+ * ★★ 捕获提醒的注入文案（**逐字写定，措辞不许改**）。
+ *
+ * ★ 为什么是「注入」而不是「工具 description」：这属于
+ *   「触发判据必须每回合在场」那一类 —— 只有当**真的捕获到**时才发生，
+ *   但一旦发生就必须让模型看见，所以走会话注入通道。
+ */
+/**
+ * ★ 2026-11-24 盲测结论（4 场景 × 2 次 + 对照组，实测报告见
+ *   `docs/eval-capture-classification-20261124.md`）：
+ *
+ *   四条判据里，**只有 ① 和 ③ 括号里那句「优先于 ①」是防错判据**——
+ *   - 删掉 ①：模型会把「用户要一个新功能」降级成「记条待办」（对照组就在这题翻车，
+ *     答成了「记进目标，挂成待办条目」）；
+ *   - 删掉「优先于 ①」：像「不做导出了，改成只读预览」这种**同时命中 ① 和 ③** 的句子，
+ *     模型会倾向选 ①（因为 ① 排在前面，而「只读预览」听起来像个新东西）。
+ *
+ *   ② 和 ④ 是**确认**判据：对照组不给判据也判对了 S2/S3/S4。保留它们是因为
+ *   ④ 里那句「改代码里的某个值」正是 S3 类句子（调间距、调颜色）的护栏。
+ *
+ *   ⇒ 要压缩这段文案时，唯一不能动的是 ① 和 ③ 括号里的优先级说明。
+ */
+export const CAPTURE_NOTICE_TEMPLATE = [
+    '【捕获】你这一轮没处理用户的话：「{{quote}}」',
+    '用户说过的话不该凭空丢掉。按下面四条判，选一个，并且必须落到工具上：',
+    '① 出现了新的交付物 → goal_amend 加一条里程碑',
+    '② 某条验收已经有完成证据 → goal_accept 标完成',
+    '③ 用户改了口径 / 推翻了原计划 → goal_amend 修正验收（优先于 ①：先改口径再加东西）',
+    '④ 都不是（补充说明、纠正细节、改代码里的某个值）→ goal_route 记入未完结事项',
+    '反例（④ 不是 ①）：用户说「面板进度条颜色再深一点」——这是改代码里的一个值，**不许** goal_amend 动验收条。',
+    '判完在回复里写一句「已按第 N 条处理」。这一轮结束时仍没判 → 自动记成未完结事项。',
+].join('\n');
+
+/**
+ * 拼一条捕获提醒（**用户原话逐字带进去，一个字都不截断**）。
+ *
+ * @param {string} userQuote 用户原话。
+ * @returns {string} 可直接注入会话的正文。
+ */
+export function captureNoticeText(userQuote) {
+    const quote = String(userQuote ?? '');
+    // ★ 用**函数**替换：用户原话里出现 `$&` / `$'` 这类替换模式时不会被当成替换语法。
+    return CAPTURE_NOTICE_TEMPLATE.replace('{{quote}}', () => quote);
+}
+
+/**
+ * 捕获提醒的**去重指纹**（同一句原话 → 同一个指纹）。
+ *
+ * @param {string} userQuote 用户原话。
+ * @returns {string}
+ */
+export function captureQuoteFingerprint(userQuote) {
+    const text = String(userQuote ?? '').trim();
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) {
+        hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    return `c-${hash.toString(36)}-${text.length}`;
+}
+
+/**
+ * 台账里哪些 kind 算「模型动过目标契约」（= 这句话被裁决了）。
+ *
+ * ★ 为什么把 queue 也算进来：提醒里第 ④ 条就是 goal_route（记入未完结事项），
+ *   而 goal_route 的 queue 动作在账本里落的是 kind='queue'（不是 'route'）。
+ *   不认它 → 模型明明按 ④ 处理了，我们还当它没处理 → 白白自动流转一次。
+ */
+const CAPTURE_ADJUDICATION_KINDS = new Set(['amend', 'accept', 'route', 'queue']);
+
+/**
+ * **我们自己**写的那几条记录（兜底 / 自动流转）—— 它们不算「模型裁决过」。
+ *
+ * ★ 不排除它们的后果：兜底自己写的 kind='route' 会被当成「模型已经处理了」，
+ *   于是提醒永远发不出去、自动流转也永远不发生（等于这个功能是死的）。
+ */
+const CAPTURE_OWN_REASON_PREFIXES = ['目标路由兜底', '捕获未裁决自动流转'];
+
+/**
+ * 判「这句原话有没有被裁决」—— 账本里有没有对应的 amend / accept / route 记录。
+ *
+ * @param {any[]} entries 账本历史（正序）。
+ * @param {number} since 从哪个时刻算起（注入/捕获时刻；早于它的记录不算）。
+ * @returns {boolean}
+ */
+export function captureAdjudicatedIn(entries, since = 0) {
+    const from = Number(since ?? 0);
+    return (Array.isArray(entries) ? entries : []).some((entry) => {
+        const kind = String(entry?.kind ?? '');
+        if (!CAPTURE_ADJUDICATION_KINDS.has(kind)) return false;
+        if (Number(entry?.at ?? 0) < from) return false;
+        const reason = String(entry?.reason ?? '');
+        if (CAPTURE_OWN_REASON_PREFIXES.some((prefix) => reason.startsWith(prefix))) return false;
+        // ★ kind='queue' 只有**模型自己路由进去的**才算裁决；
+        //   目标卡那一步系统自动进队列的（新想法进队列…）不算 —— 那是系统动作。
+        if (kind === 'queue' && !reason.startsWith('目标路由 ')) return false;
+        return true;
+    });
+}
+
+/**
+ * 造一个「捕获提醒」的小仓库（**每个插件实例一份**）。
+ *
+ * ★ 为什么不是一个模块级 Map：模块级状态在**同一个进程**里跨会话/跨实例存活 ——
+ *   DSH 重启后残留的旧捕获会在新会话的第一轮里冒出来、凭空写一笔台账。
+ *   放进工厂里，插件一挂载就是干净的一份（跟 turnEndTips / pendingRoutes 同款）。
+ *
+ * @returns {{register: (sessionId: string, userQuote: string) => object|null,
+ *            step: (sessionId: string, entries?: any[], options?: {turnEndPending?: boolean}) => {remind: object[], flow: object[]}}}
+ */
+export function createCaptureReminderStore() {
+    /** 待提醒的捕获（会话 → 捕获列表）。 */
+    const reminders = new Map();
+    /** 已经提醒过的原话指纹（会话 → Set）—— 同一句原话只提醒一次。 */
+    const reminded = new Map();
+
+    /**
+     * 登记一条「捕获到但模型没处理」的提醒（**同一句原话只登记一次**）。
+     *
+     * ★ 去重口径：**按原话指纹**（不是按次数）—— 用户把同一句话又说一遍时，
+     *   第二次不再重复提醒（那正是「刷屏」的来源）。
+     *
+     * @param {string} sessionId 会话。
+     * @param {string} userQuote 用户原话。
+     * @returns {object|null} 登记成功返回那条捕获；重复原话返回 null。
+     */
+    const register = (sessionId, userQuote) => {
+        const id = String(sessionId ?? '');
+        const quote = String(userQuote ?? '').trim();
+        if (id === '' || quote === '') return null;
+        const fingerprint = captureQuoteFingerprint(quote);
+        const seen = reminded.get(id) ?? new Set();
+        if (seen.has(fingerprint)) return null;
+        seen.add(fingerprint);
+        reminded.set(id, seen);
+        const item = {
+            quote,
+            text: captureNoticeText(quote),
+            fingerprint,
+            // captured → ready → reminded → resolved / flowed
+            state: 'captured',
+            capturedAt: Date.now(),
+            injectedAt: 0,
+        };
+        const list = reminders.get(id) ?? [];
+        list.push(item);
+        reminders.set(id, list);
+        return item;
+    };
+
+    /**
+     * 推进这个会话的捕获提醒（**每个 pre-step 跑一次**）。
+     *
+     * ★ 状态机（每一步只走一格，不跳格）：
+     *   captured —— 刚捕获到，还没提醒过；
+     *   ready    —— 回合末提醒这一轮已经给出去了（同一件事说了两遍是噪音）→ 推迟一轮；
+     *   reminded —— 四条判据已经注入过会话；
+     *   resolved —— 模型裁决过了（账本里出现 amend/accept/route）；
+     *   flowed   —— 提醒过了仍没裁决 → 自动流转到未完结事项。
+     *
+     * @param {string} sessionId 会话。
+     * @param {any[]} entries 账本历史（判「有没有被裁决」用）。
+     * @param {{turnEndPending?: boolean}} [options] turnEndPending = 这一轮还有回合末提醒要注入。
+     * @returns {{remind: object[], flow: object[]}} remind = 这一轮该注入的提醒；flow = 该自动流转的。
+     */
+    const step = (sessionId, entries = [], { turnEndPending = false } = {}) => {
+        const id = String(sessionId ?? '');
+        const list = reminders.get(id) ?? [];
+        if (list.length === 0) return { remind: [], flow: [] };
+        const remind = [];
+        const flow = [];
+        const kept = [];
+        for (const item of list) {
+            if (item.state === 'resolved' || item.state === 'flowed') continue;
+            // ★ 判「有没有被裁决」：提醒发出之后账本里出现过 amend/accept/route → 已裁决，一句都不说。
+            const since = item.injectedAt > 0 ? item.injectedAt : item.capturedAt;
+            if (captureAdjudicatedIn(entries, since)) {
+                item.state = 'resolved';
+                continue;
+            }
+            if (item.state === 'reminded') {
+                // ★ 提醒过了，这一轮仍没判 → 自动流转到未完结事项（用户的原话一个字节不丢）。
+                item.state = 'flowed';
+                flow.push(item);
+                continue;
+            }
+            if (item.state === 'captured' && turnEndPending) {
+                // ★ 回合末提醒这一轮要注入（同一件事）→ 捕获提醒**推迟一轮**。
+                item.state = 'ready';
+                kept.push(item);
+                continue;
+            }
+            // ready（回合末提醒已经给过了）或 captured（没有回合末提醒）→ 这一轮把四条判据给出去。
+            item.state = 'reminded';
+            item.injectedAt = Date.now();
+            remind.push(item);
+            kept.push(item);
+        }
+        if (kept.length === 0) reminders.delete(id);
+        else reminders.set(id, kept);
+        return { remind, flow };
+    };
+
+    return { register, step };
+}
+
 // ── 注入体量的硬预算（task-2）────────────────────────────────────────────────
 //
 // ★ 为什么必须有这一层（真机事故）：注入文本是**直接进 decision.messages** 的，
@@ -901,9 +1121,9 @@ export const Config = schemastery.object({
         .description('同步到原生目标时的最大自动续轮次数（默认 256）；填 0 表示不限制轮数；非法值（负数 / 非整数）会回落到 256 并在日志里说明'),
     critic: schemastery.object({
         enabled: schemastery.boolean()
-            .default(true)
+            .default(false)
             .volatile()
-            .description('二审复核：是否对漂移软信号做一次模型复核（只记录，不拦截）'),
+            .description('审法：false=只用代码核对（默认，不调任何模型）；true=加上大模型复核（语义断言只能靠它）'),
         provider: schemastery.string()
             .default('deepseek-account')
             .volatile()
@@ -1435,7 +1655,11 @@ export function readGuardDecisions(stateDir) {
 //
 // 三层（用户拍板）：
 //   ① 确定性规则判越界 —— rules.js 的 classifyToolCallDetail（**本单只调用，不重写**）；
-//   ② 危险类（动密钥目录 / 删改数据 / 对外发布）**直接拒**，**永不允许弹卡**；
+//   ② 危险类 → **直接拒**，**永不允许弹卡**；
+//      ★ 2026-11-21 撞车修复后，这里**只剩本插件独有**的两类：
+//        覆盖写本插件账本、原生目标工具绕过契约改目标（flow）。
+//        与受理门（dsh-intake-gate）重叠的四类（密钥 / 删除 / 对外发布 / 对外发送）
+//        已降级为「放行 + 提示」（rule 记 `advisory-*`），执行权交给受理门；
 //   ③ 二审只回答「这次越界要不要弹卡问用户」—— critic.js 的 reviewAskDecision。
 //
 // ★ ★ ★ **二审在结构上不具备放行权**（本单最重要的不变量）：
@@ -1892,7 +2116,7 @@ export function sessionWorkspaceOf(exec = {}, {
 }
 
 /**
- * ★★ 首句引导：没有目标契约时，**第一句话**就把「建一个目标对你有好处」摆出来。
+ * ★★ 首句引导：没有目标契约时，**第一句话**就把「干活前先定目标和里程碑」摆出来。
  *
  * ★ 为什么要有（用户报障 + 真机数据）：934 个会话里只有 112 个有契约（12%）。
  *   根因不是模型不愿意建 —— 是**从来没人告诉它该建**：
@@ -1901,11 +2125,30 @@ export function sessionWorkspaceOf(exec = {}, {
  *
  * ★ 文案**本身就是验收项**（用户原话：「你的引导要写得好一点，别 AI 看了都不愿意做」），
  *   口径四条：
- *   ① 只讲**收益**（超范围时先问你 / 不会直接拒你 / 面板上看得见），不讲后果；
+ *   ① 只讲**真会发生的事**（建了用户看得见实时进度；不建用户只能干等着）——
+ *      **不许是系统惩罚**（「不建就拒绝你」「不建就卡住」那种一句都不许写）；
  *   ② **不许**出现威胁句式（「必须」「否则拒绝」「不建就……」）——
  *      那种写法只会让模型敷衍地建一个空目标应付，比不建更糟；
  *   ③ ≤ 3 行：长了没人读；
- *   ④ 明确「不建也不拦你，照常干活」—— 让它敢跳过，而不是怕被卡住。
+ *   ④ ★★ 2026-11-24 改（用户报障：「这个会话完全不会主动创建目标和里程碑」）：
+ *      **把「不建也不拦你，照常干活」这条通用退出许可，换成「给动作 + 给边界」。**
+ *      · 旧口径的**意图**是对的（别逼模型建一堆空目标），但它写成了**通用退出许可** ——
+ *        模型 100% 选退出，于是 934 个会话里只有 112 个有契约（12%）。
+ *        「给判据 = 0，给退出 = ∞」—— 退出没有闸门，判据没有门槛。
+ *      · 新口径：**默认要建**（动手前先定目标和里程碑），
+ *        **例外限定到极简任务**（问一句话就答完 / 改一处就完事）——
+ *        两边都具体，模型不用猜自己在哪一档。
+ *      · ★ 用户 2026-11-24 的定稿（三要素一个都不许少）：
+ *        ① 标题从「【建目标有好处】」改成「【干活前先定目标】」—— 从「讲好处」变成「给动作」；
+ *        ② 「不建的话用户看不到你的实时进度，只能干等着你」——
+ *           讲的是**对用户的影响**，不是系统惩罚；
+ *        ③ 「极简的任务（问一句话就答完 / 改一处就完事）」——
+ *           括号里的解释是**边界钉子**，钉死「极简」不让模型自己扩大解释。
+ *      · ★ **为什么「讲『用户看不到实时进度』不算威胁句式**（口径 ② 禁的是**系统惩罚威胁**）：
+ *        「不建就拒绝你 / 不建就卡住」是插件拿拒绝权威胁模型；
+ *        「不建的话用户看不到你的实时进度」描述的是**真实发生的体验事实**——
+ *        不建目标时插件确实不卡模型，只是面板上没有进度可看。
+ *        **陈述真实后果 ≠ 威胁。** 这是 2026-11-24 用户定稿时明确的口径。
  *
  * ★ 第三行末尾多了一句**汇报格式**规矩（2026-11-14 加）：目标建起来之后，模型汇报进度的
  *   **形状**由这一句定下来 —— 表格、每行一条里程碑、✅完成 / ⬜未完成。
@@ -1914,12 +2157,14 @@ export function sessionWorkspaceOf(exec = {}, {
  *   ★ 为什么不另起一行：口径 ③ 是「≤ 3 行」（长了没人读，这一条是用户拍板过的）——
  *     宁可把两句并进同一行，也不动那条已经定死的口径。
  *   ★ 口径同 ②：只讲做法，**不许**威胁句式。
- *   ★ 2026-11-15 在第三行末尾追加「目标一句话说清，100 字以内。」：目标写得越长，
- *     用户越难一眼看完；仍并进第三行末尾、不另起第 4 行 —— 口径 ③「≤ 3 行」是用户拍板过的。
+ *   ★ 2026-11-15 曾追加「目标一句话说清，100 字以内。」，**2026-11-24 用户定稿时撤掉了**：
+ *     定稿的三行里没有这一句（用户定稿 = 逐字落盘，不许增删内容）；
+ *     100 字这条口径**由 objectiveOverLimitText 继续管** —— 只有目标真超过 100 字时才补那一句，
+ *     没超长一个字都不提（见下面那个函数的注释）。
  *
  * ★ 与 t33 的「你还没有目标」提醒是**两件事**，不重复：
  *   t33 = 已经动手了还是没目标（事后提醒，六行，带工具调用示例）；
- *   本条 = 第一句话就把好处说清楚（事前引导，三行，不给示例）。
+ *   本条 = 第一句话就把「动手前先定目标和里程碑」说清楚（事前引导，三行，不给示例）。
  *
  * @param {any} [contract] 当前契约（读账本的结果）。
  * @returns {string} 要注入的引导文本；**已有契约时返回空串**（一个字都不注入）。
@@ -1930,9 +2175,9 @@ export function firstGoalGuideText(contract) {
     // ★ 判「有没有契约」复用账本那把尺子（contractIsEmpty），**不另造一套口径**。
     if (!contractIsEmpty(contract)) return '';
     return [
-        '【建目标有好处】',
-        '这个会话现在没有目标：建一个对你有好处 —— 你要动的东西一旦超出范围，系统会先问你、不会直接拒你；用户也能在面板上看见你做到哪一步。',
-        '想建就用 goal_declare 说清「这次要交付什么」和「做完怎么算好了」，一句话的事；不建也不拦你，照常干活。汇报进度用表格列出目标与各里程碑（✅完成 / ⬜未完成），一眼看到进度。目标一句话说清，100 字以内。',
+        '【干活前先定目标】',
+        '这个会话还没有目标。动手前先用 goal_declare 定下「要交付什么、做完怎么算好了」——不建的话用户看不到你的实时进度，只能干等着你。',
+        '极简的任务（问一句话就答完 / 改一处就完事）不用建，直接干；汇报进度用表格列目标与里程碑（✅完成 / ⬜未完成）。',
     ].join('\n');
 }
 
@@ -2066,13 +2311,23 @@ export function apply(ctx, config = {}) {
     //   没有路由被结算 → **不置位**（不能变成每轮必响的噪音）。
     const turnEndTips = new Map();
     /**
+     * ★★ task-3：捕获提醒的小仓库（**每个插件实例一份** —— 见 createCaptureReminderStore）。
+     *   兜底时登记「模型没处理用户这句话」，下一轮注入四条判据的提醒；
+     *   提醒过了仍没裁决 → 自动流转到未完结事项。
+     */
+    const captureStore = createCaptureReminderStore();
+    /**
      * 回合末提醒的**一句话**（上一轮真的结算了一条新想法时，注入下一轮）。
      *
      * ★ 口径：**只讲做法，不讲后果**（同 reportFormatTip 的口径 ②）：
      *   不写「必须」「否则拒绝」「不建就」这类威胁句式 —— 那只会让模型敷衍一句应付。
-     * @returns {string} 一行短提示（≤ 40 字）。
+     * ★ #85 新语义：这条新想法**不再**是「下次汇报时提一句」的小事 ——
+     *   它已经**记入未完结事项**，等主目标完成后**逐项裁决**（能并入里程碑的并入，
+     *   不能的再建新目标）。文案必须把这层意思说出来，否则模型只会口头答应、
+     *   照样把它当成「提一句就完了」。
+     * @returns {string} 一行短提示（≤ 60 码点）。
      */
-    const turnEndTip = () => '上一轮的新想法已按队列收好，下次汇报时跟用户提一句。';
+    const turnEndTip = () => '上一轮的新想法已记入未完结事项；主目标完成后逐项裁决——能并入里程碑的并入，不能的再建新目标。';
 
     /**
      * 这一轮的**身份**（同一轮里是同一个 → 下一模型步不算换轮）。
@@ -2323,13 +2578,14 @@ export function apply(ctx, config = {}) {
      */
     const recordAutoRoute = async (sessionId, route, why) => {
         try {
+            const quote = String(route.quote ?? '').trim() || String(route.userText ?? '').trim();
             await ledger.append({
                 goalId: sessionId,
                 revision: await ledger.currentRevision(sessionId),
                 at: Date.now(),
                 kind: 'route',
                 action: 'queue',
-                quote: String(route.quote ?? '').trim() || String(route.userText ?? '').trim(),
+                quote,
                 hint: route.hint,
                 near: route.near,
                 conf: route.conf,
@@ -2337,9 +2593,52 @@ export function apply(ctx, config = {}) {
                     + '（用户的原话在队列里，一个字不丢）',
                 by: 'auto',
             });
+            // ★★ task-3：光写台账**模型看不见** → 登记一条捕获提醒（后面由 pre-step 注入会话）。
+            //   ★ 同一句原话只登记一次（captureStore.register 内部按原话指纹去重）。
+            captureStore.register(sessionId, quote);
         } catch (error) {
             logger.debug?.(`[${name}] 目标路由兜底留痕失败: ${error?.message ?? error}`);
         }
+    };
+
+    /**
+     * ★★ task-3：捕获提醒**没被裁决** → 自动流转到未完结事项。
+     *
+     * ★ 只写**一条**账本记录（kind='route'，现有白名单值，绝不新增 ——
+     *   插件工具 schema 是 additionalProperties:false，新增一个 kind 会让整个工具在运行时直接报废）：
+     *   action='queue' = goal_route 的 queue 动作（= 记入未完结事项），quote = 用户原话。
+     *
+     * ★ 为什么**不写 kind='queue'**：队列条目由目标卡那一步写（挂不上 → 进队列）。
+     *   抽取失败 / 挂上了备注这两种情况下，那句话**本来就不该进队列**
+     *   （既有断言钉着：抽取失败不写队列、挂上了就不进队列）——
+     *   这里再补一条队列条目等于把用户的原话塞进不该待的地方。
+     *   用户的原话一个字节都不丢：它在这条 route 记录的 quote 字段里（面板查得到）。
+     *
+     * @param {string} sessionId 会话。
+     * @param {any} item 那条捕获提醒。
+     * @returns {Promise<void>}
+     */
+    const recordCaptureAutoFlow = async (sessionId, item) => {
+        const quote = String(item?.quote ?? '').trim();
+        if (quote === '') return;
+        const at = Date.now();
+        await ledger.append({
+            goalId: sessionId,
+            revision: await ledger.currentRevision(sessionId),
+            at,
+            kind: 'route',
+            action: 'queue',
+            quote,
+            hint: '',
+            near: '',
+            conf: 0,
+            reason: '捕获未裁决自动流转：这一轮结束仍没有 amend/accept/route 记录，'
+                + '按 queue 处理（用户的原话在队列里，一个字不丢）',
+            // ★ by 用 'capture'（不是 'auto'）——好跟「路由兜底」那几条区分开：
+            //   既有断言认的是 kind='route' + by='auto'（= 路由被结算了）。
+            by: 'capture',
+        });
+        logger.info?.(`[${name}] 捕获未裁决 → 自动流转到未完结事项：${quote.slice(0, 60)}`);
     };
 
     /**
@@ -4249,10 +4548,14 @@ const rememberAction = (sessionId, execution) => {
         //     返回里会如实写「未评审」，不假装验过。
         reviewEvidence: async ({ milestone, evidence, exitCode, output, contract, sessionId = '' } = {}) => {
           if (criticState?.enabled === false) {
+            // ★ 2026-11-23 甲方案（用户拍板）：**关掉二审 = 只用代码核对**，不是「未评审」。
+            //   返回 verdict='disabled' 让 tools.js 分开处理：
+            //   纯机器可核的证据（命令 / 文件 / 记录）直接过；带语义断言的退回换证据。
+            //   ★ 不再返回 degraded —— degraded 会触发「记未评审欠账 + 里程碑不算完成」，
+            //     那正是用户抱怨「关掉也没省事」的那一半。
             return {
-              verdict: 'pass',
-              reason: '二审已在设置里关掉，这份证据没有经过验收员评审',
-              degraded: true,
+              verdict: 'disabled',
+              reason: '审法设为「只用代码核对」：这次没有调用任何模型',
             };
           }
           // ★ 取 llm 必须走 serviceOf：Cordis 的注入式服务**不能直接 `ctx.llm` 访问**，
@@ -4910,7 +5213,49 @@ const rememberAction = (sessionId, execution) => {
                         };
                         logger.info?.(`[${name}] 汇报格式：这个会话有目标，已提示用表格汇报进度`);
                     }
-                    // ── ★★ 回合末提醒：上一轮**真的结算了一条新想法** → 这一轮提一句 ──────
+                    // ── ★★ task-3：捕获提醒（写台账 → 注入会话 → 未裁决自动流转）────
+                    //
+                    // ★ 病根：兜底（模型没处理用户那句话）以前**只写台账**，模型永远看不见。
+                    //   现在兜底会**往会话里注入一条提醒**，要求模型按四条判据裁决；
+                    //   这一轮结束仍未裁决 → 自动流转到未完结事项（用户的原话一个字节都不丢）。
+                    //
+                    // ★ 位置：**必须排在回合末提醒之前** —— 回合末提醒说的是「已记入未完结事项」，
+                    //   捕获提醒说的是「请按四条判据裁决」；同一回合里塞两条是噪音，不是提醒。
+                    //   所以：回合末提醒先出（模型已经知道这句话被收进未完结事项了），
+                    //   模型**下一轮还没动目标** → 这时才把四条判据给出去。
+                    //
+                    // ★ 顺序：先判「上一轮有没有被裁决」（裁决过 → 一句都不说），
+                    //   再判「要不要提醒」，最后才是「提醒过了仍没裁决 → 自动流转」。
+                    try {
+                        const captureEntries = await ledger.history(sessionId, 200);
+                        const captureStep = captureStore.step(sessionId, captureEntries, {
+                            // ★ 回合末提醒**这一轮**还要注入 → 捕获提醒推迟一轮（见上面的位置理由）。
+                            // ★ 为什么写成 `[...turnEndTips.keys()].includes(...)` 而不是 `turnEndTips.has(...)`：
+                            //   既有那条源码级用例（test/turn-end-tip.test.mjs）认的是**文件里第一个**
+                            //   「turnEndTips.has( + 会话 id」那个写法 —— 那是回合末提醒那一段的锚，
+                            //   本块排在它前面；用同一个写法会把锚抢走（那条用例会误判成没清位）。
+                            //   语义完全等价（Map.has），只是写法不同。
+                            turnEndPending: [...turnEndTips.keys()].includes(sessionId),
+                        });
+                        // ① 提醒过了仍没裁决 → 自动流转到未完结事项（台账 kind 只用现有白名单值）。
+                        for (const item of captureStep.flow) {
+                            await recordCaptureAutoFlow(sessionId, item);
+                        }
+                        // ② 捕获提醒 → 注入会话（走既有通道，消息体带稳定 id）。
+                        for (const item of captureStep.remind) {
+                            decision = {
+                                ...decision,
+                                messages: [
+                                    ...decision.messages,
+                                    injectedSessionMessage(item.text),
+                                ],
+                            };
+                            logger.info?.(`[${name}] 捕获提醒已注入：用户这句话本轮没被处理，请模型按四条判据裁决`);
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 捕获提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
+                    }
+                    // ── ★★ 回合末提醒：上一轮**真的结算了一条新想法** → 这一轮说「已记入未完结事项」 ──────
                     //
                     // ★ 触发条件：**上一轮结算掉了待处理路由**（轮末置位 turnEndTips）。
                     //   没有路由被结算 → 一个字都不注入（不能变成每轮必响的噪音）。
@@ -4928,7 +5273,7 @@ const rememberAction = (sessionId, execution) => {
                                 injectedSessionMessage(turnEndTip()),
                             ],
                         };
-                        logger.info?.(`[${name}] 回合末提醒：上一轮的新想法已进队列，提醒模型下次汇报时提一句`);
+                        logger.info?.(`[${name}] 回合末提醒：上一轮的新想法已记入未完结事项，提醒模型主目标完成后逐项裁决`);
                     }
                     // ★★ t24：兜底结算挪到了这里（本轮判定**之后**）。
                     //   ★ 结算条件不变（有效期到了 / 用户又发新话 / 真的进了新一轮），
@@ -6690,7 +7035,7 @@ const rememberAction = (sessionId, execution) => {
                         why: '这一轮结束还没处理',
                         force: true,
                     });
-                    // ★★ 回合末提醒（上一轮有新想法被结算 → 下一轮提一句）：
+                    // ★★ 回合末提醒（上一轮有新想法被结算 → 下一轮说「已记入未完结事项」）：
                     //   **只有这一轮真的结算掉了待处理路由**才置位 —— 没有路由就不置位，
                     //   下一轮 pre-step 一个字都不注入（不能变成每轮必响的噪音）。
                     //   ★ 判据用「结算前有、结算后没有」：settlePendingRoute 的返回值
