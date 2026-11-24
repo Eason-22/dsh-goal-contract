@@ -3954,3 +3954,186 @@ test('★ task-12 设置页外观：窄屏靠 flex 自适应（不许 fixed/abso
     const whole = source.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
     assert.deepEqual(whole, [], '★★ src/client.js 里不许出现 fixed / absolute / relative 定位');
 });
+
+// ── task-15：composer.dock 上的「进度条」条目（三态） ─────────────────────────
+//
+// ★ 用户 2026-11-24 的原话：
+//   「未同步目标到DSH官方目标横幅的时候，我也需要有进度在主会话输入框上方显示，
+//     也就是说只要有目标和里程碑，就会有进度条，不管是不是同步目标过来推进了」
+//
+// ★ 三态（这里逐条钉死）：
+//   ① 有契约 + 没有原生目标 → **显示**（`2/3 已完成`）；
+//   ② 有原生目标 → **不显示**（一个屏幕不许两个进度）；
+//   ③ 没有契约 → **不显示**（不许出现「0/0」）。
+
+test('★ task-15 进度条：注册在 conversation.composer.dock（order=10）', () => {
+  const injections = [];
+  const registrations = [];
+  const ctx = cordisLikeCtx({
+    slots: {
+      inject: (slot, callback) => { injections.push(slot); callback(); },
+      register: (options, component) => { registrations.push({ options, component }); return () => {}; },
+    },
+    locale: { register: () => {}, bind: () => () => '目标' },
+  }, ['slots', 'locale']);
+  assert.equal(registerGoalContract(ctx, { createElement: () => null }), true);
+  // ★ 插槽名逐字钉死（官方 Slot 目录：conversation.composer.dock =「Ambient entries below the composer card」）。
+  assert.equal(GOAL_PROGRESS_SLOT, 'conversation.composer.dock');
+  assert.ok(injections.includes('conversation.composer.dock'), '必须注入 conversation.composer.dock 插槽');
+  // ★ 不许抢 input.dock 的位置（那里已经有同步按钮 + 原生目标横幅了）。
+  assert.ok(
+    registrations.filter((item) => item.options.name === 'conversation.input.dock').length === 1,
+    'input.dock 上仍然只有同步按钮那一条（进度条不许挤进去）',
+  );
+  const entry = registrations.find((item) => item.options.id === GOAL_PROGRESS_ENTRY_ID);
+  assert.ok(entry, '必须注册「进度条」条目');
+  assert.equal(entry.options.name, GOAL_PROGRESS_SLOT);
+  assert.equal(entry.options.order, GOAL_PROGRESS_ENTRY_ORDER);
+  assert.equal(entry.options.order, 10);
+  assert.equal(typeof entry.component, 'function', '进度条必须注册一个组件');
+  // ★ 进度条挂不上**不许**连累页签与同步按钮（每处注册各自 try/catch）。
+  const injections2 = [];
+  const registrations2 = [];
+  const ctx2 = cordisLikeCtx({
+    slots: {
+      inject: (slot, callback) => {
+        injections2.push(slot);
+        if (slot === 'conversation.composer.dock') throw new Error('dock exploded');
+        callback();
+      },
+      register: (options, component) => { registrations2.push({ options, component }); return () => {}; },
+    },
+    locale: { register: () => {}, bind: () => () => '目标' },
+  }, ['slots', 'locale']);
+  assert.doesNotThrow(() => registerGoalContract(ctx2, { createElement: () => null }), 'composer.dock 挂载失败不许抛');
+  assert.ok(
+    registrations2.some((item) => item.options.id === 'dsh-goal-contract'),
+    'composer.dock 挂了也不许连累「目标」页签',
+  );
+  assert.ok(
+    registrations2.some((item) => item.options.id === 'dsh-goal-contract-sync'),
+    'composer.dock 挂了也不许连累同步按钮',
+  );
+});
+
+test('★ task-15 进度条 m1：没有原生目标 + 有契约 → 渲染出「2/3 已完成」', () => {
+  // ★ 契约：3 条验收，各挂 1 个里程碑；前 2 个声明 done ⇒ 2/3。
+  const contract = {
+    objective: '把进度条做出来',
+    acceptance: [
+      { title: 'A1', milestones: [{ id: 'm1', title: 'M1', done: true }] },
+      { title: 'A2', milestones: [{ id: 'm2', title: 'M2', done: true }] },
+      { title: 'A3', milestones: [{ id: 'm3', title: 'M3', done: false }] },
+    ],
+  };
+  // ★ 纯函数读数：口径与面板那条进度条一致（里程碑数 = 总数，done 的计入）。
+  const progress = formatContractProgress(contract, null, []);
+  assert.ok(progress, '★ 有契约 + 没有原生目标 → 有进度');
+  assert.equal(progress.done, 2);
+  assert.equal(progress.total, 3);
+  assert.equal(progress.text, '2/3 已完成');
+  assert.equal(progress.percent, 67);
+  // ★ 渲染：真渲染（假 React + 预设状态），找出那条读数。
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: () => [{
+      sessionId: 's1',
+      contract,
+      nativeGoal: null,
+      entries: [],
+    }, () => {}],
+    useEffect: () => {},
+  };
+  const element = createGoalProgressEntry(React)({ sessionId: 's1' });
+  const tree = element.type(element.props);
+  const nodes = [];
+  const stack = [tree];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (Array.isArray(node)) { for (const item of node) stack.push(item); continue; }
+    if (!node || typeof node !== 'object') continue;
+    if (node.props) nodes.push(node);
+    for (const child of node.children ?? []) stack.push(child);
+  }
+  const bars = nodes.filter((node) => node.props?.['data-role'] === 'goal-progress-bar');
+  assert.equal(bars.length, 1, '★ 界面上有且只有一条进度条');
+  assert.equal(bars[0].type, 'progress', '★ 用原生 <progress>（自带 role=progressbar）');
+  assert.equal(bars[0].props.value, 2, '★ value = 已完成数');
+  assert.equal(bars[0].props.max, 3, '★ max = 总数');
+  assert.equal(bars[0].props['aria-label'], '2/3 已完成', '★ aria-label 就是那句读数');
+  const texts = nodes.filter((node) => node.props?.['data-role'] === 'goal-progress-text');
+  assert.equal(texts.length, 1, '★ 有一条读数文字');
+  assert.equal(texts[0].children.join(''), '2/3 已完成', '★ 读数逐字是「2/3 已完成」');
+});
+
+test('★ task-15 进度条：没有里程碑的验收条按 1 条算（账本勾上才计入）', () => {
+  const contract = {
+    objective: '三条纯文字验收',
+    acceptance: ['B1', 'B2', 'B3'],
+  };
+  const none = formatContractProgress(contract, null, []);
+  assert.equal(none.done, 0);
+  assert.equal(none.total, 3, '★ 没有里程碑的验收条按 1 条算');
+  assert.equal(none.text, '0/3 已完成');
+  const one = formatContractProgress(contract, null, [
+    { kind: 'accept', accept: { text: 'B1', checked: true } },
+  ]);
+  assert.equal(one.done, 1, '★ 账本里勾上的那条计入');
+  assert.equal(one.total, 3);
+  assert.equal(one.text, '1/3 已完成');
+});
+
+test('★ task-15 进度条 m2：有原生目标 → 整条不渲染（节点数 0）', () => {
+  const contract = {
+    objective: '把进度条做出来',
+    acceptance: [
+      { title: 'A1', milestones: [{ id: 'm1', title: 'M1', done: true }] },
+      { title: 'A2', milestones: [{ id: 'm2', title: 'M2', done: true }] },
+      { title: 'A3', milestones: [{ id: 'm3', title: 'M3', done: false }] },
+    ],
+  };
+  // ★ 纯函数：有原生目标 → 返回 null（插件这条整体不显示）。
+  assert.equal(formatContractProgress(contract, { state: 'active' }, []), null);
+  // ★ 渲染层：节点数 = 0（一个屏幕不许两个进度）。
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: () => [{
+      sessionId: 's1',
+      contract,
+      nativeGoal: { state: 'active' },
+      entries: [],
+    }, () => {}],
+    useEffect: () => {},
+  };
+  const element = createGoalProgressEntry(React)({ sessionId: 's1' });
+  const tree = element.type(element.props);
+  assert.equal(tree, null, '★ 有原生目标 → 这条不渲染（节点数 0）');
+});
+
+test('★ task-15 进度条：没有契约 → 整条不渲染（不许出现「0/0」）', () => {
+  assert.equal(formatContractProgress(null, null, []), null, '★ 没有契约 → 不显示');
+  assert.equal(formatContractProgress({ objective: '   ', acceptance: [] }, null, []), null, '★ objective 空 → 不显示');
+  assert.equal(
+    formatContractProgress({ objective: '有目标', acceptance: [] }, null, []),
+    null,
+    '★ 一条验收都没有 → 不显示（不许出现「0/0」）',
+  );
+  assert.equal(
+    formatContractProgress(null, { state: 'active' }, []),
+    null,
+    '★ 原生目标存在但插件没契约 → 也是 0',
+  );
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: () => [{
+      sessionId: 's1',
+      contract: null,
+      nativeGoal: null,
+      entries: [],
+    }, () => {}],
+    useEffect: () => {},
+  };
+  const element = createGoalProgressEntry(React)({ sessionId: 's1' });
+  const tree = element.type(element.props);
+  assert.equal(tree, null, '★ 没有契约 → 这条不渲染（节点数 0）');
+});

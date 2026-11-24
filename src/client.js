@@ -3986,31 +3986,43 @@ export function resolveGoalProgressSessionId(props) {
  *   ② 有原生目标 → **不显示**（原生横幅自己负责，一个屏幕不许两个进度）；
  *   ③ 没有契约（objective 空）→ **不显示**（不许出现「0/0」这种怪东西）。
  *
- * ★ 进度口径：契约里每条验收 —— 有 milestones 的按**里程碑数**算（done:true 的计入），
- *   没有 milestones 的按 **1 条**算（该条自己 done:true 才 +1）。
+ * ★ 进度口径（**每条验收等权**，与面板 / 同步按钮那条进度条完全一致）：
+ *   契约里每条验收 —— 有 milestones 的按**里程碑数**算（done 的计入），
+ *   没有 milestones 的按 **1 条**算（该条 done 才 +1）。
+ *   ★ 「done」的来源：账本里的勾选记录（真实发生过的），
+ *     契约里声明的初始 done 也算（reduceAcceptanceChecks 已经把两者合并了），
+ *     没有账本记录时回落到契约自己声明的 done。
  *
  * @param {any} contract 插件自己的目标契约（state.contract）。
  * @param {any} nativeGoal 原生目标（state.nativeGoal）：有值 = 原生横幅在。
+ * @param {any[]} [entries] 账本条目（state.entries）：里程碑勾选态的来源。
  * @returns {{done: number, total: number, percent: number, text: string} | null}
  */
-export function formatContractProgress(contract, nativeGoal) {
+export function formatContractProgress(contract, nativeGoal, entries = []) {
     // ② 原生横幅在 → 插件这条整体不显示（一个屏幕只留一个进度）。
     if (isPlainObject(nativeGoal)) return null;
     const source = isPlainObject(contract) ? contract : null;
     if (!source) return null;
     const objective = typeof source.objective === 'string' ? source.objective.trim() : '';
     if (objective === '') return null;
-    const list = Array.isArray(source.acceptance) ? source.acceptance : [];
+    const raw = Array.isArray(source.acceptance) ? source.acceptance : [];
+    // ★ 用面板**同一套**归约（reduceAcceptanceChecks）：账本记录优先，
+    //   契约里声明的初始 done 作为回落 —— 两端算出来的数必须是同一个。
+    const items = acceptanceItems(raw);
+    const checks = reduceAcceptanceChecks(Array.isArray(entries) ? entries : [], raw);
     let done = 0;
     let total = 0;
-    for (const raw of list) {
-        const milestones = Array.isArray(raw?.milestones) ? raw.milestones : [];
+    for (let index = 0; index < items.length; index += 1) {
+        const milestones = items[index].milestones;
+        const found = checks.get(index);
         if (milestones.length > 0) {
             total += milestones.length;
-            done += milestones.filter((one) => one?.done === true).length;
+            const list = found?.milestones ?? [];
+            done += list.filter((one) => one.checked === true).length;
         } else {
             total += 1;
-            done += raw?.done === true ? 1 : 0;
+            const declared = raw[index]?.done === true;
+            done += (found?.checked === true || declared) ? 1 : 0;
         }
     }
     // 一条验收都没有 → 没有进度可言（不许出现「0/0」）。
@@ -4039,11 +4051,14 @@ export function createGoalProgressEntry(React) {
     ensureGoalContractStyles();
 
     function GoalProgressEntry(props) {
+        // ★ 状态里**连会话 id 一起存**：会话切换时（宿主换 props），
+        //   旧会话的数据不许留在新会话的屏幕上 ⇒ 渲染前要比对会话 id。
         const [state, setState] = useState(null);
         useEffect(() => {
             let cancelled = false;
             const tick = () => {
-                // ★ 每一拍都重新解析会话 id（宿主有时不传 id，得靠同步按钮记下的那个）。
+                // ★ 每一拍都重新解析会话 id（宿主渲染 composer.dock 时不传 id，
+                //   得靠 input.dock 那边的同步按钮记下的那个）。
                 const sessionId = resolveGoalProgressSessionId(props);
                 if (sessionId === '') return;
                 fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
@@ -4051,14 +4066,23 @@ export function createGoalProgressEntry(React) {
                     .catch(() => null)
                     .then((result) => {
                         if (cancelled || !result || !result.ok) return;
-                        setState(result.data);
+                        setState({
+                            sessionId,
+                            contract: result.data?.contract ?? null,
+                            nativeGoal: result.data?.nativeGoal ?? null,
+                            entries: Array.isArray(result.data?.entries) ? result.data.entries : [],
+                        });
                     });
             };
             tick();
             const timer = setInterval(tick, 2500);
             return () => { cancelled = true; clearInterval(timer); };
         }, []);
-        const progress = formatContractProgress(state?.contract, state?.nativeGoal);
+        // ★ 当前这一拍该用哪个会话（会话切换后立刻就是新的那个）。
+        const currentSessionId = resolveGoalProgressSessionId(props);
+        // ★ 会话对不上（数据还是上一个会话的）→ 这一拍**不渲染**（宁可空着也不显示别的会话的进度）。
+        if (state === null || state.sessionId !== currentSessionId) return null;
+        const progress = formatContractProgress(state.contract, state.nativeGoal, state.entries);
         if (!progress) return null;
         // ★ 用**原生 `<progress>`**（自带 role=progressbar，屏幕阅读器读得出数值）；
         //   文案是**兄弟节点**，不塞进 <progress> 里（浏览器会忽略里面的文字）。

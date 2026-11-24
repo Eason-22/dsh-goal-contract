@@ -1,4 +1,4 @@
-/* source-sha256: 6ac7b32b5195114f */
+/* source-sha256: aef239faec56616d */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -429,6 +429,12 @@ window.__ModuleLoader__.load({
         margin: 0 auto 8px auto;
         display: flex;
     }
+    .gb-goal-progress{display:inline-flex;align-items:center;gap:8px;min-width:0}
+    .gb-goal-progress-bar{appearance:none;border:0 solid;overflow:clip;inline-size:120px;block-size:6px;border-radius:99px;background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-bg-layer-2))}
+    .gb-goal-progress-bar::-webkit-progress-bar{background:transparent}
+    .gb-goal-progress-bar::-webkit-progress-value{background:var(--dsw-alias-state-business-primary);border-radius:99px}
+    .gb-goal-progress-bar::-moz-progress-bar{background:var(--dsw-alias-state-business-primary);border-radius:99px}
+    .gb-goal-progress-text{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
     `.trim();
 
     /**
@@ -2994,6 +3000,29 @@ window.__ModuleLoader__.load({
     const GOAL_SYNC_BUTTON_ORDER = 9;
 
     /**
+     * 「进度条」条目所在的插槽：`conversation.composer.dock`
+     * （官方 Slot 目录原文：「Ambient entries below the composer card」；
+     *  宿主渲染它的那一行是输入框卡片**下方**的 `.dock` 条 —— 与输入框内容不抢空间）。
+     *
+     * ★ 为什么不在 `conversation.input.dock` 里再挂一条：
+     *   那个插槽里已经有「同步目标」按钮（order=9）与原生目标横幅（order=10）；
+     *   再加一条就会出现两个不一样口径的数字（一个屏幕两个进度，比没有更糟）。
+     *   这里单开一条插槽 ⇒ **原生横幅在时这条整体不渲染**（判定见 formatContractProgress）。
+     */
+    const GOAL_PROGRESS_SLOT = 'conversation.composer.dock';
+
+    /** 「进度条」条目在插槽里的 id。 */
+    const GOAL_PROGRESS_ENTRY_ID = 'dsh-goal-contract-progress';
+
+    /**
+     * 「进度条」条目的排序。
+     *
+     * ★ 取 10 的理由：这个插槽里宿主自带的是上下文计量条（ContextMeter，**直接渲染**的，
+     *   不参与条目排序），插件自己的条目只有这一条 ⇒ 10 足够靠前，不会被挤到最后。
+     */
+    const GOAL_PROGRESS_ENTRY_ORDER = 10;
+
+    /**
      * 会话级开关的写入路由（服务端同源才收）。
      *
      * ★ 同样**不带前导斜杠**：写路由也是 `/api/` 下的路径，
@@ -3471,6 +3500,12 @@ window.__ModuleLoader__.load({
             } catch {
                 sessionId = '';
             }
+            // ★ 记住「本会话的 id」：composer.dock 那个槽，宿主渲染时**不传**会话 id
+            //   （源码：`renderSlot("conversation.composer.dock", {})` —— 空对象），
+            //   而状态路由必须要会话 id 才给得出契约。
+            //   同一屏里 input.dock（本按钮）在 composer.dock **之前**渲染 ⇒ 记在这里，
+            //   进度条那边就能拿到同一个会话的 id。
+            rememberGoalSessionId(sessionId);
             const [nativeSync, setNativeSync] = useState(null);
             const [failed, setFailed] = useState(false);
             const [busy, setBusy] = useState(false);
@@ -3906,6 +3941,182 @@ window.__ModuleLoader__.load({
                 return h(GoalSyncButton, props);
             } catch (error) {
                 return h(FallbackButton, { message: safeText(error?.message ?? error) });
+            }
+        };
+    }
+
+    /**
+     * 最近一次见到的**会话 id**（模块级）。
+     *
+     * ★ 为什么需要它：`conversation.composer.dock` 这个槽，宿主渲染时**不传**会话 id
+     *   （宿主源码：`renderSlot("conversation.composer.dock", {})` —— 空对象），
+     *   而状态路由必须要会话 id 才给得出契约。
+     *   同一屏里 `conversation.input.dock`（同步按钮）在 composer.dock **之前**渲染，
+     *   按钮那边拿得到会话 id ⇒ 记在这里，进度条那边就用得上。
+     */
+    let latestGoalSessionId = '';
+
+    /**
+     * 记住最近一次见到的会话 id（空串不算）。
+     *
+     * @param {string} sessionId 会话 id。
+     */
+    function rememberGoalSessionId(sessionId) {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (id === '') return;
+        latestGoalSessionId = id;
+    }
+
+    /**
+     * 解析进度条该用哪个会话：先看宿主给的 props，再看模块级记着的那个。
+     *
+     * @param {any} props 宿主给的 props（composer.dock 那边通常是空对象）。
+     * @returns {string} 会话 id（取不到返回空串）。
+     */
+    function resolveGoalProgressSessionId(props) {
+        try {
+            const direct = resolveSessionId(props);
+            if (direct !== '') return direct;
+        } catch {
+            // props 形状怪不该让进度条炸掉 —— 取不到就回落到模块级记着的那个。
+        }
+        return latestGoalSessionId;
+    }
+
+    /**
+     * 算「插件自己的进度」：有契约、有里程碑就算；原生横幅在就不算（避免两个进度）。
+     *
+     * ★ 三态（用户 2026-11-24 的原话「只要有目标和里程碑，就会有进度条，
+     *   不管是不是同步目标过来推进了」）：
+     *   ① 有契约 + **没有**原生目标 → 显示（`2/3 已完成`）；
+     *   ② 有原生目标 → **不显示**（原生横幅自己负责，一个屏幕不许两个进度）；
+     *   ③ 没有契约（objective 空）→ **不显示**（不许出现「0/0」这种怪东西）。
+     *
+     * ★ 进度口径（**每条验收等权**，与面板 / 同步按钮那条进度条完全一致）：
+     *   契约里每条验收 —— 有 milestones 的按**里程碑数**算（done 的计入），
+     *   没有 milestones 的按 **1 条**算（该条 done 才 +1）。
+     *   ★ 「done」的来源：账本里的勾选记录（真实发生过的），
+     *     契约里声明的初始 done 也算（reduceAcceptanceChecks 已经把两者合并了），
+     *     没有账本记录时回落到契约自己声明的 done。
+     *
+     * @param {any} contract 插件自己的目标契约（state.contract）。
+     * @param {any} nativeGoal 原生目标（state.nativeGoal）：有值 = 原生横幅在。
+     * @param {any[]} [entries] 账本条目（state.entries）：里程碑勾选态的来源。
+     * @returns {{done: number, total: number, percent: number, text: string} | null}
+     */
+    function formatContractProgress(contract, nativeGoal, entries = []) {
+        // ② 原生横幅在 → 插件这条整体不显示（一个屏幕只留一个进度）。
+        if (isPlainObject(nativeGoal)) return null;
+        const source = isPlainObject(contract) ? contract : null;
+        if (!source) return null;
+        const objective = typeof source.objective === 'string' ? source.objective.trim() : '';
+        if (objective === '') return null;
+        const raw = Array.isArray(source.acceptance) ? source.acceptance : [];
+        // ★ 用面板**同一套**归约（reduceAcceptanceChecks）：账本记录优先，
+        //   契约里声明的初始 done 作为回落 —— 两端算出来的数必须是同一个。
+        const items = acceptanceItems(raw);
+        const checks = reduceAcceptanceChecks(Array.isArray(entries) ? entries : [], raw);
+        let done = 0;
+        let total = 0;
+        for (let index = 0; index < items.length; index += 1) {
+            const milestones = items[index].milestones;
+            const found = checks.get(index);
+            if (milestones.length > 0) {
+                total += milestones.length;
+                const list = found?.milestones ?? [];
+                done += list.filter((one) => one.checked === true).length;
+            } else {
+                total += 1;
+                const declared = raw[index]?.done === true;
+                done += (found?.checked === true || declared) ? 1 : 0;
+            }
+        }
+        // 一条验收都没有 → 没有进度可言（不许出现「0/0」）。
+        if (total === 0) return null;
+        return {
+            done,
+            total,
+            percent: Math.round((done / total) * 100),
+            text: `${done}/${total} 已完成`,
+        };
+    }
+
+    /**
+     * 建「进度条」组件（注册在 `conversation.composer.dock`）。
+     *
+     * ★ 三态由 formatContractProgress 决定（原生横幅在 / 没有契约 → 整体不渲染）。
+     * ★ 数据源：同一个状态路由（STATE_ROUTE_PATH）—— 契约 + 原生目标都在那份载荷里。
+     * ★ 轮询：每 2.5 秒取一次（与同步按钮同一节奏），目标一变进度就跟着变。
+     *
+     * @param {any} React 宿主的 React。
+     * @returns {Function} 组件。
+     */
+    function createGoalProgressEntry(React) {
+        const h = React.createElement;
+        const { useEffect, useState } = React;
+        ensureGoalContractStyles();
+
+        function GoalProgressEntry(props) {
+            // ★ 状态里**连会话 id 一起存**：会话切换时（宿主换 props），
+            //   旧会话的数据不许留在新会话的屏幕上 ⇒ 渲染前要比对会话 id。
+            const [state, setState] = useState(null);
+            useEffect(() => {
+                let cancelled = false;
+                const tick = () => {
+                    // ★ 每一拍都重新解析会话 id（宿主渲染 composer.dock 时不传 id，
+                    //   得靠 input.dock 那边的同步按钮记下的那个）。
+                    const sessionId = resolveGoalProgressSessionId(props);
+                    if (sessionId === '') return;
+                    fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
+                        .then((response) => readStateResponse(response))
+                        .catch(() => null)
+                        .then((result) => {
+                            if (cancelled || !result || !result.ok) return;
+                            setState({
+                                sessionId,
+                                contract: result.data?.contract ?? null,
+                                nativeGoal: result.data?.nativeGoal ?? null,
+                                entries: Array.isArray(result.data?.entries) ? result.data.entries : [],
+                            });
+                        });
+                };
+                tick();
+                const timer = setInterval(tick, 2500);
+                return () => { cancelled = true; clearInterval(timer); };
+            }, []);
+            // ★ 当前这一拍该用哪个会话（会话切换后立刻就是新的那个）。
+            const currentSessionId = resolveGoalProgressSessionId(props);
+            // ★ 会话对不上（数据还是上一个会话的）→ 这一拍**不渲染**（宁可空着也不显示别的会话的进度）。
+            if (state === null || state.sessionId !== currentSessionId) return null;
+            const progress = formatContractProgress(state.contract, state.nativeGoal, state.entries);
+            if (!progress) return null;
+            // ★ 用**原生 `<progress>`**（自带 role=progressbar，屏幕阅读器读得出数值）；
+            //   文案是**兄弟节点**，不塞进 <progress> 里（浏览器会忽略里面的文字）。
+            return h('div', {
+                className: 'gb-goal-progress',
+                'data-role': 'goal-progress',
+            },
+                h('progress', {
+                    className: 'gb-goal-progress-bar',
+                    'data-role': 'goal-progress-bar',
+                    value: progress.done,
+                    max: progress.total,
+                    'aria-label': progress.text,
+                }),
+                h('span', {
+                    className: 'gb-goal-progress-text',
+                    'data-role': 'goal-progress-text',
+                }, progress.text));
+        }
+
+        // 兜底：渲染出任何异常都不把原始错误抛给宿主（这一条只是装饰，不该炸掉整条 dock）。
+        const FallbackEntry = () => null;
+
+        return function GoalProgressEntryWithFallback(props) {
+            try {
+                return h(GoalProgressEntry, props);
+            } catch {
+                return h(FallbackEntry, {});
             }
         };
     }
@@ -8538,6 +8749,23 @@ window.__ModuleLoader__.load({
             }, createGoalSyncButton(React, translate)));
         } catch (error) {
             console.warn('[dsh-goal-contract] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
+        }
+        // ★ 「进度条」条目（conversation.composer.dock、order=10）：
+        //   用户 2026-11-24 的原话「未同步目标到DSH官方目标横幅的时候，我也需要有进度」——
+        //   所以**没同步成原生目标时，插件自己这条也要显示进度**。
+        //   ★ 原生横幅在时这条**整体不渲染**（一个屏幕不许两个进度）——
+        //     判定在 formatContractProgress 里（nativeGoal 非空 → 返回 null）。
+        //   ★ 整段包 try/catch：进度条挂不上**不许**连累页签与同步按钮。
+        try {
+            slots.inject(GOAL_PROGRESS_SLOT, () => slots.register({
+                name: GOAL_PROGRESS_SLOT,
+                id: GOAL_PROGRESS_ENTRY_ID,
+                order: GOAL_PROGRESS_ENTRY_ORDER,
+                locale: GOAL_TAB_ID,
+                label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
+            }, createGoalProgressEntry(React)));
+        } catch (error) {
+            console.warn('[dsh-goal-contract] 进度条挂载失败（页签与同步按钮不受影响）:', error?.message ?? error);
         }
         // ★ 左侧栏那条「欠账清单」入口**已删**（2026-11-05 用户拍板）：
         //   以前注册两处 —— `sidebar.panellist`（图标条目，id=dsh-goal-contract-debts）
