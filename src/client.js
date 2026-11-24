@@ -659,6 +659,167 @@ export const DASHBOARD_DEBT_LABEL = '我欠你的';
 export const DASHBOARD_QUEUE_LABEL = '你说的待定';
 
 // ════════════════════════════════════════════════════════════════════════════
+// ★★ 队列展示区：没销掉的记录（**失败要看得见**）+ 已结案的验收
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ★ 用户原话（2026-11-24）：「队列里销不掉的记录，用户在界面上看不见」。
+//
+// ★ 真相（读源码才知道）：结算失败时服务端会往账本追加一条
+//   `kind='queue'` / `reason='兜底也失败：…'` 的记录
+//   （src/tools.js → settleQueueStatus → recordFailure），
+//   但 `queue` 整个 kind 被 {@link LEDGER_HIDDEN_KINDS} 藏起来
+//   （t84：目标卡与新想法队列**不是目标变更**，台账只记目标），
+//   于是「销不掉」这件事在界面上**一点痕迹都没有**。
+//
+// ★ ★★ 本区**不动 LEDGER_HIDDEN_KINDS**：失败记录同样**不是「目标变更」**，
+//   塞进变更台账 = 把「台账只记目标」这件事又破坏一次。
+//   它该出现在**队列自己的展示区**（仪表盘第 2 列「还没完的事」）。
+
+/** 队列结算**失败**记录的原因标记（服务端 tools.js 写死的就是这个前缀）。 */
+export const QUEUE_FAILURE_REASON_MARK = '兜底也失败';
+/** 队列结算**成功**记录的原因前缀（服务端 tools.js 写死的就是这个前缀）。 */
+export const QUEUE_SETTLED_REASON_PREFIX = '目标路由 ';
+/** 「有 N 条没销掉」的文案模板（{n} = 条数）。 */
+export const QUEUE_FAILURE_NOTICE_TEMPLATE = '有 {n} 条没销掉';
+/** 「另有 N 条已随目标结案」的文案模板（{n} = 条数）。 */
+export const ACCEPTANCE_CLOSED_NOTICE_TEMPLATE = '另有 {n} 条已随目标结案';
+/** 验收结案记录的 kind（与服务端 ledger.js 同一个名字）。 */
+export const ACCEPTANCE_CLOSED_KIND = 'acceptance-closed';
+/** 验收结案的原因白名单（与服务端 ledger.js 同一个名单；名单外一律当 'explicit'）。 */
+export const ACCEPTANCE_CLOSED_REASONS = Object.freeze(['goal-replaced', 'goal-completed', 'explicit']);
+
+/**
+ * 归约「队列里没销掉的记录」（**只读**：不改账本、不改数据层）。
+ *
+ * ★ 口径：**每个队列条目最后一条「失败 / 成功结算」说了算**
+ *   （append-only 账本的通用口径，与 accept 记录一致）：
+ *   · 失败（reason 含「兜底也失败」）而**后面没有**成功结算 ⇒ 这条**没销掉**；
+ *   · 后面又成功结算了 ⇒ 已经销掉了，**不算**。
+ * ★ 同一条失败记了多次只算**一条**（用户看到的是「N 条没销掉」，不是「N 次失败」）。
+ * ★ 归不到具体条目的失败（载荷里没有队列 id）**照样算一条** ——
+ *   「说不清是哪条」不等于「没问题」；藏起来比说错更坏。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {Array<{id: string, reason: string, at: number}>} 没销掉的记录（旧的在前）。
+ */
+export function reduceQueueFailures(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    /** 每个队列条目的最后一条「失败 / 成功结算」。 */
+    const lastById = new Map();
+    /** 归不到具体条目的失败记录。 */
+    const unattributed = [];
+    for (const entry of list) {
+        if (!isPlainObject(entry)) continue;
+        if (String(entry.kind ?? '') !== 'queue') continue;
+        const reason = safeText(entry.reason);
+        const failed = reason.includes(QUEUE_FAILURE_REASON_MARK);
+        const settled = reason.startsWith(QUEUE_SETTLED_REASON_PREFIX);
+        // ★ 「新想法进队列」这类**不是**结算记录 → 一律不认（别把入队当成失败）。
+        if (!failed && !settled) continue;
+        const stamp = Number(entry.at);
+        const at = Number.isFinite(stamp) ? stamp : 0;
+        const id = safeText(isPlainObject(entry.queue) ? entry.queue.id : '');
+        if (id === '') {
+            if (failed) unattributed.push({ id: '', reason, at });
+            continue;
+        }
+        lastById.set(id, { failed, reason, at });
+    }
+    const out = [];
+    for (const [id, info] of lastById) {
+        if (!info.failed) continue;
+        out.push({ id, reason: info.reason, at: info.at });
+    }
+    out.push(...unattributed);
+    out.sort((left, right) => left.at - right.at);
+    return out;
+}
+
+/**
+ * 「有 N 条没销掉」的提示（**没有就不出**：count=0 时 text 是空串）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {{count: number, text: string, items: Array<{id: string, reason: string, at: number}>}}
+ */
+export function formatQueueFailureNotice(entries) {
+    const items = reduceQueueFailures(entries);
+    const count = items.length;
+    return {
+        count,
+        items,
+        text: count === 0 ? '' : QUEUE_FAILURE_NOTICE_TEMPLATE.replace('{n}', String(count)),
+    };
+}
+
+/**
+ * 归约「已随目标结案的验收」（**只读**：客户端自己算，不等服务端再算一次）。
+ *
+ * ★ 口径与服务端 ledger.js 的 reduceAcceptanceClosed **逐条一致**：
+ *   · 只认 `kind === 'acceptance-closed'` 的条目（别的 kind 就算带了同样的字段也不认）；
+ *   · 载荷读不出来（形状不对 / 一条都没说）→ 整条跳过
+ *     （一条「结案了什么都没说」的记录比没有记录更坏）；
+ *   · **最后一条**结案记录说了算（append-only 账本的通用口径）。
+ * ★ 身份口径：**标题**（trim 后）—— 与服务端同一把尺。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {Map<string, {reason: string, at: number}>} 验收标题 → 结案信息。
+ */
+export function reduceClosedAcceptance(entries) {
+    const out = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!isPlainObject(entry)) continue;
+        if (String(entry.kind ?? '') !== ACCEPTANCE_CLOSED_KIND) continue;
+        // ★ 载荷两处都认：嵌套的 `closed`（账本归一化后的形状）与摊平的字段。
+        const nested = isPlainObject(entry.closed) ? entry.closed : null;
+        const rawTitles = nested !== null ? nested.closedAcceptanceTitles : entry.closedAcceptanceTitles;
+        if (!Array.isArray(rawTitles)) continue;
+        const titles = rawTitles
+            .map((one) => safeText(one).trim())
+            .filter((one) => one !== '');
+        if (titles.length === 0) continue;
+        const rawReason = safeText(nested !== null ? nested.reason : entry.closedReason).trim();
+        const reason = ACCEPTANCE_CLOSED_REASONS.includes(rawReason) ? rawReason : 'explicit';
+        const stamp = Number(entry.at);
+        const payloadAt = Number(nested !== null ? nested.at : entry.at);
+        const at = Number.isFinite(stamp)
+            ? stamp
+            : (Number.isFinite(payloadAt) ? payloadAt : 0);
+        for (const title of titles) {
+            out.set(title, { reason, at });
+        }
+    }
+    return out;
+}
+
+/**
+ * 「另有 N 条已随目标结案」的提示（**没有就不出**：count=0 时 text 是空串）。
+ *
+ * ★ 只数**当前契约里还在的**那几条 —— 契约后来改了标题的，那是**新条目**，
+ *   不该继承旧条目的结案态（与服务端同一把尺）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {any[]} acceptanceItems 当前契约的验收条目（{title, milestones}）。
+ * @returns {{count: number, text: string, titles: string[]}}
+ */
+export function formatClosedAcceptanceNotice(entries, acceptanceItems) {
+    const closed = reduceClosedAcceptance(entries);
+    if (closed.size === 0) return { count: 0, text: '', titles: [] };
+    const titles = [];
+    for (const item of Array.isArray(acceptanceItems) ? acceptanceItems : []) {
+        const title = safeText(item?.title).trim();
+        if (title === '') continue;
+        if (!closed.has(title)) continue;
+        titles.push(title);
+    }
+    const count = titles.length;
+    return {
+        count,
+        titles,
+        text: count === 0 ? '' : ACCEPTANCE_CLOSED_NOTICE_TEMPLATE.replace('{n}', String(count)),
+    };
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // ★★ 审批卡片（越界「待你拍板」）：面板上那张卡
 // ════════════════════════════════════════════════════════════════════════════
 //
@@ -7741,6 +7902,22 @@ export function createGoalPanel(React) {
             //     归约必须拿到当前文本才能做比对，否则 amend 后旧 ✅ 会按序号长到新条目上。
             // ★★ t83：验收是「条目 + 里程碑」两层 —— 渲染用两层视图（标题行 + 子里程碑）。
             const acceptanceEntries = Array.isArray(contractView.acceptanceItems) ? contractView.acceptanceItems : [];
+            // ★★ 队列展示区：没销掉的记录（用户原话「队列里销不掉的记录，用户在界面上看不见」）。
+            //   ★ **只读**：从账本条目自己算，不另取数、不另发请求。
+            //   ★ 台账那边**一个字都没动**（LEDGER_HIDDEN_KINDS 原样）——
+            //     失败记录不是「目标变更」，它该出现在**队列自己的展示区**。
+            const queueFailureNotice = formatQueueFailureNotice(state?.entries ?? []);
+            // ★★ 已结案的验收（与服务端 reduceAcceptanceState 同一把尺）：
+            //   已结案的条目**不再计入「进行中」**，另用一句话说清「另有 N 条已随目标结案」。
+            const closedAcceptanceNotice = formatClosedAcceptanceNotice(
+                state?.entries ?? [],
+                acceptanceEntries,
+            );
+            const closedAcceptanceTitles = new Set(closedAcceptanceNotice.titles);
+            // ★ 已结案的条目从「进行中」里剔出去（没结案时 activeAcceptance 与从前**逐条相同**）。
+            const activeAcceptance = acceptanceEntries
+                .map((entry, index) => ({ entry, index }))
+                .filter((one) => closedAcceptanceTitles.has(safeText(one.entry?.title).trim()) !== true);
             const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? [], acceptanceEntries);
             // ★ 一条验收算「已完成」：整条被勾上了，**或者**它下面的里程碑全做完了。
             const isAcceptanceDone = (index) => {
@@ -7749,7 +7926,8 @@ export function createGoalPanel(React) {
                 const milestones = found?.milestones ?? [];
                 return milestones.length > 0 && milestones.every((one) => one.checked === true);
             };
-            const acceptanceDone = acceptanceEntries.filter((_, index) => isAcceptanceDone(index)).length;
+            // ★ 已结案的条目**不计入「已完成」**（没结案时与从前**逐条相同**）。
+            const acceptanceDone = activeAcceptance.filter((one) => isAcceptanceDone(one.index)).length;
             /**
              * 勾上 / 取消勾一个验收条件（**只往账本追加一条记录**，绝不改历史）。
              *
@@ -8314,7 +8492,7 @@ export function createGoalPanel(React) {
                 ? `${dashboardObjective.slice(0, 59)}…`
                 : dashboardObjective;
             const dashboardDone = acceptanceDone;
-            const dashboardTotal = acceptanceEntries.length;
+            const dashboardTotal = activeAcceptance.length;
             // ★ 状态点：**不能只靠颜色** —— 点 + 文字 + aria-label / title 三样都有。
             const dashboardStatusColor = goalStatus.state === 'complete'
                 ? 'var(--dsw-alias-label-tertiary)'
@@ -8325,8 +8503,8 @@ export function createGoalPanel(React) {
                         : 'var(--dsw-alias-state-success-primary)'));
             const dashboardStatusText = goalStatus.text;
             // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
-            const dashboardNext = acceptanceEntries
-                .map((entry, index) => ({ entry, index }))
+            //   ★ 已结案的验收**不在待办里**（activeAcceptance 已把它们剔出去）。
+            const dashboardNext = activeAcceptance
                 .filter((one) => !isAcceptanceDone(one.index))
                 .slice(0, 5);
             // ★★ 2026-11-24（task-8）：第 2 列把「欠账」与「未完结事项」**合并成一列**。
@@ -8426,6 +8604,20 @@ export function createGoalPanel(React) {
                         title: `已完成 ${dashboardDone} / ${dashboardTotal} 条验收条目`,
                         style: { ...badgeStyle },
                     }, `${dashboardDone}/${dashboardTotal} 条`),
+                    // ★★ 已结案的验收：在**目标自己的展示区**（顶栏）标一句，
+                    //   说清「另有 N 条已随目标结案」—— 不然进度条会让人以为还在进行中。
+                    //   ★ 没有已结案的条目时**一个节点都不加**（展开数组而不是三元）。
+                    ...(closedAcceptanceNotice.count > 0
+                        ? [h('span', {
+                            'data-role': 'panel-acceptance-closed-notice',
+                            title: closedAcceptanceNotice.titles.join('\n'),
+                            style: {
+                                ...cardDescStyle,
+                                margin: '0',
+                                color: 'var(--dsw-alias-label-tertiary)',
+                            },
+                        }, closedAcceptanceNotice.text)]
+                        : []),
                     // 「同步」：沿用**已有**的同步开关（同一个路由、同一个请求体），不新造请求。
                     h('button', {
                         'data-role': 'panel-dashboard-sync',
@@ -8532,6 +8724,21 @@ export function createGoalPanel(React) {
                         style: cardStyle,
                     },
                         h('h3', { 'data-role': 'panel-col-debts-title', style: cardTitleStyle }, DASHBOARD_PENDING_TITLE),
+                        // ★★ 队列展示区：有**没销掉的记录**时必须一眼看见
+                        //   （用户原话：「队列里销不掉的记录，用户在界面上看不见」）。
+                        //   ★ **用展开数组而不是三元**：没有失败记录时这一列的 children
+                        //     与改动前**逐字节相同**（回归保护，见 test/queue-failure-visible.test.mjs）。
+                        ...(queueFailureNotice.count > 0
+                            ? [h('div', {
+                                'data-role': 'panel-queue-failure-notice',
+                                title: queueFailureNotice.items.map((one) => one.reason).join('\n'),
+                                style: {
+                                    ...cardDescStyle,
+                                    color: 'var(--dsw-alias-state-error-primary)',
+                                    fontWeight: '500',
+                                },
+                            }, queueFailureNotice.text)]
+                            : []),
                         dashboardPendingTop.length === 0
                             ? h('div', { 'data-role': 'panel-debts-empty', style: noteStyle }, '暂时没有')
                             : dashboardPendingTop.map((one) => h('div', {

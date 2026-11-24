@@ -138,6 +138,43 @@ export const LEDGER_STATE_KINDS = Object.freeze(['complete', 'pause']);
 export const LEDGER_ACCEPT_KINDS = Object.freeze(['accept']);
 
 /**
+ * 账本条目的**验收结案**类型（`acceptance-closed`）。
+ *
+ * ★ 要解决的真 bug（2026-11-24 用户拍板）：
+ *   `goal_route` 的 `replace` 动作**只换目标陈述（objective）**，不碰验收条目（acceptance）——
+ *   换完目标后，旧目标的验收原样留着标「进行中」，账本里**没有任何一条记录说明它们怎么了**：
+ *   目标和验收对不上，但没人知道。
+ *   用户拍板的修法（方案 A）：**能自动判断的自动做，判断不了的才拦** ——
+ *   旧验收**全勾完** → 自动结案归档；旧验收**没勾完** → 拒绝这次 replace。
+ *
+ * ★ 为什么必须是**账本条目**（而不是另存一份状态文件）：
+ *   这个插件的状态一律从账本事件**算出来**（见 {@link reduceAcceptanceState}）——
+ *   另存一份状态就是第二份真相，两份一漂移就说不清「这条到底算不算数」。
+ *   所以「结案」本身就是一条 append-only 事件：历史改不了、事后查得到、能抗重启。
+ *
+ * ★ 载荷形状（写在条目的 `closed` 字段里，见 {@link normalizeAcceptanceClosedPayload}）：
+ *   - `closedAcceptanceTitles: string[]` —— 哪几条验收被结案（**标题原文**）；
+ *   - `reason` —— `'goal-replaced' | 'goal-completed' | 'explicit'`（白名单外一律当 `explicit`）；
+ *   - `at` —— 结案时刻（与条目时刻一致；freezeEntry 会补时间戳）。
+ *
+ * ★ 身份口径：**标题**（不是序号）——
+ *   序号会随插入位移；标题也可能被改写，但结案事件记的就是「当时契约里那几条的原文」，
+ *   读侧拿**当前契约的标题**去对（与 {@link reduceAcceptanceChecks} 的「文本是身份」同一把尺）：
+ *   对得上 → 这条已结案；对不上（契约后来把验收改了）→ 那已经是**新条目**了，不该继承结案态。
+ */
+export const LEDGER_ACCEPTANCE_CLOSED_KINDS = Object.freeze(['acceptance-closed']);
+
+/**
+ * 验收结案的**原因**白名单。
+ *
+ * - `goal-replaced`：目标被换掉，旧验收随之结案归档。
+ * - `goal-completed`：目标收尾，旧验收随之结案归档。
+ * - `explicit`：手工 / 其它原因结案（白名单外的值一律归到这一档 —— 宁可说「手工」，
+ *   也不许编一个不存在的原因）。
+ */
+export const ACCEPTANCE_CLOSED_REASONS = Object.freeze(['goal-replaced', 'goal-completed', 'explicit']);
+
+/**
  * 账本条目的**里程碑被拒**类型（`reject`）。
  *
  * ★ 为什么失败也要记账（2026-11-06 用户契约第④条）：
@@ -394,6 +431,60 @@ export function reduceAcceptanceChecks(entries, acceptance = null) {
 }
 
 /**
+ * 从一条账本条目里取出「验收结案」载荷（**两条入口，同一个归一化结果**）。
+ *
+ * ★ 为什么有两条入口：
+ *   - **正典**：嵌套载荷 `entry.closed = { closedAcceptanceTitles, reason, at }`
+ *     （与 accept / card / queue / debt 同一套载荷模式，见 {@link normalizeAcceptanceClosedPayload}）；
+ *   - **兼容**：顶层字段 `entry.closedAcceptanceTitles` + `entry.closedReason`。
+ *   两条入口**归一化成同一个形状**再往下走 —— 归约层只认这一个形状，
+ *   所以「同一件事两个真相」的风险没有出现（写侧用哪种写法都不会丢内容）。
+ *
+ * @param {any} entry 账本条目。
+ * @returns {{closedAcceptanceTitles: string[], reason: string, at: number}|null}
+ */
+export function acceptanceClosedPayloadOf(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const nested = normalizeAcceptanceClosedPayload(entry.closed);
+    if (nested !== null) return nested;
+    if (!Array.isArray(entry.closedAcceptanceTitles)) return null;
+    return normalizeAcceptanceClosedPayload({
+        closedAcceptanceTitles: entry.closedAcceptanceTitles,
+        reason: entry.closedReason,
+        at: entry.at,
+    });
+}
+
+/**
+ * 归约「验收结案」事件（`kind='acceptance-closed'`）→ 验收标题 → 结案信息。
+ *
+ * ★ 口径：**最后一条**结案记录说了算（append-only 账本的通用口径，与 accept 记录一致）。
+ * ★ 只认 `kind === 'acceptance-closed'` 的条目 —— 别的 kind 就算带了同样的字段也不认
+ *   （账本里出现没见过的 kind 时要**跳过**，绝不让面板炸掉）。
+ * ★ 载荷读不出来（形状不对 / 一条都没说）的条目**直接跳过**：
+ *   一条「结案了什么都没说」的记录比没有记录更坏 —— 它会让读侧以为「没结案任何东西」。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {Map<string, {reason: string, at: number}>} 验收标题（trim 后） → 结案信息。
+ */
+export function reduceAcceptanceClosed(entries = []) {
+    const out = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '') !== 'acceptance-closed') continue;
+        const payload = acceptanceClosedPayloadOf(entry);
+        if (payload === null) continue;
+        // ★ 时刻以**条目时刻**为准（条目才是账本上的事实）；条目没时刻才用载荷里的。
+        const stamp = Number(entry.at);
+        const at = Number.isFinite(stamp) ? stamp : payload.at;
+        for (const title of payload.closedAcceptanceTitles) {
+            out.set(title, { reason: payload.reason, at });
+        }
+    }
+    return out;
+}
+
+/**
  * 验收两层的**完整视图**（每条验收 + 每条里程碑 + 各自的勾选态）。
  *
  * ★ 为什么要有它：{@link reduceAcceptanceChecks} 只覆盖「有 accept 记录」的条目；
@@ -412,9 +503,15 @@ export function reduceAcceptanceChecks(entries, acceptance = null) {
 export function reduceAcceptanceState(entries, acceptance = null) {
     const items = acceptanceItems(acceptance);
     const checks = reduceAcceptanceChecks(entries, acceptance);
+    // ★★ task-19：**验收结案**（kind='acceptance-closed'）——
+    //   「这几条随旧目标结案了，不再作数」。不认这一层，旧验收会永远挂着标「进行中」。
+    const closedMap = reduceAcceptanceClosed(entries);
     const list = items.map((item, index) => {
         const found = checks.get(index);
         const itemChecked = found?.checked === true;
+        // ★ 身份口径：**标题**（trim 后）——与 reduceAcceptanceChecks 的「文本是身份」同一把尺。
+        //   契约后来把验收改了（标题对不上）→ 那已经是**新条目**了，不该继承结案态。
+        const closed = closedMap.get(String(item.title ?? '').trim()) ?? null;
         return {
             index: index + 1,
             title: item.title,
@@ -434,18 +531,33 @@ export function reduceAcceptanceState(entries, acceptance = null) {
                     exitCode: hit?.exitCode ?? -1,
                 };
             }),
+            // ★★ task-19：已结案的条目 —— 状态是「**已结案**」而不是「进行中」。
+            //   ★ 「没有就不建字段」：没结案时条目与从前**逐字节相同**（回归保护，
+            //     见 test/acceptance-closed.test.mjs）。
+            ...(closed === null ? {} : {
+                closed: true,
+                closedReason: closed.reason,
+                closedAt: closed.at,
+            }),
         };
     });
+    // ★★ task-19：已结案的条目**不再计入「进行中」** —— 分母（total）与分子（done）
+    //   都只算**有效**条目。这正是要修的那个现象：「旧目标的验收原样留着标进行中」。
+    //   没结案时 active === list，下面四个数字与从前**逐字节相同**。
+    const active = list.filter((one) => one.closed !== true);
+    const closedCount = list.length - active.length;
     return {
         items: list,
         // ★★ t3：done 数与**客户端 isAcceptanceDone 同一口径** ——
         //   一条验收算「已完成」= 整条被勾上了，**或者**它下面的里程碑全做完了。
         //   （以前服务端只数「整条勾了」，客户端数两种 → 同一份数据两个数字对不上。）
-        done: list.filter((one) => one.checked
+        done: active.filter((one) => one.checked
             || (one.milestones.length > 0 && one.milestones.every((m) => m.checked))).length,
-        total: list.length,
-        milestoneDone: list.reduce((sum, one) => sum + one.milestones.filter((m) => m.checked).length, 0),
-        milestoneTotal: list.reduce((sum, one) => sum + one.milestones.length, 0),
+        total: active.length,
+        milestoneDone: active.reduce((sum, one) => sum + one.milestones.filter((m) => m.checked).length, 0),
+        milestoneTotal: active.reduce((sum, one) => sum + one.milestones.length, 0),
+        // ★ 已结案条数 —— **没有就不建字段**（没结案时返回值与从前逐字节相同）。
+        ...(closedCount > 0 ? { closedCount } : {}),
     };
 }
 
@@ -612,6 +724,10 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     ...LEDGER_DEBT_KINDS,
     ...LEDGER_ACCEPT_KINDS,
     ...LEDGER_REJECT_KINDS,
+    // ★ 2026-11-24（task-19）：**验收结案**的留痕（kind='acceptance-closed'）。
+    //   目标被换掉时，旧验收随之结案归档 —— 不记这一条，账本里就没人说得清
+    //   「那几条旧验收到底怎么了」（这正是本次要修的真 bug）。
+    ...LEDGER_ACCEPTANCE_CLOSED_KINDS,
     // ★ 2026-11-11（t22）：目标变更**被拒**的留痕（不进契约归约、不进变更台账）。
     ...LEDGER_DENY_KINDS,
     // ★ M1 契约对账硬闸的三种留痕（见 ACK_GATE_KINDS 的说明）。
@@ -759,8 +875,11 @@ export function goalCompletion(entries, acceptance = null) {
     const state = reduceGoalState(entries);
     const acc = reduceAcceptanceState(entries, acceptance);
     const doneItems = acc.items
-        .filter((item) => item.checked === true
-            || (item.milestones.length > 0 && item.milestones.every((one) => one.checked === true)))
+        // ★★ task-19：**已结案**的条目不进「已完成」清单 ——
+        //   它随旧目标归档了，不再是「做完了可以重开」的那一条（口径与 done / total 一致）。
+        .filter((item) => item.closed !== true
+            && (item.checked === true
+                || (item.milestones.length > 0 && item.milestones.every((one) => one.checked === true))))
         .map((item) => ({
             index: item.index,
             title: item.title,
@@ -998,6 +1117,9 @@ function freezeEntry(entry, goalId) {
     // ★ 验收勾选载荷（kind='accept'）。和 debt 一样**逐项严查**——
     //   白名单外的字段一律不进账本；index 不合法就整条丢掉（宁可少一条，不许造一条假的勾选）。
     const accept = normalizeAcceptPayload(entry.accept);
+    // ★ 验收结案的载荷（kind='acceptance-closed'）——同样**逐项严查**：形状不对就不建字段
+    //   （没有它时**连字段都不建** —— 老条目原样兼容，账本结构其余部分一个字没动）。
+    const closed = normalizeAcceptanceClosedPayload(entry.closed);
     // ★ t84：目标卡与新想法队列的载荷（同样**逐项严查**：形状不对就不建字段）。
     const card = normalizeCardPayload(entry.card);
     const queue = normalizeQueuePayload(entry.queue);
@@ -1035,6 +1157,7 @@ function freezeEntry(entry, goalId) {
         ...(missingCard ? { missingCard: true } : {}),
         ...(debt === null ? {} : { debt }),
         ...(accept === null ? {} : { accept }),
+        ...(closed === null ? {} : { closed }),
         ...(card === null ? {} : { card }),
         ...(queue === null ? {} : { queue }),
         ...(capture === null ? {} : { capture }),
@@ -1081,6 +1204,37 @@ export function normalizeAcceptPayload(input) {
         exitCode: Number.isFinite(Number(input.exitCode)) ? Number(input.exitCode) : -1,
         ...(milestone === '' ? {} : { milestone }),
         ...(milestoneText === '' ? {} : { milestoneText }),
+    });
+}
+
+/**
+ * 把「验收结案」载荷规整成能进账本的形状（**逐项严查**，不合格整条丢掉）。
+ *
+ * ★ 与 {@link normalizeAcceptPayload} 同一套口径：白名单外的字段一律不进账本；
+ *   形状不对就**整条丢掉**（宁可少一条，不许造一条假结案）。
+ *   —— 理由同上：账本条目的字段清单是**写死**的，不在这里加分支，
+ *   写入端带了 `closed` 而这里没分支，读回来就是 undefined（同一类坑见 471 行与 accept 那次）。
+ *
+ * @param {any} input 原始载荷。
+ * @returns {{closedAcceptanceTitles: string[], reason: string, at: number}|null}
+ */
+export function normalizeAcceptanceClosedPayload(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    // ★ 必填：得说清「哪几条被结案」。没给 / 不是数组 / 一条都没有 → 整条丢掉
+    //   （一条「结案了什么都没说」的记录，比没有记录更坏：它会让读侧以为「没结案任何东西」）。
+    if (!Array.isArray(input.closedAcceptanceTitles)) return null;
+    const titles = input.closedAcceptanceTitles
+        .map((one) => String(one ?? '').trim())
+        .filter((one) => one !== '');
+    if (titles.length === 0) return null;
+    // ★ 原因走白名单：白名单外的值归到 'explicit'（宁可说「手工」，也不许编一个不存在的原因）。
+    const rawReason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    const reason = ACCEPTANCE_CLOSED_REASONS.includes(rawReason) ? rawReason : 'explicit';
+    const at = Number(input.at);
+    return Object.freeze({
+        closedAcceptanceTitles: Object.freeze(titles),
+        reason,
+        at: Number.isFinite(at) ? at : 0,
     });
 }
 

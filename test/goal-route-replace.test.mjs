@@ -41,6 +41,15 @@ test('★★ t31 goal_route replace：有契约 + 有待处理路由 → 整段�
     kind: 'declare',
     to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
   });
+  // ★ task-20：replace 现在要求「旧验收已结案」才放行 —— 这份契约的旧验收已勾完（下面这条 accept）。
+  await ledger.append({
+    goalId: 's-t31',
+    revision: 1,
+    at: Date.now(),
+    kind: 'accept',
+    by: 'model',
+    accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
+  });
 
   const replaced = await tool.execute(
     { action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
@@ -150,6 +159,15 @@ test('★★ t31 goal_route replace：旧目标没丢 —— 账本那条 amend 
     at: Date.now(),
     kind: 'declare',
     to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
+  });
+  // ★ task-20：replace 现在要求「旧验收已结案」才放行 —— 这份契约的旧验收已勾完（下面这条 accept）。
+  await ledger.append({
+    goalId: 's-t34',
+    revision: 1,
+    at: Date.now(),
+    kind: 'accept',
+    by: 'model',
+    accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
   });
 
   await tool.execute({ action: 'replace', replaceText: '新目标全文' }, exec);

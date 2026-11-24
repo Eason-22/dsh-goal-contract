@@ -45,6 +45,15 @@ test('★★ ① 正常销账：按 id 匹配得上 → replace 走 append 语�
     kind: 'declare',
     to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['甲'] },
   });
+  // ★ task-20：replace 现在要求「旧验收已结案」才放行 —— 这份契约的旧验收已勾完（下面这条 accept）。
+  await ledger.append({
+    goalId: 's-qf-1',
+    revision: 1,
+    at: Date.now(),
+    kind: 'accept',
+    by: 'model',
+    accept: { index: 0, checked: true, text: '甲', evidence: 'node --test', exitCode: 0 },
+  });
   // 队列里放一条 open 的「甲」。
   await ledger.append({
     goalId: 's-qf-1',

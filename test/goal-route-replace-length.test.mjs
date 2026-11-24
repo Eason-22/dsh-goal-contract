@@ -48,6 +48,15 @@ test('★★ t32 goal_route replace：正好 100 个汉字 → 放行，目标�
     kind: 'declare',
     to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
   });
+  // ★ task-20：replace 现在要求「旧验收已结案」才放行 —— 这份契约的旧验收已勾完（下面这条 accept）。
+  await ledger.append({
+    goalId: 's-len-1',
+    revision: 1,
+    at: Date.now(),
+    kind: 'accept',
+    by: 'model',
+    accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
+  });
 
   // 正好 100 个汉字（码点 = 100，UTF-16 码元也是 100）。
   const exactly100 = '字'.repeat(100);
@@ -137,6 +146,15 @@ test('★★ t32 goal_route replace：100 个 emoji（各占 2 个 UTF-16 码元
     at: Date.now(),
     kind: 'declare',
     to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
+  });
+  // ★ task-20：replace 现在要求「旧验收已结案」才放行 —— 这份契约的旧验收已勾完（下面这条 accept）。
+  await ledger.append({
+    goalId: 's-len-3',
+    revision: 1,
+    at: Date.now(),
+    kind: 'accept',
+    by: 'model',
+    accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
   });
 
   const emoji100 = '😀'.repeat(100);

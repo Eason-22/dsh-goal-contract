@@ -150,6 +150,9 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     // ★★ 目标路由闸：挂不上任何验收条的**用户发言**，模型必须三选一
     //   （append 只追加 / queue 排队 / skip 须写理由）。
     'goal_route',
+    // ★★ task-23：**直接销账**的独立入口（不必绕道 goal_route 就能把某条待办销成
+    //   done / dropped）。★ 多一个入口 = 模型忘了路由时那条待办不会永远 open。
+    'goal_settle_queue',
     // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
     //   ★ 只读：查一次不动账本、不写状态 —— 可以放心反复调。
     'goal_status',
@@ -1180,6 +1183,78 @@ const DEBT_TOOL_OUTPUT = {
                         status: { type: 'string', enum: [...DEBT_STATES] },
                     },
                     required: ['id', 'type', 'content', 'evidence', 'status'],
+                    additionalProperties: true,
+                },
+            },
+        },
+        required: ['ok', 'status', 'message'],
+        additionalProperties: true,
+    },
+    render: (_args, value) => [{ type: 'text', text: String(value?.message ?? JSON.stringify(value)) }],
+};
+
+/**
+ * ★★ task-23：`goal_settle_queue`（**直接销账**）能销成的状态。
+ *
+ * ★ 为什么只有 done / dropped：销账 = 这条待办**不再挂着**。
+ *   `noted`（已并入目标）是**别的入口**（goal_route 的 append / replace）写的；
+ *   `open`（还在排队）不是「销掉」——
+ *   本工具只负责「这件事处理完了」与「这件事不做了」两种结局。
+ */
+export const QUEUE_SETTLE_STATUSES = Object.freeze(['done', 'dropped']);
+
+/**
+ * ★★ task-23：`goal_settle_queue` 接受的字段（**逐项严查**：白名单外的字段一律拒）。
+ *
+ * ★ 与 `goal_settle`（欠账销账）同一个口径：多写一个字段就当没看见 →
+ *   调用方以为自己销了，其实没销（账本会说假话）。
+ */
+export const QUEUE_SETTLE_ALLOWED_KEYS = Object.freeze(['id', 'text', 'status', 'reason']);
+
+/**
+ * `goal_settle_queue`（**直接销账**）专用的输出契约。
+ *
+ * ★ 为什么单独一份：它多返回几个字段（销掉的是哪条 / 相似度 / 当前还开着哪些），
+ *   每一个都必须**写进 schema** —— 宿主拿这份 schema 校验工具返回值，
+ *   漏写一个字段就可能在运行时炸（踩过的历史坑）。
+ *
+ * ★ `open` 是**当前还开着的**未完结条目（id + 文字前 30 字）：
+ *   挑不中时要把它们列出来 —— 调用方据此改口或改用 id 精确指定，
+ *   而不是面对一句「没找到」干瞪眼。
+ */
+const QUEUE_SETTLE_TOOL_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            ok: { type: 'boolean' },
+            status: { type: 'string', enum: ['ok', 'error'] },
+            // ★ **不许声明 goalId**（tools.test.mjs 会逐个工具查）：
+            //   目标永远跟会话走，模型不许指定目标 —— 契约里出现 goalId 就是给模型开口子。
+            //   （返回**值**里带 goalId 是全仓统一做法，与其它工具一致。）
+            kind: { type: 'string', enum: [...LEDGER_ALL_KINDS] },
+            revision: { type: 'integer' },
+            message: { type: 'string' },
+            // 销掉的是哪一条。
+            settledId: { type: 'string' },
+            settledStatus: { type: 'string', enum: [...QUEUE_SETTLE_STATUSES] },
+            settledText: { type: 'string' },
+            // ★ changed=false = 那条本来就已经是目标状态（没改、没写账本）。
+            changed: { type: 'boolean' },
+            // ★ 怎么挑中的：id（精确指定）/ text（按文字相似度）。
+            matchedBy: { type: 'string', enum: ['id', 'text'] },
+            // 按文字挑时的相似度（按 id 挑时不带这个字段）。
+            similarity: { type: 'number' },
+            // 当前还开着几条 / 分别是什么。
+            openCount: { type: 'integer' },
+            open: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        id: { type: 'string' },
+                        text: { type: 'string' },
+                    },
+                    required: ['id', 'text'],
                     additionalProperties: true,
                 },
             },
@@ -2575,6 +2650,87 @@ export function reviewContractPaths({ allow, deny, workspaceRoot = '', rootTrust
         });
     }
     return { warnings, suggestedAllow };
+}
+
+/**
+ * ★★ task-22：两段文字的**相似度**（0~1）—— 2 字片段的 Dice 系数。
+ *
+ * ★ 为什么不引库：这个仓**零第三方依赖**是硬规矩，
+ *   而「像不像」这件事用字符重叠就够 —— 不需要编辑距离库，更不需要向量库。
+ *
+ * ★ 怎么算：
+ *   - 两段文字各自去掉空白、转小写，切成**相邻 2 字片段**（中文按字切）；
+ *   - 分数 = 2 × 共有片段数 ÷ (两边片段总数)  ← Dice 系数，落在 0~1；
+ *   - 只有 1 个字的文字按「那一个字」算一个片段
+ *     （不然「甲」这种短句永远得 0 分，兜底就永远挑不出来）。
+ *
+ * @param {string} left 左边的文字。
+ * @param {string} right 右边的文字。
+ * @returns {number} 0~1 的相似度（完全不像 = 0）。
+ */
+export function textSimilarity(left, right) {
+    const shingles = (value) => {
+        const text = String(value ?? '').replace(/\s+/gu, '').toLowerCase();
+        const out = new Set();
+        if (text.length === 0) return out;
+        if (text.length === 1) {
+            out.add(text);
+            return out;
+        }
+        for (let i = 0; i + 1 < text.length; i += 1) out.add(text.slice(i, i + 2));
+        return out;
+    };
+    const a = shingles(left);
+    const b = shingles(right);
+    if (a.size === 0 || b.size === 0) return 0;
+    let shared = 0;
+    for (const one of a) {
+        if (b.has(one)) shared += 1;
+    }
+    return (2 * shared) / (a.size + b.size);
+}
+
+/**
+ * ★★ task-22：按**文字相似度**挑一条最像的队列条目（兜底结算用）。
+ *
+ * ★ 为什么要有：兜底原来是「无条件取最后一条 open」——
+ *   多条待办同时挂着时会关错（用户看到的是「关掉的不是我说过的那件事」）。
+ *   改成按文字相似度挑**最像的那一条**。
+ *
+ * ★ 全都不像（最高分 0）时返回 null —— 由调用方**退回取最后一条 open**
+ *   （旧行为不许丢：「不结账」正是要修的那个 bug）。
+ *
+ * ★ 并列（分数一样）时取**靠后**的那条（与旧兜底「取最后一条」方向一致）。
+ *
+ * @param {any[]} entries 候选队列条目。
+ * @param {string[]} texts 这次销账带的原文片段。
+ * @returns {{entry: any, score: number, candidates: number}|null}
+ *   挑得到时给「挑中的那条 + 相似度 + 候选条数」；全都不像时给 null。
+ */
+export function pickMostSimilarQueueEntry(entries, texts) {
+    const list = Array.isArray(entries) ? entries : [];
+    const fragments = (Array.isArray(texts) ? texts : [])
+        .map((one) => String(one ?? '').trim())
+        .filter((one) => one !== '');
+    let best = null;
+    let bestScore = 0;
+    for (const entry of list) {
+        const text = String(entry?.text ?? '').trim();
+        if (text === '') continue;
+        let score = 0;
+        for (const fragment of fragments) {
+            const one = textSimilarity(text, fragment);
+            if (one > score) score = one;
+        }
+        // ★ 并列时靠后的赢（`>=`）：与旧兜底「取最后一条」方向一致。
+        if (best === null || score >= bestScore) {
+            best = entry;
+            bestScore = score;
+        }
+    }
+    // ★ 全都不像（0 分）→ null：调用方退回「最后一条 open」，不许不结账。
+    if (best === null || bestScore <= 0) return null;
+    return { entry: best, score: bestScore, candidates: list.length };
 }
 
 /**
@@ -5345,6 +5501,61 @@ downgradeApproved = null,
                         : `这个会话还没有目标契约：先用 goal_declare 声明，再${action === 'reopen' ? '重开里程碑' : '新增里程碑'}。`);
             }
         }
+        // ★★ task-20：**replace 的前置检查** —— 换目标之前，先给旧验收一个交代。
+        //   ★ 要修的真 bug（用户 2026-11-24 拍板方案 A）：
+        //     `replace` 只换目标陈述（objective），**不碰验收条目（acceptance）** ——
+        //     换完目标后，旧目标的验收原样留着标「进行中」，账本里**没有任何一条记录说明它们怎么了**：
+        //     目标和验收对不上，但没人知道。
+        //     用户拍板的修法：**能自动判断的自动做，判断不了的才拦** ——
+        //     旧验收**全勾完** → 自动写一条结案记录（kind='acceptance-closed'）再照常 replace；
+        //     旧验收**没勾完** → **拒绝**这次 replace，并把三条出路说清楚。
+        //   ★ 位置要紧：**读出 current 之后、任何 ledger.append 之前** ——
+        //     不满足条件时账本**一笔都不写**（不许出现「目标没换掉、账本里却留了一条半截记录」）。
+        //   ★ 只判 replace 这一个动作：append 只追加、不改验收，不该被这道闸拦
+        //     （reopen / add / queue / skip 同理 —— 一个都不受影响）。
+        if (action === 'replace') {
+            // 读侧口径与 reduceAcceptanceState **同一把尺**：
+            //   · 已结案的条目不算「进行中」（task-19 的结案层）；
+            //   · 「做完」= 整条被勾上 **或** 它下面的里程碑全做完（与 done 的口径逐字一致）。
+            const oldAcceptance = reduceAcceptanceState(await ledger.history(goalId), current.acceptance);
+            const openItems = oldAcceptance.items.filter((one) => one.closed !== true);
+            const pendingItems = openItems.filter((one) => !(one.checked
+                || (one.milestones.length > 0 && one.milestones.every((m) => m.checked))));
+            if (pendingItems.length > 0) {
+                // ★ 拒绝：账本一笔都不写（这次调用到此为止，目标也没换）。
+                return failure(
+                    goalId,
+                    `旧验收还有 ${pendingItems.length} 条没做完，换目标前得先给它们一个交代`
+                    + ' —— 这次 replace 一笔都没写，目标也没换：\n'
+                    + pendingItems.map((one, index) => `  ${index + 1}. ${one.title}`).join('\n')
+                    + '\n三条出路（挑一条做掉，再重新调 replace）：\n'
+                    + `① 先做完：用 goal_accept 把上面这 ${pendingItems.length} 条标完成`
+                    + '（每条都要带能跑的证据命令），然后再 replace。\n'
+                    + '② 明确废弃：用 goal_amend 把上面这几条从验收里删掉或改写'
+                    + '（这一步就是「废弃」的落地方式 —— 账本那次 amend 会记着旧验收是哪几条），然后再 replace。\n'
+                    + '③ 目标没变、只是想加内容：用 append 而不是 replace'
+                    + '（append 不改验收，不会被这道闸拦）。',
+                );
+            }
+            // ★ 全做完（或旧验收本来就是空的）→ **自动结案**：把旧验收归档一条，
+            //   账本里从此说得清「那几条旧验收怎么了」（是「已结案」，不是「已完成」）。
+            //   ★ 旧验收为空 / 已全部结案 → 没什么可结，就**不写**结案记录
+            //     （没东西可结还留一条空记录，比没有记录更坏）。
+            const closedTitles = openItems
+                .map((one) => String(one.title ?? '').trim())
+                .filter((one) => one !== '');
+            if (closedTitles.length > 0) {
+                await ledger.append({
+                    goalId,
+                    revision,
+                    at,
+                    kind: 'acceptance-closed',
+                    reason: '目标路由 replace：旧验收全做完，随旧目标结案归档',
+                    by: 'model',
+                    closed: { closedAcceptanceTitles: closedTitles, reason: 'goal-replaced', at },
+                });
+            }
+        }
         // ★★ t30：reopen 的目标**先找出来**（找不到 / 那条还没做完 → 就别写路由记录 ——
         //   写一条「已重开」的假记录，账本会说假话）。
         let reopenTarget = null;
@@ -5738,15 +5949,30 @@ downgradeApproved = null,
             // ① 先按 id 找（老逻辑一个字没动：id 只由文字决定，文字对得上就是它）。
             let target = entries.find((entry) => ids.has(String(entry?.id ?? ''))) ?? null;
             // ② ★★ 兜底：按 id 找不到（模型 quote 与当初记进队列的原话不完全一致）时，
-            //   退回「账本写入顺序里最后一条还 open 的条目」——
-            //   三选一的结果与队列现状对不上 = 账本会说假话（比不拦更糟），
-            //   所以宁可对上最近这条，也不许让队列条目永远停在 open。
+            //   按**文字相似度**挑最像的那一条（task-22）。
+            //   ★ 为什么不再「无条件取最后一条」：多条待办同时挂着时会关错 ——
+            //     用户看到的是「关掉的不是我说过的那件事」。
+            //   ★ 全都不像（分数全是 0）→ 仍退回取最后一条 open：
+            //     三选一的结果与队列现状对不上 = 账本会说假话（比不拦更糟），
+            //     所以宁可对上最近这条，也不许让队列条目永远停在 open。
             let byFallback = false;
+            let fallbackNote = '';
             if (!target) {
                 const openEntries = reduceQueueEntries(history);
                 if (openEntries.length > 0) {
-                    target = openEntries[openEntries.length - 1];
+                    const picked = pickMostSimilarQueueEntry(openEntries, textList);
+                    const chosen = picked?.entry ?? openEntries[openEntries.length - 1];
+                    const score = picked?.score ?? 0;
+                    const label = String(chosen?.quote || chosen?.text || '').slice(0, 30);
+                    target = chosen;
                     byFallback = true;
+                    // ★ reason 里必须看得出「选的是哪条、像多少、比了几条」——
+                    //   万一还是挑错了，账本能还原当时的判断依据。
+                    fallbackNote = ' —— ★ 按 id 没匹配上，'
+                        + (picked
+                            ? '按文字相似度挑最像的一条兜底结算'
+                            : '全都不像，退回最近一条 open 兜底结算')
+                        + `（选中「${label}」 相似度=${score.toFixed(3)} 候选=${openEntries.length} 条）`;
                 }
             }
             // ③ 一条 open 都没有 → 真失败（不许静默 return false：账本要留痕）。
@@ -5774,7 +6000,7 @@ downgradeApproved = null,
                 queue: payload,
                 reason: `目标路由 ${action}：队列条目状态改为 ${status}`
                     + `（${String(target.quote ?? target.text ?? '')}）`
-                    + (byFallback ? ' —— ★ 按 id 没匹配上，退回最近一条 open 兜底结算' : ''),
+                    + (byFallback ? fallbackNote : ''),
                 by: 'model',
             });
             return true;
@@ -5786,6 +6012,196 @@ downgradeApproved = null,
                 `[dsh-goal-contract] 队列状态迁移失败（不影响本次路由）: goalId=${goalId} 目标状态=${status} 原因=${error?.message ?? error}`,
             );
             return false;
+        }
+    };
+
+    /**
+     * ★★ task-23：**直接销账**的独立入口（不必绕道 goal_route）。
+     *
+     * ★ 为什么要有：销账原本只有 goal_route 一个入口 ——
+     *   模型觉得某件事处理完了、直接干活忘了路由，那条待办就**永远 open**
+     *   （这正是用户报的「旧事重提」的深层原因之一）。
+     *   这里多开一个口：模型能直接把某条待办销成 done / dropped。
+     *
+     * ★★ 为什么**不抽 settleQueueStatus 出来共用**（本单最关键的取舍）：
+     *   settleQueueStatus 的依赖**全在模块级**（queue.js 的纯函数 + deps 里的
+     *   ledger / logger），抽出来技术上不难。但它与本工具的语义有**三处不一样**：
+     *     ① 目标状态：它是**由路由动作推导**的（queueStatusAfterRoute），
+     *        本工具由调用方**直接给** done / dropped；
+     *     ② 匹配不上时：它**必须兜底结账**（全都不像就退回最后一条 open）——
+     *        那正是「关错」的风险；本工具**必须明确失败**并列出当前 open；
+     *     ③ 失败时：它要往账本写一条失败留痕；本工具**账本一条都不许写**。
+     *   合成一个函数就得让其中一边变错 → 所以**各自一份**，
+     *   只共享 queue.js 的**纯函数**（同一套读侧 / 同一套改状态 / 同一个相似度挑选）。
+     *
+     * ★ 账本写法和 goal_route 内部**完全一致**：kind='queue' + 改后的整条条目 +
+     *   reason 里留痕（谁销的 / 为什么）—— 读侧按 id 取最后一条说了算。
+     */
+    const handleSettleQueue = async (args = {}, exec = {}) => {
+        // ★ 与 goal_route 同一个取法（rules.js 的 sessionIdFrom）：
+        //   取不到会话 id 就**明确失败**（绝不猜一个 id 写进别人的账本）。
+        const goalId = sessionIdFrom(exec);
+        if (!goalId) {
+            return failure(goalId, '取不到会话 id —— 不许把销账写进别人的账本，本次没有写入账本。');
+        }
+        const unknown = Object.keys(args ?? {})
+            .filter((key) => !QUEUE_SETTLE_ALLOWED_KEYS.includes(key));
+        if (unknown.length > 0) {
+            return failure(
+                goalId,
+                `goal_settle_queue 不接受这些字段：${unknown.join('、')}`
+                + `（只接受 ${QUEUE_SETTLE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
+            );
+        }
+        const wantedId = String(args?.id ?? '').trim();
+        const wantedText = String(args?.text ?? '').trim();
+        const status = String(args?.status ?? '').trim();
+        const reason = String(args?.reason ?? '').trim();
+        if (!QUEUE_SETTLE_STATUSES.includes(status)) {
+            return failure(
+                goalId,
+                `goal_settle_queue 的 status 只许是 ${QUEUE_SETTLE_STATUSES.join(' / ')}`
+                + `（收到「${status}」）—— 本次没有写入账本。`,
+            );
+        }
+        if (reason === '') {
+            return failure(
+                goalId,
+                'goal_settle_queue 必须写 reason（为什么销这一条）—— 没有理由的销账说不清，'
+                + '本次没有写入账本。',
+            );
+        }
+        if (wantedId === '' && wantedText === '') {
+            return failure(
+                goalId,
+                'goal_settle_queue 要销哪条？给 id（精确指定）或 text（按文字挑最像的一条）'
+                + '—— 本次没有写入账本。',
+            );
+        }
+        try {
+            const history = await ledger.history(goalId, 500);
+            const allEntries = reduceAllQueueEntries(history);
+            const openEntries = reduceQueueEntries(history);
+            // 当前还开着哪些（挑不中时要能据此改口 / 改用 id 精确指定）。
+            const openList = openEntries.map((entry) => ({
+                id: String(entry?.id ?? ''),
+                text: String(entry?.quote || entry?.text || '').slice(0, 30),
+            }));
+            let target = null;
+            let matchedBy = 'id';
+            let similarity = null;
+            if (wantedId !== '') {
+                // ① 按 id 精确找（在**全部**条目里找 —— noted 的条目也能被销成 dropped）。
+                //   ★ 找不到就**明确失败**：绝不退回「按文字猜一条」——
+                //     调用方点名要销哪条，销错一条比不销更糟。
+                target = allEntries.find((entry) => String(entry?.id ?? '') === wantedId) ?? null;
+                if (!target) {
+                    return failure(
+                        goalId,
+                        `队列里没有 id=${wantedId} 的条目 —— 本次没有写入账本。`
+                        + `当前有 ${openEntries.length} 条未完结：`
+                        + (
+                            openList.length === 0
+                                ? '（没有）'
+                                : openList.map((one) => `「${one.text}」`).join('、')
+                        ),
+                        { openCount: openEntries.length, open: openList },
+                    );
+                }
+            } else {
+                // ② 按文字挑最像的一条（task-22 的**同一个**函数 → 口径完全一致）。
+                //   ★ 挑不中（相似度全是 0）→ **明确失败**，不许退回「最后一条 open」：
+                //     兜底结账是 goal_route 的口径（那里宁可不结账也不让队列永远 open）；
+                //     本工具是「人/模型点名销一条」—— 猜错一条就是销错一条。
+                matchedBy = 'text';
+                const picked = pickMostSimilarQueueEntry(openEntries, [wantedText]);
+                if (!picked) {
+                    return failure(
+                        goalId,
+                        `没有找到跟「${wantedText}」像的未完结条目 —— 本次没有写入账本。`
+                        + `当前有 ${openEntries.length} 条未完结：`
+                        + (
+                            openList.length === 0
+                                ? '（没有）'
+                                : openList.map((one) => `「${one.text}」`).join('、')
+                        )
+                        + '。改口再试，或改用 id 精确指定。',
+                        { openCount: openEntries.length, open: openList },
+                    );
+                }
+                target = picked.entry;
+                similarity = picked.score;
+            }
+            const targetId = String(target?.id ?? '');
+            const targetText = String(target?.quote || target?.text || '');
+            // ③ 已经是这个状态了 → 什么都不用改（不是失败，也不写账本）。
+            if (String(target?.status ?? '') === status) {
+                return {
+                    ok: true,
+                    status: 'ok',
+                    goalId,
+                    kind: 'queue',
+                    settledId: targetId,
+                    settledStatus: status,
+                    settledText: targetText,
+                    changed: false,
+                    matchedBy,
+                    ...(similarity === null ? {} : { similarity }),
+                    openCount: openEntries.length,
+                    open: openList,
+                    message: `队列条目「${targetText}」已经是 ${status} 了，不用再销 —— 本次没有写入账本。`,
+                };
+            }
+            // ④ 改状态 + 留痕（与 goal_route 内部**同一种写法**：append-only，再写一条同 id 的）。
+            const updated = updateQueueEntry(allEntries, targetId, { status });
+            const payload = updated.find((entry) => String(entry?.id ?? '') === targetId);
+            if (!payload) {
+                return failure(
+                    goalId,
+                    '找到条目但改不出新状态（updateQueueEntry 没给出改后的条目）—— 本次没有写入账本。',
+                );
+            }
+            const at = now();
+            const revision = await ledger.currentRevision(goalId);
+            await ledger.append({
+                goalId,
+                revision,
+                at,
+                kind: 'queue',
+                queue: payload,
+                reason: `直接销账：队列条目状态改为 ${status}（${targetText}）—— ${reason}`,
+                by: 'model',
+            });
+            const stillOpen = reduceQueueEntries(await ledger.history(goalId, 500));
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'queue',
+                revision,
+                settledId: targetId,
+                settledStatus: status,
+                settledText: targetText,
+                changed: true,
+                matchedBy,
+                ...(similarity === null ? {} : { similarity }),
+                openCount: stillOpen.length,
+                open: stillOpen.map((entry) => ({
+                    id: String(entry?.id ?? ''),
+                    text: String(entry?.quote || entry?.text || '').slice(0, 30),
+                })),
+                message: `队列条目「${targetText}」已销为 ${status}。`
+                    + `这个会话还剩 ${stillOpen.length} 条未完结。`,
+            };
+        } catch (error) {
+            // ★ 失败不许写账本（写账本本身就是失败的原因之一，再写一次会递归失败）。
+            logger?.warn?.(
+                `[dsh-goal-contract] 直接销账失败（不影响其它工具）: goalId=${goalId} 原因=${error?.message ?? error}`,
+            );
+            return failure(
+                goalId,
+                `直接销账失败：${error?.message ?? error} —— 本次没有写入账本。`,
+            );
         }
     };
 
@@ -6223,6 +6639,40 @@ downgradeApproved = null,
             }, ['action']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleRoute,
+        },
+        {
+            // ★★ task-23：**直接销账**的独立入口（不必绕道 goal_route）。
+            //   为什么要有：销账原本只有 goal_route 一个入口 —— 模型觉得某件事处理完了、
+            //   直接干活忘了路由，那条待办就永远 open（用户报的「旧事重提」）。
+            name: 'goal_settle_queue',
+            description: '**直接销掉**一条未完结事项（不必绕道 goal_route）。'
+                + '★ 什么时候用：某条待办你已经处理完了 / 决定不做了 —— '
+                + '用本工具把它销成 done（做完了）或 dropped（不做了）。'
+                + '★ 要销哪条：给 id（精确指定）或 text（按文字挑**最像**的那条）。'
+                + '★ reason 必填（一句话）：为什么销这一条 —— 会进账本，可审计。'
+                + '★ 挑不中时**明确失败**并列出当前还开着的条目，**账本一条都不写** —— '
+                + '不会替你瞎销一条。',
+            parameters: strictObject({
+                id: {
+                    type: 'string',
+                    description: '要销的队列条目 id（精确指定）。给了它就按 id 找，找不到就明确失败。',
+                },
+                text: {
+                    type: 'string',
+                    description: '按文字挑一条未完结事项（挑**最像**的那条）。没给 id 时用它。',
+                },
+                status: {
+                    type: 'string',
+                    enum: [...QUEUE_SETTLE_STATUSES],
+                    description: '销成什么：done（做完了）/ dropped（不做了）。',
+                },
+                reason: {
+                    type: 'string',
+                    description: '一句话：为什么销这一条（**必填**，会进账本、可审计）。',
+                },
+            }, ['status', 'reason']),
+            output: QUEUE_SETTLE_TOOL_OUTPUT,
+            execute: handleSettleQueue,
         },
         {
             // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。

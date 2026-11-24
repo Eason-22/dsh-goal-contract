@@ -72,6 +72,10 @@ import './debt-id.test.mjs';
 import './temp-file-gone.test.mjs';
 // P0-3a：amend 换契约后，旧 ✅ 不许按序号继承。
 import './acceptance-reset.test.mjs';
+// task-19：验收结案（kind='acceptance-closed'）—— 结案后旧验收不再算「进行中」。
+import './acceptance-closed.test.mjs';
+// ★ task-20：goal_route 的 replace 前置检查（旧验收没结案就别换目标：没做完 → 拒且账本零写入；全做完 → 自动结案）。
+import './route-replace-closes-acceptance.test.mjs';
 // P0-5：目标变更闸在重启后不许锁死会话。
 import './gate-after-restart.test.mjs';
 // 上架通用性（契约第⑧条）：源码零生态名、依赖零他人插件、多端两半都在。
@@ -171,6 +175,12 @@ import './queue-settle-noted.test.mjs';
 import './queue-settle-fallback.test.mjs';
 // ★ task-7：面板队列的显示层截断（几百字的原话在面板上要能一眼扫完；数据层一个字都不动）。
 import './queue-truncate.test.mjs';
+// ★ task-21：队列展示区 —— 没销掉的记录看得见（有 N 条没销掉）+ 已结案的目标标出来。
+import './queue-failure-visible.test.mjs';
+// ★ task-22：兜底结算按文字相似度挑最像的一条（全都不像才退回最后一条 open）。
+import './queue-fallback-similarity.test.mjs';
+// ★ task-23：直接销账的独立入口 goal_settle_queue（按 id / 按文字挑；挑不中时账本一条都不写）。
+import './settle-queue-tool.test.mjs';
 // ★ task-9：汇报格式写进插件注入（目标 + 里程碑表格）—— 首句引导文案 + pre-step 一行提示。
 import './report-format-tip.test.mjs';
 // task-2：注入上下文硬预算上限（injection-budget）。
