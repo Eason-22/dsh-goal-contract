@@ -1,7 +1,6 @@
 {
   "name": "dsh-goal-contract",
   "version": "0.1.1",
-  "private": true,
   "type": "module",
   "description": "DSH plugin that keeps a session's goals, milestones and acceptance traceable and flags drift.",
   "license": "MIT",
@@ -20,7 +19,8 @@
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
-    "ORIGIN.md"
+    "ORIGIN.md",
+    "CHANGELOG.md"
   ],
   "keywords": [
     "dsh",
@@ -54,5 +54,13 @@
   "scripts": {
     "build:client": "node src/client.js",
     "test": "node --test test/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Eason-22/dsh-goal-contract.git"
+  },
+  "homepage": "https://github.com/Eason-22/dsh-goal-contract#readme",
+  "bugs": {
+    "url": "https://github.com/Eason-22/dsh-goal-contract/issues"
   }
 }

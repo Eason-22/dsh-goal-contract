@@ -108,7 +108,14 @@ test('package.json 元数据正确', () => {
   //   那条断言在下面（一直都有）。这里只校验形状。
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/, 'version 必须是 x.y.z 形式的 semver');
   assert.equal(pkg.type, 'module');
-  assert.equal(pkg.private, true);
+  // ★ 2026-11-25：这一行原来断言 `private: true`（本地开发期防误发的保护）。
+  //   0.1.1 是要正式发布的版本，那个开关必须去掉——npm 见到 private 会直接拒发。
+  //   所以改成断言「可发布元数据在位」，防的是另一种误发：缺 description / 缺仓库地址 /
+  //   CHANGELOG 没进包（后者会让 npm 页面的更新说明是空的）。
+  assert.equal(pkg.private, undefined, '要发布的版本不能是 private（npm 会拒发）');
+  assert.ok(pkg.description && pkg.description.length > 0, 'description 不能为空');
+  assert.equal(pkg.repository?.url, 'git+https://github.com/Eason-22/dsh-goal-contract.git');
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes('CHANGELOG.md'), 'files 白名单必须包含 CHANGELOG.md');
   assert.equal(pkg.exports['.'], './src/index.js');
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml');
   assert.ok(pkg.scripts.test, 'scripts.test 必须存在');
