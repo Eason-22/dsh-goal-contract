@@ -2293,7 +2293,12 @@ export function apply(ctx, config = {}) {
      *     这句每回合都念的提示一旦出现「队列」二字，就会被当成回合末提醒，
      *     把那条用例的条数数多。措辞避开「队列」二字，两边用例都不用动。
      */
-    const reportFormatTip = () => '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成）；做完一条里程碑就用 goal_accept 勾上，用户在面板上才看得见进度；用户提新要求时，先判并入现有目标（goal_amend 加里程碑）还是排队（goal_route），别开工把要求丢了。';
+    // ★ 2026-11-25 用户口径：「不要太啰嗦」。原来 130 字，删掉的是
+    //   「列出目标与各里程碑」「用户在面板上才看得见进度」「别开工把要求丢了」这类
+    //   **解释性**短语 —— 它们讲的是「为什么」，而这一句要的是「做什么」。
+    //   三件事（表格 / goal_accept 勾里程碑 / 新要求先判并入还是排队）一件没少。
+    //   ★ 措辞仍避开「队列」二字（见下方原注释里 turn-end-tip 用例的过滤规则）。
+    const reportFormatTip = () => '汇报进度用表格（✅完成 / ⬜未完成），做完一条里程碑就用 goal_accept 勾上；用户提新要求时，先判并入现有目标（goal_amend）还是排队（goal_route）。';
     // ★★ R3：**已经处理过**的那些话（会话 → 它们的 key 集合）。
     //   为什么要有：轮末触发会对**同一句**再 arm 一次 → 下一轮结算时留下一条
     //   「模型没有处理这句话」的兜底记录 —— 而模型**明明处理过了**。
@@ -5522,13 +5527,22 @@ const rememberAction = (sessionId, execution) => {
                                         // ★★ 注入体量的硬预算（task-2）：注入文本直接进 decision.messages，
                     //   撑爆会把整轮请求顶掉（真机：maximum context length is 1048576 tokens）。
                     //   所以这里过一道硬闸：超预算只保留最近 N 条 + 文本写明被截断 + WARN 留痕。
+                    // ★★ 2026-11-25 用户口径：「每步注入的两条长提醒合并成一条」。
+                    //   原来「工具失败简报」和「欠账清单」是**两段各自开头**的正文
+                    //   （一段以「本轮工具失败…」起、一段以「【欠账提醒】…」起），
+                    //   模型每轮都读两遍「这里有一堆事」的架势。现在合成一段
+                    //   （label 统一叫「开工前提醒」）：工具失败只有一行摘要，排在欠账前面。
+                    //   ★ 顺序仍有意义：fitInjectionBudget 超预算时**从尾往前**保留，
+                    //     所以这段放最后 = 欠账/失败这类「会丢东西」的内容优先保住。
+                    const preworkText = [toolBrief, debtText]
+                        .filter((one) => one !== '')
+                        .join('\n');
                     const budgeted = fitInjectionBudget([
                         { label: '卡住提醒', text: stuckTip },
                         // ★★ t33：「你还没有目标」的提醒（提醒，不是闸）。
                         { label: '目标提醒', text: noGoalTip },
                         { label: '待确认承诺', text: promiseTip },
-                        { label: '工具失败简报', text: toolBrief === '' ? '' : `【上一轮工具失败简报】${toolBrief}` },
-                        { label: '欠账清单', text: debtText },
+                        { label: '开工前提醒', text: preworkText },
                     ], {
                         budget: INJECTION_BUDGET_CHARS,
                         keepRecent: INJECTION_KEEP_RECENT,

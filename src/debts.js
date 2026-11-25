@@ -608,15 +608,17 @@ export function buildDebtBriefing(debts, now = Date.now(), { limit = DEBT_BRIEF_
         const evidence = String(debt?.evidence ?? '').trim();
         return `- ${describeDebt(debt, now)}｜证据：${evidence === '' ? '（缺）' : evidence}`;
     });
+    // ★ 2026-11-25 用户口径：「不要太啰嗦」。这一段原来四层（标题 + 清单 + 尾巴 +
+    //   两句动作说明），压成三层：标题直给条数，清单照旧，动作压一行。
+    //   「证据」字段必须留着 —— 它是「这条欠账凭什么成立」的唯一线索，删了就成了空话。
     const tail = rest > 0
-        ? `另有 ${rest} 条未完结，可在「目标追踪」面板查看，或让我用 goal_debts 工具查。`
+        ? `另有 ${rest} 条，面板或 goal_debts 可查。`
         : '';
     return [
-        `【欠账提醒】这个会话还有 ${sorted.length} 条没清的欠账（开工前先看一眼）：`,
+        `【欠账提醒】还有 ${sorted.length} 条没清：`,
         ...lines,
         ...(tail === '' ? [] : [tail]),
-        '处理方式：做完了调 goal_settle 清掉（临时文件类要确认真删掉了）；'
-        + '还没做的继续做，或者调 goal_owe 把新的欠账记下来。',
+        '清掉用 goal_settle（临时文件要确认真删了），新欠账用 goal_owe。',
     ].join('\n');
 }
 
@@ -2400,9 +2402,11 @@ export function buildToolFailureBrief({ failures = [], successes = [] } = {}) {
         }
         real.push(`${tool === '' ? '工具' : tool}${message === '' ? '' : `：${message.slice(0, 120)}`}`);
     }
+    // ★ 2026-11-25 同上：这一句是**每轮都可能出现**的，括号里那句解释原先 27 字，
+    //   压到 14 字 —— 「被闸拦截或重试后成功」→「被拦下或重试成功」，意思一个不少。
     const head = `本轮工具失败 ${list.length} 次`
-        + (forgiven > 0 ? `（其中 ${forgiven} 次是被闸拦截或重试后成功，不算真失败）` : '');
-    if (real.length === 0) return `${head}；没有真失败。`;
+        + (forgiven > 0 ? `（${forgiven} 次已被拦下或重试成功，不算）` : '');
+    if (real.length === 0) return `${head}，无真失败。`;
     return `${head}；真失败 ${real.length} 次：${real.join('；')}。`;
 }
 

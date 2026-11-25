@@ -1618,7 +1618,17 @@ export function buildSources(sources) {
  */
 export function buildGoalStatus(input) {
     const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-    const boardState = GOAL_STATES.includes(source.boardState) ? source.boardState : 'active';
+    // ★★ 2026-11-25（用户报障：session-0f49fc3a「又完全没建目标和里程碑」）：
+    //   **没有契约 ≠ 进行中。** 旧代码在 boardState 不是合法状态值时兜底成 'active'，
+    //   而「一条 declare/amend 都没有」的会话正好就是这种情况（130 条台账全是
+    //   action/brief/capture-sample，reduceGoalState 一个都不认）⇒ 面板显示「进行中」。
+    //   ⇒ reduceGoalState 现在多返回一个 started：没见过 declare/amend 就是 false。
+    //     started === false 时 state 固定为 'none'（**不是** GOAL_STATES 里的值，
+    //     它表示「还没有目标」，不该混进账本白名单）。
+    const notStarted = source.started === false;
+    const boardState = notStarted
+        ? 'none'
+        : (GOAL_STATES.includes(source.boardState) ? source.boardState : 'active');
     const nativeState = ['active', 'paused', 'blocked', 'complete'].includes(source.nativeState)
         ? source.nativeState
         : '';
@@ -1626,7 +1636,8 @@ export function buildGoalStatus(input) {
     let origin = 'ledger';
     // ★ 反向同步：原生侧说了「结束 / 停住」→ 看板跟着显示。
     //   账本已经是「已完成」时**以账本为准**（它是权威记录）。
-    if (state !== 'complete') {
+    //   ★ 但 none 态不参与：连目标都没有，谈不上「已完成 / 已暂停」。
+    if (state !== 'complete' && state !== 'none') {
         if (nativeState === 'complete') {
             state = 'complete';
             origin = 'native';
@@ -2936,6 +2947,9 @@ export function createStateRouteHandler({
                 //   别的会话完成目标，不该把本会话标成已完成）。
                 goalStatus: buildGoalStatus({
                     boardState: boardStatus.state,
+                    // ★★ 2026-11-25：把「有没有声明过目标」一起传进去 —— 没有它，
+                    //   上面就只能拿 boardStatus.state 的默认值 'active' 冒充「进行中」。
+                    started: boardStatus.started,
                     at: boardStatus.at,
                     reason: boardStatus.reason,
                     by: boardStatus.by,

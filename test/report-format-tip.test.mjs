@@ -70,7 +70,7 @@ const prePayload = (sessionId, turn = 1) => ({
  *   ★ 「目标压到 100 字」**不在**这一条里：那条只在建目标时讲一次（firstGoalGuideText），
  *   已经建好、只是超过 100 字时，才由 objectiveOverLimitText 在后面补一句（用户 2026-11-15 定稿口径）。
  */
-const TIP = '汇报进度时用表格列出目标与各里程碑（✅完成 / ⬜未完成）；做完一条里程碑就用 goal_accept 勾上，用户在面板上才看得见进度；用户提新要求时，先判并入现有目标（goal_amend 加里程碑）还是排队（goal_route），别开工把要求丢了。';
+const TIP = '汇报进度用表格（✅完成 / ⬜未完成），做完一条里程碑就用 goal_accept 勾上；用户提新要求时，先判并入现有目标（goal_amend）还是排队（goal_route）。';
 
 /** 把 pre-step 注入的消息文本拼起来（每条注入消息一行）。 */
 function injectedText(decision) {

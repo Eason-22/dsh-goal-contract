@@ -834,6 +834,15 @@ export function reduceGoalState(entries) {
     let at = null;
     let reason = '';
     let by = '';
+    // ★★ 2026-11-25（用户报障：session-0f49fc3a「又完全没建目标和里程碑」）：
+    //   **「有没有声明过目标」必须是一个独立的事实，不能靠 state 反推。**
+    //   真机读数：那个会话 130 条台账（action 52 / brief 45 / capture-sample 16 /
+    //   ack-gate-armed 15 / owe 1 / settle 1），**declare 条数 = 0** —— 但下面这个循环
+    //   对这六种 kind 全部 `continue` 跳过，于是 state 一直停在 DEFAULT_GOAL_STATE='active'，
+    //   面板就显示「进行中」。**「没有」被兜底成了「有」。**
+    //   ⇒ 新增 started：只在见过 declare / amend（真正把契约写进账本的那两条）时才为 true。
+    //     它与 state 正交：started=false 时 state 毫无意义，调用方必须据此判「还没建」。
+    let started = false;
     for (const entry of list) {
         if (!entry || typeof entry !== 'object') continue;
         const kind = String(entry.kind ?? '');
@@ -842,6 +851,10 @@ export function reduceGoalState(entries) {
         else if (kind === 'complete') next = 'complete';
         else if (kind === 'pause') next = 'paused';
         if (next === null) continue;
+        // ★ 走到这里说明见到了一条「能定义目标」的条目（declare/amend/complete/pause）。
+        //   只认 declare/amend 为「建过目标」：complete/pause 理论上不会先于 declare 出现，
+        //   万一历史账本有这种脏数据，也不该被当成「建过」。
+        if (kind === 'declare' || kind === 'amend') started = true;
         const declared = entry.state;
         if (declared !== undefined && declared !== null && !isGoalState(declared)) {
             // 白名单外的状态值 → 这一条**不改状态**（丢弃，不许瞎显示）。
@@ -854,7 +867,7 @@ export function reduceGoalState(entries) {
         if (typeof entry.reason === 'string') reason = entry.reason;
         if (typeof entry.by === 'string' && entry.by.trim() !== '') by = entry.by;
     }
-    return { state, at, reason, by };
+    return { state, at, reason, by, started };
 }
 
 /**

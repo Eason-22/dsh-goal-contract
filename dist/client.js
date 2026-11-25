@@ -1,4 +1,4 @@
-/* source-sha256: 14107c20f9d32e08 */
+/* source-sha256: b2d4ad166932817f */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3058,12 +3058,23 @@ window.__ModuleLoader__.load({
             text: '已暂停',
             color: 'var(--dsw-alias-state-warn-primary)',
         },
+        // ★★ 2026-11-25（用户报障：session-0f49fc3a「又完全没建目标和里程碑」）：
+        //   「还没有目标」是一个**真实存在的状态**，不是「状态不认识」。
+        //   以前它被下面的兜底吞成了 active ⇒ 面板显示「进行中」，用户以为建好了。
+        //   配色用中性灰（不是 business 蓝）：它既不是「在推进」，也不是「出了事」。
+        none: {
+            state: 'none',
+            text: '还没建目标',
+            color: 'var(--dsw-alias-label-secondary)',
+        },
     });
 
     /**
      * 把服务端给的**目标状态**整理成面板能直接用的东西（字段不可信 → 逐个检查）。
      *
      * ★ 没有状态 / 状态不认识 → 按「进行中」处理（面板照常显示，不空白、不崩）。
+     * ★★ 例外（2026-11-25）：`none`（服务端明确说「还没有目标」）**必须原样透传**，
+     *   绝不能被上面那条兜底吞成「进行中」——否则整条修复在客户端就被抵消掉了。
      *
      * @param {any} goalStatus 状态路由给的 goalStatus。
      * @returns {{state: string, text: string, color: string, at: number|null, reason: string, by: string, source: string, completedAtText: string}}

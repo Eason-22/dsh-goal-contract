@@ -115,7 +115,7 @@ test('★ 轮次简报：一行说清失败几次 / 几次被闸拦截或重试�
   ];
   const brief = buildToolFailureBrief({ failures, successes: [] });
   assert.match(brief, /本轮工具失败 3 次/);
-  assert.match(brief, /1 次是被闸拦截或重试后成功/);
+  assert.match(brief, /1 次已被拦下或重试成功/);
   assert.match(brief, /真失败 2 次/);
   assert.match(brief, /pwsh：exit code 1/, '真失败逐条点名（工具名 + 人话原因）');
   assert.ok(!brief.includes('delivery_mode'), '被闸拦下的不点名（那是合理的设计失败）');
@@ -124,8 +124,8 @@ test('★ 轮次简报：一行说清失败几次 / 几次被闸拦截或重试�
     failures,
     successes: [{ tool: 'pwsh', at: 4000 }],
   });
-  assert.match(forgiven, /3 次是被闸拦截或重试后成功/);
-  assert.match(forgiven, /没有真失败/);
+  assert.match(forgiven, /3 次已被拦下或重试成功/);
+  assert.match(forgiven, /无真失败/);
   // 没有失败 → 空串（不注入废话）。
   assert.equal(buildToolFailureBrief({ failures: [] }), '');
 });
