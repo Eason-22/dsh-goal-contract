@@ -2281,6 +2281,10 @@ export function apply(ctx, config = {}) {
     //   语义与 noGoalWork 同款（进程内会话态，不落盘）：同一会话只说一次，
     //   说第二遍就是噪音 —— 模型对重复的流程提示会形成免疫力，效果反而更差。
     const firstGuideSessions = new Map();
+    // ★★ 2026-11-25（用户报障「目标做完了、又提一堆新需求，却什么提示都没有」）：
+    //   去重键用 userTurnMark（同一回合内不变、用户再发话才变）——pre-step 每个模型步都跑，
+    //   不去重就是每步念一遍。
+    const completedGoalSeen = new Map();
     // ★★ 汇报格式提醒：**已经提醒过**的回合（sessionId → 那一轮的标识）。
     //   语义与 firstGuideSessions 同款（进程内会话态，不落盘），但去重键不是「会话」：
     //   pre-step **每个模型步**都跑一次，同一轮会跑好几次 —— 用「用户这一轮说了什么」的
@@ -5213,6 +5217,53 @@ const rememberAction = (sessionId, execution) => {
                     //
                     // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
                     //   一条 source.kind='system' 的消息），**不另造一套机制**。
+                    // ── ★★ 目标已完成提醒（2026-11-25 用户报障）──────────────────
+                    //
+                    // ★ 用户原话：「比如你当前的目标已经完成了，刚刚我又发了一堆需求给你，
+                    //   但是你没有收到注入信息提示你要替换目标和里程碑。」
+                    //
+                    // ★ 病根：原来的「目标已完成 + 又来新活」只做了一件事 ——
+                    //   `considerRouteGate` 挂一条待路由，等模型**真要调工具**时才拦下来。
+                    //   它**从不往对话里注入任何文字**，所以用户提需求时什么都没看到。
+                    //   这是「只有闸、没有引导」：闸是等它动手才开口，引导是主动说话。
+                    //
+                    // ★ 这里补的是引导那一条：**人类回合 + 目标确实全做完** ⇒ 主动说一句。
+                    //   ★ 判据只用 `ledger.goalCompletion`（账本纯计算，不调模型）——
+                    //     原来的判定依赖路由抽取模型跑出的 outcome.completed，
+                    //     模型没跑或超时就连闸都不挂，这是第二道隐患；这条不经过模型。
+                    // ★ 去重：按 userTurnMark，一个回合只说一次（pre-step 每步都跑）。
+                    let goalDoneText = '';
+                    try {
+                        const doneMark = String(lastUserMarks.get(sessionId) ?? '');
+                        const doneQuote = String(lastUserText.get(sessionId) ?? '').trim();
+                        if (doneMark !== '' && doneQuote !== ''
+                            && completedGoalSeen.get(sessionId) !== doneMark) {
+                            const doneContract = await ledger.read(sessionId);
+                            if (doneContract) {
+                                const doneHistory = await ledger.history(sessionId);
+                                const doneCompletion = goalCompletion(doneHistory, doneContract.acceptance);
+                                if (doneCompletion?.completed === true) {
+                                    completedGoalSeen.set(sessionId, doneMark);
+                                    goalDoneText = '【目标已完成】这条目标的所有验收都做完了。'
+                                        + `你这一轮说的是新的：「${doneQuote}」——`
+                                        + '先把这件事挂上去再动手：用它重开某条已完成的里程碑（goal_route 的 reopen），'
+                                        + '或者往目标里加一条（goal_route 的 add / goal_amend）。'
+                                        + '不挂就直接干，用户看到的进度条会停在 100%，以为你没在干活。';
+                                }
+                            }
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 目标完成提醒判定失败（按不注入处理）：${error?.message ?? error}`);
+                    }
+                    if (goalDoneText !== '') {
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(goalDoneText),
+                            ],
+                        };
+                    }
                     let reportFormatText = '';
                     try {
                         // ★★ 2026-11-25 用户口径：触发源从「用户发话」换成「goal_* 工具成功调用」。

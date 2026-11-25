@@ -2595,7 +2595,7 @@ test('★★ t19：注入标记名单只有一份 —— 从名单里删掉任�
 
 // ── ★ t23：路由抽取（目标卡抽取）那一路 ──────────────────────────────────────
 
-test('★★ t23：旧配置文件（没有 routeExtract）→ 路由抽取回落默认 siliconflow / Qwen3-8B（二审那组不动）', async () => {
+test('★★ t23：旧配置文件（没有 routeExtract）→ 路由抽取回落**二审主模型**（二审那组不动）', async () => {
     const { resolveRouteExtractConfig, ROUTE_EXTRACT_DEFAULT_PROVIDER, ROUTE_EXTRACT_DEFAULT_MODEL } = await import('../src/critic.js');
     const { CARD_DEFAULT_PROVIDER, CARD_DEFAULT_MODEL } = await import('../src/goal-card.js');
     // 真相只有一份：critic.js 转出来的默认值 = goal-card.js 那一份。
@@ -2624,11 +2624,12 @@ test('★★ t23：旧配置文件（没有 routeExtract）→ 路由抽取回�
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         const service = await apply(ctx, { stateDir: dir });
-        // ★ 路由抽取回落默认（DSH 已配置的硅基流动免费模型）。
+        // ★★ 2026-11-25（task-25 第 4 条）：旧配置没有这一路 → **回落二审主模型**
+        //   （用户原话：「改成默认值是主模型」；不再是 siliconflow / Qwen3-8B）。
         assert.deepEqual(
             service.criticConfig.routeExtract,
-            { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
-            '★ 旧配置没有这一路 → 回落默认 Qwen3-8B',
+            { provider: 'deepseek-account', model: 'deepseek-flash' },
+            '★ 旧配置没有这一路 → 回落二审主模型',
         );
         // ★ 二审那组**一个字都不许动**。
         assert.equal(service.criticConfig.provider, 'deepseek-account', '★ 二审的服务商不许被动');
@@ -2637,8 +2638,8 @@ test('★★ t23：旧配置文件（没有 routeExtract）→ 路由抽取回�
         // 纯函数那一层也是同一个口径。
         assert.deepEqual(
             resolveRouteExtractConfig({ provider: 'deepseek-account', model: 'deepseek-flash' }, {}),
-            { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
-            '★ 解析口径必须与服务端一致',
+            { provider: 'deepseek-account', model: 'deepseek-flash' },
+            '★ 解析口径必须与服务端一致（回落二审主模型）',
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

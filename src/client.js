@@ -1179,6 +1179,36 @@ export const LEDGER_HIDDEN_KINDS = Object.freeze(new Set([
 ]));
 
 /**
+ * ★★ 2026-11-25 用户口径（**改白名单**）：台账**只记录目标和里程碑的变化**。
+ *
+ * 用户原话：「最近做什么改成目标和里程碑变更台账，并且只记录目标和里程碑的变化，其他的不记录。」
+ *
+ * ★ 为什么从「黑名单」换成「白名单」：黑名单是「谁知道会冒出什么新的过程性 kind」——
+ *   每加一种采集/诊断记录，就要手动补一次黑名单，漏一次就漏到用户面前（真机已踩：
+ *   `ack-gate-armed` / `capture-sample` 就是这样出现在台账里的）。
+ *   白名单反过来：只有**目标或里程碑真的变了**才显示，将来新增的 kind 默认不显示。
+ *
+ * ★ 这七类为什么算「目标和里程碑的变化」：
+ *   - `declare` / `amend` —— 立目标、改目标（含加减里程碑、改验收）
+ *   - `accept`           —— 勾掉一条里程碑
+ *   - `round`            —— 本轮进展声明
+ *   - `complete` / `pause` —— 目标收尾 / 暂停
+ *   - `phase`            —— 目标状态本身变了（进行中 / 已完成 / 暂停），是「目标」的变化
+ * ★ 不进白名单的（都是过程性/诊断记录，不是目标变化）：`brief`（简报）、`deny`（被拒留痕）、
+ *   `card`、`queue`、`action`、`owe`/`settle`（欠账台账，另有展示区）、
+ *   `ack-gate-*`（对账闸标记）、`capture-sample`（消息采样）、`contract`/`debt-lifecycle`（投影维）。
+ */
+export const LEDGER_VISIBLE_KINDS = Object.freeze(new Set([
+    'declare',
+    'amend',
+    'accept',
+    'round',
+    'complete',
+    'pause',
+    'phase',
+]));
+
+/**
  * 台账排序：**最新在上**（全局按时刻倒序）。
  *
  * ★ 怎么倒的（回答「是反转数组还是按时间排序」）：
@@ -2328,6 +2358,15 @@ const DEBT_SMALL_BUTTON_STYLE = {
     cursor: 'pointer',
 };
 
+/**
+ * 仪表盘顶栏「当前目标」那行的**字号**（task-25 第 5 条）。
+ *
+ * ★ 用户原话：「右侧的状态栏几个按钮字体大点…跟目标字体一样大就行。」
+ *   ⇒ 右侧那几个按钮的字号**直接取这个值**，不许另造一个「差不多的」字号
+ *     （另造就会出现「按钮比目标小一号」的老毛病）。
+ */
+export const DASHBOARD_OBJECTIVE_FONT_SIZE = '14px';
+
 /** 欠账的一行（勾选框 + 控件 + 内容 + 时间 + 证据）。 */
 const DEBT_ROW_STYLE = {
     display: 'flex',
@@ -2922,8 +2961,12 @@ export function buildCriticConfigRequestInit(config, rounds) {
  * ★ 与服务端 `src/goal-card.js` 的 `CARD_DEFAULT_PROVIDER` / `CARD_DEFAULT_MODEL`
  *   是同一份真相（面板是**独立打包**的单文件，没有 import —— 只能各留一份；
  *   改一处就要改另一处，`test/panel.test.mjs` 里有双实现一致性用例钉住它）。
- * ★ 默认值：**DSH 已配置的硅基流动免费模型** `siliconflow` / `Qwen/Qwen3-8B`
+ * ★★★ 2026-11-25（task-25 第 4 条）改口径：**默认跟随二审主模型** ——
+ *   用户原话：「改成默认值是主模型（你带代码的默认就行，不要动我现在的）」。
+ *   这两个常量现在只是**最后一道兜底**（二审主模型与 profile 的 card 配置都没值时才用）：
+ *   **DSH 已配置的硅基流动免费模型** `siliconflow` / `Qwen/Qwen3-8B`
  *   （实测 83% 准确 / 827ms，见 README「模型选型」一节）。
+ *   ★ **不迁移、不覆盖**用户已保存的 `critic-config.json` 里的 `routeExtract`。
  */
 export const ROUTE_EXTRACT_DEFAULT_PROVIDER = 'siliconflow';
 export const ROUTE_EXTRACT_DEFAULT_MODEL = 'Qwen/Qwen3-8B';
@@ -3018,10 +3061,11 @@ export function formatCriticCard(critic) {
                 : '',
         },
         rounds: whole > 0 ? whole : 10,
-        // 服务端没给（老配置 / 没配过）→ 回落**默认**（siliconflow / Qwen3-8B）。
+        // ★★ 2026-11-25（task-25 第 4 条）：服务端没给（老配置 / 没配过）→ **跟随二审主模型**
+        //   （用户原话：「改成默认值是主模型」）；二审主模型自己也没值才回落到常量。
         routeExtract: {
-            provider: routeProvider !== '' ? routeProvider : ROUTE_EXTRACT_DEFAULT_PROVIDER,
-            model: routeModel !== '' ? routeModel : ROUTE_EXTRACT_DEFAULT_MODEL,
+            provider: routeProvider !== '' ? routeProvider : (provider !== '' ? provider : ROUTE_EXTRACT_DEFAULT_PROVIDER),
+            model: routeModel !== '' ? routeModel : (model !== '' ? model : ROUTE_EXTRACT_DEFAULT_MODEL),
         },
         statusText: enabled ? '开启' : '关闭',
     };
@@ -3207,9 +3251,22 @@ export const SYNC_BUTTON_STATES = {
     idle: {
         state: 'idle',
         icon: 'sync',
-        text: '追踪目标设为本会话目标',
-        aria: '本会话尚未同步到 DSH 原生目标',
+        // ★★ 2026-11-25（task-25 第 6 条）：文案按**三态**说人话 ——
+        //   「已创建目标，点此开启同步」比「追踪目标设为本会话目标」短，也说清了现在能点什么。
+        //   （用户原话：「已创建目标，点击同步触发目标推进」——太长，这里取更短的一句。）
+        text: '已创建目标，点此开启同步',
+        aria: '本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）',
         localeKey: 'sync.goal',
+    },
+    // ★★ 2026-11-25（task-25 第 6 条）第三态：**本会话还没有目标 / 里程碑**。
+    //   用户原话：「在创建目标和里程碑前，这个『追踪目标为本会话目标』按钮改成『未创建目标』。」
+    //   ★ 这一态**不许假装能同步**：点了要引导去建目标（见按钮的 onClick 与旁边的引导语）。
+    'no-goal': {
+        state: 'no-goal',
+        icon: 'warn',
+        text: '未创建目标',
+        aria: '本会话还没有目标或里程碑，先在「目标追踪」里声明目标，再回来开启同步',
+        localeKey: 'sync.nogoal',
     },
     synced: {
         state: 'synced',
@@ -3217,6 +3274,17 @@ export const SYNC_BUTTON_STATES = {
         text: '已同步',
         aria: '本会话的目标已同步到 DSH 原生目标',
         localeKey: 'sync.done',
+    },
+    // ★★ 2026-11-25（用户报障「『无法同步』一闪而过」）：第 0 态 —— **还没读到状态**。
+    //   首帧渲染 / 请求还在路上时 state 还是 null，原来会被判成 unavailable ⇒ 闪一下「无法同步」。
+    //   「不知道」和「宿主不支持」是两件事，必须分开显示。
+    //   ★ 中性色、不可点：这只是一个短暂的过渡态。
+    loading: {
+        state: 'loading',
+        icon: 'sync',
+        text: '读取中…',
+        aria: '正在读取本会话的同步状态，请稍候',
+        localeKey: 'sync.loading',
     },
     unavailable: {
         state: 'unavailable',
@@ -3267,6 +3335,14 @@ export const SYNC_BUTTON_STATES = {
  * ★ 文案逐字固定（测试按字断言）：写错一个字就是假红/假绿。
  */
 export const SYNC_BUTTON_HINT = '打开后，底部的『进行中目标』会跟随目标追踪内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒';
+
+/**
+ * 「本会话还没有目标」时的**引导语**（task-25 第 6 条）。
+ *
+ * ★ 用户原话：「在创建目标和里程碑前，这个『追踪目标为本会话目标』按钮改成『未创建目标』。」
+ *   这一态**不许假装能同步**：按钮写「未创建目标」，旁边这句话说清下一步该干什么。
+ */
+export const SYNC_NO_GOAL_HINT = '本会话还没有目标：先在「目标追踪」页签里声明目标和里程碑，再回来点这个按钮开启同步。';
 
 /**
  * 同步结果**原因码** → 人话（服务端也会给一份 `syncMessage`，这里是兜底）。
@@ -3366,9 +3442,15 @@ export function formatSyncOutcome(outcome, nativeGoalPresent = false) {
  *     键在但值为 null = 原生目标没了 → 第四态「同步丢了」。
  * @returns {{available: boolean, enabled: boolean, failed: boolean, problem: boolean, state: string, icon: string, text: string, tooltip: string, ariaLabel: string}}
  */
-export function formatSyncButtonState(nativeSync, failed = false, translate = null, loadFailure = null, sync = null) {
+export function formatSyncButtonState(nativeSync, failed = false, translate = null, loadFailure = null, sync = null, hasGoal = null) {
     const source = isPlainObject(nativeSync) ? nativeSync : null;
-    const available = source ? source.available !== false : false;
+    // ★★ 2026-11-25（用户报障「无法同步一闪而过」）：**「还没读到」≠「宿主不支持」。**
+    //   原来 source 为 null（首帧 / 请求还在路上）时 available 直接是 false
+    //   ⇒ 面板一闪「无法同步」，数据到了才恢复。改成三态：
+    //     · source 为 null      → **不知道**（下面显示「读取中…」，不下判断）
+    //     · available === false → 宿主确实没有 goals 服务（这才是「无法同步」）
+    const sourceReady = source !== null;
+    const available = sourceReady ? source.available !== false : true;
     const enabled = source ? source.enabled === true : false;
     const broken = failed === true;
     const syncInfo = isPlainObject(sync) ? sync : null;
@@ -3395,7 +3477,18 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
         || (source && source.goalState !== undefined ? source.goalState : '')
         || '',
     ).trim().toLowerCase();
-    const goalDone = goalStateRaw === 'complete' || goalStateRaw === 'completed';
+    // ★★ 2026-11-25（用户报障）：「新建的 0/3 目标还显示已完成」。
+    //   **phase 是历史，契约是现在。** 用户 goal_amend 换成一套全新验收条之后，
+    //   账本里最后一条 phase 事件仍然是上一版目标写的 'complete' ⇒ goalDone 一直为真。
+    //   所以在**读 phase 之前**就先算出「当前契约还有没做完的」，用它压住 phase：
+    //   · phase 说完成、契约还有没勾完的 ⇒ 这个 phase 属于上一版目标，不采信；
+    //   · 契约真的全做完 ⇒ contractPending 必为 false，一行都不受影响
+    //     （task-16 修好的「全做完就显示已完成」原样保留）。
+    //   ★ 压在这里（goalDone 本身）而不是只压 finished：`running`、`finished`、
+    //     tooltip 全都依赖 goalDone —— 只压 finished 会出现「显示已同步、其实在推进」。
+    const contractPending = syncInfo !== null && syncInfo.contractPending === true;
+    const goalDone = !contractPending
+        && (goalStateRaw === 'complete' || goalStateRaw === 'completed');
     const nativeStateRaw = nativeGoalPresent
         ? String(syncInfo.nativeGoal.state ?? syncInfo.nativeGoal.status ?? '').trim().toLowerCase()
         : '';
@@ -3412,6 +3505,7 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //   ★ 判据与**服务端 ledger.goalCompletion 的 ②**一致（所有验收条都勾完了就算完成），
     //   由调用方按「契约 + 账本」自己归约（见 formatContractCompletion），不另发明一套。
     const contractCompleted = syncInfo !== null && syncInfo.contractCompleted === true;
+    // ★ contractPending 已在读 phase 之前算好（见上面 goalDone 那里）。
     const finished = goalDone || nativeDone || contractCompleted;
     // ★★ 2026-11-24（用户报障）：「已同步」之后目标**一次都没跑过**，界面却写「推进中」。
     //   真机读数：nativeGoal = { phase: 'active', activation: 'armed', roundsStarted: 0 }
@@ -3438,15 +3532,21 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //   ——「连上了」和「在走」是两件事，混在一句话里就是假话。
     const running = !goalDone && !nativeDone && !nativeNotStarted
         && (goalStateRaw === 'active' || nativeStateRaw === 'active');
-    const state = problem
-        ? 'unavailable'
-        : ((!available || broken)
+    // ★★ 2026-11-25（task-25 第 6 条）：**本会话还没有目标**是一态独立的事 ——
+    //   `hasGoal === false` = 确知没有目标/里程碑 ⇒ 按钮写「未创建目标」（不许假装能同步）。
+    //   `hasGoal === null`  = **还不知道**（还没取到数 / 取数失败）⇒ 保持老口径，不乱说话。
+    const noGoal = hasGoal === false;
+    const state = (!sourceReady && !broken)
+        ? 'loading'
+        : (problem
             ? 'unavailable'
-            : (enabled
-                ? (finished
-                    ? 'done'
-                    : (nativePaused ? 'paused' : (nativeGoalLost ? 'lost' : 'synced')))
-                : 'idle'));
+            : ((!available || broken)
+                ? 'unavailable'
+                : (enabled
+                    ? (finished
+                        ? 'done'
+                        : (nativePaused ? 'paused' : (nativeGoalLost ? 'lost' : 'synced')))
+                    : (noGoal ? 'no-goal' : 'idle'))));
     const preset = SYNC_BUTTON_STATES[state];
     // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
     // ★★ 2026-11-24：「已同步」有两层意思，必须分开说 ——
@@ -3463,7 +3563,7 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     const detail = isPlainObject(loadFailure) ? formatLoadFailureDetails(loadFailure) : null;
     const failureReason = detail ? detail.reason : '';
     // ★ 目标已完成 / 已暂停：tooltip 用该状态自己的说明，不许落回「同步丢了」那套话术。
-    const tooltip = (state === 'done' || state === 'paused') ? preset.aria : (problem
+    const tooltip = (state === 'done' || state === 'paused' || state === 'no-goal') ? preset.aria : (problem
         ? problem.tooltip
         : (failureReason !== ''
             ? `没读到宿主的目标状态：${failureReason} · ${detail.sessionText} · ${detail.requestText}`
@@ -3863,14 +3963,32 @@ export function createGoalSyncButton(React, translate = null) {
         //   按钮还写「已同步 · 推进中」（phase 判据与「做没做完」脱钩，
         //   详见 formatContractCompletion 的注释）。
         const contractCompletion = formatContractCompletion(contract, ledgerEntries);
+        // ★★ 2026-11-25（task-25 第 6 条）：本会话**有没有目标**（三态的第一判据）。
+        //   ★ `null` = **还不知道**（还没取到数 / 取数失败）⇒ 不乱说话，按老口径走。
+        //     判据用「读到过状态」当闸：`nativeSync` 只在**成功取到数**时才是对象。
+        const contractObjectiveText = typeof contract?.objective === 'string' ? contract.objective.trim() : '';
+        const hasGoal = nativeSync === null
+            ? null
+            : (contract !== null && (contractObjectiveText !== '' || acceptanceItems(contract?.acceptance).length > 0));
         const view = formatSyncButtonState(nativeSync, failed, translate, loadFailure, {
             outcome: syncOutcome,
             nativeGoal,
             contractCompleted: contractCompletion.completed,
-        });
+            // ★★ 2026-11-25（用户报障）：**当前契约还有没做完的验收**。
+            //   用来压住「历史 phase 说完成」那种过判 —— 用户 goal_amend 换了一整套新
+            //   验收条之后，账本里最后一条 phase 事件仍是旧的 complete，
+            //   于是 0/3 的新目标也被显示成「已完成」。判据见 formatSyncButtonState。
+            contractPending: contractCompletion.total > 0 && !contractCompletion.completed,
+        }, hasGoal);
 
         const toggle = () => {
             if (sessionId === '' || busy) return;
+            // ★★ 2026-11-25（task-25 第 6 条）：**没有目标**时不许假装能同步 ——
+            //   点了只给一句引导（去「目标追踪」建目标），**不写同步路由**。
+            if (view.state === 'no-goal') {
+                setGoalToast({ text: SYNC_NO_GOAL_HINT, left: 5 });
+                return;
+            }
             setBusy(true);
             const next = !view.enabled;
             fetch(NATIVE_SYNC_ROUTE_PATH, {
@@ -3985,15 +4103,23 @@ export function createGoalSyncButton(React, translate = null) {
             : `${acceptanceDone}/${acceptanceTotal} 项 · ${milestoneDone}/${milestoneTotal} 点`;
         // ★ 右侧插槽：同步**还没开** → 常驻说明文字；同步**开了** → 里程碑完成度进度条。
         //   （进度条样式参考费用插件 dsh-cost-meter 的进度条；不放定位属性 —— 本仓测试禁止 fixed/absolute。）
-        const rightSlot = view.enabled !== true
+        // ★★ 2026-11-25（task-25 第 6 条）：右侧那一格按**三态**给内容 ——
+        //   ① 没有目标 → 一句引导（去「目标追踪」建目标）；② 有目标、同步还没开 → 进度条；
+        //   ③ 同步已开 → 进度条（**复用仓里已有的那一个**，不新造）。
+        const rightSlot = view.state === 'no-goal'
             ? h('div', {
                 style: { ...hintStyle, flex: '1 1 auto', minWidth: 0, marginTop: 0 },
                 'data-role': 'sync-hint',
-            }, SYNC_BUTTON_HINT)
-            : h('div', {
-                style: { display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 auto', minWidth: 0 },
-                'data-role': 'milestone-progress-slot',
-            },
+            }, SYNC_NO_GOAL_HINT)
+            : (view.enabled !== true && hasGoal !== true
+                ? h('div', {
+                    style: { ...hintStyle, flex: '1 1 auto', minWidth: 0, marginTop: 0 },
+                    'data-role': 'sync-hint',
+                }, SYNC_BUTTON_HINT)
+                : h('div', {
+                    style: { display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 auto', minWidth: 0 },
+                    'data-role': 'milestone-progress-slot',
+                },
                 h('div', {
                     'data-role': 'milestone-progress',
                     role: 'progressbar',
@@ -4031,7 +4157,7 @@ export function createGoalSyncButton(React, translate = null) {
                         flex: '0 0 auto',
                         whiteSpace: 'nowrap',
                     },
-                }, progressText));
+                }, progressText)));
         return h('div', {
             style: rowStyle,
             className: DOCK_ROW_CLASS,
@@ -6280,15 +6406,13 @@ export function createDebtCardSection(React) {
  * ★ 「欠账清单」这个名字容易被当成 API 账单（用户原话）→ 改名「**本会话未完结事项**」。
  */
 export const GOAL_SUB_TABS = Object.freeze([
-    // ★ 2026-11-23 用户报障：「明明还是两套啊」——上一轮只撤了「本会话未完结事项」的**页面容器**，
-    //   但页签按钮的标签来自这个数组，于是按钮还留在栏里（点进去是空的）= 界面上仍像两套。
-    //   这次连按钮一起撤：未完结事项已由三列的第二列承载，欠账卡并入本页。
-    //   同时「目标契约」改叫「契约详情」——它放的是目标 + 验收 + 台账 + 欠账，不是又一个"目标"。
-    { id: 'contract', label: '契约详情' },
-    // ★ 2026-11-24 用户报障：「点设置看着没反应」+「目标页新旧两套 UI 并存」。
-    //   「设置」**不再是一个子页签** —— 改成**弹层**（覆盖整页内容，见 GoalPanel 里的 settingsOpen）。
-    //   原因：子页签这一层让「设置」和「契约详情」看起来是**两套平级界面**（用户说的「两套 UI」），
-    //   而设置是**低频**内容（改二审模型 / 改轮次阈值），不该和日常看的主视图平级。
+    // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的子页签**整个撤掉** ——
+    //   用户原话：「旧UI界面的台账和目标契约几个字都去掉，只保留新的UI界面。」
+    //   剩下的只有**新 UI 那一套**（顶部通栏 + 三列仪表盘）⇒ 这个数组现在是**空的**。
+    //   ★ 空数组时 `createGoalTabs` **直接渲染 children**（不造一条空按钮行 ——
+    //     空 tabbar 看着像「坏了一半的界面」，比没有更糟）。
+    //   ★ 历史：2026-11-23 撤掉「本会话未完结事项」子页签；2026-11-24 把「设置」改成弹层；
+    //     2026-11-25 撤掉最后一个子页签「契约详情」（旧 UI 的台账页）。
 ]);
 
 /**
@@ -6353,6 +6477,15 @@ export function createGoalTabs(React) {
                 resetHostScroll(root.parentElement ?? root);
             }
         }, []);
+        // ★★ 2026-11-25（task-25 第 2 条）：**没有子页签**时（GOAL_SUB_TABS 是空数组）
+        //   **直接渲染 children** —— 不造一条空按钮行。
+        //   （旧 UI 的「契约详情」页连同台账卡片一起撤了，界面上只剩新 UI 那一套。）
+        if (GOAL_SUB_TABS.length === 0) {
+            return h('div', {
+                'data-role': 'goal-tabs',
+                style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+            }, ...pages);
+        }
         return h('div', {
             'data-role': 'goal-tabs',
             style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
@@ -7212,6 +7345,16 @@ export function createGoalPanel(React) {
         className: 'gb-card',
         style: cardStyle,
     },
+        // ★★ 2026-11-25（task-25 第 3 条）：卡片**顶部**写清「用不用模型判断」的区别 ——
+        //   用户原话：「然后默认就是不用模型判断，并且用文字说明写清楚用不用模型判断的区别。」
+        //   ★ 两段**都**写出来（不是只写当前那一档）—— 用户要能在**切换前**看清代价。
+        //   ★ 默认仍是「只用代码核对」（critic.enabled 默认 false），这里**没有**改默认。
+        h('div', {
+            'data-role': 'critic-mode-explain',
+            style: { ...noteStyle, marginTop: '0', marginBottom: '8px' },
+        },
+            h('div', {}, '只用代码核对：验收只看命令退出码、文件里有没有那段字、账本记录，一个模型都不调 —— 快、省钱、结果可复现。'),
+            h('div', { style: { marginTop: '4px' } }, '加上大模型复核：机器核对完再让大模型判一次语义。更准，但每次验收要等几十秒，还会产生模型调用费用。')),
         h('div', {
             'data-role': 'critic-card-title',
             style: {
@@ -7524,8 +7667,10 @@ export function createGoalPanel(React) {
                                 style: criticSelectStyle,
                             },
                                 ...routeModelIds.map((id) => h('option', { key: id, value: id }, id)))),
+                    // ★★ 2026-11-25（task-25 第 4 条）：说明**逐字**换成用户给的那句
+                    //   （「模型要求」依据 README「模型选型」一节的实测结论，不另编）。
                     h('div', { style: noteStyle },
-                        '目标卡抽取用的模型：默认 DSH 已配置的硅基流动免费模型 siliconflow / Qwen3-8B；跟二审那组互不影响。')),
+                        '抽取模型：识别对话中的承诺、尾巴等信息，默认为主模型，建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等，模型要求：能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。')),
                 h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
                     h('span', { style: fieldLabelStyle }, '轮数'),
                     h('input', {
@@ -8055,8 +8200,13 @@ export function createGoalPanel(React) {
             // ★★ 2026-11-06 用户反馈：台账里混进了大量**简报 / 开工前提醒**（kind=brief），
             //   真正的目标修订被淹掉，翻半天找不到。台账只放「目标变更」：
             //   brief 这类过程性记录不属于变更，默认整档隐藏。
+            // ★★ 2026-11-25 用户口径：台账**只记录目标和里程碑的变化**（白名单）。
+            //   原话：「最近做什么改成目标和里程碑变更台账，并且只记录目标和里程碑的变化，其他的不记录。」
+            //   ★ 黑名单（旧做法）漏掉的 `ack-gate-armed` / `capture-sample` / `action` 曾直接显示在台账里，
+            //     用户看到的是「11-25 13:43 · 技术原文」这种他根本不该看的东西。
+            //     白名单从根上解决：不在名单里 = 一律不显示，将来新增的 kind 也默认不显示。
             const ledgerEntries = (state?.entries ?? []).filter(
-                (entry) => !LEDGER_HIDDEN_KINDS.has(String(entry?.kind ?? '')),
+                (entry) => LEDGER_VISIBLE_KINDS.has(String(entry?.kind ?? '')),
             );
             const timeline = sortLedgerRowsNewestFirst(
                 formatTimelineRows(ledgerEntries, state?.sources),
@@ -8421,99 +8571,6 @@ export function createGoalPanel(React) {
                         h('div', { style: { marginTop: '4px' } }, draft.hint))));
 
 
-            // ── ⑤ 变更台账卡片（**真表格**：表头行 + 对齐的列 + 行分隔线） ──────
-            const ledgerCard = h('div', {
-                'data-role': 'ledger-card',
-                className: 'gb-card',
-                style: cardStyle,
-            },
-                h('h2', { style: cardTitleStyle }, '变更台账'),
-                h('p', { style: cardDescStyle }, '最新在上 · 切筛选只影响显示，不会重新取数'),
-                // ★ 三枚筛选按钮（全部 / 仅主代理 / 仅子代理），默认「全部」。
-                //   ★ 切换**只影响显示**：数据已经在内存里，**不会重新取数**。
-                h('div', {
-                    'data-role': 'ledger-filters',
-                    style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
-                },
-                    ...LEDGER_FILTERS.map((item) => h('button', {
-                        key: item.id,
-                        type: 'button',
-                        className: 'gb-focus',
-                        'data-filter': item.id,
-                        'aria-pressed': ledgerFilter === item.id ? 'true' : 'false',
-                        style: {
-                            padding: '2px 10px',
-                            borderRadius: '999px',
-                            border: '1px solid var(--dsw-alias-border-l2)',
-                            background: ledgerFilter === item.id
-                                ? 'var(--dsw-alias-bg-layer-2)'
-                                : 'transparent',
-                            color: ledgerFilter === item.id
-                                ? 'var(--dsw-alias-label-primary)'
-                                : 'var(--dsw-alias-label-secondary)',
-                            fontSize: '11px',
-                            fontWeight: '500',
-                            lineHeight: '16px',
-                            cursor: 'pointer',
-                        },
-                        onClick: () => setLedgerFilter(item.id),
-                    }, item.label))),
-                visibleRows.length === 0
-                    // ★ 空状态：虚线框 + 居中 + 上下 32px 留白。
-                    ? h('div', { style: emptyStyle },
-                        timeline.length === 0 ? '还没有任何变更记录。' : '这一档没有记录。')
-                    : h('div', { style: tableWrapStyle, ref: tableRef },
-                        h('div', {
-                            role: 'table',
-                            'data-role': 'ledger-table',
-                            'aria-label': '变更台账',
-                            style: tableStyle,
-                        },
-                            // ★ 表头行（时间 / 修订 / 为什么改 / 改成什么）。
-                            h('div', {
-                                key: 'ledger-head',
-                                role: 'row',
-                                style: {
-                                    display: 'grid',
-                                    gridTemplateColumns: columns.template,
-                                    alignItems: 'start',
-                                    columnGap: '10px',
-                                    minWidth: '0',
-                                },
-                            },
-                                ...columns.headers.map((label) => h('div', {
-                                    role: 'columnheader',
-                                    key: label,
-                                    style: tableHeadCellStyle,
-                                }, label))),
-                            // ★ 表头下面那行说明：台账**混了多个会话**的记录时提醒一句
-                            //   「修订号各会话各自计」（单会话时不显示，避免噪音）。
-                            scope.mixed
-                                ? h('div', {
-                                    key: 'ledger-scope',
-                                    role: 'row',
-                                    'data-role': 'ledger-scope',
-                                    style: {
-                                        display: 'grid',
-                                        gridTemplateColumns: columns.template,
-                                        alignItems: 'start',
-                                        columnGap: '10px',
-                                        minWidth: '0',
-                                        paddingBottom: '6px',
-                                    },
-                                }, h('div', {
-                                    role: 'none',
-                                    style: { ...noteStyle, gridColumn: '1 / -1' },
-                                }, scope.text))
-                                : null,
-                            ...visibleRows.map((row, index) => renderLedgerRow(
-                                row,
-                                index,
-                                index === visibleRows.length - 1,
-                                columns.narrow,
-                                columns.template,
-                            )))));
-
             // ── A 仪表盘（顶部通栏 + 三列；窄屏自动塌成一列） ─────────────────
             //   ★ 用户 2026-11-23 拍板的 A 仪表盘版式：顶部一条（目标一句话 +
             //     状态点 + 进度 + 同步/设置），下面三列（接下来做什么 / 未完结事项 /
@@ -8523,9 +8580,9 @@ export function createGoalPanel(React) {
             //   ★ 窄屏塌一列**不许**用 JS 读窗口宽度（会形成反馈环）：
             //     三列用 CSS grid 的 repeat(auto-fit, minmax(240px, 1fr)) 自适应。
             const dashboardObjective = safeText(contractView.objective);
-            const dashboardObjectiveShort = dashboardObjective.length > 60
-                ? `${dashboardObjective.slice(0, 59)}…`
-                : dashboardObjective;
+            // ★★ 2026-11-25（task-25 第 5 条）：目标那行**不再截断** ——
+            //   用户原话：「不要隐藏后面的内容，不够长就换行。」
+            //   （原来的 dashboardObjectiveShort —— 截到 59 字加省略号 —— 整个撤掉。）
             const dashboardDone = acceptanceDone;
             const dashboardTotal = activeAcceptance.length;
             // ★ 状态点：**不能只靠颜色** —— 点 + 文字 + aria-label / title 三样都有。
@@ -8590,22 +8647,34 @@ export function createGoalPanel(React) {
                         background: 'var(--dsw-alias-bg-module-platform)',
                     },
                 },
-                    // 目标一句话（太长截断，title 放全文）。
+                    // 目标一句话（★ 2026-11-25 task-25 第 5 条：**不截断**，不够长就换行；
+                    //   前面加「当前目标：」前缀标签，同一行）。
                     h('div', {
                         'data-role': 'panel-dashboard-objective',
                         title: dashboardObjective,
                         style: {
                             flex: '1 1 220px',
                             minWidth: '0',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            fontSize: '14px',
+                            // ★ 不许截断：去掉 overflow:hidden / textOverflow:ellipsis / whiteSpace:nowrap
+                            overflowWrap: 'anywhere',
+                            wordBreak: 'break-word',
+                            fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE,
                             fontWeight: '500',
                             lineHeight: '20px',
                             color: 'var(--dsw-alias-label-primary)',
                         },
-                    }, dashboardObjectiveShort !== '' ? dashboardObjectiveShort : '还没有目标一句话'),
+                    },
+                        h('span', {
+                            'data-role': 'panel-dashboard-objective-label',
+                            style: {
+                                color: 'var(--dsw-alias-label-secondary)',
+                                marginRight: '4px',
+                            },
+                        }, '当前目标：'),
+                        h('span', {
+                            'data-role': 'panel-dashboard-objective-text',
+                            style: { color: 'var(--dsw-alias-label-primary)' },
+                        }, dashboardObjective !== '' ? dashboardObjective : '还没有目标一句话')),
                     // 状态点（点 + 文字 + aria-label / title）。
                     h('span', {
                         'data-role': 'panel-dashboard-status',
@@ -8653,51 +8722,10 @@ export function createGoalPanel(React) {
                             },
                         }, closedAcceptanceNotice.text)]
                         : []),
-                    // 「同步」：沿用**已有**的同步开关（同一个路由、同一个请求体），不新造请求。
-                    h('button', {
-                        'data-role': 'panel-dashboard-sync',
-                        type: 'button',
-                        className: 'gb-focus',
-                        'aria-label': sync.enabled
-                            ? '关闭同步（停止把目标同步到 DSH 原生目标）'
-                            : '开启同步（把目标同步到 DSH 原生目标）',
-                        // ★★ 2026-11-24：点了要**看得见**反应（用户原话：「点了没反应」——
-                        //   原来只发请求 + 改 aria-label，屏幕上什么都不变）。
-                        //   忙的时候：按钮禁用 + 半透明 + 改文案；旁边那行小字说清楚在干嘛。
-                        disabled: syncBusy,
-                        onClick: () => {
-                            if (typeof fetch !== 'function') return;
-                            // ★ 先亮忙态、再发请求：用户点了必须**马上**看到反应。
-                            setSyncError(null);
-                            setSyncBusy(true);
-                            fetch(NATIVE_SYNC_ROUTE_PATH, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ sessionId, enabled: !sync.enabled }),
-                            }).then(() => reloadState()).catch((error) => {
-                                setSyncError(error?.message || '切换失败');
-                            }).finally(() => {
-                                // ★ **成功失败都要复位** —— 漏了这一句按钮会永久卡在「同步中…」。
-                                setSyncBusy(false);
-                            });
-                        },
-                        style: {
-                            ...DEBT_SMALL_BUTTON_STYLE,
-                            ...(syncBusy ? { opacity: '0.6' } : {}),
-                        },
-                    }, syncBusy ? '同步中…' : '同步'),
-                    // ★ 反馈小字：忙 / 失败时才出现（空闲无错时**不渲染**这个节点）。
-                    syncBusy || syncError
-                        ? h('span', {
-                            'data-role': 'sync-feedback',
-                            title: syncError ?? undefined,
-                            style: {
-                                fontSize: '12px',
-                                lineHeight: '18px',
-                                color: 'var(--dsw-alias-label-tertiary)',
-                            },
-                        }, syncBusy ? '正在切换…' : '切换失败，请重试')
-                        : null,
+                    // ★★ 2026-11-25（task-25 第 5 条）：仪表盘顶栏的「同步」按钮**撤掉** ——
+                    //   用户原话：「另外去掉这里的同步按钮，主会话有就行。」
+                    //   （同步开关在**输入框上方那一条**里还有一份 —— 那才是主入口。）
+                    //   ★ 同步**状态**（徽标 / 提示行）仍在面板里，只是不再能在这里点。
                     // 「设置」：开**设置弹层**（不是子页签）。
                     //   ★ 2026-11-24：原来这里是 document.querySelector 去 DOM 里找另一个按钮再点它 ——
                     //     那个按钮常常还没挂上/已经被换掉，点不到 = 真机「点了看着没反应」。
@@ -8708,7 +8736,9 @@ export function createGoalPanel(React) {
                         className: 'gb-focus',
                         'aria-label': '打开设置（二审与轮次控制）',
                         onClick: () => { setSettingsOpen(true); },
-                        style: { ...DEBT_SMALL_BUTTON_STYLE },
+                        // ★ 2026-11-25（task-25 第 5 条）：字号与「当前目标」正文**同一个值**
+                        //   （用户原话：「右侧的状态栏几个按钮字体大点…跟目标字体一样大就行」）。
+                        style: { ...DEBT_SMALL_BUTTON_STYLE, fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE },
                     }, '设置')),
                 // ② 三列（窄屏自动塌成一列：CSS grid auto-fit，不用 JS 量宽度）。
                 h('div', {
@@ -8796,7 +8826,10 @@ export function createGoalPanel(React) {
                         className: 'gb-card',
                         style: cardStyle,
                     },
-                        h('h3', { 'data-role': 'panel-col-recent-title', style: cardTitleStyle }, '最近改了什么'),
+                        // ★★ 2026-11-25 用户口径：这栏改名叫「目标和里程碑变更台账」，
+                        //   并且**只记目标和里程碑的变化**（过滤已由 LEDGER_VISIBLE_KINDS 收紧）。
+                        //   原话：「最近做什么改成目标和里程碑变更台账，并且只记录目标和里程碑的变化，其他的不记录。」
+                        h('h3', { 'data-role': 'panel-col-recent-title', style: cardTitleStyle }, '目标和里程碑变更台账'),
                         dashboardRecent.length === 0
                             ? h('div', { 'data-role': 'panel-recent-empty', style: noteStyle }, '还没有变更记录')
                             : dashboardRecent.map((row, index) => h('div', {
@@ -8806,9 +8839,11 @@ export function createGoalPanel(React) {
                             },
                                 h('span', { style: DEBT_TABLE_SUBTEXT }, `${row.timeShort} · ${row.revisionLabel}`),
                                 h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, row.why !== '' ? row.why : (row.what !== '' ? row.what : row.change)))))));
-            // ★ 整页：① 三列仪表盘（主视图）→ ② 「契约详情」页（完整记录）。
-            //   ★ 顶层仍然只有**一个**页签（「目标追踪」）：子页签在它内部，
-            //     不新增顶层页签（conversation.view 的注册与 order 一律不动）。
+            // ★ 整页：**只有三列仪表盘**（主视图）。
+            //   ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「契约详情」页（台账卡片）**整个撤掉** ——
+            //     用户原话：「旧UI界面的台账和目标契约几个字都去掉，只保留新的UI界面。」
+            //   ★ 顶层仍然只有**一个**页签（「目标追踪」），**不新增顶层页签**
+            //     （conversation.view 的注册与 order 一律不动）。
             //   ★ `data-role="goal-page-root"` 是给 GoalTabs 里的滚动复位找锚点用的。
             //   ★★ 2026-11-24：「设置」改成**弹层** —— settingsOpen 为真时**整页**被换成
             //     「顶栏（← 返回 + 设置）+ 设置内容」。**不新增 fixed/absolute 定位**
@@ -8965,8 +9000,7 @@ export function createGoalPanel(React) {
                                         minWidth: '0',
                                     },
                                 }, syncBadge, revisionBadge),
-                                syncNote,
-                                ledgerCard))));
+                                syncNote))));
         };
 
         return renderPanel(props, sessionId, state, failure);
@@ -9034,7 +9068,8 @@ export function registerGoalContract(ctx, React) {
             zh: {
                 'tab.goal': GOAL_TAB_LABEL,
                 // ★ 同步按钮的四态文案（缺翻译时按钮回退中文常量，不会是空按钮）。
-                'sync.goal': '追踪目标设为本会话目标',
+                'sync.goal': '已创建目标，点此开启同步',
+                'sync.nogoal': '未创建目标',
                 'sync.done': '已同步',
                 // ★ 目标生命周期（用户报障：完成不该显示成「同步丢了」）。
                 'sync.finished': '已完成',
@@ -9044,7 +9079,8 @@ export function registerGoalContract(ctx, React) {
             },
             en: {
                 'tab.goal': 'Goal Tracking',
-                'sync.goal': 'Set Tracked Goal as Session Goal',
+                'sync.goal': 'Goal created - click to enable sync',
+                'sync.nogoal': 'No goal yet',
                 'sync.done': 'Synced',
                 'sync.unavailable': 'Cannot Sync',
                 'sync.lost': 'Sync Lost',

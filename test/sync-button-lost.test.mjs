@@ -69,16 +69,28 @@ const ENTRIES = [
   },
 ];
 
-test('★ 同步按钮状态表齐全（含第 4 态「同步丢了」与新增的已完成 / 已暂停）', () => {
+test('★ 同步按钮状态表齐全（含第 4 态「同步丢了」与新增的已完成 / 已暂停 / 未创建目标 / 读取中）', () => {
   assert.deepEqual(
     Object.keys(SYNC_BUTTON_STATES).sort(),
-    ['done', 'idle', 'lost', 'paused', 'synced', 'unavailable'],
-    '状态表六态：done / idle / lost / paused / synced / unavailable（多一个少一个都不行）',
+    ['done', 'idle', 'loading', 'lost', 'no-goal', 'paused', 'synced', 'unavailable'],
+    '状态表八态：done / idle / loading / lost / no-goal / paused / synced / unavailable（多一个少一个都不行）',
   );
   assert.equal(SYNC_BUTTON_STATES.lost.state, 'lost');
   assert.equal(SYNC_BUTTON_STATES.lost.icon, 'warn', '警告三角：和「无法同步」同一个图标');
   assert.equal(SYNC_BUTTON_STATES.lost.text, '同步丢了');
   assert.equal(SYNC_BUTTON_STATES.lost.localeKey, 'sync.lost');
+  // ★★ 2026-11-25（task-25 第 6 条）：本会话**还没有目标**是一态独立的事 ——
+  //   不许假装能同步，按钮写「未创建目标」。
+  assert.equal(SYNC_BUTTON_STATES['no-goal'].state, 'no-goal');
+  assert.equal(SYNC_BUTTON_STATES['no-goal'].text, '未创建目标');
+  assert.equal(SYNC_BUTTON_STATES['no-goal'].icon, 'warn');
+  assert.equal(SYNC_BUTTON_STATES['no-goal'].localeKey, 'sync.nogoal');
+  // ★★ 2026-11-25（用户报障「无法同步一闪而过」）：**还没读到状态**是第 0 态 ——
+  //   「不知道」≠「宿主不支持」，所以文案是「读取中…」，不是「无法同步」。
+  assert.equal(SYNC_BUTTON_STATES.loading.state, 'loading');
+  assert.equal(SYNC_BUTTON_STATES.loading.text, '读取中…');
+  assert.equal(SYNC_BUTTON_STATES.loading.icon, 'sync');
+  assert.equal(SYNC_BUTTON_STATES.loading.localeKey, 'sync.loading');
 });
 
 test('★ 开关开着 + 原生目标还在 → 仍是「已同步」（第四态不许抢正常态）', () => {
@@ -111,10 +123,12 @@ test('★ 只知道开关开着（sync 里没有 nativeGoal 这个键）→ 不�
   assert.equal(view.text, '已同步');
 });
 
-test('★ 开关没开 → 「追踪目标设为本会话目标」（第四态与开关无关）', () => {
+test('★ 开关没开 → 「已创建目标，点此开启同步」（第四态与开关无关）', () => {
   const view = formatSyncButtonState({ available: true, enabled: false });
   assert.equal(view.state, 'idle');
-  assert.equal(view.text, '追踪目标设为本会话目标');
+  // ★★ 2026-11-25（task-25 第 6 条）：文案改了 ——
+  //   「追踪目标设为本会话目标」→「已创建目标，点此开启同步」（说清现在能点什么）。
+  assert.equal(view.text, '已创建目标，点此开启同步');
   const view2 = formatSyncButtonState(
     { available: true, enabled: false },
     false,
@@ -123,6 +137,36 @@ test('★ 开关没开 → 「追踪目标设为本会话目标」（第四态�
     { nativeGoal: null },
   );
   assert.equal(view2.state, 'idle', '开关没开时说「丢了」是胡话');
+  // ★★ 本会话**没有目标**（hasGoal === false，确知没有）→ 「未创建目标」，
+  //   不许假装能同步；**还不知道**（hasGoal === null）→ 保持老口径，不乱说话。
+  const noGoal = formatSyncButtonState(
+    { available: true, enabled: false },
+    false,
+    null,
+    null,
+    null,
+    false,
+  );
+  assert.equal(noGoal.state, 'no-goal', '确知没有目标 → 未创建目标');
+  assert.equal(noGoal.text, '未创建目标');
+  assert.equal(noGoal.icon, 'warn');
+  const unknown = formatSyncButtonState(
+    { available: true, enabled: false },
+    false,
+    null,
+    null,
+    null,
+    null,
+  );
+  assert.equal(unknown.state, 'idle', '还不知道有没有目标 → 保持老口径（不乱说话）');
+  // ★★ 2026-11-25（用户报障「无法同步一闪而过」）：**还没读到状态** → 「读取中…」，
+  //   不是「无法同步」（宿主明确 available:false 才是「无法同步」）。
+  const loading = formatSyncButtonState(null);
+  assert.equal(loading.state, 'loading', '还没读到状态 → 读取中');
+  assert.equal(loading.text, '读取中…');
+  const unavailable = formatSyncButtonState({ available: false, enabled: false });
+  assert.equal(unavailable.state, 'unavailable', '宿主明确不支持 → 才是「无法同步」');
+  assert.equal(unavailable.text, '无法同步');
 });
 
 test('★ 宿主没有 goals 服务 → 仍是「无法同步」（第四态不抢宿主的锅）', () => {

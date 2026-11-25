@@ -354,17 +354,19 @@ test('★ 启动：产物里的同步按钮 = 图标 + 文字（三态标识 / a
   const button = findNode(tree, (node) => node.type === 'button');
   assert.ok(button, '产物里要渲染出按钮');
 
-  // ① 三态标识（不靠颜色认状态）。
-  assert.equal(button.props['data-state'], 'idle', '未同步态的标识');
+  // ① 状态标识（不靠颜色认状态）。
+  //   ★★ 2026-11-25（task-25 第 6 条）新口径：这份夹具**读不到契约**（没有目标）
+  //   ⇒ 按钮写「未创建目标」（不许假装能同步），标识 = 'no-goal'。
+  assert.equal(button.props['data-state'], 'no-goal', '没有目标时按钮的标识是 no-goal');
   assert.equal(button.props.style.minHeight, '26px', '按钮高度仍是 26px');
   assert.equal(button.props.style.gap, '5px', '图标与文字间距 5px');
-  assert.ok(button.props['aria-label'].includes('追踪目标设为本会话目标'), 'aria-label 要带上状态文案');
-  assert.match(button.props.title, /不会删除已建好的原生目标/, 'title 要说明关掉只停同步、不删目标');
+  assert.ok(button.props['aria-label'].includes('未创建目标'), 'aria-label 要带上状态文案');
+  assert.match(button.props.title, /还没有目标或里程碑/, 'title 说清「先建目标，再回来开启同步」');
 
   // ② 图标是内联 SVG，颜色走 currentColor。
   const icon = findNode(button, (node) => node.type === 'svg');
   assert.ok(icon, '产物里按钮必须带一个内联 svg 图标');
-  assert.equal(icon.props['data-icon'], 'sync');
+  assert.equal(icon.props['data-icon'], 'warn', '「未创建目标」是警告三角');
   assert.equal(icon.props.viewBox, '0 0 16 16');
   assert.equal(icon.props.width, 14);
   assert.equal(icon.props.stroke, 'currentColor', '颜色跟随 currentColor');
@@ -522,7 +524,10 @@ test('★ 启动：产物里的同步按钮在取数失败时 tooltip 带原因�
   const tree = element.type(element.props);
   const button = findNode(tree, (node) => node.type === 'button');
   assert.ok(button, '产物里要渲染出按钮');
-  assert.equal(button.props['data-state'], 'unavailable', '失败态仍是不可用态');
+  // ★★ 2026-11-25（用户报障「无法同步一闪而过」）：**还没读到状态**是第 0 态 ——
+  //   取数失败（还没读到）⇒ 状态是 'loading'（文案「读取中…」），
+  //   **不是** 'unavailable'（「无法同步」只留给宿主明确 available:false）。
+  assert.equal(button.props['data-state'], 'loading', '取数失败（还没读到状态）→ loading 态，不是「无法同步」');
   assert.match(button.props.title, /403/, '产物：tooltip 要写清状态码');
   assert.match(button.props.title, /会话 id/, '产物：tooltip 要写清会话 id');
   assert.match(button.props.title, /api\/dsh-goal-contract\/state/, '产物：tooltip 要写清实际请求地址');
@@ -587,12 +592,16 @@ test('★ 启动：产物里带着页签重排的三件事（二审置顶 / 台�
     assert.match(text, /'data-role': 'critic-model'/, `${name}：卡片里要能改模型名`);
     assert.match(text, /'data-role': 'critic-rounds'/, `${name}：卡片里要能改轮数`);
     assert.match(text, /二审设置/, `${name}：卡片标题是「二审设置」`);
-    // ② 台账倒序 + 三枚筛选按钮。
+    // ② 台账倒序（**保留**）+ 筛选按钮**整块撤了**。
+    //   ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「变更台账」卡片连同筛选按钮一起删除
+    //   （用户原话：「旧UI界面的台账和目标契约几个字都去掉，只保留新的UI界面。」）
+    //   → 产物里不许再出现 data-filter / ledger-filters。
     assert.match(text, /sortLedgerRowsNewestFirst/, `${name}：要有倒序函数`);
     assert.match(text, /filterLedgerRows/, `${name}：要有筛选函数`);
-    assert.match(text, /'data-filter': item\.id/, `${name}：筛选按钮要带 data-filter`);
-    assert.match(text, /仅主代理/, `${name}：筛选按钮要有「仅主代理」`);
-    assert.match(text, /仅子代理/, `${name}：筛选按钮要有「仅子代理」`);
+    assert.doesNotMatch(text, /'data-filter': item\.id/, `${name}：筛选按钮已撤（不许再有 data-filter）`);
+    assert.doesNotMatch(text, /'data-role': 'ledger-filters'/, `${name}：筛选按钮区已撤`);
+    assert.match(text, /仅主代理/, `${name}：筛选档的名字还留着（纯函数仍在用）`);
+    assert.match(text, /仅子代理/, `${name}：筛选档的名字还留着（纯函数仍在用）`);
     // ③ 主子代理分层：子代理缩进 + 标注归属 + 来源未知。
     assert.match(text, /属于：/, `${name}：子代理那行要标「属于：」`);
     assert.match(text, /来源未知/, `${name}：拿不到归属要标「来源未知」`);
@@ -625,7 +634,9 @@ test('★ 产物：带着分块卡片 + 真表格 + 状态徽标 + 焦点描边'
   const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
   // ① 卡片类名与卡片样式。
   assert.match(artifact, /'data-role': 'contract-card'/, '产物：要有目标契约卡片');
-  assert.match(artifact, /'data-role': 'ledger-card'/, '产物：要有变更台账卡片');
+  // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「变更台账」卡片**整块删除**
+  //   （台账改挂仪表盘第三列「目标和里程碑变更台账」）→ 产物里不许再有 ledger-card。
+  assert.doesNotMatch(artifact, /'data-role': 'ledger-card'/, '产物：变更台账卡片已撤（旧 UI 整块删除）');
   assert.match(artifact, /'data-role': 'status-badges'/, '产物：要有顶部状态徽标行');
   assert.match(artifact, /borderRadius: '10px'/, '产物：卡片圆角 10px');
   assert.match(artifact, /background: 'var\(--dsw-alias-bg-module-platform\)'/, '产物：卡片底色走宿主变量');

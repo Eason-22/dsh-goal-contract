@@ -1159,10 +1159,12 @@ test('★ 目标状态：完成时刻被格式化成可读文本，来源分看�
   assert.equal(formatGoalStatus({ state: 'active' }).source, 'ledger', '默认是看板自己记的');
 });
 
-test('★ 同步按钮：开关没开 → 「追踪目标设为本会话目标」；开了 → 「已同步」', () => {
+test('★ 同步按钮：开关没开 → 「已创建目标，点此开启同步」；开了 → 「已同步」', () => {
   const idle = formatSyncButtonState({ available: true, enabled: false });
   assert.equal(idle.state, 'idle');
-  assert.equal(idle.text, '追踪目标设为本会话目标');
+  // ★★ 2026-11-25（task-25 第 6 条）：文案改了 ——
+  //   「追踪目标设为本会话目标」→「已创建目标，点此开启同步」（说清现在能点什么）。
+  assert.equal(idle.text, '已创建目标，点此开启同步');
   assert.equal(idle.enabled, false);
   const synced = formatSyncButtonState({ available: true, enabled: true });
   assert.equal(synced.state, 'synced');
@@ -1231,23 +1233,45 @@ test('★ 同步按钮：看不懂的结果按降级处理（绝不默默当成�
   assert.match(view.detail, /原生目标联动降级/);
 });
 
-test('★ 同步按钮：三态的图标与文案一一对应（切状态不会只变一半）', () => {
+test('★ 同步按钮：各态的图标与文案一一对应（切状态不会只变一半）', () => {
   assert.equal(SYNC_BUTTON_STATES.idle.icon, 'sync');
-  assert.equal(SYNC_BUTTON_STATES.idle.text, '追踪目标设为本会话目标');
+  assert.equal(SYNC_BUTTON_STATES.idle.text, '已创建目标，点此开启同步');
   assert.equal(SYNC_BUTTON_STATES.synced.icon, 'check');
   assert.equal(SYNC_BUTTON_STATES.synced.text, '已同步');
   assert.equal(SYNC_BUTTON_STATES.unavailable.icon, 'warn');
   assert.equal(SYNC_BUTTON_STATES.unavailable.text, '无法同步');
+  // ★★ 2026-11-25（task-25 第 6 条）：本会话**没有目标**是一态独立的事。
+  assert.equal(SYNC_BUTTON_STATES['no-goal'].icon, 'warn');
+  assert.equal(SYNC_BUTTON_STATES['no-goal'].text, '未创建目标');
+  // ★★ 2026-11-25（用户报障「无法同步一闪而过」）：**还没读到状态**是第 0 态 ——
+  //   「读取中…」，不是「无法同步」。
+  assert.equal(SYNC_BUTTON_STATES.loading.icon, 'sync');
+  assert.equal(SYNC_BUTTON_STATES.loading.text, '读取中…');
 });
 
-test('★ 同步按钮：aria-label 随三态变化（屏幕阅读器读到的是它）', () => {
+test('★ 同步按钮：aria-label 随状态变化（屏幕阅读器读到的是它）', () => {
   const idle = formatSyncButtonState({ available: true, enabled: false });
   const synced = formatSyncButtonState({ available: true, enabled: true });
   const broken = formatSyncButtonState({ available: false, enabled: false });
   assert.notEqual(idle.ariaLabel, synced.ariaLabel);
   assert.notEqual(idle.ariaLabel, broken.ariaLabel);
-  assert.match(idle.ariaLabel, /追踪目标设为本会话目标/);
+  assert.match(idle.ariaLabel, /已创建目标，点此开启同步/);
   assert.match(synced.ariaLabel, /已同步/);
+  // ★★ 2026-11-25（task-25 第 6 条）：**没有目标**也有自己的 aria（不许与「开了同步」混读）。
+  const noGoal = formatSyncButtonState(
+    { available: true, enabled: false },
+    false,
+    null,
+    null,
+    null,
+    false,
+  );
+  assert.notEqual(noGoal.ariaLabel, idle.ariaLabel, '「未创建目标」与「已创建目标」读起来不一样');
+  assert.match(noGoal.ariaLabel, /未创建目标/);
+  // ★★ 2026-11-25（用户报障「无法同步一闪而过」）：**读取中**也有自己的 aria。
+  const loading = formatSyncButtonState(null);
+  assert.notEqual(loading.ariaLabel, broken.ariaLabel, '「读取中…」与「无法同步」读起来不一样');
+  assert.match(loading.ariaLabel, /读取中/);
 });
 
 test('★ 同步按钮：读数失败时 tooltip 带上原因（不只有一句「宿主没有 goals 服务」）', () => {
@@ -1519,7 +1543,7 @@ test('★ 面板：二审卡片收起后不再渲染轮数与保存按钮', () =
   assert.equal(toggle.props['aria-expanded'], 'false', '收起时 aria-expanded=false');
 });
 
-test('★ 面板：台账有三枚筛选按钮，默认「全部」被按下', () => {
+test('★ 面板：台账的三枚筛选按钮已撤（旧 UI 的「变更台账」卡片整块删除）', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: MIXED_ENTRIES, sources: MIXED_SOURCES },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -1539,15 +1563,23 @@ test('★ 面板：台账有三枚筛选按钮，默认「全部」被按下', (
     for (const child of node.children ?? []) collect(child, role, out);
     return out;
   };
-  const filters = collect(tree, 'ledger-filters')[0];
-  assert.ok(filters, '有筛选按钮区');
-  const buttons = filters.children.filter((child) => child.props?.['data-filter'] !== undefined);
-  assert.deepEqual(buttons.map((button) => button.props['data-filter']), ['all', 'root', 'member']);
-  assert.equal(buttons[0].props['aria-pressed'], 'true', '默认选中「全部」');
-  assert.equal(buttons[1].props['aria-pressed'], 'false');
+  // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「变更台账」卡片连同筛选按钮**整块删除**
+  //   （台账改挂仪表盘第三列「目标和里程碑变更台账」）→ 筛选按钮区不许再渲染。
+  assert.equal(collect(tree, 'ledger-filters').length, 0, '筛选按钮区已撤');
+  const filterButtons = [];
+  const walkFilter = (node) => {
+    if (Array.isArray(node)) { for (const item of node) walkFilter(item); return; }
+    if (!node || typeof node !== 'object') return;
+    if (node.props?.['data-filter'] !== undefined) filterButtons.push(node);
+    for (const child of node.children ?? []) walkFilter(child);
+  };
+  walkFilter(tree);
+  assert.deepEqual(filterButtons.map((one) => one.props['data-filter']), [], '没有带 data-filter 的按钮');
+  // ★ 台账本身改挂仪表盘第三列（那一列还在）。
+  assert.ok(collect(tree, 'panel-col-recent')[0], '台账改挂仪表盘第三列');
 });
 
-test('★ 面板：子代理的记录缩进显示，并标明「属于：队长」', () => {
+test('★ 面板：子代理的记录标明归属「属于：队长」（旧表格已撤，改挂仪表盘第三列）', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: MIXED_ENTRIES, sources: MIXED_SOURCES },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -1574,13 +1606,26 @@ test('★ 面板：子代理的记录缩进显示，并标明「属于：队长�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  const child = collect(tree, 'ledger-row-child')[0];
-  assert.ok(child, '子代理的记录单独标记');
-  assert.equal(child.props.style.marginLeft, '18px', '子代理的记录缩进');
-  assert.match(text(child).join('|'), /属于：队长/, '标明属于哪个主代理');
-  const root = collect(tree, 'ledger-row')[0];
-  assert.ok(root, '主代理的记录在顶层');
-  assert.equal(root.props.style.marginLeft, undefined, '主代理的记录不缩进');
+  // ① ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的台账**表格**（连同缩进那套）整块撤了
+  //   ⇒ 渲染树里不再有 ledger-row / ledger-row-child。
+  assert.equal(collect(tree, 'ledger-row-child').length, 0, '旧的子代理行标记已撤');
+  assert.equal(collect(tree, 'ledger-row').length, 0, '旧的主代理行标记已撤');
+  // ② 台账改挂仪表盘第三列：子代理那条也在（最新在上）。
+  const col = collect(tree, 'panel-col-recent')[0];
+  assert.ok(col, '台账在仪表盘第三列');
+  const items = collect(tree, 'panel-recent-item');
+  assert.equal(items.length, 2, '两条记录都在第三列（主代理 + 子代理）');
+  const colText = text(col).join('|');
+  assert.match(colText, /子代理 ui2/, '子代理那条带来源前缀（子代理 ui2）');
+  assert.match(colText, /主代理/, '主代理那条带来源前缀（主代理）');
+  // ③ 「属于：队长」这层归属信息仍在**数据层**（渲染层不再画那张表，但不许把归属丢了）。
+  const rows = formatTimelineRows(MIXED_ENTRIES, MIXED_SOURCES);
+  const child = rows.find((row) => row.goalId === 's-child');
+  assert.ok(child, '子代理那条在');
+  assert.equal(child.isChild, true, '子代理的记录被单独标记');
+  assert.equal(child.parentLabel, '队长', '标明属于哪个主代理');
+  const root = rows.find((row) => row.goalId === 's-root');
+  assert.equal(root.isChild, false, '主代理的记录不在子代理层');
 });
 
 test('★ 面板：混排时表头旁写明「含 N 个会话的记录」，单会话时不写', () => {
@@ -1610,9 +1655,16 @@ test('★ 面板：混排时表头旁写明「含 N 个会话的记录」，单�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  const scope = collect(tree, 'ledger-scope')[0];
-  assert.ok(scope, '混排时有「含 N 个会话」说明行');
-  assert.match(text(scope).join(''), /含 2 个会话的记录（修订号各会话各自计）/);
+  // ★★ 2026-11-25（task-25 第 2 条）：那句「含 N 个会话的记录」随旧 UI 的台账**一起撤了**
+  //   （新 UI 第三列是纯列表，不再有表头旁的说明行）。
+  assert.equal(collect(tree, 'ledger-scope').length, 0, '混排说明行已撤');
+  // ★ 但**数据层**那一层仍认得出来（纯函数还在用，不许把这份信息在数据层也丢了）。
+  const scope = formatLedgerScope(
+    sortLedgerRowsNewestFirst(formatTimelineRows(MIXED_ENTRIES, MIXED_SOURCES)),
+  );
+  assert.equal(scope.mixed, true, '两个会话 = 混排');
+  assert.equal(scope.count, 2, '两个会话');
+  assert.match(scope.text, /含 2 个会话的记录（修订号各会话各自计）/);
 });
 
 test('★ 面板：单会话时不渲染「含 N 个会话」说明行（那句话是噪音）', () => {
@@ -2001,13 +2053,19 @@ test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  const card = collect(tree, 'ledger-card')[0];
-  assert.ok(card, '有变更台账卡片');
-  const heading = card.children.find((child) => child?.type === 'h2');
-  assert.equal(text(heading).join(''), '变更台账', '卡片标题逐字是「变更台账」');
-  const table = collect(tree, 'ledger-table')[0];
-  assert.ok(table, '有真表格');
-  assert.equal(table.props['aria-label'], '变更台账', '表格的 aria-label 也是它');
+  // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「变更台账」卡片（连同那张真表格）**整块删除**
+  //   ⇒ 渲染树里不再有 ledger-card / ledger-table。
+  assert.equal(collect(tree, 'ledger-card').length, 0, '变更台账卡片已撤');
+  assert.equal(collect(tree, 'ledger-table').length, 0, '旧台账表格已撤');
+  // ★ 台账改挂仪表盘第三列，标题逐字是「目标和里程碑变更台账」。
+  const col = collect(tree, 'panel-col-recent')[0];
+  assert.ok(col, '台账在仪表盘第三列');
+  const heading = collect(tree, 'panel-col-recent-title')[0];
+  assert.ok(heading, '第三列有标题');
+  assert.equal(text(heading).join(''), '目标和里程碑变更台账', '第三列标题逐字是它');
+  // ★ 每条记录各占一行（读屏能逐条读）。
+  const items = collect(tree, 'panel-recent-item');
+  assert.equal(items.length, 2, '两条记录各占一行');
 });
 
 // ── 改名后的新口径用例（dsh-goal-contract → dsh-goal-contract） ──────────────────────
@@ -2025,13 +2083,15 @@ test('★ 改名：页签 label 逐字等于「目标追踪」，id / 路由前�
   assert.equal(MODEL_CATALOG_ROUTE_PATH, 'api/dsh-goal-contract/model-catalog');
 });
 
-test('★ 改名：按钮文案逐字等于「追踪目标设为本会话目标」（11 个字）', () => {
-  assert.equal(SYNC_BUTTON_STATES.idle.text, '追踪目标设为本会话目标');
+test('★ 改名：按钮文案逐字等于「已创建目标，点此开启同步」（12 个字）', () => {
+  // ★★ 2026-11-25（task-25 第 6 条）：文案改了 ——
+  //   「追踪目标设为本会话目标」→「已创建目标，点此开启同步」（说清现在能点什么）。
+  assert.equal(SYNC_BUTTON_STATES.idle.text, '已创建目标，点此开启同步');
   assert.equal(
     formatSyncButtonState({ available: true, enabled: false }).text,
-    '追踪目标设为本会话目标',
+    '已创建目标，点此开启同步',
   );
-  assert.equal(SYNC_BUTTON_STATES.idle.text.length, 11, '11 个字（主语=追踪目标、谓语=设为、宾语=本会话目标）');
+  assert.equal(SYNC_BUTTON_STATES.idle.text.length, 12, '12 个字（已创建目标 + 点此开启同步）');
 });
 
 test('★ 改名：按钮旁常驻一行 11px 灰色说明（不依赖 tooltip）', () => {
@@ -2938,8 +2998,8 @@ test('★ t23：二审卡片读到的路由抽取配置：服务端没给 → �
   const fallback = formatCriticCard({ enabled: true, provider: 'deepseek-account', model: 'deepseek-flash', rounds: 10 });
   assert.deepEqual(
     fallback.routeExtract,
-    { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
-    '★ 服务端没给 → 回落默认（别让人以为没配）',
+    { provider: 'deepseek-account', model: 'deepseek-flash' },
+    '★★ 服务端没给 routeExtract → 回落**二审主模型**（2026-11-25 task-25 第 4 条；不再是 siliconflow / Qwen3-8B）',
   );
   const given = formatCriticCard({
     enabled: true,
@@ -3357,32 +3417,35 @@ test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三�
     for (const role of ['panel-col-next-title', 'panel-col-debts-title', 'panel-col-recent-title']) {
         assert.ok(roles.includes(role), `★ ${role} 要有`);
     }
-    // ③ 顶部通栏：目标一句话 + 状态点 + 进度 + 同步/设置两个现有入口。
+    // ③ 顶部通栏：目标一句话 + 状态点 + 进度 + 设置入口。
     for (const role of [
         'panel-dashboard-bar',
         'panel-dashboard-objective',
         'panel-dashboard-status',
         'panel-dashboard-status-dot',
         'panel-dashboard-progress',
-        'panel-dashboard-sync',
         'panel-dashboard-settings',
     ]) {
         assert.ok(roles.includes(role), `★ 顶部条要有 ${role}`);
     }
+    // ★★ 2026-11-25（task-25 第 2 条）：仪表盘上的「同步」按钮**已删**
+    //   （同步入口只剩输入框上方那一条）→ 顶部条不许再有 panel-dashboard-sync。
+    assert.ok(!roles.includes('panel-dashboard-sync'), '★ 顶部条不再有同步按钮（同步入口在输入框上方）');
     // ④ 状态点不许只靠颜色区分：要有文字 + aria-label + title。
     const status = nodes.find((one) => one.props?.['data-role'] === 'panel-dashboard-status');
     assert.ok(String(status?.props?.['aria-label'] ?? '').length > 0, '★ 状态点要有 aria-label（不只靠颜色）');
     assert.ok(String(status?.props?.title ?? '').length > 0, '★ 状态点要有 title');
     assert.ok(roles.includes('panel-dashboard-status-text'), '★ 状态点旁边要有文字（不只靠颜色）');
-    // ⑤ 现有卡片一张都不许少（契约卡 / 台账 / 验收清单都还在；契约卡搬到了仪表盘左列）。
+    // ⑤ 现有卡片一张都不许少（契约卡 / 验收清单都还在；契约卡搬到了仪表盘左列）。
+    //   ★★ 旧 UI 的「变更台账」卡片**整块删除**（台账改挂仪表盘第三列）→ 不在这一列里。
     for (const role of [
         'contract-card',
-        'ledger-card',
         'acceptance-list',
         'goal-page-contract',
     ]) {
         assert.ok(roles.includes(role), `★ 现有卡片 ${role} 不许被仪表盘顶掉`);
     }
+    assert.ok(!roles.includes('ledger-card'), '★ 旧台账卡片已撤（台账改挂第三列）');
     // ⑤b ★★ 2026-11-24：契约卡**搬到了仪表盘左列**（panel-col-next），标题叫「目标里程碑详情」；
     //     契约详情页里不再有它（不两处都显示）。
     const colNext = nodes.find((one) => one.props?.['data-role'] === 'panel-col-next');
@@ -3685,8 +3748,14 @@ test('★ 老徽标行不再渲染；契约详情页只剩台账，契约卡搬�
     assert.equal(collect(tree, 'status-badges').length, 0, '★ 老徽标行不再渲染（否则又是两套 UI）');
     // ② 契约详情页顶部那句提示**撤了**（契约卡搬去仪表盘列了，那句话不再成立）。
     assert.equal(collect(tree, 'contract-detail-hint').length, 0, '★ 契约详情页顶部不再有提示行');
-    // ③ 契约详情页里只剩台账；契约卡 / 验收清单**搬到了仪表盘左列**（目标里程碑详情）。
-    assert.equal(collect(tree, 'ledger-card').length, 1, '★ 台账还在「契约详情」页里');
+    // ③ ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「契约详情」页**整块撤了** ——
+    //   这一块现在只剩**同步徽标 + 那一句常驻提示**（台账搬到仪表盘第三列）。
+    assert.equal(collect(tree, 'ledger-card').length, 0, '★ 旧台账卡片已撤（台账在仪表盘第三列）');
+    assert.equal(collect(tree, 'ledger-table').length, 0, '★ 旧台账表格已撤');
+    assert.equal(collect(tree, 'goal-page-contract').length, 1, '★ 契约详情容器还在');
+    const contractPage = collect(tree, 'goal-page-contract')[0];
+    assert.equal(collect(contractPage, 'panel-sync-status').length, 1, '★ 只剩同步徽标那一行');
+    assert.equal(collect(contractPage, 'sync-note').length, 1, '★ 只剩那一句常驻提示');
     assert.equal(collect(tree, 'goal-page-contract').length, 1, '★ 「契约详情」页还在');
     assert.equal(collect(tree, 'contract-card').length, 1, '★ 契约卡还在（搬到仪表盘左列了）');
     assert.equal(collect(tree, 'acceptance-list').length, 1, '★ 验收清单还在（跟着契约卡搬）');
@@ -3753,7 +3822,12 @@ test('★★ 契约详情页顶部要看得见「修订 N 次」（老徽标行�
     assert.equal(text(emptyBadge).join(''), '修订 0 次', '★ 取不到修订数时写「修订 0 次」');
 });
 
-test('★★ 同步按钮点了要有看得见的反馈（用户原话「点了没反应」）：忙态 → 失败提示 → 复位', async () => {
+test('★★ 同步按钮点了要有看得见的反馈（用户原话「点了没反应」）：仪表盘已无同步按钮，改由输入框那条承担', async () => {
+    // ★★ 2026-11-25（task-25 第 2 条 / 第 5 条）：仪表盘顶栏的「同步」按钮**已删**
+    //   （用户原话：「另外去掉这里的同步按钮，主会话有就行。」）
+    //   ⇒ 面板这一侧没有按钮可点了；同步入口只剩**输入框上方那一条**。
+    //   「点了有反馈」这套行为（忙态禁用 → 失败提示 → 复位）现在由输入框那个按钮承担，
+    //   覆盖见 test/goal-sync-progress.test.mjs 的「输入框那条同步按钮：点了有看得见的反馈」用例。
     const fake = makeStatefulReact();
     fake.states[0] = { contract: CONTRACT, revision: 2, entries: ENTRIES, critic: {} };
     const Panel = createGoalPanel(fake.React);
@@ -3772,42 +3846,16 @@ test('★★ 同步按钮点了要有看得见的反馈（用户原话「点了�
         for (const child of node.children ?? []) text(child, out);
         return out;
     };
-    const originalFetch = globalThis.fetch;
-    try {
-        // ① 空闲：按钮写「同步」、可点、**没有**反馈行。
-        const idle = render();
-        const idleBtn = collect(idle, 'panel-dashboard-sync')[0];
-        assert.ok(idleBtn, '★ 顶部条上有同步按钮');
-        assert.equal(text(idleBtn).join(''), '同步', '★ 空闲时按钮写「同步」');
-        assert.equal(idleBtn.props.disabled, false, '★ 空闲时按钮可点');
-        assert.equal(collect(idle, 'sync-feedback').length, 0, '★ 空闲时不渲染反馈行');
-        // ② 点下去 → 忙态：按钮变「同步中…」+ 禁用 + 半透明，旁边有一行反馈。
-        //   （fetch 永远不落地 = 请求还挂着，正是「同步中」的样子。）
-        globalThis.fetch = () => new Promise(() => {});
-        idleBtn.props.onClick();
-        const busy = render();
-        const busyBtn = collect(busy, 'panel-dashboard-sync')[0];
-        assert.equal(text(busyBtn).join(''), '同步中…', '★ 点下去要看得见「同步中…」');
-        assert.equal(busyBtn.props.disabled, true, '★ 同步中不许重复点');
-        assert.equal(busyBtn.props.style?.opacity, '0.6', '★ 同步中按钮要半透明');
-        const busyNote = collect(busy, 'sync-feedback')[0];
-        assert.ok(busyNote, '★ 旁边要有一行反馈');
-        assert.equal(text(busyNote).join(''), '正在切换…', '★ 反馈要说清楚正在干嘛');
-        // ③ 请求失败 → 写「切换失败，请重试」，而且按钮**复位**（不许永久卡在同步中）。
-        globalThis.fetch = async () => { throw new Error('boom'); };
-        busyBtn.props.onClick();
-        await new Promise((resolve) => { setTimeout(resolve, 0); });
-        await new Promise((resolve) => { setTimeout(resolve, 0); });
-        const failed = render();
-        const failedBtn = collect(failed, 'panel-dashboard-sync')[0];
-        assert.equal(text(failedBtn).join(''), '同步', '★ 失败后按钮要复位（不许永久「同步中…」）');
-        assert.equal(failedBtn.props.disabled, false, '★ 失败后按钮要能再点');
-        const failNote = collect(failed, 'sync-feedback')[0];
-        assert.ok(failNote, '★ 失败时要有一行反馈');
-        assert.equal(text(failNote).join(''), '切换失败，请重试', '★ 失败文案要说清楚');
-    } finally {
-        globalThis.fetch = originalFetch;
-    }
+    const tree = render();
+    // ① 面板这一侧不再有同步按钮（也没有它那一行反馈）。
+    assert.equal(collect(tree, 'panel-dashboard-sync').length, 0, '★ 仪表盘上不再有同步按钮（入口在输入框上方）');
+    assert.equal(collect(tree, 'sync-feedback').length, 0, '★ 面板上不再有那条反馈行');
+    // ② 同步**状态**仍然看得见：顶部那一行徽标照旧写着同步状态（不许空白、不靠颜色）。
+    const badgeRow = collect(tree, 'panel-sync-status')[0];
+    assert.ok(badgeRow, '★ 同步状态徽标行还在');
+    assert.ok(text(badgeRow).join('').length > 0, '★ 徽标上写着同步状态（不许空白）');
+    // ③ 顶栏上留着的入口只有「设置」（弹层），没有第二个按钮。
+    assert.equal(collect(tree, 'panel-dashboard-settings').length, 1, '★ 「设置」入口还在');
 });
 
 test('★★ GoalPanel 里初值是 false 的钩子只许有 1 个：harness 的 false→true 启发式会把第二个静默变成「默认开着」', () => {

@@ -55,9 +55,16 @@ export function resolveRouteExtractConfig(config = {}, fallback = {}) {
     const text = (value, fallbackText) => (typeof value === 'string' && value.trim() !== ''
         ? value.trim()
         : fallbackText);
+    // ★★ 2026-11-25（task-25 第 4 条）：**默认跟随二审主模型** ——
+    //   用户原话：「改成默认值是主模型（你带代码的默认就行，不要动我现在的）」。
+    //   回落顺序：抽取模型自己配的 → 二审主模型（source.provider / source.model）
+    //   → profile 的 card 配置 → 常量（siliconflow / Qwen3-8B）。
+    //   ★ 用户**已保存**的二审配置里那个 routeExtract 优先（不迁移、不覆盖）。
+    const primaryProvider = text(source.provider, '');
+    const primaryModel = text(source.model, '');
     return {
-        provider: text(route.provider, text(fallback.provider, ROUTE_EXTRACT_DEFAULT_PROVIDER)),
-        model: text(route.model, text(fallback.model, ROUTE_EXTRACT_DEFAULT_MODEL)),
+        provider: text(route.provider, text(primaryProvider, text(fallback.provider, ROUTE_EXTRACT_DEFAULT_PROVIDER))),
+        model: text(route.model, text(primaryModel, text(fallback.model, ROUTE_EXTRACT_DEFAULT_MODEL))),
     };
 }
 

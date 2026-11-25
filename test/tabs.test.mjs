@@ -50,13 +50,16 @@ const findAll = (tree, role, out = []) => {
 };
 const findOne = (tree, role) => findAll(tree, role)[0] ?? null;
 
-test('★ 页签里只剩「契约详情」一个子页签：「设置」改成弹层了', () => {
+test('★ 页签里一个子页签都不剩：「设置」改成弹层、旧 UI 的「契约详情」也撤了', () => {
   // ★ 2026-11-24 用户报障：「设置」点了看着没反应 +「目标页新旧两套 UI 并存」。
   //   「设置」**不再是子页签** —— 它现在是**弹层**（GoalPanel 的 settingsOpen：
   //   点「设置」整页换成设置内容，点「← 返回」回到仪表盘）。
+  // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「契约详情」页连同台账卡片一起撤了 ⇒
+  //   **一个子页签都不剩**（GOAL_SUB_TABS 是空数组），界面直接渲染 children。
   assert.deepEqual(
     GOAL_SUB_TABS.map((tab) => tab.label),
-    ['契约详情'],
+    [],
+    '旧 UI 的子页签整块撤了（没有子页签了）',
   );
   const { React, reset } = makeReact();
   const Tabs = createGoalTabs(React);
@@ -66,22 +69,23 @@ test('★ 页签里只剩「契约详情」一个子页签：「设置」改成�
 
   const tree = render();
   const tabs = findAll(tree, 'goal-tab');
-  assert.equal(tabs.length, 1, '只留「契约详情」一个子页签（「设置」改成弹层了）');
-  assert.deepEqual(tabs.map((tab) => tab.props['data-tab']), ['contract']);
-  assert.equal(tabs[0].props['aria-selected'], 'true', '默认选中「契约详情」');
-  // ★ 默认显示的是契约那一页。
-  assert.equal(findOne(tree, 'goal-tabpage').props['data-tab'], 'contract');
-  assert.ok(findOne(tree, 'contract-page'), '契约页在');
-  assert.equal(findOne(tree, 'settings-page'), null, '设置页不再由子页签承载');
+  assert.equal(tabs.length, 0, '一个子页签都不剩（旧的「契约详情」撤了）');
+  assert.equal(findOne(tree, 'goal-tabbar'), null, '不再有子页签那一行（不造一条空按钮行）');
+  assert.equal(findOne(tree, 'goal-tabpage'), null, '不再有子页签页面容器');
+  // ★ 没有子页签时**直接渲染 children**。
+  assert.ok(findOne(tree, 'contract-page'), '内容页直接渲染（不在子页签里）');
+  assert.ok(findOne(tree, 'settings-page'), 'children 逐个渲染');
   // ★ 「设置」不许再是子页签（否则又是两套平级界面 = 用户说的「两套 UI」）。
   assert.equal(
     findAll(tree, 'goal-tab').some((tab) => tab.props['data-tab'] === 'settings'),
     false,
     '「设置」不许还是子页签',
   );
-  // ★ 子页签要**一眼能看到**（用户原话：太小、太淡）：字号 14px + 选中态主色下划线。
-  assert.equal(tabs[0].props.style.fontSize, '14px', '子页签字号加大到 14px');
-  assert.match(String(tabs[0].props.style.borderBottom), /business-primary/, '选中态有主色下划线');
+  // ★ 容器仍是竖排（内容直接铺在里面）。
+  const container = findOne(tree, 'goal-tabs');
+  assert.ok(container, '容器还在');
+  assert.equal(container.props.style.flexDirection, 'column');
+  assert.equal(container.props.style.gap, '12px');
 });
 
 test('★ 顶层只有一个页签、左侧栏没有欠账入口（欠账清单进子页签了）', () => {

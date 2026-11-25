@@ -34,7 +34,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { createGoalSyncButton, SYNC_BUTTON_HINT, DOCK_ROW_CLASS } from '../src/client.js';
+import { createGoalSyncButton, SYNC_BUTTON_HINT, SYNC_NO_GOAL_HINT, DOCK_ROW_CLASS } from '../src/client.js';
 
 const SOURCE_TEXT = fs.readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
 const DIST_PATH = new URL('../dist/client.js', import.meta.url);
@@ -383,7 +383,7 @@ test('★★ 承载进度条的那一行占满横幅宽度（否则条只有一�
 /**
  * ★ 界面级：同步**没开** → 右侧仍是那句常驻说明（一个字都不少），且没有进度条。
  */
-test('★★ 同步没开 → 右侧仍是那句常驻说明（一个字都不少），没有进度条', async () => {
+test('★★ 同步没开但有目标 → 右侧是进度条（常驻说明让位；2026-11-25 task-25 第 6 条新口径）', async () => {
     const harness = { list: [], cursor: 0, cleanups: [] };
     const originalFetch = globalThis.fetch;
     const payload = {
@@ -403,14 +403,15 @@ test('★★ 同步没开 → 右侧仍是那句常驻说明（一个字都不�
         const nodes = WALK[0](tree);
 
         const hints = nodes.filter((entry) => entry.node.props?.['data-role'] === 'sync-hint');
-        assert.equal(hints.length, 1, '★★ 说明文字还在');
-        assert.equal(TEXT[0](hints[0].node), SYNC_BUTTON_HINT, '★★ 说明文字一个字都不少');
-        assert.equal(hints[0].node.props.style.fontSize, '11px', '★★ 还是 11px 小字');
-        assert.equal(hints[0].node.props.style.color, 'var(--dsw-alias-label-tertiary)', '★★ 还是那个灰');
-        assert.equal(hints[0].node.props.style.whiteSpace, 'normal', '★★ 还是正常换行');
+        assert.equal(hints.length, 0, '★★ 有目标 → 那句常驻说明让位给进度条');
 
         const bars = nodes.filter((entry) => entry.node.props?.role === 'progressbar');
-        assert.equal(bars.length, 0, '★★ 同步没开 → 不该有进度条');
+        assert.equal(bars.length, 1, '★★ 右侧是那条里程碑完成度进度条');
+        assert.equal(bars[0].node.props['aria-valuetext'], '1/3 项 · 2/6 点', '★★ 读数与开了同步时一样');
+        assert.equal(bars[0].node.props['aria-valuenow'], 33, '★★ 条宽按每条验收等权（1/3 → 33%）');
+        const fill = nodes.find((entry) => entry.node.props?.['data-role'] === 'milestone-progress-fill');
+        assert.ok(fill, '★★ 有填充条');
+        assert.equal(fill.node.props.style.width, '33%', '★★ 填充宽度 33%');
     } finally {
         for (const cleanup of harness.cleanups) {
             try { cleanup(); } catch { /* 清理失败不影响结论 */ }
@@ -591,4 +592,134 @@ test('★★ task-25：3 条验收、第 1 条里 2 个子里程碑只完成 1 �
         }
         globalThis.fetch = originalFetch;
     }
+});
+
+/**
+ * ★ 界面级（2026-11-25 task-25 第 6 条）：右侧那一格的**三态** ——
+ *   ① **没有目标** → 一句引导（去「目标追踪」建目标）；② 有目标 → 进度条（上一条用例）；
+ *   ③ **还不知道**（还没取到数）→ 仍是那句常驻说明（一个字都不少）。
+ */
+test('★★ 右侧那一格的三态：没有目标 → 引导语；还不知道 → 常驻说明', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    // ① 没有目标（契约读不到）→ 引导语。
+    const noGoalHarness = { list: [], cursor: 0, cleanups: [] };
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        ok: true,
+        nativeSync: { available: true, enabled: false },
+        nativeGoal: null,
+        contract: null,
+        entries: [],
+        revision: 1,
+      }),
+    });
+    RENDER[0](noGoalHarness);
+    await FLUSH[0]();
+    const noGoalNodes = WALK[0](RENDER[0](noGoalHarness));
+    const noGoalHints = noGoalNodes.filter((entry) => entry.node.props?.['data-role'] === 'sync-hint');
+    assert.equal(noGoalHints.length, 1, '★★ 没有目标 → 右侧是那一句引导');
+    assert.equal(TEXT[0](noGoalHints[0].node), SYNC_NO_GOAL_HINT, '★★ 引导语逐字一致（去「目标追踪」建目标）');
+    assert.equal(
+        noGoalNodes.filter((entry) => entry.node.props?.role === 'progressbar').length,
+        0,
+        '★★ 没有目标 → 不画进度条',
+    );
+    for (const cleanup of noGoalHarness.cleanups) {
+        try { cleanup(); } catch { /* 清理失败不影响结论 */ }
+    }
+
+    // ③ 还不知道（首屏还没取到数）→ 常驻说明一个字都不少。
+    const unknownHarness = { list: [], cursor: 0, cleanups: [] };
+    globalThis.fetch = () => new Promise(() => {});
+    RENDER[0](unknownHarness);
+    await FLUSH[0]();
+    const unknownNodes = WALK[0](RENDER[0](unknownHarness));
+    const unknownHints = unknownNodes.filter((entry) => entry.node.props?.['data-role'] === 'sync-hint');
+    assert.equal(unknownHints.length, 1, '★★ 还不知道 → 常驻说明还在');
+    assert.equal(TEXT[0](unknownHints[0].node), SYNC_BUTTON_HINT, '★★ 说明文字一个字都不少');
+    assert.equal(unknownHints[0].node.props.style.fontSize, '11px', '★★ 还是 11px 小字');
+    assert.equal(unknownHints[0].node.props.style.color, 'var(--dsw-alias-label-tertiary)', '★★ 还是那个灰');
+    assert.equal(unknownHints[0].node.props.style.whiteSpace, 'normal', '★★ 还是正常换行');
+    for (const cleanup of unknownHarness.cleanups) {
+        try { cleanup(); } catch { /* 清理失败不影响结论 */ }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+/**
+ * ★ 界面级：输入框上方那一条同步按钮**点了要有看得见的反馈**（用户原话「点了没反应」）。
+ *   ★★ 2026-11-25（task-25 第 5 条）：仪表盘上的那个同步按钮**已删**，同步入口只剩这一条
+ *     ⇒ 「忙态 / 失败提示 / 复位」这套反馈现在由**这个**按钮承担。
+ */
+test('★★ 输入框那条同步按钮：点了有看得见的反馈（忙态禁用 → 失败提示 → 复位）', async () => {
+  const originalFetch = globalThis.fetch;
+  const statePayload = {
+    ok: true,
+    nativeSync: { available: true, enabled: false },
+    nativeGoal: null,
+    contract: CONTRACT,
+    entries: [],
+    revision: 1,
+  };
+  const findButton = (tree) => WALK[0](tree).filter((entry) => entry.node.type === 'button')[0]?.node ?? null;
+  // ★ 两个 harness 的清理函数都收在**同一个** finally 里 ——
+  //   中途断言失败时若漏清，组件里的 2.5s 轮询定时器会把进程钉住（node --test 等不到退出）。
+  const busyHarness = { list: [], cursor: 0, cleanups: [] };
+  const failHarness = { list: [], cursor: 0, cleanups: [] };
+  try {
+    // ① 忙态：点下去 → 请求还挂着 → 按钮**禁用**（不许重复点），而且请求真的发出去了。
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), body: String(init?.body ?? '') });
+      if (String(url).includes('native-sync')) return new Promise(() => {});
+      return { status: 200, json: async () => statePayload };
+    };
+    RENDER[0](busyHarness);
+    await FLUSH[0]();
+    const idleBtn = findButton(RENDER[0](busyHarness));
+    assert.ok(idleBtn, '★ 输入框那一条有按钮');
+    assert.equal(idleBtn.props.disabled, false, '★ 空闲时可点');
+    assert.ok(!String(idleBtn.props.title ?? '').includes('同步写入失败'), '★ 空闲时没有失败提示');
+    idleBtn.props.onClick();
+    const busyBtn = findButton(RENDER[0](busyHarness));
+    assert.equal(busyBtn.props.disabled, true, '★ 同步中按钮禁用（不许重复点）');
+    const syncCall = calls.find((one) => one.url.includes('native-sync'));
+    assert.ok(syncCall, '★ 点下去真的发了同步请求');
+    assert.match(syncCall.body, /"sessionId":"s1"/, '★ 请求体带着会话 id');
+    assert.match(syncCall.body, /"enabled":true/, '★ 请求体带着要开的开关');
+
+    // ② 失败：请求抛错 → 按钮**复位**（能再点）+ 失败原因写在 title 上（用户看得见）。
+    //   ★ 状态那一份**故意读不到**（挂着不落地）：读数成功一次就会把「失败」提示冲掉
+    //     （组件里 setFailed(false) 跟着状态刷新走）——这里要盯的就是**失败那一瞬**。
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('native-sync')) throw new Error('boom');
+      return new Promise(() => {});
+    };
+    RENDER[0](failHarness);
+    await FLUSH[0]();
+    const beforeBtn = findButton(RENDER[0](failHarness));
+    assert.ok(beforeBtn, '★ 有按钮');
+    assert.equal(beforeBtn.props.disabled, false, '★ 空闲时可点');
+    beforeBtn.props.onClick();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    const failedBtn = findButton(RENDER[0](failHarness));
+    assert.equal(failedBtn.props.disabled, false, '★ 失败后按钮复位（能再点）');
+    assert.match(
+      String(failedBtn.props.title ?? ''),
+      /刚才那次同步写入失败了/,
+      '★ 失败原因写在 title 上（用户看得见，不许静默）',
+    );
+  } finally {
+    for (const harness of [busyHarness, failHarness]) {
+      for (const cleanup of harness.cleanups) {
+        try { cleanup(); } catch { /* 清理失败不影响结论 */ }
+      }
+    }
+    globalThis.fetch = originalFetch;
+  }
 });
