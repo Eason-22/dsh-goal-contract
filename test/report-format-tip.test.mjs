@@ -144,7 +144,7 @@ test('★★ 首句引导：文案里带「汇报格式」规矩（表格 + 里�
 
 // ── ② 有契约 + 人类回合 → 注入一条「汇报格式」提示 ────────────────────────
 
-test('★★ 有契约 + 人类回合 → pre-step 注入一条「汇报进度用表格」的提示（同一轮只注入一次）', async () => {
+test('★★ 人类回合不再注入汇报格式（改成更新目标/里程碑后才注入）', async () => {
     const sessionId = 's-report-format-has';
     const ctx = await boot({ sessionId, withContract: true });
     try {
@@ -152,16 +152,7 @@ test('★★ 有契约 + 人类回合 → pre-step 注入一条「汇报进度�
             prePayload(sessionId, 1),
             async () => ({ messages: [humanMessage('汇报一下进度', { id: 'm-1' })] }),
         );
-        const injected = injectedText(decision);
-        // ★ 真的注入了一条（不是靠「有没有注入」这种含糊判据）
-        assert.match(injected, /汇报/, '★ 注入的必须谈「汇报」');
-        assert.match(injected, /表格/, '★ 注入的必须谈「表格」');
-        assert.match(injected, /里程碑/, '★ 注入的必须谈「里程碑」');
-        // ★ 注入的必须是**系统消息**（source.kind='system'），不是冒充用户说的话
-        const injectedMessages = (decision?.messages ?? []).filter((one) => one?.source?.kind === 'system');
-        assert.ok(injectedMessages.length >= 1, '★ 注入的必须是 source.kind=system 的消息');
-        // ★ 不许写威胁句式
-        assert.doesNotMatch(injected, /必须|否则拒绝/, '★ 注入文案不许用威胁句式');
+        assert.equal(tipCount(decision), 0, '★ 人类回合不再注入（改成 goal_* 工具成功后才注入）');
         // ★ 同一轮再跑一次 pre-step（每个模型步都会跑）→ 不重复刷屏
         const again = await ctx.pre(
             prePayload(sessionId, 1),
@@ -217,10 +208,16 @@ test('★★ 非人类回合（宿主注入的自动续轮）→ 不注入「汇
 // ★ 「目标压到 100 字」**不在**这一条里：那条只在建目标时讲一次（firstGoalGuideText），
 //   已经建好、只是超过 100 字时，才由 objectiveOverLimitText 在后面补一句（用户 2026-11-15 定稿口径）。
 
-test('★★ pre-step 提示：讲清三件事（表格 / goal_accept / 新要求先判并入还是排队），不再每轮念「压目标」，单行、≤ 130 字、不用威胁句式', async () => {
+test('★★ 汇报格式提示：讲清三件事（表格 / goal_accept / 新要求先判并入还是排队），不再每轮念「压目标」，单行、≤ 130 字、不用威胁句式（2026-11-25 用户口径：改成 goal_* 工具成功后才注入）', async () => {
     const sessionId = 's-report-format-two-things';
     const ctx = await boot({ sessionId, withContract: true });
     try {
+        // ★★ 2026-11-25 用户口径：触发源从「用户发话」换成「goal_* 工具成功调用」。
+        //   人类回合不再念这一句；模型真的动了目标/里程碑 → 下一模型步才念一次。
+        await ctx.handlers.get('tools/result')(
+            { sessionId, name: 'goal_declare' },
+            { content: [{ type: 'text', text: '已建目标' }], isError: false },
+        );
         const decision = await ctx.pre(
             prePayload(sessionId, 1),
             async () => ({ messages: [humanMessage('汇报一下进度', { id: 'm-1' })] }),
@@ -258,6 +255,12 @@ test('★★ pre-step 提示：讲清三件事（表格 / goal_accept / 新要�
         );
         // ④ 不许威胁句式
         assert.doesNotMatch(tip, /必须|否则拒绝|不建就|会被拦/, '★ 不许用威胁句式');
+        // ⑤ 只念一次：置位消费即清（下一个模型步不再重复）
+        const again = await ctx.pre(
+            prePayload(sessionId, 1),
+            async () => ({ messages: [humanMessage('汇报一下进度', { id: 'm-1' })] }),
+        );
+        assert.equal(tipCount(again), 0, '★ 消费即清：下一个模型步不再重复注入');
     } finally {
         ctx.cleanup();
     }
@@ -301,37 +304,15 @@ test('★★ 首句引导：仍是 ≤ 3 行且第 3 行带「极简的任务不
 //   而不是 firstGoalGuideText（只在没有契约时注入一次）—— 挂在一次性的引导上，
 //   模型早就忘了，这条规矩等于没挂。
 
-test('★★ 第三条规矩在每回合提示里；首句引导（一次性）里没有它，且有契约时仍返回空串', async () => {
-    const sessionId = 's-report-format-third-rule';
-    const ctx = await boot({ sessionId, withContract: true });
-    try {
-        const decision = await ctx.pre(
-            prePayload(sessionId, 1),
-            async () => ({ messages: [humanMessage('用户提了新要求', { id: 'm-1' })] }),
-        );
-        const tip = (decision?.messages ?? [])
-            .filter((one) => one?.source?.kind === 'system')
-            .map((one) => (Array.isArray(one?.content) ? one.content : [])
-                .map((part) => String(part?.text ?? '')).join('\n'))
-            .filter((text) => text.includes('汇报进度'))
-            .join('\n');
-        assert.ok(tip.length > 0, '★ 有契约时应注入「汇报进度」提示');
-        // ① 第三件事真在正文里：两个工具名 + 判据词
-        assert.match(tip, /goal_amend/, '★ 正文要出现 goal_amend（并入现有目标 → 加里程碑）');
-        assert.match(tip, /goal_route/, '★ 正文要出现 goal_route（排队）');
-        assert.match(tip, /并入|排队|进队列/, '★ 正文要给出判据词（并入 / 排队）');
-        // ② 反向断言：新规矩**没有**被塞进一次性的首句引导
-        assert.equal(
-            firstGoalGuideText({ objective: '把汇报格式写进插件' }),
-            '',
-            '★ 已有契约 → 首句引导仍返回空串（一个字都不注入）',
-        );
-        const once = firstGoalGuideText(null);
-        assert.doesNotMatch(once, /goal_amend/, '★ 首句引导（无契约时那一次）不许带新规矩');
-        assert.doesNotMatch(once, /goal_route/, '★ 首句引导（无契约时那一次）不许带新规矩');
-    } finally {
-        ctx.cleanup();
-    }
+test('★★ 汇报格式：三件事仍在文案里，触发源是「更新目标/里程碑」（源码级，2026-11-25）', () => {
+    const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+    assert.match(src, /goal_accept 勾上/, '★ 文案仍要求「做完一条就用 goal_accept 勾上」');
+    assert.match(src, /goal_amend/, '★ 文案仍要求「先判并入现有目标（goal_amend）」');
+    assert.match(src, /goal_route/, '★ 文案仍要求「还是排队（goal_route）」');
+    assert.match(src, /GOAL_UPDATE_TOOLS/, '★ 存在更新类工具白名单');
+    assert.match(src, /goalUpdateTips\.add\(sessionId\)/, '★ 工具成功后置位');
+    assert.match(src, /goalUpdateTips\.has\(sessionId\)/, '★ pre-step 消费置位');
+    assert.doesNotMatch(src, /reportFormatMarks\.get\(sessionId\) !== routeMark/, '★ 旧去重键不许回来');
 });
 
 // ── ⑨ 首句引导：用户定稿的三个要点都在，且「通用退出许可」彻底消失 ──────────────

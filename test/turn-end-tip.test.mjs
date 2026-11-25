@@ -88,7 +88,7 @@ const makeCtx = ({ reply }) => {
   return { ctx, handlers, registered, logs };
 };
 
-test('★★ 回合末真结算了新想法 → 下一轮注入**恰好一条**提醒（验收 ①）', async () => {
+test('★★ 回合末提醒已合并 → 不再单独注入（零噪音）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-turn-end-tip-'));
   try {
     // ★ near 留空 → 模型判断这句话**挂不到现有目标下** → 这一句进队列（而不是被路由掉）。
@@ -110,30 +110,12 @@ test('★★ 回合末真结算了新想法 → 下一轮注入**恰好一条**�
     // ── 回合末：那条路由被兜底结算（force:true）→ 置位「下一轮要说一句」。
     await handlers.get('agent/turn-stopping')(session);
 
-    // ── 下一轮：模型请求里应当多出**恰好一条**提醒。
+    // ── 下一轮：回合末提醒**不再单独注入**（已并入「捕获提醒」，2026-11-25 用户口径）。
     const input = [injectedMessage('<goal_round> Objective: 继续')];
     const second = await handlers.get('agent/pre-step')(session, async () => ({ messages: input }));
     const tips = tipMessages(second);
-    assert.equal(tips.length, 1, '★★ 恰好一条提醒（多一条就是噪音，少一条就是没生效）');
-    assert.equal(second.messages.length, input.length + 1, '★★ 这一轮只多出那一条');
-
-    const tip = tips[0];
-    assert.equal(tip.source?.kind, 'system', '★★ 走 injectedSessionMessage → source.kind=system');
-    assert.equal(typeof tip.id, 'string', '★★ 注入消息带稳定 id');
-    assert.ok(String(tip.id).length > 0, '★★ id 不许是空串（空了整段会话会被判 corrupt）');
-
-    const text = messageText(tip);
-    // ★★ #85：正文必须是**新语义**那一句（逐字相等）——
-    //   「记入未完结事项」+「逐项裁决」缺一不可（少了就是回到旧口径）。
-    assert.equal(text, EXPECTED_TIP, `★★ 轮末提醒逐字等于新语义文案：${text}`);
-    assert.ok([...text].length <= 60, `★ 文案 ≤60 码点（实际 ${[...text].length}）：${text}`);
-    assert.equal(text.includes('\n'), false, '★ 单行');
-    assert.equal(THREAT.test(text), false, `★ 不带威胁词：${text}`);
-    assert.match(text, TIPISH, '★ 正文要提到「新想法」或「未完结事项」');
-    // ★★ #85 新语义的三条硬判据（任缺一条就退回旧口径）：
-    assert.match(text, /记入未完结事项/u, '★★ 要说清「已记入未完结事项」');
-    assert.match(text, /逐项裁决/u, '★★ 要说清「主目标完成后逐项裁决」');
-    assert.doesNotMatch(text, /汇报时|提一句/u, '★★ 不许再说「下次汇报时提一句」');
+    assert.equal(tips.length, 0, '★★ 回合末提醒已合并进「捕获提醒」，不再单独注入（2026-11-25 用户口径）');
+    assert.equal(second.messages.length, input.length, '★★ 这一轮插件一条都没加');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -170,18 +152,14 @@ test('★★ 没有待处理路由 → 下一轮一条都不加（零噪音）�
   }
 });
 
-test('★★ 源码级：注入点走 injectedSessionMessage(...)，不手写 role: \'user\'（验收 ③）', () => {
+test('★★ 源码级：回合末提醒的注入点已删除（合并进捕获提醒）（验收 ③）', () => {
   const src = fs.readFileSync(SRC, 'utf8');
   const start = src.indexOf('turnEndTips.has(sessionId)');
-  assert.ok(start > 0, '★ 找到回合末提醒的注入点');
+  assert.ok(start > 0, '★ 找到回合末提醒的收尾点');
+  const nextBlock = src.indexOf('★★ t24', start);
+  assert.ok(nextBlock > start, '★ 找到后面的 t24 段');
   const injectedAt = src.indexOf('injectedSessionMessage(', start);
-  assert.ok(injectedAt > start, '★ 注入点里就有 injectedSessionMessage');
-  // ★ 切到这段注入块结束（injectedSessionMessage 之后的第一个 }）——不许靠固定字数截断，
-  //   那样源码一改格式，断言就会因为「截短了」而误报失败。
-  const end = src.indexOf('}', injectedAt);
-  assert.ok(end > injectedAt, '★ 找到注入块的结束');
-  const snippet = src.slice(start, end + 1);
-  assert.match(snippet, /injectedSessionMessage\(/u, '★★ 注入走 injectedSessionMessage（带稳定 id）');
-  assert.equal(/role:\s*'user'/u.test(snippet), false, '★★ 不许手写 role: \'user\'（少了 id 会 corrupt 会话）');
-  assert.match(snippet, /turnEndTips\.delete\(sessionId\)/u, '★★ 注入即清位（一次一条、同轮不重复）');
+  assert.equal(injectedAt === -1 || injectedAt > nextBlock, true,
+    '★★ 这一段里不许再有 injectedSessionMessage（回合末提醒已并入捕获提醒）');
+  assert.match(src.slice(start, nextBlock), /turnEndTips\.delete\(sessionId\)/u, '★★ 置位照旧清掉（防内存泄漏）');
 });

@@ -2185,6 +2185,24 @@ export function firstGoalGuideText(contract) {
 export const OBJECTIVE_MAX_CHARS = 100;
 
 /**
+ * ★★ 2026-11-25：**更新目标 / 里程碑**的工具 —— 它们成功调用后，下一轮注入一次
+ * 「用表格汇报进度」的提醒（用户口径：只在真的有进度时才念，不再每个用户回合都念）。
+ *
+ * ★ 只收「会改变进度状态」的那些：goal_round 记轮次、goal_accept 勾里程碑、
+ *   goal_amend / goal_declare 改契约、goal_route 归位、goal_complete 收尾。
+ *   **不收** goal_debts / goal_settle / goal_owe —— 那些是欠账台账，不影响「进度」，
+ *   收进来会让每条欠账动作都白念一遍汇报格式。
+ */
+export const GOAL_UPDATE_TOOLS = Object.freeze([
+    'goal_declare',
+    'goal_amend',
+    'goal_accept',
+    'goal_round',
+    'goal_route',
+    'goal_complete',
+]);
+
+/**
  * 目标超过 100 字时才补的那一句（用户 2026-11-15 定稿口径）。
  *
  * ★ 口径：**没超长就一个字都不提** —— 每轮念「目标要压短」会变成背景噪音，
@@ -2321,6 +2339,17 @@ export function apply(ctx, config = {}) {
      *   提醒过了仍没裁决 → 自动流转到未完结事项。
      */
     const captureStore = createCaptureReminderStore();
+    /**
+     * ★★ 2026-11-25 用户口径：汇报格式**不再每个用户回合都念**。
+     *
+     * 用户原话：「汇报格式每个用户发话回合注入也不合适，有时候只是调整方向或者确认事情，
+     *   不一定有进度，你做成调用了更新历程别或者目标的工具的时候注入。」
+     *
+     * 所以：模型**真的更新了目标 / 里程碑**（下面这份工具表里任一个成功调用）之后，
+     * 下一轮 pre-step 注入**一次**「用表格汇报 + 做完就勾上」。
+     * 没有进度可汇报的回合（只是在调方向 / 确认事情）一个字都不注入。
+     */
+    const goalUpdateTips = new Set();
     /**
      * 回合末提醒的**一句话**（上一轮真的结算了一条新想法时，注入下一轮）。
      *
@@ -5154,22 +5183,15 @@ const rememberAction = (sessionId, execution) => {
                     //     并进去会被它的指纹挡住（首句引导会随机丢失）；单独一条更稳，
                     //     也让模型一眼认出「这是给你的建议，不是用户说的话」。
                     let firstGoalTip = '';
-                    try {
-                        if (humanTurn === true && firstGuideSessions.get(sessionId) !== true) {
-                            const contract = await ledger.read(sessionId);
-                            // ★ 已有契约 → 函数返回空串 → 一个字都不注入。
-                            firstGoalTip = firstGoalGuideText(contract);
-                        }
-                    } catch (error) {
-                        logger.debug?.(`[${name}] 首句引导判定失败（按不注入处理）：${error?.message ?? error}`);
-                    }
+                    // ★★ 2026-11-25 用户口径：**删掉「会话第一句话就引导建目标」**。
+                    //   原话：「首句引导的注入时机不对，应该在方案确定之后，因为会话的第一句话
+                    //   可能不是干活，而是先出方案或者先排查 bug 的原因再出修复方案。」
+                    //   → 现在这条只在**动手那一刻**注入（见下面 noGoalTip 那一段，
+                    //     「有副作用的工具执行前」置位、下一模型步消费），文案仍是 firstGoalGuideText。
+                    //   → 它与「你还没有目标」本来就在说同一件事，两套措辞合并成一套。
+                    //   ★ firstGoalTip 保留为空串（下面那段结构不动，避免牵动其它用例的锚）。
                     if (firstGoalTip !== '') {
-                        // ★ 记「已提醒」**在注入的这一刻**（不是判定的那一刻）——
-                        //   注入失败（下面抛错）不算「已提醒」，下一轮还能补上。
                         firstGuideSessions.set(sessionId, true);
-                        // ★ 落在既有注入通道上：decision.messages 末尾追加一条系统消息。
-                        //   放在这里算，下面那条简报通道的每一个 return 都会把它一起带走
-                        //   （不必去改那条通道的空返回 / 指纹去重契约）。
                         decision = {
                             ...decision,
                             messages: [
@@ -5177,7 +5199,6 @@ const rememberAction = (sessionId, execution) => {
                                 injectedSessionMessage(firstGoalTip),
                             ],
                         };
-                        logger.info?.(`[${name}] 首句引导：这个会话还没有目标，已提示一次`);
                     }
                     // ── ★★ 汇报格式提醒：有契约 + 人类回合 → 一行短提示 ─────────────
                     //
@@ -5193,22 +5214,23 @@ const rememberAction = (sessionId, execution) => {
                     // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
                     //   一条 source.kind='system' 的消息），**不另造一套机制**。
                     let reportFormatText = '';
-                    let reportFormatMark = '';
                     try {
-                        if (humanTurn === true && routeMark !== '') {
+                        // ★★ 2026-11-25 用户口径：触发源从「用户发话」换成「goal_* 工具成功调用」。
+                        //   原话：「汇报格式每个用户发话回合注入也不合适，有时候只是调整方向或者确认事情，
+                        //   不一定有进度，你做成调用了更新历程别或者目标的工具的时候注入。」
+                        //   → 置位在 tools/result 的成功分支（GOAL_UPDATE_TOOLS），这里消费一次就清。
+                        if (goalUpdateTips.has(sessionId)) {
+                            goalUpdateTips.delete(sessionId);
                             const contract = await ledger.read(sessionId);
-                            // ★ 有契约才提醒：没契约时首句引导已经覆盖了。
-                            if (!contractIsEmpty(contract) && reportFormatMarks.get(sessionId) !== routeMark) {
+                            // 没契约时不说这一句：那一轮由「动手前该建目标」负责。
+                            if (!contractIsEmpty(contract)) {
                                 reportFormatText = reportFormatTip() + objectiveOverLimitText(contract);
-                                reportFormatMark = routeMark;
                             }
                         }
                     } catch (error) {
                         logger.debug?.(`[${name}] 汇报格式提醒判定失败（按不注入处理）：${error?.message ?? error}`);
                     }
                     if (reportFormatText !== '') {
-                        // ★ 记「已提醒」**在注入的这一刻**（同首句引导的口径）。
-                        reportFormatMarks.set(sessionId, reportFormatMark);
                         decision = {
                             ...decision,
                             messages: [
@@ -5216,7 +5238,7 @@ const rememberAction = (sessionId, execution) => {
                                 injectedSessionMessage(reportFormatText),
                             ],
                         };
-                        logger.info?.(`[${name}] 汇报格式：这个会话有目标，已提示用表格汇报进度`);
+                        logger.info?.(`[${name}] 汇报格式：刚更新过目标/里程碑，已提示用表格汇报进度`);
                     }
                     // ── ★★ task-3：捕获提醒（写台账 → 注入会话 → 未裁决自动流转）────
                     //
@@ -5269,17 +5291,13 @@ const rememberAction = (sessionId, execution) => {
                     // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
                     //   一条 source.kind='system' 的消息），**不另造一套机制**；
                     //   消息体用 injectedSessionMessage（带稳定 id），不手写 role/content。
-                    if (turnEndTips.has(sessionId)) {
-                        turnEndTips.delete(sessionId);
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(turnEndTip()),
-                            ],
-                        };
-                        logger.info?.(`[${name}] 回合末提醒：上一轮的新想法已记入未完结事项，提醒模型主目标完成后逐项裁决`);
-                    }
+                    // ★★ 2026-11-25 用户口径：**回合末提醒合并进「捕获提醒」，不再单独注入**。
+                    //   原话：「捕获提醒、回合末提醒、待确认承诺应该是一个东西，合并了它，
+                    //   因为捕获的就是新想法或者其他的未完结内容吗？保留捕获提醒那个文案就可以了。」
+                    //   → 三者的语义确实是同一件事（用户说过的新想法 / 未完结内容），
+                    //     保留捕获提醒那一份文案（四条判据），另外两份不再各说一遍。
+                    //   ★ 置位仍要清掉：不清会一直挂在这个会话的 Map 里。
+                    if (turnEndTips.has(sessionId)) turnEndTips.delete(sessionId);
                     // ★★ t24：兜底结算挪到了这里（本轮判定**之后**）。
                     //   ★ 结算条件不变（有效期到了 / 用户又发新话 / 真的进了新一轮），
                     //     同一轮里**绝不结算** —— 那正是模型要三选一的时候
@@ -5464,7 +5482,13 @@ const rememberAction = (sessionId, execution) => {
                     const promiseQueue = agePromisePending(promisePending.get(sessionId) ?? []);
                     if (promiseQueue.length > 0) promisePending.set(sessionId, promiseQueue);
                     else promisePending.delete(sessionId);
-                    const promiseTip = buildPromisePendingText(promiseQueue);
+                    // ★★ 2026-11-25 用户口径：待确认承诺与「捕获提醒」合并，**不再单独注入**。
+                    //   原话：「捕获提醒、回合末提醒、待确认承诺应该是一个东西，合并了它……
+                    //   保留捕获提醒那个文案就可以了。」
+                    //   ★ 采集与老化**保留**（promiseQueue 照旧维护，面板与排障要看），
+                    //     只是不再往上下文里单独塞一段 —— 那句话如果真的没被处理，
+                    //     兜底会走「捕获提醒」把用户原话逐字带给模型。
+                    const promiseTip = '';
                     // ★★ t31（C1）：**拿不到 goal_settle 的成员不该被告知欠账清单** ——
                     //   它清不掉，只会一直看着一条永远挂着的尾巴（这也是「互相喂」的来源）。
                     //   ★ 口径同上：查不到 / 抛错 → 照旧注入。
@@ -5479,11 +5503,15 @@ const rememberAction = (sessionId, execution) => {
                         if (noGoalWork.get(sessionId) === true) {
                             noGoalWork.delete(sessionId);
                             const contract = await ledger.read(sessionId);
-                            // ★ 中途 declare 了目标 → 不用提醒了（提醒会变成假话）。
-                            if (!contract) noGoalTip = noGoalReminderText();
+                            // ★★ 2026-11-25 用户口径：这条提醒的**时机**从「会话第一句话」
+                            //   挪到「动手那一刻」（noGoalWork 只在**有副作用的工具**执行前置位）。
+                            //   文案与原来的首句引导**同一份**（firstGoalGuideText）——
+                            //   「该建目标了」只有一套措辞，不再维护第二套。
+                            //   contract 已经有了 → 函数返回空串 → 一个字都不注入（提醒会变假话）。
+                            noGoalTip = firstGoalGuideText(contract);
                         }
                     } catch (error) {
-                        logger.debug?.(`[${name}] 「你还没有目标」提醒判定失败（按不提醒处理）: ${error?.message ?? error}`);
+                        logger.debug?.(`[${name}] 「动手前该建目标」提醒判定失败（按不提醒处理）: ${error?.message ?? error}`);
                     }
                     const debtTextAll = pending.length === 0 ? '' : buildDebtBriefing(pending);
                     const settleToolExec = { agent: payload?.agent ?? null };
@@ -6363,6 +6391,9 @@ const rememberAction = (sessionId, execution) => {
                     if (sessionId === '' || tool === '') return;
                     if (result?.isError !== true) {
                         rememberSuccess(sessionId, tool);
+                        // ★★ 2026-11-25：模型**真的动了目标或里程碑** → 下一轮提醒一次「用表格汇报」。
+                        //   放在成功分支里：失败调用不算进度，不该触发这条提醒。
+                        if (GOAL_UPDATE_TOOLS.includes(tool)) goalUpdateTips.add(sessionId);
                         return;
                     }
                     const failureText = toolFailureText(result).slice(0, 200);

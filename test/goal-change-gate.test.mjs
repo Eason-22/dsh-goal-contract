@@ -3219,7 +3219,7 @@ test('★★ t33：无契约会话第一次动有副作用的手 → 注入一�
         const decision = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-nogoal-2');
         const injected = injectedText(decision);
         assert.match(injected, /还没有目标/, '★ 要说清「你还没有目标」');
-        assert.match(injected, /没有里程碑/, '★ 要说清「没有里程碑也没有验收」');
+        assert.match(injected, /看不到你的实时进度/, '★ 提醒文案统一成 firstGoalGuideText（2026-11-25 用户口径）');
         assert.match(injected, /goal_declare/, '★ 要给出可操作的下一步（怎么 declare 目标）');
         assert.doesNotMatch(injected, /contract|acceptance item/, '★ 大白话：别写术语');
         // ③ 再来一轮：不再重复刷屏。
@@ -3295,16 +3295,19 @@ test('★★ 首句引导：已经有契约 → 返回空串（每轮念一遍�
     );
 });
 
-test('★★ 首句引导：没有契约 → 第一句话就注入一次引导，之后不再重复', async () => {
+test('★★ 动手前引导：第一句话**不**注入，动过手才注入一次（2026-11-25 用户口径）', async () => {
     const ctx = await routeBoot({
         extraction: { quote: '帮我把 X 改一下', hint: '改一下', near: '', conf: 0.9 },
         withContract: false,
     });
     try {
         const first = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-guide-1');
-        assert.match(injectedText(first), /干活前先定目标/, '★ 没有契约 → 第一句话就要给引导');
+        assert.doesNotMatch(injectedText(first), /干活前先定目标/, '★ 第一句话不注入（那时可能只是在出方案 / 查问题原因）');
+        await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
         const second = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-guide-2');
-        assert.doesNotMatch(injectedText(second), /干活前先定目标/, '★ 只说一次，不重复刷屏');
+        assert.match(injectedText(second), /干活前先定目标/, '★ 动过手还没建目标 → 这时才注入引导');
+        const third = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-guide-3');
+        assert.doesNotMatch(injectedText(third), /干活前先定目标/, '★ 只说一次，不重复刷屏');
     } finally {
         ctx.cleanup();
     }
