@@ -102,7 +102,11 @@ test('createGoalContractService 是纯函数，不共享可变状态', () => {
 test('package.json 元数据正确', () => {
   const pkg = readJson('package.json');
   assert.equal(pkg.name, 'dsh-goal-contract');
-  assert.equal(pkg.version, '0.1.0');
+  // ★ 2026-11-25：版本号不再写死成某一个具体数字——每次发版都要回来改测试是坏味道，
+  //   而且写死之后测试只会告诉你「版本号变了」，说不出「版本号对不对」。
+  //   真正要防的漂移是「package.json 与 src/index.js 的 PLUGIN_VERSION 不一致」，
+  //   那条断言在下面（一直都有）。这里只校验形状。
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/, 'version 必须是 x.y.z 形式的 semver');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.private, true);
   assert.equal(pkg.exports['.'], './src/index.js');
