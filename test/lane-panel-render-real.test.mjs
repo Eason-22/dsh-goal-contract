@@ -31,7 +31,7 @@ const CLIENT_SOURCE = fs.readFileSync(path.resolve(HERE, '..', 'src', 'client.js
  * 用户报障那一场会话的真实账本 —— **仓内固定快照**，不是活文件。
  *
  * ★★ 2026-11-27 修复（真机事故）：原来这里写的是**活账本**的绝对路径
- *   `~/.dsh/storages/dsh-goal-contract/ledger/session-04f194ae-….jsonl`。
+ *   状态目录下的 `ledger/session-04f194ae-….jsonl`（**活文件，内容随谁改契约而变**）。
  *   后果：谁改了自己的契约，这条测试就跟着变色 ——
  *   当天主代理一次 `goal_amend` 把自己的契约里程碑从 33 压到 7，
  *   这里 `assert.ok(totalMilestones >= 27)` 立刻红，全量 1774/1774/0 → 1773/1。
@@ -371,7 +371,8 @@ test('★ 真实账本：formatAcceptanceProgressView 不抛错，且返回验�
         assert.ok(Array.isArray(row.children));
     }
     if (fromDisk) {
-        // 真机那份账本：验收条数与契约里写的一样（10 条），里程碑点不少于 27。
+        // 快照那份账本：验收条数与契约里写的一样；里程碑点**必须精确等于**快照里的总数。
+        // ★ 别再写「10 条 / 27 个」这种具体数 —— 快照换了数注释就骗人（2026-11-27 踩过）。
         assert.equal(view.totalItems, Array.isArray(contract.acceptance) ? contract.acceptance.length : view.totalItems);
         // ★★ 2026-11-27 修复：**不再断言「>= 27」这种绝对数字**。
         //   病根：这个数是从**活账本**里读出来的，而账本内容会随「谁改了自己的契约」而变化。

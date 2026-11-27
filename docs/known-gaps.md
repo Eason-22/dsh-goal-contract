@@ -636,56 +636,76 @@ agent.steer({
 
 ---
 
-# 真 bug：`goal_debts` 工具当前完全不可用（2026-11-27 发现）
+# 真 bug：`goal_debts` 因「异常提醒」取值越界而整只工具报废
+
+> **2026-11-27 首次记录，2026-11-27 深夜由独立调研修正**
+> ⚠️ **这一节的第一版归因是错的**。原文写「写入用 `type`、输出要 `kind`，字段名不一致」——
+> 真机复核后**不成立**：产出侧早就有映射（`src/tools.js:5587` 的 `kind: String(debt?.type ?? '')`）。
+> 真正的问题是**取值**，不是**字段名**。下面按修正后的事实重写。
 
 ## 现象
 
-调用 `goal_debts` 直接报错，一条都返回不了：
+调用 `goal_debts` 报错，**一条都返回不了**：
 
 ```
 tool "goal_debts" returned invalid output:
-"value.debts[0].kind" must be one of ["promise","owed","loose-end","temp-file"];
-...（12 条同型报错）
+"value.debts[2].kind" must be one of ["promise","owed","loose-end","temp-file"]; (actual: "anomaly")
 ```
 
-## 根因（已定位到代码）
+## 根因（已由独立调研 + 真机复核，两份数据吻合）
 
-| 环节 | 实际用的字段/结构 | 期望 |
+**不是字段名问题，是取值越界。**
+
+| 环节 | 位置 | 事实 |
 |---|---|---|
-| **账本写入**（`src/index.js` 约 7712 行，`debts.add({...})`） | 写的是 **`type: 'loose-end'`** | — |
-| **账本存储**（`~/.dsh/storages/dsh-goal-contract/ledger.json`） | 顶层键是 **session id**，每个 session 一个对象；**没有顶层 `debts` 数组** | — |
-| **工具输出 schema** | 要求 **`kind`** 且必须是四个枚举值之一 | `kind ∈ {promise,owed,loose-end,temp-file}` |
+| 枚举定义 | `src/debts.js:77` | `DEBT_KINDS = ['promise','owed','loose-end','temp-file']` ← **只有 4 个值** |
+| 「异常提醒」常量 | `src/debts.js:94` | `ANOMALY_KIND = 'anomaly'` ← **第 5 个值** |
+| 读取侧重分类 | `src/debts.js:444-448` | 把「工具连续失败」这类提醒重分类成 `type = 'anomaly'` |
+| 产出侧映射 | `src/tools.js:5587` | `kind: String(debt?.type ?? '')` ← **字段名映射是对的** |
+| 输出 schema | `src/tools.js:1649` | `kind: { enum: [...DEBT_KINDS] }` ← **不含 anomaly** |
+| 严格模式 | `src/tools.js:1717 / 1730 / 1735` | 三处 `additionalProperties: false` |
 
-**字段名不一致（写入 `type` / 输出 `kind`）+ 取值未过白名单 → 输出校验整条拒绝。**
+**后果**：清单里只要有**任意一条** `kind='anomaly'`，**整次工具调用的输出被整条拒绝**
+→ 不是「只丢那一条」，是**整只工具报废**。
 
-这正是本仓 `MEMORY.md` 里记过的同类坑：
-> DSH 插件的工具输出 schema 是严格模式……若代码新增了一个会流进该 schema 的取值，
-> 整个工具会在运行时直接报 "X is not a declared property" 而报废 —— **单测和读代码都发现不了**。
+## 影响（真机实测，不是估算）
 
-## 影响
+用插件自己的 `reduceDebts` 跑全部真实账本：
 
-- **只影响 `goal_debts` 这个「查欠账」的只读工具**；
-- **不影响**插件主功能（目标契约、轮次控制、强制打断、设置页都在正常工作）；
-- 欠账本身没丢（还在 `ledger.json` 里），只是**读不出来**。
+```
+账本文件数 = 2273      欠账行总数 = 2424
+越界（不在 enum）行数 = 265      含越界的会话数 = 70
+取值直方图 = {temp-file:1301, loose-end:438, promise:299, anomaly:265, owed:121}
+```
 
-## 修法（本次未做，理由见下）
+- **70 个会话**的 `goal_debts` 完全不可用；
+- 欠账数据本身没丢（还在账本里），只是**读不出来**；
+- 插件主功能（目标契约、轮次控制、强制打断、设置页）不受影响。
 
-按 MEMORY 里那条经验，正确修法是**用一份常量数组做唯一真相**：
+## 修法（2026-11-27 深夜已开工，见 task-39）
 
-1. 定义 `const DEBT_KINDS = ['promise','owed','loose-end','temp-file']`；
-2. **输出 schema 的 enum 由它派生**（`[...DEBT_KINDS]`），不手写第二份；
-3. **读取侧按白名单过滤**：`kind` 不在白名单的记录丢弃（或归到 `loose-end` 并标注），
-   这样历史账本里的旧值/错值也不会让整个工具报废；
-4. 写入侧统一只写 `kind`（历史数据里的 `type` 在读取时做一次兼容映射）。
+**改产出侧，不改 schema enum、不改账本格式。** 理由：
 
-## 为什么这次不修
+1. **账本格式不能动** —— 2273 个历史文件、12717 条欠账记录已经用 `type` 落盘，append-only；
+2. **enum 语义是对的** —— `src/debts.js:83-92` 的注释白纸黑字写着 anomaly
+   「与四类欠账**并列**，但**不是欠账**…所以它**不进** `DEBT_KINDS`」，
+   把 anomaly 加进 enum 等于把「异常提醒」重新定义成「欠账」，会破坏用户 2026-11-26 拍板的语义；
+3. **三步改法**：
+   - ① 产出侧把异常提醒拆到单独数组 `anomalies`，在 schema 里显式声明（新的 `ANOMALY_ITEM_PROPERTIES`）；
+   - ② 产出侧加 `DEBT_KINDS.includes(kind)` 白名单兜底，将来混进怪值也不报废；
+   - ③ 补回归用例（含 `check='tool-failed-broken'` 的账本），
+     断言「输出能过 schema 校验」+「anomalies 里能看到那条」。
 
-- 目标（13 步改造）已 18/18 完成，这是**目标外**的独立 bug；
-- 修它要动 `src/index.js`（一万行文件）的 schema + 读取侧 + 写入侧，
-  按本仓 AGENTS 第 7 条应单独开单，不该塞进收尾动作；
-- 且它不影响用户实际使用，是「查账工具坏了」，不是「账错了」。
+## 已作废的旧修法（保留以免有人照着做）
 
-**已登记为待修项。下次动这个插件时优先修它** —— 因为「工具一调用就报错」属于最容易被用户直接撞上的那类问题。
+旧文写「用常量数组做唯一真相，schema 的 enum 由它派生」——**这一步现状早就做完了**
+（`src/tools.js:1649` 用 `[...DEBT_KINDS]`，唯一定义在 `src/debts.js:77`）。
+它没解决问题，因为**问题不在谁派生谁，而在有一个合法取值没被收进枚举**。
+
+## 为什么 `output-schema-drift.test.mjs` 没抓到
+
+它是「拿工具真实返回值对 output.schema 校验」的全工具守卫，但**夹具里没有 anomaly 记录**。
+这类守卫的盲区永远是**夹具没覆盖到的取值** —— 加用例才算真守住。
 
 ---
 
