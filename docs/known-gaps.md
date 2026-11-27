@@ -64,7 +64,58 @@ node scan/scan-orphan-usestate.mjs
 
 ---
 
-## 2. 记在这里但**不是**缺口的东西（免得下次重查）
+## 2. 扫描器自身的盲区：`Raw` 命名成了一张免检牌
+
+**这条不是本仓的缺口，是扫描器的判据缺口。** 记在这里是因为它是上面那 3 个被漏掉的原因。
+
+### 判据现状
+
+`plugins/dsh-quality-gate/scan/scan-orphan-usestate.mjs` 第 449–456 行：
+
+```js
+const occurrences = countWord(code, setterName)
+// 出现次数 === 1 → 只剩声明那一处 → 从没被调用过
+if (occurrences !== 1) continue
+...
+if (valueName.endsWith('Raw')) rawSuspects.push(item)   // ← 只看名字
+else orphans.push(item)
+```
+
+脚本注释（第 61–63 行）写的理由：
+
+> value 名以 `Raw` 结尾的单独列进 raw-suspect，**不算错**
+> （这类常见于「外部值 → 派生只读」，setter 本来就不该用）
+
+### 盲区在哪
+
+**两个桶里的东西证据强度完全一样** —— 都是「setter 出现次数 = 1，即从声明后从没被调用」。唯一区别是变量叫不叫 `Raw`。
+
+「派生只读」这个假设对**一部分**情况成立。但我们的 3 个正好反着：
+
+| 变量 | setter 调用 | 派生值被读 | 实际 |
+|---|---|---|---|
+| `copyHint`（正常对照） | 多次 | 2 次 | ✅ 压根不会进桶 |
+| `expandedPathsRaw` | **0** | **0** | ❌ 折叠功能没做 |
+| `syncBusyRaw` | **0** | **0** | ❌ 同步状态没接 |
+| `syncErrorRaw` | **0** | **0** | ❌ 同步失败静默 |
+
+关键：**能进桶就说明 setter 是 0 调用** —— 命名只是把「错」降级成「提示」，证据没变弱。
+
+代价已经量化：这次扫出 `orphan-usestate: 0`，看起来一片干净，实际藏着 3 个真缺口。
+
+### 建议改法（**没有实施**，因为要改 `dsh-quality-gate` 的共享判据，需先获授权）
+
+把判据从一维（命名）改成二维（命名 + 派生值有没有被读）：
+
+- `Raw` 且**派生值被读过** → 放行（现在的行为是对的，「外部值→只读派生」）
+- `Raw` 但**派生值一次没被读** → 与 `orphans` 同等待遇（setter 不用 + 值也不用 = 纯死代码）
+
+**动手前必须知道的两件事**：
+
+1. 脚本自带对照组夹具 `.tmp-orphan-usestate-fixture/`，6 个 useState 覆盖 6 种情况，其中 `setDataRaw` 期望落在 raw-suspect。**改判据会动到这个期望**，必须同步改夹具与期望值，否则规则自检会假绿。
+2. `dsh-quality-gate` 的 `rules/no-orphan-usestate.rule.json` 是 `against: "dsh-quality-gate"` 的活规则，改扫描器就是改所有跑这条规则的人的产出 —— 属于「改别人在用的共享流程」。
+
+
 
 | 东西 | 状态 |
 |---|---|
