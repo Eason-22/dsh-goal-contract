@@ -3320,8 +3320,14 @@ test('★ 审法开关：默认「只用代码核对」、两态文案都在、�
       for (const child of node.children ?? []) queue.push(child);
     }
     seen.push({
-      label: nodes.find((one) => one.props?.['data-role'] === 'critic-mode-label'),
-      note: nodes.find((one) => one.props?.['data-role'] === 'critic-mode-note'),
+      // ★ 2026-11-27（按设计稿）：
+      //   · 视觉上的行标签是 `critic-mode-row-label`（文案「怎么审」）
+      //   · `critic-mode-group-title`（「审法」）保留为**只对读屏可见**的分组名
+      //   · 旧的动态 `critic-mode-label`（「审法：只用代码核对」/「审法：加上大模型复核」）
+      //     和说明行 `critic-mode-note` 已删 —— 「一个模型都不调」那句解释
+      //     搬进了选项自己的 desc 里（见下 ③）
+      rowLabel: nodes.find((one) => one.props?.['data-role'] === 'critic-mode-row-label'),
+      groupTitle: nodes.find((one) => one.props?.['data-role'] === 'critic-mode-group-title'),
       // ★ task-12：老勾选框（critic-enabled）**整个删掉**了 —— 现在审法是**两个并列选项**。
       //   这里钉住新控件：默认选中哪一项（aria-checked），以及老勾选框确实没了。
       codeOption: nodes.find(
@@ -3332,13 +3338,16 @@ test('★ 审法开关：默认「只用代码核对」、两态文案都在、�
       ),
       legacyCheckbox: nodes.filter((one) => one.props?.['data-role'] === 'critic-enabled'),
       noteIndex: nodes.findIndex((one) => one.props?.['data-role'] === 'critic-mode-note'),
+      // ★ 2026-11-27：note 已删，改用「第一个审法选项」的位置来判「排在模型下拉之前」。
+      modeOptionIndex: nodes.findIndex((one) => one.props?.['data-role'] === 'critic-mode-option'),
       providerIndex: nodes.findIndex((one) => one.props?.['data-role'] === 'critic-provider'),
     });
   }
 
-  // ① 两态文案：没设过就是「只用代码核对」（用户拍板的默认），打开才是「加上大模型复核」。
-  assert.equal(seen[0].label?.children?.[0], '审法：只用代码核对', '★ 默认必须是「只用代码核对」');
-  assert.equal(seen[1].label?.children?.[0], '审法：加上大模型复核', '打开后要变成「加上大模型复核」');
+  // ① 分组名：视觉上的行标签是「怎么审」；「审法」保留但只对读屏可见。
+  assert.equal(seen[0].rowLabel?.children?.[0], '怎么审', '★ 视觉上的行标签是「怎么审」');
+  assert.equal(seen[1].rowLabel?.children?.[0], '怎么审', '★ 行标签与状态无关，两屏都一样');
+  assert.equal(seen[0].groupTitle?.children?.[0], '审法', '★ 「审法」保留（只对读屏可见的分组名）');
 
   // ② 审法是**二选一**（两个选项），不是勾选框：
   //   默认选中「只用代码核对」（= 不调模型），打开后选中「加上大模型复核」。
@@ -3353,15 +3362,24 @@ test('★ 审法开关：默认「只用代码核对」、两态文案都在、�
   assert.equal(seen[0].legacyCheckbox.length, 0, '★ 老勾选框（critic-enabled）已经没了');
   assert.equal(seen[1].legacyCheckbox.length, 0, '★ 老勾选框（critic-enabled）已经没了');
 
-  // ③ 说明行：默认那屏必须讲清「一个模型都不调」，并把语义断言退回的后果说出来。
-  const defaultNote = String(seen[0].note?.children?.[0] ?? '');
-  assert.match(defaultNote, /只用代码核对/, '默认说明要写明「只用代码核对」');
-  assert.match(defaultNote, /一个模型都不调/, '默认说明要写明「不调模型」');
+  // ③ 解释文案：「一个模型都不调」这句**没丢**，搬进了选项自己的 desc 里
+  //    （原来那行独立的说明 `critic-mode-note` 已按设计稿删除）。
+  const flatText = (node, out = []) => {
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const item of node) flatText(item, out); return out; }
+    if (!node || typeof node !== 'object') return out;
+    for (const child of node.children ?? []) flatText(child, out);
+    return out;
+  };
+  const codeDesc = flatText(seen[0].codeOption).join('');
+  assert.match(codeDesc, /只用代码核对/, '「只用代码核对」选项自己要写出这个名字');
+  assert.match(codeDesc, /一个模型都不调/, '★ 必须讲清「一个模型都不调」（不能只有名字没解释）');
 
-  // ④ 位置：说明行排在模型下拉之前（用户要求放在模型设置上方）。
+  // ④ 位置：两个选项排在服务商 / 模型下拉之前（用户要求「审法在模型设置上方」）。
   assert.ok(
-    seen[0].providerIndex < 0 || seen[0].noteIndex < seen[0].providerIndex,
-    '★ 审法说明必须排在模型下拉之前',
+    seen[0].modeOptionIndex < 0 || seen[0].providerIndex < 0
+      || seen[0].modeOptionIndex < seen[0].providerIndex,
+    '★ 审法选项必须排在模型下拉之前',
   );
 });
 
