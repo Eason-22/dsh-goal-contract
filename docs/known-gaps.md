@@ -64,7 +64,34 @@ node scan/scan-orphan-usestate.mjs
 
 ---
 
-## 2. 扫描器自身的盲区：`Raw` 命名成了一张免检牌
+## 3. ③ 文本重复：已实现、已测试、**但开关是关着的**（所以真机验不了）
+
+**事实**（`~/.dsh/storages/dsh-goal-contract/stuck-config.json`）：
+
+```json
+"interrupt": {
+  "toolFail":  { "enabled": false, "max": 6 },
+  "loop":      { "enabled": false, "max": 3 },
+  "textRepeat":{ "enabled": false, "max": 10 }
+}
+```
+
+**三个检测器全是 `enabled: false`**，`mode.txt` 是 `full`（总开关正常）。
+
+**这意味什么**：`enabled !== true` 时 `max` 返回 `Infinity` → 计数器永不达标 → 整条流一字不改透传。
+**所以「等它自然触发」等不到 —— 关着就永远不会触发。**
+
+**结论**：验收第 2 条的「截断后会话保持存活、可直接继续」这一项，**在开关打开前无法真机验证**。
+代码（`src/stream-breaker.js`）、测试（13 例全绿）、宿主加载（哈希一致）都已就位，
+缺的只是「把它打开跑一次」。
+
+**为什么关着**：用户 2026-11-27 明确说「我刚刚已经把这个文字重复的这个强制停止功能先关掉了，
+你先测另外两个功能」—— 是**有意关闭**，不是遗漏。
+
+**要验这条只需**：把 `interrupt.textRepeat.enabled` 改成 `true`（`max` 建议保持 60，对方标定值）。
+**但不要为了验它把 `max` 调低** —— 那会制造真实误伤，比「没验过」代价更大。
+
+
 
 **这条不是本仓的缺口，是扫描器的判据缺口。** 记在这里是因为它是上面那 3 个被漏掉的原因。
 
