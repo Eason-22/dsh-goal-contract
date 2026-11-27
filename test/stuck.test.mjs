@@ -142,7 +142,7 @@ test('★ 轮次控制：同一回合里同一错误连续失败 6 次也算卡�
     assert.notEqual(cross.reason, 'same-turn');
 });
 
-test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（工具失败 6 / 循环 3 / 文本重复 6）', () => {
+test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（工具失败 6 / 循环 3 / 文本重复 10）', () => {
     // 默认值本身（UI 与运行时读的是它）
     assert.deepEqual(DEFAULT_STUCK_CONFIG.interrupt, {
         toolFail: { enabled: true, max: 6 },

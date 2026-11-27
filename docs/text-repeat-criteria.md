@@ -5,7 +5,13 @@
 
 ## 一、判据是什么
 
-**连续 N 个规范化后完全相同的 `text-delta`** 就算文本重复，默认 N = 30。
+**连续 N 个规范化后完全相同的 `text-delta`** 就算文本重复。
+
+**N 的实际取值分两层，别混**：
+- **配置默认 10**（`src/stuck.js:92` 的 `DEFAULT_STUCK_CONFIG`），也是归一化的上限（`MAX_STUCK_THRESHOLD = 10`，超出会被钳回 10 并记一条 note）；
+- **兜底 30**（`src/stream-breaker.js` 的 `DEFAULT_DELTA_REPEAT_MAX`），只在「配置值不是有效数字」时才用到，正常配置路径走不到它。
+
+> 2026-11-27 复核发现：用户配置里写的 30 **不会生效** —— 归一化把它钳成 10（note：「interrupt.textRepeat.max=30 不是 1~10 的整数，已用默认 10」）。本文档早先写「默认 N = 30」是错的。
 
 - 实现：[`src/stream-breaker.js`](../src/stream-breaker.js) 的 `createDeltaCounter`
 - 接线：[`src/index.js`](../src/index.js) 里 `ctx.on('llm/stream', streamBreaker)` 的 `max` 参数
@@ -78,7 +84,7 @@
 ## 七、怎么验
 
 ```bash
-# 13 例：判据单测 5 条 + 切流行为 8 条
+# 15 例（2026-11-27 复核实测；早先误记为 13 例）
 node --test plugins/dsh-goal-contract/test/stream-breaker.test.mjs
 ```
 
