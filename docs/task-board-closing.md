@@ -1,0 +1,52 @@
+# 任务板销账凭证（方案 B：逐张跑该单自己的验收命令）
+
+**日期**：2026-11-27　**口径**：用户明确要求「销账按照方案 B」——
+不是「产物存在就算完」，而是**每张单把它自己写的验收命令真跑一遍，读数对得上才销账**。
+
+下面每一条都是**实测读数**，不是回忆。复查方式：把「命令」列粘进 shell 跑一遍。
+
+## dsh-goal-contract 仓
+
+| 单号 | 验收命令（该单原文要求） | 要求 | 实测 | 判定 |
+|---|---|---|---|---|
+| task-2..10 共同 | `node test/index.js` | fail 0 | **1774 tests / 1774 pass / 0 fail** | ✅ |
+| task-3 / task-7 | `node --test test/lane-panel-render-real.test.mjs` | 5 pass | **5 tests / 5 pass** | ✅ |
+| task-3 / task-7 | `node --test test/lane-undeclared-ref.test.mjs` | 3 pass | **3 tests / 3 pass** | ✅ |
+| task-8 | `node --test test/shortfall.test.mjs` | ≥16 tests 全绿 | **19 tests / 19 pass** | ✅ |
+| task-9 | `node --test test/shortfall-wiring.test.mjs` | 全绿 | **11 tests / 11 pass** | ✅ |
+| task-10 | `node --test test/shortfall-model.test.mjs` | 全绿 | **7 tests / 7 pass** | ✅ |
+| task-3 / task-7 | `node src/client.js --check` | 产物与源码同步 | **exit 0**（源哈希 976b0e8cb9527180） | ✅ |
+| task-7 | `grep -c "position:" src/client.js` | 仍是 1 | **1** | ✅ |
+| task-8 | `grep -c "fetch\|fs\.\|require(" src/shortfall.js` | 0 | **0** | ✅ |
+| task-9 / task-10 | `grep -c "kind: 'deny'" src/index.js` | 不许因这次改动增加 | **改前 13 → 改后 13** | ✅ |
+
+## dsh-quality-gate 仓
+
+| 单号 | 验收命令 | 要求 | 实测 | 判定 |
+|---|---|---|---|---|
+| task-5 | `node scan/scan-orphan-usestate.mjs` | exit 0，输出有摘要 | **exit 0**；`orphan-usestate: 0`；`scanned-files: 1042` | ✅ |
+| task-5 | `node scan/scan-orphan-usestate.mjs --json` | 合法 JSON | **exit 0**；字段 `tool/scan_root/strict/scanned_files/orphan_usestate/raw_suspect/orphans/raw_suspects` | ✅ |
+| task-5 | `node scan/scan-orphan-usestate.mjs --strict` | 原写「当前应 exit 1」 | **exit 0** | ⚠️ 见下 |
+| task-31 | `node .tmp-dead-export-fixture/check.mjs` | exit 0 | **exit 0（✅ 全部通过）** | ✅ |
+| task-31 | `node scan/scan-dead-export.mjs` | exit 0，如实报数 | **exit 0**；`dead-export: 78`；`scanned-files: 1363` | ✅ |
+
+## 唯一的 ⚠️：`--strict` 期望值已过期，不是失败
+
+task-5 的验收原文是：「`--strict` → **当前应该 exit 1**（因为已知 goal-contract 还有 catalog/ledgerFilter 没修完）」。
+
+实际 `--strict` 是 **exit 0**，因为 `orphan-usestate: 0` —— **那两个孤立 setter 后来已经被接上调用**，
+扫描器如实扫到 0 个。所以：
+
+- 这条验收的**意图**是「`--strict` 遇到孤立 setter 时真的会 exit 1」；
+- 现在没有孤立 setter 可抓，所以它退化成 0 —— **这是问题被修好的证据，不是工具坏了**；
+- 要保住这条判据的**可验证性**，应改为用**对照组夹具**证明（脚本里造一个人为的孤立 setter，
+  断言 `--strict` 返回 1），而不是依赖真实仓当时的缺陷状态。
+
+**待办**：给 `scan-orphan-usestate.mjs` 补一个 `--strict` 的对照组自检（照 `task-31` 的
+`.tmp-dead-export-fixture/check.mjs` 那套做法），让这条判据不再依赖「仓里恰好还有 bug」。
+
+## 结论
+
+- **9 张单（task-2 … task-10）的验收命令全部真跑过，读数全部达标**，其中 1 条期望值过期（已说明）。
+- `node test/index.js` 是共同验收项，当前 **1774/1774 全绿**（这是本轮之前先把 11 条红灯清完的结果）。
+- 另有 2 张单（task-30 归档型、task-31 工具型）不属于这次销账范围，`task-31` 的验收也已顺带跑过（上表）。
