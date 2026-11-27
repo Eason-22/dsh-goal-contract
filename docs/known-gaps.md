@@ -633,3 +633,56 @@ agent.steer({
 
 把交接文档里那句「**尚未核实**」变成「**已核实：真链在 interrupt.js，stuck.js 那三个是旧口径死代码**」。
 下次有人再问同样的问题，不用重查。
+
+---
+
+# 真 bug：`goal_debts` 工具当前完全不可用（2026-11-27 发现）
+
+## 现象
+
+调用 `goal_debts` 直接报错，一条都返回不了：
+
+```
+tool "goal_debts" returned invalid output:
+"value.debts[0].kind" must be one of ["promise","owed","loose-end","temp-file"];
+...（12 条同型报错）
+```
+
+## 根因（已定位到代码）
+
+| 环节 | 实际用的字段/结构 | 期望 |
+|---|---|---|
+| **账本写入**（`src/index.js` 约 7712 行，`debts.add({...})`） | 写的是 **`type: 'loose-end'`** | — |
+| **账本存储**（`~/.dsh/storages/dsh-goal-contract/ledger.json`） | 顶层键是 **session id**，每个 session 一个对象；**没有顶层 `debts` 数组** | — |
+| **工具输出 schema** | 要求 **`kind`** 且必须是四个枚举值之一 | `kind ∈ {promise,owed,loose-end,temp-file}` |
+
+**字段名不一致（写入 `type` / 输出 `kind`）+ 取值未过白名单 → 输出校验整条拒绝。**
+
+这正是本仓 `MEMORY.md` 里记过的同类坑：
+> DSH 插件的工具输出 schema 是严格模式……若代码新增了一个会流进该 schema 的取值，
+> 整个工具会在运行时直接报 "X is not a declared property" 而报废 —— **单测和读代码都发现不了**。
+
+## 影响
+
+- **只影响 `goal_debts` 这个「查欠账」的只读工具**；
+- **不影响**插件主功能（目标契约、轮次控制、强制打断、设置页都在正常工作）；
+- 欠账本身没丢（还在 `ledger.json` 里），只是**读不出来**。
+
+## 修法（本次未做，理由见下）
+
+按 MEMORY 里那条经验，正确修法是**用一份常量数组做唯一真相**：
+
+1. 定义 `const DEBT_KINDS = ['promise','owed','loose-end','temp-file']`；
+2. **输出 schema 的 enum 由它派生**（`[...DEBT_KINDS]`），不手写第二份；
+3. **读取侧按白名单过滤**：`kind` 不在白名单的记录丢弃（或归到 `loose-end` 并标注），
+   这样历史账本里的旧值/错值也不会让整个工具报废；
+4. 写入侧统一只写 `kind`（历史数据里的 `type` 在读取时做一次兼容映射）。
+
+## 为什么这次不修
+
+- 目标（13 步改造）已 18/18 完成，这是**目标外**的独立 bug；
+- 修它要动 `src/index.js`（一万行文件）的 schema + 读取侧 + 写入侧，
+  按本仓 AGENTS 第 7 条应单独开单，不该塞进收尾动作；
+- 且它不影响用户实际使用，是「查账工具坏了」，不是「账错了」。
+
+**已登记为待修项。下次动这个插件时优先修它** —— 因为「工具一调用就报错」属于最容易被用户直接撞上的那类问题。
