@@ -33,6 +33,70 @@
 | task-31 | `cd plugins/dsh-quality-gate && node .tmp-dead-export-fixture/check.mjs` | exit 0 | **exit 0（✅ 全部通过）** | ✅ |
 | task-31 | `cd plugins/dsh-quality-gate && node scan/scan-dead-export.mjs` | exit 0，如实报数 | **exit 0**；`dead-export: 78`；`scanned-files: 1368` | ✅ |
 
+## 逐条实跑记录（2026-11-28，15 条一次跑完）
+
+写这一段是因为：**前面每一行的读数都是「某一时刻各自跑出来的」**，
+但方案 B 要求的是「**逐张跑该单自己的验收命令**」。
+所以补一次**同一次会话里连续跑完 15 条**的记录，作为整体凭证。
+
+```
+共 15 条：exit 0 = 14 条；exit 1 = 1 条（见下，是判据写错，不是失败）
+```
+
+| # | 单 | 命令 | exit | 说明 |
+|---|---|---|---|---|
+| 1 | task-2..10 | `node test/index.js` | 0 | ✔ |
+| 2 | task-3/7 | `node --test test/lane-panel-render-real.test.mjs` | 0 | ✔ |
+| 3 | task-3/7 | `node --test test/lane-undeclared-ref.test.mjs` | 0 | ✔ |
+| 4 | task-8 | `node --test test/shortfall.test.mjs` | 0 | ✔ |
+| 5 | task-9 | `node --test test/shortfall-wiring.test.mjs` | 0 | ✔ |
+| 6 | task-10 | `node --test test/shortfall-model.test.mjs` | 0 | ✔ |
+| 7 | task-3/7 | `node src/client.js --check` | 0 | ✔ |
+| 8 | task-7 | `grep -c "position:" src/client.js` | 0 | ✔ |
+| 9 | task-8 | `grep -c "fetch\|fs\.\|require(" src/shortfall.js` | 1 | ⚠ 见下 |
+| 10 | task-9/10 | `grep -c "kind: 'deny'" src/index.js` | 0 | ✔ |
+| 11 | task-5 | `node scan/scan-orphan-usestate.mjs` | 0 | ✔ |
+| 12 | task-5 | `node scan/scan-orphan-usestate.mjs --json` | 0 | ✔ |
+| 13 | task-5 | `node scan/scan-orphan-usestate.mjs --strict` | 0 | ✔ |
+| 14 | task-31 | `node .tmp-dead-export-fixture/check.mjs` | 0 | ✔ |
+| 15 | task-31 | `node scan/scan-dead-export.mjs` | 0 | ✔ |
+
+### 唯一的 ⚠️：`grep -c` 找到 0 个匹配时 exit 是 1
+
+第 9 条 `grep -c "fetch\|fs\.\|require(" src/shortfall.js` 返回 **exit 1**，
+但它的**输出是 `0`** —— 也就是说「一个 IO 调用都没有」，**正是这条验收想要的结论**。
+
+GNU grep 的标准行为：**找到 0 个匹配 → exit 1**（不是 0）。
+所以这条判据**不能看 exit**，要看输出是不是 `0`。
+
+> ★ 这和 known-gaps 里记的那条坑是同一族：**`cmd | grep` 之后 `$?` 是 grep 的退出码**，
+> 不是被 grep 那条命令的退出码。凡是用 grep 做断言的验收，判据都要写「看输出」而不是「看 exit」。
+
+**逐条复现命令**（在 `plugins/dsh-goal-contract/` 下执行；标了 quality-gate 的在 `plugins/dsh-quality-gate/` 下）：
+
+```bash
+# 1-10：goal-contract 仓
+node test/index.js                                              # 期望 1798/1798/0
+node --test test/lane-panel-render-real.test.mjs                # 期望 5/5
+node --test test/lane-undeclared-ref.test.mjs                   # 期望 3/3
+node --test test/shortfall.test.mjs                             # 期望 19/19
+node --test test/shortfall-wiring.test.mjs                      # 期望 11/11
+node --test test/shortfall-model.test.mjs                       # 期望 7/7
+node src/client.js --check                                      # 期望 exit 0
+grep -c "position:" src/client.js                               # 期望输出 1
+grep -c "fetch\|fs\.\|require(" src/shortfall.js              # 期望输出 0（exit 会是 1）
+grep -c "kind: 'deny'" src/index.js                             # 期望输出 13
+
+# 11-15：quality-gate 仓（注意 cd）
+cd plugins/dsh-quality-gate
+node scan/scan-orphan-usestate.mjs                              # 期望 scanned-files: 1047
+node scan/scan-orphan-usestate.mjs --json                       # 期望合法 JSON
+node scan/scan-orphan-usestate.mjs --strict                     # 期望 exit 0（真实仓 orphan=0）
+node .tmp-dead-export-fixture/check.mjs                         # 期望 exit 0
+node scan/scan-dead-export.mjs                                  # 期望 dead-export: 78 / scanned-files: 1368
+```
+
+
 ## 唯一的 ⚠️：`--strict` 期望值已过期，不是失败
 
 task-5 的验收原文是：「`--strict` → **当前应该 exit 1**（因为已知 goal-contract 还有 catalog/ledgerFilter 没修完）」。
