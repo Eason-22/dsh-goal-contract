@@ -28,9 +28,9 @@
 | 单号 | 验收命令 | 要求 | 实测 | 判定 |
 |---|---|---|---|---|
 | task-5 | `cd plugins/dsh-quality-gate && node scan/scan-orphan-usestate.mjs` | exit 0，输出有摘要 | **exit 0**；`orphan-usestate: 0`；`scanned-files: 1047` | ✅ |
-| task-5 | `node scan/scan-orphan-usestate.mjs --json` | 合法 JSON | **exit 0**；字段 `tool/scan_root/strict/scanned_files/orphan_usestate/raw_suspect/orphans/raw_suspects` | ✅ |
-| task-5 | `node scan/scan-orphan-usestate.mjs --strict` | 原写「当前应 exit 1」 | **exit 0** | ⚠️ 见下 |
-| task-31 | `node .tmp-dead-export-fixture/check.mjs` | exit 0 | **exit 0（✅ 全部通过）** | ✅ |
+| task-5 | `cd plugins/dsh-quality-gate && node scan/scan-orphan-usestate.mjs --json` | 合法 JSON | **exit 0**；字段 `tool/scan_root/strict/scanned_files/orphan_usestate/raw_suspect/orphans/raw_suspects` | ✅ |
+| task-5 | `cd plugins/dsh-quality-gate && node scan/scan-orphan-usestate.mjs --strict` | 原写「当前应 exit 1」 | **exit 0** | ⚠️ 见下 |
+| task-31 | `cd plugins/dsh-quality-gate && node .tmp-dead-export-fixture/check.mjs` | exit 0 | **exit 0（✅ 全部通过）** | ✅ |
 | task-31 | `cd plugins/dsh-quality-gate && node scan/scan-dead-export.mjs` | exit 0，如实报数 | **exit 0**；`dead-export: 78`；`scanned-files: 1368` | ✅ |
 
 ## 唯一的 ⚠️：`--strict` 期望值已过期，不是失败
