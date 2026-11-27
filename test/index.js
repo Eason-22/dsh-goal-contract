@@ -19,10 +19,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import assert from 'node:assert/strict';
 
 // ── 必跑用例：一份都不能少，缺一份就是漏跑 ────────────────────────────────
 import './smoke.test.mjs';
 import './upstream.test.mjs';
+// ★★ 2026-11-27 补：这一份一直没被引用 —— 它那 23 例（含块重复判据的新用例）
+//    从来没进过验收命令。垫片自检当时写了「目录里每份 *.test.mjs 都要被引用」，
+//    但报错被 node:test 吞成 uncaughtException、不改 fail 计数（见下面的自检改造）。
+import './stream-breaker.test.mjs';
 import './ledger.test.mjs';
 // 分片账本后端（shardLedgerPort）：一个目标一个 .jsonl，append 只追加一行（O(1)）。
 import './ledger-shard.test.mjs';
@@ -336,10 +342,21 @@ const referenced = referencedCaseNames(SHIM_SOURCE);
 const onDisk = fs.readdirSync(HERE).filter((f) => f.endsWith('.test.mjs'));
 const missing = onDisk.filter((f) => !referenced.has(f));
 
-if (missing.length > 0) {
-  throw new Error(
+// ★★ 2026-11-27 改造：这里原来是直接 `throw`。
+//
+// 但 node:test 会把模块顶层的 throw 吞成 uncaughtException，只输出一行
+// `ℹ Error: A resource generated asynchronous activity after the test ended...`，
+// **fail 计数一点不变**。实测后果：这道自检明明在喊「stream-breaker.test.mjs 没被引用」，
+// 而报表照样是「fail 11（全是既有失败）」，谁也不会注意到 —— 那 23 个用例
+// 就这么漏在验收命令外面，长达数月。
+//
+// 改成一条真测试：漏引用会直接让 fail 计数 +1，报表当场变红。
+test('★★★ 垫片自检：目录里每份 *.test.mjs 都必须被本文件引用', () => {
+  assert.deepEqual(
+    missing,
+    [],
     `测试文件未被 index.js 引用: ${missing.join(', ')}`
       + '（新增用例后必须在本垫片里引用，否则验收命令 node --test '
       + 'plugins/dsh-goal-contract/test/ 跑不到它）',
   );
-}
+});
