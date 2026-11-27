@@ -16,7 +16,7 @@
 
 - **工具连续失败**：同一个工具连续报错到阈值，再调它会被当场拒绝（`tools/pre-execute` 返回 `deny`），只拒这一条调用，不打断整轮。
 - **循环检测**：看的是「调用参数 + 返回结果」的指纹。**结果变了就算有进展**——同一个命令跑两次但输出不同，不拦。另外能抓「来回摆」（A→B→A→B）。参数里的时间戳会先归一化，所以「同一件事重试」照样抓得到。
-- **文本重复**：模型正文反复吐同一段时**中途打断**（`agent.cancel` 带 `keepInbox: true`，你排在队列里的消息不会丢）。`------` 这类表格线和正常长文不会误报。
+- **文本重复**：模型正文反复吐同一段时**截断本轮输出、回合正常结束**。判据是「连续相同的 `text-delta` 数」，默认阈值 **30**（原抄 `dsh-loop-guard` 的 60，用户认为太慢、指定改成 30）。`------` 这类表格线和正常长文不会误报。
 
 只读工具（read / grep / glob 等 12 个）失败不计入「工具连续失败」——读文件失败没有破坏性，算进去会误伤最正常的排查。但「反复读同一个不存在的文件、结果都一样」仍然会被循环检测拦下。
 
@@ -58,7 +58,7 @@ The settings page's turn-control card gains a "forced interrupt" block: one sub-
 
 - **Consecutive tool failures**: when one tool fails repeatedly up to the threshold, the next call to it is denied at `tools/pre-execute` — only that one call, never the whole turn.
 - **Loop detection**: based on a fingerprint of "arguments + result". **A changed result counts as progress** — the same command run twice with different output is not blocked. Back-and-forth patterns (A→B→A→B) are also caught. Timestamps in arguments are normalized first, so genuine retries are still detected.
-- **Text repetition**: when the model's own text repeats the same passage, the turn is interrupted mid-stream (`agent.cancel` with `keepInbox: true`, so messages you queued are not lost). Table rules like `------` and ordinary long prose do not trigger it.
+- **Text repetition**: when the model's own text repeats the same passage, this turn's output is **truncated** and the turn ends normally. The criterion is the count of consecutive identical `text-delta` chunks, default threshold **30** (originally 60, taken from `dsh-loop-guard`; lowered on user request). Table rules like `------` and ordinary long prose do not trigger it.
 
 Failures of read-only tools (read / grep / glob and nine others) do not count toward "consecutive failures" — a failed read is harmless, and counting it would punish ordinary investigation. Repeatedly reading the same missing file with identical results is still caught by loop detection.
 
