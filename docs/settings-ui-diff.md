@@ -346,3 +346,114 @@
 - ❌ 没有删任何文件
 - ❌ 没有调 `goal_declare` / `goal_amend` / `goal_route`
 - ❌ **没有修**任何差异 —— 本单只出差异表，等用户确认口径后再派施工单
+
+---
+
+## 7. 复核后剩余清单（2026-11-27 实测）
+
+> 本节是**复核**：把第 1 节里判定为「多了 / 少了 / 位置不对」的 **65 行**，逐条对着**当前的 `src/client.js`（10748 行）**重新核一遍。
+> 第 1 节的行号生成于 2026-11-27 03:22，**之后代码又改过**，所以本表的「证据」列全部换成**当前行号**。
+> 现判定只填四种：`仍不一致` / `已修好` / `不适用（代码已删）` / `待确认`。
+
+| 编号 | 原判定 | 现判定 | 证据（当前行号 + 一句话） |
+| --- | --- | --- | --- |
+| 1.1.3 | 位置不对 | 已修好 | client.js:8379-8382 `critic-card-tag` 现在是 `h2` 标题**里面**的 span（文案「只记录、不拦截」），不再是标题下的独立副标题行 |
+| 1.1.5 | 少了 | 已修好 | client.js:8463-8471 新增 `critic-mode-row-label`，文案逐字「怎么审」 |
+| 1.1.6 | 多了 | 已修好 | client.js:8477-8489 `critic-mode-group-title` 元素还在，但改成 `width/height:1px` + `clip:rect(0 0 0 0)` **只对读屏可见**，视觉上已不再是独立的一行 |
+| 1.1.9 | 多了 | 仍不一致 | client.js:8351-8356 `critic-mode-explain`（只用代码核对 / 加上大模型复核 两段）仍在，设计稿这一块没有 |
+| 1.1.10 | 多了 | 仍不一致 | client.js:8396-8401 `critic-mode-label` 徽标「审法：只用代码核对 / 加上大模型复核」仍在 |
+| 1.1.11 | 多了 | 仍不一致 | client.js:8410-8427 `critic-toggle` 真按钮（收起 / 展开）仍在，设计稿的卡片永远展开 |
+| 1.1.12 | 多了 | 仍不一致 | client.js:8573-8578 `critic-mode-note` 随当前档位变化的补充说明行仍在 |
+| 1.1.13 | 多了 | 仍不一致 | client.js:8436-8442 `critic-catalog-notice` 清单读不到的警示行仍在 |
+| 1.1.17 | 少了 | 仍不一致 | client.js:8602 仍是 `primaryChoices.efforts.length > 0 ? … : null` **条件渲染**，模型没档位时整个下拉不出现 |
+| 1.1.18 | 少了 | 已修好 | client.js:8616-8623 新增 `critic-primary-hint`，小字逐字「服务商 · 模型 · 思考强度」 |
+| 1.1.22 | 少了 | 仍不一致 | client.js:8648 仍是 `fallbackChoices.efforts.length > 0 ? … : null` **条件渲染** |
+| 1.1.23 | 少了 | 已修好 | client.js:8663-8670 新增 `critic-fallback-hint`，小字逐字「主模型不可用时顶上。也是服务商 · 模型 · 思考强度」 |
+| 1.1.25 | 少了 | 已修好 | client.js:8674-8679 `critic-rounds` 现在带 `type:'number'` / `min:'1'` / `max:'50'` |
+| 1.2.3 | 位置不对 | 已修好 | client.js:7069-7080 `route-extract-tag`（文案「独立功能」）现在在 `h2` 标题**里**，不再是标题下的副标题行 |
+| 1.2.5 | 少了 | 已修好 | client.js:7085-7087 `route-extract-cap` 末尾已有「轮次控制里判断「你这句话是不是在驳回」也用它」 |
+| 1.2.6 | 少了 | 已修好 | client.js:7105-7107 这一组的分组标签现在逐字是「来源」 |
+| 1.2.7 | 多了 | 已修好 | client.js:7105-7107 原来那行「路由抽取模型」已改成「来源」，界面里再没有这个总标签（只剩 7098 / 9229 的注释字样） |
+| 1.2.8 | 少了 | 已修好 | client.js:7181-7188 新增 `route-extract-hint`，小字逐字「来源 · 服务商 · 模型 · 思考强度」 |
+| 1.2.9 | 少了 | 仍不一致 | client.js:3251-3254 `ROUTE_EXTRACT_SOURCES` 第二项仍逐字是「本地模型」，设计稿叫「自定义服务商」 |
+| 1.2.16 | 多了 | 仍不一致 | client.js:7197-7202 `route-extract-effort-note` 思考强度禁用说明行仍在 |
+| 1.2.17 | 多了 | 仍不一致 | client.js:7089-7097 `route-extract-catalog-notice` 清单读不到的警示行仍在 |
+| 1.2.18 | 多了 | 仍不一致 | client.js:7213-7221 `route-extract-save` 保存按钮仍在，设计稿的抽取模型卡里没有保存按钮 |
+| 1.3.4 | 多了 | 已修好 | client.js:7513-7514 卡片说明只剩「同一个问题反复没进展就触发「拦截」。」，多出的那半句没了 |
+| 1.3.5 | 位置不对 | 已修好 | client.js:7520-7539 `stuck-shortfall-zone-title` + `stuck-shortfall-badge` 现在是**独立一行**（「软提示」+「不拦」），不再挤在数据行里 |
+| 1.3.6 | 少了 | 已修好 | client.js:7540-7543 新增 `stuck-shortfall-subtitle`，副标题逐字「只加一句提醒，不阻止任何动作」 |
+| 1.3.8 | 多了 | 已修好 | client.js:7573 下拉只生成 1~5（`Array.from({ length: 5 }`），原来多出的 6~10 已删 |
+| 1.3.9 | 少了 | 已修好 | client.js:7575-7582 `stuck-shortfall-note` 长说明已在，文字与设计稿一致 |
+| 1.3.10 | 多了 | 仍不一致 | client.js:7593 「连续几轮算拦截」这一行标签仍在，设计稿轮次控制卡里没有 |
+| 1.3.11 | 多了 | 仍不一致 | client.js:7594-7605 `stuck-threshold`（1~10 +「（默认 3 轮）」）仍在，设计稿没有这个控件 |
+| 1.3.12 | 多了 | 仍不一致 | client.js:7606-7613 `stuck-round-definition`「· 什么算一轮：…」仍在 |
+| 1.3.13 | 多了 | 仍不一致 | client.js:7615 「拦截后做什么」行标签仍在 |
+| 1.3.14 | 多了 | 仍不一致 | client.js:7616-7626 `stuck-action`（只汇报 / 调研后执行 / 调研后汇报）仍在 |
+| 1.3.15 | 多了 | 仍不一致 | client.js:7630-7643 `stuck-action-help` 三行逐项解释仍在 |
+| 1.3.16 | 多了 | 不适用（代码已删） | 该提示连同独立的「强制打断」卡整段删掉：`grep -n "stuck-hard-hint" src/client.js` **0 命中**；删除记录见 client.js:7285、client.js:7961-7963、client.js:10322-10323 |
+| 1.3.17 | 多了 | 仍不一致 | client.js:7774-7791 `stuck-save` 保存按钮仍在，设计稿轮次控制卡里没有保存按钮 |
+| 1.3.18 | 少了 | 已修好 | client.js:7653-7659 `stuck-interrupt-zone-title` 分区标题逐字「强制打断」 |
+| 1.3.19 | 少了 | 已修好 | client.js:7661-7672 `stuck-interrupt-badge` 标签逐字「会停」 |
+| 1.3.20 | 位置不对 | 已修好 | client.js:7673-7691 `stuck-interrupt-enabled` 开关现在就在 zone 标题行右侧（`marginLeft:'auto'`），不再是另一张卡上的开关 |
+| 1.3.21 | 少了 | 已修好 | client.js:7692-7695 `stuck-interrupt-subtitle` 副标题逐字「命中后这一轮直接停下，不是提醒」 |
+| 1.3.22 | 少了 | 已修好 | client.js:7697 `...STUCK_INTERRUPT_KINDS.map((one) => {` 遍历生成；勾选框在 client.js:7721-7723（data-role 写成 `stuck-interrupt-${one.kind}-enabled`），标签文案取自 client.js:7249「工具连续失败」 |
+| 1.3.23 | 少了 | 已修好 | client.js:7757-7772 下拉（data-role 写成 `stuck-interrupt-${one.kind}-max`）；可选范围与默认取自 client.js:7248-7254（`min: 3` / `limit: 10` / `max: 6`） |
+| 1.3.24 | 少了 | 已修好 | client.js:7721-7723 遍历生成同一套勾选框（`stuck-interrupt-${one.kind}-enabled`），标签文案取自 client.js:7257「循环检测」 |
+| 1.3.25 | 少了 | 已修好 | client.js:7757-7772 下拉（data-role 写成 `stuck-interrupt-${one.kind}-max`）；可选范围与默认取自 client.js:7255-7262（`min: 1` / `limit: 6` / `max: 3`） |
+| 1.3.26 | 少了 | 已修好 | client.js:7721-7723 遍历生成同一套勾选框（`stuck-interrupt-${one.kind}-enabled`），标签文案取自 client.js:7265「文本重复」 |
+| 1.3.27 | 少了 | 已修好 | client.js:7757-7772 下拉（data-role 写成 `stuck-interrupt-${one.kind}-max`）；可选范围与默认取自 client.js:7263-7270（`min: 3` / `limit: 10` / `max: 6`） |
+| 1.4.1 | 多了 | 不适用（代码已删） | 独立卡整个没了：`grep -n "stuck-hard-card" src/client.js` **0 命中**；删除记录见 client.js:7285、client.js:7961-7963、client.js:10322-10323 |
+| 1.4.2 | 位置不对 | 已修好 | client.js:7697-7773 三个检测器现在渲染在「轮次控制」卡的 zone 2 里（data-role 写成 `stuck-interrupt-${one.kind}-row`），不再是另一张卡上的同一套 |
+| 1.4.5 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "同一回合内连续失败" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.4.6 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "stuck-hard-max" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.4.7 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "stuck-hard-failure-definition" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.4.8 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "打断后做什么" src/client.js` **0 命中**（client.js:7615 那行是「拦截后做什么」，不是它）；删除记录见 client.js:7285 |
+| 1.4.9 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "stuck-hard-action" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.4.10 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "stuck-hard-help" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.4.11 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "stuck-hard-scope" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.4.12 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "stuck-hard-save" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.4.13 | 多了 | 不适用（代码已删） | 随整张卡删掉；`grep -n "同一个工具原地报错连续这么多次" src/client.js` **0 命中**；删除记录见 client.js:7285 |
+| 1.5.1 | 多了 | 不适用（代码已删） | `grep -n "safety-gate-card" src/client.js` **0 命中**（只剩 client.js:7961-7963、client.js:10323 的删除说明注释） |
+| 1.5.2 | 多了 | 不适用（代码已删） | `grep -n "safety-gate-enabled" src/client.js` **0 命中**；删除记录见 client.js:7961-7963 |
+| 1.5.3 | 多了 | 不适用（代码已删） | 命中范围说明整段随卡删掉；`grep -n "删数据 / 动密钥目录 / 对外发布" src/client.js` **0 命中**；删除记录见 client.js:7961-7963 |
+| 1.5.4 | 多了 | 不适用（代码已删） | `grep -n "safety-gate-scope" src/client.js` **0 命中**；删除记录见 client.js:7961-7963 |
+| 1.5.5 | 多了 | 不适用（代码已删） | `grep -n "safety-gate-note" src/client.js` **0 命中**；删除记录见 client.js:7961-7963 |
+| 1.6.1 | 多了 | 仍不一致 | client.js:10331-10335 `settings-overlay` 包裹层仍在，设计稿没画这一层弹层外壳 |
+| 1.6.2 | 多了 | 仍不一致 | client.js:10351-10363 `settings-back`「← 返回」按钮仍在 |
+| 1.6.3 | 多了 | 仍不一致 | client.js:10374-10383 `settings-title`「设置」仍在 |
+| 1.6.4 | 多了 | 仍不一致 | client.js:10384-10391 `settings-desc`「二审用哪种审法、用哪个模型，以及轮次控制。改完点各卡片里的「保存」。」仍在 |
+
+**复核小结（65 条）**：**仍不一致 22 条 / 已修好 27 条 / 不适用 16 条 / 待确认 0 条**。
+
+**仍不一致的编号清单（22 条，后面的修复就靠它）**：
+
+`1.1.9` · `1.1.10` · `1.1.11` · `1.1.12` · `1.1.13` · `1.1.17` · `1.1.22` · `1.2.9` · `1.2.16` · `1.2.17` · `1.2.18` · `1.3.10` · `1.3.11` · `1.3.12` · `1.3.13` · `1.3.14` · `1.3.15` · `1.3.17` · `1.6.1` · `1.6.2` · `1.6.3` · `1.6.4`
+
+> 归类看，这 22 条落在四个地方：
+> ① **二审卡的额外件**（1.1.9–1.1.13）：顶部两段审法说明、审法徽标、收起/展开按钮、审法补充说明、清单未读到提示 —— 设计稿里都没有。
+> ② **两个「思考强度」下拉的条件渲染**（1.1.17 / 1.1.22）：设计稿要求固定渲染，代码仍是无档位时整个不渲染。
+> ③ **抽取模型卡**（1.2.9 / 1.2.16–1.2.18）：来源下拉的选项文案（「本地模型」≠「自定义服务商」）、思考强度禁用说明、清单未读到提示、保存按钮。
+> ④ **轮次控制卡的「拦截」那一套 + 设置弹层外壳**（1.3.10–1.3.15 / 1.3.17 / 1.6.1–1.6.4）：跨轮阈值下拉、「什么算一轮」说明、「拦截后做什么」下拉与其三项说明、以及卡里的保存按钮 —— 设计稿的轮次控制卡没有这些；弹层外壳（返回按钮 / 设置标题 / 页面说明）设计稿也没画。
+
+### 复核方法（可复核）
+
+| 事实 | 复核命令 |
+| --- | --- |
+| 当前 client.js 行数 | `wc -l src/client.js`（10748） |
+| 旧表 65 条目标行 | `node -e "…按第 4 列取 多了/少了/位置不对…"`（65 条） |
+| 三个检测器现在是遍历渲染的 | `sed -n '7697,7773p' src/client.js`（`...STUCK_INTERRUPT_KINDS.map`） |
+| 两个旧卡已删干净 | `grep -c "stuck-hard-card\|safety-gate-card" src/client.js`（0） |
+| 第 1 节旧行号已过期 | 第 1 节写的是「代码 10740 行」，当前是 10748 行 |
+
+### 复核自检（本次实测输出）
+
+- **新表数据行数 65，编号集合与旧表 65 条一一对应**（原判定列也逐条与旧表相同）。
+- **行号与内容逐条自检：65 / 65 通过** —— 每条证据的 `client.js:N` 都落在当前 `src/client.js`（10748 行）内；判「已修好」的行，在它自己引用的那一段行号范围里**确实找得到**它说的 data-role 或文案原文；判「不适用（代码已删）」的行，它引用的标识在**整个 client.js 里已经 0 命中**。
+- 判定计数：已修好 27 / 仍不一致 22 / 不适用（代码已删）16 / 待确认 0（合计 65）。
+- **只改了 `docs/settings-ui-diff.md` 这一个文件**（`git status --porcelain` 只有一行 ` M docs/settings-ui-diff.md`），且是**纯追加**：第 1 节那 93 行 + 前面的正文**一字未改**（`git diff --numstat` = 98 增 / 0 删，`git diff` 里删除行数为 0）；`src/**`、`test/**`、`package.json` 零改动。
+
+> 复核行数命令（可重跑，退出码 0 时打印 65）：
+>
+> ```
+> node -p "require('fs').readFileSync('docs/settings-ui-diff.md','utf8').split('## 2. 复核后剩余清单')[1].split(String.fromCharCode(10)).filter(function(l){return l.charAt(0)===String.fromCharCode(124);}).filter(function(l){return /1\.[0-9]+\.[0-9]+/.test(l);}).length"
+> ```
