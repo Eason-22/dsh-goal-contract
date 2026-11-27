@@ -93,23 +93,46 @@ test('★★★ 判据 ①：同一段整体重复 6 次（默认阈值）→ �
     assert.ok(String(verdict.reason).includes('重复'), '理由必须写清是「重复」触发的');
 });
 
-test('★★★ 判据 ②：相邻两段高度相似（换说法）→ 命中（交接文档「连续两次就算」）', () => {
+test('★★★ 判据 ②：相邻两段「换说法」高度相似 → **不命中**（旧口径已废弃，这是反面记录）', () => {
+    // ★ 2026-11-27 口径变更后的**反面记录**（原测试断言「必须命中 count=2」，已翻转）。
+    //
+    //   旧口径②是「按词袋相似度判相邻两段」——src/interrupt.js:484 注释写明它被否掉的理由：
+    //     「按词袋相似度算，**根本不懂语义**，正常复述需求、总结一遍再说一遍都能中，误杀最严重」。
+    //   新口径只认两个形态：① 同一行紧挨着连续出现 max 次；② 同一行内同一个词紧挨着连续出现 max 次。
+    //   「换说法」属于语义相似，不在其中 ⇒ 必须不命中。
+    //
+    //   保留这条（而非删除）是为了留下「词袋相似度方案被否」的记录：
+    //   将来谁想把它加回来，会先看到这里写着为什么不行。
     const previous = '我先去查一下 DSH 的官方文档，看看 session/event 到底带不带文本内容。';
     const next = '我先去查 DSH 官方文档，看 session/event 到底带不带文本内容。';
     assert.notEqual(previous, next, '两段必须**不完全相同**（换说法，不是原样复制）');
     const verdict = detectTextRepeat(`${previous}\n\n${next}`, {});
-    assert.ok(verdict, '必须有判定结果');
-    assert.equal(verdict.repeated, true, '相邻两段高度相似必须命中');
-    assert.equal(verdict.count, 2, '换说法的命中次数是 2');
+    assert.ok(verdict, '必须有判定结果（不能返回 null）');
+    assert.equal(verdict.repeated, false, '换说法属于语义相似，不在新口径的两个形态里，必须不命中');
 });
 
-test('★★★ 判据 ③：多行重复单元（连续 3 行）重复 6 次 → 命中（窗口 > 1 行也认）', () => {
+test('★★★ 判据 ③：多行重复单元（连续 3 行）重复 10 次 → **不命中**（新口径只管同一行/同一词紧挨重复）', () => {
+    // ★ 2026-11-27 口径变更后的**反面记录**（原测试断言「必须命中」，已翻转）。
+    //
+    //   新口径（用户定稿原话）：「只记录一个同一步里面的重复……不连续都不用管」——
+    //   两个形态：① 同一行紧挨着连续出现 max 次；② 同一行内同一个词紧挨着出现 max 次。
+    //   「3 行一块、整块重复 N 次」不属于这两个形态，**按新口径就该判不命中**。
+    //
+    //   留这条而不是删掉，是为了让将来想「把整段重复也加回去」的人先看到：
+    //   这个方案被明确否过，理由写在 src/interrupt.js:479 的注释里。
     const block = ['第一步：打开仓库根目录。', '第二步：确认 package.json 在位。', '第三步：跑一遍全量测试。'];
     const text = Array.from({ length: DEFAULT_TEXT_REPEAT_MAX }, () => block.join('\n')).join('\n\n');
     const verdict = detectTextRepeat(text, {});
-    assert.ok(verdict, '必须有判定结果');
-    assert.equal(verdict.repeated, true, '整段（多行）重复 6 次必须命中');
-    assert.equal(verdict.count, DEFAULT_TEXT_REPEAT_MAX, `重复次数必须报 ${DEFAULT_TEXT_REPEAT_MAX}`);
+    assert.ok(verdict, '必须有判定结果（不能返回 null）');
+    assert.equal(verdict.repeated, false, '整块（多行）重复不属于新口径的两个形态，必须不命中');
+});
+
+test('★★★ 判据 ③-对照：同一行紧挨重复 10 次 → **命中**（新口径形态①）', () => {
+    // 与上一条成对：证明「不命中」不是因为判据坏了，而是因为它只认紧挨着的同行重复。
+    const text = Array.from({ length: DEFAULT_TEXT_REPEAT_MAX }, () => UNIT).join('\n');
+    const verdict = detectTextRepeat(text, {});
+    assert.ok(verdict && verdict.repeated === true, '同一行紧挨重复必须命中');
+    assert.equal(verdict.count, DEFAULT_TEXT_REPEAT_MAX, `连续次数必须报 ${DEFAULT_TEXT_REPEAT_MAX}`);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -209,13 +232,18 @@ test('★★★ 防误报 ⑦：畸形输入（null / 空串 / 纯空白 / 数�
 });
 
 test('★★★ 防误报 ⑧：config 畸形（null / 非对象 / max 非法）→ 走默认阈值，不抛错', () => {
-    const text = Array.from({ length: 6 }, () => UNIT).join('\n\n');
+    // ★ 2026-11-27：这里原来写死「默认 6」，而 DEFAULT_TEXT_REPEAT_MAX 早已改成 10，
+    //   于是这条测试与常量脱同步、长期红灯。改成引用常量本身，以后改阈值不会再断。
+    const text = Array.from({ length: DEFAULT_TEXT_REPEAT_MAX }, () => UNIT).join('\n\n');
     for (const badConfig of [null, undefined, 'x', 42, { max: 0 }, { max: -3 }, { max: 'abc' }]) {
         let verdict;
         assert.doesNotThrow(() => {
             verdict = detectTextRepeat(text, badConfig);
         }, `config ${JSON.stringify(badConfig)} 不许抛错`);
-        assert.ok(verdict && verdict.repeated === true, `config ${JSON.stringify(badConfig)} 应回默认阈值 6 并命中`);
+        assert.ok(
+            verdict && verdict.repeated === true,
+            `config ${JSON.stringify(badConfig)} 应回默认阈值 ${DEFAULT_TEXT_REPEAT_MAX} 并命中`,
+        );
     }
 });
 
@@ -223,7 +251,13 @@ test('★★★ 防误报 ⑧：config 畸形（null / 非对象 / max 非法）
 // ③ 接线：真打断
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('★★★★★ 接线 ①：喂一条重复的 `assistant/message` → agent.cancel 真被调一次（参数逐字对）', async () => {
+test('★★★★★ 接线 ①：喂一条重复的 `assistant/message` → **不再调 agent.cancel**（停机已移交流内截断）', async () => {
+    // ★ 2026-11-27 口径变更后的**反面记录**（原测试断言 cancel 必须被调 1 次，已翻转）。
+    //
+    //   src/index.js:9007 的注释写明：「这里不再 cancel —— 那正是『静默停止』的来源」。
+    //   真正的停机改由 llm/stream 内截断负责（src/stream-breaker.js），回合以 completed
+    //   正常收尾、会话保持可用。所以这里要断言的是「**绝不**再 cancel」——
+    //   如果哪天有人把 cancel 加回来，这条会立刻红，提示「静默停止」的路又被接上了。
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-text-repeat-'));
     try {
         const calls = [];
@@ -237,9 +271,11 @@ test('★★★★★ 接线 ①：喂一条重复的 `assistant/message` → ag
         const text = Array.from({ length: DEFAULT_TEXT_REPEAT_MAX }, () => UNIT).join('\n\n');
         await handler({ id: 'sess-text-repeat-1' }, assistantMessageEvent(text));
 
-        assert.equal(calls.length, 1, `agent.cancel 必须正好被调一次（实际 ${calls.length} 次）`);
-        assert.deepEqual(calls[0][0], { kind: 'user' }, '第一个参数必须逐字是 { kind: "user" }');
-        assert.deepEqual(calls[0][1], { keepInbox: true }, '第二个参数必须逐字是 { keepInbox: true }（少它会丢用户排队中的消息）');
+        assert.equal(
+            calls.length,
+            0,
+            `agent.cancel 绝不能被调用（实际 ${calls.length} 次）——停机应交给流内截断，cancel 会退化成静默停止`,
+        );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -298,7 +334,10 @@ test('★★★★★ 接线 ④：拿不到 agent → **只 warn、不抛错**�
     }
 });
 
-test('★★★★★ 接线 ⑤：换成 `session.agent` 直挂的 agent → 照样能打断（兜底路径也通）', async () => {
+test('★★★★★ 接线 ⑤：`session.agent` 直挂的兜底路径 → 同样**不 cancel**（也不抛错）', async () => {
+    // ★ 与接线 ① 同批翻转：cancel 已被有意移除，这里改断言「兜底路径也不 cancel」。
+    //   保留这条是因为它覆盖的路径不同 —— agent 从 session.agent 直挂拿到，
+    //   而不是走 agents 服务。兜底路径若有人改坏成「拿不到就报错」，这条会红。
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-text-repeat-direct-'));
     try {
         const calls = [];
@@ -310,9 +349,7 @@ test('★★★★★ 接线 ⑤：换成 `session.agent` 直挂的 agent → �
         const text = Array.from({ length: DEFAULT_TEXT_REPEAT_MAX }, () => UNIT).join('\n\n');
         await handler({ id: 'sess-text-repeat-5', agent }, assistantMessageEvent(text));
 
-        assert.equal(calls.length, 1, 'session.agent 直挂时也必须打断');
-        assert.deepEqual(calls[0][0], { kind: 'user' }, '第一个参数必须逐字是 { kind: "user" }');
-        assert.deepEqual(calls[0][1], { keepInbox: true }, '第二个参数必须逐字是 { keepInbox: true }');
+        assert.equal(calls.length, 0, `session.agent 直挂时同样不许 cancel（实际 ${calls.length} 次）`);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
