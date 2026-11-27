@@ -9080,6 +9080,17 @@ const rememberAction = (sessionId, execution) => {
                     const sid = String(session?.id ?? '');
                     if (sid === '') return;
                     const text = textOfAssistantData(event.data);
+                    // ★★★ 2026-11-27（修 t15）：**同时喂给 planSourceText 那个 buffer**。
+                    // 病根：turn-stopping 里 planSourceText 只从 assistantBuffers 取，
+                    //   而那个 buffer 只在 agent/assistant-stream 里被写 —— 那个事件按
+                    //   本文件自己的注释是「只发结构帧、没有文本」，collectText 永远拿到空。
+                    //   ⇒ buffer 实际是空的，真机靠兜底读磁盘日志还能跑，测试里没有日志就永远失败。
+                    //   这里（session/event 的 assistant/message）本来就是唯一拿得到全文的地方，
+                    //   顺手也写一份，真机那个「每轮读磁盘日志」的兜底就不再是必经路径。
+                    if (sid !== '') {
+                        const prevBuf = assistantBuffers.get(sid) ?? '';
+                        assistantBuffers.set(sid, (prevBuf + text).slice(-ASSISTANT_BUFFER_MAX));
+                    }
                     if (text === '') return;
                     // ★★★ 2026-11-27：**只在本步内累积**（要判的是「同一步之内的连续重复」）。
                     //   DSH 的 assistant/message 事件自带 turn/step，直接拿它们分桶：
