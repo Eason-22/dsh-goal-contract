@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置页重设计 · 四个方案</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  :root{
+    --bg:oklch(0.985 0.002 250);--card:oklch(1 0 0);--fg:oklch(0.19 0.01 250);
+    --muted:oklch(0.52 0.015 250);--border:oklch(0.90 0.008 250);
+    --soft:oklch(0.62 0.13 250);--soft-bg:oklch(0.97 0.02 250);
+    --hard:oklch(0.60 0.17 32);--hard-bg:oklch(0.98 0.02 40);
+    --ok:oklch(0.60 0.13 155);--teal:oklch(0.58 0.10 195);--teal-bg:oklch(0.97 0.02 195);
+    --radius:0.75rem;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;line-height:1.65;font-size:14px}
+  .wrap{max-width:1000px;margin:0 auto;padding:0 20px 140px}
+  .top{padding:40px 0 8px}
+  .top h1{font-size:22px;font-weight:650;margin:0 0 6px}
+  .top p{margin:0;color:var(--muted);font-size:13px}
+  nav.sticky{position:sticky;top:0;z-index:50;display:flex;gap:8px;flex-wrap:wrap;background:color-mix(in oklch,var(--bg) 90%,transparent);backdrop-filter:blur(12px);padding:12px 0;margin:16px 0 8px;border-bottom:1px solid var(--border)}
+  nav.sticky a{padding:7px 14px;border-radius:999px;text-decoration:none;color:var(--fg);font-size:13px;font-weight:550;border:1px solid var(--border);background:var(--card)}
+  nav.sticky a:hover{border-color:var(--muted)}
+  section.opt{padding-top:30px;scroll-margin-top:72px}
+  .opt-head{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}
+  .badge{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;font-weight:700;font-size:13px;background:var(--fg);color:#fff;flex:none}
+  .opt-head h2{margin:0;font-size:17px;font-weight:650}
+  .opt-desc{margin:0 0 18px;color:var(--muted);font-size:13px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:20px;box-shadow:0 1px 2px oklch(0 0 0/.04)}
+  .card + .card{margin-top:14px}
+  .card h3{margin:0 0 6px;font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .card .cap{margin:0 0 16px;color:var(--muted);font-size:12.5px}
+  .divider{height:1px;background:var(--border);margin:16px 0}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 0}
+  .row-label{font-weight:550;font-size:13.5px}
+  select{appearance:none;border:1px solid var(--border);border-radius:8px;padding:7px 26px 7px 10px;background:var(--card);font:inherit;font-size:12.5px;cursor:pointer;width:100%;min-width:0;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23888' d='M6 8.5 1.5 4h9z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center}
+  select.narrow{width:auto;padding-right:24px}
+  input[type=number]{border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:inherit;font-size:13px;width:76px;background:var(--card)}
+  .m3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .m4{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px}
+  .mlabel{font-size:12px;color:var(--muted);font-weight:600;margin:10px 0 4px}
+  .mlabel:first-child{margin-top:0}
+  .sw{position:relative;display:inline-flex;width:44px;height:25px;flex:none}
+  .sw input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:2}
+  .sw span{position:absolute;inset:0;border-radius:999px;background:var(--border);transition:background .2s ease-out}
+  .sw span::after{content:"";position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:999px;background:#fff;box-shadow:0 1px 2px oklch(0 0 0/.2);transition:transform .2s ease-out}
+  .sw input:checked + span{background:var(--ok)}
+  .sw input:checked + span::after{transform:translateX(19px)}
+  .choice{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media(max-width:680px){.choice{grid-template-columns:1fr}}
+  .choice label{display:flex;gap:9px;align-items:flex-start;padding:12px 13px;border:1px solid var(--border);border-radius:10px;cursor:pointer;transition:all .15s ease-out}
+  .choice label:hover{border-color:var(--muted)}
+  .choice label:has(input:checked){border-color:var(--ok);background:oklch(0.985 0.015 155)}
+  .choice input{margin-top:4px;width:15px;height:15px;accent-color:var(--ok);flex:none;cursor:pointer}
+  .choice b{font-size:13.5px;font-weight:600;display:block;margin-bottom:3px}
+  .choice .txt{color:var(--muted);font-size:12.5px;line-height:1.6;display:block}
+  .explain{font-size:12.5px;line-height:1.7;color:var(--muted);background:oklch(0.975 0.004 250);border:1px solid var(--border);border-radius:9px;padding:11px 13px;margin-top:10px}
+  .explain b{color:var(--fg);font-weight:600}
+  .explain .req{display:block;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border)}
+  .zone-title{display:flex;align-items:center;gap:8px;font-weight:650;font-size:14px;margin-bottom:2px;flex-wrap:wrap}
+  .dot{width:9px;height:9px;border-radius:999px;flex:none}
+  .dot.soft{background:var(--soft)}.dot.hard{background:var(--hard)}
+  .zone-sub{color:var(--muted);font-size:12.5px;margin:0 0 8px 17px}
+  .chk{display:flex;gap:10px;align-items:center;padding:11px 12px;border-radius:10px;border:1px solid var(--border);margin-top:9px;cursor:pointer}
+  .chk:hover{background:oklch(0.99 0.004 250)}
+  .chk input{margin-top:3px;width:16px;height:16px;accent-color:var(--hard);flex:none;cursor:pointer}
+  .chk b{font-weight:600;font-size:13.5px}
+  .chk small{display:block;color:var(--muted);font-size:12.5px;line-height:1.55;margin-top:2px}
+  .note{font-size:12.5px;padding:10px 12px;border-radius:9px;line-height:1.6;margin-top:10px}
+  .note.soft{background:var(--soft-bg);color:oklch(0.35 0.09 250)}
+  .note.hard{background:var(--hard-bg);color:oklch(0.38 0.12 40)}
+  .tag{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:6px;font-weight:600;white-space:nowrap}
+  .tag.soft{background:var(--soft-bg);color:oklch(0.42 0.11 250)}
+  .tag.hard{background:var(--hard-bg);color:oklch(0.45 0.14 40)}
+  .tag.gray{background:oklch(0.94 0.003 250);color:var(--muted)}
+  .tag.teal{background:var(--teal-bg);color:oklch(0.40 0.08 195)}
+  .card.accent-critic{border-left:3px solid var(--ok)}
+  .card.accent-extract{border-left:3px solid var(--teal)}
+  .card.accent-stuck{border-left:3px solid var(--hard)}
+  .savebtn{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:7px 14px;font:inherit;font-size:12.5px;font-weight:550;cursor:pointer}
+  .savebtn:hover{border-color:var(--muted)}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+  @media(max-width:860px){.cols{grid-template-columns:1fr}}
+  .tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+  @media(max-width:1080px){.tri{grid-template-columns:1fr}}
+  .tri .card{padding:16px}
+  .tri .card h3{font-size:14.5px}
+  .tri .card .cap{font-size:12px;margin-bottom:12px}
+  .tri .explain{font-size:11.5px;padding:10px}
+  .tri .note{font-size:11.5px;padding:9px 10px}
+  .tri .m3{grid-template-columns:1fr;gap:5px}
+  .docwrap{display:grid;grid-template-columns:170px 1fr;gap:18px;align-items:start}
+  @media(max-width:860px){.docwrap{grid-template-columns:1fr}}
+  .toc{position:sticky;top:80px;display:flex;flex-direction:column;gap:2px}
+  .toc a{display:block;padding:8px 11px;border-radius:8px;text-decoration:none;color:var(--muted);font-size:13px;font-weight:550}
+  .toc a:hover{background:oklch(0.97 0.006 250);color:var(--fg)}
+  .toc a.on{background:var(--card);color:var(--fg);box-shadow:0 1px 3px oklch(0 0 0/.08)}
+  footer{margin-top:56px;color:var(--muted);font-size:12.5px;text-align:center}
+  .tiny{font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:3px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>设置页重设计 · 四个方案</h1>
+    <p><b>三块独立</b>：二审（审判方式+两个模型各三字段+轮数）· 抽取模型（来源+服务商+模型）· 轮次控制（五项）</p>
+  </div>
+
+  <nav class="sticky">
+    <a href="#d">D 三栏</a>
+    <a href="#a">A 纵向堆叠</a>
+    <a href="#b">B 两栏+通栏</a>
+    <a href="#c">C 左侧目录</a>
+  </nav>
+
+  <!-- ═══════════════ D 三栏 ═══════════════ -->
+  <section class="opt" id="d">
+    <div class="opt-head"><span class="badge">D</span><h2>三栏并排</h2></div>
+    <p class="opt-desc">三块各占一栏。窄栏里三字段上下叠。</p>
+
+    <div class="tri">
+      <!-- ① 二审 -->
+      <div class="card accent-critic">
+        <h3>二审 <span class="tag gray">只记录</span></h3>
+        <p class="cap">对账、验收、越界检查。<b>结论不拦动作</b>。</p>
+
+        <div class="choice" style="grid-template-columns:1fr">
+          <label><input type="radio" name="d-mode" checked>
+            <span><b>只用代码核对 <span class="tag gray">当前</span></b>
+            <span class="txt">只看退出码、文件里有没有那段字、账本记录，<b>不调模型</b>。</span></span></label>
+          <label><input type="radio" name="d-mode">
+            <span><b>加上大模型复核</b>
+            <span class="txt">再让大模型判一次语义。更准，但<b>每次多等几十秒、多花钱</b>。</span></span></label>
+        </div>
+
+        <div class="divider" style="margin:12px 0"></div>
+
+        <div class="mlabel">主模型 · 服务商</div>
+        <select aria-label="D主模型服务商"><option selected>siliconflow</option><option>opencode-go</option><option>DSH 已配置模型</option></select>
+        <div class="mlabel">主模型 · 模型</div>
+        <select aria-label="D主模型模型"><option selected>XingChenAGI/Xingd4.0-20B</option><option>deepseek-v4.1-flash</option><option>Qwen/Qwen3-8B</option></select>
+        <div class="mlabel">主模型 · 思考强度</div>
+        <select aria-label="D主模型档位"><option selected>low</option><option>medium</option><option>high</option></select>
+
+        <div class="mlabel">兜底模型 · 服务商</div>
+        <select aria-label="D兜底服务商"><option selected>opencode-go</option><option>siliconflow</option></select>
+        <div class="mlabel">兜底模型 · 模型</div>
+        <select aria-label="D兜底模型"><option selected>deepseek-v4.1-flash</option><option>Qwen/Qwen3-8B</option></select>
+        <div class="mlabel">兜底模型 · 思考强度</div>
+        <select aria-label="D兜底档位"><option selected>low</option><option>medium</option><option>high</option></select>
+        <div class="tiny">主模型不可用时顶上</div>
+
+        <div class="divider" style="margin:12px 0"></div>
+        <div class="row" style="padding:0">
+          <div class="row-label" style="font-size:13px">轮数</div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <input type="number" value="10" min="1" max="50" aria-label="D轮数">
+            <button class="savebtn">保存</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ② 抽取模型 -->
+      <div class="card accent-extract">
+        <h3>抽取模型 <span class="tag teal">独立</span></h3>
+        <p class="cap">识别对话中的承诺、尾巴等信息，用来更新目标卡。<b>不做判断、不拦动作、不参与验收</b>。</p>
+
+        <div class="mlabel">来源</div>
+        <select aria-label="D抽取来源"><option selected>DSH 已配置模型</option><option>自定义服务商</option></select>
+        <div class="mlabel">服务商</div>
+        <select aria-label="D抽取服务商"><option selected>siliconflow</option><option>opencode-go</option></select>
+        <div class="mlabel">模型</div>
+        <select aria-label="D抽取模型"><option selected>Qwen/Qwen3-8B</option><option>deepseek-v4.1-flash</option></select>
+        <select aria-label="D抽取档位"><option selected>low</option><option>medium</option><option>high</option></select>
+
+        <div class="explain">
+          <b>默认主模型。</b>建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等。
+          <span class="req"><b>模型要求：</b>能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。</span>
+        </div>
+        <div class="note soft">轮次控制里判断「你这句话是不是在驳回」也用它。</div>
+      </div>
+
+      <!-- ③ 轮次控制 -->
+      <div class="card accent-stuck">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <h3 style="margin:0">轮次控制</h3>
+          <label class="sw"><input type="checkbox" checked><span></span></label>
+        </div>
+        <p class="cap" style="margin-top:6px">同一个问题反复没进展就触发「拦截」。</p>
+        <div class="divider" style="margin:12px 0"></div>
+
+        <div class="zone-title"><span class="dot soft"></span>软提示 <span class="tag soft">不拦</span></div>
+        <div class="row">
+          <div><div class="row-label" style="font-size:13px">用户驳回几次后提醒</div>
+          <div class="tiny">由抽取模型判断，不靠关键词</div></div>
+          <select class="narrow" aria-label="D软提示次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+        </div>
+        <div class="note soft"><b>只是提示，不拦任何动作。</b>每次用户发话先用抽取模型判断是不是在驳回，比关键词准；达到次数后加一句提醒。</div>
+
+        <div class="divider" style="margin:12px 0"></div>
+
+        <div class="zone-title" style="justify-content:space-between"><span style="display:flex;align-items:center;gap:8px"><span class="dot hard"></span>强制打断 <span class="tag hard">会停</span></span><label class="sw"><input type="checkbox" checked aria-label="X强制打断开关"><span></span></label></div>
+        <label class="chk"><input type="checkbox" checked>
+          <span style="flex:1"><b>工具连续失败</b><small>同一个工具原地报错，连续出现这么多次</small></span>
+          <select class="narrow" aria-label="D强制次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+        </label>
+        <label class="chk"><input type="checkbox" checked>
+          <span style="flex:1"><b>循环检测</b><small>「调用 + 结果」连续没新东西，或来回摆动（A→B→A→B）</small></span>
+          <select class="narrow" aria-label="D循环次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
+        </label>
+        <label class="chk"><input type="checkbox" checked>
+          <span style="flex:1"><b>文本重复</b><small>输出按固定周期／固定块重复，或换说法反复搜同一件事</small></span>
+          <select class="narrow" aria-label="D文本次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ A 纵向堆叠 ═══════════════ -->
+  <section class="opt" id="a">
+    <div class="opt-head"><span class="badge">A</span><h2>纵向堆叠</h2></div>
+    <p class="opt-desc">三张卡从上往下。宽栏里三字段并排。</p>
+
+    <div class="card accent-critic">
+      <h3>二审 <span class="tag gray">只记录、不拦截</span></h3>
+      <p class="cap">对账、验收、越界检查。给漂移软信号做一次模型复核，<b>复核结论不拦任何动作</b>。</p>
+
+      <div class="row" style="padding-top:0"><div class="row-label">怎么审</div></div>
+      <div class="choice">
+        <label><input type="radio" name="a-mode" checked>
+          <span><b>只用代码核对 <span class="tag gray">当前使用</span></b>
+          <span class="txt">验收只看命令退出码、文件里有没有那段字、账本记录，<b>一个模型都不调</b>。</span></span></label>
+        <label><input type="radio" name="a-mode">
+          <span><b>加上大模型复核</b>
+          <span class="txt">机器核对完，再让大模型判一次语义。更准，但<b>每次验收要多等几十秒，还会产生模型调用费用</b>。</span></span></label>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="mlabel">主模型</div>
+      <div class="m3">
+        <select aria-label="A主模型服务商"><option selected>siliconflow</option><option>opencode-go</option></select>
+        <select aria-label="A主模型模型"><option selected>XingChenAGI/Xingd4.0-20B</option><option>deepseek-v4.1-flash</option></select>
+        <select aria-label="A主模型档位"><option selected>low</option><option>medium</option><option>high</option></select>
+      </div>
+      <div class="tiny">服务商 · 模型 · 思考强度</div>
+
+      <div class="mlabel">兜底模型</div>
+      <div class="m3">
+        <select aria-label="A兜底服务商"><option selected>opencode-go</option><option>siliconflow</option></select>
+        <select aria-label="A兜底模型"><option selected>deepseek-v4.1-flash</option><option>Qwen/Qwen3-8B</option></select>
+        <select aria-label="A兜底档位"><option selected>low</option><option>medium</option><option>high</option></select>
+      </div>
+      <div class="tiny">主模型不可用时顶上。也是服务商 · 模型 · 思考强度</div>
+
+      <div class="divider"></div>
+      <div class="row">
+        <div class="row-label">轮数</div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <input type="number" value="10" min="1" max="50" aria-label="A轮数">
+          <button class="savebtn">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card accent-extract">
+      <h3>抽取模型 <span class="tag teal">独立功能</span></h3>
+      <p class="cap">识别对话中的承诺、尾巴等信息，用来更新目标卡。<b>它不做判断、不拦动作、也不参与验收。</b>轮次控制里判断「你这句话是不是在驳回」也用它。</p>
+
+      <div class="mlabel">来源</div>
+      <div class="m4">
+        <select aria-label="A抽取来源"><option selected>DSH 已配置模型</option><option>自定义服务商</option></select>
+        <select aria-label="A抽取服务商"><option selected>siliconflow</option><option>opencode-go</option></select>
+        <select aria-label="A抽取模型"><option selected>Qwen/Qwen3-8B</option><option>deepseek-v4.1-flash</option></select>
+        <select aria-label="A抽取档位"><option selected>low</option><option>medium</option><option>high</option></select>
+      </div>
+      <div class="tiny">来源 · 服务商 · 模型 · 思考强度</div>
+
+      <div class="explain">
+        <b>默认主模型。</b>建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等。
+        <span class="req"><b>模型要求：</b>能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。</span>
+      </div>
+    </div>
+
+    <div class="card accent-stuck">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+        <h3 style="margin:0">轮次控制</h3>
+        <label class="sw"><input type="checkbox" checked><span></span></label>
+      </div>
+      <p class="cap" style="margin-top:6px">同一个问题反复没进展就触发「拦截」。</p>
+      <div class="divider"></div>
+
+      <div class="zone-title"><span class="dot soft"></span>软提示 <span class="tag soft">不拦</span></div>
+      <p class="zone-sub">只加一句提醒，不阻止任何动作</p>
+      <div class="row">
+        <div><div class="row-label">用户驳回几次后提醒</div>
+        <div style="color:var(--muted);font-size:12.5px">由抽取模型判断，不靠关键词</div></div>
+        <select class="narrow" aria-label="A软提示次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+      </div>
+      <div class="note soft"><b>只是提示，不拦任何动作。</b>每次用户发话，先用「抽取模型」判断这条是不是在表达不满／驳回——比关键词准（「还是老样子」这种没关键词的也认得出），代价是每次多一次小模型调用。达到次数后只在对话里加一句提醒。</div>
+
+      <div class="divider"></div>
+
+      <div class="zone-title" style="justify-content:space-between"><span style="display:flex;align-items:center;gap:8px"><span class="dot hard"></span>强制打断 <span class="tag hard">会停</span></span><label class="sw"><input type="checkbox" checked aria-label="X强制打断开关"><span></span></label></div>
+      <p class="zone-sub">命中后这一轮直接停下，不是提醒</p>
+      <label class="chk"><input type="checkbox" checked>
+        <span style="flex:1"><b>工具连续失败</b><small>同一个工具原地报错，连续出现这么多次</small></span>
+        <select class="narrow" aria-label="A强制次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+      </label>
+      <label class="chk"><input type="checkbox" checked>
+        <span style="flex:1"><b>循环检测</b><small>「调用 + 结果」连续没新东西，或来回摆动（A→B→A→B）</small></span>
+        <select class="narrow" aria-label="A循环次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
+      </label>
+      <label class="chk"><input type="checkbox" checked>
+        <span style="flex:1"><b>文本重复</b><small>输出按固定周期／固定块重复，或换说法反复搜同一件事</small></span>
+        <select class="narrow" aria-label="A文本次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+      </label>
+    </div>
+  </section>
+
+  <!-- ═══════════════ B 两栏+通栏 ═══════════════ -->
+  <section class="opt" id="b">
+    <div class="opt-head"><span class="badge">B</span><h2>两栏 + 通栏</h2></div>
+    <p class="opt-desc">二审和轮次控制并排，抽取模型单独通栏。</p>
+
+    <div class="cols">
+      <div class="card accent-critic">
+        <h3>二审 <span class="tag gray">只记录</span></h3>
+        <p class="cap">对账、验收、越界检查。<b>结论不拦动作</b>。</p>
+
+        <div class="choice" style="grid-template-columns:1fr">
+          <label><input type="radio" name="b-mode" checked>
+            <span><b>只用代码核对 <span class="tag gray">当前使用</span></b>
+            <span class="txt">只看退出码、文件里有没有那段字、账本记录，<b>不调模型</b>。</span></span></label>
+          <label><input type="radio" name="b-mode">
+            <span><b>加上大模型复核</b>
+            <span class="txt">再让大模型判一次语义。更准，但<b>每次多等几十秒、多花钱</b>。</span></span></label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="mlabel">主模型</div>
+        <div class="m3">
+          <select aria-label="B主模型服务商"><option selected>siliconflow</option><option>opencode-go</option></select>
+          <select aria-label="B主模型模型"><option selected>XingChenAGI/Xingd4.0-20B</option><option>deepseek-v4.1-flash</option></select>
+          <select aria-label="B主模型档位"><option selected>low</option><option>medium</option><option>high</option></select>
+        </div>
+        <div class="tiny">服务商 · 模型 · 思考强度</div>
+
+        <div class="mlabel">兜底模型</div>
+        <div class="m3">
+          <select aria-label="B兜底服务商"><option selected>opencode-go</option><option>siliconflow</option></select>
+          <select aria-label="B兜底模型"><option selected>deepseek-v4.1-flash</option><option>Qwen/Qwen3-8B</option></select>
+          <select aria-label="B兜底档位"><option selected>low</option><option>medium</option><option>high</option></select>
+        </div>
+        <div class="tiny">主模型不可用时顶上</div>
+
+        <div class="divider"></div>
+        <div class="row">
+          <div class="row-label">轮数</div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <input type="number" value="10" min="1" max="50" aria-label="B轮数">
+            <button class="savebtn">保存</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card accent-stuck">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <h3 style="margin:0">轮次控制</h3>
+          <label class="sw"><input type="checkbox" checked><span></span></label>
+        </div>
+        <p class="cap" style="margin-top:6px">同一个问题反复没进展就触发「拦截」。</p>
+        <div class="divider" style="margin:12px 0"></div>
+
+        <div class="zone-title"><span class="dot soft"></span>软提示 <span class="tag soft">不拦</span></div>
+        <div class="row">
+          <div><div class="row-label" style="font-size:13px">用户驳回几次后提醒</div>
+          <div style="color:var(--muted);font-size:12.5px">由抽取模型判断</div></div>
+          <select class="narrow" aria-label="B软提示次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+        </div>
+        <div class="note soft"><b>只是提示，不拦动作。</b>判断由抽取模型做，不靠关键词。</div>
+
+        <div class="divider" style="margin:12px 0"></div>
+
+        <div class="zone-title" style="justify-content:space-between"><span style="display:flex;align-items:center;gap:8px"><span class="dot hard"></span>强制打断 <span class="tag hard">会停</span></span><label class="sw"><input type="checkbox" checked aria-label="X强制打断开关"><span></span></label></div>
+        <label class="chk"><input type="checkbox" checked>
+          <span style="flex:1"><b>工具连续失败</b><small>同一个工具原地报错，连续出现这么多次</small></span>
+          <select class="narrow" aria-label="B强制次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+        </label>
+        <label class="chk"><input type="checkbox" checked>
+          <span style="flex:1"><b>循环检测</b><small>「调用 + 结果」连续没新东西，或来回摆动（A→B→A→B）</small></span>
+          <select class="narrow" aria-label="B循环次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
+        </label>
+        <label class="chk"><input type="checkbox" checked>
+          <span style="flex:1"><b>文本重复</b><small>输出按固定周期／固定块重复，或换说法反复搜同一件事</small></span>
+          <select class="narrow" aria-label="B文本次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+        </label>
+      </div>
+    </div>
+
+    <div class="card accent-extract" style="margin-top:14px">
+      <h3>抽取模型 <span class="tag teal">独立功能 · 给目标卡提供素材</span></h3>
+      <p class="cap">识别对话中的承诺、尾巴等信息，用来更新目标卡。<b>它不做判断、不拦动作、也不参与验收</b>——这是和二审最大的区别。轮次控制判断「是不是驳回」也用它。</p>
+      <div class="m3">
+        <select aria-label="B抽取来源"><option selected>DSH 已配置模型</option><option>自定义服务商</option></select>
+        <select aria-label="B抽取服务商"><option selected>siliconflow</option><option>opencode-go</option></select>
+        <select aria-label="B抽取模型"><option selected>Qwen/Qwen3-8B</option><option>deepseek-v4.1-flash</option></select>
+        <select aria-label="B抽取档位"><option selected>low</option><option>medium</option><option>high</option></select>
+      </div>
+      <div class="tiny">来源 · 服务商 · 模型 · 思考强度</div>
+      <div class="explain">
+        <b>默认主模型。</b>建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等。
+        <span class="req"><b>模型要求：</b>能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ C 左侧目录 ═══════════════ -->
+  <section class="opt" id="c">
+    <div class="opt-head"><span class="badge">C</span><h2>左侧目录</h2></div>
+    <p class="opt-desc">左边列出三块功能，点哪块看哪块。</p>
+
+    <div class="docwrap">
+      <div class="toc">
+        <a href="#c" class="on">二审</a>
+        <a href="#c">抽取模型</a>
+        <a href="#c">轮次控制</a>
+      </div>
+      <div>
+        <div class="card accent-critic">
+          <h3>二审 <span class="tag gray">只记录、不拦截</span></h3>
+          <p class="cap">对账、验收、越界检查。给漂移软信号做一次模型复核，<b>复核结论不拦任何动作</b>。</p>
+
+          <div class="row" style="padding-top:0"><div class="row-label">怎么审</div></div>
+          <div class="choice">
+            <label><input type="radio" name="c-mode" checked>
+              <span><b>只用代码核对 <span class="tag gray">当前使用</span></b>
+              <span class="txt">只看退出码、文件里有没有那段字、账本记录，<b>不调模型</b>。</span></span></label>
+            <label><input type="radio" name="c-mode">
+              <span><b>加上大模型复核</b>
+              <span class="txt">再让大模型判一次语义。更准，但<b>每次多等几十秒、多花钱</b>。</span></span></label>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="mlabel">主模型</div>
+          <div class="m3">
+            <select aria-label="C主模型服务商"><option selected>siliconflow</option><option>opencode-go</option></select>
+            <select aria-label="C主模型模型"><option selected>XingChenAGI/Xingd4.0-20B</option><option>deepseek-v4.1-flash</option></select>
+            <select aria-label="C主模型档位"><option selected>low</option><option>medium</option><option>high</option></select>
+          </div>
+          <div class="tiny">服务商 · 模型 · 思考强度</div>
+
+          <div class="mlabel">兜底模型</div>
+          <div class="m3">
+            <select aria-label="C兜底服务商"><option selected>opencode-go</option><option>siliconflow</option></select>
+            <select aria-label="C兜底模型"><option selected>deepseek-v4.1-flash</option><option>Qwen/Qwen3-8B</option></select>
+            <select aria-label="C兜底档位"><option selected>low</option><option>medium</option><option>high</option></select>
+          </div>
+          <div class="tiny">主模型不可用时顶上</div>
+
+          <div class="divider"></div>
+          <div class="row">
+            <div class="row-label">轮数</div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <input type="number" value="10" min="1" max="50" aria-label="C轮数">
+              <button class="savebtn">保存</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card accent-extract">
+          <h3>抽取模型 <span class="tag teal">独立功能</span></h3>
+          <p class="cap">识别对话中的承诺、尾巴等信息，用来更新目标卡。<b>不做判断、不拦动作、不参与验收</b>。轮次控制判断「是不是驳回」也用它。</p>
+          <div class="m4">
+            <select aria-label="C抽取来源"><option selected>DSH 已配置模型</option><option>自定义服务商</option></select>
+            <select aria-label="C抽取服务商"><option selected>siliconflow</option><option>opencode-go</option></select>
+            <select aria-label="C抽取模型"><option selected>Qwen/Qwen3-8B</option><option>deepseek-v4.1-flash</option></select>
+        <select aria-label="C抽取档位"><option selected>low</option><option>medium</option><option>high</option></select>
+          </div>
+          <div class="tiny">来源 · 服务商 · 模型 · 思考强度</div>
+          <div class="explain">
+            <b>默认主模型。</b>建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等。
+            <span class="req"><b>模型要求：</b>能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。</span>
+          </div>
+        </div>
+
+        <div class="card accent-stuck">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <h3 style="margin:0">轮次控制</h3>
+            <label class="sw"><input type="checkbox" checked><span></span></label>
+          </div>
+          <p class="cap" style="margin-top:6px">同一个问题反复没进展就触发「拦截」。</p>
+          <div class="divider"></div>
+
+          <div class="zone-title"><span class="dot soft"></span>软提示 <span class="tag soft">不拦</span></div>
+          <p class="zone-sub">只加一句提醒，不阻止任何动作</p>
+          <div class="row">
+            <div><div class="row-label">用户驳回几次后提醒</div>
+            <div style="color:var(--muted);font-size:12.5px">由抽取模型判断，不靠关键词</div></div>
+            <select class="narrow" aria-label="C软提示次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+          </div>
+          <div class="note soft"><b>只是提示，不拦任何动作。</b>每次用户发话先用「抽取模型」判断是不是在驳回，比关键词准；达到次数后加一句提醒让模型复盘。</div>
+
+          <div class="divider"></div>
+
+          <div class="zone-title" style="justify-content:space-between"><span style="display:flex;align-items:center;gap:8px"><span class="dot hard"></span>强制打断 <span class="tag hard">会停</span></span><label class="sw"><input type="checkbox" checked aria-label="X强制打断开关"><span></span></label></div>
+          <p class="zone-sub">命中后这一轮直接停下</p>
+          <label class="chk"><input type="checkbox" checked>
+            <span style="flex:1"><b>工具连续失败</b><small>同一个工具原地报错，连续出现这么多次</small></span>
+            <select class="narrow" aria-label="C强制次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+          </label>
+          <label class="chk"><input type="checkbox" checked>
+            <span style="flex:1"><b>循环检测</b><small>「调用 + 结果」连续没新东西，或来回摆动（A→B→A→B）</small></span>
+            <select class="narrow" aria-label="C循环次数"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
+          </label>
+          <label class="chk"><input type="checkbox" checked>
+            <span style="flex:1"><b>文本重复</b><small>输出按固定周期／固定块重复，或换说法反复搜同一件事</small></span>
+            <select class="narrow" aria-label="C文本次数"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+          </label>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>三块内容在四个方案里完全一致，只是排法不同</footer>
+</div>
+<script>
+  document.querySelectorAll('.toc a').forEach(a=>{
+    a.addEventListener('click',e=>{
+      e.preventDefault();
+      document.querySelectorAll('.toc a').forEach(x=>x.classList.remove('on'));
+      a.classList.add('on');
+    });
+  });
+</script>
+</body>
+</html>

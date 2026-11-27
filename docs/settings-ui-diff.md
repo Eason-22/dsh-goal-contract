@@ -578,16 +578,16 @@ html 里「文本重复」的选择范围是 **3–10**，但用户 2026-11-27 �
 
 ```
 # ① 设计稿里没有的标识 → 代码里必须 0 命中
-node plugins/dsh-goal-contract/.work/verify-settings-html.mjs a
+node plugins/dsh-goal-contract/tools/verify-settings-html.mjs a
 
 # ② 设计稿里有的文案 → 代码里必须逐条命中
-node plugins/dsh-goal-contract/.work/verify-settings-html.mjs b
+node plugins/dsh-goal-contract/tools/verify-settings-html.mjs b
 
 # ③ 本节自身是否在、准绳范围是否写清
-node plugins/dsh-goal-contract/.work/verify-settings-html.mjs c
+node plugins/dsh-goal-contract/tools/verify-settings-html.mjs c
 ```
 
-脚本 = `.work/verify-settings-html.mjs`，自带两份清单：
+脚本 = `tools/verify-settings-html.mjs`，自带两份清单：
 - `MUST_BE_GONE`（8 条）：设计稿 A 方案里没有、代码里必须没有的标识；
 - `MUST_EXIST`（36 条）：设计稿 A 方案里逐字有、代码里必须也有的文案。
 
