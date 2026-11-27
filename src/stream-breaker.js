@@ -33,7 +33,7 @@ const createOpenBlocks = () => new Map();
  * @param {object} [deps.logger]
  * @returns {(options: any, next: () => AsyncIterable<any>) => AsyncIterable<any>}
  */
-export function createStreamBreaker({ getAgent, judge, isAgentLoopRequest, logger }) {
+export function createStreamBreaker({ getAgent, judge, isAgentLoopRequest, onBreak, logger }) {
   return function onStream(options, next) {
     // ── 过滤：只处理能定位到活 agent 的调用 ────────────────────────────────
     // 没有这层过滤，工具流、replay 等无关调用也会被包进来（白白累积文本）。
@@ -90,6 +90,16 @@ export function createStreamBreaker({ getAgent, judge, isAgentLoopRequest, logge
         }
         for (const out of tail) yield out;
         logger?.info?.(`[轮次控制] 已截断本轮（文本重复）：${verdict.reason ?? ''}`);
+        // ★ 截断之后必须告诉模型「为什么停、接下来做什么」。
+        //   没有这一步，截断就只是把话掐断：模型不知道自己被拦了，下一轮很可能照旧重复。
+        //   失败绝不连累流（steer 收到的形状不对时宿主会抛），只记一笔。
+        if (typeof onBreak === 'function') {
+          try {
+            onBreak(agent, verdict.reason);
+          } catch (error) {
+            logger?.warn?.(`[轮次控制] 纠偏提示发送失败（不影响截断）：${error?.message ?? error}`);
+          }
+        }
         return;
       }
     })();

@@ -9037,6 +9037,27 @@ const rememberAction = (sessionId, execution) => {
                         return detectAssistantTextRepeat(text, { enabled: true, max });
                     },
                     logger,
+                    // ★ 截断之后必须让模型知道「为什么停 + 接下来做什么」。
+                    //   没有这一步，截断就只是把话掐断：模型不知道自己被拦了，
+                    //   下一轮很可能照旧重复，等于没修。
+                    //   形状沿用 session.append 用过、宿主已经接受的那一份 UserMessage。
+                    onBreak: (agent, reason) => {
+                        if (!agent || typeof agent.steer !== 'function') return;
+                        agent.steer({
+                            id: randomUUID(),
+                            role: 'user',
+                            source: { kind: 'system' },
+                            content: [{
+                                type: 'text',
+                                text: '【轮次控制】刚才那段输出被判定为**连续重复**，已截断本轮。\n'
+                                    + `原因：${reason ?? '同一段内容连续重复'}\n`
+                                    + '\n'
+                                    + '★ 不要重复刚才的内容，**回到原任务继续往下做**。\n'
+                                    + '★ 如果你认为这是正常复述（贴表格 / 贴日志 / 改前改后对照），'
+                                    + '换个说法继续，不要原样再贴一遍。',
+                            }],
+                        });
+                    },
                 });
                 ctx.on('llm/stream', streamBreaker);
                 logger.info?.(`[${name}] 已接管 llm/stream：文本重复命中时截断流（回合正常结束、会话可继续）`);
