@@ -4,6 +4,61 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.1.3 — 2026-11-28
+
+### 中文
+
+**真 bug：`goal_debts` 在 70 个会话上整只工具报废**（2026-11-28 修复）
+
+- **现象**：调用 `goal_debts` 返回 `invalid output`，一条欠账都读不出来。
+- **根因**：读取侧把「工具连续失败」这类**异常提醒**重分类成 `type=anomaly`
+  （`src/debts.js:448`），而输出 schema 的 `kind` enum 只有 4 个值、且三处
+  `additionalProperties:false` 是严格模式 —— **清单里只要一条越界，整次输出被拒**，
+  不是只丢那一条。
+- **修法**（**没动 enum、没动账本格式**）：
+  1. 产出侧把异常提醒拆到独立数组 `anomalies`，schema 给它单独一份
+     `ANOMALY_ITEM_PROPERTIES`（`kind` 固定 `anomaly`）；
+  2. 产出侧加 `DEBT_KINDS.includes(kind)` 白名单兜底，将来账本混进怪值也不会报废；
+  3. `total` 口径改为「范围内**欠账**条数」（原来把异常提醒也算进去了，那本身就是 bug 的一部分）。
+- **真机读数**（独立验收子代理复跑）：
+  - 修前：2275 账本 / 2431 欠账行 / **267 条越界** / **70 个会话**，其中 **69 个会话的输出过不了自己的 schema**；
+  - 修后：**0 条越界 / 0 个会话过不了 schema / 267 条全部归位到 anomalies**。
+- **回归防护**：新增 `test/debts-anomaly-split.test.mjs`（5 条行为级用例）。
+  变异验证：把拆分逻辑撤回后，用例从 5/5 变 2/5，失败原文正是
+  `value.debts[0].kind: "anomaly" 不在 enum 里` —— 与真机事故形状一致。
+- 全量测试：`1774 → 1779`（+5 条新用例），`fail 0`。
+
+**已知缺口**（本次未修，已记录）：`fail()` 的三个错误分支里的 `anomalies` 键
+**目前没有测试覆盖** —— 变异实验（删掉它）不会让任何用例变红。今天的代码是对的，
+但将来谁漏了这一行，测试拦不住。
+
+### English
+
+**Real bug: `goal_debts` was completely broken on 70 sessions** (fixed 2026-11-28)
+
+- **Symptom**: `goal_debts` returned `invalid output` and no debt could be read at all.
+- **Root cause**: the read path reclassifies "tool keeps failing" reminders as
+  `type=anomaly` (`src/debts.js:448`), but the output schema declares `kind` with an
+  enum of only four values under `additionalProperties:false` — **a single out-of-enum
+  row rejects the entire tool output**, not just that row.
+- **Fix** (no enum change, no on-disk ledger change):
+  1. the producer now puts anomaly reminders into a separate `anomalies` array with its
+     own `ANOMALY_ITEM_PROPERTIES` (`kind` pinned to `anomaly`);
+  2. a `DEBT_KINDS.includes(kind)` allow-list guards the `debts` array;
+  3. `total` now counts **debts only** (it used to include anomalies, which was itself
+     part of the bug).
+- **Measured on the real ledger** (re-run by an independent read-only verifier):
+  - before: 2275 files / 2431 debt rows / **267 out-of-enum rows** / **70 sessions**,
+    of which **69 failed their own output schema**;
+  - after: **0 out-of-enum rows, 0 failing sessions, all 267 moved into anomalies**.
+- **Regression guard**: new `test/debts-anomaly-split.test.mjs` (5 behaviour-level cases).
+  Mutation check: reverting the split turns 5/5 into 2/5 with
+  `value.debts[0].kind: "anomaly" not in enum` — the same shape as the real incident.
+- Full suite: `1774 → 1779` (+5), `fail 0`.
+
+**Known gap** (not fixed here): the `anomalies` key inside the three `fail()` error
+branches has **no test coverage** — deleting it turns nothing red today.
+
 ## 0.1.2 — 2026-11-27
 
 ### 中文

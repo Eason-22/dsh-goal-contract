@@ -42,6 +42,9 @@ import './critic.test.mjs';
 import './client-boot.test.mjs';
 import './debts.test.mjs';
 import './debts-query.test.mjs';
+// ★★ t39（2026-11-28 真机事故）：「异常提醒」越界 → goal_debts 整只工具报废（70 个会话）。
+//   产出侧拆出 anomalies 数组 + DEBT_KINDS 白名单兜底 —— 5 条行为级用例。
+import './debts-anomaly-split.test.mjs';
 import './board.test.mjs';
 // ★★ t62 看板闸改「隐式占用」：写文件自动登记占用（一律放行，只提示）—— 5 条行为级用例。
 import './lane-board-implicit.test.mjs';

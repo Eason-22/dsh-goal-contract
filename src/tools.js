@@ -84,6 +84,11 @@ import {
     //   · openAnomalies：从整份清单里挑出未清的异常提醒（与 openDebts 同一份口径，互不重叠）。
     buildAnomalyNote,
     openAnomalies,
+    // ★★ t39（2026-11-28 真机事故）：产出侧要把「异常提醒」与「欠账」**一分为二** ——
+    //   ANOMALY_KIND：异常提醒的类型（**不在** DEBT_KINDS 那四类里）；
+    //   isAnomalyDebt：判一条记录是不是异常提醒（读侧已重分类，读出来就知道）。
+    ANOMALY_KIND,
+    isAnomalyDebt,
     isTempDocPath,
 findDuplicateDebt,
 closedDebtContentsFromDebts,
@@ -1693,6 +1698,58 @@ const DEBT_ITEM_PROPERTIES = {
 
 const DEBT_ITEM_REQUIRED = ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor', 'check', 'settleable', 'isTempDoc'];
 
+/**
+ * 单条**异常提醒**在输出里的字段形状（**严格 schema**：返回值里有的字段，这里一个不落）。
+ *
+ * ★ ★ 为什么不复用 {@link DEBT_ITEM_PROPERTIES}：
+ *   那份的 `kind` 是 `enum: [...DEBT_KINDS]`（四类欠账：承诺 / 欠交付 / 尾巴 / 临时文件），
+ *   而「异常提醒」的类型是 `anomaly`（2026-11-26 用户拍板，**不在**那四类里）。
+ *   把它塞进 debts → 清单里一条越界，**整次输出**被严格 schema 拒掉
+ *   （宿主报 `invalid output`）→ **整只工具报废**，模型一条欠账都读不出来。
+ *   真机读数：70 个会话、265 条越界记录（2026-11-28）。
+ *   所以这里**单独一份**，`kind` 固定为 `anomaly`。
+ *
+ * ★ 其余字段与欠账同形（两份形状必须逐字对齐 —— 改一处记得改另一处）。
+ */
+const ANOMALY_ITEM_PROPERTIES = {
+    id: { type: 'string' },
+    kind: { type: 'string', enum: [ANOMALY_KIND] },
+    content: { type: 'string' },
+    evidence: { type: 'string' },
+    createdAt: { type: 'integer' },
+    status: { type: 'string', enum: [...DEBT_STATES] },
+    source: { type: 'string' },
+    sessionId: { type: 'string' },
+    anchor: {
+        type: 'object',
+        properties: {
+            sessionId: { type: 'string' },
+            timeFrom: { type: 'integer' },
+            timeTo: { type: 'integer' },
+            eventTypes: { type: 'array', items: { type: 'string' } },
+            toolName: { type: 'string' },
+            targetHints: { type: 'array', items: { type: 'string' } },
+            errorClass: { type: 'string' },
+            textHints: { type: 'array', items: { type: 'string' } },
+            seq: { type: 'integer' },
+        },
+        required: [
+            'sessionId', 'timeFrom', 'timeTo', 'eventTypes',
+            'toolName', 'targetHints', 'errorClass', 'textHints', 'seq',
+        ],
+        additionalProperties: false,
+    },
+    check: { type: 'string' },
+    settleable: { type: 'boolean' },
+    isTempDoc: { type: 'boolean' },
+    gone: { type: 'boolean' },
+    milestone: { type: 'string' },
+    covered: { type: 'boolean' },
+    coveredBy: { type: 'string' },
+};
+
+const ANOMALY_ITEM_REQUIRED = ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor', 'check', 'settleable', 'isTempDoc'];
+
 const DEBTS_QUERY_OUTPUT = {
     schema: {
         type: 'object',
@@ -1730,8 +1787,24 @@ const DEBTS_QUERY_OUTPUT = {
                     additionalProperties: false,
                 },
             },
+            // ★★ t39（2026-11-28 真机事故）：「异常提醒」**单独一个数组**。
+            //   为什么不能塞进 debts：那份的 kind enum 只有四类欠账（DEBT_KINDS），
+            //   而异常提醒的 kind 是 'anomaly' → 清单里一条越界，
+            //   **整次输出**被严格 schema 拒掉 → 宿主判 `invalid output`
+            //   → **整只 goal_debts 报废**（真机：70 个会话，一条欠账都读不出来）。
+            //   ★ 进 required：产出侧**永远**返回这个键（哪怕是空数组）——
+            //   少一个键同样是「required 但返回里没有」，一样会被拒。
+            anomalies: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: ANOMALY_ITEM_PROPERTIES,
+                    required: ANOMALY_ITEM_REQUIRED,
+                    additionalProperties: false,
+                },
+            },
         },
-        required: ['ok', 'status', 'message', 'count', 'total', 'scope', 'debts'],
+        required: ['ok', 'status', 'message', 'count', 'total', 'scope', 'debts', 'anomalies'],
         additionalProperties: false,
     },
     render: (_args, value) => [{ type: 'text', text: String(value?.message ?? JSON.stringify(value)) }],
@@ -5519,6 +5592,8 @@ downgradeApproved = null,
             debts: [],
             // ★ M14：分层键永远在（哪怕是空数组）—— 调用方不用判「有没有这个键」。
             coveredByMilestone: [],
+            // ★★ t39：异常提醒键也永远在（严格 schema 的 required：少一个键整次输出就被拒）。
+            anomalies: [],
         });
         if (kind !== '' && !DEBT_KINDS.includes(kind)) {
             return fail(`kind 只能是 ${DEBT_KINDS.join(' / ')}（不传就是全部）`);
@@ -5569,18 +5644,44 @@ downgradeApproved = null,
             if (doneA !== doneB) return doneA - doneB;
             return (Number(b?.at) || 0) - (Number(a?.at) || 0);
         });
+        // ★★ t39（2026-11-28 真机事故）：「异常提醒」与「欠账」**一分为二**。
+        //
+        //   根因：读取侧（src/debts.js reduceDebts）把「异常提醒」重分类成 type='anomaly'，
+        //   而本工具 output.schema 里 `kind` 的 enum 只有四类欠账（DEBT_KINDS），
+        //   且 debts / coveredByMilestone 两份 item schema 都是 additionalProperties:false
+        //   + enum 严格校验 → 清单里只要有一条 kind='anomaly'，
+        //   **整次输出**就被宿主判成 invalid output
+        //   （真机：70 个会话的 goal_debts 完全报废，模型一条欠账都读不出来）。
+        //
+        //   修法：① 异常提醒单独走 `anomalies` 数组（schema 里已显式声明）；
+        //        ② 真欠账的 kind 过一遍 DEBT_KINDS 白名单 —— 不在白名单的**一律不进 debts**
+        //           （将来账本混进怪值，也不会再让整只工具报废）。
+        //
+        //   ★ 不改成 debts.open()：那会顺带滤掉 status==='done' 的账，
+        //     而本工具支持 status='settled'/'waived'/'done' 查询（换了会破坏状态过滤）。
+        const anomalyRows = [];
+        const debtRows = [];
+        let unknownKindCount = 0;
+        for (const debt of sorted) {
+            if (isAnomalyDebt(debt)) { anomalyRows.push(debt); continue; }
+            const kind = String(debt?.type ?? '');
+            if (DEBT_KINDS.includes(kind)) { debtRows.push(debt); continue; }
+            // ★ 白名单兜底：类型不认识的记录**既不进 debts 也不进 anomalies**
+            //   （它不是异常提醒）—— 但**计数报出来**，不许悄悄吞掉。
+            unknownKindCount += 1;
+        }
         // ★ M14：算每条欠账「挂在哪条验收上」+「那条验收是不是已经做完了」。
         //   ★ 匹配口径：字符串**完全相等**（验收序号 '3' 或验收标题原文）——
         //     故意**不做子串匹配**（'3' 会命中第 13/23 条 → 误吞 → 用户以为做完了）。
         //   ★ 契约读不到 / 没有契约 / 匹配不上 → 一律留在主列表（宁可多显示，不可误吞）。
         const targetCache = new Map();
         const coveredByList = [];
-        for (const debt of sorted) {
+        for (const debt of debtRows) {
             // ★★ task-168：与 goal_complete 的欠账闸**同一个函数**判定（口径不许漂移）。
             const sid = String(debt?.sessionId ?? goalId);
             coveredByList.push(await debtCoveredByAcceptance(debt, sid, targetCache));
         }
-        const allItems = sorted.map((debt, index) => {
+        const allItems = debtRows.map((debt, index) => {
             const coveredBy = coveredByList[index] ?? '';
             return {
                 id: String(debt?.id ?? ''),
@@ -5602,9 +5703,32 @@ downgradeApproved = null,
                 coveredBy,
             };
         });
+        // ★★ t39：异常提醒的输出条目。
+        //   ★ `kind` **固定**为 ANOMALY_KIND：异常提醒的类型不在 DEBT_KINDS 里，
+        //     塞进 debts 那份 schema 就会被严格 enum 拒掉（整只工具报废的那个 bug）。
+        const anomalyItems = anomalyRows.map((debt) => ({
+            id: String(debt?.id ?? ''),
+            kind: ANOMALY_KIND,
+            content: String(debt?.content ?? ''),
+            evidence: String(debt?.evidence ?? ''),
+            createdAt: Number(debt?.at) || 0,
+            status: String(debt?.status ?? 'open'),
+            source: String(debt?.source ?? 'model'),
+            sessionId: String(debt?.sessionId ?? ''),
+            anchor: normalizeAnchor(debt?.anchor),
+            check: String(debt?.check ?? ''),
+            settleable: false,
+            isTempDoc: false,
+            gone: false,
+            milestone: String(debt?.milestone ?? ''),
+            covered: false,
+            coveredBy: '',
+        }));
         // ★ M14：**不删数据**，只是把「已并入已完成验收」的挪到 coveredByMilestone（账本里原样还在）。
         const items = allItems.filter((one) => one.covered !== true).slice(0, limit);
         const coveredItems = allItems.filter((one) => one.covered === true).slice(0, limit);
+        // ★★ t39：异常提醒也受 limit 约束（同一个上限，不许两条路各漏一批）。
+        const shownAnomalies = anomalyItems.slice(0, limit);
         // ★ 2026-11-07 修 P0-2：**temp-file 类实时核对**。
         //   原实现只存路径、查询时从不复查 —— 文件删光了账本还说「还在」，用户无法信任账本。
         //   这里不改状态（怕路径写错就误清），只补一个 `gone` 标记供输出用。
@@ -5626,8 +5750,16 @@ downgradeApproved = null,
             const coveredHint = coveredItems.length > 0
                 ? `（另有 ${coveredItems.length} 条已并入**已完成**的验收，不在主清单里，见 coveredByMilestone）`
                 : '';
+            // ★★ t39：异常提醒也要说清（它是纯提醒，不是欠账）。
+            const anomalyHint = shownAnomalies.length > 0
+                ? `（另有 ${shownAnomalies.length} 条**异常提醒**，不是欠账、不用清账，见 anomalies）`
+                : '';
+            // ★★ t39：类型不认识的记录也要说清（不许悄悄吞掉）。
+            const unknownHint = unknownKindCount > 0
+                ? `（另有 ${unknownKindCount} 条记录的类型不在四类欠账里、也不是异常提醒 —— 没进清单，账本里原样还在。）`
+                : '';
             const message = health === 'ok'
-                ? `这个范围（${scope}）里没有欠账${coveredHint}。`
+                ? `这个范围（${scope}）里没有欠账${coveredHint}${anomalyHint}${unknownHint}。`
                 : `账本${health === 'missing' ? '文件不存在（还没建过账本）' : '读不出来（数据可能没读进来）'}——这不代表一条欠账都不存在`;
             return {
                 ok: true,
@@ -5635,11 +5767,13 @@ downgradeApproved = null,
                 message,
                 ledgerHealth: health,
                 count: 0,
-                total: sorted.length,
+                total: debtRows.length,
                 scope,
                 debts: [],
                 // ★ M14：分层键永远在（哪怕是空数组）。
                 coveredByMilestone: coveredItems,
+                // ★★ t39：异常提醒键永远在（哪怕是空数组）。
+                anomalies: shownAnomalies,
             };
         }
         // ★ 2026-11-07 修 P0-1：每条带 id（`d71-mw666d3s` 这种），否则 goal_settle 无从下手。
@@ -5651,23 +5785,34 @@ downgradeApproved = null,
             + (anchorSummary(item.anchor) === ''
                 ? ''
                 : `｜检索线索：${anchorSummary(item.anchor)}`));
+        // ★★ t39：异常提醒也列出来（它是纯提醒：不用清账、不挡收尾）。
+        const anomalyLines = shownAnomalies.map((item) => `- ${item.id === '' ? '' : `[${item.id}] `}[${debtKindLabel(item.kind)}] ${item.content}｜证据：${item.evidence}`
+            + `｜产生于 ${formatMoment(item.createdAt)}｜状态 ${item.status}`);
         return {
             ok: true,
             status: 'ok',
-            message: `欠账 ${items.length} 条（范围内共 ${sorted.length} 条，会话 ${scope}）：\n${lines.join('\n')}`
+            message: `欠账 ${items.length} 条（范围内共 ${debtRows.length} 条欠账，会话 ${scope}）：\n${lines.join('\n')}`
             + (goneCount > 0
                 ? `\n\n其中 ${goneCount} 条**临时文件已经删掉了**，可以直接 goal_settle(id, how="done") 清掉。`
                 : '')
             + (coveredItems.length > 0
                 ? `\n\n另有 ${coveredItems.length} 条**已并入已完成的验收**（不在主清单里，见 coveredByMilestone）—— 它们还在账本里，只是那条验收做完了，不用再追。`
+                : '')
+            + (shownAnomalies.length > 0
+                ? `\n\n另有 ${shownAnomalies.length} 条**异常提醒**（不是欠账、不用清账、不挡收尾；想处理可以自行处理，见 anomalies）：\n${anomalyLines.join('\n')}`
+                : '')
+            + (unknownKindCount > 0
+                ? `\n\n（另有 ${unknownKindCount} 条记录的类型不在四类欠账里、也不是异常提醒 —— 没进清单，账本里原样还在。）`
                 : ''),
             ledgerHealth: health,
             count: items.length,
-            total: sorted.length,
+            total: debtRows.length,
             scope,
             debts: items,
             // ★ M14：分层键永远在（哪怕是空数组）。
             coveredByMilestone: coveredItems,
+            // ★★ t39：异常提醒键永远在（哪怕是空数组）。
+            anomalies: shownAnomalies,
         };
     };
 

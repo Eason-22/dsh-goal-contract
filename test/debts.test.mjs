@@ -1437,7 +1437,10 @@ test('★ goal_debts：主代理能自己查欠账（kind/status/会话/limit �
   assert.ok(query.output.schema.properties.debts, '输出里声明 debts');
   assert.deepEqual(
     query.output.schema.required,
-    ['ok', 'status', 'message', 'count', 'total', 'scope', 'debts'],
+    // ★★ t39（2026-11-28 真机事故）：多了一个 `anomalies` —— 异常提醒单独走这个数组
+    //   （它**不在** DEBT_KINDS 四类里，塞进 debts 会让整次输出被严格 schema 拒掉
+    //   → 宿主判 invalid output → 整只 goal_debts 报废，真机 70 个会话）。
+    ['ok', 'status', 'message', 'count', 'total', 'scope', 'debts', 'anomalies'],
     '返回的字段一个不落地写进 schema',
   );
   await owe.execute({ type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
