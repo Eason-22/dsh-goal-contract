@@ -1,4 +1,7 @@
-# 任务板销账凭证（方案 B：逐张跑该单自己的验收命令）
+# 任务板销账凭证
+
+> **2026-11-28 重测**：本页 4 个读数已按当前仓库重跑更新（全量条数、源哈希、两个扫描的 scanned-files）。
+> 另外两个扫描脚本在 **`plugins/dsh-quality-gate/scan/`**，不在本插件仓——照 `node scan/...` 直接跑会 `Cannot find module`。（方案 B：逐张跑该单自己的验收命令）
 
 **日期**：2026-11-27　**口径**：用户明确要求「销账按照方案 B」——
 不是「产物存在就算完」，而是**每张单把它自己写的验收命令真跑一遍，读数对得上才销账**。
@@ -9,13 +12,13 @@
 
 | 单号 | 验收命令（该单原文要求） | 要求 | 实测 | 判定 |
 |---|---|---|---|---|
-| task-2..10 共同 | `node test/index.js` | fail 0 | **1774 tests / 1774 pass / 0 fail** | ✅ |
+| task-2..10 共同 | `node test/index.js` | fail 0 | **1798 tests / 1798 pass / 0 fail** | ✅ |
 | task-3 / task-7 | `node --test test/lane-panel-render-real.test.mjs` | 5 pass | **5 tests / 5 pass** | ✅ |
 | task-3 / task-7 | `node --test test/lane-undeclared-ref.test.mjs` | 3 pass | **3 tests / 3 pass** | ✅ |
 | task-8 | `node --test test/shortfall.test.mjs` | ≥16 tests 全绿 | **19 tests / 19 pass** | ✅ |
 | task-9 | `node --test test/shortfall-wiring.test.mjs` | 全绿 | **11 tests / 11 pass** | ✅ |
 | task-10 | `node --test test/shortfall-model.test.mjs` | 全绿 | **7 tests / 7 pass** | ✅ |
-| task-3 / task-7 | `node src/client.js --check` | 产物与源码同步 | **exit 0**（源哈希 976b0e8cb9527180） | ✅ |
+| task-3 / task-7 | `node src/client.js --check` | 产物与源码同步 | **exit 0**（源哈希 cbb0959b08e7f1f4） | ✅ |
 | task-7 | `grep -c "position:" src/client.js` | 仍是 1 | **1** | ✅ |
 | task-8 | `grep -c "fetch\|fs\.\|require(" src/shortfall.js` | 0 | **0** | ✅ |
 | task-9 / task-10 | `grep -c "kind: 'deny'" src/index.js` | 不许因这次改动增加 | **改前 13 → 改后 13** | ✅ |
@@ -24,11 +27,11 @@
 
 | 单号 | 验收命令 | 要求 | 实测 | 判定 |
 |---|---|---|---|---|
-| task-5 | `node scan/scan-orphan-usestate.mjs` | exit 0，输出有摘要 | **exit 0**；`orphan-usestate: 0`；`scanned-files: 1042` | ✅ |
+| task-5 | `cd plugins/dsh-quality-gate && node scan/scan-orphan-usestate.mjs` | exit 0，输出有摘要 | **exit 0**；`orphan-usestate: 0`；`scanned-files: 1047` | ✅ |
 | task-5 | `node scan/scan-orphan-usestate.mjs --json` | 合法 JSON | **exit 0**；字段 `tool/scan_root/strict/scanned_files/orphan_usestate/raw_suspect/orphans/raw_suspects` | ✅ |
 | task-5 | `node scan/scan-orphan-usestate.mjs --strict` | 原写「当前应 exit 1」 | **exit 0** | ⚠️ 见下 |
 | task-31 | `node .tmp-dead-export-fixture/check.mjs` | exit 0 | **exit 0（✅ 全部通过）** | ✅ |
-| task-31 | `node scan/scan-dead-export.mjs` | exit 0，如实报数 | **exit 0**；`dead-export: 78`；`scanned-files: 1363` | ✅ |
+| task-31 | `cd plugins/dsh-quality-gate && node scan/scan-dead-export.mjs` | exit 0，如实报数 | **exit 0**；`dead-export: 78`；`scanned-files: 1368` | ✅ |
 
 ## 唯一的 ⚠️：`--strict` 期望值已过期，不是失败
 
