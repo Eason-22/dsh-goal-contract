@@ -27,8 +27,20 @@ import { buildStatePayload } from '../src/state-route.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SOURCE = fs.readFileSync(path.resolve(HERE, '..', 'src', 'client.js'), 'utf8');
 
-/** 用户报障那一场会话的**真实账本**（路径写死：这是取证现场，不是随手造的数据）。 */
-const REAL_LEDGER = 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger/session-04f194ae-88cb-43ae-a2af-303fe6a0f4cf.jsonl';
+/**
+ * 用户报障那一场会话的真实账本 —— **仓内固定快照**，不是活文件。
+ *
+ * ★★ 2026-11-27 修复（真机事故）：原来这里写的是**活账本**的绝对路径
+ *   `~/.dsh/storages/dsh-goal-contract/ledger/session-04f194ae-….jsonl`。
+ *   后果：谁改了自己的契约，这条测试就跟着变色 ——
+ *   当天主代理一次 `goal_amend` 把自己的契约里程碑从 33 压到 7，
+ *   这里 `assert.ok(totalMilestones >= 27)` 立刻红，全量 1774/1774/0 → 1773/1。
+ *   **别人改契约不该让我的测试变红**，所以改成读快照。
+ *
+ *   快照 = 那一刻账本的完整副本（768 行，含全部 declare/amend/accept 历史），
+ *   足够覆盖「渲染函数面对真实形状数据」这个意图。
+ */
+const REAL_LEDGER = path.resolve(HERE, 'fixtures', 'ledger-session-04f194ae.jsonl');
 const REAL_SESSION_ID = 'session-04f194ae-88cb-43ae-a2af-303fe6a0f4cf';
 
 /**
@@ -361,7 +373,20 @@ test('★ 真实账本：formatAcceptanceProgressView 不抛错，且返回验�
     if (fromDisk) {
         // 真机那份账本：验收条数与契约里写的一样（10 条），里程碑点不少于 27。
         assert.equal(view.totalItems, Array.isArray(contract.acceptance) ? contract.acceptance.length : view.totalItems);
-        assert.ok(view.totalMilestones >= 27, `里程碑点不该少于 27（实际 ${view.totalMilestones}）`);
+        // ★★ 2026-11-27 修复：**不再断言「>= 27」这种绝对数字**。
+        //   病根：这个数是从**活账本**里读出来的，而账本内容会随「谁改了自己的契约」而变化。
+        //   当天一次 `goal_amend` 把自己的契约里程碑从 33 压到 7，这里立刻红，
+        //   全量 1774/1774/0 → 1773/1 —— **一条测试不该由别人的契约决定红绿。**
+        //   现在：期望值从**快照自己**算出来（各条 acceptance 的 milestones 累加），
+        //   所以既不写死数字，也不依赖任何活状态；真出现「少渲染了里程碑」照样能抓到。
+        const expectedMilestones = (Array.isArray(contract.acceptance) ? contract.acceptance : [])
+            .reduce((sum, item) => sum + (Array.isArray(item?.milestones) ? item.milestones.length : 0), 0);
+        assert.ok(expectedMilestones > 0, '快照里必须至少有一个里程碑，否则这条用例失去意义');
+        assert.equal(
+            view.totalMilestones,
+            expectedMilestones,
+            `里程碑点应等于快照里的里程碑总数（期望 ${expectedMilestones}，实际 ${view.totalMilestones}）`,
+        );
         // ★★ **不许在这里写死具体完成点数**（2026-11-26 踩过）：
         //   原来写的是 `assert.equal(view.doneMilestones, 19)` —— 结果用户每完成一个
         //   里程碑这件事就变红一次，把「用户自己推进的进度」当成了「代码回退」。

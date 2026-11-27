@@ -53,7 +53,7 @@ export function normalizeDelta(text) {
 
 **失败原因**：**delta 不落盘。**
 
-实测最大的一份会话（128 MB、46358 行事件）里：
+实测最大的一份会话（压缩后 **125.51 MiB / 131.60 MB**，解压后 317.89 MiB；**46358 行事件**）里：
 
 ```
 事件类型分布：session / turn/start / step/start / assistant/message / tool/... 等等
