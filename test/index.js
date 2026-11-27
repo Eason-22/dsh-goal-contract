@@ -224,6 +224,9 @@ import './goal-sync-progress.test.mjs';
 import './tool-descriptions.test.mjs';
 // ★ lane-settings-cards：设置页三张独立功能卡（安全闸 / 轮次控制 / 强制打断）——源码守卫 + 渲染取证。
 import './lane-settings-cards.test.mjs';
+// ★ task-44：二审卡片里「控件在，但当前状态下不能用」的两种情形 ——
+//   思考强度不支持时**禁用占位**（不许静默消失）+ 轮数在代码核对模式下**置灰并说明**。
+import './settings-disabled-states.test.mjs';
 // ★ task-40：文本重复的次数下拉改成 15/30/50/75/100 五档离散值 —— 可选集合自洽 + 服务端上限 ≥ 100。
 import './stuck-interrupt-options.test.mjs';
 // ★ task-42：服务端**保存路由** parseInterruptPatch 的「按 kind 取上限」—— textRepeat 能存 100，

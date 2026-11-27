@@ -643,8 +643,11 @@ test('★ 二审卡片：三个下拉（服务商 / 模型 / 思考强度）+ �
   assert.ok(fallbackModel, '兜底也要有模型下拉');
   assert.equal(provider.props.value, 'deepseek-account', '服务商下拉里是当前的服务商');
   assert.equal(model.props.value, 'deepseek-flash', '模型下拉里是当前的模型');
-  // 清单还没读到 → 强度下拉不渲染（没有强度可选时不给无效选项）。
-  assert.equal(effort, undefined, '清单没读到时不显示强度下拉');
+  // ★★ 2026-11-28（task-44）：清单还没读到 → 强度下拉**仍然渲染**，只是禁用。
+  //   原来整格消失（返回 null），可下面小字还写着「服务商 · 模型 · 思考强度」——
+  //   说三个实际只有两个 ⇒ 用户以为少了一个控件。现在改成禁用占位 + 小字说明原因。
+  assert.ok(effort, '清单没读到时强度下拉仍然渲染（不许静默消失）');
+  assert.equal(effort.props.disabled, true, '清单没读到时强度下拉是禁用的');
   // 兜底可以留空 = 不启用兜底。
   assert.equal(fallbackProvider.children[0].props.value, '', '兜底可以留空');
 });
@@ -1872,7 +1875,7 @@ test('★ 面板：二审模型三件套下拉都渲染，选项来自清单', (
   assert.equal(provider.props.disabled, false, '清单读到了 → 下拉可编辑');
 });
 
-test('★ 面板：该模型没有强度 → 不渲染强度项（不给无效选项）', () => {
+test('★ 面板：该模型没有强度 → 强度项渲染但禁用（task-44：不许静默消失）', () => {
   const options = modelOptionsOf({
     providers: [{ id: 'p', models: [{ id: 'm', name: 'M', efforts: [] }] }],
   });
@@ -1900,7 +1903,12 @@ test('★ 面板：该模型没有强度 → 不渲染强度项（不给无效�
     for (const child of node.children ?? []) collect(child, role, out);
     return out;
   };
-  assert.equal(collect(tree, 'critic-effort').length, 0, '没有强度 → 强度项不渲染');
+  // ★★ 2026-11-28（task-44）：没有强度时这一格**仍然渲染**（禁用 + 只有一项占位 option）。
+  //   原来返回 null ⇒ 整格消失，可下面小字还说三件套 ⇒ 用户以为少了一个控件。
+  const effort = collect(tree, 'critic-effort')[0];
+  assert.ok(effort, '没有强度 → 强度项仍然渲染（不许静默消失）');
+  assert.equal(effort.props.disabled, true, '没有强度 → 强度项是禁用的');
+  assert.equal(effort.children.length, 1, '没有强度 → 只有一项占位 option（不给无效选项）');
   assert.equal(collect(tree, 'critic-model')[0].props.value, 'm', '模型下拉照常在');
 });
 

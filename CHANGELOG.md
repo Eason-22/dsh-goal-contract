@@ -4,6 +4,85 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.1.5 — 2026-11-28
+
+### 中文
+
+**设置页二审卡片：两处「控件该不该出现，跟着状态走却不给交代」**（2026-11-28 修复）
+
+用户看截图报了两处，共同病根是同一句话：**控件能不能用跟着别的状态走，但界面上不说为什么。**
+
+**① 主模型「思考强度」静默消失**
+
+- 现象：选了不带 efforts 的模型（如 `XingChenAGI/Xing4.0-29B`），主模型行只剩**两个**下拉，
+  而兜底模型那行有**三个**；下面小字还写着「服务商 · 模型 · **思考强度**」——
+  **说有三个，实际只有两个**。用户第一反应是「少做了一个」。
+- 原实现：`efforts.length > 0 ? <select> : null`（注释写「不给无效选项」）。
+- 改法：**始终渲染**下拉；不支持时 `disabled: true` + 只有一项占位「（当前模型不支持）」，
+  小字改成「服务商 · 模型（当前模型不支持思考强度）」。主模型与兜底模型**两处都改**。
+- 为什么不只是把小字里的「思考强度」删掉：那样用户永远不知道**别的模型支持这个能力**。
+
+**② 「轮数」在代码核对模式下是死参数**
+
+- 现象：用户原话「二审下面保存按钮怎么有一个轮次 10 是什么东西？？？多余的把？」
+- 事实：`rounds` 传给 `createCriticGate({ rounds })` —— **二审时最多让模型复核几轮**。
+  而「怎么审」选「只用代码核对」（**默认值**）时根本不调模型，这个数字永远用不到。
+- 改法：该模式下 `disabled: !critic.available || !critic.enabled` + 灰字
+  「（仅『加上大模型复核』时生效）」。**没有删掉它**——切到模型复核模式时它就有用了。
+
+**两条既有断言被改（正当，不是凑数）**
+
+- `test/panel.test.mjs:646-651`：旧断言 `assert.equal(effort, undefined)` 逐字钉死「不渲染」。
+  改为「渲染 + disabled === true」，断言数 **9 → 10**。
+- `test/panel.test.mjs:1878-1912`：旧断言 `length === 0`。改为「渲染 + disabled + 恰好 1 项占位 option」，
+  断言数 **2 → 4**。计数语义从「0 个」变成「恰好 1 个占位」，**钉得更死**。
+- 独立验收做了**双向实验**证明正当性：
+  - EXP-X（新实现 + 旧断言）→ exit 1，红的正是那两条 ⇒ **旧断言必须改**
+  - EXP-Y（旧实现 + 新断言）→ exit 1，5 条新断言自己咬住 ⇒ **新断言不是空断言**
+  - 零处降级（无 `===`→`includes`、无字段丢失、无删除）
+
+**验证读数**（独立只读验收子代理自写探针，19 项断言全过）
+
+- `efforts` 为空：`critic-effort` = `exists:true, disabled:true`，1 项占位；
+  小字含「当前模型不支持思考强度」
+- `efforts` 非空：`exists:true, disabled:false`，3 项；小字「服务商 · 模型 · 思考强度」
+- `enabled=false`：`critic-rounds` = `disabled:true` + **有**灰字
+- `enabled=true`：`critic-rounds` = `disabled:false` + **无**灰字
+- 兜底模型两个状态同上
+
+- 变异验证（验收员重做）：撤回「不支持 → null」→ 5/5 变 3/5（主模型+兜底两条同时红）
+- `critic.enabled` 默认值**仍是 false**（`src/critic.js` 与 `src/index.js` 与 HEAD 逐字相同）
+- 轮数输入框**还在**（`grep -c critic-rounds` = 2，只增不改）
+- 全量测试：`1793 → 1798`（+5），`fail 0`；`client.js --check` 退出码 0
+
+**这次的一条口径**（写下来）：控件因为「当前状态不支持」而不该可用时，
+**要保留它并说明原因，不要让它静默消失或静默失效**——
+消失会让用户以为功能丢了，失效会让用户以为是自己操作错了。
+
+### English
+
+**Settings page, critic card: two controls whose availability followed other state without saying why** (fixed 2026-11-28)
+
+1. The main model reasoning-effort dropdown silently disappeared when the selected model has no
+   efforts, while the fallback row still showed three dropdowns and the caption still read
+   "provider - model - effort". It now always renders, disabled, with a single placeholder option,
+   and the caption says the current model does not support reasoning effort. Both rows fixed.
+
+2. The rounds field was a dead parameter in code-only mode. It only bounds how many model review
+   rounds the critic may use, and the default mode calls no model at all. The input is now disabled
+   with a hint explaining it applies only in model-review mode - it was not removed.
+
+**Two existing assertions were changed, legitimately.** The independent verifier ran two
+experiments: reverting the assertions while keeping the new implementation fails exactly on those
+two; keeping the old implementation with the new assertions fails on five new cases. Assertion
+counts only went up (9 -> 10 and 2 -> 4), with no weakening.
+
+Full suite: `1793 -> 1798` (+5), `fail 0`.
+
+**Rule recorded**: when a control is unavailable because of the current state, keep it visible and
+say why. Silently hiding makes users think the feature is gone; silently disabling makes them
+think they clicked wrong.
+
 ## 0.1.4 — 2026-11-28
 
 ### 中文

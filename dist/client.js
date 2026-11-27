@@ -1,4 +1,4 @@
-/* source-sha256: a1d46e5a59abf3ca */
+/* source-sha256: cbb0959b08e7f1f4 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -8557,21 +8557,29 @@ window.__ModuleLoader__.load({
                                 style: criticSelectStyle,
                             },
                                 ...primaryChoices.modelIds.map((id) => h('option', { key: id, value: id }, id))),
-                            // ★ 思考强度：该模型不支持时**这一项不渲染**（不给无效选项）。
-                            primaryChoices.efforts.length > 0
-                                ? h('select', {
-                                    'data-role': 'critic-effort',
-                                    className: 'gb-focus',
-                                    value: primaryChoices.efforts.includes(input.reasoningEffort) ? input.reasoningEffort : '',
-                                    disabled: criticDisabled,
-                                    onChange: (event) => onRoute({ reasoningEffort: event.target.value }),
-                                    style: criticSelectStyle,
-                                },
-                                    h('option', { key: '__default', value: '' }, '默认'),
-                                    ...primaryChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))
-                                : null)),
+                            // ★★ 2026-11-28（task-44）：该模型不支持思考强度时**这一格仍然渲染** ——
+                            //   原来直接返回 null（整格消失），下面小字却还写着「服务商 · 模型 · 思考强度」，
+                            //   说三个实际只有两个 ⇒ 用户以为少了一个控件（用户原话：「少了一个」）。
+                            //   现在改成**禁用**的占位下拉：只有一项占位 option（不给无效选项），
+                            //   并在小字里写明原因 —— 不许静默消失。
+                            h('select', {
+                                'data-role': 'critic-effort',
+                                className: 'gb-focus',
+                                value: primaryChoices.efforts.length > 0
+                                    ? (primaryChoices.efforts.includes(input.reasoningEffort) ? input.reasoningEffort : '')
+                                    : '',
+                                disabled: criticDisabled || primaryChoices.efforts.length === 0,
+                                onChange: (event) => onRoute({ reasoningEffort: event.target.value }),
+                                style: criticSelectStyle,
+                            },
+                                primaryChoices.efforts.length > 0
+                                    ? h('option', { key: '__default', value: '' }, '默认')
+                                    : h('option', { key: '__unsupported', value: '' }, '（当前模型不支持）'),
+                                ...primaryChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort))))),
                     // ★ 2026-11-27（按设计稿 :249）：三个下拉下面补一行**小字**说明
                     //   （设计稿 :249 的 `服务商 · 模型 · 思考强度`）。
+                    // ★★ 2026-11-28（task-44）：模型不支持思考强度时**改写小字** ——
+                    //   小字说三个、实际只有两个 ⇒ 用户以为少了一个控件。
                     h('div', {
                         'data-role': 'critic-primary-hint',
                         style: {
@@ -8579,7 +8587,9 @@ window.__ModuleLoader__.load({
                             lineHeight: '16px',
                             color: 'var(--dsw-alias-label-tertiary)',
                         },
-                    }, '服务商 · 模型 · 思考强度'),
+                    }, primaryChoices.efforts.length > 0
+                        ? '服务商 · 模型 · 思考强度'
+                        : '服务商 · 模型（当前模型不支持思考强度）'),
                     // ── 兜底模型：同一套三件套（可留空 = 不启用兜底） ────────────────
                     h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' } },
                         h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '兜底模型'),
@@ -8604,21 +8614,26 @@ window.__ModuleLoader__.load({
                             },
                                 h('option', { key: '__empty', value: '' }, '（不选）'),
                                 ...fallbackChoices.modelIds.map((id) => h('option', { key: id, value: id }, id))),
-                            fallbackChoices.efforts.length > 0
-                                ? h('select', {
-                                    'data-role': 'critic-fallback-effort',
-                                    className: 'gb-focus',
-                                    value: fallbackChoices.efforts.includes(input.fallback.reasoningEffort)
+                            // ★★ 2026-11-28（task-44）：同主模型 —— 该兜底模型不支持思考强度时
+                            //   **这一格仍然渲染**（禁用 + 只有一项占位 option），不许静默消失。
+                            h('select', {
+                                'data-role': 'critic-fallback-effort',
+                                className: 'gb-focus',
+                                value: fallbackChoices.efforts.length > 0
+                                    ? (fallbackChoices.efforts.includes(input.fallback.reasoningEffort)
                                         ? input.fallback.reasoningEffort
-                                        : '',
-                                    disabled: criticDisabled,
-                                    onChange: (event) => onFallbackRoute({ reasoningEffort: event.target.value }),
-                                    style: criticSelectStyle,
-                                },
-                                    h('option', { key: '__default', value: '' }, '默认'),
-                                    ...fallbackChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))
-                                : null)),
+                                        : '')
+                                    : '',
+                                disabled: criticDisabled || fallbackChoices.efforts.length === 0,
+                                onChange: (event) => onFallbackRoute({ reasoningEffort: event.target.value }),
+                                style: criticSelectStyle,
+                            },
+                                fallbackChoices.efforts.length > 0
+                                    ? h('option', { key: '__default', value: '' }, '默认')
+                                    : h('option', { key: '__unsupported', value: '' }, '（当前模型不支持）'),
+                                ...fallbackChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort))))),
                     // ★ 2026-11-27（按设计稿 :257）：兜底模型下面补一行**小字**说明。
+                    // ★★ 2026-11-28（task-44）：同主模型 —— 不支持时改写小字说明原因。
                     h('div', {
                         'data-role': 'critic-fallback-hint',
                         style: {
@@ -8626,7 +8641,9 @@ window.__ModuleLoader__.load({
                             lineHeight: '16px',
                             color: 'var(--dsw-alias-label-tertiary)',
                         },
-                    }, '主模型不可用时顶上。也是服务商 · 模型 · 思考强度'),
+                    }, fallbackChoices.efforts.length > 0
+                        ? '主模型不可用时顶上。也是服务商 · 模型 · 思考强度'
+                        : '主模型不可用时顶上。也是服务商 · 模型（当前模型不支持思考强度）'),
                     h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
                         h('span', { style: fieldLabelStyle }, '轮数'),
                         h('input', {
@@ -8637,7 +8654,12 @@ window.__ModuleLoader__.load({
                             min: '1',
                             max: '50',
                             value: String(input.rounds),
-                            disabled: !critic.available,
+                            // ★★ 2026-11-28（task-44）：「只用代码核对」（critic.enabled === false，**默认**）
+                            //   根本不调模型 → rounds 是**死参数**。原来它照样可点，用户改完发现没反应
+                            //   （用户原话：「二审下面保存按钮怎么有一个轮次10是什么东西？？？多余的吧？」）。
+                            //   现在**置灰**并在旁边写明「仅『加上大模型复核』时生效」——
+                            //   **不删掉它**（切到大模型复核时它就有用了，删了会以为功能丢了）。
+                            disabled: !critic.available || !critic.enabled,
                             onChange: onRounds,
                             style: {
                                 width: '72px',
@@ -8651,6 +8673,18 @@ window.__ModuleLoader__.load({
                                 lineHeight: '18px',
                             },
                         }),
+                        // ★★ 2026-11-28（task-44）：只在「只用代码核对」时出现的灰字说明
+                        //   （控件在但不能用 → 必须交代为什么）。
+                        !critic.enabled
+                            ? h('span', {
+                                'data-role': 'critic-rounds-hint',
+                                style: {
+                                    fontSize: '11px',
+                                    lineHeight: '16px',
+                                    color: 'var(--dsw-alias-label-tertiary)',
+                                },
+                            }, '（仅『加上大模型复核』时生效）')
+                            : null,
                         h('button', {
                             'data-role': 'critic-save',
                             type: 'button',
