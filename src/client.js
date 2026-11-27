@@ -7085,16 +7085,6 @@ export function createRouteExtractCardSection(React) {
                 'data-role': 'route-extract-cap',
                 style: { ...noteStyle },
             }, '识别对话中的承诺、尾巴等信息，用来更新目标卡。它不做判断、不拦动作、也不参与验收。轮次控制里判断「你这句话是不是在驳回」也用它。'),
-            // ★ 清单读不到 → 写明提示 + 输入禁用（**不许静默空白**）。
-            catalogUnavailable
-                ? h('div', {
-                    'data-role': 'route-extract-catalog-notice',
-                    style: {
-                        ...noteStyle,
-                        color: 'var(--dsw-alias-state-warn-primary)',
-                    },
-                }, notice)
-                : null,
             // ── 路由抽取模型：目标卡抽取那一路（**独立于**二审那组） ────────────
             //   来源二选一：DSH 已配置模型（从**清单**里选）/ 本地模型（清单里没有 → 手填）。
             //   ★ 选项**来自清单**（routeChoices + catalogOptions），**绝不硬编码**。
@@ -7196,11 +7186,7 @@ export function createRouteExtractCardSection(React) {
                 //   ★ 这行**紧挨着**下拉那一行（下面就是那段「抽取模型：…」长说明）。
                 effortNote === ''
                     ? null
-                    : h('div', {
-                        'data-role': 'route-extract-effort-note',
-                        style: { ...noteStyle },
-                    }, effortNote),
-                // ★★ 2026-11-25（task-25 第 4 条）：说明**逐字**换成用户给的那句
+                    : // ★★ 2026-11-25（task-25 第 4 条）：说明**逐字**换成用户给的那句
                 //   （「模型要求」依据 README「模型选型」一节的实测结论，不另编）。
                 //   ★★ 2026-11-26（拆卡）：这段说明**一个字都不许删或压缩**
                 //   （用户原话：「模型部分的文字说明你不要漏了，都是重要信息」）——
@@ -7211,14 +7197,6 @@ export function createRouteExtractCardSection(React) {
             //   （routeExtract 与二审那组在同一个配置文件里，服务端对没传的字段沿用现值）。
             //   没有它 → 用户在这张卡里改了模型却找不到地方保存（那就等于没改）。
             h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
-                h('button', {
-                    'data-role': 'route-extract-save',
-                    type: 'button',
-                    className: 'gb-focus',
-                    disabled: !available,
-                    onClick: onSave,
-                    style: saveButtonStyle,
-                }, '保存'),
                 saveText !== '' ? h('span', { style: noteStyle }, saveText) : null));
     }
 
@@ -7591,56 +7569,14 @@ export function createStuckCardSection(React) {
                 },
             },
                 h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算拦截'),
-                h('select', {
-                    id: 'gb-stuck-threshold',
-                    'data-role': 'stuck-threshold',
-                    value: turnThreshold,
-                    disabled: !turnEnabled,
-                    onChange: (event) => setTurnThreshold(String(event?.target?.value ?? '')),
-                    // ★ 2026-11-26：三个下拉**等宽**（共用同一个固定宽度；不许用定位写法）。
-                    style: { ...inputStyle, width: selectWidth },
-                },
-                    ...Array.from({ length: 10 }, (_, index) => String(index + 1)).map((value) =>
-                        h('option', { key: value, value }, `${value} 轮`))),
                 h('span', { style: labelStyle }, '（默认 3 轮）'),
-            h('div', {
-                'data-role': 'stuck-round-definition',
-                style: {
-                    fontSize: '11px',
-                    lineHeight: '16px',
-                    color: 'var(--dsw-alias-label-tertiary)',
-                },
-            }, '· 什么算一轮：一次修复交回后没通过（或审核打回），再修一轮算一轮。')),
+            ),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
                 h('label', { style: labelStyle, for: 'gb-stuck-action' }, '拦截后做什么'),
-                h('select', {
-                    id: 'gb-stuck-action',
-                    'data-role': 'stuck-action',
-                    value: turnAction,
-                    onChange: (event) => setTurnAction(String(event?.target?.value ?? '')),
-                    // ★ 2026-11-26：三个下拉**等宽**（共用同一个固定宽度；不许用定位写法）。
-                    style: { ...inputStyle, width: selectWidth },
-                },
-                    h('option', { value: 'report-only' }, '只汇报'),
-                    h('option', { value: 'research' }, '调研后执行'),
-                    h('option', { value: 'research-after' }, '调研后汇报（默认）'))),
+                ),
             // ★ 2026-11-07 用户原话：「这个有点太长了，看能不能把细节显示在下方，
             //   就是3个选项的直接都解释下，也就是框内就写调研后执行」。
             //   → 下拉里只留短标签，三个选项的细节统一列在下面。
-            h('div', {
-                'data-role': 'stuck-action-help',
-                style: {
-                    display: 'grid',
-                    gap: '2px',
-                    paddingLeft: '2px',
-                    fontSize: '11px',
-                    lineHeight: '16px',
-                    color: 'var(--dsw-alias-label-tertiary)',
-                },
-            },
-                h('span', { key: 'a' }, '· 只汇报：停下来告诉你在哪一步被拦截，不再自己试。'),
-                h('span', { key: 'b' }, '· 调研后执行：先查资料（至少 3 份），按调研结果交叉对比后自己动手改。'),
-                h('span', { key: 'c' }, '· 调研后汇报：同上，但先把调研结论汇报给你，再动手。')),
             // ── zone 2 · 强制打断（**会停**：命中后这一轮直接停下）────────────────
             //   ★ 2026-11-27（按设计稿 :307-320）：这一块**原来是一张独立的卡**
             //     （已删），现在收进「轮次控制」卡里当第二个 zone。
@@ -7772,22 +7708,6 @@ export function createStuckCardSection(React) {
                             .map((value) => h('option', { key: value, value }, `${value} 次`))));
             }),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-                h('button', {
-                    type: 'button',
-                    className: 'gb-focus',
-                    'data-role': 'stuck-save',
-                    onClick: save,
-                    style: {
-                        padding: '6px 16px',
-                        borderRadius: '8px',
-                        border: '1px solid var(--dsw-alias-border-l2)',
-                        background: 'var(--dsw-alias-bg-layer-2)',
-                        color: 'var(--dsw-alias-label-primary)',
-                        fontSize: '13px',
-                        lineHeight: '18px',
-                        cursor: 'pointer',
-                    },
-                }, '保存'),
                 turnSaveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, turnSaveText)));
     }
 
@@ -8349,12 +8269,6 @@ export function createGoalPanel(React) {
         //   ★ 两段**都**写出来（不是只写当前那一档）—— 用户要能在**切换前**看清代价。
         //   ★ 默认仍是「只用代码核对」（critic.enabled 默认 false），这里**没有**改默认。
         h('div', {
-            'data-role': 'critic-mode-explain',
-            style: { ...noteStyle, marginTop: '0', marginBottom: '8px' },
-        },
-            h('div', {}, '只用代码核对：验收只看命令退出码、文件里有没有那段字、账本记录，一个模型都不调 —— 快、省钱、结果可复现。'),
-            h('div', { style: { marginTop: '4px' } }, '加上大模型复核：机器核对完再让大模型判一次语义。更准，但每次验收要等几十秒，还会产生模型调用费用。')),
-        h('div', {
             'data-role': 'critic-card-title',
             style: {
                 display: 'flex',
@@ -8393,12 +8307,6 @@ export function createGoalPanel(React) {
                     minWidth: '0',
                 },
             },
-                h('span', {
-                    'data-role': 'critic-mode-label',
-                    style: { ...badgeStyle },
-                }, critic.enabled === true
-                    ? '审法：加上大模型复核'
-                    : '审法：只用代码核对'),
                 // ★ 2026-11-07 用户要求：「是否开启的这个状态就没必要留了，因为我看开关就知道了」。
                 //   → 正常情况下**不显示**状态文字（上面的审法徽标本身就是状态）。
                 //   只有**读不到二审配置**时才显示一句原因 —— 那时两个选项都是灰的，
@@ -8407,40 +8315,13 @@ export function createGoalPanel(React) {
                     ? h('span', { style: { ...badgeStyle } }, critic.statusText)
                     : null),
             // ★ 收起 / 展开：**真按钮**（键盘可达 + 有 :focus-visible 描边）。
-            h('button', {
-                'data-role': 'critic-toggle',
-                type: 'button',
-                className: 'gb-focus',
-                'aria-expanded': open ? 'true' : 'false',
-                onClick: onToggle,
-                style: {
-                    padding: '1px 8px',
-                    borderRadius: '999px',
-                    border: '1px solid var(--dsw-alias-border-l2)',
-                    background: 'transparent',
-                    color: 'var(--dsw-alias-label-secondary)',
-                    fontSize: '11px',
-                    fontWeight: '500',
-                    lineHeight: '16px',
-                    cursor: 'pointer',
-                },
-            }, open ? '收起' : '展开')),
+            ),
         // ★ 2026-11-27（按设计稿 :228）：「只记录、不拦截」这个标签**搬进标题里**了
         //   （原来它在标题下面单独一行 → 与设计稿的「位置不对」）。
         //   ★ 卡片末尾那句完整说明（「二审只记录、不拦截：它给漂移软信号做一次模型复核，
         //     复核结论不拦任何动作。」）**一个字都没删**，还在原处。
         open
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-                // ★ 清单读不到 → 写明提示 + 输入禁用（**不许静默空白**）。
-                catalog.unavailable
-                    ? h('div', {
-                        'data-role': 'critic-catalog-notice',
-                        style: {
-                            ...noteStyle,
-                            color: 'var(--dsw-alias-state-warn-primary)',
-                        },
-                    }, catalog.notice)
-                    : null,
                 // ── 审法：两个并列选项（二选一），**不是勾选框** ──────────────────
                 //   ★ 2026-11-24（用户拍板）：「我想勾选那个，只有代码判断那个地方打不了✓」
                 //   → 追问后用户选「不要勾选框，改成两个选项二选一」。
@@ -8570,12 +8451,6 @@ export function createGoalPanel(React) {
                 // ★ 2026-11-23 甲方案：把「这一档到底意味着什么」写在选项**下面**。
                 //   只给一个开关，用户没法判断关掉会失去什么，于是宁可一直开着 ——
                 //   那正好违背这次改动的初衷。
-                h('div', {
-                    'data-role': 'critic-mode-note',
-                    style: { ...noteStyle },
-                }, critic.enabled === true
-                    ? '大模型复核：机器核对完，还会让大模型判一次语义断言（每次验收要等它几十秒）。'
-                    : '只用代码核对：验收只看命令退出码、文件里有没有这段字、账本记录，一个模型都不调。语义断言会被退回，要求换成机器能核的证据。'),
                 // ── 主模型：服务商 / 模型 / 思考强度（三件套） ──────────────────
                 h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' } },
                     h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '主模型'),
