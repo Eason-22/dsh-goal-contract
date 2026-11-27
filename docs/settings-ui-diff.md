@@ -571,3 +571,30 @@ sed -n '222,325p' .work/settings-redesign-full.html \
 html 里「文本重复」的选择范围是 **3–10**，但用户 2026-11-27 明确要求**默认阈值 30**。
 两者不能同时满足（30 不在 3–10 里）。处理：**默认值仍为 30（用户口头决定更晚、更具体）**，
 选择范围需扩到含 30，否则用户看得到 30 却选不中。此条已记入交接，未擅自改动 html。
+
+### 可重跑的核对命令（三条，任一条退出码 0 = 该项通过）
+
+第 4 节的所有结论都由下面这个脚本产出，**不需要人眼比对**：
+
+```
+# ① 设计稿里没有的标识 → 代码里必须 0 命中
+node plugins/dsh-goal-contract/.work/verify-settings-html.mjs a
+
+# ② 设计稿里有的文案 → 代码里必须逐条命中
+node plugins/dsh-goal-contract/.work/verify-settings-html.mjs b
+
+# ③ 本节自身是否在、准绳范围是否写清
+node plugins/dsh-goal-contract/.work/verify-settings-html.mjs c
+```
+
+脚本 = `.work/verify-settings-html.mjs`，自带两份清单：
+- `MUST_BE_GONE`（8 条）：设计稿 A 方案里没有、代码里必须没有的标识；
+- `MUST_EXIST`（36 条）：设计稿 A 方案里逐字有、代码里必须也有的文案。
+
+**为什么是脚本而不是一段 `node -e`**：
+① 目标契约的 `goal_accept` 不接受带 `;` `|` `&` 的 evidence 命令，而 `node -e` 里必然有分号；
+② 「可重跑」要求任何人任何时候重跑都能得到同一结论，脚本是最小可执行的形态。
+
+**准绳范围再次强调**：只认 `.work/settings-redesign-full.html` 第 222–325 行
+（`<section class="opt" id="a">`，标题「纵向堆叠」）那一段。同文件里 D / B / C 三个方案
+不参与比对 —— 它们内容一样、只是排布不同，混在一起比会把四份要求叠在一起看。
