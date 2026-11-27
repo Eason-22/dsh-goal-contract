@@ -177,10 +177,15 @@ test('★ lane-settings-cards ⑤：对照组 —— 既有设置项没丢，sam
             `★ 既有设置项 '${role}' 还在（不能被重排弄丢）`,
         );
     }
-    // ② 轮次控制的跨轮阈值与动作还在（服务端那两个字段仍在生效，不能没有入口）。
+    // ② 轮次控制的跨轮阈值与动作**已按设计稿 B2 删除**（后端对 threshold/action 零引用）。
+    //    ★ 2026-11-27：这一条从「还在」翻成「确实没了」——防的是有人把它们加回来。
     const turnRoles = rolesOf(renderStuckCard({ stuck: null }));
-    assert.ok(turnRoles.includes('stuck-threshold'), '★ 跨轮阈值（stuck-threshold）还在轮次控制卡里');
-    assert.ok(turnRoles.includes('stuck-action'), '★ 拦截动作（stuck-action）还在轮次控制卡里');
+    assert.ok(!turnRoles.includes('stuck-threshold'), '★ 跨轮阈值（stuck-threshold）已按设计稿删除');
+    assert.ok(!turnRoles.includes('stuck-action'), '★ 拦截动作（stuck-action）已按设计稿删除');
+    // ★ 而「保存」不能跟着丢 —— 它是这张卡**唯一**的动作入口。
+    //   真机事故留痕：删控件的脚本按 data-role 扫，把保存按钮一起扫掉了，
+    //   结果用户改了值却存不下来。这条断言就是防同类事故再发生。
+    assert.ok(turnRoles.includes('stuck-save'), '★ 轮次控制卡的保存按钮还在（删控件不能连保存一起删）');
     // ③ 被删掉的 sameTurn 那套（同一回合内连续失败）**确实没了**。
     assert.ok(
         !SOURCE.includes('sameTurnMax') && !SOURCE.includes('sameTurnAction'),
