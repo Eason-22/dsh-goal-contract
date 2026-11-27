@@ -649,7 +649,7 @@ test('★ 二审卡片：三个下拉（服务商 / 模型 / 思考强度）+ �
   assert.equal(fallbackProvider.children[0].props.value, '', '兜底可以留空');
 });
 
-test('★ 二审卡片：清单读不到 → 卡片里写明提示、输入禁用（不许静默空白）', () => {
+test('★ 二审卡片：清单读不到 → 三个下拉都禁用（提示行已按设计稿删除，见 known-gaps）', () => {
   const hooks = [];
   const preset = {
     contract: CONTRACT,
@@ -679,9 +679,12 @@ test('★ 二审卡片：清单读不到 → 卡片里写明提示、输入禁�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  const notice = collect(tree, 'critic-catalog-notice')[0];
-  assert.ok(notice, '要有提示行');
-  assert.equal(text(notice).join(''), MODEL_CATALOG_EMPTY_NOTICE, '提示文案与 agent-teams 同一口径');
+  // ★ 2026-11-27（按设计稿 B2）：`critic-catalog-notice`（「清单读不到」那行提示）
+  //   已随 B2 删除。**这是一个真实取舍，不是修复**：
+  //   删掉之后，清单读不到时三个下拉是禁用的、但页面上没有一句话解释为什么。
+  //   已记进 docs/known-gaps.md —— 如果以后发现用户看着禁用下拉不知道怎么回事，
+  //   应该把它加回来（它属于「状态反馈」，不属装饰）。
+  //   这里只断言**必须保留的那部分**：三个下拉都得禁用（不能让人往空清单里选）。
   assert.equal(collect(tree, 'critic-provider')[0].props.disabled, true, '清单读不到 → 服务商下拉禁用');
   assert.equal(collect(tree, 'critic-model')[0].props.disabled, true, '清单读不到 → 模型下拉禁用');
   assert.equal(collect(tree, 'critic-fallback-provider')[0].props.disabled, true, '清单读不到 → 兜底下拉禁用');
