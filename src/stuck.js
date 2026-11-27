@@ -78,7 +78,7 @@ export const DEFAULT_STUCK_CONFIG = Object.freeze({
     sameTurnAction: 'research-docs',
     // ★ 强制打断（交接文档 2.3，2026-11-26 用户拍板「A：三检测器全开」）：
     //   三个检测器**各自独立、各自可调** —— 工具连续失败 6 次 / 循环 3 次 / 文本重复 30 次
-    //   （文本重复有独立上限 MAX_TEXT_REPEAT_THRESHOLD = 30；另两个仍受 MAX_STUCK_THRESHOLD = 10 约束）。
+    //   （文本重复有独立上限 MAX_TEXT_REPEAT_THRESHOLD = 100；另两个仍受 MAX_STUCK_THRESHOLD = 10 约束）。
     //   ★ 嵌套成一个对象（不是 6 个平铺键）：UI 与运行时只读 `interrupt` 一个字段，
     //     以后加第四种检测器不用再动形状。
     //   ★ 各检测器对象**深冻结**：默认值不许被谁就地改坏（改动一律走 normalizeStuckConfig 的深拷贝）。
@@ -103,7 +103,11 @@ export const DEFAULT_STUCK_CONFIG = Object.freeze({
 export const MAX_STUCK_THRESHOLD = 10;
 
 /**
- * 文本重复的独立上限（2026-11-27 用户定为 30）。
+ * 文本重复的独立上限。
+ *
+ * ★ 2026-11-27 用户定为 30；★ 2026-11-28 用户把界面下拉改成 15/30/50/75/100 五档离散值
+ *   → 上限跟着抬到 **100**（否则界面选 50/75/100 会被这里钳掉：界面选对了也存不进去）。
+ *   默认值仍是 30（DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max = 30）。
  *
  * ★ 为什么不复用 MAX_STUCK_THRESHOLD：那个常量管三件事——「连续 N 轮没进展」的 threshold、
  *   同一回合重试的 sameTurnMax、以及文本重复的 max。把文本重复抬到 30 时如果直接抬它，
@@ -111,7 +115,7 @@ export const MAX_STUCK_THRESHOLD = 10;
  *   实测数据（docs/repeat-detection-measured.md）：1501 个真实文本块里，
  *   阈值 10 只命中过 1 次（还是人为构造），阈值 30 命中 0 —— 30 不会造成误报压力。
  */
-export const MAX_TEXT_REPEAT_THRESHOLD = 30;
+export const MAX_TEXT_REPEAT_THRESHOLD = 100;
 
 /** 阈值下限（与 Config schema 的 `.min(1)` 保持一致）。 */
 export const MIN_STUCK_THRESHOLD = 1;
@@ -161,7 +165,7 @@ function normalizeInterruptConfig(raw, notes) {
             const numeric = typeof rawMax === 'number'
                 ? rawMax
                 : (typeof rawMax === 'string' && rawMax.trim() !== '' ? Number(rawMax) : NaN);
-            // ★ 文本重复用独立上限（30），其余两类仍用 MAX_STUCK_THRESHOLD（10）
+            // ★ 文本重复用独立上限（100），其余两类仍用 MAX_STUCK_THRESHOLD（10）
             const upper = kind === 'textRepeat' ? MAX_TEXT_REPEAT_THRESHOLD : MAX_STUCK_THRESHOLD;
             if (Number.isInteger(numeric) && numeric >= MIN_STUCK_THRESHOLD && numeric <= upper) {
                 max = numeric;

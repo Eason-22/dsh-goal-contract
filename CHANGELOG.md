@@ -4,6 +4,72 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.1.4 — 2026-11-28
+
+### 中文
+
+**真 bug：文本重复的次数下拉「能选但存不进去」**（2026-11-28 修复）
+
+- **现象**：设置页「轮次控制 → 强制打断 → 文本重复」的下拉显示 **10**，
+  但服务端实际生效值是 **30** —— 界面既显示不出真实值，也选不成 30。
+- **根因是两处，少修一处都是假修**：
+  1. **客户端**（`src/client.js`）：`textRepeat` 写死 `min:3 / limit:10`，
+     而夹取逻辑 `max <= one.limit ? max : one.max` 把 30 判为越界、**回落到残留旧值**。
+     下拉因此只有 3~10，永远出不了 30。
+  2. **服务端**（`src/state-route.js` 的 `parseInterruptPatch`）：两处钳制都写死
+     `MAX_STUCK_THRESHOLD(10)`，**漏了 textRepeat 该走 `MAX_TEXT_REPEAT_THRESHOLD(100)` 的分支**
+     （`src/stuck.js` 早就有正确写法，这里没抄）。
+     实测：`sent 15/50/75/100 → stored 30`，全部被钳回默认值。
+- **修法**：
+  - 客户端改成**离散档位** `options: [15, 30, 50, 75, 100]`、默认 `30`；
+    三个消费点（下拉生成 / 同步夹取 / 保存夹取）统一走 `stuckInterruptOptionValues` 与
+    `stuckInterruptAcceptsMax` 两个新函数，**没有 `options` 的检测器仍走旧的 `min..limit`**；
+  - 服务端 `parseInterruptPatch` 两处钳制改成按 kind 取 `upper`；
+  - `MAX_TEXT_REPEAT_THRESHOLD` 从 `30` 抬到 `100`（默认值仍是 30，不变）。
+- **为什么是这五个档位**：用户 2026-11-28 指定。**这覆盖了设计稿 `:319` 的 3~10**
+  （设计稿是 mockup，用户口径优先）。
+- **验证读数**（独立只读验收子代理亲自跑，不是执行者自报）：
+
+  | 用户选 | 下拉里有 | 服务端存成 |
+  |---|---|---|
+  | 15 / 30 / 50 / 75 / 100 | 全部 true | **全部原样存进去** |
+
+  - 「客户端有、服务端存不进的」= **空集**（五档一档不漏）
+  - `toolFail.max=15` 仍被拒回 **6**、`loop.max=15` 仍被拒回 **3**（另两个没被顺手放大）
+  - `src/index.js` **零钳制**（`:5386` 是调用点不是钳制点），保存路与直调路由共用同一个 `parseInterruptPatch`
+- **回归防护**：新增 `test/stuck-interrupt-options.test.mjs`（7 条）+
+  `test/state-route-interrupt-upper.test.mjs`（7 条）。
+  变异验证：撤回服务端分支 → 7/7 变 4/7；撤回客户端 `options` → 7/7 变 1/7。
+- 全量测试：`1779 → 1793`（+14），`fail 0`。
+
+**这次教训**（写下来免得下次重犯）：改「配置项的取值范围」时，**客户端可选集合、
+服务端保存钳制、服务端归一化**是三条独立的路径，必须逐一确认。
+只改客户端 = 能选不能存；只改服务端 = 能存不能选。**两者都不是修好。**
+
+### English
+
+**Real bug: the text-repeat dropdown could be selected but could not be saved** (fixed 2026-11-28)
+
+- **Symptom**: the dropdown showed **10** while the server-side effective value was **30** —
+  the UI could neither show the real value nor let you pick 30.
+- **Two root causes; fixing only one is a fake fix**:
+  1. **Client** (`src/client.js`): `textRepeat` was hard-coded to `min:3 / limit:10`, and the
+     clamp `max <= one.limit ? max : one.max` treated 30 as out-of-range and **fell back to a
+     stale value**, so the dropdown could never offer 30.
+  2. **Server** (`src/state-route.js` `parseInterruptPatch`): both clamps hard-coded
+     `MAX_STUCK_THRESHOLD(10)` and **missed the textRepeat branch** that `src/stuck.js` already had.
+     Measured: `sent 15/50/75/100 -> stored 30`.
+- **Fix**: client switched to discrete `options: [15, 30, 50, 75, 100]` (default 30) via two new
+  helpers, so detectors without `options` keep the old `min..limit` behaviour; server clamps now
+  pick `upper` per kind; `MAX_TEXT_REPEAT_THRESHOLD` raised `30 -> 100` (default stays 30).
+- **Why these five values**: specified by the user on 2026-11-28, overriding the mockup 3~10.
+- **Verified** by an independent read-only verifier: all five values round-trip unchanged; the set
+  "client offers but server rejects" is **empty**; the other two detectors were not widened.
+- Full suite: `1779 -> 1793` (+14), `fail 0`.
+
+**Lesson recorded**: when changing the allowed range of a config value, the client option set, the
+server save clamp and the server normalizer are three independent paths - check all three.
+
 ## 0.1.3 — 2026-11-28
 
 ### 中文

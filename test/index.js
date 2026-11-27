@@ -224,6 +224,11 @@ import './goal-sync-progress.test.mjs';
 import './tool-descriptions.test.mjs';
 // ★ lane-settings-cards：设置页三张独立功能卡（安全闸 / 轮次控制 / 强制打断）——源码守卫 + 渲染取证。
 import './lane-settings-cards.test.mjs';
+// ★ task-40：文本重复的次数下拉改成 15/30/50/75/100 五档离散值 —— 可选集合自洽 + 服务端上限 ≥ 100。
+import './stuck-interrupt-options.test.mjs';
+// ★ task-42：服务端**保存路由** parseInterruptPatch 的「按 kind 取上限」—— textRepeat 能存 100，
+//   且 toolFail/loop 的上限没被顺手放大。
+import './state-route-interrupt-upper.test.mjs';
 // ★ lane-c1：goal_accept 的「可照抄的证据模板」——三种形态的**真字段名** + 分隔符禁令 + 一次只标一条。
 import './lane-c1-accept-template.test.mjs';
 // ★ lane-evidence-template：goal_accept 的**完整可照抄模板**（命令/文件/数组 + 三条禁令）落参数 schema + 工具 description 码点守门。

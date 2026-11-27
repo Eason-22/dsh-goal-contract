@@ -61,6 +61,7 @@ import {
     DEFAULT_STUCK_CONFIG,
     INTERRUPT_KINDS,
     MAX_STUCK_THRESHOLD,
+    MAX_TEXT_REPEAT_THRESHOLD,
     MIN_STUCK_THRESHOLD,
 } from './stuck.js';
 
@@ -1787,8 +1788,13 @@ export function parseInterruptPatch(rawInterrupt, currentInterrupt = null) {
         // ★ 基准 = 当前值（当前值也没有 → 用默认值）。
         const currentEnabled = currentOne.enabled === undefined ? def.enabled !== false : currentOne.enabled !== false;
         const currentMax = Number(currentOne.max);
+        // ★ 2026-11-28：上限**按 kind 取** —— 文本重复走 MAX_TEXT_REPEAT_THRESHOLD(100)，
+        //   其余两类仍走 MAX_STUCK_THRESHOLD(10)（照抄 src/stuck.js 的写法，两边口径一致）。
+        //   ★ 漏了这条分支的后果：界面下拉能选 15/50/75/100，存进去却被钳掉回落默认值
+        //     （改了等于没改 —— 界面选对了、存进去是错的）。
+        const upper = kind === 'textRepeat' ? MAX_TEXT_REPEAT_THRESHOLD : MAX_STUCK_THRESHOLD;
         const baseMax = Number.isInteger(currentMax)
-            && currentMax >= MIN_STUCK_THRESHOLD && currentMax <= MAX_STUCK_THRESHOLD
+            && currentMax >= MIN_STUCK_THRESHOLD && currentMax <= upper
             ? currentMax
             : Number(def.max);
         const next = { enabled: currentEnabled, max: baseMax };
@@ -1799,7 +1805,7 @@ export function parseInterruptPatch(rawInterrupt, currentInterrupt = null) {
                 ? rawOne.max
                 : (typeof rawOne.max === 'string' && rawOne.max.trim() !== '' ? Number(rawOne.max) : NaN);
             if (Number.isInteger(rawMax)
-                && rawMax >= MIN_STUCK_THRESHOLD && rawMax <= MAX_STUCK_THRESHOLD) {
+                && rawMax >= MIN_STUCK_THRESHOLD && rawMax <= upper) {
                 next.max = rawMax;
             }
         }

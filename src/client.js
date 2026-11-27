@@ -7250,11 +7250,61 @@ export const STUCK_INTERRUPT_KINDS = Object.freeze([
         kind: 'textRepeat',
         label: '文本重复',
         desc: '输出按固定周期／固定块重复，或换说法反复搜同一件事',
-        min: 3,
-        limit: 10,
-        max: 6,
+        // ★★★ 2026-11-28（用户拍板）：文本重复的次数下拉改成 **5 个固定档位**
+        //   —— 15 / 30 / 50 / 75 / 100（用户原话「文本重复下拉框改成用15/30/50/75/100这4个」，
+        //   说「4 个」却列了 5 个值，**按列出的 5 个做**）。
+        //   ★ 为什么不跟设计稿（.work/settings-redesign-full.html:319 写的是 3~10）：
+        //     设计稿那版是「连续区间」，但服务端真实跑的是 30（MAX_TEXT_REPEAT_THRESHOLD），
+        //     界面按 3~10 夹取 → 显示的是一个「夹取后卡住的旧值」，
+        //     真实生效值既显示不出、也选不成。**别再照设计稿改回 3~10。**
+        //   ★ `options`（离散档位）与 `min/limit`（连续区间）是两套表达：
+        //     有 `options` 时下拉/夹取一律用它；没有的检测器仍走旧的 min..limit
+        //     （工具连续失败 3~10 / 循环检测 1~6 —— **不许动**）。
+        options: [15, 30, 50, 75, 100],
+        // ★ 默认值必须是 options 里的一档（服务端 DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max 同为 30）。
+        max: 30,
     }),
 ]);
+
+/**
+ * 某个检测器的「可选次数」列表（字符串形式）。
+ *
+ * ★ 两套表达（2026-11-28 引入 `options` 之后）：
+ *   · 有 `options`（离散档位，如文本重复 15/30/50/75/100）→ **直接用它**；
+ *   · 没有 `options`（工具连续失败 / 循环检测）→ 走旧的连续区间 `min..limit`。
+ *
+ * ★ 为什么不把另外两个也改成 options：用户只指定了「文本重复」这一档
+ *   （禁令：toolFail / loop 的范围与默认值不许动）。
+ *
+ * @param {{ min?: number, limit?: number, options?: number[] }} one STUCK_INTERRUPT_KINDS 里的一项。
+ * @returns {string[]} 可选次数（字符串，便于直接塞进 <option value>）。
+ */
+export function stuckInterruptOptionValues(one) {
+    if (Array.isArray(one?.options) && one.options.length > 0) {
+        return one.options.map((value) => String(value));
+    }
+    const min = Number(one?.min);
+    const limit = Number(one?.limit);
+    if (!Number.isFinite(min) || !Number.isFinite(limit) || limit < min) return [];
+    return Array.from({ length: limit - min + 1 }, (_, index) => String(min + index));
+}
+
+/**
+ * 这个次数对这个检测器**合不合法**（在可选集合内）。
+ *
+ * ★ 夹取用（同步回填 / 保存落盘都走它）：合法 → 用它；不合法 → 回落默认值。
+ *   这正是 2026-11-28 那个 bug 的形状 —— 真实值 30 落在旧区间 3~10 之外，
+ *   被当成「非法」悄悄夹掉，界面显示的于是个不相干的旧值。
+ *
+ * @param {{ min?: number, limit?: number, options?: number[] }} one STUCK_INTERRUPT_KINDS 里的一项。
+ * @param {unknown} value 待判的次数（数字或数字字符串）。
+ * @returns {boolean} 合法返回 true。
+ */
+export function stuckInterruptAcceptsMax(one, value) {
+    const numeric = Number(value);
+    if (!Number.isInteger(numeric)) return false;
+    return stuckInterruptOptionValues(one).includes(String(numeric));
+}
 
 /**
  * 「轮次控制」配置卡（设置页三张卡里的第三张）。
@@ -7358,7 +7408,9 @@ export function createStuckCardSection(React) {
                             changed = true;
                         }
                         const max = Number(raw.max);
-                        if (Number.isInteger(max) && max >= one.min && max <= one.limit
+                        // ★ 合法判定走 stuckInterruptAcceptsMax：有 options（离散档位）按 options，
+                        //   没有的仍按旧的 min..limit 区间（toolFail / loop 行为不变）。
+                        if (stuckInterruptAcceptsMax(one, max)
                             && entry.max !== String(max)) {
                             entry.max = String(max);
                             changed = true;
@@ -7395,7 +7447,8 @@ export function createStuckCardSection(React) {
                 const max = Number(entry.max);
                 interruptPayload[one.kind] = {
                     enabled: interruptEnabled && entry.enabled !== false,
-                    max: Number.isInteger(max) && max >= one.min && max <= one.limit ? max : one.max,
+                    // ★ 合法判定走 stuckInterruptAcceptsMax（有 options 判 options，没有的按 min..limit）。
+                    max: stuckInterruptAcceptsMax(one, max) ? max : one.max,
                 };
             }
             setTurnSaveText('保存中…');
@@ -7696,7 +7749,9 @@ export function createStuckCardSection(React) {
                         })),
                         style: { ...inputStyle, width: '110px' },
                     },
-                        ...Array.from({ length: one.limit - one.min + 1 }, (_, index) => String(one.min + index))
+                        // ★ 下拉的档位来源：有 options（离散档位）直接用它，
+                        //   没有的仍按旧的 min..limit 连续生成（toolFail / loop 不变）。
+                        ...stuckInterruptOptionValues(one)
                             .map((value) => h('option', { key: value, value }, `${value} 次`))));
             }),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },

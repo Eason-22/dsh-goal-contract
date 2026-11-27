@@ -138,11 +138,19 @@ test('★ lane-settings-cards ③：三个检测器（勾选框 + 次数下拉�
         ['toolFail', 'loop', 'textRepeat'],
         '★ 三个检测器的顺序是工具连续失败 → 循环检测 → 文本重复',
     );
-    // ★ 默认次数（设计稿 :311/:315/:319 = 6 / 3 / 6）与下拉范围（3~10 / 1~6 / 3~10）。
+    // ★ 默认次数与下拉范围：
+    //   · 工具连续失败 / 循环检测：**照设计稿**（3~10 / 1~6 连续区间，不许动）；
+    //   · 文本重复：2026-11-28 用户拍板改成 **5 档离散值**（15/30/50/75/100），
+    //     不再用 min/limit 连续区间（默认 30）。
     assert.deepEqual(
         STUCK_INTERRUPT_KINDS.map((one) => [one.min, one.limit, one.max]),
-        [[3, 10, 6], [1, 6, 3], [3, 10, 6]],
-        '★ 三个检测器的下拉范围与默认值照设计稿',
+        [[3, 10, 6], [1, 6, 3], [undefined, undefined, 30]],
+        '★ 工具连续失败 / 循环检测的下拉范围与默认值照设计稿；文本重复改成离散档位（min/limit 取消）',
+    );
+    assert.deepEqual(
+        STUCK_INTERRUPT_KINDS.find((one) => one.kind === 'textRepeat').options,
+        [15, 30, 50, 75, 100],
+        '★ 文本重复的次数下拉是 5 档离散值（2026-11-28 用户指定）',
     );
     // ★ 源码里**遍历**这张清单（不手写三段）：卡片工厂的源码区域里必须出现它。
     const cardStart = SOURCE.indexOf('export function createStuckCardSection(React)');
