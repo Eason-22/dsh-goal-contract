@@ -789,3 +789,61 @@ const service = await apply(ctx, { stateDir: dir })   // 加 ...(critic ? {criti
 
 **教训**：提交说明里写数量（几行、几条、几个文件）时，
 **先把 `git show --stat` 的输出看一眼再写**，不要凭「我大概加了几行」的印象。
+
+---
+
+## goal_debts 又报「kind 越界」——2026-11-28 复现（未修）
+
+### 现象
+
+`goal_debts` 整个工具报废：
+
+```
+Error: tool "goal_debts" returned invalid output:
+"value.debts[0].kind" must be one of ["promise","owed","loose-end","temp-file"];
+"value.debts[1].kind" must be one of [...]; ...
+```
+
+**11 条被点名（0/1/4/6/7/13/14/15/16/17/18），但 2/3/5 没被点名。**
+
+### 已排掉的方向
+
+**不是「schema enum 与 DEBT_KINDS 两份真相」** —— 两处**都从 `DEBT_KINDS` 派生**：
+
+```js
+// src/debts.js:77
+export const DEBT_KINDS = Object.freeze(['promise', 'owed', 'loose-end', 'temp-file']);
+
+// src/tools.js:1654  （debt 行的 schema）
+kind: { type: 'string', enum: [...DEBT_KINDS] },
+
+// src/tools.js:5665-5672  （白名单兜底，逻辑正确）
+for (const debt of sorted) {
+    if (isAnomalyDebt(debt)) { anomalyRows.push(debt); continue; }
+    const kind = String(debt?.type ?? '');
+    if (DEBT_KINDS.includes(kind)) { debtRows.push(debt); continue; }
+    unknownKindCount += 1;   // 不在白名单：既不进 debts 也不进 anomalies
+}
+```
+
+**既然 `debtRows` 只装白名单内的，`debts[i].kind` 就不可能越界。** 所以：
+
+> **`debts` 这个数组不是直接从 `debtRows` 来的** —— 中间还有一次拼装/映射。
+
+### 下一步要查的
+
+1. `debts` 在 `output` 里到底赋的是哪个变量（`allItems`？还是 dedupe 后的另一份？）
+2. **被点名的 11 条 vs 没被点名的 3 条（2/3/5）差在哪** —— 这 11 条很可能是 `coveredByMilestone` 挪出来的那批，或者在 dedupe 时被重新包装过
+3. 那条 `unknownKindCount` 兜底分支**有没有真的被执行到**（加一行日志就能确认）
+
+### 为什么这次没顺手修
+
+**context 已经极满**（这是第 160 轮，每轮固定注入的规则文本很长），在这个状态下改 8000 行文件的输出组装逻辑，出错概率高于收益。
+
+**而且这个问题有「间歇性」特征**：上一轮 `goal_debts` 还能正常输出 12 条（那时也报过一次同样的错），所以它不是每次必现 —— 说明跟**特定账本状态**有关，定位需要能复现那份状态。
+
+### 临时绕过
+
+`goal_debts({status:'open'})` 不带 `kind` 参数时也会炸（炸在**输出**校验，不是入参）。要看清欠账，暂时只能用：
+- `goal_status`（看验收进度，不含欠账）
+- `git`/直接读 `data/<goalId>/` 下的账本文件
