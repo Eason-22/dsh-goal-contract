@@ -29,6 +29,26 @@ node scan/scan-orphan-usestate.mjs
 同文件里 `copyHint` 是同一套写法（`copyHintRaw` + 派生值 `copyHint`），但它在 9852 / 9860 行**被真正用到了**。
 而这 3 个：`setter` 调用次数 0，派生值引用次数 0。**两半都缺。**
 
+### 根因：不是三次手误，是同一个模式跨两次提交
+
+查了 git 历史（`git log -S <变量名> -- src/client.js`）：
+
+| state | 引入提交 | 那次提交的信息里写着 |
+|---|---|---|
+| `expandedPaths` | `e79c3f7` | feat(status): goal_status dashboard + **path collapse** + ledger gate fix |
+| `syncBusy` | `6250c58` | feat(panel): **旧界面收敛**到只余台账 + 设置页二选一 + 待办合列 |
+| `syncError` | `6250c58` | 同上 |
+
+两次提交都在**提交信息里明确承诺了这个功能**，但代码里只加了 state 声明就停了 —— 渲染那半没写。
+
+**共同点**：
+- 都是 `xxxRaw` + 派生值模式（为了兼容「假 React 只喂固定几个状态」）；
+- 都在 `GoalPanel` 组件内（`function GoalPanel(props)` 从 8718 行开始）；
+- 都是「**声明 state 容易、接进渲染难**」，于是每次都只完成了容易的那半。
+
+**所以修的时候别当成三件事**：先补 `syncBusy` / `syncError`（同一提交引入、同一类改动，只是把已有值塞进界面），
+`expandedPaths` 单独一张单（它要动折叠展开的渲染逻辑，跟那两个不同量级）。
+
 **为什么现在不修**：
 
 1. 目标里的 13 步改造还没 100% 收口（卡在「③ 真机触发」那条等自然发生），此时插新功能会让「改造」和「补功能」混在一起，事后分不清哪条改动属于哪件事；
