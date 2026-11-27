@@ -5,6 +5,12 @@
 //   也没有可读的原因。截断流则让回合按 loop 的普通路径以 `completed` 收尾，
 //   会话存活、可直接继续，已产生的文本以 block 形式落盘。
 //
+// 判据照抄 dsh-loop-guard（`src/index.ts` 的 `TextRepetitionDetector`）：
+//   **连续 N 个规范化后完全相同的 `text-delta`** 就触发，默认 N = 60。
+//   为什么不是行级判据：模型的流式输出经常是碎片（「好。」「执行。」轮转），
+//   一个 delta 里根本不含换行，按行切永远等不到「整行重复」。
+//   对方实测过：行级/字符级各有盲区，先照抄它验证过的那一条，不自行发挥。
+//
 // 三条硬约束（全部来自实测踩坑，见 docs/llm-stream-break-contract.md）：
 //   ① 有 tool-call 块开着时**不许切** —— 闭合它会提交半截调用并被执行；
 //      不闭合，BlockAssembler 也会从 delta 组装出同样的半截调用。两种都会跑一个
@@ -14,29 +20,75 @@
 //   ③ 用 `stop`，**绝不用** `error` —— `error` finish 会让渲染器拿不到
 //      `assistant/message`，抛 `withdrew materialized target "chat"`，既崩界面又无法续跑。
 //
-// 零依赖：本文件**不 import** 任何 `@deepseek-ai/*`。`isAgentLoopRequest` 是可选的
-// 精确过滤器，由调用方通过 `resolveAgentLoopRequest()` 异步预取；取不到就退回
-// 「有 sessionId 且能拿到活 agent」这个同样安全的判据。
+// 零依赖：本文件**不 import** 任何 `@deepseek-ai/*`。
 
-/** 单个 block 在流里的累积状态。 */
-const createOpenBlocks = () => new Map();
+/**
+ * 连续相同 `text-delta` 的默认阈值。
+ *
+ * 抄自 dsh-loop-guard 的 `maxRepeatedText` 默认值（60）。它是对真实会话标定过的：
+ * 正常输出里连续 60 个**完全相同**的 delta 不会出现，而退化循环里这个数轻易破百。
+ */
+export const DEFAULT_DELTA_REPEAT_MAX = 60;
+
+/**
+ * 把一段 delta 规范化后再比较。
+ *
+ * 只做两件事：去掉首尾空白、把内部连续空白压成一个空格。
+ * **不**做大小写折叠、**不**做标点归一 —— 那些会让「正常改写」被误判成重复，
+ * 而对方用纯字符串相等标定过阈值，改了就失去它的实测依据。
+ *
+ * @param {unknown} text 原始 delta 文本
+ * @returns {string} 规范化后的文本（可能为空串）
+ */
+export function normalizeDelta(text) {
+  if (typeof text !== 'string') return '';
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 连续相同 delta 的计数器。
+ *
+ * 语义完全对齐 dsh-loop-guard 的 `TextRepetitionDetector.push()`：
+ * 每次喂一个 delta，相同就 +1、不同就归 1；返回是否达到阈值。
+ */
+export function createDeltaCounter(max) {
+  const limit = Number.isFinite(max) && max >= 1 ? Math.floor(max) : DEFAULT_DELTA_REPEAT_MAX;
+  let last = null;
+  let count = 0;
+  return {
+    /** 喂一个 delta，返回是否已达阈值。空 delta 不参与计数也不清零。 */
+    push(text) {
+      const norm = normalizeDelta(text);
+      if (norm === '') return false;
+      if (norm === last) count += 1;
+      else { last = norm; count = 1; }
+      return count >= limit;
+    },
+    /** 当前连续相同的次数（用于日志 / 提示）。 */
+    get count() { return count; },
+    /** 当前连续相同的那个 delta（用于提示模型「你在重复什么」）。 */
+    get unit() { return last; },
+    get limit() { return limit; },
+  };
+}
 
 /**
  * 造一个 `llm/stream` 监听器。
  *
  * @param {object} deps
  * @param {(options: any) => any} deps.getAgent        `options` → agent（拿不到返回 undefined）
- * @param {(text: string) => {repeated: boolean, reason?: string} | null} deps.judge
- *        判定本步累积文本是否重复；命中返回 `{repeated:true, reason}`。
+ * @param {number} [deps.max]                          连续相同 delta 的阈值，缺省 60
  * @param {(options: any) => boolean} [deps.isAgentLoopRequest]
  *        可选精确过滤器；缺省时退化为「有 sessionId」。
+ * @param {(agent: any, detail: {count: number, unit: string}) => void} [deps.onBreak]
+ *        截断成功后回调，用来给模型发纠偏提示。
  * @param {object} [deps.logger]
  * @returns {(options: any, next: () => AsyncIterable<any>) => AsyncIterable<any>}
  */
-export function createStreamBreaker({ getAgent, judge, isAgentLoopRequest, onBreak, logger }) {
+export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak, logger }) {
   return function onStream(options, next) {
     // ── 过滤：只处理能定位到活 agent 的调用 ────────────────────────────────
-    // 没有这层过滤，工具流、replay 等无关调用也会被包进来（白白累积文本）。
+    // 没有这层过滤，工具流、replay 等无关调用也会被包进来（白白累积计数）。
     if (typeof isAgentLoopRequest === 'function' && !isAgentLoopRequest(options)) return next();
     const sessionId = options?.sessionId;
     if (sessionId === undefined || sessionId === null) return next();
@@ -45,9 +97,9 @@ export function createStreamBreaker({ getAgent, judge, isAgentLoopRequest, onBre
 
     return (async function* guarded() {
       /** index → { blockType, text }，顺序即流顺序。 */
-      const open = createOpenBlocks();
-      /** 本步累积的可见文本（判据要看「紧挨着的连续重复」）。 */
-      let stepText = '';
+      const open = new Map();
+      /** 本步的连续相同 delta 计数器。`max` 允许是函数 —— 这样改配置不用重启。 */
+      const counter = createDeltaCounter(typeof max === 'function' ? max() : max);
 
       for await (const chunk of next()) {
         // 记录 block 生命周期，供命中时闭合用。
@@ -56,7 +108,6 @@ export function createStreamBreaker({ getAgent, judge, isAgentLoopRequest, onBre
         } else if (chunk?.type === 'block-end') {
           open.delete(chunk.index);
         } else if (chunk?.type === 'text-delta') {
-          stepText += chunk.text ?? '';
           const block = open.get(chunk.index);
           if (block !== undefined) block.text += chunk.text ?? '';
         } else if (chunk?.type === 'reasoning-delta') {
@@ -67,35 +118,25 @@ export function createStreamBreaker({ getAgent, judge, isAgentLoopRequest, onBre
         // 先把这一块原样交给下游 —— 已产生的输出一律保留。
         yield chunk;
 
-        // 只在可见文本增长时判（reasoning 合理会复述计划，不参与这条判据）。
+        // 只在可见文本 delta 上判（reasoning 合理会复述计划，不参与这条判据）。
         if (chunk?.type !== 'text-delta') continue;
 
-        let verdict = null;
-        try {
-          verdict = judge(stepText);
-        } catch (error) {
-          // 判据本身出错**绝不能**连累流：记一笔，继续放行。
-          logger?.warn?.(`[轮次控制] 文本重复判据异常（不影响流）：${error?.message ?? error}`);
-          continue;
-        }
-        if (verdict?.repeated !== true) continue;
+        if (!counter.push(chunk.text)) continue;
 
         const tail = buildTerminal(open);
         if (tail === null) {
-          // 有非 text/reasoning 的块开着 —— 切不安全，本轮放弃（交给后续判据）。
-          logger?.warn?.(
-            `[轮次控制] 文本重复命中，但有非文本块开着，放弃截断（${verdict.reason ?? ''}）`,
-          );
+          // 有非 text/reasoning 的块开着 —— 切不安全，本轮放弃。
+          logger?.warn?.(`[轮次控制] 文本重复命中，但有非文本块开着，放弃截断（连续 ${counter.count} 次相同）`);
           continue;
         }
         for (const out of tail) yield out;
-        logger?.info?.(`[轮次控制] 已截断本轮（文本重复）：${verdict.reason ?? ''}`);
+        logger?.info?.(`[轮次控制] 已截断本轮（连续 ${counter.count} 个相同 delta，阈值 ${counter.limit}）`);
         // ★ 截断之后必须告诉模型「为什么停、接下来做什么」。
         //   没有这一步，截断就只是把话掐断：模型不知道自己被拦了，下一轮很可能照旧重复。
         //   失败绝不连累流（steer 收到的形状不对时宿主会抛），只记一笔。
         if (typeof onBreak === 'function') {
           try {
-            onBreak(agent, verdict.reason);
+            onBreak(agent, { count: counter.count, unit: counter.unit ?? '' });
           } catch (error) {
             logger?.warn?.(`[轮次控制] 纠偏提示发送失败（不影响截断）：${error?.message ?? error}`);
           }

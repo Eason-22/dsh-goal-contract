@@ -76,7 +76,8 @@ import { deserializeSeen, isRecentlySeen, markSeen, serializeSeen } from './capt
 import { readLastTurnAssistantText, textOfAssistantData } from './sessionlog.js';
 // ★ 2026-11-27：③ 文本重复的「停」从 `agent.cancel` 改成**截断 llm/stream**。
 //   零依赖：stream-breaker.js 只用本仓自己的代码，不 import 任何 @deepseek-ai/*。
-import { createStreamBreaker } from './stream-breaker.js';
+//   判据照抄 dsh-loop-guard：连续 N 个规范化后相同的 text-delta（默认 60）。
+import { createStreamBreaker, DEFAULT_DELTA_REPEAT_MAX } from './stream-breaker.js';
 // ★★ t35：采样摘要的纯函数（构造 / 来源种类 / 按轮去重）—— index.js 只负责 append。
 import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules.js';
 // ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
@@ -9027,21 +9028,26 @@ const rememberAction = (sessionId, execution) => {
                 };
                 const streamBreaker = createStreamBreaker({
                     getAgent: (sid) => resolveAgentOfSession(null, sid),
-                    judge: (text) => {
+                    // ★ 判据照抄 dsh-loop-guard 的 `TextRepetitionDetector`：
+                    //   **连续 N 个规范化后完全相同的 text-delta** 才算重复。
+                    //   不用行级判据 —— 流式输出常常是碎片（「好。」「执行。」轮转），
+                    //   一个 delta 里不含换行，按行切永远等不到「整行重复」。
+                    //   max 传函数：每次流开始时求值，所以改配置不用重启。
+                    //   关着（enabled !== true）时给 Infinity ⇒ 永不命中 ⇒ 零副作用。
+                    max: () => {
                         const tr = readTextRepeatConfig();
-                        if (tr.enabled !== true) return null;
+                        if (tr.enabled !== true) return Number.POSITIVE_INFINITY;
                         const rawMax = Number(tr.max);
-                        const max = (Number.isFinite(rawMax) && rawMax >= 1)
+                        return (Number.isFinite(rawMax) && rawMax >= 1)
                             ? Math.floor(rawMax)
-                            : DEFAULT_TEXT_REPEAT_MAX;
-                        return detectAssistantTextRepeat(text, { enabled: true, max });
+                            : DEFAULT_DELTA_REPEAT_MAX;
                     },
                     logger,
                     // ★ 截断之后必须让模型知道「为什么停 + 接下来做什么」。
                     //   没有这一步，截断就只是把话掐断：模型不知道自己被拦了，
                     //   下一轮很可能照旧重复，等于没修。
                     //   形状沿用 session.append 用过、宿主已经接受的那一份 UserMessage。
-                    onBreak: (agent, reason) => {
+                    onBreak: (agent, detail) => {
                         if (!agent || typeof agent.steer !== 'function') return;
                         agent.steer({
                             id: randomUUID(),
@@ -9050,7 +9056,9 @@ const rememberAction = (sessionId, execution) => {
                             content: [{
                                 type: 'text',
                                 text: '【轮次控制】刚才那段输出被判定为**连续重复**，已截断本轮。\n'
-                                    + `原因：${reason ?? '同一段内容连续重复'}\n`
+                                    + `依据：同一段内容连续出现 ${detail?.count ?? '?'} 次`
+                                    + (detail?.unit ? `（「${String(detail.unit).slice(0, 40)}」）` : '')
+                                    + '\n'
                                     + '\n'
                                     + '★ 不要重复刚才的内容，**回到原任务继续往下做**。\n'
                                     + '★ 如果你认为这是正常复述（贴表格 / 贴日志 / 改前改后对照），'

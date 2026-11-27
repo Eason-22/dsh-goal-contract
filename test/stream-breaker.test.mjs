@@ -1,17 +1,19 @@
 // ── src/stream-breaker.js 的端到端行为测试 ─────────────────────────────────
 //
-// 为什么要有这一份：`llm/stream` 是不是真挂上、宿主到底怎么消费 chunk，
-// 只有重启后真机触发才知道；但「截断器**算法**对不对」完全可以在本地确定性地验。
-// 这个文件专门验后者 —— 伪造 options 和 next()，看它吐出的 chunk 序列。
-//
-// 三条硬约束各自对应一个用例，任何一条挂了都说明截断会出事故：
-//   ① 有 tool-call 块开着时必须放弃切（否则会执行半截参数的调用）
-//   ② 必须显式 yield finish（否则 assembler 自己兜底 stop，分不清故意切）
-//   ③ finish 原因必须是 stop（error 会崩渲染器）
+// 判据照抄 dsh-loop-guard 的 `TextRepetitionDetector`：**连续 N 个规范化后
+// 完全相同的 text-delta** 才算重复（默认 60）。这个文件验两件事：
+//   ① 计数判据本身对不对（含对照组，防误报）
+//   ② 命中后吐出的终止 chunk 是否满足三条硬约束（tool-call 不许切 / 显式 finish / 用 stop）
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createStreamBreaker, buildTerminal } from '../src/stream-breaker.js';
+import {
+  buildTerminal,
+  createDeltaCounter,
+  createStreamBreaker,
+  DEFAULT_DELTA_REPEAT_MAX,
+  normalizeDelta,
+} from '../src/stream-breaker.js';
 
 /** 造一个假的 next()：把给定 chunk 数组当成流吐出来。 */
 const streamOf = (chunks) => () => (async function* () {
@@ -25,33 +27,61 @@ const collect = async (iterable) => {
   return out;
 };
 
-/** 造一个永远返回「重复」的判据。 */
-const alwaysRepeat = () => ({ repeated: true, reason: '测试用：判定重复' });
+// ── 一、判据本身 ──────────────────────────────────────────────────────────
 
-/** 造一个永远不重复的判据。 */
-const neverRepeat = () => ({ repeated: false });
+test('normalizeDelta：折叠空白、去首尾，不折叠大小写', () => {
+  assert.equal(normalizeDelta('  执行。  '), '执行。');
+  assert.equal(normalizeDelta('好。\n\n执行。'), '好。 执行。');
+  assert.equal(normalizeDelta('ABC'), 'ABC', '不许大小写折叠（会把正常改写误判成重复）');
+  assert.equal(normalizeDelta(''), '');
+  assert.equal(normalizeDelta(null), '');
+  assert.equal(normalizeDelta(123), '');
+});
 
-test('① 只有 text 块开着时：闭合该块 + 显式 stop finish', async () => {
-  const next = streamOf([
-    { type: 'block-start', index: 0, blockType: 'text' },
-    { type: 'text-delta', index: 0, text: '循环' },
-    { type: 'text-delta', index: 0, text: '循环' },
-    { type: 'text-delta', index: 0, text: '循环' },
-  ]);
-  // 第 3 次判定才命中 —— 模拟真实判据要累积到阈值才触发。
-  let calls = 0;
-  const judge = () => (++calls >= 3 ? { repeated: true, reason: '测试用：判定重复' } : { repeated: false });
-  const onStream = createStreamBreaker({ getAgent: () => ({}), judge });
-  const out = await collect(onStream({ sessionId: 's1' }, next));
+test('createDeltaCounter：连续相同才累加，不同就归 1', () => {
+  const c = createDeltaCounter(3);
+  assert.equal(c.push('好。'), false, '第 1 次不达标');
+  assert.equal(c.push('好。'), false, '第 2 次不达标');
+  assert.equal(c.push('好。'), true, '第 3 次达标（阈值 3）');
+});
 
-  // 命中前已产生的 delta 原样放行（一律保留）
+test('createDeltaCounter：中间插一个不同就重新计数（防误报的关键）', () => {
+  const c = createDeltaCounter(3);
+  c.push('好。');
+  c.push('好。');
+  assert.equal(c.push('停。'), false, '换内容必须归 1，不能延续旧计数');
+  assert.equal(c.push('好。'), false, '重新从 1 开始');
+  assert.equal(c.push('好。'), false, '第 2 次');
+  assert.equal(c.push('好。'), true, '第 3 次才达标');
+});
+
+test('createDeltaCounter：空 delta 不参与计数也不清零', () => {
+  const c = createDeltaCounter(2);
+  c.push('好。');
+  assert.equal(c.push('   '), false, '空白 delta 应被跳过');
+  assert.equal(c.push('好。'), true, '前面的计数要保留');
+});
+
+test('createDeltaCounter：阈值缺省与非法值都退回 DEFAULT_DELTA_REPEAT_MAX', () => {
+  assert.equal(createDeltaCounter(undefined).limit, DEFAULT_DELTA_REPEAT_MAX);
+  assert.equal(createDeltaCounter(0).limit, DEFAULT_DELTA_REPEAT_MAX);
+  assert.equal(createDeltaCounter(-5).limit, DEFAULT_DELTA_REPEAT_MAX);
+  assert.equal(createDeltaCounter(undefined).limit, 60, '抄 dsh-loop-guard 的 maxRepeatedText 默认值');
+});
+
+// ── 二、切流行为（三条硬约束）─────────────────────────────────────────────
+
+test('① 连续相同 delta 达阈值：闭合已开块 + 显式 stop finish', async () => {
+  const chunks = [{ type: 'block-start', index: 0, blockType: 'text' }];
+  for (let i = 0; i < 4; i += 1) chunks.push({ type: 'text-delta', index: 0, text: '好。' });
+  const onStream = createStreamBreaker({ getAgent: () => ({}), max: 3 });
+  const out = await collect(onStream({ sessionId: 's1' }, streamOf(chunks)));
+
   assert.equal(out.filter((c) => c.type === 'text-delta').length, 3, '命中前的 delta 必须全部保留');
 
   const blockEnds = out.filter((c) => c.type === 'block-end');
   assert.equal(blockEnds.length, 1, '开着的 text 块必须闭合');
-  assert.equal(blockEnds[0].index, 0);
-  assert.equal(blockEnds[0].block.type, 'text');
-  assert.equal(blockEnds[0].block.text, '循环循环循环', '闭合块要带上本 wrapper 累积的**全部**文本');
+  assert.equal(blockEnds[0].block.text, '好。好。好。', '闭合块要带上本 wrapper 累积的全部文本');
 
   const finishes = out.filter((c) => c.type === 'finish');
   assert.equal(finishes.length, 1, '必须**显式**给 finish（约束②）');
@@ -60,33 +90,30 @@ test('① 只有 text 块开着时：闭合该块 + 显式 stop finish', async (
 });
 
 test('② 有 tool-call 块开着时：放弃截断，不吐 block-end、不吐 finish', async () => {
-  const next = streamOf([
+  const chunks = [
     { type: 'block-start', index: 0, blockType: 'text' },
     { type: 'text-delta', index: 0, text: 'a' },
     { type: 'block-start', index: 1, blockType: 'tool-call' },
-    { type: 'text-delta', index: 0, text: 'b' },
-    { type: 'text-delta', index: 0, text: 'c' },
-  ]);
-  // 第一次判定（tool-call 还没来）放行；之后每次都命中，
-  // 这样命中时机一定落在「tool-call 块已打开」之后。
-  let calls = 0;
-  const judge = () => (++calls >= 2 ? { repeated: true } : { repeated: false });
-  const onStream = createStreamBreaker({ getAgent: () => ({}), judge });
-  const out = await collect(onStream({ sessionId: 's2' }, next));
+  ];
+  for (let i = 0; i < 4; i += 1) chunks.push({ type: 'text-delta', index: 0, text: 'b' });
+  const onStream = createStreamBreaker({ getAgent: () => ({}), max: 2 });
+  const out = await collect(onStream({ sessionId: 's2' }, streamOf(chunks)));
 
   assert.equal(out.filter((c) => c.type === 'finish').length, 0, '有 tool-call 块时**绝不能**切');
   assert.equal(out.filter((c) => c.type === 'block-end').length, 0, '也不能伪造 block-end');
-  assert.equal(out.filter((c) => c.type === 'text-delta').length, 3, '但仍然原样放行所有 delta');
+  assert.equal(out.filter((c) => c.type === 'text-delta').length, 5, '仍然原样放行所有 delta');
 });
 
-test('③ 判据说没重复时：完整放行，一个多余 chunk 都不加', async () => {
+test('③ 内容不重复时：一字不改透传（对照组，最重要）', async () => {
   const chunks = [
     { type: 'block-start', index: 0, blockType: 'text' },
-    { type: 'text-delta', index: 0, text: '正常内容' },
+    { type: 'text-delta', index: 0, text: '第一句。' },
+    { type: 'text-delta', index: 0, text: '第二句。' },
+    { type: 'text-delta', index: 0, text: '第三句。' },
     { type: 'block-end', index: 0 },
     { type: 'finish', reason: { kind: 'stop' } },
   ];
-  const onStream = createStreamBreaker({ getAgent: () => ({}), judge: neverRepeat });
+  const onStream = createStreamBreaker({ getAgent: () => ({}), max: 2 });
   const out = await collect(onStream({ sessionId: 's3' }, streamOf(chunks)));
   assert.deepEqual(out, chunks, '没命中时必须一字不改地透传');
 });
@@ -96,46 +123,56 @@ test('④ 没有 sessionId / 拿不到 agent 时：直接交给 next()，不介�
   let called = 0;
   const next = () => { called += 1; return streamOf(chunks)(); };
 
-  const r1 = await collect(createStreamBreaker({ getAgent: () => ({}), judge: alwaysRepeat })({}, next));
+  const r1 = await collect(createStreamBreaker({ getAgent: () => ({}), max: 1 })({}, next));
   assert.equal(called, 1, '没有 sessionId 时应原样调用 next()');
   assert.deepEqual(r1, chunks);
 
-  const r2 = await collect(createStreamBreaker({ getAgent: () => undefined, judge: alwaysRepeat })({ sessionId: 'x' }, next));
+  const r2 = await collect(createStreamBreaker({ getAgent: () => undefined, max: 1 })({ sessionId: 'x' }, next));
   assert.equal(called, 2, '拿不到 agent 时应原样调用 next()');
   assert.deepEqual(r2, chunks);
 });
 
-test('⑤ 判据自己抛错时：不许连累流，继续放行', async () => {
-  const chunks = [{ type: 'text-delta', index: 0, text: 'y' }];
-  const onStream = createStreamBreaker({
-    getAgent: () => ({}),
-    judge: () => { throw new Error('判据炸了'); },
-  });
-  const out = await collect(onStream({ sessionId: 's5' }, streamOf(chunks)));
-  assert.deepEqual(out, chunks, '判据抛错必须被吞掉，流照常走完');
+test('⑤ max 传函数时每次流开始时求值（改配置不用重启）', async () => {
+  let limit = 99;
+  const chunks = [];
+  for (let i = 0; i < 4; i += 1) chunks.push({ type: 'text-delta', index: 0, text: '同。' });
+  const onStream = createStreamBreaker({ getAgent: () => ({}), max: () => limit });
+
+  const first = await collect(onStream({ sessionId: 's5' }, streamOf(chunks)));
+  assert.equal(first.filter((c) => c.type === 'finish').length, 0, 'limit=99 时不命中');
+
+  limit = 2;
+  const second = await collect(onStream({ sessionId: 's5' }, streamOf(chunks)));
+  assert.equal(second.filter((c) => c.type === 'finish').length, 1, 'limit 改成 2 后下一次流就生效');
 });
 
-test('⑥ buildTerminal 只认 text / reasoning 两种块', () => {
+test('⑥ reasoning 重复不参与这条判据（只有 text-delta 计数）', async () => {
+  const chunks = [{ type: 'block-start', index: 0, blockType: 'reasoning' }];
+  for (let i = 0; i < 5; i += 1) chunks.push({ type: 'reasoning-delta', index: 0, text: '反复想' });
+  const onStream = createStreamBreaker({ getAgent: () => ({}), max: 2 });
+  const out = await collect(onStream({ sessionId: 's6' }, streamOf(chunks)));
+  assert.equal(out.filter((c) => c.type === 'finish').length, 0, 'reasoning-delta 不该触发');
+});
+
+test('⑦ onBreak 在命中后被调一次；它抛错不影响截断', async () => {
+  const chunks = [];
+  for (let i = 0; i < 3; i += 1) chunks.push({ type: 'text-delta', index: 0, text: '重复' });
+  let called = 0;
+  const onStream = createStreamBreaker({
+    getAgent: () => ({}),
+    max: 2,
+    onBreak: () => { called += 1; throw new Error('提示发送失败'); },
+  });
+  const out = await collect(onStream({ sessionId: 's7' }, streamOf(chunks)));
+  assert.equal(called, 1, 'onBreak 必须被调一次');
+  assert.equal(out.filter((c) => c.type === 'finish').length, 1, 'onBreak 抛错也不能吞掉截断');
+});
+
+test('⑧ buildTerminal 只认 text / reasoning 两种块', () => {
   assert.equal(buildTerminal(new Map([[0, { blockType: 'tool-call', text: '' }]])), null);
   assert.equal(buildTerminal(new Map([[0, { blockType: 'image', text: '' }]])), null);
 
   const ok = buildTerminal(new Map([[0, { blockType: 'reasoning', text: '想' }], [1, { blockType: 'text', text: '说' }]]));
   assert.equal(ok.length, 3);
   assert.equal(ok[2].reason.kind, 'stop');
-});
-
-test('⑦ reasoning 重复不参与这条判据（只有 text-delta 会触发判定）', async () => {
-  const chunks = [
-    { type: 'block-start', index: 0, blockType: 'reasoning' },
-    { type: 'reasoning-delta', index: 0, text: '反复想' },
-    { type: 'reasoning-delta', index: 0, text: '反复想' },
-  ];
-  let judgeCalls = 0;
-  const onStream = createStreamBreaker({
-    getAgent: () => ({}),
-    judge: () => { judgeCalls += 1; return { repeated: true }; },
-  });
-  const out = await collect(onStream({ sessionId: 's7' }, streamOf(chunks)));
-  assert.equal(judgeCalls, 0, 'reasoning-delta 不该触发判定（模型正常复述计划）');
-  assert.equal(out.filter((c) => c.type === 'finish').length, 0);
 });
