@@ -42,8 +42,32 @@ task-5 的验收原文是：「`--strict` → **当前应该 exit 1**（因为�
 - 要保住这条判据的**可验证性**，应改为用**对照组夹具**证明（脚本里造一个人为的孤立 setter，
   断言 `--strict` 返回 1），而不是依赖真实仓当时的缺陷状态。
 
-**待办**：给 `scan-orphan-usestate.mjs` 补一个 `--strict` 的对照组自检（照 `task-31` 的
-`.tmp-dead-export-fixture/check.mjs` 那套做法），让这条判据不再依赖「仓里恰好还有 bug」。
+**这一条后来核实过：对照组自检**早就有了**，是我先写成「待办」写错了。**
+
+`.tmp-orphan-usestate-fixture/check.mjs` 存在，且里面就有那条对照组：
+
+````
+验收 4：对照组（假代码）→ 判据分得对
+  ✓ 对照组 orphan 是 3 条
+  ✓ 对照组 raw-suspect 是 1 条
+  ✓ 只在注释里出现的 setter 仍被报出来（注释抹掉了）
+  ✓ 只在字符串里出现的 setter 仍被报出来
+  ✓ Raw 结尾的进 raw-suspect 而不是 orphan
+  ✓ 正常被调用的 setter 不出现
+  ✓ 模板表达式里被调用的 setter 不出现
+```
+
+实测 `node .tmp-orphan-usestate-fixture/check.mjs` → **exit 0，19 条全过**，
+其中包含 `check('退出码是 1')` —— 这正是「`--strict` 遇到孤立 setter 会返回 1」的证明，
+用的是**人造夹具**，不依赖真实仓的缺陷状态。
+
+⇒ **所以上面那条 ⚠️ 的判据是可验证的，只是「对真实仓跑」的那次期望值过期了。
+  真正该改的是 task-5 验收文字的写法**：把「--strict 当前应 exit 1」改成
+  「`node .tmp-orphan-usestate-fixture/check.mjs` exit 0（它内部盖住 --strict 的对照组）」。
+
+**教训**：我在写这份文档时把一条**已完成**的事写成了「待办」——
+因为我是凭印象写的，没有先去 `ls` 那个夹具目录。**「以为没做」和「真的没做」之间，
+应该先花 3 秒查一下。**
 
 ## 结论
 
