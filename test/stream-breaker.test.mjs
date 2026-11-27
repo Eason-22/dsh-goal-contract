@@ -69,6 +69,32 @@ test('createDeltaCounter：阈值缺省与非法值都退回 DEFAULT_DELTA_REPEA
   assert.equal(createDeltaCounter(undefined).limit, 30, '用户 2026-11-27 指定 30（原抄对方 60）');
 });
 
+// ★ 回归：2026-11-27 发现「关掉开关仍会截断」。
+//   index.js 在开关关掉时**主动**传 Number.POSITIVE_INFINITY 表示「永不命中」，
+//   但旧实现用 Number.isFinite(max) 判定，而 Number.isFinite(Infinity) === false，
+//   于是把它当成「没配」兜底成 30 —— 关闭语义被兜底吃掉。
+//   这条测试锁住「显式关闭 ≠ 非法值」这条分界，防止再退化。
+test('createDeltaCounter：Infinity 是「显式关闭」，必须保留而不是兜底成默认值', () => {
+  assert.equal(
+    createDeltaCounter(Number.POSITIVE_INFINITY).limit,
+    Number.POSITIVE_INFINITY,
+    'Infinity 不能被兜底成 DEFAULT_DELTA_REPEAT_MAX，否则关掉开关照样会截断',
+  );
+  // 与「非法值兜底」对照，二者不能混
+  assert.notEqual(createDeltaCounter(Number.POSITIVE_INFINITY).limit, DEFAULT_DELTA_REPEAT_MAX);
+});
+
+test('createStreamBreaker：max 返回 Infinity 时一个 delta 都不截（端到端）', async () => {
+  const chunks = [{ type: 'block-start', index: 0, blockType: 'text' }];
+  for (let i = 0; i < 40; i++) chunks.push({ type: 'text-delta', index: 0, text: '一样的话' });
+  const breaker = createStreamBreaker({ getAgent: () => ({}), max: () => Number.POSITIVE_INFINITY });
+  const got = [];
+  const src = (async function* () { for (const c of chunks) yield c; })();
+  for await (const c of breaker({ sessionId: 's' }, () => src)) got.push(c);
+  assert.equal(got.filter((c) => c.type === 'text-delta').length, 40, '40 个 delta 应全透传');
+  assert.equal(got.some((c) => c.type === 'finish'), false, '关闭状态下不该补 finish');
+});
+
 // ── 二、切流行为（三条硬约束）─────────────────────────────────────────────
 
 test('① 连续相同 delta 达阈值：闭合已开块 + 显式 stop finish', async () => {
