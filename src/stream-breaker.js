@@ -25,10 +25,11 @@
 /**
  * 连续相同 `text-delta` 的默认阈值。
  *
- * 抄自 dsh-loop-guard 的 `maxRepeatedText` 默认值（60）。它是对真实会话标定过的：
- * 正常输出里连续 60 个**完全相同**的 delta 不会出现，而退化循环里这个数轻易破百。
+ * 起点抄自 dsh-loop-guard 的 `maxRepeatedText` 默认值（60，它按真实会话标定过）。
+ * **2026-11-27 用户指定改成 30** —— 他认为 60 太大、卡死时要等太久才拦。
+ * 30 意味着「同一句话连续刷 30 次」就停，比 60 早一半；正常对话仍远达不到。
  */
-export const DEFAULT_DELTA_REPEAT_MAX = 60;
+export const DEFAULT_DELTA_REPEAT_MAX = 30;
 
 /**
  * 把一段 delta 规范化后再比较。

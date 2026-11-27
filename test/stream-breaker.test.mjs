@@ -66,7 +66,7 @@ test('createDeltaCounter：阈值缺省与非法值都退回 DEFAULT_DELTA_REPEA
   assert.equal(createDeltaCounter(undefined).limit, DEFAULT_DELTA_REPEAT_MAX);
   assert.equal(createDeltaCounter(0).limit, DEFAULT_DELTA_REPEAT_MAX);
   assert.equal(createDeltaCounter(-5).limit, DEFAULT_DELTA_REPEAT_MAX);
-  assert.equal(createDeltaCounter(undefined).limit, 60, '抄 dsh-loop-guard 的 maxRepeatedText 默认值');
+  assert.equal(createDeltaCounter(undefined).limit, 30, '用户 2026-11-27 指定 30（原抄对方 60）');
 });
 
 // ── 二、切流行为（三条硬约束）─────────────────────────────────────────────

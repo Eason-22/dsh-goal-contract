@@ -88,7 +88,7 @@ node scan/scan-orphan-usestate.mjs
 **为什么关着**：用户 2026-11-27 明确说「我刚刚已经把这个文字重复的这个强制停止功能先关掉了，
 你先测另外两个功能」—— 是**有意关闭**，不是遗漏。
 
-**要验这条只需**：把 `interrupt.textRepeat.enabled` 改成 `true`（`max` 建议保持 60，对方标定值）。
+**要验这条只需**：把 `interrupt.textRepeat.enabled` 改成 `true`（`max` 建议保持 30，对方标定值）。
 **但不要为了验它把 `max` 调低** —— 那会制造真实误伤，比「没验过」代价更大。
 
 
