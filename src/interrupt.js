@@ -265,7 +265,7 @@ export function createInterruptTracker(config) {
 
 /** 文本重复的默认阈值（同一段内容**连续**重复几次就打断）。
  *  ★ 2026-11-27 用户定稿：6 → **10**（改成只判连续重复后，阈值相应放宽）。 */
-export const DEFAULT_TEXT_REPEAT_MAX = 10;
+export const DEFAULT_TEXT_REPEAT_MAX = 30;
 
 /**
  * 「换说法」的相似度阈值（bigram 集合的 Jaccard）。

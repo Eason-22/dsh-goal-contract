@@ -142,7 +142,7 @@ test('★ 轮次控制：同一回合里同一错误连续失败 6 次也算卡�
     assert.notEqual(cross.reason, 'same-turn');
 });
 
-test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（工具失败 6 / 循环 3 / 文本重复 10）', () => {
+test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（工具失败 6 / 循环 3 / 文本重复 30）', () => {
     // 默认值本身（UI 与运行时读的是它）
     assert.deepEqual(DEFAULT_STUCK_CONFIG.interrupt, {
         toolFail: { enabled: true, max: 6 },
@@ -187,7 +187,7 @@ test('★ 轮次控制 · 强制打断配置：三个检测器各自独立可调
     assert.equal(cfg.interrupt.textRepeat.enabled, false, '★ 关一个不许连累另一个');
     assert.equal(cfg.interrupt.toolFail.max, 6, '关掉开关不许动阈值');
     assert.equal(cfg.interrupt.loop.max, 3);
-    assert.equal(cfg.interrupt.textRepeat.max, 10);
+    assert.equal(cfg.interrupt.textRepeat.max, 30);
     assert.equal(cfg.note, '', '合法配置不许有告警');
 
     // 对照组：只写 enabled、没写 max → max 仍走默认
@@ -206,7 +206,7 @@ test('★ 轮次控制 · 强制打断配置：非法阈值一律回默认并说
     // 非法只影响它自己：另两个检测器照旧
     const cfg = normalizeStuckConfig({ interrupt: { loop: { max: 99 } } });
     assert.equal(cfg.interrupt.toolFail.max, 6, '★ 非法不许连累别的检测器');
-    assert.equal(cfg.interrupt.textRepeat.max, 10, '★ 非法不许连累别的检测器');
+    assert.equal(cfg.interrupt.textRepeat.max, 30, '★ 非法不许连累别的检测器');
     assert.equal(cfg.interrupt.toolFail.enabled, false);
     assert.equal(cfg.interrupt.textRepeat.enabled, false);
 });
@@ -220,11 +220,11 @@ test('★ 轮次控制 · 强制打断配置：合法值原样保留 + 返回值
     // 深拷贝：调用方改了返回值，不许污染 DEFAULT_STUCK_CONFIG
     cfg.interrupt.textRepeat.max = 99;
     cfg.interrupt.toolFail.enabled = false;
-    assert.equal(DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max, 10, '★ 默认值不许被返回值改坏');
+    assert.equal(DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max, 30, '★ 默认值不许被返回值改坏');
     assert.equal(DEFAULT_STUCK_CONFIG.interrupt.toolFail.enabled, false, '★ 默认值不许被返回值改坏');
 
     // 两次归一化互不影响（各自一份深拷贝）
     const again = normalizeStuckConfig({});
-    assert.equal(again.interrupt.textRepeat.max, 10);
+    assert.equal(again.interrupt.textRepeat.max, 30);
     assert.equal(again.interrupt.toolFail.enabled, false);
 });
