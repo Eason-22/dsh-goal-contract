@@ -590,3 +590,46 @@ agent.steer({
 **不是**当前 delta 级判据失效 —— 当前判据恰恰是因为「碎片也算」才被选中的。
 两件事别混。
 
+
+---
+
+# 已核实：三个「检测器」函数是旧口径死代码，真拦截链是通的（2026-11-27）
+
+交接文档里留了一条「未核实」：**detectLoop / detectTextRepeat / detectUserReject 有没有真的接进
+`tools/pre-execute` 去 deny。** 现在查完了，结论是**没问题**，但有两套实现并存需要说清。
+
+## 查证结果
+
+| 位置 | 是什么 | 有没有在拦截链上 |
+|---|---|---|
+| `src/interrupt.js:118` `createInterruptTracker` | **真正生效**的拦截判定实现 | ✅ 在 |
+| `src/interrupt.js:462` `detectTextRepeat` | 真正生效的文本重复判据 | ✅ 在 |
+| `src/interrupt.js:24/27` `DEFAULT_TOOL_FAIL_MAX=6` / `DEFAULT_LOOP_MAX=3` | 真正生效的默认阈值 | ✅ 在 |
+| `src/index.js:6177` 「判这一次调用该不该被拦（`tools/pre-execute` 里调）」 | 拦截判定本体 | ✅ 在 |
+| `src/stuck.js:597` `detectLoop` | **旧口径**，全仓无调用点 | ❌ 死代码 |
+| `src/stuck.js:780` `detectTextRepeat` | **旧口径**，全仓无调用点（与 interrupt.js 同名） | ❌ 死代码 |
+| `src/stuck.js:833` `detectUserReject` | **旧口径**，全仓无调用点 | ❌ 死代码 |
+
+**证据**：排除定义文件本身后 grep 这三个名字，`src/` 下只命中两处注释
+（`index.js:98-102` 与 `index.js:9095`），**没有任何调用点**。
+
+## 为什么这不是 bug
+
+1. **真拦截链是通的**：验收第 4 条已真机验过 —— 勾选「循环检测」后人为造重复调用，
+   宿主侧 `pre-execute` 真的返回了 deny；取消勾选后不拦（对照组）。
+2. **`index.js:98-102` 的注释早就说明了同名撞车**：
+   > ``stuck.js` 里那个 `detectTextRepeat` 是**旧口径**（按固定周期/块重复，返回 {hit,times}），
+   > ……会判「调用了 stuck.js 的 detectTextRepeat 却没 import」—— 那是同名撞车，不是真缺导入。`
+3. **导入侧也处理了**：`index.js:108` 用别名 `detectAssistantTextRepeat` 把两者分开，
+   所以不会误用旧的那套。
+
+## 仍然算一个问题：死代码没删
+
+两套实现同名并存，会让人（和静态扫描器）误判成「有实现但没接线」。
+**这属于死代码，不是缺陷**。要清的话是一张独立小单（删 stuck.js 那三个导出 + 同步其单测），
+本次不动 —— 因为删导出会牵动 `test/stuck.test.mjs` 里对应的用例，属于「改测试口径」。
+
+## 这条记录的作用
+
+把交接文档里那句「**尚未核实**」变成「**已核实：真链在 interrupt.js，stuck.js 那三个是旧口径死代码**」。
+下次有人再问同样的问题，不用重查。
