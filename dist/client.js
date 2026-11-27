@@ -1,4 +1,4 @@
-/* source-sha256: 5aff86bdcf2db12f */
+/* source-sha256: 976b0e8cb9527180 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3256,7 +3256,7 @@ window.__ModuleLoader__.load({
      */
     const ROUTE_EXTRACT_SOURCES = Object.freeze([
         { id: 'dsh-builtin', label: 'DSH 已配置模型' },
-        { id: 'local-model', label: '本地模型' },
+        { id: 'local-model', label: '自定义服务商' },
     ]);
 
     /**
@@ -8308,6 +8308,18 @@ window.__ModuleLoader__.load({
                         'data-role': 'critic-card-tag',
                         style: { ...badgeStyle },
                     }, '只记录、不拦截')),
+                // ★ 2026-11-27（按用户「设置页内容以 html 为准」+ 设计稿 A 方案 :230）：
+                //   标题下面那句副标题 html 里有、代码里一直没有 —— 补上。
+                //   文案逐字照抄设计稿，不自己改写。
+                h('p', {
+                    'data-role': 'critic-card-subtitle',
+                    style: {
+                        margin: '2px 0 10px',
+                        fontSize: '12px',
+                        lineHeight: '1.6',
+                        color: 'var(--fg-muted)',
+                    },
+                }, '对账、验收、越界检查。给漂移软信号做一次模型复核，复核结论不拦任何动作。'),
                 // ★ 2026-11-24（用户拍板）：审法**不再用勾选框**（那个「✓ 打不上」的
                 //   老控件整个删掉）→ 改成下面「审法」组里的**两个并列选项**。
                 //   这里只留一行**当前状态**（卡片收起时也看得见现在是哪一档）。
@@ -8403,7 +8415,10 @@ window.__ModuleLoader__.load({
                                 {
                                     value: true,
                                     title: '加上大模型复核',
-                                    desc: '机器核对完，再让大模型判一次语义断言（每次验收要等它几十秒）。',
+                                    // ★ 2026-11-27（按用户「设置页内容以 html 为准」+ 设计稿 A 方案 :253）：
+                                    //   原来这里是简略版，html 是完整版 —— 少了「更准，但」和「还会产生模型调用费用」
+                                    //   这两句正是让用户能判断「值不值得开」的关键，照 html 原文补齐。
+                                    desc: '机器核对完，再让大模型判一次语义。更准，但每次验收要多等几十秒，还会产生模型调用费用。',
                                 },
                             ].map((option) => {
                                 const selected = (critic.enabled === true) === option.value;

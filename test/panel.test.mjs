@@ -3062,7 +3062,7 @@ test('★ t23：面板「路由抽取模型」设置项：来源二选一 + 服�
   );
   assert.deepEqual(
     ROUTE_EXTRACT_SOURCES.map((one) => one.label),
-    ['DSH 已配置模型', '本地模型'],
+    ['DSH 已配置模型', '自定义服务商'],
     '★ 两个来源的中文名要说清',
   );
   const provider = collect(tree, 'route-extract-provider')[0];
