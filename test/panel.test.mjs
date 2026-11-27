@@ -1483,7 +1483,7 @@ test('★ 视觉契约：行高只用 16 / 18 / 20 三档', () => {
   }
 });
 
-test('★ 面板：二审卡片默认展开（有轮数与保存按钮），并且带一个真按钮可以收起', () => {
+test('★ 面板：二审卡片永远展开（有轮数与保存按钮），且没有收起按钮', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: ENTRIES, critic: { enabled: true, model: 'deepseek-flash', rounds: 10 } },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -1510,41 +1510,20 @@ test('★ 面板：二审卡片默认展开（有轮数与保存按钮），并�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  assert.equal(collect(tree, 'critic-rounds').length, 1, '默认展开 → 有轮数输入');
-  assert.equal(collect(tree, 'critic-save').length, 1, '默认展开 → 有保存按钮');
-  const toggle = collect(tree, 'critic-toggle')[0];
-  assert.ok(toggle, '有收起/展开按钮');
-  assert.equal(toggle.type, 'button', '是**真按钮**（键盘可达）');
-  assert.equal(toggle.props['aria-expanded'], 'true', '默认展开');
-  assert.equal(text(toggle).join(''), '收起', '按钮写着「收起」');
-  assert.equal(typeof toggle.props.onClick, 'function', '点了会切状态');
+  assert.equal(collect(tree, 'critic-rounds').length, 1, '有轮数输入');
+  assert.equal(collect(tree, 'critic-save').length, 1, '有保存按钮');
+  // ★ 2026-11-27（按设计稿 B2）：「收起 / 展开」这个交互已从设置页删除 ——
+  //   设计稿的二审卡是**永远展开**的静态卡（grep 设计稿「收起/展开/toggle/折叠/collapse」
+  //   全部 0 命中，不是「静态图表达不了交互」）。所以这里断言它**不存在**，
+  //   防的是有人把收起按钮加回来、造成「设计稿里没有的控件又冒出来」。
+  assert.equal(collect(tree, 'critic-toggle').length, 0, '没有收起/展开按钮（设计稿里就没有这个能力）');
 });
 
-test('★ 面板：二审卡片收起后不再渲染轮数与保存按钮', () => {
-  const states = [
-    { contract: CONTRACT, revision: 2, entries: ENTRIES, critic: { enabled: true, model: 'deepseek-flash', rounds: 10 } },
-    null, 'all', false, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
-  ];
-  let index = 0;
-  const React = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: (initial) => { const v = states[index++]; return [v === undefined ? (initial === false ? true : undefined) : v, () => {}]; },
-    useEffect: () => {},
-    useRef: () => ({ current: null }),
-  };
-  const tree = createGoalPanel(React)({ sessionId: 's1' });
-  const collect = (node, role, out = []) => {
-    if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
-    if (!node || typeof node !== 'object') return out;
-    if (node.props?.['data-role'] === role) out.push(node);
-    for (const child of node.children ?? []) collect(child, role, out);
-    return out;
-  };
-  assert.equal(collect(tree, 'critic-rounds').length, 0, '收起 → 不渲染轮数');
-  assert.equal(collect(tree, 'critic-save').length, 0, '收起 → 不渲染保存按钮');
-  const toggle = collect(tree, 'critic-toggle')[0];
-  assert.equal(toggle.props['aria-expanded'], 'false', '收起时 aria-expanded=false');
-});
+// ★ 2026-11-27（按设计稿 B2）：原来这里还有一条
+//   「★ 面板：二审卡片收起后不再渲染轮数与保存按钮」。
+//   它测的是「收起状态下轮数和保存按钮不渲染」——但**收起这个能力本身已经删掉了**
+//   （设计稿的二审卡永远展开），这条测试的前提不复存在，留着只会误导后来人
+//   （会让人以为还有收起态需要照顾）。改为在上面那条里断言「没有收起按钮」。
 
 test('★ 面板：台账的三枚筛选按钮已撤（旧 UI 的「变更台账」卡片整块删除）', () => {
   const states = [
