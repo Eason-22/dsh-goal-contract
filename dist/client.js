@@ -1,4 +1,4 @@
-/* source-sha256: ec8b64ed5e39ba18 */
+/* source-sha256: 00e6d151bc35f170 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -7203,6 +7203,14 @@ window.__ModuleLoader__.load({
                 //   （routeExtract 与二审那组在同一个配置文件里，服务端对没传的字段沿用现值）。
                 //   没有它 → 用户在这张卡里改了模型却找不到地方保存（那就等于没改）。
                 h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
+                    h('button', {
+                        'data-role': 'route-extract-save',
+                        type: 'button',
+                        className: 'gb-focus',
+                        disabled: !available,
+                        onClick: onSave,
+                        style: saveButtonStyle,
+                    }, '保存'),
                     saveText !== '' ? h('span', { style: noteStyle }, saveText) : null));
         }
 
@@ -7564,22 +7572,9 @@ window.__ModuleLoader__.load({
                         color: 'var(--dsw-alias-label-tertiary)',
                     },
                 }, '只是提示，不拦任何动作。每次用户发话，先用「抽取模型」判断这条是不是在表达不满／驳回——比关键词准（「还是老样子」这种没关键词的也认得出），代价是每次多一次小模型调用。达到次数后只在对话里加一句提醒。'),
-                // ★ 轮数改成**下拉框**（用户原话：「我要的是下拉框，现在是填空框且没有默认值，下拉框除了1到10」）。
-                h('div', {
-                    style: {
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        flexWrap: 'wrap',
-                        opacity: turnEnabled ? '1' : '0.5',
-                    },
-                },
-                    h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算拦截'),
-                    h('span', { style: labelStyle }, '（默认 3 轮）'),
-                ),
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                    h('label', { style: labelStyle, for: 'gb-stuck-action' }, '拦截后做什么'),
-                    ),
+                // ★ 2026-11-27（按设计稿 B2）：原来这里还有「连续几轮算拦截」下拉和
+                //   「拦截后做什么」三选一 —— 那两个机制已废弃（后端对 threshold/action
+                //   零引用），连同标签、外壳 div 一并删净，不留悬空小标题。
                 // ★ 2026-11-07 用户原话：「这个有点太长了，看能不能把细节显示在下方，
                 //   就是3个选项的直接都解释下，也就是框内就写调研后执行」。
                 //   → 下拉里只留短标签，三个选项的细节统一列在下面。
@@ -7714,6 +7709,22 @@ window.__ModuleLoader__.load({
                                 .map((value) => h('option', { key: value, value }, `${value} 次`))));
                 }),
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+                    h('button', {
+                        type: 'button',
+                        className: 'gb-focus',
+                        'data-role': 'stuck-save',
+                        onClick: save,
+                        style: {
+                            padding: '6px 16px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--dsw-alias-border-l2)',
+                            background: 'var(--dsw-alias-bg-layer-2)',
+                            color: 'var(--dsw-alias-label-primary)',
+                            fontSize: '13px',
+                            lineHeight: '18px',
+                            cursor: 'pointer',
+                        },
+                    }, '保存'),
                     turnSaveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, turnSaveText)));
         }
 
