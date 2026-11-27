@@ -7297,8 +7297,10 @@ export function createStuckCardSection(React) {
         // ★ 本卡的开关用**自己的 state 键**（turnEnabled）：设置页三张卡各用各的键，互不共用
         //   （这也是「三张卡互相独立」在源码级的凭据，见 test/lane-settings-cards.test.mjs）。
         const [turnEnabled, setTurnEnabled] = useState(true);
-        const [turnThreshold, setTurnThreshold] = useState('3');
-        const [turnAction, setTurnAction] = useState('research-after');
+        // ★ 2026-11-27（按设计稿 B2）：原来这里还有 turnThreshold / turnAction 两个 state
+        //   —— 它们服务的「连续几轮算拦截」「拦截后做什么」两个控件已按设计稿删除，
+        //   而后端对 threshold / action 零引用（那两个机制已废弃）。留下 state 只会让
+        //   后来人以为这功能还在，所以连声明一并清掉。
         const [turnSaveText, setTurnSaveText] = useState('');
         // ★★ 2026-11-26：轮次控制 · 软提示的阈值（**只提醒，不拦**）。
         //   ★ 挂在**本卡自己**身上（不占主面板的钩子位 —— 那些是按顺序被单测喂状态的）。
@@ -7322,8 +7324,8 @@ export function createStuckCardSection(React) {
         useEffect(() => {
             if (!current) return;
             setTurnEnabled(current.enabled !== false);
-            if (Number.isFinite(Number(current.threshold))) setTurnThreshold(String(current.threshold));
-            if (typeof current.action === 'string' && current.action !== '') setTurnAction(current.action);
+            // ★ 2026-11-27（B2）：原来这里还回填 threshold / action 两个 state，
+            //   它们对应的控件已删、后端也不再消费，故一并去掉（连同下面依赖数组两项）。
             // ★★ 2026-11-26：软提示阈值（服务端给的就是**生效值**；读不到 → 保持默认 3）。
             //   ★ 2026-11-27：范围收到 **1~5**（设计稿 :301 的下拉就是 1~5）。
             const shortfallRaw = Number(current.shortfallThreshold);
@@ -7368,8 +7370,6 @@ export function createStuckCardSection(React) {
             }
         }, [
             current?.enabled,
-            current?.threshold,
-            current?.action,
             current?.shortfallThreshold,
             current?.interrupt,
         ]);
@@ -7378,12 +7378,9 @@ export function createStuckCardSection(React) {
         //   （enabled / threshold / action / shortfall）—— 服务端对没传的字段是「沿用现值」，
         //   所以改这张卡**不会动到**别的卡的字段（各卡互不影响）。
         const save = async () => {
-            const value = Number(turnThreshold);
-            if (!Number.isInteger(value) || value < 1 || value > 10) {
-                setTurnSaveText('先选 1~10 之间的轮数');
-                return;
-            }
-            // ★★ 2026-11-26：软提示阈值（**只提醒，不拦**）—— 也要是 1~5 的整数（设计稿 :301）。
+            // ★ 2026-11-27（B2）：原来这里先校验 turnThreshold（1~10），
+            //   那个下拉已按设计稿删除、值恒为默认，校验永远走不到，故去掉。
+            // ★★ 2026-11-26：软提示阈值（**只提醒，不拦**）—— 要是 1~5 的整数（设计稿 :301）。
             const shortfallValue = Number(shortfallThreshold);
             if (!Number.isInteger(shortfallValue) || shortfallValue < 1 || shortfallValue > 5) {
                 setTurnSaveText('软提示的次数要选 1~5 之间');
@@ -7408,8 +7405,8 @@ export function createStuckCardSection(React) {
                     headers: { 'content-type': 'application/json' },
                     body: JSON.stringify({
                         enabled: turnEnabled,
-                        threshold: value,
-                        action: turnAction,
+                        // ★ 2026-11-27（B2）：threshold / action 两个字段不再提交 ——
+                        //   它们对应的控件已按设计稿删除，服务端也不消费这两个值。
                         // ★ 软提示阈值 → 存进 `shortfall.threshold`（与服务端配置 schema 同一形状）。
                         shortfall: { threshold: shortfallValue },
                         // ★ 强制打断的三个检测器（形状与服务端配置 schema 一致）。
