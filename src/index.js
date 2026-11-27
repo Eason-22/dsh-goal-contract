@@ -74,6 +74,9 @@ import { CHANGELOG_FILE_NAME, goalDirPath, writeChangelogDoc } from './changelog
 import { deserializeSeen, isRecentlySeen, markSeen, serializeSeen } from './capture-seen.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
 import { readLastTurnAssistantText, textOfAssistantData } from './sessionlog.js';
+// ★ 2026-11-27：③ 文本重复的「停」从 `agent.cancel` 改成**截断 llm/stream**。
+//   零依赖：stream-breaker.js 只用本仓自己的代码，不 import 任何 @deepseek-ai/*。
+import { createStreamBreaker } from './stream-breaker.js';
 // ★★ t35：采样摘要的纯函数（构造 / 来源种类 / 按轮去重）—— index.js 只负责 append。
 import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules.js';
 // ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
@@ -8993,19 +8996,54 @@ const rememberAction = (sessionId, execution) => {
                         logger.warn?.(`[${name}] 停止原因写入会话失败（不影响停止）：${e?.message ?? e}`);
                     }
 
-                    // ★★ 真打断：`kind: 'user'` + `{ keepInbox: true }`
-                    //   （keepInbox 必须带 —— 用户排队中的消息不能因打断而丢）。
-                    //   ★ 2026-11-27：本检测器**默认关闭**（stuck.js 里 enabled:false），
-                    //     只有用户在界面上显式打开 textRepeat 这一项才会走到这里。
-                    const cancelled = agent.cancel({ kind: 'user' }, { keepInbox: true });
-                    if (cancelled && typeof cancelled.catch === 'function') {
-                        cancelled.catch(() => {}); // 取消失败不许炸出来
-                    }
-                    logger.info?.(`[${name}] 文本重复已命中，已打断本轮：${verdict.reason ?? ''}`);
+                    // ★★ 2026-11-27 改口径：**这里不再 cancel**。
+                    //   实测「先写说明再 cancel」＝用户只看到会话突然停了：
+                    //     · DSH 0.1.7 起聊天区不渲染 context 类消息，说明写了也看不见；
+                    //     · cancel 让回合以「中止」收尾，不是正常结束，没有结束痕迹。
+                    //   真正的「停」已挪进 llm/stream 里截断流（src/stream-breaker.js），
+                    //   回合会以 completed 正常收尾、会话保持可用、可直接继续。
+                    //   这里保留判定与写说明，只为在**流内截断没能生效**时仍留下可查的痕迹；
+                    //   绝不在此处 cancel —— 那正是「静默停止」的来源。
+                    logger.info?.(`[${name}] 文本重复已命中（停机由流内截断负责，此处只记录）：${verdict.reason ?? ''}`);
                 } catch (error) {
                     logger.warn?.(`[${name}] 文本重复检测失败：${error?.message ?? error}`);
                 }
             };
+
+            // ══════════════════════════════════════════════════════════════════
+            // ★ 2026-11-27（用户定稿）：③ 文本重复的「停」改走 llm/stream 截断
+            //   —— 回合以 completed 正常收尾、会话存活可直接继续；不再用 agent.cancel。
+            //   为什么必须换：DSH 0.1.7 起聊天区不渲染 context 类消息，cancel 之前
+            //   写的那条说明用户根本看不见，于是体感就是「它自己停了」（静默停止）。
+            //   判据复用同一套 detectAssistantTextRepeat，不另写一份。
+            //   配置**实时读**（改设置不用重启）；关着的时候 judge 一律返回 null，
+            //   等于监听器全程放行、零副作用。
+            // ══════════════════════════════════════════════════════════════════
+            try {
+                const readTextRepeatConfig = () => {
+                    const raw = (stuckState && typeof stuckState.interrupt === 'object' && stuckState.interrupt)
+                        ? stuckState.interrupt : {};
+                    return (raw.textRepeat && typeof raw.textRepeat === 'object') ? raw.textRepeat : {};
+                };
+                const streamBreaker = createStreamBreaker({
+                    getAgent: (sid) => resolveAgentOfSession(null, sid),
+                    judge: (text) => {
+                        const tr = readTextRepeatConfig();
+                        if (tr.enabled !== true) return null;
+                        const rawMax = Number(tr.max);
+                        const max = (Number.isFinite(rawMax) && rawMax >= 1)
+                            ? Math.floor(rawMax)
+                            : DEFAULT_TEXT_REPEAT_MAX;
+                        return detectAssistantTextRepeat(text, { enabled: true, max });
+                    },
+                    logger,
+                });
+                ctx.on('llm/stream', streamBreaker);
+                logger.info?.(`[${name}] 已接管 llm/stream：文本重复命中时截断流（回合正常结束、会话可继续）`);
+            } catch (error) {
+                // 注册失败绝不许让插件崩：③ 退化为「只记录、不打断」，仍好过静默停。
+                logger.warn?.(`[${name}] llm/stream 注册失败（文本重复退化为只记录、不打断）：${error?.message ?? error}`);
+            }
 
             ctx.on('session/event', (session, event) => {
                 try {
