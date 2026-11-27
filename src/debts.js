@@ -77,6 +77,75 @@ import path from 'node:path';
 export const DEBT_KINDS = Object.freeze(['promise', 'owed', 'loose-end', 'temp-file']);
 
 /**
+ * ★★ 「异常提醒」的**类型**（2026-11-26 用户拍板）。
+ *
+ * 用户原话：
+ *   「类型不要叫欠账，加一个类型叫异常提醒就行了，这种就是纯提醒，不用处理，
+ *     用户看了想处理的话自行去处理就好了，就在结尾清账的时候提醒一嘴就好了」
+ *
+ * ★ 它与四类欠账**并列**，但**不是欠账**：
+ *   · 不进「还有 N 条没清」的计数（那是欠账数，不是提醒数）；
+ *   · 不挡收尾（goal_complete / 归档）；
+ *   · 不要求清账（用户想处理可以自行处理；用 goal_settle 让它消失也行）。
+ * ★ 所以它**不进** {@link DEBT_KINDS}（那份白名单是「欠账类型」，
+ *   账本的欠账载荷也只放行这四个 —— 写了别的名字，整条载荷会被丢掉，
+ *   证据 / 检索锚点 / 时刻全丢）。
+ */
+export const ANOMALY_KIND = 'anomaly';
+
+/**
+ * 异常提醒的**默认 check id**（模型自己记的提醒用它）。
+ *
+ * ★ 身份靠 `check` 认（不是靠类型）—— 见 {@link isAnomalyDebt}。
+ */
+export const ANOMALY_CHECK_ID = 'tool-anomaly';
+
+/**
+ * 自动检查项产出的「这个工具可能坏了」那条的 check id。
+ *
+ * ★ **沿用老 id**（不新造）：历史账本里那几条就是靠它归类的，
+ *   换 id 就认不出来（老记录会被当成普通欠账继续挡路）。
+ */
+export const TOOL_ANOMALY_CHECK_ID = 'tool-failed-broken';
+
+/**
+ * 异常提醒的**一句话说明**（面板分组标题 / 收尾文案共用）。
+ */
+export const ANOMALY_HINT = '纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
+
+/**
+ * 这个值是不是「异常提醒」这个类型。
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isAnomalyKind(value) {
+    return value === ANOMALY_KIND;
+}
+
+/**
+ * 这条记录是不是**异常提醒**（不是欠账）。
+ *
+ * 判据三条（任一命中即是）：
+ *   ① 类型就是 `anomaly`（新记的）；
+ *   ② `check` 是提醒 id（`tool-anomaly` / `tool-failed-broken`）；
+ *   ③ **历史口径**：内容带「可能坏了」且类型是欠账类型（loose-end）或空
+ *      —— 老账本里那几条就是这么写的，**读取时重新归类**（不是丢弃）。
+ *
+ * @param {any} debt 欠账 / 提醒记录。
+ * @returns {boolean}
+ */
+export function isAnomalyDebt(debt) {
+    if (!debt || typeof debt !== 'object') return false;
+    const type = String(debt.type ?? '').trim();
+    if (type === ANOMALY_KIND) return true;
+    const check = String(debt.check ?? '').trim();
+    if (check === TOOL_ANOMALY_CHECK_ID || check === ANOMALY_CHECK_ID) return true;
+    const content = String(debt.content ?? '');
+    return content.includes('可能坏了') && (type === '' || type === 'loose-end');
+}
+
+/**
  * 欠账的三个状态。
  *
  * - `open`：欠着（默认）。
@@ -111,6 +180,8 @@ export const DEBT_KIND_LABELS = Object.freeze({
     owed: '欠交付',
     'loose-end': '尾巴',
     'temp-file': '临时文件',
+    // ★ 异常提醒**不是欠账**（2026-11-26 用户拍板）：标签不一样，账也不一样算。
+    anomaly: '异常提醒',
 });
 
 /**
@@ -152,7 +223,7 @@ export const AUTO_CHECK_LABELS = Object.freeze({
     'version-bumped': '版本变了但没发版记录',
     'temp-leftover': '本会话写过的临时路径仍存在',
     'tool-failed': '最近有失败的工具调用',
-    'tool-failed-broken': '这个工具可能坏了',
+    'tool-failed-broken': '工具异常提醒（这个工具可能坏了）',
 });
 
 /** 欠了多久开始**标黄**（24 小时）。 */
@@ -234,8 +305,13 @@ export function normalizeDebtInput(input) {
         throw new Error('欠账必须是一个对象');
     }
     const type = String(input.type ?? '');
-    if (!isDebtKind(type)) {
-        throw new Error(`欠账类型必须是 ${DEBT_KINDS.join(' / ')}`);
+    // ★ 异常提醒（2026-11-26 用户拍板）：**不是欠账** —— 类型走 `anomaly`，
+    //   但落盘时**类型留空**（账本的欠账载荷白名单只放行四类欠账类型，
+    //   写了别的名字整条载荷会被丢掉 —— 证据 / 检索锚点 / 时刻全丢）。
+    //   身份靠 `check` 认（见 isAnomalyDebt）。
+    const isAnomaly = type === ANOMALY_KIND;
+    if (!isAnomaly && !isDebtKind(type)) {
+        throw new Error(`欠账类型必须是 ${DEBT_KINDS.join(' / ')}（异常提醒用 ${ANOMALY_KIND}）`);
     }
     const content = typeof input.content === 'string' ? input.content.trim() : '';
     if (content === '') {
@@ -248,13 +324,16 @@ export function normalizeDebtInput(input) {
     const dueHint = typeof input.dueHint === 'string' ? input.dueHint.trim() : '';
     // ★ `check` = 「这条欠账是哪个自动检查项发现的」（模型自己记的欠账留空）。
     //   它是**去重键的一半**：不落盘的话，自动检查每轮都会把同一条再记一遍。
-    const check = typeof input.check === 'string' ? input.check.trim() : '';
+    //   异常提醒**必须**有 check —— 读取时靠它认出来（没有 check 就认不出哪条是提醒）。
+    const rawCheck = typeof input.check === 'string' ? input.check.trim() : '';
+    const check = isAnomaly ? (rawCheck === '' ? ANOMALY_CHECK_ID : rawCheck) : rawCheck;
     // ★ `milestone` = 「这条欠账并入了哪条验收/里程碑」（**可选**，默认空串）。
     //   非字符串 / 空 → 一律当没挂（空串）：**脏数据不许把整条欠账卡住**
     //   （挂不上只是少一层视图，丢掉这条账才是真事故）。
     const milestone = typeof input.milestone === 'string' ? input.milestone.trim() : '';
     return {
-        type,
+        // ★ 异常提醒落盘时类型留空（它不是欠账类型 —— 见上面那段说明）。
+        type: isAnomaly ? '' : type,
         content: content.slice(0, DEBT_CONTENT_MAX),
         evidence: evidence.slice(0, DEBT_EVIDENCE_MAX),
         dueHint: dueHint.slice(0, 120),
@@ -354,7 +433,19 @@ export function reduceDebts(entries) {
         const id = typeof debt.id === 'string' ? debt.id.trim() : '';
         if (id === '') continue;
         if (kind === 'owe') {
-            const type = isDebtKind(debt.type) ? debt.type : '';
+            const rawType = String(debt.type ?? '').trim();
+            const rawCheck = typeof debt.check === 'string' ? debt.check : '';
+            const rawContent = typeof debt.content === 'string' ? debt.content : '';
+            // ★★ 异常提醒（2026-11-26 用户拍板）：**不是欠账** —— 读取时**重新归类**。
+            //   · 新记的：类型留空（不是四类欠账之一）+ check 是提醒 id；
+            //   · 历史那几条：写的是欠账类型（loose-end）+ 内容带「可能坏了」→ 同样归 anomaly。
+            //   ★ 账本一个字都不改（append-only）：只是**读出来时**换个身份 ——
+            //   用户现在就能看到它们变成「异常提醒」，而不是继续挡着收尾。
+            const anomaly = rawType === ANOMALY_KIND
+                || rawCheck === TOOL_ANOMALY_CHECK_ID
+                || rawCheck === ANOMALY_CHECK_ID
+                || (rawContent.includes('可能坏了') && (rawType === '' || rawType === 'loose-end'));
+            const type = anomaly ? ANOMALY_KIND : (isDebtKind(rawType) ? rawType : '');
             if (type === '') continue;
             const existing = map.get(id);
             if (existing) {
@@ -499,7 +590,60 @@ export function buildBlockNotices(entries) {
  */
 export function openDebts(debts) {
     const list = Array.isArray(debts) ? debts : [];
-    return list.filter((debt) => debt && debt.status !== 'done');
+    // ★ 异常提醒**不是欠账** → 不进「还有 N 条没清」（那是欠账数，不是提醒数）。
+    return list.filter((debt) => debt && debt.status !== 'done' && !isAnomalyDebt(debt));
+}
+
+/**
+ * 未清的**异常提醒**（不是欠账 —— 纯提醒，用户想处理可以自行处理）。
+ *
+ * @param {any[]} debts 归约后的清单（含欠账 + 异常提醒）。
+ * @returns {any[]}
+ */
+export function openAnomalies(debts) {
+    const list = Array.isArray(debts) ? debts : [];
+    return list.filter((debt) => debt && debt.status !== 'done' && isAnomalyDebt(debt));
+}
+
+/**
+ * 把清单分成两组：真欠账 + 异常提醒（面板分组显示用）。
+ *
+ * @param {any[]} debts 归约后的清单。
+ * @returns {{debts: any[], anomalies: any[]}}
+ */
+export function splitDebts(debts) {
+    const list = Array.isArray(debts) ? debts : [];
+    return {
+        debts: openDebts(list),
+        anomalies: openAnomalies(list),
+    };
+}
+
+/**
+ * 收尾时提一嘴的那句（goal_complete 的汇总文案用）。
+ *
+ * ★ 没有异常提醒 → 返回**空串**（调用方据此什么都不加）。
+ *
+ * @param {any[]} anomalies 异常提醒（可以是整份清单，会自己筛）。
+ * @returns {string}
+ */
+export function buildAnomalyNote(anomalies) {
+    const list = openAnomalies(anomalies);
+    if (list.length === 0) return '';
+    const shown = list
+        .slice(0, 3)
+        .map((one) => String(one?.content ?? '').trim())
+        .filter((text) => text !== '');
+    const rest = list.length - shown.length;
+    // ★ 2026-11-26 修标点：ANOMALY_HINT 以「。」结尾，后面又接「：工具…」
+    //   会拼出「…可以自行处理。：工具 pwsh 可能坏了…」——句号后紧跟冒号，读起来是断的。
+    //   ★ 只在**拼接时**去掉句尾那个句号；ANOMALY_HINT 常量本身不动
+    //     （面板上单独显示它时仍然需要句号）。
+    const hint = ANOMALY_HINT.replace(/。\s*$/, '');
+    return `（另有 ${list.length} 条工具异常提醒，不影响收尾 —— ${hint}`
+        + (shown.length > 0 ? `：${shown.join('；')}` : '')
+        + (rest > 0 ? `；另有 ${rest} 条，面板或 goal_debts 可查` : '')
+        + '）';
 }
 
 /**
@@ -573,6 +717,8 @@ export function describeDebt(debt, now = Date.now()) {
     const label = debtKindLabel(debt?.type);
     const content = String(debt?.content ?? '').trim();
     const age = formatDebtAge(debtAgeMs(debt, now));
+    // ★ 异常提醒不是欠账 —— 不说「欠了多久」，说「多久前的提醒」。
+    if (isAnomalyDebt(debt)) return `[${label}] ${content}（${age}前）`;
     return `[${label}] ${content}（欠了 ${age}）`;
 }
 
@@ -1214,11 +1360,12 @@ export function stripMarkdownForPromise(text) {
  * ★ 判据是**块边界**，不是关键词命中：正常对话里出现「欠账提醒」四个字不算注入。
  */
 export const INJECTION_LINE_MARKERS = Object.freeze([
-    // 我们自己注入的四段提示（pre-step 拼出来的 text）
+    // 我们自己注入的三段提示（pre-step 拼出来的 text）
+    // ★ 2026-11-26：第四段（上一轮失败摘要）已按用户要求整段删除 —— 那段正文不再产生，
+    //   留着就是个永远命中不了的死标记，所以这里也跟着去掉。
     '【欠账提醒】',
     '【契约对账】',
     '【轮次控制】',
-    '【上一轮工具失败简报】',
     // t48 的「先提醒、后落账」注入
     '疑似承诺（未入账）：',
     '如属实请用 goal_owe 记录，不实请忽略。',
@@ -1528,7 +1675,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export function debtScore(debt, { now = Date.now(), sameContentCount = 1 } = {}) {
     const type = String(debt?.type ?? '');
-    const base = Number.isFinite(DEBT_TYPE_BASE[type]) ? DEBT_TYPE_BASE[type] : DEBT_TYPE_BASE_FALLBACK;
+    // ★ 异常提醒不是欠账 —— 基础分 0（它只是提醒，不该抢在真欠账前面）。
+    const base = isAnomalyDebt(debt)
+        ? 0
+        : (Number.isFinite(DEBT_TYPE_BASE[type]) ? DEBT_TYPE_BASE[type] : DEBT_TYPE_BASE_FALLBACK);
     const at = Number(debt?.at) || 0;
     const nowMs = Number(now) || Date.now();
     const ageDays = at > 0 && nowMs > at ? (nowMs - at) / DAY_MS : 0;
@@ -2313,7 +2463,7 @@ export function rankAnchorMatches(anchor, events) {
  *   「是不是所有工具失败都值得作为尾巴记录进来，我怕到时候一两百轮的对话，
  *     这个尾巴也得上百条…清这个尾巴都清到吐都清不」
  *   → **工具失败一律不再进账本**：它改成**轮次简报**里的一行
- *     （见 buildToolFailureBrief：失败几次、几次被闸拦截/重试后成功、真失败点名）。
+ *     （那一行摘要的生成函数已于 2026-11-26 按用户要求删除，本条注入不再产生）。
  *   ★ 唯一仍进账本的例外：**同一个工具连续失败 ≥3 次且中间没成功过** ——
  *     这才可能是工具本身坏了（一条「工具 X 可能坏了」，带证据 + 检索锚点）。
  *
@@ -2360,54 +2510,24 @@ export function checkToolFailed({ failures = [], successes = [], sessionId = '' 
         const reason = last.message === '' ? '（没记下失败原因）' : last.message.slice(0, 160);
         out.push({
             id: 'tool-broken',
-            type: 'loose-end',
+            // ★★ 2026-11-26（用户拍板）：这条**不是欠账**，是**异常提醒**。
+            //   类型走 anomaly（不是四类欠账之一）→ 落账时类型留空，
+            //   读取时按 check 归类回 anomaly → 不进「还有 N 条没清」、不挡收尾。
+            kind: ANOMALY_KIND,
+            type: ANOMALY_KIND,
+            tool,
+            count: run.length,
             content: `工具 ${tool} 可能坏了（连续失败 ${run.length} 次都没成功过）`,
             evidence: `tools/result：${tool} 连续失败 ${run.length} 次，最近一次：${reason}`,
             dueHint: '',
-            // ★ check 用**新**的 id：老账本里的 'tool-failed' 会被一次性清掉，
-            //   这条（唯一仍进账本的工具类欠账）不许被一起清掉。
-            check: 'tool-failed-broken',
+            // ★ check 沿用**老 id**：历史账本里那几条就是靠它归类的
+            //   （换 id 就认不出来 —— 老记录会继续被当成欠账挡路）。
+            check: TOOL_ANOMALY_CHECK_ID,
             // ★ 检索锚点：拿它能搜回当时的原文（关键词 + 时间窗）。
             anchor: buildAnchor({ sessionId, tool, message: last.message, at: last.at }),
         });
     }
     return out;
-}
-
-/**
- * 轮次简报：**这一轮的工具失败，一行**。
- *
- * ★ 口径（用户亲口定的）：工具失败**不进账本**，改成轮次简报里点名 ——
- *   「本轮工具失败 3 次（其中 2 次是被闸拦截或重试后成功，不算真失败）；真失败 1 次：pwpm：退出码 1」
- *   · 被闸拦下的（**合理的设计失败**）与**重试后成功**的 → 不算真失败，不点名；
- *   · 真失败**逐条点名**（工具名 + 人话原因）—— 免得「狼来了」。
- *
- * @param {{failures?: any[], successes?: any[]}} input
- * @returns {string} 简报（这一轮没有失败 → 空串）。
- */
-export function buildToolFailureBrief({ failures = [], successes = [] } = {}) {
-    const list = Array.isArray(failures) ? failures : [];
-    if (list.length === 0) return '';
-    let forgiven = 0;
-    const real = [];
-    for (const failure of list) {
-        if (!failure || typeof failure !== 'object') continue;
-        const tool = typeof failure.tool === 'string' ? failure.tool.trim() : '';
-        const message = typeof failure.message === 'string' ? failure.message.trim() : '';
-        const at = Number(failure.at) || 0;
-        const verdict = classifyToolFailure(message);
-        if (verdict.kind === 'rejected' || latestSuccessAfter(successes, tool, at) > 0) {
-            forgiven += 1;
-            continue;
-        }
-        real.push(`${tool === '' ? '工具' : tool}${message === '' ? '' : `：${message.slice(0, 120)}`}`);
-    }
-    // ★ 2026-11-25 同上：这一句是**每轮都可能出现**的，括号里那句解释原先 27 字，
-    //   压到 14 字 —— 「被闸拦截或重试后成功」→「被拦下或重试成功」，意思一个不少。
-    const head = `本轮工具失败 ${list.length} 次`
-        + (forgiven > 0 ? `（${forgiven} 次已被拦下或重试成功，不算）` : '');
-    if (real.length === 0) return `${head}，无真失败。`;
-    return `${head}；真失败 ${real.length} 次：${real.join('；')}。`;
 }
 
 /**
@@ -2422,7 +2542,7 @@ export function buildToolFailureBrief({ failures = [], successes = [] } = {}) {
  * @returns {Array<{id: string, tool: string, reason: string}>} 该清掉的那些。
  */
 export const TOOL_FAILURE_POLICY_REASON = '按新口径，工具失败不再计入欠账'
-    + '（改在轮次简报里点名；只有同一工具连续失败 3 次才记一条「可能坏了」）';
+    + '（改在轮次简报里点名；同一工具连续失败 3 次的那条是**异常提醒**，不是欠账）';
 
 export function toolFailureDebtsToClear(existing) {
     return (Array.isArray(existing) ? existing : [])
@@ -2430,7 +2550,8 @@ export function toolFailureDebtsToClear(existing) {
             && typeof debt === 'object'
             && String(debt.check ?? '') === 'tool-failed'
             && debt.status !== 'done'
-            && !String(debt.content ?? '').includes('可能坏了'))
+            // ★ 异常提醒不按「老口径 tool-failed」清掉 —— 它归 anomaly 组（纯提醒）。
+            && !isAnomalyDebt(debt))
         .map((debt) => ({
             id: String(debt.id ?? ''),
             tool: parseToolFailureEvidence(debt.evidence)?.tool ?? '',
@@ -2487,7 +2608,9 @@ export function runDebtAutoChecks({
     const candidates = [];
     const push = (item) => {
         if (!item || typeof item !== 'object') return;
-        if (!isDebtKind(item.type)) return;
+        // ★ 异常提醒（anomaly）也进候选 —— 它不是欠账，但**要落账**（信息不能丢：
+        //   哪个工具、连续失败几次、什么时候，都得查得到）。
+        if (!isDebtKind(item.type) && !isAnomalyKind(item.type)) return;
         if (typeof item.content !== 'string' || item.content.trim() === '') return;
         if (typeof item.evidence !== 'string' || item.evidence.trim() === '') return;
         candidates.push(item);
@@ -2965,13 +3088,37 @@ const debtOfEntry = (entry) => (entry && typeof entry === 'object' ? (entry.debt
  * @param {{windowMs?: number}} [options]
  * @returns {any|null} 命中的既有条目；没有则 null。
  */
-export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DEDUPE_WINDOW_MS } = {}) {
+export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DEDUPE_WINDOW_MS, closedContents = null } = {}) {
     const list = Array.isArray(existing) ? existing : [];
     const type = String(candidate?.type ?? '').trim();
     const content = normalizeDebtContent(candidate?.content);
     const at = Number.isFinite(Number(candidate?.at)) ? Number(candidate.at) : Date.now();
     const source = String(candidate?.source ?? '').trim();
     if (type === '' || content === '') return null;
+    // ★★ 2026-11-26（施工单 ①）：**已清掉 / 已豁免的内容，不许再记一次**。
+    //   原来的去重只认「同 type + 同内容 + 时间窗内」，而尾巴（loose-end）更是只认
+    //   「同来源 + 同秒」——于是 `waive` 掉一条之后，下一轮、下一秒生成的同内容尾巴
+    //   又算新条目（真机实测：clean 掉 4 条，紧接着又长回 3 条）。
+    //   豁免只改那条记录的状态、**没有留下「这个内容以后别再记」的痕迹**，这就是根因。
+    //   现在由调用方把「已终结（done/waive）的欠账内容指纹」传进来，命中就直接判重复、
+    //   **不受时间窗限制**（无论隔多少轮都不重记）。
+    const closed = closedContents instanceof Set
+        ? closedContents
+        : (Array.isArray(closedContents) ? new Set(closedContents) : null);
+    if (closed && closed.has(content)) {
+        return {
+            kind: 'owe',
+            at,
+            closed: true,
+            debt: {
+                id: '',
+                type,
+                content: String(candidate?.content ?? '').trim(),
+                source,
+                status: 'closed',
+            },
+        };
+    }
     const cap = Number.isFinite(Number(windowMs)) ? Math.max(0, Math.floor(Number(windowMs))) : DEBT_DEDUPE_WINDOW_MS;
     for (const entry of list) {
         const debt = debtOfEntry(entry);
@@ -2987,6 +3134,65 @@ export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DE
         if (Math.abs(at - entryAt) <= cap) return entry;
     }
     return null;
+}
+
+/**
+ * 同一件事的「投影版」：从 `debts.list()` 的结果（带 status 的欠账对象）算出已终结指纹。
+ *
+ * ★ 为什么要两个版本：账本侧拿到的是 `owe` / `settle` 条目（{@link collectClosedDebtContents}），
+ *   而 `goal_owe` 工具手里拿到的是已经投影好的欠账对象（带 status）。两边都要能挡住重生。
+ *
+ * @param {Array<any>} debts 欠账对象（`{id, type, content, status}`）
+ * @returns {Set<string>} 归一化后的内容指纹集合
+ */
+export function closedDebtContentsFromDebts(debts) {
+    const list = Array.isArray(debts) ? debts : [];
+    const closed = new Set();
+    for (const debt of list) {
+        if (!debt || typeof debt !== 'object') continue;
+        const status = String(debt.status ?? '').trim();
+        if (status !== 'done' && status !== 'waived') continue;
+        const content = normalizeDebtContent(debt.content);
+        if (content !== '') closed.add(content);
+    }
+    return closed;
+}
+
+/**
+ * 收集「已经终结（done / waive）的欠账内容指纹」。
+ *
+ * ★ 为什么需要它：账本里 `settle` 条目只带 `debt.id`、不带内容，而去重是按内容比。
+ *   所以先建 id→content 映射（从 `owe` 条目来），再把「已完成 / 已豁免」那些 id 的内容
+ *   收进一个集合，交给 {@link findDuplicateDebt} 当 `closedContents`。
+ *
+ * ★ 口径：`doing`（在做了）**不算终结**，还会继续挡着去重——只有 done / waive 才闭卷。
+ *
+ * @param {any[]} entries 账本条目（时间正序）
+ * @returns {Set<string>} 归一化后的内容指纹集合
+ */
+export function collectClosedDebtContents(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const contentById = new Map();
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '') !== 'owe') continue;
+        const id = String(entry?.debt?.id ?? '').trim();
+        if (id === '') continue;
+        const content = normalizeDebtContent(entry?.debt?.content);
+        if (content !== '') contentById.set(id, content);
+    }
+    const closed = new Set();
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '') !== 'settle') continue;
+        const action = String(entry?.debt?.action ?? 'done');
+        if (action !== 'done' && action !== 'waive') continue;
+        const id = String(entry?.debt?.id ?? '').trim();
+        if (id === '') continue;
+        const content = contentById.get(id);
+        if (content) closed.add(content);
+    }
+    return closed;
 }
 
 

@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { findDuplicateDebt } from './debts.js';
+import { findDuplicateDebt, collectClosedDebtContents } from './debts.js';
 // ★ t84：新想法队列的条目形状（纯函数模块，账本这边只借它的口径）。
 import { normalizeQueueEntry, reduceQueueEntries } from './queue.js';
 
@@ -2606,6 +2606,9 @@ export function createLedger(port, { logger = console } = {}) {
                         at: Number(entry?.at),
                         source: entry?.debt?.source,
                     },
+                    // ★ 2026-11-26（施工单 ①）：把「已终结 / 已豁免的内容」传进去 ——
+                    //   否则同一指纹每轮都会重生一条（waive 只是改状态，不留指纹）。
+                    { closedContents: collectClosedDebtContents(prior) },
                 );
                 if (dup) {
                     return Object.freeze({ ...dup, deduped: true, mergedInto: dup?.debt?.id ?? '' });

@@ -62,10 +62,19 @@ export function resolveRouteExtractConfig(config = {}, fallback = {}) {
     //   ★ 用户**已保存**的二审配置里那个 routeExtract 优先（不迁移、不覆盖）。
     const primaryProvider = text(source.provider, '');
     const primaryModel = text(source.model, '');
-    return {
+    const out = {
         provider: text(route.provider, text(primaryProvider, text(fallback.provider, ROUTE_EXTRACT_DEFAULT_PROVIDER))),
         model: text(route.model, text(primaryModel, text(fallback.model, ROUTE_EXTRACT_DEFAULT_MODEL))),
     };
+    // ★★ 2026-11-26：抽取模型那一路**也要思考强度**（面板上第四个下拉）。
+    //   口径与二审那组一致：强度是**这个模型自己**的。
+    //   ★ 形状约定：**空串不写进这个键** —— 老配置 / 老断言的 deepEqual 形状一个字不变。
+    //   ★ 「有没有这个键」是有意义的：**带了空串 = 用户选「默认」= 回到模型默认**；
+    //   **没带这个键 = 这次没提这件事 = 沿用现值**（回落来源）。
+    const hasEffort = route.reasoningEffort !== undefined && route.reasoningEffort !== null;
+    const effort = hasEffort ? text(route.reasoningEffort, '') : text(fallback.reasoningEffort, '');
+    if (effort !== '') out.reasoningEffort = effort;
+    return out;
 }
 
 /** 默认评审 provider（可配）。 */

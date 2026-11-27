@@ -2,3 +2,14 @@ node_modules/
 .gate-probe.txt
 *.log
 .DS_Store
+
+# ★ .work/ 是本机干活的临时目录（诊断脚本、截图、一次性补丁、交接文档）——
+#   不入库：对别人没有价值，且经常含本机路径。
+.work/
+
+# ★ data/ 存的是本机用户的目标执行文档与调整记录（可能是私事）。
+#   .npmignore 里同样排除它 —— 既不发包，也不入库。
+data/
+
+# ★ package.json 的实验性备份（改 files 字段时留的）—— 用完就该删，不入库。
+package.json.bak-*

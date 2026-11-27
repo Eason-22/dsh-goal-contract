@@ -183,8 +183,8 @@ test('★★ 数据层：formatContractView 的 rows.items 原样，面板也不
     );
     assert.equal(
         view.rows.map((row) => row.label).join('|'),
-        '目标|修订号|允许|禁止|里程碑 / 阶段',
-        '★ rows 的结构没变',
+        '允许|禁止|里程碑 / 阶段',
+        '★ rows 的结构没变（只是「修订号」那一行撤了）',
     );
 
     // ★ 渲染 + 点开之后，契约对象本身一个字都没动（折叠状态不落契约）。

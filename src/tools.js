@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import nodePath from 'node:path';
 import { exec } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import {
     CONTRACT_FIELDS,
@@ -78,8 +79,14 @@ import {
     normalizeAnchor,
     normalizeDebtInput,
     openDebts,
+    // ★★ 异常提醒（「工具可能坏了」）：收尾时提一嘴的那句 —— **它不是欠账**。
+    //   · buildAnomalyNote：没有异常提醒时返回**空串**（调用方据此什么都不加）。
+    //   · openAnomalies：从整份清单里挑出未清的异常提醒（与 openDebts 同一份口径，互不重叠）。
+    buildAnomalyNote,
+    openAnomalies,
     isTempDocPath,
 findDuplicateDebt,
+closedDebtContentsFromDebts,
     // ★★ M14：把「挂在**已完成**验收里程碑上」的欠账从主清单里摘出去时用的匹配器。
     //   ★ 放 debts.js 而不是 tools.js：debts.js 零依赖（不能 import ledger.js —— 会成环）。
     matchCompletedMilestone,
@@ -119,6 +126,9 @@ phaseOfEntries,
     //   （和 t84 自动路由进队列用的是同一套规整函数 —— 两套形状迟早漂）。
     //   ★ queueStatusAfterRoute：三选一之后队列条目的状态该跟着走（R5）。
     import { makeQueueId, normalizeQueueEntry, QUEUE_STATUSES, queueStatusAfterRoute, reduceAllQueueEntries, reduceQueueEntries, updateQueueEntry } from './queue.js';
+// ★★ 目标执行文档的**落盘**（原子写 + 覆盖写；本仓唯一的写入口）。
+//   ★ changelog-store.js 不依赖 tools.js（单向依赖，不会成环）。
+import { writeExecDoc } from './changelog-store.js';
 
 export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool };
 
@@ -213,6 +223,93 @@ export function debtSummary(debt) {
 function strictObject(properties, required = []) {
     return { type: 'object', properties, required, additionalProperties: false };
 }
+
+// ── ★★ 目标执行文档（exec-doc）────────────────────────────────────────────────
+//   ★ 用户原话（口径不能偏）：
+//     「前者'目标执行文档'负责把最初的沟通细节详细记录下来，并且后续有变化的时候也更新进去，保持是最新的状态」
+//     「是不是还可以做成固定格式的二审代码检验，少了这部分就不行」
+//   ⇒ **固定五个小节**（标题逐字）：缺任何一节 → **拒绝这次调用**（二审）。
+//   ⇒ **不传 execDoc = 完全不参与**：不写、不报错（存量调用一个字都不受影响）。
+//   ⇒ 落盘位置：`<插件目录>/data/<目标id>/exec-doc.md`（与调整记录同一个家）。
+
+/** 目标执行文档必须包含的小节（标题**逐字**；这是二审的依据）。 */
+export const EXEC_DOC_SECTIONS = Object.freeze([
+    '## 背景与目标',
+    '## 讨论过的方案',
+    '## 最终定案',
+    '## 排除项与原因',
+    '## 关键约束',
+]);
+
+/**
+ * 目标执行文档**缺了哪几个小节**（返回缺的小节标题，逐字）。
+ *
+ * ★ 判定口径：**整行**等于小节标题才算数（`## 关键约束` 独占一行）。
+ *   正文里写「见 ## 关键约束」不算 —— 那种写法就是「见对话」，等于当场丢弃细节。
+ *
+ * @param {string} content 文档正文。
+ * @returns {string[]} 缺的小节（按固定顺序）。
+ */
+export function missingExecDocSections(content) {
+    const text = typeof content === 'string' ? content : '';
+    const lines = new Set(text.split(/\r?\n/).map((line) => line.trim()));
+    return EXEC_DOC_SECTIONS.filter((section) => !lines.has(section));
+}
+
+/**
+ * 「目标执行文档缺小节」的**拒绝文案**。
+ *
+ * ★ 必须说清三件事（缺哪几节 / 为什么必须写全 / 可照抄的骨架）——
+ *   只说「格式不对」等于把调用方推回去猜，猜不对就会原样再试一次。
+ *
+ * @param {string[]} missing 缺的小节标题。
+ * @returns {string} 人话（能直接读的拒绝原因）。
+ */
+export function execDocRejectionMessage(missing) {
+    const list = (Array.isArray(missing) ? missing : []).filter((s) => typeof s === 'string' && s !== '');
+    const named = list.map((section) => `「${section}」`).join('、');
+    return '拒绝：目标执行文档缺 ' + list.length + ' 个小节 —— 缺 ' + named
+        + '（本次没有写入账本，也没有写文档）。'
+        + '\n★ 为什么必须写全：这份文档是**上下文压缩后唯一的细节来源** ——'
+        + '压缩一旦发生，对话里的细节会被丢掉；写「见对话」「同上」等于当场丢弃，'
+        + '压缩发生后**无法复原**。'
+        + '\n★ 可照抄的骨架（五个小节标题**逐字**照抄，内容自己写）：'
+        + '\n  ## 背景与目标'
+        + '\n  <为什么做这件事、要达成什么>'
+        + '\n  ## 讨论过的方案'
+        + '\n  <考虑过哪些做法、为什么考虑>'
+        + '\n  ## 最终定案'
+        + '\n  <最后选了哪个、为什么>'
+        + '\n  ## 排除项与原因'
+        + '\n  <哪些做法没选、为什么排除>'
+        + '\n  ## 关键约束'
+        + '\n  <不许碰的东西、必须遵守的条件>';
+}
+
+/**
+ * 本插件自己的根目录（`.../dsh-goal-contract`）。
+ *
+ * ★ 目标执行文档落在它下面的 `data/` 里（用户原话：「存放要在插件目录……就属于这个插件的/data」）。
+ * ★ 从 `import.meta.url` 推（`src/tools.js` 的上一级就是插件根）——
+ *   不靠宿主注入：宿主那边不用多接一处，单测也能直接用。
+ */
+const PLUGIN_ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * `execDoc` 参数的 schema 描述。
+ *
+ * ★ 放这里（**参数说明**）而不是工具 description 里：工具 description 每轮都进模型上下文，
+ *   有 700 码点预算；参数说明不占那个预算，可以把话说全。
+ *
+ * @type {string}
+ */
+const EXEC_DOC_PARAM_DESCRIPTION = '目标执行文档正文（可选）：把最初的沟通细节详细记下来。'
+    + '★ 必须含这五个小节标题（**逐字**，每条独占一行）：'
+    + '## 背景与目标 / ## 讨论过的方案 / ## 最终定案 / ## 排除项与原因 / ## 关键约束。'
+    + '缺任何一节 → 这次调用会被拒（这份文档是**上下文压缩后唯一的细节来源**，'
+    + '写「见对话」「同上」等于当场丢弃，压缩发生后无法复原）。'
+    + '★ 落在 <插件目录>/data/<目标id>/exec-doc.md，**覆盖写**'
+    + '（后续有变化的时候再传一次，就保持成最新的状态）。';
 
 // ── ★★ t56：占用看板（进程内登记表）───────────────────────────────────────────
 //   ★ 为什么放在 tools.js：工具处理函数在这里，闸在 index.js —— 两边 import 的是
@@ -434,6 +531,12 @@ const ACCEPTANCE_SCHEMA = {
         ],
     },
     description: '怎么算做对了（可核对的验收点）。'
+        // ★★ 2026-11-26（施工单②）：给一段**可照抄**的模板 ——
+        //   模型之前常把对象摊平成一串伪 XML（`<title>…</title>`），账本里就存成了乱码。
+        //   ★ 这一段放在 **schema 的 description** 里（不是工具 description）——
+        //     工具 description 有 700 码点硬上限（test/tool-descriptions.test.mjs），这里没有。
+        + '★★ 可照抄：acceptance: [{title:"验收条", milestones:[{id:"m1", title:"可观察的行为"}]}]'
+        + '（老写法 acceptance: ["一句话验收"] 照旧能用）'
         + '两种写法都行：① 一句话一条；② {title, milestones:[{id,title}]} ——'
         + '每个里程碑能单独标完成（goal_accept 带 milestone），收尾时没做完会被挡下来。'
         + '★ 里程碑要写成**可观察的行为**、且**能被一条命令直接证明**：'
@@ -441,6 +544,207 @@ const ACCEPTANCE_SCHEMA = {
         + '补证多次只会记一条欠账、不会锁死（换一条不同的证据仍可继续）。'
         + '★ 每条验收还可以带一个**可选的 trigger**（用户原话摘录）：写上它，将来就能回溯「这条验收是用户哪句话让你加的」；不写完全不影响任何行为。',
 };
+
+/**
+ * ★★ 验收条目的**参数解码层**（2026-11-26 施工单②：修「对象被摊平成伪 XML」）。
+ *
+ * ★ 现象（用户实际遇到的）：调用 goal_declare / goal_amend 传 `acceptance` 时，
+ *   模型有时把**对象**摊平成一串伪 XML（`<title>…</title><milestones>…</milestones>`）
+ *   或一串 JSON 文本（`{"title":…,"milestones":[…]}`）。
+ *   老写法「字符串数组」照旧能声明，于是那份伪 XML 就被当成**一条普通标题**原样存进账本 ——
+ *   面板渲染出错的里程碑，`goal_accept` 再按序号对不上。
+ *
+ * ★ 这一层只做三件事：
+ *   ① **对象条目 → 原样保留**（title / milestones 仍是对象，绝不摊平成文本）；
+ *   ② **字符串条目 → 认出「伪 XML / JSON 化的对象」就还原成对象**；
+ *      认不出（普通老式标题）→ **原样保留**（向后兼容：老调用方式零感知）；
+ *   ③ 非法输入（undefined / 非数组）→ 空数组，不崩。
+ *
+ * ★★ 铁律：**不许用 `String()` 把对象兜底成文本** —— 那正是这个 bug 的根源
+ *   （对象一旦变成字符串，结构就没了，面板和 goal_accept 全对不上）。
+ */
+
+/** 伪 XML 里被转义过的字符 → 真字符（尖括号 / 引号要还原）。 */
+const ACCEPTANCE_XML_ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+
+/**
+ * 还原伪 XML 文本里的转义字符。
+ * @param {string} text
+ * @returns {string}
+ */
+function unescapeAcceptanceXml(text) {
+    if (typeof text !== 'string') return '';
+    return text.replace(
+        /&(lt|gt|quot|apos|amp);/gu,
+        (_match, name) => ACCEPTANCE_XML_ENTITIES[name] ?? `&${name};`,
+    );
+}
+
+/**
+ * 取伪 XML 里某个标签的内容（取不到 → 空串）。
+ * @param {string} text
+ * @param {string} tag
+ * @returns {string}
+ */
+function readAcceptanceXmlTag(text, tag) {
+    const pattern = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'iu');
+    const match = pattern.exec(text);
+    return match ? unescapeAcceptanceXml(match[1]) : '';
+}
+
+/**
+ * 从一段伪 XML 文本里还原**一条**验收条目（`{title, milestones}`）。
+ *
+ * @param {string} text
+ * @returns {{title: string, milestones: Array<{id: string, title: string}>}|null} 认不出 → null
+ */
+function decodePseudoXmlAcceptanceItem(text) {
+    if (!/<title>/iu.test(text)) return null;
+    const title = readAcceptanceXmlTag(text, 'title');
+    if (title.trim() === '') return null;
+    const milestones = [];
+    const block = readAcceptanceXmlTag(text, 'milestones');
+    if (block !== '') {
+        const pattern = /<(milestone|item)>([\s\S]*?)<\/\1>/giu;
+        let match = pattern.exec(block);
+        while (match !== null) {
+            const chunk = match[2];
+            const rawId = readAcceptanceXmlTag(chunk, 'id').trim();
+            const id = rawId === '' ? `m${milestones.length + 1}` : rawId;
+            const rawTitle = readAcceptanceXmlTag(chunk, 'title');
+            milestones.push({ id, title: rawTitle.trim() === '' ? id : rawTitle });
+            match = pattern.exec(block);
+        }
+    }
+    return { title, milestones };
+}
+
+/**
+ * 从一段伪 XML 文本里还原**整个数组**（`<acceptance><item>…</item></acceptance>`）。
+ *
+ * @param {string} text
+ * @returns {Array<object>|null} 认不出 → null
+ */
+function decodePseudoXmlAcceptanceList(text) {
+    if (!/<acceptance>/iu.test(text)) return null;
+    const block = readAcceptanceXmlTag(text, 'acceptance');
+    const items = [];
+    const pattern = /<item>([\s\S]*?)<\/item>/giu;
+    let match = pattern.exec(block);
+    while (match !== null) {
+        const item = decodePseudoXmlAcceptanceItem(match[1]);
+        // ★ 认不全就整体放弃（宁可原样保留，也不猜一半）。
+        if (item === null) return null;
+        items.push(item);
+        match = pattern.exec(block);
+    }
+    return items.length > 0 ? items : null;
+}
+
+/**
+ * 从一段 JSON 文本里还原验收条目（或整个数组）。
+ *
+ * @param {string} text
+ * @returns {object|Array<object>|null} 认不出 → null
+ */
+function decodeJsonAcceptance(text) {
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+    let parsed;
+    try {
+        parsed = JSON.parse(trimmed);
+    } catch {
+        return null;
+    }
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string') return parsed;
+    return null;
+}
+
+/**
+ * 解码**一个**字符串条目（伪 XML / JSON 化的对象）。
+ *
+ * ★ 认不出（普通老式标题）→ 返回 null，调用方**原样保留**那个字符串。
+ *
+ * @param {string} text
+ * @returns {object|Array<object>|null}
+ */
+function decodeAcceptanceStringEntry(text) {
+    // ★ 顺序要紧：`<acceptance><item><title>…` 先按「整个数组」认，
+    //   否则会被「单条」那套只认出第一条，白白丢掉后面的条目。
+    return decodePseudoXmlAcceptanceList(text)
+        ?? decodePseudoXmlAcceptanceItem(text)
+        ?? decodeJsonAcceptance(text);
+}
+
+/**
+ * 把工具参数里的 `acceptance` 解码成**结构化数组**（永不抛错）。
+ *
+ * ★ 向后兼容（硬要求）：老式「字符串数组」进去，出来还是字符串数组 ——
+ *   认不出是不是「对象被摊平」的普通标题，就**原样保留**。
+ *
+ * @param {any} input 原始参数（数组 / 单个 JSON 串 / 单个伪 XML 串 / undefined）。
+ * @returns {Array<any>} 解码后的条目数组（对象条目保持对象；老式字符串保持字符串）。
+ */
+export function normalizeAcceptanceInput(input) {
+    let list = input;
+    if (typeof list === 'string') {
+        const decoded = decodeAcceptanceStringEntry(list);
+        list = Array.isArray(decoded) ? decoded : (decoded === null ? [list] : [decoded]);
+    }
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const entry of list) {
+        if (typeof entry === 'string') {
+            const decoded = decodeAcceptanceStringEntry(entry);
+            if (Array.isArray(decoded)) {
+                out.push(...decoded);
+            } else if (decoded === null) {
+                // ★ 普通老式标题 → **原样保留**（一个字都不许动）。
+                out.push(entry);
+            } else {
+                out.push(decoded);
+            }
+            continue;
+        }
+        // ★ 对象条目 → **原样保留**（绝不 `String(entry)` 摊平成文本）。
+        out.push(entry);
+    }
+    return out;
+}
+
+/**
+ * 把工具参数里的 `acceptance` 解码好再交给契约归一化。
+ *
+ * ★ **没给 acceptance 时一个字都不许动**：不给 ≠ 给空数组 ——
+ *   空数组会把基线里已有的验收条**清空**（重复 declare 只带 objective 时会踩到）。
+ *
+ * @param {any} args 工具参数。
+ * @returns {any} 复制一份（带解码后的 acceptance）；没给 acceptance 时原样返回。
+ */
+function withDecodedAcceptance(args) {
+    if (!args || typeof args !== 'object') return args;
+    if (args.acceptance === undefined) return args;
+    return { ...args, acceptance: normalizeAcceptanceInput(args.acceptance) };
+}
+
+/**
+ * 把一个字段取成字符串 —— **对象不许被 `String()` 摊平成文本**。
+ *
+ * ★ 为什么不用 `String(value ?? '')`：那正是「对象被摊平成伪 XML」的根源 ——
+ *   对象一旦变成 "[object Object]" / "{\"title\":…}"，结构就没了，
+ *   面板渲染与 goal_accept 的序号全都对不上。
+ *   数字 / 布尔照旧转成字符串（老行为不变），只有对象返回空串。
+ *
+ * @param {any} value 原始字段值。
+ * @returns {string}
+ */
+function plainText(value) {
+    if (typeof value === 'string') return value;
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'object') return '';
+    return String(value);
+}
 
 /**
  * 五个工具共用的输出契约。
@@ -479,6 +783,36 @@ const ACCEPTANCE_SCHEMA = {
 
 /** 证据条目的三种 kind（**唯一真相**：参数说明与 output schema 都从这里派生）。 */
 export const EVIDENCE_ITEM_KINDS = Object.freeze(['command', 'file', 'record', 'semantic', 'byUser']);
+
+/**
+ * goal_accept 的**可照抄证据模板**（模型照着填就能过，不用先理解机制）。
+ *
+ * ★ 为什么落在**参数 schema 的 description**、而不是工具 description：
+ *   - 工具 description 有 **700 码点硬上限**（test/tool-descriptions.test.mjs 逐条断言）。
+ *     goal_accept 那条已经 689 码点（只剩 11），而这段是「三种形态 + 三条禁令」的**长规格**，
+ *     塞进去必然把那条测试弄红 —— 这正是它不放工具 description 的原因。
+ *   - 参数说明同样**每轮可见、调用前必读**（它就贴在 evidence 这个参数旁边），
+ *     而且按 docs/model-guidance-first.md 第 3 节「长规格和短唤起必须分开」，
+ *     长规格本来就该待在参数说明里。
+ *
+ * ★ 三条禁令都是**真会被拒**的坑（不是吓唬），每条都能在源码里对上：
+ *   - 裸对象：evidence 的 schema 只收 `string` 或 `array`（oneOf）；
+ *     直接把 `{kind:"file",...}` 当 evidence 传 → 不进数组分支 → 落到「必须带 evidence」失败分支。
+ *   - semantic：审法默认「只用代码核对」（critic.enabled 默认 false），
+ *     语义断言只由验收员判 —— 会被退回（handleAccept 里 review.verdict === 'disabled' 分支）。
+ *   - shell 元字符：checkEvidenceCommand 的 EVIDENCE_FORBIDDEN_TOKENS 会拒 ; | & > < 等。
+ */
+export const EVIDENCE_TEMPLATE = [
+    '★★ 可照抄的证据模板（字段名是真名，照抄即可）：',
+    '· 一条命令（最常用）：evidence:"node --test test/panel.test.mjs"',
+    '· 一条文件：evidence:[{kind:"file",path:"docs/a.md",expectContains:"原文"}]',
+    '· 多份证据：evidence:[{kind:"command",command:"node --test test/a.test.mjs"},'
+        + '{kind:"file",path:"docs/a.md",expectContains:"原文"}]',
+    '★★ 三条禁令（照抄就能避开）：',
+    '· evidence 必须是**字符串或数组**：传裸对象（{kind:"file",...} 直接当 evidence）会被拒 —— 数组要写成 [ {...} ]。',
+    '· 审法是「只用代码核对」（默认）时 kind=semantic 会被退回（语义断言只由验收员判）—— 改用 kind=command / file / record。',
+    '· 证据命令里不许出现 shell 元字符 ; | & > <（一次只跑一条命令）；要跑多条请写成脚本文件再 node 跑它。',
+].join('\n');
 
 /** 一条 file 证据最多读多少字节（超了就不逐字核对 —— 读大文件会拖慢每一轮）。 */
 export const MAX_EVIDENCE_FILE_BYTES = 1024 * 1024;
@@ -1244,6 +1578,9 @@ const QUEUE_SETTLE_TOOL_OUTPUT = {
             matchedBy: { type: 'string', enum: ['id', 'text'] },
             // 按文字挑时的相似度（按 id 挑时不带这个字段）。
             similarity: { type: 'number' },
+            // ★ task-4：按文字挑时的**相似度阈值**（挑不中时也带这个字段 ——
+            //   让调用方知道差多少、也能自己判断是「改口」还是「按 id 精确指定」）。
+            minScore: { type: 'number' },
             // 当前还开着几条 / 分别是什么。
             openCount: { type: 'integer' },
             open: {
@@ -2691,21 +3028,38 @@ export function textSimilarity(left, right) {
 }
 
 /**
+ * ★★ task-4：兜底结算的**相似度阈值** —— 低于它就**不许配**。
+ *
+ * ★ 为什么是这个数（0.5）：
+ *   `textSimilarity` 是**相邻 2 字片段的 Dice 系数**。中文短句里，分数掉到 0.3
+ *   以下基本是「都含『修复』两个字」「都含『飞书』两个字」这类**巧合匹配** ——
+ *   两条说的根本不是一件事。配上它 = **乱记一笔账**（用户看到的是「关掉的不是
+ *   我说过的那件事」），比不结算坏得多。
+ *   0.5 之上才算「这两句说的是同一件事」：同义改写（0.7~0.9）稳过，
+ *   只差一两个字（0.9+）当然也过。
+ * ★ 为什么不能「取最高分就行」：那正是**乱配**的根源 ——
+ *   以前只判 `score <= 0`，于是 0.01 分也会配上。
+ */
+export const SIMILARITY_MIN = 0.5;
+
+/**
  * ★★ task-22：按**文字相似度**挑一条最像的队列条目（兜底结算用）。
  *
  * ★ 为什么要有：兜底原来是「无条件取最后一条 open」——
  *   多条待办同时挂着时会关错（用户看到的是「关掉的不是我说过的那件事」）。
  *   改成按文字相似度挑**最像的那一条**。
  *
- * ★ 全都不像（最高分 0）时返回 null —— 由调用方**退回取最后一条 open**
- *   （旧行为不许丢：「不结账」正是要修的那个 bug）。
+ * ★★ task-4：**分数低于阈值（`SIMILARITY_MIN`）→ 返回 null**。
+ *   以前只判 `score <= 0` —— 于是 0.01 分也会配上（= 乱记一笔账）。
+ *   现在「配不上」是一个**明确的结果**：由调用方如实告诉模型「这次没结算」，
+ *   **不许**再退回「最后一条 open」硬配。
  *
  * ★ 并列（分数一样）时取**靠后**的那条（与旧兜底「取最后一条」方向一致）。
  *
  * @param {any[]} entries 候选队列条目。
  * @param {string[]} texts 这次销账带的原文片段。
- * @returns {{entry: any, score: number, candidates: number}|null}
- *   挑得到时给「挑中的那条 + 相似度 + 候选条数」；全都不像时给 null。
+ * @returns {{entry: any, score: number, candidates: number, minScore: number}|null}
+ *   挑得到时给「挑中的那条 + 相似度 + 候选条数 + 阈值」；配不上（不够像）时给 null。
  */
 export function pickMostSimilarQueueEntry(entries, texts) {
     const list = Array.isArray(entries) ? entries : [];
@@ -2728,9 +3082,10 @@ export function pickMostSimilarQueueEntry(entries, texts) {
             bestScore = score;
         }
     }
-    // ★ 全都不像（0 分）→ null：调用方退回「最后一条 open」，不许不结账。
-    if (best === null || bestScore <= 0) return null;
-    return { entry: best, score: bestScore, candidates: list.length };
+    // ★★ task-4：配不上的判据是「分数低于阈值」，不再只是「0 分」。
+    //   （0.01 分也配 = 乱记一笔账 —— 比不结算坏得多。）
+    if (best === null || bestScore < SIMILARITY_MIN) return null;
+    return { entry: best, score: bestScore, candidates: list.length, minScore: SIMILARITY_MIN };
 }
 
 /**
@@ -2775,12 +3130,40 @@ downgradeApproved = null,
     //   ★ 与 t69 的 downgradeApproved 同一个坑：**中间层不转手，单测全绿、真机永远拿不到**。
     //     所以 registerGoalTools 也必须转手（接线守卫用例会遍历键名比对）。
     routeState = null,
+    // ★★ 目标执行文档的**写入器**（可注入，便于测试把文件写到临时目录）。
+    //   签名：(goalId, content) => string|null（写到的绝对路径；失败 → null）
+    //   ★ 不注入 → 用默认实现：写到**插件自己的** data/<目标id>/exec-doc.md。
+    execDocWriter = null,
 } = {}) {
     if (!ledger || typeof ledger.append !== 'function') {
         throw new Error('工具需要一个账本（ledger）');
     }
     // ★ 欠账服务：模型侧（goal_owe / goal_settle）与面板侧共用**同一份**判定。
     const debts = createDebtService({ ledger, logger, now, pathExists });
+
+    /**
+     * 写目标执行文档（**覆盖写**，保持最新状态）。
+     *
+     * ★ 写不进去**只 warn、不抛**：文档写不进去不该把「声明 / 修订目标契约」这件事一起搞挂。
+     * ★ 注入的写入器抛错也一样按「没写」处理（不许把异常穿到工具外面）。
+     *
+     * @param {string} goalId 目标 id。
+     * @param {string} content 文档正文。
+     * @returns {string|null} 写到的绝对路径；没写成 → null。
+     */
+    const writeExecDocument = (goalId, content) => {
+        try {
+            if (typeof execDocWriter === 'function') {
+                return execDocWriter(goalId, content) ?? null;
+            }
+            return writeExecDoc(goalId, content, { pluginRoot: PLUGIN_ROOT, logger });
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-contract] 目标执行文档写入失败（按没写处理）: ${error?.message ?? error}`,
+            );
+            return null;
+        }
+    };
 
     /**
      * 契约写进账本后**同步**通知守卫更新内存快照。
@@ -3076,6 +3459,15 @@ downgradeApproved = null,
 
     const handleDeclare = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
+        // ★★ 目标执行文档的二审（**先于写账本**）：传了 execDoc 就得五个小节齐。
+        //   ★ 不传 = 完全不参与（不写、不报错）—— 存量调用一个字都不受影响。
+        const execDocInput = typeof args?.execDoc === 'string' ? args.execDoc : null;
+        if (execDocInput !== null) {
+            const missing = missingExecDocSections(execDocInput);
+            if (missing.length > 0) {
+                return failure(goalId, execDocRejectionMessage(missing));
+            }
+        }
         // ★★ t9（F-I）：**已有契约时以它为基线**（与 handleAmend 的 normalizeContract(patch, current) 一致）——
         //   否则「没给的字段」会被**清空**：重复 declare 只带 objective 就会静默清空 allow / deny。
         //   ★ deny 是**禁止项**：清空它 = 范围变宽 = 实质放松，而降级判定按设计不看 allow / deny，
@@ -3084,7 +3476,9 @@ downgradeApproved = null,
         const current = await ledger.read(goalId);
         let contract;
         try {
-            contract = normalizeContract(args, current ? current : emptyContract());
+            // ★ 2026-11-26（施工单②）：先把 acceptance 解码（伪 XML / JSON 文本 → 结构化对象），
+            //   再交给契约归一化 —— 对象不许在这一步之前被摊平成文本。
+            contract = normalizeContract(withDecodedAcceptance(args), current ? current : emptyContract());
         } catch (error) {
             return failure(goalId, `目标契约格式不对：${error?.message ?? error}（本次没有写入账本）`);
         }
@@ -3167,7 +3561,9 @@ downgradeApproved = null,
             //     同一个语义、两个入口，不该只有一边有守卫。
             //   ★ 必须在**写账本之前**拒（否则修订号已经被噪音污染）。
             const changed = diffContracts(current, contract);
-            if (Object.keys(changed).length === 0) {
+            // ★ 目标执行文档**也算一次真变化**（文档内容真的变了 = 记录变了，不是空转）。
+            //   不带 execDoc 的重复声明照旧拒（那条闸一个字都不动）。
+            if (Object.keys(changed).length === 0 && execDocInput === null) {
                 return failure(
                     goalId,
                     '拒绝：这次重复声明**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
@@ -3221,6 +3617,10 @@ downgradeApproved = null,
         });
         // 快照同步更新：守卫下一眼就能看到这份契约（不等异步刷新）。
         notifyContractChanged(goalId, entry.to, entry);
+        // ★★ 目标执行文档落盘（**覆盖写**：保持最新状态，不追加）。
+        //   ★ 写在账本成功**之后**：账本写成功 = 这次声明成立；
+        //   文档写不进去只 warn（writeExecDocument 自己吞异常），不把声明搞挂。
+        const execDocPath = execDocInput === null ? null : writeExecDocument(goalId, execDocInput);
         // 原生目标联动（开关关着 / 没有 goals 服务 / 不是主会话 → 什么都不做）。
         const nativeNote = await syncNativeGoal({ objective: contract.objective, exec });
         const prefix = current ? '目标契约已修订' : '目标契约已声明';
@@ -3260,6 +3660,7 @@ downgradeApproved = null,
                 + '后续所有改动都要落在这份契约里；要改它请调用 goal_amend 并写清理由。'
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
+                + (execDocPath ? `（目标执行文档已写入：${execDocPath}）` : '')
                 + (wordingHints.length > 0
                     // ★ 措辞提醒**不阻塞**：声明已经成功了，这里只是把「怎么写才对」说清楚。
                     ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次声明已经生效**）：\n`
@@ -3290,6 +3691,15 @@ downgradeApproved = null,
     // ── goal_amend ──────────────────────────────────────────────────────────
     const handleAmend = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
+        // ★★ 目标执行文档的二审（**先于写账本**）：传了 execDoc 就得五个小节齐。
+        //   ★ 不传 = 完全不参与（不写、不报错）—— 存量调用一个字都不受影响。
+        const execDocInput = typeof args?.execDoc === 'string' ? args.execDoc : null;
+        if (execDocInput !== null) {
+            const missing = missingExecDocSections(execDocInput);
+            if (missing.length > 0) {
+                return failure(goalId, execDocRejectionMessage(missing));
+            }
+        }
         const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
         // ★★★ t78：把 ack 从「自证」变成「可被事后推翻的断言」——
         //   记下当期 round intent（最近一条 kind=round 的 intent，没有就 null），
@@ -3316,10 +3726,15 @@ downgradeApproved = null,
         }
         const patch = {};
         for (const field of CONTRACT_FIELDS) {
-            if (args?.[field] !== undefined) patch[field] = args[field];
+            if (args?.[field] === undefined) continue;
+            // ★ 2026-11-26（施工单②）：acceptance 走解码层（伪 XML / JSON 文本 → 结构化对象）。
+            patch[field] = field === 'acceptance'
+                ? normalizeAcceptanceInput(args[field])
+                : args[field];
         }
-        if (Object.keys(patch).length === 0) {
-            return failure(goalId, 'goal_amend 没有带上任何要改的内容（objective / allow / deny / acceptance 至少给一个）');
+        // ★ execDoc 也算「带上了要改的内容」（文档更新本身就是要改的东西）。
+        if (Object.keys(patch).length === 0 && execDocInput === null) {
+            return failure(goalId, 'goal_amend 没有带上任何要改的内容（objective / allow / deny / acceptance / execDoc 至少给一个）');
         }
         const current = await ledger.read(goalId);
         if (!current) {
@@ -3337,7 +3752,9 @@ downgradeApproved = null,
         //   但实际发生的是「某条里程碑完成了」，不是「目标变了」。
         //   标准：里程碑完成 / 进展 → goal_milestone；只有目标本身（范围 / 验收 / 方向）
         //   真的变了才该 goal_amend。**必须在写账本之前拒**，否则修订号会被噪音污染。
-        if (Object.keys(changed).length === 0) {
+        // ★ 目标执行文档**也算一次真变化**（文档内容真的变了 = 记录变了，不是空转）。
+        //   不带 execDoc 的空修订照旧拒（那条闸一个字都不动）。
+        if (Object.keys(changed).length === 0 && execDocInput === null) {
             return failure(
                 goalId,
                 '拒绝：这次修订**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
@@ -3446,6 +3863,10 @@ downgradeApproved = null,
         });
         // 快照同步更新：守卫下一眼就能看到修订后的契约（不等异步刷新）。
         notifyContractChanged(goalId, entry.to, entry);
+        // ★★ 目标执行文档落盘（**覆盖写**：后续有变化时再传一次即可保持最新状态）。
+        //   ★ 写在账本成功**之后**：账本写成功 = 这次修订成立；
+        //   文档写不进去只 warn（writeExecDocument 自己吞异常），不把修订搞挂。
+        const execDocPath = execDocInput === null ? null : writeExecDocument(goalId, execDocInput);
         if (missingCard && typeof onApprovalMissing === 'function') {
             try {
                 onApprovalMissing({ goalId, at, entry });
@@ -3517,6 +3938,7 @@ downgradeApproved = null,
                 : '')
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
+                + (execDocPath ? `（目标执行文档已写入：${execDocPath}）` : '')
                 + (wordingHints.length > 0
                     // ★ 措辞提醒**不阻塞**：修订已经生效，这里只是把「怎么写才对」说清楚。
                     ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次修订已经生效**）：\n`
@@ -4521,7 +4943,27 @@ downgradeApproved = null,
             content: args?.content,
             at: now(),
             source: 'model',
+        }, {
+            // ★ 2026-11-26（施工单 ①）：已清掉 / 已豁免的同内容欠账，**不许再记一次**。
+            closedContents: closedDebtContentsFromDebts(existingDebts),
         });
+        if (duplicate?.closed) {
+            const openList = openDebts(existingDebts);
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                kind: 'owe',
+                debtId: '',
+                debtType: duplicate?.debt?.type ?? '',
+                debtStatus: 'closed',
+                openCount: openList.length,
+                debts: openList.map((debt) => debtSummary(debt)),
+                message: '这条欠账**早前已经清掉 / 豁免过了**（同类型 + 同内容），所以不再记第二次 —— '
+                    + '同一个问题记两遍没有意义，账本里那条账照旧在（可用 goal_debts 复核）。'
+                    + '这个会话现在有 ' + openList.length + ' 条未清欠账。',
+            };
+        }
         if (duplicate) {
             const mergedId = duplicate?.debt?.id ?? duplicate?.id ?? '';
             const open = openDebts(existingDebts);
@@ -4812,6 +5254,16 @@ downgradeApproved = null,
         //   逐条摆出来让模型当场裁决 —— 能并入里程碑的并入，不能的明确说「另开新目标」或放弃。
         //   不做这一步，这些想法会在主目标完成后静默消失（用户要的是「逐项裁决」）。
         const openIdeas = reduceGoalQueue(await ledger.history(goalId));
+        // ★★ 异常提醒（**不是欠账**）：收尾时提一嘴，但**绝不挡收尾**（它本来就是纯提醒）。
+        //   · 走 debts.list（不是 debts.open）—— open 是「还有 N 条没清」的口径，已经排除了异常提醒。
+        //   · buildAnomalyNote 没有异常提醒时返回**空串** → 拼上去等于一个字都不加。
+        //   · 账本读不出来也不许把「已经写进账本的完成」搞崩 → 拿不到就当没有。
+        let anomalyNote = '';
+        try {
+            anomalyNote = buildAnomalyNote(openAnomalies(await debts.list(goalId)));
+        } catch (error) {
+            logger?.debug?.(`[dsh-goal-contract] 异常提醒汇总读不出来（不影响收尾）: ${error?.message ?? error}`);
+        }
         return {
             ok: true,
             status: 'ok',
@@ -4840,7 +5292,10 @@ downgradeApproved = null,
                         + '能并入里程碑的用 goal_amend 并入；确实该另起一件事的，明确说「另开新目标」或「放弃」并写清理由。\n'
                         + openIdeas.map((idea, index) => `${index + 1}. ${idea.text}`).join('\n')
                     : '')
-                + '完成状态已写进账本；重新开工走 goal_declare / goal_amend 会把状态改回进行中。',
+                + '完成状态已写进账本；重新开工走 goal_declare / goal_amend 会把状态改回进行中。'
+                // ★★ 异常提醒提一嘴（纯提醒、不用清账、不挡收尾）。
+                //   没有异常提醒时 buildAnomalyNote 返回空串 → 这里等于一个字都不加。
+                + anomalyNote,
         };
     };
 
@@ -5298,7 +5753,8 @@ downgradeApproved = null,
                 const done = stateItem
                     ? hit?.checked === true
                     : one?.done === true;
-                return { title: String(one?.title ?? ''), done };
+                // ★ 2026-11-26（施工单②）：**不许用 `String()` 把对象摊平成文本**。
+                return { title: plainText(one?.title), done };
             });
             const allMilestonesDone = milestones.length > 0 && milestones.every((one) => one.done === true);
             const done = stateItem
@@ -5611,7 +6067,7 @@ downgradeApproved = null,
         //   ★ t31：replace 的队列状态跟 append 一样（noted）—— queue.js 的映射表里没有
         //     replace（queue.js 不在本次改动范围内），所以这里把**查状态用的动作**映射成
         //     append；**账本 reason 里记的仍是真实的动作**（replace），账本不说假话。
-        await settleQueueStatus(
+        const queueSettle = await settleQueueStatus(
             goalId,
             action,
             [quote, String(pending.userText ?? '').trim()],
@@ -5619,6 +6075,13 @@ downgradeApproved = null,
             revision,
             action === 'replace' ? 'append' : action,
         );
+        // ★★ task-4：这次**队列没结算**时，要把这件事**如实告诉模型**
+        //   （否则模型以为那条待办已经销掉了 —— 模型看到的与账本对不上）。
+        //   触发条件：按 id 没匹配上 + 相似度又不够（低于 `SIMILARITY_MIN`）→
+        //   **不许**退回「最后一条 open」硬配（那是乱记一笔账）。
+        const settleNote = String(queueSettle?.note ?? '') === ''
+            ? ''
+            : ` ⚠ 队列这次没有结算：${queueSettle.note}`;
         // ③ 动作本身的**效果**。
         if (action === 'append') {
             const before = String(current.objective ?? '');
@@ -5656,7 +6119,8 @@ downgradeApproved = null,
                 message: `已并入目标（append）：目标末尾追加了「${appendText}」（原有目标一个字都没改）。`
                     + `目标现在是 revision ${amended.revision}。`
                     + (reason === '' ? '' : `理由：${reason}`)
-                    + (nativeNote ? `（${nativeNote}）` : ''),
+                    + (nativeNote ? `（${nativeNote}）` : '')
+                    + settleNote,
             };
         }
         // ★★ t31：**replace** —— 把目标**整段换成** replaceText（不是追加一段）。
@@ -5694,7 +6158,8 @@ downgradeApproved = null,
                     + `目标现在是 revision ${amended.revision}。`
                     + `旧目标没有丢：它原样留在账本这一条 amend 的 from 里，可用 goal_history 查回。`
                     + (reason === '' ? '' : `理由：${reason}`)
-                    + (nativeNote ? `（${nativeNote}）` : ''),
+                    + (nativeNote ? `（${nativeNote}）` : '')
+                    + settleNote,
             };
         }
         // ★★ t30：**reopen** —— 把某条已做完的里程碑拉回「没做完」，目标回到「进行中」。
@@ -5761,7 +6226,8 @@ downgradeApproved = null,
                 revision: amended.revision,
                 message: `已重开第 ${reopenTarget.index} 条「${reopenTarget.title}」：它回到「没做完」，`
                     + '目标也回到「进行中」（目标那句话一个字都没改）。'
-                    + (reason === '' ? '' : `理由：${reason}`),
+                    + (reason === '' ? '' : `理由：${reason}`)
+                    + settleNote,
             };
         }
         // ★★ t30：**add** —— 新增一条里程碑（加到里程碑清单末尾），目标回到「进行中」。
@@ -5770,7 +6236,9 @@ downgradeApproved = null,
             const items = list.map((one) => (typeof one === 'string'
                 ? { title: one, milestones: [] }
                 : {
-                    title: String(one?.title ?? ''),
+                    // ★ 2026-11-26（施工单②）：**不许用 `String()` 把 title 兜底成文本** ——
+                    //   title 本来就该是字符串；对象不许变成 "[object Object]"。
+                    title: plainText(one?.title),
                     milestones: Array.isArray(one?.milestones) ? one.milestones : [],
                 }));
             const next = { ...current, acceptance: [...items, { title: addText, milestones: [] }] };
@@ -5798,7 +6266,8 @@ downgradeApproved = null,
                 action,
                 revision: amended.revision,
                 message: `已新增一条里程碑「${addText}」，目标回到「进行中」（原有目标一个字都没改）。`
-                    + (reason === '' ? '' : `理由：${reason}`),
+                    + (reason === '' ? '' : `理由：${reason}`)
+                    + settleNote,
             };
         }
         if (action === 'queue') {
@@ -5840,7 +6309,8 @@ downgradeApproved = null,
                 action,
                 message: '已记入未完结事项（新想法）：目标一个字都没改，这句话先攒着，'
                     + '主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。'
-                    + (reason === '' ? '' : `理由：${reason}`),
+                    + (reason === '' ? '' : `理由：${reason}`)
+                    + settleNote,
             };
         }
         // skip：路由记录本身就是全部留痕（跳过了哪句话 + 理由）。
@@ -5852,7 +6322,8 @@ downgradeApproved = null,
             kind: 'route',
             action,
             message: '已跳过（skip）：目标一个字都没改，这句话不进目标。理由已记进账本。'
-                + (reason === '' ? '' : `理由：${reason}`),
+                + (reason === '' ? '' : `理由：${reason}`)
+                + settleNote,
         };
     };
 
@@ -5894,19 +6365,21 @@ downgradeApproved = null,
      *   ★ t31：replace 的队列状态与 append 一样（noted），但 queue.js 的映射表里
      *     没有 replace（queue.js 不在本次改动范围内）——所以由调用方把**查状态用的动作**
      *     映射成 append 传进来；**账本 reason 里记的仍是真实的动作**。
-     * @returns {Promise<boolean>} 有没有真的改到状态。
+     * @returns {Promise<{ok: boolean, note: string}>}
+     *   ok = 真的改到状态了；
+     *   note = 给**模型**看的话（这次队列**没结算**时说明为什么 —— 空 = 无事要说）。
      */
     const settleQueueStatus = async (goalId, action, texts, at, revision, statusAction = action) => {
         const status = queueStatusAfterRoute(statusAction);
         // `queue` 的目标状态就是 open —— 什么都不用做（它本来就开着）。
-        if (status === 'open') return false;
+        if (status === 'open') return { ok: false, note: '' };
         // ★ 状态值只许用白名单（QUEUE_STATUSES）：白名单外的一律丢弃，不写进账本。
         if (!QUEUE_STATUSES.includes(status)) {
             logger?.warn?.(
                 '[dsh-goal-contract] 队列状态迁移跳过：目标状态不在白名单内'
                 + `（goalId=${goalId} 动作=${statusAction}）`,
             );
-            return false;
+            return { ok: false, note: '' };
         }
         try {
             const history = await ledger.history(goalId, 500);
@@ -5923,13 +6396,15 @@ downgradeApproved = null,
                 logger?.warn?.(
                     `[dsh-goal-contract] settleQueueStatus 跳过：texts 全空（goalId=${goalId}, 目标状态=${status}）`,
                 );
-                return false;
+                return { ok: false, note: '' };
             }
             // ★ 失败时要说清「本来想改哪一条」：摘要截到 60 字内。
             const summary = textList.join(' / ').slice(0, 60);
             // ★★ 真失败时的唯一出口：warn 说清是哪一次、哪条、为什么，账本也留一条
             //   （append-only：只追加，不改历史条目）。
-            const recordFailure = async (why, closest) => {
+            // ★ task-4：多带一个 `note` —— 给**模型**看的话（「这次结算没落地」）。
+            //   空 = 老行为（只有日志与账本留痕）；非空 = 必须如实告诉模型。
+            const recordFailure = async (why, closest, note = '') => {
                 logger?.warn?.(
                     `[dsh-goal-contract] 队列状态迁移失败：${why}`
                     + `（goalId=${goalId} status=${status} 候选=${entries.length} texts="${summary}"）`,
@@ -5944,7 +6419,7 @@ downgradeApproved = null,
                         + `（goalId=${goalId} status=${status} 候选=${entries.length} texts="${summary}"）`,
                     by: 'model',
                 });
-                return false;
+                return { ok: false, note };
             };
             // ① 先按 id 找（老逻辑一个字没动：id 只由文字决定，文字对得上就是它）。
             let target = entries.find((entry) => ids.has(String(entry?.id ?? ''))) ?? null;
@@ -5952,38 +6427,48 @@ downgradeApproved = null,
             //   按**文字相似度**挑最像的那一条（task-22）。
             //   ★ 为什么不再「无条件取最后一条」：多条待办同时挂着时会关错 ——
             //     用户看到的是「关掉的不是我说过的那件事」。
-            //   ★ 全都不像（分数全是 0）→ 仍退回取最后一条 open：
-            //     三选一的结果与队列现状对不上 = 账本会说假话（比不拦更糟），
-            //     所以宁可对上最近这条，也不许让队列条目永远停在 open。
+            // ★★ task-4：**配不上（分数低于 `SIMILARITY_MIN`）→ 绝不退回「最后一条
+            //   open」硬配**。低相似度硬配 = 乱记一笔账（比不结算坏得多）。
+            //   现在如实说「没配上」，由调用方告诉模型「这次结算没落地」。
             let byFallback = false;
             let fallbackNote = '';
+            // ★★ task-4：配不上时的说明（空 = 配上了 / 与本次结算无关）。
+            let unmatchedNote = '';
             if (!target) {
                 const openEntries = reduceQueueEntries(history);
                 if (openEntries.length > 0) {
                     const picked = pickMostSimilarQueueEntry(openEntries, textList);
-                    const chosen = picked?.entry ?? openEntries[openEntries.length - 1];
-                    const score = picked?.score ?? 0;
-                    const label = String(chosen?.quote || chosen?.text || '').slice(0, 30);
-                    target = chosen;
-                    byFallback = true;
-                    // ★ reason 里必须看得出「选的是哪条、像多少、比了几条」——
-                    //   万一还是挑错了，账本能还原当时的判断依据。
-                    fallbackNote = ' —— ★ 按 id 没匹配上，'
-                        + (picked
-                            ? '按文字相似度挑最像的一条兜底结算'
-                            : '全都不像，退回最近一条 open 兜底结算')
-                        + `（选中「${label}」 相似度=${score.toFixed(3)} 候选=${openEntries.length} 条）`;
+                    if (picked) {
+                        const chosen = picked.entry;
+                        const score = picked.score;
+                        const label = String(chosen?.quote || chosen?.text || '').slice(0, 30);
+                        target = chosen;
+                        byFallback = true;
+                        // ★ reason 里必须看得出「选的是哪条、像多少、比了几条」——
+                        //   万一还是挑错了，账本能还原当时的判断依据。
+                        fallbackNote = ' —— ★ 按 id 没匹配上，'
+                            + '按文字相似度挑最像的一条兜底结算'
+                            + `（选中「${label}」 相似度=${score.toFixed(3)} 候选=${openEntries.length} 条）`;
+                    } else {
+                        // ★★ task-4：一条都配不上 → **不结算**（不许退回最后一条硬配）。
+                        unmatchedNote = `按 id 没匹配上，且没有一条未完结条目像到阈值 ${SIMILARITY_MIN} 以上`
+                            + `（候选 ${openEntries.length} 条）→ 这次没有结算任何条目`
+                            + '（低相似度硬配等于乱记一笔账，比不结算更糟）';
+                    }
                 }
             }
-            // ③ 一条 open 都没有 → 真失败（不许静默 return false：账本要留痕）。
+            // ③ 一条 open 都没有 / 都配不上 → 真失败（不许静默：账本要留痕）。
             if (!target) {
                 return await recordFailure(
-                    '没有可结算的队列条目（按 id 没匹配上，也没有 open 的条目可兜底）',
+                    unmatchedNote !== ''
+                        ? unmatchedNote
+                        : '没有可结算的队列条目（按 id 没匹配上，也没有 open 的条目可兜底）',
                     entries.length > 0 ? entries[entries.length - 1] : null,
+                    unmatchedNote,
                 );
             }
             // ④ 目标状态已经是它了 → 什么都不用改（不是失败）。
-            if (String(target.status ?? '') === status) return false;
+            if (String(target.status ?? '') === status) return { ok: false, note: '' };
             const updated = updateQueueEntry(entries, target.id, { status });
             const payload = updated.find((entry) => String(entry?.id ?? '') === String(target.id ?? ''));
             if (!payload) {
@@ -6003,7 +6488,7 @@ downgradeApproved = null,
                     + (byFallback ? fallbackNote : ''),
                 by: 'model',
             });
-            return true;
+            return { ok: true, note: '' };
         } catch (error) {
             // ★ 队列状态迁移失败**不许让整个路由失败**（路由本身已经记完账了）。
             //   ★ 这里**不**再 append 账本：catch 抓的很可能就是账本写失败，
@@ -6011,7 +6496,7 @@ downgradeApproved = null,
             logger?.warn?.(
                 `[dsh-goal-contract] 队列状态迁移失败（不影响本次路由）: goalId=${goalId} 目标状态=${status} 原因=${error?.message ?? error}`,
             );
-            return false;
+            return { ok: false, note: '' };
         }
     };
 
@@ -6110,15 +6595,18 @@ downgradeApproved = null,
                 }
             } else {
                 // ② 按文字挑最像的一条（task-22 的**同一个**函数 → 口径完全一致）。
-                //   ★ 挑不中（相似度全是 0）→ **明确失败**，不许退回「最后一条 open」：
+                //   ★ 挑不中（相似度低于 `SIMILARITY_MIN`）→ **明确失败**，不许退回「最后一条 open」：
                 //     兜底结账是 goal_route 的口径（那里宁可不结账也不让队列永远 open）；
                 //     本工具是「人/模型点名销一条」—— 猜错一条就是销错一条。
+                //   ★ task-4：失败信息里要带上**阈值**，让调用方知道差多少、
+                //     也能自己判断是「改口」还是「按 id 精确指定」。
                 matchedBy = 'text';
                 const picked = pickMostSimilarQueueEntry(openEntries, [wantedText]);
                 if (!picked) {
                     return failure(
                         goalId,
-                        `没有找到跟「${wantedText}」像的未完结条目 —— 本次没有写入账本。`
+                        `没有找到跟「${wantedText}」像的未完结条目`
+                        + `（相似度阈值 ${SIMILARITY_MIN}：低于它的都不算「像」）—— 本次没有写入账本。`
                         + `当前有 ${openEntries.length} 条未完结：`
                         + (
                             openList.length === 0
@@ -6126,7 +6614,7 @@ downgradeApproved = null,
                                 : openList.map((one) => `「${one.text}」`).join('、')
                         )
                         + '。改口再试，或改用 id 精确指定。',
-                        { openCount: openEntries.length, open: openList },
+                        { openCount: openEntries.length, open: openList, minScore: SIMILARITY_MIN },
                     );
                 }
                 target = picked.entry;
@@ -6212,13 +6700,15 @@ downgradeApproved = null,
                 + '契约一旦声明就是本次会话的边界：允许动的、不许动的、怎么算做完。'
                 + '再次调用视为修订并递增修订号；修订建议改用 goal_amend（必须给理由）。'
                 + '★ 验收条要写成**可观察行为**（命令退出码 / 跑出来的结果一致不一致 / 文件里有没有那段文字）；'
-                + '不要写「用户确认某个技术结论」——技术判断由执行者拿证据自证，用户不判断代码。',
+                + '不要写「用户确认某个技术结论」——技术判断由执行者拿证据自证，用户不判断代码。'
+                + '★ 可选参数 execDoc：把最初的沟通细节写进「目标执行文档」（五个小节齐了才落盘，缺一节这次调用会被拒）。',
             parameters: strictObject({
                 objective: { type: 'string', description: '这次到底要交付什么，一句话。' },
                 allow: { type: 'array', items: { type: 'string' }, description: '允许动的东西（路径 / 文件 / 命令）。' },
                 deny: { type: 'array', items: { type: 'string' }, description: '明确不许动的东西。' },
                 acceptance: ACCEPTANCE_SCHEMA,
                 plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
+                execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
             }, ['objective']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleDeclare,
@@ -6234,13 +6724,20 @@ downgradeApproved = null,
                 + 'append 并入目标末尾，还是记入未完结事项（新想法），由你判断哪个更贴切。'
                 + '★ 后果：修订号 +1 是预期的；**换掉整个 acceptance 数组**会让旧里程碑的勾选丢失，'
                 + '所以改完再调一次 goal_status 核对，缺的补勾上。'
+                // ★★ 2026-11-26（用户拍板）：台账只记**内容变了**的修订 —— 点明「改里程碑也算」。
+                //   用户原话：「变更的意思是它的**内容**变了，而不是它的状态，从未完成变成了完成！
+                //   你那个修改目标的工具是可以修改目标，也可以修改里程碑的，我要的是**只记录修改目标和里程碑**」
+                //   ⇒ 台账白名单 = declare + amend（accept 是状态变化，不收）。
+                + '★ 台账口径：**改目标陈述、改里程碑内容、改约束，都会进「目标和里程碑变更台账」**'
+                + '（同一份 append-only 记录，面板第 3 列可查）；只是「把某条里程碑勾成完成」不算内容变更，**不进台账**。'
                 // ★★ t36：把「改代码细节」和「改验收条」分开（docs/model-guidance-first.md 第 2 节手法 ⑤⑥）。
                 //   模型看完上面的「改你已有的目标」就会把什么都当目标来改：用户说「进度条颜色再深一点」，
                 //   它会去 amend 验收条，而不是去改代码。
                 + '✗ 反例：用户要改的是**代码里的某个值或某段实现**（按钮颜色深浅、参数取值、修 bug、换文案）——'
                 + '那是干活的细节：直接去改代码、改完跑测试；别动验收条，也别调本工具。'
                 + '★ 判据：看**契约里那条验收本身**要不要增删改（里程碑、约束、目标陈述也算契约本身要改），不是看用户是不是在说这个项目。'
-                + '只有契约本身要增删改，才用 goal_amend。（两件事都有时：先用本工具改验收，再去改代码。）',
+                + '只有契约本身要增删改，才用 goal_amend。（两件事都有时：先用本工具改验收，再去改代码。）'
+                + '★ 可选参数 execDoc：更新「目标执行文档」（五个小节齐了才落盘，缺一节这次调用会被拒）。',
             parameters: strictObject({
                 reason: { type: 'string', description: `为什么改（至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）。` },
                 objective: { type: 'string', description: '新的目标陈述（不改就别传）。' },
@@ -6248,6 +6745,7 @@ downgradeApproved = null,
                 deny: { type: 'array', items: { type: 'string' }, description: '新的禁止范围（不给就不改）。' },
                 acceptance: ACCEPTANCE_SCHEMA,
                 plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
+                execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
             }, ['reason']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAmend,
@@ -6347,21 +6845,25 @@ downgradeApproved = null,
             description: '标记**某一条验收点**（里程碑）已经完成。'
                 + '★ 必须带 evidence：一条宿主会**亲自执行**的命令，退出码为 0 才算完成；'
                 + '不通过就拒绝并回真实输出，不许记账。'
-                + '★ 这个动作**不改契约、不占修订号** —— 里程碑完成永远不该让目标文本变化；'
-                + '想改目标请用 goal_amend。index 从 1 起（对应契约里 acceptance 的第几条）。'
-                + '★★ 验收可以挂**子里程碑**（acceptance 里写了 milestones 时）：'
-                + '再带 milestone（序号或 id）就是「只标这一个子里程碑」；不带就是「整条验收都做到了」。'
-                + '★ 标错了（证据与条目不匹配）就用 revoke:true + reason 撤销，别把错的留在账上。'
-                // ★★ t32：evidence 的正反例（docs/model-guidance-first.md 第 2 节六条手法）。
+                + '★ 不改契约、不占修订号（改目标用 goal_amend）。index 从 1 起。'
+                + '★★ 带 milestone（序号或 id）= 只标那一个；不带 = 整条验收都标完。'
+                + '★ 标错了（证据与条目不匹配）就用 revoke:true + reason 撤销。'
+                // ★★ t32 + c1：evidence 的正反例 + **可照抄的证据模板**。
                 //   模型常把「测试通过了」这种结论当证据交上来，宿主根本没法执行它。
+                //   ★ 整个 description 有 700 码点上限（test/tool-descriptions.test.mjs）：
+                //   模板只留「真字段名 + 分隔符禁令 + 一次只标一条」三样，其余不写。
                 + '★★ evidence 怎么写：宿主会**亲自跑**你给的那条命令，看它的退出码。'
-                + '✓ 正例：node --test plugins/dsh-goal-contract/test/panel.test.mjs —— 一条能重跑、能看退出码的真命令。'
-                + '✗ 反例：「测试通过了」—— 这是一句结论、不是命令，宿主没法跑；'
-                + '一条命令串里塞多条（含 ; 或 &）也跑不了；证据多份时传数组（逐条各判各的）。'
+                + '✓ 正例：node --test test/panel.test.mjs。'
+                + '✗ 反例：「测试通过了」—— 是结论不是命令，宿主没法跑；多份证据时传数组（逐条各判各的）。'
                 // ★★ t15/t16：**工具表是模型每一轮都看得见的通道** —— 注入提示有去重、有空返回，
                 //   只有这里能保证「正文写了计划就必须落里程碑」这条要求**每轮必达**。
                 //   ★ 与路由闸提示词用**同一个常量**（rules.js 导出），不复制一份文本。
-                + ' ' + MILESTONE_PLAN_SYNC_REQUIREMENT,
+                + ' ' + MILESTONE_PLAN_SYNC_REQUIREMENT
+                + '\n★★ 可照抄的证据模板：'
+                + '\n· {kind:"command",command:"node --test test/x.test.mjs"}'
+                + '\n· {kind:"file",path:"docs/a.md",expectContains:"原文"}'
+                + '\n· {kind:"semantic",claim:"一句可判真假的话"}'
+                + '\n★ 证据命令里不许出现 ; | &；一次只标一条（一条里程碑一次调用）。',
             parameters: strictObject({
                 index: { type: 'integer', description: '第几条验收点（从 1 起，对应契约 acceptance 的顺序）。' },
                 milestone: {
@@ -6390,7 +6892,7 @@ downgradeApproved = null,
                                     kind: {
                                         type: 'string',
                                         enum: [...EVIDENCE_ITEM_KINDS],
-                                        description: '这条证据怎么验：command（跑命令）/ file（查文件）/ record（查账本记录）/ semantic（语义断言，交验收员判）/ byUser（用户当面确认）。',
+                                        description: '这条证据怎么验：command（跑命令）/ file（查文件）/ record（查账本记录）/ semantic（语义断言，只由验收员判；默认「只用代码核对」下会被退回）/ byUser（用户当面确认）。',
                                     },
                                     command: { type: 'string', description: 'kind=command 时给：一条宿主能重跑的命令。' },
                                     path: { type: 'string', description: 'kind=file 时给：文件路径（相对路径按命令执行目录算）。' },
@@ -6406,14 +6908,11 @@ downgradeApproved = null,
                         + '比如「node --test test/」或「grep -q 某段文本 某文件」。'
                         + '撤销时不用给。'
                         + '★ 可省略：省略时用契约里该里程碑写的命令（契约里也没写才失败）。'
-                        // ★★ B层★★-1：多条证据怎么写（研究型里程碑没有一条命令能证明它）。
-                        + '★★ 也可以给**一个数组**（多条证据分项判定，全过才算这条里程碑完成）：'
-                        + '[{kind:"command",command:"一条能重跑的命令"},'
-                        + '{kind:"file",path:"交付物路径",expectContains:"文件里该有的那段文字"},'
-                        + '{kind:"record",expectContains:"账本里该有的那段文字"},'
-                        + '{kind:"semantic",claim:"待验收员判的断言"},'
-                        + '{kind:"byUser"}]（用户当面确认这一条）。'
-                        + '哪条没过会**逐条点名**，改那一条就行。',
+                        // ★★ 可照抄的证据模板落在这里（**参数 schema 的 description**）：
+                        //   工具 description 有 700 码点硬上限（test/tool-descriptions.test.mjs），
+                        //   装不下「三种形态 + 三条禁令」这段长规格 —— 长规格归参数说明（同样每轮可见）。
+                        + '\n' + EVIDENCE_TEMPLATE
+                        + '\n哪条没过会**逐条点名**，改那一条就行。',
                 },
                 revoke: { type: 'boolean', description: 'true = 撤销这条里程碑的完成标记（标错了/证据不匹配时用）。' },
                 reason: { type: 'string', description: `撤销理由（撤销时必填，至少 ${REASON_MIN_LENGTH} 个字符）。` },

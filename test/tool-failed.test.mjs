@@ -19,7 +19,6 @@ import assert from 'node:assert/strict';
 import {
   TOOL_FAILURE_REJECTION_SIGNALS,
   TOOL_FAILURE_BROKEN_THRESHOLD,
-  buildToolFailureBrief,
   checkToolFailed,
   classifyToolFailure,
   latestSuccessAfter,
@@ -105,29 +104,6 @@ test('★ 例外：同一工具连续失败 ≥3 次且中间没成功过 → �
     successes: [{ tool: 'pwsh', at: 1500 }],
   }).length, 0, '成功过就重新数');
   assert.equal(TOOL_FAILURE_BROKEN_THRESHOLD, 3, '阈值是 3 次');
-});
-
-test('★ 轮次简报：一行说清失败几次 / 几次被闸拦截或重试后成功 / 真失败点名', () => {
-  const failures = [
-    { tool: 'cua_driver_native__type_text', at: 1000, message: 'Retry with delivery_mode:foreground' },
-    { tool: 'pwsh', at: 2000, message: 'exit code 1: 目标路径不存在' },
-    { tool: 'pwsh', at: 3000, message: 'exit code 1: 又失败了' },
-  ];
-  const brief = buildToolFailureBrief({ failures, successes: [] });
-  assert.match(brief, /本轮工具失败 3 次/);
-  assert.match(brief, /1 次已被拦下或重试成功/);
-  assert.match(brief, /真失败 2 次/);
-  assert.match(brief, /pwsh：exit code 1/, '真失败逐条点名（工具名 + 人话原因）');
-  assert.ok(!brief.includes('delivery_mode'), '被闸拦下的不点名（那是合理的设计失败）');
-  // 重试后成功 → 那几次不算真失败（也不点名）。
-  const forgiven = buildToolFailureBrief({
-    failures,
-    successes: [{ tool: 'pwsh', at: 4000 }],
-  });
-  assert.match(forgiven, /3 次已被拦下或重试成功/);
-  assert.match(forgiven, /无真失败/);
-  // 没有失败 → 空串（不注入废话）。
-  assert.equal(buildToolFailureBrief({ failures: [] }), '');
 });
 
 test('★ 历史清理：老口径记下的 tool-failed **全部**一次性 settle（留痕，不物理删除）', () => {

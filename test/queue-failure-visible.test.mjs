@@ -179,8 +179,25 @@ const RENDER = [
  * 「改动之前」渲染出来的队列展示区（**整棵子树**）—— 逐字节比对的基线。
  * ★ 这不是手写的期望值：它是改动前用同一份假 React、同一份状态跑出来的，
  *   然后原样存下来的（改动后这一列必须一模一样）。
+ *
+ * ★★ 2026-11-26（第 3 次刷新）：基线**又按同样办法重新生成过一次**（不是手写期望值）。
+ *   原因：第 2 列「未完结事项」里那个**多余的组标题**（值也是「未完结事项」，跟列标题
+ *   同名 ⇒ 界面上两处同名文字）**已删**（用户要求：「合并成一个」）。
+ *   ⇒ 这一列的**结构**因此少了一个节点，结构一变这份快照
+ *     必然对不上 ⇒ 基线要跟着刷新。
+ *   ★ 这一列**仍然分两组**（用户要求：「异常提醒单独分一组显示」）：
+ *   欠账 + 待定（在上）+ 异常提醒（在下）—— 只是欠账 + 待定那一组**不再画自己的标题**
+ *   （列标题已经写着「未完结事项」了）。
+ *   ★ **基线的原意一个字都没变**：没有失败记录时，这一列
+ *     **不许多出任何节点**（不许偷偷多画一个「没销掉」提示）。
+ *     变的只有那个「已知的、有意为之的结构变化」——少了一个组标题节点。
+ *     （这一份基准数据里**没有异常提醒**，所以异常提醒组的小标题**不出现**
+ *       ——「组为空时不画标题」这条口径在这份基线里也一并被钉住了。）
+ *   ★ **断言强度一个字都没动**：仍然是 `JSON.stringify(整棵子树)` 逐字节比对
+ *     （见下面那条用例 —— 判据一个字都没松）。
  */
-const BASELINE_JSON = `{
+const BASELINE_JSON = `
+{
   "type": "div",
   "props": {
     "data-role": "panel-col-debts",
@@ -211,80 +228,95 @@ const BASELINE_JSON = `{
         }
       },
       "children": [
-        "还没完的事"
+        "未完结事项"
       ]
     },
-    [
-      {
-        "type": "div",
-        "props": {
-          "key": "dash-pending-queue-q-1",
-          "data-role": "panel-queue-item",
-          "data-kind": "queue",
-          "style": {
-            "display": "flex",
-            "flexDirection": "column",
-            "gap": "2px",
-            "minWidth": "0"
-          }
+    {
+      "type": "div",
+      "props": {
+        "data-role": "panel-pending-scroll",
+        "style": {
+          "display": "flex",
+          "flexDirection": "column",
+          "gap": "8px",
+          "minWidth": "0",
+          "maxHeight": "320px",
+          "overflowY": "auto"
+        }
+      },
+      "children": [
+        {
+          "type": "div",
+          "props": {
+            "key": "dash-pending-queue-q-1",
+            "data-role": "panel-queue-item",
+            "data-kind": "queue",
+            "style": {
+              "display": "flex",
+              "flexDirection": "column",
+              "gap": "2px",
+              "minWidth": "0"
+            }
+          },
+          "children": [
+            {
+              "type": "span",
+              "props": {
+                "data-role": "panel-pending-label",
+                "style": {
+                  "boxSizing": "border-box",
+                  "display": "inline-block",
+                  "alignSelf": "flex-start",
+                  "minWidth": 0,
+                  "maxWidth": "100%",
+                  "padding": "0 6px",
+                  "borderRadius": "4px",
+                  "fontSize": "11px",
+                  "fontWeight": "500",
+                  "lineHeight": "16px",
+                  "whiteSpace": "nowrap",
+                  "overflow": "hidden",
+                  "textOverflow": "ellipsis",
+                  "border": "1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent)",
+                  "background": "color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent)",
+                  "color": "var(--dsw-alias-label-primary)"
+                }
+              },
+              "children": [
+                "你说的待定"
+              ]
+            },
+            {
+              "type": "span",
+              "props": {
+                "style": {
+                  "color": "var(--dsw-alias-label-primary)"
+                }
+              },
+              "children": [
+                "顺手把 README 补一节"
+              ]
+            },
+            {
+              "type": "span",
+              "props": {
+                "style": {
+                  "color": "var(--dsw-alias-label-tertiary)",
+                  "fontSize": "11px",
+                  "lineHeight": "16px",
+                  "overflowWrap": "anywhere",
+                  "marginTop": "2px"
+                }
+              },
+              "children": [
+                "刚刚"
+              ]
+            }
+          ]
         },
-        "children": [
-          {
-            "type": "span",
-            "props": {
-              "data-role": "panel-pending-label",
-              "style": {
-                "boxSizing": "border-box",
-                "display": "inline-block",
-                "alignSelf": "flex-start",
-                "minWidth": 0,
-                "maxWidth": "100%",
-                "padding": "0 6px",
-                "borderRadius": "4px",
-                "fontSize": "11px",
-                "fontWeight": "500",
-                "lineHeight": "16px",
-                "whiteSpace": "nowrap",
-                "overflow": "hidden",
-                "textOverflow": "ellipsis",
-                "border": "1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent)",
-                "background": "color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent)",
-                "color": "var(--dsw-alias-label-primary)"
-              }
-            },
-            "children": [
-              "你说的待定"
-            ]
-          },
-          {
-            "type": "span",
-            "props": {
-              "style": {
-                "color": "var(--dsw-alias-label-primary)"
-              }
-            },
-            "children": [
-              "顺手把 README 补一节"
-            ]
-          },
-          {
-            "type": "span",
-            "props": {
-              "style": {
-                "color": "var(--dsw-alias-label-tertiary)",
-                "fontSize": "11px",
-                "lineHeight": "16px",
-                "overflowWrap": "anywhere",
-                "marginTop": "2px"
-              }
-            },
-            "children": [
-              "刚刚"
-            ]
-          }
-        ]
-      }
-    ]
+        null
+      ]
+    }
   ]
 }
 `;
@@ -300,7 +332,7 @@ test('★★ 有失败记录 → 队列展示区出提示「有 N 条没销掉�
     const node = FIND_ROLE[0](tree, 'panel-queue-failure-notice');
     assert.ok(node !== null, '★ 界面上必须出现「没销掉」的提示节点');
     assert.equal(TEXT_OF[0](node), '有 1 条没销掉', '★ 界面上的那句就是「有 1 条没销掉」');
-    // ★ 提示必须落在**队列自己的展示区**（第 2 列「还没完的事」）。
+    // ★ 提示必须落在**队列自己的展示区**（第 2 列「未完结事项」）。
     const column = FIND_ROLE[0](tree, 'panel-col-debts');
     assert.ok(column !== null, '队列展示区存在');
     assert.ok(

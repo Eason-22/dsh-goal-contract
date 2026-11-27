@@ -192,25 +192,113 @@ export function removeQueueEntry(entries, id) {
 }
 
 /**
+ * 「系统自动兜底」记下的队列条目的 kind（= 账本里那条路由记录）。
+ *
+ * ★ 为什么单独记住这两个名字：账本里「记进队列」有**两条路**，
+ *   读侧必须**都认**，否则用户提过的事会凭空消失：
+ *   ① `kind='queue'`（带 `queue.id`）—— 模型主动 queue，或目标卡那一步挂不上 → 写了队列条目；
+ *   ② `kind='route'` + `action='queue'`（**没有 `queue` 字段**）—— **系统兜底**：
+ *      模型没处理这句话 / 捕获提醒没被裁决 → 兜底按 queue 处理。
+ *   ② 这一条**一个字都不写进队列条目**（账本 append-only，历史不许改写），
+ *   于是它记了、但读侧只认 ① → **面板上根本看不到**。
+ *   ★ 用户原话（2026-11-26 报障）：「我提的需求你怎么没记？」
+ */
+export const AUTO_QUEUE_KIND = 'route';
+/** 「系统自动兜底」的路由动作（= 记入未完结事项）。 */
+export const AUTO_QUEUE_ACTION = 'queue';
+
+/**
+ * 把一条「系统自动兜底」的路由记录规整成队列条目（**合成 id**）。
+ *
+ * ★ 合成 id = `makeQueueId(quote || hint)` —— **与真实队列条目同一把尺**
+ *   （id 只由文字决定；同一段话 → 同一个 id）。这一个决定同时买到三样东西：
+ *   · **确定性**：同一份账本跑两次算出来**完全一样**（没有时刻、没有随机数）；
+ *   · **不重复**：同一句话既有真实队列条目又有兜底记录 → 归约时合成**一条**；
+ *   · **可结算**：settleQueueStatus 按 id 找得到它 → 处理过就真的从待定里消失。
+ *
+ * ★ 一句话都不剩（quote 与 hint 都是空）→ 返回 null：
+ *   没有原话就没有「用户说过的那句话」，凭空编一条是噪音（账本里就有这么一条）。
+ *
+ * @param {any} entry 账本条目。
+ * @returns {object|null} 队列条目（不是兜底记录 / 没有原话 → null）。
+ */
+export function normalizeAutoQueueEntry(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    if (String(entry.kind ?? '') !== AUTO_QUEUE_KIND) return null;
+    if (String(entry.action ?? '') !== AUTO_QUEUE_ACTION) return null;
+    const quote = typeof entry.quote === 'string' ? entry.quote.trim() : '';
+    const hint = typeof entry.hint === 'string' ? entry.hint.trim() : '';
+    const seed = quote !== '' ? quote : hint;
+    if (seed === '') return null;
+    // ★ 记录自带 queue.id 时照用它（不许另起一个 id —— 那会变成两条）。
+    const explicitId = entry.queue && typeof entry.queue === 'object' && typeof entry.queue.id === 'string'
+        ? entry.queue.id.trim()
+        : '';
+    const by = typeof entry.by === 'string' ? entry.by.trim() : '';
+    return normalizeQueueEntry({
+        id: explicitId !== '' ? explicitId : makeQueueId(seed),
+        text: quote !== '' ? quote : hint,
+        quote,
+        hint,
+        near: typeof entry.near === 'string' ? entry.near.trim() : '',
+        conf: entry.conf,
+        // ★ 兜底记录本身**没有**状态字段 —— 它只说明「这件事记进队列了」→ open。
+        status: 'open',
+        source: by !== '' ? by : 'auto',
+        at: entry.at,
+    });
+}
+
+/**
+ * 归约队列条目的**内核**（两种归约共用同一份口径）。
+ *
+ * ★ 口径（append-only 账本的通用口径）：
+ *   · 真实队列条目（`kind='queue'`）—— 按 id 取**最后一条**说了算；
+ *   · 兜底路由记录（`kind='route'` + `action='queue'`）—— 合成条目，状态恒为 open；
+ *   · **同一个 id 两边都有 → 真实条目说了算**（它的 status 是「处理过没有」的真相）。
+ *     ★ 这一条是「已结算的照旧不显示」的保证：兜底记录**不许**把一条已 noted/done/dropped
+ *       的条目复活成 open（处理过的不能又翻出来）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {boolean} onlyOpen 只留 open 的条目。
+ * @returns {any[]} 归约后的队列条目（按进入顺序）。
+ */
+function reduceQueueEntriesCore(entries, onlyOpen) {
+    const list = Array.isArray(entries) ? entries : [];
+    const byId = new Map();
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (entry.kind === 'queue') {
+            const payload = normalizeQueueEntry(entry.queue);
+            if (payload === null) continue;
+            byId.set(payload.id, payload);
+            continue;
+        }
+        const auto = normalizeAutoQueueEntry(entry);
+        if (auto === null) continue;
+        // ★ 真实条目已经在（同一个 id）→ 以它为准；兜底记录不覆盖（也不复活已结算的）。
+        if (byId.has(auto.id)) continue;
+        byId.set(auto.id, auto);
+    }
+    const all = [...byId.values()];
+    return onlyOpen ? all.filter((item) => item.status === 'open') : all;
+}
+
+/**
  * 归约账本条目 → **当前**队列（按 id 取最后一条的状态）。
  *
  * ★ 口径与 accept 一样：**最后一条说了算**（append-only 账本只追加、不改写）。
  *   被标成 done / dropped / noted 的条目**不再出现在队列里**（但历史条目还在账本里）。
  *
+ * ★★ 2026-11-26：**系统自动兜底记下的那条也要算**（`kind='route'` + `action='queue'`）——
+ *   它记的是「这句话进了队列」，但账本里没有对应的 `kind='queue'` 条目。
+ *   以前这里只认 `kind='queue'` → 兜底记录**记了但显示不出来**（面板「你说的待定」里没有它）。
+ *
  * @param {any[]} entries 账本条目（时间正序）。
  * @returns {any[]} 当前队列（按进入顺序）。
  */
 export function reduceQueueEntries(entries) {
-    const list = Array.isArray(entries) ? entries : [];
-    const byId = new Map();
-    for (const entry of list) {
-        if (!entry || typeof entry !== 'object') continue;
-        if (entry.kind !== 'queue') continue;
-        const payload = normalizeQueueEntry(entry.queue);
-        if (payload === null) continue;
-        byId.set(payload.id, payload);
-    }
-    return [...byId.values()].filter((item) => item.status === 'open');
+    return reduceQueueEntriesCore(entries, true);
 }
 
 /**
@@ -221,18 +309,13 @@ export function reduceQueueEntries(entries) {
  *   写侧（settleQueueStatus 改条目状态）必须能**看见** noted / done / dropped 的条目，
  *   否则「要改的那一条」根本找不到，改动就写不回账本。
  *
+ * ★★ 2026-11-26：**系统自动兜底记下的那条也在里面**（合成条目）——
+ *   这样 settleQueueStatus 才能**按 id 精确结算它**（处理过就真的从待定里消失），
+ *   而不是按文字相似度去猜、把**别的**条目关掉。
+ *
  * @param {any[]} entries 账本条目（时间正序）。
  * @returns {any[]} 全部队列条目（按进入顺序，含各种状态）。
  */
 export function reduceAllQueueEntries(entries) {
-    const list = Array.isArray(entries) ? entries : [];
-    const byId = new Map();
-    for (const entry of list) {
-        if (!entry || typeof entry !== 'object') continue;
-        if (entry.kind !== 'queue') continue;
-        const payload = normalizeQueueEntry(entry.queue);
-        if (payload === null) continue;
-        byId.set(payload.id, payload);
-    }
-    return [...byId.values()];
+    return reduceQueueEntriesCore(entries, false);
 }

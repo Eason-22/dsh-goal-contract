@@ -183,13 +183,25 @@ test('★ 端到端：自动捕获的承诺会被 pre-step 贴进上下文（真
       source: 'auto',
     });
 
+    // ★ 2026-11-26 用户决策：欠账提醒**只在「目标全部里程碑完成」那一刻**汇总一次
+    //   （以前是「有未清欠账就每 3 轮贴一次」）。所以这里先给这个会话立一个
+    //   **全部里程碑都已完成**的契约 —— 那一刻欠账才会被贴进上下文。
+    await service.ledger.append({
+      kind: 'declare', goalId: sid, revision: 1, at: Date.now(), reason: '立契约',
+      to: {
+        objective: '把欠账提醒改成只在目标做完时汇总',
+        allow: [], deny: [],
+        acceptance: [{ title: '第 1 条验收', milestones: [{ id: 'm1', title: '触发点改成全部完成时', done: true }] }],
+      },
+    });
+
     const decision = { messages: [{ role: 'user', content: [{ type: 'text', text: '继续' }] }] };
     const out = await handlers.get('agent/pre-step')(
       { agent: { session: { id: sid } } },
       async () => decision,
     );
 
-    assert.equal(out.messages.length, 2, '★ 账本里有自动承诺时，开工前必须注入上下文');
+    assert.equal(out.messages.length, 2, '★ 目标做完那一刻，账本里的自动承诺必须注入上下文');
     const text = out.messages[1].content[0].text;
     assert.match(text, /欠账提醒/, '★ 注入的必须是欠账提醒');
     assert.match(text, /我明天问你转正的事/, '★ 承诺原文必须出现在上下文里');

@@ -276,7 +276,7 @@ test('★ 回归：真 Cordis 语义下读未声明的服务会抛（证明上�
   assert.equal(ctx.get('没装的服务'), undefined, 'ctx.get 取没装的服务返回 undefined');
 });
 
-test('面板内容：有契约时列出 目标 / 修订号 / 允许 / 禁止 / 里程碑 / 阶段', () => {
+test('面板内容：有契约时列出 允许 / 禁止 / 里程碑 / 阶段（修订号那一行已撤）', () => {
   const view = formatContractView({ contract: CONTRACT, revision: 3 });
   assert.equal(view.hasContract, true);
   assert.equal(view.revision, 3);
@@ -286,15 +286,18 @@ test('面板内容：有契约时列出 目标 / 修订号 / 允许 / 禁止 / �
   assert.deepEqual(view.acceptance, ['测试通过']);
   // ★ 2026-11-12：父项在界面上叫「里程碑 / 阶段」（用户原话：
   //   「父项在 ui 界面要叫『里程碑/阶段』，子项叫验收点没问题」）。
-  assert.deepEqual(view.rows.map((row) => row.label), ['目标', '修订号', '允许', '禁止', '里程碑 / 阶段']);
-  assert.equal(view.rows[1].value, '3');
-  assert.deepEqual(view.rows[2].items, ['src/**', 'test/**']);
+  // ★★ 2026-11-26（用户拍板）：「修订号」那一行**从 rows 里撤掉了**（用户不想看那个数字）——
+  //   修订总数仍在 view.revision 里（契约详情页顶部那个徽标用它）。
+  assert.deepEqual(view.rows.map((row) => row.label), ['允许', '禁止', '里程碑 / 阶段']);
+  assert.equal(view.rows.some((row) => row.label === '修订号'), false, '★ rows 里不该再有「修订号」那一行');
+  assert.deepEqual(view.rows[0].items, ['src/**', 'test/**']);
 });
 
 test('面板内容：没有契约 → 草稿态', () => {
   const view = formatContractView({ contract: null, revision: 0 });
   assert.equal(view.hasContract, false);
-  assert.equal(view.rows[1].value, '—');
+  assert.equal(view.rows.length, 3, '★ 没有契约 → rows 仍只有 允许 / 禁止 / 里程碑 / 阶段 三行');
+  assert.equal(view.rows.some((row) => row.label === '修订号'), false, '★ rows 里不再有「修订号」那一行');
 
   const draft = formatDraftView({ sessionId: 's1', suggestion: '做一个目标面板' });
   assert.equal(draft.sessionId, 's1');
@@ -2022,8 +2025,10 @@ test('★ 契约视图：允许 / 禁止为空时显示「—」（不留空白�
   assert.deepEqual(view.allow, []);
   assert.deepEqual(view.deny, []);
   assert.deepEqual(view.acceptance, []);
-  assert.equal(view.rows[1].value, '1');
-  assert.deepEqual(view.rows[2].items, []);
+  // ★★ 2026-11-26：「修订号」那一行撤掉了 ⇒ rows[0] 现在是「允许」（值是空串；
+  //   空清单时界面那处显示的「—」由渲染层兜），「禁止」是 rows[1]。
+  assert.equal(view.rows[0].value, '', '★ 「允许」那一行的值是空串（清单在 items 里）');
+  assert.deepEqual(view.rows[1].items, []);
 });
 
 test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕阅读器也认得）', () => {
@@ -2806,7 +2811,7 @@ test('★★★ t80 轮次数据：只给展示字段，连续未进展与判定
     ];
     const payload = buildRoundsPayload(entries, 20);
     assert.equal(payload.total, 3, '只数 kind=round');
-    assert.equal(payload.streak, 2, '★ 尾部连续未进展 = 2（与 judgeRoundStall 同口径）');
+    assert.equal(payload.streak, 2, '★ 尾部连续未进展 = 2');
     assert.equal(payload.rounds.length, 3);
     assert.deepEqual(Object.keys(payload.rounds[0]).sort(),
         ['at', 'blocker', 'effectiveOutcome', 'intent', 'outcome', 'suspicious']);
@@ -3482,7 +3487,7 @@ test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三�
 // ★★ task-8（用户原话：「欠账跟未完结事项不是重复的吗？…如果不重复就合并了它」）：
 //   仪表盘第 2 列把**欠账**与**未完结事项**合并成一列，每条前面带一个标签。
 //   ★ **数据层一个字没动**（两个数据源各走各的）—— 这里只验**渲染层**合并成了。
-test('★ task-8：第 2 列合并成一列（欠账 + 未完结事项），每条带标签，列标题不再叫「未完结事项」', () => {
+test('★ task-8：第 2 列合并成一列（欠账 + 未完结事项），每条带标签，列标题叫「未完结事项」', () => {
     const hooks = [];
     const preset = {
         contract: { objective: '做目标面板', allow: ['plugins/x/**'], acceptance: ['第一条验收'] },
@@ -3517,12 +3522,11 @@ test('★ task-8：第 2 列合并成一列（欠账 + 未完结事项），每�
         nodes.push(node);
         for (const child of node.children ?? []) queue.push(child);
     }
-    // ① 列标题：涵盖两类，且**不再是**「未完结事项」四个字。
+    // ① 列标题：涵盖两类，且就叫「未完结事项」（用户 2026-11-26 原话：两类都显示在「未完结事项」里）。
     const title = nodes.find((one) => one.props?.['data-role'] === 'panel-col-debts-title');
     const titleText = (title?.children ?? []).join('');
-    assert.equal(titleText, '还没完的事', '★ 第 2 列标题改成「还没完的事」');
-    assert.notEqual(titleText, '未完结事项', '★ 第 2 列标题不再是「未完结事项」');
-    assert.equal(DASHBOARD_PENDING_TITLE, '还没完的事', '★ 导出的列标题常量也是「还没完的事」');
+    assert.equal(titleText, '未完结事项', '★ 第 2 列标题就是「未完结事项」');
+    assert.equal(DASHBOARD_PENDING_TITLE, '未完结事项', '★ 导出的列标题常量也是「未完结事项」');
     // ② 两类条目**同时**出现，各自带自己的标签。
     const labels = nodes
         .filter((one) => one.props?.['data-role'] === 'panel-pending-label')

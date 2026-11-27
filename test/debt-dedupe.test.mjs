@@ -107,3 +107,40 @@ test('★ 工具层：goal_owe 命中重复时不再新增，并说明合并到�
   assert.match(source, /已合并到既有欠账/u, '★ 命中重复要在返回里说清合并到哪条');
   assert.match(source, /debts\.list\(/u, '★ 判重要看既有欠账');
 });
+
+// ── ⑥ 施工单 ①：**已清 / 已豁免的内容不许再记**（waiver 之后同指纹重生） ──────
+test('★★ 豁免 / 已完成的内容，下一轮再提交不会被重记（不受时间窗限制）', async () => {
+  const { findDuplicateDebt, collectClosedDebtContents, closedDebtContentsFromDebts } =
+    await import('../src/debts.js');
+
+  const debt = { id: 'd1', type: 'loose-end', content: '工具 X 可能坏了', source: 'check' };
+  const entries = [
+    { kind: 'owe', at: 1_000, debt },
+    { kind: 'settle', at: 2_000, debt: { id: 'd1', action: 'waive' } },
+  ];
+  const closed = collectClosedDebtContents(entries);
+  assert.equal(closed.size, 1, '★ 豁免过的那条要进「闭卷」集合');
+
+  // 隔了 10 分钟、来源也换了 —— 老规则下这会被当成一条新欠账（真机就是这么重生的）
+  const dup = findDuplicateDebt(
+    [{ kind: 'owe', at: 61_000_000, debt }],
+    { type: 'loose-end', content: '工具 X 可能坏了', at: 62_000_000, source: 'check' },
+    { closedContents: closed },
+  );
+  assert.ok(dup && dup.closed === true, '★★ 豁免过就不许再记第二次（waive 后同指纹重生）');
+
+  // 对照组：没豁免过 → 照旧按时间窗判，不同秒的尾巴不算重复（不能误杀）
+  const notClosed = findDuplicateDebt(
+    [{ kind: 'owe', at: 61_000_000, debt }],
+    { type: 'loose-end', content: '工具 X 可能坏了', at: 62_000_000, source: 'check' },
+    { closedContents: new Set() },
+  );
+  assert.equal(notClosed, null, '★ 对照组：没豁免就按老规则判，不许把不同秒的同类尾巴当重复');
+
+  // 投影版（goal_owe 工具手里那份）也要认 done / waived
+  const fromDebts = closedDebtContentsFromDebts([
+    { id: 'd2', type: 'owed', content: '把发布流程回滚', status: 'done' },
+    { id: 'd3', type: 'owed', content: '还在做的', status: 'doing' },
+  ]);
+  assert.equal(fromDebts.size, 1, '★ 从欠账对象算闭卷集合：done 算，doing 不算');
+});

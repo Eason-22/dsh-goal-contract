@@ -513,3 +513,66 @@ test('★ 2026-11-24 第三道防线：没带 roundsStarted 这个键 → 不许
     '★ 键不在 = 不知道跑没跑过 ⇒ 保持旧行为（不许凭「没有这个字段」就降级成待启动）',
   );
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 2026-11-26 用户报障：「同步目标」按钮显示「同步丢了」，但本会话**从未开启**过原生目标同步。
+//
+// ★★★ 根因（读代码读出来的，不是猜的）：
+//   「同步丢了」（lost）的语义是「**开关还开着**，但 DSH 原生目标已经不在」。
+//   判定它的那个判据（src/client.js 的 formatSyncButtonState）只问了两件事：
+//     · `nativeSync.enabled`  —— 开关开着吗？（服务端算：会话开关存储 native-sync.json）
+//     · `sync.nativeGoal`     —— 原生目标在不在？（调用方给的「同步现场」）
+//   ★★ 漏掉的是第三件事：**这次同步的真实结果**（`sync.outcome`）。
+//   横幅那处的 `nativeGoal` 是**挂载时取的那一份**，开关写成功之后**没有重新读回** ⇒
+//   用户刚点开同步、服务端刚把原生目标建好（outcome.status = 'created'），
+//   客户端手里那份 nativeGoal 还是 null ⇒ 被判成「原生目标没了」⇒ 写「同步丢了」。
+//   而用户看到的是「同步根本没开起来」（横幅没出现）⇒ 「我从来没开过同步，怎么就丢了？」
+//
+// ★★ 修法（src/client.js）：
+//   ① 「这次同步刚成功」（created / edited / edited-resumed）⇒ 原生目标**已经建好了**，
+//      此刻的 null 是**过期读数**，不是「没了」（「不知道」≠「过期」≠「没了」）；
+//   ② 「丢了」的**前提①**「开关还开着」写进判据本身（nativeGoalLost），不再只靠外层三元；
+//   ③ 判定顺序：**开关没开 → 未开启态**（idle / no-goal）在前，绝不落进 lost。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 2026-11-26 用户报障：开关没开 + 原生目标不在 → 绝不许是「同步丢了」（本会话从未开启过同步）', () => {
+  const OFF = { available: true, enabled: false };
+  const view = formatSyncButtonState(OFF, false, null, null, { nativeGoal: null });
+  assert.notEqual(view.state, 'lost', '★ 开关没开时说「丢了」是莫须有的指控');
+  assert.equal(view.state, 'idle', '★ 开关没开 ⇒ 未开启态（idle：已创建目标，点此开启同步）');
+  assert.equal(view.enabled, false, '★ 开关确实是关的');
+});
+
+test('★ 2026-11-26 对照组：开关开着 + 原生目标不在 → 仍然是「同步丢了」（真故障别被一起改没了）', () => {
+  const view = formatSyncButtonState(ON, false, null, null, { nativeGoal: null });
+  assert.equal(view.state, 'lost', '★ 开关开着 + 原生目标确实不在 = 真的丢了');
+  assert.equal(view.text, '同步丢了');
+});
+
+test('★ 2026-11-26：开关没开 → 按钮文案里不许出现「丢了」', () => {
+  const OFF = { available: true, enabled: false };
+  const view = formatSyncButtonState(OFF, false, null, null, { nativeGoal: null });
+  assert.doesNotMatch(view.text, /丢了/u, '★ 文案里不许出现「丢了」');
+  assert.doesNotMatch(view.tooltip, /丢了/u, '★ tooltip 里也不许出现「丢了」');
+  assert.doesNotMatch(view.ariaLabel, /丢了/u, '★ aria 里也不许出现「丢了」');
+});
+
+test('★★ 2026-11-26 本单正题：开关刚打开、本次同步刚成功（原生目标已建好，只是还没读回）→ 绝不许报「同步丢了」', () => {
+  // ★ 真机现场：用户点一下「同步目标」→ 服务端建好了原生目标并回 syncStatus='created'，
+  //   但客户端那份 nativeGoal 还是挂载时取的旧值（null）⇒ 以前一律写「同步丢了」。
+  const view = formatSyncButtonState(ON, false, null, null, {
+    outcome: { status: 'created', reason: '', message: '' },
+    nativeGoal: null,
+  });
+  assert.notEqual(view.state, 'lost', '★ 刚同步成功 ≠ 同步丢了（此刻的 null 是过期读数）');
+  assert.equal(view.state, 'synced', '★ 刚同步成功 ⇒ 如实写「已同步」');
+  assert.equal(view.text, '已同步');
+  assert.doesNotMatch(view.text, /丢了/u);
+  // ★ 对照：这次同步**失败**了（skipped）⇒ 原生目标确实没建起来 ⇒ 报真实原因，不许说「已同步」。
+  const failed = formatSyncButtonState(ON, false, null, null, {
+    outcome: { status: 'skipped', reason: 'no-native-goal', message: '' },
+    nativeGoal: null,
+  });
+  assert.equal(failed.state, 'unavailable', '★ 真没建起来 ⇒ 显示真实原因');
+  assert.equal(failed.text, '原生目标不存在');
+});

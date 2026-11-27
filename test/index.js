@@ -37,9 +37,27 @@ import './client-boot.test.mjs';
 import './debts.test.mjs';
 import './debts-query.test.mjs';
 import './board.test.mjs';
+// ★★ t62 看板闸改「隐式占用」：写文件自动登记占用（一律放行，只提示）—— 5 条行为级用例。
+import './lane-board-implicit.test.mjs';
 import './tabs.test.mjs';
 import './closed.test.mjs';
 import './tool-failed.test.mjs';
+// ★ lane-tool-anomaly：「工具可能坏了」是**异常提醒**（不是欠账）—— 6 条行为级用例。
+import './lane-tool-anomaly.test.mjs';
+// ★ lane-anomaly-complete：goal_complete 成功回执末尾提一嘴异常提醒（纯提醒、不挡收尾）—— 4 条行为级用例。
+import './lane-anomaly-complete.test.mjs';
+// ★ lane-anomaly-group：面板第 2 列把「异常提醒」**单独分一组**显示（欠账组在上 / 异常组在下，
+//   异常提醒**不计入**「还有 N 条没清」那个数）—— 5 条行为级用例。
+import './lane-anomaly-group.test.mjs';
+// ★ lane-drop-tool-brief：「上一轮工具失败简报」这条注入已删除（用户 2026-11-26 拍板）——
+//   三条「删干净」+ 一条对照组（简报通道 pendingBriefs 必须留着，写锁释放通知还在用它）。
+import './lane-drop-tool-brief.test.mjs';
+// ★ lane-debt-trigger：欠账提醒触发点改成「目标全部里程碑完成时汇总一次」（2026-11-26 用户决策）—— 5 条纯函数级用例。
+import './lane-debt-trigger.test.mjs';
+// ★ lane-capture-merge：同一轮捕获到多条提醒 → **合并成一条**注入（不许一句一句刷屏）—— 6 条用例（含 1 条真机链路）。
+import './lane-capture-merge.test.mjs';
+// ★ lane-bug-keyword：「bug / 坏了 / 不对 / 要修」不许只落进未完结事项（④ 兜底）—— 必须先进里程碑 —— 5 条用例。
+import './lane-bug-keyword.test.mjs';
 import './max-goal-rounds.test.mjs';
 import './goal-change-gate.test.mjs';
 // 验收员（里程碑二审）的**行为级**用例：真调用 reviewMilestoneEvidence，不只看源码字样。
@@ -195,6 +213,34 @@ import './turn-end-tip.test.mjs';
 import './goal-sync-progress.test.mjs';
 // ★ task-31：三个工具 description 的「判据 + 正例/反例」文案钉住（goal_amend / goal_route / goal_accept）。
 import './tool-descriptions.test.mjs';
+// ★ lane-settings-cards：设置页三张独立功能卡（安全闸 / 轮次控制 / 强制打断）——源码守卫 + 渲染取证。
+import './lane-settings-cards.test.mjs';
+// ★ lane-c1：goal_accept 的「可照抄的证据模板」——三种形态的**真字段名** + 分隔符禁令 + 一次只标一条。
+import './lane-c1-accept-template.test.mjs';
+// ★ lane-evidence-template：goal_accept 的**完整可照抄模板**（命令/文件/数组 + 三条禁令）落参数 schema + 工具 description 码点守门。
+import './lane-evidence-template.test.mjs';
+// ★ lane-acceptance-encode：验收条件的参数编码 —— 对象不许被摊平成伪 XML（老式字符串数组照旧能用）。
+import './lane-acceptance-encode.test.mjs';
+// ★ lane-b：三个轮次检测器的纯函数（工具连续失败 / 循环 / 文本重复 + 用户驳回分档）。
+//   ★ 由主代理统一登记 —— 并行车道各自新增测试文件时必须在这里登记，否则全量报
+//     「测试文件未被 index.js 引用」的 uncaughtException（看起来像崩溃，实际只是漏登记）。
+import './lane-b-detectors.test.mjs';
+// ★ 强制打断两个检测器（工具连续失败 / 循环检测）的**纯逻辑**零件（record / judge / reset）—— 15 条用例。
+import './interrupt.test.mjs';
+// ★ 强制打断**接进运行时**（post-execute 记录 → pre-execute 拦截 → 文案）—— 8 条端到端用例（含 5 组对照组）。
+import './interrupt-wiring.test.mjs';
+// ★ 强制打断第三个检测器「文本重复」：纯函数判据 + 真打断接线（session/event → agent.cancel）—— 16 条用例。
+import './text-repeat.test.mjs';
+// ★ lane-ui2：「修改目标 / 修改里程碑」编辑区**只许内联**的源码守卫（浮层 / portal / 会话容器全禁）。
+import './lane-ui2-popover.test.mjs';
+// ★ lane-ui3：「目标追踪」面板里验收条 + 里程碑**不许渲染两遍**（卡片内一份、卡片外不许重播）。
+import './lane-ui3-dup-render.test.mjs';
+// ★ lane-ledger-count：「目标和里程碑变更台账」**不许只显示 5 条**（12 条就渲染 12 条 + 自己的滚动容器）。
+import './lane-ledger-count.test.mjs';
+// ★ lane-capture-seen：捕获提醒去重状态的纯函数层（指纹 → 上次提醒时刻 + 30 分钟时间窗，零 fs 依赖）。
+import './lane-capture-seen.test.mjs';
+// ★ lane-capture-persist：捕获提醒去重状态的**落盘接线**（capture-seen.json 读写 + 重启后不再重复提醒）。
+import './lane-capture-persist.test.mjs';
 // ★ 里程碑 14：欠账挂靠「已完成验收」→ goal_debts 把这类条目挪进 coveredByMilestone。
 import './debt-milestone.test.mjs';
 import './goal-cache-background.test.mjs';
@@ -216,6 +262,39 @@ import './ideas-on-complete.test.mjs';
 import './reviewer-budget.test.mjs';
 // ★ #98 同步按钮按「目标生命周期」显示（已完成 / 已暂停 / 推进中）。
 import './sync-goal-lifecycle.test.mjs';
+// ★ 失败计数器（纯内存零件，本单只建函数不接线）：阈值 6 + 只读白名单 + 按工具分别计数。
+import './lane-fail-counter.test.mjs';
+// ★ 失败计数器**接线**：建实例 + 复用 tools/result 钩子计数 + 现有 guard 里的连续失败拦截（含对照组）。
+import './lane-fail-wire.test.mjs';
+// ★ lane-changelog：账本**变更事件** → 用户要的「调整记录」条目（纯函数模块，accept 不进结果）—— 6 条行为级用例。
+import './lane-changelog.test.mjs';
+// ★ lane-changelog-store：目标执行文档 / 调整记录落盘到插件目录 data/ + 两级过期清理（基准是**文档 mtime**）—— 7 条行为级用例。
+import './lane-changelog-store.test.mjs';
+// ★ lane-milestone-count：面板上的「勾」与底下那个数字必须是同一个数（2026-11-26 用户报障）—— 6 条用例。
+import './lane-milestone-count.test.mjs';
+// ★ lane-queue-visible：「系统自动兜底记下的队列条目」（kind=route/action=queue、无 queue.id）也要在面板「你说的待定」里看得见 —— 5 条用例（归约含它 / 对照组 / 确定性 / 已结算不显示 / 混合 5 条）。
+import './lane-queue-visible.test.mjs';
+// ★ lane-execdoc-write：目标执行文档真的能被写出来（固定五小节齐了才落盘）+ 缺小节就拒绝写入 —— 7 条用例。
+import './lane-execdoc-write.test.mjs';
+// ★ shortfall：轮次控制 · 软提示的判定内核（自我验收标记 / 用户驳回分级 / 次数计数 / 三段文案，纯函数零件、尚未接线）—— 19 条用例。
+import './shortfall.test.mjs';
+// ★ shortfall-wiring：把上面那个内核**接进 pre-step**（模型自认 / 用户驳回 / 达阈值 + 防重复 + 待判队列）—— 11 条行为级用例（含真跑 pre-step 的端到端三条）。
+import './shortfall-wiring.test.mjs';
+// ★ shortfall-model：软提示接上**抽取模型**的语义判断（批量 JSON 判定 + 异步流水线 + 队列上限）—— 6 条行为级用例（全用假 llm 桩，不发真请求）。
+import './shortfall-model.test.mjs';
+// ★ execdoc-sections：五节二审的**逐节对照**（缺任一节都拒 + 点名缺哪节 + 账本不留半截）+ 标题必须独占整行 + 不传 execDoc 完全不参与 —— 11 条用例。
+import './execdoc-sections.test.mjs';
+// ★ lane-panel-render-real：「目标追踪」面板的**真实账本渲染守卫**（假 React 抓不到的那类）+ 错误边界守卫 —— 5 条用例。
+import './lane-panel-render-real.test.mjs';
+// ★ lane-undeclared-ref：`xxxRef.current` 用到的 ref 必须真的声明过（纯静态扫描）—— 3 条用例。
+//   2026-11-26 面板整块空白的真凶就是这个：`tableRef` 从未声明 → ReferenceError。
+import './lane-undeclared-ref.test.mjs';
+// ★★ 2026-11-27：ctx.tools.guard 抛错必须 fail-open（否则所有工具都会
+//    `Error: tool call aborted before dispatch`，整个会话动不了且不留任何日志）。
+import './lane-guard-failopen.test.mjs';
+// ★★ 2026-11-27：守卫对畸形入参不许抛（行为级，真的把 guard 回调抓出来喂）。
+//   仓库里其它 harness 都把 guard 写成空实现 → 这个回调从来没被测过。
+import './lane-guard-robust.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

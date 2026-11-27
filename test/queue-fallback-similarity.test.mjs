@@ -23,6 +23,7 @@ import {
     buildGoalToolDefinitions,
     pickMostSimilarQueueEntry,
     textSimilarity,
+    SIMILARITY_MIN,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { makeQueueId, reduceQueueEntries } from '../src/queue.js';
@@ -99,7 +100,7 @@ test('★★ ① 三条 open 待办，texts 只像中间那条 → 挑中间那�
     console.log(`★ 账本 reason：${reason}`);
 });
 
-test('★★ ② 三条 open 待办，texts 完全不像任何一条 → 退回最后一条（保持旧行为）', async () => {
+test('★★ ② 三条 open 待办，texts 完全不像任何一条 → **不结算**（task-4：低相似度不许乱配）', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({
         ledger,
@@ -139,24 +140,36 @@ test('★★ ② 三条 open 待办，texts 完全不像任何一条 → 退回�
     const skipped = await tool.execute({ action: 'skip', reason: '这次不需要' }, exec);
     assert.equal(skipped?.ok, true, '★ skip 必须成功（带理由）');
 
-    const history = await ledger.history('s-qs-2', 500);
-    const settled = history.filter((one) => one?.kind === 'queue').at(-1);
-    const reason = String(settled?.reason ?? '');
-    // ★★★ 全都不像 → 仍然要结账（旧行为：不结账正是要修的 bug），只是退回最后一条。
-    assert.equal(
-        settled?.queue?.id,
-        makeQueueId('把设置页的字号放大两号'),
-        '★★ 全都不像时必须退回最后一条 open（不许不结账）',
+    // ★★ task-4：配不上时**不许退回「最后一条 open」硬配**（那是乱记一笔账）。
+    //   而且必须**如实告诉模型**「这次队列没结算」——不然模型以为那条待办已经销掉了。
+    assert.match(
+        String(skipped?.message ?? ''),
+        /队列这次没有结算/u,
+        '★★ 必须告诉模型「这次队列没结算」（不然模型以为待办已经销掉了）',
     );
-    assert.equal(settled?.queue?.status, 'dropped', '★★ 退回的那条也要真的销掉');
-    assert.match(reason, /相似度=0\.000/u, '★★ reason 里要写清相似度是 0');
-    assert.match(reason, /候选=3 条/u, '★★ reason 里要写清比了几条');
-    assert.match(reason, /全都不像/u, '★★ reason 里要说清是「全都不像」才退回来的');
-    assert.match(reason, /兜底结算/u, '★★ 兜底这件事账本里要看得见');
-    const stillOpen = reduceQueueEntries(history).map((one) => String(one?.id ?? ''));
-    assert.equal(stillOpen.length, 2, '★★ 前两条还挂在队列里');
-    console.log(`★ 选中的是：${settled?.queue?.text}（相似度 0.000 · 候选 3 条）`);
-    console.log(`★ 账本 reason：${reason}`);
+    assert.match(
+        String(skipped?.message ?? ''),
+        /没有一条未完结条目像到阈值/u,
+        '★★ 说明里要说清「为什么没配上」（相似度不够，不是出错了）',
+    );
+
+    const history = await ledger.history('s-qs-2', 500);
+    const queueEntries = history.filter((one) => one?.kind === 'queue');
+    const failed = queueEntries.filter((one) => String(one?.reason ?? '').includes('兜底也失败'));
+    assert.equal(failed.length, 1, '★★ 配不上时账本必须留一条失败记录（不许静默）');
+    assert.match(
+        String(failed[0]?.reason ?? ''),
+        /没有一条未完结条目像到阈值 0[.]5 以上/u,
+        '★★ 失败留痕里要说清「低于阈值，没配上」',
+    );
+    // ★★★ 三条**一条都不许动**（低相似度硬配 = 关错别人的待办）。
+    assert.equal(
+        queueEntries.filter((one) => String(one?.queue?.status ?? '') === 'dropped').length,
+        0,
+        '★★★ 一条都不许销掉（配不上就不许硬配）',
+    );
+    assert.equal(reduceQueueEntries(history).length, 3, '★★★ 三条都还在队列里（都还是 open）');
+    console.log(`★ 账本 reason：${String(failed[0]?.reason ?? '')}`);
 });
 
 test('★★ ③ 只有一条 open → 挑它（回归保护：单条候选不许挑错）', async () => {
@@ -166,11 +179,13 @@ test('★★ ③ 只有一条 open → 挑它（回归保护：单条候选不�
         now: () => 0,
         routeState: {
             pending: () => ({
-                quote: '完全不同的文字',
-                hint: '完全不同的文字',
+                // ★ 与队列里那条**只差一个字** → 按 id 匹配不上 → 走兜底（相似度 0.923）。
+                //   （task-4：兜底也必须过阈值 —— 这里够阈值，所以照样配上。）
+                quote: '把结算流程的提示文案改短一些',
+                hint: '把结算流程的提示文案改短一些',
                 near: '',
                 conf: 0.9,
-                userText: '完全不同的文字',
+                userText: '把结算流程的提示文案改短一些',
             }),
             settled: () => null,
             resolve: () => {},
@@ -207,7 +222,7 @@ test('★★ ③ 只有一条 open → 挑它（回归保护：单条候选不�
         '★★ 只有一条 open → 必须挑它',
     );
     assert.equal(settled?.queue?.status, 'dropped', '★★ 那条要真的销掉');
-    assert.match(reason, /相似度=0\.000/u, '★★ reason 里要写清相似度');
+    assert.match(reason, /相似度=0[.]923/u, '★★ reason 里要写清相似度');
     assert.match(reason, /候选=1 条/u, '★★ reason 里要写清只有 1 条候选');
     assert.equal(reduceQueueEntries(history).length, 0, '★★ 队列里不该再有 open 条目');
 });
@@ -328,6 +343,53 @@ test('★★ ⑥ 相似度算法本身（纯函数）：像的分数高、不像
     assert.equal(
         pickMostSimilarQueueEntry([{ id: 'x', text: '把登录页的按钮颜色改成深蓝' }], ['今天天气不错']),
         null,
-        '★★ 全都不像时返回 null（由调用方退回最后一条 open）',
+        '★★ 全都不像时返回 null（调用方按「配不上」处理，不许硬配）',
+    );
+});
+
+test('★★★ ⑦ task-4：完全不像的两句话 → 返回 null（配不上就是配不上）', () => {
+    // ★ 「把日志级别改成 debug」与「修复飞书卡片回调」毫无共同片段（相似度 0）。
+    assert.equal(
+        textSimilarity('把日志级别改成 debug', '修复飞书卡片回调'),
+        0,
+        '★ 用例前提：这两句的相似度必须是 0',
+    );
+    assert.equal(
+        pickMostSimilarQueueEntry(
+            [{ id: 'a', text: '把日志级别改成 debug' }],
+            ['修复飞书卡片回调'],
+        ),
+        null,
+        '★★★ 完全不像 → 必须返回 null（不许配上）',
+    );
+});
+
+test('★★★ ⑧ task-4：高度相似的两句 → 配上（阈值不许把真像的一对也拦掉）', () => {
+    const picked = pickMostSimilarQueueEntry(
+        [{ id: 'a', text: '修复飞书卡片回调按钮没反应' }],
+        ['修复飞书卡片回调按钮点击无反应'],
+    );
+    assert.ok(picked, '★★★ 高度相似 → 必须配上');
+    assert.equal(picked?.entry?.id, 'a', '★★★ 配上的就是那条');
+    assert.ok(
+        Number(picked?.score ?? 0) >= SIMILARITY_MIN,
+        `★★★ 分数必须够阈值（实际 ${picked?.score}，阈值 ${SIMILARITY_MIN}）`,
+    );
+    assert.equal(picked?.minScore, SIMILARITY_MIN, '★★★ 返回值要带 minScore（便于排查）');
+});
+
+test('★★★ ⑨ task-4：分数刚好低于阈值 → 返回 null（**有相似度也不许配**）', () => {
+    // ★ 「修复飞书卡片回调按钮没反应」与「飞书卡片回调返回 500」相似度 0.4545 ——
+    //   大于 0（老口径 `score <= 0` 会配上！）但小于阈值 0.5 → **必须配不上**。
+    const score = textSimilarity('修复飞书卡片回调按钮没反应', '飞书卡片回调返回 500');
+    assert.ok(score > 0, '★ 用例前提：这两句**有**相似度（老口径会配上）');
+    assert.ok(score < SIMILARITY_MIN, '★ 用例前提：分数刚好低于阈值');
+    assert.equal(
+        pickMostSimilarQueueEntry(
+            [{ id: 'a', text: '修复飞书卡片回调按钮没反应' }],
+            ['飞书卡片回调返回 500'],
+        ),
+        null,
+        '★★★ 低于阈值 → 必须返回 null（不许配）',
     );
 });

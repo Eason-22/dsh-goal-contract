@@ -156,18 +156,19 @@ test('★★ ② texts 全空 → 不动作：没引文的路由不许销掉队�
   );
 });
 
-test('★★ ③ 按 id 匹配不上、但队列里还有 open → 退回最近一条 open 兜底结算（dropped）', async () => {
+test('★★ ③ 按 id 匹配不上、但队列里还有 open → 按相似度兜底结算（dropped）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
     routeState: {
-      // ★ 引用与队列里那条「甲」完全对不上 → 按 id 找不到 → 走兜底。
+      // ★ 引用与队列里那条**只差一个字** → 按 id 找不到 → 走兜底（相似度 0.923，够阈值）。
+      //   （task-4：兜底也必须过阈值 —— 这里够阈值，所以照样结算。）
       pending: () => ({
-        quote: '完全不同的文字',
-        hint: '完全不同的文字',
+        quote: '把结算流程的提示文案改短一些',
+        hint: '把结算流程的提示文案改短一些',
         near: '',
         conf: 0.9,
-        userText: '完全不同的文字',
+        userText: '把结算流程的提示文案改短一些',
       }),
       settled: () => null,
       resolve: () => {},
@@ -182,7 +183,12 @@ test('★★ ③ 按 id 匹配不上、但队列里还有 open → 退回最近�
     revision: 1,
     at: Date.now(),
     kind: 'queue',
-    queue: { id: makeQueueId('甲'), text: '甲', status: 'open', at: Date.now() },
+    queue: {
+      id: makeQueueId('把结算流程的提示文案改短一点'),
+      text: '把结算流程的提示文案改短一点',
+      status: 'open',
+      at: Date.now(),
+    },
     reason: '测试用的队列条目',
     by: 'model',
   });
@@ -192,13 +198,14 @@ test('★★ ③ 按 id 匹配不上、但队列里还有 open → 退回最近�
 
   const history = await ledger.history('s-qf-3', 500);
   const entries = history.filter(
-    (one) => one?.kind === 'queue' && String(one?.queue?.id ?? '') === makeQueueId('甲'),
+    (one) => one?.kind === 'queue'
+      && String(one?.queue?.id ?? '') === makeQueueId('把结算流程的提示文案改短一点'),
   );
   assert.equal(entries.length, 2, '★ 兜底也要写一条新状态（append-only：同 id 再写一条）');
   assert.equal(
     entries.at(-1)?.queue?.status,
     'dropped',
-    '★★ 兜底命中最近一条 open → 状态必须变成 dropped（skip 的语义）',
+    '★★ 兜底命中那一条 → 状态必须变成 dropped（skip 的语义）',
   );
   assert.match(
     String(entries.at(-1)?.reason ?? ''),
@@ -207,7 +214,7 @@ test('★★ ③ 按 id 匹配不上、但队列里还有 open → 退回最近�
   );
   assert.equal(
     reduceQueueEntries(history).filter(
-      (one) => String(one?.id ?? '') === makeQueueId('甲'),
+      (one) => String(one?.id ?? '') === makeQueueId('把结算流程的提示文案改短一点'),
     ).length,
     0,
     '★★ dropped 的条目不再出现在当前队列里',

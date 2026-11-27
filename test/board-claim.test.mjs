@@ -23,7 +23,7 @@ import { resetBoardClaims } from '../src/tools.js';
 test.beforeEach(() => { resetBoardClaims(); });
 test.afterEach(() => { resetBoardClaims(); });
 
-import { apply } from '../src/index.js';
+import { apply, readOccupancyHints } from '../src/index.js';
 import {
     ACK_GATE_PASS_TOOLS,
     CONTRACT_CLAIM_TOOL_NAME,
@@ -132,7 +132,7 @@ test('★★★ t56 真实 handler：goal_contract_claim 一次调用返回 acke
     }
 });
 
-test('★★★ t56 看板闸：多会话且未 claim 时拦一次，文案里的命令抄完就放行', async () => {
+test('★★★ t62 看板闸：多会话且别人占着同一文件 → 放行 + 给一条占用提示（不再拦）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-gate-'));
     try {
         const handlers = makeHarness(dir);
@@ -145,12 +145,13 @@ test('★★★ t56 看板闸：多会话且未 claim 时拦一次，文案里�
         assert.equal(await write('sess-gate-1'), undefined, '★ activeSessions=1 时必须放行');
         // 让「别的会话」先认领这个占用（走看板登记这条线），再让本会话去写同一文件。
         registerBoardClaim('sess-gate-1', dir, ['x.txt']);
-        const denied = await write('sess-gate-2');
-        assert.equal(denied?.kind, 'deny', '★ 多会话 + 未 claim 要拦');
-        assert.match(denied.reason,
-            /goal_contract_claim\(\{ repo: "<仓库绝对路径>", scope: \["<你要动的文件或目录>"\] \}\)/u,
-            '★ 文案里那条命令必须原样可抄');
-        assert.match(denied.reason, /一条命令同时完成对账 \+ 看板 \+ 登记占用/u);
+        const result = await write('sess-gate-2');
+        // ★★ t62：看板闸**不再拦写文件**（用户口径：别挡路，但要留下占用痕迹）。
+        assert.equal(result, undefined, '★★ 多会话 + 别人占着 → 照常放行（不许 deny）');
+        assert.notEqual(result?.kind, 'deny', '★★ 绝不能是 deny');
+        // ★ 留痕：给一条占用提示（谁占着、什么时候占的）。
+        assert.equal(readOccupancyHints('sess-gate-2').length >= 1, true, '★ 必须给一条占用提示');
+        assert.match(readOccupancyHints('sess-gate-2').join('\n'), /sess-gate-1/u, '★ 提示里必须点名占用者');
 
         registerBoardClaim('sess-gate-2', dir, ['x.txt']);
         assert.equal(await write('sess-gate-2'), undefined, '★ claim 之后必须放行');
@@ -347,7 +348,7 @@ test('★★★ t61 父会话不被自己子会话的 claim 拦（同一棵会�
     }
 });
 
-test('★★★ t61 另一棵无关会话树 claim 过 → 仍然拦（不许放宽成谁都拦不住）', async () => {
+test('★★★ t61 另一棵无关会话树 claim 过 → 仍然算「别人」（给提示，不拦）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-othertree-'));
     // 两棵互不相干的树：sess-root-a 与 sess-other（各自是根）。
     const agents = fakeAgents({ 'sess-root-a': '', 'sess-other': '' });
@@ -361,8 +362,10 @@ test('★★★ t61 另一棵无关会话树 claim 过 → 仍然拦（不许放
         await write('sess-other');
         registerBoardClaim('sess-other', dir, ['shared.txt']);
         const result = await write('sess-root-a');
-        assert.equal(result?.kind, 'deny', '★★ 无关会话 claim 过同一批文件 → 仍必须拦');
-        assert.match(String(result?.reason ?? ''), /goal_contract_claim/u, '拒绝文案要给出可照抄的命令');
+        // ★★ t62：不再拦（照常放行），只给一条占用提示。
+        assert.equal(result, undefined, '★★ 无关会话 claim 过同一批文件 → 照常放行');
+        assert.notEqual(result?.kind, 'deny', '★★ 绝不能是 deny');
+        assert.match(readOccupancyHints('sess-root-a').join('\n'), /sess-other/u, '★ 提示里必须点名占用者');
         releaseBoardClaim('sess-other');
     } finally {
         releaseBoardClaim('sess-other');
@@ -370,7 +373,7 @@ test('★★★ t61 另一棵无关会话树 claim 过 → 仍然拦（不许放
     }
 });
 
-test('★★★ t61 拿不到会话谱系 → 降级为「按别人处理」（宁可多拦一次）', async () => {
+test('★★★ t61 拿不到会话谱系 → 降级为「按别人处理」（给提示，不拦）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-nolineage-'));
     try {
         // ★ 故意不给 agents（宿主没这个服务 / 会话已归档）→ 谱系一律不明。
@@ -383,7 +386,9 @@ test('★★★ t61 拿不到会话谱系 → 降级为「按别人处理」（�
         await write('sess-ghost-claim');
         registerBoardClaim('sess-ghost-claim', dir, ['ghost.txt']);
         const result = await write('sess-blank');
-        assert.equal(result?.kind, 'deny', '★★ 谱系不明时按「别人」处理：宁可多拦一次，也不漏判');
+        // ★★ t62：谱系不明时按「别人」处理 → 仍然给提示，但**不拦**。
+        assert.equal(result, undefined, '★★ 谱系不明时按「别人」处理：给提示，不拦');
+        assert.notEqual(result?.kind, 'deny', '★★ 绝不能是 deny');
         releaseBoardClaim('sess-ghost-claim');
     } finally {
         releaseBoardClaim('sess-ghost-claim');

@@ -637,6 +637,16 @@ test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下
     await service.debts.add({
       sessionId: 's1', type: 'promise', content: '补 README', evidence: 'docs/README.md',
     });
+    // ★ 2026-11-26 用户决策：欠账提醒**只在「目标全部里程碑完成」那一刻**汇总一次
+    //   （以前是「有未清欠账就每 3 轮贴一次」）→ 这里立一个全部做完的契约。
+    await service.ledger.append({
+      kind: 'declare', goalId: 's1', revision: 1, at: Date.now(), reason: '立契约',
+      to: {
+        objective: '把欠账提醒改成只在目标做完时汇总',
+        allow: [], deny: [],
+        acceptance: [{ title: '第 1 条验收', milestones: [{ id: 'm1', title: '触发点改成全部完成时', done: true }] }],
+      },
+    });
 
     const decision = { messages: [{ role: 'user', content: [{ type: 'text', text: '开工' }] }] };
     const first = await handlers.get('agent/pre-step')(
@@ -712,6 +722,16 @@ test('F-A 开工前注入：先无债跑一次 pre-step（不消耗额度）→ 
       on: (event, handler) => { handlers.set(event, handler); return () => {}; },
     };
     const service = apply(ctx, { stateDir: dir });
+    // ★ 2026-11-26 用户决策：欠账提醒**只在「目标全部里程碑完成」那一刻**汇总一次
+    //   （以前是「有未清欠账就每 3 轮贴一次」）→ 这里立一个全部做完的契约。
+    await service.ledger.append({
+      kind: 'declare', goalId: 's1', revision: 1, at: Date.now(), reason: '立契约',
+      to: {
+        objective: '把欠账提醒改成只在目标做完时汇总',
+        allow: [], deny: [],
+        acceptance: [{ title: '第 1 条验收', milestones: [{ id: 'm1', title: '触发点改成全部完成时', done: true }] }],
+      },
+    });
     const decision = { messages: [{ role: 'user', content: [{ type: 'text', text: '开工' }] }] };
 
     // ★ 2026-11-06：用户发话的轮次现在**必须**注入「契约对账」提醒（契约第⑦条），

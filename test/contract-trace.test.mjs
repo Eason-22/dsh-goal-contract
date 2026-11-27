@@ -140,5 +140,5 @@ test('★ 面板亮红：契约对过账后不许再挂提示', async () => {
     contractStale: null,
   });
   assert.equal(view.stale, false, '对过账就不该亮红');
-  assert.equal(view.rows[0].label, '目标', '第一行应该恢复成「目标」');
+  assert.equal(view.rows[0].label, '允许', '第一行现在是「允许」（「修订号」那一行已撤）');
 });

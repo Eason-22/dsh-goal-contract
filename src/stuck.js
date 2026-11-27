@@ -54,6 +54,16 @@ export const SAME_TURN_ACTIONS = Object.freeze([
     'research-docs',
 ]);
 
+/**
+ * 强制打断的三个检测器（**各自独立、各自可调**）。
+ *
+ * ★ 为什么做成一个嵌套对象而不是 6 个平铺键（交接文档 2.3 / 2026-11-26 用户拍板「A：三检测器全开」）：
+ *   UI 与运行时都只读一个 `interrupt` 字段；以后加第四种检测器**不用再动配置形状**。
+ *
+ * ★ 顺序 = 展示顺序：工具连续失败 → 循环检测 → 文本重复。
+ */
+export const INTERRUPT_KINDS = Object.freeze(['toolFail', 'loop', 'textRepeat']);
+
 /** 默认配置：开启、3 轮、调研后汇报；同回合内 6 次、查文档。 */
 export const DEFAULT_STUCK_CONFIG = Object.freeze({
     // ★ 2026-11-07 用户要的**总开关**：「这个设置搞个总开关，也就是要不要用这个轮次控制功能」。
@@ -66,6 +76,21 @@ export const DEFAULT_STUCK_CONFIG = Object.freeze({
     sameTurnMax: DEFAULT_STUCK_MAX_SAME_TURN,
     // ★ 同回合内的动作只有 2 个可选，默认「查 DSH 文档 / 工具列表」。
     sameTurnAction: 'research-docs',
+    // ★ 强制打断（交接文档 2.3，2026-11-26 用户拍板「A：三检测器全开」）：
+    //   三个检测器**各自独立、各自可调** —— 工具连续失败 6 次 / 循环 3 次 / 文本重复 6 次。
+    //   ★ 嵌套成一个对象（不是 6 个平铺键）：UI 与运行时只读 `interrupt` 一个字段，
+    //     以后加第四种检测器不用再动形状。
+    //   ★ 各检测器对象**深冻结**：默认值不许被谁就地改坏（改动一律走 normalizeStuckConfig 的深拷贝）。
+    interrupt: Object.freeze({
+        // ★★★ 2026-11-27：三个「强制打断」检测器**默认全部关闭**。
+        //   原因：它们在正常干活时也会命中（反复跑同一条命令、反复贴表格、
+        //   复述同一件事），命中就真的停掉这一轮，用户体感是「会话静默停止」。
+        //   ★ 三个开关各自独立：在界面上逐个打开即可定位到底是哪一种在误判。
+        //   ★ 只有显式 true 才算开（与下面 normalize 的口径一致）。
+        toolFail: Object.freeze({ enabled: false, max: 6 }),
+        loop: Object.freeze({ enabled: false, max: 3 }),
+        textRepeat: Object.freeze({ enabled: false, max: 10 }),
+    }),
 });
 
 /**
@@ -78,6 +103,63 @@ export const MAX_STUCK_THRESHOLD = 10;
 
 /** 阈值下限（与 Config schema 的 `.min(1)` 保持一致）。 */
 export const MIN_STUCK_THRESHOLD = 1;
+
+/**
+ * 归一化「强制打断」的三个检测器（**每个各自独立、各自可调**）。
+ *
+ * ★ 口径（与总开关 `enabled` 同一套，别搞出第二套规则）：
+ *   · `enabled`：**只有显式 false** 才算关；undefined / 缺值 / 老配置一律当**开**。
+ *   · `max`：必须是 MIN~MAX 之间的整数；非法**回默认**（不是压到上限）并记一条说明。
+ *   · `interrupt` 整个缺省 / 不是对象 → 三个检测器全部走默认（**老配置不炸**）。
+ *
+ * ★ 绝不抛错：任何非法输入都只是「回默认 + 记说明」。
+ *
+ * @param {unknown} raw 原始 `interrupt` 值（来自插件配置）。
+ * @param {string[]} notes 说明收集器（就地追加）。
+ * @returns {{ toolFail: {enabled: boolean, max: number}, loop: {enabled: boolean, max: number}, textRepeat: {enabled: boolean, max: number} }}
+ *          **全新对象（深拷贝）**：调用方改了也不会污染 DEFAULT_STUCK_CONFIG。
+ */
+function normalizeInterruptConfig(raw, notes) {
+    const defaults = DEFAULT_STUCK_CONFIG.interrupt;
+    const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const source = isPlainObject(raw) ? raw : {};
+    if (raw !== undefined && raw !== null && !isPlainObject(raw)) {
+        notes.push(`interrupt=${JSON.stringify(raw)} 不是对象，已用默认`);
+    }
+
+    /** @type {{ [key: string]: { enabled: boolean, max: number } }} */
+    const out = {};
+    for (const kind of INTERRUPT_KINDS) {
+        const def = defaults[kind];
+        const rawKind = source[kind];
+        const kindSource = isPlainObject(rawKind) ? rawKind : {};
+        if (rawKind !== undefined && rawKind !== null && !isPlainObject(rawKind)) {
+            notes.push(`interrupt.${kind}=${JSON.stringify(rawKind)} 不是对象，已用默认`);
+        }
+
+        // ★ 只有**显式 false** 才算关（undefined / 缺值一律当开，与总开关同口径）。
+        // ★ 2026-11-27：只有**显式 true** 才算开（默认值本来就是 false）。
+        //   原来写 `!== false`，等于「不填就算开」，与新的默认关口径相反。
+        const enabled = kindSource.enabled === true;
+
+        // ★ max 必须是 MIN~MAX 的整数：非法**回默认**并说明（不是压到上限）。
+        const rawMax = kindSource.max;
+        let max = def.max;
+        if (rawMax !== undefined) {
+            const numeric = typeof rawMax === 'number'
+                ? rawMax
+                : (typeof rawMax === 'string' && rawMax.trim() !== '' ? Number(rawMax) : NaN);
+            if (Number.isInteger(numeric) && numeric >= MIN_STUCK_THRESHOLD && numeric <= MAX_STUCK_THRESHOLD) {
+                max = numeric;
+            } else {
+                notes.push(`interrupt.${kind}.max=${JSON.stringify(rawMax)} 不是 ${MIN_STUCK_THRESHOLD}~${MAX_STUCK_THRESHOLD} 的整数，已用默认 ${def.max}`);
+            }
+        }
+
+        out[kind] = { enabled, max };
+    }
+    return out;
+}
 
 /**
  * 校验并归一化配置。任何非法值都退回默认，**绝不抛错**
@@ -131,7 +213,24 @@ export function normalizeStuckConfig(raw) {
         sameTurnAction = DEFAULT_STUCK_CONFIG.sameTurnAction;
     }
 
-    return { enabled, threshold, action, sameTurnMax, sameTurnAction, note: notes.join('；') };
+    // ★ 强制打断的三个检测器（各自独立可调）：缺省 / 老配置一律走默认；
+    //   非法值回默认 + 记说明，**绝不抛错**。
+    const interrupt = normalizeInterruptConfig(source.interrupt, notes);
+
+    return {
+        enabled,
+        threshold,
+        action,
+        sameTurnMax,
+        sameTurnAction,
+        // ★ 新增（2026-11-26）：三个检测器的生效值。**深拷贝** —— 调用方改了也不影响
+        //   DEFAULT_STUCK_CONFIG（默认值是全局共享的，污染它等于污染所有后续调用）。
+        interrupt,
+        note: notes.join('；'),
+        // ★ 逐条说明（数组）：`note`（字符串，老调用方在用）一个都不动；
+        //   数组给 UI / 运行时遍历用（每条对应一个被回退的字段）。
+        notes: [...notes],
+    };
 }
 
 /**
@@ -332,57 +431,11 @@ export function stuckInstruction(action, detail = {}) {
  * @param {{threshold?: number, window?: number}} [options]
  * @returns {{hit: boolean, signature?: string, count?: number, thinTurns?: number[]}}
  */
-/** ★★★ t79：中断阈值默认值（提醒阈值沿用 DEFAULT_STUCK_CONFIG.threshold = 3）。 */
-export const DEFAULT_STUCK_STOP_THRESHOLD = 5;
-
-/** 计入「未进展」的折算结果（核对称 suspicious 的已被折成 no-progress）。 */
-const STALL_OUTCOMES = new Set(['no-progress', 'blocked', 'failed']);
-
-/**
- * ★★★ t79：**主判据** —— 同一 intent 连续几轮没进展。
- *
- * 为什么不用 detectRepetition：那个签名是「工具名:参数哈希」，真实干活每轮参数都不同 →
- * 永不重复 → 永不触发（实测连续 6 轮卡同一件事，一次没拦）；偶尔参数真重复，
- * 又被「某轮只调一个工具」挡掉。两个方向都瞎。
- * 「同一件事」只存在于**声明的意图**里 —— 所以数 kind=round 的连续未进展。
- *
- * ★ 两级（用户明确要求，不许做成一级）：
- *   · streak >= remindAt（默认 3） → level='remind'，**只提醒、不拦**；
- *   · streak >= stopAt（默认 5）   → level='stop'，升级为硬性停止。
- *   · 中间出现 progressed → 连续段被打断，自然清零。
- *
- * @param {Array<object>} rounds 账本里 kind=round 的条目（时间正序）。
- * @param {{remindAt?: number, stopAt?: number}} [options] 两级阈值。
- * @returns {{level: string, streak: number, intent: string, remindAt: number, stopAt: number}}
- */
-export function judgeRoundStall(rounds, options = {}) {
-    const list = (Array.isArray(rounds) ? rounds : []).filter((entry) => entry && typeof entry === 'object');
-    const remindAt = Number.isInteger(Number(options.remindAt)) && Number(options.remindAt) >= 1
-        ? Number(options.remindAt)
-        : DEFAULT_STUCK_CONFIG.threshold;
-    const rawStop = Number.isInteger(Number(options.stopAt)) && Number(options.stopAt) >= 1
-        ? Number(options.stopAt)
-        : DEFAULT_STUCK_STOP_THRESHOLD;
-    const stopAt = Math.max(rawStop, remindAt);
-    let streak = 0;
-    let intent = '';
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-        const outcome = String(list[i]?.effectiveOutcome ?? list[i]?.outcome ?? '');
-        if (!STALL_OUTCOMES.has(outcome)) break;
-        streak += 1;
-        intent = String(list[i]?.intent ?? '');
-    }
-    let level = 'none';
-    if (streak >= stopAt) level = 'stop';
-    else if (streak >= remindAt) level = 'remind';
-    return { level, streak, intent, remindAt, stopAt };
-}
-
 /**
  * ★★★ t79：旧的「工具签名重复」判据。
  *
  * ★ 自 t79 起**不再驱动拦截**（evidence 留档，函数本体保留）——
- *   主判据已换成 judgeRoundStall（按声明的 intent 连续未进展）。
+ *   现在**只有 detectStuck 一条判据**（工具连续失败）。
  */
 export function detectRepetition(actions, options = {}) {
     const threshold = Number.isFinite(Number(options.threshold))
@@ -424,4 +477,373 @@ export function detectRepetition(actions, options = {}) {
 
     if (best === null) return { hit: false };
     return { hit: true, signature: best.signature, count: best.count, thinTurns: best.thinTurns };
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * 车道 B：强制打断的三个检测器（2026-11-26，docs/plan-turn-control.md §C）
+ *
+ * ★ 边界（这张单最重要的一条）：这三个函数**只做判定**。
+ *   不接线、不发消息、不读全局状态、不改任何既有行为 —— 接线（接到
+ *   tools/pre-execute → deny）是**另一张单**的事。
+ *   在那之前，它们只是被单测把判据钉死的纯函数。
+ *
+ * ★ 三个检测器各自独立、各自可调（接线那一步：命中任一就拦这一条调用）：
+ *   · detectLoop       —— 工具调用「参数+结果」指纹连续没新东西 / 来回摆动
+ *   · detectTextRepeat —— 一段输出按固定周期或块重复
+ *   · detectUserReject —— 用户驳回分档（明确 vs 模糊）
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/** 循环检测的默认阈值：同一个「参数+结果」指纹连续出现几次就算命中。 */
+export const DEFAULT_LOOP_THRESHOLD = 3;
+
+/** 文本重复的默认阈值：同一个重复单元出现几次才算命中。 */
+export const DEFAULT_TEXT_REPEAT_THRESHOLD = 6;
+
+/** 实义字符（字母 / 汉字 / 数字）——用来判断重复单元是不是「真有内容」。 */
+const MEANINGFUL_CHAR_RE = /[\p{L}\p{N}]/u;
+
+/**
+ * 阈值归一化：既允许直接传数字，也允许传 `{ threshold }` 对象。
+ *
+ * ★ 非法值一律退回默认（**绝不抛错** —— 检测器不该把调用方搞崩）。
+ *
+ * @param {unknown} options 阈值参数（数字或 `{ threshold }`）。
+ * @param {number} fallback 非法时用的默认值。
+ * @param {number} min 合法下限。
+ * @returns {number} 归一化后的阈值。
+ */
+function normalizeThreshold(options, fallback, min) {
+    const raw = typeof options === 'number'
+        ? options
+        : (options && typeof options === 'object' ? options.threshold : undefined);
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < min) return fallback;
+    return Math.floor(n);
+}
+
+/**
+ * 把工具参数变成稳定字符串（键排序 → 参数顺序不同也算同一次调用）。
+ *
+ * @param {unknown} value 原始参数。
+ * @param {number} [depth] 递归深度上限（防循环引用打爆栈）。
+ * @returns {string}
+ */
+function stableArgs(value, depth = 0) {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+    if (depth >= 6) return '…';
+    if (Array.isArray(value)) return `[${value.map((item) => stableArgs(item, depth + 1)).join(',')}]`;
+    if (typeof value === 'object') {
+        try {
+            const keys = Object.keys(value).sort();
+            return `{${keys.map((k) => `${JSON.stringify(k)}:${stableArgs(value[k], depth + 1)}`).join(',')}}`;
+        } catch {
+            return '[object]';
+        }
+    }
+    return String(value);
+}
+
+/**
+ * 一条工具调用的**指纹**：工具名 + 参数 + **结果**。
+ *
+ * ★ 结果**必须**在里面：同一条命令跑两次但输出变了 = 有进展，**不算循环**。
+ *   这是交接文档的技术要求第 1 条；漏了它，这个检测器就只会抓「参数一样」。
+ *
+ * @param {{tool?: unknown, args?: unknown, resultText?: unknown}} entry 一条调用记录。
+ * @returns {string}
+ */
+function loopFingerprint(entry) {
+    const tool = String(entry?.tool ?? '');
+    const args = stableArgs(entry?.args);
+    const result = entry?.resultText === null || entry?.resultText === undefined
+        ? ''
+        : String(entry.resultText);
+    return `${tool}\u0000${args}\u0000${result}`;
+}
+
+/**
+ * 证据里用的一行摘要（工具名 + 参数摘要，截断）。
+ *
+ * @param {{tool?: unknown, args?: unknown}} entry 一条调用记录。
+ * @returns {string}
+ */
+function describeEntry(entry) {
+    const tool = String(entry?.tool ?? '').trim() || '(未知名工具)';
+    const args = stableArgs(entry?.args);
+    const brief = args.length > 60 ? `${args.slice(0, 60)}…` : args;
+    return brief === '' ? tool : `${tool}(${brief})`;
+}
+
+/**
+ * 判「循环」：同一个动作反复做，而且**结果也没变**。
+ *
+ * ★ 两条判据（命中任一）：
+ *   ① **repeat** —— 「参数+结果」指纹连续出现 ≥ threshold 次，一点新东西都没有；
+ *   ② **oscillate** —— 来回摆动 A→B→A→B（默认 threshold=3 → 连续**两个来回**就命中）。
+ *
+ * ★ 阈值参数化，默认 3（`detectLoop(history)` 或 `detectLoop(history, { threshold: 4 })`
+ *   或 `detectLoop(history, 4)` 都认）。摆动需要的来回次数 = `max(2, ceil(threshold / 2))`，
+ *   所以默认阈值下就是「两个来回」，阈值调大只会更严、不会更松。
+ *
+ * ★ 指纹**包含结果**（见 loopFingerprint）：同命令两次但输出变了 = 有进展，不算循环。
+ *
+ * @param {Array<{tool?: unknown, args?: unknown, resultText?: unknown, isError?: unknown, at?: unknown}>} history
+ *        本轮工具调用历史（**顺序即时间序**）。
+ * @param {{threshold?: number} | number} [options] 阈值。
+ * @returns {{hit: boolean, kind: 'repeat' | 'oscillate' | '', evidence: string}}
+ */
+export function detectLoop(history, options = {}) {
+    const threshold = normalizeThreshold(options, DEFAULT_LOOP_THRESHOLD, 2);
+    const list = (Array.isArray(history) ? history : []).filter((e) => e && typeof e === 'object');
+    const nothing = { hit: false, kind: '', evidence: '' };
+    if (list.length === 0) return nothing;
+
+    const prints = list.map((entry) => loopFingerprint(entry));
+
+    // ① 「参数+结果」指纹连续 N 次一模一样 —— 一点新东西都没有 = 原地打转
+    let bestStart = -1;
+    let bestLen = 0;
+    let i = 0;
+    while (i < prints.length) {
+        let j = i;
+        while (j + 1 < prints.length && prints[j + 1] === prints[i]) j += 1;
+        const len = j - i + 1;
+        if (len > bestLen) { bestLen = len; bestStart = i; }
+        i = j + 1;
+    }
+    if (bestLen >= threshold) {
+        return {
+            hit: true,
+            kind: 'repeat',
+            evidence: `连续 ${bestLen} 次「参数+结果」完全一样（第 ${bestStart + 1}–${bestStart + bestLen} 条）：${describeEntry(list[bestStart])}`,
+        };
+    }
+
+    // ② 来回摆动：A→B→A→B（默认阈值 3 → 连续两个来回）
+    const roundTrips = Math.max(2, Math.ceil(threshold / 2));
+    const span = roundTrips * 2;
+    for (let k = 0; k + span <= prints.length; k += 1) {
+        if (prints[k] === prints[k + 1]) continue; // A≠B 才算摆动
+        let ok = true;
+        for (let m = 1; m < span; m += 1) {
+            const expect = (m % 2 === 0) ? prints[k] : prints[k + 1];
+            if (prints[k + m] !== expect) { ok = false; break; }
+        }
+        if (ok) {
+            return {
+                hit: true,
+                kind: 'oscillate',
+                evidence: `来回摆动 ${roundTrips} 个来回 A→B→A→B（第 ${k + 1}–${k + span} 条）：${describeEntry(list[k])} ⇄ ${describeEntry(list[k + 1])}`,
+            };
+        }
+    }
+    return nothing;
+}
+
+/**
+ * 文本里最短的周期（KMP 前缀函数，O(n)）。
+ *
+ * @param {string} text 文本。
+ * @returns {number} 周期长度（= 文本长度表示没有周期）。
+ */
+function smallestPeriod(text) {
+    const n = text.length;
+    const pi = new Array(n).fill(0);
+    for (let i = 1; i < n; i += 1) {
+        let j = pi[i - 1];
+        while (j > 0 && text[i] !== text[j]) j = pi[j - 1];
+        if (text[i] === text[j]) j += 1;
+        pi[i] = j;
+    }
+    return n - pi[n - 1];
+}
+
+/**
+ * text 是否以 p 为周期（末尾允许只重复半个单元）。
+ *
+ * @param {string} text 文本。
+ * @param {number} p 周期长度。
+ * @returns {boolean}
+ */
+function isPeriodic(text, p) {
+    if (p <= 0 || p > text.length) return false;
+    for (let i = p; i < text.length; i += 1) {
+        if (text[i] !== text[i % p]) return false;
+    }
+    return true;
+}
+
+/**
+ * 「整段文本周期性重复」的候选（周期及其倍数）。
+ *
+ * @param {string} text 文本。
+ * @returns {Array<{unit: string, times: number}>}
+ */
+function charPeriodCandidates(text) {
+    const out = [];
+    const n = text.length;
+    if (n < 2) return out;
+    const p0 = smallestPeriod(text);
+    if (p0 >= n || !isPeriodic(text, p0)) return out;
+    for (let p = p0; p * 2 <= n; p += p0) {
+        if (!isPeriodic(text, p)) continue;
+        out.push({ unit: text.slice(0, p), times: Math.ceil(n / p) });
+    }
+    return out;
+}
+
+/**
+ * 连续 size 行块是否完全一样。
+ *
+ * @param {string[]} lines 行数组。
+ * @param {number} a 第一个块的起始行。
+ * @param {number} b 第二个块的起始行。
+ * @param {number} size 块大小（行数）。
+ * @returns {boolean}
+ */
+function sameBlock(lines, a, b, size) {
+    for (let k = 0; k < size; k += 1) {
+        if (lines[a + k] !== lines[b + k]) return false;
+    }
+    return true;
+}
+
+/**
+ * 「前面一段引言、后面整块重复」的候选（按行块找**连续**重复）。
+ *
+ * ★ 只看**连续**出现 —— 分散出现不算「输出在原地重复」。
+ *
+ * @param {string} text 文本。
+ * @returns {Array<{unit: string, times: number}>}
+ */
+function blockCandidates(text) {
+    const out = [];
+    const lines = text.split(/\r?\n/);
+    const L = lines.length;
+    if (L < 2 || L > 2000) return out;
+    const maxBlock = Math.min(4, Math.floor(L / 2));
+    for (let size = 1; size <= maxBlock; size += 1) {
+        for (let start = 0; start + size <= L; start += 1) {
+            let times = 1;
+            while (start + (times + 1) * size <= L && sameBlock(lines, start, start + times * size, size)) {
+                times += 1;
+            }
+            if (times >= 2) {
+                out.push({ unit: lines.slice(start, start + size).join('\n'), times });
+            }
+        }
+    }
+    return out;
+}
+
+/**
+ * 防误判：这个重复单元是不是「真的有内容」。
+ *
+ * ★ 交接文档的技术要求第 3 条，两道闸都要过：
+ *   ① 至少 2 个**不同**字符 —— 否则 `------`、`||||` 这种分隔线天天误报；
+ *   ② 至少 30% 是**实义字符**（字母 / 汉字 / 数字）—— 否则 markdown 表格行
+ *      `| a | b |`（2 个实义字 / 8 个字符 = 25%）会被误判成「在重复」。
+ *
+ * @param {string} unit 候选重复单元。
+ * @returns {boolean}
+ */
+function isRealContent(unit) {
+    const trimmed = String(unit ?? '').trim();
+    if (trimmed.length === 0) return false;
+    if (new Set(trimmed.split('')).size < 2) return false;
+    let meaningful = 0;
+    for (const ch of trimmed) {
+        if (MEANINGFUL_CHAR_RE.test(ch)) meaningful += 1;
+    }
+    return meaningful / trimmed.length >= 0.3;
+}
+
+/**
+ * 判「文本重复」：一段输出按固定周期 / 块反复出现同一段内容。
+ *
+ * ★ 阈值参数化，默认 6 次（`detectTextRepeat(text)` 或 `detectTextRepeat(text, 3)`
+ *   或 `detectTextRepeat(text, { threshold: 3 })` 都认）。
+ *
+ * ★ 防误判（isRealContent）：markdown 表格线 `------`、表格行 `| a | b |`
+ *   **不算**重复 —— 前者只有 1 个不同字符，后者实义字符只占 25%。
+ *
+ * ★ 选哪个单元：所有「出现次数 ≥ 阈值 且过了防误判」的候选里，取**出现次数最多**的
+ *   那个（次数一样时取更长的单元）。也就是说「同一段话重复了 8 次」报 8 次，
+ *   不会因为整段文本还有个更长的周期而把次数报小。
+ *
+ * @param {string} text 一段输出文本。
+ * @param {{threshold?: number} | number} [options] 阈值。
+ * @returns {{hit: boolean, unit: string, times: number}}
+ */
+export function detectTextRepeat(text, options = {}) {
+    const threshold = normalizeThreshold(options, DEFAULT_TEXT_REPEAT_THRESHOLD, 2);
+    const source = typeof text === 'string' ? text : String(text ?? '');
+    const nothing = { hit: false, unit: '', times: 0 };
+    if (source.trim().length === 0) return nothing;
+
+    const candidates = [...charPeriodCandidates(source), ...blockCandidates(source)];
+    const usable = candidates.filter((c) => c.times >= threshold && isRealContent(c.unit));
+    if (usable.length === 0) return nothing;
+
+    usable.sort((a, b) => (b.times - a.times) || (b.unit.length - a.unit.length));
+    const best = usable[0];
+    return { hit: true, unit: best.unit.trim(), times: best.times };
+}
+
+/** 明确驳回（高置信）：用户直接说「这不对 / 重做」。 */
+const REJECT_SURE_PHRASES = Object.freeze([
+    '不对', '错了', '重做', '重来', '还是不行', '不是我要的', '你没做到',
+    '没有做到', '没做到', '不是这个', '方向不对', '搞错了', '弄错了', '完全不对',
+]);
+
+/** 模糊（低置信）：语气不明确，只能再问一次确认。 */
+const REJECT_VAGUE_PHRASES = Object.freeze([
+    '这样行吗', '这样可以么', '行不行', '对不对', '好像不太对', '不太对劲',
+    '是不是可以', '你觉得呢', '有点问题', '嗯...',
+]);
+
+/**
+ * 归一化用户原话：统一省略号、压掉空白影响。
+ *
+ * @param {unknown} text 用户原话。
+ * @returns {string}
+ */
+function normalizeRejectText(text) {
+    return String(text ?? '')
+        .toLowerCase()
+        .replace(/…/g, '...')
+        .replace(/\s+/g, ' ');
+}
+
+/**
+ * 判「用户驳回」，并分两档。
+ *
+ * ★ 明确（高置信）→ `{ hit: true, level: 'sure' }`：如「不对」「错了」「重做」
+ *   「还是不行」「不是我要的」「你没做到」。
+ * ★ 模糊（低置信）→ `{ hit: true, level: 'vague' }`：如「嗯…」「这样行吗」「好像不太对」。
+ * ★ 其余 → `{ hit: false, level: '' }`。
+ *
+ * ★ 纯关键词 / 短语匹配，**不调用模型**（这是判定层，语义判断是上一层的事）。
+ *
+ * @param {string} text 用户发来的那句话。
+ * @returns {{hit: boolean, level: 'sure' | 'vague' | ''}}
+ */
+export function detectUserReject(text) {
+    const normalized = normalizeRejectText(text);
+    if (normalized.trim().length === 0) return { hit: false, level: '' };
+    const compact = normalized.replace(/\s+/g, '');
+    // 「对不对」是反问、不是驳回 → 先把它遮住，别让「不对」把它当成明确驳回
+    const masked = compact.replace(/对不对/g, '？？');
+
+    // ① 明确驳回（高置信）
+    for (const phrase of REJECT_SURE_PHRASES) {
+        if (masked.includes(phrase)) return { hit: true, level: 'sure' };
+    }
+    // ② 模糊（低置信）
+    for (const phrase of REJECT_VAGUE_PHRASES) {
+        if (compact.includes(phrase)) return { hit: true, level: 'vague' };
+    }
+    return { hit: false, level: '' };
 }

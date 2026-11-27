@@ -38,8 +38,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { DEBT_KINDS, DEBT_SETTLE_ACTIONS, GOAL_STATES, reduceGoalState, serviceOf } from './ledger.js';
+// ★★ 「目标执行文档」的下发（面板顶栏那两个按钮的数据源）。
+//   changelog-store.js **不依赖** state-route.js（单向依赖，不会成环）。
+import { EXEC_DOC_FILE_NAME, goalDirPath, readExecDoc } from './changelog-store.js';
 // ★★ t84：目标卡与未完结（新想法）事项（面板只读展示，数据源就是账本里的 card / queue 条目）。
 import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
 // ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
@@ -50,6 +54,15 @@ import {
     debtSeverity,
     formatDebtAge,
 } from './debts.js';
+// ★★ 2026-11-26：强制打断的三个检测器（**各自独立、各自可调**）。
+//   ★ 这里**直接 import 服务端那一份清单**（不另写一份字符串）：
+//     以后加第四种检测器，只改 src/stuck.js 一处，路由这边自动跟着变。
+import {
+    DEFAULT_STUCK_CONFIG,
+    INTERRUPT_KINDS,
+    MAX_STUCK_THRESHOLD,
+    MIN_STUCK_THRESHOLD,
+} from './stuck.js';
 
 // ════════════════════════════════════════════════════════════════════════════
 // ★★ t4：审批卡片的服务端接线（载荷带出「待拍板」+ 两种选择的写回）
@@ -279,7 +292,8 @@ export function parseCriticConfigRequestBody(raw) {
             return { ok: false, error: 'invalid-route-extract', status: 400 };
         }
         for (const key of Object.keys(rawRoute)) {
-            if (!['provider', 'model'].includes(key)) {
+            // ★★ 2026-11-26：抽取模型那一路**也要思考强度**（面板第四个下拉）。
+            if (!['provider', 'model', 'reasoningEffort'].includes(key)) {
                 return { ok: false, error: 'invalid-route-extract', status: 400 };
             }
         }
@@ -292,6 +306,15 @@ export function parseCriticConfigRequestBody(raw) {
             return { ok: false, error: 'invalid-route-extract', status: 400 };
         }
         routeExtract = { provider: routeProvider, model: routeModel };
+        // ★★ 2026-11-26：强度 —— **只有客户端真的传了这个键**才带出去
+        //   （老请求体没有这个键 → 形状一个字不变，老断言的 deepEqual 照样过）。
+        if (rawRoute.reasoningEffort !== undefined) {
+            const routeEffort = optionalText(rawRoute.reasoningEffort);
+            if (routeEffort.length > CRITIC_MODEL_MAX_LENGTH) {
+                return { ok: false, error: 'invalid-route-extract', status: 400 };
+            }
+            routeExtract.reasoningEffort = routeEffort;
+        }
     }
     // ★★ t23：只带 `routeExtract`（没带二审那组）→ 二审那组**原样沿用当前值**
     //   （服务端 updateCriticConfig 的口径：不传就不改）。
@@ -1655,7 +1678,137 @@ export function buildGoalStatus(input) {
     return { state, boardState, nativeState, at, reason, by, source: origin };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending } = {}) {
+/**
+ * 插件根目录（**插件自己的**目录 —— 目标文档就落在 `<插件目录>/data/<目标id>/`）。
+ *
+ * ★ 从 `import.meta.url` 推（`src/state-route.js` 的上一级就是插件根）——
+ *   与 `src/tools.js` 里 `PLUGIN_ROOT` **同一套算法**（写文档与读文档必须是同一个目录）。
+ */
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** 目标执行文档的最大字节数（512KB）：超了截断，免得一个巨型文档把状态接口撑爆。 */
+const EXEC_DOC_MAX_BYTES = 512 * 1024;
+
+/** 文档太长时末尾补的这一行（面板上要能看出「这是截断过的」）。 */
+export const EXEC_DOC_TRUNCATED_NOTICE = '（内容过长已截断）';
+
+/**
+ * 组装「目标执行文档」的下发内容（面板顶栏那两个按钮的数据源）。
+ *
+ * ★★ **读不到是常态，不是异常**：
+ *   没有文档 / 插件根目录缺失 / 目标 id 不合法 / 读盘失败 ——
+ *   一律返回 `{ exists: false, content: '', path: <预期的绝对路径> }`，**绝不抛错**。
+ *   （抛错会把整个状态接口带崩 → 面板整块空白 —— 本仓已经吃过一次这种亏。）
+ *
+ * @param {string} goalId 目标 id（就是会话 id —— 与 `goalIdOf` 同一口径）。
+ * @param {string} [pluginRoot] 插件根目录（不给就用本插件自己的目录）。
+ * @returns {{exists: boolean, content: string, path: string}}
+ */
+export function buildExecDocPayload(goalId, pluginRoot = PLUGIN_ROOT) {
+    const dir = goalDirPath(pluginRoot, goalId);
+    const expectedPath = dir === '' ? '' : path.join(dir, EXEC_DOC_FILE_NAME);
+    let raw = null;
+    try {
+        raw = readExecDoc(goalId, pluginRoot);
+    } catch {
+        raw = null; // readExecDoc 自己不抛；这里只是双保险（绝不把异常穿出去）
+    }
+    if (typeof raw !== 'string') {
+        return { exists: false, content: '', path: expectedPath };
+    }
+    let content = raw;
+    try {
+        const bytes = Buffer.byteLength(raw, 'utf8');
+        if (bytes > EXEC_DOC_MAX_BYTES) {
+            let cut = Buffer.from(raw, 'utf8').subarray(0, EXEC_DOC_MAX_BYTES).toString('utf8');
+            // 截断可能把一个多字节字符劈成两半 → 尾巴那个替换字符去掉（不然面板上会出现「」）。
+            if (cut.endsWith('\uFFFD')) cut = cut.slice(0, -1);
+            content = `${cut}\n${EXEC_DOC_TRUNCATED_NOTICE}`;
+        }
+    } catch {
+        content = raw; // 量长度失败就原样下发（不许因为量长度把文档丢了）
+    }
+    return { exists: true, content, path: expectedPath };
+}
+
+/**
+ * 把「目标执行文档」这一段整理成**面板能直接用**的形状。
+ *
+ * ★ 调用方显式给了 `execDoc` 就用给的（测试与将来的别的数据源都能塞进来）；
+ *   没给 → 按会话 id 从磁盘读（读不到就是「没有」，不抛错）。
+ *
+ * @param {any} explicit 调用方给的 execDoc（可以是 null / undefined / 形状不对）。
+ * @param {string} sessionId 会话 id（= 目标 id）。
+ * @param {string} [pluginRoot] 插件根目录。
+ * @returns {{exists: boolean, content: string, path: string}}
+ */
+export function normalizeExecDocPayload(explicit, sessionId, pluginRoot = PLUGIN_ROOT) {
+    if (explicit !== null && typeof explicit === 'object' && !Array.isArray(explicit)) {
+        return {
+            exists: explicit.exists === true,
+            content: typeof explicit.content === 'string' ? explicit.content : '',
+            path: typeof explicit.path === 'string' ? explicit.path : '',
+        };
+    }
+    try {
+        return buildExecDocPayload(typeof sessionId === 'string' ? sessionId : '', pluginRoot);
+    } catch {
+        return { exists: false, content: '', path: '' };
+    }
+}
+
+/**
+ * 解析面板送来的「强制打断」三个检测器（**逐项校验：非法的就忽略那一项**）。
+ *
+ * ★ 口径（与其它字段同一套「没送就沿用现值」）：
+ *   · `enabled`：**只认布尔**（`'false'` / `0` / `null` 一律不算）；
+ *   · `max`：**必须是 1~10 的整数**（超范围 / 小数 / 空串 → 忽略这一项，沿用现值）；
+ *   · 面板**没送**某个检测器 → 沿用当前值（当前值也没有 → 用默认值 6 / 3 / 6）；
+ *   · **绝不抛错**：整个 `interrupt` 不是对象 → 三个检测器全部沿用现值。
+ *
+ * ★ 为什么**返回三个**检测器（而不是只返回面板送来的那几个）：
+ *   存下去的是**整份** interrupt —— 少一个键就等于把那一项悄悄清空
+ *   （用户配的「循环检测 5 次」会被一次无关的保存抹成默认）。
+ *
+ * @param {unknown} rawInterrupt 面板送来的 `interrupt` 值。
+ * @param {unknown} currentInterrupt 当前生效的 `interrupt` 值（可为 null）。
+ * @returns {{ [key: string]: { enabled: boolean, max: number } }} 三个检测器的生效值。
+ */
+export function parseInterruptPatch(rawInterrupt, currentInterrupt = null) {
+    const defaults = DEFAULT_STUCK_CONFIG.interrupt;
+    const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const raw = isPlainObject(rawInterrupt) ? rawInterrupt : {};
+    const current = isPlainObject(currentInterrupt) ? currentInterrupt : {};
+    const out = {};
+    for (const kind of INTERRUPT_KINDS) {
+        const def = defaults[kind] ?? { enabled: true, max: 1 };
+        const currentOne = isPlainObject(current[kind]) ? current[kind] : {};
+        const rawOne = isPlainObject(raw[kind]) ? raw[kind] : null;
+        // ★ 基准 = 当前值（当前值也没有 → 用默认值）。
+        const currentEnabled = currentOne.enabled === undefined ? def.enabled !== false : currentOne.enabled !== false;
+        const currentMax = Number(currentOne.max);
+        const baseMax = Number.isInteger(currentMax)
+            && currentMax >= MIN_STUCK_THRESHOLD && currentMax <= MAX_STUCK_THRESHOLD
+            ? currentMax
+            : Number(def.max);
+        const next = { enabled: currentEnabled, max: baseMax };
+        if (rawOne !== null) {
+            // ★ 面板送了的这一项才覆盖；**非法的忽略这一项**（不报错、不影响别的检测器）。
+            if (typeof rawOne.enabled === 'boolean') next.enabled = rawOne.enabled;
+            const rawMax = typeof rawOne.max === 'number'
+                ? rawOne.max
+                : (typeof rawOne.max === 'string' && rawOne.max.trim() !== '' ? Number(rawOne.max) : NaN);
+            if (Number.isInteger(rawMax)
+                && rawMax >= MIN_STUCK_THRESHOLD && rawMax <= MAX_STUCK_THRESHOLD) {
+                next.max = rawMax;
+            }
+        }
+        out[kind] = next;
+    }
+    return out;
+}
+
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot } = {}) {
     // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
     //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
     //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
@@ -1742,6 +1895,11 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         //   ★ 推导放在这个纯函数里而不是调用处：调用处推的话这里测不到（我第一次就放错了）。
         contractStale: contractStale ?? ((Array.isArray(debts) ? debts : []).some((d) => String(d?.status ?? '') !== 'done'
             && String(d?.content ?? '').includes('用户发过话，但没有对目标契约做对账')) ? 'pending' : null),
+        // ★★ 「目标执行文档」（面板顶栏「目标执行文档」按钮的数据源）。
+        //   ★ 形状永远是 `{ exists, content, path }` —— **读不到不是异常**，
+        //     读不到就返回 `{ exists: false, content: '', path: <预期路径> }`。
+        //   ★ 为什么必须由服务端下发：面板跑在浏览器里，**读不了磁盘**。
+        execDoc: normalizeExecDocPayload(execDoc, sessionId, pluginRoot),
     };
 }
 
@@ -2713,6 +2871,23 @@ export function createStateRouteHandler({
                 }
                 if (typeof parsedBody?.sameTurnAction === 'string') {
                     patch.sameTurnAction = parsedBody.sameTurnAction;
+                }
+                // ★★ 2026-11-26：轮次控制 · 软提示的阈值（**只提醒，不拦**）。
+                //   形状与配置 schema 一致：`{shortfall:{threshold:N}}`。
+                //   面板不传这一项 → 服务端沿用现值（与其它字段同一口径）。
+                const rawShortfall = parsedBody?.shortfall;
+                if (rawShortfall && typeof rawShortfall === 'object' && !Array.isArray(rawShortfall)) {
+                    const shortfallThreshold = Number(rawShortfall.threshold);
+                    if (Number.isInteger(shortfallThreshold)) {
+                        patch.shortfallThreshold = shortfallThreshold;
+                    }
+                }
+                // ★★ 2026-11-26：强制打断的三个检测器（**各自独立、各自可调**）。
+                //   形状与配置 schema 一致：`{interrupt:{toolFail:{enabled,max}, ...}}`。
+                //   ★ 逐项校验：**非法的项直接忽略**（不报错、不整包丢弃）——
+                //     面板没送的检测器**沿用当前值**（与其它字段同一口径）。
+                if (parsedBody?.interrupt !== undefined && parsedBody?.interrupt !== null) {
+                    patch.interrupt = parseInterruptPatch(parsedBody.interrupt, loadStuck()?.interrupt);
                 }
                 const next = updateStuckConfig(patch);
                 if (!next || typeof next !== 'object') {

@@ -4,6 +4,92 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.1.2 — 2026-11-27
+
+### 中文
+
+这一版把「强制打断」从纸面做成了真会停的东西，并把面板上一直占地方却没用的几段文字清掉了。
+
+**强制打断：三个检测器全部接进运行时**
+
+设置页「轮次控制」卡里新增「强制打断」整块：一个子开关 + 三个勾选框 + 三个下拉（工具连续失败 6 / 循环检测 3 / 文本重复 6，都可调）。勾上之后：
+
+- **工具连续失败**：同一个工具连续报错到阈值，再调它会被当场拒绝（`tools/pre-execute` 返回 `deny`），只拒这一条调用，不打断整轮。
+- **循环检测**：看的是「调用参数 + 返回结果」的指纹。**结果变了就算有进展**——同一个命令跑两次但输出不同，不拦。另外能抓「来回摆」（A→B→A→B）。参数里的时间戳会先归一化，所以「同一件事重试」照样抓得到。
+- **文本重复**：模型正文反复吐同一段时**中途打断**（`agent.cancel` 带 `keepInbox: true`，你排在队列里的消息不会丢）。`------` 这类表格线和正常长文不会误报。
+
+只读工具（read / grep / glob 等 12 个）失败不计入「工具连续失败」——读文件失败没有破坏性，算进去会误伤最正常的排查。但「反复读同一个不存在的文件、结果都一样」仍然会被循环检测拦下。
+
+拦截文案照交接文档原样，不做改写。
+
+**拦截不会把会话锁死**（2026-11-27 修，同版内修复）
+
+第一版接线有个致命缺陷：**某条调用被拦过一次之后，第 4 次起会永久拦下去**，用户看到的是「所有会话都提示【轮次控制已拦截】然后动不了」。
+
+原因有两层：① 它把「我自己拒绝了这次调用」也当成一次工具失败记进历史 —— 而拒绝文案是恒定的，于是「参数相同 + 结果相同」把循环判据（默认 3 次）喂满；② `reset()` 在接线层没有任何调用点，计数跨轮永不归零，锁死无法自愈。
+
+现在**拦下这一条之后立刻清零本会话计数**：语义变成「拦一次、重新起算」。真死循环仍然每攒够阈值就被拦一次，但不会锁死。回归测试用「同一参数 + 恒定拒绝文案」连跑 12 次，要求被拦次数落在 1～4 次之间 —— 修好之前实测是 9 次（第 4 次起一直拦）。
+
+同一条纪律适用于以后任何闸：**「闸自己拒绝了」不是「工具失败了」的证据，计数器也不许只增不减。**
+
+配置会真正落盘：勾选与阈值重启后还在。以前设置页能勾但存不住——`updateStuckConfig` / `readStuckOverride` / `writeStuckOverride` 三层都没带这个字段，现在三层都通了。
+
+**面板：清掉三段旧版本残留**
+
+「目标契约」卡里删掉了卡片标题、只读说明句和「修订号」那一行——它们跟页面上方的信息重复，而且「目标契约」是插件自己的名字，不该出现在用户面前。「里程碑 / 阶段」这个行标签也去掉了：那个框本来就是里程碑。
+
+「还没完的事」这一列改名为「未完结事项」，欠账与用户待定条目合成一组（每条仍带自己的来源标签），「异常提醒」保持独立一组。
+
+**砍掉 roundStall / roundStop 两级**
+
+轮次控制原来的「提醒 / 停止」两级整体删除。它和新的三检测器是两套判据，并存只会让「为什么这次没拦」变得说不清。`stuckInstruction`（工具连续失败那条）保留。
+
+**修掉设置页思考强度下拉点不动的毛病**
+
+三种情况现在都会给出原因，不再是一个灰框让人猜。
+
+### English
+
+This release turns "forced interrupt" from a document into something that actually stops the model, and removes several lines of leftover text from the panel.
+
+**Forced interrupt: all three detectors are wired into the runtime**
+
+The settings page's turn-control card gains a "forced interrupt" block: one sub-switch, three checkboxes and three dropdowns (consecutive tool failures 6 / loop detection 3 / text repetition 6, all adjustable). Once enabled:
+
+- **Consecutive tool failures**: when one tool fails repeatedly up to the threshold, the next call to it is denied at `tools/pre-execute` — only that one call, never the whole turn.
+- **Loop detection**: based on a fingerprint of "arguments + result". **A changed result counts as progress** — the same command run twice with different output is not blocked. Back-and-forth patterns (A→B→A→B) are also caught. Timestamps in arguments are normalized first, so genuine retries are still detected.
+- **Text repetition**: when the model's own text repeats the same passage, the turn is interrupted mid-stream (`agent.cancel` with `keepInbox: true`, so messages you queued are not lost). Table rules like `------` and ordinary long prose do not trigger it.
+
+Failures of read-only tools (read / grep / glob and nine others) do not count toward "consecutive failures" — a failed read is harmless, and counting it would punish ordinary investigation. Repeatedly reading the same missing file with identical results is still caught by loop detection.
+
+The denial text is used verbatim from the handoff document.
+
+**Interrupting never locks the session out** (fixed 2026-11-27, same release)
+
+The first wiring had a fatal defect: **once a call had been denied a single time, it stayed denied forever from the 4th attempt on** — users saw "every session shows 【轮次控制已拦截】 and then nothing works".
+
+Two causes stacked: ① the interceptor recorded **its own denial** as a failed tool call, and since the denial text is constant, "same arguments + same result" saturated the loop detector (default 3); ② `reset()` had no call site in the wiring layer, so counters accumulated across turns forever and the lock-in could never heal.
+
+Now **each denial immediately clears that session's counters**: the semantics are "deny once, start over". A genuine loop is still denied every time it reaches the threshold, but it can no longer wedge the session. The regression test replays the same call with a constant denial text 12 times and requires the denial count to land between 1 and 4 — before the fix it measured 9 (denied from the 4th attempt onward).
+
+The same discipline applies to any future gate: **"the gate denied this" is not evidence that "the tool failed", and counters must never only ever grow.**
+
+Configuration now actually persists: checkboxes and thresholds survive a restart. Previously the settings page accepted changes but the value was dropped by `updateStuckConfig` / `readStuckOverride` / `writeStuckOverride`; all three layers now carry it.
+
+**Panel: three pieces of stale text removed**
+
+The contract card no longer shows its own title, the read-only explanation, or the revision row — they duplicated information already visible above, and the plugin's own name does not belong in front of the user. The "milestones / stages" row label is gone too: the whole box is milestones.
+
+The "not done yet" column is renamed "unfinished items", with debts and user-pending notes merged into one group (each row keeps its source label); "anomalies" stays a separate group.
+
+**roundStall / roundStop removed**
+
+The old two-level "remind / stop" turn control is deleted entirely. It and the new three detectors were two separate rule sets; keeping both made "why wasn't this blocked" unanswerable. `stuckInstruction` (the consecutive-failure path) is kept.
+
+**Settings page: thinking-effort dropdown no longer dead**
+
+All three cases now explain themselves instead of showing a grey box and leaving the user guessing.
+
 ## 0.1.1 — 2026-11-25
 
 ### 中文

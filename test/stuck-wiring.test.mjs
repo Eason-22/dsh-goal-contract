@@ -203,28 +203,6 @@ function seedActions(dir, sessionId, times) {
     fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify({ [sessionId]: list }), 'utf8');
 }
 
-test('★★ t79 行为：同一 intent 连续 3 轮没进展 → 提醒级判据真的命中（注入提醒 + 记欠账）', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-rep-'));
-    try {
-        const sessionId = 's-rep-e2e';
-        seedActions(dir, sessionId, 3);
-        const { ctx, handlers } = makeCtx();
-        // ★ t79：提醒阈值 = 3（默认值），3 轮同 intent 未进展 → 只提醒、不拦。
-        const service = apply(ctx, { stateDir: dir, stuck: { enabled: true, threshold: 3, action: 'research' } });
-        const pre = handlers.get('agent/pre-step');
-        const out = await pre(prePayload(sessionId, 4), async () => userDecision());
-        const injected = (out.messages ?? []).slice(1).map((m) => String(m?.content?.[0]?.text ?? '')).join('\n');
-        assert.ok(injected.includes('【轮次控制】'),
-            '★★ 提醒级判据必须真的命中并注入提醒（被 catch 吞掉时这里是空的）。实际注入：' + injected.slice(0, 160));
-        const debts = await service.debts.list(sessionId);
-        const repDebts = debts.filter((debt) => String(debt.content ?? '').includes('轮次控制'));
-        assert.equal(repDebts.length, 1, '★★ 命中时必须记一条「轮次控制」欠账（不是只喊一句）');
-        assert.match(String(repDebts[0].content), /修账本并发写/u, '★ 欠账里要点名是哪件事（intent）');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
 test('★ t36 反证：同一动作只有 2 次（不足阈值 3）→ 不命中、不记欠账', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-rep-under-'));
     try {

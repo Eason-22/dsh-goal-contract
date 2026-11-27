@@ -789,9 +789,13 @@ export async function generateGoalCard({ llm, config = {}, input = '', logger = 
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     let text = '';
     try {
+        // ★★ 2026-11-26：抽取模型那一路**也要思考强度**（面板第四个下拉）。
+        //   口径与二审那组一致：**空串就不带这个键**（别给 provider 传空串）。
+        const reasoningEffort = typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : '';
         const stream = llm.stream({
             provider,
             model,
+            ...(reasoningEffort === '' ? {} : { reasoningEffort }),
             system: CARD_SYSTEM_PROMPT,
             messages: [{ role: 'user', content: [{ type: 'text', text: String(input ?? '') }] }],
             temperature: 0,

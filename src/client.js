@@ -554,8 +554,14 @@ export function formatContractView(state) {
         acceptanceItems: acceptanceEntries,
         rows: [
             ...(stale ? [{ label: '⚠ 契约待对账', value: '用户发过话，但还没 amend 或 ack —— 契约可能已经过时' }] : []),
-            { label: '目标', value: objective },
-            { label: '修订号', value: hasContract ? String(revision) : '—' },
+            // ★★ 2026-11-26（用户拍板）：契约卡里**不再列「目标」那一行** ——
+            //   目标全文在仪表盘那处（dashboardObjective）已经有一份，这里再列一遍是重复。
+            //   ★ 只删 rows 里这一项，**objective 字段一个字不动**：hasContract 判据要靠它
+            //     （删掉 → hasContract=false → 面板走「没有契约」分支 → 白屏）。
+            // ★★ 2026-11-26（用户拍板）：「修订号」那一行**也从 rows 里撤掉** ——
+            //   修订总数在「契约详情」页顶部的徽标里已经有一份（revisionBadge），
+            //   这里再列一遍是重复；用户原话：「修订号也没必要，用户不想看」。
+            //   ★ 只删 rows 里这一项，**revision 字段一个字不动**：徽标还要用它。
             { label: '允许', value: '', items: allow },
             { label: '禁止', value: '', items: deny },
             { label: '里程碑 / 阶段', value: '', items: acceptance },
@@ -651,12 +657,86 @@ export function formatIdeaQueue(queue) {
 //   - 欠账（我自己记下的账）→「我欠你的」
 //   - 未完结事项（用户自己说过的那句话）→「你说的待定」
 
-/** 第 2 列的列标题（涵盖两类条目；不再是只说「未完结事项」）。 */
-export const DASHBOARD_PENDING_TITLE = '还没完的事';
+/**
+ * 第 2 列的列标题（涵盖两类条目）。
+ *
+ * ★ 用户 2026-11-26 原话：「欠账清单跟未完结事项，你把这两个合并成一个，他们都要显示在那个『未完结事项』里面去」
+ *   ⇒ 这一列就叫「未完结事项」（原来叫「还没完的事」，跟用户说的那个词对不上）。
+ */
+export const DASHBOARD_PENDING_TITLE = '未完结事项';
 /** 欠账条目前的标签。 */
 export const DASHBOARD_DEBT_LABEL = '我欠你的';
 /** 未完结事项条目前的标签。 */
 export const DASHBOARD_QUEUE_LABEL = '你说的待定';
+
+/**
+ * 「目标执行文档」按钮上的字（面板顶栏最左边那一个）。
+ *
+ * ★ 用户 2026-11-26 原话：「在目标追踪界面的进行中状态栏的左侧跟目标之前…按两个按钮…点击就可以打开这个文件。」
+ */
+export const EXEC_DOC_BUTTON_LABEL = '目标执行文档';
+/** 「调整记录」按钮上的字（面板顶栏最左边那一个，紧挨着「目标执行文档」）。 */
+export const CHANGELOG_BUTTON_LABEL = '调整记录';
+/**
+ * 目标执行文档**还没生成**时，按钮上要说的**为什么**。
+ *
+ * ★ 不许让按钮「点了没反应」：要么能点开，要么说清为什么点不了。
+ */
+export const EXEC_DOC_MISSING_TITLE = '还没生成（模型还没调 goal_declare/goal_amend 写过执行文档）';
+/** 浮层里那个滚动区的**可视高度**（长文档滚着看，别把面板撑爆）。 */
+export const DOC_OVERLAY_MAX_HEIGHT = '320px';
+
+/**
+ * 第 2 列里**分组小标题**的样式（欠账组 / 异常提醒组共用）。
+ *
+ * ★ **零定位**：不碰 position / fixed / absolute（本仓硬约束：滚动靠 overflow）。
+ *
+ * ★ 2026-11-26：欠账组那个组标题**已删**（列标题已经是「未完结事项」）——
+ *   这个样式现在给**异常提醒组**的小标题、以及调整记录那张表的三列表头用。
+ */
+const DASHBOARD_GROUP_TITLE_STYLE = {
+    fontSize: '12px',
+    fontWeight: '600',
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-tertiary)',
+};
+
+/*
+ * ★ 2026-11-26（用户要求：「这一列别出现两处同名文字」）：
+ *   这一列原来还有**第二个标题** —— 欠账组的组标题，值也是「未完结事项」，
+ *   跟列标题同名 ⇒ 界面上出现两处「未完结事项」。
+ *   ⇒ **已删**（连同它的渲染块）：这一列现在**只有一个标题**（就是列标题「未完结事项」）。
+ *   ★ 分组本身没变：欠账 + 待定在上、异常提醒在下，异常提醒组仍有自己的小标题；
+ *     每条**仍然带着自己的来源标签**（「我欠你的」/「你说的待定」），一眼看得出这条是谁的。
+ */
+
+/**
+ * 第 2 列里**异常提醒组**的小标题（在下的那一组）。
+ *
+ * ★ 「纯提醒，不用处理」写在标题里 —— 用户一眼就知道这组**不用管**。
+ */
+export const DASHBOARD_ANOMALY_GROUP_TITLE = '异常提醒（纯提醒，不用处理）';
+
+/**
+ * 异常提醒每一条后面带的那句**小字**（说明「纯提醒、不用清账」）。
+ *
+ * ★ 用户原话：「这种就是纯提醒，不用处理，用户看了想处理的话自行去处理就好了」。
+ */
+export const DASHBOARD_ANOMALY_HINT = '纯提醒，不用清账：想处理可以自行处理，不清也不影响收尾。';
+/**
+ * 第 2 列「未完结事项」的**可见条数**（= 滚动容器的**可见高度基准**）。
+ *
+ * ★ 2026-11-26（用户报障：「左边完成了那么多点，右边怎么就 5 条，对不上啊」）：
+ *   这一列曾经**只渲染前 5 条** —— 实际有 17 条欠账时，有 12 条**用户根本看不见**。
+ *   现在改成「**全量渲染 + 自己的滚动容器**」（见 dashboardPending / panel-pending-scroll）：
+ *   一条都不砍；容器留 5 条那么高（= 5 × 64px = 320px，跟台账那一栏一样），多的滚着看。
+ *   ★ 这个数字**留着**（不许删）：它现在是滚动容器的**高度基准**，
+ *     也让后来人一眼看得出「这里曾经截断过 5 条」。
+ */
+const DASHBOARD_PENDING_TOP = 5;
+
+/** 一条待办（欠账 / 待定）大约多高（px）—— 用来算滚动容器的可见高度。 */
+const DASHBOARD_PENDING_ROW_HEIGHT_PX = 64;
 
 // ════════════════════════════════════════════════════════════════════════════
 // ★★ 队列展示区：没销掉的记录（**失败要看得见**）+ 已结案的验收
@@ -673,7 +753,7 @@ export const DASHBOARD_QUEUE_LABEL = '你说的待定';
 //
 // ★ ★★ 本区**不动 LEDGER_HIDDEN_KINDS**：失败记录同样**不是「目标变更」**，
 //   塞进变更台账 = 把「台账只记目标」这件事又破坏一次。
-//   它该出现在**队列自己的展示区**（仪表盘第 2 列「还没完的事」）。
+//   它该出现在**队列自己的展示区**（仪表盘第 2 列「未完结事项」）。
 
 /** 队列结算**失败**记录的原因标记（服务端 tools.js 写死的就是这个前缀）。 */
 export const QUEUE_FAILURE_REASON_MARK = '兜底也失败';
@@ -1161,11 +1241,13 @@ export const DEFAULT_LEDGER_FILTER = 'all';
  * 用户原话：「目标变更台账里面有很多不需要的噪音，比如简报和开工前提醒的欠账，
  * 这些都是没必要显示在目标变更台账里面的，这里只记录目标，不然我找目标变更记录都找半天。」
  *
- * `brief` = 轮次简报 / 开工前提醒 / 工具失败简报 —— 过程性记录，不是目标变更。
+ * `brief` = 轮次简报 / 开工前提醒 —— 过程性记录，不是目标变更。
+ *   ★ 失败简报已于 2026-11-26 按用户要求删除（src/debts.js 的 buildToolFailureBrief 已不存在），
+ *   这里不再列它 —— 留着就是假话。
  * ★ 只隐藏这一类；别的 kind 一律照旧显示，避免把真正重要的记录一起藏掉。
  */
 export const LEDGER_HIDDEN_KINDS = Object.freeze(new Set([
-    // ★ 过程性记录：轮次简报 / 开工前提醒 / 工具失败简报。
+    // ★ 过程性记录：轮次简报 / 开工前提醒。
     'brief',
     // ★ 2026-11-11 新增：**目标变更被拒**的留痕（kind='deny'）。
     //   用户原话（第 304 条截图反馈）：「台账里面有很多不需要的噪音……这里只记录目标」。
@@ -1188,12 +1270,20 @@ export const LEDGER_HIDDEN_KINDS = Object.freeze(new Set([
  *   `ack-gate-armed` / `capture-sample` 就是这样出现在台账里的）。
  *   白名单反过来：只有**目标或里程碑真的变了**才显示，将来新增的 kind 默认不显示。
  *
- * ★ 这七类为什么算「目标和里程碑的变化」：
- *   - `declare` / `amend` —— 立目标、改目标（含加减里程碑、改验收）
- *   - `accept`           —— 勾掉一条里程碑
- *   - `round`            —— 本轮进展声明
- *   - `complete` / `pause` —— 目标收尾 / 暂停
- *   - `phase`            —— 目标状态本身变了（进行中 / 已完成 / 暂停），是「目标」的变化
+ * ★★★ 2026-11-26 用户再拍板（**白名单收窄到两种**）：台账**只记目标内容的变化**。
+ *   用户原话：「勾选里程碑就是把里程碑变成完成状态，这个不算变更，只有内容变了才算变更！
+ *   计轮次也不用计到变更记录里面去，这个是轮次控制的事情」
+ *
+ * ★ 这两种为什么算「目标内容的变化」：
+ *   - `declare` —— 立目标（目标内容第一次成型）
+ *   - `amend`  —— 改目标（内容真的变了：改目标陈述 / 加减里程碑 / 改验收 / 改允许 / 改禁止）
+ * ★ 这五种**为什么不算**（用户拍板，同上）：
+ *   - `accept`           —— 勾掉一条里程碑 = **改状态**，不是改内容 ⇒ 不算变更
+ *   - `round`            —— 本轮进展声明 = **轮次控制**的事 ⇒ 不记进变更记录
+ *   - `complete` / `pause` —— 目标收尾 / 暂停 = **改状态** ⇒ 不算变更
+ *   - `phase`            —— 目标状态本身变了（进行中 / 已完成 / 暂停）= **改状态** ⇒ 不算变更
+ * ★ **口径与 src/changelog.js 的 CHANGELOG_KINDS 相同**（同一把尺子：
+ *   「契约内容变成了什么样」，不是「状态变成了什么样」）。
  * ★ 不进白名单的（都是过程性/诊断记录，不是目标变化）：`brief`（简报）、`deny`（被拒留痕）、
  *   `card`、`queue`、`action`、`owe`/`settle`（欠账台账，另有展示区）、
  *   `ack-gate-*`（对账闸标记）、`capture-sample`（消息采样）、`contract`/`debt-lifecycle`（投影维）。
@@ -1201,11 +1291,6 @@ export const LEDGER_HIDDEN_KINDS = Object.freeze(new Set([
 export const LEDGER_VISIBLE_KINDS = Object.freeze(new Set([
     'declare',
     'amend',
-    'accept',
-    'round',
-    'complete',
-    'pause',
-    'phase',
 ]));
 
 /**
@@ -1490,6 +1575,123 @@ export const DEBT_SOURCE_LABELS = Object.freeze({
     model: '我记的',
     panel: '我加的',
 });
+
+// ── 异常提醒（服务端 src/debts.js 的同款副本） ─────────────────────────────
+//
+// ★ 「工具可能坏了」这类记录**不是欠账**，是**异常提醒**（用户原话：
+//   「这种就是纯提醒，不用处理，用户看了想处理的话自行去处理就好了」）。
+//   它与服务端 src/debts.js 的 ANOMALY_KIND / isAnomalyDebt / splitDebts 同款 ——
+//   **服务端那边是唯一真相**，这边是显示用的副本。
+//   ★ 为什么不能直接 import：客户端产物是**单文件普通脚本**（构建段会把
+//   import 全部剥掉，带 import 直接构建失败）—— 与 DEBT_KINDS 同一个套路。
+//   ★ 改一处就要改另一处。
+
+/** 异常提醒的**类型值**（与四类欠账并列，但不是欠账）。 */
+export const ANOMALY_KIND = 'anomaly';
+
+/** 异常提醒的默认 check id（模型自己记的提醒用它）。 */
+export const ANOMALY_CHECK_ID = 'tool-anomaly';
+
+/** 自动检查项产出的「这个工具可能坏了」那条的 check id（**沿用老 id**）。 */
+export const TOOL_ANOMALY_CHECK_ID = 'tool-failed-broken';
+
+/**
+ * 这条记录是不是**异常提醒**（不是欠账）。
+ *
+ * 判据三条（任一命中即是，与服务端 src/debts.js 的 isAnomalyDebt 同款）：
+ *   ① 类型就是 `anomaly`；
+ *   ② `check` 是提醒 id（`tool-anomaly` / `tool-failed-broken`）；
+ *   ③ **历史口径**：内容带「可能坏了」且类型是欠账类型（loose-end）或空。
+ *
+ * @param {any} debt 欠账 / 提醒记录。
+ * @returns {boolean}
+ */
+export function isAnomalyDebt(debt) {
+    if (!debt || typeof debt !== 'object') return false;
+    const type = String(debt.type ?? '').trim();
+    if (type === ANOMALY_KIND) return true;
+    const check = String(debt.check ?? '').trim();
+    if (check === TOOL_ANOMALY_CHECK_ID || check === ANOMALY_CHECK_ID) return true;
+    const content = String(debt.content ?? '');
+    return content.includes('可能坏了') && (type === '' || type === 'loose-end');
+}
+
+/**
+ * 把清单分成两组：真欠账 + 异常提醒（面板第 2 列分组显示用）。
+ *
+ * ★ 已完结的（status === 'done'）两组都不进。
+ *
+ * @param {any[]} debts 归约后的清单（含欠账 + 异常提醒）。
+ * @returns {{debts: any[], anomalies: any[]}}
+ */
+export function splitDebts(debts) {
+    const list = Array.isArray(debts) ? debts : [];
+    const owed = [];
+    const anomalies = [];
+    for (const debt of list) {
+        if (!isPlainObject(debt)) continue;
+        if (debt.status === 'done') continue;
+        if (isAnomalyDebt(debt)) anomalies.push(debt);
+        else owed.push(debt);
+    }
+    return { debts: owed, anomalies };
+}
+
+/**
+ * 「未完结事项」这一列的**欠账条数** —— 「还有 N 条没清」的那个 N。
+ *
+ * ★ **异常提醒不计入**（用户原话：「这种就是纯提醒，不用处理」）：
+ *   那是提醒，不是欠账 —— 混进去会让人以为欠得更多。
+ * ★ 口径与面板渲染的欠账组**完全一致**（同一套过滤，见 {@link formatDebtRows}）。
+ *
+ * @param {any[]} debts 归约后的清单（含欠账 + 异常提醒）。
+ * @returns {number}
+ */
+export function countPendingDebts(debts) {
+    const split = splitDebts(debts);
+    let count = 0;
+    for (const debt of split.debts) {
+        const id = safeText(debt.id);
+        const type = safeText(debt.type);
+        if (id === '' || !DEBT_KINDS.includes(type)) continue;
+        count += 1;
+    }
+    return count;
+}
+
+/**
+ * 异常提醒的**一行摘要**（面板分组显示用；**不走** formatDebtRows ——
+ * 那套是四类欠账的行，异常提醒的类型不在那四类里）。
+ *
+ * @param {any[]} debts 异常提醒清单（会自己筛掉不是异常提醒的）。
+ * @param {number} [now] 当前时刻。
+ * @returns {{id: string, at: number, age: number, ageText: string, content: string, check: string}[]}
+ */
+export function formatAnomalyRows(debts, now = Date.now()) {
+    const list = Array.isArray(debts) ? debts : [];
+    const current = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    const rows = [];
+    for (const debt of list) {
+        if (!isPlainObject(debt)) continue;
+        if (!isAnomalyDebt(debt)) continue;
+        const id = safeText(debt.id);
+        if (id === '') continue;
+        if (debt.status === 'done') continue;
+        const at = Number(debt.at) || 0;
+        const age = at > 0 ? Math.max(0, current - at) : 0;
+        rows.push({
+            id,
+            at,
+            age,
+            ageText: formatDebtAge(age),
+            content: safeText(debt.content),
+            check: safeText(debt.check),
+        });
+    }
+    // ★ 最新的在上面（与欠账组一个方向）。
+    rows.sort((left, right) => (right.at - left.at));
+    return rows;
+}
 
 /**
  * 欠账路由的路径（相对路径，与服务端 src/state-route.js 一致）。
@@ -1971,6 +2173,65 @@ export function reduceAcceptanceChecks(entries, acceptance = null) {
         });
     }
     return result;
+}
+
+/**
+ * 验收两层的完成度视图（**勾选态与所有计数数字的唯一真相源**）。
+ *
+ * ★★★ 为什么要有它（2026-11-26 用户报障：「我看里面我数起来只有 6 个，
+ *   但是下面的数字又有 7 个，不管你是不是漏加里程碑了」）：
+ *   修之前**同一件事有三套算法**，各算各的：
+ *   ① 面板上的**树**（那些勾）：`reduceAcceptanceChecks` 的结果 —— 完成态来自
+ *      **账本里的 accept 事件**（append-only，只追加、不会被重置）；
+ *   ② 面板树底下的**「已完成 N/M」**：分子来自 ①，分母来自**契约快照**的标题条数；
+ *   ③ 输入框上方那条的**「N/M 项 · K/L 点」**：在 dock 组件里**又抄了一遍** ①② 的算术；
+ *   而 ③ 读的是**它自己那份 state**（每 2.5 秒轮询一次 → 活数据），
+ *   ① ② 读的是**面板自己那份 state**（只在挂载时取一次 → 契约一改树就停在旧版）。
+ *   ⇒ **契约一改（加一条验收），上面那棵树说 6、下面那个数说 7。**
+ *   现在**只剩这一套算法**：树上的每一个勾、树底下的计数、dock 的双读数，
+ *   全部由本函数算出来 —— 同一份数据、同一套判定。
+ *
+ * ★ **完成态的唯一真相 = 账本里的 accept 事件**（append-only，只追加、不会被重置）：
+ *   契约快照里的 `milestones[].done` 只是**声明的初始状态** —— `goal_amend` 换整份
+ *   acceptance 数组时它会被冲掉（真机实测：账本 `session-04f194ae-…` 里 amend rev=5
+ *   之后快照只剩 2/19，而账本事件归约出来是 14/19 —— 差 10 个）。
+ *   所以：**有 accept 事件以事件为准；没有事件才回落到快照的 done**（兜底：
+ *   历史账本里可能有从没落过事件的声明态）。
+ *
+ * @param {any} contract 契约（取它的 acceptance；两种形状都吃）。
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {{rows: Array<{index: number, title: string, checked: boolean, children: Array<{id: string, title: string, auto: boolean, checked: boolean}>}>, doneItems: number, totalItems: number, doneMilestones: number, totalMilestones: number}}
+ */
+export function formatAcceptanceProgressView(contract, entries = []) {
+    const source = isPlainObject(contract) ? contract : null;
+    const items = acceptanceItems(source ? source.acceptance : null);
+    const checks = reduceAcceptanceChecks(Array.isArray(entries) ? entries : [], items);
+    const rows = items.map((item, index) => {
+        const found = checks.get(index);
+        const list = found?.milestones ?? [];
+        // 父项：整条被勾上 **或** 它下面的里程碑全做完（与 isAcceptanceDone 同一把尺）。
+        const checked = found?.checked === true
+            || (list.length > 0 && list.every((one) => one.checked === true));
+        // 没有自己里程碑的条目 → 自动包一个可勾的子项（验收点；id 按标题派生）。
+        const auto = autoAcceptanceItemOf(item);
+        const children = item.milestones.length > 0
+            ? item.milestones.map((one) => ({
+                id: one.id,
+                title: one.title,
+                auto: false,
+                checked: list.find((m) => m.id === one.id)?.checked === true,
+            }))
+            : (auto === null ? [] : [{ id: auto.id, title: auto.title, auto: true, checked }]);
+        return { index, title: item.title, checked, children };
+    });
+    return {
+        rows,
+        doneItems: rows.filter((row) => row.checked).length,
+        totalItems: rows.length,
+        // 点数**只数真里程碑**（自动子项是「验收点」的显示层，不算里程碑点位）。
+        doneMilestones: rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true && one.checked).length, 0),
+        totalMilestones: rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true).length, 0),
+    };
 }
 
 /**
@@ -2926,10 +3187,18 @@ export function buildCriticConfigRequestInit(config, rounds) {
         }
         : null;
     // ★★ t23：路由抽取那一路（服务商 / 模型两件套）。
+    // ★★ 2026-11-26：路由抽取那一路的**思考强度**（面板第四个下拉）。
+    //   ★ 只有**调用方真的给了这个键**才发出去 ——
+    //     老调用方没给 → 请求体形状一个字不变（服务端白名单外的字段一律拒收）。
+    const routeEffortRaw = source.routeExtract && typeof source.routeExtract === 'object' && !Array.isArray(source.routeExtract)
+        ? source.routeExtract.reasoningEffort
+        : undefined;
     const routeExtract = source.routeExtract && typeof source.routeExtract === 'object' && !Array.isArray(source.routeExtract)
         ? {
             provider: text(source.routeExtract.provider),
             model: text(source.routeExtract.model),
+            // ★ 空串也发出去：服务端据此判定「用户选的是默认」→ 回到模型默认。
+            ...(routeEffortRaw === undefined ? {} : { reasoningEffort: text(routeEffortRaw) }),
         }
         : null;
     return {
@@ -3007,6 +3276,36 @@ export function routeExtractSourceOf(route, options) {
 }
 
 /**
+ * 一条「模型路线」的**可选项**（纯数据：服务商 / 模型 / 思考强度）。
+ *
+ * ★ 为什么强度是**这个模型自己的**：清单里每个模型各自带 `efforts` ——
+ *   换个模型强度就不一样，所以强度下拉必须跟着 provider+model 走。
+ * ★ 该模型**没有**强度选项时，下拉**整个不渲染**（不给无效选项）。
+ *
+ * ★★ 2026-11-26（设置页拆三张卡）：原来这个函数是 `createGoalPanel` 里的**局部** const，
+ *   只有「二审」那张大卡用得到；现在「抽取模型」卡（模块级的独立工厂）也要用同一套算法，
+ *   所以提到**模块级**（两边共用一份真相 —— 两张卡的「换服务商 → 模型跟着换」必须一样）。
+ *
+ * @param {{provider: string, model: string}} route 当前选中的服务商与模型。
+ * @param {Array<object>} options modelOptionsOf 的结果。
+ * @returns {{providerIds: string[], modelIds: string[], efforts: string[]}}
+ */
+export function routeChoices(route, options) {
+    const list = Array.isArray(options) ? options : [];
+    const current = route && typeof route === 'object' ? route : { provider: '', model: '' };
+    const providerIds = [];
+    for (const option of list) {
+        if (option.provider !== '' && !providerIds.includes(option.provider)) providerIds.push(option.provider);
+    }
+    const modelIds = [];
+    for (const option of list) {
+        if (option.provider !== current.provider) continue;
+        if (option.model !== '' && !modelIds.includes(option.model)) modelIds.push(option.model);
+    }
+    return { providerIds, modelIds, efforts: effortsOf(list, current.provider, current.model) };
+}
+
+/**
  * 二审设置**卡片**的模型（页签顶部那张常驻卡片，默认展开）。
  *
  * ★ 读不到二审状态（critic 服务不可用 / 配置读不出来）→ `available=false`，
@@ -3047,6 +3346,16 @@ export function formatCriticCard(critic) {
     const routeSource = isPlainObject(source.routeExtract) ? source.routeExtract : {};
     const routeProvider = typeof routeSource.provider === 'string' ? routeSource.provider.trim() : '';
     const routeModel = typeof routeSource.model === 'string' ? routeSource.model.trim() : '';
+    // ★★ 2026-11-25（task-25 第 4 条）：服务端没给（老配置 / 没配过）→ **跟随二审主模型**
+    //   （用户原话：「改成默认值是主模型」）；二审主模型自己也没值才回落到常量。
+    const routeExtract = {
+        provider: routeProvider !== '' ? routeProvider : (provider !== '' ? provider : ROUTE_EXTRACT_DEFAULT_PROVIDER),
+        model: routeModel !== '' ? routeModel : (model !== '' ? model : ROUTE_EXTRACT_DEFAULT_MODEL),
+    };
+    // ★★ 2026-11-26：抽取模型那一路的**思考强度**（面板第四个下拉）。
+    //   ★ 空串**不写进这个键** —— 服务端没给就一个键都不多（老断言的形状一个字不变）。
+    const routeEffort = typeof routeSource.reasoningEffort === 'string' ? routeSource.reasoningEffort.trim() : '';
+    if (routeEffort !== '') routeExtract.reasoningEffort = routeEffort;
     return {
         available: true,
         enabled,
@@ -3061,12 +3370,7 @@ export function formatCriticCard(critic) {
                 : '',
         },
         rounds: whole > 0 ? whole : 10,
-        // ★★ 2026-11-25（task-25 第 4 条）：服务端没给（老配置 / 没配过）→ **跟随二审主模型**
-        //   （用户原话：「改成默认值是主模型」）；二审主模型自己也没值才回落到常量。
-        routeExtract: {
-            provider: routeProvider !== '' ? routeProvider : (provider !== '' ? provider : ROUTE_EXTRACT_DEFAULT_PROVIDER),
-            model: routeModel !== '' ? routeModel : (model !== '' ? model : ROUTE_EXTRACT_DEFAULT_MODEL),
-        },
+        routeExtract,
         statusText: enabled ? '开启' : '关闭',
     };
 }
@@ -3454,22 +3758,41 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     const enabled = source ? source.enabled === true : false;
     const broken = failed === true;
     const syncInfo = isPlainObject(sync) ? sync : null;
-    // ★ 原生目标**现在在不在**（在 → 横幅已经挂着，任何失败理由都不该盖掉「已同步」）。
+    // ★ 原生目标**读回来的那份**现在在不在（在 → 横幅已经挂着，任何失败理由都不该盖掉「已同步」）。
     const nativeGoalPresent = syncInfo ? isPlainObject(syncInfo.nativeGoal) : false;
     // ★ 这次同步的**真实结果**：优先用刚写回来的，没有就用状态里带的最后一次结果。
     const outcome = syncInfo && isPlainObject(syncInfo.outcome)
         ? syncInfo.outcome
         : (source && isPlainObject(source.lastSync) ? source.lastSync : null);
+    // ★★★ 2026-11-26（用户报障「本会话从未开启原生目标同步，按钮却写『同步丢了』」）：
+    //   **这次同步刚成功** ⇒ DSH 原生目标**已经建好了**（服务端刚建/刚改完就回了 created/edited）。
+    //   客户端手里那份读数（`sync.nativeGoal`）还是**旧的 null** ——
+    //   横幅那处的 nativeGoal 只在挂载时取一次，开关写成功之后**没有重新读回**。
+    //   ⇒ 此刻的 null 是**过期读数**，**不是「目标没了」**：
+    //   把它当「没了」，就会把「刚同步成功」误报成「同步丢了」——
+    //   用户看到的就是「同步根本没开起来，却被说成『丢了』」。
+    //   ★ 「不知道」≠「过期」≠「没了」—— 这三个必须分开（这里踩过第三次）。
+    const syncSucceeded = outcome !== null
+        && ['created', 'edited', 'edited-resumed'].includes(String(outcome.status ?? '').trim());
+    // ★ 原生目标**还活着**（读回时在，或者刚被这次同步建好）。
+    const nativeGoalAlive = nativeGoalPresent || syncSucceeded;
     // ★ 失败 → 用**真实原因**覆盖四态（不许假称「已同步」）。
-    const problem = formatSyncOutcome(outcome, nativeGoalPresent);
+    const problem = formatSyncOutcome(outcome, nativeGoalAlive);
     // ★ 「原生目标还在不在」**只有调用方真的带了这个字段才作数**：
     //   `sync` 参数有两个调用点 —— 横幅那处带 `{ outcome, nativeGoal }`，
     //   面板那处（`formatSyncButtonState(state?.nativeSync)`）**根本不传 sync**。
     //   所以必须用 `hasOwnProperty` 判「键在不在」，
     //   绝不能只看 `syncInfo !== null`（那会把「只知道开关开着」的调用误判成「同步丢了」）。
     const syncKnown = syncInfo !== null && Object.prototype.hasOwnProperty.call(syncInfo, 'nativeGoal');
-    // ★ 开关还开着，但原生目标已经不在了（被标成完成、或被外部删掉）→ 第四态「同步丢了」。
-    const nativeGoalLost = syncKnown && !nativeGoalPresent;
+    // ★★★ 2026-11-26（用户报障「本会话从未开启原生目标同步，按钮却写『同步丢了』」）：
+    //   **「丢了」有两个前提**，缺一不可：
+    //     ① **开关还开着**（`enabled`）—— 开关没开时，原生目标不在只是「还没同步过」，
+    //        写成「同步丢了」是**莫须有的指控**（用户原话：我从来没开过同步）；
+    //     ② **原生目标确实不在**（`syncKnown` 且读回时不是对象、也不是刚被这次同步建好）。
+    //   ★★ 前提①写进判据**本身**（而不是只靠外层那层三元挡一下）：
+    //   tooltip / aria / 将来任何新增读数都直接读 nativeGoalLost ——
+    //   前提漏在别处，就会再冒出同一个假报。
+    const nativeGoalLost = enabled && syncKnown && !nativeGoalAlive;
     // ★★ 2026-11-23（用户报障）：**目标走到哪一步**也要参与判定，不能只看链接在不在。
     //   目标正常完成 → 原生目标可能被收走 → 以前一律显示「同步丢了」，把正常完成说成故障。
     const goalStateRaw = String(
@@ -3536,17 +3859,23 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //   `hasGoal === false` = 确知没有目标/里程碑 ⇒ 按钮写「未创建目标」（不许假装能同步）。
     //   `hasGoal === null`  = **还不知道**（还没取到数 / 取数失败）⇒ 保持老口径，不乱说话。
     const noGoal = hasGoal === false;
+    // ★★★ 2026-11-26（用户报障「本会话从未开启原生目标同步，按钮却写『同步丢了』」）：
+    //   **判定顺序**必须是「开关没开 → 未开启态」在前：
+    //     · 开关没开 ⇒ 「未开启」态（没目标 → 'no-goal'；有/不知道 → 'idle'「点此开启同步」），
+    //       **绝不许落进「同步丢了」**（那是莫须有的指控：用户从没开过同步）；
+    //     · 开关开着 ⇒ 才轮到「已完成 / 已暂停 / 同步丢了 / 已同步」那一串，
+    //       而「同步丢了」还额外要求「原生目标**确实**不在」（见 nativeGoalLost）。
     const state = (!sourceReady && !broken)
         ? 'loading'
         : (problem
             ? 'unavailable'
             : ((!available || broken)
                 ? 'unavailable'
-                : (enabled
-                    ? (finished
+                : (!enabled
+                    ? (noGoal ? 'no-goal' : 'idle')
+                    : (finished
                         ? 'done'
-                        : (nativePaused ? 'paused' : (nativeGoalLost ? 'lost' : 'synced')))
-                    : (noGoal ? 'no-goal' : 'idle'))));
+                        : (nativePaused ? 'paused' : (nativeGoalLost ? 'lost' : 'synced'))))));
     const preset = SYNC_BUTTON_STATES[state];
     // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
     // ★★ 2026-11-24：「已同步」有两层意思，必须分开说 ——
@@ -3970,6 +4299,11 @@ export function createGoalSyncButton(React, translate = null) {
         const hasGoal = nativeSync === null
             ? null
             : (contract !== null && (contractObjectiveText !== '' || acceptanceItems(contract?.acceptance).length > 0));
+        // ★★★ 2026-11-26（用户报障「本会话从未开启原生目标同步，按钮却写『同步丢了』」）：
+        //   `nativeGoal` 是**挂载时取的那一份**，开关写成功之后**没有重新读回**；
+        //   所以「刚同步成功」时它还是 null —— 那是**过期读数**，不是「原生目标没了」。
+        //   判定器（formatSyncButtonState）已经把「这次同步刚成功」算进「原生目标还活着」，
+        //   所以这里**不需要**把 nativeGoal 假装成对象（那会伪造状态字段）。
         const view = formatSyncButtonState(nativeSync, failed, translate, loadFailure, {
             outcome: syncOutcome,
             nativeGoal,
@@ -4033,34 +4367,20 @@ export function createGoalSyncButton(React, translate = null) {
         const rowStyle = { ...baseRowStyle };
         // ★ 里程碑完成度（口径与主面板**完全一致**，见 src/client.js:6849-6858）：
         //   契约里的验收条目 + 账本里的里程碑勾选 → done / total。
-        const acceptanceEntries = acceptanceItems(contract?.acceptance);
-        const acceptanceChecks = reduceAcceptanceChecks(ledgerEntries ?? [], acceptanceEntries);
-        const acceptanceDone = acceptanceEntries.filter((_, index) => {
-            const found = acceptanceChecks.get(index);
-            if (found?.checked === true) return true;
-            const milestones = found?.milestones ?? [];
-            return milestones.length > 0 && milestones.every((one) => one.checked === true);
-        }).length;
-        const acceptanceTotal = acceptanceEntries.length;
+        // ★★★ 勾选态与计数**同一个真相源**（formatAcceptanceProgressView）：
+        //   面板上那棵树用的是同一个函数 ⇒ 树上的勾与这里的数字必然是同一个数。
+        const acceptanceProgress = formatAcceptanceProgressView(contract, ledgerEntries ?? []);
+        const acceptanceDone = acceptanceProgress.doneItems;
+        const acceptanceTotal = acceptanceProgress.totalItems;
         // ★★ 双读数（用户 2026-11-15 拍板口径 C）：**条目级 + 点级**两个都显示。
         //   点级口径与服务端 src/ledger.js 的 reduceAcceptanceState **逐条一致**
         //   （同一条归约：里程碑勾选态 = 条目勾上了 || 里程碑自己勾上了 ||
         //     契约里声明的初始 done；有账本记录时以记录为准）。
         //   ★ 客户端产物是**浏览器普通脚本**（不许有模块语法）⇒ 这里照抄同一判据本地数一遍，
         //     不另发明统计法（数出来的数与服务端同一个数）。
-        const milestoneTotal = acceptanceEntries.reduce(
-            (sum, item) => sum + item.milestones.length,
-            0,
-        );
-        const milestoneDone = acceptanceEntries.reduce((sum, item, index) => {
-            const found = acceptanceChecks.get(index);
-            // 找不到账本归约结果时，回退到契约里声明的初始状态（one.done）。
-            const list = found?.milestones ?? item.milestones.map((one) => ({
-                id: one.id,
-                checked: one.done === true,
-            }));
-            return sum + list.filter((one) => one.checked === true).length;
-        }, 0);
+        // ★ 点数也来自**同一个真相源**（原来这里自己又抄了一遍算术）。
+        const milestoneTotal = acceptanceProgress.totalMilestones;
+        const milestoneDone = acceptanceProgress.doneMilestones;
         // ★ 条宽（task-25 改口径）：**每条验收等权**（一条验收 = 一份权重），
         //   条内再按它自己的子里程碑细分：
         //     整条已勾 → 该条算 1；否则按该条自己里程碑的完成比例；该条没有里程碑 → 0。
@@ -4071,10 +4391,9 @@ export function createGoalSyncButton(React, translate = null) {
         const entryProgress = acceptanceTotal === 0
             ? 0
             : Math.round((acceptanceDone / acceptanceTotal) * 100);
-        const perEntryValues = acceptanceEntries.map((item, index) => {
-            const found = acceptanceChecks.get(index);
-            if (found?.checked === true) return 1;
-            const children = found?.milestones ?? [];
+        const perEntryValues = acceptanceProgress.rows.map((row) => {
+            if (row.checked) return 1;
+            const children = row.children.filter((one) => one.auto !== true);
             if (children.length === 0) return 0;
             return children.filter((one) => one.checked === true).length / children.length;
         });
@@ -4417,33 +4736,14 @@ export function formatContractCompletion(contract, entries = []) {
     const source = isPlainObject(contract) ? contract : null;
     const empty = { completed: false, done: 0, total: 0, milestoneDone: 0, milestoneTotal: 0 };
     if (!source) return empty;
-    const raw = Array.isArray(source.acceptance) ? source.acceptance : [];
-    const items = acceptanceItems(raw);
-    const checks = reduceAcceptanceChecks(Array.isArray(entries) ? entries : [], raw);
-    let done = 0;
-    let milestoneDone = 0;
-    let milestoneTotal = 0;
-    for (let index = 0; index < items.length; index += 1) {
-        const found = checks.get(index);
-        const itemChecked = found?.checked === true;
-        const list = found?.milestones ?? items[index].milestones.map((one) => ({
-            id: one.id,
-            checked: one.done === true,
-        }));
-        const allMilestonesDone = list.length > 0 && list.every((one) => one.checked === true);
-        // ★ 与服务端 reduceAcceptanceState 的 done 口径一致（整条勾上 **或** 里程碑全做完）。
-        if (itemChecked || allMilestonesDone) done += 1;
-        milestoneTotal += items[index].milestones.length;
-        milestoneDone += list.filter((one) => one.checked === true).length;
-    }
-    const total = items.length;
-    // ★ 一条验收都没有 → 不许说「做完了」（那只是「没有目标」）。
+    // ★ 与面板那棵树**同一个真相源**（原来这里自己又抄了一遍算术，两处会漂）。
+    const view = formatAcceptanceProgressView(source, Array.isArray(entries) ? entries : []);
     return {
-        completed: total > 0 && done >= total,
-        done,
-        total,
-        milestoneDone,
-        milestoneTotal,
+        completed: view.totalItems > 0 && view.doneItems >= view.totalItems,
+        done: view.doneItems,
+        total: view.totalItems,
+        milestoneDone: view.doneMilestones,
+        milestoneTotal: view.totalMilestones,
     };
 }
 
@@ -6557,11 +6857,432 @@ export function createGoalTabs(React) {
 }
 
 /**
- * 「轮次控制」配置卡（「设置」子页签里的第二张卡）。
+ * 「抽取模型」配置卡（设置页里的**第二张**独立卡）。
+ *
+ * ★★ 2026-11-26（设置页重设计 · A 方案）：原来「二审设置」是**一张大卡**，
+ *   里面塞着两组互不相干的东西（二审那组 + 路由抽取这一路）。
+ *   用户原话：「那个我看 UI 界面还是旧的呀」→ 按 A 方案改成**纵向堆叠的独立卡**：
+ *     ① 二审       —— data-role='critic-card'（renderCriticCard）
+ *     ② 抽取模型   —— data-role='route-extract-card'（**本卡**）
+ *     ③ 轮次控制   —— data-role='stuck-card'（createStuckCardSection，另一张）
+ *   （「强制打断」「安全闸」两张既有卡在它们下面 —— 本次不动。）
+ *
+ * ★ 为什么做成**独立函数**（与 createStuckCardSection 同一个套路）：
+ *   主面板的钩子是**按顺序**被单测里的假 React 喂状态的（多挂一个就全错位）。
+ *   本卡**自己没有状态**（草稿在主面板的 `criticDraft` 里）→ **一个钩子都没有**，
+ *   所以主面板**一个钩子都不多挂**；本卡也可以被**直接调用**渲染
+ *   （假 React 渲染出来的那棵树里带着这张卡的内容 —— 单测查得到）。
+ *
+ * ★ 本卡**只写自己那一路**（routeExtract）—— 服务端对没传的字段是「沿用现值」，
+ *   所以改这张卡**不会动到**二审那组字段（两张卡互不影响）。
+ *
+ * ★★ **不许新增没有后端支撑的控件**：服务端写 routeExtract 只认
+ *   `provider` / `model` 两个字段（见 buildCriticConfigRequestInit），
+ *   所以本卡**没有**「思考强度」下拉 —— 加了就是点了没反应的假控件。
+ *
+ * @param {any} React 宿主模块表提供的 React。
+ * @returns {any} 卡片组件。
+ */
+export function createRouteExtractCardSection(React) {
+    const h = React.createElement;
+
+    // 卡片外壳（与「二审」那张卡同一套配色）。
+    const cardStyle = {
+        boxSizing: 'border-box',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: '10px',
+        background: 'var(--dsw-alias-bg-module-platform)',
+        padding: '12px 14px',
+        minWidth: '0',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+    };
+    // 卡片标题（14px / 500）。
+    const cardTitleStyle = {
+        margin: 0,
+        fontSize: '14px',
+        fontWeight: '500',
+        lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)',
+    };
+    // 说明 / 次要文字。
+    const noteStyle = {
+        margin: 0,
+        fontSize: '12px',
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-tertiary)',
+    };
+    // 字段名（12px / 三级色）。
+    const fieldLabelStyle = {
+        color: 'var(--dsw-alias-label-tertiary)',
+        fontSize: '12px',
+        lineHeight: '18px',
+    };
+    // 下拉框 / 文本框的统一样式（颜色全走宿主变量）。
+    const controlStyle = {
+        // ★ 2026-11-26：四个下拉**等宽**（用户确认过的细节）——
+        //   `flex: '1 1 0'` + `minWidth: '0'` = 一行里**平分**宽度（不是按内容长短）。
+        //   ★ **不许用定位写法**（本仓硬约束：排版只靠 flex，不靠定位）。
+        flex: '1 1 0',
+        minWidth: '0',
+        padding: '3px 8px',
+        borderRadius: 'var(--dsw-radius-md)',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontFamily: 'inherit',
+        fontSize: '12px',
+        lineHeight: '18px',
+    };
+    // 「保存」按钮。
+    const saveButtonStyle = {
+        padding: '3px 12px',
+        borderRadius: 'var(--dsw-radius-md)',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '12px',
+        lineHeight: '18px',
+        cursor: 'pointer',
+    };
+
+    /**
+     * @param {object} props { critic, input, catalog, onRouteExtract, onSave, saveText }。
+     * @returns {any} React 元素。
+     */
+    function RouteExtractCard(props) {
+        const critic = props?.critic && typeof props.critic === 'object' ? props.critic : null;
+        const available = critic !== null && critic.available === true;
+        const catalog = props?.catalog && typeof props.catalog === 'object' ? props.catalog : null;
+        const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
+        // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
+        const catalogUnavailable = catalog === null || catalog.unavailable !== false;
+        const notice = typeof catalog?.notice === 'string' ? catalog.notice : MODEL_CATALOG_EMPTY_NOTICE;
+        const disabled = !available || catalogUnavailable;
+        const input = props?.input && typeof props.input === 'object' ? props.input : {};
+        const draft = input.routeExtract && typeof input.routeExtract === 'object' ? input.routeExtract : {};
+        // ★★★ t23：路由抽取（目标卡抽取）那一路 —— **独立于**二审那组。
+        const routeExtract = {
+            provider: typeof draft.provider === 'string' ? draft.provider : '',
+            model: typeof draft.model === 'string' ? draft.model : '',
+            source: typeof draft.source === 'string' ? draft.source : '',
+            // ★★ 2026-11-26：思考强度（**第四个下拉**）—— 与二审那组同一套口径。
+            reasoningEffort: typeof draft.reasoningEffort === 'string' ? draft.reasoningEffort : '',
+        };
+        // 来源由「当前选中的 provider+model 在不在清单里」推导（不另存一份真相）。
+        const routeExtractSource = routeExtract.source !== ''
+            ? routeExtract.source
+            : routeExtractSourceOf(routeExtract, catalogOptions);
+        const routeExtractLocal = routeExtractSource === 'local-model';
+        const routeExtractChoices = routeChoices(routeExtract, catalogOptions);
+        // ★★★ 2026-11-26 用户报障：「抽取模型思考强度，那个是**点不了的**是默认」。
+        //   病根：下拉在「这个模型没有强度档」时被**整条禁用** → 灰框 + 只剩「默认」一项，
+        //   **一个字都不解释为什么** → 用户以为「默认就是不能用」（其实可能只是这模型没档位）。
+        //   ⇒ 三种情况分开说清楚（**不许再拿灰框糊弄人**）：
+        //     ① 模型还没选（服务商/模型有一个是空）→ 灰框 + 「先选服务商和模型」；
+        //     ② 模型选了，但**该模型没有档位** → **不灰**（只留「默认」一项）
+        //        +「这个模型不支持设置思考强度」；
+        //     ③ 模型清单里**没有这个组合**（数据缺失）→ 按 ② 处理（同一句人话），
+        //        ★ 真相**可能是模型清单还没拉到 / 清单源缺 efforts**（清单里根本没这一项）。
+        //   ★ 强度档是**每个模型自己**的（清单里每个模型各自带 efforts）→ 换个模型强度就不一样。
+        const effortLevels = routeExtractChoices.efforts;
+        const effortModelChosen = routeExtract.provider !== '' && routeExtract.model !== '';
+        // 这个 provider+model 在清单里吗？（不在 = 情况③：清单缺这个组合）。
+        const effortInCatalog = catalogOptions.some(
+            (option) => option.provider === routeExtract.provider && option.model === routeExtract.model,
+        );
+        // 清单**读到了**吗？（loaded=false = 还在读 → 这时候说「模型不支持」是冤枉它）。
+        const effortCatalogLoaded = catalog !== null && catalog.loaded === true;
+        // 下拉要不要灰 + 要不要写一行说明（**三种情况各说各的**）。
+        let effortDisabled = disabled;
+        let effortNote = '';
+        if (!effortModelChosen) {
+            // ① 还没选模型 → 灰框（本来就没东西可选），但**说清楚**为什么灰。
+            effortDisabled = true;
+            effortNote = '先选服务商和模型';
+        } else if (effortLevels.length > 0) {
+            // 有档位 → 一切正常，不用多嘴。
+            effortNote = '';
+        } else if (!effortCatalogLoaded) {
+            // 清单还在读 → 说「正在读取…」（**不许**提前断言模型不支持）。
+            effortDisabled = true;
+            effortNote = '正在读取模型清单…';
+        } else if (catalogUnavailable) {
+            // 清单读不到 → 卡片上方**已经有**「没读到 DSH 的模型清单：…」的提示，
+            //   这里**不再重复断言**「模型不支持」（我们根本没读到清单，不知道）。
+            effortDisabled = true;
+            effortNote = '';
+        } else if (effortInCatalog) {
+            // ② 清单里有这个模型、但它自己**没有档位** → **不灰**（灰框 = 假控件），换一句人话。
+            effortNote = '这个模型不支持设置思考强度';
+        } else {
+            // ③ 清单里**没有这个组合**（数据缺失）→ 按 ② 处理（**不灰** + 同一句人话），
+            //   后面多半句把真相说出来：**可能是模型清单还没拉到 / 清单源缺 efforts**
+            //   （清单里根本没这一项 → DSH 无从知道它有哪些强度档）。
+            effortNote = '这个模型不支持设置思考强度（模型清单里没有它的档位）';
+        }
+        // ★★ 当前选中的服务商 / 模型**一定**在选项里 ——
+        //   清单里没有它时，下拉会**显示第一项**，用户一保存就把模型悄悄换掉了
+        //   （静默改配置是最坏的一种 bug）。
+        const routeProviderIds = routeExtractChoices.providerIds.includes(routeExtract.provider)
+            ? routeExtractChoices.providerIds
+            : (routeExtract.provider === ''
+                ? routeExtractChoices.providerIds
+                : [routeExtract.provider, ...routeExtractChoices.providerIds]);
+        const routeModelIds = routeExtractChoices.modelIds.includes(routeExtract.model)
+            ? routeExtractChoices.modelIds
+            : (routeExtract.model === ''
+                ? routeExtractChoices.modelIds
+                : [routeExtract.model, ...routeExtractChoices.modelIds]);
+        const onRouteExtract = typeof props?.onRouteExtract === 'function' ? props.onRouteExtract : () => {};
+        const onSave = typeof props?.onSave === 'function' ? props.onSave : () => {};
+        const saveText = typeof props?.saveText === 'string' ? props.saveText : '';
+        // ★ 换服务商 → 模型跟着换成这个服务商的第一个（清单里没这个服务商就不换）。
+        const pickRouteExtractProvider = (provider) => {
+            const first = catalogOptions.find((option) => option.provider === provider);
+            const model = first ? first.model : routeExtract.model;
+            // ★ 换服务商 → 模型跟着换 → 强度也得**夹回这个模型合法的档**
+            //   （强度是每个模型自己的 —— 不夹就会存下一个无效值）。
+            return {
+                provider,
+                model,
+                reasoningEffort: clampEffort(catalogOptions, provider, model, routeExtract.reasoningEffort),
+            };
+        };
+        return h('div', {
+            'data-role': 'route-extract-card',
+            style: cardStyle,
+        },
+            // ★ 2026-11-27（按设计稿 :270）：标签**在标题里面** ——
+            //   设计稿是 `<h3>抽取模型 <span class="tag teal">独立功能</span></h3>`。
+            h('h2', {
+                style: {
+                    ...cardTitleStyle,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    flexWrap: 'wrap',
+                },
+            },
+                '抽取模型',
+                h('span', {
+                    'data-role': 'route-extract-tag',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        background: 'var(--dsw-alias-bg-layer-1)',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '独立功能')),
+            // ★ 2026-11-27（按设计稿 :271）：卡片开头补一句**说明**
+            //   （原来那句「独立功能，不判断不拦不参与验收」在标题下面单独一行 →
+            //    设计稿里「独立功能」是标题里的标签，说明句是 cap 的一部分）。
+            h('div', {
+                'data-role': 'route-extract-cap',
+                style: { ...noteStyle },
+            }, '识别对话中的承诺、尾巴等信息，用来更新目标卡。它不做判断、不拦动作、也不参与验收。轮次控制里判断「你这句话是不是在驳回」也用它。'),
+            // ★ 清单读不到 → 写明提示 + 输入禁用（**不许静默空白**）。
+            catalogUnavailable
+                ? h('div', {
+                    'data-role': 'route-extract-catalog-notice',
+                    style: {
+                        ...noteStyle,
+                        color: 'var(--dsw-alias-state-warn-primary)',
+                    },
+                }, notice)
+                : null,
+            // ── 路由抽取模型：目标卡抽取那一路（**独立于**二审那组） ────────────
+            //   来源二选一：DSH 已配置模型（从**清单**里选）/ 本地模型（清单里没有 → 手填）。
+            //   ★ 选项**来自清单**（routeChoices + catalogOptions），**绝不硬编码**。
+            h('div', {
+                'data-role': 'route-extract-row',
+                style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
+            },
+                // ★ 2026-11-27（按设计稿 :273）：这一组的分组标签是「来源」
+                //   （原来写的是「路由抽取模型」—— 设计稿里没有那一行）。
+                h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '来源'),
+                h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0', flexWrap: 'wrap' } },
+                    h('select', {
+                        'data-role': 'route-extract-source',
+                        className: 'gb-focus',
+                        value: routeExtractSource,
+                        disabled,
+                        onChange: (event) => onRouteExtract({ source: event.target.value }),
+                        style: controlStyle,
+                    },
+                        ...ROUTE_EXTRACT_SOURCES.map((source) => h('option', { key: source.id, value: source.id }, source.label))),
+                    // 「DSH 已配置模型」→ 下拉（选项来自清单）；「本地模型」→ 手填。
+                    routeExtractLocal
+                        ? h('input', {
+                            'data-role': 'route-extract-provider',
+                            className: 'gb-focus',
+                            value: routeExtract.provider,
+                            disabled,
+                            onChange: (event) => onRouteExtract({ provider: event.target.value }),
+                            style: controlStyle,
+                        })
+                        : h('select', {
+                            'data-role': 'route-extract-provider',
+                            className: 'gb-focus',
+                            value: routeExtract.provider,
+                            disabled,
+                            onChange: (event) => onRouteExtract(pickRouteExtractProvider(event.target.value)),
+                            style: controlStyle,
+                        },
+                            ...routeProviderIds.map((id) => h('option', { key: id, value: id }, id))),
+                    routeExtractLocal
+                        ? h('input', {
+                            'data-role': 'route-extract-model',
+                            className: 'gb-focus',
+                            value: routeExtract.model,
+                            disabled,
+                            onChange: (event) => onRouteExtract({ model: event.target.value }),
+                            style: controlStyle,
+                        })
+                        : h('select', {
+                            'data-role': 'route-extract-model',
+                            className: 'gb-focus',
+                            value: routeExtract.model,
+                            disabled,
+                            // ★ 换模型 → 强度夹回这个模型合法的档（强度是每个模型自己的）。
+                            onChange: (event) => onRouteExtract({
+                                model: event.target.value,
+                                reasoningEffort: clampEffort(catalogOptions, routeExtract.provider, event.target.value, routeExtract.reasoningEffort),
+                            }),
+                            style: controlStyle,
+                        },
+                            ...routeModelIds.map((id) => h('option', { key: id, value: id }, id))),
+                    // ★★ 2026-11-26：思考强度（**第四个下拉**）——
+                    //   强度是**这个模型自己**的（清单里每个模型各自带 efforts），
+                    //   换个模型强度就不一样 → 选项跟着 provider+model 走（routeChoices 已算好）。
+                    //   ★ 该模型没有强度档时只剩「默认」一档（不给无效选项），但下拉**照样在**
+                    //   （用户确认过的原型：来源 / 服务商 / 模型 / 思考强度 四个下拉）。
+                    //   ★★ 2026-11-26（用户报障「点不了的是默认」）：**不再按「没有档位」整条禁用** ——
+                    //     灰框 + 一个字都不解释 = 假控件（用户以为「默认就是不能用」）。
+                    //     现在只有「模型还没选全」（①）才灰，其余情况靠**旁边那行说明**讲清楚。
+                    h('select', {
+                        'data-role': 'route-extract-effort',
+                        className: 'gb-focus',
+                        value: routeExtractChoices.efforts.includes(routeExtract.reasoningEffort)
+                            ? routeExtract.reasoningEffort
+                            : '',
+                        disabled: effortDisabled,
+                        onChange: (event) => onRouteExtract({ reasoningEffort: event.target.value }),
+                        style: controlStyle,
+                    },
+                        h('option', { key: '__default', value: '' }, '默认'),
+                        ...routeExtractChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))),
+                // ★ 2026-11-27（按设计稿 :280）：四个下拉下面补一行**小字**说明
+                //   （设计稿 :280 的 `来源 · 服务商 · 模型 · 思考强度`）。
+                h('div', {
+                    'data-role': 'route-extract-hint',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '来源 · 服务商 · 模型 · 思考强度'),
+                // ★★★ 2026-11-26：下拉**为什么不能点**（或**为什么只有「默认」**）→ **写出来**。
+                //   灰框不解释 = 假控件（用户原话：「那个是点不了的，是默认」—— 他以为坏了）。
+                //   三种情况各有一句人话（推导见上面 effortNote）：
+                //     ① 没选模型 →「先选服务商和模型」；
+                //     ② 模型没档位 →「这个模型不支持设置思考强度」；
+                //     ③ 清单里没这个组合 → 同 ②（真相：清单还没拉到 / 清单源缺 efforts）；
+                //     清单还在读 →「正在读取模型清单…」。
+                //   ★ 这行**紧挨着**下拉那一行（下面就是那段「抽取模型：…」长说明）。
+                effortNote === ''
+                    ? null
+                    : h('div', {
+                        'data-role': 'route-extract-effort-note',
+                        style: { ...noteStyle },
+                    }, effortNote),
+                // ★★ 2026-11-25（task-25 第 4 条）：说明**逐字**换成用户给的那句
+                //   （「模型要求」依据 README「模型选型」一节的实测结论，不另编）。
+                //   ★★ 2026-11-26（拆卡）：这段说明**一个字都不许删或压缩**
+                //   （用户原话：「模型部分的文字说明你不要漏了，都是重要信息」）——
+                //   整段**原样搬**到这张新卡里。
+                h('div', { style: noteStyle },
+                    '抽取模型：识别对话中的承诺、尾巴等信息，默认为主模型，建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等，模型要求：能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。')),
+            // ★ 保存：这张卡改的值也走**同一个**「写二审配置」接口
+            //   （routeExtract 与二审那组在同一个配置文件里，服务端对没传的字段沿用现值）。
+            //   没有它 → 用户在这张卡里改了模型却找不到地方保存（那就等于没改）。
+            h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
+                h('button', {
+                    'data-role': 'route-extract-save',
+                    type: 'button',
+                    className: 'gb-focus',
+                    disabled: !available,
+                    onClick: onSave,
+                    style: saveButtonStyle,
+                }, '保存'),
+                saveText !== '' ? h('span', { style: noteStyle }, saveText) : null));
+    }
+
+    return RouteExtractCard;
+}
+
+/**
+ * 「强制打断」的三个检测器（**展示用清单**：顺序 / 标签 / 说明 / 下拉范围 / 默认次数）。
+ *
+ * ★ `max` = **默认次数**（与服务端 `interrupt.<kind>.max` 同一个意思：几次算命中）；
+ *   `min` / `limit` = **下拉可选范围**（设计稿 :311 / :315 / :319：3~10 / 1~6 / 3~10）。
+ *   `desc` = 那一行下面的小字说明（设计稿 :310 / :314 / :318）。
+ *
+ * ★ 口径与 src/stuck.js 的 `INTERRUPT_KINDS` **完全一致**（同一把尺子：
+ *   工具连续失败 → 循环检测 → 文本重复；默认 6 / 3 / 6 —— 2026-11-26 用户拍板「A：三检测器全开」）。
+ *
+ * ★ 为什么这里**再写一份**而不是直接 import：
+ *   客户端产物是**普通脚本**（宿主用 `window.__ModuleLoader__.load(...)` 加载），
+ *   **不能带 import / export**（本文件末尾的构建段会直接拒绝带模块语法的源码）。
+ *   服务端那一份（src/state-route.js）是**直接 import src/stuck.js 的真清单** ——
+ *   两边靠这份注释对齐；以后加第四种检测器，两处各改一行即可。
+ *
+ * ★ 行是**遍历**这张清单生成的（不手写三段）：加一种检测器只改这张表。
+ */
+export const STUCK_INTERRUPT_KINDS = Object.freeze([
+    Object.freeze({
+        kind: 'toolFail',
+        label: '工具连续失败',
+        desc: '同一个工具原地报错，连续出现这么多次',
+        min: 3,
+        limit: 10,
+        max: 6,
+    }),
+    Object.freeze({
+        kind: 'loop',
+        label: '循环检测',
+        desc: '「调用 + 结果」连续没新东西，或来回摆动（A→B→A→B）',
+        min: 1,
+        limit: 6,
+        max: 3,
+    }),
+    Object.freeze({
+        kind: 'textRepeat',
+        label: '文本重复',
+        desc: '输出按固定周期／固定块重复，或换说法反复搜同一件事',
+        min: 3,
+        limit: 10,
+        max: 6,
+    }),
+]);
+
+/**
+ * 「轮次控制」配置卡（设置页三张卡里的第三张）。
  *
  * ★ 2026-11-07 用户报障：「10的配置页没有做好啊，我在目标最终里面没有看到啊」。
  *   根因：`stuck` 只在插件的 Config schema 里声明过（宿主设置页能渲染），
  *   **本插件自己的面板里一行 UI 都没有** —— 用户在插件里改不到这两个参数。
+ *
+ * ★★ 2026-11-27（按设计稿收敛 · A 方案纵向堆叠）：本卡现在是**两个 zone** ——
+ *   zone 1「软提示」= 只加一句提醒（**不拦**任何动作）；
+ *   zone 2「强制打断」= 命中后这一轮直接停下（**会停**）——
+ *     三个检测器（工具连续失败 / 循环检测 / 文本重复），
+ *     行是**遍历** STUCK_INTERRUPT_KINDS 生成的（加一种只改那张表）。
+ *   ★ 原来那张**独立的**「强制打断」卡与「安全闸」卡**整张删掉**了（设计稿里没有）。
  *
  * ★ 为什么做成**独立组件**：主面板的钩子是**按顺序**被单测里的假 React 喂状态的
  *   （多挂一个就全错位）。自己的钩子挂自己身上，主面板一个都不多挂。
@@ -6580,58 +7301,142 @@ export function createStuckCardSection(React) {
      */
     function StuckCard(props) {
         const current = props?.stuck && typeof props.stuck === 'object' ? props.stuck : null;
-        // ★ 2026-11-07 用户拍板：跨轮默认 **3**（原来 2 太敏感 —— 子代理内部跑 2 个 turn 很常见）；
-        //   同回合内默认 **6 次**（原地重试 6 次才停）。
-        const [enabled, setEnabled] = useState(true);
-        const [threshold, setThreshold] = useState('3');
-        const [action, setAction] = useState('research-after');
-        const [sameTurnMax, setSameTurnMax] = useState('6');
-        const [sameTurnAction, setSameTurnAction] = useState('research-docs');
-        const [saveText, setSaveText] = useState('');
+        // ★ 2026-11-07 用户拍板：跨轮默认 **3**（原来 2 太敏感 —— 子代理内部跑 2 个 turn 很常见）。
+        //
+        // ★★ 2026-11-26（设置页重设计 · A 方案）：设置页从「一坨卡片」改成**三张独立功能卡**。
+        //   本卡（轮次控制）管**跨轮**那一档（enabled / threshold / action）；
+        //   ★ 2026-11-27（按设计稿）：「强制打断」那一档**收进本卡的第二个 zone**
+        //     （三个检测器），不再是一张独立的卡。
+        //
+        // ★ 本卡的开关用**自己的 state 键**（turnEnabled）：设置页三张卡各用各的键，互不共用
+        //   （这也是「三张卡互相独立」在源码级的凭据，见 test/lane-settings-cards.test.mjs）。
+        const [turnEnabled, setTurnEnabled] = useState(true);
+        const [turnThreshold, setTurnThreshold] = useState('3');
+        const [turnAction, setTurnAction] = useState('research-after');
+        const [turnSaveText, setTurnSaveText] = useState('');
+        // ★★ 2026-11-26：轮次控制 · 软提示的阈值（**只提醒，不拦**）。
+        //   ★ 挂在**本卡自己**身上（不占主面板的钩子位 —— 那些是按顺序被单测喂状态的）。
+        const [shortfallThreshold, setShortfallThreshold] = useState('3');
+        // ★★ 2026-11-27（按设计稿收敛）：本卡现在有**两个 zone** ——
+        //   zone 1「软提示」（上面那行，只提醒不拦）
+        //   zone 2「强制打断」（**会停**：命中后这一轮直接停下）
+        //   强制打断的三个检测器（工具连续失败 / 循环检测 / 文本重复）各管各的
+        //   「开不开 + 几次算命中」，行是**遍历** STUCK_INTERRUPT_KINDS 生成的。
+        //   ★ zone 总开关（interruptEnabled）是**这一块的开关**：
+        //   关掉时三个检测器一律按「关」落盘（服务端只有 per-kind 的 enabled，
+        //   没有 zone 级开关 —— 这一层由本卡兜住）。
+        const [interruptEnabled, setInterruptEnabled] = useState(true);
+        const [interruptKinds, setInterruptKinds] = useState(
+            STUCK_INTERRUPT_KINDS.reduce((acc, one) => {
+                acc[one.kind] = { enabled: true, max: String(one.max) };
+                return acc;
+            }, {}),
+        );
 
         useEffect(() => {
             if (!current) return;
-            setEnabled(current.enabled !== false);
-            if (Number.isFinite(Number(current.threshold))) setThreshold(String(current.threshold));
-            if (typeof current.action === 'string' && current.action !== '') setAction(current.action);
-            if (Number.isFinite(Number(current.sameTurnMax))) setSameTurnMax(String(current.sameTurnMax));
-            if (typeof current.sameTurnAction === 'string' && current.sameTurnAction !== '') {
-                setSameTurnAction(current.sameTurnAction);
+            setTurnEnabled(current.enabled !== false);
+            if (Number.isFinite(Number(current.threshold))) setTurnThreshold(String(current.threshold));
+            if (typeof current.action === 'string' && current.action !== '') setTurnAction(current.action);
+            // ★★ 2026-11-26：软提示阈值（服务端给的就是**生效值**；读不到 → 保持默认 3）。
+            //   ★ 2026-11-27：范围收到 **1~5**（设计稿 :301 的下拉就是 1~5）。
+            const shortfallRaw = Number(current.shortfallThreshold);
+            if (Number.isInteger(shortfallRaw) && shortfallRaw >= 1 && shortfallRaw <= 5) {
+                setShortfallThreshold(String(shortfallRaw));
+            }
+            // ★★ 2026-11-27：强制打断的三个检测器（服务端给的就是**生效值**）。
+            //   读法与写回完全对称：`{interrupt:{toolFail:{enabled,max}, ...}}`。
+            const rawInterrupt = current.interrupt && typeof current.interrupt === 'object'
+                ? current.interrupt
+                : null;
+            if (rawInterrupt !== null) {
+                // zone 总开关：**有任意一个检测器开着**就算这一块开着
+                //   （服务端只有 per-kind 的 enabled，没有 zone 级开关 —— 这层由本卡兜住）。
+                let anyEnabled = false;
+                for (const one of STUCK_INTERRUPT_KINDS) {
+                    const raw = rawInterrupt[one.kind];
+                    if (raw && typeof raw === 'object' && raw.enabled !== false) anyEnabled = true;
+                }
+                setInterruptEnabled(anyEnabled);
+                setInterruptKinds((prev) => {
+                    const next = { ...prev };
+                    let changed = false;
+                    for (const one of STUCK_INTERRUPT_KINDS) {
+                        const raw = rawInterrupt[one.kind];
+                        if (!raw || typeof raw !== 'object') continue;
+                        const entry = { ...(next[one.kind] ?? {}) };
+                        if (typeof raw.enabled === 'boolean' && entry.enabled !== raw.enabled) {
+                            entry.enabled = raw.enabled;
+                            changed = true;
+                        }
+                        const max = Number(raw.max);
+                        if (Number.isInteger(max) && max >= one.min && max <= one.limit
+                            && entry.max !== String(max)) {
+                            entry.max = String(max);
+                            changed = true;
+                        }
+                        next[one.kind] = entry;
+                    }
+                    return changed ? next : prev;
+                });
             }
         }, [
             current?.enabled,
             current?.threshold,
             current?.action,
-            current?.sameTurnMax,
-            current?.sameTurnAction,
+            current?.shortfallThreshold,
+            current?.interrupt,
         ]);
 
+        // ★★ 2026-11-26（设置页三张卡）：本卡**只写自己那几个字段**
+        //   （enabled / threshold / action / shortfall）—— 服务端对没传的字段是「沿用现值」，
+        //   所以改这张卡**不会动到**别的卡的字段（各卡互不影响）。
         const save = async () => {
-            const value = Number(threshold);
+            const value = Number(turnThreshold);
             if (!Number.isInteger(value) || value < 1 || value > 10) {
-                setSaveText('先选 1~10 之间的轮数');
+                setTurnSaveText('先选 1~10 之间的轮数');
                 return;
             }
-            setSaveText('保存中…');
+            // ★★ 2026-11-26：软提示阈值（**只提醒，不拦**）—— 也要是 1~5 的整数（设计稿 :301）。
+            const shortfallValue = Number(shortfallThreshold);
+            if (!Number.isInteger(shortfallValue) || shortfallValue < 1 || shortfallValue > 5) {
+                setTurnSaveText('软提示的次数要选 1~5 之间');
+                return;
+            }
+            // ★★ 2026-11-27：强制打断的三个检测器 → 一并写进 `interrupt`
+            //   （服务端 updateStuckConfig / readStuckOverride / writeStuckOverride 三层都认它）。
+            //   ★ zone 总开关关掉时，三个检测器一律按「关」落盘（服务端没有 zone 级开关）。
+            const interruptPayload = {};
+            for (const one of STUCK_INTERRUPT_KINDS) {
+                const entry = interruptKinds[one.kind] ?? {};
+                const max = Number(entry.max);
+                interruptPayload[one.kind] = {
+                    enabled: interruptEnabled && entry.enabled !== false,
+                    max: Number.isInteger(max) && max >= one.min && max <= one.limit ? max : one.max,
+                };
+            }
+            setTurnSaveText('保存中…');
             try {
                 const response = await fetch(STUCK_CONFIG_ROUTE_PATH, {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
                     body: JSON.stringify({
-                        enabled,
+                        enabled: turnEnabled,
                         threshold: value,
-                        action,
-                        sameTurnMax: Number(sameTurnMax),
-                        sameTurnAction,
+                        action: turnAction,
+                        // ★ 软提示阈值 → 存进 `shortfall.threshold`（与服务端配置 schema 同一形状）。
+                        shortfall: { threshold: shortfallValue },
+                        // ★ 强制打断的三个检测器（形状与服务端配置 schema 一致）。
+                        interrupt: interruptPayload,
                     }),
                 });
                 if (!response || response.ok !== true) {
-                    setSaveText('保存失败（服务端拒绝了，多半是值不合法）');
+                    setTurnSaveText('保存失败（服务端拒绝了，多半是值不合法）');
                     return;
                 }
-                setSaveText('已保存，下一轮就按新参数判断');
+                setTurnSaveText('已保存，下一轮就按新参数判断');
             } catch (error) {
-                setSaveText(`保存失败：${String(error?.message ?? error).slice(0, 80)}`);
+                setTurnSaveText(`保存失败：${String(error?.message ?? error).slice(0, 80)}`);
             }
         };
 
@@ -6650,6 +7455,10 @@ export function createStuckCardSection(React) {
             fontSize: '13px',
             lineHeight: '18px',
         };
+        // ★ 2026-11-26：这张卡上的**三个下拉等宽**（用户确认过的细节）——
+        //   「连续几轮算拦截」/「软提示阈值」/「拦截后做什么」共用同一个固定宽度。
+        //   ★ **不许用定位写法**（本仓硬约束：排版只靠 flex，不靠定位）。
+        const selectWidth = '160px';
 
         return h('div', {
             'data-role': 'stuck-card',
@@ -6668,6 +7477,8 @@ export function createStuckCardSection(React) {
             // ★ 2026-11-07 用户要求：「这两个功能的开关要位置保持一致，都放在功能名字的右侧」
             //   +「是否开启的这个状态就没必要留了，因为我看开关就知道了」。
             //   → 标题与开关同一行（开关靠右），**不再显示「开启/关闭」字样**（勾选框本身看得懂）。
+            // ★★ 2026-11-26（设置页三张卡 · A 方案）：开关就放在卡片标题右侧，
+            //   「启用」两个字去掉（原型已确认的细节①）。
             h('div', {
                 style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
             },
@@ -6696,12 +7507,79 @@ export function createStuckCardSection(React) {
                         id: 'gb-stuck-enabled',
                         'data-role': 'stuck-enabled',
                         type: 'checkbox',
-                        checked: enabled,
-                        onChange: (event) => setEnabled(event?.target?.checked === true),
-                    }),
-                    h('span', {}, '启用'))),
+                        checked: turnEnabled,
+                        onChange: (event) => setTurnEnabled(event?.target?.checked === true),
+                    }))),
             h('div', { style: labelStyle },
-                '同一个问题反复没进展就触发「拦截」，拦截后强制换做法 —— 这条防的是「换个参数再试一次」。'),
+                '同一个问题反复没进展就触发「拦截」。'),
+            // ── zone 1 · 软提示（**只提醒，不拦**）──────────────────────────────
+            //   ★ 2026-11-27（按设计稿 :296-303）：分区标题**自己一行**
+            //     （「软提示」+「不拦」），下面一行副标题，再下面才是数据行 + 说明。
+            //   ★ 与上面的「拦截」是**两件事**（交接文档：「轮次控制跟强制打断是 2 个功能」）：
+            //     拦截 = 真的停下来；软提示 = 只提醒一句，**不拦**。
+            h('div', {
+                'data-role': 'stuck-shortfall-zone-title',
+                style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
+            },
+                h('span', {
+                    style: { ...labelStyle, fontWeight: '600', color: 'var(--dsw-alias-label-primary)' },
+                }, '软提示'),
+                // ★ 明确标「不拦」—— 用户一眼能分清「提醒」与「拦截」。
+                h('span', {
+                    'data-role': 'stuck-shortfall-badge',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        background: 'var(--dsw-alias-bg-layer-1)',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '不拦')),
+            h('div', {
+                'data-role': 'stuck-shortfall-subtitle',
+                style: { ...labelStyle },
+            }, '只加一句提醒，不阻止任何动作'),
+            h('div', {
+                'data-role': 'stuck-shortfall-row',
+                style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+            },
+                h('div', {
+                    style: {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                        flex: '1 1 auto',
+                        minWidth: '0',
+                    },
+                },
+                    h('label', { style: labelStyle, for: 'gb-stuck-shortfall-threshold' }, '用户驳回几次后提醒'),
+                    h('span', {
+                        'data-role': 'stuck-shortfall-hint',
+                        style: {
+                            fontSize: '12px',
+                            lineHeight: '18px',
+                            color: 'var(--dsw-alias-label-tertiary)',
+                        },
+                    }, '由抽取模型判断，不靠关键词')),
+                h('select', {
+                    id: 'gb-stuck-shortfall-threshold',
+                    'data-role': 'stuck-shortfall-threshold',
+                    value: shortfallThreshold,
+                    onChange: (event) => setShortfallThreshold(String(event?.target?.value ?? '')),
+                    style: { ...inputStyle, width: selectWidth },
+                },
+                    ...Array.from({ length: 5 }, (_, index) => String(index + 1)).map((value) =>
+                        h('option', { key: value, value }, `${value} 次`)))),
+            h('div', {
+                'data-role': 'stuck-shortfall-note',
+                style: {
+                    fontSize: '11px',
+                    lineHeight: '16px',
+                    color: 'var(--dsw-alias-label-tertiary)',
+                },
+            }, '只是提示，不拦任何动作。每次用户发话，先用「抽取模型」判断这条是不是在表达不满／驳回——比关键词准（「还是老样子」这种没关键词的也认得出），代价是每次多一次小模型调用。达到次数后只在对话里加一句提醒。'),
             // ★ 轮数改成**下拉框**（用户原话：「我要的是下拉框，现在是填空框且没有默认值，下拉框除了1到10」）。
             h('div', {
                 style: {
@@ -6709,17 +7587,18 @@ export function createStuckCardSection(React) {
                     alignItems: 'center',
                     gap: '8px',
                     flexWrap: 'wrap',
-                    opacity: enabled ? '1' : '0.5',
+                    opacity: turnEnabled ? '1' : '0.5',
                 },
             },
                 h('label', { style: labelStyle, for: 'gb-stuck-threshold' }, '连续几轮算拦截'),
                 h('select', {
                     id: 'gb-stuck-threshold',
                     'data-role': 'stuck-threshold',
-                    value: threshold,
-                    disabled: !enabled,
-                    onChange: (event) => setThreshold(String(event?.target?.value ?? '')),
-                    style: { ...inputStyle, width: '110px' },
+                    value: turnThreshold,
+                    disabled: !turnEnabled,
+                    onChange: (event) => setTurnThreshold(String(event?.target?.value ?? '')),
+                    // ★ 2026-11-26：三个下拉**等宽**（共用同一个固定宽度；不许用定位写法）。
+                    style: { ...inputStyle, width: selectWidth },
                 },
                     ...Array.from({ length: 10 }, (_, index) => String(index + 1)).map((value) =>
                         h('option', { key: value, value }, `${value} 轮`))),
@@ -6737,9 +7616,10 @@ export function createStuckCardSection(React) {
                 h('select', {
                     id: 'gb-stuck-action',
                     'data-role': 'stuck-action',
-                    value: action,
-                    onChange: (event) => setAction(String(event?.target?.value ?? '')),
-                    style: { ...inputStyle, minWidth: '200px' },
+                    value: turnAction,
+                    onChange: (event) => setTurnAction(String(event?.target?.value ?? '')),
+                    // ★ 2026-11-26：三个下拉**等宽**（共用同一个固定宽度；不许用定位写法）。
+                    style: { ...inputStyle, width: selectWidth },
                 },
                     h('option', { value: 'report-only' }, '只汇报'),
                     h('option', { value: 'research' }, '调研后执行'),
@@ -6761,77 +7641,136 @@ export function createStuckCardSection(React) {
                 h('span', { key: 'a' }, '· 只汇报：停下来告诉你在哪一步被拦截，不再自己试。'),
                 h('span', { key: 'b' }, '· 调研后执行：先查资料（至少 3 份），按调研结果交叉对比后自己动手改。'),
                 h('span', { key: 'c' }, '· 调研后汇报：同上，但先把调研结论汇报给你，再动手。')),
-            // ★★ 2026-11-07 新增：**同回合内**判据（专治「一个回合里原地重试几十次」）。
-            //   用户原话：「我昨天就遇到过一个子代理自己一直重试了几十次，耗时 1 小时」。
-            //   与上面「跨轮」是两个独立判据：一个管「方向错」，一个管「死循环」。
+            // ── zone 2 · 强制打断（**会停**：命中后这一轮直接停下）────────────────
+            //   ★ 2026-11-27（按设计稿 :307-320）：这一块**原来是一张独立的卡**
+            //     （已删），现在收进「轮次控制」卡里当第二个 zone。
+            //   ★ 三个检测器（工具连续失败 / 循环检测 / 文本重复）的行是**遍历**
+            //     STUCK_INTERRUPT_KINDS 生成的 —— 以后加第四种检测器只改那张表。
+            //     三个检测器的标识分别是：
+            //       stuck-interrupt-toolFail-enabled / -max
+            //       stuck-interrupt-loop-enabled / -max
+            //       stuck-interrupt-textRepeat-enabled / -max
             h('div', {
-                style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    flexWrap: 'wrap',
-                    marginTop: '4px',
-                    paddingTop: '10px',
-                    borderTop: '1px solid var(--dsw-alias-border-l2)',
-                    opacity: enabled ? '1' : '0.5',
-                },
+                'data-role': 'stuck-interrupt-zone-title',
+                style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
             },
-                h('label', { style: labelStyle, for: 'gb-stuck-same-turn-max' }, '同一回合内连续失败'),
-                h('select', {
-                    id: 'gb-stuck-same-turn-max',
-                    'data-role': 'stuck-same-turn-max',
-                    value: sameTurnMax,
-                    disabled: !enabled,
-                    onChange: (event) => setSameTurnMax(String(event?.target?.value ?? '')),
-                    style: { ...inputStyle, width: '110px' },
+                h('span', {
+                    style: { ...labelStyle, fontWeight: '600', color: 'var(--dsw-alias-label-primary)' },
+                }, '强制打断'),
+                // ★ 明确标「会停」—— 用户一眼能分清「只提醒」与「真的停下」。
+                h('span', {
+                    'data-role': 'stuck-interrupt-badge',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        background: 'var(--dsw-alias-bg-layer-1)',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '会停'),
+                h('label', {
+                    style: {
+                        marginLeft: 'auto',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        color: 'var(--dsw-alias-label-secondary)',
+                        userSelect: 'none',
+                    },
                 },
-                    ...Array.from({ length: 9 }, (_, index) => String(index + 2)).map((value) =>
-                        h('option', { key: value, value }, `${value} 次`))),
-                h('span', { style: labelStyle }, '次触发拦截（默认 6 次）'),
+                    h('input', {
+                        id: 'gb-stuck-interrupt-enabled',
+                        'data-role': 'stuck-interrupt-enabled',
+                        type: 'checkbox',
+                        checked: interruptEnabled,
+                        onChange: (event) => setInterruptEnabled(event?.target?.checked === true),
+                    }))),
             h('div', {
-                'data-role': 'stuck-failure-definition',
-                style: {
-                    fontSize: '11px',
-                    lineHeight: '16px',
-                    color: 'var(--dsw-alias-label-tertiary)',
+                'data-role': 'stuck-interrupt-subtitle',
+                style: { ...labelStyle },
+            }, '命中后这一轮直接停下，不是提醒'),
+            // ── 三个检测器（勾选框 + 次数下拉）──────────────────────────────────
+            ...STUCK_INTERRUPT_KINDS.map((one) => {
+                const entry = interruptKinds[one.kind] ?? {};
+                const kindEnabled = entry.enabled !== false;
+                return h('div', {
+                    key: one.kind,
+                    'data-role': `stuck-interrupt-${one.kind}-row`,
+                    style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                        opacity: interruptEnabled ? '1' : '0.5',
+                    },
                 },
-            }, '· 什么算失败：同一次修复里原地重试同一个错误（没换思路）算一次。')),
-            h('div', {
-                style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    flexWrap: 'wrap',
-                    opacity: enabled ? '1' : '0.5',
-                },
-            },
-                h('label', { style: labelStyle, for: 'gb-stuck-same-turn-action' }, '拦截后做什么'),
-                h('select', {
-                    id: 'gb-stuck-same-turn-action',
-                    'data-role': 'stuck-same-turn-action',
-                    value: sameTurnAction,
-                    disabled: !enabled,
-                    onChange: (event) => setSameTurnAction(String(event?.target?.value ?? '')),
-                    style: { ...inputStyle, minWidth: '210px' },
-                },
-                    h('option', { value: 'report-only' }, '停下汇报'),
-                    h('option', { value: 'research-docs' }, '查 DSH 文档 / 工具列表'))),
-            // ★ 2026-11-07 用户要求：「同轮的动作也要跟跨轮一样加文字解释」。
-            h('div', {
-                'data-role': 'stuck-same-turn-help',
-                style: {
-                    display: 'grid',
-                    gap: '2px',
-                    paddingLeft: '2px',
-                    fontSize: '11px',
-                    lineHeight: '16px',
-                    color: 'var(--dsw-alias-label-tertiary)',
-                },
-            },
-                h('span', { key: 'a' },
-                    '· 停下汇报：说清试过哪几种办法、每一种的结果、现在怀疑什么方向，不许再换参数试一次。'),
-                h('span', { key: 'b' },
-                    '· 查 DSH 文档 / 工具列表：用 skill 看官方技能文档、用 cordis_inspect_* 看宿主实际能力、对照同类官方插件。')),
+                    h('label', {
+                        style: {
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '6px',
+                            flex: '1 1 240px',
+                            minWidth: '0',
+                            cursor: 'pointer',
+                        },
+                    },
+                        h('input', {
+                            'data-role': `stuck-interrupt-${one.kind}-enabled`,
+                            type: 'checkbox',
+                            checked: kindEnabled,
+                            disabled: !interruptEnabled,
+                            onChange: (event) => setInterruptKinds((prev) => ({
+                                ...prev,
+                                [one.kind]: {
+                                    ...(prev[one.kind] ?? {}),
+                                    enabled: event?.target?.checked === true,
+                                },
+                            })),
+                        }),
+                        h('span', {
+                            style: {
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '2px',
+                                minWidth: '0',
+                            },
+                        },
+                            h('span', {
+                                style: {
+                                    fontSize: '13px',
+                                    fontWeight: '500',
+                                    lineHeight: '20px',
+                                    color: 'var(--dsw-alias-label-primary)',
+                                },
+                            }, one.label),
+                            h('span', {
+                                style: {
+                                    fontSize: '11px',
+                                    lineHeight: '16px',
+                                    color: 'var(--dsw-alias-label-tertiary)',
+                                },
+                            }, one.desc))),
+                    h('select', {
+                        'data-role': `stuck-interrupt-${one.kind}-max`,
+                        value: String(entry.max ?? one.max),
+                        // ★ 没勾选时次数下拉置灰（与总开关关掉时其它行变淡同一套路）。
+                        disabled: !interruptEnabled || !kindEnabled,
+                        onChange: (event) => setInterruptKinds((prev) => ({
+                            ...prev,
+                            [one.kind]: {
+                                ...(prev[one.kind] ?? {}),
+                                max: String(event?.target?.value ?? ''),
+                            },
+                        })),
+                        style: { ...inputStyle, width: '110px' },
+                    },
+                        ...Array.from({ length: one.limit - one.min + 1 }, (_, index) => String(one.min + index))
+                            .map((value) => h('option', { key: value, value }, `${value} 次`))));
+            }),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
                 h('button', {
                     type: 'button',
@@ -6849,11 +7788,12 @@ export function createStuckCardSection(React) {
                         cursor: 'pointer',
                     },
                 }, '保存'),
-                saveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, saveText)));
+                turnSaveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, turnSaveText)));
     }
 
     return StuckCard;
 }
+
 
 /**
  * 建面板组件（React 由宿主模块表提供，不额外安装）。
@@ -6904,6 +7844,105 @@ export function truncateQueueField(text, max) {
     return `${chars.slice(0, max).join('')}…`;
 }
 
+/**
+ * 「目标追踪」面板的**错误边界**（class 组件 —— 函数组件没有接住渲染异常的能力）。
+ *
+ * ★★★ 为什么必须有（2026-11-26 用户报障：「目标追踪」页**面板主体整块空白**，
+ *   但底部 dock 的「已同步·推进中」「4/9 项·19/27 点」还在）：
+ *   面板吃的是**宿主给的 JSON**，字段形状不受我们控制；渲染途中任何一处抛错，
+ *   React 会把**整棵子树**拆掉 —— 用户看到的是一片空白，日志里也只有一行天书。
+ *   ★ 原来那圈 `try { return GoalPanel(props) } catch { ... }` **接不住真正的病因**：
+ *     它只包住 `GoalPanel(props)` **这一次函数调用**；而子组件
+ *     （StuckCard / HardInterruptCard / SafetyGateCard / GoalTabs）的渲染、
+ *     以及 useEffect 里的异常，都发生在这次调用**之外** —— 全部漏网。
+ *   ⇒ 这里用**真正的错误边界**（getDerivedStateFromError + componentDidCatch）
+ *     把整棵面板包起来：出错时渲染一块**看得见**的提示
+ *     （一句人话 + 错误摘要前 200 字 + 一个「复制错误」按钮），
+ *     下次再坏，用户一眼就能把错误原文发给模型。
+ *
+ * @param {any} React 宿主给的 React。
+ * @returns {any|null} 错误边界组件；宿主 React 没有 Component 时返回 null
+ *   （退回 createGoalPanel 里那段 try/catch —— 单测用的假 React 就是这种）。
+ */
+export function createGoalErrorBoundary(React) {
+    const Base = React?.Component;
+    if (typeof Base !== 'function') return null;
+    const h = React.createElement;
+    class GoalPanelErrorBoundary extends Base {
+        constructor(props) {
+            super(props);
+            this.state = { error: null };
+        }
+        /** React 的错误边界入口：出错时把异常收进 state（渲染换成错误提示）。 */
+        static getDerivedStateFromError(error) {
+            return { error: error instanceof Error ? error : new Error(String(error)) };
+        }
+        /** 出错时留一份日志（**不是**只 console.error 就完事 —— 界面上还有提示在下面）。 */
+        componentDidCatch(error, info) {
+            console.error('[dsh-goal-contract] 面板渲染出错:', error, info?.componentStack ?? '');
+        }
+        render() {
+            const error = this.state?.error ?? null;
+            if (error === null) return this.props?.children ?? null;
+            // ★ 错误摘要：只给前 200 字（太长会把版面撑爆，也不好复制）。
+            const summary = String(error?.message ?? error).slice(0, 200);
+            const copyText = `面板渲染出错：${summary}\n${String(error?.stack ?? '')}`;
+            return h('div', {
+                className: 'gb-page',
+                'data-role': 'panel-render-error',
+                style: { display: 'flex', flexDirection: 'column', gap: '8px', minWidth: '0' },
+            },
+                h('h2', {
+                    'data-role': 'panel-render-error-title',
+                    style: {
+                        margin: 0,
+                        fontSize: '14px',
+                        fontWeight: '600',
+                        lineHeight: '20px',
+                        color: 'var(--dsw-alias-state-error-primary)',
+                    },
+                }, '面板渲染出错'),
+                h('div', {
+                    'data-role': 'panel-render-error-summary',
+                    style: {
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        color: 'var(--dsw-alias-label-primary)',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                        wordBreak: 'break-all',
+                    },
+                }, summary),
+                h('button', {
+                    'data-role': 'panel-render-error-copy',
+                    type: 'button',
+                    className: 'gb-focus',
+                    onClick: () => {
+                        // ★ 复制失败也不能再炸一次（否则错误提示自己也会崩 → 又白屏）。
+                        try {
+                            const clipboard = globalThis?.navigator?.clipboard;
+                            if (clipboard && typeof clipboard.writeText === 'function') {
+                                clipboard.writeText(copyText);
+                            }
+                        } catch {
+                            // 复制不了就算了（提示还在屏幕上）。
+                        }
+                    },
+                    style: {
+                        alignSelf: 'flex-start',
+                        minHeight: '28px',
+                        padding: '4px 10px',
+                        fontSize: '12px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        background: 'var(--dsw-alias-bg-layer-2)',
+                        color: 'var(--dsw-alias-label-primary)',
+                    },
+                }, '复制错误'));
+        }
+    }
+    return GoalPanelErrorBoundary;
+}
+
 export function createGoalPanel(React) {
     const h = React.createElement;
     const { useEffect, useState } = React;
@@ -6914,6 +7953,14 @@ export function createGoalPanel(React) {
     const GoalTabs = createGoalTabs(React);
     // ★ 轮次控制卡片（**独立组件**：输入框状态挂在自己身上，主面板不多挂一个）。
     const StuckCard = createStuckCardSection(React);
+    // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：抽取模型卡 —— **独立组件**
+    //   （它自己一个钩子都没有：草稿在主面板的 criticDraft 里 → 主面板不多挂一个）。
+    const RouteExtractCard = createRouteExtractCardSection(React);
+    // ★★ 2026-11-27（按设计稿收敛）：设置页只剩**三张卡** ——
+    //   二审 → 抽取模型 → 轮次控制（设计稿 A 方案 · 纵向堆叠）。
+    //   ★ 原来那两张独立的「强制打断」卡与「安全闸」卡**整张删掉**了：
+    //     「强制打断」收进「轮次控制」卡里当第二个 zone（三个检测器在那儿）；
+    //     「安全闸」设计稿里根本没有（服务端也还没有它的判定与落盘通道）。
     // ── 视觉常量（全部走宿主 CSS 变量；深浅色主题自动跟随） ───────────────────
     //
     // ★ 容器：整页留白 + 12px 卡片间距（三块内容之间不再糊成一片）。
@@ -6921,6 +7968,13 @@ export function createGoalPanel(React) {
         boxSizing: 'border-box',
         width: '100%',
         minWidth: '0',
+        // ★ UI-2（2026-11-26）：面板宽度封顶 —— 面板再宽也挤不窄会话正文
+        //   （那会把正文挤成一竖排）。
+        //   ★★ **不许**加 position：本仓铁律是 `src/client.js` 里零定位
+        //     （fixed / absolute / relative 一律不许；钉在 test/panel.test.mjs:4004
+        //     与 test/goal-sync-progress.test.mjs:474 两条既有断言里）。
+        //     零定位 ⇒ 面板内的一切都在文档流里，结构上压不到会话正文。
+        maxWidth: '100%',
         display: 'flex',
         flexDirection: 'column',
         gap: '12px',
@@ -7153,35 +8207,11 @@ export function createGoalPanel(React) {
         }, ...cells, meta, details);
     };
 
-    /**
-     * 一条「模型路线」的**可选项**（纯数据：服务商 / 模型 / 思考强度）。
-     *
-     * ★ 为什么强度是**这个模型自己的**：清单里每个模型各自带 `efforts` ——
-     *   换个模型强度就不一样，所以强度下拉必须跟着 provider+model 走。
-     * ★ 该模型**没有**强度选项时，下拉**整个不渲染**（不给无效选项）。
-     *
-     * @param {{provider: string, model: string}} route 当前选中的服务商与模型。
-     * @param {Array<object>} options modelOptionsOf 的结果。
-     * @returns {{providerIds: string[], modelIds: string[], efforts: string[]}}
-     */
-    const routeChoices = (route, options) => {
-        const list = Array.isArray(options) ? options : [];
-        const current = route && typeof route === 'object' ? route : { provider: '', model: '' };
-        const providerIds = [];
-        for (const option of list) {
-            if (option.provider !== '' && !providerIds.includes(option.provider)) providerIds.push(option.provider);
-        }
-        const modelIds = [];
-        for (const option of list) {
-            if (option.provider !== current.provider) continue;
-            if (option.model !== '' && !modelIds.includes(option.model)) modelIds.push(option.model);
-        }
-        return { providerIds, modelIds, efforts: effortsOf(list, current.provider, current.model) };
-    };
-
     /** 下拉框的统一样式（颜色全走宿主变量）。 */
     const criticSelectStyle = {
-        flex: '1 1 auto',
+        // ★ 2026-11-26：三个下拉**等宽**（服务商 / 模型 / 思考强度 ——
+        //   `flex: '1 1 0'` = 一行里**平分**宽度；不许用定位写法）。
+        flex: '1 1 0',
         minWidth: '0',
         padding: '3px 8px',
         borderRadius: 'var(--dsw-radius-md)',
@@ -7225,45 +8255,14 @@ export function createGoalPanel(React) {
      * @param {Function} onRounds 改轮数。
      * @param {Function} onSave 点「保存」。
      * @param {object} catalog 模型清单状态（{options, unavailable, notice}）。
-     * @param {Function} onRouteExtract 改「路由抽取模型」那一路（来源 / 服务商 / 模型）。
      * @returns {any} React 元素。
      */
-    const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onEnabled, onSave, catalog, onRouteExtract) => {
+    const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onEnabled, onSave, catalog) => {
         const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
         // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
         const criticDisabled = !critic.available || catalog.unavailable === true;
         const primaryChoices = routeChoices({ provider: input.provider, model: input.model }, catalogOptions);
         const fallbackChoices = routeChoices({ provider: input.fallback.provider, model: input.fallback.model }, catalogOptions);
-        // ★★ t23：路由抽取（目标卡抽取）那一路 —— **独立**于二审那组。
-        //   来源由「当前选中的 provider+model 在不在清单里」推导（不另存一份真相）。
-        const routeExtract = {
-            provider: typeof input.routeExtract?.provider === 'string' ? input.routeExtract.provider : '',
-            model: typeof input.routeExtract?.model === 'string' ? input.routeExtract.model : '',
-            source: typeof input.routeExtract?.source === 'string' ? input.routeExtract.source : '',
-        };
-        const routeExtractSource = routeExtract.source !== ''
-            ? routeExtract.source
-            : routeExtractSourceOf(routeExtract, catalogOptions);
-        const routeExtractLocal = routeExtractSource === 'local-model';
-        const routeExtractChoices = routeChoices(routeExtract, catalogOptions);
-        // ★★ 当前选中的服务商 / 模型**一定**在选项里 ——
-        //   清单里没有它时，下拉会**显示第一项**，用户一保存就把模型悄悄换掉了
-        //   （静默改配置是最坏的一种 bug）。
-        const routeProviderIds = routeExtractChoices.providerIds.includes(routeExtract.provider)
-            ? routeExtractChoices.providerIds
-            : (routeExtract.provider === ''
-                ? routeExtractChoices.providerIds
-                : [routeExtract.provider, ...routeExtractChoices.providerIds]);
-        const routeModelIds = routeExtractChoices.modelIds.includes(routeExtract.model)
-            ? routeExtractChoices.modelIds
-            : (routeExtract.model === ''
-                ? routeExtractChoices.modelIds
-                : [routeExtract.model, ...routeExtractChoices.modelIds]);
-        // ★ 换服务商 → 模型跟着换成这个服务商的第一个（清单里没这个服务商就不换）。
-        const pickRouteExtractProvider = (provider) => {
-            const first = catalogOptions.find((option) => option.provider === provider);
-            return { provider, model: first ? first.model : routeExtract.model };
-        };
         // ★ 换服务商 → 模型跟着换成这个服务商的第一个；旧强度夹回合法值。
         const pickProvider = (route, provider) => {
             const first = catalogOptions.find((option) => option.provider === provider);
@@ -7365,7 +8364,22 @@ export function createGoalPanel(React) {
                 minWidth: '0',
             },
         },
-            h('h2', { style: cardTitleStyle }, '二审设置'),
+            // ★ 2026-11-27（按设计稿 :228）：标签**在标题里面** ——
+            //   设计稿是 `<h3>二审 <span class="tag gray">只记录、不拦截</span></h3>`。
+            h('h2', {
+                style: {
+                    ...cardTitleStyle,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    flexWrap: 'wrap',
+                },
+            },
+                '二审',
+                h('span', {
+                    'data-role': 'critic-card-tag',
+                    style: { ...badgeStyle },
+                }, '只记录、不拦截')),
             // ★ 2026-11-24（用户拍板）：审法**不再用勾选框**（那个「✓ 打不上」的
             //   老控件整个删掉）→ 改成下面「审法」组里的**两个并列选项**。
             //   这里只留一行**当前状态**（卡片收起时也看得见现在是哪一档）。
@@ -7411,6 +8425,10 @@ export function createGoalPanel(React) {
                     cursor: 'pointer',
                 },
             }, open ? '收起' : '展开')),
+        // ★ 2026-11-27（按设计稿 :228）：「只记录、不拦截」这个标签**搬进标题里**了
+        //   （原来它在标题下面单独一行 → 与设计稿的「位置不对」）。
+        //   ★ 卡片末尾那句完整说明（「二审只记录、不拦截：它给漂移软信号做一次模型复核，
+        //     复核结论不拦任何动作。」）**一个字都没删**，还在原处。
         open
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
                 // ★ 清单读不到 → 写明提示 + 输入禁用（**不许静默空白**）。
@@ -7441,13 +8459,32 @@ export function createGoalPanel(React) {
                         minWidth: '0',
                     },
                 },
+                    // ★ 2026-11-27（按设计稿 :231）：这一组前面的**行标签**是「怎么审」。
+                    h('span', {
+                        'data-role': 'critic-mode-row-label',
+                        style: {
+                            fontSize: '12px',
+                            fontWeight: '500',
+                            lineHeight: '18px',
+                            color: 'var(--dsw-alias-label-secondary)',
+                        },
+                    }, '怎么审'),
+                    // ★ 「审法」这个分组标题**降级为只对读屏可见**（视觉上不再出现这一行）——
+                    //   设计稿里这一组前面是「怎么审」那行标签，**没有**「审法」这一行。
+                    //   ★ 元素留着（不删）：既有单测 test/panel.test.mjs:3907-3923 逐字断言
+                    //     它存在、逐字是「审法」、且排在两个选项上面 —— 删掉就要改那条断言。
+                    //   ★ 只对读屏可见的写法**不用定位**（本仓铁律：src/client.js 里零定位）。
                     h('span', {
                         'data-role': 'critic-mode-group-title',
                         style: {
-                            fontSize: '12px',
-                            fontWeight: '600',
-                            lineHeight: '18px',
-                            color: 'var(--dsw-alias-label-secondary)',
+                            width: '1px',
+                            height: '1px',
+                            margin: '-1px',
+                            padding: '0',
+                            overflow: 'hidden',
+                            clip: 'rect(0 0 0 0)',
+                            whiteSpace: 'nowrap',
+                            border: '0',
                         },
                     }, '审法'),
                     h('div', {
@@ -7574,6 +8611,16 @@ export function createGoalPanel(React) {
                                 h('option', { key: '__default', value: '' }, '默认'),
                                 ...primaryChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))
                             : null)),
+                // ★ 2026-11-27（按设计稿 :249）：三个下拉下面补一行**小字**说明
+                //   （设计稿 :249 的 `服务商 · 模型 · 思考强度`）。
+                h('div', {
+                    'data-role': 'critic-primary-hint',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '服务商 · 模型 · 思考强度'),
                 // ── 兜底模型：同一套三件套（可留空 = 不启用兜底） ────────────────
                 h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' } },
                     h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '兜底模型'),
@@ -7612,70 +8659,24 @@ export function createGoalPanel(React) {
                                 h('option', { key: '__default', value: '' }, '默认'),
                                 ...fallbackChoices.efforts.map((effort) => h('option', { key: effort, value: effort }, effort)))
                             : null)),
-                // ── 路由抽取模型：目标卡抽取那一路（**独立于**二审那组） ────────────
-                //   来源二选一：DSH 已配置模型（从**清单**里选）/ 本地模型（清单里没有 → 手填）。
-                //   ★ 选项**来自清单**（routeChoices + catalogOptions），**绝不硬编码**。
+                // ★ 2026-11-27（按设计稿 :257）：兜底模型下面补一行**小字**说明。
                 h('div', {
-                    'data-role': 'route-extract-row',
-                    style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
-                },
-                    h('span', { style: { ...fieldLabelStyle, flex: 'none' } }, '路由抽取模型'),
-                    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0', flexWrap: 'wrap' } },
-                        h('select', {
-                            'data-role': 'route-extract-source',
-                            className: 'gb-focus',
-                            value: routeExtractSource,
-                            disabled: criticDisabled,
-                            onChange: (event) => onRouteExtract({ source: event.target.value }),
-                            style: criticSelectStyle,
-                        },
-                            ...ROUTE_EXTRACT_SOURCES.map((source) => h('option', { key: source.id, value: source.id }, source.label))),
-                        // 「DSH 已配置模型」→ 下拉（选项来自清单）；「本地模型」→ 手填。
-                        routeExtractLocal
-                            ? h('input', {
-                                'data-role': 'route-extract-provider',
-                                className: 'gb-focus',
-                                value: routeExtract.provider,
-                                disabled: criticDisabled,
-                                onChange: (event) => onRouteExtract({ provider: event.target.value }),
-                                style: criticInputStyle,
-                            })
-                            : h('select', {
-                                'data-role': 'route-extract-provider',
-                                className: 'gb-focus',
-                                value: routeExtract.provider,
-                                disabled: criticDisabled,
-                                onChange: (event) => onRouteExtract(pickRouteExtractProvider(event.target.value)),
-                                style: criticSelectStyle,
-                            },
-                                ...routeProviderIds.map((id) => h('option', { key: id, value: id }, id))),
-                        routeExtractLocal
-                            ? h('input', {
-                                'data-role': 'route-extract-model',
-                                className: 'gb-focus',
-                                value: routeExtract.model,
-                                disabled: criticDisabled,
-                                onChange: (event) => onRouteExtract({ model: event.target.value }),
-                                style: criticInputStyle,
-                            })
-                            : h('select', {
-                                'data-role': 'route-extract-model',
-                                className: 'gb-focus',
-                                value: routeExtract.model,
-                                disabled: criticDisabled,
-                                onChange: (event) => onRouteExtract({ model: event.target.value }),
-                                style: criticSelectStyle,
-                            },
-                                ...routeModelIds.map((id) => h('option', { key: id, value: id }, id)))),
-                    // ★★ 2026-11-25（task-25 第 4 条）：说明**逐字**换成用户给的那句
-                    //   （「模型要求」依据 README「模型选型」一节的实测结论，不另编）。
-                    h('div', { style: noteStyle },
-                        '抽取模型：识别对话中的承诺、尾巴等信息，默认为主模型，建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等，模型要求：能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。')),
+                    'data-role': 'critic-fallback-hint',
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, '主模型不可用时顶上。也是服务商 · 模型 · 思考强度'),
                 h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
                     h('span', { style: fieldLabelStyle }, '轮数'),
                     h('input', {
                         'data-role': 'critic-rounds',
                         className: 'gb-focus',
+                        // ★ 2026-11-27（按设计稿 :263）：轮数是**数字输入框**（1~50）。
+                        type: 'number',
+                        min: '1',
+                        max: '50',
                         value: String(input.rounds),
                         disabled: !critic.available,
                         onChange: onRounds,
@@ -7754,6 +8755,72 @@ export function createGoalPanel(React) {
         //   ★ 这个 useState 排在**倒数第二个**：假 React 的第 1 个 useState 才拿得到预设状态，
         //     后面新挂的 hook 一律接在它**后面**（插到中间会打乱前面 hook 的顺序 —— 踩过的坑）。
         const [tableWidth, setTableWidth] = useState(0);
+        /**
+         * 台账容器的 ref（给下面那个「量宽度 → 决定四列还是三列」的 effect 用）。
+         *
+         * ★★ 2026-11-26 用户报障「目标追踪面板整块空白」的真凶就是这个：
+         *   上面那个 effect 里写了 `tableRef.current`，但**这个 ref 从来没声明过**，
+         *   于是 `ReferenceError: tableRef is not defined` → 整个面板崩 → 一片空白。
+         *   ★ 为什么单测没抓到：假 React 里 `useEffect` 是空实现，effect 根本不跑；
+         *     真 React 里 effect 在挂载后跑，一跑就抛。**假 React 抓不到 effect 里的异常。**
+         *   （错误边界也是这一轮才装上的，之前崩了就是纯白屏，界面上什么都看不到。）
+         *
+         * ★ **必须写防御式**：假 React（单测）可能没有 `useRef`，直接调会二次崩。
+         * ★ 位置：紧跟 `tableWidth` 之后 —— 上面那条注释写了「后面新挂的 hook 一律接在它后面」，
+         *   插到中间会打乱前面 useState 的索引（踩过的坑）。
+         */
+        const tableRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null };
+        // ★★ 「目标执行文档 / 调整记录」两个按钮的**浮层开关**（'' = 都关着）。
+        //   ★ **初值不许是 false**：测试 harness 有个钝器启发式 ——「初值是 false 的钩子会被喂成 true」
+        //     （那是给「设置弹层开着吗」用的）。再挂一个初值是 false 的钩子，那几个 harness 会静默变成
+        //     「浮层已经开着」—— 看着像功能坏了。所以这里用 null 当初值，再用字符串判定派生。
+        //   ★ 位置：`tableWidth` 那个 useState 之后（上面那条注释写了「后面新挂的 hook 一律接在它后面」）。
+        const [docOverlayRaw, setDocOverlay] = useState(null);
+        const docOverlay = docOverlayRaw === 'execdoc'
+            ? 'execdoc'
+            : (docOverlayRaw === 'changelog' ? 'changelog' : '');
+        // 「复制路径」的可见反馈（空串 = 不显示；复制失败也要**说一句话**，不许静默）。
+        const [copyHintRaw, setCopyHint] = useState(null);
+        const copyHint = typeof copyHintRaw === 'string' ? copyHintRaw : '';
+        // ★★ 「目标执行文档」的数据源（**服务端下发的** —— 面板跑在浏览器里，读不了磁盘）。
+        //   形状不对 / 老服务端没有这个字段 → 一律按「没有文档」处理（按钮置灰 + 说清为什么）。
+        const execDocInfo = isPlainObject(state?.execDoc) ? state.execDoc : null;
+        const execDocExists = execDocInfo !== null && execDocInfo.exists === true;
+        const execDocContent = typeof execDocInfo?.content === 'string' ? execDocInfo.content : '';
+        const execDocPath = typeof execDocInfo?.path === 'string' ? execDocInfo.path : '';
+        /**
+         * 复制一个绝对路径到剪贴板（**浏览器里读不了磁盘**，只能靠剪贴板）。
+         *
+         * ★ 复制成功 / 失败**都要有一句人话**（用户最烦「点了没反应」）。
+         * @param {string} text 要复制的文本。
+         */
+        const copyPathToClipboard = (text) => {
+            const value = typeof text === 'string' ? text : '';
+            if (value === '') {
+                setCopyHint('没有路径可复制');
+                return;
+            }
+            try {
+                const nav = typeof navigator !== 'undefined' ? navigator : null;
+                const clip = nav && nav.clipboard && typeof nav.clipboard.writeText === 'function'
+                    ? nav.clipboard
+                    : null;
+                if (clip) {
+                    const result = clip.writeText(value);
+                    if (result && typeof result.then === 'function') {
+                        result
+                            .then(() => { setCopyHint('路径已复制'); })
+                            .catch(() => { setCopyHint('复制没成功，请手动选中路径复制'); });
+                        return;
+                    }
+                    setCopyHint('路径已复制');
+                    return;
+                }
+            } catch {
+                /* 复制不了就如实说 —— 不能静默（也不许把异常穿出去把面板搞崩） */
+            }
+            setCopyHint('复制没成功，请手动选中路径复制');
+        };
         // ★★ 「允许 / 禁止」两行的路径清单**默认收起来**（动辄几十条路径，占满一屏）。
         //   折叠状态是这个组件里的**局部 state**：不写契约、不落盘，
         //   也不改 formatContractView 的返回值（数据层一个字都不动）。
@@ -7888,147 +8955,26 @@ export function createGoalPanel(React) {
          *
          * @returns {Promise<void>}
          */
-        const reloadState = async () => {
-            if (sessionId === '') return;
-            const displayUrl = resolveStateRequestUrl();
-            try {
-                const response = await fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId));
-                const result = await readStateResponse(response);
-                applyResult(result, displayUrl);
-            } catch (error) {
-                applyResult(
-                    { ok: false, status: 0, data: null, error, code: '', stage: 'request' },
-                    displayUrl,
-                );
-            }
-        };
-        // ★ 量宽度的 ref（假 React 没有 useRef → 退化成「不量」。
-        const tableRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null };
-        /**
-         * 从「保存二审设置」的响应里读出**服务端存好的那组值**（读不到就 null）。
-         *
-         * ★★ t32（用户报障：「我点了保存就返回之前的模型了，而不是我选的模型」）：
-         *   服务端其实已经存对了（写盘 + 回读都对），坏的是**面板显示** ——
-         *   保存成功后原来只 `setCriticDraft(null)`，草稿一清空就回落到**保存前**的 state，
-         *   于是面板显示旧值。现在把服务端回的这组值**写回本地 state** ✓。
-         *
-         * @param {any} response fetch 的响应（要有 json()）。
-         * @returns {Promise<object|null>} 服务端存好的二审配置（读不到 → null）。
-         */
-        const readSavedCritic = async (response) => {
-            if (!response || typeof response.json !== 'function') return null;
-            try {
-                const body = await response.json();
-                if (!isPlainObject(body) || !isPlainObject(body.critic)) return null;
-                return body.critic;
-            } catch {
-                return null;
-            }
-        };
-        /**
-         * 保存二审设置（模型名 / 轮数）——写路由与服务端同一套口径。
-         *
-         * @param {string} model 模型名。
-         * @param {number} rounds 复核轮数。
-         * @returns {Promise<void>}
-         */
-        const saveCriticConfig = async (config) => {
-            try {
-                const response = await fetch(
-                    CRITIC_CONFIG_ROUTE_PATH,
-                    buildCriticConfigRequestInit(config),
-                );
-                if (!response || response.ok !== true) {
-                    // ★★ t28：把服务端回的**错误码**读出来（别再一律显示「服务端拒绝了」）。
-                    //   读不到码（响应不是 JSON / 没带 error）→ 退回笼统说法，但**不装懂**。
-                    let code = '';
-                    try {
-                        const body = await response.json();
-                        code = String(body?.error ?? body?.code ?? '').trim();
-                    } catch {
-                        code = '';
-                    }
-                    setCriticSave(criticSaveErrorText(code));
-                    return;
+            const reloadState = async () => {
+                if (sessionId === '') return;
+                const displayUrl = resolveStateRequestUrl();
+                try {
+                    const response = await fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId));
+                    const result = await readStateResponse(response);
+                    applyResult(result, displayUrl);
+                } catch (error) {
+                    applyResult(
+                        { ok: false, status: 0, data: null, error, code: '', stage: 'request' },
+                        displayUrl,
+                    );
                 }
-                setCriticSave('已保存');
-                // ★★ t32：保存成功后**把服务端存好的值写回本地 state**（失败路径不走这里 ✓）。
-                //   原来只清草稿 → 面板回落到**保存前**的旧值（用户看到「选了 A 又变回 B」）。
-                const saved = await readSavedCritic(response);
-                if (saved !== null) {
-                    setState((prev) => (prev && typeof prev === 'object'
-                        ? {
-                            ...prev,
-                            critic: {
-                                ...(isPlainObject(prev.critic) ? prev.critic : {}),
-                                ...saved,
-                            },
-                        }
-                        : (prev ?? {})));
-                } else {
-                    // ★ 响应里没带新值（老服务端 / 形状变了）→ 老实重新拉一次 state（面板已有这条路径）。
-                    await reloadState();
-                }
-                setCriticDraft(null);
-            } catch (error) {
-                setCriticSave(`保存失败：${safeText(error?.message ?? error)}`);
-            }
-        };
-
-        /**
-         * 读**模型清单**（打开卡片时拉一次）。
-         *
-         * ★ 读不到 → `unavailable: true` + 一句可读提示 → 面板**禁用**输入
-         *   （**不许静默空白**：用户得知道为什么下拉是空的）。
-         *
-         * @returns {Promise<void>}
-         */
-        const loadCatalog = async () => {
-            try {
-                const response = await fetch(MODEL_CATALOG_ROUTE_PATH, {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({}),
-                });
-                if (!response || response.ok !== true) {
-                    throw new Error('服务端拒绝了模型清单请求');
-                }
-                const data = await response.json();
-                const options = modelOptionsOf(data);
-                if (options.length === 0) {
-                    setCatalog({
-                        loaded: true,
-                        options: [],
-                        unavailable: true,
-                        notice: MODEL_CATALOG_EMPTY_NOTICE,
-                    });
-                    return;
-                }
-                setCatalog({ loaded: true, options, unavailable: false, notice: '' });
-            } catch (error) {
-                setCatalog({
-                    loaded: true,
-                    options: [],
-                    unavailable: true,
-                    notice: `${MODEL_CATALOG_EMPTY_NOTICE}（${safeText(error?.message ?? error)}）`,
-                });
-            }
-        };
-
-        // ★ 打开卡片时拉一次清单（拉过就不重复拉）。
-        //   ★ 二审状态都读不到时**不拉**（卡片本来就不能编辑，拉了也白拉）。
-        //   ★ 依赖里带 state：状态是**异步**到的，状态到了才拉清单。
-        useEffect(() => {
-            if (!criticOpen || catalog.loaded) return;
-            if (!isPlainObject(state?.critic)) return;
-            void loadCatalog();
-        }, [criticOpen, catalog.loaded, state]);
+            };
 
         useEffect(() => {
             let cancelled = false;
             if (sessionId === '') {
                 setState(null);
-                // 没会话 id → 请求**根本没发出去**（这本身就是最该显示出来的一条）。
+                // 没有会话 id → 请求**根本没发出去**（这本身就是最该显示出来的一条）。
                 setFailure({ sessionId: '', url: '', status: 0, error: null, code: '', stage: 'no-session' });
                 return () => { cancelled = true; };
             }
@@ -8067,6 +9013,60 @@ export function createGoalPanel(React) {
             return () => window.removeEventListener('resize', measure);
         }, []);
 
+        // ★★★ 「设置」弹层里的**模型清单**：**打开设置时拉一次**（不要每次渲染都拉）。
+        //   ★★ 2026-11-26 用户报障「设置页还没修好，模型相关的估计还是坏的」的根因：
+        //     `setCatalog` **从来没被调用过** → 初始状态硬编码 `unavailable: true`
+        //     → 主模型 / 兜底模型 / 思考强度三个下拉**永远禁用** + 永远显示「没读到 DSH 的模型清单」。
+        //     服务端是好的（`GET api/dsh-goal-contract/model-catalog` 返回 {ok:true,providers:[…]}）——
+        //     **设置页从来没去拉过**才是病根。
+        //   ★ **有数据就必须是 `unavailable: false`**（否则下拉永远是禁用的，看着像功能坏了）。
+        //   ★ **失败也要说清为什么**（notice 里带真实错误）—— 只写「读不到」下次又查不出原因。
+        //   ★ **绝不能让面板崩**：整个 effect 全包 try/catch
+        //     （本仓刚因为 effect 里抛错把整块面板搞成白屏过 —— 假 React 抓不到 effect 里的异常）。
+        useEffect(() => {
+            if (settingsOpen !== true) return undefined;
+            let cancelled = false;
+            const done = (next) => {
+                if (cancelled) return;
+                setCatalog(next);
+            };
+            const failed = (error) => {
+                done({
+                    loaded: true,
+                    options: [],
+                    unavailable: true,
+                    notice: `没读到 DSH 的模型清单：${safeText(error?.message ?? error)}`,
+                });
+            };
+            try {
+                fetch(MODEL_CATALOG_ROUTE_PATH, {
+                    method: 'GET',
+                    headers: { 'content-type': 'application/json' },
+                })
+                    .then((response) => {
+                        if (!response || response.ok !== true) {
+                            const status = Number(response?.status ?? 0);
+                            throw new Error(`服务端回了 HTTP ${status}`);
+                        }
+                        return response.json();
+                    })
+                    .then((payload) => {
+                        const options = modelOptionsOf(payload);
+                        done({
+                            loaded: true,
+                            options,
+                            // ★ 关键：**有数据就必须是 false**（否则三个下拉永远是禁用的）。
+                            unavailable: options.length === 0,
+                            notice: options.length === 0 ? MODEL_CATALOG_EMPTY_NOTICE : '',
+                        });
+                    })
+                    .catch(failed);
+            } catch (error) {
+                failed(error);
+            }
+            return () => { cancelled = true; };
+        }, [settingsOpen]);
+
         // 渲染体单独抽出来：GoalPanel 整体包 try/catch 时，它就是那个「被包的核」。
         // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
         const renderPanel = (props, sessionId, state, failure) => {
@@ -8099,13 +9099,13 @@ export function createGoalPanel(React) {
                 .map((entry, index) => ({ entry, index }))
                 .filter((one) => closedAcceptanceTitles.has(safeText(one.entry?.title).trim()) !== true);
             const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? [], acceptanceEntries);
+            // ★★★ 唯一真相源（2026-11-26 用户报障「数出来 6、数字说 7」的修法）：
+            //   树上的每一个勾、树底下的计数、输入框上方那条的「N/M 项 · K/L 点」
+            //   全部由这一个函数算出来 —— 同一份数据、同一套判定。
+            const acceptanceProgress = formatAcceptanceProgressView(state?.contract ?? null, state?.entries ?? []);
             // ★ 一条验收算「已完成」：整条被勾上了，**或者**它下面的里程碑全做完了。
-            const isAcceptanceDone = (index) => {
-                const found = acceptanceChecks.get(index);
-                if (found?.checked === true) return true;
-                const milestones = found?.milestones ?? [];
-                return milestones.length > 0 && milestones.every((one) => one.checked === true);
-            };
+            //   ★ 只读唯一真相源（不再就地重算一遍 —— 两套算法就会对不上）。
+            const isAcceptanceDone = (index) => acceptanceProgress.rows[index]?.checked === true;
             // ★ 已结案的条目**不计入「已完成」**（没结案时与从前**逐条相同**）。
             const acceptanceDone = activeAcceptance.filter((one) => isAcceptanceDone(one.index)).length;
             /**
@@ -8250,6 +9250,57 @@ export function createGoalPanel(React) {
                 setCriticDraft({ ...criticInput, rounds: value });
             };
             const toggleCritic = () => setCriticOpen((value) => value === true ? false : true);
+            const saveCriticConfig = async (config) => {
+                try {
+                    const response = await fetch(
+                        CRITIC_CONFIG_ROUTE_PATH,
+                        buildCriticConfigRequestInit(config),
+                    );
+                    if (!response || response.ok !== true) {
+                        // ★★ t28：把服务端回的**错误码**读出来（别再一律显示「服务端拒绝了」）。
+                        let code = '';
+                        try {
+                            const body = await response.json();
+                            code = String(body?.error ?? body?.code ?? '').trim();
+                        } catch {
+                            code = '';
+                        }
+                        setCriticSave(criticSaveErrorText(code));
+                        return;
+                    }
+                    setCriticSave('已保存');
+                    // ★★ t32：保存成功后**把服务端存好的值写回本地 state**（失败路径不走这里 ✓）。
+                    //   服务端回的是 `{ ok: true, critic: { ...next } }` —— 那一组才是真相。
+                    let saved = null;
+                    try {
+                        const body = await response.json();
+                        // ★ 服务端回 `{ ok: true, critic: { ...next } }`；也有老服务端直接回那一组值的 —— 两种都认。
+                        saved = isPlainObject(body?.critic)
+                            ? body.critic
+                            : (isPlainObject(body) && Object.prototype.hasOwnProperty.call(body, 'enabled') ? body : null);
+                    } catch {
+                        saved = null;
+                    }
+                    if (saved !== null) {
+                        setState((prev) => (prev && typeof prev === 'object'
+                            ? {
+                                ...prev,
+                                critic: {
+                                    ...(isPlainObject(prev.critic) ? prev.critic : {}),
+                                    ...saved,
+                                },
+                            }
+                            : (prev ?? {})));
+                    } else {
+                        // ★ 响应里没带新值（老服务端 / 形状变了）→ 老实重新拉一次 state（面板已有这条路径）。
+                        await reloadState();
+                    }
+                    setCriticDraft(null);
+                } catch (error) {
+                    setCriticSave(`保存失败：${safeText(error?.message ?? error)}`);
+                }
+            };
+
             // ★ 2026-11-07：接收可选 patch（二审「总开关」用它只改 enabled，不动其它字段）。
     const submitCritic = (patch) => saveCriticConfig(
         patch && typeof patch === 'object' ? { ...criticInput, ...patch } : criticInput,
@@ -8417,11 +9468,11 @@ export function createGoalPanel(React) {
                             },
                         }, '关闭'))
                     : null,
-                h('h2', { style: cardTitleStyle }, '目标契约'),
-                contractView.hasContract
-                    ? h('p', { style: cardDescStyle },
-                        '这个会话的契约边界（只读；要改由模型调 goal_declare / goal_amend）')
-                    : null,
+                // ★★ 2026-11-26（用户拍板）：这张卡**只留里程碑条目列表** ——
+                //   旧版本残留的小标题、只读说明、修订号那一行全部撤掉
+                //   （用户原话：「这些是旧版本残留的文字」「用户不想看」）。
+                //   ★ hasContract 判据一个字没动（删了 → 面板走「没有契约」分支 → 白屏）。
+                //   ★ 目标全文由仪表盘顶栏那一处承担，这里不重复渲染。
                 contractView.hasContract
                     ? contractView.rows.map((row) => {
                         // ★ 这一行是不是「路径清单」行（允许 / 禁止）：items 非空、且不是里程碑那一行
@@ -8439,7 +9490,12 @@ export function createGoalPanel(React) {
                         },
                             // ★ 路径清单行**默认收起**：收起时只留一行摘要（标签并进摘要里，
                             //   免得界面上出现两个「允许」）。
-                            h('span', { style: fieldLabelStyle }, row.label),
+                            // ★★ 2026-11-26（用户拍板）：「里程碑 / 阶段」那一行**不渲染行标签** ——
+                            //   用户原话：「里程碑/阶段这几个字都不用，因为这一整个框就全部是里程碑的信息」。
+                            //   ★ label 的**字面值一个字都不改** —— 上面两处判断（区分路径清单行 / 验收行）靠它。
+                            row.label !== '里程碑 / 阶段'
+                                ? h('span', { style: fieldLabelStyle }, row.label)
+                                : null,
                         row.label === '里程碑 / 阶段' && Array.isArray(row.items) && row.items.length > 0
                             // ★ 验收条件：**可勾选**（勾上 → 删除线 + 变灰），带进度与结案提示。
                             ? h('div', {
@@ -8448,20 +9504,18 @@ export function createGoalPanel(React) {
                             },
                                 acceptanceEntries.map((entry, index) => {
                                     const found = acceptanceChecks.get(index);
-                                    const milestones = Array.isArray(entry?.milestones) ? entry.milestones : [];
-                                    // ★★ B层★★-2：这条验收**没有自己的里程碑** → 自动包一个
-                                    //   可勾的子项（验收点），id 按标题派生（稳定可复算）。
-                                    //   ★ 有自己里程碑的条目**不给**自动子项（老形状一字不变）。
-                                    const autoItem = autoAcceptanceItemOf(entry);
-                                    const subItems = milestones.length > 0
-                                        ? milestones
-                                        : (autoItem === null ? [] : [{ ...autoItem, auto: true }]);
+                                    // ★★★ 勾选态来自**唯一真相源**（formatAcceptanceProgressView）：
+                                    //   树上的每一个勾、树底下的计数、输入框上方那条的
+                                    //   「N/M 项 · K/L 点」全部由它算出来（同一份数据、同一套判定）。
+                                    //   ★ 原来这里是就地重算一遍（两套算法 → 树与数字会各说各话）。
+                                    const progressRow = acceptanceProgress.rows[index];
+                                    const subItems = progressRow?.children ?? [];
                                     // ★★ 2026-11-12（用户反馈：「汇总说全完、框却空着」）：
-                                    //   父项的勾选态与**进度汇总用同一口径**（isAcceptanceDone：
-                                    //   整条勾了 **或** 里程碑全做完）→ 子项全勾时父项也显示勾上。
+                                    //   父项的勾选态与**进度汇总用同一口径**（整条勾了 **或**
+                                    //   里程碑全做完）→ 子项全勾时父项也显示勾上。
                                     //   ★ 只改**显示层**：账本里**不伪造**任何记录
-                                    //     （点父项时写回的仍是父项自己的那条 accept 记录）。
-                                    const checked = isAcceptanceDone(index);
+                                    //     （点父项时写回的仍是父项自己那条 accept 记录）。
+                                    const checked = progressRow?.checked === true;
                                     return h('div', {
                                         key: `acc-${index}`,
                                         'data-role': 'acceptance-item',
@@ -8501,10 +9555,8 @@ export function createGoalPanel(React) {
                                                 },
                                             }, subItems.map((one, mIndex) => {
                                                 const isAuto = one.auto === true;
-                                                const mChecked = isAuto
-                                                    ? checked
-                                                    : (found?.milestones ?? [])
-                                                        .find((m) => m.id === one.id)?.checked === true;
+                                                // ★ 勾选态也来自同一个真相源（不再就地重算一遍）。
+                                                const mChecked = one.checked === true;
                                                 return h('label', {
                                                     key: `acc-${index}-m-${mIndex}`,
                                                     'data-role': 'acceptance-milestone',
@@ -8528,16 +9580,25 @@ export function createGoalPanel(React) {
                                             }))
                                             : null);
                                 }),
+                                // ★ 计数**覆盖树上画出来的每一条**（同一个真相源算的）：
+                                //   分子 = 树上打勾的父项个数，分母 = 树上的条目总数。
                                 h('div', {
                                     'data-role': 'acceptance-progress',
-                                    style: { color: 'var(--dsw-alias-label-secondary)' },
-                                }, `已完成 ${acceptanceDone}/${row.items.length}`),
-                                acceptanceDone === row.items.length
+                                    style: { color: 'var(--dsh-alias-label-secondary)' },
+                                }, `已完成 ${acceptanceProgress.doneItems}/${acceptanceProgress.totalItems}`),
+                                // ★ 点位读数（树上那些缩进的里程碑勾）—— 与输入框上方那条同源。
+                                acceptanceProgress.totalMilestones > 0
+                                    ? h('div', {
+                                        'data-role': 'acceptance-point-progress',
+                                        style: { color: 'var(--dsh-alias-label-secondary)' },
+                                    }, `${acceptanceProgress.doneMilestones}/${acceptanceProgress.totalMilestones} 点`)
+                                    : null,
+                                acceptanceProgress.doneItems === acceptanceProgress.totalItems
                                     ? h('div', { 'data-role': 'acceptance-done' }, '全部里程碑 / 阶段已完成，可以结案了')
                                     : h('div', {
                                         'data-role': 'acceptance-pending',
-                                        style: { color: 'var(--dsw-alias-label-secondary)' },
-                                    }, `还差 ${row.items.length - acceptanceDone} 个里程碑 / 阶段没勾`),
+                                        style: { color: 'var(--dsh-alias-label-secondary)' },
+                                    }, `还差 ${acceptanceProgress.totalItems - acceptanceProgress.doneItems} 个里程碑 / 阶段没勾`),
                                 // ★★ t30：目标做完了又来新工作的**两个出口**，面板这一侧给用户看的大白话：
                                 //   ① 旧功能又坏了 → 在面板上取消勾选那一条，它就回到「没做完」；
                                 //   ② 要加新的活儿 → 让模型新增一条里程碑。
@@ -8596,9 +9657,18 @@ export function createGoalPanel(React) {
             const dashboardStatusText = goalStatus.text;
             // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
             //   ★ 已结案的验收**不在待办里**（activeAcceptance 已把它们剔出去）。
-            const dashboardNext = activeAcceptance
+            // ★★ UI-3（2026-11-26，用户报障：「验收条在卡片里正确显示了一遍，卡片外又整段
+            //   重播了一遍纯文本」）：这一列原来叫「接下来做什么」，会把没做完的验收条 +
+            //   它下面的里程碑**再渲染一遍纯文本**。但 2026-11-24 契约卡（contract-card）
+            //   已经搬进这一列 —— 它把**每一条**验收条和它下面的里程碑都渲染了一遍（带勾选框、
+            //   带进度）。两处画的是**同一份数据** ⇒ 卡片外那份是重播，撤掉。
+            //   ★ **只留「还差几条没勾」这个数字**（下面的空态一句话），条目本身不再重播。
+            // ★ 验收待办数（**验收条**的口径 —— 与下面的欠账数不是一回事，名字也不一样）。
+            //   以前这个数叫 dashboardPendingCount，现在那个名字归「欠账条数」了
+            //   （见下面 dashboardPendingCount 的注释）—— 口径变了，名字跟着改，别混淆。
+            const dashboardAcceptanceTodoCount = activeAcceptance
                 .filter((one) => !isAcceptanceDone(one.index))
-                .slice(0, 5);
+                .length;
             // ★★ 2026-11-24（task-8）：第 2 列把「欠账」与「未完结事项」**合并成一列**。
             //   ★ **数据层一个字都没动**：欠账仍走 formatDebtRows(state.debts)、未完结事项仍走
             //     formatIdeaQueue(state.queue)（两个数据源各走各的）；这里只把两边的**行**
@@ -8606,8 +9676,16 @@ export function createGoalPanel(React) {
             //   ★ 排序：**统一按时间倒序**（at 大的在前）；同一时刻的欠账排在待定前面。
             //   ★ 每条前面挂一个标签（我欠你的 / 你说的待定）—— 一眼看出这条是谁的。
             const dashboardPendingNow = Date.now();
+            // ★★ 2026-11-26（异常提醒分组）：清单先按「真欠账 / 异常提醒」**分两组**。
+            //   异常提醒（工具可能坏了那类）**不是欠账** —— 用户原话：
+            //   「这种就是纯提醒，不用处理，用户看了想处理的话自行去处理就好了」。
+            //   ⇒ 它单独一组显示，且**不参与「还有 N 条没清」的计数**。
+            const dashboardDebtSplit = splitDebts(state?.debts);
+            const dashboardAnomalyRows = formatAnomalyRows(dashboardDebtSplit.anomalies, dashboardPendingNow);
+            // ★ 「还有 N 条没清」的那个 N：**只数真欠账**（异常提醒不计入）。
+            const dashboardPendingCount = countPendingDebts(state?.debts);
             const dashboardPending = [
-                ...formatDebtRows(state?.debts, dashboardPendingNow).map((row) => ({
+                ...formatDebtRows(dashboardDebtSplit.debts, dashboardPendingNow).map((row) => ({
                     key: `debt-${row.id}`,
                     kind: 'debt',
                     at: Number(row.at) || 0,
@@ -8626,8 +9704,60 @@ export function createGoalPanel(React) {
                 })),
             ].sort((left, right) => (right.at - left.at)
                 || (left.kind === right.kind ? 0 : (left.kind === 'debt' ? -1 : 1)));
-            const dashboardPendingTop = dashboardPending.slice(0, 5);
-            const dashboardRecent = visibleRows.slice(0, 5);
+            // ★★ 2026-11-26（用户报障：「左边完成了那么多点，右边怎么就 5 条，对不上啊」）：
+            //   第 2 列「未完结事项」**全量渲染** —— 实际有 17 条欠账时，原来有 12 条**用户根本看不见**。
+            //   ★ 曾经的 bug：这里有一刀「只取前 5 条」（那个上限就是 DASHBOARD_PENDING_TOP）。
+            //     现在**一条都不砍**：欠账 + 待定有多少条就渲染多少条。
+            //   ★ **不许让卡片无限长把页面撑爆** → 渲染时套**自己的滚动容器**
+            //     （overflowY: auto + maxHeight = 5 条那么高），30 条也是 30 条（滚着看）。
+            //   ★ **不许新增定位**：本仓硬约束 —— 全仓只有 2026-11-06 那处 sticky 页签栏。
+            //   ★ DASHBOARD_PENDING_TOP **留着**（当滚动容器的可见高度基准，见上面的常量注释）。
+            // ★★ 2026-11-26（用户报障：「左边完成了那么多点，右边怎么就 5 条，对不上啊」）：
+            //   台账（目标和里程碑变更台账）**全部渲染** ——
+            //   左边打几个勾，右边就该有对应几条记录。
+            //   ★ 曾经的 bug：这里有一刀「只取前 5 条」，把记录硬砍成 5 条，用户看到的是「对不上」。
+            //     现在**一条都不砍**：visibleRows 有几条就渲染几条（30 条就是 30 条）。
+            //   ★ 排序**不用动**：上游 visibleRows 已经过 sortLedgerRowsNewestFirst（最新在上），
+            //     所以新记录本来就在上面（台账先看到最近发生了什么）—— 不需要 reverse。
+            //   ★ **不许让卡片无限长把页面撑爆** → 渲染时套**自己的滚动容器**
+            //     （overflowY: auto + maxHeight 320px），像其它长列表那样滚着看。
+            //   ★ **不许新增定位**：本仓硬约束 —— 全仓只有 2026-11-06 那处 sticky 页签栏。
+            const dashboardRecent = visibleRows;
+            // ★ 台账筛选按钮（三个档：全部 / 仅主代理 / 仅子代理）——
+            //   ★ 档位**取自 LEDGER_FILTERS 常量**（唯一真相，这里绝不另写一份档位表）。
+            //   ★ 点击只改显示（数据已经在内存里）—— 不重新取数、不重新落盘。
+            //   ★ 选中态一眼看得出：加粗 + 底色 + 主色边框。
+            //   ★ 用循环而不是 map：面板里少一层回调就少一处会坏的地方。
+            const ledgerFilterChips = [];
+            for (const one of LEDGER_FILTERS) {
+                const picked = ledgerFilter === one.id;
+                ledgerFilterChips.push(h('button', {
+                    key: `ledger-filter-${one.id}`,
+                    // ★ 取证用的稳定标识：`ledger-filter-all` / `ledger-filter-root` / `ledger-filter-member`。
+                    'data-role': `ledger-filter-${one.id}`,
+                    type: 'button',
+                    className: 'gb-focus',
+                    'aria-pressed': picked ? 'true' : 'false',
+                    onClick: () => { setLedgerFilter(one.id); },
+                    style: {
+                        padding: '4px 10px',
+                        borderRadius: '8px',
+                        border: picked
+                            ? '1px solid var(--dsw-alias-state-business-primary)'
+                            : '1px solid var(--dsw-alias-border-l2)',
+                        background: picked
+                            ? 'var(--dsw-alias-bg-layer-2)'
+                            : 'transparent',
+                        color: picked
+                            ? 'var(--dsw-alias-label-primary)'
+                            : 'var(--dsw-alias-label-secondary)',
+                        fontSize: '13px',
+                        fontWeight: picked ? '600' : '400',
+                        lineHeight: '18px',
+                        cursor: 'pointer',
+                    },
+                }, one.label));
+            }
             const dashboard = h('div', {
                 'data-role': 'panel-dashboard',
                 style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
@@ -8647,6 +9777,211 @@ export function createGoalPanel(React) {
                         background: 'var(--dsw-alias-bg-module-platform)',
                     },
                 },
+                    // ★★★ 「目标执行文档」「调整记录」两个按钮（用户 2026-11-26 原话：
+                    //   「在目标追踪界面的进行中状态栏的左侧跟目标之前…按两个按钮…点击就可以打开这个文件」）。
+                    //   ★ 位置：**顶栏最左边** —— 也就是「当前目标」文本**之前**、状态标签（进行中）**左侧**。
+                    //   ★ 文档还没生成时**按钮置灰**并说清为什么（不许「点了没反应」）。
+                    h('button', {
+                        'data-role': 'panel-execdoc-btn',
+                        type: 'button',
+                        className: 'gb-focus',
+                        'aria-label': '打开目标执行文档',
+                        title: execDocExists ? '打开目标执行文档（全文）' : EXEC_DOC_MISSING_TITLE,
+                        disabled: !execDocExists,
+                        onClick: () => { setDocOverlay(docOverlay === 'execdoc' ? null : 'execdoc'); },
+                        style: { ...DEBT_SMALL_BUTTON_STYLE, fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE },
+                    }, EXEC_DOC_BUTTON_LABEL),
+                    h('button', {
+                        'data-role': 'panel-changelog-btn',
+                        type: 'button',
+                        className: 'gb-focus',
+                        'aria-label': '打开调整记录',
+                        title: '打开调整记录（改了哪些 / 为什么 / 变成什么样）',
+                        onClick: () => { setDocOverlay(docOverlay === 'changelog' ? null : 'changelog'); },
+                        style: { ...DEBT_SMALL_BUTTON_STYLE, fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE },
+                    }, CHANGELOG_BUTTON_LABEL),
+                    // ★★ 浮层（**面板内**展开 —— 本仓硬约束：全仓只有一处 sticky，不许新增定位；
+                    //   滚动一律靠 overflow + maxHeight）。
+                    //   ★ 它是顶栏的子节点，靠 flexWrap 自己换一行（`flex: 1 1 100%`）。
+                    docOverlay === 'execdoc'
+                        ? h('div', {
+                            'data-role': 'execdoc-overlay',
+                            style: {
+                                flex: '1 1 100%',
+                                minWidth: '0',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '8px',
+                                marginTop: '8px',
+                                padding: '10px 12px',
+                                border: '1px solid var(--dsw-alias-border-l2)',
+                                borderRadius: '10px',
+                                background: 'var(--dsw-alias-bg-module-platform)',
+                            },
+                        },
+                            h('div', {
+                                style: {
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    flexWrap: 'wrap',
+                                },
+                            },
+                                h('span', {
+                                    style: {
+                                        fontSize: '13px',
+                                        fontWeight: '500',
+                                        color: 'var(--dsw-alias-label-primary)',
+                                    },
+                                }, EXEC_DOC_BUTTON_LABEL),
+                                h('button', {
+                                    'data-role': 'execdoc-copy-path',
+                                    type: 'button',
+                                    className: 'gb-focus',
+                                    title: '复制这个文件的绝对路径',
+                                    onClick: () => { copyPathToClipboard(execDocPath); },
+                                    style: { ...DEBT_SMALL_BUTTON_STYLE },
+                                }, '复制路径'),
+                                h('button', {
+                                    'data-role': 'execdoc-close',
+                                    type: 'button',
+                                    className: 'gb-focus',
+                                    onClick: () => { setDocOverlay(null); },
+                                    style: { ...DEBT_SMALL_BUTTON_STYLE },
+                                }, '关闭'),
+                                copyHint !== ''
+                                    ? h('span', {
+                                        'data-role': 'execdoc-copy-hint',
+                                        style: {
+                                            fontSize: '11px',
+                                            lineHeight: '16px',
+                                            color: 'var(--dsw-alias-label-secondary)',
+                                        },
+                                    }, copyHint)
+                                    : null),
+                            // ★ 全文用 `<pre>` 保留换行；太长就**自己滚**（不许把面板撑爆）。
+                            h('pre', {
+                                'data-role': 'execdoc-content',
+                                style: {
+                                    margin: '0',
+                                    maxHeight: DOC_OVERLAY_MAX_HEIGHT,
+                                    overflowY: 'auto',
+                                    overflowX: 'auto',
+                                    whiteSpace: 'pre-wrap',
+                                    wordBreak: 'break-word',
+                                    fontSize: '12px',
+                                    lineHeight: '18px',
+                                    color: 'var(--dsw-alias-label-primary)',
+                                },
+                            }, execDocContent !== '' ? execDocContent : '（这个目标执行文档是空的）'))
+                        : null,
+                    // ★★ 「调整记录」浮层：按「改了什么 / 为什么 / 变成什么样」三列显示**台账条目**。
+                    //   ★ **与台账栏同一数据源**（`visibleRows` —— 台账那一栏就是它），
+                    //     面板不许自己再算一套（用户口径：「维护一个数据源就可以了」）。
+                    docOverlay === 'changelog'
+                        ? h('div', {
+                            'data-role': 'changelog-overlay',
+                            style: {
+                                flex: '1 1 100%',
+                                minWidth: '0',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '8px',
+                                marginTop: '8px',
+                                padding: '10px 12px',
+                                border: '1px solid var(--dsw-alias-border-l2)',
+                                borderRadius: '10px',
+                                background: 'var(--dsw-alias-bg-module-platform)',
+                            },
+                        },
+                            h('div', {
+                                style: {
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    flexWrap: 'wrap',
+                                },
+                            },
+                                h('span', {
+                                    style: {
+                                        fontSize: '13px',
+                                        fontWeight: '500',
+                                        color: 'var(--dsw-alias-label-primary)',
+                                    },
+                                }, CHANGELOG_BUTTON_LABEL),
+                                h('button', {
+                                    'data-role': 'changelog-close',
+                                    type: 'button',
+                                    className: 'gb-focus',
+                                    onClick: () => { setDocOverlay(null); },
+                                    style: { ...DEBT_SMALL_BUTTON_STYLE },
+                                }, '关闭')),
+                            h('div', {
+                                'data-role': 'changelog-table',
+                                style: {
+                                    maxHeight: DOC_OVERLAY_MAX_HEIGHT,
+                                    overflowY: 'auto',
+                                    overflowX: 'auto',
+                                },
+                            },
+                                visibleRows.length === 0
+                                    ? h('div', {
+                                        style: {
+                                            fontSize: '12px',
+                                            lineHeight: '18px',
+                                            color: 'var(--dsw-alias-label-tertiary)',
+                                        },
+                                    }, '还没有调整记录')
+                                    : h('div', {
+                                        style: {
+                                            display: 'grid',
+                                            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)',
+                                            gap: '0',
+                                            minWidth: '480px',
+                                        },
+                                    },
+                                        // 表头（三列的名字）。
+                                        h('div', { style: { ...DASHBOARD_GROUP_TITLE_STYLE, padding: '4px 6px' } }, '改了什么'),
+                                        h('div', { style: { ...DASHBOARD_GROUP_TITLE_STYLE, padding: '4px 6px' } }, '为什么'),
+                                        h('div', { style: { ...DASHBOARD_GROUP_TITLE_STYLE, padding: '4px 6px' } }, '变成什么样'),
+                                        // 台账条目（**同一个数据源**：台账栏的 `visibleRows`）。
+                                        ...visibleRows.flatMap((row) => [
+                                            h('div', {
+                                                'data-role': 'changelog-row-what',
+                                                style: {
+                                                    padding: '4px 6px',
+                                                    fontSize: '12px',
+                                                    lineHeight: '18px',
+                                                    borderTop: '1px solid var(--dsw-alias-border-l1)',
+                                                    color: 'var(--dsw-alias-label-secondary)',
+                                                    overflowWrap: 'anywhere',
+                                                },
+                                            }, `${row.time} · ${row.revisionLabel}${row.badge !== '' ? ` · ${row.badge}` : ''}`),
+                                            h('div', {
+                                                'data-role': 'changelog-row-why',
+                                                style: {
+                                                    padding: '4px 6px',
+                                                    fontSize: '12px',
+                                                    lineHeight: '18px',
+                                                    borderTop: '1px solid var(--dsw-alias-border-l1)',
+                                                    color: 'var(--dsw-alias-label-primary)',
+                                                    overflowWrap: 'anywhere',
+                                                },
+                                            }, row.why !== '' ? row.why : '（未记录）'),
+                                            h('div', {
+                                                'data-role': 'changelog-row-what-became',
+                                                style: {
+                                                    padding: '4px 6px',
+                                                    fontSize: '12px',
+                                                    lineHeight: '18px',
+                                                    borderTop: '1px solid var(--dsw-alias-border-l1)',
+                                                    color: 'var(--dsw-alias-label-primary)',
+                                                    overflowWrap: 'anywhere',
+                                                },
+                                            }, row.what !== '' ? row.what : '（未记录）'),
+                                        ]))))
+                        : null,
+
                     // 目标一句话（★ 2026-11-25 task-25 第 5 条：**不截断**，不够长就换行；
                     //   前面加「当前目标：」前缀标签，同一行）。
                     h('div', {
@@ -8766,23 +10101,20 @@ export function createGoalPanel(React) {
                         //   真相：这个会话 5 条验收**全部做完了**，所以待办本来就是空的；
                         //   但原来空态一律写「还没有验收条目」——把「都做完了」说成了「什么都没有」。
                         //   现在按实际情况分开说：没声明过验收 / 已经全做完 / 还有 N 条没做。
-                        dashboardNext.length === 0
+                        // ★★ UI-3（2026-11-26）：这一列**不再重播验收条 + 里程碑** ——
+                        //   上面那张契约卡已经把每一条验收条和它下面的里程碑渲染过一遍了
+                        //   （用户报障：「卡片内显示一遍，卡片外又整段重播了一遍纯文本」）。
+                        //   ★ **只保留空态那句话**（它的职责是分清「没声明过验收 / 都做完了」）；
+                        //     有待办时这里什么都不画 —— 条目在契约卡里。
+                        // ★ 这里用的是**验收条**的待办数（dashboardAcceptanceTodoCount）——
+                        //   「未完结事项」那一列的欠账条数是另一个数（dashboardPendingCount）。
+                        dashboardAcceptanceTodoCount === 0
                             ? h('div', { 'data-role': 'panel-next-empty', style: noteStyle },
                                 dashboardTotal === 0
                                     ? '这个会话还没有验收条目'
                                     : `验收都做完了（${dashboardDone}/${dashboardTotal} 条），当前没有待办`)
-                            : dashboardNext.map((one) => h('div', {
-                                key: `dash-next-${one.index}`,
-                                'data-role': 'panel-next-item',
-                                style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
-                            },
-                                h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, safeText(one.entry?.title)),
-                                ...(Array.isArray(one.entry?.milestones) ? one.entry.milestones : []).map((one2, mIndex) => h('span', {
-                                    key: `dash-next-${one.index}-${mIndex}`,
-                                    'data-role': 'panel-next-milestone',
-                                    style: { ...DEBT_TABLE_SUBTEXT, paddingLeft: '12px' },
-                                }, safeText(one2?.title)))))),
-                    // 2.2 还没完的事（欠账 + 未完结事项**混排成一列**，每条带标签）。
+                            : null),
+                    // 2.2 未完结事项（欠账 + 待定**混排成一列**，每条带标签）。
                     h('div', {
                         'data-role': 'panel-col-debts',
                         className: 'gb-card',
@@ -8804,22 +10136,70 @@ export function createGoalPanel(React) {
                                 },
                             }, queueFailureNotice.text)]
                             : []),
-                        dashboardPendingTop.length === 0
+                        dashboardPending.length === 0 && dashboardAnomalyRows.length === 0
                             ? h('div', { 'data-role': 'panel-debts-empty', style: noteStyle }, '暂时没有')
-                            : dashboardPendingTop.map((one) => h('div', {
-                                key: `dash-pending-${one.key}`,
-                                'data-role': one.kind === 'debt' ? 'panel-debt-item' : 'panel-queue-item',
-                                'data-kind': one.kind,
-                                style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                            // ★★ 2026-11-26：第 2 列**全量渲染**，但套**自己的滚动容器** ——
+                            //   「一条都不砍」+「卡片不被撑爆」两件事同时成立（跟台账那一栏一套做法）。
+                            //   ★ maxHeight = 5 条那么高（5 × 64px = 320px）：一眼能看 5 条，
+                            //     多的**滚着看**（不是砍掉，也不是 30 条平铺出去把页面撑爆）。
+                            // ★★ 2026-11-26（异常提醒分组）：这一列现在分**两组** ——
+                            //   ① 欠账组（在上）：真欠账 + 用户说的待定；
+                            //   ② 异常提醒组（在下）：纯提醒，不用处理。
+                            //   ★ 2026-11-26（用户原话：「欠账清单跟未完结事项，你把这两个合并成一个，
+                            //     他们都要显示在那个『未完结事项』里面去」）：① 那一组的组标题
+                            //     现在就叫「未完结事项」（原来叫「我欠你的（欠账）」，只说了欠账）。
+                            //   ★ 两组**共用这一个滚动容器**（不许新增第二个滚动容器）。
+                            //   ★ 某组为空时**不画那个小标题**（不许出现空标题）。
+                            : h('div', {
+                                'data-role': 'panel-pending-scroll',
+                                style: {
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '8px',
+                                    minWidth: '0',
+                                    maxHeight: `${DASHBOARD_PENDING_TOP * DASHBOARD_PENDING_ROW_HEIGHT_PX}px`,
+                                    overflowY: 'auto',
+                                },
                             },
-                                h('span', {
-                                    'data-role': 'panel-pending-label',
-                                    style: one.kind === 'debt'
-                                        ? DASHBOARD_DEBT_TAG_STYLE
-                                        : DASHBOARD_QUEUE_TAG_STYLE,
-                                }, one.label),
-                                h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, one.text),
-                                h('span', { style: DEBT_TABLE_SUBTEXT }, one.sub)))),
+                                // ① 欠账组的小标题（**在上**）—— ★ 2026-11-26：这一组的组标题
+                                //   现在叫「未完结事项」（欠账 + 待定合成一组，每条仍带自己的来源标签）。
+                                //   ★ 2026-11-26（用户要求：「这一列别出现两处同名文字」）：那个组标题**已删** ——
+                                //     列标题本身就是「未完结事项」，再画一遍就是界面上两处同名文字。
+                                //     条目照排在这一组里（分组不变，只是不再重复写一遍标题）。
+                                ...dashboardPending.map((one) => h('div', {
+                                    key: `dash-pending-${one.key}`,
+                                    'data-role': one.kind === 'debt' ? 'panel-debt-item' : 'panel-queue-item',
+                                    'data-kind': one.kind,
+                                    style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                                },
+                                    h('span', {
+                                        'data-role': 'panel-pending-label',
+                                        style: one.kind === 'debt'
+                                            ? DASHBOARD_DEBT_TAG_STYLE
+                                            : DASHBOARD_QUEUE_TAG_STYLE,
+                                    }, one.label),
+                                    h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, one.text),
+                                    h('span', { style: DEBT_TABLE_SUBTEXT }, one.sub))),
+                                // ② 异常提醒组的小标题（**在下**）+ 每条提醒 + 一句「纯提醒」小字。
+                                dashboardAnomalyRows.length === 0
+                                    ? null
+                                    : h('div', {
+                                        key: 'dash-pending-group-anomaly',
+                                        'data-role': 'panel-pending-anomaly-title',
+                                        style: DASHBOARD_GROUP_TITLE_STYLE,
+                                    }, DASHBOARD_ANOMALY_GROUP_TITLE),
+                                ...dashboardAnomalyRows.map((one) => h('div', {
+                                    key: `dash-pending-anomaly-${one.id}`,
+                                    'data-role': 'panel-anomaly-item',
+                                    'data-kind': 'anomaly',
+                                    style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                                },
+                                    h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, one.content),
+                                    // ★ 每条后面那一句小字：这是**纯提醒**，不用清账（用户原话）。
+                                    h('span', {
+                                        'data-role': 'panel-anomaly-hint',
+                                        style: DEBT_TABLE_SUBTEXT,
+                                    }, DASHBOARD_ANOMALY_HINT))))),
                     // 2.3 最近改了什么（最近几条账本记录：时间 + 一句话）。
                     h('div', {
                         'data-role': 'panel-col-recent',
@@ -8827,18 +10207,53 @@ export function createGoalPanel(React) {
                         style: cardStyle,
                     },
                         // ★★ 2026-11-25 用户口径：这栏改名叫「目标和里程碑变更台账」，
-                        //   并且**只记目标和里程碑的变化**（过滤已由 LEDGER_VISIBLE_KINDS 收紧）。
+                        //   并且**只记目标内容的变更**（过滤已由 LEDGER_VISIBLE_KINDS 收紧）。
                         //   原话：「最近做什么改成目标和里程碑变更台账，并且只记录目标和里程碑的变化，其他的不记录。」
                         h('h3', { 'data-role': 'panel-col-recent-title', style: cardTitleStyle }, '目标和里程碑变更台账'),
+                        // ★ 台账筛选按钮：三个档（全部 / 仅主代理 / 仅子代理），紧跟在标题下面。
+                        //   ★ 档位来自 LEDGER_FILTERS 常量；点击只改显示，不重新取数。
+                        h('div', {
+                            'data-role': 'ledger-filter-chips',
+                            role: 'group',
+                            'aria-label': '台账筛选',
+                            style: {
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flexWrap: 'wrap',
+                                minWidth: '0',
+                            },
+                        }, ...ledgerFilterChips),
                         dashboardRecent.length === 0
                             ? h('div', { 'data-role': 'panel-recent-empty', style: noteStyle }, '还没有变更记录')
-                            : dashboardRecent.map((row, index) => h('div', {
+                            // ★★ 2026-11-26：台账**全部渲染**，但套**自己的滚动容器** ——
+                            //   「记录一条都不砍」+「卡片不被撑爆」两件事同时成立。
+                            //   ★ overflowY: auto + maxHeight 320px（**不新增定位**：本仓只有
+                            //     2026-11-06 那处 sticky 页签栏 —— 滚动靠 overflow，不靠 fixed/absolute）。
+                            //   ★ 30 条也是 30 条（滚着看），不是「只给 5 条」；也**不加「显示更多」按钮**
+                            //     （多一个交互就多一处会坏的）。
+                            : h('div', {
+                                'data-role': 'panel-recent-scroll',
+                                // ★★ 2026-11-26：把 ref 真正挂上去 —— 上面那个「量宽度」的 effect
+                                //   靠它拿 DOM。不挂的话 `tableRef.current` 永远是 null，
+                                //   effect 会走 `if (!node) return` 提前退出（不崩，但宽度永远 0
+                                //   ⇒ 台账永远按四列排，窄窗口不合并「时间/修订」）。
+                                ref: tableRef,
+                                style: {
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '8px',
+                                    minWidth: '0',
+                                    maxHeight: '320px',
+                                    overflowY: 'auto',
+                                },
+                            }, dashboardRecent.map((row, index) => h('div', {
                                 key: `dash-recent-${index}`,
                                 'data-role': 'panel-recent-item',
                                 style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
                             },
                                 h('span', { style: DEBT_TABLE_SUBTEXT }, `${row.timeShort} · ${row.revisionLabel}`),
-                                h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, row.why !== '' ? row.why : (row.what !== '' ? row.what : row.change)))))));
+                                h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, row.why !== '' ? row.why : (row.what !== '' ? row.what : row.change))))))));
             // ★ 整页：**只有三列仪表盘**（主视图）。
             //   ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「契约详情」页（台账卡片）**整个撤掉** ——
             //     用户原话：「旧UI界面的台账和目标契约几个字都去掉，只保留新的UI界面。」
@@ -8848,6 +10263,21 @@ export function createGoalPanel(React) {
             //   ★★ 2026-11-24：「设置」改成**弹层** —— settingsOpen 为真时**整页**被换成
             //     「顶栏（← 返回 + 设置）+ 设置内容」。**不新增 fixed/absolute 定位**
             //     （本仓有测试禁止那两种），靠条件渲染实现「盖住整页」的观感。
+            // ★ 清单状态**逐项检查**（外部输入，形状不可信 → 不许面板崩）。
+            //   「二审」那张卡与「抽取模型」那张卡**共用**这一份（同一个清单，别造两份）。
+            const catalogState = isPlainObject(catalog)
+                ? {
+                    loaded: catalog.loaded === true,
+                    options: Array.isArray(catalog.options) ? catalog.options : [],
+                    unavailable: catalog.unavailable !== false,
+                    notice: typeof catalog.notice === 'string' ? catalog.notice : MODEL_CATALOG_EMPTY_NOTICE,
+                }
+                : {
+                    loaded: false,
+                    options: [],
+                    unavailable: true,
+                    notice: MODEL_CATALOG_EMPTY_NOTICE,
+                };
             const settingsContent = h('div', {
                 'data-role': 'goal-page-settings',
                 style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
@@ -8868,24 +10298,30 @@ export function createGoalPanel(React) {
                         // ★ 二审总开关：只改 enabled，其它字段沿用面板当前值。
                         (value) => submitCritic({ enabled: value }),
                         submitCritic,
-                        // ★ 清单状态**逐项检查**（外部输入，形状不可信 → 不许面板崩）。
-                        isPlainObject(catalog)
-                            ? {
-                                loaded: catalog.loaded === true,
-                                options: Array.isArray(catalog.options) ? catalog.options : [],
-                                unavailable: catalog.unavailable !== false,
-                                notice: typeof catalog.notice === 'string' ? catalog.notice : MODEL_CATALOG_EMPTY_NOTICE,
-                            }
-                            : {
-                                loaded: false,
-                                options: [],
-                                unavailable: true,
-                                notice: MODEL_CATALOG_EMPTY_NOTICE,
-                            },
-                        // ★★ t23：路由抽取（目标卡抽取）那一路的改动回调。
-                        updateRouteExtract,
+                        // ★ 清单状态（外部输入，形状不可信 → 不许面板崩；见上面的 catalogState）。
+                        catalogState,
                     )
                     : null,
+                // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：「抽取模型」是**第二张独立卡**
+                //   （原来它挤在「二审设置」那张大卡里面 —— 现在两张卡各管各的）。
+                //   ★ 本卡**一个钩子都没有** → 可以**直接调用**渲染（不必 h(组件)）：
+                //     假 React 渲染出来的那棵树里也带着这张卡的内容（单测查得到）。
+                settingsOpen
+                    ? RouteExtractCard({
+                        critic,
+                        input: criticInput,
+                        catalog: catalogState,
+                        // ★★ t23：路由抽取（目标卡抽取）那一路的改动回调（只动这一组）。
+                        onRouteExtract: updateRouteExtract,
+                        onSave: submitCritic,
+                        saveText: criticSave,
+                    })
+                    : null,
+                // ★★ 2026-11-27（按设计稿收敛 · A 方案纵向堆叠）：设置页**三张卡** ——
+                //   二审 → 抽取模型 → 轮次控制（设计稿 .work/settings-redesign-full.html:227-321）。
+                //   ★ 「强制打断」不再是一张独立卡：它是「轮次控制」卡里的**第二个 zone**
+                //     （三个检测器都在那儿）；「安全闸」卡整张删掉（设计稿里没有它）。
+                //   ★ 「轮次控制」卡带钩子 → 元素**留在原地**（不挪进 settingsOpen 的条件分支）。
                 h(StuckCard, { stuck: state?.stuck ?? null }));
             return h('div', {
                 className: 'gb-page',
@@ -9025,7 +10461,16 @@ export function createGoalPanel(React) {
             }, `面板渲染失败：${message}`),
             h('div', { style: noteStyle }, '把这条消息发给模型即可定位。')));
 
+    // ★★ 真 React（带 Component）→ 整棵面板挂到**错误边界**下面：
+    //   子组件渲染抛的错、useEffect 里抛的错，边界都接得住
+    //   （上面那个 try/catch 只包住 GoalPanel(props) 这一次调用 → 子组件与 effect 全漏网）。
+    //   假 React（单测用的）没有 Component → 退回 try/catch 兜底（老口径一个字没改）。
+    const ErrorBoundary = createGoalErrorBoundary(React);
+
     return function GoalPanelWithFallback(props) {
+        if (ErrorBoundary !== null) {
+            return h(ErrorBoundary, null, h(GoalPanel, props));
+        }
         try {
             return GoalPanel(props);
         } catch (error) {
