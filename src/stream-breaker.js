@@ -53,7 +53,13 @@ export function normalizeDelta(text) {
  * 每次喂一个 delta，相同就 +1、不同就归 1；返回是否达到阈值。
  */
 export function createDeltaCounter(max) {
-  const limit = Number.isFinite(max) && max >= 1 ? Math.floor(max) : DEFAULT_DELTA_REPEAT_MAX;
+  // ★ 显式关闭（Infinity）和「值无效」必须走两条路。
+  //   前者是 index.js 在开关关掉时**主动**传下来的（见 index.js「关着时给 Infinity ⇒ 永不命中」），
+  //   必须原样保留成 Infinity；若走下面的兜底分支，`Number.isFinite(Infinity) === false`
+  //   会把它当成「没配」并填 DEFAULT_DELTA_REPEAT_MAX，于是**开关关掉了却照样会截断**。
+  const limit = max === Number.POSITIVE_INFINITY
+    ? Number.POSITIVE_INFINITY
+    : (Number.isFinite(max) && max >= 1 ? Math.floor(max) : DEFAULT_DELTA_REPEAT_MAX);
   let last = null;
   let count = 0;
   return {
