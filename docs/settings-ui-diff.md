@@ -457,3 +457,53 @@
 > ```
 > node -p "require('fs').readFileSync('docs/settings-ui-diff.md','utf8').split('## 2. 复核后剩余清单')[1].split(String.fromCharCode(10)).filter(function(l){return l.charAt(0)===String.fromCharCode(124);}).filter(function(l){return /1\.[0-9]+\.[0-9]+/.test(l);}).length"
 > ```
+
+---
+
+## 3. 2026-11-27 二次复核：1.1.9–1.1.13 已全部删掉（第 2 节那 5 行已过期）
+
+### 为什么读这一节
+
+第 2 节（2026-11-27 生成）把 **1.1.9 / 1.1.10 / 1.1.11 / 1.1.12 / 1.1.13** 判为「仍不一致」，
+理由是「`critic-mode-explain` / `critic-mode-label` / `critic-toggle` / `critic-mode-note` /
+`critic-catalog-notice` **仍在** client.js」。
+
+**这个判断今天已经不成立 —— 这 5 个标识在代码里 0 命中。** 它们是后来按 B2 决定（删掉设计稿没有的元素）删掉的，
+第 2 节没跟着更新。
+
+### 实测读数（2026-11-27 复核，每条都是 `grep -c <ident> src/client.js`）
+
+| diff 编号 | 标识 | 实测计数 | 结论 |
+| --- | --- | --- | --- |
+| 1.1.9 | `critic-mode-explain` | **0** | 已删 |
+| 1.1.10 | `critic-mode-label` | **0** | 已删 |
+| 1.1.11 | `critic-toggle` | **0** | 已删 |
+| 1.1.12 | `critic-mode-note` | **0** | 已删 |
+| 1.1.13 | `critic-catalog-notice` | **0** | 已删 |
+| 1.3.15 | `stuck-action-help` | **0** | 已删 |
+| 1.3.17 | `stuck-save` | **2** | **仍在（唯一未决）** |
+
+### 所以第 2 节该怎么读
+
+- **1.1.9–1.1.13 与 1.3.15：改判为「已修好」**，不是「仍不一致」。第 2 节对应 5 行 + 第 433 行那句
+  「设计稿里都没有」的归纳**保留原文不动**（保留追溯价值），但**结论以本节为准**。
+- 修正后计数：**仍不一致从 22 降到 16**（22 − 6 = 16，含 1.3.15）；已修好从 27 升到 33。
+- **剩下真正待决的只有 `stuck-save`（1.3.17）一处**：设计稿的轮次控制卡没有保存按钮，
+  但删掉它要先把该卡改成「改完即时生效」，那是一次行为改动，**需要单独拍板**，不属于「按设计稿删元素」。
+
+### 配套：`verify-ui.mjs` 的 ui-4 检查也要改
+
+`.work/verify-ui.mjs` 的 `ui-4` 目前断言「`critic-mode-explain` **必须存在**」，
+所以它现在必然 `FAIL`——**这不是界面缺东西，是检查器还停在「该元素应该存在」的旧结论上。**
+正确的断言应改为「该元素**已不存在**」（与本节结论一致）。
+
+### 可重跑的复核命令
+
+```
+cd plugins/dsh-goal-contract
+for k in critic-mode-explain critic-mode-label critic-toggle critic-mode-note critic-catalog-notice stuck-action-help stuck-save; do
+  printf '%-24s %s\n' "$k" "$(grep -c "$k" src/client.js)"
+done
+```
+
+期望：前 6 行全是 `0`，最后一行 `stuck-save` 非 0。

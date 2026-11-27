@@ -33,6 +33,19 @@ import { apply, interruptDenyText, resetImplicitOccupations } from '../src/index
  */
 function makeHarness(stateDir, config = {}) {
     const handlers = new Map();
+    // ★ 2026-11-27：三个「强制打断」检测器**默认关闭**（用户拍板「默认不打断」，
+    //   见 src/stuck.js 的 DEFAULT_STUCK_CONFIG.interrupt）。
+    //   本文件的主题是「勾了之后真的会拦」，所以 harness 默认帮用例把三项**打开**；
+    //   要测「关掉就不拦」的对照组，显式传 interrupt: { toolFail: { enabled: false } }
+    //   覆盖即可（见「对照组 ②」）——浅合并只覆盖你点名的那个检测器。
+    const stuck = { ...(config.stuck ?? {}) };
+    const interrupt = {
+        toolFail: { enabled: true },
+        loop: { enabled: true },
+        textRepeat: { enabled: true },
+        ...(stuck.interrupt ?? {}),
+    };
+    const merged = { ...config, stuck: { ...stuck, interrupt } };
     apply({
         logger: { info() {}, warn() {}, debug() {}, error() {} },
         provide: () => {},
@@ -45,7 +58,7 @@ function makeHarness(stateDir, config = {}) {
             effect: () => {},
         }),
         on: (event, handler) => { handlers.set(event, handler); return () => {}; },
-    }, { stateDir, ...config });
+    }, { stateDir, ...merged });
     return handlers;
 }
 
