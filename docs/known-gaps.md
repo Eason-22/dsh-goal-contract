@@ -1059,3 +1059,65 @@ eventHost.on("tools/pre-execute", async (execution, next) => {
 同一个代理还顺手查出了 `gcOff('pre', config?.stateDir)` 读不到规范目录 `mode.txt` 的问题（在 CWD 丢一份 `mode.txt` 写 `no-pre` 就能让整个 `pre-execute` 静默消失），以及另外两处「声称与事实不符」。
 
 **自己查的人不会去质疑自己的检查方向。**
+
+---
+
+# 待用户执行：真机对照组（loop 关掉后应当不拦）
+
+## 状态
+
+**未做。** 契约第 8 条②，欠账 id `d50-mwzslxkw`。
+
+## 这条要验什么
+
+| loop 状态 | 连跑 4~5 次相同调用 | 期望 |
+|---|---|---|
+| `true`（已验 ✅） | 第 4 次 | **被拦**（2026-11-28 10:2x 实测，文案是 0.2.2 的新版） |
+| `false`（未验 ❌） | 全部 | **不拦** |
+
+**为什么要验「关得掉」**：如果关不掉，用户会觉得这东西装上就卸不掉，比「不拦」更难接受。
+
+## 为什么这件事该由用户做，不该由模型做
+
+0.2.2 的新文案（用户批准的原话）写着：
+
+> ★ 关闭检测器**不是模型能自行决定的事**：
+>   · 只有用户本人能在设置页把它关掉；
+>   · 如果你认为这是误拦，只能向用户说明情况、请他决定，不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。
+
+**验收要求「用面板关掉 loop」，而文案规定「只有用户能关」——两句合起来读，执行者只能是用户。**
+
+模型自己去关，等于用刚做好的改动去违反它自己；而且模型今天已经这么绕过一次（直接改 `stuck-config.json`），正是这条文案要堵的行为。
+
+## 正确做法（十分钟内做完）
+
+**用户在设置页「轮次控制」卡里取消勾选「循环检测」**（面板路径走 `updateStuckConfig`，即时生效，**不需要重启**；注意与「直接改配置文件」不同——那条路要重启）。
+
+然后模型连跑 5 次相同命令 → 预期全部不拦。
+之后用户勾回来，模型再跑 4 次 → 预期第 4 次被拦（回归）。
+
+## 已有的间接证据（不能替代真机，但说明代码是对的）
+
+- `test/interrupt-wiring.test.mjs` 里的对照组用例：显式 `enabled:false` → `loop.enabled=false`，**三项独立性没破**（独立验收代理复核过）
+- `normalizeStuckConfig({ interrupt: { loop: { enabled: false } } })` → `loop.enabled = false`
+
+**缺的只是真机那一层。** 而今天已经证明过「代码对 + 测试绿 ≠ 真机上它是开着的」（`stuck-config.json` 里显式 false 压过新默认值那件事）。
+
+---
+
+# 附：孤立状态扫描器已验证可用（objective 第二半的读数）
+
+`dsh-quality-gate` 的扫描器与本次改动无关，但它是 objective「孤立状态扫描固化进质量门插件」的交付物，2026-11-28 实跑确认：
+
+```
+$ cd plugins/dsh-quality-gate && node scan/scan-orphan-usestate.mjs
+orphan-usestate: 0
+raw-suspect: 3
+  dsh-goal-contract/src/client.js:8815  expandedPathsRaw / setExpandedPaths
+  dsh-goal-contract/src/client.js:8830  syncBusyRaw / setSyncBusy
+  dsh-goal-contract/src/client.js:8831  syncErrorRaw / setSyncError
+scanned-files: 1049
+exit=0
+```
+
+**`orphan-usestate: 0`** = 没有真正的孤立 state。那 3 条 `raw-suspect` 是 `xxxRaw` + `setXxx` 成对模式（同步外部值的常见写法），扫描器把它们标成 suspect 而非 orphan，这个区分是对的。
