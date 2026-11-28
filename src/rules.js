@@ -380,6 +380,33 @@ function matchRelativeSuffix(pattern, target, ctx) {
 }
 
 /**
+ * CodeKG 的 allow 清单里，条目写成 `<类型>:<路径>`（例如 `file_changed:plugins/x/src/a.js`）。
+ *
+ * ★ 为什么必须有这个函数（2026-11-28 真机踩到）：`pathMatchMode` 原本把整条
+ *   `file_changed:plugins/x/src/a.js` 当成**路径本身**去比对 —— 而真实目标路径是
+ *   `plugins/x/src/a.js`，于是永远匹配不上（模式里多了一截前缀，suffix 也兜不住）。
+ *   后果：按**官方示例格式**写 allow 清单会一直判「未授权」，而写裸路径才通过。
+ *   子代理 `panel-obj-title` 实测被这个卡了 6 次，原文：
+ *   「实测 pathMatchMode('file_changed:plugins/x/src/client.js', 目标) = none，
+ *     而裸路径 = suffix、裸绝对路径 = exact」。
+ *
+ * ★ 只在**模式**侧剥、不在目标侧剥：目标是宿主传来的真实路径，剥它会误伤。
+ *
+ * ★ 为什么用白名单而不是「任意 `xxx:` 前缀」：Windows 盘符 `C:` 长得一模一样，
+ *   用宽松正则会把 `C:/repo/a.js` 剥成 `/repo/a.js`，把绝对路径降级成相对路径 ——
+ *   那是比原来更坏的 bug。所以只认这几种**结构上不可能出现在真实路径里**的类型名。
+ *
+ * @param {unknown} pattern allow 清单里的一条模式（可能带类型前缀）。
+ * @returns {unknown} 剥掉类型前缀后的模式；没有前缀就原样返回。
+ */
+const PATH_KIND_PREFIX = /^(?:file_changed|file_added|file_removed|before|after):/i;
+
+function stripKindPrefix(pattern) {
+    if (typeof pattern !== 'string') return pattern;
+    return pattern.replace(PATH_KIND_PREFIX, '');
+}
+
+/**
  * 一个路径匹配一个模式时，**是靠哪一档命中的**（纯函数，判定口径与 {@link pathMatches} 完全一致）。
  *
  * ★ 为什么要有「模式」这一说：命中不等于「路径真在允许范围内」。
@@ -401,7 +428,7 @@ export function pathMatchMode(pattern, target, options = {}) {
     const trustedRoot = options.trustedRoot === true;
     const ctx = { isDirectory, caseInsensitive };
 
-    const rawPattern = normalizePath(pattern);
+    const rawPattern = normalizePath(stripKindPrefix(pattern));
     const rawTarget = normalizePath(target);
     if (!rawPattern || !rawTarget) return MATCH_MODE_NONE;
 

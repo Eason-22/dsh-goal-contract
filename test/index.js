@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 
 // ── 必跑用例：一份都不能少，缺一份就是漏跑 ────────────────────────────────
 import './smoke.test.mjs';
+import './path-kind-prefix.test.mjs';
 import './upstream.test.mjs';
 // ★★ 2026-11-27 补：这一份一直没被引用 —— 它那 23 例（含块重复判据的新用例）
 //    从来没进过验收命令。垫片自检当时写了「目录里每份 *.test.mjs 都要被引用」，

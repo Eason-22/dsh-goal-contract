@@ -4,6 +4,54 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.1.6 — 2026-11-28
+
+### 中文
+
+**allow 清单里写 `file_changed:<路径>` 永远匹配不上（2026-11-28 修复）**
+
+CodeKG 的 allow 清单，条目按官方示例格式写成 `<类型>:<路径>`，
+例如 `file_changed:plugins/x/src/client.js`。而 `pathMatchMode` 把**整条**当路径去比对 ——
+模式里多了一截类型前缀，连「后缀兜底」也兜不住，永远返回 `none`。
+
+后果很实际：**照官方示例格式写 allow 清单，会被一直判成「未授权」；只有写裸路径才通过。**
+子代理 `panel-obj-title` 实测被这个卡了 6 次：「`pathMatchMode('file_changed:...', 目标)` = none，
+而裸路径 = suffix、裸绝对路径 = exact」。
+
+修法：在 `pathMatchMode` 比对前，把**模式侧**的类型前缀剥掉（`file_changed` / `file_added` /
+`file_removed` / `before` / `after`，大小写不敏感）。**目标侧不剥** —— 目标是宿主传来的真实路径。
+
+两个刻意的取舍：
+
+1. **用白名单，不用「任意 `xxx:` 前缀」**。Windows 盘符 `C:` 长得一模一样；
+   用宽松正则会把它剥成 `/repo/a.js`，把绝对路径降级成相对路径 —— 比原 bug 更坏。
+2. **未知类型名不剥**。将来 CodeKG 加新类型时要显式加进白名单，而不是被静默剥掉后
+   悄悄匹配到别的东西。
+
+新增 `test/path-kind-prefix.test.mjs`（6 条），其中 2 条专防回归：
+盘符不许被剥、未知前缀不许被剥。此前这条路径**零测试覆盖**。
+
+### English
+
+**`file_changed:<path>` entries in an allow list never matched (fixed 2026-11-28)**
+
+CodeKG allow lists document entries as `<kind>:<path>`, e.g. `file_changed:plugins/x/src/client.js`.
+`pathMatchMode` compared the **entire string** as a path — the extra kind prefix meant even the
+suffix fallback could not match, so it always returned `none`.
+
+Practical impact: **an allow list written in the documented format was always judged
+"unauthorized"; only bare paths worked.** Subagent `panel-obj-title` was blocked by this 6 times.
+
+Fix: strip the kind prefix from the **pattern** side before matching (`file_changed` /
+`file_added` / `file_removed` / `before` / `after`, case-insensitive). The **target** side is
+left untouched — it is a real path supplied by the host.
+
+Two deliberate trade-offs: (1) a **whitelist**, not "any `xxx:` prefix" — a Windows drive letter
+`C:` looks identical and would be stripped into a relative path, which is worse than the original
+bug; (2) unknown kind names are not stripped, so new CodeKG kinds must be added explicitly.
+Adds `test/path-kind-prefix.test.mjs` (6 cases; 2 guard the drive-letter and unknown-prefix
+regressions). This path previously had **zero test coverage**.
+
 ## 0.1.5 — 2026-11-28
 
 ### 中文
