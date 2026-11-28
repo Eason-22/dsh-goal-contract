@@ -52,7 +52,9 @@ jobs:
       - name: Run tests
         # 这一步的退出码就是 CI 的结论：非 0 就是红。
         # 所以本地也要看退出码，别只看输出里那几行 pass / fail 数字。
-        run: npm test
+        # 用包装脚本跑：测试照跑、退出码不变，但失败时会把失败用例名打成
+        # GitHub 注解（::error::），这样不登录网页、不用令牌也能看到是哪条红的。
+        run: node scripts/ci-run-tests.mjs
 
   # ★ 这个 job 故意把仓库检出到非 plugins 目录名：用来抓「测试依赖检出路径」这类问题
   env-independence:
@@ -90,4 +92,6 @@ jobs:
       - name: Run tests
         # 这一步的退出码就是这个 job 的结论：非 0 就是红。
         working-directory: env-probe
-        run: npm test
+        # 用包装脚本跑：测试照跑、退出码不变，但失败时会把失败用例名打成
+        # GitHub 注解（::error::），这样不登录网页、不用令牌也能看到是哪条红的。
+        run: node scripts/ci-run-tests.mjs
