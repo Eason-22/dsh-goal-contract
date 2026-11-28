@@ -6192,6 +6192,15 @@ const stuckFiredIn = new Map();
      */
     const judgeInterruptCall = (execution) => {
         const sessionId = sessionIdOf(execution);
+        // [诊断 2026-11-28] 临时插桩：把「会话 id 取没取到」写盘，定「默认全开后为什么仍不拦」。
+        //   只记空/非空与 execution 顶层键名，不记参数内容。定位完就删。
+        try {
+            const __keys = execution && typeof execution === "object" ? Object.keys(execution).join(",") : typeof execution;
+            fs.appendFileSync(
+                path.join(String(config?.stateDir ?? ""), "interrupt-debug.log"),
+                `judge sid=${JSON.stringify(sessionId)} keys=${__keys}\n`,
+            );
+        } catch { /* 插桩绝不影响主流程 */ }
         if (sessionId === '') return null;
         const toolName = String(execution?.name ?? execution?.tool ?? '').trim();
         if (toolName === '') return null;
