@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+# 同一个分支上的新 push 取消旧的运行：
+# 省 CI 额度，也避免「看到的是上一轮的红色」这种误判。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node 22 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # 一个平台挂了，另一个照样跑完 —— 两边的失败原因往往不一样，
+      # 一起看才知道是「这平台的问题」还是「代码的问题」。
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # 故意不开 cache：setup-node 的 cache 需要 lock 文件才能算缓存键，
+          # 而本仓库没有 lock 文件（见下一步的说明）。
+
+      - name: Install dependencies
+        # 本仓库没有 package-lock.json（也没有 npm-shrinkwrap.json / yarn.lock / pnpm-lock.yaml），
+        # 所以只能用 npm install —— npm ci 找不到 lock 文件会直接报错退出。
+        # 运行时依赖是空的（dependencies 为空），只有 optional 的 peerDependencies。
+        run: npm install --no-audit --no-fund
+
+      - name: Build client bundle
+        # 必须先构建再测试：test/ 里有 5 个测试真的去执行 dist/client.js
+        # （client-boot / goal-sync-progress / lane-ui2-popover / tools / universality），
+        # 而产物首行带着 src/client.js 的 source-sha256。
+        # 源码改了没重新构建 → 源哈希对不上 → 这几个测试会当场失败。
+        run: npm run build:client
+
+      - name: Run tests
+        # 这一步的退出码就是 CI 的结论：非 0 就是红。
+        # 所以本地也要看退出码，别只看输出里那几行 pass / fail 数字。
+        run: npm test

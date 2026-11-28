@@ -1,0 +1,71 @@
+name: 🐛 Bug 报告
+description: 报告 dsh-goal-contract 的问题。提之前先搜一下有没有重复的 issue。
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本
+      description: 你用的 DSH（DeepSeek Harness）版本号。
+      placeholder: "例如 0.4.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - 其他 / 不确定
+    validations:
+      required: true
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: dsh-goal-contract 的版本号（当前最新是 0.2.4）。
+      placeholder: "0.2.4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 一步一步写，别人照着做能复现出来。
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 你以为会发生什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 实际发生了什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: 相关日志，或截图的链接。没有也可以留空。
+    validations:
+      required: false

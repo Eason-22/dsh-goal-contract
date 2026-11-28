@@ -4,6 +4,38 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.5 — 2026-11-28
+
+中文 / English
+
+### 中文
+
+这一版没有改任何插件行为，只补了「一个正常仓库该有的东西」。起因是 0.2.4 推上去之后，看 npm 页面和 GitHub 首页才发现：README 只有中文、没有 CI、没有 issue 模板、GitHub 的 About 三项全空。
+
+**新增英文版 README。** `README.en.md`，276 行，与中文版逐行对齐——15 个章节标题落在完全相同的行号，15 个工具名、模型选型的全部数字、16 个配置项都原样保留。两份 README 顶部互相加跳转：中文版写 `**中文** | [English](README.en.md)`，英文版写 `[中文](README.md) | **English**`。
+
+**新增 CI。** `.github/workflows/ci.yml`：Ubuntu 和 Windows 两个平台、Node 22，每次 push 到 master 或提 PR 自动跑一千八百多个测试。两个细节是必需的——这个包没有 lock 文件，所以用 `npm install` 而不是 `npm ci`；有 5 个测试会读 `dist/client.js`，所以必须先跑 `npm run build:client` 再跑测试。
+
+**新增协作文件。** `.github/ISSUE_TEMPLATE/` 下的 bug 与功能建议表单、`.github/pull_request_template.md`、`CONTRIBUTING.md`（怎么本地跑起来、提 PR 前要做什么、不接受什么）、`SECURITY.md`（双语；写清「模型能绕过这个插件」不算漏洞——它本来就不是安全边界）。
+
+**补齐 GitHub 仓库 About。** description（和 npm 同一句）、homepage（指向 npm 页面）、8 个 topics（dsh / dsh-plugin / deepseek-harness / cordis / goal-tracking / agent-safety / ai-agent / autonomous-agent）。
+
+测试：1806 个全通过，进程退出码 0。
+
+### English
+
+No plugin behaviour changed in this release. It only fills in what a normal repository is expected to have. After 0.2.4 shipped, looking at the npm page and the GitHub front page made the gaps obvious: the README was Chinese-only, there was no CI, no issue templates, and all three GitHub About fields were empty.
+
+**English README added.** `README.en.md`, 276 lines, aligned with the Chinese version line by line — all 15 section headings land on exactly the same line numbers, and all 15 tool names, every number in the model benchmark table, and all 16 configuration keys are preserved verbatim. The two READMEs link to each other at the top.
+
+**CI added.** `.github/workflows/ci.yml`: Ubuntu and Windows, Node 22, running the full suite of 1,800+ tests on every push to master and every pull request. Two details are load-bearing — this package has no lock file, so it uses `npm install` rather than `npm ci`; and five tests read `dist/client.js`, so `npm run build:client` has to run before the suite.
+
+**Collaboration files added.** Bug and feature-request forms under `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `CONTRIBUTING.md` (how to run it locally, what to check before opening a PR, and what will be rejected), and `SECURITY.md` (bilingual; it states plainly that "the model can bypass this plugin" is not a vulnerability, because the plugin was never a security boundary).
+
+**GitHub About filled in.** description (the same sentence as npm), homepage (pointing at the npm page), and 8 topics.
+
+Tests: 1806 passing, process exit code 0.
+
 ## 0.2.4 — 2026-11-28
 
 ### 中文
