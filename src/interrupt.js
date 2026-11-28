@@ -279,25 +279,6 @@ export function createInterruptTracker(config) {
  *  ★ 2026-11-27 用户定稿：6 → **10**（改成只判连续重复后，阈值相应放宽）。 */
 export const DEFAULT_TEXT_REPEAT_MAX = 30;
 
-/**
- * 「换说法」的相似度阈值（bigram 集合的 Jaccard）。
- *
- * ★ 口径来源：交接文档 2.3 第 4 条 ——「新意比例低**或** Jaccard 高」。
- *   取 0.75：同一件事换个说法重说一遍，关键词几乎一样；
- *   真正在讲新内容的两段，bigram 重叠远达不到这个比例。
- */
-const TEXT_REPEAT_SIMILARITY = 0.75;
-
-/**
- * 「新意比例」阈值：后一段里有多少内容是前一段**没说过**的。
- *
- * ★ ≤ 0.3 意味着后一段 70% 以上的内容前一段已经说过 —— 换汤不换药。
- */
-const TEXT_REPEAT_NEW_RATIO = 0.3;
-
-/** 参与相似度比较的段最少多少字符（太短的段没有可比性，容易误报）。 */
-const TEXT_REPEAT_MIN_CHARS = 12;
-
 /** 重复单元（窗口）最多几行。 */
 const TEXT_REPEAT_MAX_WINDOW = 12;
 
@@ -349,107 +330,6 @@ function isRepeatableToken(token) {
     if (typeof token !== 'string' || token === '') return false;
     // 只要有一个「有意义的字符」（文字 / 数字 / 字母）就算合法词
     return Array.from(token).some((ch) => MEANINGFUL_CHAR_RE.test(ch));
-}
-
-/**
- * 把一段文本切成「二元组集合」（bigram），用来算 Jaccard。
- *
- * ★ 为什么用 bigram 而不是单字集合：单字集合会把「查资料」和「资料查」判成一样
- *   （词序全丢），bigram 至少保留「谁挨着谁」。
- *
- * @param {string} text 原始文本。
- * @returns {Set<string>} bigram 集合。
- */
-function bigramSet(text) {
-    const set = new Set();
-    const chars = Array.from(text);
-    if (chars.length === 0) return set;
-    if (chars.length === 1) {
-        set.add(chars[0]);
-        return set;
-    }
-    for (let i = 0; i + 1 < chars.length; i += 1) {
-        set.add(chars[i] + chars[i + 1]);
-    }
-    return set;
-}
-
-/**
- * 两个集合的 Jaccard 相似度（交集 / 并集）。
- *
- * @param {Set<string>} a 集合 A。
- * @param {Set<string>} b 集合 B。
- * @returns {number} 0~1。
- */
-function jaccardOf(a, b) {
-    if (a.size === 0 || b.size === 0) return 0;
-    let inter = 0;
-    for (const item of a) {
-        if (b.has(item)) inter += 1;
-    }
-    return inter / (a.size + b.size - inter);
-}
-
-/**
- * 两段是不是「换说法在说同一件事」（交接文档 2.3 第 4 条）。
- *
- * 判据是「**或**」：Jaccard 高 **或** 新意比例低。
- *
- * @param {string} previous 前一段。
- * @param {string} next 后一段。
- * @returns {boolean} 是不是同一件事的两种说法。
- */
-function isParaphraseOf(previous, next) {
-    const a = bigramSet(previous);
-    const b = bigramSet(next);
-    if (a.size === 0 || b.size === 0) return false;
-    if (jaccardOf(a, b) >= TEXT_REPEAT_SIMILARITY) return true;
-    let novel = 0;
-    for (const item of b) {
-        if (!a.has(item)) novel += 1;
-    }
-    return novel / b.size <= TEXT_REPEAT_NEW_RATIO;
-}
-
-/**
- * 比较相邻两段：像「换说法」就返回一句说明，不像就返回空串。
- *
- * ★ **完全一样的两段不走这条路**：「一模一样」归「整体重复」那条线
- *   （有 max 阈值管着）；这条线只管「换说法」——
- *   口径必须分开，否则「重复 5 次（阈值 6）」会被这里当成命中（差一位就误报）。
- *
- * @param {string} previous 前一段。
- * @param {string} next 后一段。
- * @returns {string} 命中的说明；没命中 = 空串。
- */
-function compareAdjacentPair(previous, next) {
-    if (typeof previous !== 'string' || typeof next !== 'string') return '';
-    if (previous === next) return '';
-    if (previous.length < TEXT_REPEAT_MIN_CHARS || next.length < TEXT_REPEAT_MIN_CHARS) return '';
-    if (!isRepeatableUnit(previous) || !isRepeatableUnit(next)) return '';
-    if (!isParaphraseOf(previous, next)) return '';
-    return '前一段与后一段的关键词几乎一样';
-}
-
-/**
- * 在「行」与「段」两个粒度上找相邻的换说法重复。
- *
- * ★ 两个粒度都要看：模型可能一行一行地复述，也可能整段整段地复述。
- *
- * @param {string[]} lines 非空行（已去首尾空白）。
- * @param {string[]} blocks 段落（空行分段）。
- * @returns {{ previous: string, reason: string } | null} 命中则返回前一段与说明。
- */
-function findAdjacentParaphrase(lines, blocks) {
-    for (let i = 0; i + 1 < lines.length; i += 1) {
-        const reason = compareAdjacentPair(lines[i], lines[i + 1]);
-        if (reason !== '') return { previous: lines[i], reason };
-    }
-    for (let i = 0; i + 1 < blocks.length; i += 1) {
-        const reason = compareAdjacentPair(blocks[i], blocks[i + 1]);
-        if (reason !== '') return { previous: blocks[i], reason };
-    }
-    return null;
 }
 
 /**
