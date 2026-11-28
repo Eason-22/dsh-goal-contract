@@ -1,0 +1,36 @@
+# 插件市场条目草稿（awesome-dsh-plugin）
+#
+# 用途：提交到 awesome-dsh-plugin/awesome-dsh-plugin 的
+#      data/plugins/Eason-22__dsh-goal-contract.yml
+#
+# 状态：**草稿，尚未提交**。写于 2026-11-28，对应插件版本 0.2.5。
+#
+# ── 站点硬性要求（读 docs/plugin-market-listing.md 第 3.1 节得到）──────────
+# 1. description.en / description.zh 必须是**单行标量**。写成 `|` / `|-` 多行块，
+#    scripts/generate-readme.mjs 会直接拒绝，报错原文是：
+#      "description.en" must be a single line
+#      "description.zh" must be a single line
+#    然后 PR 挂在 `PR check` 第 9 步 `READMEs match data/plugins`。**这是格式违规，不是文案违规。**
+# 2. description.en 必须以句号结尾。
+# 3. 描述里每个具体声明都要能在代码里对上 —— 维护者会读源码核对。
+# 4. 一个 PR 最多 3 条条目。
+# 5. README 由脚本在合并后自动生成，**不许手工编辑**。
+#
+# ── 提交时怎么用 ──────────────────────────────────────────────────────
+# 把下面 url / name / category / description 四个字段原样复制进站点那个 yml，
+# 删掉本段注释。不要把注释带进去。
+#
+# ── category 怎么选的 ────────────────────────────────────────────────
+# 站点允许：agi ui usage theme model identity session memory tools wsl
+#           browser vision voice docs skill workflow git notify dev security
+#           remote market fun
+# 选 `agi`：这个插件管的是「AI 自己在长任务里别跑偏」——目标漂移、把没做的
+# 记成做完了、打转不停。归到 agent 行为那一档最贴。选错了维护者会改，不会被打回。
+
+url: https://github.com/Eason-22/dsh-goal-contract
+name: Eason-22/dsh-goal-contract
+category: workflow
+
+description:
+  en: "DeepSeek Harness plugin: keeps a long-running agent honest about what it was asked to do. Before starting work it records a contract — the objective, what may be touched, what must not be, and one or more acceptance points — and nothing that changes files, config or state is allowed until that contract exists. Completing an acceptance point requires a command that the host runs itself and that exits 0; a claim without that exit code is rejected and the real output is returned instead. Milestones, owed items and rounds are recorded in an append-only ledger so 'what is still open' can be read back instead of remembered, and the plugin stops the agent on repeated failures, loops or text repetition rather than grinding all night. It runs no model of its own: every verdict is a local, deterministic check, and the same input always produces the same answer."
+  zh: "让长任务里的 AI 对自己被派了什么活保持诚实。开工前先把契约记下来——目标是什么、允许动什么、不许动什么、要做到哪几条算完——契约不存在时，任何会改文件、改配置、改状态的动作都直接被拒。标完成某条验收点，必须交给宿主亲自跑一条命令、退出码为 0；只写「做完了」不跑命令会被拒，并把它自己的真实输出退回来。里程碑、欠账、轮次都记进追加式台账，「还剩什么没做」是读出来的，不是记出来的；连续失败、打转或文字重复时它会停手，而不是干一整夜。它自己不调模型：每条判定都是本地确定性检查，同样的输入永远得到同样的结论。"
