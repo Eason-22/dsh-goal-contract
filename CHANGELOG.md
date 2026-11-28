@@ -4,6 +4,30 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.7 — 2026-11-28
+
+中文 / English
+
+### 中文
+
+这一版没有改任何插件功能，修的是「测试会随仓库放在哪个目录而变红」这个毛病，并给 CI 加了一道检查。
+
+**两条测试原来只在特定目录布局下才过。** 一条把「插件目录的父目录」写死成了 `plugins`，只派生最后一段目录名——仓库一离开 `plugins/` 就后缀匹配不上，本该放行的写操作被误判成越界；另一条把夹具造在「当前目录」下的绝对路径里，一旦整个项目被放进系统临时目录，源码文件就会被判成临时物、记一条假欠账。现在两条都改成不依赖检出位置：父目录名也派生，夹具改用相对路径。
+
+**CI 新增一道「环境无关性」检查。** 它故意把仓库检出到一个不叫 `plugins` 的目录名下再跑测试——以后任何人（包括外部贡献者）再写出依赖检出路径的测试，会在 CI 上第一次就红，而不是等本地绿、CI 红、没人知道为什么。
+
+验证口径：干净克隆 + 非 `plugins` 目录名 + 空 `HOME` 三重叠加下，1816 条测试 1815 通过、0 失败、1 条按设计跳过（真实会话日志回归，日志不在本机时自动让位）。改前同样条件是 1813 通过、2 失败。`src/**` 一个符号都没动。
+
+### English
+
+No plugin behaviour changed in this release. It fixes tests that only passed under one particular checkout layout, and adds a CI check for that class of problem.
+
+**Two tests depended on where the repo happened to live.** One hardcoded `plugins` as the parent directory and only derived the last path segment — the moment the repo left `plugins/`, suffix matching failed and a write that should have been allowed was rejected as out of scope. The other built its fixture at an absolute path under the current directory, so whenever the project sat inside the system temp directory, a source file was classified as a temporary artefact and a false debt was recorded. Both are now location-independent: the parent directory name is derived too, and the fixture uses a relative path.
+
+**CI gains an "environment independence" check.** It deliberately checks the repository out into a directory that is *not* named `plugins` and runs the tests there — so anyone (including outside contributors) who writes a checkout-path-dependent test sees it go red in CI immediately, instead of local green / CI red with nobody knowing why.
+
+Verification: under a clean clone, a non-`plugins` directory name and an empty `HOME` at once, 1,815 of 1,816 tests pass, 0 fail, 1 skipped by design (the real-session-log regression skips itself when the log is not on this machine). Before the fix the same conditions gave 1,813 pass and 2 fail. Not a single symbol under `src/**` changed.
+
 ## 0.2.6 — 2026-11-28
 
 中文 / English

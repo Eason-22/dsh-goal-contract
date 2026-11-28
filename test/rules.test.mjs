@@ -88,8 +88,13 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\\/g, '/').r
  *   写死的话，改名前后总有一边对不上：写死新名 → 目录还没改时后缀匹配失配、
  *   写操作被误判成越界；写死旧名 → 目录改完之后同样失配。
  *   派生的写法两边都对：目录叫什么，这条 allow 就叫什么。
+ *
+ * ★ 父目录名（`plugins/`）同样必须派生，不能写死：仓库不一定检出在 `plugins/`
+ *   下面 —— CI 的干净克隆是 `…/repo`，GitHub runner 是 `/home/runner/work/<repo>/<repo>`。
+ *   父目录名一写死，这条 allow 就与真实路径脱钩：目标路径的后缀压根匹配不上它，
+ *   写操作被误判成越界（根不可信时的后缀兜底也救不回来）。
  */
-const PLUGIN_DIR_ALLOW = `plugins/${path.basename(ROOT)}/**`;
+const PLUGIN_DIR_ALLOW = `${path.basename(path.dirname(ROOT))}/${path.basename(ROOT)}/**`;
 
 const CONTRACT = {
   revision: 1,

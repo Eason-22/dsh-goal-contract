@@ -53,3 +53,41 @@ jobs:
         # 这一步的退出码就是 CI 的结论：非 0 就是红。
         # 所以本地也要看退出码，别只看输出里那几行 pass / fail 数字。
         run: npm test
+
+  # ★ 这个 job 故意把仓库检出到非 plugins 目录名：用来抓「测试依赖检出路径」这类问题
+  env-independence:
+    name: Env independence (checkout path is not plugins)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # 关键：仓库落在 <workspace>/env-probe/，父目录不叫 plugins。
+          # 任何「从仓库所在目录名派生输入」的测试（例如 plugins/<dirname>/**）
+          # 都会在这里立刻红 —— 不用等到有人克隆到别处才发现。
+          path: env-probe
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # 与上面那个 job 保持一致：Node 22。
+          node-version: 22
+          # 同样故意不开 cache：setup-node 的 cache 需要 lock 文件才能算缓存键，
+          # 而本仓库没有 lock 文件（见上面那个 job 的说明）。
+
+      - name: Install dependencies
+        # 仓库在 env-probe/ 下，所以工作目录必须跟着走 —— 否则 npm 会跑到
+        # <workspace> 根目录去，那里连 package.json 都没有。
+        working-directory: env-probe
+        run: npm install --no-audit --no-fund
+
+      - name: Build client bundle
+        # 同上：test/ 里有测试会真的执行 dist/client.js，
+        # 源码改了没重新构建 → 源哈希对不上 → 会失败。
+        working-directory: env-probe
+        run: npm run build:client
+
+      - name: Run tests
+        # 这一步的退出码就是这个 job 的结论：非 0 就是红。
+        working-directory: env-probe
+        run: npm test

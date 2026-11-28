@@ -834,21 +834,28 @@ test('F-B2 临时路径判定：src/temp/x.ts 与 .cache/x.json **不是**临时
 });
 
 test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临时候选', async () => {
-  // ★ fixture **不在系统临时目录里**（%TEMP% 下的同名路径按规则算临时物 —— 见 R2-3），
-  //   所以放在工作区根下的一个一次性目录里，测完就删。
-  // ★★ t37：这条 fixture **必须**在 cwd 下（放 %TEMP% 里按产品规则就算临时物了，
-  //   这条反例就测不出来）。代价是：用例跑着的时候**仓库/工作区是脏的**，
-  //   而 `finally` 只在正常走完时清理 —— 进程被杀（超时 / ^C）就会留下一个
-  //   `.goal-guard-fixture-*` 目录，下一次「全套」看到的世界就不一样了。
-  //   兜底：登记进 exitCleanup，进程退出时再清一遍（幂等，删不存在的也不报错）。
-  const dir = fs.mkdtempSync(path.join(process.cwd(), '.goal-guard-fixture-'));
-  exitCleanup.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const src = path.join(dir, 'src', 'temp');
+  // ★★ 这条用例的结论必须**只由「写过的路径」决定**，不能由「仓库被检出到哪」决定。
+  //   病根（原写法）：fixture 造在 **cwd 下**，写入路径是绝对路径
+  //   `<cwd>/.goal-guard-fixture-XXX/src/temp/x.ts`；而 `looksTemporaryPath` 的判定顺序里
+  //   **②「落在系统临时目录里」先于 ③「源码目录不算临时物」** ——
+  //   仓库一旦检出在系统临时目录底下（CI 常见形态：%TEMP%\xxx\repo），
+  //   ② 先命中 ⇒ 源码文件被判成临时物 ⇒ 真链路里真记了一条「临时文件欠账」
+  //   ⇒ 同一条断言，换个检出目录就红（实测：检出到 %TEMP% 下红，检出到工作区下绿）。
+  //   修法：写入路径改用**相对路径** `src/temp/x.ts`（相对路径永远不在系统临时目录里），
+  //   文件真真切切落在隔离工作区里（下面 assert exists 守住 —— 不是空转），
+  //   于是结论只由这条路径本身决定：③「src 是源码目录」⇒ 不进临时候选。
+  //   ★ 规则②「落在系统临时目录里」另有专门的单测兜底
+  //     （`looksTemporaryPath(path.join(tmp, 'build', 'out.json'), { tmpDir: tmp })` → true）。
+  //   ★ 附带好处：仓库 / 工作区**不再被写脏**（原来会在 cwd 下留 `.goal-guard-fixture-*`）。
   const restoreWorkspace = isolateWorkspace();
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ledger-'));
+  exitCleanup.push(() => fs.rmSync(stateDir, { recursive: true, force: true }));
   try {
+    const src = path.join('src', 'temp');
     fs.mkdirSync(src, { recursive: true });
     const file = path.join(src, 'x.ts');
     fs.writeFileSync(file, 'x', 'utf8');
+    assert.ok(fs.existsSync(file), 'fixture 必须真的落在磁盘上（否则「0 条」是空转）');
     const handlers = new Map();
     const ctx = {
       logger: { info() {}, warn() {}, debug() {}, error() {} },
@@ -859,7 +866,7 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
       }),
       on: (event, handler) => { handlers.set(event, handler); return () => {}; },
     };
-    const service = apply(ctx, { stateDir: dir });
+    const service = apply(ctx, { stateDir });
     await handlers.get('tools/pre-execute')(
       { name: 'write', args: { file_path: file }, agent: { session: { id: 's1' } } },
       async () => undefined,
@@ -869,7 +876,7 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
     assert.equal(debts.length, 0, '源码文件不该被当成「临时文件欠账」');
   } finally {
     restoreWorkspace();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
 
