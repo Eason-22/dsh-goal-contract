@@ -918,3 +918,75 @@ if (cfg.loopEnabled) {
 
 **结论口径（重要，别误读）**：这次验到的是「默认值改对了，但 loop 判定仍然不生效」。
 **不能说「循环检测做好了」**，也不能把这次读数当成 d32① 通过。
+
+### ★ 2026-11-28 后续：排除掉 5 个原因，只剩「会话 id 取不到」
+
+上一节记录了「默认全开之后仍然不拦」。这一节是接着查的**排除链**（每一项都是读数，不是推测）：
+
+| 候选原因 | 怎么验的 | 读数 | 结论 |
+|---|---|---|---|
+| ① 默认值没改成全开 | `normalizeStuckConfig({})` | 三个 `enabled` 皆 `true` | ❌ 排除 |
+| ② `pre-execute` 钩子没注册 | 读 `stateDir/mode.txt` | 内容是 **`full`** → `gcOff('pre')=false` | ❌ 排除 |
+| ③ `record` 没接线 | grep 调用点 | `:8767` `ctx.on('tools/post-execute')` → `:8769` 真调 `recordInterruptCall` | ❌ 排除 |
+| ④ tracker 判据写错 | **把 `createInterruptTracker` 单独拿出来灌 4 条相同调用** | **第 4 次就返回 `loop`** | ❌ 排除 |
+| ⑤ 会话 id 取不到（**剩下这个**） | 对照官方插件怎么用同一个钩子 | 见下 | **高度可疑** |
+
+④ 是最关键的一次排除：算法、阈值、指纹归一化**全部正确**，本地第 4 次就拦。
+所以问题不在算法里，**在算法外面的接线**。
+
+### ⑤ 的证据链
+
+`src/rules.js` 的 `sessionIdFrom(payload)` 按这个顺序找：
+
+```js
+payload?.sessionId
+payload?.agent?.session?.id
+payload?.session?.id
+payload?.agent?.id
+payload?.header?.id      // 五个全落空 → 返回 ''
+```
+
+两个入口都这么写（注释自己说「取不到就是空串，调用方据此降级放行，不猜」）：
+
+```js
+const judgeInterruptCall = (execution) => {
+    const sessionId = sessionIdOf(execution);
+    if (sessionId === '') return null;   // ← 静默放行
+const recordInterruptCall = (execution, result) => {
+    const sessionId = sessionIdOf(execution);
+    if (sessionId === '') return;        // ← 静默不记
+```
+
+**于是只要 `execution` 上找不到那五个字段之一，记录和判定会一起静默跳过 ——
+`history` 永远是空数组，这道闸永远不拦，而且不留任何痕迹。**
+
+**对照官方插件（`dsh-mnemon` 里同一个钩子）**：
+
+```js
+eventHost.on("tools/pre-execute", async (execution, next) => {
+    if (execution.agent === probeAgent && (execution.callId === callId || ...))
+```
+
+它取的是 **`execution.agent`（对象本身）/ `execution.callId` / `execution.rootCallId`**
+—— **没有一个是 `sessionId`**。这说明宿主给的 `execution` 本来就不带 `sessionId` 字段，
+会话身份是通过 `execution.agent` 这个**对象**表达的。
+
+`sessionIdFrom` 里 `payload?.agent?.id` 是否命中，取决于 `agent` 对象上有没有 `id` ——
+**这一点本地无法验证（`app.asar` 里没有 `.d.ts`，看不到 Agent 的类型定义）。**
+
+### 下一步（唯一待测的量，不要再用读代码的方式猜）
+
+**加一行诊断日志**，在 `judgeInterruptCall` 开头打：
+
+```
+[dsh-goal-contract] interrupt: sessionId="<取到的值>" execKeys=<顶层键名>
+```
+
+（只打键名与空/非空，不打参数内容。）然后重启、跑同一探针 4 次，看日志：
+
+- **打出来是空串** → 根因确定。改法：`sessionIdFrom` 增加候选，或把「取不到」从
+  「静默放行」改成一个**会话无关的兜底桶**（同一进程内所有调用共用一个 tracker），
+  并在设置页/自检里明确标注「本会话未能识别，正在用兜底桶」。
+- **打出来有值** → 说明 pre/post 两个钩子拿到的 sessionId 不一致，去查两个钩子传参形状差异。
+
+**在日志读数出来之前，不改任何代码** —— 前四轮已经证明：这段链路上的代码看起来全对。
