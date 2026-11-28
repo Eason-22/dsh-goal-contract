@@ -1,0 +1,28 @@
+# 全仓统一 LF —— 这条不是风格偏好，是「测试能不能跑」的硬条件。
+#
+# 为什么必须有：GitHub 的 Windows runner 默认 core.autocrlf=true，checkout 时会把
+# 文本文件转成 CRLF。而 test/ 里有几条「读源码做精确切分」的源码守卫测试
+# （例如 t2 用 source.slice(from, to).split('\n') 拆行），一遇到 CRLF 就切歪，
+# 于是**只在 Windows CI 上红**。开发机的 core.autocrlf 通常是 false，
+# checkout 出来就是 LF，所以本地怎么跑都绿、完全复现不出来（2026-11-28 实际踩到）。
+#
+# 固定 eol=lf 之后，Linux runner / Windows runner / 开发机拿到的字节完全一致。
+* text=auto eol=lf
+
+# 二进制文件不做任何换行转换（text=auto 会误把含 \r 的二进制当文本处理）
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.zstd binary
+*.mp4 binary
+*.pdf binary
