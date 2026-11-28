@@ -95,6 +95,8 @@ The panel lives in the "Goal Tracking" tab on the right of the session. There is
 | Middle | Outstanding Items | Three groups: "I owe you" (debts owed), "Your pending items" (things you said that haven't been filed yet), "Notices (reminders only, nothing to act on)" |
 | Right | Goal and Milestone Change Ledger | A three-column table: what changed / why / what it became |
 
+**Acceptance items can be ticked off to close**: an item that is not fully ticked shows a grey line underneath saying how many milestones / stages are still unticked; once all of them are ticked, that line says they are all complete and the goal can be closed, and the item turns grey with a strikethrough.
+
 **How to read the "Outstanding Items" table**:
 
 - One row per item: a settlement checkbox first, then the type / item / created time / actions.
