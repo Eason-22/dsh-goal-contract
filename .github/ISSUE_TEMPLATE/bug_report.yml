@@ -29,8 +29,8 @@ body:
     id: plugin-version
     attributes:
       label: 插件版本
-      description: dsh-goal-contract 的版本号（当前最新是 0.2.4）。
-      placeholder: "0.2.4"
+      description: dsh-goal-contract 的版本号（装的是哪个就填哪个，`npm ls dsh-goal-contract` 能查到）。
+      placeholder: "x.y.z"
     validations:
       required: true
 

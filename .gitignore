@@ -13,3 +13,9 @@ data/
 
 # ★ package.json 的实验性备份（改 files 字段时留的）—— 用完就该删，不入库。
 package.json.bak-*
+
+# ★ lock 文件：本包没有运行时依赖，所以不提交 lock。
+#   `npm install`（CI 与本地跑测试都会调）会生成它，不忽略的话每次都会多出一个改动。
+package-lock.json
+npm-shrinkwrap.json
+
