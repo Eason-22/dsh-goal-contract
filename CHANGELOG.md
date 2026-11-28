@@ -4,6 +4,93 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.4 — 2026-11-28
+
+### 中文
+
+**README 拆成两份：给用户的说明书，和给我自己的施工记录**
+
+原来那份 943 行的 README 里，**约 720 行是我的施工日记**——哪些功能还没做、哪些被移除、
+「上一版 README 完全没有记录的部分」、内部编号 t52 / t83 / P0-3a、真机验证记录、账本膨胀排查。
+
+这些对**要装这个插件的人**没有任何意义。他打开页面看到「上一版 README 完全没有记录的部分」，
+只会觉得这个项目没整理好——他不知道我在说什么。
+
+拆成两个文件：
+
+- **`README.md`（274 行）** —— 只回答陌生人 30 秒内要问的七件事：
+  这是什么 / 为什么要用它 / 怎么装 / 头一步怎么用 / 它能做哪几件事 / 有什么限制 / 出问题去哪问。
+- **`docs/implementation-notes.md`（783 行）** —— 那 720 行原文照搬，17 段带索引。
+  开头写明「这份文档不是给用户看的」，并说明保留理由：
+  删掉它，这些设计决策就只剩 git log 里孤零零的一行提交信息。
+
+内容一个字没丢，只是换了位置。
+
+**保留下来的一节：模型选型实测表**
+
+「如果你要换模型：实测参考」——两个模型（Qwen3-8B 83% / 827ms、GLM-4-9B 75%、
+Qwen2.5-7B 75%、R1 58%、Qwen3.5-4B 超时、XingChen 29B 25%）、四条选型条件、
+以及「模型 + 代码兜底 → 92%」的结论，全部原样保留。
+这些是别人选二审模型或路由抽取模型时的实测依据，属于对外有用的技术资料，不是内部备忘。
+
+**测试：诚实守卫从「查词」改成「查两处」**
+
+`test/smoke.test.mjs` 里原来有一条用例断言「README 必须含『已实现』『未实现』两个词」。
+拆完之后它红了——但内容没丢，只是换了位置。所以没有删掉它，而是把它改得更严：
+
+- README 必须有一节写清「它做不到什么」+ 声明「不是安全边界」+ 两条具体边界（空话不算）；
+- `docs/implementation-notes.md` 必须有「已实现」「未实现」两份清单，
+  且契约存储 / 漂移规则 / 选项卡三个能力词必须仍在（证明是搬家不是删掉）；
+- README 必须列出模型可用的工具。
+
+这样用户看的说明书保持干净，而「哪些做了哪些没做」这个事实仍然被用例钉在仓库里。
+
+### English
+
+**Split the README into two files: a user guide, and my own build notes**
+
+Of the original 943-line README, roughly 720 lines were my build log — what is not implemented
+yet, what was removed, "the parts the previous README never documented", internal ticket ids
+(t52 / t83 / P0-3a), real-machine verification records, ledger-growth investigations.
+
+None of that means anything to someone who wants to install the plugin. Seeing "the parts the
+previous README never documented" in a public README just makes the project look unkempt — they
+have no idea what I am talking about.
+
+Split into two files:
+
+- **`README.md` (274 lines)** — answers only the seven questions a stranger asks within 30 seconds:
+  what is it / why would I want it / how do I install it / what is the first step / what can it do /
+  what are its limits / where do I report problems.
+- **`docs/implementation-notes.md` (783 lines)** — those 720 lines moved verbatim, with a
+  17-section index. Its opening states plainly that it is not written for users, and why it is kept:
+  delete it and these design decisions survive only as a lonely git-log line.
+
+Nothing was dropped. It moved.
+
+**One section deliberately kept: the model benchmark table**
+
+"If you want to swap the model: measured reference" keeps every reading — Qwen3-8B 83% / 827ms,
+GLM-4-9B 75%, Qwen2.5-7B 75%, R1 58%, Qwen3.5-4B all timeouts, XingChen 29B 25% — plus the four
+selection criteria and the "model + code fallback → 92%" result. This is useful reference data for
+anyone choosing a reviewer or route-extraction model, not internal bookkeeping.
+
+**Tests: the honesty guard now checks two places instead of one word list**
+
+`test/smoke.test.mjs` used to assert that README.md contains both "已实现" and "未实现". After the
+split it failed — but nothing was lost, it merely moved. So the case was not deleted, it was
+tightened:
+
+- README must have a limits section, must declare it is not a security boundary, and must name two
+  concrete limits (a vague sentence does not count);
+- `docs/implementation-notes.md` must list both implemented and not-implemented items, and the three
+  capability words (contract store / drift rules / tabs) must still be present — proof of a move,
+  not a deletion;
+- README must list the tools available to the model.
+
+The user-facing guide stays clean, while "what is done and what is not" remains pinned in the repo
+by a test that fails loudly if anyone quietly removes it.
+
 ## 0.2.3 — 2026-11-28
 
 ### 中文

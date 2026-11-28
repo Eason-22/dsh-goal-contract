@@ -1,6 +1,6 @@
 {
   "name": "dsh-goal-contract",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "type": "module",
   "description": "Helps keep an AI agent's goal under control while you are away. It cannot silently change the goal, completing a milestone needs a real command exit code, and it stops on repeated failures, loops or text repetition instead of grinding all night.",
   "license": "MIT",
