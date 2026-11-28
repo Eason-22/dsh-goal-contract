@@ -142,20 +142,20 @@ test('★ 轮次控制：同一回合里同一错误连续失败 6 次也算卡�
     assert.notEqual(cross.reason, 'same-turn');
 });
 
-test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（三项默认关闭；阈值 工具失败 6 / 循环 3 / 文本重复 30）', () => {
+test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（三项默认开启；阈值 工具失败 6 / 循环 3 / 文本重复 30）', () => {
     // 默认值本身（UI 与运行时读的是它）
     assert.deepEqual(DEFAULT_STUCK_CONFIG.interrupt, {
-        toolFail: { enabled: false, max: 6 },
-        loop: { enabled: false, max: 3 },
-        textRepeat: { enabled: false, max: 30 },
+        toolFail: { enabled: true, max: 6 },
+        loop: { enabled: true, max: 3 },
+        textRepeat: { enabled: true, max: 30 },
     });
 
     // 空配置 → 三个检测器都是默认
     const empty = normalizeStuckConfig({});
     assert.deepEqual(empty.interrupt, {
-        toolFail: { enabled: false, max: 6 },
-        loop: { enabled: false, max: 3 },
-        textRepeat: { enabled: false, max: 30 },
+        toolFail: { enabled: true, max: 6 },
+        loop: { enabled: true, max: 3 },
+        textRepeat: { enabled: true, max: 30 },
     });
     assert.equal(empty.note, '', '没配置时不该有告警');
 
@@ -168,9 +168,9 @@ test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（
         sameTurnAction: 'research-docs',
     });
     assert.deepEqual(legacy.interrupt, {
-        toolFail: { enabled: false, max: 6 },
-        loop: { enabled: false, max: 3 },
-        textRepeat: { enabled: false, max: 30 },
+        toolFail: { enabled: true, max: 6 },
+        loop: { enabled: true, max: 3 },
+        textRepeat: { enabled: true, max: 30 },
     });
     assert.equal(legacy.note, '', '★ 老配置读进来不许报错');
     assert.deepEqual(legacy.notes, [], '★ 老配置读进来不许有告警条目');
@@ -181,9 +181,9 @@ test('★ 轮次控制 · 强制打断配置：缺省与老配置都走默认（
 });
 
 test('★ 轮次控制 · 强制打断配置：三个检测器各自独立可调（关一个只关它自己）', () => {
-    // ★ 2026-11-27 修正测法：三项默认都是 false（用户拍板「默认不打断」），
-    //   所以「只关一个、看另一个是否还是 true」在默认值下无论连累与否都会得到 false —— 测不出独立性。
-    //   改成：先把三个都显式打开，再只关一个 → 另两个必须仍然为 true，这才是可证的独立性。
+    // ★ 2026-11-28：三项默认改成**全开**（用户拍板），这段测法反而更直白了 ——
+    //   默认已全开，「只关一个、另两个仍为 true」直接就是独立性的证据。
+    //   仍然把三个都显式写出来：不依赖默认值，默认值将来再变也不会让这条测不出东西。
     const cfg = normalizeStuckConfig({
         interrupt: {
             toolFail: { enabled: false },
@@ -216,8 +216,8 @@ test('★ 轮次控制 · 强制打断配置：非法阈值一律回默认并说
     const cfg = normalizeStuckConfig({ interrupt: { loop: { max: 99 } } });
     assert.equal(cfg.interrupt.toolFail.max, 6, '★ 非法不许连累别的检测器');
     assert.equal(cfg.interrupt.textRepeat.max, 30, '★ 非法不许连累别的检测器');
-    assert.equal(cfg.interrupt.toolFail.enabled, false);
-    assert.equal(cfg.interrupt.textRepeat.enabled, false);
+    assert.equal(cfg.interrupt.toolFail.enabled, true);
+    assert.equal(cfg.interrupt.textRepeat.enabled, true);
 });
 
 test('★ 轮次控制 · 强制打断配置：合法值原样保留 + 返回值是深拷贝（改不动默认）', () => {
@@ -230,10 +230,10 @@ test('★ 轮次控制 · 强制打断配置：合法值原样保留 + 返回值
     cfg.interrupt.textRepeat.max = 99;
     cfg.interrupt.toolFail.enabled = false;
     assert.equal(DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max, 30, '★ 默认值不许被返回值改坏');
-    assert.equal(DEFAULT_STUCK_CONFIG.interrupt.toolFail.enabled, false, '★ 默认值不许被返回值改坏');
+    assert.equal(DEFAULT_STUCK_CONFIG.interrupt.toolFail.enabled, true, '★ 默认值不许被返回值改坏');
 
     // 两次归一化互不影响（各自一份深拷贝）
     const again = normalizeStuckConfig({});
     assert.equal(again.interrupt.textRepeat.max, 30);
-    assert.equal(again.interrupt.toolFail.enabled, false);
+    assert.equal(again.interrupt.toolFail.enabled, true);
 });

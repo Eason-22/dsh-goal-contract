@@ -1,6 +1,6 @@
 {
   "name": "dsh-goal-contract",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "type": "module",
   "description": "DSH plugin that keeps a session's goals, milestones and acceptance traceable and flags drift.",
   "license": "MIT",

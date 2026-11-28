@@ -1753,7 +1753,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.1.6';
+export const PLUGIN_VERSION = '0.2.0';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -5324,9 +5324,14 @@ export function apply(ctx, config = {}) {
             return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
         };
         return {
-            toolFailEnabled: toolFail.enabled === true,
+            // ★ 2026-11-28：口径改成与 normalizeStuckConfig 的「总开关」一致 ——
+            //   **只有显式 false 才算关**，undefined / 缺字段 / 老配置一律当**开**
+            //   （与 DEFAULT_STUCK_CONFIG.interrupt 里三处 enabled:true 对齐）。
+            //   之前是「只认显式 true」，会和默认值 true 打架：缺值时明明默认为开，
+            //   这里却判成关 —— 用户 2026-11-28 拍板「三检测器全开」，口径必须两边一致。
+            toolFailEnabled: toolFail.enabled !== false,
             toolFailMax: maxOf(toolFail.max, DEFAULT_TOOL_FAIL_MAX),
-            loopEnabled: loop.enabled === true,
+            loopEnabled: loop.enabled !== false,
             loopMax: maxOf(loop.max, DEFAULT_LOOP_MAX),
         };
     };

@@ -4,6 +4,68 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.0 — 2026-11-28
+
+### 中文
+
+**三个「强制打断」检测器改回默认全开，并修掉一处「默认值和运行时判定打架」**
+
+用户 2026-11-26 拍板「三检测器全开」，2026-11-27 的实现改成了**默认全部关闭**
+（理由：三种判据误报率不同，逐个打开才能定位误杀）。2026-11-28 用户明确要求按原拍板执行。
+
+**改默认值的过程中发现了一个更值得记的事实**：光把 `DEFAULT_STUCK_CONFIG.interrupt`
+里三处 `enabled` 改成 `true` **不够** —— 还有一道判定会把它抹掉：
+
+```js
+// src/stuck.js（改前）
+const enabled = kindSource.enabled === true;   // undefined === true → false
+```
+
+后果：`normalizeStuckConfig({})` **永远返回全 false** —— 也就是说，
+**界面上看到的「默认值」和运行时实际生效的值不是同一个东西**。
+不先实测就宣布改完，会以为改好了。
+
+现在三处（默认值 / `normalizeInterruptConfig` / `interruptConfigOf`）统一成同一口径：
+
+- **缺值 / undefined / 老配置 → 走默认值**（现为全开）
+- **显式 false → 关**
+- **显式 true → 开**
+
+误杀时的定位手段仍在：设置页可以**逐个单独关**（关掉其余两个看是不是它）。
+
+测试同步更新：`test/stuck.test.mjs` 里三块「默认值期望」的断言 `false → true`（9 处），
+**而「显式 false 才算关」那条对照组（`{ enabled: false }` 无 max）保持不动** —— 它测的是另一件事。
+
+全量 1804 / 1804 / 0。
+
+### English
+
+**The three "forced interrupt" detectors default to ON again, plus a fix for a
+"default value disagrees with runtime judgement" trap**
+
+The user decided "all three detectors on" on 2026-11-26; the 2026-11-27 implementation
+flipped them to default OFF (rationale: the three detectors have different false-positive
+rates, so enabling them one at a time makes it possible to locate the one misfiring).
+On 2026-11-28 the user asked for the original decision to be honoured.
+
+**Changing the default surfaced a fact worth recording**: flipping the three `enabled`
+flags in `DEFAULT_STUCK_CONFIG.interrupt` to `true` was **not enough** — another
+judgement erased it:
+
+```js
+// src/stuck.js (before)
+const enabled = kindSource.enabled === true;   // undefined === true → false
+```
+
+So `normalizeStuckConfig({})` **always returned all-false** — the "default" the UI showed
+and the value actually in force at runtime were two different things. Declaring the change
+done without measuring it first would have left it broken.
+
+All three places now share one rule: **missing → use the default (now on);
+explicit false → off; explicit true → on.** Per-detector disabling remains available for
+locating false positives. Tests updated accordingly (9 default-value assertions `false → true`);
+the "explicit false turns it off" control case is untouched. Full suite 1804 / 1804 / 0.
+
 ## 0.1.6 — 2026-11-28
 
 ### 中文

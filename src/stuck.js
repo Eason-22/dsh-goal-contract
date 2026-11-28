@@ -88,9 +88,13 @@ export const DEFAULT_STUCK_CONFIG = Object.freeze({
         //   复述同一件事），命中就真的停掉这一轮，用户体感是「会话静默停止」。
         //   ★ 三个开关各自独立：在界面上逐个打开即可定位到底是哪一种在误判。
         //   ★ 只有显式 true 才算开（与下面 normalize 的口径一致）。
-        toolFail: Object.freeze({ enabled: false, max: 6 }),
-        loop: Object.freeze({ enabled: false, max: 3 }),
-        textRepeat: Object.freeze({ enabled: false, max: 30 }),
+        // ★★★ 2026-11-28：三个检测器**默认全开**（用户 2026-11-26 拍板「A 三检测器全开」）。
+        //   2026-11-27 曾改成默认全关，理由是「三种判据误报率不一样，逐个打开才能定位误杀」；
+        //   用户 2026-11-28 明确要求按原拍板执行，故改回全开。
+        //   误杀时的定位手段仍在：设置页可以**逐个单独关**（关掉其余两个，看是不是它）。
+        toolFail: Object.freeze({ enabled: true, max: 6 }),
+        loop: Object.freeze({ enabled: true, max: 3 }),
+        textRepeat: Object.freeze({ enabled: true, max: 30 }),
     }),
 });
 
@@ -156,7 +160,11 @@ function normalizeInterruptConfig(raw, notes) {
         // ★ 只有**显式 false** 才算关（undefined / 缺值一律当开，与总开关同口径）。
         // ★ 2026-11-27：只有**显式 true** 才算开（默认值本来就是 false）。
         //   原来写 `!== false`，等于「不填就算开」，与新的默认关口径相反。
-        const enabled = kindSource.enabled === true;
+        const enabled = kindSource.enabled === undefined
+
+            ? def.enabled
+
+            : kindSource.enabled !== false;
 
         // ★ max 必须是 MIN~MAX 的整数：非法**回默认**并说明（不是压到上限）。
         const rawMax = kindSource.max;

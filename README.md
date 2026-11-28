@@ -1,6 +1,6 @@
 # dsh-goal-contract
 
-Current version: 0.1.6
+Current version: 0.2.0
 
 **会话目标的「宪法 + 违宪审查」** —— 给一次会话立一份目标契约（objective / allow / deny / acceptance），
 把 append-only 变更台账记下来，用**确定性规则**找出偏离（路径 / 命令 / 无理由改目标 / 长期无进展），
