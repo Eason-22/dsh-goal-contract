@@ -14,8 +14,8 @@
 结果明明是同一份输出，检测器却认为每次都不一样，于是第 4 次照样放行。
 
 根因在结果指纹：`resultKey` 原来是 `hashText(resultText)`，**原样把整段结果拿去哈希**。
-而工具结果里带 `durationMs` 这类耗时字段（`dsh-ops` 的 `execution.js:103` 会写
-`durationMs: Math.round(performance.now() - start)`），每跑一次就差几毫秒 ——
+而工具结果里带 `durationMs` 这类耗时字段（`dsh-ops` 的 `execution.js:103` 写的是
+`durationMs: Math.max(0, Math.round(performance.now() - startedAt))`），每跑一次就差几毫秒 ——
 指纹每次都不同，「结果相同」这个条件永远不成立。
 
 原有的 `normalizeVolatile` 兜不住它：那个正则只吃 **≥10 位**数字（毫秒时间戳的量级），
@@ -27,8 +27,9 @@
 为什么不一刀切掉所有数字：结果里「3 个文件 → 4 个文件」是**有进展**，只有**耗时**才是
 「没进展」。一刀切会把这两者混成一样，反而制造误报。
 
-配套加了两条用例：一条固定「结果完全一致 → 第 4 次拦」，一条固定
-「只有耗时不同 → 不许当成结果不同」。全套 1806 条测试通过。
+配套加了两条用例：一条固定「**只有耗时不同 → 要拦**」（耗时不是进展），一条固定
+「**结果文字不同 → 不拦**」（归一化不许过头）。「结果完全一致 → 第 4 次拦」这条行为
+由**既有**用例（`test/interrupt.test.mjs:129`）钉住，本次没有重写它。全套 1806 条测试通过。
 
 同时补上一份真机验证记录 `docs/verification-2026-11-28.md`：三组对照（开 / 关 / 回归）
 的真实读数、面板关掉检测器的路径、桌面端与 web 端的实测证据，以及三条「容易骗自己」的坑
@@ -44,8 +45,9 @@ result every time and let the fourth call through.
 
 Root cause was the result fingerprint: `resultKey` was `hashText(resultText)`, hashing the whole
 raw result. Tool results carry timing fields such as `durationMs` (`dsh-ops` writes
-`durationMs: Math.round(performance.now() - start)` in `execution.js:103`), which differ by a few
-milliseconds on every run — so the fingerprint never matched and "same result" never held.
+`durationMs: Math.max(0, Math.round(performance.now() - startedAt))` in `execution.js:103`), which
+differ by a few milliseconds on every run — so the fingerprint never matched and "same result" never
+held.
 
 The existing `normalizeVolatile` could not absorb it: that regex only matches **10+ digit**
 numbers (millisecond-timestamp scale), while a `durationMs` value has three digits.
@@ -57,9 +59,11 @@ It deliberately does not blank out every number: in a result, "3 files → 4 fil
 while only **elapsed time** means "no progress". Blanking everything would conflate the two and
 create false positives.
 
-Two tests pin the behaviour: one requires that an identical result trips on the 4th call, the other
-requires that a timing-only difference is never mistaken for a different result. Full suite:
-1806 passing.
+Two tests pin the behaviour: one requires that a **timing-only** difference still trips (elapsed
+time is not progress), the other requires that a difference in the **result text** does not trip
+(normalisation must not overshoot). The "identical result trips on the 4th call" behaviour was
+already pinned by an **existing** test (`test/interrupt.test.mjs:129`) and was not rewritten here.
+Full suite: 1806 passing.
 
 Also added a real-host verification record, `docs/verification-2026-11-28.md`: the on / off /
 regression readings, the settings-page path for switching a detector off, the desktop and hosted-web

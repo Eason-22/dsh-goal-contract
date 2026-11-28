@@ -117,7 +117,8 @@ resultKey: hashText(normalizeVolatile(resultText).replace(VOLATILE_TIMING_RE, '$
 | 结果里只有耗时不同 → 第 4 次拦 | `blocked?.kind === 'loop'` | ✅ 通过 |
 | 结果**文字**不同 → 不拦 | `judge() === null` | ✅ 通过 |
 
-全量：`node --test test/` → **1806 passed / 0 failed**，exit 0。
+全量：在**真仓根**跑 `node --test test/` → `tests 1806 / pass 1806 / skipped 0 / fail 0`，**退出码 0**。
+（`interrupt.test.mjs` 单跑是 `tests 17 / pass 17 / fail 0`，退出码 0。）
 
 ---
 
@@ -226,9 +227,16 @@ container
 
 ---
 
-## 五、环境
+## 八、环境
 
 - 宿主：DeepSeek Harness（Windows 桌面版），GUI `http://127.0.0.1:60249`
 - 插件加载方式：**软链**（`~/.dsh/profiles/desktop/node_modules/dsh-goal-contract` → 本仓）
-- 插件版本：`0.2.2`（本轮多项修复未单独抬号，按约定合并到推远端前统一抬）
+- 插件版本：**实测当时的工作树是 `0.2.2`**；本文档随 `0.2.3` 一起发布（抬号发生在实测之后）
 - 状态目录：`~/.dsh/storages/dsh-goal-contract/`
+
+> ⚠️ **这个仓的测试套件不可迁移**（2026-11-28 由独立验收代理实测确认）：
+> `test/rules.test.mjs:743` 硬编码了真仓绝对路径、`:92` 又用 `path.basename(ROOT)` 派生 allow 条目，
+> 而 `test/debts.test.mjs:844` 的 fixture 建在 `process.cwd()` 下。把整个仓复制到 `%TEMP%` 再跑，
+> `F-B2` 那条会**必然失败** —— `src/debts.js:823` 先把「路径在系统临时目录下」判成临时物，
+> 规则③「`src/temp/` 是源码 → 不算」根本轮不到。
+> **结论：「全量绿」只能在真仓根跑出来；在别处跑出的那条 fail 不是回归**（同一副本上父提交与本提交读数完全一致）。
