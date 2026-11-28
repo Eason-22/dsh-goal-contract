@@ -123,7 +123,12 @@ import {
     resolveMaxGoalRounds,
 } from './tools.js';
 import {
+    // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
+    //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
+    //   source:{kind:'system'} 的消息（DSH 0.1.7 起聊天区不渲染 ⇒ 看不见）。
+    ANOMALY_KIND,
     AUTO_CHECK_IDS,
+    TEXT_REPEAT_ANOMALY_CHECK_ID,
     buildDebtBriefing,
     classifyErrorClass,
     describeDebt,
@@ -1753,7 +1758,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.2.5';
+export const PLUGIN_VERSION = '0.2.6';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -4008,6 +4013,46 @@ export function buildDebtCompletionReminder({
         reason: 'goal-completed',
         count: open.length,
         text: buildDebtBriefing(open, now),
+    };
+}
+
+/**
+ * 造「文本重复被拦下」那条**异常提醒**的载荷（纯函数，零依赖）。
+ *
+ * ★ 为什么单独拎出来（2026-11-28，用户原话「代码原本的设计是拦截了要暴露在前端」）：
+ *   ① 记录**怎么写**与**怎么写进账本**分开 —— 写进账本那一段在 `apply()` 里（要账本服务），
+ *      这一段是纯计算，可以被直接验（临时脚本 / 真机都能调）。
+ *   ② 写进账本之后它会出现在面板的「异常提醒（纯提醒，不用处理）」那一组
+ *      （client.js 的 DASHBOARD_ANOMALY_GROUP_TITLE）—— 这是**唯一**一条
+ *      「拦了但聊天区看不见」的闸的可见出口。
+ *
+ * ★ detail 的字段**可能缺**（`count` / `unit` / `kind` 都可能没有）——
+ *   一律容错，绝不因为字段缺失抛错（抛错会连累流内截断）。
+ *
+ * @param {{count?: number, unit?: string, kind?: string}} [detail] 命中详情。
+ * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
+ */
+export function buildTextRepeatAnomalyRecord(detail) {
+    const rawCount = Number(detail?.count);
+    const countText = Number.isFinite(rawCount) && rawCount > 0
+        ? String(Math.floor(rawCount))
+        : '?';
+    const rawUnit = typeof detail?.unit === 'string' ? detail.unit : '';
+    const unitText = rawUnit.trim() === '' ? '' : rawUnit.slice(0, 40);
+    const kindText = String(detail?.kind ?? '').trim();
+    const content = `文本重复被拦截（已截断本轮）：同一段输出连续重复已达上限 ${countText} 次（到这个数就截断，不是总共只重复了这么多次）`
+        + (unitText !== '' ? `，重复内容「${unitText}」` : '')
+        + '。'
+        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
+    const evidence = `llm/stream（文本重复检测）：连续重复已达上限 ${countText} 次（配置阈值）`
+        + (unitText !== '' ? `，样本「${unitText}」` : '')
+        + (kindText !== '' ? `，类型 ${kindText}` : '');
+    return {
+        type: ANOMALY_KIND,
+        content,
+        evidence,
+        dueHint: '',
+        check: TEXT_REPEAT_ANOMALY_CHECK_ID,
     };
 }
 
@@ -9084,8 +9129,86 @@ const rememberAction = (sessionId, execution) => {
                         ? stuckState.interrupt : {};
                     return (raw.textRepeat && typeof raw.textRepeat === 'object') ? raw.textRepeat : {};
                 };
+                // ★★★ 2026-11-28（用户原话：「代码原本的设计是拦截了要暴露在前端」）：
+                //   文本重复被拦下时，除了给模型发纠偏提示，还要给**用户**留一条看得见的痕迹。
+                //   病根（本文件 :9060 那段注释自证）：steer 发的是 `source:{kind:'system'}` 的消息，
+                //   而 DSH 0.1.7 起聊天区**不渲染 context 类消息** ⇒ 提示写了也看不见 ⇒ 拦了等于静默。
+                //   另外两条闸（toolFail / loop）走 `{kind:'deny', reason:…}`，屏幕上能看到 ——
+                //   **只有 textRepeat 这条是看不见的**。
+                //   做法：走**已有的异常提醒通道**（type=anomaly，纯提醒、不用清账、不挡收尾），
+                //   面板上会落在「异常提醒（纯提醒，不用处理）」那一组（client.js 的 DASHBOARD_ANOMALY_GROUP_TITLE）。
+                //
+                // ★ onBreak 只拿得到 agent（拿不到 sessionId）⇒ 用 agent 反查会话 id。
+                //   WeakMap：不拦强引用，agent 被回收后这条映射自动消失。
+                /** @type {WeakMap<object, string>} */
+                const agentSessionIds = new WeakMap();
+                /**
+                 * 文本重复被拦下 → 写一条**异常提醒**（用户看得见；纯提醒，不用清账）。
+                 *
+                 * ★ 写失败**绝不能连累截断**：全程 try/catch，失败只 warn。
+                 *
+                 * @param {any} agent 被拦下那一轮的 agent（用来反查会话 id）。
+                 * @param {{count?: number, unit?: string, kind?: string}} detail 命中详情（字段可能缺）。
+                 * @returns {Promise<void>}
+                 */
+                const noteTextRepeatAnomaly = async (agent, detail) => {
+                    try {
+                        const sid = (agent && typeof agent === 'object')
+                            ? (agentSessionIds.get(agent) ?? '')
+                            : '';
+                        if (sid === '') {
+                            logger.warn?.(`[${name}] 文本重复已命中，但反查不到会话 id，没能记异常提醒（不影响截断）`);
+                            return;
+                        }
+                        if (!debts || typeof debts.add !== 'function') {
+                            logger.warn?.(`[${name}] 欠账服务不可用，没能记异常提醒（不影响截断）`);
+                            return;
+                        }
+                        // ★ 载荷怎么写见 {@link buildTextRepeatAnomalyRecord}（纯函数；字段缺失也容错，不许抛错）。
+                        const record = buildTextRepeatAnomalyRecord(detail);
+                        const content = record.content;
+                        // ★ 同一会话里**一模一样**的那条不重复记（免得刷屏）——
+                        //   读清单失败时**照写不误**（读失败只是没法去重，不许因此丢掉这条提醒）。
+                        try {
+                            const existing = await debts.list(sid);
+                            const duplicated = (Array.isArray(existing) ? existing : []).some((one) => one
+                                && String(one.check ?? '') === TEXT_REPEAT_ANOMALY_CHECK_ID
+                                && String(one.content ?? '') === content
+                                && String(one.status ?? 'open') !== 'done');
+                            if (duplicated) {
+                                logger.info?.(`[${name}] 同一条文本重复提醒已经在账本里，不重复记（${TEXT_REPEAT_ANOMALY_CHECK_ID}）`);
+                                return;
+                            }
+                        } catch (error) {
+                            logger.debug?.(`[${name}] 读账本去重失败（照写不误）：${error?.message ?? error}`);
+                        }
+                        const result = await debts.add({
+                            sessionId: sid,
+                            type: record.type,
+                            content: record.content,
+                            evidence: record.evidence,
+                            dueHint: record.dueHint,
+                            check: record.check,
+                            source: 'auto',
+                            anchor: null,
+                        });
+                        if (result?.ok === true) {
+                            logger.info?.(`[${name}] 已记一条异常提醒（${TEXT_REPEAT_ANOMALY_CHECK_ID}）：${content}`);
+                        } else {
+                            logger.warn?.(`[${name}] 异常提醒没记上（不影响截断）：${result?.error ?? '未知原因'}`);
+                        }
+                    } catch (error) {
+                        logger.warn?.(`[${name}] 异常提醒写入失败（不影响截断）：${error?.message ?? error}`);
+                    }
+                };
                 const streamBreaker = createStreamBreaker({
-                    getAgent: (sid) => resolveAgentOfSession(null, sid),
+                    getAgent: (sid) => {
+                        const resolved = resolveAgentOfSession(null, sid);
+                        if (resolved && typeof resolved === 'object') {
+                            agentSessionIds.set(resolved, String(sid ?? ''));
+                        }
+                        return resolved;
+                    },
                     // ★ 判据照抄 dsh-loop-guard 的 `TextRepetitionDetector`：
                     //   **连续 N 个规范化后完全相同的 text-delta** 才算重复。
                     //   不用行级判据 —— 流式输出常常是碎片（「好。」「执行。」轮转），
@@ -9106,6 +9229,14 @@ const rememberAction = (sessionId, execution) => {
                     //   下一轮很可能照旧重复，等于没修。
                     //   形状沿用 session.append 用过、宿主已经接受的那一份 UserMessage。
                     onBreak: (agent, detail) => {
+                        // ① 用户可见的那一份：**异常提醒**（写账本 ⇒ 面板「异常提醒」组里看得见）。
+                        //    ★ 写失败绝不能连累截断 —— try/catch 包住，失败只 warn。
+                        try {
+                            void noteTextRepeatAnomaly(agent, detail);
+                        } catch (error) {
+                            logger.warn?.(`[${name}] 异常提醒写入失败（不影响截断）：${error?.message ?? error}`);
+                        }
+                        // ② 给模型的纠偏提示（原有行为，一个字没改）—— 让模型别再重复下去。
                         if (!agent || typeof agent.steer !== 'function') return;
                         agent.steer({
                             id: randomUUID(),
@@ -9114,7 +9245,7 @@ const rememberAction = (sessionId, execution) => {
                             content: [{
                                 type: 'text',
                                 text: '【轮次控制】刚才那段输出被判定为**连续重复**，已截断本轮。\n'
-                                    + `依据：同一段内容连续出现 ${detail?.count ?? '?'} 次`
+                                    + `依据：同一段内容连续重复已达上限 ${detail?.count ?? '?'} 次（到这个数就截断，不是总次数）`
                                     + (detail?.unit ? `（「${String(detail.unit).slice(0, 40)}」）` : '')
                                     + '\n'
                                     + '\n'

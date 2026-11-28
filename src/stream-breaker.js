@@ -11,6 +11,12 @@
 //   一个 delta 里根本不含换行，按行切永远等不到「整行重复」。
 //   对方实测过：行级/字符级各有盲区，先照抄它验证过的那一条，不自行发挥。
 //
+// **2026-11-28 补一条**：抄来的那条只看「整条 delta 规范化后完全相同」，而这次事故
+// 是模型在 **reasoning 通道**里把同一个 8~9 字符单元连续刷了 699 次 —— reasoning 的
+// 分片碎成 1~5 个字符，规范化后多半是空串，那条判据一个都没吃到。
+// 所以补了「尾部连续周期重复」这条（见下面 detectCycleRepeat / createCycleDetector），
+// 并把 reasoning-delta 也纳入计数。两条判据任一命中即算命中。
+//
 // 三条硬约束（全部来自实测踩坑，见 docs/llm-stream-break-contract.md）：
 //   ① 有 tool-call 块开着时**不许切** —— 闭合它会提交半截调用并被执行；
 //      不闭合，BlockAssembler 也会从 delta 组装出同样的半截调用。两种都会跑一个
@@ -47,19 +53,31 @@ export function normalizeDelta(text) {
 }
 
 /**
+ * 把阈值解析成可用的数字。**两条判据共用这一份口径。**
+ *
+ * ★ 显式关闭（Infinity）和「值无效」必须走两条路。
+ *   前者是 index.js 在开关关掉时**主动**传下来的（见 index.js「关着时给 Infinity ⇒ 永不命中」），
+ *   必须原样保留成 Infinity；若走兜底分支，`Number.isFinite(Infinity) === false`
+ *   会把它当成「没配」并填 DEFAULT_DELTA_REPEAT_MAX，于是**开关关掉了却照样会截断**。
+ *
+ * @param {unknown} max
+ * @returns {number} `Infinity`（显式关闭）或一个 ≥1 的整数
+ */
+function resolveRepeatLimit(max) {
+  if (max === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
+  if (Number.isFinite(max) && max >= 1) return Math.floor(max);
+  return DEFAULT_DELTA_REPEAT_MAX;
+}
+
+/**
  * 连续相同 delta 的计数器。
  *
  * 语义完全对齐 dsh-loop-guard 的 `TextRepetitionDetector.push()`：
  * 每次喂一个 delta，相同就 +1、不同就归 1；返回是否达到阈值。
  */
 export function createDeltaCounter(max) {
-  // ★ 显式关闭（Infinity）和「值无效」必须走两条路。
-  //   前者是 index.js 在开关关掉时**主动**传下来的（见 index.js「关着时给 Infinity ⇒ 永不命中」），
-  //   必须原样保留成 Infinity；若走下面的兜底分支，`Number.isFinite(Infinity) === false`
-  //   会把它当成「没配」并填 DEFAULT_DELTA_REPEAT_MAX，于是**开关关掉了却照样会截断**。
-  const limit = max === Number.POSITIVE_INFINITY
-    ? Number.POSITIVE_INFINITY
-    : (Number.isFinite(max) && max >= 1 ? Math.floor(max) : DEFAULT_DELTA_REPEAT_MAX);
+  // ★ 显式关闭（Infinity）和「值无效」必须走两条路 —— 口径见 resolveRepeatLimit。
+  const limit = resolveRepeatLimit(max);
   let last = null;
   let count = 0;
   return {
@@ -79,6 +97,107 @@ export function createDeltaCounter(max) {
   };
 }
 
+// ── 尾部「连续周期重复」判据（2026-11-28 新增） ──────────────────────────
+//
+// 事故复盘：模型在 **reasoning 通道**里把 `\n\n**做。**` 这个 8~9 字符的单元
+// 连续重复了 699 次（turn 458 step 1，2400 个 reasoning 分片，text 分片 0 个），
+// 而旧判据只看「整条 delta 规范化后完全相同」—— reasoning 的分片碎成 1~5 个字符，
+// 规范化后多半是空串，旧判据一个都没吃到。
+//
+// 这条判据换个问法：**只看尾巴** —— 末尾是不是同一个 L 字符单元连续重复了 N 次？
+// L 取 3..64（单元下限 3：单字符刷屏交给原判据；上限 64：再长就不像「一个单元」了）。
+//
+// ★ 只认连续，绝不累计：中间插进任何不匹配的内容，周期立刻断掉重新数；
+//   计数不跨 delta、跨 block、跨 step。
+
+/** 周期判据的单元长度下限：单字符刷屏（「0」「|」）归原判据管。 */
+export const MIN_CYCLE_UNIT_LEN = 3;
+/** 周期判据的单元长度上限。 */
+export const MAX_CYCLE_UNIT_LEN = 64;
+/** 报给模型 / 写进日志的重复单元最多留多少字符。 */
+export const MAX_CYCLE_UNIT_PREVIEW = 40;
+
+/**
+ * 在一段文本的**尾部**找「同一个 L 字符单元连续重复」的段。
+ *
+ * 判据：末尾能凑出 `minCount` 个完全相同的 L 字符块 ⇒ 命中。
+ * 只取**最小**的 L（最小周期）：`ABCABCABC` 报出来的是 `ABC` 而不是 `ABCABC`。
+ *
+ * @param {string} text
+ * @param {{minCount?: number, minLen?: number, maxLen?: number}} [options]
+ *        minCount：至少要连续几个单元（默认 2）。
+ * @returns {{count: number, unit: string, kind: 'cycle'} | null}
+ */
+export function detectCycleRepeat(text, options = {}) {
+  if (typeof text !== 'string' || text === '') return null;
+  const minCount = Number.isFinite(options.minCount) && options.minCount >= 1
+    ? Math.floor(options.minCount) : 2;
+  const minLen = Number.isFinite(options.minLen) && options.minLen >= 1
+    ? Math.floor(options.minLen) : MIN_CYCLE_UNIT_LEN;
+  const maxLen = Number.isFinite(options.maxLen) && options.maxLen >= minLen
+    ? Math.floor(options.maxLen) : MAX_CYCLE_UNIT_LEN;
+  const len = text.length;
+  for (let p = minLen; p <= maxLen; p += 1) {
+    const need = minCount * p;
+    // p 越大 need 越大；长度不够就不用往下试了。
+    if (len < need) break;
+    // 末尾 need 个字符是不是以 p 为周期？错的 p 几乎第一格就露馅（成本 O(1)）。
+    let ok = true;
+    for (let j = len - 1; j >= len - need + p; j -= 1) {
+      if (text[j] !== text[j - p]) { ok = false; break; }
+    }
+    if (!ok) continue;
+    // 命中：往回找周期后缀的起点 → 真实的连续次数 + 重复单元。
+    let start = len - 1;
+    while (start >= p && text[start] === text[start - p]) start -= 1;
+    // 关系在 start 处断了 ⇒ 周期段从 start-p+1 开始（起点允许是半个单元）。
+    const regionStart = start >= p ? start - p + 1 : 0;
+    const count = Math.floor((len - regionStart) / p);
+    // 单元取**末尾这 p 个字符**：模型最后正在重复的那一段（不是某次旋转）。
+    const unit = text.slice(len - p).slice(0, MAX_CYCLE_UNIT_PREVIEW);
+    return { count, unit, kind: 'cycle' };
+  }
+  return null;
+}
+
+/**
+ * 造一个「尾部连续周期重复」检测器（**每个 block 一个**）。
+ *
+ * 它只维护该 block 已输出文本的**尾部窗口**（最近 `limit * MAX_CYCLE_UNIT_LEN`
+ * 个字符，不无限增长），每次喂一段文本就问一遍：
+ * 「末尾是不是同一个 L 字符单元连续重复了 ≥ limit 次？」
+ *
+ * @param {number} [max] 阈值；`Infinity` 表示显式关闭 ⇒ 永不命中。
+ * @returns {{push(text: string): {count: number, unit: string, kind: 'cycle'} | null,
+ *            count: number, unit: string, limit: number}}
+ */
+export function createCycleDetector(max) {
+  const limit = resolveRepeatLimit(max);
+  const windowSize = Number.isFinite(limit)
+    ? Math.max(limit * MAX_CYCLE_UNIT_LEN, MAX_CYCLE_UNIT_LEN)
+    : MAX_CYCLE_UNIT_LEN;
+  let tail = '';
+  let hit = null;
+  return {
+    /** 喂一段文本；命中返回 { count, unit, kind: 'cycle' }，没命中返回 null。 */
+    push(text) {
+      if (hit !== null) return hit;                       // 已命中就不再重算
+      if (limit === Number.POSITIVE_INFINITY) return null; // 显式关闭 ⇒ 永不命中
+      if (typeof text !== 'string' || text === '') return null;
+      tail += text;
+      if (tail.length > windowSize) tail = tail.slice(tail.length - windowSize);
+      const found = detectCycleRepeat(tail, { minCount: limit });
+      if (found !== null) hit = found;
+      return hit;
+    },
+    /** 命中时的连续次数（没命中过是 0）。 */
+    get count() { return hit === null ? 0 : hit.count; },
+    /** 命中时的重复单元（没命中过是空串）。 */
+    get unit() { return hit === null ? '' : hit.unit; },
+    get limit() { return limit; },
+  };
+}
+
 /**
  * 造一个 `llm/stream` 监听器。
  *
@@ -87,8 +206,10 @@ export function createDeltaCounter(max) {
  * @param {number} [deps.max]                          连续相同 delta 的阈值，缺省 60
  * @param {(options: any) => boolean} [deps.isAgentLoopRequest]
  *        可选精确过滤器；缺省时退化为「有 sessionId」。
- * @param {(agent: any, detail: {count: number, unit: string}) => void} [deps.onBreak]
+ * @param {(agent: any, detail: {count: number, unit: string, kind: 'cycle' | 'same'}) => void} [deps.onBreak]
  *        截断成功后回调，用来给模型发纠偏提示。
+ *        `kind` 区分命中的是哪条判据：`'same'` = 整条 delta 规范化后连续相同；
+ *        `'cycle'` = 尾部同一单元连续周期重复（这次事故的形态）。
  * @param {object} [deps.logger]
  * @returns {(options: any, next: () => AsyncIterable<any>) => AsyncIterable<any>}
  */
@@ -105,19 +226,25 @@ export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak
     return (async function* guarded() {
       /** index → { blockType, text }，顺序即流顺序。 */
       const open = new Map();
-      /** 本步的连续相同 delta 计数器。`max` 允许是函数 —— 这样改配置不用重启。 */
-      const counter = createDeltaCounter(typeof max === 'function' ? max() : max);
+      /**
+       * index → 该 block 的两条判据。
+       *
+       * ★ 按 block 分开记：用户口径「不许跨 block 累加总数」——
+       *   reasoning 块和 text 块各记各的，混着来不算连续。
+       */
+      const judges = new Map();
+      /** 阈值。`max` 允许是函数 —— 这样改配置不用重启（每条流开始时求值一次）。 */
+      const limit = resolveRepeatLimit(typeof max === 'function' ? max() : max);
 
       for await (const chunk of next()) {
         // 记录 block 生命周期，供命中时闭合用。
         if (chunk?.type === 'block-start') {
           open.set(chunk.index, { blockType: String(chunk.blockType ?? 'text'), text: '' });
+          judges.delete(chunk.index);
         } else if (chunk?.type === 'block-end') {
           open.delete(chunk.index);
-        } else if (chunk?.type === 'text-delta') {
-          const block = open.get(chunk.index);
-          if (block !== undefined) block.text += chunk.text ?? '';
-        } else if (chunk?.type === 'reasoning-delta') {
+          judges.delete(chunk.index);
+        } else if (chunk?.type === 'text-delta' || chunk?.type === 'reasoning-delta') {
           const block = open.get(chunk.index);
           if (block !== undefined) block.text += chunk.text ?? '';
         }
@@ -125,25 +252,38 @@ export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak
         // 先把这一块原样交给下游 —— 已产生的输出一律保留。
         yield chunk;
 
-        // 只在可见文本 delta 上判（reasoning 合理会复述计划，不参与这条判据）。
-        if (chunk?.type !== 'text-delta') continue;
+        // ★ text-delta 与 reasoning-delta **都参与**判据。
+        //   旧实现只判 text-delta（注释写「reasoning 合理会复述计划」），
+        //   漏掉了这次事故的真实形态：模型在 reasoning 通道里把同一个单元刷了几百次。
+        if (chunk?.type !== 'text-delta' && chunk?.type !== 'reasoning-delta') continue;
 
-        if (!counter.push(chunk.text)) continue;
+        let judge = judges.get(chunk.index);
+        if (judge === undefined) {
+          judge = { same: createDeltaCounter(limit), cycle: createCycleDetector(limit) };
+          judges.set(chunk.index, judge);
+        }
+        // 两条判据任一命中即算命中；周期判据优先（它能报出「在重复哪一段」）。
+        const cycleHit = judge.cycle.push(chunk.text);
+        const sameHit = judge.same.push(chunk.text);
+        let hit = null;
+        if (cycleHit !== null) hit = cycleHit;
+        else if (sameHit) hit = { count: judge.same.count, unit: judge.same.unit ?? '', kind: 'same' };
+        if (hit === null) continue;
 
         const tail = buildTerminal(open);
         if (tail === null) {
           // 有非 text/reasoning 的块开着 —— 切不安全，本轮放弃。
-          logger?.warn?.(`[轮次控制] 文本重复命中，但有非文本块开着，放弃截断（连续 ${counter.count} 次相同）`);
+          logger?.warn?.(`[轮次控制] 文本重复命中，但有非文本块开着，放弃截断（连续 ${hit.count} 次，判据 ${hit.kind}）`);
           continue;
         }
         for (const out of tail) yield out;
-        logger?.info?.(`[轮次控制] 已截断本轮（连续 ${counter.count} 个相同 delta，阈值 ${counter.limit}）`);
+        logger?.info?.(`[轮次控制] 已截断本轮（连续 ${hit.count} 次${hit.kind === 'cycle' ? '同一单元' : '相同 delta'}，阈值 ${limit}）`);
         // ★ 截断之后必须告诉模型「为什么停、接下来做什么」。
         //   没有这一步，截断就只是把话掐断：模型不知道自己被拦了，下一轮很可能照旧重复。
         //   失败绝不连累流（steer 收到的形状不对时宿主会抛），只记一笔。
         if (typeof onBreak === 'function') {
           try {
-            onBreak(agent, { count: counter.count, unit: counter.unit ?? '' });
+            onBreak(agent, { count: hit.count, unit: hit.unit ?? '', kind: hit.kind });
           } catch (error) {
             logger?.warn?.(`[轮次控制] 纠偏提示发送失败（不影响截断）：${error?.message ?? error}`);
           }

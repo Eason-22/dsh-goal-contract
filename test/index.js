@@ -30,6 +30,10 @@ import './upstream.test.mjs';
 //    从来没进过验收命令。垫片自检当时写了「目录里每份 *.test.mjs 都要被引用」，
 //    但报错被 node:test 吞成 uncaughtException、不改 fail 计数（见下面的自检改造）。
 import './stream-breaker.test.mjs';
+// ★★ 2026-11-28 真机事故：真实分片回归夹具（turn 458/459 命中、460 不命中）。
+//   日志只读；日志不在本机时用例 skip，不会把验收命令跑红。
+import './real-stream-fixture.test.mjs';
+import './text-repeat-anomaly.test.mjs';
 import './ledger.test.mjs';
 // 分片账本后端（shardLedgerPort）：一个目标一个 .jsonl，append 只追加一行（O(1)）。
 import './ledger-shard.test.mjs';

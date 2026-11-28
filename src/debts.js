@@ -109,6 +109,18 @@ export const ANOMALY_CHECK_ID = 'tool-anomaly';
 export const TOOL_ANOMALY_CHECK_ID = 'tool-failed-broken';
 
 /**
+ * 「文本重复被拦下」那条**异常提醒**的 check id（2026-11-28）。
+ *
+ * ★ 为什么单独一个 id：这条不是「工具坏了」，是**轮次控制**拦下的输出重复 ——
+ *   共用旧 id 的话，面板上分不清是哪种异常。
+ * ★ 身份靠 `check` 认（见 {@link isAnomalyDebt} 与 `reduceDebts`）：
+ *   所以这个 id **必须**在这两处的 check 白名单里登记 ——
+ *   不登记的话，这条读回来既不算异常提醒，又因为落盘时类型留空而**整条消失**
+ *   （比看不见更糟：用户连「被拦过」都不知道）。
+ */
+export const TEXT_REPEAT_ANOMALY_CHECK_ID = 'text-repeat-interrupted';
+
+/**
  * 异常提醒的**一句话说明**（面板分组标题 / 收尾文案共用）。
  */
 export const ANOMALY_HINT = '纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
@@ -141,6 +153,8 @@ export function isAnomalyDebt(debt) {
     if (type === ANOMALY_KIND) return true;
     const check = String(debt.check ?? '').trim();
     if (check === TOOL_ANOMALY_CHECK_ID || check === ANOMALY_CHECK_ID) return true;
+    // ★ 2026-11-28：文本重复被拦下的那条（专属 check id）也是异常提醒。
+    if (check === TEXT_REPEAT_ANOMALY_CHECK_ID) return true;
     const content = String(debt.content ?? '');
     return content.includes('可能坏了') && (type === '' || type === 'loose-end');
 }
@@ -224,6 +238,8 @@ export const AUTO_CHECK_LABELS = Object.freeze({
     'temp-leftover': '本会话写过的临时路径仍存在',
     'tool-failed': '最近有失败的工具调用',
     'tool-failed-broken': '工具异常提醒（这个工具可能坏了）',
+    // ★ 2026-11-28：文本重复被拦下的那条（专属 check id，见 TEXT_REPEAT_ANOMALY_CHECK_ID）。
+    'text-repeat-interrupted': '文本重复被拦截（已截断本轮）',
 });
 
 /** 欠了多久开始**标黄**（24 小时）。 */
@@ -444,6 +460,9 @@ export function reduceDebts(entries) {
             const anomaly = rawType === ANOMALY_KIND
                 || rawCheck === TOOL_ANOMALY_CHECK_ID
                 || rawCheck === ANOMALY_CHECK_ID
+                // ★ 2026-11-28：文本重复被拦下的那条（专属 check id）同样归 anomaly ——
+                //   不登记的话，这条读回来既不是异常提醒，又因类型留空被整条丢掉。
+                || rawCheck === TEXT_REPEAT_ANOMALY_CHECK_ID
                 || (rawContent.includes('可能坏了') && (rawType === '' || rawType === 'loose-end'));
             const type = anomaly ? ANOMALY_KIND : (isDebtKind(rawType) ? rawType : '');
             if (type === '') continue;

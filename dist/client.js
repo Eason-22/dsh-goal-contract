@@ -1,4 +1,4 @@
-/* source-sha256: cbb0959b08e7f1f4 */
+/* source-sha256: 9d57d7aa4307c0df */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -1618,6 +1618,11 @@ window.__ModuleLoader__.load({
         if (type === ANOMALY_KIND) return true;
         const check = String(debt.check ?? '').trim();
         if (check === TOOL_ANOMALY_CHECK_ID || check === ANOMALY_CHECK_ID) return true;
+        // ★ 2026-11-28：文本重复被拦下的那条。**必须与服务端 src/debts.js 的
+        //   TEXT_REPEAT_ANOMALY_CHECK_ID 同步**（本文件自己写着「改一处就要改另一处」）。
+        //   当前运行时前端拿到的是归约后的 type='anomaly'，走上面第一条就命中；
+        //   这里补登记是为了「前端将来直接读原始账本条目」时不会漏判。
+        if (check === 'text-repeat-interrupted') return true;
         const content = String(debt.content ?? '');
         return content.includes('可能坏了') && (type === '' || type === 'loose-end');
     }

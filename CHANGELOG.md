@@ -4,6 +4,34 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.6 — 2026-11-28
+
+中文 / English
+
+### 中文
+
+这一版修的是一个「该拦却拦不住」的缺陷，功能本身没有增加。
+
+**思考通道以前完全不参与判据。** 那条判据只看正文，而 2026-11-28 那次事故里，重复全部发生在思考区——那一步进来 2400 个思考分片、正文分片是 0，计数器一个数都没吃到。现在思考与正文一样参与。
+
+**原来的判据数不到真实的重复形态。** 旧判据是「同一个小碎片连续出现 30 次」，而真实形态是「同一小段循环几百遍」：拿那 2400 个真实分片喂给旧判据，最长只连了 2 次。新增「尾部同一单元连续重复」判据（单元 3~64 字符，默认阈值仍是 30），两条判据任一命中即拦截。**只认连续、不累计**：中间插进任何别的内容就归零重算，跨步跨块都不累加。
+
+**拦下之后你能看见了。** 以前它只发一条模型可见的纠偏消息，聊天区不渲染，所以你什么都看不到。现在会在目标面板的「异常提醒（纯提醒，不用处理）」组里留一条记录，写明连续重复已达上限多少次、重复的是什么；它不挡收尾、不进未完结计数。
+
+真实日志回归：458 那轮连刷 699 次、459 那轮 920 次，都命中；460 那轮只连 24 次，正确地不命中。测试：1816 个全通过，进程退出码 0。
+
+### English
+
+This release fixes a defect where the interruption failed to fire when it should have. No new capability was added.
+
+**The reasoning channel never participated.** The check only looked at visible text, but in the incident on 2026-11-28 every repetition happened in the reasoning stream — that step received 2,400 reasoning deltas and zero text deltas, so the counter never saw a single one. Reasoning now takes part exactly like visible text.
+
+**The old check also could not see the real shape.** It required the same small fragment 30 times in a row, while the real pattern was one short unit looping hundreds of times: fed the 2,400 real deltas, it never counted more than 2. A new "same unit repeating at the tail" check was added (unit length 3–64 characters, default threshold still 30); either check firing interrupts the turn. **Only contiguous runs count, never accumulated totals**: any different content in between resets the count, and it never adds up across steps or blocks.
+
+**You can now see it happen.** Previously the interrupt only sent a steer message that the chat view does not render, so nothing was visible. It now leaves a record in the "anomaly reminders (informational only)" group of the goal panel, stating how many repetitions the run reached and what the repeated content was; it does not block completion and is not counted as an open debt.
+
+Real-log regression: the 458 turn repeated 699 times and the 459 turn 920 times, both interrupted; the 460 turn repeated only 24 times and correctly was not. Tests: 1,816 passing, process exit code 0.
+
 ## 0.2.5 — 2026-11-28
 
 中文 / English
