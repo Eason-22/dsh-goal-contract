@@ -76,9 +76,22 @@ const EXEC = { agent: { session: { id: 's1' } } };
 const isolateWorkspace = () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ws-'));
   const previous = process.cwd();
+  const previousPwd = process.env.PWD;
   process.chdir(workspace);
+  // ★★ 只换 process.cwd() **不够**（2026-11-28：修「只有 Linux CI 红」的那 4 条）：
+  //   插件判「会话工作区根」的探测顺序是 `exec.cwd → … → env.PWD → process.cwd()`
+  //   （src/rules.js `detectWorkspaceRoot`），而 `process.chdir()` **不会**改 `env.PWD`。
+  //   ⇒ Linux 上 env.PWD 仍指向**仓库根** → 该根被判成「可信」→ 回合结束时 git 三项
+  //     （git-dirty / git-unpushed / version-bumped）对着**真仓库**跑 →
+  //     多出 3 条与本用例无关的欠账（「必须恰好 1 条」变成「实际 4 条」）。
+  //   Windows 上 env.PWD 是 MSYS 风格的 `/c/...`，Windows 眼里那个路径不存在 →
+  //     git 命令根本起不来 → 碰巧不红 —— 这就是「本地全绿、Linux CI 全红」的全部原因。
+  //   口径：隔离工作区 = cwd **和** env.PWD 一起换（env.PWD 跟着 cwd 走）。
+  process.env.PWD = workspace;
   return () => {
     try { process.chdir(previous); } catch { /* 目录被删也要还原回去 */ }
+    if (previousPwd === undefined) delete process.env.PWD;
+    else process.env.PWD = previousPwd;
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* 清理失败不影响结论 */ }
   };
 };

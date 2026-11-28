@@ -73,6 +73,18 @@ const textOf = (node, out = []) => {
 };
 const text = (node) => textOf(node).join('');
 
+// ★ 把 epoch 毫秒渲染成**本地时区**的 'YYYY-MM-DD HH:MM:SS'（面板上就是这一个形状）。
+//   为什么测试里要自己写一份：期望值必须**跟着运行时区走**。
+//   写死 '2023-11-15' 那种字面量，等于把「本地时区」当成了输入 ——
+//   同一个时刻在 UTC 与 +08:00 下渲染出两个不同的日期，必然有一边红。
+//   这里用本地取值器（getFullYear/getMonth/…），跟面板用的是同一个时区，两个时区下都成立。
+const localStamp = (ms) => {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} `
+    + `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+
 // 一条**已结清**的欠账（服务端载荷的形状）。
 const CLOSED_ONE = {
   id: 'd9',
@@ -184,9 +196,24 @@ test('★ 「已完结」区：显示 结清时间 / 谁结清的 / 结清原因
     const row = findOne(after, 'debt-closed-row');
     assert.ok(row, '展开后有已完结的那一条');
     assert.match(text(row), /补 README/, '显示内容');
-    assert.match(text(row), /2023-11-15/, '显示结清时间');
+    // ★ 结清时间：期望值由**同一个时刻按本地时区渲染**得到，不写死某一个时区的字面量。
+    //   CLOSED_ONE.settledAt = 1700000600000，在 +08:00 渲染成 '2023-11-15 06:23:20'，
+    //   在 UTC 渲染成 '2023-11-14 22:23:20'。以前这里写死 '/2023-11-15/'，那正是**北京时区**
+    //   的渲染结果：CI（UTC）下同一条必红、本地（+08:00）永远绿。
+    //   现在期望值跟着运行时区走，两个时区下都成立，而且照样钉死了「显示的就是那一刻」
+    //   （原来只验了日期里的年月日，比现在更松，不是更紧）。
+    const expectedSettledAt = localStamp(CLOSED_ONE.settledAt);
+    const rowText = text(row);
+    assert.match(rowText, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, `结清时间的格式：${rowText}`);
+    assert.equal(rowText.slice(0, expectedSettledAt.length), expectedSettledAt, `显示结清时间：${rowText}`);
     assert.match(text(row), /用户结清/, '显示谁结清的');
     assert.match(text(row), /写完了/, '显示结清原因');
+    // ★ 时间之外的内容**逐字**验（时间那一段单独拎出来，不掺进字面量里）。
+    assert.equal(
+      rowText.replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '<时间>'),
+      '<时间>承诺补 READMEdocs/README.md用户结清写完了重开',
+      `除结清时间外，其余内容必须逐字对得上：${rowText}`,
+    );
     // ★ 重开 → 写 reopen（**不删历史**）。
     const reopen = findOne(after, 'debt-closed-reopen');
     assert.ok(reopen, '每条有「重开」按钮');

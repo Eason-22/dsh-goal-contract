@@ -17,14 +17,21 @@ permissions:
 
 jobs:
   test:
-    name: Node 22 / ${{ matrix.os }}
+    name: Node ${{ matrix.node }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # 固定时区：CI runner 默认 UTC，开发机可能是 +08:00。
+    # 不显式声明时，「测试里写死了本地时间」这类问题只会在 CI 上以「差 8 小时」的形式暴露，
+    # 本地怎么跑都绿 —— 那正是最难查的一类红。写死 UTC 等于把这条口径钉在流程里。
+    env:
+      TZ: UTC
     strategy:
       # 一个平台挂了，另一个照样跑完 —— 两边的失败原因往往不一样，
       # 一起看才知道是「这平台的问题」还是「代码的问题」。
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        # 版本只在这里写一次：job 名、setup-node 都从它来，改版本不会再出现「名字还写着旧版本」。
+        node: [24]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,7 +39,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           # 故意不开 cache：setup-node 的 cache 需要 lock 文件才能算缓存键，
           # 而本仓库没有 lock 文件（见下一步的说明）。
 
@@ -60,6 +67,8 @@ jobs:
   env-independence:
     name: Env independence (checkout path is not plugins)
     runs-on: ubuntu-latest
+    env:
+      TZ: UTC
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -72,7 +81,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          # 与上面那个 job 保持一致：Node 22。
+          # 与上面那个 job 保持一致（engines 要求 >=24）。
           node-version: 24
           # 同样故意不开 cache：setup-node 的 cache 需要 lock 文件才能算缓存键，
           # 而本仓库没有 lock 文件（见上面那个 job 的说明）。
