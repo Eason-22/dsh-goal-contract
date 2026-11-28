@@ -4,6 +4,68 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.3 — 2026-11-28
+
+### 中文
+
+**修好「循环检测在真机上从不触发」——它把每次调用都会变的**耗时**当成了「结果不同」**
+
+循环检测判定「原地打转」的条件是「调用相同 **且** 结果相同」。真机上跑同一条命令四次，
+结果明明是同一份输出，检测器却认为每次都不一样，于是第 4 次照样放行。
+
+根因在结果指纹：`resultKey` 原来是 `hashText(resultText)`，**原样把整段结果拿去哈希**。
+而工具结果里带 `durationMs` 这类耗时字段（`dsh-ops` 的 `execution.js:103` 会写
+`durationMs: Math.round(performance.now() - start)`），每跑一次就差几毫秒 ——
+指纹每次都不同，「结果相同」这个条件永远不成立。
+
+原有的 `normalizeVolatile` 兜不住它：那个正则只吃 **≥10 位**数字（毫秒时间戳的量级），
+而 `durationMs` 只有三位。
+
+改法是**按字段名挑、不按位数一刀切**：新增 `VOLATILE_TIMING_RE`，只把
+`durationMs` / `elapsedMs` / `tookMs` 这类**耗时**字段的值换成 `<num>`。
+
+为什么不一刀切掉所有数字：结果里「3 个文件 → 4 个文件」是**有进展**，只有**耗时**才是
+「没进展」。一刀切会把这两者混成一样，反而制造误报。
+
+配套加了两条用例：一条固定「结果完全一致 → 第 4 次拦」，一条固定
+「只有耗时不同 → 不许当成结果不同」。全套 1806 条测试通过。
+
+同时补上一份真机验证记录 `docs/verification-2026-11-28.md`：三组对照（开 / 关 / 回归）
+的真实读数、面板关掉检测器的路径、桌面端与 web 端的实测证据，以及三条「容易骗自己」的坑
+（`continuum_restart` 返回「已受理」不等于已执行，要认 GUI 端口真的变了）。
+
+### English
+
+**Fixed "loop detection never fires on a real host" — it treated per-run **timing** as "different result".**
+
+Loop detection fires when "the call is identical **and** the result is identical". On a real host we
+ran the same command four times; the output was byte-identical, yet the detector saw a different
+result every time and let the fourth call through.
+
+Root cause was the result fingerprint: `resultKey` was `hashText(resultText)`, hashing the whole
+raw result. Tool results carry timing fields such as `durationMs` (`dsh-ops` writes
+`durationMs: Math.round(performance.now() - start)` in `execution.js:103`), which differ by a few
+milliseconds on every run — so the fingerprint never matched and "same result" never held.
+
+The existing `normalizeVolatile` could not absorb it: that regex only matches **10+ digit**
+numbers (millisecond-timestamp scale), while a `durationMs` value has three digits.
+
+The fix keys on the **field name** instead of digit count: a new `VOLATILE_TIMING_RE` rewrites only
+the value of **timing** fields (`durationMs` / `elapsedMs` / `tookMs` …) to `<num>`.
+
+It deliberately does not blank out every number: in a result, "3 files → 4 files" is **progress**,
+while only **elapsed time** means "no progress". Blanking everything would conflate the two and
+create false positives.
+
+Two tests pin the behaviour: one requires that an identical result trips on the 4th call, the other
+requires that a timing-only difference is never mistaken for a different result. Full suite:
+1806 passing.
+
+Also added a real-host verification record, `docs/verification-2026-11-28.md`: the on / off /
+regression readings, the settings-page path for switching a detector off, the desktop and hosted-web
+evidence, and three "easy to fool yourself" pitfalls — including that `continuum_restart` answering
+"accepted" does not mean it executed; the GUI port actually changing is the evidence.
+
 ## 0.2.2 — 2026-11-28
 
 ### 中文

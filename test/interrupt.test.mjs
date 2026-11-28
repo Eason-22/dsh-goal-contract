@@ -159,6 +159,38 @@ test('★★ 循环检测 · 同参数但**结果每次都不同** → 不拦（
     );
 });
 
+test('★★★ 循环检测 · 结果里只有**耗时**不同（durationMs）→ 拦（耗时不是进展）', () => {
+    const tracker = createInterruptTracker({ toolFail: { max: 6 }, loop: { max: 3 } });
+    const call = { toolName: 'ops_bash', args: { command: 'echo hi', description: 'same' } };
+
+    for (let i = 1; i <= 4; i += 1) {
+        const blocked = tracker.judge(call);
+        if (i === 4) {
+            assert.equal(
+                blocked?.kind,
+                'loop',
+                '只有耗时（durationMs）不同 = 结果本身没变 = 在原地打转，第 4 次必须拦',
+            );
+        }
+        tracker.record(ok(call.toolName, call.args, `ok\ndurationMs: ${100 + i * 7}`));
+    }
+});
+
+test('★★★ 循环检测 · 结果**文字**不同 → 不拦（归一化不许过头）', () => {
+    const tracker = createInterruptTracker({ toolFail: { max: 6 }, loop: { max: 3 } });
+    const call = { toolName: 'ops_bash', args: { command: 'echo hi', description: 'same' } };
+
+    for (let i = 1; i <= 4; i += 1) {
+        tracker.record(ok(call.toolName, call.args, `第${i}次输出：完全不同的内容 ${'abc'[i % 3]}`));
+    }
+
+    assert.equal(
+        tracker.judge(call),
+        null,
+        '内容真的变了 = 有进展 = 不许误报成循环（归一化只该吃掉耗时，不该吃掉正文）',
+    );
+});
+
 test('★ 循环检测 · 来回摆 A→B→A→B → 拦', () => {
     const tracker = createInterruptTracker({});
 

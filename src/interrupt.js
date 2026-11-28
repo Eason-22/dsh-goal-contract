@@ -34,6 +34,18 @@ export const DEFAULT_LOOP_MAX = 3;
  */
 const VOLATILE_NUMBER_RE = /\d{10,}/g;
 
+/**
+ * 易变的**耗时**字段（`durationMs` / `elapsedMs` / `tookMs` 之类）：
+ * 值不管几位数都换成 `<num>`。
+ *
+ * ★ 为什么单列这一条：`VOLATILE_NUMBER_RE` 只吃 ≥10 位数字（毫秒时间戳的量级），
+ *   而真机的 `durationMs` 只有三位 —— 不单列它，耗时每次都不同，
+ *   「结果相同」永远不成立，循环检测在真机上从不触发。
+ * ★ 为什么按**键名**挑、而不是按位数一刀切：结果里「3 个文件 → 4 个文件」
+ *   是**有进展**，只有**耗时**才是「没进展」——按位数一刀切会把两者混成一样（误报）。
+ */
+const VOLATILE_TIMING_RE = /((?:"|')?[\w]*(?:duration|elapsed|took)[\w]*(?:"|')?\s*[:=]\s*)\d+/gi;
+
 /** 稳定序列化参数时的最大递归深度（防深对象打爆栈）。 */
 const MAX_ARGS_DEPTH = 6;
 
@@ -160,7 +172,7 @@ export function createInterruptTracker(config) {
             history.push({
                 callKey: hashText(`${toolName}\u0000${argsText}`),
                 normCallKey: hashText(`${toolName}\u0000${normalizeVolatile(argsText)}`),
-                resultKey: hashText(resultText),
+                resultKey: hashText(normalizeVolatile(resultText).replace(VOLATILE_TIMING_RE, '$1<num>')),
             });
             while (history.length > historyLimit) history.shift();
         } catch {
