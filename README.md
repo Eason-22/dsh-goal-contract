@@ -6,9 +6,17 @@ Current version: 0.2.3
 （objective / allow / deny / acceptance），把 append-only 变更台账记下来，用**确定性规则**找出偏离
 （路径 / 命令 / 无理由改目标 / 长期无进展），并在 AI 原地打转、连续失败、输出重复或卡住时**停下来**。
 
-> **「相对受控」是实话，不是谦虚**：五道拦停里只有 **2 道是真硬闸**（循环检测会永久拦死、
-> 卡住检测会直接问你），另外 3 道是「停这一轮 + 留一句『继续』的出路」和纯软提示。
-> 逐条硬度见「强制打断 / 卡住检测 / 轮次软提示」三行。
+> **「相对受控」是实话，不是谦虚**：**这不是一套「什么都拦得住」的机制** —— 真硬闸只有
+> 循环检测和卡住检测两道，其余是停一轮或纯提示。逐条见下面这张表。
+
+| 机制 | 默认阈值 | 硬度 | 拦完怎么样 |
+|---|---|---|---|
+| 循环检测 `loop` | 3 | **真硬** | 永久拦死，必须换做法 |
+| 卡住检测 `stuck` | 2 | **真硬** | 直接问你（report-only / research / research-after） |
+| 工具连续失败 `toolFail` | 6 | 停一轮 | 回「继续」就放行 |
+| 文本重复 `textRepeat` | 30 | 停一轮 | 同上 |
+| 轮次软提示 `shortfall` | 3 | **纯软** | 只提醒，不拦 |
+| 漂移守卫（路径/命令被禁） | 无阈值 | 硬拒 | 直接拒绝该次调用 |
 
 - 出处与设计意图：[`ORIGIN.md`](./ORIGIN.md)（自建插件，不是上游 fork）
 - 当前实现到哪一步：**看下面这份清单**
@@ -28,7 +36,7 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 
 ## 当前状态（2026-11-09 收口）
 
-- **用例**：跑 `node --test test/index.js`，**以实跑输出为准**（本 README **不写死条数** ——
+- **用例**：跑 `node --test test/`，**以实跑输出为准**（本 README **不写死条数** ——
   条数会随用例增删漂移，写死就等于在文档里埋一句迟早变假的实话）。
   当前的静态规模参考：**154 个测试文件**（`test/*.test.mjs`）。
 - **目标契约面板已真机验过**：状态条显示「修订 N 次 · 二审开启 · 引擎 active · 已跑 N 轮」，
@@ -41,7 +49,7 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 
 | 项 | 位置 | 说明 |
 | --- | --- | --- |
-| 插件包元数据 | `package.json` | `name=dsh-goal-contract`、`type=module`（**没有 `private` 字段** —— npm 不再拒收）、`repository` / `homepage` / `bugs` 已补齐（**`author` 与 `engines` 仍缺**，见「当前状态」）、`exports["."]=./src/index.js`（**不写 `main`**，原因见文末「源码目录为什么是 src/」）、`exports["./client"]=./dist/client.js`（客户端入口）、`exports["./locale/*.json"]`、`exports["./icon"]`；`dsh.client={platform:"web",immediately:true,inject:["@deepseek-ai/dsh-client-ui-conversation"]}`（照官方模板） |
+| 插件包元数据 | `package.json` | `name=dsh-goal-contract`、`type=module`（**没有 `private` 字段** —— npm 不再拒收）、`repository` / `homepage` / `bugs` 已补齐、**`author` 与 `engines.node` 也已补上（2026-11-28，发版阻塞项清零）**、`exports["."]=./src/index.js`（**不写 `main`**，原因见文末「源码目录为什么是 src/」）、`exports["./client"]=./dist/client.js`（客户端入口）、`exports["./locale/*.json"]`、`exports["./icon"]`；`dsh.client={platform:"web",immediately:true,inject:["@deepseek-ai/dsh-client-ui-conversation"]}`（照官方模板） |
 | 组合层声明 | `cordis.patch.yml` | `- insert: [{ id: dsh-goal-contract, name: dsh-goal-contract, config: {} }]`（解析键必须与包名一致） |
 | 展示资源 | `locale/en.json`、`locale/zh.json`、`icon.svg` | `meta.title` / `meta.description` 双语；图标是原创的圆环 + 靶心（不引外部资源） |
 | 插件入口 | `src/index.js` | `export const name` + `export function apply(ctx, config)`；挂载时建账本 → 注册目标工具 → 接漂移守卫 → 接 LLM 二审 → 注册只读状态路由 → `ctx.provide('goalContract', …)` 注册服务 |
@@ -53,22 +61,22 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 | **其余三个工具（补齐到 15 个）** | `src/tools.js` | `goal_contract_claim`（**合并闸**：一次调用同时完成「记一次对账 + 拉看板 + 登记本会话的占用范围」三件事）/ `goal_settle_queue`（**直接销账**：把一条未完结事项销成 done / dropped，**不必绕道 `goal_route`**）/ `goal_status`（**只读仪表盘**：目标做到哪一步 —— 完成条数 / 百分比 / 里程碑清单；查一次不动账本）。加上欠账三件套（`goal_owe` / `goal_settle` / `goal_debts`），模型侧工具共 **15 个**（`GOAL_TOOL_NAMES`） |
 | 确定性漂移规则 | `src/rules.js` | `evaluateAction({contract, action})` → `{verdict:'ok'|'soft'|'hard', rule, detail}`；规则：`path-denied` / `path-not-allowed` / `command-denied`（hard）、`no-progress`（≥6 轮，soft）；路径归一化 + `**` 前缀匹配；**纯函数、零副作用、同输入同输出** |
 | 漂移守卫接线 | `src/index.js` | 挂在宿主 `ctx.tools.guard`（单调守卫：被拒就不会被别的监听器翻回来）；hard → 中文拒绝文本（规则名 + 命中边界 + 怎么办）；soft → 不拦，记 warn 并进 `service.softSignals`；**没有契约 → 一律放行** |
-| 只读状态路由 | `src/state-route.js` | `GET /api/dsh-goal-contract/state?sessionId=…`；**只允许当前会话**（别的 id → 403，不回任何契约内容）；没有契约 → 200 + 空契约 |
+| 只读状态路由 | `src/state-route.js` | `GET /api/dsh-goal-contract/state?sessionId=…`；**鉴权口径**：请求必须显式带 `sessionId`，且该会话必须是**宿主认识的**（`isKnownSession`）。**缺 id 或不认识 → 403**（`session-id-required`）。★ 注意这里**没有**「当前会话」这道门 —— 任何宿主认识的会话 id 都能查自己的契约；跨会话拿不到别人的内容，是因为 id 本身对应各自会话，不是因为有一道全局门。没有契约 → 200 + 空契约 |
 | 「目标追踪」选项卡 | `src/client.js` | 注册 `conversation.view`；**产物导出 `{ inject, apply }`**（插件身份由 `window.__ModuleLoader__.load({ id: 'dsh-goal-contract' })` 的 id 决定）；**页签内没有子页签**（`GOAL_SUB_TABS` 是空数组，旧 UI 已整个撤完）—— 页签内就是**顶部通栏 + 三列仪表盘**；原「变更台账」现在是顶栏里的**「调整记录」浮层**；视觉只用 `var(--dsw-*)` 变量 |
 | 客户端构建 | `src/client.js`（构建段）→ `dist/client.js` | `npm run build:client`（= `node src/client.js`）：零依赖、确定性、可重复执行；产物带源码 sha256，源码改了没重建会被用例当场发现。**只校验不写盘**：`node src/client.js --check`（产物不同步 → 退出码 1） |
 | LLM 二审（软信号） | `src/critic.js` | 软漂移信号交给云端模型做一次独立判断：用 `ctx.get('llm')` 的 `stream()`；**只记录不拦截**；**失败一律降级**；节流：同会话每 N 轮最多一次 |
 | 本会话未完结事项 | `src/debts.js` + `src/tools.js` + `src/state-route.js` + `src/index.js` | 四类欠账（promise / owed / loose-end / temp-file）+ 两个写工具（`goal_owe` / `goal_settle`）+ 一个只读查询工具（`goal_debts`）+ 未完结事项的销账入口（`goal_settle_queue`）+ 合并闸（`goal_contract_claim`）+ 只读仪表盘（`goal_status`）+ **证据必填** + **goal_complete 硬拦** + **归档硬拦**（`workspace/session-activity`）+ **开工前注入（最多 3 条）** + **五个客观自动检查项**（turn 结束只记不拦）+ 面板**带表头的表格**；详见下面「本会话未完结事项」一节 |
 | 验收可勾选（结案） | `src/client.js` + `src/ledger.js` + `src/state-route.js` | 验收点每条一个复选框：勾上 → **删除线 + 变灰**；卡片显示 **「已完成 N/M」**；全勾 → 「全部里程碑 / 阶段已完成，可以结案了」，没全勾 → 「还差 N 个里程碑 / 阶段没勾」（**不静默禁用**）。状态走**账本新条目 `accept`**：**只追加不改历史**，归约时**最后一条说了算**，所以刷新/重启后勾选态仍在 |
 | **验收条目 + 里程碑（两层）** | `src/rules.js`（形状口径）+ `src/ledger.js`（归约）+ `src/tools.js`（`goal_accept` / `goal_complete`）+ `src/state-route.js`（面板勾选）+ `src/client.js`（两层渲染） | 每条验收可以挂**若干里程碑**（`{id,title,evidence,done,doneAt}`）：`goal_accept` 多一个可选的 `milestone`（序号或 id）→ **只标那一个里程碑**；`goal_complete` 遇到**没做完的里程碑**会拒绝并**逐条列出还差哪几条**；降级判定改按**里程碑总数**比（删一条 = 降级，追加不算）；面板把里程碑渲染成条目下面的子项，可单独勾。**旧式字符串验收照旧能用**（摊平成「没有里程碑的条目」，收尾不拦） |
-| **自动目标卡 + 未完结事项（新想法）** | `src/goal-card.js` + `src/queue.js` + `src/index.js`（两个钩子）+ `src/ledger.js`（kind `card` / `queue`）+ `src/state-route.js` + `src/client.js` | **模型只抽取** quote/hint/near/conf 四个字段，**路由全在代码**：命中某条且置信度够 → 挂 note；其余 → 进未完结事项（新想法）；`objective` **只从契约取**（全仓没有改它的路径，用例 grep 源码钉住）。用户发话后与轮末**各触发一次**；失败（没 llm / 超时 / 非法 JSON / 字段缺失）→ **保留旧卡**。**面板**：未完结事项（新想法）与「本会话未完结事项（四类欠账）」**在同一列展示**（用户 2026-11-26 原话：「欠账清单跟未完结事项，你把这两个合并成一个，他们都要显示在那个『未完结事项』里面去」） |
-| **强制打断（三个检测器）** | `src/interrupt.js` + `src/index.js`（接线） | 纯逻辑的**判定内核**（不碰宿主、不碰 IO）：`record()` 登记一次工具调用 / `judge()` 回答「这一次该不该拦」/ `reset()` 回合结束清计数。命中任一检测器就拦：① **toolFail**（同一个工具 `isError` 连续 N 次，默认 6）② **loop**（调用参数 + 结果指纹连续没新东西，默认 3，或来回摆 A→B→A→B） |
+| **自动目标卡 + 未完结事项（新想法）** | `src/goal-card.js` + `src/queue.js` + `src/index.js`（两个钩子）+ `src/ledger.js`（kind `card` / `queue`）+ `src/state-route.js` + `src/client.js` | **模型只抽取** quote/hint/attach/action/near/conf **六个字段**（`attach`/`action` 是**第二层**，**可选** —— 缺了就按旧口径推导），**路由全在代码**：命中某条且置信度够 → 挂 note；其余 → 进未完结事项（新想法）；`objective` **只从契约取**（全仓没有改它的路径，用例 grep 源码钉住）。用户发话后与轮末**各触发一次**；失败（没 llm / 超时 / 非法 JSON / 字段缺失）→ **保留旧卡**。**面板**：未完结事项（新想法）与「本会话未完结事项（四类欠账）」**在同一列展示**（用户 2026-11-26 原话：「欠账清单跟未完结事项，你把这两个合并成一个，他们都要显示在那个『未完结事项』里面去」）。**目标卡部分：服务端产出、面板未渲染**（`formatGoalCard` 零调用点）；下面讲的都是**路由** |
+| **强制打断（三个检测器）** | `src/interrupt.js` + `src/index.js`（接线）+ `src/stream-breaker.js` | 纯逻辑的**判定内核**（不碰宿主、不碰 IO）：`record()` 登记一次工具调用 / `judge()` 回答「这一次该不该拦」/ `reset()` 回合结束清计数。命中任一检测器就拦：① **toolFail**（同一个工具 `isError` 连续 N 次，默认 **6**）② **loop**（调用参数 + 结果指纹连续没新东西，默认 **3**，或来回摆 A→B→A→B）③ **textRepeat**（**文本重复**：判据是 `src/interrupt.js` 的 `detectTextRepeat`，默认 **30**；接线在 `src/index.js:9164`「★★ 第三个检测器：文本重复 → 中途打断」，配套还有 `src/stream-breaker.js`）。★ `src/interrupt.js` 头注释只写了**两个检测器**（工具连续失败 / 循环检测）—— 第三个（文本重复）的判据在**同一个文件**（`interrupt.js:280,354`），接线在 `src/index.js` |
 | **卡住检测 + 轮次控制设置** | `src/stuck.js` + `src/index.js`（接线） | 同一个问题连续 N 轮没进展 → **强制**按配置执行一个动作（`report-only` / `research` / `research-after`）；阈值与动作写在插件状态目录的 **`stuck-config.json`**（面板改 → 落盘 → 立刻生效），**硬闸**（会拦） |
 | **轮次控制 · 软提示** | `src/shortfall.js` + `src/index.js`（接线） | 「连着几次没干好 → 提醒一句」的**软提示**层：**只提醒、不拦**；阈值来自 `shortfall.threshold`（默认 3），语义判定「没干好」有两个来源（主代理自我验收没通过 / 用户驳回），两个来源都先**二次确认**再计数 |
 | **目标与里程碑变更台账** | `src/changelog.js` + `src/changelog-store.js` | 把账本里的**变更事件**归约成用户要看的**「调整记录」**条目（`CHANGELOG_KINDS` 与面板的 `LEDGER_VISIBLE_KINDS` **同一把尺子**：只认 `declare` / `amend`）；`changelog.js` 是**零依赖纯函数**，`changelog-store.js` 负责落盘到 `<插件目录>/data/<目标id>/` 并做两级过期清理 |
 | **目标路由闸（拦住模型四选一）** | `src/rules.js`（判定）+ `src/index.js`（待处理路由 + pre-execute 拦截）+ `src/tools.js`（`goal_route`）+ `src/ledger.js`（kind `route`） | 人类回合里「这句话挂不上任何验收条」→ 生成**待处理路由** → 拦住**有副作用**的调用（写文件 / 跑命令 / 派活 / 改账本 / **桌面控制族** / 真在改目标的原生 `update_goal`），只读工具与 `goal_route` 本身不拦 → 模型必须四选一：**append**（`objective` **只追加**）/ **replace**（**整段替换**，旧目标原样留在账本里）/ **queue**（进未完结事项（新想法），状态跟着走）/ **skip**（**必须写理由**，理由进账本）；`append` **只在人类回合允许**；**有效期 + 回合边界**两层兜底（自动按 queue 处理）→ 不会卡死；**同一句话不会重复 arm**（已处理的不再 arm → 审计不说假话）。★ 闸的触发**与「卡片有没有生成成功」彻底解耦**（验收条为空 / 无 llm / 原话没接地时照样亮）。★ **目标已完成**时再多两个出口：**reopen**（重开某条已做完的里程碑）/ **add**（新增一条里程碑）—— 目标做完了又来新工作不许直接放行（详见下面「目标路由闸」一节） |
-| ❌ 已移除：跳转会话 | —— | 曾经做过「点按钮切到另一场会话」，**已按用户口径删除**：原文就在当前会话，「跳到某一场会话」不是用户要的。现在叫「**展开原文**」，就地展开、**不切会话**（有用例断言 `openSession` 一次都没被调）。原因见下面「检索锚点」一节 |
-| 测试垫片 | `test/index.js` | Node v24 的 `node --test <目录>` 不展开目录，靠这个垫片把用例装进来；并自带「新增用例必须被引用」的防复发自检 |
-| 用例（**全量**；**条数以 `node --test plugins/dsh-goal-contract/test/index.js` 的实跑输出为准** —— 本 README 不写死条数；当前静态规模 **154 个测试文件**） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_debts` 真实路径、maxGoalRounds 配置）/ **验收两层**（两种形状、按里程碑勾选、里程碑没做完不许收尾、按里程碑总数判降级、面板两层渲染）/ **自动目标卡 + 未完结事项（新想法）**（四字段抽取、代码路由、objective 不被改写、队列留原话、id 按文本去重、硬超时兜级、上一版卡片入输入）/ **目标路由闸**（两道闸放一起，都放在 `test/goal-change-gate.test.mjs`：拦截生效、四个 action 各一条、skip 缺理由被拒、非人类回合 append 被拒、选完解锁、兜底不卡死；**复核修复 R1-R5 + O2**：验收条为空仍亮、无 llm 仍亮、原话没接地仍亮且摆用户原话、桌面控制族被拦、已处理的话不再重复 arm、闸与出口同取会话 id、队列状态跟着四选一走、`update_goal` 按是否真改目标判；**再复核 t5**：抽取不可用时队列/路由/兜底三处都留用户原话、`goalIdOf === sessionIdFrom` 守卫、闸与出口取到同一个会话、命令执行族 + 网络族 + job_kill 算有副作用） |
+| ❌ 已移除：跳转会话 | —— | 曾经做过「点按钮切到另一场会话」，**已按用户口径删除**：原文就在当前会话，「跳到某一场会话」不是用户要的。现在叫「**展开原文**」，就地展开、**不切会话**（有用例断言 `openSession` 一次都没被调）。原因见下面「检索锚点」一节。**入口已删、`openSessionById` 函数体仍在但零调用**（`src/client.js:2319`）—— 属于待清理的死代码，不影响行为 |
+| 测试垫片 | `test/index.js` | Node v24 的 `node --test <目录>` 不会把目录展开成用例，靠这个垫片把用例装进来；并自带「新增用例必须被引用」的防复发自检 |
+| 用例（**全量**；**条数以 `node --test test/` 的实跑输出为准** —— 本 README 不写死条数；当前静态规模 **154 个测试文件**） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_debts` 真实路径、maxGoalRounds 配置）/ **验收两层**（两种形状、按里程碑勾选、里程碑没做完不许收尾、按里程碑总数判降级、面板两层渲染）/ **自动目标卡 + 未完结事项（新想法）**（六字段两层抽取、代码路由、objective 不被改写、队列留原话、id 按文本去重、硬超时兜级、上一版卡片入输入）/ **目标路由闸**（两道闸放一起，都放在 `test/goal-change-gate.test.mjs`：拦截生效、四个 action 各一条、skip 缺理由被拒、非人类回合 append 被拒、选完解锁、兜底不卡死；**复核修复 R1-R5 + O2**：验收条为空仍亮、无 llm 仍亮、原话没接地仍亮且摆用户原话、桌面控制族被拦、已处理的话不再重复 arm、闸与出口同取会话 id、队列状态跟着四选一走、`update_goal` 按是否真改目标判；**再复核 t5**：抽取不可用时队列/路由/兜底三处都留用户原话、`goalIdOf === sessionIdFrom` 守卫、闸与出口取到同一个会话、命令执行族 + 网络族 + job_kill 算有副作用） |
 | 出处说明 | `ORIGIN.md` | 自建声明、契约四段、append-only 台账、硬信号 vs 软信号、模型只能提案、批次划分 |
 | 状态清单 | `README.md`（本文件） | 已实现 / 未实现 |
 
@@ -109,13 +117,20 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 `findMilestone` 是**唯一真相**（写侧抛错、读侧容错）；面板（`src/client.js`）自己留一份同口径的读侧实现
 —— 产物是浏览器里的普通脚本，不许有 import。
 
-### 🎯 自动目标卡 + 未完结事项（新想法）（模型只抽取，代码做路由，2026-11-11）
+### 🎯 自动路由 + 未完结事项（新想法）（模型只抽取，代码做路由，2026-11-11）
 
-每个会话自动长出一张**目标卡**，外加一份**未完结事项（新想法）**。分工是死的：
+每个会话自动做一次**路由判断**，并维护一份**未完结事项（新想法）**。
+
+> ★ **它不生成界面上那张「目标卡」** —— 旧版确实有过一张卡（目标一句话 / 在做啥 / 下一步），
+> 但**面板已经不再渲染它**（`formatGoalCard` 在 `src/client.js` 里只剩定义、**零调用点**）。
+> 下面讲的全是**路由**：这句话该挂到哪条验收条、还是该进未完结事项。
+> **别按「界面上能看到一张卡」去理解这一节。**
+
+分工是死的：
 
 | 角色 | 做什么 | 不做什么 |
 |---|---|---|
-| **模型** | 只抽取四个字段：`quote`（用户原话）/ `hint`（这到底什么意思）/ `near`（它靠近哪一条验收）/ `conf`（把握 0..1） | **不许**输出别的东西（尤其不许输出「改目标」的建议）—— 多返回的字段**一律丢掉**，缺一个字段就算失败 |
+| **模型** | 只抽取**六个字段**、**两层判断**：`quote`（用户原话）/ `hint`（这到底什么意思）/ `attach`（**第一层**：能不能挂到现有目标下）/ `action`（**第二层**：`amend` 改已有那条 还是 `add` 新增一条）/ `near`（**仅 `action=amend` 时**才有意义：它靠近哪一条验收）/ `conf`（把握 0..1）。★ `attach` / `action` 是**第二层、可选**：缺了（或模型写了认不出来的值）**不算失败**，由 `resolveExtractionLayers` 按旧口径推导 | **不许**输出别的东西（尤其不许输出「改目标」的建议）—— 多返回的字段**一律丢掉**；**强制必填的仍只有 `quote`/`hint`/`near`/`conf` 四个**（`CARD_REQUIRED_FIELDS`），缺一个才算失败 |
 | **代码** | 接地校验（**只有一道硬门**：原话接地，见下）+ 路由 + 组装卡片：命中某条且置信度够 → **挂 note**；说不清 / 没命中 / 没把握 → **进队列**；`objective` **只从契约取** | **永远不改契约** —— 全仓没有任何给 `contract.objective` 赋值的路径（用例直接 grep 源码钉住这一点） |
 
 **什么时候生成**：用户发话后（`agent/pre-step`）与一轮结束时（`agent/turn-stopping`）**各触发一次**。
@@ -144,11 +159,13 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 **根本不在用户嘴里**，所以它不是引用，是编的 → 直接拒掉（真机上 8 条队列里有 5 条是它）。
 
 ★ **其余一律进队列**（不挂 note，但也**不丢**）：`near` 留空（说不清）/ `near` 没命中清单（编造或改写）/
-`conf` 低于 `CARD_CONF_MIN`（0.6，没把握）—— 这三类里 `quote` 都是**用户真说过的话**，
+`conf` 低于 `CARD_CONF_MIN`（0.6，没把握）/ 模型判断「**这是个新里程碑，不是改现有条目**」
+（`action=add`）—— 这**四类**里 `quote` 都是**用户真说过的话**，
 丢掉就等于用户的原话消失了。所以它们只是**不挂 note**，而是写成 `kind:'queue'`
-（`source` 分别是 `unclear` / `unmatched` / `low_conf`）。
-★ **挂不挂得上、把握大不大，只决定它去哪，不决定写不写** —— `routeExtraction` 的四条分类
-（`detail_tweak` / `unclear` / `low_conf` / `unmatched`）一个字没改，三条队列分类在账本里**都走得到**。
+（`source` 分别是 `unclear` / `unmatched` / `low_conf` / `new_milestone`）。
+★ **挂不挂得上、把握大不大，只决定它去哪，不决定写不写** —— `routeExtraction` 的**五条分类**
+（`detail_tweak` / `unclear` / `low_conf` / `unmatched` / **`new_milestone`**）一个字没改，
+**四类**队列来源在账本里**都走得到**。
 
 ★ **near 的逐字门**（`findNearItem` 是唯一裁决点，模型说了不算）：归一化后**完全等于**清单里某条标题
 才算命中 —— 不允许模糊匹配、不算相似度、不引入分词 / embedding / 外部依赖。
@@ -505,8 +522,10 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 
 1. **不能改目标契约**：面板只展示契约与台账。要确立或修改目标，让模型调
    `goal_declare`（首次声明）或 `goal_amend`（修订，**必须写清理由**，≥ 8 个字符）。
-2. **只查当前会话**：状态路由只认「当前会话」（最近一次跑过工具的那个会话）。
-   拿别的会话 id 来查一律 403。
+2. **只查「请求方自己」的那一份**：状态路由要求请求**显式带** `sessionId`，且该会话必须是
+   **宿主认识的**（`isKnownSession`）—— 缺 id 或不认识 → 403（`session-id-required`）。
+   ★ 这里**没有**「当前会话」这道全局门：任何宿主认识的会话 id 都能查自己的契约，
+   跨会话拿不到别人的内容，是因为 id 本身对应各自会话。
 3. **会话 id 从选项卡 props 里尽力取**（`sessionId` / `session.id` / `agent.session.id` / `agent.id`），
    取不到就显示草稿态并提示。
 4. **客户端产物要先构建**：`npm run build:client`（`dist/client.js` 由 `src/client.js` 生成，
@@ -673,20 +692,16 @@ dsh plugin --profile <你的 profile 名> add dsh-goal-contract
 
 ## 怎么跑测试
 
-工作区根目录：
+**主命令**（在插件目录 `plugins/dsh-goal-contract/` 内跑）：
 
 ```bash
-node --test plugins/dsh-goal-contract/test/
+node --test test/
 ```
 
-插件目录内：
-
-```bash
-npm test          # 等价于 node --test test/
-```
-
-> `node --test <目录>` 在 Node v24 **不展开目录**，会把目录当入口模块；
-> `test/index.js` 这个垫片就是为此存在（少了它验收命令会 MODULE_NOT_FOUND）。
+> `test/index.js` 是垫片 —— 它把 154 个用例文件逐个 import 进来，绕开 Node v24
+> 「`--test <目录>` 不展开目录」的限制（Node v24 会把目录当入口模块直接跑，
+> 少了垫片会 MODULE_NOT_FOUND）。
+> 插件目录里 `npm test` 跑的就是这一条（`package.json` 的 `scripts.test` = `node --test test/`）。
 > 新增用例时记得在垫片里引用，否则验收命令跑不到它 —— 垫片自带自检，漏引当场报错。
 
 ## 怎么挂载
@@ -709,7 +724,7 @@ npm test          # 等价于 node --test test/
 | `card.provider` | 字符串 | `siliconflow` | **自动目标卡**（= 路由抽取）用的模型路线（provider）；默认 DSH 已配置的硅基流动免费模型 |
 | `card.model` | 字符串 | `Qwen/Qwen3-8B` | **自动目标卡**（= 路由抽取）用的模型名；默认 Qwen3-8B（实测 83% 准确 / 827ms） |
 | `card.timeoutMs` | 整数 | `15000` | **自动目标卡**调模型的超时（超时 → 保留旧卡，不写脏数据） |
-| `card.maxOutputTokens` | 整数 | `300` | **自动目标卡**调模型的最大输出 token（四个字段，够用） |
+| `card.maxOutputTokens` | 整数 | `300` | **自动目标卡**调模型的最大输出 token（六个字段，够用） |
 | `nativeGoal` | 布尔 | `false` | 把本会话的目标**同步到 DSH 原生目标**：看板改目标时自动改原生目标，原生改了也提示不一致（默认关；`NATIVE_GOAL_DEFAULT_ENABLED = false`） |
 | `critic.enabled` | 布尔 | `false` | 审法：`false` = 只用代码核对（默认，**不调任何模型**）；`true` = 加上大模型复核（语义断言只能靠它） |
 | `critic.provider` | 字符串 | `deepseek-account` | 二审复核使用的 provider |
@@ -804,7 +819,7 @@ plugins/dsh-goal-contract/
 │  ├─ critic.js          # LLM 二审：软信号的结构化评审 + 失败降级 + 节流
 │  ├─ state-route.js     # 只读状态路由
 │  ├─ client.js          # 「目标追踪」选项卡 + 客户端构建入口（构建段 → dist/client.js，支持 --check 只校验）
-│  ├─ goal-card.js       # 自动目标卡：模型只抽取四个字段，代码做接地校验与路由
+│  ├─ goal-card.js       # 自动目标卡：模型只抽取六个字段（两层），代码做接地校验与路由
 │  ├─ queue.js           # 未完结事项（新想法）：条目形状 + 纯函数 CRUD（落盘靠账本 kind:'queue'）
 │  ├─ interrupt.js       # 强制打断的判定内核：工具连续失败 / 循环检测（纯逻辑，不碰宿主）
 │  ├─ stuck.js           # 轮次控制（硬闸）：同一个问题连续 N 轮没进展 → 强制执行一个动作
@@ -921,8 +936,7 @@ plugins/dsh-goal-contract/
 - **只有 `write` / `edit` 这类带 `file_path` 参数的工具能被拦**；
 - **在 `bash` / `pwsh` 里跑脚本改文件绕得过锁** —— 我们**没有物理强制层**，这是没有假装覆盖的真实边界；
 - 同一会话内的成员之间**不锁**（任务图已经管了先后），否则会自己卡自己；
-- **锁范围目前是「正在写的那个文件」，不是任务的完整 `inScope`**（t54 记录）：工具层拿不到任务的 inScope 列表，所以每个任务第一次写文件时只锁住那一个文件。跨会话照样拦、同会话不会自己卡自己，但比「锁整个 inScope」窄 —— 这是已知降级，不是设计意图
-  （2026-11-28 复核：代码已按 inScope 拦，此条待真机确认后可删）；
+- **锁范围 = 任务声明过的 `inScope`**；只有拿不到 `inScope` 时（老任务 / 未登记）才退化成「正在写的那个文件」—— 这是 t53 的兜底，**不是设计意图**。派活时带的 `inScope` 会被 `autoRegisterClaimFromTask` 自动登记（t55）；
 - **安全阀每轮都在跑**（`pre-step` + `pre-execute` 各一次轻量清扫）：判据只有「持有者还活着吗」（心跳 / 会话是否存在），**永不因为「等太久」抢锁**。会话结束的显式事件在宿主侧还没暴露，所以现在靠这两处清扫兜住异常死亡的锁。
 
 锁状态活在**进程内存**里（不落账本、不新增 kind）：进程一没，锁自然就没了 —— 这正是「进程消失即释放」的天然实现。
