@@ -25,6 +25,12 @@ const MAX_REPORTED = 20;
 /** 判失败的输出行：Node 的 test runner 用 ✖，TAP 风格用 "not ok"。 */
 const FAILURE_LINE = /^\s*(?:✖|not ok)\s+\S/;
 
+/**
+ * 判「这段是失败原因」的行：断言消息 / 抛出的错误 / TAP 的 error 字段。
+ * 只报测试名不够定位——同一个名字可能是十几种原因，所以把原因也一起打成注解。
+ */
+const REASON_LINE = /^\s*(?:AssertionError|Error:|TypeError|ReferenceError|RangeError|error:|actual:|expected:)/;
+
 const child = spawn(process.execPath, ['--test', 'test/'], {
   stdio: ['ignore', 'pipe', 'pipe'],
   env: process.env,
@@ -50,12 +56,17 @@ child.on('close', (code) => {
   const exitCode = typeof code === 'number' ? code : 1;
 
   if (exitCode !== 0) {
+    const lines = captured.split(/\r?\n/);
     const failures = [
+      ...new Set(lines.filter((line) => FAILURE_LINE.test(line)).map((line) => line.trim())),
+    ].slice(0, MAX_REPORTED);
+
+    // 光有测试名不够：同一个名字可能是十几种原因。把断言/错误行也打出来。
+    const reasons = [
       ...new Set(
-        captured
-          .split(/\r?\n/)
-          .filter((line) => FAILURE_LINE.test(line))
-          .map((line) => line.trim()),
+        lines
+          .filter((line) => REASON_LINE.test(line))
+          .map((line) => line.trim().slice(0, 300)),
       ),
     ].slice(0, MAX_REPORTED);
 
@@ -65,7 +76,15 @@ child.on('close', (code) => {
         console.log(`::error title=Failed test::${line}`);
       }
       console.log('::endgroup::');
-    } else {
+    }
+    if (reasons.length > 0) {
+      console.log(`::group::失败原因（${reasons.length} 条，已打成注解）`);
+      for (const line of reasons) {
+        console.log(`::error title=Failure reason::${line}`);
+      }
+      console.log('::endgroup::');
+    }
+    if (failures.length === 0 && reasons.length === 0) {
       console.log(
         '::error title=Tests failed::测试失败，但输出里没有 ✖ / not ok 行 —— 可能是模块加载期就抛错，请直接看上方日志',
       );
