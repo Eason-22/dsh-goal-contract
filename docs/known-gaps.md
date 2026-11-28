@@ -869,3 +869,52 @@ for (const debt of sorted) {
 `goal_debts({status:'open'})` 不带 `kind` 参数时也会炸（炸在**输出**校验，不是入参）。要看清欠账，暂时只能用：
 - `goal_status`（看验收进度，不含欠账）
 - `git`/直接读 `data/<goalId>/` 下的账本文件
+
+## ★ 2026-11-28 复现：默认全开之后，循环检测**仍然不拦**（真机读数）
+
+### 做了什么
+
+`0.2.0`（提交 `0ac6231`）把三个检测器默认改成全开，重启宿主，然后同一
+`ops_bash`（`echo probe-loop-verify`，参数逐字相同）连续调 **4 次**。
+
+### 读数（如实，未编造）
+
+| 第几次 | 结果 |
+|---|---|
+| 1–4 | **全部 `exit code: 0`，全部执行成功** |
+| 第 4 次 | 宿主注入软提示「You are repeatedly calling…」，**但这是宿主内核的提示，不是插件的 deny** |
+
+**插件的「【轮次控制已拦截】」文案一次都没出现。** 默认全开这件事本身生效了
+（`normalizeStuckConfig({})` 实测三个 `enabled` 皆 true），**但 loop 这条判定仍然不触发**。
+
+### 已定位的根因线索：判据需要的输入，调用它的钩子给不了
+
+`detectLoop` 的判据原文（`src/stuck.js:610` 附近）：
+
+> ★ 指纹**包含结果**（见 `loopFingerprint`）：同命令两次但输出变了 = 有进展，不算循环。
+
+它要的是「**参数 + 结果**」的指纹。而拦它的地方是：
+
+```js
+// src/index.js（pre-execute 钩子内）
+const call = { toolName, args: argsOfExecution(execution) };
+if (cfg.loopEnabled) {
+    const verdict = trackers.loop.judge(call);   // ← 只有 toolName + args，没有 resultText
+```
+
+**`tools/pre-execute` 在工具执行**之前**运行 —— 那一刻这次调用的结果还不存在。**
+所以「参数+结果」这个判据在 pre-execute 里**结构上就不可能满足**。
+
+这正是交接文档里点过的那个坑的同族问题：**判据写在流中，钩子挂在流前。**
+
+### 还没查的（下一步，一条命令能定论）
+
+`trackers.loop.judge(call)` 的实现（`interruptTrackerOf` 里 `loop` 那个 tracker）到底是怎么
+把 `{toolName,args}` 变成历史的 —— 三种可能，必须读代码定论，不能猜：
+
+1. 它把**上一次**调用的结果缓存下来配对（那需要有人在 post-execute 喂结果）；
+2. 它只用参数、忽略结果（那和 `detectLoop` 的文档说明不一致，属实现漂移）；
+3. 它其实在别处（`session/event`）也被调用、那边才拿得到结果（那 pre-execute 这条是重复接线）。
+
+**结论口径（重要，别误读）**：这次验到的是「默认值改对了，但 loop 判定仍然不生效」。
+**不能说「循环检测做好了」**，也不能把这次读数当成 d32① 通过。
