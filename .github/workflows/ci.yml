@@ -32,7 +32,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           # 故意不开 cache：setup-node 的 cache 需要 lock 文件才能算缓存键，
           # 而本仓库没有 lock 文件（见下一步的说明）。
 
@@ -73,7 +73,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           # 与上面那个 job 保持一致：Node 22。
-          node-version: 22
+          node-version: 24
           # 同样故意不开 cache：setup-node 的 cache 需要 lock 文件才能算缓存键，
           # 而本仓库没有 lock 文件（见上面那个 job 的说明）。
 

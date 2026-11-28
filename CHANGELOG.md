@@ -18,6 +18,8 @@
 
 CI 里跑测试改用 `scripts/ci-run-tests.mjs`：退出码与 `node --test test/` 完全一致（通过 / 失败判定不变），但失败时会把失败用例名打成 GitHub 注解，红了一看就知道是哪条，不用登录网页翻长日志、也不用令牌。
 
+**Node 最低要求提到 24。** DSH 本体要求的就是 24，插件没理由比宿主更宽松；而且实测 Node 22 的 `zlib.zstdDecompressSync` 解不了多段 zstd —— 同一个 69 MB 会话日志，Node 24 解出 126 MB，Node 22 只解出 252 字节，凡是走这条路径的能力在 22 上都不可用。CI 同步只测 24（windows + linux 两个平台）。
+
 验证口径：干净克隆 + 非 `plugins` 目录名 + 空 `HOME` 三重叠加下，1816 条测试 1815 通过、0 失败、1 条按设计跳过（真实会话日志回归，日志不在本机时自动让位）。改前同样条件是 1813 通过、2 失败。`src/**` 一个符号都没动。
 
 ### English
@@ -27,6 +29,8 @@ No plugin behaviour changed in this release. It fixes tests that only passed und
 **Two tests depended on where the repo happened to live.** One hardcoded `plugins` as the parent directory and only derived the last path segment — the moment the repo left `plugins/`, suffix matching failed and a write that should have been allowed was rejected as out of scope. The other built its fixture at an absolute path under the current directory, so whenever the project sat inside the system temp directory, a source file was classified as a temporary artefact and a false debt was recorded. Both are now location-independent: the parent directory name is derived too, and the fixture uses a relative path.
 
 **CI gains an "environment independence" check.** It deliberately checks the repository out into a directory that is *not* named `plugins` and runs the tests there — so anyone (including outside contributors) who writes a checkout-path-dependent test sees it go red in CI immediately, instead of local green / CI red with nobody knowing why.
+
+**Minimum Node is now 24.** DSH itself requires 24, so the plugin has no reason to be laxer than its host. Measured: Node 22's `zlib.zstdDecompressSync` cannot decode multi-frame zstd — the same 69 MB session log yields 126 MB of output on Node 24 but only 252 bytes on Node 22, so every capability on that path is unusable there. CI now tests 24 only, on both windows and linux.
 
 Verification: under a clean clone, a non-`plugins` directory name and an empty `HOME` at once, 1,815 of 1,816 tests pass, 0 fail, 1 skipped by design (the real-session-log regression skips itself when the log is not on this machine). Before the fix the same conditions gave 1,813 pass and 2 fail. Not a single symbol under `src/**` changed.
 

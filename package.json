@@ -65,6 +65,6 @@
   },
   "author": "Eason-22",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   }
 }
