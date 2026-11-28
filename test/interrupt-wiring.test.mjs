@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { apply, interruptDenyText, resetImplicitOccupations } from '../src/index.js';
 
@@ -336,7 +337,10 @@ test('★★★ 回归（2026-11-27 事故）：被拦的调用同一参数反�
 });
 
 test('★★★ 源码守卫：接线三件套都在 index.js 里（防止只改测试、没改实现）', async () => {
-    const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''));
+    // ★ 用 fileURLToPath，不要用 new URL(...).pathname：pathname 在 Windows 上长 /C:/...，
+    //   以前靠 replace(/^\//,'') 削掉开头斜杠；同样的写法在 Linux 上会把 /home/runner/... 削成
+    //   相对路径，拼出的 src/index.js 直接 ENOENT（CI 就在这儿红，本地 Windows 复现不出来）。
+    const here = path.dirname(fileURLToPath(import.meta.url));
     const index = fs.readFileSync(path.join(here, '..', 'src', 'index.js'), 'utf8');
     assert.match(index, /ctx\.on\('tools\/post-execute'/, '必须有 tools/post-execute 钩子（记录调用）');
     assert.match(index, /interruptDenyText/, '必须导出并使用 interruptDenyText（文案）');

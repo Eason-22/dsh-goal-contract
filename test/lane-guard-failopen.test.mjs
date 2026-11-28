@@ -23,8 +23,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''));
+// ★ 用 fileURLToPath，不要用 new URL(...).pathname：
+//   pathname 在 Windows 上长成 `/C:/Users/...`，以前靠 replace(/^\//, '') 把开头斜杠削掉；
+//   可同样的写法在 Linux 上会把 `/home/runner/...` 削成 `home/runner/...`——绝对路径变相对，
+//   拼出来的 src/index.js 直接 ENOENT（CI 上就是从这里红的，本地 Windows 永远复现不出来）。
+const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = fs.readFileSync(path.join(here, '..', 'src', 'index.js'), 'utf8');
 
 test('★★★ 守卫抛错必须 fail-open：注册处包 try/catch 且 catch 里 return null', () => {
