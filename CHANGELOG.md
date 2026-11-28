@@ -4,6 +4,143 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.2 — 2026-11-28
+
+### 中文
+
+**去掉拦截文案里那句「或者在设置页把这一项关掉」——它等于告诉主代理「被拦了就去把闸关掉」**
+
+「轮次控制」的拦截文案原来给出两条出路：
+
+1. 用户回一句「继续」即可；
+2. **或者在设置页把「工具连续失败 / 循环检测」这一项关掉，之后同类调用不再被拦。**
+
+第 2 条是**自我破坏**：它把「绕过这道闸」的路当作出路，直接指给了模型。真机上已经发生过 ——
+主代理被拦之后**直接改 `stuck-config.json`** 把检测器关掉。
+
+改法（用户本人批准的文案，逐字写进拦截文案）：
+
+```
+★ 关闭检测器**不是模型能自行决定的事**：
+  · 只有用户本人能在设置页把它关掉；
+  · 如果你认为这是误拦，只能向用户说明情况、请他决定，
+    不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。
+```
+
+关键区别是**「只有用户本人能关」**，而不是「你请求用户许可、然后自己关」—— 后者等于把「关」的
+资格又交回模型手里。
+
+同一条规矩按 `docs/model-guidance-first.md` 第 3 节写**两个位置**：
+
+- **落位 A（长规格）**：拦截文案本身 —— 被拦的那一刻要看到「你没有资格关它」；
+- **落位 B（每回合唤起）**：每个**用户回合**一次的注入里放一句短唤起（≤200 码点、不含判据）——
+  只写在拦截文案里的话，这条规矩只活在被拦的那一刻，会随文案改动一起消失。
+
+顺带修掉另外两处**同一种毛病**的表述：「文本重复」检测器的停止通知，以及拦截文案里
+「可在设置页…单独关掉这一项」那句括注。修完之后，`src/index.js` 里所有**模型看得见**的
+「关掉检测器」都只有一种语义：**只有用户能关，模型不得自行关**。
+
+### English
+
+**Removed the "or turn it off in the settings page" line from the round-control denial text —
+it was telling the main agent to switch the gate off when it got blocked.**
+
+The denial text offered two ways out: the user replies "continue", **or turn off
+"tool failure / loop detection" in the settings page**.
+
+The second one was self-defeating: it handed the model the bypass path as a legitimate way out.
+It already happened in production — a main agent **edited `stuck-config.json`** to switch the
+detector off after being blocked.
+
+The replacement (wording approved by the user, copied verbatim) makes the ownership explicit:
+**only the user can turn the detector off**. The model may report a suspected false positive and
+let the user decide; it must not weaken the detector in any way (settings, config file, or by
+going around the tool).
+
+Per `docs/model-guidance-first.md` §3 the same rule is now written in **two places**: the long
+spec in the denial text (landing A) and a short reminder (≤200 code points, no criteria) injected
+once per **user turn** (landing B) — a rule that lives only inside a denial message disappears
+with the next copy edit.
+
+Two more model-visible wordings with the same defect were fixed as well (the "text repeat"
+detector's stop notice, and the "you can switch it off separately in the settings page"
+parenthetical inside the denial text), so every model-visible mention of turning a detector off
+now carries one single meaning: **only the user may turn it off; the model must not**.
+
+## 0.2.1 — 2026-11-28
+
+### 中文
+
+**删掉一段临时诊断插桩，并修掉它暴露出来的真 bug：二分法开关读错了 `mode.txt` 的目录**
+
+定位「默认全开后为什么仍不拦」时临时加过一段 9 行的插桩（把「会话 id 取没取到」写进
+`interrupt-debug.log`）。插桩自己的注释里写着「定位完就删」，但仓里没有任何清理机制 ——
+不删，它就会跟着下一个版本一起发出去。本次删干净。
+
+删插桩时顺手核了一遍它用的那个路径，发现**一个真 bug**：
+
+二分法开关（`<stateDir>/mode.txt`）的三处调用读的是 `config?.stateDir`，而这个值拿不到：
+
+- `stateDir` **不在本插件的 Config schema 里** → 宿主按 schema 校验配置，没声明的键会被**悄悄丢掉**，
+  所以它默认恒为 `undefined`，宿主根本不会把它传进来。
+
+于是 `String(config?.stateDir ?? '')` 得空串 → `path.join('', 'mode.txt')` 得到**相对路径**
+→ `mode.txt` 落到**宿主进程 CWD**（实测在 `~/.dsh/profiles/desktop/`），而规范目录
+`~/.dsh/storages/dsh-goal-contract/` 里那份 `mode.txt`（内容 `full`）**永远读不到**。
+
+后果不是「开关失灵」这么轻：在 CWD 丢一个写 `no-pre` 的 `mode.txt`，就能让整个
+`tools/pre-execute` **静默消失** —— 插件看上去正常跑，但那道闸根本没挂上。
+
+修法：三处 `gcOff` 调用统一改用 `diagnosticDir`（组合层显式给了 `stateDir` 就用它，
+否则用默认的 `~/.dsh/storages/dsh-goal-contract`）—— 与诊断日志、判定记录同一个来源。
+
+- `gcOff('all', …)`（apply 开头）、`gcOff('guard', …)`（`tools.guard` 注册处）、
+  `gcOff('pre', …)`（`tools/pre-execute` 注册处）三处都改了；
+- `diagnosticDir` 的计算**提到** `gcOff('all')` 之前 —— 让「开关读哪个目录」和
+  「日志写哪个目录」永远是同一个答案；
+- **没有新增配置项**：`stateDir` 仍然不在 Config schema 里，本次只是把读法改对。
+
+### English
+
+**Removed a temporary diagnostic probe, and fixed the real bug it exposed: the
+binary-search switch was reading `mode.txt` from the wrong directory**
+
+Locating "why does it still not interrupt even though everything is on by default" needed a
+9-line probe that wrote "did we get a session id" into `interrupt-debug.log`. The probe's own
+comment said "delete this once located", but nothing in the repo would ever delete it — so it
+would have shipped with the next release. It is gone now.
+
+While removing it, checking the path it used turned up **a real bug**:
+
+All three call sites of the binary-search switch (`<stateDir>/mode.txt`) read
+`config?.stateDir`, and that value cannot be obtained:
+
+- `stateDir` is **not in this plugin's Config schema** → the host validates the config
+  against that schema and **silently strips** the keys it does not declare, so the value
+  is `undefined` by default and never reaches the plugin at all.
+
+So `String(config?.stateDir ?? '')` is the empty string → `path.join('', 'mode.txt')`
+produces a **relative path** → `mode.txt` lands in the **host process CWD** (measured:
+`~/.dsh/profiles/desktop/`), while the canonical directory
+`~/.dsh/storages/dsh-goal-contract/` holds a `mode.txt` (contents: `full`) that
+**can never be read**.
+
+The consequence is heavier than "the switch stops working": drop a `mode.txt` containing
+`no-pre` into the CWD and the whole `tools/pre-execute` hook **silently disappears** — the
+plugin looks like it is running fine, but that gate was never mounted.
+
+The fix: all three `gcOff` call sites now use `diagnosticDir` (the composition layer's
+explicit `stateDir` when given, otherwise the default
+`~/.dsh/storages/dsh-goal-contract`) — the same source the diagnostic logs and the
+decision ledger already use.
+
+- `gcOff('all', …)` (top of `apply`), `gcOff('guard', …)` (`tools.guard` registration) and
+  `gcOff('pre', …)` (`tools/pre-execute` registration) were all changed;
+- the `diagnosticDir` computation was **moved above** `gcOff('all')`, so "which directory
+  does the switch read" and "which directory do the logs go to" are always the same answer;
+- **no new configuration option was added**: `stateDir` is still absent from the Config
+  schema; only the way it is read was fixed.
+
 ## 0.2.0 — 2026-11-28
 
 ### 中文

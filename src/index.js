@@ -1753,7 +1753,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.2.0';
+export const PLUGIN_VERSION = '0.2.2';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -4017,24 +4017,33 @@ export function apply(ctx, config = {}) {
   //   直接读会拿到一个对象（永远不等于 false），开关就关不掉。
   //   所以读配置一律读拆过的这一份（plainConfig）。
   const plain = plainConfig(config ?? {});
-  // ★★ 二分法（2026-11-27）：mode=off 时整个 apply 立刻返回 —— 插件被加载、但一个钩子/工具都不注册。
-  //   用途：判定「会话静默停止」到底是不是本插件这些钩子造成的。判据是二元的：
-  //     off 下仍会停 → 与本插件无关；off 下恢复正常 → 再二分是哪一组钩子。
-  if (gcOff('all', plain?.stateDir ?? config?.stateDir)) {
-    (ctx?.logger ?? console).warn?.('[dsh-goal-contract] mode=off：本次加载不注册任何钩子与工具（二分法开关）');
-    return;
-  }
   // 诊断目录：组合层给了 stateDir 就用它，否则用默认的 ~/.dsh/storages/dsh-goal-contract。
+  //   ★ 这是**全文件里唯一一处**读配置里的 stateDir 的地方（读的是 plainConfig 拆过的 plain）。
   const explicitStateDir = typeof plain?.stateDir === 'string' && plain.stateDir.trim() !== ''
     ? plain.stateDir.trim()
     : '';
+  const diagnosticDir = explicitStateDir !== '' ? explicitStateDir : defaultDiagnosticDir();
+  // ★★ 二分法（2026-11-27）：mode=off 时整个 apply 立刻返回 —— 插件被加载、但一个钩子/工具都不注册。
+  //   用途：判定「会话静默停止」到底是不是本插件这些钩子造成的。判据是二元的：
+  //     off 下仍会停 → 与本插件无关；off 下恢复正常 → 再二分是哪一组钩子。
+  // ★★ mode.txt 的目录**必须是规范状态目录**（diagnosticDir），不能读 `config?.stateDir`：
+  //   ① stateDir 不在本插件的 Config schema 里 → 宿主剥掉未声明的键 → `config?.stateDir` 恒为 undefined；
+  //   ② 宿主给的可写叶子是「易失盒子」（{ get() }），但 plainConfig 已经把它拆开 → plain.stateDir 要么是真路径、要么是 undefined，永远拿不到盒子。
+  //   ① 与 ② 互斥（② 的前提是该键存在并被盒子包着），实际成立的只有 ①：
+  //   path.join('', 'mode.txt') 得到**相对路径** → mode.txt 落到宿主进程 CWD，
+  //   规范目录里那份 mode.txt 永远读不到（二分法开关形同虚设：在 CWD 丢一个写
+  //   `no-pre` 的 mode.txt 就能让整个 pre-execute 静默消失）。
+  //   所以三处 gcOff 调用统一用 diagnosticDir —— 与诊断日志、判定记录同一个来源。
+  if (gcOff('all', diagnosticDir)) {
+    (ctx?.logger ?? console).warn?.('[dsh-goal-contract] mode=off：本次加载不注册任何钩子与工具（二分法开关）');
+    return;
+  }
   // ★ 旧状态目录 → 新状态目录的**一次性复制**（只读旧、只写新）。
   //   用户的 36 组历史账本在旧目录里：复制一份到新目录 → 新记录只落新目录，
   //   旧目录原样冻结（一个文件都不删、不移、不写）。
   const migration = explicitStateDir === ''
     ? migrateLegacyStateDir({ logger })
     : { copied: false, reason: 'explicit', from: '', to: '' };
-  const diagnosticDir = explicitStateDir !== '' ? explicitStateDir : defaultDiagnosticDir();
   // 读目录：新目录不存在、旧目录存在 → 读旧目录（历史账本在那儿）。
   const readStateDir = resolveReadStateDir(explicitStateDir, { logger });
   // 账本放哪：迁成了 → 新目录；没迁成（复制失败）→ 旧目录
@@ -4090,6 +4099,11 @@ export function apply(ctx, config = {}) {
     //   稳定标识（userTurnMark）当键：同一轮内不变，用户再发一句话才会变
     //   → 于是「一轮只说一句」，用户换话再问时又能再说一次。
     const reportFormatMarks = new Map();
+    // ★★ 0.2.2：检测器权限短唤起的**回合级去重**（sessionId → 那个回合的标识）。
+    //   语义与 reportFormatMarks 同款：进程内会话态、不落盘；
+    //   去重键用 userTurnMark（同一回合内不变、用户再发话才变）——
+    //   pre-step 每个模型步都跑一次，不去重就是每个模型步念一遍（刷屏）。
+    const detectorTipMarks = new Map();
     /**
      * 汇报格式提醒的**一句话**（有契约 + 人类回合时注入）。
      *
@@ -6192,15 +6206,6 @@ const stuckFiredIn = new Map();
      */
     const judgeInterruptCall = (execution) => {
         const sessionId = sessionIdOf(execution);
-        // [诊断 2026-11-28] 临时插桩：把「会话 id 取没取到」写盘，定「默认全开后为什么仍不拦」。
-        //   只记空/非空与 execution 顶层键名，不记参数内容。定位完就删。
-        try {
-            const __keys = execution && typeof execution === "object" ? Object.keys(execution).join(",") : typeof execution;
-            fs.appendFileSync(
-                path.join(String(config?.stateDir ?? ""), "interrupt-debug.log"),
-                `judge sid=${JSON.stringify(sessionId)} keys=${__keys}\n`,
-            );
-        } catch { /* 插桩绝不影响主流程 */ }
         if (sessionId === '') return null;
         const toolName = String(execution?.name ?? execution?.tool ?? '').trim();
         if (toolName === '') return null;
@@ -6752,7 +6757,7 @@ const rememberAction = (sessionId, execution) => {
             //   一起中止，等于整个会话动不了；又因为抛在写决策记录之前，
             //   guard-decisions.jsonl 里一条都不留，事后几乎无从追。
             //   这与 pre-execute 那边已经写下的口径必须一致：**闸自己出错按放行，绝不锁死模型**。
-            if (!gcOff('guard', config?.stateDir)) unregister = tctx.tools.guard((execution) => {
+            if (!gcOff('guard', diagnosticDir)) unregister = tctx.tools.guard((execution) => {
               try {
                 return guardImpl(execution);
               } catch (error) {
@@ -7416,6 +7421,41 @@ const rememberAction = (sessionId, execution) => {
                             ],
                         };
                         logger.info?.(`[${name}] 目标超长：刚更新过目标/里程碑，已注入「把目标压短」提醒`);
+                    }
+                    // ── ★★ 检测器权限短唤起（0.2.2）：每用户回合一次 ─────────────
+                    //
+                    // ★ 为什么要它：同一句「只有用户本人能关检测器」，
+                    //   只写在拦截文案里的话，它只活在被拦的那一刻 ——
+                    //   规矩挂在随时会消失的位置，迟早会消失
+                    //   （docs/model-guidance-first.md 第 5.1 节）。
+                    //
+                    // ★ 触发条件（两个都要满足，缺一不注入）：
+                    //   ① 这一轮是**人类回合**（humanTurn；判据复用 isHumanTurnMessages，
+                    //      **不另造一套**）—— 自动续轮不注入（模型自己续跑时不用被提醒）；
+                    //   ② 这个回合**还没说过**（去重键 routeMark = userTurnMark：
+                    //      同一回合内不变、用户再发话才变）—— pre-step 每个模型步都跑一次，
+                    //      不去重就是每个模型步念一遍（刷屏）。
+                    //
+                    // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
+                    //   一条 source.kind='system' 的消息），**不另造一套机制**。
+                    let detectorTip = '';
+                    try {
+                        if (humanTurn === true && routeMark !== ''
+                            && detectorTipMarks.get(sessionId) !== routeMark) {
+                            detectorTipMarks.set(sessionId, routeMark);
+                            detectorTip = DETECTOR_TOGGLE_REMINDER;
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 检测器权限提醒判定失败（按不注入处理）: ${error?.message ?? error}`);
+                    }
+                    if (detectorTip !== '') {
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(detectorTip),
+                            ],
+                        };
                     }
                     // ── ★★ task-3：捕获提醒（写台账 → 注入会话 → 未裁决自动流转）────
                     //
@@ -8134,7 +8174,7 @@ const rememberAction = (sessionId, execution) => {
         //   （命令里的路径可能是读，也可能是写 —— 猜不得，宁可漏）。
         // ★ 只记路径，**不留参数全文**。
         try {
-            if (!gcOff('pre', config?.stateDir)) ctx.on('tools/pre-execute', async (execution, next) => {
+            if (!gcOff('pre', diagnosticDir)) ctx.on('tools/pre-execute', async (execution, next) => {
                 // ★★★ 2026-11-27（第二处「闸把自己搞死」）：**整个 handler 包一层兜底**。
                 //   为什么必须有：这是个 `async` 函数 —— 只要有任何一处漏网（`await` 拒绝、
                 //   段与段之间的代码抛错、某个 helper 内部炸了），整条链就会变成
@@ -8987,7 +9027,11 @@ const rememberAction = (sessionId, execution) => {
                         + '\n'
                         + '★ 如果确认没问题、想继续：\n'
                         + '  · 回一句「继续」即可 —— 这一轮已经停下，你这条消息会开新的一轮接着做；\n'
-                        + '  · 如果这不是死循环，请到设置页把「文本重复」这一项关掉，之后不会再被打断。';
+                        + '\n'
+                        + '★ 关闭检测器**不是模型能自行决定的事**：\n'
+                        + '  · 只有用户本人能在设置页把它关掉；\n'
+                        + '  · 如果你认为这是误拦，只能向用户说明情况、请他决定，\n'
+                        + '    不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。';
                     try {
                         const noticeId = randomUUID();
                         const appended = session.append({
@@ -9981,6 +10025,24 @@ export function formatFailInterruptDenial(toolName, failCount) {
 }
 
 /**
+ * 检测器权限的**短唤起**（每用户回合一次的注入里用；0.2.2 新增）。
+ *
+ * ★ 为什么要有它（同一个毛病，两处都要写）：
+ *   「只有用户本人能关检测器」这条规矩如果只写在**拦截文案**里，它就只活在被拦的
+ *   那一刻 —— 规矩挂在随时会消失的位置，迟早会消失
+ *   （docs/model-guidance-first.md 第 5.1 节）。所以还要在每用户回合一次的注入里
+ *   放一句短唤起，把它拉回来。
+ *
+ * ★ 口径：只**唤起**，不含判据（判据在拦截文案里）；≤200 码点；
+ *   不复制拦截文案的完整措辞（重复会让 token 涨、模型直接跳过）。
+ * ★ 关键措辞：「只有用户本人能关」——**不是**「你请求许可后自己关」
+ *   （后者等于把「关」的资格又交回模型手里）。
+ *
+ * @type {string}
+ */
+const DETECTOR_TOGGLE_REMINDER = '检测器（轮次控制 / 自动续跑等）只有用户本人能关；认为误拦就报告，不得自行关掉或削弱。';
+
+/**
  * 「强制打断」被拦下时给模型看的**拒绝文案**（交接文档 2.3 原样，一个字都不许改）。
  *
  * ★ 为什么单独导出（而不是在钩子里拼字符串）：
@@ -10009,7 +10071,7 @@ export function interruptDenyText(verdict) {
         + `原因：${reason}\n`
         + '\n'
         + '★ 请注意：**被拦的只是这一次工具调用，会话没有停**，你可以继续往下做。\n'
-        + '  这条拦截是「轮次控制」的强制打断出的（可在设置页的「轮次控制」卡里单独关掉这一项）。\n'
+        + '  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n'
         + '\n'
         + '不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成。\n'
         + '现在只能做这三件事之一：\n'
@@ -10019,7 +10081,11 @@ export function interruptDenyText(verdict) {
         + '\n'
         + '★ 如果你想按原来的方式继续（用户已确认这不是死循环）：\n'
         + '  · 用户回一句「继续」即可，这一步的计数已被清零，下一次同样的调用会放行；\n'
-        + '  · 或者在设置页把「工具连续失败 / 循环检测」这一项关掉，之后同类调用不再被拦。';
+        + '\n'
+        + '★ 关闭检测器**不是模型能自行决定的事**：\n'
+        + '  · 只有用户本人能在设置页把它关掉；\n'
+        + '  · 如果你认为这是误拦，只能向用户说明情况、请他决定，\n'
+        + '    不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。';
 }
 
 /**
