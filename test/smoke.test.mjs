@@ -178,14 +178,33 @@ test('ORIGIN.md 写明出处、设计意图与批次划分', () => {
   assert.match(origin, /批次二/, '必须写明批次划分');
 });
 
-test('README.md 如实列出已实现与未实现', () => {
+test('诚实边界：README 写清「做不到什么」，实现清单在 docs', () => {
+  // 2026-11-28 口径调整：README 改成**对外说明书**，不再罗列「已实现 / 未实现」清单
+  // （那份清单是开发备忘，已搬到 docs/implementation-notes.md）。
+  // 但「诚实」这条守卫不能放松——反而更强了：两处都必须有对应内容。
   const readme = readText('README.md');
-  assert.match(readme, /已实现/, '必须有「已实现」清单');
-  assert.match(readme, /未实现/, '必须有「未实现」清单');
-  // 未实现的能力必须在「未实现」一侧出现，且不被标成已实现
-  for (const item of ['契约存储', '漂移规则', '工具', '选项卡']) {
-    assert.ok(readme.includes(item), `README 未提到 ${item}`);
+  const notes = readText('docs/implementation-notes.md');
+
+  // ① README 必须明确写出「它做不到什么」——用户看到的能力边界
+  assert.match(readme, /它做不到什么|已知局限/, 'README 必须有一节写清能力边界');
+  assert.match(readme, /不是安全边界/, 'README 必须声明它不是安全边界');
+  // 边界必须具体，不能只有一句空话
+  for (const limit of ['绕得过', '绝不替你删']) {
+    assert.ok(readme.includes(limit), `README 的能力边界里必须提到「${limit}」`);
   }
+
+  // ② 实现清单（哪些做了、哪些没做）必须在 docs 里，不能整份消失
+  assert.match(notes, /已实现/, 'docs 必须有「已实现」清单');
+  assert.match(notes, /未实现/, 'docs 必须有「未实现」清单');
+  // 那些能力本体必须仍被记录（不是「搬走」变成「删掉」）
+  for (const item of ['契约存储', '漂移规则', '选项卡']) {
+    assert.ok(notes.includes(item), `docs 未提到 ${item}`);
+  }
+  // 工具清单可以留在 README（用户要看），用起止两个名字作锚点
+  assert.ok(
+    readme.includes('goal_declare') && readme.includes('goal_status'),
+    'README 必须列出模型可用的工具',
+  );
 });
 
 // ── 3. 启动预热（重启后首个写操作不再被 no-contract 误拦） ──────────────────
