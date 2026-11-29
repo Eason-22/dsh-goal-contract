@@ -1077,27 +1077,6 @@ export function readLocksPayload() {
 
 export const STATE_ROUTE_PREFIX = '/api/dsh-goal-contract';
 
-// ★★ 2026-11-29：接宿主自己的「请求闸」。
-//   宿主的 ConnectionService 提供 requestRejection(request)：Host/Origin 围栏 + 浏览器登录，
-//   返回 undefined（放行）/ 403 / 401（拒）。我们的状态路由以前从它旁边穿过去了，
-//   所以浏览器里任何一个网页都能直接读到目标/欠账状态（目录仓把这一点写进了市场条目）。
-//   宿主没有这个 API 时 source 返回 undefined，行为与以前完全一致。
-//   写法照 dshmarket（它做过同一件事），不自己发明第二套鉴权。
-//
-// ★ 注意这条闸在**桌面版走不到**：desktop profile 没有装 @deepseek-ai/dsh-host-webserver，
-//   registerStateRoute 里的 inject(['webServer']) 会一直 pending，路由从来没挂上去
-//   （宿主日志里是 missing: ['webServer']，直接 curl 那条路径拿到的是「路由不存在」的 400）。
-//   它服务的是**有 webServer 的部署**（dsh web / 托管实例）——那才是浏览器里别的网页能打到的场景。
-//   桌面版不受影响，是因为根本没这条路，不是因为这道闸在工作。
-let requestGateSource = () => undefined;
-
-/** 换掉请求闸的来源；返回上一份（与 dshmarket 的 setRequestGateSource 同契约）。 */
-export function setStateRouteRequestGate(source) {
-    const previous = requestGateSource;
-    requestGateSource = typeof source === 'function' ? source : () => undefined;
-    return previous;
-}
-
 /** 状态路由的完整路径。 */
 export const STATE_ROUTE_PATH = '/api/dsh-goal-contract/state';
 
@@ -2616,12 +2595,6 @@ export function createStateRouteHandler({
     };
 
     return async (req, res) => {
-        // ★ 先过宿主自己的请求闸。拿不到闸（老宿主）时行为与以前一致。
-        const rejection = requestGateSource()?.(req);
-        if (rejection !== undefined) {
-            res.statusCode = rejection;
-            return res.end(JSON.stringify({ ok: false, error: 'not-admitted' }));
-        }
         const host = req?.headers?.host || 'localhost';
         let url;
         try {
@@ -3318,20 +3291,6 @@ export function registerStateRoute(ctx, {
                     logger?.warn?.('[dsh-goal-contract] 宿主没有 webServer，目标状态路由未挂上（面板会提示不可用）');
                     return;
                 }
-                // ★ 把宿主自己的请求闸接上：每次请求现读一次（宿主换实现也跟得上）。
-                setStateRouteRequestGate(() => {
-                    const connection = tctx?.connection ?? ctx?.get?.('connection');
-                    const gate = connection?.requestRejection;
-                    if (typeof gate !== 'function') return undefined;
-                    return (request) => {
-                        try {
-                            const code = gate.call(connection, request);
-                            return typeof code === 'number' ? code : undefined;
-                        } catch {
-                            return undefined;
-                        }
-                    };
-                });
                 const unregister = server.register({
                     kind: 'prefix',
                     path: STATE_ROUTE_PREFIX,
