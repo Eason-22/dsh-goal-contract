@@ -4,6 +4,34 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.9 — 2026-11-29
+
+中文 / English
+
+### 中文
+
+这一版没有新功能，修两处**已经存在的行为不对**。
+
+**销账（`goal_settle_queue`）在条目变长以后就无法按文字销账。** 失败时列出候选条目的信息只带截断到 30 字的文字，而按文字匹配要求相似度 ≥ 0.5；一个 130 字的条目，前 30 字的相似度只有 0.40 —— 差 10 个字。用户拿工具自己显示的那段文字去销账，两边一模一样却一直失败，而失败信息还让他「改口再试」，等于永远试不对。三处一起修：① 候选条目加上 id，失败信息里能直接照抄 id 再销一次；② 文字被截断时点明「共 N 字」，不再把残句当整条；③ 调用方给的前缀只要 ≥ 10 字且真的是某条目的开头，直接命中，不再走相似度打分。原有的相似度路径、阈值与失败文案一个字没动。
+
+**捕获提醒里带着 ①②③④ 四个编号。** 编号对写插件的人来说很清楚，对看到这条提醒的用户毫无意义 —— 模型经常只回一句「按第 ④ 条处理」，用插件的人根本不知道 4 指什么。现在判据改成用「哪种情况」的自然语言描述，并且明确要求模型**用一句大白话告诉用户「这句话我按什么处理了」**，例如「你让我把间距改深一点 —— 这是个具体数值改动，我改完代码就跑测试，不占验收条」。四个判据本身、错误关键词那条限制、以及「只记队列等于没记」的理由一句没少；只是去掉了可以照抄的编号，模型没有数字可引用，只能复述情况。
+
+合并提醒（同一轮捕获到好几句）里，原话清单前面的 ①②③④⑤ **保留**——那是给模型区分「这是第几句原话」用的，和判据编号是两回事。
+
+验证口径：1825 条测试全部通过、0 失败；销账那三处另用临时脚本实测过「130 字条目 + 前 30 字能销掉」「6 字前缀不会误销」「不存在的 id 会列出可照抄的 id 与总字数」。
+
+### English
+
+No new features in this release — two **existing behaviours that were wrong** are fixed.
+
+**Settling a queue entry by its text stopped working once the entry got long.** When settling failed, the candidate list only carried the first 30 characters of each entry, while text matching required a similarity of at least 0.5. For a 130-character entry the first 30 characters score only 0.40 — ten characters short. A user copying the very text the tool had just shown them could never settle the entry, and the failure message told them to "try phrasing it differently", which could never work. Three things changed together: (1) candidates now carry their id, so the failure message can show an id to copy; (2) truncated text now says how long the full entry is instead of presenting a fragment as the whole thing; (3) a caller-supplied prefix of at least 10 characters that really is the start of an entry now matches directly instead of going through the similarity score. The existing similarity path, its threshold and its failure wording are untouched.
+
+**The capture reminder carried the numbers ①②③④.** The numbering is clear to whoever writes the plugin and meaningless to the user who sees the reminder — models routinely answered with "handled under item ④", which tells a plugin user nothing. The criteria are now phrased as natural-language descriptions of each situation, and the model is explicitly asked to **tell the user in one plain sentence what it did with that sentence**, for example "you asked me to darken the spacing — that is a concrete value change, so I change the code and run the tests rather than touching an acceptance item". All four criteria, the bug-keyword restriction and the "a queue entry nobody can see equals no record at all" rationale are still there; only the copyable numbers are gone, so there is no digit left to quote instead of stating the situation.
+
+In the merged reminder (several sentences captured in one turn), the ①②③④⑤ before the quoted sentences **stay** — those number the sentences for the model, and are a different thing from numbering the criteria.
+
+Verification: all 1825 tests pass, 0 failures; the three settle changes were additionally checked with a throwaway script — a 130-character entry settles from its first 30 characters, a 6-character prefix does not match anything, and an unknown id now lists copyable ids together with each entry's length.
+
 ## 0.2.8 — 2026-11-29
 
 中文 / English

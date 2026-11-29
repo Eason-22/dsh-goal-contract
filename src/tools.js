@@ -6713,10 +6713,18 @@ downgradeApproved = null,
             const allEntries = reduceAllQueueEntries(history);
             const openEntries = reduceQueueEntries(history);
             // 当前还开着哪些（挑不中时要能据此改口 / 改用 id 精确指定）。
-            const openList = openEntries.map((entry) => ({
-                id: String(entry?.id ?? ''),
-                text: String(entry?.quote || entry?.text || '').slice(0, 30),
-            }));
+            // ★★ task-12：每项多带两个字段 ——
+            //   id：失败信息里**点名**它（模型照抄 id 再销一次就能销掉）；
+            //   length：条目全文的字数 —— 文字被截断时告诉调用方「这条一共多少字」，
+            //     免得它把截断后的残句当成整条去改口。
+            const openList = openEntries.map((entry) => {
+                const full = String(entry?.quote || entry?.text || '');
+                return {
+                    id: String(entry?.id ?? ''),
+                    text: full.slice(0, 30),
+                    length: full.length,
+                };
+            });
             let target = null;
             let matchedBy = 'id';
             let similarity = null;
@@ -6733,7 +6741,7 @@ downgradeApproved = null,
                         + (
                             openList.length === 0
                                 ? '（没有）'
-                                : openList.map((one) => `「${one.text}」`).join('、')
+                                : openList.map((one) => `〔${one.id}〕「${one.text}${one.text.length < one.length ? `…（共 ${one.length} 字）` : ''}」`).join('、')
                         ),
                         { openCount: openEntries.length, open: openList },
                     );
@@ -6746,7 +6754,32 @@ downgradeApproved = null,
                 //   ★ task-4：失败信息里要带上**阈值**，让调用方知道差多少、
                 //     也能自己判断是「改口」还是「按 id 精确指定」。
                 matchedBy = 'text';
-                const picked = pickMostSimilarQueueEntry(openEntries, [wantedText]);
+                // ★★ task-12：**前缀直接命中**（排在相似度分数**之前**）。
+                //   为什么要有：调用方给的常常是条目原文的**前几十字**（模型照抄时
+                //   自己截了一段），而 textSimilarity 是 Dice 系数 —— 条目 130 字、
+                //   只给 30 字时分数被长尾稀释到阈值以下 → **明明是同一条却挑不中**，
+                //   模型只好反复改口（改到最后常常销错一条）。
+                //   ★ 前缀命中比「像」**更严**：不是相似，是「开头就是它」。
+                //   ★ 长度门槛（去空白后 ≥ 10 字）：太短的前缀（「修一下」这种）是
+                //     公共词，拿它开头匹配会乱销账 —— 宁可挑不中，不乱销。
+                const prefixNeedle = String(wantedText ?? '').replace(/\s+/gu, '');
+                const prefixHit = prefixNeedle.length >= 10
+                    ? openEntries.find((entry) => {
+                        const one = String(entry?.text ?? '');
+                        if (one === '') return false;
+                        if (one.startsWith(wantedText)) return true;
+                        // ★ 与 textSimilarity 同一口径（它也去空白再比）：空白差异不算差异。
+                        return one.replace(/\s+/gu, '').startsWith(prefixNeedle);
+                    })
+                    : null;
+                // ★ 前缀不命中时**原分数路径原样保留**（同一个 pickMostSimilarQueueEntry、
+                //   同一个阈值、同一套失败文案）。
+                const picked = prefixHit
+                    ? { entry: prefixHit, score: 1 }
+                    : pickMostSimilarQueueEntry(openEntries, [wantedText]);
+                if (prefixHit) {
+                    matchedBy = 'text-prefix';
+                }
                 if (!picked) {
                     return failure(
                         goalId,
@@ -6756,7 +6789,7 @@ downgradeApproved = null,
                         + (
                             openList.length === 0
                                 ? '（没有）'
-                                : openList.map((one) => `「${one.text}」`).join('、')
+                                : openList.map((one) => `〔${one.id}〕「${one.text}${one.text.length < one.length ? `…（共 ${one.length} 字）` : ''}」`).join('、')
                         )
                         + '。改口再试，或改用 id 精确指定。',
                         { openCount: openEntries.length, open: openList, minScore: SIMILARITY_MIN },

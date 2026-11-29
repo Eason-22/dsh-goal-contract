@@ -186,8 +186,19 @@ test('⑤ 判定口径没丢：amend / accept / route / queue 四条出路都还
     for (const line of criteriaLines) {
         assert.ok(text.includes(line), `★★ 判据必须逐字保留：${line}`);
     }
-    // ★ 四条判据的编号 + 反例 + 收尾那句，一句都不许少。
-    for (const part of ['①', '②', '③', '④', '反例', '优先于 ①', '判成了哪一种', '✓ 正确', '✗ 错误']) {
+    // ★ 新口径：判据**不再有编号**（用户 2026-11-29 原话：编号对别的用户没意义，
+    //   模型直接说「我选了 ①」别人根本不知道那指什么）——所以这里**反过来断言**。
+    //   ★ 只钉**判据段**：合并文案里那几句原话前面仍有 ①②③④⑤ —— 那是给模型区分
+    //   「这是第几句原话」用的编号（src/index.js 的 CAPTURE_MERGE_NUMBERS），
+    //   不是判据编号，性质不同，不能一起禁掉。
+    const criteriaStart = text.indexOf('用户说过的话不该凭空丢掉');
+    assert.ok(criteriaStart >= 0, '★★ 合并后的文案里必须找得到判据段');
+    const criteriaPart = text.slice(criteriaStart);
+    for (const part of ['①', '②', '③', '④']) {
+        assert.ok(!criteriaPart.includes(part), `★★ 判据段里不许再出现编号「${part}」`);
+    }
+    // ★ 但「判据没丢」才是实质：要求模型说大白话那两句，一句都不许少。
+    for (const part of ['判完之后，用一句大白话告诉用户', '用户看不到这张提示']) {
         assert.ok(text.includes(part), `★★ 合并后的文案里必须有「${part}」`);
     }
 });
