@@ -4,13 +4,15 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
-## 0.2.7 — 2026-11-28
+## 0.3.0 — 2026-11-29
 
 中文 / English
 
 ### 中文
 
-这一版没有改任何插件功能，修的是「测试会随仓库放在哪个目录而变红」这个毛病，并给 CI 加了一道检查。
+这一版有两件事：**给状态路由加了权限校验（新能力）**，以及修「测试会随仓库放在哪个目录而变红」并给 CI 加了一道检查。
+
+**状态路由接上了宿主自己的准入闸。** 插件的 HTTP 路由（面板读目标状态、读锁）以前对任何能连上本机端口的请求都放行；现在每次请求都先问宿主「这个请求能不能进」。拦的是两件事：跨站的 Host/Origin 请求，以及没有浏览器登录态的直接调用——后者包括任何脚本、别的程序、以及不带 cookie 的 curl。浏览器面板不受影响（它带着登录态）。
 
 **两条测试原来只在特定目录布局下才过。** 一条把「插件目录的父目录」写死成了 `plugins`，只派生最后一段目录名——仓库一离开 `plugins/` 就后缀匹配不上，本该放行的写操作被误判成越界；另一条把夹具造在「当前目录」下的绝对路径里，一旦整个项目被放进系统临时目录，源码文件就会被判成临时物、记一条假欠账。现在两条都改成不依赖检出位置：父目录名也派生，夹具改用相对路径。
 
@@ -24,7 +26,9 @@ CI 里跑测试改用 `scripts/ci-run-tests.mjs`：退出码与 `node --test tes
 
 ### English
 
-No plugin behaviour changed in this release. It fixes tests that only passed under one particular checkout layout, and adds a CI check for that class of problem.
+Two things in this release: **the state route now checks every request against the host's own admission gate (new capability)**, and tests that only passed under one particular checkout layout are fixed, with a CI check for that class of problem.
+
+**The state route now goes through the host's own admission gate.** The plugin's HTTP routes (the panel reading goal state and locks) used to admit any request that could reach the local port; every request now asks the host first whether it may come in. It blocks two things: cross-site Host/Origin requests, and direct calls without a browser login session — which includes any script, any other program, and plain curl without cookies. The browser panel is unaffected (it carries the session).
 
 **Two tests depended on where the repo happened to live.** One hardcoded `plugins` as the parent directory and only derived the last path segment — the moment the repo left `plugins/`, suffix matching failed and a write that should have been allowed was rejected as out of scope. The other built its fixture at an absolute path under the current directory, so whenever the project sat inside the system temp directory, a source file was classified as a temporary artefact and a false debt was recorded. Both are now location-independent: the parent directory name is derived too, and the fixture uses a relative path.
 
