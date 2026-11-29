@@ -43,6 +43,9 @@ import './tools.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';
 import './state-route-auth.test.mjs';
+// ★★ task-11：准入闸取 connection 那一步不许把请求打死（真机 400 空体的根因）。
+//   ctx.get 抛错 / tctx.connection 是抛错 getter —— 两种都得「拿不到闸就放行」。
+import './state-route-gate-ctx.test.mjs';
 import './panel.test.mjs';
 import './critic.test.mjs';
 import './client-boot.test.mjs';

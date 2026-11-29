@@ -3320,17 +3320,28 @@ export function registerStateRoute(ctx, {
                 }
                 // ★ 把宿主自己的请求闸接上：每次请求现读一次（宿主换实现也跟得上）。
                 setStateRouteRequestGate(() => {
-                    const connection = tctx?.connection ?? ctx?.get?.('connection');
-                    const gate = connection?.requestRejection;
-                    if (typeof gate !== 'function') return undefined;
-                    return (request) => {
-                        try {
-                            const code = gate.call(connection, request);
-                            return typeof code === 'number' ? code : undefined;
-                        } catch {
-                            return undefined;
-                        }
-                    };
+                    try {
+                        // 照 dshmarket/src/index.ts:205 的官方写法：只用 ctx.get，绝不碰 tctx.connection。
+                        // ★ 为什么不能碰 tctx.connection：它由兄弟插件 dsh-client-connection 在**它自己的
+                        //   fiber** 上 provide，不在本插件的祖先链里 —— 宿主 cordis 代理上一读就抛
+                        //   「cannot get property "connection" without inject」。而 `?.` 兜不住
+                        //   「属性 getter 内部抛错」，`??` 又让左操作数先求值，于是每次请求都在这里炸，
+                        //   宿主 webserver 把 handler 抛错兜底成 400 + 空体（真机实测）。
+                        const connection = ctx?.get?.('connection');
+                        const gate = connection?.requestRejection;
+                        if (typeof gate !== 'function') return undefined;
+                        return (request) => {
+                            try {
+                                const code = gate.call(connection, request);
+                                return typeof code === 'number' ? code : undefined;
+                            } catch {
+                                return undefined;
+                            }
+                        };
+                    } catch {
+                        // 取 connection 本身抛错也不能让请求挂掉；拿不到闸就放行（与无闸版行为一致）。
+                        return undefined;
+                    }
                 });
                 const unregister = server.register({
                     kind: 'prefix',
