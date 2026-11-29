@@ -1083,6 +1083,12 @@ export const STATE_ROUTE_PREFIX = '/api/dsh-goal-contract';
 //   所以浏览器里任何一个网页都能直接读到目标/欠账状态（目录仓把这一点写进了市场条目）。
 //   宿主没有这个 API 时 source 返回 undefined，行为与以前完全一致。
 //   写法照 dshmarket（它做过同一件事），不自己发明第二套鉴权。
+//
+// ★ 注意这条闸在**桌面版走不到**：desktop profile 没有装 @deepseek-ai/dsh-host-webserver，
+//   registerStateRoute 里的 inject(['webServer']) 会一直 pending，路由从来没挂上去
+//   （宿主日志里是 missing: ['webServer']，直接 curl 那条路径拿到的是「路由不存在」的 400）。
+//   它服务的是**有 webServer 的部署**（dsh web / 托管实例）——那才是浏览器里别的网页能打到的场景。
+//   桌面版不受影响，是因为根本没这条路，不是因为这道闸在工作。
 let requestGateSource = () => undefined;
 
 /** 换掉请求闸的来源；返回上一份（与 dshmarket 的 setRequestGateSource 同契约）。 */
