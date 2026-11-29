@@ -22,7 +22,9 @@ CI 里跑测试改用 `scripts/ci-run-tests.mjs`：退出码与 `node --test tes
 
 **Node 最低要求提到 24。** DSH 本体要求的就是 24，插件没理由比宿主更宽松；而且实测 Node 22 的 `zlib.zstdDecompressSync` 解不了多段 zstd —— 同一个 69 MB 会话日志，Node 24 解出 126 MB，Node 22 只解出 252 字节，凡是走这条路径的能力在 22 上都不可用。CI 同步只测 24（windows + linux 两个平台）。
 
-验证口径：干净克隆 + 非 `plugins` 目录名 + 空 `HOME` 三重叠加下，1816 条测试 1815 通过、0 失败、1 条按设计跳过（真实会话日志回归，日志不在本机时自动让位）。改前同样条件是 1813 通过、2 失败。`src/**` 一个符号都没动。
+验证口径：干净克隆 + 非 `plugins` 目录名 + 空 `HOME` 三重叠加下，1825 条测试 1825 通过、0 失败；真实会话日志回归在本机有日志时一并跑过，日志不在本机时按设计跳过。改前同样条件是 1813 通过、2 失败。
+
+`src/**` 这版只动了 `state-route.js` 一处（状态路由接入宿主准入机制），另加了 4 条跟着它的回归测试；其余源码未动。
 
 ### English
 
@@ -38,7 +40,9 @@ CI now runs the tests through `scripts/ci-run-tests.mjs`: the exit code matches 
 
 **Minimum Node is now 24.** DSH itself requires 24, so the plugin has no reason to be laxer than its host. Measured: Node 22's `zlib.zstdDecompressSync` cannot decode multi-frame zstd — the same 69 MB session log yields 126 MB of output on Node 24 but only 252 bytes on Node 22, so every capability on that path is unusable there. CI now tests 24 only, on both windows and linux.
 
-Verification: under a clean clone, a non-`plugins` directory name and an empty `HOME` at once, 1,815 of 1,816 tests pass, 0 fail, 1 skipped by design (the real-session-log regression skips itself when the log is not on this machine). Before the fix the same conditions gave 1,813 pass and 2 fail. Not a single symbol under `src/**` changed.
+Verification: under a clean clone, a non-`plugins` directory name and an empty `HOME` at once, all 1,825 tests pass with 0 failures; the real-session-log regression runs when the log is present on the machine and skips by design when it is not. Before the fix the same conditions gave 1,813 pass and 2 fail.
+
+Under `src/**` this release touches exactly one file — `state-route.js` (the state route now goes through the host's admission mechanism) — plus four regression tests that cover it; no other source file changed.
 
 ## 0.2.6 — 2026-11-28
 
