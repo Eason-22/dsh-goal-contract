@@ -165,13 +165,32 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     }, exec);
     assert.equal(accept.ok, true, `按旧 id 勾选失败：${JSON.stringify(accept)}`);
 
-    // 改标题（修订契约）。
-    const amend = await toolOf(defs, 'goal_amend').execute({
+    // ★★★ 新闸口径（t14 / t15）：**改标题会让旧 ✅ 勾不上 ⇒ 这就是「丢进度」⇒ 必须拦**。
+    //   以前这条只断言「勾不上了」，但那次 amend 照旧成功 —— 悄悄丢掉已勾的进度也算成功。
+    //   现在口径改成：**不带 confirmReplace 一律拒**（丢进度不许悄悄发生）。
+    const rejected = await toolOf(defs, 'goal_amend').execute({
         acceptance: ['改过的验收'],
         reason: '把验收标题改掉，验证自动子项 id 跟着变',
         plainReason: '改标题',
     }, exec);
-    assert.equal(amend.ok, true, `amend 失败：${JSON.stringify(amend)}`);
+    assert.equal(rejected.ok, false, `★★ 丢掉已勾进度必须被拦（实际：${JSON.stringify(rejected)}）`);
+    assert.match(rejected.message, /【拒绝】/, '★★ 拒绝文案要抬头就说清这是拒绝');
+    assert.match(rejected.message, /原来的验收/, '★★ 拒绝文案要点名被作废那条的标题');
+    assert.match(rejected.message, /confirmReplace/, '★★ 拒绝文案要教模型第二条出路');
+
+    // 被拒 ≠ 进度被冲掉：账本一笔都没写，旧 ✅ 还在，标题也还没改。
+    const kept = await toolOf(defs, 'goal_history').execute({}, exec);
+    assert.equal(kept.acceptance[0].checked, true, '★★ 被拒时旧 ✅ 必须还在（账本没写）');
+    assert.equal(kept.acceptance[0].autoItem?.id, oldId, '★★ 被拒时标题没变（id 还是旧的）');
+
+    // ★ 第二条出路：带 confirmReplace: true → 放行，才真的把标题改掉。
+    const amend = await toolOf(defs, 'goal_amend').execute({
+        acceptance: ['改过的验收'],
+        reason: '把验收标题改掉，验证自动子项 id 跟着变（用户已确认要改）',
+        plainReason: '改标题',
+        confirmReplace: true,
+    }, exec);
+    assert.equal(amend.ok, true, `带 confirmReplace 必须放行：${JSON.stringify(amend)}`);
 
     const newId = deriveAcceptanceItemId('改过的验收');
     assert.notEqual(newId, oldId, '★ 改标题 → id 必变');

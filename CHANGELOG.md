@@ -18,7 +18,15 @@
 
 合并提醒（同一轮捕获到好几句）里，原话清单前面的 ①②③④⑤ **保留**——那是给模型区分「这是第几句原话」用的，和判据编号是两回事。
 
-验证口径：1825 条测试全部通过、0 失败；销账那三处另用临时脚本实测过「130 字条目 + 前 30 字能销掉」「6 字前缀不会误销」「不存在的 id 会列出可照抄的 id 与总字数」。
+验证口径：1833 条测试全部通过、0 失败；销账那三处另用临时脚本实测过「130 字条目 + 前 30 字能销掉」「6 字前缀不会误销」「不存在的 id 会列出可照抄的 id 与总字数」。
+
+**`goal_amend` 整段替换验收时，会把已勾过的验收点悄悄冲掉。** 修之前：勾了 3 条、传一个新清单进来，那 3 条勾全部消失，接口只回一句「⚠ 有 3 个勾被作废」——进度丢了，但操作算成功。现在这种情况直接拒绝，并把丢掉的那几条逐条点名（例如「第 1 条「跑通测试」（已打勾）」），同时给出两条出路：`appendMilestones`（只加不删），或 `confirmReplace: true`（我确实知道会丢，就这么办）。被拒时账本一行都不写、契约也没动——拒绝不等于执行。
+
+什么不算「丢」：旧条目的里程碑被原样带到新清单里（按 id 或标题能对上），说明进度被迁移保住了，不拦。判据和迁移逻辑用同一把尺，不会出现「迁移说你还在、闸说你丢了」。
+
+被冲掉时账本会留一条 `acceptance-replaced` 记录，写明冲掉几条、分别叫什么 —— 事后能查「上次那批改动到底丢了什么」。
+
+本版同时把 `goal_amend` 的这几条行为都写进了测试：新增 8 条（三个判据的纯函数、四条端到端、一条账本留痕），并做了变异测试——故意改错一条断言，确认它会红，证明这些断言真的在跑而不是空壳。
 
 ### English
 
@@ -30,7 +38,15 @@ No new features in this release — two **existing behaviours that were wrong** 
 
 In the merged reminder (several sentences captured in one turn), the ①②③④⑤ before the quoted sentences **stay** — those number the sentences for the model, and are a different thing from numbering the criteria.
 
-Verification: all 1825 tests pass, 0 failures; the three settle changes were additionally checked with a throwaway script — a 130-character entry settles from its first 30 characters, a 6-character prefix does not match anything, and an unknown id now lists copyable ids together with each entry's length.
+Verification: all 1833 tests pass, 0 failures; the three settle changes were additionally checked with a throwaway script — a 130-character entry settles from its first 30 characters, a 6-character prefix does not match anything, and an unknown id now lists copyable ids together with each entry's length.
+
+**Replacing the whole acceptance list through `goal_amend` used to wipe out already-checked-off items without saying so.** Before the fix: three acceptance points checked, then a new list passed in, and all three ticks vanished while the call only answered "⚠ 3 ticks were voided" — the progress was gone but the operation counted as a success. It now refuses, names every lost item (for example "item 1 "run the tests" (already checked)"), and offers two ways forward: `appendMilestones` (add only, never remove), or `confirmReplace: true` (I know progress will be lost, do it anyway). A refused call writes nothing to the ledger and leaves the contract untouched — a refusal is not an execution.
+
+What does not count as "lost": when an old item's milestones are carried over into the new list unchanged (matching by id or title), the progress survived the migration, so it is not treated as lost. The check and the migration use the same rule, so there is no case where the migration says the item is still there while the guard claims it was lost.
+
+When a replacement does go through, the ledger records an `acceptance-replaced` entry stating how many items were voided and what they were called — so "what exactly did that batch of changes throw away" can be answered afterwards.
+
+All of these behaviours are covered by tests in this release: eight new cases (pure functions for the three rules, four end-to-end paths, one ledger-record check), plus a mutation test that deliberately breaks one assertion and confirms it goes red, proving the assertions actually run instead of being empty shells.
 
 ## 0.2.8 — 2026-11-29
 

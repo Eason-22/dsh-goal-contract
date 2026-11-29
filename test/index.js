@@ -173,7 +173,10 @@ import './acceptance-write.test.mjs';
 import './accept-evidence-cwd.test.mjs';
 // A4：amend 只是插入/重排时，未改动的验收项必须保住已勾选（按文本匹配，不是按序号）。
 import './amend-keep-checked.test.mjs';
-import './amend-migrate-done.test.mjs';import './amend-migrate-done.test.mjs';
+import './amend-migrate-done.test.mjs';
+// ★★ task-17：goal_amend 的「替换保护」——丢了已勾进度必须被拒（confirmReplace 放行 +
+//    acceptance-replaced 留痕 + appendMilestones 只加不删 + 两条路不能一起走）—— 8 条用例。
+import './amend-replace-guard.test.mjs';
 // ★★ B层★★★-2：里程碑补证锁死时返回结构化 A/B/C 出路（补证/改措辞/弃）。
 import './milestone-lock-options.test.mjs';
 // B层★（task-166）：补证锁死自动记欠账（幂等）。

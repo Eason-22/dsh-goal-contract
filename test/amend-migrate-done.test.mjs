@@ -207,14 +207,42 @@ test('★★ 真机现场：里程碑 id 换了、标题没换 → 勾选仍在�
 test('★★ 真机现场：id 与标题都换了 → 勾选作废，而且**必须说出来**', async () => {
     const sessionId = 's-migrate-void';
     const { ledger, defs, exec } = await declaredSession(sessionId);
-    const amended = await toolOf(defs, 'goal_amend').execute({
+
+    // ★★★ 新闸口径（t14 / t15 / t18）：**丢了已勾进度必须拦**。
+    //   id 与标题都换了 ⇒ 认不出是同一条 ⇒ 这个勾**已经作废** ⇒ 这就是「丢进度」。
+    //   以前这条只要求「在附言里警告一下」，等于允许悄悄丢掉已挣到的勾 ——
+    //   那正是 6/6 掉 0/6 那个坑的温床。现在口径改成：**不带 confirmReplace 一律拒**。
+    const rejected = await toolOf(defs, 'goal_amend').execute({
         reason: '这条验收整个换掉了',
         acceptance: [{ title: ITEM_NEW, milestones: [{ id: 'm7', title: '全部测试通过' }] }],
     }, exec);
-    assert.equal(amended.ok, true, amended.message);
+    assert.equal(rejected.ok, false, `★★ 丢掉已勾进度必须被拦（实际：${rejected.message}）`);
+    assert.match(rejected.message, /【拒绝】/, '★★ 拒绝文案要抬头就说清这是拒绝');
+    assert.match(rejected.message, new RegExp(ITEM_OLD), '★★ 拒绝文案要点名被作废那条的标题');
+    assert.match(rejected.message, /confirmReplace/, '★★ 拒绝文案要教模型第二条出路');
+
+    // 被拒 ≠ 进度被冲掉：账本一笔都没写，那个勾还在。
+    const stillThere = await progress(ledger, sessionId);
+    assert.equal(stillThere.milestoneDone, 1, '★★ 被拒时账本一字没写（勾还在）');
+
+    // ★ 第二条出路：带 confirmReplace: true → 放行（等于自己下命令删掉这条进度）。
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '这条验收整个换掉了（用户已确认要删掉旧勾）',
+        acceptance: [{ title: ITEM_NEW, milestones: [{ id: 'm7', title: '全部测试通过' }] }],
+        confirmReplace: true,
+    }, exec);
+    assert.equal(amended.ok, true, `带 confirmReplace 必须放行（实际：${amended.message}）`);
     assert.equal(amended.milestoneMigration.kept, 0);
     assert.equal(amended.milestoneMigration.voided, 1, '★★ 有一个勾被作废');
     assert.match(amended.message, /作废/, '★★ 返回值必须明示「作废 N 个勾」');
+
+    // ★★ 放行了也不许白删：账本里必须留一条 acceptance-replaced，并点名被冲掉的那一条。
+    const entries = await ledger.history(sessionId);
+    const replaced = entries.filter((one) => one.kind === 'acceptance-replaced');
+    assert.equal(replaced.length, 1, '★★ 账本里必须留一条 acceptance-replaced 留痕');
+    assert.equal(replaced[0].lostCount, 1, '★★ 留痕要写清冲掉了 1 条');
+    assert.deepEqual(replaced[0].lostTitles, [ITEM_OLD], '★★ 留痕要点名被冲掉的那一条');
+
     const after = await progress(ledger, sessionId);
     assert.equal(after.milestoneDone, 0, '★ 认不出来的勾就是丢了（作废，不是假装还在）');
 });

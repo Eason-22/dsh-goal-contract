@@ -728,6 +728,20 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     //   目标被换掉时，旧验收随之结案归档 —— 不记这一条，账本里就没人说得清
     //   「那几条旧验收到底怎么了」（这正是本次要修的真 bug）。
     ...LEDGER_ACCEPTANCE_CLOSED_KINDS,
+    // ★★ task-16：**验收被替换**的留痕（kind='acceptance-replaced'）。
+    //   场景：goal_amend 整段替换 acceptance，冲掉了已被勾选的里程碑 ——
+    //   不记这一条，账本里就没人说得清「那几条勾过的进度是怎么没的」。
+    //   ★ 位置：紧挨 acceptance-closed（同属「验收相关的留痕」这一组）。本数组是
+    //     **按语义分组**排的，不是字母序 —— 新 kind 按语义落在对应分组里。
+    //   ★ append() 对这个 kind **没有额外必填字段**：kind 在白名单里就能落账
+    //     （'owe' 的 temp-doc 绝对路径校验、'accept' 的退出码校验都不适用于它）。
+    //   ★ 载荷口径（写入端 src/tools.js 的 goal_amend 写这三个字段）：
+    //     lostCount（冲掉了几条）/ lostTitles（标题数组）/ lostItems（{index,title} 数组）。
+    //     ★★ 这三个字段已登记在文件末尾的 LEDGER_KIND_EXTRA_FIELDS 里（task-19 补的），
+    //       且冻结逻辑已改成「数组按数组冻结」→ 落账后 lostTitles / lostItems **仍是数组**。
+    //       （以前：字段没登记 → 全被丢掉；就算登记了，`{...value}` 展开也会把数组
+    //         摊成带数字键的对象 —— 读回来是 `{"0":"A","1":"B"}`，不是数组。）
+    'acceptance-replaced',
     // ★ 2026-11-11（t22）：目标变更**被拒**的留痕（不进契约归约、不进变更台账）。
     ...LEDGER_DENY_KINDS,
     // ★ M1 契约对账硬闸的三种留痕（见 ACK_GATE_KINDS 的说明）。
@@ -1067,6 +1081,36 @@ export function diffContracts(from, to) {
 }
 
 /**
+ * 冻结一个「按 kind 放行的额外字段」的值（唯一真相见文件末尾的 LEDGER_KIND_EXTRA_FIELDS）。
+ *
+ * ★ 为什么数组要单独一条：以前这里对**所有对象**一律 `{...value}` 展开 ——
+ *   **数组会被摊成带数字键的对象**（`['A','B']` → `{0:'A',1:'B'}`），
+ *   存进账本、JSON 序列化、再读回来，得到的还是对象（`{"0":"A","1":"B"}`）——
+ *   「写入端写的是数组、读回来是对象」这种坑最难查（本文件 471/661 行记着同一族坑）。
+ *   写入端的口径是「数组就是数组」（如 acceptance-replaced 的 lostTitles / lostItems），
+ *   所以这里按三种形状分派：
+ *     - 数组 → 复制一份再冻结（**数组还是数组**，元素逐个按同规则冻结）
+ *     - 其它对象 → 原来的展开方式（`{...value}`），行为逐字节不变
+ *     - 其它（字符串 / 数字 / 布尔）→ 原样
+ *
+ * ★ 向后兼容（逐个字段实测过）：现有已登记的 kind 里**没有任何一个字段在运行时会拿到数组** ——
+ *   round.evidence 是普通对象（`{...计数, positive}`）、route.near 是字符串、
+ *   ack / action / ack-gate-blocked 的字段全是标量 → 对它们**逐字节无影响**。
+ *
+ * @param {any} value
+ * @returns {any}
+ */
+function freezeExtraFieldValue(value) {
+    if (Array.isArray(value)) {
+        return Object.freeze(value.map((item) => freezeExtraFieldValue(item)));
+    }
+    if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+        return Object.freeze({ ...value });
+    }
+    return value;
+}
+
+/**
  * 记一条账本记录（冻结，调用方改不动）。
  *
  * ★ 条目带**归属标记**（goalId）：这是跨会话隔离的底线证据 ——
@@ -1144,9 +1188,8 @@ function freezeEntry(entry, goalId) {
     for (const field of LEDGER_KIND_EXTRA_FIELDS[String(entry.kind ?? '')] ?? []) {
         const value = entry[field];
         if (value === undefined || value === null) continue;
-        extraFields[field] = value !== null && typeof value === 'object' && !Object.isFrozen(value)
-            ? Object.freeze({ ...value })
-            : value;
+        // ★ 值的形状按三种分派（数组要**还是数组**）——见 freezeExtraFieldValue。
+        extraFields[field] = freezeExtraFieldValue(value);
     }
     return Object.freeze({
         goalId: String(goalId ?? ''),
@@ -3048,6 +3091,16 @@ export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     //   reopenText —— reopen 时要重开的那条（「第 N 条」或标题原文）
     //   addText    —— add 时新增的那条里程碑标题
     route: Object.freeze(['action', 'quote', 'appendText', 'hint', 'near', 'conf', 'reopenText', 'addText']),
+    // ★★★ task-19：**「冲掉了哪几条」的留痕**（kind='acceptance-replaced'）。
+    //   写入端（src/tools.js 的 goal_amend 替换保护）传三样：
+    //     lostCount  —— 数字：冲掉了几条
+    //     lostTitles —— 字符串数组：冲掉的那几条的标题
+    //     lostItems  —— 对象数组：每条 {index, title}
+    //   ★ 以前这三个字段**不在表里** → 落账时全被丢掉（条目记上了、内容是空的）。
+    //   ★ lostTitles / lostItems 是**数组**：冻结逻辑已改成「数组按数组冻结」
+    //     （以前一律 `{...value}` 展开 → 数组被摊成带数字键的对象），所以这里登记完
+    //     读回来仍是数组。
+    'acceptance-replaced': Object.freeze(['lostCount', 'lostTitles', 'lostItems']),
 });
 
 /** 契约的稳定文本（只取 objective + acceptance，**不含时间戳/修订号/随机量**）。 */
