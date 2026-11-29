@@ -30,6 +30,8 @@ No plugin behaviour changed in this release. It fixes tests that only passed und
 
 **CI gains an "environment independence" check.** It deliberately checks the repository out into a directory that is *not* named `plugins` and runs the tests there — so anyone (including outside contributors) who writes a checkout-path-dependent test sees it go red in CI immediately, instead of local green / CI red with nobody knowing why.
 
+CI now runs the tests through `scripts/ci-run-tests.mjs`: the exit code matches `node --test test/` exactly (the pass/fail verdict is unchanged), but a failure prints the failing test names as GitHub annotations, so a red run tells you which test failed without opening the web UI for a long log or using a token.
+
 **Minimum Node is now 24.** DSH itself requires 24, so the plugin has no reason to be laxer than its host. Measured: Node 22's `zlib.zstdDecompressSync` cannot decode multi-frame zstd — the same 69 MB session log yields 126 MB of output on Node 24 but only 252 bytes on Node 22, so every capability on that path is unusable there. CI now tests 24 only, on both windows and linux.
 
 Verification: under a clean clone, a non-`plugins` directory name and an empty `HOME` at once, 1,815 of 1,816 tests pass, 0 fail, 1 skipped by design (the real-session-log regression skips itself when the log is not on this machine). Before the fix the same conditions gave 1,813 pass and 2 fail. Not a single symbol under `src/**` changed.
