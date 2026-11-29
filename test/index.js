@@ -42,6 +42,7 @@ import './ledger-migrate.test.mjs';
 import './tools.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';
+import './state-route-auth.test.mjs';
 import './panel.test.mjs';
 import './critic.test.mjs';
 import './client-boot.test.mjs';
