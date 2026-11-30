@@ -26,6 +26,7 @@ import assert from 'node:assert/strict';
 
 import {
     buildGoalToolDefinitions,
+    detectDroppedAcceptance,
     detectLostAcceptance,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort, reduceAcceptanceState } from '../src/ledger.js';
@@ -279,4 +280,281 @@ test('⑧ 账本真能记下「冲掉了哪几条」：kind=acceptance-replaced�
         '★★ lostTitles 必须是数组（不是 {0:...} 这种被摊平的对象形状）',
     );
     assert.deepEqual(replaced[0].lostTitles, [ITEM_A], '★★ lostTitles 要点名被冲掉的那一条');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ③ task-2：替换闸的第二轮回归（task-1 改完实现后补的 5 条）
+//
+// ★ 这一轮要钉住的是「**整段替换**到底被不被说清」：
+//   · 一条都没勾过时也必须**逐条点名**（用户 2026-11-29 真正踩到的坑）；
+//   · 条目同名、但里程碑被换掉时，旧勾会被**作废** → 不带 confirmReplace 必须被拒；
+//   · 纯追加 / 只改目标**不许**报「整段替换」（误报比漏报更烦）；
+//   · `detectDroppedAcceptance` 纯函数本身的判据。
+//
+// ★ 断言只打**真返回值**：数字一律用**实测值**，不猜（每条用例的注释里写明实测到的是什么）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ⑨ 用的第 4、5 条验收 + 额外里程碑（文件顶部已有 ITEM_A/ITEM_B/ITEM_C、MS_A/MS_B/MS_C）。
+const ITEM_D = '第四条验收';
+const ITEM_E = '第五条验收';
+const MS_D = { id: 'm4', title: '里程碑丁' };
+const MS_E = { id: 'm5', title: '里程碑戊' };
+const MS_E2 = { id: 'm6', title: '里程碑己' };
+
+/** ⑨ 用：声明 5 条验收（第 5 条带 2 个里程碑）。 */
+const FIVE_ITEMS = [
+    { title: ITEM_A, milestones: [MS_A] },
+    { title: ITEM_B, milestones: [MS_B] },
+    { title: ITEM_C, milestones: [MS_C] },
+    { title: ITEM_D, milestones: [MS_D] },
+    { title: ITEM_E, milestones: [MS_E, MS_E2] },
+];
+
+/** 造一个「已声明契约（自定义验收清单）」的会话。 */
+async function declaredWith(sessionId, acceptance) {
+    const s = session(sessionId);
+    const declared = await toolOf(s.defs, 'goal_declare').execute({
+        objective: '给 goal_amend 的替换保护补回归测试',
+        acceptance,
+    }, s.exec);
+    assert.equal(declared.ok, true, `声明必须成功（实际：${declared.message}）`);
+    return s;
+}
+
+test('⑨ 一条都没勾 → 整段替换成 1 条 → 放行，但必须逐条点名说清删了什么', async () => {
+    const sessionId = 't2-drop-report';
+    const { ledger, defs, exec } = await declaredWith(sessionId, FIVE_ITEMS);
+    // ★ 刻意**不调 goal_accept** —— 一条都没勾过（用户 2026-11-29 踩到的正是这一档）。
+
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '把五条验收整段换成一条新的',
+        acceptance: [{ title: '新验收', milestones: [{ id: 'm1', title: '新里程碑' }] }],
+    }, exec);
+
+    // ★ 没有进度可丢 ⇒ **不许被拒**（拒了就等于「改个清单还要用户点头」）。
+    assert.equal(amended.ok, true, `★★ 一条都没勾 → 不该被拒（实际：${amended.message}）`);
+
+    // ★ 实测口径（**这个数字别改**）：新清单那条叫「新验收」，跟旧的 5 条**一条同名都没有**
+    //   ⇒ 找不到了的是**全部 5 条** ⇒ 被整段替换掉的就是 **5 条**。
+    //   （施工单当初写的是「4 条」，是算错了：以为 5→1 会留下 1 条同名的。
+    //     实测 droppedCount=5、droppedTitles 5 条、账本留痕 droppedCount=5 —— 三处都是 5。）
+    assert.ok(
+        String(amended.message ?? '').includes('整段替换掉了 5 条'),
+        `★★ message 必须点名「整段替换掉了 5 条」（实际：${amended.message}）`,
+    );
+    // ★ 光报个数不够 —— 被删掉的标题必须**逐条**出现在 message 里（至少两条，防止只报数不点名）。
+    const mentioned = [ITEM_A, ITEM_B, ITEM_C, ITEM_D, ITEM_E]
+        .filter((title) => String(amended.message ?? '').includes(title));
+    assert.ok(
+        mentioned.length >= 2,
+        `★★ message 至少要点名两条被删掉的标题（实际点名：${JSON.stringify(mentioned)}）`,
+    );
+
+    // ★ 结构化字段（不许只靠 message 里那一句话）。
+    assert.ok(amended.acceptanceReplaced, '★★ 返回值必须有 acceptanceReplaced');
+    assert.equal(amended.acceptanceReplaced.droppedCount, 5, '★★ droppedCount 必须是 5');
+    assert.ok(Array.isArray(amended.acceptanceReplaced.droppedTitles), '★★ droppedTitles 必须是数组');
+    assert.equal(amended.acceptanceReplaced.droppedTitles.length, 5, '★★ droppedTitles 长度必须是 5');
+    assert.equal(amended.acceptanceReplaced.lostCount, 0, '★ 一条都没勾 → lostCount 是 0（没进度可丢）');
+
+    // ★ 留痕：账本里必须有一条 acceptance-replaced，写清替换掉了哪几条。
+    const entries = await ledger.history(sessionId);
+    const replaced = entries.filter((one) => one.kind === 'acceptance-replaced');
+    assert.equal(replaced.length, 1, '★★ 账本里必须留一条 acceptance-replaced 留痕');
+    assert.equal(replaced[0].droppedCount, 5, '★★ 留痕要写清替换掉了 5 条');
+    assert.deepEqual(
+        replaced[0].droppedTitles,
+        [ITEM_A, ITEM_B, ITEM_C, ITEM_D, ITEM_E],
+        '★★ 留痕要逐条点名被替换掉的那几条',
+    );
+});
+
+test('⑩ 条目同名、里程碑 id 与标题全换（旧勾会被作废）→ 不带 confirmReplace 必须被拒', async () => {
+    const sessionId = 't2-voided-reject';
+    const { ledger, defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const entriesBefore = await ledger.history(sessionId);
+    const revBefore = await ledger.currentRevision(sessionId);
+
+    // ★ 条目标题没变（闸按标题配对 ⇒ 看不见「条目丢了」），
+    //   但它下面的里程碑 id 与标题**全换了** ⇒ 迁移认不出原来那条 ⇒ 那个勾会被作废。
+    const rejected = await toolOf(defs, 'goal_amend').execute({
+        reason: '条目同名，但里程碑的 id 与标题全换了',
+        acceptance: [
+            { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
+            { title: ITEM_B, milestones: [MS_B] },
+        ],
+    }, exec);
+
+    assert.equal(rejected.ok, false, `★★ 勾会被作废 ⇒ 必须被拒（实际：${rejected.message}）`);
+    assert.match(rejected.message, /【拒绝】/, '★★ 拒绝文案要抬头就说清这是拒绝');
+    assert.ok(
+        String(rejected.message ?? '').includes('作废'),
+        `★★ 拒绝文案要说清「勾会被作废」（实际：${rejected.message}）`,
+    );
+    assert.ok(
+        String(rejected.message ?? '').includes('里程碑甲'),
+        `★★ 拒绝文案要点名被作废的那个里程碑（实际：${rejected.message}）`,
+    );
+
+    // ★ 被拒 ≠ 进度被冲掉：账本一字都没写、修订号也没推进。
+    const entriesAfter = await ledger.history(sessionId);
+    assert.equal(entriesAfter.length, entriesBefore.length, '★★ 被拒时账本一字没写');
+    assert.equal(
+        await ledger.currentRevision(sessionId),
+        revBefore,
+        '★★ 被拒时修订号没推进',
+    );
+});
+
+test('⑩b 对照组：同一场景带 confirmReplace: true → 放行，且放行也不能静默', async () => {
+    const sessionId = 't2-voided-confirm';
+    const { ledger, defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const entriesBefore = await ledger.history(sessionId);
+
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '条目同名、里程碑全换，用户已确认放行',
+        acceptance: [
+            { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
+            { title: ITEM_B, milestones: [MS_B] },
+        ],
+        confirmReplace: true,
+    }, exec);
+
+    // ★ 对照组：用户确认了就放行（不许一直拦着）。
+    assert.equal(amended.ok, true, `★★ 带 confirmReplace 必须放行（实际：${amended.message}）`);
+
+    // ★ 放行也不许静默：作废了几个勾、是哪一条，必须说清。
+    assert.equal(amended.acceptanceReplaced.voided, 1, '★★ acceptanceReplaced.voided 必须是 1');
+    assert.equal(
+        amended.milestoneMigration.voidedItems.length,
+        1,
+        '★★ milestoneMigration.voidedItems 必须点名那一条被作废的里程碑',
+    );
+    assert.ok(
+        String(amended.milestoneMigration.voidedItems[0]).includes('里程碑甲'),
+        `★★ 被作废的必须是「里程碑甲」（实际：${amended.milestoneMigration.voidedItems[0]}）`,
+    );
+    assert.ok(
+        String(amended.milestoneMigration.voidedItems[0]).includes(MS_A.id),
+        `★★ 被作废的那条要带上原里程碑 id（实际：${amended.milestoneMigration.voidedItems[0]}）`,
+    );
+
+    // ★ 这次修订本身必须留在账本里（**按 kind 判，不数条数**：留痕行的条数会随实现增减）。
+    const entriesAfter = await ledger.history(sessionId);
+    const kindsAfter = entriesAfter.map((one) => one.kind);
+    assert.ok(
+        kindsAfter.includes('amend'),
+        `★★ 账本里必须有一条 amend 记录（实际 kinds：${JSON.stringify(kindsAfter)}）`,
+    );
+    assert.ok(
+        entriesAfter.length > entriesBefore.length,
+        `★★ 放行后账本必须多出记录（实际 ${entriesBefore.length} → ${entriesAfter.length}）`,
+    );
+});
+
+test('⑩c 对照组：带 confirmReplace 放行 → 账本里必须多一条 acceptance-replaced 留痕', async () => {
+    const sessionId = 't2-voided-confirm-trace';
+    const { ledger, defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '条目同名、里程碑全换，用户已确认放行',
+        acceptance: [
+            { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
+            { title: ITEM_B, milestones: [MS_B] },
+        ],
+        confirmReplace: true,
+    }, exec);
+    assert.equal(amended.ok, true, `带 confirmReplace 必须放行（实际：${amended.message}）`);
+
+    // ★★ 施工单要求的留痕：这一类（条目还在、只有里程碑的勾被作废）也必须留痕。
+    const entries = await ledger.history(sessionId);
+    const replaced = entries.filter((one) => one.kind === 'acceptance-replaced');
+    assert.equal(
+        replaced.length,
+        1,
+        '★★ 账本里必须多一条 acceptance-replaced 留痕'
+        + `（实际 ${replaced.length} 条；账本 kinds：${JSON.stringify(entries.map((one) => one.kind))}）`
+        + ' —— 这一类曾经**不留痕**（留痕条件只有「整段替换掉了条目」或「丢了已勾条目」两种）；'
+        + '主代理已裁决改 src 补上 `|| migration.voided > 0`，本用例钉住的就是那个行为',
+    );
+});
+
+test('⑪ 原样写回 + 末尾追加 → 不许出现「整段替换」字样，勾也得保住', async () => {
+    const sessionId = 't2-append-no-false-alarm';
+    const { ledger, defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '原来的两条原样写回，末尾再加一条新的',
+        acceptance: [
+            { title: ITEM_A, milestones: [MS_A] },
+            { title: ITEM_B, milestones: [MS_B] },
+            { title: ITEM_C, milestones: [MS_C] },
+        ],
+    }, exec);
+
+    assert.equal(amended.ok, true, `★★ 追加必须成功（实际：${amended.message}）`);
+    assert.ok(
+        !String(amended.message ?? '').includes('整段替换掉了'),
+        `★★ 纯追加不许报「整段替换掉了」（实际：${amended.message}）`,
+    );
+    assert.equal(amended.acceptanceReplaced.droppedCount, 0, '★★ droppedCount 必须是 0（一条都没被替换掉）');
+
+    // ★ 勾的状态也得保住（按条目标题对，不靠序号）。
+    const entries = await ledger.history(sessionId);
+    const contract = await ledger.read(sessionId);
+    const state = reduceAcceptanceState(entries, contract.acceptance);
+    const byTitle = new Map(state.items.map((one) => [one.title, one]));
+    assert.equal(byTitle.get(ITEM_A).milestones[0].checked, true, '★★ 第 1 条的勾必须还在');
+});
+
+test('⑫ 只改 objective、不传 acceptance → 不许出现「整段替换」字样', async () => {
+    const sessionId = 't2-objective-only';
+    const { defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '只换一个目标陈述，不碰验收清单',
+        objective: '换一个目标陈述',
+    }, exec);
+
+    assert.equal(amended.ok, true, `★★ 只改目标必须成功（实际：${amended.message}）`);
+    assert.ok(
+        !String(amended.message ?? '').includes('整段替换掉了'),
+        `★★ 没碰验收清单就不许报「整段替换掉了」（实际：${amended.message}）`,
+    );
+    assert.equal(amended.acceptanceReplaced.droppedCount, 0, '★★ droppedCount 必须是 0');
+});
+
+test('⑬ 纯函数：detectDroppedAcceptance —— 同名不算被替换，认不出名字的才算', () => {
+    const oldArr = [
+        { title: ITEM_A, milestones: [MS_A, MS_E2] },
+        { title: ITEM_B, milestones: [MS_B] },
+    ];
+
+    // · 新清单里还留着同名的那条 → 只报**找不到了**的那条。
+    const dropped = detectDroppedAcceptance(oldArr, [{ title: ITEM_A, milestones: [MS_A] }]);
+    assert.equal(dropped.length, 1, `★★ 只该报 1 条（实际：${JSON.stringify(dropped)}）`);
+    assert.equal(dropped[0].index, 2, '★★ index 是旧清单里的第几条（从 1 起）');
+    assert.equal(dropped[0].title, ITEM_B, '★★ 必须点名被替换掉的那条');
+    assert.equal(dropped[0].milestoneCount, 1, '★★ milestoneCount 是它下面的里程碑个数');
+
+    // · 全都同名 → 一条都不算被替换（哪怕里程碑内容改了）。
+    assert.deepEqual(
+        detectDroppedAcceptance(oldArr, [
+            { title: ITEM_A, milestones: [MS_A] },
+            { title: ITEM_B, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
+        ]),
+        [],
+        '★★ 同名的条目一条都不算被替换掉',
+    );
+
+    // · 空数组 / null 不许抛错（纯函数：什么输入都不炸）。
+    assert.doesNotThrow(() => detectDroppedAcceptance([], []), '★★ 空数组不许抛错');
+    assert.doesNotThrow(() => detectDroppedAcceptance(null, null), '★★ null 不许抛错');
 });

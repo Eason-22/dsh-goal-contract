@@ -738,29 +738,77 @@ export function detectLostAcceptance(oldArr, newArr, acceptedTitles = null) {
 }
 
 /**
+ * 判据：这次「整段替换验收清单」**冲掉了哪几条**（**不看有没有打勾**）。
+ *
+ * ★ 与 {@link detectLostAcceptance} 的区别（**两个问题，别混**）：
+ *   · detectLostAcceptance 问的是「**有勾的**条目丢了没有」→ 那是**要拦**的；
+ *   · 本函数问的是「**这次整段替换删掉了哪几条**」→ 那是**要说清**的。
+ *   一条都没勾过的条目被删掉，**进度没丢**（不该拦），
+ *   但用户上次踩的坑正是「一个字的提示都没有，5 条验收被静默冲掉」⇒ 必须点名。
+ *
+ * ★ 比对口径与 detectLostAcceptance 同一把尺：**按 title 完全一致**配对（同名即同一条）。
+ *   · 新清单里找不到同名的旧条目 → 算「这次被整段替换掉了」；
+ *   · 没标题的条目认不出来 → 不算（宁可少说，不许乱说）。
+ *
+ * ★ 纯函数：不抛错、同输入同结果、不碰账本（账本在调用处读好了传进来）。
+ *
+ * @param {any} oldArr 旧 acceptance 数组（契约里那份）。
+ * @param {any} newArr 新 acceptance 数组（这次调用传进来的那份）。
+ * @returns {Array<{index: number, title: string, milestoneCount: number}>}
+ *          被整段替换掉的条目（`index` 是**旧清单里第几条**，从 1 起；`milestoneCount` 是它下面的里程碑个数）。
+ */
+export function detectDroppedAcceptance(oldArr, newArr) {
+    const oldList = Array.isArray(oldArr) ? oldArr : [];
+    const newList = Array.isArray(newArr) ? newArr : [];
+    const newTitles = new Set(newList.map((one) => acceptanceEntryTitle(one)));
+    const dropped = [];
+    oldList.forEach((entry, index) => {
+        const title = acceptanceEntryTitle(entry);
+        if (title === '') return;                   // 没标题的条目认不出来 → 不算
+        if (newTitles.has(title)) return;           // 同名还在 → 没被替换掉
+        const milestones = Array.isArray(entry?.milestones) ? entry.milestones : [];
+        dropped.push({ index: index + 1, title, milestoneCount: milestones.length });
+    });
+    return dropped;
+}
+
+/**
  * 「这次替换会冲掉已打勾的条目」时的拒绝文案（**逐字定稿**，不许在调用处改写）。
  *
  * ★ 这段话同时是**教模型怎么改**：两条出路就写在里面了，
  *   末尾那句「需要用户本人确认」是硬要求 —— 带 confirmReplace 等于自己下命令删进度。
  *
  * @param {Array<{index: number, title: string}>} lost 丢掉的条目。
+ * @param {string[]} [voidedItems] 迁移时**认不出人**、勾会被作废的里程碑（形如「条目 / 里程碑（id: m1）」）。
  * @returns {string}
  */
-export function lostAcceptanceRejectionMessage(lost = []) {
+export function lostAcceptanceRejectionMessage(lost = [], voidedItems = []) {
     const list = Array.isArray(lost) ? lost : [];
-    return [
+    const voided = Array.isArray(voidedItems) ? voidedItems : [];
+    const lines = [
         '【拒绝】这次 goal_amend 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
-        '',
-        `会丢的是这 ${list.length} 条：`,
-        ...list.map((one) => `- 第 ${one.index} 条「${one.title}」（已打勾）`),
-        '',
-        '两条出路：',
-        '1. 只加不删 → 用 appendMilestones（把新条目追加到末尾，已有的一条不动）',
-        '2. 确实要删 → 再调一次 goal_amend 并带 confirmReplace: true',
-        '',
-        '★ 注意：带 confirmReplace 等于你自己下命令删掉这些进度，**这一步需要用户本人确认**——',
-        '  在动手之前先把这个后果说给用户听，拿到同意再发这次调用。',
-    ].join('\n');
+    ];
+    // ★★★ 第一类损失：**条目**没了（按标题配对），且那个条目勾过。
+    if (list.length > 0) {
+        lines.push('');
+        lines.push(`会丢的是这 ${list.length} 条：`);
+        lines.push(...list.map((one) => `- 第 ${one.index} 条「${one.title}」（已打勾）`));
+    }
+    // ★★★ 第二类损失：条目还在，但它下面的**里程碑**认不出原来那条
+    //   （id 与标题都变了）→ 那个勾会被**作废**。这一类单靠「按标题配对」看不出来。
+    if (voided.length > 0) {
+        lines.push('');
+        lines.push('这些里程碑的勾会被作废（认不出原来那条）：');
+        lines.push(...voided.map((one) => `- ${one}`));
+    }
+    lines.push('');
+    lines.push('两条出路：');
+    lines.push('1. 只加不删 → 用 appendMilestones（把新条目追加到末尾，已有的一条不动）');
+    lines.push('2. 确实要删 → 再调一次 goal_amend 并带 confirmReplace: true');
+    lines.push('');
+    lines.push('★ 注意：带 confirmReplace 等于你自己下命令删掉这些进度，**这一步需要用户本人确认**——');
+    lines.push('  在动手之前先把这个后果说给用户听，拿到同意再发这次调用。');
+    return lines.join('\n');
 }
 
 /**
@@ -1639,6 +1687,11 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★★ t24（M9）：目标改写后被作废（waived）的旧验收条 + 重算结果。
             waived: { type: 'array', items: { type: 'string' } },
             recalc: { type: 'object' },
+            // ★★★ task-1：**这次整段替换掉了哪几条**（goal_amend 的返回值）。
+            //   形状：{ droppedCount, droppedTitles, lostCount, voided }。
+            //   ★ 加字段必须同步声明在这里 —— 宿主拿这份 schema 校验工具返回值，
+            //     漏声明一个字段 = 整只工具在运行时报废（历史坑，t39 那次）。
+            acceptanceReplaced: { type: 'object' },
             // ★★ t25（M10）：goal_history 每条流水的**顺序编号**（#1 #2 #3…，1 起）。
             //   含义已改：以前行首那个 # 是契约修订号，现在是账本里的位置。revision 仍在。
             ordinal: { type: 'integer' },
@@ -4067,30 +4120,6 @@ downgradeApproved = null,
             const existing = Array.isArray(current.acceptance) ? current.acceptance : [];
             patch.acceptance = [...existing, ...appended];
         }
-        // ★★★ t14（task-14）：**替换不许悄悄冲掉已打勾的条目**（先于写账本）。
-        //   lost 为空 → 照原逻辑走；非空且没带 confirmReplace → 直接拒（账本一笔都没写）。
-        // ★★★ t15（task-15）：**「已勾」从账本推**，不再只看契约里的 done ——
-        //   真实链路里 goal_accept 只往账本写 kind:'accept'，契约的 done 永远是 false，
-        //   只读契约 ⇒ lost 恒为空 ⇒ 这道闸从来没拦过任何东西（验收员实测复现）。
-        let lostAcceptance = [];
-        if (patch.acceptance !== undefined) {
-            let acceptedTitles = new Set();
-            try {
-                acceptedTitles = acceptedTitlesFromLedger(
-                    await ledger.history(goalId),
-                    current.acceptance,
-                );
-            } catch (error) {
-                // ★ 读账本失败**不许连累这次修订**（修订本身是合法的）—— 按「没勾过」处理。
-                logger?.warn?.(
-                    `[goal_amend] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
-                );
-            }
-            lostAcceptance = detectLostAcceptance(current.acceptance, patch.acceptance, acceptedTitles);
-            if (lostAcceptance.length > 0 && args?.confirmReplace !== true) {
-                return failure(goalId, lostAcceptanceRejectionMessage(lostAcceptance));
-            }
-        }
         let next;
         try {
             next = normalizeContract(patch, current);
@@ -4112,6 +4141,67 @@ downgradeApproved = null,
                 + '里程碑完成或进展请用 goal_milestone；'
                 + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend。',
             );
+        }
+        // ★★★ 2026-11-30（task-1）：**迁移挪到替换闸之前**。
+        //   原因：闸的第二条判据是「迁移有没有作废勾」（条目同名、里程碑被换那一类），
+        //   所以 migration 必须**先算**，闸才看得到它。
+        //   ★ 降级判据只看 `next`（**迁移前**那份），迁移挪到它前面**不改变**判据结果 ——
+        //     判据⑤⑥（把没做的翻成做了 / 新增一条自带 done）仍然只看**模型的意图**，
+        //     不会被迁移出来的 done 触发（否则每次改措辞都要人类点头 = 新死锁）。
+        // ★★★ B层★★★-1（2026-11-22 用户拍板方案 B）：修订时把旧里程碑的**完成态**
+        //   按稳定 id 迁移到新清单上 —— 不迁移的话，改个措辞就把已挣到的勾全抹掉
+        //   （真机实测：修订前面板 6/6，修订后掉 0/6）。
+        //   ★ 只在模型**真的改了 acceptance** 时才迁（只改 objective/allow/deny 时不碰）。
+        let finalNext = next;
+        let migration = { kept: 0, voided: 0, voidedItems: [] };
+        if (patch.acceptance !== undefined) {
+            try {
+                migration = migrateAcceptanceMilestones(current.acceptance, patch.acceptance, {
+                    entries: await ledger.history(goalId),
+                });
+                finalNext = normalizeContract({ ...patch, acceptance: migration.acceptance }, current);
+            } catch (error) {
+                // ★ 迁移失败**不许连累这次修订**（修订本身是合法的）—— 按原样写，只是勾选没保住。
+                logger?.warn?.(`[goal_amend] 勾选状态迁移失败（按原样修订）: ${error?.message ?? error}`);
+                finalNext = next;
+                migration = { kept: 0, voided: 0, voidedItems: [] };
+            }
+        }
+        // ★★★ t14 / t15（task-1 修订）：**替换不许悄悄冲掉已打勾的进度**（先于写账本）。
+        //   两类损失都要拦（任一命中就拒，除非带 confirmReplace: true）：
+        //     ① lostAcceptance —— **条目**没了（按标题配对），且那个条目勾过；
+        //     ② migration.voided —— 条目还在，但它下面的**里程碑**认不出原来那条
+        //        （id 与标题都变了）→ 那个勾会被**作废**。
+        //   ★ 第二类是 2026-11-30 用户复现出来的漏网：闸按**条目标题**配对，
+        //     条目同名就「不算丢」⇒ 同一个勾被悄悄作废（进度 1/3 掉 0/2）。
+        //   ★ 被拒时账本**一笔都不写**、修订号也不推进（下面 return 在 append 之前）。
+        let lostAcceptance = [];
+        // ★★★ droppedAcceptance：**这次整段替换掉了哪几条**（**不看有没有打勾**）。
+        //   用户 2026-11-29 真正踩到的坑：一条都没勾过时，5 条验收被静默冲掉，
+        //   返回值只说「改动：acceptance」—— 一个字不提删了什么。
+        let droppedAcceptance = [];
+        if (patch.acceptance !== undefined) {
+            let acceptedTitles = new Set();
+            try {
+                acceptedTitles = acceptedTitlesFromLedger(
+                    await ledger.history(goalId),
+                    current.acceptance,
+                );
+            } catch (error) {
+                // ★ 读账本失败**不许连累这次修订**（修订本身是合法的）—— 按「没勾过」处理。
+                logger?.warn?.(
+                    `[goal_amend] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
+                );
+            }
+            lostAcceptance = detectLostAcceptance(current.acceptance, patch.acceptance, acceptedTitles);
+            droppedAcceptance = detectDroppedAcceptance(current.acceptance, patch.acceptance);
+            const wouldVoid = migration.voided > 0;
+            if ((lostAcceptance.length > 0 || wouldVoid) && args?.confirmReplace !== true) {
+                return failure(
+                    goalId,
+                    lostAcceptanceRejectionMessage(lostAcceptance, migration.voidedItems),
+                );
+            }
         }
 /**
  * ★★★ t65：**降级许可的唯一判定口**（导出只是为了能被用例直接钉住）。
@@ -4147,28 +4237,6 @@ downgradeApproved = null,
         //   只追加验收条（objective 没动）时 plan.recalc === false，一个 waived 都不产生。
         const recalc = acceptanceRecalcPlan(current, next);
         const waived = recalc.recalc === true && Array.isArray(recalc.waived) ? recalc.waived : [];
-        // ★★★ B层★★★-1（2026-11-22 用户拍板方案 B）：修订时把旧里程碑的**完成态**
-        //   按稳定 id 迁移到新清单上 —— 不迁移的话，改个措辞就把已挣到的勾全抹掉
-        //   （真机实测：修订前面板 6/6，修订后掉 0/6）。
-        //   ★ 为什么放在降级判据**之后**：迁移不是「放松验收标准」，
-        //     判据⑤⑥（把没做的翻成做了 / 新增一条自带 done）必须只看**模型的意图**，
-        //     不许被迁移出来的 done 触发（否则每次改措辞都要人类点头 = 新死锁）。
-        //   ★ 只在模型**真的改了 acceptance** 时才迁（只改 objective/allow/deny 时不碰）。
-        let finalNext = next;
-        let migration = { kept: 0, voided: 0, voidedItems: [] };
-        if (patch.acceptance !== undefined) {
-            try {
-                migration = migrateAcceptanceMilestones(current.acceptance, patch.acceptance, {
-                    entries: await ledger.history(goalId),
-                });
-                finalNext = normalizeContract({ ...patch, acceptance: migration.acceptance }, current);
-            } catch (error) {
-                // ★ 迁移失败**不许连累这次修订**（修订本身是合法的）—— 按原样写，只是勾选没保住。
-                logger?.warn?.(`[goal_amend] 勾选状态迁移失败（按原样修订）: ${error?.message ?? error}`);
-                finalNext = next;
-                migration = { kept: 0, voided: 0, voidedItems: [] };
-            }
-        }
         const revision = (await ledger.currentRevision(goalId)) + 1;
         const at = now();
         const plain = typeof args?.plainReason === 'string' ? args.plainReason.trim() : '';
@@ -4212,10 +4280,12 @@ downgradeApproved = null,
             ...(missingCard ? { missingCard: true } : {}),
             ...(waived.length > 0 ? { waived } : {}),
         });
-        // ★★★ t14（task-14）：**这次替换确实冲掉了已打勾的条目** → 账本里留一条痕。
+        // ★★★ t14（task-14）/ task-1：**这次替换冲掉了条目** → 账本里留一条痕。
+        //   ★ 2026-11-30 扩到「**没打勾也留**」：用户真正踩到的坑是「一条都没勾过时，
+        //     5 条验收被静默冲掉，账本一个字都没留」—— 留痕是事后能查清的唯一凭据。
         //   ★ 记账是「尽力而为」：账本不认这个 kind（它不在 kind 白名单里）就跳过，
         //     绝不因为记不上这一笔就把这次修订搞挂 —— 修订本身是合法的。
-        if (lostAcceptance.length > 0) {
+        if (droppedAcceptance.length > 0 || lostAcceptance.length > 0 || migration.voided > 0) {
             try {
                 await ledger.append({
                     goalId,
@@ -4226,6 +4296,13 @@ downgradeApproved = null,
                     lostCount: lostAcceptance.length,
                     lostTitles: lostAcceptance.map((one) => one.title),
                     lostItems: lostAcceptance,
+                    droppedCount: droppedAcceptance.length,
+                    droppedTitles: droppedAcceptance.map((one) => one.title),
+                    // ★★★ task-1 追加：**「勾被作废」这一档也要说得清是哪个里程碑**。
+                    //   这一档 dropped=0、lost=0，只有 voided>0；不记这两个字段，
+                    //   账本里就只剩「发生过一次替换」，看不出是哪条进度没的。
+                    voided: migration.voided,
+                    voidedItems: migration.voidedItems,
                 });
             } catch (error) {
                 logger?.warn?.(
@@ -4287,6 +4364,17 @@ downgradeApproved = null,
                 voided: migration.voided,
                 voidedItems: migration.voidedItems,
             },
+            // ★★★ task-1：**这次整段替换掉了哪几条**（结构化，别只靠 message 里那一句）。
+            //   droppedCount  —— 被整段替换掉的**条目**数（**含一条都没勾过的**）
+            //   droppedTitles —— 那些条目的标题
+            //   lostCount     —— 其中**打过勾**、进度真的丢了的条数
+            //   voided        —— 迁移时**认不出人**、勾被作废的里程碑数
+            acceptanceReplaced: {
+                droppedCount: droppedAcceptance.length,
+                droppedTitles: droppedAcceptance.map((one) => one.title),
+                lostCount: lostAcceptance.length,
+                voided: migration.voided,
+            },
             recalc: {
                 recalc: recalc.recalc === true,
                 trigger: String(recalc.trigger ?? ''),
@@ -4303,6 +4391,15 @@ downgradeApproved = null,
                             ? `：${migration.voidedItems.slice(0, 3).join(' / ')}`
                                 + (migration.voidedItems.length > 3 ? ' 等' : '')
                             : '')
+                    : '')
+                // ★★★ task-1：**这次整段替换掉了哪几条**（**一条都没勾过也要说**）。
+                //   用户 2026-11-29 真正踩到的坑：模型以为「加一条」，结果 5 条验收 / 8 个里程碑
+                //   被静默冲掉，返回值只说「改动：acceptance」—— 一个字不提删了什么。
+                + (droppedAcceptance.length > 0
+                    ? `；这次整段替换掉了 ${droppedAcceptance.length} 条验收：`
+                        + `${droppedAcceptance.slice(0, 5).map((one) => one.title).join(' / ')}`
+                        + (droppedAcceptance.length > 5 ? ' 等' : '')
+                        + `（共 ${droppedAcceptance.reduce((sum, one) => sum + one.milestoneCount, 0)} 个里程碑）`
                     : '')
             + (waived.length > 0
                 ? `；另有 ${waived.length} 条旧验收条随目标改写被标为 waived（作废）——`

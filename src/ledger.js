@@ -3092,15 +3092,17 @@ export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     //   addText    —— add 时新增的那条里程碑标题
     route: Object.freeze(['action', 'quote', 'appendText', 'hint', 'near', 'conf', 'reopenText', 'addText']),
     // ★★★ task-19：**「冲掉了哪几条」的留痕**（kind='acceptance-replaced'）。
-    //   写入端（src/tools.js 的 goal_amend 替换保护）传三样：
-    //     lostCount  —— 数字：冲掉了几条
-    //     lostTitles —— 字符串数组：冲掉的那几条的标题
-    //     lostItems  —— 对象数组：每条 {index, title}
+    //   写入端（src/tools.js 的 goal_amend 替换保护）传五样：
+    //     lostCount   —— 数字：**打过勾**的条目冲掉了几条
+    //     lostTitles  —— 字符串数组：冲掉的那几条的标题
+    //     lostItems   —— 对象数组：每条 {index, title}
+    //     droppedCount  —— 数字：这次**整段替换**掉了几条（**含一条都没勾过的**）
+    //     droppedTitles —— 字符串数组：被整段替换掉的那几条的标题
     //   ★ 以前这三个字段**不在表里** → 落账时全被丢掉（条目记上了、内容是空的）。
-    //   ★ lostTitles / lostItems 是**数组**：冻结逻辑已改成「数组按数组冻结」
+    //   ★ lostTitles / lostItems / droppedTitles 是**数组**：冻结逻辑已改成「数组按数组冻结」
     //     （以前一律 `{...value}` 展开 → 数组被摊成带数字键的对象），所以这里登记完
     //     读回来仍是数组。
-    'acceptance-replaced': Object.freeze(['lostCount', 'lostTitles', 'lostItems']),
+    'acceptance-replaced': Object.freeze(['lostCount', 'lostTitles', 'lostItems', 'droppedCount', 'droppedTitles', 'voided', 'voidedItems']),
 });
 
 /** 契约的稳定文本（只取 objective + acceptance，**不含时间戳/修订号/随机量**）。 */
