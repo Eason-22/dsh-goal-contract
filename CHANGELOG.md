@@ -10,7 +10,7 @@
 
 ### 中文
 
-这一版没有新功能，修的是上一版（0.2.9）**没拦住的两条路径**。
+这一版没有新功能，修的是上一版（0.2.9）**没拦住的两条路径**，外加一条从来没有接过那道闸的旁路。
 
 **一条都没打勾时，整张验收清单被换掉，却一个字都不说。** 上一版加的拦阻只在「丢掉了已打勾的条目」时才生效；如果一条都没勾，接口照样把整张清单换掉，只回一句「改动：acceptance」——删了几条、分别叫什么，返回值里查不到，账本里也查不到。这正是用户 2026-11-29 踩到的那一次：模型以为在「加一条」，实际把 5 条验收 / 8 个里程碑整段换掉了。现在会逐条点名：「这次整段替换掉了 5 条验收：A / B / C（共 8 个里程碑）」，并在返回值里给出结构化的「替换掉了哪几条」。
 
@@ -20,11 +20,13 @@
 
 边界照旧：只加不删（`appendMilestones`）、「原样写回再加一条」、以及只改目标陈述不碰验收 —— 这三种情况都不会出现上面那句提示，也不会被拦。
 
-验证口径：1840 条测试全部通过、0 失败（新增 7 条用例覆盖上面两类损失与两种不误报）；另用独立只读脚本核对 30 项断言，并做变异测试——故意把判据改坏，确认对应用例会变红，证明这些断言真的在跑。
+验证口径：1846 条测试全部通过、0 失败（新增 13 条用例：7 条覆盖上面两类损失与两种不误报，6 条覆盖 `goal_declare` 这道新闸——其中包含「带 confirmReplace 时放行」与「goal_amend 侧拒绝文案首行逐字未变」）；另用独立只读脚本核对 30 项断言，并做变异测试——故意把判据改坏，确认对应用例会变红，证明这些断言真的在跑。
+
+除上面两条之外，还有一条旁路：`goal_declare` 根本没经过那道替换闸。这条是在真机上实测挖出来的，不是推测——重复调用 `goal_declare` 走的是「修订」路径，账本里记的也是一条普通 amend，但它把整份 acceptance 换掉了：在一个已有契约、且第一条验收已经打勾的会话里再声明一次，整段清单被替换、已打勾的里程碑被冲掉，既没有拒绝，也没有点名说清换掉了什么，账本只留下一条普通 amend，看不出已有契约被整个重写了一遍。现在 declare 接上同一把尺子（判据与 `goal_amend` 逐字复用同一套纯函数）：契约里已经有打勾的里程碑、又没有带 `confirmReplace` 时直接拒绝——账本一笔不写、修订号不动、契约不变，拒绝文案点名是哪些条目、哪些里程碑的勾会被作废，并给出两条出路（`appendMilestones` 只加不删，或带 `confirmReplace: true` 再调一次，且这一步需要用户本人确认）；一条都没勾时照旧放行，行为与以前一致。
 
 ### English
 
-No new features in this release; it fixes the two paths that version 0.2.9 did not catch.
+No new features in this release; it fixes the two paths that version 0.2.9 did not catch, plus one bypass that never went through that guard at all.
 
 **When nothing had been ticked, the whole acceptance list could be replaced without a word.** The guard added in 0.2.9 only fired when already-ticked entries were dropped. With nothing ticked, the whole list was swapped and the reply was a bare "changed: acceptance" — neither the response nor the ledger said how many entries were removed or what they were called. That is exactly what the user hit on 2026-11-29: the model believed it was adding one entry while it replaced 5 entries / 8 milestones. The response now names them one by one ("this wholesale replacement removed 5 acceptance entries: A / B / C (8 milestones in total)") and returns a structured list of what was replaced.
 
@@ -34,7 +36,9 @@ No new features in this release; it fixes the two paths that version 0.2.9 did n
 
 Unchanged boundaries: append-only (`appendMilestones`), "write the list back verbatim plus one new entry", and changing only the objective without touching acceptance — none of these trigger the message above and none are refused.
 
-Verification: all 1840 tests pass with 0 failures (7 new cases cover both loss paths and two no-false-positive paths); a separate read-only script checked 30 assertions, and mutation testing (deliberately breaking the guard) confirmed the corresponding cases turn red, proving the assertions actually run.
+Verification: all 1846 tests pass with 0 failures (13 new cases: 7 cover both loss paths and two no-false-positive paths, and 6 cover the new `goal_declare` guard — including "allowed when `confirmReplace` is passed" and "the first line of the `goal_amend` refusal is byte-identical to before"); a separate read-only script checked 30 assertions, and mutation testing (deliberately breaking the guard) confirmed the corresponding cases turn red, proving the assertions actually run.
+
+Apart from the two paths above, there is one more bypass: `goal_declare` never went through that replacement guard at all. It was found by testing on a real machine, not by guesswork — a repeated `goal_declare` call takes the "revision" path and the ledger records it as an ordinary amend, but it replaces the whole acceptance list: in a session that already had a contract and whose first acceptance item was already ticked, declaring again swapped the entire list and the ticked milestones were voided along with it, with no refusal and nothing naming what had been replaced; the ledger kept only an ordinary amend, which does not show that an existing contract had been rewritten from end to end. declare now goes through the same yardstick (the criteria reuse, verbatim, the same pure functions as `goal_amend`): when the contract already has ticked milestones and the call does not carry `confirmReplace`, it is refused — nothing is written to the ledger, the revision does not move, the contract does not change, and the refusal names the entries at stake and the milestones whose ticks would be voided, offering two ways out (`appendMilestones`, which only appends, or calling again with `confirmReplace: true`, which needs the user's own confirmation); when nothing is ticked it is still allowed, exactly as before.
 
 ## 0.2.9 — 2026-11-29
 

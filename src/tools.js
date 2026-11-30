@@ -780,13 +780,17 @@ export function detectDroppedAcceptance(oldArr, newArr) {
  *
  * @param {Array<{index: number, title: string}>} lost 丢掉的条目。
  * @param {string[]} [voidedItems] 迁移时**认不出人**、勾会被作废的里程碑（形如「条目 / 里程碑（id: m1）」）。
+ * @param {string} [toolName] 这次调用的**工具名**（默认 goal_amend）。同一把尺子被两个入口共用时
+ *   （goal_amend / goal_declare），抬头与「第二条出路」要说清是**哪个工具** ——
+ *   否则模型会收到「你调的工具不对，叫另一个来」的荒唐指示。默认 goal_amend ⇒ 那一侧逐字节不变。
  * @returns {string}
  */
-export function lostAcceptanceRejectionMessage(lost = [], voidedItems = []) {
+export function lostAcceptanceRejectionMessage(lost = [], voidedItems = [], toolName = 'goal_amend') {
     const list = Array.isArray(lost) ? lost : [];
     const voided = Array.isArray(voidedItems) ? voidedItems : [];
+    const tool = typeof toolName === 'string' && toolName !== '' ? toolName : 'goal_amend';
     const lines = [
-        '【拒绝】这次 goal_amend 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
+        `【拒绝】这次 ${tool} 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。`,
     ];
     // ★★★ 第一类损失：**条目**没了（按标题配对），且那个条目勾过。
     if (list.length > 0) {
@@ -804,7 +808,7 @@ export function lostAcceptanceRejectionMessage(lost = [], voidedItems = []) {
     lines.push('');
     lines.push('两条出路：');
     lines.push('1. 只加不删 → 用 appendMilestones（把新条目追加到末尾，已有的一条不动）');
-    lines.push('2. 确实要删 → 再调一次 goal_amend 并带 confirmReplace: true');
+    lines.push('2. 确实要删 → 再调一次 ' + tool + ' 并带 confirmReplace: true');
     lines.push('');
     lines.push('★ 注意：带 confirmReplace 等于你自己下命令删掉这些进度，**这一步需要用户本人确认**——');
     lines.push('  在动手之前先把这个后果说给用户听，拿到同意再发这次调用。');
@@ -3930,6 +3934,56 @@ downgradeApproved = null,
                     + '里程碑完成或进展请用 goal_milestone；'
                     + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend（别用 goal_declare 重复声明）。',
                 );
+            }
+            // ★★★ 2026-11-30（task-1）：**重复 declare 也要过替换闸** —— 与 goal_amend 同一把尺子。
+            //   为什么必须补（真机实测挖出来的旁路，不是推测）：重复 declare 走的是**修订**路径，
+            //   它把整份 acceptance 换掉；这里原来只挡了「降级」，而降级闸 2026-11-14 起
+            //   已不拦截 ⇒ 模型只要**再声明一次**就能绕过 goal_amend 那道替换闸 ——
+            //   同一个后果（已勾进度被抹掉），换一条路走。
+            //   ★ 判据**完全复用** goal_amend 那两个纯函数（不另造第二套口径）：
+            //     ① detectLostAcceptance —— 按标题配对，**已勾的条目**在新清单里没了；
+            //     ② migrateAcceptanceMilestones 的 voided —— 条目还在，但它下面的**里程碑**
+            //        认不出原来那条（id 与标题全换）⇒ 那个勾会被**作废**。
+            //   ★ 拒绝时：账本一笔不写、修订号不动、契约不变（与 handleAmend 同一行为）。
+            //   ★ 只在**这次真的会丢勾**时拦；整段替换的全是没勾的条目 → 照旧放行
+            //     （不新增打扰；「没勾的整段替换要不要点名」是另一件事，本单不做）。
+            let declareLost = [];
+            let declareVoided = 0;
+            let declareVoidedItems = [];
+            try {
+                const declareEntries = await ledger.history(goalId);
+                let declareAcceptedTitles = new Set();
+                try {
+                    declareAcceptedTitles = acceptedTitlesFromLedger(declareEntries, current.acceptance);
+                } catch (error) {
+                    // ★ 读账本里的勾选状态失败**不许连累这次声明**（声明本身可能是合法的）—— 按「没勾过」处理。
+                    logger?.warn?.(
+                        `[goal_declare] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
+                    );
+                }
+                declareLost = detectLostAcceptance(
+                    current.acceptance,
+                    contract.acceptance,
+                    declareAcceptedTitles,
+                );
+                const declareMigration = migrateAcceptanceMilestones(
+                    current.acceptance,
+                    contract.acceptance,
+                    { entries: declareEntries },
+                );
+                declareVoided = declareMigration.voided;
+                declareVoidedItems = declareMigration.voidedItems;
+            } catch (error) {
+                // ★ 试算失败**不许连累这次声明** —— 按「没丢勾」处理（宁可放行也不把声明搞挂）。
+                logger?.warn?.(
+                    `[goal_declare] 替换闸试算失败（按没丢勾处理）: ${error?.message ?? error}`,
+                );
+            }
+            if ((declareLost.length > 0 || declareVoided > 0) && args?.confirmReplace !== true) {
+                // ★ 拒绝分支**不再附 duplicate-declare 那条软提醒**：拒绝文案已经把话说清楚了。
+                //   ★ 文案里点明是 **goal_declare**（本次调用的工具）——同一把尺子被两个入口共用，
+                //   抬头和「第二条出路」不能说错工具名（否则模型收到「你调的工具不对，叫另一个来」）。
+                return failure(goalId, lostAcceptanceRejectionMessage(declareLost, declareVoidedItems, 'goal_declare'));
             }
             const downgradeReasons = contractDowngradeReasons(current, contract);
             if (downgradeReasons.length > 0) {
@@ -7275,12 +7329,24 @@ downgradeApproved = null,
                 + '再次调用视为修订并递增修订号；修订建议改用 goal_amend（必须给理由）。'
                 + '★ 验收条要写成**可观察行为**（命令退出码 / 跑出来的结果一致不一致 / 文件里有没有那段文字）；'
                 + '不要写「用户确认某个技术结论」——技术判断由执行者拿证据自证，用户不判断代码。'
-                + '★ 可选参数 execDoc：把最初的沟通细节写进「目标执行文档」（五个小节齐了才落盘，缺一节这次调用会被拒）。',
+                + '★ 可选参数 execDoc：把最初的沟通细节写进「目标执行文档」（五个小节齐了才落盘，缺一节这次调用会被拒）。'
+                // ★★ 2026-11-30（task-1）：重复声明**整段替换会冲掉已打勾的里程碑** ⇒ 会被拒
+                //   （与 goal_amend 同一把尺子：不带 confirmReplace:true 一律拒，账本一笔都不写）。
+                //   这里必须写出来：模型容易以为「再声明一次」是更温和的改法，其实它照样抹掉已挣到的进度。
+                + '★★ 再次声明若会**冲掉已打勾的里程碑**，这次调用会被拒（账本一笔都不写、契约和修订号都不变）'
+                + '——确实要删才带 confirmReplace: true。'
+                + '★ 想**只加一条**验收/里程碑，用 goal_amend 的 appendMilestones（已有的一条不动）。',
             parameters: strictObject({
                 objective: { type: 'string', description: '这次到底要交付什么，一句话。' },
                 allow: { type: 'array', items: { type: 'string' }, description: '允许动的东西（路径 / 文件 / 命令）。' },
                 deny: { type: 'array', items: { type: 'string' }, description: '明确不许动的东西。' },
                 acceptance: ACCEPTANCE_SCHEMA,
+                confirmReplace: {
+                    type: 'boolean',
+                    description: '★ 确认「这次整段替换会冲掉已打勾的里程碑，我确认要删」。'
+                        + '不给 → 会被拒（账本一笔都不写、契约和修订号都不变）。'
+                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。',
+                },
                 plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
                 execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
             }, ['objective']),

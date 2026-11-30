@@ -558,3 +558,201 @@ test('⑬ 纯函数：detectDroppedAcceptance —— 同名不算被替换，认
     assert.doesNotThrow(() => detectDroppedAcceptance([], []), '★★ 空数组不许抛错');
     assert.doesNotThrow(() => detectDroppedAcceptance(null, null), '★★ null 不许抛错');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ④ task-7：`goal_declare` 的替换闸（重复声明也会整段替换 acceptance）
+//
+// ★ 为什么要有这一组：`goal_declare` 走的是**修订**路径，它把整份 acceptance 换掉。
+//   以前模型只要「再声明一次」就能绕过 goal_amend 那道替换闸 —— 同一个后果
+//   （已勾的里程碑被悄悄冲掉），换一条路走。现在 declare 也接同一把尺子。
+//
+// ★ 六条各自钉住一个行为：
+//   ⑭ 丢已勾条目 → 拒绝（账本一字不写、修订号不动）
+//   ⑮ 里程碑被作废 → 拒绝（条目标题没变也拦得住）
+//   ⑯ 首次声明 → 放行（没有旧契约就没有「丢」可言）
+//   ⑰ 一条没勾 → 放行（不新增打扰）
+//   ⑱ 出口可用（带 confirmReplace:true 真能走通，不是死路）
+//   ⑲ amend 侧未受影响（拒绝文案首行逐字节不变）
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ⑭ / ⑱ 用：5 条验收，每条 1 个里程碑，标题互不相同。
+const DECLARE_FIVE_ITEMS = [
+    { title: ITEM_A, milestones: [MS_A] },
+    { title: ITEM_B, milestones: [MS_B] },
+    { title: ITEM_C, milestones: [MS_C] },
+    { title: ITEM_D, milestones: [MS_D] },
+    { title: ITEM_E, milestones: [MS_E] },
+];
+
+/** ⑭ / ⑱ 用：新清单的标题跟旧的 5 条**一条同名都没有** ⇒ 全被换掉。 */
+const DECLARE_BRAND_NEW_ITEMS = [
+    { title: '全新第六条验收', milestones: [{ id: 'n1', title: '全新里程碑一' }] },
+    { title: '全新第七条验收', milestones: [{ id: 'n2', title: '全新里程碑二' }] },
+];
+
+test('⑭ 重复声明会丢掉已勾条目 → 必须被拒（账本一字不写、修订号不动）', async () => {
+    const sessionId = 't7-declare-reject';
+    const { ledger, defs, exec } = session(sessionId);
+
+    const first = await toolOf(defs, 'goal_declare').execute({
+        objective: '第一次声明的目标陈述',
+        acceptance: DECLARE_FIVE_ITEMS,
+    }, exec);
+    assert.equal(first.ok, true, `首次声明必须成功（实际：${first.message}）`);
+    await acceptFirstItem({ defs, exec });
+
+    const entriesBefore = await ledger.history(sessionId);
+    const revBefore = await ledger.currentRevision(sessionId);
+
+    // ★ 再声明一次，清单换成**全部不同标题** ⇒ 已勾的那条（第一条验收）没了。
+    const rejected = await toolOf(defs, 'goal_declare').execute({
+        objective: '第一次声明的目标陈述',
+        acceptance: DECLARE_BRAND_NEW_ITEMS,
+    }, exec);
+
+    assert.equal(rejected.ok, false, `★★ 丢掉已勾进度必须被拒（实际：${rejected.message}）`);
+    assert.match(rejected.message, /【拒绝】/, '★★ 拒绝文案要抬头就说清这是拒绝');
+    assert.ok(
+        String(rejected.message ?? '').includes('goal_declare'),
+        `★★ 拒绝文案要点名是哪个工具（实际：${rejected.message}）`,
+    );
+    assert.ok(
+        String(rejected.message ?? '').includes(ITEM_A),
+        `★★ 拒绝文案要点名被删掉的那条（实际：${rejected.message}）`,
+    );
+    assert.ok(
+        String(rejected.message ?? '').includes('confirmReplace'),
+        `★★ 拒绝文案要教第二条出路 confirmReplace（实际：${rejected.message}）`,
+    );
+
+    // ★ 被拒 ≠ 进度被冲掉：账本一笔都没写、修订号也没推进。
+    const entriesAfter = await ledger.history(sessionId);
+    assert.equal(entriesAfter.length, entriesBefore.length, '★★ 被拒时账本一字没写');
+    assert.equal(
+        await ledger.currentRevision(sessionId),
+        revBefore,
+        '★★ 被拒时修订号没推进',
+    );
+});
+
+test('⑮ 重复声明：条目标题没变但里程碑全换 → 勾会被作废 → 必须被拒', async () => {
+    const sessionId = 't7-declare-voided';
+    const { ledger, defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const entriesBefore = await ledger.history(sessionId);
+
+    // ★ 条目标题**不变**（按标题配对看不见「条目丢了」），
+    //   但它下面的里程碑 id 与标题**全换了** ⇒ 那个勾会被作废。
+    const rejected = await toolOf(defs, 'goal_declare').execute({
+        objective: '给 goal_amend 的替换保护补回归测试',
+        acceptance: [
+            { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
+            { title: ITEM_B, milestones: [MS_B] },
+        ],
+    }, exec);
+
+    assert.equal(rejected.ok, false, `★★ 勾会被作废 ⇒ 必须被拒（实际：${rejected.message}）`);
+    assert.ok(
+        String(rejected.message ?? '').includes('作废'),
+        `★★ 拒绝文案要说清「勾会被作废」（实际：${rejected.message}）`,
+    );
+    assert.ok(
+        String(rejected.message ?? '').includes('里程碑甲'),
+        `★★ 拒绝文案要点名被作废的那个里程碑（实际：${rejected.message}）`,
+    );
+
+    const entriesAfter = await ledger.history(sessionId);
+    assert.equal(entriesAfter.length, entriesBefore.length, '★★ 被拒时账本一字没写');
+});
+
+test('⑯ 全新会话首次声明 → 放行（没有旧契约，就没有「丢进度」可言）', async () => {
+    const sessionId = 't7-declare-first';
+    const { defs, exec } = session(sessionId);
+
+    const declared = await toolOf(defs, 'goal_declare').execute({
+        objective: '全新会话的第一次声明',
+        acceptance: [
+            { title: ITEM_A, milestones: [MS_A] },
+            { title: ITEM_B, milestones: [MS_B] },
+        ],
+    }, exec);
+
+    assert.equal(declared.ok, true, `★★ 首次声明必须放行（实际：${declared.message}）`);
+    assert.ok(
+        !String(declared.message ?? '').includes('【拒绝】'),
+        `★★ 首次声明不该出现拒绝文案（实际：${declared.message}）`,
+    );
+});
+
+test('⑰ 重复声明但一条都没勾 → 放行（不新增打扰）', async () => {
+    const sessionId = 't7-declare-nothing-checked';
+    const { defs, exec } = await declaredSession(sessionId);
+    // ★ 刻意**不调 goal_accept** —— 一条都没勾过。
+
+    const declared = await toolOf(defs, 'goal_declare').execute({
+        objective: '给 goal_amend 的替换保护补回归测试',
+        acceptance: [
+            { title: '全新的第八条验收', milestones: [{ id: 'n3', title: '全新里程碑三' }] },
+        ],
+    }, exec);
+
+    assert.equal(declared.ok, true, `★★ 一条没勾 → 必须放行（实际：${declared.message}）`);
+    assert.ok(
+        !String(declared.message ?? '').includes('【拒绝】'),
+        `★★ 一条没勾 → message 不该含【拒绝】（实际：${declared.message}）`,
+    );
+});
+
+test('⑱ 重复声明带 confirmReplace: true → 放行（拒绝文案教的那条出路不是死路）', async () => {
+    const sessionId = 't7-declare-confirm';
+    const { ledger, defs, exec } = session(sessionId);
+
+    await toolOf(defs, 'goal_declare').execute({
+        objective: '第一次声明的目标陈述',
+        acceptance: DECLARE_FIVE_ITEMS,
+    }, exec);
+    await acceptFirstItem({ defs, exec });
+    const revBefore = await ledger.currentRevision(sessionId);
+
+    const declared = await toolOf(defs, 'goal_declare').execute({
+        objective: '第一次声明的目标陈述',
+        acceptance: DECLARE_BRAND_NEW_ITEMS,
+        confirmReplace: true,
+    }, exec);
+
+    assert.equal(declared.ok, true, `★★ 带 confirmReplace 必须放行（实际：${declared.message}）`);
+    assert.equal(
+        await ledger.currentRevision(sessionId),
+        revBefore + 1,
+        '★★ 放行后修订号必须 +1',
+    );
+
+    // ★ 契约真的换成新清单了（不是嘴上说放行、账本里还是旧的）。
+    const contract = await ledger.read(sessionId);
+    assert.deepEqual(
+        contract.acceptance.map((one) => one.title),
+        ['全新第六条验收', '全新第七条验收'],
+        '★★ 契约真的变成新清单',
+    );
+});
+
+test('⑲ amend 侧未受影响：拒绝文案的第一行必须逐字节不变', async () => {
+    const sessionId = 't7-amend-untouched';
+    const { ledger, defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const rejected = await toolOf(defs, 'goal_amend').execute({
+        reason: '整段替换掉已勾的那条',
+        acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
+    }, exec);
+
+    assert.equal(rejected.ok, false, `★★ amend 侧仍必须被拒（实际：${rejected.message}）`);
+    // ★ 全等，不许用 includes —— declare 侧接了同一把尺子之后，
+    //   amend 侧的抬头**一个字节都不许变**（否则模型收到的指示就串了）。
+    assert.equal(
+        String(rejected.message ?? '').split('\n')[0],
+        '【拒绝】这次 goal_amend 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
+        '★★ amend 侧拒绝文案的首行必须逐字节不变',
+    );
+});
