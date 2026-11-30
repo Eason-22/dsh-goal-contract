@@ -2,7 +2,7 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.2.10
+Current version: 0.2.11
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 

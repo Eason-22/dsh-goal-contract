@@ -44,25 +44,51 @@ const toolOf = (defs, name) => defs.find((def) => def.name === name);
 /** 每个用例一个自己的会话 id —— goalId 就是会话 id，账本互不串。 */
 const execOf = (sessionId) => ({ agent: { session: { id: sessionId } } });
 
-/** 造一个会话：工具定义 + 账本 + 会话上下文。 */
-function session(sessionId) {
+/**
+ * 造一个会话：工具定义 + 账本 + 会话上下文。
+ *
+ * ★ deps 用来**注入问句卡通道**（approvalLookup）—— task-10 起，
+ *   `confirmReplace: true` 不再是自助开关：放行前必须有一张**窗口内的问句卡**，
+ *   而且卡里要写清这次到底要作废哪几条（拿不到卡 = 一律拒绝）。
+ *   不传 deps = 宿主没接线（那条路也必须拒绝，见 ㉔）。
+ */
+function session(sessionId, deps = {}) {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({
         ledger,
         downgradeApproved: async () => true,
         // 「用户当面确认」通道：只有用户真的刚说过话才允许 byUser —— 这里模拟「刚说过」。
         userSpokeAtLookup: () => Date.now(),
+        ...deps,
     });
     return { ledger, defs, exec: execOf(sessionId) };
 }
+
+/**
+ * 造一张「用户真的被问过了」的假问句卡（ask_user_question 的证据）。
+ *
+ * ★ 系统的判据是**按卡里的原文逐条核对**：被冲掉的条目标题 + 被作废里程碑的 id
+ *   必须都出现在文本里，缺一个就拒（防「弹张无关的卡蒙混过关」）。
+ * ★ `at: Date.now()` = 就在窗口内（USER_APPROVAL_WINDOW_MS 30 分钟）。
+ *
+ * @param {string} text 卡的原文（问题文本）。
+ * @returns {() => {at: number, question: string, evidence: string}}
+ */
+function askCardCovering(text) {
+    const evidence = String(text ?? '');
+    return () => ({ at: Date.now(), question: evidence, evidence });
+}
+
+/** 一张覆盖「第 1 条验收 / 里程碑 m1」的卡（被作废的是第一条下面那个 m1）。 */
+const CARD_FOR_ITEM_A_M1 = '确认作废「第一条验收」下面的里程碑 m1 吗？（这个勾会消失，且不可恢复）';
 
 /**
  * 造一个「已声明契约（2 条验收）」的会话。
  * 第 1 条带里程碑 m1，第 2 条带里程碑 m2 —— 两条的 id / 标题都不同，
  * 免得「里程碑被原样带走」那条豁免把用例变成空壳。
  */
-async function declaredSession(sessionId) {
-    const s = session(sessionId);
+async function declaredSession(sessionId, deps = {}) {
+    const s = session(sessionId, deps);
     const declared = await toolOf(s.defs, 'goal_declare').execute({
         objective: '给 goal_amend 的替换保护补回归测试',
         acceptance: [
@@ -183,7 +209,12 @@ test('④ 端到端：勾过 → 整段替换（不含那条）→ 必须被拒�
 
 test('⑤ 端到端：同一场景带 confirmReplace: true → 放行，且修订号推进了', async () => {
     const sessionId = 't17-replace-confirm';
-    const { ledger, defs, exec } = await declaredSession(sessionId);
+    // ★ task-10：`confirmReplace` 现在只是「我已经问过用户了」，**真正的证据是那张问句卡** ——
+    //   所以这条用例必须注入一张写清了「要作废哪几条」的卡，否则它表达的就不是
+    //   「用户真的同意了 → 放行」，而是「模型自己填个参数就能抹掉用户的进度」。
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        approvalLookup: askCardCovering(CARD_FOR_ITEM_A_M1),
+    });
     await acceptFirstItem({ defs, exec });
 
     const revBefore = await ledger.currentRevision(sessionId);
@@ -261,7 +292,10 @@ test('⑦ appendMilestones 与 acceptance 同传 → 被拒（两条路不能一
 
 test('⑧ 账本真能记下「冲掉了哪几条」：kind=acceptance-replaced，lostTitles 是数组', async () => {
     const sessionId = 't17-ledger-trace';
-    const { ledger, defs, exec } = await declaredSession(sessionId);
+    // ★ task-10：放行需要一张写清「要作废哪几条」的问句卡（见 ⑤ 的注释）。
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        approvalLookup: askCardCovering(CARD_FOR_ITEM_A_M1),
+    });
     await acceptFirstItem({ defs, exec });
 
     const amended = await toolOf(defs, 'goal_amend').execute({
@@ -311,8 +345,8 @@ const FIVE_ITEMS = [
 ];
 
 /** 造一个「已声明契约（自定义验收清单）」的会话。 */
-async function declaredWith(sessionId, acceptance) {
-    const s = session(sessionId);
+async function declaredWith(sessionId, acceptance, deps = {}) {
+    const s = session(sessionId, deps);
     const declared = await toolOf(s.defs, 'goal_declare').execute({
         objective: '给 goal_amend 的替换保护补回归测试',
         acceptance,
@@ -410,7 +444,10 @@ test('⑩ 条目同名、里程碑 id 与标题全换（旧勾会被作废）→
 
 test('⑩b 对照组：同一场景带 confirmReplace: true → 放行，且放行也不能静默', async () => {
     const sessionId = 't2-voided-confirm';
-    const { ledger, defs, exec } = await declaredSession(sessionId);
+    // ★ task-10：放行需要一张写清「要作废哪几条」的问句卡（见 ⑤ 的注释）。
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        approvalLookup: askCardCovering(CARD_FOR_ITEM_A_M1),
+    });
     await acceptFirstItem({ defs, exec });
 
     const entriesBefore = await ledger.history(sessionId);
@@ -458,7 +495,10 @@ test('⑩b 对照组：同一场景带 confirmReplace: true → 放行，且放�
 
 test('⑩c 对照组：带 confirmReplace 放行 → 账本里必须多一条 acceptance-replaced 留痕', async () => {
     const sessionId = 't2-voided-confirm-trace';
-    const { ledger, defs, exec } = await declaredSession(sessionId);
+    // ★ task-10：放行需要一张写清「要作废哪几条」的问句卡（见 ⑤ 的注释）。
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        approvalLookup: askCardCovering(CARD_FOR_ITEM_A_M1),
+    });
     await acceptFirstItem({ defs, exec });
 
     const amended = await toolOf(defs, 'goal_amend').execute({
@@ -706,7 +746,10 @@ test('⑰ 重复声明但一条都没勾 → 放行（不新增打扰）', async
 
 test('⑱ 重复声明带 confirmReplace: true → 放行（拒绝文案教的那条出路不是死路）', async () => {
     const sessionId = 't7-declare-confirm';
-    const { ledger, defs, exec } = session(sessionId);
+    // ★ task-10：declare 侧接的是同一把尺子 —— 放行同样要有一张写清「要作废哪几条」的问句卡。
+    const { ledger, defs, exec } = session(sessionId, {
+        approvalLookup: askCardCovering(CARD_FOR_ITEM_A_M1),
+    });
 
     await toolOf(defs, 'goal_declare').execute({
         objective: '第一次声明的目标陈述',
@@ -754,5 +797,199 @@ test('⑲ amend 侧未受影响：拒绝文案的第一行必须逐字节不变'
         String(rejected.message ?? '').split('\n')[0],
         '【拒绝】这次 goal_amend 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
         '★★ amend 侧拒绝文案的首行必须逐字节不变',
+    );
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ⑤ task-10：`confirmReplace` 的新语义 —— **必须有 ask 卡证据才放行**
+//
+// ★ 为什么要有这一组（task-9 把 confirmReplace 从「自助开关」改成「证据闸」）：
+//   `confirmReplace` 是**模型自己**填的参数。以前它等于「我自己下命令删掉用户挣到的勾」——
+//   真机上 16 个已勾里程碑就是这么没的（生产账本 session-7cd08de3 第 178/179 行）。
+//   现在它只表示「我已经问过用户了」，真正的证据是**那张问句卡**（ask_user_question），
+//   而且卡里必须写清这次到底要作废哪几条（系统按卡里的原文**逐条核对**）。
+//
+// ★ 五条各自钉住一个走向：
+//   ⑳ 无卡 + 有损失 + 带 confirmReplace → 拒绝（并教模型去弹卡）
+//   ㉑ 有卡但卡里没写清要作废什么 → 拒绝（防「弹张无关的卡蒙混过关」）
+//   ㉒ 有卡且写清了 → 放行，账本留痕
+//   ㉓ 无损失时不阻塞（回归保护：改措辞不该去问用户）
+//   ㉔ 通道没接线 → 拒绝（fail-closed：不接线不能变成放行）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('⑳ 无问句卡 + 有损失 + 带 confirmReplace → 必须被拒（并教模型去弹卡）', async () => {
+    const sessionId = 't10-no-ask-card';
+    // ★ 通道**接好了**，但窗口内查不到卡（返回 null）——
+    //   这正是「模型没问用户，自己填了个 confirmReplace 就想抹掉用户的进度」。
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        approvalLookup: () => null,
+    });
+    await acceptFirstItem({ defs, exec });
+
+    const entriesBefore = await ledger.history(sessionId);
+    const revBefore = await ledger.currentRevision(sessionId);
+
+    const rejected = await toolOf(defs, 'goal_amend').execute({
+        reason: '用户已确认要删掉这条已勾的验收',
+        acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
+        confirmReplace: true,
+    }, exec);
+
+    assert.equal(rejected.ok, false, `★★ 没有问句卡 ⇒ 必须被拒（实际：${rejected.message}）`);
+    assert.match(rejected.message, /【拒绝】/, '★★ 拒绝文案要抬头就说清这是拒绝');
+    // ★ 拒绝文案同时是**教模型怎么做**：唯一的出路是先弹 ask_user_question。
+    assert.ok(
+        String(rejected.message ?? '').includes('ask_user_question'),
+        `★★ 拒绝文案要教模型去弹问句卡（实际：${rejected.message}）`,
+    );
+    // ★ 文案必须点名**这次真要作废的是哪一条**（模型才知道该把什么写进卡里）。
+    assert.ok(
+        String(rejected.message ?? '').includes(ITEM_A),
+        `★★ 拒绝文案要点名被作废的条目（实际：${rejected.message}）`,
+    );
+    assert.ok(
+        String(rejected.message ?? '').includes(MS_A.id),
+        `★★ 拒绝文案要带上被作废里程碑的 id（实际：${rejected.message}）`,
+    );
+
+    // ★ 被拒 ≠ 进度被冲掉：账本一笔都没写、修订号也没推进。
+    const entriesAfter = await ledger.history(sessionId);
+    assert.equal(entriesAfter.length, entriesBefore.length, '★★ 被拒时账本一字没写');
+    assert.equal(
+        await ledger.currentRevision(sessionId),
+        revBefore,
+        '★★ 被拒时修订号没推进',
+    );
+});
+
+test('㉑ 有问句卡但卡里没写清要作废什么 → 必须被拒（弹张无关的卡蒙混过关不行）', async () => {
+    const sessionId = 't10-card-not-covering';
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        // ★ 卡是有的，但原文跟这次要作废的东西**毫无关系**。
+        approvalLookup: askCardCovering('你要不要继续？'),
+    });
+    await acceptFirstItem({ defs, exec });
+
+    const entriesBefore = await ledger.history(sessionId);
+    const revBefore = await ledger.currentRevision(sessionId);
+
+    const rejected = await toolOf(defs, 'goal_amend').execute({
+        reason: '用户已确认要删掉这条已勾的验收',
+        acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
+        confirmReplace: true,
+    }, exec);
+
+    assert.equal(rejected.ok, false, `★★ 卡没写清要作废什么 ⇒ 必须被拒（实际：${rejected.message}）`);
+    assert.match(rejected.message, /【拒绝】/, '★★ 拒绝文案要抬头就说清这是拒绝');
+    // ★ 拒绝文案要点名**这次要作废的是什么**（模型才知道下一张卡该写什么）。
+    assert.ok(
+        String(rejected.message ?? '').includes(ITEM_A),
+        `★★ 拒绝文案要点名被作废的条目（实际：${rejected.message}）`,
+    );
+    assert.ok(
+        String(rejected.message ?? '').includes(MS_A.id),
+        `★★ 拒绝文案要带上被作废里程碑的 id（实际：${rejected.message}）`,
+    );
+
+    // ★ 被拒 ≠ 进度被冲掉：账本一笔都没写、修订号也没推进。
+    const entriesAfter = await ledger.history(sessionId);
+    assert.equal(entriesAfter.length, entriesBefore.length, '★★ 被拒时账本一字没写');
+    assert.equal(
+        await ledger.currentRevision(sessionId),
+        revBefore,
+        '★★ 被拒时修订号没推进',
+    );
+});
+
+test('㉒ 有问句卡且卡里写清了要作废什么 → 放行，账本恰好多一条 acceptance-replaced', async () => {
+    const sessionId = 't10-card-covering';
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        approvalLookup: askCardCovering(CARD_FOR_ITEM_A_M1),
+    });
+    await acceptFirstItem({ defs, exec });
+
+    const replacedBefore = (await ledger.history(sessionId))
+        .filter((one) => one.kind === 'acceptance-replaced');
+    assert.equal(replacedBefore.length, 0, '★ 改之前账本里一条 acceptance-replaced 都没有');
+
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '用户已经在问句卡里同意了，删掉这条已勾的验收',
+        acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
+        confirmReplace: true,
+    }, exec);
+
+    assert.equal(amended.ok, true, `★★ 卡写清了 ⇒ 必须放行（实际：${amended.message}）`);
+
+    const replaced = (await ledger.history(sessionId))
+        .filter((one) => one.kind === 'acceptance-replaced');
+    assert.equal(
+        replaced.length,
+        1,
+        `★★ 账本里必须恰好多一条 acceptance-replaced（实际 ${replaced.length} 条）`,
+    );
+    assert.ok(
+        Number(replaced[0].voided) > 0,
+        `★★ 那条留痕要写清作废了几个勾（实际：${replaced[0].voided}）`,
+    );
+});
+
+test('㉓ 没有已勾里程碑时整段替换 → 不阻塞（回归保护：没损失就不该去问用户）', async () => {
+    const sessionId = 't10-no-loss-not-blocked';
+    // ★ 刻意**不调 goal_accept** —— 一条都没勾过 ⇒ 这次替换**没有进度可丢**。
+    const { ledger, defs, exec } = await declaredWith(sessionId, FIVE_ITEMS);
+    const revBefore = await ledger.currentRevision(sessionId);
+
+    const amended = await toolOf(defs, 'goal_amend').execute({
+        reason: '把五条验收整段换掉（一条都没勾过，没有进度可丢）',
+        acceptance: [{ title: '新验收', milestones: [{ id: 'm1', title: '新里程碑' }] }],
+        // ★ 刻意**不带** confirmReplace —— 没有损失时那道闸根本不该触发。
+    }, exec);
+
+    assert.equal(amended.ok, true, `★★ 没有已勾里程碑 ⇒ 不该被拦（实际：${amended.message}）`);
+    assert.ok(
+        !String(amended.message ?? '').includes('ask_user_question'),
+        `★★ 没有损失 ⇒ 不该出现「去弹问句卡」的指示（实际：${amended.message}）`,
+    );
+    assert.ok(
+        await ledger.currentRevision(sessionId) > revBefore,
+        '★★ 修订号必须推进（这次没被拦）',
+    );
+});
+
+test('㉔ 问句卡通道没接线 + 有损失 + 带 confirmReplace → 必须被拒（fail-closed）', async () => {
+    const sessionId = 't10-no-card-channel';
+    // ★ 刻意**完全不传** approvalLookup —— 宿主没接线（approvalLookup 不是函数）。
+    //   这一条钉的是：**不接线不能变成放行**。
+    //   拿不到卡证据 = 没有证据 = 拒绝（fail-closed），不是「那就放行吧」。
+    const { ledger, defs, exec } = await declaredSession(sessionId);
+    await acceptFirstItem({ defs, exec });
+
+    const entriesBefore = await ledger.history(sessionId);
+    const revBefore = await ledger.currentRevision(sessionId);
+
+    const rejected = await toolOf(defs, 'goal_amend').execute({
+        reason: '用户已确认要删掉这条已勾的验收',
+        acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
+        confirmReplace: true,
+    }, exec);
+
+    assert.equal(
+        rejected.ok,
+        false,
+        `★★ 通道没接线 ⇒ 必须被拒（fail-closed，实际：${rejected.message}）`,
+    );
+    // ★ 拒绝文案同时是**教模型怎么做**：唯一能走通的路仍然是弹一张问句卡。
+    assert.ok(
+        String(rejected.message ?? '').includes('ask_user_question'),
+        `★★ 拒绝文案要教模型去弹问句卡（实际：${rejected.message}）`,
+    );
+
+    // ★ 被拒 ≠ 进度被冲掉：账本一笔都没写、修订号也没推进。
+    const entriesAfter = await ledger.history(sessionId);
+    assert.equal(entriesAfter.length, entriesBefore.length, '★★ 被拒时账本一字没写');
+    assert.equal(
+        await ledger.currentRevision(sessionId),
+        revBefore,
+        '★★ 被拒时修订号没推进',
     );
 });

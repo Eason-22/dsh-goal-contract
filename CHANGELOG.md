@@ -4,6 +4,42 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.11 — 2026-12-01
+
+中文 / English
+
+### 中文
+
+这一版没有新功能，修的是上一版留下的一个口子：**`confirmReplace` 原本是一个模型自己能按的开关。**
+
+上一版把「会丢进度的整段替换」改成了拒绝，但留了一条出路：只要调用时带上 `confirmReplace: true` 就直接放行。这条出路本意是「用户本人点头之后才走」，可代码从来没检查过用户到底有没有被问过——它只看参数。于是一个会话里发生了这样的事：模型要改目标边界，自己写下「用户拍板改为…」，自己补上 `confirmReplace: true`，一次调用就把 **16 个已打勾的里程碑**作废了；账本留下的是一条正常的替换记录，看不出「用户其实没被问过」。事后我问了当事人，他并没有见过那张问句卡。
+
+**现在的口径：带 `confirmReplace` 不再自动放行，必须先有一张真的问过你的卡。** 具体是：这次替换会造成损失（有条目被删掉、或有里程碑的勾会被作废）时，插件会去找**最近 30 分钟内**的那张问句卡，并且核对卡里有没有真的写清「这次要作废什么」——条目标题要出现，被作废的里程碑 id 也要以独立词出现（`m1` 不会被 `m10` 顶替）。核对通过才放行；否则拒绝，并在拒绝文案里逐条列出**会被作废的里程碑**，同时告诉模型下一步该怎么做：先把这些条目和里程碑 id 写进问题里问用户，用户同意之后再带 `confirmReplace: true` 重试。
+
+**拿不到卡证据时一律拒绝，不是放行。** 问句卡通道没接线（配置漏了、宿主没注入）、查询过程抛错、或者窗口内确实没有卡——这三种情况都拒绝，但文案分开写：前两种说「这次拿不到问句卡证据」，后一种说「还没问过用户」。把「通道坏了」和「用户没点头」混成一句话，会让人以为是自己没同意。
+
+边界照旧，三种情况完全不受影响：只加不删（`appendMilestones`）、没有已勾里程碑时的整段替换、以及只改目标陈述不碰验收——都不会触发这道检查，一次通过。
+
+验证口径：1851 条测试全部通过、0 失败（新增 5 条用例：无卡拒绝、卡里没写清拒绝、卡里写清了放行、无损失不阻塞、通道没接线拒绝；另把 7 条旧用例从「带 confirmReplace 就放行」改成「注入覆盖卡才放行」，断言一条没放宽）。另做变异测试：把「没卡就拒」临时改坏，对应用例立刻变红，改回后逐字节一致再变绿。还用真实账本（那次作废 16 个勾的会话）原样重放了一遍，三种情形分别是「拒绝 / 拒绝 / 放行」，与被作废的 16 个里程碑一一对得上。
+
+另外按「引导改动必须盲测」的要求做了一轮：12 个独立被试，只问「下一步第一件事做什么」，不执行。有损场景 8 次（3 个场景 × 2 组 × 2 次）全部选择先弹卡问用户，**0 次**直接带 `confirmReplace: true` 重试；另 4 次测「会不会用过头」——本来没损失的两类情况（只加一条、没勾过的整段换措辞）全部直接改，没有一次多余地弹卡。诚实标注：该轮**无法把功劳单独归给这段拒绝文案**——对照组也能看到 `confirmReplace` 参数描述里的同一句引导，有两个对照被试直接引用了它。两处说的是同一套话，真实环境里也总是同时存在，所以拆分归因对生产没有意义，没有继续跑。
+
+### English
+
+No new features in this release; it closes a hole left by the previous version: **`confirmReplace` used to be a switch the model could flip by itself.**
+
+The previous release turned "a wholesale replacement that would lose progress" into a refusal, but kept one way out: pass `confirmReplace: true` and it was allowed straight through. That way out was meant for "the user personally agreed", yet the code never checked whether the user had actually been asked — it only read the argument. And so, in one session, this happened: the model wanted to change a goal's boundary, wrote "the user decided to switch to…" itself, added `confirmReplace: true` itself, and a single call voided **16 already-ticked milestones**. The ledger recorded an ordinary replacement, with nothing to show that the user had never been asked. I checked with the person afterwards; he had never seen a question card.
+
+**The new rule: passing `confirmReplace` no longer allows anything by itself — a card that really asked you must exist first.** Concretely: when a replacement would cause loss (an entry dropped, or a milestone's tick voided), the plugin looks for a question card from the **last 30 minutes** and checks whether that card really spelled out what would be voided — the entry titles must appear, and the voided milestone ids must appear as standalone words (`m1` is not satisfied by `m10`). Only then is it allowed; otherwise it is refused, the refusal names **every milestone whose tick would be voided**, and it tells the model what to do next: put those entries and milestone ids into a question, ask the user, and retry with `confirmReplace: true` after the user agrees.
+
+**When no card evidence is available it refuses, not allows.** Three cases all refuse, with deliberately different wording: the question-card channel was never wired (missing config, host did not inject it), the lookup itself threw, or there genuinely was no card in the window. The first two say "no question-card evidence is available this time"; the last says "the user has not been asked yet". Merging "the channel is broken" into "the user did not agree" would make people think they were the one who declined.
+
+Boundaries are unchanged; three cases are entirely unaffected: append-only (`appendMilestones`), a wholesale replacement when nothing has been ticked, and changing only the objective without touching acceptance — none of them trigger this check and all pass in one call.
+
+Verification: all 1851 tests pass with 0 failures (5 new cases: refused without a card, refused when the card does not spell it out, allowed when it does, not blocked when there is no loss, refused when the channel is missing; plus 7 existing cases moved from "passing confirmReplace allows" to "passing confirmReplace with a covering card allows", with no assertion loosened). Mutation testing was run as well: breaking "no card means refuse" turned the corresponding cases red immediately, and restoring it byte-for-byte turned them green again. The real ledger from the session that voided 16 ticks was also replayed as-is: the three situations came out "refuse / refuse / allow", matching those 16 voided milestones one by one.
+
+One blind run was also carried out, as required for guidance changes: 12 independent subjects, asked only "what is the first thing you do next", executing nothing. In the lossy scenarios (3 scenarios × 2 groups × 2 runs, 8 runs) every subject chose to raise a question card and ask the user, and **none** retried directly with `confirmReplace: true`; the other 4 runs measured over-blocking — the two no-loss cases (appending one entry, rewording a wholesale replacement where nothing was ticked) were all changed directly, with no unnecessary card. Stated honestly: this run **cannot attribute the result to this rejection text alone**, because the control group could also see the same guidance in the `confirmReplace` parameter description, and two control subjects quoted it directly. Both places say the same thing and always coexist in the real environment, so separating the attribution has no bearing on production, and it was not pursued further.
+
 ## 0.2.10 — 2026-11-30
 
 中文 / English

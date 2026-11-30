@@ -132,10 +132,24 @@ test('★ 坏输入不炸（null / 空数组 / 脏形状）', () => {
 
 const toolOf = (defs, name) => defs.find((def) => def.name === name);
 
+/**
+ * 造一张「用户真的被问过了」的假问句卡（ask_user_question 的证据）。
+ *
+ * ★ task-10：`confirmReplace` 不再是自助开关 —— 放行前必须有这张卡，
+ *   而且卡里要写清这次要作废哪几条（系统按原文逐条核对）。
+ */
+function askCardCovering(text) {
+    const evidence = String(text ?? '');
+    return () => ({ at: Date.now(), question: evidence, evidence });
+}
+
+/** 一张覆盖「跑通测试 / 里程碑 m1」的卡（这次要把那条验收整个换掉）。 */
+const CARD_FOR_ITEM_OLD_M1 = '确认作废「跑通测试」下面的里程碑 m1 吗？（这条验收要整条换成「跑通全部测试」）';
+
 /** 造一个「已声明契约 + 某条里程碑已勾」的会话。 */
-async function declaredSession(sessionId) {
+async function declaredSession(sessionId, deps = {}) {
     const ledger = createLedger(memoryLedgerPort());
-    const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
+    const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true, ...deps });
     const exec = { agent: { session: { id: sessionId } } };
     const declared = await toolOf(defs, 'goal_declare').execute({
         objective: '修 goal_amend 把已勾选的里程碑冲掉这个缺陷',
@@ -206,7 +220,10 @@ test('★★ 真机现场：里程碑 id 换了、标题没换 → 勾选仍在�
 
 test('★★ 真机现场：id 与标题都换了 → 勾选作废，而且**必须说出来**', async () => {
     const sessionId = 's-migrate-void';
-    const { ledger, defs, exec } = await declaredSession(sessionId);
+    // ★ task-10：放行需要一张写清「要作废哪几条」的问句卡（否则 confirmReplace 仍是自助开关）。
+    const { ledger, defs, exec } = await declaredSession(sessionId, {
+        approvalLookup: askCardCovering(CARD_FOR_ITEM_OLD_M1),
+    });
 
     // ★★★ 新闸口径（t14 / t15 / t18）：**丢了已勾进度必须拦**。
     //   id 与标题都换了 ⇒ 认不出是同一条 ⇒ 这个勾**已经作废** ⇒ 这就是「丢进度」。

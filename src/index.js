@@ -1762,7 +1762,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.2.10';
+export const PLUGIN_VERSION = '0.2.11';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -2939,6 +2939,51 @@ export function questionCardTextOf(execution = {}) {
     return firstLine.length > QUESTION_CARD_TEXT_MAX
         ? firstLine.slice(0, QUESTION_CARD_TEXT_MAX)
         : firstLine;
+}
+
+/** 问句卡**完整原文**最多留多少字（闸核对「卡里写清了要作废什么」用）。 */
+export const QUESTION_CARD_EVIDENCE_MAX = 4000;
+
+/**
+ * 从一次工具调用里取出问句卡的**完整原文**（所有问题的文本 + 选项文本）。
+ *
+ * ★ 为什么要有它（task-9）：{@link questionCardTextOf} 只取**第一张卡的第一行**、截到 60 字
+ *   —— 那是给判定记录与面板显示用的短摘要。而「这次到底要作废哪几条」可能涉及十几条里程碑 id，
+ *   60 字根本装不下 ⇒ 只看摘要会把**合规的卡**也判成「没写清」（死锁）。
+ *   ⇒ 这里额外存一份完整原文，专供闸核对用。
+ *
+ * ★ 守则同 questionCardTextOf：只取文本 + 截断，**绝不解释、不执行**参数里的任何内容。
+ *
+ * @param {any} execution 宿主给的执行上下文（name / args）。
+ * @returns {string|null} 完整原文（取不到就是 null）。
+ */
+export function questionCardEvidenceTextOf(execution = {}) {
+    const args = execution?.args ?? execution?.arguments ?? execution?.input ?? null;
+    if (!args || typeof args !== 'object') return null;
+    const questions = Array.isArray(args.questions) ? args.questions : null;
+    if (!questions || questions.length === 0) return null;
+    const parts = [];
+    for (const one of questions) {
+        if (!one || typeof one !== 'object') continue;
+        const text = typeof one.question === 'string' ? one.question : '';
+        if (text.trim() !== '') parts.push(text.trim());
+        const options = Array.isArray(one.options) ? one.options : [];
+        for (const option of options) {
+            if (!option || typeof option !== 'object') continue;
+            const label = typeof option.label === 'string' ? option.label : '';
+            const description = typeof option.description === 'string' ? option.description : '';
+            const line = [label, description]
+                .map((piece) => piece.trim())
+                .filter((piece) => piece !== '')
+                .join('：');
+            if (line !== '') parts.push(line);
+        }
+    }
+    if (parts.length === 0) return null;
+    const joined = parts.join('\n');
+    return joined.length > QUESTION_CARD_EVIDENCE_MAX
+        ? joined.slice(0, QUESTION_CARD_EVIDENCE_MAX)
+        : joined;
 }
 
 /**
@@ -5581,10 +5626,12 @@ export function apply(ctx, config = {}) {
     // 目标修订时按 30 分钟窗口关联 —— 有卡 → 条目带 userApproved，
     // 没卡 → 条目带 missingCard。**两种都只标记，不拦截。**
     const questionCards = service.questionCards;
-    const recordQuestionCard = (goalId, question) => {
+    const recordQuestionCard = (goalId, question, evidence = '') => {
       const at = Date.now();
       const list = questionCards.get(goalId) ?? [];
-      list.push({ at, question });
+      // ★ task-9：多存一份**完整原文**（evidence）—— 闸要核对「那张卡里写清了要作废什么」，
+      //   短摘要（60 字）装不下十几条里程碑 id。question 仍是给判定记录/面板显示的那份短摘要。
+      list.push({ at, question, evidence: String(evidence ?? '') });
       // 只留最近的一批（防无限增长）。
       questionCards.set(goalId, list.slice(-20));
       writeGuardDecision(diagnosticDir, {
@@ -5595,7 +5642,7 @@ export function apply(ctx, config = {}) {
         reason: '模型弹了问句卡（系统只证明「卡弹过 + 问题原文 + 时刻」；'
           + '用户选了哪个选项由模型转述进 reason）',
       }, { logger });
-      return { at, question };
+      return { at, question, evidence: String(evidence ?? '') };
     };
     /**
      * 找最近的一张**在窗口内**的问句卡（没有就是 null）。
@@ -5614,7 +5661,12 @@ export function apply(ctx, config = {}) {
         if (cardAt > at) continue;
         if (at - cardAt > USER_APPROVAL_WINDOW_MS) continue;
         if (!best || cardAt > Number(best.at)) {
-          best = { at: cardAt, question: String(card?.question ?? '') };
+          // ★ task-9：把**完整原文**一起带出去（闸要按它核对「卡里写清了要作废什么」）。
+          best = {
+              at: cardAt,
+              question: String(card?.question ?? ''),
+              evidence: String(card?.evidence ?? card?.question ?? ''),
+          };
         }
       }
       return best;
@@ -6881,7 +6933,10 @@ const rememberAction = (sessionId, execution) => {
               //   也**不拦**任何东西 —— 它只是给「用户同意过」提供系统证据。
               if (toolName === QUESTION_CARD_TOOL_NAME) {
                 const question = questionCardTextOf(execution);
-                if (question !== null) recordQuestionCard(goalId, question);
+                if (question !== null) {
+                    // ★ task-9：同时存**完整原文**（闸核对「卡里写清了要作废什么」要用）。
+                    recordQuestionCard(goalId, question, questionCardEvidenceTextOf(execution) ?? question);
+                }
               }
               if (GOAL_TOOL_NAMES.includes(toolName)) {
                 // 自己的工具不拦（goal_declare 就是在写契约）；顺手把契约快照刷新一下

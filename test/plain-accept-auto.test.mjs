@@ -46,17 +46,30 @@ const execOf = (sessionId) => ({ agent: { session: { id: sessionId } } });
  * 造一个会话：工具定义 + 账本 + 会话上下文。
  *
  * @param {string} sessionId 会话 id。
+ * @param {object} [deps] 额外注入项（如问句卡通道 approvalLookup）。
  * @returns {{ledger: any, defs: any[], exec: any}}
  */
-function session(sessionId) {
+function session(sessionId, deps = {}) {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({
         ledger,
         downgradeApproved: async () => true,
         // 「用户当面确认」通道：只有用户真的刚说过话才允许 byUser —— 这里模拟「刚说过」。
         userSpokeAtLookup: () => Date.now(),
+        ...deps,
     });
     return { ledger, defs, exec: execOf(sessionId) };
+}
+
+/**
+ * 造一张「用户真的被问过了」的假问句卡（ask_user_question 的证据）。
+ *
+ * ★ task-10：`confirmReplace` 不再是自助开关 —— 放行前必须有这张卡，
+ *   而且卡里要写清这次要作废哪几条（系统按原文逐条核对）。
+ */
+function askCardCovering(text) {
+    const evidence = String(text ?? '');
+    return () => ({ at: Date.now(), question: evidence, evidence });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -151,7 +164,14 @@ test('★ ② goal_accept 按自动 id 勾选成功，且落盘载荷与「不�
 // ③ 改标题后旧 id 不许继承旧 ✅（迁移兜底）
 // ─────────────────────────────────────────────────────────────────────────────
 test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继承给新标题', async () => {
-    const { defs, exec } = session('s161-b');
+    const { defs, exec } = session('s161-b', {
+        // ★ task-10：放行需要一张写清「要作废哪一条、哪个里程碑 id」的问句卡
+        //   （否则 confirmReplace 仍是自助开关 —— 模型自己填个参数就能抹掉用户的勾）。
+        approvalLookup: askCardCovering(
+            `确认作废「原来的验收」下面的里程碑 ${deriveAcceptanceItemId('原来的验收')} 吗？`
+            + '（这条验收的标题要改成「改过的验收」）',
+        ),
+    });
 
     await toolOf(defs, 'goal_declare').execute({
         objective: '目标',

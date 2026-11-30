@@ -816,6 +816,127 @@ export function lostAcceptanceRejectionMessage(lost = [], voidedItems = [], tool
 }
 
 /**
+ * ★★★ task-9：从一条 voidedItems 文本里取出里程碑 id。
+ *
+ * 文本形状（ledger.js 的 migrateAcceptanceMilestones 写出来的）：
+ *   `条目名 / 里程碑名（id: m1）`
+ *
+ * @param {any} item voidedItems 里的一条。
+ * @returns {string} 里程碑 id（取不到就是空串）。
+ */
+export function voidedMilestoneIdOf(item) {
+    const text = String(item ?? '');
+    const match = /id\s*[:：]\s*([^）)\s，,、；;]+)/u.exec(text);
+    return match ? String(match[1]).trim() : '';
+}
+
+/**
+ * 判据：文本里出现了这个「独立词」吗（m1 不许被 m10 顶替）。
+ *
+ * @param {string} text 待查文本。
+ * @param {string} token 目标词。
+ * @returns {boolean}
+ */
+function textHasToken(text, token) {
+    const word = String(token ?? '').trim();
+    if (word === '') return false;
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    try {
+        return new RegExp(`(?<![0-9A-Za-z_\\-])${escaped}(?![0-9A-Za-z_\\-])`, 'u').test(text);
+    } catch {
+        return text.includes(word);
+    }
+}
+
+/**
+ * ★★★ task-9：判据 —— 一张问句卡（ask_user_question）的原文，**覆盖**了这次替换要作废的东西吗？
+ *
+ * ★ 为什么要这条判据：`confirmReplace` 是**模型自己**填的参数。以前它等于「自助开关」——
+ *   模型自己传 true，就能把用户已经挣到的勾一笔抹掉（真机：16 个已勾里程碑被作废）。
+ *   现在它只表示「我已经问过用户了」—— 真正的证据是**那张问句卡**，
+ *   而且卡里必须**写清**这次到底要作废哪几条（否则弹一张无关的卡就能蒙混过关）。
+ *
+ * ★ 判据（**可执行**，不是模糊描述）：
+ *   ① 被冲掉的**条目**：卡文本里必须出现该条目的**标题**（逐字包含）；
+ *   ② 被作废的**里程碑**：卡文本里必须出现该里程碑的 **id**（作为独立词，m1 不许被 m10 顶替）。
+ *   两类都满足才算 covered。
+ *
+ * @param {string} questionText 问句卡的原文（问题文本 + 选项文本）。
+ * @param {Array<{index?: number, title: string}>} lost 被冲掉的条目（已勾过）。
+ * @param {string[]} voidedItems 勾会被作废的里程碑（形如「条目 / 里程碑（id: m1）」）。
+ * @returns {{covered: boolean, missingTitles: string[], missingIds: string[]}}
+ */
+export function askCardCoversReplacementLoss(questionText, lost = [], voidedItems = []) {
+    const text = String(questionText ?? '');
+    const missingTitles = [];
+    const missingIds = [];
+    for (const one of (Array.isArray(lost) ? lost : [])) {
+        const title = String(one?.title ?? '').trim();
+        if (title === '') continue;
+        if (!text.includes(title)) missingTitles.push(title);
+    }
+    for (const item of (Array.isArray(voidedItems) ? voidedItems : [])) {
+        const id = voidedMilestoneIdOf(item);
+        if (id === '') continue;
+        if (!textHasToken(text, id)) missingIds.push(id);
+    }
+    return {
+        covered: missingTitles.length === 0 && missingIds.length === 0,
+        missingTitles,
+        missingIds,
+    };
+}
+
+/**
+ * ★★★ task-9：「带了 confirmReplace 但没有合格的问句卡」时的拒绝文案。
+ *
+ * ★ 这段话同时是**教模型怎么做**：唯一能走通的路是
+ *   「先弹卡问用户 → 用户同意 → 再带 confirmReplace 重试」。
+ *   弹一张与本次作废无关的卡不算数（系统按卡里的原文逐条核对）。
+ *
+ * @param {Array<{index?: number, title: string}>} lost 被冲掉的条目。
+ * @param {string[]} voidedItems 勾会被作废的里程碑。
+ * @param {string} [toolName] 这次调用的工具名（默认 goal_amend）。
+ * @param {'no-card'|'not-covered'} [reason] 拒的原因（没有卡 / 卡里没写清）。
+ * @returns {string}
+ */
+export function missingAskCardRejectionMessage(lost = [], voidedItems = [], toolName = 'goal_amend', reason = 'no-card') {
+    const list = Array.isArray(lost) ? lost : [];
+    const voided = Array.isArray(voidedItems) ? voidedItems : [];
+    const tool = typeof toolName === 'string' && toolName !== '' ? toolName : 'goal_amend';
+    const firstTitle = list.length > 0 ? String(list[0]?.title ?? '') : '';
+    const lines = [
+        reason === 'not-covered'
+            ? `【拒绝】${tool} 带 confirmReplace: true 也不放行：那张问句卡里没有写清这次要作废什么。`
+            : reason === 'no-channel'
+                ? `【拒绝】${tool} 带 confirmReplace: true 也不放行：这次拿不到问句卡证据（没有可用的问句卡通道）。`
+                : `【拒绝】${tool} 带 confirmReplace: true 也不放行：还没问过用户这次要作废什么。`,
+        '',
+        '★ confirmReplace 是**你自己**填的参数 —— 它只代表「你已经问过用户了」，代替不了用户同意。',
+        '  要作废用户已经挣到的勾，必须有一张**问句卡**（ask_user_question）作证，',
+        '  而且卡里要写清这次到底要作废哪几条（系统按卡里的原文逐条核对）。',
+    ];
+    if (reason === 'no-channel') {
+        // ★ 「通道坏了」和「用户没点头」对模型的意义完全不同 —— 必须说清是哪一种。
+        lines.push('★ 这次**不是**「用户没同意」，是**通道本身拿不到卡**（问句卡查询没接线，或查询抛错）。');
+        lines.push('  两种都按拒绝处理：不能靠猜放行，也不能当成「用户还没点头」就放行。');
+    }
+    lines.push('');
+    lines.push('这次要作废的是：');
+    for (const one of list) lines.push(`- 第 ${one.index} 条「${one.title}」（已打勾）`);
+    for (const one of voided) lines.push(`- ${one}`);
+    lines.push('');
+    lines.push('照这两步做就能走通：');
+    lines.push('1. 调 ask_user_question，把上面这些**条目标题 + 里程碑 id 逐条写进问题文本**问用户，');
+    lines.push('   例如：「确认作废「' + (firstTitle === '' ? '（条目标题）' : firstTitle) + '」下的里程碑 m1？（这些勾会消失）」；');
+    lines.push('2. 用户同意后，再调一次 ' + tool + ' 并带 confirmReplace: true。');
+    lines.push('');
+    lines.push('★ 弹一张与本次作废无关的卡不算数 —— 没写到的条目/里程碑照样拒。');
+    lines.push('★ 只加不删 → 用 appendMilestones（已有的一条不动，根本不需要问用户）。');
+    return lines.join('\n');
+}
+
+/**
  * 「acceptance 与 appendMilestones 同时传」的拒绝文案。
  *
  * ★ 为什么必须拒：两条路的语义相反 ——
@@ -3571,6 +3692,81 @@ downgradeApproved = null,
     });
 
     /**
+     * ★★★ task-9：**confirmReplace 不再是自助开关** —— 放行前必须有「窗口内的问句卡」，
+     *   而且那张卡里要写清这次到底要作废什么。
+     *
+     * ★ 证据来源：index.js 注入的 `approvalLookup(goalId, at)`（**复用现成的**，
+     *   窗口 30 分钟；handleAmend 已经在用它给「目标改了」打标记）。
+     *   —— 不新造第二套计数机制。
+     *
+     * ★ 四种结果（**全部 fail-closed**：拿不到卡证据就不放行）：
+     *   ① 通道没接线（approvalLookup 不是函数）→ 拒（reason='no-channel'）。
+     *   ② 查询抛错 → 拒（reason='no-channel'：通道不可用 ≠ 用户没同意）。
+     *   ③ 窗口内没有卡 → 拒（reason='no-card'，文案教模型去弹卡）。
+     *   ④ 有卡但卡里没写清要作废什么 → 拒（reason='not-covered'，防「弹张无关的卡蒙混过关」）。
+     *   ⑤ 有卡且写清了 → 放行，并把卡的时刻/原文带回给调用处记账。
+     *
+     * @param {string} goalId 会话 id。
+     * @param {{lost?: any[], voidedItems?: string[], toolName?: string}} options
+     * @returns {{ok: boolean, card?: {at: number, question: string, evidence: string}, message?: string}}
+     */
+    const confirmReplacementByAskCard = (goalId, { lost = [], voidedItems = [], toolName = 'goal_amend' } = {}) => {
+        // ★★★ task-9（2026-12-01 口径修正）：**通道拿不到证据 ⇒ 一律拒绝**。
+        //   原来是「按旧口径放行」—— 那等于给这道闸留了一条「不接线就能绕过去」的后门，
+        //   正是这一版要修的病：配置漏接一次，闸就静默退回旧行为。
+        if (typeof approvalLookup !== 'function') {
+            logger?.warn?.(
+                `[dsh-goal-contract] 问句卡通道没接线（approvalLookup 未注入）—— ${toolName} 这次替换按拒绝处理`,
+            );
+            return {
+                ok: false,
+                message: missingAskCardRejectionMessage(lost, voidedItems, toolName, 'no-channel'),
+            };
+        }
+        const at = now();
+        let card = null;
+        let channelBroken = false;
+        try {
+            const found = approvalLookup(goalId, at);
+            if (found && Number.isFinite(Number(found.at))) {
+                const question = String(found.question ?? '');
+                card = {
+                    at: Number(found.at),
+                    question,
+                    // ★ evidence = 那张卡的**完整原文**（问题 + 选项）；没有就退回短摘要。
+                    evidence: String(found.evidence ?? question),
+                };
+            }
+        } catch (error) {
+            // ★ 查询抛错 → 通道不可用 → 按「没有可用的问句卡通道」拒绝（fail-closed）。
+            logger?.warn?.(
+                `[dsh-goal-contract] 问句卡查询失败（按没有可用的问句卡通道处理 → 拒绝）: ${error?.message ?? error}`,
+            );
+            card = null;
+            channelBroken = true;
+        }
+        if (!card) {
+            return {
+                ok: false,
+                message: missingAskCardRejectionMessage(
+                    lost,
+                    voidedItems,
+                    toolName,
+                    channelBroken ? 'no-channel' : 'no-card',
+                ),
+            };
+        }
+        const cover = askCardCoversReplacementLoss(card.evidence, lost, voidedItems);
+        if (!cover.covered) {
+            return {
+                ok: false,
+                message: missingAskCardRejectionMessage(lost, voidedItems, toolName, 'not-covered'),
+            };
+        }
+        return { ok: true, card };
+    };
+
+    /**
      * 「补证锁死时自动记的欠账」的 check id 前缀（幂等键的固定部分）。
      *
      * ★ 为什么要有它：以前锁死只活在 goal_accept 的返回值里 —— 用户不点开那条消息，
@@ -3915,6 +4111,9 @@ downgradeApproved = null,
         //   就能绕过 goal_amend 的闸，账本里还没有任何人类许可记录。
         //   ★ 闸在**写账本之前**（与 handleAmend 同一顺序）：拒绝 → 账本一字不写。
         //   ★ 首次声明（current 为 null）不受影响 —— 那是声明，不是修订。
+        // ★★★ task-9：替这张卡（放行这次替换的证据：问句卡的时刻 + 原文）。
+        //   ★ 声明在**函数层**（不在下面的 if (current) 块里）—— 账本记账那几行在块外。
+        let declareReplacementCard = null;
         if (current) {
             // ★★ t11（F-K）：**空修订硬拒绝** —— 与 handleAmend **同一把尺子**（判据逐字照抄：
             //   diffContracts 为空 = 没有任何字段真的变化）。
@@ -3979,11 +4178,23 @@ downgradeApproved = null,
                     `[goal_declare] 替换闸试算失败（按没丢勾处理）: ${error?.message ?? error}`,
                 );
             }
-            if ((declareLost.length > 0 || declareVoided > 0) && args?.confirmReplace !== true) {
-                // ★ 拒绝分支**不再附 duplicate-declare 那条软提醒**：拒绝文案已经把话说清楚了。
-                //   ★ 文案里点明是 **goal_declare**（本次调用的工具）——同一把尺子被两个入口共用，
-                //   抬头和「第二条出路」不能说错工具名（否则模型收到「你调的工具不对，叫另一个来」）。
-                return failure(goalId, lostAcceptanceRejectionMessage(declareLost, declareVoidedItems, 'goal_declare'));
+            if (declareLost.length > 0 || declareVoided > 0) {
+                // ★ 第一关：没带 confirmReplace → 照旧拒（文案一个字都不改）。
+                if (args?.confirmReplace !== true) {
+                    // ★ 拒绝分支**不再附 duplicate-declare 那条软提醒**：拒绝文案已经把话说清楚了。
+                    //   ★ 文案里点明是 **goal_declare**（本次调用的工具）——同一把尺子被两个入口共用，
+                    //   抬头和「第二条出路」不能说错工具名（否则模型收到「你调的工具不对，叫另一个来」）。
+                    return failure(goalId, lostAcceptanceRejectionMessage(declareLost, declareVoidedItems, 'goal_declare'));
+                }
+                // ★★★ task-9：第二关 —— **带 confirmReplace 也不够**：
+                //   必须有一张窗口内的问句卡作证，且卡里写清了要作废什么。
+                const declareCardCheck = confirmReplacementByAskCard(goalId, {
+                    lost: declareLost,
+                    voidedItems: declareVoidedItems,
+                    toolName: 'goal_declare',
+                });
+                if (!declareCardCheck.ok) return failure(goalId, declareCardCheck.message);
+                declareReplacementCard = declareCardCheck.card;
             }
             const downgradeReasons = contractDowngradeReasons(current, contract);
             if (downgradeReasons.length > 0) {
@@ -4028,6 +4239,11 @@ downgradeApproved = null,
             reason,
             by: 'model',
             ...(plain === '' ? {} : { plain }),
+            // ★★★ task-9：这次替换是靠**问句卡**放行的 → 把那张卡记进账本
+            //   （时刻 + 用户到底被问了什么），事后查得到「谁问的、问了什么」。
+            ...(declareReplacementCard
+                ? { userApproved: { at: declareReplacementCard.at, question: declareReplacementCard.evidence } }
+                : {}),
         });
         // 快照同步更新：守卫下一眼就能看到这份契约（不等异步刷新）。
         notifyContractChanged(goalId, entry.to, entry);
@@ -4230,6 +4446,10 @@ downgradeApproved = null,
         //     条目同名就「不算丢」⇒ 同一个勾被悄悄作废（进度 1/3 掉 0/2）。
         //   ★ 被拒时账本**一笔都不写**、修订号也不推进（下面 return 在 append 之前）。
         let lostAcceptance = [];
+        // ★★★ task-9：**替这张卡**（放行这次替换的证据：问句卡的时刻 + 原文）。
+        //   走账本时记进 acceptance-replaced 条目（userApproved 是账本的**基础字段**，
+        //   不在按 kind 放行的白名单里 —— 所以不用改 ledger.js 的字段表）。
+        let replacementCard = null;
         // ★★★ droppedAcceptance：**这次整段替换掉了哪几条**（**不看有没有打勾**）。
         //   用户 2026-11-29 真正踩到的坑：一条都没勾过时，5 条验收被静默冲掉，
         //   返回值只说「改动：acceptance」—— 一个字不提删了什么。
@@ -4250,11 +4470,25 @@ downgradeApproved = null,
             lostAcceptance = detectLostAcceptance(current.acceptance, patch.acceptance, acceptedTitles);
             droppedAcceptance = detectDroppedAcceptance(current.acceptance, patch.acceptance);
             const wouldVoid = migration.voided > 0;
-            if ((lostAcceptance.length > 0 || wouldVoid) && args?.confirmReplace !== true) {
-                return failure(
-                    goalId,
-                    lostAcceptanceRejectionMessage(lostAcceptance, migration.voidedItems),
-                );
+            if (lostAcceptance.length > 0 || wouldVoid) {
+                // ★ 第一关：没带 confirmReplace → 照旧拒（文案一个字都不改）。
+                if (args?.confirmReplace !== true) {
+                    return failure(
+                        goalId,
+                        lostAcceptanceRejectionMessage(lostAcceptance, migration.voidedItems),
+                    );
+                }
+                // ★★★ task-9：第二关 —— **带 confirmReplace 也不够**：
+                //   confirmReplace 是**模型自己**填的参数（自助开关）；
+                //   真正作废用户已挣到的进度，必须有一张**窗口内的问句卡**作证，
+                //   而且卡里要写清这次要作废哪几条（系统按卡里的原文逐条核对）。
+                const cardCheck = confirmReplacementByAskCard(goalId, {
+                    lost: lostAcceptance,
+                    voidedItems: migration.voidedItems,
+                    toolName: 'goal_amend',
+                });
+                if (!cardCheck.ok) return failure(goalId, cardCheck.message);
+                replacementCard = cardCheck.card;
             }
         }
 /**
@@ -4357,6 +4591,13 @@ downgradeApproved = null,
                     //   账本里就只剩「发生过一次替换」，看不出是哪条进度没的。
                     voided: migration.voided,
                     voidedItems: migration.voidedItems,
+                    // ★★★ task-9：把「放行这次替换的证据」一起记下来 ——
+                    //   问句卡的时刻 + 原文（用户到底被问了什么）。
+                    //   ★ userApproved 是账本的**基础字段**（对所有 kind 都建），
+                    //   不在按 kind 放行的白名单里 → 不用改 ledger.js 的字段表。
+                    ...(replacementCard
+                        ? { userApproved: { at: replacementCard.at, question: replacementCard.evidence } }
+                        : {}),
                 });
             } catch (error) {
                 logger?.warn?.(
@@ -7345,7 +7586,10 @@ downgradeApproved = null,
                     type: 'boolean',
                     description: '★ 确认「这次整段替换会冲掉已打勾的里程碑，我确认要删」。'
                         + '不给 → 会被拒（账本一笔都不写、契约和修订号都不变）。'
-                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。',
+                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。'
+                        // ★★★ task-9：光带 confirmReplace **不够**（它是模型自己填的）。
+                        + '★★ 光带它**不放行**：必须先调 ask_user_question 把要作废的**条目标题 + 里程碑 id**'
+                        + '写进问题文本问用户，用户同意后再带 confirmReplace: true 重试。',
                 },
                 plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
                 execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
@@ -7396,7 +7640,10 @@ downgradeApproved = null,
                     type: 'boolean',
                     description: '★ 确认「这次替换会冲掉已打勾的里程碑，我确认要删」。'
                         + '不给 → 会被拒（账本一笔都不写，目标和修订号都不变）。'
-                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。',
+                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。'
+                        // ★★★ task-9：光带 confirmReplace **不够**（它是模型自己填的）。
+                        + '★★ 光带它**不放行**：必须先调 ask_user_question 把要作废的**条目标题 + 里程碑 id**'
+                        + '写进问题文本问用户，用户同意后再带 confirmReplace: true 重试。',
                 },
                 plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
                 execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
