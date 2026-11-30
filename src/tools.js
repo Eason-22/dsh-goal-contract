@@ -926,9 +926,26 @@ export function missingAskCardRejectionMessage(lost = [], voidedItems = [], tool
     for (const one of list) lines.push(`- 第 ${one.index} 条「${one.title}」（已打勾）`);
     for (const one of voided) lines.push(`- ${one}`);
     lines.push('');
+    // ★ 示例必须用**本次真实**的条目名与里程碑 id。
+    //   曾经把 id 写死成 `m1`、条目标题在「没删条目」时印出字面占位符「（条目标题）」——
+    //   换一个会话的模型照抄示例，卡里写的 id 是错的，系统按真实 id 核对照样拒，
+    //   于是「照抄 → 再拒 → 再照抄」死循环。示例错了比没有示例更坏。
+    const firstVoidedItem = voided.length > 0 ? String(voided[0]) : '';
+    const firstVoidedId = firstVoidedItem === '' ? '' : voidedMilestoneIdOf(firstVoidedItem);
+    const firstVoidedEntry = firstVoidedItem === ''
+        ? ''
+        : String(firstVoidedItem.split(' / ')[0] ?? '').trim();
+    const exampleEntry = firstVoidedEntry !== '' ? firstVoidedEntry : firstTitle;
     lines.push('照这两步做就能走通：');
-    lines.push('1. 调 ask_user_question，把上面这些**条目标题 + 里程碑 id 逐条写进问题文本**问用户，');
-    lines.push('   例如：「确认作废「' + (firstTitle === '' ? '（条目标题）' : firstTitle) + '」下的里程碑 m1？（这些勾会消失）」；');
+    lines.push('1. 调 ask_user_question，把上面这些**条目标题 + 里程碑 id 逐条写进问题文本**问用户'
+        + (voided.length > 1 ? '（不止一条就逐条列全）' : '') + '，');
+    if (exampleEntry !== '' && firstVoidedId !== '') {
+        lines.push('   例如：「确认作废「' + exampleEntry + '」下的里程碑 ' + firstVoidedId + '？（这些勾会消失）」；');
+    } else if (exampleEntry !== '') {
+        lines.push('   例如：「确认作废「' + exampleEntry + '」？（这些勾会消失）」；');
+    } else {
+        lines.push('   问题里要逐条写出上面列出的条目名与里程碑 id；');
+    }
     lines.push('2. 用户同意后，再调一次 ' + tool + ' 并带 confirmReplace: true。');
     lines.push('');
     lines.push('★ 弹一张与本次作废无关的卡不算数 —— 没写到的条目/里程碑照样拒。');

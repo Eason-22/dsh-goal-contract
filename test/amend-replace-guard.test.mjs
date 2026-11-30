@@ -993,3 +993,18 @@ test('㉔ 问句卡通道没接线 + 有损失 + 带 confirmReplace → 必须�
         '★★ 被拒时修订号没推进',
     );
 });
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ㉕ 2026-12-01 补的回归：拒绝文案里的「例如」必须用**本次真实**的里程碑 id。
+//
+// ★ 真 bug（换一个会话就会中招）：示例里把 id 写死成 `m1`、条目标题在「没删条目」时
+//   印出字面占位符「（条目标题）」。模型照抄示例 → 卡里 id 是错的 → 系统按真实 id 核对
+//   → 再拒 → 再照抄，死循环。示例错了比没有示例更坏。
+test("㉕ 拒绝文案的示例用本次真实里程碑 id（不写死 m1、不留字面占位符）", async () => {
+  const { missingAskCardRejectionMessage } = await import("../src/tools.js");
+  const msg = missingAskCardRejectionMessage([], ["某条目 / 某里程碑（id: rel9）"], "goal_amend", "no-card");
+  assert.ok(msg.includes("rel9"), "示例里必须出现本次真实 id rel9");
+  assert.ok(!msg.includes("里程碑 m1"), "不许写死 m1");
+  assert.ok(!msg.includes("（条目标题）"), "不许留字面占位符");
+});
