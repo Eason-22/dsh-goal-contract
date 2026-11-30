@@ -4,6 +4,38 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.10 — 2026-11-30
+
+中文 / English
+
+### 中文
+
+这一版没有新功能，修的是上一版（0.2.9）**没拦住的两条路径**。
+
+**一条都没打勾时，整张验收清单被换掉，却一个字都不说。** 上一版加的拦阻只在「丢掉了已打勾的条目」时才生效；如果一条都没勾，接口照样把整张清单换掉，只回一句「改动：acceptance」——删了几条、分别叫什么，返回值里查不到，账本里也查不到。这正是用户 2026-11-29 踩到的那一次：模型以为在「加一条」，实际把 5 条验收 / 8 个里程碑整段换掉了。现在会逐条点名：「这次整段替换掉了 5 条验收：A / B / C（共 8 个里程碑）」，并在返回值里给出结构化的「替换掉了哪几条」。
+
+**条目标题没变、但下面的里程碑被换掉时，已勾的进度会被悄悄作废。** 迁移逻辑按里程碑 id / 标题认人，认不出就把勾作废；而上一版的拦阻只按「条目标题」配对，标题没变就不算丢，于是进度从 1/3 掉到 0/2，接口只回一句「⚠ 有 1 个勾被作废」，操作照样算成功。现在这一类也直接拒绝，并点名是哪个里程碑的勾会被作废。
+
+**账本留痕补全。** 替换发生时留下的那条记录，原来只写「冲掉了几条已勾的条目」；现在同时写「被整段替换掉哪几条」和「哪个里程碑的勾被作废」，事后查账本能看清「那几条进度是怎么没的」。
+
+边界照旧：只加不删（`appendMilestones`）、「原样写回再加一条」、以及只改目标陈述不碰验收 —— 这三种情况都不会出现上面那句提示，也不会被拦。
+
+验证口径：1840 条测试全部通过、0 失败（新增 7 条用例覆盖上面两类损失与两种不误报）；另用独立只读脚本核对 30 项断言，并做变异测试——故意把判据改坏，确认对应用例会变红，证明这些断言真的在跑。
+
+### English
+
+No new features in this release; it fixes the two paths that version 0.2.9 did not catch.
+
+**When nothing had been ticked, the whole acceptance list could be replaced without a word.** The guard added in 0.2.9 only fired when already-ticked entries were dropped. With nothing ticked, the whole list was swapped and the reply was a bare "changed: acceptance" — neither the response nor the ledger said how many entries were removed or what they were called. That is exactly what the user hit on 2026-11-29: the model believed it was adding one entry while it replaced 5 entries / 8 milestones. The response now names them one by one ("this wholesale replacement removed 5 acceptance entries: A / B / C (8 milestones in total)") and returns a structured list of what was replaced.
+
+**When an entry kept its title but its milestones were swapped, ticked progress was silently voided.** The migration logic identifies milestones by id or title and voids a tick it cannot match, while the 0.2.9 guard only compared entry titles — an unchanged title counted as "not lost", so progress fell from 1/3 to 0/2 and the reply merely said "⚠ 1 tick voided", still as a success. This case is now refused as well, naming which milestone's tick would be voided.
+
+**The ledger record is now complete.** The record written on a replacement used to say only how many ticked entries were lost; it now also records which entries were replaced wholesale and which milestones had their ticks voided, so the ledger alone can answer "how did that progress disappear".
+
+Unchanged boundaries: append-only (`appendMilestones`), "write the list back verbatim plus one new entry", and changing only the objective without touching acceptance — none of these trigger the message above and none are refused.
+
+Verification: all 1840 tests pass with 0 failures (7 new cases cover both loss paths and two no-false-positive paths); a separate read-only script checked 30 assertions, and mutation testing (deliberately breaking the guard) confirmed the corresponding cases turn red, proving the assertions actually run.
+
 ## 0.2.9 — 2026-11-29
 
 中文 / English
