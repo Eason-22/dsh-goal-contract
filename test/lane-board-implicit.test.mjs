@@ -128,8 +128,8 @@ test('★★★ t62 ③ 对照组：显式 goal_contract_claim 行为不变（�
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ctl-'));
     try {
         const { registered } = makeHarness(dir);
-        const tool = registered.find((item) => item.name === 'goal_contract_claim');
-        assert.ok(tool, '★ goal_contract_claim 必须被真的注册');
+        const tool = registered.find((item) => item.name === 'goal_claim');
+        assert.ok(tool, '★ goal_claim 必须被真的注册');
         const result = await tool.execute(
             { repo: dir, scope: ['src/a.js'] },
             { agent: { session: { id: 'sess-claim-ctl' } } },

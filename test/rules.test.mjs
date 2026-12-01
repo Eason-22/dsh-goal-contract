@@ -60,7 +60,8 @@ import {
 } from '../src/rules.js';
 
 // ★ 工具清单从常量派生：手写数字会在加工具时漂（2026-11-06 加 goal_accept 就漂了一次）。
-import { GOAL_TOOL_NAMES } from '../src/tools.js';
+// ★★★ task-A-1：真机只注册**对外可见**的那一份（`goal_claim` 合并了 goal_ack + goal_contract_claim）。
+import { GOAL_TOOL_NAMES, GOAL_TOOL_NAMES_VISIBLE } from '../src/tools.js';
 import { apply } from '../src/index.js';
 import {
   DECISION_COORDINATION_ALLOWED,
@@ -862,7 +863,7 @@ test('★ 回归（缺陷 A）：apply 的注册一定发生在**同步执行期
     assert.equal(service.warmupMode, 'sync', '预热必须走同步读');
     assert.equal(service.toolsRegistered, true, '四个目标工具必须已经注册');
     assert.equal(service.guardInstalled, true, '漂移守卫必须已经挂上');
-    assert.equal(registered.length, GOAL_TOOL_NAMES.length, '所有目标工具都要在（从常量派生，不写死数字）');
+    assert.equal(registered.length, GOAL_TOOL_NAMES_VISIBLE.length, '只注册对外可见的那一批目标工具（从常量派生，不写死数字）');
     assert.equal(typeof guard, 'function', '守卫必须已经挂上');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

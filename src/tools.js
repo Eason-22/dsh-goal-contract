@@ -162,6 +162,10 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_debts',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     'goal_contract_claim',
+    // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
+    //   ★ 本插件**定义**的工具（老名字都还在，老测试照常能调）；
+    //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+    'goal_claim',
     // ★★★ t72：一轮一条结构化记录（intent + outcome，供后续按**声明的意图**判定卡住）。
     'goal_round',
     // ★★ 目标路由闸：挂不上任何验收条的**用户发言**，模型必须三选一
@@ -172,6 +176,43 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_settle_queue',
     // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
     //   ★ 只读：查一次不动账本、不写状态 —— 可以放心反复调。
+    'goal_status',
+]);
+
+/**
+ * ★★★ **对外可见**的工具名 —— **真机只注册这一份**。
+ *
+ * ★ 为什么要有两份名单：
+ *   `{@link GOAL_TOOL_NAMES}` 是「本插件**定义**了哪些工具」（老名字都还在，
+ *   老测试照常能调它们）；本名单是「**真机暴露给模型**哪些工具」。
+ *   两者分开，`registerGoalTools` 才能只注册对外的那一份 ——
+ *   模型看到的工具列表里不再同时出现 `goal_ack` / `goal_contract_claim` / `goal_claim` 三件套。
+ *
+ * ★ 本轮（task-A-1）的内容 = 老的 15 个 **去掉** `goal_ack` 与 `goal_contract_claim`，
+ *   **加上** `goal_claim` ⇒ 14 个。
+ *   ★ 去掉的两个都**合并进 `goal_claim`**（一个入口，两条路：给 repo 走合并闸，不给走纯对账）。
+ *
+ * ★ 老名字**留在定义里**是有意的：几十个测试文件直接调 `goal_ack` /
+ *   `goal_contract_claim` 的定义（它们测行为），定义还在就一个都不许改。
+ *
+ * @type {readonly string[]}
+ */
+export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
+    'goal_declare',
+    'goal_amend',
+    'goal_milestone',
+    'goal_accept',
+    'goal_history',
+    'goal_complete',
+    'goal_owe',
+    'goal_settle',
+    'goal_debts',
+    // ★★ 合并进 goal_claim：`goal_ack`（只记对账）与 `goal_contract_claim`
+    //   （对账 + 看板 + 登记占用）合并成一个入口 —— 老名字不再对外暴露。
+    'goal_claim',
+    'goal_round',
+    'goal_route',
+    'goal_settle_queue',
     'goal_status',
 ]);
 
@@ -418,6 +459,73 @@ const BOARD_CLAIM_OUTPUT = {
     //   ★ 教训：只检查 `{schema, render}` 两个键是否存在**不够**（output-schema-drift 就这样放过了它），
     //     必须按真实调用形状跑一遍并检查返回的是数组 —— 见 `test/render-contract.test.mjs`。
     render: (_args, value) => {
+        const counts = Array.isArray(value?.board?.occupations) ? value.board.occupations.length : 0;
+        const repo = String(value?.claimed?.repo ?? '');
+        const scope = Array.isArray(value?.claimed?.scope) ? value.claimed.scope.join(', ') : '';
+        return [{
+            type: 'text',
+            text: `已对账并登记占用（看板上共 ${counts} 条登记）：${repo} ← ${scope}`,
+        }];
+    },
+};
+
+/**
+ * ★★★ task-A-1：`goal_claim` 的输出契约。
+ *
+ * ★ 为什么顶层是 `additionalProperties: true`（**不是**严格模式）：
+ *   这个工具**一个入口两条路** ——
+ *   ① 不给 `repo` → 走 `goal_ack` 那条路，返回 `{ok, status, goalId, revision, kind, message}`；
+ *   ② 给了 `repo` → 走 `goal_contract_claim` 那条路，返回 `{ok, acked, board, claimed}`。
+ *   两种形状的字段**完全不同**，用严格 schema（`additionalProperties: false`）的话
+ *   另一条路会当场报「X is not a declared property」而报废（本仓踩过这个坑）。
+ *   ⇒ 顶层放开（跟 {@link GOAL_COMPLETE_OUTPUT} 同一个做法），该声明的字段照样声明。
+ */
+const GOAL_CLAIM_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            // —— ① 对账那条路（`goal_ack` 的形状）——
+            ok: { type: 'boolean' },
+            status: { type: 'string' },
+            revision: { type: 'integer' },
+            kind: { type: 'string' },
+            message: { type: 'string' },
+            // —— ② 合并闸那条路（`goal_contract_claim` 的形状）——
+            acked: { type: 'boolean' },
+            board: {
+                type: 'object',
+                properties: {
+                    occupations: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                sessionId: { type: 'string' },
+                                taskId: { type: 'string' },
+                                repo: { type: 'string' },
+                                scope: { type: 'array', items: { type: 'string' } },
+                                since: { type: 'integer' },
+                            },
+                        },
+                    },
+                },
+            },
+            claimed: {
+                type: 'object',
+                properties: {
+                    repo: { type: 'string' },
+                    scope: { type: 'array', items: { type: 'string' } },
+                },
+            },
+        },
+        additionalProperties: true,
+    },
+    // ★★★ render 的签名是 `(args, value)`，返回值必须是**内容数组**（不是字符串）。
+    //   两种形状都要能渲染：有 `message` 就念 message（对账那条路）；
+    //   没有就念「已对账并登记占用 + 看板上几条」（合并闸那条路）。
+    render: (_args, value) => {
+        const message = String(value?.message ?? '');
+        if (message !== '') return [{ type: 'text', text: message }];
         const counts = Array.isArray(value?.board?.occupations) ? value.board.occupations.length : 0;
         const repo = String(value?.claimed?.repo ?? '');
         const scope = Array.isArray(value?.claimed?.scope) ? value.claimed.scope.join(', ') : '';
@@ -4986,6 +5094,78 @@ downgradeApproved = null,
         };
     };
 
+    // ── goal_contract_claim（合并闸）────────────────────────────────────────
+    //   ★★★ task-A-1：这一段原来**内联**在 `goal_contract_claim` 那个定义对象里，
+    //     现在提成具名函数 —— `goal_claim` 与 `goal_contract_claim` 共用同一份实现。
+    //   ★ **行为一个字都没改**：只是把匿名箭头函数换了个位置、换了个名字。
+    const handleContractClaim = async (input, toolCtx) => {
+        // ★★★ t59：会话 id 必须走 `goalIdOf(exec)` —— 和本文件其它工具同一个取法。
+        //   ★ 曾经写的是 `toolCtx?.sessionId ?? toolCtx?.session?.id`：**这两个字段名都不存在**，
+        //     于是 sessionId 永远是空串 → 对账写到 goalId='unknown' 名下、占用根本没登记，
+        //     看板永远 0 条（真机表现：刚登记完却显示「共 0 条登记」）。
+        //   ★ 注意 `goalIdOf` 在拿不到任何字段时会**退化到 DEFAULT_GOAL_ID**，
+        //     所以「有没有拿到」要按它相同的字段顺序单独判一次，不能只看返回值。
+        const rawSessionId = String(
+            toolCtx?.agent?.session?.id
+            ?? toolCtx?.agent?.id
+            ?? toolCtx?.sessionId
+            ?? toolCtx?.session?.id
+            ?? '',
+        ).trim();
+        // ★ 取不到就**明确失败**，绝不往账本写无法归属的脏记录
+        //   （那即无法归属，又会让调用方误以为已经对账）。
+        if (rawSessionId === '') {
+            return {
+                ok: false,
+                message: '拿不到当前会话标识，这次没有登记占用，也没有记对账——请重试；'
+                    + '若持续出现，说明插件拿不到执行上下文。',
+            };
+        }
+        const sessionId = goalIdOf(toolCtx);
+        const repo = String(input?.repo ?? '');
+        const scope = Array.isArray(input?.scope)
+            ? input.scope.filter((item) => typeof item === 'string' && item.trim() !== '')
+            : [];
+        // ① 对账：写一条与 goal_ack 同形的留痕（对账闸就是靠这类条目判「本轮已对账」）。
+        //   ★ 账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`
+        //     （见 ledger.js / ack-gate.test.mjs 的口径）。写成两参会在真账本上静默失败。
+        let acked = false;
+        try {
+            await ledger.append({
+                kind: 'ack-gate-acked',
+                at: now(),
+                goalId: sessionId,
+                from: 'goal_contract_claim',
+                reason: String(input?.note ?? '已对账（goal_contract_claim）'),
+            });
+            acked = true;
+        } catch (error) {
+            logger.warn?.(`[dsh-goal-contract] goal_contract_claim 对账留痕失败: ${error?.message ?? error}`);
+        }
+        // ③ 登记占用（闸与看板都读这一份）。
+        const claimed = sessionId === ''
+            ? { repo, scope }
+            : (() => {
+                const entry = registerBoardClaim(sessionId, repo, scope, now());
+                return { repo: entry.repo, scope: entry.scope };
+            })();
+        // ② 返回看板。
+        return {
+            ok: true,
+            acked,
+            board: {
+                occupations: readBoardClaims().map((entry) => ({
+                    sessionId: entry.sessionId,
+                    taskId: entry.taskId,
+                    repo: entry.repo,
+                    scope: entry.scope,
+                    since: entry.at,
+                })),
+            },
+            claimed,
+        };
+    };
+
     // ── goal_milestone ──────────────────────────────────────────────────────
     const handleMilestone = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
@@ -8206,73 +8386,31 @@ downgradeApproved = null,
                 note: { type: 'string', description: '可选：这次占用的一句话说明（只留痕，不参与判定）。' },
             }, ['repo', 'scope']),
             output: BOARD_CLAIM_OUTPUT,
-            execute: async (input, toolCtx) => {
-                // ★★★ t59：会话 id 必须走 `goalIdOf(exec)` —— 和本文件其它工具同一个取法。
-                //   ★ 曾经写的是 `toolCtx?.sessionId ?? toolCtx?.session?.id`：**这两个字段名都不存在**，
-                //     于是 sessionId 永远是空串 → 对账写到 goalId='unknown' 名下、占用根本没登记，
-                //     看板永远 0 条（真机表现：刚登记完却显示「共 0 条登记」）。
-                //   ★ 注意 `goalIdOf` 在拿不到任何字段时会**退化到 DEFAULT_GOAL_ID**，
-                //     所以「有没有拿到」要按它相同的字段顺序单独判一次，不能只看返回值。
-                const rawSessionId = String(
-                    toolCtx?.agent?.session?.id
-                    ?? toolCtx?.agent?.id
-                    ?? toolCtx?.sessionId
-                    ?? toolCtx?.session?.id
-                    ?? '',
-                ).trim();
-                // ★ 取不到就**明确失败**，绝不往账本写无法归属的脏记录
-                //   （那即无法归属，又会让调用方误以为已经对账）。
-                if (rawSessionId === '') {
-                    return {
-                        ok: false,
-                        message: '拿不到当前会话标识，这次没有登记占用，也没有记对账——请重试；'
-                            + '若持续出现，说明插件拿不到执行上下文。',
-                    };
-                }
-                const sessionId = goalIdOf(toolCtx);
-                const repo = String(input?.repo ?? '');
-                const scope = Array.isArray(input?.scope)
-                    ? input.scope.filter((item) => typeof item === 'string' && item.trim() !== '')
-                    : [];
-                // ① 对账：写一条与 goal_ack 同形的留痕（对账闸就是靠这类条目判「本轮已对账」）。
-                //   ★ 账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`
-                //     （见 ledger.js / ack-gate.test.mjs 的口径）。写成两参会在真账本上静默失败。
-                let acked = false;
-                try {
-                    await ledger.append({
-                        kind: 'ack-gate-acked',
-                        at: now(),
-                        goalId: sessionId,
-                        from: 'goal_contract_claim',
-                        reason: String(input?.note ?? '已对账（goal_contract_claim）'),
-                    });
-                    acked = true;
-                } catch (error) {
-                    logger.warn?.(`[dsh-goal-contract] goal_contract_claim 对账留痕失败: ${error?.message ?? error}`);
-                }
-                // ③ 登记占用（闸与看板都读这一份）。
-                const claimed = sessionId === ''
-                    ? { repo, scope }
-                    : (() => {
-                        const entry = registerBoardClaim(sessionId, repo, scope, now());
-                        return { repo: entry.repo, scope: entry.scope };
-                    })();
-                // ② 返回看板。
-                return {
-                    ok: true,
-                    acked,
-                    board: {
-                        occupations: readBoardClaims().map((entry) => ({
-                            sessionId: entry.sessionId,
-                            taskId: entry.taskId,
-                            repo: entry.repo,
-                            scope: entry.scope,
-                            since: entry.at,
-                        })),
-                    },
-                    claimed,
-                };
-            },
+            execute: handleContractClaim,
+        },
+        {
+            // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 的**合并入口**。
+            //   ★ 走哪条路由**有没有 repo** 决定（下面的 execute 一眼可见）：
+            //     ① 给了 `repo` → 合并闸那条路（对账 + 看板 + 登记占用）；
+            //     ② 没给 `repo` → 纯对账那条路（只记一次对账）。
+            name: 'goal_claim',
+            description: '★ 开工/派活前调用一次（一个入口，两条路）。'
+                + '① **只记对账**：这次做的事在契约的 allow 范围里，不需要修订契约 —— 写清理由即可。'
+                + '② **合并闸**（带上 repo + scope）：一次完成三件事 —— '
+                + '记一次对账（本轮不再被对账闸拦）、返回当前占用看板（谁在改哪些文件）、'
+                + '把「本会话要动的 repo + scope」登记进看板（干完由任务终结/会话结束自动清掉，不用手工清）。'
+                + '★ 走哪条路由**有没有 repo** 决定：给了 repo 走 ②，没给走 ①。'
+                + '★ 这条记录不会改变修订号。',
+            parameters: strictObject({
+                reason: { type: 'string', description: '为什么这次探索在允许范围内（会原样记进台账）。' },
+                repo: { type: 'string', description: '可选：仓库根（绝对路径）或仓名 —— **给了就走合并闸那条路**。' },
+                scope: { type: 'array', items: { type: 'string' }, description: '可选：本次要动的文件或目录列表（配合 repo 用）。' },
+                note: { type: 'string', description: '可选：这次占用的一句话说明（只留痕，不参与判定）。' },
+            }, ['reason']),
+            output: GOAL_CLAIM_OUTPUT,
+            // ★ 直接复用两个现成 handler，**不重写逻辑**：
+            //   有 repo → 合并闸（对账 + 看板 + 登记占用）；没 repo → 纯对账。
+            execute: async (input, ctx) => (input?.repo ? handleContractClaim(input, ctx) : handleAck(input, ctx)),
         },
         {
             name: 'goal_debts',
@@ -8469,7 +8607,13 @@ export function registerGoalTools(ctx, {
             return;
         }
         let registered = 0;
-        for (const definition of definitions) {
+        // ★★★ task-A-1：**只注册对外可见的那一份**。
+        //   `goal_ack` / `goal_contract_claim` 仍留在 `definitions` 里（老测试照常能调），
+        //   但真机的工具列表里只出现 {@link GOAL_TOOL_NAMES_VISIBLE} 那 14 个。
+        const visibleDefinitions = definitions.filter(
+            (definition) => GOAL_TOOL_NAMES_VISIBLE.includes(definition.name),
+        );
+        for (const definition of visibleDefinitions) {
             try {
                 const unregister = tctx.tools.register(definition);
                 registered += 1;

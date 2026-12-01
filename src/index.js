@@ -112,6 +112,7 @@ import {
     DECISION_NATIVE_GOAL_MISMATCH,
     DEFAULT_MAX_GOAL_ROUNDS,
     GOAL_TOOL_NAMES,
+    GOAL_TOOL_NAMES_VISIBLE,
     NATIVE_GOAL_DEFAULT_ENABLED,
     canDeclareGoalTools,
     createDebtService,
@@ -3254,7 +3255,9 @@ export function createGoalContractService(config = {}, ledger = null) {
      */
     warmupMode: 'none',
     /** 本插件注册给模型的工具名。 */
-    tools: [...GOAL_TOOL_NAMES],
+    // ★★★ task-A-1：这里报的是**真机对外可见**的那一份（`goal_claim` 合并了
+    //   `goal_ack` + `goal_contract_claim`）—— 老名字仍在定义里，但不对外暴露。
+    tools: [...GOAL_TOOL_NAMES_VISIBLE],
     /**
      * 漂移守卫用的契约快照（goalId → 契约）。
      * 宿主守卫是**同步**的，而账本读是异步的 → 守卫查这里，异步刷新它。
@@ -3606,6 +3609,9 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_round',
     'goal_route',
     'goal_complete',
+    // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）
+    //   也进这份名单 —— 它记了对账、登记了看板占用，属于「动了进度状态」，要触发「用表格汇报进度」。
+    'goal_claim',
 ]);
 
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
@@ -9891,8 +9897,8 @@ const rememberAction = (sessionId, execution) => {
     //   而当时日志一个字都没提路径 —— 要翻构建产物才知道面板请求打到了哪儿。
     //   路径写在这一行，下次再出这类问题**一眼就能看出来**，不用再考古。
     logger.info?.(
-      `[${name}] 已挂载（v${PLUGIN_VERSION}）：目标账本（端口：${port.kind}）、${GOAL_TOOL_NAMES.length} 个目标工具 `
-      + `${GOAL_TOOL_NAMES.join(' / ')}、漂移守卫`
+      `[${name}] 已挂载（v${PLUGIN_VERSION}）：目标账本（端口：${port.kind}）、${GOAL_TOOL_NAMES_VISIBLE.length} 个目标工具 `
+      + `${GOAL_TOOL_NAMES_VISIBLE.join(' / ')}、漂移守卫`
       + `${requireContract ? ' 与无契约硬闸' : ''}`
       + `、二审复核（${criticConfig.enabled ? '开启' : '关闭'} · ${criticConfig.model}）`
       + `、欠账清单（四类欠账 · ${AUTO_CHECK_IDS.length} 个自动检查项 · 归档硬拦${canListen ? '已挂上' : '未挂上（宿主没有 ctx.on）'}）`
@@ -9980,7 +9986,7 @@ export function decideGoalChange({ tool, spokeThisTurn, agentDriven, alreadyDeni
         return {
             kind: 'deny',
             reason: `目标变更还是被拦：**这一轮已经拦过一次了**，别再重复调同一个工具。`
-                + `要么说一句话（比如「目标改成…」），要么用 goal_ack 说明为什么这次不用改契约。`,
+                + `要么说一句话（比如「目标改成…」），要么用 goal_claim 说明为什么这次不用改契约。`,
         };
     }
     return {

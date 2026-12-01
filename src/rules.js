@@ -91,9 +91,9 @@ export const RULE_NONE = 'none';
 
 /**
  * 无契约硬闸的拒绝文案（原文给模型看，别改口径）：
- * 先声明目标契约，或者用 goal_ack 记一笔「这次是只读探索」。
+ * 先声明目标契约，或者用 goal_claim 记一笔「这次是只读探索」。
  */
-export const NO_CONTRACT_MESSAGE = '这个会话还没有目标契约。先调用 goal_declare 声明（目标 / 允许 / 禁止 / 验收），或用 goal_ack 记录「这次是只读探索」，然后再动手。';
+export const NO_CONTRACT_MESSAGE = '这个会话还没有目标契约。先调用 goal_declare 声明（目标 / 允许 / 禁止 / 验收），或用 goal_claim 记录「这次是只读探索」，然后再动手。';
 
 
 /** 判定为「长期无进展」的轮数门槛。 */
@@ -1173,7 +1173,7 @@ export function formatNoContractDenial(action) {
     if (act.path) lines.push(`- 目标路径：${act.path}`);
     if (act.command) lines.push(`- 目标命令：${act.command.trim()}`);
     lines.push('- 怎么办：先调用 goal_declare 声明目标契约（目标 / 允许 / 禁止 / 验收），再重试这次动作；'
-        + '只是读一读、查一查的话用 goal_ack 记一笔就行。');
+        + '只是读一读、查一查的话用 goal_claim 记一笔就行。');
     return lines.join('\n');
 }
 
@@ -1185,13 +1185,13 @@ export function formatNoContractDenial(action) {
  *   这道闸把它变成**确定性拒绝**：拦一次，并给出可照抄的下一步。
  *
  * ★ 放行清单（**这三类一律不拦**，否则模型无法自救）：
- *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts，以及两条**自救出口**
- *      goal_contract_claim / goal_declare（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
+ *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts，以及**自救出口**
+ *      goal_contract_claim / goal_claim / goal_declare（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
  *   ② 只读类：read / glob / grep / 各类查询 —— 拦住「先看一眼状态」只会把模型钉死在原地。
  *   ③ 协作类（*_status / *_claim_task / *_send_message 这类通用形状）与**自动轮**（agentDriven）：
  *
  * ★ 保守方向：认不出的工具**照拦**（宁可多拦一次，也不要漏掉真正的「先干活」）——
- *   因为被拦时给出的文案里有**可直接照抄的 goal_ack 调用**，一步就能解锁，不会死循环。
+ *   因为被拦时给出的文案里有**可直接照抄的 goal_claim 调用**，一步就能解锁，不会死循环。
  */
 export const ACK_GATE_PASS_TOOLS = Object.freeze([
     'goal_ack',
@@ -1203,6 +1203,10 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     'goal_contract_claim',
     // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_declare。
     'goal_declare',
+    // ★★★ task-A-1：合并后的**对外入口** goal_claim 同样必须能通行 ——
+    //   闸现在关着（ACK_GATE_ENABLED=false）无害，但将来谁把闸开开，
+    //   goal_claim 会被自己的闸拦住 ⇒ 死锁。
+    'goal_claim',
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
@@ -1224,8 +1228,10 @@ export const ACK_GATE_READONLY_TOOLS = Object.freeze([
 //   协作类工具（*_status / *_task / send_message …）由 isCoordinationTool 按形状放行，
 //   绝不把某家插件的全名写进源码。
 
-/** ★★ t55：合并闸的工具名（一次调用完成「对账 + 查看板 + 登记占用」）。 */
-export const CONTRACT_CLAIM_TOOL_NAME = 'goal_contract_claim';
+/** ★★ t55：合并闸的工具名（一次调用完成「对账 + 查看板 + 登记占用」）。
+ *  ★★★ task-A-1：合并后的**对外入口**叫 `goal_claim`（老定义 `goal_contract_claim`
+ *    还在，但真机不再暴露它）—— 这份文案要跟真机一致，否则一用就错。 */
+export const CONTRACT_CLAIM_TOOL_NAME = 'goal_claim';
 
 /** ★★ t55：看板闸只在「多会话同时活动」时启用（单会话必须完全无感）。 */
 export const BOARD_GATE_MIN_ACTIVE_SESSIONS = 2;
@@ -1266,7 +1272,7 @@ export function ackGateNextStep() {
     //   矛盾的措辞（拒绝就是拒绝）。
     return [
         '先对账，再动手。照抄这一句就够（唯一必填参数是 reason）：',
-        '  goal_ack({ reason: "已理解用户这一轮的诉求，按这个口径继续" })',
+        '  goal_claim({ reason: "已理解用户这一轮的诉求，按这个口径继续" })',
         '对完账之后，同一轮里不会再被拦。要改目标就改用 goal_amend({ reason: "...", ... })——两者选一个，不要都调。',
     ].join('\n');
 }
@@ -2382,6 +2388,10 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     'goal_owe',
     'goal_settle',
     'goal_contract_claim',
+    // ★★★ task-A-1：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_ack /
+    //   goal_contract_claim），却拦不住合并后的 goal_claim ⇒ 唯一对外暴露的
+    //   claim 工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
+    'goal_claim',
     'goal_round',
 ]);
 
@@ -2761,6 +2771,8 @@ export const OWN_TOOL_NAMES = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_ack',
+    // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
+    'goal_claim',
     'goal_milestone',
     'goal_accept',
     'goal_history',

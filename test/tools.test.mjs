@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import {
   DECISION_NATIVE_GOAL_DEGRADED,
   GOAL_TOOL_NAMES,
+  GOAL_TOOL_NAMES_VISIBLE,
   NATIVE_GOAL_DEFAULT_ENABLED,
   NATIVE_GOAL_REQUIRED_METHODS,
   agentIdCandidates,
@@ -146,6 +147,27 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
       !('goalId' in definition.output.schema.properties),
       `${definition.name} 的输出契约里不许出现 goalId`,
     );
+  }
+});
+
+test('★★★ task-A-1：对外可见名单 = 14 个（含 goal_claim，不含 goal_ack / goal_contract_claim）', () => {
+  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 14, '★ 对外可见名单必须是 14 个');
+  assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_claim'), '★ 对外可见名单里必须有 goal_claim');
+  assert.ok(
+    !GOAL_TOOL_NAMES_VISIBLE.includes('goal_ack'),
+    '★ goal_ack 已合并进 goal_claim，不再对外暴露',
+  );
+  assert.ok(
+    !GOAL_TOOL_NAMES_VISIBLE.includes('goal_contract_claim'),
+    '★ goal_contract_claim 已合并进 goal_claim，不再对外暴露',
+  );
+  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 16 个 = 老 15 + goal_claim。
+  assert.equal(GOAL_TOOL_NAMES.length, 16, '★ 定义清单必须是 16 个（老 15 + goal_claim）');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 仍留在定义里');
+  // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
+  for (const name of GOAL_TOOL_NAMES_VISIBLE) {
+    assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);
   }
 });
 

@@ -72,10 +72,10 @@ test('★★ t2：首调**不再被拦** —— 用户发话后没对账也照�
 
 test('★★ M1 提示文案里仍给出**可照抄**的下一步', () => {
   const reminder = ackGateReminderFor(WORK_TOOL);
-  assert.match(reminder.text, /goal_ack/u, '★ 必须点名 goal_ack');
-  assert.match(reminder.text, /goal_ack\(\{ reason:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
+  assert.match(reminder.text, /goal_claim/u, '★ 必须点名 goal_claim（它才是真机注册的对外入口）');
+  assert.match(reminder.text, /goal_claim\(\{ reason:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
   const hint = ackGateNextStep();
-  assert.match(hint, /goal_ack\(\{ reason: "/u);
+  assert.match(hint, /goal_claim\(\{ reason: "/u);
   assert.match(hint, /不会再被拦/u, '★ 要讲清「对完账就放行」，否则模型会以为永远过不去');
 });
 
@@ -98,8 +98,10 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
     // ★★★ t64：删掉幽灵 `goal_get`（tools.js 从未注册过它），补上**合并闸的出口**
     //   `goal_contract_claim` 与无契约闸的出口 `goal_declare` —— 否则「照抄这一句就够」是假的：
     //   模型按提示去调 goal_contract_claim，它自己先被对账闸拦。
-    ['goal_ack', 'goal_amend', 'goal_contract_claim', 'goal_debts', 'goal_declare', 'goal_history'],
-    '★ 对账类名单：既有对账动作，也含两条**自救出口**（claim / declare）',
+    // ★★★ task-A-1：再补上**合并后的对外入口** `goal_claim` —— 闸将来开开时它也必须能通行，
+    //   否则 goal_claim 会被自己的闸拦住 ⇒ 死锁。数量仍**精确匹配**（7 个，不是「至少包含」）。
+    ['goal_ack', 'goal_amend', 'goal_claim', 'goal_contract_claim', 'goal_debts', 'goal_declare', 'goal_history'],
+    '★ 对账类名单：既有对账动作，也含**自救出口**（claim / declare / 合并入口 goal_claim）',
   );
   // ★★★ t64：白名单里**每一个**工具都必须在真实工具注册表里存在（防幽灵工具再混进来）。
   for (const tool of ACK_GATE_PASS_TOOLS) {

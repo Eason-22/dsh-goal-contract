@@ -20,7 +20,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as plugin from '../src/index.js';
 import { apply, name, PLUGIN_VERSION, SERVICE_NAME, createGoalContractService } from '../src/index.js';
 // ★ 工具清单从常量派生：手写数字会在加工具时漂（2026-11-06 加 goal_accept 就漂了一次）。
-import { GOAL_TOOL_NAMES } from '../src/tools.js';
+// ★★★ task-A-1：真机只注册**对外可见**的那一份（`goal_claim` 合并了 goal_ack + goal_contract_claim）。
+import { GOAL_TOOL_NAMES, GOAL_TOOL_NAMES_VISIBLE } from '../src/tools.js';
 // ★★★ t67：复用既有导出（不是新造）—— 模拟「用户本人这一轮发过话」，
 //   降级闸（t65 起唯一出口就是用户本人发话）才会放行。
 import { USER_SPOKE_AT } from '../src/index.js';
@@ -343,8 +344,8 @@ test('★ 回归：预热失败只 warn —— 挂载继续，四个工具照常
 
     assert.ok(service, '预热失败也要返回 service（挂载不能被拖垮）');
     // ★ 断言从常量派生：手写数字会在加工具时漂（2026-11-06 加 goal_accept 就漂了一次）。
-    assert.equal(registered.length, GOAL_TOOL_NAMES.length, '所有目标工具照常注册');
-    assert.deepEqual(service.tools, [...GOAL_TOOL_NAMES], '服务报出的工具名要与常量一致');
+    assert.equal(registered.length, GOAL_TOOL_NAMES_VISIBLE.length, '只注册对外可见的那一批目标工具');
+    assert.deepEqual(service.tools, [...GOAL_TOOL_NAMES_VISIBLE], '服务报出的工具名要与对外可见名单一致');
     assert.ok(
       logs.some(([lvl, msg]) => lvl === 'warn' && String(msg).includes('预热')),
       '预热失败要留一行 warn（说明是降级，不是静默吞掉）',
@@ -523,7 +524,7 @@ test('真实 Cordis 里能挂载本插件', { skip: cordis ? false : '本机找�
     assert.ok(service.ledger, '挂载后服务里要能拿到账本');
     assert.ok(Array.isArray(service.softSignals), '挂载后服务里要有软信号清单（下一单 LLM 二审用）');
     assert.ok(Array.isArray(service.criticReviews), '挂载后服务里要有二审结论清单');
-    assert.deepEqual(service.tools, [...GOAL_TOOL_NAMES], '服务报出的工具名要与常量一致');
+    assert.deepEqual(service.tools, [...GOAL_TOOL_NAMES_VISIBLE], '服务报出的工具名要与对外可见名单一致');
   } finally {
     await ctx.fiber.dispose();
   }

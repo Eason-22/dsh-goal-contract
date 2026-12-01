@@ -68,8 +68,8 @@ function makeHarness(stateDir, options = {}) {
 
 test('★★★ t55 文案：ackGateNextStep 的示例必须是**真实签名**（只有 reason）', () => {
     const text = ackGateNextStep();
-    assert.match(text, /goal_ack\(\{ reason: "已理解用户这一轮的诉求，按这个口径继续" \}\)/u,
-        '★ 必须给真实签名：只有 reason 一个必填参数');
+    assert.match(text, /goal_claim\(\{ reason: "已理解用户这一轮的诉求，按这个口径继续" \}\)/u,
+        '★ 必须给真实签名：只有 reason 一个必填参数（goal_claim 才是真机注册的对外入口）');
     assert.equal(/goalId/u.test(text), false, '★ 不许再出现不存在的 goalId');
     assert.equal(/\bnote:/u.test(text), false, '★ 不许再出现不存在的 note 参数');
     assert.equal(/仅提示，不拦截/u.test(text), false, '★ 不许再写「仅提示、不拦截」');
@@ -78,9 +78,9 @@ test('★★★ t55 文案：ackGateNextStep 的示例必须是**真实签名**�
 });
 
 test('★★★ t55/t56 合并闸文案：一条命令，参数齐全，能照抄成功', () => {
-    assert.equal(CONTRACT_CLAIM_TOOL_NAME, 'goal_contract_claim');
+    assert.equal(CONTRACT_CLAIM_TOOL_NAME, 'goal_claim');
     const text = boardGateNextStep({ tool: 'write' });
-    assert.match(text, /goal_contract_claim\(\{ repo: "<仓库绝对路径>", scope: \["<你要动的文件或目录>"\] \}\)/u,
+    assert.match(text, /goal_claim\(\{ repo: "<仓库绝对路径>", scope: \["<你要动的文件或目录>"\] \}\)/u,
         '★ 只能给这一条命令，且参数齐全能照抄');
     assert.match(text, /一条命令同时完成对账 \+ 看板 \+ 登记占用/u, '要说清「一条就够」');
     assert.equal(/goal_ack\(/u.test(text), false, '★ 合并闸的提示里不许再要求另调 goal_ack');
@@ -101,11 +101,14 @@ test('★★★ t56 真实 handler：goal_contract_claim 一次调用返回 acke
         // ★ 走**真实注册路径**：`apply()` 会把工具定义交给 `ctx.tools.register`，
         //   我把它收集下来直接调 —— 这就是「工具表里真实可调」的证据。
         const { registered } = makeHarness(dir);
-        const tool = registered.find((item) => item.name === 'goal_contract_claim');
-        assert.ok(tool, '★ goal_contract_claim 必须被真的注册（否则提示里的命令抄了就报未知工具）');
-        // ★ inputSchema 与实现逐字段一致：repo 必填 string、scope 必填 string[]、note 可选 string。
-        assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ['note', 'repo', 'scope']);
-        assert.deepEqual([...tool.parameters.required].sort(), ['repo', 'scope']);
+        // ★★★ task-A-1：对外入口已合并成 `goal_claim`（`goal_ack` + `goal_contract_claim` 合一个）。
+        //   老名字不再进真机的工具表，所以这里找的是**真机真正注册**的那个名字。
+        const tool = registered.find((item) => item.name === 'goal_claim');
+        assert.ok(tool, '★ goal_claim 必须被真的注册（否则提示里的命令抄了就报未知工具）');
+        // ★ inputSchema 与实现逐字段一致：reason 必填 string、repo 可选 string、scope 可选 string[]、note 可选 string。
+        assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ['note', 'reason', 'repo', 'scope']);
+        assert.deepEqual([...tool.parameters.required].sort(), ['reason']);
+        assert.equal(tool.parameters.properties.reason.type, 'string');
         assert.equal(tool.parameters.properties.repo.type, 'string');
         assert.equal(tool.parameters.properties.scope.type, 'array');
         assert.equal(tool.parameters.properties.scope.items.type, 'string');
@@ -113,8 +116,8 @@ test('★★★ t56 真实 handler：goal_contract_claim 一次调用返回 acke
         // ★ output 契约必须是 {schema, render}（裸 schema 会让工具静默消失）。
         assert.ok(tool.output && tool.output.schema && typeof tool.output.render === 'function');
 
-        // ★ 按拒绝文案里那条命令**原样**调用一次。
-        const result = await tool.execute({ repo: dir, scope: ['src/a.js'] }, { sessionId: 'sess-t56' });
+        // ★ 按拒绝文案里那条命令**原样**调用一次（给了 repo ⇒ 走合并闸那条路）。
+        const result = await tool.execute({ reason: '登记这次要动的范围', repo: dir, scope: ['src/a.js'] }, { sessionId: 'sess-t56' });
         assert.equal(result.ok, true);
         assert.equal(result.acked, true, '★ 一次调用必须同时完成对账');
         assert.equal(Array.isArray(result.board.occupations), true, '★ 要返回看板');
@@ -219,8 +222,8 @@ test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sid-'));
     try {
         const handlers = makeHarness(dir);
-        const tool = handlers.registered.find((item) => item.name === 'goal_contract_claim');
-        assert.ok(tool, '必须先注册到 goal_contract_claim');
+        const tool = handlers.registered.find((item) => item.name === 'goal_claim');
+        assert.ok(tool, '必须先注册到 goal_claim');
         // ★ 真实执行上下文形状：会话 id 在 `exec.agent.session.id`（goalIdOf 就是这么读的）。
         const result = await tool.execute({ repo: dir, scope: ['src/ledger.js'] }, { agent: { session: { id: 'sess-t59' } } });
         assert.equal(result.ok, true, '★ 有会话 id 时必须成功');
@@ -256,7 +259,7 @@ test('★★★ t59 拿不到会话 id：返回 ok:false，且账本条目一条
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-nosid-'));
     try {
         const handlers = makeHarness(dir);
-        const tool = handlers.registered.find((item) => item.name === 'goal_contract_claim');
+        const tool = handlers.registered.find((item) => item.name === 'goal_claim');
         const ledgerFile = path.join(dir, 'ledger.json');
         const shardDir = path.join(dir, 'ledger');
         const countEntries = () => {
@@ -289,7 +292,7 @@ test('★★★ t59 连续调用两次：不产生重复脏记录（每条 goalI
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-twice-'));
     try {
         const handlers = makeHarness(dir);
-        const tool = handlers.registered.find((item) => item.name === 'goal_contract_claim');
+        const tool = handlers.registered.find((item) => item.name === 'goal_claim');
         const exec = { agent: { session: { id: 'sess-twice' } } };
         await tool.execute({ repo: dir, scope: ['src/a.js'] }, exec);
         const second = await tool.execute({ repo: dir, scope: ['src/b.js'] }, exec);
