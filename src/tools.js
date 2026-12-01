@@ -940,15 +940,15 @@ export function detectDroppedAcceptance(oldArr, newArr) {
  *
  * @param {Array<{index: number, title: string}>} lost 丢掉的条目。
  * @param {string[]} [voidedItems] 迁移时**认不出人**、勾会被作废的里程碑（形如「条目 / 里程碑（id: m1）」）。
- * @param {string} [toolName] 这次调用的**工具名**（默认 goal_amend）。同一把尺子被两个入口共用时
- *   （goal_amend / goal_declare），抬头与「第二条出路」要说清是**哪个工具** ——
- *   否则模型会收到「你调的工具不对，叫另一个来」的荒唐指示。默认 goal_amend ⇒ 那一侧逐字节不变。
+ * @param {string} [toolName] 这次调用的**工具名**（默认 goal_contract（action:"amend"））。同一把尺子被两个入口共用时
+ *   （goal_contract / goal_lifecycle），抬头与「第二条出路」要说清是**哪个工具** ——
+ *   否则模型会收到「你调的工具不对，叫另一个来」的荒唐指示。默认取对外入口名 ⇒ 真机那一侧说得准。
  * @returns {string}
  */
-export function lostAcceptanceRejectionMessage(lost = [], voidedItems = [], toolName = 'goal_amend') {
+export function lostAcceptanceRejectionMessage(lost = [], voidedItems = [], toolName = 'goal_contract（action:"amend"）') {
     const list = Array.isArray(lost) ? lost : [];
     const voided = Array.isArray(voidedItems) ? voidedItems : [];
-    const tool = typeof toolName === 'string' && toolName !== '' ? toolName : 'goal_amend';
+    const tool = typeof toolName === 'string' && toolName !== '' ? toolName : 'goal_contract（action:"amend"）';
     const lines = [
         `【拒绝】这次 ${tool} 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。`,
     ];
@@ -1056,14 +1056,14 @@ export function askCardCoversReplacementLoss(questionText, lost = [], voidedItem
  *
  * @param {Array<{index?: number, title: string}>} lost 被冲掉的条目。
  * @param {string[]} voidedItems 勾会被作废的里程碑。
- * @param {string} [toolName] 这次调用的工具名（默认 goal_amend）。
+ * @param {string} [toolName] 这次调用的工具名（默认 goal_contract（action:"amend"））。
  * @param {'no-card'|'not-covered'} [reason] 拒的原因（没有卡 / 卡里没写清）。
  * @returns {string}
  */
-export function missingAskCardRejectionMessage(lost = [], voidedItems = [], toolName = 'goal_amend', reason = 'no-card') {
+export function missingAskCardRejectionMessage(lost = [], voidedItems = [], toolName = 'goal_contract（action:"amend"）', reason = 'no-card') {
     const list = Array.isArray(lost) ? lost : [];
     const voided = Array.isArray(voidedItems) ? voidedItems : [];
-    const tool = typeof toolName === 'string' && toolName !== '' ? toolName : 'goal_amend';
+    const tool = typeof toolName === 'string' && toolName !== '' ? toolName : 'goal_contract（action:"amend"）';
     const firstTitle = list.length > 0 ? String(list[0]?.title ?? '') : '';
     const lines = [
         reason === 'not-covered'
@@ -4428,7 +4428,7 @@ downgradeApproved = null,
      * @param {{lost?: any[], voidedItems?: string[], toolName?: string}} options
      * @returns {{ok: boolean, card?: {at: number, question: string, evidence: string}, message?: string}}
      */
-    const confirmReplacementByAskCard = (goalId, { lost = [], voidedItems = [], toolName = 'goal_amend' } = {}) => {
+    const confirmReplacementByAskCard = (goalId, { lost = [], voidedItems = [], toolName = 'goal_contract（action:"amend"）' } = {}) => {
         // ★★★ task-9（2026-12-01 口径修正）：**通道拿不到证据 ⇒ 一律拒绝**。
         //   原来是「按旧口径放行」—— 那等于给这道闸留了一条「不接线就能绕过去」的后门，
         //   正是这一版要修的病：配置漏接一次，闸就静默退回旧行为。
@@ -5150,7 +5150,7 @@ downgradeApproved = null,
         if (reason.length < REASON_MIN_LENGTH) {
             return failure(
                 goalId,
-                `goal_amend 需要一个至少 ${REASON_MIN_LENGTH} 个字符的理由`
+                `goal_contract（action:"amend"）需要一个至少 ${REASON_MIN_LENGTH} 个字符的理由`
                 + `${reason.length > 0 ? `（现在只有 ${reason.length} 个）` : '（现在是空的）'}`
                 + '：没有理由的修订不算数，本次没有写入账本。',
             );
@@ -5178,7 +5178,7 @@ downgradeApproved = null,
         // ★ execDoc 也算「带上了要改的内容」（文档更新本身就是要改的东西）。
         //   appendMilestones 同样算「带上了要改的内容」（它就是往清单末尾加东西）。
         if (Object.keys(patch).length === 0 && execDocInput === null && !appendProvided) {
-            return failure(goalId, 'goal_amend 没有带上任何要改的内容（objective / allow / deny / acceptance / appendMilestones / execDoc 至少给一个）');
+            return failure(goalId, 'goal_contract（action:"amend"） 没有带上任何要改的内容（objective / allow / deny / acceptance / appendMilestones / execDoc 至少给一个）');
         }
         const current = await ledger.read(goalId);
         if (!current) {
@@ -5210,7 +5210,7 @@ downgradeApproved = null,
                 goalId,
                 '拒绝：这次修订**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
                 + '里程碑完成或进展请用 goal_item（action:"accept" / action:"milestone"）；'
-                + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend。',
+                + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_contract（action:"amend"）。',
             );
         }
         // ★★★ 2026-11-30（task-1）：**迁移挪到替换闸之前**。
@@ -5286,7 +5286,7 @@ downgradeApproved = null,
                 const cardCheck = confirmReplacementByAskCard(goalId, {
                     lost: lostAcceptance,
                     voidedItems: migration.voidedItems,
-                    toolName: 'goal_amend',
+                    toolName: 'goal_contract（action:"amend"）',
                 });
                 if (!cardCheck.ok) return failure(goalId, cardCheck.message);
                 replacementCard = cardCheck.card;
@@ -5557,7 +5557,7 @@ downgradeApproved = null,
                     : '')
                 + (review.warnings.length > 0
                     ? `⚠ 有 ${review.warnings.length} 条提醒（${review.warnings.map((w) => w.code).join('、')}）：`
-                        + '照 warnings 里的 suggestion 改一版，用 suggestedAllow 整份复制去 goal_amend。'
+                        + '照 warnings 里的 suggestion 改一版，用 suggestedAllow 整份复制去 goal_contract（action:"amend"）。'
                     : ''),
         };
     };
@@ -7838,7 +7838,7 @@ downgradeApproved = null,
                     + '\n三条出路（挑一条做掉，再重新调 replace）：\n'
                     + `① 先做完：用 goal_item（action:"accept"）把上面这 ${pendingItems.length} 条标完成`
                     + '（每条都要带能跑的证据命令），然后再 replace。\n'
-                    + '② 明确废弃：用 goal_amend 把上面这几条从验收里删掉或改写'
+                    + '② 明确废弃：用 goal_contract（action:"amend"）把上面这几条从验收里删掉或改写'
                     + '（这一步就是「废弃」的落地方式 —— 账本那次 amend 会记着旧验收是哪几条），然后再 replace。\n'
                     + '③ 目标没变、只是想加内容：用 append 而不是 replace'
                     + '（append 不改验收，不会被这道闸拦）。',
@@ -9109,7 +9109,7 @@ downgradeApproved = null,
                 + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
                 + '② **settle** —— 处理一条欠账：how=done（清掉了）/ doing（在做了）/ reopen（撤销清账）/ waive（豁免）。'
                 + '临时文件类的欠账，how=done 时会**核对那个路径是不是已经不在了** —— 还在就不许说清掉了。'
-                + '③ **settleQueue** —— **直接销掉**一条未完结事项（不必绕道 goal_route）：'
+                + '③ **settleQueue** —— **直接销掉**一条未完结事项（不必绕道 goal_contract）：'
                 + '销成 done（做完了）或 dropped（不做了）。'
                 + '★ 每次调用只认 action 指定的那一路字段，多写一个就当没看见 → 明确失败，本次没有写入账本。'
                 + '★ 欠账 id 从 action="owe" 的返回值里拿（记完会返回这条欠账的 id）。'

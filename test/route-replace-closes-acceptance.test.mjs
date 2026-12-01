@@ -77,7 +77,7 @@ test('★★ task-20 replace：旧验收没做完 → 当场拒，账本逐条�
     assert.match(message, /1 条/u, '★ 要说清还有几条没做完');
     // ── 三条出路（逐条写清怎么做）──
     assert.match(message, /goal_item/u, '★ 出路①要说清用 goal_accept 标完成');
-    assert.match(message, /goal_amend/u, '★ 出路②要说清怎么明确废弃');
+    assert.match(message, /goal_contract/u, '★ 出路②要说清怎么明确废弃');
     assert.match(message, /append/u, '★ 出路③要说清「只是追加内容」就用 append');
 
     // ★★★ 账本一笔都不写：**逐条相等**（不只是条目数相同）。

@@ -795,7 +795,7 @@ test('⑲ amend 侧未受影响：拒绝文案的第一行必须逐字节不变'
     //   amend 侧的抬头**一个字节都不许变**（否则模型收到的指示就串了）。
     assert.equal(
         String(rejected.message ?? '').split('\n')[0],
-        '【拒绝】这次 goal_amend 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
+        '【拒绝】这次 goal_contract（action:"amend"） 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
         '★★ amend 侧拒绝文案的首行必须逐字节不变',
     );
 });
