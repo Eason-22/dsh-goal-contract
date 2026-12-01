@@ -4,6 +4,58 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.13 — 2026-12-02
+
+### 工具从 15 个合并成 6 个（对外可见）
+
+老名字仍留在 `GOAL_TOOL_NAMES`（定义真相，老测试照常能调），但真机只注册
+`GOAL_TOOL_NAMES_VISIBLE` 那 6 个：
+
+| 新入口 | 合并了谁 |
+|---|---|
+| goal_claim | goal_ack + goal_contract_claim |
+| goal_query | goal_status + goal_history + goal_debts |
+| goal_todo | goal_owe + goal_settle + goal_settle_queue |
+| goal_lifecycle | goal_declare + goal_complete（+ abandon 走同一条路，靠 reason 区分） |
+| goal_item | goal_accept + goal_milestone + goal_round |
+| goal_contract | goal_amend + goal_route（平铺动作空间，7 个 action） |
+
+### 三处必须按 action 判的地方（光加名字治不了）
+一个工具带多个动作后，工具名不再携带语义，而这三处判的正是语义：
+
+- `CHANGELOG_SYNC_TOOLS` + `shouldSyncChangelog`：改契约才落 changelog。
+  `goal_lifecycle action=complete` 与 `goal_contract action=queue/skip` 不该白落盘。
+- `GOAL_CHANGE_TOOLS` + `decideGoalChange`：改契约才要用户点头。
+  `queue/skip` 若被拦，跳过一句闲话都会被当成改契约。
+- `READONLY_TOOL_NAMES`：只读的工具失败不计入「连续失败中断会话」。
+  `goal_query` 是纯只读要进；`goal_todo` / `goal_lifecycle` / `goal_item` / `goal_contract`
+  会写账本，**绝不能**进 —— 进了的话查一次待办被算成写工具失败，连续 6 次打断用户会话。
+
+### 顺带修掉的
+
+- `SETTLE_TOOL_NAMES` 跟着换成 `goal_todo`：它被 `canUseGoalTools` 用来判断
+  「这个成员能不能清账」，不换的话欠账简报永远不注入。
+- 模型会照抄的文案里点着已下线的老名字，全部改指新入口
+  （`src/tools.js` / `src/debts.js` / `src/stuck.js` / `src/rules.js` / `src/index.js` / `src/client.js`）。
+  包括**拒绝文案**和运行时提示 —— 模型被拒时读到的是「用 goal_amend 去改」，
+  那个工具真机已不存在，照做只会撞「未知工具」。
+- 只读的 `goal_*` 不再被算成 `goalWrites`（`src/ledger.js`）—— 那会正好抵消「无进展检测」。
+- `goal_claim` 走合并闸那条路时，用户写在 `reason` 里的理由不再被静默丢弃，
+  账本 `from` 也改成新入口名（原来是已下线的 `goal_contract_claim`）。
+- 注释里写死的工具个数改成「以常量/断言为准」，不再每合并一组就过期一次。
+
+### 收尾时不再重复提醒
+
+已做过的队列项与验收条/里程碑关联由插件自己算出来（`near-done` + 标题互含两路判定），
+不再要求逐项人工裁决。
+
+### 验证
+
+- `node --test plugins/dsh-goal-contract/test/` → **1917 / 0 fail**
+- 6 组每组单独一次提交，CodeKG 每次 `verdict=ok / unexpected_count=0`
+- 重启后真机工具表确认只剩 6 个新入口，旧名全部消失；goal_query / goal_item / goal_todo / goal_contract 实调通过
+
+---
 ## 0.2.12 — 2026-12-01
 
 中文 / English
