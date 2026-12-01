@@ -653,7 +653,7 @@ test('⑭ 重复声明会丢掉已勾条目 → 必须被拒（账本一字不�
     assert.equal(rejected.ok, false, `★★ 丢掉已勾进度必须被拒（实际：${rejected.message}）`);
     assert.match(rejected.message, /【拒绝】/, '★★ 拒绝文案要抬头就说清这是拒绝');
     assert.ok(
-        String(rejected.message ?? '').includes('goal_declare'),
+        String(rejected.message ?? '').includes('goal_lifecycle'),
         `★★ 拒绝文案要点名是哪个工具（实际：${rejected.message}）`,
     );
     assert.ok(

@@ -396,11 +396,11 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
     assert.equal(service.questionCards.get('s1').length, 1, '会话内存表里也要有一张卡');
 
     // ② 目标改了 → 条目带 userApproved（系统证明「卡弹过 + 问题原文」）。
-    const declareTool = definitions.find((definition) => definition.name === 'goal_declare');
+    const declareTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
     const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
     const exec = { agent: { session: { id: 's1' } } };
   USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
-    await declareTool.execute({ objective: '做目标面板' }, exec);
+    await declareTool.execute({ action: 'declare', objective: '做目标面板' }, exec);
     // ★★ t5：改目标陈述 = **降级 / 缩减** → 需要人类许可（口径：用户在闸问过之后才说话）。
     //   所以这里走**真链路**：先让闸问一次（它建一张「待点头」的卡），用户再回一句，修订才放行。
     //   ★ 闸在 `tools/pre-execute` 里（index.js 的目标变更硬闸）—— 这里直接调那个 handler。
@@ -446,11 +446,11 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
       }),
     };
     const service = await apply(ctx, { stateDir: dir });
-    const declareTool = definitions.find((definition) => definition.name === 'goal_declare');
+    const declareTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
     const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
     const exec = { agent: { session: { id: 's1' } } };
   USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
-    await declareTool.execute({ objective: '做目标面板' }, exec);
+    await declareTool.execute({ action: 'declare', objective: '做目标面板' }, exec);
     // ★★ t5：改目标陈述 = 降级 → 要人类许可（口径：用户在闸问过之后才说话）。
     //   闸在 `tools/pre-execute` 里（index.js 的目标变更硬闸）→ 先让闸问一次
     //   （它建一张「待点头」的卡），用户再回一句，修订才放行。

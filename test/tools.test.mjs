@@ -151,10 +151,11 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
 });
 
 test('★★★ task-A-3：对外可见名单 = 10 个（含 goal_todo，不含 goal_owe / goal_settle / goal_settle_queue）', () => {
-  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 10, '★ 对外可见名单必须是 10 个');
+  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 9, '★ 对外可见名单必须是 9 个');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_claim'), '★ 对外可见名单里必须有 goal_claim');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '★ 对外可见名单里必须有 goal_query');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '★ 对外可见名单里必须有 goal_todo');
+  assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '★ 对外可见名单里必须有 goal_lifecycle');
   assert.ok(
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_ack'),
     '★ goal_ack 已合并进 goal_claim，不再对外暴露',
@@ -184,7 +185,7 @@ test('★★★ task-A-3：对外可见名单 = 10 个（含 goal_todo，不含 
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 18 个 = 老 16 + goal_query + goal_todo。
-  assert.equal(GOAL_TOOL_NAMES.length, 18, '★ 定义清单必须是 18 个（老 16 + goal_query + goal_todo）');
+  assert.equal(GOAL_TOOL_NAMES.length, 19, '★ 定义清单必须是 19 个（老 16 + goal_query + goal_todo）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
@@ -1837,7 +1838,7 @@ test('★ 回归：registerGoalTools 必须把验收员透传下去（真机上�
 
   const accept = registered.get('goal_accept');
   assert.ok(accept, '★ goal_accept 要被真注册出来');
-  await registered.get('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await registered.get('goal_lifecycle').execute({ action: 'declare',  objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
   const result = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(reviewed, 1, '★ 走真实注册路径时，验收员必须**真的被调用**（这就是真机上漏掉的那一手）');

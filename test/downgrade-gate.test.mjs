@@ -1270,7 +1270,7 @@ async function fr1Boot(sessionId) {
   };
   const service = await apply(ctx, { stateDir: dir });
   USER_SPOKE_AT.delete(sessionId);
-  const declareTool = registered.find((one) => one.name === 'goal_declare');
+  const declareTool = registered.find((one) => one.name === 'goal_lifecycle');
   const amendTool = registered.find((one) => one.name === 'goal_amend');
   assert.ok(declareTool, '★ goal_declare 必须真的注册上');
   assert.ok(amendTool, '★ goal_amend 必须真的注册上');
@@ -1314,7 +1314,7 @@ async function fr1PreExecute(app, name, args) {
 
 /** 直接调工具（工具层：降级闸在这里）。 */
 async function fr1Declare(app, args) {
-  return app.declareTool.execute(args, app.exec);
+  return app.declareTool.execute({ action: 'declare', ...args }, app.exec);
 }
 
 /** 直接调修订工具（工具层：降级闸在这里 —— 改目标陈述就是降级）。 */

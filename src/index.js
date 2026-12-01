@@ -3581,7 +3581,7 @@ export function firstGoalGuideText(contract) {
     if (!contractIsEmpty(contract)) return '';
     return [
         '【干活前先定目标】',
-        '这个会话还没有目标。动手前先用 goal_declare 定下「要交付什么、做完怎么算好了」——不建的话用户看不到你的实时进度，只能干等着你。',
+        '这个会话还没有目标。动手前先用 goal_lifecycle（action:"declare"）定下「要交付什么、做完怎么算好了」——不建的话用户看不到你的实时进度，只能干等着你。',
         '极简的任务（问一句话就答完 / 改一处就完事）不用建，直接干。',
     ].join('\n');
 }
@@ -3612,6 +3612,9 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）
     //   也进这份名单 —— 它记了对账、登记了看板占用，属于「动了进度状态」，要触发「用表格汇报进度」。
     'goal_claim',
+    // ★★★ task-A-4：`goal_lifecycle`（declare + complete 合并后的对外入口）
+    //   也进这份名单 —— declare 改契约、complete / abandon 收尾，两个 action 都算「动了进度状态」。
+    'goal_lifecycle',
 ]);
 
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
@@ -3646,7 +3649,37 @@ export const CHANGELOG_SYNC_TOOLS = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_route',
+    // ★★★ task-A-4：goal_lifecycle 里**只有 declare 那条路**会改契约
+    //   （complete / abandon 落的是 complete 记录，不是契约变更）。
+    //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看
+    //     shouldSyncChangelog —— 光按工具名判会让 complete 白落一次盘。
+    'goal_lifecycle',
 ]);
+
+/**
+ * 这次调用**要不要**触发调整记录落盘（changelog.md）。
+ *
+ * ★ 为什么需要这个函数（task-A-4）：CHANGELOG_SYNC_TOOLS 判的是「**这个工具**会不会改契约」，
+ *   但 goal_lifecycle 一个入口干两件事：declare 改契约（要落盘）、complete / abandon 只落完成记录
+ *   （**不该**落盘）。光按工具名判 → complete 也会白落一次盘（写盘是纯 IO，
+ *   还会让文件的 mtime 乱跳 —— 面板按 mtime 判「文档是不是过期」）。
+ *
+ * ★ 判据（**按 action**，不是按工具名）：
+ *   - goal_lifecycle → 只有 action === 'declare' 才落盘；
+ *   - 名单里的其它工具（goal_declare / goal_amend / goal_route）→ 照旧落盘。
+ *
+ * @param {string} tool 工具名。
+ * @param {Record<string, any>} [args] 这次调用的参数（要读 action）。
+ * @returns {boolean}
+ */
+export function shouldSyncChangelog(tool, args = null) {
+    const name = String(tool ?? '').trim();
+    if (!CHANGELOG_SYNC_TOOLS.includes(name)) return false;
+    if (name === 'goal_lifecycle') {
+        return String(args?.action ?? '').trim() === 'declare';
+    }
+    return true;
+}
 
 /**
  * 调整记录（`changelog.md`）的**文件正文** —— 内容比对的基准。
@@ -4768,20 +4801,12 @@ export function apply(ctx, config = {}) {
     /**
      * 从一次工具调用里取出参数对象（**字符串形态也认** —— 宿主两种都出现过）。
      *
+     * ★ 与模块级的 toolCallArgs 是**同一套口径**（不许写第二套：两套迟早读出不同的 action）。
+     *
      * @param {any} execution 宿主给的一次工具调用。
      * @returns {Record<string, any>}
      */
-    const argsOfExecution = (execution) => {
-        let args = execution?.args ?? execution?.arguments ?? {};
-        if (typeof args === 'string') {
-            try {
-                args = JSON.parse(args);
-            } catch {
-                args = {};
-            }
-        }
-        return args && typeof args === 'object' && !Array.isArray(args) ? args : {};
-    };
+    const argsOfExecution = (execution) => toolCallArgs(execution);
 
     /**
      * 生成目标卡（**返回的是结果对象**，不是「卡片或 null」）。
@@ -7156,7 +7181,7 @@ const rememberAction = (sessionId, execution) => {
     if (!canListen) {
         logger.warn?.(
             '[dsh-goal-contract] 宿主没有提供 ctx.on，归档硬拦与开工注入挂不上'
-            + '（欠账仍可记、仍会拦住 goal_complete）',
+            + '（欠账仍可记、仍会拦住 goal_lifecycle（action:"complete"））',
         );
     } else {
         // ── 信号②：原生归档硬拦（workspace/session-activity） ─────────────────
@@ -8025,7 +8050,7 @@ const rememberAction = (sessionId, execution) => {
         //   宿主拿到 ask 会弹审批卡 —— 问的人**是闸，不是我**；
         //   宿主文档写明没有审批通道时 ask 直接变成拒绝（fail-closed）。
         // ★ 用 pre-execute 而不是 ctx.tools.guard：guard 只能返回拒绝串，问不了人。
-        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_amend', 'goal_declare']);
+        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_amend', 'goal_declare', 'goal_lifecycle']);
         /**
          * 判定一次目标变更。返回 null = 放行；返回 PreToolDecision = 按它处置。
          *
@@ -8038,7 +8063,11 @@ const rememberAction = (sessionId, execution) => {
          */
         const goalChangeGate = (execution) => {
             const tool = String(execution?.name ?? execution?.tool ?? '').trim();
-            if (!GOAL_CHANGE_TOOLS.includes(tool)) return null;
+            // ★★ task-A-4：goal_lifecycle 里**只有 declare 改契约** —— complete / abandon 只是收尾，
+            //   不该被「改契约要用户点头」这道闸拦（拦了目标就永远关不掉）。
+            if (tool === 'goal_lifecycle') {
+                if (String(toolCallArgs(execution)?.action ?? '').trim() !== 'declare') return null;
+            } else if (!GOAL_CHANGE_TOOLS.includes(tool)) return null;
             const sessionId = sessionIdOf(execution);
             // ★★ 取证面包屑（2026-11-06）：闸到底跑没跑、看到「用户发话」是真是假，
             //   只靠接口字段读不出来（那条路有两层白名单会静默吞字段）。
@@ -8134,6 +8163,8 @@ const rememberAction = (sessionId, execution) => {
                 const alreadyDenied = deniedAt > 0 && (now - deniedAt) < GOAL_CHANGE_DENY_WINDOW_MS;
                 GOAL_CHANGE_DENIED_AT.set(sessionId, now);
                 const verdict = decideGoalChange({
+                    // ★★ task-A-4：goal_lifecycle 要**按 action** 判是不是「改契约」。
+                    action: String(toolCallArgs(execution)?.action ?? '').trim(),
                     tool,
                     spokeThisTurn: false,
                     agentDriven: agentDrivenSessions.has(sessionId),
@@ -8862,7 +8893,9 @@ const rememberAction = (sessionId, execution) => {
                         //     还会**再做一次内容比对**：内容一样 → 一个字节都不写（幂等）。
                         //   ★ 失败绝不影响主流程：fire-and-forget，`syncChangelogDoc` 整块 try/catch，
                         //     只 `logger.warn` —— 写不出调整记录不该让 `goal_amend` 报错。
-                        if (CHANGELOG_SYNC_TOOLS.includes(tool)) {
+                        // ★★ task-A-4：按 **action** 判（goal_lifecycle 里只有 declare 才改契约）
+                        //   —— 光按工具名判会让 complete / abandon 白落一次盘。
+                        if (shouldSyncChangelog(tool, toolCallArgs(execution))) {
                             void syncChangelogDoc(sessionId, ledger, { pluginRoot: PLUGIN_ROOT, logger });
                         }
                         return;
@@ -9975,9 +10008,34 @@ export function userTurnMark(messages) {
  * @param {{tool?: string, spokeThisTurn?: boolean, agentDriven?: boolean}} input
  * @returns {null | {kind: string, reason: string}}
  */
-export function decideGoalChange({ tool, spokeThisTurn, agentDriven, alreadyDenied } = {}) {
+/**
+ * 从一次工具调用里取出参数对象（**字符串形态也认** —— 宿主两种都出现过）。
+ *
+ * ★ 模块级的一份（task-A-4）：调整记录落盘闸与「改契约闸」都要读 **action**，
+ *   两处必须读出**同一个** action —— 各写一套迟早读出不同的值。
+ *
+ * @param {any} execution 宿主给的一次工具调用。
+ * @returns {Record<string, any>}
+ */
+export function toolCallArgs(execution) {
+    let args = execution?.args ?? execution?.arguments ?? {};
+    if (typeof args === 'string') {
+        try {
+            args = JSON.parse(args);
+        } catch {
+            args = {};
+        }
+    }
+    return args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+}
+
+export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alreadyDenied } = {}) {
     const name = String(tool ?? '').trim();
-    if (name !== 'goal_amend' && name !== 'goal_declare') return null;
+    // ★★★ task-A-4：goal_lifecycle 一个入口干两件事 —— 只有 declare 那条路**改契约**
+    //   （complete / abandon 只是收尾）。所以这里必须**按 action 判**，不能只看工具名。
+    if (name === 'goal_lifecycle') {
+        if (String(action ?? '').trim() !== 'declare') return null;
+    } else if (name !== 'goal_amend' && name !== 'goal_declare') return null;
     if (spokeThisTurn === true) return null;
     // 成员会话的授权来源是它接到的任务，不是「人说一句话」——不豁免会把它锁死。
     if (agentDriven === true) return null;
@@ -10125,6 +10183,8 @@ export const READONLY_TOOL_NAMES = Object.freeze([
   //   **不需要**按 action 判断（漏做的后果：查一个没有契约的会话算「写工具失败」，
   //   连续 6 次就打断用户会话）。
   'goal_query',
+  // ★★★ task-A-4：goal_lifecycle **不是只读**（declare / complete 都写账本）——
+  //   所以**故意不在**这份白名单里（改目标算「写工具失败」的话，连续 6 次就打断用户会话）。
 ]);
 
 /** 白名单查表用（内部，不导出）。 */

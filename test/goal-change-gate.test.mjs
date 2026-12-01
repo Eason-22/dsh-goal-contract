@@ -149,7 +149,7 @@ test('★ 源码守卫：index.js / state-route.js / client.js 里必须真的�
   const client = await readFile(join(here, '..', 'src', 'client.js'), 'utf8');
 
   assert.ok(index.includes('goalChangeGate'), 'index.js 里必须有 goalChangeGate');
-  assert.ok(index.includes('goal_amend') && index.includes('goal_declare'), '闸必须同时管两个工具');
+  assert.ok(index.includes('goal_amend') && index.includes('goal_lifecycle'), '闸必须同时管两个工具');
   assert.ok(index.includes('userSpokeAt'), '必须记录「这一轮用户发话了吗」');
   assert.ok(index.includes('allowGoalChange'), '必须有「用户点头」的入口');
   assert.ok(
@@ -1500,7 +1500,7 @@ test('★★ t1 常驻拦：有契约的会话调 update_goal 带 objective → 
     }
 });
 
-test('★★ t1 常驻拦：没有任何契约的会话调 update_goal 带 objective → 同样被拒，文案点名 goal_declare', async () => {
+test('★★ t1 常驻拦：没有任何契约的会话调 update_goal 带 objective → 同样被拒，文案点名 goal_lifecycle', async () => {
     const ctx = await route2Boot({ contract: false });
     try {
         const denied = await route2Call(ctx.handlers, 'update_goal', {
@@ -1510,7 +1510,7 @@ test('★★ t1 常驻拦：没有任何契约的会话调 update_goal 带 objec
         });
         assert.ok(denied, '★ 没有契约也要拦（原生目标工具只负责展示与推动）');
         assert.equal(denied.kind, 'deny');
-        assert.match(denied.reason, /goal_declare/, '★ 没有契约 → 文案点名 goal_declare');
+        assert.match(denied.reason, /goal_lifecycle/, '★ 没有契约 → 文案点名 goal_lifecycle');
     } finally {
         ctx.cleanup();
     }
@@ -3221,7 +3221,7 @@ test('★★ t33：无契约会话第一次动有副作用的手 → 注入一�
         const injected = injectedText(decision);
         assert.match(injected, /还没有目标/, '★ 要说清「你还没有目标」');
         assert.match(injected, /看不到你的实时进度/, '★ 提醒文案统一成 firstGoalGuideText（2026-11-25 用户口径）');
-        assert.match(injected, /goal_declare/, '★ 要给出可操作的下一步（怎么 declare 目标）');
+        assert.match(injected, /goal_lifecycle/, '★ 要给出可操作的下一步（怎么 declare 目标）');
         assert.doesNotMatch(injected, /contract|acceptance item/, '★ 大白话：别写术语');
         // ③ 再来一轮：不再重复刷屏。
         const again = await routeSpeak(ctx.handlers, '帮我把 X 改一下', 'm-nogoal-3');
@@ -3285,7 +3285,7 @@ test('★★ 首句引导：文案要有收益、没有威胁、不超过 3 行�
     const lines = text.split('\n');
     assert.ok(lines.length <= 3, `★ 引导不超过 3 行（实际 ${lines.length} 行）`);
     // ④ 要说清下一步怎么做（模型得知道用哪个工具）
-    assert.match(text, /goal_declare/, '★ 要给出可操作的下一步');
+    assert.match(text, /goal_lifecycle/, '★ 要给出可操作的下一步');
 });
 
 test('★★ 首句引导：已经有契约 → 返回空串（每轮念一遍会变成噪音，模型会对流程提示免疫）', () => {

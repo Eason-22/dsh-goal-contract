@@ -187,6 +187,11 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
     'goal_todo',
+    // ★★★ task-A-4：goal_declare + goal_complete 合并成的**对外唯一生命周期入口**
+    //   （action 选做哪一件：declare 定契约 / complete 收尾 / abandon 放弃收尾）。
+    //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+    //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+    'goal_lifecycle',
 ]);
 
 /**
@@ -218,11 +223,12 @@ export const GOAL_TOOL_NAMES = Object.freeze([
  * @type {readonly string[]}
  */
 export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
-    'goal_declare',
     'goal_amend',
     'goal_milestone',
     'goal_accept',
-    'goal_complete',
+    // ★★★ 合并进 goal_lifecycle：goal_declare（定契约）+ goal_complete（收尾）
+    //   两个**生命周期**动作合成一个入口 —— 老名字不再对外暴露。
+    'goal_lifecycle',
     // ★★ 合并进 goal_claim：`goal_ack`（只记对账）与 `goal_contract_claim`
     //   （对账 + 看板 + 登记占用）合并成一个入口 —— 老名字不再对外暴露。
     'goal_claim',
@@ -2132,6 +2138,47 @@ export const GOAL_TODO_ACTION_KEYS = Object.freeze({
 });
 
 /**
+ * ★★★ task-A-4：goal_lifecycle 的三个动作（一个入口替代两个老工具）。
+ *
+ * ★ 为什么是这三个：它们是「目标生命周期」这一族的三件事 ——
+ *   定契约（declare）/ 收尾（complete）/ 放弃收尾（abandon）。
+ *   ★ abandon **不单独做一种 kind**（用户拍板「都算结束，另加一句话写原因」）：
+ *     它走的是**同一条 complete 路**，靠 reason 区分 —— 账本里落的是 complete 记录。
+ */
+export const GOAL_LIFECYCLE_ACTIONS = Object.freeze(['declare', 'complete', 'abandon']);
+
+/**
+ * ★★★ task-A-4：declare 这一路认哪些字段（白名单外的字段一律拒）。
+ *
+ * ★ 与老 goal_declare 的参数**逐项一致** —— 不许另写一套：写第二套就会漂。
+ */
+export const DECLARE_ALLOWED_KEYS = Object.freeze([
+    'objective',
+    'allow',
+    'deny',
+    'acceptance',
+    'confirmReplace',
+    'plainReason',
+    'execDoc',
+]);
+
+/**
+ * ★★★ task-A-4：complete / abandon 这一路认哪些字段（白名单外的字段一律拒）。
+ *
+ * ★ 与老 goal_complete 的参数**逐项一致**（reason / summary）。
+ */
+export const COMPLETE_ALLOWED_KEYS = Object.freeze(['reason', 'summary']);
+
+/**
+ * ★★★ task-A-4：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
+ */
+export const GOAL_LIFECYCLE_ACTION_KEYS = Object.freeze({
+    declare: DECLARE_ALLOWED_KEYS,
+    complete: COMPLETE_ALLOWED_KEYS,
+    abandon: COMPLETE_ALLOWED_KEYS,
+});
+
+/**
  * `goal_settle_queue`（**直接销账**）专用的输出契约。
  *
  * ★ 为什么单独一份：它多返回几个字段（销掉的是哪条 / 相似度 / 当前还开着哪些），
@@ -2740,6 +2787,30 @@ const GOAL_COMPLETE_OUTPUT = {
                     additionalProperties: false,
                 },
             },
+        },
+        required: ['ok', 'status', 'message'],
+        additionalProperties: true,
+    },
+    render: (_args, value) => [{ type: 'text', text: String(value?.message ?? JSON.stringify(value)) }],
+};
+
+/**
+ * ★★★ task-A-4：goal_lifecycle **专用**的输出契约。
+ *
+ * ★ 为什么单独一份：declare（定契约）与 complete / abandon（收尾）两条路的返回字段
+ *   **完全不同**（与 GOAL_TODO_OUTPUT 同一个做法）：用严格 schema 的话，
+ *   另外一条路会当场报「X is not a declared property」而整只工具报废。
+ *   所以顶层 additionalProperties: true，该声明的字段照样声明。
+ *
+ * ★ **不许声明 goalId** —— 目标永远跟会话走（goalIdOf(exec)），
+ *   模型不能指定目标（test/tools.test.mjs 明令禁止）。
+ */
+const GOAL_LIFECYCLE_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            ...GOAL_TOOL_OUTPUT.schema.properties,
+            ...GOAL_COMPLETE_OUTPUT.schema.properties,
         },
         required: ['ok', 'status', 'message'],
         additionalProperties: true,
@@ -3696,7 +3767,11 @@ export function canDeclareGoalTools(toolsService, execution) {
         if (!toolsService || typeof toolsService.get !== 'function') return true;
         const agent = execution?.agent ?? null;
         if (!agent) return true;
-        const found = toolsService.get('goal_declare', agent);
+        // ★★★ task-A-4：goal_declare 已并进 goal_lifecycle（对外不再暴露）——
+        //   真机只注册 goal_lifecycle，所以先问它；再退回老名字（老定义仍在，
+        //   某些宿主 / 测试仍按老名字给工具）—— 两个都拿不到才算「声明不了」。
+        const found = toolsService.get('goal_lifecycle', agent)
+            ?? toolsService.get('goal_declare', agent);
         // 明确拿不到（undefined / null）→ 他声明不了；其它情况（查不到 / 抛错）→ 假设能声明。
         return found !== undefined && found !== null;
     } catch {
@@ -4511,7 +4586,7 @@ downgradeApproved = null,
                     goalId,
                     '拒绝：这次重复声明**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
                     + '里程碑完成或进展请用 goal_milestone；'
-                    + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend（别用 goal_declare 重复声明）。',
+                    + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend（别用 goal_lifecycle（action:"declare"）重复声明）。',
                 );
             }
             // ★★★ 2026-11-30（task-1）：**重复 declare 也要过替换闸** —— 与 goal_amend 同一把尺子。
@@ -4564,7 +4639,7 @@ downgradeApproved = null,
                     // ★ 拒绝分支**不再附 duplicate-declare 那条软提醒**：拒绝文案已经把话说清楚了。
                     //   ★ 文案里点明是 **goal_declare**（本次调用的工具）——同一把尺子被两个入口共用，
                     //   抬头和「第二条出路」不能说错工具名（否则模型收到「你调的工具不对，叫另一个来」）。
-                    return failure(goalId, lostAcceptanceRejectionMessage(declareLost, declareVoidedItems, 'goal_declare'));
+                    return failure(goalId, lostAcceptanceRejectionMessage(declareLost, declareVoidedItems, 'goal_lifecycle'));
                 }
                 // ★★★ task-9：第二关 —— **带 confirmReplace 也不够**：
                 //   必须有一张窗口内的问句卡作证，且卡里写清了要作废什么。
@@ -4772,7 +4847,7 @@ downgradeApproved = null,
         }
         const current = await ledger.read(goalId);
         if (!current) {
-            return failure(goalId, '这个会话还没有目标契约：先用 goal_declare 声明，再修订');
+            return failure(goalId, '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再修订');
         }
         // ★★★ t14（task-14）：**appendMilestones = 只加不删的安全路**。
         //   已有条目一个字节不动（直接沿用 current.acceptance），只把新条目追加到末尾。
@@ -5216,7 +5291,7 @@ downgradeApproved = null,
                 kind: 'ack',
                 message: '这个会话本来就没有目标契约，所以不需要对账 —— 这次 goal_ack 视为成功'
                     + (appended ? '，并已在账本里留了一条对账记录（不带契约，只证明「我对过账了」）。' : '（留痕失败，但不影响本次结果）。')
-                    + '如果确实要立契约，再用 goal_declare。',
+                    + '如果确实要立契约，再用 goal_lifecycle（action:"declare"）。',
             };
         }
         const revision = await ledger.currentRevision(goalId);
@@ -5337,7 +5412,7 @@ downgradeApproved = null,
         }
         const current = await ledger.read(goalId);
         if (!current) {
-            return failure(goalId, '这个会话还没有目标契约：先用 goal_declare 声明，再记进展');
+            return failure(goalId, '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再记进展');
         }
         // ★ 里程碑**不改契约、不占修订号**：修订号沿用当前的。
         const revision = await ledger.currentRevision(goalId);
@@ -5388,7 +5463,7 @@ downgradeApproved = null,
         const goalId = goalIdOf(execCtx);
         const current = await ledger.read(goalId);
         if (!current) {
-            return failure(goalId, '这个会话还没有目标契约：先用 goal_declare 声明，再标里程碑完成');
+            return failure(goalId, '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再标里程碑完成');
         }
         const acceptance = Array.isArray(current.acceptance) ? current.acceptance : [];
         if (acceptance.length === 0) {
@@ -6339,14 +6414,14 @@ downgradeApproved = null,
         if (reason.length < REASON_MIN_LENGTH) {
             return failure(
                 goalId,
-                `goal_complete 需要写清这个目标为什么算完成（reason 不能为空，且至少 ${REASON_MIN_LENGTH} 个字符）`
+                `goal_lifecycle（action:"complete"）需要写清这个目标为什么算完成（reason 不能为空，且至少 ${REASON_MIN_LENGTH} 个字符）`
                 + `${reason.length > 0 ? `（现在只有 ${reason.length} 个）` : '（现在是空的）'}`
                 + '：没有理由的完成不算数，本次没有写入账本。',
             );
         }
         const current = await ledger.read(goalId);
         if (!current) {
-            return failure(goalId, '这个会话还没有目标契约：还没有目标，无法完成（先用 goal_declare 声明，再完成目标）');
+            return failure(goalId, '这个会话还没有目标契约：还没有目标，无法完成（先用 goal_lifecycle（action:"declare"）声明，再完成目标）');
         }
         // ★ 重复完成：不许再写一条，也不许再调一次原生目标的 complete。
         const before = await ledger.state(goalId);
@@ -6416,7 +6491,7 @@ downgradeApproved = null,
                 debts: pendingDebts.map((debt) => debtSummary(debt)),
                 openCount: pendingDebts.length,
                 message: `这个目标还不能标完成：还有 ${pendingDebts.length} 条欠账没清。\n${lines.join('\n')}\n`
-                    + '先把这些欠账处理掉（做完了调 goal_todo（action:"settle"）清账，id 见上），再调用 goal_complete。'
+                    + '先把这些欠账处理掉（做完了调 goal_todo（action:"settle"）清账，id 见上），再调用 goal_lifecycle（action:"complete"）。'
                     + (coveredDebts.length > 0
                         ? `\n（另有 ${coveredDebts.length} 条欠账挂在**已完成**的验收上 —— 按 goal_query（what:"debts"）的同一口径，`
                             + '它们不用再追、不挡路，见 goal_query（what:"debts"）的 coveredByMilestone。）'
@@ -6487,7 +6562,7 @@ downgradeApproved = null,
                 openCount: pendingMilestones.length,
                 message: `这个目标还不能标完成：验收还没做完（还差 ${pendingMilestones.length} 个里程碑）。\n${lines.join('\n')}\n`
                     + '用 goal_accept 逐条标完成（要带 evidence；带 index + milestone 指定是哪一个），'
-                    + '再调用 goal_complete。本次没有写入账本。',
+                    + '再调用 goal_lifecycle（action:"complete"）。本次没有写入账本。',
             };
         }
         const at = now();
@@ -6588,7 +6663,7 @@ downgradeApproved = null,
                     ? `\n另有 ${ideasDone.length} 条**看起来已经做过**（列在下面供你确认，不用逐项裁决）：`
                         + ideasDone.map((idea, index) => `\n${index + 1}. ${idea.text} —— 对应「${idea.hint?.matched ?? ''}」`).join('')
                     : '')
-                + '完成状态已写进账本；重新开工走 goal_declare / goal_amend 会把状态改回进行中。'
+                + '完成状态已写进账本；重新开工走 goal_lifecycle（action:"declare"）/ goal_amend 会把状态改回进行中。'
                 // ★★ 异常提醒提一嘴（纯提醒、不用清账、不挡收尾）。
                 //   没有异常提醒时 buildAnomalyNote 返回空串 → 这里等于一个字都不加。
                 + anomalyNote,
@@ -7319,10 +7394,10 @@ downgradeApproved = null,
             current = await ledger.read(goalId);
             if (!current) {
                 return failure(goalId, action === 'append'
-                    ? '这个会话还没有目标契约：先用 goal_declare 声明，再追加。'
+                    ? '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再追加。'
                     : action === 'replace'
-                        ? '这个会话还没有目标契约：先用 goal_declare 声明，再整段替换目标。'
-                        : `这个会话还没有目标契约：先用 goal_declare 声明，再${action === 'reopen' ? '重开里程碑' : '新增里程碑'}。`);
+                        ? '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再整段替换目标。'
+                        : `这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再${action === 'reopen' ? '重开里程碑' : '新增里程碑'}。`);
             }
         }
         // ★★ task-20：**replace 的前置检查** —— 换目标之前，先给旧验收一个交代。
@@ -8807,6 +8882,78 @@ downgradeApproved = null,
                 if (action === 'owe') return handleOwe(args, ctx);
                 if (action === 'settle') return handleSettle(args, ctx);
                 return handleSettleQueue(args, ctx);
+            },
+        },
+        {
+            // ★★★ task-A-4：goal_declare + goal_complete 合并成的
+            //   **对外唯一生命周期入口**（action 选做哪一件）。
+            //   ★ 老名字**仍留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+            //     真机只注册 GOAL_TOOL_NAMES_VISIBLE 这一份。
+            name: 'goal_lifecycle',
+            description: '★ 目标生命周期三件事，一个入口（用 action 选做哪一件）。'
+                + '① **declare** —— 声明本次会话的目标契约（objective / allow / deny / acceptance）：'
+                + '允许动的、不许动的、怎么算做完。'
+                + '★ 验收条要写成**可观察行为**（命令退出码 / 跑出来的结果一致不一致 / 文件里有没有那段文字）。'
+                + '★ 再次声明若会**冲掉已打勾的里程碑**，会被拒（账本一笔都不写）——确实要删才带 confirmReplace: true。'
+                + '★ 想只加一条验收/里程碑，用 goal_amend 的 appendMilestones。'
+                + '② **complete** —— 标记目标已完成：写进账本（带完成时刻与原因），并把 DSH 原生目标一并收尾。'
+                + '必须写清理由（至少 8 个字符）；有未清欠账或验收没做完时**会被拒绝**（并逐条说明差什么）。'
+                + '③ **abandon** —— **放弃**这个目标（同样收尾）：和 complete 走同一条路，靠 reason 写清「为什么放弃」。'
+                + '★ 每次调用只认 action 指定的那一路字段，多写一个就明确失败，本次没有写入账本。',
+            parameters: strictObject({
+                action: {
+                    type: 'string',
+                    enum: [...GOAL_LIFECYCLE_ACTIONS],
+                    description: '做哪一件：declare（定契约）/ complete（收尾）/ abandon（放弃收尾）。',
+                },
+                // —— action="declare" 用 ——
+                objective: { type: 'string', description: '这次到底要交付什么，一句话。' },
+                allow: { type: 'array', items: { type: 'string' }, description: '允许动的东西（路径 / 文件 / 命令）。' },
+                deny: { type: 'array', items: { type: 'string' }, description: '明确不许动的东西。' },
+                acceptance: ACCEPTANCE_SCHEMA,
+                confirmReplace: {
+                    type: 'boolean',
+                    description: '★ 确认「这次整段替换会冲掉已打勾的里程碑，我确认要删」。'
+                        + '不给 → 会被拒（账本一笔都不写、契约和修订号都不变）。'
+                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。',
+                },
+                plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
+                execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
+                // —— action="complete" / action="abandon" 用 ——
+                reason: { type: 'string', description: `为什么这个目标算完成（至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）。` },
+                summary: { type: 'string', description: '一句话收尾说明（可选，进台账给面板显示）。' },
+            }, ['action']),
+            output: GOAL_LIFECYCLE_OUTPUT,
+            // ★ 直接复用两个现成 handler，**不重写逻辑**：
+            //   declare → handleDeclare；complete / abandon → handleComplete。
+            execute: async (input, ctx) => {
+                const action = String(input?.action ?? '').trim();
+                const goalId = goalIdOf(ctx);
+                if (!GOAL_LIFECYCLE_ACTIONS.includes(action)) {
+                    // ★ action 不认识 → 如实说清三个合法值，**不抛异常**（抛出去整次调用就崩了）。
+                    return failure(goalId, `goal_lifecycle 的 action 只能是 ${GOAL_LIFECYCLE_ACTIONS.join(' / ')}（收到：${action === '' ? '(空)' : action}）`);
+                }
+                const allowed = GOAL_LIFECYCLE_ACTION_KEYS[action] ?? [];
+                // ★ 每次调用只认 action 指定的那一路字段：多写一个就当没看见 → 明确失败，
+                //   **本次没有写入账本**（与老工具同一口径；措辞点名 goal_lifecycle，
+                //   不点那两个**已经不对外暴露**的老名字 —— 模型照抄会撞「未知工具」）。
+                const unknown = Object.keys(input ?? {})
+                    .filter((key) => key !== 'action' && !allowed.includes(key));
+                if (unknown.length > 0) {
+                    return failure(
+                        goalId,
+                        `goal_lifecycle（action=${action}）不接受这些字段：${unknown.join('、')}`
+                        + `（这一路只接受 ${allowed.join(' / ')}）—— 本次没有写入账本。`,
+                    );
+                }
+                // ★ 只把这一路认识的字段递给 handler（action 自己摘掉 ——
+                //   它不是两个 handler 认识的字段，带过去会被当成「多写的字段」拒掉）。
+                const args = {};
+                for (const key of allowed) {
+                    if (input && Object.prototype.hasOwnProperty.call(input, key)) args[key] = input[key];
+                }
+                if (action === 'declare') return handleDeclare(args, ctx);
+                return handleComplete(args, ctx);
             },
         },
     ];

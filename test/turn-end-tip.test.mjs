@@ -96,10 +96,10 @@ test('★★ 回合末提醒已合并 → 不再单独注入（零噪音）', as
     const { ctx, handlers, registered } = makeCtx({ reply });
     apply(ctx, { stateDir: dir });
 
-    const declare = registered.find((d) => d.name === 'goal_declare');
+    const declare = registered.find((d) => d.name === 'goal_lifecycle');
     assert.ok(declare, '★ 拿到 goal_declare 工具定义');
     const session = sessionOf('s-turn-end-tip-1');
-    await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, session);
+    await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);
 
     // ── 第一轮：真人说了那句「新想法」→ pre-step 把它 arm 成一条待处理路由。
     const first = await handlers.get('agent/pre-step')(session, async () => ({
@@ -129,9 +129,9 @@ test('★★ 没有待处理路由 → 下一轮一条都不加（零噪音）�
     const { ctx, handlers, registered } = makeCtx({ reply });
     apply(ctx, { stateDir: dir });
 
-    const declare = registered.find((d) => d.name === 'goal_declare');
+    const declare = registered.find((d) => d.name === 'goal_lifecycle');
     const session = sessionOf('s-turn-end-tip-2');
-    await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, session);
+    await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);
 
     const first = await handlers.get('agent/pre-step')(session, async () => ({
       messages: [humanMessage('把按钮改大一点')],

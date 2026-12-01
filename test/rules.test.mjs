@@ -238,9 +238,9 @@ test('守卫接线（t2）：hard 命中仍拦；**没有契约不再拦**；放
     assert.equal(typeof guard, 'function', '守卫必须挂到 ctx.tools.guard 上');
 
     const exec = { agent: { session: { id: 's1' } } };
-    const declare = registered.find((definition) => definition.name === 'goal_declare');
+    const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
     assert.ok(declare, '四个工具要注册上');
-    const declared = await declare.execute({
+    const declared = await declare.execute({ action: 'declare', 
       objective: '做目标面板',
       allow: ['src/**'],
       deny: ['dist/**'],
@@ -311,7 +311,7 @@ test('硬闸：没有契约时，改东西的动作 → hard / no-contract；只
   assert.equal(write.verdict, 'hard');
   assert.equal(write.rule, RULE_NO_CONTRACT);
   assert.equal(write.detail, NO_CONTRACT_MESSAGE);
-  assert.match(write.detail, /goal_declare/);
+  assert.match(write.detail, /goal_lifecycle/);
 
   assert.equal(evaluateNoContract({ action: { kind: 'command', command: 'npm test', tool: 'pwsh' } }).verdict, 'hard');
   // 派活类：改团队状态的那种（不是协调类）照样硬拦。
@@ -354,9 +354,9 @@ test('★ 回归（缺陷 B）：调用方拿不到 goal_declare → 降级放�
     action: { kind: 'write', path: 'src/a.js', tool: 'write' },
     canDeclare: false,
   });
-  assert.equal(degraded.verdict, 'ok', '拿不到 goal_declare 时不许把人锁死');
+  assert.equal(degraded.verdict, 'ok', '拿不到 goal_lifecycle 时不许把人锁死');
   assert.equal(degraded.rule, RULE_NO_CONTRACT_DEGRADED);
-  assert.match(degraded.detail, /拿不到 goal_declare/);
+  assert.match(degraded.detail, /拿不到 goal_lifecycle/);
 
   // 能拿到 goal_declare → 照旧硬拦（闸还是闸）。
   const locked = evaluateNoContract({
@@ -484,7 +484,7 @@ test('★ 判据改成「改不改东西」：不改东西的一律放行（无�
   }
 });
 
-test('★ 判据改成「改不改东西」：会改东西的仍然硬拦，且拒绝文案点名 goal_declare', () => {
+test('★ 判据改成「改不改东西」：会改东西的仍然硬拦，且拒绝文案点名 goal_lifecycle', () => {
   for (const tool of [
     'write',
     'edit',
@@ -496,7 +496,7 @@ test('★ 判据改成「改不改东西」：会改东西的仍然硬拦，且�
     const verdict = evaluateNoContract({ action: actionFromExecution({ name: tool, args: {} }) });
     assert.equal(verdict.verdict, 'hard', `${tool} 必须被拦`);
     assert.equal(verdict.rule, RULE_NO_CONTRACT, `${tool} 必须命中 no-contract`);
-    assert.match(verdict.detail, /goal_declare/, `${tool} 的拒绝文案必须点名 goal_declare`);
+    assert.match(verdict.detail, /goal_lifecycle/, `${tool} 的拒绝文案必须点名 goal_lifecycle`);
   }
 });
 
@@ -529,10 +529,10 @@ test('硬闸：改东西的判定（写文件 / 跑命令 / 派活 / 装卸插�
   assert.equal(isMutatingAction(actionFromExecution({ name: 'get_goal', args: {} })), false);
 });
 
-test('硬闸：拒绝文案点名 goal_declare，并说清是哪条规则', () => {
+test('硬闸：拒绝文案点名 goal_lifecycle，并说清是哪条规则', () => {
   const text = formatNoContractDenial({ kind: 'write', path: 'src/a.js', tool: 'write_file' });
   assert.match(text, /no-contract/);
-  assert.match(text, /goal_declare/);
+  assert.match(text, /goal_lifecycle/);
   assert.match(text, /src\/a\.js/);
 });
 
@@ -676,7 +676,7 @@ test('★ 回归：goal_declare 之后紧接着的写动作必须放行（快照
   };
   try {
     await apply(ctx, { stateDir: tmp });
-    const declareTool = registered.find((definition) => definition.name === 'goal_declare');
+    const declareTool = registered.find((definition) => definition.name === 'goal_lifecycle');
     assert.ok(declareTool, '四个工具要注册上');
 
     // ① 没声明契约时：写文件与跑命令**都不再被拦**（t2：无契约硬闸默认关闭）
@@ -694,7 +694,7 @@ test('★ 回归：goal_declare 之后紧接着的写动作必须放行（快照
     assert.equal(blockedCommand, undefined, '★ t2：无契约时 pwsh 不再被拦');
 
     // ② 声明契约（工具写入的 key 与守卫查的 key 必须是同一个）
-    const declared = await declareTool.execute({
+    const declared = await declareTool.execute({ action: 'declare', 
       objective: '做目标面板',
       allow: ['src/**'],
       deny: ['dist/**'],
@@ -902,7 +902,7 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => (name === 'goal_declare' ? undefined : { name }),
+    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: {
@@ -940,7 +940,7 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },
       agent: { id: 'member-1' },
     });
-    assert.equal(degraded, undefined, '拿不到 goal_declare 时不许把人锁死');
+    assert.equal(degraded, undefined, '拿不到 goal_lifecycle 时不许把人锁死');
 
     // ③ 降级必须**留痕**（否则「闸时灵时不灵」又查无实据）。
     assert.ok(
@@ -1064,7 +1064,7 @@ test('判定记录：降级放行（拿不到 goal_declare）落成一行 JSONL'
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => (name === 'goal_declare' ? undefined : { name }),
+    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: {
@@ -1088,7 +1088,7 @@ test('判定记录：降级放行（拿不到 goal_declare）落成一行 JSONL'
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },
       agent: { id: 'member-1' },
     });
-    assert.equal(verdict, undefined, '拿不到 goal_declare 时不许把人锁死');
+    assert.equal(verdict, undefined, '拿不到 goal_lifecycle 时不许把人锁死');
 
     // ★ 判定记录必须落盘（以前只在 logger 里 warn 一行 → 查无实据）。
     const file = path.join(tmp, GUARD_DECISIONS_LOG_NAME);
@@ -1114,7 +1114,7 @@ test('判定记录：协调 / 通信类工具放行也留痕（求助永远开�
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => (name === 'goal_declare' ? undefined : { name }),
+    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: { info() {}, warn() {}, debug() {} },
@@ -1173,9 +1173,9 @@ test('判定记录：根不可信时靠后缀匹配放行的写操作也留痕�
     delete process.env.PWD;
 
     apply(ctx, { stateDir: tmp });
-    const declareTool = registered.find((definition) => definition.name === 'goal_declare');
+    const declareTool = registered.find((definition) => definition.name === 'goal_lifecycle');
     assert.ok(declareTool, '四个工具要注册上');
-    const declared = await declareTool.execute({
+    const declared = await declareTool.execute({ action: 'declare', 
       objective: '做目标面板',
       allow: [PLUGIN_DIR_ALLOW],
       deny: [],
@@ -1258,7 +1258,7 @@ test('判定记录：写失败只降级（warn + 继续），绝不抛穿守卫�
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => (name === 'goal_declare' ? undefined : { name }),
+    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: {
@@ -1351,8 +1351,8 @@ test('通用访问器 currentContractOf：有契约 → 五项；无契约 → n
   };
   try {
     const service = await apply(ctx, { stateDir: tmp });
-    const declareTool = registered.find((definition) => definition.name === 'goal_declare');
-    const declared = await declareTool.execute({
+    const declareTool = registered.find((definition) => definition.name === 'goal_lifecycle');
+    const declared = await declareTool.execute({ action: 'declare', 
       objective: '做目标面板',
       allow: ['src/**'],
       deny: ['dist/**'],
@@ -1400,8 +1400,8 @@ test('通用访问器 currentContractOf：只读 —— 调用它不改任何东
   };
   try {
     const service = await apply(ctx, { stateDir: tmp });
-    const declareTool = registered.find((definition) => definition.name === 'goal_declare');
-    await declareTool.execute({
+    const declareTool = registered.find((definition) => definition.name === 'goal_lifecycle');
+    await declareTool.execute({ action: 'declare', 
       objective: '做目标面板',
       allow: ['src/**'],
       deny: [],

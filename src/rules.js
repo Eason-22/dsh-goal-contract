@@ -93,7 +93,7 @@ export const RULE_NONE = 'none';
  * 无契约硬闸的拒绝文案（原文给模型看，别改口径）：
  * 先声明目标契约，或者用 goal_claim 记一笔「这次是只读探索」。
  */
-export const NO_CONTRACT_MESSAGE = '这个会话还没有目标契约。先调用 goal_declare 声明（目标 / 允许 / 禁止 / 验收），或用 goal_claim 记录「这次是只读探索」，然后再动手。';
+export const NO_CONTRACT_MESSAGE = '这个会话还没有目标契约。先调用 goal_lifecycle（action:"declare"）声明（目标 / 允许 / 禁止 / 验收），或用 goal_claim 记录「这次是只读探索」，然后再动手。';
 
 
 /** 判定为「长期无进展」的轮数门槛。 */
@@ -1117,7 +1117,7 @@ export function evaluateNoContract({ action, canDeclare = true } = {}) {
         return {
             verdict: VERDICT_OK,
             rule: RULE_NO_CONTRACT_DEGRADED,
-            detail: '这个调用方拿不到 goal_declare（工具白名单剥掉了 goal_*）—— '
+            detail: '这个调用方拿不到 goal_lifecycle（工具白名单剥掉了 goal_*）—— '
                 + '硬闸降级放行，否则会把人锁死；要声明契约请在能拿到 goal_* 的会话里做。',
         };
     }
@@ -1172,7 +1172,7 @@ export function formatNoContractDenial(action) {
     if (act.tool) lines.push(`- 触发工具：${act.tool}`);
     if (act.path) lines.push(`- 目标路径：${act.path}`);
     if (act.command) lines.push(`- 目标命令：${act.command.trim()}`);
-    lines.push('- 怎么办：先调用 goal_declare 声明目标契约（目标 / 允许 / 禁止 / 验收），再重试这次动作；'
+    lines.push('- 怎么办：先调用 goal_lifecycle（action:"declare"）声明目标契约（目标 / 允许 / 禁止 / 验收），再重试这次动作；'
         + '只是读一读、查一查的话用 goal_claim 记一笔就行。');
     return lines.join('\n');
 }
@@ -1213,6 +1213,9 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     // ★★★ task-A-3：合并后的**对外待办入口** goal_todo 同样必须能通行 ——
     //   闸将来开开时它也必须能通行，否则 goal_todo 会被自己的闸拦住 ⇒ 死锁。
     'goal_todo',
+    // ★★★ task-A-4：合并后的**对外生命周期入口** goal_lifecycle 同样必须能通行 ——
+    //   「还没声明契约要先声明」是**无契约闸的出口**，被自己的闸拦住就是死锁。
+    'goal_lifecycle',
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
@@ -2400,6 +2403,10 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     //   claim 工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
     'goal_claim',
     'goal_round',
+    // ★★★ task-A-4：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_declare /
+    //   goal_complete），却拦不住合并后的 goal_lifecycle ⇒ 唯一对外暴露的生命周期工具
+    //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
+    'goal_lifecycle',
     // ★★★ task-A-3：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_owe /
     //   goal_settle），却拦不住合并后的 goal_todo ⇒ 唯一对外暴露的待办工具
     //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
@@ -2813,6 +2820,11 @@ export const OWN_TOOL_NAMES = Object.freeze([
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
     'goal_todo',
+    // ★★★ task-A-4：合并入口 —— `goal_declare` + `goal_complete`
+    //   二合一（对外只暴露 `goal_lifecycle`）。
+    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
+    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
+    'goal_lifecycle',
 ]);
 
 /**
@@ -2884,7 +2896,7 @@ export const NATIVE_GOAL_AMEND_DENY_TEXT = '原生目标工具只负责展示与
 /** 同上，但这个会话**还没有目标契约** —— 出口是 `goal_declare`（先声明目标）。 */
 export const NATIVE_GOAL_DECLARE_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
     + '这次调用带了 objective，等于绕过目标契约偷偷改目标。'
-    + '本会话还没有目标契约，请改用 goal_declare（声明这次要交付什么）。';
+    + '本会话还没有目标契约，请改用 goal_lifecycle（action:"declare"）（声明这次要交付什么）。';
 
 /**
  * 这次拒绝该指向哪个工具？
@@ -2944,13 +2956,13 @@ export const NATIVE_GOAL_COMPLETE_DENY_TEXT = '目标是否完成由用户判断
     + '你脑子里那些『还没做的几件事』要先落进目标或 goal_todo（action:"owe"），不能只写在汇报正文里 —— 系统看不见正文。'
     + '里程碑都做完了：在汇报里直接问用户「还有没有什么要补充的？还有没有什么问题？」，'
     + '拿到「没有 / 通过 / 可以」这类肯定答复才算完成。'
-    + '已经拿到肯定答复：让用户在面板上点完成，或用 goal_complete 写清 reason，不要用原生 update_goal。'
+    + '已经拿到肯定答复：让用户在面板上点完成，或用 goal_lifecycle（action:"complete"）写清 reason，不要用原生 update_goal。'
     + '标成完成后横幅会消失、自动续跑会停，没做完的事就没人推进了。';
 
 /**
  * 同上，但这个会话**还没有目标契约** —— 先声明目标，才谈得上完成。
  */
-export const NATIVE_GOAL_COMPLETE_NO_CONTRACT_TEXT = '这个会话还没有目标契约：先 goal_declare 声明这次要交付什么。';
+export const NATIVE_GOAL_COMPLETE_NO_CONTRACT_TEXT = '这个会话还没有目标契约：先 goal_lifecycle（action:"declare"）声明这次要交付什么。';
 
 /**
  * 这次拒绝该给哪段文案？
@@ -3616,7 +3628,7 @@ export function noGoalReminderText() {
     return [
         '【提醒 · 你还没有目标】已经动手了，但这个会话还没有目标：没有里程碑、也没有验收，用户不知道你做到哪一步。',
         '如果你已经开始干活了，就先建目标和里程碑：'
-        + 'goal_declare({ objective: "这次要做成什么", acceptance: ["做完怎么算好了"] })。'
+        + 'goal_lifecycle({ action: "declare", objective: "这次要做成什么", acceptance: ["做完怎么算好了"] })。'
         + '不是拦截，工具照常能调。',
     ].join('\n');
 }
@@ -4251,7 +4263,7 @@ export function classifyToolCallDetail(input = {}) {
                 class: CLASSIFY_ALLOW,
                 dangerKind: null,
                 reason: '这次调用不在四类真危险内 —— 放行；提示：当前还没有目标契约，'
-                    + '可以先调用 goal_declare 声明目标与范围再继续。',
+                    + '可以先调用 goal_lifecycle（action:"declare"）声明目标与范围再继续。',
                 rule: RULE_NO_CONTRACT,
             });
         }

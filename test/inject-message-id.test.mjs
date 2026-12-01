@@ -292,11 +292,11 @@ test('★★ 端到端：兜底（模型没处理）→ 真的把捕获提醒注
         const { ctx, handlers, registered } = makeCtx({ reply });
         apply(ctx, { stateDir: dir });
 
-        const declare = registered.find((d) => d.name === 'goal_declare');
+        const declare = registered.find((d) => d.name === 'goal_lifecycle');
         assert.ok(declare, '★ 拿到 goal_declare 工具定义');
         const sessionId = 's-capture-e2e-1';
         const session = sessionOf(sessionId);
-        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, session);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);
 
         // ── 第一轮：真人说了那句 → pre-step 把它 arm 成一条待处理路由。
         await handlers.get('agent/pre-step')(session, async () => ({

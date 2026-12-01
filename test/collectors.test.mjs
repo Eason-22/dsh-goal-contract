@@ -497,10 +497,10 @@ test('★★★ t84：用户发话与轮末各生成一张卡；命中则挂 not
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir });
-        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         assert.ok(declare, '★ 目标工具应该注册上了');
         const exec = { agent: { session: { id: 's1' } } };
-        const declared = await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        const declared = await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
         assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
 
         // ① 用户发话 → 生成一张卡；② 一轮结束 → 再生成一张卡。
@@ -574,9 +574,9 @@ test('★★★ t84：宿主没有 llm 服务 → 不写卡、不写队列（保
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir });
-        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
-        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
         const before = entriesUnder(dir).length;
 
         await handlers.get('agent/pre-step')(exec, async () => ({
@@ -712,9 +712,9 @@ test('★★★ t84 review：端到端 —— 同一想法在 pre-step 与 turn-
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir });
-        const declare = registered.find((d) => d.name === 'goal_declare');
+        const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
-        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
         await handlers.get('agent/pre-step')(exec, async () => ({
             messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '顺便把文档也补了' }] }],
         }));
@@ -770,9 +770,9 @@ test('★★★ t84 review：端到端 —— 模型返回非法 JSON → 不写
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir });
-        const declare = registered.find((d) => d.name === 'goal_declare');
+        const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
-        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
         await handlers.get('agent/pre-step')(exec, async () => ({
             messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
         }));
@@ -828,9 +828,9 @@ test('★★★ t84 review：端到端 —— 模型少返回字段 → 不写�
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir });
-        const declare = registered.find((d) => d.name === 'goal_declare');
+        const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
-        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
         await handlers.get('agent/pre-step')(exec, async () => ({
             messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
         }));
@@ -885,9 +885,9 @@ test('★★★ t84 review：端到端 —— 模型流不结束即超时 → �
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir, card: { timeoutMs: 120 } });
-        const declare = registered.find((d) => d.name === 'goal_declare');
+        const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
-        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
         await handlers.get('agent/pre-step')(exec, async () => ({
             messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
         }));
@@ -1029,9 +1029,9 @@ test('★★★ t84 接地：端到端 —— 真调用时模型收到的输入�
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir });
-        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's-ground' } } };
-        await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试', '写文档'] }, exec);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试', '写文档'] }, exec);
         await handlers.get('agent/pre-step')(exec, async () => ({
             messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
         }));
@@ -1096,9 +1096,9 @@ test('★★★ t84 接地：两种硬拒 —— 占位词原话 / 模型改写�
                 on: (event, handler) => { handlers.set(event, handler); return () => {}; },
             };
             apply(ctx, { stateDir: dir });
-            const declare = registered.find((definition) => definition.name === 'goal_declare');
+            const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
             const exec = { agent: { session: { id: 's-ground' } } };
-            await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+            await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
             await handlers.get('agent/pre-step')(exec, async () => ({
                 messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
             }));
@@ -1156,9 +1156,9 @@ test('★★★ t84 接地：四种进队列 —— near 编造 / near 改写 / 
                 on: (event, handler) => { handlers.set(event, handler); return () => {}; },
             };
             apply(ctx, { stateDir: dir });
-            const declare = registered.find((definition) => definition.name === 'goal_declare');
+            const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
             const exec = { agent: { session: { id: 's-ground' } } };
-            await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
+            await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
             await handlers.get('agent/pre-step')(exec, async () => ({
                 messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
             }));
@@ -1218,9 +1218,9 @@ test('★★★ t84 接地：验收清单为空 → 不调模型、不生成卡�
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         apply(ctx, { stateDir: dir });
-        const declare = registered.find((definition) => definition.name === 'goal_declare');
+        const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's-ground' } } };
-        await declare.execute({ objective: '把面板做完', acceptance: [] }, exec);
+        await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: [] }, exec);
         await handlers.get('agent/pre-step')(exec, async () => ({
             messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '把按钮改大一点' }] }],
         }));
