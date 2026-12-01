@@ -209,6 +209,10 @@ import './native-sync-agentid.test.mjs';
 // ★★ task-18：goal_route 的 reopen / add —— 原生目标重同步的账本留痕
 //   （各留一条 native-resync / 降级如实写 / 留痕失败不拖垮这次路由）。
 import './goal-route-native-resync.test.mjs';
+// ★★ 2026-12-01（commit a4c15e0）：goal_amend 把看板从「已完成」拉回「进行中」时，
+//   原生目标那一侧也必须跟着回来（completed → active，留一条 native-resync）；
+//   进行中时改 allow/deny 不许碰原生目标；子代理会话连读都不许碰 goals 服务。
+import './goal-amend-native-resync.test.mjs';
 // ★ task-5：当前队列只留 open —— noted（已并入目标）/ dropped 不再出现在队列里。
 import './queue-open-only.test.mjs';
 // ★ task-6：写侧看得见 noted —— 队列状态结算（settleQueueStatus）不再只认 open。
