@@ -294,6 +294,9 @@ import './sync-button-lost.test.mjs';
 import './anti-fake.test.mjs';
 // ★ #85：目标完成后把「未完结事项（新想法）」逐项摆出来裁决。
 import './ideas-on-complete.test.mjs';
+// ★ #85 补充：收尾时把「后来已经做过了」的那批另列一区（只标注，不销账）。
+//   ★ 垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则新用例根本不在验收命令里。
+import './queue-done-hints.test.mjs';
 // ★ 二审总时长预算：预算用完立刻降级，别把会话拖住（用户报障）。
 import './reviewer-budget.test.mjs';
 // ★ #98 同步按钮按「目标生命周期」显示（已完成 / 已暂停 / 推进中）。

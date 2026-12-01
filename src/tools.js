@@ -131,6 +131,8 @@ phaseOfEntries,
     //   （和 t84 自动路由进队列用的是同一套规整函数 —— 两套形状迟早漂）。
     //   ★ queueStatusAfterRoute：三选一之后队列条目的状态该跟着走（R5）。
     import { makeQueueId, normalizeQueueEntry, QUEUE_STATUSES, queueStatusAfterRoute, reduceAllQueueEntries, reduceQueueEntries, updateQueueEntry } from './queue.js';
+    // ★★ #85 补充：收尾时把「后来已经做过了」的那批**另列一区**（只标注，不销账 —— 账本状态一个字都不动）。
+    import { annotateDoneIdeas } from './queue-done.js';
 // ★★ 目标执行文档的**落盘**（原子写 + 覆盖写；本仓唯一的写入口）。
 //   ★ changelog-store.js 不依赖 tools.js（单向依赖，不会成环）。
 import { writeExecDoc } from './changelog-store.js';
@@ -2404,6 +2406,25 @@ const GOAL_COMPLETE_OUTPUT = {
             //     "X is not a declared property" 而报废。
             pendingIdeas: { type: 'array', items: { type: 'object' } },
             ideasCount: { type: 'integer' },
+            // ★★ #85 补充：疑似「后来已经做过」的那批（**只标注，不销账** —— 账本状态没动过）。
+            //   ★ 输出 schema 是严格模式：这两个字段**必须**在这里声明，否则整次调用会报
+            //     "doneIdeas is not a declared property" 而报废。
+            //   ★ reason 只有两个值：'near-done'（near 命中的验收已做完）/ 'title-match'（原文与已完成标题互含）。
+            doneIdeas: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        id: { type: 'string' },
+                        text: { type: 'string' },
+                        reason: { type: 'string' },
+                        matched: { type: 'string' },
+                    },
+                    required: ['id', 'text', 'reason', 'matched'],
+                    additionalProperties: false,
+                },
+            },
+            doneIdeasCount: { type: 'integer' },
             // ★★ t30（M14）：采集器四维计数（缺哪维一眼看得见；kind enum 见 LEDGER_ALL_KINDS）。
             collectors: { type: 'object' },
             degraded: { type: 'boolean' },
@@ -6164,6 +6185,12 @@ downgradeApproved = null,
         //   逐条摆出来让模型当场裁决 —— 能并入里程碑的并入，不能的明确说「另开新目标」或放弃。
         //   不做这一步，这些想法会在主目标完成后静默消失（用户要的是「逐项裁决」）。
         const openIdeas = reduceGoalQueue(await ledger.history(goalId));
+        // ★★ #85 补充：把「后来已经做过了」的那批**另列一区**。
+        //   ★★ 只标注、**绝不销账**：这里只是**算**出「哪些疑似做过了」，
+        //   队列条目一个字都不改（不写 done / dropped），账本状态仍然只有账本说了算。
+        //   · ideasPending —— 没做过的那批（还在「现在逐项裁决」清单里）；
+        //   · ideasDone   —— 疑似已做的那批（列在下面供用户确认，不用逐项裁决）。
+        const { pending: ideasPending, doneHints: ideasDone } = annotateDoneIdeas(openIdeas, acceptanceState.items);
         // ★★ 异常提醒（**不是欠账**）：收尾时提一嘴，但**绝不挡收尾**（它本来就是纯提醒）。
         //   · 走 debts.list（不是 debts.open）—— open 是「还有 N 条没清」的口径，已经排除了异常提醒。
         //   · buildAnomalyNote 没有异常提醒时返回**空串** → 拼上去等于一个字都不加。
@@ -6185,8 +6212,18 @@ downgradeApproved = null,
             reason: entry.reason,
             summary,
             // ★ #85：把未完结事项连同条数一起交给模型（空数组 = 没有）。
-            ideasCount: openIdeas.length,
-            pendingIdeas: openIdeas.map((idea) => ({ id: idea.id, text: idea.text, status: idea.status })),
+            //   ★★ #85 补充：ideasCount / pendingIdeas 现在只反映**没做过的那批**（ideasPending）；
+            //   疑似已做的那批**单列**在 doneIdeas 里（**只标注，不销账** —— 账本状态没动过）。
+            ideasCount: ideasPending.length,
+            pendingIdeas: ideasPending.map((idea) => ({ id: idea.id, text: idea.text, status: idea.status })),
+            // ★★ #85 补充：疑似「后来已经做过」的那批（列出来供用户确认，不用逐项裁决）。
+            doneIdeasCount: ideasDone.length,
+            doneIdeas: ideasDone.map((idea) => ({
+                id: idea.id,
+                text: idea.text,
+                reason: String(idea.hint?.reason ?? ''),
+                matched: String(idea.hint?.matched ?? ''),
+            })),
             degraded: native.status === 'degraded',
             native: { status: native.status, reason: native.reason, phase: native.phase },
             message: `目标已标记完成（${formatMoment(entry.at)}）：${reason}`
@@ -6197,10 +6234,17 @@ downgradeApproved = null,
                     : '')
                 // ★★ #85：目标一完成就把未完结事项**逐条摆在正文里**，要求当场裁决。
                 //   只放进 JSON 字段不够：模型会只看 message，漏掉数组。
-                + (openIdeas.length > 0
-                    ? `\n★ 主目标已完成，但「未完结事项（新想法）」里还有 ${openIdeas.length} 条，现在逐项裁决（别默认丢掉）：`
+                + (ideasPending.length > 0
+                    ? `\n★ 主目标已完成，但「未完结事项（新想法）」里还有 ${ideasPending.length} 条，现在逐项裁决（别默认丢掉）：`
                         + '能并入里程碑的用 goal_amend 并入；确实该另起一件事的，明确说「另开新目标」或「放弃」并写清理由。\n'
-                        + openIdeas.map((idea, index) => `${index + 1}. ${idea.text}`).join('\n')
+                        + ideasPending.map((idea, index) => `${index + 1}. ${idea.text}`).join('\n')
+                    : '')
+                // ★★ #85 补充：疑似已做的那批**单列一区**（供用户确认，不用逐项裁决）。
+                //   ★ 两个条件都不成立时**一个字都不加**（零回归：没有想法时正文与从前逐字节相同）。
+                //   ★ 这里只是**列出来**，账本状态一个字都没动（**只标注，不销账**）。
+                + (ideasDone.length > 0
+                    ? `\n另有 ${ideasDone.length} 条**看起来已经做过**（列在下面供你确认，不用逐项裁决）：`
+                        + ideasDone.map((idea, index) => `\n${index + 1}. ${idea.text} —— 对应「${idea.hint?.matched ?? ''}」`).join('')
                     : '')
                 + '完成状态已写进账本；重新开工走 goal_declare / goal_amend 会把状态改回进行中。'
                 // ★★ 异常提醒提一嘴（纯提醒、不用清账、不挡收尾）。

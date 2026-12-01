@@ -4,6 +4,52 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.12 — 2026-12-01
+
+中文 / English
+
+### 中文
+
+这一版只修一件事：**目标收尾时，已经做过的事不再问你第 2 遍。**
+
+你提过的要求会进「未完结事项」队列（账本里 `kind:'queue'` 的条目）。原来的收尾逻辑只有一个过滤条件——`status === 'open'`——**没有任何「这条后来做过了吗」的判断**。而队列条目进账本时只存了用户原话、模型自己口述的「靠近哪条验收」，**没有存「对应哪条验收条 / 里程碑」**；勾里程碑（`goal_accept`）和加验收条（`goal_amend`）也从不回头把相关队列项结算掉。于是只要模型当时没空去手动销账，那条就永远是 open，收尾时就要再问一遍——32 条历史原话被整批摆出来，其中绝大多数早就做完了。
+
+**现在的口径：收尾时，插件自己算「这条看起来已经做过没有」，把结果单列一区，不再夹进「现在逐项裁决」的清单里。** 判定只用两种确定性信号，都不猜：
+
+1. **`near-done`**：队列项里模型说的 `near`，经现成的 `findNearItem`（逐字相等 / 整串就是「第 N 条」）核对后命中某条验收条，而那条验收**已经完成**（整条勾上，或它下面里程碑全做完）。这套判定与路由闸用的是同一把尺（`doneNearItem`），不是新造一套。
+2. **`title-match`**：队列项的文字与**已完成的**验收条标题、或**已勾选的**里程碑标题**双向子串互含**（去空白、去标点、大小写无关），两边归一化后长度都要 ≥ 2 —— 只有 1 个字的标题会命中一堆无关的想法，这种不算。
+
+两个信号都命中时取 `near-done`（更硬的那条）；任一条只落一个桶；待裁决那批保持原有顺序、条目原样不动。
+
+**关键取舍：只标注，不自动销账。** 账本是 append-only，把一条没做的事标成 done 就是让账本说假话；而且本仓既有的原则是「宁可配不上也不硬配」。所以这里只把「疑似已做」摆出来让你一眼确认，不替你把状态改掉。要精确销账仍然走 `goal_settle_queue`。
+
+顺带：`goal_complete` 的返回值新增 `doneIdeasCount` / `doneIdeas`（每条带 `reason` 与 `matched`），`ideasCount` / `pendingIdeas` 改为只反映**待裁决**那批；两批都为空时正文一个字都不加（零回归）。
+
+验证口径：1866 条测试全部通过、0 失败（基线 1860，新增 6 条）。新增用例覆盖：near 命中已勾选验收 → 进「疑似已做」；near 命中未勾选 → 留在待裁决；文字与已勾选里程碑标题互含 → 进「疑似已做」；文字太短或无关 → 留在待裁决；两信号同时命中只出现一次且取 `near-done`；以及「已完成验收条（整条）标题」这一支。**做了变异测试**：分别删掉信号 A、删掉信号 B、让全部进 pending、让全部进 doneHints、改入参、打乱顺序，对应用例逐条变红；其中「已完成验收条整条标题」这一支一开始是覆盖盲区（删掉它 5 条用例全绿），补了第 6 条之后删它就会红。
+
+**这一版不做的**：不新增「队列项 ↔ 验收条 / 里程碑」的持久化字段（那要改账本形状、迁移老账本，单独立项）；不做「早于某时刻的不提醒」的时间窗过滤（那是猜，不是机制）。
+
+### English
+
+This release fixes one thing: **when a goal is wrapped up, work you already did is no longer asked about a second time.**
+
+Requests you make are queued as "unfinished items" (`kind:'queue'` ledger entries). The old completion logic had exactly one filter — `status === 'open'` — and **no notion of "has this since been done"**. Queue entries only stored your own words plus the model's self-described "near which acceptance", with **no link to the acceptance item or milestone it belonged to**; and neither ticking a milestone (`goal_accept`) nor adding an acceptance item (`goal_amend`) ever went back to settle the related queue entry. So unless the model happened to settle it by hand, the entry stayed open forever and was asked about again at wrap-up — 32 historical quotes dumped as one batch, most of them long done.
+
+**The new rule: at wrap-up the plugin computes "does this look already done" itself and lists those separately, no longer inside the "adjudicate each one now" list.** Two deterministic signals only, no guessing:
+
+1. **`near-done`**: the entry's `near` string, verified by the existing `findNearItem` (exact match, or the string is exactly "item N"), resolves to an acceptance item that is **already complete** (ticked as a whole, or all of its milestones ticked). This reuses the same yardstick as the routing gate (`doneNearItem`) rather than inventing a new one.
+2. **`title-match`**: the entry's text and the title of a **completed** acceptance item, or of a **ticked** milestone, mutually contain one another (whitespace, punctuation and case removed), with both sides at least 2 characters after normalisation — a 1-character title would match a pile of unrelated ideas.
+
+When both signals hit, `near-done` wins (it is the harder one); each entry lands in exactly one bucket; the pending batch keeps its original order and its entries untouched.
+
+**The key trade-off: annotate, never auto-settle.** The ledger is append-only, so marking undone work as done would make it lie; and this repo's standing principle is "rather miss than force a match". So this only surfaces "looks already done" for you to confirm at a glance — it does not change the status for you. Precise settlement still goes through `goal_settle_queue`.
+
+Also: `goal_complete` now returns `doneIdeasCount` / `doneIdeas` (each with `reason` and `matched`); `ideasCount` / `pendingIdeas` now reflect only the **pending** batch; when both batches are empty the message adds not a single character (zero regression).
+
+Verification: all 1866 tests pass, 0 failures (baseline 1860, 6 added). The new cases cover: near hits a ticked item → "looks done"; near hits an unticked item → stays pending; text mutually contains a ticked milestone title → "looks done"; text too short or unrelated → stays pending; both signals hit → appears once with `near-done`; and the "completed acceptance item as a whole" branch. **Mutation-tested**: deleting signal A, deleting signal B, routing everything to pending, routing everything to done-hints, mutating the input, and shuffling the order each turn the corresponding cases red; the "completed acceptance item as a whole" branch was initially a coverage blind spot (deleting it left all 5 cases green) and a 6th case now catches it.
+
+**Not in this release**: no persisted "queue entry ↔ acceptance item/milestone" field (that changes the ledger shape and needs migration — a separate task); no time-window filter ("don't remind me about anything older than X"), which is guesswork rather than a mechanism.
+
 ## 0.2.11 — 2026-12-01
 
 中文 / English
