@@ -5702,13 +5702,24 @@ downgradeApproved = null,
         //   ★ 账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`
         //     （见 ledger.js / ack-gate.test.mjs 的口径）。写成两参会在真账本上静默失败。
         let acked = false;
+        // ★★★ 2026-12-02：用户写的理由不许丢。
+        //   合并后 goal_claim 的必填字段是 reason（原来是 goal_ack 的名字），
+        //   而 note 只是可选的口头备注。这段原来只读 input?.note：
+        //   走合并闸那条路时，用户写在 reason 里的理由被静默丢弃，
+        //   账本里只剩一句已对账兜底——审计时看不到人话。
+        //   取值顺序：reason（必填，人写的）→ note（老调用方只给 note）→ 兜底。
+        const ackReason = String(
+            input?.reason ?? input?.note ?? '已对账（goal_claim）',
+        );
         try {
             await ledger.append({
                 kind: 'ack-gate-acked',
                 at: now(),
                 goalId: sessionId,
-                from: 'goal_contract_claim',
-                reason: String(input?.note ?? '已对账（goal_contract_claim）'),
+                // 旧名 goal_contract_claim 已下线，账本 from 跟对外入口对齐；
+                // 历史条目里的旧值原样保留，不迁移（账本只追加）。
+                from: 'goal_claim',
+                reason: ackReason,
             });
             acked = true;
         } catch (error) {
