@@ -201,9 +201,11 @@ test('诚实边界：README 写清「做不到什么」，实现清单在 docs',
   for (const item of ['契约存储', '漂移规则', '选项卡']) {
     assert.ok(notes.includes(item), `docs 未提到 ${item}`);
   }
-  // 工具清单可以留在 README（用户要看），用起止两个名字作锚点
+  // 工具清单可以留在 README（用户要看），用起止两个名字作锚点。
+  // 2026-12-02：15 个工具合并成 6 个，锚点跟着换成首尾两个新入口
+  // （断言强度不变：仍要求两个名字同时出现，才能证明工具表还在）。
   assert.ok(
-    readme.includes('goal_declare') && readme.includes('goal_status'),
+    readme.includes('goal_lifecycle') && readme.includes('goal_todo'),
     'README 必须列出模型可用的工具',
   );
 });

@@ -128,23 +128,14 @@ The panel lives in the "Goal Tracking" tab on the right of the session. There is
 
 These tools are for the AI to use; you normally don't call them by hand — what you say makes it call them.
 
-| Tool | What it does | When you'll run into it |
+| Tool | What it does | When you will use it |
 | --- | --- | --- |
-| `goal_declare` | Lay down the goal contract for the first time (goal / allow / deny / acceptance) | When you set a goal for a long job |
-| `goal_amend` | Amend the goal contract; a reason is required | When you find the goal has to change, or acceptance items need adding/removing |
-| `goal_ack` | Record one reconciliation: this round's work matches the goal | When you want to keep a trace of "still on track" |
-| `goal_milestone` | Record one piece of progress, stating "what got done" (doesn't change the contract, doesn't take a revision number) | When there is a milestone result mid-way you want to keep |
-| `goal_accept` | Mark an acceptance item or one of its milestones done; must attach re-runnable evidence | When you see something really finished and want to tick it off |
-| `goal_history` | Read this goal's change ledger (append-only, history can't be changed) | When you want to see how many times the goal changed and why each time |
-| `goal_complete` | Close the goal out; it checks the acceptance items and open debts and lists what is missing if it isn't done | When you think the job can be closed |
-| `goal_owe` | Record a debt (promise / owed delivery / loose end / temp file); evidence required | When you or the AI say "I'll do X later" and want it pinned down |
-| `goal_settle` | Settle one debt (clear it / in progress / reopen / waive) | When you actually finished something, or decide to stop chasing it |
-| `goal_debts` | Read-only query of the debt list, filterable by type and status | When you want to ask "what is still owed" without clicking through the UI |
-| `goal_contract_claim` | One call records a reconciliation, pulls the claim board, and registers the file range this round will touch | When several sessions edit one repo and you fear they will overwrite each other |
-| `goal_round` | Record one round: what this round set out to solve, and how it turned out | Once a long task is running and you want traceable progress |
-| `goal_route` | Decide where a sentence that fits no acceptance item goes: append to the goal / replace it wholesale / record it as an outstanding item / ignore it (a reason is required) | When you raise a new request and the AI can't tell where it belongs |
-| `goal_settle_queue` | Clear one outstanding item directly (done / dropped, reason required) | When the outstanding items list gets long and you want to clear one |
-| `goal_status` | Read-only dashboard: how far the goal got (completed count / percentage / milestone list) | When you want to know "where are we now" without clicking through the UI |
+| `goal_lifecycle` | Set up / close out: `action:"declare"` lays down the contract, `action:"complete"` closes it, `action:"abandon"` gives up (the latter two both need a reason) | You set a goal for a long job, or think it is time to close / drop it |
+| `goal_contract` | Change the contract: `action:"amend"` revises (reason required), `append` / `replace` / `reopen` / `add` place a remark that fits nowhere, `queue` / `skip` park it or drop it | The goal needs changing or new acceptance items; or you said something new and the AI cannot tell where it belongs |
+| `goal_item` | Record one piece of progress: `action:"accept"` ticks an acceptance item (with a re-runnable command), `milestone` records a milestone, `round` records what this round set out to do | Something is genuinely done and you tick it; or a milestone is worth leaving a trace |
+| `goal_claim` | One call records the ack, pulls the occupancy board and registers the files this session will touch | Several sessions edit one repo and you fear overwriting each other |
+| `goal_query` | Read-only: `what:"status"` shows how far it got, `"history"` shows what changed and why, `"debts"` shows what is still owed | You want progress / history / debts without opening the panel |
+| `goal_todo` | Debts and follow-ups: `action:"owe"` records one (evidence required), `settle` settles one, `settleQueue` closes a loose end outright | You said "I will do X later"; or something is truly done / you decided not to chase it |
 
 ## Configuration options
 
