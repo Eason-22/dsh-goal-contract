@@ -77,7 +77,7 @@ test('③ 不同工具互不影响：A 失败不动 B 的计数', () => {
 });
 
 test('④ 只读工具连续失败 10 次 → shouldInterrupt 恒 false（白名单）', () => {
-  // 白名单必须包含任务要求的这 12 个只读工具名。
+  // 白名单必须包含任务要求的只读工具名（个数以 READONLY_TOOL_NAMES 为准，别在注释里写死）。
   const required = [
     'read',
     'grep',

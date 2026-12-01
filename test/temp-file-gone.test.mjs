@@ -96,7 +96,7 @@ test('★ P0-2：文件已删除 → 标「文件已删」并给批量清账提�
     const result = await debtsTool(ledgerWith([tempDebt(gone)])).execute({}, EXEC);
     assert.equal(result.ok, true);
     assert.match(result.message, /文件已删/, '文件不在了就必须标出来，否则账本在说谎');
-    assert.match(result.message, /goal_settle/, '要给一句怎么清账的话（用户不知道下一步做什么）');
+    assert.match(result.message, /goal_todo/, '要给一句怎么清账的话（用户不知道下一步做什么）');
 });
 
 test('★ P0-2：文件仍在 → 不标「文件已删」', async () => {

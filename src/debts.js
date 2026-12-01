@@ -783,7 +783,7 @@ export function buildDebtBriefing(debts, now = Date.now(), { limit = DEBT_BRIEF_
         `【欠账提醒】还有 ${sorted.length} 条没清：`,
         ...lines,
         ...(tail === '' ? [] : [tail]),
-        '清掉用 goal_settle（临时文件要确认真删了），新欠账用 goal_owe。',
+        '清掉用 goal_todo（action:"settle"，临时文件要确认真删了），新欠账用 goal_todo（action:"owe"）。',
     ].join('\n');
 }
 
@@ -1387,7 +1387,7 @@ export const INJECTION_LINE_MARKERS = Object.freeze([
     '【轮次控制】',
     // t48 的「先提醒、后落账」注入
     '疑似承诺（未入账）：',
-    '如属实请用 goal_owe 记录，不实请忽略。',
+    '如属实请用 goal_todo（action:"owe"）记录，不实请忽略。',
 ]);
 
 /** ★★ t50：段落级注入（从这一行起，**到文末**都不是真人的话）。 */
@@ -1938,7 +1938,7 @@ export function buildPromisePendingText(entries) {
         .slice(0, PROMISE_PENDING_LIMIT);
     if (list.length === 0) return '';
     const lines = list.map((item) => `疑似承诺（未入账）：${item.sentence.trim()}`);
-    lines.push('如属实请用 goal_owe 记录，不实请忽略。');
+    lines.push('如属实请用 goal_todo（action:"owe"）记录，不实请忽略。');
     return lines.join('\n');
 }
 

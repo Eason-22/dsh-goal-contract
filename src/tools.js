@@ -182,6 +182,11 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //   ★ 老名字都**留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
     'goal_query',
+    // ★★★ task-A-3：`goal_owe` + `goal_settle` + `goal_settle_queue` 合并成的
+    //   **对外唯一待办入口**（`action` 选做哪一件：记一笔 / 销一笔 / 销一条待办）。
+    //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+    //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+    'goal_todo',
 ]);
 
 /**
@@ -199,6 +204,14 @@ export const GOAL_TOOL_NAMES = Object.freeze([
  *   ★ 去掉的三个都**合并进 `goal_query`**（一个入口，`what` 选查什么：
  *     status=进度仪表盘 / history=契约台账 / debts=欠账清单）。
  *
+ * ★ 本轮（task-A-3）的内容 = 在 task-A-2 的 12 个基础上，
+ *   **去掉** `goal_owe` / `goal_settle` / `goal_settle_queue`，
+ *   **加上** `goal_todo` ⇒ 10 个。
+ *   ★ 去掉的三个都**合并进 `goal_todo`**（一个入口，`action` 选做哪一件：
+ *     owe=记一笔欠账 / settle=销一笔欠账 / settleQueue=销一条待办）。
+ *   ★ 注意 `goal_todo` **不是只读**（settle 会写账本）——它**不在**
+ *     `src/index.js` 的 `READONLY_TOOL_NAMES` 白名单里（查待办不许被算成「写工具失败」）。
+ *
  * ★ 老名字**留在定义里**是有意的：几十个测试文件直接调 `goal_status` /
  *   `goal_history` / `goal_debts` 的定义（它们测行为），定义还在就一个都不许改。
  *
@@ -210,17 +223,17 @@ export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
     'goal_milestone',
     'goal_accept',
     'goal_complete',
-    'goal_owe',
-    'goal_settle',
     // ★★ 合并进 goal_claim：`goal_ack`（只记对账）与 `goal_contract_claim`
     //   （对账 + 看板 + 登记占用）合并成一个入口 —— 老名字不再对外暴露。
     'goal_claim',
     'goal_round',
     'goal_route',
-    'goal_settle_queue',
     // ★★★ 合并进 goal_query：`goal_status`（进度仪表盘）/ `goal_history`（契约台账）/
     //   `goal_debts`（欠账清单）三个只读查询合成一个入口 —— 老名字不再对外暴露。
     'goal_query',
+    // ★★★ task-A-3：合并进 goal_todo：`goal_owe`（记一笔欠账）/ `goal_settle`（销一笔欠账）/
+    //   `goal_settle_queue`（销一条待办）三个**写类**动作合成一个入口 —— 老名字不再对外暴露。
+    'goal_todo',
 ]);
 
 /**
@@ -2097,6 +2110,28 @@ export const QUEUE_SETTLE_STATUSES = Object.freeze(['done', 'dropped']);
 export const QUEUE_SETTLE_ALLOWED_KEYS = Object.freeze(['id', 'text', 'status', 'reason']);
 
 /**
+ * ★★★ task-A-3：`goal_todo` 的三个动作（一个入口替代三个老工具）。
+ *
+ * ★ 为什么是这三个：它们是「待办」这一族的三件事 ——
+ *   记一笔欠账（owe）/ 销一笔欠账（settle）/ 销一条待办（settleQueue）。
+ *   ★ 查待办（debts）**不在这儿** —— 那是只读查询，第 2 组已经并进 `goal_query`。
+ */
+export const GOAL_TODO_ACTIONS = Object.freeze(['owe', 'settle', 'settleQueue']);
+
+/**
+ * ★★★ task-A-3：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
+ *
+ * ★ 直接**复用**三个老工具各自的白名单常量（{@link OWE_ALLOWED_KEYS} /
+ *   {@link SETTLE_ALLOWED_KEYS} / {@link QUEUE_SETTLE_ALLOWED_KEYS}）——
+ *   不许另写一套：写第二套就会漂移（老工具改了字段，这里还按老的拒）。
+ */
+export const GOAL_TODO_ACTION_KEYS = Object.freeze({
+    owe: OWE_ALLOWED_KEYS,
+    settle: SETTLE_ALLOWED_KEYS,
+    settleQueue: QUEUE_SETTLE_ALLOWED_KEYS,
+});
+
+/**
  * `goal_settle_queue`（**直接销账**）专用的输出契约。
  *
  * ★ 为什么单独一份：它多返回几个字段（销掉的是哪条 / 相似度 / 当前还开着哪些），
@@ -2367,7 +2402,7 @@ const DEBTS_QUERY_OUTPUT = {
  */
 const NEW_GOAL_PROMPT = '目标全部完成。'
     + '去 goal_query（what:"debts"）看看还剩哪些没做完的事，挑 1–2 条最相关、最要紧的问用户要不要开个新目标来做。'
-    + '用户说不用，就把那几条逐条 goal_settle({how:"waive", why:"用户确认不用做"}) 关掉 —— 关掉之后就不会再提醒了。';
+    + '用户说不用，就把那几条逐条 goal_todo({action:"settle", how:"waive", why:"用户确认不用做"}) 关掉 —— 关掉之后就不会再提醒了。';
 
 /**
  * 这场会话**还没清**的欠账（**只读**：不写账本）。
@@ -2551,6 +2586,61 @@ const GOAL_QUERY_OUTPUT = {
         const totalCount = Number(value?.totalCount ?? 0);
         const progress = Number(value?.progress ?? 0);
         return [{ type: 'text', text: `完成度：${doneCount}/${totalCount}（${progress}%）` }];
+    },
+};
+
+/**
+ * ★★★ task-A-3：`goal_todo` 的输出契约（一个入口、三种返回形状）。
+ *
+ * ★ 为什么顶层是 `additionalProperties: true`（**不是**严格模式）：
+ *   `action` 决定走哪条路 —— owe（记欠账）/ settle（销欠账）/ settleQueue（销待办），
+ *   三条路的返回字段**完全不同**（与 {@link GOAL_QUERY_OUTPUT} 同一个做法：
+ *   用严格 schema 的话，另外两条路会当场报「X is not a declared property」而整只工具报废）。
+ *
+ * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
+ */
+const GOAL_TODO_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            ok: { type: 'boolean' },
+            status: { type: 'string' },
+            message: { type: 'string' },
+            // —— ① owe / settle 那条路（DEBT_TOOL_OUTPUT 的形状）——
+            kind: { type: 'string', enum: [...LEDGER_ALL_KINDS] },
+            debtId: { type: 'string' },
+            debtStatus: { type: 'string', enum: [...DEBT_STATES] },
+            debtType: { type: 'string', enum: [...DEBT_KINDS] },
+            openCount: { type: 'integer' },
+            ledgerHealth: { type: 'string', enum: ['ok', 'missing', 'unreadable'] },
+            debts: { type: 'array', items: { type: 'object' } },
+            // —— ② settleQueue 那条路（QUEUE_SETTLE_TOOL_OUTPUT 的形状）——
+            revision: { type: 'integer' },
+            settledId: { type: 'string' },
+            settledStatus: { type: 'string', enum: [...QUEUE_SETTLE_STATUSES] },
+            settledText: { type: 'string' },
+            changed: { type: 'boolean' },
+            matchedBy: { type: 'string', enum: ['id', 'text'] },
+            similarity: { type: 'number' },
+            minScore: { type: 'number' },
+            open: { type: 'array', items: { type: 'object' } },
+        },
+        additionalProperties: true,
+    },
+    // ★ render 的签名是 `(args, value)`，返回值必须是**内容数组**（不是字符串）。
+    //   宿主会用一份「最小样例值」调 render（那里面没有本工具的字段），
+    //   所以这里不能假设 value.debts / value.open 一定存在 —— 缺了就退化成一句人话。
+    render: (_args, value) => {
+        const message = String(value?.message ?? '').trim();
+        if (message !== '') return [{ type: 'text', text: message }];
+        if (Array.isArray(value?.debts)) {
+            return [{ type: 'text', text: `未清欠账 ${value.debts.length} 条` }];
+        }
+        if (Array.isArray(value?.open)) {
+            return [{ type: 'text', text: `当前还开着 ${value.open.length} 条待办` }];
+        }
+        return [{ type: 'text', text: '待办已处理' }];
     },
 };
 
@@ -4050,7 +4140,7 @@ downgradeApproved = null,
                 sessionId: goalId,
                 type: 'owed',
                 content: '验收员未评审：' + where + '的证据没经过有效二审（这条不算完成，欠一次人工复核）',
-                evidence: 'goal_accept 返回 reviewerDown=true（' + (String(reason ?? '').trim() || '未说明原因') + '）；用 goal_query（what:"debts"）查看、goal_settle 清账',
+                evidence: 'goal_accept 返回 reviewerDown=true（' + (String(reason ?? '').trim() || '未说明原因') + '）；用 goal_query（what:"debts"）查看、goal_todo（action:"settle"）清账',
                 dueHint: '',
                 source: 'auto',
                 check,
@@ -6193,7 +6283,7 @@ downgradeApproved = null,
             message: `已记一条欠账（${debtKindLabel(result.debt?.type)}）：${result.debt?.content ?? ''}`
                 + `｜证据：${result.debt?.evidence ?? ''}`
                 + `${result.debt?.dueHint ? `｜什么时候还：${result.debt.dueHint}` : ''}`
-                + `。欠账 id：${result.debtId}（清账用 goal_settle，id 填这个）。`
+                + `。欠账 id：${result.debtId}（清账用 goal_todo（action:"settle"），id 填这个）。`
                 + `这个会话现在有 ${pending.length} 条未清欠账。`,
         };
     };
@@ -6326,7 +6416,7 @@ downgradeApproved = null,
                 debts: pendingDebts.map((debt) => debtSummary(debt)),
                 openCount: pendingDebts.length,
                 message: `这个目标还不能标完成：还有 ${pendingDebts.length} 条欠账没清。\n${lines.join('\n')}\n`
-                    + '先把这些欠账处理掉（做完了调 goal_settle 清账，id 见上），再调用 goal_complete。'
+                    + '先把这些欠账处理掉（做完了调 goal_todo（action:"settle"）清账，id 见上），再调用 goal_complete。'
                     + (coveredDebts.length > 0
                         ? `\n（另有 ${coveredDebts.length} 条欠账挂在**已完成**的验收上 —— 按 goal_query（what:"debts"）的同一口径，`
                             + '它们不用再追、不挡路，见 goal_query（what:"debts"）的 coveredByMilestone。）'
@@ -6926,7 +7016,7 @@ downgradeApproved = null,
             status: 'ok',
             message: `欠账 ${items.length} 条（范围内共 ${debtRows.length} 条欠账，会话 ${scope}）：\n${lines.join('\n')}`
             + (goneCount > 0
-                ? `\n\n其中 ${goneCount} 条**临时文件已经删掉了**，可以直接 goal_settle(id, how="done") 清掉。`
+                ? `\n\n其中 ${goneCount} 条**临时文件已经删掉了**，可以直接 goal_todo({action:"settle", id, how:"done"}) 清掉。`
                 : '')
             + (coveredItems.length > 0
                 ? `\n\n另有 ${coveredItems.length} 条**已并入已完成的验收**（不在主清单里，见 coveredByMilestone）—— 它们还在账本里，只是那条验收做完了，不用再追。`
@@ -7924,7 +8014,7 @@ downgradeApproved = null,
         if (unknown.length > 0) {
             return failure(
                 goalId,
-                `goal_settle_queue 不接受这些字段：${unknown.join('、')}`
+                `goal_todo 不接受这些字段：${unknown.join('、')}`
                 + `（只接受 ${QUEUE_SETTLE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
             );
         }
@@ -7935,21 +8025,21 @@ downgradeApproved = null,
         if (!QUEUE_SETTLE_STATUSES.includes(status)) {
             return failure(
                 goalId,
-                `goal_settle_queue 的 status 只许是 ${QUEUE_SETTLE_STATUSES.join(' / ')}`
+                `goal_todo 的 status 只许是 ${QUEUE_SETTLE_STATUSES.join(' / ')}`
                 + `（收到「${status}」）—— 本次没有写入账本。`,
             );
         }
         if (reason === '') {
             return failure(
                 goalId,
-                'goal_settle_queue 必须写 reason（为什么销这一条）—— 没有理由的销账说不清，'
+                'goal_todo 必须写 reason（为什么销这一条）—— 没有理由的销账说不清，'
                 + '本次没有写入账本。',
             );
         }
         if (wantedId === '' && wantedText === '') {
             return failure(
                 goalId,
-                'goal_settle_queue 要销哪条？给 id（精确指定）或 text（按文字挑最像的一条）'
+                'goal_todo 要销哪条？给 id（精确指定）或 text（按文字挑最像的一条）'
                 + '—— 本次没有写入账本。',
             );
         }
@@ -8399,7 +8489,7 @@ downgradeApproved = null,
             description: '标记本次会话的目标已完成：写进账本（带完成时刻与原因），'
                 + '并把 DSH 原生目标一并收尾（自动续跑随之停止）。'
                 + '必须写清理由（至少 8 个字符）；已完成过的目标不用重复完成。'
-                + '★ 有未清欠账时**会被拒绝** —— 先用 goal_settle 把欠账清掉。'
+                + '★ 有未清欠账时**会被拒绝** —— 先用 goal_todo（action:"settle"）把欠账清掉。'
                 + '★★ 验收没做完（挂着的里程碑还有没标完成的）时**也会被拒绝**，'
                 + '并逐条告诉你还差哪几个 —— 先用 goal_accept 标完再收尾。',
             parameters: strictObject({
@@ -8645,6 +8735,80 @@ downgradeApproved = null,
                 return failure(goalIdOf(ctx), `goal_query 的 what 只能是 status / history / debts（收到：${what === '' ? '(空)' : what}）`);
             },
         },
+        {
+            // ★★★ task-A-3：`goal_owe` + `goal_settle` + `goal_settle_queue` 合并成的
+            //   **对外唯一待办入口**（`action` 选做哪一件）。
+            //   ★ 老名字**仍留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+            //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+            name: 'goal_todo',
+            description: '★ 待办三件事，一个入口（用 action 选做哪一件）。'
+                + '① **owe** —— 记一条「欠账」：说过要做还没做的事。'
+                + '四种类型：promise（承诺）/ owed（欠交付）/ loose-end（尾巴）/ temp-file（临时文件）。'
+                + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
+                + '② **settle** —— 处理一条欠账：how=done（清掉了）/ doing（在做了）/ reopen（撤销清账）/ waive（豁免）。'
+                + '临时文件类的欠账，how=done 时会**核对那个路径是不是已经不在了** —— 还在就不许说清掉了。'
+                + '③ **settleQueue** —— **直接销掉**一条未完结事项（不必绕道 goal_route）：'
+                + '销成 done（做完了）或 dropped（不做了）。'
+                + '★ 每次调用只认 action 指定的那一路字段，多写一个就当没看见 → 明确失败，本次没有写入账本。'
+                + '★ 欠账 id 从 action="owe" 的返回值里拿（记完会返回这条欠账的 id）。'
+                + '★ **查**待办用 goal_query（what="debts"）—— 那是只读的，本工具是写账本的。',
+            parameters: strictObject({
+                action: {
+                    type: 'string',
+                    enum: [...GOAL_TODO_ACTIONS],
+                    description: '做哪一件：owe（记一笔欠账）/ settle（销一笔欠账）/ settleQueue（销一条待办）。',
+                },
+                // —— action="owe" 用 ——
+                type: { type: 'string', enum: [...DEBT_KINDS], description: '欠账类型（承诺 / 欠交付 / 尾巴 / 临时文件）—— 仅 action="owe"。' },
+                content: { type: 'string', description: '欠的是什么（一句话，进台账给面板显示）—— 仅 action="owe"。' },
+                evidence: { type: 'string', description: '证据：在哪里能核对（路径 / 命令 / 链接）—— 仅 action="owe"，必填。' },
+                dueHint: { type: 'string', description: '什么时候还（可选，比如「周三前」）—— 仅 action="owe"。' },
+                check: { type: 'string', description: '这条欠账是哪个自动检查项发现的（可选）—— 仅 action="owe"。' },
+                milestone: { type: 'string', description: '这条欠账并入契约里的哪条验收（可选，写验收序号或标题原文）—— 仅 action="owe"。' },
+                // —— action="settle" 用 ——
+                how: { type: 'string', enum: [...DEBT_SETTLE_ACTIONS], description: '怎么处理：done / doing / reopen / waive —— 仅 action="settle"。' },
+                why: { type: 'string', description: '豁免（how=waive）时必填：为什么这条不用再追了 —— 仅 action="settle"。' },
+                // —— action="settleQueue" 用 ——
+                text: { type: 'string', description: '按文字挑一条未完结事项（挑最像的那条）—— 仅 action="settleQueue"。' },
+                status: { type: 'string', enum: [...QUEUE_SETTLE_STATUSES], description: '销成什么：done（做完了）/ dropped（不做了）—— 仅 action="settleQueue"。' },
+                reason: { type: 'string', description: '为什么销这一条（**必填**，会进账本、可审计）—— 仅 action="settleQueue"。' },
+                // —— action="settle" 与 action="settleQueue" 共用 ——
+                id: { type: 'string', description: '要处理的那一条的 id —— action="settle" 是欠账 id（记欠账时返回的那个），action="settleQueue" 是队列条目 id。' },
+            }, ['action']),
+            output: GOAL_TODO_OUTPUT,
+            // ★ 直接复用三个现成 handler，**不重写逻辑**：
+            //   owe → handleOwe；settle → handleSettle；settleQueue → handleSettleQueue。
+            execute: async (input, ctx) => {
+                const action = String(input?.action ?? '').trim();
+                const goalId = goalIdOf(ctx);
+                if (!GOAL_TODO_ACTIONS.includes(action)) {
+                    // ★ `action` 不认识 → 如实说清三个合法值，**不抛异常**（抛出去整次调用就崩了）。
+                    return failure(goalId, `goal_todo 的 action 只能是 ${GOAL_TODO_ACTIONS.join(' / ')}（收到：${action === '' ? '(空)' : action}）`);
+                }
+                const allowed = GOAL_TODO_ACTION_KEYS[action] ?? [];
+                // ★ 每次调用只认 action 指定的那一路字段：多写一个就当没看见 → 明确失败，
+                //   **本次没有写入账本**（与三个老工具同一口径；只是措辞点名 goal_todo，
+                //   不点那三个**已经不对外暴露**的老名字 —— 模型照抄会撞「未知工具」）。
+                const unknown = Object.keys(input ?? {})
+                    .filter((key) => key !== 'action' && !allowed.includes(key));
+                if (unknown.length > 0) {
+                    return failure(
+                        goalId,
+                        `goal_todo（action=${action}）不接受这些字段：${unknown.join('、')}`
+                        + `（这一路只接受 ${allowed.join(' / ')}）—— 本次没有写入账本。`,
+                    );
+                }
+                // ★ 只把这一路认识的字段递给 handler（`action` 自己摘掉 ——
+                //   它不是三个 handler 认识的字段，带过去会被当成「多写的字段」拒掉）。
+                const args = {};
+                for (const key of allowed) {
+                    if (input && Object.prototype.hasOwnProperty.call(input, key)) args[key] = input[key];
+                }
+                if (action === 'owe') return handleOwe(args, ctx);
+                if (action === 'settle') return handleSettle(args, ctx);
+                return handleSettleQueue(args, ctx);
+            },
+        },
     ];
 }
 
@@ -8716,7 +8880,7 @@ export function registerGoalTools(ctx, {
         let registered = 0;
         // ★★★ task-A-1：**只注册对外可见的那一份**。
         //   `goal_ack` / `goal_contract_claim` 仍留在 `definitions` 里（老测试照常能调），
-        //   但真机的工具列表里只出现 {@link GOAL_TOOL_NAMES_VISIBLE} 那 14 个。
+        //   但真机的工具列表里只出现 {@link GOAL_TOOL_NAMES_VISIBLE} 那一批（个数以它为准，别在这里写死数字——每到一组都会变）。
         const visibleDefinitions = definitions.filter(
             (definition) => GOAL_TOOL_NAMES_VISIBLE.includes(definition.name),
         );

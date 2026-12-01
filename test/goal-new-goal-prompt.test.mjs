@@ -162,7 +162,7 @@ test('① 验收全做完 + 还有未清欠账 → newGoalPrompt 非空（引导
         assert.equal(typeof value.newGoalPrompt, 'string', '这个字段永远在，且是字符串');
         assert.notEqual(value.newGoalPrompt, '', '全做完 + 还有未清欠账 → 必须给引导');
         assert.ok(value.newGoalPrompt.includes('goal_query'), '引导要指路：去 goal_query 看还剩什么');
-        assert.ok(value.newGoalPrompt.includes('goal_settle'), '引导要给出「关掉就不提醒」的做法');
+        assert.ok(value.newGoalPrompt.includes('goal_todo'), '引导要给出「关掉就不提醒」的做法（点名 goal_todo）');
         assert.ok(value.newGoalPrompt.includes('新目标'), '引导要说清是「开新目标」');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

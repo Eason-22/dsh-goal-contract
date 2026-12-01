@@ -99,9 +99,11 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
     //   `goal_contract_claim` 与无契约闸的出口 `goal_declare` —— 否则「照抄这一句就够」是假的：
     //   模型按提示去调 goal_contract_claim，它自己先被对账闸拦。
     // ★★★ task-A-1：再补上**合并后的对外入口** `goal_claim` —— 闸将来开开时它也必须能通行，
-    //   否则 goal_claim 会被自己的闸拦住 ⇒ 死锁。数量仍**精确匹配**（7 个，不是「至少包含」）。
-    ['goal_ack', 'goal_amend', 'goal_claim', 'goal_contract_claim', 'goal_debts', 'goal_declare', 'goal_history', 'goal_query'],
-    '★ 对账类名单：既有对账动作，也含**自救出口**（claim / declare / 合并入口 goal_claim）',
+    //   否则 goal_claim 会被自己的闸拦住 ⇒ 死锁。数量仍**精确匹配**（个数以下面的 deepEqual 为准，别在注释里写死数字）。
+    // ★★★ task-A-3：再补上**合并后的对外待办入口** `goal_todo` —— 同一条理由：
+    //   闸将来开开时它也必须能通行，否则 goal_todo 会被自己的闸拦住 ⇒ 死锁。
+    ['goal_ack', 'goal_amend', 'goal_claim', 'goal_contract_claim', 'goal_debts', 'goal_declare', 'goal_history', 'goal_query', 'goal_todo'],
+    '★ 对账类名单：既有对账动作，也含**自救出口**（claim / declare / 合并入口 goal_claim / goal_todo）',
   );
   // ★★★ t64：白名单里**每一个**工具都必须在真实工具注册表里存在（防幽灵工具再混进来）。
   for (const tool of ACK_GATE_PASS_TOOLS) {

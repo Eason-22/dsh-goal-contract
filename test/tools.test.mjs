@@ -150,10 +150,11 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
   }
 });
 
-test('★★★ task-A-2：对外可见名单 = 12 个（含 goal_query，不含 goal_status / goal_history / goal_debts）', () => {
-  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 12, '★ 对外可见名单必须是 12 个');
+test('★★★ task-A-3：对外可见名单 = 10 个（含 goal_todo，不含 goal_owe / goal_settle / goal_settle_queue）', () => {
+  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 10, '★ 对外可见名单必须是 10 个');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_claim'), '★ 对外可见名单里必须有 goal_claim');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '★ 对外可见名单里必须有 goal_query');
+  assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '★ 对外可见名单里必须有 goal_todo');
   assert.ok(
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_ack'),
     '★ goal_ack 已合并进 goal_claim，不再对外暴露',
@@ -174,14 +175,23 @@ test('★★★ task-A-2：对外可见名单 = 12 个（含 goal_query，不含
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_debts'),
     '★ goal_debts 已合并进 goal_query，不再对外暴露',
   );
-  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 17 个 = 老 16 + goal_query。
-  assert.equal(GOAL_TOOL_NAMES.length, 17, '★ 定义清单必须是 17 个（老 16 + goal_query）');
+  // ★★★ task-A-3：三个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
+  for (const old of ['goal_owe', 'goal_settle', 'goal_settle_queue']) {
+    assert.ok(
+      !GOAL_TOOL_NAMES_VISIBLE.includes(old),
+      `★ ${old} 已合并进 goal_todo，不再对外暴露`,
+    );
+    assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
+  }
+  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 18 个 = 老 16 + goal_query + goal_todo。
+  assert.equal(GOAL_TOOL_NAMES.length, 18, '★ 定义清单必须是 18 个（老 16 + goal_query + goal_todo）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_history'), '★ goal_history 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_debts'), '★ goal_debts 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_todo'), '★ goal_todo 在定义里');
   // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
   for (const name of GOAL_TOOL_NAMES_VISIBLE) {
     assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);

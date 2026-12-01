@@ -1210,6 +1210,9 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     // ★★★ task-A-2：合并后的**对外查询入口** goal_query 同样必须能通行 ——
     //   「先看一眼状态再干活」是合法动作，被自己的闸拦住就是死锁。
     'goal_query',
+    // ★★★ task-A-3：合并后的**对外待办入口** goal_todo 同样必须能通行 ——
+    //   闸将来开开时它也必须能通行，否则 goal_todo 会被自己的闸拦住 ⇒ 死锁。
+    'goal_todo',
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
@@ -2215,7 +2218,7 @@ export function reduceWaivedAcceptance(entries) {
 export const ACK_TOOL_NAMES = Object.freeze(['goal_ack']);
 
 /** 清账类工具的**名字**（拿不到它就清不掉欠账）。 */
-export const SETTLE_TOOL_NAMES = Object.freeze(['goal_settle']);
+export const SETTLE_TOOL_NAMES = Object.freeze(['goal_todo']);
 
 /**
  * t31（C1）：这个调用方**能不能拿到**这些目标工具（口径照抄 {@link canDeclareGoalTools}）。
@@ -2397,6 +2400,10 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     //   claim 工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
     'goal_claim',
     'goal_round',
+    // ★★★ task-A-3：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_owe /
+    //   goal_settle），却拦不住合并后的 goal_todo ⇒ 唯一对外暴露的待办工具
+    //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
+    'goal_todo',
 ]);
 
 /**
@@ -2801,6 +2808,11 @@ export const OWN_TOOL_NAMES = Object.freeze([
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
     'goal_query',
+    // ★★★ task-A-3：合并入口 —— `goal_owe` + `goal_settle` + `goal_settle_queue`
+    //   三合一（对外只暴露 `goal_todo`）。
+    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
+    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
+    'goal_todo',
 ]);
 
 /**
@@ -2929,7 +2941,7 @@ export function nativeGoalSetsComplete(args) {
  */
 export const NATIVE_GOAL_COMPLETE_DENY_TEXT = '目标是否完成由用户判断，模型不能自己宣布收尾。'
     + '还有活没干完：先用 goal_route(action="add") 把没做完的事加进目标，再继续做 —— '
-    + '你脑子里那些『还没做的几件事』要先落进目标或 goal_owe，不能只写在汇报正文里 —— 系统看不见正文。'
+    + '你脑子里那些『还没做的几件事』要先落进目标或 goal_todo（action:"owe"），不能只写在汇报正文里 —— 系统看不见正文。'
     + '里程碑都做完了：在汇报里直接问用户「还有没有什么要补充的？还有没有什么问题？」，'
     + '拿到「没有 / 通过 / 可以」这类肯定答复才算完成。'
     + '已经拿到肯定答复：让用户在面板上点完成，或用 goal_complete 写清 reason，不要用原生 update_goal。'

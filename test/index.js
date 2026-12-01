@@ -42,6 +42,8 @@ import './ledger-migrate.test.mjs';
 import './tools.test.mjs';
 // ★★★ task-A-2：goal_query（goal_status + goal_history + goal_debts 三合一）—— 6 条行为级用例。
 import './goal-query.test.mjs';
+// ★★★ task-A-3：goal_todo（goal_owe + goal_settle + goal_settle_queue 三合一）—— 7 条行为级用例。
+import './goal-todo.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';
 import './state-route-auth.test.mjs';

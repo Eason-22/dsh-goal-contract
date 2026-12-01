@@ -226,7 +226,7 @@ test('⑦ 拒绝文案：说清谁说了算 + 现在该做什么 + 后果，且�
     assert.match(text, /用户/, '★ 要说清「完成由用户判断」');
     // ② 现在该做什么（三种情形）。
     assert.match(text, /goal_route\(action="add"\)/, '★ 要给出「还有活没干完」的出口');
-    assert.match(text, /goal_owe/, '★ 要提醒「还没做的几件事」先落进目标或 goal_owe');
+    assert.match(text, /goal_todo/, '★ 要提醒「还没做的几件事」先落进目标或 goal_todo');
     assert.match(text, /还有没有什么要补充的？/, '★ 要教「直接问用户」');
     assert.match(text, /goal_complete/, '★ 要给出「用户已点头」的出口');
     assert.match(text, /update_goal/, '★ 要点名「不要用原生 update_goal」');

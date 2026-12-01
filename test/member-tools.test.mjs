@@ -43,23 +43,23 @@ test('★★ 口径照抄先例：拿不到 goal_ack / goal_settle → false（�
     const readOnly = toolsWith([]);
     const execution = { agent: AGENT };
     assert.equal(canUseGoalTools(readOnly, execution, ACK_TOOL_NAMES), false, '★ 只读成员拿不到 goal_ack');
-    assert.equal(canUseGoalTools(readOnly, execution, SETTLE_TOOL_NAMES), false, '★ 只读成员拿不到 goal_settle');
+    assert.equal(canUseGoalTools(readOnly, execution, SETTLE_TOOL_NAMES), false, '★ 只读成员拿不到 goal_todo');
     assert.equal(canDeclareGoalTools(readOnly, execution), false, '★ canDeclareGoalTools 先例同样是 false');
 });
 
 test('★★ 工具齐全 → true（可写成员照旧能对账、能清账）', () => {
-    const writable = toolsWith(['goal_declare', 'goal_ack', 'goal_settle']);
+    const writable = toolsWith(['goal_declare', 'goal_ack', 'goal_todo']);
     const execution = { agent: AGENT };
     assert.equal(canUseGoalTools(writable, execution, ACK_TOOL_NAMES), true);
     assert.equal(canUseGoalTools(writable, execution, SETTLE_TOOL_NAMES), true);
-    assert.equal(canUseGoalTools(writable, execution, ['goal_ack', 'goal_settle']), true, '★ 多个名字全都要拿得到');
+    assert.equal(canUseGoalTools(writable, execution, ['goal_ack', 'goal_todo']), true, '★ 多个名字全都要拿得到');
     assert.equal(canDeclareGoalTools(writable, execution), true);
 });
 
 test('★★ 多名字：缺一个就算做不到（全都要有）', () => {
     const half = toolsWith(['goal_ack']);
     const execution = { agent: AGENT };
-    assert.equal(canUseGoalTools(half, execution, ['goal_ack', 'goal_settle']), false,
+    assert.equal(canUseGoalTools(half, execution, ['goal_ack', 'goal_todo']), false,
         '★★ 只拿得到一个也不行 —— 清账那一步它做不了');
     assert.equal(canUseGoalTools(half, execution, ACK_TOOL_NAMES), true);
 });
@@ -94,14 +94,14 @@ test('★★ t2：契约对账注入点已删除；欠账简报注入仍接 canU
     assert.ok(debtIndex > 0, '★ 找不到欠账简报');
     const debtWindow = SOURCE.slice(Math.max(0, debtIndex - 900), debtIndex + 400);
     assert.match(debtWindow, /canUseGoalTools\(/, '★★ 欠账提醒注入没接 canUseGoalTools');
-    assert.match(debtWindow, /SETTLE_TOOL_NAMES/, '★★ 欠账提醒注入没用 goal_settle 的名字表');
+    assert.match(debtWindow, /SETTLE_TOOL_NAMES/, '★★ 欠账提醒注入没用 goal_todo 的名字表');
     assert.match(debtWindow, /const debtText = canSettleNow \? debtTextAll : '';/, '★★ 清不掉欠账的成员仍会收到欠账清单');
 });
 
 // ── ④ 只读成员：两段文案都不出现 ───────────────────────────────────────────
 test('★★ 只读成员（拿不到 goal_settle）→ 欠账清单不出现；反证：可写成员仍收到', () => {
     const readOnly = toolsWith([]);
-    const writable = toolsWith(['goal_settle']);
+    const writable = toolsWith(['goal_todo']);
     const execution = { agent: AGENT };
 
     // 与 index.js 同一口径渲染两段文案（判定为假 → 文案为空串）。
@@ -109,7 +109,7 @@ test('★★ 只读成员（拿不到 goal_settle）→ 欠账清单不出现；
         const canSettleNow = canUseGoalTools(tools, execution, SETTLE_TOOL_NAMES);
         // ★★ t2：契约对账那一段整段删除 —— 无论谁是成员都不再注入。
         const contractCheckTip = '';
-        const debtTextAll = '[欠账] 处理方式：做完了调 goal_settle 清掉';
+        const debtTextAll = '[欠账] 处理方式：做完了调 goal_todo（action:"settle"）清掉';
         const debtText = canSettleNow ? debtTextAll : '';
         return { contractCheckTip, debtText };
     };
@@ -120,5 +120,5 @@ test('★★ 只读成员（拿不到 goal_settle）→ 欠账清单不出现；
 
     const writableTips = renderTips(writable);
     assert.equal(writableTips.contractCheckTip, '', '★ t2：可写成员也不再收到对账提醒');
-    assert.match(writableTips.debtText, /goal_settle/, '★ 反证：可写成员仍收到欠账清账指引');
+    assert.match(writableTips.debtText, /goal_todo/, '★ 反证：可写成员仍收到欠账清账指引');
 });

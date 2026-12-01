@@ -154,7 +154,7 @@ test('★ t48：待确认区里命中的候选**不写账本** —— 只靠 bui
     // 这一条是「先提醒、后落账」的口径：函数本身只产文本，没有任何落账动作。
     const text = buildPromisePendingText([{ sentence: SAMPLES[6].sentence }]);
     assert.match(text, /疑似承诺（未入账）/);
-    assert.match(text, /如属实请用 goal_owe 记录，不实请忽略。/);
+    assert.match(text, /如属实请用 goal_todo（action:"owe"）记录，不实请忽略。/);
     assert.equal(buildPromisePendingText([]), '', '空队列 → 不注入');
 });
 
@@ -166,7 +166,7 @@ test('★ t48：注入文本**每次最多 3 条**，且带建议与豁免句', 
     assert.equal(lines.length, 4, '3 条候选 + 1 句建议');
     assert.match(lines[0], /第 0 条/);
     assert.match(lines[2], /第 2 条/);
-    assert.equal(lines[3], '如属实请用 goal_owe 记录，不实请忽略。');
+    assert.equal(lines[3], '如属实请用 goal_todo（action:"owe"）记录，不实请忽略。');
 });
 
 test('★ t48：过期机制 —— 超过 N 轮未确认自动丢弃，不会无限累积', () => {

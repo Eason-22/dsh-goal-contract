@@ -409,7 +409,7 @@ export function stuckInstruction(action, detail = {}) {
             + '③ 代码知识图谱（查真实调用关系，别凭直觉猜上下游）。'
             + '**把这几份的结论交叉对比**：互相矛盾的地方要说明你采信哪一份、为什么；'
             + '然后**按调研结果自己动手改**。'
-            + '**查到的结论必须写进账本**（用 goal_owe 记一条，evidence 写你查了哪份文档/哪个文件的哪一行），否则不算调研过。';
+            + '**查到的结论必须写进账本**（用 goal_todo（action:"owe"）记一条，evidence 写你查了哪份文档/哪个文件的哪一行），否则不算调研过。';
     }
     if (action === 'research-docs') {
         // ★ 2026-11-07 新增动作（同回合内判据专用，用户拍板要这个措辞）：
@@ -418,7 +418,7 @@ export function stuckInstruction(action, detail = {}) {
             + '① 用 `skill` 工具看官方技能文档（`cordis-plugin-development` / `cordis-composition-reference` 等）；'
             + '② 用 `cordis_inspect_*` 看**宿主实际有什么**（服务列表、事件签名、Slot 树、配置 schema）—— 这比读代码准；'
             + '③ 找**同类官方插件**看同一个 API 怎么用（它们能跑，说明那样写是对的）。'
-            + '**查到的结论必须写进账本**（goal_owe 记一条，evidence 写清看了哪份文档/哪个文件的哪一行），否则不算查过。';
+            + '**查到的结论必须写进账本**（goal_todo（action:"owe"）记一条，evidence 写清看了哪份文档/哪个文件的哪一行），否则不算查过。';
     }
     if (action === 'research-after') {
         // ★ 同上：描述是「同上，但先把调研结论汇报给你，再动手」——
@@ -430,7 +430,7 @@ export function stuckInstruction(action, detail = {}) {
             + '**交叉对比**（矛盾处说明采信哪一份、为什么），'
             + '**然后先向用户汇报**：查到了什么、原来的判断错在哪、接下来要改什么。'
             + '**汇报完再动手改**（不许先改再汇报）。'
-            + '**查到的结论必须写进账本**（goal_owe + evidence 写清查了哪份文档/哪个文件的哪一行），否则不算调研过。';
+            + '**查到的结论必须写进账本**（goal_todo（action:"owe"）+ evidence 写清查了哪份文档/哪个文件的哪一行），否则不算调研过。';
     }
     return '';
 }
