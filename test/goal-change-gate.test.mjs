@@ -326,7 +326,7 @@ test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒�
       '★ 必须有「没有任何字段变化就拒绝」的判断',
     );
     assert.ok(
-      src.includes('里程碑完成或进展请用 goal_milestone'),
+      src.includes('里程碑完成或进展请用 goal_item'),
       '★ 拒绝理由必须告诉调用方正确做法（里程碑 ≠ 目标变更）',
     );
   });
@@ -2322,7 +2322,7 @@ test('★★ t14：给模型的目标提示里必须有「正文写了计划就�
         '★ 关键句必须逐字出现',
     );
     // ③ 两条落法都要写清：落（goal_accept）/ 说清为什么不落。
-    assert.match(prompt, /goal_accept/u, '★ 必须点名 goal_accept（怎么落）');
+    assert.match(prompt, /goal_item/u, '★ 必须点名 goal_accept（怎么落）');
     assert.match(prompt, /在正文里写一句为什么不落/u, '★ 必须给出「落不了」的出路');
     // ④ 提示词原有的三段不许被这次改动挤掉。
     assert.match(prompt, /【用户原话（逐字）】/u);
@@ -2436,7 +2436,7 @@ test('★★ t15/t16：goal_accept 的工具描述里必须逐字有这条硬要
             allDebts: async () => [],
         },
     });
-    const accept = defs.find((one) => one.name === 'goal_accept');
+    const accept = defs.find((one) => one.name === 'goal_item');
     assert.ok(accept, '★ 必须有 goal_accept');
     const desc = String(accept.description ?? '');
     assert.ok(
@@ -2451,7 +2451,7 @@ test('★★ t15/t16：goal_accept 的工具描述里必须逐字有这条硬要
     // ★ F2：括号那半句也逐字钉住（否则 includes 是自引用，常量里改了字不会红）。
     assert.match(
         desc,
-        /用 goal_accept 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的/u,
+        /用 goal_item 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的/u,
         '★ 括号那半句必须逐字钉住',
     );
     assert.match(desc, /在正文里写一句为什么不落/u, '★ 「落不了」的出路也要逐字钉住');
@@ -2483,7 +2483,7 @@ test('★★ t17：普通回合（无 pending route / 无欠账 / 无卡住）�
             '★ 普通回合（没欠账）不该有开工前提醒注入 —— 那条通道的契约就是「全空不注入」',
         );
         // ③ 模型每轮都看得见的那一份：**注册给模型的工具表**（真实注册路径，不是复刻）。
-        const accept = ctx.registered.find((one) => one.name === 'goal_accept');
+        const accept = ctx.registered.find((one) => one.name === 'goal_item');
         assert.ok(accept, '★ 必须真的注册了 goal_accept');
         const visible = String(accept.description ?? '');
         assert.match(
@@ -2494,7 +2494,7 @@ test('★★ t17：普通回合（无 pending route / 无欠账 / 无卡住）�
         // ★ F2：括号里的补充说明也逐字钉住（让常量的每一句都受独立约束）。
         assert.match(
             visible,
-            /用 goal_accept 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的/u,
+            /用 goal_item 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的/u,
             '★ 括号那半句必须逐字钉住',
         );
         assert.match(visible, /在正文里写一句为什么不落/u, '★ 「落不了」的出路也要逐字钉住');

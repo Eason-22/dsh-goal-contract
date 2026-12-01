@@ -110,7 +110,7 @@ test('★★ A/B/C 三项各自指向正确的工具与用法', async () => {
     const third = await acceptWith(accept, exec, SAME_EVIDENCE);
     const options = new Map(third.milestoneLock.options.map((one) => [one.id, one]));
 
-    assert.equal(options.get('resupply').tool, 'goal_accept');
+    assert.equal(options.get('resupply').tool, 'goal_item');
     assert.match(options.get('resupply').how, /和之前不同/u, '★ A 要说清「换一条不同的证据」');
     assert.match(options.get('resupply').how, /原样再交会被直接退回/u, '★ A 要说清原样重复的下场');
 

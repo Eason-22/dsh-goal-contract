@@ -75,7 +75,7 @@ test('★ 必须点明「一次只标一条」，不许攒批', () => {
 test('★ 模板段不超过 10 行', () => {
     const start = BLOCK.indexOf(MARKER);
     assert.ok(start > 0, `★ goal_accept 的工具描述里必须有「${MARKER}」这段`);
-    const end = BLOCK.indexOf('parameters: strictObject({', start);
+    const end = BLOCK.indexOf('parameters: strictObject(', start);
     assert.ok(end > start, '★ 模板段之后必须接 parameters（description 到此为止）');
     const addedLines = BLOCK.slice(start, end)
         .split('\n')

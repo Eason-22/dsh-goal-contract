@@ -150,12 +150,13 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
   }
 });
 
-test('★★★ task-A-3：对外可见名单 = 10 个（含 goal_todo，不含 goal_owe / goal_settle / goal_settle_queue）', () => {
-  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 9, '★ 对外可见名单必须是 9 个');
+test('★★★ task-A-5：对外可见名单 = 7 个（含 goal_item，不含 goal_accept / goal_milestone / goal_round）', () => {
+  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '★ 对外可见名单必须是 7 个（9 − 3 + 1）');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_claim'), '★ 对外可见名单里必须有 goal_claim');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '★ 对外可见名单里必须有 goal_query');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '★ 对外可见名单里必须有 goal_todo');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '★ 对外可见名单里必须有 goal_lifecycle');
+  assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_item'), '★ 对外可见名单里必须有 goal_item');
   assert.ok(
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_ack'),
     '★ goal_ack 已合并进 goal_claim，不再对外暴露',
@@ -176,6 +177,14 @@ test('★★★ task-A-3：对外可见名单 = 10 个（含 goal_todo，不含 
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_debts'),
     '★ goal_debts 已合并进 goal_query，不再对外暴露',
   );
+  // ★★★ task-A-5：三个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
+  for (const old of ['goal_accept', 'goal_milestone', 'goal_round']) {
+    assert.ok(
+      !GOAL_TOOL_NAMES_VISIBLE.includes(old),
+      `★ ${old} 已合并进 goal_item，不再对外暴露`,
+    );
+    assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
+  }
   // ★★★ task-A-3：三个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
   for (const old of ['goal_owe', 'goal_settle', 'goal_settle_queue']) {
     assert.ok(
@@ -184,8 +193,8 @@ test('★★★ task-A-3：对外可见名单 = 10 个（含 goal_todo，不含 
     );
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
-  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 18 个 = 老 16 + goal_query + goal_todo。
-  assert.equal(GOAL_TOOL_NAMES.length, 19, '★ 定义清单必须是 19 个（老 16 + goal_query + goal_todo）');
+  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 20 个 = 老 17 + goal_query + goal_todo + goal_item。
+  assert.equal(GOAL_TOOL_NAMES.length, 20, '★ 定义清单必须是 20 个（19 + goal_item）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
@@ -1582,7 +1591,7 @@ test('★ F-3：首次声明带 done:true 的里程碑 = 降级（没人类许�
 
   assert.equal(rejected.ok, false, '★ 声明里自带 done:true 必须被拒（无证据的自我宣布完成）');
   assert.match(rejected.message, /done/u, '★ 要说清是哪个字段');
-  assert.match(rejected.message, /goal_accept/u, '★ 要给出正确路径（用 goal_accept 记完成）');
+  assert.match(rejected.message, /goal_item/u, '★ 要给出正确路径（用 goal_accept 记完成）');
   assert.match(rejected.message, /人类许可/u, '★ 要说清这是要人类许可的放松动作');
   assert.equal(await ledger.read('s1'), null, '★ 拒绝时账本里一个字都不许留');
 
@@ -1836,10 +1845,10 @@ test('★ 回归：registerGoalTools 必须把验收员透传下去（真机上�
     },
   });
 
-  const accept = registered.get('goal_accept');
+  const accept = registered.get('goal_item');
   assert.ok(accept, '★ goal_accept 要被真注册出来');
   await registered.get('goal_lifecycle').execute({ action: 'declare',  objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
-  const result = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(reviewed, 1, '★ 走真实注册路径时，验收员必须**真的被调用**（这就是真机上漏掉的那一手）');
   assert.match(result.reviewNote ?? '', /验收员通过/u);

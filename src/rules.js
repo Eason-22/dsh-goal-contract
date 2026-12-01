@@ -1216,6 +1216,9 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     // ★★★ task-A-4：合并后的**对外生命周期入口** goal_lifecycle 同样必须能通行 ——
     //   「还没声明契约要先声明」是**无契约闸的出口**，被自己的闸拦住就是死锁。
     'goal_lifecycle',
+    // ★★★ task-A-5：合并后的**对外「记一条进展」入口** goal_item 同样必须能通行 ——
+    //   「做完一条就勾一条」是合法动作，被自己的闸拦住就是死锁。
+    'goal_item',
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
@@ -2411,6 +2414,10 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     //   goal_settle），却拦不住合并后的 goal_todo ⇒ 唯一对外暴露的待办工具
     //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
     'goal_todo',
+    // ★★★ task-A-5：**合并入口也要拦** —— 这道闸拦得住三个前身（goal_accept /
+    //   goal_milestone / goal_round），却拦不住合并后的 goal_item ⇒ 唯一对外暴露的
+    //   「记一条进展」工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
+    'goal_item',
 ]);
 
 /**
@@ -2825,6 +2832,11 @@ export const OWN_TOOL_NAMES = Object.freeze([
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
     'goal_lifecycle',
+    // ★★★ task-A-5：合并入口 —— `goal_accept` + `goal_milestone` + `goal_round`
+    //   三合一（对外只暴露 `goal_item`）。
+    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
+    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
+    'goal_item',
 ]);
 
 /**
@@ -3515,7 +3527,7 @@ export function isHumanTurnMessages(messages) {
  */
 export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
     '★ **正文里写了「计划 / 开工顺序 / 下一步清单」，就必须同步把进度落到里程碑**',
-    '  （用 goal_accept 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
+    '  （用 goal_item 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
     '  ★ 真的一条都落不了（计划还不确定 / 还没动手）：**在正文里写一句为什么不落** —— 不许默默跳过。',
 ].join('\n');
 

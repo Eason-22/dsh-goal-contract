@@ -439,14 +439,14 @@ test('★★ A5-F1：走**真注册路径**（registerGoalTools）时，sessionW
     },
   });
 
-  const accept = registered.get('goal_accept');
-  assert.ok(accept, '★ goal_accept 要被真注册出来');
+  const accept = registered.get('goal_item');
+  assert.ok(accept, '★ goal_item 要被真注册出来');
   await registered.get('goal_lifecycle').execute(
     { action: 'declare',  objective: '看板目标', acceptance: ['跑通测试套件'] },
     { agent: { session: { id: 's1', cwd: execB } } },
   );
   const result = await accept.execute(
-    { index: 1, evidence: 'node check.mjs' },
+    { action: 'accept', index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: execB } } },
   );
 

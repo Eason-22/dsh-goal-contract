@@ -175,7 +175,7 @@ test('④ 0 句捕获 → 不注入（不许出现空的【捕获】）', () => 
 test('⑤ 判定口径没丢：amend / accept / route / queue 四条出路都还在', () => {
     const text = captureMergedNoticeText(['第一句原话', '第二句原话', '第三句原话']);
     // ★ 四条出路（工具名 + 动作名）都在。
-    for (const tool of ['goal_amend', 'goal_accept', 'goal_route']) {
+    for (const tool of ['goal_amend', 'goal_item', 'goal_route']) {
         assert.ok(text.includes(tool), `★★ 合并后的文案里必须有 ${tool}（模型才知道落到哪个工具）`);
     }
     for (const action of ['amend', 'accept', 'route', 'queue']) {

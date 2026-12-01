@@ -113,12 +113,12 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
     );
     // ★ 对外可见名单：真机只暴露 goal_lifecycle，老两个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '对外名单里必须有 goal_lifecycle');
-    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 9, '对外可见名单必须是 9 个');
+    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '对外可见名单必须是 7 个（9 − 3 + 1）');
     for (const old of ['goal_declare', 'goal_complete']) {
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
         assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 19, '定义名单 19 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 20, '定义名单 20 个');
 });
 
 test('★ goal_lifecycle{action:"declare"} ≡ goal_declare（同一个 handler，返回值逐字段相同）', async () => {

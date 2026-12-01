@@ -76,7 +76,7 @@ test('★★ task-20 replace：旧验收没做完 → 当场拒，账本逐条�
     assert.equal(message.includes('条 A'), false, '★ 已经做完的那条不该被列进「没做完」');
     assert.match(message, /1 条/u, '★ 要说清还有几条没做完');
     // ── 三条出路（逐条写清怎么做）──
-    assert.match(message, /goal_accept/u, '★ 出路①要说清用 goal_accept 标完成');
+    assert.match(message, /goal_item/u, '★ 出路①要说清用 goal_accept 标完成');
     assert.match(message, /goal_amend/u, '★ 出路②要说清怎么明确废弃');
     assert.match(message, /append/u, '★ 出路③要说清「只是追加内容」就用 append');
 

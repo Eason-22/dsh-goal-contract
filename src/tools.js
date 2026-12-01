@@ -192,6 +192,12 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
     'goal_lifecycle',
+    // ★★★ task-A-5：goal_accept + goal_milestone + goal_round 合并成的
+    //   **对外唯一「记一条进展」入口**（action 选做哪一件：accept 勾里程碑 /
+    //   milestone 记进展 / round 记一轮）。
+    //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+    //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+    'goal_item',
 ]);
 
 /**
@@ -224,15 +230,15 @@ export const GOAL_TOOL_NAMES = Object.freeze([
  */
 export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
     'goal_amend',
-    'goal_milestone',
-    'goal_accept',
+    // ★★★ 合并进 goal_item：goal_accept（勾里程碑完成）+ goal_milestone（记一次进展）
+    //   + goal_round（记一轮）三个**记进展**动作合成一个入口 —— 老名字不再对外暴露。
+    'goal_item',
     // ★★★ 合并进 goal_lifecycle：goal_declare（定契约）+ goal_complete（收尾）
     //   两个**生命周期**动作合成一个入口 —— 老名字不再对外暴露。
     'goal_lifecycle',
     // ★★ 合并进 goal_claim：`goal_ack`（只记对账）与 `goal_contract_claim`
     //   （对账 + 看板 + 登记占用）合并成一个入口 —— 老名字不再对外暴露。
     'goal_claim',
-    'goal_round',
     'goal_route',
     // ★★★ 合并进 goal_query：`goal_status`（进度仪表盘）/ `goal_history`（契约台账）/
     //   `goal_debts`（欠账清单）三个只读查询合成一个入口 —— 老名字不再对外暴露。
@@ -652,8 +658,8 @@ const ACCEPTANCE_SCHEMA = {
                                         + '★ 写错了不会拒绝声明，但验收员会判「证据不够」；'
                                         + '补证多次后只会记一条欠账（面板可见），**不会锁死** —— 换一条不同的证据仍可继续。',
                                 },
-                                evidence: { type: 'string', description: '完成证据（命令原文；可留空，之后用 goal_accept 记）。' },
-                                done: { type: 'boolean', description: '是否已完成（一般让 goal_accept 记，不用手写）。' },
+                                evidence: { type: 'string', description: '完成证据（命令原文；可留空，之后用 goal_item（action:"accept"）记）。' },
+                                done: { type: 'boolean', description: '是否已完成（一般让 goal_item（action:"accept"）记，不用手写）。' },
                                 doneAt: { type: 'integer', description: '完成时刻（epoch 毫秒；一般不用手写）。' },
                             },
                             required: [],
@@ -679,7 +685,7 @@ const ACCEPTANCE_SCHEMA = {
         + '★★ 可照抄：acceptance: [{title:"验收条", milestones:[{id:"m1", title:"可观察的行为"}]}]'
         + '（老写法 acceptance: ["一句话验收"] 照旧能用）'
         + '两种写法都行：① 一句话一条；② {title, milestones:[{id,title}]} ——'
-        + '每个里程碑能单独标完成（goal_accept 带 milestone），收尾时没做完会被挡下来。'
+        + '每个里程碑能单独标完成（goal_item 带 action:"accept" + milestone），收尾时没做完会被挡下来。'
         + '★ 里程碑要写成**可观察的行为**、且**能被一条命令直接证明**：'
         + '验收员只认「证据能证明这一条行为」，写成代码实现细节会被判「证据不够」，'
         + '补证多次只会记一条欠账、不会锁死（换一条不同的证据仍可继续）。'
@@ -1834,11 +1840,11 @@ export function buildMilestoneLockOptions(input = {}) {
                 id: 'resupply',
                 label: 'A · 换证据继续',
                 summary: `换一条能**直接证明**${what}的证据再标一次（插件不会拦你）。`,
-                how: '用 goal_accept 再标一次，evidence 换成一条**和之前不同**、能直接证明这条结论的命令：'
+                how: '用 goal_item（action:"accept"）再标一次，evidence 换成一条**和之前不同**、能直接证明这条结论的命令：'
                     + '里程碑写成「可观察行为 + 一条能跑的命令」成对出现；'
                     + `${cwdLine} → 路径写**工作区相对路径**（如 plugins/xxx/scripts/…）或绝对路径。`
                     + '★ 同一条证据原样再交会被直接退回（不跑命令、不调二审、不占补证次数）—— 换证据才有效。',
-                tool: 'goal_accept',
+                tool: 'goal_item',
             },
             {
                 id: 'reword',
@@ -2177,6 +2183,144 @@ export const GOAL_LIFECYCLE_ACTION_KEYS = Object.freeze({
     complete: COMPLETE_ALLOWED_KEYS,
     abandon: COMPLETE_ALLOWED_KEYS,
 });
+
+/**
+ * ★★★ task-A-5：goal_item 的三个动作（一个入口替代三个老工具）。
+ *
+ * ★ 为什么是这三个：它们是「记一条进展」这一族的三件事 ——
+ *   勾某条验收完成（accept）/ 记一条进展（milestone）/ 记一轮（round）。
+ *   ★ 这三个都**写账本**，但**都不改契约**（所以 goal_item 不进 CHANGELOG_SYNC_TOOLS）。
+ */
+export const GOAL_ITEM_ACTIONS = Object.freeze(['accept', 'milestone', 'round']);
+
+/**
+ * ★★★ task-A-5：accept 这一路认哪些字段（白名单外的字段一律拒）。
+ *
+ * ★ 与老 goal_accept 的参数**逐项一致** —— 不许另写一套：写第二套就会漂
+ *   （老工具改了字段，这里还按老的拒）。
+ *   ★ revoke / byUser 也在名单里：它们是老工具的正式参数（撤销勾选 / 用户当面确认），
+ *     漏了这两个 = 合并入口比老工具少两个能力 ⇒ 不是「等价合并」。
+ */
+export const ACCEPT_ALLOWED_KEYS = Object.freeze([
+    'index',
+    'milestone',
+    'evidence',
+    'revoke',
+    'reason',
+    'byUser',
+]);
+
+/**
+ * ★★★ task-A-5：milestone 这一路认哪些字段（与老 goal_milestone 的参数**逐项一致**）。
+ */
+export const MILESTONE_ALLOWED_KEYS = Object.freeze(['what', 'plainReason']);
+
+/**
+ * ★★★ task-A-5：round 这一路认哪些字段（与老 goal_round 的参数**逐项一致**）。
+ */
+export const ROUND_ALLOWED_KEYS = Object.freeze(['intent', 'outcome', 'blocker']);
+
+/**
+ * ★★★ task-A-5：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
+ *
+ * ★ 三路的字段**互不重叠**（accept: index/milestone/evidence/revoke/reason/byUser；
+ *   milestone: what/plainReason；round: intent/outcome/blocker）——
+ *   所以 goal_item 的输入参数表是三份并起来，不会有同名不同义的键。
+ */
+export const GOAL_ITEM_ACTION_KEYS = Object.freeze({
+    accept: ACCEPT_ALLOWED_KEYS,
+    milestone: MILESTONE_ALLOWED_KEYS,
+    round: ROUND_ALLOWED_KEYS,
+});
+/**
+ * ★★★ task-A-5：三个老工具的**参数表**（模块级常量，**单一真相**）。
+ *
+ * ★ 为什么抽出来：合并后的 `goal_item` 要把三份参数表并成一张，
+ *   老工具又必须**原样保留**（几十个测试文件直接调它们）。
+ *   各写一份 = 两套必然漂移（老工具改了字段，合并入口还按老的收）⇒ 这里**共用同一份**。
+ *
+ * ★ 内容逐字照抄老工具的定义 —— 一个字都没改。
+ */
+
+/** 老 `goal_accept` 的参数表（逐字照抄）。 */
+const ACCEPT_TOOL_PARAMS = {
+    index: { type: 'integer', description: '第几条验收点（从 1 起，对应契约 acceptance 的顺序）。' },
+    milestone: {
+        oneOf: [
+            { type: 'integer' },
+            { type: 'string' },
+        ],
+        description: '可选：这条验收下面的**哪一个子里程碑**（序号从 1 起，或里程碑 id）。'
+            + '不给 = 整条验收标完成（与从前行为完全一致）。'
+            + '★ 一句话验收条目（没有自己的里程碑）有一个按标题派生的自动子项 id'
+            + '（goal_query（what:"history"）的验收条目里看得到 autoItem.id）——带上它 = 标这一条验收本身。',
+    },
+    evidence: {
+        // ★★★ B层★★-1（2026-11-22 用户拍板方案 B）：evidence 可以是**一条命令**，
+        //   也可以是**一个数组**（多条证据、分项结论）。
+        //   ★ 字符串那一支**一个字没改**（旧调用方零感知）；数组是新增的一支。
+        //   ★ items 里**不写 additionalProperties:false** —— 让调用方多传的字段
+        //     走到本插件自己的白名单校验（那边给的是「第几条、哪个字段」的人话）。
+        oneOf: [
+            { type: 'string' },
+            {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        kind: {
+                            type: 'string',
+                            enum: [...EVIDENCE_ITEM_KINDS],
+                            description: '这条证据怎么验：command（跑命令）/ file（查文件）/ record（查账本记录）/ semantic（语义断言，只由验收员判；默认「只用代码核对」下会被退回）/ byUser（用户当面确认）。',
+                        },
+                        command: { type: 'string', description: 'kind=command 时给：一条宿主能重跑的命令。' },
+                        path: { type: 'string', description: 'kind=file 时给：文件路径（相对路径按命令执行目录算）。' },
+                        expectContains: { type: 'string', description: 'kind=file/record 时给：文件里（或账本记录里）该有的那段文字。' },
+                        claim: { type: 'string', description: 'kind=semantic 时给：待验收员判的那条断言（只许 semantic 用）。' },
+                        label: { type: 'string', description: '这条证据的自称（可选；不写就用默认说法）。★ 自称只给人看，不会进验收员输入。' },
+                    },
+                    required: [],
+                },
+            },
+        ],
+        description: '可被宿主重跑的证据命令（退出码 0 = 通过）；'
+            + '比如「node --test test/」。'
+            + '撤销时不用给。'
+            + '★ 可省略：省略时用契约里该里程碑写的命令（契约里也没写才失败）。'
+            + '\n按要证明什么挑形式，顺序就是优先级：'
+            + '\n① {kind:"file",path,expectContains} —— 文件里有这段文字。别为它写 grep（引号、正则、路径转义极易写错，实测这类命令几乎每次都要重试）'
+            + '\n② {kind:"record",expectContains:[...]} —— 账本里有这条记录'
+            + '\n③ {kind:"command",command} —— 只用于真跑程序（跑测试、跑脚本）'
+            + '\n✗ 反例：为证明「配置里 max 是 10」写 grep -c "max: 10" src/x.js → 该用 ①'
+            // ★★ 可照抄的证据模板落在这里（**参数 schema 的 description**）：
+            //   工具 description 有 700 码点硬上限（test/tool-descriptions.test.mjs），
+            //   装不下「三种形态 + 三条禁令」这段长规格 —— 长规格归参数说明（同样每轮可见）。
+            + '\n' + EVIDENCE_TEMPLATE
+            + '\n哪条没过会**逐条点名**，改那一条就行。',
+    },
+    revoke: { type: 'boolean', description: 'true = 撤销这条里程碑的完成标记（标错了/证据不匹配时用）。' },
+    reason: { type: 'string', description: `撤销理由（撤销时必填，至少 ${REASON_MIN_LENGTH} 个字符）。` },
+    // ★ 用户当面确认：用户本人刚说过「这条过了」时用，不需要证据、不走验收员。
+    //   只有在用户这一轮真的发过话（10 分钟内）才生效 —— 模型不能替用户说「过了」。
+    byUser: { type: 'boolean', description: 'true = 用户本人当面确认这条已完成（不需要 evidence，也不走验收员）。' },
+
+};
+
+/** 老 `goal_milestone` 的参数表（逐字照抄）。 */
+const MILESTONE_TOOL_PARAMS = {
+    what: { type: 'string', description: '干成了什么（一句话，进台账给面板显示）。' },
+    plainReason: { type: 'string', description: '给非程序员看的一句话（可选）。' },
+
+};
+
+/** 老 `goal_round` 的参数表（逐字照抄）。 */
+const ROUND_TOOL_PARAMS = {
+    intent: { type: 'string', description: '这一轮想解决什么（一句话，原样进账本）。' },
+    outcome: ROUND_OUTCOME_SCHEMA,
+    blocker: { type: 'string', description: '卡在哪（可选，一句话）。' },
+
+};
+
 
 /**
  * `goal_settle_queue`（**直接销账**）专用的输出契约。
@@ -2816,6 +2960,70 @@ const GOAL_LIFECYCLE_OUTPUT = {
         additionalProperties: true,
     },
     render: (_args, value) => [{ type: 'text', text: String(value?.message ?? JSON.stringify(value)) }],
+};
+
+/**
+ * ★★★ task-A-5：`goal_item` 的输出契约（一个入口、三种返回形状）。
+ *
+ * ★ 为什么顶层是 `additionalProperties: true`（**不是**严格模式）：
+ *   `action` 决定走哪条路 —— accept（勾里程碑）/ milestone（记进展）/ round（记一轮），
+ *   三条路的返回字段**完全不同**（与 {@link GOAL_LIFECYCLE_OUTPUT} 同一个做法：
+ *   用严格 schema 的话，另外两条路会当场报「X is not a declared property」而整只工具报废）。
+ *
+ * ★ ★★ `evidence` 这一项**故意不声明**（同一个 key，两条路**类型不同**）：
+ *   accept 那条路返回的是**字符串**（证据摘要，如「3 条证据全过」）；
+ *   round 那条路返回的是**对象**（writes / edits / commandsOk … 那些计数）。
+ *   声明任何一种都会让另外一条路当场报「invalid output」——
+ *   顶层 additionalProperties: true ⇒ 不声明 = 不校验，两条路都过。
+ *
+ * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
+ */
+const GOAL_ITEM_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: (() => {
+            // ★ 复用 GOAL_TOOL_OUTPUT 已声明的那一份（accept / milestone 两条路共用），
+            //   再补上 round 那条路独有的字段。
+            const props = { ...GOAL_TOOL_OUTPUT.schema.properties };
+            delete props.evidence;
+            return {
+                ...props,
+                // —— milestone 那条路 ——
+                what: { type: 'string' },
+                plain: { type: 'string' },
+                // —— round 那条路 ——
+                round: { type: 'integer' },
+                intent: { type: 'string' },
+                outcome: ROUND_OUTCOME_SCHEMA,
+                effectiveOutcome: ROUND_OUTCOME_SCHEMA,
+                suspicious: { type: 'boolean' },
+                note: { type: 'string' },
+                blocker: { type: 'string' },
+                streak: { type: 'integer' },
+                streakIntent: { type: 'string' },
+            };
+        })(),
+        // ★ 只要求 `ok`：round 那条路成功时**不返回** status / message
+        //   （老 goal_round 一直是这样 —— 声明成必填会让它当场报「missing required」）。
+        required: ['ok'],
+        additionalProperties: true,
+    },
+    render: (_args, value) => {
+        const message = String(value?.message ?? '').trim();
+        if (message !== '') return [{ type: 'text', text: message }];
+        if (value?.ok === false) return [{ type: 'text', text: '这条进展没记上' }];
+        if (value?.round !== undefined) {
+            return [{
+                type: 'text',
+                text: `第 ${Number(value.round)} 轮已记账：${String(value.intent ?? '')} → ${String(value.outcome ?? '')}`,
+            }];
+        }
+        if (typeof value?.what === 'string' && value.what !== '') {
+            return [{ type: 'text', text: `已记一条进展：${value.what}` }];
+        }
+        return [{ type: 'text', text: '已记一条进展' }];
+    },
 };
 
 /**
@@ -4215,7 +4423,7 @@ downgradeApproved = null,
                 sessionId: goalId,
                 type: 'owed',
                 content: '验收员未评审：' + where + '的证据没经过有效二审（这条不算完成，欠一次人工复核）',
-                evidence: 'goal_accept 返回 reviewerDown=true（' + (String(reason ?? '').trim() || '未说明原因') + '）；用 goal_query（what:"debts"）查看、goal_todo（action:"settle"）清账',
+                evidence: 'goal_item（action:"accept"）返回 reviewerDown=true（' + (String(reason ?? '').trim() || '未说明原因') + '）；用 goal_query（what:"debts"）查看、goal_todo（action:"settle"）清账',
                 dueHint: '',
                 source: 'auto',
                 check,
@@ -4536,7 +4744,7 @@ downgradeApproved = null,
                         '拒绝：这份契约里有里程碑**自带 done: true**（'
                         + declaredDone.slice(0, 3).map((one) => `${one.id}（${one.title}）`).join(' / ')
                         + (declaredDone.length > 3 ? ' 等 ' + declaredDone.length + ' 条' : '')
-                        + '）—— 里程碑的「完成」只能由 **goal_accept** 记'
+                        + '）—— 里程碑的「完成」只能由 **goal_item（action:"accept"）** 记'
                         + '（带一条宿主能亲自重跑、退出码为 0 的证据命令；'
                         + '或用户本人当面确认时带 byUser:true），'
                         + '契约里自己写一个 done 只是**声明**，账本里没有任何证据'
@@ -4555,7 +4763,7 @@ downgradeApproved = null,
                         //   只说真实存在的那条路：闸问过之后，用户在对话里再说一句话。
                         + '出口只有一个：闸问过之后，**在对话里说一句同意的话**'
                         + '（比如「可以，就按你说的改」），下一次调用就放行。'
-                        + '不想等许可就把里程碑**不带 done** 先声明，再用 goal_accept 逐条标完成。',
+                        + '不想等许可就把里程碑**不带 done** 先声明，再用 goal_item（action:"accept"）逐条标完成。',
                     );
                 }
             }
@@ -4585,7 +4793,7 @@ downgradeApproved = null,
                 return failure(
                     goalId,
                     '拒绝：这次重复声明**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
-                    + '里程碑完成或进展请用 goal_milestone；'
+                    + '里程碑完成或进展请用 goal_item（action:"accept" / action:"milestone"）；'
                     + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend（别用 goal_lifecycle（action:"declare"）重复声明）。',
                 );
             }
@@ -4874,7 +5082,7 @@ downgradeApproved = null,
             return failure(
                 goalId,
                 '拒绝：这次修订**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
-                + '里程碑完成或进展请用 goal_milestone；'
+                + '里程碑完成或进展请用 goal_item（action:"accept" / action:"milestone"）；'
                 + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend。',
             );
         }
@@ -5403,12 +5611,85 @@ downgradeApproved = null,
         };
     };
 
+    // ── goal_round ──────────────────────────────────────────────────────────
+    /**
+     * 记一轮（**intent + outcome**，供后续按**声明的意图**判定卡住）。
+     *
+     * ★★★ task-A-5：这段逻辑以前是**内联**在 `goal_round` 的工具定义里的。
+     *   现在抽成具名 handler，让老 `goal_round` 与合并后的 `goal_item`
+     *   **共用同一份实现** —— 合并入口和老入口的返回值逐字段相同（不是「长得像」）。
+     *
+     * ★ 行为**一个字没改**：不要求已有契约（没有契约的会话也能记轮次）、
+     *   证据只算「上一轮之后、这一轮之前」的 action 条目、streak 用刚写的那条 + 之前的轮次。
+     *
+     * @param {any} args 工具参数（intent / outcome / blocker）。
+     * @param {any} exec 执行上下文。
+     * @returns {Promise<any>} 工具返回值。
+     */
+    const handleRound = async (args = {}, exec = {}) => {
+        const goalId = goalIdOf(exec);
+        const intent = String(args?.intent ?? '').trim();
+        const outcome = String(args?.outcome ?? '').trim();
+        const blocker = String(args?.blocker ?? '').trim();
+        if (intent === '') return { ok: false, message: '必须写清 intent：这一轮想解决什么（一句话）' };
+        if (!ROUND_OUTCOMES.includes(outcome)) {
+            return { ok: false, message: `outcome 只能是 ${ROUND_OUTCOMES.join(' / ')}` };
+        }
+        // 证据只看「上一轮之后、这一轮之前」的 action 条目（不跨轮、不重复计）。
+        const history = await ledger.history(goalId, 2000);
+        const rounds = history.filter((entry) => entry.kind === 'round');
+        const lastAt = rounds.length > 0 ? Number(rounds[rounds.length - 1].at) || 0 : 0;
+        const actions = history.filter((entry) => entry.kind === 'action' && (Number(entry.at) || 0) > lastAt);
+        const evidence = roundEvidenceFromActions(actions);
+        const verdict = judgeRoundVerdict({ declaredOutcome: outcome, evidence });
+        const at = now();
+        // ★★★ t74：账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`。
+        //   写成两参 `append(goalId, entry)` → entry 位置收到 undefined →
+        //   真机第一次调用就抛「账本条目必须是一个对象」（914 条测试当时没发现，见 t74 补的端到端用例）。
+        await ledger.append({
+            kind: 'round',
+            goalId,
+            at,
+            intent,
+            outcome,
+            ...(blocker === '' ? {} : { blocker }),
+            verdict: verdict.verdict,
+            suspicious: verdict.suspicious,
+            effectiveOutcome: verdict.effectiveOutcome,
+            evidence: verdict.evidence,
+        });
+        const after = (await ledger.history(goalId, 2000)).filter((entry) => entry.kind === 'round');
+        // ★★★ t74：计数直接用「刚写的这一条 + 之前读到的轮次」，不依赖再读回来的字段形状
+        //   （真机/内存账本对读回条目的字段处理可能不同，重读会把刚写的 effectiveOutcome 抹掉，
+        //     于是 streak 永远 0 —— 这条是端到端用例抓出来的第二个 bug）。
+        const streak = roundStreak([
+            ...rounds.map((entry) => ({
+                intent: entry.intent,
+                effectiveOutcome: entry.effectiveOutcome ?? entry.outcome,
+            })),
+            { intent, effectiveOutcome: verdict.effectiveOutcome },
+        ]);
+        return {
+            ok: true,
+            round: after.length,
+            intent,
+            outcome,
+            effectiveOutcome: verdict.effectiveOutcome,
+            suspicious: verdict.suspicious,
+            note: verdict.note,
+            blocker,
+            streak: streak.streak,
+            streakIntent: streak.intent,
+            evidence: verdict.evidence,
+        };
+    };
+
     // ── goal_milestone ──────────────────────────────────────────────────────
     const handleMilestone = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
         const what = typeof args?.what === 'string' ? args.what.trim() : '';
         if (what === '') {
-            return failure(goalId, 'goal_milestone 要写清「干成了什么」（what 不能为空）');
+            return failure(goalId, 'goal_item（action:"milestone"）要写清「干成了什么」（what 不能为空）');
         }
         const current = await ledger.read(goalId);
         if (!current) {
@@ -6561,7 +6842,7 @@ downgradeApproved = null,
                 })),
                 openCount: pendingMilestones.length,
                 message: `这个目标还不能标完成：验收还没做完（还差 ${pendingMilestones.length} 个里程碑）。\n${lines.join('\n')}\n`
-                    + '用 goal_accept 逐条标完成（要带 evidence；带 index + milestone 指定是哪一个），'
+                    + '用 goal_item（action:"accept"）逐条标完成（要带 evidence；带 index + milestone 指定是哪一个），'
                     + '再调用 goal_lifecycle（action:"complete"）。本次没有写入账本。',
             };
         }
@@ -7428,7 +7709,7 @@ downgradeApproved = null,
                     + ' —— 这次 replace 一笔都没写，目标也没换：\n'
                     + pendingItems.map((one, index) => `  ${index + 1}. ${one.title}`).join('\n')
                     + '\n三条出路（挑一条做掉，再重新调 replace）：\n'
-                    + `① 先做完：用 goal_accept 把上面这 ${pendingItems.length} 条标完成`
+                    + `① 先做完：用 goal_item（action:"accept"）把上面这 ${pendingItems.length} 条标完成`
                     + '（每条都要带能跑的证据命令），然后再 replace。\n'
                     + '② 明确废弃：用 goal_amend 把上面这几条从验收里删掉或改写'
                     + '（这一步就是「废弃」的落地方式 —— 账本那次 amend 会记着旧验收是哪几条），然后再 replace。\n'
@@ -8387,78 +8668,17 @@ downgradeApproved = null,
             description: '★★ 记一轮：写清「这一轮想解决什么（intent）」与「结果如何（outcome）」。'
                 + '★ 这不是流程仪式：「同一件事反复没进展」只能靠**声明出来的意图**判定，工具层推断不出来。'
                 + '★ outcome=progressed 但账本里找不到任何进展证据时，这条会被标 suspicious 并按 no-progress 计。',
-            parameters: strictObject({
-                intent: { type: 'string', description: '这一轮想解决什么（一句话，原样进账本）。' },
-                outcome: ROUND_OUTCOME_SCHEMA,
-                blocker: { type: 'string', description: '卡在哪（可选，一句话）。' },
-            }, ['intent', 'outcome']),
+            parameters: strictObject(ROUND_TOOL_PARAMS, ['intent', 'outcome']),
             output: ROUND_TOOL_OUTPUT,
-            execute: async (args, exec) => {
-                const goalId = goalIdOf(exec);
-                const intent = String(args?.intent ?? '').trim();
-                const outcome = String(args?.outcome ?? '').trim();
-                const blocker = String(args?.blocker ?? '').trim();
-                if (intent === '') return { ok: false, message: '必须写清 intent：这一轮想解决什么（一句话）' };
-                if (!ROUND_OUTCOMES.includes(outcome)) {
-                    return { ok: false, message: `outcome 只能是 ${ROUND_OUTCOMES.join(' / ')}` };
-                }
-                // 证据只看「上一轮之后、这一轮之前」的 action 条目（不跨轮、不重复计）。
-                const history = await ledger.history(goalId, 2000);
-                const rounds = history.filter((entry) => entry.kind === 'round');
-                const lastAt = rounds.length > 0 ? Number(rounds[rounds.length - 1].at) || 0 : 0;
-                const actions = history.filter((entry) => entry.kind === 'action' && (Number(entry.at) || 0) > lastAt);
-                const evidence = roundEvidenceFromActions(actions);
-                const verdict = judgeRoundVerdict({ declaredOutcome: outcome, evidence });
-                const at = now();
-                // ★★★ t74：账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`。
-                //   写成两参 `append(goalId, entry)` → entry 位置收到 undefined →
-                //   真机第一次调用就抛「账本条目必须是一个对象」（914 条测试当时没发现，见 t74 补的端到端用例）。
-                await ledger.append({
-                    kind: 'round',
-                    goalId,
-                    at,
-                    intent,
-                    outcome,
-                    ...(blocker === '' ? {} : { blocker }),
-                    verdict: verdict.verdict,
-                    suspicious: verdict.suspicious,
-                    effectiveOutcome: verdict.effectiveOutcome,
-                    evidence: verdict.evidence,
-                });
-                const after = (await ledger.history(goalId, 2000)).filter((entry) => entry.kind === 'round');
-                // ★★★ t74：计数直接用「刚写的这一条 + 之前读到的轮次」，不依赖再读回来的字段形状
-                //   （真机/内存账本对读回条目的字段处理可能不同，重读会把刚写的 effectiveOutcome 抹掉，
-                //     于是 streak 永远 0 —— 这条是端到端用例抓出来的第二个 bug）。
-                const streak = roundStreak([
-                    ...rounds.map((entry) => ({
-                        intent: entry.intent,
-                        effectiveOutcome: entry.effectiveOutcome ?? entry.outcome,
-                    })),
-                    { intent, effectiveOutcome: verdict.effectiveOutcome },
-                ]);
-                return {
-                    ok: true,
-                    round: after.length,
-                    intent,
-                    outcome,
-                    effectiveOutcome: verdict.effectiveOutcome,
-                    suspicious: verdict.suspicious,
-                    note: verdict.note,
-                    blocker,
-                    streak: streak.streak,
-                    streakIntent: streak.intent,
-                    evidence: verdict.evidence,
-                };
-            },
+            // ★★★ task-A-5：老 goal_round 与合并后的 goal_item **共用同一个 handler**
+            //   （handleRound）—— 老名字仍留在定义里（老测试照常能调），但**逻辑只有一份**。
+            execute: handleRound,
         },
         {
             name: 'goal_milestone',
             description: '记一次进展：写清「干成了什么」。不改契约、不占修订号，'
                 + '只是让台账留下「干到哪了」，面板一眼看得见。',
-            parameters: strictObject({
-                what: { type: 'string', description: '干成了什么（一句话，进台账给面板显示）。' },
-                plainReason: { type: 'string', description: '给非程序员看的一句话（可选）。' },
-            }, ['what']),
+            parameters: strictObject(MILESTONE_TOOL_PARAMS, ['what']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleMilestone,
         },
@@ -8485,67 +8705,7 @@ downgradeApproved = null,
                 + '\n· {kind:"file",path:"docs/a.md",expectContains:"原文"}'
                 + '\n· {kind:"semantic",claim:"一句话"}'
                 + '\n★ 证据命令里不许出现 ; | &；一次只标一条。',
-            parameters: strictObject({
-                index: { type: 'integer', description: '第几条验收点（从 1 起，对应契约 acceptance 的顺序）。' },
-                milestone: {
-                    oneOf: [
-                        { type: 'integer' },
-                        { type: 'string' },
-                    ],
-                    description: '可选：这条验收下面的**哪一个子里程碑**（序号从 1 起，或里程碑 id）。'
-                        + '不给 = 整条验收标完成（与从前行为完全一致）。'
-                        + '★ 一句话验收条目（没有自己的里程碑）有一个按标题派生的自动子项 id'
-                        + '（goal_query（what:"history"）的验收条目里看得到 autoItem.id）——带上它 = 标这一条验收本身。',
-                },
-                evidence: {
-                    // ★★★ B层★★-1（2026-11-22 用户拍板方案 B）：evidence 可以是**一条命令**，
-                    //   也可以是**一个数组**（多条证据、分项结论）。
-                    //   ★ 字符串那一支**一个字没改**（旧调用方零感知）；数组是新增的一支。
-                    //   ★ items 里**不写 additionalProperties:false** —— 让调用方多传的字段
-                    //     走到本插件自己的白名单校验（那边给的是「第几条、哪个字段」的人话）。
-                    oneOf: [
-                        { type: 'string' },
-                        {
-                            type: 'array',
-                            items: {
-                                type: 'object',
-                                properties: {
-                                    kind: {
-                                        type: 'string',
-                                        enum: [...EVIDENCE_ITEM_KINDS],
-                                        description: '这条证据怎么验：command（跑命令）/ file（查文件）/ record（查账本记录）/ semantic（语义断言，只由验收员判；默认「只用代码核对」下会被退回）/ byUser（用户当面确认）。',
-                                    },
-                                    command: { type: 'string', description: 'kind=command 时给：一条宿主能重跑的命令。' },
-                                    path: { type: 'string', description: 'kind=file 时给：文件路径（相对路径按命令执行目录算）。' },
-                                    expectContains: { type: 'string', description: 'kind=file/record 时给：文件里（或账本记录里）该有的那段文字。' },
-                                    claim: { type: 'string', description: 'kind=semantic 时给：待验收员判的那条断言（只许 semantic 用）。' },
-                                    label: { type: 'string', description: '这条证据的自称（可选；不写就用默认说法）。★ 自称只给人看，不会进验收员输入。' },
-                                },
-                                required: [],
-                            },
-                        },
-                    ],
-                    description: '可被宿主重跑的证据命令（退出码 0 = 通过）；'
-                        + '比如「node --test test/」。'
-                        + '撤销时不用给。'
-                        + '★ 可省略：省略时用契约里该里程碑写的命令（契约里也没写才失败）。'
-                        + '\n按要证明什么挑形式，顺序就是优先级：'
-                        + '\n① {kind:"file",path,expectContains} —— 文件里有这段文字。别为它写 grep（引号、正则、路径转义极易写错，实测这类命令几乎每次都要重试）'
-                        + '\n② {kind:"record",expectContains:[...]} —— 账本里有这条记录'
-                        + '\n③ {kind:"command",command} —— 只用于真跑程序（跑测试、跑脚本）'
-                        + '\n✗ 反例：为证明「配置里 max 是 10」写 grep -c "max: 10" src/x.js → 该用 ①'
-                        // ★★ 可照抄的证据模板落在这里（**参数 schema 的 description**）：
-                        //   工具 description 有 700 码点硬上限（test/tool-descriptions.test.mjs），
-                        //   装不下「三种形态 + 三条禁令」这段长规格 —— 长规格归参数说明（同样每轮可见）。
-                        + '\n' + EVIDENCE_TEMPLATE
-                        + '\n哪条没过会**逐条点名**，改那一条就行。',
-                },
-                revoke: { type: 'boolean', description: 'true = 撤销这条里程碑的完成标记（标错了/证据不匹配时用）。' },
-                reason: { type: 'string', description: `撤销理由（撤销时必填，至少 ${REASON_MIN_LENGTH} 个字符）。` },
-                // ★ 用户当面确认：用户本人刚说过「这条过了」时用，不需要证据、不走验收员。
-                //   只有在用户这一轮真的发过话（10 分钟内）才生效 —— 模型不能替用户说「过了」。
-                byUser: { type: 'boolean', description: 'true = 用户本人当面确认这条已完成（不需要 evidence，也不走验收员）。' },
-            }, ['index']),
+            parameters: strictObject(ACCEPT_TOOL_PARAMS, ['index']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAccept,
         },
@@ -8566,7 +8726,7 @@ downgradeApproved = null,
                 + '必须写清理由（至少 8 个字符）；已完成过的目标不用重复完成。'
                 + '★ 有未清欠账时**会被拒绝** —— 先用 goal_todo（action:"settle"）把欠账清掉。'
                 + '★★ 验收没做完（挂着的里程碑还有没标完成的）时**也会被拒绝**，'
-                + '并逐条告诉你还差哪几个 —— 先用 goal_accept 标完再收尾。',
+                + '并逐条告诉你还差哪几个 —— 先用 goal_item（action:"accept"）标完再收尾。',
             parameters: strictObject({
                 reason: { type: 'string', description: `为什么这个目标算完成（至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）。` },
                 summary: { type: 'string', description: '一句话收尾说明（可选，进台账给面板显示）。' },
@@ -8954,6 +9114,67 @@ downgradeApproved = null,
                 }
                 if (action === 'declare') return handleDeclare(args, ctx);
                 return handleComplete(args, ctx);
+            },
+        },
+        {
+            // ★★★ task-A-5：goal_accept + goal_milestone + goal_round 合并成的
+            //   **对外唯一「记一条进展」入口**（action 选做哪一件）。
+            //   ★ 老名字**仍留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+            //     真机只注册 GOAL_TOOL_NAMES_VISIBLE 这一份。
+            name: 'goal_item',
+            description: '★ 记一条进展，三件事一个入口（用 action 选做哪一件）。'
+                + '① **accept** —— 标记某条验收点（里程碑）已经完成。'
+                + '必须带 evidence：一条宿主能自己核对的断言（不必是命令），核对通过才算完成；不通过就拒绝并回真实输出。'
+                + 'index 从 1 起；带 milestone = 只标那一个；标错了就用 revoke:true + reason 撤销。'
+                + '② **milestone** —— 记一次进展：写清「干成了什么」。不改契约、不占修订号。'
+                + '③ **round** —— 记一轮：写清「这一轮想解决什么（intent）」与「结果如何（outcome）」。'
+                + '★ 每次调用只认 action 指定的那一路字段，多写一个就明确失败，本次没有写入账本。'
+                // ★★ t14/t15/t16/t17：**同一条硬要求**也挂在对外暴露的这个入口上
+                //   （工具表 = 模型每一轮都看得见的通道）—— 它才是模型真正能调的那个。
+                + ' ' + MILESTONE_PLAN_SYNC_REQUIREMENT,
+            parameters: strictObject({
+                action: {
+                    type: 'string',
+                    enum: [...GOAL_ITEM_ACTIONS],
+                    description: '做哪一件：accept（勾里程碑完成）/ milestone（记一次进展）/ round（记一轮）。',
+                },
+                // ★ 三个老工具的参数表**并起来**（常量共用 ⇒ 不会漂）。
+                ...ACCEPT_TOOL_PARAMS,
+                ...MILESTONE_TOOL_PARAMS,
+                ...ROUND_TOOL_PARAMS,
+            }, ['action']),
+            output: GOAL_ITEM_OUTPUT,
+            // ★ 直接复用三个现成 handler，**不重写逻辑**：
+            //   accept → handleAccept；milestone → handleMilestone；round → handleRound。
+            execute: async (input, ctx) => {
+                const action = String(input?.action ?? '').trim();
+                const goalId = goalIdOf(ctx);
+                if (!GOAL_ITEM_ACTIONS.includes(action)) {
+                    // ★ action 不认识 → 如实说清三个合法值，**不抛异常**（抛出去整次调用就崩了）。
+                    return failure(goalId, `goal_item 的 action 只能是 ${GOAL_ITEM_ACTIONS.join(' / ')}（收到：${action === '' ? '(空)' : action}）`);
+                }
+                const allowed = GOAL_ITEM_ACTION_KEYS[action] ?? [];
+                // ★ 每次调用只认 action 指定的那一路字段：多写一个就当没看见 → 明确失败，
+                //   **本次没有写入账本**（与三个老工具同一口径；措辞点名 goal_item，
+                //   不点那三个**已经不对外暴露**的老名字 —— 模型照抄会撞「未知工具」）。
+                const unknown = Object.keys(input ?? {})
+                    .filter((key) => key !== 'action' && !allowed.includes(key));
+                if (unknown.length > 0) {
+                    return failure(
+                        goalId,
+                        `goal_item（action=${action}）不接受这些字段：${unknown.join('、')}`
+                        + `（这一路只接受 ${allowed.join(' / ')}）—— 本次没有写入账本。`,
+                    );
+                }
+                // ★ 只把这一路认识的字段递给 handler（`action` 自己摘掉 ——
+                //   它不是三个 handler 认识的字段，带过去会被当成「多写的字段」拒掉）。
+                const args = {};
+                for (const key of allowed) {
+                    if (input && Object.prototype.hasOwnProperty.call(input, key)) args[key] = input[key];
+                }
+                if (action === 'accept') return handleAccept(args, ctx);
+                if (action === 'milestone') return handleMilestone(args, ctx);
+                return handleRound(args, ctx);
             },
         },
     ];

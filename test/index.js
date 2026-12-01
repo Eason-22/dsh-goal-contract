@@ -45,6 +45,7 @@ import './goal-query.test.mjs';
 // ★★★ task-A-3：goal_todo（goal_owe + goal_settle + goal_settle_queue 三合一）—— 7 条行为级用例。
 import './goal-todo.test.mjs';
 import './goal-lifecycle.test.mjs';
+import './goal-item.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';
 import './state-route-auth.test.mjs';

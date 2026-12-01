@@ -343,7 +343,7 @@ export const CAPTURE_NOTICE_TEMPLATE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
     '用户说过的话不该凭空丢掉。先判这句话属于哪种情况，然后落到工具上：',
     '- 用户要的是**一件新东西** → goal_amend 加一条里程碑',
-    '- **某条验收其实已经做完了**（以前坏的 / 没做的，这一轮跑通了）→ goal_accept 标完成',
+    '- **某条验收其实已经做完了**（以前坏的 / 没做的，这一轮跑通了）→ goal_item（action:"accept"）标完成',
     '- 用户**改了口径或推翻了原计划** → goal_amend 修正验收；这种优先于「要新东西」——先改口径再加东西',
     '- **以上都不是**（只是在纠正一个事实细节、改代码里的某个值）→ goal_route 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
     '★ 用户说「bug / 坏了 / 不对 / 要修 / 有问题」时，别直接当成「记进未完结事项」——先看这是「要一件新东西」还是「已有条目没做完」；都不是才记队列。',
@@ -3615,6 +3615,9 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     // ★★★ task-A-4：`goal_lifecycle`（declare + complete 合并后的对外入口）
     //   也进这份名单 —— declare 改契约、complete / abandon 收尾，两个 action 都算「动了进度状态」。
     'goal_lifecycle',
+    // ★★★ task-A-5：`goal_item`（accept + milestone + round 合并后的对外入口）
+    //   也进这份名单 —— 三个 action 都算「动了进度状态」（勾里程碑 / 记进展 / 记一轮）。
+    'goal_item',
 ]);
 
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
