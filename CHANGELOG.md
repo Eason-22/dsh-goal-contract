@@ -18,6 +18,8 @@
 
 **拿不到卡证据时一律拒绝，不是放行。** 问句卡通道没接线（配置漏了、宿主没注入）、查询过程抛错、或者窗口内确实没有卡——这三种情况都拒绝，但文案分开写：前两种说「这次拿不到问句卡证据」，后一种说「还没问过用户」。把「通道坏了」和「用户没点头」混成一句话，会让人以为是自己没同意。
 
+**说清这道闸保证什么、不保证什么**：它保证「有一张真的弹到你面前、并且写清了这次要作废哪几条的问句卡」；它**不保证**你点的是哪个选项——账本记的是那张卡的问题原文与时刻，你选了什么由模型转述。从「模型自己写个参数就能作废」到「模型必须先把话说到你面前、且一条不差地写对」，这一步的收益是实打实的；但把它说成「系统验证了用户点了同意」不是事实。
+
 边界照旧，三种情况完全不受影响：只加不删（`appendMilestones`）、没有已勾里程碑时的整段替换、以及只改目标陈述不碰验收——都不会触发这道检查，一次通过。
 
 还有一处是真机触发时看出来的：拒绝文案里那段「例如」把里程碑 id **写死成了 m1**，一次没删条目时就印出字面占位符「（条目标题）」。换一个会话的模型照抄这个示例，卡里写的 id 是错的，系统按真实 id 核对照样拒 —— 于是「照抄 → 再拒 → 再照抄」，自己把自己锁死。现在示例改用**本次真实**的条目名与里程碑 id（多条件时提示逐条列全）；只在真的没有里程碑作废时，才给不塞 id 的说法。
@@ -35,6 +37,8 @@ The previous release turned "a wholesale replacement that would lose progress" i
 **The new rule: passing `confirmReplace` no longer allows anything by itself — a card that really asked you must exist first.** Concretely: when a replacement would cause loss (an entry dropped, or a milestone's tick voided), the plugin looks for a question card from the **last 30 minutes** and checks whether that card really spelled out what would be voided — the entry titles must appear, and the voided milestone ids must appear as standalone words (`m1` is not satisfied by `m10`). Only then is it allowed; otherwise it is refused, the refusal names **every milestone whose tick would be voided**, and it tells the model what to do next: put those entries and milestone ids into a question, ask the user, and retry with `confirmReplace: true` after the user agrees.
 
 **When no card evidence is available it refuses, not allows.** Three cases all refuse, with deliberately different wording: the question-card channel was never wired (missing config, host did not inject it), the lookup itself threw, or there genuinely was no card in the window. The first two say "no question-card evidence is available this time"; the last says "the user has not been asked yet". Merging "the channel is broken" into "the user did not agree" would make people think they were the one who declined.
+
+**What this guard does and does not guarantee**: it guarantees that a question card was really put in front of you and that it spelled out exactly which entries and milestones this replacement would void. It does **not** guarantee which option you picked - the ledger keeps the card's question text and timestamp, and your choice is relayed by the model. Going from "the model writes one argument and progress is gone" to "the model must put the question in front of you and get every id right" is a real gain, but calling it "the system verified that the user approved" would not be true.
 
 Boundaries are unchanged; three cases are entirely unaffected: append-only (`appendMilestones`), a wholesale replacement when nothing has been ticked, and changing only the objective without touching acceptance — none of them trigger this check and all pass in one call.
 
