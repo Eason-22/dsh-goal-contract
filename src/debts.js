@@ -661,7 +661,7 @@ export function buildAnomalyNote(anomalies) {
     const hint = ANOMALY_HINT.replace(/。\s*$/, '');
     return `（另有 ${list.length} 条工具异常提醒，不影响收尾 —— ${hint}`
         + (shown.length > 0 ? `：${shown.join('；')}` : '')
-        + (rest > 0 ? `；另有 ${rest} 条，面板或 goal_debts 可查` : '')
+        + (rest > 0 ? `；另有 ${rest} 条，面板或 goal_query（what:"debts"）可查` : '')
         + '）';
 }
 
@@ -777,7 +777,7 @@ export function buildDebtBriefing(debts, now = Date.now(), { limit = DEBT_BRIEF_
     //   两句动作说明），压成三层：标题直给条数，清单照旧，动作压一行。
     //   「证据」字段必须留着 —— 它是「这条欠账凭什么成立」的唯一线索，删了就成了空话。
     const tail = rest > 0
-        ? `另有 ${rest} 条，面板或 goal_debts 可查。`
+        ? `另有 ${rest} 条，面板或 goal_query（what:"debts"）可查。`
         : '';
     return [
         `【欠账提醒】还有 ${sorted.length} 条没清：`,

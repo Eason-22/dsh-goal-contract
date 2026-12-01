@@ -62,7 +62,7 @@ test('goal_amend 的 description 给出「改已有目标 vs 另一件事」的�
     assert.ok(text.includes('改你已有的目标'), 'goal_amend 的判据要写清「改你已有的目标」');
     assert.ok(text.includes('另一件事'), 'goal_amend 的反例要点名「另一件事」');
     assert.ok(text.includes('goal_route'), 'goal_amend 的反例要指向 goal_route');
-    assert.ok(text.includes('goal_status'), 'goal_amend 要说清 amend 之后用 goal_status 核对');
+    assert.ok(text.includes('goal_query'), 'goal_amend 要说清 amend 之后用 goal_query 核对');
 });
 
 test('goal_route 的 description 给出「改现有目标 vs 另起一件事」的判据与反例', () => {

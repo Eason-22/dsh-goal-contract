@@ -10120,9 +10120,11 @@ export const READONLY_TOOL_NAMES = Object.freeze([
   'list_agents',
   'list_windows',
   'list_apps',
-  'goal_status',
-  'goal_debts',
-  'goal_history',
+  // ★★★ task-A-2：`goal_status` / `goal_debts` / `goal_history` 三个**只读**查询工具
+  //   已合并成 `goal_query` —— 合并后仍然**全只读**，所以直接加名字就对，
+  //   **不需要**按 action 判断（漏做的后果：查一个没有契约的会话算「写工具失败」，
+  //   连续 6 次就打断用户会话）。
+  'goal_query',
 ]);
 
 /** 白名单查表用（内部，不导出）。 */

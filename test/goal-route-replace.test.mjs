@@ -66,7 +66,7 @@ test('★★ t31 goal_route replace：有契约 + 有待处理路由 → 整段�
     '★★ 旧目标一个字都不该留在目标里（这是替换，不是追加）',
   );
   assert.match(String(replaced?.message ?? ''), /整段替换/u, '★ message 要说清是整段替换');
-  assert.match(String(replaced?.message ?? ''), /goal_history/u, '★ message 要说旧目标没丢、可用 goal_history 查回');
+  assert.match(String(replaced?.message ?? ''), /goal_query/u, '★ message 要说旧目标没丢、可用 goal_query 查回');
 });
 
 test('★★ t31 goal_route replace：replaceText 为空 → 当场拒，账本一条 amend 都不许多', async () => {

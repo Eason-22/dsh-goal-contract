@@ -177,6 +177,11 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
     //   ★ 只读：查一次不动账本、不写状态 —— 可以放心反复调。
     'goal_status',
+    // ★★★ task-A-2：`goal_status` + `goal_history` + `goal_debts` 合并成的
+    //   **对外唯一查询入口**（`what` 选查什么）。
+    //   ★ 老名字都**留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+    //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+    'goal_query',
 ]);
 
 /**
@@ -188,12 +193,14 @@ export const GOAL_TOOL_NAMES = Object.freeze([
  *   两者分开，`registerGoalTools` 才能只注册对外的那一份 ——
  *   模型看到的工具列表里不再同时出现 `goal_ack` / `goal_contract_claim` / `goal_claim` 三件套。
  *
- * ★ 本轮（task-A-1）的内容 = 老的 15 个 **去掉** `goal_ack` 与 `goal_contract_claim`，
- *   **加上** `goal_claim` ⇒ 14 个。
- *   ★ 去掉的两个都**合并进 `goal_claim`**（一个入口，两条路：给 repo 走合并闸，不给走纯对账）。
+ * ★ 本轮（task-A-2）的内容 = 在 task-A-1 的 14 个基础上，
+ *   **去掉** `goal_history` / `goal_debts` / `goal_status`，
+ *   **加上** `goal_query` ⇒ 12 个。
+ *   ★ 去掉的三个都**合并进 `goal_query`**（一个入口，`what` 选查什么：
+ *     status=进度仪表盘 / history=契约台账 / debts=欠账清单）。
  *
- * ★ 老名字**留在定义里**是有意的：几十个测试文件直接调 `goal_ack` /
- *   `goal_contract_claim` 的定义（它们测行为），定义还在就一个都不许改。
+ * ★ 老名字**留在定义里**是有意的：几十个测试文件直接调 `goal_status` /
+ *   `goal_history` / `goal_debts` 的定义（它们测行为），定义还在就一个都不许改。
  *
  * @type {readonly string[]}
  */
@@ -202,18 +209,18 @@ export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
     'goal_amend',
     'goal_milestone',
     'goal_accept',
-    'goal_history',
     'goal_complete',
     'goal_owe',
     'goal_settle',
-    'goal_debts',
     // ★★ 合并进 goal_claim：`goal_ack`（只记对账）与 `goal_contract_claim`
     //   （对账 + 看板 + 登记占用）合并成一个入口 —— 老名字不再对外暴露。
     'goal_claim',
     'goal_round',
     'goal_route',
     'goal_settle_queue',
-    'goal_status',
+    // ★★★ 合并进 goal_query：`goal_status`（进度仪表盘）/ `goal_history`（契约台账）/
+    //   `goal_debts`（欠账清单）三个只读查询合成一个入口 —— 老名字不再对外暴露。
+    'goal_query',
 ]);
 
 /**
@@ -2359,7 +2366,7 @@ const DEBTS_QUERY_OUTPUT = {
  *   其余情况一律 `''`（空串，**不是** null、**不是**缺字段）。
  */
 const NEW_GOAL_PROMPT = '目标全部完成。'
-    + '去 goal_debts 看看还剩哪些没做完的事，挑 1–2 条最相关、最要紧的问用户要不要开个新目标来做。'
+    + '去 goal_query（what:"debts"）看看还剩哪些没做完的事，挑 1–2 条最相关、最要紧的问用户要不要开个新目标来做。'
     + '用户说不用，就把那几条逐条 goal_settle({how:"waive", why:"用户确认不用做"}) 关掉 —— 关掉之后就不会再提醒了。';
 
 /**
@@ -2479,6 +2486,71 @@ const GOAL_STATUS_OUTPUT = {
         const prompt = String(value?.newGoalPrompt ?? '').trim();
         if (prompt !== '') lines.push(prompt);
         return [{ type: 'text', text: lines.join('\n') }];
+    },
+};
+
+/**
+ * ★★★ task-A-2：`goal_query` 的输出契约（一个入口、三种返回形状）。
+ *
+ * ★ 为什么顶层是 `additionalProperties: true`（**不是**严格模式）：
+ *   `what` 决定走哪条路 —— status（进度仪表盘）/ history（契约台账）/ debts（欠账清单），
+ *   三条路的返回字段**完全不同**。用严格 schema（`additionalProperties: false`）的话，
+ *   另外两条路会当场报「X is not a declared property」而整只工具报废
+ *   （本仓踩过这个坑，见 {@link GOAL_CLAIM_OUTPUT} 的同一段说明）。
+ *   ⇒ 顶层放开（跟 GOAL_CLAIM_OUTPUT 同一个做法），该声明的字段照样声明。
+ *
+ * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
+ */
+const GOAL_QUERY_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            ok: { type: 'boolean' },
+            status: { type: 'string' },
+            message: { type: 'string' },
+            // —— ① status 那条路（进度仪表盘）——
+            scope: { type: 'string' },
+            hasContract: { type: 'boolean' },
+            revision: { type: 'integer' },
+            objective: { type: 'string' },
+            doneCount: { type: 'integer' },
+            totalCount: { type: 'integer' },
+            progress: { type: 'integer' },
+            newGoalPrompt: { type: 'string' },
+            items: { type: 'array', items: { type: 'object' } },
+            // —— ② history 那条路（契约台账）——
+            count: { type: 'integer' },
+            contract: { type: 'object' },
+            acceptance: { type: 'array', items: { type: 'object' } },
+            acceptanceSummary: { type: 'string' },
+            entries: { type: 'array', items: { type: 'object' } },
+            waived: { type: 'array', items: { type: 'string' } },
+            // —— ③ debts 那条路（欠账清单）——
+            total: { type: 'integer' },
+            ledgerHealth: { type: 'string', enum: ['ok', 'missing', 'unreadable'] },
+            debts: { type: 'array', items: { type: 'object' } },
+            coveredByMilestone: { type: 'array', items: { type: 'object' } },
+            anomalies: { type: 'array', items: { type: 'object' } },
+        },
+        additionalProperties: true,
+    },
+    // ★ render 的签名是 `(args, value)`，返回值必须是**内容数组**（不是字符串）。
+    //   宿主会用一份「最小样例值」调 render（那里面没有本工具的字段），
+    //   所以这里不能假设 value.items / value.debts 一定存在 —— 缺了就退化成一句人话。
+    render: (_args, value) => {
+        const message = String(value?.message ?? '').trim();
+        if (message !== '') return [{ type: 'text', text: message }];
+        if (Array.isArray(value?.debts)) {
+            return [{ type: 'text', text: `未清欠账 ${value.debts.length} 条` }];
+        }
+        if (Array.isArray(value?.entries)) {
+            return [{ type: 'text', text: `契约流水 ${value.entries.length} 条` }];
+        }
+        const doneCount = Number(value?.doneCount ?? 0);
+        const totalCount = Number(value?.totalCount ?? 0);
+        const progress = Number(value?.progress ?? 0);
+        return [{ type: 'text', text: `完成度：${doneCount}/${totalCount}（${progress}%）` }];
     },
 };
 
@@ -3021,7 +3093,7 @@ export function createDebtService({
         const debts = await list(sessionId);
         const debt = debts.find((item) => item.id === debtId);
         if (!debt) {
-            return { ok: false, error: `这个会话没有 id 为 ${debtId} 的欠账（先用 goal_history 或面板看一眼 id）` };
+            return { ok: false, error: `这个会话没有 id 为 ${debtId} 的欠账（先用 goal_query（what:"history"）或面板看一眼 id）` };
         }
         // ★ 豁免（waive）：「我认了，保留」—— 必须写清理由（没有理由的豁免等于凭空消失一条账）。
         //   ★ 豁免**不再核对临时文件还在不在**（那正是死路：文件留着也能过），
@@ -3978,7 +4050,7 @@ downgradeApproved = null,
                 sessionId: goalId,
                 type: 'owed',
                 content: '验收员未评审：' + where + '的证据没经过有效二审（这条不算完成，欠一次人工复核）',
-                evidence: 'goal_accept 返回 reviewerDown=true（' + (String(reason ?? '').trim() || '未说明原因') + '）；用 goal_debts 查看、goal_settle 清账',
+                evidence: 'goal_accept 返回 reviewerDown=true（' + (String(reason ?? '').trim() || '未说明原因') + '）；用 goal_query（what:"debts"）查看、goal_settle 清账',
                 dueHint: '',
                 source: 'auto',
                 check,
@@ -4039,7 +4111,7 @@ downgradeApproved = null,
                 : '验收《' + item + '》已连续补证 ' + attempts + ' 次未通过（不会锁死，留意即可）';
             const evidence = '账本 reject 记录：验收第 ' + itemIndex + ' 条《' + item + '》'
                 + (msTitle !== '' ? ' 的里程碑《' + msTitle + '》' : '')
-                + ' 连续补证 ' + attempts + ' 次未通过（账本 kind=reject；用 goal_history 查逐条理由与证据输出）';
+                + ' 连续补证 ' + attempts + ' 次未通过（账本 kind=reject；用 goal_query（what:"history"）查逐条理由与证据输出）';
             const added = await debts.add({
                 sessionId: goalId,
                 type: 'owed',
@@ -4973,7 +5045,7 @@ downgradeApproved = null,
                     : '')
             + (waived.length > 0
                 ? `；另有 ${waived.length} 条旧验收条随目标改写被标为 waived（作废）——`
-                    + '它们没有被删掉、也没算完成，用 goal_history 查得回来。'
+                    + '它们没有被删掉、也没算完成，用 goal_query（what:"history"）查得回来。'
                 : '')
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
@@ -5747,7 +5819,7 @@ downgradeApproved = null,
                     return failure(
                         goalId,
                         `⚠ ${multiReviewNote} —— **请提示用户**：这条里程碑**不算完成**（没有写入账本）。`
-                        + `已记一条欠账 ${debt.debtId || '(记账失败)'}（同一条里程碑只记一条，用 goal_debts 查看）。`
+                        + `已记一条欠账 ${debt.debtId || '(记账失败)'}（同一条里程碑只记一条，用 goal_query（what:"debts"）查看）。`
                         + '换一条新证据、用户拍板（byUser）或验收员恢复后再交都行，这条不拦你继续干别的活。',
                         {
                             reviewerDown: true,
@@ -5976,7 +6048,7 @@ downgradeApproved = null,
                 return failure(
                     goalId,
                     `⚠ ${reviewNote} —— **请提示用户**：这条里程碑**不算完成**（没有写入账本）。`
-                    + `已记一条欠账 ${debt.debtId || '(记账失败)'}（同一条里程碑只记一条，用 goal_debts 查看）。`
+                    + `已记一条欠账 ${debt.debtId || '(记账失败)'}（同一条里程碑只记一条，用 goal_query（what:"debts"）查看）。`
                     + '换一条新证据、用户拍板（byUser）或验收员恢复后再交都行，这条不拦你继续干别的活。',
                     {
                         reviewerDown: true,
@@ -6071,7 +6143,7 @@ downgradeApproved = null,
                 openCount: openList.length,
                 debts: openList.map((debt) => debtSummary(debt)),
                 message: '这条欠账**早前已经清掉 / 豁免过了**（同类型 + 同内容），所以不再记第二次 —— '
-                    + '同一个问题记两遍没有意义，账本里那条账照旧在（可用 goal_debts 复核）。'
+                    + '同一个问题记两遍没有意义，账本里那条账照旧在（可用 goal_query（what:"debts"）复核）。'
                     + '这个会话现在有 ' + openList.length + ' 条未清欠账。',
             };
         }
@@ -6102,7 +6174,7 @@ downgradeApproved = null,
             // ★ `check`（哪个自动检查项发现的）：可选，模型自己记的欠账留空。
             check: typeof args?.check === 'string' ? args.check : '',
             // ★ `milestone`（并入契约里的哪条验收）：可选，写验收序号（如 '3'）或标题原文。
-            //   挂上之后，那条验收**做完了**，这条欠账就不再占 goal_debts 的主清单。
+            //   挂上之后，那条验收**做完了**，这条欠账就不再占 goal_query（what:"debts"）的主清单。
             milestone: typeof args?.milestone === 'string' ? args.milestone : '',
             source: 'model',
         });
@@ -6256,8 +6328,8 @@ downgradeApproved = null,
                 message: `这个目标还不能标完成：还有 ${pendingDebts.length} 条欠账没清。\n${lines.join('\n')}\n`
                     + '先把这些欠账处理掉（做完了调 goal_settle 清账，id 见上），再调用 goal_complete。'
                     + (coveredDebts.length > 0
-                        ? `\n（另有 ${coveredDebts.length} 条欠账挂在**已完成**的验收上 —— 按 goal_debts 的同一口径，`
-                            + '它们不用再追、不挡路，见 goal_debts 的 coveredByMilestone。）'
+                        ? `\n（另有 ${coveredDebts.length} 条欠账挂在**已完成**的验收上 —— 按 goal_query（what:"debts"）的同一口径，`
+                            + '它们不用再追、不挡路，见 goal_query（what:"debts"）的 coveredByMilestone。）'
                         : '')
                     + '本次没有写入账本。',
             };
@@ -6410,7 +6482,7 @@ downgradeApproved = null,
                 + (summary ? `（${summary}）` : '')
                 + `。${nativeNote}。`
                 + (coveredDebts.length > 0
-                    ? `（另有 ${coveredDebts.length} 条欠账挂在**已完成**的验收上 —— 按 goal_debts 的同一口径，它们不用再追。）`
+                    ? `（另有 ${coveredDebts.length} 条欠账挂在**已完成**的验收上 —— 按 goal_query（what:"debts"）的同一口径，它们不用再追。）`
                     : '')
                 // ★★ #85：目标一完成就把未完结事项**逐条摆在正文里**，要求当场裁决。
                 //   只放进 JSON 字段不够：模型会只看 message，漏掉数组。
@@ -7051,7 +7123,7 @@ downgradeApproved = null,
                 goalId,
                 `action 只能是 ${[...ROUTE_ALL_ACTIONS, 'replace'].join(' / ')} —— 必须选一个`
                 + '（目标还在进行中时：append / replace / queue / skip；目标已完成时还能 reopen / add）'
-                + '（replace = 整段替换目标文字；旧目标原样留在账本里，可用 goal_history 查回）',
+                + '（replace = 整段替换目标文字；旧目标原样留在账本里，可用 goal_query（what:"history"）查回）',
             );
         }
         // ★ skip 必须带理由 —— **在查路由之前就拒**：理由缺失是「这次调用本身不合法」，
@@ -7110,7 +7182,7 @@ downgradeApproved = null,
             return failure(
                 goalId,
                 'replace 必须带 replaceText：替换后的整段目标文字'
-                + '（整段替换，不是追加；旧目标会原样留在账本里，可用 goal_history 查回）。',
+                + '（整段替换，不是追加；旧目标会原样留在账本里，可用 goal_query（what:"history"）查回）。',
             );
         }
         // ★★ t32：replace 的**字数上限**（硬校验）。
@@ -7357,7 +7429,7 @@ downgradeApproved = null,
         }
         // ★★ t31：**replace** —— 把目标**整段换成** replaceText（不是追加一段）。
         //   ★ 旧目标一个字都不丢：它原样留在下面这条 amend 的 `from` 里（账本 append-only），
-        //     随时可用 goal_history 查回来 —— 「换目标」不等于「抹掉历史」。
+        //     随时可用 goal_query（what:"history"）查回来 —— 「换目标」不等于「抹掉历史」。
         //   ★ 与 append 的区别只有一个字：**整段替换**（`next.objective` 就是 replaceText 本身）。
         if (action === 'replace') {
             const before = String(current.objective ?? '');
@@ -7414,7 +7486,7 @@ downgradeApproved = null,
                 revision: amended.revision,
                 message: `已整段替换目标（replace）：目标现在是「${replaceText}」（**整段替换**，不是追加 —— 原来的目标文字已经不在目标里了）。`
                     + `目标现在是 revision ${amended.revision}。`
-                    + `旧目标没有丢：它原样留在账本这一条 amend 的 from 里，可用 goal_history 查回。`
+                    + `旧目标没有丢：它原样留在账本这一条 amend 的 from 里，可用 goal_query（what:"history"）查回。`
                     + (reason === '' ? '' : `理由：${reason}`)
                     + (nativeNote ? `（${nativeNote}）` : '')
                     + settleNote,
@@ -8089,7 +8161,7 @@ downgradeApproved = null,
                 + '✗ 反例：用户提的是**另一件事**、跟当前目标无关（比如顺手让你查一份日志），这时用 goal_route：'
                 + 'append 并入目标末尾，还是记入未完结事项（新想法），由你判断哪个更贴切。'
                 + '★ 后果：修订号 +1 是预期的；**换掉整个 acceptance 数组**会让旧里程碑的勾选丢失，'
-                + '所以改完再调一次 goal_status 核对，缺的补勾上。'
+                + '所以改完再调一次 goal_query（what:"status"）核对，缺的补勾上。'
                 // ★★ 2026-11-26（用户拍板）：台账只记**内容变了**的修订 —— 点明「改里程碑也算」。
                 //   用户原话：「变更的意思是它的**内容**变了，而不是它的状态，从未完成变成了完成！
                 //   你那个修改目标的工具是可以修改目标，也可以修改里程碑的，我要的是**只记录修改目标和里程碑**」
@@ -8258,7 +8330,7 @@ downgradeApproved = null,
                     description: '可选：这条验收下面的**哪一个子里程碑**（序号从 1 起，或里程碑 id）。'
                         + '不给 = 整条验收标完成（与从前行为完全一致）。'
                         + '★ 一句话验收条目（没有自己的里程碑）有一个按标题派生的自动子项 id'
-                        + '（goal_history 的验收条目里看得到 autoItem.id）——带上它 = 标这一条验收本身。',
+                        + '（goal_query（what:"history"）的验收条目里看得到 autoItem.id）——带上它 = 标这一条验收本身。',
                 },
                 evidence: {
                     // ★★★ B层★★-1（2026-11-22 用户拍板方案 B）：evidence 可以是**一条命令**，
@@ -8343,7 +8415,7 @@ downgradeApproved = null,
                 + '四种类型：promise（承诺）/ owed（欠交付）/ loose-end（尾巴）/ temp-file（临时文件）。'
                 + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
                 + '★ 这笔账其实是某条验收没做完的一部分 → 把验收序号/标题写进 milestone（可选）：'
-                + '那条验收做完，这笔账就不再占 goal_debts 的主清单（自动挪进 coveredByMilestone）。'
+                + '那条验收做完，这笔账就不再占 goal_query（what:"debts"）的主清单（自动挪进 coveredByMilestone）。'
                 + '记完会返回这条欠账的 id —— 清账时用 goal_settle 带上这个 id。'
                 + '★ 与验收条的分工：验收条 = 这次要交付什么，做不完不能收尾；'
                 + '欠账 = 还有件事没做，随时记、不影响收尾、还会被提醒。'
@@ -8355,7 +8427,7 @@ downgradeApproved = null,
                 dueHint: { type: 'string', description: '什么时候还（可选，比如「周三前」）。' },
                 check: { type: 'string', description: '这条欠账是哪个自动检查项发现的（可选，比如 git-dirty）。' },
                 milestone: { type: 'string', description: '这条欠账并入契约里的哪条验收（可选）。写验收**序号**（如 \'3\'，从 1 起）或验收**标题原文**（逐字照抄）。'
-                    + '★ 该挂就挂：「这笔账就是第 3 条验收没做完」→ 挂 \'3\'，那条验收做完后它自动退出 goal_debts 的主清单（挪进 coveredByMilestone，标 covered=true + coveredBy），不再一直挡路。'
+                    + '★ 该挂就挂：「这笔账就是第 3 条验收没做完」→ 挂 \'3\'，那条验收做完后它自动退出 goal_query（what:"debts"）的主清单（挪进 coveredByMilestone，标 covered=true + coveredBy），不再一直挡路。'
                     + '★ 别乱挂：挂错的那条验收一旦完成，这笔账会被当成已完成而误吞；挂不上（序号写错、验收还没做）时它照旧留在主清单里，不会被吞。' },
             }, ['type', 'content', 'evidence']),
             output: DEBT_TOOL_OUTPUT,
@@ -8435,7 +8507,7 @@ downgradeApproved = null,
             name: 'goal_route',
             description: '处理「用户这一轮说的话挂不上现有任何验收条」这件事 —— 必须选一个，选完才放行。'
                 + '① append：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）；'
-                + '② replace：把这轮话的意思**整段替换**成新目标（旧目标一个字都不丢 —— 原样留在账本这一条 amend 的 from 里，可用 goal_history 查回）；'
+                + '② replace：把这轮话的意思**整段替换**成新目标（旧目标一个字都不丢 —— 原样留在账本这一条 amend 的 from 里，可用 goal_query（what:"history"）查回）；'
                 + '③ queue：目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决；'
                 + '④ skip：这轮话不需要进目标（**必须写一句理由**，理由进账本、可审计）。'
                 + '★ **目标已经完成**时还有两个出口（只有这时才用得上）：'
@@ -8473,7 +8545,7 @@ downgradeApproved = null,
                 replaceText: {
                     type: 'string',
                     description: 'replace 时**必填**：替换后的**整段**目标文字（整段替换，不是追加；'
-                        + '旧目标会原样留在账本里，可用 goal_history 查回）；**最多 100 字**（按字算，'
+                        + '旧目标会原样留在账本里，可用 goal_query（what:"history"）查回）；**最多 100 字**（按字算，'
                         + 'emoji 也算 1 个字 —— 超了会被当场拒，细节请写进里程碑，别塞进目标）。',
                 },
                 reopenText: {
@@ -8537,6 +8609,41 @@ downgradeApproved = null,
             }),
             output: GOAL_STATUS_OUTPUT,
             execute: handleStatus,
+        },
+        {
+            // ★★★ task-A-2：`goal_status` + `goal_history` + `goal_debts` 合并成的
+            //   **对外唯一查询入口**（`what` 选查什么）。
+            //   ★ 老名字**仍留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+            //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+            name: 'goal_query',
+            description: '查目标（**只读**：不改账本、不写任何状态，可以放心反复调）。'
+                + '一个入口三种查法，用 what 选：'
+                + '① status —— 目标做到哪一步：目标文字、验收条目清单（每条带它自己的里程碑清单）、完成条数 / 总条数与百分比；'
+                + '② history —— 契约台账：按时间正序返回每一条记录（修订号、类型、理由、变更前后），外加当前契约与验收勾选态；'
+                + '③ debts —— 欠账清单：可按类型 / 状态 / 会话过滤，每条带 anchor（检索线索：关键词 + 时间窗）。'
+                + '★ 没有目标契约时如实说「还没有契约」，不报错。',
+            parameters: strictObject({
+                what: {
+                    type: 'string',
+                    enum: ['status', 'history', 'debts'],
+                    description: '查什么：status（做到哪一步）/ history（契约台账）/ debts（欠账清单）。',
+                },
+                limit: { type: 'integer', description: '只看最近 N 条（history / debts 用；不给就返回全部）。' },
+                kind: { type: 'string', enum: [...DEBT_KINDS], description: '只看某一类欠账（仅 debts；不传就是全部）。' },
+                status: { type: 'string', enum: [...DEBTS_QUERY_STATUSES], description: '只看某个欠账状态（仅 debts；不传就是全部）。' },
+                sessionId: { type: 'string', description: '查哪场会话（status / debts 用；不传 = 本会话）。' },
+            }, ['what']),
+            output: GOAL_QUERY_OUTPUT,
+            // ★ 直接复用三个现成 handler，**不重写逻辑**：
+            //   status → handleStatus；history → handleHistory；debts → handleDebtsQuery。
+            execute: async (input, ctx) => {
+                const what = String(input?.what ?? '').trim();
+                if (what === 'status') return handleStatus(input, ctx);
+                if (what === 'history') return handleHistory(input, ctx);
+                if (what === 'debts') return handleDebtsQuery(input, ctx);
+                // ★ `what` 不认识 → 如实说清三个合法值，**不抛异常**（抛出去整次调用就崩了）。
+                return failure(goalIdOf(ctx), `goal_query 的 what 只能是 status / history / debts（收到：${what === '' ? '(空)' : what}）`);
+            },
         },
     ];
 }

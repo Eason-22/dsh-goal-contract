@@ -88,9 +88,7 @@ test('④ 只读工具连续失败 10 次 → shouldInterrupt 恒 false（白名
     'list_agents',
     'list_windows',
     'list_apps',
-    'goal_status',
-    'goal_debts',
-    'goal_history',
+    'goal_query',
   ];
   for (const name of required) {
     assert.ok(

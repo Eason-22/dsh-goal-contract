@@ -150,9 +150,10 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
   }
 });
 
-test('★★★ task-A-1：对外可见名单 = 14 个（含 goal_claim，不含 goal_ack / goal_contract_claim）', () => {
-  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 14, '★ 对外可见名单必须是 14 个');
+test('★★★ task-A-2：对外可见名单 = 12 个（含 goal_query，不含 goal_status / goal_history / goal_debts）', () => {
+  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 12, '★ 对外可见名单必须是 12 个');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_claim'), '★ 对外可见名单里必须有 goal_claim');
+  assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '★ 对外可见名单里必须有 goal_query');
   assert.ok(
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_ack'),
     '★ goal_ack 已合并进 goal_claim，不再对外暴露',
@@ -161,10 +162,26 @@ test('★★★ task-A-1：对外可见名单 = 14 个（含 goal_claim，不含
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_contract_claim'),
     '★ goal_contract_claim 已合并进 goal_claim，不再对外暴露',
   );
-  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 16 个 = 老 15 + goal_claim。
-  assert.equal(GOAL_TOOL_NAMES.length, 16, '★ 定义清单必须是 16 个（老 15 + goal_claim）');
+  assert.ok(
+    !GOAL_TOOL_NAMES_VISIBLE.includes('goal_status'),
+    '★ goal_status 已合并进 goal_query，不再对外暴露',
+  );
+  assert.ok(
+    !GOAL_TOOL_NAMES_VISIBLE.includes('goal_history'),
+    '★ goal_history 已合并进 goal_query，不再对外暴露',
+  );
+  assert.ok(
+    !GOAL_TOOL_NAMES_VISIBLE.includes('goal_debts'),
+    '★ goal_debts 已合并进 goal_query，不再对外暴露',
+  );
+  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 17 个 = 老 16 + goal_query。
+  assert.equal(GOAL_TOOL_NAMES.length, 17, '★ 定义清单必须是 17 个（老 16 + goal_query）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 仍留在定义里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_history'), '★ goal_history 仍留在定义里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_debts'), '★ goal_debts 仍留在定义里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
   // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
   for (const name of GOAL_TOOL_NAMES_VISIBLE) {
     assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);
@@ -2172,6 +2189,11 @@ test('★★ t74 证据折算：写入/改动命令算数，只跑通只读命�
     { tool: 'pwsh', ok: true },
     { tool: 'read', ok: true },
     { tool: 'goal_history', ok: true },
+    { tool: 'goal_debts', ok: true },
+    // ★★★ task-A-2：合并后的**只读查询入口** `goal_query` 与它的老样子 `goal_status`
+    //   同样**不算写** —— 只查不干的轮次不该被算成「有进展证据」。
+    { tool: 'goal_query', ok: true },
+    { tool: 'goal_status', ok: true },
   ]);
   assert.equal(readOnly.commandsOk, 1);
   assert.equal(readOnly.commandsChanged, 0, '★ 只跑通只读命令不算进展');

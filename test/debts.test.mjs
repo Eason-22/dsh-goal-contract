@@ -1439,7 +1439,7 @@ test('★ 开工注入瘦身：最多列 3 条 + 一句「另有 N 条…用 goa
   assert.equal(lines.length, 3, '最多列 3 条（用户原话：尾巴上百条清到吐都清不）');
   assert.match(lines[0], /最老的一条/, '超期最久的排最前');
   assert.match(text, /另有 2 条/, '末尾写清还有几条');
-  assert.match(text, /goal_debts/, '告诉模型可以用查询工具');
+  assert.match(text, /goal_query/, '告诉模型可以用查询工具');
   // 没有欠账 → 什么都不注入。
   assert.equal(buildDebtBriefing([], now), '');
   // **不做自动过期**（用户明确不要）：老的欠账照样在清单里。

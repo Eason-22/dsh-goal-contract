@@ -161,7 +161,7 @@ test('① 验收全做完 + 还有未清欠账 → newGoalPrompt 非空（引导
         assert.equal(value.doneCount, 2, '前提：验收全做完');
         assert.equal(typeof value.newGoalPrompt, 'string', '这个字段永远在，且是字符串');
         assert.notEqual(value.newGoalPrompt, '', '全做完 + 还有未清欠账 → 必须给引导');
-        assert.ok(value.newGoalPrompt.includes('goal_debts'), '引导要指路：去 goal_debts 看还剩什么');
+        assert.ok(value.newGoalPrompt.includes('goal_query'), '引导要指路：去 goal_query 看还剩什么');
         assert.ok(value.newGoalPrompt.includes('goal_settle'), '引导要给出「关掉就不提醒」的做法');
         assert.ok(value.newGoalPrompt.includes('新目标'), '引导要说清是「开新目标」');
     } finally {
@@ -179,7 +179,7 @@ test('② 验收全做完 + 没有未清欠账 → newGoalPrompt 是空串', asy
         assert.equal(value.newGoalPrompt, '', '没有未清欠账 → 空串（不是 null、不是缺字段）');
         const rendered = status.output.render({}, value);
         const text = Array.isArray(rendered) ? String(rendered[0]?.text ?? '') : '';
-        assert.equal(text.includes('goal_debts'), false, '没有引导时，渲染文本里一个字都不许多');
+        assert.equal(text.includes('goal_query'), false, '没有引导时，渲染文本里一个字都不许多');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -245,7 +245,7 @@ test('渲染文本里带上引导 —— 宿主只把 render 的产物给模型�
         const rendered = status.output.render({}, value);
         const text = Array.isArray(rendered) ? String(rendered[0]?.text ?? '') : '';
         assert.ok(
-            text.includes('goal_debts'),
+            text.includes('goal_query'),
             `引导必须出现在渲染文本里（宿主只把 render 的产物给模型）；实际渲染= ${JSON.stringify(text)}`,
         );
         assert.ok(text.includes('新目标'), '渲染文本里要说清是「开新目标」');

@@ -40,6 +40,8 @@ import './ledger-shard.test.mjs';
 // 账本一次性迁移（domainLedgerPort 路径 C）：整本 ledger.json → 分片目录；幂等 + 失败回退。
 import './ledger-migrate.test.mjs';
 import './tools.test.mjs';
+// ★★★ task-A-2：goal_query（goal_status + goal_history + goal_debts 三合一）—— 6 条行为级用例。
+import './goal-query.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';
 import './state-route-auth.test.mjs';

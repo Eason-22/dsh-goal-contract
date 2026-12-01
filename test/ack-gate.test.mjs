@@ -100,7 +100,7 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
     //   模型按提示去调 goal_contract_claim，它自己先被对账闸拦。
     // ★★★ task-A-1：再补上**合并后的对外入口** `goal_claim` —— 闸将来开开时它也必须能通行，
     //   否则 goal_claim 会被自己的闸拦住 ⇒ 死锁。数量仍**精确匹配**（7 个，不是「至少包含」）。
-    ['goal_ack', 'goal_amend', 'goal_claim', 'goal_contract_claim', 'goal_debts', 'goal_declare', 'goal_history'],
+    ['goal_ack', 'goal_amend', 'goal_claim', 'goal_contract_claim', 'goal_debts', 'goal_declare', 'goal_history', 'goal_query'],
     '★ 对账类名单：既有对账动作，也含**自救出口**（claim / declare / 合并入口 goal_claim）',
   );
   // ★★★ t64：白名单里**每一个**工具都必须在真实工具注册表里存在（防幽灵工具再混进来）。

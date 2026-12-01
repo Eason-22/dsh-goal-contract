@@ -1207,11 +1207,15 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     //   闸现在关着（ACK_GATE_ENABLED=false）无害，但将来谁把闸开开，
     //   goal_claim 会被自己的闸拦住 ⇒ 死锁。
     'goal_claim',
+    // ★★★ task-A-2：合并后的**对外查询入口** goal_query 同样必须能通行 ——
+    //   「先看一眼状态再干活」是合法动作，被自己的闸拦住就是死锁。
+    'goal_query',
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
 export const ACK_GATE_READONLY_TOOLS = Object.freeze([
-    'goal_status',
+    // ★★★ task-A-2：`goal_status` 已合并进 `goal_query`（对外不再暴露老名字）。
+    'goal_query',
     'read',
     'glob',
     'grep',
@@ -2792,6 +2796,11 @@ export const OWN_TOOL_NAMES = Object.freeze([
     //     而那正是这张单要解决的那个场景（模型忘了调 goal_route 时还能补救）。
     'goal_settle_queue',
     'goal_status',
+    // ★★★ task-A-2：合并入口 —— `goal_status` + `goal_history` + `goal_debts`
+    //   三合一（对外只暴露 `goal_query`）。
+    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
+    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
+    'goal_query',
 ]);
 
 /**
@@ -3638,7 +3647,7 @@ export function routeGatePrompt(route, tool = '') {
             blocked === '' ? '' : `（这次被拦下的是：${blocked}）`,
             '',
             '【用户原话（逐字）】',
-            userText === '' ? '（取不到原话 —— 用 goal_history 看这一轮的原文）' : userText,
+            userText === '' ? '（取不到原话 —— 用 goal_query（what:"history"）看这一轮的原文）' : userText,
             '',
             '【已经做完的里程碑 / 阶段（可以重开）】',
             doneList,
@@ -3654,7 +3663,7 @@ export function routeGatePrompt(route, tool = '') {
                 + 'goal_route({ action: "queue", reason: "为什么先排队" })）',
             // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
             MILESTONE_PLAN_SYNC_REQUIREMENT,
-            '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_history 看清楚再决定。',
+            '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
         ].filter((line) => line !== '').join('\n');
     }
     return [
@@ -3662,7 +3671,7 @@ export function routeGatePrompt(route, tool = '') {
         blocked === '' ? '' : `（这次被拦下的是：${blocked}）`,
         '',
         '【用户原话（逐字）】',
-        userText === '' ? '（取不到原话 —— 用 goal_history 看这一轮的原文）' : userText,
+        userText === '' ? '（取不到原话 —— 用 goal_query（what:"history"）看这一轮的原文）' : userText,
         '',
         '【现有验收条清单】',
         list,
@@ -3670,7 +3679,7 @@ export function routeGatePrompt(route, tool = '') {
         '【你必须选一个（用 goal_route，选完才放行）】',
         '1) append  —— 并入目标：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）。',
         '   goal_route({ action: "append", appendText: "要追加的那句话" })',
-        '2) replace —— 整段替换目标：目标已经跑偏、或者只剩一句核心时用它。**最多 100 字**（细节改写成里程碑）。旧目标会完整留在账本里，用 goal_history 随时查得回来。',
+        '2) replace —— 整段替换目标：目标已经跑偏、或者只剩一句核心时用它。**最多 100 字**（细节改写成里程碑）。旧目标会完整留在账本里，用 goal_query（what:"history"）随时查得回来。',
         '   goal_route({ action: "replace", replaceText: "新目标，100 字以内" })',
         '3) queue   —— 排队：目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。',
         '   goal_route({ action: "queue", reason: "为什么先排队" })',
@@ -3679,7 +3688,7 @@ export function routeGatePrompt(route, tool = '') {
         '',
         // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
         MILESTONE_PLAN_SYNC_REQUIREMENT,
-        '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_history 看清楚再决定。',
+        '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
         '★ 目标已经太长、看不懂时，用 replace 把它压回一句话（100 字以内），别再用 append 往上堆。',
     ].filter((line) => line !== '').join('\n');
 }
