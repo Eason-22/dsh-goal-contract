@@ -335,7 +335,7 @@ test('③ 旧路：没给证据 → 失败文案与改前**逐字一致**', asyn
     assert.equal(res.ok, false);
     assert.equal(
         String(res.message),
-        '里程碑完成**必须带 evidence**：一条宿主能亲自重跑、退出码为 0 的命令。'
+        '里程碑完成**必须带 evidence**：一条宿主能自己核对的断言——查文件内容用 {kind:"file"}、查账本用 {kind:"record"}、真跑程序才用 {kind:"command"}。'
         + '举不出可核对的证据就不算完成；如果是要撤销，请带 revoke:true + reason。'
         + '★ 如果是**用户本人当面确认**了这条已做到，请带 byUser:true（不用证据）。',
         '老路的失败文案一个字都不许变',

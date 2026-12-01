@@ -5185,7 +5185,7 @@ downgradeApproved = null,
             if (!Array.isArray(args?.evidence)) {
                 return failure(
                     goalId,
-                    '里程碑完成**必须带 evidence**：一条宿主能亲自重跑、退出码为 0 的命令。'
+                    '里程碑完成**必须带 evidence**：一条宿主能自己核对的断言——查文件内容用 {kind:"file"}、查账本用 {kind:"record"}、真跑程序才用 {kind:"command"}。'
                     + '举不出可核对的证据就不算完成；如果是要撤销，请带 revoke:true + reason。'
                     + '★ 如果是**用户本人当面确认**了这条已做到，请带 byUser:true（不用证据）。',
                 );
@@ -8002,18 +8002,17 @@ downgradeApproved = null,
         {
             name: 'goal_accept',
             description: '标记**某一条验收点**（里程碑）已经完成。'
-                + '★ 必须带 evidence：一条宿主会**亲自执行**的命令，退出码为 0 才算完成；'
+                + '★ 必须带 evidence：一条**宿主能自己核对**的断言（不必是命令），核对通过才算完成；'
                 + '不通过就拒绝并回真实输出，不许记账。'
                 + '★ 不改契约、不占修订号（改目标用 goal_amend）。index 从 1 起。'
-                + '★★ 带 milestone（序号或 id）= 只标那一个；不带 = 整条验收都标完。'
-                + '★ 标错了（证据与条目不匹配）就用 revoke:true + reason 撤销。'
+                + '★★ 带 milestone = 只标那一个；不带 = 整条验收都标完。'
+                + '★ 标错了就用 revoke:true + reason 撤销。'
                 // ★★ t32 + c1：evidence 的正反例 + **可照抄的证据模板**。
                 //   模型常把「测试通过了」这种结论当证据交上来，宿主根本没法执行它。
                 //   ★ 整个 description 有 700 码点上限（test/tool-descriptions.test.mjs）：
                 //   模板只留「真字段名 + 分隔符禁令 + 一次只标一条」三样，其余不写。
-                + '★★ evidence 怎么写：宿主会**亲自跑**你给的那条命令，看它的退出码。'
-                + '✓ 正例：node --test test/panel.test.mjs。'
-                + '✗ 反例：「测试通过了」—— 是结论不是命令，宿主没法跑；多份证据时传数组（逐条各判各的）。'
+                + '★★ evidence 怎么写：证明「文件里有什么」用 {kind:"file"}、证明「账本里有记录」用 {kind:"record"}、真要跑程序才用 {kind:"command"}。**别为查文件写 grep**——引号正则极易错。字段与优先级见 evidence 参数说明'
+                + '✗ 反例：「测试通过了」是结论，宿主没法跑。'
                 // ★★ t15/t16：**工具表是模型每一轮都看得见的通道** —— 注入提示有去重、有空返回，
                 //   只有这里能保证「正文写了计划就必须落里程碑」这条要求**每轮必达**。
                 //   ★ 与路由闸提示词用**同一个常量**（rules.js 导出），不复制一份文本。
@@ -8021,8 +8020,8 @@ downgradeApproved = null,
                 + '\n★★ 可照抄的证据模板：'
                 + '\n· {kind:"command",command:"node --test test/x.test.mjs"}'
                 + '\n· {kind:"file",path:"docs/a.md",expectContains:"原文"}'
-                + '\n· {kind:"semantic",claim:"一句可判真假的话"}'
-                + '\n★ 证据命令里不许出现 ; | &；一次只标一条（一条里程碑一次调用）。',
+                + '\n· {kind:"semantic",claim:"一句话"}'
+                + '\n★ 证据命令里不许出现 ; | &；一次只标一条。',
             parameters: strictObject({
                 index: { type: 'integer', description: '第几条验收点（从 1 起，对应契约 acceptance 的顺序）。' },
                 milestone: {
@@ -8064,9 +8063,14 @@ downgradeApproved = null,
                         },
                     ],
                     description: '可被宿主重跑的证据命令（退出码 0 = 通过）；'
-                        + '比如「node --test test/」或「grep -q 某段文本 某文件」。'
+                        + '比如「node --test test/」。'
                         + '撤销时不用给。'
                         + '★ 可省略：省略时用契约里该里程碑写的命令（契约里也没写才失败）。'
+                        + '\n按要证明什么挑形式，顺序就是优先级：'
+                        + '\n① {kind:"file",path,expectContains} —— 文件里有这段文字。别为它写 grep（引号、正则、路径转义极易写错，实测这类命令几乎每次都要重试）'
+                        + '\n② {kind:"record",expectContains:[...]} —— 账本里有这条记录'
+                        + '\n③ {kind:"command",command} —— 只用于真跑程序（跑测试、跑脚本）'
+                        + '\n✗ 反例：为证明「配置里 max 是 10」写 grep -c "max: 10" src/x.js → 该用 ①'
                         // ★★ 可照抄的证据模板落在这里（**参数 schema 的 description**）：
                         //   工具 description 有 700 码点硬上限（test/tool-descriptions.test.mjs），
                         //   装不下「三种形态 + 三条禁令」这段长规格 —— 长规格归参数说明（同样每轮可见）。

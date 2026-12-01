@@ -74,7 +74,7 @@ function makeProbe(dir, name, marker) {
 }
 
 /** 失败文案（改前逐字照抄 src/tools.js 里那条「必须带 evidence」的分支）。 */
-const EXPECTED_FAILURE = '里程碑完成**必须带 evidence**：一条宿主能亲自重跑、退出码为 0 的命令。'
+const EXPECTED_FAILURE = '里程碑完成**必须带 evidence**：一条宿主能自己核对的断言——查文件内容用 {kind:"file"}、查账本用 {kind:"record"}、真跑程序才用 {kind:"command"}。'
   + '举不出可核对的证据就不算完成；如果是要撤销，请带 revoke:true + reason。'
   + '★ 如果是**用户本人当面确认**了这条已做到，请带 byUser:true（不用证据）。';
 
