@@ -7892,7 +7892,9 @@ downgradeApproved = null,
                     description: '★ 只加不删的安全路：把这些验收条目**追加到清单末尾**，已有的一条不动。'
                         + '条目形状与 acceptance 一样：{title, milestones:[{id,title}]}。'
                         + '★ 与 acceptance **不能同时传**（两条路不能一起走，同时传会被拒）。'
-                        + '★ 什么时候用它：只是想加一条验收/里程碑，不许整段重写 acceptance。',
+                        + '★ 什么时候用它：只是想加一条验收/里程碑，不许整段重写 acceptance。'
+                        + '★ 用户说「这个也一起修 / 加进里程碑 / 顺便也做了」时——**哪怕你已经用记忆或别的渠道处理过，也要在这里加一条**：那是一份新增的交付承诺。'
+                        + '反例：把规则只写进记忆就算处理完了，用户会问「我不是说过要一起修吗」。',
                 },
                 confirmReplace: {
                     type: 'boolean',
@@ -8118,7 +8120,10 @@ downgradeApproved = null,
                 + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
                 + '★ 这笔账其实是某条验收没做完的一部分 → 把验收序号/标题写进 milestone（可选）：'
                 + '那条验收做完，这笔账就不再占 goal_debts 的主清单（自动挪进 coveredByMilestone）。'
-                + '记完会返回这条欠账的 id —— 清账时用 goal_settle 带上这个 id。',
+                + '记完会返回这条欠账的 id —— 清账时用 goal_settle 带上这个 id。'
+                + '★ 与验收条的分工：验收条 = 这次要交付什么，做不完不能收尾；'
+                + '欠账 = 还有件事没做，随时记、不影响收尾、还会被提醒。'
+                + '**「验证插件自身某个行为」这类事记成欠账**——它常要求特定目标状态，写进验收条会把目标锁死。',
             parameters: strictObject({
                 type: { type: 'string', enum: [...DEBT_KINDS], description: '欠账类型（承诺 / 欠交付 / 尾巴 / 临时文件）。' },
                 content: { type: 'string', description: '欠的是什么（一句话，进台账给面板显示）。' },
