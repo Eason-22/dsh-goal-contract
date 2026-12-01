@@ -206,6 +206,9 @@ import './goal-route-replace.test.mjs';
 import './goal-route-replace-length.test.mjs';
 // ★★ t33：原生目标同步的 agentId 透传（工具层包装函数 + 面板写路由）。
 import './native-sync-agentid.test.mjs';
+// ★★ task-18：goal_route 的 reopen / add —— 原生目标重同步的账本留痕
+//   （各留一条 native-resync / 降级如实写 / 留痕失败不拖垮这次路由）。
+import './goal-route-native-resync.test.mjs';
 // ★ task-5：当前队列只留 open —— noted（已并入目标）/ dropped 不再出现在队列里。
 import './queue-open-only.test.mjs';
 // ★ task-6：写侧看得见 noted —— 队列状态结算（settleQueueStatus）不再只认 open。

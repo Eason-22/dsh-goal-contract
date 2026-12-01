@@ -3992,14 +3992,32 @@ downgradeApproved = null,
      * @param {{objective: string, exec: any}} input
      * @returns {Promise<string|null>} 给模型看的一句人话（没有同步就 null）。
      */
-    const syncNativeGoal = async ({ objective, exec, agentId }) => {
-        if (!nativeSync || typeof nativeSync.sync !== 'function') return null;
+    const syncNativeGoal = async ({ objective, exec, agentId, outcome }) => {
+        // ★★ task-17：`outcome` 是**可选的输出盒子** —— 调用方要分清
+        //   「真的同步成功了」还是「降级了」时传一个对象进来，这里把
+        //   { status, reason, phase } 填进去。
+        //   ★ **返回值的老口径一个字没变**（还是给模型看的一句人话 / null），
+        //     已有调用点（declare / amend / append / replace）一律不受影响。
+        const box = outcome && typeof outcome === 'object' ? outcome : null;
+        if (!nativeSync || typeof nativeSync.sync !== 'function') {
+            if (box !== null) box.status = 'skipped';
+            return null;
+        }
         try {
             const result = await nativeSync.sync({ objective, exec, agentId });
+            if (box !== null) {
+                box.status = String(result?.status ?? 'unknown');
+                box.reason = String(result?.reason ?? '');
+                box.phase = String(result?.view?.phase ?? '');
+            }
             const text = nativeGoalMessage(result);
             return text ?? null;
         } catch (error) {
             // ★ 同步器自己已经兜过一遍了；这里再兜一层：原生目标出问题**不许**影响看板。
+            if (box !== null) {
+                box.status = 'degraded';
+                box.reason = String(error?.message ?? error);
+            }
             logger?.warn?.(
                 `[dsh-goal-contract] 原生目标同步异常（降级，不影响看板）: ${error?.message ?? error}`,
             );
@@ -4032,6 +4050,58 @@ downgradeApproved = null,
             logger?.warn?.(`[dsh-goal-contract] phase 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
             return null;
         }
+    };
+
+    // ── 原生目标重同步（goal_route 的 reopen / add 用）────────────────────────
+    /**
+     * 算清「这次原生目标重同步到底发生了什么」（**只算不写**：账本留痕由调用方各自 append）。
+     *
+     * ★★ 为什么必须做（真机症状）：以前 reopen / add 只回退了**看板**的 phase，
+     *   原生目标还停在 phase=complete —— 看板显示「进行中（11/12）」，
+     *   原生目标横幅却还是「✓ 已完成」，而且原生侧的自动续轮**已经停了**，
+     *   目标从此再也不会自己往下走（两边彻底分叉）。
+     * ★ 原生目标已完成时 planNativeGoalAction 走的是 **create**（重建一个新的），
+     *   不是 resume —— 所以照常调 syncNativeGoal 就够（动作由它内部按 phase 选）。
+     * ★ 原生目标**本来就不是 complete** 时也照常跑（幂等）：不许在这里加条件跳过，
+     *   否则「原生目标停在 paused / blocked」这类别的形态就永远拉不回来。
+     * ★ **失败必须如实写 degraded**：假的成功比明说的降级更糟
+     *   （模型会以为自动续轮还在跑，然后干等）。
+     *
+     * @param {{action: string, objective: string, exec: any, fallbackPhase?: string}} input
+     * @returns {Promise<{note: string|null, record: boolean, from: string, to: string, reason: string}>}
+     */
+    const resyncNativeGoal = async ({ action, objective, exec, fallbackPhase = '' }) => {
+        // 同步**前**读一次原生目标的 phase（只读；读不到就退回看板那边的 phase，不猜）。
+        let beforePhase = '';
+        try {
+            const state = typeof nativeSync?.readState === 'function'
+                ? await nativeSync.readState({ objective, exec })
+                : null;
+            beforePhase = String(state?.phase ?? '').trim();
+        } catch {
+            beforePhase = '';
+        }
+        if (beforePhase === '') beforePhase = String(fallbackPhase ?? '').trim();
+        const outcome = {};
+        const note = await syncNativeGoal({ objective, exec, outcome });
+        const status = String(outcome.status ?? '');
+        // ★ 没有原生目标这一路（没开同步 / 不是主会话 / 目标文本一样 / 服务不在）：
+        //   **没有 phase 变化可记** —— 硬记一条就是把「没发生」写成「发生了」。
+        const record = status === 'created' || status === 'edited'
+            || status === 'edited-resumed' || status === 'degraded';
+        if (!record) return { note, record: false, from: '', to: '', reason: '' };
+        const degraded = status === 'degraded';
+        const afterPhase = String(outcome.phase ?? '').trim();
+        // from / to 说的是**原生目标**的 phase 变化（看板那边的 phase 变化由 kind='phase' 那条记）。
+        const from = beforePhase === '' ? 'unknown' : beforePhase;
+        const to = degraded ? from : (afterPhase === '' ? 'active' : afterPhase);
+        const reason = degraded
+            ? `原生目标未能恢复（degraded：${outcome.reason === '' ? '未知原因' : outcome.reason}）：`
+                + '看板仍在推进，但自动续轮不会自己继续'
+            : (beforePhase === 'complete'
+                ? `原生目标已重建（goal_route ${action}：原生目标已完成 → 新建一个，自动续轮恢复）`
+                : `原生目标已同步（goal_route ${action}：原生目标 phase ${from} → ${to}）`);
+        return { note, record: true, from, to, reason };
     };
 
     const handleDeclare = async (args = {}, exec = {}) => {
@@ -7070,6 +7140,35 @@ downgradeApproved = null,
             });
             notifyContractChanged(goalId, amended.to, amended);
             resolvePendingRoute(goalId, { action, reason, reopenText, at });
+            // ★★ task-17：目标从「已完成」拉回「进行中」→ **DSH 原生目标也得跟着拉回来**，
+            //   否则看板显示「进行中」而原生目标横幅还停在「已完成」，自动续轮不会自己继续。
+            //   ★ 原生目标已完成时它走的是 **create**（重建一个），不是 resume —— 照常调 syncNativeGoal 就行。
+            //   ★ 原生目标本来就不是 complete 时也照常跑（幂等），不加条件跳过。
+            const resync = await resyncNativeGoal({
+                action: 'reopen',
+                objective: amended.to.objective,
+                exec,
+                fallbackPhase: phaseBefore,
+            });
+            const nativeNote = resync.note;
+            // 账本留痕：原生目标重同步（**成功与降级都记一条** —— 失败必须写，不许装作成功）。
+            if (resync.record) {
+                try {
+                    await ledger.append({
+                        goalId,
+                        revision: amended.revision,
+                        at,
+                        kind: 'native-resync',
+                        from: resync.from,
+                        to: resync.to,
+                        reason: resync.reason,
+                        by: 'model',
+                    });
+                } catch (error) {
+                    // ★ 留痕失败**不许**把这次路由搞挂（看板已经写好了，原生目标也同步过了）。
+                    logger?.warn?.(`[dsh-goal-contract] native-resync 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
+                }
+            }
             return {
                 ok: true,
                 status: 'ok',
@@ -7080,6 +7179,7 @@ downgradeApproved = null,
                 message: `已重开第 ${reopenTarget.index} 条「${reopenTarget.title}」：它回到「没做完」，`
                     + '目标也回到「进行中」（目标那句话一个字都没改）。'
                     + (reason === '' ? '' : `理由：${reason}`)
+                    + (nativeNote ? `（${nativeNote}）` : '')
                     + settleNote,
             };
         }
@@ -7111,6 +7211,35 @@ downgradeApproved = null,
             });
             notifyContractChanged(goalId, amended.to, amended);
             resolvePendingRoute(goalId, { action, reason, addText, at });
+            // ★★ task-17：新增里程碑 → 目标回到「进行中」→ **DSH 原生目标也得跟着拉回来**，
+            //   否则看板显示「进行中」而原生目标横幅还停在「已完成」，自动续轮不会自己继续。
+            //   ★ 原生目标已完成时它走的是 **create**（重建一个），不是 resume —— 照常调 syncNativeGoal 就行。
+            //   ★ 原生目标本来就不是 complete 时也照常跑（幂等），不加条件跳过。
+            const resync = await resyncNativeGoal({
+                action: 'add',
+                objective: amended.to.objective,
+                exec,
+                fallbackPhase: phaseBefore,
+            });
+            const nativeNote = resync.note;
+            // 账本留痕：原生目标重同步（**成功与降级都记一条** —— 失败必须写，不许装作成功）。
+            if (resync.record) {
+                try {
+                    await ledger.append({
+                        goalId,
+                        revision: amended.revision,
+                        at,
+                        kind: 'native-resync',
+                        from: resync.from,
+                        to: resync.to,
+                        reason: resync.reason,
+                        by: 'model',
+                    });
+                } catch (error) {
+                    // ★ 留痕失败**不许**把这次路由搞挂（看板已经写好了，原生目标也同步过了）。
+                    logger?.warn?.(`[dsh-goal-contract] native-resync 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
+                }
+            }
             return {
                 ok: true,
                 status: 'ok',
@@ -7120,6 +7249,7 @@ downgradeApproved = null,
                 revision: amended.revision,
                 message: `已新增一条里程碑「${addText}」，目标回到「进行中」（原有目标一个字都没改）。`
                     + (reason === '' ? '' : `理由：${reason}`)
+                    + (nativeNote ? `（${nativeNote}）` : '')
                     + settleNote,
             };
         }

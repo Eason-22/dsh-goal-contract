@@ -267,6 +267,120 @@ test('★ 跨进程锁：旧锁文件已被别人删掉（stat 读不到）→ �
   await third();
 });
 
+// ── ③.5 锁状态判定：「读不到」≠「不在了」——查锁失败绝不当陈旧锁 ─────────────
+
+/**
+ * 造一个「`stat` 第 1 次抛指定 code、其余操作转发真 fsp」的 fs，并数 `rm` 调用次数。
+ *
+ * ★ 为什么注入 stat 失败：Windows 上杀毒软件 / 索引器会短暂占住锁文件 →
+ *   `stat` 抛 EPERM / EACCES / EBUSY。**「读不到」不等于「锁文件不在了」**。
+ *   以前任何 stat 失败都被当成「陈旧锁」→ 直接 `rm` 掉**别人正持有的活锁**
+ *   → 第二个进程立刻拿到锁 → 两个进程同时进临界区 → 读-改-写互相覆盖
+ *   → **静默丢账本记录**（全程零报错，只在条数上露馅）。
+ */
+const fsFailingStatOnce = (code) => {
+  const calls = { stat: 0, rm: 0 };
+  const events = [];
+  return {
+    fsImpl: {
+      ...fsp,
+      async open(target, flags) {
+        events.push('open');
+        return fsp.open(target, flags);
+      },
+      async stat(target) {
+        calls.stat += 1;
+        events.push('stat');
+        if (calls.stat === 1) {
+          const error = new Error(`${code}: simulated transient stat failure (${target})`);
+          error.code = code;
+          throw error;
+        }
+        return fsp.stat(target);
+      },
+      async rm(target, options) {
+        calls.rm += 1;
+        events.push('rm');
+        return fsp.rm(target, options);
+      },
+    },
+    calls,
+    events,
+  };
+};
+
+test('★ 跨进程锁：查锁状态失败（stat 抛 EPERM）→ 绝不当成陈旧锁、绝不删活锁', async () => {
+  const dir = tempDir('stat-fail-lock');
+  const lockPath = path.join(dir, 'ledger.json.lock');
+  // 「持有者」：真的把锁建出来、句柄一直开着（模拟别的进程正持着这把活锁）。
+  const holder = await fsp.open(lockPath, 'wx');
+  await holder.writeFile('holder\n', 'utf8');
+  const { fsImpl, calls, events } = fsFailingStatOnce('EPERM');
+  const sleep = async () => { events.push('sleep'); };
+  let caught = null;
+  let acquired = null;
+  try {
+    try {
+      acquired = await acquireCrossProcessLock(lockPath, { fs: fsImpl, sleep });
+    } catch (error) {
+      caught = error;
+    }
+    // ① 等待方必须**没拿到锁**（拿到 = 两个进程同时进写区 = 静默丢记录）
+    assert.ok(caught, '★ 查不到锁状态时绝不许抢锁（抢到 = 两个进程同时进写区 = 静默丢记录）');
+    assert.ok(
+      caught.message.includes('拿不到账本跨进程锁'),
+      `★ 抛的必须是「拿不到账本跨进程锁」（实际：${caught.message}）`,
+    );
+    // ② 别人的活锁文件必须还在（查锁失败 ≠ 锁没了）
+    assert.equal(fs.existsSync(lockPath), true, '★ 别人的活锁文件必须还在（查锁失败不等于锁没了）');
+    // ③ 全程一次都不许删锁文件
+    assert.equal(calls.rm, 0, `★ 全程一次都不许删锁文件（实际 rm 调用 ${calls.rm} 次）`);
+    // ④ 查锁失败必须**当 fresh 处理 → 退避等待**（不许直接走抢占分支）。
+    //   这一条钉的是「stat 失败 = 读不到 ≠ 不在了」：读不到时只能等，绝不能去抢。
+    const firstStatAt = events.indexOf('stat');
+    assert.ok(firstStatAt >= 0, '★ 必须真的查过锁状态');
+    assert.equal(
+      events[firstStatAt + 1],
+      'sleep',
+      `★ 查锁失败后的下一步必须是退避等待（当 fresh 处理 → 绝不抢锁）；实际动作序列：${events.slice(0, 6).join(' → ')}`,
+    );
+  } finally {
+    if (acquired) { try { await acquired(); } catch { /* 收尾而已 */ } }
+    try { await holder.close(); } catch { /* 收尾而已 */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ 跨进程锁：真陈旧锁（mtime 超过 30s）仍然必须能被抢占（别修过头）', async () => {
+  const dir = tempDir('stale-preempt');
+  const lockPath = path.join(dir, 'ledger.json.lock');
+  writeFileSync(lockPath, '999999\n', 'utf8'); // 持有者崩了，锁文件留下
+  const old = new Date(Date.now() - LOCK_STALE_MS - 5000);
+  utimesSync(lockPath, old, old);
+  const calls = { stat: 0, rm: 0 };
+  const fsImpl = {
+    ...fsp,
+    async stat(target) { calls.stat += 1; return fsp.stat(target); },
+    async rm(target, options) { calls.rm += 1; return fsp.rm(target, options); },
+  };
+  let release = null;
+  try {
+    release = await acquireCrossProcessLock(lockPath, { fs: fsImpl, sleep: async () => {} });
+    assert.equal(typeof release, 'function', '★ 真陈旧锁必须能被抢占（修过头 = 崩掉的进程把账本永久锁死）');
+    assert.ok(
+      calls.stat >= 2,
+      `★ 删锁之前必须再 stat 一次确认还是同一个陈旧文件（实际 stat 调用 ${calls.stat} 次）`,
+    );
+    assert.ok(calls.rm >= 1, `★ 陈旧锁必须真的被删掉（实际 rm 调用 ${calls.rm} 次）`);
+    await release();
+    release = null;
+    assert.equal(fs.existsSync(lockPath), false, '★ 用完锁要释放');
+  } finally {
+    if (release) { try { await release(); } catch { /* 收尾而已 */ } }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ── ④ 写失败必须往上传（不许在 append 里吞掉）─────────────────────────────
 
 test('★ append：端口写失败必须抛出（没有任何路径在写失败后返回成功）', async () => {

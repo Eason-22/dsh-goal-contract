@@ -766,6 +766,14 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     //   ★ 它**不参与** reduceGoalState 的状态归约（那边只认 declare/amend/complete/pause），
     //     所以新增这个 kind 不会改变任何现有 phase 的计算结果。
     'phase',
+    // ★★ task-17：**原生目标重同步留痕**（kind='native-resync'）。
+    //   目标从「已完成」被 goal_route 的 reopen / add 拉回「进行中」时，
+    //   DSH 原生目标也得跟着重建 —— **成功与降级都**留一条，
+    //   from/to 是**原生目标**的 phase（看板那边的 phase 变化由上面那条 'phase' 记，
+    //   两条各说各的，不重复也不打架）。
+    //   ★ 同样**不参与** reduceGoalState 的状态归约（那边只认 declare/amend/complete/pause），
+    //     所以新增这个 kind 不会改变任何现有 phase 的计算结果。
+    'native-resync',
     // ★★ t30（M14）：**采集器四类事件**（第五维 phase 见上，已存在，不重复造）。
     //      · `contract`      —— 契约声明/修订事件（revision + 理由）；
     //      · `debt-lifecycle`—— 欠账生命周期迁移（create → settle/waive，from/to）；
@@ -1604,22 +1612,34 @@ export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = 
 }
 
 /**
- * 锁文件是不是**陈旧**的（持有者崩了、锁留下）。
+ * 锁文件的**状态**（不再只是「是不是陈旧」）。
+ *
+ * ★ 为什么要三态：以前 `stat` 一失败就当「陈旧锁」→ 调用方直接 `rm` → Windows 上
+ *   **别人正持有的活锁也能删掉** → 第二个进程立刻拿到锁 → 两个进程同时进临界区 →
+ *   读-改-写互相覆盖 → **静默丢账本记录**（全程零报错）。
+ *   「读不到」≠「不在了」：只有 ENOENT 才说明锁文件确实不在。
+ *
+ * - `'gone'`    = stat 报 ENOENT（锁文件确实不在）
+ * - `'stale'`   = 文件在、mtime 超过 `staleMs`（持有者崩了，锁留下）
+ * - `'fresh'`   = 文件在、mtime 新鲜（别人正拿着）
+ * - `'unknown'` = stat 自己失败（EPERM/EACCES/EBUSY…）→ 调用方**当 fresh 处理，绝不删**
  *
  * @param {string} lockPath 锁文件。
  * @param {any} fsImpl 文件系统实现（可注入）。
  * @param {number} staleMs 超过多久算陈旧。
- * @returns {Promise<boolean>}
+ * @returns {Promise<'gone'|'stale'|'fresh'|'unknown'>}
  */
-async function isStaleLock(lockPath, fsImpl, staleMs) {
+async function lockFileState(lockPath, fsImpl, staleMs) {
     try {
         const info = await fsImpl.stat(lockPath);
         const mtime = Number(info?.mtimeMs);
-        if (!Number.isFinite(mtime)) return true;
-        return Date.now() - mtime > staleMs;
-    } catch {
-        // 连 stat 都读不到 → 当它已经消失（下一次 open 会成功）。
-        return true;
+        if (!Number.isFinite(mtime)) return 'unknown';
+        return Date.now() - mtime > staleMs ? 'stale' : 'fresh';
+    } catch (error) {
+        // ★ 只有 ENOENT（锁文件确实不在）才算 'gone'；
+        //   其它错（EPERM/EACCES/EBUSY…）= 「读不到」而不是「不在了」→ 'unknown'
+        //   （调用方按 'fresh' 处理：绝不因为一次 stat 失败就去抢别人的锁）。
+        return error?.code === 'ENOENT' ? 'gone' : 'unknown';
     }
 }
 
@@ -1632,6 +1652,8 @@ async function isStaleLock(lockPath, fsImpl, staleMs) {
  *   ③ 锁文件的 mtime 超过 `staleMs`（30s）→ 视为持有者已崩，**抢占**（删掉再试）。
  * ★ 除了 EEXIST 之外的错（比如目录不可写）**直接抛** —— 绝不允许「拿不到锁就无锁写」，
  *   那等于把这道闸自己拆了。
+ * ★ 抢占前必须先判定锁文件状态（见 `lockFileState`）：只有**确认还是同一个陈旧文件**
+ *   才删；锁文件已消失时**只重试 open、绝不 rm**（否则会删掉别人刚拿到手的活锁）。
  *
  * @param {string} lockPath 锁文件路径。
  * @param {{fs?: any, sleep?: (ms: number) => Promise<void>, staleMs?: number}} [options] 可注入依赖。
@@ -1667,14 +1689,28 @@ export async function acquireCrossProcessLock(
             };
         } catch (error) {
             if (error?.code !== 'EEXIST') throw error;
-            if (await isStaleLock(where, fsImpl, staleMs)) {
-                try {
-                    await fsImpl.rm(where, { force: true });
-                } catch {
-                    // 抢不到就下一轮按 EEXIST 继续等。
+            const state = await lockFileState(where, fsImpl, staleMs);
+            if (state === 'gone') {
+                // 锁文件确实不在了 → 直接重试 open。
+                // ★ 这里**不能 rm**：从 stat 到 rm 之间，另一个进程可能刚拿到锁、
+                //   刚建了新锁文件；我们那一下 rm 会把它删掉 → 两个进程同时进临界区
+                //   → 读-改-写互相覆盖 → 静默丢账本记录。
+                continue;
+            }
+            if (state === 'stale') {
+                // 抢之前再确认一次还是同一个陈旧文件（mtime 没变）——
+                // 否则删掉的是别人刚拿到手的活锁（Windows 上 rm 活锁是能成功的）。
+                const again = await lockFileState(where, fsImpl, staleMs);
+                if (again === 'stale') {
+                    try {
+                        await fsImpl.rm(where, { force: true });
+                    } catch {
+                        // 抢不到就下一轮按 EEXIST 继续等。
+                    }
                 }
                 continue;
             }
+            // 'fresh' / 'unknown' → 别人正拿着（或状态读不到）→ 照旧退避等待，绝不抢。
             const delay = LOCK_RETRY_DELAYS_MS[attempt];
             if (delay === undefined) {
                 throw new Error(`拿不到账本跨进程锁（已等约 ${waited}ms，锁文件 ${where}）`);
