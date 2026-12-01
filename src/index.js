@@ -207,6 +207,9 @@ contractDowngradeReasons,
     isHumanTurnMessages,
     isRouteBlockingTool,
     routeGatePrompt,
+    // ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**（= 路由闸的出口）。
+    //   ★ 与 rules.js 里的那份**同一个数组**（不许两处各写一遍）。
+    GOAL_CONTRACT_ROUTE_ACTIONS,
     // ★★ t1（常驻拦原生改目标）：判据与文案都在 rules.js（这里是**接线**）。
     //   ★ 2026-11-14：**工具身份**改用 isNativeGoalTool（create_goal / get_goal / update_goal
     //     精确名），不再写死 'update_goal' —— 分类器（rules.js 的 classifyToolCallDetail）
@@ -341,12 +344,12 @@ export function injectedSessionMessage(text) {
  */
 export const CAPTURE_NOTICE_TEMPLATE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
-    '用户说过的话不该凭空丢掉。先判这句话属于哪种情况，然后落到工具上：',
-    '- 用户要的是**一件新东西** → goal_amend 加一条里程碑',
-    '- **某条验收其实已经做完了**（以前坏的 / 没做的，这一轮跑通了）→ goal_item（action:"accept"）标完成',
-    '- 用户**改了口径或推翻了原计划** → goal_amend 修正验收；这种优先于「要新东西」——先改口径再加东西',
-    '- **以上都不是**（只是在纠正一个事实细节、改代码里的某个值）→ goal_route 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
-    '★ 用户说「bug / 坏了 / 不对 / 要修 / 有问题」时，别直接当成「记进未完结事项」——先看这是「要一件新东西」还是「已有条目没做完」；都不是才记队列。',
+    '用户说过的话不该凭空丢掉。先判它属于哪种情况，然后落到工具上：',
+    '- 用户要的是**一件新东西** → goal_contract(amend) 加一条里程碑',
+    '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_item(accept) 标完成',
+    '- 用户**改了口径或推翻了原计划** → goal_contract(amend) 修正验收；这种优先于「要新东西」——先改口径再加东西',
+    '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_contract(queue) 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
+    '★ 用户说「bug / 坏了 / 不对 / 要修 / 有问题」时，别直接当成「记进未完结事项」——先看是「要一件新东西」还是「已有条目没做完」；都不是才记队列。',
     '  理由：队列里的条目面板看不到，用户也不会再说一遍 —— 只记队列等于没记。',
     // ★★ 2026-11-29（用户原话：「不是已经把这个选哪个选项的编号的部分去掉了吗？……AI 会直接',
     //   告诉我他选了某个编号，那别的用户用我们这个插件根本就不知道这个编号是什么意思啊！',
@@ -360,9 +363,9 @@ export const CAPTURE_NOTICE_TEMPLATE = [
     '**判完之后，用一句大白话告诉用户：这句话你按什么处理了。**',
     '不要说「第几条」「第 N 项」这种带编号的话 —— 用户看不到这张提示，不知道数字指什么。',
     '写清「用户说了什么 → 你做了什么」，例如：',
-    '「你让我把间距改深一点 —— 这是个具体数值改动，我改完代码就跑测试，不占验收条。」',
-    '「你说面板卡住了 —— 这是个新问题，我加了一条验收来跟它，而不是记进待办就算。」',
-    '这一轮结束仍没处理 → 自动记成未完结事项。',
+    '「你让我把间距改深一点 —— 这是个数值改动，我改完代码就跑测试，不占验收条。」',
+    '「你说面板卡住了 —— 这是新问题，我加了一条验收来跟它，而不是记进待办就算。」',
+    '这一轮还没处理 → 自动记成未完结事项。',
 ].join('\n');
 
 /**
@@ -3113,7 +3116,7 @@ export function decideApprovalCardAction({ classification = null, review = null 
             + `${classification?.reason ?? '这次动作超出了目标契约允许的范围。'}`
             + `${review?.reason ? `（二审意见：${review.reason}）` : ''}`
             + '这次**选择权在用户**：把你要做的事原样说给他，等他明确拍板；'
-            + '他同意后用 goal_amend 把这条加进契约再重试（审批卡上也是这两个选项：加到契约 / 不许）。',
+            + '他同意后用 goal_contract（action:"amend"）把这条加进契约再重试（审批卡上也是这两个选项：加到契约 / 不许）。',
     };
 }
 
@@ -3618,6 +3621,9 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     // ★★★ task-A-5：`goal_item`（accept + milestone + round 合并后的对外入口）
     //   也进这份名单 —— 三个 action 都算「动了进度状态」（勾里程碑 / 记进展 / 记一轮）。
     'goal_item',
+    // ★★★ task-A-6：`goal_contract`（amend + route 合并后的对外入口）
+    //   也进这份名单 —— 七个 action 都算「动了进度状态」（改契约 / 归位 / 记队列）。
+    'goal_contract',
 ]);
 
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
@@ -3657,6 +3663,32 @@ export const CHANGELOG_SYNC_TOOLS = Object.freeze([
     //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看
     //     shouldSyncChangelog —— 光按工具名判会让 complete 白落一次盘。
     'goal_lifecycle',
+    // ★★★ task-A-6：goal_contract 里**只有一部分路**会改契约
+    //   （amend / append / replace / reopen / add 改；queue / skip 不改）。
+    //   ★ 同样只看「这个工具**可能**改契约」；具体哪条路看 shouldSyncChangelog。
+    'goal_contract',
+]);
+
+/**
+ * ★★★ task-A-6：`goal_contract` 里**会改契约**的那几个动作（→ 要触发调整记录落盘）。
+ *
+ * ★ 口径（与老 goal_route 的 append / replace 会写一条 `amend` 一致）：
+ *   - amend   —— 修订契约（老 goal_amend）；
+ *   - append / replace —— 改目标陈述（老 goal_route 的 append / replace）；
+ *   - reopen / add —— 改里程碑清单（目标回到「进行中」）。
+ *   ⇒ 这五个 **true**。
+ * ★ queue / skip **不改契约**（一个只是记一条队列条目、一个只是记一句理由）
+ *   ⇒ 这两个 **false**（白落一次盘是纯 IO，还会把文件的 mtime 乱跳 ——
+ *     面板按 mtime 判「文档是不是过期」）。
+ *
+ * @type {readonly string[]}
+ */
+export const GOAL_CONTRACT_CHANGELOG_ACTIONS = Object.freeze([
+    'amend',
+    'append',
+    'replace',
+    'reopen',
+    'add',
 ]);
 
 /**
@@ -3680,6 +3712,13 @@ export function shouldSyncChangelog(tool, args = null) {
     if (!CHANGELOG_SYNC_TOOLS.includes(name)) return false;
     if (name === 'goal_lifecycle') {
         return String(args?.action ?? '').trim() === 'declare';
+    }
+    // ★★★ task-A-6：goal_contract 一个入口七个动作 —— 两个语义**相反**：
+    //   amend / append / replace / reopen / add **改契约** → 落盘；
+    //   queue / skip **不改契约**（一个只是记一条队列条目、一个只是记一句理由）→ 不落盘。
+    //   ★ 光按工具名判 ⇒ 「跳过一句闲话」也会被当成「改契约」，白落一次盘。
+    if (name === 'goal_contract') {
+        return GOAL_CONTRACT_CHANGELOG_ACTIONS.includes(String(args?.action ?? '').trim());
     }
     return true;
 }
@@ -3783,7 +3822,7 @@ export const objectiveOverLimitText = (contract) => {
     const objective = String(contract?.objective ?? '').trim();
     const length = Array.from(objective).length;
     if (length <= OBJECTIVE_MAX_CHARS) return '';
-    return `当前目标 ${length} 字，超过 ${OBJECTIVE_MAX_CHARS} 字上限 —— 用 goal_route({ action: "replace", replaceText: "…" }) 压成一句话，细节挪进里程碑。`;
+    return `当前目标 ${length} 字，超过 ${OBJECTIVE_MAX_CHARS} 字上限 —— 用 goal_contract({ action: "replace", replaceText: "…" }) 压成一句话，细节挪进里程碑。`;
 };
 
 
@@ -4740,6 +4779,13 @@ export function apply(ctx, config = {}) {
         const tool = String(execution?.name ?? execution?.tool ?? '').trim();
         // ★ 出口本身永不拦（拦了就是死锁：模型没有别的路可走）。
         if (tool === 'goal_route') return null;
+        // ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**也是出口 ——
+        //   闸说有路由、出口却调不动 ⇒ 「有闸无出口」的死锁。
+        //   ★ amend **不在**出口里 → 它照常被拦（改账本的动作，与老 goal_amend 同一口径）。
+        if (tool === 'goal_contract') {
+            const contractAction = String(argsOfExecution(execution)?.action ?? '').trim();
+            if (GOAL_CONTRACT_ROUTE_ACTIONS.includes(contractAction)) return null;
+        }
         const sessionId = sessionIdOf(execution);
         // ★★ R4 **安全阀**：取不到会话 id → **降级放行**（照 RULE_NO_CONTRACT_DEGRADED 的思路：
         //   拿不准时放行，绝不把模型锁死）。
@@ -7515,8 +7561,8 @@ const rememberAction = (sessionId, execution) => {
                                     completedGoalSeen.set(sessionId, doneMark);
                                     goalDoneText = '【目标已完成】这条目标的所有验收都做完了。'
                                         + `你这一轮说的是新的：「${doneQuote}」——`
-                                        + '先把这件事挂上去再动手：用它重开某条已完成的里程碑（goal_route 的 reopen），'
-                                        + '或者往目标里加一条（goal_route 的 add / goal_amend）。'
+                                        + '先把这件事挂上去再动手：用它重开某条已完成的里程碑（goal_contract 的 action:"reopen"），'
+                                        + '或者往目标里加一条（goal_contract 的 action:"add" / action:"amend"）。'
                                         + '不挂就直接干，用户看到的进度条会停在 100%，以为你没在干活。';
                                 }
                             }
@@ -8053,7 +8099,7 @@ const rememberAction = (sessionId, execution) => {
         //   宿主拿到 ask 会弹审批卡 —— 问的人**是闸，不是我**；
         //   宿主文档写明没有审批通道时 ask 直接变成拒绝（fail-closed）。
         // ★ 用 pre-execute 而不是 ctx.tools.guard：guard 只能返回拒绝串，问不了人。
-        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_amend', 'goal_declare', 'goal_lifecycle']);
+        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_amend', 'goal_declare', 'goal_lifecycle', 'goal_contract']);
         /**
          * 判定一次目标变更。返回 null = 放行；返回 PreToolDecision = 按它处置。
          *
@@ -8070,6 +8116,12 @@ const rememberAction = (sessionId, execution) => {
             //   不该被「改契约要用户点头」这道闸拦（拦了目标就永远关不掉）。
             if (tool === 'goal_lifecycle') {
                 if (String(toolCallArgs(execution)?.action ?? '').trim() !== 'declare') return null;
+            } else if (tool === 'goal_contract') {
+                // ★★★ task-A-6：goal_contract 里**只有 amend 那条路改契约** ——
+                //   那六个路由动作是「把这轮话归位」，不是「改契约」
+                //   （与老 goal_route 同一口径：老 goal_route 从来不受这道闸拦）。
+                //   ★ 拦错了的代价：拦路由动作 ⇒ 目标永远关不掉；不拦 amend ⇒ 绕过人类确认。
+                if (String(toolCallArgs(execution)?.action ?? '').trim() !== 'amend') return null;
             } else if (!GOAL_CHANGE_TOOLS.includes(tool)) return null;
             const sessionId = sessionIdOf(execution);
             // ★★ 取证面包屑（2026-11-06）：闸到底跑没跑、看到「用户发话」是真是假，
@@ -10038,6 +10090,10 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
     //   （complete / abandon 只是收尾）。所以这里必须**按 action 判**，不能只看工具名。
     if (name === 'goal_lifecycle') {
         if (String(action ?? '').trim() !== 'declare') return null;
+    } else if (name === 'goal_contract') {
+        // ★★★ task-A-6：goal_contract 里**只有 amend 那条路改契约**
+        //   （那六个路由动作是「归位」，不是「改契约」——与老 goal_route 同一口径）。
+        if (String(action ?? '').trim() !== 'amend') return null;
     } else if (name !== 'goal_amend' && name !== 'goal_declare') return null;
     if (spokeThisTurn === true) return null;
     // 成员会话的授权来源是它接到的任务，不是「人说一句话」——不豁免会把它锁死。

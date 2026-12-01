@@ -682,7 +682,7 @@ export const CHANGELOG_BUTTON_LABEL = '调整记录';
  *
  * ★ 不许让按钮「点了没反应」：要么能点开，要么说清为什么点不了。
  */
-export const EXEC_DOC_MISSING_TITLE = '还没生成（模型还没调 goal_declare/goal_amend 写过执行文档）';
+export const EXEC_DOC_MISSING_TITLE = '还没生成（模型还没调 goal_lifecycle / goal_contract 写过执行文档）';
 /** 浮层里那个滚动区的**可视高度**（长文档滚着看，别把面板撑爆）。 */
 export const DOC_OVERLAY_MAX_HEIGHT = '320px';
 
@@ -4845,7 +4845,7 @@ export function formatDraftView({ sessionId, suggestion } = {}) {
         suggestion: text,
         title: '这个会话还没有目标契约',
         hint: '本版本只读：面板不会替你改契约。让模型调用 goal_declare 把下面这条建议确认为目标契约'
-            + '（要改范围就让模型调 goal_amend 并写清理由）。',
+            + '（要改范围就让模型调 goal_contract（action:"amend"）并写清理由）。',
     };
 }
 

@@ -69,7 +69,7 @@ test('★ ③ 对照组：objectiveOverLimitText 还在、还接在同一条通�
     const over = objectiveOverLimitText({ objective: '目'.repeat(101) });
     assert.notEqual(over, '', '★ 101 字 → 要补一句');
     assert.match(over, /101 字/, '★ 要说清当前多少字');
-    assert.match(over, /goal_route/, '★ 要给出能直接用的下一步（goal_route 压短）');
+    assert.match(over, /goal_contract/, '★ 要给出能直接用的下一步（goal_contract 压短）');
     assert.doesNotMatch(over, /必须|否则拒绝|不建就|会被拦/, '★ 不许用威胁句式');
 });
 

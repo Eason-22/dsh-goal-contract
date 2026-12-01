@@ -197,7 +197,7 @@ test('拒绝文本说清三件事：哪条规则、命中哪条边界、怎么�
   assert.match(text, /目标契约守卫/);
   assert.match(text, /path-denied/);
   assert.match(text, /dist\/bundle\.js/);
-  assert.match(text, /goal_amend/);
+  assert.match(text, /goal_contract/);
 });
 
 test('动作抽取：从执行上下文里找出路径 / 命令 / 写类工具', () => {

@@ -252,8 +252,8 @@ async function t22Boot() {
         kind: 'declare',
         to: { objective: '原始目标', allow: [], deny: [], acceptance: ['跑通测试'] },
     });
-    const routeTool = registered.find((one) => one.name === 'goal_route');
-    assert.ok(routeTool, '★ goal_route 必须真的注册上（否则闸没有出口）');
+    const routeTool = registered.find((one) => one.name === 'goal_contract');
+    assert.ok(routeTool, '★ goal_contract 必须真的注册上（否则闸没有出口）');
     return {
         dir,
         service,

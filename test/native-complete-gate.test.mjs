@@ -62,8 +62,8 @@ async function bootPlugin({ withContract = true } = {}) {
         });
     }
     assert.ok(
-        registered.some((one) => one.name === 'goal_route'),
-        '★ goal_route 必须真的注册上（否则模型没有出口，闸会锁死）',
+        registered.some((one) => one.name === 'goal_contract'),
+        '★ goal_contract 必须真的注册上（否则模型没有出口，闸会锁死）',
     );
     return {
         dir,
@@ -142,8 +142,8 @@ test('② 闸（本单靶心）：原生 update_goal(action=complete) 必须被�
         assert.match(denied.reason, /用户/, '★ 文案要说清「完成由用户判断」');
         assert.match(
             denied.reason,
-            /goal_route\(action="add"\)/,
-            '★ 文案要教「还有活没干完 → 先 goal_route(action="add")」',
+            /goal_contract\(action="add"\)/,
+            '★ 文案要教「还有活没干完 → 先 goal_contract(action="add")」',
         );
         // ★ 另一条参数形状（args 键）也要一样被拒。
         const denied2 = await callTool(ctx.handlers, 'update_goal', {
@@ -208,7 +208,7 @@ test('⑥ action=edit + objective：走**既有**那条「改目标」拒绝，�
             goal_id: 'g-1', revision: 2, action: 'edit', objective: '偷偷改目标',
         });
         assert.equal(denied?.kind, 'deny', '★ 带 objective 依然被拒');
-        assert.match(denied.reason, /goal_amend/, '★ 应该指向 goal_amend（既有那条）');
+        assert.match(denied.reason, /goal_contract/, '★ 应该指向 goal_contract（既有那条）');
         assert.doesNotMatch(
             denied.reason,
             /目标是否完成由用户判断/,
@@ -225,7 +225,7 @@ test('⑦ 拒绝文案：说清谁说了算 + 现在该做什么 + 后果，且�
     // ① 谁说了算。
     assert.match(text, /用户/, '★ 要说清「完成由用户判断」');
     // ② 现在该做什么（三种情形）。
-    assert.match(text, /goal_route\(action="add"\)/, '★ 要给出「还有活没干完」的出口');
+    assert.match(text, /goal_contract\(action="add"\)/, '★ 要给出「还有活没干完」的出口');
     assert.match(text, /goal_todo/, '★ 要提醒「还没做的几件事」先落进目标或 goal_todo');
     assert.match(text, /还有没有什么要补充的？/, '★ 要教「直接问用户」');
     assert.match(text, /goal_lifecycle/, '★ 要给出「用户已点头」的出口');
@@ -243,11 +243,11 @@ test('⑦ 拒绝文案：说清谁说了算 + 现在该做什么 + 后果，且�
 test('⑧ 死锁护栏：goal_route 自己永不被拦（模型必须有出口）', async () => {
     const ctx = await bootPlugin();
     try {
-        const result = await callTool(ctx.handlers, 'goal_route', {
+        const result = await callTool(ctx.handlers, 'goal_contract', {
             action: 'add',
             appendText: '还没做完的事',
         });
-        assert.equal(result, undefined, '★ goal_route 是唯一出口，绝不能被这次改动拦掉');
+        assert.equal(result, undefined, '★ goal_contract 是唯一出口，绝不能被这次改动拦掉');
     } finally {
         ctx.cleanup();
     }

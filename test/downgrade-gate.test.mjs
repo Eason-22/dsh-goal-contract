@@ -1271,9 +1271,9 @@ async function fr1Boot(sessionId) {
   const service = await apply(ctx, { stateDir: dir });
   USER_SPOKE_AT.delete(sessionId);
   const declareTool = registered.find((one) => one.name === 'goal_lifecycle');
-  const amendTool = registered.find((one) => one.name === 'goal_amend');
+  const amendTool = registered.find((one) => one.name === 'goal_contract');
   assert.ok(declareTool, '★ goal_declare 必须真的注册上');
-  assert.ok(amendTool, '★ goal_amend 必须真的注册上');
+  assert.ok(amendTool, '★ goal_contract 必须真的注册上');
   const routeHandler = routes.find((one) => one && typeof one.handler === 'function')?.handler ?? null;
   assert.ok(routeHandler, '★ 状态路由必须真的挂上（面板按钮走的就是它）');
   return {

@@ -150,13 +150,14 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
   }
 });
 
-test('★★★ task-A-5：对外可见名单 = 7 个（含 goal_item，不含 goal_accept / goal_milestone / goal_round）', () => {
-  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '★ 对外可见名单必须是 7 个（9 − 3 + 1）');
+test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不含 goal_amend / goal_route）', () => {
+  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '★ 对外可见名单必须是 6 个（7 − 2 + 1）');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_claim'), '★ 对外可见名单里必须有 goal_claim');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '★ 对外可见名单里必须有 goal_query');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '★ 对外可见名单里必须有 goal_todo');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '★ 对外可见名单里必须有 goal_lifecycle');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_item'), '★ 对外可见名单里必须有 goal_item');
+  assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_contract'), '★ 对外可见名单里必须有 goal_contract');
   assert.ok(
     !GOAL_TOOL_NAMES_VISIBLE.includes('goal_ack'),
     '★ goal_ack 已合并进 goal_claim，不再对外暴露',
@@ -193,8 +194,16 @@ test('★★★ task-A-5：对外可见名单 = 7 个（含 goal_item，不含 g
     );
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
-  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 20 个 = 老 17 + goal_query + goal_todo + goal_item。
-  assert.equal(GOAL_TOOL_NAMES.length, 20, '★ 定义清单必须是 20 个（19 + goal_item）');
+  // ★★★ task-A-6：两个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
+  for (const old of ['goal_amend', 'goal_route']) {
+    assert.ok(
+      !GOAL_TOOL_NAMES_VISIBLE.includes(old),
+      `★ ${old} 已合并进 goal_contract，不再对外暴露`,
+    );
+    assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
+  }
+  // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
+  assert.equal(GOAL_TOOL_NAMES.length, 21, '★ 定义清单必须是 21 个（20 + goal_contract）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
@@ -2776,7 +2785,7 @@ test('★★★ t81 达到阈值提醒一次，且 ack 照旧成功落账', asyn
     const res = await ackTool.execute({ reason: '对应验收第 1 条：核对契约' }, exec);
     assert.equal(res.ok, true, '★ 非阻断：ack 必须成功');
     assert.match(String(res.message), /这份契约已经连续 20 次对账没有变过/u, '★ 第 20 次要提醒');
-    assert.match(String(res.message), /goal_amend/u, '★ 要给出下一步（改契约要走 amend）');
+    assert.match(String(res.message), /goal_contract（action:"amend"）/u, '★ 要给出下一步（改契约要走 goal_contract 的 amend 那一路）');
     assert.equal(/你漂移了/u.test(String(res.message)), false, '★ 只陈述事实，不指控');
     const acks = (await ledger.history('s81b', 100)).filter((item) => item.kind === 'ack');
     assert.equal(acks.length, 20, '★ 20 条 ack 全部落账');

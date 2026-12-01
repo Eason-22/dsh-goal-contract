@@ -1152,7 +1152,7 @@ export function formatDenial(verdict, action, contract) {
     const allow = Array.isArray(contract?.allow) ? contract.allow : [];
     if (deny.length > 0) lines.push(`- 你写下的禁止项：${deny.join('、')}`);
     if (allow.length > 0) lines.push(`- 你写下的允许范围：${allow.join('、')}`);
-    lines.push('- 怎么办：换一个在允许范围内的做法；确实要改契约，就先调用 goal_amend 写清理由（至少 8 个字符）再继续。');
+    lines.push('- 怎么办：换一个在允许范围内的做法；确实要改契约，就先调用 goal_contract（action:"amend"）写清理由（至少 8 个字符）再继续。');
     return lines.join('\n');
 }
 
@@ -1219,6 +1219,9 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     // ★★★ task-A-5：合并后的**对外「记一条进展」入口** goal_item 同样必须能通行 ——
     //   「做完一条就勾一条」是合法动作，被自己的闸拦住就是死锁。
     'goal_item',
+    // ★★★ task-A-6：合并后的**对外「改契约 / 归位」入口** goal_contract 同样必须能通行 ——
+    //   「修订契约」是**自救出口**（没有它就改不了目标），被自己的闸拦住就是死锁。
+    'goal_contract',
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
@@ -1286,7 +1289,7 @@ export function ackGateNextStep() {
     return [
         '先对账，再动手。照抄这一句就够（唯一必填参数是 reason）：',
         '  goal_claim({ reason: "已理解用户这一轮的诉求，按这个口径继续" })',
-        '对完账之后，同一轮里不会再被拦。要改目标就改用 goal_amend({ reason: "...", ... })——两者选一个，不要都调。',
+        '对完账之后，同一轮里不会再被拦。要改目标就改用 goal_contract({ action: "amend", reason: "...", ... })——两者选一个，不要都调。',
     ].join('\n');
 }
 
@@ -2365,6 +2368,23 @@ export const ROUTE_COMPLETED_ACTIONS = Object.freeze(['reopen', 'add']);
 /** 工具参数里 `action` 的全部合法取值（三 + 二）。 */
 export const ROUTE_ALL_ACTIONS = Object.freeze([...ROUTE_ACTIONS, ...ROUTE_COMPLETED_ACTIONS]);
 
+/**
+ * ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**（= 路由闸的**出口**）。
+ *
+ * ★ 为什么要有这一份（而不是在两处各写一遍）：
+ *   - `rules.js` 的 {@link isRouteBlockingTool} 判「这个调用要不要被路由闸拦」；
+ *   - `tools.js` 的 `goal_contract` 定义用它拼参数表 / 判 action。
+ *   两处必须**同一个数组** —— 否则会出现「schema 说没有、运行时却收」的错位，
+ *   或者更糟：**出口被拦**（路由闸拦下改账本的工具，却把唯一的出口也拦了 ⇒ 死锁）。
+ *
+ * ★ 取值 = `ROUTE_ALL_ACTIONS`（append / queue / skip / reopen / add）+ `replace`
+ *   （replace 不在 ROUTE_ALL_ACTIONS 里 —— 它是 tools.js 在本仓补上的第六个动作）。
+ * ★ `amend` **不在**这里：它是「改账本」的动作，不是出口 —— 照样拦。
+ *
+ * @type {readonly string[]}
+ */
+export const GOAL_CONTRACT_ROUTE_ACTIONS = Object.freeze([...ROUTE_ALL_ACTIONS, 'replace']);
+
 /** 路由闸的置信度门槛（与目标卡同一个常量，避免两处漂）。 */
 export const ROUTE_CONF_MIN = CARD_CONF_MIN;
 
@@ -2418,6 +2438,12 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     //   goal_milestone / goal_round），却拦不住合并后的 goal_item ⇒ 唯一对外暴露的
     //   「记一条进展」工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
     'goal_item',
+    // ★★★ task-A-6：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_amend /
+    //   goal_route 那一族里改账本的动作），却拦不住合并后的 goal_contract ⇒
+    //   唯一对外暴露的「改契约」工具反而能绕开这条闸。
+    //   ★ 但**那六个路由动作是出口**（{@link isRouteBlockingTool} 里按 action 放行）——
+    //     拦了就是「有闸无出口」的死锁。
+    'goal_contract',
 ]);
 
 /**
@@ -2427,7 +2453,7 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
  *   全是「会改变外部世界」的动作，可写类判定（按工具名认 write / edit / pwsh）**认不出**它们，
  *   于是它们成了一条**现成的绕过路**：闸拦着写文件，模型却能直接去点桌面。
  *   ★ 口径：这一族**一律算有副作用**（宁可多拦一次）。
- *   想先看桌面截图？先 goal_route 把这句话处理完，再看 —— 那正是这道闸的用意。
+ *   想先看桌面截图？先 goal_contract 把这句话处理完，再看 —— 那正是这道闸的用意。
  */
 export const ROUTE_DESKTOP_TOOL_PREFIXES = Object.freeze([
     'cua_driver',
@@ -2837,6 +2863,14 @@ export const OWN_TOOL_NAMES = Object.freeze([
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
     'goal_item',
+    // ★★★ task-A-6：合并入口 —— `goal_amend` + `goal_route`
+    //   二合一（对外只暴露 `goal_contract`）。
+    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
+    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
+    //   ★ 顺带把命名空间那一条也钉住了：`isOwnTool('goal_contract')` 走**精确匹配**这条路，
+    //     `isOwnTool('goal_contract__goal_contract')` 走「命名空间 + 工具名」那条 ——
+    //     两者都必须为 true（OWN_PLUGIN_NAMESPACES 里本来就有 'goal_contract'）。
+    'goal_contract',
 ]);
 
 /**
@@ -2903,7 +2937,7 @@ export function isOwnTool(tool) {
  */
 export const NATIVE_GOAL_AMEND_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
     + '这次调用带了 objective，等于绕过目标契约偷偷改目标。'
-    + '请改用 goal_amend（修订本会话的目标契约）。';
+    + '请改用 goal_contract（action:"amend"，修订本会话的目标契约）。';
 
 /** 同上，但这个会话**还没有目标契约** —— 出口是 `goal_declare`（先声明目标）。 */
 export const NATIVE_GOAL_DECLARE_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
@@ -2964,7 +2998,7 @@ export function nativeGoalSetsComplete(args) {
  *   （闸一拆规矩就没人读了，文案要**教**模型怎么做，不是吓它）。
  */
 export const NATIVE_GOAL_COMPLETE_DENY_TEXT = '目标是否完成由用户判断，模型不能自己宣布收尾。'
-    + '还有活没干完：先用 goal_route(action="add") 把没做完的事加进目标，再继续做 —— '
+    + '还有活没干完：先用 goal_contract(action="add") 把没做完的事加进目标，再继续做 —— '
     + '你脑子里那些『还没做的几件事』要先落进目标或 goal_todo（action:"owe"），不能只写在汇报正文里 —— 系统看不见正文。'
     + '里程碑都做完了：在汇报里直接问用户「还有没有什么要补充的？还有没有什么问题？」，'
     + '拿到「没有 / 通过 / 可以」这类肯定答复才算完成。'
@@ -3465,6 +3499,16 @@ export function isRouteBlockingTool(tool, action = null, args = null) {
     const name = String(tool ?? '').trim();
     if (name === '') return false;
     if (name === 'goal_route') return false;
+    // ★★★ task-A-6：合并后的对外入口 `goal_contract` 身兼两职 ——
+    //   ① 那**六个路由动作**（append / queue / skip / replace / reopen / add）就是
+    //      路由闸的**出口** ⇒ 永远放行（拦了就是死锁：「有闸无出口」）；
+    //   ② `amend` 是「改账本」的动作 ⇒ 照常按下面的名单拦（与老 goal_amend 同一口径）。
+    //   ★ 判据只看**参数里的 action**（goal_contract 的动作是它自己的参数，
+    //     不是宿主给的 action —— 宿主给的 action 描述的是「这次调用干了什么」）。
+    if (name === 'goal_contract') {
+        const contractAction = String(args?.action ?? '').trim();
+        if (GOAL_CONTRACT_ROUTE_ACTIONS.includes(contractAction)) return false;
+    }
     // ★ 用户明确要求的派活 → 放行（不是「偷偷改世界」）。
     if (isUserRequestedDispatchTool(name)) return false;
     if (ROUTE_LEDGER_TOOL_NAMES.includes(name)) return true;
@@ -3688,18 +3732,18 @@ export function routeGatePrompt(route, tool = '') {
             '【已经做完的里程碑 / 阶段（可以重开）】',
             doneList,
             '',
-            '【两个出口（用 goal_route，选完才放行）】',
+            '【两个出口（用 goal_contract，选完才放行）】',
             '1) reopen —— **重开某一条已做完的里程碑**：旧功能又坏了 → 把那条拉回「没做完」，目标回到「进行中」。',
-            '   goal_route({ action: "reopen", reopenText: "第 1 条：跑通测试", reason: "为什么重开它" })',
+            '   goal_contract({ action: "reopen", reopenText: "第 1 条：跑通测试", reason: "为什么重开它" })',
             '   ★ reopenText 写清单里的「第 N 条」（序号是**完整清单**里的序号）或那条标题原文，一个字都别改。',
             '2) add    —— **新增一条里程碑**：这是要的新东西（不是旧的那条坏了）→ 加进里程碑清单末尾，目标回到「进行中」。',
-            '   goal_route({ action: "add", addText: "新增的里程碑标题", reason: "为什么新增" })',
+            '   goal_contract({ action: "add", addText: "新增的里程碑标题", reason: "为什么新增" })',
             '',
             '（也可以走老路：queue 排队 / skip 跳过 —— 跟以前一样：'
-                + 'goal_route({ action: "queue", reason: "为什么先排队" })）',
+                + 'goal_contract({ action: "queue", reason: "为什么先排队" })）',
             // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
             MILESTONE_PLAN_SYNC_REQUIREMENT,
-            '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
+            '★ 只读工具与 goal_contract 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
         ].filter((line) => line !== '').join('\n');
     }
     return [
@@ -3712,19 +3756,19 @@ export function routeGatePrompt(route, tool = '') {
         '【现有验收条清单】',
         list,
         '',
-        '【你必须选一个（用 goal_route，选完才放行）】',
+        '【你必须选一个（用 goal_contract，选完才放行）】',
         '1) append  —— 并入目标：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）。',
-        '   goal_route({ action: "append", appendText: "要追加的那句话" })',
+        '   goal_contract({ action: "append", appendText: "要追加的那句话" })',
         '2) replace —— 整段替换目标：目标已经跑偏、或者只剩一句核心时用它。**最多 100 字**（细节改写成里程碑）。旧目标会完整留在账本里，用 goal_query（what:"history"）随时查得回来。',
-        '   goal_route({ action: "replace", replaceText: "新目标，100 字以内" })',
+        '   goal_contract({ action: "replace", replaceText: "新目标，100 字以内" })',
         '3) queue   —— 排队：目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。',
-        '   goal_route({ action: "queue", reason: "为什么先排队" })',
+        '   goal_contract({ action: "queue", reason: "为什么先排队" })',
         '4) skip    —— 跳过：这轮话不需要进目标（**必须写一句理由**，理由会进账本、可审计）。',
-        '   goal_route({ action: "skip", reason: "为什么可以跳过" })',
+        '   goal_contract({ action: "skip", reason: "为什么可以跳过" })',
         '',
         // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
         MILESTONE_PLAN_SYNC_REQUIREMENT,
-        '★ 只读工具与 goal_route 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
+        '★ 只读工具与 goal_contract 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
         '★ 目标已经太长、看不懂时，用 replace 把它压回一句话（100 字以内），别再用 append 往上堆。',
     ].filter((line) => line !== '').join('\n');
 }

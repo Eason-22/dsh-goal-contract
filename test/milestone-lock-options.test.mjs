@@ -114,10 +114,10 @@ test('★★ A/B/C 三项各自指向正确的工具与用法', async () => {
     assert.match(options.get('resupply').how, /和之前不同/u, '★ A 要说清「换一条不同的证据」');
     assert.match(options.get('resupply').how, /原样再交会被直接退回/u, '★ A 要说清原样重复的下场');
 
-    assert.equal(options.get('reword').tool, 'goal_amend');
+    assert.equal(options.get('reword').tool, 'goal_contract');
     assert.match(options.get('reword').how, /人类确认卡/u, '★ B 要说清改契约要走人类确认卡');
 
-    assert.equal(options.get('drop').tool, 'goal_route');
+    assert.equal(options.get('drop').tool, 'goal_contract');
     assert.match(options.get('drop').how, /可审计/u, '★ C 要说明理由进账本');
 });
 

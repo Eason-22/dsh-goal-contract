@@ -171,15 +171,16 @@ test('④ 0 句捕获 → 不注入（不许出现空的【捕获】）', () => 
     assert.equal(text === '' ? 0 : 1, 0, '★★ 空文案不许进会话');
 });
 
-// ══ ⑤ 判定口径没丢：amend / accept / route / queue 四条出路都还在 ═══════════
-test('⑤ 判定口径没丢：amend / accept / route / queue 四条出路都还在', () => {
+// ══ ⑤ 判定口径没丢：amend / accept / queue 三条出路都还在 ═══════════════
+test('⑤ 判定口径没丢：amend / accept / queue 三条出路都还在', () => {
     const text = captureMergedNoticeText(['第一句原话', '第二句原话', '第三句原话']);
-    // ★ 四条出路（工具名 + 动作名）都在。
-    for (const tool of ['goal_amend', 'goal_item', 'goal_route']) {
+    // ★ 工具名都在（★ task-A-6：goal_amend / goal_route 都并进了 goal_contract）。
+    for (const tool of ['goal_contract', 'goal_item']) {
         assert.ok(text.includes(tool), `★★ 合并后的文案里必须有 ${tool}（模型才知道落到哪个工具）`);
     }
-    for (const action of ['amend', 'accept', 'route', 'queue']) {
-        assert.ok(text.includes(action), `★★ 合并后的文案里必须有 ${action}（C1 模板那四条出路）`);
+    // ★ 动作名都在（★ task-A-6：原来那个「route」动作变成了 goal_contract 的 action:"queue"）。
+    for (const action of ['amend', 'accept', 'queue']) {
+        assert.ok(text.includes(action), `★★ 合并后的文案里必须有 ${action}（C1 模板那几条出路）`);
     }
     // ★ 判据那几行必须与 C1 模板**逐字**一致（合并时改口径 = 弄丢判定能力）。
     const criteriaLines = CAPTURE_NOTICE_TEMPLATE.split('\n').slice(1);

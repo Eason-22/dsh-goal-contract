@@ -397,7 +397,7 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
 
     // ② 目标改了 → 条目带 userApproved（系统证明「卡弹过 + 问题原文」）。
     const declareTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-    const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
+    const amendTool = definitions.find((definition) => definition.name === 'goal_contract');
     const exec = { agent: { session: { id: 's1' } } };
   USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
     await declareTool.execute({ action: 'declare', objective: '做目标面板' }, exec);
@@ -406,8 +406,8 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
     //   ★ 闸在 `tools/pre-execute` 里（index.js 的目标变更硬闸）—— 这里直接调那个 handler。
     await handlers.get('tools/pre-execute')(
       {
-        name: 'goal_amend',
-        args: { reason: '用户明确要求换目标', objective: '做目标看板' },
+        name: 'goal_contract',
+        args: { action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
         agent: { session: { id: 's1' } },
       },
       async () => undefined,
@@ -415,7 +415,7 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
     await new Promise((resolve) => { setTimeout(resolve, 5); });
   USER_SPOKE_AT.set('s1', Date.now()); // ★ 用户在闸问过之后回了一句 → 许可成立
     const amended = await amendTool.execute(
-      { reason: '用户明确要求换目标', objective: '做目标看板' },
+      { action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
       exec,
     );
     assert.equal(amended.ok, true, '有问句卡也不该拦（只标记）');
@@ -447,7 +447,7 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
     };
     const service = await apply(ctx, { stateDir: dir });
     const declareTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-    const amendTool = definitions.find((definition) => definition.name === 'goal_amend');
+    const amendTool = definitions.find((definition) => definition.name === 'goal_contract');
     const exec = { agent: { session: { id: 's1' } } };
   USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
     await declareTool.execute({ action: 'declare', objective: '做目标面板' }, exec);
@@ -456,8 +456,8 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
     //   （它建一张「待点头」的卡），用户再回一句，修订才放行。
     await handlers.get('tools/pre-execute')(
       {
-        name: 'goal_amend',
-        args: { reason: '用户明确要求换目标', objective: '做目标看板' },
+        name: 'goal_contract',
+        args: { action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
         agent: { session: { id: 's1' } },
       },
       async () => undefined,
@@ -465,7 +465,7 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
     await new Promise((resolve) => { setTimeout(resolve, 5); });
   USER_SPOKE_AT.set('s1', Date.now()); // ★ 用户在闸问过之后回了一句 → 许可成立
     const amended = await amendTool.execute(
-      { reason: '用户明确要求换目标', objective: '做目标看板' },
+      { action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
       exec,
     );
     assert.equal(amended.ok, true, '没有问句卡也不拦（口头同意也合法）');

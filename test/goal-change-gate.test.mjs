@@ -630,8 +630,8 @@ async function routeBoot({ extraction, quote = '顺便把 README 也更新一下
             to: { objective: '原始目标', allow: [], deny: [], acceptance: ['跑通测试'] },
         });
     }
-    const routeTool = registered.find((one) => one.name === 'goal_route');
-    assert.ok(routeTool, '★ goal_route 必须真的注册上（否则闸没有出口）');
+    const routeTool = registered.find((one) => one.name === 'goal_contract');
+    assert.ok(routeTool, '★ goal_contract 必须真的注册上（否则闸没有出口）');
     return {
         dir,
         service,
@@ -1133,8 +1133,8 @@ async function route2Boot({
             to: { objective: '原始目标', allow: [], deny: [], acceptance },
         });
     }
-    const routeTool = registered.find((one) => one.name === 'goal_route');
-    assert.ok(routeTool, '★ goal_route 必须真的注册上（否则闸没有出口）');
+    const routeTool = registered.find((one) => one.name === 'goal_contract');
+    assert.ok(routeTool, '★ goal_contract 必须真的注册上（否则闸没有出口）');
     return {
         dir,
         service,
@@ -1486,7 +1486,7 @@ test('★★ t1 常驻拦：有契约的会话调 update_goal 带 objective → 
         });
         assert.ok(denied, '★ 带 objective 的 update_goal 必须被拦（闸没 arm 也要拦）');
         assert.equal(denied.kind, 'deny');
-        assert.match(denied.reason, /goal_amend/, '★ 有契约 → 文案点名 goal_amend');
+        assert.match(denied.reason, /goal_contract/, '★ 有契约 → 文案点名 goal_contract');
         assert.match(
             denied.reason,
             /原生目标工具只负责展示与推动/,
@@ -2327,7 +2327,7 @@ test('★★ t14：给模型的目标提示里必须有「正文写了计划就�
     // ④ 提示词原有的三段不许被这次改动挤掉。
     assert.match(prompt, /【用户原话（逐字）】/u);
     assert.match(prompt, /【现有验收条清单】/u);
-    assert.match(prompt, /【你必须选一个（用 goal_route，选完才放行）】/u);
+    assert.match(prompt, /【你必须选一个（用 goal_contract，选完才放行）】/u);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3039,8 +3039,8 @@ test('★★ t30：目标已完成 + 这句话挂上的那条**已经做完了**
         assert.match(prompt, /已经做完了/, '★ 理由要说清「那条已经做完了」');
         assert.match(prompt, /重开/, '★ 提示里要给出「重开某条已做完的里程碑」这个出口');
         assert.match(prompt, /新增一条里程碑/, '★ 也要给出「新增一条里程碑」这个出口');
-        assert.match(prompt, /goal_route\(\{ action: "reopen"/, '★ 文案要写清怎么调（reopen）');
-        assert.match(prompt, /goal_route\(\{ action: "add"/, '★ 文案要写清怎么调（add）');
+        assert.match(prompt, /goal_contract\(\{ action: "reopen"/, '★ 文案要写清怎么调（reopen）');
+        assert.match(prompt, /goal_contract\(\{ action: "add"/, '★ 文案要写清怎么调（add）');
     } finally {
         ctx.cleanup();
     }
@@ -3105,7 +3105,7 @@ test('★★ t30：目标还在进行中 → 闸只给进行中的动作（appen
             { userText: '顺便把 README 也更新一下', titles: ['跑通测试'], completed: false, doneItems: [] },
             'write',
         );
-        assert.match(prompt, /【你必须选一个（用 goal_route，选完才放行）】/u, '★ 进行中的目标给的是「你必须选一个」那套文案');
+        assert.match(prompt, /【你必须选一个（用 goal_contract，选完才放行）】/u, '★ 进行中的目标给的是「你必须选一个」那套文案');
         assert.doesNotMatch(prompt, /reopen/, '★ 进行中的目标不许出现 reopen');
         assert.doesNotMatch(prompt, /"add"/, '★ 进行中的目标不许出现 add');
     } finally {

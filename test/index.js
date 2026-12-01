@@ -46,6 +46,7 @@ import './goal-query.test.mjs';
 import './goal-todo.test.mjs';
 import './goal-lifecycle.test.mjs';
 import './goal-item.test.mjs';
+import './goal-contract.test.mjs';
 import './rules.test.mjs';
 import './state-route.test.mjs';
 import './state-route-auth.test.mjs';

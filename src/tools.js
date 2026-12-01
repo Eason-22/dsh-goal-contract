@@ -122,6 +122,9 @@ phaseOfEntries,
     milestoneWordingHints,
     // ★★ 目标路由闸（goal-route-gate）：三个动作的白名单 + **闸与出口共用的会话 id 取法**。
     ROUTE_ALL_ACTIONS,
+    // ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**（= 路由闸的出口）。
+    //   ★ 定义在 rules.js（那边是判「要不要拦」的地方）—— **同一个数组**，不许两处各写一遍。
+    GOAL_CONTRACT_ROUTE_ACTIONS,
     sessionIdFrom,
     // ★★ t15/t16：「正文写了计划就必须同步落里程碑」这条硬要求（**同一个常量，三处共用**）：
     //   工具描述（模型每轮都看得见）+ 路由闸提示词 + pre-step 注入。
@@ -198,6 +201,11 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
     'goal_item',
+    // ★★★ task-A-6：goal_amend + goal_route 合并成的**对外唯一「改契约 / 归位」入口**
+    //   （action 选做哪一件：amend 修订契约 / append|replace|queue|skip|reopen|add 路由）。
+    //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+    //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+    'goal_contract',
 ]);
 
 /**
@@ -223,13 +231,24 @@ export const GOAL_TOOL_NAMES = Object.freeze([
  *   ★ 注意 `goal_todo` **不是只读**（settle 会写账本）——它**不在**
  *     `src/index.js` 的 `READONLY_TOOL_NAMES` 白名单里（查待办不许被算成「写工具失败」）。
  *
+ * ★ 本轮（task-A-6）的内容 = 在 task-A-5 的 7 个基础上，
+ *   **去掉** `goal_amend` / `goal_route`，
+ *   **加上** `goal_contract` ⇒ **6 个（最终目标）**。
+ *   ★ 去掉的两个都**合并进 `goal_contract`**（一个入口，`action` 选做哪一件：
+ *     amend=修订契约 / append|replace|queue|skip|reopen|add=把这轮话归位）。
+ *   ★ `goal_contract` **不是只读**（它写账本）——它**不在**
+ *     `src/index.js` 的 `READONLY_TOOL_NAMES` 白名单里。
+ *
  * ★ 老名字**留在定义里**是有意的：几十个测试文件直接调 `goal_status` /
- *   `goal_history` / `goal_debts` 的定义（它们测行为），定义还在就一个都不许改。
+ *   `goal_history` / `goal_debts` / `goal_amend` / `goal_route` 的定义（它们测行为），
+ *   定义还在就一个都不许改。
  *
  * @type {readonly string[]}
  */
 export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
-    'goal_amend',
+    // ★★★ 合并进 goal_contract：`goal_amend`（修订契约）+ `goal_route`（把这轮话归位）
+    //   两个**契约类**动作合成一个入口 —— 老名字不再对外暴露。
+    'goal_contract',
     // ★★★ 合并进 goal_item：goal_accept（勾里程碑完成）+ goal_milestone（记一次进展）
     //   + goal_round（记一轮）三个**记进展**动作合成一个入口 —— 老名字不再对外暴露。
     'goal_item',
@@ -239,7 +258,6 @@ export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
     // ★★ 合并进 goal_claim：`goal_ack`（只记对账）与 `goal_contract_claim`
     //   （对账 + 看板 + 登记占用）合并成一个入口 —— 老名字不再对外暴露。
     'goal_claim',
-    'goal_route',
     // ★★★ 合并进 goal_query：`goal_status`（进度仪表盘）/ `goal_history`（契约台账）/
     //   `goal_debts`（欠账清单）三个只读查询合成一个入口 —— 老名字不再对外暴露。
     'goal_query',
@@ -1850,17 +1868,20 @@ export function buildMilestoneLockOptions(input = {}) {
                 id: 'reword',
                 label: 'B · 改措辞',
                 summary: `把${what}的措辞改成「能被一条命令直接证明」的样子。`,
-                how: '用 goal_amend 改这条验收/里程碑的措辞（里程碑 id 保持不变）；'
+                // ★★★ task-A-6：goal_amend 已合并进 goal_contract（对外不再暴露老名字）——
+                //   这里点名老名字会让模型去调一个**不存在**的工具（照抄即「未知工具」）。
+                how: '用 goal_contract（action:"amend"）改这条验收/里程碑的措辞（里程碑 id 保持不变）；'
                     + '改完之后补证计数会归零，可以重新标一次。'
                     + '★ 改契约要走人类确认卡（插件不会替你改，也不会因此把你卡死）。',
-                tool: 'goal_amend',
+                tool: 'goal_contract',
             },
             {
                 id: 'drop',
                 label: 'C · 弃',
                 summary: `认定${what}这次不做 / 不再追，写明理由后跳过。`,
-                how: '用 goal_route action=skip，理由写清「为什么这条不再追」（理由进账本、可审计）。',
-                tool: 'goal_route',
+                // ★★★ task-A-6：同上 —— goal_route 已合并进 goal_contract。
+                how: '用 goal_contract（action:"skip"）跳过，理由写清「为什么这条不再追」（理由进账本、可审计）。',
+                tool: 'goal_contract',
             },
         ],
     };
@@ -2231,6 +2252,88 @@ export const GOAL_ITEM_ACTION_KEYS = Object.freeze({
     accept: ACCEPT_ALLOWED_KEYS,
     milestone: MILESTONE_ALLOWED_KEYS,
     round: ROUND_ALLOWED_KEYS,
+});
+
+/**
+ * ★★★ task-A-6：goal_contract 的七个动作（一个入口替代 `goal_amend` + `goal_route`）。
+ *
+ * ★ 为什么是**平铺**的一组动作（不是「action 里套 action」）：
+ *   `goal_route` 自己的参数就叫 `action`（值 append/queue/skip/reopen/add/replace）。
+ *   如果做成 `goal_contract.action='amend'` 再套 `goal_route.action`，就成了
+ *   「action 里套 action」—— 模型一定会用错（外层写 amend、内层不知道填什么）。
+ *   ⇒ 本工具的 `action` **同时**容纳两套取值，**一个入口一次选一个动作**。
+ *
+ * ★ 取值与顺序（**固定**）：
+ *   amend   —— 修订契约（老 goal_amend 那条路）；
+ *   append / queue / skip / replace / reopen / add —— 路由（老 goal_route 那条路，
+ *   **原样当作 goal_route 的 action 传下去**，一个值都不改）。
+ *
+ * ★ `ROUTE_ACTIONS` / `ROUTE_COMPLETED_ACTIONS` / `ROUTE_ALL_ACTIONS`
+ *   **一个都没改**（它们被别处按语义引用）—— 本清单只是**并集**。
+ */
+export const GOAL_CONTRACT_ACTIONS = Object.freeze([
+    'amend',
+    'append',
+    'queue',
+    'skip',
+    'replace',
+    'reopen',
+    'add',
+]);
+
+/**
+ * ★★★ task-A-6：**六个路由动作**（不含 amend）—— 路由闸的「出口」就是它们。
+ *
+ * ★ 定义**在 rules.js**（那边是判「这次调用要不要被路由闸拦」的地方）——
+ *   这里**原样再导出**，让调用方从 tools.js 也能拿到**同一个数组**
+ *   （写第二份就会漂：闸那边认六个、工具那边认五个 ⇒ 出口被拦 ⇒ 死锁）。
+ */
+export { GOAL_CONTRACT_ROUTE_ACTIONS };
+
+/**
+ * ★★★ task-A-6：amend 这一路认哪些字段（白名单外的字段一律拒）。
+ *
+ * ★ 与老 goal_amend 的参数**逐项一致** —— 不许另写一套：写第二套就会漂。
+ */
+export const AMEND_ALLOWED_KEYS = Object.freeze([
+    'reason',
+    'objective',
+    'allow',
+    'deny',
+    'acceptance',
+    'appendMilestones',
+    'confirmReplace',
+    'execDoc',
+    'plainReason',
+]);
+
+/**
+ * ★★★ task-A-6：六个路由动作这一路认哪些字段（与老 goal_route 的参数**逐项一致**）。
+ *
+ * ★ `action` **在里面**：路由那六个动作要**原样**把 action 递给 handleRoute
+ *   （它自己读 `args.action`）—— 摘掉就认不出是哪一路了。
+ *   ★ amend 那一路的字段表里**没有** action（老 handler 认不得它，带过去会被拒）。
+ */
+export const ROUTE_ALLOWED_KEYS = Object.freeze([
+    'action',
+    'reason',
+    'appendText',
+    'replaceText',
+    'reopenText',
+    'addText',
+]);
+
+/**
+ * ★★★ task-A-6：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
+ */
+export const GOAL_CONTRACT_ACTION_KEYS = Object.freeze({
+    amend: AMEND_ALLOWED_KEYS,
+    append: ROUTE_ALLOWED_KEYS,
+    queue: ROUTE_ALLOWED_KEYS,
+    skip: ROUTE_ALLOWED_KEYS,
+    replace: ROUTE_ALLOWED_KEYS,
+    reopen: ROUTE_ALLOWED_KEYS,
+    add: ROUTE_ALLOWED_KEYS,
 });
 /**
  * ★★★ task-A-5：三个老工具的**参数表**（模块级常量，**单一真相**）。
@@ -3024,6 +3127,30 @@ const GOAL_ITEM_OUTPUT = {
         }
         return [{ type: 'text', text: '已记一条进展' }];
     },
+};
+
+/**
+ * ★★★ task-A-6：`goal_contract` 的输出契约（一个入口、七种返回形状）。
+ *
+ * ★ 为什么顶层是 `additionalProperties: true`（**不是**严格模式）：
+ *   `action` 决定走哪条路 —— amend（修订契约）与那六个路由动作（append / queue /
+ *   skip / replace / reopen / add）的返回字段**不完全一样**
+ *   （与 {@link GOAL_ITEM_OUTPUT} 同一个做法：用严格 schema 的话，另外一条路会当场报
+ *   「X is not a declared property」而整只工具报废）。
+ *
+ * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
+ */
+const GOAL_CONTRACT_OUTPUT = {
+    schema: {
+        type: 'object',
+        // ★ 复用 GOAL_TOOL_OUTPUT 已声明的那一份（两个老工具本来就用同一份），
+        //   顶层放开、只要求 `ok`（比老工具的 ['ok','status','message'] 更松 ⇒ 不会更严）。
+        properties: { ...GOAL_TOOL_OUTPUT.schema.properties },
+        required: ['ok'],
+        additionalProperties: true,
+    },
+    render: (_args, value) => [{ type: 'text', text: String(value?.message ?? JSON.stringify(value)) }],
 };
 
 /**
@@ -4794,7 +4921,7 @@ downgradeApproved = null,
                     goalId,
                     '拒绝：这次重复声明**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
                     + '里程碑完成或进展请用 goal_item（action:"accept" / action:"milestone"）；'
-                    + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_amend（别用 goal_lifecycle（action:"declare"）重复声明）。',
+                    + '只有目标本身（范围 / 验收 / 方向）真的变了才该用 goal_contract（action:"amend"）（别用 goal_lifecycle（action:"declare"）重复声明）。',
                 );
             }
             // ★★★ 2026-11-30（task-1）：**重复 declare 也要过替换闸** —— 与 goal_amend 同一把尺子。
@@ -4941,7 +5068,7 @@ downgradeApproved = null,
             warnings.unshift({
                 code: 'duplicate-declare',
                 entry: '',
-                hint: '这个会话已经有目标契约了 —— 改它应该用 goal_amend（带理由），不是再声明一次。',
+                hint: '这个会话已经有目标契约了 —— 改它应该用 goal_contract（action:"amend"，带理由），不是再声明一次。',
                 suggestion: null,
             });
         }
@@ -4961,7 +5088,7 @@ downgradeApproved = null,
             wordingHints,
             suggestedAllow: review.suggestedAllow,
             message: `${prefix}（revision ${entry.revision}）。${contractLine(entry.to)}。`
-                + '后续所有改动都要落在这份契约里；要改它请调用 goal_amend 并写清理由。'
+                + '后续所有改动都要落在这份契约里；要改它请调用 goal_contract（action:"amend"）并写清理由。'
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
                 + (execDocPath ? `（目标执行文档已写入：${execDocPath}）` : '')
@@ -4986,7 +5113,7 @@ downgradeApproved = null,
                             return head + hint + fix;
                         }).join('\n')
                         + (review.suggestedAllow.length > 0
-                            ? `\n\n建议的完整 allow 清单（整份复制去 goal_amend）：\n${review.suggestedAllow.map((v) => `  - ${v}`).join('\n')}`
+                            ? `\n\n建议的完整 allow 清单（整份复制去 goal_contract（action:"amend"））：\n${review.suggestedAllow.map((v) => `  - ${v}`).join('\n')}`
                             : '')
                     : ''),
         };
@@ -5513,7 +5640,7 @@ downgradeApproved = null,
         const stale = ackStaleness(ackTrailAll, fingerprintNow);
         const staleTip = stale.streak + 1 >= ACK_STALENESS_THRESHOLD && stale.warned !== true
             ? ` 这份契约已经连续 ${stale.streak + 1} 次对账没有变过。`
-                + '它现在还准确描述你在做的事吗？如果已经不是，请用 goal_amend 更新它（改目标需要你本人发话）。'
+                + '它现在还准确描述你在做的事吗？如果已经不是，请用 goal_contract（action:"amend"）更新它（改目标需要你本人发话）。'
             : '';
         const entry = await ledger.append({
             goalId,
@@ -6934,7 +7061,7 @@ downgradeApproved = null,
                 //   只放进 JSON 字段不够：模型会只看 message，漏掉数组。
                 + (ideasPending.length > 0
                     ? `\n★ 主目标已完成，但「未完结事项（新想法）」里还有 ${ideasPending.length} 条，现在逐项裁决（别默认丢掉）：`
-                        + '能并入里程碑的用 goal_amend 并入；确实该另起一件事的，明确说「另开新目标」或「放弃」并写清理由。\n'
+                        + '能并入里程碑的用 goal_contract（action:"amend"）并入；确实该另起一件事的，明确说「另开新目标」或「放弃」并写清理由。\n'
                         + ideasPending.map((idea, index) => `${index + 1}. ${idea.text}`).join('\n')
                     : '')
                 // ★★ #85 补充：疑似已做的那批**单列一区**（供用户确认，不用逐项裁决）。
@@ -6944,7 +7071,7 @@ downgradeApproved = null,
                     ? `\n另有 ${ideasDone.length} 条**看起来已经做过**（列在下面供你确认，不用逐项裁决）：`
                         + ideasDone.map((idea, index) => `\n${index + 1}. ${idea.text} —— 对应「${idea.hint?.matched ?? ''}」`).join('')
                     : '')
-                + '完成状态已写进账本；重新开工走 goal_lifecycle（action:"declare"）/ goal_amend 会把状态改回进行中。'
+                + '完成状态已写进账本；重新开工走 goal_lifecycle（action:"declare"）/ goal_contract（action:"amend"）会把状态改回进行中。'
                 // ★★ 异常提醒提一嘴（纯提醒、不用清账、不挡收尾）。
                 //   没有异常提醒时 buildAnomalyNote 返回空串 → 这里等于一个字都不加。
                 + anomalyNote,
@@ -9055,7 +9182,7 @@ downgradeApproved = null,
                 + '允许动的、不许动的、怎么算做完。'
                 + '★ 验收条要写成**可观察行为**（命令退出码 / 跑出来的结果一致不一致 / 文件里有没有那段文字）。'
                 + '★ 再次声明若会**冲掉已打勾的里程碑**，会被拒（账本一笔都不写）——确实要删才带 confirmReplace: true。'
-                + '★ 想只加一条验收/里程碑，用 goal_amend 的 appendMilestones。'
+                + '★ 想只加一条验收/里程碑，用 goal_contract（action:"amend"）的 appendMilestones。'
                 + '② **complete** —— 标记目标已完成：写进账本（带完成时刻与原因），并把 DSH 原生目标一并收尾。'
                 + '必须写清理由（至少 8 个字符）；有未清欠账或验收没做完时**会被拒绝**（并逐条说明差什么）。'
                 + '③ **abandon** —— **放弃**这个目标（同样收尾）：和 complete 走同一条路，靠 reason 写清「为什么放弃」。'
@@ -9175,6 +9302,111 @@ downgradeApproved = null,
                 if (action === 'accept') return handleAccept(args, ctx);
                 if (action === 'milestone') return handleMilestone(args, ctx);
                 return handleRound(args, ctx);
+            },
+        },
+        {
+            // ★★★ task-A-6：goal_amend + goal_route 合并成的**对外唯一「改契约 / 归位」入口**
+            //   （action 选做哪一件：amend 修订契约 / 那六个路由动作把这轮话归位）。
+            //   ★ 老名字**仍留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
+            //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
+            name: 'goal_contract',
+            description: '★ 改契约 / 归位这句话，一个入口（用 action 选做哪一件）。'
+                + '① **amend** —— 修订契约：加里程碑、修验收、补约束。reason 必填（≥8 字）；'
+                + '整段替换 acceptance 会冲掉已打勾的里程碑，要 confirmReplace:true。'
+                + '② **append / replace** —— 把这轮话并入目标末尾 / 整段替换目标（旧目标原样留在账本里）。'
+                + '③ **queue** —— 目标不动，记入未完结事项；④ **skip** —— 不进目标（必须写理由）。'
+                + '⑤ **reopen / add**（目标已完成时）—— 重开某条已做完的里程碑 / 新增一条里程碑。'
+                // ★★ t32：判据 + 反例（docs/model-guidance-first.md 第 2 节六条手法）。
+                //   模型分不清「改现有目标」和「另起一件事」时，会把什么都 amend 进去。
+                + '★★ 先自问：这条要求是在**改现有目标**，还是**另起一件事**？'
+                + '改现有目标 → amend；另起一件事 → append / queue / skip。'
+                + '✗ 反例：为了「不打断用户」把任何新要求都 append 进当前 objective —— '
+                + '目标会越滚越大、失去边界，用户之后看不出这次到底答应了他什么。'
+                + '★ 每次调用只认 action 指定的那一路字段，多写一个就明确失败，本次没有写入账本。',
+            parameters: strictObject({
+                action: {
+                    type: 'string',
+                    enum: [...GOAL_CONTRACT_ACTIONS],
+                    description: '做哪一件：amend（修订契约）/ append（并入目标末尾）/ replace（整段替换目标）'
+                        + '/ queue（记入未完结事项）/ skip（不进目标）/ reopen（重开里程碑）/ add（新增里程碑）。',
+                },
+                // ★ 两个老工具的参数表**并起来**（各自的白名单常量共用 ⇒ 不会漂）。
+                reason: {
+                    type: 'string',
+                    description: `为什么改（amend 时必填，至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）；`
+                        + 'skip 时也必填；append / queue 时可选，reopen / add 时建议写。',
+                },
+                objective: { type: 'string', description: 'amend 用：新的目标陈述（不改就别传）。' },
+                allow: { type: 'array', items: { type: 'string' }, description: 'amend 用：新的允许范围（不给就不改）。' },
+                deny: { type: 'array', items: { type: 'string' }, description: 'amend 用：新的禁止范围（不给就不改）。' },
+                acceptance: ACCEPTANCE_SCHEMA,
+                appendMilestones: {
+                    type: 'array',
+                    items: { type: 'object' },
+                    description: 'amend 用：只加不删的验收条目（{title, milestones:[{id,title}]}）；'
+                        + '与 acceptance **不能同时传**（同时传会被拒）。',
+                },
+                confirmReplace: {
+                    type: 'boolean',
+                    description: 'amend 用：确认「这次整段替换会冲掉已打勾的里程碑，我确认要删」。'
+                        + '不给 → 会被拒（账本一笔都不写、目标和修订号都不变）。',
+                },
+                plainReason: { type: 'string', description: 'amend 用：给非程序员看的一句话（可选，面板默认显示它）。' },
+                execDoc: { type: 'string', description: 'amend 用：更新「目标执行文档」。' + EXEC_DOC_PARAM_DESCRIPTION },
+                appendText: {
+                    type: 'string',
+                    description: 'append 用：要追加到目标末尾的文字（**append 必填**）；只追加，不许改写原有目标。',
+                },
+                replaceText: {
+                    type: 'string',
+                    description: 'replace 用：**必填**，替换后的**整段**目标文字（整段替换，不是追加；'
+                        + '旧目标原样留在账本里）；**最多 100 字**（按字算，emoji 也算 1 个字）。',
+                },
+                reopenText: {
+                    type: 'string',
+                    description: 'reopen 用：**必填**，要重开的那条 —— 写「第 N 条」或那条的标题原文（一个字都别改）。',
+                },
+                addText: {
+                    type: 'string',
+                    description: 'add 用：**必填**，要新增的那条里程碑标题（一句话，写清楚要做什么）。',
+                },
+            }, ['action']),
+            output: GOAL_CONTRACT_OUTPUT,
+            // ★ 直接复用两个现成 handler，**不重写逻辑**：
+            //   amend → handleAmend；那六个路由动作 → handleRoute（**action 原样传下去**）。
+            execute: async (input, ctx) => {
+                const action = String(input?.action ?? '').trim();
+                const goalId = goalIdOf(ctx);
+                // ★ action 不认识 → 如实说清七个合法值，**不抛异常**（抛出去整次调用就崩了）。
+                if (!GOAL_CONTRACT_ACTIONS.includes(action)) {
+                    return failure(
+                        goalId,
+                        `goal_contract 的 action 只能是 ${GOAL_CONTRACT_ACTIONS.join(' / ')}`
+                        + `（收到：${action === '' ? '(空)' : action}）`,
+                    );
+                }
+                const allowed = GOAL_CONTRACT_ACTION_KEYS[action] ?? [];
+                // ★ 每次调用只认 action 指定的那一路字段：多写一个就当没看见 → 明确失败，
+                //   **本次没有写入账本**（与两个老工具同一口径；措辞点名 goal_contract，
+                //   不点那两个**已经不对外暴露**的老名字 —— 模型照抄会撞「未知工具」）。
+                const unknown = Object.keys(input ?? {})
+                    .filter((key) => key !== 'action' && !allowed.includes(key));
+                if (unknown.length > 0) {
+                    return failure(
+                        goalId,
+                        `goal_contract（action=${action}）不接受这些字段：${unknown.join('、')}`
+                        + `（这一路只接受 ${allowed.join(' / ')}）—— 本次没有写入账本。`,
+                    );
+                }
+                // ★ 只把这一路认识的字段递给 handler：
+                //   - amend 那一路的字段表**没有** action ⇒ action 被摘掉（老 handler 认不得它）；
+                //   - 路由那一路的字段表**有** action ⇒ 原样传下去（handleRoute 自己读它）。
+                const args = {};
+                for (const key of allowed) {
+                    if (input && Object.prototype.hasOwnProperty.call(input, key)) args[key] = input[key];
+                }
+                if (action === 'amend') return handleAmend(args, ctx);
+                return handleRoute(args, ctx);
             },
         },
     ];
