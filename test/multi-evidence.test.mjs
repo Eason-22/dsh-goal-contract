@@ -31,6 +31,7 @@ import path from 'node:path';
 
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort, fileLedgerPort } from '../src/ledger.js';
+import { assertMatchesSchema } from './_schema-assert.mjs';
 
 /** 找到某个工具定义。 */
 const toolOf = (defs, name) => defs.find((def) => def.name === name);
@@ -119,39 +120,6 @@ const rejectedEntries = async (ledger, sessionId) => (await ledger.history(sessi
  * @param {string} at 报错位置前缀。
  * @returns {void}
  */
-function assertMatchesSchema(value, schema, at = 'value') {
-    if (!schema || typeof schema !== 'object') return;
-    if (schema.type === 'object') {
-        assert.ok(value !== null && typeof value === 'object' && !Array.isArray(value), `${at}: 应该是对象`);
-        const props = schema.properties ?? {};
-        for (const name of schema.required ?? []) {
-            assert.ok(name in value, `${at}.${name}: required 但返回里没有`);
-        }
-        if (schema.additionalProperties === false) {
-            for (const name of Object.keys(value)) {
-                assert.ok(name in props, `${at}.${name}: 不在 schema 声明的属性里（additionalProperties: false）`);
-            }
-        }
-        for (const [name, sub] of Object.entries(props)) {
-            if (name in value && value[name] !== undefined) {
-                assertMatchesSchema(value[name], sub, `${at}.${name}`);
-            }
-        }
-        return;
-    }
-    if (schema.type === 'array') {
-        assert.ok(Array.isArray(value), `${at}: 应该是数组`);
-        if (schema.items) {
-            value.forEach((one, index) => assertMatchesSchema(one, schema.items, `${at}[${index}]`));
-        }
-        return;
-    }
-    if (schema.type === 'string') assert.equal(typeof value, 'string', `${at}: 应该是字符串`);
-    if (schema.type === 'integer') assert.ok(Number.isInteger(value), `${at}: 应该是整数`);
-    if (schema.type === 'boolean') assert.equal(typeof value, 'boolean', `${at}: 应该是布尔`);
-    if (Array.isArray(schema.enum)) assert.ok(schema.enum.includes(value), `${at}: ${JSON.stringify(value)} 不在 enum 里`);
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // ① 多条证据**逐条**给结论
 // ─────────────────────────────────────────────────────────────────────────

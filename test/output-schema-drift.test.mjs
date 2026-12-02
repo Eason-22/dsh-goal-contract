@@ -24,6 +24,7 @@ import path from 'node:path';
 
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, fileLedgerPort } from '../src/ledger.js';
+import { assertMatchesSchema } from './_schema-assert.mjs';
 
 const SESSION = 'session-schema-drift-0001';
 const EXEC = { agent: { session: { id: SESSION } } };
@@ -38,60 +39,6 @@ const EXEC = { agent: { session: { id: SESSION } } };
  * @param {string} at 报错位置前缀。
  * @returns {void} 不合规直接抛。
  */
-function assertMatchesSchema(value, schema, at = 'value') {
-    if (!schema || typeof schema !== 'object') return;
-    if (Array.isArray(schema.oneOf)) {
-        const errors = [];
-        for (const branch of schema.oneOf) {
-            try {
-                assertMatchesSchema(value, branch, at);
-                return;
-            } catch (error) {
-                errors.push(String(error?.message ?? ''));
-            }
-        }
-        throw new Error(`${at}: 没有一个 oneOf 分支匹配（${errors.join(' | ')}）`);
-    }
-    if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
-        throw new Error(`${at}: ${JSON.stringify(value)} 不在 enum 里`);
-    }
-    if (schema.const !== undefined && value !== schema.const) {
-        throw new Error(`${at}: 期望 const ${JSON.stringify(schema.const)}`);
-    }
-    if (schema.type === 'object') {
-        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-            throw new Error(`${at}: 应该是对象，实际是 ${value === null ? 'null' : typeof value}`);
-        }
-        const props = schema.properties ?? {};
-        for (const name of schema.required ?? []) {
-            if (!(name in value)) throw new Error(`${at}.${name}: required 但返回里没有`);
-        }
-        if (schema.additionalProperties === false) {
-            for (const name of Object.keys(value)) {
-                if (!(name in props)) {
-                    throw new Error(`${at}.${name}: 不在 schema 声明的属性里（additionalProperties: false）`);
-                }
-            }
-        }
-        for (const [name, sub] of Object.entries(props)) {
-            if (name in value && value[name] !== undefined) {
-                assertMatchesSchema(value[name], sub, `${at}.${name}`);
-            }
-        }
-        return;
-    }
-    if (schema.type === 'array') {
-        if (!Array.isArray(value)) throw new Error(`${at}: 应该是数组`);
-        if (schema.items) value.forEach((item, i) => assertMatchesSchema(item, schema.items, `${at}[${i}]`));
-        return;
-    }
-    if (schema.type === 'string' && typeof value !== 'string') throw new Error(`${at}: 应该是字符串`);
-    if (schema.type === 'boolean' && typeof value !== 'boolean') throw new Error(`${at}: 应该是布尔`);
-    if (schema.type === 'integer' && !Number.isInteger(value)) throw new Error(`${at}: 应该是整数`);
-    if (schema.type === 'number' && typeof value !== 'number') throw new Error(`${at}: 应该是数字`);
-    if (schema.type === 'null' && value !== null) throw new Error(`${at}: 应该是 null`);
-}
-
 /**
  * 按工具自己的 `parameters` 声明，造一份**最简合法参数**（不从工具名硬编码）。
  *

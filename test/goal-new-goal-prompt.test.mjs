@@ -21,6 +21,7 @@ import test from 'node:test';
 
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, fileLedgerPort } from '../src/ledger.js';
+import { assertMatchesSchema } from './_schema-assert.mjs';
 
 const SESSION = 'session-goal-new-goal-prompt-0001';
 const EXEC = { agent: { session: { id: SESSION } } };
@@ -94,50 +95,6 @@ function toolOf(ledger, name) {
 }
 
 /** 按 output.schema 校验返回值（严格 schema：未声明的字段 / 缺 required 都直接红）。 */
-function assertMatchesSchema(value, schema, at = 'value') {
-    if (schema.type === 'object') {
-        assert.equal(typeof value, 'object', `${at} 应该是对象`);
-        assert.notEqual(value, null, `${at} 不该是 null`);
-        for (const key of Object.keys(value)) {
-            assert.ok(
-                Object.prototype.hasOwnProperty.call(schema.properties ?? {}, key),
-                `${at}.${key} 不在 schema 声明的字段里（additionalProperties:false 会直接炸）`,
-            );
-        }
-        for (const key of schema.required ?? []) {
-            assert.ok(
-                Object.prototype.hasOwnProperty.call(value, key),
-                `${at}.${key} 是 required，缺了就红`,
-            );
-        }
-        for (const [key, sub] of Object.entries(schema.properties ?? {})) {
-            if (value[key] !== undefined) {
-                assertMatchesSchema(value[key], sub, `${at}.${key}`);
-            }
-        }
-        return;
-    }
-    if (schema.type === 'array') {
-        assert.ok(Array.isArray(value), `${at} 应该是数组`);
-        for (const [index, one] of value.entries()) {
-            assertMatchesSchema(one, schema.items, `${at}[${index}]`);
-        }
-        return;
-    }
-    if (schema.type === 'integer') {
-        assert.equal(typeof value, 'number', `${at} 应该是数字`);
-        assert.equal(Number.isInteger(value), true, `${at} 应该是整数`);
-        return;
-    }
-    if (schema.type === 'boolean') {
-        assert.equal(typeof value, 'boolean', `${at} 应该是布尔`);
-        return;
-    }
-    if (schema.type === 'string') {
-        assert.equal(typeof value, 'string', `${at} 应该是字符串`);
-    }
-}
-
 /** 记一条欠账（走真实工具路径，不手造账本条目）。 */
 async function oweOnce(ledger, content) {
     const owe = toolOf(ledger, 'goal_owe');
