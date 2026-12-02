@@ -2414,7 +2414,6 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_ack',
-    'goal_milestone',
     'goal_accept',
     'goal_complete',
     'goal_owe',
@@ -2821,7 +2820,6 @@ export const OWN_TOOL_NAMES = Object.freeze([
     'goal_ack',
     // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
     'goal_claim',
-    'goal_milestone',
     'goal_accept',
     'goal_history',
     'goal_complete',

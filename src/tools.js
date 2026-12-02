@@ -156,7 +156,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_ack',
-    'goal_milestone',
     'goal_accept',
     'goal_history',
     'goal_complete',
@@ -8811,14 +8810,6 @@ downgradeApproved = null,
             }, ['reason']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAck,
-        },
-        {
-            name: 'goal_milestone',
-            description: '记一次进展：写清「干成了什么」。不改契约、不占修订号，'
-                + '只是让台账留下「干到哪了」，面板一眼看得见。',
-            parameters: strictObject(MILESTONE_TOOL_PARAMS, ['what']),
-            output: GOAL_TOOL_OUTPUT,
-            execute: handleMilestone,
         },
         {
             name: 'goal_accept',

@@ -956,7 +956,7 @@ test('★★ 目标路由闸 isRouteBlockingTool：拦有副作用的，放行�
     assert.equal(isRouteBlockingTool('edit'), true);
     assert.equal(isRouteBlockingTool('pwsh'), true);
     assert.equal(isRouteBlockingTool('goal_ack'), true, '★ 改账本也要拦');
-    assert.equal(isRouteBlockingTool('goal_milestone'), true);
+    assert.equal(isRouteBlockingTool('goal_item'), true);
     assert.equal(isRouteBlockingTool('goal_route'), false, '★ 出口不许拦');
     assert.equal(isRouteBlockingTool('read'), false);
     assert.equal(isRouteBlockingTool('grep'), false);

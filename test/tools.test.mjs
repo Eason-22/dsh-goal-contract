@@ -179,7 +179,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     '★ goal_debts 已合并进 goal_query，不再对外暴露',
   );
   // ★★★ task-A-5：三个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
-  for (const old of ['goal_accept', 'goal_milestone']) {
+  for (const old of ['goal_accept']) {
     assert.ok(
       !GOAL_TOOL_NAMES_VISIBLE.includes(old),
       `★ ${old} 已合并进 goal_item，不再对外暴露`,
@@ -203,7 +203,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 18, '★ 定义清单必须是 18 个（前三个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 17, '★ 定义清单必须是 17 个（前四个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
@@ -470,13 +470,13 @@ test('★ 里程碑：记一次进展，带 what，不改契约、不占修订�
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const milestoneTool = definitions.find((definition) => definition.name === 'goal_milestone');
-  assert.ok(milestoneTool, 'goal_milestone 要在工具表里');
-  assert.ok(milestoneTool.description.length <= 100, 'description 不超过 100 个字符');
+  const milestoneTool = definitions.find((definition) => definition.name === 'goal_item');
+  assert.ok(milestoneTool, 'goal_item 要在工具表里');
+  assert.ok(milestoneTool.description.length > 0, '★ 合并入口必须有 description（不再受单工具 100 字符上限约束）');
   const [declareTool] = definitions;
   await declareTool.execute({ objective: '做目标面板' }, EXEC);
 
-  const result = await milestoneTool.execute({ what: '面板能显示台账了' }, EXEC);
+  const result = await milestoneTool.execute({ action: 'milestone', what: '面板能显示台账了' }, EXEC);
   assert.equal(result.ok, true);
   assert.equal(result.kind, 'milestone');
   assert.equal(result.what, '面板能显示台账了');
@@ -493,10 +493,10 @@ test('★ 里程碑：what 为空 → 报错且不写账本', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const milestoneTool = definitions.find((definition) => definition.name === 'goal_milestone');
+  const milestoneTool = definitions.find((definition) => definition.name === 'goal_item');
   const [declareTool] = definitions;
   await declareTool.execute({ objective: '做目标面板' }, EXEC);
-  const result = await milestoneTool.execute({ what: '   ' }, EXEC);
+  const result = await milestoneTool.execute({ action: 'milestone', what: '   ' }, EXEC);
   assert.equal(result.ok, false);
   // ★★ t43：按 kind 精确计（phase 旁注不计）。
   assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 1, '不写账本');
@@ -1055,13 +1055,13 @@ test('★ 里程碑工具：记一次进展，带 what，不改契约、不占�
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const milestoneTool = definitions.find((definition) => definition.name === 'goal_milestone');
-  assert.ok(milestoneTool, 'goal_milestone 要在工具表里');
-  assert.ok(milestoneTool.description.length <= 100, 'description 不超过 100 个字符');
+  const milestoneTool = definitions.find((definition) => definition.name === 'goal_item');
+  assert.ok(milestoneTool, 'goal_item 要在工具表里');
+  assert.ok(milestoneTool.description.length > 0, '★ 合并入口必须有 description（不再受单工具 100 字符上限约束）');
   const [declareTool] = definitions;
   await declareTool.execute({ objective: '做目标面板' }, EXEC);
 
-  const result = await milestoneTool.execute({ what: '面板能显示台账了' }, EXEC);
+  const result = await milestoneTool.execute({ action: 'milestone', what: '面板能显示台账了' }, EXEC);
   assert.equal(result.ok, true);
   assert.equal(result.kind, 'milestone');
   const entry = (await ledger.history('s1')).at(-1);
@@ -1072,7 +1072,7 @@ test('★ 里程碑工具：记一次进展，带 what，不改契约、不占�
   assert.equal(await ledger.currentRevision('s1'), 1, '里程碑之后修订号不变');
 
   // what 为空 → 报错且不写账本
-  const bad = await milestoneTool.execute({ what: '   ' }, EXEC);
+  const bad = await milestoneTool.execute({ action: 'milestone', what: '   ' }, EXEC);
   assert.equal(bad.ok, false);
   // ★★ t43：按 kind 精确计 —— phase 是旁注，不计入契约条目。
   assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 2, '失败的那次不写账本');

@@ -74,7 +74,7 @@ test('★★ goal_history 行首是顺序编号（#1 #2 #3…），不是 revisi
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
   const amend = defs.find((def) => def.name === 'goal_amend');
-  const milestone = defs.find((def) => def.name === 'goal_milestone');
+  const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_history');
 
   const declared = await declare.execute({
@@ -83,7 +83,7 @@ test('★★ goal_history 行首是顺序编号（#1 #2 #3…），不是 revisi
   }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
   await amend.execute({ reason: REASON, acceptance: ['编号从 1 起连续', '多行流水编号不重复'] }, EXEC);
-  await milestone.execute({ what: '改完了编号' }, EXEC);
+  await milestone.execute({ action: 'milestone', what: '改完了编号' }, EXEC);
 
   const shown = await historyTool.execute({}, EXEC);
   assert.equal(shown.ok, true, `goal_history 必须成功（实际：${shown.message}）`);
@@ -112,16 +112,16 @@ test('★★ 再追加一条流水后，旧条目的编号与行号一个字都�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const milestone = defs.find((def) => def.name === 'goal_milestone');
+  const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_history');
 
   await declare.execute({ objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
-  await milestone.execute({ what: '第一条进展' }, EXEC);
+  await milestone.execute({ action: 'milestone', what: '第一条进展' }, EXEC);
   const before = await historyTool.execute({}, EXEC);
   const beforeRanks = before.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
   const beforeRows = rowsOf(before);
 
-  await milestone.execute({ what: '第二条进展' }, EXEC);
+  await milestone.execute({ action: 'milestone', what: '第二条进展' }, EXEC);
   const after = await historyTool.execute({}, EXEC);
   const afterRanks = after.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
 
@@ -143,12 +143,12 @@ test('★ limit 只截断显示条数，不重排编号', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const milestone = defs.find((def) => def.name === 'goal_milestone');
+  const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_history');
 
   await declare.execute({ objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
-  await milestone.execute({ what: '进展一' }, EXEC);
-  await milestone.execute({ what: '进展二' }, EXEC);
+  await milestone.execute({ action: 'milestone', what: '进展一' }, EXEC);
+  await milestone.execute({ action: 'milestone', what: '进展二' }, EXEC);
 
   const limited = await historyTool.execute({ limit: 2 }, EXEC);
   assert.equal(limited.entries.length, 2, '★ limit 生效');
