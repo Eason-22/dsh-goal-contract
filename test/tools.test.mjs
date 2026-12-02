@@ -187,7 +187,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★★★ task-A-3：三个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
-  for (const old of ['goal_owe', 'goal_settle', 'goal_settle_queue']) {
+  for (const old of ['goal_owe', 'goal_settle']) {
     assert.ok(
       !GOAL_TOOL_NAMES_VISIBLE.includes(old),
       `★ ${old} 已合并进 goal_todo，不再对外暴露`,
@@ -203,7 +203,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 19, '★ 定义清单必须是 19 个（goal_contract_claim 与 goal_round 已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 18, '★ 定义清单必须是 18 个（前三个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');

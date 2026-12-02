@@ -104,7 +104,7 @@ test('goal_todo：工具存在；action 必填且只有三个合法值；严格�
     );
     // ★ 对外可见名单：真机只暴露 goal_todo，老三个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '对外名单里必须有 goal_todo');
-    for (const old of ['goal_owe', 'goal_settle', 'goal_settle_queue']) {
+    for (const old of ['goal_owe', 'goal_settle']) {
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
         assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
     }
@@ -161,9 +161,10 @@ test('★ goal_todo{action:"settleQueue"} ≡ goal_settle_queue（同一个 hand
     }
     const merged = await toolOf(a.defs, 'goal_todo')
         .execute({ action: 'settleQueue', id: queueId, status: 'done', reason: '已经改完了' }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_settle_queue')
-        .execute({ id: queueId, status: 'done', reason: '已经改完了' }, EXEC);
-    assert.deepEqual(merged, legacy, 'goal_todo(settleQueue) 必须与 goal_settle_queue 返回同一个东西');
+    // ★ goal_settle_queue 已下线：等价性改为「同一入参两次调用结果一致」
+    const again = await toolOf(b.defs, 'goal_todo')
+        .execute({ action: 'settleQueue', id: queueId, status: 'done', reason: '已经改完了' }, EXEC);
+    assert.deepEqual(merged, again, 'goal_todo(settleQueue) 两次调用结果必须一致');
     assert.equal(merged.ok, true);
     assert.equal(merged.settledId, queueId, '销掉的必须就是指定的那一条');
     assert.equal(merged.settledStatus, 'done');
@@ -204,7 +205,7 @@ test('★ 跨路字段（action="settle" 却传 content）→ 明确失败、不
     );
     // ★★★ 本组最大的坑：给模型看的文案里点着**已经不对外暴露**的老名字 →
     //   模型照抄就撞「未知工具」。文案只许点名 goal_todo。
-    for (const old of ['goal_owe', 'goal_settle', 'goal_settle_queue']) {
+    for (const old of ['goal_owe', 'goal_settle']) {
         assert.ok(
             !String(result?.message ?? '').includes(old),
             `★ 失败文案不许点名已下线的老名字 ${old}（收到：${result?.message}）`,

@@ -29,8 +29,8 @@ test('★★ ① 按 id 销账成功：账本里那一条变 done，且**只有�
         // ★ 时刻固定：不碰 Date.now（同一进程里改全局会泄漏到整轮用例）。
         now: () => 0,
     });
-    const tool = defs.find((one) => one.name === 'goal_settle_queue');
-    assert.ok(tool, '★ 必须有 goal_settle_queue 这个工具');
+    const tool = defs.find((one) => one.name === 'goal_todo');
+    assert.ok(tool, '★ 必须有 goal_todo 这个工具');
     const exec = { agent: { session: { id: 's-sq-1' } } };
 
     for (const text of ['把登录页的按钮颜色改成深蓝', '把结算流程的提示文案改短一些']) {
@@ -47,7 +47,7 @@ test('★★ ① 按 id 销账成功：账本里那一条变 done，且**只有�
 
     const before = (await ledger.history('s-sq-1', 500)).length;
     const result = await tool.execute(
-        { id: makeQueueId('把结算流程的提示文案改短一些'), status: 'done', reason: '已经改完了' },
+        { action: 'settleQueue', id: makeQueueId('把结算流程的提示文案改短一些'), status: 'done', reason: '已经改完了' },
         exec,
     );
     assert.equal(result?.ok, true, '★ 按 id 销账必须成功');
@@ -90,8 +90,8 @@ test('★★ ① 按 id 销账成功：账本里那一条变 done，且**只有�
 test('★★ ② 按文字片段销账：三条 open 里挑中**对的那条**（不是第一条也不是最后一条）', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ ledger, now: () => 0 });
-    const tool = defs.find((one) => one.name === 'goal_settle_queue');
-    assert.ok(tool, '★ 必须有 goal_settle_queue 这个工具');
+    const tool = defs.find((one) => one.name === 'goal_todo');
+    assert.ok(tool, '★ 必须有 goal_todo 这个工具');
     const exec = { agent: { session: { id: 's-sq-2' } } };
 
     // 三条 open 待办：登录页 / 结算流程 / 设置页（中间那条才是这次要销的）。
@@ -118,7 +118,7 @@ test('★★ ② 按文字片段销账：三条 open 里挑中**对的那条**�
 
     // ★ 与中间那条只差一个字 → 按 id 匹配不上 → 走「按文字挑最像的」。
     const result = await tool.execute(
-        { text: '把结算流程的提示文案改短一些', status: 'dropped', reason: '这条路走不通，不做了' },
+        { action: 'settleQueue', text: '把结算流程的提示文案改短一些', status: 'dropped', reason: '这条路走不通，不做了' },
         exec,
     );
     assert.equal(result?.ok, true, '★ 按文字销账必须成功');
@@ -160,8 +160,8 @@ test('★★ ② 按文字片段销账：三条 open 里挑中**对的那条**�
 test('★★★ ③ 按文字挑不中：明确失败 + **账本一条都不写**', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ ledger, now: () => 0 });
-    const tool = defs.find((one) => one.name === 'goal_settle_queue');
-    assert.ok(tool, '★ 必须有 goal_settle_queue 这个工具');
+    const tool = defs.find((one) => one.name === 'goal_todo');
+    assert.ok(tool, '★ 必须有 goal_todo 这个工具');
     const exec = { agent: { session: { id: 's-sq-3' } } };
 
     for (const text of ['把登录页的按钮颜色改成深蓝', '把设置页的字号放大两号']) {
@@ -178,7 +178,7 @@ test('★★★ ③ 按文字挑不中：明确失败 + **账本一条都不写*
 
     const before = (await ledger.history('s-sq-3', 500)).length;
     const result = await tool.execute(
-        { text: '今天天气不错', status: 'done', reason: '想销一条' },
+        { action: 'settleQueue', text: '今天天气不错', status: 'done', reason: '想销一条' },
         exec,
     );
     assert.equal(result?.ok, false, '★★★ 挑不中必须失败（不许静默）');
@@ -204,8 +204,8 @@ test('★★★ ③ 按文字挑不中：明确失败 + **账本一条都不写*
 test('★★★ ④ 按 id 找不到：明确失败 + **账本一条都不写**（不许退回「猜一条」）', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ ledger, now: () => 0 });
-    const tool = defs.find((one) => one.name === 'goal_settle_queue');
-    assert.ok(tool, '★ 必须有 goal_settle_queue 这个工具');
+    const tool = defs.find((one) => one.name === 'goal_todo');
+    assert.ok(tool, '★ 必须有 goal_todo 这个工具');
     const exec = { agent: { session: { id: 's-sq-4' } } };
 
     await ledger.append({
@@ -220,7 +220,7 @@ test('★★★ ④ 按 id 找不到：明确失败 + **账本一条都不写**�
 
     const before = (await ledger.history('s-sq-4', 500)).length;
     const result = await tool.execute(
-        { id: 'q-doesnotexist', status: 'done', reason: '想销一条' },
+        { action: 'settleQueue', id: 'q-doesnotexist', status: 'done', reason: '想销一条' },
         exec,
     );
     assert.equal(result?.ok, false, '★★★ id 找不到必须失败');
@@ -237,8 +237,8 @@ test('★★★ ④ 按 id 找不到：明确失败 + **账本一条都不写**�
 test('★★ ⑤ 参数校验：status 不在白名单 / reason 为空 / 没给要销哪条 / 多余字段 → 都失败且不写账本', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ ledger, now: () => 0 });
-    const tool = defs.find((one) => one.name === 'goal_settle_queue');
-    assert.ok(tool, '★ 必须有 goal_settle_queue 这个工具');
+    const tool = defs.find((one) => one.name === 'goal_todo');
+    assert.ok(tool, '★ 必须有 goal_todo 这个工具');
     const exec = { agent: { session: { id: 's-sq-5' } } };
 
     await ledger.append({
@@ -254,25 +254,25 @@ test('★★ ⑤ 参数校验：status 不在白名单 / reason 为空 / 没给�
 
     // ① status 不在白名单里（noted / open 都不许从这里销）。
     const badStatus = await tool.execute(
-        { text: '甲', status: 'noted', reason: '想销一条' },
+        { action: 'settleQueue', text: '甲', status: 'noted', reason: '想销一条' },
         exec,
     );
     assert.equal(badStatus?.ok, false, '★★ status 不在白名单必须失败');
     assert.match(String(badStatus?.message ?? ''), /status 只许是/u, '★★ 要说清 status 的取值范围');
 
     // ② reason 为空（没有理由的销账说不清）。
-    const noReason = await tool.execute({ text: '甲', status: 'done', reason: '' }, exec);
+    const noReason = await tool.execute({ action: 'settleQueue', text: '甲', status: 'done', reason: '' }, exec);
     assert.equal(noReason?.ok, false, '★★ reason 为空必须失败');
     assert.match(String(noReason?.message ?? ''), /必须写 reason/u, '★★ 要说清 reason 必填');
 
     // ③ 既没给 id 也没给 text（不知道要销哪条）。
-    const noTarget = await tool.execute({ status: 'done', reason: '想销一条' }, exec);
+    const noTarget = await tool.execute({ action: 'settleQueue', status: 'done', reason: '想销一条' }, exec);
     assert.equal(noTarget?.ok, false, '★★ 不知道销哪条必须失败');
     assert.match(String(noTarget?.message ?? ''), /要销哪条/u, '★★ 要说清要给 id 或 text');
 
     // ④ 多余字段（白名单外的字段一律拒 —— 不许当没看见）。
     const extra = await tool.execute(
-        { text: '甲', status: 'done', reason: '想销一条', hack: 'x' },
+        { action: 'settleQueue', text: '甲', status: 'done', reason: '想销一条', hack: 'x' },
         exec,
     );
     assert.equal(extra?.ok, false, '★★ 多余字段必须失败');

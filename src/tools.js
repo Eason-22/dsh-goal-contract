@@ -174,7 +174,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_route',
     // ★★ task-23：**直接销账**的独立入口（不必绕道 goal_route 就能把某条待办销成
     //   done / dropped）。★ 多一个入口 = 模型忘了路由时那条待办不会永远 open。
-    'goal_settle_queue',
     // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
     //   ★ 只读：查一次不动账本、不写状态 —— 可以放心反复调。
     'goal_status',
@@ -9009,40 +9008,6 @@ downgradeApproved = null,
             }, ['action']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleRoute,
-        },
-        {
-            // ★★ task-23：**直接销账**的独立入口（不必绕道 goal_route）。
-            //   为什么要有：销账原本只有 goal_route 一个入口 —— 模型觉得某件事处理完了、
-            //   直接干活忘了路由，那条待办就永远 open（用户报的「旧事重提」）。
-            name: 'goal_settle_queue',
-            description: '**直接销掉**一条未完结事项（不必绕道 goal_route）。'
-                + '★ 什么时候用：某条待办你已经处理完了 / 决定不做了 —— '
-                + '用本工具把它销成 done（做完了）或 dropped（不做了）。'
-                + '★ 要销哪条：给 id（精确指定）或 text（按文字挑**最像**的那条）。'
-                + '★ reason 必填（一句话）：为什么销这一条 —— 会进账本，可审计。'
-                + '★ 挑不中时**明确失败**并列出当前还开着的条目，**账本一条都不写** —— '
-                + '不会替你瞎销一条。',
-            parameters: strictObject({
-                id: {
-                    type: 'string',
-                    description: '要销的队列条目 id（精确指定）。给了它就按 id 找，找不到就明确失败。',
-                },
-                text: {
-                    type: 'string',
-                    description: '按文字挑一条未完结事项（挑**最像**的那条）。没给 id 时用它。',
-                },
-                status: {
-                    type: 'string',
-                    enum: [...QUEUE_SETTLE_STATUSES],
-                    description: '销成什么：done（做完了）/ dropped（不做了）。',
-                },
-                reason: {
-                    type: 'string',
-                    description: '一句话：为什么销这一条（**必填**，会进账本、可审计）。',
-                },
-            }, ['status', 'reason']),
-            output: QUEUE_SETTLE_TOOL_OUTPUT,
-            execute: handleSettleQueue,
         },
         {
             // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
