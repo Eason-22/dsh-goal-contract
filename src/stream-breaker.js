@@ -110,6 +110,9 @@ export function createDeltaCounter(max) {
 // ★ 只认连续，绝不累计：中间插进任何不匹配的内容，周期立刻断掉重新数；
 //   计数不跨 delta、跨 block、跨 step。
 
+/** 实义字符（字母 / 数字 / 汉字）—— `------` / `|---|` 这种一个都没有。 */
+const MEANINGFUL_CHAR_RE = /[\p{L}\p{N}]/u;
+
 /** 周期判据的单元长度下限：单字符刷屏（「0」「|」）归原判据管。 */
 export const MIN_CYCLE_UNIT_LEN = 3;
 /** 周期判据的单元长度上限。 */
@@ -128,6 +131,46 @@ export const MAX_CYCLE_UNIT_PREVIEW = 40;
  *        minCount：至少要连续几个单元（默认 2）。
  * @returns {{count: number, unit: string, kind: 'cycle'} | null}
  */
+/**
+ * 判断一个「周期单元」算不算**有意义的重复**（防误判，2026-12-02 修）。
+ *
+ * ★ 为什么必须有这一道闸：`detectCycleRepeat` 只看「末尾是否按某周期重复」，
+ *   而 **markdown 表格分隔行本身就是周期串** —— `|---|---|---|` 的周期是 5，
+ *   一张 30 列的表格末尾正好凑够 30 次重复 ⇒ 被当成「模型在刷屏」直接截断会话。
+ *   同一个插件里 interrupt.js 的 detectTextRepeat **早就有这道闸**（它排除表格线），
+ *   但那条判据只跑 session/event 路径，**真正截断会话的是本文件** —— 闸丢了。
+ *
+ * 两条判据（都要过）：
+ *   ① ≥2 个**不同字符**（`------` 只有 1 个 → 直接否）；
+ *   ② **至少含 1 个实义字符**（字母 / 数字 / 汉字；`|---|` 一个都没有 → 直接否）。
+ *
+ * ★★ 为什么第②条是「至少 1 个」而不是 interrupt.js 的「≥30%」（2026-12-02 真机回归）：
+ *   一开始照抄了 30% 那条，结果把**真实死循环**也过滤掉了 —— 事故单元是
+ *   `\n\n**做。**`（8 个字符里只有 1 个汉字 `做`，占比 12.5%），于是夹具 458/459
+ *   两例（真刷了 699 / 920 次）全部不再命中，测试当场变红。
+ *   ⇒ 单元里的装饰符（`\n` / `**`）本来就多，按比例算会误杀真问题；
+ *     **只有「整块全是排版符号」才算假重复** —— 那条判据既挡住了 `|---|` 表格线，
+ *     也放过了 `\n\n**做。**` 这种真实刷屏。
+ *
+ * ★ 不合格时调用方必须 `continue` 试下一个周期，**不能直接 return null** ——
+ *   同一段尾巴里可能既有表格（长周期）又有真死循环（短周期），别让表格挡掉真问题。
+ *
+ * @param {string} unit 候选周期单元（完整 p 个字符，**不要先截断**）。
+ * @returns {boolean} 能不能算「有意义的重复」。
+ */
+function isMeaningfulCycleUnit(unit) {
+    if (typeof unit !== 'string' || unit === '') return false;
+    const chars = Array.from(unit);
+    if (chars.length === 0) return false;
+    if (new Set(chars).size < 2) return false;
+    // 只要有一个实义字符（字母 / 数字 / 汉字）就算「有意义的重复」；
+    // 整块全是排版符号（`|---|` / `===` / `...`）才算假重复。
+    // ★ 不能按比例算（30% 会把 `\n\n**做。**` 这种真实刷屏误杀，见上方注释）。
+    for (const ch of chars) {
+        if (MEANINGFUL_CHAR_RE.test(ch)) return true;
+    }
+    return false;
+}
 export function detectCycleRepeat(text, options = {}) {
   if (typeof text !== 'string' || text === '') return null;
   const minCount = Number.isFinite(options.minCount) && options.minCount >= 1
@@ -153,6 +196,10 @@ export function detectCycleRepeat(text, options = {}) {
     // 关系在 start 处断了 ⇒ 周期段从 start-p+1 开始（起点允许是半个单元）。
     const regionStart = start >= p ? start - p + 1 : 0;
     const count = Math.floor((len - regionStart) / p);
+    // ★★★ 防误判（2026-12-02 修）：表格分隔行 / 纯符号单元**不算**重复。
+    //   不合格就 continue 试下一个周期 —— 别让「表格」挡掉同一段尾巴里的真死循环。
+    //   用**完整 p 个字符**判定，不能用截断后的 unit（截断会改变比例）。
+    if (!isMeaningfulCycleUnit(text.slice(len - p))) continue;
     // 单元取**末尾这 p 个字符**：模型最后正在重复的那一段（不是某次旋转）。
     const unit = text.slice(len - p).slice(0, MAX_CYCLE_UNIT_PREVIEW);
     return { count, unit, kind: 'cycle' };

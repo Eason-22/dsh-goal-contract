@@ -121,6 +121,26 @@ export const TOOL_ANOMALY_CHECK_ID = 'tool-failed-broken';
 export const TEXT_REPEAT_ANOMALY_CHECK_ID = 'text-repeat-interrupted';
 
 /**
+ * 「工具连续失败被拦下」那条**异常提醒**的 check id（2026-12-02）。
+ *
+ * ★ 为什么单独一个 id：三种强制打断（文本重复 / 工具连续失败 / 循环检测）是**三件事**，
+ *   共用一个 id 的话，面板上分不清这次是被哪一种拦下的。
+ * ★ 身份靠 `check` 认（见 {@link isAnomalyDebt} 与 {@link reduceDebts}）——
+ *   异常提醒落盘时**类型是留空的**（见 normalizeDebtInput：type 只放行四类欠账类型），
+ *   所以这个 id **必须**在那两处的 check 白名单里登记；
+ *   不登记的话，这条读回来既不算异常提醒，又因为类型留空而**整条消失**。
+ */
+export const TOOL_FAIL_ANOMALY_CHECK_ID = 'tool-fail-interrupted';
+
+/**
+ * 「循环检测（原地打转）被拦下」那条**异常提醒**的 check id（2026-12-02）。
+ *
+ * ★ 同 {@link TOOL_FAIL_ANOMALY_CHECK_ID}：身份靠 check 认，
+ *   必须在 {@link isAnomalyDebt} 与 {@link reduceDebts} 的白名单里登记。
+ */
+export const LOOP_ANOMALY_CHECK_ID = 'loop-interrupted';
+
+/**
  * 异常提醒的**一句话说明**（面板分组标题 / 收尾文案共用）。
  */
 export const ANOMALY_HINT = '纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
@@ -155,6 +175,8 @@ export function isAnomalyDebt(debt) {
     if (check === TOOL_ANOMALY_CHECK_ID || check === ANOMALY_CHECK_ID) return true;
     // ★ 2026-11-28：文本重复被拦下的那条（专属 check id）也是异常提醒。
     if (check === TEXT_REPEAT_ANOMALY_CHECK_ID) return true;
+    // ★ 2026-12-02：另两种强制打断被拦下的那两条同样是异常提醒。
+    if (check === TOOL_FAIL_ANOMALY_CHECK_ID || check === LOOP_ANOMALY_CHECK_ID) return true;
     const content = String(debt.content ?? '');
     return content.includes('可能坏了') && (type === '' || type === 'loose-end');
 }
@@ -240,6 +262,9 @@ export const AUTO_CHECK_LABELS = Object.freeze({
     'tool-failed-broken': '工具异常提醒（这个工具可能坏了）',
     // ★ 2026-11-28：文本重复被拦下的那条（专属 check id，见 TEXT_REPEAT_ANOMALY_CHECK_ID）。
     'text-repeat-interrupted': '文本重复被拦截（已截断本轮）',
+    // ★ 2026-12-02：另两种强制打断（工具连续失败 / 循环检测）被拦下的那两条。
+    'tool-fail-interrupted': '工具连续失败被拦截',
+    'loop-interrupted': '循环检测被拦截（原地打转）',
 });
 
 /** 欠了多久开始**标黄**（24 小时）。 */
@@ -463,6 +488,10 @@ export function reduceDebts(entries) {
                 // ★ 2026-11-28：文本重复被拦下的那条（专属 check id）同样归 anomaly ——
                 //   不登记的话，这条读回来既不是异常提醒，又因类型留空被整条丢掉。
                 || rawCheck === TEXT_REPEAT_ANOMALY_CHECK_ID
+                // ★ 2026-12-02：另两种强制打断（工具连续失败 / 循环检测）同理 ——
+                //   不登记的话，这条读回来既不是异常提醒，又因类型留空被整条丢掉。
+                || rawCheck === TOOL_FAIL_ANOMALY_CHECK_ID
+                || rawCheck === LOOP_ANOMALY_CHECK_ID
                 || (rawContent.includes('可能坏了') && (rawType === '' || rawType === 'loose-end'));
             const type = anomaly ? ANOMALY_KIND : (isDebtKind(rawType) ? rawType : '');
             if (type === '') continue;

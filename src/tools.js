@@ -2135,6 +2135,20 @@ const DEBT_TOOL_OUTPUT = {
 export const QUEUE_SETTLE_STATUSES = Object.freeze(['done', 'dropped']);
 
 /**
+ * 「按什么挑中那条未完结事项」的**唯一真相**（schema 与产出侧都从它派生）。
+ *
+ * ★ 为什么必须有这个常量（2026-12-02 修真 bug）：产出侧在「前缀命中」时写
+ *   `matchedBy = 'text-prefix'`，而两处 output schema 的 enum 只声明了 `['id', 'text']`
+ *   —— 宿主的严格校验直接报 `value.matchedBy must be one of ["id","text"]`，
+ *   **整个 goal_todo 工具当场报废**（不只是 settleQueue 那个动作）。
+ *   实测：一次真实调用就这样失败了，而单测全绿（单测直接调函数、不过宿主 schema）。
+ *
+ * 口径：`id` 精确指定 / `text` 按相似度挑 / `text-prefix` 按前缀直接命中
+ *   （前缀命中比相似更严，但不是完全一致 —— 分开报，调用方才知道这次是「凑上的」）。
+ */
+export const QUEUE_MATCHED_BY_VALUES = Object.freeze(['id', 'text', 'text-prefix']);
+
+/**
  * ★★ task-23：`goal_settle_queue` 接受的字段（**逐项严查**：白名单外的字段一律拒）。
  *
  * ★ 与 `goal_settle`（欠账销账）同一个口径：多写一个字段就当没看见 →
@@ -2455,7 +2469,7 @@ const QUEUE_SETTLE_TOOL_OUTPUT = {
             // ★ changed=false = 那条本来就已经是目标状态（没改、没写账本）。
             changed: { type: 'boolean' },
             // ★ 怎么挑中的：id（精确指定）/ text（按文字相似度）。
-            matchedBy: { type: 'string', enum: ['id', 'text'] },
+            matchedBy: { type: 'string', enum: [...QUEUE_MATCHED_BY_VALUES] },
             // 按文字挑时的相似度（按 id 挑时不带这个字段）。
             similarity: { type: 'number' },
             // ★ task-4：按文字挑时的**相似度阈值**（挑不中时也带这个字段 ——
@@ -2915,7 +2929,7 @@ const GOAL_TODO_OUTPUT = {
             settledStatus: { type: 'string', enum: [...QUEUE_SETTLE_STATUSES] },
             settledText: { type: 'string' },
             changed: { type: 'boolean' },
-            matchedBy: { type: 'string', enum: ['id', 'text'] },
+            matchedBy: { type: 'string', enum: [...QUEUE_MATCHED_BY_VALUES] },
             similarity: { type: 'number' },
             minScore: { type: 'number' },
             open: { type: 'array', items: { type: 'object' } },
@@ -9122,6 +9136,9 @@ downgradeApproved = null,
                 + '临时文件类的欠账，how=done 时会**核对那个路径是不是已经不在了** —— 还在就不许说清掉了。'
                 + '③ **settleQueue** —— **直接销掉**一条未完结事项（不必绕道 goal_contract）：'
                 + '销成 done（做完了）或 dropped（不做了）。'
+                + '★★ **用户说「忽略这句 / 这条发错了 / 那条不用管了」→ 立刻 settleQueue + dropped**，'
+                + 'reason 写用户原话（不做也要留痕，否则下次还被捡起来重做）。'
+                + '只是改口、仍然要做 → 用 goal_contract 改验收，不是 dropped。'
                 + '★ 每次调用只认 action 指定的那一路字段，多写一个就当没看见 → 明确失败，本次没有写入账本。'
                 + '★ 欠账 id 从 action="owe" 的返回值里拿（记完会返回这条欠账的 id）。'
                 + '★ **查**待办用 goal_query（what="debts"）—— 那是只读的，本工具是写账本的。',

@@ -4,6 +4,95 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.14 — 2026-12-02
+
+### 界面改成事件驱动，不再每 2.5 秒轮询（用户能看到的变化）
+
+以前三处界面（目标进度条、强制打断告警条、目标浮窗）**各自每 2.5 秒发一次 HTTP 请求**，
+去问「目标状态变了吗」。这带来两个后果：状态没变也照样问，白白占满请求；
+而插件一旦被停用、那两个接口没了，**定时器不会被卸载**，它们继续每 2.5 秒打一次已经不存在的地址 ——
+控制台被刷成几千条报错，整个 DSH 跟着变卡。
+
+现在反过来：**目标状态真的变了，宿主才通知界面**，界面收到就重画，中间没有任何定时轮询。
+界面上的表现是：目标一变化，进度条立刻跟着变，不用刷新、也不用等下一个 2.5 秒。
+
+### 顺带修掉的三处
+
+- **服务端整条链路以前是断的**：投影定义写好了，但没有任何地方调用它，
+  界面订阅的是一个不存在的投影 —— 真机上会一直显示「数据源不可用」。这次接上了：
+  目标工具执行完 → 写一条状态事件 → 宿主按投影折叠 → 界面收到。
+- **切换会话后不重新订阅**：两处界面的订阅依赖写死成「只在挂载时订阅一次」，
+  切到别的会话还盯着上一个会话的数据。现在会话变了就重新订阅。
+- **强制打断告警条缺少会话归属判断**：跟进度条对齐了 —— 不是当前会话的告警不渲染。
+
+### 另外修掉两处会误伤正常输出的判断
+
+**① 表格分隔行被当成「模型在刷屏」，直接把会话截断。**
+
+强制打断里有一条「输出按某个周期重复太多次 → 判定在刷屏」。但 **markdown 表格的分隔行本身就是周期串**：
+`|---|---|---|` 的周期是 5，一张 30 列的表格末尾正好凑够 30 次重复 —— 于是正常写表格被判成「空耗 token」，
+**会话当场被截断**。同一个插件里另一条检测（`interrupt.js` 的文本重复）本来就有这道防护（它排除表格线），
+但真正执行截断的是另一条路径，那道闸丢了。现在补上：必须同时满足「至少 2 个不同字符」且「含字母 / 数字 / 汉字」。
+
+**② 三种强制打断分不清是哪一种。**
+
+文本重复、工具连续失败、循环检测是**三件事**，但落成异常提醒时共用一个标识，
+面板上分不出这次是被哪一种拦下的。现在各自一个标识，摘要里直接写清「工具连续失败被拦截」/「循环检测被拦截」。
+
+### 验证
+
+`node --test test/` → **1940 通过、0 失败**（新增 16 条投影用例，其中一条专门钉住
+「与目标无关的事件必须返回同一个状态引用」这条官方硬要求：故意改坏会让它变红）。
+
+---
+
+### UI is now event-driven instead of polling every 2.5 seconds (what you will notice)
+
+Three UI surfaces (goal progress bar, forced-interrupt banner, goal toast) used to fire
+their own HTTP request **every 2.5 seconds** just to ask "did the goal state change?".
+That had two consequences: it kept asking even when nothing had changed, and when the
+plugin was disabled the two routes disappeared while **the timers stayed alive** —
+they kept hitting dead endpoints every 2.5 seconds, flooding the console with thousands of
+errors and making the whole app sluggish.
+
+Now it is the other way round: **the host notifies the UI when the goal state really
+changes**, and the UI redraws. There is no polling left anywhere. In practice the progress
+bar updates the moment the goal changes — no refresh, no waiting for the next tick.
+
+### Three things fixed along the way
+
+- **The whole server-side chain was disconnected**: the projection was defined but nothing
+  ever called it, so the UI subscribed to a projection that did not exist and would have
+  shown "data source unavailable" on a real host. It is wired up now: a goal tool runs,
+  a state event is written, the host folds it through the projection, the UI receives it.
+- **Subscriptions did not refresh on session switch**: two surfaces subscribed once at mount
+  and kept watching the previous session. They now re-subscribe when the session changes.
+- **The forced-interrupt banner had no session ownership check**: it now matches the progress
+  bar and refuses to render another session’s banner.
+
+### Two checks that used to punish normal output, also fixed
+
+**1. A markdown table separator was treated as "the model is spamming" and cut the session short.**
+
+One interrupt rule says "output repeating on some cycle too many times means spam". But **a markdown table
+separator row is itself a cycle string**: `|---|---|---|` has a period of 5, so a 30-column table ends with
+exactly 30 repetitions — and a perfectly normal table got judged as wasting tokens, **truncating the session
+on the spot**. The plugin’s other detector (text repeat in `interrupt.js`) already guarded against this by
+excluding table rules, but the path that actually performs the truncation had lost that guard. It is back now:
+a run must contain at least two distinct characters and at least one letter, digit or CJK character.
+
+**2. The three interrupt kinds were indistinguishable.**
+
+Text repetition, repeated tool failure and loop detection are three different things, yet they shared one marker
+when written down as an anomaly notice, so the panel could not tell which one had fired. Each now has its own
+marker, and the summary says plainly "interrupted after repeated tool failure" or "interrupted by loop detection".
+
+### Verification
+
+`node --test test/` → **1940 passing, 0 failing** (16 new projection cases, one of which pins
+the official hard requirement that "events unrelated to the unit must return the same state
+reference" — deliberately breaking it turns that test red).
+
 ## 0.2.13 — 2026-12-02
 
 ### 工具从 15 个合并成 6 个（对外可见）

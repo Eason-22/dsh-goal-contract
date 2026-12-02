@@ -130,6 +130,10 @@ import {
     ANOMALY_KIND,
     AUTO_CHECK_IDS,
     TEXT_REPEAT_ANOMALY_CHECK_ID,
+    // ★ 2026-12-02：另两种强制打断（工具连续失败 / 循环检测）被拦下时写的那两条异常提醒。
+    //   三种强制打断是三件事，各用各的 check id —— 面板上才分得清这次是被哪一种拦下的。
+    TOOL_FAIL_ANOMALY_CHECK_ID,
+    LOOP_ANOMALY_CHECK_ID,
     buildDebtBriefing,
     classifyErrorClass,
     describeDebt,
@@ -183,6 +187,15 @@ import {
 // ★★ t54：把锁状态读取器注册给路由层 —— `LOCKS_ROUTE_PATH` 的分发分支在 state-route.js，
 //   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
 import { parseInterruptPatch, setLocksReader } from './state-route.js';
+// ★★ 事件驱动（2026-12-02）：投影定义 + 状态发布器。
+//   客户端订阅 goalContract 投影（不轮询）；服务端在状态真变时往会话里写一条事件。
+import {
+    GOAL_CONTRACT_PROJECTION_KEY,
+    GOAL_CONTRACT_STATE_EVENT_TYPE,
+    createGoalContractStatePayloadReader,
+    createGoalContractStatePublisher,
+    registerGoalContractProjection,
+} from './projection.js';
 // ★★ t56：看板闸（合并闸）—— 判定函数与文案都在 rules.js，登记表在 tools.js（同一模块实例）。
 import { boardGateNextStep, shouldEnforceBoardGate } from './rules.js';
 import { hasBoardClaim, readBoardClaims } from './tools.js';
@@ -1766,7 +1779,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.2.13';
+export const PLUGIN_VERSION = '0.2.14';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -4186,6 +4199,71 @@ export function buildTextRepeatAnomalyRecord(detail) {
     };
 }
 
+/**
+ * 造「工具连续失败被拦下」那条**异常提醒**的载荷（纯函数，零依赖）。
+ *
+ * ★ 为什么要补这条（2026-12-02，用户原话「强制打断是完全没有提示的」）：
+ *   三种强制打断里，textRepeat 早就在写异常提醒，toolFail / loop 却只返回
+ *   `{kind:'deny', reason}` —— 那个 reason 是**给模型看**的，用户在界面上
+ *   看不到自己被拦了 ⇒ 对用户是静默的。写进账本（type=anomaly）之后，它落在
+ *   面板「异常提醒（纯提醒，不用处理）」那一组，前端的常驻状态条读得到。
+ *
+ * ★ detail 的字段**可能缺**（`toolName` / `count` 都可能没有）——
+ *   一律容错，绝不因为字段缺失抛错（抛错会连累流内截断）。
+ *
+ * @param {{toolName?: string, count?: number}} [detail] 命中详情。
+ * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
+ */
+export function buildToolFailInterruptRecord(detail) {
+    const rawCount = Number(detail?.count);
+    const countText = Number.isFinite(rawCount) && rawCount > 0
+        ? String(Math.floor(rawCount))
+        : '?';
+    const rawTool = typeof detail?.toolName === 'string' ? detail.toolName : '';
+    const toolText = rawTool.trim() === '' ? '' : rawTool.trim().slice(0, 60);
+    const content = `工具连续失败被拦截：同一个工具连续失败 ${countText} 次`
+        + (toolText !== '' ? `（工具「${toolText}」）` : '')
+        + '。'
+        + '可能是参数传错了，也可能是环境没准备好——先别急着让它重试。'
+        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
+    const evidence = `tools/pre-execute（工具连续失败检测）：同一个工具连续失败已达 ${countText} 次（配置阈值）`
+        + (toolText !== '' ? `，工具「${toolText}」` : '');
+    return {
+        type: ANOMALY_KIND,
+        content,
+        evidence,
+        dueHint: '',
+        check: TOOL_FAIL_ANOMALY_CHECK_ID,
+    };
+}
+
+/**
+ * 造「循环检测（原地打转）被拦下」那条**异常提醒**的载荷（纯函数，零依赖）。
+ *
+ * ★ 与 {@link buildToolFailInterruptRecord} 同源：让第二种强制打断也对用户可见。
+ * ★ detail 的字段**可能缺**（`count` 可能没有）—— 一律容错，绝不抛错。
+ *
+ * @param {{count?: number}} [detail] 命中详情。
+ * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
+ */
+export function buildLoopInterruptRecord(detail) {
+    const rawCount = Number(detail?.count);
+    const countText = Number.isFinite(rawCount) && rawCount > 0
+        ? String(Math.floor(rawCount))
+        : '?';
+    const content = `循环检测被拦截（原地打转）：最近 ${countText} 次调用的「参数 + 结果」完全一样（或者来回 A→B→A→B）。`
+        + '需要你介入判断模型是不是思维链卡住了，避免空耗 token。'
+        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
+    const evidence = `tools/pre-execute（循环检测）：最近 ${countText} 次「调用参数 + 结果」重复（配置阈值）`;
+    return {
+        type: ANOMALY_KIND,
+        content,
+        evidence,
+        dueHint: '',
+        check: LOOP_ANOMALY_CHECK_ID,
+    };
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -4198,6 +4276,64 @@ export function apply(ctx, config = {}) {
     ? plain.stateDir.trim()
     : '';
   const diagnosticDir = explicitStateDir !== '' ? explicitStateDir : defaultDiagnosticDir();
+
+  // ── ★★ 事件驱动（2026-12-02）：注册投影 + 造状态发布器 ────────────────────
+  //
+  // 为什么：以前客户端**每 2.5 秒轮询**两个 HTTP 路由来保持界面最新；服务端一坏，
+  //   轮询不会停，把控制台刷满 5000+ 条 404、把 DSH 拖死。用户从插件设计起就要求
+  //   **事件驱动**，这就是那条路：
+  //     目标状态真变 → 往会话里写一条 goal-contract/state 事件
+  //                 → 宿主按投影定义折叠成 goalContract
+  //                 → 客户端订阅那个投影，变了才收到通知。**全程没有轮询。**
+  //
+  // ★ 三处都必须优雅降级：宿主没有 sessionProjections / 拿不到会话对象时，
+  //   只记一条 debug 日志，**绝不**让插件加载失败或影响工具执行。
+  let publishGoalContractState = () => Promise.resolve({ appended: false, reason: 'not-ready' });
+  let goalContractPublisher = null;
+  try {
+    // ① 注册投影（异步；apply 不是 async，所以用 void + catch 接住失败）。
+    void registerGoalContractProjection(ctx, { logger }).catch((error) => {
+      logger.warn?.('[' + name + '] goalContract 投影注册失败（客户端将降级显示「数据源不可用」）: ' + (error?.message ?? error));
+    });
+
+    // ② 造发布器。依赖用**闭包延迟**取：ledger 在这个位置之后才建好，
+    //    而 publish 只在工具执行完之后才被调用（那时 ledger 一定在）。
+    publishGoalContractState = (sessionId) => {
+      try {
+        if (goalContractPublisher === null) {
+          const readGoalContractState = createGoalContractStatePayloadReader({
+            ledger,
+            stateDir: diagnosticDir,
+            logger,
+          });
+          goalContractPublisher = createGoalContractStatePublisher({
+            readPayload: readGoalContractState,
+            // 拿会话对象：宿主把活着的 agent 挂在 ctx.agents 上；拿不到就返回 null，
+            // publisher 会以 no-session-handle 跳过（不写别人的会话、不报错）。
+            resolveSession: (targetSessionId) => {
+              try {
+                const agentsService = ctx?.agents;
+                if (!agentsService || typeof agentsService.get !== 'function') return null;
+                const agent = agentsService.get(targetSessionId);
+                if (!agent) return null;
+                const sessionHandle = agent.session ?? agent;
+                return sessionHandle && typeof sessionHandle.append === 'function' ? sessionHandle : null;
+              } catch {
+                return null;
+              }
+            },
+            logger,
+          });
+        }
+        return goalContractPublisher.publish(sessionId);
+      } catch (error) {
+        logger.debug?.('[' + name + '] 状态发布器初始化失败: ' + (error?.message ?? error));
+        return Promise.resolve({ appended: false, reason: 'publisher-failed' });
+      }
+    };
+  } catch (error) {
+    logger.warn?.('[' + name + '] 事件驱动接线失败（客户端将降级显示「数据源不可用」）: ' + (error?.message ?? error));
+  }
   // ★★ 二分法（2026-11-27）：mode=off 时整个 apply 立刻返回 —— 插件被加载、但一个钩子/工具都不注册。
   //   用途：判定「会话静默停止」到底是不是本插件这些钩子造成的。判据是二元的：
   //     off 下仍会停 → 与本插件无关；off 下恢复正常 → 再二分是哪一组钩子。
@@ -6406,6 +6542,82 @@ const stuckFiredIn = new Map();
     };
 
     /**
+     * 强制打断（toolFail / loop）被拦下 → 写一条**异常提醒**（用户看得见；纯提醒，不用清账）。
+     *
+     * ★ 为什么要补这个（2026-12-02，用户原话「强制打断是完全没有提示的，这是两个功能，不要搞混」）：
+     *   三种强制打断里，textRepeat 早就在写异常提醒（见 noteTextRepeatAnomaly），
+     *   但 toolFail / loop 只返回 `{kind:'deny', reason}` —— 那个 reason 是**给模型看**的，
+     *   用户在界面上看不到自己被拦了 ⇒ 强制打断对用户是**静默**的。
+     *   写进账本（type=anomaly）之后，它落在面板「异常提醒（纯提醒，不用处理）」那一组，
+     *   前端的常驻状态条读得到（前端那张单负责渲染）。
+     *
+     * ★ ★★ **sessionId 在这一层拿得到**：`sessionIdOf(execution)` ——
+     *   与「拦下之后清零计数」用的是**同一个**取法（rules.js 的 sessionIdFrom）。
+     *   所以**不需要** onBreak 那条「拿 agent 再反查 sessionId」的路径
+     *   （那一层只有 agent，没有 execution —— 两者不是一回事，别混）。
+     *
+     * ★ 写失败**绝不能连累拦截**：整段 try/catch，失败只 warn。
+     *
+     * @param {any} execution 这次被拦下的调用（用来取会话 id 与工具名）。
+     * @param {{kind?: string, count?: number}} verdict 判定结果（字段可能缺）。
+     * @returns {Promise<void>}
+     */
+    const noteInterruptAnomaly = async (execution, verdict) => {
+        try {
+            const kind = String(verdict?.kind ?? '');
+            if (kind !== 'toolFail' && kind !== 'loop') return;
+            const sid = sessionIdOf(execution);
+            if (sid === '') {
+                logger.warn?.(`[${name}] 强制打断已命中，但拿不到会话 id，没能记异常提醒（不影响拦截）`);
+                return;
+            }
+            if (!debts || typeof debts.add !== 'function') {
+                logger.warn?.(`[${name}] 欠账服务不可用，没能记异常提醒（不影响拦截）`);
+                return;
+            }
+            const toolName = String(execution?.name ?? execution?.tool ?? '').trim();
+            // ★ 载荷怎么写见 {@link buildToolFailInterruptRecord} / {@link buildLoopInterruptRecord}
+            //   （纯函数；字段缺失也容错，不许抛错）。
+            const record = kind === 'toolFail'
+                ? buildToolFailInterruptRecord({ toolName, count: verdict?.count })
+                : buildLoopInterruptRecord({ count: verdict?.count });
+            const content = record.content;
+            // ★ 同一会话里**一模一样**的那条不重复记（免得刷屏）——
+            //   读清单失败时**照写不误**（读失败只是没法去重，不许因此丢掉这条提醒）。
+            try {
+                const existing = await debts.list(sid);
+                const duplicated = (Array.isArray(existing) ? existing : []).some((one) => one
+                    && String(one.check ?? '') === record.check
+                    && String(one.content ?? '') === content
+                    && String(one.status ?? 'open') !== 'done');
+                if (duplicated) {
+                    logger.info?.(`[${name}] 同一条强制打断提醒已经在账本里，不重复记（${record.check}）`);
+                    return;
+                }
+            } catch (error) {
+                logger.debug?.(`[${name}] 读账本去重失败（照写不误）：${error?.message ?? error}`);
+            }
+            const result = await debts.add({
+                sessionId: sid,
+                type: record.type,
+                content: record.content,
+                evidence: record.evidence,
+                dueHint: record.dueHint,
+                check: record.check,
+                source: 'auto',
+                anchor: null,
+            });
+            if (result?.ok === true) {
+                logger.info?.(`[${name}] 已记一条异常提醒（${record.check}）：${content}`);
+            } else {
+                logger.warn?.(`[${name}] 异常提醒没记上（不影响拦截）：${result?.error ?? '未知原因'}`);
+            }
+        } catch (error) {
+            logger.warn?.(`[${name}] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
+        }
+    };
+
+    /**
      * 记一次「本会话写过的路径」（**只记路径，不留参数全文**）。
      *
      * @param {string} sessionId 会话 id。
@@ -8456,6 +8668,18 @@ const rememberAction = (sessionId, execution) => {
                             trackers?.fail?.reset?.();
                             trackers?.loop?.reset?.();
                         } catch { /* 清零失败不影响本次拒绝 */ }
+                        // ★★ 用户可见的痕迹（2026-12-02，用户原话「强制打断是完全没有提示的」）：
+                        //   toolFail / loop 被拦时也写一条**异常提醒**（type=anomaly）——
+                        //   和 textRepeat 那条一样，落在面板「异常提醒（纯提醒，不用处理）」那一组，
+                        //   前端的常驻状态条读得到（前端那张单负责渲染）。
+                        //   ★ 这一层**拿得到 sessionId**：sessionIdOf(execution)（与上面清零用的是同一个取法），
+                        //     不需要 onBreak 那条「拿 agent 再反查 sessionId」的路径。
+                        //   ★ 写失败**绝不影响拦截本身**：整段 try/catch，失败只 warn。
+                        try {
+                            await noteInterruptAnomaly(execution, interruptVerdict);
+                        } catch (error) {
+                            logger.warn?.(`[${name}] 强制打断的异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
+                        }
                         return { kind: 'deny', reason: interruptDenyText(interruptVerdict) };
                     }
                 } catch (error) {
@@ -9016,7 +9240,25 @@ const rememberAction = (sessionId, execution) => {
                     recordInterruptCall(exec, result);
                 } catch (error) {
                     // 记录失败**绝不影响**工具执行（只读日志）。
-                    logger.debug?.(`[${name}] 强制打断记录失败（不影响工具执行）: ${error?.message ?? error}`);
+                    logger.debug?.('[' + name + '] 强制打断记录失败（不影响工具执行）: ' + (error?.message ?? error));
+                }
+                // ── ★★ 事件驱动：目标状态真变了 → 往会话里写一条状态事件 ──────────
+                //   ★ 为什么在这里：post-execute 是「这次工具刚跑完」的唯一时点；
+                //     状态没变时 publisher 自己按指纹跳过（不会每个调用都写一条）。
+                //   ★ 失败绝不影响工具执行（内部全部 catch）。
+                try {
+                    const changedTool = String(exec?.name ?? exec?.tool ?? '');
+                    const okResult = !result || result.isError !== true;
+                    if (okResult && GOAL_UPDATE_TOOLS.includes(changedTool)) {
+                        const evtSid = String(exec?.sessionId ?? '').trim();
+                        if (evtSid !== '') {
+                            void publishGoalContractState(evtSid).catch((e) => {
+                                logger.debug?.('[' + name + '] 状态事件发布失败: ' + (e?.message ?? e));
+                            });
+                        }
+                    }
+                } catch (error) {
+                    logger.debug?.('[' + name + '] 状态事件发布失败（不影响工具执行）: ' + (error?.message ?? error));
                 }
                 return typeof next === 'function' ? next() : undefined;
             });

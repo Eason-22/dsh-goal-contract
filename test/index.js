@@ -341,6 +341,10 @@ import './lane-guard-failopen.test.mjs';
 // ★★ 2026-11-27：守卫对畸形入参不许抛（行为级，真的把 guard 回调抓出来喂）。
 //   仓库里其它 harness 都把 guard 写成空实现 → 这个回调从来没被测过。
 import './lane-guard-robust.test.mjs';
+// ★★ task-33：goalContract 投影（src/projection.js）之前**零测试覆盖** ——
+//   它的 `apply` 有一条官方硬要求：「对不关心的事件必须返回**同一个 state 引用**」。
+//   这份用例把那条钉住（同一引用 / 新状态带 payload / 指纹去抖 / publisher 不重复写）。
+import './projection.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

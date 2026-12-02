@@ -429,6 +429,13 @@ export const GOAL_CONTRACT_CSS = `
 .gb-goal-progress-bar::-webkit-progress-value{background:var(--dsw-alias-state-business-primary);border-radius:99px}
 .gb-goal-progress-bar::-moz-progress-bar{background:var(--dsw-alias-state-business-primary);border-radius:99px}
 .gb-goal-progress-text{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+.gb-interrupt-banner{display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;margin:0 0 8px 0;padding:10px 12px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);border-left:4px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-error);text-align:left}
+.gb-interrupt-banner-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+.gb-interrupt-banner-title{font-size:13px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-error)}
+.gb-interrupt-banner-body{font-size:12px;line-height:18px;color:var(--dsw-alias-label-error);word-break:break-word}
+.gb-interrupt-banner-dismiss{flex:0 0 auto;cursor:pointer;font-size:12px;line-height:18px;padding:4px 10px;border-radius:6px;border:1px solid var(--dsw-alias-state-error-primary);background:transparent;color:var(--dsw-alias-label-error)}
+.gb-interrupt-banner-dismiss:hover{background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)}
+.gb-interrupt-banner-dismiss:focus-visible{outline:2px solid var(--dsw-alias-state-error-primary);outline-offset:2px}
 `.trim();
 
 /**
@@ -1704,6 +1711,227 @@ export function formatAnomalyRows(debts, now = Date.now()) {
  * ★ GET → 读所有会话的欠账（左侧栏那页）；POST → 勾掉一条 / 新增一条。
  */
 export const DEBTS_ROUTE_PATH = 'api/dsh-goal-contract/debts';
+
+// ── 强制打断的常驻告警条（task-18） ─────────────────────────────────────────
+//
+// ★ 用户拍板（2026-12-02，原话）：「用方案B」= **常驻红色状态条，不自动消失，
+//   点「知道了」才关**；「强制打断不能跟轮次控制一样用注入来提示，注入我一般看不到」。
+// ★ 三种强制打断的 check id（服务端 src/debts.js 写进账本的那三条）：
+//   'text-repeat-interrupted'（文本重复）/ 'tool-fail-interrupted'（工具连续失败）/
+//   'loop-interrupted'（原地打转）。
+// ★ 这份实现是**前端副本**：客户端产物是**单文件普通脚本**（构建段会把 import 全剥掉，
+//   带 import 直接构建失败）—— 与 DEBT_KINDS 同一个套路。**改一处就要改另一处**。
+
+/** 三种「强制打断」的 check id（与 src/debts.js 的三个常量同值）。 */
+export const INTERRUPT_CHECK_IDS = Object.freeze([
+    'text-repeat-interrupted',
+    'tool-fail-interrupted',
+    'loop-interrupted',
+]);
+
+/**
+ * 三种强制打断的**标题**（前端硬编码，不依赖服务端的 AUTO_CHECK_LABELS）。
+ *
+ * ★ 正文**直接用服务端写好的 `content`**（服务端已按用户拍板的文案写好，
+ *   前端不重写一遍 —— 两边各写一份文案必然漂）。
+ */
+export const INTERRUPT_TITLES = Object.freeze({
+    'text-repeat-interrupted': '⚠️ 已强制打断：输出连续重复',
+    'tool-fail-interrupted': '⚠️ 已强制打断：同一个工具连续失败',
+    'loop-interrupted': '⚠️ 已强制打断：原地打转',
+});
+
+/**
+ * 「知道了」记在 localStorage 的 key（存的是 **id 数组**）。
+ *
+ * ★ 只记 id，**不按 check 类型永久屏蔽** —— 否则以后再被拦就不提示了。
+ */
+export const INTERRUPT_DISMISSED_KEY = 'dsh-goal-contract.interrupt-dismissed';
+
+/**
+ * 两条打断记录哪条**更新**（先比 `at`，`at` 相同再比 `id`）。
+ *
+ * @param {any} candidate 候选那条。
+ * @param {any} current 手里那条。
+ * @returns {boolean} 候选更新返回 true。
+ */
+function isNewerInterrupt(candidate, current) {
+    const candidateAt = Number(candidate?.at);
+    const currentAt = Number(current?.at);
+    const a = Number.isFinite(candidateAt) ? candidateAt : 0;
+    const b = Number.isFinite(currentAt) ? currentAt : 0;
+    if (a !== b) return a > b;
+    return safeText(candidate?.id) > safeText(current?.id);
+}
+
+/**
+ * 从清单里挑出**要显示的那条强制打断**（**纯函数**，验收直接调它测）。
+ *
+ * 口径（四条，逐条钉死）：
+ *   ① 只看 `check` 是三种强制打断之一、且 `status !== 'done'` 的记录；
+ *   ② **同一种 check 只留最新一条**（按 `at` 取最新；`at` 相同按 `id` 取大）；
+ *   ③ 过滤掉 `dismissedIds` 里已经点掉「知道了」的 id；
+ *   ④ 三种里再取**最新**的那一条返回（没有就返回 null）。
+ *
+ * ★ ② 与 ③ 的**先后顺序**是钉死的：先按 check 各留一条**最新**的，再把被点掉的
+ *   那条**整条去掉**（不是"去掉之后再看这条 check 的上一条"）——
+ *   否则用户点了「知道了」、同一种 check 的**上一条**又冒出来（用户看到的是
+ *   "我明明点了知道了，怎么还在"）。实测：2 条同 check、点掉较新的那条 ⇒ 返回 null。
+ *
+ * ★ **不许抛错**：畸形输入（null / 非数组 / 元素是怪东西）一律返回 null。
+ *
+ * @param {any[]} debts 欠账 / 异常提醒清单（元素形如 `{id, check, content, at, status}`）。
+ * @param {any[]} [dismissedIds] 已经点掉「知道了」的 id 列表。
+ * @returns {{id: string, check: string, content: string, at: number} | null}
+ */
+export function pickInterruptBanner(debts, dismissedIds) {
+    try {
+        const list = Array.isArray(debts) ? debts : [];
+        const dismissed = new Set();
+        const rawDismissed = Array.isArray(dismissedIds) ? dismissedIds : [];
+        for (const one of rawDismissed) {
+            const id = safeText(one).trim();
+            if (id !== '') dismissed.add(id);
+        }
+        /** @type {Map<string, any>} */
+        const latestByCheck = new Map();
+        for (const record of list) {
+            if (!isPlainObject(record)) continue;
+            const check = safeText(record.check).trim();
+            if (!INTERRUPT_CHECK_IDS.includes(check)) continue;
+            if (safeText(record.status).trim() === 'done') continue;
+            const id = safeText(record.id).trim();
+            if (id === '') continue;
+            const current = latestByCheck.get(check);
+            if (!current || isNewerInterrupt(record, current)) latestByCheck.set(check, record);
+        }
+        let best = null;
+        for (const record of latestByCheck.values()) {
+            // ★ 被点掉「知道了」的那条**整条去掉**（这一步在"同 check 只留最新"之后 ——
+            //   否则点掉最新的，同一种 check 的上一条又会冒出来）。
+            if (dismissed.has(safeText(record.id).trim())) continue;
+            if (!best || isNewerInterrupt(record, best)) best = record;
+        }
+        if (!best) return null;
+        return {
+            id: safeText(best.id).trim(),
+            check: safeText(best.check).trim(),
+            content: safeText(best.content),
+            at: Number(best.at) || 0,
+        };
+    } catch {
+        // 畸形输入不许把整条状态条炸掉 —— 没有就当没有。
+        return null;
+    }
+}
+
+/**
+ * 从服务端载荷里捞出「可能是强制打断」的记录（**纯函数**）。
+ *
+ * ★ 两个来源合并（同一件事的两个面）：
+ *   ① `payload.debts` —— 归约后的清单（**欠账路由与 state 路由用的是同一个 builder**）；
+ *   ② `payload.entries` —— 账本**原始条目**（`kind:'owe'` 的那些）。
+ * ★ 为什么要有 ②（2026-12-02 实测读数）：服务端 `buildDebtsPayload` 按 `DEBT_KINDS`
+ *   过滤，而打断记录的 `type` 是 `'anomaly'`（**不在**那四类里）⇒ 它**今天不会**
+ *   出现在 `debts` 里（实测：2 条进去、0 条出来）；但它**一定**在账本条目里
+ *   （`debt.check` + `debt.content` 都在）。服务端把 builder 放行 anomaly 之后，
+ *   ① 就够了 —— ② 是**兜底**，让这条状态条在服务端改好之前也能用。
+ *
+ * @param {any} payload 服务端载荷（state 路由 / 欠账路由的返回体）。
+ * @returns {Array<{id: string, check: string, content: string, at: number, status: string}>}
+ */
+export function collectInterruptRecords(payload) {
+    const out = [];
+    const seen = new Set();
+    const push = (record) => {
+        const id = safeText(record?.id).trim();
+        if (id === '' || seen.has(id)) return;
+        seen.add(id);
+        out.push({
+            id,
+            check: safeText(record?.check).trim(),
+            content: safeText(record?.content),
+            at: Number(record?.at) || 0,
+            status: safeText(record?.status).trim(),
+            sessionId: safeText(record?.sessionId).trim(),
+        });
+    };
+    try {
+        const source = isPlainObject(payload) ? payload : {};
+        const debts = Array.isArray(source.debts) ? source.debts : [];
+        for (const one of debts) {
+            if (!isPlainObject(one)) continue;
+            push(one);
+        }
+        const entries = Array.isArray(source.entries) ? source.entries : [];
+        for (const entry of entries) {
+            if (!isPlainObject(entry)) continue;
+            if (safeText(entry.kind).trim() !== 'owe') continue;
+            const debt = isPlainObject(entry.debt) ? entry.debt : null;
+            if (!debt) continue;
+            push({
+                id: debt.id,
+                check: debt.check,
+                content: debt.content,
+                at: entry.at,
+                status: debt.status,
+                sessionId: '',
+            });
+        }
+    } catch {
+        // 载荷形状怪不该让状态条炸掉 —— 没有就当没有。
+    }
+    return out;
+}
+
+/**
+ * 读「已经点掉「知道了」的那些 id」（**只记 id**，不按 check 类型屏蔽）。
+ *
+ * ★ 全程 try/catch：无痕模式 / 隐私模式下 localStorage 会抛（取不到就当没点过）。
+ *
+ * @returns {string[]}
+ */
+export function readDismissedInterruptIds() {
+    try {
+        if (typeof localStorage === 'undefined' || !localStorage) return [];
+        const raw = localStorage.getItem(INTERRUPT_DISMISSED_KEY);
+        if (typeof raw !== 'string' || raw.trim() === '') return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const out = [];
+        for (const one of parsed) {
+            const id = safeText(one).trim();
+            if (id !== '' && !out.includes(id)) out.push(id);
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * 把一条打断记成「用户知道了」（写 localStorage；返回写完之后的那份列表）。
+ *
+ * ★ 只记 id —— 下次**同一条**不再出现，但**以后**再被拦（同 check、不同 id）照样提示。
+ *
+ * @param {any} id 那条打断的 id。
+ * @returns {string[]} 写完之后的那份列表（写失败就返回原来那份）。
+ */
+export function dismissInterruptId(id) {
+    const target = safeText(id).trim();
+    if (target === '') return readDismissedInterruptIds();
+    try {
+        if (typeof localStorage === 'undefined' || !localStorage) return [];
+        const current = readDismissedInterruptIds();
+        if (current.includes(target)) return current;
+        const next = [...current, target];
+        localStorage.setItem(INTERRUPT_DISMISSED_KEY, JSON.stringify(next));
+        return next;
+    } catch {
+        // 写不进去（无痕模式）就只在本次会话里关掉 —— 不许抛错。
+        return readDismissedInterruptIds();
+    }
+}
 
 /** 欠了多久开始**标黄**（24 小时）。 */
 export const DEBT_AGE_WARN_MS = 24 * 60 * 60 * 1000;
@@ -3654,6 +3882,15 @@ export const SYNC_BUTTON_HINT = '打开后，底部的『进行中目标』会�
 export const SYNC_NO_GOAL_HINT = '本会话还没有目标：先在「目标追踪」页签里声明目标和里程碑，再回来点这个按钮开启同步。';
 
 /**
+ * 「数据源不可用」提示（拿不到宿主投影 `goalContract` 时显示）。
+ *
+ * ★ 为什么要有这句：客户端改成**订阅投影**（不轮询）之后，
+ *   拿不到投影 = 拿不到实时数据 —— 界面必须**如实说**，不能让用户以为数据是新鲜的。
+ *   ★ 降级时 console **只 warn 一次**（模块级布尔量当闸），不刷屏、不重试。
+ */
+export const PROJECTION_UNAVAILABLE_HINT = '数据源不可用：拿不到宿主的目标投影，不会自动刷新（也不轮询）——重新打开会话或稍后再看。';
+
+/**
  * 同步结果**原因码** → 人话（服务端也会给一份 `syncMessage`，这里是兜底）。
  *
  * ★ 服务端给的那份优先（`syncMessage`）；这份表是「服务端没给」时的兜底，
@@ -4027,6 +4264,185 @@ function createSyncIcon(h, icon) {
         h('path', { d: 'M13.5 2.5v3h-3' }));
 }
 
+// ── 事件驱动：订阅宿主投影 `goalContract`（**不轮询**） ─────────────────────
+//
+// ★ 为什么是订阅而不是轮询（用户原话：「事件驱动，不是轮询」）：
+//   以前输入框上方那条横幅、输入框下方那条进度条、那条强制打断告警条，
+//   **三处**都用定时器整屏轮询状态路由 —— 取数失败时无限刷屏，把 DSH 拖死。
+//   现在三处都改成订阅宿主的 `goalContract` 投影：宿主推事件才更新，
+//   **客户端一个轮询定时器都不留**。
+//
+// ★ 契约（与服务端 src/projection.js 是同一份，两边必须一致）：
+//   - 投影 key = 'goalContract'
+//   - 视图形状 = 与 `buildStatePayload()` 一致：
+//     sessionId / contract / revision / entries / nativeGoal / nativeSync / goalStatus / sources / align
+//
+// ★ 降级（拿不到 session.projections 时）：
+//   - 不报错、不刷屏；console **只 warn 一次**（模块级布尔量当闸）；
+//   - 界面显示「数据源不可用」；
+//   - **不重试、不重连**：数据没了就是没了，等下一次事件。
+
+/** 宿主投影 key（与服务端 src/projection.js 一致）。 */
+export const GOAL_CONTRACT_PROJECTION_KEY = 'goalContract';
+
+/** 「降级只 warn 一次」的闸（模块级布尔量）。 */
+let goalContractProjectionWarned = false;
+
+/**
+ * 降级提示：**只 warn 一次**（不许每次渲染都打 —— 刷屏会把 DSH 拖死）。
+ *
+ * @param {any} reason 原因（进 console 当上下文）。
+ * @returns {boolean} 这次是不是**第一次** warn（第一次 → true）。
+ */
+export function warnGoalContractProjectionUnavailable(reason) {
+    if (goalContractProjectionWarned) return false;
+    goalContractProjectionWarned = true;
+    try {
+        console.warn(
+            '[dsh-goal-contract] goalContract 投影不可用：已降级为「数据源不可用」，'
+            + '不轮询、不重试（等下一次事件）。',
+            reason ?? '',
+        );
+    } catch {
+        // console 不可用也不该把界面炸掉。
+    }
+    return true;
+}
+
+/**
+ * 把「只 warn 一次」的闸复位（**只给测试用**；生产代码不调用）。
+ *
+ * @returns {void}
+ */
+export function resetGoalContractProjectionWarning() {
+    goalContractProjectionWarned = false;
+}
+
+/**
+ * 找宿主那张投影脸：`session.projections.faceOf('goalContract')`。
+ *
+ * ★ 两条路（谁先谁后都行）：
+ *   ① `props.session.projections.faceOf(key)` —— 宿主把会话对象塞进 props 时；
+ *   ② `ctx.sessions.binding(sessionId).session.projections.faceOf(key)` ——
+ *      官方插件（@deepseek-ai/dsh-client-ui-goal）就是这么拿的：
+ *      `sessions.binding(sessionId)?.session.projections.faceOf('goal')`。
+ *   ★ 取 sessions 服务走 `ctx.get('sessions')`（**惰性**取值）：没声明 inject 时
+ *     直接读 `ctx.sessions` 会**当场抛**（官方 reflect.js：`cannot get property "..." without inject`），
+ *     所以两条路都包在 try/catch 里，拿到哪条用哪条，都拿不到就降级。
+ *
+ * @param {any} ctx 插件上下文（可以没有）。
+ * @param {any} props 宿主给的 props（可以没有）。
+ * @param {string} sessionId 会话 id。
+ * @returns {any} 投影脸（拿不到 → null）。
+ */
+export function resolveGoalContractFace(ctx, props, sessionId) {
+    // ① props 里直接带会话对象。
+    try {
+        const projections = props?.session?.projections;
+        if (projections && typeof projections.faceOf === 'function') {
+            const face = projections.faceOf(GOAL_CONTRACT_PROJECTION_KEY);
+            if (face) return face;
+        }
+    } catch {
+        // props 形状怪不该让界面炸掉 —— 换下一条路。
+    }
+    // ② 走 sessions 服务取本会话的 session 对象。
+    const sessions = resolveSessionsService(ctx);
+    if (!sessions || typeof sessions.binding !== 'function') return null;
+    try {
+        const binding = sessionId === '' ? undefined : sessions.binding(sessionId);
+        const projections = binding?.session?.projections;
+        if (projections && typeof projections.faceOf === 'function') {
+            const face = projections.faceOf(GOAL_CONTRACT_PROJECTION_KEY);
+            if (face) return face;
+        }
+    } catch {
+        // 取不到就降级（不报错、不刷屏）。
+    }
+    return null;
+}
+
+/**
+ * 惰性取宿主的 sessions 服务（`ctx.get('sessions')` 优先，其次 `ctx.sessions`）。
+ *
+ * @param {any} ctx 插件上下文。
+ * @returns {any} sessions 服务（拿不到 → null）。
+ */
+export function resolveSessionsService(ctx) {
+    try {
+        if (typeof ctx?.get === 'function') {
+            const service = ctx.get('sessions');
+            if (service) return service;
+        }
+    } catch {
+        // 没这个服务就试下一条路。
+    }
+    try {
+        const service = ctx?.sessions;
+        if (service) return service;
+    } catch {
+        // 没声明 inject 时读 ctx.sessions 会抛 —— 接住就是「没有这个服务」。
+    }
+    return null;
+}
+
+/**
+ * 订阅 `goalContract` 投影（**事件驱动**：宿主推事件才更新，客户端不轮询）。
+ *
+ * ★ 宿主的 face 有两个入口：`getSnapshot()`（当前视图）与 `subscribe(listener)`（订阅，返回取消函数）。
+ *   官方插件读法是「订阅里不带参数、自己去 getSnapshot() 取」，
+ *   所以这里**两种都认**：回调带了视图就用它，没带就自己去取一次快照。
+ *
+ * ★ **不许有任何重试**：回调里出错就 try/catch 吞掉 —— 数据没了就是没了，等下一次事件。
+ *
+ * @param {any} face 投影脸（`session.projections.faceOf('goalContract')`）。
+ * @param {(view: any) => void} onView 收到新视图时调用。
+ * @returns {() => void} 取消订阅函数（拿不到 face → 空操作函数）。
+ */
+export function subscribeGoalContractFace(face, onView) {
+    if (!face || typeof face.subscribe !== 'function') return () => {};
+    let cancelled = false;
+    let received = false;
+    const emit = (view) => {
+        if (cancelled) return;
+        let data = view;
+        if (data === undefined || data === null) {
+            // 已经收到过一次就别再取快照（避免重复渲染）。
+            if (received) return;
+            try {
+                data = typeof face.getSnapshot === 'function' ? face.getSnapshot() : null;
+            } catch {
+                data = null;
+            }
+        }
+        if (data === undefined || data === null) return;
+        received = true;
+        try {
+            onView(data);
+        } catch {
+            // ★ 回调出错就吞掉：**不重试、不重连**（等下一次事件）。
+        }
+    };
+    let dispose = null;
+    try {
+        dispose = face.subscribe(emit);
+    } catch {
+        return () => {};
+    }
+    // ★ 订阅**不保证**立刻推一次 ⇒ 主动取一次当前快照（**一次性**，不是轮询）。
+    emit(undefined);
+    return () => {
+        cancelled = true;
+        if (typeof dispose === 'function') {
+            try {
+                dispose();
+            } catch {
+                // 取消订阅失败也不该炸（组件已经卸载了）。
+            }
+        }
+    };
+}
+
 /**
  * 输入框上方那一行里的「同步目标」按钮（**会话级开关**）。
  *
@@ -4048,9 +4464,10 @@ function createSyncIcon(h, icon) {
  *
  * @param {any} React 宿主的 React。
  * @param {any} [translate] locale 的 translate 函数（没有 → 按钮文案用中文兜底）。
+ * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
  * @returns {Function} 组件。
  */
-export function createGoalSyncButton(React, translate = null) {
+export function createGoalSyncButton(React, translate = null, ctx = null) {
     const h = React.createElement;
     const { useEffect, useState } = React;
     // ★ 样式表（焦点描边、dock 行对齐等）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
@@ -4164,6 +4581,9 @@ export function createGoalSyncButton(React, translate = null) {
         const [contract, setContract] = useState(null);
         // ★ 账本条目（里程碑「已完成」靠它判定）—— 与主面板同一份数据。
         const [ledgerEntries, setLedgerEntries] = useState([]);
+        // ★ 投影不可用（拿不到 `session.projections`）⇒ 界面显示「数据源不可用」。
+        //   降级时**只 warn 一次**（模块级布尔量当闸），不刷屏、不重试。
+        const [projectionUnavailable, setProjectionUnavailable] = useState(false);
 
         useEffect(() => {
             let cancelled = false;
@@ -4232,61 +4652,75 @@ export function createGoalSyncButton(React, translate = null) {
             return () => clearTimeout(timer);
         }, [goalToast]);
 
-        // ★ 轻量轮询修订号：目标一旦被调整，就在这条横幅旁弹出「目标已调整」。
+        // ★★ 事件驱动：订阅宿主投影 `goalContract`（**不轮询**）。
         //   为什么需要它：上面那次取数只在挂载时跑，目标在会话中途被改是看不到的。
+        //   ★ 以前这里是「每 2.5 秒轮询一次状态路由」—— 取数失败时无限刷屏、把 DSH 拖死；
+        //     用户明确要求：「事件驱动，不是轮询」⇒ 现在订阅宿主投影：
+        //     宿主推事件才更新，客户端**不留任何轮询定时器**。
         useEffect(() => {
             if (sessionId === '') return undefined;
             let cancelled = false;
-            const tick = () => {
-                fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
-                    .then((response) => readStateResponse(response))
-                    .catch(() => null)
-                    .then((result) => {
-                        if (cancelled || !result || !result.ok) return;
-                        // ★ 把这次**成功**取到的那份存进首屏缓存（按会话 id 存）。
-                        //   为什么后台轮询也要写：目标契约面板可能**从没打开过**，
-                        //   但横幅一直挂着、每 2.5 秒就取一次数 —— 写进缓存后，
-                        //   面板打开时 `useState(goalStateCache.get(sessionId) ?? null)` 直接拿到最新的一份 ⇒ 首屏就有内容。
-                        //   ★ 只在成功分支写：失败分支一个字都不动（失败时不清缓存 = 另一处语义改动，另开单）。
-                        goalStateCache.set(sessionId, result.data);
-                        const rev = Number(result.data?.revision ?? 0);
-                        if (Number.isFinite(rev) && rev > 0) {
-                            // ★ 只记账，不弹窗（浮窗统一由主面板渲染，见上面那段注释）。
-                            goalRevisionBySession.set(sessionId, rev);
-                        }
-                        // ★ 轮询也要刷新契约 + 账本条目 —— 不然进度条会在下一次轮询后消失。
-                        setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
-                        setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
-                        // ★★ 2026-11-22：里程碑证据被退回 → 弹一条**非阻断**浮窗（5 秒自动关）。
-                        //   用户原话：「不要卡死，他也不要来烦我，我这边只要有浮窗提醒我有变化就可以了」。
-                        //   ★ 首屏/首次轮询只记基线、不弹（否则一进会话就弹历史记录）；
-                        //     之后只有指纹变化才弹，且按会话隔离。
-                        const polledEntries = Array.isArray(result.data?.entries) ? result.data.entries : [];
-                        const rejectEntries = polledEntries.filter((one) => one && one.kind === 'reject');
-                        const lastReject = rejectEntries.length > 0 ? rejectEntries[rejectEntries.length - 1] : null;
-                        if (lastReject) {
-                            const rejectSig = `${Number(lastReject.at ?? 0)}:${String(lastReject.accept?.index ?? '')}:${String(lastReject.accept?.milestone ?? '')}`;
-                            const seenReject = goalRejectSeenBySession.get(sessionId);
-                            if (seenReject === undefined) {
-                                goalRejectSeenBySession.set(sessionId, rejectSig);
-                            } else if (seenReject !== rejectSig) {
-                                goalRejectSeenBySession.set(sessionId, rejectSig);
-                                const rejectTitle = String(
-                                    lastReject.accept?.milestoneText ?? lastReject.accept?.text ?? '',
-                                ).trim();
-                                const shortTitle = rejectTitle.length > 24
-                                    ? `${rejectTitle.slice(0, 24)}…`
-                                    : rejectTitle;
-                                setGoalToast({
-                                    text: `里程碑「${shortTitle}」被退回，模型会自己换证据继续 —— 你不用管`,
-                                    left: 5,
-                                });
-                            }
-                        }
-                    });
+            const face = resolveGoalContractFace(ctx, props, sessionId);
+            if (!face) {
+                // ★ 降级：不报错、不刷屏（console 只 warn 一次），界面显示「数据源不可用」。
+                //   ★ 不重试、不重连：拿不到就是拿不到，等下一次事件。
+                warnGoalContractProjectionUnavailable(
+                    `session.projections.faceOf("${GOAL_CONTRACT_PROJECTION_KEY}") 取不到（会话 ${sessionId}）`,
+                );
+                setProjectionUnavailable(true);
+                return undefined;
+            }
+            setProjectionUnavailable(false);
+            const applyView = (view) => {
+                if (cancelled) return;
+                // ★ 把这次**收到**的那份存进首屏缓存（按会话 id 存）。
+                //   为什么后台也要写：目标契约面板可能**从没打开过**，
+                //   但横幅一直挂着 —— 写进缓存后，面板打开时
+                //   `useState(goalStateCache.get(sessionId) ?? null)` 直接拿到最新的一份 ⇒ 首屏就有内容。
+                //   ★ 合并写（不是覆盖）：视图只带投影那几个键，
+                //     面板自己取过的那份（debts / rounds / card …）不能被抹掉。
+                const cached = goalStateCache.get(sessionId);
+                goalStateCache.set(
+                    sessionId,
+                    isPlainObject(cached) ? { ...cached, ...view } : { ...view },
+                );
+                const rev = Number(view?.revision ?? 0);
+                if (Number.isFinite(rev) && rev > 0) {
+                    // ★ 只记账，不弹窗（浮窗统一由主面板渲染，见上面那段注释）。
+                    goalRevisionBySession.set(sessionId, rev);
+                }
+                // ★ 投影也要刷新契约 + 账本条目 —— 不然进度条会停在旧数据上。
+                setContract(isPlainObject(view?.contract) ? view.contract : null);
+                setLedgerEntries(Array.isArray(view?.entries) ? view.entries : []);
+                // ★★ 2026-11-22：里程碑证据被退回 → 弹一条**非阻断**浮窗（5 秒自动关）。
+                //   用户原话：「不要卡死，他也不要来烦我，我这边只要有浮窗提醒我有变化就可以了」。
+                //   ★ 首次只记基线、不弹（否则一进会话就弹历史记录）；
+                //     之后只有指纹变化才弹，且按会话隔离。
+                const polledEntries = Array.isArray(view?.entries) ? view.entries : [];
+                const rejectEntries = polledEntries.filter((one) => one && one.kind === 'reject');
+                const lastReject = rejectEntries.length > 0 ? rejectEntries[rejectEntries.length - 1] : null;
+                if (lastReject) {
+                    const rejectSig = `${Number(lastReject.at ?? 0)}:${String(lastReject.accept?.index ?? '')}:${String(lastReject.accept?.milestone ?? '')}`;
+                    const seenReject = goalRejectSeenBySession.get(sessionId);
+                    if (seenReject === undefined) {
+                        goalRejectSeenBySession.set(sessionId, rejectSig);
+                    } else if (seenReject !== rejectSig) {
+                        goalRejectSeenBySession.set(sessionId, rejectSig);
+                        const rejectTitle = String(
+                            lastReject.accept?.milestoneText ?? lastReject.accept?.text ?? '',
+                        ).trim();
+                        const shortTitle = rejectTitle.length > 24
+                            ? `${rejectTitle.slice(0, 24)}…`
+                            : rejectTitle;
+                        setGoalToast({
+                            text: `里程碑「${shortTitle}」被退回，模型会自己换证据继续 —— 你不用管`,
+                            left: 5,
+                        });
+                    }
+                }
             };
-            const timer = setInterval(tick, 2500);
-            return () => { cancelled = true; clearInterval(timer); };
+            const unsubscribe = subscribeGoalContractFace(face, applyView);
+            return () => { cancelled = true; unsubscribe(); };
         }, [sessionId]);
 
         // ★ 第 4 个参数：取数失败的诊断 → tooltip/aria-label 里带上**原因**。
@@ -4526,6 +4960,13 @@ export function createGoalSyncButton(React, translate = null) {
                 //   同步**开了** → 那句说明讲的是「同步之前」的事，对用户已无用 → 换成
                 //   「里程碑完成度」进度条（样式参考费用插件 dsh-cost-meter 的进度条）。
                 rightSlot,
+            // ★ 降级提示：拿不到宿主投影 `goalContract` ⇒ 界面显示「数据源不可用」。
+            //   （不报错、不刷屏；console 只 warn 一次 —— 见 warnGoalContractProjectionUnavailable。）
+            projectionUnavailable ? h('div', {
+                'data-role': 'projection-unavailable',
+                role: 'status',
+                style: { ...hintStyle, width: '100%', marginTop: '2px' },
+            }, PROJECTION_UNAVAILABLE_HINT) : null,
             // ★★「目标已调整」浮窗：贴在**输入框上方这条目标横幅**旁边（用户纠正过的位置），
             //   3 秒倒计时自动关，也能点「关闭」立刻关。不放定位属性（本仓测试禁止 fixed/absolute）。
             goalToast ? h('div', {
@@ -4760,9 +5201,10 @@ export function formatContractCompletion(contract, entries = []) {
  * ★ 轮询：每 2.5 秒取一次（与同步按钮同一节奏），目标一变进度就跟着变。
  *
  * @param {any} React 宿主的 React。
+ * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
  * @returns {Function} 组件。
  */
-export function createGoalProgressEntry(React) {
+export function createGoalProgressEntry(React, ctx = null) {
     const h = React.createElement;
     const { useEffect, useState } = React;
     ensureGoalContractStyles();
@@ -4771,13 +5213,17 @@ export function createGoalProgressEntry(React) {
         // ★ 状态里**连会话 id 一起存**：会话切换时（宿主换 props），
         //   旧会话的数据不许留在新会话的屏幕上 ⇒ 渲染前要比对会话 id。
         const [state, setState] = useState(null);
+        // ★ 当前这一拍该用哪个会话（会话切换后立刻就是新的那个）。
+        //   ★ **提到 useEffect 外面**：订阅的依赖数组里只能放**原始值** ——
+        //     会话 id 正好是字符串 ⇒ 切会话时依赖变了 ⇒ 旧订阅退订、新订阅建立。
+        //     （以前依赖数组写死 `[]` ⇒ 切了会话还盯着挂载时那个会话的投影。）
+        //   ⚠ 依赖数组里**不许**放每次渲染都新建的对象 —— 那会变成每次渲染都重订阅。
+        //   （解析口径不变：宿主渲染 composer.dock 时不传 id，得靠 input.dock 那边同步按钮记下的那个。）
+        const sessionId = resolveGoalProgressSessionId(props);
         useEffect(() => {
             let cancelled = false;
-            const tick = () => {
-                // ★ 每一拍都重新解析会话 id（宿主渲染 composer.dock 时不传 id，
-                //   得靠 input.dock 那边的同步按钮记下的那个）。
-                const sessionId = resolveGoalProgressSessionId(props);
-                if (sessionId === '') return;
+            // ★ 挂载时取一次数（**一次性**，不是轮询）：拿不到就当没有，不重试。
+            if (sessionId !== '') {
                 fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
                     .then((response) => readStateResponse(response))
                     .catch(() => null)
@@ -4790,15 +5236,30 @@ export function createGoalProgressEntry(React) {
                             entries: Array.isArray(result.data?.entries) ? result.data.entries : [],
                         });
                     });
-            };
-            tick();
-            const timer = setInterval(tick, 2500);
-            return () => { cancelled = true; clearInterval(timer); };
-        }, []);
-        // ★ 当前这一拍该用哪个会话（会话切换后立刻就是新的那个）。
-        const currentSessionId = resolveGoalProgressSessionId(props);
+            }
+            // ★★ 事件驱动：订阅宿主投影 `goalContract`（**不轮询**）。
+            //   以前这里是「每 2.5 秒轮询一次状态路由」—— 用户明确要求事件驱动。
+            const face = resolveGoalContractFace(ctx, props, sessionId);
+            if (!face) {
+                // ★ 降级：不报错、不刷屏（console 只 warn 一次）。
+                warnGoalContractProjectionUnavailable(
+                    `session.projections.faceOf("${GOAL_CONTRACT_PROJECTION_KEY}") 取不到（会话 ${sessionId}）`,
+                );
+                return () => { cancelled = true; };
+            }
+            const unsubscribe = subscribeGoalContractFace(face, (view) => {
+                if (cancelled) return;
+                setState({
+                    sessionId,
+                    contract: view?.contract ?? null,
+                    nativeGoal: view?.nativeGoal ?? null,
+                    entries: Array.isArray(view?.entries) ? view.entries : [],
+                });
+            });
+            return () => { cancelled = true; unsubscribe(); };
+        }, [sessionId]);
         // ★ 会话对不上（数据还是上一个会话的）→ 这一拍**不渲染**（宁可空着也不显示别的会话的进度）。
-        if (state === null || state.sessionId !== currentSessionId) return null;
+        if (state === null || state.sessionId !== sessionId) return null;
         const progress = formatContractProgress(state.contract, state.nativeGoal, state.entries);
         if (!progress) return null;
         // ★ 用**原生 `<progress>`**（自带 role=progressbar，屏幕阅读器读得出数值）；
@@ -4829,6 +5290,182 @@ export function createGoalProgressEntry(React) {
         } catch {
             return h(FallbackEntry, {});
         }
+    };
+}
+
+/**
+ * 建「**强制打断**常驻告警条」组件（task-18）。
+ *
+ * ★ 与那个 5 秒浮窗 `goalToast` **完全不同的两件事**：
+ *   - `goalToast` 是**提醒**（过一会儿自己消失）；
+ *   - 这一条是**状态**（**常驻**，不自动消失，用户点「知道了」才关）。
+ * ★ 没有打断记录时**整体不渲染**（返回 null ⇒ 不占位置、不留空白）。
+ * ★ 「知道了」写 localStorage（**只记 id**）⇒ 刷新后不再出现；
+ *   但**只记住这一条** —— 以后再被拦（哪怕同一种 check、不同 id）照样会提示。
+ * ★ 数据源：挂载时取一次数（欠账路由 + 状态路由），之后靠**宿主投影** `goalContract`
+ *   推事件更新（**不轮询** —— 以前这里是每 2.5 秒轮询一次）。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
+ * @returns {Function} 组件。
+ */
+export function createInterruptBanner(React, ctx = null) {
+    const h = React.createElement;
+    const { useEffect, useState } = React;
+    ensureGoalContractStyles();
+    // ★ 跨会话的欠账清单（**一次取到**的那份）：按会话 id 存
+    //   （照抄同步按钮那段的教训：模块级单变量会串会话）。
+    let interruptDebtsBySession = new Map();
+
+    function InterruptBanner(props) {
+        // ★ 状态里**连会话 id 一起存**（照进度条的口径）：切会话时旧会话的告警
+        //   不许留在新会话的屏幕上 ⇒ 渲染前要比对会话 id。
+        const [state, setState] = useState(null);
+        // ★ 当前这一拍该用哪个会话（**字符串**，原始值 ⇒ 能进 useEffect 的依赖数组）。
+        //   ★ **提到 useEffect 外面**：切会话时依赖变了 ⇒ 旧订阅退订、新订阅建立
+        //     （以前依赖数组写死 `[]` ⇒ 切了会话还盯着挂载时那个会话的投影）。
+        //   ⚠ 依赖数组里**不许**放每次渲染都新建的对象 —— 那会变成每次渲染都重订阅。
+        const sessionId = resolveGoalProgressSessionId(props);
+        useEffect(() => {
+            let cancelled = false;
+            // ★ 两个来源合成一条告警：**跨会话清单** + **本会话账本**。
+            const applyRecords = (crossSessionDebts, sessionRecords) => {
+                if (cancelled) return;
+                const records = [];
+                // ① 的清单是**跨会话**的 ⇒ 只留本会话那几条
+                //    （别把别的会话的打断显示到这儿 —— 打断是"这一场的事"）。
+                for (const one of crossSessionDebts) {
+                    const owner = safeText(one.sessionId);
+                    if (owner === '' || owner === sessionId) records.push(one);
+                }
+                // ② 本来就是本会话的（sessionId 为空也认 —— 它已经是会话内数据）。
+                records.push(...sessionRecords);
+                // ★ 状态里**连会话 id 一起存**（照进度条的口径）：渲染前能判
+                //   「这条告警是不是本会话的」⇒ 切会话时旧会话的告警不会留在新会话屏幕上。
+                const picked = pickInterruptBanner(records, readDismissedInterruptIds());
+                setState(picked ? { sessionId, record: picked } : null);
+            };
+            // ★ 挂载时取一次数（**一次性**，不是轮询）：拿不到就当没有，不重试。
+            if (sessionId !== '') {
+                // ★ ① 欠账路由（**任务单指定的数据源**）：`debts` 数组里带那三条记录。
+                const debtsReq = fetch(DEBTS_ROUTE_PATH, {
+                    method: 'GET',
+                    headers: { 'content-type': 'application/json' },
+                })
+                    .then((response) => (response && response.ok === true ? response.json() : null))
+                    .catch(() => null);
+                // ★ ② 状态路由（**本会话**）：它的 `debts` 键与 ① 出自**同一个** builder；
+                //    它的 `entries` 里带着账本**原始条目**（`debt.check` / `debt.content`）——
+                //    服务端 builder 把 type='anomaly' 过滤掉之前，那三条只能从这里取到。
+                const stateReq = fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
+                    .then((response) => readStateResponse(response))
+                    .catch(() => null);
+                Promise.all([debtsReq, stateReq]).then(([debtsData, stateResult]) => {
+                    if (cancelled) return;
+                    const crossSessionDebts = collectInterruptRecords(debtsData);
+                    interruptDebtsBySession.set(sessionId, crossSessionDebts);
+                    const sessionRecords = stateResult && stateResult.ok === true
+                        ? collectInterruptRecords(stateResult.data)
+                        : [];
+                    applyRecords(crossSessionDebts, sessionRecords);
+                });
+            }
+            // ★★ 事件驱动：订阅宿主投影 `goalContract`（**不轮询**）。
+            //   以前这里是「每 2.5 秒轮询一次」—— 用户明确要求事件驱动。
+            const face = resolveGoalContractFace(ctx, props, sessionId);
+            if (!face) {
+                // ★ 降级：不报错、不刷屏（console 只 warn 一次）。
+                warnGoalContractProjectionUnavailable(
+                    `session.projections.faceOf("${GOAL_CONTRACT_PROJECTION_KEY}") 取不到（会话 ${sessionId}）`,
+                );
+                return () => { cancelled = true; };
+            }
+            const unsubscribe = subscribeGoalContractFace(face, (view) => {
+                const crossSessionDebts = interruptDebtsBySession.get(sessionId) ?? [];
+                applyRecords(crossSessionDebts, collectInterruptRecords(view));
+            });
+            return () => { cancelled = true; unsubscribe(); };
+        }, [sessionId]);
+
+        // ★ 没有打断记录 ⇒ **整体不渲染**（不占位置、不留空白）。
+        // ★ 会话闸（照进度条的口径）：数据还是上一个会话的 ⇒ 这一拍**不渲染**
+        //   （宁可空着，也不把别的会话的打断显示到这一场）。
+        if (!state || state.sessionId !== sessionId) return null;
+        const record = state.record;
+        const title = INTERRUPT_TITLES[record.check] ?? '⚠️ 已强制打断';
+        const onDismiss = () => {
+            dismissInterruptId(record.id);
+            setState(null);
+        };
+        return h('div', {
+            className: 'gb-interrupt-banner',
+            'data-role': 'interrupt-banner',
+            // ★ role=alert：屏幕阅读器读得出这是「出事了」（纯 div + inline style，没引新 API）。
+            role: 'alert',
+        },
+            h('div', {
+                className: 'gb-interrupt-banner-main',
+                'data-role': 'interrupt-banner-main',
+            },
+                h('div', {
+                    className: 'gb-interrupt-banner-title',
+                    'data-role': 'interrupt-banner-title',
+                }, title),
+                h('div', {
+                    className: 'gb-interrupt-banner-body',
+                    'data-role': 'interrupt-banner-body',
+                }, record.content)),
+            h('button', {
+                type: 'button',
+                className: 'gb-interrupt-banner-dismiss',
+                'data-role': 'interrupt-banner-dismiss',
+                onClick: onDismiss,
+                title: '知道了（这一条不再提示；以后再被拦照样会提示）',
+                'aria-label': `知道了：${title}`,
+            }, '知道了'));
+    }
+
+    // 兜底：渲染出任何异常都不把原始错误抛给宿主（这条是告警，不该把整条 dock 炸掉）。
+    const FallbackBanner = () => null;
+
+    return function InterruptBannerWithFallback(props) {
+        try {
+            return h(InterruptBanner, props);
+        } catch {
+            return h(FallbackBanner, {});
+        }
+    };
+}
+
+/**
+ * 建 composer.dock 那一条（**告警条 + 进度条**）。
+ *
+ * ★ 为什么合在**一个**组件里（而不是再注册一条插槽条目）：
+ *   ① 同一个插槽里再注册一条 = 宿主那边多一个条目（按 order 排两行），
+ *      而且**注册条数**有既有用例钉死（页签 + 同步按钮 + 进度条 = 3 条）；
+ *   ② 一条里渲染两个子组件 = 告警条与进度条**上下排**（同一个 dock 行里）：
+ *      告警在上（更靠近眼睛），进度在下 —— 告警是「出事」，进度是「常态」。
+ * ★ 两个子组件各自独立：告警条没有记录时返回 null，进度条没有进度时也返回 null
+ *   ⇒ 那一整条都可能是空的（宿主那边就当没有内容）。
+ *
+ * @param {any} React 宿主的 React。
+ * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
+ * @returns {Function} 组件。
+ */
+export function createGoalDockEntry(React, ctx = null) {
+    const h = React.createElement;
+    const Banner = createInterruptBanner(React, ctx);
+    const Progress = createGoalProgressEntry(React, ctx);
+    const Fragment = React.Fragment ?? null;
+    return function GoalDockEntry(props) {
+        const safeProps = (props && typeof props === 'object') ? props : {};
+        const children = [
+            h(Banner, { ...safeProps, key: 'interrupt-banner' }),
+            h(Progress, { ...safeProps, key: 'goal-progress' }),
+        ];
+        if (Fragment) return h(Fragment, null, ...children);
+        // 没有 Fragment（老 React / 假 React）⇒ 退回归数组（React 16+ 支持）。
+        return children;
     };
 }
 
@@ -10545,7 +11182,7 @@ export function registerGoalContract(ctx, React) {
             order: GOAL_SYNC_BUTTON_ORDER,
             locale: GOAL_TAB_ID,
             label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
-        }, createGoalSyncButton(React, translate)));
+        }, createGoalSyncButton(React, translate, ctx)));
     } catch (error) {
         console.warn('[dsh-goal-contract] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
     }
@@ -10562,7 +11199,7 @@ export function registerGoalContract(ctx, React) {
             order: GOAL_PROGRESS_ENTRY_ORDER,
             locale: GOAL_TAB_ID,
             label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
-        }, createGoalProgressEntry(React)));
+        }, createGoalDockEntry(React, ctx)));
     } catch (error) {
         console.warn('[dsh-goal-contract] 进度条挂载失败（页签与同步按钮不受影响）:', error?.message ?? error);
     }
