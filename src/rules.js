@@ -2423,7 +2423,6 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     //   goal_contract_claim），却拦不住合并后的 goal_claim ⇒ 唯一对外暴露的
     //   claim 工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
     'goal_claim',
-    'goal_round',
     // ★★★ task-A-4：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_declare /
     //   goal_complete），却拦不住合并后的 goal_lifecycle ⇒ 唯一对外暴露的生命周期工具
     //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
@@ -2829,7 +2828,6 @@ export const OWN_TOOL_NAMES = Object.freeze([
     'goal_owe',
     'goal_settle',
     'goal_debts',
-    'goal_round',
     'goal_route',
     // ★★ task-23：直接销账的独立入口（不必绕道 goal_route）。
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求

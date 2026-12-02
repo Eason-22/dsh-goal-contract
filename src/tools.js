@@ -169,7 +169,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
     'goal_claim',
     // ★★★ t72：一轮一条结构化记录（intent + outcome，供后续按**声明的意图**判定卡住）。
-    'goal_round',
     // ★★ 目标路由闸：挂不上任何验收条的**用户发言**，模型必须三选一
     //   （append 只追加 / queue 排队 / skip 须写理由）。
     'goal_route',
@@ -8813,17 +8812,6 @@ downgradeApproved = null,
             }, ['reason']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAck,
-        },
-        {
-            name: 'goal_round',
-            description: '★★ 记一轮：写清「这一轮想解决什么（intent）」与「结果如何（outcome）」。'
-                + '★ 这不是流程仪式：「同一件事反复没进展」只能靠**声明出来的意图**判定，工具层推断不出来。'
-                + '★ outcome=progressed 但账本里找不到任何进展证据时，这条会被标 suspicious 并按 no-progress 计。',
-            parameters: strictObject(ROUND_TOOL_PARAMS, ['intent', 'outcome']),
-            output: ROUND_TOOL_OUTPUT,
-            // ★★★ task-A-5：老 goal_round 与合并后的 goal_item **共用同一个 handler**
-            //   （handleRound）—— 老名字仍留在定义里（老测试照常能调），但**逻辑只有一份**。
-            execute: handleRound,
         },
         {
             name: 'goal_milestone',

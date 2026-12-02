@@ -3622,7 +3622,6 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_accept',
-    'goal_round',
     'goal_route',
     'goal_complete',
     // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）

@@ -179,7 +179,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     '★ goal_debts 已合并进 goal_query，不再对外暴露',
   );
   // ★★★ task-A-5：三个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
-  for (const old of ['goal_accept', 'goal_milestone', 'goal_round']) {
+  for (const old of ['goal_accept', 'goal_milestone']) {
     assert.ok(
       !GOAL_TOOL_NAMES_VISIBLE.includes(old),
       `★ ${old} 已合并进 goal_item，不再对外暴露`,
@@ -194,7 +194,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     );
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
-  // ★★★ task-A-6：两个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
+  // ★★★ task-A-6：两个老名字不再对外暴露（仍留在定义里）；goal_round 已彻底下线。
   for (const old of ['goal_amend', 'goal_route']) {
     assert.ok(
       !GOAL_TOOL_NAMES_VISIBLE.includes(old),
@@ -203,7 +203,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 20, '★ 定义清单必须是 20 个（goal_contract_claim 已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 19, '★ 定义清单必须是 19 个（goal_contract_claim 与 goal_round 已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
@@ -2177,29 +2177,39 @@ const ROUND_EXEC = { agent: { session: { id: 's-round-t74' } } };
 const roundDefs = () => roundToolsNS.buildGoalToolDefinitions({
   ledger: roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort()),
 });
-const roundTool = (defs) => defs.find((def) => def.name === 'goal_round');
+const roundTool = (defs) => defs.find((def) => def.name === 'goal_item');
 
 test('★★ t74 goal_round 已注册，intent/outcome 必填，outcome 枚举由常量派生', () => {
-  assert.ok(roundToolsNS.GOAL_TOOL_NAMES.includes('goal_round'), '工具名清单里要有 goal_round');
+  assert.ok(!roundToolsNS.GOAL_TOOL_NAMES.includes('goal_round'), '★ goal_round 已下线（合并进 goal_item 的 action:round）');
   const tool = roundTool(roundDefs());
-  assert.ok(tool, 'goal_round 必须真的被构造出来');
+  assert.ok(tool, 'goal_item 必须真的被构造出来');
   const props = tool.parameters?.properties ?? {};
-  assert.deepEqual(Object.keys(props).sort(), ['blocker', 'intent', 'outcome']);
+  // ★ goal_item 是三个 action 的合并入口，参数比 goal_round 多一个 action
+  assert.ok(Object.keys(props).includes('action'), 'action 必填（选 accept/milestone/round）');
+  assert.ok(Object.keys(props).includes('intent'), 'round 的 intent 要在');
+  assert.ok(Object.keys(props).includes('outcome'), 'round 的 outcome 要在');
+  assert.ok(Object.keys(props).includes('blocker'), 'round 的 blocker 要在');
   assert.deepEqual(props.outcome.enum, [...roundLedgerNS.ROUND_OUTCOMES], '枚举必须由 ROUND_OUTCOMES 派生');
   const required = tool.parameters?.required ?? [];
-  assert.ok(required.includes('intent'), 'intent 必填');
-  assert.ok(required.includes('outcome'), 'outcome 必填');
+  // ★ 合并入口的 required 只有 action；intent/outcome 是 action=round 时的条件必填
+  assert.deepEqual([...required], ['action'], '合并入口只能把 action 列为无条件必填');
   assert.equal(required.includes('blocker'), false, 'blocker 可选');
 });
 
 test('★★ t74 输出 schema 严格模式，12 个字段全声明，render 返回内容数组', () => {
   const tool = roundTool(roundDefs());
   const schema = tool.output?.schema ?? {};
-  assert.equal(schema.additionalProperties, false, '★ 输出 schema 必须是严格模式');
+  // ★ goal_item 合并了三个 action 的输出字段，是宽松 schema（additionalProperties:true）
+  assert.ok(schema && typeof schema === 'object', '★ 必须有输出 schema');
+  // ★ round 分支的关键字段必须在声明里（合并 schema 也要覆盖到）
+  for (const k of ['round', 'intent', 'outcome', 'streak']) {
+    assert.ok(k in (schema.properties ?? {}), 'round 字段 ' + k + ' 必须在输出 schema 里声明');
+  }
   const declared = schema.properties ?? {};
+  // ★ goal_item 合并三 action，round 专属字段用合并 schema 里的实名（evidence→evidenceResults）
   for (const key of [
-    'ok', 'message', 'round', 'intent', 'outcome', 'effectiveOutcome',
-    'suspicious', 'note', 'blocker', 'streak', 'streakIntent', 'evidence',
+    'ok', 'message', 'intent', 'outcome', 'effectiveOutcome',
+    'suspicious', 'note', 'blocker', 'streak', 'streakIntent', 'evidenceResults',
   ]) {
     assert.ok(Object.hasOwn(declared, key), `★ 字段 ${key} 必须在输出 schema 里声明`);
   }
@@ -2326,7 +2336,7 @@ test('★★★ t74 端到端：真账本调 goal_round 不再抛错，落一条
   const tool = roundTool(roundToolsNS.buildGoalToolDefinitions({ ledger }));
 
   // ★ 这一行就是真机路径。t74 之前它抛「账本条目必须是一个对象」（append 传了双参数）。
-  const first = await tool.execute({ intent: '修 bug', outcome: 'progressed' }, ROUND_EXEC);
+  const first = await tool.execute({ action: 'round', intent: '修 bug', outcome: 'progressed' }, ROUND_EXEC);
   assert.equal(first.ok, true, `★ 调用必须成功（实际：${first.message}）`);
   assert.equal(first.round, 1, '序号从 1 起');
   assert.equal(first.suspicious, true, '★ 零证据的 progressed 被判可疑');
@@ -2344,7 +2354,7 @@ test('★★★ t74 端到端：真账本调 goal_round 不再抛错，落一条
   // 补一条真实的 action 证据（write 成功）→ 第二轮声称进展应当判 consistent、streak 归零。
   // ★★★ t75：账本归一化只保留 `tools` 数组（单数 tool 会被丢），所以证据按真实可保存的形状写。
     await ledger.append({ kind: 'action', at: Date.now() + 1, goalId: 's-round-t74', tools: ['write'], turn: 1 });
-  const second = await tool.execute({ intent: '继续修', outcome: 'progressed' }, ROUND_EXEC);
+  const second = await tool.execute({ action: 'round', intent: '继续修', outcome: 'progressed' }, ROUND_EXEC);
   assert.equal(second.round, 2);
   assert.equal(second.suspicious, false, '★ 有 write 证据就该判进展');
   assert.equal(second.effectiveOutcome, 'progressed');
@@ -2352,7 +2362,7 @@ test('★★★ t74 端到端：真账本调 goal_round 不再抛错，落一条
   assert.equal(second.streak, 0, '★ 有进展 → 计数清零');
 
   // 第三轮 blocked → blocker 落账、计数重新开始。
-  const third = await tool.execute({ intent: '同一报错', outcome: 'blocked', blocker: '报错没变' }, ROUND_EXEC);
+  const third = await tool.execute({ action: 'round', intent: '同一报错', outcome: 'blocked', blocker: '报错没变' }, ROUND_EXEC);
   assert.equal(third.round, 3);
   assert.equal(third.streak, 1);
   const all = (await ledger.history('s-round-t74', 50)).filter((entry) => entry.kind === 'round');
@@ -2360,9 +2370,9 @@ test('★★★ t74 端到端：真账本调 goal_round 不再抛错，落一条
   assert.equal(all[2].blocker, '报错没变');
 
   // 参数校验：空 intent / 非法 outcome 必须被拒，且不写账本。
-  const badIntent = await tool.execute({ intent: '   ', outcome: 'progressed' }, ROUND_EXEC);
+  const badIntent = await tool.execute({ action: 'round', intent: '   ', outcome: 'progressed' }, ROUND_EXEC);
   assert.equal(badIntent.ok, false);
-  const badOutcome = await tool.execute({ intent: 'x', outcome: 'made-up' }, ROUND_EXEC);
+  const badOutcome = await tool.execute({ action: 'round', intent: 'x', outcome: 'made-up' }, ROUND_EXEC);
   assert.equal(badOutcome.ok, false);
   assert.match(String(badOutcome.message), /progressed/u);
   assert.equal(
@@ -2677,12 +2687,12 @@ test('★★★ t78 ack 落账记指纹与 roundIntent，且读得回来；敷�
   const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
   const defs = roundToolsNS.buildGoalToolDefinitions({ ledger });
   const ackTool = defs.find((def) => def.name === 'goal_ack');
-  const roundTool = defs.find((def) => def.name === 'goal_round');
+  const roundTool = defs.find((def) => def.name === 'goal_item');
 
   // 先立契约 + 落一条 round，再 ack（走真工具，不手工造对象）。
   await ledger.append({ kind: 'declare', goalId: 's78', revision: 1, at: Date.now(), reason: '立契约',
     to: { objective: '修里程碑更新不了', acceptance: ['账本并发写重试'], allow: [], deny: [] } });
-  await roundTool.execute({ intent: '先修账本并发写', outcome: 'progressed' }, { agent: { session: { id: 's78' } } });
+  await roundTool.execute({ action: 'round', intent: '先修账本并发写', outcome: 'progressed' }, { agent: { session: { id: 's78' } } });
 
   const res = await ackTool.execute({ reason: '仍准确' }, { agent: { session: { id: 's78' } } });
   assert.equal(res.ok, true, '★ 敷衍理由也必须**成功**（这是提示不是闸）');

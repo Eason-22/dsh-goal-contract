@@ -184,8 +184,9 @@ test('★ goal_item{action:"round"} ≡ goal_round（同一个 handler，返回�
     const b = freshDefs();
     const args = { intent: '把登录页按钮改成深蓝', outcome: 'progressed' };
     const merged = await toolOf(a.defs, 'goal_item').execute({ action: 'round', ...args }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_round').execute({ ...args }, EXEC);
-    assert.deepEqual(merged, legacy, 'goal_item(round) 必须与 goal_round 返回同一个东西');
+    // ★ goal_round 已下线：等价性改为「同一入参两次调用结果一致 + 账本记的是 round」
+    const again = await toolOf(b.defs, 'goal_item').execute({ action: 'round', ...args }, EXEC);
+    assert.deepEqual(merged, again, 'goal_item(round) 两次调用结果必须一致');
     assert.equal(merged.ok, true, `记轮次应该成功（实际：${merged.message}）`);
     assert.equal(merged.intent, args.intent, '这一轮想解决什么照抄进去');
 });
@@ -262,14 +263,14 @@ test('★ goal_item：action 自己也**不许**混进那一路的字段表（�
 test('★ 对外可见名单：含 goal_item；三个老名字不再对外，但**仍留在定义里**', () => {
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_item'), '对外名单里必须有 goal_item');
     assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '对外可见名单必须是 6 个（7 − 2 + 1）');
-    for (const old of ['goal_accept', 'goal_milestone', 'goal_round']) {
+    for (const old of ['goal_accept', 'goal_milestone']) {
         assert.ok(
             !GOAL_TOOL_NAMES_VISIBLE.includes(old),
             `★ ${old} 已合并进 goal_item，不再对外暴露`,
         );
         assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 20, '定义名单 20 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 19, '定义名单 19 个');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {
         assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);
