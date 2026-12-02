@@ -155,7 +155,6 @@ import {
 export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
     'goal_amend',
-    'goal_ack',
     'goal_accept',
     'goal_history',
     'goal_complete',
@@ -8800,16 +8799,6 @@ downgradeApproved = null,
             }, ['reason']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAmend,
-        },
-        {
-            name: 'goal_ack',
-            description: '记一次「允许范围内的探索」：这次做的事在契约的 allow 范围里，'
-                + '不需要修订契约。写清理由即可；这条记录不会改变修订号。',
-            parameters: strictObject({
-                reason: { type: 'string', description: '为什么这次探索在允许范围内（会原样记进台账）。' },
-            }, ['reason']),
-            output: GOAL_TOOL_OUTPUT,
-            execute: handleAck,
         },
         {
             name: 'goal_accept',

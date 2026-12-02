@@ -117,8 +117,8 @@ test('★★ P0-5 ack 真写账本：没契约时 ack 也要在账本里留一�
         state: async () => ({ phase: 'active', activation: 'armed', revision: 0 }),
     };
     const tool = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger }).find((item) => item.name === 'goal_ack');
-    assert.ok(tool, 'goal_ack 必须注册');
+    downgradeApproved: async () => true, ledger }).find((item) => item.name === 'goal_claim');
+    assert.ok(tool, 'goal_claim 必须注册');
 
     const result = await tool.execute({ reason: '契约没变，这一轮只是问了个问题' }, EXEC);
     assert.equal(result.ok, true);

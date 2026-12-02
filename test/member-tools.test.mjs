@@ -48,18 +48,18 @@ test('★★ 口径照抄先例：拿不到 goal_ack / goal_settle → false（�
 });
 
 test('★★ 工具齐全 → true（可写成员照旧能对账、能清账）', () => {
-    const writable = toolsWith(['goal_declare', 'goal_ack', 'goal_todo']);
+    const writable = toolsWith(['goal_declare', 'goal_claim', 'goal_todo']);
     const execution = { agent: AGENT };
     assert.equal(canUseGoalTools(writable, execution, ACK_TOOL_NAMES), true);
     assert.equal(canUseGoalTools(writable, execution, SETTLE_TOOL_NAMES), true);
-    assert.equal(canUseGoalTools(writable, execution, ['goal_ack', 'goal_todo']), true, '★ 多个名字全都要拿得到');
+    assert.equal(canUseGoalTools(writable, execution, ['goal_claim', 'goal_todo']), true, '★ 多个名字全都要拿得到');
     assert.equal(canDeclareGoalTools(writable, execution), true);
 });
 
 test('★★ 多名字：缺一个就算做不到（全都要有）', () => {
-    const half = toolsWith(['goal_ack']);
+    const half = toolsWith(['goal_claim']);
     const execution = { agent: AGENT };
-    assert.equal(canUseGoalTools(half, execution, ['goal_ack', 'goal_todo']), false,
+    assert.equal(canUseGoalTools(half, execution, ['goal_claim', 'goal_todo']), false,
         '★★ 只拿得到一个也不行 —— 清账那一步它做不了');
     assert.equal(canUseGoalTools(half, execution, ACK_TOOL_NAMES), true);
 });

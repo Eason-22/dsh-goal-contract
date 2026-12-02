@@ -48,7 +48,7 @@ test('★★ 自动轮里调 goal_ack：成功、写入 ack 条目，但**修订
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const ack = defs.find((def) => def.name === 'goal_ack');
+  const ack = defs.find((def) => def.name === 'goal_claim');
 
   const declared = await declare.execute({
     objective: '把自动轮对账做对：能 ack、不误记尾巴',

@@ -459,7 +459,7 @@ test('★ 判据改成「改不改东西」：不改东西的一律放行（无�
   for (const tool of [
     'goal_declare',
     'goal_amend',
-    'goal_ack',
+    'goal_claim',
     'goal_complete',
     'goal_history',
     'intake_elicit',

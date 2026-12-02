@@ -102,7 +102,7 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
     //   否则 goal_claim 会被自己的闸拦住 ⇒ 死锁。数量仍**精确匹配**（个数以下面的 deepEqual 为准，别在注释里写死数字）。
     // ★★★ task-A-3：再补上**合并后的对外待办入口** `goal_todo` —— 同一条理由：
     //   闸将来开开时它也必须能通行，否则 goal_todo 会被自己的闸拦住 ⇒ 死锁。
-    ['goal_ack', 'goal_amend', 'goal_claim', 'goal_contract', 'goal_debts', 'goal_declare', 'goal_history', 'goal_item', 'goal_lifecycle', 'goal_query', 'goal_todo'],
+    ['goal_amend', 'goal_claim', 'goal_contract', 'goal_debts', 'goal_declare', 'goal_history', 'goal_item', 'goal_lifecycle', 'goal_query', 'goal_todo'],
     '★ 对账类名单：既有对账动作，也含**自救出口**（claim / declare / 合并入口 goal_claim / goal_todo / goal_contract）',
   );
   // ★★★ t64：白名单里**每一个**工具都必须在真实工具注册表里存在（防幽灵工具再混进来）。

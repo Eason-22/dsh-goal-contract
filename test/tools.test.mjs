@@ -203,8 +203,8 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 17, '★ 定义清单必须是 17 个（前四个已下线）');
-  assert.ok(GOAL_TOOL_NAMES.includes('goal_ack'), '★ goal_ack 仍留在定义里');
+  assert.equal(GOAL_TOOL_NAMES.length, 16, '★ 定义清单必须是 16 个（前五个已下线）');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_history'), '★ goal_history 仍留在定义里');
@@ -309,8 +309,12 @@ test('goal_amend 没有内容可改 → 报错且不写账本', async () => {
 
 test('goal_ack：记录理由但不改 revision', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool, , ackTool] = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger });  await declareTool.execute({ objective: '做目标面板', allow: ['src/'] }, EXEC);
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger });
+  const declareTool = defs[0];
+  // ★ goal_ack 已下线：对账入口改按名字取 goal_claim（不再靠解构位置）
+  const ackTool = defs.find((d) => d.name === 'goal_claim');
+  await declareTool.execute({ objective: '做目标面板', allow: ['src/'] }, EXEC);
 
   const ack = await ackTool.execute({ reason: '在允许范围内试了一下新的写法' }, EXEC);
   assert.equal(ack.ok, true);
@@ -336,7 +340,7 @@ test('goal_history：按时间正序返回完整条目，含 reason 与 from/to'
   const named = (name) => defs.find((tool) => tool.name === name);
   const declareTool = named('goal_declare');
   const amendTool = named('goal_amend');
-  const ackTool = named('goal_ack');
+  const ackTool = named('goal_claim');
   const historyTool = named('goal_history');
   assert.ok(declareTool && amendTool && ackTool && historyTool, '四个工具都要按名字找到');
   await declareTool.execute({ objective: '做目标面板' }, EXEC);
@@ -2686,7 +2690,7 @@ test('★★ t78 敷衍理由识别：空/纯套话算敷衍，带依据的不�
 test('★★★ t78 ack 落账记指纹与 roundIntent，且读得回来；敷衍理由只提示不拒绝', async () => {
   const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
   const defs = roundToolsNS.buildGoalToolDefinitions({ ledger });
-  const ackTool = defs.find((def) => def.name === 'goal_ack');
+  const ackTool = defs.find((def) => def.name === 'goal_claim');
   const roundTool = defs.find((def) => def.name === 'goal_item');
 
   // 先立契约 + 落一条 round，再 ack（走真工具，不手工造对象）。
@@ -2708,7 +2712,7 @@ test('★★★ t78 ack 落账记指纹与 roundIntent，且读得回来；敷�
 test('★★★ t78 指纹查询：多次 ack 之间指纹变没变、每次的 roundIntent 一目了然', async () => {
   const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
   const defs = roundToolsNS.buildGoalToolDefinitions({ ledger });
-  const ackTool = defs.find((def) => def.name === 'goal_ack');
+  const ackTool = defs.find((def) => def.name === 'goal_claim');
   const exec = { agent: { session: { id: 's78b' } } };
 
   await ledger.append({ kind: 'declare', goalId: 's78b', revision: 1, at: Date.now(), reason: '立契约',
@@ -2775,7 +2779,7 @@ test('★★ t81 纯函数：连击历史里同一指纹能数对（121 连击�
 
 test('★★★ t81 未达阈值不提醒（19 次）', async () => {
     const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
-    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_ack');
+    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_claim');
     const exec = { agent: { session: { id: 's81a' } } };
     await ledger.append({ kind: 'declare', goalId: 's81a', revision: 1, at: Date.now(), reason: '立契约',
         to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] } });
@@ -2787,7 +2791,7 @@ test('★★★ t81 未达阈值不提醒（19 次）', async () => {
 
 test('★★★ t81 达到阈值提醒一次，且 ack 照旧成功落账', async () => {
     const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
-    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_ack');
+    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_claim');
     const exec = { agent: { session: { id: 's81b' } } };
     await ledger.append({ kind: 'declare', goalId: 's81b', revision: 1, at: Date.now(), reason: '立契约',
         to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] } });
@@ -2804,7 +2808,7 @@ test('★★★ t81 达到阈值提醒一次，且 ack 照旧成功落账', asyn
 
 test('★★★ t81 第 21 次 ack 不再重复提醒；amend 后可再提醒一次', async () => {
     const ledger = roundLedgerNS.createLedger(roundLedgerNS.memoryLedgerPort());
-    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_ack');
+    const ackTool = roundToolsNS.buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_claim');
     const exec = { agent: { session: { id: 's81c' } } };
     await ledger.append({ kind: 'declare', goalId: 's81c', revision: 1, at: Date.now(), reason: '立契约',
         to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] } });

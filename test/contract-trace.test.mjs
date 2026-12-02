@@ -47,7 +47,7 @@ test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要�
     reason: '用户明确要求挪位置',
   }, EXEC);
 
-  const acked = await toolOf(definitions, 'goal_ack').execute(
+  const acked = await toolOf(definitions, 'goal_claim').execute(
     { reason: '这一轮聊的是文档，契约仍然准确' },
     EXEC,
   );

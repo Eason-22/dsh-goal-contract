@@ -683,7 +683,7 @@ test('★★ 目标路由闸：人类回合 + conf≥0.6 + near 空 → 生成�
         for (const [name, args] of [
             ['pwsh', { command: 'echo hi' }],
             ['edit', { file_path: join(ctx.dir, 'y.txt') }],
-            ['goal_ack', { reason: '在允许范围内' }],
+            ['goal_claim', { reason: '在允许范围内' }],
         ]) {
             const passed = await routeCall(ctx.handlers, name, args);
             assert.equal(passed, undefined, `★ ${name}（有副作用）不再被路由闸拦`);
@@ -955,7 +955,7 @@ test('★★ 目标路由闸 isRouteBlockingTool：拦有副作用的，放行�
     assert.equal(isRouteBlockingTool('write'), true);
     assert.equal(isRouteBlockingTool('edit'), true);
     assert.equal(isRouteBlockingTool('pwsh'), true);
-    assert.equal(isRouteBlockingTool('goal_ack'), true, '★ 改账本也要拦');
+    assert.equal(isRouteBlockingTool('goal_claim'), true, '★ 改账本也要拦');
     assert.equal(isRouteBlockingTool('goal_item'), true);
     assert.equal(isRouteBlockingTool('goal_route'), false, '★ 出口不许拦');
     assert.equal(isRouteBlockingTool('read'), false);

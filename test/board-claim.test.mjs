@@ -84,7 +84,7 @@ test('★★★ t55/t56 合并闸文案：一条命令，参数齐全，能照�
         '★ 只能给这一条命令，且参数齐全能照抄');
     assert.match(text, /一条命令同时完成对账 \+ 看板 \+ 登记占用/u, '要说清「一条就够」');
     assert.equal(/goal_ack\(/u.test(text), false, '★ 合并闸的提示里不许再要求另调 goal_ack');
-    assert.equal(ACK_GATE_PASS_TOOLS.includes('goal_ack'), true, 'goal_ack 必须在放行名单里');
+    assert.equal(ACK_GATE_PASS_TOOLS.includes('goal_claim'), true, 'goal_claim 必须在放行名单里');
 });
 
 test('★★ t55 多会话才拦：单会话必须完全无感', () => {

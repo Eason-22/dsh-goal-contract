@@ -8611,19 +8611,6 @@ const rememberAction = (sessionId, execution) => {
                 //   `goal_ack` 的语义就是「我确认过这一轮用户的发言」，它本身就证明用户发过话。
                 //   但原来它只清「待对账」标记、**没设 userSpokeAt** ——
                 //   于是模型照做了 ack（还回「视为成功」），闸读的标记纹丝不动，照拦不误，死循环。
-                try {
-                    const ackTool = String(execution?.name ?? execution?.tool ?? '').trim();
-                    if (ackTool === 'goal_ack') {
-                        const ackSession = sessionIdOf(execution);
-                        // ★★★ t64（安全）：**绝不把 goal_ack 当成「用户刚发过话」的证据**。
-                        //   以前这里写 `userSpokeAt.set(ackSession, Date.now())` —— 模型只要调一次
-                        //   goal_ack，就能自己证明"用户说了话"，从而解开「改目标需要用户发话」那道闸。
-                        //   铁律：`userSpokeAt` 只能由**真实的用户输入**写入；ack 只写自己的 ackedAt
-                        //   （ackGateState 那边已经在 markAcked 里记了，这里不再重复写时间）。
-                    }
-                } catch (error) {
-                    logger.debug?.(`[${name}] ack 回写「用户发话」失败: ${error?.message ?? error}`);
-                }
                 // ── ★★ 目标路由闸（2026-11-11 goal-route-gate）────────────────────
                 //
                 // ★ 为什么放在**最前面**：有「待处理路由」时，这件事比别的都优先 ——
