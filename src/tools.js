@@ -156,7 +156,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_accept',
-    'goal_complete',
     'goal_owe',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
@@ -7098,7 +7097,7 @@ downgradeApproved = null,
             goalId,
             before: phaseBefore,
             after: 'complete',
-            trigger: 'goal_complete',
+            trigger: 'goal_lifecycle',
         });
         const entry = await ledger.append({
             goalId,
@@ -8923,21 +8922,6 @@ downgradeApproved = null,
             execute: handleAccept,
         },
         {
-            name: 'goal_complete',
-            description: '标记本次会话的目标已完成：写进账本（带完成时刻与原因），'
-                + '并把 DSH 原生目标一并收尾（自动续跑随之停止）。'
-                + '必须写清理由（至少 8 个字符）；已完成过的目标不用重复完成。'
-                + '★ 有未清欠账时**会被拒绝** —— 先用 goal_todo（action:"settle"）把欠账清掉。'
-                + '★★ 验收没做完（挂着的里程碑还有没标完成的）时**也会被拒绝**，'
-                + '并逐条告诉你还差哪几个 —— 先用 goal_item（action:"accept"）标完再收尾。',
-            parameters: strictObject({
-                reason: { type: 'string', description: `为什么这个目标算完成（至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）。` },
-                summary: { type: 'string', description: '一句话收尾说明（可选，进台账给面板显示）。' },
-            }, ['reason']),
-            output: GOAL_COMPLETE_OUTPUT,
-            execute: handleComplete,
-        },
-        {
             name: 'goal_owe',
             description: '记一条「欠账」：说过要做还没做的事。'
                 + '四种类型：promise（承诺）/ owed（欠交付）/ loose-end（尾巴）/ temp-file（临时文件）。'
@@ -10222,7 +10206,7 @@ export function createNativeGoalSync({
         if (!goalsService || typeof goalsService.get !== 'function' || typeof goalsService.complete !== 'function') {
             const reason = '宿主没有 goals 服务';
             logger?.warn?.(`[dsh-goal-contract] ${reason}（原生目标没收尾，看板的完成记录照写）`);
-            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
+            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
             return { status: 'degraded', reason };
         }
         const candidates = agentId ? [agentId] : agentIdCandidates(exec);
@@ -10230,7 +10214,7 @@ export function createNativeGoalSync({
         if (!agent) {
             const reason = '拿不到活着的 agent';
             logger?.warn?.(`[dsh-goal-contract] ${reason}（原生目标没收尾，看板的完成记录照写）`);
-            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
+            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
             return { status: 'degraded', reason };
         }
         // ★ 主会话判定：**判不了（degraded）与成员（member）分开说**，不许混成一个 false。
@@ -10241,7 +10225,7 @@ export function createNativeGoalSync({
             const reason = `判不了主会话（${verdict.reason}）`;
             logger?.warn?.(`[dsh-goal-contract] ${reason}：${verdict.message}（原生目标没收尾，看板的完成记录照写）`);
             decideDegradedOnce(
-                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' },
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' },
                 `${String(agent?.id ?? '')}|${verdict.reason}`,
             );
             return { status: 'degraded', reason, detail: verdict.message };
@@ -10256,7 +10240,7 @@ export function createNativeGoalSync({
         } catch (error) {
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 读原生目标状态失败（按降级处理）: ${reason}`);
-            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
+            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
             return { status: 'degraded', reason };
         }
         // 没有原生目标 → 没有可结的（**不调 complete**，如实说）。
@@ -10269,7 +10253,7 @@ export function createNativeGoalSync({
         } catch (error) {
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 原生目标收尾失败（降级，看板的完成记录照写）: ${reason}`);
-            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_complete' });
+            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
             return { status: 'degraded', reason };
         }
     };

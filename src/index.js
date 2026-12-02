@@ -3623,7 +3623,6 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_amend',
     'goal_accept',
     'goal_route',
-    'goal_complete',
     // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）
     //   也进这份名单 —— 它记了对账、登记了看板占用，属于「动了进度状态」，要触发「用表格汇报进度」。
     'goal_claim',

@@ -45,7 +45,7 @@ test('★ 168-① 验收**还没做完**：挂那条验收的欠账 → 挡路 +
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168a' } } };
     const owe = defs.find((d) => d.name === 'goal_owe');
-    const complete = defs.find((d) => d.name === 'goal_complete');
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
     await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
@@ -58,7 +58,7 @@ test('★ 168-① 验收**还没做完**：挂那条验收的欠账 → 挡路 +
     assert.equal(listed.coveredByMilestone.length, 0, '★ 不许被误吞进 coveredByMilestone');
 
     // 闸：主清单在追的 → 也必须挡路（口径一致）。
-    const done = await complete.execute({ reason: '这个理由写得够长，能过长度门槛' }, exec);
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
     assert.equal(done.ok, false, '★★ goal_complete 必须被这条欠账挡住');
     assert.match(String(done.message), /还有 1 条欠账没清/, '★ 拒绝文案要说清还欠几条');
     assert.match(String(done.message), /挂第一条的账/, '★ 拒绝文案要逐条列出欠的是什么');
@@ -98,7 +98,7 @@ test('★★ 168-② 验收**已经做完**：挂那条验收的欠账 → **不
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168b' } } };
     const owe = defs.find((d) => d.name === 'goal_owe');
-    const complete = defs.find((d) => d.name === 'goal_complete');
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
     await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
@@ -111,7 +111,7 @@ test('★★ 168-② 验收**已经做完**：挂那条验收的欠账 → **不
     assert.equal(listed.coveredByMilestone[0].coveredBy, '第一条验收');
 
     // ★★ 闸：同一条欠账**不许再挡路**（口径与上面那行一致）。
-    const done = await complete.execute({ reason: '这个理由写得够长，能过长度门槛' }, exec);
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
     assert.equal(done.ok, true, `★★ goal_complete 不许被这条欠账挡住（实际：${done.message}）`);
     assert.equal(done.state, 'complete');
     assert.match(String(done.message), /另有 1 条欠账挂在/, '★ 完成文案要说清「有几条不挡路」（别让数字对不上时用户以为记错了）');
@@ -138,7 +138,7 @@ test('★ 168-③ 对照：**没挂验收**的欠账 → 照旧挡路 + 留在�
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168c' } } };
     const owe = defs.find((d) => d.name === 'goal_owe');
-    const complete = defs.find((d) => d.name === 'goal_complete');
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
     await owe.execute({ type: 'promise', content: '不挂的账', evidence: 'b.md' }, exec);
@@ -147,7 +147,7 @@ test('★ 168-③ 对照：**没挂验收**的欠账 → 照旧挡路 + 留在�
     assert.equal(listed.debts.length, 1, '★ 没挂验收 → 欠账留在主清单');
     assert.equal(listed.coveredByMilestone.length, 0);
 
-    const done = await complete.execute({ reason: '这个理由写得够长，能过长度门槛' }, exec);
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
     assert.equal(done.ok, false, '★★ 没挂验收的欠账必须照旧挡路');
     assert.match(String(done.message), /还有 1 条欠账没清/);
 });
@@ -173,7 +173,7 @@ test('★ 168-④ 对照：挂了**契约里没有**的验收 → 照旧挡路 +
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168d' } } };
     const owe = defs.find((d) => d.name === 'goal_owe');
-    const complete = defs.find((d) => d.name === 'goal_complete');
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
     // 挂了「第 9 条」，但契约里只有 1 条 → 匹配不上 → 必须留在主清单、照旧挡路。
@@ -183,7 +183,7 @@ test('★ 168-④ 对照：挂了**契约里没有**的验收 → 照旧挡路 +
     assert.equal(listed.debts.length, 1, '★ 匹配不上验收 → 欠账必须留在主清单（不许误吞）');
     assert.equal(listed.coveredByMilestone.length, 0);
 
-    const done = await complete.execute({ reason: '这个理由写得够长，能过长度门槛' }, exec);
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
     assert.equal(done.ok, false, '★★ 匹配不上验收的欠账必须照旧挡路');
     assert.match(String(done.message), /还有 1 条欠账没清/);
 });
@@ -222,7 +222,7 @@ test('★ 168-⑤ 两条混着：一已完成一没完成 → 只有没完成的
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168e' } } };
     const owe = defs.find((d) => d.name === 'goal_owe');
-    const complete = defs.find((d) => d.name === 'goal_complete');
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
     await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
@@ -234,7 +234,7 @@ test('★ 168-⑤ 两条混着：一已完成一没完成 → 只有没完成的
     assert.equal(listed.coveredByMilestone.length, 1);
     assert.equal(listed.coveredByMilestone[0].content, '挂第二条的账');
 
-    const done = await complete.execute({ reason: '这个理由写得够长，能过长度门槛' }, exec);
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
     assert.equal(done.ok, false, '★★ 还没完成那条仍然挡路');
     assert.match(String(done.message), /还有 1 条欠账没清/, '★ 挡路的条数必须正好是 1');
     assert.match(String(done.message), /挂第一条的账/, '★ 挡路的必须是没完成那条');

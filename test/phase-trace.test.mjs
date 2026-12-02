@@ -55,16 +55,16 @@ test('★★ 纯函数：phase 归约与变化判定（没变就不许产生记�
   assert.equal(phaseOfEntries([{ kind: 'declare' }, { kind: 'complete', state: '瞎写的状态' }]), 'active',
     '★ 白名单外的 state 一律丢弃');
 
-  const same = phaseChangeRecord('active', 'active', 'goal_complete');
+  const same = phaseChangeRecord('active', 'active', 'goal_lifecycle');
   assert.equal(same.changed, false, '★★ 没变不许记');
   assert.equal(same.reason, '', '★ 没变就不该有原因文案');
 
-  const moved = phaseChangeRecord('active', 'complete', 'goal_complete');
+  const moved = phaseChangeRecord('active', 'complete', 'goal_lifecycle');
   assert.equal(moved.changed, true);
   assert.equal(moved.from, 'active');
   assert.equal(moved.to, 'complete');
   assert.ok(moved.reason.length > 0, '★★ 变了就必须带原因');
-  assert.match(moved.reason, /goal_complete/u, '★ 原因里要能看到是谁触发的');
+  assert.match(moved.reason, /goal_lifecycle/u, '★ 原因里要能看到是谁触发的');
 });
 
 test('★ 归约与 ledger.reduceGoalState 口径一致（两处算法不许漂）', () => {
@@ -83,7 +83,7 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const complete = defs.find((def) => def.name === 'goal_complete');
+  const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   // ★★ t43：口径改了 —— 首次声明是「空 → active」，那是**变化**（目标诞生），必须留痕。
@@ -93,7 +93,7 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
   assert.equal(String(bornPhases[0].to ?? ''), 'active', '★ 诞生后是 active');
   assert.match(String(bornPhases[0].reason), /无 → active/u, '★ 理由写「无 → active」，不许留空白箭头');
 
-  const done = await complete.execute({ reason: REASON }, EXEC);
+  const done = await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal(done.ok, true, `标完成必须成功（实际：${done.message}）`);
 
   const phases = await phasesOf(ledger);
@@ -101,7 +101,7 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
   assert.equal(phases[1].from, 'active');
   assert.equal(phases[1].to, 'complete');
   assert.ok(String(phases[0].reason ?? '').length > 0, '★★ 必须带原因（from/to/reason 三样齐全）');
-  assert.match(String(phases[1].reason), /goal_complete/u, '★ 原因里写清是谁触发的');
+  assert.match(String(phases[1].reason), /goal_lifecycle/u, '★ 原因里写清是谁触发的（第十组起写 goal_lifecycle）');
   assert.equal(reducePhaseTrail(await ledger.history(GOAL)).length, 2, '★ 轨迹归约能读回来');
   assert.equal(LEDGER_ALL_KINDS.includes('phase'), true, '★ 新 kind 必须进 LEDGER_ALL_KINDS');
 });
@@ -111,11 +111,11 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const complete = defs.find((def) => def.name === 'goal_complete');
+  const complete = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_amend');
 
   await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
-  await complete.execute({ reason: REASON }, EXEC);
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '诞生一条 + 完成时记一条');
 
   const back = await amend.execute({
@@ -136,11 +136,11 @@ test('★★ 反证：complete 之后又 complete（状态没变）不许再记�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const complete = defs.find((def) => def.name === 'goal_complete');
+  const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
-  await complete.execute({ reason: REASON }, EXEC);
-  await complete.execute({ reason: '再确认一次已完成' }, EXEC);
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);
+  await complete.execute({ action: 'complete', reason: '再确认一次已完成' }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '★★ phase 没变就不许加记录（诞生 1 + 首次完成 1）');
 });
 
@@ -150,7 +150,7 @@ test('★★ complete-blocked：被欠账拦下时 phase 一个字都不动（�
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
   const owe = defs.find((def) => def.name === 'goal_owe');
-  const complete = defs.find((def) => def.name === 'goal_complete');
+  const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   const owed = await owe.execute({
@@ -160,7 +160,7 @@ test('★★ complete-blocked：被欠账拦下时 phase 一个字都不动（�
   }, EXEC);
   assert.equal(owed.ok, true, `记欠账必须成功（实际：${owed.message}）`);
 
-  const blocked = await complete.execute({ reason: REASON }, EXEC);
+  const blocked = await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal(blocked.ok, false, '★ 有未清欠账时标完成必须被拒');
 
   const entries = await ledger.history(GOAL);
@@ -208,7 +208,7 @@ test('★★ t43 反证：active→active 与 →空 不记；空→active 与 a
   const born = phaseChangeRecord('', 'active', 'goal_declare');
   assert.equal(born.changed, true, '★★ 空 → active 必须算变化（目标诞生）');
   assert.match(born.reason, /无 → active/u, '★ 理由用「无」表示没有先前状态');
-  const done = phaseChangeRecord('active', 'complete', 'goal_complete');
+  const done = phaseChangeRecord('active', 'complete', 'goal_lifecycle');
   assert.equal(done.changed, true, '★ active → complete 必须算变化');
   assert.match(done.reason, /active → complete/u);
 });

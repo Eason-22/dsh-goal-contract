@@ -85,7 +85,7 @@ test('改目标 → 必须被拦（deny），且理由里写清「要改的是�
 
 test('别的工具一条都不许拦', () => {
   const { gate } = makeGate();
-  for (const name of ['goal_debts', 'goal_todo', 'goal_complete', 'goal_query', 'read', 'edit', 'pwsh']) {
+  for (const name of ['goal_debts', 'goal_todo', 'goal_lifecycle', 'goal_query', 'read', 'edit', 'pwsh']) {
     assert.equal(gate({ name, sessionId: 's1', arguments: {} }), null, `${name} 不该被目标变更闸拦`);
   }
   assert.equal(gate(null), null, '拿不到调用也要放行（不能因为闸自己出错就全禁）');

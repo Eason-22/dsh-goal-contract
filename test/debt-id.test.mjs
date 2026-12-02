@@ -81,8 +81,8 @@ test('★ P0-1：goal_debts 的人读 message 里每条都带 [id]', async () =>
 
 test('★ P0-1：goal_complete 被拒时，列出的每条欠账都带 [id]', async () => {
     // 有未清欠账 → complete 一定被拒，拒绝信息里会列出这些欠账。
-    const tool = toolOf(ledgerWith([debt()]), 'goal_complete');
-    const result = await tool.execute({ what: 'debts', reason: '活都干完了，收工' }, EXEC);
+    const tool = toolOf(ledgerWith([debt()]), 'goal_lifecycle');
+    const result = await tool.execute({ action: 'complete', reason: '活都干完了，收工' }, EXEC);
     assert.notEqual(result.ok, true, '有未清欠账时 complete 必须被拒');
     const text = String(result.message ?? '');
     assert.match(text, /\[d71-mw666d3s\]/, '拒绝信息里必须给出 id，否则用户清不了账');

@@ -47,8 +47,7 @@ test('① 有 2 条异常提醒 → 成功回执里出现「另有 2 条工具�
         check: TOOL_ANOMALY_CHECK_ID,
     });
 
-    const result = await defs.find((d) => d.name === 'goal_complete').execute(
-        { reason: '这个目标已经做完了（测试用）' },
+    const result = await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
         exec,
     );
     assert.equal(result.ok, true, '异常提醒是纯提醒，不许挡收尾');
@@ -67,8 +66,7 @@ test('② 对照组：没有异常提醒 → 回执里一个字都不加（连�
         exec,
     );
 
-    const result = await defs.find((d) => d.name === 'goal_complete').execute(
-        { reason: '这个目标已经做完了（测试用）' },
+    const result = await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
         exec,
     );
     assert.equal(result.ok, true, '没有异常提醒时照常完成');
@@ -95,8 +93,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
         evidence: 'tools/result：pwsh 连续失败 3 次',
         check: TOOL_ANOMALY_CHECK_ID,
     });
-    const okA = await defsA.find((d) => d.name === 'goal_complete').execute(
-        { reason: '这个目标已经做完了（测试用）' },
+    const okA = await defsA.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
         execA,
     );
     assert.equal(okA.ok, true, '★★ 异常提醒是纯提醒，绝不许挡收尾');
@@ -117,8 +114,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
         content: '欠一条承诺',
         evidence: 'docs/x.md',
     });
-    const blocked = await defsB.find((d) => d.name === 'goal_complete').execute(
-        { reason: '这个目标已经做完了（测试用）' },
+    const blocked = await defsB.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
         execB,
     );
     assert.equal(blocked.ok, false, '★★ 有真欠账时必须照旧被拒（闸没坏）');
@@ -142,8 +138,7 @@ test('④ 异常提醒不许被写成欠账：回执里没有「欠」字，且�
         check: TOOL_ANOMALY_CHECK_ID,
     });
 
-    const result = await defs.find((d) => d.name === 'goal_complete').execute(
-        { reason: '这个目标已经做完了（测试用）' },
+    const result = await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
         exec,
     );
     assert.equal(result.ok, true);

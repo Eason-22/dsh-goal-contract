@@ -263,12 +263,12 @@ test('goal_complete：有未清欠账 → 拒绝，并逐条列出欠的是什�
   const ledger = createLedger(memoryLedgerPort());
   const declare = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_declare');
   const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_owe');
-  const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_complete');
+  const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
   await declare.execute({ objective: '做完欠账功能' }, EXEC);
   await owe.execute({ type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
   await owe.execute({ type: 'owed', content: '给用户那版方案', evidence: 'plan.md' }, EXEC);
 
-  const refused = await complete.execute({ reason: '做完了应该收工了' }, EXEC);
+  const refused = await complete.execute({ action: 'complete', reason: '做完了应该收工了' }, EXEC);
   assert.equal(refused.ok, false);
   assert.match(refused.message, /还有 2 条欠账/);
   assert.match(refused.message, /补 README/);
@@ -286,11 +286,11 @@ test('goal_complete：欠账清完 → 允许完成', async () => {
   const declare = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_declare');
   const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_owe');
   const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_complete');
+  const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
   await declare.execute({ objective: '做完欠账功能' }, EXEC);
   const created = await owe.execute({ type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
   await settle.execute({ action: 'settle', id: created.debtId, how: 'done' }, EXEC);
-  const done = await complete.execute({ reason: '欠账都清了，可以收工' }, EXEC);
+  const done = await complete.execute({ action: 'complete', reason: '欠账都清了，可以收工' }, EXEC);
   assert.equal(done.ok, true);
   assert.equal(done.state, 'complete');
   assert.equal((await ledger.state('s1')).state, 'complete');
@@ -951,9 +951,8 @@ test('F-E 标完成被拒：账本里留一条 complete-blocked（面板上查�
     await service.debts.add({
       sessionId: 's1', type: 'promise', content: '补 README', evidence: 'docs/README.md',
     });
-    const complete = definitions.find((tool) => tool.name === 'goal_complete');
-    const result = await complete.execute(
-      { reason: '做完了，标完成（这条理由只是测试用的）' },
+    const complete = definitions.find((tool) => tool.name === 'goal_lifecycle');
+    const result = await complete.execute({ action: 'complete', reason: '做完了，标完成（这条理由只是测试用的）' },
       { agent: { session: { id: 's1' } } },
     );
     assert.equal(result.ok, false, '有欠账不许标完成');
@@ -1285,8 +1284,7 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
     assert.equal(debts[0].waivePending, true, '模型自己豁免的 → 待用户确认');
 
     // ④ 豁免期间：不再阻塞标完成。
-    const during = await definitions.find((tool) => tool.name === 'goal_complete').execute(
-      { reason: '豁免过了，这条不用再追了（测试用）' },
+    const during = await definitions.find((tool) => tool.name === 'goal_lifecycle').execute({ action: 'complete', reason: '豁免过了，这条不用再追了（测试用）' },
       exec,
     );
     assert.equal(during.ok, true, '豁免后不该再被欠账闸拦住');
@@ -1300,8 +1298,7 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
     assert.equal(after.length, 1, '豁免的记录还在账本里');
     assert.equal(after[0].status, 'open', 'reopen 之后回到未清');
     assert.equal(after[0].waivedBy, '', '豁免痕迹清掉');
-    const blocked = await definitions.find((tool) => tool.name === 'goal_complete').execute(
-      { reason: 'reopen 之后又欠着了（测试用）' },
+    const blocked = await definitions.find((tool) => tool.name === 'goal_lifecycle').execute({ action: 'complete', reason: 'reopen 之后又欠着了（测试用）' },
       exec,
     );
     assert.equal(blocked.ok, false, 'reopen 之后重新参与 goal_complete 的硬拦');

@@ -71,7 +71,7 @@ const buildFullLedger = async () => {
   const amend = defs.find((def) => def.name === 'goal_amend');
   const owe = defs.find((def) => def.name === 'goal_owe');
   const settle = defs.find((def) => def.name === 'goal_todo');
-  const complete = defs.find((def) => def.name === 'goal_complete');
+  const complete = defs.find((def) => def.name === 'goal_lifecycle');
   const history = defs.find((def) => def.name === 'goal_query');
 
   await declare.execute({ objective: '把采集器补齐', acceptance: ['四维都能读'] }, EXEC);
@@ -83,7 +83,7 @@ const buildFullLedger = async () => {
     const done = await settle.execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
     assert.equal(done.ok, true, `清账要成功（实际：${done.message}）`);
   }
-  await complete.execute({ reason: REASON }, EXEC);
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);
 
   // 采样：真实入口是宿主侧采样器，这里直接落一条同口径条目（字段与写入端一致）。
   const writer = createLedger(port);

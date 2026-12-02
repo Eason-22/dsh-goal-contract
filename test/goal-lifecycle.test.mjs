@@ -114,11 +114,11 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
     // ★ 对外可见名单：真机只暴露 goal_lifecycle，老两个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '对外名单里必须有 goal_lifecycle');
     assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '对外可见名单必须是 6 个（7 − 2 + 1）');
-    for (const old of ['goal_declare', 'goal_complete']) {
+    for (const old of ['goal_declare']) {
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
         assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 12, '定义名单 12 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 11, '定义名单 11 个');
 });
 
 test('★ goal_lifecycle{action:"declare"} ≡ goal_declare（同一个 handler，返回值逐字段相同）', async () => {
@@ -139,7 +139,7 @@ test('★ goal_lifecycle{action:"declare"} ≡ goal_declare（同一个 handler�
     );
 });
 
-test('★ goal_lifecycle{action:"complete"} ≡ goal_complete（同一个 handler，返回值逐字段相同）', async () => {
+test('★ goal_lifecycle{action:"complete"}：两个独立实例、同输入 ⇒ 返回值逐字段相同', async () => {
     const a = freshDefs();
     const b = freshDefs();
     await toolOf(a.defs, 'goal_lifecycle').execute({ action: 'declare', ...DECLARE_ARGS }, EXEC);
@@ -147,13 +147,13 @@ test('★ goal_lifecycle{action:"complete"} ≡ goal_complete（同一个 handle
     const reason = '登录页按钮已经真的变成深蓝了';
     const merged = await toolOf(a.defs, 'goal_lifecycle')
         .execute({ action: 'complete', reason }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_complete').execute({ reason }, EXEC);
-    assert.deepEqual(merged, legacy, 'goal_lifecycle(complete) 必须与 goal_complete 返回同一个东西');
+    const legacy = await toolOf(b.defs, 'goal_lifecycle').execute({ action: 'complete', reason }, EXEC);
+    assert.deepEqual(merged, legacy, '两个独立实例调同一个入口，返回值必须逐字段相同');
     assert.equal(merged.ok, true);
     assert.equal(merged.status, 'ok');
 });
 
-test('★ goal_lifecycle{action:"abandon"} ≡ goal_complete（同一路，靠 reason 区分）', async () => {
+test('★ goal_lifecycle{action:"abandon"}：与 complete 走同一条路，靠 reason 区分', async () => {
     const a = freshDefs();
     const b = freshDefs();
     await toolOf(a.defs, 'goal_lifecycle').execute({ action: 'declare', ...DECLARE_ARGS }, EXEC);
@@ -161,7 +161,7 @@ test('★ goal_lifecycle{action:"abandon"} ≡ goal_complete（同一路，靠 r
     const reason = '需求方改主意了，这条目标作废';
     const merged = await toolOf(a.defs, 'goal_lifecycle')
         .execute({ action: 'abandon', reason }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_complete').execute({ reason }, EXEC);
+    const legacy = await toolOf(b.defs, 'goal_lifecycle').execute({ action: 'complete', reason }, EXEC);
     assert.deepEqual(merged, legacy, 'abandon 与 complete 走同一条路，返回值必须逐字段相同');
     assert.equal(merged.ok, true);
     // ★ abandon **不单独做一种 kind**（用户拍板「都算结束，另加一句话写原因」）。

@@ -523,10 +523,10 @@ test('★★ t11 F-K：内容一字未改的重复 declare → 硬拒；已完�
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
   const declare = toolOf(defs, 'goal_declare');
-  const complete = toolOf(defs, 'goal_complete');
+  const complete = toolOf(defs, 'goal_lifecycle');
   const declared = await declare.execute({ objective: '把面板做完', acceptance: ['跑通测试'] }, EXEC);
   assert.equal(declared.ok, true, `首次声明必须成功（实际：${declared.message}）`);
-  const done = await complete.execute({ reason: '做完了，收工可以结案了' }, EXEC);
+  const done = await complete.execute({ action: 'complete', reason: '做完了，收工可以结案了' }, EXEC);
   assert.equal(done.ok, true, `标完成必须成功（实际：${done.message}）`);
   assert.equal((await ledger.state(EXEC.agent.session.id)).state, 'complete', '★ 先确认目标确实已完成');
 

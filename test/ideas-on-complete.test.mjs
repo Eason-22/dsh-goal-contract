@@ -36,7 +36,7 @@ test('★ #85 目标完成后：未完结事项逐条摆出来（原文 + 条数
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 ID1', acceptance: ['ID1-1 能过'] }, EXEC);
 
-  const result = await named('goal_complete').execute({ reason: '这条目标已经做完了（测试用）' }, EXEC);
+  const result = await named('goal_lifecycle').execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, EXEC);
   assert.equal(result.ok, true, '未完结事项**不挡**目标完成（它们不是欠账）');
   assert.equal(result.ideasCount, 1, '条数 = 1（摆出来时数得清）');
   assert.equal(
@@ -56,7 +56,7 @@ test('★ #85 没有未完结事项时：不打扰（ideasCount=0、正文不出
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 ID2', acceptance: ['ID2-1 能过'] }, EXEC);
 
-  const result = await named('goal_complete').execute({ reason: '这条目标已经做完了（测试用）' }, EXEC);
+  const result = await named('goal_lifecycle').execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, EXEC);
   assert.equal(result.ok, true, '没有任何想法时照常完成');
   assert.equal(result.ideasCount, 0, '条数为 0');
   assert.deepEqual(result.pendingIdeas, [], '空数组（不是缺字段）');
