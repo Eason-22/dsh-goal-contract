@@ -94,6 +94,26 @@ export const DEBT_KINDS = Object.freeze(['promise', 'owed', 'loose-end', 'temp-f
 export const ANOMALY_KIND = 'anomaly';
 
 /**
+ * 面板载荷**放行**的类型（白名单 ∪ 异常提醒）。
+ *
+ * ★ 为什么要有这份「并集」（2026-12-02 task-34 真机读数）：
+ *   面板第 2 列那个「异常提醒（纯提醒，不用处理）」分组**从上线起一直是空的** ——
+ *   服务端 `buildDebtsPayload` / `buildWaivedDebtsPayload` 两处都按
+ *   `DEBT_KINDS.includes(type)` 过滤，而 `ANOMALY_KIND` **不在**那四类里
+ *   ⇒ 异常提醒被整条 continue 掉 ⇒ 面板一条都拿不到。
+ * ★ 为什么**不**把 `anomaly` 塞进 {@link DEBT_KINDS}：
+ *   `DEBT_KINDS` 是「欠账类型」的白名单，它同时管着**账本欠账载荷**与
+ *   **`goal_debts` 工具 output.schema 的 enum** —— 把 anomaly 塞进去，
+ *   2026-11-28 那次「越界 → 整只工具报废」的事故就会重演
+ *   （那条主清单的 kind enum 只放行四类欠账，混进 anomaly 整次输出被判 invalid）。
+ * ★ 所以这里取**并集**：`DEBT_KINDS`（四类欠账）∪ `{ ANOMALY_KIND }`（异常提醒）。
+ *   · 白名单过滤**仍在**（不认识的类型照旧丢掉 —— 载荷层不做显示决策，但也不放脏数据）；
+ *   · 异常提醒能进载荷 → 面板那个分组终于有内容；
+ *   · 异常提醒**仍然不是欠账**：不进「还有 N 条没清」（见 {@link openDebts}）。
+ */
+export const DEBT_PAYLOAD_KINDS = Object.freeze([...DEBT_KINDS, ANOMALY_KIND]);
+
+/**
  * 异常提醒的**默认 check id**（模型自己记的提醒用它）。
  *
  * ★ 身份靠 `check` 认（不是靠类型）—— 见 {@link isAnomalyDebt}。

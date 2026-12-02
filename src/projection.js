@@ -337,8 +337,10 @@ export function createGoalContractStatePublisher({
             try {
                 payload = await readPayload(sessionId);
             } catch (error) {
-                logger?.debug?.(
-                    `[dsh-goal-contract] 读状态失败（不推送）：${error?.message ?? error}`,
+                // ★ 2026-12-02：原来这里是 debug —— 真机上「界面不更新、又没有任何报错」正是
+                //   这条路径静默吞掉的。改成 warn：不推送必须能在日志里看见。
+                logger?.warn?.(
+                    `[dsh-goal-contract] 读状态失败（不推送，界面将停在旧数据）：${error?.message ?? error}`,
                 );
                 return { appended: false, reason: 'read-failed' };
             }
@@ -353,12 +355,20 @@ export function createGoalContractStatePublisher({
             try {
                 session = resolveSession(sessionId);
             } catch (error) {
-                logger?.debug?.(
-                    `[dsh-goal-contract] 取会话对象失败（不推送）：${error?.message ?? error}`,
+                logger?.warn?.(
+                    `[dsh-goal-contract] 取会话对象失败（不推送，界面将停在旧数据）：${error?.message ?? error}`,
                 );
                 return { appended: false, reason: 'no-session-handle' };
             }
             if (!session || typeof session.append !== 'function') {
+                // ★ 2026-12-02：这一条原来**完全静默**（只有返回值，连日志都没有）。
+                //   它是「事件驱动整条链没跑通」最可能死掉的地方，必须留下痕迹。
+                logger?.warn?.(
+                    `[dsh-goal-contract] 拿不到会话对象（不推送，界面将停在旧数据）：sessionId=${sessionId}，` +
+                    `agent=${session === null || session === undefined ? String(session) : typeof session}，` +
+                    `hasAppend=${typeof (session && session.append)}。` +
+                    '多半是 ctx.agents.get() 的返回形状与预期不同（预期 agent.session 或 agent 本身带 .append）。',
+                );
                 return { appended: false, reason: 'no-session-handle' };
             }
             try {

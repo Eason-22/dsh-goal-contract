@@ -49,6 +49,7 @@ import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
 // ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
 import { acceptanceItems, findMilestone } from './ledger.js';
 import {
+    DEBT_PAYLOAD_KINDS,
     DEBT_WAIVE_REASON_MIN,
     buildBlockNotices,
     debtSeverity,
@@ -1486,7 +1487,12 @@ debts, now = Date.now()) {
         if (!debt || typeof debt !== 'object' || Array.isArray(debt)) continue;
         const id = typeof debt.id === 'string' ? debt.id.trim() : '';
         const type = typeof debt.type === 'string' ? debt.type : '';
-        if (id === '' || !DEBT_KINDS.includes(type)) continue;
+        // ★ 放行「四类欠账 ∪ 异常提醒」（白名单过滤**仍在**：不认识的类型照旧丢掉）。
+        //   ★ 为什么不是 DEBT_KINDS：异常提醒的类型是 'anomaly'（**不在**那四类里），
+        //     照旧按 DEBT_KINDS 过滤的话它会被整条 continue 掉 ——
+        //     面板那个「异常提醒」分组因此从上线起一直是空的（2026-12-02 task-34）。
+        //   ★ 异常提醒**仍然不是欠账**：不进「还有 N 条没清」（服务端 openDebts 那一层滤）。
+        if (id === '' || !DEBT_PAYLOAD_KINDS.includes(type)) continue;
         const at = Number(debt.at) || 0;
         out.push({
             id,
@@ -1573,7 +1579,10 @@ export function buildWaivedDebtsPayload(debts, now = Date.now()) {
         if (!debt || typeof debt !== 'object' || Array.isArray(debt)) continue;
         const id = typeof debt.id === 'string' ? debt.id.trim() : '';
         const type = typeof debt.type === 'string' ? debt.type : '';
-        if (id === '' || !DEBT_KINDS.includes(type)) continue;
+        // ★ 同一份放行名单（与上面那个 builder 口径一致，见 DEBT_PAYLOAD_KINDS）：
+        //   「四类欠账 ∪ 异常提醒」。异常提醒的类型是 'anomaly'，不在四类里 ——
+        //   照旧按 DEBT_KINDS 过滤的话它会被整条 continue 掉。
+        if (id === '' || !DEBT_PAYLOAD_KINDS.includes(type)) continue;
         // ★ 只有**豁免**的（settleHow === 'waive'）才进这一份；普通清掉的仍不显示。
         if (debt.settleHow !== 'waive') continue;
         const waivedAt = Number(debt.waivedAt) || 0;

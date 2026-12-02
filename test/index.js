@@ -61,6 +61,9 @@ import './debts-query.test.mjs';
 // ★★ t39（2026-11-28 真机事故）：「异常提醒」越界 → goal_debts 整只工具报废（70 个会话）。
 //   产出侧拆出 anomalies 数组 + DEBT_KINDS 白名单兜底 —— 5 条行为级用例。
 import './debts-anomaly-split.test.mjs';
+// ★★ task-34：面板「异常提醒」分组从上线起一直是空的（服务端白名单把 anomaly 整条滤掉）。
+//   放行 anomaly + 白名单过滤仍在 + 「还有 N 条没清」不计入异常提醒 —— 3 条行为级用例。
+import './debts-anomaly-filter.test.mjs';
 import './board.test.mjs';
 // ★★ t62 看板闸改「隐式占用」：写文件自动登记占用（一律放行，只提示）—— 5 条行为级用例。
 import './lane-board-implicit.test.mjs';
