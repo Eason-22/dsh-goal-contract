@@ -164,7 +164,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_settle',
     'goal_debts',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
-    'goal_contract_claim',
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
     //   ★ 本插件**定义**的工具（老名字都还在，老测试照常能调）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
@@ -8921,21 +8920,6 @@ downgradeApproved = null,
             }, ['id', 'how']),
             output: DEBT_TOOL_OUTPUT,
             execute: handleSettle,
-        },
-        {
-            // ★★ t56：合并闸 —— 一次调用同时完成「对账 + 查看板 + 登记占用」。
-            //   用户拍板：不要再让人先 goal_ack 再记看板两件事。
-            name: 'goal_contract_claim',
-            description: '开工/派活前调用一次，一次完成三件事：①记一次对账（本轮不再被对账闸拦）；'
-                + '②返回当前占用看板（谁在改哪些文件）；③把「本会话要动的 repo + scope」登记进看板，'
-                + '干完由任务终结/会话结束自动清掉，不用手工清。',
-            parameters: strictObject({
-                repo: { type: 'string', description: '仓库根（绝对路径）或仓名。' },
-                scope: { type: 'array', items: { type: 'string' }, description: '本会话/本任务即将动的文件或目录列表。' },
-                note: { type: 'string', description: '可选：这次占用的一句话说明（只留痕，不参与判定）。' },
-            }, ['repo', 'scope']),
-            output: BOARD_CLAIM_OUTPUT,
-            execute: handleContractClaim,
         },
         {
             // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 的**合并入口**。
