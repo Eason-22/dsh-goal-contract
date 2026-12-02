@@ -29,8 +29,8 @@ function fileLedger(file) {
 
 function statusTool(ledger) {
     const definitions = buildGoalToolDefinitions({ ledger });
-    const tool = definitions.find((one) => one.name === 'goal_status');
-    assert.ok(tool, '注册表里必须有 goal_status');
+    const tool = definitions.find((one) => one.name === 'goal_query');
+    assert.ok(tool, '注册表里必须有 goal_query');
     return tool;
 }
 
@@ -146,7 +146,7 @@ test('超长 trigger 按**码点**截到 200（emoji 不被劈成半个）', () 
     assert.equal(han.length, TRIGGER_MAX);
 });
 
-test('goal_status：把 trigger 原样回显（输出契约里也声明了它）', async () => {
+test('goal_query：把 trigger 原样回显（输出契约里也声明了它）', async () => {
     const contract = {
         objective: '验收条目要能回溯到用户原话',
         allow: ['src/tools.js'],
@@ -166,7 +166,7 @@ test('goal_status：把 trigger 原样回显（输出契约里也声明了它）
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, contract)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({}, EXEC);
+        const value = await tool.execute({ what: 'status' }, EXEC);
         assert.equal(value.ok, true);
         assert.equal(value.items.length, 2);
         assert.equal(value.items[0].trigger, '用户原话：「验收要能证明行为」', 'goal_status 必须回显 trigger');
@@ -192,7 +192,7 @@ test('渲染：不写 trigger 时跟改前逐字相同；写了就能看见用�
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, CONTRACT_WITHOUT_TRIGGER)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({}, EXEC);
+        const value = await tool.execute({ what: 'status' }, EXEC);
         const rendered = tool.output.render({}, value);
         assert.equal(rendered[0].text, EXPECTED_RENDER_WITHOUT_TRIGGER, 'trigger 为空时一个字都不许多');
         // ★ 注意：判据是渲染器追加的那个标记「（用户原话：」，不是「用户原话」四个字本身

@@ -203,10 +203,10 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 16, '★ 定义清单必须是 16 个（前五个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 15, '★ 定义清单必须是 15 个（前六个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
-  assert.ok(GOAL_TOOL_NAMES.includes('goal_status'), '★ goal_status 仍留在定义里');
+  assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_history'), '★ goal_history 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_debts'), '★ goal_debts 仍留在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
@@ -2236,7 +2236,6 @@ test('★★ t74 证据折算：写入/改动命令算数，只跑通只读命�
     // ★★★ task-A-2：合并后的**只读查询入口** `goal_query` 与它的老样子 `goal_status`
     //   同样**不算写** —— 只查不干的轮次不该被算成「有进展证据」。
     { tool: 'goal_query', ok: true },
-    { tool: 'goal_status', ok: true },
   ]);
   assert.equal(readOnly.commandsOk, 1);
   assert.equal(readOnly.commandsChanged, 0, '★ 只跑通只读命令不算进展');

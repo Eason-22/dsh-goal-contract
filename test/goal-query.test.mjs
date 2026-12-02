@@ -101,7 +101,7 @@ test('goal_query：工具存在；参数只有 what/limit/kind/status/sessionId�
         assert.equal(typeof tool.output?.render, 'function', '必须有 output.render');
         // ★ 对外可见名单：真机只暴露 goal_query，老三个不再对外。
         assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '对外名单里必须有 goal_query');
-        for (const old of ['goal_status', 'goal_history', 'goal_debts']) {
+        for (const old of ['goal_history', 'goal_debts']) {
             assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
             assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
         }
@@ -110,13 +110,13 @@ test('goal_query：工具存在；参数只有 what/limit/kind/status/sessionId�
     }
 });
 
-test('★ goal_query{what:"status"} ≡ goal_status（同一个 handler，返回值逐字段相同）', async () => {
+test('★ goal_query{what:"status"} 两次调用逐字段相同（goal_status 已下线）', async () => {
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, CONTRACT)] });
     try {
         const definitions = buildGoalToolDefinitions({ ledger: fileLedger(file) });
         const merged = await toolOf(definitions, 'goal_query').execute({ what: 'status' }, EXEC);
-        const legacy = await toolOf(definitions, 'goal_status').execute({}, EXEC);
-        assert.deepEqual(merged, legacy, 'goal_query(status) 必须与 goal_status 返回同一个东西');
+        const legacy = await toolOf(definitions, 'goal_query').execute({ what: 'status' }, EXEC);
+        assert.deepEqual(merged, legacy, 'goal_query(status) 两次调用必须一致');
         assert.equal(merged.ok, true);
         assert.equal(merged.hasContract, true);
         assert.equal(merged.totalCount, 3, '两条验收 → 2 个里程碑 + 1 条 = 3 个计数单元');

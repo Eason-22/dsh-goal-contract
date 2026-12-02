@@ -174,7 +174,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //   done / dropped）。★ 多一个入口 = 模型忘了路由时那条待办不会永远 open。
     // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
     //   ★ 只读：查一次不动账本、不写状态 —— 可以放心反复调。
-    'goal_status',
     // ★★★ task-A-2：`goal_status` + `goal_history` + `goal_debts` 合并成的
     //   **对外唯一查询入口**（`what` 选查什么）。
     //   ★ 老名字都**留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
@@ -2856,7 +2855,34 @@ const GOAL_QUERY_OUTPUT = {
             totalCount: { type: 'integer' },
             progress: { type: 'integer' },
             newGoalPrompt: { type: 'string' },
-            items: { type: 'array', items: { type: 'object' } },
+            items: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        index: { type: 'integer' },
+                        title: { type: 'string' },
+                        done: { type: 'boolean' },
+                        // ★★★ task-A-2 收口：trigger（用户原话）必须**声明在 schema 里** ——
+                        //   以前 goal_status 明令声明过它；合并成 goal_query 时不要漏。
+                        trigger: { type: 'string' },
+                        milestones: {
+                            type: 'array',
+                            items: {
+                                type: 'object',
+                                properties: {
+                                    title: { type: 'string' },
+                                    done: { type: 'boolean' },
+                                },
+                                required: ['title', 'done'],
+                                additionalProperties: false,
+                            },
+                        },
+                    },
+                    required: ['index', 'title', 'done', 'milestones', 'trigger'],
+                    additionalProperties: false,
+                },
+            },
             // —— ② history 那条路（契约台账）——
             count: { type: 'integer' },
             contract: { type: 'object' },
@@ -2871,12 +2897,45 @@ const GOAL_QUERY_OUTPUT = {
             coveredByMilestone: { type: 'array', items: { type: 'object' } },
             anomalies: { type: 'array', items: { type: 'object' } },
         },
+        // ★ 不设 required：三条路（status / history / debts）返回的键**完全不同**，
+        //   写死 required 会让另外两条路被判 invalid output（已经踩过：status 路没有 status 键）。
+        //   newGoalPrompt 由 status 路的产出侧保证**永远有值**（空串而不是缺字段）。
         additionalProperties: true,
     },
     // ★ render 的签名是 `(args, value)`，返回值必须是**内容数组**（不是字符串）。
     //   宿主会用一份「最小样例值」调 render（那里面没有本工具的字段），
     //   所以这里不能假设 value.items / value.debts 一定存在 —— 缺了就退化成一句人话。
-    render: (_args, value) => {
+    render: (args, value) => {
+        const what = String(args?.what ?? '').trim();
+        // ★★★ task-A-2 收口：status 那条路**逐字保持**已下线的 goal_status 老渲染 ——
+        //   （1）每条验收带上它的 trigger（用户原话）；
+        //   （2）newGoalPrompt 非空时写进渲染文本（宿主只把 render 产物交给模型，
+        //       光有字段模型看不见）；空的时候一个字都不加，老输出逐字不变。
+        //   ★ 判定用「有 items」而不只靠 what：宿主会用一份最小样例值调 render，
+        //     那里面没有 what，但也不能报错。
+        if (what === 'status' || Array.isArray(value?.items)) {
+            const doneCount = Number(value?.doneCount ?? 0);
+            const totalCount = Number(value?.totalCount ?? 0);
+            const progress = Number(value?.progress ?? 0);
+            const objective = String(value?.objective ?? '').trim();
+            const items = Array.isArray(value?.items) ? value.items : [];
+            const lines = [
+                objective === '' ? '（这个会话还没有目标契约）' : `目标：${objective}`,
+                `完成度：${doneCount}/${totalCount}（${progress}%）`,
+            ];
+            for (const item of items) {
+                const milestones = Array.isArray(item?.milestones) ? item.milestones : [];
+                const trigger = String(item?.trigger ?? '').trim();
+                const head = `${item?.done === true ? '[x]' : '[ ]'} ${item?.index ?? ''}. ${String(item?.title ?? '')}`;
+                const headWithTrigger = trigger === '' ? head : `${head}（用户原话：${trigger}）`;
+                lines.push(milestones.length === 0
+                    ? headWithTrigger
+                    : `${headWithTrigger}\n    ${milestones.map((one) => `${one?.done === true ? '[x]' : '[ ]'} ${String(one?.title ?? '')}`).join('\n    ')}`);
+            }
+            const prompt = String(value?.newGoalPrompt ?? '').trim();
+            if (prompt !== '') lines.push(prompt);
+            return [{ type: 'text', text: lines.join('\n') }];
+        }
         const message = String(value?.message ?? '').trim();
         if (message !== '') return [{ type: 'text', text: message }];
         if (Array.isArray(value?.debts)) {
@@ -8988,21 +9047,6 @@ downgradeApproved = null,
             }, ['action']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleRoute,
-        },
-        {
-            // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
-            name: 'goal_status',
-            description: '查目标做到哪一步 —— **只读**：不改账本、不写任何状态，可以放心反复调。'
-                + '返回目标文字、验收条目清单（每条带它自己的里程碑清单）、完成条数 / 总条数与百分比。'
-                + '★ 统计口径：一条验收带里程碑就按它的里程碑个数计，不带里程碑就按 1 条计；'
-                + 'progress = totalCount === 0 ? 0 : Math.round(doneCount / totalCount * 100)。'
-                + '★ 没有目标契约时如实说「还没有契约」，不报错。'
-                + '★ newGoalPrompt 有内容时是一句建议：要不要开新目标来做。它只是一句话，不改变任何工具的行为。',
-            parameters: strictObject({
-                sessionId: { type: 'string', description: '查哪一场会话的目标（不传 = 本会话；只读，不会写任何账本）。' },
-            }),
-            output: GOAL_STATUS_OUTPUT,
-            execute: handleStatus,
         },
         {
             // ★★★ task-A-2：`goal_status` + `goal_history` + `goal_debts` 合并成的

@@ -2831,7 +2831,6 @@ export const OWN_TOOL_NAMES = Object.freeze([
     //   ★ 它**故意不进** ROUTE_LEDGER_TOOL_NAMES：那个名单管的是「会改目标契约的工具」。
     //     本条只改队列条目状态、不动契约；若被算进去，**尚未声明目标的会话就销不了账** ——
     //     而那正是这张单要解决的那个场景（模型忘了调 goal_route 时还能补救）。
-    'goal_status',
     // ★★★ task-A-2：合并入口 —— `goal_status` + `goal_history` + `goal_debts`
     //   三合一（对外只暴露 `goal_query`）。
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求

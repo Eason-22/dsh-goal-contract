@@ -271,7 +271,7 @@ test('★ 对外可见名单：含 goal_item；三个老名字不再对外，但
         );
         assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 16, '定义名单 16 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 15, '定义名单 15 个');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {
         assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);

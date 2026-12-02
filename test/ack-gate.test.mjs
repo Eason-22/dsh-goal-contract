@@ -118,7 +118,7 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
 // ── ③ 只读类永不拦 ──────────────────────────────────────────────────────
 
 test('★★ M1 只读类工具永不拦（看状态是合法自救）', () => {
-  for (const tool of ['read', 'glob', 'grep', 'goal_status', 'web_search', 'session_search']) {
+  for (const tool of ['read', 'glob', 'grep', 'goal_query', 'web_search', 'session_search']) {
     assert.equal(
       judgeAckGate({ tool, spokeThisTurn: true, acked: false }),
       null,

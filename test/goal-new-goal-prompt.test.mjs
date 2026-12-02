@@ -1,5 +1,5 @@
 /**
- * 里程碑 15：`goal_status` 的 `newGoalPrompt` —— 目标做完后，引导模型问用户要不要开新目标。
+ * 里程碑 15：`goal_query(what:"status")` 的 `newGoalPrompt` —— 目标做完后，引导模型问用户要不要开新目标。
  *
  * ★ 这个字段只是**引导**，不是闸：它给模型一句建议，**不拦任何工具调用、不改任何状态**。
  *   四种情形里只有一种非空，其余一律 `''`（空串，**不是** null、**不是**缺字段）。
@@ -111,8 +111,8 @@ test('① 验收全做完 + 还有未清欠账 → newGoalPrompt 非空（引导
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, DONE_CONTRACT)] });
     try {
         await oweOnce(fileLedger(file), '把剩下的收尾做完');
-        const status = toolOf(fileLedger(file), 'goal_status');
-        const value = await status.execute({}, EXEC);
+        const status = toolOf(fileLedger(file), 'goal_query');
+        const value = await status.execute({ what: 'status' }, EXEC);
         assertMatchesSchema(value, status.output.schema);
         assert.equal(value.totalCount, 2, '前提：两条里程碑');
         assert.equal(value.doneCount, 2, '前提：验收全做完');
@@ -129,8 +129,8 @@ test('① 验收全做完 + 还有未清欠账 → newGoalPrompt 非空（引导
 test('② 验收全做完 + 没有未清欠账 → newGoalPrompt 是空串', async () => {
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, DONE_CONTRACT)] });
     try {
-        const status = toolOf(fileLedger(file), 'goal_status');
-        const value = await status.execute({}, EXEC);
+        const status = toolOf(fileLedger(file), 'goal_query');
+        const value = await status.execute({ what: 'status' }, EXEC);
         assertMatchesSchema(value, status.output.schema);
         assert.equal(value.doneCount, value.totalCount, '前提：验收全做完');
         assert.equal(value.newGoalPrompt, '', '没有未清欠账 → 空串（不是 null、不是缺字段）');
@@ -146,8 +146,8 @@ test('③ 验收没做完（哪怕还有未清欠账）→ newGoalPrompt 是空�
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, PARTIAL_CONTRACT)] });
     try {
         await oweOnce(fileLedger(file), '把剩下的收尾做完');
-        const status = toolOf(fileLedger(file), 'goal_status');
-        const value = await status.execute({}, EXEC);
+        const status = toolOf(fileLedger(file), 'goal_query');
+        const value = await status.execute({ what: 'status' }, EXEC);
         assertMatchesSchema(value, status.output.schema);
         assert.equal(value.doneCount, 1);
         assert.equal(value.totalCount, 2);
@@ -160,8 +160,8 @@ test('③ 验收没做完（哪怕还有未清欠账）→ newGoalPrompt 是空�
 test('④ 没有目标契约 → newGoalPrompt 是空串', async () => {
     const { dir, file } = tempLedgerFile({});
     try {
-        const status = toolOf(fileLedger(file), 'goal_status');
-        const value = await status.execute({}, EXEC);
+        const status = toolOf(fileLedger(file), 'goal_query');
+        const value = await status.execute({ what: 'status' }, EXEC);
         assertMatchesSchema(value, status.output.schema);
         assert.equal(value.hasContract, false);
         assert.equal(value.newGoalPrompt, '', '没有契约 → 空串');
@@ -174,7 +174,7 @@ test('把欠账豁免掉之后 → 引导自己消失（关掉即不再提醒）
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, DONE_CONTRACT)] });
     try {
         const owed = await oweOnce(fileLedger(file), '把剩下的收尾做完');
-        const before = await toolOf(fileLedger(file), 'goal_status').execute({}, EXEC);
+        const before = await toolOf(fileLedger(file), 'goal_query').execute({ what: 'status' }, EXEC);
         assert.notEqual(before.newGoalPrompt, '', '前提：豁免之前有引导');
 
         const settle = toolOf(fileLedger(file), 'goal_settle');
@@ -185,7 +185,7 @@ test('把欠账豁免掉之后 → 引导自己消失（关掉即不再提醒）
         }, EXEC);
         assert.equal(settled.ok, true, `豁免应当成功：${JSON.stringify(settled?.message ?? settled)}`);
 
-        const after = await toolOf(fileLedger(file), 'goal_status').execute({}, EXEC);
+        const after = await toolOf(fileLedger(file), 'goal_query').execute({ what: 'status' }, EXEC);
         assert.equal(after.newGoalPrompt, '', '欠账豁免掉之后不该再提醒');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -196,8 +196,8 @@ test('渲染文本里带上引导 —— 宿主只把 render 的产物给模型�
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, DONE_CONTRACT)] });
     try {
         await oweOnce(fileLedger(file), '把剩下的收尾做完');
-        const status = toolOf(fileLedger(file), 'goal_status');
-        const value = await status.execute({}, EXEC);
+        const status = toolOf(fileLedger(file), 'goal_query');
+        const value = await status.execute({ what: 'status' }, EXEC);
         assert.notEqual(value.newGoalPrompt, '', '前提：这条路径有引导');
         const rendered = status.output.render({}, value);
         const text = Array.isArray(rendered) ? String(rendered[0]?.text ?? '') : '';
@@ -211,19 +211,27 @@ test('渲染文本里带上引导 —— 宿主只把 render 的产物给模型�
     }
 });
 
-test('输出契约：newGoalPrompt 在 properties 与 required 里（严格 schema 缺一不可）', () => {
+test('输出契约：newGoalPrompt 在 properties 里，且 status 路返回永远有它', async () => {
     const { dir, file } = tempLedgerFile({});
     try {
-        const status = toolOf(fileLedger(file), 'goal_status');
+        const status = toolOf(fileLedger(file), 'goal_query');
         const schema = status.output?.schema;
         assert.ok(schema, '必须有 output.schema');
-        assert.equal(schema.additionalProperties, false, '严格 schema');
+        // ★ goal_query 顶层必须是 additionalProperties:true —— 三条路（status/history/debts）
+        //   返回字段完全不同，用严格 schema 会让另外两条路当场报「X is not a declared property」。
+        //   newGoalPrompt 仍然必须**显式声明**，这才是本测试要守的东西。
+        assert.equal(schema.additionalProperties, true, 'goal_query 顶层放开（三条路字段不同）');
         assert.ok(schema.properties?.newGoalPrompt, 'properties 里必须声明 newGoalPrompt');
         assert.deepEqual(schema.properties.newGoalPrompt, { type: 'string' }, 'newGoalPrompt 是字符串');
+        // ★★★ goal_query 是**一个入口三条路**：status / history / debts 的返回键完全不同，
+        //   所以顶层不能写死 required（实测写死会让另外两条路当场被判 invalid output）。
+        //   这里守真正该守的：**status 那条路的真实返回里必须永远有 newGoalPrompt**。
+        const statusValue = await status.execute({ what: 'status' }, { agent: { session: { id: 's-prompt' } } });
         assert.ok(
-            (schema.required ?? []).includes('newGoalPrompt'),
-            'required 里必须有 newGoalPrompt（漏了宿主会判 invalid output）',
+            Object.prototype.hasOwnProperty.call(statusValue, 'newGoalPrompt'),
+            'status 路的返回里必须永远有 newGoalPrompt（空串而不是缺字段）',
         );
+        assert.equal(typeof statusValue.newGoalPrompt, 'string', 'newGoalPrompt 必须是字符串');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
