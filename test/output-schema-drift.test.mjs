@@ -179,23 +179,8 @@ test('★★ t39 白名单必须会过期：KNOWN_DRIFT 里每条都还得真的
     assert.deepEqual(stale, [], `★★ 白名单过期了（说明修好了，列表必须跟着变短）：\n${stale.join('\n')}`);
 });
 
-test('★★ t39 schema 漂移守卫不是摆设：人为塞一个未声明字段必须当场红', async () => {
-    const tools = allTools();
-    const tool = tools.find((item) => item.name === 'goal_debts');
-    assert.ok(tool, '★ 必须能拿到 goal_debts');
-    const value = await tool.execute(sampleArgs(tool), EXEC);
-    const dirtied = { ...value, brandNewField: 1 };
-    assert.throws(
-        () => assertMatchesSchema(dirtied, tool.output.schema, 'value'),
-        /brandNewField/u,
-        '★★ 校验器必须能抓到未声明字段（否则这条守卫等于永远绿）',
-    );
-});
-
-test('★★ t39 schema 漂移复现：把 goal_debts 的 check 声明删掉 → 守卫必须红', async () => {
-    // ★ 反证的做法：**不动源码**，把 schema 在内存里抠掉一个声明再校验一遍。
-    //   ★ 账本里必须**真有一条欠账**，否则 `debts: []`，四个字段根本不会被产出 —— 那样反证就是空转。
-    const oneDebt = {
+function oneDebtRow() {
+    return {
         id: 'tmp-probe0001',
         type: 'temp-file',
         content: '本会话写过的临时文件还在：C:\\tmp\\probe.mjs',
@@ -207,15 +192,38 @@ test('★★ t39 schema 漂移复现：把 goal_debts 的 check 声明删掉 →
         anchor: null,
         check: '',
     };
+}
+
+test('★★ t39 schema 漂移守卫不是摆设：欠账条目里塞一个未声明字段必须当场红', async () => {
+    // ★ 第八组之后严格性在**欠账条目**上（顶层 additionalProperties 必须为 true，
+    //   因为 status / history / debts 三路返回的键完全不同）——所以脏数据要打条目层。
+    const ledger = { ...cleanLedger(), debts: async () => [oneDebtRow()] };
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
+    assert.ok(tool, '★ 必须能拿到 goal_query');
+    const value = await tool.execute({ what: 'debts' }, EXEC);
+    assert.equal(value.debts?.length, 1, '★ 先要有一条真欠账当底稿');
+    assertMatchesSchema(value, tool.output.schema, 'value');
+    const dirtied = { ...value, debts: [{ ...value.debts[0], brandNewField: 1 }] };
+    assert.throws(
+        () => assertMatchesSchema(dirtied, tool.output.schema, 'value'),
+        /brandNewField/u,
+        '★★ 校验器必须能抓到未声明字段（否则这条守卫等于永远绿）',
+    );
+});
+
+test('★★ t39 schema 漂移复现：把 goal_debts 的 check 声明删掉 → 守卫必须红', async () => {
+    // ★ 反证的做法：**不动源码**，把 schema 在内存里抠掉一个声明再校验一遍。
+    //   ★ 账本里必须**真有一条欠账**，否则 `debts: []`，四个字段根本不会被产出 —— 那样反证就是空转。
+    const oneDebt = oneDebtRow();
     const ledger = {
         ...cleanLedger(),
         debts: async () => [oneDebt],
         allDebts: async () => [oneDebt],
         history: async () => [],
     };
-    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_debts');
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
     assert.ok(tool, '★ 必须能拿到 goal_debts');
-    const value = await tool.execute(sampleArgs(tool), EXEC);
+    const value = await tool.execute({ what: 'debts' }, EXEC);
     assert.equal(value.debts?.length, 1, '★ fixture 里得真有一条欠账，否则反证等于空转');
 
     const broken = JSON.parse(JSON.stringify(tool.output.schema));
@@ -250,7 +258,7 @@ test('★★ t40 空账本命中：新会话还没有任何契约记录时，goa
     const tools = allTools();
     const tool = tools.find((item) => item.name === 'goal_history');
     assert.ok(tool, '★ 必须能拿到 goal_history');
-    const value = await tool.execute({}, EXEC);
+    const value = await tool.execute({ what: 'debts', }, EXEC);
     assert.equal(value.ok, true, '★ 空账本也要正常返回（不是报错）');
     assert.equal(value.count, 0, '★ 空账本 count=0');
     assert.equal(typeof value.contract, 'object', '★★ contract 必须是对象（不能是 null —— 那会被宿主判 invalid output）');

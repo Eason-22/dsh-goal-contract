@@ -85,7 +85,7 @@ test('★★ goal_history 行首是顺序编号（#1 #2 #3…），不是 revisi
   await amend.execute({ reason: REASON, acceptance: ['编号从 1 起连续', '多行流水编号不重复'] }, EXEC);
   await milestone.execute({ action: 'milestone', what: '改完了编号' }, EXEC);
 
-  const shown = await historyTool.execute({}, EXEC);
+  const shown = await historyTool.execute({ what: 'debts' }, EXEC);
   assert.equal(shown.ok, true, `goal_history 必须成功（实际：${shown.message}）`);
 
   const rows = rowsOf(shown);
@@ -117,12 +117,12 @@ test('★★ 再追加一条流水后，旧条目的编号与行号一个字都�
 
   await declare.execute({ objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
   await milestone.execute({ action: 'milestone', what: '第一条进展' }, EXEC);
-  const before = await historyTool.execute({}, EXEC);
+  const before = await historyTool.execute({ what: 'debts' }, EXEC);
   const beforeRanks = before.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
   const beforeRows = rowsOf(before);
 
   await milestone.execute({ action: 'milestone', what: '第二条进展' }, EXEC);
-  const after = await historyTool.execute({}, EXEC);
+  const after = await historyTool.execute({ what: 'debts' }, EXEC);
   const afterRanks = after.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
 
   assert.deepEqual(afterRanks.slice(0, beforeRanks.length), beforeRanks,
@@ -132,7 +132,7 @@ test('★★ 再追加一条流水后，旧条目的编号与行号一个字都�
   assert.equal(after.entries.length, before.entries.length + 1, '★ 只多了一条');
 
   // 跨重启一致：重新从同一份账本读，编号还是同一套。
-  const again = await historyTool.execute({}, EXEC);
+  const again = await historyTool.execute({ what: 'debts' }, EXEC);
   assert.deepEqual(again.entries.map((entry) => entry.ordinal),
     after.entries.map((entry) => entry.ordinal),
     '★★ 重复读取（等价于重启后再读）编号必须稳定');
@@ -150,7 +150,7 @@ test('★ limit 只截断显示条数，不重排编号', async () => {
   await milestone.execute({ action: 'milestone', what: '进展一' }, EXEC);
   await milestone.execute({ action: 'milestone', what: '进展二' }, EXEC);
 
-  const limited = await historyTool.execute({ limit: 2 }, EXEC);
+  const limited = await historyTool.execute({ what: 'debts', limit: 2 }, EXEC);
   assert.equal(limited.entries.length, 2, '★ limit 生效');
   assert.deepEqual(limited.entries.map((entry) => entry.ordinal), [2, 3],
     '★★ 截断后编号仍是账本位置（#2 #3），不是重新从 #1 数');

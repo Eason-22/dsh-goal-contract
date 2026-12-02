@@ -1451,21 +1451,28 @@ test('★ goal_debts：主代理能自己查欠账（kind/status/会话/limit �
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ ledger });
   const owe = definitions.find((d) => d.name === 'goal_owe');
-  const query = definitions.find((d) => d.name === 'goal_debts');
+  const query = definitions.find((d) => d.name === 'goal_query');
   assert.ok(query, 'goal_debts 这个工具要注册（用户点名要的）');
-  assert.equal(query.output.schema.additionalProperties, false, '输出 schema 必须是严格的');
-  assert.ok(query.output.schema.properties.debts, '输出里声明 debts');
+  // ★★★ 第八组（goal_debts → goal_query 的 what:"debts"）：严格性**下沉到欠账分支**。
+  //   顶层三路（status / history / debts）返回的键各不相同，所以顶层只能是
+  //   additionalProperties: true、也不设 required（见 src/tools.js 里那段说明）。
+  //   真正不许漂移的是 debts / coveredByMilestone / anomalies 三个数组里的**条目**。
+  const debtsOut = query.output.schema.properties.debts;
+  const coveredOut = query.output.schema.properties.coveredByMilestone;
+  const anomaliesOut = query.output.schema.properties.anomalies;
+  assert.ok(debtsOut, '输出里声明 debts');
+  assert.equal(debtsOut.items.additionalProperties, false, '欠账条目的 schema 必须是严格的');
+  assert.equal(coveredOut.items.additionalProperties, false, 'coveredByMilestone 条目也必须严格');
+  assert.equal(anomaliesOut.items.additionalProperties, false, 'anomalies 条目也必须严格');
   assert.deepEqual(
-    query.output.schema.required,
-    // ★★ t39（2026-11-28 真机事故）：多了一个 `anomalies` —— 异常提醒单独走这个数组
-    //   （它**不在** DEBT_KINDS 四类里，塞进 debts 会让整次输出被严格 schema 拒掉
-    //   → 宿主判 invalid output → 整只 goal_debts 报废，真机 70 个会话）。
-    ['ok', 'status', 'message', 'count', 'total', 'scope', 'debts', 'anomalies'],
+    debtsOut.items.required,
+    // ★★ t39（2026-11-28 真机事故）：check 是模型认出「异常提醒」的凭据，必须逐个声明。
+    ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor', 'check', 'settleable', 'isTempDoc'],
     '返回的字段一个不落地写进 schema',
   );
   await owe.execute({ type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
   await owe.execute({ type: 'owed', content: '交测试报告', evidence: 'docs/report.md' }, EXEC);
-  const all = await query.execute({}, EXEC);
+  const all = await query.execute({ what: 'debts', }, EXEC);
   assert.equal(all.ok, true);
   assert.equal(all.count, 2);
   // ★ 两条欠账可能落在**同一毫秒**（排序打平）→ 断言**集合**，不断言先后
@@ -1477,17 +1484,17 @@ test('★ goal_debts：主代理能自己查欠账（kind/status/会话/limit �
   assert.equal(typeof all.debts[0].source, 'string');
   assert.ok('anchor' in all.debts[0], '每条带 anchor（检索线索）');
   // 按类型过滤。
-  const promises = await query.execute({ kind: 'promise' }, EXEC);
+  const promises = await query.execute({ what: 'debts', kind: 'promise' }, EXEC);
   assert.equal(promises.count, 1);
   assert.equal(promises.debts[0].kind, 'promise');
   // limit 上限（total 仍是范围内总数）。
-  const limited = await query.execute({ limit: 1 }, EXEC);
+  const limited = await query.execute({ what: 'debts', limit: 1 }, EXEC);
   assert.equal(limited.count, 1);
   assert.equal(limited.total, 2);
   // 状态过滤 + 非法值要说人话。
-  const open = await query.execute({ status: 'open' }, EXEC);
+  const open = await query.execute({ what: 'debts', status: 'open' }, EXEC);
   assert.equal(open.count, 2);
-  const bad = await query.execute({ kind: 'nope' }, EXEC);
+  const bad = await query.execute({ what: 'debts', kind: 'nope' }, EXEC);
   assert.equal(bad.ok, false);
   assert.match(bad.message, /kind/);
   // 只读：查完账本一个字都没变。

@@ -83,7 +83,7 @@ function tempDebt(filePath, patch = {}) {
  * @returns {any} 工具定义。
  */
 function debtsTool(ledger) {
-    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_debts');
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
     assert.ok(tool, 'goal_debts 必须注册');
     return tool;
 }
@@ -93,7 +93,7 @@ test('★ P0-2：文件已删除 → 标「文件已删」并给批量清账提�
     const gone = path.join(root.dir, 'gone.sh');
     fs.rmSync(gone, { force: true }); // 确保它真的不存在
 
-    const result = await debtsTool(ledgerWith([tempDebt(gone)])).execute({}, EXEC);
+    const result = await debtsTool(ledgerWith([tempDebt(gone)])).execute({ what: 'debts' }, EXEC);
     assert.equal(result.ok, true);
     assert.match(result.message, /文件已删/, '文件不在了就必须标出来，否则账本在说谎');
     assert.match(result.message, /goal_todo/, '要给一句怎么清账的话（用户不知道下一步做什么）');
@@ -104,7 +104,7 @@ test('★ P0-2：文件仍在 → 不标「文件已删」', async () => {
     const alive = path.join(root.dir, 'alive.sh');
     fs.writeFileSync(alive, 'echo hi', 'utf8');
     try {
-        const result = await debtsTool(ledgerWith([tempDebt(alive)])).execute({}, EXEC);
+        const result = await debtsTool(ledgerWith([tempDebt(alive)])).execute({ what: 'debts' }, EXEC);
         assert.equal(result.ok, true);
         assert.ok(!result.message.includes('文件已删'), '文件还在就不许说它删了');
     } finally {
@@ -130,13 +130,13 @@ test('★ P0-2：非 temp-file 类型不参与文件核对（不许误判）', a
                 anchor: null,
             },
         ]),
-    ).execute({}, EXEC);
+    ).execute({ what: 'debts' }, EXEC);
     assert.equal(result.ok, true);
     assert.ok(!result.message.includes('文件已删'), '承诺类欠账的 evidence 不是路径，不许当文件核对');
 });
 
 test('★ P0-2：evidence 为空时不崩也不误标', async () => {
-    const result = await debtsTool(ledgerWith([tempDebt('')])).execute({}, EXEC);
+    const result = await debtsTool(ledgerWith([tempDebt('')])).execute({ what: 'debts' }, EXEC);
     assert.equal(result.ok, true);
     assert.ok(!result.message.includes('文件已删'), '没有路径就没有「文件已删」这回事');
 });
@@ -153,7 +153,7 @@ test('★ P0-2：混合场景 —— 一条已删、一条还在，只标已删�
                 tempDebt(gone, { id: 'tmp-gone0001', content: '已删的那个' }),
                 tempDebt(alive, { id: 'tmp-alive001', content: '还在的那个' }),
             ]),
-        ).execute({}, EXEC);
+        ).execute({ what: 'debts' }, EXEC);
         assert.equal(result.ok, true);
         const goneLine = result.message.split('\n').find((line) => line.includes('已删的那个')) ?? '';
         const aliveLine = result.message.split('\n').find((line) => line.includes('还在的那个')) ?? '';

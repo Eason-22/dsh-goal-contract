@@ -118,7 +118,7 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
         assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 14, '定义名单 14 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 13, '定义名单 13 个');
 });
 
 test('★ goal_lifecycle{action:"declare"} ≡ goal_declare（同一个 handler，返回值逐字段相同）', async () => {

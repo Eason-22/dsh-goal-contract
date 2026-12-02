@@ -42,7 +42,7 @@ test('★ 未评审不放行：degraded（非 JSON）→ 不落完成 + owed 欠
     '★ 账本里不许有完成记录',
   );
 
-  const owed = await named('goal_debts').execute({}, EXEC);
+  const owed = await named('goal_query').execute({ what: 'debts' }, EXEC);
   assert.equal(owed.debts.length, 1, '★ 恰好记一条欠账');
   assert.equal(owed.debts[0].kind, 'owed');
   assert.match(owed.debts[0].content, /未评审/u, '★ 欠账内容点名「未评审」');
@@ -65,7 +65,7 @@ test('★ 限流 429（TPM limit）→ 不落完成 + 欠账去重（同里程�
   assert.equal(second.reviewerDown, true);
   assert.equal(second.debtId, first.debtId, '★ 同一里程碑只记一条欠账');
 
-  const owed = await named('goal_debts').execute({}, EXEC);
+  const owed = await named('goal_query').execute({ what: 'debts' }, EXEC);
   assert.equal(owed.debts.length, 1, '★ 去重后仍然只有一条');
 });
 
@@ -130,7 +130,7 @@ test('★ 对照：验收员正常通过 → 照旧落完成（没误伤正常�
 
   const history = await named('goal_history').execute({}, EXEC);
   assert.equal(history.entries.filter((entry) => entry.kind === 'accept').length, 1, '★ 完成记录照旧落账');
-  const owed = await named('goal_debts').execute({}, EXEC);
+  const owed = await named('goal_query').execute({ what: 'debts' }, EXEC);
   assert.equal(owed.debts.length, 0, '★ 正常通过不记欠账');
 });
 

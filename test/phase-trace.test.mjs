@@ -194,7 +194,7 @@ test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1
   assert.ok(!String(phases[0].reason).includes('： →'), '★★ 不许出现「： →」这种空 from');
 
   // ★★ phase 是旁注：不进 goal_history 流水（否则后面的 #编号 会整体被顶偏）
-  const listed = await history.execute({}, EXEC);
+  const listed = await history.execute({ what: 'debts' }, EXEC);
   assert.equal(listed.ok, true);
   assert.ok(!listed.entries.some((row) => row.kind === 'phase'), '★★ goal_history 流水里不许出现 phase');
   assert.equal(listed.entries.length, 1, '★ 只有 declare 一条流水（phase 不占号）');

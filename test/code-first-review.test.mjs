@@ -45,13 +45,13 @@ async function sessionWithReviewer(sessionId, review) {
         ledger,
         exec,
         accept: toolOf(defs, 'goal_accept'),
-        debts: toolOf(defs, 'goal_debts'),
+        debts: toolOf(defs, 'goal_query'),
     };
 }
 
 /** 账本里所有 owed 欠账（含 reviewer-down 那条）。 */
 async function openDebts(debts, exec) {
-    const out = await debts.execute({}, exec);
+    const out = await debts.execute({ what: 'debts' }, exec);
     return (out.debts ?? []).filter((one) => one?.status === 'open');
 }
 

@@ -77,13 +77,13 @@ test('M14-② goal_debts 分层：挂在已完成验收上的挪进 coveredByMil
 
     const definitions = buildGoalToolDefinitions({ ledger });
     const owe = definitions.find((d) => d.name === 'goal_owe');
-    const query = definitions.find((d) => d.name === 'goal_debts');
+    const query = definitions.find((d) => d.name === 'goal_query');
 
     await owe.execute({ type: 'promise', content: '挂第三条的账', evidence: 'a.md', milestone: '3' }, EXEC);
     await owe.execute({ type: 'promise', content: '不挂的账', evidence: 'b.md' }, EXEC);
     await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'c.md', milestone: '1' }, EXEC);
 
-    const result = await query.execute({}, EXEC);
+    const result = await query.execute({ what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
 
     // 主清单：只剩「没挂的」+「挂着但那条验收还没做完的」
@@ -129,12 +129,12 @@ test('M14-③ 契约里没有那条验收 / 没有契约 → 挂的账仍留在�
     });
     const definitions = buildGoalToolDefinitions({ ledger });
     const owe = definitions.find((d) => d.name === 'goal_owe');
-    const query = definitions.find((d) => d.name === 'goal_debts');
+    const query = definitions.find((d) => d.name === 'goal_query');
     await owe.execute(
         { type: 'promise', content: '挂第三条的账（契约里没有第三条）', evidence: 'a.md', milestone: '3' },
         EXEC,
     );
-    const result = await query.execute({}, EXEC);
+    const result = await query.execute({ what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
     assert.equal(result.debts.length, 1, '★ 匹配不上必须留在主清单');
     assert.equal(result.debts[0].milestone, '3');
@@ -147,7 +147,7 @@ test('M14-③ 契约里没有那条验收 / 没有契约 → 挂的账仍留在�
         { type: 'promise', content: '没契约也挂着', evidence: 'a.md', milestone: '3' },
         EXEC,
     );
-    const bareResult = await bareDefinitions.find((d) => d.name === 'goal_debts').execute({}, EXEC);
+    const bareResult = await bareDefinitions.find((d) => d.name === 'goal_query').execute({ what: 'debts',  what: 'debts' }, EXEC);
     assert.equal(bareResult.ok, true);
     assert.equal(bareResult.debts.length, 1, '★ 没有契约必须留在主清单');
     assert.equal(bareResult.coveredByMilestone.length, 0, '★ 没有契约不许被吞');

@@ -63,7 +63,7 @@ test('goal_query（what:"status"）：没有目标契约 → 全 0，且不报�
     const { dir, file } = tempLedgerFile({});
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ what: 'status' }, EXEC);
+        const value = await tool.execute({ what: 'debts',  what: 'status' }, EXEC);
         assertMatchesSchema(value, tool.output.schema);
         assert.equal(value.ok, true, '没有契约不是错误');
         assert.equal(value.hasContract, false);
@@ -101,7 +101,7 @@ test('goal_query（what:"status"）：有契约、有完成有未完成 → 计�
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, contract)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ what: 'status' }, EXEC);
+        const value = await tool.execute({ what: 'debts',  what: 'status' }, EXEC);
         assertMatchesSchema(value, tool.output.schema);
         assert.equal(value.ok, true);
         assert.equal(value.hasContract, true);
@@ -149,7 +149,7 @@ test('goal_query（what:"status"）：全部完成 → 100%', async () => {
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, contract)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ what: 'status' }, EXEC);
+        const value = await tool.execute({ what: 'debts',  what: 'status' }, EXEC);
         assertMatchesSchema(value, tool.output.schema);
         assert.equal(value.hasContract, true);
         assert.equal(value.totalCount, 3);

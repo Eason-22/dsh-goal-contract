@@ -73,8 +73,8 @@ function toolOf(ledger, name) {
 }
 
 test('★ P0-1：goal_debts 的人读 message 里每条都带 [id]', async () => {
-    const tool = toolOf(ledgerWith([debt()]), 'goal_debts');
-    const result = await tool.execute({}, EXEC);
+    const tool = toolOf(ledgerWith([debt()]), 'goal_query');
+    const result = await tool.execute({ what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
     assert.match(result.message, /\[d71-mw666d3s\]/, 'message 里必须出现 [id]（这是 goal_todo{settle} 要的参数）');
 });
@@ -82,15 +82,15 @@ test('★ P0-1：goal_debts 的人读 message 里每条都带 [id]', async () =>
 test('★ P0-1：goal_complete 被拒时，列出的每条欠账都带 [id]', async () => {
     // 有未清欠账 → complete 一定被拒，拒绝信息里会列出这些欠账。
     const tool = toolOf(ledgerWith([debt()]), 'goal_complete');
-    const result = await tool.execute({ reason: '活都干完了，收工' }, EXEC);
+    const result = await tool.execute({ what: 'debts', reason: '活都干完了，收工' }, EXEC);
     assert.notEqual(result.ok, true, '有未清欠账时 complete 必须被拒');
     const text = String(result.message ?? '');
     assert.match(text, /\[d71-mw666d3s\]/, '拒绝信息里必须给出 id，否则用户清不了账');
 });
 
 test('★ P0-1：老记录（无 id）不显示空括号', async () => {
-    const tool = toolOf(ledgerWith([debt({ id: '' })]), 'goal_debts');
-    const result = await tool.execute({}, EXEC);
+    const tool = toolOf(ledgerWith([debt({ id: '' })]), 'goal_query');
+    const result = await tool.execute({ what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
     assert.ok(!result.message.includes('[]'), '没有 id 时不许出现空括号');
     assert.ok(!result.message.includes('[undefined]'), '没有 id 时不许出现 [undefined]');
@@ -102,9 +102,9 @@ test('★ P0-1：多条欠账，每条各自带自己的 id（不许串号）', 
             debt({ id: 'aaa-11111111', content: '第一条' }),
             debt({ id: 'bbb-22222222', content: '第二条' }),
         ]),
-        'goal_debts',
+        'goal_query',
     );
-    const result = await tool.execute({}, EXEC);
+    const result = await tool.execute({ what: 'debts', }, EXEC);
     assert.match(result.message, /\[aaa-11111111\][^\n]*第一条/);
     assert.match(result.message, /\[bbb-22222222\][^\n]*第二条/);
 });
@@ -139,8 +139,8 @@ test('★★ P0-1 端到端：从 goal_debts 拿到的 id，能直接喂给 goal
     };
 
     // ① 先查：message 里必须能读到 id（用户/模型就是从这行拿的）
-    const debtsTool = toolOf(ledger, 'goal_debts');
-    const listed = await debtsTool.execute({}, EXEC);
+    const debtsTool = toolOf(ledger, 'goal_query');
+    const listed = await debtsTool.execute({ what: 'debts', }, EXEC);
     const match = String(listed.message).match(/\[([a-z0-9]+-[a-z0-9]+)\]/i);
     assert.ok(match, 'message 里必须能读到 [id]');
     const pickedId = match[1];

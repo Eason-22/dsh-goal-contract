@@ -203,12 +203,12 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 14, '★ 定义清单必须是 15 个（前六个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 13, '★ 定义清单必须是 13 个（前八个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_history'), '★ goal_history 仍留在定义里');
-  assert.ok(GOAL_TOOL_NAMES.includes('goal_debts'), '★ goal_debts 仍留在定义里');
+  assert.equal(GOAL_TOOL_NAMES.includes('goal_debts'), false, '★ goal_debts 已彻底下线（第八组：合并进 goal_query）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_todo'), '★ goal_todo 在定义里');
   // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
@@ -347,7 +347,7 @@ test('goal_history：按时间正序返回完整条目，含 reason 与 from/to'
   await amendTool.execute({ reason: '用户明确要求缩小改动范围', objective: '做目标面板（收窄）' }, EXEC);
   await ackTool.execute({ reason: '在允许范围内试了一下新的写法' }, EXEC);
 
-  const result = await historyTool.execute({}, EXEC);
+  const result = await historyTool.execute({ what: 'debts' }, EXEC);
   assert.equal(result.ok, true);
   assert.equal(result.count, 3);
   assert.deepEqual(result.entries.map((entry) => entry.kind), ['declare', 'amend', 'ack']);
@@ -361,7 +361,7 @@ test('goal_history：按时间正序返回完整条目，含 reason 与 from/to'
   }
   assert.match(result.message, /按时间正序/);
 
-  const limited = await historyTool.execute({ limit: 2 }, EXEC);
+  const limited = await historyTool.execute({ what: 'debts', limit: 2 }, EXEC);
   assert.equal(limited.count, 2);
   assert.deepEqual(limited.entries.map((entry) => entry.kind), ['amend', 'ack']);
 });
@@ -2232,7 +2232,7 @@ test('★★ t74 证据折算：写入/改动命令算数，只跑通只读命�
     { tool: 'pwsh', ok: true },
     { tool: 'read', ok: true },
     { tool: 'goal_history', ok: true },
-    { tool: 'goal_debts', ok: true },
+    { tool: 'goal_query', ok: true },
     // ★★★ task-A-2：合并后的**只读查询入口** `goal_query` 与它的老样子 `goal_status`
     //   同样**不算写** —— 只查不干的轮次不该被算成「有进展证据」。
     { tool: 'goal_query', ok: true },

@@ -51,7 +51,7 @@ async function lockedSession(sessionId) {
         exec,
         clock,
         accept: toolOf(defs, 'goal_accept'),
-        debts: toolOf(defs, 'goal_debts'),
+        debts: toolOf(defs, 'goal_query'),
     };
 }
 
@@ -76,7 +76,7 @@ test('★★ 补证到阈值 → 自动记一条 owed 欠账，goal_debts 看得
     assert.equal(third.ok, false, '★ 原样重复仍然不算完成');
     assert.equal(third.repeatEvidence, true, '★ 这次是「原样重复」被退回');
 
-    const listed = await debts.execute({}, exec);
+    const listed = await debts.execute({ what: 'debts' }, exec);
     const lockDebts = lockDebtsOf(listed);
     assert.equal(lockDebts.length, 1, '★★ 到阈值 → 恰好一条欠账');
     const debt = lockDebts[0];
@@ -95,7 +95,7 @@ test('★★ 欠账的 check 是有界的幂等键（不超 64 字符、不带�
     const { exec, accept, debts } = await lockedSession('s-lock-debt-key');
     await rejectTimes(accept, exec, 2);
     await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
-    const listed = await debts.execute({}, exec);
+    const listed = await debts.execute({ what: 'debts' }, exec);
     const debt = lockDebtsOf(listed)[0];
     assert.ok(debt.check.length <= 64, `★ check 不能超账本上限（实际 ${debt.check.length}）`);
     assert.match(debt.check, /^milestone-lock:[0-9a-f]{8}$/u, '★★ check = 前缀 + 8 位身份哈希');
@@ -109,7 +109,7 @@ test('★★ 幂等：反复撞阈值 → 只记一条欠账（不刷屏）', as
     const { exec, accept, debts, clock } = await lockedSession('s-lock-debt-idem');
     await rejectTimes(accept, exec, 2);
     await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
-    const first = await debts.execute({}, exec);
+    const first = await debts.execute({ what: 'debts' }, exec);
     assert.equal(lockDebtsOf(first).length, 1, '★ 第一次到阈值记一条');
 
     // 拨过账本那层 30 分钟去重窗口 —— 只剩本单的 check 键查重在守。
@@ -117,7 +117,7 @@ test('★★ 幂等：反复撞阈值 → 只记一条欠账（不刷屏）', as
     for (let i = 0; i < 3; i += 1) {
         await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
     }
-    const later = await debts.execute({}, exec);
+    const later = await debts.execute({ what: 'debts' }, exec);
     assert.equal(lockDebtsOf(later).length, 1, '★★ 反复撞阈值 → 仍然只有一条');
 });
 

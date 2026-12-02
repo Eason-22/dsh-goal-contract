@@ -1196,7 +1196,6 @@ export function formatNoContractDenial(action) {
 export const ACK_GATE_PASS_TOOLS = Object.freeze([
     'goal_amend',
     'goal_history',
-    'goal_debts',
     // ★★★ t64：**合并闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
     //   用户发话后对账闸 armed，模型按提示去调 goal_contract_claim，它自己先被拦。
     // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_declare。
@@ -2820,7 +2819,6 @@ export const OWN_TOOL_NAMES = Object.freeze([
     'goal_history',
     'goal_complete',
     'goal_owe',
-    'goal_debts',
     'goal_route',
     // ★★ task-23：直接销账的独立入口（不必绕道 goal_route）。
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求

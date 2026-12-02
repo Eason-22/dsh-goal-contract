@@ -159,7 +159,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_history',
     'goal_complete',
     'goal_owe',
-    'goal_debts',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
     //   ★ 本插件**定义**的工具（老名字都还在，老测试照常能调）；
@@ -2890,11 +2889,43 @@ const GOAL_QUERY_OUTPUT = {
             entries: { type: 'array', items: { type: 'object' } },
             waived: { type: 'array', items: { type: 'string' } },
             // —— ③ debts 那条路（欠账清单）——
+            // ★★★ task-A-2 收口：这三个数组必须**逐条严格声明**，不能只写 { type:'object' }。
+            //   理由：它们原来属于独立工具 goal_debts 的 DEBTS_QUERY_OUTPUT（严格 schema，
+            //   每条欠账的 DEBT_ITEM_PROPERTIES 都显式列出）。合并成 goal_query 时漏搬 →
+            //   测试里「把 check 声明删掉 → 守卫必须红」那几条守卫就失效了，
+            //   anomalies 塞回 debts 也不会被拦。这里把声明整份搬过来。
             total: { type: 'integer' },
             ledgerHealth: { type: 'string', enum: ['ok', 'missing', 'unreadable'] },
-            debts: { type: 'array', items: { type: 'object' } },
-            coveredByMilestone: { type: 'array', items: { type: 'object' } },
-            anomalies: { type: 'array', items: { type: 'object' } },
+            debts: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: DEBT_ITEM_PROPERTIES,
+                    required: DEBT_ITEM_REQUIRED,
+                    additionalProperties: false,
+                },
+            },
+            coveredByMilestone: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: DEBT_ITEM_PROPERTIES,
+                    required: DEBT_ITEM_REQUIRED,
+                    additionalProperties: false,
+                },
+            },
+            // ★ anomalies 必须用 ANOMALY_* 那套声明：它的 kind 是 'anomaly'，
+            //   不在 DEBT_KINDS 里 —— 用 DEBT_ITEM_PROPERTIES 会被 enum 挡下（实测报错：
+            //   value.anomalies[0].kind: "anomaly" 不在 enum 里）。
+            anomalies: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: ANOMALY_ITEM_PROPERTIES,
+                    required: ANOMALY_ITEM_REQUIRED,
+                    additionalProperties: false,
+                },
+            },
         },
         // ★ 不设 required：三条路（status / history / debts）返回的键**完全不同**，
         //   写死 required 会让另外两条路被判 invalid output（已经踩过：status 路没有 status 键）。
@@ -8957,24 +8988,6 @@ downgradeApproved = null,
             // ★ 直接复用两个现成 handler，**不重写逻辑**：
             //   有 repo → 合并闸（对账 + 看板 + 登记占用）；没 repo → 纯对账。
             execute: async (input, ctx) => (input?.repo ? handleContractClaim(input, ctx) : handleAck(input, ctx)),
-        },
-        {
-            name: 'goal_debts',
-            description: '查欠账清单（**只读**：不改账本、不记新欠账）。'
-                + '可按类型（promise 承诺 / owed 欠交付 / loose-end 尾巴 / temp-file 临时文件）、'
-                + '状态（open 未清 / settled 已清 / waived 已豁免）、会话过滤，带 limit 上限（默认 50）。'
-                + '★ 每条带 anchor（检索线索：关键词 + 时间窗）—— 拿它去 session_event_search 能把当时的原文搜回来。'
-                + '★ 挂在**已完成**验收上的欠账不在主清单里（另放 coveredByMilestone，标 covered=true + coveredBy）——'
-                + '主清单只剩真正还没完结的；账本里那条账原样还在，随时用 goal_todo 的 action:"settle" 清掉。'
-                + '★ 豁免（waive）掉的欠账以后不会再出现在「未清」里，也就不会再来提醒你。',
-            parameters: strictObject({
-                kind: { type: 'string', enum: [...DEBT_KINDS], description: '只看某一类欠账（不传就是全部）。' },
-                status: { type: 'string', enum: [...DEBTS_QUERY_STATUSES], description: '只看某个状态（不传就是全部）。' },
-                sessionId: { type: 'string', description: '查哪场会话（不传 = 本会话）。' },
-                limit: { type: 'integer', description: '最多返回几条（默认 50）。' },
-            }),
-            output: DEBTS_QUERY_OUTPUT,
-            execute: handleDebtsQuery,
         },
         {
             // ★★ 目标路由闸：**唯一**的出口（闸拦住有副作用的调用，直到你选一个）。

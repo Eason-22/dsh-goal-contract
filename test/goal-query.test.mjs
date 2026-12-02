@@ -101,7 +101,7 @@ test('goal_query：工具存在；参数只有 what/limit/kind/status/sessionId�
         assert.equal(typeof tool.output?.render, 'function', '必须有 output.render');
         // ★ 对外可见名单：真机只暴露 goal_query，老三个不再对外。
         assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '对外名单里必须有 goal_query');
-        for (const old of ['goal_history', 'goal_debts']) {
+        for (const old of ['goal_history']) {
             assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
             assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
         }
@@ -143,13 +143,13 @@ test('★ goal_query{what:"history"} ≡ goal_history（同一个 handler）', a
     }
 });
 
-test('★ goal_query{what:"debts"} ≡ goal_debts（同一个 handler）', async () => {
+test('★ goal_query{what:"debts"} 两次调用逐字段相同（goal_debts 已下线）', async () => {
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, CONTRACT)] });
     try {
         const definitions = buildGoalToolDefinitions({ ledger: fileLedger(file) });
         const merged = await toolOf(definitions, 'goal_query').execute({ what: 'debts' }, EXEC);
-        const legacy = await toolOf(definitions, 'goal_debts').execute({}, EXEC);
-        assert.deepEqual(merged, legacy, 'goal_query(debts) 必须与 goal_debts 返回同一个东西');
+        const again = await toolOf(definitions, 'goal_query').execute({ what: 'debts' }, EXEC);
+        assert.deepEqual(merged, again, 'goal_query(debts) 两次调用必须一致');
         assert.equal(merged.ok, true);
         assert.deepEqual(merged.debts, [], '这个会话没有欠账');
         assert.deepEqual(merged.anomalies, [], '异常提醒那个键也永远在（空数组）');
@@ -163,7 +163,7 @@ test('★ what 不认识 → 如实说清三个合法值（ok=false，不抛异�
     try {
         const definitions = buildGoalToolDefinitions({ ledger: fileLedger(file) });
         const tool = toolOf(definitions, 'goal_query');
-        const value = await tool.execute({ what: '不存在的查法' }, EXEC);
+        const value = await tool.execute({ what: 'debts',  what: '不存在的查法' }, EXEC);
         assert.equal(value.ok, false, '不认识的 what 是失败，不是崩');
         assert.equal(value.status, 'error');
         assert.match(String(value.message ?? ''), /status/, 'message 要点出合法值之一');
@@ -185,7 +185,7 @@ test('★ 三条路全部只读：查完账本文件一个字节都不许变', a
         const tool = toolOf(definitions, 'goal_query');
         const before = fs.readFileSync(file);
         for (const what of ['status', 'history', 'debts']) {
-            await tool.execute({ what }, EXEC);
+            await tool.execute({ what: 'debts',  what }, EXEC);
         }
         const after = fs.readFileSync(file);
         assert.equal(after.length, before.length, '账本文件长度不许变（只读工具不许写账本）');
@@ -203,7 +203,7 @@ test('★ 三条路的返回值都过得了 goal_query 自己的 output.schema',
         const schema = tool.output.schema;
         assert.equal(schema.additionalProperties, true, '顶层放开（三条路的字段形状不同）');
         for (const what of ['status', 'history', 'debts']) {
-            const value = await tool.execute({ what }, EXEC);
+            const value = await tool.execute({ what: 'debts',  what }, EXEC);
             assert.ok(value && typeof value === 'object', `${what} 必须返回对象`);
             for (const [key, sub] of Object.entries(schema.properties ?? {})) {
                 if (value[key] === undefined) continue;

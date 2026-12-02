@@ -166,7 +166,7 @@ test('goal_query：把 trigger 原样回显（输出契约里也声明了它）'
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, contract)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ what: 'status' }, EXEC);
+        const value = await tool.execute({ what: 'debts',  what: 'status' }, EXEC);
         assert.equal(value.ok, true);
         assert.equal(value.items.length, 2);
         assert.equal(value.items[0].trigger, '用户原话：「验收要能证明行为」', 'goal_status 必须回显 trigger');
@@ -192,7 +192,7 @@ test('渲染：不写 trigger 时跟改前逐字相同；写了就能看见用�
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, CONTRACT_WITHOUT_TRIGGER)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ what: 'status' }, EXEC);
+        const value = await tool.execute({ what: 'debts',  what: 'status' }, EXEC);
         const rendered = tool.output.render({}, value);
         assert.equal(rendered[0].text, EXPECTED_RENDER_WITHOUT_TRIGGER, 'trigger 为空时一个字都不许多');
         // ★ 注意：判据是渲染器追加的那个标记「（用户原话：」，不是「用户原话」四个字本身

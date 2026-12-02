@@ -103,7 +103,7 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
     '★★ 已完成的勾选记录不许被删掉',
   );
 
-  const shown = await historyTool.execute({}, EXEC);
+  const shown = await historyTool.execute({ what: 'debts' }, EXEC);
   assert.deepEqual([...(shown.waived ?? [])], ['条 B'], '★ goal_history 要能查出 waived');
   const keptItem = shown.acceptance.find((item) => item.text === '条 A');
   assert.equal(keptItem?.checked, true, '★★ 保留下来的条目勾选状态不能丢（按文本匹配）');

@@ -155,7 +155,7 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
     assert.notEqual(debtId, '');
 
     // ② 文件还在 → 查询时 settleable=false，文案说「文档还在」而不是「已删」。
-    const before = await toolOf(defs, 'goal_debts').execute({}, EXEC);
+    const before = await toolOf(defs, 'goal_query').execute({ what: 'debts' }, EXEC);
     const beforeItem = before.debts.find((item) => item.id === debtId);
     assert.ok(beforeItem, '欠账必须能被查到');
     assert.equal(beforeItem.settleable, false, '★★ 文件还在 → 不可清账');
@@ -171,7 +171,7 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
 
     // ④ 用户把文档删掉 → 查询时 settleable=true，且文案明确提示「文档已删」
     fs.rmSync(docPath);
-    const after = await toolOf(defs, 'goal_debts').execute({}, EXEC);
+    const after = await toolOf(defs, 'goal_query').execute({ what: 'debts' }, EXEC);
     const afterItem = after.debts.find((item) => item.id === debtId);
     assert.equal(afterItem.settleable, true, '★★ 文件已删 → 标为「可清账」');
     assert.equal(afterItem.gone, true);
@@ -180,7 +180,7 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
     // ⑤ 现在清账必须成功。
     const settled = await toolOf(defs, 'goal_todo').execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
     assert.equal(settled.ok, true, `★★ 文件真的不在了 → 清账必须成功（实际：${settled.error ?? ''}）`);
-    const finalList = await toolOf(defs, 'goal_debts').execute({}, EXEC);
+    const finalList = await toolOf(defs, 'goal_query').execute({ what: 'debts' }, EXEC);
     assert.equal(
       finalList.debts.filter((item) => item.id === debtId && item.status !== 'done').length,
       0,

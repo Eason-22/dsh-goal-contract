@@ -144,7 +144,7 @@ test('★★ 四维采集：契约 / 欠账生命周期 / phase / 采样 全都�
   assert.equal(phase.to, 'complete');
   assert.ok(phase.reason.length > 0);
 
-  const shown = await history.execute({}, EXEC);
+  const shown = await history.execute({ what: 'debts' }, EXEC);
   assert.equal(shown.ok, true, `goal_history 要成功（实际：${shown.message}）`);
   assert.equal(shown.collectors.contract >= 2, true);
   // ★★ t43：这条 fixture 里 phase 有**两次**迁移（诞生 + 收尾），采集器的计数要与账本一致。
