@@ -196,38 +196,38 @@ test('goal_owe：未知键一律拒收（白名单校验）', async () => {
   assert.equal((await ledger.debts('s1')).length, 0);
 });
 
-test('goal_settle：done / doing / reopen 三种动作都能改状态', async () => {
+test('goal_todo{settle}：done / doing / reopen 三种动作都能改状态', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_owe');
-  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_settle');
+  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
   const created = await owe.execute({ type: 'promise', content: 'A', evidence: 'a.md' }, EXEC);
   const id = created.debtId;
 
-  const doing = await settle.execute({ id, how: 'doing' }, EXEC);
+  const doing = await settle.execute({ action: 'settle', id, how: 'doing' }, EXEC);
   assert.equal(doing.ok, true);
   assert.equal(doing.debtStatus, 'doing');
 
-  const done = await settle.execute({ id, how: 'done' }, EXEC);
+  const done = await settle.execute({ action: 'settle', id, how: 'done' }, EXEC);
   assert.equal(done.ok, true);
   assert.equal(done.debtStatus, 'done');
 
-  const reopen = await settle.execute({ id, how: 'reopen' }, EXEC);
+  const reopen = await settle.execute({ action: 'settle', id, how: 'reopen' }, EXEC);
   assert.equal(reopen.ok, true);
   assert.equal(reopen.debtStatus, 'open', 'reopen = 撤销清账');
 });
 
-test('goal_settle：未知键 / 非法 how / 不存在的 id 都拒绝', async () => {
+test('goal_todo{settle}：未知键 / 非法 how / 不存在的 id 都拒绝', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_owe');
-  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_settle');
+  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
   const created = await owe.execute({ type: 'promise', content: 'A', evidence: 'a.md' }, EXEC);
   const id = created.debtId;
-  assert.equal((await settle.execute({ id, how: 'done', force: true }, EXEC)).ok, false);
-  assert.equal((await settle.execute({ id, how: 'whatever' }, EXEC)).ok, false);
-  assert.equal((await settle.execute({ id: 'nope', how: 'done' }, EXEC)).ok, false);
+  assert.equal((await settle.execute({ action: 'settle', id, how: 'done', force: true }, EXEC)).ok, false);
+  assert.equal((await settle.execute({ action: 'settle', id, how: 'whatever' }, EXEC)).ok, false);
+  assert.equal((await settle.execute({ action: 'settle', id: 'nope', how: 'done' }, EXEC)).ok, false);
 });
 
-test('goal_settle：临时文件类 —— 路径还在就不许说清掉了（已清必须能核对）', async () => {
+test('goal_todo{settle}：临时文件类 —— 路径还在就不许说清掉了（已清必须能核对）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const owe = buildGoalToolDefinitions({
     ledger,
@@ -237,22 +237,22 @@ test('goal_settle：临时文件类 —— 路径还在就不许说清掉了（�
   const settle = buildGoalToolDefinitions({
     ledger,
     pathExists: () => true,
-  }).find((d) => d.name === 'goal_settle');
+  }).find((d) => d.name === 'goal_todo');
   const created = await owe.execute({
     type: 'temp-file', content: '删掉临时文件', evidence: '/tmp/x.tmp',
   }, EXEC);
-  const refused = await settle.execute({ id: created.debtId, how: 'done' }, EXEC);
+  const refused = await settle.execute({ action: 'settle', id: created.debtId, how: 'done' }, EXEC);
   assert.equal(refused.ok, false);
   assert.match(refused.message, /还在/);
   assert.match(refused.message, /不会替你删/, '删除仍要用户自己确认');
   // 路径没了 → 允许清账。
   const ledger2 = createLedger(memoryLedgerPort());
   const owe2 = buildGoalToolDefinitions({ ledger: ledger2, pathExists: () => false }).find((d) => d.name === 'goal_owe');
-  const settle2 = buildGoalToolDefinitions({ ledger: ledger2, pathExists: () => false }).find((d) => d.name === 'goal_settle');
+  const settle2 = buildGoalToolDefinitions({ ledger: ledger2, pathExists: () => false }).find((d) => d.name === 'goal_todo');
   const created2 = await owe2.execute({
     type: 'temp-file', content: '删掉临时文件', evidence: '/tmp/x.tmp',
   }, EXEC);
-  const ok = await settle2.execute({ id: created2.debtId, how: 'done' }, EXEC);
+  const ok = await settle2.execute({ action: 'settle', id: created2.debtId, how: 'done' }, EXEC);
   assert.equal(ok.ok, true);
   assert.equal(ok.debtStatus, 'done');
 });
@@ -285,11 +285,11 @@ test('goal_complete：欠账清完 → 允许完成', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const declare = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_declare');
   const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_owe');
-  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_settle');
+  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
   const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_complete');
   await declare.execute({ objective: '做完欠账功能' }, EXEC);
   const created = await owe.execute({ type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
-  await settle.execute({ id: created.debtId, how: 'done' }, EXEC);
+  await settle.execute({ action: 'settle', id: created.debtId, how: 'done' }, EXEC);
   const done = await complete.execute({ reason: '欠账都清了，可以收工' }, EXEC);
   assert.equal(done.ok, true);
   assert.equal(done.state, 'complete');
@@ -1255,8 +1255,8 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
       exec,
     );
     // ① 模型自己豁免（必须写清理由）。
-    const waived = await definitions.find((tool) => tool.name === 'goal_settle').execute(
-      { id: (await service.ledger.debts('s1'))[0].id, how: 'waive', why: '模型写的具体原因' },
+    const waived = await definitions.find((tool) => tool.name === 'goal_todo').execute(
+      { action: 'settle', id: (await service.ledger.debts('s1'))[0].id, how: 'waive', why: '模型写的具体原因' },
       exec,
     );
     assert.equal(waived.ok, true, '模型豁免要成功');
@@ -1292,8 +1292,8 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
     assert.equal(during.ok, true, '豁免后不该再被欠账闸拦住');
 
     // ⑤ reopen → 回到未清，**重新参与硬拦**。
-    await definitions.find((tool) => tool.name === 'goal_settle').execute(
-      { id: debts[0].id, how: 'reopen' },
+    await definitions.find((tool) => tool.name === 'goal_todo').execute(
+      { action: 'settle', id: debts[0].id, how: 'reopen' },
       exec,
     );
     const after = await service.ledger.debts('s1');

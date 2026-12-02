@@ -39,7 +39,7 @@ const toolsWith = (names) => {
 const AGENT = { session: { id: 's-tool' } };
 
 // ── ① 口径与先例一致 ───────────────────────────────────────────────────────
-test('★★ 口径照抄先例：拿不到 goal_ack / goal_settle → false（同一 agent 上先例也判 false）', () => {
+test('★★ 口径照抄先例：拿不到 goal_claim / goal_todo → false（同一 agent 上先例也判 false）', () => {
     const readOnly = toolsWith([]);
     const execution = { agent: AGENT };
     assert.equal(canUseGoalTools(readOnly, execution, ACK_TOOL_NAMES), false, '★ 只读成员拿不到 goal_ack');
@@ -99,7 +99,7 @@ test('★★ t2：契约对账注入点已删除；欠账简报注入仍接 canU
 });
 
 // ── ④ 只读成员：两段文案都不出现 ───────────────────────────────────────────
-test('★★ 只读成员（拿不到 goal_settle）→ 欠账清单不出现；反证：可写成员仍收到', () => {
+test('★★ 只读成员（拿不到 goal_todo）→ 欠账清单不出现；反证：可写成员仍收到', () => {
     const readOnly = toolsWith([]);
     const writable = toolsWith(['goal_todo']);
     const execution = { agent: AGENT };

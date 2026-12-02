@@ -70,7 +70,7 @@ const buildFullLedger = async () => {
   const declare = defs.find((def) => def.name === 'goal_declare');
   const amend = defs.find((def) => def.name === 'goal_amend');
   const owe = defs.find((def) => def.name === 'goal_owe');
-  const settle = defs.find((def) => def.name === 'goal_settle');
+  const settle = defs.find((def) => def.name === 'goal_todo');
   const complete = defs.find((def) => def.name === 'goal_complete');
   const history = defs.find((def) => def.name === 'goal_history');
 
@@ -80,7 +80,7 @@ const buildFullLedger = async () => {
   assert.equal(owed.ok, true, `记欠账要成功（实际：${owed.message}）`);
   const debtId = owed.debt?.id ?? (Array.isArray(owed.debts) ? owed.debts[0]?.id : '') ?? '';
   if (debtId !== '') {
-    const done = await settle.execute({ id: debtId, how: 'done' }, EXEC);
+    const done = await settle.execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
     assert.equal(done.ok, true, `清账要成功（实际：${done.message}）`);
   }
   await complete.execute({ reason: REASON }, EXEC);

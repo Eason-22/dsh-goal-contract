@@ -177,9 +177,8 @@ test('把欠账豁免掉之后 → 引导自己消失（关掉即不再提醒）
         const before = await toolOf(fileLedger(file), 'goal_query').execute({ what: 'status' }, EXEC);
         assert.notEqual(before.newGoalPrompt, '', '前提：豁免之前有引导');
 
-        const settle = toolOf(fileLedger(file), 'goal_settle');
-        const settled = await settle.execute({
-            id: owed.debtId,
+        const settle = toolOf(fileLedger(file), 'goal_todo');
+        const settled = await settle.execute({ action: 'settle', id: owed.debtId,
             how: 'waive',
             why: '用户确认不用做',
         }, EXEC);

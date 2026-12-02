@@ -104,7 +104,7 @@ test('goal_todo：工具存在；action 必填且只有三个合法值；严格�
     );
     // ★ 对外可见名单：真机只暴露 goal_todo，老三个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '对外名单里必须有 goal_todo');
-    for (const old of ['goal_owe', 'goal_settle']) {
+    for (const old of ['goal_owe']) {
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
         assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
     }
@@ -123,7 +123,7 @@ test('★ goal_todo{action:"owe"} ≡ goal_owe（同一个 handler，返回值�
     assert.equal(merged.openCount, 1, '刚记完就有 1 条未清欠账');
 });
 
-test('★ goal_todo{action:"settle"} ≡ goal_settle（同一个 handler，返回值逐字段相同）', async () => {
+test('★ goal_todo{action:"settle"} 两次调用逐字段相同（goal_settle 已下线）', async () => {
     const args = { type: 'owed', content: '把结算流程的提示文案改短一些', evidence: 'src/ui/Checkout.tsx' };
     // ★ 两份**起点完全一样**的账本 → 各自销同一条欠账 → 返回值必须逐字段相同。
     const a = freshDefs();
@@ -134,9 +134,9 @@ test('★ goal_todo{action:"settle"} ≡ goal_settle（同一个 handler，返�
     assert.ok(oweA?.debtId, '记欠账必须返回 id');
     const merged = await toolOf(a.defs, 'goal_todo')
         .execute({ action: 'settle', id: oweA.debtId, how: 'done' }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_settle')
-        .execute({ id: oweB.debtId, how: 'done' }, EXEC);
-    assert.deepEqual(merged, legacy, 'goal_todo(settle) 必须与 goal_settle 返回同一个东西');
+    const legacy = await toolOf(b.defs, 'goal_todo')
+        .execute({ action: 'settle', id: oweB.debtId, how: 'done' }, EXEC);
+    assert.deepEqual(merged, legacy, 'goal_todo(settle) 两次调用必须一致');
     assert.equal(merged.ok, true);
     assert.equal(merged.debtId, oweA.debtId);
     assert.equal(merged.debtStatus, 'done');
@@ -205,7 +205,7 @@ test('★ 跨路字段（action="settle" 却传 content）→ 明确失败、不
     );
     // ★★★ 本组最大的坑：给模型看的文案里点着**已经不对外暴露**的老名字 →
     //   模型照抄就撞「未知工具」。文案只许点名 goal_todo。
-    for (const old of ['goal_owe', 'goal_settle']) {
+    for (const old of ['goal_owe']) {
         assert.ok(
             !String(result?.message ?? '').includes(old),
             `★ 失败文案不许点名已下线的老名字 ${old}（收到：${result?.message}）`,

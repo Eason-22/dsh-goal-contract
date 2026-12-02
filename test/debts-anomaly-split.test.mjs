@@ -147,7 +147,7 @@ test('★★ t39-② 同一条记录 → anomalies 里看得见，debts 里没�
     assert.equal(one.kind, ANOMALY_KIND, '★ anomalies 里的 kind 固定是 anomaly');
     assert.equal(one.check, TOOL_ANOMALY_CHECK_ID, '★ check 要原样带出来（模型据此认出是哪个提醒）');
     assert.equal(one.content, '工具 pwsh 可能坏了（连续失败 3 次）', '★ 内容一个字不许丢');
-    assert.equal(one.id, added.debtId, '★ id 要对得上（模型据此 goal_settle）');
+    assert.equal(one.id, added.debtId, '★ id 要对得上（模型据此 goal_todo{settle}）');
     assert.ok(one.id !== '', '★ id 不许是空串');
 
     // ★ 它**不许**混进主清单（主清单的 kind enum 只有四类欠账）。

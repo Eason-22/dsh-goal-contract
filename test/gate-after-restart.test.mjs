@@ -88,7 +88,7 @@ test('★★ P0-5 重启后可改目标：spokeThisTurn 为假就拒（并给出
 
 test('★ P0-5：不是目标变更的工具，闸不插手', () => {
     assert.equal(decideGoalChange({ tool: 'goal_owe', spokeThisTurn: false }), null);
-    assert.equal(decideGoalChange({ tool: 'goal_settle', spokeThisTurn: false }), null);
+    assert.equal(decideGoalChange({ tool: 'goal_todo', spokeThisTurn: false }), null);
     assert.equal(decideGoalChange({ tool: 'write', spokeThisTurn: false }), null);
     assert.equal(decideGoalChange({ tool: '', spokeThisTurn: false }), null);
     assert.equal(decideGoalChange({}), null);

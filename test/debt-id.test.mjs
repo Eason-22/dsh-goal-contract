@@ -76,7 +76,7 @@ test('★ P0-1：goal_debts 的人读 message 里每条都带 [id]', async () =>
     const tool = toolOf(ledgerWith([debt()]), 'goal_debts');
     const result = await tool.execute({}, EXEC);
     assert.equal(result.ok, true);
-    assert.match(result.message, /\[d71-mw666d3s\]/, 'message 里必须出现 [id]（这是 goal_settle 要的参数）');
+    assert.match(result.message, /\[d71-mw666d3s\]/, 'message 里必须出现 [id]（这是 goal_todo{settle} 要的参数）');
 });
 
 test('★ P0-1：goal_complete 被拒时，列出的每条欠账都带 [id]', async () => {
@@ -124,7 +124,7 @@ test('★★ P0-1 面板：formatDebtRows 给面板的每一行都带 id（验�
     assert.deepEqual(rows.map((row) => row.id), ['panel-aa111111', 'panel-bb222222']);
 });
 
-test('★★ P0-1 端到端：从 goal_debts 拿到的 id，能直接喂给 goal_settle 真清掉', async () => {
+test('★★ P0-1 端到端：从 goal_debts 拿到的 id，能直接喂给 goal_todo{settle} 真清掉', async () => {
     //   还要证明「这个 id 真能直接用」—— 那就真调一次 goal_settle。
     const appended = [];
     const rows = [debt({ id: 'e2e-9f8e7d6c', content: '这条要被清掉' })];
@@ -146,8 +146,8 @@ test('★★ P0-1 端到端：从 goal_debts 拿到的 id，能直接喂给 goal
     const pickedId = match[1];
 
     // ② 再用这个 id 真清账 —— 不许报「没有 id 为 X 的欠账」
-    const settleTool = toolOf(ledger, 'goal_settle');
-    const settled = await settleTool.execute({ id: pickedId, how: 'done' }, EXEC);
+    const settleTool = toolOf(ledger, 'goal_todo');
+    const settled = await settleTool.execute({ action: 'settle', id: pickedId, how: 'done' }, EXEC);
     assert.equal(settled.ok, true, `用 goal_debts 给出的 id 必须能直接清账，实际返回：${settled.message ?? ''}`);
     assert.ok(
         appended.some((entry) => String(entry?.kind ?? '') === 'settle'),

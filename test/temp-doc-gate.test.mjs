@@ -134,7 +134,7 @@ test('★★ 账本层兜底：temp-doc 欠账带相对路径会被账本直接�
 
 // ── ④ 真实链路：写临时文档 → 记欠账 → 文件还在 → 不能清；删掉 → 可清 ──────
 
-test('★★★ 真实链路：临时文档欠账按路径核对「可清账」，goal_settle 的 temp-file 语义不另立一套', async () => {
+test('★★★ 真实链路：临时文档欠账按路径核对「可清账」，goal_todo{settle} 的 temp-file 语义不另立一套', async () => {
   const { root, cleanup } = makeWorkspace();
   const docPath = path.join(root, 'docs', 'handoff-2026-11-09.md');
   try {
@@ -163,7 +163,7 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
     assert.match(before.message, /状态 open/u);
 
     // ③ 文件还在时清账 → 必须拒绝（与既有 temp-file 语义一致）。
-    const blocked = await toolOf(defs, 'goal_settle').execute({ id: debtId, how: 'done' }, EXEC);
+    const blocked = await toolOf(defs, 'goal_todo').execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
     assert.equal(blocked.ok, false, '★★ 文件还在就绝不许说清掉了（不管它是文档还是文件）');
     const blockedText = String(blocked.message ?? blocked.error ?? '');
     assert.match(blockedText, /临时文档还在/u, '★ 文案要说清是「临时文档」');
@@ -178,7 +178,7 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
     assert.match(after.message, /文档已删/u, '★ 文案要明说可以清账了');
 
     // ⑤ 现在清账必须成功。
-    const settled = await toolOf(defs, 'goal_settle').execute({ id: debtId, how: 'done' }, EXEC);
+    const settled = await toolOf(defs, 'goal_todo').execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
     assert.equal(settled.ok, true, `★★ 文件真的不在了 → 清账必须成功（实际：${settled.error ?? ''}）`);
     const finalList = await toolOf(defs, 'goal_debts').execute({}, EXEC);
     assert.equal(

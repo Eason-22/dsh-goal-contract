@@ -159,7 +159,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_history',
     'goal_complete',
     'goal_owe',
-    'goal_settle',
     'goal_debts',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
@@ -8934,18 +8933,6 @@ downgradeApproved = null,
             }, ['type', 'content', 'evidence']),
             output: DEBT_TOOL_OUTPUT,
             execute: handleOwe,
-        },
-        {
-            name: 'goal_settle',
-            description: '处理一条欠账：how=done（清掉了）/ doing（在做了）/ reopen（撤销清账，重新打开）。'
-                + '临时文件类的欠账，how=done 时会**核对那个路径是不是已经不在了** —— 还在就不许说清掉了。',
-            parameters: strictObject({
-                id: { type: 'string', description: '欠账 id（goal_todo 的 action:"owe" 返回的那个）。' },
-                how: { type: 'string', enum: [...DEBT_SETTLE_ACTIONS], description: '怎么处理：done / doing / reopen / waive（豁免：这条不用再追了）。' },
-                why: { type: 'string', description: '豁免（how=waive）时必填：为什么这条不用再追了（会留痕）。' },
-            }, ['id', 'how']),
-            output: DEBT_TOOL_OUTPUT,
-            execute: handleSettle,
         },
         {
             // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 的**合并入口**。
