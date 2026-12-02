@@ -5596,7 +5596,7 @@ downgradeApproved = null,
             : '';
 
         if (reason === '') {
-            return failure(goalId, 'goal_ack 需要写清这次探索为什么在允许范围内（reason 不能为空）');
+            return failure(goalId, 'goal_claim 需要写清这次探索为什么在允许范围内（reason 不能为空）');
         }
         // ★★ 2026-11-06 修（P2 死锁）：**没有契约时，ack 必须成功**。
         //
@@ -5638,7 +5638,7 @@ downgradeApproved = null,
                 goalId,
                 revision: await ledger.currentRevision(goalId),
                 kind: 'ack',
-                message: '这个会话本来就没有目标契约，所以不需要对账 —— 这次 goal_ack 视为成功'
+                message: '这个会话本来就没有目标契约，所以不需要对账 —— 这次 goal_claim 视为成功'
                     + (appended ? '，并已在账本里留了一条对账记录（不带契约，只证明「我对过账了」）。' : '（留痕失败，但不影响本次结果）。')
                     + '如果确实要立契约，再用 goal_lifecycle（action:"declare"）。',
             };
@@ -6713,7 +6713,7 @@ downgradeApproved = null,
         if (unknown.length > 0) {
             return failure(
                 goalId,
-                `goal_owe 不接受这些字段：${unknown.join('、')}`
+                `goal_todo（action:"owe"）不接受这些字段：${unknown.join('、')}`
                 + `（只接受 ${OWE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
             );
         }
@@ -6802,7 +6802,7 @@ downgradeApproved = null,
         if (unknown.length > 0) {
             return failure(
                 goalId,
-                `goal_settle 不接受这些字段：${unknown.join('、')}`
+                `goal_todo（action:"settle"）不接受这些字段：${unknown.join('、')}`
                 + `（只接受 ${SETTLE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
             );
         }
@@ -8893,7 +8893,7 @@ downgradeApproved = null,
                 + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
                 + '★ 这笔账其实是某条验收没做完的一部分 → 把验收序号/标题写进 milestone（可选）：'
                 + '那条验收做完，这笔账就不再占 goal_query（what:"debts"）的主清单（自动挪进 coveredByMilestone）。'
-                + '记完会返回这条欠账的 id —— 清账时用 goal_settle 带上这个 id。'
+                + '记完会返回这条欠账的 id —— 清账时用 goal_todo 的 action:"settle" 带上这个 id。'
                 + '★ 与验收条的分工：验收条 = 这次要交付什么，做不完不能收尾；'
                 + '欠账 = 还有件事没做，随时记、不影响收尾、还会被提醒。'
                 + '**「验证插件自身某个行为」这类事记成欠账**——它常要求特定目标状态，写进验收条会把目标锁死。',
@@ -8915,7 +8915,7 @@ downgradeApproved = null,
             description: '处理一条欠账：how=done（清掉了）/ doing（在做了）/ reopen（撤销清账，重新打开）。'
                 + '临时文件类的欠账，how=done 时会**核对那个路径是不是已经不在了** —— 还在就不许说清掉了。',
             parameters: strictObject({
-                id: { type: 'string', description: '欠账 id（goal_owe 返回的那个）。' },
+                id: { type: 'string', description: '欠账 id（goal_todo 的 action:"owe" 返回的那个）。' },
                 how: { type: 'string', enum: [...DEBT_SETTLE_ACTIONS], description: '怎么处理：done / doing / reopen / waive（豁免：这条不用再追了）。' },
                 why: { type: 'string', description: '豁免（how=waive）时必填：为什么这条不用再追了（会留痕）。' },
             }, ['id', 'how']),
@@ -8968,7 +8968,7 @@ downgradeApproved = null,
                 + '状态（open 未清 / settled 已清 / waived 已豁免）、会话过滤，带 limit 上限（默认 50）。'
                 + '★ 每条带 anchor（检索线索：关键词 + 时间窗）—— 拿它去 session_event_search 能把当时的原文搜回来。'
                 + '★ 挂在**已完成**验收上的欠账不在主清单里（另放 coveredByMilestone，标 covered=true + coveredBy）——'
-                + '主清单只剩真正还没完结的；账本里那条账原样还在，随时 goal_settle。'
+                + '主清单只剩真正还没完结的；账本里那条账原样还在，随时用 goal_todo 的 action:"settle" 清掉。'
                 + '★ 豁免（waive）掉的欠账以后不会再出现在「未清」里，也就不会再来提醒你。',
             parameters: strictObject({
                 kind: { type: 'string', enum: [...DEBT_KINDS], description: '只看某一类欠账（不传就是全部）。' },

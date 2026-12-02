@@ -1,4 +1,4 @@
-/* source-sha256: 29219ba1f0142dd8 */
+/* source-sha256: 5e5797fd92158940 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -5487,7 +5487,7 @@ window.__ModuleLoader__.load({
             sessionId: typeof sessionId === 'string' ? sessionId : '',
             suggestion: text,
             title: '这个会话还没有目标契约',
-            hint: '本版本只读：面板不会替你改契约。让模型调用 goal_declare 把下面这条建议确认为目标契约'
+            hint: '本版本只读：面板不会替你改契约。让模型调用 goal_lifecycle（action:"declare"）把下面这条建议确认为目标契约'
                 + '（要改范围就让模型调 goal_contract（action:"amend"）并写清理由）。',
         };
     }
@@ -5609,7 +5609,7 @@ window.__ModuleLoader__.load({
                 streak > 0 ? `当前连续未进展 ${streak} 轮` : '当前没有连续未进展的轮次'),
             rows.length === 0
                 ? h('div', { style: note, 'data-role': 'round-board-empty' },
-                    '还没有轮次记录：每轮开始时用 goal_round 记一句「这一轮想解决什么」。')
+                    '还没有轮次记录：每轮开始时用 goal_item（action:"round"）记一句「这一轮想解决什么」。')
                 : h('div', { 'data-role': 'round-board-list', style: { display: 'flex', flexDirection: 'column', minWidth: '0' } },
                     ...rows.map((row, index) => h('div', {
                         key: `round-${index}`,

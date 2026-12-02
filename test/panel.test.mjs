@@ -303,7 +303,7 @@ test('面板内容：没有契约 → 草稿态', () => {
   assert.equal(draft.sessionId, 's1');
   assert.equal(draft.suggestion, '做一个目标面板');
   assert.match(draft.title, /还没有目标契约/);
-  assert.match(draft.hint, /goal_declare/);
+  assert.match(draft.hint, /goal_lifecycle/);
   assert.match(draft.hint, /只读/);
 });
 
@@ -2823,7 +2823,7 @@ test('★★★ t80 面板轮次区：空态说人话（不是空白）', () => 
     assert.equal(empty.props['data-role'], 'round-board-empty', '★ 空态要有专门节点');
     const emptyText = String(empty.children[0] ?? '');
     assert.match(emptyText, /还没有轮次记录/u, '★ 空态要说人话');
-    assert.match(emptyText, /goal_round/u, '★ 空态要告诉人怎么开始记');
+    assert.match(emptyText, /goal_item/u, "★ 空态要告诉人怎么开始记");
 });
 
 test('★★★ t80 面板轮次区：可疑轮次有标记，并显示实际按什么计', () => {
