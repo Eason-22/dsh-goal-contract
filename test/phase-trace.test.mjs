@@ -175,12 +175,12 @@ test('★★ complete-blocked：被欠账拦下时 phase 一个字都不动（�
 });
 
 // ── t43：目标诞生必须留痕 + phase 是旁注不占流水号 ────────────────────────
-test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1 条 kind=phase，且不占 goal_history 流水号', async () => {
+test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1 条 kind=phase，且不占 goal_query 流水号', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const history = defs.find((def) => def.name === 'goal_history');
-  assert.ok(declare && history, '★ goal_declare / goal_history 必须存在');
+  const history = defs.find((def) => def.name === 'goal_query');
+  assert.ok(declare && history, '★ goal_declare / goal_query 必须存在');
   await declare.execute({
     objective: 't43：验证诞生留痕',
     acceptance: ['出现 1 条 phase'],
@@ -193,10 +193,10 @@ test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1
   assert.match(String(phases[0].reason), /无 → active/u, '★ 理由写「无 → active」');
   assert.ok(!String(phases[0].reason).includes('： →'), '★★ 不许出现「： →」这种空 from');
 
-  // ★★ phase 是旁注：不进 goal_history 流水（否则后面的 #编号 会整体被顶偏）
-  const listed = await history.execute({ what: 'debts' }, EXEC);
+  // ★★ phase 是旁注：不进 goal_query 流水（否则后面的 #编号 会整体被顶偏）
+  const listed = await history.execute({ what: 'history' }, EXEC);
   assert.equal(listed.ok, true);
-  assert.ok(!listed.entries.some((row) => row.kind === 'phase'), '★★ goal_history 流水里不许出现 phase');
+  assert.ok(!listed.entries.some((row) => row.kind === 'phase'), '★★ goal_query 流水里不许出现 phase');
   assert.equal(listed.entries.length, 1, '★ 只有 declare 一条流水（phase 不占号）');
 });
 

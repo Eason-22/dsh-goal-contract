@@ -1,5 +1,5 @@
 /**
- * `goal_query`（task-A-2：goal_status + goal_history + goal_debts 三合一）的用例。
+ * `goal_query`（task-A-2：goal_status + goal_query + goal_debts 三合一）的用例。
  *
  * ★ 这份文件钉的是**行为**，不是形状：
  *   同一个入口，`what` 选查什么，返回的必须是老三个工具**同一个 handler** 的返回值
@@ -103,7 +103,7 @@ test('goal_query：工具存在；参数只有 what/limit/kind/status/sessionId�
         assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '对外名单里必须有 goal_query');
         for (const old of ['goal_history']) {
             assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
-            assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
+            assert.equal(GOAL_TOOL_NAMES.includes(old), false, `${old} 已彻底下线（第九组）`);
         }
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -127,13 +127,13 @@ test('★ goal_query{what:"status"} 两次调用逐字段相同（goal_status �
     }
 });
 
-test('★ goal_query{what:"history"} ≡ goal_history（同一个 handler）', async () => {
+test('★ goal_query{what:"history"} ≡ goal_query（同一个 handler）', async () => {
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, CONTRACT)] });
     try {
         const definitions = buildGoalToolDefinitions({ ledger: fileLedger(file) });
         const merged = await toolOf(definitions, 'goal_query').execute({ what: 'history' }, EXEC);
-        const legacy = await toolOf(definitions, 'goal_history').execute({}, EXEC);
-        assert.deepEqual(merged, legacy, 'goal_query(history) 必须与 goal_history 返回同一个东西');
+        const legacy = await toolOf(definitions, 'goal_query').execute({ what: 'history' }, EXEC);
+        assert.deepEqual(merged, legacy, 'goal_query(history) 必须与 goal_query 返回同一个东西');
         assert.equal(merged.ok, true);
         assert.equal(merged.count, 1, '一条 declare 流水');
         assert.equal(merged.contract?.objective, CONTRACT.objective);

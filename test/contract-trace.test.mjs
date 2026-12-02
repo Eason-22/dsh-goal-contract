@@ -20,7 +20,7 @@ const EXEC = { agent: { session: { id: 's-trace-1' } } };
 /** 按名字取工具（内联，不新增命名函数 —— 图谱闸会把它算成未授权）。 */
 const toolOf = (defs, name) => defs.find((d) => d.name === name);
 
-test('★ 留痕：goal_declare 必须写进账本，并能从 goal_history 读回来', async () => {
+test('★ 留痕：goal_declare 必须写进账本，并能从 goal_query 读回来', async () => {
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
   const declared = await toolOf(definitions, 'goal_declare').execute({
@@ -31,7 +31,7 @@ test('★ 留痕：goal_declare 必须写进账本，并能从 goal_history 读�
   }, EXEC);
   assert.equal(declared.ok, true, '声明应该成功');
 
-  const history = await toolOf(definitions, 'goal_history').execute({}, EXEC);
+  const history = await toolOf(definitions, 'goal_query').execute({ what: 'history' }, EXEC);
   const entries = Array.isArray(history?.entries) ? history.entries : [];
   assert.ok(entries.length >= 1, '账本里至少要有一条记录');
   assert.ok(entries.some((e) => String(e.kind ?? '') === 'declare'), '`declare` 必须真的落进账本（留痕）');
@@ -53,7 +53,7 @@ test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要�
   );
   assert.equal(acked.ok, true, 'ack 应该成功');
 
-  const history = await toolOf(definitions, 'goal_history').execute({}, EXEC);
+  const history = await toolOf(definitions, 'goal_query').execute({ what: 'history' }, EXEC);
   const kinds = (history?.entries ?? []).map((e) => String(e.kind ?? ''));
   assert.ok(kinds.includes('ack'), '`ack` 必须真的落进账本 —— 沉默即违规，ack 就是那句「不沉默」');
 });
@@ -75,7 +75,7 @@ test('★ 留痕：goal_amend 必须留下理由（不是只改内容不记录�
   }, EXEC);
   assert.equal(amended.ok, true, 'amend 应该成功');
 
-  const history = await toolOf(definitions, 'goal_history').execute({}, EXEC);
+  const history = await toolOf(definitions, 'goal_query').execute({ what: 'history' }, EXEC);
   const amendEntry = (history?.entries ?? []).find((e) => String(e.kind ?? '') === 'amend');
   assert.ok(amendEntry, '`amend` 必须落进账本');
   assert.equal(

@@ -461,7 +461,7 @@ test('★ 判据改成「改不改东西」：不改东西的一律放行（无�
     'goal_amend',
     'goal_claim',
     'goal_complete',
-    'goal_history',
+    'goal_query',
     'intake_elicit',
     'intake_ask',
     'intake_card',
@@ -653,7 +653,7 @@ test('★ 回归：改状态的判定覆盖 write / edit / pwsh / bash / agent_t
     'session_event_read',
     'cordis_inspect_query',
     'get_goal',
-    'goal_history',
+    'goal_query',
   ]) {
     assert.equal(isMutatingAction(actionFromExecution({ name: tool, args: {} })), false, `${tool} 必须放行`);
   }

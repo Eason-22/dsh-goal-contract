@@ -203,11 +203,11 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 13, '★ 定义清单必须是 13 个（前八个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 12, '★ 定义清单必须是 12 个（前九个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
-  assert.ok(GOAL_TOOL_NAMES.includes('goal_history'), '★ goal_history 仍留在定义里');
+  assert.equal(GOAL_TOOL_NAMES.includes('goal_history'), false, '★ goal_history 已彻底下线（第九组：合并进 goal_query）');
   assert.equal(GOAL_TOOL_NAMES.includes('goal_debts'), false, '★ goal_debts 已彻底下线（第八组：合并进 goal_query）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_todo'), '★ goal_todo 在定义里');
@@ -331,7 +331,7 @@ test('goal_ack：记录理由但不改 revision', async () => {
   assert.deepEqual(contract[1].from, contract[1].to, 'ack 不改契约');
 });
 
-test('goal_history：按时间正序返回完整条目，含 reason 与 from/to', async () => {
+test('goal_query：按时间正序返回完整条目，含 reason 与 from/to', async () => {
   const ledger = createLedger(memoryLedgerPort());
   // ★ 按**名字**取工具，不按位置解构：往中间加工具（如 goal_accept）会让位置整体后移，
   //   位置解构会静默拿到隔壁的工具 —— 2026-11-06 就这么踩过一次。
@@ -341,13 +341,13 @@ test('goal_history：按时间正序返回完整条目，含 reason 与 from/to'
   const declareTool = named('goal_declare');
   const amendTool = named('goal_amend');
   const ackTool = named('goal_claim');
-  const historyTool = named('goal_history');
+  const historyTool = named('goal_query');
   assert.ok(declareTool && amendTool && ackTool && historyTool, '四个工具都要按名字找到');
   await declareTool.execute({ objective: '做目标面板' }, EXEC);
   await amendTool.execute({ reason: '用户明确要求缩小改动范围', objective: '做目标面板（收窄）' }, EXEC);
   await ackTool.execute({ reason: '在允许范围内试了一下新的写法' }, EXEC);
 
-  const result = await historyTool.execute({ what: 'debts' }, EXEC);
+  const result = await historyTool.execute({ what: 'history' }, EXEC);
   assert.equal(result.ok, true);
   assert.equal(result.count, 3);
   assert.deepEqual(result.entries.map((entry) => entry.kind), ['declare', 'amend', 'ack']);
@@ -361,7 +361,7 @@ test('goal_history：按时间正序返回完整条目，含 reason 与 from/to'
   }
   assert.match(result.message, /按时间正序/);
 
-  const limited = await historyTool.execute({ what: 'debts', limit: 2 }, EXEC);
+  const limited = await historyTool.execute({ what: 'history', limit: 2 }, EXEC);
   assert.equal(limited.count, 2);
   assert.deepEqual(limited.entries.map((entry) => entry.kind), ['amend', 'ack']);
 });
@@ -1517,7 +1517,7 @@ test('★ goal_accept：验收员说「不够」就必须拒绝记账（退回�
   assert.equal(asked?.exitCode, 0, '★ 也要看到真实退出码');
   assert.equal(typeof asked?.output, 'string', '★ 还要看到命令的真实输出');
   // 没有落成「完成」：历史里只有 declare + 一条 reject（失败要留痕，才能数补证次数）
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.deepEqual(
     history.entries.map((entry) => entry.kind),
     ['declare', 'reject'],
@@ -1759,7 +1759,7 @@ test('★ 行为：同一条里程碑补证 2 次仍不过 → 换一条新证�
   // 第 4 次：把第 3 次那条**原样**再交 → 直接退回、不跑命令、不占次数
   const fourth = await named('goal_accept').execute({ index: 1, evidence: 'node --test test/tools.test.mjs' }, EXEC);
   assert.equal(fourth.repeatEvidence, true, '★ 原样重复必须被识别');
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   const rejects = history.entries.filter((entry) => entry.kind === 'reject');
   assert.equal(rejects.length, 3, '★ 三次真尝试 = 三条 reject（原样重复不新增）');
 });
@@ -1779,7 +1779,7 @@ test('★ goal_accept：验收员说「够」才记账，并把结论写进返�
   assert.equal(result.ok, true, '★ 证据跑通 + 验收员通过 = 记账');
   assert.match(result.reviewNote ?? '', /验收员通过/u);
   assert.equal(result.revision, 1, '★ 里程碑完成不改修订号');
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.deepEqual(history.entries.map((entry) => entry.kind), ['declare', 'accept']);
   const accept = history.entries.find((entry) => entry.kind === 'accept');
   assert.equal(accept.accept.exitCode, 0, '账本里要留下真实退出码');
@@ -1923,7 +1923,7 @@ test('★ 行为：证据退出码非 0 直接不算完成 —— 只看退出�
   assert.match(result.message, /退出码 3/u, '★ 要把真实退出码说出来（3 是命令自己给的）');
   assert.match(result.message, /不算完成/u, '★ 要明说「不算完成」');
   // 账本里只能有 declare + reject，绝不能有一条 accept
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.deepEqual(
     history.entries.map((entry) => entry.kind),
     ['declare', 'reject'],
@@ -1977,7 +1977,7 @@ test('★ 里程碑机制：写不出可重跑证据就不许标完成（空证�
     const result = await named('goal_accept').execute({ index: 1, evidence }, EXEC);
     assert.equal(result.ok, false, `★ 证据为 ${JSON.stringify(evidence)} 时必须拒绝`);
   }
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.deepEqual(
     history.entries.map((entry) => entry.kind),
     ['declare'],
@@ -2029,7 +2029,7 @@ test('★ 端到端：契约每条 acceptance 都能标成里程碑 —— 每�
   }
 
   // ── ③：三条证据都原样落库，回读能逐条对上 ────────────────────────────────
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   const accepted = history.entries.filter((entry) => entry.kind === 'accept');
   assert.equal(accepted.length, acceptance.length, '★ 账本里必须正好三条 accept（一条 acceptance 一条）');
   for (let i = 0; i < acceptance.length; i += 1) {
@@ -2055,7 +2055,7 @@ test('★ 端到端：契约每条 acceptance 都能标成里程碑 —— 每�
   }, EXEC);
   assert.equal(outOfRange.ok, false, '★ 越界的里程碑序号必须被拒（不许凭空造里程碑）');
 
-  const after = await named('goal_history').execute({}, EXEC);
+  const after = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.equal(after.entries.length, before, '★ 被拒的那几次一条都不许写进账本');
 });
 
@@ -2127,9 +2127,9 @@ test('★ 回归：结算必须真的把状态改成 done —— 否则欠账永
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-test('★ goal_history：必须返回当前契约与验收项清单（以前模型读不到契约，只能靠猜）', async () => {
+test('★ goal_query：必须返回当前契约与验收项清单（以前模型读不到契约，只能靠猜）', async () => {
   // 用户报的问题：「你设计没做好，导致你没有这个工具」——
-  // 当时 goal_history 只列账本流水，模型看不到「契约要求什么」，
+  // 当时 goal_query 只列账本流水，模型看不到「契约要求什么」，
   // 标里程碑时只能从验收员的拒因反推，等于把「不靠自觉」做成了「靠猜」。
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
@@ -2140,7 +2140,7 @@ test('★ goal_history：必须返回当前契约与验收项清单（以前模�
     acceptance: ['第一条验收', '第二条验收', '第三条验收'],
   }, EXEC);
 
-  const result = await named('goal_history').execute({}, EXEC);
+  const result = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.equal(result.acceptance.length, 3, '★ 必须返回三条验收项');
   assert.equal(result.acceptance[0].text, '第一条验收', '验收项原文要能读到');
   assert.equal(result.acceptance[0].checked, false, '没标过就是 false');
@@ -2149,8 +2149,8 @@ test('★ goal_history：必须返回当前契约与验收项清单（以前模�
   assert.match(result.message, /0\/3/, '给人看的那段也要有进度');
 });
 
-test('★ goal_history：不许让「开工前提醒」这类简报挤掉真正的契约', async () => {
-  // 真机症状：goal_history 只返回一条「#34 brief — 开工前提醒」，契约修订一条都看不到。
+test('★ goal_query：不许让「开工前提醒」这类简报挤掉真正的契约', async () => {
+  // 真机症状：goal_query 只返回一条「#34 brief — 开工前提醒」，契约修订一条都看不到。
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
@@ -2160,7 +2160,7 @@ test('★ goal_history：不许让「开工前提醒」这类简报挤掉真正�
     acceptance: ['唯一一条验收'],
   }, EXEC);
 
-  const result = await named('goal_history').execute({ limit: 1 }, EXEC);
+  const result = await named('goal_query').execute({ what: 'history', limit: 1 }, EXEC);
   // 即使 limit=1，也不能把契约挤成零条：count 是**过滤后**的条数
   assert.ok(result.count >= 1, 'limit=1 也要至少返回一条真记录');
   assert.equal(result.acceptance.length, 1, 'limit 只裁流水，不裁验收项');
@@ -2231,7 +2231,7 @@ test('★★ t74 证据折算：写入/改动命令算数，只跑通只读命�
   const readOnly = roundEvidenceFromActions([
     { tool: 'pwsh', ok: true },
     { tool: 'read', ok: true },
-    { tool: 'goal_history', ok: true },
+    { tool: 'goal_query', ok: true },
     { tool: 'goal_query', ok: true },
     // ★★★ task-A-2：合并后的**只读查询入口** `goal_query` 与它的老样子 `goal_status`
     //   同样**不算写** —— 只查不干的轮次不该被算成「有进展证据」。

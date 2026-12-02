@@ -117,7 +117,7 @@ test('★★ t39-① 账本里有「工具可能坏了」那条（check=tool-fai
     assert.equal(DEBT_KINDS.includes(listed[0].type), false, 'anomaly 不在四类欠账白名单里');
 
     const tool = queryTool(ledger);
-    const value = await tool.execute({ what: 'debts', }, EXEC);
+    const value = await tool.execute({ what: 'history' }, EXEC);
     assert.equal(value.ok, true, '工具要正常返回（不是报错）');
     // ★★★ 核心断言：整次输出必须过得了自己的严格 schema
     //   （修前这一句会炸：`value.debts[0].kind` 不在 enum 里 → 宿主判 invalid output → 整只工具报废）。

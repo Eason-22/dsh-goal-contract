@@ -85,7 +85,7 @@ test('改目标 → 必须被拦（deny），且理由里写清「要改的是�
 
 test('别的工具一条都不许拦', () => {
   const { gate } = makeGate();
-  for (const name of ['goal_debts', 'goal_todo', 'goal_complete', 'goal_history', 'read', 'edit', 'pwsh']) {
+  for (const name of ['goal_debts', 'goal_todo', 'goal_complete', 'goal_query', 'read', 'edit', 'pwsh']) {
     assert.equal(gate({ name, sessionId: 's1', arguments: {} }), null, `${name} 不该被目标变更闸拦`);
   }
   assert.equal(gate(null), null, '拿不到调用也要放行（不能因为闸自己出错就全禁）');
@@ -725,7 +725,7 @@ test('★★ 目标路由闸：只读工具与 goal_route 本身**不拦**（模
     });
     try {
         await routeSpeak(ctx.handlers);
-        for (const name of ['read', 'grep', 'glob', 'goal_history', 'goal_debts', 'goal_route']) {
+        for (const name of ['read', 'grep', 'glob', 'goal_query', 'goal_debts', 'goal_route']) {
             const allowed = await routeCall(ctx.handlers, name, { file_path: join(ctx.dir, 'x.txt') });
             assert.equal(allowed, undefined, `★ ${name} 是只读/出口，不该被拦`);
         }
@@ -960,7 +960,7 @@ test('★★ 目标路由闸 isRouteBlockingTool：拦有副作用的，放行�
     assert.equal(isRouteBlockingTool('goal_route'), false, '★ 出口不许拦');
     assert.equal(isRouteBlockingTool('read'), false);
     assert.equal(isRouteBlockingTool('grep'), false);
-    assert.equal(isRouteBlockingTool('goal_history'), false);
+    assert.equal(isRouteBlockingTool('goal_query'), false);
     assert.equal(isRouteBlockingTool(''), false, '★ 认不出就放行（不许锁死）');
 });
 
@@ -1528,7 +1528,7 @@ test('★★ t1 常驻拦：只改 status（不带 objective，且不是宣布�
         });
         assert.equal(allowed, undefined, '★ 只改 status（不改目标、也不是宣布完成）必须放行');
         // ★ 其它工具零影响：出口与只读工具一个都不许被这次改动误伤。
-        for (const name of ['goal_route', 'read', 'grep', 'goal_history']) {
+        for (const name of ['goal_route', 'read', 'grep', 'goal_query']) {
             const ok = await route2Call(ctx.handlers, name, { file_path: join(ctx.dir, 'x.txt') });
             assert.equal(ok, undefined, `★ ${name} 不该被这次改动误伤`);
         }
@@ -1751,7 +1751,7 @@ test('★★ t5：命令执行族（exec / run / run_command / python / node）+
         );
     }
     // 反证：只读工具与出口不许被误伤。
-    for (const tool of ['read', 'grep', 'glob', 'goal_history', 'goal_debts', 'goal_route', 'web_search']) {
+    for (const tool of ['read', 'grep', 'glob', 'goal_query', 'goal_debts', 'goal_route', 'web_search']) {
         assert.equal(isRouteBlockingTool(tool), false, `★ ${tool} 是只读/出口 → 不拦`);
     }
     // ★ 分段边界：`brunch` 里含 run，但**不是**命令族（宽松子串会误伤）。

@@ -72,7 +72,7 @@ const buildFullLedger = async () => {
   const owe = defs.find((def) => def.name === 'goal_owe');
   const settle = defs.find((def) => def.name === 'goal_todo');
   const complete = defs.find((def) => def.name === 'goal_complete');
-  const history = defs.find((def) => def.name === 'goal_history');
+  const history = defs.find((def) => def.name === 'goal_query');
 
   await declare.execute({ objective: '把采集器补齐', acceptance: ['四维都能读'] }, EXEC);
   await amend.execute({ reason: REASON, acceptance: ['四维都能读', '重启后仍在'] }, EXEC);
@@ -111,7 +111,7 @@ test('★★ 枚举是唯一真相：四维 kind 都在 LEDGER_ALL_KINDS 与工�
   assert.ok(COLLECTOR_SOURCES['debt-lifecycle'].includes('settle'), '★ 欠账迁移由 owe/settle 承载');
 
   const defs = makeTools(createLedger(memoryLedgerPort()));
-  const history = defs.find((def) => def.name === 'goal_history');
+  const history = defs.find((def) => def.name === 'goal_query');
   const kindEnum = history.output.schema.properties.kind.enum;
   for (const kind of COLLECTOR_DIMENSIONS) {
     assert.ok(kindEnum.includes(kind), `★★ schema 的 kind enum 缺 ${kind}（宿主会运行时炸）`);
@@ -144,8 +144,8 @@ test('★★ 四维采集：契约 / 欠账生命周期 / phase / 采样 全都�
   assert.equal(phase.to, 'complete');
   assert.ok(phase.reason.length > 0);
 
-  const shown = await history.execute({ what: 'debts' }, EXEC);
-  assert.equal(shown.ok, true, `goal_history 要成功（实际：${shown.message}）`);
+  const shown = await history.execute({ what: 'history' }, EXEC);
+  assert.equal(shown.ok, true, `goal_query 要成功（实际：${shown.message}）`);
   assert.equal(shown.collectors.contract >= 2, true);
   // ★★ t43：这条 fixture 里 phase 有**两次**迁移（诞生 + 收尾），采集器的计数要与账本一致。
   assert.equal(shown.collectors.phase, 2);

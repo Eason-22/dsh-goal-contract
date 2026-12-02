@@ -156,7 +156,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_accept',
-    'goal_history',
     'goal_complete',
     'goal_owe',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
@@ -2853,6 +2852,11 @@ const GOAL_QUERY_OUTPUT = {
             totalCount: { type: 'integer' },
             progress: { type: 'integer' },
             newGoalPrompt: { type: 'string' },
+            // ★★ 第九组：goal_history 下线后，它的返回字段必须在这里声明——
+            //   goal_query(what:"history") 与它共用同一个 handler，产出照样带这两个键；
+            //   不声明 = 那道「枚举是唯一真相」的守卫失去检查对象（t30 / t40 事故就是这么来的）。
+            kind: { type: 'string', enum: [...LEDGER_ALL_KINDS] },
+            collectors: { type: 'object' },
             items: {
                 type: 'array',
                 items: {
@@ -7302,7 +7306,9 @@ downgradeApproved = null,
             // ★★ t30（M14）：四维采集覆盖（contract / debt-lifecycle / phase / capture-sample）。
             //   纯投影，不额外写条目 —— 免得同一桩事实在账本里存两份。
             collectors: collectorCoverage(all),
-            contract,
+            // ★★ 第九组：输出契约里 contract 声明为 object；null 会被宿主判 invalid output（t40 事故）。
+            //   没有契约时给 {}（语义等价：消费方全是 `contract?.x` 可选链）。
+            contract: contract ?? {},
             acceptance,
             acceptanceSummary,
             message: `${acceptanceSummary}\n\n契约流水 ${entries.length} 条（按时间正序）：\n${lines.join('\n')}`,
@@ -8915,16 +8921,6 @@ downgradeApproved = null,
             parameters: strictObject(ACCEPT_TOOL_PARAMS, ['index']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAccept,
-        },
-        {
-            name: 'goal_history',
-            description: '读回本次会话的目标契约台账：按时间正序返回每一条记录'
-                + '（修订号、类型、理由、变更前后）。',
-            parameters: strictObject({
-                limit: { type: 'integer', description: '只看最近 N 条（不给就返回全部）。' },
-            }),
-            output: GOAL_TOOL_OUTPUT,
-            execute: handleHistory,
         },
         {
             name: 'goal_complete',

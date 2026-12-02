@@ -91,9 +91,9 @@ function cleanLedger() {
  *
  * 这是本守卫第一次回扫 HEAD 就抓到的**第二处真漂移**（不是猜的、不是我造的）：
  *
- *   `goal_history` 在「本会话还没有任何契约记录」时返回 `contract: null`，
+ *   `goal_query` 在「本会话还没有任何契约记录」时返回 `contract: null`，
  *   而 `GOAL_TOOL_OUTPUT` 里声明的是 `contract: { type: 'object' }` ——
- *   于是**新会话第一次调 goal_history 就会被宿主判成 invalid output**，
+ *   于是**新会话第一次调 goal_query 就会被宿主判成 invalid output**，
  *   和 2026-11-09 `goal_debts` 那次是同一个形状（只是触发条件更窄）。
  *
  * ★ 为什么先记在这里而不是当场修：本单的契约明确写了「**不改任何 src 文件**」。
@@ -104,7 +104,7 @@ function cleanLedger() {
  *   它只允许**变短**，永远没法拿来藏新的漂移。
  */
 const KNOWN_DRIFT = Object.freeze([
-    // ★★ t40：原本这里压着 `goal_history` 那条（空账本返回 contract: null）。
+    // ★★ t40：原本这里压着 `goal_query` 那条（空账本返回 contract: null）。
     //   它已经被修掉了（空账本现在返回 `{}`），按设计**必须从白名单删掉**——
     //   留着的话，下面「白名单必须过期」那条用例会当场红。
     //   ★ 以后再有已知但暂不修的漂移，往这个数组里加**具体到工具 + 报错摘要**的条目，
@@ -253,12 +253,12 @@ test('★★ t39 全部工具都配了 output.schema（register 时否则会静�
 });
 
 
-test('★★ t40 空账本命中：新会话还没有任何契约记录时，goal_history 的返回值必须过 schema', async () => {
-    // ★ 这条就是 2026-11-09 真机事故的复现路径：新会话第一次调 goal_history。
+test('★★ t40 空账本命中：新会话还没有任何契约记录时，goal_query 的返回值必须过 schema', async () => {
+    // ★ 这条就是 2026-11-09 真机事故的复现路径：新会话第一次调 goal_query。
     const tools = allTools();
-    const tool = tools.find((item) => item.name === 'goal_history');
-    assert.ok(tool, '★ 必须能拿到 goal_history');
-    const value = await tool.execute({ what: 'debts', }, EXEC);
+    const tool = tools.find((item) => item.name === 'goal_query');
+    assert.ok(tool, '★ 必须能拿到 goal_query');
+    const value = await tool.execute({ what: 'history' }, EXEC);
     assert.equal(value.ok, true, '★ 空账本也要正常返回（不是报错）');
     assert.equal(value.count, 0, '★ 空账本 count=0');
     assert.equal(typeof value.contract, 'object', '★★ contract 必须是对象（不能是 null —— 那会被宿主判 invalid output）');

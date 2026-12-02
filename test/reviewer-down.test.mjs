@@ -35,7 +35,7 @@ test('★ 未评审不放行：degraded（非 JSON）→ 不落完成 + owed 欠
   assert.match(result.message, /请提示用户/u, '★ 必须明示提示用户，不许静默');
   assert.ok(result.debtId, '★ 返回里必须带欠账 id');
 
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.equal(
     history.entries.filter((entry) => entry.kind === 'accept').length,
     0,
@@ -87,7 +87,7 @@ test('★ 超时（验收员调用超时出错）→ 同样不落完成 + 欠账
   assert.match(result.message, /请提示用户/u);
   assert.ok(result.debtId);
 
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.equal(history.entries.filter((entry) => entry.kind === 'accept').length, 0);
 });
 
@@ -110,7 +110,7 @@ test('★ 多条证据 + degraded → 同样不落完成 + 欠账（多证据路
   assert.match(result.message, /请提示用户/u);
   assert.ok(result.debtId);
 
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.equal(history.entries.filter((entry) => entry.kind === 'accept').length, 0);
 });
 
@@ -128,7 +128,7 @@ test('★ 对照：验收员正常通过 → 照旧落完成（没误伤正常�
   assert.equal(result.ok, true, '★ 正常通过照旧完成');
   assert.notEqual(result.reviewerDown, true);
 
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.equal(history.entries.filter((entry) => entry.kind === 'accept').length, 1, '★ 完成记录照旧落账');
   const owed = await named('goal_query').execute({ what: 'debts' }, EXEC);
   assert.equal(owed.debts.length, 0, '★ 正常通过不记欠账');
@@ -146,6 +146,6 @@ test('★ 对照：未配置验收员 → 照旧放行（用户主动关掉不�
   const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, true);
   assert.match(result.reviewNote, /未配置验收员/u);
-  const history = await named('goal_history').execute({}, EXEC);
+  const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   assert.equal(history.entries.filter((entry) => entry.kind === 'accept').length, 1);
 });

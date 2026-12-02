@@ -70,7 +70,7 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
   const defs = makeTools({ ledger });
   const declare = defs.find((def) => def.name === 'goal_declare');
   const amend = defs.find((def) => def.name === 'goal_amend');
-  const historyTool = defs.find((def) => def.name === 'goal_history');
+  const historyTool = defs.find((def) => def.name === 'goal_query');
 
   await declareContract(declare, ['条 A', '条 B']);
   // 先把「条 A」标完成（写一条 accept 记录，模拟面板勾选）。
@@ -103,8 +103,8 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
     '★★ 已完成的勾选记录不许被删掉',
   );
 
-  const shown = await historyTool.execute({ what: 'debts' }, EXEC);
-  assert.deepEqual([...(shown.waived ?? [])], ['条 B'], '★ goal_history 要能查出 waived');
+  const shown = await historyTool.execute({ what: 'history' }, EXEC);
+  assert.deepEqual([...(shown.waived ?? [])], ['条 B'], '★ goal_query 要能查出 waived');
   const keptItem = shown.acceptance.find((item) => item.text === '条 A');
   assert.equal(keptItem?.checked, true, '★★ 保留下来的条目勾选状态不能丢（按文本匹配）');
   assert.equal(shown.acceptance.some((item) => item.text === '条 B'), false,

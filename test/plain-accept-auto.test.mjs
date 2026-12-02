@@ -129,12 +129,12 @@ test('★ ② goal_accept 按自动 id 勾选成功，且落盘载荷与「不�
     assert.equal(declare.ok, true, `declare 失败：${JSON.stringify(declare)}`);
 
     // 读侧看得见自动子项（模型据此知道有个 id 可用）。
-    const history = await toolOf(defs, 'goal_history').execute({}, exec);
+    const history = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(history.acceptance.length, 1);
     assert.equal(
         history.acceptance[0].autoItem?.id,
         deriveAcceptanceItemId('一句话验收'),
-        '★ goal_history 必须把自动子项露给模型',
+        '★ goal_query 必须把自动子项露给模型',
     );
 
     // 按这个 id 勾选 → 成功。
@@ -155,7 +155,7 @@ test('★ ② goal_accept 按自动 id 勾选成功，且落盘载荷与「不�
     assert.equal(acceptEntry.accept.milestoneText, undefined, '★ 落盘载荷不许有 milestoneText 字段');
 
     // 勾上了。
-    const after = await toolOf(defs, 'goal_history').execute({}, exec);
+    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(after.acceptance[0].checked, true, '★ 这一条验收要显示为已勾');
     assert.equal(after.acceptance[0].milestones.length, 0, '★ 账本里不许凭空多出里程碑');
 });
@@ -199,7 +199,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     assert.match(rejected.message, /confirmReplace/, '★★ 拒绝文案要教模型第二条出路');
 
     // 被拒 ≠ 进度被冲掉：账本一笔都没写，旧 ✅ 还在，标题也还没改。
-    const kept = await toolOf(defs, 'goal_history').execute({}, exec);
+    const kept = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(kept.acceptance[0].checked, true, '★★ 被拒时旧 ✅ 必须还在（账本没写）');
     assert.equal(kept.acceptance[0].autoItem?.id, oldId, '★★ 被拒时标题没变（id 还是旧的）');
 
@@ -228,7 +228,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     );
 
     // ★ 旧 ✅ 不许继承给新标题（文本即身份 —— 与 P0-3a 同一条口径）。
-    const after = await toolOf(defs, 'goal_history').execute({}, exec);
+    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(after.acceptance[0].checked, false, '★ 标题真变了 → 旧 ✅ 不许继承');
     assert.equal(after.acceptance[0].autoItem?.id, newId, '★ 读侧露的是新 id');
 });
@@ -261,7 +261,7 @@ test('★ ④ 老形状条目行为一字不变：契约形状 + 读侧视图 + 
     );
 
     // ② 读侧视图：老形状条目**没有** autoItem 字段。
-    const history = await toolOf(defs, 'goal_history').execute({}, exec);
+    const history = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(history.acceptance.length, 1);
     assert.equal(history.acceptance[0].autoItem, undefined, '★ 老形状条目不许有 autoItem 字段');
     assert.deepEqual(
@@ -287,7 +287,7 @@ test('★ ④ 老形状条目行为一字不变：契约形状 + 读侧视图 + 
     assert.equal(acceptEntry.accept.milestone, 'm1', '★ 老形状的落盘载荷照旧带里程碑 id');
     assert.equal(acceptEntry.accept.milestoneText, '单测全绿', '★ 老形状的落盘载荷照旧带里程碑标题');
 
-    const after = await toolOf(defs, 'goal_history').execute({}, exec);
+    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(after.acceptance[0].milestones[0].checked, true, '★ 老形状的里程碑被勾上');
     assert.equal(after.acceptance[0].checked, false, '★ 勾子里程碑不等于勾整条（老语义不变）');
 });
@@ -304,7 +304,7 @@ test('★ ⑤ 老账本（没有 accept 记录的纯文字条目）读得出来�
     }, exec);
 
     // 一条 accept 记录都没有（老会话刚声明、还没勾过任何东西）。
-    const history = await toolOf(defs, 'goal_history').execute({}, exec);
+    const history = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(history.acceptance.length, 1, '★ 老账本读得出验收条目');
     assert.equal(history.acceptance[0].checked, false, '★ 没勾过就是没勾过');
     assert.equal(history.acceptance[0].milestones.length, 0, '★ 老账本里不许凭空多出里程碑');
@@ -332,6 +332,6 @@ test('★ ⑤ 旧调用方：不带 milestone 参数勾一条纯文字验收 —
     assert.equal(acceptEntry.accept.milestone, undefined, '★ 旧调用方的载荷不许多出 milestone 字段');
     assert.equal(acceptEntry.accept.milestoneText, undefined, '★ 旧调用方的载荷不许多出 milestoneText 字段');
 
-    const after = await toolOf(defs, 'goal_history').execute({}, exec);
+    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
     assert.equal(after.acceptance[0].checked, true, '★ 旧调用方照样能勾上整条验收');
 });

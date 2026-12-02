@@ -2996,7 +2996,7 @@ export function roundEvidenceFromActions(actions = []) {
         }
         // ★★★ task-A-2：合并后的**只读查询入口**（goal_query）与它的老样子（goal_status）
         //   都不算「写」—— 查询不该被算成进展证据（否则只查不干的轮次会被判成 progressed）。
-        if (tool.startsWith('goal_') && ok && tool !== 'goal_history' && tool !== 'goal_query') counts.goalWrites += 1;
+        if (tool.startsWith('goal_') && ok && tool !== 'goal_query') counts.goalWrites += 1;
         if (action.newFile === true) counts.newFiles += 1;
         if (action.testReadingChanged === true) counts.testReadings += 1;
     }
