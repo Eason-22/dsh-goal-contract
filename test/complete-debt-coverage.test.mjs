@@ -44,11 +44,11 @@ test('★ 168-① 验收**还没做完**：挂那条验收的欠账 → 挡路 +
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168a' } } };
-    const owe = defs.find((d) => d.name === 'goal_owe');
+    const owe = defs.find((d) => d.name === 'goal_todo');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
-    await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
 
     // 对外口径：验收没做完 → 留在主清单里（在追）。
     const listed = await query.execute({ what: 'debts', }, exec);
@@ -97,11 +97,11 @@ test('★★ 168-② 验收**已经做完**：挂那条验收的欠账 → **不
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168b' } } };
-    const owe = defs.find((d) => d.name === 'goal_owe');
+    const owe = defs.find((d) => d.name === 'goal_todo');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
-    await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
 
     // 对外口径：验收已做完 → 不在主清单，挪进 coveredByMilestone。
     const listed = await query.execute({ what: 'debts', }, exec);
@@ -137,11 +137,11 @@ test('★ 168-③ 对照：**没挂验收**的欠账 → 照旧挡路 + 留在�
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168c' } } };
-    const owe = defs.find((d) => d.name === 'goal_owe');
+    const owe = defs.find((d) => d.name === 'goal_todo');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
-    await owe.execute({ type: 'promise', content: '不挂的账', evidence: 'b.md' }, exec);
+    await owe.execute({ action: 'owe', type: 'promise', content: '不挂的账', evidence: 'b.md' }, exec);
 
     const listed = await query.execute({ what: 'debts', }, exec);
     assert.equal(listed.debts.length, 1, '★ 没挂验收 → 欠账留在主清单');
@@ -172,12 +172,12 @@ test('★ 168-④ 对照：挂了**契约里没有**的验收 → 照旧挡路 +
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168d' } } };
-    const owe = defs.find((d) => d.name === 'goal_owe');
+    const owe = defs.find((d) => d.name === 'goal_todo');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
     // 挂了「第 9 条」，但契约里只有 1 条 → 匹配不上 → 必须留在主清单、照旧挡路。
-    await owe.execute({ type: 'promise', content: '挂不存在那条的账', evidence: 'c.md', milestone: '9' }, exec);
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂不存在那条的账', evidence: 'c.md', milestone: '9' }, exec);
 
     const listed = await query.execute({ what: 'debts', }, exec);
     assert.equal(listed.debts.length, 1, '★ 匹配不上验收 → 欠账必须留在主清单（不许误吞）');
@@ -221,12 +221,12 @@ test('★ 168-⑤ 两条混着：一已完成一没完成 → 只有没完成的
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168e' } } };
-    const owe = defs.find((d) => d.name === 'goal_owe');
+    const owe = defs.find((d) => d.name === 'goal_todo');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
     const query = defs.find((d) => d.name === 'goal_query');
 
-    await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
-    await owe.execute({ type: 'promise', content: '挂第二条的账', evidence: 'b.md', milestone: '2' }, exec);
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂第二条的账', evidence: 'b.md', milestone: '2' }, exec);
 
     const listed = await query.execute({ what: 'debts', }, exec);
     assert.equal(listed.debts.length, 1, '★ 主清单只剩没完成那条');

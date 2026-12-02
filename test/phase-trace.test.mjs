@@ -149,11 +149,11 @@ test('★★ complete-blocked：被欠账拦下时 phase 一个字都不动（�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const owe = defs.find((def) => def.name === 'goal_owe');
+  const owe = defs.find((def) => def.name === 'goal_todo');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
-  const owed = await owe.execute({
+  const owed = await owe.execute({ action: 'owe',
     type: 'owed',
     content: '还有一处没验证',
     evidence: 'docs/phase.md',

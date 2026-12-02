@@ -183,10 +183,9 @@ test('★ 账本端口返回 undefined（形态不对）→ 不崩（这一条�
 
 test('★ 端口返回 undefined 时，记欠账那条路也不许炸（`.length` 那一步）', async () => {
     const definitions = buildGoalToolDefinitions({ ledger: weirdLedger(undefined) });
-    const owe = definitions.find((item) => item.name === 'goal_owe');
+    const owe = definitions.find((item) => item.name === 'goal_todo');
     assert.ok(owe, 'goal_owe 必须在');
-    const result = await owe.execute(
-        { type: 'promise', content: '补一份说明', evidence: 'docs/readme.md' },
+    const result = await owe.execute({ action: 'owe', type: 'promise', content: '补一份说明', evidence: 'docs/readme.md' },
         EXEC,
     );
     assert.equal(result.ok, true, '端口给不出清单时，记欠账要能从 1 开始编号，不许炸');

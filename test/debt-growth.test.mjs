@@ -132,7 +132,7 @@ test('★★ 反证：真承诺仍然被抓出来 → 欠账 +1（不许为了�
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const owe = defs.find((def) => def.name === 'goal_owe');
+  const owe = defs.find((def) => def.name === 'goal_todo');
 
   const declared = await declare.execute({
     objective: '把欠账增长压住',
@@ -144,7 +144,7 @@ test('★★ 反证：真承诺仍然被抓出来 → 欠账 +1（不许为了�
   const promised = detectPromises('我明天把这份清单发你，别担心。');
   assert.ok(promised.length >= 1, `★★ 真承诺必须抓出来（实际：${promised.join(' / ')}）`);
   for (const sentence of promised) {
-    const added = await owe.execute({
+    const added = await owe.execute({ action: 'owe',
       type: 'promise',
       content: sentence,
       evidence: `原话：「${sentence}」`,

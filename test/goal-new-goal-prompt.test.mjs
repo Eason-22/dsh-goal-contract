@@ -97,8 +97,8 @@ function toolOf(ledger, name) {
 /** 按 output.schema 校验返回值（严格 schema：未声明的字段 / 缺 required 都直接红）。 */
 /** 记一条欠账（走真实工具路径，不手造账本条目）。 */
 async function oweOnce(ledger, content) {
-    const owe = toolOf(ledger, 'goal_owe');
-    const result = await owe.execute({
+    const owe = toolOf(ledger, 'goal_todo');
+    const result = await owe.execute({ action: 'owe',
         type: 'loose-end',
         content,
         evidence: 'C:/tmp/goal-new-goal-prompt-evidence.txt',

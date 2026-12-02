@@ -19,10 +19,9 @@ const EXEC = { agent: { session: { id: 's1' } } };
 test('M14-① goal_owe 能接收并落盘 milestone（不带时默认空串）', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const definitions = buildGoalToolDefinitions({ ledger });
-    const owe = definitions.find((d) => d.name === 'goal_owe');
+    const owe = definitions.find((d) => d.name === 'goal_todo');
 
-    const withMilestone = await owe.execute(
-        { type: 'promise', content: '写 README', evidence: 'a.md', milestone: '3' },
+    const withMilestone = await owe.execute({ action: 'owe', type: 'promise', content: '写 README', evidence: 'a.md', milestone: '3' },
         EXEC,
     );
     assert.equal(withMilestone.ok, true, '★ 带 milestone 的欠账必须能记');
@@ -32,8 +31,7 @@ test('M14-① goal_owe 能接收并落盘 milestone（不带时默认空串）',
     assert.equal(debts[0].milestone, '3', '★ milestone 必须能从账本读回来');
 
     // 不带 milestone → 空串，行为与今天一致（不挂靠 → 永远留在 goal_debts 主清单）
-    const withoutMilestone = await owe.execute(
-        { type: 'promise', content: '写别的', evidence: 'b.md' },
+    const withoutMilestone = await owe.execute({ action: 'owe', type: 'promise', content: '写别的', evidence: 'b.md' },
         EXEC,
     );
     assert.equal(withoutMilestone.ok, true);
@@ -76,12 +74,12 @@ test('M14-② goal_debts 分层：挂在已完成验收上的挪进 coveredByMil
     });
 
     const definitions = buildGoalToolDefinitions({ ledger });
-    const owe = definitions.find((d) => d.name === 'goal_owe');
+    const owe = definitions.find((d) => d.name === 'goal_todo');
     const query = definitions.find((d) => d.name === 'goal_query');
 
-    await owe.execute({ type: 'promise', content: '挂第三条的账', evidence: 'a.md', milestone: '3' }, EXEC);
-    await owe.execute({ type: 'promise', content: '不挂的账', evidence: 'b.md' }, EXEC);
-    await owe.execute({ type: 'promise', content: '挂第一条的账', evidence: 'c.md', milestone: '1' }, EXEC);
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂第三条的账', evidence: 'a.md', milestone: '3' }, EXEC);
+    await owe.execute({ action: 'owe', type: 'promise', content: '不挂的账', evidence: 'b.md' }, EXEC);
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'c.md', milestone: '1' }, EXEC);
 
     const result = await query.execute({ what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
@@ -128,10 +126,9 @@ test('M14-③ 契约里没有那条验收 / 没有契约 → 挂的账仍留在�
         reason: 'test fixture',
     });
     const definitions = buildGoalToolDefinitions({ ledger });
-    const owe = definitions.find((d) => d.name === 'goal_owe');
+    const owe = definitions.find((d) => d.name === 'goal_todo');
     const query = definitions.find((d) => d.name === 'goal_query');
-    await owe.execute(
-        { type: 'promise', content: '挂第三条的账（契约里没有第三条）', evidence: 'a.md', milestone: '3' },
+    await owe.execute({ action: 'owe', type: 'promise', content: '挂第三条的账（契约里没有第三条）', evidence: 'a.md', milestone: '3' },
         EXEC,
     );
     const result = await query.execute({ what: 'debts', }, EXEC);
@@ -143,8 +140,7 @@ test('M14-③ 契约里没有那条验收 / 没有契约 → 挂的账仍留在�
     // 情形二：压根没有契约 → 一条都不许被覆盖
     const bareLedger = createLedger(memoryLedgerPort());
     const bareDefinitions = buildGoalToolDefinitions({ ledger: bareLedger });
-    await bareDefinitions.find((d) => d.name === 'goal_owe').execute(
-        { type: 'promise', content: '没契约也挂着', evidence: 'a.md', milestone: '3' },
+    await bareDefinitions.find((d) => d.name === 'goal_todo').execute({ action: 'owe', type: 'promise', content: '没契约也挂着', evidence: 'a.md', milestone: '3' },
         EXEC,
     );
     const bareResult = await bareDefinitions.find((d) => d.name === 'goal_query').execute({ what: 'debts',  what: 'debts' }, EXEC);

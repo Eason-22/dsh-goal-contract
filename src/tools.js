@@ -156,7 +156,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_accept',
-    'goal_owe',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
     //   ★ 本插件**定义**的工具（老名字都还在，老测试照常能调）；
@@ -8920,30 +8919,6 @@ downgradeApproved = null,
             parameters: strictObject(ACCEPT_TOOL_PARAMS, ['index']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleAccept,
-        },
-        {
-            name: 'goal_owe',
-            description: '记一条「欠账」：说过要做还没做的事。'
-                + '四种类型：promise（承诺）/ owed（欠交付）/ loose-end（尾巴）/ temp-file（临时文件）。'
-                + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
-                + '★ 这笔账其实是某条验收没做完的一部分 → 把验收序号/标题写进 milestone（可选）：'
-                + '那条验收做完，这笔账就不再占 goal_query（what:"debts"）的主清单（自动挪进 coveredByMilestone）。'
-                + '记完会返回这条欠账的 id —— 清账时用 goal_todo 的 action:"settle" 带上这个 id。'
-                + '★ 与验收条的分工：验收条 = 这次要交付什么，做不完不能收尾；'
-                + '欠账 = 还有件事没做，随时记、不影响收尾、还会被提醒。'
-                + '**「验证插件自身某个行为」这类事记成欠账**——它常要求特定目标状态，写进验收条会把目标锁死。',
-            parameters: strictObject({
-                type: { type: 'string', enum: [...DEBT_KINDS], description: '欠账类型（承诺 / 欠交付 / 尾巴 / 临时文件）。' },
-                content: { type: 'string', description: '欠的是什么（一句话，进台账给面板显示）。' },
-                evidence: { type: 'string', description: '证据：在哪里能核对（路径 / 命令 / 链接）——必填。' },
-                dueHint: { type: 'string', description: '什么时候还（可选，比如「周三前」）。' },
-                check: { type: 'string', description: '这条欠账是哪个自动检查项发现的（可选，比如 git-dirty）。' },
-                milestone: { type: 'string', description: '这条欠账并入契约里的哪条验收（可选）。写验收**序号**（如 \'3\'，从 1 起）或验收**标题原文**（逐字照抄）。'
-                    + '★ 该挂就挂：「这笔账就是第 3 条验收没做完」→ 挂 \'3\'，那条验收做完后它自动退出 goal_query（what:"debts"）的主清单（挪进 coveredByMilestone，标 covered=true + coveredBy），不再一直挡路。'
-                    + '★ 别乱挂：挂错的那条验收一旦完成，这笔账会被当成已完成而误吞；挂不上（序号写错、验收还没做）时它照旧留在主清单里，不会被吞。' },
-            }, ['type', 'content', 'evidence']),
-            output: DEBT_TOOL_OUTPUT,
-            execute: handleOwe,
         },
         {
             // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 的**合并入口**。

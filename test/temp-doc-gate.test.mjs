@@ -145,7 +145,7 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
     // ① 模型按候选记一条欠账（等价于自动检查把它记下来）。
     const [candidate] = checkTempDoc({ writePaths: ['docs/handoff-2026-11-09.md'], root });
     assert.ok(candidate, '候选必须存在');
-    const owed = await toolOf(defs, 'goal_owe').execute({
+    const owed = await toolOf(defs, 'goal_todo').execute({ action: 'owe',
       type: 'temp-file',
       content: candidate.content,
       evidence: candidate.evidence,

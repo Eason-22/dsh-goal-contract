@@ -106,16 +106,16 @@ test('goal_todo：工具存在；action 必填且只有三个合法值；严格�
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '对外名单里必须有 goal_todo');
     for (const old of ['goal_owe']) {
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
-        assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
+        assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十一组：合并进 goal_todo）`);
     }
 });
 
-test('★ goal_todo{action:"owe"} ≡ goal_owe（同一个 handler，返回值逐字段相同）', async () => {
+test('★ goal_todo{action:"owe"}：两个独立实例、同输入 ⇒ 返回值逐字段相同', async () => {
     const args = { type: 'promise', content: '把登录页的按钮颜色改成深蓝', evidence: 'src/ui/LoginButton.tsx' };
     const merged = await toolOf(freshDefs().defs, 'goal_todo')
         .execute({ action: 'owe', ...args }, EXEC);
-    const legacy = await toolOf(freshDefs().defs, 'goal_owe').execute({ ...args }, EXEC);
-    assert.deepEqual(merged, legacy, 'goal_todo(owe) 必须与 goal_owe 返回同一个东西');
+    const legacy = await toolOf(freshDefs().defs, 'goal_todo').execute({ action: 'owe', ...args }, EXEC);
+    assert.deepEqual(merged, legacy, '两个独立实例调同一个入口，返回值必须逐字段相同');
     assert.equal(merged.ok, true);
     assert.equal(merged.kind, 'owe');
     assert.equal(merged.debtType, 'promise');
@@ -128,8 +128,8 @@ test('★ goal_todo{action:"settle"} 两次调用逐字段相同（goal_settle �
     // ★ 两份**起点完全一样**的账本 → 各自销同一条欠账 → 返回值必须逐字段相同。
     const a = freshDefs();
     const b = freshDefs();
-    const oweA = await toolOf(a.defs, 'goal_owe').execute({ ...args }, EXEC);
-    const oweB = await toolOf(b.defs, 'goal_owe').execute({ ...args }, EXEC);
+    const oweA = await toolOf(a.defs, 'goal_todo').execute({ action: 'owe', ...args }, EXEC);
+    const oweB = await toolOf(b.defs, 'goal_todo').execute({ action: 'owe', ...args }, EXEC);
     assert.deepEqual(oweA, oweB, '两份账本的起点必须一样');
     assert.ok(oweA?.debtId, '记欠账必须返回 id');
     const merged = await toolOf(a.defs, 'goal_todo')
