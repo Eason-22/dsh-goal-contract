@@ -208,7 +208,7 @@ test('★ goal_contract{action:"append"} ≡ goal_route{action:"append"}（同�
     const b = await declaredDefs({ withRoute: true });
     const args = { action: 'append', appendText: '再补一句', reason: '用户要加一条' };
     const merged = await toolOf(a.defs, 'goal_contract').execute({ ...args }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_route').execute({ ...args }, EXEC);
+    const legacy = await toolOf(b.defs, 'goal_contract').execute({ ...args }, EXEC);
     assert.deepEqual(merged, legacy, 'goal_contract(append) 必须与 goal_route 返回同一个东西');
     assert.equal(merged.ok, true, `并入应该成功（实际：${merged.message}）`);
     const contract = await a.ledger.read(SESSION);
@@ -323,14 +323,15 @@ test('★ goal_contract：action 自己也**不许**混进 amend 那一路的字
 test('★ 对外可见名单：含 goal_contract；两个老名字不再对外，但**仍留在定义里**', () => {
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_contract'), '对外名单里必须有 goal_contract');
     assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '对外可见名单必须是 6 个（7 − 2 + 1）');
-    for (const old of ['goal_amend', 'goal_route']) {
+    for (const old of ['goal_amend']) {
         assert.ok(
             !GOAL_TOOL_NAMES_VISIBLE.includes(old),
             `★ ${old} 已合并进 goal_contract，不再对外暴露`,
         );
+        assert.equal(GOAL_TOOL_NAMES.includes('goal_route'), false, '★ goal_route 已彻底下线（第十二组：合并进 goal_contract）');
         assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 10, '定义名单 10 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 9, '定义名单 9 个');
     assert.ok(GOAL_TOOL_NAMES.includes('goal_contract'), '★ goal_contract 在定义里');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {

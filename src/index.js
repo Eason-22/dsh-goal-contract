@@ -3622,7 +3622,6 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_declare',
     'goal_amend',
     'goal_accept',
-    'goal_route',
     // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）
     //   也进这份名单 —— 它记了对账、登记了看板占用，属于「动了进度状态」，要触发「用表格汇报进度」。
     'goal_claim',
@@ -3668,7 +3667,6 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const CHANGELOG_SYNC_TOOLS = Object.freeze([
     'goal_declare',
     'goal_amend',
-    'goal_route',
     // ★★★ task-A-4：goal_lifecycle 里**只有 declare 那条路**会改契约
     //   （complete / abandon 落的是 complete 记录，不是契约变更）。
     //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看
@@ -4912,7 +4910,6 @@ export function apply(ctx, config = {}) {
     const routeGateDecision = async (execution) => {
         const tool = String(execution?.name ?? execution?.tool ?? '').trim();
         // ★ 出口本身永不拦（拦了就是死锁：模型没有别的路可走）。
-        if (tool === 'goal_route') return null;
         // ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**也是出口 ——
         //   闸说有路由、出口却调不动 ⇒ 「有闸无出口」的死锁。
         //   ★ amend **不在**出口里 → 它照常被拦（改账本的动作，与老 goal_amend 同一口径）。

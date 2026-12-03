@@ -302,7 +302,7 @@ test('★★ ⑥ 回归保护：goal_route 的既有销账路径**一个字都�
             resolve: () => {},
         },
     });
-    const routeTool = defs.find((one) => one.name === 'goal_route');
+    const routeTool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(routeTool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-sq-6' } } };
 

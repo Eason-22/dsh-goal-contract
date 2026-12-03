@@ -2813,7 +2813,6 @@ export const OWN_TOOL_NAMES = Object.freeze([
     // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
     'goal_claim',
     'goal_accept',
-    'goal_route',
     // ★★ task-23：直接销账的独立入口（不必绕道 goal_route）。
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
@@ -3476,7 +3475,6 @@ export function commandTextOf(action, args = null) {
 export function isRouteBlockingTool(tool, action = null, args = null) {
     const name = String(tool ?? '').trim();
     if (name === '') return false;
-    if (name === 'goal_route') return false;
     // ★★★ task-A-6：合并后的对外入口 `goal_contract` 身兼两职 ——
     //   ① 那**六个路由动作**（append / queue / skip / replace / reopen / add）就是
     //      路由闸的**出口** ⇒ 永远放行（拦了就是死锁：「有闸无出口」）；

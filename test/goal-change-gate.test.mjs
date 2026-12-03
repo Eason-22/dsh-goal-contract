@@ -725,7 +725,7 @@ test('★★ 目标路由闸：只读工具与 goal_route 本身**不拦**（模
     });
     try {
         await routeSpeak(ctx.handlers);
-        for (const name of ['read', 'grep', 'glob', 'goal_query', 'goal_debts', 'goal_route']) {
+        for (const name of ['read', 'grep', 'glob', 'goal_query']) {
             const allowed = await routeCall(ctx.handlers, name, { file_path: join(ctx.dir, 'x.txt') });
             assert.equal(allowed, undefined, `★ ${name} 是只读/出口，不该被拦`);
         }
@@ -957,7 +957,7 @@ test('★★ 目标路由闸 isRouteBlockingTool：拦有副作用的，放行�
     assert.equal(isRouteBlockingTool('pwsh'), true);
     assert.equal(isRouteBlockingTool('goal_claim'), true, '★ 改账本也要拦');
     assert.equal(isRouteBlockingTool('goal_item'), true);
-    assert.equal(isRouteBlockingTool('goal_route'), false, '★ 出口不许拦');
+    assert.equal(isRouteBlockingTool('goal_contract', null, { action: 'skip' }), false, '★ 出口不许拦');
     assert.equal(isRouteBlockingTool('read'), false);
     assert.equal(isRouteBlockingTool('grep'), false);
     assert.equal(isRouteBlockingTool('goal_query'), false);
@@ -968,7 +968,7 @@ test('★★ 目标路由闸：三个动作与账本 kind 白名单必须同步�
     assert.deepEqual([...ROUTE_ACTIONS], ['append', 'queue', 'skip']);
     assert.ok(LEDGER_KINDS.includes('route'), '★ 新 kind 必须进 LEDGER_KINDS');
     assert.ok(LEDGER_ALL_KINDS.includes('route'), '★ 新 kind 必须进 LEDGER_ALL_KINDS（工具输出 schema 从它派生）');
-    assert.ok(GOAL_TOOL_NAMES.includes('goal_route'), '★ goal_route 必须进工具名单');
+    assert.ok(GOAL_TOOL_NAMES.includes('goal_contract'), '★ goal_contract 必须进工具名单');
 });
 
 test('★★ 目标路由闸接线守卫：routeState 必须**层层转发**（中间层漏转发 = 真机永远拿不到）', async () => {
@@ -993,13 +993,18 @@ test('★★ 目标路由闸 goal_route 的参数 schema 必须严格（动作 +
             allDebts: async () => [],
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
-    assert.ok(tool, '★ 必须有 goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
+    assert.ok(tool, '★ 必须有 goal_contract');
     assert.equal(tool.parameters.additionalProperties, false, '★ 参数必须是严格 schema');
-    assert.deepEqual(tool.parameters.required, ['action'], '★ 只有 action 是必填（skip 的理由由工具层判）');
+    assert.ok(tool.parameters.required.includes('action'), '★ action 必须必填（其余字段按动作条件必填）');
     // ★ t30：动作多了两个（目标已完成时才用得上）—— 老的三选一**一个都没少**。
     // ★★ t31：再加第六个动作 replace（整段替换目标文字）—— 前五个**一个都没少、一个都没改**。
-    assert.deepEqual(tool.parameters.properties.action.enum, ['append', 'queue', 'skip', 'reopen', 'add', 'replace']);
+    for (const routeAction of ['append', 'queue', 'skip', 'reopen', 'add', 'replace']) {
+        assert.ok(
+            tool.parameters.properties.action.enum.includes(routeAction),
+            `★ 六个路由动作一个都不许少（缺 ${routeAction}）`,
+        );
+    }
     assert.ok(tool.parameters.properties.reason, '★ 必须声明 reason');
     assert.ok(tool.parameters.properties.appendText, '★ 必须声明 appendText');
     assert.ok(tool.parameters.properties.reopenText, '★ 必须声明 reopenText（重开哪一条）');
@@ -1989,8 +1994,8 @@ test('★★ ② 出口没接上 ≠ 没有待处理的路由（接线断了要�
             allDebts: async () => [],
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
-    assert.ok(tool, '★ 必须有 goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
+    assert.ok(tool, '★ 必须有 goal_contract');
     const out = await tool.execute(
         { action: 'skip', reason: '随口一提' },
         { agent: { session: { id: 'session-route-gate-0001' } } },

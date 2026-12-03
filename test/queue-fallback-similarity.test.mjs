@@ -47,7 +47,7 @@ test('★★ ① 三条 open 待办，texts 只像中间那条 → 挑中间那�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-qs-1' } } };
 
@@ -117,7 +117,7 @@ test('★★ ② 三条 open 待办，texts 完全不像任何一条 → **不�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-qs-2' } } };
 
@@ -191,7 +191,7 @@ test('★★ ③ 只有一条 open → 挑它（回归保护：单条候选不�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-qs-3' } } };
 
@@ -244,7 +244,7 @@ test('★★ ④ 一条 open 都没有 → 行为与改动前一样：失败留�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-qs-4' } } };
 
@@ -293,7 +293,7 @@ test('★★ ⑤ 按 id 精确匹配得上 → 不许走兜底（回归保护：
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-qs-5' } } };
 

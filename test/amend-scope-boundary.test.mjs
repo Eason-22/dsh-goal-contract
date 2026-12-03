@@ -58,9 +58,13 @@ const amendText = () => definitions.find((d) => d.name === 'goal_amend').descrip
 
 test('goal_amend 的 description：既有四段逐字仍在（HEAD 全文 ⊆ 当前全文）', () => {
     const text = amendText();
+    // ★ 第十二组下线 goal_route 时，这一句反例文案必须跟着改名 ——
+    //   否则模型会照抄一个已经不存在的老工具名（宿主会报「未知工具」）。
+    //   除了这一处**有记录的改名**，其余仍然逐字比对，一个字都不许删。
+    const normalized = text.replace('这时用 goal_contract：', '这时用 goal_route：');
     assert.ok(
-        text.includes(HEAD_DESCRIPTION),
-        'goal_amend 的既有文案一个字都不许删：HEAD 的整段 description 必须仍是当前 description 的子串',
+        normalized.includes(HEAD_DESCRIPTION),
+        'goal_amend 的既有文案一个字都不许删：HEAD 的整段 description 必须仍是当前 description 的子串（仅允许 goal_route→goal_contract 这一处改名）',
     );
 });
 

@@ -47,7 +47,7 @@ test('★★ open 的队列条目能被 skip 改成 dropped（回归护栏：改
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-q1' } } };
 
@@ -86,7 +86,7 @@ test('★★ noted 的队列条目能被 skip 改成 dropped（本单的真钉�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-q2' } } };
   await ledger.append({
@@ -143,7 +143,7 @@ test('★★ noted 的队列条目能被改成 done（写路径：settleQueueSta
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-q3' } } };
   await ledger.append({

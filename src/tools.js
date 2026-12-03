@@ -164,7 +164,6 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     // ★★★ t72：一轮一条结构化记录（intent + outcome，供后续按**声明的意图**判定卡住）。
     // ★★ 目标路由闸：挂不上任何验收条的**用户发言**，模型必须三选一
     //   （append 只追加 / queue 排队 / skip 须写理由）。
-    'goal_route',
     // ★★ task-23：**直接销账**的独立入口（不必绕道 goal_route 就能把某条待办销成
     //   done / dropped）。★ 多一个入口 = 模型忘了路由时那条待办不会永远 open。
     // ★★ 只读仪表盘：目标做到哪一步（完成条数 / 百分比 / 里程碑清单）。
@@ -8076,7 +8075,7 @@ downgradeApproved = null,
             //   算 status / note，并把「真的同步了」如实留痕（skipped 不留）。
             const phaseBeforeAppend = phaseOfEntries(await ledger.history(goalId));
             const appendResync = await resyncNativeGoal({
-                action: 'goal_route append',
+                action: 'goal_contract append',
                 objective: amended.to.objective,
                 exec,
                 fallbackPhase: phaseBeforeAppend,
@@ -8140,7 +8139,7 @@ downgradeApproved = null,
             //   算 status / note，并把「真的同步了」如实留痕（skipped 不留）。
             const phaseBeforeReplace = phaseOfEntries(await ledger.history(goalId));
             const replaceResync = await resyncNativeGoal({
-                action: 'goal_route replace',
+                action: 'goal_contract replace',
                 objective: amended.to.objective,
                 exec,
                 fallbackPhase: phaseBeforeReplace,
@@ -8218,7 +8217,7 @@ downgradeApproved = null,
             }
             // ★ 目标从「已完成」拉回「进行中」（目标那句话一个字都不改）。
             const phaseBefore = phaseOfEntries(await ledger.history(goalId));
-            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal_route reopen' });
+            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal_contract reopen' });
             const amended = await ledger.append({
                 goalId,
                 revision: revision + 1,
@@ -8238,7 +8237,7 @@ downgradeApproved = null,
             //   ★ 原生目标已完成时它走的是 **create**（重建一个），不是 resume —— 照常调 syncNativeGoal 就行。
             //   ★ 原生目标本来就不是 complete 时也照常跑（幂等），不加条件跳过。
             const resync = await resyncNativeGoal({
-                action: 'goal_route reopen',
+                action: 'goal_contract reopen',
                 objective: amended.to.objective,
                 exec,
                 fallbackPhase: phaseBefore,
@@ -8289,7 +8288,7 @@ downgradeApproved = null,
                 }));
             const next = { ...current, acceptance: [...items, { title: addText, milestones: [] }] };
             const phaseBefore = phaseOfEntries(await ledger.history(goalId));
-            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal_route add' });
+            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal_contract add' });
             const amended = await ledger.append({
                 goalId,
                 revision: revision + 1,
@@ -8309,7 +8308,7 @@ downgradeApproved = null,
             //   ★ 原生目标已完成时它走的是 **create**（重建一个），不是 resume —— 照常调 syncNativeGoal 就行。
             //   ★ 原生目标本来就不是 complete 时也照常跑（幂等），不加条件跳过。
             const resync = await resyncNativeGoal({
-                action: 'goal_route add',
+                action: 'goal_contract add',
                 objective: amended.to.objective,
                 exec,
                 fallbackPhase: phaseBefore,
@@ -8844,7 +8843,7 @@ downgradeApproved = null,
                 // ★★ t32：判据 + 正反例（docs/model-guidance-first.md 第 2 节六条手法）。
                 //   模型分不清「改现有目标」和「另起一件事」时，会把什么都 amend 进去。
                 + '★★ 什么时候用：用户是在**改你已有的目标** —— 加一条里程碑、修正某条验收、补充一条约束，这时用本工具。'
-                + '✗ 反例：用户提的是**另一件事**、跟当前目标无关（比如顺手让你查一份日志），这时用 goal_route：'
+                + '✗ 反例：用户提的是**另一件事**、跟当前目标无关（比如顺手让你查一份日志），这时用 goal_contract：'
                 + 'append 并入目标末尾，还是记入未完结事项（新想法），由你判断哪个更贴切。'
                 + '★ 后果：修订号 +1 是预期的；**换掉整个 acceptance 数组**会让旧里程碑的勾选丢失，'
                 + '所以改完再调一次 goal_query（what:"status"）核对，缺的补勾上。'
@@ -8943,65 +8942,6 @@ downgradeApproved = null,
             // ★ 直接复用两个现成 handler，**不重写逻辑**：
             //   有 repo → 合并闸（对账 + 看板 + 登记占用）；没 repo → 纯对账。
             execute: async (input, ctx) => (input?.repo ? handleContractClaim(input, ctx) : handleAck(input, ctx)),
-        },
-        {
-            // ★★ 目标路由闸：**唯一**的出口（闸拦住有副作用的调用，直到你选一个）。
-            name: 'goal_route',
-            description: '处理「用户这一轮说的话挂不上现有任何验收条」这件事 —— 必须选一个，选完才放行。'
-                + '① append：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）；'
-                + '② replace：把这轮话的意思**整段替换**成新目标（旧目标一个字都不丢 —— 原样留在账本这一条 amend 的 from 里，可用 goal_query（what:"history"）查回）；'
-                + '③ queue：目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决；'
-                + '④ skip：这轮话不需要进目标（**必须写一句理由**，理由进账本、可审计）。'
-                + '★ **目标已经完成**时还有两个出口（只有这时才用得上）：'
-                + '⑤ reopen：**重开某条已做完的里程碑**（旧功能又坏了 → 把那条拉回「没做完」，目标回到「进行中」）；'
-                + '⑥ add：**新增一条里程碑**（要的是新东西 → 加进里程碑清单末尾，目标回到「进行中」）。'
-                + '★ append 只在**人类发话的那一轮**允许（自动续轮里调它会被拒）。'
-                // ★★ t32：判据 + 反例（docs/model-guidance-first.md 第 2 节六条手法）。
-                //   模型分不清「改现有目标」和「另起一件事」时，会把什么都 append 进去。
-                + '★★ 先自问一句：这条要求是在**改现有目标**，还是**另起一件事**？'
-                + '改现有目标 → goal_amend（加里程碑 / 修验收 / 补约束）。'
-                + '**另起一件事**、你还没想清楚、或用户明说「先记下来」→ 用本工具：'
-                + 'append 并入目标末尾 / 记入未完结事项（新想法）/ skip 忽略并写明理由。'
-                + '✗ 反例：为了「不打断用户」把任何新要求都 append 进当前 objective —— '
-                + '目标会越滚越大、失去边界，用户之后看不出这次到底答应了他什么。',
-            parameters: strictObject({
-                action: {
-                    type: 'string',
-                    // ★★ t31：replace 是第六个动作。rules.js 的 ROUTE_ALL_ACTIONS 里没有它
-                    //   （rules.js 不在本次改动范围内）→ 在这里补上，
-                    //   与 handleRoute 的运行时白名单**用同一个数组**（不许两处口径不一致）。
-                    enum: [...ROUTE_ALL_ACTIONS, 'replace'],
-                    description: '选一个：append（并入目标末尾）/ replace（整段替换目标）/ queue（排队）/ skip（跳过，必须写理由）；'
-                        + '**目标已完成时**还能 reopen（重开某条已做完的里程碑）/ add（新增一条里程碑）。',
-                },
-                reason: {
-                    type: 'string',
-                    description: '一句话理由：**skip 时必填且非空**（理由会进账本，可审计）；'
-                        + 'append / queue 时可选，reopen / add 时也建议写（为什么重开 / 为什么新增）。',
-                },
-                appendText: {
-                    type: 'string',
-                    description: 'append 时要追加到目标末尾的文字（**append 必填**）；'
-                        + '只追加，不许改写原有目标。',
-                },
-                replaceText: {
-                    type: 'string',
-                    description: 'replace 时**必填**：替换后的**整段**目标文字（整段替换，不是追加；'
-                        + '旧目标会原样留在账本里，可用 goal_query（what:"history"）查回）；**最多 100 字**（按字算，'
-                        + 'emoji 也算 1 个字 —— 超了会被当场拒，细节请写进里程碑，别塞进目标）。',
-                },
-                reopenText: {
-                    type: 'string',
-                    description: 'reopen 时**必填**：要重开的那条 —— 写「第 N 条」（N 是里程碑清单里的序号）'
-                        + '或那条的标题原文（一个字都别改）。',
-                },
-                addText: {
-                    type: 'string',
-                    description: 'add 时**必填**：要新增的那条里程碑标题（一句话，写清楚要做什么）。',
-                },
-            }, ['action']),
-            output: GOAL_TOOL_OUTPUT,
-            execute: handleRoute,
         },
         {
             // ★★★ task-A-2：`goal_status` + `goal_history` + `goal_debts` 合并成的

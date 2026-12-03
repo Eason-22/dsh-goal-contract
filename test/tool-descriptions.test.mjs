@@ -37,7 +37,6 @@ const MAX_CODEPOINTS = 700;
 // 新增段落的起始标记（写进文案里，本身就是契约的一部分）。
 const MARKERS = {
     goal_amend: '★★ 什么时候用：',
-    goal_route: '★★ 先自问一句：',
     goal_accept: '★★ evidence 怎么写：',
 };
 
@@ -61,16 +60,16 @@ test('goal_amend 的 description 给出「改已有目标 vs 另一件事」的�
     assert.ok(text.includes(MARKERS.goal_amend), 'goal_amend 要有判据段落');
     assert.ok(text.includes('改你已有的目标'), 'goal_amend 的判据要写清「改你已有的目标」');
     assert.ok(text.includes('另一件事'), 'goal_amend 的反例要点名「另一件事」');
-    assert.ok(text.includes('goal_route'), 'goal_amend 的反例要指向 goal_route');
+    assert.ok(text.includes('goal_contract'), 'goal_amend 的反例要指向 goal_contract');
     assert.ok(text.includes('goal_query'), 'goal_amend 要说清 amend 之后用 goal_query 核对');
 });
 
-test('goal_route 的 description 给出「改现有目标 vs 另起一件事」的判据与反例', () => {
-    const text = textOf('goal_route');
-    assert.ok(text.includes(MARKERS.goal_route), 'goal_route 要有判据段落');
-    assert.ok(text.includes('另起一件事'), 'goal_route 的判据要写清「另起一件事」');
-    assert.ok(text.includes('goal_amend'), 'goal_route 的判据要指向 goal_amend');
-    assert.ok(text.includes('越滚越大'), 'goal_route 要说清「什么都 append」的后果');
+test('goal_contract 的 description 给出「改现有目标 vs 另起一件事」的判据，且不再点名已下线的工具', () => {
+    const text = textOf('goal_contract');
+    assert.ok(text.includes('另起一件事'), 'goal_contract 的判据要写清「另起一件事」');
+    // ★ 下线一个工具名之后，给模型看的文案里**一个字都不许留** ——
+    //   留着模型就会去调一个不存在的工具（老 goal_route 已合并进 goal_contract）。
+    assert.equal(text.includes('goal_route'), false, '★ 文案里不许再点名已下线的 goal_route');
 });
 
 test('goal_accept 的 description 给出 evidence 的正例与反例', () => {
@@ -92,7 +91,6 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
 
     const segments = [
         ['goal_amend', newSegmentOf('goal_amend', textOf('goal_amend'))],
-        ['goal_route', newSegmentOf('goal_route', textOf('goal_route'))],
         ['goal_accept', newSegmentOf('goal_accept', acceptTextNoConst)],
     ];
     for (const [name, segment] of segments) {
@@ -104,7 +102,6 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
 
     const texts = [
         ['goal_amend', textOf('goal_amend')],
-        ['goal_route', textOf('goal_route')],
         ['goal_accept', acceptText],
     ];
     for (const [name, text] of texts) {
@@ -117,6 +114,8 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
 
     // 既有文案逐字保留（本次只追加，不改写）。
     assert.ok(textOf('goal_amend').includes('修订目标契约。必须写清理由'), 'goal_amend 的原有句子不许丢');
-    assert.ok(textOf('goal_route').includes('① append：'), 'goal_route 的原有句子不许丢');
+    // ★ 老 goal_route 已下线（第十二组），它那几句「① append：…」整段随定义一起删除；
+    //   路由动作本身仍在 goal_contract 里，判据段落已由上面那条用例守着。
+    assert.ok(textOf('goal_contract').includes('另起一件事'), 'goal_contract 的路由判据不许丢');
     assert.ok(textOf('goal_accept').includes('★ 必须带 evidence'), 'goal_accept 的原有句子不许丢');
 });

@@ -53,7 +53,7 @@ test('★ task-18 用例①：goal_route 的 reopen 与 add **各**留一条 nat
       sync: async () => ({ status: 'created', view: { phase: 'active' } }),
     },
   });
-  const toolReopen = defsReopen.find((one) => one.name === 'goal_route');
+  const toolReopen = defsReopen.find((one) => one.name === 'goal_contract');
   assert.ok(toolReopen, '★ 必须真的注册上 goal_route');
   const execReopen = { agent: { session: { id: 's-t18-reopen' } } };
   await ledgerReopen.append({
@@ -84,11 +84,11 @@ test('★ task-18 用例①：goal_route 的 reopen 与 add **各**留一条 nat
   assert.equal(resyncReopen.length, 1, '★ reopen 这一次必须**恰好**留一条 native-resync');
   assert.match(
     String(resyncReopen[0]?.reason ?? ''),
-    /goal_route reopen/u,
+    /goal_contract reopen/u,
     '★ reopen 那条的 reason 要说清是 reopen',
   );
   assert.ok(
-    !/goal_route add/u.test(String(resyncReopen[0]?.reason ?? '')),
+    !/goal_contract add/u.test(String(resyncReopen[0]?.reason ?? '')),
     '★ reopen 那条不许混进 add 的口径（两条要能分清）',
   );
 
@@ -113,7 +113,7 @@ test('★ task-18 用例①：goal_route 的 reopen 与 add **各**留一条 nat
       sync: async () => ({ status: 'created', view: { phase: 'active' } }),
     },
   });
-  const toolAdd = defsAdd.find((one) => one.name === 'goal_route');
+  const toolAdd = defsAdd.find((one) => one.name === 'goal_contract');
   assert.ok(toolAdd, '★ 必须真的注册上 goal_route');
   const execAdd = { agent: { session: { id: 's-t18-add' } } };
   await ledgerAdd.append({
@@ -135,11 +135,11 @@ test('★ task-18 用例①：goal_route 的 reopen 与 add **各**留一条 nat
   assert.equal(resyncAdd.length, 1, '★ add 这一次必须**恰好**留一条 native-resync');
   assert.match(
     String(resyncAdd[0]?.reason ?? ''),
-    /goal_route add/u,
+    /goal_contract add/u,
     '★ add 那条的 reason 要说清是 add',
   );
   assert.ok(
-    !/goal_route reopen/u.test(String(resyncAdd[0]?.reason ?? '')),
+    !/goal_contract reopen/u.test(String(resyncAdd[0]?.reason ?? '')),
     '★ add 那条不许混进 reopen 的口径（两条要能分清）',
   );
 });
@@ -167,7 +167,7 @@ test('★ task-18 用例②：原生重同步降级 → 那条 native-resync 必
       sync: async () => ({ status: 'degraded', reason: '宿主没有 goals 服务' }),
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须真的注册上 goal_route');
   const exec = { agent: { session: { id: 's-t18-degraded' } } };
   await ledger.append({
@@ -252,7 +252,7 @@ test('★ task-18 用例③：native-resync 留痕失败**不许**拖垮这次�
       sync: async () => ({ status: 'created', view: { phase: 'active' } }),
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须真的注册上 goal_route');
   const exec = { agent: { session: { id: 's-t18-ledgerfail' } } };
   await ledger.append({

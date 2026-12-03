@@ -38,7 +38,7 @@ test('★★ t32 goal_route replace：正好 100 个汉字 → 放行，目标�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-len-1' } } };
   await ledger.append({
@@ -88,7 +88,7 @@ test('★★ t32 goal_route replace：101 个汉字 → 当场拒，账本一条
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-len-2' } } };
   await ledger.append({
@@ -137,7 +137,7 @@ test('★★ t32 goal_route replace：100 个 emoji（各占 2 个 UTF-16 码元
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-len-3' } } };
   await ledger.append({
@@ -187,7 +187,7 @@ test('★★ t32 goal_route append：传 300 字 → 仍然成功（这道闸只
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-len-4' } } };
   await ledger.append({

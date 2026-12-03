@@ -118,7 +118,7 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
         assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 10, '定义名单 10 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 9, '定义名单 9 个');
 });
 
 test('★ goal_lifecycle{action:"declare"} ≡ goal_declare（同一个 handler，返回值逐字段相同）', async () => {
@@ -223,6 +223,8 @@ test('★ 调整记录落盘闸：declare 会落盘，complete / abandon **不�
     assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'abandon' }), false, 'abandon 同理 → 不该落盘');
     assert.equal(shouldSyncChangelog('goal_lifecycle', {}), false, '没有 action 就不落盘');
     assert.equal(shouldSyncChangelog('goal_amend', {}), true, '名单里的老工具照旧落盘');
-    assert.equal(shouldSyncChangelog('goal_route', {}), true, '名单里的老工具照旧落盘');
+    assert.equal(shouldSyncChangelog('goal_contract', { action: 'amend' }), true, 'amend 改契约 → 要落盘');
+    assert.equal(shouldSyncChangelog('goal_contract', { action: 'queue' }), false, 'queue 不改契约 → 不落盘');
+    assert.equal(shouldSyncChangelog('goal_contract', {}), false, '没有 action 就不落盘');
     assert.equal(shouldSyncChangelog('goal_accept', {}), false, '名单外的工具不落盘');
 });

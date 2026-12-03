@@ -31,7 +31,7 @@ test('★★ t31 goal_route replace：有契约 + 有待处理路由 → 整段�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-t31' } } };
   await ledger.append({
@@ -85,7 +85,7 @@ test('★★ t31 goal_route replace：replaceText 为空 → 当场拒，账本�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   const exec = { agent: { session: { id: 's-t32' } } };
   await ledger.append({
     goalId: 's-t32',
@@ -125,7 +125,7 @@ test('★★ t31 goal_route replace：这个会话还没有目标契约 → 当�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   const exec = { agent: { session: { id: 's-t33' } } };
 
   const rejected = await tool.execute({ action: 'replace', replaceText: '新目标全文' }, exec);
@@ -151,7 +151,7 @@ test('★★ t31 goal_route replace：旧目标没丢 —— 账本那条 amend 
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   const exec = { agent: { session: { id: 's-t34' } } };
   await ledger.append({
     goalId: 's-t34',
@@ -182,7 +182,7 @@ test('★★ t31 goal_route replace：旧目标没丢 —— 账本那条 amend 
 test('★★ t31 goal_route replace：tool schema 里要有 replace / replaceText（模型才知道能这么调）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ ledger });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   const actions = tool?.parameters?.properties?.action?.enum ?? [];
   assert.ok(actions.includes('replace'), '★ action 的 enum 必须含 replace');
   assert.ok(

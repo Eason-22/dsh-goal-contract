@@ -42,7 +42,7 @@ test('★★ task-20 replace：旧验收没做完 → 当场拒，账本逐条�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-r20-1' } } };
     await ledger.append({
@@ -121,7 +121,7 @@ test('★★ task-20 replace：旧验收全做完 → 自动写结案记录，�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-r20-2' } } };
     await ledger.append({
@@ -212,7 +212,7 @@ test('★★ task-20 replace：旧验收为空 → 放行，且不写结案记�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-r20-3' } } };
     await ledger.append({
@@ -258,7 +258,7 @@ test('★★ task-20 append 不受这道闸影响：验收没做完也照样追�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-r20-4' } } };
     await ledger.append({

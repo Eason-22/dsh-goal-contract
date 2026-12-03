@@ -33,7 +33,7 @@ test('★★ ① 正常销账：按 id 匹配得上 → replace 走 append 语�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-qf-1' } } };
 
@@ -110,7 +110,7 @@ test('★★ ② texts 全空 → 不动作：没引文的路由不许销掉队�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-qf-2' } } };
 
@@ -174,7 +174,7 @@ test('★★ ③ 按 id 匹配不上、但队列里还有 open → 按相似度�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-qf-3' } } };
 
@@ -231,7 +231,7 @@ test('★★ ④ 一条 open 都没有 → 失败留痕：账本里必须留下�
       resolve: () => {},
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_route');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须有 goal_route');
   const exec = { agent: { session: { id: 's-qf-4' } } };
 

@@ -195,7 +195,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十一组：合并进 goal_todo）`);
   }
   // ★★★ task-A-6：两个老名字不再对外暴露（仍留在定义里）；goal_round 已彻底下线。
-  for (const old of ['goal_amend', 'goal_route']) {
+  for (const old of ['goal_amend']) {
     assert.ok(
       !GOAL_TOOL_NAMES_VISIBLE.includes(old),
       `★ ${old} 已合并进 goal_contract，不再对外暴露`,
@@ -203,7 +203,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 10, '★ 定义清单必须是 10 个（前十一个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 9, '★ 定义清单必须是 9 个（前十二个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
@@ -3098,7 +3098,7 @@ test('★★ t30 goal_route：reopen / add 缺参数当场被拒；还没做完�
             resolve: () => {},
         },
     });
-    const tool = defs.find((one) => one.name === 'goal_route');
+    const tool = defs.find((one) => one.name === 'goal_contract');
     assert.ok(tool, '★ 必须有 goal_route');
     const exec = { agent: { session: { id: 's-t30' } } };
     // ① reopen 缺 reopenText → 当场拒（不许「重开第 0 条」这种含糊调用）。
