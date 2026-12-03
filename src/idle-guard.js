@@ -114,8 +114,9 @@ export async function judgeIdleTurn({
         return { idle: false, why: 'debug:no-route' };
     }
     let text = '';
+    const budget = Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS);
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS)) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
     try {
         const stream = llm.stream({
             provider,
@@ -129,15 +130,35 @@ export async function judgeIdleTurn({
             maxTokens: IDLE_JUDGE_MAX_TOKENS,
             signal: controller?.signal,
         });
-        for await (const chunk of stream) {
-            if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-                text += chunk.text;
-                continue;
+        // ★★ 硬超时（真机事故，不能不修）：`abort()` 只是「请求取消」，
+        //   **并不保证那个异步迭代器会结束** —— 实机上见过 stream 既不 yield 也不返回，
+        //   `for await` 就永久挂住。自检那次卡了十几分钟没结果，就是这里。
+        //   更严重的是：回合收尾那条路也走同一个函数，挂住 = 每次收尾都泄漏一个挂起的 Promise。
+        //   ⇒ 必须用 Promise.race 兜底：时间到了就放弃，**不管迭代器收不收尾**。
+        const collector = (async () => {
+            for await (const chunk of stream) {
+                if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                    text += chunk.text;
+                    continue;
+                }
+                if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
+                    return 'error';
+                }
             }
-            if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
-                logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型返回错误，按「不是空转」处理');
-                return no;
-            }
+            return 'done';
+        })().catch(() => 'error');
+        let hardTimer = null;
+        const deadline = new Promise((resolve) => {
+            hardTimer = setTimeout(() => resolve('timeout'), budget);
+        });
+        const outcome = await Promise.race([collector, deadline]);
+        if (hardTimer) clearTimeout(hardTimer);
+        if (outcome === 'error') {
+            logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型返回错误，按「不是空转」处理');
+            return { idle: false, why: 'debug:model-error' };
+        }
+        if (outcome === 'timeout') {
+            return { idle: false, why: 'debug:timeout:len=' + text.length };
         }
     } catch (error) {
         logger?.debug?.(`[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ${error?.message ?? error}`);

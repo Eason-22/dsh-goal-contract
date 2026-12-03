@@ -190,3 +190,28 @@ test('★ 会话之间互不串台：只取自己那条', () => {
     assert.equal(takeIdleNotice(pending, 's2'), 'B');
     assert.equal(takeIdleNotice(pending, 's1'), 'A');
 });
+
+test('★★ 回归：模型流永不出帧时，必须在超时后返回，不能永久挂住', async () => {
+    // 真机事故复现：stream 既不 yield 也不返回，`for await` 会永久挂住，
+    // 连 abort 也救不回来（abort 只是「请求取消」）。回合收尾走同一函数，
+    // 挂住 = 每轮收尾泄漏一个挂起的 Promise。
+    const hanging = {
+        stream() {
+            return (async function* gen() {
+                await new Promise(() => {}); // 永不 resolve
+            })();
+        },
+    };
+    const started = Date.now();
+    const r = await judgeIdleTurn({
+        llm: hanging,
+        routeConfig: ROUTE,
+        lastAssistantText: '要发吗？',
+        logger: quiet,
+        timeoutMs: 120,
+    });
+    const cost = Date.now() - started;
+    assert.equal(r.idle, false, '超时必须按「不是空转」处理');
+    assert.match(String(r.why), /debug:timeout/, '超时要留下 debug:timeout 标记');
+    assert.ok(cost < 3000, `必须在超时附近返回（实际 ${cost}ms），不能挂住`);
+});
