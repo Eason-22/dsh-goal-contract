@@ -9841,6 +9841,7 @@ const rememberAction = (sessionId, execution) => {
                             objective: String(contract?.objective ?? contract?.title ?? ''),
                             milestones,
                             lastAssistantText: planSourceText,
+                                    sessionId,
                             logger,
                         });
                         if (!verdict.idle) return;

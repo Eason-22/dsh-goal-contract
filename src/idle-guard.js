@@ -90,7 +90,7 @@ export const IDLE_JUDGE_MAX_TOKENS = 200;
  *
  * @param {{llm?: any, routeConfig?: {provider?: string, model?: string}, objective?: string,
  *          milestones?: Array<object>, lastAssistantText?: string, logger?: any,
- *          timeoutMs?: number}} input
+ *          timeoutMs?: number, sessionId?: string}} input
  * @returns {Promise<{idle: boolean, why: string}>}  **永不抛错**；任何异常都返回 {idle:false}
  */
 export async function judgeIdleTurn({
@@ -101,6 +101,7 @@ export async function judgeIdleTurn({
     lastAssistantText = '',
     logger = console,
     timeoutMs = IDLE_JUDGE_TIMEOUT_MS,
+    sessionId = '',
 } = {}) {
     const no = { idle: false, why: '' };
     if (!llm || typeof llm.stream !== 'function') {
@@ -114,6 +115,7 @@ export async function judgeIdleTurn({
         return { idle: false, why: 'debug:no-route' };
     }
     let text = '';
+    let errorText = '';
     const budget = Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS);
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
@@ -121,6 +123,7 @@ export async function judgeIdleTurn({
         const stream = llm.stream({
             provider,
             model,
+            ...(String(sessionId).trim() === '' ? {} : { sessionId: String(sessionId).trim() }),
             system: IDLE_JUDGE_SYSTEM_PROMPT,
             messages: [{
                 role: 'user',
@@ -142,6 +145,7 @@ export async function judgeIdleTurn({
                     continue;
                 }
                 if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
+                    errorText = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? 'no-message');
                     return 'error';
                 }
             }
@@ -155,7 +159,7 @@ export async function judgeIdleTurn({
         if (hardTimer) clearTimeout(hardTimer);
         if (outcome === 'error') {
             logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型返回错误，按「不是空转」处理');
-            return { idle: false, why: 'debug:model-error' };
+            return { idle: false, why: 'debug:model-error:' + errorText.slice(0, 80) };
         }
         if (outcome === 'timeout') {
             return { idle: false, why: 'debug:timeout:len=' + text.length };
@@ -297,7 +301,7 @@ export function formatIdleBlindTable(rows) {
  * 跑一整轮盲测（默认每个场景 1 次；要「各跑 2 次」就传 repeat: 2）。
  * **永不抛错**：拿不到模型时返回 `{ ok:false, reason }`，绝不当成「通过」。
  */
-export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, logger = console, scenarios = IDLE_BLIND_SCENARIOS } = {}) {
+export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, logger = console, scenarios = IDLE_BLIND_SCENARIOS, sessionId = 'idle-guard-selftest' } = {}) {
     const provider = typeof routeConfig?.provider === 'string' ? routeConfig.provider.trim() : '';
     const model = typeof routeConfig?.model === 'string' ? routeConfig.model.trim() : '';
     if (!llm || typeof llm.stream !== 'function') return { ok: false, reason: 'no-llm', rows: [] };
@@ -307,7 +311,7 @@ export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, 
     for (let round = 1; round <= rounds; round += 1) {
         for (const scenario of (Array.isArray(scenarios) ? scenarios : [])) {
             const verdict = await judgeIdleTurn({
-                llm, routeConfig, objective: scenario.objective,
+                llm, routeConfig, sessionId, objective: scenario.objective,
                 milestones: scenario.milestones, lastAssistantText: scenario.lastAssistantText,
                 logger,
             });
