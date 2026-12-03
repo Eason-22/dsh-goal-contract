@@ -69,6 +69,9 @@ import {
     // ★ t81：契约久未变更（同一指纹连续 ack 次数 + 去重标记）。
     ackStaleness,
     ACK_STALENESS_THRESHOLD,
+    // ★★ 2026-12-03：二审判出「要人来定」时，写进 pause.reason 的固定标记
+    //   （读侧 waitingHumanOf 靠它把「等你拍板」从普通暂停里认出来）。
+    WAITING_HUMAN_MARK,
 } from './ledger.js';
 import {
     DEBT_WAIVE_REASON_MIN,
@@ -2041,6 +2044,12 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★ 只在这种情况下才是 true：这次的证据和之前被拒的那条**一模一样**，
             //   所以没跑命令、没调二审就退回了（不占补证次数）。
             repeatEvidence: { type: 'boolean' },
+            // ★★ 2026-12-03：二审第三档 needs-human（含连续 2 次不够自动升级）——
+            //   这条里程碑**要人来定**，目标已停在「等你拍板」、不再空跑。
+            //   ★ 加字段必须同步声明在这里（宿主按严格 schema 校验返回值，
+            //     漏声明 = 整只工具在运行时报废，历史坑 t39）。
+            waitingHuman: { type: 'boolean' },
+            waitingHumanReason: { type: 'string' },
             // ★★ 甲方案①（2026-11-23）：验收员挂掉/未评审时的结构化标记。
             //   reviewerDown=true = 这条里程碑**没落完成**（证据没经过二审），
             //   debtId = 自动记的那条 owed 欠账（同里程碑只记一条）。
@@ -6140,6 +6149,52 @@ downgradeApproved = null,
                 // 记账失败不影响这次拒绝
             }
         };
+
+        /**
+         * 二审说「**这条得你来定**」时的统一处理：记一条「等你拍板」的 pause，然后按失败返回。
+         *
+         * ★★ 2026-12-03 用户拍板（选项 A）：「目标停在『等你拍板』并停止空跑」。
+         *   为什么写 pause 而不是新增一种账本 kind：状态白名单只有 active/complete/paused，
+         *   扩白名单要同步改 client 渲染 / state-route 合并 / 输出 schema —— 风险远大于收益。
+         *   标记写在既有字段 reason 里（WAITING_HUMAN_MARK 打头），读侧 waitingHumanOf 认得出来。
+         *
+         * ★ 它**不算完成**（不写 accept）、**也不算补证失败**（不写 reject）：
+         *   这两种记账都会让「补证次数」或「完成度」给出错误读数。
+         *
+         * @param {string} why 二审给的原文理由（空了用兜底话）。
+         * @returns {Promise<any>} 失败结果（带 waitingHuman 标记）。
+         */
+        const waitForHuman = async (why) => {
+            const humanReason = String(why ?? '').trim() === ''
+                ? '二审判不出这一条的真伪'
+                : String(why ?? '').trim();
+            try {
+                await ledger.append({
+                    goalId,
+                    revision: await ledger.currentRevision(goalId),
+                    at: now(),
+                    kind: 'pause',
+                    from: current,
+                    to: current,
+                    reason: `${WAITING_HUMAN_MARK}：${humanReason}`,
+                    by: 'reviewer',
+                    state: 'paused',
+                });
+            } catch {
+                // 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）
+            }
+            return failure(
+                goalId,
+                `这条里程碑**需要你来拍板**，插件不会自己往下判：${humanReason}`
+                + `｜已经把它记成「${WAITING_HUMAN_MARK}」，目标停在这里不再空跑（不烧 token）。`
+                + `｜你处理完再发一句话让模型继续就行；想换一条证据继续试也可以。`,
+                {
+                    waitingHuman: true,
+                    waitingHumanReason: humanReason,
+                    ...escalationFields,
+                },
+            );
+        };
         // ★ 宿主亲自跑 —— 模型说「我跑过了」不算数，退出码说了算。
         //
         // ★★ cwd 必须**如实回显**（2026-11-06 真机踩过）：证据命令在宿主的
@@ -6327,6 +6382,14 @@ downgradeApproved = null,
                         degraded: true,
                         error: true,
                     };
+                }
+                // ★★ 2026-12-03：第三档 needs-human —— 二审判「这件事机器判不出真伪」时，
+                //   不再要补证、也不再记 reject（那会白烧补证额度），而是记「等你拍板」并停住。
+                //   ★★ 用户 2026-12-03 拍板：**只认二审主动说的「判不了」**，
+                //   不按「连续 N 次不够」自动升级 —— 那会推翻 2026-11-22 定的
+                //   「补证 2 次也不硬锁死、换条新证据可以继续试」（用户要的是这个自由度）。
+                if (review && review.verdict === 'needs-human') {
+                    return waitForHuman(review.reason);
                 }
                 if (review && review.verdict === 'insufficient') {
                     await recordReject(
@@ -6565,6 +6628,12 @@ downgradeApproved = null,
                     degraded: true,
                     error: true,
                 };
+            }
+            // ★★ 2026-12-03：第三档 needs-human —— 同多证据分支（记「等你拍板」并停住，不记 reject）。
+            //   ★★ 用户拍板：只认二审主动说的「判不了」，不做「连续 2 次不够自动升级」
+            //   （那会覆盖 2026-11-22「不硬锁死、可继续换证据试」的口径）。
+            if (review && review.verdict === 'needs-human') {
+                return waitForHuman(review.reason);
             }
             if (review && review.verdict === 'insufficient') {
                 await recordReject(

@@ -1,4 +1,4 @@
-/* source-sha256: 5e5797fd92158940 */
+/* source-sha256: f6a290ebb9d53305 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -9115,7 +9115,7 @@ window.__ModuleLoader__.load({
                                     // ★ 2026-11-27（按用户「设置页内容以 html 为准」+ 设计稿 A 方案 :253）：
                                     //   原来这里是简略版，html 是完整版 —— 少了「更准，但」和「还会产生模型调用费用」
                                     //   这两句正是让用户能判断「值不值得开」的关键，照 html 原文补齐。
-                                    desc: '机器核对完，再让大模型判一次语义。更准，但每次验收要多等几十秒，还会产生模型调用费用。',
+                                    desc: '机器核对完，再让大模型判一次语义。更准，但每次验收会多花几十秒。每次大约 1,100–1,800 token（按模型定价折算），不再是个黑盒。',
                                 },
                             ].map((option) => {
                                 const selected = (critic.enabled === true) === option.value;

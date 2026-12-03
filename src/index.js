@@ -39,6 +39,8 @@ reducePhaseTrail,
     reduceAcceptanceState,
     goalCompletion,
     reduceGoalCard,
+    // ★★ 2026-12-03：读侧认「等你拍板」标记（二审判出 needs-human 时写进 pause.reason）。
+    waitingHumanOf,
 } from './ledger.js';
 // ★★ t84：自动目标卡（模型只抽取四个字段，路由全在代码里）与新想法队列。
 import {
@@ -124,6 +126,16 @@ import {
     resolveMaxGoalRounds,
 } from './tools.js';
 import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE } from './idle-guard.js';
+
+/**
+ * 目标停在「等你拍板」时，下一轮开头要显示的那句话。
+ *
+ * ★★ 2026-12-03 用户拍板（选项 A）：二审判出「这条得你来定」之后，目标**停在这里**、
+ *   不再一轮轮空跑烧 token。判据来自账本里那条确定的标记（waitingHumanOf），
+ *   不靠模型判 —— 模型掉线时这条也得成立。
+ * ★ 用大白话写：这句话会直接出现在正文里，用户不是程序员。
+ */
+export const WAITING_HUMAN_STOP_MESSAGE = '二审说这条得你来定，目标已经停在这里等你拍板，不再空跑。';
 import { collectOpenMilestones, runAutoCheck, applyAutoCheckToMilestones } from './auto-check.js';
 import { runEvidenceCommand } from './tools.js';
 import {
@@ -1782,7 +1794,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.2.14';
+export const PLUGIN_VERSION = '0.2.15';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -9888,6 +9900,41 @@ const rememberAction = (sessionId, execution) => {
                             // ★ 失败也要落进审计：否则「没跑」和「跑了但炸了」在流水里长得一样（上一轮就是这么糊过去的）。
                             autoCheck = { passed: [], pending: [], note: 'error:' + String(error?.message ?? error).slice(0, 100) };
                             logger?.warn?.(`[空转哨兵] 自动核对降级（不影响判定）: ${error?.message ?? error}`);
+                        }
+                        // ★★ 2026-12-03 用户拍板（选项 A）：二审说「这条得你来定」→ **目标停在这里**，
+                        //   不再一轮轮空跑。判据来自账本里那条确定的标记，不靠模型判
+                        //   —— 模型不可用时这条照样成立（这正是它存在的理由）。
+                        //   ★ 命中就 return：不再跑下面那次（可能烧钱的）模型空转判定。
+                        try {
+                            const waiting = waitingHumanOf(await ledger.history(sessionId));
+                            if (waiting.waiting) {
+                                const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
+                                idleNoticePending.set(sessionId, WAITING_HUMAN_STOP_MESSAGE);
+                                try {
+                                    fs.appendFileSync(
+                                        path.join(diagnosticDir, 'idle-audit.jsonl'),
+                                        JSON.stringify({
+                                            at: new Date().toISOString(),
+                                            sessionId,
+                                            idle: true,
+                                            why: 'waiting-human',
+                                            waitingHumanReason: String(waiting.reason ?? '').slice(0, 200),
+                                            disarmed: paused.disarmed === true,
+                                            disarmReason: paused.disarmed ? '' : String(paused.reason ?? ''),
+                                        }) + '\n',
+                                        'utf8',
+                                    );
+                                } catch (error) {
+                                    logger?.debug?.('[等你拍板] 审计写入失败: ' + (error?.message ?? error));
+                                }
+                                logger?.info?.('[等你拍板] 命中：' + (waiting.reason || '(无理由)')
+                                    + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
+                                    + '｜' + WAITING_HUMAN_STOP_MESSAGE);
+                                return;
+                            }
+                        } catch (error) {
+                            // 读账本失败不影响这一轮（下一轮还会再判一次）
+                            logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                         }
                         const verdict = await judgeIdleTurn({
                             llm: serviceOf(ctx, 'llm'),

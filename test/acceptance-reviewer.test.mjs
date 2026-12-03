@@ -79,7 +79,12 @@ test('★ 行为：它实际收到的材料里，有验收条件原文、证据�
     });
 
     assert.match(seen.system ?? '', /你是「里程碑验收员」/u, '★ 人格必须是验收员');
-    assert.match(seen.system ?? '', /拿不准时必须选 insufficient/u, '★ 口径：拿不准就说不够');
+    assert.match(seen.system ?? '', /needs-human/u, '★ 三档口径：机器判不出真伪的那一档叫 needs-human');
+    assert.doesNotMatch(
+        seen.system ?? '',
+        /拿不准时必须选 insufficient/u,
+        '★ 老口径已删：拿不准不再一律塞进 insufficient（会把「要人来定」逼成无限补证）',
+    );
     assert.match(seen.system ?? '', /不能否决这条验收条件本身/u, '★ 权力边界：不许否决用户的条件');
     assert.match(seen.user ?? '', /浮窗出现后约 3 秒自动关闭/u, '★ 必须看到这条验收条件的原文');
     assert.match(seen.user ?? '', /node --version/u, '★ 必须看到证据命令本身');
@@ -142,8 +147,8 @@ test('★ 行为：没有 llm 服务时降级放行，但如实说「没经过�
     assert.match(review.reason, /没有经过验收员评审|没有 llm/u);
 });
 
-test('★ 解析器：只认两种结论，围栏与前后杂字都能剥掉', () => {
-    assert.deepEqual([...REVIEWER_VERDICTS], ['pass', 'insufficient']);
+test('★ 解析器：只认三种结论，围栏与前后杂字都能剥掉', () => {
+    assert.deepEqual([...REVIEWER_VERDICTS], ['pass', 'insufficient', 'needs-human']);
     assert.equal(parseReviewerVerdict('{"verdict":"pass","reason":"ok"}')?.verdict, 'pass');
     assert.equal(
         parseReviewerVerdict('```json\n{"verdict":"insufficient","reason":"不够"}\n```')?.verdict,
@@ -180,8 +185,8 @@ test('★ 行为：不得否决用户的验收条件 —— 它只能要求补�
         '★ 人格里必须写死：不许否决用户定的验收条件',
     );
     assert.match(seen.system ?? '', /那是用户定的/u, '★ 并说明理由：那是用户的权力');
-    // ② 它只有两种结论，其中没有「驳回这条验收条件」这种选项
-    assert.deepEqual([...REVIEWER_VERDICTS], ['pass', 'insufficient']);
+    // ② 它只有三种结论，其中没有「驳回这条验收条件」这种选项
+    assert.deepEqual([...REVIEWER_VERDICTS], ['pass', 'insufficient', 'needs-human']);
     assert.ok(!REVIEWER_VERDICTS.includes('reject'), '★ 没有「驳回」这种能改条件的结论');
     // ③ 即使它判 pass，返回里也不带任何能改动验收条件的字段
     assert.equal(review.verdict, 'pass');

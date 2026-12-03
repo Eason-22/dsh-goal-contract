@@ -767,22 +767,38 @@ export async function reviewAskDecision({ classification = null, contract = null
 // ★ 它跟上面的「漂移评审员」是**两个不同的人**，别混：
 //   - 漂移评审员：判断「你有没有跑题」。口径是「拿不准就判无罪」，权力只是建议。
 //   - 验收员（本段）：判断「这份证据够不够证明这条里程碑」。口径是
-//     **「拿不准就必须说不够」**，而且**它说不够就真的不算完成**。
+//     **「证据不够就必须说不够」**，而且**它说不够就真的不算完成**；
+//     唯一的例外是「这件事机器根本判不出真伪」—— 那一档叫 needs-human（见下）。
 //
 // ★ 为什么必须有它（用户抓到的真实缺口）：goal_accept 原先只验退出码。
 //   模型可以拿「查文件存在」的命令去标「行为正确」的里程碑 —— 退出码确实是 0，
 //   但那句话根本没被证明。确定性证据只能保证「命令跑通了」，
 //   保证不了「跑通的命令证明了这条结论」。
+//
+// ★★ 2026-12-03 用户拍板：口径从两档改成**三档**（理由见下面 REVIEWER_VERDICTS 的注释）。
+//   老口径只有「够 / 不够」，于是「界面好不好看」「用户满不满意」这种
+//   **机器判不出真伪**的结论，只能被硬塞进「不够」→ 变成「再补一条证据」，
+//   可它永远补不上（补出来的还是一句主观描述）。
+//   那是把「机器判不了」错当成「证据不够」，逼着人无限补证。
 
-/** 验收员的两种结论（只有这两种；没有「无所谓」这一档）。 */
-export const REVIEWER_VERDICTS = Object.freeze(['pass', 'insufficient']);
+/**
+ * 验收员的结论白名单（**只有这三种**；没有「无所谓」这一档，也永远没有「否决」）。
+ *
+ * ★ pass / insufficient 回答的是「**证据够不够**」；
+ *   needs-human 回答的是「**这件事本来就不该由机器判**」——
+ *   两者不可混：把「要人来定」塞进 insufficient，等于逼人补一条根本补不出来的证据。
+ *
+ * @type {readonly string[]}
+ */
+export const REVIEWER_VERDICTS = Object.freeze(['pass', 'insufficient', 'needs-human']);
 
 /**
  * 验收员的人格提示词。
  *
  * ★ 与漂移评审员的三处关键差别，全部写进提示词里（不靠调用方记着）：
  *   1. 只管一件事：证据能不能证明这条结论；
- *   2. 口径反过来了：**拿不准 → insufficient**（偏严格，不是偏放过）；
+ *   2. 口径反过来了：**证据不够 → insufficient**（偏严格，不是偏放过）；
+ *      但「**机器判不出真伪**」不叫证据不够 —— 那一档是 needs-human（要人来定）；
  *   3. 它**有牙齿**：说不够就真的退回补证（不是「仅供参考」）。
  *
  * ★ 但它**不能否定验收条件本身** —— 那是用户定的，模型无权改。
@@ -810,8 +826,13 @@ export function buildReviewerSystemPrompt(contract) {
         '',
         '判定口径（注意方向，和一般评审相反）：',
         '- pass：证据直接支持这条结论，且足够具体。',
-        '- insufficient：证据不足以支持。**拿不准时必须选 insufficient** —— ',
-        '  宁可要求补证，也不要放过一条没被证明的结论。',
+        '- insufficient：这条结论**本来就能被证据证明**，但明显缺了某条可观察读数 —— ',
+        '  补上一条证据就能补上。',
+        '- needs-human：这条结论的证据**本身是描述型/主观型**，机器判不出真伪；',
+        '  或者这条结论只能由人来定（例如「用户满意」「界面好看」「业务上要不要这样做」）。',
+        '  这一档**不是要补证**：缺的不是证据，是人的判断 —— 不许拿它去要补证。',
+        '★ 分不清该判哪一档时，问自己一句：**补一条可观察读数能不能把它变成真的？**',
+        '  能 → insufficient（证据不够）；不能（读数本身就是主观描述）→ needs-human（要人来定）。',
         '',
         '你只能要求补证，**不能否决这条验收条件本身**（那是用户定的，你没有这个权力）。',
         '',
@@ -826,7 +847,7 @@ export function buildReviewerSystemPrompt(contract) {
         '- **不得新增要求**：不许加码、不许拿你自己的标准当门槛；',
         '  判 insufficient 时只许说「哪条断言缺什么证据」，不许提契约外的新条件。',
         '',
-        '结论由断言汇总：全部过 → pass；任何一条不过、或拿不准 → insufficient。',
+        '结论由断言汇总：全部过 → pass；任何一条不过 → insufficient；判不出真伪、必须由人定 → needs-human。',
         '正例：原文「A 且 B」→ assertions 列两条（A、B 各标过/不过），A 过 B 不过 → insufficient。',
         '反例：只回「基本都齐了」不逐条列断言 —— 不合格；把几条断言并成一条打钩 —— 不合格。',
         '',
@@ -840,7 +861,7 @@ export function buildReviewerSystemPrompt(contract) {
         '  把「用户还没点头」当作证据不足的理由，不合格。',
         '',
         '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
-        '{"assertions":[{"断言":"原文短语（≤20 字）","过":true|false}],"verdict":"pass|insufficient","reason":"判 insufficient 时说清哪条断言缺什么证据"}',
+        '{"assertions":[{"断言":"原文短语（≤20 字）","过":true|false}],"verdict":"pass|insufficient|needs-human","reason":"判 insufficient 说清缺哪条可观察读数；判 needs-human 说清这条为什么只能由人定"}',
         '',
         '★ reason **控制在 40 个字以内**：太长会把 JSON 截断，那份证据就只能按「未评审」处理，',
         '反而帮不上忙。宁可短，也要把 JSON 完整给出来。',
@@ -933,7 +954,7 @@ export function buildReviewerUserPrompt({
 }
 
 /**
- * 解析验收员的结论（只认 pass / insufficient）。
+ * 解析验收员的结论（只认 pass / insufficient / needs-human —— 白名单就是 REVIEWER_VERDICTS）。
  *
  * @param {string} text 模型原文。
  * @returns {{verdict: string, reason: string}|null} 解析不出来返回 null。
@@ -959,6 +980,33 @@ export function parseReviewerVerdict(text) {
         reason: typeof parsed?.reason === 'string' ? parsed.reason.trim() : '',
     };
 }
+
+/**
+ * ★★ 2026-12-03 用户拍板后的**保留函数**（不再参与主链判定）。
+ *
+ * 由来：本轮原本设计了「连续 2 次 insufficient 就自动升级成 needs-human」，
+ * 但用户明确否掉了 —— 那会覆盖 2026-11-22 定的口径：
+ * 「补证 2 次也不硬锁死，换一条新证据可以继续试」（用户要的就是这个自由度）。
+ *
+ * 现在**主链只认二审自己主动给的 needs-human**（见 src/tools.js 的两处分支），
+ * 不做任何按次数自动升级。这个函数保留成纯函数，只用于：
+ *   - 想统计「假如按次数升级会怎样」的分析脚本；
+ *   - 未来若要改成可配阈值，有现成的确定性实现可接。
+ *
+ * ★ 规则：insufficient 且连续 ≥2 → needs-human；其余**原样返回**（含 pass / needs-human）。
+ * ★ 纯函数：不读写盘、不调模型、不改入参、不抛错。
+ *
+ * @param {{verdict?: string, consecutiveInsufficient?: number}} input
+ * @returns {string} 升级后的结论（pass / insufficient / needs-human）。
+ */
+export function escalateAfterInsufficient({ verdict, consecutiveInsufficient = 0 } = {}) {
+    const current = typeof verdict === 'string' ? verdict.trim() : '';
+    if (current !== 'insufficient') return current;
+    const times = Number(consecutiveInsufficient);
+    if (!Number.isFinite(times) || times < 2) return 'insufficient';
+    return 'needs-human';
+}
+
 
 /**
  * 让验收员看一份证据，回答「够不够证明这条里程碑」。

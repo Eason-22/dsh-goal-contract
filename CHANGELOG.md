@@ -4,6 +4,68 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.2.15 — 2026-12-03
+
+### 二审多了一种结论：「这条得你来定」，并且目标会停在那儿等你
+
+以前二审（验收员）只有两种回答：**过** 或 **证据不够**。问题是「证据不够」被当成了万能口袋——
+像「界面好不好看」「用户满不满意」这种本来就只能由人来定的结论，机器怎么也判不出真伪，
+于是只能一遍遍说「证据不够」，模型就一遍遍换证据去试，白烧时间与 token。
+
+现在多了第三种：**「得你来定」**。
+
+| 结论 | 什么时候给 | 之后会怎样 |
+| --- | --- | --- |
+| 过 | 证据直接支持这条结论 | 记账，里程碑标完成 |
+| 证据不够 | 本来能证明、但缺某条可观察读数 | 退回补证，**不锁死，换条新证据可以继续试** |
+| **得你来定** | 证据本身是描述型/主观型，机器判不出真伪 | **目标停在「等你拍板」**，不占补证次数、**不再空跑烧 token** |
+
+**你没有看到的变化（但会感觉到）**：目标停在「等你拍板」这件事，判据来自账本里一条确定的记录，
+**不靠模型猜**——所以模型不可用时这条照样成立。它也不再进那次（要花钱的）模型空转判定。
+
+**一句话说清边界**：「得你来定」只认二审自己说「这件事机器判不了」，
+**不按「连续几次证据不够」自动升级**——后者会推翻「补证 2 次也不硬锁死、换条新证据可以继续试」这条口子。
+
+### 实测：八成以上的退回，其实是证据命令本身写错了
+
+本轮扫了本机全量 2856 个账本分片（2026-12-03），真实退回数据：
+
+| 项目 | 读数 |
+| --- | --- |
+| 打回总次数 | 1,462 次 |
+| 「命令本身没跑过（退出码非 0）」 | **1,232 次（84.3%）** |
+| 「二审说证据不够」 | 202 次（13.8%） |
+| 其它 | 28 次（1.9%） |
+
+**结论：真正值得下一轮做的是「证据命令写错时提前拦 + 告诉模型怎么写对」，不是继续加二审档位。**
+这条数据已写进 README，避免再被误读成「二审太挑」。
+
+### 顺带修掉的一处
+
+读侧从「等你拍板」记录里取理由时，只按标记长度切、没把紧跟的分隔冒号一起剥掉，
+导致显示成「：界面好不好看…」。现在分隔符（中文冒号 / 英文冒号 / 破折号 / 空白）一起剥，并补了回归用例。
+
+注意：这是端到端跑真实链路才发现的——单元测试当时只断言「不含标记」，所以照样全绿。
+
+### English
+
+Reviewer (second pass) now answers with a third verdict: **"needs your call"**. Previously it could only say
+pass or insufficient; subjective claims such as "the UI looks clean" can never be adjudicated by a machine,
+so it kept answering "not enough evidence" and the model kept retrying with fresh evidence.
+
+Now a subjective/undecidable claim returns **needs-human**: the goal **parks at "waiting for your call"**,
+does not consume a retry slot, and stops the idle loop from burning tokens. The signal is read from a
+deterministic ledger record, not from a model guess, so it still holds when the model is unavailable.
+
+**Boundary**: needs-human is only what the reviewer itself declares as undecidable. It is NOT
+auto-escalated after N insufficient verdicts, because that would override the existing
+"after 2 rejections you may still try a different evidence" behaviour.
+
+**Measured**: scanning all 2,856 ledger shards on this machine (2026-12-03) found 1,462 rejections,
+of which **1,232 (84.3%) were the evidence command itself failing (non-zero exit)** and only
+202 (13.8%) were the reviewer saying "not enough evidence". The next worthwhile improvement is
+catching malformed evidence commands early, not adding more reviewer tiers.
+
 ## 0.2.14 — 2026-12-02
 
 ### 界面改成事件驱动，不再每 2.5 秒轮询（用户能看到的变化）

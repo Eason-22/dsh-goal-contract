@@ -809,6 +809,23 @@ export const GOAL_STATES = Object.freeze(['active', 'complete', 'paused']);
 export const DEFAULT_GOAL_STATE = 'active';
 
 /**
+ * 「等你拍板」标记 —— 写进 pause 事件 `reason` 开头的**固定前缀**。
+ *
+ * ★ 为什么**不用新 kind**（这是本设计的核心，别擅自改）：
+ *   账本的 kind 与目标状态都有白名单（{@link LEDGER_ALL_KINDS} / {@link GOAL_STATES}），
+ *   加一个新 kind 会连累 client.js 的渲染、state-route 的状态合并、输出 schema 一整套改动 ——
+ *   风险远大于收益。
+ *   而「等你拍板」本质上**就是一次 pause**（目标停在那儿等人），
+ *   所以复用 pause + 一个固定前缀标记就够了：**白名单不变、既有行为不变**。
+ *
+ * ★ 为什么写进 reason 就**一定存得住**：reason 是既有字段，归一化时
+ *   `reason: String(entry.reason ?? '')` 原样保留、不会被丢掉 —— 这正是本设计成立的前提。
+ *
+ * ★ 读侧靠这个标记把「等你拍板」从普通暂停里认出来（见 {@link waitingHumanReasonOf}）。
+ */
+export const WAITING_HUMAN_MARK = '等你拍板';
+
+/**
  * 这个 kind 是不是账本认识的类型（契约变更 + 状态事件 + 欠账事件都算）。
  *
  * ★ 读侧用它是**为了收陌生值**：账本里出现没见过的 kind（老版本写的、
@@ -890,6 +907,82 @@ export function reduceGoalState(entries) {
         if (typeof entry.by === 'string' && entry.by.trim() !== '') by = entry.by;
     }
     return { state, at, reason, by, started };
+}
+
+/**
+ * 读侧：这条账本条目是不是一次「等你拍板」的暂停？—— 是的话返回**去掉标记后的正文**。
+ *
+ * ★ 口径：当且仅当 `entry.kind === 'pause'` 且 reason（trim 后）以
+ *   {@link WAITING_HUMAN_MARK} 开头才算。其余一切情况（普通暂停 / 不是 pause /
+ *   reason 不是字符串 / 根本没有条目）都返回 `''`。
+ *
+ * ★ 纯函数：不读写盘、不调模型、不改入参、**绝不抛错**（畸形入参一律返回 `''`）。
+ *
+ * @param {any} entry 一条账本条目。
+ * @returns {string} 去掉标记后的正文；不是「等你拍板」则返回 `''`。
+ */
+export function waitingHumanReasonOf(entry) {
+    try {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return '';
+        if (String(entry.kind ?? '') !== 'pause') return '';
+        const reason = String(entry.reason ?? '').trim();
+        if (!reason.startsWith(WAITING_HUMAN_MARK)) return '';
+        // ★★ 剥离标记**连同后面那个分隔冒号一起剥**（2026-12-03 真机端到端抓到的瑕疵）：
+        //   写入端写的是 `等你拍板：<理由>`，只按标记长度切会留下一个孤零零的「：」，
+        //   读侧拿到「：界面好不好看只能人来定」—— 单测只断言「不含标记」所以照样绿。
+        //   这里把紧跟标记的一串分隔符（中文冒号 / 英文冒号 / 破折号 / 空白）一起吃掉。
+        //   ★ 用「吃掉可选分隔符」而不是「写死切一个冒号」：将来写入端改成分号也不会漏。
+        return reason.slice(WAITING_HUMAN_MARK.length).replace(/^[：:\s—–-]+/u, '').trim();
+    } catch {
+        // ★ 读侧**绝不许炸**：reason 是脏数据（toString 抛错等）时当「不是等你拍板」。
+        return '';
+    }
+}
+
+/**
+ * 读侧：这个目标**现在还在等你拍板**吗？
+ *
+ * ★ 口径（**从后往前扫，先遇到谁算谁** —— 这个顺序是行为的一部分）：
+ *   - 先遇到 `declare` / `amend` / `accept` / `complete` 中任意一条
+ *     ⇒ 有人重新开工或已经收尾 ⇒ **不算还在等你拍板**（waiting:false）；
+ *   - 先遇到带 {@link WAITING_HUMAN_MARK} 的 pause ⇒ **正在等你拍板**（waiting:true）；
+ *   - 其它条目（普通 pause、ack、milestone…）→ 跳过，继续往前扫。
+ *
+ * ★ 纯函数：不读写盘、不调模型、不改入参、**绝不抛错**（畸形入参一律 waiting:false）。
+ *
+ * @param {any[]} entries 账本条目（正序）。
+ * @returns {{at: number|null, reason: string, waiting: boolean}}
+ */
+export function waitingHumanOf(entries) {
+    try {
+        const list = Array.isArray(entries) ? entries : [];
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+            const entry = list[i];
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+            const kind = String(entry.kind ?? '');
+            // ★ 先遇到「后来者」就是后来者说了算 —— 直接判「不用等了」。
+            if (kind === 'declare' || kind === 'amend' || kind === 'accept' || kind === 'complete') {
+                return { at: null, reason: '', waiting: false };
+            }
+            if (kind !== 'pause') continue;
+            // ★ 判「这条 pause 带标记」用的是与 waitingHumanReasonOf 同一把尺（kind + reason 前缀）。
+            //   这里**故意不拿 waitingHumanReasonOf 的返回值**来判断 ——
+            //   标记后面正文为空时它返回的也是 ''，那样就分不出「没标记」与「标记了但没正文」。
+            if (!String(entry.reason ?? '').trim().startsWith(WAITING_HUMAN_MARK)) continue;
+            const rawAt = entry.at;
+            const stamp = typeof rawAt === 'number'
+                ? rawAt
+                : (typeof rawAt === 'string' && rawAt.trim() !== '' ? Number(rawAt) : NaN);
+            return {
+                at: Number.isFinite(stamp) ? stamp : null,
+                reason: waitingHumanReasonOf(entry),
+                waiting: true,
+            };
+        }
+        return { at: null, reason: '', waiting: false };
+    } catch {
+        return { at: null, reason: '', waiting: false };
+    }
 }
 
 /**

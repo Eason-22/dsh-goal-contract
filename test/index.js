@@ -37,6 +37,8 @@ import './text-repeat-anomaly.test.mjs';
 import './ledger.test.mjs';
 // 分片账本后端（shardLedgerPort）：一个目标一个 .jsonl，append 只追加一行（O(1)）。
 import './ledger-shard.test.mjs';
+// ★★ 2026-12-03：账本「等你拍板」标记的读侧（waitingHumanOf / WAITING_HUMAN_MARK）。
+import './ledger-waiting-human.test.mjs';
 // 账本一次性迁移（domainLedgerPort 路径 C）：整本 ledger.json → 分片目录；幂等 + 失败回退。
 import './ledger-migrate.test.mjs';
 import './tools.test.mjs';
@@ -133,6 +135,9 @@ import './contract-trace.test.mjs';
 import './reviewer-parse.test.mjs';
 import './reviewer-retry.test.mjs';
 import './critic-fallback.test.mjs';
+// ★★ 2026-12-03：二审三档（pass / insufficient / needs-human）+「连续 2 次不够就转人档」。
+//   不加这一行 = 这两个文件不在验收命令里，测试全绿只是假绿灯（本文件末尾自检会抓）。
+import './critic-three-verdicts.test.mjs';
 import './security-hardening.test.mjs';
 // 2026-11-09 修「里程碑更新不了」的三条确定性缺陷（每条都有真读数，不是读源码断言）：
 //   ① 账本写入：rename 退避重试 + 跨进程文件锁（真的起 3 个 node 进程并发写）；

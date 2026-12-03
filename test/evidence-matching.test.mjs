@@ -115,8 +115,8 @@ test('★★ C3 反证：证据只沾一点边（拿不准）→ 必须 insuffic
     assert.equal(REVIEWER_VERDICTS.includes(review.verdict), true, '★ 判定值必须在该实现声明的白名单里');
 });
 
-test('★ 口径自证：白名单只有 pass / insufficient；非结构化回答不许被当成 pass', () => {
-    assert.deepEqual([...REVIEWER_VERDICTS], ['pass', 'insufficient'], '★ 白名单只有这两个');
+test('★ 口径自证：白名单是 pass / insufficient / needs-human 三档；非结构化回答不许被当成 pass', () => {
+    assert.deepEqual([...REVIEWER_VERDICTS], ['pass', 'insufficient', 'needs-human'], '★ 白名单是三档');
     assert.equal(parseReviewerVerdict('我觉得还行'), null, '★ 非结构化回答解析不出结论（调用方按「未评审」处理）');
     assert.deepEqual(parseReviewerVerdict('{"verdict":"insufficient","reason":"x"}'),
         { verdict: 'insufficient', reason: 'x' });

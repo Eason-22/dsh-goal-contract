@@ -73,9 +73,18 @@ test('★ 不得新增要求：提示词写死「不得新增要求」——判 
     assert.match(seen.system ?? '', /不许提契约外的新条件/u, '★ 边界：只许说缺哪条断言的证据，不许加新条件');
 });
 
-test('★ 判据锁契约：结论由断言汇总——全部过才 pass，任何一条不过或拿不准 → insufficient', async () => {
+test('★ 判据锁契约：结论由断言汇总——全部过才 pass，任何一条不过 → insufficient，只能由人定的 → needs-human', async () => {
     const prompt = buildReviewerSystemPrompt(null);
-    assert.match(prompt, /全部过 → pass；任何一条不过、或拿不准 → insufficient/u, '★ 汇总口径写死');
+    assert.match(
+        prompt,
+        /全部过 → pass；任何一条不过 → insufficient；判不出真伪、必须由人定 → needs-human/u,
+        '★ 汇总口径写死（三档）',
+    );
+    assert.doesNotMatch(
+        prompt,
+        /拿不准时必须选 insufficient/u,
+        '★ 老口径已删：拿不准不再一律塞进 insufficient（会把「要人来定」逼成无限补证）',
+    );
     // 对照行为：断言里有一条不过 → 模型按格式回 insufficient，解析照旧认它
     const parsed = parseReviewerVerdict('{"assertions":[{"断言":"A","过":true},{"断言":"B","过":false}],"verdict":"insufficient","reason":"B 缺证据"}');
     assert.equal(parsed?.verdict, 'insufficient', '任一断言不过 → insufficient 能被解析认出');
