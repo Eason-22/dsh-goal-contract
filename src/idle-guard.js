@@ -102,80 +102,88 @@ export async function judgeIdleTurn({
     logger = console,
     timeoutMs = IDLE_JUDGE_TIMEOUT_MS,
     sessionId = '',
+    fallbackRoute = null,
 } = {}) {
-    const no = { idle: false, why: '' };
-    if (!llm || typeof llm.stream !== 'function') {
-        logger?.debug?.('[dsh-goal-contract] 空转判定：取不到 llm，按「不是空转」处理');
-        return { idle: false, why: 'debug:no-llm' };
-    }
-    const provider = typeof routeConfig?.provider === 'string' ? routeConfig.provider.trim() : '';
-    const model = typeof routeConfig?.model === 'string' ? routeConfig.model.trim() : '';
-    if (provider === '' || model === '') {
-        logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型没配（provider/model 为空），按「不是空转」处理');
-        return { idle: false, why: 'debug:no-route' };
-    }
-    let text = '';
-    let errorText = '';
-    const budget = Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS);
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
-    try {
-        const stream = llm.stream({
-            provider,
-            model,
-            ...(String(sessionId).trim() === '' ? {} : { sessionId: String(sessionId).trim() }),
-            system: IDLE_JUDGE_SYSTEM_PROMPT,
-            messages: [{
-                role: 'user',
-                content: [{ type: 'text', text: buildIdleJudgePrompt({ objective, milestones, lastAssistantText }) }],
-            }],
-            temperature: 0,
-            maxTokens: IDLE_JUDGE_MAX_TOKENS,
-            signal: controller?.signal,
-        });
-        // ★★ 硬超时（真机事故，不能不修）：`abort()` 只是「请求取消」，
-        //   **并不保证那个异步迭代器会结束** —— 实机上见过 stream 既不 yield 也不返回，
-        //   `for await` 就永久挂住。自检那次卡了十几分钟没结果，就是这里。
-        //   更严重的是：回合收尾那条路也走同一个函数，挂住 = 每次收尾都泄漏一个挂起的 Promise。
-        //   ⇒ 必须用 Promise.race 兜底：时间到了就放弃，**不管迭代器收不收尾**。
-        const collector = (async () => {
-            for await (const chunk of stream) {
-                if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-                    text += chunk.text;
-                    continue;
+    const pick = (route) => ({
+        provider: typeof route?.provider === 'string' ? route.provider.trim() : '',
+        model: typeof route?.model === 'string' ? route.model.trim() : '',
+    });
+    // ★★ 路由降级（真机证据驱动的机制）：
+    //   实机返回 `llm-pi-ai: no credential for provider route "siliconflow"` ——
+    //   配置里的抽取模型本机没接密钥，判定器永远吐不出字（空流走完只会算「不是空转」）。
+    //   与其手改用户配置，不如让机制自己换一条：主路由不出结果就换备用路由再试一次。
+    //   ★ 仍然 fail-open：两条都不行就返回主路由结果（= 不是空转），绝不误停。
+    const attempt = async (route) => {
+        const { provider, model } = pick(route);
+        if (provider === '' || model === '') return { ok: false, why: 'debug:no-route', idle: false };
+        let text = '';
+        let errorText = '';
+        const budget = Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS);
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
+        try {
+            const stream = llm.stream({
+                provider,
+                model,
+                ...(String(sessionId).trim() === '' ? {} : { sessionId: String(sessionId).trim() }),
+                system: IDLE_JUDGE_SYSTEM_PROMPT,
+                messages: [{
+                    role: 'user',
+                    content: [{ type: 'text', text: buildIdleJudgePrompt({ objective, milestones, lastAssistantText }) }],
+                }],
+                temperature: 0,
+                maxTokens: IDLE_JUDGE_MAX_TOKENS,
+                signal: controller?.signal,
+            });
+            // ★★ 硬超时：abort() 只是「请求取消」，并不保证异步迭代器会结束；
+            //   for await 会永久挂住（实机卡过十几分钟）。必须 Promise.race 兜底。
+            const collector = (async () => {
+                for await (const chunk of stream) {
+                    if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                        text += chunk.text;
+                        continue;
+                    }
+                    if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
+                        errorText = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? 'no-message');
+                        return 'error';
+                    }
                 }
-                if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
-                    errorText = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? 'no-message');
-                    return 'error';
-                }
-            }
-            return 'done';
-        })().catch(() => 'error');
-        let hardTimer = null;
-        const deadline = new Promise((resolve) => {
-            hardTimer = setTimeout(() => resolve('timeout'), budget);
-        });
-        const outcome = await Promise.race([collector, deadline]);
-        if (hardTimer) clearTimeout(hardTimer);
-        if (outcome === 'error') {
-            logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型返回错误，按「不是空转」处理');
-            return { idle: false, why: 'debug:model-error:' + errorText.slice(0, 80) };
+                return 'done';
+            })().catch(() => 'error');
+            let hardTimer = null;
+            const deadline = new Promise((resolve) => {
+                hardTimer = setTimeout(() => resolve('timeout'), budget);
+            });
+            const outcome = await Promise.race([collector, deadline]);
+            if (hardTimer) clearTimeout(hardTimer);
+            if (outcome === 'error') return { ok: false, why: 'debug:model-error:' + errorText.slice(0, 80), idle: false };
+            if (outcome === 'timeout') return { ok: false, why: 'debug:timeout:len=' + text.length, idle: false };
+        } catch (error) {
+            return { ok: false, why: 'debug:error:' + String(error?.message ?? error).slice(0, 60), idle: false };
+        } finally {
+            if (timer) clearTimeout(timer);
         }
-        if (outcome === 'timeout') {
-            return { idle: false, why: 'debug:timeout:len=' + text.length };
+        if (String(text).trim() === '') return { ok: false, why: 'debug:empty', idle: false };
+        const parsedOnce = parseIdleJudgeOutput(text);
+        if (parsedOnce === null) {
+            return { ok: false, why: 'debug:unparsed:len=' + text.length + ':' + String(text).slice(0, 60), idle: false };
         }
-    } catch (error) {
-        logger?.debug?.(`[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ${error?.message ?? error}`);
-        return { idle: false, why: 'debug:error:' + String(error?.message ?? error).slice(0, 60) };
-    } finally {
-        if (timer) clearTimeout(timer);
+        return { ok: true, why: parsedOnce.why, idle: parsedOnce.idle };
+    };
+
+    if (!llm || typeof llm.stream !== 'function') return { idle: false, why: 'debug:no-llm' };
+    const first = await attempt(routeConfig);
+    if (first.ok) return { idle: first.idle, why: first.why };
+    const spare = pick(fallbackRoute);
+    if (spare.provider !== '' && spare.model !== '') {
+        const second = await attempt(fallbackRoute);
+        if (second.ok) {
+            logger?.debug?.('[dsh-goal-contract] 空转判定：主路由不可用，已换备用路由 ' + spare.provider + '/' + spare.model);
+            return { idle: second.idle, why: second.why };
+        }
     }
-    const parsed = parseIdleJudgeOutput(text);
-    if (parsed === null) {
-        logger?.debug?.('[dsh-goal-contract] 空转判定：模型没给出可解析的 JSON，按「不是空转」处理');
-        return { idle: false, why: 'debug:unparsed:len=' + text.length + ':' + String(text).slice(0, 60) };
-    }
-    return parsed;
+    logger?.debug?.('[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ' + first.why);
+    return { idle: false, why: first.why };
 }
 
 /**

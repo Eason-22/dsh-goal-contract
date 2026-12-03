@@ -7976,6 +7976,7 @@ const rememberAction = (sessionId, execution) => {
                         scheduleShortfallModelJudge(sessionId, shortfallWiring, {
                             llm: serviceOf(ctx, 'llm'),
                             routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
+                            fallbackRoute: criticState?.fallback ?? null,
                         }, logger);
                         // ── ③ 词表那一侧（模型自认 / 用户明确驳回 / 达阈值）──
                         decision = injectShortfallReminder(decision, sessionId, shortfallWiring, logger);
@@ -9841,6 +9842,7 @@ const rememberAction = (sessionId, execution) => {
                             objective: String(contract?.objective ?? contract?.title ?? ''),
                             milestones,
                             lastAssistantText: planSourceText,
+                            fallbackRoute: criticState?.fallback ?? null,
                                     sessionId,
                             logger,
                         });
