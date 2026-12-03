@@ -123,7 +123,9 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
 });
 
 test('★ 非法 action：明确失败 + 说清三个合法值，**不抛异常**、账本一个字节都不许变', async () => {
-    for (const bad of ['nope', '', 'DECLARE', 'completed']) {
+    // ★ 最后一项是**完全不带 action**（undefined）—— 合并入口后模型很容易只给 objective，
+    //   必须明确失败并说清合法值，不能悄悄当成 declare。
+    for (const bad of ['nope', '', 'DECLARE', 'completed', undefined]) {
         const { ledger, defs } = freshDefs();
         const result = await toolOf(defs, 'goal_lifecycle')
             .execute({ action: bad, objective: '不该被记下', reason: '不该被记下的理由' }, EXEC);
