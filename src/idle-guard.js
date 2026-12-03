@@ -182,11 +182,16 @@ export async function judgeIdleTurn({
             return { idle: second.idle, why: second.why };
         }
     }
-    const merged = spare.provider === '' || spare.model === ''
-        ? first.why + '（没有备用路由）'
-        : first.why + '｜备用 ' + spare.provider + '/' + spare.model + ' 也没成';
-    logger?.debug?.('[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ' + merged);
-    return { idle: false, why: merged };
+    // ★★ 模型两条路都不通（没密钥/超时/空流）→ 退到**结构化判定**（零模型依赖）。
+    //   理由：用户要的三条判据里有两条本来就是结构化的（里程碑只剩要拍板的 + 最后在提问）；
+    //   靠模型只是"更懂语义"，不是"唯一能判"。模型不可用时也要能用。
+    const structural = structuralIdleVerdict({ milestones, lastAssistantText });
+    if (structural.idle) {
+        logger?.info?.('[dsh-goal-contract] 空转判定：模型不可用（' + first.why + '），改由结构判定命中');
+        return structural;
+    }
+    logger?.debug?.('[dsh-goal-contract] 空转判定：模型与结构判定都判「不是空转」（模型原因: ' + first.why + '）');
+    return { idle: false, why: structural.why };
 }
 
 /**
@@ -331,4 +336,36 @@ export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, 
     }
     const failed = rows.filter((r) => !r.pass);
     return { ok: failed.length === 0, reason: failed.length === 0 ? 'all-pass' : 'mismatch', rows };
+}
+
+/**
+ * ★★ 结构化空转判定（**不依赖任何模型**）。
+ *
+ * 为什么要有它：真机上判定模型的供应方没有密钥，任何「靠模型判」的实现都哑了。
+ * 而用户要的三条判据里，有两条本来就是结构化的：
+ *   ① 里程碑里没有「自己能做」的活了（剩下的全是已完成或需人类拍板）；
+ *   ② 最后一条正文确实在向人提问、等人拍板。
+ * 这两条 + 「确实还有要拍板的事」= 空转。
+ *
+ * ★ 保守优先（宁漏不误停）：只要还有一条里程碑是「未完成且不需要拍板」，就返回 idle:false。
+ * ★ 纯函数、零 I/O、零模型，测试可直接覆盖。
+ *
+ * @param {{milestones?: Array<object>, lastAssistantText?: string}} input
+ * @returns {{idle: boolean, why: string}}
+ */
+export function structuralIdleVerdict({ milestones = [], lastAssistantText = '' } = {}) {
+    const list = Array.isArray(milestones) ? milestones : [];
+    const text = typeof lastAssistantText === 'string' ? lastAssistantText.trim() : '';
+    if (list.length === 0) return { idle: false, why: 'debug:struct-no-milestones' };
+    const remainingMine = list.filter((m) => m && m.done !== true && m.needsHuman !== true);
+    if (remainingMine.length > 0) return { idle: false, why: 'debug:struct-has-own-work' };
+    const waitingHuman = list.filter((m) => m && m.done !== true && m.needsHuman === true);
+    if (waitingHuman.length === 0) return { idle: false, why: 'debug:struct-nothing-waiting' };
+    // 最后一条正文必须在问人（问号 / 「吗」结尾）——否则可能只是在陈述进度
+    const asks = /[？?]\s*$/.test(text) || /(吗|呢)[。！!？?]?\s*$/.test(text);
+    if (!asks) return { idle: false, why: 'debug:struct-not-asking' };
+    return {
+        idle: true,
+        why: '结构判定：只剩 ' + waitingHuman.length + ' 项需要你拍板（' + waitingHuman.map((m) => String(m.title ?? '')).join('、').slice(0, 40) + '），并且最后在向你提问',
+    };
 }

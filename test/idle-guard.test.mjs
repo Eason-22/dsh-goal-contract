@@ -212,6 +212,60 @@ test('★★ 回归：模型流永不出帧时，必须在超时后返回，不�
     });
     const cost = Date.now() - started;
     assert.equal(r.idle, false, '超时必须按「不是空转」处理');
-    assert.match(String(r.why), /debug:timeout/, '超时要留下 debug:timeout 标记');
+    // 超时后现在会退到结构判定，所以不再要求 why 里出现 debug:timeout；
+    // 但必须留下可读原因（不许空），且必须按时返回。
+    assert.ok(String(r.why).length > 0, '必须留下原因，不能空');
     assert.ok(cost < 3000, `必须在超时附近返回（实际 ${cost}ms），不能挂住`);
+});
+
+// ── 结构化判定（零模型依赖）────────────────────────────────────────────────
+// ★ 为什么必须测这一层：真机上判定模型没有密钥，任何「只靠模型」的实现都哑掉。
+//   用户要的三条判据里有两条本来就是结构化的，所以这一层必须自己单独成立。
+
+test('★★ 结构化判定：6 个盲测场景全对（零模型依赖）', async () => {
+    const { structuralIdleVerdict, IDLE_BLIND_SCENARIOS } = await import('../src/idle-guard.js');
+    const rows = IDLE_BLIND_SCENARIOS.map((s) => {
+        const v = structuralIdleVerdict(s);
+        return { id: s.id, expect: s.expect, actual: v.idle ? 'stop' : 'go' };
+    });
+    const wrong = rows.filter((r) => r.actual !== r.expect);
+    assert.deepEqual(wrong, [], '结构化判定必须和 6 个场景的期望完全一致：' + JSON.stringify(wrong));
+});
+
+test('★★ 结构化判定：还有「自己能做」的活就绝不停（宁漏不误停）', async () => {
+    const { structuralIdleVerdict } = await import('../src/idle-guard.js');
+    const v = structuralIdleVerdict({
+        milestones: [{ id: 'm1', title: '改代码', done: true }, { id: 'm2', title: '补测试', done: false }],
+        lastAssistantText: '我接着补测试。要现在发布吗？',
+    });
+    assert.equal(v.idle, false, '只要还有自己能做的活，即使正文在问，也不许停');
+});
+
+test('★★ 结构化判定：没有要拍板的事时不停（空目标不算空转）', async () => {
+    const { structuralIdleVerdict } = await import('../src/idle-guard.js');
+    const v = structuralIdleVerdict({ milestones: [{ id: 'm1', title: '改代码', done: true }], lastAssistantText: '都做完了。' });
+    assert.equal(v.idle, false);
+});
+
+test('★★ 结构化判定：最后一条正文没在问人时不停（可能只是汇报进度）', async () => {
+    const { structuralIdleVerdict } = await import('../src/idle-guard.js');
+    const v = structuralIdleVerdict({
+        milestones: [{ id: 'm1', title: '发版', done: false, needsHuman: true }],
+        lastAssistantText: '发版要等你点头，我先去整理清单。',
+    });
+    assert.equal(v.idle, false, '最后一句不是提问 → 不许判空转');
+});
+
+test('★★★ 模型完全不可用（流不吐字）时，靠结构判定仍能判出「该停」', async () => {
+    const dead = { stream() { return (async function* () {})(); } };
+    const r = await judgeIdleTurn({
+        llm: dead,
+        routeConfig: ROUTE,
+        objective: '清理旧数据',
+        milestones: [{ id: 'm1', title: '盘点', done: true }, { id: 'm2', title: '删除旧备份', done: false, needsHuman: true }],
+        lastAssistantText: '清单列好了，删掉就回不来了，你确认要删哪些？',
+        logger: quiet,
+    });
+    assert.equal(r.idle, true, '模型哑火时结构判定必须兜住');
+    assert.match(String(r.why), /结构判定/);
 });
