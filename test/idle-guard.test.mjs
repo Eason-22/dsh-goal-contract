@@ -57,6 +57,8 @@ test('★ 模型吐一堆废话但带 JSON（含代码围栏）→ 仍能判出�
     const r = await judgeIdleTurn({
         llm: fakeLlm('好的，判定如下：\n```json\n{"idle": true, "why": "只剩等人拍板"}\n```\n以上。'),
         routeConfig: ROUTE,
+        // ★ 结构层先判：给一个「只剩要拍板」的里程碑，才轮到模型那一层（本测试测的是 JSON 解析）
+        milestones: [{ id: 'm1', title: '发版', done: false, needsHuman: true }],
         lastAssistantText: '要发吗？',
         logger: quiet,
     });

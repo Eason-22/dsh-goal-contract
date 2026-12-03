@@ -171,27 +171,29 @@ export async function judgeIdleTurn({
         return { ok: true, why: parsedOnce.why, idle: parsedOnce.idle };
     };
 
-    if (!llm || typeof llm.stream !== 'function') return { idle: false, why: 'debug:no-llm' };
+    // ★★ 顺序：先看里程碑进度（结构），再让模型判语义。
+    //   这是用户原话的顺序：「先看你里程碑的进度，然后里程碑里面没有可进行的内容，
+    //   剩下的都是需要我拍板的，并且最后还在向我提问让我拍板就识别为空转」。
+    //   好处：绝大多数回合「还有自己能做的活」——结构一眼判完，**一次模型都不用调**；
+    //   只有结构已经指向「空转」时才请模型复核（模型不可用就采信结构判定）。
+    const structural = structuralIdleVerdict({ milestones, lastAssistantText });
+    if (!structural.idle) {
+        logger?.debug?.('[dsh-goal-contract] 空转判定：结构上还有自己能做的活 → 不是空转（未调用模型）');
+        return structural;
+    }
+    if (!llm || typeof llm.stream !== 'function') return structural;
     const first = await attempt(routeConfig);
-    if (first.ok) return { idle: first.idle, why: first.why };
+    if (first.ok) {
+        // 结构说「空转」、模型也说「空转」才算数；模型说不是 → 听模型的（宁漏不误停）
+        return { idle: first.idle === true, why: first.why };
+    }
     const spare = pick(fallbackRoute);
     if (spare.provider !== '' && spare.model !== '') {
         const second = await attempt(fallbackRoute);
-        if (second.ok) {
-            logger?.debug?.('[dsh-goal-contract] 空转判定：主路由不可用，已换备用路由 ' + spare.provider + '/' + spare.model);
-            return { idle: second.idle, why: second.why };
-        }
+        if (second.ok) return { idle: second.idle === true, why: second.why };
     }
-    // ★★ 模型两条路都不通（没密钥/超时/空流）→ 退到**结构化判定**（零模型依赖）。
-    //   理由：用户要的三条判据里有两条本来就是结构化的（里程碑只剩要拍板的 + 最后在提问）；
-    //   靠模型只是"更懂语义"，不是"唯一能判"。模型不可用时也要能用。
-    const structural = structuralIdleVerdict({ milestones, lastAssistantText });
-    if (structural.idle) {
-        logger?.info?.('[dsh-goal-contract] 空转判定：模型不可用（' + first.why + '），改由结构判定命中');
-        return structural;
-    }
-    logger?.debug?.('[dsh-goal-contract] 空转判定：模型与结构判定都判「不是空转」（模型原因: ' + first.why + '）');
-    return { idle: false, why: structural.why };
+    logger?.info?.('[dsh-goal-contract] 空转判定：模型不可用（' + first.why + '），按结构判定命中');
+    return structural;
 }
 
 /**
