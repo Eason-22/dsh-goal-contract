@@ -166,6 +166,7 @@ import './rename-backoff.test.mjs';
 //   永远拿不到许可，用户说了「可以降」也过不去。同一个病已复发三次，所以守卫是**遍历键名**比对的。
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
+import './auto-check.test.mjs';
 import './no-legacy-tool-names.test.mjs';
 import './capture-dedupe-restart.test.mjs';
 import './auto-turn-ack.test.mjs';
