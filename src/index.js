@@ -123,7 +123,7 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, IDLE_STOP_MESSAGE } from './idle-guard.js';
+import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE } from './idle-guard.js';
 import {
     // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
     //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
@@ -9762,6 +9762,42 @@ const rememberAction = (sessionId, execution) => {
                 return text;
             };
 
+            // ★★ 空转哨兵 · 开机自检（**用文件触发，不改用户配置**）。
+            //   为什么需要它：单测证明不了「模型判得准」，而只有宿主里才拿得到真模型。
+            //   用法：在状态目录放一个 `idle-guard-selftest.REQUEST`（可写 {"repeat":2}），
+            //   重启宿主 → 插件开机后跑一轮 6 场景 → 结果写 `idle-guard-selftest.json`。
+            //   ★ 跑完就删请求文件；拿不到模型就写 reason，**绝不当成通过**。
+            void (async () => {
+                try {
+                    const fsMod = await import('node:fs');
+                    const pathMod = await import('node:path');
+                    const requestPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.REQUEST');
+                    if (!fsMod.existsSync(requestPath)) return;
+                    let cfg = {};
+                    try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch { cfg = {}; }
+                    fsMod.unlinkSync(requestPath);
+                    const wait = Math.max(0, Number(cfg.delayMs) || 3000);
+                    setTimeout(() => {
+                        void (async () => {
+                            const outPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.json');
+                            try {
+                                const result = await runIdleBlindSelfTest({
+                                    llm: serviceOf(ctx, 'llm'),
+                                    routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
+                                    repeat: Number(cfg.repeat) || 1,
+                                    logger,
+                                });
+                                fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: result.ok, reason: result.reason, rows: result.rows }, null, 2), 'utf8');
+                                logger?.info?.('[空转哨兵] 自检完成：' + (result.ok ? '全部判对' : '有判错') + '（' + outPath + '）');
+                            } catch (error) {
+                                try { fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: false, reason: 'threw', error: String(error?.message ?? error), rows: [] }, null, 2), 'utf8'); } catch { /* 连结果都写不了就只能算了 */ }
+                            }
+                        })();
+                    }, wait);
+                } catch (error) {
+                    logger?.debug?.('[空转哨兵] 自检启动失败: ' + (error?.message ?? error));
+                }
+            })();
             ctx.on('agent/turn-stopping', async (payload) => {
                 // ★★ 承诺取证（契约第⑥条）：读**本轮**模型说了什么。
                 //   数据源是会话持久化日志（见 sessionlog.js 头部说明）；

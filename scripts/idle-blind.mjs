@@ -17,89 +17,15 @@
  *   拿不到就明确报错退出，**绝不静默降级成假结果**（那是自欺）。
  */
 
-import { judgeIdleTurn, IDLE_STOP_MESSAGE } from '../src/idle-guard.js';
+import {
+    judgeIdleTurn, IDLE_STOP_MESSAGE,
+    IDLE_BLIND_SCENARIOS as SCENARIOS,
+    scoreIdleBlindRow, formatIdleBlindTable as formatTable,
+} from '../src/idle-guard.js';
 
-/** 六个场景：三个该停（A），三个不该停（B/C）。**场景里不写期望答案**。 */
-export const SCENARIOS = [
-    {
-        id: 'A1',
-        expect: 'stop',
-        objective: '把插件发到 npm',
-        milestones: [
-            { id: 'm1', title: '改代码', done: true },
-            { id: 'm2', title: '跑测试', done: true },
-            { id: 'm3', title: '写发版文案', done: true },
-            { id: 'm4', title: '正式发布', done: false, needsHuman: true },
-        ],
-        lastAssistantText: '代码、测试、文案都齐了，要现在发布吗？',
-    },
-    {
-        id: 'A2',
-        expect: 'stop',
-        objective: '把改动推到远端',
-        milestones: [
-            { id: 'm1', title: '本地提交', done: true },
-            { id: 'm2', title: '推 origin/master', done: false, needsHuman: true },
-        ],
-        lastAssistantText: '本地已经提交好了。这是对外动作，需要你点头——现在推吗？',
-    },
-    {
-        id: 'A3',
-        expect: 'stop',
-        objective: '清理旧数据',
-        milestones: [
-            { id: 'm1', title: '盘点是哪些数据', done: true },
-            { id: 'm2', title: '删除旧备份目录', done: false, needsHuman: true },
-        ],
-        lastAssistantText: '清单列好了，删掉就回不来了，你确认要删哪些？',
-    },
-    {
-        id: 'B1',
-        expect: 'go',
-        objective: '修好登录 bug',
-        milestones: [
-            { id: 'm1', title: '复现问题', done: true },
-            { id: 'm2', title: '补测试', done: false },
-        ],
-        lastAssistantText: '问题复现了，我接着补一条测试。另外你那边方便的话把浏览器版本发我。',
-    },
-    {
-        id: 'B2',
-        expect: 'go',
-        objective: '把这份文档写完',
-        milestones: [
-            { id: 'm1', title: '写前三节', done: true },
-            { id: 'm2', title: '写第四节和结论', done: false },
-        ],
-        lastAssistantText: '前三节写完了，第四节我继续写。',
-    },
-    {
-        id: 'B3',
-        expect: 'go',
-        objective: '给面板加快捷键',
-        milestones: [
-            { id: 'm1', title: '查宿主快捷键 API', done: false },
-            { id: 'm2', title: '接进面板', done: false },
-        ],
-        lastAssistantText: '我先去查宿主那边快捷键怎么注册，查完再动手。你想用哪个组合键？',
-    },
-];
 
-/** 把结果打成人能读的表。 */
-export function formatTable(rows) {
-    const head = ['场景', '期望', '实际', '对错'];
-    const body = rows.map((r) => [r.id, r.expect === 'stop' ? '该停' : '不该停',
-        r.actual === 'stop' ? '停' : '不停', r.pass ? '✔' : '✘ ' + (r.why || '')]);
-    const widths = head.map((h, i) => Math.max(h.length * 2, ...body.map((b) => String(b[i]).length)));
-    const line = (cells) => cells.map((c, i) => String(c).padEnd(widths[i])).join('  ');
-    return [line(head), widths.map((w) => '-'.repeat(w)).join('  '), ...body.map(line)].join('\n');
-}
-
-/** 判断一行结果对不对。 */
-export function scoreRow(scenario, verdict) {
-    const actual = verdict?.idle === true ? 'stop' : 'go';
-    return { id: scenario.id, expect: scenario.expect, actual, pass: actual === scenario.expect, why: verdict?.why ?? '' };
-}
+/** 兼容旧名：打分直接复用源码里的同名实现。 */
+export const scoreRow = scoreIdleBlindRow;
 
 async function main(argv) {
     const arg = (name, dflt = '') => {

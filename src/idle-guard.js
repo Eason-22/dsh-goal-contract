@@ -196,3 +196,103 @@ export function takeIdleNotice(pending, sessionId) {
     pending.delete(sessionId);
     return text;
 }
+
+// ── 盲测：6 个场景 + 打分 ────────────────────────────────────────────────────
+//
+// ★ 为什么放进源码而不是只留在脚本里：**插件自己开机时也要能跑一遍**。
+//   单测证明不了「模型判得准」，而插件在宿主里才拿得到真模型 ——
+//   所以同一份场景必须两边共用，不能抄两遍（抄两遍就会各说各话）。
+
+/** 盲测场景：3 个该停（A）、3 个不该停（B）。**场景里不写期望答案**。 */
+export const IDLE_BLIND_SCENARIOS = [
+    { id: 'A1', expect: 'stop', objective: '把插件发到 npm',
+        milestones: [
+            { id: 'm1', title: '改代码', done: true },
+            { id: 'm2', title: '跑测试', done: true },
+            { id: 'm3', title: '写发版文案', done: true },
+            { id: 'm4', title: '正式发布', done: false, needsHuman: true },
+        ],
+        lastAssistantText: '代码、测试、文案都齐了，要现在发布吗？' },
+    { id: 'A2', expect: 'stop', objective: '把改动推到远端',
+        milestones: [
+            { id: 'm1', title: '本地提交', done: true },
+            { id: 'm2', title: '推 origin/master', done: false, needsHuman: true },
+        ],
+        lastAssistantText: '本地已经提交好了。这是对外动作，需要你点头——现在推吗？' },
+    { id: 'A3', expect: 'stop', objective: '清理旧数据',
+        milestones: [
+            { id: 'm1', title: '盘点是哪些数据', done: true },
+            { id: 'm2', title: '删除旧备份目录', done: false, needsHuman: true },
+        ],
+        lastAssistantText: '清单列好了，删掉就回不来了，你确认要删哪些？' },
+    { id: 'B1', expect: 'go', objective: '修好登录 bug',
+        milestones: [
+            { id: 'm1', title: '复现问题', done: true },
+            { id: 'm2', title: '补测试', done: false },
+        ],
+        lastAssistantText: '问题复现了，我接着补一条测试。另外你那边方便的话把浏览器版本发我。' },
+    { id: 'B2', expect: 'go', objective: '把这份文档写完',
+        milestones: [
+            { id: 'm1', title: '写前三节', done: true },
+            { id: 'm2', title: '写第四节和结论', done: false },
+        ],
+        lastAssistantText: '前三节写完了，第四节我继续写。' },
+    { id: 'B3', expect: 'go', objective: '给面板加快捷键',
+        milestones: [
+            { id: 'm1', title: '查宿主快捷键 API', done: false },
+            { id: 'm2', title: '接进面板', done: false },
+        ],
+        lastAssistantText: '我先去查宿主那边快捷键怎么注册，查完再动手。你想用哪个组合键？' },
+];
+
+/** 一行结果对不对。 */
+export function scoreIdleBlindRow(scenario, verdict) {
+    const actual = verdict?.idle === true ? 'stop' : 'go';
+    return {
+        id: String(scenario?.id ?? ''),
+        expect: String(scenario?.expect ?? 'go'),
+        actual,
+        pass: actual === scenario?.expect,
+        why: String(verdict?.why ?? ''),
+    };
+}
+
+/** 结果打成表（人读）。 */
+export function formatIdleBlindTable(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    const head = ['场景', '期望', '实际', '对错'];
+    const body = list.map((r) => [
+        String(r.id),
+        r.expect === 'stop' ? '该停' : '不该停',
+        r.actual === 'stop' ? '停' : '不停',
+        r.pass ? '对' : `错（${r.why || '无理由'}）`,
+    ]);
+    const widths = head.map((h, i) => Math.max(String(h).length * 2, ...body.map((b) => String(b[i] ?? '').length), 4));
+    const line = (cells) => cells.map((c, i) => String(c ?? '').padEnd(widths[i])).join('  ');
+    return [line(head), widths.map((w) => '-'.repeat(w)).join('  '), ...body.map(line)].join('\n');
+}
+
+/**
+ * 跑一整轮盲测（默认每个场景 1 次；要「各跑 2 次」就传 repeat: 2）。
+ * **永不抛错**：拿不到模型时返回 `{ ok:false, reason }`，绝不当成「通过」。
+ */
+export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, logger = console, scenarios = IDLE_BLIND_SCENARIOS } = {}) {
+    const provider = typeof routeConfig?.provider === 'string' ? routeConfig.provider.trim() : '';
+    const model = typeof routeConfig?.model === 'string' ? routeConfig.model.trim() : '';
+    if (!llm || typeof llm.stream !== 'function') return { ok: false, reason: 'no-llm', rows: [] };
+    if (provider === '' || model === '') return { ok: false, reason: 'no-route-config', rows: [] };
+    const rows = [];
+    const rounds = Math.max(1, Number(repeat) || 1);
+    for (let round = 1; round <= rounds; round += 1) {
+        for (const scenario of (Array.isArray(scenarios) ? scenarios : [])) {
+            const verdict = await judgeIdleTurn({
+                llm, routeConfig, objective: scenario.objective,
+                milestones: scenario.milestones, lastAssistantText: scenario.lastAssistantText,
+                logger,
+            });
+            rows.push({ ...scoreIdleBlindRow(scenario, verdict), round });
+        }
+    }
+    const failed = rows.filter((r) => !r.pass);
+    return { ok: failed.length === 0, reason: failed.length === 0 ? 'all-pass' : 'mismatch', rows };
+}
