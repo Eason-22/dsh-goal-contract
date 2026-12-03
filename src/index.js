@@ -9885,6 +9885,8 @@ const rememberAction = (sessionId, execution) => {
                                 }
                             }
                         } catch (error) {
+                            // ★ 失败也要落进审计：否则「没跑」和「跑了但炸了」在流水里长得一样（上一轮就是这么糊过去的）。
+                            autoCheck = { passed: [], pending: [], note: 'error:' + String(error?.message ?? error).slice(0, 100) };
                             logger?.warn?.(`[空转哨兵] 自动核对降级（不影响判定）: ${error?.message ?? error}`);
                         }
                         const verdict = await judgeIdleTurn({
@@ -9905,6 +9907,11 @@ const rememberAction = (sessionId, execution) => {
                                 at: new Date().toISOString(),
                                 sessionId,
                                 idle: verdict.idle === true,
+                                autoCheck: {
+                                    passed: Array.isArray(autoCheck?.passed) ? autoCheck.passed.length : 0,
+                                    pending: Array.isArray(autoCheck?.pending) ? autoCheck.pending.length : 0,
+                                    note: String(autoCheck?.note ?? '').slice(0, 120),
+                                },
                                 why: String(verdict.why ?? '').slice(0, 200),
                                 milestones: (Array.isArray(milestones) ? milestones : []).map((m) => ({
                                     title: String(m?.title ?? '').slice(0, 60),
