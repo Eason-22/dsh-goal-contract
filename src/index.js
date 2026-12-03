@@ -124,6 +124,8 @@ import {
     resolveMaxGoalRounds,
 } from './tools.js';
 import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE } from './idle-guard.js';
+import { collectOpenMilestones, runAutoCheck, applyAutoCheckToMilestones } from './auto-check.js';
+import { runEvidenceCommand } from './tools.js';
 import {
     // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
     //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
@@ -9844,7 +9846,7 @@ const rememberAction = (sessionId, execution) => {
                     try {
                         const contract = await ledger.read(sessionId);
                         if (!contract) return;
-                        const milestones = [];
+                        let milestones = [];
                         for (const one of (Array.isArray(contract.acceptance) ? contract.acceptance : [])) {
                             const subs = Array.isArray(one?.milestones) ? one.milestones : [];
                             if (subs.length === 0) {
@@ -9854,6 +9856,36 @@ const rememberAction = (sessionId, execution) => {
                             for (const sub of subs) {
                                 milestones.push({ id: String(sub?.id ?? ''), title: String(sub?.title ?? ''), done: sub?.done === true });
                             }
+                        }
+                        // ★★ 未完结事项（2026-12-03 用户拍板）：活干完了却没记一笔 → 判定以为"还有活" → 空转。
+                        //   办法：先用**证据**核对一遍 —— 过 → 当完成（证据是宿主亲自跑出来的退出码，不是自称）；
+                        //   判不了 → 当「待核对」，**不算"还有活可做"**。
+                        //   ★ 这一步任何异常一律降级（不核对），绝不影响这一轮判定。
+                        let autoCheck = { passed: [], pending: [] };
+                        try {
+                            const openOnes = collectOpenMilestones(contract);
+                            if (openOnes.length > 0) {
+                                let workspaceRoot = '';
+                                try {
+                                    workspaceRoot = String(sessionWorkspaceRootOf({ sessionId, session: { id: sessionId } }) ?? '');
+                                } catch {
+                                    workspaceRoot = '';
+                                }
+                                autoCheck = await runAutoCheck({
+                                    milestones: openOnes,
+                                    runCommand: (command) => runEvidenceCommand(String(command ?? ''), workspaceRoot || process.cwd()),
+                                    logger,
+                                });
+                                milestones = applyAutoCheckToMilestones(milestones, autoCheck);
+                                if (autoCheck.passed.length > 0 || autoCheck.pending.length > 0) {
+                                    logger?.info?.(
+                                        `[空转哨兵] 自动核对：${autoCheck.passed.length} 条有证据已通过、`
+                                        + `${autoCheck.pending.length} 条待核对`,
+                                    );
+                                }
+                            }
+                        } catch (error) {
+                            logger?.warn?.(`[空转哨兵] 自动核对降级（不影响判定）: ${error?.message ?? error}`);
                         }
                         const verdict = await judgeIdleTurn({
                             llm: serviceOf(ctx, 'llm'),
