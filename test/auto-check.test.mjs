@@ -121,3 +121,63 @@ test('★ ⑨ formatAutoCheckNotice：空结果不刷屏；有结果时两类都
     assert.match(text, /没写证据命令/);
     assert.match(text, /待核对/, '必须明确说这不是"还有活"');
 });
+
+// ── 并进判定清单（第二处改动：待核对不算"还有活"） ──────────────────────────
+import { applyAutoCheckToMilestones } from '../src/auto-check.js';
+import { structuralIdleVerdict } from '../src/idle-guard.js';
+
+test('★★ ⑩ 自动核对通过的 → 判定清单里算「已完成」', () => {
+    const merged = applyAutoCheckToMilestones(
+        [{ title: '过了的', done: false, needsHuman: false }],
+        { passed: [{ title: '过了的' }], pending: [] },
+    );
+    assert.equal(merged[0].done, true);
+    assert.equal(merged[0].autoCheck, 'passed');
+});
+
+test('★★ ⑪ 判不了的 → 算「待核对」（needsHuman），不算「还有活可做」', () => {
+    const merged = applyAutoCheckToMilestones(
+        [{ title: '判不了的', done: false, needsHuman: false }],
+        { passed: [], pending: [{ title: '判不了的', reason: 'no-evidence' }] },
+    );
+    assert.equal(merged[0].done, false, '待核对**不许**被当成完成');
+    assert.equal(merged[0].needsHuman, true, '待核对必须标成"等人/等确认"，否则空转判定会把它当活');
+    assert.equal(merged[0].autoCheck, 'no-evidence');
+});
+
+test('★ ⑫ 已经勾过的不会被自动核对改回未完成', () => {
+    const merged = applyAutoCheckToMilestones(
+        [{ title: '早就勾了', done: true }],
+        { passed: [], pending: [{ title: '早就勾了', reason: 'failed' }] },
+    );
+    assert.equal(merged[0].done, true);
+});
+
+test('★★★ ⑬ 回归：用户说的那个 bug —— 「做完了但没记录」不许再被当成"还有活"', () => {
+    // 造两条：一条自动核对通过（代码做完、没人勾），一条判不了。
+    const merged = applyAutoCheckToMilestones(
+        [
+            { title: '代码做完了但没勾', done: false, needsHuman: false },
+            { title: '证据不足', done: false, needsHuman: false },
+        ],
+        {
+            passed: [{ title: '代码做完了但没勾' }],
+            pending: [{ title: '证据不足', reason: 'no-evidence' }],
+        },
+    );
+    const verdict = structuralIdleVerdict({ milestones: merged, lastAssistantText: '这两条要你拍板，怎么定？' });
+    assert.equal(verdict.idle, true,
+        '两条都拿不出"我还能自己干"的理由 → 必须判成可以停，而不是继续空转：' + verdict.why);
+});
+
+test('★ ⑭ 反证：真有活没干时，仍然不许判停', () => {
+    const merged = applyAutoCheckToMilestones(
+        [
+            { title: '还真没干', done: false, needsHuman: false },
+            { title: '代码做完了但没勾', done: false, needsHuman: false },
+        ],
+        { passed: [{ title: '代码做完了但没勾' }], pending: [] },
+    );
+    const verdict = structuralIdleVerdict({ milestones: merged, lastAssistantText: '接下来我去做那条。' });
+    assert.equal(verdict.idle, false, '还有真没干的活，不许判停');
+});

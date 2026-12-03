@@ -175,3 +175,49 @@ export function formatAutoCheckNotice(result = {}) {
     }
     return lines.join('\n');
 }
+
+/**
+ * 把自动核对的结果**并进**「里程碑清单」，供空转判定使用。
+ *
+ * ★ 这一步就是「第二处改动」的落地：判定看到的清单里，
+ *   - 自动核对**通过**的 → `done: true`（它确实做完了，只是没人勾）；
+ *   - 自动核对**判不了**的 → `needsHuman: true`（"待核对"，不算"还有活可做"）；
+ *   - 其余原样。
+ *
+ * ★ 为什么不是"把账本也改了"：改账本要走工具层的勾选入口（那是另一条链路）。
+ *   这一层只负责**让判定看见真相**——否则空转判定会继续把"已经做完但没记"
+ *   的条目算成"还有活"，那正是用户说的那个 bug。
+ *
+ * @param {Array<{title?: string, done?: boolean, needsHuman?: boolean}>} milestones 原始里程碑清单。
+ * @param {{passed?: Array<{title?: string}>, pending?: Array<{title?: string}>}} autoCheck 自动核对结果。
+ * @returns {Array<{title: string, done: boolean, needsHuman: boolean, autoCheck?: string}>} 合并后的清单（不改入参）。
+ */
+export function applyAutoCheckToMilestones(milestones, autoCheck = {}) {
+    const list = Array.isArray(milestones) ? milestones : [];
+    const passedTitles = new Set(
+        (Array.isArray(autoCheck?.passed) ? autoCheck.passed : [])
+            .map((one) => String(one?.title ?? '')),
+    );
+    const pendingByTitle = new Map(
+        (Array.isArray(autoCheck?.pending) ? autoCheck.pending : [])
+            .map((one) => [String(one?.title ?? ''), String(one?.reason ?? '')]),
+    );
+    return list.map((one) => {
+        const title = String(one?.title ?? '');
+        const next = {
+            title,
+            done: one?.done === true,
+            needsHuman: one?.needsHuman === true,
+        };
+        // ★ 已完成的不用再判（自动核对结果不许把已勾的改回未勾）。
+        if (next.done) return next;
+        if (passedTitles.has(title)) {
+            return { ...next, done: true, autoCheck: 'passed' };
+        }
+        if (pendingByTitle.has(title)) {
+            // ★ 待核对：**不算"还有活可做"**（否则空转又回来了），也不假装完成。
+            return { ...next, needsHuman: true, autoCheck: pendingByTitle.get(title) };
+        }
+        return next;
+    });
+}
