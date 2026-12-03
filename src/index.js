@@ -9865,6 +9865,26 @@ const rememberAction = (sessionId, execution) => {
                                     sessionId,
                             logger,
                         });
+                        // ★ 审计流水（写盘，谁来看都能核）：每次判定都记一条，不管判没判中。
+                        //   为什么要有它：真实空转什么时候发生不受控制，没有流水就只能靠人在场；
+                        //   有了它，事后翻 idle-audit.jsonl 就能回答「到底有没有真的停过一次」。
+                        try {
+                            const line = JSON.stringify({
+                                at: new Date().toISOString(),
+                                sessionId,
+                                idle: verdict.idle === true,
+                                why: String(verdict.why ?? '').slice(0, 200),
+                                milestones: (Array.isArray(milestones) ? milestones : []).map((m) => ({
+                                    title: String(m?.title ?? '').slice(0, 60),
+                                    done: m?.done === true,
+                                    needsHuman: m?.needsHuman === true,
+                                })),
+                                lastTextTail: String(planSourceText ?? '').slice(-80),
+                            });
+                            fs.appendFileSync(path.join(diagnosticDir, 'idle-audit.jsonl'), line + '\n', 'utf8');
+                        } catch (error) {
+                            logger?.debug?.('[空转哨兵] 审计写入失败: ' + (error?.message ?? error));
+                        }
                         if (!verdict.idle) return;
                         const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
                         idleNoticePending.set(sessionId, IDLE_STOP_MESSAGE);
