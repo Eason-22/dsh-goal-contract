@@ -98,7 +98,7 @@ async function session(sessionId, options = {}) {
 }
 
 /** 调 goal_accept。 */
-const accept = (defs, args, exec) => toolOf(defs, 'goal_accept').execute(args, exec);
+const accept = (defs, args, exec) => toolOf(defs, 'goal_item').execute({ action: 'accept', ...args }, exec);
 
 /** 账本里「已勾选」的记录（有没有记账的硬指标）。 */
 const acceptedEntries = async (ledger, sessionId) => (await ledger.history(sessionId))
@@ -454,7 +454,7 @@ test('④ command 条目走**真执行器**时也吃同一份 shell 元字符黑
 
 test('⑤ 新字段 evidenceResults 必须在 output.schema 里声明（漏声明 = 真机上整只工具报废）', async () => {
     const { defs } = await session('multi-evidence-5a');
-    const schema = toolOf(defs, 'goal_accept').output.schema;
+    const schema = toolOf(defs, 'goal_item').output.schema;
     const declared = schema.properties?.evidenceResults;
     assert.ok(declared, '★ evidenceResults 必须同步声明在 output.schema 里');
     assert.equal(declared.type, 'array');
@@ -475,7 +475,7 @@ test('⑤ 旧路的返回值过得了严格 schema（老调用方零感知）', 
         evidence: 'node --test test/',
     }, exec);
     assert.equal(res.ok, true, res.message);
-    assertMatchesSchema(res, toolOf(defs, 'goal_accept').output.schema, 'goal_accept(旧路)');
+    assertMatchesSchema(res, toolOf(defs, 'goal_item').output.schema, 'goal_accept(旧路)');
 });
 
 test('⑤ 数组路的返回值同样过得了严格 schema', async () => {
@@ -495,7 +495,7 @@ test('⑤ 数组路的返回值同样过得了严格 schema', async () => {
         ],
     }, exec);
     assert.equal(res.ok, true, res.message);
-    assertMatchesSchema(res, toolOf(defs, 'goal_accept').output.schema, 'goal_accept(数组路)');
+    assertMatchesSchema(res, toolOf(defs, 'goal_item').output.schema, 'goal_accept(数组路)');
 });
 
 test('⑤ 老账本（没有新字段的账本）照样读得起来、勾选照样算完成', async () => {

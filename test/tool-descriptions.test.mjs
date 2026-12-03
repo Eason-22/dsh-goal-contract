@@ -35,7 +35,10 @@ const THREAT = /必须|否则拒绝|不建就|会被拦/;
 const MAX_CODEPOINTS = 700;
 
 // 新增段落的起始标记（写进文案里，本身就是契约的一部分）。
+const evidenceText = () => definitions.find((d) => d.name === 'goal_item').parameters.properties.evidence.description;
+
 const MARKERS = {
+    goal_item: '★★ evidence 怎么写：',
 
     goal_accept: '★★ evidence 怎么写：',
 };
@@ -65,17 +68,17 @@ test('goal_contract 的 description 给出「改现有目标 vs 另起一件事�
     assert.equal(text.includes('goal_route'), false, '★ 文案里不许再点名已下线的 goal_route');
 });
 
-test('goal_accept 的 description 给出 evidence 的正例与反例', () => {
-    const text = textOf('goal_accept');
-    assert.ok(text.includes(MARKERS.goal_accept), 'goal_accept 要有 evidence 段落');
-    assert.ok(text.includes('node --test'), 'goal_accept 的正例要给一条能跑的命令');
+test('goal_item 的 evidence 参数说明给出正例与反例', () => {
+    const text = evidenceText();
+    assert.ok(text.includes(MARKERS.goal_item), 'evidence 参数说明里要有 evidence 段落');
+    assert.ok(text.includes('node --test'), 'evidence 的正例要给一条能跑的命令');
     assert.ok(text.includes('测试通过了'), 'goal_accept 的反例要点名「测试通过了」');
 });
 
 test('三个 description：新增段落不含威胁句式、整体不超 700 码点、既有文案仍在', () => {
     // goal_accept 末尾挂着只读常量 MILESTONE_PLAN_SYNC_REQUIREMENT（既有内容、本单不许动）。
     // 它本身就含「必须」，所以切段与威胁词检查前先把它摘掉。
-    const acceptText = textOf('goal_accept');
+    const acceptText = textOf('goal_item') + '\n' + evidenceText();
     assert.ok(
         acceptText.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
         'goal_accept 末尾的只读常量 MILESTONE_PLAN_SYNC_REQUIREMENT 不许丢',
@@ -83,7 +86,7 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
     const acceptTextNoConst = acceptText.replace(MILESTONE_PLAN_SYNC_REQUIREMENT, '');
 
     const segments = [
-        ['goal_accept', newSegmentOf('goal_accept', acceptTextNoConst)],
+        ['goal_item', '★★ evidence 怎么写：'],
     ];
     for (const [name, segment] of segments) {
         assert.ok(
@@ -94,7 +97,7 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
 
     const texts = [
         ['goal_contract', textOf('goal_contract')],
-        ['goal_accept', acceptText],
+        ['goal_accept', textOf('goal_item')],
     ];
     for (const [name, text] of texts) {
         const length = Array.from(text).length;
@@ -110,5 +113,5 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
     // ★ 老 goal_route 已下线（第十二组），它那几句「① append：…」整段随定义一起删除；
     //   路由动作本身仍在 goal_contract 里，判据段落已由上面那条用例守着。
     assert.ok(textOf('goal_contract').includes('另起一件事'), 'goal_contract 的路由判据不许丢');
-    assert.ok(textOf('goal_accept').includes('★ 必须带 evidence'), 'goal_accept 的原有句子不许丢');
+    assert.ok(acceptText.includes('★ 必须带 evidence'), 'goal_accept 的原有句子不许丢（现落在合并入口的文案里）');
 });

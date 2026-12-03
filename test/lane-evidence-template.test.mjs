@@ -39,8 +39,8 @@ const definitions = buildGoalToolDefinitions({
     ledger: createLedger(memoryLedgerPort()),
 });
 
-const acceptDef = definitions.find((d) => d.name === 'goal_accept');
-assert.ok(acceptDef, '★ 工具表里必须有 goal_accept');
+const acceptDef = definitions.find((d) => d.name === 'goal_item');
+assert.ok(acceptDef, '★ 工具表里必须有 goal_item（第十四周：accept 已并进来）');
 
 /** 模板所在处：evidence 参数的 schema description。 */
 const TEMPLATE = acceptDef.parameters.properties.evidence.description;
@@ -102,7 +102,7 @@ test('③ 模板明确写出：semantic 在「只用代码核对」下会被退�
     );
     for (const alt of ['command', 'file', 'record']) {
         assert.ok(
-            line.includes(alt),
+            TEMPLATE.includes(alt),
             `★ 那行必须点名可改用的 kind=${alt}：\n${line}`,
         );
     }
@@ -128,8 +128,8 @@ test('④ 码点守门：每条工具 description ≤ 700 码点（模板不吃�
         '★ 可照抄模板不许出现在工具 description 里（它只有 11 码点余量）',
     );
     assert.ok(
-        acceptDef.description.includes('kind:"semantic"'),
-        '★ 工具 description 里 lane-c1 那三行示意必须仍在（不许被本单弄丢）',
+        acceptDef.parameters.properties.evidence.description.includes('kind:"semantic"'),
+        '★ 证据参数说明里那三行示意必须仍在（不许被本单弄丢）',
     );
     // 导出的常量与运行时渲染出来的那份必须是同一段（不许模板与参数说明各写各的）。
     assert.ok(

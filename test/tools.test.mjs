@@ -184,7 +184,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
       !GOAL_TOOL_NAMES_VISIBLE.includes(old),
       `★ ${old} 已合并进 goal_item，不再对外暴露`,
     );
-    assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
+    assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十四组：合并进 goal_item）`);
   }
   // ★★★ task-A-3：三个老名字同样不再对外暴露（但仍留在定义里，老测试照常能调）。
   for (const old of ['goal_owe']) {
@@ -203,7 +203,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十三组：合并进 goal_contract）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 8, '★ 定义清单必须是 8 个（前十三个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 7, '★ 定义清单必须是 7 个（前十五个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
@@ -508,7 +508,7 @@ test('★ 里程碑：what 为空 → 报错且不写账本', async () => {
     downgradeApproved: async () => true, ledger });
   const milestoneTool = definitions.find((definition) => definition.name === 'goal_item');
   const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'accept', objective: '做目标面板' }, EXEC);
   const result = await milestoneTool.execute({ action: 'milestone', what: '   ' }, EXEC);
   assert.equal(result.ok, false);
   // ★★ t43：按 kind 精确计（phase 旁注不计）。
@@ -1528,7 +1528,7 @@ test('★ goal_accept：验收员说「不够」就必须拒绝记账（退回�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' },
+  const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' },
     EXEC,
   );
 
@@ -1574,7 +1574,7 @@ test('★ goal_accept（两层契约）：验收员看到的是**里程碑自己
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, EXEC);
 
-  const result = await named('goal_accept').execute({ index: 1, milestone: 'm1', evidence: 'node --version' },
+  const result = await named('goal_item').execute({ action: 'accept', index: 1, milestone: 'm1', evidence: 'node --version' },
     EXEC,
   );
 
@@ -1605,7 +1605,7 @@ test('★ goal_accept（两层契约）：标**整条**验收时，验收员看�
   }, EXEC);
 
   // 不带 milestone = 勾整条验收（行为与从前逐字一致）。
-  await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(asked?.milestone, '跑通测试', '★ 勾整条时看到的就是这条验收的原文');
 });
@@ -1767,13 +1767,13 @@ test('★ 行为：同一条里程碑补证 2 次仍不过 → 换一条新证�
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   // 第 1、2 次：正常被拒（每次都落一条 reject）
-  const first = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const first = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(first.ok, false);
-  const second = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const second = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(second.ok, false);
 
   // 第 3 次：换一条**不同**的证据 → 照常执行 + 二审，只是如实标「已经补证很多次」
-  const third = await named('goal_accept').execute({ index: 1, evidence: 'node --test test/tools.test.mjs' }, EXEC);
+  const third = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --test test/tools.test.mjs' }, EXEC);
   assert.equal(third.ok, false, '★ 证据本身不过仍然不算完成');
   assert.equal(third.escalated, true, '★ 到阈值状态照实回显');
   assert.equal(third.rejections, 2, '★ 阈值前的连续被拒次数');
@@ -1781,7 +1781,7 @@ test('★ 行为：同一条里程碑补证 2 次仍不过 → 换一条新证�
   assert.doesNotMatch(third.message, /已经升级给用户拍板/u, '★ 不再把「升级给用户」当成拒绝理由');
 
   // 第 4 次：把第 3 次那条**原样**再交 → 直接退回、不跑命令、不占次数
-  const fourth = await named('goal_accept').execute({ index: 1, evidence: 'node --test test/tools.test.mjs' }, EXEC);
+  const fourth = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --test test/tools.test.mjs' }, EXEC);
   assert.equal(fourth.repeatEvidence, true, '★ 原样重复必须被识别');
   const history = await named('goal_query').execute({ what: 'history' }, EXEC);
   const rejects = history.entries.filter((entry) => entry.kind === 'reject');
@@ -1798,7 +1798,7 @@ test('★ goal_accept：验收员说「够」才记账，并把结论写进返�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(result.ok, true, '★ 证据跑通 + 验收员通过 = 记账');
   assert.match(result.reviewNote ?? '', /验收员通过/u);
@@ -1825,7 +1825,7 @@ test('★ goal_accept：验收员自己崩了也不许假装验过 —— 不落
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(result.ok, false, '★ 未评审不许落完成（旧口径「放行」已被用户拍板推翻）');
   // ★ 2026-11-23 文案升级：挂掉要明说没审过 + 请提示用户，绝不假装验过。
@@ -1846,7 +1846,7 @@ test('★ goal_accept：没接验收员时也要如实说「只校验了退出�
   );
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(result.ok, true);
   assert.match(result.reviewNote ?? '', /未配置验收员/u, '★ 不假装有二审');
@@ -1908,17 +1908,17 @@ test('★ 行为：升级状态不该被永久锁死 —— 中间发生过任�
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   // 被拒 1 次
-  const first = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const first = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(first.ok, false);
 
   // 中间插一次「撤销」——产生一条 accept 记录，等于「用户介入过」
-  const revoked = await named('goal_accept').execute({ index: 1, revoke: true, reason: '换一种思路再来一次' },
+  const revoked = await named('goal_item').execute({ action: 'accept', index: 1, revoke: true, reason: '换一种思路再来一次' },
     EXEC,
   );
   assert.equal(revoked.ok, true);
 
   // 再被拒 1 次：计数应该从 0 重新开始，所以这次仍然是「第 1 次」，不该被挡
-  const second = await named('goal_accept').execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const second = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(second.ok, false);
   assert.match(second.message, /第 1 次被拒/u, '★ 计数必须从「撤销」之后重新算，不能累计');
   assert.equal(second.escalated, undefined, '★ 中间介入过就不该被判为「已到阈值」');
@@ -1937,7 +1937,7 @@ test('★ 行为：证据退出码非 0 直接不算完成 —— 只看退出�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({ index: 1, evidence: 'node -e "process.exit(3)"' },
+  const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node -e "process.exit(3)"' },
     EXEC,
   );
 
@@ -1971,15 +1971,15 @@ test('★ 里程碑机制：每条 acceptance 就是一个里程碑 —— 越�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['第一条', '第二条'] }, EXEC);
 
-  const tooBig = await named('goal_accept').execute({ index: 5, evidence: 'node --version' }, EXEC);
+  const tooBig = await named('goal_item').execute({ action: 'accept', index: 5, evidence: 'node --version' }, EXEC);
   assert.equal(tooBig.ok, false, '★ 越界的里程碑序号必须被拒');
   assert.match(tooBig.message, /验收条件|超出|范围/u, '★ 拒绝理由要说明「验收条件只有那么多条」');
 
-  const zero = await named('goal_accept').execute({ index: 0, evidence: 'node --version' }, EXEC);
+  const zero = await named('goal_item').execute({ action: 'accept', index: 0, evidence: 'node --version' }, EXEC);
   assert.equal(zero.ok, false, '★ 序号从 1 起（0 越界）');
 
   // 两条 acceptance → 只有 1、2 是合法里程碑
-  const ok = await named('goal_accept').execute({ index: 2, evidence: 'node --version' }, EXEC);
+  const ok = await named('goal_item').execute({ action: 'accept', index: 2, evidence: 'node --version' }, EXEC);
   assert.equal(ok.ok, true, '★ 第 2 条里程碑（acceptance[1]）必须能标');
   assert.match(ok.milestoneText, /第二条/u, '★ 标的必须真的是 acceptance[1] 那条文字');
 });
@@ -1996,7 +1996,7 @@ test('★ 里程碑机制：写不出可重跑证据就不许标完成（空证�
   await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   for (const evidence of [undefined, '', '   ']) {
-    const result = await named('goal_accept').execute({ index: 1, evidence }, EXEC);
+    const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence }, EXEC);
     assert.equal(result.ok, false, `★ 证据为 ${JSON.stringify(evidence)} 时必须拒绝`);
   }
   const history = await named('goal_query').execute({ what: 'history' }, EXEC);
@@ -2038,7 +2038,7 @@ test('★ 端到端：契约每条 acceptance 都能标成里程碑 —— 每�
   // ── ①②③：**每一条** acceptance 都用一条真命令标上 ────────────────────────
   for (let i = 1; i <= acceptance.length; i += 1) {
     const evidence = `node -e "console.log('${marker}-${i}')"`;
-    const result = await named('goal_accept').execute({ index: i, evidence }, EXEC);
+    const result = await named('goal_item').execute({ action: 'accept', index: i, evidence }, EXEC);
     assert.equal(result.ok, true, `★ 第 ${i} 条必须能标成功：${result.message}`);
     assert.equal(result.exitCode, 0, `★ 第 ${i} 条返回里必须有真实退出码 0`);
     assert.equal(result.kind, 'accept', `★ 第 ${i} 条账本类型必须是 accept`);
@@ -2067,11 +2067,11 @@ test('★ 端到端：契约每条 acceptance 都能标成里程碑 —— 每�
   // ── ④：写不出可重跑证据 → 拒绝且账本不新增 ────────────────────────────────
   const before = history.entries.length;
   for (const evidence of [undefined, '', '   ']) {
-    const rejected = await named('goal_accept').execute({ index: 1, evidence }, EXEC);
+    const rejected = await named('goal_item').execute({ action: 'accept', index: 1, evidence }, EXEC);
     assert.equal(rejected.ok, false, `★ 空证据 ${JSON.stringify(evidence)} 必须被拒`);
   }
   // 越界序号（第 4 条不存在）同样拒绝
-  const outOfRange = await named('goal_accept').execute({
+  const outOfRange = await named('goal_item').execute({ action: 'accept',
     index: acceptance.length + 1,
     evidence: 'node --version',
   }, EXEC);
@@ -2918,9 +2918,9 @@ test('★★★ t83：goal_accept 能按里程碑勾选；不带 milestone 时�
     runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
   });
   const declare = definitions.find((d) => d.name === 'goal_declare');
-  const accept = definitions.find((d) => d.name === 'goal_accept');
+  const accept = definitions.find((d) => d.name === 'goal_item');
   const exec = { agent: { session: { id: 's83c' } } };
-  await declare.execute({
+  await declare.execute({ action: 'accept',
     objective: '按里程碑验收',
     acceptance: [{
       title: '跑通测试',
@@ -2929,7 +2929,7 @@ test('★★★ t83：goal_accept 能按里程碑勾选；不带 milestone 时�
   }, exec);
 
   // ① 勾**其中一个**里程碑（按 id）。
-  const one = await accept.execute({ index: 1, milestone: 'm1', evidence: 'node --test' }, exec);
+  const one = await accept.execute({ action: 'accept', index: 1, milestone: 'm1', evidence: 'node --test' }, exec);
   assert.equal(one.ok, true, `按里程碑勾必须成功（实际：${one.message}）`);
   const entries = await ledger.history('s83c');
   const acceptEntry = entries.find((entry) => entry.kind === 'accept');
@@ -2944,7 +2944,7 @@ test('★★★ t83：goal_accept 能按里程碑勾选；不带 milestone 时�
   assert.equal(checks.get(0)?.milestones?.[1]?.checked, false, '★ 另一个还没做');
 
   // ③ 不带 milestone → **行为与从前完全一致**（载荷里连 milestone 字段都不建）。
-  const whole = await accept.execute({ index: 1, evidence: 'node --test' }, exec);
+  const whole = await accept.execute({ action: 'accept', index: 1, evidence: 'node --test' }, exec);
   assert.equal(whole.ok, true, `整条验收照旧能标（实际：${whole.message}）`);
   const entries2 = await ledger.history('s83c');
   const last = entries2[entries2.length - 1];
@@ -2955,7 +2955,7 @@ test('★★★ t83：goal_accept 能按里程碑勾选；不带 milestone 时�
   assert.equal(checks2.get(0)?.milestones?.[0]?.checked, true, '★ 勾整条 → 它的里程碑全算完成');
 
   // ④ 里程碑不存在 → 拒绝并说清有哪些可选。
-  const bad = await accept.execute({ index: 1, milestone: 'm9', evidence: 'node --test' }, exec);
+  const bad = await accept.execute({ action: 'accept', index: 1, milestone: 'm9', evidence: 'node --test' }, exec);
   assert.equal(bad.ok, false, '★ 找不到的里程碑必须拒绝');
   assert.match(String(bad.message), /找不到里程碑/u, '★ 拒绝文案要说清是「找不到」');
   assert.match(String(bad.message), /m1/u, '★ 要列出可选的里程碑');
@@ -2969,10 +2969,10 @@ test('★★★ t83：验收条目下还有未完成里程碑时，goal_complete
     runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
   });
   const declare = definitions.find((d) => d.name === 'goal_declare');
-  const accept = definitions.find((d) => d.name === 'goal_accept');
+  const accept = definitions.find((d) => d.name === 'goal_item');
   const complete = definitions.find((d) => d.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 's83d' } } };
-  await declare.execute({
+  await declare.execute({ action: 'accept',
     objective: '收尾前要验收',
     acceptance: [{
       title: '跑通测试',
@@ -2980,7 +2980,7 @@ test('★★★ t83：验收条目下还有未完成里程碑时，goal_complete
     }],
   }, exec);
 
-  await accept.execute({ index: 1, milestone: 'm1', evidence: 'node --test' }, exec);
+  await accept.execute({ action: 'accept', index: 1, milestone: 'm1', evidence: 'node --test' }, exec);
   const blocked = await complete.execute({ action: 'complete', reason: '做完了可以收尾了吧' }, exec);
   assert.equal(blocked.ok, false, '★★ 验收没过不许宣布完成');
   assert.match(String(blocked.message), /验收还没做完/u, '★ 拒绝文案要说清是「验收没过」');
@@ -2992,7 +2992,7 @@ test('★★★ t83：验收条目下还有未完成里程碑时，goal_complete
   assert.equal(history.some((entry) => entry.kind === 'complete'), false, '★★ 拒绝不许写完成记录');
 
   // 全做完了 → 放行。
-  await accept.execute({ index: 1, milestone: 'm2', evidence: 'node --test' }, exec);
+  await accept.execute({ action: 'accept', index: 1, milestone: 'm2', evidence: 'node --test' }, exec);
   const done = await complete.execute({ action: 'complete', reason: '验收全做完了，可以收尾', }, exec);
   assert.equal(done.ok, true, `验收做完必须能收尾（实际：${done.message}）`);
 });
@@ -3048,7 +3048,7 @@ test('★ 声明期预检：里程碑写成实现细节 → 返回里有提醒�
   const declare = definitions.find((d) => d.name === 'goal_declare');
   const exec = { agent: { session: { id: 'sw1' } } };
 
-  const declared = await declare.execute({
+  const declared = await declare.execute({ action: 'accept',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: 'ACK_GATE_ENABLED=false' }] }],
   }, exec);
@@ -3067,7 +3067,7 @@ test('★ 声明期预检：里程碑写成可观察的行为 → 一条提醒�
   const declare = definitions.find((d) => d.name === 'goal_declare');
   const exec = { agent: { session: { id: 'sw2' } } };
 
-  const declared = await declare.execute({
+  const declared = await declare.execute({ action: 'accept',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '用户发话后不再注入【契约对账】提示' }] }],
   }, exec);

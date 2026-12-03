@@ -95,7 +95,7 @@ test('★★ 契约里里程碑写了 evidence → 不传 evidence 时就用契�
     });
 
     // ★ 关键：**不传 evidence**。
-    const result = await toolOf(defs, 'goal_accept').execute({ index: 1, milestone: 'm1' }, exec);
+    const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, milestone: 'm1' }, exec);
 
     assert.equal(result.ok, true, `应该用契约里的命令跑通（实际：${result.message}）`);
     assert.equal(result.evidence, contract.command, '★★ 跑的命令必须是契约里那条');
@@ -128,7 +128,7 @@ test('★★ 显式传了 evidence → 优先用传的（契约那条不许跑�
       }],
     });
 
-    const result = await toolOf(defs, 'goal_accept').execute({ index: 1, milestone: 'm1', evidence: caller.command },
+    const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, milestone: 'm1', evidence: caller.command },
       exec,
     );
 
@@ -157,7 +157,7 @@ test('★★ 两边都没有 evidence → 仍失败，且失败文案与改前�
     }],
   });
 
-  const result = await toolOf(defs, 'goal_accept').execute({ index: 1, milestone: 'm1' }, exec);
+  const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, milestone: 'm1' }, exec);
 
   assert.equal(result.ok, false, '★★ 没有证据就不许勾');
   assert.equal(result.status, 'error');
@@ -172,6 +172,6 @@ test('★ 工具说明里写明 evidence 可省略（省略时用契约里该里
     downgradeApproved: async () => true,
     ledger: createLedger(memoryLedgerPort()),
   });
-  const dumped = JSON.stringify(toolOf(defs, 'goal_accept').parameters);
+  const dumped = JSON.stringify(toolOf(defs, 'goal_item').parameters);
   assert.match(dumped, /可省略：省略时用契约里该里程碑写的命令/u, '★★ 工具说明必须告诉模型 evidence 可以不传');
 });

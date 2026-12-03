@@ -115,8 +115,8 @@ test('★ goal_accept：env 类失败不写 reject（补证次数不动），返
       errorCode: 'EPERM',
     }),
   });
-  const accept = toolOf(defs, 'goal_accept');
-  const result = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const accept = toolOf(defs, 'goal_item');
+  const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, false, '★ 没跑起来就是没完成（不许算通过）');
   assert.equal(result.status, 'error');
   assert.equal(result.envFailed, true, '★ 必须能一眼看出是环境类失败（结构化标记，不靠读中文猜）');
@@ -163,9 +163,9 @@ test('★★ goal_accept：连着 3 次环境类失败也不许升级 —— 里
       }
       : { exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' }),
   });
-  const accept = toolOf(defs, 'goal_accept');
+  const accept = toolOf(defs, 'goal_item');
   for (let round = 1; round <= 3; round += 1) {
-    const failed = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+    const failed = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
     assert.equal(failed.ok, false);
     assert.equal(failed.envFailed, true, `★ 第 ${round} 次仍要标成环境类失败`);
   }
@@ -177,7 +177,7 @@ test('★★ goal_accept：连着 3 次环境类失败也不许升级 —— 里
   );
   // ★ 关键回归：环境问题之后**还能**继续标完成（以前两次就再也标不上了）。
   mode = 'ok';
-  const done = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const done = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(done.ok, true, `★★ 环境类失败不许锁死里程碑（实际：${done.message}）`);
   const after = await ledger.history('s1');
   assert.equal(after.filter((entry) => entry.kind === 'accept' && entry.accept?.checked === true).length, 1);
@@ -199,8 +199,8 @@ test('★ goal_accept：超时仍算失败（写 reject），但正文与账本�
       errorCode: 'SIGTERM',
     }),
   });
-  const accept = toolOf(defs, 'goal_accept');
-  const result = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const accept = toolOf(defs, 'goal_item');
+  const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, false, '★ 超时就是没完成');
   assert.equal(result.envFailed, false, '★ 超时不算环境类失败（不能白拿豁免）');
   assert.equal(result.failureKind, 'timeout');
@@ -230,9 +230,9 @@ test('★ goal_accept：真失败（有退出码）行为不变 —— 写 rejec
       errorCode: '',
     }),
   });
-  const accept = toolOf(defs, 'goal_accept');
-  const first = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
-  const second = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const accept = toolOf(defs, 'goal_item');
+  const first = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
+  const second = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(first.ok, false);
   assert.equal(first.envFailed, false);
   assert.ok(first.message.includes('退出码 3'), `★ 要回真实退出码（实际：${first.message}）`);
@@ -243,7 +243,7 @@ test('★ goal_accept：真失败（有退出码）行为不变 —— 写 rejec
     2,
     '★ 真失败两次就是两条 reject（补证规矩一个字不改）',
   );
-  const third = await accept.execute({ index: 1, evidence: 'node --version' }, EXEC);
+  const third = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(third.ok, false, '★ 同一条证据原样再交仍然不算完成');
   assert.equal(third.repeatEvidence, true, '★ 到上限后「原样重复」会被直接退回');
   assert.equal(third.escalated, true, '★ 已经到阈值（如实回显）');
@@ -264,7 +264,7 @@ test('★ goal_accept：真失败（有退出码）行为不变 —— 写 rejec
 test('★ 输出 schema：goal_accept 的 envFailed / failureKind 必须声明在 properties 里', () => {
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
-  const accept = toolOf(defs, 'goal_accept');
+  const accept = toolOf(defs, 'goal_item');
   assert.ok(accept?.output?.schema, '★ goal_accept 必须有 output.schema');
   const properties = accept.output.schema.properties;
   assert.ok(properties.envFailed, '★ schema 必须声明 envFailed');

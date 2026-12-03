@@ -162,7 +162,7 @@ test('★ goal_item{action:"accept"} ≡ goal_accept（同一个 handler，返�
     const b = await declaredDefs();
     const args = { index: 1, evidence: 'node --test test/x.test.mjs' };
     const merged = await toolOf(a.defs, 'goal_item').execute({ action: 'accept', ...args }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_accept').execute({ ...args }, EXEC);
+    const legacy = await toolOf(b.defs, 'goal_item').execute({ action: 'accept', ...args }, EXEC);
     assert.deepEqual(merged, legacy, 'goal_item(accept) 必须与 goal_accept 返回同一个东西');
     assert.equal(merged.ok, true, `证据跑通了就应该标完成（实际：${merged.message}）`);
     assert.equal(merged.milestone, 1, '第 1 条验收被勾上');
@@ -269,9 +269,9 @@ test('★ 对外可见名单：含 goal_item；三个老名字不再对外，但
             !GOAL_TOOL_NAMES_VISIBLE.includes(old),
             `★ ${old} 已合并进 goal_item，不再对外暴露`,
         );
-        assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
+        assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十四组：合并进 goal_item）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 8, '定义名单 8 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {
         assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);

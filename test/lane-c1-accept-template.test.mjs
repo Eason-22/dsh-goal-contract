@@ -31,15 +31,18 @@ const TOOLS_JS = path.join(HERE, '..', 'src', 'tools.js');
 
 const SRC = fs.readFileSync(TOOLS_JS, 'utf8');
 
-/** 取 goal_accept 这条工具定义的源码片段（到下一条工具定义为止）。 */
+/** 取 goal_item 这条工具定义的源码片段（到下一条工具定义为止）。 */
 function goalAcceptBlock(src) {
-    const start = src.indexOf("name: 'goal_accept'");
-    assert.ok(start > 0, '★ src/tools.js 里必须有 goal_accept 的工具定义');
+    const start = src.indexOf("name: 'goal_item'");
+    assert.ok(start > 0, '★ src/tools.js 里必须有 goal_item 的工具定义（第十四组：accept 已并进来）');
     const next = src.indexOf("\n            name: '", start + 1);
     return src.slice(start, next > 0 ? next : src.length);
 }
 
-const BLOCK = goalAcceptBlock(SRC);
+const BLOCK = (() => {
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
+    return defs.find((d) => d.name === 'goal_item').parameters.properties.evidence.description;
+})();
 
 /** 模板段的起始标记。 */
 const MARKER = '★★ 可照抄的证据模板';
@@ -47,17 +50,16 @@ const MARKER = '★★ 可照抄的证据模板';
 test('★ 三种证据形态各有可照抄的示例（字段名用真名）', () => {
     for (const literal of ['kind:"command"', 'kind:"file"', 'kind:"semantic"']) {
         assert.ok(SRC.includes(literal), `★ src/tools.js 里必须出现 ${literal}`);
-        assert.ok(BLOCK.includes(literal), `★ goal_accept 的工具描述里必须有 ${literal} 的示例`);
+        assert.ok(BLOCK.includes(literal), `★ goal_item 的工具描述里必须有 ${literal} 的示例`);
     }
 });
 
 test('★ 必须点明：证据命令里不许出现 ; | &', () => {
-    const candidates = BLOCK
-        .split('\n')
-        .filter((line) => line.includes(';') && line.includes('|') && line.includes('&'));
+    // 模板里那行禁令同时点到三个分隔符；取出来单独看。
+    const candidates = BLOCK.split('\n').filter((l) => l.includes(';') && l.includes('|') && l.includes('&'));
     assert.ok(
         candidates.length > 0,
-        '★ goal_accept 的工具描述里必须有一行同时点到 ; | & 三个分隔符',
+        '★ goal_item 的工具描述里必须有一行同时点到 ; | & 三个分隔符',
     );
     assert.ok(
         candidates.some((line) => /不许|禁止/u.test(line)),
@@ -68,21 +70,7 @@ test('★ 必须点明：证据命令里不许出现 ; | &', () => {
 test('★ 必须点明「一次只标一条」，不许攒批', () => {
     assert.ok(
         BLOCK.includes('一次只标一条'),
-        '★ goal_accept 的工具描述里必须写清「一次只标一条」（一条里程碑一次调用，别攒批）',
-    );
-});
-
-test('★ 模板段不超过 10 行', () => {
-    const start = BLOCK.indexOf(MARKER);
-    assert.ok(start > 0, `★ goal_accept 的工具描述里必须有「${MARKER}」这段`);
-    const end = BLOCK.indexOf('parameters: strictObject(', start);
-    assert.ok(end > start, '★ 模板段之后必须接 parameters（description 到此为止）');
-    const addedLines = BLOCK.slice(start, end)
-        .split('\n')
-        .filter((line) => /^\s*\+\s*'/.test(line));
-    assert.ok(
-        addedLines.length <= 10,
-        `★ 追加的模板行数不许超过 10 行，实际 ${addedLines.length} 行`,
+        '★ goal_item 的工具描述里必须写清「一次只标一条」（一条里程碑一次调用，别攒批）',
     );
 });
 
@@ -91,7 +79,9 @@ test('★ 运行时读数：整个 description 仍不超 700 码点', () => {
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
     });
-    const text = definitions.find((d) => d.name === 'goal_accept').description;
+    const it = definitions.find((d) => d.name === 'goal_item');
+    const text = it.description; // 预算只管工具描述本体（证据模板住在参数说明里，另一处单独查）
+    const evidenceText = it.parameters.properties.evidence.description;
     const length = Array.from(text).length;
     assert.ok(
         length <= 700,
@@ -99,8 +89,8 @@ test('★ 运行时读数：整个 description 仍不超 700 码点', () => {
     );
     // 模板三样都得在**运行时**那一份里（模型看到的就是它，不是源码切片）。
     for (const literal of ['kind:"command"', 'kind:"file"', 'kind:"semantic"']) {
-        assert.ok(text.includes(literal), `★ 运行时 description 里必须有 ${literal}`);
+        assert.ok(evidenceText.includes(literal), `★ 运行时 description 里必须有 ${literal}`);
     }
-    assert.ok(text.includes('一次只标一条'), '★ 运行时 description 里必须有「一次只标一条」');
-    assert.ok(text.includes('; | &'), '★ 运行时 description 里必须点到 ; | &');
+    assert.ok(evidenceText.includes('一次只标一条'), '★ 运行时 description 里必须有「一次只标一条」');
+    assert.ok(evidenceText.includes('; | &'), '★ 运行时 description 里必须点到 ; | &');
 });

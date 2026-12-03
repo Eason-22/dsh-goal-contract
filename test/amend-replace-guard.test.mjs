@@ -102,7 +102,7 @@ async function declaredSession(sessionId, deps = {}) {
 
 /** 真走 `goal_accept` 勾掉第 1 条验收的里程碑 m1（账本里会多一条 accept 记录）。 */
 async function acceptFirstItem({ defs, exec }) {
-    const accepted = await toolOf(defs, 'goal_accept').execute({
+    const accepted = await toolOf(defs, 'goal_item').execute({ action: 'accept',
         index: 1,
         milestone: MS_A.id,
         byUser: true,

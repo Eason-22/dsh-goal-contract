@@ -141,16 +141,16 @@ test('★★ C3 有牙齿：验收员说 insufficient → goal_accept 失败，�
         degraded: false,
     }));
     const declare = defs.find((def) => def.name === 'goal_declare');
-    const accept = defs.find((def) => def.name === 'goal_accept');
+    const accept = defs.find((def) => def.name === 'goal_item');
     const EXEC = { agent: { session: { id: 's-c3' } } };
 
-    await declare.execute({ objective: 'C3：证据与条目必须匹配', acceptance: [MILESTONE, '第二条'] }, EXEC);
+    await declare.execute({ action: 'accept', objective: 'C3：证据与条目必须匹配', acceptance: [MILESTONE, '第二条'] }, EXEC);
 
     // ★ 证据命令必须**真的跑成功**（退出码 0）—— 这正是 C3 的形态：
     //   退出码 0 只证明「命令跑通了」，不证明「跑通的命令证明了这条结论」。
     //   所以这里故意跑一个「能成功、但说的是 B 文件」的命令。
     const mismatchEvidence = 'node -e "console.log(\'src/b.test.mjs: B 文件 5 passed, 0 failed\')"';
-    const result = await accept.execute({ index: 1, evidence: mismatchEvidence }, EXEC);
+    const result = await accept.execute({ action: 'accept', index: 1, evidence: mismatchEvidence }, EXEC);
 
     if (isSandboxRefusal(result?.message)) {
         t.skip('本环境不能 spawn 子进程（EPERM）：账本层的「不写入 accept」由 handleAccept 的 insufficient 分支保证，'
@@ -177,11 +177,11 @@ test('★ 反证：同样的证据、验收员改判 pass → 才允许写入 ac
         degraded: false,
     }));
     const declare = defs.find((def) => def.name === 'goal_declare');
-    const accept = defs.find((def) => def.name === 'goal_accept');
+    const accept = defs.find((def) => def.name === 'goal_item');
     const EXEC = { agent: { session: { id: 's-c3-ok' } } };
 
-    await declare.execute({ objective: 'C3 反证', acceptance: [MILESTONE] }, EXEC);
-    const result = await accept.execute({
+    await declare.execute({ action: 'accept', objective: 'C3 反证', acceptance: [MILESTONE] }, EXEC);
+    const result = await accept.execute({ action: 'accept',
         index: 1,
         // 同样退出码 0，但这次输出点名的就是 A 文件与「12 条全绿」这个读数。
         evidence: 'node -e "console.log(\'src/a.test.mjs: 12 passed, 0 failed\')"',

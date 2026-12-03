@@ -138,7 +138,7 @@ test('★ ② goal_accept 按自动 id 勾选成功，且落盘载荷与「不�
     );
 
     // 按这个 id 勾选 → 成功。
-    const accept = await toolOf(defs, 'goal_accept').execute({
+    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept',
         index: 1,
         milestone: deriveAcceptanceItemId('一句话验收'),
         byUser: true,
@@ -178,7 +178,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
         acceptance: ['原来的验收'],
     }, exec);
     const oldId = deriveAcceptanceItemId('原来的验收');
-    const accept = await toolOf(defs, 'goal_accept').execute({
+    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept',
         index: 1,
         milestone: oldId,
         byUser: true,
@@ -216,7 +216,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     assert.notEqual(newId, oldId, '★ 改标题 → id 必变');
 
     // 旧 id 现在勾不上（它已经不属于任何条目了）。
-    const stale = await toolOf(defs, 'goal_accept').execute({
+    const stale = await toolOf(defs, 'goal_item').execute({ action: 'accept',
         index: 1,
         milestone: oldId,
         byUser: true,
@@ -271,7 +271,7 @@ test('★ ④ 老形状条目行为一字不变：契约形状 + 读侧视图 + 
     );
 
     // ③ 按自己的里程碑 id 勾子里程碑（老路照旧），载荷**带**里程碑字段。
-    const accept = await toolOf(defs, 'goal_accept').execute({
+    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept',
         index: 1,
         milestone: 'm1',
         byUser: true,
@@ -324,7 +324,7 @@ test('★ ⑤ 旧调用方：不带 milestone 参数勾一条纯文字验收 —
     }, exec);
 
     // 旧调用方：只给 index（不给 milestone）。
-    const accept = await toolOf(defs, 'goal_accept').execute({ index: 1, byUser: true }, exec);
+    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, byUser: true }, exec);
     assert.equal(accept.ok, true, `不带 milestone 勾选失败：${JSON.stringify(accept)}`);
 
     const entries = await ledger.history('s161-e');

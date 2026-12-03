@@ -2408,7 +2408,6 @@ export const ROUTE_PENDING_TTL_MS = 5 * 60 * 1000;
  */
 export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     'goal_declare',
-    'goal_accept',
     // ★★★ task-A-1：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_ack /
     //   goal_contract_claim），却拦不住合并后的 goal_claim ⇒ 唯一对外暴露的
     //   claim 工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
@@ -2809,7 +2808,6 @@ export const OWN_TOOL_NAMES = Object.freeze([
     'goal_declare',
     // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
     'goal_claim',
-    'goal_accept',
     // ★★ task-23：直接销账的独立入口（不必绕道 goal_route）。
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。

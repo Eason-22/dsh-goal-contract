@@ -154,7 +154,6 @@ import {
 /** 本插件拥有的模型侧工具名。 */
 export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
-    'goal_accept',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
     //   ★ 本插件**定义**的工具（老名字都还在，老测试照常能调）；
@@ -1119,6 +1118,7 @@ export const ACCEPTANCE_APPEND_CONFLICT_MESSAGE = [
     '要加新的验收/里程碑 → 只传 appendMilestones；',
     '要整段改写验收清单 → 只传 acceptance。',
     '（本次没有写入账本，修订号也没变。）',
+    '★ 证据命令里不许出现 ; | &；一次只标一条。',
 ].join('\n');
 
 /**
@@ -1379,15 +1379,29 @@ export const EVIDENCE_ITEM_KINDS = Object.freeze(['command', 'file', 'record', '
  *   - shell 元字符：checkEvidenceCommand 的 EVIDENCE_FORBIDDEN_TOKENS 会拒 ; | & > < 等。
  */
 export const EVIDENCE_TEMPLATE = [
+    '★ 必须带 evidence：一条**宿主能自己核对**的断言（不必是命令），核对通过才算完成；',
+    '不通过就拒绝并回真实输出，不许记账。',
+    '★ 不改契约、不占修订号（改目标用 goal_contract）。index 从 1 起。',
+    '★★ 带 milestone = 只标那一个；不带 = 整条验收都标完。',
+    '★ 标错了就用 revoke:true + reason 撤销。',
+    '★★ evidence 怎么写：证明「文件里有什么」用 {kind:"file"}、证明「账本里有记录」用 {kind:"record"}、真要跑程序才用 {kind:"command"}。**别为查文件写 grep**——引号正则极易错。字段与优先级见 evidence 参数说明',
+    '✗ 反例：「测试通过了」是结论，宿主没法跑。',
+    '\\n★★ 可照抄的证据模板：',
+    '\\n· {kind:"command",command:"node --test test/x.test.mjs"}',
+    '\\n· {kind:"file",path:"docs/a.md",expectContains:"原文"}',
+    '\\n· {kind:"semantic",claim:"一句话"}',
     '★★ 可照抄的证据模板（字段名是真名，照抄即可）：',
     '· 一条命令（最常用）：evidence:"node --test test/panel.test.mjs"',
     '· 一条文件：evidence:[{kind:"file",path:"docs/a.md",expectContains:"原文"}]',
+    '· 语义断言：evidence:[{kind:"semantic",claim:"测试全绿且没人绕过"}]（只由验收员判，默认「只用代码核对」下会被退回）',
     '· 多份证据：evidence:[{kind:"command",command:"node --test test/a.test.mjs"},'
         + '{kind:"file",path:"docs/a.md",expectContains:"原文"}]',
     '★★ 三条禁令（照抄就能避开）：',
     '· evidence 必须是**字符串或数组**：传裸对象（{kind:"file",...} 直接当 evidence）会被拒 —— 数组要写成 [ {...} ]。',
     '· 审法是「只用代码核对」（默认）时 kind=semantic 会被退回（语义断言只由验收员判）—— 改用 kind=command / file / record。',
     '· 证据命令里不许出现 shell 元字符 ; | & > <（一次只跑一条命令）；要跑多条请写成脚本文件再 node 跑它。',
+
+    '★ 证据命令里不许出现 ; | &；一次只标一条。',
 ].join('\n');
 
 /** 一条 file 证据最多读多少字节（超了就不逐字核对 —— 读大文件会拖慢每一轮）。 */
@@ -8834,33 +8848,6 @@ downgradeApproved = null,
             }, ['objective']),
             output: GOAL_TOOL_OUTPUT,
             execute: handleDeclare,
-        },
-        {
-            name: 'goal_accept',
-            description: '标记**某一条验收点**（里程碑）已经完成。'
-                + '★ 必须带 evidence：一条**宿主能自己核对**的断言（不必是命令），核对通过才算完成；'
-                + '不通过就拒绝并回真实输出，不许记账。'
-                + '★ 不改契约、不占修订号（改目标用 goal_contract）。index 从 1 起。'
-                + '★★ 带 milestone = 只标那一个；不带 = 整条验收都标完。'
-                + '★ 标错了就用 revoke:true + reason 撤销。'
-                // ★★ t32 + c1：evidence 的正反例 + **可照抄的证据模板**。
-                //   模型常把「测试通过了」这种结论当证据交上来，宿主根本没法执行它。
-                //   ★ 整个 description 有 700 码点上限（test/tool-descriptions.test.mjs）：
-                //   模板只留「真字段名 + 分隔符禁令 + 一次只标一条」三样，其余不写。
-                + '★★ evidence 怎么写：证明「文件里有什么」用 {kind:"file"}、证明「账本里有记录」用 {kind:"record"}、真要跑程序才用 {kind:"command"}。**别为查文件写 grep**——引号正则极易错。字段与优先级见 evidence 参数说明'
-                + '✗ 反例：「测试通过了」是结论，宿主没法跑。'
-                // ★★ t15/t16：**工具表是模型每一轮都看得见的通道** —— 注入提示有去重、有空返回，
-                //   只有这里能保证「正文写了计划就必须落里程碑」这条要求**每轮必达**。
-                //   ★ 与路由闸提示词用**同一个常量**（rules.js 导出），不复制一份文本。
-                + ' ' + MILESTONE_PLAN_SYNC_REQUIREMENT
-                + '\n★★ 可照抄的证据模板：'
-                + '\n· {kind:"command",command:"node --test test/x.test.mjs"}'
-                + '\n· {kind:"file",path:"docs/a.md",expectContains:"原文"}'
-                + '\n· {kind:"semantic",claim:"一句话"}'
-                + '\n★ 证据命令里不许出现 ; | &；一次只标一条。',
-            parameters: strictObject(ACCEPT_TOOL_PARAMS, ['index']),
-            output: GOAL_TOOL_OUTPUT,
-            execute: handleAccept,
         },
         {
             // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 的**合并入口**。

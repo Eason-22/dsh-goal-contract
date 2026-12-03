@@ -56,10 +56,10 @@ async function makeSession(sessionId) {
         acceptance: [{ title: ITEM_TITLE, milestones: [{ id: MS_ID, title: MS_TITLE }] }],
     }, exec);
     assert.equal(declared.ok, true, `声明必须成功（实际：${declared.message}）`);
-    return { ledger, defs, exec, state, calls, accept: toolOf(defs, 'goal_accept') };
+    return { ledger, defs, exec, state, calls, accept: toolOf(defs, 'goal_item') };
 }
 
-const acceptWith = (accept, exec, evidence) => accept.execute({ index: 1, milestone: MS_ID, evidence }, exec);
+const acceptWith = (accept, exec, evidence) => accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence }, exec);
 
 test('★★ 两次被拒后：同一条证据原样再交 → 不跑命令、不调二审，但带结构化出路', async () => {
     const { exec, accept, calls } = await makeSession('s-lock-same');

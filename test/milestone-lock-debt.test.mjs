@@ -50,7 +50,7 @@ async function lockedSession(sessionId) {
         defs,
         exec,
         clock,
-        accept: toolOf(defs, 'goal_accept'),
+        accept: toolOf(defs, 'goal_item'),
         debts: toolOf(defs, 'goal_query'),
     };
 }
@@ -58,7 +58,7 @@ async function lockedSession(sessionId) {
 async function rejectTimes(accept, exec, times, evidence = SAME_EVIDENCE) {
     const out = [];
     for (let i = 0; i < times; i += 1) {
-        out.push(await accept.execute({ index: 1, milestone: MS_ID, evidence }, exec));
+        out.push(await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence }, exec));
     }
     return out;
 }
@@ -72,7 +72,7 @@ const lockDebtsOf = (result) => (result.debts ?? []).filter((one) => String(one?
 test('★★ 补证到阈值 → 自动记一条 owed 欠账，goal_debts 看得见', async () => {
     const { exec, accept, debts } = await lockedSession('s-lock-debt-1');
     await rejectTimes(accept, exec, 2);
-    const third = await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
+    const third = await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
     assert.equal(third.ok, false, '★ 原样重复仍然不算完成');
     assert.equal(third.repeatEvidence, true, '★ 这次是「原样重复」被退回');
 
@@ -94,7 +94,7 @@ test('★★ 补证到阈值 → 自动记一条 owed 欠账，goal_debts 看得
 test('★★ 欠账的 check 是有界的幂等键（不超 64 字符、不带原始标题）', async () => {
     const { exec, accept, debts } = await lockedSession('s-lock-debt-key');
     await rejectTimes(accept, exec, 2);
-    await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
+    await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
     const listed = await debts.execute({ what: 'debts' }, exec);
     const debt = lockDebtsOf(listed)[0];
     assert.ok(debt.check.length <= 64, `★ check 不能超账本上限（实际 ${debt.check.length}）`);
@@ -108,14 +108,14 @@ test('★★ 欠账的 check 是有界的幂等键（不超 64 字符、不带�
 test('★★ 幂等：反复撞阈值 → 只记一条欠账（不刷屏）', async () => {
     const { exec, accept, debts, clock } = await lockedSession('s-lock-debt-idem');
     await rejectTimes(accept, exec, 2);
-    await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
+    await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
     const first = await debts.execute({ what: 'debts' }, exec);
     assert.equal(lockDebtsOf(first).length, 1, '★ 第一次到阈值记一条');
 
     // 拨过账本那层 30 分钟去重窗口 —— 只剩本单的 check 键查重在守。
     clock.t += PAST_LEDGER_DEDUPE_WINDOW_MS;
     for (let i = 0; i < 3; i += 1) {
-        await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
+        await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
     }
     const later = await debts.execute({ what: 'debts' }, exec);
     assert.equal(lockDebtsOf(later).length, 1, '★★ 反复撞阈值 → 仍然只有一条');
@@ -128,9 +128,9 @@ test('★★ 幂等：反复撞阈值 → 只记一条欠账（不刷屏）', as
 test('★★ 记了欠账 ≠ 有人介入过：换一条证据时计数照旧是 2，不从头开始', async () => {
     const { exec, accept } = await lockedSession('s-lock-debt-count');
     await rejectTimes(accept, exec, 2);
-    await accept.execute({ index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
+    await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: SAME_EVIDENCE }, exec);
 
-    const different = await accept.execute({
+    const different = await accept.execute({ action: 'accept',
         index: 1,
         milestone: MS_ID,
         evidence: 'node --test a/brand/new.test.mjs',

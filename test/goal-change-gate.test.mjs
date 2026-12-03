@@ -2424,7 +2424,7 @@ test('★★ t15/t16：goal_accept 的工具描述里必须逐字有这条硬要
         },
     });
     const accept = defs.find((one) => one.name === 'goal_item');
-    assert.ok(accept, '★ 必须有 goal_accept');
+    assert.ok(accept, '★ 必须有 goal_item（accept 已并进来）');
     const desc = String(accept.description ?? '');
     assert.ok(
         desc.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),

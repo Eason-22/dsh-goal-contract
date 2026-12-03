@@ -115,7 +115,7 @@ test('★★ 再追加一条流水后，旧条目的编号与行号一个字都�
   const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
-  await declare.execute({ objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
+  await declare.execute({ action: 'accept', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
   await milestone.execute({ action: 'milestone', what: '第一条进展' }, EXEC);
   const before = await historyTool.execute({ what: 'history' }, EXEC);
   const beforeRanks = before.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
@@ -146,7 +146,7 @@ test('★ limit 只截断显示条数，不重排编号', async () => {
   const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
-  await declare.execute({ objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
+  await declare.execute({ action: 'accept', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
   await milestone.execute({ action: 'milestone', what: '进展一' }, EXEC);
   await milestone.execute({ action: 'milestone', what: '进展二' }, EXEC);
 

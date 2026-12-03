@@ -330,7 +330,7 @@ test('★ 对外可见名单：含 goal_contract；两个老名字不再对外�
         assert.equal(GOAL_TOOL_NAMES.includes('goal_route'), false, '★ goal_route 已彻底下线（第十二组：合并进 goal_contract）');
         assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十三组：合并进 goal_contract）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 8, '定义名单 8 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
     assert.ok(GOAL_TOOL_NAMES.includes('goal_contract'), '★ goal_contract 在定义里');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {

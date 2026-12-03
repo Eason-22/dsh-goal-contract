@@ -353,7 +353,7 @@ test('★★ t7：重复 goal_declare 但没有降级改动（只追加一条验
     acceptance: MILESTONE_ACCEPTANCE,
   }, EXEC);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await declare.execute({
+  const result = await declare.execute({ action: 'accept',
     objective: '把里程碑做完并真机验证',
     acceptance: [
       ...MILESTONE_ACCEPTANCE,
@@ -603,7 +603,7 @@ test('★★ t13 F-L：继承链保全 milestones[].done —— 放行前后都�
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
   const declare = toolOf(defs, 'goal_declare');
-  const declared = await declare.execute({
+  const declared = await declare.execute({ action: 'accept',
     objective: '把里程碑做完并真机验证',
     acceptance: [{
       title: '跑通测试',

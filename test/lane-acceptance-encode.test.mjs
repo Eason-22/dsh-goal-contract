@@ -92,7 +92,7 @@ test('③ 混传不崩：有的字符串有的对象，各自按类型处理', a
     const ledger = createLedger(memoryLedgerPort());
     const defs = makeTools({ ledger });
     const declare = defs.find((def) => def.name === 'goal_declare');
-    const declared = await declare.execute({
+    const declared = await declare.execute({ action: 'accept',
         objective: '混传验收',
         acceptance: [
             '老式字符串条',

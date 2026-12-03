@@ -44,7 +44,7 @@ async function sessionWithReviewer(sessionId, review) {
     return {
         ledger,
         exec,
-        accept: toolOf(defs, 'goal_accept'),
+        accept: toolOf(defs, 'goal_item'),
         debts: toolOf(defs, 'goal_query'),
     };
 }
@@ -64,7 +64,7 @@ const DISABLED = { verdict: 'disabled', reason: '审法设为「只用代码核�
 test('① 审法=只用代码核对：命令证据退出码 0 → 里程碑通过，且不记「未评审」欠账', async () => {
     const { exec, accept, debts } = await sessionWithReviewer('s-code-first-pass', DISABLED);
 
-    const result = await accept.execute({ index: 1, milestone: MS_ID, evidence: OK_COMMAND }, exec);
+    const result = await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: OK_COMMAND }, exec);
 
     assert.equal(result.ok, true, `应当通过（实际：${result.message}）`);
     assert.match(String(result.reviewNote ?? ''), /只用代码核对/, '返回里要说明「只用代码核对」，不许假装二审过了');
@@ -83,7 +83,7 @@ test('① 审法=只用代码核对：命令证据退出码 0 → 里程碑通�
 test('② 审法=只用代码核对：语义断言被退回，并教它换成机器可核的证据', async () => {
     const { exec, accept, debts } = await sessionWithReviewer('s-code-first-semantic', DISABLED);
 
-    const result = await accept.execute({
+    const result = await accept.execute({ action: 'accept',
         index: 1,
         milestone: MS_ID,
         evidence: [{ kind: 'semantic', claim: '这条结论是对的' }],
@@ -110,7 +110,7 @@ test('③ 对照：验收员失效（degraded）仍按未评审处理 —— 不
         error: true,
     });
 
-    const result = await accept.execute({ index: 1, milestone: MS_ID, evidence: OK_COMMAND }, exec);
+    const result = await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: OK_COMMAND }, exec);
 
     assert.equal(result.ok, false, '模型失效时这条里程碑不许落完成');
     assert.equal(result.reviewerDown, true, '要如实标成 reviewerDown');

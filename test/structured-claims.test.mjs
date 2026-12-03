@@ -42,7 +42,7 @@ test('★ 四类声明：goal_accept 证据支持命令/文件/记录/语义四�
   const doc = path.join(dir, '交付物.md');
   fs.writeFileSync(doc, '结论：根因是缓存键没带租户维度。', 'utf8');
   try {
-    const result = await named('goal_accept').execute({
+    const result = await named('goal_item').execute({ action: 'accept',
       index: 1,
       evidence: [
         { kind: 'command', command: 'node --version' },
@@ -76,7 +76,7 @@ test('★ 机器可核项先核：机器项（命令）没过 → 语义评审�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 B', acceptance: ['B 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({
+  const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
     evidence: [
       { kind: 'command', command: 'node definitely-not-exist-xyz.mjs' },
@@ -101,7 +101,7 @@ test('★ 全过才调语义评审：机器项全过 → 验收员恰好一次�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 C', acceptance: ['C 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({
+  const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
     evidence: [
       { kind: 'command', command: 'node --version' },
@@ -136,13 +136,13 @@ test('★ 记录声明机器核对：账本里有那段记录 → 过；账本�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 C2', acceptance: ['C2-1 能过', 'C2-2 也能过'] }, EXEC);
 
-  const good = await named('goal_accept').execute({
+  const good = await named('goal_item').execute({ action: 'accept',
     index: 1,
     evidence: [{ kind: 'record', expectContains: '做 C2' }],
   }, EXEC);
   assert.equal(good.ok, true, '账本里有那段记录 → 过（机器核对账本）');
 
-  const bad = await named('goal_accept').execute({
+  const bad = await named('goal_item').execute({ action: 'accept',
     index: 2,
     evidence: [{ kind: 'record', expectContains: '账本里绝不会有这段话' }],
   }, EXEC);
@@ -164,7 +164,7 @@ test('★ claim 只许 kind=semantic 用：命令条目夹带 claim → 直接�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 D', acceptance: ['D 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({
+  const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
     evidence: [{ kind: 'command', command: 'node --version', claim: '夹带的断言' }],
   }, EXEC);
@@ -179,7 +179,7 @@ test('★ 语义声明没配验收员 = 不放行（语义断言只能由验收�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_declare').execute({ objective: '做 E', acceptance: ['E 真的能跑'] }, EXEC);
 
-  const result = await named('goal_accept').execute({
+  const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
     evidence: [{ kind: 'semantic', claim: '一句没有机器证据的断言' }],
   }, EXEC);

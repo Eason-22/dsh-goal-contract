@@ -292,8 +292,8 @@ test('★★ handleAccept：证据命令的执行目录 = 会话工作区（不�
       };
     },
   });
-  const accept = defs.find((def) => def.name === 'goal_accept');
-  const result = await accept.execute({ index: 1, evidence: 'node check.mjs' },
+  const accept = defs.find((def) => def.name === 'goal_item');
+  const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: dir } } },
   );
   assert.equal(result.ok, true, `标完成必须成功（实际：${result.message}）`);
@@ -321,8 +321,8 @@ test('★★ handleAccept：注入的 sessionWorkspace 优先于 exec 里的根�
       return { exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' };
     },
   });
-  const accept = defs.find((def) => def.name === 'goal_accept');
-  const result = await accept.execute({ index: 1, evidence: 'node check.mjs' },
+  const accept = defs.find((def) => def.name === 'goal_item');
+  const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: b } } },
   );
   assert.equal(result.ok, true);
@@ -347,12 +347,18 @@ test('★ handleAccept：cwd 仍然**不是**工具参数（模型传了也不�
       return { exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' };
     },
   });
-  const accept = defs.find((def) => def.name === 'goal_accept');
-  const result = await accept.execute({ index: 1, evidence: 'node check.mjs', cwd: evil },
-    { agent: { session: { id: 's1', cwd: dir } } },
-  );
-  assert.equal(result.ok, true);
-  assert.equal(seen[0], dir, '★★ 模型传的 cwd 不许生效（那会变成逃逸口）');
+  const accept = defs.find((def) => def.name === 'goal_item');
+  const exec = { agent: { session: { id: 's1', cwd: dir } } };
+  // ★ 第十四组之后：合并入口对入参是严格模式，cwd 不在白名单里会被**直接拒收**——
+  //   比原来的「传了也不认」更强，所以这里断言的就是这条新契约。
+  const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node check.mjs', cwd: evil }, exec);
+  assert.equal(result.ok, false, '★★ 带 cwd 的 accept 必须被拒（cwd 不是合法入参）');
+  assert.match(result.message, /不接受这些字段：cwd/u, '★ 拒绝文案要点名是 cwd 这一项');
+  assert.equal(seen.length, 0, '★ 入参被拒时根本不该去跑证据命令（更谈不上用谁的 cwd）');
+  // 对照组：不带 cwd 时正常放行，且用的确实是会话工作区。
+  const okRun = await accept.execute({ action: 'accept', index: 1, evidence: 'node check.mjs' }, exec);
+  assert.equal(okRun.ok, true, '★ 对照组必须能过，否则上面的拒绝说明不了任何问题');
+  assert.equal(seen[0], dir, '★★ 证据在会话工作区里跑（模型没法把 cwd 挪到别处）');
   assert.notEqual(seen[0], evil);
 });
 
