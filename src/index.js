@@ -9772,21 +9772,26 @@ const rememberAction = (sessionId, execution) => {
                     const fsMod = await import('node:fs');
                     const pathMod = await import('node:path');
                     const requestPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.REQUEST');
+                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'A-enter' + '.txt'), String(Date.now()), 'utf8'); } catch {}
                     if (!fsMod.existsSync(requestPath)) return;
                     let cfg = {};
                     try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch { cfg = {}; }
+                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'C-before-unlink' + '.txt'), String(Date.now()), 'utf8'); } catch {}
                     fsMod.unlinkSync(requestPath);
                     const wait = Math.max(0, Number(cfg.delayMs) || 3000);
                     setTimeout(() => {
+                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'E-timer' + '.txt'), String(Date.now()), 'utf8'); } catch {}
                         void (async () => {
                             const outPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.json');
                             try {
+                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'F-judge' + '.txt'), String(Date.now()), 'utf8'); } catch {}
                                 const result = await runIdleBlindSelfTest({
                                     llm: serviceOf(ctx, 'llm'),
                                     routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
                                     repeat: Number(cfg.repeat) || 1,
                                     logger,
                                 });
+                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'G-result' + '.txt'), String(Date.now()), 'utf8'); } catch {}
                                 fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: result.ok, reason: result.reason, rows: result.rows }, null, 2), 'utf8');
                                 logger?.info?.('[空转哨兵] 自检完成：' + (result.ok ? '全部判对' : '有判错') + '（' + outPath + '）');
                             } catch (error) {
