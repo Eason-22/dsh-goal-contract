@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    IDLE_STOP_MESSAGE,
+    describeMilestonesForJudge,
+    buildIdleJudgePrompt,
+    parseIdleJudgeOutput,
+    judgeIdleTurn,
+    disarmNativeGoal,
+} from '../src/idle-guard.js';
+
+/** 造一个只会吐固定文本的假模型。 */
+function fakeLlm(output) {
+    return {
+        stream() {
+            return (async function* gen() {
+                yield { type: 'text-delta', text: output };
+                yield { type: 'finish', reason: { kind: 'stop' } };
+            })();
+        },
+    };
+}
+const ROUTE = { provider: 'p', model: 'm' };
+const quiet = { debug() {}, warn() {}, info() {}, error() {} };
+
+test('★ 提示语必须是用户指定的那句原文，一个字都不许改', () => {
+    assert.equal(IDLE_STOP_MESSAGE, '除了需要你拍板的内容，已经没有其他的工作需要处理，先暂停目标等你避免空转');
+});
+
+test('四条件全中（模型判 idle:true）→ 判定为空转', async () => {
+    const r = await judgeIdleTurn({
+        llm: fakeLlm('{"idle": true, "why": "里程碑全做完，只剩发版要人拍板，最后在问用户"}'),
+        routeConfig: ROUTE,
+        objective: '把插件发出去',
+        milestones: [{ id: 'm1', title: '改代码', done: true }, { id: 'm2', title: '发版', needsHuman: true }],
+        lastAssistantText: '实测和文案都准备好了，要现在发吗？',
+        logger: quiet,
+    });
+    assert.equal(r.idle, true);
+    assert.ok(String(r.why).length > 0, '理由不能为空');
+});
+
+test('★ 取不到 llm → 一律判「不是空转」（宁漏不误停）', async () => {
+    const r = await judgeIdleTurn({ llm: null, routeConfig: ROUTE, milestones: [], lastAssistantText: '要发吗？', logger: quiet });
+    assert.equal(r.idle, false);
+});
+
+test('★ 抽取模型没配（provider/model 为空）→ 判「不是空转」', async () => {
+    for (const route of [{}, { provider: 'p' }, { model: 'm' }, { provider: '  ', model: '  ' }]) {
+        const r = await judgeIdleTurn({ llm: fakeLlm('{"idle": true}'), routeConfig: route, lastAssistantText: '要发吗？', logger: quiet });
+        assert.equal(r.idle, false, `routeConfig=${JSON.stringify(route)} 时必须不停`);
+    }
+});
+
+test('★ 模型吐一堆废话但带 JSON（含代码围栏）→ 仍能判出空转', async () => {
+    const r = await judgeIdleTurn({
+        llm: fakeLlm('好的，判定如下：\n```json\n{"idle": true, "why": "只剩等人拍板"}\n```\n以上。'),
+        routeConfig: ROUTE,
+        lastAssistantText: '要发吗？',
+        logger: quiet,
+    });
+    assert.equal(r.idle, true);
+});
+
+test('★ 模型返回不可解析的内容 → 判「不是空转」', async () => {
+    for (const bad of ['', '没有 JSON', '{"idle":"yes"}', '{"why":"缺 idle 字段"}', '[1,2,3]']) {
+        const r = await judgeIdleTurn({ llm: fakeLlm(bad), routeConfig: ROUTE, lastAssistantText: '要发吗？', logger: quiet });
+        assert.equal(r.idle, false, `模型输出 ${JSON.stringify(bad)} 时必须不停`);
+    }
+});
+
+test('★ 模型请求抛错 → 判「不是空转」，且不把异常抛给调用方', async () => {
+    const boom = { stream() { throw new Error('网络断了'); } };
+    const r = await judgeIdleTurn({ llm: boom, routeConfig: ROUTE, lastAssistantText: '要发吗？', logger: quiet });
+    assert.equal(r.idle, false);
+});
+
+test('★ 流里报 error → 判「不是空转」', async () => {
+    const errLlm = {
+        stream() {
+            return (async function* gen() {
+                yield { type: 'finish', reason: { kind: 'error' } };
+            })();
+        },
+    };
+    const r = await judgeIdleTurn({ llm: errLlm, routeConfig: ROUTE, lastAssistantText: '要发吗？', logger: quiet });
+    assert.equal(r.idle, false);
+});
+
+test('模型自己判「不是空转」→ 结果就是不停', async () => {
+    const r = await judgeIdleTurn({
+        llm: fakeLlm('{"idle": false, "why": "还有里程碑能自己做"}'),
+        routeConfig: ROUTE,
+        milestones: [{ id: 'm1', title: '跑测试', done: false }],
+        lastAssistantText: '接着跑测试。',
+        logger: quiet,
+    });
+    assert.equal(r.idle, false);
+});
+
+test('里程碑三态在提示里写清楚，模型不会把「能自己做」当成「要人拍板」', () => {
+    const text = describeMilestonesForJudge([
+        { id: 'm1', title: '改代码', done: true },
+        { id: 'm2', title: '跑测试', done: false },
+        { id: 'm3', title: '发版', done: false, needsHuman: true },
+    ]);
+    assert.match(text, /m1（改代码）已完成/);
+    assert.match(text, /m2（跑测试）未完成·可以自己做/);
+    assert.match(text, /m3（发版）未完成·需要人类拍板/);
+    assert.equal(describeMilestonesForJudge([]), '（没有里程碑）');
+});
+
+test('提示里必须同时给「目标 + 里程碑 + 最后一条正文」，不给答案', () => {
+    const prompt = buildIdleJudgePrompt({
+        objective: '把插件发出去',
+        milestones: [{ id: 'm1', title: '发版', done: false, needsHuman: true }],
+        lastAssistantText: '要现在发吗？',
+    });
+    assert.match(prompt, /目标：把插件发出去/);
+    assert.match(prompt, /m1（发版）未完成·需要人类拍板/);
+    assert.match(prompt, /要现在发吗？/);
+    assert.doesNotMatch(prompt, /idle/, '提示里不许提示答案');
+});
+
+test('没有正文时不崩，给一句占位', () => {
+    const prompt = buildIdleJudgePrompt({ objective: '', milestones: [], lastAssistantText: '' });
+    assert.match(prompt, /（这一轮没有任何正文）/);
+    assert.match(prompt, /（未填写）/);
+});
+
+test('parseIdleJudgeOutput：只认布尔 idle，其余一律 null', () => {
+    assert.deepEqual(parseIdleJudgeOutput('{"idle":true,"why":"x"}'), { idle: true, why: 'x' });
+    assert.equal(parseIdleJudgeOutput('{"idle":1}'), null);
+    assert.equal(parseIdleJudgeOutput('null'), null);
+    assert.equal(parseIdleJudgeOutput(undefined), null);
+});
+
+test('★ 暂停原生目标：照抄 autorestart 的 goals.disarm(agent)，成功即 disarmed', async () => {
+    let calledWith = null;
+    const goals = { disarm(agent) { calledWith = agent; return undefined; } };
+    const agent = { session: { id: 's1' } };
+    const r = await disarmNativeGoal({ goals, agent, logger: quiet });
+    assert.deepEqual(r, { disarmed: true, reason: 'disarmed' });
+    assert.equal(calledWith, agent, '必须把 agent 原样传进去');
+});
+
+test('★ 暂停原生目标：返回 Promise 也要等它（新版本是异步的）', async () => {
+    const goals = { disarm() { return Promise.resolve(); } };
+    const r = await disarmNativeGoal({ goals, agent: {}, logger: quiet });
+    assert.equal(r.disarmed, true);
+});
+
+test('★ 暂停原生目标：没有 goals / 没有 disarm → 不算数，也不抛错', async () => {
+    for (const goals of [null, undefined, {}, { disarm: 'not-a-function' }]) {
+        const r = await disarmNativeGoal({ goals, agent: {}, logger: quiet });
+        assert.equal(r.disarmed, false);
+        assert.equal(r.reason, 'disarm-unavailable');
+    }
+});
+
+test('★ 暂停原生目标：disarm 抛错 / reject → 返回失败，绝不把异常抛出去', async () => {
+    const throwing = { disarm() { throw new Error('boom'); } };
+    const r1 = await disarmNativeGoal({ goals: throwing, agent: {}, logger: quiet });
+    assert.equal(r1.disarmed, false);
+    assert.equal(r1.reason, 'disarm-failed');
+
+    const rejecting = { disarm() { return Promise.reject(new Error('async boom')); } };
+    const r2 = await disarmNativeGoal({ goals: rejecting, agent: {}, logger: quiet });
+    assert.equal(r2.disarmed, false);
+    assert.equal(r2.reason, 'disarm-failed');
+});

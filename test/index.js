@@ -348,6 +348,8 @@ import './lane-guard-robust.test.mjs';
 //   这份用例把那条钉住（同一引用 / 新状态带 payload / 指纹去抖 / publisher 不重复写）。
 import './projection.test.mjs';
 
+import './idle-guard.test.mjs';
+
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
 const OPTIONAL_CASES = [];

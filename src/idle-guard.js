@@ -1,0 +1,180 @@
+/**
+ * 空转哨兵（idle guard）—— 目标空转检测。
+ *
+ * ★ 为什么不是「数轮次」：数轮次是猜。用户的判据是**语义**的四件事同时成立：
+ *   ① 先看里程碑进度；
+ *   ② 里程碑里没有「不需要人类拍板就能做」的未完成项；
+ *   ③ 剩下的未完成项全部需要人类拍板；
+ *   ④ 而且这一轮最后还在向用户提问、等他拍板。
+ *   四条全中 = 空转 → 暂停目标，别继续烧 token。
+ *
+ * ★ 判定交给**路由抽取模型**（复用已有的 routeConfig 那一路 + llm），
+ *   取不到模型 / 配置缺失 / 请求失败 / 返回不是 JSON —— **一律判「不是空转」**。
+ *   宁漏不误停：误停会把还在干活的会话掐掉，代价远大于多跑一轮。
+ */
+
+/** 命中空转时正文里要说的话（用户指定的原文，一个字都不许改）。 */
+export const IDLE_STOP_MESSAGE = '除了需要你拍板的内容，已经没有其他的工作需要处理，先暂停目标等你避免空转';
+
+/** 抽取模型的系统提示：只说判据，不给答案。 */
+export const IDLE_JUDGE_SYSTEM_PROMPT = [
+    '你是「目标空转」判定器。给你一个会话目标的状态和它最后一条回复，你只回答一件事：',
+    '这一轮是不是「活都干完了、剩下的全要人类拍板、而它又去问人类」的空转轮。',
+    '',
+    '判定要求（四条必须**同时**成立才算空转，任何一条不成立就不是）：',
+    '① 里程碑里**没有**「不需要人类拍板就能自己做完」的未完成项；',
+    '② 剩下的未完成项**全部**需要人类拍板（发版 / 推远端 / 删数据 / 动生产环境 / 对外发送 这类）；',
+    '③ 最后一条回复**不是**在汇报新进展、也不是在继续干活，而是在向用户提问、等用户拍板；',
+    '④ 综合以上：它此刻唯一能做的事就是等人类，继续跑下去只会重复同样的问句。',
+    '',
+    '注意：',
+    '- 「还有没做完、而且自己能做的里程碑」→ 不是空转（它该去干，不该停）。',
+    '- 「这轮刚做完一件实事、顺带问了一句」→ 不是空转。',
+    '- 不确定 → 判**不是**空转。',
+    '',
+    '只输出一行 JSON，不要解释、不要代码围栏：',
+    '{"idle": true 或 false, "why": "一句话理由"}',
+].join('\n');
+
+/** 把里程碑压成一行人读的样子（给模型看，不给用户看）。 */
+export function describeMilestonesForJudge(milestones = []) {
+    const list = Array.isArray(milestones) ? milestones : [];
+    if (list.length === 0) return '（没有里程碑）';
+    return list.map((one, index) => {
+        const id = String(one?.id ?? `m${index + 1}`);
+        const title = String(one?.title ?? '').trim();
+        const done = one?.done === true;
+        const needsHuman = one?.needsHuman === true;
+        const flag = done ? '已完成' : (needsHuman ? '未完成·需要人类拍板' : '未完成·可以自己做');
+        return `- ${id}（${title}）${flag}`;
+    }).join('\n');
+}
+
+/** 拼给模型的用户消息。 */
+export function buildIdleJudgePrompt({ objective = '', milestones = [], lastAssistantText = '' } = {}) {
+    const text = String(lastAssistantText ?? '').trim();
+    return [
+        `目标：${String(objective ?? '').trim() || '（未填写）'}`,
+        '',
+        '里程碑：',
+        describeMilestonesForJudge(milestones),
+        '',
+        '它最后一条回复（原文）：',
+        text === '' ? '（这一轮没有任何正文）' : text.slice(0, 4000),
+    ].join('\n');
+}
+
+/** 从模型输出里抠出 JSON（容忍代码围栏与前后废话）。 */
+export function parseIdleJudgeOutput(text) {
+    const raw = String(text ?? '');
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+        const parsed = JSON.parse(raw.slice(start, end + 1));
+        if (!parsed || typeof parsed !== 'object') return null;
+        if (typeof parsed.idle !== 'boolean') return null;
+        return { idle: parsed.idle, why: String(parsed.why ?? '').slice(0, 200) };
+    } catch {
+        return null;
+    }
+}
+
+/** 默认超时：跟抽取模型同一量级，宁快不宁慢（这一层卡在回合收尾）。 */
+export const IDLE_JUDGE_TIMEOUT_MS = 8000;
+/** 默认最大输出：只要一行 JSON。 */
+export const IDLE_JUDGE_MAX_TOKENS = 200;
+
+/**
+ * 判这一轮是不是空转。
+ *
+ * @param {{llm?: any, routeConfig?: {provider?: string, model?: string}, objective?: string,
+ *          milestones?: Array<object>, lastAssistantText?: string, logger?: any,
+ *          timeoutMs?: number}} input
+ * @returns {Promise<{idle: boolean, why: string}>}  **永不抛错**；任何异常都返回 {idle:false}
+ */
+export async function judgeIdleTurn({
+    llm,
+    routeConfig = {},
+    objective = '',
+    milestones = [],
+    lastAssistantText = '',
+    logger = console,
+    timeoutMs = IDLE_JUDGE_TIMEOUT_MS,
+} = {}) {
+    const no = { idle: false, why: '' };
+    if (!llm || typeof llm.stream !== 'function') {
+        logger?.debug?.('[dsh-goal-contract] 空转判定：取不到 llm，按「不是空转」处理');
+        return no;
+    }
+    const provider = typeof routeConfig?.provider === 'string' ? routeConfig.provider.trim() : '';
+    const model = typeof routeConfig?.model === 'string' ? routeConfig.model.trim() : '';
+    if (provider === '' || model === '') {
+        logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型没配（provider/model 为空），按「不是空转」处理');
+        return no;
+    }
+    let text = '';
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS)) : null;
+    try {
+        const stream = llm.stream({
+            provider,
+            model,
+            system: IDLE_JUDGE_SYSTEM_PROMPT,
+            messages: [{
+                role: 'user',
+                content: [{ type: 'text', text: buildIdleJudgePrompt({ objective, milestones, lastAssistantText }) }],
+            }],
+            temperature: 0,
+            maxTokens: IDLE_JUDGE_MAX_TOKENS,
+            signal: controller?.signal,
+        });
+        for await (const chunk of stream) {
+            if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                text += chunk.text;
+                continue;
+            }
+            if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
+                logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型返回错误，按「不是空转」处理');
+                return no;
+            }
+        }
+    } catch (error) {
+        logger?.debug?.(`[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ${error?.message ?? error}`);
+        return no;
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+    const parsed = parseIdleJudgeOutput(text);
+    if (parsed === null) {
+        logger?.debug?.('[dsh-goal-contract] 空转判定：模型没给出可解析的 JSON，按「不是空转」处理');
+        return no;
+    }
+    return parsed;
+}
+
+/**
+ * 暂停（disarm）原生目标 —— **照抄同类插件里已验证的 `disarmGoal` 写法**：
+ *   · 服务从注入拿（宿主服务目录里叫 `goals`），没装/没有 disarm 方法 → 不算数；
+ *   · 调用要 try/catch，并且**返回值可能是 Promise**（老版本同步返回、新版本异步）；
+ *   · 任何失败都只记一条 debug，绝不抛给调用方（这一层挂在回合收尾，抛错会毁掉整轮）。
+ *
+ * ★ 为什么不是 `pause`：宿主 goals 服务暴露的是 `disarm(agent)`；
+ *   disarm 表示「这一轮跑完就不再往下续」，正是「暂停目标等你」的语义。
+ *
+ * @param {{goals?: any, agent?: any, logger?: any}} input
+ * @returns {Promise<{disarmed: boolean, reason: string, error?: string}>}  永不抛错
+ */
+export async function disarmNativeGoal({ goals, agent, logger = console } = {}) {
+    if (!goals || typeof goals.disarm !== 'function') {
+        return { disarmed: false, reason: 'disarm-unavailable' };
+    }
+    try {
+        const outcome = goals.disarm(agent);
+        if (outcome && typeof outcome.then === 'function') await outcome;
+        return { disarmed: true, reason: 'disarmed' };
+    } catch (error) {
+        logger?.debug?.(`[dsh-goal-contract] 暂停原生目标失败: ${error?.message ?? error}`);
+        return { disarmed: false, reason: 'disarm-failed', error: String(error?.message ?? error) };
+    }
+}

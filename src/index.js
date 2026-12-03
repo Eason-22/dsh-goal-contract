@@ -123,6 +123,7 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
+import { judgeIdleTurn, disarmNativeGoal, IDLE_STOP_MESSAGE } from './idle-guard.js';
 import {
     // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
     //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
@@ -9761,6 +9762,44 @@ const rememberAction = (sessionId, execution) => {
                 const sessionId = sessionIdOf(payload);
                 // ★★ t15：**先取**（不删）本轮模型输出 —— 下面承诺捕获那段会把它 delete 掉。
                 const planSourceText = assistantBuffers.get(sessionId) ?? '';
+                // ★★ 空转哨兵（用户 2026-12-03 的设计）：每轮收尾判一次。
+                //   四条件同时成立才算：① 看里程碑进度；② 没有「不需人类拍板就能做」的未完成项；
+                //   ③ 剩下的全要人类拍板；④ 这一轮最后还在向用户提问。
+                //   命中 → 暂停原生目标（照抄同类插件已验证的 goals.disarm 用法），别继续烧 token。
+                //   ★ 判定走抽取模型；取不到模型/配置缺失/出错 → 一律不停（宁漏不误停）。
+                //   ★ fire-and-forget：这层在回合收尾，绝不拖住回合、更不抛错。
+                void (async () => {
+                    try {
+                        const contract = await ledger.read(sessionId);
+                        if (!contract) return;
+                        const milestones = [];
+                        for (const one of (Array.isArray(contract.acceptance) ? contract.acceptance : [])) {
+                            const subs = Array.isArray(one?.milestones) ? one.milestones : [];
+                            if (subs.length === 0) {
+                                milestones.push({ title: String(one?.title ?? ''), done: one?.done === true });
+                                continue;
+                            }
+                            for (const sub of subs) {
+                                milestones.push({ id: String(sub?.id ?? ''), title: String(sub?.title ?? ''), done: sub?.done === true });
+                            }
+                        }
+                        const verdict = await judgeIdleTurn({
+                            llm: serviceOf(ctx, 'llm'),
+                            routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
+                            objective: String(contract?.objective ?? contract?.title ?? ''),
+                            milestones,
+                            lastAssistantText: planSourceText,
+                            logger,
+                        });
+                        if (!verdict.idle) return;
+                        const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
+                        logger?.info?.('[空转哨兵] 命中：' + (verdict.why || '(无理由)')
+                            + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
+                            + '｜' + IDLE_STOP_MESSAGE);
+                    } catch (error) {
+                        logger?.debug?.('[空转哨兵] 判定失败（不影响回合）: ' + (error?.message ?? error));
+                    }
+                })();
                 // ★★ 入口诊断（2026-11-06，临时）：证明这个处理器在**真机回合**里到底跑不跑。
                 //   如果连 `[enter]` 都不出现，说明事件根本没触发 —— 那么问题就不在承诺扫描逻辑里，
                 //   而在「这个事件在当前 DSH 版本下什么时候才发」。这一行是无条件写的，
