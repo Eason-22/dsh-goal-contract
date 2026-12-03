@@ -105,13 +105,13 @@ export async function judgeIdleTurn({
     const no = { idle: false, why: '' };
     if (!llm || typeof llm.stream !== 'function') {
         logger?.debug?.('[dsh-goal-contract] 空转判定：取不到 llm，按「不是空转」处理');
-        return no;
+        return { idle: false, why: 'debug:no-llm' };
     }
     const provider = typeof routeConfig?.provider === 'string' ? routeConfig.provider.trim() : '';
     const model = typeof routeConfig?.model === 'string' ? routeConfig.model.trim() : '';
     if (provider === '' || model === '') {
         logger?.debug?.('[dsh-goal-contract] 空转判定：抽取模型没配（provider/model 为空），按「不是空转」处理');
-        return no;
+        return { idle: false, why: 'debug:no-route' };
     }
     let text = '';
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -141,14 +141,14 @@ export async function judgeIdleTurn({
         }
     } catch (error) {
         logger?.debug?.(`[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ${error?.message ?? error}`);
-        return no;
+        return { idle: false, why: 'debug:error:' + String(error?.message ?? error).slice(0, 60) };
     } finally {
         if (timer) clearTimeout(timer);
     }
     const parsed = parseIdleJudgeOutput(text);
     if (parsed === null) {
         logger?.debug?.('[dsh-goal-contract] 空转判定：模型没给出可解析的 JSON，按「不是空转」处理');
-        return no;
+        return { idle: false, why: 'debug:unparsed:len=' + text.length + ':' + String(text).slice(0, 60) };
     }
     return parsed;
 }
