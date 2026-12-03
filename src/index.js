@@ -7883,6 +7883,25 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 位置有讲究：这一段**不能**放进「捕获提醒」区（那里有断言守着「N 条只合并成 1 条注入」），
                     //     也不能放进「回合末提醒」区之后（那里有断言守着「旧的单独提醒已删除」）。
                     if (Array.isArray(decision?.messages)) {
+                        // ★ 测试入口（真机验证注入链用）：状态目录放一个
+                        //   `idle-notice-inject.request`（内容 {"sessionId":"..."}），
+                        //   命中本会话就**真的把暂停提示注入本轮正文**，然后删掉请求文件。
+                        //   为什么需要它：判定能离线验，但「提示到底进没进正文」只有在宿主里
+                        //   真注入一次才看得到——这条命令就是让那次注入可复现。
+                        try {
+                            const seamPath = path.join(diagnosticDir, 'idle-notice-inject.request');
+                            if (fs.existsSync(seamPath)) {
+                                const raw = JSON.parse(fs.readFileSync(seamPath, 'utf8') || '{}');
+                                const want = String(raw?.sessionId ?? '').trim();
+                                if (want === '' || want === sessionId) {
+                                    decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(IDLE_STOP_MESSAGE)] };
+                                    fs.unlinkSync(seamPath);
+                                    logger?.info?.('[空转哨兵] 测试入口：已注入暂停提示（本回合正文可见）');
+                                }
+                            }
+                        } catch (error) {
+                            logger?.debug?.('[空转哨兵] 测试入口失败: ' + (error?.message ?? error));
+                        }
                         const idleNote = takeIdleNotice(idleNoticePending, sessionId);
                         if (idleNote !== '') {
                             decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(idleNote)] };
