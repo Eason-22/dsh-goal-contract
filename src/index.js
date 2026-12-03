@@ -7454,7 +7454,7 @@ const rememberAction = (sessionId, execution) => {
       onNativeMismatch: (info) => {
         writeNativeDecision({
           goalId: info?.goalId ?? '',
-          tool: 'goal_state',
+          tool: 'native-sync',
           decision: DECISION_NATIVE_GOAL_MISMATCH,
           reason: `原生目标与看板契约的 objective 不一致（原生：${info?.native ?? ''} / 看板：${info?.board ?? ''}）`,
         });
