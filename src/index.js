@@ -9762,43 +9762,42 @@ const rememberAction = (sessionId, execution) => {
                 return text;
             };
 
-            // ★★ 空转哨兵 · 开机自检（**用文件触发，不改用户配置**）。
-            //   为什么需要它：单测证明不了「模型判得准」，而只有宿主里才拿得到真模型。
-            //   用法：在状态目录放一个 `idle-guard-selftest.REQUEST`（可写 {"repeat":2}），
-            //   重启宿主 → 插件开机后跑一轮 6 场景 → 结果写 `idle-guard-selftest.json`。
-            //   ★ 跑完就删请求文件；拿不到模型就写 reason，**绝不当成通过**。
+            // ★★ 空转哨兵 · 自检（**用文件触发，不改用户配置**）。
+            //   ★ 为什么是「轮询」而不是「开机看一眼」：真机上踩过 —— 请求文件是在启动之后
+            //     两分钟才放进去的，而开机只检查一次，于是永远看不到（白等一轮）。
+            //     改成启动后每 15 秒看一次、最多看 10 分钟；跑完就停表。
             void (async () => {
                 try {
                     const fsMod = await import('node:fs');
                     const pathMod = await import('node:path');
                     const requestPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.REQUEST');
-                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'A-enter' + '.txt'), String(Date.now()), 'utf8'); } catch {}
-                    if (!fsMod.existsSync(requestPath)) return;
-                    let cfg = {};
-                    try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch { cfg = {}; }
-                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'C-before-unlink' + '.txt'), String(Date.now()), 'utf8'); } catch {}
-                    fsMod.unlinkSync(requestPath);
-                    const wait = Math.max(0, Number(cfg.delayMs) || 3000);
-                    setTimeout(() => {
-                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'E-timer' + '.txt'), String(Date.now()), 'utf8'); } catch {}
-                        void (async () => {
-                            const outPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.json');
-                            try {
-                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'F-judge' + '.txt'), String(Date.now()), 'utf8'); } catch {}
-                                const result = await runIdleBlindSelfTest({
-                                    llm: serviceOf(ctx, 'llm'),
-                                    routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
-                                    repeat: Number(cfg.repeat) || 1,
-                                    logger,
-                                });
-                    try { fsMod.writeFileSync(pathMod.join(diagnosticDir, 'selftest-' + 'G-result' + '.txt'), String(Date.now()), 'utf8'); } catch {}
-                                fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: result.ok, reason: result.reason, rows: result.rows }, null, 2), 'utf8');
-                                logger?.info?.('[空转哨兵] 自检完成：' + (result.ok ? '全部判对' : '有判错') + '（' + outPath + '）');
-                            } catch (error) {
-                                try { fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: false, reason: 'threw', error: String(error?.message ?? error), rows: [] }, null, 2), 'utf8'); } catch { /* 连结果都写不了就只能算了 */ }
-                            }
-                        })();
-                    }, wait);
+                    const outPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.json');
+                    const started = Date.now();
+                    const tick = async () => {
+                        if (!fsMod.existsSync(requestPath)) {
+                            if (Date.now() - started > 10 * 60 * 1000) { if (handle) clearInterval(handle); }
+                            return;
+                        }
+                        let cfg = {};
+                        try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch { cfg = {}; }
+                        try { fsMod.unlinkSync(requestPath); } catch { /* 别人先删了也无妨 */ }
+                        if (handle) clearInterval(handle);
+                        try {
+                            const result = await runIdleBlindSelfTest({
+                                llm: serviceOf(ctx, 'llm'),
+                                routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
+                                repeat: Number(cfg.repeat) || 1,
+                                logger,
+                            });
+                            fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: result.ok, reason: result.reason, rows: result.rows }, null, 2), 'utf8');
+                            logger?.info?.('[空转哨兵] 自检完成：' + (result.ok ? '全部判对' : '有判错') + '（' + outPath + '）');
+                        } catch (error) {
+                            try { fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: false, reason: 'threw', error: String(error?.message ?? error), rows: [] }, null, 2), 'utf8'); } catch { /* 写不了结果就只能算了 */ }
+                        }
+                    };
+                    let handle = setInterval(() => { void tick(); }, 15000);
+                    if (typeof handle.unref === 'function') handle.unref();
+                    void tick();
                 } catch (error) {
                     logger?.debug?.('[空转哨兵] 自检启动失败: ' + (error?.message ?? error));
                 }
