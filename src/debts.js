@@ -2051,7 +2051,6 @@ export const TOOL_FAILURE_REJECTION_SIGNALS = Object.freeze([    {
         label: '目标契约未声明（插件按设计拦的）',
         patterns: [
             /goal_lifecycle/i,
-            /goal_ack/i,
             /目标契约/,
             /no-contract/i,
             /还没有目标契约/,
