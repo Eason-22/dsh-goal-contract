@@ -1194,7 +1194,6 @@ export function formatNoContractDenial(action) {
  *   因为被拦时给出的文案里有**可直接照抄的 goal_claim 调用**，一步就能解锁，不会死循环。
  */
 export const ACK_GATE_PASS_TOOLS = Object.freeze([
-    'goal_amend',
     // ★★★ t64：**合并闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
     //   用户发话后对账闸 armed，模型按提示去调 goal_contract_claim，它自己先被拦。
     // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_declare。
@@ -2409,7 +2408,6 @@ export const ROUTE_PENDING_TTL_MS = 5 * 60 * 1000;
  */
 export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
     'goal_declare',
-    'goal_amend',
     'goal_accept',
     // ★★★ task-A-1：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_ack /
     //   goal_contract_claim），却拦不住合并后的 goal_claim ⇒ 唯一对外暴露的
@@ -2809,7 +2807,6 @@ export function nativeGoalRewritesObjective(args) {
  */
 export const OWN_TOOL_NAMES = Object.freeze([
     'goal_declare',
-    'goal_amend',
     // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
     'goal_claim',
     'goal_accept',

@@ -188,7 +188,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     // ★★★ 新闸口径（t14 / t15）：**改标题会让旧 ✅ 勾不上 ⇒ 这就是「丢进度」⇒ 必须拦**。
     //   以前这条只断言「勾不上了」，但那次 amend 照旧成功 —— 悄悄丢掉已勾的进度也算成功。
     //   现在口径改成：**不带 confirmReplace 一律拒**（丢进度不许悄悄发生）。
-    const rejected = await toolOf(defs, 'goal_amend').execute({
+    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
         acceptance: ['改过的验收'],
         reason: '把验收标题改掉，验证自动子项 id 跟着变',
         plainReason: '改标题',
@@ -204,7 +204,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     assert.equal(kept.acceptance[0].autoItem?.id, oldId, '★★ 被拒时标题没变（id 还是旧的）');
 
     // ★ 第二条出路：带 confirmReplace: true → 放行，才真的把标题改掉。
-    const amend = await toolOf(defs, 'goal_amend').execute({
+    const amend = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
         acceptance: ['改过的验收'],
         reason: '把验收标题改掉，验证自动子项 id 跟着变（用户已确认要改）',
         plainReason: '改标题',

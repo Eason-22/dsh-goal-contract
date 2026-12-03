@@ -62,8 +62,7 @@ test('★★ t32 goal_route replace：正好 100 个汉字 → 放行，目标�
   const exactly100 = '字'.repeat(100);
   assert.equal(Array.from(exactly100).length, 100, '★ 前提：正好 100 个字');
 
-  const replaced = await tool.execute(
-    { action: 'replace', replaceText: exactly100, reason: '用户要换目标' },
+  const replaced = await tool.execute({ action: 'replace', replaceText: exactly100, reason: '用户要换目标' },
     exec,
   );
 
@@ -101,8 +100,7 @@ test('★★ t32 goal_route replace：101 个汉字 → 当场拒，账本一条
   const before = await ledger.history('s-len-2');
 
   const tooLong = '字'.repeat(101);
-  const rejected = await tool.execute(
-    { action: 'replace', replaceText: tooLong, reason: '用户要换目标' },
+  const rejected = await tool.execute({ action: 'replace', replaceText: tooLong, reason: '用户要换目标' },
     exec,
   );
 
@@ -161,8 +159,7 @@ test('★★ t32 goal_route replace：100 个 emoji（各占 2 个 UTF-16 码元
   assert.equal(emoji100.length, 200, '★ 前提：100 个 emoji 的 .length 是 200（2 个码元/个）');
   assert.equal(Array.from(emoji100).length, 100, '★ 前提：100 个 emoji 的码点数是 100');
 
-  const replaced = await tool.execute(
-    { action: 'replace', replaceText: emoji100, reason: '用户要换目标' },
+  const replaced = await tool.execute({ action: 'replace', replaceText: emoji100, reason: '用户要换目标' },
     exec,
   );
 
@@ -199,8 +196,7 @@ test('★★ t32 goal_route append：传 300 字 → 仍然成功（这道闸只
   });
 
   const long300 = '追'.repeat(300);
-  const appended = await tool.execute(
-    { action: 'append', appendText: long300, reason: '用户要补一段' },
+  const appended = await tool.execute({ action: 'append', appendText: long300, reason: '用户要补一段' },
     exec,
   );
 

@@ -28,8 +28,7 @@ test('① 有 2 条异常提醒 → 成功回执里出现「另有 2 条工具�
     const debts = createDebtService({ ledger, logger: QUIET });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's-anomaly-note-a' } } };
-    await defs.find((d) => d.name === 'goal_declare').execute(
-        { objective: '做 ID1', acceptance: ['ID1-1 能过'] },
+    await defs.find((d) => d.name === 'goal_declare').execute({ objective: '做 ID1', acceptance: ['ID1-1 能过'] },
         exec,
     );
     await debts.add({
@@ -61,8 +60,7 @@ test('② 对照组：没有异常提醒 → 回执里一个字都不加（连�
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's-anomaly-note-b' } } };
-    await defs.find((d) => d.name === 'goal_declare').execute(
-        { objective: '做 ID2', acceptance: ['ID2-1 能过'] },
+    await defs.find((d) => d.name === 'goal_declare').execute({ objective: '做 ID2', acceptance: ['ID2-1 能过'] },
         exec,
     );
 
@@ -82,8 +80,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
     const debtsA = createDebtService({ ledger: ledgerA, logger: QUIET });
     const defsA = buildGoalToolDefinitions({ ledger: ledgerA });
     const execA = { agent: { session: { id: 's-anomaly-note-c1' } } };
-    await defsA.find((d) => d.name === 'goal_declare').execute(
-        { objective: '做 ID3', acceptance: ['ID3-1 能过'] },
+    await defsA.find((d) => d.name === 'goal_declare').execute({ objective: '做 ID3', acceptance: ['ID3-1 能过'] },
         execA,
     );
     await debtsA.add({
@@ -104,8 +101,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
     const debtsB = createDebtService({ ledger: ledgerB, logger: QUIET });
     const defsB = buildGoalToolDefinitions({ ledger: ledgerB });
     const execB = { agent: { session: { id: 's-anomaly-note-c2' } } };
-    await defsB.find((d) => d.name === 'goal_declare').execute(
-        { objective: '做 ID4', acceptance: ['ID4-1 能过'] },
+    await defsB.find((d) => d.name === 'goal_declare').execute({ objective: '做 ID4', acceptance: ['ID4-1 能过'] },
         execB,
     );
     await debtsB.add({
@@ -126,8 +122,7 @@ test('④ 异常提醒不许被写成欠账：回执里没有「欠」字，且�
     const debts = createDebtService({ ledger, logger: QUIET });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's-anomaly-note-d' } } };
-    await defs.find((d) => d.name === 'goal_declare').execute(
-        { objective: '做 ID5', acceptance: ['ID5-1 能过'] },
+    await defs.find((d) => d.name === 'goal_declare').execute({ objective: '做 ID5', acceptance: ['ID5-1 能过'] },
         exec,
     );
     await debts.add({

@@ -154,7 +154,6 @@ import {
 /** 本插件拥有的模型侧工具名。 */
 export const GOAL_TOOL_NAMES = Object.freeze([
     'goal_declare',
-    'goal_amend',
     'goal_accept',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
@@ -5332,7 +5331,7 @@ downgradeApproved = null,
                 finalNext = normalizeContract({ ...patch, acceptance: migration.acceptance }, current);
             } catch (error) {
                 // ★ 迁移失败**不许连累这次修订**（修订本身是合法的）—— 按原样写，只是勾选没保住。
-                logger?.warn?.(`[goal_amend] 勾选状态迁移失败（按原样修订）: ${error?.message ?? error}`);
+                logger?.warn?.(`[goal_contract] 勾选状态迁移失败（按原样修订）: ${error?.message ?? error}`);
                 finalNext = next;
                 migration = { kept: 0, voided: 0, voidedItems: [] };
             }
@@ -5364,7 +5363,7 @@ downgradeApproved = null,
             } catch (error) {
                 // ★ 读账本失败**不许连累这次修订**（修订本身是合法的）—— 按「没勾过」处理。
                 logger?.warn?.(
-                    `[goal_amend] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
+                    `[goal_contract] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
                 );
             }
             lostAcceptance = detectLostAcceptance(current.acceptance, patch.acceptance, acceptedTitles);
@@ -5415,7 +5414,7 @@ downgradeApproved = null,
             //   ⇒ 只记录、不拒绝；算出来的原因留给账本与面板浮窗（变化就提示，不分升降级）。
             //   ★ 判定能力本身保留（contractDowngradeReasons 照算），删的只是拒绝分支。
             logger?.warn?.(
-                '[goal_amend] 这次修订像是降级（**已放行**，仅记录）：' + downgradeReasons.join('；'),
+                '[goal_contract] 这次修订像是降级（**已放行**，仅记录）：' + downgradeReasons.join('；'),
             );
         }
         const objectiveChanged = changed.objective !== undefined;
@@ -5450,7 +5449,7 @@ downgradeApproved = null,
             goalId,
             before: phaseBefore,
             after: 'active',
-            trigger: 'goal_amend',
+            trigger: 'goal_contract',
         });
         const entry = await ledger.append({
             goalId,
@@ -5536,7 +5535,7 @@ downgradeApproved = null,
         if (objectiveChanged || phaseResumed) {
             try {
                 nativeResync = await resyncNativeGoal({
-                    action: 'goal_amend',
+                    action: 'goal_contract',
                     objective: next.objective,
                     exec,
                     fallbackPhase: phaseBefore,
@@ -8806,7 +8805,7 @@ downgradeApproved = null,
             name: 'goal_declare',
             description: '声明本次会话的目标契约（objective / allow / deny / acceptance）。'
                 + '契约一旦声明就是本次会话的边界：允许动的、不许动的、怎么算做完。'
-                + '再次调用视为修订并递增修订号；修订建议改用 goal_amend（必须给理由）。'
+                + '再次调用视为修订并递增修订号；修订建议改用 goal_contract(amend)（必须给理由）。'
                 + '★ 验收条要写成**可观察行为**（命令退出码 / 跑出来的结果一致不一致 / 文件里有没有那段文字）；'
                 + '不要写「用户确认某个技术结论」——技术判断由执行者拿证据自证，用户不判断代码。'
                 + '★ 可选参数 execDoc：把最初的沟通细节写进「目标执行文档」（五个小节齐了才落盘，缺一节这次调用会被拒）。'
@@ -8815,7 +8814,7 @@ downgradeApproved = null,
                 //   这里必须写出来：模型容易以为「再声明一次」是更温和的改法，其实它照样抹掉已挣到的进度。
                 + '★★ 再次声明若会**冲掉已打勾的里程碑**，这次调用会被拒（账本一笔都不写、契约和修订号都不变）'
                 + '——确实要删才带 confirmReplace: true。'
-                + '★ 想**只加一条**验收/里程碑，用 goal_amend 的 appendMilestones（已有的一条不动）。',
+                + '★ 想**只加一条**验收/里程碑，用 goal_contract(amend) + appendMilestones（已有的一条不动）。',
             parameters: strictObject({
                 objective: { type: 'string', description: '这次到底要交付什么，一句话。' },
                 allow: { type: 'array', items: { type: 'string' }, description: '允许动的东西（路径 / 文件 / 命令）。' },
@@ -8837,67 +8836,11 @@ downgradeApproved = null,
             execute: handleDeclare,
         },
         {
-            name: 'goal_amend',
-            description: '修订目标契约。必须写清理由（至少 8 个字符）：没有理由的修订不算数，'
-                + '也不会写进账本。修订会让修订号 +1，并把变更前后都记进 append-only 台账。'
-                // ★★ t32：判据 + 正反例（docs/model-guidance-first.md 第 2 节六条手法）。
-                //   模型分不清「改现有目标」和「另起一件事」时，会把什么都 amend 进去。
-                + '★★ 什么时候用：用户是在**改你已有的目标** —— 加一条里程碑、修正某条验收、补充一条约束，这时用本工具。'
-                + '✗ 反例：用户提的是**另一件事**、跟当前目标无关（比如顺手让你查一份日志），这时用 goal_contract：'
-                + 'append 并入目标末尾，还是记入未完结事项（新想法），由你判断哪个更贴切。'
-                + '★ 后果：修订号 +1 是预期的；**换掉整个 acceptance 数组**会让旧里程碑的勾选丢失，'
-                + '所以改完再调一次 goal_query（what:"status"）核对，缺的补勾上。'
-                // ★★ 2026-11-26（用户拍板）：台账只记**内容变了**的修订 —— 点明「改里程碑也算」。
-                //   用户原话：「变更的意思是它的**内容**变了，而不是它的状态，从未完成变成了完成！
-                //   你那个修改目标的工具是可以修改目标，也可以修改里程碑的，我要的是**只记录修改目标和里程碑**」
-                //   ⇒ 台账白名单 = declare + amend（accept 是状态变化，不收）。
-                + '★ 台账口径：**改目标陈述、改里程碑内容、改约束，都会进「目标和里程碑变更台账」**'
-                + '（同一份 append-only 记录，面板第 3 列可查）；只是「把某条里程碑勾成完成」不算内容变更，**不进台账**。'
-                // ★★ t36：把「改代码细节」和「改验收条」分开（docs/model-guidance-first.md 第 2 节手法 ⑤⑥）。
-                //   模型看完上面的「改你已有的目标」就会把什么都当目标来改：用户说「进度条颜色再深一点」，
-                //   它会去 amend 验收条，而不是去改代码。
-                + '✗ 反例：用户要改的是**代码里的某个值或某段实现**（按钮颜色深浅、参数取值、修 bug、换文案）——'
-                + '那是干活的细节：直接去改代码、改完跑测试；别动验收条，也别调本工具。'
-                + '★ 判据：看**契约里那条验收本身**要不要增删改（里程碑、约束、目标陈述也算契约本身要改），不是看用户是不是在说这个项目。'
-                + '只有契约本身要增删改，才用 goal_amend。（两件事都有时：先用本工具改验收，再去改代码。）'
-                + '★ 可选参数 execDoc：更新「目标执行文档」（五个小节齐了才落盘，缺一节这次调用会被拒）。',
-            parameters: strictObject({
-                reason: { type: 'string', description: `为什么改（至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）。` },
-                objective: { type: 'string', description: '新的目标陈述（不改就别传）。' },
-                allow: { type: 'array', items: { type: 'string' }, description: '新的允许范围（不给就不改）。' },
-                deny: { type: 'array', items: { type: 'string' }, description: '新的禁止范围（不给就不改）。' },
-                acceptance: ACCEPTANCE_SCHEMA,
-                appendMilestones: {
-                    type: 'array',
-                    items: { type: 'object' },
-                    description: '★ 只加不删的安全路：把这些验收条目**追加到清单末尾**，已有的一条不动。'
-                        + '条目形状与 acceptance 一样：{title, milestones:[{id,title}]}。'
-                        + '★ 与 acceptance **不能同时传**（两条路不能一起走，同时传会被拒）。'
-                        + '★ 什么时候用它：只是想加一条验收/里程碑，不许整段重写 acceptance。'
-                        + '★ 用户说「这个也一起修 / 加进里程碑 / 顺便也做了」时——**哪怕你已经用记忆或别的渠道处理过，也要在这里加一条**：那是一份新增的交付承诺。'
-                        + '反例：把规则只写进记忆就算处理完了，用户会问「我不是说过要一起修吗」。',
-                },
-                confirmReplace: {
-                    type: 'boolean',
-                    description: '★ 确认「这次替换会冲掉已打勾的里程碑，我确认要删」。'
-                        + '不给 → 会被拒（账本一笔都不写，目标和修订号都不变）。'
-                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。'
-                        // ★★★ task-9：光带 confirmReplace **不够**（它是模型自己填的）。
-                        + '★★ 光带它**不放行**：必须先调 ask_user_question 把要作废的**条目标题 + 里程碑 id**'
-                        + '写进问题文本问用户，用户同意后再带 confirmReplace: true 重试。',
-                },
-                plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
-                execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
-            }, ['reason']),
-            output: GOAL_TOOL_OUTPUT,
-            execute: handleAmend,
-        },
-        {
             name: 'goal_accept',
             description: '标记**某一条验收点**（里程碑）已经完成。'
                 + '★ 必须带 evidence：一条**宿主能自己核对**的断言（不必是命令），核对通过才算完成；'
                 + '不通过就拒绝并回真实输出，不许记账。'
-                + '★ 不改契约、不占修订号（改目标用 goal_amend）。index 从 1 起。'
+                + '★ 不改契约、不占修订号（改目标用 goal_contract）。index 从 1 起。'
                 + '★★ 带 milestone = 只标那一个；不带 = 整条验收都标完。'
                 + '★ 标错了就用 revoke:true + reason 撤销。'
                 // ★★ t32 + c1：evidence 的正反例 + **可照抄的证据模板**。

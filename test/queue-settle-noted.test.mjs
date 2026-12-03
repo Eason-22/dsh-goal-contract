@@ -98,8 +98,7 @@ test('★★ noted 的队列条目能被 skip 改成 dropped（本单的真钉�
   });
 
   await tool.execute({ action: 'queue', reason: '先记着' }, exec);
-  const appended = await tool.execute(
-    { action: 'append', appendText: '并入目标的一段', reason: '用户要并进去' },
+  const appended = await tool.execute({ action: 'append', appendText: '并入目标的一段', reason: '用户要并进去' },
     exec,
   );
   assert.equal(appended?.ok, true, '★ append 必须成功');
@@ -155,8 +154,7 @@ test('★★ noted 的队列条目能被改成 done（写路径：settleQueueSta
   });
 
   await tool.execute({ action: 'queue', reason: '先记着' }, exec);
-  const appended = await tool.execute(
-    { action: 'append', appendText: '并入目标的一段', reason: '用户要并进去' },
+  const appended = await tool.execute({ action: 'append', appendText: '并入目标的一段', reason: '用户要并进去' },
     exec,
   );
   assert.equal(appended?.ok, true, '★ append 必须成功');

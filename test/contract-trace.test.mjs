@@ -47,8 +47,7 @@ test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要�
     reason: '用户明确要求挪位置',
   }, EXEC);
 
-  const acked = await toolOf(definitions, 'goal_claim').execute(
-    { reason: '这一轮聊的是文档，契约仍然准确' },
+  const acked = await toolOf(definitions, 'goal_claim').execute({ reason: '这一轮聊的是文档，契约仍然准确' },
     EXEC,
   );
   assert.equal(acked.ok, true, 'ack 应该成功');
@@ -69,13 +68,13 @@ test('★ 留痕：goal_amend 必须留下理由（不是只改内容不记录�
   }, EXEC);
 
   const reason = '用户又加了一条：倒计时要 3 秒';
-  const amended = await toolOf(definitions, 'goal_amend').execute({
+  const amended = await toolOf(definitions, 'goal_contract').execute({ action: 'amend',
     objective: '把浮窗挪到输入框上方，倒计时 3 秒',
     reason,
   }, EXEC);
   assert.equal(amended.ok, true, 'amend 应该成功');
 
-  const history = await toolOf(definitions, 'goal_query').execute({ what: 'history' }, EXEC);
+  const history = await toolOf(definitions, 'goal_query').execute({ action: 'amend', what: 'history' }, EXEC);
   const amendEntry = (history?.entries ?? []).find((e) => String(e.kind ?? '') === 'amend');
   assert.ok(amendEntry, '`amend` 必须落进账本');
   assert.equal(

@@ -192,7 +192,7 @@ test('★★ 真机现场：改措辞（连条目标题一起重写）→ 勾选
     const before = await progress(ledger, sessionId);
     assert.equal(before.milestoneDone, 1, '★ 修订前那一条是勾上的');
 
-    const amended = await toolOf(defs, 'goal_amend').execute({
+    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
         reason: '给这条验收换个更准确的措辞，里程碑 id 不变',
         acceptance: [{ title: ITEM_NEW, milestones: [{ id: MS_OLD.id, title: MS_OLD.title }] }],
     }, exec);
@@ -208,7 +208,7 @@ test('★★ 真机现场：改措辞（连条目标题一起重写）→ 勾选
 test('★★ 真机现场：里程碑 id 换了、标题没换 → 勾选仍在（标题兜底）', async () => {
     const sessionId = 's-migrate-id';
     const { ledger, defs, exec } = await declaredSession(sessionId);
-    const amended = await toolOf(defs, 'goal_amend').execute({
+    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
         reason: '里程碑 id 重新编号，标题不变',
         acceptance: [{ title: ITEM_OLD, milestones: [{ id: 'm7', title: MS_OLD.title }] }],
     }, exec);
@@ -229,7 +229,7 @@ test('★★ 真机现场：id 与标题都换了 → 勾选作废，而且**必
     //   id 与标题都换了 ⇒ 认不出是同一条 ⇒ 这个勾**已经作废** ⇒ 这就是「丢进度」。
     //   以前这条只要求「在附言里警告一下」，等于允许悄悄丢掉已挣到的勾 ——
     //   那正是 6/6 掉 0/6 那个坑的温床。现在口径改成：**不带 confirmReplace 一律拒**。
-    const rejected = await toolOf(defs, 'goal_amend').execute({
+    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
         reason: '这条验收整个换掉了',
         acceptance: [{ title: ITEM_NEW, milestones: [{ id: 'm7', title: '全部测试通过' }] }],
     }, exec);
@@ -243,7 +243,7 @@ test('★★ 真机现场：id 与标题都换了 → 勾选作废，而且**必
     assert.equal(stillThere.milestoneDone, 1, '★★ 被拒时账本一字没写（勾还在）');
 
     // ★ 第二条出路：带 confirmReplace: true → 放行（等于自己下命令删掉这条进度）。
-    const amended = await toolOf(defs, 'goal_amend').execute({
+    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
         reason: '这条验收整个换掉了（用户已确认要删掉旧勾）',
         acceptance: [{ title: ITEM_NEW, milestones: [{ id: 'm7', title: '全部测试通过' }] }],
         confirmReplace: true,
@@ -267,7 +267,7 @@ test('★★ 真机现场：id 与标题都换了 → 勾选作废，而且**必
 test('★★ 只改 objective（没碰 acceptance）→ 不许动任何勾', async () => {
     const sessionId = 's-migrate-objective';
     const { ledger, defs, exec } = await declaredSession(sessionId);
-    const amended = await toolOf(defs, 'goal_amend').execute({
+    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
         reason: '目标陈述写得更具体了一点',
         objective: '修 goal_amend 把已勾选的里程碑冲掉这个缺陷（并补上回归测试）',
     }, exec);

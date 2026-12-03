@@ -127,7 +127,7 @@ function allTools() {
 
 test('★★ t39 schema 漂移（全工具）：每个 goal_* 的**真实返回值**都必须过得了自己的 output.schema', async () => {
     const tools = allTools();
-    assert.ok(tools.length >= 9, `★ 至少要扫到 9 个工具，实际 ${tools.length}`);
+    assert.ok(tools.length >= 8, `★ 至少要扫到 8 个工具，实际 ${tools.length}`);
 
     const problems = [];
     for (const tool of tools) {
@@ -200,7 +200,7 @@ test('★★ t39 schema 漂移守卫不是摆设：欠账条目里塞一个未�
     const ledger = { ...cleanLedger(), debts: async () => [oneDebtRow()] };
     const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
     assert.ok(tool, '★ 必须能拿到 goal_query');
-    const value = await tool.execute({ what: 'debts' }, EXEC);
+    const value = await tool.execute({ action: 'amend', what: 'debts' }, EXEC);
     assert.equal(value.debts?.length, 1, '★ 先要有一条真欠账当底稿');
     assertMatchesSchema(value, tool.output.schema, 'value');
     const dirtied = { ...value, debts: [{ ...value.debts[0], brandNewField: 1 }] };
@@ -223,7 +223,7 @@ test('★★ t39 schema 漂移复现：把 goal_debts 的 check 声明删掉 →
     };
     const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
     assert.ok(tool, '★ 必须能拿到 goal_debts');
-    const value = await tool.execute({ what: 'debts' }, EXEC);
+    const value = await tool.execute({ action: 'amend', what: 'debts' }, EXEC);
     assert.equal(value.debts?.length, 1, '★ fixture 里得真有一条欠账，否则反证等于空转');
 
     const broken = JSON.parse(JSON.stringify(tool.output.schema));
@@ -242,7 +242,7 @@ test('★★ t39 全部工具都配了 output.schema（register 时否则会静�
         // ★ 再用文件账本跑一遍，确保「换一种账本实现」也不炸（真机就是文件账本）
         const ledger = createLedger(fileLedgerPort({ file: path.join(workspace, 'ledger.json'), logger: { warn() {} } }));
         const tools = buildGoalToolDefinitions({ ledger });
-        assert.ok(tools.length >= 9, `★ 文件账本下也要有 9 个工具，实际 ${tools.length}`);
+        assert.ok(tools.length >= 8, `★ 文件账本下也要有 8 个工具，实际 ${tools.length}`);
         for (const tool of tools) {
             assert.ok(tool.output?.schema, `${tool.name}: 缺 output.schema`);
             assert.equal(typeof tool.output.render, 'function', `${tool.name}: 缺 output.render`);
@@ -258,7 +258,7 @@ test('★★ t40 空账本命中：新会话还没有任何契约记录时，goa
     const tools = allTools();
     const tool = tools.find((item) => item.name === 'goal_query');
     assert.ok(tool, '★ 必须能拿到 goal_query');
-    const value = await tool.execute({ what: 'history' }, EXEC);
+    const value = await tool.execute({ action: 'amend', what: 'history' }, EXEC);
     assert.equal(value.ok, true, '★ 空账本也要正常返回（不是报错）');
     assert.equal(value.count, 0, '★ 空账本 count=0');
     assert.equal(typeof value.contract, 'object', '★★ contract 必须是对象（不能是 null —— 那会被宿主判 invalid output）');

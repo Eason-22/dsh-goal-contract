@@ -112,13 +112,13 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
-  const amend = defs.find((def) => def.name === 'goal_amend');
+  const amend = defs.find((def) => def.name === 'goal_contract');
 
-  await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  await declare.execute({ action: 'amend', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '诞生一条 + 完成时记一条');
 
-  const back = await amend.execute({
+  const back = await amend.execute({ action: 'amend',
     reason: '重新开工：目标要再改一版',
     acceptance: ['每次变化都有记录', '重开也要留痕'],
   }, EXEC);
@@ -128,7 +128,7 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   assert.equal(phases.length, 3, '★★ amend 把状态从 complete 改回 active 必须再记一条');
   assert.equal(phases[2].from, 'complete');
   assert.equal(phases[2].to, 'active');
-  assert.match(String(phases[2].reason), /goal_amend/u, '★ 原因写清是 amend 触发的');
+  assert.match(String(phases[2].reason), /goal_contract/u, '★ 原因写清是 amend 触发的');
   assert.equal(reduceGoalState(await ledger.history(GOAL)).state, 'active', '★ 归约结果确实是 active');
 });
 
@@ -202,8 +202,8 @@ test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1
 
 test('★★ t43 反证：active→active 与 →空 不记；空→active 与 active→complete 必须记', async () => {
   const { phaseChangeRecord } = await import('../src/rules.js');
-  assert.equal(phaseChangeRecord('active', 'active', 'goal_amend').changed, false, '★★ active → active 不算变化');
-  assert.equal(phaseChangeRecord('active', '', 'goal_amend').changed, false, '★★ → 空 不算变化（清空不是业务事件）');
+  assert.equal(phaseChangeRecord('active', 'active', 'goal_contract').changed, false, '★★ active → active 不算变化');
+  assert.equal(phaseChangeRecord('active', '', 'goal_contract').changed, false, '★★ → 空 不算变化（清空不是业务事件）');
   assert.equal(phaseChangeRecord('', '', 'goal_declare').changed, false, '★ 空 → 空 不算变化');
   const born = phaseChangeRecord('', 'active', 'goal_declare');
   assert.equal(born.changed, true, '★★ 空 → active 必须算变化（目标诞生）');

@@ -50,7 +50,7 @@ test('★ T1：目标已标完成时 goal_amend 只改 allow/deny → 原生目�
       },
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_amend');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须真的注册上 goal_amend');
   const exec = { agent: { session: { id: 's-amend-complete' } } };
   // 账本：先声明（phase=active）→ 再标完成（phase=complete）。
@@ -79,8 +79,7 @@ test('★ T1：目标已标完成时 goal_amend 只改 allow/deny → 原生目�
   );
 
   // ★ 只改 allow/deny —— 不动 objective、不动 acceptance（老判据在这一路上不会触发）。
-  const amended = await tool.execute(
-    { reason: '用户要求把允许范围收窄一点，验收标准不变', allow: ['src/**'], deny: ['dist/**'] },
+  const amended = await tool.execute({ action: 'amend', reason: '用户要求把允许范围收窄一点，验收标准不变', allow: ['src/**'], deny: ['dist/**'] },
     exec,
   );
   assert.equal(amended?.ok, true, `★ 修订必须成功：${String(amended?.message ?? '')}`);
@@ -104,7 +103,7 @@ test('★ T1：目标已标完成时 goal_amend 只改 allow/deny → 原生目�
   assert.equal(resyncs[0].to, 'active', '★ to = 重同步后的 phase（原生目标回到进行中）');
   assert.match(
     String(resyncs[0].reason ?? ''),
-    /goal_amend/u,
+    /goal_contract/u,
     '★ reason 要说清是 goal_amend 触发的这次重同步',
   );
 
@@ -129,7 +128,7 @@ test('★ T2：目标还在进行中时 goal_amend 只改 allow/deny → 原生�
       },
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_amend');
+  const tool = defs.find((one) => one.name === 'goal_contract');
   assert.ok(tool, '★ 必须真的注册上 goal_amend');
   const exec = { agent: { session: { id: 's-amend-active' } } };
   await ledger.append({
@@ -147,8 +146,7 @@ test('★ T2：目标还在进行中时 goal_amend 只改 allow/deny → 原生�
     '★ 前置条件：账本状态是「进行中」（这次修订没有把 phase 拉回去）',
   );
 
-  const amended = await tool.execute(
-    { reason: '用户要求把禁止范围补一条，验收标准不变', allow: ['src/**'], deny: ['dist/**'] },
+  const amended = await tool.execute({ action: 'amend', reason: '用户要求把禁止范围补一条，验收标准不变', allow: ['src/**'], deny: ['dist/**'] },
     exec,
   );
   assert.equal(amended?.ok, true, `★ 修订必须成功：${String(amended?.message ?? '')}`);

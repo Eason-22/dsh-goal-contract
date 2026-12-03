@@ -46,8 +46,7 @@ test('★★ ① 按 id 销账成功：账本里那一条变 done，且**只有�
     }
 
     const before = (await ledger.history('s-sq-1', 500)).length;
-    const result = await tool.execute(
-        { action: 'settleQueue', id: makeQueueId('把结算流程的提示文案改短一些'), status: 'done', reason: '已经改完了' },
+    const result = await tool.execute({ action: 'settleQueue', id: makeQueueId('把结算流程的提示文案改短一些'), status: 'done', reason: '已经改完了' },
         exec,
     );
     assert.equal(result?.ok, true, '★ 按 id 销账必须成功');
@@ -117,8 +116,7 @@ test('★★ ② 按文字片段销账：三条 open 里挑中**对的那条**�
     );
 
     // ★ 与中间那条只差一个字 → 按 id 匹配不上 → 走「按文字挑最像的」。
-    const result = await tool.execute(
-        { action: 'settleQueue', text: '把结算流程的提示文案改短一些', status: 'dropped', reason: '这条路走不通，不做了' },
+    const result = await tool.execute({ action: 'settleQueue', text: '把结算流程的提示文案改短一些', status: 'dropped', reason: '这条路走不通，不做了' },
         exec,
     );
     assert.equal(result?.ok, true, '★ 按文字销账必须成功');
@@ -177,8 +175,7 @@ test('★★★ ③ 按文字挑不中：明确失败 + **账本一条都不写*
     }
 
     const before = (await ledger.history('s-sq-3', 500)).length;
-    const result = await tool.execute(
-        { action: 'settleQueue', text: '今天天气不错', status: 'done', reason: '想销一条' },
+    const result = await tool.execute({ action: 'settleQueue', text: '今天天气不错', status: 'done', reason: '想销一条' },
         exec,
     );
     assert.equal(result?.ok, false, '★★★ 挑不中必须失败（不许静默）');
@@ -219,8 +216,7 @@ test('★★★ ④ 按 id 找不到：明确失败 + **账本一条都不写**�
     });
 
     const before = (await ledger.history('s-sq-4', 500)).length;
-    const result = await tool.execute(
-        { action: 'settleQueue', id: 'q-doesnotexist', status: 'done', reason: '想销一条' },
+    const result = await tool.execute({ action: 'settleQueue', id: 'q-doesnotexist', status: 'done', reason: '想销一条' },
         exec,
     );
     assert.equal(result?.ok, false, '★★★ id 找不到必须失败');
@@ -253,8 +249,7 @@ test('★★ ⑤ 参数校验：status 不在白名单 / reason 为空 / 没给�
     const before = (await ledger.history('s-sq-5', 500)).length;
 
     // ① status 不在白名单里（noted / open 都不许从这里销）。
-    const badStatus = await tool.execute(
-        { action: 'settleQueue', text: '甲', status: 'noted', reason: '想销一条' },
+    const badStatus = await tool.execute({ action: 'settleQueue', text: '甲', status: 'noted', reason: '想销一条' },
         exec,
     );
     assert.equal(badStatus?.ok, false, '★★ status 不在白名单必须失败');
@@ -271,8 +266,7 @@ test('★★ ⑤ 参数校验：status 不在白名单 / reason 为空 / 没给�
     assert.match(String(noTarget?.message ?? ''), /要销哪条/u, '★★ 要说清要给 id 或 text');
 
     // ④ 多余字段（白名单外的字段一律拒 —— 不许当没看见）。
-    const extra = await tool.execute(
-        { action: 'settleQueue', text: '甲', status: 'done', reason: '想销一条', hack: 'x' },
+    const extra = await tool.execute({ action: 'settleQueue', text: '甲', status: 'done', reason: '想销一条', hack: 'x' },
         exec,
     );
     assert.equal(extra?.ok, false, '★★ 多余字段必须失败');

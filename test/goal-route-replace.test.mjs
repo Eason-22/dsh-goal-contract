@@ -51,8 +51,7 @@ test('★★ t31 goal_route replace：有契约 + 有待处理路由 → 整段�
     accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
   });
 
-  const replaced = await tool.execute(
-    { action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
+  const replaced = await tool.execute({ action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
     exec,
   );
 

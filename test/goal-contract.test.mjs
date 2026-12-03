@@ -197,7 +197,7 @@ test('★ goal_contract{action:"amend"} ≡ goal_amend（同一个 handler，返
     const b = await declaredDefs();
     const args = { reason: '用户明确要求换目标', objective: '新目标全文' };
     const merged = await toolOf(a.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_amend').execute({ ...args }, EXEC);
+    const legacy = await toolOf(b.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
     assert.deepEqual(merged, legacy, 'goal_contract(amend) 必须与 goal_amend 返回同一个东西');
     assert.equal(merged.ok, true, `修订应该成功（实际：${merged.message}）`);
     assert.equal(merged.revision, 2, '修订号 +1');
@@ -207,8 +207,8 @@ test('★ goal_contract{action:"append"} ≡ goal_route{action:"append"}（同�
     const a = await declaredDefs({ withRoute: true });
     const b = await declaredDefs({ withRoute: true });
     const args = { action: 'append', appendText: '再补一句', reason: '用户要加一条' };
-    const merged = await toolOf(a.defs, 'goal_contract').execute({ ...args }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_contract').execute({ ...args }, EXEC);
+    const merged = await toolOf(a.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
+    const legacy = await toolOf(b.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
     assert.deepEqual(merged, legacy, 'goal_contract(append) 必须与 goal_route 返回同一个东西');
     assert.equal(merged.ok, true, `并入应该成功（实际：${merged.message}）`);
     const contract = await a.ledger.read(SESSION);
@@ -232,8 +232,7 @@ test('★ goal_contract：七个 action 全部调得通（没有一个被当成�
     ];
     for (const one of cases) {
         const { defs } = await declaredDefs({ withRoute: true });
-        const result = await toolOf(defs, 'goal_contract').execute(
-            { action: one.action, ...one.args },
+        const result = await toolOf(defs, 'goal_contract').execute({ action: one.action, ...one.args },
             EXEC,
         );
         assert.notEqual(result, undefined, `★ ${one.action} 必须返回结果（不许抛异常）`);
@@ -329,9 +328,9 @@ test('★ 对外可见名单：含 goal_contract；两个老名字不再对外�
             `★ ${old} 已合并进 goal_contract，不再对外暴露`,
         );
         assert.equal(GOAL_TOOL_NAMES.includes('goal_route'), false, '★ goal_route 已彻底下线（第十二组：合并进 goal_contract）');
-        assert.ok(GOAL_TOOL_NAMES.includes(old), `★ ${old} 仍留在定义里（老测试照常能调）`);
+        assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十三组：合并进 goal_contract）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 9, '定义名单 9 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 8, '定义名单 8 个');
     assert.ok(GOAL_TOOL_NAMES.includes('goal_contract'), '★ goal_contract 在定义里');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {

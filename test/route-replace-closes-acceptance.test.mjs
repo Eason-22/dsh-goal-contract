@@ -63,8 +63,7 @@ test('★★ task-20 replace：旧验收没做完 → 当场拒，账本逐条�
     });
     const before = await ledger.history('s-r20-1');
 
-    const rejected = await tool.execute(
-        { action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
+    const rejected = await tool.execute({ action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
         exec,
     );
 
@@ -149,8 +148,7 @@ test('★★ task-20 replace：旧验收全做完 → 自动写结案记录，�
     });
     const before = await ledger.history('s-r20-2');
 
-    const replaced = await tool.execute(
-        { action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
+    const replaced = await tool.execute({ action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
         exec,
     );
 
@@ -224,8 +222,7 @@ test('★★ task-20 replace：旧验收为空 → 放行，且不写结案记�
     });
     const before = await ledger.history('s-r20-3');
 
-    const replaced = await tool.execute(
-        { action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
+    const replaced = await tool.execute({ action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
         exec,
     );
 
@@ -270,8 +267,7 @@ test('★★ task-20 append 不受这道闸影响：验收没做完也照样追�
     });
 
     // 「条 A」一条都没勾（正是 replace 会被拦的状态）—— append 照样放行。
-    const appended = await tool.execute(
-        { action: 'append', appendText: '再加一句', reason: '用户要补一段' },
+    const appended = await tool.execute({ action: 'append', appendText: '再加一句', reason: '用户要补一段' },
         exec,
     );
 

@@ -944,8 +944,7 @@ test('F-E 标完成被拒：账本里留一条 complete-blocked（面板上查�
     const definitions = buildGoalToolDefinitions({ ledger: service.ledger });
     // ★ 先声明契约（没有契约时 goal_complete 早早就拒了，压根到不了欠账闸）。
     const declare = definitions.find((tool) => tool.name === 'goal_declare');
-    await declare.execute(
-      { objective: '把欠账清单做完', allow: ['**'], deny: [], acceptance: ['欠账能看清'] },
+    await declare.execute({ objective: '把欠账清单做完', allow: ['**'], deny: [], acceptance: ['欠账能看清'] },
       { agent: { session: { id: 's1' } } },
     );
     await service.debts.add({
@@ -1245,8 +1244,7 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
     const service = apply(ctx, { stateDir: dir });
     const definitions = buildGoalToolDefinitions({ ledger: service.ledger });
     const exec = { agent: { session: { id: 's1' } } };
-    await definitions.find((tool) => tool.name === 'goal_declare').execute(
-      { objective: '把欠账清单做完', allow: ['**'], deny: [], acceptance: ['欠账能看清'] },
+    await definitions.find((tool) => tool.name === 'goal_declare').execute({ objective: '把欠账清单做完', allow: ['**'], deny: [], acceptance: ['欠账能看清'] },
       exec,
     );
     await definitions.find((tool) => tool.name === 'goal_todo').execute({ action: 'owe', type: 'promise', content: '补 README', evidence: 'docs/README.md' },

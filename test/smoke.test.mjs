@@ -416,8 +416,7 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
     );
     await new Promise((resolve) => { setTimeout(resolve, 5); });
   USER_SPOKE_AT.set('s1', Date.now()); // ★ 用户在闸问过之后回了一句 → 许可成立
-    const amended = await amendTool.execute(
-      { action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
+    const amended = await amendTool.execute({ action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
       exec,
     );
     assert.equal(amended.ok, true, '有问句卡也不该拦（只标记）');
@@ -466,8 +465,7 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
     );
     await new Promise((resolve) => { setTimeout(resolve, 5); });
   USER_SPOKE_AT.set('s1', Date.now()); // ★ 用户在闸问过之后回了一句 → 许可成立
-    const amended = await amendTool.execute(
-      { action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
+    const amended = await amendTool.execute({ action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' },
       exec,
     );
     assert.equal(amended.ok, true, '没有问句卡也不拦（口头同意也合法）');

@@ -130,8 +130,7 @@ test('★★★ t62 ③ 对照组：显式 goal_contract_claim 行为不变（�
         const { registered } = makeHarness(dir);
         const tool = registered.find((item) => item.name === 'goal_claim');
         assert.ok(tool, '★ goal_claim 必须被真的注册');
-        const result = await tool.execute(
-            { repo: dir, scope: ['src/a.js'] },
+        const result = await tool.execute({ action: 'amend', repo: dir, scope: ['src/a.js'] },
             { agent: { session: { id: 'sess-claim-ctl' } } },
         );
         assert.equal(result.ok, true, '★ 显式 claim 照旧成功');

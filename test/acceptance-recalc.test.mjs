@@ -69,7 +69,7 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger });
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const amend = defs.find((def) => def.name === 'goal_amend');
+  const amend = defs.find((def) => def.name === 'goal_contract');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
   await declareContract(declare, ['条 A', '条 B']);
@@ -84,7 +84,7 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
     by: 'model',
   });
 
-  const amended = await amend.execute({
+  const amended = await amend.execute({ action: 'amend',
     objective: '把里程碑 1 换成另一条路线',
     acceptance: ['条 A'],
     reason: REASON,
@@ -125,12 +125,12 @@ test('★★ 重算不绕判定：降级不再拦 → amend 照常执行、账�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger, downgradeApproved: async () => false });
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const amend = defs.find((def) => def.name === 'goal_amend');
+  const amend = defs.find((def) => def.name === 'goal_contract');
 
   await declareContract(declare, ['条 A', '条 B']);
   const before = await ledger.currentRevision(GOAL);
 
-  const allowed = await amend.execute({
+  const allowed = await amend.execute({ action: 'amend',
     objective: '把里程碑 1 换成另一条路线',
     acceptance: ['条 A'],
     reason: REASON,
@@ -157,7 +157,7 @@ test('★★ 反证（端到端）：只追加验收条时 amend 不重算、不
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger });
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const amend = defs.find((def) => def.name === 'goal_amend');
+  const amend = defs.find((def) => def.name === 'goal_contract');
 
   await declareContract(declare, ['条 A']);
   await ledger.append({
@@ -170,7 +170,7 @@ test('★★ 反证（端到端）：只追加验收条时 amend 不重算、不
     by: 'model',
   });
 
-  const appended = await amend.execute({
+  const appended = await amend.execute({ action: 'amend',
     acceptance: ['条 A', '条 B'],
     reason: '用户又加了一条验收条件',
   }, EXEC);

@@ -117,7 +117,7 @@ test('★★★ t56 真实 handler：goal_contract_claim 一次调用返回 acke
         assert.ok(tool.output && tool.output.schema && typeof tool.output.render === 'function');
 
         // ★ 按拒绝文案里那条命令**原样**调用一次（给了 repo ⇒ 走合并闸那条路）。
-        const result = await tool.execute({ reason: '登记这次要动的范围', repo: dir, scope: ['src/a.js'] }, { sessionId: 'sess-t56' });
+        const result = await tool.execute({ action: 'amend', reason: '登记这次要动的范围', repo: dir, scope: ['src/a.js'] }, { sessionId: 'sess-t56' });
         assert.equal(result.ok, true);
         assert.equal(result.acked, true, '★ 一次调用必须同时完成对账');
         assert.equal(Array.isArray(result.board.occupations), true, '★ 要返回看板');
@@ -225,7 +225,7 @@ test('★★★ t59 会话 id 走 goalIdOf：登记进看板 + 账本 goalId 是
         const tool = handlers.registered.find((item) => item.name === 'goal_claim');
         assert.ok(tool, '必须先注册到 goal_claim');
         // ★ 真实执行上下文形状：会话 id 在 `exec.agent.session.id`（goalIdOf 就是这么读的）。
-        const result = await tool.execute({ repo: dir, scope: ['src/ledger.js'] }, { agent: { session: { id: 'sess-t59' } } });
+        const result = await tool.execute({ action: 'amend', repo: dir, scope: ['src/ledger.js'] }, { agent: { session: { id: 'sess-t59' } } });
         assert.equal(result.ok, true, '★ 有会话 id 时必须成功');
         assert.equal(result.acked, true, '★ 对账必须真的记下');
         // ★ 登记生效：看板里能看到自己。
@@ -279,7 +279,7 @@ test('★★★ t59 拿不到会话 id：返回 ok:false，且账本条目一条
         };
         const before = countEntries();
         // ★ 空执行上下文：拿不到任何会话 id。
-        const result = await tool.execute({ repo: dir, scope: ['src/a.js'] }, {});
+        const result = await tool.execute({ action: 'amend', repo: dir, scope: ['src/a.js'] }, {});
         assert.equal(result.ok, false, '★★ 拿不到会话 id 时必须明确失败（不许静默写脏数据）');
         assert.match(String(result.message), /拿不到当前会话标识/u, '要说清为什么没登记');
         assert.equal(countEntries(), before, '★★ 账本条目数不许增加（不许写 goalId=unknown）');
@@ -294,8 +294,8 @@ test('★★★ t59 连续调用两次：不产生重复脏记录（每条 goalI
         const handlers = makeHarness(dir);
         const tool = handlers.registered.find((item) => item.name === 'goal_claim');
         const exec = { agent: { session: { id: 'sess-twice' } } };
-        await tool.execute({ repo: dir, scope: ['src/a.js'] }, exec);
-        const second = await tool.execute({ repo: dir, scope: ['src/b.js'] }, exec);
+        await tool.execute({ action: 'amend', repo: dir, scope: ['src/a.js'] }, exec);
+        const second = await tool.execute({ action: 'amend', repo: dir, scope: ['src/b.js'] }, exec);
         assert.equal(second.ok, true);
         // 登记表按会话去重：同一会话只留一条（不会越点越多）。
         assert.equal(

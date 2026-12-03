@@ -73,16 +73,16 @@ test('★★ goal_query 行首是顺序编号（#1 #2 #3…），不是 revision
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_declare');
-  const amend = defs.find((def) => def.name === 'goal_amend');
+  const amend = defs.find((def) => def.name === 'goal_contract');
   const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
-  const declared = await declare.execute({
+  const declared = await declare.execute({ action: 'amend',
     objective: '把流水编号改对',
     acceptance: ['编号从 1 起连续'],
   }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
-  await amend.execute({ reason: REASON, acceptance: ['编号从 1 起连续', '多行流水编号不重复'] }, EXEC);
+  await amend.execute({ action: 'amend', reason: REASON, acceptance: ['编号从 1 起连续', '多行流水编号不重复'] }, EXEC);
   await milestone.execute({ action: 'milestone', what: '改完了编号' }, EXEC);
 
   const shown = await historyTool.execute({ what: 'history' }, EXEC);

@@ -293,8 +293,7 @@ test('★★ handleAccept：证据命令的执行目录 = 会话工作区（不�
     },
   });
   const accept = defs.find((def) => def.name === 'goal_accept');
-  const result = await accept.execute(
-    { index: 1, evidence: 'node check.mjs' },
+  const result = await accept.execute({ index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: dir } } },
   );
   assert.equal(result.ok, true, `标完成必须成功（实际：${result.message}）`);
@@ -323,8 +322,7 @@ test('★★ handleAccept：注入的 sessionWorkspace 优先于 exec 里的根�
     },
   });
   const accept = defs.find((def) => def.name === 'goal_accept');
-  const result = await accept.execute(
-    { index: 1, evidence: 'node check.mjs' },
+  const result = await accept.execute({ index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: b } } },
   );
   assert.equal(result.ok, true);
@@ -350,8 +348,7 @@ test('★ handleAccept：cwd 仍然**不是**工具参数（模型传了也不�
     },
   });
   const accept = defs.find((def) => def.name === 'goal_accept');
-  const result = await accept.execute(
-    { index: 1, evidence: 'node check.mjs', cwd: evil },
+  const result = await accept.execute({ index: 1, evidence: 'node check.mjs', cwd: evil },
     { agent: { session: { id: 's1', cwd: dir } } },
   );
   assert.equal(result.ok, true);
@@ -441,12 +438,10 @@ test('★★ A5-F1：走**真注册路径**（registerGoalTools）时，sessionW
 
   const accept = registered.get('goal_item');
   assert.ok(accept, '★ goal_item 要被真注册出来');
-  await registered.get('goal_lifecycle').execute(
-    { action: 'declare',  objective: '看板目标', acceptance: ['跑通测试套件'] },
+  await registered.get('goal_lifecycle').execute({ action: 'declare',  objective: '看板目标', acceptance: ['跑通测试套件'] },
     { agent: { session: { id: 's1', cwd: execB } } },
   );
-  const result = await accept.execute(
-    { action: 'accept', index: 1, evidence: 'node check.mjs' },
+  const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: execB } } },
   );
 

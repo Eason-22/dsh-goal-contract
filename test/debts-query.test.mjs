@@ -252,7 +252,7 @@ test('★ 工具的输出 schema 里声明了 ledgerHealth（严格三值）', (
  */
 test('★★ t38 真机事故回归：goal_debts 的**真实返回值**必须过得了它自己的 output.schema', async () => {
     const tool = queryTool(fileLedger(FIXTURE));
-    const result = await tool.execute({ what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
     // ★ 这一句就是宿主在真机上做的事 —— 漂移一个字段就当场红。
     assertMatchesSchema(result, tool.output.schema, 'value');
@@ -266,7 +266,7 @@ test('★★ t38 真机事故回归：goal_debts 的**真实返回值**必须过
 
 test('★★ t38 校验器不是摆设：多一个未声明字段必须当场抓到', async () => {
     const tool = queryTool(fileLedger(FIXTURE));
-    const result = await tool.execute({ what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
     const dirtied = {
         ...result,
         debts: result.debts.map((debt, i) => (i === 0 ? { ...debt, unexpectedField: 1 } : debt)),

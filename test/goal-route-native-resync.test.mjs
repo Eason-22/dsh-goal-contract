@@ -73,8 +73,7 @@ test('★ task-18 用例①：goal_route 的 reopen 与 add **各**留一条 nat
     accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
   });
 
-  const reopened = await toolReopen.execute(
-    { action: 'reopen', reopenText: '第 1 条', reason: '旧功能又坏了' },
+  const reopened = await toolReopen.execute({ action: 'reopen', reopenText: '第 1 条', reason: '旧功能又坏了' },
     execReopen,
   );
   assert.equal(reopened?.ok, true, `★ reopen 必须成功：${String(reopened?.message ?? '')}`);
@@ -124,8 +123,7 @@ test('★ task-18 用例①：goal_route 的 reopen 与 add **各**留一条 nat
     to: { objective: '原始目标', allow: [], deny: [], acceptance: ['跑通测试'] },
   });
 
-  const added = await toolAdd.execute(
-    { action: 'add', addText: '新增一条里程碑', reason: '要的是新东西' },
+  const added = await toolAdd.execute({ action: 'add', addText: '新增一条里程碑', reason: '要的是新东西' },
     execAdd,
   );
   assert.equal(added?.ok, true, `★ add 必须成功：${String(added?.message ?? '')}`);
@@ -186,8 +184,7 @@ test('★ task-18 用例②：原生重同步降级 → 那条 native-resync 必
     accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
   });
 
-  const reopened = await tool.execute(
-    { action: 'reopen', reopenText: '第 1 条', reason: '旧功能又坏了' },
+  const reopened = await tool.execute({ action: 'reopen', reopenText: '第 1 条', reason: '旧功能又坏了' },
     exec,
   );
   assert.equal(reopened?.ok, true, '★ 降级不许把这次路由搞挂（看板照旧写）');
@@ -271,8 +268,7 @@ test('★ task-18 用例③：native-resync 留痕失败**不许**拖垮这次�
     accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
   });
 
-  const reopened = await tool.execute(
-    { action: 'reopen', reopenText: '第 1 条', reason: '旧功能又坏了' },
+  const reopened = await tool.execute({ action: 'reopen', reopenText: '第 1 条', reason: '旧功能又坏了' },
     exec,
   );
   assert.equal(reopened?.ok, true, '★ 留痕失败不许把这次路由搞挂');

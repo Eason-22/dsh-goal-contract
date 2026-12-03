@@ -245,7 +245,7 @@ test('★★ t5：模型用 goal_amend 把里程碑标成已完成 → **放行*
   }, EXEC);
   assert.equal(declaredResult.ok, true, `声明契约必须成功（实际：${declaredResult.message}）`);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_amend').execute({
+  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
     reason: '这条其实已经做完了，我先标上',
     acceptance: MILESTONE_ACCEPTANCE_M1_DONE,
   }, EXEC);
@@ -267,7 +267,7 @@ test('★★ t5：拿到人类许可后，同一个「标成已完成」照常�
     acceptance: MILESTONE_ACCEPTANCE,
   }, EXEC);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_amend').execute({
+  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
     reason: '用户已点头：这条确实做完了',
     acceptance: MILESTONE_ACCEPTANCE_M1_DONE,
   }, EXEC);
@@ -637,7 +637,7 @@ test('★★ t13 F-L：继承链保全 milestones[].done —— 放行前后都�
 test('★★ 降级不再拦：goal_amend 缩减验收标准 → **放行**、账本照记', async () => {
   const { ledger, defs } = await declared({ downgradeApproved: async () => false });
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_amend').execute({
+  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
     reason: '想先把验收标准降一降，做不完',
     acceptance: ['里程碑一：跑通测试'],
   }, EXEC);
@@ -658,7 +658,7 @@ test('★★ 降级不再拦：goal_amend 缩减验收标准 → **放行**、�
 test('★★ 拿到人类许可后，同一个降级照常执行（并真的写进账本）', async () => {
   const { ledger, defs } = await declared({ downgradeApproved: async () => true });
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_amend').execute({
+  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
     reason: '用户已点头：先只做第一条里程碑',
     acceptance: ['里程碑一：跑通测试'],
   }, EXEC);
@@ -678,13 +678,13 @@ test('★★ 拿到人类许可后，同一个降级照常执行（并真的写�
 
 test('★★ 普通 amend（只追加验收条 / 只改 allow）不需要人类点头，照常执行', async () => {
   const { defs } = await declared({ downgradeApproved: async () => false });
-  const appended = await toolOf(defs, 'goal_amend').execute({
+  const appended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
     reason: '追加一条新的验收条件',
     acceptance: [...ACCEPTANCE, '里程碑四：写回归用例'],
   }, EXEC);
   assert.equal(appended.ok, true, `★★ 追加不该被降级闸拦（实际：${appended.message}）`);
 
-  const scopeOnly = await toolOf(defs, 'goal_amend').execute({
+  const scopeOnly = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
     reason: '只调允许范围，不动验收',
     allow: ['plugins/dsh-goal-contract/src/rules.js'],
   }, EXEC);
@@ -875,7 +875,7 @@ test('★★★ t69 接线守卫：注入 registerGoalTools 的每个键都必�
 test('★★★ t69 工具层：未注入降级许可 → 改写目标照常放行（2026-11-14 起不再 fail-closed）', async () => {
   const { ledger, defs } = await declared();
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const amended = await toolOf(defs, 'goal_amend').execute({
+  const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
@@ -891,14 +891,14 @@ test('★★★ t69 工具层：未注入降级许可 → 改写目标照常放�
 
 test('★★★ t69 工具层：注入「未许可」也放行，注入「已许可」也放行（回调不再参与判定）', async () => {
   const denied = await declared({ downgradeApproved: async () => false });
-  const passedAnyhow = await toolOf(denied.defs, 'goal_amend').execute({
+  const passedAnyhow = await toolOf(denied.defs, 'goal_contract').execute({ action: 'amend',
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
   assert.equal(passedAnyhow.ok, true, `★★ 回调说「没许可」也必须放行（实际：${passedAnyhow.message}）`);
 
   const allowed = await declared({ downgradeApproved: async () => true });
-  const accepted = await toolOf(allowed.defs, 'goal_amend').execute({
+  const accepted = await toolOf(allowed.defs, 'goal_contract').execute({ action: 'amend',
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);

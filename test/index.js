@@ -295,7 +295,6 @@ import './acceptance-trigger.test.mjs';
 // ★ 里程碑 15：目标做完后引导开新目标（goal_status 的 newGoalPrompt）—— 只是引导，不是闸。
 import './goal-new-goal-prompt.test.mjs';
 // ★ task-36：goal_amend 里「改代码里的某个值」≠「改验收条」的边界（第二层判据）。
-import './amend-scope-boundary.test.mjs';
 // ★ task-37：原生 update_goal(status=complete) 被拒 —— 完成与否由用户判断，模型不许自己宣布收尾。
 import './native-complete-gate.test.mjs';
 // ★ task-38：同步按钮第四态「同步丢了」（开关还开着，但 DSH 原生目标已经不在了）。

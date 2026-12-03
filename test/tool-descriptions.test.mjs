@@ -36,7 +36,7 @@ const MAX_CODEPOINTS = 700;
 
 // 新增段落的起始标记（写进文案里，本身就是契约的一部分）。
 const MARKERS = {
-    goal_amend: '★★ 什么时候用：',
+
     goal_accept: '★★ evidence 怎么写：',
 };
 
@@ -50,19 +50,12 @@ const textOf = (name) => definitions.find((d) => d.name === name).description;
 // 从新增段落的标记处切到结尾。找不到标记就当场报错 ——
 // indexOf 返回 -1 时 slice(-1) 会取到最后一个字符，那会让断言假绿。
 const newSegmentOf = (name, text) => {
-    const at = text.indexOf(MARKERS[name]);
+    const marker = MARKERS[name];
+    if (marker === undefined) return text;
+    const at = text.indexOf(marker);
     assert.ok(at >= 0, `${name} 的 description 里找不到新增段落标记「${MARKERS[name]}」`);
     return text.slice(at);
 };
-
-test('goal_amend 的 description 给出「改已有目标 vs 另一件事」的判据与反例', () => {
-    const text = textOf('goal_amend');
-    assert.ok(text.includes(MARKERS.goal_amend), 'goal_amend 要有判据段落');
-    assert.ok(text.includes('改你已有的目标'), 'goal_amend 的判据要写清「改你已有的目标」');
-    assert.ok(text.includes('另一件事'), 'goal_amend 的反例要点名「另一件事」');
-    assert.ok(text.includes('goal_contract'), 'goal_amend 的反例要指向 goal_contract');
-    assert.ok(text.includes('goal_query'), 'goal_amend 要说清 amend 之后用 goal_query 核对');
-});
 
 test('goal_contract 的 description 给出「改现有目标 vs 另起一件事」的判据，且不再点名已下线的工具', () => {
     const text = textOf('goal_contract');
@@ -90,7 +83,6 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
     const acceptTextNoConst = acceptText.replace(MILESTONE_PLAN_SYNC_REQUIREMENT, '');
 
     const segments = [
-        ['goal_amend', newSegmentOf('goal_amend', textOf('goal_amend'))],
         ['goal_accept', newSegmentOf('goal_accept', acceptTextNoConst)],
     ];
     for (const [name, segment] of segments) {
@@ -101,7 +93,7 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
     }
 
     const texts = [
-        ['goal_amend', textOf('goal_amend')],
+        ['goal_contract', textOf('goal_contract')],
         ['goal_accept', acceptText],
     ];
     for (const [name, text] of texts) {
@@ -113,7 +105,8 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
     }
 
     // 既有文案逐字保留（本次只追加，不改写）。
-    assert.ok(textOf('goal_amend').includes('修订目标契约。必须写清理由'), 'goal_amend 的原有句子不许丢');
+    // ★ 第十三组：goal_amend 的原文案随工具一起下线，改契约的判据已由 goal_contract 里的「① amend」那一段承接。
+    assert.ok(textOf('goal_contract').includes('**amend**'), 'goal_contract 必须写清 amend 这一路怎么用');
     // ★ 老 goal_route 已下线（第十二组），它那几句「① append：…」整段随定义一起删除；
     //   路由动作本身仍在 goal_contract 里，判据段落已由上面那条用例守着。
     assert.ok(textOf('goal_contract').includes('另起一件事'), 'goal_contract 的路由判据不许丢');

@@ -65,8 +65,7 @@ test('★★ ① 正常销账：按 id 匹配得上 → replace 走 append 语�
     by: 'model',
   });
 
-  const replaced = await tool.execute(
-    { action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
+  const replaced = await tool.execute({ action: 'replace', replaceText: '新目标全文', reason: '用户要换目标' },
     exec,
   );
   assert.equal(replaced?.ok, true, '★ replace 必须成功');

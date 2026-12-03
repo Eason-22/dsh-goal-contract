@@ -163,14 +163,14 @@ test('★ what 不认识 → 如实说清三个合法值（ok=false，不抛异�
     try {
         const definitions = buildGoalToolDefinitions({ ledger: fileLedger(file) });
         const tool = toolOf(definitions, 'goal_query');
-        const value = await tool.execute({ what: 'debts',  what: '不存在的查法' }, EXEC);
+        const value = await tool.execute({ action: 'amend', what: 'debts',  what: '不存在的查法' }, EXEC);
         assert.equal(value.ok, false, '不认识的 what 是失败，不是崩');
         assert.equal(value.status, 'error');
         assert.match(String(value.message ?? ''), /status/, 'message 要点出合法值之一');
         assert.match(String(value.message ?? ''), /history/, 'message 要点出合法值之一');
         assert.match(String(value.message ?? ''), /debts/, 'message 要点出合法值之一');
         // ★ what 缺失（空串）也走同一条路，不许抛。
-        const empty = await tool.execute({}, EXEC);
+        const empty = await tool.execute({ action: 'amend',}, EXEC);
         assert.equal(empty.ok, false, 'what 缺失也是失败，不是崩');
         assert.match(String(empty.message ?? ''), /status/, 'message 也要点出合法值');
     } finally {
@@ -185,7 +185,7 @@ test('★ 三条路全部只读：查完账本文件一个字节都不许变', a
         const tool = toolOf(definitions, 'goal_query');
         const before = fs.readFileSync(file);
         for (const what of ['status', 'history', 'debts']) {
-            await tool.execute({ what: 'debts',  what }, EXEC);
+            await tool.execute({ action: 'amend', what: 'debts',  what }, EXEC);
         }
         const after = fs.readFileSync(file);
         assert.equal(after.length, before.length, '账本文件长度不许变（只读工具不许写账本）');
@@ -203,7 +203,7 @@ test('★ 三条路的返回值都过得了 goal_query 自己的 output.schema',
         const schema = tool.output.schema;
         assert.equal(schema.additionalProperties, true, '顶层放开（三条路的字段形状不同）');
         for (const what of ['status', 'history', 'debts']) {
-            const value = await tool.execute({ what: 'debts',  what }, EXEC);
+            const value = await tool.execute({ action: 'amend', what: 'debts',  what }, EXEC);
             assert.ok(value && typeof value === 'object', `${what} 必须返回对象`);
             for (const [key, sub] of Object.entries(schema.properties ?? {})) {
                 if (value[key] === undefined) continue;

@@ -3620,7 +3620,6 @@ export const OBJECTIVE_MAX_CHARS = 100;
  */
 export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_declare',
-    'goal_amend',
     'goal_accept',
     // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）
     //   也进这份名单 —— 它记了对账、登记了看板占用，属于「动了进度状态」，要触发「用表格汇报进度」。
@@ -3666,7 +3665,6 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
  */
 export const CHANGELOG_SYNC_TOOLS = Object.freeze([
     'goal_declare',
-    'goal_amend',
     // ★★★ task-A-4：goal_lifecycle 里**只有 declare 那条路**会改契约
     //   （complete / abandon 落的是 complete 记录，不是契约变更）。
     //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看
@@ -5886,7 +5884,7 @@ export function apply(ctx, config = {}) {
     const onApprovalMissing = ({ goalId, at, entry }) => {
       writeGuardDecision(diagnosticDir, {
         goalId,
-        tool: 'goal_amend',
+        tool: 'goal_contract',
         decision: DECISION_AMEND_WITHOUT_CARD,
         revision: Number(entry?.revision ?? 0),
         reason: '目标（objective）被改了，但 30 分钟窗口内没有问句卡记录 —— '
@@ -8306,7 +8304,7 @@ const rememberAction = (sessionId, execution) => {
         //   宿主拿到 ask 会弹审批卡 —— 问的人**是闸，不是我**；
         //   宿主文档写明没有审批通道时 ask 直接变成拒绝（fail-closed）。
         // ★ 用 pre-execute 而不是 ctx.tools.guard：guard 只能返回拒绝串，问不了人。
-        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_amend', 'goal_declare', 'goal_lifecycle', 'goal_contract']);
+        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_declare', 'goal_lifecycle', 'goal_contract']);
         /**
          * 判定一次目标变更。返回 null = 放行；返回 PreToolDecision = 按它处置。
          *
@@ -9085,7 +9083,7 @@ const rememberAction = (sessionId, execution) => {
         
             const downgradeGateDecision = async (execution) => {
                 const tool = String(execution?.name ?? execution?.tool ?? '').trim();
-                if (tool !== 'goal_amend') return null;
+                if (tool !== 'goal_contract') return null;
                 const sessionId = sessionIdOf(execution);
                 if (sessionId === '') return null;
                 let args = execution?.arguments;
@@ -10318,7 +10316,7 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
         // ★★★ task-A-6：goal_contract 里**只有 amend 那条路改契约**
         //   （那六个路由动作是「归位」，不是「改契约」——与老 goal_route 同一口径）。
         if (String(action ?? '').trim() !== 'amend') return null;
-    } else if (name !== 'goal_amend' && name !== 'goal_declare') return null;
+    } else if (name !== 'goal_declare') return null;
     if (spokeThisTurn === true) return null;
     // 成员会话的授权来源是它接到的任务，不是「人说一句话」——不豁免会把它锁死。
     if (agentDriven === true) return null;

@@ -74,7 +74,7 @@ function toolOf(ledger, name) {
 
 test('★ P0-1：goal_debts 的人读 message 里每条都带 [id]', async () => {
     const tool = toolOf(ledgerWith([debt()]), 'goal_query');
-    const result = await tool.execute({ what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
     assert.match(result.message, /\[d71-mw666d3s\]/, 'message 里必须出现 [id]（这是 goal_todo{settle} 要的参数）');
 });
@@ -90,7 +90,7 @@ test('★ P0-1：goal_complete 被拒时，列出的每条欠账都带 [id]', as
 
 test('★ P0-1：老记录（无 id）不显示空括号', async () => {
     const tool = toolOf(ledgerWith([debt({ id: '' })]), 'goal_query');
-    const result = await tool.execute({ what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
     assert.equal(result.ok, true);
     assert.ok(!result.message.includes('[]'), '没有 id 时不许出现空括号');
     assert.ok(!result.message.includes('[undefined]'), '没有 id 时不许出现 [undefined]');
@@ -104,7 +104,7 @@ test('★ P0-1：多条欠账，每条各自带自己的 id（不许串号）', 
         ]),
         'goal_query',
     );
-    const result = await tool.execute({ what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
     assert.match(result.message, /\[aaa-11111111\][^\n]*第一条/);
     assert.match(result.message, /\[bbb-22222222\][^\n]*第二条/);
 });
