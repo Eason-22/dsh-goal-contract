@@ -81,7 +81,7 @@ export function parseIdleJudgeOutput(text) {
 }
 
 /** 默认超时：跟抽取模型同一量级，宁快不宁慢（这一层卡在回合收尾）。 */
-export const IDLE_JUDGE_TIMEOUT_MS = 8000;
+export const IDLE_JUDGE_TIMEOUT_MS = 20000;
 /** 默认最大输出：只要一行 JSON。 */
 export const IDLE_JUDGE_MAX_TOKENS = 200;
 
@@ -115,7 +115,7 @@ export async function judgeIdleTurn({
     //   ★ 仍然 fail-open：两条都不行就返回主路由结果（= 不是空转），绝不误停。
     const attempt = async (route) => {
         const { provider, model } = pick(route);
-        if (provider === '' || model === '') return { ok: false, why: 'debug:no-route', idle: false };
+        if (provider === '' || model === '') return { ok: false, why: 'debug:no-route', idle: false, route: provider + '/' + model };
         let text = '';
         let errorText = '';
         const budget = Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS);
@@ -156,17 +156,17 @@ export async function judgeIdleTurn({
             });
             const outcome = await Promise.race([collector, deadline]);
             if (hardTimer) clearTimeout(hardTimer);
-            if (outcome === 'error') return { ok: false, why: 'debug:model-error:' + errorText.slice(0, 80), idle: false };
-            if (outcome === 'timeout') return { ok: false, why: 'debug:timeout:len=' + text.length, idle: false };
+            if (outcome === 'error') return { ok: false, why: 'debug:model-error:' + errorText.slice(0, 80), idle: false, route: provider + '/' + model };
+            if (outcome === 'timeout') return { ok: false, why: 'debug:timeout:len=' + text.length, idle: false, route: provider + '/' + model };
         } catch (error) {
-            return { ok: false, why: 'debug:error:' + String(error?.message ?? error).slice(0, 60), idle: false };
+            return { ok: false, why: 'debug:error:' + String(error?.message ?? error).slice(0, 60), idle: false, route: provider + '/' + model };
         } finally {
             if (timer) clearTimeout(timer);
         }
-        if (String(text).trim() === '') return { ok: false, why: 'debug:empty', idle: false };
+        if (String(text).trim() === '') return { ok: false, why: 'debug:empty', idle: false, route: provider + '/' + model };
         const parsedOnce = parseIdleJudgeOutput(text);
         if (parsedOnce === null) {
-            return { ok: false, why: 'debug:unparsed:len=' + text.length + ':' + String(text).slice(0, 60), idle: false };
+            return { ok: false, why: 'debug:unparsed:len=' + text.length + ':' + String(text).slice(0, 60), idle: false, route: provider + '/' + model };
         }
         return { ok: true, why: parsedOnce.why, idle: parsedOnce.idle };
     };
@@ -182,8 +182,11 @@ export async function judgeIdleTurn({
             return { idle: second.idle, why: second.why };
         }
     }
-    logger?.debug?.('[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ' + first.why);
-    return { idle: false, why: first.why };
+    const merged = spare.provider === '' || spare.model === ''
+        ? first.why + '（没有备用路由）'
+        : first.why + '｜备用 ' + spare.provider + '/' + spare.model + ' 也没成';
+    logger?.debug?.('[dsh-goal-contract] 空转判定失败（按「不是空转」处理）: ' + merged);
+    return { idle: false, why: merged };
 }
 
 /**
