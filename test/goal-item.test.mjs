@@ -77,7 +77,7 @@ function toolOf(defs, name) {
 /** 一份**已声明契约**的账本（accept / milestone 两条路都要有契约）。 */
 async function declaredDefs() {
     const { ledger, defs } = freshDefs();
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '把登录页的按钮颜色改成深蓝',
         acceptance: ['登录页按钮真的变成深蓝'],
     }, EXEC);
@@ -271,7 +271,7 @@ test('★ 对外可见名单：含 goal_item；三个老名字不再对外，但
         );
         assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十四组：合并进 goal_item）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 6, '定义名单 6 个');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {
         assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);

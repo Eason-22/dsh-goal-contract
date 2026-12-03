@@ -44,8 +44,8 @@ async function declaredLedger(options = {}) {
     ledger,
     ...(typeof options.runEvidence === 'function' ? { runEvidence: options.runEvidence } : {}),
   });
-  const declare = toolOf(defs, 'goal_declare');
-  const declared = await declare.execute({ objective: '看板目标', acceptance: ACCEPTANCE }, EXEC);
+  const declare = toolOf(defs, 'goal_lifecycle');
+  const declared = await declare.execute({ action: 'declare', objective: '看板目标', acceptance: ACCEPTANCE }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
   return { ledger, defs };
 }

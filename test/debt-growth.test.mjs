@@ -131,10 +131,10 @@ test('★★ 反证：真承诺仍然被抓出来 → 欠账 +1（不许为了�
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const owe = defs.find((def) => def.name === 'goal_todo');
 
-  const declared = await declare.execute({
+  const declared = await declare.execute({ action: 'declare',
     objective: '把欠账增长压住',
     acceptance: ['干活不涨欠账'],
   }, EXEC);

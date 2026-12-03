@@ -14,7 +14,7 @@
  *
  * ★ 本文件分三层：
  *   ① 纯函数层（`detectLostAcceptance`）—— 判据本身对不对；
- *   ② 端到端层（真调 `goal_declare` / `goal_accept` / `goal_amend`，**真走账本**）；
+ *   ② 端到端层（真调 `goal_lifecycle` / `goal_accept` / `goal_amend`，**真走账本**）；
  *   ③ 留痕层（账本里那条 `acceptance-replaced` 的形状）。
  *
  * ★ 断言只打**真返回值**，不打源码字样 —— 「源码里有 confirmReplace」不等于
@@ -89,7 +89,7 @@ const CARD_FOR_ITEM_A_M1 = '确认作废「第一条验收」下面的里程碑 
  */
 async function declaredSession(sessionId, deps = {}) {
     const s = session(sessionId, deps);
-    const declared = await toolOf(s.defs, 'goal_declare').execute({
+    const declared = await toolOf(s.defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '给 goal_amend 的替换保护补回归测试',
         acceptance: [
             { title: ITEM_A, milestones: [MS_A] },
@@ -166,7 +166,7 @@ test('③ 纯函数：没勾过的那条被删掉 → 不算丢（没进度可�
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ② 端到端层：真走账本（goal_declare → goal_accept → goal_amend）
+// ② 端到端层：真走账本（goal_lifecycle → goal_accept → goal_amend）
 // ═══════════════════════════════════════════════════════════════════════════
 
 test('④ 端到端：勾过 → 整段替换（不含那条）→ 必须被拒（真走账本）', async () => {
@@ -347,7 +347,7 @@ const FIVE_ITEMS = [
 /** 造一个「已声明契约（自定义验收清单）」的会话。 */
 async function declaredWith(sessionId, acceptance, deps = {}) {
     const s = session(sessionId, deps);
-    const declared = await toolOf(s.defs, 'goal_declare').execute({
+    const declared = await toolOf(s.defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '给 goal_amend 的替换保护补回归测试',
         acceptance,
     }, s.exec);
@@ -600,9 +600,9 @@ test('⑬ 纯函数：detectDroppedAcceptance —— 同名不算被替换，认
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ④ task-7：`goal_declare` 的替换闸（重复声明也会整段替换 acceptance）
+// ④ task-7：`goal_lifecycle` 的替换闸（重复声明也会整段替换 acceptance）
 //
-// ★ 为什么要有这一组：`goal_declare` 走的是**修订**路径，它把整份 acceptance 换掉。
+// ★ 为什么要有这一组：`goal_lifecycle` 走的是**修订**路径，它把整份 acceptance 换掉。
 //   以前模型只要「再声明一次」就能绕过 goal_amend 那道替换闸 —— 同一个后果
 //   （已勾的里程碑被悄悄冲掉），换一条路走。现在 declare 也接同一把尺子。
 //
@@ -634,7 +634,7 @@ test('⑭ 重复声明会丢掉已勾条目 → 必须被拒（账本一字不�
     const sessionId = 't7-declare-reject';
     const { ledger, defs, exec } = session(sessionId);
 
-    const first = await toolOf(defs, 'goal_declare').execute({
+    const first = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '第一次声明的目标陈述',
         acceptance: DECLARE_FIVE_ITEMS,
     }, exec);
@@ -645,7 +645,7 @@ test('⑭ 重复声明会丢掉已勾条目 → 必须被拒（账本一字不�
     const revBefore = await ledger.currentRevision(sessionId);
 
     // ★ 再声明一次，清单换成**全部不同标题** ⇒ 已勾的那条（第一条验收）没了。
-    const rejected = await toolOf(defs, 'goal_declare').execute({
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '第一次声明的目标陈述',
         acceptance: DECLARE_BRAND_NEW_ITEMS,
     }, exec);
@@ -684,7 +684,7 @@ test('⑮ 重复声明：条目标题没变但里程碑全换 → 勾会被作�
 
     // ★ 条目标题**不变**（按标题配对看不见「条目丢了」），
     //   但它下面的里程碑 id 与标题**全换了** ⇒ 那个勾会被作废。
-    const rejected = await toolOf(defs, 'goal_declare').execute({
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '给 goal_amend 的替换保护补回归测试',
         acceptance: [
             { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
@@ -710,7 +710,7 @@ test('⑯ 全新会话首次声明 → 放行（没有旧契约，就没有「�
     const sessionId = 't7-declare-first';
     const { defs, exec } = session(sessionId);
 
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '全新会话的第一次声明',
         acceptance: [
             { title: ITEM_A, milestones: [MS_A] },
@@ -730,7 +730,7 @@ test('⑰ 重复声明但一条都没勾 → 放行（不新增打扰）', async
     const { defs, exec } = await declaredSession(sessionId);
     // ★ 刻意**不调 goal_accept** —— 一条都没勾过。
 
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '给 goal_amend 的替换保护补回归测试',
         acceptance: [
             { title: '全新的第八条验收', milestones: [{ id: 'n3', title: '全新里程碑三' }] },
@@ -751,14 +751,14 @@ test('⑱ 重复声明带 confirmReplace: true → 放行（拒绝文案教的�
         approvalLookup: askCardCovering(CARD_FOR_ITEM_A_M1),
     });
 
-    await toolOf(defs, 'goal_declare').execute({
+    await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '第一次声明的目标陈述',
         acceptance: DECLARE_FIVE_ITEMS,
     }, exec);
     await acceptFirstItem({ defs, exec });
     const revBefore = await ledger.currentRevision(sessionId);
 
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '第一次声明的目标陈述',
         acceptance: DECLARE_BRAND_NEW_ITEMS,
         confirmReplace: true,

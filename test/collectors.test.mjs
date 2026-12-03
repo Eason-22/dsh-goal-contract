@@ -67,14 +67,14 @@ const makeTools = (ledger) => buildGoalToolDefinitions({
 const buildFullLedger = async () => {
   const port = memoryLedgerPort();
   const defs = makeTools(createLedger(port));
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_contract');
   const owe = defs.find((def) => def.name === 'goal_todo');
   const settle = defs.find((def) => def.name === 'goal_todo');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
   const history = defs.find((def) => def.name === 'goal_query');
 
-  await declare.execute({ objective: '把采集器补齐', acceptance: ['四维都能读'] }, EXEC);
+  await declare.execute({ action: 'declare', objective: '把采集器补齐', acceptance: ['四维都能读'] }, EXEC);
   await amend.execute({ action: 'amend', reason: REASON, acceptance: ['四维都能读', '重启后仍在'] }, EXEC);
   const owed = await owe.execute({ action: 'owe', type: 'owed', content: '还差一条采样', evidence: 'docs/collect.md' }, EXEC);
   assert.equal(owed.ok, true, `记欠账要成功（实际：${owed.message}）`);

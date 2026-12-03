@@ -97,7 +97,7 @@ test('★★ 回合末提醒已合并 → 不再单独注入（零噪音）', as
     apply(ctx, { stateDir: dir });
 
     const declare = registered.find((d) => d.name === 'goal_lifecycle');
-    assert.ok(declare, '★ 拿到 goal_declare 工具定义');
+    assert.ok(declare, '★ 拿到 goal_lifecycle 工具定义');
     const session = sessionOf('s-turn-end-tip-1');
     await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);
 

@@ -82,10 +82,10 @@ test('★ 归约与 ledger.reduceGoalState 口径一致（两处算法不许漂�
 test('★★ goal_complete：phase 从 active 变 complete → 账本留一条带原因的 phase 记录', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   // ★★ t43：口径改了 —— 首次声明是「空 → active」，那是**变化**（目标诞生），必须留痕。
   const bornPhases = await phasesOf(ledger);
   assert.equal(bornPhases.length, 1, '★★ 目标诞生必须留 1 条 phase（322 会话 / 78 次 declare / 0 条 phase 的事故）');
@@ -110,11 +110,11 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
 test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 phase）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_contract');
 
-  await declare.execute({ action: 'amend', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '诞生一条 + 完成时记一条');
 
@@ -135,10 +135,10 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
 test('★★ 反证：complete 之后又 complete（状态没变）不许再记一条', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: '再确认一次已完成' }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '★★ phase 没变就不许加记录（诞生 1 + 首次完成 1）');
@@ -148,11 +148,11 @@ test('★★ 反证：complete 之后又 complete（状态没变）不许再记�
 test('★★ complete-blocked：被欠账拦下时 phase 一个字都不动（没有静默改）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const owe = defs.find((def) => def.name === 'goal_todo');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   const owed = await owe.execute({ action: 'owe',
     type: 'owed',
     content: '还有一处没验证',
@@ -178,10 +178,10 @@ test('★★ complete-blocked：被欠账拦下时 phase 一个字都不动（�
 test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1 条 kind=phase，且不占 goal_query 流水号', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const history = defs.find((def) => def.name === 'goal_query');
-  assert.ok(declare && history, '★ goal_declare / goal_query 必须存在');
-  await declare.execute({
+  assert.ok(declare && history, '★ goal_lifecycle / goal_query 必须存在');
+  await declare.execute({ action: 'declare',
     objective: 't43：验证诞生留痕',
     acceptance: ['出现 1 条 phase'],
   }, EXEC);
@@ -204,8 +204,8 @@ test('★★ t43 反证：active→active 与 →空 不记；空→active 与 a
   const { phaseChangeRecord } = await import('../src/rules.js');
   assert.equal(phaseChangeRecord('active', 'active', 'goal_contract').changed, false, '★★ active → active 不算变化');
   assert.equal(phaseChangeRecord('active', '', 'goal_contract').changed, false, '★★ → 空 不算变化（清空不是业务事件）');
-  assert.equal(phaseChangeRecord('', '', 'goal_declare').changed, false, '★ 空 → 空 不算变化');
-  const born = phaseChangeRecord('', 'active', 'goal_declare');
+  assert.equal(phaseChangeRecord('', '', 'goal_lifecycle').changed, false, '★ 空 → 空 不算变化');
+  const born = phaseChangeRecord('', 'active', 'goal_lifecycle');
   assert.equal(born.changed, true, '★★ 空 → active 必须算变化（目标诞生）');
   assert.match(born.reason, /无 → active/u, '★ 理由用「无」表示没有先前状态');
   const done = phaseChangeRecord('active', 'complete', 'goal_lifecycle');

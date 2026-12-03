@@ -62,7 +62,7 @@ const slash = (p) => p.replace(/\\/g, '/');
  *
  * @param {string} sessionId 会话 id。
  * @param {object} [options]
- * @param {boolean} [options.declare] 是否真的调用 goal_declare（默认 true）。
+ * @param {boolean} [options.declare] 是否真的调用 goal_lifecycle（默认 true）。
  * @param {Function} [options.runEvidence] 注入假的命令执行器（不注入就走真的 runEvidenceCommand）。
  * @param {Function} [options.reviewEvidence] 注入假的验收员。
  * @param {any} [options.ledger] 账本（默认内存账本）。
@@ -85,7 +85,7 @@ async function session(sessionId, options = {}) {
     });
     const exec = execOf(sessionId);
     if (declare) {
-        const declared = await toolOf(defs, 'goal_declare').execute({
+        const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
             objective: '查清根因并落档',
             acceptance: [{
                 title: '根因定位',

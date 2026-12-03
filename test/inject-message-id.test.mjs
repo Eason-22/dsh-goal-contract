@@ -293,7 +293,7 @@ test('★★ 端到端：兜底（模型没处理）→ 真的把捕获提醒注
         apply(ctx, { stateDir: dir });
 
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
-        assert.ok(declare, '★ 拿到 goal_declare 工具定义');
+        assert.ok(declare, '★ 拿到 goal_lifecycle 工具定义');
         const sessionId = 's-capture-e2e-1';
         const session = sessionOf(sessionId);
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);

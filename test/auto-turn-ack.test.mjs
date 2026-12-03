@@ -47,10 +47,10 @@ test('★★ 自动轮里调 goal_ack：成功、写入 ack 条目，但**修订
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const ack = defs.find((def) => def.name === 'goal_claim');
 
-  const declared = await declare.execute({
+  const declared = await declare.execute({ action: 'declare',
     objective: '把自动轮对账做对：能 ack、不误记尾巴',
     acceptance: ['自动轮能 ack 且修订号不变'],
   }, EXEC);

@@ -203,7 +203,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十三组：合并进 goal_contract）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 7, '★ 定义清单必须是 7 个（前十五个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 6, '★ 定义清单必须是 6 个（前十六个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');
@@ -217,12 +217,12 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
   }
 });
 
-test('goal_declare 两次 → revision 2，账本记下 from/to 差异', async () => {
+test('goal_lifecycle 两次 → revision 2，账本记下 from/to 差异', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool] = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger });
+  const declareTool = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger }).find((d) => d.name === 'goal_lifecycle');
 
-  const first = await declareTool.execute({
+  const first = await declareTool.execute({ action: 'declare',
     objective: '做目标面板',
     allow: ['src/'],
     deny: [],
@@ -234,7 +234,7 @@ test('goal_declare 两次 → revision 2，账本记下 from/to 差异', async (
   assert.equal(first.goalId, 's1');
   assert.match(first.message, /revision 1/);
 
-  const second = await declareTool.execute({
+  const second = await declareTool.execute({ action: 'declare',
     objective: '做目标面板',
     allow: ['src/', 'test/'],
     deny: [],
@@ -255,11 +255,11 @@ test('goal_declare 两次 → revision 2，账本记下 from/to 差异', async (
   assert.equal(contract[1].revision, 2);
 });
 
-test('goal_declare 契约全空 → 报错且不写账本', async () => {
+test('goal_lifecycle 契约全空 → 报错且不写账本', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool] = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger });
-  const result = await declareTool.execute({ objective: '   ' }, EXEC);
+  const declareTool = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger }).find((d) => d.name === 'goal_lifecycle');
+  const result = await declareTool.execute({ action: 'declare', objective: '   ' }, EXEC);
   assert.equal(result.ok, false);
   assert.equal(result.status, 'error');
   assert.match(result.message, /不能是空的/);
@@ -270,10 +270,10 @@ test('goal_amend：理由缺失或不足 8 字 → 被拒且账本条数不变',
   const ledger = createLedger(memoryLedgerPort());
   const __tools = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   const before = (await ledger.history('s1')).length;
 
   const missing = await amendTool.execute({ action: 'amend', objective: '换个目标' }, EXEC);
@@ -302,10 +302,10 @@ test('goal_amend 没有内容可改 → 报错且不写账本', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const __tools = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   const before = (await ledger.history('s1')).length;
   const result = await amendTool.execute({ action: 'amend', reason: '用户明确要求缩小改动范围' }, EXEC);
   assert.equal(result.ok, false);
@@ -317,10 +317,10 @@ test('goal_ack：记录理由但不改 revision', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declareTool = defs[0];
+  const declareTool = defs.find((t) => t.name === 'goal_lifecycle');
   // ★ goal_ack 已下线：对账入口改按名字取 goal_claim（不再靠解构位置）
   const ackTool = defs.find((d) => d.name === 'goal_claim');
-  await declareTool.execute({ objective: '做目标面板', allow: ['src/'] }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['src/'] }, EXEC);
 
   const ack = await ackTool.execute({ reason: '在允许范围内试了一下新的写法' }, EXEC);
   assert.equal(ack.ok, true);
@@ -344,12 +344,12 @@ test('goal_query：按时间正序返回完整条目，含 reason 与 from/to', 
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
   const named = (name) => defs.find((tool) => tool.name === name);
-  const declareTool = named('goal_declare');
+  const declareTool = named('goal_lifecycle');
   const amendTool = named('goal_contract');
   const ackTool = named('goal_claim');
   const historyTool = named('goal_query');
   assert.ok(declareTool && amendTool && ackTool && historyTool, '四个工具都要按名字找到');
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   await amendTool.execute({ action: 'amend', reason: '用户明确要求缩小改动范围', objective: '做目标面板（收窄）' }, EXEC);
   await ackTool.execute({ reason: '在允许范围内试了一下新的写法' }, EXEC);
 
@@ -380,11 +380,11 @@ test('★ 回归：declare / amend 成功后**同步**通知快照（守卫下�
     ledger,
     onContractChanged: (goalId, contract) => notices.push({ goalId, contract }),
   });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
 
-  const declared = await declareTool.execute({ objective: '做目标面板', allow: ['src/'] }, EXEC);
+  const declared = await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['src/'] }, EXEC);
   assert.equal(declared.ok, true);
   assert.equal(notices.length, 1, 'declare 成功后必须同步通知一次（不能等异步刷新）');
   // 通知用的 key 必须与工具返回值、账本 key 完全一致 —— 守卫查的就是它
@@ -404,13 +404,13 @@ test('★ 回归：declare / amend 成功后**同步**通知快照（守卫下�
 test('★ 回归：通知回调抛错不影响声明本身（账本照写、工具照返回成功、留一行 warn）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const warns = [];
-  const [declareTool] = buildGoalToolDefinitions({
+  const declareTool = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
     ledger,
     logger: { warn: (message) => warns.push(String(message)) },
     onContractChanged: () => { throw new Error('boom'); },
-  });
-  const result = await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  }).find((d) => d.name === 'goal_lifecycle');
+  const result = await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   assert.equal(result.ok, true, '快照更新失败不能把声明判成失败');
   // ★★ t43：按 kind 精确计（phase 旁注不计）。
   assert.equal((await ledger.history('s1')).filter((entry) => entry.kind !== 'phase').length, 1, '账本照写');
@@ -423,10 +423,10 @@ test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话�
   const ledger = createLedger(memoryLedgerPort());
   const __tools = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
-  const declared = await declareTool.execute({ objective: '做目标面板', plainReason: '这次要把面板做出来给用户看' },
+  const declared = await declareTool.execute({ action: 'declare', objective: '做目标面板', plainReason: '这次要把面板做出来给用户看' },
     EXEC,
   );
   assert.equal(declared.ok, true);
@@ -447,9 +447,9 @@ test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话�
 
 test('★ 人话一句：不带 plainReason → 条目里**没有**这个字段（不是空串）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool] = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger });
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const declareTool = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger }).find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   const entry = (await ledger.history('s1'))[0];
   assert.equal('plain' in entry, false);
 });
@@ -458,9 +458,9 @@ test('★ 人话一句：不带 plainReason → 条目里**没有**这个字段�
 
 test('★ 声明即校验：allow 与 deny 撞车 → 给一条提醒', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool] = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger });
-  const result = await declareTool.execute({ objective: '做目标面板', allow: ['src/**'], deny: ['src/**'] },
+  const declareTool = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger }).find((d) => d.name === 'goal_lifecycle');
+  const result = await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['src/**'], deny: ['src/**'] },
     EXEC,
   );
   assert.equal(result.ok, true, '校验只是提醒，不拦');
@@ -470,9 +470,9 @@ test('★ 声明即校验：allow 与 deny 撞车 → 给一条提醒', async ()
 
 test('★ 声明即校验：相对 allow 条目 → 提醒并给一份可复制的 suggestedAllow', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool] = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger });
-  const result = await declareTool.execute({ objective: '做目标面板', allow: ['src/**'] }, EXEC);
+  const declareTool = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger }).find((d) => d.name === 'goal_lifecycle');
+  const result = await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['src/**'] }, EXEC);
   assert.equal(result.ok, true);
   assert.ok(Array.isArray(result.suggestedAllow));
 });
@@ -486,8 +486,8 @@ test('★ 里程碑：记一次进展，带 what，不改契约、不占修订�
   const milestoneTool = definitions.find((definition) => definition.name === 'goal_item');
   assert.ok(milestoneTool, 'goal_item 要在工具表里');
   assert.ok(milestoneTool.description.length > 0, '★ 合并入口必须有 description（不再受单工具 100 字符上限约束）');
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
   const result = await milestoneTool.execute({ action: 'milestone', what: '面板能显示台账了' }, EXEC);
   assert.equal(result.ok, true);
@@ -507,8 +507,8 @@ test('★ 里程碑：what 为空 → 报错且不写账本', async () => {
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
   const milestoneTool = definitions.find((definition) => definition.name === 'goal_item');
-  const [declareTool] = definitions;
-  await declareTool.execute({ action: 'accept', objective: '做目标面板' }, EXEC);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   const result = await milestoneTool.execute({ action: 'milestone', what: '   ' }, EXEC);
   assert.equal(result.ok, false);
   // ★★ t43：按 kind 精确计（phase 旁注不计）。
@@ -524,10 +524,10 @@ test('★ 目标改了且窗口内有问句卡 → 条目带 userApproved（卡�
     ledger,
     approvalLookup: () => ({ at: 1000, question: '这次按哪个口径做？' }),
   });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   await amendTool.execute({ action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' }, EXEC);
   const entry = (await ledger.history('s1')).at(-1);
   assert.equal(entry.userApproved.question, '这次按哪个口径做？');
@@ -544,10 +544,10 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并回调�
     approvalLookup: () => null,
     onApprovalMissing: (info) => missing.push(info),
   });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   const amended = await amendTool.execute({ action: 'amend', reason: '用户明确要求换目标', objective: '做目标看板' }, EXEC);
   assert.equal(amended.ok, true, '没有卡也不拦（口头同意也合法）');
   const entry = (await ledger.history('s1')).at(-1);
@@ -565,10 +565,10 @@ test('★ 只改 allow（目标没变）→ 不查问句卡、不带同意标记
     ledger,
     approvalLookup: () => { looked += 1; return null; },
   });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   await amendTool.execute({ action: 'amend', reason: '用户要求把文档目录也纳入允许范围', allow: ['src/**', 'docs/**'] }, EXEC);
   const entry = (await ledger.history('s1')).at(-1);
   assert.equal(looked, 0, '目标没变就不用查问句卡');
@@ -929,9 +929,9 @@ test('★ 工具层：声明/修订会把同步结果说进返回消息；修订
       sync: async (input) => { calls.push(input); return { status: 'created' }; },
     },
   });
-  const [declareTool] = definitions;
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   const amendTool = definitions.find((d) => d.name === 'goal_contract');
-  const declared = await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const declared = await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   assert.equal(calls.length, 1, '声明后要同步一次');
   assert.equal(calls[0].objective, '做目标面板');
   assert.match(declared.message, /已同步到原生目标/, '返回消息要提一句同步结果');
@@ -944,16 +944,16 @@ test('★ 工具层：声明/修订会把同步结果说进返回消息；修订
   assert.equal(calls[1].objective, '做目标看板');
 });
 
-test('★ 工具层：同步器抛错也不许影响 goal_declare（看板写入优先）', async () => {
+test('★ 工具层：同步器抛错也不许影响 goal_lifecycle（看板写入优先）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool] = buildGoalToolDefinitions({
+  const declareTool = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
     ledger,
     nativeSync: {
       sync: async () => { throw new Error('sync exploded'); },
     },
-  });
-  const result = await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  }).find((d) => d.name === 'goal_lifecycle');
+  const result = await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   assert.equal(result.ok, true, '同步失败不许让声明失败');
   assert.match(result.message, /降级/);
   // ★★ t43：按 kind 精确计（phase 旁注不计）。
@@ -1081,8 +1081,8 @@ test('★ 里程碑工具：记一次进展，带 what，不改契约、不占�
   const milestoneTool = definitions.find((definition) => definition.name === 'goal_item');
   assert.ok(milestoneTool, 'goal_item 要在工具表里');
   assert.ok(milestoneTool.description.length > 0, '★ 合并入口必须有 description（不再受单工具 100 字符上限约束）');
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
   const result = await milestoneTool.execute({ action: 'milestone', what: '面板能显示台账了' }, EXEC);
   assert.equal(result.ok, true);
@@ -1105,10 +1105,10 @@ test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话�
   const ledger = createLedger(memoryLedgerPort());
   const __tools = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declareTool = __tools[0];
+  const declareTool = __tools.find((t) => t.name === 'goal_lifecycle');
   const amendTool = __tools.find((t) => t.name === 'goal_contract');
 
-  const declared = await declareTool.execute({ objective: '做目标面板', plainReason: '这次要把面板做出来给用户看' },
+  const declared = await declareTool.execute({ action: 'declare', objective: '做目标面板', plainReason: '这次要把面板做出来给用户看' },
     EXEC,
   );
   assert.equal(declared.ok, true);
@@ -1129,9 +1129,9 @@ test('★ 人话一句：declare / amend 带 plainReason → 条目里有人话�
 
 test('★ 声明即校验：allow 与 deny 撞车 → 给一条提醒 + 一份可复制的 suggestedAllow', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const [declareTool] = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger });
-  const result = await declareTool.execute({ objective: '做目标面板', allow: ['src/**'], deny: ['src/**'] },
+  const declareTool = buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger }).find((d) => d.name === 'goal_lifecycle');
+  const result = await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['src/**'], deny: ['src/**'] },
     EXEC,
   );
   assert.equal(result.ok, true, '校验只是提醒，不拦');
@@ -1272,8 +1272,8 @@ test('★ goal_complete：完成 → 账本多一条 complete 记录 + goals.com
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   assert.ok(completeTool, 'goal_complete 要在工具表里');
   assert.equal(GOAL_TOOL_NAMES.includes('goal_complete'), false, '★ goal_complete 已彻底下线（第十组：合并进 goal_lifecycle）');
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板', allow: ['src/**'] }, EXEC);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['src/**'] }, EXEC);
   // 声明时联动已经建好 / 改过原生目标 → 记下它**当下**的修订号（complete 要用它）。
   const revisionBefore = goals.current.revision;
 
@@ -1336,8 +1336,8 @@ test('★ goal_complete：重复完成 → 不重复调 goals.complete（也不�
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger, nativeSync: sync });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
   const first = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal(first.ok, true);
@@ -1357,8 +1357,8 @@ test('★ goal_complete：reason 为空 → 拒绝，不写账本、不碰原生
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger, nativeSync: sync });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   const before = (await ledger.history('s1')).length;
 
   const empty = await completeTool.execute({ action: 'complete', reason: '   ' }, EXEC);
@@ -1378,8 +1378,8 @@ test('★ goal_complete：原生目标服务不可用 → 照样记完成，但�
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger, nativeSync: sync });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
   const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal(result.ok, true, '看板的完成记录照样写');
@@ -1399,8 +1399,8 @@ test('★ goal_complete：子代理会话 → 原生侧 skipped（如实说，�
     downgradeApproved: async () => true, ledger, nativeSync: sync });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const memberExec = { agent: { id: 'member-1' } };
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, memberExec);
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, memberExec);
 
   const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, memberExec);
   assert.equal(result.ok, true);
@@ -1412,7 +1412,7 @@ test('★ goal_complete：子代理会话 → 原生侧 skipped（如实说，�
   assert.equal((await ledger.history('member-1')).at(-1).by, 'member', 'by 记子代理来源');
 });
 
-test('★ 重新开工：完成后 goal_declare / goal_amend → 状态回到 active（有账本记录）', async () => {
+test('★ 重新开工：完成后 goal_lifecycle / goal_amend → 状态回到 active（有账本记录）', async () => {
   const goals = fakeGoals({
     id: 'goal-1', revision: 1, objective: '看板目标', phase: 'active', roundsStarted: 0, activation: 'armed', maxGoalRounds: 0,
   });
@@ -1421,14 +1421,14 @@ test('★ 重新开工：完成后 goal_declare / goal_amend → 状态回到 ac
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger, nativeSync: sync });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-  const [declareTool] = definitions;
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   const amendTool = definitions.find((d) => d.name === 'goal_contract');
-  await declareTool.execute({ objective: '做目标面板' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
   await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal((await ledger.state('s1')).state, 'complete');
 
   // 重新开工 → 状态回到进行中，账本里**留了这条记录**。
-  await declareTool.execute({ objective: '做目标面板（第二版）' }, EXEC);
+  await declareTool.execute({ action: 'declare', objective: '做目标面板（第二版）' }, EXEC);
   assert.equal((await ledger.state('s1')).state, 'active', '重新声明 → 进行中');
   const afterDeclare = await ledger.history('s1');
   assert.equal(afterDeclare.at(-1).kind, 'amend');
@@ -1445,8 +1445,8 @@ test('★ 完成后闸判定不变：契约还在，allow 内的写操作照旧�
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger, nativeSync: sync });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板', allow: ['C:/work/src/**'], deny: ['C:/work/dist/**'] },
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['C:/work/src/**'], deny: ['C:/work/dist/**'] },
     EXEC,
   );
   const contractBefore = await ledger.read('s1');
@@ -1526,7 +1526,7 @@ test('★ goal_accept：验收员说「不够」就必须拒绝记账（退回�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' },
     EXEC,
@@ -1569,7 +1569,7 @@ test('★ goal_accept（两层契约）：验收员看到的是**里程碑自己
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({
+  await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, EXEC);
@@ -1599,7 +1599,7 @@ test('★ goal_accept（两层契约）：标**整条**验收时，验收员看�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({
+  await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, EXEC);
@@ -1618,7 +1618,7 @@ test('★ F-3：首次声明带 done:true 的里程碑 = 降级（没人类许�
   });
   const named = (name) => defs.find((tool) => tool.name === name);
 
-  const rejected = await named('goal_declare').execute({
+  const rejected = await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
   }, EXEC);
@@ -1630,7 +1630,7 @@ test('★ F-3：首次声明带 done:true 的里程碑 = 降级（没人类许�
   assert.equal(await ledger.read('s1'), null, '★ 拒绝时账本里一个字都不许留');
 
   // ★ 正确路径必须还通：先声明（不带 done），再标完成。
-  const declared = await named('goal_declare').execute({
+  const declared = await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, EXEC);
@@ -1646,7 +1646,7 @@ test('★ F-3：人类点头后，首次声明带 done:true 的里程碑可以�
   });
   const named = (name) => defs.find((tool) => tool.name === name);
 
-  const declared = await named('goal_declare').execute({
+  const declared = await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
   }, EXEC);
@@ -1673,7 +1673,7 @@ test('★ F-3：修订时「新增一条带 done:true 的里程碑」→ 放行�
     ledger,
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({
+  await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, EXEC);
@@ -1706,7 +1706,7 @@ test('★ F-3：人类点头后，修订里新增带 done:true 的里程碑可�
     ledger,
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({
+  await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, EXEC);
@@ -1735,7 +1735,7 @@ test('★ F-3：追加**不带 done** 的里程碑不算降级（不许把闸变
     ledger,
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({
+  await named('goal_lifecycle').execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, EXEC);
@@ -1764,7 +1764,7 @@ test('★ 行为：同一条里程碑补证 2 次仍不过 → 换一条新证�
     reviewEvidence: async () => ({ verdict: 'insufficient', reason: '证据答非所问', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   // 第 1、2 次：正常被拒（每次都落一条 reject）
   const first = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
@@ -1796,7 +1796,7 @@ test('★ goal_accept：验收员说「够」才记账，并把结论写进返�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '证据直接支持', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
@@ -1823,7 +1823,7 @@ test('★ goal_accept：验收员自己崩了也不许假装验过 —— 不落
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
@@ -1844,7 +1844,7 @@ test('★ goal_accept：没接验收员时也要如实说「只校验了退出�
     buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger }),
   );
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
@@ -1905,7 +1905,7 @@ test('★ 行为：升级状态不该被永久锁死 —— 中间发生过任�
     reviewEvidence: async () => ({ verdict: 'insufficient', reason: '证据答非所问', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   // 被拒 1 次
   const first = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
@@ -1935,7 +1935,7 @@ test('★ 行为：证据退出码非 0 直接不算完成 —— 只看退出�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '硬层根本没该被问到', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node -e "process.exit(3)"' },
     EXEC,
@@ -1969,7 +1969,7 @@ test('★ 里程碑机制：每条 acceptance 就是一个里程碑 —— 越�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '不适用', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['第一条', '第二条'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['第一条', '第二条'] }, EXEC);
 
   const tooBig = await named('goal_item').execute({ action: 'accept', index: 5, evidence: 'node --version' }, EXEC);
   assert.equal(tooBig.ok, false, '★ 越界的里程碑序号必须被拒');
@@ -1993,7 +1993,7 @@ test('★ 里程碑机制：写不出可重跑证据就不许标完成（空证�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '不适用', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   for (const evidence of [undefined, '', '   ']) {
     const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence }, EXEC);
@@ -2033,7 +2033,7 @@ test('★ 端到端：契约每条 acceptance 都能标成里程碑 —— 每�
     '第二条：另一条独立命令',
     '第三条：第三条独立命令',
   ];
-  await named('goal_declare').execute({ objective: '端到端验证', acceptance }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '端到端验证', acceptance }, EXEC);
 
   // ── ①②③：**每一条** acceptance 都用一条真命令标上 ────────────────────────
   for (let i = 1; i <= acceptance.length; i += 1) {
@@ -2157,7 +2157,7 @@ test('★ goal_query：必须返回当前契约与验收项清单（以前模型
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({
+  await named('goal_lifecycle').execute({ action: 'declare',
     objective: '测试目标',
     acceptance: ['第一条验收', '第二条验收', '第三条验收'],
   }, EXEC);
@@ -2177,7 +2177,7 @@ test('★ goal_query：不许让「开工前提醒」这类简报挤掉真正的
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({
+  await named('goal_lifecycle').execute({ action: 'declare',
     objective: '测试目标',
     acceptance: ['唯一一条验收'],
   }, EXEC);
@@ -2833,8 +2833,8 @@ test('★★★ t81 第 21 次 ack 不再重复提醒；amend 后可再提醒一
     const exec = { agent: { session: { id: 's81c' } } };
     await ledger.append({ kind: 'declare', goalId: 's81c', revision: 1, at: Date.now(), reason: '立契约',
         to: { objective: '目标X', acceptance: ['验收1'], allow: [], deny: [] } });
-    for (let i = 0; i < 20; i += 1) await ackTool.execute({ reason: '对应验收第 1 条：核对契约' }, exec);
-    const again = await ackTool.execute({ reason: '对应验收第 1 条：继续对账' }, exec);
+    for (let i = 0; i < 20; i += 1) await ackTool.execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, exec);
+    const again = await ackTool.execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, exec);
     assert.equal(/次对账没有变过/u.test(String(again.message)), false, '★ 同一指纹只提醒一次');
 
     // 改契约 → 指纹变化 → 计数与提醒状态重置
@@ -2856,12 +2856,12 @@ test('★★★ t81 第 21 次 ack 不再重复提醒；amend 后可再提醒一
 test('★★★ t83：契约的 acceptance 收两种形状；同一份账本里两种都读得出来', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const amend = definitions.find((d) => d.name === 'goal_contract');
   const exec = { agent: { session: { id: 's83a' } } };
 
   // ① 旧形状：字符串数组（老会话一直在用）。
-  const legacy = await declare.execute({ action: 'amend',
+  const legacy = await declare.execute({ action: 'declare',
     objective: '两层验收',
     acceptance: ['跑通测试', '写文档'],
   }, exec);
@@ -2917,10 +2917,10 @@ test('★★★ t83：goal_accept 能按里程碑勾选；不带 milestone 时�
     // 证据命令：注入一个恒成功的执行器（不真的起子进程）。
     runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
   });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const accept = definitions.find((d) => d.name === 'goal_item');
   const exec = { agent: { session: { id: 's83c' } } };
-  await declare.execute({ action: 'accept',
+  await declare.execute({ action: 'declare',
     objective: '按里程碑验收',
     acceptance: [{
       title: '跑通测试',
@@ -2968,11 +2968,11 @@ test('★★★ t83：验收条目下还有未完成里程碑时，goal_complete
     ledger,
     runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
   });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const accept = definitions.find((d) => d.name === 'goal_item');
   const complete = definitions.find((d) => d.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 's83d' } } };
-  await declare.execute({ action: 'accept',
+  await declare.execute({ action: 'declare',
     objective: '收尾前要验收',
     acceptance: [{
       title: '跑通测试',
@@ -3000,10 +3000,10 @@ test('★★★ t83：验收条目下还有未完成里程碑时，goal_complete
 test('★★★ t83：旧式验收条（没有里程碑）**不拦**收尾 —— 老会话不许突然关不掉', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const complete = definitions.find((d) => d.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 's83e' } } };
-  await declare.execute({ objective: '老会话收尾', acceptance: ['跑通测试'] }, exec);
+  await declare.execute({ action: 'declare', objective: '老会话收尾', acceptance: ['跑通测试'] }, exec);
   const done = await complete.execute({ action: 'complete', reason: '老会话照旧能收尾' }, exec);
   assert.equal(done.ok, true, `旧式验收条不该拦收尾（实际：${done.message}）`);
 });
@@ -3018,9 +3018,9 @@ test('★★★ t83：旧式验收条（没有里程碑）**不拦**收尾 —�
 test('★ 里程碑 schema：milestones[].title 的描述必须说清「可观察」+「一条命令」+ 正反例', () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const acceptance = declare?.parameters?.properties?.acceptance;
-  assert.ok(acceptance, '★ goal_declare 必须声明 acceptance 的输入契约');
+  assert.ok(acceptance, '★ goal_lifecycle 必须声明 acceptance 的输入契约');
   const objectBranch = (acceptance.items?.oneOf ?? []).find((branch) => branch.type === 'object');
   assert.ok(objectBranch, '★ acceptance 必须有 {title, milestones} 那一支');
   const titleSchema = objectBranch.properties?.milestones?.items?.properties?.title;
@@ -3038,17 +3038,17 @@ test('★ 里程碑 schema：milestones[].title 的描述必须说清「可观�
   assert.deepEqual(
     amend?.parameters?.properties?.acceptance,
     acceptance,
-    '★ goal_amend 的 acceptance 契约必须与 goal_declare 同一份（改措辞时也要看得见说明）',
+    '★ goal_amend 的 acceptance 契约必须与 goal_lifecycle 同一份（改措辞时也要看得见说明）',
   );
 });
 
 test('★ 声明期预检：里程碑写成实现细节 → 返回里有提醒，但**声明照旧成功**', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 'sw1' } } };
 
-  const declared = await declare.execute({ action: 'accept',
+  const declared = await declare.execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: 'ACK_GATE_ENABLED=false' }] }],
   }, exec);
@@ -3064,10 +3064,10 @@ test('★ 声明期预检：里程碑写成实现细节 → 返回里有提醒�
 test('★ 声明期预检：里程碑写成可观察的行为 → 一条提醒都不给', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 'sw2' } } };
 
-  const declared = await declare.execute({ action: 'accept',
+  const declared = await declare.execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '用户发话后不再注入【契约对账】提示' }] }],
   }, exec);
@@ -3080,10 +3080,10 @@ test('★ 声明期预检：里程碑写成可观察的行为 → 一条提醒�
 test('★ 修订期预检：里程碑写成实现细节 → 提醒照给，修订**照旧成功**', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
-  const declare = definitions.find((d) => d.name === 'goal_declare');
+  const declare = definitions.find((d) => d.name === 'goal_lifecycle');
   const amend = definitions.find((d) => d.name === 'goal_contract');
   const exec = { agent: { session: { id: 'sw3' } } };
-  await declare.execute({ action: 'amend',
+  await declare.execute({ action: 'declare',
     objective: '做 A',
     acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
   }, exec);

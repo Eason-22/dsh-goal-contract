@@ -72,12 +72,12 @@ test('★★ 稳定性：追加新条目只让编号往后长，既有条目的�
 test('★★ goal_query 行首是顺序编号（#1 #2 #3…），不是 revision；amend 后不出现两个相同编号', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_contract');
   const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
-  const declared = await declare.execute({ action: 'amend',
+  const declared = await declare.execute({ action: 'declare',
     objective: '把流水编号改对',
     acceptance: ['编号从 1 起连续'],
   }, EXEC);
@@ -111,11 +111,11 @@ test('★★ goal_query 行首是顺序编号（#1 #2 #3…），不是 revision
 test('★★ 再追加一条流水后，旧条目的编号与行号一个字都不变', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
-  await declare.execute({ action: 'accept', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
+  await declare.execute({ action: 'declare', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
   await milestone.execute({ action: 'milestone', what: '第一条进展' }, EXEC);
   const before = await historyTool.execute({ what: 'history' }, EXEC);
   const beforeRanks = before.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
@@ -142,11 +142,11 @@ test('★★ 再追加一条流水后，旧条目的编号与行号一个字都�
 test('★ limit 只截断显示条数，不重排编号', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const milestone = defs.find((def) => def.name === 'goal_item');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
-  await declare.execute({ action: 'accept', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
+  await declare.execute({ action: 'declare', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
   await milestone.execute({ action: 'milestone', what: '进展一' }, EXEC);
   await milestone.execute({ action: 'milestone', what: '进展二' }, EXEC);
 

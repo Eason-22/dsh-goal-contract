@@ -41,7 +41,7 @@ async function declaredLedger({ sessionId, acceptance }) {
     downgradeApproved: async () => true,
     ledger,
   });
-  const declared = await toolOf(defs, 'goal_declare').execute({ objective: '证据回落目标', acceptance },
+  const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare', objective: '证据回落目标', acceptance },
     execOf(sessionId),
   );
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);

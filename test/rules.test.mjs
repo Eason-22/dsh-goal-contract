@@ -284,9 +284,9 @@ test('守卫接线（t2）：hard 命中仍拦；**没有契约不再拦**；放
       agent: { session: { id: 's2' } },
     }), undefined);
 
-    // goal_declare 自己永远放行（不然就没法声明契约）
+    // goal_lifecycle 自己永远放行（不然就没法声明契约）
     assert.equal(guard({
-      name: 'goal_declare',
+      name: 'goal_lifecycle',
       args: { objective: '随便写个目标' },
       agent: { session: { id: 's2' } },
     }), undefined);
@@ -334,7 +334,7 @@ test('★ 回归（缺陷 B）：协调 / 通信 / 提问类工具无契约也�
     'ask_user_question',
     'intake_card',
     'intake_elicit',
-    'goal_declare',
+    'goal_lifecycle',
   ]) {
     const verdict = evaluateNoContract({ action: { kind: 'dispatch', tool } });
     assert.equal(verdict.verdict, 'ok', `${tool} 永不被无契约硬闸拦`);
@@ -348,7 +348,7 @@ test('★ 回归（缺陷 B）：协调 / 通信 / 提问类工具无契约也�
   }
 });
 
-test('★ 回归（缺陷 B）：调用方拿不到 goal_declare → 降级放行（不死锁）', () => {
+test('★ 回归（缺陷 B）：调用方拿不到 goal_lifecycle → 降级放行（不死锁）', () => {
   // 成员的工具白名单剥掉了 goal_* → 要求他先声明就是死锁 → 必须降级放行。
   const degraded = evaluateNoContract({
     action: { kind: 'write', path: 'src/a.js', tool: 'write' },
@@ -358,7 +358,7 @@ test('★ 回归（缺陷 B）：调用方拿不到 goal_declare → 降级放�
   assert.equal(degraded.rule, RULE_NO_CONTRACT_DEGRADED);
   assert.match(degraded.detail, /拿不到 goal_lifecycle/);
 
-  // 能拿到 goal_declare → 照旧硬拦（闸还是闸）。
+  // 能拿到 goal_lifecycle → 照旧硬拦（闸还是闸）。
   const locked = evaluateNoContract({
     action: { kind: 'write', path: 'src/a.js', tool: 'write' },
     canDeclare: true,
@@ -370,7 +370,7 @@ test('★ 回归（缺陷 B）：调用方拿不到 goal_declare → 降级放�
 // ── 真机事故：计划模式被无契约闸拦下（整轮对话失败） ──────────────────────
 //
 // ★ 事故现象（用户实测）：新会话里用计划模式，模型调 `exit_plan_mode` 呈交计划
-//   → 被无契约硬闸拦下（报「这个会话还没有目标契约，先调用 goal_declare …」），
+//   → 被无契约硬闸拦下（报「这个会话还没有目标契约，先调用 goal_lifecycle …」），
 //   随后整轮对话失败（宿主返回 MALFORMED_RESPONSE）。
 // ★ 根因：判据是「**这个工具名在不在白名单里**」—— 列一个漏一个：
 //   `exit_plan_mode` / `todo_write` / `create_goal` / `update_goal` 都不在名单里，
@@ -387,7 +387,7 @@ test('★ 真机事故回归：计划模式不能被无契约闸拦（真机事�
   });
   assert.equal(verdict.verdict, 'ok', '计划模式不能被无契约闸拦');
   assert.notEqual(verdict.rule, RULE_NO_CONTRACT, '不许命中 no-contract');
-  assert.doesNotMatch(verdict.detail, /goal_declare/, '放行时不许再要求先声明目标');
+  assert.doesNotMatch(verdict.detail, /goal_lifecycle/, '放行时不许再要求先声明目标');
   // 计划正文**不许**被当成目标路径（正文被当路径 → 越界 → 整轮失败的老坑）。
   const action = actionFromExecution({
     name: 'exit_plan_mode',
@@ -457,7 +457,7 @@ test('★ 判据改成「改不改东西」：不改东西的一律放行（无�
   }
   // ③ goal_* / intake_* 前缀：记账与需求质询，不改用户的成果。
   for (const tool of [
-    'goal_declare',
+    'goal_lifecycle',
     'goal_amend',
     'goal_claim',
     'goal_query',
@@ -658,7 +658,7 @@ test('★ 回归：改状态的判定覆盖 write / edit / pwsh / bash / agent_t
   }
 });
 
-test('★ 回归：goal_declare 之后紧接着的写动作必须放行（快照同步更新，不靠异步刷新）', async () => {
+test('★ 回归：goal_lifecycle 之后紧接着的写动作必须放行（快照同步更新，不靠异步刷新）', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sync-'));
   const registered = [];
   let guard = null;
@@ -893,15 +893,15 @@ test('★ 回归（缺陷 A）：挂载主链里不许出现 await（源码级�
   assert.match(chain, /tctx\.tools\.guard/, '主链里要有守卫挂载');
 });
 
-test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不到 goal_declare」的调用方都放行并留 warn', () => {
+test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不到 goal_lifecycle」的调用方都放行并留 warn', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-deadlock-'));
   const logs = [];
   let guard = null;
-  // 假工具服务：这个作用域里**看不见** goal_declare（白名单剥掉了 goal_*）。
+  // 假工具服务：这个作用域里**看不见** goal_lifecycle（白名单剥掉了 goal_*）。
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
+    get: (name) => ((name === 'goal_lifecycle' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: {
@@ -933,7 +933,7 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不
       assert.equal(denial, undefined, `${tool} 永不被无契约硬闸拦`);
     }
 
-    // ② 拿不到 goal_declare 的调用方：写类动作也降级放行（不能死锁）。
+    // ② 拿不到 goal_lifecycle 的调用方：写类动作也降级放行（不能死锁）。
     const degraded = guard({
       name: 'write',
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },
@@ -974,7 +974,7 @@ test('★ 回归（缺陷 B，t2）：守卫接线层 —— **默认不再拦**
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },
       agent: { id: 'member-1' },
     });
-    // ★★ t2：无契约硬闸默认关闭 —— 能拿到 goal_declare 的调用方也**不再**被拦。
+    // ★★ t2：无契约硬闸默认关闭 —— 能拿到 goal_lifecycle 的调用方也**不再**被拦。
     assert.equal(denial, undefined, '★ t2：默认配置下没有契约时写类动作不再被拦');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -1055,15 +1055,15 @@ test('★ 回归：allowMatchMode 说清「靠哪条 allow、哪一档模式放�
 //   **任何日志文件里都搜不到**（t2 探针的降级放行查无实据）。
 //   下面这几条把三条路径都钉住：每条都必须在插件状态目录里留下一行 JSON。
 
-test('判定记录：降级放行（拿不到 goal_declare）落成一行 JSONL', () => {
+test('判定记录：降级放行（拿不到 goal_lifecycle）落成一行 JSONL', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-decision-'));
   const logs = [];
   let guard = null;
-  // 假工具服务：这个作用域里**看不见** goal_declare（白名单剥掉了 goal_*）。
+  // 假工具服务：这个作用域里**看不见** goal_lifecycle（白名单剥掉了 goal_*）。
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
+    get: (name) => ((name === 'goal_lifecycle' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: {
@@ -1113,7 +1113,7 @@ test('判定记录：协调 / 通信类工具放行也留痕（求助永远开�
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
+    get: (name) => ((name === 'goal_lifecycle' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: { info() {}, warn() {}, debug() {} },
@@ -1257,7 +1257,7 @@ test('判定记录：写失败只降级（warn + 继续），绝不抛穿守卫�
   const toolsService = {
     register: () => () => {},
     guard: (fn) => { guard = fn; return () => {}; },
-    get: (name) => ((name === 'goal_declare' || name === 'goal_lifecycle') ? undefined : { name }),
+    get: (name) => ((name === 'goal_lifecycle' || name === 'goal_lifecycle') ? undefined : { name }),
   };
   const ctx = {
     logger: {
@@ -1815,19 +1815,19 @@ test('★ 审批卡片分类器：同一份输入 → 同一份输出（纯函�
 // ════════════════════════════════════════════════════════════════════════════
 // ★★★ 2026-11-13 t1 真机死锁修复：本插件自有工具不被契约闸拦
 //
-//   真机现象：用户让模型建目标 → 模型调 goal_declare → 被守卫拒：
+//   真机现象：用户让模型建目标 → 模型调 goal_lifecycle → 被守卫拒：
 //   「当前会话还没有目标契约，代理却要用原生工具写入 objective」——
 //   **契约永远建不起来**（真机数据：934 个会话里只有 112 个有契约）。
 //   根因：第 ③ 条（native-goal-rewrite）只看参数有没有 objective，
 //          **完全不看工具是谁** → 声明契约的入口被自己的闸锁死。
 // ════════════════════════════════════════════════════════════════════════════
 
-test('★★ 死锁修复：没有契约时调 goal_declare（带 objective）判 allow，不再被拦', () => {
+test('★★ 死锁修复：没有契约时调 goal_lifecycle（带 objective）判 allow，不再被拦', () => {
   const detail = classifyToolCallDetail({
-    tool: 'goal_declare',
+    tool: 'goal_lifecycle',
     args: { objective: '这次要做成什么', acceptance: ['做完怎么算好了'] },
   });
-  assert.equal(detail.class, CLASSIFY_ALLOW, '★ goal_declare 是声明契约的入口，绝不许被契约闸拦');
+  assert.equal(detail.class, CLASSIFY_ALLOW, '★ goal_lifecycle 是声明契约的入口，绝不许被契约闸拦');
   assert.notEqual(detail.class, CLASSIFY_ASKABLE, '★ 契约永远建不起来就是这条拦的');
   assert.equal(detail.rule, RULE_OWN_TOOL, '★ 放行理由必须写明「这是本插件自己的工具」');
   assert.equal(detail.dangerKind, null, '★ 放行不是危险类');
@@ -1882,7 +1882,7 @@ test('★★ 危险类新增子类 flow：原生目标工具带 objective = 危�
 test('★★ 提示优先级不变：重叠三类即使工具在放行名单里也照样带提示；覆盖写账本仍直接拒', () => {
   // ① 自有工具 + 删除命令 → 放行，且**不带任何提示**（删除已整族移出本插件）。
   const del = classifyToolCallDetail({
-    tool: 'goal_declare',
+    tool: 'goal_lifecycle',
     args: { objective: '这次要做成什么', command: 'rm -rf plugins/x/data' },
   });
   assert.equal(del.class, CLASSIFY_ALLOW, '★ 自有工具 + 删除命令 = 放行');
@@ -1901,7 +1901,7 @@ test('★★ 提示优先级不变：重叠三类即使工具在放行名单里�
   assert.equal(secret.advisoryKind, DANGER_KIND_SECRET, '★ 提示子类是「动密钥目录」');
   // ③ 契约写了也不改变结论：四类只提示；flow 才是与契约无关的危险类。
   const withContract = classifyToolCallDetail({
-    tool: 'goal_declare',
+    tool: 'goal_lifecycle',
     args: { objective: '这次要做成什么', command: 'git push origin main' },
     contract: { objective: '做一件事', allow: ['**'], deny: [] },
   });
@@ -1916,15 +1916,15 @@ test('★★ 提示优先级不变：重叠三类即使工具在放行名单里�
 });
 
 test('★★ 归属判定：认「工具属于哪个插件」，不是认名字长得像不像', () => {
-  assert.equal(isOwnTool('goal_declare'), true, '★ 本插件的工具认得出来');
-  assert.equal(isOwnTool('GOAL_DECLARE'), true, '★ 大小写不该影响归属');
+  assert.equal(isOwnTool('goal_lifecycle'), true, '★ 本插件的工具认得出来');
+  assert.equal(isOwnTool('GOAL_LIFECYCLE'), true, '★ 大小写不该影响归属');
   assert.equal(
-    isOwnTool('dsh_goal_contract__goal_declare'),
+    isOwnTool('dsh_goal_contract__goal_lifecycle'),
     true,
     '★ 宿主挂命名空间时也要认得出来（换个前缀不漏）',
   );
   assert.equal(isOwnTool('update_goal'), false, '★ 原生目标工具不是本插件的');
-  assert.equal(isOwnTool('other_plugin__goal_declare'), false, '★ 别的插件的工具不许被当成自己的');
+  assert.equal(isOwnTool('other_plugin__goal_lifecycle'), false, '★ 别的插件的工具不许被当成自己的');
   assert.equal(isOwnTool('goal_something_else'), false, '★ 名字像但不在名单里 → 不是自己的');
   assert.equal(isOwnTool(''), false, '★ 空名不是自己的');
 });
@@ -1988,7 +1988,7 @@ test('★★ 拦截与放行两头都不许被顺手破坏（t1 误拦修复后�
     );
     // 自有工具照旧走 own-tool 放行（这条不许被改坏）。
     assert.equal(
-        classifyToolCallDetail({ tool: 'goal_declare', args: { objective: '这次要做成什么' } }).rule,
+        classifyToolCallDetail({ tool: 'goal_lifecycle', args: { objective: '这次要做成什么' } }).rule,
         RULE_OWN_TOOL,
         '★ 自家工具照旧走 own-tool 放行',
     );
@@ -2022,7 +2022,7 @@ test('★★ 单一真相：原生目标工具的判定只有一处（路由闸�
     );
     // 工具身份只看工具名（不猜前缀、不猜命名空间）。
     assert.equal(isNativeGoalTool('computer_control_goal'), false, '★ 电脑控制不是原生目标工具');
-    assert.equal(isNativeGoalTool('goal_declare'), false, '★ 本插件的工具不是原生目标工具');
+    assert.equal(isNativeGoalTool('goal_lifecycle'), false, '★ 本插件的工具不是原生目标工具');
     assert.equal(isNativeGoalTool('other_plugin__update_goal'), false, '★ 命名空间形式不是原生目标工具');
     assert.equal(isNativeGoalTool(''), false, '★ 空名不是原生目标工具');
     assert.equal(isNativeGoalTool(null), false, '★ 拿不到工具名 → 不是原生目标工具');

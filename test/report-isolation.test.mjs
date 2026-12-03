@@ -32,7 +32,7 @@ test('★ 报告隔离（多证据）：验收员输入只含宿主采集事实�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -74,7 +74,7 @@ test('★ 报告隔离（单证据）：验收员输入同样只含宿主采集�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, true);
@@ -104,7 +104,7 @@ test('★ 对照：模型自述 label 仍留在 evidenceResults（隔离只针�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,

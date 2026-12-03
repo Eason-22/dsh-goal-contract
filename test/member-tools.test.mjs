@@ -48,7 +48,7 @@ test('★★ 口径照抄先例：拿不到 goal_claim / goal_todo → false（�
 });
 
 test('★★ 工具齐全 → true（可写成员照旧能对账、能清账）', () => {
-    const writable = toolsWith(['goal_declare', 'goal_claim', 'goal_todo']);
+    const writable = toolsWith(['goal_lifecycle', 'goal_claim', 'goal_todo']);
     const execution = { agent: AGENT };
     assert.equal(canUseGoalTools(writable, execution, ACK_TOOL_NAMES), true);
     assert.equal(canUseGoalTools(writable, execution, SETTLE_TOOL_NAMES), true);

@@ -2874,7 +2874,7 @@ export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null
 //
 // ★ 为什么要有它（真机证据，2026-11-04）：
 //   守卫有三条「**本该拦却放过**」的路径 ——
-//     ① 降级放行：调用方拿不到 goal_declare（工具白名单剥掉了 goal_*）→ 闸降级；
+//     ① 降级放行：调用方拿不到 goal_lifecycle（工具白名单剥掉了 goal_*）→ 闸降级；
 //     ② 协调 / 通信 / 提问类工具放行：求助永远开着（闸不得让人解不开）；
 //     ③ 根不可信时靠**路径后缀**兜底命中的 allow 放行：命中了，但把握不大。
 //   这三条以前只在 logger 里 warn 一行 —— **任何日志文件里都搜不到**
@@ -2890,7 +2890,7 @@ export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null
 /** 判定记录的文件名（写在状态目录下，与 apply-error.log 同目录）。 */
 export const GUARD_DECISIONS_LOG_NAME = 'guard-decisions.jsonl';
 
-/** 判定：降级放行（调用方拿不到 goal_declare，硬闸降级）。 */
+/** 判定：降级放行（调用方拿不到 goal_lifecycle，硬闸降级）。 */
 export const DECISION_DEGRADED_ALLOWED = 'degraded-allowed';
 /** 判定：协调 / 通信 / 提问类工具放行（求助永远开着）。 */
 export const DECISION_COORDINATION_ALLOWED = 'coordination-allowed';
@@ -3303,7 +3303,7 @@ export function createGoalContractService(config = {}, ledger = null) {
      *   本插件不替别人定义字段 —— 耦合成本留在调用方那一侧（开源侧零耦合）。
      *
      * 口径：查不到 / 契约是空的 / 入参不是字符串 → 一律返回 `null`（不抛）。
-     *   契约只能由 goal_declare / goal_amend 改，本访问器**只读**。
+     *   契约只能由 goal_lifecycle / goal_amend 改，本访问器**只读**。
      *
      * @param {string} sessionId 会话 id。
      * @returns {{objective: string, revision: number, at: number|null, allow: string[], deny: string[]}|null}
@@ -3337,7 +3337,7 @@ export function createGoalContractService(config = {}, ledger = null) {
      *   - `by`：谁标的（`root` / `member` / `unknown`）。
      *
      * 口径：查不到 / 入参不是字符串 → 返回 `null`（不抛）。
-     *   状态只能由 goal_declare / goal_amend / goal_complete 改，本访问器**只读**。
+     *   状态只能由 goal_lifecycle / goal_amend / goal_complete 改，本访问器**只读**。
      *
      * @param {string} sessionId 会话 id。
      * @returns {{state: string, at: number|null, reason: string, by: string}|null}
@@ -3404,7 +3404,7 @@ export function createPlaceholderService(config = {}, ledger = null) {
  *   1. 建目标账本（优先宿主 storage-domain，拿不到就退化成 stateDir 下的 JSON 文件并 warn）；
  *   2. 注册插件服务（`ctx.provide`）—— 服务先可见，宿主随时能取到；
  *   3. **启动预热**：把账本里已经存在的（非空）契约读进内存快照；
- *   4. 注册四个目标工具（goal_declare / goal_amend / goal_ack / goal_history），
+ *   4. 注册四个目标工具（goal_lifecycle / goal_amend / goal_ack / goal_history），
  *      再接上**漂移守卫**：越界的写操作/命令在工具层被确定性拦下。
  *
  * ★ 为什么要有第 3 步（启动预热）：
@@ -3614,12 +3614,11 @@ export const OBJECTIVE_MAX_CHARS = 100;
  *   **触发机制没拆**：工具成功 → 置位 → 下一轮 pre-step 消费一次。
  *
  * ★ 只收「会改变进度状态」的那些：goal_round 记轮次、goal_accept 勾里程碑、
- *   goal_amend / goal_declare 改契约、goal_route 归位、goal_complete 收尾。
+ *   goal_amend / goal_lifecycle 改契约、goal_route 归位、goal_complete 收尾。
  *   **不收** goal_debts / goal_settle / goal_owe —— 那些是欠账台账，不影响「进度」，
  *   收进来会让每条欠账动作都白念一遍提醒。
  */
 export const GOAL_UPDATE_TOOLS = Object.freeze([
-    'goal_declare',
     // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）
     //   也进这份名单 —— 它记了对账、登记了看板占用，属于「动了进度状态」，要触发「用表格汇报进度」。
     'goal_claim',
@@ -3663,7 +3662,6 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
  *   （src/tools.js 第 6095 行起）。
  */
 export const CHANGELOG_SYNC_TOOLS = Object.freeze([
-    'goal_declare',
     // ★★★ task-A-4：goal_lifecycle 里**只有 declare 那条路**会改契约
     //   （complete / abandon 落的是 complete 记录，不是契约变更）。
     //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看
@@ -3707,7 +3705,7 @@ export const GOAL_CONTRACT_CHANGELOG_ACTIONS = Object.freeze([
  *
  * ★ 判据（**按 action**，不是按工具名）：
  *   - goal_lifecycle → 只有 action === 'declare' 才落盘；
- *   - 名单里的其它工具（goal_declare / goal_amend / goal_route）→ 照旧落盘。
+ *   - 名单里的其它工具（goal_lifecycle / goal_amend / goal_route）→ 照旧落盘。
  *
  * @param {string} tool 工具名。
  * @param {Record<string, any>} [args] 这次调用的参数（要读 action）。
@@ -3772,7 +3770,7 @@ export function changelogFilePathOf(pluginRoot, goalId) {
  *   所以：**内容一样 → 一个字节都不写**。
  *
  * ★ 失败绝不影响主流程：整块 try/catch，只 `logger.warn`
- *   （写不出调整记录不该让 `goal_amend` / `goal_declare` 报错）。
+ *   （写不出调整记录不该让 `goal_amend` / `goal_lifecycle` 报错）。
  *
  * @param {string} goalId 目标 id（= 会话 id，与 `goalIdOf` 同一口径）。
  * @param {{history?: (id: string) => Promise<any[]>}} ledger 账本（读历史用）。
@@ -4934,7 +4932,7 @@ export function apply(ctx, config = {}) {
         //   `create_goal({objective})` 在分类器那边被拦、却能从这条常驻闸溜过去。
         //   ★ 不用 `tool.startsWith(...)` 猜前缀 —— 精确名单对得上才算（换第三方工具不会误伤）。
         if (isNativeGoalTool(tool) && nativeGoalRewritesObjective(argsOfExecution(execution))) {
-            // ★ 有没有契约 → 决定文案指向 goal_amend（有契约）还是 goal_declare（无契约）。
+            // ★ 有没有契约 → 决定文案指向 goal_amend（有契约）还是 goal_lifecycle（无契约）。
             let hasContract = false;
             try {
                 hasContract = Boolean(await ledger.read(sessionId));
@@ -5288,7 +5286,7 @@ export function apply(ctx, config = {}) {
       }
     };
     // ★ 契约写进账本后**同步**更新守卫用的内存快照。
-    //   以前只有异步的 refreshContract 会更新它 → goal_declare 返回时快照还是旧的
+    //   以前只有异步的 refreshContract 会更新它 → goal_lifecycle 返回时快照还是旧的
     //   → **紧接着的下一个动作仍被判「没有契约」被拦下**（真机实测：声明成功
     //   revision 1 之后，下一个写操作仍被 no-contract 拦）。
     //   第三个参数是整条账本记录：修订号与时刻从它上面取（currentContractOf 要报）。
@@ -5365,7 +5363,7 @@ export function apply(ctx, config = {}) {
     // ★ ★ 会话判定必须问**宿主**，不能问本插件自己的临时记忆（2026-11-05 真机修复）：
     //   以前这里是 `service.sessions.has(sessionId)` —— 一张**本进程内存里的 Map**，
     //   唯一写入点是上面的 onContractChanged（声明契约时）。于是**每次 DSH 重启后
-    //   这张表是空的**，直到本进程里再调用一次 goal_declare → 状态路由一律
+    //   这张表是空的**，直到本进程里再调用一次 goal_lifecycle → 状态路由一律
     //   403 session-not-current → 「目标」页签空白 + 按钮「⚠ 无法同步」，**每次重启必坏**。
     //   现在三条里**任一条成立**就算认识：
     //     ① 宿主真实会话表（懒解析：agents 服务可能晚于本插件注册 —— 真机缺陷 D）；
@@ -5919,7 +5917,7 @@ export function apply(ctx, config = {}) {
     const writeNativeDecision = (record) => {
         writeGuardDecision(diagnosticDir, {
             goalId: record?.goalId ?? '',
-            tool: record?.tool ?? 'goal_declare',
+            tool: record?.tool ?? 'goal_lifecycle',
             decision: record?.decision ?? DECISION_NATIVE_GOAL_DEGRADED,
             reason: String(record?.reason ?? ''),
         }, { logger });
@@ -6078,6 +6076,8 @@ const actionLandedAt = new Map();
     const goalChangeAllowances = new Map();
     /** 会话 → 待用户点头的变更请求（面板据此显示卡片）。 */
     const pendingGoalChanges = new Map();
+    // ★ 降级检查自己「问过」的时刻（与面板那张待点头卡分开，免得覆盖卡上的目标陈述）。
+    const downgradeAskedAt = new Map();
     // ★★ F-R1（2026-11-11 t3）：面板那张「允许改这一版」被**用掉**的时刻。
     //   ★ 为什么单独一张表：闸把授权用掉之后，工具层的降级闸（tools.js 的
     //     resolveDowngradeApproval）也要认这份许可 —— 否则用户点了面板还是过不了
@@ -6948,9 +6948,22 @@ const rememberAction = (sessionId, execution) => {
         //   `approved` 恒真，这道「降级必须人类许可」的闸一次都没拦过（用户 2026-11-09 的明令形同虚设）。
         //   语义与 `goal_accept` 的 byUser 同一套口径：**本会话 10 分钟内用户本人真的发过话**。
         //   时间源复用 `userSpokeAt`（t64 起只有真实用户输入会写它，模型伪造不了）。
-        downgradeApproved: async ({ goalId: targetGoalId } = {}) => {
-          const target = String(targetGoalId ?? '').trim();
+        downgradeApproved: async ({ goalId: targetGoalId, sessionId: targetSessionId, objective: reqObjective } = {}) => {
+          // ★ 两张表都是按**会话 id** 记的（谁问过 / 谁说过话）；工具层传下来的是 goalId。
+          //   以前这里只拿 goalId 去查，永远查不到 → 「用户点头后放行」这条路一次都没通过。
+          const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
           if (target === '') return false;
+          // ★ 面板刚点过「允许改这一版」→ 这次调用直接放行（许可一次一用，用掉即失效）。
+          //   以前这条只在目标变更闸里被消费，工具层的降级检查看不到 → 用户点了也白点。
+          {
+            const allowance = goalChangeAllowances.get(target) ?? null;
+            if (allowance && Date.now() < Number(allowance.expiresAt ?? 0)) {
+              goalChangeAllowances.delete(target);
+              pendingGoalChanges.delete(target);
+              downgradeAskedAt.delete(target);
+              return true;
+            }
+          }
           // ★★ F-R1（2026-11-11 t3）：许可必须**由本次请求引起**，不是「用户 10 分钟内说过话」。
           //   ① 面板那张「允许改这一版」刚被这一次调用用掉 → 许可（一次一用，用掉即失效）。
           //   ② 用户是在**闸问过之后**才说话 → 他在回应闸 → 许可。
@@ -6960,7 +6973,7 @@ const rememberAction = (sessionId, execution) => {
           //   （以前它回合末也不清 → 用户几小时后的任何一句新话都算一次许可 =
           //    窗口从「10 分钟」变成「无限」）。过期后要重新问。
           const pending = pendingGoalChanges.get(target) ?? null;
-          const askedAt = Number(pending?.askedAt ?? 0);
+          const askedAt = Number(pending?.askedAt ?? downgradeAskedAt.get(target) ?? 0);
           const askedAlive = askedAt > 0 && (Date.now() - askedAt) <= GOAL_CHANGE_ASK_TTL_MS;
           const approvedAt = Number(goalChangeApprovedAt.get(target) ?? 0);
           const granted = isHumanApprovalGranted({
@@ -6968,6 +6981,24 @@ const rememberAction = (sessionId, execution) => {
             askedAt: askedAlive ? askedAt : 0,
             approvedAt,
           });
+          // ★★ 没有许可时**把「问过」这一刻记下来**：降级检查本身就是在问用户
+          //   （「这份契约里有里程碑自带 done:true，需要人类许可」）。
+          //   以前只有目标变更闸的拒绝分支会记这张卡，走「目标没变」放行分支的调用
+          //   从来没被记过 → 用户之后说「可以」也永远拿不到许可（这条路一次都没通过）。
+          if (!granted && !askedAlive) {
+            // ★ 面板要看得见这张「待点头」卡（否则用户没地方点「允许改这一版」），
+            //   卡上要带真实目标陈述 —— 目标由工具层随请求传下来。
+            const prev = pendingGoalChanges.get(target) ?? null;
+            const askedNow = Date.now();
+            pendingGoalChanges.set(target, {
+              tool: 'goal_lifecycle',
+              objective: String(prev?.objective ?? reqObjective ?? ''),
+              at: askedNow,
+              spokeThisTurn: Number(userSpokeAt.get(target) ?? 0) > 0,
+              askedAt: askedNow,
+            });
+            downgradeAskedAt.set(target, askedNow);
+          }
           if (granted && approvedAt > 0) {
             // 面板许可**一次一用**：用掉即失效（否则它能飘到后面的调用上）。
             goalChangeApprovedAt.delete(target);
@@ -7105,7 +7136,7 @@ const rememberAction = (sessionId, execution) => {
     // ★ 两道闸：
     //   ① **无契约硬闸**（`no-contract`）：当前会话没有目标契约时，「改东西」的动作
     //      （写文件 / 跑命令 / 派活 / 装卸插件 / 改宿主状态）一律 hard 拒绝 ——
-    //      先声明目标（goal_declare）再动手。**只读动作永远放行**。
+    //      先声明目标（goal_lifecycle）再动手。**只读动作永远放行**。
     //      开关：组合层给 `requireContract: false` 就关掉这道闸（默认开启）。
     //   ② **漂移规则**（allow / deny）：有契约时按契约判越界。
     // ★★ 目标变更闸的**可变持有者**：guard 回调注册在上面、闸函数定义在下面，
@@ -7223,7 +7254,7 @@ const rememberAction = (sessionId, execution) => {
                 }
               }
               if (GOAL_TOOL_NAMES.includes(toolName)) {
-                // 自己的工具不拦（goal_declare 就是在写契约）；顺手把契约快照刷新一下
+                // 自己的工具不拦（goal_lifecycle 就是在写契约）；顺手把契约快照刷新一下
                 void refreshContract(goalId);
                 return undefined;
               }
@@ -7234,7 +7265,7 @@ const rememberAction = (sessionId, execution) => {
                 void refreshContract(goalId);
                 // ① 无契约硬闸：会改东西的动作 → 先声明目标再动手；只读动作照常放行。
                 if (requireContract) {
-                  // ★ 这个调用方**能不能拿到** goal_declare？拿不到就不能要求他先声明
+                  // ★ 这个调用方**能不能拿到** goal_lifecycle？拿不到就不能要求他先声明
                   //   （真机实测缺陷 B：成员的工具白名单剥掉了 goal_* → 死锁）。
                   const canDeclare = canDeclareGoalTools(tctx?.tools, execution);
                   const gate = evaluateNoContract({ action, canDeclare });
@@ -8299,11 +8330,11 @@ const rememberAction = (sessionId, execution) => {
         // 用户口径（2026-11-06 原话）：「每次我发消息都要用闸来拦你，但是**是闸来问你，
         //   而不是你来问我**；如有变更你就去弹窗。」
         //
-        // 所以改目标的工具（goal_amend / goal_declare）在执行前**由本插件返回 ask**，
+        // 所以改目标的工具（goal_amend / goal_lifecycle）在执行前**由本插件返回 ask**，
         //   宿主拿到 ask 会弹审批卡 —— 问的人**是闸，不是我**；
         //   宿主文档写明没有审批通道时 ask 直接变成拒绝（fail-closed）。
         // ★ 用 pre-execute 而不是 ctx.tools.guard：guard 只能返回拒绝串，问不了人。
-        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_declare', 'goal_lifecycle', 'goal_contract']);
+        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_lifecycle', 'goal_contract']);
         /**
          * 判定一次目标变更。返回 null = 放行；返回 PreToolDecision = 按它处置。
          *
@@ -8769,7 +8800,7 @@ const rememberAction = (sessionId, execution) => {
                 //   如有变更你就去弹窗。」
                 //
                 // ★ 当前事实（2026-11-11 按代码改注释，别照着旧注释去找一张不存在的卡）：
-                //   改目标的工具（goal_amend / goal_declare）在真正执行前，闸**一律拒绝**，
+                //   改目标的工具（goal_amend / goal_lifecycle）在真正执行前，闸**一律拒绝**，
                 //   返回 `{ kind: 'deny', reason }`（中文原因 +「这次要改的是什么」），
                 //   并把这次拒绝**写进账本**（kind='deny'，见下面那个 append）。
                 //   **本机不弹审批卡**：审批策略是 `never` 时宿主会把 `{kind:'ask'}` 确定性判成
@@ -9142,7 +9173,7 @@ const rememberAction = (sessionId, execution) => {
                         //     账本里的 `declare` / `amend` 已经写进去了（`ledger.append` 在工具内部 await 过）。
                         //     写在工具实现里要改 src/tools.js，写在状态路由里要改 src/state-route.js，
                         //     而本单只许改 src/index.js —— 这里正好是**不改别处就能接上**的点。
-                        //     而且它**一次覆盖全部写入口**（goal_declare / goal_amend / goal_route），
+                        //     而且它**一次覆盖全部写入口**（goal_lifecycle / goal_amend / goal_route），
                         //     将来再加新的契约类工具，只要加进 CHANGELOG_SYNC_TOOLS 就行。
                         //   ★ 为什么不每次请求都写：
                         //     写盘是纯 IO（读盘 + 比对 + 临时文件 + 改名），每个请求都写一遍纯浪费，
@@ -10315,7 +10346,7 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
         // ★★★ task-A-6：goal_contract 里**只有 amend 那条路改契约**
         //   （那六个路由动作是「归位」，不是「改契约」——与老 goal_route 同一口径）。
         if (String(action ?? '').trim() !== 'amend') return null;
-    } else if (name !== 'goal_declare') return null;
+    } else if (name !== 'goal_lifecycle') return null;
     if (spokeThisTurn === true) return null;
     // 成员会话的授权来源是它接到的任务，不是「人说一句话」——不豁免会把它锁死。
     if (agentDriven === true) return null;

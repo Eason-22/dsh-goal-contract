@@ -211,7 +211,7 @@ export const LEDGER_DENY_KINDS = Object.freeze(['deny']);
  *
  * armed   —— 用户发话，本轮开始「待对账」；
  * acked   —— 对账类工具被调用过（goal_ack / goal_amend / goal_history / goal_debts /
- *            goal_contract_claim / goal_declare；`goal_get` 从来不存在，t65 已清掉）；
+ *            goal_contract_claim / goal_lifecycle；`goal_get` 从来不存在，t65 已清掉）；
  * blocked —— 被闸拦了一次（含被拦工具名）。
  */
 export const ACK_GATE_KINDS = Object.freeze(['ack-gate-armed', 'ack-gate-acked', 'ack-gate-blocked']);

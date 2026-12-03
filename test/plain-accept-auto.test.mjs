@@ -122,7 +122,7 @@ test('★ ④ 老形状（带自己里程碑的条目）一律不给自动子项
 test('★ ② goal_accept 按自动 id 勾选成功，且落盘载荷与「不带 milestone」逐字节一致', async () => {
     const { ledger, defs, exec } = session('s161-a');
 
-    const declare = await toolOf(defs, 'goal_declare').execute({
+    const declare = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '目标',
         acceptance: ['一句话验收'],
     }, exec);
@@ -173,7 +173,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
         ),
     });
 
-    await toolOf(defs, 'goal_declare').execute({
+    await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '目标',
         acceptance: ['原来的验收'],
     }, exec);
@@ -239,7 +239,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
 test('★ ④ 老形状条目行为一字不变：契约形状 + 读侧视图 + 勾选载荷（全文等值）', async () => {
     const { ledger, defs, exec } = session('s161-c');
 
-    await toolOf(defs, 'goal_declare').execute({
+    await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '目标',
         acceptance: [
             { title: '带里程碑的验收', milestones: [{ id: 'm1', title: '单测全绿' }] },
@@ -298,7 +298,7 @@ test('★ ④ 老形状条目行为一字不变：契约形状 + 读侧视图 + 
 test('★ ⑤ 老账本（没有 accept 记录的纯文字条目）读得出来、也不炸', async () => {
     const { defs, exec } = session('s161-d');
 
-    await toolOf(defs, 'goal_declare').execute({
+    await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '目标',
         acceptance: ['一句话验收'],
     }, exec);
@@ -318,7 +318,7 @@ test('★ ⑤ 老账本（没有 accept 记录的纯文字条目）读得出来�
 test('★ ⑤ 旧调用方：不带 milestone 参数勾一条纯文字验收 —— 载荷与从前逐字节一致', async () => {
     const { ledger, defs, exec } = session('s161-e');
 
-    await toolOf(defs, 'goal_declare').execute({
+    await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '目标',
         acceptance: ['一句话验收'],
     }, exec);

@@ -36,7 +36,7 @@ test('★ 四类声明：goal_accept 证据支持命令/文件/记录/语义四�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'structured-claims-'));
   const doc = path.join(dir, '交付物.md');
@@ -74,7 +74,7 @@ test('★ 机器可核项先核：机器项（命令）没过 → 语义评审�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 B', acceptance: ['B 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 B', acceptance: ['B 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -99,7 +99,7 @@ test('★ 全过才调语义评审：机器项全过 → 验收员恰好一次�
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 C', acceptance: ['C 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 C', acceptance: ['C 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -134,7 +134,7 @@ test('★ 记录声明机器核对：账本里有那段记录 → 过；账本�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '事实齐了', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 C2', acceptance: ['C2-1 能过', 'C2-2 也能过'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 C2', acceptance: ['C2-1 能过', 'C2-2 也能过'] }, EXEC);
 
   const good = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -162,7 +162,7 @@ test('★ claim 只许 kind=semantic 用：命令条目夹带 claim → 直接�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '不该走到这', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 D', acceptance: ['D 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 D', acceptance: ['D 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -177,7 +177,7 @@ test('★ 语义声明没配验收员 = 不放行（语义断言只能由验收�
   // ★ 刻意不配 reviewEvidence —— 语义断言没有验收员判就该拦住
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 E', acceptance: ['E 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 E', acceptance: ['E 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,

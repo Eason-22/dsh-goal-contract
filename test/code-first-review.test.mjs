@@ -36,7 +36,7 @@ async function sessionWithReviewer(sessionId, review) {
         reviewEvidence: async () => review,
     });
     const exec = { agent: { session: { id: sessionId } } };
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '查清根因并落档',
         acceptance: [{ title: ITEM_TITLE, milestones: [{ id: MS_ID, title: MS_TITLE }] }],
     }, exec);

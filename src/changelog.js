@@ -13,7 +13,7 @@
  *
  * ── 账本事件的**真实字段名**（抄自 src/ledger.js 的 freezeEntry 与写入端，别凭印象）──
  *
- * `declare` / `amend`（写入端：src/tools.js 的 goal_declare / goal_amend）：
+ * `declare` / `amend`（写入端：src/tools.js 的 goal_lifecycle / goal_amend）：
  *   - `kind`     —— 'declare' | 'amend'（tools.js：`const kind = current ? 'amend' : 'declare'`）
  *   - `at`       —— 时刻（epoch 毫秒；freezeEntry 缺省时**当场盖** Date.now()，不会是 null）
  *   - `revision` —— 修订号（declare/amend 占修订号）

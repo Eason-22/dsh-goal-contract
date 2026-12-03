@@ -27,7 +27,7 @@ test('★ 未评审不放行：degraded（非 JSON）→ 不落完成 + owed 欠
     reviewEvidence: async () => ({ verdict: 'pass', reason: '验收员返回的不是合法 JSON', degraded: true }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, false, '★ 未评审的里程碑不许落完成');
@@ -56,7 +56,7 @@ test('★ 限流 429（TPM limit）→ 不落完成 + 欠账去重（同里程�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '429 TPM limit（限流）', degraded: true }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const first = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   const second = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --help' }, EXEC);
@@ -79,7 +79,7 @@ test('★ 超时（验收员调用超时出错）→ 同样不落完成 + 欠账
     },
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, false);
@@ -99,7 +99,7 @@ test('★ 多条证据 + degraded → 同样不落完成 + 欠账（多证据路
     reviewEvidence: async () => ({ verdict: 'pass', reason: '验收员返回的不是合法 JSON', degraded: true }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -122,7 +122,7 @@ test('★ 对照：验收员正常通过 → 照旧落完成（没误伤正常�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '证据齐了', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, true, '★ 正常通过照旧完成');
@@ -141,7 +141,7 @@ test('★ 对照：未配置验收员 → 照旧放行（用户主动关掉不�
     ledger,
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, true);

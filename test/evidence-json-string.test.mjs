@@ -45,7 +45,7 @@ async function session(sessionId) {
         downgradeApproved: async () => true,
     });
     const exec = execOf(sessionId);
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '验证证据数组字符串能被还原',
         acceptance: [{
             title: '一条验收',

@@ -42,8 +42,8 @@ const toolOf = (defs, name) => defs.find((def) => def.name === name);
 async function declaredLedger() {
   const ledger = createLedger(memoryLedgerPort());
   const declare = toolOf(buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger }), 'goal_declare');
-  const declared = await declare.execute({ objective: '看板目标', acceptance: ACCEPTANCE }, EXEC);
+    downgradeApproved: async () => true, ledger }), 'goal_lifecycle');
+  const declared = await declare.execute({ action: 'declare', objective: '看板目标', acceptance: ACCEPTANCE }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
   return ledger;
 }

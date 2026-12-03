@@ -37,7 +37,7 @@ const makeTools = (extra = {}) => buildGoalToolDefinitions({
 });
 
 const declareContract = async (declare, acceptance) => {
-  const result = await declare.execute({
+  const result = await declare.execute({ action: 'declare',
     objective: '把里程碑 1 做到能被验收',
     acceptance,
   }, EXEC);
@@ -68,7 +68,7 @@ test('★★ 反证：只追加验收条（objective 没动）→ 不重算，�
 test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算完成），既有勾选按文本保住', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger });
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_contract');
   const historyTool = defs.find((def) => def.name === 'goal_query');
 
@@ -124,7 +124,7 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
 test('★★ 重算不绕判定：降级不再拦 → amend 照常执行、账本照记（2026-11-14 起）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger, downgradeApproved: async () => false });
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_contract');
 
   await declareContract(declare, ['条 A', '条 B']);
@@ -156,7 +156,7 @@ test('★★ 重算不绕判定：降级不再拦 → amend 照常执行、账�
 test('★★ 反证（端到端）：只追加验收条时 amend 不重算、不产生 waived、勾选不受打扰', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger });
-  const declare = defs.find((def) => def.name === 'goal_declare');
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_contract');
 
   await declareContract(declare, ['条 A']);

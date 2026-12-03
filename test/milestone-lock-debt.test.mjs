@@ -40,7 +40,7 @@ async function lockedSession(sessionId) {
         reviewEvidence: async () => ({ verdict: 'insufficient', reason: '证据不够' }),
     });
     const exec = { agent: { session: { id: sessionId } } };
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '查清根因并落档',
         acceptance: [{ title: ITEM_TITLE, milestones: [{ id: MS_ID, title: MS_TITLE }] }],
     }, exec);

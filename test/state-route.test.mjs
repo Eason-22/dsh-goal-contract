@@ -1728,7 +1728,7 @@ test('★ 二审配置落盘：旧配置读得到；保存后升级成四类字�
 //   正常，我们的期望不是点了之后，DSH 原生的目标横幅就会显示我们的目标选项卡里面的目标吗」
 //
 // ★ 根因：写路由以前**只写开关**（native-sync.json），没有任何人去建原生目标 ——
-//   真正建/改原生目标的 `nativeSync.sync(...)` 只在 goal_declare 工具里被调用过。
+//   真正建/改原生目标的 `nativeSync.sync(...)` 只在 goal_lifecycle 工具里被调用过。
 //   现在写路由接上了它：用**这个会话账本里的 objective** 建/改原生目标，
 //   并把**真实结果**（syncStatus / syncReason / syncMessage）回给面板。
 

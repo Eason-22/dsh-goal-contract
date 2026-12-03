@@ -2,12 +2,12 @@
  * execdoc-sections：**目标执行文档「五节二审」**的行为级用例。
  *
  * ★ 守的是什么（用户原话：「执行文档要固定格式」「少了这部分就不行」）：
- *   src/tools.js 的 goal_declare / goal_amend 在**写账本之前**先做一次二审：
+ *   src/tools.js 的 goal_lifecycle / goal_amend 在**写账本之前**先做一次二审：
  *   传了 execDoc → 五个小节标题必须逐字齐、且各自**独占一行**；
  *   缺任何一节 → 这次调用被拒（返回失败 + 文案点名缺哪一节 + 账本一个字都不许写）。
  *   不传 execDoc → 完全不参与（存量调用一个字都不受影响）。
  *
- * ★ 本文件只走**工具层**（goal_declare / goal_amend 的 execute），
+ * ★ 本文件只走**工具层**（goal_lifecycle / goal_amend 的 execute），
  *   不直接调 missingExecDocSections / execDocRejectionMessage：
  *   二审要是哪天被摘掉，**工具层的行为**才会变 ——
  *   直接测那两个纯函数会「照样绿」，等于什么也没守住。
@@ -89,7 +89,7 @@ function buildHarness() {
     return {
         ledger,
         writes,
-        declare: defs.find((d) => d.name === 'goal_declare'),
+        declare: defs.find((d) => d.name === 'goal_lifecycle'),
         amend: defs.find((d) => d.name === 'goal_contract'),
     };
 }
@@ -111,9 +111,9 @@ function namedMissing(message) {
 
 // ── ① 五节齐全 → 通过 ─────────────────────────────────────────────────────
 
-test('① 五节齐全（每个标题独占一行）→ goal_declare 成功，文档照写、账本照记', async () => {
+test('① 五节齐全（每个标题独占一行）→ goal_lifecycle 成功，文档照写、账本照记', async () => {
     const h = buildHarness();
-    const result = await h.declare.execute({ objective: '把执行文档五节写全', execDoc: fullDoc() },
+    const result = await h.declare.execute({ action: 'declare', objective: '把执行文档五节写全', execDoc: fullDoc() },
         EXEC,
     );
     assert.equal(result.ok, true, `五个小节齐了 → 这次调用要成功（实际：${result.message ?? ''}）`);
@@ -136,7 +136,7 @@ for (const missingTitle of SECTIONS) {
     test(`② 缺「${missingTitle}」→ 拒绝：失败 + 点名缺的那一节 + 账本没有被写入`, async () => {
         const h = buildHarness();
 
-        const result = await h.declare.execute({ objective: `故意缺「${missingTitle}」`, execDoc: docMissing(missingTitle) },
+        const result = await h.declare.execute({ action: 'declare', objective: `故意缺「${missingTitle}」`, execDoc: docMissing(missingTitle) },
             EXEC,
         );
 
@@ -177,7 +177,7 @@ test('③ 标题写在正文里（「详细见 ## 关键约束」，不独占一
     const inlineDoc = docOf(SECTIONS.filter((s) => s !== '## 关键约束'))
         + '\n详细见 ## 关键约束（这里写的是正文，不是小节标题）';
 
-    const result = await h.declare.execute({ objective: '把标题写在正文里', execDoc: inlineDoc },
+    const result = await h.declare.execute({ action: 'declare', objective: '把标题写在正文里', execDoc: inlineDoc },
         EXEC,
     );
 
@@ -196,7 +196,7 @@ test('③b 标题独占一行（带缩进也算整行）→ 算齐 → 通过', 
     // 判据是「整行等于标题」，不是「行首没有空格」—— 缩进后的标题仍然算数。
     const indentedDoc = SECTIONS.map((title) => `  ${title}\n<${title} 的正文>`).join('\n');
 
-    const result = await h.declare.execute({ objective: '标题带缩进但仍然独占一行', execDoc: indentedDoc },
+    const result = await h.declare.execute({ action: 'declare', objective: '标题带缩进但仍然独占一行', execDoc: indentedDoc },
         EXEC,
     );
 
@@ -207,7 +207,7 @@ test('③b 标题独占一行（带缩进也算整行）→ 算齐 → 通过', 
 
 test('④ 对照组：完全不传 execDoc → 通过（存量调用不受影响：不写文档、不报错）', async () => {
     const h = buildHarness();
-    const result = await h.declare.execute({ objective: '普通声明，没有执行文档' }, EXEC);
+    const result = await h.declare.execute({ action: 'declare', objective: '普通声明，没有执行文档' }, EXEC);
     assert.equal(result.ok, true, `不传 execDoc → 这次调用照旧成功（实际：${result.message ?? ''}）`);
     assert.equal(h.writes.length, 0, '不传 execDoc → 不许写文档');
     assert.ok(
@@ -222,7 +222,7 @@ test('⑤ goal_amend 传残缺 execDoc → 同样被拒（同一道闸：失败 
     const h = buildHarness();
 
     // 前置：先立一个完整的目标（这样「账本没变」才有可比的前后值）。
-    const declared = await h.declare.execute({ objective: '先立一个完整的目标', execDoc: fullDoc() },
+    const declared = await h.declare.execute({ action: 'declare', objective: '先立一个完整的目标', execDoc: fullDoc() },
         EXEC,
     );
     assert.equal(declared.ok, true, '前置：完整声明要成功');

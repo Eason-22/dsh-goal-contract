@@ -6,8 +6,8 @@
  *   返回「视为成功（**未写账本**）」，然后再改还是被拦 —— 死循环。
  *
  * ★ 铁证（apply-error.log 里 goal-gate 的读数）：
- *     [2026-11-09T00:22:31Z] tool=goal_declare session=session-554eb0b7... spokeAt=0
- *     [2026-11-09T00:22:42Z] tool=goal_declare session=session-554eb0b7... spokeAt=0
+ *     [2026-11-09T00:22:31Z] tool=goal_lifecycle session=session-554eb0b7... spokeAt=0
+ *     [2026-11-09T00:22:42Z] tool=goal_lifecycle session=session-554eb0b7... spokeAt=0
  *   同一个插件在另一个会话里是有值的：
  *     [2026-11-09T00:25:10Z] tool=goal_amend   session=session-a21e74b9... spokeAt=1794183874220
  *
@@ -73,9 +73,9 @@ test('★ P0-5：role 大小写/多余空格不误判', () => {
 
 test('★★ P0-5 重启后可改目标：spokeThisTurn 为真就放行（judgement 层）', () => {
     // 「重启后」在判定层的含义 = userSpokeAt 被重新设上（见 hasUserMessage 那组用例）。
-    // 这里钉住：**只要这一轮被判定为用户发过话，goal_amend/goal_declare 就必须放行**。
+    // 这里钉住：**只要这一轮被判定为用户发过话，goal_amend/goal_lifecycle 就必须放行**。
     assert.equal(decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: true }), null);
-    assert.equal(decideGoalChange({ tool: 'goal_declare', spokeThisTurn: true }), null);
+    assert.equal(decideGoalChange({ tool: 'goal_lifecycle', spokeThisTurn: true }), null);
 });
 
 test('★★ P0-5 重启后可改目标：spokeThisTurn 为假就拒（并给出可执行的一句提示）', () => {

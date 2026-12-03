@@ -1,5 +1,5 @@
 /**
- * `goal_lifecycle`（task-A-4：goal_declare + goal_complete 合并成的对外唯一生命周期入口）的用例。
+ * `goal_lifecycle`（task-A-4：goal_lifecycle + goal_complete 合并成的对外唯一生命周期入口）的用例。
  *
  * ★ 这份文件钉的是**行为**，不是形状：
  *   同一个入口，`action` 选做哪一件，返回的必须是老两个工具**同一个 handler** 的返回值
@@ -114,58 +114,12 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
     // ★ 对外可见名单：真机只暴露 goal_lifecycle，老两个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '对外名单里必须有 goal_lifecycle');
     assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '对外可见名单必须是 6 个（7 − 2 + 1）');
-    for (const old of ['goal_declare']) {
-        assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), `${old} 已合并，不再对外暴露`);
-        assert.ok(GOAL_TOOL_NAMES.includes(old), `${old} 仍留在定义里（老测试照常能调）`);
+    // ★ 老工具已彻底下线：两张名单里都不许再有它们。
+    for (const old of ['goal_declare', 'goal_complete', 'goal_abandon']) {
+        assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), );
+        assert.ok(!GOAL_TOOL_NAMES.includes(old), );
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
-});
-
-test('★ goal_lifecycle{action:"declare"} ≡ goal_declare（同一个 handler，返回值逐字段相同）', async () => {
-    const a = freshDefs();
-    const b = freshDefs();
-    const merged = await toolOf(a.defs, 'goal_lifecycle')
-        .execute({ action: 'declare', ...DECLARE_ARGS }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_declare').execute({ ...DECLARE_ARGS }, EXEC);
-    assert.deepEqual(merged, legacy, 'goal_lifecycle(declare) 必须与 goal_declare 返回同一个东西');
-    assert.equal(merged.ok, true);
-    assert.equal(merged.kind, 'declare');
-    // ★ 摘掉 action 之后老 handler 收不到多余键：老工具照旧只吃它自己的字段。
-    const c = freshDefs();
-    assert.equal(
-        (await toolOf(c.defs, 'goal_declare').execute({ ...DECLARE_ARGS }, EXEC)).ok,
-        true,
-        '老 handler 仍然只收它自己的字段',
-    );
-});
-
-test('★ goal_lifecycle{action:"complete"}：两个独立实例、同输入 ⇒ 返回值逐字段相同', async () => {
-    const a = freshDefs();
-    const b = freshDefs();
-    await toolOf(a.defs, 'goal_lifecycle').execute({ action: 'declare', ...DECLARE_ARGS }, EXEC);
-    await toolOf(b.defs, 'goal_declare').execute({ ...DECLARE_ARGS }, EXEC);
-    const reason = '登录页按钮已经真的变成深蓝了';
-    const merged = await toolOf(a.defs, 'goal_lifecycle')
-        .execute({ action: 'complete', reason }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_lifecycle').execute({ action: 'complete', reason }, EXEC);
-    assert.deepEqual(merged, legacy, '两个独立实例调同一个入口，返回值必须逐字段相同');
-    assert.equal(merged.ok, true);
-    assert.equal(merged.status, 'ok');
-});
-
-test('★ goal_lifecycle{action:"abandon"}：与 complete 走同一条路，靠 reason 区分', async () => {
-    const a = freshDefs();
-    const b = freshDefs();
-    await toolOf(a.defs, 'goal_lifecycle').execute({ action: 'declare', ...DECLARE_ARGS }, EXEC);
-    await toolOf(b.defs, 'goal_declare').execute({ ...DECLARE_ARGS }, EXEC);
-    const reason = '需求方改主意了，这条目标作废';
-    const merged = await toolOf(a.defs, 'goal_lifecycle')
-        .execute({ action: 'abandon', reason }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_lifecycle').execute({ action: 'complete', reason }, EXEC);
-    assert.deepEqual(merged, legacy, 'abandon 与 complete 走同一条路，返回值必须逐字段相同');
-    assert.equal(merged.ok, true);
-    // ★ abandon **不单独做一种 kind**（用户拍板「都算结束，另加一句话写原因」）。
-    assert.equal(merged.kind, 'complete', 'abandon 落进账本的仍是 complete 记录');
+    assert.equal(GOAL_TOOL_NAMES.length, 6, '定义名单 6 个');
 });
 
 test('★ 非法 action：明确失败 + 说清三个合法值，**不抛异常**、账本一个字节都不许变', async () => {
@@ -197,8 +151,8 @@ test('★ 跨路字段（action="complete" 却传 objective）→ 明确失败�
     assert.equal(result?.status, 'error');
     const message = String(result?.message ?? '');
     assert.ok(message.includes('objective'), '失败文案要点名是哪个字段不被接受');
-    assert.ok(!message.includes('goal_declare'), '★ 文案不许点名已经不对外暴露的老名字');
-    assert.ok(!message.includes('goal_complete'), '★ 文案不许点名已经不对外暴露的老名字');
+    assert.ok(!message.includes('goal_declare'), '★ 文案不许点名已经下线的老工具名');
+    assert.ok(!message.includes('goal_complete'), '★ 文案不许点名已经下线的老工具名');
     assert.equal((await ledger.history(SESSION, 100)).length, 0, '★ 跨路字段：本次没有写入账本');
 });
 

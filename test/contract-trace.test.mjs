@@ -20,14 +20,13 @@ const EXEC = { agent: { session: { id: 's-trace-1' } } };
 /** 按名字取工具（内联，不新增命名函数 —— 图谱闸会把它算成未授权）。 */
 const toolOf = (defs, name) => defs.find((d) => d.name === name);
 
-test('★ 留痕：goal_declare 必须写进账本，并能从 goal_query 读回来', async () => {
+test('★ 留痕：goal_lifecycle 必须写进账本，并能从 goal_query 读回来', async () => {
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
-  const declared = await toolOf(definitions, 'goal_declare').execute({
+  const declared = await toolOf(definitions, 'goal_lifecycle').execute({ action: 'declare',
     objective: '把浮窗挪到输入框上方',
     allow: ['plugins/dsh-goal-contract/'],
     acceptance: ['浮窗在输入框上方出现'],
-    reason: '用户明确要求挪位置',
   }, EXEC);
   assert.equal(declared.ok, true, '声明应该成功');
 
@@ -40,11 +39,10 @@ test('★ 留痕：goal_declare 必须写进账本，并能从 goal_query 读回
 test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要留痕）', async () => {
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
-  await toolOf(definitions, 'goal_declare').execute({
+  await toolOf(definitions, 'goal_lifecycle').execute({ action: 'declare',
     objective: '把浮窗挪到输入框上方',
     allow: ['plugins/dsh-goal-contract/'],
     acceptance: ['浮窗在输入框上方出现'],
-    reason: '用户明确要求挪位置',
   }, EXEC);
 
   const acked = await toolOf(definitions, 'goal_claim').execute({ reason: '这一轮聊的是文档，契约仍然准确' },
@@ -60,11 +58,10 @@ test('★ 留痕：goal_ack 必须写进账本（「契约仍然准确」也要�
 test('★ 留痕：goal_amend 必须留下理由（不是只改内容不记录理由）', async () => {
   const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
-  await toolOf(definitions, 'goal_declare').execute({
+  await toolOf(definitions, 'goal_lifecycle').execute({ action: 'declare',
     objective: '把浮窗挪到输入框上方',
     allow: ['plugins/dsh-goal-contract/'],
     acceptance: ['浮窗在输入框上方出现'],
-    reason: '用户明确要求挪位置',
   }, EXEC);
 
   const reason = '用户又加了一条：倒计时要 3 秒';

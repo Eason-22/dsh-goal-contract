@@ -36,7 +36,7 @@ test('★ 哨兵不误伤：正常提交照常通过（哨兵不进 evidenceResu
     reviewEvidence: async () => ({ verdict: 'pass', reason: '事实齐了', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 AF', acceptance: ['AF-1 能过'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF', acceptance: ['AF-1 能过'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -79,7 +79,7 @@ test('★ 哨兵抓篡改：账本文本里出现哨兵串 → 本次验收作�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '不该走到这', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 AF2', acceptance: ['AF2-1 能过'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF2', acceptance: ['AF2-1 能过'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -108,7 +108,7 @@ test('★ 变异自证-记录：claim 一条账本里根本没有的记录 → �
     reviewEvidence: async () => ({ verdict: 'pass', reason: '不该走到这', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 AF3', acceptance: ['AF3-1 能过'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF3', acceptance: ['AF3-1 能过'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,
@@ -135,7 +135,7 @@ test('★ 变异自证-文件：file 证据不含 expectContains 那段文字 �
     reviewEvidence: async () => ({ verdict: 'pass', reason: '不该走到这', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 AF4', acceptance: ['AF4-1 能过'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF4', acceptance: ['AF4-1 能过'] }, EXEC);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-fake-'));
   const doc = path.join(dir, '交付物.md');
@@ -165,7 +165,7 @@ test('★ 哨兵不来自模型输入：模型自述（label）里带哨兵串�
     reviewEvidence: async () => ({ verdict: 'pass', reason: '事实齐了', degraded: false }),
   });
   const named = (name) => defs.find((tool) => tool.name === name);
-  await named('goal_declare').execute({ objective: '做 AF5', acceptance: ['AF5-1 能过'] }, EXEC);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF5', acceptance: ['AF5-1 能过'] }, EXEC);
 
   const result = await named('goal_item').execute({ action: 'accept',
     index: 1,

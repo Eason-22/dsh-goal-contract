@@ -18,7 +18,7 @@
  * 三条硬规矩：
  *
  * 1. **只读**：这条路由只读账本，**没有**任何写操作 —— 契约只能由
- *    模型侧的 goal_declare / goal_amend 改，用户点按钮不会改契约。
+ *    模型侧的 goal_lifecycle / goal_amend 改，用户点按钮不会改契约。
  * 2. **只认请求方自己的会话**：请求里必须带**显式的** sessionId，而且它必须是
  *    宿主认识的会话，否则一律 403。
  *    ★ 以前这里是「sessionId == 当前会话」，而「当前会话」是个**全局可变**的字段
@@ -2232,7 +2232,7 @@ export function createStateRouteHandler({
      *   ① 只收 POST；
      *   ② 必须同源（isSameOriginRequest —— 含桌面桥剥掉来源头的兜底）；
      *   ③ 请求体逐项严查（parseDebtRequestBody）。
-     * ★ 它**只写欠账**，不碰目标契约（契约只能由模型侧 goal_declare / goal_amend 改）。
+     * ★ 它**只写欠账**，不碰目标契约（契约只能由模型侧 goal_lifecycle / goal_amend 改）。
      *
      * @param {any} req 宿主给的请求对象。
      * @param {any} res 宿主给的响应对象。

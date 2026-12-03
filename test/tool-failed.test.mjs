@@ -30,7 +30,7 @@ import {
 
 test('★ 规则：四类「被拒绝」都被识别（按返回文本里的确定信号，不看工具名）', () => {
   const cases = [
-    ['goal-contract', '【目标契约守卫】这次操作被拦下：这个会话还没有目标契约。先调用 goal_declare 声明（目标 / 允许 / 禁止 / 验收），或用 goal_ack 记录「这次是只读探索」，然后再动手。'],
+    ['goal-contract', '【目标契约守卫】这次操作被拦下：这个会话还没有目标契约。先调用 goal_lifecycle 声明（目标 / 允许 / 禁止 / 验收），或用 goal_ack 记录「这次是只读探索」，然后再动手。'],
     ['delivery-mode', 'background delivery is not supported for this tool. Retry with delivery_mode:foreground'],
     ['not-owner', 'task ownership mismatch: this task belongs to another member (owner=impl)'],
     ['not-allowed', 'not allowed: a running team can only change pending tasks, remove_task is refused'],

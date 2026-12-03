@@ -70,7 +70,7 @@ export const RULE_COMMAND_DENIED = 'command-denied';
 /** 规则名：没有目标契约就改了东西（先声明目标）。 */
 export const RULE_NO_CONTRACT = 'no-contract';
 /**
- * 规则名：无契约，但这个调用方**根本拿不到** goal_declare → 硬闸降级放行。
+ * 规则名：无契约，但这个调用方**根本拿不到** goal_lifecycle → 硬闸降级放行。
  *
  * ★ 这一态存在的理由（真机实测缺陷 B）：成员会话的工具表由团队 toolFilter 白名单
  *   决定，白名单里没有 goal_* → 声明契约的工具拿不到，而闸要求先声明 →
@@ -1077,11 +1077,11 @@ export function evaluateAction({ contract, action } = {}) {
  * ★ 闸不得存在「解不开」的状态（真机实测缺陷 B）：
  *   ① **协调 / 通信 / 提问类动作**（发消息、问用户、认领任务、需求质询）→ 放行；
  *      被拦了就没人能来解套（真机实测：成员连找队长求助都被拦，只能干等超时）。
- *   ② 调用方**根本拿不到** goal_declare（工具白名单剥掉了 goal_*）→ 放行 + 告警；
+ *   ② 调用方**根本拿不到** goal_lifecycle（工具白名单剥掉了 goal_*）→ 放行 + 告警；
  *      要求一个拿不到的工具等于死锁。`canDeclare` 由调用方用宿主工具表判定。
  *
  * @param {{action: Action, canDeclare?: boolean}} input
- *   `canDeclare`：这个调用方能不能拿到 goal_declare（默认 true = 能）。
+ *   `canDeclare`：这个调用方能不能拿到 goal_lifecycle（默认 true = 能）。
  * @returns {Verdict}
  */
 export function evaluateNoContract({ action, canDeclare = true } = {}) {
@@ -1112,7 +1112,7 @@ export function evaluateNoContract({ action, canDeclare = true } = {}) {
             detail: '这个动作不改任何东西（读一读 / 查一查 / 问一问）—— 没有目标契约也放行。',
         };
     }
-    // ④ 拿不到 goal_declare：闸要求一个这个调用方用不了的工具 → 死锁 → 降级放行。
+    // ④ 拿不到 goal_lifecycle：闸要求一个这个调用方用不了的工具 → 死锁 → 降级放行。
     if (canDeclare === false) {
         return {
             verdict: VERDICT_OK,
@@ -1160,7 +1160,7 @@ export function formatDenial(verdict, action, contract) {
  * 把「无契约硬闸」的拒绝渲染成给模型看的中文文本。
  *
  * 口径固定：**说清哪条规则、这次要做什么、接下来怎么办**，
- * 并且**必须点名 goal_declare**（不然模型会反复试别的工具）。
+ * 并且**必须点名 goal_lifecycle**（不然模型会反复试别的工具）。
  *
  * @param {Action} action
  * @returns {string}
@@ -1186,7 +1186,7 @@ export function formatNoContractDenial(action) {
  *
  * ★ 放行清单（**这三类一律不拦**，否则模型无法自救）：
  *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts，以及**自救出口**
- *      goal_contract_claim / goal_claim / goal_declare（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
+ *      goal_contract_claim / goal_claim / goal_lifecycle（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
  *   ② 只读类：read / glob / grep / 各类查询 —— 拦住「先看一眼状态」只会把模型钉死在原地。
  *   ③ 协作类（*_status / *_claim_task / *_send_message 这类通用形状）与**自动轮**（agentDriven）：
  *
@@ -1196,8 +1196,7 @@ export function formatNoContractDenial(action) {
 export const ACK_GATE_PASS_TOOLS = Object.freeze([
     // ★★★ t64：**合并闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
     //   用户发话后对账闸 armed，模型按提示去调 goal_contract_claim，它自己先被拦。
-    // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_declare。
-    'goal_declare',
+    // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_lifecycle。
     // ★★★ task-A-1：合并后的**对外入口** goal_claim 同样必须能通行 ——
     //   闸现在关着（ACK_GATE_ENABLED=false）无害，但将来谁把闸开开，
     //   goal_claim 会被自己的闸拦住 ⇒ 死锁。
@@ -2044,7 +2043,7 @@ export function phaseChangeRecord(before, after, trigger) {
     //   **那也是一种变化（目标诞生）**；`to` 为空仍不算（清空不是业务事件），
     //   `active → active` 也不算（不刷噪音）。
     const changed = to !== '' && from !== to;
-    // ★ t43：from 为空时写「无」，别写出「phase 由 goal_declare 触发： → active」这种带空白的句子。
+    // ★ t43：from 为空时写「无」，别写出「phase 由 goal_lifecycle 触发： → active」这种带空白的句子。
     const fromLabel = from === '' ? '无' : from;
     const reason = changed ? 'phase 由 ' + (by === '' ? '未知操作' : by) + ' 触发：' + fromLabel + ' → ' + to : '';
     return { changed, from, to, reason };
@@ -2407,12 +2406,11 @@ export const ROUTE_PENDING_TTL_MS = 5 * 60 * 1000;
  *   （模型需要先看清楚情况再决定）。
  */
 export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
-    'goal_declare',
     // ★★★ task-A-1：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_ack /
     //   goal_contract_claim），却拦不住合并后的 goal_claim ⇒ 唯一对外暴露的
     //   claim 工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
     'goal_claim',
-    // ★★★ task-A-4：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_declare /
+    // ★★★ task-A-4：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_lifecycle /
     //   goal_complete），却拦不住合并后的 goal_lifecycle ⇒ 唯一对外暴露的生命周期工具
     //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
     'goal_lifecycle',
@@ -2585,7 +2583,7 @@ export function doneNearItem(extraction, items = []) {
  *
  * | 场景 | 判定 | 理由 |
  * |---|---|---|
- * | **没有目标契约** | **不拦** | 没有目标就没有「影响目标」这回事（t84 的同一条原则：没契约就没有目标，也就没有卡）。而且闸若把 `goal_declare` 也拦住，模型就只剩「排队/跳过」——把「开目标」逼成了噪音 |
+ * | **没有目标契约** | **不拦** | 没有目标就没有「影响目标」这回事（t84 的同一条原则：没契约就没有目标，也就没有卡）。而且闸若把 `goal_lifecycle` 也拦住，模型就只剩「排队/跳过」——把「开目标」逼成了噪音 |
  * | 有契约 + **验收条为空** | **要拦**（前提：这句话像一句正经要求） | 一句话都挂不上任何验收条 —— **必然**成立 |
  * | 有契约 + 抽取可用 + conf≥0.6 + near 空/未命中 | **要拦** | 老口径（模型说了不算，命中由代码核对） |
  * | 有契约 + 抽取可用 + conf<0.6 | 不拦 | 置信度低 → 多半是闲聊（防噪音） |
@@ -2788,7 +2786,7 @@ export function nativeGoalRewritesObjective(args) {
  * ★★★ 为什么要有这张表（真机死锁，用户已确认是设计问题不是模型问题）：
  *   「没有契约就不许改东西」与「原生工具带 objective = 绕过契约改目标」这两条闸，
  *   以前**只看参数**（有没有 objective），**完全不看工具是谁** ——
- *   于是 `goal_declare({ objective: '…' })`（**声明契约的唯一入口**）被自己的闸拦下：
+ *   于是 `goal_lifecycle({ objective: '…' })`（**声明契约的唯一入口**）被自己的闸拦下：
  *   「当前会话还没有目标契约，代理却要用原生工具写入 objective」——
  *   **契约永远建不起来**（真机数据：934 个会话里只有 112 个有契约）。
  *
@@ -2805,7 +2803,6 @@ export function nativeGoalRewritesObjective(args) {
  * @type {readonly string[]}
  */
 export const OWN_TOOL_NAMES = Object.freeze([
-    'goal_declare',
     // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
     'goal_claim',
     // ★★ task-23：直接销账的独立入口（不必绕道 goal_route）。
@@ -2825,7 +2822,7 @@ export const OWN_TOOL_NAMES = Object.freeze([
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
     'goal_todo',
-    // ★★★ task-A-4：合并入口 —— `goal_declare` + `goal_complete`
+    // ★★★ task-A-4：合并入口 —— `goal_lifecycle` + `goal_complete`
     //   二合一（对外只暴露 `goal_lifecycle`）。
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
@@ -2877,7 +2874,7 @@ const OWN_PLUGIN_NAMESPACES = new Set([
  *
  * ★ 认「属于哪个插件」，不认「名字像不像」：
  *   ① 精确命中本插件注册的工具名（{@link OWN_TOOL_NAMES}）；
- *   ② 命中「本插件命名空间 + 本插件工具名」的挂载形式（`dsh_goal_contract__goal_declare`）。
+ *   ② 命中「本插件命名空间 + 本插件工具名」的挂载形式（`dsh_goal_contract__goal_lifecycle`）。
  *
  * @param {unknown} tool 工具名。
  * @returns {boolean}
@@ -2905,13 +2902,13 @@ export function isOwnTool(tool) {
  *   而插件账本里那个会话的契约类条目 = 0（真假两个账本都查过）——
  *   **原生目标被改了，目标契约账本里一条都没有**。
  * ★ 两句文案的**唯一区别**是「该指向哪个工具」：
- *   有契约 → `goal_amend`（修订本会话的目标契约）；没有契约 → `goal_declare`（先声明目标）。
+ *   有契约 → `goal_amend`（修订本会话的目标契约）；没有契约 → `goal_lifecycle`（先声明目标）。
  */
 export const NATIVE_GOAL_AMEND_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
     + '这次调用带了 objective，等于绕过目标契约偷偷改目标。'
     + '请改用 goal_contract（action:"amend"，修订本会话的目标契约）。';
 
-/** 同上，但这个会话**还没有目标契约** —— 出口是 `goal_declare`（先声明目标）。 */
+/** 同上，但这个会话**还没有目标契约** —— 出口是 `goal_lifecycle`（先声明目标）。 */
 export const NATIVE_GOAL_DECLARE_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
     + '这次调用带了 objective，等于绕过目标契约偷偷改目标。'
     + '本会话还没有目标契约，请改用 goal_lifecycle（action:"declare"）（声明这次要交付什么）。';
@@ -3651,7 +3648,7 @@ export function noGoalReminderText() {
     //   「这不是拦截 / 提醒一次就完了 / 不想管也行」——三句说的是同一件事，
     //   合成一句跟在动作后面，正文从六行压到两行。
     //   ★ 保留的三个锚点：会话「还没有目标」、说清「没有里程碑也没有验收」、
-    //     给出 goal_declare 的可粘贴调用（测试按这三样钉）。
+    //     给出 goal_lifecycle 的可粘贴调用（测试按这三样钉）。
     return [
         '【提醒 · 你还没有目标】已经动手了，但这个会话还没有目标：没有里程碑、也没有验收，用户不知道你做到哪一步。',
         '如果你已经开始干活了，就先建目标和里程碑：'
@@ -4171,7 +4168,7 @@ function detectDangerCall({ tool, args, action, command }) {
  *
  * ★ ★★ 2026-11-13 t1（两起真机事故，同一个根因）：
  *   ① ③ 以前**只看参数**（有没有 objective），不看工具是谁 ——
- *      `goal_declare({ objective })`（声明契约的唯一入口）被自己的闸拦下，
+ *      `goal_lifecycle({ objective })`（声明契约的唯一入口）被自己的闸拦下，
  *      **契约永远建不起来**（真机数据：934 个会话里只有 112 个有契约）；
  *      后来加的 {@link isOwnTool} 豁免只解决了自家工具这一族 ——
  *      **第三方工具带 goal 参数照样被误拦**（真机：电脑控制的

@@ -140,11 +140,11 @@ test('★★ C3 有牙齿：验收员说 insufficient → goal_accept 失败，�
         reason: '答非所问：里程碑要 A 文件全绿，证据跑的是 B 文件',
         degraded: false,
     }));
-    const declare = defs.find((def) => def.name === 'goal_declare');
+    const declare = defs.find((def) => def.name === 'goal_lifecycle');
     const accept = defs.find((def) => def.name === 'goal_item');
     const EXEC = { agent: { session: { id: 's-c3' } } };
 
-    await declare.execute({ action: 'accept', objective: 'C3：证据与条目必须匹配', acceptance: [MILESTONE, '第二条'] }, EXEC);
+    await declare.execute({ action: 'declare', objective: 'C3：证据与条目必须匹配', acceptance: [MILESTONE, '第二条'] }, EXEC);
 
     // ★ 证据命令必须**真的跑成功**（退出码 0）—— 这正是 C3 的形态：
     //   退出码 0 只证明「命令跑通了」，不证明「跑通的命令证明了这条结论」。
@@ -176,11 +176,11 @@ test('★ 反证：同样的证据、验收员改判 pass → 才允许写入 ac
         reason: '证据直接命中该条',
         degraded: false,
     }));
-    const declare = defs.find((def) => def.name === 'goal_declare');
+    const declare = defs.find((def) => def.name === 'goal_lifecycle');
     const accept = defs.find((def) => def.name === 'goal_item');
     const EXEC = { agent: { session: { id: 's-c3-ok' } } };
 
-    await declare.execute({ action: 'accept', objective: 'C3 反证', acceptance: [MILESTONE] }, EXEC);
+    await declare.execute({ action: 'declare', objective: 'C3 反证', acceptance: [MILESTONE] }, EXEC);
     const result = await accept.execute({ action: 'accept',
         index: 1,
         // 同样退出码 0，但这次输出点名的就是 A 文件与「12 条全绿」这个读数。

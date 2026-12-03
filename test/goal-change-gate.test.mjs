@@ -24,7 +24,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
-const GOAL_CHANGE_TOOLS = Object.freeze(['goal_contract', 'goal_declare']);
+const GOAL_CHANGE_TOOLS = Object.freeze(['goal_contract', 'goal_lifecycle']);
 const TTL = 10 * 60 * 1000;
 
 /**
@@ -39,6 +39,12 @@ function makeGate() {
   const gate = (execution, now = Date.now()) => {
     const tool = String(execution?.name ?? execution?.tool ?? '').trim();
     if (!GOAL_CHANGE_TOOLS.includes(tool)) return null;
+    // ★ 与源码同规则：goal_lifecycle 只有 declare 改契约，goal_contract 只有 amend 改契约
+    let rawArgs = execution?.arguments;
+    if (typeof rawArgs === 'string') { try { rawArgs = JSON.parse(rawArgs); } catch { rawArgs = {}; } }
+    const act = String((rawArgs && typeof rawArgs === 'object' ? rawArgs.action : undefined) ?? '').trim();
+    if (tool === 'goal_lifecycle' && act !== 'declare') return null;
+    if (tool === 'goal_contract' && act !== 'amend') return null;
     const sessionId = String(execution?.sessionId ?? 's1');
     const allowance = allowances.get(sessionId);
     if (allowance && now < allowance.expiresAt) {
@@ -74,9 +80,11 @@ function makeGate() {
 }
 
 test('改目标 → 必须被拦（deny），且理由里写清「要改的是什么」', () => {
-  for (const name of ['goal_contract', 'goal_declare']) {
+  for (const name of ['goal_contract', 'goal_lifecycle']) {
     const { gate } = makeGate();
-    const decision = gate({ name, sessionId: 's1', arguments: { objective: '新的目标' } });
+    // ★ 真实调用形状：合并后必须带 action（lifecycle=declare / contract=amend）
+    const act = name === 'goal_lifecycle' ? 'declare' : name === 'goal_contract' ? 'amend' : undefined;
+    const decision = gate({ name, sessionId: 's1', arguments: act ? { action: act, objective: '新的目标' } : { objective: '新的目标' } });
     assert.ok(decision, `${name} 必须被闸拦到`);
     assert.equal(decision.kind, 'deny', `${name} 必须被拦下（不是 ask：宿主会把 ask 自动判成拒绝）`);
     assert.ok(String(decision.reason).includes('新的目标'), '理由里必须写清改的是什么');
@@ -103,7 +111,7 @@ test('★ 这一轮用户发过话 → 放行（契约原话：只在收到用�
   const { gate, userSpokeAt } = makeGate();
   userSpokeAt.set('s1', Date.now());
   assert.equal(gate({ name: 'goal_contract', action: 'amend', sessionId: 's1', arguments: { action: 'amend', objective: '按你说的改' } }), null);
-  assert.equal(gate({ name: 'goal_declare', sessionId: 's1', arguments: {} }), null);
+  assert.equal(gate({ name: 'goal_lifecycle', sessionId: 's1', arguments: {} }), null);
 });
 
 test('★ 用户点头可以「提前授权」：没发话时也能放行一次，且一次一用', () => {
@@ -137,7 +145,7 @@ test('arguments 是 JSON 字符串时也要认', () => {
   const decision = gate({
     name: 'goal_contract',
     sessionId: 's1',
-    arguments: JSON.stringify({ objective: '字符串形态的目标' }),
+    arguments: JSON.stringify({ action: 'amend', objective: '字符串形态的目标' }),
   });
   assert.ok(String(decision.reason).includes('字符串形态的目标'));
 });
@@ -257,7 +265,7 @@ test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒�
   const decide = mod.decideGoalChange;
 
   assert.equal(decide({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: true }), null, '用户这一轮发过话 → 放行');
-  assert.equal(decide({ tool: 'goal_declare', spokeThisTurn: true }), null, 'goal_declare 同样放行');
+  assert.equal(decide({ tool: 'goal_lifecycle', spokeThisTurn: true }), null, 'goal_lifecycle 同样放行');
   assert.equal(
     decide({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: false, agentDriven: true }),
     null,
@@ -454,7 +462,7 @@ test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒�
   //   事故：`const agentDrivenSessions = new Set()` 被写在
   //   `ctx.on('agent/inbox/claimed')` 那个内层 try 里，而目标变更闸在**外层函数体**
   //   读它 → 一走到豁免分支就 `ReferenceError: agentDrivenSessions is not defined`，
-  //   把成员会话与主会话的 goal_declare / goal_amend 一起锁死。
+  //   把成员会话与主会话的 goal_lifecycle / goal_amend 一起锁死。
   //   ★ 原来的测试只查 `src.includes('agentDrivenSessions')` —— 字符串在就过，
   //     所以这个 bug 测不出来。这条新测试必须真的比较**声明位置与使用位置**。
   test('★ 回归：取 llm 服务必须走 serviceOf，不许直接 ctx.llm', async () => {
@@ -1205,7 +1213,7 @@ test('★★ R1：没有契约 → 闸**不亮**（没有目标就没有「影�
             allowed,
             undefined,
             '★ 没有目标契约 → 不拦（与 t84 的同一条原则：没契约就没有目标，也就没有卡；'
-            + '而且闸若把 goal_declare 也拦住，模型就只剩「排队/跳过」——把「开目标」逼成了噪音）',
+            + '而且闸若把 goal_lifecycle 也拦住，模型就只剩「排队/跳过」——把「开目标」逼成了噪音）',
         );
     } finally {
         ctx.cleanup();

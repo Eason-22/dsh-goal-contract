@@ -40,8 +40,8 @@ test('★ 工具层：包装函数把 agentId 作为参数透传给 nativeSync.s
       sync: async (input) => { calls.push(input); return { status: 'created' }; },
     },
   });
-  const [declareTool] = definitions;
-  await declareTool.execute({ objective: '做目标面板' }, { agent: { session: { id: 's1' } } });
+  const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
+  await declareTool.execute({ action: 'declare', objective: '做目标面板' }, { agent: { session: { id: 's1' } } });
 
   assert.equal(calls.length, 1, '声明后要同步一次');
   assert.ok(

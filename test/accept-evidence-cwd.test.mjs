@@ -273,8 +273,8 @@ test('★★ handleAccept：证据命令的执行目录 = 会话工作区（不�
   const ledger = createLedger(memoryLedgerPort());
   const declare = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger })
-    .find((def) => def.name === 'goal_declare');
-  await declare.execute({ objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
+    .find((def) => def.name === 'goal_lifecycle');
+  await declare.execute({ action: 'declare', objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
 
   const seen = [];
   const defs = buildGoalToolDefinitions({
@@ -308,8 +308,8 @@ test('★★ handleAccept：注入的 sessionWorkspace 优先于 exec 里的根�
   const ledger = createLedger(memoryLedgerPort());
   const declare = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger })
-    .find((def) => def.name === 'goal_declare');
-  await declare.execute({ objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
+    .find((def) => def.name === 'goal_lifecycle');
+  await declare.execute({ action: 'declare', objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
 
   const seen = [];
   const defs = buildGoalToolDefinitions({
@@ -336,8 +336,8 @@ test('★ handleAccept：cwd 仍然**不是**工具参数（模型传了也不�
   const ledger = createLedger(memoryLedgerPort());
   const declare = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger })
-    .find((def) => def.name === 'goal_declare');
-  await declare.execute({ objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
+    .find((def) => def.name === 'goal_lifecycle');
+  await declare.execute({ action: 'declare', objective: '看板目标', acceptance: ['跑通测试套件'] }, EXEC);
   const seen = [];
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true,

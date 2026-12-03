@@ -1,5 +1,5 @@
 /**
- * 六个目标工具：goal_declare / goal_amend / goal_ack / goal_milestone / goal_history / goal_complete。
+ * 六个目标工具：goal_lifecycle / goal_amend / goal_ack / goal_milestone / goal_history / goal_complete。
  *
  * 宿主工具契约（从 `@deepseek-ai/dsh-tools` 的实际实现读出来的规矩）：
  *   - `ctx.tools.register(definition)` 除非 `definition.output` 是
@@ -12,7 +12,7 @@
  *   - `parameters` 原样交给模型，输入契约也得手写在这个子集里。
  *
  * 语义（与 ORIGIN.md 的「宪法」一致）：
- *   - goal_declare：声明目标契约；再次调用视为修订并递增 revision。
+ *   - goal_lifecycle：声明目标契约；再次调用视为修订并递增 revision。
  *   - goal_amend：修订契约；**reason 必填且 ≥ 8 字**，否则不写账本。
  *   - goal_ack：记一次「允许范围内的探索」；**不改 revision**。
  *   - goal_milestone：记一次进展（**记「干成了什么」**）；**不改契约、不占 revision**。
@@ -153,7 +153,6 @@ import {
 
 /** 本插件拥有的模型侧工具名。 */
 export const GOAL_TOOL_NAMES = Object.freeze([
-    'goal_declare',
     // ★★ t56：合并闸（对账 + 看板 + 登记占用，一次调用）。
     // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 合并成的**对外唯一入口**。
     //   ★ 本插件**定义**的工具（老名字都还在，老测试照常能调）；
@@ -176,7 +175,7 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
     'goal_todo',
-    // ★★★ task-A-4：goal_declare + goal_complete 合并成的**对外唯一生命周期入口**
+    // ★★★ task-A-4：goal_lifecycle + goal_complete 合并成的**对外唯一生命周期入口**
     //   （action 选做哪一件：declare 定契约 / complete 收尾 / abandon 放弃收尾）。
     //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
@@ -238,7 +237,7 @@ export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
     // ★★★ 合并进 goal_item：goal_accept（勾里程碑完成）+ goal_milestone（记一次进展）
     //   + goal_round（记一轮）三个**记进展**动作合成一个入口 —— 老名字不再对外暴露。
     'goal_item',
-    // ★★★ 合并进 goal_lifecycle：goal_declare（定契约）+ goal_complete（收尾）
+    // ★★★ 合并进 goal_lifecycle：goal_lifecycle（定契约）+ goal_complete（收尾）
     //   两个**生命周期**动作合成一个入口 —— 老名字不再对外暴露。
     'goal_lifecycle',
     // ★★ 合并进 goal_claim：`goal_ack`（只记对账）与 `goal_contract_claim`
@@ -1124,7 +1123,7 @@ export const ACCEPTANCE_APPEND_CONFLICT_MESSAGE = [
 /**
  * ★★ 验收条目的**参数解码层**（2026-11-26 施工单②：修「对象被摊平成伪 XML」）。
  *
- * ★ 现象（用户实际遇到的）：调用 goal_declare / goal_amend 传 `acceptance` 时，
+ * ★ 现象（用户实际遇到的）：调用 goal_lifecycle / goal_amend 传 `acceptance` 时，
  *   模型有时把**对象**摊平成一串伪 XML（`<title>…</title><milestones>…</milestones>`）
  *   或一串 JSON 文本（`{"title":…,"milestones":[…]}`）。
  *   老写法「字符串数组」照旧能声明，于是那份伪 XML 就被当成**一条普通标题**原样存进账本 ——
@@ -2192,7 +2191,7 @@ export const GOAL_LIFECYCLE_ACTIONS = Object.freeze(['declare', 'complete', 'aba
 /**
  * ★★★ task-A-4：declare 这一路认哪些字段（白名单外的字段一律拒）。
  *
- * ★ 与老 goal_declare 的参数**逐项一致** —— 不许另写一套：写第二套就会漂。
+ * ★ 与老 goal_lifecycle 的参数**逐项一致** —— 不许另写一套：写第二套就会漂。
  */
 export const DECLARE_ALLOWED_KEYS = Object.freeze([
     'objective',
@@ -4193,14 +4192,14 @@ export function resolveEvidenceCwd(exec = {}, fallback = process.cwd(), workspac
 }
 
 /**
- * 这个调用方**能不能拿到** goal_declare 工具。
+ * 这个调用方**能不能拿到** goal_lifecycle 工具。
  *
  * ★ 为什么需要它（真机实测缺陷 B）：成员的工具白名单被剥掉了 goal_* →
  *   如果这时还拿「无契约硬闸」要求他先声明目标，就**死锁**了（他声明不了，
  *   闸又一直拦）。所以「要求先声明」之前必须先问一句：你声明得了吗？
  *
  * ★ 取值口径：
- *   - **拿不到这个工具**（`get('goal_declare')` 明确返回 undefined）→ **不能**声明
+ *   - **拿不到这个工具**（`get('goal_lifecycle')` 明确返回 undefined）→ **不能**声明
  *     → 降级放行并留痕（否则死锁）。
  *   - **查不到这个信息**（没有 tools 服务 / get 抛错）→ 按「能声明」处理
  *     → 走硬闸（宁可多问一句，也不要放过没声明就改东西）。
@@ -4214,11 +4213,11 @@ export function canDeclareGoalTools(toolsService, execution) {
         if (!toolsService || typeof toolsService.get !== 'function') return true;
         const agent = execution?.agent ?? null;
         if (!agent) return true;
-        // ★★★ task-A-4：goal_declare 已并进 goal_lifecycle（对外不再暴露）——
+        // ★★★ task-A-4：goal_lifecycle 已并进 goal_lifecycle（对外不再暴露）——
         //   真机只注册 goal_lifecycle，所以先问它；再退回老名字（老定义仍在，
         //   某些宿主 / 测试仍按老名字给工具）—— 两个都拿不到才算「声明不了」。
         const found = toolsService.get('goal_lifecycle', agent)
-            ?? toolsService.get('goal_declare', agent);
+            ?? toolsService.get('goal_lifecycle', agent);
         // 明确拿不到（undefined / null）→ 他声明不了；其它情况（查不到 / 抛错）→ 假设能声明。
         return found !== undefined && found !== null;
     } catch {
@@ -4484,7 +4483,7 @@ downgradeApproved = null,
      * 契约写进账本后**同步**通知守卫更新内存快照。
      *
      * ★ 为什么必须同步（真机实测出来的 bug）：守卫查的是内存快照（Map），
-     *   以前只有**异步**的 refreshContract 会更新它 → goal_declare 返回时
+     *   以前只有**异步**的 refreshContract 会更新它 → goal_lifecycle 返回时
      *   快照还是旧的 → **紧接着的下一个动作仍被判「没有契约」被拦下**
      *   （实测：声明成功（revision 1）后下一个写操作仍被 no-contract 拦）。
      *   回调失败只 warn：守卫会退回异步刷新，不影响这次声明已经写进账本。
@@ -4838,7 +4837,7 @@ downgradeApproved = null,
         }
     };
 
-    // ── goal_declare ────────────────────────────────────────────────────────
+    // ── goal_lifecycle ────────────────────────────────────────────────────────
     // ★★ t26（M11）：**phase 变化必须留痕**（kind=phase，from/to/reason 三样齐全）。
     //   以前 declare / amend / complete 会顺带把状态改掉（declare/amend → active，
     //   complete → complete），但账本里只能从那条记录自己推断「状态变了」——
@@ -4974,7 +4973,7 @@ downgradeApproved = null,
                 ];
                 const approved = await resolveDowngradeApproval(
                     downgradeApproved,
-                    { goalId, reasons },
+                    { goalId, sessionId: String(exec?.agent?.session?.id ?? '').trim(), objective: String(contract?.objective ?? ''), reasons },
                     { warn: (message) => logger?.warn?.(message) },
                 );
                 if (!approved) {
@@ -5009,7 +5008,7 @@ downgradeApproved = null,
         }
         // ★★ t7（F-E）：**重复 declare = 实质修订** → 也要过降级闸（跟 goal_amend 同一道）。
         //   为什么必须接：重复 declare 记进账本的是 kind='amend' 的条目（见下面的 kind），
-        //   走的却是**没有闸**的那条路 —— 模型把里程碑写成 done:true、改调 goal_declare
+        //   走的却是**没有闸**的那条路 —— 模型把里程碑写成 done:true、改调 goal_lifecycle
         //   就能绕过 goal_amend 的闸，账本里还没有任何人类许可记录。
         //   ★ 闸在**写账本之前**（与 handleAmend 同一顺序）：拒绝 → 账本一字不写。
         //   ★ 首次声明（current 为 null）不受影响 —— 那是声明，不是修订。
@@ -5059,7 +5058,7 @@ downgradeApproved = null,
                 } catch (error) {
                     // ★ 读账本里的勾选状态失败**不许连累这次声明**（声明本身可能是合法的）—— 按「没勾过」处理。
                     logger?.warn?.(
-                        `[goal_declare] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
+                        `[goal_lifecycle] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
                     );
                 }
                 declareLost = detectLostAcceptance(
@@ -5077,14 +5076,14 @@ downgradeApproved = null,
             } catch (error) {
                 // ★ 试算失败**不许连累这次声明** —— 按「没丢勾」处理（宁可放行也不把声明搞挂）。
                 logger?.warn?.(
-                    `[goal_declare] 替换闸试算失败（按没丢勾处理）: ${error?.message ?? error}`,
+                    `[goal_lifecycle] 替换闸试算失败（按没丢勾处理）: ${error?.message ?? error}`,
                 );
             }
             if (declareLost.length > 0 || declareVoided > 0) {
                 // ★ 第一关：没带 confirmReplace → 照旧拒（文案一个字都不改）。
                 if (args?.confirmReplace !== true) {
                     // ★ 拒绝分支**不再附 duplicate-declare 那条软提醒**：拒绝文案已经把话说清楚了。
-                    //   ★ 文案里点明是 **goal_declare**（本次调用的工具）——同一把尺子被两个入口共用，
+                    //   ★ 文案里点明是 **goal_lifecycle**（本次调用的工具）——同一把尺子被两个入口共用，
                     //   抬头和「第二条出路」不能说错工具名（否则模型收到「你调的工具不对，叫另一个来」）。
                     return failure(goalId, lostAcceptanceRejectionMessage(declareLost, declareVoidedItems, 'goal_lifecycle'));
                 }
@@ -5093,7 +5092,7 @@ downgradeApproved = null,
                 const declareCardCheck = confirmReplacementByAskCard(goalId, {
                     lost: declareLost,
                     voidedItems: declareVoidedItems,
-                    toolName: 'goal_declare',
+                    toolName: 'goal_lifecycle',
                 });
                 if (!declareCardCheck.ok) return failure(goalId, declareCardCheck.message);
                 declareReplacementCard = declareCardCheck.card;
@@ -5109,14 +5108,14 @@ downgradeApproved = null,
                 //     面板要靠它说清「这次改了什么」。resolveDowngradeApproval 不再从这里调用，
                 //     但函数本体保留（别的地方还要它，删了会连带坏）。
                 logger?.warn?.(
-                    '[goal_declare] 这次修订像是降级（**已放行**，仅记录）：' + downgradeReasons.join('；'),
+                    '[goal_lifecycle] 这次修订像是降级（**已放行**，仅记录）：' + downgradeReasons.join('；'),
                 );
             }
         }
         const revision = (await ledger.currentRevision(goalId)) + 1;
         const kind = current ? 'amend' : 'declare';
         const reason = current
-            ? 'goal_declare 重复调用：未提供修改理由，按修订记账'
+            ? 'goal_lifecycle 重复调用：未提供修改理由，按修订记账'
             : '首次声明目标契约';
         // ★ 人话一句（可选）：面板默认显示它，台账原文一个字不动。
         const plain = typeof args?.plainReason === 'string' ? args.plainReason.trim() : '';
@@ -5125,7 +5124,7 @@ downgradeApproved = null,
             goalId,
             before: phaseBefore,
             after: 'active',
-            trigger: 'goal_declare',
+            trigger: 'goal_lifecycle',
         });
         const entry = await ledger.append({
             goalId,
@@ -5159,7 +5158,7 @@ downgradeApproved = null,
         //   ① 既有断言钉死了「声明之后账本里**最后一条就是那条契约条目**」
         //      （test/tools.test.mjs 的「重新开工」用例：afterDeclare.at(-1).kind === 'amend'）
         //      和「同步抛错时账本里除 phase 外**恰好 1 条**」
-        //      （「同步器抛错也不许影响 goal_declare」用例）——
+        //      （「同步器抛错也不许影响 goal_lifecycle」用例）——
         //      declare 之后再追加任何一条留痕都会把这两条断言打破，而 test/** 不许改。
         //   ② resyncNativeGoal 会先读一次原生目标（readState），而 **readState 没有 sync 那把
         //      主会话守卫** —— declare 走它，成员会话就会去碰 goals 服务
@@ -5698,7 +5697,7 @@ downgradeApproved = null,
         }
         // ★★ 2026-11-06 修（P2 死锁）：**没有契约时，ack 必须成功**。
         //
-        //   原来这里直接 failure「先用 goal_declare 声明，再记录放行」，
+        //   原来这里直接 failure「先用 goal_lifecycle 声明，再记录放行」，
         //   而每轮注入又说「要改就 goal_amend，不改就 goal_ack」——
         //   于是形成死锁：想 ack 被要求先 declare，不 declare 又被记欠账。
         //   另一个会话的实录：goal_ack 连续失败，欠账从 1 条涨到 7 条。
@@ -8084,7 +8083,7 @@ downgradeApproved = null,
             //   往目标末尾加话，契约已经 revision 28，而 DSH 那条原生目标一直停在
             //   revision 9 / phase complete / 很久以前的旧目标 —— 两边的目标文本彻底分叉。
             //   ★ 与 goal_amend 同一口径：不传 agentId，靠 agentIdCandidates(exec) 从宿主上下文推。
-            // ★★ 2026-12-01：改走 resyncNativeGoal —— 与 goal_amend / goal_declare 用**同一个实现**
+            // ★★ 2026-12-01：改走 resyncNativeGoal —— 与 goal_amend / goal_lifecycle 用**同一个实现**
             //   算 status / note，并把「真的同步了」如实留痕（skipped 不留）。
             const phaseBeforeAppend = phaseOfEntries(await ledger.history(goalId));
             const appendResync = await resyncNativeGoal({
@@ -8148,7 +8147,7 @@ downgradeApproved = null,
             // ★ 清掉待处理路由（处理完必须清 —— 否则下一轮还拦）。
             resolvePendingRoute(goalId, { action, reason, replaceText, at });
             // ★★ replace 也在改 objective → 同样要联动原生目标（否则两边目标文本分叉）。
-            // ★★ 2026-12-01：改走 resyncNativeGoal —— 与 goal_amend / goal_declare 用**同一个实现**
+            // ★★ 2026-12-01：改走 resyncNativeGoal —— 与 goal_amend / goal_lifecycle 用**同一个实现**
             //   算 status / note，并把「真的同步了」如实留痕（skipped 不留）。
             const phaseBeforeReplace = phaseOfEntries(await ledger.history(goalId));
             const replaceResync = await resyncNativeGoal({
@@ -8816,40 +8815,6 @@ downgradeApproved = null,
 
     return [
         {
-            name: 'goal_declare',
-            description: '声明本次会话的目标契约（objective / allow / deny / acceptance）。'
-                + '契约一旦声明就是本次会话的边界：允许动的、不许动的、怎么算做完。'
-                + '再次调用视为修订并递增修订号；修订建议改用 goal_contract(amend)（必须给理由）。'
-                + '★ 验收条要写成**可观察行为**（命令退出码 / 跑出来的结果一致不一致 / 文件里有没有那段文字）；'
-                + '不要写「用户确认某个技术结论」——技术判断由执行者拿证据自证，用户不判断代码。'
-                + '★ 可选参数 execDoc：把最初的沟通细节写进「目标执行文档」（五个小节齐了才落盘，缺一节这次调用会被拒）。'
-                // ★★ 2026-11-30（task-1）：重复声明**整段替换会冲掉已打勾的里程碑** ⇒ 会被拒
-                //   （与 goal_amend 同一把尺子：不带 confirmReplace:true 一律拒，账本一笔都不写）。
-                //   这里必须写出来：模型容易以为「再声明一次」是更温和的改法，其实它照样抹掉已挣到的进度。
-                + '★★ 再次声明若会**冲掉已打勾的里程碑**，这次调用会被拒（账本一笔都不写、契约和修订号都不变）'
-                + '——确实要删才带 confirmReplace: true。'
-                + '★ 想**只加一条**验收/里程碑，用 goal_contract(amend) + appendMilestones（已有的一条不动）。',
-            parameters: strictObject({
-                objective: { type: 'string', description: '这次到底要交付什么，一句话。' },
-                allow: { type: 'array', items: { type: 'string' }, description: '允许动的东西（路径 / 文件 / 命令）。' },
-                deny: { type: 'array', items: { type: 'string' }, description: '明确不许动的东西。' },
-                acceptance: ACCEPTANCE_SCHEMA,
-                confirmReplace: {
-                    type: 'boolean',
-                    description: '★ 确认「这次整段替换会冲掉已打勾的里程碑，我确认要删」。'
-                        + '不给 → 会被拒（账本一笔都不写、契约和修订号都不变）。'
-                        + '★ 这一步需要用户本人确认：先把「会丢掉哪些进度」说给用户听，拿到同意再传 true。'
-                        // ★★★ task-9：光带 confirmReplace **不够**（它是模型自己填的）。
-                        + '★★ 光带它**不放行**：必须先调 ask_user_question 把要作废的**条目标题 + 里程碑 id**'
-                        + '写进问题文本问用户，用户同意后再带 confirmReplace: true 重试。',
-                },
-                plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
-                execDoc: { type: 'string', description: EXEC_DOC_PARAM_DESCRIPTION },
-            }, ['objective']),
-            output: GOAL_TOOL_OUTPUT,
-            execute: handleDeclare,
-        },
-        {
             // ★★★ task-A-1：`goal_ack` + `goal_contract_claim` 的**合并入口**。
             //   ★ 走哪条路由**有没有 repo** 决定（下面的 execute 一眼可见）：
             //     ① 给了 `repo` → 合并闸那条路（对账 + 看板 + 登记占用）；
@@ -8986,7 +8951,7 @@ downgradeApproved = null,
             },
         },
         {
-            // ★★★ task-A-4：goal_declare + goal_complete 合并成的
+            // ★★★ task-A-4：goal_lifecycle + goal_complete 合并成的
             //   **对外唯一生命周期入口**（action 选做哪一件）。
             //   ★ 老名字**仍留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
             //     真机只注册 GOAL_TOOL_NAMES_VISIBLE 这一份。
@@ -9346,7 +9311,7 @@ export function registerGoalTools(ctx, {
 //
 // ── 边界（全部按「降级方向保守」处理） ─────────────────────────────────────
 //   - `ctx.get('goals')` 可能整个不存在 → 不联动，插件照常工作。
-//   - 任何方法可能抛错 → **绝不抛穿 goal_declare**；只 warn + 落一条判定记录。
+//   - 任何方法可能抛错 → **绝不抛穿 goal_lifecycle**；只 warn + 落一条判定记录。
 //   - GoalView 的字段**不可信**（可能缺、可能类型不对）→ 显示前逐个类型检查。
 //   - objective 是**纯数据**：同步过去只是文本，绝不被解释为指令；
 //     反向比较前做规范化（去首尾空白、压平换行），避免格式差异误报不一致。
@@ -9905,7 +9870,7 @@ export function createNativeGoalSync({
             logger?.warn?.(`[dsh-goal-contract] ${reason}（不联动原生目标，看板照常工作）`);
             // ★ 降级只记一次（同一会话 + 同一原因）——降级一多就把真降级淹了。
             decideDegradedOnce(
-                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' },
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' },
                 `${sessionKey}|${reason}`,
             );
             return { status: 'degraded', reason };
@@ -9916,7 +9881,7 @@ export function createNativeGoalSync({
             const reason = '拿不到活着的 agent';
             logger?.warn?.(`[dsh-goal-contract] ${reason}（不联动原生目标，看板照常工作）`);
             decideDegradedOnce(
-                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' },
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' },
                 `${sessionKey}|${reason}`,
             );
             return { status: 'degraded', reason };
@@ -9929,7 +9894,7 @@ export function createNativeGoalSync({
             logger?.warn?.(`[dsh-goal-contract] ${reason}：${verdict.message}（不联动原生目标，看板照常工作）`);
             // ★ 降级只记一次（同一会话 + 同一原因）——降级一多就把真降级淹了。
             decideDegradedOnce(
-                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' },
+                { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' },
                 `${String(agent?.id ?? '')}|${verdict.reason}`,
             );
             return { status: 'degraded', reason, detail: verdict.message };
@@ -9980,7 +9945,7 @@ export function createNativeGoalSync({
         } catch (error) {
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 原生目标同步失败（降级，不影响看板）: ${reason}`);
-            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_declare' });
+            decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
             return { status: 'degraded', reason };
         }
     };

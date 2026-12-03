@@ -86,14 +86,14 @@ function buildDefs(pluginRoot) {
 
 // ★★★ 码点预算守卫（导入即拦，不是 test()）：两个工具的 description 都 ≤ 700 码点。
 //   （tool-descriptions.test.mjs 只守 goal_amend / goal_route / goal_accept；
-//     goal_declare 这边一并守住，免得下一单把说明塞进工具 description 里塞爆。）
+//     goal_lifecycle 这边一并守住，免得下一单把说明塞进工具 description 里塞爆。）
 const GUARD_DEFS = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
     ledger: createLedger(memoryLedgerPort()),
     logger: SILENT,
     execDocWriter: () => null,
 });
-for (const name of ['goal_declare']) {
+for (const name of ['goal_lifecycle']) {
     const length = Array.from(GUARD_DEFS.find((d) => d.name === name).description).length;
     assert.ok(length <= 700, `★ ${name} 的 description 有 ${length} 码点，超过 700`);
 }
@@ -102,9 +102,9 @@ test('① 传完整 5 节 → 文件被写出，内容与传入一致', (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-execdoc-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
-    const declareTool = defs.find((d) => d.name === 'goal_declare');
+    const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
     return declareTool
-        .execute({ action: 'amend', objective: '把目标执行文档写出来', execDoc: FULL_DOC }, EXEC)
+        .execute({ action: 'declare', objective: '把目标执行文档写出来', execDoc: FULL_DOC }, EXEC)
         .then((result) => {
             assert.equal(result.ok, true, '五个小节齐了 → 这次调用要成功');
             const file = path.join(root, 'data', 's1', 'exec-doc.md');
@@ -117,9 +117,9 @@ test('② 缺 1 节 → 拒绝，错误文案里点名缺的那一节', (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-execdoc-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
-    const declareTool = defs.find((d) => d.name === 'goal_declare');
+    const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
     return declareTool
-        .execute({ action: 'amend', objective: '缺一节就不许写', execDoc: DOC_MISSING_ONE }, EXEC)
+        .execute({ action: 'declare', objective: '缺一节就不许写', execDoc: DOC_MISSING_ONE }, EXEC)
         .then((result) => {
             assert.equal(result.ok, false, '缺一节 → 这次调用要被拒');
             assert.match(result.message, /「## 关键约束」/, '文案要点名缺的那一节');
@@ -136,9 +136,9 @@ test('③ 缺 3 节 → 拒绝，错误文案里同时列出这 3 节', (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-execdoc-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
-    const declareTool = defs.find((d) => d.name === 'goal_declare');
+    const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
     return declareTool
-        .execute({ action: 'amend', objective: '缺三节更不许写', execDoc: DOC_MISSING_THREE }, EXEC)
+        .execute({ action: 'declare', objective: '缺三节更不许写', execDoc: DOC_MISSING_THREE }, EXEC)
         .then((result) => {
             assert.equal(result.ok, false, '缺三节 → 这次调用要被拒');
             assert.match(result.message, /「## 最终定案」/, '缺的第一节要点名');
@@ -158,9 +158,9 @@ test('④ 对照组：不传 execDoc → 不写文件、不报错（存量调用
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-execdoc-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
-    const declareTool = defs.find((d) => d.name === 'goal_declare');
+    const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
     return declareTool
-        .execute({ action: 'amend', objective: '普通声明，没有执行文档' }, EXEC)
+        .execute({ action: 'declare', objective: '普通声明，没有执行文档' }, EXEC)
         .then((result) => {
             assert.equal(result.ok, true, '不传 execDoc → 这次调用照旧成功');
             assert.equal(
@@ -176,14 +176,14 @@ test('⑤ 覆盖写：先写 v1，再写 v2 → 文件里是 v2（不是两份�
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-execdoc-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
-    const declareTool = defs.find((d) => d.name === 'goal_declare');
+    const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
     const amendTool = defs.find((d) => d.name === 'goal_contract');
     const v1 = [...SECTIONS.background, ...SECTIONS.options, ...SECTIONS.decision, ...SECTIONS.excluded, ...SECTIONS.constraints].join('\n')
         + '\n第一版的独有标记：V1-MARKER';
     const v2 = [...SECTIONS.background, ...SECTIONS.options, ...SECTIONS.decision, ...SECTIONS.excluded, ...SECTIONS.constraints].join('\n')
         + '\n第二版的独有标记：V2-MARKER';
     return declareTool
-        .execute({ action: 'amend', objective: '第一版目标', execDoc: v1 }, EXEC)
+        .execute({ action: 'declare', objective: '第一版目标', execDoc: v1 }, EXEC)
         .then((first) => {
             assert.equal(first.ok, true, '第一次声明要成功');
             return amendTool.execute({ action: 'amend',
@@ -205,9 +205,9 @@ test('⑥ 原子写：写完后 data/ 下没有 .tmp 残留', (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-execdoc-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
-    const declareTool = defs.find((d) => d.name === 'goal_declare');
+    const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
     return declareTool
-        .execute({ action: 'amend', objective: '原子写不留残留', execDoc: FULL_DOC }, EXEC)
+        .execute({ action: 'declare', objective: '原子写不留残留', execDoc: FULL_DOC }, EXEC)
         .then(() => {
             const dataDir = path.join(root, 'data');
             const leftovers = [];
@@ -228,9 +228,9 @@ test('⑦ 错误文案里有后果说明（压缩 / 无法复原），不只是�
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-execdoc-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
-    const declareTool = defs.find((d) => d.name === 'goal_declare');
+    const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
     return declareTool
-        .execute({ action: 'amend', objective: '文案要讲后果', execDoc: DOC_MISSING_THREE }, EXEC)
+        .execute({ action: 'declare', objective: '文案要讲后果', execDoc: DOC_MISSING_THREE }, EXEC)
         .then((result) => {
             assert.equal(result.ok, false);
             assert.match(

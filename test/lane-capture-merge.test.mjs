@@ -255,7 +255,7 @@ test('★ 真机链路：捕获到 1 句 → 注入里恰好 1 条【捕获】�
         apply(ctx, { stateDir: dir });
 
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
-        assert.ok(declare, '★ 拿到 goal_declare 工具定义');
+        assert.ok(declare, '★ 拿到 goal_lifecycle 工具定义');
         const sessionId = 's-capture-merge-e2e-1';
         const session = sessionOf(sessionId);
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);

@@ -1,0 +1,70 @@
+  AssertionError [ERR_ASSERTION]: ★ 定义清单必须是 7 个（前十五个已下线）
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /不能是空的/. Input:
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: ack 不递增 revision
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: 快照更新失败不能把声明判成失败
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  TypeError [Error]: Cannot use 'in' operator to search for 'plain' in undefined
+  AssertionError [ERR_ASSERTION]: 校验只是提醒，不拦
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: 不写账本
+  TypeError [Error]: Cannot read properties of undefined (reading 'userApproved')
+  AssertionError [ERR_ASSERTION]: 没有卡也不拦（口头同意也合法）
+  TypeError [Error]: Cannot use 'in' operator to search for 'missingCard' in undefined
+  AssertionError [ERR_ASSERTION]: 声明后要同步一次
+  AssertionError [ERR_ASSERTION]: 同步失败不许让声明失败
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: 校验只是提醒，不拦
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: 看板的完成记录照样写
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: 状态是已完成
+  AssertionError [ERR_ASSERTION]: 旧形状必须照旧能声明（实际：goal_lifecycle 的 action 只能是 declare / complete / abandon（收到：amend））
+  AssertionError [ERR_ASSERTION]: 按里程碑勾必须成功（实际：这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再标里程碑完成）
+  AssertionError [ERR_ASSERTION]: ★ 拒绝文案要说清是「验收没过」
+  AssertionError [ERR_ASSERTION]: ★★ 措辞不对**不许**拒绝声明（拒绝 = 新的死锁）
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  AssertionError [ERR_ASSERTION]: ★★ 修订**不许**因为措辞被拒
+  AssertionError [ERR_ASSERTION]: 声明应该成功
+  AssertionError [ERR_ASSERTION]: amend 应该成功
+  AssertionError [ERR_ASSERTION]: 声明契约必须成功（实际：goal_lifecycle 的 action 只能是 declare / complete / abandon（收到：amend））
+  AssertionError [ERR_ASSERTION]: ★ 只多了一条
+  AssertionError [ERR_ASSERTION]: ★ limit 生效
+  AssertionError [ERR_ASSERTION]: 诞生一条 + 完成时记一条
+  AssertionError [ERR_ASSERTION]: ★ 拒绝理由要说明是验收员判定不够
+  AssertionError [ERR_ASSERTION]: ★ 验收员判 pass 时应当记账成功
+  AssertionError [ERR_ASSERTION]: ★ 至少要扫到 7 个工具，实际 6
+  AssertionError [ERR_ASSERTION]: ★ 文件账本下也要有 7 个工具，实际 6
+  AssertionError [ERR_ASSERTION]: 声明后要同步一次
+  AssertionError [ERR_ASSERTION]: 声明必须成功（实际：goal_lifecycle 的 action 只能是 declare / complete / abandon（收到：accept））
+  AssertionError [ERR_ASSERTION]: 五个小节齐了 → 这次调用要成功
+  AssertionError [ERR_ASSERTION]: 文案要点名缺的那一节
+  AssertionError [ERR_ASSERTION]: 缺的第一节要点名
+  AssertionError [ERR_ASSERTION]: 不传 execDoc → 这次调用照旧成功
+  AssertionError [ERR_ASSERTION]: 第一次声明要成功
+  AssertionError [ERR_ASSERTION]: 文案要写清「没写完整 → 压缩上下文后丢失细节、无法复原」
+  AssertionError [ERR_ASSERTION]: 前置：完整声明要成功
+  AssertionError [ERR_ASSERTION]: goal_lifecycle 已合并，不再对外暴露
+  AssertionError [ERR_ASSERTION]: goal_lifecycle(declare) 必须与 goal_lifecycle 返回同一个东西
+  AssertionError [ERR_ASSERTION]: 两个独立实例调同一个入口，返回值必须逐字段相同
+  AssertionError [ERR_ASSERTION]: abandon 与 complete 走同一条路，返回值必须逐字段相同
+  AssertionError [ERR_ASSERTION]: ★ 文案不许点名已经不对外暴露的老名字
+  AssertionError [ERR_ASSERTION]: 定义名单 7 个
+  AssertionError [ERR_ASSERTION]: 定义名单 7 个
+  AssertionError [ERR_ASSERTION]: ★ 大小写不该影响归属
+  AssertionError [ERR_ASSERTION]: goal_lifecycle 不该被目标变更闸拦
+  AssertionError [ERR_ASSERTION]: ★★ 正常修订不许被降级闸拦（实际：goal_lifecycle 的 action 只能是 declare / complete / abandon（收到：accept））
+  AssertionError [ERR_ASSERTION]: ★★ 改验收条不该被空修订守卫误伤（实际：goal_lifecycle 的 action 只能是 declare / complete / abandon（收到：(空)））
+  AssertionError [ERR_ASSERTION]: 首次声明必须成功（实际：goal_lifecycle 的 action 只能是 declare / complete / abandon（收到：accept））
+  AssertionError [ERR_ASSERTION]: ★★ 人类点头后必须放行（实际：拒绝：这份契约里有里程碑**自带 done: true**（m1（单测全绿））—— 里程碑的「完成」只能由 **goal_item（action:"accept"）** 记（带一条宿主能亲自重跑、退出码为 0 的证据命令；或用户本人当面确认时带 byUser:true），契约里自己写一个 done 只是**声明**，账本里没有任何证据（本次没有写入账本）。★ 这种「声明即已完成」也算**降级 / 缩减**，需要**人类许可**。⚠ **第一次一定会被拒**（不是故障）：闸问你的那一刻，你**之前**那句话必然排在它前面 → 不算数。出口只有一个：闸问过之后，**在对话里说一句同意的话**（比如「可以，就按你说的改」），下一次调用就放行。不想等许可就把里程碑**不带 done** 先声明，再用 goal_item（action:"accept"）逐条标完成。）
+  AssertionError [ERR_ASSERTION]: ★★ 面板必须看得见「待点头」这张卡（否则按钮不会显示）
+  AssertionError [ERR_ASSERTION]: ★ 契约维度至少有 declare + amend（实际 0）
+  AssertionError [ERR_ASSERTION]: ★★ 重启后 contract 维度必须仍然读得到（实际 0）
+  AssertionError [ERR_ASSERTION]: ★ 对账类名单：既有对账动作，也含**自救出口**（claim / declare / 合并入口 goal_claim / goal_todo / goal_contract）

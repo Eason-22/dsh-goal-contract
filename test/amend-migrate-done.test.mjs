@@ -127,7 +127,7 @@ test('★ 坏输入不炸（null / 空数组 / 脏形状）', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ② 工具层：goal_declare → 勾一条 → goal_amend 换验收清单（真机现场）
+// ② 工具层：goal_lifecycle → 勾一条 → goal_amend 换验收清单（真机现场）
 // ═══════════════════════════════════════════════════════════════════════════
 
 const toolOf = (defs, name) => defs.find((def) => def.name === name);
@@ -151,7 +151,7 @@ async function declaredSession(sessionId, deps = {}) {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true, ...deps });
     const exec = { agent: { session: { id: sessionId } } };
-    const declared = await toolOf(defs, 'goal_declare').execute({
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({ action: 'declare',
         objective: '修 goal_amend 把已勾选的里程碑冲掉这个缺陷',
         acceptance: [{ title: ITEM_OLD, milestones: [MS_OLD] }],
     }, exec);

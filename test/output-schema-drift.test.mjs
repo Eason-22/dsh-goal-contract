@@ -127,7 +127,7 @@ function allTools() {
 
 test('★★ t39 schema 漂移（全工具）：每个 goal_* 的**真实返回值**都必须过得了自己的 output.schema', async () => {
     const tools = allTools();
-    assert.ok(tools.length >= 7, `★ 至少要扫到 7 个工具，实际 ${tools.length}`);
+    assert.ok(tools.length >= 6, `★ 至少要扫到 6 个工具，实际 ${tools.length}`);
 
     const problems = [];
     for (const tool of tools) {
@@ -242,7 +242,7 @@ test('★★ t39 全部工具都配了 output.schema（register 时否则会静�
         // ★ 再用文件账本跑一遍，确保「换一种账本实现」也不炸（真机就是文件账本）
         const ledger = createLedger(fileLedgerPort({ file: path.join(workspace, 'ledger.json'), logger: { warn() {} } }));
         const tools = buildGoalToolDefinitions({ ledger });
-        assert.ok(tools.length >= 7, `★ 文件账本下也要有 7 个工具，实际 ${tools.length}`);
+        assert.ok(tools.length >= 6, `★ 文件账本下也要有 6 个工具，实际 ${tools.length}`);
         for (const tool of tools) {
             assert.ok(tool.output?.schema, `${tool.name}: 缺 output.schema`);
             assert.equal(typeof tool.output.render, 'function', `${tool.name}: 缺 output.render`);

@@ -1,7 +1,7 @@
 /**
  * lane-acceptance-encode：验收条件的**参数编码**不许把对象摊平成伪 XML。
  *
- * ★ 现象（用户实际遇到的）：调用 goal_declare / goal_amend 传 `acceptance` 时，
+ * ★ 现象（用户实际遇到的）：调用 goal_lifecycle / goal_amend 传 `acceptance` 时，
  *   模型有时把**对象**摊平成一串伪 XML（`<title>…</title><milestones>…</milestones>`）
  *   或一串 JSON 文本（`{"title":…,"milestones":[…]}`）。
  *   老写法「字符串数组」照旧能声明，于是那份伪 XML 就被当成**一条普通标题**原样存进账本 ——
@@ -88,11 +88,11 @@ test('③ 混传不崩：有的字符串有的对象，各自按类型处理', a
     assert.equal(out[1].title, '对象条');
     assert.equal(out[1].milestones.length, 1);
 
-    // ★ 端到端：混传进 goal_declare，账本里必须是**结构化对象**，不许是伪 XML 文本。
+    // ★ 端到端：混传进 goal_lifecycle，账本里必须是**结构化对象**，不许是伪 XML 文本。
     const ledger = createLedger(memoryLedgerPort());
     const defs = makeTools({ ledger });
-    const declare = defs.find((def) => def.name === 'goal_declare');
-    const declared = await declare.execute({ action: 'accept',
+    const declare = defs.find((def) => def.name === 'goal_lifecycle');
+    const declared = await declare.execute({ action: 'declare',
         objective: '混传验收',
         acceptance: [
             '老式字符串条',
