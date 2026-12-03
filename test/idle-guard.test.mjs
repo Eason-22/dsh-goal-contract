@@ -7,6 +7,7 @@ import {
     parseIdleJudgeOutput,
     judgeIdleTurn,
     disarmNativeGoal,
+    takeIdleNotice,
 } from '../src/idle-guard.js';
 
 /** 造一个只会吐固定文本的假模型。 */
@@ -168,4 +169,24 @@ test('★ 暂停原生目标：disarm 抛错 / reject → 返回失败，绝不�
     const r2 = await disarmNativeGoal({ goals: rejecting, agent: {}, logger: quiet });
     assert.equal(r2.disarmed, false);
     assert.equal(r2.reason, 'disarm-failed');
+});
+
+test('★ 暂停提示只显示一次：取出来就删，不会每轮刷屏', () => {
+    const pending = new Map([['s1', IDLE_STOP_MESSAGE]]);
+    assert.equal(takeIdleNotice(pending, 's1'), IDLE_STOP_MESSAGE);
+    assert.equal(takeIdleNotice(pending, 's1'), '', '第二次必须是空串');
+    assert.equal(pending.has('s1'), false, '取完就该删掉');
+});
+
+test('★ 没有待显示提示 / 表不存在 → 返回空串，不抛错', () => {
+    assert.equal(takeIdleNotice(new Map(), 's1'), '');
+    assert.equal(takeIdleNotice(null, 's1'), '');
+    assert.equal(takeIdleNotice(undefined, 's1'), '');
+    assert.equal(takeIdleNotice({}, 's1'), '');
+});
+
+test('★ 会话之间互不串台：只取自己那条', () => {
+    const pending = new Map([['s1', 'A'], ['s2', 'B']]);
+    assert.equal(takeIdleNotice(pending, 's2'), 'B');
+    assert.equal(takeIdleNotice(pending, 's1'), 'A');
 });

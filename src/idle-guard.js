@@ -178,3 +178,21 @@ export async function disarmNativeGoal({ goals, agent, logger = console } = {}) 
         return { disarmed: false, reason: 'disarm-failed', error: String(error?.message ?? error) };
     }
 }
+
+/**
+ * 取出「这一轮该显示的暂停提示」——**取一次就删**（同一个提示不重复刷屏）。
+ *
+ * 为什么不是当场显示：判定发生在**回合收尾**，那时这一轮的正文已经发出去了，
+ * 没法再往里追加；所以在收尾时记下来，下一轮开头（pre-step）再注入正文。
+ *
+ * @param {Map<string,string>|null} pending 会话 id → 待显示提示
+ * @param {string} sessionId
+ * @returns {string} 要显示的提示；没有就是空串
+ */
+export function takeIdleNotice(pending, sessionId) {
+    if (!pending || typeof pending.get !== 'function' || typeof pending.delete !== 'function') return '';
+    const text = pending.get(sessionId);
+    if (typeof text !== 'string' || text === '') return '';
+    pending.delete(sessionId);
+    return text;
+}

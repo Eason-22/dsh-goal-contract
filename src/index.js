@@ -123,7 +123,7 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-import { judgeIdleTurn, disarmNativeGoal, IDLE_STOP_MESSAGE } from './idle-guard.js';
+import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, IDLE_STOP_MESSAGE } from './idle-guard.js';
 import {
     // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
     //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
@@ -6046,6 +6046,8 @@ const actionLandedAt = new Map();
          *   所以正确做法是：边流边攒 → 回合结束时一次性扫。
          */
         const assistantBuffers = new Map();
+        /** ★ 空转哨兵：命中后要在**下一轮开头**显示的提示（会话 id → 提示语）。 */
+        const idleNoticePending = new Map();
         /** 每个会话最多攒多少字（够扫承诺，又不会随对话无限增长）。 */
         const ASSISTANT_BUFFER_MAX = 8000;
         // ★★★ 2026-11-27：「文本重复」专用缓冲（**按「轮次:步骤」分桶**）。
@@ -7876,6 +7878,16 @@ const rememberAction = (sessionId, execution) => {
                                 injectedSessionMessage(detectorTip),
                             ],
                         };
+                    }
+                    // ★ 空转哨兵：上一轮判成空转时记下的那句提示，在本轮正文里显示一次（取一次就删）。
+                    //   ★ 位置有讲究：这一段**不能**放进「捕获提醒」区（那里有断言守着「N 条只合并成 1 条注入」），
+                    //     也不能放进「回合末提醒」区之后（那里有断言守着「旧的单独提醒已删除」）。
+                    if (Array.isArray(decision?.messages)) {
+                        const idleNote = takeIdleNotice(idleNoticePending, sessionId);
+                        if (idleNote !== '') {
+                            decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(idleNote)] };
+                            logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                        }
                     }
                     // ── ★★ task-3：捕获提醒（写台账 → 注入会话 → 未裁决自动流转）────
                     //
@@ -9793,6 +9805,7 @@ const rememberAction = (sessionId, execution) => {
                         });
                         if (!verdict.idle) return;
                         const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
+                        idleNoticePending.set(sessionId, IDLE_STOP_MESSAGE);
                         logger?.info?.('[空转哨兵] 命中：' + (verdict.why || '(无理由)')
                             + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
                             + '｜' + IDLE_STOP_MESSAGE);
