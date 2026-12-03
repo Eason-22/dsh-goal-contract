@@ -181,3 +181,35 @@ test('★ ⑭ 反证：真有活没干时，仍然不许判停', () => {
     const verdict = structuralIdleVerdict({ milestones: merged, lastAssistantText: '接下来我去做那条。' });
     assert.equal(verdict.idle, false, '还有真没干的活，不许判停');
 });
+
+// ── 真机数据形态（2026-12-03 踩到的坑）──────────────────────────────────────
+import { normalizeEvidence } from '../src/auto-check.js';
+
+test('★★ ⑮ 账本里 evidence 是**字符串**时也必须认（真机就是这样存的）', () => {
+    assert.deepEqual(normalizeEvidence('node --test test/'), [{ kind: 'command', command: 'node --test test/' }]);
+    assert.deepEqual(normalizeEvidence('   node --test test/  '), [{ kind: 'command', command: 'node --test test/' }]);
+    assert.deepEqual(normalizeEvidence(''), [], '空串 = 没证据');
+    assert.deepEqual(normalizeEvidence('   '), [], '纯空白 = 没证据');
+    assert.deepEqual(normalizeEvidence(null), [], 'null = 没证据');
+    const arr = [{ kind: 'command', command: 'x' }];
+    assert.deepEqual(normalizeEvidence(arr), arr, '数组形态原样返回（老形状不回归）');
+});
+
+test('★★★ ⑯ 回归（真机 bug）：字符串证据的里程碑，证据通过时必须真的被勾成完成', async () => {
+    // 真机现象：15 条未完成全进「待核对」、通过 0 —— 因为字符串证据被当成「没证据」。
+    const contract = {
+        acceptance: [{
+            title: '验收条',
+            milestones: [{ id: 'm1', title: '代码做完但没勾', evidence: 'node --test test/' }],
+        }],
+    };
+    const open = collectOpenMilestones(contract);
+    assert.equal(open[0].evidence.length, 1, '字符串证据必须被归一化成 1 条，否则自动勾永远不触发');
+
+    const result = await runAutoCheck({
+        milestones: open,
+        runCommand: async () => ({ exitCode: 0 }),
+    });
+    assert.deepEqual(result.passed.map((m) => m.title), ['代码做完但没勾'],
+        '证据通过 → 必须进「已自动完成」（这正是用户说的那个 bug 的修法）');
+});

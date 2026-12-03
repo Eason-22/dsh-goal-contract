@@ -48,6 +48,28 @@ export function isRunnableEvidence(item) {
  * @param {any} contract 账本里的契约。
  * @returns {{index: number, milestoneIndex: number, id: string, title: string, evidence: any[]}[]}
  */
+/**
+ * 把账本里的 evidence **统一成数组**。
+ *
+ * ★ 真机踩到的坑（2026-12-03）：契约里 `milestones[].evidence` 存的是**一条命令原文（字符串）**，
+ *   不是数组 —— 我原来只认数组，于是「写了证据」的里程碑全被判成「没写证据」，
+ *   15 条未完成全进「待核对」，自动勾永远不可能触发（真机流水：待核对 0→14、通过 0）。
+ *   这里两种形态都认：字符串包成一条命令证据；空串/纯空白 = 没证据。
+ *
+ * @param {unknown} raw 账本里的 evidence 值。
+ * @returns {Array<{kind: string, command?: string}>} 归一化后的证据清单。
+ */
+export function normalizeEvidence(raw) {
+    if (typeof raw === 'string') {
+        const text = raw.trim();
+        return text === '' ? [] : [{ kind: 'command', command: text }];
+    }
+    if (Array.isArray(raw)) {
+        return raw.filter((item) => item && typeof item === 'object');
+    }
+    return [];
+}
+
 export function collectOpenMilestones(contract) {
     const acceptance = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
     const out = [];
@@ -61,7 +83,7 @@ export function collectOpenMilestones(contract) {
                 milestoneIndex,
                 id: typeof milestone.id === 'string' ? milestone.id : '',
                 title: typeof milestone.title === 'string' ? milestone.title : '',
-                evidence: Array.isArray(milestone.evidence) ? milestone.evidence : [],
+                evidence: normalizeEvidence(milestone.evidence),
             });
         });
     });
