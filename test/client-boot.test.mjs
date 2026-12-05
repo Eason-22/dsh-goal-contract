@@ -177,9 +177,9 @@ test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标�
   // ★ 「同步目标」按钮现在注册在 conversation.input.dock、order=9（原生目标横幅 goal(10) 的正上方）。
   assert.ok(injections.includes('conversation.input.dock'), '必须注入 conversation.input.dock 插槽（输入框上方那一行）');
   assert.ok(!injections.includes('conversation.input.left'), '不许再注册 conversation.input.left（已移到 dock）');
-  // ★ 三条注册：页签 + 同步按钮 + 进度条（task-15 新增 composer.dock 那条）。
+  // ★ 四条注册：页签 + 同步按钮 + 待答问题清单入口（T9）+ 进度条（task-15 新增 composer.dock 那条）。
   //   （左侧栏那条「欠账清单」入口**已删**：欠账清单收进「目标追踪」页签的子页签。）
-  assert.equal(registrations.length, 3, '页签 + 同步按钮 + 进度条，三条注册');
+  assert.equal(registrations.length, 4, '页签 + 同步按钮 + 待答问题清单入口 + 进度条，四条注册');
   // ★ 左侧栏**不再**有「欠账清单」：图标条目与 keyed 正文都没了。
   assert.ok(!injections.includes('sidebar.panellist'), '不许再注入 sidebar.panellist（左栏图标已删）');
   assert.ok(!injections.includes('main'), '不许再注入 main（左栏正文已删）');
@@ -225,7 +225,7 @@ test('★ 启动：宿主没装 locale 服务时 apply 也不抛（降级不许�
   const ctx = cordisLikeCtx(services, mod.inject);
 
   assert.doesNotThrow(() => mod.apply(ctx), '没有 locale 服务时 apply 也不许抛');
-  assert.equal(registrations.length, 3, '页签 + 同步按钮 + 进度条，三处注册（左侧栏欠账入口已删）');
+  assert.equal(registrations.length, 4, '页签 + 同步按钮 + 待答问题清单入口 + 进度条，四处注册（左侧栏欠账入口已删）');
   assert.ok(registrations[0].opts.label().length > 0, '降级文案不许是空串');
 });
 
@@ -587,10 +587,12 @@ test('★ 启动：产物里带着页签重排的三件事（二审置顶 / 台�
   const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
 
   for (const [name, text] of [['源码', source], ['产物', artifact]]) {
-    // ① 二审设置卡片在**顶部**、常驻、默认展开（模型名 + 轮数可改）。
+    // ① 二审设置卡片在**顶部**、常驻、默认展开（模型名 + 超时可改）。
+    //   ★ 2026-12-04：原来这里是「轮数」输入框 —— 二审节流下线后**删掉了**，
+    //     换成「超时」输入框（单次复核最多等多久）。
     assert.match(text, /'data-role': 'critic-card'/, `${name}：要有二审设置卡片`);
     assert.match(text, /'data-role': 'critic-model'/, `${name}：卡片里要能改模型名`);
-    assert.match(text, /'data-role': 'critic-rounds'/, `${name}：卡片里要能改轮数`);
+    assert.match(text, /'data-role': 'critic-timeout'/, `${name}：卡片里要能改超时`);
     // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：二审那张卡的**标题**从「二审设置」改成「二审」
     //   （A 方案原型里三张卡的标题就是「二审」/「抽取模型」/「轮次控制」）。
     //   ★ 为什么要动这条断言：老断言只匹配「二审设置」这个**词**，而这个词在源码注释里还有一堆

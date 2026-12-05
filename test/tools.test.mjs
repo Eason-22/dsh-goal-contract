@@ -151,7 +151,7 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
 });
 
 test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不含 goal_amend / goal_route）', () => {
-  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '★ 对外可见名单必须是 6 个（7 − 2 + 1）');
+  assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '★ 对外可见名单必须是 7 个（8 − 2 + 1）');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_claim'), '★ 对外可见名单里必须有 goal_claim');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_query'), '★ 对外可见名单里必须有 goal_query');
   assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_todo'), '★ 对外可见名单里必须有 goal_todo');
@@ -203,7 +203,7 @@ test('★★★ task-A-6：对外可见名单 = 6 个（含 goal_contract，不�
     assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十三组：合并进 goal_contract）`);
   }
   // ★ 老名字仍留在**定义**里（老测试照常能调）：定义清单 21 个 = 老 20 + goal_contract。
-  assert.equal(GOAL_TOOL_NAMES.length, 6, '★ 定义清单必须是 6 个（前十六个已下线）');
+  assert.equal(GOAL_TOOL_NAMES.length, 7, '★ 定义清单必须是 7 个（前十六个已下线）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_claim'), '★ goal_claim 在定义里');
   assert.ok(!GOAL_TOOL_NAMES.includes('goal_contract_claim'), '★ goal_contract_claim 已彻底下线（定义里也不许有）');
   assert.ok(GOAL_TOOL_NAMES.includes('goal_query'), '★ goal_query 在定义里');

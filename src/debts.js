@@ -51,7 +51,7 @@
  */
 function isVanishedTempDebt(debt, exists) {
     if (!debt || typeof debt !== 'object') return false;
-    if (String(debt.type ?? '') !== 'temp-file') return false;
+    if (debtTypeOf(debt) !== 'temp-file') return false;
     if (String(debt.status ?? '') === 'done') return false;
     const target = String(debt.evidence ?? '').trim();
     if (target === '') return false;
@@ -176,6 +176,37 @@ export function isAnomalyKind(value) {
 }
 
 /**
+ * ★★★ 欠账条目的**类型字段名**：`type` 是唯一口径，`kind` 只作旧形状的兜底
+ *   （2026-12-04 task-25「欠账字段名统一」——**只改名，不改语义**）。
+ *
+ * ★ 为什么要有这个函数（同一份数据两个名字的病）：
+ *   欠账条目以前**同一个类型写了两遍**（`type` + `kind`，值一样），读代码的人
+ *   要来回对照，改动时很容易只改一边 —— 一改就出现「写进去的读不出来」。
+ *   这里把口径**写死成一处**，谁读欠账类型都走它：
+ *
+ *   ① **欠账条目**（一条欠账 = `{id, type, content, evidence, …}`）：
+ *      类型字段统一叫 **`type`**（promise / owed / loose-end / temp-file / anomaly）。
+ *      · 产出侧：**只写 `type`**（`kind` 那份已删）；
+ *      · 读取侧：**两个名字都认**（`type` 优先、`kind` 兜底）
+ *        —— 兼容磁盘上的旧账本与旧调用方。
+ *
+ *   ② **账本条目自己的 `kind`**（`owe` / `settle` / `archive-blocked` / …）：
+ *      那是「这条账本记录做了什么」的**动作类别**，**不是欠账的类型**，
+ *      跟欠账条目没有字段名冲突 —— 保持原样，**一个字不动**。
+ *      （另有一处模型侧工具输出把欠账类型叫 `kind`：`goal_debts` 的 output schema，
+ *        在 src/tools.js 里 —— **另一个文件、另一层口径**，本单不动。）
+ *
+ * @param {any} debt 欠账条目 / 欠账载荷 / 欠账输入。
+ * @returns {string} 欠账类型（空串 = 没有类型）。
+ */
+function debtTypeOf(debt) {
+    if (!debt || typeof debt !== 'object') return '';
+    const type = String(debt.type ?? '');
+    if (type !== '') return type;
+    return String(debt.kind ?? '');
+}
+
+/**
  * 这条记录是不是**异常提醒**（不是欠账）。
  *
  * 判据三条（任一命中即是）：
@@ -189,7 +220,7 @@ export function isAnomalyKind(value) {
  */
 export function isAnomalyDebt(debt) {
     if (!debt || typeof debt !== 'object') return false;
-    const type = String(debt.type ?? '').trim();
+    const type = debtTypeOf(debt).trim();
     if (type === ANOMALY_KIND) return true;
     const check = String(debt.check ?? '').trim();
     if (check === TOOL_ANOMALY_CHECK_ID || check === ANOMALY_CHECK_ID) return true;
@@ -365,7 +396,7 @@ export function normalizeDebtInput(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         throw new Error('欠账必须是一个对象');
     }
-    const type = String(input.type ?? '');
+    const type = debtTypeOf(input);
     // ★ 异常提醒（2026-11-26 用户拍板）：**不是欠账** —— 类型走 `anomaly`，
     //   但落盘时**类型留空**（账本的欠账载荷白名单只放行四类欠账类型，
     //   写了别的名字整条载荷会被丢掉 —— 证据 / 检索锚点 / 时刻全丢）。
@@ -494,7 +525,10 @@ export function reduceDebts(entries) {
         const id = typeof debt.id === 'string' ? debt.id.trim() : '';
         if (id === '') continue;
         if (kind === 'owe') {
-            const rawType = String(debt.type ?? '').trim();
+            // ★ 这里的 `kind` 是**账本条目的动作类别**（'owe' / 'settle'），
+            //   **不是欠账的类型** —— 欠账的类型在 `debt` 载荷里（`type` 优先、
+            //   `kind` 兜底，见 debtTypeOf）。两个口径别混。
+            const rawType = debtTypeOf(debt).trim();
             const rawCheck = typeof debt.check === 'string' ? debt.check : '';
             const rawContent = typeof debt.content === 'string' ? debt.content : '';
             // ★★ 异常提醒（2026-11-26 用户拍板）：**不是欠账** —— 读取时**重新归类**。
@@ -618,6 +652,14 @@ export function reduceDebts(entries) {
  *   - complete-blocked：标完成被拒（还有 N 条未清欠账）。
  *
  * ★ 每种只留**最后一条**（状态条显示最近一次就行）。
+ *
+ * ★★★ 这里的 `kind` **不是欠账条目的类型**（2026-12-04 task-25 把口径写死）：
+ *   · 欠账条目的类型统一叫 **`type`**（promise / owed / loose-end / temp-file / anomaly）
+ *     —— 产出侧只写 `type`，读取侧两个名字都认（见 debtTypeOf）；
+ *   · 本函数返回的 `kind` 是**「哪个出口被拦了」**的留痕类别
+ *     （archive-blocked / complete-blocked）—— 这些条目**根本不是欠账**
+ *     （不进未清清单、不挡任何闸），所以**保持 `kind` 不动**：
+ *     它跟欠账类型不是一回事，别合并、别改名。
  *
  * @param {any[]} entries 账本条目（正序）。
  * @returns {Array<{kind: string, at: number, count: number, message: string, items: Array<{id: string, label: string}>}>}
@@ -782,7 +824,7 @@ export function debtKindLabel(type) {
  * @returns {string}
  */
 export function describeDebt(debt, now = Date.now()) {
-    const label = debtKindLabel(debt?.type);
+    const label = debtKindLabel(debtTypeOf(debt));
     const content = String(debt?.content ?? '').trim();
     const age = formatDebtAge(debtAgeMs(debt, now));
     // ★ 异常提醒不是欠账 —— 不说「欠了多久」，说「多久前的提醒」。
@@ -1742,7 +1784,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * @returns {number} 分数（可能带小数）。
  */
 export function debtScore(debt, { now = Date.now(), sameContentCount = 1 } = {}) {
-    const type = String(debt?.type ?? '');
+    const type = debtTypeOf(debt);
     // ★ 异常提醒不是欠账 —— 基础分 0（它只是提醒，不该抢在真欠账前面）。
     const base = isAnomalyDebt(debt)
         ? 0
@@ -2580,7 +2622,12 @@ export function checkToolFailed({ failures = [], successes = [], sessionId = '' 
             // ★★ 2026-11-26（用户拍板）：这条**不是欠账**，是**异常提醒**。
             //   类型走 anomaly（不是四类欠账之一）→ 落账时类型留空，
             //   读取时按 check 归类回 anomaly → 不进「还有 N 条没清」、不挡收尾。
-            kind: ANOMALY_KIND,
+            // ★ 2026-12-04 task-25（欠账字段名统一）：欠账条目的类型字段**只有 `type`**。
+            //   以前这里**同时**写了一份 `kind: ANOMALY_KIND`（同一个值、两个名字），
+            //   而账本的欠账载荷白名单（src/ledger.js normalizeDebtPayload）**只放行 `type`**
+            //   → 那份 `kind` 落盘时会被丢掉，谁也没读过它（纯噪音，
+            //   还会让人以为「两种口径都在用」）。产出侧只写 `type`；
+            //   读取侧两个名字都认（见 debtTypeOf）。
             type: ANOMALY_KIND,
             tool,
             count: run.length,
@@ -2677,7 +2724,8 @@ export function runDebtAutoChecks({
         if (!item || typeof item !== 'object') return;
         // ★ 异常提醒（anomaly）也进候选 —— 它不是欠账，但**要落账**（信息不能丢：
         //   哪个工具、连续失败几次、什么时候，都得查得到）。
-        if (!isDebtKind(item.type) && !isAnomalyKind(item.type)) return;
+        const itemType = debtTypeOf(item);
+        if (!isDebtKind(itemType) && !isAnomalyKind(itemType)) return;
         if (typeof item.content !== 'string' || item.content.trim() === '') return;
         if (typeof item.evidence !== 'string' || item.evidence.trim() === '') return;
         candidates.push(item);
@@ -3157,7 +3205,7 @@ const debtOfEntry = (entry) => (entry && typeof entry === 'object' ? (entry.debt
  */
 export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DEDUPE_WINDOW_MS, closedContents = null } = {}) {
     const list = Array.isArray(existing) ? existing : [];
-    const type = String(candidate?.type ?? '').trim();
+    const type = debtTypeOf(candidate).trim();
     const content = normalizeDebtContent(candidate?.content);
     const at = Number.isFinite(Number(candidate?.at)) ? Number(candidate.at) : Date.now();
     const source = String(candidate?.source ?? '').trim();
@@ -3190,7 +3238,7 @@ export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DE
     for (const entry of list) {
         const debt = debtOfEntry(entry);
         if (!debt) continue;
-        if (String(debt.type ?? '').trim() !== type) continue;
+        if (debtTypeOf(debt).trim() !== type) continue;
         if (normalizeDebtContent(debt.content) !== content) continue;
         const entryAt = Number.isFinite(Number(entry?.at)) ? Number(entry.at) : Number(debt.at);
         const sameSecond = Number.isFinite(entryAt) && Math.floor(entryAt / 1000) === Math.floor(at / 1000);

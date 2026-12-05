@@ -50,7 +50,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { contractIsEmpty } from './ledger.js';
+// ★★ t13（拆环）：「契约是不是空的」从**叶子模块**拿 ——
+//   rules.js 与 ledger.js 互相 import 会成环，这个判断两边都要用。
+import { contractIsEmpty } from './contract-empty.js';
 // ★★ 目标路由闸（goal-route-gate）：「这句话挂不上现有验收条」的判定。
 //   ★ 只从 goal-card.js 拿**两个**常量/纯函数（CARD_CONF_MIN / findNearItem）——
 //     那边**只 import 叶子模块**（不 import 本文件，也没有任何仓内依赖），所以这里不会形成环。
@@ -2805,6 +2807,12 @@ export function nativeGoalRewritesObjective(args) {
 export const OWN_TOOL_NAMES = Object.freeze([
     // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
     'goal_claim',
+    // ★★★ T3：非阻塞提问入口 —— 把问题挂起来、**不打断**这一轮。
+    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
+    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
+    //   ★ 它是**提问工具**（只登记「这轮挂了几个问题」，不改契约、不动账本）——
+    //     走协调类放行那一路；补进来是为了名单不漂移。
+    'goal_ask',
     // ★★ task-23：直接销账的独立入口（不必绕道 goal_route）。
     //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
     //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
@@ -3542,6 +3550,47 @@ export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
     '  （用 goal_item 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
     '  ★ 真的一条都落不了（计划还不确定 / 还没动手）：**在正文里写一句为什么不落** —— 不许默默跳过。',
 ].join('\n');
+
+/**
+ * 「需要用户拍板 → 用 goal_ask」的**每回合短唤起**（≤ 200 码点）。
+ *
+ * ★ 为什么要有它（T35，洞一只修了一半）：
+ *   `goal_ask` 的**工具 description** 里原则 / 后果 / 三条判据 / 正反例四件都齐了（T33），
+ *   但那只在**模型已经想起这个工具时**才读得到 ——
+ *   「模型压根没想起 goal_ask 时，不会去读它的 description」
+ *   （docs/model-guidance-first.md 第 3.1 节：决定「要不要用这个工具」的那条判据
+ *     必须每回合在场；不在场就等于默认「不用」）。
+ *   真机读数：那个空转 91 轮的会话从头到尾只调过 **1 次** goal_ask，
+ *   其余几十次「需要用户点头」的场合，它都在**正文里干问**「选 A 还是 B」。
+ *
+ * ★ 口径（按 model-guidance-first.md 第 2 节六条手法写的）：
+ *   - 手法 1（先讲原则，再提要求）：开头那句是**为什么**（用户可能不在场 ⇒ 正文提问等不到答复），
+ *     后面才是**怎么做**（用 goal_ask，别在正文里干问）；
+ *   - 手法 2（说清后果）：正文里干问 ⇒ 用户不在场时永远等不到答复，下一轮只会原样再问一遍；
+ *   - 手法 6（判据细到可执行）：三条判据写死 —— ① 两个以上选项里选一个；
+ *     ② 不可逆 / 对外的事；③ 方案要用户拍板才能开工；
+ *   - 手法 3（白名单 + 黑名单成对）：末尾那句**例外**（答案必须立刻到手才能往下走的那种，
+ *     直接在正文里问），免得模型过度触发 goal_ask；
+ *   - 正例 / 反例与长规格留在 goal_ask 的**工具 description** 里（短唤起装不下，见第 3 节）。
+ *
+ * ★ 硬约束：≤ 200 码点（每回合都念，写长了每轮都烧 token）。
+ *   自查：`[...GOAL_ASK_EVERY_TURN_REMINDER].length` = 158。
+ *
+ * ★★ **注入位置（接线在 src/index.js —— 本单写区只有 rules.js，只出文案 + 单一真相）**：
+ *   本插件**唯一**「每用户回合必念」的注入通道，是 `agent/pre-step` 里
+ *   **检测器权限短唤起**那一段（`DETECTOR_TOGGLE_REMINDER` 旁边，index.js 的 detectorTip 判定）：
+ *   触发条件是「这一轮是人类回合」+ 同一回合只念一次 ——
+ *   正合 model-guidance-first 第 3 节「每用户回合一次的注入」那一行。
+ *   ★ 为什么**不能**挂「开工前提醒」那条通道：它有**空返回 + 指纹去重**契约
+ *     （没欠账 / 没卡住 / 没承诺 ⇒ 一个字都不注入），普通回合模型根本看不到
+ *     （本仓 t15 实测：挂上去打红 3 条既有用例，已回退；见 src/index.js 里 t14/t19 那段注释）。
+ *   ★ 为什么**不能**只挂在工具 description 里：那正是第 3.1 节记下的那次失败
+ *     （把「什么时候该用它」整条搬进某个工具的 description，注入只留一句唤起 ——
+ *     结果那天各会话再没主动用过那个工具；模型压根没想用它时，不会去读它的 description）。
+ *
+ * @type {string}
+ */
+export const GOAL_ASK_EVERY_TURN_REMINDER = '★ 用户可能不在场，正文里的问题永远等不到答复，下一轮你只会原样再问一遍 —— 需要用户拍板就用 goal_ask，别在正文里干问：① 用户要在两个以上选项里选一个；② 要不要做不可逆或对外的事（删改数据 / 动生产 / 对外发送）；③ 方案要用户拍板才能开工。（答案必须立刻到手才能往下走的那种，直接在正文里问。）';
 
 /**
  * 「计划 / 进度」抽取的**超时上限**（毫秒）。

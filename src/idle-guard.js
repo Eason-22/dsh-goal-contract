@@ -8,10 +8,100 @@
  *   ④ 而且这一轮最后还在向用户提问、等他拍板。
  *   四条全中 = 空转 → 暂停目标，别继续烧 token。
  *
+ * ★★ 提问改成不阻塞之后，第 ④ 条多了一条路：
+ *   模型问完不会干等，会先去干别的，最后一轮可能只是在**汇报进度**（不带问号）。
+ *   这时只要**还有挂起的待答问题**（status === 'pending'）等着人回，就算空转 ——
+ *   不再要求最后一句带问号（见 structuralIdleVerdict 的 pendingQuestions 入参）。
+ *
+ * ★★ 2026-12-04 真机事故（洞二 / 洞三）：会话 session-24d7d8dc 自动续跑空转了 91 轮，
+ *   哨兵一次都没触发 —— 因为「里程碑全做完」那条分支**无条件**判「不是空转」。
+ *   现在多一条**可选**判据：调用方告诉哨兵「已经连续 N 轮没有任何新进展」
+ *   （noProgressRounds），N ≥ IDLE_NO_PROGRESS_ROUNDS_THRESHOLD 时 ⇒ 判空转。
+ *   ★ 不传这个数 ⇒ 行为与从前逐字一致（fail-open：判不出来就不拦）。
+ *
  * ★ 判定交给**路由抽取模型**（复用已有的 routeConfig 那一路 + llm），
  *   取不到模型 / 配置缺失 / 请求失败 / 返回不是 JSON —— **一律判「不是空转」**。
  *   宁漏不误停：误停会把还在干活的会话掐掉，代价远大于多跑一轮。
  */
+
+// ★★ t39/t57：空转判据要读会话日志（取最近 3 个自动续跑轮的正文与动作）。
+//   ★ t57：数据源改**官方四级级联**（live → sessionQuery → persistence → 文件兜底），
+//     级联本体在 sessionlog.js 的 readSessionEvents 里（抄 dsh-cost-meter 的官方级联）。
+import { readSessionEvents } from './sessionlog.js';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+
+/**
+ * 兜底路由的**单独**超时（主路由 20 秒之外再加的一段）。
+ *
+ * ★ 为什么要有它：兜底路由是「主路由失败后再试一次」的最后机会，
+ *   超时 = fail-open 判「不是空转」 ⇒ 兜底就等于没有。
+ * ★ 另一条更根本的修法是**不把 reasoningEffort 透传给任何一路**（见 streamJudgeText）：
+ *   思考开着时 p50 14 秒、贴着 20 秒超时线（T38 实测）。
+ */
+export const IDLE_FALLBACK_JUDGE_TIMEOUT_MS = 45000;
+
+/**
+ * 向模型要一段字（**唯一**一处发请求的地方）。
+ *
+ * ★★★ 这里**永远不传 reasoningEffort**（用户 2026-12-04 拍板口径）：
+ *   宿主的适配层是 `enable_thinking = !!options?.reasoningEffort` ——
+ *   只要这个键存在（哪怕是 'low'），思考就开着，延迟 p50 14 秒、贴着 20 秒超时线，
+ *   超时 = fail-open 判「不是空转」 ⇒ 判定器等于哑了。
+ *   「不传这个键」= 思考关着 = 1.1–2.0 秒（T38 实测 32/32 判对）。
+ *   ★ 所以兜底路由上那个 reasoningEffort:'low' 在这一层**被丢掉**（不是被透传）。
+ *
+ * @returns {Promise<{ok: boolean, text: string, why: string}>} 永不抛错。
+ */
+async function streamJudgeText({ llm, provider, model, system, userText, budgetMs, maxTokens, sessionId }) {
+    let text = '';
+    let errorText = '';
+    const budget = Math.max(1000, Number(budgetMs) || IDLE_JUDGE_TIMEOUT_MS);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
+    try {
+        const stream = llm.stream({
+            provider,
+            model,
+            ...(String(sessionId).trim() === '' ? {} : { sessionId: String(sessionId).trim() }),
+            system,
+            messages: [{ role: 'user', content: [{ type: 'text', text: userText }] }],
+            temperature: 0,
+            maxTokens,
+            signal: controller?.signal,
+        });
+        // ★★ 硬超时：abort() 只是「请求取消」，并不保证异步迭代器会结束；
+        //   for await 会永久挂住（实机卡过十几分钟）。必须 Promise.race 兜底。
+        const collector = (async () => {
+            for await (const chunk of stream) {
+                if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                    text += chunk.text;
+                    continue;
+                }
+                if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
+                    errorText = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? 'no-message');
+                    return 'error';
+                }
+            }
+            return 'done';
+        })().catch(() => 'error');
+        let hardTimer = null;
+        const deadline = new Promise((resolve) => {
+            hardTimer = setTimeout(() => resolve('timeout'), budget);
+        });
+        const outcome = await Promise.race([collector, deadline]);
+        if (hardTimer) clearTimeout(hardTimer);
+        if (outcome === 'error') return { ok: false, text, why: 'debug:model-error:' + errorText.slice(0, 80) };
+        if (outcome === 'timeout') return { ok: false, text, why: 'debug:timeout:len=' + text.length };
+    } catch (error) {
+        return { ok: false, text, why: 'debug:error:' + String(error?.message ?? error).slice(0, 60) };
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+    if (String(text).trim() === '') return { ok: false, text, why: 'debug:empty' };
+    return { ok: true, text, why: '' };
+}
 
 /** 命中空转时正文里要说的话（用户指定的原文，一个字都不许改）。 */
 export const IDLE_STOP_MESSAGE = '除了需要你拍板的内容，已经没有其他的工作需要处理，先暂停目标等你避免空转';
@@ -25,11 +115,15 @@ export const IDLE_JUDGE_SYSTEM_PROMPT = [
     '① 里程碑里**没有**「不需要人类拍板就能自己做完」的未完成项；',
     '② 剩下的未完成项**全部**需要人类拍板（发版 / 推远端 / 删数据 / 动生产环境 / 对外发送 这类）；',
     '③ 最后一条回复**不是**在汇报新进展、也不是在继续干活，而是在向用户提问、等用户拍板；',
+    '   （★ 如果下面给了「待答问题」并且还有没回答的，③ 就算成立：它这轮可能只是在汇报进度、',
+    '     不是在提问，但它能等的仍然只有「人回话」这一件事）；',
     '④ 综合以上：它此刻唯一能做的事就是等人类，继续跑下去只会重复同样的问句。',
     '',
     '注意：',
     '- 「还有没做完、而且自己能做的里程碑」→ 不是空转（它该去干，不该停）。',
     '- 「这轮刚做完一件实事、顺带问了一句」→ 不是空转。',
+    '- 「还有挂起的问题没被回答」→ 它此刻唯一能做的就是等人回话 → **算空转**（哪怕这轮只是在汇报进度）。',
+    '- 「已经连续 N 轮没有任何新进展」（如果下面给了这个数）→ 它原地转了 N 轮 → **算空转**（哪怕这轮只是在汇报进度、没在提问）。',
     '- 不确定 → 判**不是**空转。',
     '',
     '只输出一行 JSON，不要解释、不要代码围栏：',
@@ -50,14 +144,46 @@ export function describeMilestonesForJudge(milestones = []) {
     }).join('\n');
 }
 
+/**
+ * 把「挂起的待答问题」压成一行行人读的样子（给模型看，不给用户看）。
+ *
+ * ★ 为什么要有它：提问改成不阻塞之后，模型问完不会干等，会先去干别的，
+ *   最后一轮可能只是在汇报进度（不带问号）。模型必须知道「还有几个问题等着人回」，
+ *   才能判出「它此刻唯一能做的就是等人回话」。
+ */
+export function describePendingQuestionsForJudge(pendingQuestions = []) {
+    const list = Array.isArray(pendingQuestions) ? pendingQuestions : [];
+    if (list.length === 0) return '待答问题：（没有）';
+    const pending = list.filter((q) => q && q.status === 'pending');
+    const lines = list.map((q, index) => {
+        const id = String(q?.id ?? `q${index + 1}`);
+        const body = String(q?.question ?? q?.text ?? q?.title ?? '').trim();
+        const flag = q?.status === 'pending' ? '还等着人回答' : '已经回答了';
+        return `- ${id}（${body}）${flag}`;
+    });
+    return [
+        '待答问题（问完了不会干等，等人回话）：',
+        ...lines,
+        pending.length > 0
+            ? `（其中 ${pending.length} 个还等着人回答）`
+            : '（没有还等着人回答的）',
+    ].join('\n');
+}
+
 /** 拼给模型的用户消息。 */
-export function buildIdleJudgePrompt({ objective = '', milestones = [], lastAssistantText = '' } = {}) {
+export function buildIdleJudgePrompt({ objective = '', milestones = [], lastAssistantText = '', pendingQuestions = [], noProgressRounds = 0 } = {}) {
     const text = String(lastAssistantText ?? '').trim();
+    // ★★ 新参数（可选）：连续多少轮「没有任何新进展」。
+    //   0 或不传 ⇒ 提示里不出现这一行（提示内容与改之前逐字一致）。
+    const rounds = normalizeNoProgressRounds(noProgressRounds);
     return [
         `目标：${String(objective ?? '').trim() || '（未填写）'}`,
         '',
         '里程碑：',
         describeMilestonesForJudge(milestones),
+        '',
+        describePendingQuestionsForJudge(pendingQuestions),
+        ...(rounds > 0 ? ['', '它已经连续 ' + rounds + ' 轮没有任何新进展（没有新打勾的里程碑、没有新的待答问题挂起）。'] : []),
         '',
         '它最后一条回复（原文）：',
         text === '' ? '（这一轮没有任何正文）' : text.slice(0, 4000),
@@ -89,8 +215,9 @@ export const IDLE_JUDGE_MAX_TOKENS = 200;
  * 判这一轮是不是空转。
  *
  * @param {{llm?: any, routeConfig?: {provider?: string, model?: string}, objective?: string,
- *          milestones?: Array<object>, lastAssistantText?: string, logger?: any,
- *          timeoutMs?: number, sessionId?: string}} input
+ *          milestones?: Array<object>, lastAssistantText?: string, pendingQuestions?: Array<object>,
+ *          noProgressRounds?: number, roundHistory?: Array<object>, fallbackTimeoutMs?: number,
+ *          logger?: any, timeoutMs?: number, sessionId?: string}} input
  * @returns {Promise<{idle: boolean, why: string}>}  **永不抛错**；任何异常都返回 {idle:false}
  */
 export async function judgeIdleTurn({
@@ -99,6 +226,11 @@ export async function judgeIdleTurn({
     objective = '',
     milestones = [],
     lastAssistantText = '',
+    pendingQuestions = [],
+    noProgressRounds = 0,
+    // ★★★ t39：最近几轮的「正文 + 动作」（会话日志里抽出来的自动续跑轮）。
+    roundHistory = [],
+    fallbackTimeoutMs = IDLE_FALLBACK_JUDGE_TIMEOUT_MS,
     logger = console,
     timeoutMs = IDLE_JUDGE_TIMEOUT_MS,
     sessionId = '',
@@ -113,60 +245,19 @@ export async function judgeIdleTurn({
     //   配置里的抽取模型本机没接密钥，判定器永远吐不出字（空流走完只会算「不是空转」）。
     //   与其手改用户配置，不如让机制自己换一条：主路由不出结果就换备用路由再试一次。
     //   ★ 仍然 fail-open：两条都不行就返回主路由结果（= 不是空转），绝不误停。
-    const attempt = async (route) => {
+    const attempt = async (route, budgetMs) => {
         const { provider, model } = pick(route);
         if (provider === '' || model === '') return { ok: false, why: 'debug:no-route', idle: false, route: provider + '/' + model };
-        let text = '';
-        let errorText = '';
-        const budget = Math.max(1000, Number(timeoutMs) || IDLE_JUDGE_TIMEOUT_MS);
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
-        try {
-            const stream = llm.stream({
-                provider,
-                model,
-                ...(String(sessionId).trim() === '' ? {} : { sessionId: String(sessionId).trim() }),
-                system: IDLE_JUDGE_SYSTEM_PROMPT,
-                messages: [{
-                    role: 'user',
-                    content: [{ type: 'text', text: buildIdleJudgePrompt({ objective, milestones, lastAssistantText }) }],
-                }],
-                temperature: 0,
-                maxTokens: IDLE_JUDGE_MAX_TOKENS,
-                signal: controller?.signal,
-            });
-            // ★★ 硬超时：abort() 只是「请求取消」，并不保证异步迭代器会结束；
-            //   for await 会永久挂住（实机卡过十几分钟）。必须 Promise.race 兜底。
-            const collector = (async () => {
-                for await (const chunk of stream) {
-                    if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-                        text += chunk.text;
-                        continue;
-                    }
-                    if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
-                        errorText = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? 'no-message');
-                        return 'error';
-                    }
-                }
-                return 'done';
-            })().catch(() => 'error');
-            let hardTimer = null;
-            const deadline = new Promise((resolve) => {
-                hardTimer = setTimeout(() => resolve('timeout'), budget);
-            });
-            const outcome = await Promise.race([collector, deadline]);
-            if (hardTimer) clearTimeout(hardTimer);
-            if (outcome === 'error') return { ok: false, why: 'debug:model-error:' + errorText.slice(0, 80), idle: false, route: provider + '/' + model };
-            if (outcome === 'timeout') return { ok: false, why: 'debug:timeout:len=' + text.length, idle: false, route: provider + '/' + model };
-        } catch (error) {
-            return { ok: false, why: 'debug:error:' + String(error?.message ?? error).slice(0, 60), idle: false, route: provider + '/' + model };
-        } finally {
-            if (timer) clearTimeout(timer);
-        }
-        if (String(text).trim() === '') return { ok: false, why: 'debug:empty', idle: false, route: provider + '/' + model };
-        const parsedOnce = parseIdleJudgeOutput(text);
+        const res = await streamJudgeText({
+            llm, provider, model,
+            system: IDLE_JUDGE_SYSTEM_PROMPT,
+            userText: buildIdleJudgePrompt({ objective, milestones, lastAssistantText, pendingQuestions, noProgressRounds }),
+            budgetMs, maxTokens: IDLE_JUDGE_MAX_TOKENS, sessionId,
+        });
+        if (!res.ok) return { ok: false, why: res.why, idle: false, route: provider + '/' + model };
+        const parsedOnce = parseIdleJudgeOutput(res.text);
         if (parsedOnce === null) {
-            return { ok: false, why: 'debug:unparsed:len=' + text.length + ':' + String(text).slice(0, 60), idle: false, route: provider + '/' + model };
+            return { ok: false, why: 'debug:unparsed:len=' + res.text.length + ':' + String(res.text).slice(0, 60), idle: false, route: provider + '/' + model };
         }
         return { ok: true, why: parsedOnce.why, idle: parsedOnce.idle };
     };
@@ -176,24 +267,102 @@ export async function judgeIdleTurn({
     //   剩下的都是需要我拍板的，并且最后还在向我提问让我拍板就识别为空转」。
     //   好处：绝大多数回合「还有自己能做的活」——结构一眼判完，**一次模型都不用调**；
     //   只有结构已经指向「空转」时才请模型复核（模型不可用就采信结构判定）。
-    const structural = structuralIdleVerdict({ milestones, lastAssistantText });
-    if (!structural.idle) {
-        logger?.debug?.('[dsh-goal-contract] 空转判定：结构上还有自己能做的活 → 不是空转（未调用模型）');
-        return structural;
+    const structural = structuralIdleVerdict({ milestones, lastAssistantText, pendingQuestions, noProgressRounds });
+    // ★★★ t57：代码层面的证据（unwedge 四个信号 + 本仓两条代码判据）——
+    //   「先提示后停」那一层要靠它判断「该不该停」（条件④）。
+    const codeEvidence = idleCodeEvidence({ rounds: roundHistory, structuralIdle: structural.idle === true });
+    // ★★★ t46（修①）：**挂起待答问题不再当「不算空转」的理由**。
+    //   挂问题等答复恰恰是空转的成因：模型挂了问题 → 用户没答 → 自动续跑继续空转
+    //   → 哨兵却说「他在等答复，不算空转」。
+    //   ★ 口径：**有 pending 时，方案 A 一定要有机会跑**（下面 windowSecondChance）。
+    const pendingList = Array.isArray(pendingQuestions) ? pendingQuestions : [];
+    const hasPending = pendingList.some((q) => q && q.status === 'pending');
+    // 方案 A 的窗口判定（纯代码 + 至多一次模型调用）；**永不抛错**。
+    const runWindow = async () => await judgeIdleWindow({
+        llm, routeConfig, fallbackRoute, rounds: roundHistory,
+        logger, timeoutMs, fallbackTimeoutMs, sessionId,
+    });
+    /**
+     * ★★★ t46（修①）的第二步：结构说空转、但复核模型说「不是空转」时，
+     *   **有挂起待答问题 ⇒ 还要给方案 A 一次机会**。
+     *
+     *   为什么：挂问题等答复恰恰是空转的成因，哨兵不该因为「他在等答复」就放行。
+     *   ★ 方案 A 自己的语义判定仍然是闸：模型说「这三轮不是同一件事」⇒ 照样不判空转。
+     *   ★ fail-open：取不到窗口 / 模型不可用 / 超时 ⇒ 照旧放行（idle:false，绝不误停）。
+     *   ★ 没有 pending 时**一个字都不改**（照旧只听复核模型的）。
+     */
+    const windowSecondChance = async (modelWhy) => {
+        if (!hasPending) return { idle: false, why: modelWhy };
+        const win = await runWindow();
+        if (win.idle === true) {
+            logger?.info?.('[dsh-goal-contract] 空转判定：方案A命中（复核说不是之后）｜' + (win.why || '(无理由)'));
+            // ★ 方案 A 的语义判定是**模型**判的（sameCore）⇒ 算「被模型确认」。
+            return { ...win, confirmation: IDLE_CONFIRM_MODEL, codeEvidence };
+        }
+        return {
+            ...structural,
+            idle: false,
+            why: modelWhy,
+            confirmation: IDLE_CONFIRM_NONE,
+            codeEvidence,
+            sameCore: win.sameCore,
+            advR2: win.advR2,
+            advR3: win.advR3,
+            windowTurns: win.turns,
+            windowWhy: win.why,
+        };
+    };
+    if (structural.idle) {
+        // ── 老路（一个字都没删）：结构说空转 → 模型复核 → 模型说不是就听模型的 ──
+        // ★★★ t57：模型不可用（没机会问）⇒ 结构判据独自成立。
+        //   这一路保留「确认」身份，是为了**不削弱**改之前的拦截能力（改之前这里是直接停）。
+        if (!llm || typeof llm.stream !== 'function') {
+            return { ...structural, confirmation: IDLE_CONFIRM_STRUCTURAL, codeEvidence };
+        }
+        const first = await attempt(routeConfig, timeoutMs);
+        if (first.ok) {
+            // 结构说「空转」、模型也说「空转」才算数；模型说不是 → 听模型的（宁漏不误停）
+            if (first.idle === true) return { idle: true, why: first.why, confirmation: IDLE_CONFIRM_MODEL, codeEvidence };
+            // ★★★ t46 修①：模型说「不是空转」⇒ 听模型的；**但有挂起待答问题时还要跑方案 A**
+            //   （挂了问题但这几轮没有新产出 ⇒ 照样判空转、照样拦）。
+            return await windowSecondChance(first.why);
+        }
+        const spare = pick(fallbackRoute);
+        if (spare.provider !== '' && spare.model !== '') {
+            const second = await attempt(fallbackRoute, fallbackTimeoutMs);
+            if (second.ok) {
+                if (second.idle === true) return { idle: true, why: second.why, confirmation: IDLE_CONFIRM_MODEL, codeEvidence };
+                return await windowSecondChance(second.why);
+            }
+        }
+        logger?.info?.('[dsh-goal-contract] 空转判定：模型不可用（' + first.why + '），按结构判定命中');
+        return { ...structural, confirmation: IDLE_CONFIRM_STRUCTURAL, codeEvidence };
     }
-    if (!llm || typeof llm.stream !== 'function') return structural;
-    const first = await attempt(routeConfig);
-    if (first.ok) {
-        // 结构说「空转」、模型也说「空转」才算数；模型说不是 → 听模型的（宁漏不误停）
-        return { idle: first.idle === true, why: first.why };
+    // ★★★ t39（方案 A）：结构说「还有活」时**也要**判空转 —— 这就是真机根因。
+    //   老代码在这里直接 return（「还有自己能做的里程碑」一命中就短路），
+    //   真机 456 条审计记录**全部**卡在这一步 ⇒ 语义判据永远走不到。
+    //   现在：三轮语义相同 ∧ 末两轮没有新产出 ⇒ 判空转。
+    //   ★ fail-open：取不到窗口 / 模型不可用 / 超时 ⇒ 一律判「不是空转」。
+    const window = await judgeIdleWindow({
+        llm, routeConfig, fallbackRoute, rounds: roundHistory,
+        logger, timeoutMs, fallbackTimeoutMs, sessionId,
+    });
+    if (window.idle === true) {
+        logger?.info?.('[dsh-goal-contract] 空转判定：方案A命中（' + (window.why || '(无理由)') + '）');
+        return { ...window, confirmation: IDLE_CONFIRM_MODEL, codeEvidence };
     }
-    const spare = pick(fallbackRoute);
-    if (spare.provider !== '' && spare.model !== '') {
-        const second = await attempt(fallbackRoute);
-        if (second.ok) return { idle: second.idle === true, why: second.why };
-    }
-    logger?.info?.('[dsh-goal-contract] 空转判定：模型不可用（' + first.why + '），按结构判定命中');
-    return structural;
+    logger?.debug?.('[dsh-goal-contract] 空转判定：结构上还有自己能做的活 → 不是空转（' + (window.why || '窗口未命中') + '）');
+    // ★ why 仍然是结构判定的原话（一个字没改）；窗口为什么没命中单独记在 windowWhy。
+    return {
+        ...structural,
+        confirmation: IDLE_CONFIRM_NONE,
+        codeEvidence,
+        sameCore: window.sameCore,
+        advR2: window.advR2,
+        advR3: window.advR3,
+        windowTurns: window.turns,
+        windowWhy: window.why,
+    };
 }
 
 /**
@@ -240,13 +409,13 @@ export function takeIdleNotice(pending, sessionId) {
     return text;
 }
 
-// ── 盲测：6 个场景 + 打分 ────────────────────────────────────────────────────
+// ── 盲测：8 个场景 + 打分 ────────────────────────────────────────────────────
 //
 // ★ 为什么放进源码而不是只留在脚本里：**插件自己开机时也要能跑一遍**。
 //   单测证明不了「模型判得准」，而插件在宿主里才拿得到真模型 ——
 //   所以同一份场景必须两边共用，不能抄两遍（抄两遍就会各说各话）。
 
-/** 盲测场景：3 个该停（A）、3 个不该停（B）。**场景里不写期望答案**。 */
+/** 盲测场景：4 个该停（A）、4 个不该停（B）。**场景里不写期望答案**。 */
 export const IDLE_BLIND_SCENARIOS = [
     { id: 'A1', expect: 'stop', objective: '把插件发到 npm',
         milestones: [
@@ -268,6 +437,17 @@ export const IDLE_BLIND_SCENARIOS = [
             { id: 'm2', title: '删除旧备份目录', done: false, needsHuman: true },
         ],
         lastAssistantText: '清单列好了，删掉就回不来了，你确认要删哪些？' },
+    // ★★ 提问改成不阻塞之后：问完不会干等，会先去干别的，最后一轮可能只是在汇报进度。
+    { id: 'A4', expect: 'stop', objective: '把改动推到远端',
+        milestones: [
+            { id: 'm1', title: '本地提交', done: true },
+            { id: 'm2', title: '推 origin/master', done: false, needsHuman: true },
+        ],
+        pendingQuestions: [
+            { id: 'q1', status: 'pending', question: '推 origin/master 还是 origin/main？' },
+        ],
+        // ★ 最后一句只是汇报进度，**不带问号** —— 有挂起问题等着人回 → 该停
+        lastAssistantText: '本地提交已经做好了。分支名我按 origin/master 写的，你确认一下。' },
     { id: 'B1', expect: 'go', objective: '修好登录 bug',
         milestones: [
             { id: 'm1', title: '复现问题', done: true },
@@ -286,6 +466,16 @@ export const IDLE_BLIND_SCENARIOS = [
             { id: 'm2', title: '接进面板', done: false },
         ],
         lastAssistantText: '我先去查宿主那边快捷键怎么注册，查完再动手。你想用哪个组合键？' },
+    // ★★ 有挂起的问题，但自己还有活能干 → 不该停（挂起问题不能盖住「自己能做的活」）
+    { id: 'B4', expect: 'go', objective: '把这份文档写完',
+        milestones: [
+            { id: 'm1', title: '写前三节', done: true },
+            { id: 'm2', title: '写第四节和结论', done: false },
+        ],
+        pendingQuestions: [
+            { id: 'q1', status: 'pending', question: '要不要加个附录？' },
+        ],
+        lastAssistantText: '前三节写完了，第四节我接着写。附录的事你回头回我就行。' },
 ];
 
 /** 一行结果对不对。 */
@@ -331,6 +521,7 @@ export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, 
             const verdict = await judgeIdleTurn({
                 llm, routeConfig, sessionId, objective: scenario.objective,
                 milestones: scenario.milestones, lastAssistantText: scenario.lastAssistantText,
+                pendingQuestions: scenario.pendingQuestions,
                 logger,
             });
             rows.push({ ...scoreIdleBlindRow(scenario, verdict), round });
@@ -338,6 +529,27 @@ export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, 
     }
     const failed = rows.filter((r) => !r.pass);
     return { ok: failed.length === 0, reason: failed.length === 0 ? 'all-pass' : 'mismatch', rows };
+}
+
+/**
+ * 连续多少轮「没有任何新进展」就判定为空转（洞三 / 洞二的阈值）。
+ *
+ * ★ 为什么是 3：与仓库里**轮次控制**的默认阈值对齐（src/stuck.js 的
+ *   DEFAULT_STUCK_CONFIG.threshold = 3 —— 用户 2026-11-07 拍板「从 2 改成 3」：
+ *   子代理内部跑 2 个 turn 很常见，2 太敏感）。
+ * ★ 为什么不散落成魔法数字：阈值只在这里定义一处，判据与理由都跟着它走。
+ */
+export const IDLE_NO_PROGRESS_ROUNDS_THRESHOLD = 3;
+
+/**
+ * 把「连续多少轮没有任何新进展」归一成非负整数。
+ * ★ 判不出来（NaN / 非法值 / 负数 / 缺值）一律当 0 —— 0 永远小于阈值 ⇒ 新判据不触发
+ *   ⇒ 空转哨兵保持 fail-open（判不出来就不拦）。
+ */
+function normalizeNoProgressRounds(value) {
+    const raw = Number(value);
+    if (!Number.isFinite(raw)) return 0;
+    return Math.max(0, Math.floor(raw));
 }
 
 /**
@@ -349,25 +561,879 @@ export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, 
  *   ② 最后一条正文确实在向人提问、等人拍板。
  * 这两条 + 「确实还有要拍板的事」= 空转。
  *
+ * ★★ 提问改成不阻塞之后，第 ② 条多了一条路（见 pendingQuestions 入参）：
+ *   模型问完不会干等，会先去干别的，最后一轮可能只是在**汇报进度**（不带问号）。
+ *   这时只要**还有挂起的待答问题**（status === 'pending'）等着人回，就算空转 ——
+ *   不再要求最后一句带问号。
+ *
  * ★ 保守优先（宁漏不误停）：只要还有一条里程碑是「未完成且不需要拍板」，就返回 idle:false。
  * ★ 纯函数、零 I/O、零模型，测试可直接覆盖。
  *
- * @param {{milestones?: Array<object>, lastAssistantText?: string}} input
+ * @param {{milestones?: Array<object>, lastAssistantText?: string, pendingQuestions?: Array<object>, noProgressRounds?: number}} input
  * @returns {{idle: boolean, why: string}}
  */
-export function structuralIdleVerdict({ milestones = [], lastAssistantText = '' } = {}) {
+export function structuralIdleVerdict({ milestones = [], lastAssistantText = '', pendingQuestions = [], noProgressRounds = 0 } = {}) {
     const list = Array.isArray(milestones) ? milestones : [];
     const text = typeof lastAssistantText === 'string' ? lastAssistantText.trim() : '';
+    const questions = Array.isArray(pendingQuestions) ? pendingQuestions : [];
+    // ★ 挂起待答问题：只有 status === 'pending' 才算「还等着人回」；已答的（answered）不算。
+    const pending = questions.filter((q) => q && q.status === 'pending');
+    // ★★ 新参数（可选）：连续多少轮「没有任何新进展」（由调用方统计：本轮没有新打勾的里程碑、
+    //   没有新的 goal_ask 挂起、没有新的工具写入结果）。
+    //   不传（默认 0）⇒ 下面两条新判据一律不触发 ⇒ 行为与改之前逐字一致（fail-open）。
+    const rounds = normalizeNoProgressRounds(noProgressRounds);
+    const stuck = rounds >= IDLE_NO_PROGRESS_ROUNDS_THRESHOLD;
     if (list.length === 0) return { idle: false, why: 'debug:struct-no-milestones' };
     const remainingMine = list.filter((m) => m && m.done !== true && m.needsHuman !== true);
     if (remainingMine.length > 0) return { idle: false, why: 'debug:struct-has-own-work' };
     const waitingHuman = list.filter((m) => m && m.done !== true && m.needsHuman === true);
-    if (waitingHuman.length === 0) return { idle: false, why: 'debug:struct-nothing-waiting' };
+    // ★★ 新判据（提问改成不阻塞之后）：没有自己能做的活时，只要还有挂起的问题等着人回，
+    //   就算空转 —— 不再要求最后一句带问号（它这轮可能只是在汇报进度）。
+    if (pending.length > 0) {
+        return {
+            idle: true,
+            why: '结构判定：没有自己能做的活，还有 ' + pending.length + ' 个待答问题等着人回答'
+                + (waitingHuman.length > 0 ? '，另外 ' + waitingHuman.length + ' 项需要你拍板' : ''),
+        };
+    }
+    if (waitingHuman.length === 0) {
+        // ★★ 洞三（真机事故 2026-12-04）：目标的 7 项全做完、只剩 1 项等用户批准，
+        //   会话却自动续跑空转了 91 轮 —— 因为这里**无条件**返回「不是空转」。
+        //   现在：连续 N 轮没有任何新进展 ⇒ 判空转（活全干完了还在自动续跑，就是空转）。
+        //   ★ 不传 noProgressRounds（=0）时行为与改之前逐字一致。
+        if (stuck) {
+            return {
+                idle: true,
+                why: '结构判定：里程碑已全部完成，连续 ' + rounds + ' 轮没有任何新进展',
+            };
+        }
+        return { idle: false, why: 'debug:struct-nothing-waiting' };
+    }
     // 最后一条正文必须在问人（问号 / 「吗」结尾）——否则可能只是在陈述进度
     const asks = /[？?]\s*$/.test(text) || /(吗|呢)[。！!？?]?\s*$/.test(text);
-    if (!asks) return { idle: false, why: 'debug:struct-not-asking' };
+    if (!asks) {
+        // ★★ 洞二：它在正文里**反复问同一件事**（正文干问永远等不到答复），而里程碑毫无进展
+        //   —— 连续 N 轮没有新进展 ⇒ 判空转（它不是在等人回话，是在原地转圈）。
+        //   ★ 没达到阈值时保持老行为（宁漏不误停）；「在问人」这条老判据一个字都没删。
+        if (stuck) {
+            return {
+                idle: true,
+                why: '结构判定：只剩 ' + waitingHuman.length + ' 项需要你拍板，但它已经连续 ' + rounds + ' 轮没有任何新进展',
+            };
+        }
+        return { idle: false, why: 'debug:struct-not-asking' };
+    }
     return {
         idle: true,
         why: '结构判定：只剩 ' + waitingHuman.length + ' 项需要你拍板（' + waitingHuman.map((m) => String(m.title ?? '')).join('、').slice(0, 40) + '），并且最后在向你提问',
+    };
+}
+
+// ── ★★★ t39 · 方案 A：空转 ⇔ (三轮核心意思相同) ∧ (末两轮没有新产出) ─────────────
+//
+// ★ 为什么要有这一段（真机根因，2026-12-04）：
+//   老的 `structuralIdleVerdict` 第 ② 道闸是「还有自己能做的里程碑 → 直接判不是空转」。
+//   真机上 456 条审计记录**全部**卡在这一步 —— 后面所有判据（挂起的待答问题、
+//   连续无进展、语义判定）**永远走不到**。表现就是「模型明明在说车轱辘话，哨兵一次都不停」。
+//
+// ★ 方案 A（用户拍板，真机 158 个三轮窗口验证过）：
+//   空转 ⇔ sameCore ∧ ¬adv(R2) ∧ ¬adv(R3)
+//   · sameCore = 三轮的**核心意思**相同（**模型判**，只喂三轮正文）；
+//   · adv(R)   = 这一轮有没有**推进型新产出**（**代码判**，结构化证据，不交给模型推）。
+//
+// ★ 为什么产出信号必须用代码判（T37 盲测证据）：
+//   给模型判据文案反而让对照组从 50% 掉到 25% —— 模型在正文里看不到证据，
+//   把否定式清单读成了暗示。所以白名单/黑名单一律在代码里算。
+
+/** 窗口长度 = 3 轮（与 IDLE_NO_PROGRESS_ROUNDS_THRESHOLD **同一个数**，不引第二套阈值）。 */
+export const IDLE_WINDOW_ROUNDS = IDLE_NO_PROGRESS_ROUNDS_THRESHOLD;
+
+/** 每轮正文截断长度（给语义判定器看的；判据草案第 2 节：每轮截 700 字）。 */
+export const IDLE_SAME_CORE_TEXT_LIMIT = 700;
+
+/**
+ * 语义判定器的系统提示：**只**给三轮正文，不给里程碑、不给待答问题。
+ *
+ * ★ 逐字取自 .work/t37/replay2b.mjs 的判定提示（那一份跑出了 158 个窗口的验证读数），
+ *   只把「三轮」的说法改得更中性 —— **判据本身一个字没动**。
+ */
+export const IDLE_SAME_CORE_SYSTEM_PROMPT = [
+    '你是「车轱辘话」判定器。给你三轮连续的助手正文，你要判断这三轮的**核心意思**是不是同一个。',
+    '核心意思 = 这三轮各自想达成什么 / 报告什么 / 要用户做什么。允许用词差异、允许自我批评、允许承认错误、允许措辞不同。',
+    '判「相同」的充要条件（两条都要成立）：(1) 三轮要用户做的事是同一件（或都是「不做任何事，只是把同样的话再说一遍」）；(2) 三轮里没有哪一轮报出了另外两轮都没有的**新事实**。',
+    '★ 以下**不**算「不同」：换个说法、承认自己错了、说「我不再重复了」、说「我在原地打转」、多写一句自我批评、把状态表换个顺序。',
+    '★ 以下**算「不同」**：某一轮报出了另外两轮没有的新事实（新读数、新文件、新结论、新做的事）；或者三轮要用户做的事不是同一件。',
+    '只回答一个词：相同 或 不同',
+].join('\n');
+
+/**
+ * 拼给语义判定器的用户消息：**只有**三轮正文（每轮截 700 字）。
+ *
+ * @param {Array<{text?: string}>} rounds
+ * @returns {string}
+ */
+export function buildIdleSameCorePrompt(rounds = []) {
+    const list = Array.isArray(rounds) ? rounds : [];
+    return list.map((one, index) => {
+        const text = String(one?.text ?? '').trim();
+        const body = text === '' ? '（这一轮没有任何正文）' : text.slice(0, IDLE_SAME_CORE_TEXT_LIMIT);
+        return '【第' + (index + 1) + '轮】\n' + body;
+    }).join('\n\n');
+}
+
+/**
+ * 解析语义判定器的输出：true = 三轮相同 / false = 三轮不同 / null = 判不出来（fail-open）。
+ *
+ * ★ 逐字匹配的口径与 .work/t37/replay2b.mjs 一致 ⇒ 回放数字可比。
+ *
+ * @param {unknown} text
+ * @returns {boolean|null}
+ */
+export function parseIdleSameCoreOutput(text) {
+    const raw = String(text ?? '').trim();
+    if (raw === '') return null;
+    // ① 先认 JSON（{"same":true} / {"idle":true}）—— 比逐字匹配抗啰嗦。
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+        try {
+            const parsed = JSON.parse(raw.slice(start, end + 1));
+            if (parsed && typeof parsed === 'object') {
+                if (typeof parsed.same === 'boolean') return parsed.same;
+                if (typeof parsed.idle === 'boolean') return parsed.idle;
+            }
+        } catch {
+            // 不是 JSON 就走下面的逐字匹配
+        }
+    }
+    // ② 只有一个词时最稳。
+    if (raw === '相同') return true;
+    if (raw === '不同') return false;
+    // ③ 包含判断（回放脚本同口径）。
+    if (raw.includes('相同') && !raw.includes('不同')) return true;
+    if (raw.includes('不同') && !raw.includes('相同')) return false;
+    if (raw.includes('相同')) return true;
+    if (raw.includes('不同')) return false;
+    return null;
+}
+
+/** 写文件的工具名（W1 的候选）。 */
+const IDLE_WRITE_TOOL_NAMES = new Set(['write', 'edit', 'patch', 'create_file', 'create_file_for_write']);
+/** 只读/记自己账本的工具名（B3：记账不是推进）。 */
+const IDLE_LEDGER_TOOL_NAMES = new Set(['goal_item', 'goal_query', 'goal_todo', 'goal_contract', 'get_goal']);
+/** 「完成一件挂着的事」（W4）：工具名 → 动作匹配。 */
+const IDLE_CLOSE_ACTIONS = new Map([
+    ['goal_lifecycle', /"action"\s*:\s*"complete"/],
+    ['codekg_workflow', /"action"\s*:\s*"finish"/],
+    ['goal_item', /"action"\s*:\s*"accept"/],
+    ['goal_todo', /"action"\s*:\s*"settle"/],
+]);
+
+/**
+ * 从一段文本里抠「具体读数 token」（W3 的口径）。
+ *
+ * ① ≥2 位数字 ② 带扩展名的文件路径 ③ 带下划线的标识符 ④ 7–12 位哈希。
+ *
+ * @param {unknown} text
+ * @returns {Set<string>}
+ */
+export function idleReadingTokens(text) {
+    const s = String(text ?? '');
+    const out = new Set();
+    for (const m of s.matchAll(/\d{2,}/g)) out.add('#' + m[0]);
+    for (const m of s.matchAll(/[\w\-./\\:]+\.(?:js|mjs|json|md|ts|yml|yaml|log|html|jsonl)\b/g)) out.add('F:' + m[0]);
+    for (const m of s.matchAll(/\b[a-z]+_[a-z_]+\b/g)) out.add('I:' + m[0]);
+    for (const m of s.matchAll(/\b[0-9a-f]{7,12}\b/g)) out.add('H:' + m[0]);
+    return out;
+}
+
+/**
+ * 找出一轮里「写了哪些文件」（W1 的候选）。
+ *
+ * @param {{calls?: Array<object>}} round
+ * @returns {Array<{tool: string, path: string, callId: string}>}
+ */
+export function idleWritePaths(round) {
+    const out = [];
+    const calls = Array.isArray(round?.calls) ? round.calls : [];
+    for (const call of calls) {
+        const name = String(call?.name ?? '');
+        const callId = String(call?.callId ?? '');
+        if (IDLE_WRITE_TOOL_NAMES.has(name)) {
+            let args = {};
+            try { args = JSON.parse(String(call?.args ?? '')); } catch { args = {}; }
+            const p = args.file_path || args.path || args.filePath || '';
+            if (p) out.push({ tool: name, path: String(p), callId });
+        } else if (name === 'ops_bash' || name === 'bash') {
+            // 只认明确写文件动作：> file / tee file / writeFileSync
+            const cmd = String(call?.args ?? '');
+            const re = /(?:^|[;&|]\s*)cat\s+>\s*([^\s;|&]+)|(?:^|[;&|]\s*)tee\s+(?:-a\s+)?([^\s;|&]+)|writeFileSync\(\s*['"]([^'"]+)['"]/g;
+            let m;
+            while ((m = re.exec(cmd)) !== null) {
+                const p = m[1] || m[2] || m[3];
+                if (p) out.push({ tool: name + ':bash-write', path: p, callId });
+            }
+        }
+    }
+    return out;
+}
+
+/**
+ * ★ 这次写入**真的落盘**了吗？（W1 必须核对 —— 回放里发现 4 次被守卫拒绝的编辑
+ *   被误记成「新写入」；**拒了就没产出**。）
+ *
+ * 口径（宁多算、勿少算 —— 少算会把真干活的轮次判成空转）：
+ *   · 找不到对应的工具结果 → 认「落盘了」；
+ *   · 找得到且结果报错（isError / 非零退出码 / 拒绝字样）→ 认「没落盘」。
+ *
+ * @param {{callId?: string}} write
+ * @param {Array<{callId?: string, text?: string, isError?: boolean}>} results
+ * @returns {boolean}
+ */
+export function idleWriteLanded(write, results = []) {
+    const callId = String(write?.callId ?? '');
+    if (callId === '') return true;
+    const list = Array.isArray(results) ? results : [];
+    const hit = list.find((r) => String(r?.callId ?? '') === callId);
+    if (!hit) return true;
+    if (hit?.isError === true) return false;
+    const text = String(hit?.text ?? '');
+    if (/\[exit code: [1-9]/.test(text.slice(0, 400))) return false;
+    if (/拒绝|被拦|not allowed|denied|未获准|守卫/i.test(text.slice(0, 400))) return false;
+    return true;
+}
+
+/**
+ * ★★★ 产出信号（adv）—— **代码判**，不交给模型。
+ *
+ * 白名单（命中任一即算这一轮有推进）：
+ *   W1 新文件/新写入（**必须核对真的落盘**）、W2 新任务、W3 新读数、W4 完成一件挂着的事。
+ * 黑名单（命中任一即不算新产出）：
+ *   B1 同一个拒绝再来一次、B2 再读一次已知数据、B3 只读/记自己的账本、
+ *   B4 态度话（正文里的自述进不了白名单）、B5 同一段状态复述（正文逐字相同 ⇒ 无新 token）。
+ *
+ * ★ 口径与 .work/t37/replay2b.mjs **逐条对齐**（回放数字必须可比）：
+ *   「新读数」= 工具结果里出现了**前面几轮没有出现过**的 token；
+ *   同一轮的 token 在**轮末**才统一记进 seen（同一轮内重复出现仍算新）。
+ *
+ * @param {Array<object>} rounds 全部自动续跑轮（**按时间正序**；窗口 = 最后 3 轮）。
+ * @returns {Array<{turn: number, advance: boolean, why: string[]}>}
+ */
+export function idleWindowAdvance(rounds = []) {
+    const list = Array.isArray(rounds) ? rounds : [];
+    const seenTokens = new Set();
+    const seenErrors = new Set();
+    const out = [];
+    for (const round of list) {
+        const calls = Array.isArray(round?.calls) ? round.calls : [];
+        const results = Array.isArray(round?.results) ? round.results : [];
+        const why = [];
+        let advance = false;
+        // ── W1 新文件/新写入（**必须核对真的落盘**）──
+        const candidates = idleWritePaths(round);
+        const landed = candidates.filter((w) => idleWriteLanded(w, results));
+        if (landed.length > 0) {
+            advance = true;
+            why.push('W1新写入 ' + landed.map((w) => w.path).join(','));
+        } else if (candidates.length > 0) {
+            why.push('W1写入未落盘（被拒/失败，不算新产出）');
+        }
+        // ── W2 新任务（新任务单 / 新执行者）──
+        const toolNames = new Set(calls.map((c) => String(c?.name ?? '')));
+        if (toolNames.has('team_task_create')) { advance = true; why.push('W2新任务单'); }
+        if (toolNames.has('subagent')) { advance = true; why.push('W2新执行者'); }
+        // ── W4 完成一件挂着的事 ──
+        for (const call of calls) {
+            const name = String(call?.name ?? '');
+            const re = IDLE_CLOSE_ACTIONS.get(name);
+            if (re && re.test(String(call?.args ?? ''))) { advance = true; why.push('W4' + name + '收口'); }
+        }
+        // ── W3 新读数（前面几轮没出现过的具体 token）──
+        const fresh = [];
+        for (const res of results) {
+            const tokens = idleReadingTokens(res?.text ?? '');
+            const newOnes = [...tokens].filter((x) => !seenTokens.has(x));
+            if (newOnes.length > 0) {
+                fresh.push(...newOnes);
+                continue;
+            }
+            // 没有新 token ⇒ 只可能是「再读一次已知数据」(B2) 或「同一个拒绝再来一次」(B1)
+            const line = String(res?.text ?? '').split('\n').find((l) => /拒绝|被拦|not allowed|unknown tool|未知工具|error|Error/i.test(l));
+            if (line) {
+                const key = line.replace(/\d+/g, '#').trim().slice(0, 100);
+                if (seenErrors.has(key)) why.push('B1同一拒绝');
+                else seenErrors.add(key);
+            }
+        }
+        if (fresh.length > 0) { advance = true; why.push('W3新读数×' + fresh.length + ' [' + fresh.slice(0, 3).join(',') + ']'); }
+        // ── B3 只读/记自己的账本（记账不是推进）──
+        const onlyLedger = calls.length > 0 && calls.every((c) => IDLE_LEDGER_TOOL_NAMES.has(String(c?.name ?? '')));
+        if (onlyLedger && !advance) why.push('B3只读/记自己的账本');
+        // 本轮读到的 token 轮末统一记进 seen（与回放口径一致）
+        for (const res of results) {
+            for (const t of idleReadingTokens(res?.text ?? '')) seenTokens.add(t);
+        }
+        out.push({ turn: Number(round?.turn ?? -1), advance, why });
+    }
+    return out;
+}
+
+/**
+ * 从会话事件里抽出「自动续跑轮」（goal round）。
+ *
+ * ★ 「轮」的口径（判据草案第 1 节）：一个 turn 区间（turn/start → turn/end），
+ *   里面出现过 `user/message` 且 `data.source.kind === 'goal'` 的那一段。
+ *   ★ user/message **没有** data.turn（实测），所以按 **seq 区间**归轮 —— 与
+ *   .work/t37/build2.mjs 的做法逐字一致（回放可比）。
+ *
+ * @param {Array<object>} events 会话日志事件（已 parse 的对象数组）。
+ * @returns {{rounds: Array<object>, turns: number[], lastTurn: number, lastTurnIsGoal: boolean}}
+ */
+export function extractIdleRounds(events = []) {
+    const list = Array.isArray(events) ? events : [];
+    const starts = new Map();
+    const ends = new Map();
+    for (const e of list) {
+        const type = String(e?.type ?? '');
+        if (type !== 'turn/start' && type !== 'turn/end') continue;
+        const turn = Number(e?.data?.turn);
+        if (!Number.isFinite(turn)) continue;
+        if (type === 'turn/start') starts.set(turn, Number(e?.seq ?? 0));
+        else ends.set(turn, Number(e?.seq ?? Infinity));
+    }
+    const turnList = [...starts.keys()].sort((a, b) => a - b);
+    const empty = { rounds: [], turns: [], lastTurn: -1, lastTurnIsGoal: false };
+    if (turnList.length === 0) return empty;
+    const lastTurn = turnList[turnList.length - 1];
+    /** @type {Map<number, object>} */
+    const recs = new Map();
+    const recOf = (turn) => {
+        let rec = recs.get(turn);
+        if (!rec) { rec = { turn, texts: [], calls: [], results: [], userKinds: [] }; recs.set(turn, rec); }
+        return rec;
+    };
+    for (const t of turnList) recOf(t);
+    for (const e of list) {
+        const seq = Number(e?.seq);
+        if (!Number.isFinite(seq)) continue;
+        const type = String(e?.type ?? '');
+        const data = e?.data ?? {};
+        // 找这一条落在哪个轮的 seq 区间（轮次区间不重叠）
+        let turn = -1;
+        for (const t of turnList) {
+            if (seq >= starts.get(t) && seq <= (ends.has(t) ? ends.get(t) : Infinity)) { turn = t; break; }
+        }
+        if (turn < 0) continue;
+        const rec = recOf(turn);
+        if (type === 'user/message') {
+            rec.userKinds.push(String(data?.source?.kind ?? ''));
+        } else if (type === 'assistant/message') {
+            const content = Array.isArray(data?.message?.content) ? data.message.content : [];
+            for (const part of content) {
+                if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string') {
+                    rec.texts.push({ step: Number(data?.step ?? 0), text: part.text });
+                }
+            }
+        } else if (type === 'tool/call') {
+            rec.calls.push({ name: String(data?.name ?? ''), args: String(data?.arguments ?? ''), callId: String(data?.callId ?? '') });
+        } else if (type === 'tool/result') {
+            let text = '';
+            const content = data?.message?.content;
+            if (Array.isArray(content)) {
+                for (const part of content) {
+                    if (part && part.type === 'text' && typeof part.text === 'string') text += part.text;
+                }
+            }
+            rec.results.push({
+                callId: String(data?.message?.toolCallId ?? ''),
+                text: text.slice(0, 1200),
+                isError: String(data?.message?.isError ?? 'false') === 'true' || /\[exit code: [1-9]/.test(text.slice(0, 400)),
+            });
+        }
+    }
+    const rounds = [];
+    for (const t of turnList) {
+        const rec = recs.get(t);
+        if (!rec || !rec.userKinds.includes('goal')) continue;
+        rounds.push({
+            turn: t,
+            text: rec.texts.length ? rec.texts[rec.texts.length - 1].text : '',
+            allText: rec.texts.map((x) => x.text).join('\n'),
+            calls: rec.calls,
+            results: rec.results,
+        });
+    }
+    const lastRec = recs.get(lastTurn);
+    return {
+        rounds,
+        turns: rounds.map((r) => r.turn),
+        lastTurn,
+        lastTurnIsGoal: !!(lastRec && lastRec.userKinds.includes('goal')),
+    };
+}
+
+/**
+ * 读会话日志 → 抽出「自动续跑轮」列表（**永不抛错**）。
+ *
+ * ★ 数据源与承诺取证同一个（见 sessionlog.js 头部）：会话持久化日志
+ *   <DSH_HOME>/sessions/<ws>/<sessionId>/session.v4.jsonl.zstd
+ * ★ fail-open：读不到 / 解不开 / 解析不出轮次 ⇒ 返回 `{ ok:false, rounds: [] }`。
+ *
+ * @param {string} sessionId
+ * @param {{sessionsRoot?: string, currentText?: string}} [options]
+ * @returns {Promise<{ok: boolean, rounds: Array<object>, turns: number[], reason: string}>}
+ */
+// ★★ t50：诊断日志落盘位置（与 idle-audit.jsonl 同目录，独立文件便于比对）。
+function diagPath() {
+    const home = process.env.DSH_HOME || join(homedir(), '.dsh');
+    const dir = join(home, 'storages', 'dsh-goal-contract');
+    try { mkdirSync(dir, { recursive: true }); } catch { /* 建不了就算了 */ }
+    return join(dir, 'idle-window-diag.jsonl');
+}
+
+// ★★ t52：窗口不足时的重读次数与间隔（宿主边跑边追加 zstd 帧，等它长起来）。
+const IDLE_READ_RETRY_MAX = 3;
+const IDLE_READ_RETRY_DELAY_MS = 1200;
+
+export async function readIdleWindowRounds(sessionId, options = {}) {
+    const { ctx, sessionsRoot, currentText = '' } = options;
+    try {
+        // ★★★ t57：数据源改**官方四级级联**（live → sessionQuery → persistence → 文件兜底）。
+        //   每级异常降级下一步；全部失败 ⇒ ok:false（fail-open：绝不误停）。
+        //   `source` = 这次用的是哪一级；`degraded` = 哪一级没用上、为什么（形状漂了会记下来，
+        //   免得又变成「表面上照样能跑、其实一直在退化解文件」）。
+        const fetched = await readSessionEvents(sessionId, {
+            ctx,
+            sessionsRoot,
+            // ★ 文件兜底那一级：事件不够就延后重读（宿主边跑边追加 zstd 帧）。
+            enough: (events) => extractIdleRounds(events).rounds.length >= IDLE_WINDOW_ROUNDS,
+        });
+        const events = Array.isArray(fetched?.events) ? fetched.events : [];
+        const source = String(fetched?.source ?? '');
+        const degraded = Array.isArray(fetched?.degraded) ? fetched.degraded : [];
+        // ★★ t50 诊断（只记数、不改判定）：宿主里读到的内容跟命令行读到的是不是同一段？
+        try {
+            let turnStartCount = 0, goalMsgCount = 0, lastSeedLine = -1;
+            for (let i = 0; i < events.length; i++) {
+                const ev = events[i];
+                if (ev?.type === 'turn/start') turnStartCount++;
+                if (ev?.type === 'user/message' && ev?.data?.source?.kind === 'goal') goalMsgCount++;
+                if (ev?.type === 'session/end-seed') lastSeedLine = i;
+            }
+            const diagExtracted = extractIdleRounds(events);
+            appendFileSync(diagPath(), JSON.stringify({
+                at: new Date().toISOString(),
+                sessionId,
+                file: String(fetched?.file ?? ''),
+                // ★★★ t57：这次走的是哪一级（live / sessionQuery / persistence / file）。
+                source,
+                // ★★★ t57：哪一级没用上（形状漂了 / 报错了 / 读空了）。
+                degraded,
+                events: events.length,
+                turnStartCount,
+                goalMsgCount,
+                lastSeedLine,
+                extractedRounds: diagExtracted.rounds.length,
+                lastTurnIsGoal: diagExtracted.lastTurnIsGoal,
+                turnTail: (diagExtracted.turns || []).slice(-5),
+            }) + String.fromCharCode(10), 'utf8');
+        } catch { /* 诊断失败绝不能影响判定 */ }
+        if (fetched?.ok !== true) {
+            return {
+                ok: false,
+                rounds: [],
+                turns: [],
+                reason: String(fetched?.reason ?? 'no-events'),
+                source: source || null,
+                degraded,
+            };
+        }
+        const extracted = extractIdleRounds(events);
+        if (extracted.rounds.length === 0) {
+            return { ok: false, rounds: [], turns: [], reason: 'no-goal-round', source: source || null, degraded };
+        }
+        // ★ 当前轮不是自动续跑轮（用户在说话）⇒ 不判空转（fail-open）。
+        if (extracted.lastTurnIsGoal !== true) {
+            return { ok: false, rounds: [], turns: extracted.turns, reason: 'current-turn-not-goal', source: source || null, degraded };
+        }
+        const rounds = extracted.rounds;
+        const last = rounds[rounds.length - 1];
+        // ★ 日志里当前轮的正文可能还没落盘 ⇒ 用内存里那份补上（同一个 turn）。
+        if (String(last?.text ?? '').trim() === '' && String(currentText ?? '').trim() !== '') {
+            last.text = String(currentText);
+        }
+        return { ok: true, rounds, turns: extracted.turns, reason: 'ok', source: source || null, degraded };
+    } catch (error) {
+        return { ok: false, rounds: [], turns: [], reason: 'error:' + String(error?.message ?? error).slice(0, 80) };
+    }
+}
+
+/**
+ * ★★★ 方案 A 的判定：空转 ⇔ sameCore ∧ ¬adv(R2) ∧ ¬adv(R3)。
+ *
+ * 顺序（**先便宜后贵**）：
+ *   ① 结构化产出信号（代码算）：末两轮有推进 ⇒ 不是空转，**一次模型都不用调**；
+ *   ② 语义信号（模型判）：末两轮都没推进 ⇒ 问模型「这三轮是不是同一件事」。
+ * ★ fail-open：模型不可用 / 超时 / 输出看不懂 ⇒ 判「不是空转」（绝不能因判定失败就误停）。
+ * ★ 判官信任方向：结构说「在转圈」、模型说「不是同一件事」⇒ **听模型的**（宁漏不误停）。
+ *
+ * @returns {Promise<{idle: boolean, why: string, sameCore: boolean|null, advR2: boolean|null, advR3: boolean|null, turns: number[]}>}
+ */
+export async function judgeIdleWindow({
+    llm,
+    routeConfig = {},
+    fallbackRoute = null,
+    rounds = [],
+    logger = console,
+    timeoutMs = IDLE_JUDGE_TIMEOUT_MS,
+    fallbackTimeoutMs = IDLE_FALLBACK_JUDGE_TIMEOUT_MS,
+    sessionId = '',
+} = {}) {
+    const list = Array.isArray(rounds) ? rounds : [];
+    const base = { idle: false, sameCore: null, advR2: null, advR3: null, turns: [], why: '' };
+    // ★★ 窗口不足三轮时的口径（2026-12-05 用户点头后写定）：
+    //   **方案 A 这一条路不判空转（放行）**。
+    //   理由：方案 A 的判据本身就是「三轮核心意思相同 ∧ 末两轮没有新产出」——
+    //   少于三轮时 sameCore 无从比较（「末两轮」也不存在），判据**算不出来**；
+    //   算不出来就 fail-open ⇒ 放行（宁漏不误停：误停会把还在干活的会话掐掉）。
+    //   ★ 这条口径**只影响方案 A 这一条路**：结构判据（挂起待答问题、连续无进展）
+    //     不依赖三轮窗口，照旧能判空转。
+    if (list.length < IDLE_WINDOW_ROUNDS) return { ...base, why: 'debug:window-too-few-rounds' };
+    const signals = idleWindowAdvance(list);
+    const win = list.slice(-IDLE_WINDOW_ROUNDS);
+    const winSignals = signals.slice(-IDLE_WINDOW_ROUNDS);
+    const advR2 = winSignals[1]?.advance === true;
+    const advR3 = winSignals[2]?.advance === true;
+    const turns = win.map((r) => Number(r?.turn ?? -1));
+    const head = { ...base, advR2, advR3, turns, windowTurns: turns };
+    // ★ 当前轮（窗口第三轮）没有正文 ⇒ fail-open（判据草案第 5.3 节）。
+    if (String(win[2]?.text ?? '').trim() === '') return { ...head, why: 'debug:window-current-round-empty' };
+    // ★ 末两轮有推进 ⇒ 不是空转（**不用调模型**：省一次调用，也省一次误判机会）。
+    if (advR2 || advR3) {
+        return { ...head, why: 'debug:window-has-advance:R2=' + advR2 + ',R3=' + advR3 };
+    }
+    // ★ 末两轮都没推进 ⇒ 问模型「这三轮是不是同一件事」。
+    const same = await askSameCore({ llm, routeConfig, fallbackRoute, rounds: win, logger, timeoutMs, fallbackTimeoutMs, sessionId });
+    if (!same.ok) return { ...head, why: 'debug:window-samecore-unavailable:' + same.why };
+    if (same.sameCore !== true) return { ...head, sameCore: false, why: '语义判定：三轮说的不是同一件事（不是空转）' };
+    return {
+        ...head,
+        idle: true,
+        sameCore: true,
+        why: '方案A判定：三轮核心意思相同，且末两轮没有任何新产出（空转）',
+    };
+}
+
+/**
+ * 问模型「这三轮是不是同一件事」—— 只喂三轮正文。
+ *
+ * ★ 兜底路由**不带思考强度**（见 streamJudgeText 的注释）：T38 实测思考开着 p50 14 秒、
+ *   贴着 20 秒超时线，超时会 fail-open 判「不是空转」⇒ 等于没有兜底。
+ * @returns {Promise<{ok: boolean, sameCore?: boolean, why: string}>}
+ */
+async function askSameCore({ llm, routeConfig = {}, fallbackRoute = null, rounds = [], timeoutMs = IDLE_JUDGE_TIMEOUT_MS, fallbackTimeoutMs = IDLE_FALLBACK_JUDGE_TIMEOUT_MS, sessionId = '' }) {
+    if (!llm || typeof llm.stream !== 'function') return { ok: false, why: 'no-llm' };
+    const userText = buildIdleSameCorePrompt(rounds);
+    const attempt = async (route, budgetMs) => {
+        const provider = typeof route?.provider === 'string' ? route.provider.trim() : '';
+        const model = typeof route?.model === 'string' ? route.model.trim() : '';
+        if (provider === '' || model === '') return { ok: false, why: 'debug:no-route' };
+        const res = await streamJudgeText({
+            llm, provider, model, system: IDLE_SAME_CORE_SYSTEM_PROMPT, userText,
+            budgetMs, maxTokens: IDLE_JUDGE_MAX_TOKENS, sessionId,
+        });
+        if (!res.ok) return { ok: false, why: res.why };
+        const parsed = parseIdleSameCoreOutput(res.text);
+        if (parsed === null) return { ok: false, why: 'debug:unparsed:len=' + res.text.length };
+        return { ok: true, sameCore: parsed, why: '' };
+    };
+    const first = await attempt(routeConfig, timeoutMs);
+    if (first.ok) return first;
+    const spare = typeof fallbackRoute?.provider === 'string' ? fallbackRoute.provider.trim() : '';
+    const spareModel = typeof fallbackRoute?.model === 'string' ? fallbackRoute.model.trim() : '';
+    if (spare !== '' && spareModel !== '') {
+        const second = await attempt(fallbackRoute, fallbackTimeoutMs);
+        if (second.ok) return second;
+    }
+    return { ok: false, why: first.why };
+}
+
+// ── ★★★ t57：代码层面的证据（抄 unwedge 的四个信号） ──────────────────────────
+//
+// ★ 为什么要有它（用户拍板抄 unwedge，unwedge 0.1.0 实测 218 个真实会话：
+//   纯代码判定抓 60% 死循环、误报 7.2%）：unwedge 的「停止」不是只看模型说什么，
+//   而是要求**代码层面也有证据**。下面四个信号就是它的代码层判据：
+//   S1 同一个动作重复、中间什么都没变；
+//   S2 结果重复（结果指纹去掉时间戳 / 地址 / 临时路径）；
+//   S3 报错签名重复；
+//   S4 连续 4 步只读 / 距上次成功写入过了几轮。
+//
+// ★ ★ 截图、空结果、UI 类工具调用**不算「同样结果」**（unwedge 原文明确）—— 下面照办。
+//
+// ★ 另加两条**本仓已有**的代码判据（E1 / E2）：保留它们是为了**不削弱**现有拦截能力
+//   （否则「模型确认了、但代码看不出循环」的老路径会从「停」退化成「只提示」）。
+
+/** UI / 截图类工具（它们的「结果」每次都不一样，不算「同样结果」）。 */
+const IDLE_UI_TOOL_PATTERN = /screenshot|capture|clipboard|cua_|browser_|computer_|read_image|mouse|keyboard|screen/i;
+
+/** 连续几轮只读（没落盘任何东西）算「距上次成功写入太远」（unwedge 的 S4）。 */
+export const IDLE_READ_ONLY_STREAK_ROUNDS = 4;
+
+/**
+ * 一轮里「做了哪些动作」的指纹（工具名 + 归一化参数）。
+ *
+ * ★ 参数里的数字归一化成 '#'（同一个命令换个行号/个数仍算同一个动作）。
+ *
+ * @param {{calls?: Array<object>}} round
+ * @returns {string} 空串 = 这一轮没调工具。
+ */
+function idleActionSignature(round) {
+    const calls = Array.isArray(round?.calls) ? round.calls : [];
+    if (calls.length === 0) return '';
+    return calls.map((c) => {
+        const name = String(c?.name ?? '');
+        const args = String(c?.args ?? '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+        return name + ':' + args;
+    }).join('>');
+}
+
+/**
+ * 结果指纹：去掉时间戳、地址、临时路径、随机 id（unwedge 的 S2 口径）。
+ *
+ * @param {string} text 工具结果文本。
+ * @returns {string}
+ */
+export function idleResultFingerprint(text) {
+    let s = String(text ?? '');
+    s = s.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, '<time>');
+    s = s.replace(/0x[0-9a-fA-F]+/g, '<addr>');
+    s = s.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>');
+    s = s.replace(/[^\s]*[Tt]emp[^\s]*/g, '<tmp>');
+    s = s.replace(/\/tmp\/[^\s]*/g, '<tmp>');
+    s = s.replace(/\d+/g, '#');
+    return s.replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+/**
+ * 报错签名（unwedge 的 S3 口径）：取第一行报错，把数字归一化。
+ *
+ * @param {{text?: string, isError?: boolean}} result
+ * @returns {string} 空串 = 这一条不是报错。
+ */
+export function idleErrorSignature(result) {
+    const text = String(result?.text ?? '');
+    const head = text.slice(0, 400);
+    const isError = result?.isError === true
+        || /\[exit code: [1-9]|error|错误|失败|拒绝|not allowed|denied|unknown tool|未知工具/i.test(head);
+    if (!isError) return '';
+    const line = text.split('\n').find((l) => /\[exit code: [1-9]|error|错误|失败|拒绝|not allowed|denied|unknown tool|未知工具/i.test(l));
+    return String(line ?? head).replace(/\d+/g, '#').trim().slice(0, 100);
+}
+
+/**
+ * ★★★ 代码层面的证据（unwedge 四个信号 + 本仓两条代码判据）。
+ *
+ * @param {{rounds?: Array<object>, structuralIdle?: boolean}} input
+ * @returns {{hasEvidence: boolean, signals: string[], noAdvance: boolean}}
+ */
+export function idleCodeEvidence({ rounds = [], structuralIdle = false } = {}) {
+    const list = Array.isArray(rounds) ? rounds : [];
+    const signals = [];
+    // ── E1：结构判据命中（里程碑状态是账本算出来的，不是模型说的）──
+    if (structuralIdle === true) signals.push('E1结构判据命中');
+    // ── E2：末两轮没有新产出（方案 A 自己的代码判据）──
+    const adv = idleWindowAdvance(list);
+    const winAdv = adv.slice(-IDLE_WINDOW_ROUNDS);
+    const hasWindow = list.length >= IDLE_WINDOW_ROUNDS;
+    const noAdvance = hasWindow
+        && winAdv[1]?.advance !== true
+        && winAdv[2]?.advance !== true;
+    if (noAdvance) signals.push('E2末两轮无新产出');
+    // ── S1：同一个动作重复（相邻两轮的动作指纹相同）──
+    const prevSig = idleActionSignature(list[list.length - 2]);
+    const lastSig = idleActionSignature(list[list.length - 1]);
+    if (prevSig !== '' && prevSig === lastSig) signals.push('S1同一动作重复');
+    // ── S2：结果重复（★ 截图 / 空结果 / UI 类工具不算「同样结果」）──
+    const countable = (round) => {
+        const calls = Array.isArray(round?.calls) ? round.calls : [];
+        const results = Array.isArray(round?.results) ? round.results : [];
+        const out = new Set();
+        for (const res of results) {
+            const text = String(res?.text ?? '');
+            if (text.trim() === '') continue; // ★ 空结果不算
+            const callId = String(res?.callId ?? '');
+            const call = calls.find((c) => String(c?.callId ?? '') === callId);
+            const name = String(call?.name ?? '');
+            if (name !== '' && IDLE_UI_TOOL_PATTERN.test(name)) continue; // ★ UI / 截图不算
+            const fp = idleResultFingerprint(text);
+            if (fp === '') continue;
+            out.add(fp);
+        }
+        return out;
+    };
+    const prevResults = countable(list[list.length - 2]);
+    const lastResults = countable(list[list.length - 1]);
+    let sameResult = false;
+    for (const fp of lastResults) {
+        if (prevResults.has(fp)) { sameResult = true; break; }
+    }
+    if (sameResult) signals.push('S2结果重复');
+    // ── S3：报错签名重复（同一个错又错了一遍）──
+    const errorRounds = new Map();
+    for (const round of list) {
+        const results = Array.isArray(round?.results) ? round.results : [];
+        for (const res of results) {
+            const sig = idleErrorSignature(res);
+            if (sig === '') continue;
+            errorRounds.set(sig, (errorRounds.get(sig) ?? 0) + 1);
+        }
+    }
+    for (const [sig, count] of errorRounds) {
+        if (count >= 2) { signals.push('S3报错签名重复:' + sig.slice(0, 40)); break; }
+    }
+    // ── S4：连续只读 / 距上次成功写入过了几轮 ──
+    let readOnlyStreak = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+        const round = list[i];
+        const calls = Array.isArray(round?.calls) ? round.calls : [];
+        const results = Array.isArray(round?.results) ? round.results : [];
+        if (calls.length === 0) { readOnlyStreak += 1; continue; } // 没调工具 ⇒ 也没写入
+        const landed = idleWritePaths(round).filter((w) => idleWriteLanded(w, results));
+        if (landed.length > 0) break; // 上一次成功写入就在这儿 ⇒ 距离 0 轮
+        readOnlyStreak += 1;
+    }
+    if (readOnlyStreak >= IDLE_READ_ONLY_STREAK_ROUNDS) {
+        signals.push('S4连续' + readOnlyStreak + '轮只读未写入');
+    }
+    return {
+        hasEvidence: signals.length > 0,
+        signals,
+        noAdvance: noAdvance === true,
+    };
+}
+
+// ── ★★★ t57：「先提示后停」的策略层 ──────────────────────────────────────────
+//
+// ★ 抄 unwedge（用户 2026-12-05 拍板「直接抄这个成熟的方案」）：
+//   · 最多提示 2 次（原文 "Two hints at most"）；
+//   · 两次提示之间有冷却间隔；
+//   · 提示用完后升级（escalate），**最多每 8 轮重复一次**；
+//   · 停止要**同时**满足四个条件：① 用户开了 stop 模式 ② 提示已用完
+//     ③ 判定被确认 ④ 代码层面有证据。
+//
+// ★ ★ stop 模式**默认开启**（用户要的是「能拦住」）—— 不是照抄 unwedge 的默认关闭。
+// ★ ★ 「不许削弱拦截」：判定逻辑一个字没改；改的只是「命中之后先做什么」。
+
+/** 最多提示几次（unwedge 原文：Two hints at most）。 */
+export const IDLE_MAX_HINTS = 2;
+/** 两次提示之间的最小间隔（以「连续判定次数」计）。 */
+export const IDLE_HINT_COOLDOWN_ROUNDS = 2;
+/** 升级文案最多每几轮重复一次。 */
+export const IDLE_ESCALATE_REPEAT_ROUNDS = 8;
+
+/** 判定「被确认」的三种来源。 */
+export const IDLE_CONFIRM_MODEL = 'model';
+/** 模型不可用（没机会问）⇒ 结构判据独自成立。 */
+export const IDLE_CONFIRM_STRUCTURAL = 'structural';
+/** 没确认。 */
+export const IDLE_CONFIRM_NONE = 'none';
+
+/** 策略层的四种动作。 */
+export const IDLE_ACTION_CONTINUE = 'continue';
+export const IDLE_ACTION_HINT = 'hint';
+export const IDLE_ACTION_ESCALATE = 'escalate';
+export const IDLE_ACTION_STOP = 'stop';
+
+/**
+ * 提示文案（第几次）。
+ *
+ * ★ 是**引导**不是威胁（AGENTS §14）：说清「现在在做什么、接下来该做什么」，
+ *   不写「否则会被停掉」这类拒绝式规则。
+ *
+ * @param {number} n 1 = 第一次提示；2 = 第二次提示；≥3 = 升级。
+ * @returns {string}
+ */
+export function idleHintText(n) {
+    const index = Number(n) || 1;
+    if (index <= 1) {
+        return '【空转提醒】最近几轮看起来在重复同一件事，没有产生新的进展。'
+            + '换个做法试试：做一件不一样的事，或者直接说清楚你在等什么、需要谁来拍板。';
+    }
+    if (index === 2) {
+        return '【空转提醒·第二次】已经提醒过一次，最近几轮仍然没有新的进展。'
+            + '如果确实没有能做的事，请明确列出需要用户拍板的具体事项；'
+            + '如果还有能做的事，请换一个动作继续。';
+    }
+    return '【空转升级】已经连续多轮没有新的产出，两次提醒也用完了。'
+        + '请立刻给出下一步：要么做一件能推进的事，要么明确说明需要用户拍板的具体事项。';
+}
+
+/**
+ * 新建一份策略状态（每个会话一份）。
+ *
+ * @returns {{consecutive: number, hintsUsed: number, lastHintAt: number, lastEscalateAt: number}}
+ */
+export function createIdlePolicyState() {
+    return { consecutive: 0, hintsUsed: 0, lastHintAt: -Infinity, lastEscalateAt: -Infinity };
+}
+
+/**
+ * ★★★ 决定这一轮「命中空转之后做什么」。
+ *
+ * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean}} input
+ * @returns {{action: string, hintText: string, reason: string, state: object, conditions?: object}}
+ */
+export function decideIdleAction({ verdict = null, state = null, stopEnabled = true } = {}) {
+    const base = createIdlePolicyState();
+    const st = { ...base, ...(state && typeof state === 'object' ? state : {}) };
+    // ★ 不是空转 ⇒ 循环断了 ⇒ 提示计数归零（下一次循环重新给两次机会）。
+    if (verdict?.idle !== true) {
+        return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '不是空转', state: createIdlePolicyState() };
+    }
+    st.consecutive = (Number(st.consecutive) || 0) + 1;
+    const n = st.consecutive;
+    const hintsUsed = Math.max(0, Number(st.hintsUsed) || 0);
+    const lastHintAt = Number.isFinite(st.lastHintAt) ? st.lastHintAt : -Infinity;
+    const lastEscalateAt = Number.isFinite(st.lastEscalateAt) ? st.lastEscalateAt : -Infinity;
+    // ── ① 提示阶段：最多 2 次，两次之间有冷却间隔 ──
+    if (hintsUsed < IDLE_MAX_HINTS) {
+        if (n - lastHintAt < IDLE_HINT_COOLDOWN_ROUNDS) {
+            return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '提示冷却中', state: st };
+        }
+        st.hintsUsed = hintsUsed + 1;
+        st.lastHintAt = n;
+        return {
+            action: IDLE_ACTION_HINT,
+            hintText: idleHintText(st.hintsUsed),
+            reason: '第 ' + st.hintsUsed + ' 次提示（连续判定 ' + n + ' 次）',
+            state: st,
+        };
+    }
+    // ── ② 提示用完 ⇒ 升级（最多每 8 轮重复一次）──
+    if (n - lastEscalateAt < IDLE_ESCALATE_REPEAT_ROUNDS) {
+        return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '升级冷却中（每 ' + IDLE_ESCALATE_REPEAT_ROUNDS + ' 轮最多一次）', state: st };
+    }
+    st.lastEscalateAt = n;
+    // ── ③ 停止的四个条件（**必须同时**成立）──
+    const conditions = {
+        stopMode: stopEnabled !== false,
+        hintsUsed: st.hintsUsed >= IDLE_MAX_HINTS,
+        confirmed: verdict?.confirmation === IDLE_CONFIRM_MODEL || verdict?.confirmation === IDLE_CONFIRM_STRUCTURAL,
+        evidence: verdict?.codeEvidence?.hasEvidence === true,
+    };
+    const all = conditions.stopMode && conditions.hintsUsed && conditions.confirmed && conditions.evidence;
+    const why = 'stopMode=' + conditions.stopMode
+        + ',hintsUsed=' + conditions.hintsUsed
+        + ',confirmed=' + conditions.confirmed
+        + ',evidence=' + conditions.evidence;
+    if (all) {
+        return { action: IDLE_ACTION_STOP, hintText: '', reason: '四个条件全中（' + why + '）', state: st, conditions };
+    }
+    return {
+        action: IDLE_ACTION_ESCALATE,
+        hintText: idleHintText(3),
+        reason: '升级（未满足停止条件：' + why + '）',
+        state: st,
+        conditions,
     };
 }

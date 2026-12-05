@@ -195,15 +195,17 @@ test('注册 conversation.view：name / id / order / label', () => {
   }, ['slots', 'locale']);
   const registered = registerGoalContract(ctx, { createElement: () => null });
   assert.equal(registered, true);
-  // ★ 两处注册：页签 + 输入框横幅。
+  // ★ 四处注册：页签 + 输入框那一行（同步按钮 + 待答问题清单入口）+ 进度条。
   //   （左侧栏那条「欠账清单」入口**已删**：欠账清单收进「目标追踪」页签的子页签。）
   assert.deepEqual(injections, [
     'conversation.view',
     'conversation.input.dock',
+    // ★ T9：待答问题清单入口也挂 input.dock（输入框上方那一行，order=8）。
+    'conversation.input.dock',
     // ★ task-15：进度条单开一条插槽（composer.dock）—— 不跟 input.dock 抢位置。
     'conversation.composer.dock',
   ]);
-  assert.equal(registrations.length, 3);
+  assert.equal(registrations.length, 4);
   const options = registrations[0].options;
   assert.equal(options.name, 'conversation.view');
   assert.equal(options.id, 'dsh-goal-contract');
@@ -260,7 +262,7 @@ test('★ 回归：没声明 locale 的 ctx 上注册也不许抛（只能用 ct
   }, ['slots']); // ← 故意不声明 locale
   const registered = registerGoalContract(ctx, { createElement: () => null });
   assert.equal(registered, true);
-  assert.equal(registrations.length, 3, '页签 + 横幅 + 进度条，三处注册（左侧栏欠账入口已删）');
+  assert.equal(registrations.length, 4, '页签 + 同步按钮 + 待答问题清单入口 + 进度条，四处注册（左侧栏欠账入口已删）');
   assert.equal(registrations[0].label(), '目标', '拿不到 locale 时用兜底文案');
 });
 
@@ -1516,7 +1518,10 @@ test('★ 面板：二审卡片永远展开（有轮数与保存按钮），且�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  assert.equal(collect(tree, 'critic-rounds').length, 1, '有轮数输入');
+  // ★ 2026-12-04（二审节流下线）：「轮数」输入框**删掉了**（那个数不参与任何判定），
+  //   换成「超时」输入框（单次复核最多等多久）。
+  assert.equal(collect(tree, 'critic-rounds').length, 0, '★ 轮数输入框已删（节流下线）');
+  assert.equal(collect(tree, 'critic-timeout').length, 1, '有超时输入框');
   assert.equal(collect(tree, 'critic-save').length, 1, '有保存按钮');
   // ★ 2026-11-27（按设计稿 B2）：「收起 / 展开」这个交互已从设置页删除 ——
   //   设计稿的二审卡是**永远展开**的静态卡（grep 设计稿「收起/展开/toggle/折叠/collapse」
@@ -4043,9 +4048,16 @@ test('★ task-15 进度条：注册在 conversation.composer.dock（order=10）
   assert.equal(GOAL_PROGRESS_SLOT, 'conversation.composer.dock');
   assert.ok(injections.includes('conversation.composer.dock'), '必须注入 conversation.composer.dock 插槽');
   // ★ 不许抢 input.dock 的位置（那里已经有同步按钮 + 原生目标横幅了）。
+  //   T9 又在 input.dock 上加了「待答问题清单」入口（order=8）——
+  //   那**不是**进度条：进度条仍然只挂 composer.dock。
   assert.ok(
-    registrations.filter((item) => item.options.name === 'conversation.input.dock').length === 1,
-    'input.dock 上仍然只有同步按钮那一条（进度条不许挤进去）',
+    registrations.filter((item) => item.options.name === 'conversation.input.dock'
+      && item.options.id === 'dsh-goal-contract-progress').length === 0,
+    '进度条不许挤进 input.dock',
+  );
+  assert.ok(
+    registrations.filter((item) => item.options.name === 'conversation.input.dock').length === 2,
+    'input.dock 上是同步按钮 + 待答问题清单入口两条（都不是进度条）',
   );
   const entry = registrations.find((item) => item.options.id === GOAL_PROGRESS_ENTRY_ID);
   assert.ok(entry, '必须注册「进度条」条目');

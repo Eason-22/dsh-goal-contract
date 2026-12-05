@@ -171,24 +171,24 @@ test('★ settings-disabled-states ②：主模型支持思考强度 → 强度�
     assert.match(textOf(hint).join(''), /服务商 · 模型 · 思考强度/, '★ 小字照旧说三件套');
 });
 
-// ── ③ 代码核对模式 → 轮数是死参数 → 置灰 + 说明 ─────────────────────────────
-test('★ settings-disabled-states ③：只用代码核对 → 轮数置灰（它是死参数）并写明原因', () => {
+// ── ③ 代码核对模式 → 超时是死参数 → 置灰 + 说明 ─────────────────────────────
+test('★ settings-disabled-states ③：只用代码核对 → 超时置灰（它是死参数）并写明原因', () => {
     const nodes = renderSettings(criticOf({ enabled: false }));
-    const rounds = pick(nodes, 'critic-rounds');
-    assert.ok(rounds, '★ 轮数输入框**不许被删掉**（切到大模型复核时它就有用了）');
-    assert.equal(rounds.props.disabled, true, '★ 代码核对模式下轮数是死参数 → 置灰');
-    const hint = pick(nodes, 'critic-rounds-hint');
+    const timeout = pick(nodes, 'critic-timeout');
+    assert.ok(timeout, '★ 超时输入框**不许被删掉**（切到大模型复核时它就有用了）');
+    assert.equal(timeout.props.disabled, true, '★ 代码核对模式下超时是死参数 → 置灰');
+    const hint = pick(nodes, 'critic-timeout-hint');
     assert.ok(hint, '★ 旁边要有一句灰字说明为什么不能改');
     assert.match(textOf(hint).join(''), /仅『加上大模型复核』时生效/, '★ 灰字写明「仅『加上大模型复核』时生效」');
 });
 
-// ── ④ 大模型复核模式 → 轮数可输入（对照组）──────────────────────────────────
-test('★ settings-disabled-states ④：加上大模型复核 → 轮数可输入（对照组）', () => {
+// ── ④ 大模型复核模式 → 超时可输入（对照组）──────────────────────────────────
+test('★ settings-disabled-states ④：加上大模型复核 → 超时可输入（对照组）', () => {
     const nodes = renderSettings(criticOf({ enabled: true }));
-    const rounds = pick(nodes, 'critic-rounds');
-    assert.ok(rounds, '★ 轮数输入框在');
-    assert.notEqual(rounds.props.disabled, true, '★ 大模型复核模式下轮数**可输入**');
-    assert.equal(pick(nodes, 'critic-rounds-hint'), undefined, '★ 可用时旁边不再挂那句「仅…时生效」');
+    const timeout = pick(nodes, 'critic-timeout');
+    assert.ok(timeout, '★ 超时输入框在');
+    assert.notEqual(timeout.props.disabled, true, '★ 大模型复核模式下超时**可输入**');
+    assert.equal(pick(nodes, 'critic-timeout-hint'), undefined, '★ 可用时旁边不再挂那句「仅…时生效」');
 });
 
 // ── ⑤ 兜底模型：同第 1、2 条 ───────────────────────────────────────────────

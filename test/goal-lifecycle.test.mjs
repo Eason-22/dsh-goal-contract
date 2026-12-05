@@ -113,13 +113,13 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
     );
     // ★ 对外可见名单：真机只暴露 goal_lifecycle，老两个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '对外名单里必须有 goal_lifecycle');
-    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '对外可见名单必须是 6 个（7 − 2 + 1）');
+    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '对外可见名单必须是 7 个（8 − 2 + 1）');
     // ★ 老工具已彻底下线：两张名单里都不许再有它们。
     for (const old of ['goal_declare', 'goal_complete', 'goal_abandon']) {
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), );
         assert.ok(!GOAL_TOOL_NAMES.includes(old), );
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 6, '定义名单 6 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
 });
 
 test('★ 非法 action：明确失败 + 说清三个合法值，**不抛异常**、账本一个字节都不许变', async () => {

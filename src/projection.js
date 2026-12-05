@@ -12,7 +12,11 @@
  * ★ 契约（定死，不许改）：
  *     会话事件 type = `goal-contract/state`
  *     投影 key       = `goalContract`
- *     stateVersion   = 1
+ *     stateVersion   = 2
+ *
+ * ★ stateVersion 为什么从 1 抬到 2（2026-12-04，任务单 task-11）：
+ *     状态里**多了 `pending` 字段**（从会话事件派生的「待答问题」清单）——
+ *     改了状态字段 ⇒ 检查点失效 ⇒ 必须抬版本号（注释里写的就是这条规矩）。
  *
  * ★ 官方契约（`@deepseek-ai/dsh-session-projection` 的 README 原文）：
  *   > `apply` must be synchronous and must return the same state reference for events
@@ -33,6 +37,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 import {
@@ -50,11 +55,193 @@ export const GOAL_CONTRACT_PROJECTION_KEY = 'goalContract';
 /** 会话事件 type（写进会话事件日志的那一条）。 */
 export const GOAL_CONTRACT_STATE_EVENT_TYPE = 'goal-contract/state';
 
-/** 投影的 stateVersion（检查点失效用；改了状态字段或折叠语义才抬）。 */
-export const GOAL_CONTRACT_STATE_VERSION = 1;
+/**
+ * 投影的 stateVersion（检查点失效用；改了状态字段或折叠语义才抬）。
+ *
+ * ★ 2026-12-04（task-11）：1 → 2 —— 状态里多了 `pending`（待答问题清单）。
+ */
+export const GOAL_CONTRACT_STATE_VERSION = 2;
+
+/**
+ * ★★ 本插件**自己**的提问工具名（服务端注册于 src/index.js 的 `goal_ask` 探路工具）。
+ *
+ *   ★ **不是**官方的 `ask_user_question`：那只工具走官方的提问服务，
+ *     事件里也有同名的 `tool/call`，但那**不是**本插件的待答问题。
+ *     投影只认自己这一只 ⇒ 绝不碰官方的提问卡。
+ */
+export const GOAL_ASK_TOOL_NAME = 'goal_ask';
+
+/**
+ * ★★ 本插件**自己**的「用户答复了」来源标记（写在 `user/message` 事件的 `data.source.kind` 上）。
+ *
+ *   ★ 官方用的是 `user-question-reply`；本插件用自己的一份，
+ *     这样两份投影各认各的，不会互相误判。
+ */
+export const GOAL_QUESTION_REPLY_KIND = 'goal-question-reply';
 
 /** 宿主没有 `sessionProjections` 时**只 warn 一次**（模块级标记，避免刷屏）。 */
 let missingProjectionsWarned = false;
+
+// ── ★★ t29 诊断探针（`[dsh-goal-contract][PROJ-PROBE]`）────────────────────────
+//
+// ★ **只诊断、不改功能**：这一段全是「读一下、记一下、打印一下」，
+//   **不参与任何控制流**；探针自己炸了也不许影响功能（每个调用点都包了 try/catch）。
+// ★ 为什么要有它：真机读数显示「客户端 register 成功 / mount 成功 / 有 face，
+//   但 snapshot 是空的」—— 光看代码看不出「注册到底成没成、句柄长什么样、
+//   stateOf 读回来是什么」，所以把**真读数**打出来。
+// ★ 限频：注册这条链路**一次 apply 只打一条**；读清单那条按 sessionId 限频
+//   （限频逻辑在 src/index.js 那侧）。
+const PROJ_PROBE_PREFIX = '[dsh-goal-contract][PROJ-PROBE]';
+
+// ★★ t30：探针读数**落盘** —— 桌面版 DSH 主进程**没有控制台窗口**，
+//   `console.warn` 一行都不落盘（实测 `~/.dsh/logs/` 里搜不到任何 PROJ-PROBE）。
+//   ⇒ 同一批读数再追加写一份到文件，每行一条 JSON（`{"at":..,"pid":..,"event":"..",..}`）。
+//   **只加通道，不改任何功能**：写失败就静默跳过。
+/** 探针日志目录（第一次写之前建一次；之后不再重复 mkdir）。 */
+const PROJ_PROBE_LOG_DIR = 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract';
+/** 探针日志文件（绝对路径）。 */
+const PROJ_PROBE_LOG_FILE = PROJ_PROBE_LOG_DIR + '/proj-probe.log';
+/** 目录是否已经建过（**只做一次** mkdir；写失败时复位，下次重试）。 */
+let projProbeLogDirReady = false;
+
+/**
+ * 把一个值变成「读数文本」（key=value 那种一行里能塞进去的形状）。
+ *
+ * @param {any} value 任意值。
+ * @returns {string} 文本。
+ */
+function projProbeValue(value) {
+    if (value === null) return 'null';
+    if (value === undefined) return 'undefined';
+    const type = typeof value;
+    if (type === 'string') return JSON.stringify(value);
+    if (type === 'number' || type === 'boolean') return String(value);
+    if (Array.isArray(value)) {
+        return '[' + value.map((item) => projProbeValue(item)).join(',') + ']';
+    }
+    try {
+        const text = JSON.stringify(value);
+        return text === undefined ? String(value) : text;
+    } catch {
+        return String(value);
+    }
+}
+
+/**
+ * 把一张字段表拼成一行 `key=value` 读数。
+ *
+ * @param {Record<string, any>} fields 字段表（值为 undefined 的字段直接跳过）。
+ * @returns {string} 一行文本。
+ */
+export function projProbeFormat(fields) {
+    try {
+        const parts = [];
+        for (const [key, value] of Object.entries(fields ?? {})) {
+            if (value === undefined) continue;
+            parts.push(key + '=' + projProbeValue(value));
+        }
+        return parts.join(' ');
+    } catch {
+        return '(probe-format-failed)';
+    }
+}
+
+/**
+ * 打印一条投影诊断读数（**探针失败绝不影响功能**）。
+ *
+ * @param {string} message 正文（不含前缀）。
+ */
+export function projProbeWarn(message) {
+    try {
+        console.warn(PROJ_PROBE_PREFIX + ' ' + message);
+    } catch {
+        // 探针失败不影响功能。
+    }
+}
+
+/**
+ * 打一条探针读数：**控制台照旧打一行**（`console.warn` 不删）+ **追加写一行 JSON 进日志文件**。
+ *
+ * ★ **写文件失败绝不影响功能**：整段包在 try/catch 里，失败就静默跳过
+ *   （桌面版可能没有写权限；探针只是诊断通道，不是功能的一部分）。
+ * ★ 字段表**原样保留**：`at` / `pid` 之后是 `event`，其余字段按原来的顺序原样带上。
+ * ★ 目录只建一次（`mkdirSync(..., { recursive: true })`）；万一写失败（目录被删等），
+ *   把标记复位，下次再试一次。
+ *
+ * @param {Record<string, any>} payload 字段表（`event` 会被提到 `at`/`pid` 之后）。
+ */
+export function projProbeEmit(payload) {
+    // ① 控制台：跟以前一模一样（输出一个字节都不变）。
+    try {
+        projProbeWarn(projProbeFormat(payload));
+    } catch {
+        // 探针失败不影响功能。
+    }
+    // ② 落盘：一行一条 JSON（`{"at":..,"pid":..,"event":"..",..原有字段..}`）。
+    try {
+        const source = (payload && typeof payload === 'object') ? payload : {};
+        const { event, ...rest } = source;
+        const record = { at: Date.now(), pid: process.pid, event, ...rest };
+        const line = JSON.stringify(record) + '\n';
+        if (!projProbeLogDirReady) {
+            mkdirSync(PROJ_PROBE_LOG_DIR, { recursive: true });
+            projProbeLogDirReady = true;
+        }
+        appendFileSync(PROJ_PROBE_LOG_FILE, line, 'utf8');
+    } catch {
+        // 写不进去就静默跳过（下次再试：目录可能刚被删掉）。
+        projProbeLogDirReady = false;
+    }
+}
+
+/** ★★ t29：最近一次投影注册尝试的**真读数**（模块级状态，只记不改）。 */
+let projectionRegisterProbe = {
+    phase: 'idle',
+    outcome: '',
+    startedAt: 0,
+    registeredAt: 0,
+    rejectError: '',
+    rejectErrorName: '',
+    handleIsNull: true,
+    handleStateOfIsFunction: false,
+    handleKeys: [],
+    handleType: '',
+    handleCtor: '',
+};
+
+/**
+ * 把一批读数字段并进「最近一次注册读数」。
+ *
+ * @param {Record<string, any>} fields 字段表。
+ */
+function recordProjectionRegisterProbe(fields) {
+    try {
+        projectionRegisterProbe = { ...projectionRegisterProbe, ...fields };
+    } catch {
+        // 探针失败不影响功能。
+    }
+}
+
+/**
+ * 取最近一次投影注册尝试的诊断读数（**只读**，不改任何行为）。
+ *
+ * ★ 给 src/index.js 那侧打日志用：那边知道「第一次读待答清单的时刻」，
+ *   这边知道「注册到底成没成、句柄长什么样」—— 两边合起来才能算出时间差。
+ *
+ * @returns {object} 读数副本。
+ */
+export function getGoalContractProjectionProbe() {
+    try {
+        return {
+            ...projectionRegisterProbe,
+            handleKeys: Array.isArray(projectionRegisterProbe.handleKeys)
+                ? [...projectionRegisterProbe.handleKeys]
+                : [],
+        };
+    } catch {
+        return { phase: 'unreadable', outcome: '', handleIsNull: true, handleStateOfIsFunction: false, handleKeys: [] };
+    }
+}
 
 /**
  * 宽松 schema（**zod 拿不到时的兜底**）。
@@ -165,9 +352,9 @@ const zod = await loadZod();
 /**
  * 造投影要用的两个 schema。
  *
- * ★ 状态 schema 只描述「一个 payload 字段」；视图 schema 放行任意 JSON ——
- *   视图内容就是 `buildStatePayload()` 的结果（形状由那边定），这里再抄一份
- *   只会造成两份真相（那边改了这边就红）。
+ * ★ 状态 schema 描述两个字段：`payload`（完整状态）与 `pending`（待答问题清单）；
+ *   视图 schema 放行任意 JSON —— 视图内容就是 `buildStatePayload()` 的结果
+ *   （形状由那边定），这里再抄一份只会造成两份真相（那边改了这边就红）。
  *
  * @param {any} [z] zod 构造器；不给就退到宽松 schema。
  * @returns {{stateSchema: any, viewSchema: any}}
@@ -175,11 +362,471 @@ const zod = await loadZod();
 export function buildProjectionSchemas(z = null) {
     if (z && typeof z.object === 'function' && typeof z.any === 'function') {
         return {
-            stateSchema: z.object({ payload: z.any() }),
+            stateSchema: z.object({ payload: z.any(), pending: z.any() }),
             viewSchema: z.any(),
         };
     }
     return { stateSchema: permissiveSchema(), viewSchema: permissiveSchema() };
+}
+
+/**
+ * 读状态里的 `pending` 清单（**永远给回一个数组**）。
+ *
+ * @param {unknown} pending 状态里的 `pending`。
+ * @returns {any[]} 待答问题清单（不是数组时给空数组）。
+ */
+export function pendingListOf(pending) {
+    return Array.isArray(pending) ? pending : [];
+}
+
+/**
+ * 往待答清单里**记一条**提问（同 callId 覆盖，不重复记）。
+ *
+ * @param {unknown} pending 状态里的 `pending`。
+ * @param {string} callId 调用 id。
+ * @param {any[]} questions 问题清单（原样）。
+ * @returns {any[]} 新的待答清单。
+ */
+export function upsertPendingQuestion(pending, callId, questions) {
+    const list = pendingListOf(pending);
+    const entry = { callId, questions, status: 'pending' };
+    const index = list.findIndex((item) => item?.callId === callId);
+    if (index < 0) return [...list, entry];
+    const next = [...list];
+    next[index] = entry;
+    return next;
+}
+
+/**
+ * 从 `tool/call` 事件的参数里读出**问题清单**。
+ *
+ * ★ 宿主把模型给的工具参数记成 **JSON 字符串**（`data.arguments`）；
+ *   这里既认字符串（解析）也认已经解析好的对象（回放 / 测试）。
+ * ★ 读不出来（不是 JSON / 没有 `questions` 数组）⇒ 返回 null
+ *   —— 调用方据此**跳过这一条**（宁可少记，也不记一条坏数据）。
+ *
+ * @param {unknown} raw `data.arguments`。
+ * @returns {any[]|null} 问题数组（**原样**，不重塑）；读不出来返回 null。
+ */
+export function pendingQuestionsOf(raw) {
+    let args = raw;
+    if (typeof args === 'string') {
+        try {
+            args = JSON.parse(args);
+        } catch {
+            return null;
+        }
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+    const questions = args.questions;
+    if (!Array.isArray(questions)) return null;
+    return questions;
+}
+
+/**
+ * 从一条用户消息的 `content` 里读出**答复原文**。
+ *
+ * ★ `content` 是内容块数组（`[{type:'text', text:'…'}]`）；也认纯字符串。
+ * ★ 读不出来（没有文本块）⇒ 返回 null —— 调用方记 `answer: null`，
+ *   **但那条问题仍然算「已答」**（答复到了，只是读不出正文）。
+ *
+ * @param {unknown} content `user/message` 事件的 `data.content`。
+ * @returns {string|null} 答复原文；读不出来返回 null。
+ */
+export function pendingAnswerOf(content) {
+    const texts = [];
+    if (typeof content === 'string') {
+        texts.push(content);
+    } else if (Array.isArray(content)) {
+        for (const block of content) {
+            if (typeof block === 'string') {
+                texts.push(block);
+                continue;
+            }
+            if (!block || typeof block !== 'object') continue;
+            if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text);
+        }
+    }
+    if (texts.length === 0) return null;
+    return texts.join('\n');
+}
+
+/**
+ * 从问题清单里取**问题标题**（面板/摘要用）。
+ *
+ * ★ 取第一条有正文的那个问题的 `question`；没有正文就退到它的 `header`；
+ *   再没有就是空串。**不取时间、不取顺序号** ⇒ 同一个状态永远算出同一个标题。
+ *
+ * @param {unknown} questions 问题数组。
+ * @returns {string} 标题（可能是空串）。
+ */
+export function pendingTitleOf(questions) {
+    if (!Array.isArray(questions)) return '';
+    for (const one of questions) {
+        if (!one || typeof one !== 'object') continue;
+        if (typeof one.question === 'string' && one.question !== '') return one.question;
+        if (typeof one.header === 'string' && one.header !== '') return one.header;
+    }
+    return '';
+}
+
+/**
+ * 取一条待答问题里的**完整题目**（答题界面要靠它画题）。
+ *
+ * ★ **原样副本**：题目数组里每一题**一字不改、不裁剪、不改写、不补键**
+ *   （`id` / `question` / `detail?` / `header?` / `options?` / `multiSelect?` 保持原样）。
+ * ★ 原题没有 `detail` 就**没有** `detail`（不许凭空补 `detail: ''` 这类空键）。
+ * ★ 没有题目数组 ⇒ 给空数组（不凭空造题）。
+ *
+ * @param {unknown} questions 一条待答问题里的 `questions`。
+ * @returns {any[]} 题目数组的副本（逐字段与原来相同）。
+ */
+export function pendingQuestionsCopyOf(questions) {
+    return Array.isArray(questions) ? questions.slice() : [];
+}
+
+/**
+ * 算待答问题清单的**稳定摘要**（进 wire 视图用）。
+ *
+ * ★ 四样：`callId` / `status` / 标题 / **完整题目**（`questions`）——
+ *   答题界面要靠 `questions` 才画得出题（问题原文、说明、选项、是否多选）。
+ * ★ **一个字的时间都不带**（`at` / `ageText` 之类一律不许进摘要）：
+ *   带派生时间的话每次读都不一样 ⇒ 客户端会一直重渲染。
+ *
+ * @param {unknown} pending 状态里的 `pending` 数组。
+ * @returns {{pendingCount: number, pending: Array<{callId: string, status: string, title: string, questions: any[]}>}}
+ */
+export function pendingSummaryOf(pending) {
+    const list = Array.isArray(pending) ? pending : [];
+    return {
+        pendingCount: list.length,
+        pending: list.map((item) => ({
+            callId: String(item?.callId ?? ''),
+            status: String(item?.status ?? 'pending'),
+            title: pendingTitleOf(item?.questions),
+            questions: pendingQuestionsCopyOf(item?.questions),
+        })),
+    };
+}
+
+/**
+ * ★★★ T43：待答问题的「结算」事件类型（用户在场 ⇒ 挂起的问题了结）。
+ *
+ * ★ 为什么要有这个事件：待答清单是**投影从会话事件派生**出来的（纯函数、零存储），
+ *   所以「谁把它了结了」必须也落在**会话事件**上，投影才有办法看到。
+ *   两条了结路径都写这个事件：
+ *     ① **系统判定**：用户在正文里回了话，抽取模型认出「这句话回答的就是这条」
+ *        ⇒ 直接标已答（不需要模型主动调工具）；
+ *     ② **模型自己撤**：抽取模型判不出来（超时 / 看不懂）⇒ 注入提示，
+ *        模型用 `goal_ask` 的 `voidCallIds` 作废 ⇒ 投影从那次工具调用的参数里读到要作废的 id。
+ *
+ * @type {string}
+ */
+export const GOAL_PENDING_SETTLE_EVENT_TYPE = 'goal-contract/pending-settle';
+
+/** 待答问题「已被正文答复」的状态（与卡片答复那条路径同一份）。 */
+export const PENDING_STATUS_ANSWERED = 'answered';
+
+/** 待答问题「已作废」的状态（用户在场但没答 / 模型自己撤了）。 */
+export const PENDING_STATUS_VOIDED = 'voided';
+
+/** 已经了结、不该再算「还在等用户」的状态（面板上的计数按这个口径）。 */
+export const PENDING_SETTLED_STATUSES = Object.freeze([
+    PENDING_STATUS_ANSWERED,
+    PENDING_STATUS_VOIDED,
+]);
+
+/**
+ * 结算一条待答问题（**纯函数**：不改原对象、匹配不到就原样返回）。
+ *
+ * ★ fail-open：调用 id 不在清单里 ⇒ **原样返回**（绝不凭空造一条）。
+ *
+ * @param {unknown} pending 状态里的 `pending` 数组。
+ * @param {string} callId 那次提问的调用 id。
+ * @param {{status?: string, answer?: string|null}} [options]
+ *   `status`：`answered`（已答）或 `voided`（作废）；别的值一律当 `answered`。
+ *   `answer`：答复原文（读不出来就是 null）。
+ * @returns {any[]} 新的待答清单。
+ */
+export function settlePendingQuestion(pending, callId, { status = PENDING_STATUS_ANSWERED, answer = null } = {}) {
+    const list = pendingListOf(pending);
+    const id = String(callId ?? '');
+    if (id === '') return list;
+    const index = list.findIndex((item) => item?.callId === id);
+    if (index < 0) return list;
+    const normalized = String(status) === PENDING_STATUS_VOIDED ? PENDING_STATUS_VOIDED : PENDING_STATUS_ANSWERED;
+    const next = [...list];
+    next[index] = {
+        ...next[index],
+        status: normalized,
+        answer: typeof answer === 'string' ? answer : null,
+    };
+    return next;
+}
+
+/**
+ * 从工具调用的参数里读出「要作废哪些提问」（**纯函数**）。
+ *
+ * ★ 模型自己撤那条问题的入口：`goal_ask({ voidCallIds: ['call-1'] })`。
+ *   参数既认 JSON 字符串（宿主记下来的形状）也认已经解析好的对象。
+ *
+ * @param {unknown} raw `data.arguments`。
+ * @returns {string[]} 要作废的调用 id（去重、保序；读不出来给空数组）。
+ */
+export function pendingVoidCallIdsOf(raw) {
+    let args = raw;
+    if (typeof args === 'string') {
+        try {
+            args = JSON.parse(args);
+        } catch {
+            return [];
+        }
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return [];
+    const list = args.voidCallIds;
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const one of list) {
+        const id = String(one ?? '').trim();
+        if (id === '' || out.includes(id)) continue;
+        out.push(id);
+    }
+    return out;
+}
+
+/**
+ * 取一条待答问题里的**题目清单**（提示词 / 通知都用它，**纯函数**）。
+ *
+ * @param {any} entry 待答清单里的一条（`{callId, questions}`）。
+ * @returns {Array<{index: number, id: string, question: string, detail: string}>}
+ */
+export function pendingEntryQuestionLines(entry) {
+    const questions = Array.isArray(entry?.questions) ? entry.questions : [];
+    const lines = [];
+    let index = 0;
+    for (const one of questions) {
+        index += 1;
+        if (!one || typeof one !== 'object') continue;
+        const question = typeof one.question === 'string' ? one.question.trim() : '';
+        const detail = typeof one.detail === 'string' ? one.detail.trim() : '';
+        if (question === '' && detail === '') continue;
+        lines.push({
+            index,
+            id: String(one.id ?? '').trim(),
+            question,
+            detail,
+        });
+    }
+    return lines;
+}
+
+/**
+ * 抽取模型的系统提示（判「用户这句话是不是在回答某条待答问题」）。
+ *
+ * ★ 只说判据、不给答案；输出格式写死成一个 JSON 对象（好解析、好兜底）。
+ *
+ * @type {string}
+ */
+export const PENDING_JUDGE_SYSTEM_PROMPT = [
+    '你是「待答问题是否已被正文答复」判定器。你只回答一件事：',
+    '用户刚刚说的这句话，是不是在回答下面列出的某一条待答问题。',
+    '',
+    '判据（逐条对，不要泛化）：',
+    '① 用户这句话给出了那条问题的答案（选了某个选项、做了决定、给了指示）⇒ answered；',
+    '② 用户这句话跟那条问题无关（在说别的事 / 只是打招呼）⇒ not_answered；',
+    '③ 你拿不准 ⇒ unclear（**拿不准就给 unclear，不要瞎猜**）。',
+    '',
+    '输出格式：**只**输出一个 JSON 对象，不要解释、不要加别的字：',
+    '{"answers":[{"callId":"<提问的调用 id>","verdict":"answered|not_answered|unclear"}]}',
+    '★ 待答问题有几个就写几个，不许漏、不许编调用 id。',
+].join('\n');
+
+/**
+ * 造抽取模型那一问的正文（**纯函数**：好测、好复查）。
+ *
+ * @param {{pending?: any[], userText?: string}} input
+ *   `pending`：待答清单（只取还没了结的那些）。
+ *   `userText`：用户这一轮说的原话。
+ * @returns {string}
+ */
+export function buildPendingJudgePrompt({ pending = [], userText = '' } = {}) {
+    const list = pendingListOf(pending);
+    const lines = [];
+    let index = 0;
+    for (const entry of list) {
+        const callId = String(entry?.callId ?? '');
+        if (callId === '') continue;
+        index += 1;
+        lines.push(`【待答问题 ${index}】调用 id：${callId}`);
+        const questions = pendingEntryQuestionLines(entry);
+        if (questions.length === 0) {
+            lines.push('  （这次提问没有可显示的题目正文）');
+        }
+        for (const one of questions) {
+            lines.push(`  ${one.index}. ${one.question}`);
+            if (one.detail !== '') lines.push(`     说明：${one.detail}`);
+        }
+        lines.push('');
+    }
+    lines.push('【用户刚刚说的话】');
+    const text = String(userText ?? '').trim();
+    lines.push(text === '' ? '（用户这句话没有文字内容）' : text);
+    lines.push('');
+    lines.push('★ 现在只输出那个 JSON 对象。');
+    return lines.join('\n');
+}
+
+/**
+ * 解析抽取模型的判定（**纯函数**：解析不出来就如实说解析不出来）。
+ *
+ * ★ fail-open：解析失败 ⇒ `ok:false` ⇒ 调用方**一条都不撤**，只走 B 兜底（注入提示）。
+ * ★ 模型编出来的调用 id **不认**（只认清单里真有的那些）。
+ *
+ * @param {unknown} text 模型回的原文。
+ * @param {string[]} [allowedCallIds] 清单里真有的调用 id。
+ * @returns {{ok: boolean, verdicts: Array<{callId: string, verdict: string}>, reason: string}}
+ */
+export function parsePendingJudgeVerdict(text, allowedCallIds = []) {
+    const allowed = new Set(
+        (Array.isArray(allowedCallIds) ? allowedCallIds : [])
+            .map((one) => String(one ?? '').trim())
+            .filter((one) => one !== ''),
+    );
+    const raw = String(text ?? '');
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return { ok: false, verdicts: [], reason: 'no-json' };
+    let parsed = null;
+    try {
+        parsed = JSON.parse(raw.slice(start, end + 1));
+    } catch {
+        return { ok: false, verdicts: [], reason: 'bad-json' };
+    }
+    const list = Array.isArray(parsed?.answers) ? parsed.answers : (Array.isArray(parsed) ? parsed : []);
+    if (list.length === 0) return { ok: false, verdicts: [], reason: 'empty' };
+    const verdicts = [];
+    for (const one of list) {
+        const callId = String(one?.callId ?? '').trim();
+        if (callId === '') continue;
+        if (allowed.size > 0 && !allowed.has(callId)) continue;
+        const verdict = String(one?.verdict ?? '').trim().toLowerCase();
+        if (verdict !== 'answered' && verdict !== 'not_answered' && verdict !== 'unclear') continue;
+        verdicts.push({ callId, verdict });
+    }
+    if (verdicts.length === 0) return { ok: false, verdicts: [], reason: 'no-verdict' };
+    return { ok: true, verdicts, reason: '' };
+}
+
+/**
+ * 造「这几条已经被用户在正文里回答了」的告知文案（**纯函数**）。
+ *
+ * ★ A 路用：判出来 ⇒ 直接标已答 + 告诉模型别再问。
+ *
+ * @param {{settled?: any[], userText?: string}} input
+ *   `settled`：被判成「已答」的待答条目。
+ *   `userText`：用户这一轮说的原话。
+ * @returns {string}
+ */
+export function buildPendingAnsweredNotice({ settled = [], userText = '' } = {}) {
+    const list = Array.isArray(settled) ? settled : [];
+    const lines = [];
+    lines.push('【用户已在正文里回答了你之前挂起的问题】下面是原问题与用户的答复（不要再问这几条）：');
+    lines.push('');
+    let index = 0;
+    for (const entry of list) {
+        index += 1;
+        const callId = String(entry?.callId ?? '');
+        lines.push(`${index}. 原问题（调用 id：${callId}）：`);
+        const questions = pendingEntryQuestionLines(entry);
+        if (questions.length === 0) {
+            lines.push('   （这次提问没有可显示的题目正文）');
+        }
+        for (const one of questions) {
+            lines.push(`   ${one.index}. ${one.question}`);
+        }
+        lines.push('');
+    }
+    const text = String(userText ?? '').trim();
+    lines.push(`用户的原话：${text === '' ? '（这句话没有文字内容）' : text}`);
+    lines.push('');
+    lines.push('★ 这几条已经了结（待答清单里不再挂着），**不要再问一遍**；按用户的答复继续做。');
+    return lines.join('\n');
+}
+
+/**
+ * 造「用户在场，但你挂起的问题还没了结」的兜底提示（**纯函数**）。
+ *
+ * ★ B 路用：抽取模型判不出来（超时 / 看不懂）⇒ **不撤任何一条**（fail-open），
+ *   只把选择权交回模型：它要么用 `goal_ask` 的 `voidCallIds` 作废，要么继续等。
+ *
+ * @param {{entries?: any[], userText?: string, reason?: string}} input
+ *   `entries`：还没了结的待答条目。
+ *   `userText`：用户这一轮说的原话。
+ *   `reason`：为什么没判出来（中文，给模型看）。
+ * @returns {string}
+ */
+export function buildPendingVoidPromptNotice({ entries = [], userText = '', reason = '' } = {}) {
+    const list = Array.isArray(entries) ? entries : [];
+    const lines = [];
+    lines.push('【用户在场，但你之前挂起的问题还没了结】');
+    const why = String(reason ?? '').trim();
+    if (why !== '') lines.push(`（系统这一轮没能在正文里认出答复：${why}）`);
+    lines.push('用户刚才说的话：');
+    const text = String(userText ?? '').trim();
+    lines.push(text === '' ? '（这句话没有文字内容）' : text);
+    lines.push('');
+    lines.push('你之前挂起的问题：');
+    let index = 0;
+    for (const entry of list) {
+        index += 1;
+        const callId = String(entry?.callId ?? '');
+        lines.push(`${index}. 原问题（调用 id：${callId}）：`);
+        const questions = pendingEntryQuestionLines(entry);
+        if (questions.length === 0) {
+            lines.push('   （这次提问没有可显示的题目正文）');
+        }
+        for (const one of questions) {
+            lines.push(`   ${one.index}. ${one.question}`);
+        }
+        lines.push('');
+    }
+    lines.push('★ 如果用户这句话其实已经回答了其中某一条 ⇒ 调 goal_ask（带 voidCallIds: ["<调用 id>"]）把它作废，');
+    lines.push('  作废之后**不要再问它**；如果用户确实还没答 ⇒ 保持原样继续等（用户可能晚点才回）。');
+    return lines.join('\n');
+}
+
+/**
+ * 造「用户可能离开了」的提醒文案（**纯函数**）。
+ *
+ * ★ ① 用：提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用户离开了 ⇒ 才注入这一段。
+ *
+ * @param {{entries?: any[], rounds?: number}} input
+ *   `entries`：还没了结的待答条目。
+ *   `rounds`：已经过去几轮没人回。
+ * @returns {string}
+ */
+export function buildPendingAbsenceNotice({ entries = [], rounds = 1 } = {}) {
+    const list = Array.isArray(entries) ? entries : [];
+    const count = Number.isFinite(Number(rounds)) && Number(rounds) > 0 ? Math.floor(Number(rounds)) : 1;
+    const lines = [];
+    lines.push(`【用户可能已经离开了】你已经问了 ${count} 轮，user 还没有回话（待答清单里还有这些）：`);
+    let index = 0;
+    for (const entry of list) {
+        index += 1;
+        const callId = String(entry?.callId ?? '');
+        lines.push(`${index}. 原问题（调用 id：${callId}）：`);
+        const questions = pendingEntryQuestionLines(entry);
+        if (questions.length === 0) {
+            lines.push('   （这次提问没有可显示的题目正文）');
+        }
+        for (const one of questions) {
+            lines.push(`   ${one.index}. ${one.question}`);
+        }
+        lines.push('');
+    }
+    lines.push('★ 用户不在场时**别在正文里干问**（他看不到，下一轮你只会原样再问一遍，白烧 token）。');
+    lines.push('★ 继续做**不需要他拍板**的那些事；真需要他拍板的，留在待答清单里等他回来。');
+    return lines.join('\n');
 }
 
 /**
@@ -190,45 +837,323 @@ export function buildProjectionSchemas(z = null) {
  */
 export function createGoalContractProjectionDefinition({ z = zod } = {}) {
     const { stateSchema, viewSchema } = buildProjectionSchemas(z);
+    /**
+     * 视图缓存（**只为引用稳定**，内容不变就不重建对象）。
+     * ★ 宿主按「视图引用变了没有」决定要不要重推 —— 每次都新建对象会被当成一直变了。
+     */
+    let lastPayloadRef = null;
+    let lastPendingRef = null;
+    let lastViewValue = null;
     return {
         key: GOAL_CONTRACT_PROJECTION_KEY,
         stateSchema,
         stateVersion: GOAL_CONTRACT_STATE_VERSION,
-        // 空日志的初始状态：还没有任何 `goal-contract/state` 事件 ⇒ payload 为 null。
-        init: (_header, _inheritedEventCount) => ({ payload: null }),
+        // 空日志的初始状态：还没有任何 `goal-contract/state` 事件 ⇒ payload 为 null；
+        // 也没有任何提问 ⇒ 待答问题清单是空的。
+        init: (_header, _inheritedEventCount) => ({ payload: null, pending: [] }),
         /**
          * 折叠一条会话事件。
          *
          * ★ **不关心的事件必须返回同一个 state 引用**（官方 README 的硬要求）：
          *   引用没变 ⇒ 宿主判定「零下游开销」（不重发、不重算视图）。
          *   所以这里**一个字段都不新建**，直接 `return state`。
+         *
+         * ★ 本插件只认**四件事**（其余事件一律原样返回）：
+         *   ① `goal-contract/state`     —— 自己写的完整状态 ⇒ 更新 payload（pending 原样留着）。
+         *   ② `tool/call`（`goal_ask`） —— 发起提问 ⇒ 新增一条待答问题。
+         *   ③ PTC 子调用（`goal_ask`）  —— 同样算发起提问（id 用 `subCallId`）。
+         *   ④ `user/message`（`goal-question-reply`） —— 用户答复 ⇒ 那条标成已答。
          */
         apply: (state, event) => {
             if (!event || typeof event !== 'object') return state;
-            if (event.type !== GOAL_CONTRACT_STATE_EVENT_TYPE) return state;
-            return { payload: event.data ?? null };
+            const type = event.type;
+            // ① 自己写的完整状态：照旧更新 payload（**pending 原样保留**）。
+            if (type === GOAL_CONTRACT_STATE_EVENT_TYPE) {
+                return { ...state, payload: event.data ?? null };
+            }
+            // ② 发起提问：自己那只 `goal_ask` 工具被调用。
+            if (type === 'tool/call') {
+                const data = event.data;
+                if (!data || typeof data !== 'object') return state;
+                if (data.name !== GOAL_ASK_TOOL_NAME) return state;
+                const callId = String(data.callId ?? '');
+                if (callId === '') return state;
+                // ★★ T43：这次调用也可能带了 `voidCallIds` —— 模型自己作废挂起的问题
+                //   （抽取模型判不出来时，注入的提示让模型走这条路）。
+                //   作废与提问可以同一次调用里一起给。
+                const voidCallIds = pendingVoidCallIdsOf(data.arguments);
+                let pending = state.pending;
+                if (voidCallIds.length > 0) {
+                    for (const one of voidCallIds) {
+                        pending = settlePendingQuestion(pending, one, { status: PENDING_STATUS_VOIDED });
+                    }
+                }
+                const questions = pendingQuestionsOf(data.arguments);
+                // ★ 参数读不出来 ⇒ **不记**（宁可少一条，也不记一条坏数据）。
+                if (questions === null) {
+                    if (pending === state.pending) return state;
+                    return { ...state, pending };
+                }
+                return { ...state, pending: upsertPendingQuestion(pending, callId, questions) };
+            }
+            // ③ PTC 子调用**发起**：同样是提问，id 用 `subCallId`（客户端那边也是这个 id）。
+            if (type === 'tool/ptc-dispatch-start') {
+                const data = event.data;
+                if (!data || typeof data !== 'object') return state;
+                if (data.name !== GOAL_ASK_TOOL_NAME) return state;
+                const callId = String(data.subCallId ?? '');
+                if (callId === '') return state;
+                const questions = pendingQuestionsOf(data.arguments);
+                if (questions === null) return state;
+                return { ...state, pending: upsertPendingQuestion(state.pending, callId, questions) };
+            }
+            // ③' PTC 子调用**返回**：用户**还没答复** ⇒ 那条**仍然算 pending**。
+            //   ★ 状态没变 ⇒ 返回**同一个引用**（零下游开销）。
+            //   ★ 若连 start 都没见过（检查点恢复后只重放了 dispatch）⇒ 用这条事件里的
+            //     arguments 补记一条（官方 userQuestions 投影也是从 dispatch 读参数）。
+            if (type === 'tool/ptc-dispatch') {
+                const data = event.data;
+                if (!data || typeof data !== 'object') return state;
+                if (data.name !== GOAL_ASK_TOOL_NAME) return state;
+                const callId = String(data.subCallId ?? '');
+                if (callId === '') return state;
+                if (pendingListOf(state.pending).some((item) => item?.callId === callId)) return state;
+                const questions = pendingQuestionsOf(data.arguments);
+                if (questions === null) return state;
+                return { ...state, pending: upsertPendingQuestion(state.pending, callId, questions) };
+            }
+            // ④ 用户答复：来源标记是**本插件自己**的那一份。
+            if (type === 'user/message') {
+                const data = event.data;
+                const source = data && typeof data === 'object' ? data.source : null;
+                if (!source || typeof source !== 'object') return state;
+                if (source.kind !== GOAL_QUESTION_REPLY_KIND) return state;
+                const callId = String(source.callId ?? '');
+                if (callId === '') return state;
+                const list = pendingListOf(state.pending);
+                // 匹配不到任何一条 ⇒ 原样返回（别凭空造一条）。
+                if (!list.some((item) => item?.callId === callId)) return state;
+                const answer = pendingAnswerOf(data.content);
+                return {
+                    ...state,
+                    pending: list.map((item) => (
+                        item?.callId === callId ? { ...item, status: 'answered', answer } : item
+                    )),
+                };
+            }
+            // ⑤ ★★★ T43：**系统判定**用户在场 → 那条待答问题了结（正文答复被认出）。
+            //   事件由服务端写（src/index.js 的陪伴逻辑）：正文里用户回了话，
+            //   抽取模型认出「这句话回答的就是这条」⇒ 直接标已答（不需要模型主动调工具）。
+            if (type === GOAL_PENDING_SETTLE_EVENT_TYPE) {
+                const data = event.data;
+                if (!data || typeof data !== 'object') return state;
+                const callId = String(data.callId ?? '');
+                if (callId === '') return state;
+                const list = pendingListOf(state.pending);
+                // 匹配不到任何一条 ⇒ 原样返回（别凭空造一条）。
+                if (!list.some((item) => item?.callId === callId)) return state;
+                const status = String(data.status ?? PENDING_STATUS_ANSWERED) === PENDING_STATUS_VOIDED
+                    ? PENDING_STATUS_VOIDED
+                    : PENDING_STATUS_ANSWERED;
+                const answer = typeof data.answer === 'string' ? data.answer : null;
+                return {
+                    ...state,
+                    pending: settlePendingQuestion(list, callId, { status, answer }),
+                };
+            }
+            // ⑥ 其余一切事件：原样返回**同一个引用**。
+            return state;
         },
-        // 客户端视图：客户端要什么就给它什么（payload 本身就是完整状态）。
+        // 客户端视图：payload 本身就是完整状态（顶层字段一个字不改），
+        // **再挂上待答问题的稳定摘要**（pendingCount + 每条的 callId/status/标题）。
         wire: {
             viewSchema,
-            view: (state) => (state && typeof state === 'object' ? state.payload ?? null : null),
+            view: (state) => {
+                const payload = state && typeof state === 'object' ? state.payload ?? null : null;
+                const list = pendingListOf(state && typeof state === 'object' ? state.pending : null);
+                // ★ 没有待答问题时，视图**就是 payload 本身**（同一个引用）：
+                //   既有契约（客户端读 `view.contract` / `view.entries` / `view.revision`）
+                //   一个字都不动 —— 视图形状变了面板会空。
+                if (list.length === 0) return payload;
+                if (payload === lastPayloadRef && list === lastPendingRef) return lastViewValue;
+                const base = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+                const view = { ...base, ...pendingSummaryOf(list) };
+                lastPayloadRef = payload;
+                lastPendingRef = list;
+                lastViewValue = view;
+                return view;
+            },
         },
     };
 }
 
 /**
+ * 读一个投影句柄的**形状**（**只读**，不改任何行为）。
+ *
+ * @param {any} handle 宿主给的句柄。
+ * @returns {object} 形状读数。
+ */
+function projProbeHandleShape(handle) {
+    const shape = {
+        handleIsNull: handle === null || handle === undefined,
+        handleType: typeof handle,
+        handleCtor: '',
+        handleStateOfIsFunction: typeof handle?.stateOf === 'function',
+        handleReaderForIsFunction: typeof handle?.readerFor === 'function',
+        handleDisposeIsFunction: typeof handle?.dispose === 'function',
+        handleKeys: [],
+    };
+    try {
+        shape.handleCtor = handle && typeof handle === 'object'
+            ? String(handle.constructor?.name ?? '')
+            : '';
+    } catch {
+        // 探针失败不影响功能。
+    }
+    try {
+        shape.handleKeys = handle && typeof handle === 'object' ? Object.keys(handle) : [];
+    } catch {
+        // 探针失败不影响功能。
+    }
+    return shape;
+}
+
+/**
+ * ★★ t31：按**官方 Cordis 口径**取 `sessionProjections` 注册表（**绝不抛**）。
+ *
+ * ★ 为什么不能直接写 `ctx.sessionProjections`：
+ *   宿主只在**声明了这个依赖**的 fiber 上才允许读那个属性。
+ *   没声明就读 ⇒ 宿主抛
+ *   `cannot get property "sessionProjections" without inject`
+ *   —— 真机探针读数里的 `catchError` 就是这一句（`src/projection.js` 原第 680 行）。
+ *
+ * ★ 官方文档原文（`@deepseek-ai/dsh-session-projection` README）：
+ *   > Optional contributors may register under `ctx.inject(['sessionProjections'], …)`.
+ *   > Carriers use `ctx.get('sessionProjections')` and omit their block or frames
+ *     when the registry is absent.
+ *   ⇒ 两条官方口径：**声明依赖后取属性**（inject 出来的 fiber）、
+ *     **不要求声明的读取口** `ctx.get(name)`（服务不在时返回 undefined，不抛）。
+ *
+ * @param {any} ctx 宿主上下文。
+ * @returns {any|null} 注册表（带 `register` 方法）；拿不到时为 null。
+ */
+export function readSessionProjectionsRegistry(ctx) {
+    // ① 官方口径 A：声明了依赖的 fiber 上直接取属性（属性读不到时宿主会抛 ⇒ 包住）。
+    try {
+        const registry = ctx?.sessionProjections;
+        if (registry && typeof registry.register === 'function') return registry;
+    } catch {
+        // 没声明 inject ⇒ 宿主拒掉这次属性读（这正是 t31 的真因，不是致命错误）。
+    }
+    // ② 官方口径 B（carrier 口径）：`ctx.get(name)` **不要求声明 inject**，
+    //    服务不在时返回 undefined（老宿主 / 服务还没加载时走这里）。
+    try {
+        const registry = ctx?.get?.('sessionProjections');
+        if (registry && typeof registry.register === 'function') return registry;
+    } catch {
+        // 老宿主连 get() 都没有 ⇒ 当成没有注册表。
+    }
+    return null;
+}
+
+/**
+ * ★★ t31：按官方口径**挂上**投影注册（官方给「可选贡献者」的写法）。
+ *
+ * ★ 为什么用 `ctx.inject(['sessionProjections'], …)`：
+ *   `ctx.inject` 会**另起一个子 fiber**，那个子 fiber **声明了 `sessionProjections` 依赖**
+ *   ⇒ 子 fiber 里 `ctx.sessionProjections` 读得到，而且 `registry.register(...)` 内部的
+ *   effect 会挂在**调用方（子）fiber** 上 —— 这正是官方那句
+ *   「Registration belongs to the calling fiber」要的效果。
+ *
+ * ★ 本插件的 `apply()` **保持同步**（硬约束）：注册被放进子 fiber 的 apply 里，
+ *   主 apply 一行都不用等；子 fiber 的 apply 是同步段调用 `registry.register(...)`
+ *   （`registerGoalContractProjection` 在第一个 await 之前就调它）。
+ *
+ * ★ 降级必须优雅：宿主没有这个服务（老宿主 / 精简宿主）时子 fiber 永远不激活 ⇒
+ *   插件照常工作，只 warn 一次。
+ *
+ * @param {any} ctx 宿主上下文（本插件 apply 拿到的那个 ctx）。
+ * @param {{logger?: any, onSettled?: (info: {handle: any, error: any}) => void}} [options]
+ *   `logger`：日志器；`onSettled`：注册落定（成功 / 失败）时的回调。
+ * @returns {any|null} `ctx.inject` 返回的子 fiber（拿不到时为 null）。
+ */
+export function attachGoalContractProjection(ctx, { logger = console, onSettled } = {}) {
+    const settled = (handle, error) => {
+        try {
+            onSettled?.({ handle: handle ?? null, error: error ?? null });
+        } catch {
+            // 回调失败不影响功能。
+        }
+    };
+    // ── 官方口径：把注册挂进一个**声明了依赖**的子 fiber ────────────────────
+    if (typeof ctx?.inject === 'function') {
+        // 服务现在在不在？不在的话子 fiber 会**等它**（可能稍后才加载）。
+        const available = readSessionProjectionsRegistry(ctx);
+        if (!available && !missingProjectionsWarned) {
+            missingProjectionsWarned = true;
+            logger?.warn?.(
+                '[dsh-goal-contract] 宿主还没有 sessionProjections 服务：投影注册已挂在'
+                + ' ctx.inject([\'sessionProjections\']) 上等它'
+                + '（面板暂时只能靠 HTTP 路由拿状态，插件其余功能不受影响）',
+            );
+        }
+        let fiber = null;
+        try {
+            fiber = ctx.inject(['sessionProjections'], async (injectedCtx) => {
+                // ★ 注册必须在**调用方 fiber 的同步段**里发生：
+                //   `registerGoalContractProjection` 在第一个 await 之前就调 `registry.register(...)`，
+                //   而这里是在子 fiber 的 apply 里**同步**调用的 ⇒ 注册属于这个子 fiber。
+                const handle = await registerGoalContractProjection(injectedCtx, { logger });
+                settled(handle, null);
+                // ★ 官方口径：async apply **返回 void** ——
+                //   把句柄 return 出去会被 Cordis 判成 `Invalid effect`。
+            });
+        } catch (error) {
+            logger?.warn?.(
+                '[dsh-goal-contract] ctx.inject([\'sessionProjections\']) 失败：'
+                + (error?.message ?? error),
+            );
+            settled(null, error);
+            return null;
+        }
+        // 子 fiber 自己加载失败（而不是「服务一直没来」）也要接住，别留 unhandled rejection。
+        try {
+            void Promise.resolve(fiber).catch((error) => {
+                logger?.warn?.(
+                    '[dsh-goal-contract] 投影注册的子 fiber 加载失败：' + (error?.message ?? error),
+                );
+                settled(null, error);
+            });
+        } catch {
+            // 接不住就算了（不影响插件其余部分）。
+        }
+        return fiber;
+    }
+    // ── 兜底：宿主没有 `ctx.inject`（老宿主 / 测试用的假 ctx）─────────────────
+    //    能拿到注册表就直接注册（拿不到 ⇒ `registerGoalContractProjection` 自己降级告警）。
+    void registerGoalContractProjection(ctx, { logger }).then(
+        (handle) => settled(handle, null),
+        (error) => settled(null, error),
+    );
+    return null;
+}
+
+/**
  * 注册 goalContract 投影。
  *
- * ★ **降级必须优雅**：宿主没有 `ctx.sessionProjections`（老宿主 / 精简宿主）时
+ * ★ **降级必须优雅**：宿主没有 `sessionProjections`（老宿主 / 精简宿主）时
  *   **只 warn 一次、不崩** —— 插件照常工作，客户端拿不到推送就退回轮询那条路。
  *   注册失败（版本冲突 / schema 不被接受）同样只告警，不影响插件其余部分。
+ *
+ * ★ **注册表从哪来**：统一走 `readSessionProjectionsRegistry(ctx)`（官方两条口径，
+ *   都不抛）—— 直接读 `ctx.sessionProjections` 在没声明依赖的 fiber 上会被宿主拒掉。
  *
  * @param {any} ctx 宿主上下文。
  * @param {{logger?: any}} [options] `logger`：日志器（默认 console）。
  * @returns {Promise<any|null>} 注册句柄（`{stateOf, readerFor, dispose}`），降级时为 null。
  */
 export async function registerGoalContractProjection(ctx, { logger = console } = {}) {
-    const registry = ctx?.sessionProjections;
+    const registry = readSessionProjectionsRegistry(ctx);
     if (!registry || typeof registry.register !== 'function') {
         if (!missingProjectionsWarned) {
             missingProjectionsWarned = true;
@@ -237,18 +1162,75 @@ export async function registerGoalContractProjection(ctx, { logger = console } =
                 + '（面板只能靠 HTTP 路由拿状态，插件其余功能不受影响）',
             );
         }
+        // ★★ t29 诊断探针：**注册没跑起来**也是一条关键读数（以前只有一句 warn）。
+        recordProjectionRegisterProbe({
+            phase: 'settled',
+            outcome: 'no-registry',
+            startedAt: Date.now(),
+            registeredAt: Date.now(),
+            rejectError: '',
+            rejectErrorName: '',
+            ...projProbeHandleShape(null),
+        });
+        projProbeEmit({
+            event: 'register',
+            outcome: 'no-registry',
+            promiseResolved: false,
+            promiseRejected: false,
+            registryFound: Boolean(registry),
+            registryHasRegister: typeof registry?.register === 'function',
+            startedAt: Date.now(),
+            registeredAt: Date.now(),
+            rejectError: null,
+            rejectErrorName: null,
+            handleIsNull: true,
+            handleType: 'undefined',
+            handleStateOfIsFunction: false,
+        });
         return null;
     }
     // ★ `registry.register(...)` 必须在**调用方的同步段**里调用（宿主要求「注册属于调用方 fiber」，
     //   推到微任务里做时 fiber 可能已经 inactive，注册会被宿主拒掉）。
     //   所以这里先同步拿到 thenable，再 await 它。
     let pending = null;
+    recordProjectionRegisterProbe({
+        phase: 'registering',
+        outcome: '',
+        startedAt: Date.now(),
+        registeredAt: 0,
+        rejectError: '',
+        rejectErrorName: '',
+    });
     try {
         pending = registry.register(createGoalContractProjectionDefinition());
     } catch (error) {
         logger?.warn?.(
             `[dsh-goal-contract] 注册 goalContract 投影失败（面板只能靠 HTTP 路由拿状态）：${error?.message ?? error}`,
         );
+        // ★★ t29 诊断探针：同步抛错（`registry.register` 直接炸）。
+        recordProjectionRegisterProbe({
+            phase: 'settled',
+            outcome: 'register-threw-sync',
+            registeredAt: Date.now(),
+            rejectError: String(error?.message ?? error),
+            rejectErrorName: String(error?.name ?? ''),
+            ...projProbeHandleShape(null),
+        });
+        projProbeEmit({
+            event: 'register',
+            outcome: 'register-threw-sync',
+            promiseResolved: false,
+            promiseRejected: true,
+            registryFound: true,
+            registryHasRegister: true,
+            startedAt: Date.now(),
+            registeredAt: Date.now(),
+            rejectError: String(error?.message ?? error),
+            rejectErrorName: String(error?.name ?? ''),
+            handleIsNull: true,
+            handleType: 'undefined',
+            handleStateOfIsFunction: false,
+        });
         return null;
     }
     try {
@@ -257,11 +1239,58 @@ export async function registerGoalContractProjection(ctx, { logger = console } =
             `[dsh-goal-contract] 已注册 goalContract 投影（stateVersion=${GOAL_CONTRACT_STATE_VERSION}，`
             + `schema=${zod ? 'zod' : '宽松（zod 不可用）'}）`,
         );
+        // ★★ t29 诊断探针：**注册成功**也要报读数（句柄是不是 null、stateOf 是不是函数）。
+        const shape = projProbeHandleShape(handle);
+        recordProjectionRegisterProbe({
+            phase: 'settled',
+            outcome: 'resolved',
+            registeredAt: Date.now(),
+            rejectError: '',
+            rejectErrorName: '',
+            ...shape,
+        });
+        projProbeEmit({
+            event: 'register',
+            outcome: 'resolved',
+            promiseResolved: true,
+            promiseRejected: false,
+            registryFound: true,
+            registryHasRegister: true,
+            startedAt: Date.now(),
+            registeredAt: Date.now(),
+            rejectError: null,
+            rejectErrorName: null,
+            ...shape,
+        });
         return handle ?? null;
     } catch (error) {
         logger?.warn?.(
             `[dsh-goal-contract] 注册 goalContract 投影失败（面板只能靠 HTTP 路由拿状态）：${error?.message ?? error}`,
         );
+        // ★★ t29 诊断探针：register 的 Promise **reject** 了 —— 错误原文必须打出来。
+        recordProjectionRegisterProbe({
+            phase: 'settled',
+            outcome: 'rejected',
+            registeredAt: Date.now(),
+            rejectError: String(error?.message ?? error),
+            rejectErrorName: String(error?.name ?? ''),
+            ...projProbeHandleShape(null),
+        });
+        projProbeEmit({
+            event: 'register',
+            outcome: 'rejected',
+            promiseResolved: false,
+            promiseRejected: true,
+            registryFound: true,
+            registryHasRegister: true,
+            startedAt: Date.now(),
+            registeredAt: Date.now(),
+            rejectError: String(error?.message ?? error),
+            rejectErrorName: String(error?.name ?? ''),
+            handleIsNull: true,
+            handleType: 'undefined',
+            handleStateOfIsFunction: false,
+        });
         return null;
     }
 }

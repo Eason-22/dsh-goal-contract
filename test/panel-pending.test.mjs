@@ -1,0 +1,878 @@
+/**
+ * 「待答问题清单」界面（`src/client.js` 的 T9 那一段）。
+ *
+ * ★ 测的是用户 2026-12-04 拍板的 A 方案：
+ *   输入框上方出现「还有 N 个问题」→ 点开是一列卡片 → 每个提问一个框 → 可滚动逐条答。
+ *
+ * ★ 覆盖的口径（逐条对着需求）：
+ *   ① 没有待答问题（视图里**没有** pendingCount / pending 两个键）→ **不渲染入口**；
+ *   ② 1 条 / 3 条 → 入口显示对应数字；
+ *   ③ 每题**原文逐字出现**、说明（detail）出现、备注框存在；
+ *   ④ 提交发出的请求体形状对（op / sessionId / callId / answers）；
+ *   ⑤ 失败时显示服务端给的**中文原因**，且**已填内容保留**；
+ *   ⑥ 已答的卡**不可再提交**（只读回看）。
+ *
+ * ★ 假 React 的用法照抄 test/panel.test.mjs：状态按钩子顺序喂进去，
+ *   setter 记下来好断言（失败时「没清空已填内容」就是这么钉的）。
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+    GOAL_ASK_ANSWER_OP,
+    GOAL_PENDING_ENTRY_ID,
+    GOAL_PENDING_ENTRY_ORDER,
+    GOAL_PENDING_SLOT,
+    STATE_ROUTE_PATH,
+    buildPendingAnswers,
+    createPendingQuestionsEntry,
+    formatPendingEntryLabel,
+    formatPendingQuestionsView,
+    hasPendingQuestionsInfo,
+    readPendingAnswerOutcome,
+    registerGoalContract,
+} from '../src/client.js';
+
+/** 问题原文（断言要**逐字**出现）。 */
+const QUESTION_TEXT = '这条清单要不要按「先做能自动化的」排序？';
+/** 说明（detail）。 */
+const DETAIL_TEXT = '答了会发生什么：排序规则会写进「目标追踪」页签的说明里，以后每次提问都按这个来。';
+/** 第二个问题的原文。 */
+const QUESTION_TEXT_2 = '提交之后要不要顺手把旧的待答清单清掉？';
+
+/** 一条待答提问的样本（形状 = 投影摘要里的 pending 数组元素）。 */
+const PENDING_ENTRY = {
+    callId: 'call-1',
+    status: 'pending',
+    title: '关于提问顺序',
+    questions: [
+        {
+            id: 'q1',
+            question: QUESTION_TEXT,
+            detail: DETAIL_TEXT,
+            header: '排序规则',
+            options: [
+                { label: '按能自动化的排', description: '先做不用等人拍板的那部分' },
+                { label: '按你问的顺序排' },
+            ],
+            // ★ 工具 schema 里的真名是 multi_select（下划线）；投影是原样抄的。
+            multi_select: false,
+        },
+        {
+            id: 'q2',
+            question: QUESTION_TEXT_2,
+            options: [
+                { label: '清掉' },
+                { label: '留着' },
+            ],
+            multi_select: true,
+        },
+    ],
+};
+
+/** 一个待答提问的视图（顶层多 pendingCount / pending 两个键）。 */
+const PENDING_VIEW = {
+    sessionId: 's1',
+    pendingCount: 1,
+    pending: [PENDING_ENTRY],
+};
+
+/** 造一个**行为跟真 Cordis 一样**的 ctx（照抄 test/panel.test.mjs 的写法）。 */
+function cordisLikeCtx(services, injected) {
+    const readService = (name) => {
+        if (!Object.hasOwn(services, name)) return undefined;
+        if (!injected.includes(name)) throw new Error(`cannot get property "${name}" without inject`);
+        return services[name];
+    };
+    return new Proxy({}, {
+        get: (_target, prop) => {
+            if (typeof prop === 'symbol' || prop === 'then') return undefined;
+            if (prop === 'get') return (name) => services[name];
+            return readService(prop);
+        },
+    });
+}
+
+/**
+ * 造一个假 React：状态按钩子顺序喂进去，setter 的调用记在 setters 里。
+ *
+ * ★ `useEffect` 现在**把副作用收进 effects**（以前是直接丢掉）：
+ *   以前的假 React 是 `useEffect: () => {}` —— 副作用**根本不跑**，
+ *   于是「挂载时主动取数」这条路径永远测不到（测试替身比真宿主宽松：真宿主是会跑 effect 的）。
+ *   现在：收进来 → 由测试**自己**决定什么时候跑（`runEffects()`）。
+ *   ★ 老的用例一个都不跑 effect ⇒ 行为跟以前**一模一样**（已有断言不受影响）。
+ */
+function fakeReact(states) {
+    const setters = [];
+    const effects = [];
+    let index = 0;
+    return {
+        setters,
+        effects,
+        /** 跑收进来的副作用（像 React 那样在渲染之后跑）；返回清理函数数组。 */
+        runEffects: () => {
+            const cleanups = [];
+            for (const fn of effects) {
+                const cleanup = fn();
+                if (typeof cleanup === 'function') cleanups.push(cleanup);
+            }
+            return cleanups;
+        },
+        react: {
+            createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+            useState: (initial) => {
+                const i = index++;
+                const value = i < states.length && states[i] !== undefined ? states[i] : initial;
+                const setter = (next) => {
+                    setters.push({ index: i, value: typeof next === 'function' ? next(value) : next });
+                };
+                return [value, setter];
+            },
+            useEffect: (fn) => { effects.push(fn); },
+        },
+    };
+}
+
+/** 把渲染树摊平：节点（含 props）与文字叶子。 */
+function flatten(tree) {
+    const nodes = [];
+    const texts = [];
+    const stack = [tree];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (Array.isArray(node)) {
+            for (const item of node) stack.push(item);
+            continue;
+        }
+        if (typeof node === 'string' || typeof node === 'number') {
+            texts.push(String(node));
+            continue;
+        }
+        if (!node || typeof node !== 'object') continue;
+        if (node.props) nodes.push(node);
+        // ★ 倒着压栈 ⇒ 弹出来就是**文档顺序**（先问的在前）。
+        const children = node.children ?? [];
+        for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]);
+    }
+    return { nodes, texts };
+}
+
+/** 渲染「待答问题清单」组件（states 按钩子顺序：view / open / drafts / errors / sent / busy）。 */
+function renderPending(states, props = { sessionId: 's1' }) {
+    const { react, setters } = fakeReact(states);
+    const element = createPendingQuestionsEntry(react)(props);
+    const tree = element.type(element.props);
+    return { tree, setters, ...flatten(tree) };
+}
+
+/**
+ * 挂载 → 跑副作用（取数就发生在这里）→ 等一拍 → 用取回来的状态**再渲染一次**。
+ *
+ * ★ 为什么两拍：React 里 effect 里的 setState 会触发重渲染；
+ *   假 React 自己不重渲染（它只记 setter 的调用）——
+ *   所以这里手工做第二拍：把第一拍记下的新状态喂回去，再渲染一次。
+ *
+ * @param {any[]} states 钩子顺序的状态（view / open / drafts / errors / sent / busy）。
+ * @param {any} props 组件 props。
+ * @param {Function} [createEntry] 建组件的函数（默认用本文件顶部 import 的那个）。
+ *   ★ T26 用它来指定**另一份模块实例**（模块级状态 `latestGoalSessionId` 是每份实例各一份）。
+ * @returns {Promise<{firstTree: any, tree: any, stateValue: any, setters: any[]}>}
+ */
+async function mountPending(states, props = { sessionId: 's1' }, createEntry = createPendingQuestionsEntry) {
+    const first = fakeReact(states);
+    const element = createEntry(first.react)(props);
+    const firstTree = element.type(element.props);
+    // ★ 跑挂载副作用（取数发生在这里）。
+    first.runEffects();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const written = first.setters.filter((one) => one.index === 0);
+    const stateValue = written.length > 0 ? written[written.length - 1].value : states[0];
+    // ★ 第二拍：把取回来的状态喂回去再渲染一次（模拟 React 的重渲染）。
+    const second = fakeReact([stateValue, ...states.slice(1)]);
+    const element2 = createEntry(second.react)(props);
+    const tree = element2.type(element2.props);
+    return { firstTree, tree, stateValue, setters: second.setters, ...flatten(tree) };
+}
+
+// ── 常量 ────────────────────────────────────────────────────────────────────
+
+test('★ T9 常量：入口挂在 conversation.input.dock、order=8、op 与服务端一致', () => {
+    assert.equal(GOAL_PENDING_SLOT, 'conversation.input.dock');
+    assert.equal(GOAL_PENDING_ENTRY_ORDER, 8);
+    assert.equal(GOAL_PENDING_ENTRY_ID, 'dsh-goal-contract-pending');
+    assert.equal(GOAL_ASK_ANSWER_OP, 'goal-ask-answer');
+    // ★ 提交走的是状态路由的**相对路径**（无前导斜杠）。
+    assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-contract/state');
+});
+
+// ── 纯函数：视图 → 界面要用的形状 ───────────────────────────────────────────
+
+test('★ T9 视图：没有 pendingCount / pending 两个键 → 没有待答问题（消费方要写 ?? 0）', () => {
+    const empty = formatPendingQuestionsView({ sessionId: 's1', revision: 3 });
+    assert.equal(empty.count, 0);
+    assert.equal(empty.total, 0);
+    assert.equal(empty.entries.length, 0);
+    // ★ 视图就是原来的 payload 时也不能炸。
+    assert.equal(formatPendingQuestionsView(null).count, 0);
+});
+
+test('★ T9 视图：1 条 / 3 条 → 数字对得上', () => {
+    const one = formatPendingQuestionsView({ pendingCount: 1, pending: [PENDING_ENTRY] });
+    assert.equal(one.count, 1);
+    assert.equal(one.total, 1);
+    assert.equal(one.entries.length, 1);
+    const three = formatPendingQuestionsView({
+        pendingCount: 3,
+        pending: [
+            PENDING_ENTRY,
+            { ...PENDING_ENTRY, callId: 'call-2' },
+            { ...PENDING_ENTRY, callId: 'call-3' },
+        ],
+    });
+    assert.equal(three.count, 3);
+    assert.equal(three.total, 3);
+    assert.equal(three.entries.length, 3);
+});
+
+test('★ T9 视图：已答的不算进「还有 N 个问题」（投影的 pendingCount 含已答，不许直接用）', () => {
+    const view = formatPendingQuestionsView({
+        pendingCount: 2,
+        pending: [
+            { ...PENDING_ENTRY, callId: 'call-done', status: 'answered' },
+            PENDING_ENTRY,
+        ],
+    });
+    assert.equal(view.count, 1, '★ 还有 1 个问题（已答的那条不算）');
+    assert.equal(view.total, 2, '★ 投影给的那个总数（含已答）留在 total 里备查');
+});
+
+test('★ T9 视图：multiSelect 两种拼法都认（multiSelect 与 multi_select）', () => {
+    const camel = formatPendingQuestionsView({
+        pendingCount: 1,
+        pending: [{ ...PENDING_ENTRY, questions: [{ id: 'q1', question: 'x', multiSelect: true }] }],
+    });
+    assert.equal(camel.entries[0].questions[0].multiSelect, true);
+    const snake = formatPendingQuestionsView({
+        pendingCount: 1,
+        pending: [{ ...PENDING_ENTRY, questions: [{ id: 'q1', question: 'x', multi_select: true }] }],
+    });
+    assert.equal(snake.entries[0].questions[0].multiSelect, true);
+    const plain = formatPendingQuestionsView({
+        pendingCount: 1,
+        pending: [{ ...PENDING_ENTRY, questions: [{ id: 'q1', question: 'x' }] }],
+    });
+    assert.equal(plain.entries[0].questions[0].multiSelect, false, '★ 没写就是单选');
+});
+
+test('★ T9 入口文案：1 条 → 「还有 1 个问题」；3 条 → 「还有 3 个问题」', () => {
+    assert.equal(formatPendingEntryLabel(1), '还有 1 个问题');
+    assert.equal(formatPendingEntryLabel(3), '还有 3 个问题');
+    assert.equal(formatPendingEntryLabel(0), '待答问题（已全部回答）');
+});
+
+test('★ T9 答案数组：单选一个标签 / 多选多个 / 备注进 custom / 没答的题给空 selected', () => {
+    const answers = buildPendingAnswers(PENDING_ENTRY.questions, {
+        q1: { selected: ['按能自动化的排'], custom: '先做能自动化的' },
+        q2: { selected: ['清掉', '留着'] },
+    });
+    assert.equal(answers.length, 2, '★ 每道题一条');
+    assert.deepEqual(answers[0], { id: 'q1', selected: ['按能自动化的排'], custom: '先做能自动化的' });
+    assert.deepEqual(answers[1], { id: 'q2', selected: ['清掉', '留着'] });
+    // ★ 没答的题：空 selected、**不带** custom。
+    const blank = buildPendingAnswers(PENDING_ENTRY.questions, {});
+    assert.deepEqual(blank[0], { id: 'q1', selected: [] });
+    assert.equal('custom' in blank[0], false);
+});
+
+test('★ T9 提交结果：成功 / 失败（服务端给的中文原因原样带出来）', () => {
+    assert.deepEqual(readPendingAnswerOutcome({ ok: true }), { ok: true, error: '' });
+    assert.deepEqual(
+        readPendingAnswerOutcome({ ok: false, error: '这个问题已经不在待答清单里' }),
+        { ok: false, error: '这个问题已经不在待答清单里' },
+    );
+    assert.equal(readPendingAnswerOutcome(null).ok, false);
+});
+
+// ── 渲染 ────────────────────────────────────────────────────────────────────
+
+test('★ T9 渲染：没有待答问题 → **什么都不渲染**（不显示空条）', () => {
+    const { tree } = renderPending([
+        { sessionId: 's1', view: { sessionId: 's1', revision: 3 } },
+        true,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    assert.equal(tree, null, '★ 没有待答问题 → 这条不渲染（节点数 0）');
+});
+
+test('★ T9 渲染：1 条 / 3 条 → 入口显示对应数字', () => {
+    const one = renderPending([
+        { sessionId: 's1', view: PENDING_VIEW },
+        false,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    const toggle = one.nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+    assert.ok(toggle, '★ 有入口');
+    assert.ok(one.texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    assert.equal(toggle.props['data-count'], '1');
+    // ★ 没点开 → 清单区**不渲染**（不自动弹）。
+    assert.equal(one.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-list').length, 0);
+
+    const three = renderPending([
+        {
+            sessionId: 's1',
+            view: {
+                pendingCount: 3,
+                pending: [PENDING_ENTRY, { ...PENDING_ENTRY, callId: 'call-2' }, { ...PENDING_ENTRY, callId: 'call-3' }],
+            },
+        },
+        false,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    assert.ok(three.texts.includes('还有 3 个问题'), '★ 入口写「还有 3 个问题」');
+});
+
+test('★ T9 渲染：点开后是一列卡片，问题原文逐字出现、说明出现、备注框存在', () => {
+    const { nodes, texts } = renderPending([
+        { sessionId: 's1', view: PENDING_VIEW },
+        true,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    // ★ 清单区：可滚动（maxHeight + overflow auto），**零定位**。
+    const list = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-list');
+    assert.ok(list, '★ 点开才有清单区');
+    assert.equal(list.props.style.maxHeight, '320px');
+    assert.equal(list.props.style.overflowY, 'auto');
+    assert.equal(list.props.style.position, undefined, '★ 不许带定位');
+    // ★ 一张卡 = 一次提问（一个 callId）。
+    const cards = nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].props['data-call-id'], 'call-1');
+    // ★ 问题原文**逐字**出现。
+    assert.ok(texts.includes(QUESTION_TEXT), '★ 第一题原文逐字出现');
+    assert.ok(texts.includes(QUESTION_TEXT_2), '★ 第二题原文逐字出现');
+    // ★ 说明出现。
+    assert.ok(texts.includes(DETAIL_TEXT), '★ detail 出现');
+    // ★ 备注框存在（官方有 custom 字段 —— 别的插件删过它）。
+    const notes = nodes.filter((node) => node.props?.['data-role'] === 'pending-question-note');
+    assert.equal(notes.length, 2, '★ 每道题一个备注框');
+    assert.equal(notes[0].type, 'textarea');
+    // ★ 选项：单选 / 多选按 multiSelect 分。
+    const options = nodes.filter((node) => node.props?.['data-role'] === 'pending-option');
+    assert.equal(options.length, 4, '★ 四个选项（第一题两个 + 第二题两个）');
+    assert.equal(options[0].props.type, 'radio', '★ 第一题单选');
+    assert.equal(options[2].props.type, 'checkbox', '★ 第二题多选');
+});
+
+test('★ T9 渲染：已答的卡只读回看（不可再改、不可再提交）', () => {
+    const { nodes } = renderPending([
+        {
+            sessionId: 's1',
+            view: {
+                pendingCount: 2,
+                pending: [
+                    { ...PENDING_ENTRY, callId: 'call-done', status: 'answered' },
+                    PENDING_ENTRY,
+                ],
+            },
+        },
+        true,
+        {},
+        {},
+        { 'call-done': { q1: { selected: ['按你问的顺序排'], custom: '按问的顺序' } } },
+        '',
+    ]);
+    const cards = nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
+    assert.equal(cards.length, 2);
+    const answered = cards.find((node) => node.props['data-status'] === 'answered');
+    assert.ok(answered, '★ 已答的卡认得出来');
+    const flat = flatten(answered);
+    assert.equal(
+        flat.nodes.filter((node) => node.props?.['data-role'] === 'pending-submit').length,
+        0,
+        '★ 已答的卡不许有提交按钮',
+    );
+    assert.equal(
+        flat.nodes.filter((node) => node.props?.['data-role'] === 'pending-option').length,
+        0,
+        '★ 已答的卡不许还能改选项',
+    );
+    assert.equal(
+        flat.nodes.filter((node) => node.props?.['data-role'] === 'pending-question-note').length,
+        0,
+        '★ 已答的卡不许还能改备注',
+    );
+    assert.ok(
+        flat.nodes.some((node) => node.props?.['data-role'] === 'pending-answer'),
+        '★ 已答的卡是只读回看（有「你的回答」那一行）',
+    );
+    assert.ok(flat.texts.some((one) => one.includes('按你问的顺序排')), '★ 回看里能看到你当时选了什么');
+    assert.ok(flat.texts.some((one) => one.includes('按问的顺序')), '★ 回看里能看到你当时写的备注');
+    // ★ 没答的那张卡**仍然**有提交按钮（整屏只有一个）。
+    assert.equal(nodes.filter((node) => node.props?.['data-role'] === 'pending-submit').length, 1);
+});
+
+// ── 提交 ────────────────────────────────────────────────────────────────────
+
+test('★ T9 提交：请求体形状对（op / sessionId / callId / answers）', async () => {
+    const calls = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({ status: 200, json: () => Promise.resolve({ ok: true }) });
+    };
+    try {
+        const { react } = fakeReact([
+            { sessionId: 's1', view: PENDING_VIEW },
+            true,
+            { 'call-1': { q1: { selected: ['按能自动化的排'], custom: '先做能自动化的' } } },
+            {},
+            {},
+            '',
+        ]);
+        const element = createPendingQuestionsEntry(react)({ sessionId: 's1' });
+        const tree = element.type(element.props);
+        const { nodes } = flatten(tree);
+        const button = nodes.find((node) => node.props?.['data-role'] === 'pending-submit');
+        assert.ok(button, '★ 有提交按钮');
+        button.props.onClick();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(calls.length, 1, '★ 只发了一次请求');
+        assert.equal(calls[0].url, STATE_ROUTE_PATH, '★ 走状态路由的相对路径');
+        assert.equal(calls[0].init.method, 'POST');
+        const body = JSON.parse(calls[0].init.body);
+        assert.equal(body.op, GOAL_ASK_ANSWER_OP);
+        assert.equal(body.op, 'goal-ask-answer');
+        assert.equal(body.sessionId, 's1');
+        assert.equal(body.callId, 'call-1');
+        assert.equal(body.answers.length, 2, '★ 每道题一条');
+        assert.deepEqual(body.answers[0], { id: 'q1', selected: ['按能自动化的排'], custom: '先做能自动化的' });
+        assert.deepEqual(body.answers[1], { id: 'q2', selected: [] }, '★ 没答的题给空 selected 且不带 custom');
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+test('★ T9 提交失败：显示服务端给的中文原因，已填的内容**保留**', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = () => Promise.resolve({
+        status: 400,
+        json: () => Promise.resolve({ ok: false, error: '这个问题已经不在待答清单里' }),
+    });
+    try {
+        const { react, setters } = fakeReact([
+            { sessionId: 's1', view: PENDING_VIEW },
+            true,
+            { 'call-1': { q1: { selected: ['按能自动化的排'], custom: '先做能自动化的' } } },
+            {},
+            {},
+            '',
+        ]);
+        const element = createPendingQuestionsEntry(react)({ sessionId: 's1' });
+        const tree = element.type(element.props);
+        const { nodes } = flatten(tree);
+        nodes.find((node) => node.props?.['data-role'] === 'pending-submit').props.onClick();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // ★ 错误状态（钩子顺序：view / open / drafts / errors / sent / busy ⇒ errors 是第 4 个）。
+        const errorWrites = setters.filter((one) => one.index === 3);
+        assert.ok(errorWrites.length > 0, '★ 写了错误状态');
+        assert.equal(
+            errorWrites[errorWrites.length - 1].value['call-1'],
+            '这个问题已经不在待答清单里',
+            '★ 显示的是服务端给的中文原因',
+        );
+        // ★ 已填的内容没被清掉（drafts 那个 setter 一次都不许被叫）。
+        assert.equal(
+            setters.filter((one) => one.index === 2).length,
+            0,
+            '★ 失败不许清空已填的内容',
+        );
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+test('★ T9 渲染：失败原因显示在那张卡上（pending-error）', () => {
+    const { nodes, texts } = renderPending([
+        { sessionId: 's1', view: PENDING_VIEW },
+        true,
+        {},
+        { 'call-1': '这个问题已经不在待答清单里' },
+        {},
+        '',
+    ]);
+    const error = nodes.find((node) => node.props?.['data-role'] === 'pending-error');
+    assert.ok(error, '★ 有失败原因那一行');
+    assert.equal(error.props.role, 'alert');
+    assert.ok(texts.includes('这个问题已经不在待答清单里'), '★ 中文原因逐字显示');
+});
+
+// ── 注册 ────────────────────────────────────────────────────────────────────
+
+test('★ T9 入口注册在 conversation.input.dock（不碰 composer.dock）', () => {
+    const injections = [];
+    const registrations = [];
+    const ctx = cordisLikeCtx({
+        slots: {
+            inject: (slot, callback) => { injections.push(slot); callback(); },
+            register: (options, component) => { registrations.push({ options, component }); return () => {}; },
+        },
+        locale: { register: () => {}, bind: () => () => '目标' },
+    }, ['slots', 'locale']);
+    assert.equal(registerGoalContract(ctx, { createElement: () => null }), true);
+    const entry = registrations.find((item) => item.options.id === GOAL_PENDING_ENTRY_ID);
+    assert.ok(entry, '★ 注册了「待答问题清单」入口');
+    assert.equal(entry.options.name, GOAL_PENDING_SLOT);
+    assert.equal(entry.options.name, 'conversation.input.dock');
+    assert.equal(entry.options.order, GOAL_PENDING_ENTRY_ORDER);
+    assert.equal(entry.options.order, 8);
+    assert.equal(typeof entry.component, 'function');
+    // ★ 进度条仍在 composer.dock（一个屏幕不许两个进度）。
+    const progress = registrations.find((item) => item.options.id === 'dsh-goal-contract-progress');
+    assert.ok(progress, '★ 进度条条目还在');
+    assert.equal(progress.options.name, 'conversation.composer.dock');
+});
+
+// ── T22：挂载时**主动取一次**数据（真机「还有 N 个问题」从来不出现的根因） ─────────
+//
+// ★ 真机现象：用户重启 DSH 后调 goal_ask 挂了一个问题，输入框上方**没有**「还有 N 个问题」。
+// ★ 根因：`state` 只在投影订阅的回调里被赋值，而渲染出口是
+//   `if (state === null || state.sessionId !== sessionId) return null;`
+//   —— 订阅回调**永远不来**时（真实宿主里取不到当前视图），`state` 永远停在 null ⇒ 整块不渲染。
+// ★ 修法：挂载时**自己先取一次**（快照 → 状态路由兜底），不许只等推送。
+// ★ 下面的用例 A 就是这条 bug 的守卫：**改之前必须红、改之后必须绿**。
+
+/** 造一个**不带 getSnapshot**、订阅回调**永不触发**的假 face（真宿主里最难看的那种）。 */
+function faceWithoutSnapshot() {
+    return {
+        // ★ 没有 getSnapshot —— 订阅末尾那次「主动取快照」什么也拿不到。
+        subscribe: () => () => {},
+    };
+}
+
+/** 造一份 props，把上面那个假 face 交给组件（走 props.session.projections.faceOf）。 */
+function propsWithFace(face, sessionId = 's1') {
+    return {
+        sessionId,
+        session: { projections: { faceOf: () => face } },
+    };
+}
+
+test('★ T22 用例 A：假 face 不带 getSnapshot 且订阅回调永不触发 → 靠状态路由兜底也要渲染出入口', async () => {
+    const calls = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({
+            status: 200,
+            json: () => Promise.resolve({
+                ok: true,
+                sessionId: 's1',
+                // ★ 服务端投影算好的两个键（与投影视图同形）。
+                pendingCount: 1,
+                pending: [PENDING_ENTRY],
+            }),
+        });
+    };
+    try {
+        const face = faceWithoutSnapshot();
+        const { firstTree, tree, texts, nodes } = await mountPending(
+            [null, false, {}, {}, {}, ''],
+            propsWithFace(face),
+        );
+        assert.equal(firstTree, null, '★ 第一拍还没取到数 → 不渲染');
+        assert.ok(calls.length >= 1, '★ 挂载时真的发了取数请求');
+        assert.equal(calls[0].url, STATE_ROUTE_PATH, '★ 走状态路由的相对路径');
+        assert.equal(calls[0].init.method, 'POST');
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        assert.ok(toggle, '★ 兜底取到数之后，入口渲染出来了（订阅没推也照样有）');
+        assert.equal(toggle.props['data-count'], '1');
+        assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+test('★ T22 用例 B（回归）：假 face 带 getSnapshot 且 pendingCount=2 → 正常渲染入口', async () => {
+    const view = {
+        pendingCount: 2,
+        pending: [PENDING_ENTRY, { ...PENDING_ENTRY, callId: 'call-2' }],
+    };
+    const face = {
+        getSnapshot: () => view,
+        subscribe: () => () => {},
+    };
+    const { tree, texts, nodes } = await mountPending(
+        [null, false, {}, {}, {}, ''],
+        propsWithFace(face),
+    );
+    assert.ok(tree, '★ 有入口可渲染');
+    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+    assert.ok(toggle, '★ 有入口');
+    assert.equal(toggle.props['data-count'], '2');
+    assert.ok(texts.includes('还有 2 个问题'), '★ 入口写「还有 2 个问题」');
+});
+
+test('★ T22 用例 C：两条路都取不到 → 仍然不渲染（不许出空壳、不许报错刷屏）', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = () => Promise.resolve({
+        status: 500,
+        json: () => Promise.resolve({ ok: false, error: 'boom' }),
+    });
+    try {
+        const face = faceWithoutSnapshot();
+        const { tree, nodes } = await mountPending(
+            [null, false, {}, {}, {}, ''],
+            propsWithFace(face),
+        );
+        assert.equal(tree, null, '★ 取不到数 → 这条不渲染（没有空壳）');
+        assert.equal(
+            nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-toggle').length,
+            0,
+            '★ 不许渲染出空壳入口',
+        );
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+// ── T26：会话 id 拿不到时的回落（真机「入口从来不显示」的根因） ────────────────
+//
+// ★ 真机现象：待答问题清单的入口在真机上**从来不显示**（调 goal_ask 挂了问题，输入框上方也没有「还有 N 个问题」）。
+// ★ 根因：宿主渲染这个槽时**不传**会话 id（本仓同步按钮的注释原文：
+//   「composer.dock 那个槽，宿主渲染时不传会话 id（源码：`renderSlot("conversation.composer.dock", {})` —— 空对象），
+//     而状态路由必须要会话 id 才给得出契约」），
+//   而清单入口只用了 `resolveSessionId(props)`（只看 props）⇒ sessionId 是空串
+//   ⇒ 状态路由请求发不出去、投影面 `faceOf('')` 也解析不到
+//   ⇒ 两条取数路都断 ⇒ state 永远 null ⇒ 整块不渲染。
+// ★ 修法（与同步按钮 / 进度条**同一套**）：`resolveGoalProgressSessionId(props)`
+//   （先看 props，再回落模块级记着的那个）＋ `rememberGoalSessionId(sessionId)`（顺手记住它）。
+//
+// ★ 下面的用例 E 就是这条 bug 的守卫：**改之前必须红、改之后必须绿**。
+
+/**
+ * 拿一份**全新的** `src/client.js` 模块实例（模块级状态是干净的）。
+ *
+ * ★ 为什么必须新实例：`latestGoalSessionId` 是**模块级**的（记「最近一次见到的会话 id」），
+ *   同一份实例里记过一次就再也清不掉（`rememberGoalSessionId('')` 会被忽略 —— 空串不算）。
+ *   用例 D / E 要分别断言「模块级**没**记过」和「模块级**记过**」，
+ *   ⇒ 各自要一份干净实例（ESM 里换个查询串就是一个新实例；src/client.js 零 import，不会带出别的副作用）。
+ */
+async function freshClientModule(tag) {
+    return import(`../src/client.js?fresh=${tag}`);
+}
+
+test('★ T26 用例 D：props 是空对象、模块级也没记过会话 id → 入口不渲染（现状）', async () => {
+    const mod = await freshClientModule('t26-d');
+    // ★ 前置条件钉死：这份实例的模块级**确实没记过**会话 id。
+    assert.equal(mod.resolveGoalProgressSessionId({}), '', '★ 模块级没记过会话 id');
+    const calls = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({
+            status: 500,
+            json: () => Promise.resolve({ ok: false, error: 'boom' }),
+        });
+    };
+    try {
+        const { tree, nodes } = await mountPending(
+            [null, false, {}, {}, {}, ''],
+            {},
+            mod.createPendingQuestionsEntry,
+        );
+        assert.equal(tree, null, '★ 拿不到会话 id ⇒ 整块不渲染（没有空壳）');
+        assert.equal(
+            nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-toggle').length,
+            0,
+            '★ 不许渲染出空壳入口',
+        );
+        assert.equal(calls.length, 0, '★ 没有会话 id ⇒ 取数请求发不出去（一条都不该发）');
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+test('★ T26 用例 E：props 是空对象、但模块级已经记过会话 id（同步按钮先渲染过）→ 入口渲染出来', async () => {
+    const mod = await freshClientModule('t26-e');
+    // ★ 模拟「同一屏里同步按钮先渲染过」：它会调 rememberGoalSessionId 把会话 id 记进模块级。
+    mod.rememberGoalSessionId('s-1');
+    assert.equal(mod.resolveGoalProgressSessionId({}), 's-1', '★ 模块级记着会话 id');
+    const calls = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({
+            status: 200,
+            json: () => Promise.resolve({
+                ok: true,
+                sessionId: 's-1',
+                // ★ 服务端投影算好的两个键（与投影视图同形）。
+                pendingCount: 1,
+                pending: [PENDING_ENTRY],
+            }),
+        });
+    };
+    try {
+        const { firstTree, tree, texts, nodes } = await mountPending(
+            [null, false, {}, {}, {}, ''],
+            {},
+            mod.createPendingQuestionsEntry,
+        );
+        assert.equal(firstTree, null, '★ 第一拍还没取到数 → 不渲染');
+        assert.ok(calls.length >= 1, '★ 挂载时真的发了取数请求（会话 id 拿到了）');
+        assert.equal(calls[0].url, STATE_ROUTE_PATH, '★ 走状态路由的相对路径');
+        assert.equal(calls[0].init.method, 'POST');
+        assert.ok(
+            String(calls[0].init.body).includes('s-1'),
+            '★ 请求带上模块级记着的那个会话 id',
+        );
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        assert.ok(toggle, '★ 拿到会话 id ⇒ 入口渲染出来了');
+        assert.equal(toggle.props['data-count'], '1');
+        assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+// ── T27：空数组被当成「取到了」⇒ 兜底路「假成功」 ────────────────────────────────
+//
+// ★ 真机现象：待答问题清单的入口在真机上**从来不显示**（调 goal_ask 挂了问题，
+//   输入框上方也没有「还有 N 个问题」）。
+// ★ 根因（主代理用真实源码跑出来证明过，直接采信）：
+//   `hasPendingQuestionsInfo` 把「**空数组**」也判成「这份数据说得了待答的事」
+//   （`if (Array.isArray(view.pending)) return true;` —— 空数组也返回 true），
+//   而 T23 给状态路由加的兜底在服务端**读不到**待答问题时回的正是
+//   `{pendingCount: 0, pending: []}`（服务端投影句柄是**异步**注册的，
+//     注册完成前 `readPendingEntries` 直接返回 `[]`）。
+// ★ 链路（两条坏处叠在一起）：
+//   ① 状态路由回空数组 → 客户端判真、写进 state →
+//      渲染出口 `pending.entries.length === 0` ⇒ **什么都不渲染**；
+//   ② 更要命：`applyView` 的守卫「已经有**带待答信息**的视图了 → 不覆盖」也被这份
+//      空数组满足了 ⇒ 之后订阅推来的**真视图**被挡掉 ⇒ 入口永远不出现
+//      ⇒ **兜底路「假成功」**：既不再走别的路，也不会重取
+//         （`useEffect` 依赖只有 `[sessionId]`，订阅也不会因空数组再触发）。
+// ★ 修法：只有**真有待答条目**才算「说得了待答的事」
+//   （`pending` 是数组 ⇒ 长度必须 > 0；没有 `pending` 键 ⇒ `pendingCount` 必须 > 0）。
+// ★ 下面的用例 F（改之前必须红）、G（回归）、H（不许被空数组卡死）就是这条 bug 的守卫。
+
+test('★ T27 用例 F：兜底回 {pendingCount: 0, pending: []}（服务端读不到时的形状）→ 不算「说得了待答的事」', () => {
+    assert.equal(
+        hasPendingQuestionsInfo({ pendingCount: 0, pending: [] }),
+        false,
+        '★ 空数组 + 0 ⇒ 说不了待答的事（**这条改之前必须红**：以前空数组也返回 true）',
+    );
+    assert.equal(hasPendingQuestionsInfo({ pending: [] }), false, '★ 只有空数组 ⇒ 说不了');
+    assert.equal(hasPendingQuestionsInfo({ pendingCount: 0 }), false, '★ 只有 0 ⇒ 说不了');
+    assert.equal(hasPendingQuestionsInfo({}), false, '★ 两个键都没有 ⇒ 说不了');
+    assert.equal(hasPendingQuestionsInfo(null), false, '★ 不是对象 ⇒ 说不了');
+    assert.equal(hasPendingQuestionsInfo('x'), false, '★ 不是对象 ⇒ 说不了');
+    assert.equal(hasPendingQuestionsInfo([]), false, '★ 数组不是「普通对象」⇒ 说不了');
+});
+
+test('★ T27 用例 G（回归）：真有两条待答 ⇒ 仍然算「说得了待答的事」', () => {
+    const view = { pendingCount: 2, pending: [PENDING_ENTRY, { ...PENDING_ENTRY, callId: 'call-2' }] };
+    assert.equal(hasPendingQuestionsInfo(view), true, '★ 有真条目 ⇒ 说得了待答的事');
+    assert.equal(formatPendingQuestionsView(view).entries.length, 2, '★ 而且渲染时真的画得出两张卡');
+    assert.equal(hasPendingQuestionsInfo({ pendingCount: 1, pending: [PENDING_ENTRY] }), true, '★ 一条也是真条目');
+    // ★ 没有 `pending` 键时看 `pendingCount`（那是唯一能说明「有东西」的信号）。
+    assert.equal(hasPendingQuestionsInfo({ pendingCount: 3 }), true, '★ 只有计数也是「有东西」');
+});
+
+/**
+ * 一个**带状态**的假 React：setState 立刻改状态，updater 拿到的是**最新**状态。
+ *
+ * ★ 为什么上面的 fakeReact 不够用：那个的 setter 闭包里存的是**渲染那一刻**的值，
+ *   多次 setState 时后一次 updater 拿到的 prev 还是**旧值** ——
+ *   而真 React 里后一次拿到的是**前一次的结果**。
+ *   用例 H 要测的恰恰是「前一次写进 state 的东西会不会挡住后一次」，
+ *   所以这里必须按真 React 来（不然这条 bug 在替身上根本复现不出来）。
+ */
+function liveReact(initialStates) {
+    const state = [...initialStates];
+    const effects = [];
+    let index = 0;
+    const react = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => {
+            const i = index++;
+            if (state[i] === undefined) state[i] = initial;
+            const setter = (next) => {
+                // ★ updater 拿到的是**最新**状态（真 React 的语义）。
+                const value = typeof next === 'function' ? next(state[i]) : next;
+                state[i] = value;
+            };
+            return [state[i], setter];
+        },
+        useEffect: (fn) => { effects.push(fn); },
+    };
+    return {
+        react,
+        state,
+        effects,
+        /** 渲染一拍（钩子序号归零 —— 真 React 每次渲染都按顺序重放钩子）。 */
+        render: (component, props) => {
+            index = 0;
+            const element = component(props);
+            return element.type(element.props);
+        },
+    };
+}
+
+test('★ T27 用例 H：兜底取数拿到空数组后，订阅推来的真视图仍能渲染出入口（不许被空数组卡死）', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = () => Promise.resolve({
+        status: 200,
+        json: () => Promise.resolve({
+            ok: true,
+            sessionId: 's1',
+            // ★ 兜底回的就是这个形状（服务端读不到待答问题）。
+            pendingCount: 0,
+            pending: [],
+        }),
+    });
+    try {
+        let subscriber = null;
+        const face = {
+            // ★ 快照取不到（真机最难看的那种）⇒ 只能靠状态路由兜底。
+            getSnapshot: () => undefined,
+            // ★ 订阅回调扣下来，等会儿推真视图。
+            subscribe: (cb) => { subscriber = cb; return () => {}; },
+        };
+        const props = propsWithFace(face);
+        const host = liveReact([null, false, {}, {}, {}, '']);
+        const component = createPendingQuestionsEntry(host.react);
+        // 第一拍：挂载（副作用里订阅 + 兜底取数）。
+        const firstTree = host.render(component, props);
+        assert.equal(firstTree, null, '★ 第一拍还没取到数 → 不渲染');
+        for (const fn of host.effects) fn();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // 兜底回的是空数组 ⇒ 现在还**不该**有入口（真 React 里 setState 会触发重渲染）。
+        const afterFallback = host.render(component, props);
+        assert.equal(afterFallback, null, '★ 兜底回空数组 ⇒ 这时候不渲染入口（还没有真条目）');
+        // 之后订阅推来**真视图**（服务端投影句柄注册完成 ⇒ 有真条目了）。
+        subscriber({ sessionId: 's1', pendingCount: 1, pending: [PENDING_ENTRY] });
+        const tree = host.render(component, props);
+        const { nodes, texts } = flatten(tree);
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        assert.ok(toggle, '★ 空数组没把后来的真视图挡住 ⇒ 入口渲染出来了');
+        assert.equal(toggle.props['data-count'], '1');
+        assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+        assert.equal(host.state[0].view.pending.length, 1, '★ state 里存的是**真**视图（不是那份空数组）');
+    } finally {
+        globalThis.fetch = original;
+    }
+});

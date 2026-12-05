@@ -61,7 +61,16 @@ import {
     normalizeMilestone,
 } from './rules.js';
 
+// ★★ t13（拆环）：契约「是不是空的」判断搬到**叶子模块** contract-empty.js ——
+//   本文件与 rules.js 互相 import 会成环，而 rules.js 那边也要用同一个判断，
+//   所以真身放叶子模块，本文件与 rules.js 都从它拿（环就断了）。
+import { CONTRACT_FIELDS, contractIsEmpty } from './contract-empty.js';
+
 export { reducePhaseTrail };
+
+// ★★ t13（拆环）：这两个符号的**真身**在 contract-empty.js，本文件继续转出 ——
+//   对外入口一个都不变（src/index.js / src/tools.js 一个字都不用改）。
+export { CONTRACT_FIELDS, contractIsEmpty };
 
 // ★★ t83：两层验收的形状助手（对外一个入口，免得各处 import 路径写错）。
 // ★★ t85（F-3）：milestonesDeclaredDone 也归这一族 —— 它同样是「读契约里的里程碑」的形状助手，
@@ -1033,9 +1042,6 @@ export const REASON_MIN_LENGTH = 8;
 /** 没有会话上下文时的兜底 goal id。 */
 export const DEFAULT_GOAL_ID = 'default';
 
-/** 契约的四段。 */
-export const CONTRACT_FIELDS = Object.freeze(['objective', 'allow', 'deny', 'acceptance']);
-
 /** storage-domain 里的域名（宿主已打开同名域时直接用它）。 */
 export const DOMAIN_NAME = 'dsh-goal-contract';
 
@@ -1124,19 +1130,6 @@ export function normalizeContract(input, base = null) {
             input.acceptance === undefined ? acceptanceItems(source.acceptance) : input.acceptance,
         ),
     };
-}
-
-/**
- * 契约是否「什么内容都没有」。
- * @param {Contract|null} contract
- * @returns {boolean}
- */
-export function contractIsEmpty(contract) {
-    if (!contract) return true;
-    if (String(contract.objective ?? '').trim() !== '') return false;
-    return CONTRACT_FIELDS
-        .filter((field) => field !== 'objective')
-        .every((field) => (contract[field]?.length ?? 0) === 0);
 }
 
 /**

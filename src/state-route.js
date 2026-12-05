@@ -86,6 +86,18 @@ export const APPROVAL_CHOICE_DENY = 'not-allowed';
 export const APPROVAL_DECISION_OP = 'approval-allow';
 
 /**
+ * ★★ 待答问题的答案写回：面板在「待答问题清单」点提交后发过来的那个 op。
+ *
+ * ★ 请求体：{ op, sessionId, callId, answers: [{ id, selected?, custom? }] }
+ *   —— `callId` 是那次提问的调用 id（面板从投影的 pending 里拿），
+ *   `answers[].id` 对回每一条原问题（跟 goal_ask 里的问题 id 同一个）。
+ */
+export const GOAL_ASK_ANSWER_OP = 'goal-ask-answer';
+
+/** 答案通道没接上（服务端没有那个回调）—— 不许静默成功。 */
+export const ANSWER_CHANNEL_MISSING_ERROR = '答案通道没接上';
+
+/**
  * 会话级「同步目标」开关的文件名（与账本、人话附注同在插件状态目录下）。
  *
  * ★ 为什么单独一个文件、而不是塞进账本：
@@ -234,6 +246,13 @@ export const CRITIC_MODEL_MAX_LENGTH = 120;
 export const CRITIC_ROUNDS_MIN = 1;
 export const CRITIC_ROUNDS_MAX = 1000;
 
+/** 二审「单次超时」（毫秒）的合法范围。
+ *  ★ 上限与 `src/critic.js` 的 `CRITIC_TIMEOUT_MAX_MS` 是同一个值
+ *    （状态路由是**独立模块**、不 import critic.js —— 只能各留一份）。
+ *  ★ 上限 10 分钟：再大没有意义 —— 单次调用挂住那么久只会把整条会话卡死。 */
+export const CRITIC_TIMEOUT_MIN_MS = 1;
+export const CRITIC_TIMEOUT_MAX_MS = 600000;
+
 /**
  * 解析二审配置写入路由的请求体（**完全不可信**，逐项严查）。
  *
@@ -269,7 +288,7 @@ export function parseCriticConfigRequestBody(raw) {
     // ★ 白名单：多一个不认识的字段都拒绝（防止偷偷塞别的字段）。
     //   ★★ t23：`routeExtract`（面板「路由抽取模型」那一路）也在白名单里 ——
     //   它跟二审那组**互不影响**，落在**自己的字段**上。
-    const allowed = ['enabled', 'provider', 'model', 'reasoningEffort', 'fallback', 'rounds', 'routeExtract'];
+    const allowed = ['enabled', 'provider', 'model', 'reasoningEffort', 'fallback', 'rounds', 'timeoutMs', 'routeExtract'];
     for (const key of keys) {
         if (!allowed.includes(key)) {
             return { ok: false, error: 'unexpected-fields', status: 400 };
@@ -362,6 +381,18 @@ export function parseCriticConfigRequestBody(raw) {
     if (whole !== rounds || whole < CRITIC_ROUNDS_MIN || whole > CRITIC_ROUNDS_MAX) {
         return { ok: false, error: 'invalid-rounds', status: 400 };
     }
+    // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+    //   ★ **可选**：不带这个键 = 沿用现值；带了但不是正数 / 超过上限 ⇒ 400 拒收
+    //     （不许悄悄存一个怪值 —— 那会让二审等一个离谱的时间）。
+    let timeoutMs = null;
+    if (parsed.timeoutMs !== undefined) {
+        const rawTimeout = parsed.timeoutMs;
+        if (typeof rawTimeout !== 'number' || !Number.isFinite(rawTimeout)
+            || rawTimeout < CRITIC_TIMEOUT_MIN_MS || rawTimeout > CRITIC_TIMEOUT_MAX_MS) {
+            return { ok: false, error: 'invalid-timeout', status: 400 };
+        }
+        timeoutMs = Math.floor(rawTimeout);
+    }
     // ★ 兜底路线：三件套，可省略（省略 = 不单独配兜底）。
     let fallback = null;
     if (parsed.fallback !== undefined && parsed.fallback !== null) {
@@ -388,6 +419,8 @@ export function parseCriticConfigRequestBody(raw) {
             reasoningEffort,
             fallback,
             rounds: whole,
+            // ★ 二审的单次超时（毫秒）：**「带了才带出去」**（没带 = 沿用现值）。
+            ...(timeoutMs === null ? {} : { timeoutMs }),
             // ★ 完整保存时也把开关带上（面板可能一次改完所有字段）。
             ...(typeof parsed.enabled === 'boolean' ? { enabled: parsed.enabled } : {}),
             // ★★ t23：路由抽取那一路**单独**一个字段（不覆盖二审那组）。
@@ -1844,7 +1877,60 @@ export function parseInterruptPatch(rawInterrupt, currentInterrupt = null) {
     return out;
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot } = {}) {
+/**
+ * 取「待答问题」的标题（面板/摘要用）。
+ *
+ * ★ 规则与 src/projection.js 的 `pendingTitleOf` **逐字一致**：
+ *   取第一条有正文的那个问题的 `question`；没有正文就退到它的 `header`；
+ *   再没有就是空串。**不取时间、不取顺序号** ⇒ 同一个状态永远算出同一个标题。
+ *
+ * ★ 为什么这里**再写一份**（而不是从 projection.js import）：
+ *   依赖方向是 `projection.js → state-route.js`（投影要用 buildStatePayload），
+ *   反过来 import 就成了**环** —— 本仓有 test/no-circular-import.test.mjs 守着，
+ *   环一回来当场变红。所以这份是**镜像**：改投影那边时这两处要一起改。
+ *
+ * @param {unknown} questions 问题数组。
+ * @returns {string} 标题（可能是空串）。
+ */
+function pendingTitleOf(questions) {
+    if (!Array.isArray(questions)) return '';
+    for (const one of questions) {
+        if (!one || typeof one !== 'object') continue;
+        if (typeof one.question === 'string' && one.question !== '') return one.question;
+        if (typeof one.header === 'string' && one.header !== '') return one.header;
+    }
+    return '';
+}
+
+/**
+ * 把「待答问题清单」归一成面板要用的形状（**纯函数**）。
+ *
+ * ★ 形状与 src/projection.js 的 `pendingSummaryOf` 一致（客户端
+ *   `formatPendingQuestionsView` 按这个形状读）：每条 `{ callId, status, title, questions }`。
+ * ★ **一个字的时间都不带**（`at` / `ageText` 之类一律不许进来）：
+ *   带派生时间的话每次读都不一样 ⇒ 客户端会一直重渲染。
+ * ★ 题目数组是**原样副本**（一字不改、不裁剪、不补键）—— 答题界面靠它画题。
+ *
+ * @param {unknown} raw 待答清单（数组；也认 `{ pending: [...] }` 这种已归一过的形状）。
+ * @returns {{pendingCount: number, pending: Array<{callId: string, status: string, title: string, questions: any[]}>}}
+ */
+function buildPendingQuestionsPayload(raw) {
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.pending) ? raw.pending : []);
+    const pending = [];
+    for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const questions = Array.isArray(item.questions) ? item.questions.slice() : [];
+        pending.push({
+            callId: String(item.callId ?? ''),
+            status: String(item.status ?? 'pending'),
+            title: pendingTitleOf(questions),
+            questions,
+        });
+    }
+    return { pendingCount: pending.length, pending };
+}
+
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending } = {}) {
     // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
     //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
     //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
@@ -1923,6 +2009,14 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         // ★★ t4：审批卡片的「待拍板」条目（**面板按这个字段名读**）：
         //   没有待拍板 → null（面板就不显示那张卡）。
         approvalPending: approvalPending ?? null,
+        // ★★ 待答问题清单（客户端「还有 N 个问题」的那两个键：pendingCount + pending）。
+        //   数据来自新回调 `listPendingQuestions(sessionId)`（路由那边取，这里只收数据）。
+        //   ★ **只有显式传了 pending 才带这两个键** ——
+        //     投影那条路（src/projection.js 的 readGoalContractState）**故意不传**：
+        //     它的载荷一个字都不许变（投影的 wire 视图在「没有待答问题」时直接把载荷
+        //     当视图返回；载荷里多了这两个键，客户端就会误判「这份数据说得了待答的事」
+        //     ⇒ 面板挂载时那条兜底取数的路会被跳过 ⇒ 真机上「还有 N 个问题」出不来）。
+        ...(pending === undefined ? {} : buildPendingQuestionsPayload(pending)),
         // ★ 契约保鲜（第⑦条）：用户发过话但还没对账 → 面板亮红。
         //   判据来自账本里的自动欠账（kind=owe、source=auto、内容含「契约对账」），
         //   所以它是**纯数据推导**，不依赖内存状态（重启后仍在）。
@@ -1974,6 +2068,15 @@ export function createStateRouteHandler({
     //   allowApprovalDecision：`(sessionId, choice) => {ok, pending, …}`（记录这次拍板）。
     approvalPending = null,
     allowApprovalDecision = null,
+    // ★★ 待答问题的答案写回（t5）：把答案用 agent.steer 送回模型。
+    //   签名：`(sessionId, callId, answers) => {ok: boolean, error?: string}`
+    //   —— **不抛**（抛出来会打穿路由）；失败一律回 {ok:false, error:'<中文原因>'}。
+    answerGoalQuestion = null,
+    // ★★ 待答问题清单（**只读**，面板「还有 N 个问题」的那两个键的数据源）。
+    //   签名：`(sessionId) => Array<{callId, status, questions}>`（也可以是 Promise）。
+    //   ★ **不抛**：抛出来会打穿整条状态路由 —— 读不到就当「没有待答问题」
+    //     （路由照常回 200 + `pendingCount: 0` / `pending: []`）。
+    listPendingQuestions = null,
     // ★ 闸的诊断读数（只读）：真机上判断「自动续轮算不算用户发话」靠它。
     goalGateDebug = null,
     syncStore = null,
@@ -2099,6 +2202,28 @@ export function createStateRouteHandler({
                 `[dsh-goal-contract] 轮次控制配置读取失败（按没有处理）: ${error?.message ?? error}`,
             );
             return null;
+        }
+    };
+    /**
+     * 取这个会话的**待答问题清单**（**容错**：读不到 / 抛错都当「没有」）。
+     *
+     * ★ 这一环是**只读旁路**：它挂了不该让整条状态路由 500 ——
+     *   面板的其它数据（契约、台账、欠账）还在。所以回调抛错只降级成空清单。
+     * ★ 回调没接上（null）也一样：空清单（面板就当「没有待答问题」）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {Promise<any[]>} 待答清单（读不到 → 空数组）。
+     */
+    const loadPendingQuestions = async (sessionId) => {
+        if (typeof listPendingQuestions !== 'function') return [];
+        try {
+            const value = await listPendingQuestions(sessionId);
+            return Array.isArray(value) ? value : [];
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-contract] 待答问题清单读取失败（按没有处理）: ${error?.message ?? error}`,
+            );
+            return [];
         }
     };
     /**
@@ -2989,6 +3114,64 @@ export function createStateRouteHandler({
                 //   ★ 为什么不用宿主的 `{kind:'ask'}`：本机会话审批策略是 never，
                 //     宿主会把 ask 确定性判成 rejected，用户根本看不到卡。
                 //     所以点头这件事由插件自己的面板卡片完成，这里只负责「记下这个点头」。
+                if (probe.op === GOAL_ASK_ANSWER_OP) {
+                    // ★★ 待答问题的答案 → 送回模型（只走 steer 这一条路）。
+                    //   校验：sessionId / callId 非空、answers 是数组、每条 id 非空。
+                    const answerSessionId = typeof probe.sessionId === 'string' ? probe.sessionId.trim() : '';
+                    const answerCallId = typeof probe.callId === 'string' ? probe.callId.trim() : '';
+                    if (answerSessionId === '') {
+                        res.statusCode = 400;
+                        res.end(JSON.stringify({ ok: false, error: '请求里没有会话 id' }));
+                        return undefined;
+                    }
+                    if (answerCallId === '') {
+                        res.statusCode = 400;
+                        res.end(JSON.stringify({ ok: false, error: '请求里没有那条提问的 id' }));
+                        return undefined;
+                    }
+                    if (!Array.isArray(probe.answers)) {
+                        res.statusCode = 400;
+                        res.end(JSON.stringify({ ok: false, error: '答案必须是一个数组' }));
+                        return undefined;
+                    }
+                    for (const one of probe.answers) {
+                        const answerId = typeof one?.id === 'string' ? one.id.trim() : '';
+                        if (answerId === '') {
+                            res.statusCode = 400;
+                            res.end(JSON.stringify({ ok: false, error: '有一条答案缺 id（答案要靠它对回原问题）' }));
+                            return undefined;
+                        }
+                    }
+                    // ★ 回调没接上 ⇒ **明说**，不许静默成功（面板会以为答案送到了）。
+                    if (typeof answerGoalQuestion !== 'function') {
+                        res.statusCode = 400;
+                        res.end(JSON.stringify({ ok: false, error: ANSWER_CHANNEL_MISSING_ERROR }));
+                        return undefined;
+                    }
+                    let answerOutcome = null;
+                    try {
+                        answerOutcome = await answerGoalQuestion(answerSessionId, answerCallId, probe.answers);
+                    } catch (error) {
+                        // ★ 回调抛错 ⇒ **绝不打穿路由**（路由一崩，整条状态路由都没了）。
+                        logger?.warn?.('[dsh-goal-contract] 答案写回失败: ' + (error?.message ?? error));
+                        res.statusCode = 400;
+                        res.end(JSON.stringify({ ok: false, error: '答案发送失败：' + (error?.message ?? error) }));
+                        return undefined;
+                    }
+                    if (!answerOutcome || answerOutcome.ok !== true) {
+                        // ★ 那条提问已经不在待答清单里 ⇒ 404（其余失败 ⇒ 400）。
+                        const failureStatus = Number(answerOutcome?.status) === 404 ? 404 : 400;
+                        res.statusCode = failureStatus;
+                        res.end(JSON.stringify({
+                            ok: false,
+                            error: String(answerOutcome?.error ?? '答案发送失败'),
+                        }));
+                        return undefined;
+                    }
+                    res.statusCode = 200;
+                    res.end(JSON.stringify({ ok: true }));
+                    return undefined;
+                }
                 if (probe.op === 'goal-change-allow') {
                     const method = String(req?.method ?? 'GET').toUpperCase();
                     if (method !== 'POST') {
@@ -3186,6 +3369,9 @@ export function createStateRouteHandler({
                 approvalPending: typeof approvalPending === 'function'
                     ? (approvalPending(wanted) ?? null)
                     : null,
+                // ★★ 待答问题清单（面板「还有 N 个问题」的数据源）。
+                //   ★ 读不到 / 抛错 → 空清单（**绝不让整条路由 500**）。
+                pending: await loadPendingQuestions(wanted),
                 // ★ 闸的诊断读数（只读）：`spokeThisTurn` 用来在真机上判断
                 //   「自动续轮（goal round）算不算用户发话」——如果它一直是 true，
                 //   说明续轮也触发 `agent/inbox/claimed`，闸会被架空，必须改判据。
@@ -3249,6 +3435,16 @@ export function registerStateRoute(ctx, {
     //   这两个回调是那条通道的**唯一出入口**：不转发 = 按钮点了没反应。
     goalChangePending = null,
     allowGoalChange = null,
+    // ★★ t5：待答问题的答案写回回调（**必须收下并转发** ——
+    //   以前 t5 的 goalChangePending / allowGoalChange 就是因为「收了没转发」
+    //   而让面板那条通道整个是死的：不转发 = 按钮点了没反应）。
+    answerGoalQuestion = null,
+    // ★★ 待答问题清单（**只读**：面板「还有 N 个问题」的那两个键的数据源）。
+    //   ★ **必须收下并转发给 createStateRouteHandler** ——
+    //     「收了没转发 = 面板那条路整个是死的」（本仓 2026-11-06 踩过：
+    //     `stuck` 收了没往下传 ⇒ 设置页默认值永远是空的）。
+    //   签名：`(sessionId) => Array<{callId, status, questions}>`（**不抛**：抛出来只降级）。
+    listPendingQuestions = null,
     // ★ 闸的诊断读数（只读，给面板看「这一轮用户发过话没有」）。
     goalGateDebug = null,
     // ★ 读**所有会话**的欠账（左侧栏那页用）。
@@ -3306,6 +3502,11 @@ export function registerStateRoute(ctx, {
             if (typeof decide !== 'function') return { ok: false, error: 'not-ready' };
             return decide(sessionId, choice);
         },
+        // ★★ t5：把答案写回回调**真的传下去**（不传 = 面板点提交没有任何反应）。
+        answerGoalQuestion,
+        // ★★ 待答问题清单回调**真的传下去**（不传 = 载荷里永远没有那两个键，
+        //   面板挂载时的兜底取数拿不到数据 ⇒ 真机上「还有 N 个问题」出不来）。
+        listPendingQuestions,
         goalGateDebug,
             // ★ 轮次控制配置的写入（「设置」子页签的保存按钮走它）。
             updateStuckConfig,

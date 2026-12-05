@@ -4,6 +4,148 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.3.0 — 2026-12-04
+
+### 空转哨兵重写：它原来只看「目标做完没有」，现在看「这三轮是不是在原地打转」
+
+这一版修的是一个**真机事故**：某个会话自动续跑空转了 125 轮，空转哨兵一次都没拦住。
+排查发现根因不在判据本身，而在**判定顺序**——第 2 道闸「还有没打勾的里程碑」一命中就直接放行，
+后面所有判据（包括待答问题、连续无进展）永远走不到。真机 456 条审计记录**全部卡在这一条**。
+
+| 你会遇到的情况 | 以前 | 现在 |
+| --- | --- | --- |
+| 还有里程碑没打勾，但在原地转圈 | 判「有活干」→ 放行 → 继续烧 token | **照判**：末两轮没新产出 + 三轮说的是同一件事 → 暂停等你 |
+| 它每轮换个说法说同一件事 | 判不出来（字面不同） | **语义判定**：换说法、认错、说「我不该重复了」都不算新进展 |
+| 它这轮真干了活（写了文件 / 拿到新读数） | 不看 | **有产出就不拦**：产出信号由代码判，不交给模型猜 |
+
+**两个信号缺一不可**：只看「意思相同」会误拦 29%–37% 真干活的轮（真干活的窗口核心意思也常常相同）；
+只看「有没有产出」又漏掉「换着说法磨蹭」。实测 158 个真实三轮窗口：覆盖 75% / 96%，误拦 0 / 6%。
+
+**产出信号必须由代码判**：盲测发现把判据写进提示词反而让对照组通过率从 50% 掉到 25%——
+模型在正文里看不到「有没有新文件、新读数」的证据，就把否定式清单读成了「没有产出」的暗示。
+
+### 其它
+
+- **三个洞的修复**：里程碑全完成但仍在续跑、正文里反复问同一件事、模型不用 `goal_ask` 而在正文干问。
+- **`goal_ask` 描述重写**：把「挂上之后继续做别的」写清楚，并给出三条可执行判据与正反例。
+- **审计流水补字段**：`sameCore` / `advR2` / `advR3` / `windowTurns` / `pendingQuestions` / `windowWhy`，
+  真机能复核判定过程（以前只记结论，无法事后核对）。
+- **兜底路由不传 `reasoningEffort`**：该键存在即开启思考，p50 延迟 14 秒、贴着 20 秒超时线；
+  超时会 fail-open 判「不是空转」，等于判定器哑掉。现在收敛到唯一一处发请求点，并有测试断言。
+
+---
+## 0.2.16 — 2026-12-04
+
+### 模型提问不再卡住你：问题挂进「待答清单」，它先干别的、干完自己等你
+
+以前模型要你拍板时，会**停下来一直等**：你不在场它就卡着，你在场它也打断你。
+现在多了第七个工具 `goal_ask`——**不阻塞地提问**：把问题挂进「待答清单」，自己继续干别的。
+
+| 你会遇到的情况 | 以前 | 现在 |
+| --- | --- | --- |
+| 模型有件事要你定 | 停下来等你，你不回它就不动 | 挂进清单，先去干别的能干的 |
+| 能干的都干完了 | 继续空转烧时间 | **自己暂停**，等你回来 |
+| 你回来了 | 得先回它那句话才知道要干嘛 | **输入框上方出现「还有 N 个问题」**，点开逐条答 |
+| 你答完 | —— | 答案**直接送给模型并唤醒它**，它接着干 |
+
+**清单长什么样**：一列卡片、可滚动，**每个问题一个框**——问题原文（一个字不改）+ 说明 + 选项（单选 / 多选）+ **备注输入框** + 提交按钮。
+已答的卡变成只读回看，不能再改。提交失败会显示中文原因并保留你已填的内容。
+
+**待答问题永久保留、不设过期**：放一夜是正常需求，不会被清掉；也不设上限——暂停本身就限制了堆积量。
+
+**不碰官方提问卡**：这套是插件自己做的，宿主自带的提问卡照常弹、照常阻塞，两边互不覆盖。
+
+### 实测：自建「对话正文卡片」这条路走不通（已放弃）
+
+这一版先试过把答题卡直接画进**对话正文**（不用清单）。真机验证：**卡片不出现**。
+排查结论：宿主正文卡片位按「类型」分发，插件自己新起的类型要先在宿主类型表里登记；官方与社区插件**没有一个**把答题卡放进正文
+（官方答题卡在输入框位置，正文里那张是答完后的回看记录）。于是改做清单方案，并把那段探路代码整段删掉了。
+
+### 其它
+
+- **空转哨兵接进待答问题**：判定「这轮是不是空转」时，现在会看「还有没有待答问题」——有待答问题时按「在等你」处理，不会误判成空转。
+- **工具输出校验守卫**：新增一组守卫测试，钉住「产出侧键必须与输出 schema 对齐」——以前漏一个键会让整个工具每次调用都报废，而单测与读代码都发现不了。
+- **队列标注的类型口径**（`hint` 字段）：写侧当字符串、标注侧当对象，混用会把标注清空。已在待办里留痕，本版未改。
+
+---
+
+## 0.3.0 — 2026-12-04 (English)
+
+### Idle sentinel rewritten: it used to ask "is the goal finished", now it asks "are these three rounds spinning"
+
+This release fixes a **real incident**: one session auto-continued for 125 idle rounds and the idle
+sentinel never fired once. The root cause was not the criteria but the **evaluation order** — the second
+gate ("there are still unchecked milestones") returned immediately, so every later criterion
+(pending questions, consecutive no-progress rounds) was unreachable. All 456 real audit records were stuck there.
+
+| What you would see | Before | Now |
+| --- | --- | --- |
+| Milestones unchecked, but spinning | judged "has work" → allowed → keeps burning tokens | **still judged**: last two rounds produced nothing + all three say the same thing → pauses and waits |
+| Rephrases the same thing every round | undetectable (different wording) | **semantic judgement**: rewording, admitting mistakes, saying "I should not repeat" all count as no progress |
+| Actually did work this round (new file / new reading) | not considered | **not blocked**: the output signal is computed in code, never guessed by the model |
+
+**Both signals are required**: semantics alone mis-blocks 29%–37% of genuinely productive rounds
+(productive windows often share the same core meaning); output alone misses "grinding while rewording".
+Measured over 158 real three-round windows: coverage 75% / 96%, false blocks 0 / 6%.
+
+**The output signal must be computed in code**: blind tests showed that putting the criteria into the prompt
+actually dropped the control group from 50% to 25% — the model cannot see "new file / new reading" evidence
+in the body text and reads the negative checklist as a hint that there was no output.
+
+### Other
+
+- **Three holes fixed**: all milestones done but still continuing; repeatedly asking the same question in body
+  text; not using  and asking in plain text instead.
+- ** description rewritten**: spells out "keep doing other things after hanging it up" with three
+  executable criteria plus positive and negative examples.
+- **Audit log fields added**:  /  /  /  /  / ,
+  so the decision is verifiable on the real host (previously only the verdict was recorded).
+- **Fallback route no longer passes **: that key turns thinking on, p50 latency 14s against a
+  20s timeout; a timeout fails open to "not idle", which silences the judge. Now consolidated into a single
+  request site with a test assertion.
+
+---
+## 0.2.16 — 2026-12-04 (English)
+
+### The model no longer blocks on you: questions go into a pending list, it keeps working, then waits
+
+Previously when the model needed your decision it **stopped and waited forever**. Now a seventh tool,
+`goal_ask`, asks **without blocking**: the question goes into a pending list and the model keeps working.
+
+| Situation | Before | Now |
+| --- | --- | --- |
+| Model needs a decision | Stops and waits | Queues the question, keeps working |
+| Nothing left it can do | Burns tokens idling | **Pauses itself** and waits for you |
+| You come back | Must reply to its message first | **"N questions pending" appears above the input box** |
+| You answer | — | The answer is **steered straight to the model**, waking it up |
+
+**The list**: a scrollable column of cards, **one box per question** — verbatim question text, detail,
+options (single / multi), a **free-text note box**, and a submit button. Answered cards become read-only.
+A failed submit shows the Chinese reason and keeps what you typed.
+
+**Pending questions never expire**: leaving them overnight is a normal need. No cap either — pausing
+itself bounds how many can pile up.
+
+**Official question cards are untouched**: this is the plugin's own UI; the host's built-in cards keep
+blocking exactly as before.
+
+### Verified: self-drawn cards in the conversation body do not work (abandoned)
+
+This release first tried rendering the card **inside the conversation body**. Real-host check: **no card
+appeared**. The body's card slot dispatches by type, and a plugin's own type must be registered in the
+host's type table first; neither the official plugin nor any community plugin puts an answerable card
+there (the official card sits at the composer; the body bubble is a post-hoc record). So the list UI
+replaced it, and the probe code was deleted.
+
+### Other
+
+- **Idle sentinel now sees pending questions**: when judging "is this turn idling", pending questions
+  count as "waiting for you" instead of being mistaken for idling.
+- **Tool-output schema guard**: a new guard test pins output keys to the declared schema — a missing
+  key used to make a whole tool fail on every call, invisible to unit tests and code review.
+- **Queue annotation field type** (`hint`): written as a string on one side and an object on the
+  other; mixing them wipes the annotation. Recorded as a known issue; not changed in this release.
+
 ## 0.2.15 — 2026-12-03
 
 ### 二审多了一种结论：「这条得你来定」，并且目标会停在那儿等你

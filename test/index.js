@@ -358,6 +358,21 @@ import './projection.test.mjs';
 
 import './idle-guard.test.mjs';
 
+// ★★ 2026-12-04：自建提问卡（goal_ask / 待答清单 / 答案 steer 回填）+ 架构优化这一批新增的 6 份用例。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './goal-ask.test.mjs';
+import './answer-steer.test.mjs';
+import './projection-pending.test.mjs';
+import './idle-guard-pending.test.mjs';
+import './panel-pending.test.mjs';
+import './schema-guard.test.mjs';
+// ★★ t13b：循环依赖守卫（rules.js ↔ ledger.js 拆环后的防复发闸）—— 6 条用例。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './no-circular-import.test.mjs';
+// ★★ t14：路由 / 操作名常量两端一致性守卫（client.js ↔ state-route.js）—— 7 条用例。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './route-path-consistency.test.mjs';
+
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
 const OPTIONAL_CASES = [];

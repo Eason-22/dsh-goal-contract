@@ -193,26 +193,39 @@ test('二审：没有 llm 服务 → 降级为 none，记 warn，不抛错', asy
   assert.ok(warns.length > 0, '要记一条 warn');
 });
 
-test('节流：同会话每 N 轮最多一次；同一指纹不重复调用', () => {
-  const gate = createCriticGate({ rounds: 10 });
+// ★★★ 2026-12-04（用户拍板「去掉冷静期」）：二审闸**不再拦任何东西** ——
+//   ① 轮数限制（同会话每 N 轮最多送审一次）删了；
+//   ② 指纹去重（同一份证据不重复送审）也删了。
+//   原因：这两个条件命中 ⇒ `allowed:false` ⇒ 调用方直接 return ⇒ **这次证据根本没经过验收员**
+//   （用户原话：「放行是不对的啊，要拒绝啊」「你这无脑放行不对啊」）。
+//   ⇒ 现在**任何一次触发都真的送审**。
+test('★ 二审闸不再节流：同一会话、同一指纹、同一轮连着两次都放行（都真的送审）', () => {
+  const gate = createCriticGate();
   assert.deepEqual(gate.allow({ goalId: 's1', fingerprint: 'a', round: 0 }), { allowed: true, reason: 'ok' });
-  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 5 }).allowed, false, '第 5 轮还没到 10 轮');
-  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 5 }).reason, 'throttled');
-  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'a', round: 20 }).reason, 'duplicate-fingerprint', '同一指纹不重复送审');
-  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 20 }).allowed, true, '过了 10 轮就放行');
-  assert.equal(gate.allow({ goalId: 's2', fingerprint: 'b', round: 20 }).allowed, true, '节流是按会话算的');
+  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 5 }).allowed, true, '同一会话第 5 轮照送审（不再 throttled）');
+  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'a', round: 6 }).allowed, true, '同一指纹再提交也照送审（不再 duplicate-fingerprint）');
+  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 6 }).reason, 'ok');
+  assert.equal(gate.allow({ goalId: 's2', fingerprint: 'b', round: 6 }).allowed, true, '别的会话也一样放行');
 });
 
-test('节流：轮数可配，默认 10', () => {
+test('★ 二审闸只记不拦：轮数参数不再有任何影响（旧的 rounds 参数被忽略）', () => {
   const gate = createCriticGate();
   assert.equal(gate.allow({ goalId: 's1', fingerprint: 'a', round: 0 }).allowed, true);
-  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 9 }).allowed, false);
-  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 10 }).allowed, true);
+  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 1 }).allowed, true, '第 1 轮就放行（不再等 10 轮）');
+  assert.equal(gate.allow({ goalId: 's1', fingerprint: 'b', round: 2 }).allowed, true);
 
-  const tight = createCriticGate({ rounds: 2 });
-  assert.equal(tight.allow({ goalId: 's1', fingerprint: 'a', round: 0 }).allowed, true);
-  assert.equal(tight.allow({ goalId: 's1', fingerprint: 'b', round: 1 }).allowed, false);
-  assert.equal(tight.allow({ goalId: 's1', fingerprint: 'b', round: 2 }).allowed, true);
+  // ★ 旧的调用写法（带 rounds）**不许**报错，也不许重新引入节流。
+  const legacy = createCriticGate({ rounds: 2 });
+  assert.equal(legacy.allow({ goalId: 's1', fingerprint: 'a', round: 0 }).allowed, true);
+  assert.equal(legacy.allow({ goalId: 's1', fingerprint: 'b', round: 1 }).allowed, true, '带 rounds 的旧调用也照送审');
+});
+
+test('★ 二审闸的快照照旧记着「最后一轮 + 指纹」（供日志看，不参与判定）', () => {
+  const gate = createCriticGate();
+  gate.allow({ goalId: 's1', fingerprint: 'a', round: 7 });
+  const snap = gate.snapshot();
+  assert.equal(snap.s1.lastRound, 7);
+  assert.deepEqual(snap.s1.fingerprints, ['a']);
 });
 
 // ── t35：opencode-go 这类 provider 会**严格校验** sessionId（缺了报 MissingSessionID）。

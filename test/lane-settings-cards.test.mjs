@@ -178,8 +178,10 @@ test('★ lane-settings-cards ④：零定位 —— position 计数 == 1，且�
 
 // ── ⑤ 对照组：既有设置项仍在，被删掉的 sameTurn 那套确实没了 ─────────────────
 test('★ lane-settings-cards ⑤：对照组 —— 既有设置项没丢，sameTurn 那套确实没了', () => {
-    // ① 二审那一组（模型 / 服务商 / 轮数）还在源码里。
-    for (const role of ['critic-card', 'critic-model', 'critic-provider', 'critic-rounds']) {
+    // ① 二审那一组（模型 / 服务商 / 超时）还在源码里。
+    //   ★ 2026-12-04：原来这里是「轮数」—— 二审节流下线后那个输入框**删掉了**，
+    //     换成「超时」（单次复核最多等多久）。
+    for (const role of ['critic-card', 'critic-model', 'critic-provider', 'critic-timeout']) {
         assert.ok(
             SOURCE.includes(`'data-role': '${role}'`),
             `★ 既有设置项 '${role}' 还在（不能被重排弄丢）`,

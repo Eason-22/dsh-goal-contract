@@ -21,6 +21,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+// ★★ t34：空转哨兵要判「工作区有没有被改动」⇒ 跑 git（**只读**命令；
+//   程序名与参数都是字面量 —— 与 src/debts.js 的 gitStatusPorcelain 同一套口径）。
+import { execFileSync } from 'node:child_process';
 // ★ 插件根目录要从 `import.meta.url` 推（src/index.js 的上一级就是插件根）——
 //   与 src/tools.js / src/state-route.js 里的 PLUGIN_ROOT **同一套算法**。
 import { fileURLToPath } from 'node:url';
@@ -84,6 +87,8 @@ import { createStreamBreaker, DEFAULT_DELTA_REPEAT_MAX } from './stream-breaker.
 import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules.js';
 // ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
 import { canUseGoalTools, ACK_TOOL_NAMES, SETTLE_TOOL_NAMES } from './rules.js';
+// ★★ T36：goal_ask 的**每回合短唤起**文案（单一真相在 rules.js —— 这里只 import，不改它）。
+import { GOAL_ASK_EVERY_TURN_REMINDER } from './rules.js';
 // ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
 // ★★ t36：`detectRepetition` 以前**漏在这个导入里** —— 调用处抛 ReferenceError，
 //   又被外层 catch 吞成「本轮按未触发处理」，于是「同一动作反复做 → 强制提醒」
@@ -125,7 +130,7 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE } from './idle-guard.js';
+import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE, readIdleWindowRounds, decideIdleAction } from './idle-guard.js';
 
 /**
  * 目标停在「等你拍板」时，下一轮开头要显示的那句话。
@@ -207,10 +212,29 @@ import { parseInterruptPatch, setLocksReader } from './state-route.js';
 import {
     GOAL_CONTRACT_PROJECTION_KEY,
     GOAL_CONTRACT_STATE_EVENT_TYPE,
+    // ★★★ T43 陪伴逻辑：待答问题的「结算」事件 + 判定/文案（纯函数全在 projection.js）。
+    GOAL_PENDING_SETTLE_EVENT_TYPE,
+    PENDING_JUDGE_SYSTEM_PROMPT,
+    PENDING_STATUS_ANSWERED,
+    PENDING_STATUS_VOIDED,
+    buildPendingAbsenceNotice,
+    buildPendingAnsweredNotice,
+    buildPendingJudgePrompt,
+    buildPendingVoidPromptNotice,
+    parsePendingJudgeVerdict,
     createGoalContractStatePayloadReader,
     createGoalContractStatePublisher,
-    registerGoalContractProjection,
+    // ★★ t29 诊断探针（只读读数，不改行为）：注册那边记的「注册成没成 / 句柄长什么样」。
+    getGoalContractProjectionProbe,
+    projProbeEmit,
+    // ★★ t31：按官方 Cordis 口径挂投影注册（`ctx.inject(['sessionProjections'], …)`）。
+    attachGoalContractProjection,
 } from './projection.js';
+// ★★ t5：待答问题的答案 → 一条用户消息（**纯函数**，不碰宿主）。
+import {
+    ANSWER_ERROR_NO_SESSION,
+    deliverAnswer,
+} from './answer-steer.js';
 // ★★ t56：看板闸（合并闸）—— 判定函数与文案都在 rules.js，登记表在 tools.js（同一模块实例）。
 import { boardGateNextStep, shouldEnforceBoardGate } from './rules.js';
 import { hasBoardClaim, readBoardClaims } from './tools.js';
@@ -283,6 +307,8 @@ import {
 import {
   createCriticGate,
   resolveCriticConfig,
+  // ★ 二审「单次超时」的上限（面板那个输入框与服务端校验都用它）。
+  CRITIC_TIMEOUT_MAX_MS,
   // ★★ t23：路由抽取（目标卡抽取）那一路配置 —— **独立于二审**（面板「路由抽取模型」）。
   resolveRouteExtractConfig,
   reviewMilestoneEvidence,
@@ -316,6 +342,362 @@ export function injectedSessionMessage(text) {
         role: 'user',
         source: { kind: 'system' },
         content: [{ type: 'text', text }],
+    };
+}
+
+// ── ★★★ T43 陪伴逻辑（用户 2026-12-05 拍板的四条）────────────────────────────
+//
+// ★ ① 提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用户离开了 ⇒ 注入「用户可能离开了」提醒；
+//   ② 用户在场（下一轮就在正文回话了）⇒ 那条挂起的问题**立刻了结**（不再挂在待答清单里）；
+//   ③ 正文答复怎么认：A 用**抽取模型**（routeExtract 那一路，Qwen3-8B）判
+//      「这句话是不是在回答某条待答问题」⇒ 判出来就**直接标已答**（不需要模型主动调工具）；
+//      B 兜底：判不出来（超时 / 看不懂）⇒ **一条都不撤**，只注入提示让模型自己撤；
+//   ④ 回来就撤：卡片答（既有那条 user/message 通道）或正文答（A 那条通道）都撤掉那条已答问题。
+//
+// ★ **fail-open（硬约束）**：抽取模型判不出来 / 超时 ⇒ **一条都不撤**（只走 B 兜底），
+//   绝不因为判定失败就误撤或误拦。
+//
+// ★ 抽取模型那一路**永远不传 reasoningEffort**（用户 2026-12-04 拍板口径）：
+//   宿主的适配层是 `enable_thinking = !!options?.reasoningEffort` ——
+//   只要这个键存在（哪怕是 'low'），思考就开着、延迟 p50 14 秒、贴着超时线。
+//   不传这个键 = 思考关着 = 1.1–2.0 秒（T38 实测 32/32 判对）。
+
+/** 每个会话的「陪伴状态」（sessionId → 状态）。 */
+const pendingCompanionState = new Map();
+/** 只留最近这些会话的状态（别让长跑的宿主把内存撑起来）。 */
+const PENDING_COMPANION_STATE_MAX = 200;
+/** 抽取模型那一问的硬超时（毫秒）—— 与 idle-guard 的 IDLE_JUDGE_TIMEOUT_MS 同一档。 */
+export const PENDING_JUDGE_TIMEOUT_MS = 20000;
+/** 抽取模型那一问最多要几个 token（判据很短，够用）。 */
+const PENDING_JUDGE_MAX_TOKENS = 512;
+
+/**
+ * 取（必要时新建）这个会话的「陪伴状态」。
+ *
+ * @param {string} sessionId 会话 id。
+ * @returns {object|null} 状态记录；会话 id 取不到 ⇒ null。
+ */
+export function pendingCompanionRecord(sessionId) {
+    const id = String(sessionId ?? '').trim();
+    if (id === '') return null;
+    const existing = pendingCompanionState.get(id);
+    if (existing) {
+        // 刷新插入顺序（Map 按插入序遍历）⇒ 淘汰时先淘汰最久没动的那个。
+        pendingCompanionState.delete(id);
+        pendingCompanionState.set(id, existing);
+        return existing;
+    }
+    const fresh = {
+        sig: '',            // 当前挂起问题的签名（变了 ⇒ 整份状态重置）
+        askTurnId: '',      // 「提问那一轮」的身份（同一轮里不变）
+        autoRounds: 0,      // 连续几轮没人回（**只算自动续跑轮**）
+        reminded: false,    // 「用户可能离开了」这句提醒念过没有
+        judgedKey: '',      // 上一轮判过的用户那句话（同一句话只判一次）
+    };
+    pendingCompanionState.set(id, fresh);
+    while (pendingCompanionState.size > PENDING_COMPANION_STATE_MAX) {
+        const oldest = pendingCompanionState.keys().next();
+        if (oldest.done === true) break;
+        pendingCompanionState.delete(oldest.value);
+    }
+    return fresh;
+}
+
+/**
+ * 取这一轮**用户最后一条真人消息**的正文（**纯函数**）。
+ *
+ * ★ 判据复用 rules.js 已落地的 isHumanUserMessage（**不另造一套**）：
+ *   宿主自己注入的消息（`source.kind='system'`）不算真人 ⇒ 不会把注入当答复。
+ *
+ * @param {any[]} messages pre-step 的 decision.messages。
+ * @returns {string} 用户原话（没有 ⇒ 空串）。
+ */
+export function lastHumanUserTextOf(messages) {
+    const list = Array.isArray(messages) ? messages : [];
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+        const message = list[index];
+        if (!message || typeof message !== 'object') continue;
+        if (isHumanUserMessage(message) !== true) continue;
+        const text = String(messageTextOf(message) ?? '').trim();
+        if (text !== '') return text;
+    }
+    return '';
+}
+
+/**
+ * 用户那句话的指纹（去重用：同一句话只判一次）。
+ *
+ * @param {string} text 用户原话。
+ * @returns {string}
+ */
+export function pendingJudgeKeyOf(text) {
+    const value = String(text ?? '');
+    let hash = 2166136261;
+    for (let index = 0; index < value.length; index += 1) {
+        hash ^= value.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+    }
+    return `${value.length}:${(hash >>> 0).toString(16)}`;
+}
+
+/**
+ * 往这一轮的上下文里追加一条**系统注入**的消息（**纯函数**）。
+ *
+ * @param {any} decision pre-step 的 decision。
+ * @param {string} text 要注入的正文。
+ * @returns {any} 新的 decision（形状不认识 ⇒ 原样返回）。
+ */
+function appendCompanionMessage(decision, text) {
+    if (!decision || typeof decision !== 'object' || !Array.isArray(decision.messages)) return decision;
+    const body = String(text ?? '');
+    if (body.trim() === '') return decision;
+    return { ...decision, messages: [...decision.messages, injectedSessionMessage(body)] };
+}
+
+/**
+ * 向抽取模型要一段字（**唯一**一处发请求的地方）。
+ *
+ * ★★★ 这里**永远不传 reasoningEffort**（用户 2026-12-04 拍板口径）：
+ *   只要这个键存在，思考就开着、延迟 p50 14 秒、贴着超时线 ⇒ 判定器等于哑了。
+ *
+ * ★ 超时兜底**两道**（照抄 idle-guard.js 那套已被真机验证过的做法）：
+ *   ① AbortController.abort() —— 请求取消；
+ *   ② Promise.race 的硬截止 —— abort 只是「请求取消」，**并不保证异步迭代器会结束**
+ *      （for await 可能永久挂住，实机卡过十几分钟）⇒ 必须有硬兜底。
+ *
+ * @returns {Promise<{ok: boolean, text: string, why: string}>} 永不抛错。
+ */
+async function streamPendingJudgeText({ llm, provider, model, system, userText, budgetMs, maxTokens, sessionId }) {
+    let text = '';
+    let errorText = '';
+    const budget = Math.max(1000, Number(budgetMs) || PENDING_JUDGE_TIMEOUT_MS);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
+    try {
+        const stream = llm.stream({
+            provider,
+            model,
+            ...(String(sessionId).trim() === '' ? {} : { sessionId: String(sessionId).trim() }),
+            system,
+            messages: [{ role: 'user', content: [{ type: 'text', text: userText }] }],
+            temperature: 0,
+            maxTokens,
+            signal: controller?.signal,
+        });
+        const collector = (async () => {
+            for await (const chunk of stream) {
+                if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                    text += chunk.text;
+                    continue;
+                }
+                if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
+                    errorText = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? 'no-message');
+                    return 'error';
+                }
+            }
+            return 'done';
+        })().catch(() => 'error');
+        let hardTimer = null;
+        const deadline = new Promise((resolve) => {
+            hardTimer = setTimeout(() => resolve('timeout'), budget);
+        });
+        const outcome = await Promise.race([collector, deadline]);
+        if (hardTimer) clearTimeout(hardTimer);
+        if (outcome === 'error') return { ok: false, text, why: '模型调用失败：' + errorText.slice(0, 80) };
+        if (outcome === 'timeout') return { ok: false, text, why: `模型超时（${budget} 毫秒）` };
+    } catch (error) {
+        return { ok: false, text, why: '模型调用出错：' + String(error?.message ?? error).slice(0, 80) };
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+    if (String(text).trim() === '') return { ok: false, text, why: '模型没回内容' };
+    return { ok: true, text, why: '' };
+}
+
+/**
+ * 往会话里写一条「待答问题结算」事件（投影靠它把那条标成已答 / 作废）。
+ *
+ * ★ 写失败**绝不影响**这一轮（catch 掉，什么都不抛）。
+ *
+ * @returns {boolean} 写进去了没有。
+ */
+function appendPendingSettleEvent(ctx, sessionId, callId, status, answer) {
+    try {
+        const agentsService = ctx?.agents;
+        if (!agentsService || typeof agentsService.get !== 'function') return false;
+        const agent = agentsService.get(sessionId);
+        if (!agent) return false;
+        const session = agent.session ?? agent;
+        if (!session || typeof session.append !== 'function') return false;
+        const appended = session.append({
+            id: randomUUID(),
+            type: GOAL_PENDING_SETTLE_EVENT_TYPE,
+            data: {
+                callId: String(callId ?? ''),
+                status: String(status ?? PENDING_STATUS_ANSWERED),
+                answer: typeof answer === 'string' ? answer : null,
+            },
+        });
+        if (appended && typeof appended.catch === 'function') appended.catch(() => {});
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * ★★★ T43 陪伴逻辑的**主判定**（一次模型调用 + 若干条注入）。
+ *
+ * @param {object} input
+ *   `sessionId`：会话 id。
+ *   `decision`：pre-step 的 decision（要往里追加注入）。
+ *   `humanTurn`：这一轮是不是**人类回合**（判据复用 isHumanTurnMessages）。
+ *   `turnId`：这一轮的身份（同一轮里不变，用来数「轮」）。
+ *   `readPending`：读这个会话的待答清单（投影状态）。
+ *   `getLlm`：取 llm 服务（**惰性** —— 没有待答问题时一次都不调）。
+ *   `routeConfig`：抽取模型那一路的配置（provider / model）。
+ *   `appendSettle`：写「待答问题结算」事件。
+ * @returns {Promise<{decision: any, reason: string}>}
+ */
+export async function handlePendingCompanion({
+    sessionId = '',
+    decision = null,
+    humanTurn = false,
+    turnId = '',
+    readPending = () => [],
+    getLlm = () => null,
+    routeConfig = {},
+    appendSettle = () => false,
+} = {}) {
+    const record = pendingCompanionRecord(sessionId);
+    if (!record) return { decision, reason: 'no-session' };
+    let pending = [];
+    try {
+        pending = readPending();
+    } catch {
+        pending = [];
+    }
+    const open = (Array.isArray(pending) ? pending : []).filter(
+        (one) => one && String(one?.status ?? 'pending') === 'pending',
+    );
+    const sig = open.map((one) => String(one?.callId ?? '')).join(',');
+    if (sig !== record.sig) {
+        // 挂起问题的集合变了 ⇒ 整份状态重置（新一轮的提问）。
+        record.sig = sig;
+        record.askTurnId = '';
+        record.autoRounds = 0;
+        record.reminded = false;
+        record.judgedKey = '';
+    }
+    if (open.length === 0) {
+        // 没有挂起的问题 ⇒ 状态清掉（下一轮重新开始数）。
+        pendingCompanionState.delete(String(sessionId).trim());
+        return { decision, reason: 'no-open-question' };
+    }
+    const turn = String(turnId ?? '');
+    // ── ① 提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用户离开了 ────────────────
+    //
+    // ★ 口径：「超过 1 轮」**只算自动续跑轮**；用户说话的轮**不算**
+    //   （而且用户一说话就归零 —— 用户明明在场，绝不能说他离开了）。
+    if (humanTurn === true) {
+        record.autoRounds = 0;
+        record.askTurnId = turn;
+    } else {
+        if (record.askTurnId === '') {
+            // 第一次看见这批挂起的问题 ⇒ 这就是「提问那一轮」。
+            record.askTurnId = turn;
+        } else if (record.askTurnId !== turn) {
+            // 换了轮 ⇒ 进了新的一轮自动续跑。
+            record.askTurnId = turn;
+            record.autoRounds += 1;
+        }
+        if (record.autoRounds >= 1 && record.reminded !== true) {
+            record.reminded = true;
+            return {
+                decision: appendCompanionMessage(
+                    decision,
+                    buildPendingAbsenceNotice({ entries: open, rounds: record.autoRounds }),
+                ),
+                reason: 'absence-notice',
+            };
+        }
+        return { decision, reason: 'not-human-turn' };
+    }
+    // ── ②③④ 用户在场（正文里回话了）⇒ 那条挂起的问题**立刻了结** ────────────
+    const userText = lastHumanUserTextOf(decision?.messages);
+    if (userText === '') return { decision, reason: 'no-user-text' };
+    const key = pendingJudgeKeyOf(userText);
+    if (record.judgedKey === key) {
+        // 同一句话只判一次（pre-step 每个模型步都会跑一次）。
+        return { decision, reason: 'already-judged' };
+    }
+    record.judgedKey = key;
+    const allowedCallIds = open.map((one) => String(one?.callId ?? '')).filter((one) => one !== '');
+    let verdict = { ok: false, verdicts: [], reason: '没有可用的抽取模型' };
+    try {
+        const llm = typeof getLlm === 'function' ? getLlm() : null;
+        if (llm && typeof llm.stream === 'function') {
+            const prompt = buildPendingJudgePrompt({ pending: open, userText });
+            const reply = await streamPendingJudgeText({
+                llm,
+                provider: String(routeConfig?.provider ?? ''),
+                model: String(routeConfig?.model ?? ''),
+                system: PENDING_JUDGE_SYSTEM_PROMPT,
+                userText: prompt,
+                budgetMs: PENDING_JUDGE_TIMEOUT_MS,
+                maxTokens: PENDING_JUDGE_MAX_TOKENS,
+                sessionId,
+            });
+            verdict = reply.ok
+                ? parsePendingJudgeVerdict(reply.text, allowedCallIds)
+                : { ok: false, verdicts: [], reason: reply.why };
+        }
+    } catch (error) {
+        verdict = { ok: false, verdicts: [], reason: '判定出错：' + String(error?.message ?? error).slice(0, 80) };
+    }
+    if (verdict.ok !== true) {
+        // ★ fail-open：判不出来 ⇒ **一条都不撤**，只注入 B 提示（让模型自己撤）。
+        return {
+            decision: appendCompanionMessage(
+                decision,
+                buildPendingVoidPromptNotice({ entries: open, userText, reason: verdict.reason }),
+            ),
+            reason: 'unclear-notice',
+        };
+    }
+    // 判出来了 ⇒ 被判成 answered 的**直接标已答**（不需要模型主动调工具）；
+    // 用户在场但没答的那几条 ⇒ **作废**（用户已经回过话了，那条挂起的问题不该再挂着）。
+    const answeredIds = new Set(
+        verdict.verdicts.filter((one) => one.verdict === 'answered').map((one) => one.callId),
+    );
+    const answeredEntries = [];
+    for (const one of open) {
+        const callId = String(one?.callId ?? '');
+        if (callId === '') continue;
+        const isAnswered = answeredIds.has(callId);
+        appendSettle(
+            callId,
+            isAnswered ? PENDING_STATUS_ANSWERED : PENDING_STATUS_VOIDED,
+            isAnswered ? userText : null,
+        );
+        if (isAnswered) answeredEntries.push(one);
+    }
+    if (answeredEntries.length > 0) {
+        return {
+            decision: appendCompanionMessage(
+                decision,
+                buildPendingAnsweredNotice({ settled: answeredEntries, userText }),
+            ),
+            reason: 'answered-notice',
+        };
+    }
+    // 一条都没答上 ⇒ 用户在场但没答那些 ⇒ 那些已经作废（不再挂着），并告诉模型可以重问。
+    return {
+        decision: appendCompanionMessage(
+            decision,
+            buildPendingVoidPromptNotice({ entries: open, userText, reason: '模型判这几条都没被回答' }),
+        ),
+        reason: 'voided-notice',
     };
 }
 
@@ -1794,7 +2176,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.2.15';
+export const PLUGIN_VERSION = '0.3.0';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -1823,13 +2205,14 @@ export const PLUGIN_VERSION = '0.2.15';
 //   装在那儿，schemastery 就在旁边）→ 再取不到就找正在运行的 dsh 安装目录
 //   → 还取不到就用内置的等价构造器（形状一样，宿主照样能挂上）。
 //
-// ★ 声明的字段一共**六个**（默认值全部与现状一致，声明只是让它们**可见可改**）：
+// ★ 声明的字段一共**五个**（默认值全部与现状一致，声明只是让它们**可见可改**）：
 //   1. requireContract（布尔，默认 false —— t2 起无契约硬闸默认关闭）
 //   2. critic.enabled（布尔，默认 true）
 //   3. critic.provider（字符串，默认 deepseek-account）
 //   4. critic.model（字符串，默认 deepseek-flash）
-//   5. critic.timeoutMs（数字，默认 15000）
-//   6. critic.rounds（数字，默认 10）
+//   5. critic.timeoutMs（数字，默认 120000 —— 2026-12-04 用户拍板「120 秒」）
+//   ★ `critic.rounds`（二审节流）**已下线**（2026-12-04「去掉冷静期」）：判定不看它，
+//     留在设置页只会让人以为「改它有用」⇒ 从 schema 里删掉（老配置里的键被宿主悄悄丢掉，不报错）。
 
 /**
  * 动态加载 schemastery（拿不到就退回到内置的等价构造器）。
@@ -2168,6 +2551,12 @@ export function readCriticOverride(stateDir, { logger = console } = {}) {
     }
     const rounds = Number(parsed.rounds);
     if (Number.isFinite(rounds) && Math.floor(rounds) === rounds && rounds > 0) out.rounds = rounds;
+    // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框存的值（2026-12-04 加）。
+    //   合法范围：正数（≤ 600000 = 10 分钟；再大没有意义 —— 单次调用挂住那么久只会把会话卡死）。
+    const timeoutMs = Number(parsed.timeoutMs);
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= CRITIC_TIMEOUT_MAX_MS) {
+        out.timeoutMs = timeoutMs;
+    }
     // ★★ t23：路由抽取（目标卡抽取）是**独立**的一路 —— 存在 `routeExtract` 字段里，
     //   **不覆盖**二审那组（provider / model / fallback / rounds 各是各的）。
     //   旧配置文件没有这个字段 → 读出来就是没有 → 回落默认（siliconflow / Qwen3-8B）。
@@ -2214,6 +2603,12 @@ export function writeCriticOverride(stateDir, patch, { logger = console } = {}) 
     }
     const rounds = Number(patch?.rounds);
     if (Number.isFinite(rounds) && Math.floor(rounds) === rounds && rounds > 0) payload.rounds = rounds;
+    // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+    //   合法范围：正数且 ≤ CRITIC_TIMEOUT_MAX_MS（10 分钟）；不合法 ⇒ **不写这个键**（沿用现值）。
+    const timeoutMs = Number(patch?.timeoutMs);
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= CRITIC_TIMEOUT_MAX_MS) {
+        payload.timeoutMs = timeoutMs;
+    }
     // ★★ t23：路由抽取是**独立**的一路 → 落在**自己的字段** `routeExtract` 里，
     //   二审那组（provider / model / fallback / rounds）一个字都不动。
     //   两项都空 → 不写这个字段（保持旧文件的样子，也便于回落默认）。
@@ -2511,13 +2906,13 @@ export const Config = schemastery.object({
             .volatile()
             .description('二审复核使用的模型'),
         timeoutMs: schemastery.number()
-            .default(15000)
+            .default(120000)
             .volatile()
-            .description('二审复核的超时（毫秒）；超时按「不评审」处理'),
-        rounds: schemastery.number()
-            .default(10)
-            .volatile()
-            .description('二审节流：同会话每 N 轮最多复核一次'),
+            .description('二审复核的超时（毫秒）；超时按「不评审」处理。默认 120 秒（个别模型特别啰嗦，70 秒不够它思考）'),
+        // ★ `rounds`（二审节流）**已从 schema 里删掉**（2026-12-04，用户拍板「去掉冷静期」）：
+        //   节流去掉后这个数**不参与任何判定**，留在设置页只会让人以为「改它有用」。
+        //   老配置里还有这个键 ⇒ 宿主按 schema 校验时**悄悄丢掉**它（unknown keys are stripped），
+        //   不报错、不影响别的字段。面板上那个「轮数」输入框也一并删了（src/client.js）。
     }),
     // ── 自动目标卡（t84）─────────────────────────────────────────────────
     //
@@ -2542,6 +2937,16 @@ export const Config = schemastery.object({
             .volatile()
             .description('自动目标卡调模型的最大输出 token（模型只回 quote/hint/near/conf 四个字段）'),
     }).description('自动目标卡：模型只抽取四个字段，路由全在代码；objective 永不自动改写'),
+    // ── 空转哨兵（t57）──────────────────────────────────────────────────
+    //
+    // ★ stop 模式**默认开启**（用户要的是「能拦住」）—— 不是照抄 unwedge 的默认关闭。
+    //   关掉 = 哨兵只提示、不停止目标（检测还在，拦截没了）；只有用户本人能关。
+    idle: schemastery.object({
+        stop: schemastery.boolean()
+            .default(true)
+            .volatile()
+            .description('空转哨兵的停止模式：默认开启（先提示 2 次，仍在空转才停）；关掉 = 只提示不停止'),
+    }).description('空转哨兵（idle guard）：先提示后停的策略参数'),
     // ── 轮次控制（契约第⑩条）─────────────────────────────────────────────
     //
     // ★ 为什么要有：AGENTS.md 第 9 条写了「同一个问题试两轮没结果就查资料」，
@@ -3380,6 +3785,7 @@ export function createGoalContractService(config = {}, ledger = null) {
     /**
      * 二审的**已解析**配置状态（enabled / provider / model / timeoutMs / rounds）。
      * 面板底部的只读状态行从它取值（经状态路由送给前端）。
+     * ★ `rounds` 已下线（2026-12-04「去掉冷静期」）：只是**带着**，判定不看它。
      */
     criticConfig: null,
     /**
@@ -3389,7 +3795,8 @@ export function createGoalContractService(config = {}, ledger = null) {
     softSignals: [],
     /**
      * 二审结论清单（每条 = 一个软信号 + 模型给的建议）。
-     * **只记录、不拦截**：硬拦截永远只由确定性规则做。
+     * ★ 2026-12-03 起二审结论**会**影响结案（三档）：pass 放行 / insufficient 记 reject 并退回 /
+     *   needs-human 记「等你拍板」并停住。漂移软信号那一路仍然只记录（见 runCritic 调用处）。
      */
     criticReviews: [],
     /** 组合层配置原样带回。 */
@@ -3647,6 +4054,238 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     //   也进这份名单 —— 七个 action 都算「动了进度状态」（改契约 / 归位 / 记队列）。
     'goal_contract',
 ]);
+
+// ── ★★ t34：连续「无进展」轮数（洞二 / 洞三的接线层）────────────────────────────
+//
+// ★ 为什么计数放在**这一层**（src/index.js），而不是 src/idle-guard.js：
+//   idle-guard 只看得见「里程碑 + 待答问题 + 最后一句正文」，
+//   **看不见工具的写入结果** —— 计数放那儿会把「干了活但没打勾里程碑」的会话误停。
+//   这一层看得见工具调用（tools/result）、账本（里程碑）、投影（待答问题）。
+//
+// ★ 状态存哪：**模块级 Map，按 sessionId 分桶**（不同会话各自计数，互不干扰）。
+//   进程内跨轮保留（同一进程里一轮接一轮地长）；
+//   DSH 重启后从 0 重新开始（宁可少判一轮，也不误停）。
+//
+// ★ 三条口径（**同时不成立**才算「本轮无进展」）：
+//   ① 没有新打勾的里程碑   —— 「已打勾里程碑签名」与上一轮不同才算有进展；
+//   ② 没有新的 goal_ask 挂起 —— 待答问题数增加 **或** 本轮真的调过 goal_ask；
+//   ③ 没有新的工具写入结果 —— 写入型工具成功次数增加 **或** 工作区 git 指纹变了。
+//
+// ★ fail-open：统计拿不到数据 ⇒ 传 0（= 不启用新判据），绝不因为统计失败就误判空转。
+
+/** 每个会话的「无进展」状态（**按 sessionId 隔离**，不同会话互不干扰）。 */
+const idleNoProgressState = new Map();
+/** 只留最近这些会话的状态（别让长跑的宿主把内存撑起来）。 */
+const IDLE_NO_PROGRESS_STATE_MAX = 200;
+/** 「这次工具调用算不算写入」的工具名（**宁可多算，不可少算**）。 */
+const IDLE_WRITE_TOOL_NAMES = new Set([
+    'write', 'write_file', 'writefile', 'create_file', 'createfile', 'append_file',
+    'edit', 'edit_file', 'str_replace', 'apply_patch', 'patch', 'move', 'move_file',
+    'rename', 'mkdir', 'rm', 'rmdir', 'delete', 'delete_file', 'remove', 'remove_file',
+    'save', 'save_file', 'touch', 'chmod',
+    // shell / 终端类：认得出是只读就不算写入，认不出就算写入（见 idleShellLooksReadOnly）。
+    'bash', 'ops_bash', 'sh', 'shell', 'pwsh', 'powershell', 'terminal', 'terminal_open',
+    'exec', 'exec_command', 'run_command',
+    // 版本控制类（add / commit / checkout 都会改工作区）。
+    'git', 'git_commit', 'commit', 'checkout', 'merge', 'rebase',
+    // 代理调用：它能调任何工具（可能包含写入）⇒ 当写入算。
+    'dynamic_tools_invoke',
+]);
+
+/**
+ * 取（必要时新建）这个会话的「无进展」状态。
+ *
+ * @param {string} sessionId 会话 id。
+ * @returns {object|null} 状态记录；会话 id 取不到 ⇒ null。
+ */
+function idleNoProgressRecord(sessionId) {
+    const id = String(sessionId ?? '').trim();
+    if (id === '') return null;
+    const existing = idleNoProgressState.get(id);
+    if (existing) {
+        // 刷新插入顺序（Map 按插入序遍历）⇒ 淘汰时先淘汰最久没动的那个。
+        idleNoProgressState.delete(id);
+        idleNoProgressState.set(id, existing);
+        return existing;
+    }
+    const fresh = {
+        rounds: 0,          // 连续无进展轮数（上一轮的值）
+        doneSig: '',        // 上一轮「已打勾里程碑」的签名
+        pendingCount: 0,    // 上一轮待答问题数
+        askHits: 0,         // 累计 goal_ask 成功调用次数
+        askHitsSeen: 0,     // 上一轮测量时的 askHits
+        writeHits: 0,       // 累计写入型工具成功次数
+        writeHitsSeen: 0,   // 上一轮测量时的 writeHits
+        gitSig: '',         // 上一轮工作区 git 指纹
+    };
+    idleNoProgressState.set(id, fresh);
+    while (idleNoProgressState.size > IDLE_NO_PROGRESS_STATE_MAX) {
+        const oldest = idleNoProgressState.keys().next();
+        if (oldest.done === true) break;
+        idleNoProgressState.delete(oldest.value);
+    }
+    return fresh;
+}
+
+/**
+ * 「已打勾里程碑」的签名 —— 用来判「这一轮有没有新打勾的里程碑」。
+ *
+ * @param {Array<object>} milestones 里程碑数组。
+ * @returns {string} 签名（空串 = 一个都没打勾）。
+ */
+export function idleMilestoneDoneSignature(milestones) {
+    const list = Array.isArray(milestones) ? milestones : [];
+    const keys = [];
+    for (const one of list) {
+        if (!one || typeof one !== 'object') continue;
+        if (one.done !== true) continue;
+        const id = String(one.id ?? '').trim();
+        const title = String(one.title ?? '').trim();
+        keys.push(id !== '' ? id : title);
+    }
+    keys.sort();
+    return keys.join('|');
+}
+
+/**
+ * 这条 shell 命令看起来是不是**只读**。
+ *
+ * ★ 口径：**认得出是只读 ⇒ 不算写入；认不出 ⇒ 当写入算**。
+ *   方向很重要：多算写入 = 计数归零 = 不停（宁漏不误停）；
+ *   少算写入 = 计数照涨 = 可能误停一个正在干活的会话。
+ *
+ * @param {string} command 命令原文。
+ * @returns {boolean} true = 只读。
+ */
+export function idleShellLooksReadOnly(command) {
+    const text = String(command ?? '').trim();
+    if (text === '') return false;
+    // ★ 有重定向 / 管道到文件 / 明确的改写动作 ⇒ 一律当写入。
+    if (/(>>|>|\|\s*tee\b|\btee\b|\brm\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\bsed\s+-i\b|\bpatch\b|\bchmod\b|\bchown\b|\bgit\s+(add|commit|checkout|merge|rebase|apply|reset|stash|rm|mv|clean)\b|\bSet-Content\b|\bOut-File\b|\bAdd-Content\b|\bNew-Item\b|\bRemove-Item\b|\bCopy-Item\b|\bMove-Item\b)/i.test(text)) {
+        return false;
+    }
+    return /^\s*(git\s+(status|diff|log|show|branch|remote|rev-parse|ls-files|describe|blame)\b|ls\b|dir\b|cat\b|type\b|head\b|tail\b|grep\b|rg\b|find\b|fd\b|wc\b|pwd\b|cd\b|which\b|where\b|echo\b|node\s+--version\b|npm\s+(ls|view|outdated)\b)/i.test(text);
+}
+
+/**
+ * 这次工具调用算不算「有写入结果」。
+ *
+ * @param {string} tool 工具名。
+ * @param {any} execution 宿主给的执行信息（用来取命令原文）。
+ * @returns {boolean}
+ */
+export function idleToolCountsAsWrite(tool, execution) {
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === '') return false;
+    // ★ 插件自己的 goal_* 工具**不算写入**：它们只动账本。
+    //   `goal_item(action:'round')`（记一轮）是「原地打转」的典型动作 ——
+    //   把它算成进展，计数永远归零，新判据在真机上就永远不触发。
+    if (name.startsWith('goal_')) return false;
+    if (!IDLE_WRITE_TOOL_NAMES.has(name)) return false;
+    if (/^(bash|ops_bash|sh|shell|pwsh|powershell|terminal|terminal_open|exec|exec_command|run_command)$/.test(name)) {
+        const args = toolCallArgs(execution);
+        const command = String(args?.command ?? args?.cmd ?? args?.script ?? '');
+        return !idleShellLooksReadOnly(command);
+    }
+    return true;
+}
+
+/**
+ * 记一次工具活动（写入型工具成功调用 / goal_ask 成功调用）—— 按会话累加。
+ *
+ * ★ 只在**成功**分支记（失败的工具调用什么都没改成，不算进展）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {string} tool 工具名。
+ * @param {any} execution 宿主给的执行信息。
+ */
+export function noteIdleToolActivity(sessionId, tool, execution) {
+    const rec = idleNoProgressRecord(sessionId);
+    if (!rec) return;
+    const name = String(tool ?? '').trim().toLowerCase();
+    if (name === 'goal_ask') {
+        rec.askHits += 1;
+        return;
+    }
+    if (idleToolCountsAsWrite(name, execution)) {
+        rec.writeHits += 1;
+    }
+}
+
+/**
+ * 工作区的「有没有被改动」指纹（git 口径：未提交改动 + 最新提交）。
+ *
+ * ★ 只读命令，绝不碰用户的仓库（与 src/debts.js 的 gitStatusPorcelain 同一套口径）。
+ * ★ 取不到（不是 git 仓库 / 没装 git / 超时）⇒ 返回空串 ⇒ 这条信号**不参与判定**
+ *   （fail-open：宁可少一条信号，也绝不因为读不到就误判空转）。
+ *
+ * @param {string} workspaceRoot 工作区根目录。
+ * @returns {string} 指纹（空串 = 取不到）。
+ */
+export function idleWorkspaceGitSignature(workspaceRoot) {
+    const root = String(workspaceRoot ?? '').trim();
+    if (root === '') return '';
+    try {
+        const status = execFileSync('git', ['status', '--porcelain'], {
+            cwd: root,
+            encoding: 'utf8',
+            timeout: 3000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+        });
+        const head = execFileSync('git', ['log', '-1', '--format=%H'], {
+            cwd: root,
+            encoding: 'utf8',
+            timeout: 3000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+        });
+        return String(status ?? '').trim() + '\n#head=' + String(head ?? '').trim();
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * 量一次「本轮有没有进展」，并把**连续无进展轮数**算出来。
+ *
+ * ★ 三条口径（**同时不成立**才算「本轮无进展」）：
+ *   ① 没有新打勾的里程碑：doneSig 与上一轮不同 ⇒ 有进展；
+ *   ② 没有新的 goal_ask 挂起：待答问题数增加 **或** 本轮真的调过 goal_ask ⇒ 有进展；
+ *   ③ 没有新的工具写入结果：写入型工具成功次数增加 **或** 工作区 git 指纹变了 ⇒ 有进展。
+ *   三条都不成立 ⇒ 连续无进展轮数 +1；任何一条成立 ⇒ 归零。
+ *
+ * ★ fail-open：任何异常 ⇒ rounds = 0（= 不启用新判据），绝不误判空转。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {{milestones?: Array<object>, pendingCount?: number, workspaceRoot?: string}} input
+ * @returns {{rounds: number, progressed: boolean, milestone: boolean, ask: boolean, write: boolean, note: string}}
+ */
+export function measureIdleNoProgress(sessionId, { milestones = [], pendingCount = 0, workspaceRoot = '' } = {}) {
+    try {
+        const rec = idleNoProgressRecord(sessionId);
+        if (!rec) return { rounds: 0, progressed: false, milestone: false, ask: false, write: false, note: 'no-session' };
+        const doneSig = idleMilestoneDoneSignature(milestones);
+        const pending = Number.isFinite(Number(pendingCount)) ? Number(pendingCount) : 0;
+        const gitSig = idleWorkspaceGitSignature(workspaceRoot);
+        const milestoneProgress = doneSig !== rec.doneSig;
+        const askProgress = pending > rec.pendingCount || rec.askHits > rec.askHitsSeen;
+        const writeProgress = rec.writeHits > rec.writeHitsSeen || (gitSig !== '' && gitSig !== rec.gitSig);
+        const progressed = milestoneProgress || askProgress || writeProgress;
+        const rounds = progressed ? 0 : rec.rounds + 1;
+        // 存下这一轮的基线（下一轮拿它比）。
+        rec.rounds = rounds;
+        rec.doneSig = doneSig;
+        rec.pendingCount = pending;
+        rec.askHitsSeen = rec.askHits;
+        rec.writeHitsSeen = rec.writeHits;
+        if (gitSig !== '') rec.gitSig = gitSig;
+        return { rounds, progressed, milestone: milestoneProgress, ask: askProgress, write: writeProgress, note: '' };
+    } catch (error) {
+        // ★ fail-open：量不出来 ⇒ 传 0（= 不启用新判据），绝不误判空转。
+        return { rounds: 0, progressed: false, milestone: false, ask: false, write: false, note: 'error:' + String(error?.message ?? error).slice(0, 80) };
+    }
+}
 
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
 //
@@ -4270,6 +4909,104 @@ export function buildLoopInterruptRecord(detail) {
     };
 }
 
+// ── ★★ t29 诊断探针（`[dsh-goal-contract][PROJ-PROBE]`）────────────────────────
+//
+// ★ **只诊断、不改功能**：这一段全是「读一下、打印一下」，**不参与任何控制流**；
+//   探针自己炸了也不许影响功能（每个调用点都包了 try/catch）。
+// ★ 为什么要有它：真机读数是「客户端 register 成功 / mount 成功 / 有 face，
+//   但 snapshot 是空的、服务端 pendingCount 也是 0」—— 光看代码看不出
+//   「注册到底成没成、句柄长什么样、stateOf 读回来是什么」，所以把**真读数**打出来。
+// ★ 限频：
+//   ① 注册那条链路 —— 一次 apply 只打一条（注册本身就是一次性的）；
+//   ② 读待答清单 —— **同一个 sessionId 只打一次**（每次读都打会刷屏）。
+/** 已经打过探针的 sessionId（限频用）。 */
+const projProbeSeenSessionIds = new Set();
+/** 第一次有人调 `readPendingEntries` 的时刻（{ at, sessionId }）。 */
+let projProbeFirstRead = null;
+
+/**
+ * 开一条「读待答清单」的探针读数（同一 sessionId 只开一次 ⇒ 限频）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @returns {object|null} 读数累加器；null = 这个会话已经打过（不再打）。
+ */
+function projProbeBeginRead(sessionId) {
+    try {
+        if (projProbeSeenSessionIds.has(sessionId)) return null;
+        projProbeSeenSessionIds.add(sessionId);
+        const at = Date.now();
+        if (projProbeFirstRead === null) projProbeFirstRead = { at, sessionId };
+        return { sessionId, readAt: at };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 打完一条「读待答清单」的探针读数（**只打，不改行为**）。
+ *
+ * @param {object|null} probe 读数累加器（null = 限频跳过）。
+ */
+function projProbeEndRead(probe) {
+    if (!probe) return;
+    try {
+        const register = getGoalContractProjectionProbe();
+        projProbeEmit({
+            event: 'readPendingEntries',
+            ...probe,
+            registerPhase: register.phase,
+            registerOutcome: register.outcome || 'unsettled',
+            registerStartedAt: register.startedAt || null,
+            registeredAt: register.registeredAt || null,
+            registerHandleIsNull: register.handleIsNull,
+            registerHandleStateOfIsFunction: register.handleStateOfIsFunction,
+            registerRejectError: register.rejectError || null,
+            readMinusRegisterMs: register.registeredAt ? probe.readAt - register.registeredAt : null,
+            readBeforeRegister: register.registeredAt ? probe.readAt < register.registeredAt : null,
+            firstReadAt: projProbeFirstRead ? projProbeFirstRead.at : null,
+            firstReadSessionId: projProbeFirstRead ? projProbeFirstRead.sessionId : null,
+        });
+    } catch {
+        // 探针失败不影响功能。
+    }
+}
+
+/**
+ * 注册那条链路**落定**时打一条探针读数（成功也要打；**只打，不改行为**）。
+ *
+ * @param {{handle: any, error: any}} input 落定时的句柄与错误。
+ */
+function projProbeLogRegisterSettled({ handle, error }) {
+    try {
+        const register = getGoalContractProjectionProbe();
+        const first = projProbeFirstRead;
+        projProbeEmit({
+            event: 'register-settled',
+            settledAt: Date.now(),
+            registerPhase: register.phase,
+            registerOutcome: register.outcome || 'unknown',
+            promiseResolved: register.outcome === 'resolved',
+            promiseRejected: register.outcome === 'rejected' || register.outcome === 'register-threw-sync',
+            registerStartedAt: register.startedAt || null,
+            registeredAt: register.registeredAt || null,
+            registerRejectError: register.rejectError || null,
+            registerRejectErrorName: register.rejectErrorName || null,
+            handleIsNull: handle === null || handle === undefined,
+            handleType: typeof handle,
+            handleStateOfIsFunction: typeof handle?.stateOf === 'function',
+            handleReaderForIsFunction: typeof handle?.readerFor === 'function',
+            handleDisposeIsFunction: typeof handle?.dispose === 'function',
+            catchError: error === null || error === undefined ? null : String(error?.message ?? error),
+            firstReadAt: first ? first.at : null,
+            firstReadSessionId: first ? first.sessionId : null,
+            readBeforeRegister: first ? true : false,
+            readMinusRegisterMs: first && register.registeredAt ? first.at - register.registeredAt : null,
+        });
+    } catch {
+        // 探针失败不影响功能。
+    }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -4296,10 +5033,31 @@ export function apply(ctx, config = {}) {
   //   只记一条 debug 日志，**绝不**让插件加载失败或影响工具执行。
   let publishGoalContractState = () => Promise.resolve({ appended: false, reason: 'not-ready' });
   let goalContractPublisher = null;
+  // ★★ t5：**投影句柄**要留下来（读这个会话的待答问题清单要用它）。
+  //   宿主给的句柄形状是 { stateOf(session), readerFor(session), dispose() } ——
+  //   stateOf 收的是**会话对象**（不是会话 id），所以取会话对象也要一起做。
+  let goalContractProjectionHandle = null;
   try {
     // ① 注册投影（异步；apply 不是 async，所以用 void + catch 接住失败）。
-    void registerGoalContractProjection(ctx, { logger }).catch((error) => {
-      logger.warn?.('[' + name + '] goalContract 投影注册失败（客户端将降级显示「数据源不可用」）: ' + (error?.message ?? error));
+    // ① 注册投影（官方 Cordis 口径；apply 不是 async，所以用 void + 回调接住结果）。
+    //    ★★ t31：改用 `attachGoalContractProjection` —— 它按官方口径把注册挂进
+    //    `ctx.inject(['sessionProjections'], …)`：**声明了依赖的子 fiber** 里读得到注册表，
+    //    且 `registry.register(...)` 落在那个子 fiber 的同步段（注册属于调用方 fiber）。
+    //    本插件的 apply() 保持同步（硬约束），子 fiber 的加载/失败都不影响插件其余部分。
+    void attachGoalContractProjection(ctx, {
+      logger,
+      onSettled: ({ handle, error }) => {
+        if (error) {
+          logger.warn?.('[' + name + '] goalContract 投影注册失败（客户端将降级显示「数据源不可用」）: ' + (error?.message ?? error));
+          // ★★ t29 诊断探针：这条分支平时**走不到**（projection.js 内部已经接住失败并返回 null），
+          //   真走到了就说明是别的地方炸了 —— 错误原文必须打出来。
+          projProbeLogRegisterSettled({ handle: null, error });
+          return;
+        }
+        goalContractProjectionHandle = handle ?? null;
+        // ★★ t29 诊断探针：**成功也要报读数**（以前只报失败，主代理拿不到可靠证据）。
+        projProbeLogRegisterSettled({ handle: goalContractProjectionHandle, error: null });
+      },
     });
 
     // ② 造发布器。依赖用**闭包延迟**取：ledger 在这个位置之后才建好，
@@ -4339,6 +5097,19 @@ export function apply(ctx, config = {}) {
     };
   } catch (error) {
     logger.warn?.('[' + name + '] 事件驱动接线失败（客户端将降级显示「数据源不可用」）: ' + (error?.message ?? error));
+    // ★★ t29 诊断探针：整条接线炸了（连注册都没跑起来）—— 错误原文必须打出来。
+    try {
+      projProbeEmit({
+        event: 'register-settled',
+        outcome: 'apply-threw',
+        settledAt: Date.now(),
+        catchError: String(error?.message ?? error),
+        catchErrorName: String(error?.name ?? ''),
+        handleIsNull: true,
+      });
+    } catch {
+      // 探针失败不影响功能。
+    }
   }
   // ★★ 二分法（2026-11-27）：mode=off 时整个 apply 立刻返回 —— 插件被加载、但一个钩子/工具都不注册。
   //   用途：判定「会话静默停止」到底是不是本插件这些钩子造成的。判据是二元的：
@@ -4421,6 +5192,14 @@ export function apply(ctx, config = {}) {
     //   去重键用 userTurnMark（同一回合内不变、用户再发话才变）——
     //   pre-step 每个模型步都跑一次，不去重就是每个模型步念一遍（刷屏）。
     const detectorTipMarks = new Map();
+    // ★★ T36：goal_ask 短唤起的**轮次级去重**（sessionId → 这一轮念过的标识）。
+    //   语义与 detectorTipMarks 同款（进程内会话态、不落盘）：同一轮只念一次，换轮才再念 ——
+    //   pre-step 每个模型步都跑一次，不去重就是每个模型步念一遍（刷屏）。
+    //   ★ **分两个桶**：用户回合（真人那句话的标识）与自动续跑轮（宿主注入块里的轮号）
+    //     各记一个「上一轮」——共用一个键的话，人类回合与自动轮交替时会把键顶掉，
+    //     同一个用户回合会被念第二遍。
+    const goalAskTipTurnMarks = new Map();
+    const goalAskTipRoundMarks = new Map();
     /**
      * 汇报格式提醒的**一句话**（有契约 + 人类回合时注入）。
      *
@@ -5400,6 +6179,219 @@ export function apply(ctx, config = {}) {
         return service.sessions.has(id);
     };
 
+    // ── ★★ t5：待答问题的答案 → 送回模型（**只用 steer 这一种方式**）──────────
+    //
+    // ★ 为什么不用「引导文案」那条注入通道：那条只在**模型自己已经在跑**的时候生效；
+    //   模型停着等用户时点「提交」根本不会有反应 ⇒ 用户拍板：只走 steer。
+    // ★ steer 的形状照抄本仓既有的写法（onBreak 那处）：消息必须带**非空 id**
+    //   （缺 id 会让整条会话被判 corrupt）。
+
+    /**
+     * 读一个会话的**待答问题清单**（投影状态里的 `pending`）。
+     *
+     * ★ 投影句柄的 `stateOf` 收的是**会话对象**，不是会话 id ——
+     *   所以这里顺手把会话对象也取出来（agents 服务里 `agent.session`）。
+     * ★ 读不到（没有投影句柄 / 会话已经不在了 / 状态读失败）→ 给空数组
+     *   （**降级，绝不抛**：这条链在回合收尾时跑，抛出去会连累整个回合）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {any} [session] 已知的会话对象（有就省一次查表）。
+     * @returns {Array<{callId: string, status: string, questions: any[]}>} 待答清单。
+     */
+    const readPendingEntries = (sessionId, session = null) => {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (id === '') return [];
+        const handle = goalContractProjectionHandle;
+        // ★★ t29 诊断探针：**同一个 sessionId 只打一次**（限频，防刷屏）。
+        //   这一段只读、只打，不参与任何控制流；探针自己炸了也不影响功能。
+        const probe = projProbeBeginRead(id);
+        if (!handle || typeof handle.stateOf !== 'function') {
+            if (probe) {
+                probe.handleIsNull = handle === null || handle === undefined;
+                probe.handleStateOfIsFunction = typeof handle?.stateOf === 'function';
+                probe.outcome = 'no-handle';
+            }
+            projProbeEndRead(probe);
+            return [];
+        }
+        // ★ 观察性读取（**不参与控制流**）：把 agents 这条链的真实形状打出来。
+        //   只在「这个会话第一次被读」时做一次 —— 多一次查表，**不改任何返回值**。
+        let observedAgentSession = null;
+        if (probe) {
+            probe.handleIsNull = false;
+            probe.handleStateOfIsFunction = true;
+            try {
+                const agents = resolveAgentsService();
+                probe.agentsServiceFound = agents !== null && agents !== undefined;
+                probe.agentsHasGet = typeof agents?.get === 'function';
+                const agent = probe.agentsHasGet ? agents.get(id) : null;
+                probe.agentFound = agent !== null && agent !== undefined;
+                const agentSession = agent?.session ?? null;
+                observedAgentSession = agentSession;
+                probe.agentSessionType = typeof agentSession;
+                probe.agentSessionCtor = agentSession && typeof agentSession === 'object'
+                    ? String(agentSession.constructor?.name ?? '')
+                    : '';
+                probe.agentSessionHasId = Boolean(
+                    agentSession && typeof agentSession === 'object' && 'id' in agentSession,
+                );
+                probe.agentSessionId = agentSession && typeof agentSession === 'object' && 'id' in agentSession
+                    ? agentSession.id
+                    : null;
+            } catch (probeError) {
+                probe.agentsProbeError = String(probeError?.message ?? probeError);
+            }
+        }
+        let target = session;
+        try {
+            if (!target) {
+                const agents = resolveAgentsService();
+                const agent = agents && typeof agents.get === 'function' ? agents.get(id) : null;
+                target = agent?.session ?? null;
+            }
+        } catch (error) {
+            logger?.debug?.('[' + name + '] 取会话 ' + id + ' 失败（待答清单按空处理）: ' + (error?.message ?? error));
+            if (probe) {
+                probe.outcome = 'agents-lookup-threw';
+                probe.targetLookupError = String(error?.message ?? error);
+            }
+            projProbeEndRead(probe);
+            return [];
+        }
+        if (probe) {
+            probe.targetIsNull = target === null || target === undefined;
+            probe.targetType = typeof target;
+            probe.targetCtor = target && typeof target === 'object'
+                ? String(target.constructor?.name ?? '')
+                : '';
+            probe.targetHasId = Boolean(target && typeof target === 'object' && 'id' in target);
+            probe.targetId = target && typeof target === 'object' && 'id' in target ? target.id : null;
+            probe.targetIsAgentSession = observedAgentSession !== null && target === observedAgentSession;
+            probe.targetCameFromArgument = session !== null && session !== undefined;
+        }
+        if (!target) {
+            if (probe) probe.outcome = 'no-target';
+            projProbeEndRead(probe);
+            return [];
+        }
+        try {
+            const state = handle.stateOf(target);
+            if (probe) {
+                // ★ `stateOf` 的**实际返回值**：是不是 undefined、顶层键有哪些、
+                //   pending 是不是数组、多长。（探针自己读，不额外调第二次 stateOf。）
+                try {
+                    probe.stateIsUndefined = state === undefined;
+                    probe.stateIsNull = state === null;
+                    probe.stateType = typeof state;
+                    probe.stateKeys = state && typeof state === 'object' ? Object.keys(state) : [];
+                    probe.pendingIsArray = Array.isArray(state?.pending);
+                    probe.pendingLength = Array.isArray(state?.pending) ? state.pending.length : null;
+                    probe.payloadPresent = Boolean(
+                        state && typeof state === 'object' && state.payload !== undefined && state.payload !== null,
+                    );
+                    probe.payloadType = state && typeof state === 'object'
+                        ? typeof state.payload
+                        : typeof state;
+                } catch (probeError) {
+                    probe.stateInspectError = String(probeError?.message ?? probeError);
+                }
+                probe.outcome = 'state-read-ok';
+            }
+            const list = Array.isArray(state?.pending) ? state.pending : [];
+            projProbeEndRead(probe);
+            return list;
+        } catch (error) {
+            logger?.debug?.('[' + name + '] 读待答问题清单失败（按空处理）: ' + (error?.message ?? error));
+            if (probe) {
+                probe.outcome = 'state-read-threw';
+                probe.stateOfThrew = true;
+                probe.stateOfError = String(error?.message ?? error);
+                probe.stateOfErrorName = String(error?.name ?? '');
+            }
+            projProbeEndRead(probe);
+            return [];
+        }
+    };
+
+    /**
+     * 待答问题清单 → 空转哨兵要的那种形状（`{ id, status, question }`）。
+     *
+     * ★ 哨兵只认 `status === 'pending'`（见 idle-guard.js 的 structuralIdleVerdict）；
+     *   投影里那条的 id 是 callId —— 就用它当 id。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {any} [session] 已知的会话对象。
+     * @returns {Array<{id: string, status: string, question: string}>}
+     */
+    const pendingQuestionsForJudge = (sessionId, session = null) => {
+        const list = readPendingEntries(sessionId, session);
+        const out = [];
+        for (const one of list) {
+            if (!one || typeof one !== 'object') continue;
+            if (String(one?.status ?? 'pending') !== 'pending') continue;
+            const questions = Array.isArray(one?.questions) ? one.questions : [];
+            let title = '';
+            for (const q of questions) {
+                if (typeof q?.question === 'string' && q.question.trim() !== '') {
+                    title = q.question.trim();
+                    break;
+                }
+                if (typeof q?.header === 'string' && q.header.trim() !== '') {
+                    title = q.header.trim();
+                    break;
+                }
+            }
+            out.push({
+                id: String(one?.callId ?? ''),
+                status: 'pending',
+                question: title,
+            });
+        }
+        return out;
+    };
+
+    /**
+     * 把用户的答案**用 agent.steer 当一条用户消息送回模型**。
+     *
+     * ★ 三条硬规矩：
+     *   ① 取不到 agent / agent 没有 steer ⇒ 会话不在运行 ⇒ 回中文错误（不抛）。
+     *   ② 待答清单里**没有**这条 callId（已答 / 过期）⇒ 回中文错误（404）。
+     *   ③ steer 抛错 ⇒ 回中文错误（**绝不把异常抛穿路由**）。
+     * ★ 成功 ⇒ { ok: true }。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {string} callId 那条提问的调用 id。
+     * @param {Array<{id: string, selected?: string[], custom?: string}>} answers 用户的答案。
+     * @returns {Promise<{ok: boolean, error?: string, status?: number}>}
+     */
+    const answerGoalQuestion = async (sessionId, callId, answers) => {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        const targetCallId = typeof callId === 'string' ? callId.trim() : '';
+        if (id === '') return { ok: false, error: ANSWER_ERROR_NO_SESSION, status: 400 };
+        // ① 取 agent（**每次现取**，不缓存 —— 服务可能晚于本插件注册）。
+        let agent = null;
+        try {
+            const agents = resolveAgentsService();
+            agent = agents && typeof agents.get === 'function' ? agents.get(id) : null;
+        } catch (error) {
+            logger?.debug?.('[' + name + '] 取会话 ' + id + ' 的 agent 失败（按「不在运行」处理）: ' + (error?.message ?? error));
+            agent = null;
+        }
+        if (!agent || typeof agent.steer !== 'function') {
+            return { ok: false, error: ANSWER_ERROR_NO_SESSION, status: 400 };
+        }
+        // ② 那条提问还在不在待答清单里（**判定在 deliverAnswer 里**，这里只把清单读出来）。
+        const entries = readPendingEntries(id, agent?.session ?? null);
+        // ③ 造消息 → steer（**只走这一条路**，不再走引导文案注入）。
+        //   ★ 真正的发送逻辑在 answer-steer.js 的 deliverAnswer 里（可单测、绝不抛）。
+        return deliverAnswer({
+            agent,
+            pending: entries,
+            callId: targetCallId,
+            answers,
+        });
+    };
+
     // ── 会话来源信息（主代理 / 子代理 / 归属） ─────────────────────────────────
     //
     // ★ 面板要把**主代理与子代理分层**显示：子代理的记录缩进显示在主代理下面，
@@ -5557,7 +6549,9 @@ export function apply(ctx, config = {}) {
 
     // ── LLM 二审（软信号） ────────────────────────────────────────────────────
     //
-    // 二审**只记录、不拦截**：硬拦截永远只由确定性规则做。
+    // ★ 2026-12-03 起二审**会**影响结案（三档）：pass 放行 / insufficient 记 reject 并退回 /
+    //   needs-human 记「等你拍板」并停住 —— 不再是「只记录、不拦截」。
+    //   但**漂移软信号那一路**（runCritic 调用处）仍然只记录、不拦截。
     // 没有 llm 服务 / 超时 / 非法 JSON → 一律降级为「不评审」，绝不判罪。
     //
     // ★ 配置现在**声明**在 Config 里（宿主设置页可见可改），但默认值一个都没变：
@@ -5575,10 +6569,11 @@ export function apply(ctx, config = {}) {
     //   ★ 这一路**不碰**二审那组（provider / model / fallback / rounds 各是各的）。
     criticState.routeExtract = resolveRouteExtractConfig(criticState, plain?.card ?? {});
     service.criticConfig = criticState;
-    let criticGate = createCriticGate({ rounds: criticState.rounds });
-    // ★★ t2（审批卡片）：**越界二审自己的节流闸**（与软信号二审同一把尺子，但**分开建闸** ——
-    //   两个用途各占各的窗口，免得软信号把「要不要问用户」那一问吃掉）。
-    let approvalGate = createCriticGate({ rounds: criticState.rounds });
+    let criticGate = createCriticGate();
+    // ★★ t2（审批卡片）：**越界二审自己的闸**（与软信号二审分开建闸 ——
+    //   两个用途各记各的，免得软信号把「要不要问用户」那一问的记录吃掉）。
+    //   ★ 2026-12-04：节流已下线 ⇒ 两把闸都**不再按轮数拦人**（只记不拦）。
+    let approvalGate = createCriticGate();
     /**
      * 面板写二审配置（服务商 / 模型 / 思考强度 / 兜底 / 轮数）：**先落盘、再改内存**。
      *
@@ -5755,6 +6750,12 @@ export function apply(ctx, config = {}) {
             ? patch.model.trim()
             : criticState.model;
         const rounds = patch?.rounds === undefined ? criticState.rounds : Number(patch.rounds);
+        // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+        //   没传 ⇒ 沿用当前值；传了但不是正数 / 超过上限 ⇒ 当没改（沿用当前值）。
+        const timeoutRaw = patch?.timeoutMs === undefined ? Number(criticState.timeoutMs) : Number(patch.timeoutMs);
+        const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 && timeoutRaw <= CRITIC_TIMEOUT_MAX_MS
+            ? timeoutRaw
+            : Number(criticState.timeoutMs);
         if (model === '' || !Number.isFinite(rounds) || Math.floor(rounds) !== rounds || rounds <= 0) {
             logger?.warn?.(`[${name}] 二审配置参数不合法（按没改处理）: model=${model} rounds=${rounds}`);
             // ★★ t28：失败原因**带出去**（路由层要回具体错误码，别笼统的「服务端拒绝了」）。
@@ -5789,20 +6790,21 @@ export function apply(ctx, config = {}) {
                 reasoningEffort: criticState.routeExtract?.reasoningEffort ?? '',
             },
         );
-        const next = { ...criticState, enabled, provider: provider || criticState.provider, model, reasoningEffort, fallback, rounds, routeExtract };
+        const next = { ...criticState, enabled, provider: provider || criticState.provider, model, reasoningEffort, fallback, rounds, timeoutMs, routeExtract };
         if (!writeCriticOverride(diagnosticDir, next, { logger })) {
             // ★★ t28：写盘失败也有**明确的码**（面板能显示「服务端写盘失败」，不是笼统拒绝）。
             return 'write-failed';
         }
         criticState = next;
-        // ★ 节流闸的轮数是**建闸时**定下的 → 改了轮数要重建闸（否则新轮数不生效）。
-        criticGate = createCriticGate({ rounds });
-        // ★★ t2：越界二审的节流闸也按新轮数重建（否则新轮数对它不生效）。
-        approvalGate = createCriticGate({ rounds });
+        // ★ 2026-12-04：节流**已下线**（用户拍板「去掉冷静期」）⇒ 这把闸不再按轮数拦人，
+        //   改配置后重建只是把「上一把闸」丢掉，没有「换轮数上限」这层意思了。
+        criticGate = createCriticGate();
+        // ★★ t2：越界二审那一把闸同理。
+        approvalGate = createCriticGate();
         service.criticConfig = criticState;
         logger.info?.(
             `[${name}] 二审设置已更新（模型：${provider || criticState.provider}/${model}`
-            + `${reasoningEffort ? ` · 思考强度 ${reasoningEffort}` : ''} · 每 ${rounds} 轮复核一次）`,
+            + `${reasoningEffort ? ` · 思考强度 ${reasoningEffort}` : ''} · 单次超时 ${Math.round(timeoutMs / 1000)} 秒）`,
         );
         return criticState;
     };
@@ -6062,6 +7064,10 @@ const actionLandedAt = new Map();
         const assistantBuffers = new Map();
         /** ★ 空转哨兵：命中后要在**下一轮开头**显示的提示（会话 id → 提示语）。 */
         const idleNoticePending = new Map();
+        /** ★★★ t57：空转哨兵的「先提示后停」状态（会话 id → 已提示几次 / 上次提示在第几次判定）。 */
+        const idlePolicyStates = new Map();
+        /** ★★★ t57：stop 模式（**默认开启**；只有用户本人能关）。 */
+        const idleStopEnabled = plain?.idle?.stop !== false;
         /** 每个会话最多攒多少字（够扫承诺，又不会随对话无限增长）。 */
         const ASSISTANT_BUFFER_MAX = 8000;
         // ★★★ 2026-11-27：「文本重复」专用缓冲（**按「轮次:步骤」分桶**）。
@@ -7258,7 +8264,8 @@ const rememberAction = (sessionId, execution) => {
                 service.currentSessionId = goalId;
                 service.sessions.set(goalId, Date.now());
               }
-              // 轮次计数：二审节流用（同会话每 N 轮最多一次）。
+              // 轮次计数：**只记**（二审闸的快照里要看「这个会话跑到第几轮」）。
+              // ★ 2026-12-04：节流下线后它**不再决定送不送审**（闸只记不拦）。
               sessionRounds.set(goalId, (sessionRounds.get(goalId) ?? 0) + 1);
               // ★ 问句卡检测：模型弹了提问卡 → 记一条「卡弹过 + 问题原文 + 时刻」。
               //   **只记录，不改判定**（问句卡本来就是放行的协调类工具），
@@ -7412,6 +8419,9 @@ const rememberAction = (sessionId, execution) => {
       logger,
       // 人话附注（老记录的人话）在插件状态目录里，与账本同目录。
       stateDir: diagnosticDir,
+      // ★★ t5：待答问题的答案写回（面板点「提交」→ 用 steer 送回模型）。
+      //   ★ registerStateRoute 会把它转发给 createStateRouteHandler（不转发 = 点了没反应）。
+      answerGoalQuestion,
       // 二审的**已解析**状态：面板顶部那张卡片从它取值。
       // ★ 给**函数**（不是快照）：面板改了模型名/轮数后要立刻生效。
       critic: () => ({ ...criticState }),
@@ -7451,6 +8461,17 @@ const rememberAction = (sessionId, execution) => {
       goalGateDebug: (sessionId) => (
         typeof goalGateDebugRef === 'function' ? goalGateDebugRef(sessionId) : null
       ),
+      // ★★ 待答问题清单（**只读**）：状态路由载荷里的 `pendingCount` / `pending` 两个键。
+      //   数据源 = 投影句柄里的 `state.pending`（readPendingEntries 读不到就是空数组）。
+      //   ★ 包一层是必须的：这一环是**只读旁路**，抛出来不许把整条状态路由打穿。
+      listPendingQuestions: (sessionId) => {
+        try {
+          return readPendingEntries(sessionId);
+        } catch (error) {
+          logger?.debug?.('[' + name + '] 读待答问题清单失败（按空处理）: ' + (error?.message ?? error));
+          return [];
+        }
+      },
       // ★ 会话级开关的存储（写入路由 + payload 的 nativeSync 都用它）。
       syncStore: nativeSyncStore,
       // ★★★ 把「真正建 / 改原生目标」的函数接进写路由：
@@ -7893,6 +8914,87 @@ const rememberAction = (sessionId, execution) => {
                             ],
                         };
                     }
+                    // ── ★★ T36：goal_ask 的**每回合短唤起**（人类回合 + 自动续跑轮都念）────
+                    //
+                    // ★ 为什么接在这一块（洞一：提醒在，模型看不见）：
+                    //   goal_ask 的工具 description 里原则 / 后果 / 三条判据 / 正反例都齐了，
+                    //   但那只在**模型已经想起这个工具时**才读得到 ——
+                    //   「压根没想起 goal_ask 时不会去读它的 description」
+                    //   （docs/model-guidance-first.md 第 3.1 节）。
+                    //   真机读数：那个空转 91 轮的会话从头到尾只调过 **1 次** goal_ask，
+                    //   其余「需要用户点头」的场合它都在**正文里干问**「选 A 还是 B」。
+                    //   ⇒ 「什么时候该用它」这条判据必须**每回合在场**。
+                    //
+                    // ★ 触发条件（**比检测器那条宽**：自动续跑轮也念）：
+                    //   ① 人类回合（humanTurn === true，判据复用 isHumanTurnMessages）；
+                    //   ② 自动续跑轮（最后一条是宿主注入的 <goal_round>）——
+                    //      用户不在场时正文里的问题永远等不到答复，下一轮只会原样再问一遍。
+                    //   ★ 两种形状都不是（既不是真人消息、也不是宿主注入）→ 不念：
+                    //     认不出这一轮是谁就别硬塞（宁可少念一句，不许念成噪音）。
+                    //   ★ 与 DETECTOR_TOGGLE_REMINDER **并存**：检测器那条是「权限提醒」，
+                    //     这条是「提问方式引导」——两件事，不互相替代、也不互相削弱。
+                    //
+                    // ★ 去重键 = **会话 + 轮次标识**（每轮最多念一次，防刷屏）：
+                    //   - 人类回合 → 桶「turn」：真人那句话的标识（routeMark = userTurnMark），
+                    //     同一回合内不变、用户再发话才变（与 detectorTipMarks 同款口径）；
+                    //   - 自动续跑轮 → 桶「goal」：宿主注入块里的**轮号**（`Round: N/M`，
+                    //     宿主 goal-round 驱动器的原文形状）——同一轮内不变、换轮就变；
+                    //   - 认不出轮号（老宿主 / 别的形状）→ 归到「turn」桶（当前用户回合的标识）
+                    //     ⇒ 至少做到「一个用户回合只念一次」，绝不每个模型步念一遍。
+                    //   ★ **两个桶各记一个「上一轮」**（不是共用一个）：
+                    //     共用一个的话，「人类回合 → 自动轮 → 人类回合（同一条话再跑一次）」
+                    //     会因为中间那个自动轮把键顶掉 → 同一轮又念一遍（刷屏）。
+                    let goalAskTip = '';
+                    try {
+                        const goalAskMessages = Array.isArray(decision?.messages) ? decision.messages : [];
+                        const goalAskLast = goalAskMessages[goalAskMessages.length - 1];
+                        let goalAskRound = '';
+                        let goalAskBucket = 'turn';
+                        if (humanTurn === true) {
+                            // 人类回合：这一轮的标识 = 真人那句话的标识。
+                            goalAskRound = routeMark !== '' ? routeMark : userTurnMark(goalAskMessages);
+                        } else if (goalAskLast !== undefined && isHarnessInjectedMessage(goalAskLast) === true) {
+                            // 自动续跑轮：轮号写在宿主注入块里（`Round: N/M`）。
+                            let goalAskRoundNo = '';
+                            for (let index = goalAskMessages.length - 1; index >= 0; index -= 1) {
+                                const one = goalAskMessages[index];
+                                if (one === undefined) continue;
+                                const oneText = messageTextOf(one);
+                                if (!/^\s*<goal_round/i.test(oneText)) continue;
+                                const oneMatch = /^\s*Round:?\s*(\d+)\s*\//im.exec(oneText);
+                                if (oneMatch !== null) {
+                                    goalAskRoundNo = oneMatch[1];
+                                    break;
+                                }
+                            }
+                            if (goalAskRoundNo !== '') {
+                                goalAskRound = goalAskRoundNo;
+                                goalAskBucket = 'goal';
+                            } else {
+                                // 认不出轮号 → 归到「turn」桶（当前用户回合的标识）。
+                                const userMark = String(lastUserMarks.get(sessionId) ?? routeMark ?? '');
+                                goalAskRound = userMark;
+                            }
+                        }
+                        const goalAskMarks = goalAskBucket === 'goal'
+                            ? goalAskTipRoundMarks
+                            : goalAskTipTurnMarks;
+                        if (goalAskRound !== '' && goalAskMarks.get(sessionId) !== goalAskRound) {
+                            goalAskMarks.set(sessionId, goalAskRound);
+                            goalAskTip = GOAL_ASK_EVERY_TURN_REMINDER;
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] goal_ask 短唤起判定失败（按不注入处理）: ${error?.message ?? error}`);
+                    }
+                    if (goalAskTip !== '') {
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(goalAskTip),
+                            ],
+                        };
+                    }
                     // ★ 空转哨兵：上一轮判成空转时记下的那句提示，在本轮正文里显示一次（取一次就删）。
                     //   ★ 位置有讲究：这一段**不能**放进「捕获提醒」区（那里有断言守着「N 条只合并成 1 条注入」），
                     //     也不能放进「回合末提醒」区之后（那里有断言守着「旧的单独提醒已删除」）。
@@ -8015,6 +9117,38 @@ const rememberAction = (sessionId, execution) => {
                         decision = injectShortfallReminder(decision, sessionId, shortfallWiring, logger);
                     } catch (error) {
                         logger.debug?.(`[${name}] 轮次控制 · 软提示处理失败（不影响这一轮）: ${error?.message ?? error}`);
+                    }
+                    // ── ★★★ T43 陪伴逻辑 ────────────────────────────────────────
+                    //
+                    // ★ ① 提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用户离开了 ⇒ 注入提醒；
+                    //   ②③④ 用户在场（下一轮就在正文回话了）⇒ 用抽取模型认「这句话是不是
+                    //        回答了某条待答问题」⇒ 认出来就**直接标已答**（不需要模型调工具）；
+                    //        认不出来 ⇒ **一条都不撤**，只注入提示让模型自己撤（B 兜底）。
+                    //
+                    // ★ fail-open：抽取模型判不出来 / 超时 ⇒ 不撤任何一条（绝不误撤）。
+                    // ★ 整块 try/catch：判错不许把这一轮搞崩（漏撤一次只是少撤一条）。
+                    try {
+                        const companion = await handlePendingCompanion({
+                            sessionId,
+                            decision,
+                            humanTurn,
+                            turnId: routeTurnId,
+                            readPending: () => readPendingEntries(sessionId),
+                            // ★ llm **惰性**取：没有待答问题时一次都不调（取 llm 本身会抛）。
+                            getLlm: () => serviceOf(ctx, 'llm'),
+                            // ★ 复用「抽取模型」那一栏的配置（routeExtract 那一路）。
+                            routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
+                            appendSettle: (callId, status, answer) => appendPendingSettleEvent(
+                                ctx,
+                                sessionId,
+                                callId,
+                                status,
+                                answer,
+                            ),
+                        });
+                        if (companion && companion.decision !== decision) decision = companion.decision;
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 陪伴逻辑处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★ 回合末提醒：上一轮**真的结算了一条新想法** → 这一轮说「已记入未完结事项」 ──────
                     //
@@ -9208,6 +10342,13 @@ const rememberAction = (sessionId, execution) => {
                     if (sessionId === '' || tool === '') return;
                     if (result?.isError !== true) {
                         rememberSuccess(sessionId, tool);
+                        // ★★ t34：记「这一轮有没有新的写入 / 新的 goal_ask 挂起」
+                        //   （空转哨兵的「连续无进展轮数」要用；口径见 measureIdleNoProgress）。
+                        try {
+                            noteIdleToolActivity(sessionId, tool, execution);
+                        } catch (error) {
+                            logger.debug?.('[' + name + '] 记工具进展失败（不影响判定）: ' + (error?.message ?? error));
+                        }
                         // ★★ 失败计数器接线（**成功**分支）：成功一次就清零。
                         //   ★ 这是「不许拦死正常干活」的底线那条：失败 5 次 + 成功 1 次 + 失败 1 次 = 不拦。
                         failCounter.reset(tool);
@@ -9936,12 +11077,59 @@ const rememberAction = (sessionId, execution) => {
                             // 读账本失败不影响这一轮（下一轮还会再判一次）
                             logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                         }
+                        // ★★ t34：量一次「本轮有没有进展」，把**连续无进展轮数**交给哨兵。
+                        //   三条口径（里程碑 / goal_ask / 工具写入）见 measureIdleNoProgress 的注释。
+                        //   ★ fail-open：量不出来就是 0（= 不启用新判据，行为与从前一致）。
+                        let noProgressRounds = 0;
+                        let noProgressDetail = null;
+                        let pendingList = [];
+                        try {
+                            pendingList = pendingQuestionsForJudge(sessionId);
+                            noProgressDetail = measureIdleNoProgress(sessionId, {
+                                milestones,
+                                pendingCount: pendingList.length,
+                                workspaceRoot: sessionWorkspaceRootOf({ sessionId, session: { id: sessionId } }),
+                            });
+                            noProgressRounds = Number(noProgressDetail?.rounds) || 0;
+                        } catch (error) {
+                            logger?.debug?.('[空转哨兵] 统计无进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
+                        }
+                        // ★★★ t39（方案 A）：取「最近几个自动续跑轮」的正文与动作。
+                        //   数据源 = 会话持久化日志（与承诺取证同一个源，见 sessionlog.js）。
+                        //   取不到 / 当前轮不是自动续跑轮 ⇒ 空数组 ⇒ 新判据不触发（fail-open，不影响既有判定）。
+                        let roundHistory = [];
+                        let windowReadReason = "";
+                        // ★★★ t57：这次用的是官方级联的哪一级 + 哪一级没用上（形状漂了会记下来，不许静悄悄退回解文件）。
+                        let windowSource = "";
+                        let windowDegraded = [];
+                        try {
+                            // ★★★ t57：把 ctx 传进去 ⇒ 数据源走**官方四级级联**（live → sessionQuery → persistence → 文件兜底）。
+                            const win = await readIdleWindowRounds(sessionId, { ctx, currentText: planSourceText });
+                            roundHistory = Array.isArray(win?.rounds) ? win.rounds : [];
+                            windowSource = String(win?.source ?? "").slice(0, 20);
+                            windowDegraded = Array.isArray(win?.degraded) ? win.degraded.map((one) => String(one).slice(0, 60)) : [];
+                            // ★ t47：把窗口读取的 reason 留住（no-log / error:… / current-turn-not-goal / ok）——
+                            //   没它就分不清「没找到日志」还是「找到了但解压不开」，排查只能瞎猜。
+                            windowReadReason = String(win?.reason ?? "").slice(0, 120);
+                        } catch (error) {
+                            logger?.debug?.('[空转哨兵] 取三轮窗口失败（按取不到处理，不影响判定）: ' + (error?.message ?? error));
+                        }
                         const verdict = await judgeIdleTurn({
                             llm: serviceOf(ctx, 'llm'),
                             routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
                             objective: String(contract?.objective ?? contract?.title ?? ''),
                             milestones,
                             lastAssistantText: planSourceText,
+                            // ★★ t34：连续 N 轮没有任何新进展 ⇒ 哨兵据此判空转（洞二 / 洞三）。
+                            //   0 = 没量到 / 轮数不够 ⇒ 行为与从前逐字一致。
+                            noProgressRounds,
+                            // ★★★ t39：最近几个自动续跑轮（正文 + 动作）——方案 A 的输入。
+                            roundHistory,
+                            // ★★ t5：挂起的待答问题（status === 'pending'）也传进去 ——
+                            //   提问改成不阻塞之后，模型问完会去干别的，最后一句可能只是汇报进度；
+                            //   没有这一条，哨兵就看不出「它此刻唯一能做的就是等人回话」。
+                            //   ★ 读不到投影句柄 → 空数组（**行为与改之前完全一致**）。
+                            pendingQuestions: pendingList,
                             fallbackRoute: criticState?.fallback ?? plain?.card ?? null,
                                     sessionId,
                             logger,
@@ -9954,6 +11142,24 @@ const rememberAction = (sessionId, execution) => {
                                 at: new Date().toISOString(),
                                 sessionId,
                                 idle: verdict.idle === true,
+                                noProgressRounds: Number(noProgressRounds) || 0,
+                                // ★★★ t39：审计流水要能复核「这一轮为什么判了 / 没判空转」。
+                                sameCore: verdict.sameCore === true ? true : (verdict.sameCore === false ? false : null),
+                                advR2: verdict.advR2 === true ? true : (verdict.advR2 === false ? false : null),
+                                advR3: verdict.advR3 === true ? true : (verdict.advR3 === false ? false : null),
+                                windowTurns: Array.isArray(verdict.windowTurns) ? verdict.windowTurns.map((t) => Number(t)) : [],
+                                pendingQuestions: Array.isArray(pendingList) ? pendingList.length : 0,
+                                windowWhy: String(verdict.windowWhy ?? '').slice(0, 200),
+                                // ★ t47：窗口读取自己的 reason（与 windowWhy 是两回事）。
+                                //   没它就分不清「没找到日志」还是「找到了但解压不开」——排查只能瞎猜。
+                                windowReadReason,
+                                // ★★★ t57：数据源走了哪一级（live / sessionQuery / persistence / file）
+                                //   + 哪一级没用上（形状漂了 / 报错了）——不许静悄悄退回解文件。
+                                windowSource,
+                                windowDegraded,
+                                // ★★★ t57：判定被谁确认（model / structural / none）+ 代码层面的证据（unwedge 四个信号）。
+                                idleConfirmation: String(verdict.confirmation ?? '').slice(0, 20),
+                                idleEvidence: Array.isArray(verdict.codeEvidence?.signals) ? verdict.codeEvidence.signals.map((one) => String(one).slice(0, 60)) : [],
                                 autoCheck: {
                                     passed: Array.isArray(autoCheck?.passed) ? autoCheck.passed.length : 0,
                                     pending: Array.isArray(autoCheck?.pending) ? autoCheck.pending.length : 0,
@@ -9971,10 +11177,31 @@ const rememberAction = (sessionId, execution) => {
                         } catch (error) {
                             logger?.debug?.('[空转哨兵] 审计写入失败: ' + (error?.message ?? error));
                         }
-                        if (!verdict.idle) return;
+                        // ★★★ t57：不是空转 ⇒ 提示计数归零（这一轮循环断了，下次重新给两次机会）。
+                        if (!verdict.idle) {
+                            idlePolicyStates.delete(sessionId);
+                            return;
+                        }
+                        // ★★★ t57：「先提示后停」（抄 unwedge）——最多提示 2 次；
+                        //   提示用完后升级（最多每 8 轮重复一次）；
+                        //   **停止要同时满足四个条件**：① stop 模式开着 ② 提示已用完
+                        //   ③ 判定被确认 ④ 代码层面有证据。
+                        const policy = decideIdleAction({
+                            verdict,
+                            state: idlePolicyStates.get(sessionId) ?? null,
+                            stopEnabled: idleStopEnabled,
+                        });
+                        idlePolicyStates.set(sessionId, policy.state);
+                        if (policy.action === 'hint' || policy.action === 'escalate') {
+                            idleNoticePending.set(sessionId, policy.hintText);
+                            logger?.info?.('[空转哨兵] ' + policy.action + '：' + policy.reason + '｜' + policy.hintText);
+                            return;
+                        }
+                        if (policy.action !== 'stop') return;
                         const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
                         idleNoticePending.set(sessionId, IDLE_STOP_MESSAGE);
                         logger?.info?.('[空转哨兵] 命中：' + (verdict.why || '(无理由)')
+                            + '｜' + policy.reason
                             + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
                             + '｜' + IDLE_STOP_MESSAGE);
                     } catch (error) {

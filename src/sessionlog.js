@@ -13,7 +13,14 @@
  *
  *   但是：**消息确实被持久化在磁盘上** ——
  *
- *     <DSH_HOME>/sessions/<workspace>/<sessionId>/session.v4.jsonl.zstd
+ *     <DSH_HOME>/sessions/<workspace>/<会话目录名>/session.v4.jsonl.zstd
+ *
+ *   ★ 会话目录名有两种历史形态（**真机实测**，2026-12-05）：
+ *     · `<sessionId>`          —— 老版本 DSH
+ *     · `session-<sessionId>`  —— 当前版本 DSH（真机实例：
+ *       C:\\Users\\Administrator\\.dsh\\sessions\\--C-Users-Administrator-Documents-deepseek-harness-default-workspace--\\
+ *       session-1df31e27-d69b-4bdf-80c2-b99def972699\session.v4.jsonl.zstd）
+ *   ⇒ findSessionLog 两种都认（见该函数的注释）。
  *
  *   zstd 压缩的 JSONL，每行一条事件，其中 `assistant/message` 类型长这样：
  *
@@ -35,7 +42,7 @@
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promises as fsp } from 'node:fs';
-import { zstdDecompressSync } from 'node:zlib';
+import { zstdDecompressSync, createZstdDecompress } from 'node:zlib';
 
 /** 会话日志文件名（v4 格式，zstd 压缩的 JSONL）。 */
 export const SESSION_LOG_FILE = 'session.v4.jsonl.zstd';
@@ -88,20 +95,58 @@ export async function findSessionLog(sessionId, sessionsRoot = defaultSessionsRo
         return null;
     }
     const rootResolved = resolve(sessionsRoot);
+    // ★ 兜底再判一次「还在根里」：段校验之外再加一道 resolve + relative，
+    //   即便将来有人改坏了上面的校验，也走不出会话根。
+    const insideRoot = (file) => {
+        const rel = relative(rootResolved, resolve(file));
+        return !(rel === '' || rel.startsWith('..') || isAbsolute(rel));
+    };
+    // ★★★ 会话目录名有两种历史形态（**真机实测**，2026-12-05）：
+    //   · `<sessionId>`          —— 老版本 DSH（本机 `--wsl.localhost-…--` 那个 workspace 就是）
+    //   · `session-<sessionId>`  —— 当前版本 DSH（本机 `--C-Users-…--` 那个 workspace 就是）
+    //   ★ 2026-12-04 之前的代码只拼 `<sessionId>` ⇒ **当前版本的会话目录一个都找不到**
+    //     （真机后果：空转哨兵的三轮窗口恒为空 ⇒ 方案 A 判定一次都没跑过）。
+    //   两种都试；都找不到再退到「扫目录、按后缀匹配」（见下面第二段）。
+    const dirNames = [sessionId, 'session-' + sessionId];
     for (const workspace of workspaces) {
         // ★ 目录名也是外部来的（磁盘上有什么就是什么）：同样按路径段校验，
         //   否则一个叫 `..` 的目录就能把路径拼到会话根之外。
         if (!isSafePathSegment(workspace)) continue;
-        const file = join(sessionsRoot, workspace, sessionId, SESSION_LOG_FILE);
-        // ★ 兜底再判一次「还在根里」：段校验之外再加一道 resolve + relative，
-        //   即便将来有人改坏了上面的校验，也走不出会话根。
-        const rel = relative(rootResolved, resolve(file));
-        if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue;
+        for (const name of dirNames) {
+            const file = join(sessionsRoot, workspace, name, SESSION_LOG_FILE);
+            if (!insideRoot(file)) continue;
+            try {
+                await fsp.access(file);
+                return file;
+            } catch {
+                // 这个 workspace 下没有，继续找下一个
+            }
+        }
+    }
+    // ★★ 兜底：目录名是**别的**前缀（将来 DSH 又改命名）⇒ 扫一遍每个 workspace
+    //   下的会话目录，找**以 sessionId 结尾**的那个。
+    //   ★ sessionId 已经过 isSafePathSegment（不含分隔符、不含控制字符），
+    //     所以后缀匹配只可能落在会话根内部，不会拼出根外的路径。
+    for (const workspace of workspaces) {
+        if (!isSafePathSegment(workspace)) continue;
+        const wsDir = join(sessionsRoot, workspace);
+        let entries = [];
         try {
-            await fsp.access(file);
-            return file;
+            entries = await fsp.readdir(wsDir, { withFileTypes: true });
         } catch {
-            // 这个 workspace 下没有，继续找下一个
+            continue;
+        }
+        for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            if (!entry.name.endsWith(sessionId)) continue;
+            const file = join(wsDir, entry.name, SESSION_LOG_FILE);
+            if (!insideRoot(file)) continue;
+            try {
+                await fsp.access(file);
+                return file;
+            } catch {
+                // 目录在但文件不在，继续找
+            }
         }
     }
     return null;
@@ -193,4 +238,313 @@ export async function readLastTurnAssistantText(sessionId, options = {}) {
         // 读不到（文件被占用 / 格式变化 / 权限）就当作「这一轮没读到」，不影响回合结束。
         return { ...empty, file };
     }
+}
+
+// ── ★★★ t57：官方接口四级级联（live → sessionQuery → persistence → 文件兜底）──────
+//
+// ★ 为什么要有它（2026-12-05 真机根因）：
+//   我们自己解 session.v4.jsonl.zstd 取三轮窗口 —— 实测宿主 7 次读取里
+//   **6 次只读到 1 条事件**（只有 252 字符的会话头），1 次读到完整 6783 条；
+//   磁盘上的文件始终是完整的 16 MB。
+//   根因不是文件坏了，是**取数据的层选错了**：宿主有官方接口（官方插件都在用），
+//   我们跳过了它、直接用最不稳的一层。
+//
+// ★ 抄的是官方插件 dsh-cost-meter/lib/session-storage-compat.js 的级联（原文）：
+//   级联:live snapshotEvents → sessionQuery.readSession → sessionPersistence.open(read)
+//   → JSONL 文件;单步异常降级下一步,全部失败返回 null(不抛错)。
+//
+// ★ 每一级的**形状契约**（照官方插件的实际用法逐条核过）：
+//   ① live         ctx.get('sessions').get(sessionId)?.snapshotEvents()
+//                  → Array<{type,seq,time,data}>（dsh-live-compact/index.js:1477、
+//                  dsh-mnemon/lib/index.js:8702 都这么用）
+//   ② sessionQuery ctx.get('sessionQuery').readSession(sessionId)
+//                  → { events, session, inheritedEventCount }
+//   ③ persistence  ctx.get('sessionPersistence').open(sessionId,'read')
+//                  → handle.read(offset) → { events }
+//   ④ file         <sessionsRoot>/<ws>/<sessionId>/session.v4.jsonl.zstd（zstd JSONL）
+//
+// ★ fail-open：任何一级取不到 / 抛错 ⇒ 降级下一级；全部失败 ⇒ ok:false（**永不抛错**）。
+// ★ 不静默：形状漂了（服务在、但返回的不是约定的形状）会记进 degraded，
+//   由调用方写进审计流水 —— 免得又变成「表面上照样能跑、其实一直在退化解文件」。
+//   （这正是 dsh-lazy-tools-studyzy/tests/session-query-contract.spec.ts 记的坑：
+//    "the scan would silently fall back to decoding JSONL files and still appear to work"）
+//
+// ★ 不用 sessionQuery.observeSession：实测 39MB×44≈1.7GB 会 OOM
+//   （见 dsh-better-sidebar/src/index.ts:184-188）。
+
+/** 数据源级别（按优先级，从高到低）。 */
+export const SESSION_EVENT_SOURCES = Object.freeze(['live', 'sessionQuery', 'persistence', 'file']);
+
+/** 单次读取最多取多少条事件（防 runaway；与官方 cost-meter 的 maxEvents 同量级）。 */
+const SESSION_EVENT_MAX = 200000;
+
+/** 从宿主服务目录里取一个服务（取不到 / 抛错都当「没有这个服务」）。 */
+function serviceOf(ctx, name) {
+    try {
+        const service = ctx?.get?.(name);
+        return service ?? undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** live 会话服务：优先 ctx.get('sessions')，兼容老式 ctx.sessions 属性。 */
+function liveSessionsOf(ctx) {
+    const service = serviceOf(ctx, 'sessions');
+    if (service) return service;
+    try {
+        const legacy = ctx?.sessions;
+        return legacy ?? undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * 解压会话日志（**容忍末尾没写完的那一帧**）。
+ *
+ * ★ 为什么要有它（真机根因，2026-12-05 实测）：
+ *   会话日志是宿主**边跑边追加**的 zstd 文件（实测：6313 条事件 = 2926 个 zstd 帧）。
+ *   哨兵在「回合收尾那一刻」去读，正好撞上宿主正在写最后一帧 ⇒ 文件尾巴少几个字节
+ *   ⇒ zstdDecompressSync 直接抛 "unexpected end of file"（实测：切掉 1 个字节就抛）
+ *   ⇒ 整个文件读不出来 ⇒ 三轮窗口恒为空 ⇒ 方案 A 一次都没跑过
+ *   （真机读数：审计流水 639 条里 windowTurns 全是 []，windowWhy 全是 window-too-few-rounds）。
+ *   ★ 这里改成「丢掉没写完的尾巴、保留写完的部分」：
+ *     前面那些帧是完整的（当前轮的 turn/start 与 goal 消息早几秒就写完了），
+ *     所以窗口照样能凑够三轮。
+ * ★ fail-open：实在解不出来（文件损坏 / 空文件 / 0 字节）⇒ 抛给调用方，
+ *   由 readSessionEvents 兜住 ⇒ 放行（宁漏不误停）。
+ *
+ * @param {Buffer|Uint8Array} buf 压缩后的日志字节。
+ * @returns {Promise<string>} 解压后的 JSONL 文本。
+ */
+export async function decompressSessionLog(buf) {
+    const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf ?? []);
+    if (bytes.length === 0) return '';
+    // 快路径：整个文件是完整的。
+    try {
+        return zstdDecompressSync(bytes).toString('utf8');
+    } catch (error) {
+        const message = String(error?.message ?? error);
+        // ★ 只有「尾巴没写完」这一类才值得再试一次；别的错（文件坏了）直接抛。
+        if (!/unexpected end|end of file|end of input|corrupted|checksum/i.test(message)) throw error;
+    }
+    // 慢路径：末尾有一帧没写完 ⇒ 流式解压，**保留报错之前已经解出来的部分**。
+    const chunks = [];
+    return await new Promise((resolve, reject) => {
+        let stream;
+        try {
+            stream = createZstdDecompress();
+        } catch (error) {
+            reject(error);
+            return;
+        }
+        stream.on('data', (chunk) => { chunks.push(chunk); });
+        stream.on('error', () => { resolve(Buffer.concat(chunks).toString('utf8')); });
+        stream.on('end', () => { resolve(Buffer.concat(chunks).toString('utf8')); });
+        stream.end(bytes);
+    });
+}
+
+/**
+ * 解析 JSONL 文本 → 事件数组（半行 / 坏行一律跳过）。
+ *
+ * @param {string} jsonl 解压后的 JSONL 文本。
+ * @returns {Array<object>}
+ */
+export function parseSessionEventLines(jsonl) {
+    const text = typeof jsonl === 'string' ? jsonl : '';
+    if (text === '') return [];
+    const events = [];
+    for (const line of text.split('\n')) {
+        if (line === '') continue;
+        try {
+            events.push(JSON.parse(line));
+        } catch {
+            // 半行 / 坏行跳过：日志是追加写的，末行可能不完整
+        }
+    }
+    return events;
+}
+
+/**
+ * ① live：内存里的会话快照（零 I/O、零 zstd）。
+ * @returns {{ok: boolean, events?: Array<object>, reason: string}}
+ */
+function eventsFromLive(ctx, sessionId) {
+    const sessions = liveSessionsOf(ctx);
+    if (!sessions || typeof sessions.get !== 'function') return { ok: false, reason: 'missing' };
+    let session;
+    try {
+        session = sessions.get(sessionId);
+    } catch (error) {
+        return { ok: false, reason: 'error:' + String(error?.message ?? error).slice(0, 60) };
+    }
+    if (!session || typeof session.snapshotEvents !== 'function') return { ok: false, reason: 'missing' };
+    let events;
+    try {
+        events = session.snapshotEvents();
+    } catch (error) {
+        return { ok: false, reason: 'error:' + String(error?.message ?? error).slice(0, 60) };
+    }
+    // ★ 形状契约：snapshotEvents() 必须返回数组。
+    //   形状漂了（服务在、返回的不是数组）要**记下来**，不能悄悄当成「没数据」——
+    //   那会退化解文件还看不出来（这正是我们要防的那次坑）。
+    if (!Array.isArray(events)) return { ok: false, reason: 'shape' };
+    return { ok: true, events };
+}
+
+/**
+ * ② sessionQuery.readSession：宿主官方的「读一个会话」服务。
+ * @returns {Promise<{ok: boolean, events?: Array<object>, reason: string}>}
+ */
+async function eventsFromQuery(ctx, sessionId) {
+    const query = serviceOf(ctx, 'sessionQuery');
+    if (!query || typeof query.readSession !== 'function') return { ok: false, reason: 'missing' };
+    let snapshot;
+    try {
+        snapshot = await query.readSession(sessionId);
+    } catch (error) {
+        return { ok: false, reason: 'error:' + String(error?.message ?? error).slice(0, 60) };
+    }
+    // ★ 形状契约：readSession() 必须返回 { events: Array }。
+    if (!snapshot || !Array.isArray(snapshot.events)) return { ok: false, reason: 'shape' };
+    return { ok: true, events: snapshot.events };
+}
+
+/**
+ * ③ sessionPersistence.open('read') + 分页 read(offset)（不取写所有权）。
+ * @returns {Promise<{ok: boolean, events?: Array<object>, reason: string}>}
+ */
+async function eventsFromPersistence(ctx, sessionId) {
+    const persistence = serviceOf(ctx, 'sessionPersistence');
+    if (!persistence || typeof persistence.open !== 'function') return { ok: false, reason: 'missing' };
+    let handle;
+    try {
+        handle = await persistence.open(sessionId, 'read');
+    } catch (error) {
+        return { ok: false, reason: 'error:' + String(error?.message ?? error).slice(0, 60) };
+    }
+    if (!handle || typeof handle.read !== 'function') return { ok: false, reason: 'shape' };
+    const events = [];
+    let offset = 0;
+    try {
+        for (;;) {
+            const chunk = await handle.read(offset);
+            const list = Array.isArray(chunk?.events) ? chunk.events : [];
+            if (list.length === 0) break;
+            for (const one of list) events.push(one);
+            if (events.length >= SESSION_EVENT_MAX) break;
+            const lastSeq = Number(list[list.length - 1]?.seq);
+            const nextOffset = Number.isFinite(lastSeq) ? lastSeq + 1 : offset + list.length;
+            // 防御：后端 offset 语义若为「条数」而非 seq，旧值可能不再前进。
+            if (!(nextOffset > offset)) break;
+            offset = nextOffset;
+        }
+    } catch (error) {
+        // 读到一半：保留已读到的（fail-open：宁可少读，不可全丢）。
+        if (events.length === 0) {
+            try { await handle.close?.(); } catch { /* 关闭失败不影响结果 */ }
+            return { ok: false, reason: 'error:' + String(error?.message ?? error).slice(0, 60) };
+        }
+    }
+    try { await handle.close?.(); } catch { /* 关闭失败不能覆盖读取结果 */ }
+    return { ok: true, events };
+}
+
+/**
+ * ④ 文件兜底：<sessionsRoot>/<ws>/<sessionId>/session.v4.jsonl.zstd（zstd JSONL）。
+ *
+ * ★ 宿主边跑边追加 zstd 帧 ⇒ 读到的可能只有开头几帧（实测只解出会话头 252 字符）。
+ *   事件不够时延后重读（`options.enough` 判「够不够」），最多 `options.retryMax` 次。
+ * @returns {Promise<{ok: boolean, events?: Array<object>, reason: string, file?: string}>}
+ */
+async function eventsFromFile(sessionId, options) {
+    const file = await findSessionLog(sessionId, options.sessionsRoot);
+    if (file === null) return { ok: false, reason: 'no-log' };
+    const readOnce = async () => parseSessionEventLines(await decompressSessionLog(await fsp.readFile(file)));
+    let events = [];
+    try {
+        events = await readOnce();
+    } catch (error) {
+        return { ok: false, reason: 'error:' + String(error?.message ?? error).slice(0, 60) };
+    }
+    const enough = typeof options.enough === 'function' ? options.enough : null;
+    const retryMax = Math.max(0, Number(options.retryMax ?? 3) || 0);
+    const retryDelayMs = Math.max(0, Number(options.retryDelayMs ?? 1200) || 0);
+    if (enough) {
+        for (let attempt = 1; attempt <= retryMax; attempt++) {
+            if (enough(events)) break;
+            if (attempt === retryMax) break;
+            await new Promise((r) => setTimeout(r, retryDelayMs));
+            try {
+                const again = await readOnce();
+                if (again.length > events.length) events = again;
+            } catch {
+                // 重读失败就按现有结果继续，绝不能因此误停
+            }
+        }
+    }
+    return { ok: true, events, file };
+}
+
+/**
+ * ★★★ 读一个会话的全部事件（四级级联，**永不抛错**）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {{ctx?: any, sessionsRoot?: string, maxEvents?: number,
+ *          enough?: (events: Array<object>) => boolean,
+ *          retryMax?: number, retryDelayMs?: number}} [options]
+ * @returns {Promise<{ok: boolean, events: Array<object>, source: string|null,
+ *                    reason: string, degraded: string[], file: string|null}>}
+ *          `source` = 'live' | 'sessionQuery' | 'persistence' | 'file' | null；
+ *          `degraded` = 「哪一级没用上、为什么」（形状漂了 / 报错了 / 读空了）。
+ */
+export async function readSessionEvents(sessionId, options = {}) {
+    const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const empty = { ok: false, events: [], source: null, reason: 'no-session-id', degraded: [], file: null };
+    if (id === '') return empty;
+    const degraded = [];
+    const note = (level, reason) => {
+        const text = String(reason ?? '');
+        // 'missing' = 这个服务压根不存在（正常，不是异常）⇒ 不记。
+        if (text === '' || text === 'missing') return;
+        degraded.push(level + ':' + text);
+    };
+    // ① live（内存快照）
+    const live = eventsFromLive(options.ctx, id);
+    if (live.ok && live.events.length > 0) {
+        return { ok: true, events: live.events, source: 'live', reason: 'ok', degraded, file: null };
+    }
+    if (live.ok) note('live', 'empty');
+    else note('live', live.reason);
+    // ② sessionQuery
+    const query = await eventsFromQuery(options.ctx, id);
+    if (query.ok && query.events.length > 0) {
+        return { ok: true, events: query.events, source: 'sessionQuery', reason: 'ok', degraded, file: null };
+    }
+    if (query.ok) note('sessionQuery', 'empty');
+    else note('sessionQuery', query.reason);
+    // ③ sessionPersistence
+    const persistence = await eventsFromPersistence(options.ctx, id);
+    if (persistence.ok && persistence.events.length > 0) {
+        return { ok: true, events: persistence.events, source: 'persistence', reason: 'ok', degraded, file: null };
+    }
+    if (persistence.ok) note('persistence', 'empty');
+    else note('persistence', persistence.reason);
+    // ④ 文件兜底（老路，**保留**）
+    const file = await eventsFromFile(id, options);
+    if (file.ok && file.events.length > 0) {
+        return { ok: true, events: file.events, source: 'file', reason: 'ok', degraded, file: file.file ?? null };
+    }
+    if (file.ok) note('file', 'empty');
+    else note('file', file.reason);
+    return {
+        ok: false,
+        events: [],
+        source: null,
+        reason: file.ok ? 'empty-log' : String(file.reason ?? 'no-events'),
+        degraded,
+        file: file.file ?? null,
+    };
 }

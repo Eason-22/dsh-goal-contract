@@ -23,6 +23,7 @@ import {
   DEBT_SETTLE_ACTIONS,
   DEBT_STATES,
   buildAnchor,
+  buildBlockNotices,
   buildDebtBriefing,
   checkGitDirty,
   checkGitUnpushed,
@@ -33,6 +34,7 @@ import {
   debtSeverity,
   extractTargetHints,
   hardFilterAnchor,
+  isAnomalyDebt,
   isDebtKind,
   looksTemporaryPath,
   makeDebtId,
@@ -1626,4 +1628,101 @@ test('★ t51 边界：服务端不排序 —— 排序只发生在面板（redu
   const listed = reduceDebts(entries);
   assert.deepEqual(listed.map((debt) => debt.id), ['light', 'heavy'],
     '★ 服务端保持账本顺序（排序是面板的事，改到这里会打乱账本语义）');
+});
+
+// ── task-25：欠账字段名统一（产出侧只写 `type`；读取侧 `type` / `kind` 都认）─────────
+
+test('★ task-25 产出侧：欠账条目的类型字段只有 `type` 一个名字（不再同时写 `kind`）', () => {
+  // 自动检查⑤产出的那条「工具可能坏了」：以前 `kind` + `type` 把同一个值写了两遍。
+  const broken = checkToolFailed({
+    failures: [
+      { tool: 'pwsh', at: 1, message: 'exit 1' },
+      { tool: 'pwsh', at: 2, message: 'exit 1' },
+      { tool: 'pwsh', at: 3, message: 'exit 1' },
+    ],
+    sessionId: 's1',
+  });
+  assert.equal(broken.length, 1, '连续 3 次失败才记一条');
+  assert.equal(broken[0].type, 'anomaly', '类型写在 `type` 上');
+  assert.equal(Object.prototype.hasOwnProperty.call(broken[0], 'kind'), false,
+    '★ 产出侧不再同时写 `kind`（同一个值两个名字 → 改动时只改一边就坏了）');
+
+  // 其余产出点也一样：只有 `type`。
+  const dirty = checkGitDirty({ cwd: '/repo', run: () => ({ ok: true, stdout: ' M a.js\n' }) });
+  assert.equal(dirty.type, 'loose-end', 'git 有未提交改动 → type=loose-end');
+  assert.equal(Object.prototype.hasOwnProperty.call(dirty, 'kind'), false, '只有 `type` 一个名字');
+
+  const temps = checkTempLeftover({ writePaths: ['/repo/scratch.tmp'], exists: () => true });
+  assert.equal(temps.length, 1, '临时文件那条记一条');
+  assert.equal(temps[0].type, 'temp-file', 'type=temp-file');
+  assert.equal(Object.prototype.hasOwnProperty.call(temps[0], 'kind'), false, '只有 `type` 一个名字');
+
+  // 归约出来的欠账清单也只带 `type`。
+  const listed = reduceDebts([
+    { kind: 'owe', at: 1000, debt: { id: 'd1', type: 'promise', content: 'A', evidence: 'a.md', status: 'open' } },
+  ]);
+  assert.equal(listed[0].type, 'promise', '清单里的类型字段叫 `type`');
+  assert.equal(Object.prototype.hasOwnProperty.call(listed[0], 'kind'), false, '清单里不再冒出 `kind`');
+});
+
+test('★ task-25 读取侧：旧形状（`kind`）的欠账照样读得出，读出来统一成 `type`', () => {
+  const listed = reduceDebts([
+    { kind: 'owe', at: 1000, debt: { id: 'old-1', kind: 'promise', content: '写 README', evidence: 'docs/README.md', status: 'open' } },
+    { kind: 'owe', at: 2000, debt: { id: 'old-2', kind: 'owed', content: '欠一次交付', evidence: 'docs/x.md', status: 'open' } },
+  ]);
+  assert.equal(listed.length, 2, '旧形状（kind）的欠账一条都不许丢');
+  assert.equal(listed[0].type, 'promise', '读出来统一成 `type`（promise）');
+  assert.equal(listed[1].type, 'owed', '读出来统一成 `type`（owed）');
+  assert.equal(listed[0].content, '写 README', '内容一个字没改');
+  assert.equal(listed[0].evidence, 'docs/README.md', '证据一个字没改');
+  assert.equal(openDebts(listed).length, 2, '两条都还是未清欠账');
+
+  // 两个名字都在时以 `type` 为准（`type` 是唯一口径，`kind` 只是兜底）。
+  const both = reduceDebts([
+    { kind: 'owe', at: 3000, debt: { id: 'both', type: 'promise', kind: 'owed', content: 'C', evidence: 'c.md', status: 'open' } },
+  ]);
+  assert.equal(both.length, 1, '两个名字都在也要读出来');
+  assert.equal(both[0].type, 'promise', '★ `type` 优先（`kind` 只是兜底）');
+});
+
+test('★ task-25 读取侧：旧形状（`kind`）的异常提醒照旧归类成 anomaly（不挡收尾）', () => {
+  const listed = reduceDebts([
+    {
+      kind: 'owe',
+      at: 1000,
+      debt: {
+        id: 'old-a',
+        kind: 'anomaly',
+        content: '工具 pwsh 可能坏了（连续失败 3 次都没成功过）',
+        evidence: 'tools/result：pwsh 连续失败 3 次',
+        check: 'tool-failed-broken',
+        status: 'open',
+      },
+    },
+  ]);
+  assert.equal(listed.length, 1, '一条都不许丢');
+  assert.equal(listed[0].type, 'anomaly', '读出来还是异常提醒');
+  assert.equal(isAnomalyDebt(listed[0]), true, '身份还是 anomaly');
+  assert.equal(openDebts(listed).length, 0, '异常提醒不进未清欠账（不挡收尾）');
+});
+
+test('★ task-25 输入侧：`kind` 形状的欠账输入也认（旧调用方兼容），`type` 优先', () => {
+  const viaKind = normalizeDebtInput({ kind: 'promise', content: '写 README', evidence: 'docs/README.md' });
+  assert.equal(viaKind.type, 'promise', '旧调用方传 `kind` 也认');
+  const both = normalizeDebtInput({ type: 'promise', kind: 'owed', content: '写 README', evidence: 'docs/README.md' });
+  assert.equal(both.type, 'promise', '★ `type` 优先');
+  assert.throws(() => normalizeDebtInput({ content: 'x', evidence: 'y' }), /类型必须是/,
+    '两个名字都没有 → 照样报「类型必须是」（口径没被放宽）');
+});
+
+test('★ task-25 `buildBlockNotices` 的 `kind` 保持不动：那是「出口被拦」的留痕，不是欠账类型', () => {
+  const notices = buildBlockNotices([
+    { kind: 'archive-blocked', at: 1000, reason: '还有 2 条没清', debt: { count: 2, items: [{ id: 'd1', label: 'A' }] } },
+    { kind: 'complete-blocked', at: 2000, reason: '还有 1 条没清', debt: { count: 1, items: [{ id: 'd2', label: 'B' }] } },
+  ]);
+  assert.equal(notices.length, 2, '两类留痕都在');
+  assert.equal(notices[0].kind, 'archive-blocked', '归档被拦的留痕类别仍叫 `kind`');
+  assert.equal(notices[1].kind, 'complete-blocked', '标完成被拒的留痕类别仍叫 `kind`');
+  assert.equal(notices[0].count, 2, '计数一个字没改');
+  assert.deepEqual(notices[0].items, [{ id: 'd1', label: 'A' }], '被拦的那几条 id/说明没改');
 });

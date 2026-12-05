@@ -19,7 +19,7 @@
  * ★ 契约（定死，不许改）：
  *     会话事件 type = `goal-contract/state`
  *     投影 key       = `goalContract`
- *     stateVersion   = 1
+ *     stateVersion   = 2（task-11：状态里多了 pending 字段）
  */
 
 import test from 'node:test';
@@ -69,10 +69,10 @@ function fakeSession() {
 
 // ── 契约（key / stateVersion / 事件 type） ──────────────────────────────────
 
-test('★ 投影契约：key = goalContract、stateVersion = 1、事件 type = goal-contract/state', () => {
+test('★ 投影契约：key = goalContract、stateVersion = 2、事件 type = goal-contract/state', () => {
     assert.strictEqual(definition.key, 'goalContract', '★ 投影 key 必须是 goalContract');
     assert.strictEqual(definition.key, GOAL_CONTRACT_PROJECTION_KEY, '★ key 与导出的常量一致');
-    assert.strictEqual(definition.stateVersion, 1, '★ stateVersion 必须是 1');
+    assert.strictEqual(definition.stateVersion, 2, '★ stateVersion 必须是 2（task-11：状态里多了 pending 字段）');
     assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ stateVersion 与导出的常量一致');
     assert.strictEqual(GOAL_CONTRACT_STATE_EVENT_TYPE, 'goal-contract/state', '★ 会话事件 type 钉死');
 });
@@ -134,9 +134,9 @@ test('★ apply 对 goal-contract/state 事件但**没有 data**时 payload 为 
 
 // ── init / wire.view ─────────────────────────────────────────────────────────
 
-test('★ init 返回**初始状态**：还没有任何事件 ⇒ payload 为 null', () => {
+test('★ init 返回**初始状态**：还没有任何事件 ⇒ payload 为 null、待答清单为空', () => {
     const state = definition.init({ sessionId: 's1' }, 0);
-    assert.deepEqual(state, { payload: null }, '★ 初始状态就是 {payload:null}');
+    assert.deepEqual(state, { payload: null, pending: [] }, '★ 初始状态就是 {payload:null, pending:[]}');
     assert.strictEqual(state.payload, null);
 });
 
@@ -308,4 +308,88 @@ test('★ publisher：拿不到会话 id / 会话对象时**不写**（不猜会
     const missing = await noSession.publish('s1');
     assert.strictEqual(missing.appended, false, '★ 拿不到会话对象 ⇒ 不写');
     assert.strictEqual(missing.reason, 'no-session-handle');
+});
+
+// ── T18 / O8 追加：把「哪些字段进指纹」「无关事件不新建 state」这两条口径钉死 ──
+//   （后续要给投影加「待答问题」字段 —— 加之前先把边界测出来，别加完才发现事件开始爆。）
+
+test('★ T18 指纹：**只改 debts**（加一条 / 改 id / 改 severity / 改 ageText / 改条数 / 清空）⇒ 指纹**一个字节都不变**', () => {
+    const base = samplePayload();
+    const baseFingerprint = goalContractStateFingerprint(base);
+    const variants = [
+        ['加一条债', { ...base, debts: [{ id: 'd1', severity: 'high', ageText: '3 天前' }] }],
+        ['改债的 id', { ...base, debts: [{ id: 'd-999', severity: 'high', ageText: '3 天前' }] }],
+        ['改 severity', { ...base, debts: [{ id: 'd1', severity: 'low', ageText: '3 天前' }] }],
+        ['改 ageText（随当前时刻变）', { ...base, debts: [{ id: 'd1', severity: 'high', ageText: '刚刚' }] }],
+        ['债条数变了', { ...base, debts: [{ id: 'd1', severity: 'high', ageText: '3 天前' }, { id: 'd2', severity: 'low', ageText: '1 天前' }] }],
+        ['债清空', { ...base, debts: [] }],
+    ];
+    for (const [label, payload] of variants) {
+        assert.strictEqual(
+            goalContractStateFingerprint(payload),
+            baseFingerprint,
+            `★ ${label}：debts 带按当前时刻算的派生值 ⇒ 不许进指纹（否则每次读都不一样 ⇒ 事件风暴）`,
+        );
+    }
+});
+
+test('★ T18 指纹：**只改 revision** ⇒ 指纹变；**只改 contract** ⇒ 指纹变（这两个是稳定字段）', () => {
+    const base = samplePayload();
+    const baseFingerprint = goalContractStateFingerprint(base);
+    assert.notStrictEqual(
+        goalContractStateFingerprint({ ...base, revision: 8 }),
+        baseFingerprint,
+        '★ revision 是稳定字段 ⇒ 改了必须变（否则契约推进了界面却不刷新）',
+    );
+    assert.notStrictEqual(
+        goalContractStateFingerprint({ ...base, contract: { objective: '换一个目标', acceptance: [] } }),
+        baseFingerprint,
+        '★ contract 是稳定字段 ⇒ 改了必须变（契约换了界面必须跟着换）',
+    );
+    assert.notStrictEqual(
+        goalContractStateFingerprint({ ...base, contract: { ...base.contract, acceptance: [{ title: '加一条验收' }] } }),
+        baseFingerprint,
+        '★ contract **内部**改动（加一条验收）也要变',
+    );
+});
+
+test('★ T18 apply：state **已经带 payload** 时遇到无关事件，仍返回**同一个引用**（不是新对象）', () => {
+    const payload = samplePayload();
+    const state = definition.apply(definition.init({ sessionId: 's1' }, 0), {
+        type: GOAL_CONTRACT_STATE_EVENT_TYPE,
+        data: payload,
+    });
+    assert.notStrictEqual(state.payload, null, '★ 对照组：这个 state 已经带上 payload（不是那个空的初始 state）');
+    for (const event of [
+        { type: 'tool-call' },
+        { type: 'assistant/message' },
+        { type: 'turn-end' },
+        { type: 'goal-contract/other' },
+        { type: 'goal-contract/state ' },
+    ]) {
+        const next = definition.apply(state, event);
+        // ★★★ strictEqual（**引用**相等）：把实现改成 `return { ...state }` 这条会红。
+        assert.strictEqual(next, state, `★ 无关事件 ${JSON.stringify(event)} 必须返回**同一个引用**`);
+        assert.strictEqual(next.payload, payload, '★ payload 也不许被重造一份');
+    }
+});
+
+test('★ T18 投影定义：stateVersion = 2；init 产出的对象**只有 payload 与 pending 两个键**，payload 为 null', () => {
+    assert.strictEqual(definition.stateVersion, 2, '★ stateVersion 必须是 2（task-11：状态里多了 pending 字段）');
+    assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ 与导出的常量一致');
+    const state = definition.init({ sessionId: 's1' }, 0);
+    assert.deepEqual(Object.keys(state), ['payload', 'pending'], '★ init 只产出 payload 与 pending 两个字段（以后要加字段，先改这里）');
+    assert.strictEqual(state.payload, null, '★ 还没有任何事件 ⇒ payload 为 null');
+    assert.deepEqual(state.pending, [], '★ 还没有任何提问 ⇒ 待答清单为空数组');
+    assert.deepEqual(
+        definition.init({ sessionId: '另一个会话' }, 99),
+        { payload: null, pending: [] },
+        '★ init 不看入参（换 header / 换继承事件数，初始状态都一样）',
+    );
+});
+
+test('★ T18 指纹：**非对象**入参（null / undefined / 字符串 / 数字 / 布尔）⇒ 返回空串（不炸）', () => {
+    for (const value of [null, undefined, 'x', 42, true]) {
+        assert.strictEqual(goalContractStateFingerprint(value), '', `★ ${String(value)} ⇒ 空串（不许抛）`);
+    }
 });

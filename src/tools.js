@@ -194,6 +194,10 @@ export const GOAL_TOOL_NAMES = Object.freeze([
     //   ★ 老名字**同样留在定义里**（几十个测试文件直接调它们 —— 定义还在就一个都不许改）；
     //     真机只注册 {@link GOAL_TOOL_NAMES_VISIBLE} 这一份。
     'goal_contract',
+    // ★★★ T3：把问题挂起来、**不打断**这一轮的提问入口（非阻塞提问）。
+    //   ★ 它**不写账本、不发消息、不碰官方提问服务**：只登记「这轮挂了几个问题」，
+    //     答案由后面的投影 / 客户端链路接回来。
+    'goal_ask',
 ]);
 
 /**
@@ -252,6 +256,9 @@ export const GOAL_TOOL_NAMES_VISIBLE = Object.freeze([
     // ★★★ task-A-3：合并进 goal_todo：`goal_owe`（记一笔欠账）/ `goal_settle`（销一笔欠账）/
     //   `goal_settle_queue`（销一条待办）三个**写类**动作合成一个入口 —— 老名字不再对外暴露。
     'goal_todo',
+    // ★★★ T3：非阻塞提问（`goal_ask`）—— 模型把问题挂起来、**不等答案**，
+    //   用户回来再答（答案由投影 / 客户端链路接回这个会话）。
+    'goal_ask',
 ]);
 
 /**
@@ -571,6 +578,41 @@ const GOAL_CLAIM_OUTPUT = {
             type: 'text',
             text: `已对账并登记占用（看板上共 ${counts} 条登记）：${repo} ← ${scope}`,
         }];
+    },
+};
+/**
+
+ * ★★★ T3：`goal_ask` 的输出契约（非阻塞提问）。
+ *
+ * ★ 为什么顶层是 `additionalProperties: true`（**不是**严格模式）：
+ *   这只工具有两条返回路 ——
+ *   ① 挂起成功 → `{status:'pending', callId}`；
+ *   ② 输入不合规 → `{status:'rejected', error}`。
+ *   两条路的字段**不同**，用严格 schema（`additionalProperties: false`）的话
+ *   另一条路会当场报「X is not a declared property」而报废
+ *   （跟 {@link GOAL_CLAIM_OUTPUT} 同一个理由放开顶层）。
+ */
+const GOAL_ASK_OUTPUT = {
+    schema: {
+        type: 'object',
+        properties: {
+            status: { type: 'string', enum: ['pending', 'rejected', 'voided'] },
+            callId: { type: 'string' },
+            error: { type: 'string' },
+            callIds: { type: 'array', items: { type: 'string' } },
+        },
+        additionalProperties: true,
+    },
+    render: (_args, value) => {
+        const status = String(value?.status ?? '');
+        if (status === 'rejected') {
+            return [{ type: 'text', text: `问题没挂上：${String(value?.error ?? '（原因不明）')}` }];
+        }
+        if (status === 'voided') {
+            const ids = Array.isArray(value?.callIds) ? value.callIds.map((one) => String(one ?? '')) : [];
+            return [{ type: 'text', text: `已作废 ${ids.length} 条挂起的问题（调用 id：${ids.join('、')}）` }];
+        }
+        return [{ type: 'text', text: `问题已挂起（等用户回话；调用 id：${String(value?.callId ?? '')}）` }];
     },
 };
 
@@ -1666,7 +1708,7 @@ async function runEvidenceSentinel(ledgerText) {
  * @param {Function|null} [deps.userSpokeAtLookup] 用户最近发话的时刻（毫秒）。
  * @param {string} [deps.goalId] 当前目标 id。
  * @param {Function} [deps.now] 取当前时刻。
- * @returns {Promise<{results: Array<{kind: string, label: string, passed: boolean, reason: string, exitCode: number, env: boolean}>, outputs: Array<{label: string, text: string}>, envFailed: boolean, allPassed: boolean}>}
+ * @returns {Promise<{results: Array<{kind: string, label: string, passed: boolean, reason: string, exitCode: number, env: boolean}>, outputs: Array<{label: string, text: string, truncated: boolean}>, envFailed: boolean, allPassed: boolean}>}
  */
 export async function verifyEvidenceItems(items, deps = {}) {
     const {
@@ -1711,7 +1753,7 @@ export async function verifyEvidenceItems(items, deps = {}) {
                     exitCode: -1,
                     env: true,
                 });
-                outputs.push({ label: item.label, text: out.text });
+                outputs.push({ label: item.label, text: out.text, truncated: out.truncated === true });
                 continue;
             }
             const timedOut = run.timedOut === true;
@@ -1727,7 +1769,7 @@ export async function verifyEvidenceItems(items, deps = {}) {
                 exitCode: Number.isFinite(Number(run.exitCode)) ? Number(run.exitCode) : -1,
                 env: false,
             });
-            outputs.push({ label: item.label, text: out.text });
+            outputs.push({ label: item.label, text: out.text, truncated: out.truncated === true });
             continue;
         }
         if (item.kind === 'file') {
@@ -1741,7 +1783,7 @@ export async function verifyEvidenceItems(items, deps = {}) {
                 env: false,
             });
             // ★ 只把**结论**交给验收员，不把文件内容抄出去（内容里可能有密钥 / 客户数据）。
-            outputs.push({ label: item.label, text: checked.reason });
+            outputs.push({ label: item.label, text: checked.reason, truncated: false });
             continue;
         }
         if (item.kind === 'record') {
@@ -1762,7 +1804,7 @@ export async function verifyEvidenceItems(items, deps = {}) {
                 exitCode: -1,
                 env: false,
             });
-            outputs.push({ label: item.label, text: passed ? '账本记录核对通过' : '账本记录核对没通过' });
+            outputs.push({ label: item.label, text: passed ? '账本记录核对通过' : '账本记录核对没通过', truncated: false });
             continue;
         }
         if (item.kind === 'semantic') {
@@ -1775,7 +1817,7 @@ export async function verifyEvidenceItems(items, deps = {}) {
                 exitCode: -1,
                 env: false,
             });
-            outputs.push({ label: item.label, text: '语义断言（待验收员判，机器未核对）' });
+            outputs.push({ label: item.label, text: '语义断言（待验收员判，机器未核对）', truncated: false });
             continue;
         }
         const spokeAt = typeof userSpokeAtLookup === 'function'
@@ -1793,7 +1835,7 @@ export async function verifyEvidenceItems(items, deps = {}) {
             exitCode: -1,
             env: false,
         });
-        outputs.push({ label: item.label, text: fresh ? '用户当面确认' : '用户没发过话' });
+        outputs.push({ label: item.label, text: fresh ? '用户当面确认' : '用户没发过话', truncated: false });
     }
     // ★★ 里程碑5：哨兵（宿主自造、模型碰不到）**单独返回**，不混进 results ——
     //   所以它一个字节都不进 evidenceResults（输出 schema 一字不改）。
@@ -1992,6 +2034,13 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             envFailed: { type: 'boolean' },
             // 证据执行的归类结果：ok（跑通）/ env（子进程没起来）/ timeout（超时）/ failed（有退出码）。
             failureKind: { type: 'string', enum: ['ok', 'env', 'timeout', 'failed'] },
+            // ★ 证据命令的**真实输出**（stdout / stderr 各按 EVIDENCE_OUTPUT_LIMIT 截断过）。
+            //   ★ 加字段必须同步声明在这里：宿主拿这份 schema 校验工具返回值，
+            //     漏声明一个字段 = 整只工具在运行时报废（历史坑，t39 那次）。
+            stdout: { type: 'string' },
+            stderr: { type: 'string' },
+            // ★ 这次贴给模型的输出**是不是被截过**（true = 看到的不是全部，模型据此知道）。
+            outputTruncated: { type: 'boolean' },
             // ★★ t24（M9）：目标改写后被作废（waived）的旧验收条 + 重算结果。
             waived: { type: 'array', items: { type: 'string' } },
             recalc: { type: 'object' },
@@ -6302,14 +6351,53 @@ downgradeApproved = null,
                 //     只能一遍遍换命令重试 = 白烧补证次数。）
                 //   ★ file 类**绝不回显文件内容**（157 的安全口径）：这里按 kind 再挡一层 ——
                 //     就算以后 outputs 里的内容变了，file 那条也不会把文件内容漏出去。
-                const failedNamesWithOutput = failedOnes.map((one) => {
+                // ★★ T44：**多条**证据的输出要**合计有上限** —— 每条失败证据各带一份输出，
+                //   N 条一起失败时全量贴出来会按 N 倍撑大模型窗口（真机账本里 41% 的被拒走这条路）。
+                //   口径与单条路径**同一套**：复用 truncateEvidenceOutput（同一个上限家族），
+                //   不另造截断逻辑；**截了要说明截到多少字**。
+                //   ★ fail-open：取不到输出**不因此拒得更狠** —— 照旧拒绝，只如实说「没取到输出」。
+                const failedOutputItems = failedOnes.map((one) => {
                     const base = `· ${one.label} —— ${one.reason}`;
-                    if (one.kind !== 'command') return base;
+                    if (one.kind !== 'command') return { base, text: '', truncated: false, missing: false };
                     // ★ 下标要在 **results** 里找（failedOnes 是过滤后的子集，下标会错位）。
                     const output = verified.outputs[verified.results.indexOf(one)];
                     const text = String(output?.text ?? '').trim();
-                    return text === '' ? base : `${base}｜真实输出：\n${text}`;
+                    return {
+                        base,
+                        text,
+                        truncated: output?.truncated === true,
+                        missing: text === '',
+                    };
+                });
+                // ★ 合计额度按条**均分**：一条失败时额度全给它（老行为一个字不变），
+                //   多条失败时平分 —— 总量恒 ≤ MULTI_EVIDENCE_OUTPUT_TOTAL_LIMIT。
+                const outputCount = failedOutputItems.filter((one) => one.text !== '').length;
+                const perItemLimit = outputCount > 1
+                    ? Math.max(1, Math.floor(MULTI_EVIDENCE_OUTPUT_TOTAL_LIMIT / outputCount))
+                    : MULTI_EVIDENCE_OUTPUT_TOTAL_LIMIT;
+                let aggregateTruncated = false;
+                const failedNamesWithOutput = failedOutputItems.map((one) => {
+                    if (one.text === '') {
+                        // ★ fail-open：拿不到输出就说拿不到 —— 拒绝的力度一个字不变。
+                        return one.missing ? `${one.base}｜没取到输出` : one.base;
+                    }
+                    // ★ 只有**多条**才按合计额度收；一条时原样保留（每路上限已由 evidenceOutputOf 兜住）。
+                    const cut = outputCount > 1
+                        ? truncateEvidenceOutput(one.text, perItemLimit)
+                        : { text: one.text, truncated: false };
+                    if (cut.truncated) aggregateTruncated = true;
+                    return `${one.base}｜真实输出：\n${cut.text}`;
                 }).join('；');
+                // ★ 截断了就要**说清楚截到多少字**（否则模型以为看到的就是全部）。
+                const streamTruncated = failedOutputItems.some((one) => one.truncated === true);
+                const truncationNotes = [];
+                if (aggregateTruncated) {
+                    truncationNotes.push(`输出合计上限 ${MULTI_EVIDENCE_OUTPUT_TOTAL_LIMIT} 字（本次按每条 ${perItemLimit} 字截断）`);
+                }
+                if (streamTruncated) {
+                    truncationNotes.push(`输出单路上限 ${EVIDENCE_OUTPUT_LIMIT} 字（超出的部分没贴出来）`);
+                }
+                const truncationNote = truncationNotes.length > 0 ? `｜${truncationNotes.join('；')}` : '';
                 // ★ 环境类失败**不算补证失败**（与单条证据同口径）：不写 reject、不占补证次数。
                 const envOnly = failedOnes.every((one) => one.env === true);
                 if (!envOnly) {
@@ -6325,6 +6413,8 @@ downgradeApproved = null,
                     goalId,
                     `${verified.results.length} 条证据里 ${failedOnes.length} 条没过，这条里程碑**不算完成**`
                     + `${envOnly ? '（环境类失败，不占补证次数）' : '（没有写入账本）'}：${failedNamesWithOutput}`
+                    // ★★ T44：截断了就把**截到多少字**说出来（模型据此知道「看到的不是全部」）。
+                    + truncationNote
                     + `｜命令执行目录：${multiCwd}`
                     // ★★ B层★（task-165）：证据命令失败/被拒时把**路径口径**说清楚 ——
                     //   复盘文档「案例 4」：证据命令按哪个目录解析、该写工作区相对路径还是绝对路径，
@@ -6334,7 +6424,14 @@ downgradeApproved = null,
                     + `这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。`
                     + '｜多条证据**逐条各判各的**：哪一条没过就改哪一条；'
                     + '原样重复同一条会被直接退回（不跑命令、不调二审）。',
-                    { evidenceResults: verified.results, cwd: multiCwd, ...escalationFields },
+                    {
+                        evidenceResults: verified.results,
+                        cwd: multiCwd,
+                        // ★ 与单条路径**同一个口径**：这次贴给模型的输出是不是被截过
+                        //   （模型据此知道「看到的不是全部」）。
+                        outputTruncated: aggregateTruncated || streamTruncated,
+                        ...escalationFields,
+                    },
                 );
             }
             // ★ 全部通过 → 交给验收员（二审）判「这组证据够不够证明这条结论」。
@@ -9121,6 +9218,124 @@ downgradeApproved = null,
                 return handleRoute(args, ctx);
             },
         },
+        {
+            // ★★★ T3：`goal_ask` —— **非阻塞提问**（把问题挂起来，不等答案）。
+            //   ★ 为什么要有这只工具：官方提问卡会**卡住这一轮**（模型停在那儿等），
+            //     而「用户可能不在场、答案可以晚点回来」的场景需要**问完继续干别的**。
+            //   ★ 这只工具**什么都不做**：不写账本、不发消息、不碰官方提问服务、
+            //     不注册 pendingInteraction、绝不覆盖 `ask_user_question` ——
+            //     只把「这轮挂了哪些问题」报在返回值里，答案由投影 / 客户端链路自己接回来。
+            name: 'goal_ask',
+            description: '★ 把问题挂起来，**不打断**这一轮（用户可能不在场，问题可以等）；'
+                + '用户回来答了，答案会自动回到这个会话。'
+                + '★ **需要用户拍板时必须用它，别在正文里干问**：用户可能不在场，'
+                + '问在正文里的话**永远等不到答复** —— 下一轮你只会把同一个问题原样再问一遍，'
+                + '一轮轮空转、白烧大量 token。'
+                + '★ 这三种情况**一律用 goal_ask，不许在正文里问**：'
+                + '① 需要用户在**两个以上选项**里选一个；'
+                + '② 要不要做一件**不可逆 / 对外**的事（删改已有数据、动生产环境、对外发送）；'
+                + '③ 方案要用户**拍板**才能开工。'
+                + '★ 反例：在正文里写「你选 A 还是 B？」—— 用户不在场时这句话没人接，'
+                + '下一轮你只会原样再问一遍。'
+                + '★ 正例：调 goal_ask 把 A/B 两个选项挂起来，然后**继续做别的能做的事**。'
+                + '★ 唯一的例外：答案必须立刻到手才能往下走（那种直接在正文里问就行）。'
+                + '★ 问题怎么写：写给**非技术用户**看 —— 不用术语、不用缩写、不用代码；'
+                + '每条问题都要说清「**为什么问**」和「**答了会发生什么**」。'
+                + '★ 措辞**已经写好就不要改写** —— 原样挂出去，别替用户润色。'
+                + '★ 挂上之后**继续做别的**：别停在等答案上。'
+                + '★★ T43：**用户已经在正文里回答了**你之前挂起的问题（用户可能没点卡片）⇒ '
+                + '调 goal_ask（带 voidCallIds: ["<调用 id>"]、**不给 questions**）把那条**作废**，'
+                + '作废之后**不要再问它**。',
+            parameters: strictObject({
+                questions: {
+                    type: 'array',
+                    description: '要问的问题（一次可以问多条，但**至少一条**）；只是作废旧问题时不用给这一项。',
+                    items: {
+                        type: 'object',
+                        properties: {
+                            id: { type: 'string', description: '这条问题的 id（同一批里**不许重复**，答案靠它对回这条问题）。' },
+                            question: { type: 'string', description: '问题正文（不能为空，写给非技术用户看）。' },
+                            header: { type: 'string', description: '可选：小标题（一句话概括这条问题）。' },
+                            detail: { type: 'string', description: '可选：补充说明（背景、为什么要问、答了会发生什么）。' },
+                            options: {
+                                type: 'array',
+                                description: '可选：给用户挑的选项。',
+                                items: {
+                                    type: 'object',
+                                    properties: {
+                                        label: { type: 'string', description: '选项上显示的字。' },
+                                        description: { type: 'string', description: '可选：这个选项是什么意思。' },
+                                    },
+                                    required: ['label'],
+                                    additionalProperties: true,
+                                },
+                            },
+                            multi_select: { type: 'boolean', description: '可选：能不能多选（默认单选）。' },
+                        },
+                        required: ['id', 'question'],
+                        additionalProperties: true,
+                    },
+                },
+                voidCallIds: {
+                    type: 'array',
+                    description: '★ 要**作废**的旧提问的调用 id（用户已经回答了、你不想再等的那几条）。'
+                        + '给了这一项就不用再给 questions。',
+                    items: { type: 'string' },
+                },
+            }, []),
+            output: GOAL_ASK_OUTPUT,
+            // ★ **立即**返回：不 await、不写账本、不发消息、不碰宿主的提问服务。
+            //   挂起成功 = {status:'pending', callId}；
+            //   输入不合规 = {status:'rejected', error:'<中文原因>'}（**不抛** —— 抛出去整次调用就崩了）。
+            execute: (input, exec) => {
+                const callId = String(exec?.callId ?? exec?.call?.callId ?? '');
+                const questions = input?.questions;
+                // ★★ T43：**只作废旧问题**（用户已经在正文里回答了 / 你不想再等了）
+                //   ⇒ 给 `voidCallIds`、不给 questions ⇒ 不再挂新问题。
+                const rawVoidIds = Array.isArray(input?.voidCallIds) ? input.voidCallIds : [];
+                const voidCallIds = [];
+                for (const one of rawVoidIds) {
+                    const id = String(one ?? '').trim();
+                    if (id === '' || voidCallIds.includes(id)) continue;
+                    voidCallIds.push(id);
+                }
+                if (voidCallIds.length > 0) {
+                    return { status: 'voided', callIds: voidCallIds };
+                }
+                if (!Array.isArray(questions) || questions.length === 0) {
+                    return {
+                        status: 'rejected',
+                        error: 'questions 至少要有一条问题（一次可以问多条，但一条都不能少）；'
+                            + '如果只是作废已经挂起的问题，请给 voidCallIds。',
+                    };
+                }
+                const seen = new Set();
+                for (let index = 0; index < questions.length; index += 1) {
+                    const one = questions[index];
+                    const id = String(one?.id ?? '').trim();
+                    if (id === '') {
+                        return {
+                            status: 'rejected',
+                            error: `第 ${index + 1} 条问题缺 id（每条问题都要有 id，答案要靠它对回这条问题）。`,
+                        };
+                    }
+                    if (seen.has(id)) {
+                        return {
+                            status: 'rejected',
+                            error: `问题 id「${id}」重复了（同一批里每条问题的 id 必须唯一）。`,
+                        };
+                    }
+                    seen.add(id);
+                    if (String(one?.question ?? '').trim() === '') {
+                        return {
+                            status: 'rejected',
+                            error: `第 ${index + 1} 条问题的 question 是空的（问题正文不能为空）。`,
+                        };
+                    }
+                }
+                return { status: 'pending', callId };
+            },
+        },
     ];
 }
 
@@ -10090,6 +10305,20 @@ export function autoAcceptanceItemOf(item) {
  *   2000 字足够放下「断言失败 + 堆栈前几层」，又不会淹没下一句该做什么。
  */
 export const EVIDENCE_OUTPUT_LIMIT = 2000;
+
+/**
+ * **多条证据**失败时，所有失败证据的输出**合计**最多留多少字。
+ *
+ * ★ 为什么还要一个合计上限：{@link EVIDENCE_OUTPUT_LIMIT} 管的是**每一路**
+ *   （stdout 一路、stderr 一路）。多条证据一起失败时，每条各带一份输出，
+ *   N 条一起贴出来会按 N 倍撑大模型窗口（真机账本里 41% 的被拒都走这条路）。
+ *   ⇒ 合计上限取「**一条证据的额度**」（stdout 2000 + stderr 2000 = 4000），
+ *     再按条**均分**给失败的那几条：一条失败时额度全给它，多条失败时平分。
+ *
+ * ★ 截断用的是**同一个** {@link truncateEvidenceOutput}（同一个上限家族），
+ *   不另造第二套截断逻辑；截了会在拒绝理由里**说明截到多少字**。
+ */
+export const MULTI_EVIDENCE_OUTPUT_TOTAL_LIMIT = EVIDENCE_OUTPUT_LIMIT * 2;
 
 /**
  * 截断一段输出（保留**开头**，末尾另留一小段 —— 汇总 / 退出信息通常在末尾）。

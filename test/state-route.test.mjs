@@ -2556,3 +2556,127 @@ test('★★ t4：服务名与两个选择 id 与面板那边逐字一致（接�
   assert.equal(APPROVAL_DECISION_OP, 'approval-allow', '★ 面板发过来的那个 op 名');
 });
 
+// ── 待答问题清单（面板「还有 N 个问题」的那两个键） ────────────────────────────
+//
+// ★ 这是服务端最后一环：状态路由的返回载荷必须带 `pendingCount` / `pending`，
+//   否则客户端挂载时那条「状态路由兜底取数」拿不到数据
+//   （真机症状：重启 DSH 后输入框上方没有「还有 N 个问题」）。
+// ★ 三条降级口径（回调没接上 / 回调抛错 / 回调返回坏形状）都必须是
+//   `pendingCount: 0` + `pending: []`，**绝不许让整条路由 500**。
+
+/** 一条待答问题（投影里的原样形状：callId / status / questions）。 */
+const PENDING_QUESTION_ENTRY = {
+    callId: 'call-1',
+    status: 'pending',
+    questions: [
+        {
+            id: 'q1',
+            question: '这一轮先做哪一件？',
+            header: '开工口径',
+            detail: '挑一件先动手',
+            options: [{ label: 'A', description: '先做 A' }],
+        },
+    ],
+};
+
+test('★ 待答问题：载荷带 pendingCount / pending（形状：callId/status/标题/完整题目）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const handler = createStateRouteHandler({
+        ledger,
+        isKnownSession: () => true,
+        listPendingQuestions: () => [PENDING_QUESTION_ENTRY],
+    });
+    let body = '';
+    const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+    await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
+    assert.equal(res.statusCode, 200);
+    const parsed = JSON.parse(body);
+    assert.equal(parsed.pendingCount, 1, '★ 载荷里有待答条数');
+    assert.equal(parsed.pending.length, 1);
+    assert.deepEqual(
+        Object.keys(parsed.pending[0]).sort(),
+        ['callId', 'questions', 'status', 'title'],
+        '★ 摘要里不许有派生时间（每次读都一样 ⇒ 客户端才不会一直重渲染）',
+    );
+    assert.equal(parsed.pending[0].callId, 'call-1');
+    assert.equal(parsed.pending[0].status, 'pending');
+    assert.equal(parsed.pending[0].title, '这一轮先做哪一件？', '★ 标题 = 第一条有正文的那个问题的原文');
+    assert.deepEqual(
+        parsed.pending[0].questions,
+        PENDING_QUESTION_ENTRY.questions,
+        '★ 题目原样（答题界面靠它画题）',
+    );
+});
+
+test('★ 待答问题：回调抛错 → 路由仍 200，且 pendingCount=0 / pending=[]（不许 500）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const warns = [];
+    const handler = createStateRouteHandler({
+        ledger,
+        isKnownSession: () => true,
+        logger: { warn: (m) => warns.push(String(m)), debug() {} },
+        listPendingQuestions: () => { throw new Error('projection exploded'); },
+    });
+    let body = '';
+    const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+    await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
+    assert.equal(res.statusCode, 200, '★ 读不到待答问题不许把整条路由打成 500');
+    const parsed = JSON.parse(body);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.pendingCount, 0);
+    assert.deepEqual(parsed.pending, []);
+    assert.ok(warns.some((m) => m.includes('待答问题')), '★ 要留一行 warn（不许静默吞掉）');
+});
+
+test('★ 待答问题：回调没接上 → 载荷里也是 0 / []（面板就当「没有待答问题」）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const handler = createStateRouteHandler({
+        ledger,
+        isKnownSession: () => true,
+    });
+    let body = '';
+    const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+    await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
+    assert.equal(res.statusCode, 200);
+    const parsed = JSON.parse(body);
+    assert.equal(parsed.pendingCount, 0);
+    assert.deepEqual(parsed.pending, []);
+});
+
+test('★★ 待答问题：registerStateRoute **真的**把回调转发下去了（不转发 = 面板那条路是死的）', async () => {
+    const routes = [];
+    let pendingInject = null;
+    const ctx = {
+        inject: (_deps, callback) => { pendingInject = callback; },
+        effect: () => {},
+    };
+    const ledger = createLedger(memoryLedgerPort());
+    let calls = 0;
+    const registered = registerStateRoute(ctx, {
+        ledger,
+        isKnownSession: (id) => id === 's1',
+        logger: { warn() {}, info() {}, debug() {} },
+        listPendingQuestions: (sessionId) => {
+            calls += 1;
+            assert.equal(sessionId, 's1', '★ 回调拿到的是被请求的那个会话 id');
+            return [PENDING_QUESTION_ENTRY];
+        },
+    });
+    assert.equal(registered, true);
+    pendingInject({
+        webServer: { register: (route) => { routes.push(route); return () => {}; } },
+        effect: () => {},
+    });
+    assert.equal(routes.length, 1, '路由挂上了');
+    const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+    await routes[0].handler(
+        { method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: { host: 'localhost' } },
+        res,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(calls, 1, '★ 回调被调了 1 次（registerStateRoute 收了但没转发 = 面板永远拿不到数据）');
+    const parsed = JSON.parse(res.body);
+    assert.equal(parsed.pendingCount, 1, '★ 载荷里有待答条数');
+    assert.equal(parsed.pending[0].callId, 'call-1');
+});
+

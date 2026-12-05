@@ -263,7 +263,7 @@ test('★ goal_item：action 自己也**不许**混进那一路的字段表（�
 
 test('★ 对外可见名单：含 goal_item；三个老名字不再对外，但**仍留在定义里**', () => {
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_item'), '对外名单里必须有 goal_item');
-    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 6, '对外可见名单必须是 6 个（7 − 2 + 1）');
+    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '对外可见名单必须是 7 个（8 − 2 + 1）');
     for (const old of ['goal_accept']) {
         assert.ok(
             !GOAL_TOOL_NAMES_VISIBLE.includes(old),
@@ -271,7 +271,7 @@ test('★ 对外可见名单：含 goal_item；三个老名字不再对外，但
         );
         assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十四组：合并进 goal_item）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 6, '定义名单 6 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {
         assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);

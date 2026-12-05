@@ -1,4 +1,4 @@
-/* source-sha256: f6a290ebb9d53305 */
+/* source-sha256: c79aa1f1664cd34a */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3368,8 +3368,27 @@ window.__ModuleLoader__.load({
      *
      * ★ 与服务端 `src/critic.js` 的 `CRITIC_DEFAULT_ROUNDS` 是同一个值（面板是**独立打包**的
      *   单文件、没有 import —— 只能各留一份；`test/panel.test.mjs` 有双实现一致性用例钉住它）。
+     * ★★ 2026-12-04：二审**节流已下线**（用户拍板「去掉冷静期」）⇒ 这个数**不参与任何判定**，
+     *   面板上的「轮数」输入框也删了。这里留着只是为了老配置 / 老断言读出来不报错。
      */
     const CRITIC_CONFIG_DEFAULT_ROUNDS = 10;
+
+    /**
+     * 二审「单次超时」的默认兜底值（毫秒）—— **120 秒**。
+     *
+     * ★ 与服务端 `src/critic.js` 的 `CRITIC_DEFAULT_TIMEOUT_MS` 是同一个值（面板是**独立打包**的
+     *   单文件、没有 import —— 只能各留一份）。
+     * ★★ 2026-12-04（用户拍板）：120 秒 —— 用户原话「有个别模型会特别啰嗦，70 秒都不够它思考」。
+     */
+    const CRITIC_CONFIG_DEFAULT_TIMEOUT_MS = 120000;
+
+    /**
+     * 二审「单次超时」的上限（毫秒）—— 10 分钟。
+     *
+     * ★ 与服务端 `src/critic.js` 的 `CRITIC_TIMEOUT_MAX_MS` 是同一个值（同上：只能各留一份）。
+     * ★ 再大没有意义 —— 单次调用挂住那么久只会把整条会话卡死。
+     */
+    const CRITIC_CONFIG_MAX_TIMEOUT_MS = 600000;
 
     /**
      * 二审设置保存失败时**服务端会回的错误码** → 中文说法。
@@ -3382,6 +3401,7 @@ window.__ModuleLoader__.load({
     const CRITIC_CONFIG_ERROR_TEXT = Object.freeze({
         ...DEBT_ERROR_TEXT,
         'invalid-rounds': '复核轮数不对（要 1 以上的整数）',
+        'invalid-timeout': '复核超时不对（要 1 秒到 10 分钟之间的秒数）',
         'invalid-model': '模型名不合法',
         'invalid-enabled': '开关的值不对',
         'missing-fields': '请求少了必填字段（模型名或复核轮数）',
@@ -3418,6 +3438,13 @@ window.__ModuleLoader__.load({
         const roundsValue = Number.isFinite(roundsRaw) && Math.floor(roundsRaw) === roundsRaw && roundsRaw > 0
             ? roundsRaw
             : CRITIC_CONFIG_DEFAULT_ROUNDS;
+        // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+        //   ★ 「有值才带」：老调用方没给这个键 ⇒ **请求体形状一个字不变**（服务端沿用现值）。
+        //   ★ 不合法（不是正数 / 超过上限）⇒ 不带这个键（宁可沿用现值，也不发一个会被服务端拒的值）。
+        const timeoutRaw = Number(source.timeoutMs);
+        const timeoutMsValue = Number.isFinite(timeoutRaw) && timeoutRaw > 0 && timeoutRaw <= CRITIC_CONFIG_MAX_TIMEOUT_MS
+            ? Math.floor(timeoutRaw)
+            : null;
         const fallback = source.fallback && typeof source.fallback === 'object' && !Array.isArray(source.fallback)
             ? {
                 provider: text(source.fallback.provider),
@@ -3449,6 +3476,8 @@ window.__ModuleLoader__.load({
                 reasoningEffort: text(source.reasoningEffort),
                 ...(fallback === null ? {} : { fallback }),
                 rounds: roundsValue,
+                // ★ 二审的单次超时（毫秒）：「有值才带」（老调用方不带 ⇒ 形状不变）。
+                ...(timeoutMsValue === null ? {} : { timeoutMs: timeoutMsValue }),
                 // ★★★ task-7（用户报障「只有代码判断那个地方打不了✓」的**真因**）：
                 //   设置页里「审法」那个二选一控件（两个选项按钮）的点击回调
                 //   把 enabled 交给 submitCritic，但**这个请求体构造器把 enabled 白名单掉了**
@@ -3564,6 +3593,9 @@ window.__ModuleLoader__.load({
                 reasoningEffort: '',
                 fallback: { provider: '', model: '', reasoningEffort: '' },
                 rounds: 0,
+                // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框的当前值。
+                //   读不到状态 ⇒ 0（= 没有可显示的值，控件会显示默认值 120000）。
+                timeoutMs: 0,
                 // ★★ t23：路由抽取那一路**独立**（读不到时也给出默认，别让人以为没配）。
                 routeExtract: {
                     provider: ROUTE_EXTRACT_DEFAULT_PROVIDER,
@@ -3580,6 +3612,12 @@ window.__ModuleLoader__.load({
         const reasoningEffort = typeof source.reasoningEffort === 'string' ? source.reasoningEffort.trim() : '';
         const rounds = Number(source.rounds);
         const whole = Number.isFinite(rounds) && rounds > 0 ? Math.floor(rounds) : 0;
+        // ★ 二审的**单次超时**（毫秒）：服务端给的原值（2026-12-04 加的设置项）。
+        //   读不到 / 不合法 ⇒ 回落默认 120 秒（别给用户看一个 0）。
+        const timeoutRaw = Number(source.timeoutMs);
+        const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 && timeoutRaw <= CRITIC_CONFIG_MAX_TIMEOUT_MS
+            ? Math.floor(timeoutRaw)
+            : CRITIC_CONFIG_DEFAULT_TIMEOUT_MS;
         const fallbackSource = isPlainObject(source.fallback) ? source.fallback : {};
         // ★★ t23：路由抽取（目标卡抽取）那一路 —— **独立于**二审那组。
         const routeSource = isPlainObject(source.routeExtract) ? source.routeExtract : {};
@@ -3609,6 +3647,8 @@ window.__ModuleLoader__.load({
                     : '',
             },
             rounds: whole > 0 ? whole : 10,
+            // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框的当前值。
+            timeoutMs,
             routeExtract,
             statusText: enabled ? '开启' : '关闭',
         };
@@ -5458,6 +5498,842 @@ window.__ModuleLoader__.load({
      * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
      * @returns {Function} 组件。
      */
+    // ── T9：待答问题清单（输入框上方的入口 + 一列可滚动的答题卡） ───────────────────
+    //
+    // ★ 用户 2026-12-04 拍板的 A 方案：
+    //   输入框上方出现「还有 N 个问题」→ 点开是一列卡片 → **每个提问一个框**，可以滚动逐条答。
+    //
+    // ★ 四条硬约束（改的时候别踩）：
+    //   ① **不弹浮窗、不自动展开**：用户睡了不该被弹醒 —— 清单只在他自己点开之后才出现；
+    //   ② **零定位**：不用浮动 / 绝对定位那一套（用户原话：「你这个浮动的太不稳定了」），
+    //      滚动靠 `maxHeight` + `overflow: auto`（本仓定位属性只剩页签栏那一处 sticky）；
+    //   ③ **颜色一律走宿主 CSS 变量**（`var(--dsw-alias-*)`）：不许硬编码颜色；
+    //      字号只用 11 / 12 / 13 / 14 四档，行高只用 16 / 18 / 20 三档；
+    //   ④ **不碰官方提问服务**：不注册 pendingInteraction、不认 `ask_user_question` 的任何事件 ——
+    //      这一条界面只认**本插件自己的** `goal_ask` 提问（投影派生出来的那份清单）。
+    //
+    // ★ 数据源：宿主投影 `goalContract`（**事件驱动**：宿主推事件才更新，不轮询、不重试）。
+    //   视图形状（与服务端 src/projection.js 的 pendingSummaryOf 一致）：
+    //     · **没有待答问题时视图就是原来的 payload**（没有 `pendingCount` / `pending` 两个键）；
+    //     · 有待答问题时多两个键：`pendingCount`（数字）与 `pending`（数组，每条
+    //       `{ callId, status:'pending'|'answered', title, questions:[...] }`）。
+
+    /** 待答问题入口挂的插槽（输入框上方那一行 = 与同步按钮同一个槽）。 */
+    const GOAL_PENDING_SLOT = 'conversation.input.dock';
+
+    /** 待答问题入口的条目 id。 */
+    const GOAL_PENDING_ENTRY_ID = 'dsh-goal-contract-pending';
+
+    /** 待答问题入口的 order（8 = 排在同步按钮 order=9 的上面）。 */
+    const GOAL_PENDING_ENTRY_ORDER = 8;
+
+    /** 提交答案用的 op（与服务端 src/state-route.js 的 GOAL_ASK_ANSWER_OP 逐字一致）。 */
+    const GOAL_ASK_ANSWER_OP = 'goal-ask-answer';
+
+    /** 清单区最大高度（超出就滚动；不给高度的话卡片一多就把输入框顶到天边）。 */
+    const PENDING_LIST_MAX_HEIGHT = '320px';
+
+    // ── T28：真机诊断探针（临时、只读） ─────────────────────────────────────────
+    //
+    // ★ 为什么要有这一段（2026-12-04 真机 bug）：
+    //   「待答问题清单」入口在真机上**从来不显示**，已连修四轮（①挂载时主动取数
+    //   ②服务端状态路由返回待答问题 ③会话 id 回落 ④空数组不再当「取到了」）——
+    //   四轮都只靠单测绿收口，**从没拿到渲染进程里的真实读数**
+    //   （外部 HTTP 请求被登录令牌挡 401 / 页面脚本通道被安全策略挡 / 截图与放大只能看像素、
+    //     看不到组件状态）。主代理已用真实数据跑通判定链（投影算得出 3 条 → hasPendingQuestionsInfo
+    //   = true → entries.length = 3 → 文案「还有 3 个问题」），**逻辑全对**但界面上没有那个控件
+    //   ⇒ 逻辑与显示之间有一道看不见的墙 ⇒ 这一段**只读**：把那道墙两边的读数打出来。
+    //
+    // ★ 三条硬约束（改这一段的时候别踩）：
+    //   ① **不改任何行为**：只读已有对象，不发请求、不改状态、不改渲染输出；
+    //   ② **失败不影响功能**：整段包 try/catch（探针炸了不许连累取数与界面）；
+    //   ③ **限频**：同一 sessionId 的同一 step 只打一次（读数变了才算新的一条）⇒ 不刷屏。
+    //
+    // ★ **临时**：拿到读数后由主代理决定保留还是删掉。
+    // ★ 探针一律用 **console.warn**（不用 log 那一档 —— 宿主可能把它过滤掉）。
+
+    /** 探针日志前缀（便于 grep）。 */
+    const PENDING_PROBE_PREFIX = '[dsh-goal-contract][PENDING-PROBE]';
+
+    /** 探针打过的读数（`sessionId → step → 已打过的读数指纹`）。 */
+    const pendingProbeSeen = new Map();
+
+    /**
+     * 打一行探针读数（**限频 + 绝不抛**）。
+     *
+     * ★ 限频口径：指纹 = 这一步**读数内容的 JSON** ⇒
+     *   - 同一个会话、同一步、读数一模一样 ⇒ **不再打**（不刷屏）；
+     *   - 读数变了（判定翻转、取数回来了）⇒ 再打一条新的（能看出变化过程）。
+     *
+     * @param {string} step 这一步叫什么（mount / load / judge / register）。
+     * @param {string} sessionId 会话 id（注册那一步还没有会话，用空串）。
+     * @param {any} readings 这一步的读数（普通对象）。
+     * @returns {boolean} 这次是不是真打出来了（被限频挡掉 → false）。
+     */
+    function probePendingReadings(step, sessionId, readings) {
+        try {
+            // ★ 想彻底闭嘴（调试别的）：`globalThis.__DSH_GOAL_CONTRACT_PROBE__ = false`。
+            if (globalThis.__DSH_GOAL_CONTRACT_PROBE__ === false) return false;
+            const key = typeof sessionId === 'string' ? sessionId : '';
+            const name = typeof step === 'string' && step !== '' ? step : 'unknown';
+            const payload = isPlainObject(readings) ? readings : {};
+            const fingerprint = safeText(JSON.stringify(payload), '');
+            const bucket = pendingProbeSeen.get(key) ?? new Map();
+            if (bucket.get(name) === fingerprint) return false;
+            console.warn(
+                PENDING_PROBE_PREFIX + ' ' + JSON.stringify({ step: name, sessionId: key, ...payload }),
+            );
+            bucket.set(name, fingerprint);
+            pendingProbeSeen.set(key, bucket);
+            return true;
+        } catch {
+            // 探针坏了不许影响功能（连界面都不许）。
+            return false;
+        }
+    }
+
+    /**
+     * 把投影视图里的「待答问题清单」读成界面要用的形状（**纯函数**：好单测）。
+     *
+     * ★ 视图形状（与服务端 src/projection.js 的 pendingSummaryOf 一致）：
+     *   - **没有待答问题时视图就是原来的 payload**（没有 `pendingCount` / `pending` 两个键）
+     *     ⇒ 消费方必须写 `view.pendingCount ?? 0`（这里就是这么写的）；
+     *   - 有待答问题时多两个键：`pendingCount`（数字）与 `pending`（数组）。
+     *
+     * ★ 数字口径：`count` = **还没答的**条数（「还有 N 个问题」里的那个 N）。
+     *   投影给的 `pendingCount` 数的是**全部**条目（含已答的）—— 直接拿它当 N 的话，
+     *   答完一条那个数字也不会变小 ⇒ 用户看到的读数会骗人。
+     *   `total` 才是投影给的那个总数（留在这儿备查，界面上不显示）。
+     *
+     * ★ `multiSelect` 两个拼法都认：`multiSelect`（投影文档里的写法）与
+     *   `multi_select`（`goal_ask` 工具 schema 里的真名，src/tools.js）——
+     *   投影是把题目**原样**抄进摘要的，所以真机上来的多半是下划线那个。
+     *
+     * @param {any} view 投影视图（可以没有 `pending` / `pendingCount` 两个键）。
+     * @returns {{count: number, total: number, entries: Array<{callId: string, status: string, title: string, questions: any[]}>}}
+     */
+    function formatPendingQuestionsView(view) {
+        const source = isPlainObject(view) ? view : {};
+        const list = Array.isArray(source.pending) ? source.pending : [];
+        const entries = [];
+        for (const item of list) {
+            if (!isPlainObject(item)) continue;
+            const questions = Array.isArray(item.questions) ? item.questions : [];
+            entries.push({
+                callId: String(item.callId ?? ''),
+                status: String(item.status ?? 'pending'),
+                title: String(item.title ?? ''),
+                questions: questions.map((one) => ({
+                    id: String(one?.id ?? ''),
+                    // ★ 问题原文**一字不改**（不改写、不截断、不补标点）。
+                    question: typeof one?.question === 'string' ? one.question : '',
+                    detail: typeof one?.detail === 'string' ? one.detail : '',
+                    header: typeof one?.header === 'string' ? one.header : '',
+                    multiSelect: one?.multiSelect === true || one?.multi_select === true,
+                    options: Array.isArray(one?.options)
+                        ? one.options.map((opt) => ({
+                            label: typeof opt?.label === 'string' ? opt.label : '',
+                            description: typeof opt?.description === 'string' ? opt.description : '',
+                        }))
+                        : [],
+                })),
+            });
+        }
+        const declared = Number(source.pendingCount ?? 0);
+        const total = Number.isFinite(declared) && declared > 0 ? declared : entries.length;
+        // ★★★ T43：算了结的口径 = `answered`（已答）**或** `voided`（已作废）。
+        //   作废 = 用户在正文里回答了、或者模型自己撤了那条挂起的问题 ⇒ 不该再算「还在等」。
+        const count = entries.filter((entry) => entry.status !== 'answered' && entry.status !== 'voided').length;
+        return { count, total, entries };
+    }
+
+    /**
+     * 入口上那句读数的文案（**纯函数**）。
+     *
+     * @param {number} count 还没答的条数。
+     * @returns {string}
+     */
+    function formatPendingEntryLabel(count) {
+        const value = Number(count);
+        if (!Number.isFinite(value) || value <= 0) return '待答问题（已全部回答）';
+        return `还有 ${value} 个问题`;
+    }
+
+    /**
+     * 把「用户填的东西」拼成服务端要的答案数组（**纯函数**：好单测）。
+     *
+     * ★ 形状（服务端 src/state-route.js 的 GOAL_ASK_ANSWER_OP 认的）：
+     *   `[{ id, selected: [...], custom? }]` —— **每道题一条**（顺序跟题目一致）。
+     *   - 单选：`selected` 里放**一个**选项标签；多选：放**多个**；
+     *   - 备注进 `custom`（官方答题卡也有这个字段 —— 别的插件删掉它，
+     *     用户就只能「取消」或者「选最接近的那个」）；
+     *   - 没答的题：`selected` 给空数组、**不带** `custom`。
+     *
+     * @param {any[]} questions 那次提问的题目数组。
+     * @param {any} answers 用户填的内容（`{ [题目id]: { selected: [...], custom: '' } }`）。
+     * @returns {Array<{id: string, selected: string[], custom?: string}>}
+     */
+    function buildPendingAnswers(questions, answers) {
+        const list = Array.isArray(questions) ? questions : [];
+        const given = isPlainObject(answers) ? answers : {};
+        return list.map((one) => {
+            const id = String(one?.id ?? '');
+            const mine = isPlainObject(given[id]) ? given[id] : {};
+            const selected = Array.isArray(mine.selected)
+                ? mine.selected.filter((x) => typeof x === 'string' && x !== '')
+                : [];
+            const custom = typeof mine.custom === 'string' ? mine.custom.trim() : '';
+            const item = { id, selected };
+            if (custom !== '') item.custom = custom;
+            return item;
+        });
+    }
+
+    /**
+     * 把服务端回的响应体读成「成功 / 失败 + 中文原因」（**纯函数**）。
+     *
+     * ★ 服务端回两种：成功 `{ ok: true }`；失败 `{ ok: false, error: '<中文原因>' }`。
+     *   失败时**原样显示**那个中文原因（用户要知道自己填的哪里不对），不许换成英文或代号。
+     *
+     * @param {any} payload 响应体（解析失败 → null）。
+     * @returns {{ok: boolean, error: string}}
+     */
+    function readPendingAnswerOutcome(payload) {
+        if (!isPlainObject(payload)) return { ok: false, error: '服务端没有回内容' };
+        if (payload.ok === true) return { ok: true, error: '' };
+        const reason = typeof payload.error === 'string' ? payload.error.trim() : '';
+        return { ok: false, error: reason === '' ? '服务端拒绝了这次提交' : reason };
+    }
+
+    /**
+     * 一份视图里**有没有待答问题的信息**（`pendingCount` / `pending` 两个键）。
+     *
+     * ★ 为什么单独一个判据：投影视图**没有待答问题时就是原来的 payload**
+     *   （那两个键压根不存在）—— 所以「视图里没有这两个键」= 「这份数据说不了待答的事」。
+     * ★ 数字必须**真的是数字**才认（`Number(null)` 是 0，`Number(undefined)` 是 NaN ——
+     *   都不能当成「有待答信息」）。
+     *
+     * ★★★ 2026-12-04 真机 bug：**空数组被当成「取到了」⇒ 兜底路「假成功」**。
+     *   以前这个判据是「`pending` 是数组就 true」—— **空数组也 true**。
+     *   而状态路由在服务端**读不到**待答问题时回的正是 `{pendingCount: 0, pending: []}`
+     *   （服务端投影句柄是**异步**注册的，注册完成前 `readPendingEntries` 直接返回 `[]`）
+     *   ⇒ 客户端把这份**空**数据当成「取到了待答问题」写进 state，两处坏处叠在一起：
+     *     · 渲染出口 `pending.entries.length === 0` ⇒ 一个字都不渲染；
+     *     · 更狠的是 `applyView` 的守卫「已经有**带待答信息**的视图了 → 不覆盖」被这份
+     *       空数据满足了 ⇒ 之后订阅推来的**真视图**被挡掉 ⇒ 入口永远不出现
+     *       ⇒ **假成功**：既不再走别的路，也不会重取（`useEffect` 依赖只有 `[sessionId]`）。
+     *   ⇒ 现在只有**真有待答条目**才算「说得了待答的事」：
+     *     · `pending` 是数组 ⇒ **以它为准**：长度 > 0 才算（空数组 = 没有待答条目）。
+     *     * 没有 `pending` 键 ⇒ 才看 `pendingCount`：必须是**有限的正数**
+     *       （0 / 负数 / NaN / 非数字都不算）。
+     *   ★ 为什么 `pending` 数组在场时**以它为准**（不看计数）：
+     *     真机上「渲染画得出来」只认 `pending` 数组（`formatPendingQuestionsView` 的 entries
+     *     就是从它来的）。万一来份自相矛盾的数据（`pendingCount: 2` 但 `pending: []`），
+     *     按数组算 ⇒ 这份数据**画不出任何卡片** ⇒ 就该判「说不了待答的事」
+     *     ⇒ 兜底路继续走、订阅推来的真视图也**不会**被这份空数据挡住（同一个假成功坑）。
+     *
+     * @param {any} view 投影视图 / 状态路由载荷。
+     * @returns {boolean}
+     */
+    function hasPendingQuestionsInfo(view) {
+        if (!isPlainObject(view)) return false;
+        // ★ `pending` 是数组 ⇒ 必须**真的有条目**（长度 > 0）才算「说得了待答的事」。
+        //   （**空数组不算** —— 它是「服务端读不到待答问题」时回的那个形状。）
+        if (Array.isArray(view.pending) && view.pending.length > 0) return true;
+        // ★ 没有真条目 ⇒ 才看 `pendingCount`：必须是**有限的正数**
+        //   （0 / 负数 / NaN / 非数字都不算「有待答信息」）。
+        return typeof view.pendingCount === 'number'
+            && Number.isFinite(view.pendingCount)
+            && view.pendingCount > 0;
+    }
+
+    /**
+     * 挂载时**主动取一次**当前视图（**不许只等推送**）。
+     *
+     * ★★ 为什么必须有这一步（真机现象：重启 DSH 后调 goal_ask，输入框上方没有「还有 N 个问题」）：
+     *   `PendingQuestionsEntry` 的 `state` **只在投影订阅的回调里**被赋值，
+     *   而渲染出口是 `if (state === null || state.sessionId !== sessionId) return null;`
+     *   —— `state` 为 null 就**整块不渲染**。
+     *   `subscribeGoalContractFace` 末尾虽然会主动 `emit(undefined)` 想取一次快照，
+     *   但它**依赖 `face.getSnapshot` 存在**：真实宿主里取不到当前视图时，
+     *   `emit` 因 `data === null` 直接 return ⇒ 回调永远不来 ⇒ `state` 永远停在 null
+     *   ⇒ 入口永远不显示。
+     *   ⇒ 订阅**不保证**推一次当前值，必须**自己先取一次**。
+     *
+     * ★ 两条路（先快后稳）：
+     *   ① `face.getSnapshot()`：宿主给了快照就直接用（零网络、零延迟）；
+     *   ② **状态路由兜底**：`POST STATE_ROUTE_PATH` + `buildStateRequestInit(sessionId)`
+     *      （照抄同步按钮 `createGoalSyncButton` 的取数写法，响应也用 `readStateResponse` 读），
+     *      从返回载荷里读 `pendingCount` / `pending`（服务端投影算好的两个键）。
+     *
+     * ★ 两条都取不到 → 返回 null ⇒ 调用方**保持不渲染**（不渲染空壳、不报错刷屏）。
+     * ★ 失败一律吞掉：取数失败不该让这条 dock 炸掉（也不重试、不轮询）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {any} [face] 投影脸（可以没有 `getSnapshot`，也可以没有）。
+     * @param {Function} [probe] **可选的只读探针**（T28，临时）：取数途中把读数递给调用方。
+     *   ★ 不给（默认 `null`）⇒ 一行探针代码都不执行 ⇒ 行为与以前**逐字一样**；
+     *   ★ 给了也只是**旁听**：探针抛错被吞掉，取数结果一字不变。
+     * @returns {Promise<any|null>} 视图（取不到 → null）。
+     */
+    function loadPendingQuestionsView(sessionId, face, probe = null) {
+        // ★ 探针（临时、只读）：把取数途中的读数递给调用方。
+        //   `probe` 不给 ⇒ 这一句就是空转 ⇒ **行为一字不变**。
+        const report = (readings) => {
+            if (typeof probe !== 'function') return;
+            try {
+                probe(readings);
+            } catch {
+                // 探针坏了不许影响取数。
+            }
+        };
+        // ① 快照（同步拿到就用，不发请求）。
+        let snapshot = null;
+        try {
+            if (face && typeof face.getSnapshot === 'function') {
+                const value = face.getSnapshot();
+                if (value !== undefined && value !== null) snapshot = value;
+            }
+        } catch {
+            // 取快照失败不算错 —— 走下一条路。
+            snapshot = null;
+        }
+        report({
+            snapshotPresent: snapshot !== null,
+            snapshotHasPendingInfo: hasPendingQuestionsInfo(snapshot),
+        });
+        // 快照里已经有待答信息 → 直接用它（不必再走网络）。
+        if (snapshot !== null && hasPendingQuestionsInfo(snapshot)) {
+            return Promise.resolve(snapshot);
+        }
+        const id = typeof sessionId === 'string' ? sessionId : '';
+        if (id === '') {
+            report({ routeSkipped: 'empty-session-id' });
+            return Promise.resolve(snapshot);
+        }
+        // ② 状态路由兜底（与服务端 src/state-route.js 的只读状态路由同一个口）。
+        return Promise.resolve()
+            .then(() => fetch(STATE_ROUTE_PATH, buildStateRequestInit(id)))
+            .then((response) => {
+                report({ httpStatus: Number(response?.status) || null });
+                return readStateResponse(response);
+            })
+            .then((result) => {
+                const data = isPlainObject(result?.data) ? result.data : null;
+                report({
+                    routeOk: result?.ok === true,
+                    routeStatus: Number(result?.status) || null,
+                    payloadPendingCount: data && typeof data.pendingCount === 'number' ? data.pendingCount : null,
+                    payloadPendingLength: Array.isArray(data?.pending) ? data.pending.length : null,
+                });
+                if (!result || result.ok !== true) return null;
+                // ★ 载荷里没有待答信息 ⇒ 这条路也说不了待答的事（当没取到）。
+                if (!hasPendingQuestionsInfo(data)) return null;
+                return data;
+            })
+            .catch(() => null);
+    }
+
+    /**
+     * 建「待答问题清单」组件（注册在 `conversation.input.dock`，order=8）。
+     *
+     * ★ 三件事：
+     *   ① 入口：没有待答问题 → **什么都不渲染**；有 → 「还有 N 个问题」（点开 / 收起）；
+     *   ② 清单区：一列卡片（每张卡 = 一次提问 = 一个 callId），可滚动逐条答；
+     *   ③ 提交：POST 状态路由的 `goal-ask-answer`，成功就地变成已答（只读回看），
+     *      失败显示服务端给的**中文原因**并保留已填内容。
+     *
+     * ★ 已答的卡**不可再改、不可再提交**（渲染成只读回看：问题 + 你的回答）。
+     *
+     * @param {any} React 宿主提供的 React。
+     * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
+     * @returns {Function} 组件。
+     */
+    function createPendingQuestionsEntry(React, ctx = null) {
+        const h = React.createElement;
+        const { useEffect, useState } = React;
+        ensureGoalContractStyles();
+
+        const rowStyle = {
+            display: 'flex',
+            // ★ 一列：入口在上、清单在下（不挤在按钮右边）。
+            flexDirection: 'column',
+            justifyContent: 'flex-start',
+            alignItems: 'flex-start',
+            paddingRight: 8,
+            paddingTop: 2,
+            paddingBottom: 0,
+        };
+        const toggleStyle = {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            flex: '0 0 auto',
+            minHeight: '26px',
+            maxWidth: '100%',
+            padding: '0 8px',
+            borderRadius: '13px',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-secondary)',
+            fontSize: '12px',
+            lineHeight: '18px',
+            whiteSpace: 'normal',
+            cursor: 'pointer',
+        };
+        const listStyle = {
+            boxSizing: 'border-box',
+            // ★ 撑满整行（宽度由 .gb-dock-row 的 calc 给定）。
+            alignSelf: 'stretch',
+            width: '100%',
+            minWidth: '0',
+            // ★ 滚动靠这两行（**零定位**：不用浮动 / 绝对定位那一套）。
+            maxHeight: PENDING_LIST_MAX_HEIGHT,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+            marginTop: '6px',
+            paddingRight: '4px',
+        };
+        const cardStyle = {
+            boxSizing: 'border-box',
+            width: '100%',
+            minWidth: '0',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderRadius: '10px',
+            background: 'var(--dsw-alias-bg-module-platform)',
+            padding: '10px 12px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+        };
+        const cardTitleStyle = {
+            fontSize: '12px',
+            lineHeight: '18px',
+            fontWeight: '600',
+            color: 'var(--dsw-alias-label-secondary)',
+            wordBreak: 'break-word',
+        };
+        const questionStyle = {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px',
+            minWidth: '0',
+        };
+        const questionTextStyle = {
+            fontSize: '13px',
+            lineHeight: '20px',
+            color: 'var(--dsw-alias-label-primary)',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+        };
+        const detailStyle = {
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-tertiary)',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+        };
+        const optionStyle = {
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '6px',
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-secondary)',
+            minWidth: '0',
+        };
+        const optionLabelStyle = {
+            whiteSpace: 'normal',
+            wordBreak: 'break-word',
+            minWidth: '0',
+        };
+        const noteStyle = {
+            boxSizing: 'border-box',
+            width: '100%',
+            minWidth: '0',
+            resize: 'vertical',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderRadius: '6px',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-primary)',
+            fontSize: '12px',
+            lineHeight: '18px',
+            padding: '6px 8px',
+        };
+        const submitStyle = {
+            alignSelf: 'flex-start',
+            minHeight: '26px',
+            padding: '0 10px',
+            borderRadius: '13px',
+            border: '1px solid var(--dsw-alias-state-business-primary)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-state-business-primary)',
+            fontSize: '12px',
+            lineHeight: '18px',
+            cursor: 'pointer',
+        };
+        const errorStyle = {
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-error)',
+            wordBreak: 'break-word',
+        };
+        const answerStyle = {
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-secondary)',
+            wordBreak: 'break-word',
+        };
+
+        function PendingQuestionsEntry(props) {
+            // ★ 会话 id：**先看宿主给的 props，再回落模块级记着的那个**
+            //   （与进度条 `resolveGoalProgressSessionId` 同一套解析）。
+            //   为什么必须回落：宿主渲染这个槽时**不传**会话 id
+            //   （源码：`renderSlot("conversation.composer.dock", {})` —— 空对象），
+            //   而状态路由必须要会话 id 才给得出契约 ⇒ 只看 props 永远是空串
+            //   ⇒ 取数请求发不出去、投影面 `faceOf('')` 也解析不到
+            //   ⇒ 两条取数路都断 ⇒ state 永远 null ⇒ 整块不渲染（真机：入口从来不显示）。
+            const sessionId = resolveGoalProgressSessionId(props);
+            // ★ 顺手记住它（与同步按钮 `GoalSyncButton` 同一手）：
+            //   同一屏里**后渲染**的条目（进度条等）也能拿到同一个会话 id。
+            rememberGoalSessionId(sessionId);
+            // ★ 钩子顺序**不许改**（用例按顺序喂状态）：
+            //   state / open / drafts / errors / sent / busy
+            const [state, setState] = useState(null);
+            const [open, setOpen] = useState(false);
+            // 用户填的内容：`{ [callId]: { [题目id]: { selected: [...], custom: '' } } }`。
+            const [drafts, setDrafts] = useState({});
+            // 每张卡的失败原因（服务端给的中文原因）。
+            const [errors, setErrors] = useState({});
+            // 本地记住的答案（提交成功后用来把那张卡显示成只读回看）。
+            const [sent, setSent] = useState({});
+            // 正在提交的那张卡（空串 = 没在提交）。
+            const [busy, setBusy] = useState('');
+
+            useEffect(() => {
+                let cancelled = false;
+                // ★ 把一份视图写进状态（会话对不上就换掉 —— 见下面的 guard）。
+                const applyView = (view) => {
+                    if (cancelled) return;
+                    if (view === null || view === undefined) return;
+                    setState((prev) => {
+                        const base = isPlainObject(prev) ? prev : null;
+                        // 已经有**带待答信息**的视图了 → 不覆盖（订阅那条更新鲜）。
+                        if (base && base.sessionId === sessionId && hasPendingQuestionsInfo(base.view)) return prev;
+                        return { sessionId, view };
+                    });
+                };
+                // ★ 事件驱动：订阅宿主投影 `goalContract`（**不轮询、不重试**）。
+                const face = resolveGoalContractFace(ctx, props, sessionId);
+                // ★★★ T28 探针（临时、只读）：**挂载时的读数** ——
+                //   ① 会话 id 解析：props 里有没有 session 对象 / session.id 是什么 / 最终 sessionId；
+                //   ② 投影面：face 拿没拿到 / 有没有 getSnapshot / subscribe。
+                //   ★ 能进到这一行就说明**组件真的被宿主渲染了**；
+                //     这一行压根没出现 ⇒ 是**注册/挂载**的问题（宿主没调那个插槽的回调）。
+                probePendingReadings('mount', sessionId, {
+                    hasSessionProp: props?.session !== undefined && props?.session !== null,
+                    sessionPropIsObject: isPlainObject(props?.session),
+                    sessionPropId: safeText(props?.session?.id ?? '', ''),
+                    propsSessionId: safeText(props?.sessionId ?? '', ''),
+                    sessionIdIsEmpty: sessionId === '',
+                    hasFace: face !== null && face !== undefined,
+                    faceHasGetSnapshot: typeof face?.getSnapshot === 'function',
+                    faceHasSubscribe: typeof face?.subscribe === 'function',
+                });
+                // ★ 探针（临时、只读）：取数途中的读数**攒起来**，取数回来后**一行**打出去
+                //   （快照有没有 / 状态路由的 http 状态 / 载荷里的 pendingCount 与 pending 长度）。
+                const loadReadings = {};
+                const loadProbe = (readings) => {
+                    if (!isPlainObject(readings)) return;
+                    Object.assign(loadReadings, readings);
+                };
+                const emitLoadReadings = (view) => {
+                    const loaded = isPlainObject(view) ? view : null;
+                    probePendingReadings('load', sessionId, {
+                        ...loadReadings,
+                        viewIsNull: loaded === null,
+                        viewHasPendingInfo: hasPendingQuestionsInfo(loaded),
+                        viewPendingCount: loaded && typeof loaded.pendingCount === 'number' ? loaded.pendingCount : null,
+                        viewPendingLength: Array.isArray(loaded?.pending) ? loaded.pending.length : null,
+                    });
+                };
+                // ★★★ 挂载时**主动取一次**（不许只等推送 —— 真机根因）：
+                //   订阅**不保证**推一次当前值；真实宿主里取不到当前视图时订阅回调永远不来 ——
+                //   而 `state` 只在回调里被赋值 ⇒ 入口永远不显示（「还有 N 个问题」不出现）。
+                //   自己先取一次：快照 → 状态路由兜底（两条路都在 loadPendingQuestionsView 里）；
+                //   两条都取不到 ⇒ 保持不渲染（不渲染空壳、不报错刷屏）。
+                if (!face) {
+                    warnGoalContractProjectionUnavailable(
+                        `session.projections.faceOf("${GOAL_CONTRACT_PROJECTION_KEY}") 取不到（会话 ${sessionId}）`,
+                    );
+                    loadPendingQuestionsView(sessionId, null, loadProbe).then((view) => {
+                        try { emitLoadReadings(view); } catch { /* 探针坏了不许影响取数 */ }
+                        applyView(view);
+                    });
+                    return () => { cancelled = true; };
+                }
+                const unsubscribe = subscribeGoalContractFace(face, applyView);
+                loadPendingQuestionsView(sessionId, face, loadProbe).then((view) => {
+                    try { emitLoadReadings(view); } catch { /* 探针坏了不许影响取数 */ }
+                    applyView(view);
+                });
+                return () => { cancelled = true; unsubscribe(); };
+            }, [sessionId]);
+
+            // ★★★ T28 探针（临时、只读）：**每次渲染后**报一次「最终判定」——
+            //   state 是什么 / hasPendingQuestionsInfo 的结果 /
+            //   formatPendingQuestionsView 算出的 entries.length 与 count。
+            //   ★ **无依赖**的 effect：读数变了才再打一条（限频在 probePendingReadings 里）⇒ 不刷屏。
+            //   ★ 整段包 try/catch：探针炸了不许影响界面。
+            useEffect(() => {
+                try {
+                    const current = isPlainObject(state) ? state : null;
+                    const view = current ? current.view : null;
+                    const pending = formatPendingQuestionsView(view);
+                    probePendingReadings('judge', sessionId, {
+                        stateIsNull: current === null,
+                        stateSessionId: safeText(current?.sessionId ?? '', ''),
+                        stateHasView: isPlainObject(view),
+                        hasPendingInfo: hasPendingQuestionsInfo(view),
+                        entriesLength: pending.entries.length,
+                        count: pending.count,
+                        total: pending.total,
+                        wouldRender: pending.entries.length > 0,
+                    });
+                } catch {
+                    // 探针坏了不许影响界面。
+                }
+            });
+
+            /** 这张卡是不是已经答了（投影说的，或本地刚提交成功）。 */
+            const answeredOf = (entry) => entry.status === 'answered'
+                || Object.hasOwn(isPlainObject(sent) ? sent : {}, entry.callId);
+
+            /** 勾 / 取消一个选项。 */
+            const toggleOption = (callId, question, label) => {
+                setDrafts((prev) => {
+                    const base = isPlainObject(prev) ? prev : {};
+                    const card = isPlainObject(base[callId]) ? base[callId] : {};
+                    const current = isPlainObject(card[question.id]) ? card[question.id] : { selected: [], custom: '' };
+                    const selected = Array.isArray(current.selected) ? current.selected.slice() : [];
+                    const has = selected.includes(label);
+                    if (question.multiSelect) {
+                        if (has) selected.splice(selected.indexOf(label), 1);
+                        else selected.push(label);
+                    } else {
+                        selected.length = 0;
+                        if (!has) selected.push(label);
+                    }
+                    return { ...base, [callId]: { ...card, [question.id]: { ...current, selected } } };
+                });
+            };
+
+            /** 写备注（官方答题卡的 `custom` 字段 —— **必须留**）。 */
+            const setNote = (callId, questionId, text) => {
+                setDrafts((prev) => {
+                    const base = isPlainObject(prev) ? prev : {};
+                    const card = isPlainObject(base[callId]) ? base[callId] : {};
+                    const current = isPlainObject(card[questionId]) ? card[questionId] : { selected: [], custom: '' };
+                    return {
+                        ...base,
+                        [callId]: { ...card, [questionId]: { ...current, custom: String(text ?? '') } },
+                    };
+                });
+            };
+
+            /** 提交一张卡的答案。 */
+            const submit = (callId) => {
+                const pending = formatPendingQuestionsView(state?.view);
+                const entry = pending.entries.find((one) => one.callId === callId);
+                // ★ 已答的卡**不许**再提交（也不许改）。
+                if (!entry || answeredOf(entry) || busy === callId) return;
+                const answers = buildPendingAnswers(entry.questions, (isPlainObject(drafts) ? drafts : {})[callId]);
+                setBusy(callId);
+                setErrors((prev) => {
+                    const base = isPlainObject(prev) ? prev : {};
+                    const next = { ...base };
+                    delete next[callId];
+                    return next;
+                });
+                const body = {
+                    op: GOAL_ASK_ANSWER_OP,
+                    sessionId,
+                    callId,
+                    answers,
+                };
+                fetch(STATE_ROUTE_PATH, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(body),
+                })
+                    .then((response) => Promise.resolve(typeof response?.json === 'function' ? response.json() : null)
+                        .catch(() => null))
+                    .then((payload) => {
+                        const outcome = readPendingAnswerOutcome(payload);
+                        if (!outcome.ok) {
+                            // ★ 失败：**显示服务端给的中文原因**，已填的内容**保留**（不清空）。
+                            setErrors((prev) => ({ ...(isPlainObject(prev) ? prev : {}), [callId]: outcome.error }));
+                            return;
+                        }
+                        // ★ 成功：就地更新（这张卡变已答 → 只读回看）。
+                        setSent((prev) => ({
+                            ...(isPlainObject(prev) ? prev : {}),
+                            [callId]: (isPlainObject(drafts) ? drafts : {})[callId] ?? {},
+                        }));
+                    })
+                    .catch((error) => {
+                        setErrors((prev) => ({
+                            ...(isPlainObject(prev) ? prev : {}),
+                            [callId]: '提交失败：' + safeText(error?.message ?? error, ''),
+                        }));
+                    })
+                    .finally(() => { setBusy(''); });
+            };
+
+            // ★ 会话对不上（数据还是上一个会话的）→ 这一拍不渲染。
+            if (state === null || state.sessionId !== sessionId) return null;
+            const pending = formatPendingQuestionsView(state.view);
+            // ★ 没有待答问题 → **什么都不渲染**（不显示空条、不报错）。
+            if (pending.entries.length === 0) return null;
+
+            const errorMap = isPlainObject(errors) ? errors : {};
+            const sentMap = isPlainObject(sent) ? sent : {};
+            const draftMap = isPlainObject(drafts) ? drafts : {};
+
+            const cards = pending.entries.map((entry) => {
+                const answered = answeredOf(entry);
+                const localAnswer = isPlainObject(sentMap[entry.callId]) ? sentMap[entry.callId] : null;
+                const cardDraft = isPlainObject(draftMap[entry.callId]) ? draftMap[entry.callId] : {};
+                return h('div', {
+                    key: `pending-card-${entry.callId}`,
+                    'data-role': 'pending-questions-card',
+                    'data-call-id': entry.callId,
+                    'data-status': answered ? 'answered' : 'pending',
+                    style: cardStyle,
+                },
+                    entry.title !== ''
+                        ? h('div', { 'data-role': 'pending-card-title', style: cardTitleStyle }, entry.title)
+                        : null,
+                    ...entry.questions.map((question) => {
+                        const mine = isPlainObject(cardDraft[question.id]) ? cardDraft[question.id] : { selected: [], custom: '' };
+                        const selected = Array.isArray(mine.selected) ? mine.selected : [];
+                        const custom = typeof mine.custom === 'string' ? mine.custom : '';
+                        if (answered) {
+                            // ★ 已答：只读回看（问题 + 你的回答）。
+                            const given = isPlainObject(localAnswer?.[question.id]) ? localAnswer[question.id] : null;
+                            const givenSelected = Array.isArray(given?.selected) ? given.selected : [];
+                            const givenCustom = typeof given?.custom === 'string' ? given.custom : '';
+                            return h('div', {
+                                key: `pending-question-${entry.callId}-${question.id}`,
+                                'data-role': 'pending-question',
+                                'data-question-id': question.id,
+                                style: questionStyle,
+                            },
+                                h('div', { 'data-role': 'pending-question-text', style: questionTextStyle }, question.question),
+                                question.detail !== ''
+                                    ? h('div', { 'data-role': 'pending-question-detail', style: detailStyle }, question.detail)
+                                    : null,
+                                h('div', { 'data-role': 'pending-answer', style: answerStyle },
+                                    given === null
+                                        ? '（已回答）'
+                                        : (givenSelected.length > 0
+                                            ? `回答：${givenSelected.join('、')}`
+                                            : '回答：（没选）'),
+                                    given !== null && givenCustom !== ''
+                                        ? `　备注：${givenCustom}`
+                                        : null));
+                        }
+                        return h('div', {
+                            key: `pending-question-${entry.callId}-${question.id}`,
+                            'data-role': 'pending-question',
+                            'data-question-id': question.id,
+                            style: questionStyle,
+                        },
+                            h('div', { 'data-role': 'pending-question-text', style: questionTextStyle }, question.question),
+                            question.detail !== ''
+                                ? h('div', { 'data-role': 'pending-question-detail', style: detailStyle }, question.detail)
+                                : null,
+                            ...question.options.map((option) => h('label', {
+                                key: `pending-option-${entry.callId}-${question.id}-${option.label}`,
+                                'data-role': 'pending-option-row',
+                                style: optionStyle,
+                            },
+                                h('input', {
+                                    type: question.multiSelect ? 'checkbox' : 'radio',
+                                    name: `pending-${entry.callId}-${question.id}`,
+                                    checked: selected.includes(option.label),
+                                    onChange: () => toggleOption(entry.callId, question, option.label),
+                                    'data-role': 'pending-option',
+                                    'data-question-id': question.id,
+                                    'data-option-label': option.label,
+                                }),
+                                h('span', { style: optionLabelStyle },
+                                    option.label,
+                                    option.description !== ''
+                                        ? h('span', { style: detailStyle }, `　${option.description}`)
+                                        : null))),
+                            // ★ 备注框**必须留**（官方答题卡有 `custom` 字段，别的插件删过它）。
+                            h('textarea', {
+                                'data-role': 'pending-question-note',
+                                'data-question-id': question.id,
+                                value: custom,
+                                rows: 2,
+                                placeholder: '备注（可选）：再补充一句',
+                                onChange: (event) => setNote(entry.callId, question.id, event?.target?.value ?? ''),
+                                style: noteStyle,
+                            }));
+                    }),
+                    answered ? null : h('button', {
+                        type: 'button',
+                        'data-role': 'pending-submit',
+                        'data-call-id': entry.callId,
+                        className: 'gb-focus',
+                        style: submitStyle,
+                        disabled: busy === entry.callId,
+                        onClick: () => submit(entry.callId),
+                    }, busy === entry.callId ? '提交中…' : '提交'),
+                    errorMap[entry.callId]
+                        ? h('div', { 'data-role': 'pending-error', role: 'alert', style: errorStyle }, errorMap[entry.callId])
+                        : null);
+            });
+
+            return h('div', {
+                className: DOCK_ROW_CLASS,
+                'data-align': 'css',
+                'data-role': 'pending-questions',
+                style: rowStyle,
+            },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, alignSelf: 'stretch' } },
+                    h('button', {
+                        type: 'button',
+                        className: 'gb-focus',
+                        'data-role': 'pending-questions-toggle',
+                        'data-count': String(pending.count),
+                        'aria-expanded': open ? 'true' : 'false',
+                        style: toggleStyle,
+                        onClick: () => setOpen(!open),
+                    }, formatPendingEntryLabel(pending.count))),
+                // ★ **点开才出现**（不自动弹、不弹浮窗）。
+                open
+                    ? h('div', { 'data-role': 'pending-questions-list', style: listStyle }, ...cards)
+                    : null);
+        }
+
+        // 兜底：渲染出任何异常都不把原始错误抛给宿主（这条只是入口，不该炸掉整条 dock）。
+        const FallbackEntry = () => null;
+
+        return function PendingQuestionsEntryWithFallback(props) {
+            try {
+                return h(PendingQuestionsEntry, props);
+            } catch {
+                return h(FallbackEntry, {});
+            }
+        };
+    }
+
     function createGoalDockEntry(React, ctx = null) {
         const h = React.createElement;
         const Banner = createInterruptBanner(React, ctx);
@@ -8877,18 +9753,18 @@ window.__ModuleLoader__.load({
          * ★ 读不到**模型清单** → 卡片内写明提示 + 输入禁用（不许静默空白）。
          *
          * @param {object} critic formatCriticCard 的结果。
-         * @param {object} input 输入框里的值（路线三件套 + 兜底 + 轮数）。
+         * @param {object} input 输入框里的值（路线三件套 + 兜底 + 超时）。
          * @param {boolean} open 卡片是不是展开着。
          * @param {string} saveText 保存结果文案（空串 = 还没保存过）。
          * @param {Function} onToggle 点标题 → 收起 / 展开。
          * @param {Function} onRoute 改主路线。
          * @param {Function} onFallbackRoute 改兜底路线。
-         * @param {Function} onRounds 改轮数。
+         * @param {Function} onTimeout 改单次超时（输入框给的是**秒**，落盘存**毫秒**）。
          * @param {Function} onSave 点「保存」。
          * @param {object} catalog 模型清单状态（{options, unavailable, notice}）。
          * @returns {any} React 元素。
          */
-        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onRounds, onEnabled, onSave, catalog) => {
+        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onTimeout, onEnabled, onSave, catalog) => {
             const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
             // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
             const criticDisabled = !critic.available || catalog.unavailable === true;
@@ -9286,23 +10162,26 @@ window.__ModuleLoader__.load({
                     }, fallbackChoices.efforts.length > 0
                         ? '主模型不可用时顶上。也是服务商 · 模型 · 思考强度'
                         : '主模型不可用时顶上。也是服务商 · 模型（当前模型不支持思考强度）'),
-                    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0' } },
-                        h('span', { style: fieldLabelStyle }, '轮数'),
+                    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', minWidth: '0', flexWrap: 'wrap' } },
+                        // ★★ 2026-12-04（用户拍板「去掉冷静期」）：**「轮数」输入框删掉了** ——
+                        //   二审节流已下线，这个数**不参与任何判定**，留着只会让人以为改它有用
+                        //   （用户原话：「二审下面保存按钮怎么有一个轮次10是什么东西？？？多余的吧？」）。
+                        //   这里换成**「超时」输入框**：二审单次调模型最多等多久（用户要 120 秒）。
+                        h('span', { style: fieldLabelStyle }, '超时'),
                         h('input', {
-                            'data-role': 'critic-rounds',
+                            'data-role': 'critic-timeout',
                             className: 'gb-focus',
-                            // ★ 2026-11-27（按设计稿 :263）：轮数是**数字输入框**（1~50）。
+                            // ★ 单位是**秒**（用户看得懂的单位；存的是毫秒，保存时换算）。
                             type: 'number',
                             min: '1',
-                            max: '50',
-                            value: String(input.rounds),
-                            // ★★ 2026-11-28（task-44）：「只用代码核对」（critic.enabled === false，**默认**）
-                            //   根本不调模型 → rounds 是**死参数**。原来它照样可点，用户改完发现没反应
-                            //   （用户原话：「二审下面保存按钮怎么有一个轮次10是什么东西？？？多余的吧？」）。
-                            //   现在**置灰**并在旁边写明「仅『加上大模型复核』时生效」——
-                            //   **不删掉它**（切到大模型复核时它就有用了，删了会以为功能丢了）。
+                            max: String(Math.floor(CRITIC_CONFIG_MAX_TIMEOUT_MS / 1000)),
+                            value: String(Math.max(1, Math.round(
+                                Number(input.timeoutMs ?? CRITIC_CONFIG_DEFAULT_TIMEOUT_MS) / 1000,
+                            ))),
+                            // ★ 与原来那个「轮数」框同一口径：「只用代码核对」时**置灰** + 旁边写明原因
+                            //   （不调模型 ⇒ 超时是死参数；但**不删**它 —— 切到大模型复核时它就有用了）。
                             disabled: !critic.available || !critic.enabled,
-                            onChange: onRounds,
+                            onChange: onTimeout,
                             style: {
                                 width: '72px',
                                 padding: '3px 8px',
@@ -9315,11 +10194,19 @@ window.__ModuleLoader__.load({
                                 lineHeight: '18px',
                             },
                         }),
+                        h('span', {
+                            'data-role': 'critic-timeout-unit',
+                            style: {
+                                fontSize: '11px',
+                                lineHeight: '16px',
+                                color: 'var(--dsw-alias-label-tertiary)',
+                            },
+                        }, '秒（单次复核最多等多久）'),
                         // ★★ 2026-11-28（task-44）：只在「只用代码核对」时出现的灰字说明
                         //   （控件在但不能用 → 必须交代为什么）。
                         !critic.enabled
                             ? h('span', {
-                                'data-role': 'critic-rounds-hint',
+                                'data-role': 'critic-timeout-hint',
                                 style: {
                                     fontSize: '11px',
                                     lineHeight: '16px',
@@ -9857,7 +10744,12 @@ window.__ModuleLoader__.load({
                     model: critic.model,
                     reasoningEffort: critic.reasoningEffort,
                     fallback: { ...critic.fallback },
+                    // ★ `rounds`（二审节流）**已下线**（2026-12-04「去掉冷静期」）：判定不看它，
+                    //   面板上那个输入框也删了。**这里还带着它**是因为服务端的写接口要求
+                    //   请求体里必须有 `rounds`（少一个键 ⇒ 400 拒收）—— 带着当前值原样发过去即可。
                     rounds: critic.rounds,
+                    // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框。
+                    timeoutMs: critic.timeoutMs,
                     // ★★ t23：路由抽取（目标卡抽取）那一路 —— **独立**的一组。
                     routeExtract: { ...critic.routeExtract },
                 };
@@ -9880,9 +10772,18 @@ window.__ModuleLoader__.load({
                     const value = safeText(event?.target?.value ?? '');
                     setCriticDraft({ ...criticInput, model: value });
                 };
-                const updateCriticRounds = (event) => {
-                    const value = Number(event?.target?.value ?? 0);
-                    setCriticDraft({ ...criticInput, rounds: value });
+                // ★★ 2026-12-04：改「单次超时」—— 输入框给的是**秒**，存的是**毫秒**。
+                //   ★ 旧的那个「轮数」输入框与它的 `onRounds` **已删**（二审节流下线，
+                //     轮数不再参与任何判定 ⇒ 留着只会让人以为改它有用）。
+                const updateCriticTimeout = (event) => {
+                    const seconds = Number(event?.target?.value ?? 0);
+                    const ms = Math.round(seconds * 1000);
+                    setCriticDraft({
+                        ...criticInput,
+                        timeoutMs: Number.isFinite(ms) && ms > 0 && ms <= CRITIC_CONFIG_MAX_TIMEOUT_MS
+                            ? ms
+                            : CRITIC_CONFIG_DEFAULT_TIMEOUT_MS,
+                    });
                 };
                 const toggleCritic = () => setCriticOpen((value) => value === true ? false : true);
                 const saveCriticConfig = async (config) => {
@@ -10929,7 +11830,7 @@ window.__ModuleLoader__.load({
                         ? renderCriticCard(
                             critic, criticInput, criticOpen, criticSave,
                             toggleCritic, updateCriticRoute, updateCriticFallback,
-                            updateCriticRounds,
+                            updateCriticTimeout,
                             // ★ 二审总开关：只改 enabled，其它字段沿用面板当前值。
                             (value) => submitCritic({ enabled: value }),
                             submitCritic,
@@ -11192,6 +12093,39 @@ window.__ModuleLoader__.load({
         } catch (error) {
             console.warn('[dsh-goal-contract] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
         }
+        // ★★「待答问题清单」入口（conversation.input.dock、order=8）：
+        //   用户 2026-12-04 拍板的 A 方案 —— 输入框上方出现「还有 N 个问题」，
+        //   点开是一列卡片（每个提问一个框，可滚动逐条答）。
+        //   ★ 挂在 **input.dock**（不挂 composer.dock：那儿已经有进度条了，
+        //     一个屏幕两个进度比没有更糟）。
+        //   ★ 整段包 try/catch：入口挂不上**不许**连累页签、同步按钮与进度条。
+        try {
+            // ★ T28 探针（临时、只读）：「注册尝试」这一行 —— **组件有没有被宿主渲染**就靠它对暗号：
+            //   这一行出现了、后面却没有 mount 那一行 ⇒ 宿主**根本没调**那个插槽的回调
+            //   （注册上了但宿主不渲染 / 插槽名不对）；
+            //   连这一行都没有 ⇒ 插件的 apply 压根没走到这里（插件没加载 / inject 没声明）。
+            probePendingReadings('register', '', {
+                phase: 'attempt',
+                slot: GOAL_PENDING_SLOT,
+                entryId: GOAL_PENDING_ENTRY_ID,
+                order: GOAL_PENDING_ENTRY_ORDER,
+            });
+            slots.inject(GOAL_PENDING_SLOT, () => slots.register({
+                name: GOAL_PENDING_SLOT,
+                id: GOAL_PENDING_ENTRY_ID,
+                order: GOAL_PENDING_ENTRY_ORDER,
+                locale: GOAL_TAB_ID,
+                label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
+            }, createPendingQuestionsEntry(React, ctx)));
+            probePendingReadings('register', '', { phase: 'done', slot: GOAL_PENDING_SLOT });
+        } catch (error) {
+            probePendingReadings('register', '', {
+                phase: 'failed',
+                slot: GOAL_PENDING_SLOT,
+                error: safeText(error?.message ?? error, ''),
+            });
+            console.warn('[dsh-goal-contract] 待答问题清单入口挂载失败（页签与其它条目不受影响）:', error?.message ?? error);
+        }
         // ★ 「进度条」条目（conversation.composer.dock、order=10）：
         //   用户 2026-11-24 的原话「未同步目标到DSH官方目标横幅的时候，我也需要有进度」——
         //   所以**没同步成原生目标时，插件自己这条也要显示进度**。
@@ -11216,6 +12150,8 @@ window.__ModuleLoader__.load({
         //   左侧栏不再有它 —— 顶层只剩一个「目标追踪」页签。
         //   ★ **不再注册** `sidebar.panellist` / `main`（留着就还是一个左侧栏条目）。
         //   ★ 跨会话的全局视野改由页签里的「其他会话的欠账」折叠区承担。
+
+
         return true;
     }
 

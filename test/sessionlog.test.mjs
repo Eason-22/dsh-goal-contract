@@ -97,3 +97,45 @@ test('★ 会话日志取证：内容数组里 reasoning 与 text 都要收（�
     assert.match(text, /明天问你转正/, '★ text 里的也要收');
     assert.equal(textOfAssistantData({}), '', '★ 没有 content 时返回空串');
 });
+
+test('★★★ t46 修②：会话目录名带 session- 前缀时也必须找得到（当前版本 DSH 的真实形态）', async () => {
+    const { findSessionLog } = await import('../src/sessionlog.js');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sesslog-prefix-'));
+    try {
+        const sessionId = '1df31e27-d69b-4bdf-80c2-b99def972699';
+        // ★ 真机形态：<sessionsRoot>/<workspace>/session-<sessionId>/session.v4.jsonl.zstd
+        const prefixed = path.join(dir, 'ws-prefixed', 'session-' + sessionId);
+        fs.mkdirSync(prefixed, { recursive: true });
+        fs.writeFileSync(path.join(prefixed, SESSION_LOG_FILE), 'x');
+        const found = await findSessionLog(sessionId, dir);
+        assert.ok(found, '★ 带 session- 前缀的目录必须找得到（找不到 ⇒ 三轮窗口恒为空 ⇒ 方案 A 永远不跑）');
+        assert.ok(
+            found.endsWith(path.join('session-' + sessionId, SESSION_LOG_FILE)),
+            '★ 要找的正是那个前缀目录：' + found,
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t46 修②：老版本形态（裸 sessionId 目录）仍然找得到（不许为了修新的把老的弄坏）', async () => {
+    const { findSessionLog } = await import('../src/sessionlog.js');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-sesslog-bare-'));
+    try {
+        const sessionId = '0091976c-54f7-4380-af41-aedb231b8cf1';
+        const bare = path.join(dir, 'ws-bare', sessionId);
+        fs.mkdirSync(bare, { recursive: true });
+        fs.writeFileSync(path.join(bare, SESSION_LOG_FILE), 'x');
+        const found = await findSessionLog(sessionId, dir);
+        assert.ok(found, '★ 裸 sessionId 目录必须仍然找得到');
+        assert.ok(found.endsWith(path.join(sessionId, SESSION_LOG_FILE)), '★ 要找的正是那个裸目录：' + found);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

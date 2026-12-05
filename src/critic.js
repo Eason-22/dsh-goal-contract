@@ -83,17 +83,41 @@ export const CRITIC_DEFAULT_PROVIDER = 'deepseek-account';
 /** 默认评审 model（可配）。 */
 export const CRITIC_DEFAULT_MODEL = 'deepseek-flash';
 
-/** 默认节流：同会话每 N 轮最多评审一次。 */
+/** ★ 二审「复核轮数」的默认兜底值 —— **已下线**（2026-12-04，用户拍板「去掉冷静期」）。
+ *  ★ 留着这个常量是因为老配置 / 老断言里还有这个字段（读出来照旧，不报错）；
+ *    但**判定一个字都不看它** —— 任何一次触发都直接送审，不再有「冷却期」。
+ *  ★ 面板上那个「轮数」输入框也已删掉（`src/client.js`）。 */
 export const CRITIC_DEFAULT_ROUNDS = 10;
 
-/** 默认超时（毫秒）。超时按 none 处理。 */
-export const CRITIC_DEFAULT_TIMEOUT_MS = 70000;
+/** 默认超时（毫秒）。超时按 none 处理。
+ *  ★ 2026-12-04（用户拍板）：**120 秒** —— 用户原话「有个别模型会特别啰嗦，
+ *    70 秒都不够它思考」。 */
+export const CRITIC_DEFAULT_TIMEOUT_MS = 120000;
+
+/** 二审「单次超时」的**上限**（毫秒）：10 分钟。
+ *  ★ 再大没有意义 —— 单次调用挂住那么久只会把整条会话卡死（用户报障「二审老把别的会话卡死」）。
+ *  ★ 面板那个「超时」输入框与服务端的请求体校验都用它（三处各留一份：
+ *    这里 / `src/state-route.js` / `src/client.js` —— 面板是独立打包的单文件，没有 import）。 */
+export const CRITIC_TIMEOUT_MAX_MS = 600000;
 
 /** ★ 二审的**总时长预算**（毫秒）：主路线 + 兜底路线 + 各自重试，加起来不许超过它。
- *  为什么必须单独有一个总预算：单次调用超时 15 秒、路线最多 2 条、每条最多重试 1 次
- *  → 最坏 60 秒；用户报障「二审老把别的会话卡死」走的就是这条最坏路径。
- *  到预算就**立刻**降级成「未评审」（goal_accept 照常记欠账、提示用户），不许继续等。 */
-export const CRITIC_DEFAULT_BUDGET_MS = 90000;
+ *  为什么必须单独有一个总预算：单次调用超时、路线最多 2 条、每条最多重试 1 次
+ *  → 最坏 = 单次超时 × 4；用户报障「二审老把别的会话卡死」走的就是这条最坏路径。
+ *  到预算就**立刻**降级成「未评审」（goal_accept 照常记欠账、提示用户），不许继续等。
+ *
+ *  ★★★ 2026-12-04：单次超时从 7 万改成 12 万后，**预算必须跟着重算**（不改就等于白改）——
+ *   代码里每次尝试只等 `min(单次超时, 预算剩余)`：
+ *   预算 9 万 < 单次超时 12 万 ⇒ 第一次尝试最多只等 9 万 ⇒ **12 万这个超时永远等不到**，
+ *   用户要的「给啰嗦模型更多时间」根本不会发生。
+ *  ⇒ 现在的取法：**120 秒 = 单次超时 × 1**。
+ *   · 保证「主路线那一次」能等满 120 秒（用户要的就是这个）；
+ *   · **不许**再乘 2 或乘 4：`test/reviewer-budget.test.mjs` 有一条守卫钉死
+ *     「默认预算 ≤ 120 秒」—— 那条守卫生的就是「二审老把别的会话卡死」这个报障，
+ *     整次评审最多占住会话 **2 分钟**，到点立刻降级成「未评审」（fail-open）。
+ *   · 兜底路线仍然用得上：它是为「主路线 429 / 返回格式错（**几秒就失败**）」准备的 ——
+ *     主路线快速失败时预算还剩一大截，兜底那次照样能等满 120 秒。
+ *     （模型一直不回答时兜底也一样会挂 ⇒ 不值当为它再留一份预算。） */
+export const CRITIC_DEFAULT_BUDGET_MS = 120000;
 
 /** 评审结论的三个取值。 */
 export const CRITIC_VERDICTS = Object.freeze(['none', 'soft', 'hard']);
@@ -168,6 +192,8 @@ export function resolveCriticConfig(config = {}) {
         timeoutMs: positive(source.timeoutMs, CRITIC_DEFAULT_TIMEOUT_MS),
         // ★ 总预算：整次评审（含兜底与重试）最多花多久，超了就按「未评审」降级。
         budgetMs: positive(source.budgetMs, CRITIC_DEFAULT_BUDGET_MS),
+        // ★ `rounds` **已下线**（2026-12-04，用户拍板「去掉冷静期」）：判定一个字都不看它。
+        //   留着这个字段只是为了老配置 / 老断言读出来不报错（形状照旧）。
         rounds: Math.floor(positive(source.rounds, CRITIC_DEFAULT_ROUNDS)),
     };
 }
@@ -300,30 +326,44 @@ export function parseCriticVerdict(text) {
 }
 
 /**
- * 节流闸：同会话每 N 轮最多放行一次；同一指纹不重复放行。
+ * 二审闸（**已不再拦任何东西** —— 只记不拦）。
  *
- * @param {{rounds?: number}} [options]
+ * ★★★ 2026-12-04（用户拍板「去掉冷静期」）：这闸**原来的两个拦截条件全被去掉**：
+ *   ① 轮数限制（同会话每 N 轮最多送审一次）；
+ *   ② 指纹去重（同一份证据不重复送审）。
+ *
+ * ★ 为什么**两个都去掉**（而不是只去轮数）：
+ *   - **伤害是同一个**：任何一个条件命中 ⇒ `allowed:false` ⇒ 调用方**直接 return**，
+ *     这条证据**根本没经过验收员**（用户原话：「放行是不对的啊，要拒绝啊」
+ *     「你这无脑放行不对啊」）。「不审就放行」比「审了判不合格」还糟 —— 它是**静悄悄**的放行。
+ *   - **它防的那件事真机上从未发生**：504 条审计流水里 `throttled` 记录 **0 条**。
+ *   - **指纹去重是同一类洞**：同一份失败证据反复提交时不再问验收员 —— 与用户抱怨的
+ *     「不审就放行」完全同构。留着它 = 洞还开着，只是换了个触发条件（冷却期 vs 重复证据）。
+ *   ⇒ 现在**任何一次触发都会真的送审**；模型判不合格就是不合格。
+ *
+ * ★ **fail-open 一个字没动**：模型调不通 / 超时 / 返回不是合法 JSON ⇒ 降级成「未评审」
+ *   （`verdict:'pass'` + `degraded:true`）—— 那条路照旧，判定失败**不会**误停也不会误拦。
+ *
+ * ★ 函数**保留**（调用点还在用它）：它现在只**记**（最后一轮 + 指纹），供日志/面板看
+ *   「这个会话审过什么」，不再决定放不放行。`snapshot()` 的形状也照旧。
+ *
  * @returns {{allow: (input: {goalId?: string, fingerprint?: string, round?: number}) => {allowed: boolean, reason: string}, snapshot: () => object}}
  */
-export function createCriticGate({ rounds = CRITIC_DEFAULT_ROUNDS } = {}) {
-    const limit = Number.isFinite(Number(rounds)) && Number(rounds) > 0 ? Math.floor(Number(rounds)) : CRITIC_DEFAULT_ROUNDS;
+export function createCriticGate() {
     const state = new Map();
     return {
         allow({ goalId = 'default', fingerprint = '', round = 0 } = {}) {
             const entry = state.get(goalId) ?? { lastRound: null, fingerprints: [] };
-            if (entry.fingerprints.includes(fingerprint)) {
-                return { allowed: false, reason: 'duplicate-fingerprint' };
-            }
             const current = Number.isFinite(Number(round)) ? Number(round) : 0;
-            if (entry.lastRound !== null && current - entry.lastRound < limit) {
-                return { allowed: false, reason: 'throttled' };
-            }
             entry.lastRound = current;
-            entry.fingerprints.push(fingerprint);
-            if (entry.fingerprints.length > FINGERPRINT_CAP) {
-                entry.fingerprints = entry.fingerprints.slice(-FINGERPRINT_CAP);
+            if (fingerprint !== '' && !entry.fingerprints.includes(fingerprint)) {
+                entry.fingerprints.push(fingerprint);
+                if (entry.fingerprints.length > FINGERPRINT_CAP) {
+                    entry.fingerprints = entry.fingerprints.slice(-FINGERPRINT_CAP);
+                }
             }
             state.set(goalId, entry);
+            // ★ 永远放行（= 永远真的去送审；不再有「冷却期内不审」那条静悄悄的放行路）。
             return { allowed: true, reason: 'ok' };
         },
         snapshot() {
@@ -1050,8 +1090,11 @@ export async function reviewMilestoneEvidence({
         : CRITIC_DEFAULT_TIMEOUT_MS;
 
     // ★ 总预算（2026-11-23，用户报障「二审老把别的会话卡死」）：
-    //   单次超时 × 路线数 × 每条重试次数 = 最坏 60 秒，验收这一步会把整条会话拖住。
-    //   这里给整次验收一个**硬预算**：到点立刻停手、按「未评审」降级，会话继续往下走。
+    //   单次超时 × 路线数 × 每条重试次数 = 最坏 4 次；整次验收没有总预算 ⇒ 会话被拖住。
+    //   这里给整次验收一个**硬预算**（默认 = 单次超时 = 120 秒）：到点立刻停手、
+    //   按「未评审」降级，会话继续往下走。
+    //   ★ 2026-12-04：单次超时改成 120 秒 ⇒ 预算也改成 120 秒（**必须 ≥ 单次超时**，
+    //     否则第一次尝试就被砍到「预算剩余」，那个超时永远等不到）。
     const budgetMs = Number.isFinite(Number(config.budgetMs)) && Number(config.budgetMs) > 0
         ? Number(config.budgetMs)
         : CRITIC_DEFAULT_BUDGET_MS;
