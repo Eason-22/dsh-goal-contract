@@ -121,12 +121,12 @@ test('★ ② 同一个场景下，底下那个计数 === 5（两条路径必须
     assert.equal((point.children ?? []).join('').split('/')[0], String(ticked), '★★ 勾数与计数必须同一个数');
 });
 
-test('★ ③ 对照组：一条已结案的验收（被过滤的那类）不能只进列表不进数字', () => {
+test('★ ③ 对照组：一条已结案的验收 —— 树上不画、数字也不算（两边都过滤掉）', () => {
     FAKE_REACT.hooks = [];
     FAKE_REACT.preset = {
         contract: { objective: '把面板做完', allow: [], deny: [], acceptance: ACCEPTANCE },
         revision: 3,
-        // D 条已结案（它不再计入「进行中」，但树照样画它）。
+        // D 条已结案（它不再计入「进行中」，**树上也不画它**）。
         entries: [{
             kind: 'acceptance-closed',
             at: 1,
@@ -147,10 +147,22 @@ test('★ ③ 对照组：一条已结案的验收（被过滤的那类）不能
     }
     const ticked = nodes.filter((one) => one.type === 'input' && one.props?.checked === true).length;
     const point = nodes.find((one) => one.props?.['data-role'] === 'acceptance-point-progress');
-    assert.equal(ticked, 5, '★ 已结案的那条照样在树上（一个勾都没少）');
+    const item = nodes.find((one) => one.props?.['data-role'] === 'acceptance-progress');
+    const titles = nodes
+        .filter((one) => one.props?.['data-role'] === 'acceptance-item-text')
+        .map((one) => (one.children ?? []).join(''));
+    // ★ 新口径（2026-12-05 用户拍板「两边都统一成过滤后」）：
+    //   已结案那条**树上不画**（连它那个已勾的里程碑 D1 也不画），**数字里也不算**。
+    assert.deepEqual(titles, ['A 条验收', 'B 条验收', 'C 条验收'], '★★ 已结案那条不画在树上');
+    assert.equal(ticked, 4, '★★ 树上的勾只剩生效中的那些（A1/A2/B1/C1）');
     assert.ok(point, '★ 点位读数在');
+    assert.ok(item, '★ 条目读数在');
     // ★ 树上有几个勾，数字里就得有几个 —— 不许「只进列表不进数字」，也不许反过来。
-    assert.equal((point.children ?? []).join('').split('/')[0], String(ticked), '★★ 已结案那条也不能只进列表不进数字');
+    assert.equal((point.children ?? []).join('').split('/')[0], String(ticked), '★★★ 树上的勾与点位分子必须是同一个数');
+    // ★ 数字也剔掉已结案那条：9 个点 → 7 个（剔掉 D 的 2 个），5 个完成 → 4 个（剔掉 D1）。
+    assert.equal((point.children ?? []).join(''), '4/7 点', '★★★ 点位读数剔除已结案那条');
+    // ★ 条目读数同样剔除：4 条 → 3 条。
+    assert.equal((item.children ?? []).join(''), '已完成 0/3', '★★★ 条目读数剔除已结案那条');
 });
 
 // ★★ 已恢复（2026-11-26）：用户报障「目标追踪面板整块空白」时，这条曾临时 skip

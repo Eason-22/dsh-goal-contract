@@ -1,4 +1,4 @@
-/* source-sha256: c79aa1f1664cd34a */
+/* source-sha256: 8111d2b58b5b8910 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -88,6 +88,18 @@ window.__ModuleLoader__.load({
      *   - 这里**只负责 get / set**，**不负责失效策略**（什么时候该丢弃由别的单子定）。
      */
     const goalStateCache = new Map();
+
+    /**
+     * 面板**订阅宿主投影**时收到的最新一份（按会话 id 存：`{revision, contract, entries}`）。
+     *
+     * ★ 为什么要有它（2026-12-05 用户报障「面板的里程碑数量跟进度条对不上」）：
+     *   面板挂载时会**取一次数**（状态路由），同时它**订阅了宿主投影** ——
+     *   这两条路会赛跑：投影先到（**新**数据）→ 取数的响应后到（**旧**数据）⇒
+     *   **旧数据把新数据盖回去** ⇒ 面板又停在旧数字上（正是这次要修的那个病）。
+     *   ⇒ 判据：**修订号更大的一份才算数**（修订号只增不减）。
+     *   ★ 没有投影数据时（拿不到投影 / 投影还没推过）这张表是空的 ⇒ 行为与从前一模一样。
+     */
+    const goalProjectionLiveBySession = new Map();
 
     /** 浮窗自增序号（同一个修订号只弹一次，重渲染也不会重复弹）。 */
     let goalToastSeq = 0;
@@ -2474,6 +2486,51 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 验收的**四个读数**（面板与进度条的**唯一真相源**）。
+     *
+     * ★★★ 为什么要有它（2026-12-05 用户报障：「目标追踪界面的里程碑数量跟那个验收点，
+     *   跟会话上方的进度条数量和验收点对应不上！」）：
+     *   修之前**同一件事有两把尺**：
+     *   ① 面板仪表盘的「已完成 N / M 条验收条目」用 `activeAcceptance`（**剔除已结案**）；
+     *   ② 面板树底下的「已完成 N/M」「K/L 点」与进度条的「N/M 项 · K/L 点」
+     *      用 `formatAcceptanceProgressView` 的**全量**结果（**不剔除**已结案）；
+     *   ⇒ 面板自己内部的「条数」与「点数」都不是同一把尺，
+     *     面板与进度条之间更不可能对得上。
+     *   现在**只剩这一套算法**：四个数都由本函数算出来 —— 同一份数据、同一把尺。
+     *
+     * ★ **已结案的验收条目整条剔除**（口径 = `formatClosedAcceptanceNotice` 的 titles，
+     *   与服务端 `reduceAcceptanceState`、面板原来的 `activeAcceptance` **同一把尺**）：
+     *   「条数」只数没被剔除的条目；「点数」只数这些条目下面的**真里程碑**
+     *   （自动包出来的「验收点」子项不算点位 —— 与既有口径一致）。
+     *   ★ 没结案时本函数与 `formatAcceptanceProgressView` **逐条相同**。
+     *
+     * ★ 顺带把 `rows` 也带出来（**已剔除已结案条目的那些行**）：
+     *   进度条的**条宽**按「每条验收等权」算，要用同一批行 ——
+     *   免得那边再抄一遍剔除逻辑（抄一遍就又是两套尺）。
+     *
+     * @param {any} contract 契约（取它的 acceptance；两种形状都吃）。
+     * @param {any[]} entries 账本条目（时间正序）。
+     * @returns {{doneItems: number, totalItems: number, doneMilestones: number, totalMilestones: number, rows: Array<any>}}
+     */
+    function formatAcceptanceCounts(contract, entries = []) {
+        const list = Array.isArray(entries) ? entries : [];
+        // ★ 勾选态与「有没有里程碑」：与面板那棵树**同一个函数**（不另发明判定）。
+        const progress = formatAcceptanceProgressView(contract, list);
+        // ★ 「哪几条已结案」：与面板仪表盘、服务端**同一把尺**（formatClosedAcceptanceNotice）。
+        const items = acceptanceItems(isPlainObject(contract) ? contract.acceptance : null);
+        const closed = new Set(formatClosedAcceptanceNotice(list, items).titles);
+        const rows = progress.rows.filter((row) => closed.has(safeText(row?.title).trim()) !== true);
+        return {
+            doneItems: rows.filter((row) => row.checked === true).length,
+            totalItems: rows.length,
+            // 点数**只数真里程碑**（自动子项是「验收点」的显示层，不算里程碑点位）。
+            doneMilestones: rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true && one.checked).length, 0),
+            totalMilestones: rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true).length, 0),
+            rows,
+        };
+    }
+
+    /**
      * 把账本条目整理成「**已完成的目标**」列表（按目标分组）。
      *
      * ★ 每条给出三样：目标一句话 / 完成时间 / 结案理由；
@@ -4852,11 +4909,14 @@ window.__ModuleLoader__.load({
             const rowStyle = { ...baseRowStyle };
             // ★ 里程碑完成度（口径与主面板**完全一致**，见 src/client.js:6849-6858）：
             //   契约里的验收条目 + 账本里的里程碑勾选 → done / total。
-            // ★★★ 勾选态与计数**同一个真相源**（formatAcceptanceProgressView）：
-            //   面板上那棵树用的是同一个函数 ⇒ 树上的勾与这里的数字必然是同一个数。
-            const acceptanceProgress = formatAcceptanceProgressView(contract, ledgerEntries ?? []);
-            const acceptanceDone = acceptanceProgress.doneItems;
-            const acceptanceTotal = acceptanceProgress.totalItems;
+            // ★★★ 2026-12-05：四个读数**同一个真相源**（formatAcceptanceCounts）：
+            //   面板的「已完成 N/M 条」「K/L 点」与这条的「N/M 项 · K/L 点」**都调它** ——
+            //   同一份数据、同一把尺（已结案的验收条目两边都不计）⇒ 四个数必然相等。
+            //   ★ 以前这里用的是 `formatAcceptanceProgressView` 的**全量**结果，
+            //     面板仪表盘用的却是**剔除已结案**的那把尺 ⇒ 两边各说各话。
+            const acceptanceCounts = formatAcceptanceCounts(contract, ledgerEntries ?? []);
+            const acceptanceDone = acceptanceCounts.doneItems;
+            const acceptanceTotal = acceptanceCounts.totalItems;
             // ★★ 双读数（用户 2026-11-15 拍板口径 C）：**条目级 + 点级**两个都显示。
             //   点级口径与服务端 src/ledger.js 的 reduceAcceptanceState **逐条一致**
             //   （同一条归约：里程碑勾选态 = 条目勾上了 || 里程碑自己勾上了 ||
@@ -4864,8 +4924,8 @@ window.__ModuleLoader__.load({
             //   ★ 客户端产物是**浏览器普通脚本**（不许有模块语法）⇒ 这里照抄同一判据本地数一遍，
             //     不另发明统计法（数出来的数与服务端同一个数）。
             // ★ 点数也来自**同一个真相源**（原来这里自己又抄了一遍算术）。
-            const milestoneTotal = acceptanceProgress.totalMilestones;
-            const milestoneDone = acceptanceProgress.doneMilestones;
+            const milestoneTotal = acceptanceCounts.totalMilestones;
+            const milestoneDone = acceptanceCounts.doneMilestones;
             // ★ 条宽（task-25 改口径）：**每条验收等权**（一条验收 = 一份权重），
             //   条内再按它自己的子里程碑细分：
             //     整条已勾 → 该条算 1；否则按该条自己里程碑的完成比例；该条没有里程碑 → 0。
@@ -4876,7 +4936,9 @@ window.__ModuleLoader__.load({
             const entryProgress = acceptanceTotal === 0
                 ? 0
                 : Math.round((acceptanceDone / acceptanceTotal) * 100);
-            const perEntryValues = acceptanceProgress.rows.map((row) => {
+            // ★ 条宽用的行也来自**同一个真相源**（已剔除已结案的那些行）——
+            //   条宽与四个读数说的是同一批验收条，不许两批。
+            const perEntryValues = acceptanceCounts.rows.map((row) => {
                 if (row.checked) return 1;
                 const children = row.children.filter((one) => one.auto !== true);
                 if (children.length === 0) return 0;
@@ -5605,14 +5667,27 @@ window.__ModuleLoader__.load({
      *   答完一条那个数字也不会变小 ⇒ 用户看到的读数会骗人。
      *   `total` 才是投影给的那个总数（留在这儿备查，界面上不显示）。
      *
+     * ★★★ T58a（2026-12-05 真机 bug）：**计数与渲染必须同源**。
+     *   返回三份清单，用途各不相同：
+     *     · `entries` —— **全量**（含 `answered` / `voided`）；提交时按 `callId` 找得到那条，
+     *       所以它**必须**留着全部条目。
+     *     · `unanswered` —— **还没答的那份**（`status` 既不是 `answered` 也不是 `voided`）；
+     *       ★ **它就是界面要画出来的那份** ⇒ 浮窗里只会有还没答的问题。
+     *     · `count` —— `unanswered.length`（**不是**另算一遍）⇒ 入口那句「还有 N 个问题」
+     *       与实际画出来的卡片数**永远是同一个数**。
+     *   以前是 `count` 过滤了、`entries` 没过滤 ⇒ 两套口径各算各的
+     *   ⇒ 已答 / 已作废的问题仍然被画成一张可编辑的待答卡（用户报的现象）。
+     *
      * ★ `multiSelect` 两个拼法都认：`multiSelect`（投影文档里的写法）与
      *   `multi_select`（`goal_ask` 工具 schema 里的真名，src/tools.js）——
      *   投影是把题目**原样**抄进摘要的，所以真机上来的多半是下划线那个。
      *
      * @param {any} view 投影视图（可以没有 `pending` / `pendingCount` 两个键）。
-     * @returns {{count: number, total: number, entries: Array<{callId: string, status: string, title: string, questions: any[]}>}}
+     * @param {any} [sent] 本地「已提交」记录（`{ [callId]: 答案 }`）——
+     *   ★ T58c：**提交成功的那次已经了结** ⇒ 不算「还在等」⇒ 不进 `unanswered`。
+     * @returns {{count: number, total: number, entries: Array<{callId: string, status: string, title: string, questions: any[]}>, unanswered: Array<{callId: string, status: string, title: string, questions: any[]}>}}
      */
-    function formatPendingQuestionsView(view) {
+    function formatPendingQuestionsView(view, sent = {}) {
         const source = isPlainObject(view) ? view : {};
         const list = Array.isArray(source.pending) ? source.pending : [];
         const entries = [];
@@ -5643,8 +5718,20 @@ window.__ModuleLoader__.load({
         const total = Number.isFinite(declared) && declared > 0 ? declared : entries.length;
         // ★★★ T43：算了结的口径 = `answered`（已答）**或** `voided`（已作废）。
         //   作废 = 用户在正文里回答了、或者模型自己撤了那条挂起的问题 ⇒ 不该再算「还在等」。
-        const count = entries.filter((entry) => entry.status !== 'answered' && entry.status !== 'voided').length;
-        return { count, total, entries };
+        // ★★★ T58a：**过滤只做一次**，过滤结果同时喂给「计数」和「渲染」——
+        //   `unanswered` = 还没答的那份（界面要画的就是它）；
+        //   `count` = `unanswered.length`（**不是**另算一遍）⇒ 两边永远同一个数。
+        // ★★★ T58c：**本地刚提交成功的那次也算「了结」**（不等后台把状态推成 `answered`）——
+        //   用户在浮窗里点「提交」成功 ⇒ 那张卡**立刻**从浮窗里消失 ⇒
+        //   `sent` 里有的 callId 也不进 `unanswered`。
+        //   ★ 过滤**仍然只在这一个地方**做 ⇒ 入口那句「还有 N 个问题」也跟着少 1，
+        //     与实际画出来的卡片数**仍然同源**（T58a 的口径不许被破坏）。
+        const sentMap = isPlainObject(sent) ? sent : {};
+        const unanswered = entries.filter((entry) => entry.status !== 'answered'
+            && entry.status !== 'voided'
+            && !Object.hasOwn(sentMap, entry.callId));
+        const count = unanswered.length;
+        return { count, total, entries, unanswered };
     }
 
     /**
@@ -5718,7 +5805,7 @@ window.__ModuleLoader__.load({
      *   而状态路由在服务端**读不到**待答问题时回的正是 `{pendingCount: 0, pending: []}`
      *   （服务端投影句柄是**异步**注册的，注册完成前 `readPendingEntries` 直接返回 `[]`）
      *   ⇒ 客户端把这份**空**数据当成「取到了待答问题」写进 state，两处坏处叠在一起：
-     *     · 渲染出口 `pending.entries.length === 0` ⇒ 一个字都不渲染；
+     *     · 渲染出口 `pending.unanswered.length === 0` ⇒ 一个字都不渲染；
      *     · 更狠的是 `applyView` 的守卫「已经有**带待答信息**的视图了 → 不覆盖」被这份
      *       空数据满足了 ⇒ 之后订阅推来的**真视图**被挡掉 ⇒ 入口永远不出现
      *       ⇒ **假成功**：既不再走别的路，也不会重取（`useEffect` 依赖只有 `[sessionId]`）。
@@ -5840,10 +5927,10 @@ window.__ModuleLoader__.load({
      * ★ 三件事：
      *   ① 入口：没有待答问题 → **什么都不渲染**；有 → 「还有 N 个问题」（点开 / 收起）；
      *   ② 清单区：一列卡片（每张卡 = 一次提问 = 一个 callId），可滚动逐条答；
-     *   ③ 提交：POST 状态路由的 `goal-ask-answer`，成功就地变成已答（只读回看），
+     *   ③ 提交：POST 状态路由的 goal-ask-answer，成功 ⇒ 那张卡立刻从浮窗里消失（不等后台同步），
      *      失败显示服务端给的**中文原因**并保留已填内容。
      *
-     * ★ 已答的卡**不可再改、不可再提交**（渲染成只读回看：问题 + 你的回答）。
+     * ★ 已答 / 已作废 / 刚提交成功的那张卡都不再渲染（浮窗里只剩还没答的）。
      *
      * @param {any} React 宿主提供的 React。
      * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
@@ -5981,12 +6068,6 @@ window.__ModuleLoader__.load({
             color: 'var(--dsw-alias-label-error)',
             wordBreak: 'break-word',
         };
-        const answerStyle = {
-            fontSize: '12px',
-            lineHeight: '18px',
-            color: 'var(--dsw-alias-label-secondary)',
-            wordBreak: 'break-word',
-        };
 
         function PendingQuestionsEntry(props) {
             // ★ 会话 id：**先看宿主给的 props，再回落模块级记着的那个**
@@ -6008,7 +6089,8 @@ window.__ModuleLoader__.load({
             const [drafts, setDrafts] = useState({});
             // 每张卡的失败原因（服务端给的中文原因）。
             const [errors, setErrors] = useState({});
-            // 本地记住的答案（提交成功后用来把那张卡显示成只读回看）。
+            // 本地记住的「已提交」（★ T58c：提交成功后**那张卡立刻从浮窗里消失**，
+            //   这份记录就是「它已经了结」的凭据 —— 过滤时用它把那张卡剔掉）。
             const [sent, setSent] = useState({});
             // 正在提交的那张卡（空串 = 没在提交）。
             const [busy, setBusy] = useState('');
@@ -6085,32 +6167,30 @@ window.__ModuleLoader__.load({
 
             // ★★★ T28 探针（临时、只读）：**每次渲染后**报一次「最终判定」——
             //   state 是什么 / hasPendingQuestionsInfo 的结果 /
-            //   formatPendingQuestionsView 算出的 entries.length 与 count。
+            //   formatPendingQuestionsView 算出的 entries.length / unanswered.length 与 count。
             //   ★ **无依赖**的 effect：读数变了才再打一条（限频在 probePendingReadings 里）⇒ 不刷屏。
             //   ★ 整段包 try/catch：探针炸了不许影响界面。
             useEffect(() => {
                 try {
                     const current = isPlainObject(state) ? state : null;
                     const view = current ? current.view : null;
-                    const pending = formatPendingQuestionsView(view);
+                    const pending = formatPendingQuestionsView(view, sent);
                     probePendingReadings('judge', sessionId, {
                         stateIsNull: current === null,
                         stateSessionId: safeText(current?.sessionId ?? '', ''),
                         stateHasView: isPlainObject(view),
                         hasPendingInfo: hasPendingQuestionsInfo(view),
                         entriesLength: pending.entries.length,
+                        // ★ T58a：还没答的条数 = 真正会画出来的卡片数（`count` 与它同源）。
+                        unansweredLength: pending.unanswered.length,
                         count: pending.count,
                         total: pending.total,
-                        wouldRender: pending.entries.length > 0,
+                        wouldRender: pending.unanswered.length > 0,
                     });
                 } catch {
                     // 探针坏了不许影响界面。
                 }
             });
-
-            /** 这张卡是不是已经答了（投影说的，或本地刚提交成功）。 */
-            const answeredOf = (entry) => entry.status === 'answered'
-                || Object.hasOwn(isPlainObject(sent) ? sent : {}, entry.callId);
 
             /** 勾 / 取消一个选项。 */
             const toggleOption = (callId, question, label) => {
@@ -6146,10 +6226,12 @@ window.__ModuleLoader__.load({
 
             /** 提交一张卡的答案。 */
             const submit = (callId) => {
-                const pending = formatPendingQuestionsView(state?.view);
-                const entry = pending.entries.find((one) => one.callId === callId);
-                // ★ 已答的卡**不许**再提交（也不许改）。
-                if (!entry || answeredOf(entry) || busy === callId) return;
+                // ★★★ T58c：只认**还在浮窗里**的那次（`unanswered` = 没答、没作废、本地也没提交成功）。
+                //   已经了结的那次（投影说已答 / 已作废 / 本地刚提交成功）**根本不在浮窗里**
+                //   ⇒ 不许再提交（也不许改）—— 这一句替代了以前的 `answeredOf` 判断。
+                const pending = formatPendingQuestionsView(state?.view, sent);
+                const entry = pending.unanswered.find((one) => one.callId === callId);
+                if (!entry || busy === callId) return;
                 const answers = buildPendingAnswers(entry.questions, (isPlainObject(drafts) ? drafts : {})[callId]);
                 setBusy(callId);
                 setErrors((prev) => {
@@ -6178,7 +6260,8 @@ window.__ModuleLoader__.load({
                             setErrors((prev) => ({ ...(isPlainObject(prev) ? prev : {}), [callId]: outcome.error }));
                             return;
                         }
-                        // ★ 成功：就地更新（这张卡变已答 → 只读回看）。
+                        // ★ 成功：就地记下「这次提交过了」⇒ 那张卡**立刻**从浮窗里消失
+                        //   （★ T58c：不等后台把状态推成 `answered`；过滤时 `sent` 里有它就不画了）。
                         setSent((prev) => ({
                             ...(isPlainObject(prev) ? prev : {}),
                             [callId]: (isPlainObject(drafts) ? drafts : {})[callId] ?? {},
@@ -6195,23 +6278,28 @@ window.__ModuleLoader__.load({
 
             // ★ 会话对不上（数据还是上一个会话的）→ 这一拍不渲染。
             if (state === null || state.sessionId !== sessionId) return null;
-            const pending = formatPendingQuestionsView(state.view);
+            const pending = formatPendingQuestionsView(state.view, sent);
             // ★ 没有待答问题 → **什么都不渲染**（不显示空条、不报错）。
-            if (pending.entries.length === 0) return null;
+            // ★★★ T58a：口径 = **还没答的**（`answered` 已答 / `voided` 已作废都不算）。
+            // ★★★ T58c：**本地刚提交成功的那次也不算**（不等后台把状态推成 `answered`）
+            //   ⇒ 用户点「提交」成功 ⇒ 那张卡**立刻**从浮窗里消失。
+            //   用的是 `unanswered`（跟 `count` 同一个数组）⇒ 过滤后一条都不剩 ⇒ 整个浮窗不画。
+            if (pending.unanswered.length === 0) return null;
 
             const errorMap = isPlainObject(errors) ? errors : {};
-            const sentMap = isPlainObject(sent) ? sent : {};
             const draftMap = isPlainObject(drafts) ? drafts : {};
 
-            const cards = pending.entries.map((entry) => {
-                const answered = answeredOf(entry);
-                const localAnswer = isPlainObject(sentMap[entry.callId]) ? sentMap[entry.callId] : null;
+            // ★★★ T58a/T58c：**只画还没答、也没提交成功的那几张卡**
+            //   （已答 / 已作废 / 本地刚提交成功的卡片都不再出现在浮窗里）。
+            const cards = pending.unanswered.map((entry) => {
                 const cardDraft = isPlainObject(draftMap[entry.callId]) ? draftMap[entry.callId] : {};
                 return h('div', {
                     key: `pending-card-${entry.callId}`,
                     'data-role': 'pending-questions-card',
                     'data-call-id': entry.callId,
-                    'data-status': answered ? 'answered' : 'pending',
+                    // ★ T58c：画出来的卡**一定**是「还没答、也没提交成功」的
+                    //   （已答 / 已作废 / 本地刚提交成功的都被过滤掉了）⇒ 这一列恒为 'pending'。
+                    'data-status': 'pending',
                     style: cardStyle,
                 },
                     entry.title !== ''
@@ -6221,31 +6309,6 @@ window.__ModuleLoader__.load({
                         const mine = isPlainObject(cardDraft[question.id]) ? cardDraft[question.id] : { selected: [], custom: '' };
                         const selected = Array.isArray(mine.selected) ? mine.selected : [];
                         const custom = typeof mine.custom === 'string' ? mine.custom : '';
-                        if (answered) {
-                            // ★ 已答：只读回看（问题 + 你的回答）。
-                            const given = isPlainObject(localAnswer?.[question.id]) ? localAnswer[question.id] : null;
-                            const givenSelected = Array.isArray(given?.selected) ? given.selected : [];
-                            const givenCustom = typeof given?.custom === 'string' ? given.custom : '';
-                            return h('div', {
-                                key: `pending-question-${entry.callId}-${question.id}`,
-                                'data-role': 'pending-question',
-                                'data-question-id': question.id,
-                                style: questionStyle,
-                            },
-                                h('div', { 'data-role': 'pending-question-text', style: questionTextStyle }, question.question),
-                                question.detail !== ''
-                                    ? h('div', { 'data-role': 'pending-question-detail', style: detailStyle }, question.detail)
-                                    : null,
-                                h('div', { 'data-role': 'pending-answer', style: answerStyle },
-                                    given === null
-                                        ? '（已回答）'
-                                        : (givenSelected.length > 0
-                                            ? `回答：${givenSelected.join('、')}`
-                                            : '回答：（没选）'),
-                                    given !== null && givenCustom !== ''
-                                        ? `　备注：${givenCustom}`
-                                        : null));
-                        }
                         return h('div', {
                             key: `pending-question-${entry.callId}-${question.id}`,
                             'data-role': 'pending-question',
@@ -6286,7 +6349,7 @@ window.__ModuleLoader__.load({
                                 style: noteStyle,
                             }));
                     }),
-                    answered ? null : h('button', {
+                    h('button', {
                         type: 'button',
                         'data-role': 'pending-submit',
                         'data-call-id': entry.callId,
@@ -10442,10 +10505,22 @@ window.__ModuleLoader__.load({
                 const nextRev = Number(result.data?.revision ?? 0);
                 const goalChanged = shouldAnnounceGoalChange(prevRev, nextRev);
                 lastGoalRevision.set(sessionId, nextRev);
+                // ★★★ 2026-12-05：投影比这次取数**更新**（修订号更大）⇒ 用投影那份。
+                //   两条路会赛跑（挂载时取数 vs 订阅投影）：投影先到、取数响应后到 ⇒
+                //   **旧数据会把新数据盖回去** ⇒ 面板又停在旧数字上（用户报障的那个病）。
+                //   判据：**修订号更大的一份才算数**（修订号只增不减）。
+                //   ★ 没有投影数据时（拿不到投影 / 投影还没推过）⇒ 下面这个就是空的
+                //     ⇒ 行为与从前**逐条相同**。
+                const live = goalProjectionLiveBySession.get(sessionId);
+                const liveRev = Number(live?.revision ?? 0);
+                const useLive = live !== undefined && liveRev > nextRev;
+                const freshData = useLive
+                    ? { ...result.data, contract: live.contract, entries: live.entries, revision: live.revision }
+                    : result.data;
                 // ★ 把这次**成功**取到的那份存进首屏缓存（按会话 id 存）。
                 //   下次打开面板时 `useState(goalStateCache.get(sessionId) ?? null)` 直接拿到它 ⇒ 首屏就有内容。
                 //   ★ 只在成功分支写：失败分支一个字都不动（失败时不清缓存 = 另一处语义改动，另开单）。
-                goalStateCache.set(sessionId, result.data);
+                goalStateCache.set(sessionId, freshData);
                 // ★ 文案要带上「调成什么了」那句话（验收要求「目标已调整：<一句话>」）。
                 //   取不到 objective（只改了验收条件 / 老账本没这个字段）就如实说「已更新」，
                 //   **不许**编一句话出来。
@@ -10457,7 +10532,7 @@ window.__ModuleLoader__.load({
                     : (objectiveText.length > 40 ? `${objectiveText.slice(0, 40)}…` : objectiveText);
                 const toastText = `目标已调整：${goalSummary}`;
                 setState((prev) => ({
-                    ...result.data,
+                    ...freshData,
                     // 没变更就沿用手上还没消失的那个（别把用户正要关的窗重置掉）。
                     goalToast: goalChanged
                         // ★ 秒数**只认常量**（GOAL_TOAST_SECONDS）：这里写死过 3，与横幅那套的 5
@@ -10589,6 +10664,58 @@ window.__ModuleLoader__.load({
                 return () => { cancelled = true; };
             }, [settingsOpen]);
 
+            // ★★★ 2026-12-05（用户报障「面板的里程碑数量跟进度条对不上」）：
+            //   ★★ 面板以前**只在挂载时取一次数**（上面那个 effect）—— 目标在会话中途被改
+            //     （删一条里程碑、勾一个验收点、目标被结案）面板就**停在旧数据**上，
+            //     而输入框上方那条进度条是**订阅宿主投影**的 ⇒ 两边各说各话。
+            //     （用户截图：面板「已完成 28/32」「46/57 点」 vs 进度条「24/29 项 · 33/33 点」。）
+            //   ★ 现在面板也**订阅同一张投影**（事件驱动、**不轮询、不重试、不加任何定时器**）：
+            //     契约/账本一变，面板就地更新 —— **不重开面板就同步**。
+            //   ★ 写法照抄同步按钮那一段（`resolveGoalContractFace` + `subscribeGoalContractFace`）。
+            //   ★ **不许在已有钩子中间插新钩子**（假 React 按**调用顺序**喂状态，
+            //     插到中间会把后面所有状态错位 —— 踩过的坑）⇒ 这个 effect **追加在所有现有钩子之后**。
+            //   ★ 拿不到投影就**保持现状**（不报错、不刷屏、不轮询；console 只 warn 一次）。
+            useEffect(() => {
+                if (sessionId === '') return undefined;
+                let cancelled = false;
+                let face = null;
+                try {
+                    face = resolveGoalContractFace(clientContext, props, sessionId);
+                } catch {
+                    face = null;
+                }
+                if (!face) {
+                    // ★ 降级：拿不到投影 ⇒ **保持现状**（面板继续用挂载时取到的那份）。
+                    //   不报错、不刷屏（console 只 warn 一次）、不轮询、不重试。
+                    warnGoalContractProjectionUnavailable(
+                        `session.projections.faceOf("${GOAL_CONTRACT_PROJECTION_KEY}") 取不到（会话 ${sessionId}）`,
+                    );
+                    return undefined;
+                }
+                const applyView = (view) => {
+                    if (cancelled) return;
+                    if (!isPlainObject(view)) return;
+                    const rev = Number(view.revision ?? 0);
+                    // ★ 记下「投影给的这一份」（按会话 id）——
+                    //   挂载时那次取数的响应后到时，要靠它判断「哪一份更新」（修订号更大才算数）。
+                    goalProjectionLiveBySession.set(sessionId, {
+                        revision: Number.isFinite(rev) ? rev : 0,
+                        contract: isPlainObject(view.contract) ? view.contract : null,
+                        entries: Array.isArray(view.entries) ? view.entries : [],
+                    });
+                    // ★ **只更新契约 / 账本 / 修订号**（面板自己取过的那份 debts / queue / card … 不动）。
+                    setState((prev) => {
+                        const next = isPlainObject(prev) ? { ...prev } : {};
+                        if (isPlainObject(view.contract)) next.contract = view.contract;
+                        if (Array.isArray(view.entries)) next.entries = view.entries;
+                        if (Number.isFinite(rev)) next.revision = rev;
+                        return next;
+                    });
+                };
+                const unsubscribe = subscribeGoalContractFace(face, applyView);
+                return () => { cancelled = true; unsubscribe(); };
+            }, [sessionId]);
+
             // 渲染体单独抽出来：GoalPanel 整体包 try/catch 时，它就是那个「被包的核」。
             // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
             const renderPanel = (props, sessionId, state, failure) => {
@@ -10615,21 +10742,20 @@ window.__ModuleLoader__.load({
                     state?.entries ?? [],
                     acceptanceEntries,
                 );
-                const closedAcceptanceTitles = new Set(closedAcceptanceNotice.titles);
-                // ★ 已结案的条目从「进行中」里剔出去（没结案时 activeAcceptance 与从前**逐条相同**）。
-                const activeAcceptance = acceptanceEntries
-                    .map((entry, index) => ({ entry, index }))
-                    .filter((one) => closedAcceptanceTitles.has(safeText(one.entry?.title).trim()) !== true);
                 const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? [], acceptanceEntries);
                 // ★★★ 唯一真相源（2026-11-26 用户报障「数出来 6、数字说 7」的修法）：
                 //   树上的每一个勾、树底下的计数、输入框上方那条的「N/M 项 · K/L 点」
                 //   全部由这一个函数算出来 —— 同一份数据、同一套判定。
-                const acceptanceProgress = formatAcceptanceProgressView(state?.contract ?? null, state?.entries ?? []);
-                // ★ 一条验收算「已完成」：整条被勾上了，**或者**它下面的里程碑全做完了。
-                //   ★ 只读唯一真相源（不再就地重算一遍 —— 两套算法就会对不上）。
-                const isAcceptanceDone = (index) => acceptanceProgress.rows[index]?.checked === true;
+                // ★★★ 2026-12-05（用户报障「面板的里程碑数量与进度条对不上」）：
+                //   面板与进度条的**四个读数**全部来自这一个函数（formatAcceptanceCounts）——
+                //   同一把尺（已结案的验收条目**两边都不计**）⇒ 四个数必然相等。
+                //   ★ 修之前面板自己内部就有两把尺：「条数」用 activeAcceptance（剔已结案）、
+                //     「点数」用 formatAcceptanceProgressView 的**全量**（不剔已结案）。
+                // ★★ 2026-12-05（task-53）：**树也只画这个函数给的 rows**（已剔已结案）——
+                //   「树上画出来的」与「读出来的数」永远是同一批（每行仍带**契约里的原始 index**）。
+                const acceptanceCounts = formatAcceptanceCounts(state?.contract ?? null, state?.entries ?? []);
                 // ★ 已结案的条目**不计入「已完成」**（没结案时与从前**逐条相同**）。
-                const acceptanceDone = activeAcceptance.filter((one) => isAcceptanceDone(one.index)).length;
+                const acceptanceDone = acceptanceCounts.doneItems;
                 /**
                  * 勾上 / 取消勾一个验收条件（**只往账本追加一条记录**，绝不改历史）。
                  *
@@ -11038,13 +11164,20 @@ window.__ModuleLoader__.load({
                                     'data-role': 'acceptance-list',
                                     style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
                                 },
-                                    acceptanceEntries.map((entry, index) => {
-                                        const found = acceptanceChecks.get(index);
+                                    // ★★★ 2026-12-05（task-53）：树上只画**没被剔掉**的行 ——
+                                    //   用 formatAcceptanceCounts 的 rows（它已剔除已结案的验收条目）。
+                                    //   ★ 这样「树上画出来的」与「读出来的数」永远是同一批（用户原话：
+                                    //     「我数起来只有 6 个，但是下面的数字又有 7 个」）。
+                                    //   ★★ 写回仍按 **row.index**（契约里的**原始序号**）——
+                                    //     服务端按契约顺序认 index；剔行**只影响显示**，
+                                    //     绝不许改变每行携带的 index（否则勾错条目）。
+                                    acceptanceCounts.rows.map((row) => {
+                                        const found = acceptanceChecks.get(row.index);
                                         // ★★★ 勾选态来自**唯一真相源**（formatAcceptanceProgressView）：
                                         //   树上的每一个勾、树底下的计数、输入框上方那条的
                                         //   「N/M 项 · K/L 点」全部由它算出来（同一份数据、同一套判定）。
                                         //   ★ 原来这里是就地重算一遍（两套算法 → 树与数字会各说各话）。
-                                        const progressRow = acceptanceProgress.rows[index];
+                                        const progressRow = row;
                                         const subItems = progressRow?.children ?? [];
                                         // ★★ 2026-11-12（用户反馈：「汇总说全完、框却空着」）：
                                         //   父项的勾选态与**进度汇总用同一口径**（整条勾了 **或**
@@ -11053,7 +11186,7 @@ window.__ModuleLoader__.load({
                                         //     （点父项时写回的仍是父项自己那条 accept 记录）。
                                         const checked = progressRow?.checked === true;
                                         return h('div', {
-                                            key: `acc-${index}`,
+                                            key: `acc-${row.index}`,
                                             'data-role': 'acceptance-item',
                                             style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
                                         },
@@ -11067,17 +11200,17 @@ window.__ModuleLoader__.load({
                                                 'data-role': 'acceptance-check',
                                                 // ★ 称呼（用户原话：「父项在 ui 界面要叫『里程碑/阶段』，
                                                 //   子项叫验收点没问题」）：父项 = 里程碑 / 阶段，子项 = 验收点。
-                                                'aria-label': `里程碑 / 阶段：${entry.title}`,
+                                                'aria-label': `里程碑 / 阶段：${row.title}`,
                                                 // ★ 写回时按**父项自己那条记录**翻转（不按显示态翻转）：
                                                 //   否则「只是里程碑全做完」时点一下会写出反直觉的取消记录。
-                                                onChange: () => { void toggleAcceptance(index, entry.title, found?.checked !== true); },
+                                                onChange: () => { void toggleAcceptance(row.index, row.title, found?.checked !== true); },
                                             }),
                                             h('span', {
                                                 'data-role': 'acceptance-item-text',
                                                 style: checked
                                                     ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
                                                     : undefined,
-                                            }, entry.title)),
+                                            }, row.title)),
                                             // ★★ t83：**里程碑子项**（两层渲染 —— 条目下面挂着它的里程碑）。
                                             subItems.length > 0
                                                 ? h('div', {
@@ -11094,7 +11227,7 @@ window.__ModuleLoader__.load({
                                                     // ★ 勾选态也来自同一个真相源（不再就地重算一遍）。
                                                     const mChecked = one.checked === true;
                                                     return h('label', {
-                                                        key: `acc-${index}-m-${mIndex}`,
+                                                        key: `acc-${row.index}-m-${mIndex}`,
                                                         'data-role': 'acceptance-milestone',
                                                         style: { display: 'flex', gap: '6px', alignItems: 'flex-start', cursor: 'pointer' },
                                                     },
@@ -11105,7 +11238,7 @@ window.__ModuleLoader__.load({
                                                             // ★ 称呼（2026-11-12）：子项叫「验收点」。
                                                             'aria-label': `验收点：${one.title}`,
                                                             'data-auto-id': isAuto ? one.id : '',
-                                                            onChange: () => { void toggleAcceptance(index, entry.title, !mChecked, isAuto ? '' : one.id); },
+                                                            onChange: () => { void toggleAcceptance(row.index, row.title, !mChecked, isAuto ? '' : one.id); },
                                                         }),
                                                         h('span', {
                                                             'data-role': isAuto ? 'acceptance-auto-text' : 'acceptance-milestone-text',
@@ -11118,23 +11251,25 @@ window.__ModuleLoader__.load({
                                     }),
                                     // ★ 计数**覆盖树上画出来的每一条**（同一个真相源算的）：
                                     //   分子 = 树上打勾的父项个数，分母 = 树上的条目总数。
+                                    // ★★★ 2026-12-05：读数来自 formatAcceptanceCounts ——
+                                    //   与输入框上方那条进度条**同一个函数、同一把尺** ⇒ 两个数必然相等。
                                     h('div', {
                                         'data-role': 'acceptance-progress',
                                         style: { color: 'var(--dsh-alias-label-secondary)' },
-                                    }, `已完成 ${acceptanceProgress.doneItems}/${acceptanceProgress.totalItems}`),
+                                    }, `已完成 ${acceptanceCounts.doneItems}/${acceptanceCounts.totalItems}`),
                                     // ★ 点位读数（树上那些缩进的里程碑勾）—— 与输入框上方那条同源。
-                                    acceptanceProgress.totalMilestones > 0
+                                    acceptanceCounts.totalMilestones > 0
                                         ? h('div', {
                                             'data-role': 'acceptance-point-progress',
                                             style: { color: 'var(--dsh-alias-label-secondary)' },
-                                        }, `${acceptanceProgress.doneMilestones}/${acceptanceProgress.totalMilestones} 点`)
+                                        }, `${acceptanceCounts.doneMilestones}/${acceptanceCounts.totalMilestones} 点`)
                                         : null,
-                                    acceptanceProgress.doneItems === acceptanceProgress.totalItems
+                                    acceptanceCounts.doneItems === acceptanceCounts.totalItems
                                         ? h('div', { 'data-role': 'acceptance-done' }, '全部里程碑 / 阶段已完成，可以结案了')
                                         : h('div', {
                                             'data-role': 'acceptance-pending',
                                             style: { color: 'var(--dsh-alias-label-secondary)' },
-                                        }, `还差 ${acceptanceProgress.totalItems - acceptanceProgress.doneItems} 个里程碑 / 阶段没勾`),
+                                        }, `还差 ${acceptanceCounts.totalItems - acceptanceCounts.doneItems} 个里程碑 / 阶段没勾`),
                                     // ★★ t30：目标做完了又来新工作的**两个出口**，面板这一侧给用户看的大白话：
                                     //   ① 旧功能又坏了 → 在面板上取消勾选那一条，它就回到「没做完」；
                                     //   ② 要加新的活儿 → 让模型新增一条里程碑。
@@ -11181,7 +11316,8 @@ window.__ModuleLoader__.load({
                 //   用户原话：「不要隐藏后面的内容，不够长就换行。」
                 //   （原来的 dashboardObjectiveShort —— 截到 59 字加省略号 —— 整个撤掉。）
                 const dashboardDone = acceptanceDone;
-                const dashboardTotal = activeAcceptance.length;
+                // ★ 与树底下那个「已完成 N/M」**同一个数**（同一个真相源 formatAcceptanceCounts）。
+                const dashboardTotal = acceptanceCounts.totalItems;
                 // ★ 状态点：**不能只靠颜色** —— 点 + 文字 + aria-label / title 三样都有。
                 const dashboardStatusColor = goalStatus.state === 'complete'
                     ? 'var(--dsw-alias-label-tertiary)'
@@ -11192,7 +11328,7 @@ window.__ModuleLoader__.load({
                             : 'var(--dsw-alias-state-success-primary)'));
                 const dashboardStatusText = goalStatus.text;
                 // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
-                //   ★ 已结案的验收**不在待办里**（activeAcceptance 已把它们剔出去）。
+                //   ★ 已结案的验收**不在待办里**（formatAcceptanceCounts 已把它们剔出去）。
                 // ★★ UI-3（2026-11-26，用户报障：「验收条在卡片里正确显示了一遍，卡片外又整段
                 //   重播了一遍纯文本」）：这一列原来叫「接下来做什么」，会把没做完的验收条 +
                 //   它下面的里程碑**再渲染一遍纯文本**。但 2026-11-24 契约卡（contract-card）
@@ -11202,9 +11338,7 @@ window.__ModuleLoader__.load({
                 // ★ 验收待办数（**验收条**的口径 —— 与下面的欠账数不是一回事，名字也不一样）。
                 //   以前这个数叫 dashboardPendingCount，现在那个名字归「欠账条数」了
                 //   （见下面 dashboardPendingCount 的注释）—— 口径变了，名字跟着改，别混淆。
-                const dashboardAcceptanceTodoCount = activeAcceptance
-                    .filter((one) => !isAcceptanceDone(one.index))
-                    .length;
+                const dashboardAcceptanceTodoCount = acceptanceCounts.totalItems - acceptanceCounts.doneItems;
                 // ★★ 2026-11-24（task-8）：第 2 列把「欠账」与「未完结事项」**合并成一列**。
                 //   ★ **数据层一个字都没动**：欠账仍走 formatDebtRows(state.debts)、未完结事项仍走
                 //     formatIdeaQueue(state.queue)（两个数据源各走各的）；这里只把两边的**行**

@@ -10,7 +10,8 @@
  *   ③ 每题**原文逐字出现**、说明（detail）出现、备注框存在；
  *   ④ 提交发出的请求体形状对（op / sessionId / callId / answers）；
  *   ⑤ 失败时显示服务端给的**中文原因**，且**已填内容保留**；
- *   ⑥ 已答的卡**不可再提交**（只读回看）。
+ *   ⑥ 提交成功 ⇒ 那张卡**立刻从浮窗里消失**（不等后台同步，入口数字跟着少 1）；
+ *      提交失败 ⇒ 那张卡仍在、已填内容保留、显示服务端给的**中文原因**。
  *
  * ★ 假 React 的用法照抄 test/panel.test.mjs：状态按钩子顺序喂进去，
  *   setter 记下来好断言（失败时「没清空已填内容」就是这么钉的）。
@@ -376,7 +377,70 @@ test('★ T9 渲染：点开后是一列卡片，问题原文逐字出现、说�
     assert.equal(options[2].props.type, 'checkbox', '★ 第二题多选');
 });
 
-test('★ T9 渲染：已答的卡只读回看（不可再改、不可再提交）', () => {
+test('★ T9 渲染：本地刚提交成功的那张卡**立刻不渲染**（不等后台把状态推成 answered）', () => {
+    const { nodes, texts } = renderPending([
+        {
+            sessionId: 's1',
+            view: {
+                pendingCount: 2,
+                pending: [
+                    // ★★★ T58c：投影说「已答」的条目 T58a 已经不进浮窗；这条走
+                    //   「本地刚提交成功（`sent` 里已经有）、投影**还没**推新状态」这条路：
+                    //   用户点完「提交」，那张卡**立刻**就没了（不再留在浮窗里回看）。
+                    { ...PENDING_ENTRY, callId: 'call-done' },
+                    PENDING_ENTRY,
+                ],
+            },
+        },
+        true,
+        {},
+        {},
+        // ★ `sent` 里已经有 call-done（= 刚提交成功）。
+        { 'call-done': { q1: { selected: ['按你问的顺序排'], custom: '按问的顺序' } } },
+        '',
+    ]);
+    const cards = nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
+    assert.equal(cards.length, 1, '★ 刚提交成功的那张卡立刻不渲染（只剩没答的那一张）');
+    assert.equal(
+        cards.filter((node) => node.props['data-call-id'] === 'call-done').length,
+        0,
+        '★ call-done（刚提交成功的那次）不在浮窗里了',
+    );
+    assert.equal(cards[0].props['data-call-id'], 'call-1', '★ 只剩还没答的那张');
+    // ★ 入口那个 N 跟着少 1，而且与实际画出来的卡片数**同源**。
+    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+    assert.equal(toggle.props['data-count'], '1', '★ 入口数字少 1');
+    assert.equal(toggle.props['data-count'], String(cards.length), '★ 入口数字 = 画出来的卡片数（同一个来源）');
+    assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    // ★ 那张卡上的痕迹一个都不许留（连「只读回看」都没有了 —— 提交成功 ⇒ 直接消失）。
+    assert.equal(
+        nodes.filter((node) => node.props?.['data-role'] === 'pending-answer').length,
+        0,
+        '★ 不许再有「你的回答」那一行（只读回看那段已经删掉了）',
+    );
+    // ★ 没答的那张卡**仍然**有提交按钮（整屏只有一个）。
+    assert.equal(nodes.filter((node) => node.props?.['data-role'] === 'pending-submit').length, 1);
+});
+
+// ── T58a：浮窗只渲染「还没答的问题」（已答 / 已作废一律不画）──────────────────
+
+test('★ T58a 视图：unanswered 只留还没答的，count 与它同源，total 仍是投影给的总数', () => {
+    const view = formatPendingQuestionsView({
+        pendingCount: 3,
+        pending: [
+            { ...PENDING_ENTRY, callId: 'call-done', status: 'answered' },
+            { ...PENDING_ENTRY, callId: 'call-void', status: 'voided' },
+            PENDING_ENTRY,
+        ],
+    });
+    assert.equal(view.count, 1, '★ count = 还没答的条数');
+    assert.equal(view.unanswered.length, 1, '★ unanswered 与 count 同源（不是各算各的）');
+    assert.equal(view.unanswered[0].callId, 'call-1', '★ 只剩那条还没答的');
+    assert.equal(view.total, 3, '★ total 仍是投影给的那个总数（语义不变）');
+    assert.equal(view.entries.length, 3, '★ entries 仍是全量（提交时按 callId 找得到那条）');
+});
+
+test('★ T58a 渲染：一条已答 + 一条待答 ⇒ 只画待答那一张卡（已答的不进浮窗）', () => {
     const { nodes } = renderPending([
         {
             sessionId: 's1',
@@ -391,37 +455,209 @@ test('★ T9 渲染：已答的卡只读回看（不可再改、不可再提交�
         true,
         {},
         {},
-        { 'call-done': { q1: { selected: ['按你问的顺序排'], custom: '按问的顺序' } } },
+        {},
         '',
     ]);
     const cards = nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
-    assert.equal(cards.length, 2);
-    const answered = cards.find((node) => node.props['data-status'] === 'answered');
-    assert.ok(answered, '★ 已答的卡认得出来');
-    const flat = flatten(answered);
+    assert.equal(cards.length, 1, '★ 只画还没答的那一张');
+    assert.equal(cards[0].props['data-call-id'], 'call-1');
+    assert.equal(cards[0].props['data-status'], 'pending');
+    // ★ 已答的那次**一个控件都不许留在浮窗里**（不许再能改 / 再能提交）。
     assert.equal(
-        flat.nodes.filter((node) => node.props?.['data-role'] === 'pending-submit').length,
+        nodes.filter((node) => node.props?.['data-role'] === 'pending-submit'
+            && node.props?.['data-call-id'] === 'call-done').length,
         0,
-        '★ 已答的卡不许有提交按钮',
+        '★ 已答的那次不许有提交按钮',
+    );
+});
+
+test('★ T58a 渲染：一条已作废（voided）⇒ 一张卡都不画', () => {
+    const { nodes } = renderPending([
+        {
+            sessionId: 's1',
+            view: {
+                pendingCount: 1,
+                pending: [{ ...PENDING_ENTRY, callId: 'call-void', status: 'voided' }],
+            },
+        },
+        true,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    assert.equal(
+        nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
+        0,
+        '★ 已作废的问题一张卡都不画',
     );
     assert.equal(
-        flat.nodes.filter((node) => node.props?.['data-role'] === 'pending-option').length,
+        nodes.filter((node) => node.props?.['data-role'] === 'pending-option').length,
         0,
-        '★ 已答的卡不许还能改选项',
+        '★ 已作废的问题连选项都不许留',
     );
-    assert.equal(
-        flat.nodes.filter((node) => node.props?.['data-role'] === 'pending-question-note').length,
-        0,
-        '★ 已答的卡不许还能改备注',
-    );
-    assert.ok(
-        flat.nodes.some((node) => node.props?.['data-role'] === 'pending-answer'),
-        '★ 已答的卡是只读回看（有「你的回答」那一行）',
-    );
-    assert.ok(flat.texts.some((one) => one.includes('按你问的顺序排')), '★ 回看里能看到你当时选了什么');
-    assert.ok(flat.texts.some((one) => one.includes('按问的顺序')), '★ 回看里能看到你当时写的备注');
-    // ★ 没答的那张卡**仍然**有提交按钮（整屏只有一个）。
-    assert.equal(nodes.filter((node) => node.props?.['data-role'] === 'pending-submit').length, 1);
+});
+
+test('★ T58a 渲染：全部答完 / 全部作废 ⇒ 整个浮窗不渲染（返回 null）', () => {
+    const answered = renderPending([
+        {
+            sessionId: 's1',
+            view: { pendingCount: 1, pending: [{ ...PENDING_ENTRY, status: 'answered' }] },
+        },
+        true,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    assert.equal(answered.tree, null, '★ 全答完 ⇒ 整个浮窗不画');
+
+    const voided = renderPending([
+        {
+            sessionId: 's1',
+            view: { pendingCount: 1, pending: [{ ...PENDING_ENTRY, status: 'voided' }] },
+        },
+        true,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    assert.equal(voided.tree, null, '★ 全作废 ⇒ 整个浮窗不画');
+});
+
+test('★ T58a 计数与渲染同源：入口那个 N === 实际画出来的卡片数', () => {
+    const { nodes, texts } = renderPending([
+        {
+            sessionId: 's1',
+            view: {
+                pendingCount: 3,
+                pending: [
+                    { ...PENDING_ENTRY, callId: 'call-done', status: 'answered' },
+                    { ...PENDING_ENTRY, callId: 'call-void', status: 'voided' },
+                    PENDING_ENTRY,
+                ],
+            },
+        },
+        true,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+    const cards = nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
+    assert.equal(cards.length, 1, '★ 只画一张卡');
+    assert.equal(toggle.props['data-count'], String(cards.length), '★ 计数 = 画出来的卡片数（同一个来源）');
+    assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+});
+
+// ── T58c：点「提交」成功后，那张卡**立刻**从浮窗里消失（不等后台同步）────────────
+
+test('★ T58c 提交成功 ⇒ 那张卡立刻不渲染，入口数字跟着少 1（与卡片数同源）', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = () => Promise.resolve({
+        status: 200,
+        json: () => Promise.resolve({ ok: true }),
+    });
+    try {
+        // ★ 投影里两条都还是 `pending`（后台**还没**同步状态）。
+        const state = {
+            sessionId: 's1',
+            view: {
+                pendingCount: 2,
+                pending: [PENDING_ENTRY, { ...PENDING_ENTRY, callId: 'call-2' }],
+            },
+        };
+        const drafts = { 'call-1': { q1: { selected: ['按能自动化的排'], custom: '先做能自动化的' } } };
+        const { react, setters } = fakeReact([state, true, drafts, {}, {}, '']);
+        const element = createPendingQuestionsEntry(react)({ sessionId: 's1' });
+        const before = flatten(element.type(element.props));
+        assert.equal(
+            before.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
+            2,
+            '★ 一开始两张卡都在',
+        );
+        const button = before.nodes.find((node) => node.props?.['data-role'] === 'pending-submit');
+        assert.ok(button, '★ 有提交按钮');
+        button.props.onClick();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // ★ 成功 ⇒ 写进了 `sent`（钩子顺序：view / open / drafts / errors / sent / busy ⇒ sent 是第 5 个）。
+        const sentWrites = setters.filter((one) => one.index === 4);
+        assert.ok(sentWrites.length > 0, '★ 成功时写了 sent（=「这次提交过了」）');
+        const sentValue = sentWrites[sentWrites.length - 1].value;
+        assert.ok(Object.hasOwn(sentValue, 'call-1'), '★ sent 里记着 call-1');
+        // ★ 第二拍：把 sent 喂回去再渲染一次（模拟 React 的重渲染）⇒ 那张卡立刻不见了。
+        const second = fakeReact([state, true, drafts, {}, sentValue, '']);
+        const element2 = createPendingQuestionsEntry(second.react)({ sessionId: 's1' });
+        const after = flatten(element2.type(element2.props));
+        const cards = after.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
+        assert.equal(cards.length, 1, '★ 刚提交成功的那张卡立刻不渲染（不等后台同步）');
+        assert.equal(
+            cards.filter((node) => node.props['data-call-id'] === 'call-1').length,
+            0,
+            '★ call-1（刚提交成功的那次）不在浮窗里了',
+        );
+        assert.equal(cards[0].props['data-call-id'], 'call-2', '★ 只剩没答的那张');
+        // ★ 入口那个 N 跟着少 1，而且与实际画出来的卡片数**同源**。
+        const toggle = after.nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        assert.equal(toggle.props['data-count'], '1', '★ 入口数字少 1');
+        assert.equal(toggle.props['data-count'], String(cards.length), '★ 入口数字 = 画出来的卡片数（同源）');
+        assert.ok(after.texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+test('★ T58c 提交失败 ⇒ 那张卡仍在、已填内容保留、显示服务端给的中文原因', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = () => Promise.resolve({
+        status: 400,
+        json: () => Promise.resolve({ ok: false, error: '这个问题已经不在待答清单里' }),
+    });
+    try {
+        const state = { sessionId: 's1', view: PENDING_VIEW };
+        const drafts = { 'call-1': { q1: { selected: ['按能自动化的排'], custom: '先做能自动化的' } } };
+        const { react, setters } = fakeReact([state, true, drafts, {}, {}, '']);
+        const element = createPendingQuestionsEntry(react)({ sessionId: 's1' });
+        const before = flatten(element.type(element.props));
+        before.nodes.find((node) => node.props?.['data-role'] === 'pending-submit').props.onClick();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // ★ 失败 ⇒ 写了错误状态（errors 是第 4 个钩子），显示服务端给的中文原因。
+        const errorWrites = setters.filter((one) => one.index === 3);
+        assert.ok(errorWrites.length > 0, '★ 写了错误状态');
+        const errorValue = errorWrites[errorWrites.length - 1].value;
+        assert.equal(errorValue['call-1'], '这个问题已经不在待答清单里', '★ 显示的是服务端给的中文原因');
+        // ★ 失败 ⇒ **不许**写 sent（sent 一旦有那条，卡就被过滤掉了）。
+        assert.equal(setters.filter((one) => one.index === 4).length, 0, '★ 失败不许写 sent');
+        // ★ 已填的内容没被清掉（drafts 那个 setter 一次都不许被叫）。
+        assert.equal(setters.filter((one) => one.index === 2).length, 0, '★ 失败不许清空已填的内容');
+        // ★ 第二拍：错误状态喂回去 ⇒ 那张卡**还在**，还能改、还能再提交。
+        const second = fakeReact([state, true, drafts, errorValue, {}, '']);
+        const element2 = createPendingQuestionsEntry(second.react)({ sessionId: 's1' });
+        const after = flatten(element2.type(element2.props));
+        const cards = after.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
+        assert.equal(cards.length, 1, '★ 提交失败 ⇒ 那张卡仍在');
+        assert.equal(cards[0].props['data-call-id'], 'call-1', '★ 还是那一张');
+        const error = after.nodes.find((node) => node.props?.['data-role'] === 'pending-error');
+        assert.ok(error, '★ 有失败原因那一行');
+        assert.ok(after.texts.includes('这个问题已经不在待答清单里'), '★ 中文原因逐字显示');
+        // ★ 已填的内容保留（选中的那个选项仍是选中状态，备注也还在）。
+        const chosen = after.nodes.find((node) => node.props?.['data-role'] === 'pending-option'
+            && node.props?.['data-option-label'] === '按能自动化的排');
+        assert.ok(chosen, '★ 有那个选项');
+        assert.equal(chosen.props.checked, true, '★ 已选的内容保留');
+        const note = after.nodes.find((node) => node.props?.['data-role'] === 'pending-question-note');
+        assert.equal(note.props.value, '先做能自动化的', '★ 备注保留');
+        // ★ 还能再提交（按钮还在）。
+        assert.equal(
+            after.nodes.filter((node) => node.props?.['data-role'] === 'pending-submit').length,
+            1,
+            '★ 还能再提交',
+        );
+    } finally {
+        globalThis.fetch = original;
+    }
 });
 
 // ── 提交 ────────────────────────────────────────────────────────────────────
