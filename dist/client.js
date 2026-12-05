@@ -1,4 +1,4 @@
-/* source-sha256: 8111d2b58b5b8910 */
+/* source-sha256: 128463ea9713837e */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -98,8 +98,80 @@ window.__ModuleLoader__.load({
      *   **旧数据把新数据盖回去** ⇒ 面板又停在旧数字上（正是这次要修的那个病）。
      *   ⇒ 判据：**修订号更大的一份才算数**（修订号只增不减）。
      *   ★ 没有投影数据时（拿不到投影 / 投影还没推过）这张表是空的 ⇒ 行为与从前一模一样。
+     *
+     * ★★ 2026-12-05（T59）：这张表**必须有界** —— 从前**只 set 不 delete**，
+     *   会话开得多了、每条都留着一份账本数组 ⇒ 客户端（常驻的浏览器脚本）
+     *   长期驻留内存的苗头。
+     *   ⇒ 淘汰口径**照抄本仓已有写法**（`src/index.js` 的 `pendingCompanionRecord` /
+     *   `idleNoProgressRecord`）：**命中刷新插入顺序 + 超上限淘汰最久没动的那条**。
      */
     const goalProjectionLiveBySession = new Map();
+
+    /** 这张表**最多留几个会话**（超出上限就淘汰最久没动的那条）。 */
+    const GOAL_PROJECTION_LIVE_MAX_SESSIONS = 20;
+
+    /**
+     * 记下「投影给的这一份」（按会话 id），并让这张表**保持有界**。
+     *
+     * ★ 淘汰口径（照抄本仓 `src/index.js` 的 `pendingCompanionRecord`）：
+     *   - 写入前**先 `delete` 再 `set`** ⇒ Map 的插入顺序 = 最近更新的顺序
+     *     （`Map.set` 命中已有键**不会**挪位置 ⇒ 必须先删）。
+     *   - 超出上限 ⇒ 从**最前面**（最久没动的那条）开始删。
+     * ★★ **当前这条永远不删** —— 真正兜住它的是上面那句「先 delete 再 set」：
+     *   写完它就被挪到**队尾**，而淘汰只从**队首**取 ⇒ 删不到它。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {{revision: number, contract: object|null, entries: Array}} live 投影给的那一份。
+     * @param {Map<string, object>} [cache] 缓存表（默认就是模块里那张；单测可传自己的）。
+     * @returns {Map<string, object>} 同一张表（调用方接着用）。
+     */
+    function rememberGoalProjectionLive(sessionId, live, cache = goalProjectionLiveBySession) {
+        const id = String(sessionId ?? '');
+        if (id === '') return cache;
+        // 刷新插入顺序（Map 按插入序遍历）⇒ 淘汰时先淘汰最久没动的那个。
+        cache.delete(id);
+        cache.set(id, live);
+        while (cache.size > GOAL_PROJECTION_LIVE_MAX_SESSIONS) {
+            const oldest = cache.keys().next();
+            if (oldest.done === true) break;
+            // ★ 兜底守卫：队首恰好是当前这条时停手（正常流程里它已在队尾、够不到这里；留着防口径变化）。
+            if (oldest.value === id) break;
+            cache.delete(oldest.value);
+        }
+        return cache;
+    }
+
+    /**
+     * 「取数那份」与「投影那份」合并：**修订号更大的一份才算数**，但**逐字段判空**。
+     *
+     * ★ 为什么要逐字段判空（T59）：投影那份的 `contract` 可能是 `null`
+     *   （`src/projection.js` 里 `contract: payload.contract ?? null`）。
+     *   从前是**整份盖掉**（`contract: live.contract`）⇒ 万一出现
+     *   「投影修订号更大、但视图里 contract 是 null」，面板的契约就被打成**空**
+     *   ⇒ 面板显示成「没有目标」。
+     *   ⇒ 口径：**逐字段判** —— 投影那份里 `contract` 不是对象就**不盖**
+     *     （保留取数那份的），`entries` 不是数组同理；`revision` 照旧「更大才算数」。
+     *   ★ **没有改「谁新用谁」那条口径**：还是修订号大的一份才算数。
+     *
+     * @param {object} baseData 面板挂载时那次**取数**拿到的数据。
+     * @param {{revision: number, contract: object|null, entries: Array}|undefined} live 投影那份。
+     * @returns {object} 面板要用的那一份。
+     */
+    function mergeGoalProjectionLive(baseData, live) {
+        const base = isPlainObject(baseData) ? baseData : {};
+        if (!isPlainObject(live)) return base;
+        const liveRev = Number(live.revision ?? 0);
+        const baseRev = Number(base.revision ?? 0);
+        if (!Number.isFinite(liveRev) || !Number.isFinite(baseRev)) return base;
+        // ★ 修订号**不更大** ⇒ 不用投影那份（与从前逐条相同）。
+        if (liveRev <= baseRev) return base;
+        const merged = { ...base };
+        // ★ 逐字段判空：投影那份缺这一项 ⇒ **不盖**（保留取数那份的）。
+        if (isPlainObject(live.contract)) merged.contract = live.contract;
+        if (Array.isArray(live.entries)) merged.entries = live.entries;
+        merged.revision = liveRev;
+        return merged;
+    }
 
     /** 浮窗自增序号（同一个修订号只弹一次，重渲染也不会重复弹）。 */
     let goalToastSeq = 0;
@@ -10512,11 +10584,10 @@ window.__ModuleLoader__.load({
                 //   ★ 没有投影数据时（拿不到投影 / 投影还没推过）⇒ 下面这个就是空的
                 //     ⇒ 行为与从前**逐条相同**。
                 const live = goalProjectionLiveBySession.get(sessionId);
-                const liveRev = Number(live?.revision ?? 0);
-                const useLive = live !== undefined && liveRev > nextRev;
-                const freshData = useLive
-                    ? { ...result.data, contract: live.contract, entries: live.entries, revision: live.revision }
-                    : result.data;
+                // ★ 投影那份**只按修订号**跟取数那份比大小（口径一个字没改：修订号大的一份才算数）；
+                //   但**盖的时候逐字段判空** —— 投影那份 `contract` 是 null 时
+                //   **不许**把面板的契约打成空（那样面板会显示成「没有目标」）—— T59。
+                const freshData = mergeGoalProjectionLive(result.data, live);
                 // ★ 把这次**成功**取到的那份存进首屏缓存（按会话 id 存）。
                 //   下次打开面板时 `useState(goalStateCache.get(sessionId) ?? null)` 直接拿到它 ⇒ 首屏就有内容。
                 //   ★ 只在成功分支写：失败分支一个字都不动（失败时不清缓存 = 另一处语义改动，另开单）。
@@ -10698,7 +10769,9 @@ window.__ModuleLoader__.load({
                     const rev = Number(view.revision ?? 0);
                     // ★ 记下「投影给的这一份」（按会话 id）——
                     //   挂载时那次取数的响应后到时，要靠它判断「哪一份更新」（修订号更大才算数）。
-                    goalProjectionLiveBySession.set(sessionId, {
+                    // ★ 写进这张表时**顺手让它保持有界**（T59：从前只 set 不 delete ⇒ 内存只涨）。
+                    //   口径照抄本仓已有写法：超上限淘汰**最久没动**的那条，**当前这条永不删**。
+                    rememberGoalProjectionLive(sessionId, {
                         revision: Number.isFinite(rev) ? rev : 0,
                         contract: isPlainObject(view.contract) ? view.contract : null,
                         entries: Array.isArray(view.entries) ? view.entries : [],

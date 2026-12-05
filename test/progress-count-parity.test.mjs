@@ -23,7 +23,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createGoalPanel, createGoalSyncButton, formatAcceptanceCounts } from '../src/client.js';
+import {
+    createGoalPanel,
+    createGoalSyncButton,
+    formatAcceptanceCounts,
+    goalProjectionLiveBySession,
+    rememberGoalProjectionLive,
+    GOAL_PROJECTION_LIVE_MAX_SESSIONS,
+} from '../src/client.js';
 
 // ── 场景 ────────────────────────────────────────────────────────────────────
 // 3 条验收：A（2 个里程碑，做完 1 个）· B（1 个里程碑，做完 1 个）· C（**已结案**，1 个里程碑）。
@@ -480,5 +487,108 @@ test('★ ⑥ 勾选写回的 index 仍是契约里的原始序号（剔行只�
         assert.equal(sent[0].index, 1, '★★ 发出去的 index 是契约里的第 2 条（1），不是显示上的第 1 行（0）');
     } finally {
         globalThis.fetch = originalFetch;
+    }
+});
+
+// ── T59（2026-12-05）：面板两处低风险边界 ──────────────────────────────────
+// ★ 边界①：面板的「投影最新一份」缓存**只增不删** ⇒ 长期驻留内存。
+//   ⇒ 现在这张表**有界**（最多 N 条会话，超出淘汰最久没动的那条，**当前那条永不删**）。
+// ★ 边界②：投影修订号更大但视图里 `contract` 是 null 时，会把面板的契约**覆盖成空**
+//   ⇒ 面板显示成「没有目标」。⇒ 现在**逐字段判空**（投影那份缺这一项就不盖）。
+
+test('★ ⑦ 投影修订号更大但视图里 contract 是 null：面板**不会**变成「没有目标」', async () => {
+    // ★ 宿主给的投影脸：修订号 9（比取数那份的 1 大）但 **contract 是 null**
+    //   （`src/projection.js` 里 `contract: payload.contract ?? null`）。
+    const face = {
+        getSnapshot: () => ({ contract: null, entries: ENTRIES, revision: 9 }),
+        subscribe: () => () => {},
+    };
+    const props = {
+        sessionId: 's-parity-null-contract',
+        session: { projections: { faceOf: (key) => (key === 'goalContract' ? face : null) } },
+    };
+
+    const harness = { list: [], cursor: 0, cleanups: [] };
+    const originalFetch = globalThis.fetch;
+    try {
+        // ★ 挂载时那次取数**返回带契约的旧数据**（修订号 1）——
+        //   它后到；投影那份修订号更大（9）⇒ 本该用投影那份，
+        //   但它 `contract` 是 null ⇒ **不许**把面板的契约打成空。
+        globalThis.fetch = async () => ({
+            status: 200,
+            json: async () => ({
+                ok: true,
+                nativeSync: { available: true, enabled: true },
+                nativeGoal: null,
+                contract: CONTRACT,
+                entries: ENTRIES,
+                revision: 1,
+            }),
+        });
+        const React = LIVE_REACT[0](harness);
+        const panel = createGoalPanel(React);
+        harness.cursor = 0;
+        // 第一遍：挂载（订阅生效 → 投影的快照推进来：修订号 9、contract 为 null）。
+        panel.type ? panel.type(panel.props) : panel(props);
+        // 让挂载时那次取数的响应落地（它后到）。
+        await new Promise((resolve) => { setTimeout(resolve, 20); });
+        // 第二遍：重新渲染（状态已经更新）。
+        harness.cursor = 0;
+        const tree = panel.type ? panel.type(panel.props) : panel(props);
+        const nodes = WALK[0](tree);
+        const titles = nodes
+            .filter((one) => one.props?.['data-role'] === 'acceptance-item-text')
+            .map((one) => TEXT_OF[0](one));
+        // ★★ 面板**仍然有契约**（没变成「没有目标」）：树上照旧画着那两条。
+        assert.deepEqual(titles, ['A 条', 'B 条'], '★★ 契约没被投影那份的 null 打成空');
+        const item = nodes.find((one) => one.props?.['data-role'] === 'acceptance-progress');
+        assert.ok(item, '★ 面板上还有「已完成 N/M」那个读数');
+        assert.equal(TEXT_OF[0](item), '已完成 1/2', '★★ 读数仍是取数那份的');
+    } finally {
+        globalThis.fetch = originalFetch;
+        for (const cleanup of harness.cleanups) cleanup();
+    }
+});
+
+test('★ ⑧ 投影缓存有界：超出上限淘汰最久没动的那条，当前会话那条仍在', () => {
+    // ★ 这张表是**模块级**的（前面用例往里放过几条）⇒ 先清空，条数断言才数得准。
+    goalProjectionLiveBySession.clear();
+    try {
+        // ★ 写满到上限为止 ⇒ 一条都不淘汰。
+        for (let i = 0; i < GOAL_PROJECTION_LIVE_MAX_SESSIONS; i += 1) {
+            rememberGoalProjectionLive(`t59-s-${i}`, { revision: 1, contract: CONTRACT, entries: [] });
+        }
+        assert.equal(
+            goalProjectionLiveBySession.size,
+            GOAL_PROJECTION_LIVE_MAX_SESSIONS,
+            '★ 刚好到上限时条数不超',
+        );
+        assert.equal(goalProjectionLiveBySession.has('t59-s-0'), true, '★ 最久没动的那条还在（还没超限）');
+
+        // ★ 再写一条 ⇒ 淘汰**最久没动**的那条（t59-s-0），但**刚写的这条一定还在**。
+        rememberGoalProjectionLive('t59-s-over', { revision: 2, contract: CONTRACT, entries: [] });
+        assert.equal(
+            goalProjectionLiveBySession.size,
+            GOAL_PROJECTION_LIVE_MAX_SESSIONS,
+            '★ 超上限后条数回落（内存有界）',
+        );
+        assert.equal(goalProjectionLiveBySession.has('t59-s-0'), false, '★★ 最久没动的那条被淘汰了');
+        assert.equal(goalProjectionLiveBySession.has('t59-s-over'), true, '★★ 当前会话那条仍在');
+        assert.equal(goalProjectionLiveBySession.has('t59-s-1'), true, '★ 其余的还在');
+
+        // ★★ 当前那条**永不**被当淘汰对象：把最旧的那条重新写一遍（刷新它的插入顺序），
+        //   再写一条新的 ⇒ 淘汰的应该是**别的**那条，不是刚写的这条。
+        rememberGoalProjectionLive('t59-s-1', { revision: 3, contract: CONTRACT, entries: [] });
+        rememberGoalProjectionLive('t59-s-over-2', { revision: 4, contract: CONTRACT, entries: [] });
+        assert.equal(goalProjectionLiveBySession.has('t59-s-over-2'), true, '★★ 当前会话那条仍在');
+        assert.equal(goalProjectionLiveBySession.has('t59-s-1'), true, '★★ 刚被刷新过的那条也没被淘汰');
+        assert.equal(goalProjectionLiveBySession.has('t59-s-2'), false, '★★ 淘汰的是下一个最久没动的');
+        assert.equal(
+            goalProjectionLiveBySession.size,
+            GOAL_PROJECTION_LIVE_MAX_SESSIONS,
+            '★ 条数始终有界',
+        );
+    } finally {
+        goalProjectionLiveBySession.clear();
     }
 });
