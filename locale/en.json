@@ -2,19 +2,5 @@
   "meta": {
     "title": "Goal Board",
     "description": "Shows the session goal contract, the outstanding items of this session and its append-only change ledger, and warns when an action steps outside the contract."
-  },
-  "debts": {
-    "tab": "Outstanding Items in This Session",
-    "types": {
-      "promise": "Promise",
-      "owed": "Owed delivery",
-      "loose-end": "Loose end",
-      "temp-file": "Temp file"
-    },
-    "states": {
-      "open": "Still owed",
-      "doing": "In progress",
-      "done": "Settled"
-    }
   }
 }

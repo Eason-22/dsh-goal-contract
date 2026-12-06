@@ -174,12 +174,15 @@ test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标�
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 在 Cordis 语义下不许抛');
 
   assert.ok(injections.includes('conversation.view'), '必须注入 conversation.view 插槽');
-  // ★ 「同步目标」按钮现在注册在 conversation.input.dock、order=9（原生目标横幅 goal(10) 的正上方）。
+  // ★ 输入框上方那一行注册在 conversation.input.dock、order=9（排在原生目标横幅 goal(10) 正上方）。
   assert.ok(injections.includes('conversation.input.dock'), '必须注入 conversation.input.dock 插槽（输入框上方那一行）');
   assert.ok(!injections.includes('conversation.input.left'), '不许再注册 conversation.input.left（已移到 dock）');
-  // ★ 四条注册：页签 + 同步按钮 + 待答问题清单入口（T9）+ 进度条（task-15 新增 composer.dock 那条）。
-  //   （左侧栏那条「欠账清单」入口**已删**：欠账清单收进「目标追踪」页签的子页签。）
-  assert.equal(registrations.length, 4, '页签 + 同步按钮 + 待答问题清单入口 + 进度条，四条注册');
+  // ★★ 2026-12-06（task-128 新界面）：输入框上方是**一个**「一行三段」条目
+  //   （同步按钮 ｜ 进度条 ｜ 铃铛 三段在**同一个容器**里），**不是**三个各自注册的槽位条目。
+  //   ★ 这条原来保护的是「四条注册（页签 + 同步按钮 + 待答入口 + 进度条各一条）」这个旧结构；
+  //     现在改成保护**新结构**：两处注册（页签 + 输入框上方那一行）。
+  //   ★ 三段各自的内容由 test/dock-row-bell.test.mjs 钉住；这里钉**注册层**的口径。
+  assert.equal(registrations.length, 2, '页签 + 输入框上方那一行（同步按钮｜进度条｜铃铛），两处注册');
   // ★ 左侧栏**不再**有「欠账清单」：图标条目与 keyed 正文都没了。
   assert.ok(!injections.includes('sidebar.panellist'), '不许再注入 sidebar.panellist（左栏图标已删）');
   assert.ok(!injections.includes('main'), '不许再注入 main（左栏正文已删）');
@@ -200,13 +203,18 @@ test('★ 启动：Cordis 语义下 apply 不抛，且真的注册了「目标�
   assert.ok(label.length > 0, '选项卡名不许是空串');
   assert.equal(typeof tab.comp, 'function', '必须注册一个组件');
 
-  // ② 同步按钮那条：输入框**上方**那一行、order=9（原生目标横幅正上方）。
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
-  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
-  assert.equal(syncButton.opts.name, 'conversation.input.dock');
-  assert.equal(syncButton.opts.order, 9, 'order=9：比原生目标横幅 goal(10) 小 → 正好在它正上方');
-  assert.equal(typeof syncButton.opts.label, 'function');
-  assert.equal(typeof syncButton.comp, 'function', '同步按钮必须注册一个组件');
+  // ② 输入框上方那一行：id=dsh-goal-contract-dock-row、order=9（原生目标横幅 goal(10) 正上方）。
+  //   ★ 三样东西（同步按钮 ｜ 进度条 ｜ 铃铛）是这一行里的**三段**，不是三条各自注册的条目。
+  const dockRow = registrations.find((item) => item.opts.id === 'dsh-goal-contract-dock-row');
+  assert.ok(dockRow, '必须注册「输入框上方那一行」条目（同步按钮｜进度条｜铃铛）');
+  assert.equal(dockRow.opts.name, 'conversation.input.dock');
+  assert.equal(dockRow.opts.order, 9, 'order=9：排在原生目标横幅 goal(10) 正上方');
+  assert.equal(typeof dockRow.opts.label, 'function');
+  assert.equal(typeof dockRow.comp, 'function', '那一行必须注册一个组件');
+  // ★ 三样东西**不许**再各自注册一条（它们是那一行里的三段）。
+  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-contract-sync'), '同步按钮不再单独注册（它是那一行的第一段）');
+  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-contract-progress'), '进度条不再单独注册（它是那一行的第二段）');
+  assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-contract-pending'), '待答入口不再单独注册（它是那一行的第三段）');
   // ★ 横幅已整条删掉（用户拍板 A）：注册清单里不许再有它。
   assert.ok(!registrations.some((item) => item.opts.id === 'dsh-goal-contract-banner'), '横幅已删除，不许再注册');
 });
@@ -225,7 +233,7 @@ test('★ 启动：宿主没装 locale 服务时 apply 也不抛（降级不许�
   const ctx = cordisLikeCtx(services, mod.inject);
 
   assert.doesNotThrow(() => mod.apply(ctx), '没有 locale 服务时 apply 也不许抛');
-  assert.equal(registrations.length, 4, '页签 + 同步按钮 + 待答问题清单入口 + 进度条，四处注册（左侧栏欠账入口已删）');
+  assert.equal(registrations.length, 2, '页签 + 输入框上方那一行（同步按钮｜进度条｜铃铛），两处注册（左侧栏欠账入口已删）');
   assert.ok(registrations[0].opts.label().length > 0, '降级文案不许是空串');
 });
 
@@ -347,10 +355,18 @@ test('★ 启动：产物里的同步按钮 = 图标 + 文字（三态标识 / a
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
 
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
-  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
-  const element = syncButton.comp({ sessionId: 's1' });
-  const tree = element.type(element.props);
+  // ★ 2026-12-06（task-128 新界面）：同步按钮不再是**单独一条注册**，
+  //   它是「输入框上方那一行」（dsh-goal-contract-dock-row）里的**第一段**。
+  //   ⇒ 取它的路径：注册那一行 → 渲染那一行 → 找到 goal-dock-row-sync 那一段 → 渲染那一段。
+  //   ★ 下面那些断言（三态标识 / 26px 高 / 图标 / aria / tooltip）**一条都没删**，
+  //     只是「同步按钮在哪」换了地方。
+  const dockRow = registrations.find((item) => item.opts.id === 'dsh-goal-contract-dock-row');
+  assert.ok(dockRow, '必须注册「输入框上方那一行」条目（同步按钮｜进度条｜铃铛）');
+  const rowTree = dockRow.comp({ sessionId: 's1' });
+  const syncSection = (rowTree.children ?? []).find((child) => child.props?.['data-role'] === 'goal-dock-row-sync');
+  assert.ok(syncSection, '那一行里必须有「同步按钮」那一段');
+  const syncElement = syncSection.children[0].type(syncSection.children[0].props);
+  const tree = syncElement.type(syncElement.props);
   const button = findNode(tree, (node) => node.type === 'button');
   assert.ok(button, '产物里要渲染出按钮');
 
@@ -419,10 +435,24 @@ test('★ 启动：产物里仍是静态布局（无 createPortal / 无 fixed / 
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
 
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
-  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
-  const element = syncButton.comp({ sessionId: 's1' });
-  const tree = element.type(element.props);
+  // ★ 2026-12-06（task-128 新界面）：同步按钮不再是**单独一条注册**，
+  //   它是「输入框上方那一行」（dsh-goal-contract-dock-row）里的**第一段**。
+  const dockRow = registrations.find((item) => item.opts.id === 'dsh-goal-contract-dock-row');
+  assert.ok(dockRow, '必须注册「输入框上方那一行」条目（同步按钮｜进度条｜铃铛）');
+  const rowTree = dockRow.comp({ sessionId: 's1' });
+  const syncSection = (rowTree.children ?? []).find((child) => child.props?.['data-role'] === 'goal-dock-row-sync');
+  assert.ok(syncSection, '那一行里必须有「同步按钮」那一段');
+  const syncElement = syncSection.children[0].type(syncSection.children[0].props);
+  const tree = syncElement.type(syncElement.props);
+
+  // ★★★ 新那一行的容器本身也必须是**静态布局**（不许浮动 / portal / 固定定位）。
+  assert.equal(rowTree.props['data-role'], 'goal-dock-row', '那一行的容器带 data-role="goal-dock-row"');
+  assert.equal(rowTree.props['data-align'], 'css', '那一行带静态属性 data-align="css"');
+  assert.ok(String(rowTree.props.className).includes('gb-dock-row-v2'), '那一行带「一行三段」那个样式类');
+  assert.equal(rowTree.props.style?.position, undefined, '那一行不许固定 / 绝对定位');
+  assert.equal(rowTree.props.style?.width, undefined, '那一行的宽度不写内联（走宿主 CSS 变量）');
+  assert.equal(rowTree.props.style?.maxWidth, undefined, '那一行的上限不写内联');
+  assert.equal(rowTree.props.style?.margin, undefined, '那一行的居中不写内联');
 
   // 行容器：宽度与居中交给样式表；内联 style 只留排版；行元素带静态属性 data-align="css"。
   assert.equal(tree.props.className, 'gb-dock-row', '行容器挂的是那条 CSS 类');
@@ -518,10 +548,18 @@ test('★ 启动：产物里的同步按钮在取数失败时 tooltip 带原因�
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), 'apply 不许抛');
 
-  const syncButton = registrations.find((item) => item.opts.id === 'dsh-goal-contract-sync');
-  assert.ok(syncButton, '必须注册「追踪目标设为本会话目标」按钮');
-  const element = syncButton.comp({ sessionId: 's1' });
-  const tree = element.type(element.props);
+  // ★ 2026-12-06（task-128 新界面）：同步按钮不再是**单独一条注册**，
+  //   它是「输入框上方那一行」（dsh-goal-contract-dock-row）里的**第一段**。
+  //   ⇒ 取它的路径：注册那一行 → 渲染那一行 → 找到 goal-dock-row-sync 那一段 → 渲染那一段。
+  //   ★ 下面那些断言（三态标识 / 26px 高 / 图标 / aria / tooltip）**一条都没删**，
+  //     只是「同步按钮在哪」换了地方。
+  const dockRow = registrations.find((item) => item.opts.id === 'dsh-goal-contract-dock-row');
+  assert.ok(dockRow, '必须注册「输入框上方那一行」条目（同步按钮｜进度条｜铃铛）');
+  const rowTree = dockRow.comp({ sessionId: 's1' });
+  const syncSection = (rowTree.children ?? []).find((child) => child.props?.['data-role'] === 'goal-dock-row-sync');
+  assert.ok(syncSection, '那一行里必须有「同步按钮」那一段');
+  const syncElement = syncSection.children[0].type(syncSection.children[0].props);
+  const tree = syncElement.type(syncElement.props);
   const button = findNode(tree, (node) => node.type === 'button');
   assert.ok(button, '产物里要渲染出按钮');
   // ★★ 2026-11-25（用户报障「无法同步一闪而过」）：**还没读到状态**是第 0 态 ——

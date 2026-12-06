@@ -247,6 +247,8 @@ import './queue-settle-fallback.test.mjs';
 import './queue-truncate.test.mjs';
 // ★ task-21：队列展示区 —— 没销掉的记录看得见（有 N 条没销掉）+ 已结案的目标标出来。
 import './queue-failure-visible.test.mjs';
+// ★★ task-132：面板「未完结事项」那几行的来源标签 —— 有来源就要**看得见字**，没来源不许渲染空标签。
+import './queue-source-label.test.mjs';
 // ★ task-22：兜底结算按文字相似度挑最像的一条（全都不像才退回最后一条 open）。
 import './queue-fallback-similarity.test.mjs';
 // ★ task-23：直接销账的独立入口 goal_settle_queue（按 id / 按文字挑；挑不中时账本一条都不写）。
@@ -367,10 +369,20 @@ import './idle-guard.test.mjs';
 // ★★ 2026-12-04：自建提问卡（goal_ask / 待答清单 / 答案 steer 回填）+ 架构优化这一批新增的 6 份用例。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './goal-ask.test.mjs';
+// ★★ T125：作废必须落账（作废 → 写结算记录 → 读出来那条不在「还等着答」的那堆里；写失败不影响本轮），7 条用例。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './goal-ask-void-settle.test.mjs';
 import './answer-steer.test.mjs';
 import './projection-pending.test.mjs';
 import './idle-guard-pending.test.mjs';
 import './panel-pending.test.mjs';
+// ★★ task-139：一行三段（同步按钮 ｜ 进度条 ｜ 铃铛）＋ 右侧抽屉这版新界面的验收断言 —— 7 条用例，
+//   含「组件身份必须稳定」那道防「拖垮宿主」的闸。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './dock-row-bell.test.mjs';
+// ★★ task-127：浮窗取数口径统一（状态路由是唯一权威）+ 投影的 PTC 子调用分支也认作废 —— 8 条用例。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './panel-pending-source.test.mjs';
 import './schema-guard.test.mjs';
 // ★★ t13b：循环依赖守卫（rules.js ↔ ledger.js 拆环后的防复发闸）—— 6 条用例。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
@@ -388,6 +400,10 @@ import './progress-count-parity.test.mjs';
 //   带读数的句子必须能对上一份 docs/measurements/ 下的实测记录，对不上就红并点名是哪一句。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './measurements-claims.test.mjs';
+// ★★ 2026-12-06：承诺识别的评测三件套（正例 / 负例 / 待确认三桶，共 96 句）。
+//   改前基线读数与改后读数都记在 docs/measurements/2026-12-06-promise-capture-eval.md。
+//   这份文件必须在这里引用，否则整仓验收命令跑不到它（垫片自检会当场报漏引）。
+import './promise-eval-corpus.test.mjs';
 // ★★ 2026-12-06：会话事件那条链换掉之后（不再往会话日志写自定义事件）：
 //   ① 「待答结算」落插件自己的状态文件：**一个会话一份**（pending-settle/<会话id>.json）
 //      + readPendingEntries 合并 + 清理（会话目录不在了才删）+ 文件名安全 + answer 不截断（24 条用例）。
@@ -395,6 +411,24 @@ import './measurements-claims.test.mjs';
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './pending-settle-file.test.mjs';
 import './panel-refresh-signal.test.mjs';
+// ★★ 2026-12-06：承诺的**显示标记**（「（共享）」/「（无期限）」）—— 文案 + 判重不被标记稀释。
+//   ① 账本里已有带标记的承诺时，同一件事再说一遍不许记第二遍（G6 判重口径不被标记撑掉）。
+//   ② 标记文案四种情形（共享 / 无期限 / 两个都有 / 都没有）。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './promise-flag-marker.test.mjs';
+// ★★ 2026-12-06：承诺的**来源标签**（面板上「谁记的」）+ **每回合承诺申报短唤起**。
+//   ① 面板来源标签四种情形（规则层抓到的承诺 / 模型记的 / 自动检查项 / 机器自动发现）。
+//   ② 每回合短唤起：人类回合念一次、同回合不重复、用户再发话再念一次、自动续跑轮不念。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './promise-source-label.test.mjs';
+// ★★ 2026-12-06（task-126）：承诺记**两本** —— 用户说的 / 助手说的话（用户拍板 B）。
+//   ① 用户说的承诺入账且带（共享）/（无期限）标记；
+//   ② 助手说的那句进助手那一本（source=auto-assistant），不再冒充用户承诺；
+//   ③ 同一句话用户说一次、助手说一次 ⇒ 两条都在（互不判重）；同本内照旧判重；
+//   ④ 守卫：账本 source 取值 ⊆ 声明的允许集合，且都在工具 output schema 允许范围内；
+//   ⑤ 面板「未完结事项」那几行真的渲染出来源标签。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './promise-two-books.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

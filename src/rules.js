@@ -3576,6 +3576,16 @@ export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
  * ★ 硬约束：≤ 200 码点（每回合都念，写长了每轮都烧 token）。
  *   自查：`[...GOAL_ASK_EVERY_TURN_REMINDER].length` = 158。
  *
+ * ★★★ 2026-12-06（task-161，用户原话「最好了问了 2 轮我都没回答才说我不在场」）：
+ *   这句话**原来每回合都念同一句**（真人回合也念）⇒ **用户明明在场，也被说「用户可能不在场」**。
+ *   ⇒ 现在分成**两种措辞**，按「挂起的问题已经连续几轮没有等到用户回答」选：
+ *     - 连续 ≥ {@link ABSENCE_WORDING_MIN_ROUNDS} 轮没回答 ⇒ 念这句（**允许**说「用户不在场」）；
+ *     - 其余时候（0/1 轮、或本轮就是真人刚发话）⇒ 念 {@link GOAL_ASK_EVERY_TURN_REMINDER_PRESENT}
+ *       （**不假设缺席**：只说「挂起来，问完可以继续做别的，用户回来再答」）。
+ *   ★ **只改「什么时候用哪种措辞」**：判据 / 闸 / 检测器一个都没动，goal_ask 的挂起语义也没动。
+ *   ★ 门槛与选择器都在本文件（单一真相）；计数由 src/index.js 的陪伴逻辑提供
+ *     （`pendingAbsenceRoundsOf` —— 与 T43 陪伴逻辑用的是**同一个**计数）。
+ *
  * ★★ **注入位置（接线在 src/index.js —— 本单写区只有 rules.js，只出文案 + 单一真相）**：
  *   本插件**唯一**「每用户回合必念」的注入通道，是 `agent/pre-step` 里
  *   **检测器权限短唤起**那一段（`DETECTOR_TOGGLE_REMINDER` 旁边，index.js 的 detectorTip 判定）：
@@ -3591,6 +3601,60 @@ export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
  * @type {string}
  */
 export const GOAL_ASK_EVERY_TURN_REMINDER = '★ 用户可能不在场，正文里的问题永远等不到答复，下一轮你只会原样再问一遍 —— 需要用户拍板就用 goal_ask，别在正文里干问：① 用户要在两个以上选项里选一个；② 要不要做不可逆或对外的事（删改数据 / 动生产 / 对外发送）；③ 方案要用户拍板才能开工。（答案必须立刻到手才能往下走的那种，直接在正文里问。）';
+
+/**
+ * ★★★ 「用户不在场」这句话的**门槛**（用户 2026-12-06 拍板）。
+ *
+ * ★ 用户原话：「我不在场的判断似乎不准确，最好了问了 2 轮我都没回答才说我不在场。」
+ *   ⇒ 只有当挂起的问题**已经连续 2 轮没有等到用户回答**时，才允许说「用户不在场」；
+ *     其余时候（0 轮 / 1 轮、或本轮就是真人刚发话）一律用**不假设缺席**的说法。
+ *
+ * ★ 为什么是 2 而不是 1：真人回合里模型也会看到这句短唤起 ⇒ 门槛太低就会出现
+ *   「用户明明在场，也被提示『用户可能不在场』」（用户 2026-12-06 报的现象）。
+ *
+ * ★ 这个门槛被**两处**共用（所以住在单一真相这一侧）：
+ *   ① 每回合短唤起选哪种措辞（{@link goalAskEveryTurnReminderFor}）；
+ *   ② 待答清单注入的结尾两行（src/projection.js 的 `buildPendingAbsenceNotice`）。
+ *
+ * @type {number}
+ */
+export const ABSENCE_WORDING_MIN_ROUNDS = 2;
+
+/**
+ * 「需要用户拍板 → 用 goal_ask」的每回合短唤起 —— **不假设缺席**的那一版。
+ *
+ * ★ 什么时候用：**挂起的问题还没连续 {@link ABSENCE_WORDING_MIN_ROUNDS} 轮没人回**
+ *   （含「本轮就是真人刚发话」）⇒ **不许**说「用户不在场」，只说「挂起来，问完可以继续做别的，
+ *   用户回来再答」。
+ *
+ * ★ 为什么不是「用户可能不在场」：用户 2026-12-06 报的现象 —— 他明明在场，
+ *   也被提示「用户可能不在场」（真人回合也念那一句）。⇒ 缺席是**断言**，不是默认假设；
+ *   够不够格说，由 {@link ABSENCE_WORDING_MIN_ROUNDS} 这道门槛说了算。
+ *
+ * ★ 手法仍按 model-guidance-first.md 第 2 节六条：
+ *   手法 2（说清后果）换成**收益**口径（挂起来 ⇒ 问完可以继续做别的，用户回来再答），
+ *   手法 6（三条判据写死）与手法 3（末尾那句例外）**原样保留** ——
+ *   变的只是「为什么」那半句，**判据一条没动**。
+ *
+ * ★ 硬约束：≤ 200 码点（每回合都念）。
+ *
+ * @type {string}
+ */
+export const GOAL_ASK_EVERY_TURN_REMINDER_PRESENT = '★ 需要用户拍板就用 goal_ask 挂起来，问完可以继续做别的，用户回来再答，别在正文里干问：① 用户要在两个以上选项里选一个；② 要不要做不可逆或对外的事（删改数据 / 动生产 / 对外发送）；③ 方案要用户拍板才能开工。（答案必须立刻到手才能往下走的那种，直接在正文里问。）';
+
+/**
+ * 选「每回合短唤起」念**哪一句**（**纯函数**，单一真相）。
+ *
+ * @param {number} absenceRounds 挂起的问题**已经连续几轮**没有等到用户回答（含本轮）。
+ * @returns {string} 连续 ≥ {@link ABSENCE_WORDING_MIN_ROUNDS} 轮 ⇒ 念「用户不在场」那一版；
+ *   否则念**不假设缺席**那一版。
+ */
+export function goalAskEveryTurnReminderFor(absenceRounds = 0) {
+    const rounds = Number.isFinite(Number(absenceRounds)) ? Number(absenceRounds) : 0;
+    return rounds >= ABSENCE_WORDING_MIN_ROUNDS
+        ? GOAL_ASK_EVERY_TURN_REMINDER
+        : GOAL_ASK_EVERY_TURN_REMINDER_PRESENT;
+}
 
 /**
  * 「计划 / 进度」抽取的**超时上限**（毫秒）。

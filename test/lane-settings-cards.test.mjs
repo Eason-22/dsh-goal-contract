@@ -30,7 +30,17 @@ import { fileURLToPath } from 'node:url';
 import {
     createStuckCardSection,
     STUCK_INTERRUPT_KINDS,
+    // ★★★ 2026-12-06：空转哨兵「节奏档位」的下拉框（用户 2026-12-06 逐字定稿）。
+    IDLE_RHYTHM_OPTIONS,
+    IDLE_DEFAULT_RHYTHM_ID,
 } from '../src/client.js';
+// ★ 服务端那一份是**唯一出处**（哨兵就是按那张表跑的）—— 用来钉「客户端那份不许漂」。
+import { IDLE_RHYTHM_PROFILES, readIdleRhythmProfile, getIdleRhythmProfile, setIdleRhythmProfile } from '../src/idle-guard.js';
+// ★ 路由：读当前档位 / 把选中的那一档写回（真生效，不是摆设）。
+import { createStateRouteHandler } from '../src/state-route.js';
+// ★ 状态路由要一个账本（这一轮只是让它把路由跑起来，账本本身不用）。
+import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import os from 'node:os';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE = fs.readFileSync(path.join(HERE, '..', 'src', 'client.js'), 'utf8');
@@ -203,5 +213,123 @@ test('★ lane-settings-cards ⑤：对照组 —— 既有设置项没丢，sam
     );
     for (const role of ['stuck-hard-max', 'stuck-hard-action', 'stuck-same-turn-max']) {
         assert.ok(!turnRoles.includes(role), `★ ${role} 已经不在轮次控制卡里了`);
+    }
+});
+
+// ── ⑥ 「空转哨兵节奏」下拉框（2026-12-06 用户拍板）─────────────────────────
+test('★ lane-settings-cards ⑥：「空转哨兵节奏」下拉框在「强制打断」组里（选项/默认/文案都在）', () => {
+    const nodes = renderStuckCard({ stuck: null });
+    const roles = rolesOf(nodes);
+    assert.ok(roles.includes('stuck-idle-rhythm-block'), '★ 空转哨兵那一块在');
+    assert.ok(roles.includes('stuck-idle-rhythm'), '★ 那个下拉框在');
+    assert.ok(roles.includes('stuck-idle-rhythm-badge'), '★ 它有自己的徽章（会停 / 只提醒）');
+    assert.ok(roles.includes('stuck-idle-rhythm-subtitle'), '★ 它有自己的小字');
+    assert.ok(roles.includes('stuck-idle-rhythm-note'), '★ 它下面有那句权衡说明');
+    // ★ 选项文案按轮次写清楚（用户 2026-12-06 逐字定稿）。
+    const select = nodes.find((one) => one?.props?.['data-role'] === 'stuck-idle-rhythm');
+    const optionTexts = flatten(select)
+        .filter((one) => one?.type === 'option')
+        .map((one) => one.children[0]);
+    assert.deepEqual(
+        optionTexts,
+        [
+            '第2/3轮提示，第4轮拦截',
+            '第3/4轮提示，第5轮拦截',
+            '第4/5轮提示，第6轮拦截',
+            '第3轮起每轮提示，不拦截',
+        ],
+        '★ 下拉框里四个选项的完整文案，一个字都不许差',
+    );
+    // ★ 默认选中 = 第3/4轮提示，第5轮拦截（用户拍板的那一档）。
+    assert.equal(select?.props?.value, IDLE_DEFAULT_RHYTHM_ID, '★ 默认选中用户拍板的那一档');
+    // ★ 标题与说明文字（用户逐字定稿）。
+    assert.ok(
+        SOURCE.includes('空转哨兵节奏（轮数 = 连续多少轮没有任何新进展）'),
+        '★ 标题逐字（用户 2026-12-06 定稿）',
+    );
+    assert.ok(
+        SOURCE.includes('拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。'),
+        '★ 说明逐字（用户 2026-12-06 定稿）',
+    );
+});
+
+test('★ lane-settings-cards ⑦：客户端那份选项与服务端那份**逐字相同**（漂了就红）', () => {
+    assert.deepEqual(
+        IDLE_RHYTHM_OPTIONS.map((one) => [one.id, one.label]),
+        IDLE_RHYTHM_PROFILES.map((one) => [one.id, one.label]),
+        '★ src/client.js 那份手写副本必须与 src/idle-guard.js 那份（唯一出处）逐字相同',
+    );
+    assert.equal(
+        IDLE_DEFAULT_RHYTHM_ID,
+        IDLE_RHYTHM_PROFILES[1].id,
+        '★ 默认档 = 服务端第 2 档（第3/4轮提示，第5轮拦截）',
+    );
+});
+
+test('★ lane-settings-cards ⑧：节奏档位走路由 —— 读得到当前档位、写进去哨兵真读到', async () => {
+    // ★ 把 DSH_HOME 指到临时目录 ⇒ 这一轮读写的是**临时**那份配置，
+    //   不会碰用户自己那份（也不许在测试里改用户的设置）。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-rhythm-route-'));
+    const prevHome = process.env.DSH_HOME;
+    process.env.DSH_HOME = dir;
+    const handler = createStateRouteHandler({
+        ledger: createLedger(memoryLedgerPort()),
+        isKnownSession: () => true,
+        stateDir: dir,
+        updateStuckConfig: (patch) => ({ ok: true, ...patch }),
+        logger: { debug() {}, warn() {}, info() {}, error() {} },
+    });
+    const call = async (req) => {
+        let body = '';
+        const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+        await handler(req, res);
+        return { statusCode: res.statusCode, payload: JSON.parse(body) };
+    };
+    try {
+        // ① GET：读当前档位 + 四个选项（服务端是唯一出处）。
+        const got = await call({
+            method: 'GET',
+            url: '/api/dsh-goal-contract/idle-rhythm',
+            headers: { host: 'localhost' },
+        });
+        assert.equal(got.statusCode, 200, '★ GET 要拿到东西');
+        assert.equal(got.payload.ok, true);
+        assert.deepEqual(
+            got.payload.options.map((one) => one.label),
+            IDLE_RHYTHM_PROFILES.map((one) => one.label),
+            '★ 路由发的选项 = 服务端那一份',
+        );
+        assert.equal(typeof got.payload.rhythm, 'string', '★ 路由回了当前档位');
+        assert.equal(got.payload.defaultRhythm, IDLE_DEFAULT_RHYTHM_ID, '★ 路由回了默认档');
+
+        // ② POST：把选中的那一档写进去（面板点「保存」时走的就是这条）。
+        const posted = await call({
+            method: 'POST',
+            url: '/api/dsh-goal-contract/stuck-config',
+            headers: { host: 'localhost' },
+            body: JSON.stringify({ enabled: true, idleRhythm: 'r4-hint2-stop6' }),
+        });
+        assert.equal(posted.statusCode, 200, '★ 保存成功');
+        assert.equal(posted.payload.ok, true);
+        assert.equal(posted.payload.idleRhythm, 'r4-hint2-stop6', '★ 回读的就是写进去的那一档');
+
+        // ③ 哨兵读的是**同一个文件** ⇒ 真生效了（不是摆设）。
+        assert.equal(readIdleRhythmProfile().id, 'r4-hint2-stop6', '★ 哨兵从盘上读到的是刚写进去的那一档');
+        assert.equal(getIdleRhythmProfile().id, 'r4-hint2-stop6', '★ 哨兵当前生效的就是那一档');
+
+        // ④ 非法档位 ⇒ 400（不许悄悄换成别的档位：用户以为改了、其实没改）。
+        const bad = await call({
+            method: 'POST',
+            url: '/api/dsh-goal-contract/stuck-config',
+            headers: { host: 'localhost' },
+            body: JSON.stringify({ enabled: true, idleRhythm: 'not-a-real-one' }),
+        });
+        assert.equal(bad.statusCode, 400, '★ 非法档位要报错');
+        assert.equal(bad.payload.error, 'idle-rhythm-rejected');
+    } finally {
+        if (prevHome === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = prevHome;
+        setIdleRhythmProfile(IDLE_DEFAULT_RHYTHM_ID);
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });

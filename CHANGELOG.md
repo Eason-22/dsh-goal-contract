@@ -10,7 +10,9 @@
 
 这一版修的是一个**真机事故**：某个会话自动续跑空转了 125 轮，空转哨兵一次都没拦住。
 排查发现根因不在判据本身，而在**判定顺序**——第 2 道闸「还有没打勾的里程碑」一命中就直接放行，
-后面所有判据（包括待答问题、连续无进展）永远走不到。真机 456 条审计记录**全部卡在这一条**。
+后面所有判据（包括待答问题、连续无进展）永远走不到。真机审计流水某次切片的前 456 条里，
+**338 条卡在这第 2 道闸**（`why=debug:struct-has-own-work`），另 113 条是 `why=debug:struct-not-asking`；
+审计流水是 append-only、一直在长，不带时间切片的计数会失真。
 
 | 你会遇到的情况 | 以前 | 现在 |
 | --- | --- | --- |
@@ -24,14 +26,71 @@
 **产出信号必须由代码判**：盲测发现把判据写进提示词反而让对照组通过率从 50% 掉到 25%——
 模型在正文里看不到「有没有新文件、新读数」的证据，就把否定式清单读成了「没有产出」的暗示。
 
+### 两处修复：待答问题清单只留「还没答」的，进度条与「目标追踪」面板数字同源
+
+**① 待答问题清单现在只留「还没答」的问题。**（入口长什么样、点开是什么，见下面「输入框上方那一行」那一节。）
+
+| 你会遇到的情况 | 以前 | 现在 |
+| --- | --- | --- |
+| 你答完一个问题 | 那张卡还赖在清单里 | **当场从清单消失** |
+| 模型说「我要撤销这个问题」 | 撤销了，清单里那张卡还在 | **立刻从清单消失** |
+
+清单里剩下的永远是「还没答」的那些。以前答完的卡不会自己走，模型说要撤销某个问题时，那张已撤销的卡也照样显示——
+你看到的问题列表跟真实的待答状态对不上。
+
+**② 「目标追踪」面板与输入框上方进度条的里程碑数 / 验收点数现在同源。**
+
+| 你会遇到的情况 | 以前 | 现在 |
+| --- | --- | --- |
+| 你删掉一个里程碑 | 面板和进度条各显示各的，两边对不上 | **两边一起变** |
+| 你想让两边数字对上 | 得把面板关掉重开 | **不用重开面板** |
+
+里程碑数 / 验收点数现在从同一个地方取，面板和输入框上方进度条显示的是同一份数字。
+
+### 输入框上方那一行改成「同步 ｜ 进度条 ｜ 铃铛」三段，点铃铛开右侧抽屉
+
+提问入口从「正文上方一列卡片」搬到了**输入框正上方那一行**。那一行现在是三段：左边**同步按钮**（把这次目标同步到 DSH 原生目标）、中间**进度条**、右边**铃铛**。点铃铛弹出的是**右侧抽屉**。
+
+| 你会遇到的情况 | 以前 | 现在 |
+| --- | --- | --- |
+| 提问入口在哪 | 正文上方一列卡片 | **输入框正上方那一行**的铃铛，点开是**右侧抽屉** |
+| 抽屉太宽、盖住聊天区 | 固定 `420px` 宽 | **宽度跟随主会话文字宽度**：窗口加宽时抽屉宽度 680 → 748，与主会话文字列宽逐像素相等 |
+| 抽屉顶出可见区 | 会顶出去 | **高度不顶出可见区**：顶部标题与右上角 × 用命中测试验过一直看得见，内容多了在抽屉内部滚 |
+| 打开抽屉把那一行挤扁 | 三列宽度变成 `236px 0px 420px` | 开 / 关两态三列宽度**一字不差**，行高 44 → 44 |
+| 进度条条形看不见 | 被挤没了 | 条形有非零宽度，同一行还带着「N 项 · M 点」双读数文字 |
+| 那一行和宿主原生目标横幅谁在上 | 插件那行在下 | **位置对调**：插件那行 y=708–752，宿主原生目标横幅 y=766–802 |
+
+**铃铛三态**（实测）：有待答时是琥珀色并带角标数字；全部答完之后是灰色、**铃铛不消失**、不显示数字；可点区域高恒为 44。
+
+**提交只管当前这一条**：抽屉里挂着两条时选中第 1 条提交，发出去的请求体里**只有一个 `callId`**，第 2 条仍留在抽屉里。最后一条提交掉后铃铛**自动回到收起态**（角标消失、抽屉不再渲染）。提交按钮左边那句说明也在：「只提交当前这一条提问，其余仍留在铃铛里」。
+
+★ 这批改动在**托管 web 实例**（WSL Ubuntu-22.04 / `dsh web` / 端口 5601 / Chromium）上真机验过：静置 60 秒控制台新增 0 行，每个会话的 `mount` 只出现 1 次。**桌面版 DSH 本轮没碰** —— 两条路径代码不同，web 过了不等于桌面过了。
+原始读数见 `docs/measurements/2026-12-06-hosted-web-task146-batch.md` 与 `docs/measurements/2026-12-06-hosted-web-task149-drawer-width-height.md`。
+
+### 承诺自动记账收口：助手本只记回复正文，引用已有欠账不记，同句已记时补来源
+
+这一版把「自动记账」的四个坑收口了。原始读数见 `docs/measurements/2026-12-06-promise-capture-after-task142.md` 与 `docs/measurements/2026-12-06-ledger-source-backfill-real-host.md`。
+
+| 你会遇到的情况 | 现在（实测读数） |
+| --- | --- |
+| 模型的思考过程里那句英文承诺 | **不进账本** —— 助手本只记**回复正文**里的承诺，来源标成「机器从助手的话里抓到的承诺」 |
+| 模型在正文里引用账本里已有欠账来说明情况 | **助手本零新增**（引用不等于新承诺） |
+| 你那句承诺模型自己已经记过了 | **面板上只有一条**，来源补成「机器从你的话里抓到的承诺」；账本里同一条记了两次 —— 先是模型记的，再由规则层补来源 |
+| 账本去重把「同一条、只是来源升级」的写入当重复挡掉 | **豁免**：改的是已有那一条 ⇒ 落盘（补记真的写进了账本文件） |
+
+集体承诺也会带上「（共享）」标记；用户说「这个按钮是灰色的」那一回合**零新增**欠账。
+
 ### 其它
 
-- **三个洞的修复**：里程碑全完成但仍在续跑、正文里反复问同一件事、模型不用 `goal_ask` 而在正文干问。
+- **三个洞的修复**：空转哨兵新增两条结构判定（里程碑全部完成、或只剩待你拍板的事项时，连续多轮无进展即判空转）；
+  并把「什么时候该用 `goal_ask`」做成每回合注入一次的短唤起。
 - **`goal_ask` 描述重写**：把「挂上之后继续做别的」写清楚，并给出三条可执行判据与正反例。
 - **审计流水补字段**：`sameCore` / `advR2` / `advR3` / `windowTurns` / `pendingQuestions` / `windowWhy`，
   真机能复核判定过程（以前只记结论，无法事后核对）。
 - **兜底路由不传 `reasoningEffort`**：该键存在即开启思考，p50 延迟 14 秒、贴着 20 秒超时线；
   超时会 fail-open 判「不是空转」，等于判定器哑掉。现在收敛到唯一一处发请求点，并有测试断言。
+- **声明最低宿主版本**：本版起在 `package.json` 写明 `engines.dsh = ">=0.2.1-alpha.4"` —— 这是**完整提供全部功能**所需的最低 DSH 宿主版本（README 中英同步写了这条要求）。
+  更早的宿主上插件仍会尝试加载，但不保证全部功能可用；宿主从 `0.2.1-alpha.4` 起才会读取并执行 `engines.dsh` 这个字段。
 
 ---
 ## 0.2.16 — 2026-12-04
@@ -45,11 +104,11 @@
 | --- | --- | --- |
 | 模型有件事要你定 | 停下来等你，你不回它就不动 | 挂进清单，先去干别的能干的 |
 | 能干的都干完了 | 继续空转烧时间 | **自己暂停**，等你回来 |
-| 你回来了 | 得先回它那句话才知道要干嘛 | **输入框上方出现「还有 N 个问题」**，点开逐条答 |
+| 你回来了 | 得先回它那句话才知道要干嘛 | **输入框上方出现待答提问入口**，点开逐条答 |
 | 你答完 | —— | 答案**直接送给模型并唤醒它**，它接着干 |
 
-**清单长什么样**：一列卡片、可滚动，**每个问题一个框**——问题原文（一个字不改）+ 说明 + 选项（单选 / 多选）+ **备注输入框** + 提交按钮。
-已答的卡变成只读回看，不能再改。提交失败会显示中文原因并保留你已填的内容。
+**清单长什么样**：**每个问题一个框**——问题原文（一个字不改）+ 说明 + 选项（单选 / 多选）+ **备注输入框** + 提交按钮。（入口长什么样、点开是什么，见 0.3.0 那一节。）
+已答的那条当场消失，不再留只读回看。提交失败会显示中文原因并保留你已填的内容。
 
 **待答问题永久保留、不设过期**：放一夜是正常需求，不会被清掉；也不设上限——暂停本身就限制了堆积量。
 
@@ -58,12 +117,12 @@
 ### 实测：自建「对话正文卡片」这条路走不通（已放弃）
 
 这一版先试过把答题卡直接画进**对话正文**（不用清单）。真机验证：**卡片不出现**。
-排查结论：宿主正文卡片位按「类型」分发，插件自己新起的类型要先在宿主类型表里登记；官方与社区插件**没有一个**把答题卡放进正文
+最可能的原因，尚未证实（当时取不到渲染进程的报错）：宿主正文卡片位按「类型」分发，插件自己新起的类型要先在宿主类型表里登记；官方与社区插件**没有一个**把答题卡放进正文
 （官方答题卡在输入框位置，正文里那张是答完后的回看记录）。于是改做清单方案，并把那段探路代码整段删掉了。
 
 ### 其它
 
-- **空转哨兵接进待答问题**：判定「这轮是不是空转」时，现在会看「还有没有待答问题」——有待答问题时按「在等你」处理，不会误判成空转。
+- **空转哨兵接进待答问题**：判定「这轮是不是空转」时，现在会看「还有没有待答问题」——只有「没有自己能做的里程碑」且还有挂起的待答问题时，才判为空转并暂停等你；只要还有自己能做的里程碑，就直接判不是空转。
 - **工具输出校验守卫**：新增一组守卫测试，钉住「产出侧键必须与输出 schema 对齐」——以前漏一个键会让整个工具每次调用都报废，而单测与读代码都发现不了。
 - **队列标注的类型口径**（`hint` 字段）：写侧当字符串、标注侧当对象，混用会把标注清空。已在待办里留痕，本版未改。
 
@@ -76,7 +135,10 @@
 This release fixes a **real incident**: one session auto-continued for 125 idle rounds and the idle
 sentinel never fired once. The root cause was not the criteria but the **evaluation order** — the second
 gate ("there are still unchecked milestones") returned immediately, so every later criterion
-(pending questions, consecutive no-progress rounds) was unreachable. All 456 real audit records were stuck there.
+(pending questions, consecutive no-progress rounds) was unreachable. In one time slice of the real audit log,
+**338 of the first 456 records** were stuck at that second gate (`why=debug:struct-has-own-work`); another 113
+were `why=debug:struct-not-asking`. The audit log is append-only and keeps growing, so a count without a
+time slice is misleading.
 
 | What you would see | Before | Now |
 | --- | --- | --- |
@@ -92,17 +154,90 @@ Measured over 158 real three-round windows: coverage 75% / 96%, false blocks 0 /
 actually dropped the control group from 50% to 25% — the model cannot see "new file / new reading" evidence
 in the body text and reads the negative checklist as a hint that there was no output.
 
+### Two fixes: the pending-question list keeps only unanswered questions, and the progress bar and the "Goal Tracking" panel share one source of truth
+
+**① The pending-question list now keeps only the questions you have not answered yet.** (Where the entry lives and what opens when you click it is described in the section on the row above the input box below.)
+
+| What you would see | Before | Now |
+| --- | --- | --- |
+| You answer a question | The card stays in the list | **it disappears on the spot** |
+| The model says "I want to withdraw that question" | Withdrawn, yet the card is still in the list | **it disappears from the list immediately** |
+
+What is left in the list is always the set of questions still waiting for an answer. Previously an answered card
+never left on its own, and when the model said it wanted to withdraw a question, the withdrawn card kept showing
+too — the list of questions you saw did not match the real pending state.
+
+**② The "Goal Tracking" panel and the progress bar above the input box now share one source of truth for the
+milestone count / acceptance-item count.**
+
+| What you would see | Before | Now |
+| --- | --- | --- |
+| You delete a milestone | Panel and progress bar each show their own number and disagree | **both change together** |
+| You want the numbers to agree | You had to close and reopen the panel | **no need to reopen the panel** |
+
+The milestone count / acceptance-item count now comes from one single place, so the "Goal Tracking" panel and the
+progress bar above the input box show the same numbers.
+
+### The row above the input box is now three segments — sync | progress | bell — and the bell opens a right-side drawer
+
+The question entry moved from "a column of cards above the conversation" to **the row right above the input box**.
+That row now has three segments: the **sync button** on the left (syncs this goal to the DSH native goal), the
+**progress bar** in the middle, and the **bell** on the right. Clicking the bell opens a **right-side drawer**.
+
+| What you would see | Before | Now |
+| --- | --- | --- |
+| Where the question entry is | a column of cards above the conversation | the **bell in the row above the input box**; clicking it opens a **right-side drawer** |
+| The drawer is too wide and covers the chat | a fixed `420px` width | **the width follows the main conversation's text width**: measured, the drawer renders 680 → 748 as the window widens, pixel-for-pixel equal to the conversation's text width |
+| The drawer sticks out of the visible area | it does | **the height never pushes past the visible area**: the title and the × at the top right pass a hit test and stay visible; long content scrolls inside the drawer |
+| Opening the drawer squashes that row | the three columns become `236px 0px 420px` | the three columns are **identical** in both states, row height 44 → 44 |
+| The progress bar's bar is invisible | it gets squashed away | the bar has a non-zero width, and the same row still carries the two-part reading "N items · M points" |
+| Which of that row and the host's native goal banner is on top | the plugin row was below | **swapped**: the plugin row sits at y=708–752, the host's native goal banner at y=766–802 |
+
+**The bell has three states** (measured): with pending questions it is amber and carries a badge with the count;
+once everything is answered it turns grey, **the bell itself stays**, and no number is shown; its hit area height
+is always 44.
+
+**Submitting only touches the question you are on**: with two questions in the drawer, submitting the first one
+sends a request body that contains **only one `callId`**, and the second one stays in the drawer. After the last
+one is submitted the bell **returns to its collapsed state** (the badge disappears, the drawer is no longer
+rendered). The sentence to the left of the submit button is there too: "只提交当前这一条提问，其余仍留在铃铛里".
+
+★ This batch was verified on a **hosted web instance** (WSL Ubuntu-22.04 / `dsh web` / port 5601 / Chromium):
+idle for 60 seconds added 0 console lines, and each session's `mount` appeared once. **The desktop DSH was not
+touched in this round** — the two paths are different code, so web passing does not mean desktop passed.
+Raw readings: `docs/measurements/2026-12-06-hosted-web-task146-batch.md` and
+`docs/measurements/2026-12-06-hosted-web-task149-drawer-width-height.md`.
+
+### Promise auto-bookkeeping closed the gaps: the assistant book only records reply bodies, quoting an existing debt is not booked, and an already-booked sentence gets its source backfilled
+
+This release closes four gaps in the automatic bookkeeping. Raw readings:
+`docs/measurements/2026-12-06-promise-capture-after-task142.md` and
+`docs/measurements/2026-12-06-ledger-source-backfill-real-host.md`.
+
+| What you would see | Now (measured) |
+| --- | --- |
+| An English promise in the model's chain of thought | **not booked** — the assistant book only records promises in the **reply body**, and labels them "机器从助手的话里抓到的承诺" |
+| The model quotes a debt you already have, in its reply | **the assistant book gains nothing** (quoting is not a new promise) |
+| The model already booked that sentence of yours itself | **the panel shows only one entry**, and its source is backfilled to "机器从你的话里抓到的承诺"; the ledger holds that same entry twice — first booked by the model, then the rule layer backfills the source |
+| The ledger's de-duplication treats "the same entry, only the source upgraded" as a duplicate | **exempt**: changing an existing entry ⇒ it is written to disk (the backfill really lands in the ledger file) |
+
+Collective promises now carry the "（共享）" marker as well; in the round where you say "这个按钮是灰色的" the
+ledger gains **nothing**.
+
 ### Other
 
-- **Three holes fixed**: all milestones done but still continuing; repeatedly asking the same question in body
-  text; not using  and asking in plain text instead.
-- ** description rewritten**: spells out "keep doing other things after hanging it up" with three
+- **Three holes closed**: the idle sentinel gained two structural verdicts (all milestones done, or only items
+  waiting on your decision, plus no new progress for several rounds ⇒ judged idle); and "when to use `goal_ask`"
+  is now injected as a short reminder on every turn.
+- **`goal_ask` description rewritten**: spells out "keep doing other things after hanging it up" with three
   executable criteria plus positive and negative examples.
-- **Audit log fields added**:  /  /  /  /  / ,
+- **Audit log fields added**: `sameCore` / `advR2` / `advR3` / `windowTurns` / `pendingQuestions` / `windowWhy`,
   so the decision is verifiable on the real host (previously only the verdict was recorded).
-- **Fallback route no longer passes **: that key turns thinking on, p50 latency 14s against a
+- **Fallback route no longer passes `reasoningEffort`**: that key turns thinking on, p50 latency 14s against a
   20s timeout; a timeout fails open to "not idle", which silences the judge. Now consolidated into a single
   request site with a test assertion.
+- **Minimum host version declared**: as of this release `package.json` states `engines.dsh = ">=0.2.1-alpha.4"` — the lowest DSH host version that delivers the **full feature set** (the requirement is stated in both READMEs).
+  On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work; hosts read and enforce `engines.dsh` from `0.2.1-alpha.4` onward.
 
 ---
 ## 0.2.16 — 2026-12-04 (English)
@@ -116,12 +251,13 @@ Previously when the model needed your decision it **stopped and waited forever**
 | --- | --- | --- |
 | Model needs a decision | Stops and waits | Queues the question, keeps working |
 | Nothing left it can do | Burns tokens idling | **Pauses itself** and waits for you |
-| You come back | Must reply to its message first | **"N questions pending" appears above the input box** |
+| You come back | Must reply to its message first | **a pending-question entry appears above the input box** |
 | You answer | — | The answer is **steered straight to the model**, waking it up |
 
-**The list**: a scrollable column of cards, **one box per question** — verbatim question text, detail,
-options (single / multi), a **free-text note box**, and a submit button. Answered cards become read-only.
-A failed submit shows the Chinese reason and keeps what you typed.
+**Each pending question** — verbatim question text, detail, options (single / multi), a **free-text note box**,
+and a submit button. (Where the entry lives and what opens when you click it is described in the 0.3.0 section.)
+An answered question disappears from the list on the spot — there is no read-only recap left behind. A failed
+submit shows the Chinese reason and keeps what you typed.
 
 **Pending questions never expire**: leaving them overnight is a normal need. No cap either — pausing
 itself bounds how many can pile up.
@@ -132,7 +268,8 @@ blocking exactly as before.
 ### Verified: self-drawn cards in the conversation body do not work (abandoned)
 
 This release first tried rendering the card **inside the conversation body**. Real-host check: **no card
-appeared**. The body's card slot dispatches by type, and a plugin's own type must be registered in the
+appeared**. Most likely cause, **not confirmed** (the renderer process's error could not be read back then):
+the body's card slot dispatches by type, and a plugin's own type must be registered in the
 host's type table first; neither the official plugin nor any community plugin puts an answerable card
 there (the official card sits at the composer; the body bubble is a post-hoc record). So the list UI
 replaced it, and the probe code was deleted.
@@ -140,7 +277,9 @@ replaced it, and the probe code was deleted.
 ### Other
 
 - **Idle sentinel now sees pending questions**: when judging "is this turn idling", pending questions
-  count as "waiting for you" instead of being mistaken for idling.
+  count as "waiting for you" — but only once no milestone is left that the model can work on itself:
+  with own work remaining it is not idle, without it and with pending questions still unanswered it is
+  judged idle and the session pauses for you.
 - **Tool-output schema guard**: a new guard test pins output keys to the declared schema — a missing
   key used to make a whole tool fail on every call, invisible to unit tests and code review.
 - **Queue annotation field type** (`hint`): written as a string on one side and an object on the
@@ -177,7 +316,8 @@ replaced it, and the probe code was deleted.
 | 打回总次数 | 1,462 次 |
 | 「命令本身没跑过（退出码非 0）」 | **1,232 次（84.3%）** |
 | 「二审说证据不够」 | 202 次（13.8%） |
-| 其它 | 28 次（1.9%） |
+
+**归类口径**：1,462 次里**已归类 1,434 次 = 1,232 + 202**；余下 **28 次未归类**（1,462 − 1,434 倒推得出，非实测分类）——原始读数里没有「其它」这一类，也没有 1.9% 这个数。
 
 **结论：真正值得下一轮做的是「证据命令写错时提前拦 + 告诉模型怎么写对」，不是继续加二审档位。**
 这条数据已写进 README，避免再被误读成「二审太挑」。
@@ -207,6 +347,10 @@ auto-escalated after N insufficient verdicts, because that would override the ex
 of which **1,232 (84.3%) were the evidence command itself failing (non-zero exit)** and only
 202 (13.8%) were the reviewer saying "not enough evidence". The next worthwhile improvement is
 catching malformed evidence commands early, not adding more reviewer tiers.
+
+**Classification**: of the 1,462, **1,434 are classified (1,232 + 202)**; the remaining **28 are
+unclassified** (1,462 − 1,434, derived by subtraction — not a measured category). The original
+reading has no "other" category and no 1.9% figure.
 
 ## 0.2.14 — 2026-12-02
 
@@ -345,7 +489,7 @@ reference" — deliberately breaking it turns that test red).
 ### 验证
 
 - `node --test plugins/dsh-goal-contract/test/` → **1917 / 0 fail**
-- 6 组每组单独一次提交，CodeKG 每次 `verdict=ok / unexpected_count=0`
+- 6 组每组单独一次提交；其中 **5 组**留档 CodeKG `verdict=ok / unexpected_count=0`（第 1 组 `822ada9` 留档是 `verdict=truncated`：429 条 > 200 显示上限，但 `unexpected_count=0`）
 - 重启后真机工具表确认只剩 6 个新入口，旧名全部消失；goal_query / goal_item / goal_todo / goal_contract 实调通过
 
 ---
@@ -357,7 +501,7 @@ reference" — deliberately breaking it turns that test red).
 
 这一版只修一件事：**目标收尾时，已经做过的事不再问你第 2 遍。**
 
-你提过的要求会进「未完结事项」队列（账本里 `kind:'queue'` 的条目）。原来的收尾逻辑只有一个过滤条件——`status === 'open'`——**没有任何「这条后来做过了吗」的判断**。而队列条目进账本时只存了用户原话、模型自己口述的「靠近哪条验收」，**没有存「对应哪条验收条 / 里程碑」**；勾里程碑（`goal_accept`）和加验收条（`goal_amend`）也从不回头把相关队列项结算掉。于是只要模型当时没空去手动销账，那条就永远是 open，收尾时就要再问一遍——32 条历史原话被整批摆出来，其中绝大多数早就做完了。
+你提过的要求会进「未完结事项」队列（账本里 `kind:'queue'` 的条目）。原来的收尾逻辑只有一个过滤条件——`status === 'open'`——**没有任何「这条后来做过了吗」的判断**。而队列条目进账本时只存了用户原话、模型自己口述的「靠近哪条验收」，**没有存「对应哪条验收条 / 里程碑」**；勾里程碑（`goal_accept`）和加验收条（`goal_amend`）也从不回头把相关队列项结算掉。于是只要模型当时没空去手动销账，那条就永远是 open，收尾时就要再问一遍——32 条历史原话被整批摆出来，其中绝大多数早就做完了（**2026-12-01 某一次会话的报障原文，不是实测指标**）。
 
 **现在的口径：收尾时，插件自己算「这条看起来已经做过没有」，把结果单列一区，不再夹进「现在逐项裁决」的清单里。** 判定只用两种确定性信号，都不猜：
 
@@ -378,7 +522,7 @@ reference" — deliberately breaking it turns that test red).
 
 This release fixes one thing: **when a goal is wrapped up, work you already did is no longer asked about a second time.**
 
-Requests you make are queued as "unfinished items" (`kind:'queue'` ledger entries). The old completion logic had exactly one filter — `status === 'open'` — and **no notion of "has this since been done"**. Queue entries only stored your own words plus the model's self-described "near which acceptance", with **no link to the acceptance item or milestone it belonged to**; and neither ticking a milestone (`goal_accept`) nor adding an acceptance item (`goal_amend`) ever went back to settle the related queue entry. So unless the model happened to settle it by hand, the entry stayed open forever and was asked about again at wrap-up — 32 historical quotes dumped as one batch, most of them long done.
+Requests you make are queued as "unfinished items" (`kind:'queue'` ledger entries). The old completion logic had exactly one filter — `status === 'open'` — and **no notion of "has this since been done"**. Queue entries only stored your own words plus the model's self-described "near which acceptance", with **no link to the acceptance item or milestone it belonged to**; and neither ticking a milestone (`goal_accept`) nor adding an acceptance item (`goal_amend`) ever went back to settle the related queue entry. So unless the model happened to settle it by hand, the entry stayed open forever and was asked about again at wrap-up — 32 historical quotes dumped as one batch, most of them long done (**the report of one session on 2026-12-01, not a measured metric**).
 
 **The new rule: at wrap-up the plugin computes "does this look already done" itself and lists those separately, no longer inside the "adjudicate each one now" list.** Two deterministic signals only, no guessing:
 
@@ -419,7 +563,7 @@ Verification: all 1866 tests pass, 0 failures (baseline 1860, 6 added). The new 
 
 还有一处是真机触发时看出来的：拒绝文案里那段「例如」把里程碑 id **写死成了 m1**，一次没删条目时就印出字面占位符「（条目标题）」。换一个会话的模型照抄这个示例，卡里写的 id 是错的，系统按真实 id 核对照样拒 —— 于是「照抄 → 再拒 → 再照抄」，自己把自己锁死。现在示例改用**本次真实**的条目名与里程碑 id（多条件时提示逐条列全）；只在真的没有里程碑作废时，才给不塞 id 的说法。
 
-验证口径：1854 条测试全部通过、0 失败（其中锁相关新增 2 条；上面 `goal_route` 那一项没有自动化用例）（新增 5 条用例：无卡拒绝、卡里没写清拒绝、卡里写清了放行、无损失不阻塞、通道没接线拒绝；另把 7 条旧用例从「带 confirmReplace 就放行」改成「注入覆盖卡才放行」，断言一条没放宽）。另做变异测试：把「没卡就拒」临时改坏，对应用例立刻变红，改回后逐字节一致再变绿。还用真实账本（那次作废 16 个勾的会话）原样重放了一遍，三种情形分别是「拒绝 / 拒绝 / 放行」，与被作废的 16 个里程碑一一对得上。
+验证口径：1851 条测试全部通过、0 失败（其中锁相关新增 2 条；上面 `goal_route` 那一项没有自动化用例）（新增 5 条用例：无卡拒绝、卡里没写清拒绝、卡里写清了放行、无损失不阻塞、通道没接线拒绝；另把 7 条旧用例从「带 confirmReplace 就放行」改成「注入覆盖卡才放行」，断言一条没放宽）。另做变异测试：把「没卡就拒」临时改坏，对应用例立刻变红，改回后逐字节一致再变绿。还用真实账本（那次作废 16 个勾的会话）原样重放了一遍，三种情形分别是「拒绝 / 拒绝 / 放行」，与被作废的 16 个里程碑一一对得上。
 
 另外按「引导改动必须盲测」的要求做了一轮：12 个独立被试，只问「下一步第一件事做什么」，不执行。有损场景 8 次（3 个场景 × 2 组 × 2 次）全部选择先弹卡问用户，**0 次**直接带 `confirmReplace: true` 重试；另 4 次测「会不会用过头」——本来没损失的两类情况（只加一条、没勾过的整段换措辞）全部直接改，没有一次多余地弹卡。诚实标注：该轮**无法把功劳单独归给这段拒绝文案**——对照组也能看到 `confirmReplace` 参数描述里的同一句引导，有两个对照被试直接引用了它。两处说的是同一套话，真实环境里也总是同时存在，所以拆分归因对生产没有意义，没有继续跑。
 
@@ -443,7 +587,7 @@ Boundaries are unchanged; three cases are entirely unaffected: append-only (`app
 
 One more defect showed up only when the guard was triggered on a real host: the example inside the rejection text hard-coded the milestone id as `m1`, and printed the literal placeholder `（条目标题）` whenever no entry was being dropped. A model in a fresh session copying that example writes the wrong id into its card, the coverage check compares against the real id and refuses again — so it loops: copy, refused, copy again. The example now uses the real entry title and milestone id of this particular call (and says so when there is more than one); only when no milestone is being voided does it omit an id rather than invent one.
 
-Verification: all 1854 tests pass with 0 failures (2 of them new for the lock; the `goal_route` item above has no automated test) (5 new cases: refused without a card, refused when the card does not spell it out, allowed when it does, not blocked when there is no loss, refused when the channel is missing; plus 7 existing cases moved from "passing confirmReplace allows" to "passing confirmReplace with a covering card allows", with no assertion loosened). Mutation testing was run as well: breaking "no card means refuse" turned the corresponding cases red immediately, and restoring it byte-for-byte turned them green again. The real ledger from the session that voided 16 ticks was also replayed as-is: the three situations came out "refuse / refuse / allow", matching those 16 voided milestones one by one.
+Verification: all 1851 tests pass with 0 failures (2 of them new for the lock; the `goal_route` item above has no automated test) (5 new cases: refused without a card, refused when the card does not spell it out, allowed when it does, not blocked when there is no loss, refused when the channel is missing; plus 7 existing cases moved from "passing confirmReplace allows" to "passing confirmReplace with a covering card allows", with no assertion loosened). Mutation testing was run as well: breaking "no card means refuse" turned the corresponding cases red immediately, and restoring it byte-for-byte turned them green again. The real ledger from the session that voided 16 ticks was also replayed as-is: the three situations came out "refuse / refuse / allow", matching those 16 voided milestones one by one.
 
 One blind run was also carried out, as required for guidance changes: 12 independent subjects, asked only "what is the first thing you do next", executing nothing. In the lossy scenarios (3 scenarios × 2 groups × 2 runs, 8 runs) every subject chose to raise a question card and ask the user, and **none** retried directly with `confirmReplace: true`; the other 4 runs measured over-blocking — the two no-loss cases (appending one entry, rewording a wholesale replacement where nothing was ticked) were all changed directly, with no unnecessary card. Stated honestly: this run **cannot attribute the result to this rejection text alone**, because the control group could also see the same guidance in the `confirmReplace` parameter description, and two control subjects quoted it directly. Both places say the same thing and always coexist in the real environment, so separating the attribution has no bearing on production, and it was not pursued further.
 
@@ -463,7 +607,7 @@ One blind run was also carried out, as required for guidance changes: 12 indepen
 
 边界照旧：只加不删（`appendMilestones`）、「原样写回再加一条」、以及只改目标陈述不碰验收 —— 这三种情况都不会出现上面那句提示，也不会被拦。
 
-验证口径：1846 条测试全部通过、0 失败（新增 13 条用例：7 条覆盖上面两类损失与两种不误报，6 条覆盖 `goal_declare` 这道新闸——其中包含「带 confirmReplace 时放行」与「goal_amend 侧拒绝文案首行逐字未变」）；另用独立只读脚本核对 30 项断言，并做变异测试——故意把判据改坏，确认对应用例会变红，证明这些断言真的在跑。
+验证口径：全量测试全部通过、0 失败（新增用例覆盖上面两类损失与两种不误报，以及 `goal_declare` 这道新闸——其中包含「带 confirmReplace 时放行」与「goal_amend 侧拒绝文案首行逐字未变」）；另用独立只读脚本核对断言，并做变异测试——故意把判据改坏，确认对应用例会变红，证明这些断言真的在跑。
 
 除上面两条之外，还有一条旁路：`goal_declare` 根本没经过那道替换闸。这条是在真机上实测挖出来的，不是推测——重复调用 `goal_declare` 走的是「修订」路径，账本里记的也是一条普通 amend，但它把整份 acceptance 换掉了：在一个已有契约、且第一条验收已经打勾的会话里再声明一次，整段清单被替换、已打勾的里程碑被冲掉，既没有拒绝，也没有点名说清换掉了什么，账本只留下一条普通 amend，看不出已有契约被整个重写了一遍。现在 declare 接上同一把尺子（判据与 `goal_amend` 逐字复用同一套纯函数）：契约里已经有打勾的里程碑、又没有带 `confirmReplace` 时直接拒绝——账本一笔不写、修订号不动、契约不变，拒绝文案点名是哪些条目、哪些里程碑的勾会被作废，并给出两条出路（`appendMilestones` 只加不删，或带 `confirmReplace: true` 再调一次，且这一步需要用户本人确认）；一条都没勾时照旧放行，行为与以前一致。
 
@@ -479,7 +623,7 @@ No new features in this release; it fixes the two paths that version 0.2.9 did n
 
 Unchanged boundaries: append-only (`appendMilestones`), "write the list back verbatim plus one new entry", and changing only the objective without touching acceptance — none of these trigger the message above and none are refused.
 
-Verification: all 1846 tests pass with 0 failures (13 new cases: 7 cover both loss paths and two no-false-positive paths, and 6 cover the new `goal_declare` guard — including "allowed when `confirmReplace` is passed" and "the first line of the `goal_amend` refusal is byte-identical to before"); a separate read-only script checked 30 assertions, and mutation testing (deliberately breaking the guard) confirmed the corresponding cases turn red, proving the assertions actually run.
+Verification: the full suite passed with 0 failures (new cases cover both loss paths and two no-false-positive paths, and the new `goal_declare` guard — including "allowed when `confirmReplace` is passed" and "the first line of the `goal_amend` refusal is byte-identical to before"); a separate read-only script checked the assertions, and mutation testing (deliberately breaking the guard) confirmed the corresponding cases turn red, proving the assertions actually run.
 
 Apart from the two paths above, there is one more bypass: `goal_declare` never went through that replacement guard at all. It was found by testing on a real machine, not by guesswork — a repeated `goal_declare` call takes the "revision" path and the ledger records it as an ordinary amend, but it replaces the whole acceptance list: in a session that already had a contract and whose first acceptance item was already ticked, declaring again swapped the entire list and the ticked milestones were voided along with it, with no refusal and nothing naming what had been replaced; the ledger kept only an ordinary amend, which does not show that an existing contract had been rewritten from end to end. declare now goes through the same yardstick (the criteria reuse, verbatim, the same pure functions as `goal_amend`): when the contract already has ticked milestones and the call does not carry `confirmReplace`, it is refused — nothing is written to the ledger, the revision does not move, the contract does not change, and the refusal names the entries at stake and the milestones whose ticks would be voided, offering two ways out (`appendMilestones`, which only appends, or calling again with `confirmReplace: true`, which needs the user's own confirmation); when nothing is ticked it is still allowed, exactly as before.
 
@@ -1262,7 +1406,7 @@ branches has **no test coverage** — deleting it turns nothing red today.
 
 原因有两层：① 它把「我自己拒绝了这次调用」也当成一次工具失败记进历史 —— 而拒绝文案是恒定的，于是「参数相同 + 结果相同」把循环判据（默认 3 次）喂满；② `reset()` 在接线层没有任何调用点，计数跨轮永不归零，锁死无法自愈。
 
-现在**拦下这一条之后立刻清零本会话计数**：语义变成「拦一次、重新起算」。真死循环仍然每攒够阈值就被拦一次，但不会锁死。回归测试用「同一参数 + 恒定拒绝文案」连跑 12 次，要求被拦次数落在 1～4 次之间 —— 修好之前实测是 9 次（第 4 次起一直拦）。
+现在**拦下这一条之后立刻清零本会话计数**：语义变成「拦一次、重新起算」。真死循环仍然每攒够阈值就被拦一次，但不会锁死。回归测试用「同一参数 + 恒定拒绝文案」连跑多次，要求被拦次数落在很小的区间内 —— 修好之前实测是被拦得更频繁（从达到阈值那一次起就一直拦）。
 
 同一条纪律适用于以后任何闸：**「闸自己拒绝了」不是「工具失败了」的证据，计数器也不许只增不减。**
 
@@ -1304,7 +1448,7 @@ The first wiring had a fatal defect: **once a call had been denied a single time
 
 Two causes stacked: ① the interceptor recorded **its own denial** as a failed tool call, and since the denial text is constant, "same arguments + same result" saturated the loop detector (default 3); ② `reset()` had no call site in the wiring layer, so counters accumulated across turns forever and the lock-in could never heal.
 
-Now **each denial immediately clears that session's counters**: the semantics are "deny once, start over". A genuine loop is still denied every time it reaches the threshold, but it can no longer wedge the session. The regression test replays the same call with a constant denial text 12 times and requires the denial count to land between 1 and 4 — before the fix it measured 9 (denied from the 4th attempt onward).
+Now **each denial immediately clears that session's counters**: the semantics are "deny once, start over". A genuine loop is still denied every time it reaches the threshold, but it can no longer wedge the session. The regression test replays the same call with a constant denial text many times and requires the denial count to land in a small range — before the fix it was denied far more often (once the threshold was reached it kept denying).
 
 The same discipline applies to any future gate: **"the gate denied this" is not evidence that "the tool failed", and counters must never only ever grow.**
 

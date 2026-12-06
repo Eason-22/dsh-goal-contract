@@ -1518,6 +1518,51 @@ export function normalizeDebtPayload(input) {
 }
 
 /**
+ * 这次写入是不是「改已有那一条」（而不是新增一条）？
+ *
+ * ★★ task-145：去重（{@link findDuplicateDebt}）的判重键 = 类型 + 归一化内容 + 本子 + 时间窗，
+ *   **不看 source**（source 只决定「哪一本」：'model' 与 'auto' 同属**用户**那一本）。
+ *   于是「同一条欠账、内容一个字没变、只把来源升成 'auto'」这次补记会被判成重复 ⇒
+ *   `append` 直接 return、**不写盘** ⇒ 面板上的来源标签永远变不了
+ *   （真机读数：2026-12-06 判据 2「规则层真机生效」不过 —— 面板上那条还写着「我记的」）。
+ *
+ * ★ 口径（本地确定性、纯函数；不调模型、不发网络、不起异步）：
+ *   **这次写下去，面板上那条会不会变？**
+ *   · 会变（内容改了 / 来源升级了）⇒ 这是「改那一条」⇒ **必须落盘**
+ *     （账本 append-only；同 id 的后一条由 reduceDebts 归并成同一条欠账，**不多出第二条**）。
+ *   · 不会变（内容与来源都一样）⇒ 就是一次**完全重复**的写入 ⇒ 照旧判重
+ *     （**防刷屏的去重一个字都不许削弱**：内容/来源/原话全都一样的重复写入仍然只留一条）。
+ *
+ * ★ 已清掉 / 已豁免的内容（`dup.closed`）⇒ **闭卷**，任何情况下都不许再写。
+ * ★ 账本里没有这个 id ⇒ 这是**新增**一条（不是改）⇒ 照旧判重。
+ * ★ 来源**只升不降**这条规矩由 reduceDebts 统一管：把 'auto' 降回 'model' 的写入
+ *   在投影里**不产生变化** ⇒ 这里判成「没变」⇒ 不落盘（标签不会被改回去，账本也不会长）。
+ *
+ * @param {any} dup {@link findDuplicateDebt} 的命中结果。
+ * @param {any[]} prior 账本已有条目（时间正序）。
+ * @param {any} entry 这次要写的条目。
+ * @returns {boolean} true = 这次是「改已有那一条」，不许被去重挡掉。
+ */
+function isDebtRevision(dup, prior, entry) {
+    if (dup?.closed === true) return false;
+    const id = String(entry?.debt?.id ?? '').trim();
+    if (id === '') return false;
+    const list = Array.isArray(prior) ? prior : [];
+    const before = reduceDebts(list).find((item) => String(item?.id ?? '') === id);
+    if (!before) return false;
+    // ★ 用**归一化后的载荷**算「写下去之后那条长什么样」—— 落盘的就是它；
+    //   不拿未归一化的入参去比（来源缺省会被补成 'model'，比出来的结论是假的）。
+    const payload = normalizeDebtPayload(entry?.debt);
+    if (!payload) return false;
+    const after = reduceDebts([
+        ...list,
+        { kind: 'owe', at: Number(entry?.at) || Date.now(), debt: payload },
+    ]).find((item) => String(item?.id ?? '') === id);
+    if (!after) return false;
+    return after.content !== before.content || after.source !== before.source;
+}
+
+/**
  * 内存端口（测试用）：进程内 Map，不落盘。
  * @returns {LedgerPort}
  */
@@ -2775,7 +2820,14 @@ export function createLedger(port, { logger = console } = {}) {
                     //   否则同一指纹每轮都会重生一条（waive 只是改状态，不留指纹）。
                     { closedContents: collectClosedDebtContents(prior) },
                 );
-                if (dup) {
+                // ★★ task-145：**「改已有那一条」不许被去重挡掉**（只改来源也要落盘）。
+                //   去重判的是「这次要不要**新增**一条」；而规则层补记那条承诺时
+                //   （模型先记过 ⇒ 来源从「我记的」升成「机器从你的话里抓到的承诺」）
+                //   是**改那一条**—— 内容一模一样时会被判成重复、append 直接 return、
+                //   **不写盘** ⇒ 面板上的来源标签永远不变（真机读数：2026-12-06 判据 2 不过）。
+                //   ★ 去重机制一个字没削弱：内容 / 来源 / 原话全都一样的重复写入**仍然只留一条**，
+                //     跨轮重复记账仍然挡着（见 isDebtRevision 的口径）。
+                if (dup && !isDebtRevision(dup, prior, entry)) {
                     return Object.freeze({ ...dup, deduped: true, mergedInto: dup?.debt?.id ?? '' });
                 }
             }

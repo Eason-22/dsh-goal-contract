@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
     IDLE_STOP_MESSAGE,
     describeMilestonesForJudge,
@@ -15,7 +18,21 @@ import {
     decideIdleAction,
     createIdlePolicyState,
     idleCodeEvidence,
+    // ★★★ 2026-12-06：空转哨兵的「节奏档位」（设置页那个下拉框）。
+    IDLE_RHYTHM_PROFILES,
+    IDLE_DEFAULT_RHYTHM_ID,
+    idleRhythmProfileById,
+    normalizeIdleRhythm,
+    setIdleRhythmProfile,
+    readIdleRhythmProfile,
+    writeIdleRhythmProfile,
+    idleRhythmConfigPath,
 } from '../src/idle-guard.js';
+
+// ★★ 2026-12-06：把本文件**钉在默认档**上 ——
+//   哨兵默认读「本机那份配置」，用户在自己机器上改过档位时不该影响这里的断言
+//   （每一档的行为都用显式的 rhythm 参数钉住，见下面各条）。
+setIdleRhythmProfile(IDLE_DEFAULT_RHYTHM_ID);
 
 /** 造一个只会吐固定文本的假模型。 */
 function fakeLlm(output) {
@@ -1172,63 +1189,187 @@ function idleVerdict(overrides = {}) {
     };
 }
 
-test('★★★ t57 策略：提示最多 2 次，两次之间有冷却间隔', () => {
+test('★★★ 策略：第3/4轮各提示一次（**不冷却**），第5轮拦截（用户 2026-12-06 拍板）', () => {
+    // ★ 口径：**连续没进展轮数**。
+    //   判定从第 3 轮才开始成立（detectFrom=3）⇒ 第 1、2 轮不是空转（continue）。
+    //   第 3 轮提示①、**第 4 轮提示②（两次之间不再冷却）**、第 5 轮四条件全中 ⇒ 停。
     const actions = [];
+    const hints = [];
     let state = null;
-    for (let i = 0; i < 4; i++) {
-        const p = decideIdleAction({ verdict: idleVerdict(), state, stopEnabled: true });
+    for (let round = 1; round <= 6; round++) {
+        const idle = round >= 3;
+        const p = decideIdleAction({
+            verdict: idle ? idleVerdict() : { idle: false },
+            state,
+            stopEnabled: true,
+            rhythm: 'r3-hint2-stop5',
+        });
         actions.push(p.action);
+        if (p.action === 'hint') hints.push(p.hintText);
         state = p.state;
     }
-    // ★ 第 1 次判定给提示；第 2 次冷却；第 3 次给第二次提示；第 4 次满足四条件 ⇒ 停。
-    assert.deepEqual(actions, ['hint', 'continue', 'hint', 'stop'], '★ 提示最多 2 次 + 冷却 + 四条件');
+    assert.deepEqual(
+        actions,
+        ['continue', 'continue', 'hint', 'hint', 'stop', 'continue'],
+        '★ 第3轮提示①、第4轮提示②（不冷却）、第5轮拦截、第6轮进升级冷却',
+    );
+    // ★ 强度：第 4 轮那一次**确实是第二次提示**（不是第一次被重发）。
+    assert.equal(hints.length, 2, '★ 提示恰好两次');
+    assert.ok(hints[0].startsWith('【空转提醒】'), '★ 第一次提示文案：' + hints[0]);
+    assert.ok(hints[1].startsWith('【空转提醒·第二次】'), '★ 第二次提示文案：' + hints[1]);
 });
 
-test('★★★ t57 策略：停止要同时满足四个条件（缺一不可）', () => {
+test('★★★ 策略：停止要同时满足四个条件（缺一不可）', () => {
+    // ★ 口径：**连续没进展轮数**（判定从第 3 轮成立 ⇒ 第 5 轮才可能停）。
     const run = (verdict, stopEnabled) => {
         const actions = [];
         let state = null;
-        for (let i = 0; i < 4; i++) {
-            const p = decideIdleAction({ verdict, state, stopEnabled });
+        for (let round = 1; round <= 5; round++) {
+            const idle = round >= 3;
+            const p = decideIdleAction({
+                verdict: idle ? verdict : { idle: false },
+                state,
+                stopEnabled,
+                rhythm: 'r3-hint2-stop5',
+            });
             actions.push(p.action);
             state = p.state;
         }
         return actions;
     };
     const base = idleVerdict();
+    // ★ 前四轮固定是：继续、继续、提示、提示（**不许**提前停）。
+    assert.deepEqual(run(base, true).slice(0, 4), ['continue', 'continue', 'hint', 'hint'], '★ 第5轮之前不许停');
     // ① stop 模式关掉 ⇒ 只升级、不停
-    assert.equal(run(base, false)[3], 'escalate', '★ stop 模式关掉 ⇒ 不许停');
+    assert.equal(run(base, false)[4], 'escalate', '★ stop 模式关掉 ⇒ 不许停');
     // ③ 没被确认 ⇒ 不许停
-    assert.equal(run(idleVerdict({ confirmation: 'none' }), true)[3], 'escalate', '★ 没确认 ⇒ 不许停');
+    assert.equal(run(idleVerdict({ confirmation: 'none' }), true)[4], 'escalate', '★ 没确认 ⇒ 不许停');
     // ④ 代码层面没证据 ⇒ 不许停
-    assert.equal(run(idleVerdict({ codeEvidence: { hasEvidence: false, signals: [] } }), true)[3], 'escalate', '★ 没代码证据 ⇒ 不许停');
+    assert.equal(run(idleVerdict({ codeEvidence: { hasEvidence: false, signals: [] } }), true)[4], 'escalate', '★ 没代码证据 ⇒ 不许停');
     // 四个条件全中 ⇒ 停
-    assert.equal(run(base, true)[3], 'stop', '★ 四条件全中 ⇒ 停');
+    assert.equal(run(base, true)[4], 'stop', '★ 四条件全中 ⇒ 停');
 });
 
-test('★★★ t57 策略：升级文案最多每 8 轮重复一次', () => {
+test('★★★ 策略：升级文案最多每 8 轮重复一次（间隔仍是 8，一轮都没改）', () => {
     const actions = [];
     let state = null;
-    for (let i = 0; i < 13; i++) {
-        const p = decideIdleAction({ verdict: idleVerdict(), state, stopEnabled: false });
+    for (let round = 1; round <= 13; round++) {
+        const idle = round >= 3;
+        const p = decideIdleAction({
+            verdict: idle ? idleVerdict() : { idle: false },
+            state,
+            stopEnabled: false,
+            rhythm: 'r3-hint2-stop5',
+        });
         actions.push(p.action);
         state = p.state;
     }
-    // 提示在第 1、3 次；升级在第 4 次；下一次升级最早在第 12 次（4 + 8）。
+    // 提示在第 3、4 轮；升级在第 5 轮；下一次升级最早在第 13 轮（5 + 8）。
     assert.deepEqual(
         actions.map((a, i) => (a === 'escalate' ? i + 1 : null)).filter((x) => x !== null),
-        [4, 12],
-        '★ 升级最多每 8 轮重复一次',
+        [5, 13],
+        '★ 升级最多每 8 轮重复一次（间隔 8 没改）',
     );
+    // ★ 强度：两次升级之间**整整 8 轮**没有升级。
+    assert.equal(actions.slice(5, 12).filter((a) => a === 'escalate').length, 0, '★ 第6~12轮不许再升级');
 });
 
 test('★★★ t57 策略：不是空转 ⇒ 提示计数归零（下次循环重新给两次机会）', () => {
     let state = null;
-    state = decideIdleAction({ verdict: idleVerdict(), state, stopEnabled: true }).state;
+    state = decideIdleAction({ verdict: idleVerdict(), state, stopEnabled: true, rhythm: IDLE_DEFAULT_RHYTHM_ID }).state;
     assert.equal(state.hintsUsed, 1);
-    const reset = decideIdleAction({ verdict: { idle: false }, state, stopEnabled: true });
+    const reset = decideIdleAction({ verdict: { idle: false }, state, stopEnabled: true, rhythm: IDLE_DEFAULT_RHYTHM_ID });
     assert.equal(reset.action, 'continue');
     assert.equal(reset.state.hintsUsed, 0, '★ 循环断了 ⇒ 提示计数归零');
+});
+
+// ── ★★★ 2026-12-06：空转哨兵的「节奏档位」（设置页那个下拉框）────────────────
+
+test('★★★ 节奏档位：四个选项的文案与默认档（用户 2026-12-06 逐字定稿）', () => {
+    assert.deepEqual(
+        IDLE_RHYTHM_PROFILES.map((one) => one.label),
+        [
+            '第2/3轮提示，第4轮拦截',
+            '第3/4轮提示，第5轮拦截',
+            '第4/5轮提示，第6轮拦截',
+            '第3轮起每轮提示，不拦截',
+        ],
+        '★ 四个选项的完整文案，一个字都不许差',
+    );
+    assert.equal(IDLE_DEFAULT_RHYTHM_ID, 'r3-hint2-stop5', '★ 默认档 = 第3/4轮提示，第5轮拦截');
+    assert.equal(idleRhythmProfileById(IDLE_DEFAULT_RHYTHM_ID).label, '第3/4轮提示，第5轮拦截');
+    // ★ 认不出来的 id ⇒ 回落默认档（fail-open：宁可回到用户拍板的那一档）。
+    assert.equal(idleRhythmProfileById('nope').id, IDLE_DEFAULT_RHYTHM_ID, '★ 认不出来 ⇒ 默认档');
+    assert.equal(idleRhythmProfileById('').id, IDLE_DEFAULT_RHYTHM_ID, '★ 空串 ⇒ 默认档');
+    assert.equal(normalizeIdleRhythm({ id: 'r4-hint2-stop6' }).label, '第4/5轮提示，第6轮拦截');
+    // ★ 「不拦截」那一档：拦不拦这件事必须写在档位里（界面靠它显示「只提醒」）。
+    assert.equal(IDLE_RHYTHM_PROFILES.filter((one) => one.stopEnabled === false).length, 1, '★ 只有一档不拦截');
+    assert.equal(IDLE_RHYTHM_PROFILES.find((one) => one.id === 'r3-hint-every-no-stop').stopEnabled, false);
+    // ★ 默认档**必须会拦**（不许替用户预设「不拦截」那一档生效）。
+    assert.equal(IDLE_RHYTHM_PROFILES.find((one) => one.id === IDLE_DEFAULT_RHYTHM_ID).stopEnabled, true);
+});
+
+test('★★★ 节奏档位：四个档位各自的逐轮行为（代码判出来的，不是手推的）', () => {
+    // ★ 每一档：连续没进展第 1..8 轮各发生什么。
+    const expected = {
+        'r2-hint2-stop4': ['continue', 'hint', 'hint', 'stop', 'continue', 'continue', 'continue', 'continue'],
+        'r3-hint2-stop5': ['continue', 'continue', 'hint', 'hint', 'stop', 'continue', 'continue', 'continue'],
+        'r4-hint2-stop6': ['continue', 'continue', 'continue', 'hint', 'hint', 'stop', 'continue', 'continue'],
+        'r3-hint-every-no-stop': ['continue', 'continue', 'hint', 'hint', 'hint', 'hint', 'hint', 'hint'],
+    };
+    assert.equal(IDLE_RHYTHM_PROFILES.length, 4, '★ 四个档位');
+    for (const profile of IDLE_RHYTHM_PROFILES) {
+        const actions = [];
+        let state = null;
+        for (let round = 1; round <= 8; round++) {
+            const idle = round >= profile.detectFrom;
+            const p = decideIdleAction({
+                verdict: idle ? idleVerdict() : { idle: false },
+                state,
+                stopEnabled: true,
+                rhythm: profile.id,
+            });
+            actions.push(p.action);
+            state = p.state;
+        }
+        assert.deepEqual(actions, expected[profile.id], '★ 档位「' + profile.label + '」的逐轮行为');
+    }
+});
+
+test('★★★ 节奏档位：写盘 → 读回 → 哨兵真读到（下拉框不是摆设）', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-rhythm-'));
+    try {
+        // ① 读不到 ⇒ 默认档（fail-open）。
+        assert.equal(readIdleRhythmProfile(dir).id, IDLE_DEFAULT_RHYTHM_ID, '★ 没有配置文件 ⇒ 默认档');
+        // ② 写进去。
+        const written = writeIdleRhythmProfile('r4-hint2-stop6', { stateDir: dir });
+        assert.equal(written.id, 'r4-hint2-stop6');
+        assert.ok(fs.existsSync(idleRhythmConfigPath(dir)), '★ 配置文件真的写出来了');
+        // ③ 读回来（读的是**盘上那份**）。
+        assert.equal(readIdleRhythmProfile(dir).id, 'r4-hint2-stop6', '★ 读回的就是写进去的那一档');
+        // ④ 哨兵按这一档跑（第4/5轮提示、第6轮拦截）。
+        const actions = [];
+        let state = null;
+        for (let round = 1; round <= 6; round++) {
+            const p = decideIdleAction({
+                verdict: round >= 4 ? idleVerdict() : { idle: false },
+                state,
+                stopEnabled: true,
+                rhythm: 'r4-hint2-stop6',
+            });
+            actions.push(p.action);
+            state = p.state;
+        }
+        assert.deepEqual(
+            actions,
+            ['continue', 'continue', 'continue', 'hint', 'hint', 'stop'],
+            '★ 哨兵按读回来的那一档跑',
+        );
+    } finally {
+        // ★ 恢复内存里那一档（别把这一条测出来的档位漏给后面的用例）。
+        setIdleRhythmProfile(IDLE_DEFAULT_RHYTHM_ID);
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('★★★ t57 代码证据：unwedge 四个信号都能算出来', () => {

@@ -144,3 +144,48 @@ test('★★ 豁免 / 已完成的内容，下一轮再提交不会被重记（�
   ]);
   assert.equal(fromDebts.size, 1, '★ 从欠账对象算闭卷集合：done 算，doing 不算');
 });
+
+// ── ⑦ task-145：防刷屏的去重**不许被削弱** ───────────────────────────────────
+//
+// ★ task-145 让「只改来源的那次补记」能落盘（账本层去重多了一个很窄的例外：
+//   同一条欠账、内容没变、但来源要升成 'auto' ⇒ 面板上那条会变 ⇒ 必须写进账本）。
+//   这一条钉住那个例外**不许变成「什么都写」**：
+//   内容 / 来源 / 原话全都一样的重复写入，**仍然只留一条**；
+//   跨轮重复记账（换个 id、内容来源原话都一样）**仍然挡着**。
+test('★★ task-145：内容/来源/原话全都一样的重复写入仍然只留一条（防刷屏去重没退化）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const same = (over) => OWE({
+    id: 'd1',
+    type: 'promise',
+    content: '把发布流程补齐。',
+    evidence: 'docs/x.md',
+    source: 'model',
+    at: Date.now(),
+    ...over,
+  });
+
+  const first = await ledger.append(same({}));
+  assert.equal(first.deduped, undefined, '★ 第一条正常写入');
+
+  // ① 内容 / 来源 / 原话全都一样的第二次写入 → 判重、不落盘。
+  const second = await ledger.append(same({}));
+  assert.equal(second.deduped, true, '★★ 完全相同的重复写入必须判重（不新增）');
+  assert.equal(second.mergedInto, 'd1', '★ 返回里要能看出合并到哪条');
+  assert.equal((await ledger.history('g1')).length, 1, '★★ 账本里只留一条（不许多出第二条）');
+
+  // ② 跨轮重复记账：换个 id、内容 / 来源 / 原话还是一样 → 仍然挡着。
+  const third = await ledger.append(same({ id: 'd2' }));
+  assert.equal(third.deduped, true, '★★ 跨轮重复记账仍然必须挡住');
+  assert.equal((await ledger.history('g1')).length, 1, '★★ 账本里仍然只留一条');
+
+  // ③ ★ 反证：只改来源的那次补记**要**落盘（这正是 task-145 修的那条）。
+  //   来源从 'model' 升成 'auto' ⇒ 面板上那条的来源标签会变 ⇒ 不许被去重挡掉。
+  const upgrade = await ledger.append(same({ source: 'auto' }));
+  assert.equal(upgrade.deduped, undefined, '★★ 只改来源的那次补记必须落盘（不许被判重挡掉）');
+  assert.equal((await ledger.history('g1')).length, 2, '★ 账本里多一条（append-only：改那一条靠后一条覆盖）');
+
+  // ④ ★ 再补一次同样的来源升级 → 面板上已经不会变了 ⇒ 照旧判重（不许每轮都长一条）。
+  const again = await ledger.append(same({ source: 'auto' }));
+  assert.equal(again.deduped, true, '★★ 来源已经升过之后，再写同样的就必须是重复（不许刷屏）');
+  assert.equal((await ledger.history('g1')).length, 2, '★★ 账本里仍然只有两条');
+});

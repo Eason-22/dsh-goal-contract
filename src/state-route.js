@@ -65,6 +65,16 @@ import {
     MAX_TEXT_REPEAT_THRESHOLD,
     MIN_STUCK_THRESHOLD,
 } from './stuck.js';
+// ★★ 2026-12-06：空转哨兵的「节奏档位」（设置页那个下拉框）。
+//   ★ 这一份配置**哨兵自己**读写（src/idle-guard.js）—— 判定与节奏都在那一个文件里，
+//     不经过 index.js（少一处耦合，改档位不用动主文件）。
+//   ★ 无循环依赖：idle-guard.js → sessionlog.js →（只用 node 内置模块）。
+import {
+    IDLE_DEFAULT_RHYTHM_ID,
+    IDLE_RHYTHM_PROFILES,
+    readIdleRhythmProfile,
+    writeIdleRhythmProfile,
+} from './idle-guard.js';
 
 // ════════════════════════════════════════════════════════════════════════════
 // ★★ t4：审批卡片的服务端接线（载荷带出「待拍板」+ 两种选择的写回）
@@ -144,6 +154,14 @@ export const NATIVE_SYNC_MAX_BODY_BYTES = 8 * 1024;
 export const CRITIC_CONFIG_ROUTE_PATH = '/api/dsh-goal-contract/critic-config';
 /** 轮次控制配置的**写路由**（面板「设置」子页签保存时 POST 它）。 */
 export const STUCK_CONFIG_ROUTE_PATH = '/api/dsh-goal-contract/stuck-config';
+/**
+ * 空转哨兵「节奏档位」的路由（2026-12-06 设置页那个下拉框）。
+ *
+ * ★ GET = 读当前选中哪一档（面板打开设置页时读一次）。
+ * ★ 写 = 走 STUCK_CONFIG_ROUTE_PATH 那个 POST（面板点「保存」时**一起**写），
+ *   免得为一个小开关多发一次请求。
+ */
+export const IDLE_RHYTHM_ROUTE_PATH = '/api/dsh-goal-contract/idle-rhythm';
 
 /**
  * **模型清单**只读路由的路径（宿主侧）。
@@ -2995,6 +3013,41 @@ export function createStateRouteHandler({
             }
         }
 
+        // ── 读取路由：GET /api/dsh-goal-contract/idle-rhythm ────────────────────
+        //   空转哨兵的「节奏档位」当前选中哪一档（设置页那个下拉框）。
+        //   ★ 与轮次控制那套配置**分开存**：这一份在空转哨兵自己的文件里
+        //     （src/idle-guard.js 读写）⇒ 哨兵读的就是同一个文件，改了立刻生效。
+        //   ★ 选项清单也由这里发（服务端是唯一出处）⇒ 界面与真实档位不可能对不上。
+        if (pathname === IDLE_RHYTHM_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method !== 'GET') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'GET');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            const options = IDLE_RHYTHM_PROFILES.map((one) => ({ id: one.id, label: one.label }));
+            try {
+                const current = readIdleRhythmProfile();
+                res.statusCode = 200;
+                return res.end(JSON.stringify({
+                    ok: true,
+                    rhythm: current.id,
+                    defaultRhythm: IDLE_DEFAULT_RHYTHM_ID,
+                    options,
+                }));
+            } catch (error) {
+                // ★ 读不到 ⇒ 回默认档（fail-open：面板照样能用，不挡用户）。
+                logger?.warn?.(`[dsh-goal-contract] 读空转哨兵节奏失败（回落默认档）: ${error?.message ?? error}`);
+                res.statusCode = 200;
+                return res.end(JSON.stringify({
+                    ok: false,
+                    rhythm: IDLE_DEFAULT_RHYTHM_ID,
+                    defaultRhythm: IDLE_DEFAULT_RHYTHM_ID,
+                    options,
+                }));
+            }
+        }
+
         // ── 写入路由：POST /api/dsh-goal-contract/stuck-config ────────────────
         //   ★ 2026-11-07：轮次控制的两个参数（连续几轮算卡住 / 卡住后做什么）
         //     原来只有 Config schema、面板没有 UI，用户在插件里改不到。
@@ -3056,14 +3109,43 @@ export function createStateRouteHandler({
                 if (parsedBody?.interrupt !== undefined && parsedBody?.interrupt !== null) {
                     patch.interrupt = parseInterruptPatch(parsedBody.interrupt, loadStuck()?.interrupt);
                 }
+                // ★★ 2026-12-06：空转哨兵的「节奏档位」（设置页那个下拉框）。
+                //   ★ 这一份**不走 updateStuckConfig**（那是轮次控制的配置）——
+                //     它落在空转哨兵自己的文件里（src/idle-guard.js 读写），
+                //     哨兵读的就是同一个文件 ⇒ 改了立刻生效。
+                //   ★ 「有值才传」：面板没送这一项 ⇒ 不动它（沿用现值）。
+                //   ★ 非法值**直接 400**：宁可报错，也不悄悄换成别的档位
+                //     （悄悄换 = 用户以为改了、其实没改）。
+                const rawRhythm = typeof parsedBody?.idleRhythm === 'string'
+                    ? parsedBody.idleRhythm.trim()
+                    : '';
+                if (rawRhythm !== '' && !IDLE_RHYTHM_PROFILES.some((one) => one.id === rawRhythm)) {
+                    res.statusCode = 400;
+                    return res.end(JSON.stringify({ ok: false, error: 'idle-rhythm-rejected' }));
+                }
                 const next = updateStuckConfig(patch);
                 if (!next || typeof next !== 'object') {
                     // 值不合法（threshold 不是 1~10 的整数 / action 不在三选一里）。
                     res.statusCode = 400;
                     return res.end(JSON.stringify({ ok: false, error: 'stuck-config-rejected' }));
                 }
+                // ★ 写空转哨兵的节奏档位（**先落盘、再改内存** ⇒ 哨兵下一轮判定就用新节奏）。
+                //   ★ **刻意不传 stateDir**：这一份固定放在插件的**默认**状态目录，
+                //     因为哨兵自己读它（哨兵拿不到组合层自定义的 stateDir）。
+                if (rawRhythm !== '') {
+                    const written = writeIdleRhythmProfile(rawRhythm, { logger });
+                    if (written === null) {
+                        res.statusCode = 500;
+                        return res.end(JSON.stringify({ ok: false, error: 'idle-rhythm-write-failed' }));
+                    }
+                }
                 res.statusCode = 200;
-                return res.end(JSON.stringify({ ok: true, stuck: { ...next } }));
+                return res.end(JSON.stringify({
+                    ok: true,
+                    stuck: { ...next },
+                    // ★ 回当前生效的节奏档位（面板拿它确认「真的写进去了」）。
+                    idleRhythm: readIdleRhythmProfile().id,
+                }));
             } catch (error) {
                 logger?.warn?.(
                     `[dsh-goal-contract] 轮次控制配置写入失败: ${error?.message ?? error}`,

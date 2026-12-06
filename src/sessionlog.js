@@ -215,7 +215,9 @@ export function lastTurnAssistantText(jsonl) {
  * @param {object} [options] 选项。
  * @param {string} [options.sessionsRoot] 会话根目录。
  * @param {(file: string) => Promise<Buffer>} [options.readFile] 读文件（测试可注入）。
- * @param {(buf: Buffer) => Buffer} [options.decompress] 解压（测试可注入）。
+ * @param {(buf: Buffer) => Buffer|string|Promise<Buffer|string>} [options.decompress]
+ *        解压（测试可注入）。默认走 `decompressSessionLog`：**逐帧解到底**，
+ *        不受 Node 版本的多帧语义影响（见该函数的注释：有些版本只解第一帧）。
  * @returns {Promise<{ turn: number, text: string, file: string | null }>}
  *          读不到时返回 `{ turn: -1, text: '', file: null }`，**从不抛错**。
  */
@@ -223,7 +225,7 @@ export async function readLastTurnAssistantText(sessionId, options = {}) {
     const {
         sessionsRoot = defaultSessionsRoot(),
         readFile = (file) => fsp.readFile(file),
-        decompress = (buf) => zstdDecompressSync(buf),
+        decompress = (buf) => decompressSessionLog(buf),
     } = options;
     const empty = { turn: -1, text: '', file: null };
     let file = null;
@@ -231,7 +233,9 @@ export async function readLastTurnAssistantText(sessionId, options = {}) {
         file = await findSessionLog(sessionId, sessionsRoot);
         if (file === null) return empty;
         const compressed = await readFile(file);
-        const jsonl = decompress(compressed).toString('utf8');
+        // ★ 默认的 decompress 是异步的（逐帧解）⇒ 必须 await；
+        //   注入的同步 decompress 照样能用（await 一个非 thenable 仍是它本身）。
+        const jsonl = (await decompress(compressed)).toString('utf8');
         const { turn, text } = lastTurnAssistantText(jsonl);
         return { turn, text, file };
     } catch {
@@ -256,7 +260,7 @@ export async function readLastTurnAssistantText(sessionId, options = {}) {
 // ★ 每一级的**形状契约**（照官方插件的实际用法逐条核过）：
 //   ① live         ctx.get('sessions').get(sessionId)?.snapshotEvents()
 //                  → Array<{type,seq,time,data}>（dsh-live-compact/index.js:1477、
-//                  dsh-mnemon/lib/index.js:8702 都这么用）
+//                  另一个官方记忆插件的 lib/index.js:8702 也这么用）
 //   ② sessionQuery ctx.get('sessionQuery').readSession(sessionId)
 //                  → { events, session, inheritedEventCount }
 //   ③ persistence  ctx.get('sessionPersistence').open(sessionId,'read')
@@ -301,19 +305,29 @@ function liveSessionsOf(ctx) {
 }
 
 /**
- * 解压会话日志（**容忍末尾没写完的那一帧**）。
+ * 解压会话日志（**多帧逐帧解到底**，并且**容忍末尾没写完的那一帧**）。
  *
- * ★ 为什么要有它（真机根因，2026-12-05 实测）：
- *   会话日志是宿主**边跑边追加**的 zstd 文件（实测：6313 条事件 = 2926 个 zstd 帧）。
- *   哨兵在「回合收尾那一刻」去读，正好撞上宿主正在写最后一帧 ⇒ 文件尾巴少几个字节
- *   ⇒ zstdDecompressSync 直接抛 "unexpected end of file"（实测：切掉 1 个字节就抛）
- *   ⇒ 整个文件读不出来 ⇒ 三轮窗口恒为空 ⇒ 方案 A 一次都没跑过
- *   （真机读数：审计流水 639 条里 windowTurns 全是 []，windowWhy 全是 window-too-few-rounds）。
- *   ★ 这里改成「丢掉没写完的尾巴、保留写完的部分」：
- *     前面那些帧是完整的（当前轮的 turn/start 与 goal 消息早几秒就写完了），
- *     所以窗口照样能凑够三轮。
- * ★ fail-open：实在解不出来（文件损坏 / 空文件 / 0 字节）⇒ 抛给调用方，
- *   由 readSessionEvents 兜住 ⇒ 放行（宁漏不误停）。
+ * ★★ 为什么必须逐帧解（2026-12-06 真机复现，这是「假结论」的根因）：
+ *   会话日志是**多帧 zstd 拼接**（真机实测：一个会话 76 帧；另一台机器 2926 帧）。
+ *   Node 自带的 zstd 解压**在部分版本上只解第一帧**就停：
+ *     · Node v24.15.0（WSL 实测）：zstdDecompressSync(3 帧拼接) 只解出第 1 帧
+ *       （43 字节 / 应为 120 字节）；**createZstdDecompress 流式同样只解第 1 帧**。
+ *     · Node v24.22.1（Windows 实测）：两者都能解出全部 3 帧。
+ *   ⇒ 结论：**不能依赖运行时的多帧语义，也不能靠流式**（流式在坏版本上一样坏）。
+ *     唯一稳的办法是**自己按 zstd 帧结构切帧、逐帧解、再拼起来**。
+ *   ★ 为什么这是「假结论」而不是「少读几条」：
+ *     只解第一帧 = 只解出会话头那一条 ⇒ 按日志统计「事件条数」恒为 **0 条**
+ *     ⇒ 会被误判成「事件没写进去 / 功能没生效」（上一轮就差点这么判）。
+ *
+ * ★ 为什么按「帧结构」切而不是按 magic 出现次数切：
+ *   magic（28 B5 2F FD）这 4 个字节**也会出现在压缩数据里** ⇒ 按出现次数切会切错。
+ *   帧是自描述的（RFC 8878）：帧头 + 若干数据块（块头 3 字节里带块长）+ 可选校验和
+ *   ⇒ 能算出每一帧的**确切边界**。
+ *
+ * ★ fail-open：文件是宿主**边跑边追加**的，尾巴常常是「没写完的半帧」。
+ *   ⇒ 逐帧解时**丢掉写坏的那一帧、保留前面写完的全部**；
+ *     实在解不出来（文件坏了 / 不是 zstd）⇒ **返回空串，不抛**
+ *     （调用方把它当成「这一轮没读到」，绝不让它把回合结束带崩）。
  *
  * @param {Buffer|Uint8Array} buf 压缩后的日志字节。
  * @returns {Promise<string>} 解压后的 JSONL 文本。
@@ -321,17 +335,51 @@ function liveSessionsOf(ctx) {
 export async function decompressSessionLog(buf) {
     const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf ?? []);
     if (bytes.length === 0) return '';
-    // 快路径：整个文件是完整的。
+    // ① 逐帧解：帧边界自己算 ⇒ 不依赖运行时的多帧语义（有些 Node 版本只解第一帧）。
+    const frames = splitZstdFrames(bytes);
+    if (frames.length > 0) {
+        const parts = [];
+        for (const frame of frames) {
+            try {
+                parts.push(zstdDecompressSync(bytes.subarray(frame.start, frame.end)));
+            } catch {
+                break; // 这一帧坏了（多半是没写完）⇒ 前面写完的照样要
+            }
+        }
+        if (parts.length > 0) {
+            const text = Buffer.concat(parts).toString('utf8');
+            // 整个 buffer 都是完整帧 ⇒ 不用再试别的解法。
+            if (frames[frames.length - 1].end >= bytes.length) return text;
+            // 尾巴还有没写完的字节 ⇒ 流式在「好版本」上能多读出那半帧的内容 ⇒ 取多的。
+            const streamed = await decompressZstdStream(bytes);
+            return streamed.length > text.length ? streamed : text;
+        }
+    }
+    // ② 兜底：切不出完整帧（第一帧就没写完 / 不是 zstd）⇒ 用 Node 自带的两种解法尽力而为。
     try {
         return zstdDecompressSync(bytes).toString('utf8');
-    } catch (error) {
-        const message = String(error?.message ?? error);
-        // ★ 只有「尾巴没写完」这一类才值得再试一次；别的错（文件坏了）直接抛。
-        if (!/unexpected end|end of file|end of input|corrupted|checksum/i.test(message)) throw error;
+    } catch {
+        // 落到流式
     }
-    // 慢路径：末尾有一帧没写完 ⇒ 流式解压，**保留报错之前已经解出来的部分**。
-    const chunks = [];
-    return await new Promise((resolve, reject) => {
+    try {
+        return await decompressZstdStream(bytes);
+    } catch {
+        // 落到空串
+    }
+    // ③ 文件坏了 / 不是 zstd ⇒ 返回空串，**不抛**。
+    return '';
+}
+
+/**
+ * 流式解压（**容忍尾巴没写完**：报错之前已经解出来的部分照样保留）。
+ *
+ * ★ 只当**兜底**用：实测有些 Node 版本的流式也只解第一帧（见上）。
+ *
+ * @param {Buffer} bytes 压缩后的字节。
+ * @returns {Promise<string>} 解压后的文本（解不出来就是空串）。
+ */
+function decompressZstdStream(bytes) {
+    return new Promise((resolve, reject) => {
         let stream;
         try {
             stream = createZstdDecompress();
@@ -339,11 +387,78 @@ export async function decompressSessionLog(buf) {
             reject(error);
             return;
         }
+        const chunks = [];
         stream.on('data', (chunk) => { chunks.push(chunk); });
         stream.on('error', () => { resolve(Buffer.concat(chunks).toString('utf8')); });
         stream.on('end', () => { resolve(Buffer.concat(chunks).toString('utf8')); });
         stream.end(bytes);
     });
+}
+
+/** zstd 帧 magic（RFC 8878 §3.1.1）：28 B5 2F FD。 */
+const ZSTD_FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
+/**
+ * 按 zstd 帧结构（RFC 8878）把字节切成**完整的帧**。
+ *
+ * ★ 帧结构：magic(4) + 帧头 + 数据块(每块 3 字节块头 + 块数据) + 可选校验和(4)。
+ *   帧头里：Frame_Header_Descriptor 1 字节（内容大小/单段/校验和/字典 ID 的标志）
+ *   + Window_Descriptor（单段帧没有）+ Dictionary_ID(0/1/2/4) + Frame_Content_Size(0/1/2/4/8)。
+ *
+ * @param {Buffer|Uint8Array} bytes 压缩后的字节。
+ * @returns {Array<{start: number, end: number}>} 每一帧的 [start, end) 区间（**只含完整帧**）。
+ */
+export function splitZstdFrames(bytes) {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? []);
+    const frames = [];
+    let off = 0;
+    while (off + 4 <= buf.length) {
+        // ① 帧头 magic
+        if (!buf.subarray(off, off + 4).equals(ZSTD_FRAME_MAGIC)) {
+            // 跳过帧（skippable frame，magic 0x184D2A50~0x184D2A5F）里没有数据。
+            const magic = buf.readUInt32LE(off);
+            if ((magic & 0xfffffff0) === 0x184d2a50) {
+                if (off + 8 > buf.length) break;
+                const next = off + 8 + buf.readUInt32LE(off + 4);
+                if (next > buf.length) break;
+                off = next;
+                continue;
+            }
+            break; // 不是帧头 ⇒ 到此为止（后面是垃圾 / 没写完）
+        }
+        // ② 帧头
+        const desc = buf[off + 4];
+        const fcsFlag = (desc >> 6) & 0x03;
+        const singleSegment = (desc & 0x20) !== 0;
+        const hasChecksum = (desc & 0x04) !== 0;
+        const dictIdFlag = desc & 0x03;
+        let p = off + 5;
+        if (!singleSegment) p += 1; // Window_Descriptor
+        p += [0, 1, 2, 4][dictIdFlag]; // Dictionary_ID
+        p += fcsFlag === 0 ? (singleSegment ? 1 : 0) : (1 << fcsFlag); // Frame_Content_Size
+        if (p > buf.length) break; // 帧头都没写完
+        // ③ 数据块：块头 3 字节（bit0=最后一块，bit2-1=类型，bit23-3=块长）
+        let last = false;
+        while (!last) {
+            if (p + 3 > buf.length) { p = -1; break; } // 块头被截断
+            const header = buf[p] | (buf[p + 1] << 8) | (buf[p + 2] << 16);
+            last = (header & 1) !== 0;
+            const type = (header >> 1) & 0x03;
+            const size = header >>> 3;
+            if (type === 3) { p = -1; break; } // 保留块类型 ⇒ 不是合法帧
+            p += 3 + size;
+            if (p > buf.length) { p = -1; break; } // 块数据被截断
+        }
+        if (p < 0) break; // 这一帧没写完 ⇒ 前面写完的照样要
+        // ④ 可选的内容校验和（4 字节）
+        if (hasChecksum) {
+            if (p + 4 > buf.length) break; // 校验和没写完 ⇒ 这帧不算完整
+            p += 4;
+        }
+        frames.push({ start: off, end: p });
+        off = p;
+    }
+    return frames;
 }
 
 /**

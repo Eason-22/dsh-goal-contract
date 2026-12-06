@@ -28,8 +28,8 @@
 //   ★ t57：数据源改**官方四级级联**（live → sessionQuery → persistence → 文件兜底），
 //     级联本体在 sessionlog.js 的 readSessionEvents 里（抄 dsh-cost-meter 的官方级联）。
 import { readSessionEvents } from './sessionlog.js';
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 
 /**
@@ -267,7 +267,16 @@ export async function judgeIdleTurn({
     //   剩下的都是需要我拍板的，并且最后还在向我提问让我拍板就识别为空转」。
     //   好处：绝大多数回合「还有自己能做的活」——结构一眼判完，**一次模型都不用调**；
     //   只有结构已经指向「空转」时才请模型复核（模型不可用就采信结构判定）。
-    const structural = structuralIdleVerdict({ milestones, lastAssistantText, pendingQuestions, noProgressRounds });
+    // ★ 空转哨兵的「节奏档位」（设置页下拉框）：**只**决定「从第几轮开始判空转」。
+    //   语义窗口（IDLE_WINDOW_ROUNDS）**永远是 3** ⇒ 判定口径一个字没动。
+    const rhythm = getIdleRhythmProfile();
+    const structural = structuralIdleVerdict({
+        milestones,
+        lastAssistantText,
+        pendingQuestions,
+        noProgressRounds,
+        detectFrom: rhythm.detectFrom,
+    });
     // ★★★ t57：代码层面的证据（unwedge 四个信号 + 本仓两条代码判据）——
     //   「先提示后停」那一层要靠它判断「该不该停」（条件④）。
     const codeEvidence = idleCodeEvidence({ rounds: roundHistory, structuralIdle: structural.idle === true });
@@ -569,10 +578,10 @@ function normalizeNoProgressRounds(value) {
  * ★ 保守优先（宁漏不误停）：只要还有一条里程碑是「未完成且不需要拍板」，就返回 idle:false。
  * ★ 纯函数、零 I/O、零模型，测试可直接覆盖。
  *
- * @param {{milestones?: Array<object>, lastAssistantText?: string, pendingQuestions?: Array<object>, noProgressRounds?: number}} input
+ * @param {{milestones?: Array<object>, lastAssistantText?: string, pendingQuestions?: Array<object>, noProgressRounds?: number, detectFrom?: number}} input
  * @returns {{idle: boolean, why: string}}
  */
-export function structuralIdleVerdict({ milestones = [], lastAssistantText = '', pendingQuestions = [], noProgressRounds = 0 } = {}) {
+export function structuralIdleVerdict({ milestones = [], lastAssistantText = '', pendingQuestions = [], noProgressRounds = 0, detectFrom = IDLE_NO_PROGRESS_ROUNDS_THRESHOLD } = {}) {
     const list = Array.isArray(milestones) ? milestones : [];
     const text = typeof lastAssistantText === 'string' ? lastAssistantText.trim() : '';
     const questions = Array.isArray(pendingQuestions) ? pendingQuestions : [];
@@ -582,7 +591,11 @@ export function structuralIdleVerdict({ milestones = [], lastAssistantText = '',
     //   没有新的 goal_ask 挂起、没有新的工具写入结果）。
     //   不传（默认 0）⇒ 下面两条新判据一律不触发 ⇒ 行为与改之前逐字一致（fail-open）。
     const rounds = normalizeNoProgressRounds(noProgressRounds);
-    const stuck = rounds >= IDLE_NO_PROGRESS_ROUNDS_THRESHOLD;
+    // ★★★ detectFrom = 「连续没进展到第几轮**才开始判空转**」（设置页下拉框的档位）。
+    //   默认值仍是 IDLE_NO_PROGRESS_ROUNDS_THRESHOLD（3）⇒ **不传时行为与改之前逐字一致**。
+    //   ★ 注意：语义窗口（IDLE_WINDOW_ROUNDS）**不跟着它走**，永远是 3
+    //     ⇒ 「模型判这几轮是不是同一件事」那一路的口径一个字都没改。
+    const stuck = rounds >= detectFrom;
     if (list.length === 0) return { idle: false, why: 'debug:struct-no-milestones' };
     const remainingMine = list.filter((m) => m && m.done !== true && m.needsHuman !== true);
     if (remainingMine.length > 0) return { idle: false, why: 'debug:struct-has-own-work' };
@@ -1326,10 +1339,209 @@ export function idleCodeEvidence({ rounds = [], structuralIdle = false } = {}) {
 
 /** 最多提示几次（unwedge 原文：Two hints at most）。 */
 export const IDLE_MAX_HINTS = 2;
-/** 两次提示之间的最小间隔（以「连续判定次数」计）。 */
-export const IDLE_HINT_COOLDOWN_ROUNDS = 2;
+/**
+ * 两次提示之间的最小间隔（以「连续判定次数」计）。
+ *
+ * ★★★ 2026-12-06 用户拍板：「第三轮和第四轮都提示，**不冷却**」⇒ 这里从 2 改成 0。
+ *   0 的意思：上一次提示之后，**下一次判定就可以再提示**（不再隔一轮）。
+ * ★ 只改**节奏**、不改**判定**：谁被判空转、判据是什么，一个字都没动。
+ */
+export const IDLE_HINT_COOLDOWN_ROUNDS = 0;
 /** 升级文案最多每几轮重复一次。 */
 export const IDLE_ESCALATE_REPEAT_ROUNDS = 8;
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★★ 空转哨兵的「节奏档位」（设置页「强制打断」组里的下拉框）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ★ 用户原话（2026-12-06）：「第三轮和第四轮都提示，不冷却，第五轮直接拦截。
+//   然后下拉框就按照轮次写清楚"第3/4轮提示，第5轮拦截"」。
+//
+// ★★ 只改**节奏**，不改**判定**（这一段是本单的红线，逐条记在这里）：
+//   · 语义窗口 IDLE_WINDOW_ROUNDS **永远是 3** ⇒ 判定口径一个字没动；
+//   · IDLE_STOP_MESSAGE 原文、fail-open、模型说不是就听模型、disarm 语义、
+//     语义判定那一路、structuralIdleVerdict 那条更快的既有路径 —— 全没动；
+//   · 升级后每 8 轮最多再拦一次（IDLE_ESCALATE_REPEAT_ROUNDS = 8）—— **四档共用，没动**；
+//   · 一个检测器、一个拦截都没关掉、没削弱（第 4 档「不拦截」只是**能被选到**，默认不选它）。
+//
+// ★ 档位怎么变成「第 N 轮」（这是本单最关键的一段推导）：
+//   档位只给三件事：
+//     ① detectFrom —— 连续没进展到第几轮**才开始判空转**（默认 3 = 与现状一致）；
+//     ② maxHints —— 提示几次（默认 2）；
+//     ③ hintCooldownRounds —— 两次提示之间隔几轮（默认 0 = 不冷却）；+ stopEnabled。
+//   提示轮与拦截轮是**推出来的**：判定从 detectFrom 那轮开始成立 ⇒
+//   第 1 次判定落在第 detectFrom 轮 ⇒ 提示① = 第 detectFrom 轮、
+//   提示② = 第 detectFrom+1 轮、提示用完后的那一轮 = 拦截轮
+//   ⇒ 正好就是选项文案里写的那一轮（detectFrom=3 ⇒ 第3/4轮提示、第5轮拦截）。
+//
+// ★ 为什么不把「第几轮提示/第几轮拦截」直接存进档位：
+//   那样要同时存 4 个数字（detectFrom / hint1 / hint2 / stop），
+//   任何一档写错都会让界面文案和真实行为对不上。
+//   现在只存 1 个数（detectFrom）+ 三个行为开关 ⇒ 界面文案是**算出来的**，不可能漂。
+
+/** 节奏档位清单（设置页下拉框的四个选项；文案由用户 2026-12-06 逐字定稿）。 */
+export const IDLE_RHYTHM_PROFILES = Object.freeze([
+    Object.freeze({
+        id: 'r2-hint2-stop4',
+        label: '第2/3轮提示，第4轮拦截',
+        detectFrom: 2,
+        maxHints: IDLE_MAX_HINTS,
+        hintCooldownRounds: IDLE_HINT_COOLDOWN_ROUNDS,
+        stopEnabled: true,
+    }),
+    Object.freeze({
+        id: 'r3-hint2-stop5',
+        label: '第3/4轮提示，第5轮拦截',
+        detectFrom: 3,
+        maxHints: IDLE_MAX_HINTS,
+        hintCooldownRounds: IDLE_HINT_COOLDOWN_ROUNDS,
+        stopEnabled: true,
+    }),
+    Object.freeze({
+        id: 'r4-hint2-stop6',
+        label: '第4/5轮提示，第6轮拦截',
+        detectFrom: 4,
+        maxHints: IDLE_MAX_HINTS,
+        hintCooldownRounds: IDLE_HINT_COOLDOWN_ROUNDS,
+        stopEnabled: true,
+    }),
+    Object.freeze({
+        id: 'r3-hint-every-no-stop',
+        label: '第3轮起每轮提示，不拦截',
+        detectFrom: 3,
+        // ★ 提示次数不限 ⇒ 从第 3 轮起**每一轮**都提醒。
+        // ★ stopEnabled=false ⇒ 这一档**永不拦截**（等于关掉空转哨兵的拦截）。
+        //   这类开关只有用户本人能选；默认档不是它（见 IDLE_DEFAULT_RHYTHM_ID）。
+        maxHints: Number.POSITIVE_INFINITY,
+        hintCooldownRounds: IDLE_HINT_COOLDOWN_ROUNDS,
+        stopEnabled: false,
+    }),
+]);
+
+/** 默认档（用户拍板的那一档）：第3/4轮提示，第5轮拦截。 */
+export const IDLE_DEFAULT_RHYTHM_ID = 'r3-hint2-stop5';
+
+/**
+ * 按 id 找档位；**认不出来 ⇒ 默认档**（fail-open：宁可回到用户拍板的那一档，也不要瞎猜一档）。
+ * @param {unknown} id 档位 id。
+ * @returns {object} 档位对象（冻结的）。
+ */
+export function idleRhythmProfileById(id) {
+    const key = typeof id === 'string' ? id.trim() : '';
+    for (const one of IDLE_RHYTHM_PROFILES) {
+        if (one.id === key) return one;
+    }
+    for (const one of IDLE_RHYTHM_PROFILES) {
+        if (one.id === IDLE_DEFAULT_RHYTHM_ID) return one;
+    }
+    return IDLE_RHYTHM_PROFILES[0];
+}
+
+/**
+ * 归一化：给 id / 给档位对象 ⇒ 档位对象；认不出来 ⇒ 默认档。
+ * @param {unknown} value id 字符串，或带 id 的对象。
+ * @returns {object} 档位对象。
+ */
+export function normalizeIdleRhythm(value) {
+    if (value && typeof value === 'object' && typeof value.id === 'string') {
+        return idleRhythmProfileById(value.id);
+    }
+    return idleRhythmProfileById(value);
+}
+
+/** 节奏配置的文件名（放在插件状态目录里）。 */
+export const IDLE_RHYTHM_FILE_NAME = 'idle-rhythm.json';
+
+/**
+ * 插件状态目录（默认那个）：`<DSH_HOME 或 ~/.dsh>/storages/dsh-goal-contract`。
+ *
+ * ★ 与 src/index.js 的 `resolveStateDir('')` **同一个算法**（DSH_HOME → ~/.dsh）。
+ *   刻意**不跟随**组合层自定义的 stateDir：这一份配置是**哨兵自己**读的，
+ *   哨兵拿不到那个自定义目录 ⇒ 跟着跑就会「改了不生效、重启回到默认档」。
+ * @returns {string}
+ */
+function defaultIdleStateDir() {
+    const env = typeof process.env?.DSH_HOME === 'string' ? process.env.DSH_HOME.trim() : '';
+    const home = env !== '' ? env : join(homedir(), '.dsh');
+    return join(home, 'storages', 'dsh-goal-contract');
+}
+
+/**
+ * 节奏配置的完整路径。
+ * ★ 两侧（面板写 / 哨兵读）**必须用同一个函数** —— 否则改了不生效。
+ * @param {string} [stateDir] 状态目录（不给就用默认那个）。
+ * @returns {string}
+ */
+export function idleRhythmConfigPath(stateDir = '') {
+    const dir = typeof stateDir === 'string' && stateDir.trim() !== ''
+        ? stateDir.trim()
+        : defaultIdleStateDir();
+    return join(dir, IDLE_RHYTHM_FILE_NAME);
+}
+
+/** 内存里当前生效的档位（写回成功时顺带更新 ⇒ 哨兵下一轮立刻用新的）。 */
+let currentRhythmId = '';
+
+/**
+ * 设置内存里当前生效的档位（不落盘；落盘走 writeIdleRhythmProfile）。
+ * @param {unknown} id 档位 id。
+ * @returns {object} 真正生效的档位。
+ */
+export function setIdleRhythmProfile(id) {
+    const profile = idleRhythmProfileById(id);
+    currentRhythmId = profile.id;
+    return profile;
+}
+
+/**
+ * 读回当前生效的档位（**fail-open**：读不到 / 形状不对 ⇒ 默认档，绝不因此不拦）。
+ * @param {string} [stateDir] 状态目录。
+ * @returns {object} 档位对象。
+ */
+export function readIdleRhythmProfile(stateDir = '') {
+    try {
+        const raw = readFileSync(idleRhythmConfigPath(stateDir), 'utf8');
+        const parsed = JSON.parse(raw);
+        const id = typeof parsed?.rhythm === 'string' ? parsed.rhythm : '';
+        return idleRhythmProfileById(id);
+    } catch {
+        return idleRhythmProfileById(IDLE_DEFAULT_RHYTHM_ID);
+    }
+}
+
+/**
+ * 写回档位（**先落盘、再改内存**；落盘失败 ⇒ 返回 null，调用方按「没改」处理）。
+ * @param {unknown} id 档位 id。
+ * @param {{stateDir?: string, logger?: any}} [options]
+ * @returns {object|null} 真正写进去的档位；写盘失败 ⇒ null。
+ */
+export function writeIdleRhythmProfile(id, { stateDir = '', logger = console } = {}) {
+    const profile = idleRhythmProfileById(id);
+    const file = idleRhythmConfigPath(stateDir);
+    try {
+        mkdirSync(dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        writeFileSync(tmp, `${JSON.stringify({ rhythm: profile.id }, null, 2)}\n`, 'utf8');
+        renameSync(tmp, file);
+    } catch (error) {
+        logger?.warn?.('[dsh-goal-contract] 空转哨兵节奏写盘失败（按没改处理）: ' + String(error?.message ?? error));
+        return null;
+    }
+    setIdleRhythmProfile(profile.id);
+    return profile;
+}
+
+/**
+ * 当前生效的档位：内存里有就用内存的（面板刚改过的）；没有就**读一次盘**并记下来。
+ * @param {string} [stateDir] 状态目录。
+ * @returns {object} 档位对象。
+ */
+export function getIdleRhythmProfile(stateDir = '') {
+    if (currentRhythmId !== '') return idleRhythmProfileById(currentRhythmId);
+    const profile = readIdleRhythmProfile(stateDir);
+    currentRhythmId = profile.id;
+    return profile;
+}
 
 /** 判定「被确认」的三种来源。 */
 export const IDLE_CONFIRM_MODEL = 'model';
@@ -1351,9 +1563,11 @@ export const IDLE_ACTION_STOP = 'stop';
  *   不写「否则会被停掉」这类拒绝式规则。
  *
  * @param {number} n 1 = 第一次提示；2 = 第二次提示；≥3 = 升级。
+ * @param {{unlimited?: boolean}} [options] unlimited = 「提示次数不限」那一档
+ *   （第 3 次起还在一直提醒 ⇒ 不能说「两次提醒也用完了」）。
  * @returns {string}
  */
-export function idleHintText(n) {
+export function idleHintText(n, { unlimited = false } = {}) {
     const index = Number(n) || 1;
     if (index <= 1) {
         return '【空转提醒】最近几轮看起来在重复同一件事，没有产生新的进展。'
@@ -1363,6 +1577,11 @@ export function idleHintText(n) {
         return '【空转提醒·第二次】已经提醒过一次，最近几轮仍然没有新的进展。'
             + '如果确实没有能做的事，请明确列出需要用户拍板的具体事项；'
             + '如果还有能做的事，请换一个动作继续。';
+    }
+    // ★ 「提示次数不限、不拦截」那一档：第 3 次起**还在一直提醒**，不换成升级文案。
+    if (unlimited) {
+        return '【空转提醒】还在重复同一件事，仍然没有新的进展。'
+            + '换个做法试试：做一件不一样的事，或者直接说清楚你在等什么、需要谁来拍板。';
     }
     return '【空转升级】已经连续多轮没有新的产出，两次提醒也用完了。'
         + '请立刻给出下一步：要么做一件能推进的事，要么明确说明需要用户拍板的具体事项。';
@@ -1380,12 +1599,19 @@ export function createIdlePolicyState() {
 /**
  * ★★★ 决定这一轮「命中空转之后做什么」。
  *
- * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean}} input
+ * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean, rhythm?: object|string|null}} input
  * @returns {{action: string, hintText: string, reason: string, state: object, conditions?: object}}
  */
-export function decideIdleAction({ verdict = null, state = null, stopEnabled = true } = {}) {
+export function decideIdleAction({ verdict = null, state = null, stopEnabled = true, rhythm = null } = {}) {
     const base = createIdlePolicyState();
     const st = { ...base, ...(state && typeof state === 'object' ? state : {}) };
+    // ★ 节奏档位（设置页下拉框）：调用方不传 ⇒ 用**当前生效**的那一档（读盘/内存）。
+    //   传了就用传的（测试与自测可以直接钉某一档）。
+    const profile = rhythm === null || rhythm === undefined
+        ? getIdleRhythmProfile()
+        : normalizeIdleRhythm(rhythm);
+    const maxHints = profile.maxHints;
+    const hintCooldown = profile.hintCooldownRounds;
     // ★ 不是空转 ⇒ 循环断了 ⇒ 提示计数归零（下一次循环重新给两次机会）。
     if (verdict?.idle !== true) {
         return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '不是空转', state: createIdlePolicyState() };
@@ -1395,29 +1621,35 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
     const hintsUsed = Math.max(0, Number(st.hintsUsed) || 0);
     const lastHintAt = Number.isFinite(st.lastHintAt) ? st.lastHintAt : -Infinity;
     const lastEscalateAt = Number.isFinite(st.lastEscalateAt) ? st.lastEscalateAt : -Infinity;
-    // ── ① 提示阶段：最多 2 次，两次之间有冷却间隔 ──
-    if (hintsUsed < IDLE_MAX_HINTS) {
-        if (n - lastHintAt < IDLE_HINT_COOLDOWN_ROUNDS) {
+    // ── ① 提示阶段：提示几次、两次之间隔几轮 —— **由档位决定** ──
+    //   ★ 默认档：提示 2 次、**两次之间不冷却**（冷却 0）⇒ 第 3、4 轮各提示一次。
+    if (hintsUsed < maxHints) {
+        if (n - lastHintAt < hintCooldown) {
             return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '提示冷却中', state: st };
         }
         st.hintsUsed = hintsUsed + 1;
         st.lastHintAt = n;
         return {
             action: IDLE_ACTION_HINT,
-            hintText: idleHintText(st.hintsUsed),
+            // ★ 「提示次数不限」那一档（每轮都提醒）不能套用「两次提醒也用完了」那句升级文案
+            //   ⇒ unlimited=true 时给「还在重复」的提醒文案。
+            hintText: idleHintText(st.hintsUsed, { unlimited: maxHints === Number.POSITIVE_INFINITY }),
             reason: '第 ' + st.hintsUsed + ' 次提示（连续判定 ' + n + ' 次）',
             state: st,
         };
     }
     // ── ② 提示用完 ⇒ 升级（最多每 8 轮重复一次）──
+    //   ★ IDLE_ESCALATE_REPEAT_ROUNDS **四档共用、没改**（用户没要求改这一条）。
     if (n - lastEscalateAt < IDLE_ESCALATE_REPEAT_ROUNDS) {
         return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '升级冷却中（每 ' + IDLE_ESCALATE_REPEAT_ROUNDS + ' 轮最多一次）', state: st };
     }
     st.lastEscalateAt = n;
     // ── ③ 停止的四个条件（**必须同时**成立）──
     const conditions = {
-        stopMode: stopEnabled !== false,
-        hintsUsed: st.hintsUsed >= IDLE_MAX_HINTS,
+        // ★ 「提示次数不限、不拦截」那一档 ⇒ 这一档的 stopMode 直接为 false
+        //   （用户自己选的那一档才这样；默认档 stopEnabled=true，不受影响）。
+        stopMode: stopEnabled !== false && profile.stopEnabled !== false,
+        hintsUsed: st.hintsUsed >= maxHints,
         confirmed: verdict?.confirmation === IDLE_CONFIRM_MODEL || verdict?.confirmation === IDLE_CONFIRM_STRUCTURAL,
         evidence: verdict?.codeEvidence?.hasEvidence === true,
     };

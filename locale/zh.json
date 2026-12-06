@@ -2,19 +2,5 @@
   "meta": {
     "title": "目标看板",
     "description": "展示会话的目标契约、本会话未完结事项与 append-only 变更台账；动作越界时给出可读的提示。"
-  },
-  "debts": {
-    "tab": "本会话未完结事项",
-    "types": {
-      "promise": "承诺",
-      "owed": "欠交付",
-      "loose-end": "尾巴",
-      "temp-file": "临时文件"
-    },
-    "states": {
-      "open": "还欠着",
-      "doing": "在做了",
-      "done": "清掉了"
-    }
   }
 }

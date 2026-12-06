@@ -32,10 +32,10 @@ import {
   DOCK_ROW_CLASS,
   DEFAULT_LEDGER_FILTER,
   GOAL_CONTRACT_CSS,
+  GOAL_DOCK_ROW_ENTRY_ID,
+  GOAL_DOCK_ROW_ENTRY_ORDER,
+  GOAL_DOCK_ROW_SLOT,
   // ★ task-15：composer.dock 那条「进度条」条目（没同步原生目标时也要有进度）。
-  GOAL_PROGRESS_ENTRY_ID,
-  GOAL_PROGRESS_ENTRY_ORDER,
-  GOAL_PROGRESS_SLOT,
   GOAL_STATUS_BADGES,
   GOAL_TAB_ID,
   GOAL_TAB_LABEL,
@@ -58,6 +58,7 @@ import {
   CRITIC_CONFIG_ERROR_TEXT,
   criticSaveErrorText,
   clampEffort,
+  createGoalDockRowEntry,
   createGoalPanel,
   // ★ task-15：composer.dock 那条「进度条」条目。
   createGoalProgressEntry,
@@ -68,7 +69,7 @@ import {
   formatChangeSummary,
   // ★★ task-16：契约「是不是全做完了」（按钮的「已完成 / 推进中」判据）。
   formatContractCompletion,
-  // ★ task-15：插件自己的进度读数（原生横幅在时不显示）。
+  // ★ task-15：插件自己的进度读数（task-166 起：原生横幅在时**照常显示**）。
   formatContractProgress,
   formatContractView,
   formatCriticCard,
@@ -195,23 +196,49 @@ test('注册 conversation.view：name / id / order / label', () => {
   }, ['slots', 'locale']);
   const registered = registerGoalContract(ctx, { createElement: () => null });
   assert.equal(registered, true);
-  // ★ 四处注册：页签 + 输入框那一行（同步按钮 + 待答问题清单入口）+ 进度条。
-  //   （左侧栏那条「欠账清单」入口**已删**：欠账清单收进「目标追踪」页签的子页签。）
+  // ★★ 2026-12-06（task-128 新界面）：输入框上方是**一个**「一行三段」条目
+  //   （同步按钮 ｜ 进度条 ｜ 铃铛 三段在**同一个容器**里），**不是**三个各自注册的槽位条目。
+  //   ★ 这条原来保护的是「三处注册（页签 + 同步按钮 + 待答入口 + 进度条各一条）」这个旧结构；
+  //     现在改成保护**新结构**：注入只有两个插槽 —— 页签 + 输入框上方那一行。
+  //   ★ 新结构本身的细节（id=dsh-goal-contract-dock-row / order=9 / 三段都在）下面逐条钉住。
   assert.deepEqual(injections, [
     'conversation.view',
     'conversation.input.dock',
-    // ★ T9：待答问题清单入口也挂 input.dock（输入框上方那一行，order=8）。
-    'conversation.input.dock',
-    // ★ task-15：进度条单开一条插槽（composer.dock）—— 不跟 input.dock 抢位置。
-    'conversation.composer.dock',
   ]);
-  assert.equal(registrations.length, 4);
+  assert.equal(registrations.length, 2, '页签 + 输入框上方那一行（同步按钮｜进度条｜铃铛）两处注册');
   const options = registrations[0].options;
   assert.equal(options.name, 'conversation.view');
   assert.equal(options.id, 'dsh-goal-contract');
   assert.equal(options.order, GOAL_TAB_ORDER);
   assert.equal(options.label(), '目标');
   assert.equal(typeof registrations[0].component, 'function');
+  // ★★ 新结构确实成立：输入框上方是**一个**「一行三段」条目
+  //   （id=dsh-goal-contract-dock-row、order=9），它内部是**三段**：同步按钮 ｜ 进度条 ｜ 铃铛。
+  //   ★ 渲染用的假 React（只建树，不跑副作用）—— 本文件不写命名辅助函数，一律内联常量。
+  const ReactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => [initial, () => {}],
+    useEffect: () => {},
+    useRef: (initial) => ({ current: initial }),
+  };
+  const dockRow = registrations.find((item) => item.options.id === GOAL_DOCK_ROW_ENTRY_ID);
+  assert.ok(dockRow, '必须注册「一行三段」条目');
+  assert.equal(dockRow.options.id, 'dsh-goal-contract-dock-row');
+  assert.equal(dockRow.options.name, GOAL_DOCK_ROW_SLOT);
+  assert.equal(dockRow.options.name, 'conversation.input.dock');
+  assert.equal(dockRow.options.order, GOAL_DOCK_ROW_ENTRY_ORDER);
+  assert.equal(dockRow.options.order, 9, 'order=9：排在宿主原生目标横幅 goal(10) 正上方');
+  assert.equal(typeof dockRow.options.label, 'function');
+  assert.equal(typeof dockRow.component, 'function', '那一行必须注册一个组件');
+  // ★ 三段都在**同一个容器**里（不是三个各自挂槽位的条目）。
+  //   （注册进来的那个组件是用「只建树」的假 React 造的，这里直接用工厂再造一份来渲染。）
+  const rowTree = createGoalDockRowEntry(ReactStub)({ sessionId: 's1' });
+  assert.equal(rowTree.props['data-role'], 'goal-dock-row', '那一行是「一行三段」那个容器');
+  assert.deepEqual(
+    (rowTree.children ?? []).map((child) => child.props?.['data-role']),
+    ['goal-dock-row-sync', 'goal-dock-row-progress', 'goal-dock-row-bell'],
+    '★ 三个子段都在同一个容器里：同步按钮 ｜ 进度条 ｜ 铃铛',
+  );
   // ★ 左侧栏**不再**有「欠账清单」：既没有图标条目，也没有 keyed 的正文。
   assert.ok(!injections.includes('sidebar.panellist'), '左侧栏不再注入图标条目');
   assert.ok(!injections.includes('main'), '左侧栏不再注入 keyed 正文');
@@ -262,7 +289,7 @@ test('★ 回归：没声明 locale 的 ctx 上注册也不许抛（只能用 ct
   }, ['slots']); // ← 故意不声明 locale
   const registered = registerGoalContract(ctx, { createElement: () => null });
   assert.equal(registered, true);
-  assert.equal(registrations.length, 4, '页签 + 同步按钮 + 待答问题清单入口 + 进度条，四处注册（左侧栏欠账入口已删）');
+  assert.equal(registrations.length, 2, '页签 + 输入框上方那一行（同步按钮｜进度条｜铃铛）两处注册（左侧栏欠账入口已删）');
   assert.equal(registrations[0].label(), '目标', '拿不到 locale 时用兜底文案');
 });
 
@@ -1474,10 +1501,41 @@ test('★ 视觉契约：字号只在 11 / 12 / 13 / 14 四档（源码与产物
   const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
   const artifact = fs.readFileSync(path.join(ROOT, 'dist', 'client.js'), 'utf8');
   const allowed = new Set(['11', '12', '13', '14']);
+  // ★★ 2026-12-06（task-128 新界面「一行三段 + 右侧抽屉」）：新增两个**非正文**字号，
+  //   各只许出现在**指定的那一个常量**里：
+  //     10px = 铃铛数字角标（16px 高的角标里的那个数字）；
+  //     16px = 抽屉右上角那个 × 符号（是个符号，不是正文文字）。
+  //   ★ 四档规则本身**没放松**：所有字号仍然必须落在 {11,12,13,14} ∪ {10,16} 里，
+  //     而且 10 / 16 **各只许出现一次、且必须就在指定的那个常量里** ——
+  //     换别处再写一个 10px / 16px 照样红（豁免不是万能口子）。
+  const exceptions = new Map([
+    ['10', { owner: 'bellBadgeStyle', why: '铃铛数字角标（16px 高的角标里的数字）' }],
+    ['16', { owner: 'drawerCloseStyle', why: '抽屉右上角 × 符号' }],
+  ]);
   for (const [name, text] of [['源码', source], ['产物', artifact]]) {
     const sizes = new Set([...text.matchAll(/fontSize:\s*'?(\d+)px'?/g)].map((match) => match[1]));
     for (const size of sizes) {
-      assert.ok(allowed.has(size), `${name} 里的字号 ${size}px 不在允许的四档里`);
+      const isStandard = allowed.has(size);
+      const exception = exceptions.get(size);
+      assert.ok(
+        isStandard || exception,
+        `${name} 里的字号 ${size}px 不在允许的四档里`,
+      );
+      if (!exception) continue;
+      // ★ 豁免的那一档：只许出现一次，且必须落在指定的那个常量里。
+      const occurrences = [...text.matchAll(new RegExp(`fontSize:\\s*'?${size}px'?`, 'g'))];
+      assert.equal(
+        occurrences.length,
+        1,
+        `${name} 里 ${size}px（${exception.why}）只许出现一次，实际 ${occurrences.length} 次`,
+      );
+      const ownerStart = text.indexOf(`const ${exception.owner} = {`);
+      assert.ok(ownerStart >= 0, `${name} 里找不到常量 ${exception.owner}（${size}px 的豁免挂不上了）`);
+      const ownerEnd = text.indexOf('};', ownerStart);
+      assert.ok(
+        occurrences[0].index > ownerStart && occurrences[0].index < ownerEnd,
+        `${name} 里 ${size}px 必须写在 ${exception.owner} 里（${exception.why}）`,
+      );
     }
     assert.ok(sizes.size > 0, `${name} 里确实有字号声明`);
   }
@@ -4028,12 +4086,17 @@ test('★ task-12 设置页外观：窄屏靠 flex 自适应（不许 fixed/abso
 //   「未同步目标到DSH官方目标横幅的时候，我也需要有进度在主会话输入框上方显示，
 //     也就是说只要有目标和里程碑，就会有进度条，不管是不是同步目标过来推进了」
 //
+// ★★★ task-166（用户 2026-12-06 拍板的新口径）：
+//   「原生横幅又不是进度条，何来两个进度提示的说法？？？原生横幅是纯文字啊。
+//     并且不是始终画，而是有目标和里程碑的时候才画，没有的时候不画」
+//   ⇒ 原生横幅在不在**不再**决定这条进度画不画。
+//
 // ★ 三态（这里逐条钉死）：
-//   ① 有契约 + 没有原生目标 → **显示**（`2/3 已完成`）；
-//   ② 有原生目标 → **不显示**（一个屏幕不许两个进度）；
-//   ③ 没有契约 → **不显示**（不许出现「0/0」）。
+//   ① 有契约 + 有可数的验收 → **显示**（`2/3 已完成`）；
+//   ② 原生目标横幅**在** → **照样显示**（横幅是纯文字，不是进度条）；
+//   ③ 没有契约 / objective 为空 / 没有可数的验收 → **不显示**（不许出现「0/0」）。
 
-test('★ task-15 进度条：注册在 conversation.composer.dock（order=10）', () => {
+test('★ task-15 进度条：搬进输入框上方那一行（同步按钮 ｜ 进度条 ｜ 铃铛），order=9', () => {
   const injections = [];
   const registrations = [];
   const ctx = cordisLikeCtx({
@@ -4044,49 +4107,40 @@ test('★ task-15 进度条：注册在 conversation.composer.dock（order=10）
     locale: { register: () => {}, bind: () => () => '目标' },
   }, ['slots', 'locale']);
   assert.equal(registerGoalContract(ctx, { createElement: () => null }), true);
-  // ★ 插槽名逐字钉死（官方 Slot 目录：conversation.composer.dock =「Ambient entries below the composer card」）。
-  assert.equal(GOAL_PROGRESS_SLOT, 'conversation.composer.dock');
-  assert.ok(injections.includes('conversation.composer.dock'), '必须注入 conversation.composer.dock 插槽');
-  // ★ 不许抢 input.dock 的位置（那里已经有同步按钮 + 原生目标横幅了）。
-  //   T9 又在 input.dock 上加了「待答问题清单」入口（order=8）——
-  //   那**不是**进度条：进度条仍然只挂 composer.dock。
+  // ★ 进度条不再单挂 composer.dock（它跟同步按钮、铃铛同在「一行三段」里）。
   assert.ok(
-    registrations.filter((item) => item.options.name === 'conversation.input.dock'
-      && item.options.id === 'dsh-goal-contract-progress').length === 0,
-    '进度条不许挤进 input.dock',
+    !injections.includes('conversation.composer.dock'),
+    '不再注入 conversation.composer.dock（进度条搬进那一行了）',
   );
-  assert.ok(
-    registrations.filter((item) => item.options.name === 'conversation.input.dock').length === 2,
-    'input.dock 上是同步按钮 + 待答问题清单入口两条（都不是进度条）',
+  const entry = registrations.find((item) => item.options.id === GOAL_DOCK_ROW_ENTRY_ID);
+  assert.ok(entry, '必须注册「一行三段」条目');
+  assert.equal(entry.options.name, GOAL_DOCK_ROW_SLOT);
+  assert.equal(entry.options.name, 'conversation.input.dock');
+  assert.equal(entry.options.order, GOAL_DOCK_ROW_ENTRY_ORDER);
+  assert.equal(entry.options.order, 9);
+  assert.equal(typeof entry.component, 'function', '「一行三段」必须注册一个组件');
+  // ★ input.dock 上只剩这一条（本插件的），原生目标横幅是宿主自己的。
+  assert.equal(
+    registrations.filter((item) => item.options.name === 'conversation.input.dock').length,
+    1,
+    'input.dock 上本插件只挂「一行三段」一条',
   );
-  const entry = registrations.find((item) => item.options.id === GOAL_PROGRESS_ENTRY_ID);
-  assert.ok(entry, '必须注册「进度条」条目');
-  assert.equal(entry.options.name, GOAL_PROGRESS_SLOT);
-  assert.equal(entry.options.order, GOAL_PROGRESS_ENTRY_ORDER);
-  assert.equal(entry.options.order, 10);
-  assert.equal(typeof entry.component, 'function', '进度条必须注册一个组件');
-  // ★ 进度条挂不上**不许**连累页签与同步按钮（每处注册各自 try/catch）。
-  const injections2 = [];
+  // ★ 那一行挂不上**不许**连累页签（每处注册各自 try/catch）。
   const registrations2 = [];
   const ctx2 = cordisLikeCtx({
     slots: {
       inject: (slot, callback) => {
-        injections2.push(slot);
-        if (slot === 'conversation.composer.dock') throw new Error('dock exploded');
+        if (slot === 'conversation.input.dock') throw new Error('dock exploded');
         callback();
       },
       register: (options, component) => { registrations2.push({ options, component }); return () => {}; },
     },
     locale: { register: () => {}, bind: () => () => '目标' },
   }, ['slots', 'locale']);
-  assert.doesNotThrow(() => registerGoalContract(ctx2, { createElement: () => null }), 'composer.dock 挂载失败不许抛');
+  assert.doesNotThrow(() => registerGoalContract(ctx2, { createElement: () => null }), 'input.dock 挂载失败不许抛');
   assert.ok(
     registrations2.some((item) => item.options.id === 'dsh-goal-contract'),
-    'composer.dock 挂了也不许连累「目标」页签',
-  );
-  assert.ok(
-    registrations2.some((item) => item.options.id === 'dsh-goal-contract-sync'),
-    'composer.dock 挂了也不许连累同步按钮',
+    'input.dock 挂了也不许连累「目标」页签',
   );
 });
 
@@ -4157,7 +4211,7 @@ test('★ task-15 进度条：没有里程碑的验收条按 1 条算（账本�
   assert.equal(one.text, '1/3 已完成');
 });
 
-test('★ task-15 进度条 m2：有原生目标 → 整条不渲染（节点数 0）', () => {
+test('★ task-166 进度条 m2：有原生目标 + 有契约 → 照常渲染（读数与没有原生目标时一致）', () => {
   const contract = {
     objective: '把进度条做出来',
     acceptance: [
@@ -4166,9 +4220,15 @@ test('★ task-15 进度条 m2：有原生目标 → 整条不渲染（节点数
       { title: 'A3', milestones: [{ id: 'm3', title: 'M3', done: false }] },
     ],
   };
-  // ★ 纯函数：有原生目标 → 返回 null（插件这条整体不显示）。
-  assert.equal(formatContractProgress(contract, { state: 'active' }, []), null);
-  // ★ 渲染层：节点数 = 0（一个屏幕不许两个进度）。
+  // ★ 纯函数：有原生目标 → **照样算得出**（用户 2026-12-06 拍板：横幅是纯文字，不是进度条）。
+  const withNative = formatContractProgress(contract, { state: 'active' }, []);
+  const withoutNative = formatContractProgress(contract, null, []);
+  assert.ok(withNative, '★★ 有契约 + 原生横幅在 → 有进度（不许再被藏起来）');
+  assert.deepEqual(withNative, withoutNative, '★★ 进度数字与「没有原生横幅时」逐字一致');
+  assert.equal(withNative.done, 2);
+  assert.equal(withNative.total, 3);
+  assert.equal(withNative.text, '2/3 已完成');
+  // ★ 渲染层：原生横幅在 ⇒ **照样画出来**（条形 + 读数都在）。
   const React = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useState: () => [{
@@ -4181,7 +4241,24 @@ test('★ task-15 进度条 m2：有原生目标 → 整条不渲染（节点数
   };
   const element = createGoalProgressEntry(React)({ sessionId: 's1' });
   const tree = element.type(element.props);
-  assert.equal(tree, null, '★ 有原生目标 → 这条不渲染（节点数 0）');
+  assert.notEqual(tree, null, '★★ 有原生目标 → 这条照样渲染（不再是不渲染）');
+  const nodes = [];
+  const stack = [tree];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (Array.isArray(node)) { for (const item of node) stack.push(item); continue; }
+    if (!node || typeof node !== 'object') continue;
+    if (node.props) nodes.push(node);
+    for (const child of node.children ?? []) stack.push(child);
+  }
+  const bars = nodes.filter((node) => node.props?.['data-role'] === 'goal-progress-bar');
+  assert.equal(bars.length, 1, '★ 界面上有且只有一条进度条');
+  assert.equal(bars[0].props.value, 2, '★ value = 已完成数（与没有原生横幅时一致）');
+  assert.equal(bars[0].props.max, 3, '★ max = 总数（与没有原生横幅时一致）');
+  assert.equal(bars[0].props['aria-label'], '2/3 已完成', '★ aria-label 就是那句读数');
+  const texts = nodes.filter((node) => node.props?.['data-role'] === 'goal-progress-text');
+  assert.equal(texts.length, 1, '★ 有一条读数文字');
+  assert.equal(texts[0].children.join(''), '2/3 已完成', '★ 读数逐字是「2/3 已完成」');
 });
 
 test('★ task-15 进度条：没有契约 → 整条不渲染（不许出现「0/0」）', () => {
@@ -4210,6 +4287,56 @@ test('★ task-15 进度条：没有契约 → 整条不渲染（不许出现「
   const element = createGoalProgressEntry(React)({ sessionId: 's1' });
   const tree = element.type(element.props);
   assert.equal(tree, null, '★ 没有契约 → 这条不渲染（节点数 0）');
+});
+
+test('★ task-166 进度条：没有契约 / objective 为空 ⇒ **仍然不画**（原生横幅在也一样不画）', () => {
+  // ★ 用户明确保留的旧规矩：没有契约、objective 为空、一条验收都没有 ⇒ 不画。
+  //   这一条与「原生横幅在不影响」是**两件事**：横幅在不影响，但没目标照样不画。
+  assert.equal(formatContractProgress(null, { state: 'active' }, []), null, '★ 没有契约 + 原生横幅在 → 不画');
+  assert.equal(
+    formatContractProgress({ objective: '   ', acceptance: [] }, { state: 'active' }, []),
+    null,
+    '★ objective 空 + 原生横幅在 → 仍然不画',
+  );
+  // ★ 关键：**有可数的验收**时再钉一次（否则「一条验收都没有」那条会把它兜住，钉不住 objective 守卫）。
+  assert.equal(
+    formatContractProgress({ objective: '   ', acceptance: [{ title: 'A1', milestones: [{ id: 'm1', title: 'M1' }] }] }, { state: 'active' }, []),
+    null,
+    '★ objective 空 + 有验收 + 原生横幅在 → 仍然不画（钉住 objective 那条守卫）',
+  );
+  assert.equal(
+    formatContractProgress({ objective: '有目标', acceptance: [] }, { state: 'active' }, []),
+    null,
+    '★ 一条验收都没有 + 原生横幅在 → 仍然不画（不许出现「0/0」）',
+  );
+  // ★ 渲染层：没契约 + 原生横幅在 ⇒ 这一拍不渲染。
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: () => [{
+      sessionId: 's1',
+      contract: null,
+      nativeGoal: { state: 'active' },
+      entries: [],
+    }, () => {}],
+    useEffect: () => {},
+  };
+  const element = createGoalProgressEntry(React)({ sessionId: 's1' });
+  const tree = element.type(element.props);
+  assert.equal(tree, null, '★ 没有契约 + 原生横幅在 → 这条不渲染（节点数 0）');
+  // ★ objective 空（但契约对象在、**且有可数的验收**）+ 原生横幅在 ⇒ 同样不渲染。
+  const React2 = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: () => [{
+      sessionId: 's1',
+      contract: { objective: '   ', acceptance: [{ title: 'A1', milestones: [{ id: 'm1', title: 'M1' }] }] },
+      nativeGoal: { state: 'active' },
+      entries: [],
+    }, () => {}],
+    useEffect: () => {},
+  };
+  const element2 = createGoalProgressEntry(React2)({ sessionId: 's1' });
+  const tree2 = element2.type(element2.props);
+  assert.equal(tree2, null, '★ objective 空 + 原生横幅在 → 这条不渲染（节点数 0）');
 });
 
 // ── task-16：「全做完」却还写「推进中」（2026-11-24 真机报障） ───────────────────
@@ -4336,14 +4463,13 @@ test('★ task-16 疑点 A：「已同步 · 推进中」与「N/M 项 · N/M �
     assert.ok(clientSource.includes('${milestoneDone}/${milestoneTotal} 点'), '★ 右半句的「点」读数出自本插件源码');
 });
 
-test('★ task-16 疑点 A：原生目标存在 + 有契约 → composer.dock 那条独立进度条节点数 0', () => {
-    // ★ 纯函数判据：有原生目标 → 整条不渲染（task-15 的 m2，一个屏幕不许两个进度）。
-    assert.equal(
-        formatContractProgress(TASK16_CONTRACT, { state: 'active' }, TASK16_ALL_DONE),
-        null,
-        '★ 有原生目标 → 插件这条进度条不显示',
-    );
-    // ★ 渲染层：节点数 = 0。
+test('★ task-16 疑点 A：原生目标存在 + 有契约 → 那条独立进度条**照常画**（读数与没有原生目标时一致）', () => {
+    // ★ 纯函数判据：有原生目标 → **照样算得出**（task-166：原生横幅是纯文字，不是进度条）。
+    const withNative = formatContractProgress(TASK16_CONTRACT, { state: 'active' }, TASK16_ALL_DONE);
+    const withoutNative = formatContractProgress(TASK16_CONTRACT, null, TASK16_ALL_DONE);
+    assert.ok(withNative, '★★ 有契约 + 原生横幅在 → 插件这条进度条照常画');
+    assert.deepEqual(withNative, withoutNative, '★★ 读数与「没有原生横幅时」逐字一致');
+    // ★ 渲染层：照样画出来（条形 + 读数都在）。
     const React = {
         createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
         useState: () => [{
@@ -4356,5 +4482,21 @@ test('★ task-16 疑点 A：原生目标存在 + 有契约 → composer.dock �
     };
     const element = createGoalProgressEntry(React)({ sessionId: 's1' });
     const tree = element.type(element.props);
-    assert.equal(tree, null, '★ 有原生目标 → 这条不渲染（节点数 0）');
+    assert.notEqual(tree, null, '★★ 有原生目标 → 这条照样渲染');
+    const nodes = [];
+    const stack = [tree];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (Array.isArray(node)) { for (const item of node) stack.push(item); continue; }
+        if (!node || typeof node !== 'object') continue;
+        if (node.props) nodes.push(node);
+        for (const child of node.children ?? []) stack.push(child);
+    }
+    const bars = nodes.filter((node) => node.props?.['data-role'] === 'goal-progress-bar');
+    assert.equal(bars.length, 1, '★ 界面上有且只有一条进度条');
+    assert.equal(bars[0].props.value, withNative.done, '★ value = 已完成数');
+    assert.equal(bars[0].props.max, withNative.total, '★ max = 总数');
+    const texts = nodes.filter((node) => node.props?.['data-role'] === 'goal-progress-text');
+    assert.equal(texts.length, 1, '★ 有一条读数文字');
+    assert.equal(texts[0].children.join(''), withNative.text, '★ 读数逐字是那句「N/M 已完成」');
 });

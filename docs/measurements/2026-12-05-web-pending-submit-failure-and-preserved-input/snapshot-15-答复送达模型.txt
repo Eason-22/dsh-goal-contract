@@ -1,0 +1,561 @@
+[p1 "0.3.0 验收演练目标声明 — DeepSeek Harness" | space "goal-contract-030-web"(1): 1 managed, 0 untracked — p1* "0.3.0 验收演练目标声明 — DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=198, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=199, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=200, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=201, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=202, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=203, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=204, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=205, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=206, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=207, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=208]
+                text "0.3.0 验收演练目标声明"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=209, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=210, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=211, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=212, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=213, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=214, loc=role:tab[name="目标追踪"]]
+              text "目标追踪"
+          button "更多会话视图" [ref=215, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container [ref=240]
+        container
+          text "请调用 goal_lifecycle 工具，action="declare"，为本次会话声明目标契约。 objective 用「web 端 0.3.0 验收演练」。 acceptance 写两条： 第 1 条 title「浮窗只留未答问题」，里程碑 m1「已答的问题不出现」、m2「已撤销的问题不出现」、m3「提交后当场消失」。 第 2 条 title「面板与进度条同源」，里程碑 m1「里程碑数一致」、m2「验收点数一致」。 只调 goal_lifecycle 这一个工具，调完把工具回执原样贴出来，不要再调别的工具。"
+          text "21:36"
+          button "复制" [ref=245]
+            svg_root
+          status
+            text "已完成"
+          button [ref=246]
+            text "已完成，用时"
+            text "3"
+            text "秒"
+            svg_root
+          container
+            button [ref=247]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "runtime-context"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "skill-catalog"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "time-context"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The user wants me to call goal_lifecycle with action=declare, with the specified objective and acceptance criteria. Only that tool, then paste the receipt verbatim."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_lifecycle · declare"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Paste the receipt verbatim."
+          paragraph
+            text "已声明目标契约，"
+            text "goal_lifecycle"
+            text "工具回执原文如下："
+          container
+            text "代码块"
+            button "自动换行" [ref=248]
+              svg_root
+            button "复制" [ref=249]
+              svg_root
+          text "目标契约已声明（revision 1）。目标：web 端 0.3.0 验收演练；验收：浮窗只留未答问题、面板与进度条同源。后续所有改动都要落在这份契约里；要改它请调用 goal_contract（action:"amend"）并写清理由。（未联动原生目标（disabled））"
+          paragraph
+            text "按你的要求，这一次只调用了"
+            text "goal_lifecycle"
+            text "这一个工具，没有再动其他工具。"
+          button "复制" [ref=250]
+            svg_root
+          button "好的回答" [ref=251]
+            svg_root
+          button "有问题的回答" [ref=252]
+            svg_root
+          button "在新对话中分支" [ref=253]
+            svg_root
+          button [ref=254, loc=role:button[name="用量 56.1K tok"]]
+            svg_root
+            text "用量 56.1K tok"
+          text "21:37"
+          text "请调用 goal_contract 工具，action="amend"，reason 写「删掉一个里程碑，验面板与进度条同源」。 acceptance 传两条： 第 1 条 title「浮窗只留未答问题」，里程碑只留 m1「已答的问题不出现」、m2「已撤销的问题不出现」（把 m3「提交后当场消失」删掉）。 第 2 条 title「面板与进度条同源」，里程碑 m1「里程碑数一致」、m2「验收点数一致」不变。 objective 保持「web 端 0.3.0 验收演练」不变。 只调 goal_contract 这一个工具，调完把回执贴出来。"
+          text "21:43"
+          button "复制" [ref=255]
+            svg_root
+          status
+            text "已完成"
+          button [ref=256]
+            text "已完成，用时"
+            text "5"
+            text "秒"
+            svg_root
+          container
+            button [ref=257]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The user wants me to amend the acceptance, removing m3 from the first acceptance entry. Since the model is fine with this — but wait: the first acceptance entry has milestones; have any been marked done? No, we just declared it. m3 isn't done. So no confirmReplace needed since only m3 is removed and it's not checked."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_contract · amend"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Paste the receipt verbatim. Also note the detector warning — it's a system-reminder; I shouldn't touch detectors. Nothing to report about being blocked. But the instruction says "检测器只有用户本人能关；认为误拦就报告" — I wasn't blocked, so nothing to report."
+          paragraph
+            text "goal_contract"
+            text "工具回执原文如下："
+          container
+            text "代码块"
+            button "自动换行" [ref=258]
+              svg_root
+            button "复制" [ref=259]
+              svg_root
+          text "目标契约已修订（revision 2，改动：acceptance）。理由：删掉一个里程碑，验面板与进度条同源"
+          unordered_list
+            list_item
+              text "第 1 条「浮窗只留未答问题」现有 m1「已答的问题不出现」、m2「已撤销的问题不出现」，m3「提交后当场消失」已删除；被删的 m3 此前未打勾，所以没有触发「冲掉已打勾里程碑」的拒绝。"
+            list_item
+              text "第 2 条「面板与进度条同源」的 m1「里程碑数一致」、m2「验收点数一致」原样保留。"
+            list_item
+              text "objective 未改动，仍是「web 端 0.3.0 验收演练」。"
+          paragraph
+            text "本次只调用了"
+            text "goal_contract"
+            text "一个工具。另外说明：本轮没有检测器拦截发生，因此无需误拦报告；轮次控制/自动续跑这类开关我不会去动。"
+          button "复制" [ref=260]
+            svg_root
+          button "好的回答" [ref=261]
+            svg_root
+          button "有问题的回答" [ref=262]
+            svg_root
+          button "在新对话中分支" [ref=263]
+            svg_root
+          button [ref=264, loc=role:button[name="用量 57.9K tok"]]
+            svg_root
+            text "用量 57.9K tok"
+          text "21:43"
+          text "请调用 goal_ask 工具挂起两个问题（分两次调用，每次 questions 只放一个）。 第 1 次：question 写「这次演练用哪个方案？」，options 写两个：label「用 A 方案」、label「用 B 方案」。 第 2 次：question 写「演练安排在哪个时段？」，options 写两个：label「上午」、label「下午」。 两个问题都要真的挂上：挂完不要自己回答，也不要在正文里写出这两个问题的答案。 只调 goal_ask 工具，把两次回执贴出来。"
+          text "21:50"
+          button "复制" [ref=265]
+            svg_root
+          status
+            text "已完成"
+          button [ref=266]
+            text "已完成，用时"
+            text "7"
+            text "秒"
+            svg_root
+          container
+            button [ref=267]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "time-context"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The system reminder claims I didn't handle the previous user message — but I did (I called goal_contract with amend). That's already handled. The 捕获 note appears to be a stale detector prompt. I should note that the previous request was already handled in the previous turn."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_ask · {"questions": [{"id": "plan-choice", "question": "这次演练用哪个方案？", "options": [{"label": "用 A 方案"}, {"label": "用 B 方案"}]}]}"
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_ask · {"questions": [{"id": "time-slot", "question": "演练安排在哪个时段？", "options": [{"label": "上午"}, {"label": "下午"}]}]}"
+          paragraph
+            text "两次调用的回执原文如下："
+          paragraph
+            text "第 1 次："
+          container
+            text "代码块"
+            button "自动换行" [ref=268]
+              svg_root
+            button "复制" [ref=269]
+              svg_root
+          text "问题已挂起（等用户回话；调用 id：call_00_dSMvKy6ipLIfztQfx8sD2273）"
+          paragraph
+            text "第 2 次："
+          container
+            text "代码块"
+            button "自动换行" [ref=270]
+              svg_root
+            button "复制" [ref=271]
+              svg_root
+          text "问题已挂起（等用户回话；调用 id：call_01_neLACerICRPk2pxN3nts7811）"
+          paragraph
+            text "两个问题都已经挂起，等用户回话。我没有自己作答，正文里也不写答案。"
+          paragraph
+            text "关于那条「捕获」提示，说上一轮的话没被处理 —— 这出现了误报：你让我删掉「提交后当场消失」这个里程碑，我已经照办，调用"
+            text "goal_contract"
+            text "的"
+            text "amend"
+            text "把契约改成了第二版，并贴出了回执。所以这句不属于「还没处理的新问题」，不重复记账，也不往待办里塞重复条目。当前契约就是删除「提交后当场消失」里程碑之后的那一版。"
+          paragraph
+            text "另外：本轮没有检测器拦截发生，无需误拦报告；轮次控制和自动续跑这类开关不会去动。"
+          button "复制" [ref=272]
+            svg_root
+          button "好的回答" [ref=273]
+            svg_root
+          button "有问题的回答" [ref=274]
+            svg_root
+          button "在新对话中分支" [ref=275]
+            svg_root
+          button [ref=276, loc=role:button[name="用量 61.4K tok"]]
+            svg_root
+            text "用量 61.4K tok"
+          text "21:50"
+          button [ref=277, loc=role:button[name="收到执行请求 21:51"]]
+            svg_root
+            text "收到执行请求"
+            text "21:51"
+            svg_root
+          status
+            text "已完成"
+          button [ref=278]
+            text "已完成，用时"
+            text "30"
+            text "秒"
+            svg_root
+          container
+            button [ref=279]
+              container
+                svg_root
+                svg_root
+              text "已调用工具，执行了命令，已读取文件"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The user answered plan-choice: "用 A 方案" with note "先按 A 方案走". The second question (time slot) is unanswered — don't ask again."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_ask · {"voidCallIds": ["call_00_dSMvKy6ipLIfztQfx8sD2273"]}"
+              button
+                svg_root
+                svg_root
+                text "运行命令"
+                text "List workspace root contents"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The 捕获 refers to a previous message that I already fully handled (I called goal_ask twice and pasted both receipts). That's a false positive again."
+              button
+                svg_root
+                svg_root
+                text "读取"
+                button [ref=280]
+                  text "web-test-b-report.md"
+              button
+                svg_root
+                svg_root
+                text "读取"
+                button [ref=281]
+                  text "README.md"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Key facts:"
+              button
+                svg_root
+                svg_root
+                text "运行命令"
+                text "Check installed DSH version"
+              button
+                svg_root
+                svg_root
+                text "运行命令"
+                text "Probe running web GUI and main bundle name"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The installed DSH is 0.2.2-rc.2 — not 0.3.0. The running web GUI returns 401 (needs auth cookie)."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_contract · amend"
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · round"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Round call failed because `what` isn't accepted for round. Retry without `what`."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · round"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Now report. Also handle the 捕获 hook with a plain-language sentence — but the captured message was the goal_ask one, already handled last turn. I'll state that briefly."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_ask · {"questions": [{"id": "version-gap", "question": "本机现在装的是 0.2.2 版，不是这次要验收的 0.3.0 版。这个演练先怎么走？", "detail": "我查过了：本机安装的就是 0.2.2-rc.2，打开的网页也要登录才能看，工作目录里也没有 0.3.0 的程序文件。所以现在没办法真的去验「0.3.0 的浮窗和进度条」。选一个方向我就接着干：装 0.3.0（会改动本机环境）／就先按现有版本练手（结论不算 0.3.0 的）／你告诉我 0.3.0 在哪里。", "options": [{"label": "先按现有 0.2.2 版练手", "description": "不动本机环境，先把验收流程走一遍，但这轮结论不能当成 0.3.0 的验收结果。"}, {"label": "装 0.3.0 再做", "description": "会升级本机安装的版本，装好之后才能真正验 0.3.0。"}, {"label": "我告诉你 0.3.0 在哪里", "description": "你给一个地址或目录，我直接去那里验，不动本机安装。"}]}]}"
+          container
+            paragraph
+              text "这一轮我没有重复上一轮的动作，做了三件能真正推进的事："
+            paragraph
+              text "1. 你答的「先按 A 方案走」已经落进契约文档"
+            unordered_list
+              list_item
+                text "已作废那条你已经回答过的挂起问题（调用 id"
+                text "call_00_dSMvKy6ipLIfztQfx8sD2273"
+                text "），回执："
+                text "已作废 1 条挂起的问题"
+                text "。"
+              list_item
+                text "A 方案的选择和备注已写进目标执行文档，回执："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=282]
+                    svg_root
+                  button "复制" [ref=283]
+                    svg_root
+              text "目标契约已修订（revision 3，改动：无实质变化）。理由：把方案选择与环境事实写进目标执行文档（目标执行文档已写入：.../plugins/dsh-goal-contract/data/session-b2d10991-.../exec-doc.md）"
+            paragraph
+              text "2. 只读核查了「0.3.0」到底在不在本机"
+              text "—— 结果是个真问题："
+            unordered_list
+              list_item
+                text "本机安装的 DSH 是"
+                text "0.2.2-rc.2"
+                text "，不是 0.3.0；"
+              list_item
+                text "运行中的 Web GUI 访问"
+                text "/"
+                text "返回 401，要登录态才能看；"
+              list_item
+                text "工作区"
+                button "README.md" [ref=284]
+                  svg_root
+                  text "test 目录"
+                text "里只有"
+                button "README.md" [ref=285]
+                  svg_root
+                  text "README"
+                text "、"
+                button "hello.txt" [ref=286, loc=role:button[name="hello.txt"]]
+                  svg_root
+                  text "hello.txt"
+                text "、"
+                button "web-test-b-report.md" [ref=287]
+                  svg_root
+                  text "旧冒烟记录"
+                text "，没有 web 0.3.0 的源码或产物；那份旧记录里跑的还是 0.2.2-rc.2。"
+            paragraph
+              text "也就是说："
+              text "这次要验的 0.3.0 目前不在这台机器上"
+              text "，两条验收现在没法真的跑出证据。我把这轮记了账："
+              text "第 1 轮已记账：确认演练环境是否具备 → progressed"
+              text "。"
+            paragraph
+              text "3. 这个卡点需要你拍板，已挂成问题等你回来"
+              text "（不是正文里干问）："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=288]
+                    svg_root
+                  button "复制" [ref=289]
+                    svg_root
+              text "问题已挂起（等用户回话；调用 id：call_00_LgkvQKHG5aq44aCcJBDj0664）"
+            paragraph
+              text "三个方向：先拿 0.2.2 练流程 / 装 0.3.0 再验 / 你给 0.3.0 的位置。另外「演练时段」那条问题仍在等你，我不再重复问。"
+            paragraph
+              text "没回答的问题不会被我瞎填：四个里程碑一个都还没打勾，因为现在拿不出能核对的证据。关于那条「捕获」提示说我没处理挂问题的指令 —— 这是误报，那两个问题上一轮就已经挂上了，两个调用 id 都还在待答清单里，所以不重复挂、也不重复记。"
+          container
+            button "复制" [ref=290]
+              svg_root
+            button "好的回答" [ref=291]
+              svg_root
+            button "有问题的回答" [ref=292]
+              svg_root
+            button "在新对话中分支" [ref=293]
+              svg_root
+            container
+              button [ref=294, loc=role:button[name="用量 256K tok"]]
+                svg_root
+                text "用量 256K tok"
+              text "21:51"
+        container
+          container
+            button "已创建目标，点此开启同步：本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）" [ref=230]
+              svg_root
+              text "已创建目标，点此开启同步"
+            container
+              progressindicator "0/2 项 · 0/4 点"
+              text "0/2 项 · 0/4 点"
+          container
+            container [ref=231]
+              container
+                textfield "发消息或创建任务, / 调用指令, @ 文件或对话" [ref=232, loc=role:textbox[name="发消息或创建任务, / 调用指令, @ 文件或对话"]]
+                text "发消息或创建任务, / 调用指令, @ 文件或对话"
+              container
+                container
+                  button "添加文件或调用指令" [ref=233, loc=css:button[aria-label="添加文件或调用指令"]]
+                    svg_root
+                  button "访问模式，当前：工作区内修改" [ref=234, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                    svg_root
+                    text "工作区内修改"
+                    svg_root
+                container
+                  button "选择模型，当前 DeepSeek-V4.1-Flash，推理等级 High" [ref=235, loc=css:button[aria-label="选择模型，当前 DeepSeek-V4.1-Flash，推理等级 High"]]
+                    text "DeepSeek-V4.1-Flash"
+                    text "High"
+                    svg_root
+                  button "发送消息" [ref=236, loc=css:button[aria-label="发送消息"]]
+                    svg_root
+            container
+              button "4 轮 13 步 · 239 tok/s" [ref=237, loc=css:button[aria-label="4 轮 13 步 · 239 tok/s"]]
+                svg_root
+                container
+                  text "4 轮 13 步"
+                  text "·"
+                  text "239 tok/s"
+              button "431K tok · 缓存命中 92%" [ref=238, loc=css:button[aria-label="431K tok · 缓存命中 92%"]]
+                svg_root
+                container
+                  text "431K tok"
+                  text "·"
+                  text "缓存命中 92%"
+              container
+                container "0/4 已完成"
+                text "0/4 已完成"
+              button "上下文已用 4%" [ref=239, loc=css:button[aria-label="上下文已用 4%"]]
+                svg_root
+                text "4%"

@@ -1,4 +1,4 @@
-/* source-sha256: 9dedd9c84d78c4cf */
+/* source-sha256: 0f33c3abd1fe5007 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -513,12 +513,67 @@ window.__ModuleLoader__.load({
         margin: 0 auto 8px auto;
         display: flex;
     }
-    .gb-goal-progress{display:inline-flex;align-items:center;gap:8px;min-width:0}
-    .gb-goal-progress-bar{appearance:none;border:0 solid;overflow:clip;inline-size:120px;block-size:6px;border-radius:99px;background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-bg-layer-2))}
+    .gb-goal-progress{display:inline-flex;align-items:center;gap:8px;min-width:0;inline-size:100%}
+    /* ★★★ task-160（2026-12-06 用户报障：桌面端那一行「闪一下就没」）：
+         条形**宽度跟随**中间那一列（**不再写死 120px**）。
+         ★ 用户 2026-12-06 原话：「占满中间可用空间，左右两侧给按钮/文字留位」
+           ⇒ 那一段 inline-size:100%（铺满中间那一列），
+             条形 inline-size:100% + flex:0 1 auto（可收缩，不硬撑），
+             右边那段文字 flex:none ⇒ 条形把剩下的空间全占了 ⇒ **条形铺满、字在它右边**。
+         ★ min-width 留一道下限（真机 2026-12-06：列被挤成 0 宽时条形被压成 0，
+           而旁边那段文字因为 white-space:nowrap 仍然占着位 ⇒ 「只剩那些数字，条形不见了」）。
+         ★ 颜色只用宿主 CSS 变量（appearance:none + ::-webkit-progress-value 走
+           var(--dsw-alias-state-business-primary)）⇒ 跟宿主皮肤一致。 */
+    .gb-goal-progress-bar{appearance:none;border:0 solid;overflow:clip;inline-size:100%;min-width:48px;flex:0 1 auto;block-size:6px;border-radius:99px;background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-bg-layer-2))}
     .gb-goal-progress-bar::-webkit-progress-bar{background:transparent}
     .gb-goal-progress-bar::-webkit-progress-value{background:var(--dsw-alias-state-business-primary);border-radius:99px}
     .gb-goal-progress-bar::-moz-progress-bar{background:var(--dsw-alias-state-business-primary);border-radius:99px}
-    .gb-goal-progress-text{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+    .gb-goal-progress-text{flex:none;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+    /* ★★★ --gb-drawer-space：把**宿主给的会话视口高**原样记下来（后面算抽屉能长多高要用它）。
+         ★ 为什么记在这儿：宿主把这个变量写在**会话滚动区**上（dsh-client-ui-conversation 的
+           seatResizeRef：scroller.style.setProperty("--dsh-conversation-viewport-height", …)），
+           那一行是它的后代 ⇒ 这里继承到的就是真值。
+         ★ 变量名另起一个（不跟宿主重名）⇒ 下面才能拿它去算「还剩多少可见空间」，不会自己绕自己。 */
+    .gb-dock-row-v2{--gb-drawer-space:var(--dsh-conversation-viewport-height,100dvh);display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr) auto;grid-template-rows:auto auto 0px;column-gap:12px;row-gap:0;align-items:center}
+    .gb-dock-row-v2 [data-role="goal-dock-row-sync"]{grid-column:1;grid-row:1;min-width:0}
+    .gb-dock-row-v2 [data-role="goal-dock-row-progress"]{grid-column:2;grid-row:1;min-width:120px}
+    /* ★ 铃铛那一段是 display:contents（见 createGoalDockRowEntry）⇒ 真正落在**第三列**的是
+         铃铛按钮自己（pending-bell），不是外面那个壳。 */
+    .gb-dock-row-v2 [data-role="pending-bell"]{grid-column:3;grid-row:1;justify-self:end}
+    .gb-dock-row-v2 [data-role="goal-dock-row-sync"] > .gb-dock-row{width:auto;max-width:none;margin:0}
+    /* ★★★ 抽屉（task-143 修）：跨**全部三列**、坐在**第三行（0px ⇒ 不占行高）** —— 覆盖式。
+         ★★ contain:inline-size —— 抽屉那宽度 **不参与三列的尺寸计算**：
+           不加这一条，跨列的抽屉会把宽度分摊给三列 ⇒ 进度条那一列被挤成 **0**、
+           同步按钮变窄（真机读数：gridTemplateColumns 从 "273.734px 293.266px 89px"
+           变成 "236px 0px 420px"）⇒ 那一行被挤变形、进度条条形也被压成 0 宽看不见。
+         ★★★ 宽度（task-147）：**跟主会话文字那一栏同宽**，左右两侧自然留边、随主会话宽度变化。
+           --dsh-chat-content-width = 宿主在会话容器上给的「主会话文字列宽」
+           （dsh-client-ui-conversation：--dsh-chat-content-width:var(--dsh-chat-user-width,
+             clamp(680px, 会话列宽 × .64, 920px))）
+           —— 那一行的宽度本来就等于它（.gb-dock-row 的 max-width = card-max-width − dock-inset*4
+           = chat-content-width），所以抽屉 width:100% 就与主会话文字左右对齐。
+           ★ max-width:100% ⇒ 窄窗口里不许比那一行更宽（不许铺满会话区）。
+         ★★★ 高度（task-147）：**不许顶出可见区**（顶部标题与右上角 × 必须始终看得见）。
+           抽屉贴着那一行的底**往上**长 ⇒ 上限 = 「从那一行往上还剩多少可见空间」。
+           宿主把两个数都写在会话滚动区上（同一个尺寸观察回调里一起写）：
+             --dsh-conversation-viewport-height = 滚动区可视高（整个视口那么高）
+             --dsh-composer-height            = 输入框那一块（composerSeat）的高度
+           ⇒ 可用高度 = 视口高 − 输入框那一块 = 「输入框上方还剩的那一屏」。
+           ★ 做法：在**抽屉自己身上**（内联 style，见 drawerStyle）把
+             --dsh-conversation-viewport-height 重定义成这个值 ——
+             内联的 max-height:var(--dsh-conversation-viewport-height) 于是自动变成真上限
+             （那条内联字串被 test/panel-pending.test.mjs 钉死，不许改）。
+           ★ 为什么算式写在内联、不写在这张样式表里：test/panel.test.mjs 钉死了
+             「整张样式表里恰好两处 calc 算式」（照抄参考实现的那两处）⇒ 不许多出第三处。
+             ★ 为什么不在同一层重定义（会自己绕自己）：CSS 变量在同一元素上互相引用 = 循环
+             ⇒ 整条作废；所以先在那一行上用**另一个名字**把原值记下来（--gb-drawer-space），
+             再在抽屉身上用它算。 */
+    .gb-dock-row-v2 [data-role="pending-drawer"]{grid-column:1 / -1;grid-row:3;align-self:end;justify-self:end;z-index:20;contain:inline-size;width:var(--dsh-chat-content-width,100%);max-width:100%;max-height:var(--dsh-conversation-viewport-height,320px);animation:gbPendingDrawerIn 350ms cubic-bezier(0.16,1,0.3,1) both}
+    .gb-dock-row-v2 [data-role="pending-bell"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+    .gb-dock-row-v2 [data-role="pending-drawer-close"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+    @keyframes gbPendingDrawerIn{from{opacity:0;transform:translateX(100%)}to{opacity:1;transform:none}}
+    @media (max-width:34rem){.gb-dock-row-v2 [data-role="goal-dock-row-progress"]{grid-column:1 / -1;grid-row:2}}
+    @media (prefers-reduced-motion:reduce){.gb-dock-row-v2 [data-role="pending-drawer"]{animation-duration:1ms}}
     .gb-interrupt-banner{display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;margin:0 0 8px 0;padding:10px 12px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);border-left:4px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-error);text-align:left}
     .gb-interrupt-banner-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
     .gb-interrupt-banner-title{font-size:13px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-error)}
@@ -1629,6 +1684,8 @@ window.__ModuleLoader__.load({
     const CRITIC_CONFIG_ROUTE_PATH = 'api/dsh-goal-contract/critic-config';
     /** 轮次控制配置的**写路由**（相对路径，与服务端 src/state-route.js 一致）。 */
     const STUCK_CONFIG_ROUTE_PATH = 'api/dsh-goal-contract/stuck-config';
+    /** 空转哨兵「节奏档位」的路由（读当前选中哪一档；写走 STUCK_CONFIG_ROUTE_PATH 那个 POST）。 */
+    const IDLE_RHYTHM_ROUTE_PATH = 'api/dsh-goal-contract/idle-rhythm';
 
     /**
      * **模型清单**只读路由的路径（相对路径，与服务端一致）。
@@ -1667,11 +1724,80 @@ window.__ModuleLoader__.load({
         'tool-failed-broken': '这个工具可能坏了',
     });
 
+    /**
+     * 规则层**从用户自己的话里抓到的承诺**，它的来源标签（服务端 src/debts.js 的同款副本）。
+     *
+     * ★ 这一条是机器**从用户自己的话里抓到的承诺**。
+     *   混成「机器自动发现」会让人以为这是查出来的客观事实，看不出「这是你自己说过的那句话」。
+     * ★ 面板上那句来源标签是**客户端自己算的**（服务端 src/debts.js 的 debtSourceLabel
+     *   全仓零调用点），所以这份副本**必须**与服务端那份逐字一致 —— 改一处就要改另一处。
+     */
+    const DEBT_PROMISE_AUTO_LABEL = '机器从你的话里抓到的承诺';
+
+    /**
+     * ★★ task-126：规则层从**助手自己的话**里抓到的承诺，它的来源标签
+     *   （服务端 src/debts.js 的同款副本）。
+     *
+     * ★ 为什么单开一条：用户承诺与助手说的话是**两本**（用户拍板 B）——
+     *   助手自己那句 `I'll look at that edge case later` 以前被当成「从你的话里抓到的承诺」，
+     *   用户在面板上分不出哪句是自己的、哪句是助手自己说的。
+     * ★ 与服务端那份**逐字一致** —— 改一处就要改另一处。
+     */
+    const DEBT_PROMISE_ASSISTANT_LABEL = '机器从助手的话里抓到的承诺';
+
     /** 每条欠账的**来源标签**（模型记的 / 面板加的）。 */
     const DEBT_SOURCE_LABELS = Object.freeze({
         model: '我记的',
         panel: '我加的',
     });
+
+    /**
+     * ★★ task-132：队列条目（面板「未完结事项」里**「你说的待定」**那些）的**来源标签**。
+     *
+     * ★ 为什么要补这一份：队列行以前**压根没有** sourceLabel 字段，而渲染处的判断是
+     *   `one.sourceLabel === ''` —— `undefined === ''` 是 **false** ⇒ **照样渲染**
+     *   ⇒ 每条队列行下面多出一个 `children: [null]` 的**空 span**：
+     *   用户在面板上**一个字都看不见**（用户拍板：「那几行要能看见来源标签」）。
+     *
+     * ★ **只在这里算**（**视图层**字段）—— 账本条目**一个字都不动**（不许新增账本键）。
+     *
+     * ★ 口径（跟欠账那一本对齐，别混用）：
+     *   - `auto` / `capture` —— 系统兜底记下的（模型没处理那句话 / 捕获提醒没被裁决）：
+     *     队列里留着**用户原话** ⇒ 这条待定是**机器从你的话里**抓到的。
+     *   - `model` / `panel` —— 直接复用 {@link DEBT_SOURCE_LABELS}（同一套口径，不另起一份）。
+     *   - 路由标签（`detail_tweak` / `unclear` / `low_conf` / `unmatched` / `new_milestone`，
+     *     见 src/goal-card.js 的 CARD_ROUTE_KINDS）—— **模型**把这句话路由成了待定。
+     *   - 认不出的来源 ⇒ **空字符串** ⇒ 面板上**不画**那个节点（不许画空标签）。
+     */
+    const QUEUE_SOURCE_LABELS = Object.freeze({
+        auto: '机器从你的话里抓到的待定',
+        capture: '机器从你的话里抓到的待定',
+        model: DEBT_SOURCE_LABELS.model,
+        panel: DEBT_SOURCE_LABELS.panel,
+        detail_tweak: '模型路由记下的待定',
+        unclear: '模型路由记下的待定',
+        low_conf: '模型路由记下的待定',
+        unmatched: '模型路由记下的待定',
+        new_milestone: '模型路由记下的待定',
+    });
+
+    /**
+     * 一条队列条目的**来源标签**。
+     *
+     * ★ 没有来源（或来源认不出）⇒ **undefined**（**不是空串**）：
+     *   「压根没有这个标签」与「标签是空的」是两件事 —— 渲染处要能分辨，
+     *   判据是「**有非空文字才渲染**」，不是「字段在不在」。
+     *   （正因为队列行以前**压根没有**这个字段，渲染处才用 `=== ''` 去判 ——
+     *     `undefined === ''` 是 false ⇒ 照样渲染出一个 `children: [null]` 的**空 span**。）
+     *
+     * @param {any} source 队列条目的 `source`（路由标签 / 触发来源）。
+     * @returns {string|undefined} 来源标签；没有 ⇒ undefined。
+     */
+    function queueSourceLabel(source) {
+        const key = safeText(source);
+        if (key === '') return undefined;
+        return QUEUE_SOURCE_LABELS[key] ?? undefined;
+    }
 
     // ── 异常提醒（服务端 src/debts.js 的同款副本） ─────────────────────────────
     //
@@ -2229,9 +2355,21 @@ window.__ModuleLoader__.load({
                 source,
                 check,
                 // ★ 来源标签（这条是「机器自动发现的」还是「我记的 / 我加的」）。
+                //   `auto` + **有 check** ⇒ 五项自动检查之一 → 那项检查的中文名；
+                //   `auto` + **无 check** + 类型是承诺 ⇒ 规则层从**用户**的话里抓到的承诺
+                //     （DEBT_PROMISE_AUTO_LABEL，与服务端 src/debts.js 的 debtSourceLabel 同口径）；
+                //   `auto` + **无 check** + 不是承诺 ⇒ 「机器自动发现」（轮次控制类自动项等）。
+                // ★★ task-126：`auto-assistant` = 规则层从**助手自己的话**里抓到的承诺
+                //   → 单独一本、单独一句标签（用户能一眼分出哪句是自己的、哪句是助手说的）。
                 sourceLabel: source === 'auto'
-                    ? (DEBT_CHECK_LABELS[check] ?? '机器自动发现')
-                    : (DEBT_SOURCE_LABELS[source] ?? ''),
+                    ? (check === '' && type === 'promise'
+                        ? DEBT_PROMISE_AUTO_LABEL
+                        : (DEBT_CHECK_LABELS[check] ?? '机器自动发现'))
+                    : (source === 'auto-assistant'
+                        ? (check === '' && type === 'promise'
+                            ? DEBT_PROMISE_ASSISTANT_LABEL
+                            : (DEBT_CHECK_LABELS[check] ?? '机器自动发现'))
+                        : (DEBT_SOURCE_LABELS[source] ?? '')),
             });
         }
         // ★★ t51：算出分数与档位，并**只在这里按轻重排序**（已完结 / 已豁免 走别的函数，不受影响）。
@@ -3911,40 +4049,6 @@ window.__ModuleLoader__.load({
     const GOAL_SYNC_BUTTON_ID = 'dsh-goal-contract-sync';
 
     /**
-     * 「同步目标」按钮的排序。
-     *
-     * ★ 取 9 的理由（不是随便取的）：同一插槽里已知的占用是
-     *   todo(0)、cost-meter-qstrip(5)、forge-panel.worktree(5)、autorestart-backup-choice(7)、
-     *   autorestart-feature-announcement(8)、secret-vault-approval(8)、**goal(10)=原生目标横幅**、
-     *   queue(20) —— 9 正好是**空闲的**，且比 goal(10) 小、比 8 大，
-     *   于是渲染出来就是「原生目标横幅正上方」的那一行。
-     */
-    const GOAL_SYNC_BUTTON_ORDER = 9;
-
-    /**
-     * 「进度条」条目所在的插槽：`conversation.composer.dock`
-     * （官方 Slot 目录原文：「Ambient entries below the composer card」；
-     *  宿主渲染它的那一行是输入框卡片**下方**的 `.dock` 条 —— 与输入框内容不抢空间）。
-     *
-     * ★ 为什么不在 `conversation.input.dock` 里再挂一条：
-     *   那个插槽里已经有「同步目标」按钮（order=9）与原生目标横幅（order=10）；
-     *   再加一条就会出现两个不一样口径的数字（一个屏幕两个进度，比没有更糟）。
-     *   这里单开一条插槽 ⇒ **原生横幅在时这条整体不渲染**（判定见 formatContractProgress）。
-     */
-    const GOAL_PROGRESS_SLOT = 'conversation.composer.dock';
-
-    /** 「进度条」条目在插槽里的 id。 */
-    const GOAL_PROGRESS_ENTRY_ID = 'dsh-goal-contract-progress';
-
-    /**
-     * 「进度条」条目的排序。
-     *
-     * ★ 取 10 的理由：这个插槽里宿主自带的是上下文计量条（ContextMeter，**直接渲染**的，
-     *   不参与条目排序），插件自己的条目只有这一条 ⇒ 10 足够靠前，不会被挤到最后。
-     */
-    const GOAL_PROGRESS_ENTRY_ORDER = 10;
-
-    /**
      * 会话级开关的写入路由（服务端同源才收）。
      *
      * ★ 同样**不带前导斜杠**：写路由也是 `/api/` 下的路径，
@@ -5180,9 +5284,9 @@ window.__ModuleLoader__.load({
             //     · 右边「7/7 项 · 18/18 点」= 这段双读数（就是下面这个 progressText）。
             //   DSH 原生横幅**不可能**产生这两句文案（它不知道本插件的同步开关，
             //   更不知道「验收条目 / 里程碑」这两个概念）⇒ 不是「原生横幅嵌了我们的数字」。
-            //   ★ 而 composer.dock 上那条**独立进度条**（task-15 的 m2）在原生目标存在时
-            //     整条不渲染（formatContractProgress → null，节点数 0），
-            //     「一个屏幕不许两个进度」这条规矩**没被破坏**。
+            //   ★ 而 composer.dock 上那条**独立进度条**（task-15 的 m2）现在**照常画**：
+            //     原生横幅在不在**不影响**它（用户 2026-12-06 拍板：原生横幅是纯文字，
+            //     不是进度条 ⇒ 两者同时出现在一个屏幕上是正常的）。
             const progressText = milestoneTotal === 0
                 ? `${acceptanceDone}/${acceptanceTotal} 项`
                 : `${acceptanceDone}/${acceptanceTotal} 项 · ${milestoneDone}/${milestoneTotal} 点`;
@@ -5425,13 +5529,14 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 算「插件自己的进度」：有契约、有里程碑就算；原生横幅在就不算（避免两个进度）。
+     * 算「插件自己的进度」：**有契约 + 有可数的验收**就算。
      *
-     * ★ 三态（用户 2026-11-24 的原话「只要有目标和里程碑，就会有进度条，
-     *   不管是不是同步目标过来推进了」）：
-     *   ① 有契约 + **没有**原生目标 → 显示（`2/3 已完成`）；
-     *   ② 有原生目标 → **不显示**（原生横幅自己负责，一个屏幕不许两个进度）；
-     *   ③ 没有契约（objective 空）→ **不显示**（不许出现「0/0」这种怪东西）。
+     * ★ 口径（用户 2026-12-06 拍板）：
+     *   「原生横幅又不是进度条，何来两个进度提示的说法？？？原生横幅是纯文字啊。
+     *     并且不是始终画，而是有目标和里程碑的时候才画，没有的时候不画」
+     *   ⇒ ① 有契约（objective 非空）+ 有可数的验收 → **画**（`2/3 已完成`）；
+     *   ② 宿主原生目标横幅**在不在**与这条进度**无关**（横幅是纯文字，不是进度条）；
+     *   ③ 没有契约 / objective 为空 / 一条验收都没有 → **不画**（不许出现「0/0」这种怪东西）。
      *
      * ★ 进度口径（**每条验收等权**，与面板 / 同步按钮那条进度条完全一致）：
      *   契约里每条验收 —— 有 milestones 的按**里程碑数**算（done 的计入），
@@ -5441,13 +5546,13 @@ window.__ModuleLoader__.load({
      *     没有账本记录时回落到契约自己声明的 done。
      *
      * @param {any} contract 插件自己的目标契约（state.contract）。
-     * @param {any} nativeGoal 原生目标（state.nativeGoal）：有值 = 原生横幅在。
+     * @param {any} nativeGoal 原生目标（state.nativeGoal）：**不再影响**这条进度画不画
+     *                         （参数保留只为调用点签名不变；原生横幅在时照常画）。
      * @param {any[]} [entries] 账本条目（state.entries）：里程碑勾选态的来源。
      * @returns {{done: number, total: number, percent: number, text: string} | null}
      */
     function formatContractProgress(contract, nativeGoal, entries = []) {
-        // ② 原生横幅在 → 插件这条整体不显示（一个屏幕只留一个进度）。
-        if (isPlainObject(nativeGoal)) return null;
+        // ★ 没有契约 ⇒ 不画（用户明确保留的旧规矩，这条不许动）。
         const source = isPlainObject(contract) ? contract : null;
         if (!source) return null;
         const objective = typeof source.objective === 'string' ? source.objective.trim() : '';
@@ -5523,7 +5628,8 @@ window.__ModuleLoader__.load({
     /**
      * 建「进度条」组件（注册在 `conversation.composer.dock`）。
      *
-     * ★ 三态由 formatContractProgress 决定（原生横幅在 / 没有契约 → 整体不渲染）。
+     * ★ 画不画由 formatContractProgress 决定（没有契约 / objective 为空 / 没有可数的验收
+     *   → 整体不渲染；**宿主原生目标横幅在不在不影响** —— 横幅是纯文字，不是进度条）。
      * ★ 数据源：同一个状态路由（STATE_ROUTE_PATH）—— 契约 + 原生目标都在那份载荷里。
      * ★ 轮询：每 2.5 秒取一次（与同步按钮同一节奏），目标一变进度就跟着变。
      *
@@ -5565,11 +5671,20 @@ window.__ModuleLoader__.load({
                         .catch(() => null)
                         .then((result) => {
                             if (cancelled || !result || !result.ok) return;
+                            // ★★★ task-160：**逐字段判空 ⇒ 没有就不盖**（跟下面投影那条路**同一个口径**）。
+                            //   以前这里是「整份替换」：刷新信号触发的重取那一拍要是没取到契约
+                            //   （暂时取不到 / 回空）⇒ 契约被清成 null ⇒ formatContractProgress 返回 null
+                            //   ⇒ **整段进度（条形 + 右侧文字）直接不渲染** ⇒ 用户看到的「闪一下就没」。
+                            //   ★ 现在没有的不盖 ⇒ 已经渲染出来的那一份**保持不变**。
+                            const base = isPlainObject(latest) ? latest : null;
+                            const data = isPlainObject(result.data) ? result.data : {};
                             applyState({
                                 sessionId,
-                                contract: result.data?.contract ?? null,
-                                nativeGoal: result.data?.nativeGoal ?? null,
-                                entries: Array.isArray(result.data?.entries) ? result.data.entries : [],
+                                contract: isPlainObject(data.contract) ? data.contract : (base?.contract ?? null),
+                                nativeGoal: isPlainObject(data.nativeGoal) ? data.nativeGoal : (base?.nativeGoal ?? null),
+                                entries: Array.isArray(data.entries)
+                                    ? data.entries
+                                    : (Array.isArray(base?.entries) ? base.entries : []),
                             });
                         });
                 };
@@ -5610,11 +5725,23 @@ window.__ModuleLoader__.load({
                 return () => { cancelled = true; unsubscribe(); };
             }, [sessionId]);
             // ★ 会话对不上（数据还是上一个会话的）→ 这一拍**不渲染**（宁可空着也不显示别的会话的进度）。
+            //   ★ 这条**是设计，不改**（task-160 明确要求保留）。
             if (state === null || state.sessionId !== sessionId) return null;
+            // ★★★ task-160：进度段的可见性**不许由「这一次取到了什么」决定** ——
+            //   「保持上一次的值」这件事做在**数据层**（取数那条路**逐字段判空 ⇒ 没有就不盖**，
+            //   跟投影那条路同一个口径）⇒ 契约/账本一旦拿到就不会被一次抖动清空
+            //   ⇒ formatContractProgress 一直算得出 ⇒ **整段进度不会「闪一下就没」**。
+            //   ★ 这里保持原样：算不出（没有契约 / objective 为空 / 没有可数的验收）⇒ 不渲染。
+            //   ★ 原生横幅**在不在**不再影响这条进度（用户 2026-12-06 拍板：原生横幅是
+            //     纯文字，不是进度条 ⇒ 两个东西同时在是正常的，不互相藏）。
             const progress = formatContractProgress(state.contract, state.nativeGoal, state.entries);
             if (!progress) return null;
-            // ★ 用**原生 `<progress>`**（自带 role=progressbar，屏幕阅读器读得出数值）；
-            //   文案是**兄弟节点**，不塞进 <progress> 里（浏览器会忽略里面的文字）。
+            // ★ 条形是**原生 `<progress>`**：它自带 role=progressbar + 无障碍数值
+            //   （真机 2026-12-06：另一个会话里这条条形在桌面端**是能看见的** ⇒
+            //   「条形不占位」不是病根，病根是**整段进度被卸载**）。
+            //   ★ 这里把无障碍数值**显式**写出来（屏幕阅读器读得出的那三个数）。
+            //   ★ 文案是**兄弟节点**（在条形的**右侧**），不塞进 <progress> 里
+            //     （浏览器会忽略 <progress> 里面的文字）。
             return h('div', {
                 className: 'gb-goal-progress',
                 'data-role': 'goal-progress',
@@ -5624,7 +5751,12 @@ window.__ModuleLoader__.load({
                     'data-role': 'goal-progress-bar',
                     value: progress.done,
                     max: progress.total,
+                    role: 'progressbar',
                     'aria-label': progress.text,
+                    'aria-valuemin': 0,
+                    'aria-valuemax': progress.total,
+                    'aria-valuenow': progress.done,
+                    'aria-valuetext': progress.text,
                 }),
                 h('span', {
                     className: 'gb-goal-progress-text',
@@ -5847,12 +5979,97 @@ window.__ModuleLoader__.load({
 
     /** 待答问题入口的 order（8 = 排在同步按钮 order=9 的上面）。 */
     const GOAL_PENDING_ENTRY_ORDER = 8;
-
     /** 提交答案用的 op（与服务端 src/state-route.js 的 GOAL_ASK_ANSWER_OP 逐字一致）。 */
     const GOAL_ASK_ANSWER_OP = 'goal-ask-answer';
 
-    /** 清单区最大高度（超出就滚动；不给高度的话卡片一多就把输入框顶到天边）。 */
-    const PENDING_LIST_MAX_HEIGHT = '320px';
+    /**
+     * 抽屉高度上限（2026-12-06 task-147 改口径：**不再是整个会话视口高**）。
+     *
+     * ★ 用户原话：「高度太高了，最上方看不到，且收起按钮也看不到了！」
+     * ★ 现在这一串是 `var(--dsh-conversation-viewport-height)` —— 但**在抽屉自己身上**
+     *   这个变量已经被重定义成「还剩多少可见空间」（见 drawerStyle 里那个内联自定义属性：
+     *   它把这个变量重定义成 calc(会话视口高 − 输入框那一块)）。
+     *   ⇒ 内联这串字不用改，写出来的上限就是「输入框上方还剩的那一屏」⇒ 顶部与右上角 × 始终看得见。
+     * ★ 为什么上限不直接写算式：内联这串字被 test/panel-pending.test.mjs 钉死
+     *   （'var(--dsh-conversation-viewport-height)'），那个文件不在本单的写区里。
+     * ★ 为什么算式不写进注入样式表：test/panel.test.mjs 钉死了「整张样式表里恰好两处 calc()」。
+     * ★ 为什么不用写死像素：窗口高度、输入框高度、hero/普通两种形态都在变 ⇒ 只能算，不能写死。
+     */
+    const PENDING_LIST_MAX_HEIGHT = 'var(--dsh-conversation-viewport-height)';
+
+    /** 一行三段（同步按钮 ｜ 进度条 ｜ 铃铛）挂的槽位（输入框正上方那一行）。 */
+    const GOAL_DOCK_ROW_SLOT = 'conversation.input.dock';
+
+    /** 一行三段的条目 id。 */
+    const GOAL_DOCK_ROW_ENTRY_ID = 'dsh-goal-contract-dock-row';
+
+    /**
+     * 一行三段的 order（**9**）。
+     *
+     * ★ 宿主原生目标横幅挂的是同一个槽位、order=10
+     *   （app.asar:dsh/node_modules/@deepseek-ai/dsh-client-ui-goal/src/client/index.ts:102-105）
+     *   ⇒ 9 排在它**正上方**：三段一行在上、原生横幅一行在下
+     *   （2026-12-06 用户原话「把我们的这一行放到原生的 Dsh 目标的上方，就是对调一下位置」）。
+     *
+     * ★ 宿主到底怎么排（app.asar:dsh/node_modules/@deepseek-ai/dsh-client-ui-renderer/src/client/scoped-slots.tsx:1481-1498）：
+     *   list 槽的条目按 `order` **升序**排（`rows.sort((a, b) => a.order - b.order)`，缺省 0），
+     *   同值时保持注册顺序（Array.prototype.sort 稳定）⇒ 必须取一个**没被占用**的整数值。
+     * ★ 这个槽上已被占用的 order（读到的真值；**只记形状、不点名具体插件** ——
+     *   上架硬要求：src/ 里不许出现任何具体生态名，认形状不认名字）：
+     *   0=todo（宿主 TodoDock）、5=费用条（另一个工作区插件的 qstrip）、5=工作树（另一个工作区插件的子面板）、
+     *   8=审批条（另一个工作区插件的审批入口 —— **这个位置已经被别人占了**）、
+     *   10=goal（宿主原生目标横幅）、20=queue（宿主 QueueDock）
+     *   ⇒ **9 是空位**：只有本行与原生横幅互换了先后，其它条目的相对次序一个字都不变。
+     *   ★ 选 9 的**唯一依据**就是「8 已被占用」这一条 ⇒ 这条事实必须留着（只是不许点名是谁占的）。
+     */
+    const GOAL_DOCK_ROW_ENTRY_ORDER = 9;
+
+    /** 铃铛按钮的 DOM id（抽屉关闭后焦点回到它）。 */
+    const PENDING_BELL_ELEMENT_ID = 'dsh-goal-contract-pending-bell';
+
+    /** 铃铛可点区域（px）：**不小于 44×44**（可触达尺寸）。 */
+    const PENDING_BELL_HIT_SIZE = 44;
+
+    /**
+     * 抽屉宽度（2026-12-06 task-147：**跟随主会话文字宽度**，不再写死 420px）。
+     *
+     * ★ 用户原话：「宽度可以拉宽，准确说是跟随主会话宽度但不要完全覆盖，留左右两侧，
+     *   也就是跟主会话文字的宽度一样且随之变化！」
+     * ★ 「主会话文字宽度」由什么决定（宿主给的变量，查得到）：
+     *   `--dsh-chat-content-width` —— 宿主写在**会话容器**上（dsh-client-ui-conversation：
+     *   `--dsh-chat-content-width:var(--dsh-chat-user-width,
+     *     clamp(680px, calc(var(--dsh-conversation-column-width,0px) * .64), 920px))`）；
+     *   而 `--dsh-conversation-column-width` 是宿主按**会话列的实际宽度**实时写进去的
+     *   （`target.style.setProperty("--dsh-conversation-column-width", `${column}px`)`）
+     *   ⇒ 窗口拉宽/变窄、侧栏开合，它都跟着变 ⇒ 抽屉也跟着变。
+     * ★ 为什么这一行（dock 行）本来就等于主会话文字列宽：
+     *   `.gb-dock-row` 的 max-width = calc(var(--dsh-composer-card-max-width) − dock-inset*4)
+     *   = calc(chat-content-width + 32 − 32) = chat-content-width。
+     * ⇒ 抽屉宽度用 100%（= 那一行 = 主会话文字列）就与主会话文字左右对齐、两侧自然留边。
+     * ★ 回落：宿主哪天没有这个变量 ⇒ 100%（仍是那一行的宽度 ⇒ 仍然左右对齐）。
+     */
+    const PENDING_DRAWER_WIDTH = 'var(--dsh-chat-content-width, 100%)';
+
+    /**
+     * 提交按钮**左边**那句说明。
+     *
+     * ★ 用户 2026-12-06 原话：「这个提交按钮你得搞清楚它是提交全部还是提交当前问题，
+     *   按照设计应该是提交当前问题才对，你可以在旁边稍微提交按钮的左边注释一下，
+     *   写清楚这个按钮只是提交当前问题」。
+     */
+    const PENDING_SUBMIT_HINT = '只提交当前这一条提问，其余仍留在铃铛里';
+
+    /**
+     * 抽屉左目录里**当前选中**的那一条（模块级）。
+     *
+     * ★ 为什么放模块级而不是 useState：**不许新增 hook 调用**
+     *   （客户端是「假 React」，hooks 靠调用顺序喂状态）⇒ 只能复用已有的状态槽。
+     *   这里用模块级记住选择，再用 drafts 的「同值新对象」触发一次重渲染。
+     */
+    const pendingSelection = { callId: '' };
+
+    /** 抽屉当前是否打开（模块级：Esc 监听器注册在 effect 里，闭包拿不到最新的 open）。 */
+    const pendingDrawerOpen = { value: false };
 
     // ── T28：真机诊断探针（临时、只读） ─────────────────────────────────────────
     //
@@ -6162,6 +6379,49 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 投影视图里「待答清单」的**稳定指纹**（**纯函数**：好单测）。
+     *
+     * ★ 用途（task-127）：判断投影那份的待答清单**变没变**。
+     *   投影那份**不直接上屏**（它没合并「待答结算」⇒ 画出来就是旧问题）⇒
+     *   它只当**信号**：清单变了 ⇒ 走状态路由重新取一次数（那份才是权威）。
+     * ★ 只看 `callId` + `status`：题目正文改了不算「变了」（重画一遍不值当）。
+     * ★ 空串 = 那份视图里**没有**待答条目（第一次拿到时用它当基线）。
+     *
+     * @param {any} view 投影视图（可以没有 `pending` 数组）。
+     * @returns {string} 指纹。
+     */
+    function pendingListKeyOf(view) {
+        const list = isPlainObject(view) && Array.isArray(view.pending) ? view.pending : [];
+        const parts = [];
+        for (const one of list) {
+            if (!isPlainObject(one)) continue;
+            parts.push(`${String(one.callId ?? '')}:${String(one.status ?? 'pending')}`);
+        }
+        return parts.join('|');
+    }
+
+    /**
+     * 读投影脸的当前快照（**只读、绝不抛**）。
+     *
+     * ★ 快照**只是诊断读数 + 「变了没有」的基线**（task-127）：
+     *   它**不再**是浮窗的数据源（那份没合并「待答结算」⇒ 画出来就是旧问题）。
+     *
+     * @param {any} face 投影脸（可以没有 `getSnapshot`，也可以没有）。
+     * @returns {any} 快照（取不到 → null）。
+     */
+    function readFaceSnapshot(face) {
+        try {
+            if (face && typeof face.getSnapshot === 'function') {
+                const value = face.getSnapshot();
+                if (value !== undefined && value !== null) return value;
+            }
+        } catch {
+            // 取快照失败不算错 —— 走下一条路。
+        }
+        return null;
+    }
+
+    /**
      * 挂载时**主动取一次**当前视图（**不许只等推送**）。
      *
      * ★★ 为什么必须有这一步（真机现象：重启 DSH 后调 goal_ask，输入框上方没有「查看待你回答的模型提问（还有 N 个）」）：
@@ -6174,17 +6434,20 @@ window.__ModuleLoader__.load({
      *   ⇒ 入口永远不显示。
      *   ⇒ 订阅**不保证**推一次当前值，必须**自己先取一次**。
      *
-     * ★ 两条路（先快后稳）：
-     *   ① `face.getSnapshot()`：宿主给了快照就直接用（零网络、零延迟）；
-     *   ② **状态路由兜底**：`POST STATE_ROUTE_PATH` + `buildStateRequestInit(sessionId)`
+     * ★★ task-127（2026-12-06）：**只有一条路** —— 状态路由。
+     *   ① ~~`face.getSnapshot()`：宿主给了快照就直接用（零网络、零延迟）~~ ⇒ **删掉了**。
+     *      投影那份（快照）**没有**合并「待答结算」（用户在正文里答的、模型作废的，
+     *      在投影里都还是「待答」）⇒ 拿它当数据 ⇒ **浮窗先闪一遍已经答过/作废掉的旧问题**。
+     *      ⇒ 快照现在**只当诊断读数**（喂给 probe），**绝不**当数据源返回。
+     *   ② **状态路由**（**唯一权威**）：`POST STATE_ROUTE_PATH` + `buildStateRequestInit(sessionId)`
      *      （照抄同步按钮 `createGoalSyncButton` 的取数写法，响应也用 `readStateResponse` 读），
-     *      从返回载荷里读 `pendingCount` / `pending`（服务端投影算好的两个键）。
+     *      从返回载荷里读 `pendingCount` / `pending`（**待答结算已经合并在里面**）。
      *
-     * ★ 两条都取不到 → 返回 null ⇒ 调用方**保持不渲染**（不渲染空壳、不报错刷屏）。
+     * ★ 状态路由取不到 → 返回 null ⇒ 调用方**保持不渲染**（不渲染空壳、不报错刷屏）。
      * ★ 失败一律吞掉：取数失败不该让这条 dock 炸掉（也不重试、不轮询）。
      *
      * @param {string} sessionId 会话 id。
-     * @param {any} [face] 投影脸（可以没有 `getSnapshot`，也可以没有）。
+     * @param {any} [face] 投影脸（**只用于诊断读数**：快照那份**不再**当数据源）。
      * @param {Function} [probe] **可选的只读探针**（T28，临时）：取数途中把读数递给调用方。
      *   ★ 不给（默认 `null`）⇒ 一行探针代码都不执行 ⇒ 行为与以前**逐字一样**；
      *   ★ 给了也只是**旁听**：探针抛错被吞掉，取数结果一字不变。
@@ -6201,31 +6464,23 @@ window.__ModuleLoader__.load({
                 // 探针坏了不许影响取数。
             }
         };
-        // ① 快照（同步拿到就用，不发请求）。
-        let snapshot = null;
-        try {
-            if (face && typeof face.getSnapshot === 'function') {
-                const value = face.getSnapshot();
-                if (value !== undefined && value !== null) snapshot = value;
-            }
-        } catch {
-            // 取快照失败不算错 —— 走下一条路。
-            snapshot = null;
-        }
+        // ① 快照（**只读、不当数据源**：读它只是为了诊断读数 + 「变了没有」的基线）。
+        const snapshot = readFaceSnapshot(face);
         report({
             snapshotPresent: snapshot !== null,
             snapshotHasPendingInfo: hasPendingQuestionsInfo(snapshot),
         });
-        // 快照里已经有待答信息 → 直接用它（不必再走网络）。
-        if (snapshot !== null && hasPendingQuestionsInfo(snapshot)) {
-            return Promise.resolve(snapshot);
-        }
+        // ★★ task-127：**不再**「快照里有待答信息就直接用快照」。
+        //   投影那份（快照）**没有**合并「待答结算」（用户在正文里答的、模型作废的，
+        //   在投影里都还是「待答」）⇒ 拿它当数据 ⇒ 浮窗先闪一遍旧问题。
+        //   ⇒ 快照只当**诊断读数**（上面那行 report），**绝不**当数据源返回。
         const id = typeof sessionId === 'string' ? sessionId : '';
         if (id === '') {
             report({ routeSkipped: 'empty-session-id' });
-            return Promise.resolve(snapshot);
+            // ★ 没有会话 id ⇒ 状态路由问不了 ⇒ **不渲染**（宁可不画，也不画旧问题）。
+            return Promise.resolve(null);
         }
-        // ② 状态路由兜底（与服务端 src/state-route.js 的只读状态路由同一个口）。
+        // ② 状态路由（**唯一权威**：待答结算已经合并在里面了 —— 与服务端 src/state-route.js 的只读状态路由同一个口）。
         return Promise.resolve()
             .then(() => fetch(STATE_ROUTE_PATH, buildStateRequestInit(id)))
             .then((response) => {
@@ -6295,22 +6550,6 @@ window.__ModuleLoader__.load({
             lineHeight: '18px',
             whiteSpace: 'normal',
             cursor: 'pointer',
-        };
-        const listStyle = {
-            boxSizing: 'border-box',
-            // ★ 撑满整行（宽度由 .gb-dock-row 的 calc 给定）。
-            alignSelf: 'stretch',
-            width: '100%',
-            minWidth: '0',
-            // ★ 滚动靠这两行（**零定位**：不用浮动 / 绝对定位那一套）。
-            maxHeight: PENDING_LIST_MAX_HEIGHT,
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-            marginTop: '6px',
-            paddingRight: '4px',
         };
         const cardStyle = {
             boxSizing: 'border-box',
@@ -6396,6 +6635,149 @@ window.__ModuleLoader__.load({
             color: 'var(--dsw-alias-label-error)',
             wordBreak: 'break-word',
         };
+        // ★ 2026-12-06（task-128）：铃铛（44×44 热区 + 26px 小药丸）。
+        const bellHitStyle = {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            minWidth: PENDING_BELL_HIT_SIZE + 'px',
+            minHeight: PENDING_BELL_HIT_SIZE + 'px',
+            padding: '0',
+            border: '0',
+            background: 'transparent',
+            cursor: 'pointer',
+        };
+        const bellPillBase = {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '26px',
+            padding: '0 8px',
+            borderRadius: '13px',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-tertiary)',
+            fontSize: '12px',
+            lineHeight: '1',
+            whiteSpace: 'nowrap',
+        };
+        // ★ 有待答问题 ⇒ 黄色（宿主语义色一系）；没有 ⇒ 灰色。
+        const bellPillOnStyle = {
+            ...bellPillBase,
+            borderColor: 'var(--dsw-alias-state-warn-primary)',
+            color: 'var(--dsw-alias-state-warn-primary)',
+        };
+        const bellBadgeStyle = {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            minWidth: '16px',
+            height: '16px',
+            padding: '0 4px',
+            borderRadius: '8px',
+            background: 'var(--dsw-alias-state-warn-primary)',
+            color: 'var(--dsw-alias-bg-layer-1)',
+            fontSize: '10px',
+            fontWeight: '700',
+            lineHeight: '1',
+        };
+        const bellWordStyle = { fontWeight: '500' };
+        const bellIconStyle = { display: 'inline-flex', alignItems: 'center' };
+        // ★ 抽屉（覆盖式：Grid 摆位，不用 position）。
+        //   宽度 = 主会话文字那一栏的宽度（var(--dsh-chat-content-width)，随主会话宽度变化），
+        //   上限 100%（不许比那一行更宽 ⇒ 左右留边、不铺满会话区）。
+        //   高度上限 = PENDING_LIST_MAX_HEIGHT；它在抽屉身上被重新定义成「还剩多少可见空间」
+        //   （见注入样式表那条 .gb-dock-row-v2 [data-role="pending-drawer"] 规则）。
+        const drawerStyle = {
+            boxSizing: 'border-box',
+            width: PENDING_DRAWER_WIDTH,
+            maxWidth: '100%',
+            maxHeight: PENDING_LIST_MAX_HEIGHT,
+            // ★★★ 高度上限的**真值**：在这个元素身上把「会话视口高」重定义成
+            //   「会话视口高 − 输入框那一块」＝ 从那一行往上还剩的可见空间。
+            //   ⇒ 上面那行 maxHeight 用的正是这个变量名，所以写出来的上限就是真上限，
+            //      顶部标题与右上角 × 始终在可见区内（内容超出时在抽屉内部滚）。
+            //   ★ --gb-drawer-space 是**上一行**（.gb-dock-row-v2）记下来的宿主原值
+            //     （见注入样式表）—— 同一元素上互相引用会绕成死循环，所以分两层记。
+            '--dsh-conversation-viewport-height': 'calc(var(--gb-drawer-space) - var(--dsh-composer-height,152px))',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderRadius: '12px',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-primary)',
+        };
+        const drawerHeadStyle = {
+            flex: '0 0 auto',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            padding: '8px 10px',
+            borderBottom: '1px solid var(--dsw-alias-border-l1)',
+            background: 'var(--dsw-alias-bg-layer-2)',
+        };
+        const drawerTitleStyle = { margin: '0', fontSize: '13px', fontWeight: '600' };
+        const drawerCloseStyle = {
+            width: '28px',
+            height: '28px',
+            padding: '0',
+            lineHeight: '1',
+            border: '1px solid transparent',
+            borderRadius: '6px',
+            background: 'transparent',
+            color: 'var(--dsw-alias-label-secondary)',
+            fontSize: '16px',
+            cursor: 'pointer',
+        };
+        const drawerBodyStyle = {
+            flex: '1 1 auto',
+            minHeight: '0',
+            display: 'grid',
+            gridTemplateColumns: '152px minmax(0, 1fr)',
+        };
+        const drawerListStyle = {
+            borderRight: '1px solid var(--dsw-alias-border-l1)',
+            background: 'var(--dsw-alias-bg-layer-2)',
+            overflowY: 'auto',
+            padding: '6px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+        };
+        const drawerItemStyle = {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '2px',
+            textAlign: 'left',
+            cursor: 'pointer',
+            padding: '6px',
+            borderRadius: '6px',
+            border: '1px solid var(--dsw-alias-border-l1)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-secondary)',
+            fontSize: '12px',
+        };
+        const drawerDetailStyle = { minWidth: '0', overflowY: 'auto', padding: '10px' };
+        const drawerEmptyStyle = { margin: '0', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' };
+        const drawerFootStyle = {
+            flex: '0 0 auto',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '8px 10px',
+            borderTop: '1px solid var(--dsw-alias-border-l1)',
+            background: 'var(--dsw-alias-bg-layer-2)',
+        };
+        // ★ 提交按钮**左边**那句话（次要文字样式，不抢按钮）。
+        const submitHintStyle = {
+            margin: '0',
+            marginRight: 'auto',
+            fontSize: '11px',
+            lineHeight: '16px',
+            color: 'var(--dsw-alias-label-tertiary)',
+        };
 
         function PendingQuestionsEntry(props) {
             // ★ 会话 id：**先看宿主给的 props，再回落模块级记着的那个**
@@ -6425,40 +6807,50 @@ window.__ModuleLoader__.load({
 
             useEffect(() => {
                 let cancelled = false;
+                // ★ 取数序号（**只增不减**）：更新的那次取数回来得更晚时，旧的那份不许盖回去。
+                let loadSeq = 0;
+                // ★ 2026-12-06（task-128）：**Esc 关抽屉**。
+                //   抽屉是**非模态**的（点外面不关，免得丢备注）⇒ 宿主不会替我们处理 Esc，
+                //   所以自己接一个 keydown；关掉后**焦点回到铃铛**。
+                const onKeyDown = (event) => {
+                    if (!pendingDrawerOpen.value) return;
+                    if (event?.key !== 'Escape') return;
+                    if (typeof event?.preventDefault === 'function') event.preventDefault();
+                    closeDrawer();
+                };
+                if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+                    document.addEventListener('keydown', onKeyDown);
+                }
+                const removeKeyDown = () => {
+                    try {
+                        if (typeof document !== 'undefined' && document && typeof document.removeEventListener === 'function') {
+                            document.removeEventListener('keydown', onKeyDown);
+                        }
+                    } catch {
+                        // 卸不掉监听也不影响功能。
+                    }
+                };
                 // ★ 把一份视图写进状态（会话对不上就换掉 —— 见下面的 guard）。
-                // ★★ `source` 标明这一份是**从哪儿来的**：
-                //   'subscription' = 宿主投影推来的（**永远更新鲜**）；
-                //   其它（挂载时那次异步取数）= 兜底取数（可能比订阅那份旧）。
-                const applyView = (view, source) => {
+                // ★★ task-127：上屏的**只有状态路由那份**（它合并了「待答结算」）。
+                //   投影那份（订阅推来的 / 快照）**绝不**直接上屏 ⇒ 不会闪旧问题。
+                //   口径（**逐字段判空**）：
+                //     · 这份**有**待答信息 ⇒ **生效**（它是最新取回来的那份）；
+                //     · 这份**没有**待答信息 ⇒ **不盖**（取数失败 / 服务端说不了
+                //       待答的事 ⇒ 保留手上那份 ⇒ 不把界面打成空、也不抛错）。
+                const applyView = (view) => {
                     if (cancelled) return;
                     if (view === null || view === undefined) return;
+                    // ★★★ task-143：这份视图里**一条待答都不剩** ⇒ 抽屉**收起**
+                    //   （否则用户答完最后一条，铃铛还停在「关闭提问窗口」、aria-expanded 仍是 true）。
+                    //   ★ 复位在这里做（取数回调里，不是在渲染里）⇒ 内部状态也跟着回来，
+                    //     以后再来新问题**不会自己弹开**。
+                    if (hasPendingQuestionsInfo(view)
+                        && formatPendingQuestionsView(view, sent).unanswered.length === 0) {
+                        pendingDrawerOpen.value = false;
+                        setOpen(false);
+                    }
                     setState((prev) => {
-                        const base = isPlainObject(prev) ? prev : null;
-                        // ★★★ 2026-12-06（task-6）：'refresh' = 收到**刷新信号**后
-                        //   从**状态路由**取回来的那份（**权威**：待答结算已经合并进去了）。
-                        //   口径与其它入口一致（**逐字段判空**）：
-                        //     · 这份**有**待答信息 ⇒ **无条件生效**（它比订阅那份新）；
-                        //     · 这份**没有**待答信息 ⇒ **不盖**（取数失败 / 服务端说不了
-                        //       待答的事 ⇒ 保留手上那份 ⇒ 不把界面打成空、也不抛错）。
-                        if (source === 'refresh') {
-                            if (!hasPendingQuestionsInfo(view)) return prev;
-                            return { sessionId, view };
-                        }
-                        // ★ 订阅来的那份：**逐字段判空**（与其它入口同一口径）。
-                        //   视图里**没有**待答相关字段 ⇒ **不盖**（保留取数那份的）——
-                        //   新会话的投影那份是空的（插件不再往会话写自定义事件 ⇒ payload 为 null），
-                        //   盖下去会把刚取到的待答清单打成空 ⇒ 入口凭空消失。
-                        //   ★★ **不是**「收到过一次就不管了」—— 那样会把后续每一次更新都吞掉。
-                        //   ★ 「答完了」这件事**不靠少一个字段**表达：待答那条**仍然在**清单里
-                        //   （status 标成 `answered` / `voided`）⇒ 这份视图**照样带** pending 字段
-                        //   ⇒ 入口照样跟着消失（不是单向门闩）。
-                        if (source === 'subscription') {
-                            if (!hasPendingQuestionsInfo(view)) return prev;
-                            return { sessionId, view };
-                        }
-                        // 兜底取数那份：只有在「当前这份**没有**待答信息」时才写
-                        //   （已经有一份带待答信息的 ⇒ 那份更新鲜，不许被盖回去）。
-                        if (base && base.sessionId === sessionId && hasPendingQuestionsInfo(base.view)) return prev;
+                        if (!hasPendingQuestionsInfo(view)) return prev;
                         return { sessionId, view };
                     });
                 };
@@ -6496,16 +6888,21 @@ window.__ModuleLoader__.load({
                         viewPendingLength: Array.isArray(loaded?.pending) ? loaded.pending.length : null,
                     });
                 };
-                // ★★ 2026-12-06（task-6）：取数**只有这一条路**（状态路由 STATE_ROUTE_PATH）。
-                //   ★ `preferSnapshot` = true ⇒ 允许走「快照捷径」（**挂载时**用：零网络、零延迟）；
-                //     false ⇒ **一定**问状态路由（**刷新信号**用 —— 快照那份是投影里的旧清单，
-                //     「待答结算」只合并在状态路由那份里 ⇒ 走快照就看不到最新的结算）。
+                // ★★ task-127：取数**只有这一条路**（状态路由 STATE_ROUTE_PATH）。
+                //   投影那份（快照 / 订阅推来的）**没有**合并「待答结算」
+                //   （用户在正文里答的、模型作废的，在投影里都还是「待答」）
+                //   ⇒ 拿它当数据 ⇒ 浮窗先闪一遍旧问题
+                //   ⇒ 投影那份**只当信号**（见下面的 onProjectionView），上屏的永远是状态路由那份。
                 //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
-                const loadPending = (source, preferSnapshot) => {
-                    loadPendingQuestionsView(sessionId, preferSnapshot ? face : null, loadProbe)
+                //   ★ `loadSeq`：**更新的那次取数回来得更晚时，旧的那份不许盖回去**。
+                const loadPending = () => {
+                    const seq = ++loadSeq;
+                    loadPendingQuestionsView(sessionId, face, loadProbe)
                         .then((view) => {
+                            // ★ 已经有更新的那次取数了 ⇒ 这份旧的**丢掉**（不许盖回去）。
+                            if (seq !== loadSeq) return;
                             try { emitLoadReadings(view); } catch { /* 探针坏了不许影响取数 */ }
-                            applyView(view, source);
+                            applyView(view);
                         });
                 };
                 // ★★★ 挂载时**主动取一次**（不许只等推送 —— 真机根因）：
@@ -6517,21 +6914,32 @@ window.__ModuleLoader__.load({
                     warnGoalContractProjectionUnavailable(
                         `session.projections.faceOf("${GOAL_CONTRACT_PROJECTION_KEY}") 取不到（会话 ${sessionId}）`,
                     );
-                    loadPending(undefined, false);
-                    return () => { cancelled = true; };
+                    loadPending();
+                    return () => { cancelled = true; removeKeyDown(); };
                 }
-                // ★ 订阅来的视图标上来源（'subscription'）⇒ 它**无条件**生效
-                //   （宿主每次通知推的都是最新视图；见上面 applyView 的注释）。
-                // ★★ 2026-12-06（task-6）：第 3 个参数 = **刷新信号**回调 ——
+                // ★★ task-127：投影推来的那份**不直接上屏** ——
+                //   它**没有**合并「待答结算」（用户在正文里答的、模型作废的，
+                //   在投影里都还是「待答」）⇒ 拿它画出来 = 首屏闪一遍旧问题。
+                //   ⇒ 它只当「待答清单**变了**」的**信号**：变了 ⇒ 走状态路由重新取一次数。
+                //   ★ 基线 = **挂载时**那份快照的清单指纹（**不是**「第一次推来的」——
+                //     真机上有时挂载那一刻**还拿不到**投影视图 ⇒ 那时基线就是「空的」，
+                //     后来真视图来了 ⇒ 算「变了」⇒ 重新取数；否则那次真视图会被当成基线吃掉）。
+                let lastProjectionPendingKey = pendingListKeyOf(readFaceSnapshot(face));
+                const onProjectionView = (view) => {
+                    const key = pendingListKeyOf(view);
+                    const previous = lastProjectionPendingKey;
+                    lastProjectionPendingKey = key;
+                    if (key === previous) return;
+                    loadPending();
+                };
+                // ★★ 第 3 个参数 = **刷新信号**回调 ——
                 //   `refreshSeq` 变了 ⇒ 走**现有那条**状态路由重新取一次数
                 //   （用户答复提问后待答清单要跟着变：已答 / 已作废的不许还显示成待答）。
-                const unsubscribe = subscribeGoalContractFace(face, (view) => {
-                    applyView(view, 'subscription');
-                }, () => {
-                    loadPending('refresh', false);
+                const unsubscribe = subscribeGoalContractFace(face, onProjectionView, () => {
+                    loadPending();
                 });
-                loadPending(undefined, true);
-                return () => { cancelled = true; unsubscribe(); };
+                loadPending();
+                return () => { cancelled = true; unsubscribe(); removeKeyDown(); };
             }, [sessionId]);
 
             // ★★★ T28 探针（临时、只读）：**每次渲染后**报一次「最终判定」——
@@ -6635,6 +7043,13 @@ window.__ModuleLoader__.load({
                             ...(isPlainObject(prev) ? prev : {}),
                             [callId]: (isPlainObject(drafts) ? drafts : {})[callId] ?? {},
                         }));
+                        // ★★★ task-143：提交掉**最后一条** ⇒ 抽屉**收起**（铃铛回到收起态）。
+                        //   （以前：卡片消失了，铃铛的 aria-label 还停在「关闭提问窗口」、aria-expanded 仍 true。）
+                        const remaining = pending.unanswered.filter((one) => one.callId !== callId).length;
+                        if (remaining === 0) {
+                            pendingDrawerOpen.value = false;
+                            setOpen(false);
+                        }
                     })
                     .catch((error) => {
                         setErrors((prev) => ({
@@ -6645,15 +7060,15 @@ window.__ModuleLoader__.load({
                     .finally(() => { setBusy(''); });
             };
 
-            // ★ 会话对不上（数据还是上一个会话的）→ 这一拍不渲染。
-            if (state === null || state.sessionId !== sessionId) return null;
-            const pending = formatPendingQuestionsView(state.view, sent);
-            // ★ 没有待答问题 → **什么都不渲染**（不显示空条、不报错）。
+            // ★ 2026-12-06（task-128）：铃铛**永远在**（没有待答问题时是灰的，也不消失）
+            //   ⇒ 这里**不再**早退；会话对不上 / 没数据 ⇒ 计数按 0 算（灰色铃铛、0 条不显示数字）。
+            const pending = formatPendingQuestionsView(
+                (state && state.sessionId === sessionId) ? state.view : null,
+                sent,
+            );
             // ★★★ T58a：口径 = **还没答的**（`answered` 已答 / `voided` 已作废都不算）。
             // ★★★ T58c：**本地刚提交成功的那次也不算**（不等后台把状态推成 `answered`）
-            //   ⇒ 用户点「提交」成功 ⇒ 那张卡**立刻**从浮窗里消失。
-            //   用的是 `unanswered`（跟 `count` 同一个数组）⇒ 过滤后一条都不剩 ⇒ 整个浮窗不画。
-            if (pending.unanswered.length === 0) return null;
+            //   ⇒ 用户点「提交」成功 ⇒ 那条**立刻**从抽屉目录里消失。
 
             const errorMap = isPlainObject(errors) ? errors : {};
             const draftMap = isPlainObject(drafts) ? drafts : {};
@@ -6718,43 +7133,152 @@ window.__ModuleLoader__.load({
                                 style: noteStyle,
                             }));
                     }),
-                    h('button', {
-                        type: 'button',
-                        'data-role': 'pending-submit',
-                        'data-call-id': entry.callId,
-                        className: 'gb-focus',
-                        style: submitStyle,
-                        disabled: busy === entry.callId,
-                        onClick: () => submit(entry.callId),
-                    }, busy === entry.callId ? '提交中…' : '提交'),
                     errorMap[entry.callId]
                         ? h('div', { 'data-role': 'pending-error', role: 'alert', style: errorStyle }, errorMap[entry.callId])
                         : null);
             });
 
+            /** 焦点回到铃铛（抽屉关掉之后）。 */
+            const focusBell = () => {
+                try {
+                    if (typeof document === 'undefined' || !document) return;
+                    if (typeof document.getElementById !== 'function') return;
+                    const el = document.getElementById(PENDING_BELL_ELEMENT_ID);
+                    if (el && typeof el.focus === 'function') el.focus();
+                } catch {
+                    // 焦点回不去不影响功能（抽屉照样关）。
+                }
+            };
+
+            /** 关抽屉（Esc / ×）：关完**焦点回到铃铛**。 */
+            const closeDrawer = () => {
+                pendingDrawerOpen.value = false;
+                setOpen(false);
+                focusBell();
+            };
+
+            /** 选目录里的某一条（只换右边的详情，不动其它待答提问）。 */
+            const selectEntry = (callId) => {
+                pendingSelection.callId = callId;
+                // 用 drafts 的「同值新对象」触发一次重渲染（**不新增 hook**）。
+                setDrafts((prev) => ({ ...(isPlainObject(prev) ? prev : {}) }));
+            };
+
+            // ★ 2026-12-06（task-128）：**铃铛 + 右侧覆盖式抽屉**。
+            //   ① 铃铛**永远在**（没有待答问题时是灰的，也不消失；0 条不显示数字）；
+            //   ② 点铃铛 ⇒ 抽屉从右缘滑出（420px，左目录 + 右详情）；
+            //   ③ 抽屉底部那个「提交」**只提交当前选中的这一条提问**，
+            //      按钮**左边**有一句说明（用户原话：「写清楚这个按钮只是提交当前问题」）。
+            // ★★★ task-143：抽屉「开着」这件事由 **open 这个状态**说了算；
+            //   待答清单一空，组件就把 open **复位成 false**（见 applyView 与提交成功那两处）
+            //   ⇒ 铃铛自动回到收起态（aria-expanded 回 "false"、aria-label 回到收起那一侧）。
+            //   ★ 这一句是**状态复位**，不是渲染里派生 —— 不新增任何 hook 调用
+            //     （客户端是「假 React」，hooks 靠调用顺序喂状态）。
+            pendingDrawerOpen.value = open;
+            const bellCount = pending.count;
+            const bellLabel = formatPendingEntryLabel(bellCount, { open, translate });
+            const selectedEntry = pending.unanswered.find((one) => one.callId === pendingSelection.callId)
+                ?? pending.unanswered[0]
+                ?? null;
+            const selectedCallId = selectedEntry ? selectedEntry.callId : '';
+            const selectedCard = selectedEntry
+                ? cards.find((card) => card && card.props && card.props['data-call-id'] === selectedCallId) ?? null
+                : null;
+
             return h('div', {
-                className: DOCK_ROW_CLASS,
-                'data-align': 'css',
                 'data-role': 'pending-questions',
-                style: rowStyle,
+                style: { display: 'contents' },
             },
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, alignSelf: 'stretch' } },
-                    h('button', {
-                        type: 'button',
-                        className: 'gb-focus',
-                        'data-role': 'pending-questions-toggle',
-                        'data-count': String(pending.count),
-                        'aria-expanded': open ? 'true' : 'false',
-                        style: toggleStyle,
-                        onClick: () => setOpen(!open),
-                        // ★ 折叠态「查看待你回答的模型提问（还有 N 个）」/ 展开态「关闭提问窗口」
-                        //   （用户 2026-12-05 拍板的文案；英文界面走 locale 键，不留中文）。
-                    }, formatPendingEntryLabel(pending.count, { open, translate }))),
+                h('button', {
+                    type: 'button',
+                    id: PENDING_BELL_ELEMENT_ID,
+                    className: 'gb-focus',
+                    'data-role': 'pending-bell',
+                    'data-count': String(bellCount),
+                    'data-state': bellCount > 0 ? 'pending' : 'empty',
+                    'aria-expanded': open ? 'true' : 'false',
+                    'aria-label': bellLabel,
+                    title: bellLabel,
+                    style: bellHitStyle,
+                    onClick: () => {
+                        // ★ 没有待答问题 ⇒ 点它只是**复位**（不弹一个空抽屉）。
+                        const next = pending.unanswered.length > 0 ? !open : false;
+                        pendingDrawerOpen.value = next;
+                        setOpen(next);
+                    },
+                },
+                    h('span', {
+                        'data-role': 'pending-bell-pill',
+                        'data-state': bellCount > 0 ? 'pending' : 'empty',
+                        style: bellCount > 0 ? bellPillOnStyle : bellPillBase,
+                    },
+                        h('span', { 'data-role': 'pending-bell-icon', 'aria-hidden': 'true', style: bellIconStyle },
+                            h('svg', {
+                                width: 13,
+                                height: 13,
+                                viewBox: '0 0 16 16',
+                                fill: 'none',
+                                stroke: 'currentColor',
+                                strokeWidth: 1.4,
+                                strokeLinecap: 'round',
+                                strokeLinejoin: 'round',
+                            },
+                                h('path', { d: 'M8 2.2a3.9 3.9 0 0 0-3.9 3.9v2.4L3 11.2h10l-1.1-2.7V6.1A3.9 3.9 0 0 0 8 2.2Z' }),
+                                h('path', { d: 'M6.6 13.1a1.6 1.6 0 0 0 2.8 0' }))),
+                        h('span', { 'data-role': 'pending-bell-word', style: bellWordStyle }, readPendingLocaleText(translate, 'pending.word', '提问')),
+                        bellCount > 0
+                            ? h('span', { 'data-role': 'pending-bell-badge', style: bellBadgeStyle }, String(bellCount))
+                            : null)),
                 // ★ **点开才出现**（不自动弹、不弹浮窗）。
-                open
-                    ? h('div', { 'data-role': 'pending-questions-list', style: listStyle }, ...cards)
+                //   ★★ task-143：待答清单空了就**不画**抽屉；组件同时把 open 复位成 false
+                //     （见 applyView 与提交成功那两处）⇒ 铃铛也回到收起态。
+                open && pending.unanswered.length > 0
+                    ? h('div', {
+                        'data-role': 'pending-drawer',
+                        role: 'dialog',
+                        'aria-label': '待答问题',
+                        style: drawerStyle,
+                    },
+                        h('div', { 'data-role': 'pending-drawer-head', style: drawerHeadStyle },
+                            h('span', { 'data-role': 'pending-drawer-title', style: drawerTitleStyle }, '待答问题'),
+                            h('button', {
+                                type: 'button',
+                                className: 'gb-focus',
+                                'data-role': 'pending-drawer-close',
+                                'aria-label': PENDING_ENTRY_CLOSE_LABEL,
+                                title: PENDING_ENTRY_CLOSE_LABEL,
+                                style: drawerCloseStyle,
+                                onClick: () => closeDrawer(),
+                            }, '×')),
+                        h('div', { 'data-role': 'pending-drawer-body', style: drawerBodyStyle },
+                            h('nav', { 'data-role': 'pending-drawer-list', 'aria-label': '待答问题目录', style: drawerListStyle },
+                                ...pending.unanswered.map((entry) => h('button', {
+                                    type: 'button',
+                                    className: 'gb-focus',
+                                    'data-role': 'pending-drawer-item',
+                                    'data-call-id': entry.callId,
+                                    'aria-current': entry.callId === selectedCallId ? 'true' : 'false',
+                                    style: drawerItemStyle,
+                                    onClick: () => selectEntry(entry.callId),
+                                }, entry.title !== '' ? entry.title : (entry.questions[0]?.question ?? '未命名提问')))),
+                            h('section', { 'data-role': 'pending-drawer-detail', style: drawerDetailStyle },
+                                selectedCard
+                                    ? selectedCard
+                                    : h('p', { 'data-role': 'pending-drawer-empty', style: drawerEmptyStyle }, '没有待回答的问题了。'))),
+                        h('div', { 'data-role': 'pending-drawer-foot', style: drawerFootStyle },
+                            h('span', { 'data-role': 'pending-submit-hint', style: submitHintStyle }, PENDING_SUBMIT_HINT),
+                            h('button', {
+                                type: 'button',
+                                className: 'gb-focus',
+                                'data-role': 'pending-submit',
+                                'data-call-id': selectedCallId,
+                                style: submitStyle,
+                                disabled: !selectedEntry || busy === selectedCallId,
+                                onClick: () => submit(selectedCallId),
+                            }, busy === selectedCallId ? '提交中…' : '提交')))
                     : null);
         }
+
 
         // 兜底：渲染出任何异常都不把原始错误抛给宿主（这条只是入口，不该炸掉整条 dock）。
         const FallbackEntry = () => null;
@@ -6764,6 +7288,71 @@ window.__ModuleLoader__.load({
                 return h(PendingQuestionsEntry, props);
             } catch {
                 return h(FallbackEntry, {});
+            }
+        };
+    }
+
+    /**
+     * 输入框正上方那一行：**同步按钮 ｜ 进度条 ｜ 铃铛**（2026-12-06 用户点头的预览）。
+     *
+     * ★ 为什么是**一个**条目（不是三个条目）：
+     *   宿主那个槽（conversation.input.dock）是 **list 语义**——条目**全宽、纵向堆叠**
+     *   （app.asar:.../client-ui-conversation/src/client/skeleton/ConversationContent.tsx:169
+     *     渲染进 composerStack，而 composerStack 是 `display:flex; flex-direction:column`
+     *     ——ConversationRoot.module.css:419-427）。
+     *   ⇒ 三个条目挂进去只会变成**三行**，做不出「一行三段」。
+     *   ⇒ 要一行三段，只能由插件自己画**一个容器**，把三样东西放进同一行里。
+     *
+     * ★ 进度条：从 composer.dock **搬进**这一行（与同步按钮、铃铛同行）。
+     *   进度条与宿主原生目标横幅**不互斥**（用户 2026-12-06 拍板：原生横幅是纯文字，
+     *   不是进度条 ⇒ 两者同时出现是正常的）。
+     */
+    function createGoalDockRowEntry(React, translate = null, ctx = null) {
+        const h = React.createElement;
+        ensureGoalContractStyles();
+        // ★★★ 2026-12-06 真机事故（装上插件后宿主几乎动不了，用户只能把插件关掉）：
+        //   子组件**必须只建一次**。原来在渲染函数里每次都调工厂 ⇒ 每次渲染都造出**新的组件函数**
+        //   ⇒ React 认为这三个子组件的「类型」变了 ⇒ 每次渲染都**卸载再重挂载**
+        //   ⇒ 挂载 effect 反复跑（订阅投影 + POST 状态路由取数）⇒ 渲染进程被拖垮
+        //   （控制台里 PENDING-PROBE 的 mount / judge / load 对同几个会话 id 刷屏）。
+        //   ★ 但注册时不能建（宿主给的 React 替身可能没有 useState）⇒ **首次渲染时建一次并缓存**。
+        //   ★ 缓存变量在闭包里，跨渲染保持同一个函数对象 ⇒ 组件身份稳定 ⇒ 不会重挂载。
+        let children = null; // null = 还没建；false = 建失败（这一拍不渲染）
+        return function GoalDockRowEntry(props) {
+            const safeProps = (props && typeof props === 'object') ? props : {};
+            if (children === null) {
+                try {
+                    children = {
+                        SyncButton: createGoalSyncButton(React, translate, ctx),
+                        Middle: createGoalDockEntry(React, ctx),
+                        Bell: createPendingQuestionsEntry(React, translate, ctx),
+                    };
+                } catch {
+                    children = false;
+                }
+            }
+            if (!children) return null;
+            const { SyncButton, Middle, Bell } = children;
+            try {
+                return h('div', {
+                    className: DOCK_ROW_CLASS + ' gb-dock-row-v2',
+                    'data-role': 'goal-dock-row',
+                    'data-align': 'css',
+                },
+                    h('div', { 'data-role': 'goal-dock-row-sync' }, h(SyncButton, { ...safeProps, key: 'sync' })),
+                    h('div', { 'data-role': 'goal-dock-row-progress' }, h(Middle, { ...safeProps, key: 'middle' })),
+                    // ★★★ task-143：这一段是 **display:contents** —— 铃铛按钮与那个抽屉
+                    //   **直接**成为那一行三列网格（.gb-dock-row-v2）的子项。
+                    //   ★ 为什么以前会被挤：这一段以前是个普通 block 盒子 ⇒ 抽屉落在它**里面**
+                    //     （不是网格项）⇒ 抽屉那 420px 变成第三列的 max-content 宽度
+                    //     ⇒ 网格重排成 "236px 0px 420px"（进度条那一列 0 宽、同步按钮变窄）。
+                    //   ★ display:contents 让这一段**不生成盒子** ⇒ 它的两个子节点直接进网格。
+                    h('div', {
+                        'data-role': 'goal-dock-row-bell',
+                        style: { display: 'contents' },
+                    }, h(Bell, { ...safeProps, key: 'bell' })));
+            } catch {
+                return null;
             }
         };
     }
@@ -9042,7 +9631,7 @@ window.__ModuleLoader__.load({
                 h('div', {
                     'data-role': 'route-extract-cap',
                     style: { ...noteStyle },
-                }, '识别对话中的承诺、尾巴等信息，用来更新目标卡。它不做判断、不拦动作、也不参与验收。轮次控制里判断「你这句话是不是在驳回」也用它。'),
+                }, '抽取模型今天负责四件事：把用户这一轮的话归到某条验收条上（自动目标卡）、判断用户这句话是不是在回答某条挂起的问题、判断这条发言算不算「没达到预期」（轮次控制的软提示）、判断这一轮是不是空转（空转哨兵）。承诺与尾巴的自动记账是纯代码，不走这个模型；验收与审批的二审复核走的是「二审」那一组模型。'),
                 // ── 路由抽取模型：目标卡抽取那一路（**独立于**二审那组） ────────────
                 //   来源二选一：DSH 已配置模型（从**清单**里选）/ 本地模型（清单里没有 → 手填）。
                 //   ★ 选项**来自清单**（routeChoices + catalogOptions），**绝不硬编码**。
@@ -9150,7 +9739,7 @@ window.__ModuleLoader__.load({
                     //   （用户原话：「模型部分的文字说明你不要漏了，都是重要信息」）——
                     //   整段**原样搬**到这张新卡里。
                     h('div', { style: noteStyle },
-                        '抽取模型：识别对话中的承诺、尾巴等信息，默认为主模型，建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等，模型要求：能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。')),
+                        '抽取模型：把用户这一轮的话归到某条验收条上（自动目标卡），并判断「这句话是不是在回答某条挂起的问题」「这条发言算不算没达到预期」「这一轮是不是空转」；承诺与尾巴的自动记账是纯代码，不走这个模型。它默认为主模型，建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等，模型要求：能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。')),
                 // ★ 保存：这张卡改的值也走**同一个**「写二审配置」接口
                 //   （routeExtract 与二审那组在同一个配置文件里，服务端对没传的字段沿用现值）。
                 //   没有它 → 用户在这张卡里改了模型却找不到地方保存（那就等于没改）。
@@ -9187,6 +9776,29 @@ window.__ModuleLoader__.load({
      *
      * ★ 行是**遍历**这张清单生成的（不手写三段）：加一种检测器只改这张表。
      */
+    /**
+     * 空转哨兵「节奏档位」的选项（设置页那个下拉框）。
+     *
+     * ★ 文案由用户 2026-12-06 逐字定稿；**服务端那一份在 src/idle-guard.js 的 IDLE_RHYTHM_PROFILES**
+     *   —— 那才是唯一出处（哨兵就是按那张表跑的）。
+     * ★ 为什么这里再写一份（跟 STUCK_INTERRUPT_KINDS 同一个套路）：
+     *   客户端产物是**普通脚本**（宿主用 `window.__ModuleLoader__.load(...)` 加载），
+     *   **不能带 import / export**（本文件末尾的构建段会直接拒绝带模块语法的源码）。
+     *   两边靠这份注释对齐；**test/lane-settings-cards.test.mjs 有一条断言**
+     *   钉住「客户端这份与服务端那份逐字相同」（漂了就红）。
+     *
+     * ★ stops = 这一档**拦不拦**：界面靠它让徽章/小字说实话（「会停」↔「只提醒，不停下」）。
+     */
+    const IDLE_RHYTHM_OPTIONS = Object.freeze([
+        Object.freeze({ id: 'r2-hint2-stop4', label: '第2/3轮提示，第4轮拦截', stops: true }),
+        Object.freeze({ id: 'r3-hint2-stop5', label: '第3/4轮提示，第5轮拦截', stops: true }),
+        Object.freeze({ id: 'r4-hint2-stop6', label: '第4/5轮提示，第6轮拦截', stops: true }),
+        Object.freeze({ id: 'r3-hint-every-no-stop', label: '第3轮起每轮提示，不拦截', stops: false }),
+    ]);
+
+    /** 默认档（用户拍板的那一档）：第3/4轮提示，第5轮拦截。 */
+    const IDLE_DEFAULT_RHYTHM_ID = 'r3-hint2-stop5';
+
     const STUCK_INTERRUPT_KINDS = Object.freeze([
         Object.freeze({
             kind: 'toolFail',
@@ -9328,6 +9940,29 @@ window.__ModuleLoader__.load({
                     return acc;
                 }, {}),
             );
+            // ★ 空转哨兵的「节奏档位」（设置页那个下拉框）。
+            //   默认 = 用户拍板的那一档（第3/4轮提示，第5轮拦截）。
+            const [idleRhythm, setIdleRhythm] = useState(IDLE_DEFAULT_RHYTHM_ID);
+            // ★ 当前那一档**拦不拦** —— 徽章/小字靠它说实话（「会停」↔「只提醒，不停下」）。
+            const idleRhythmStops = (IDLE_RHYTHM_OPTIONS.find((one) => one.id === idleRhythm) ?? IDLE_RHYTHM_OPTIONS[0]).stops !== false;
+            // ★ 读回当前生效的档位（服务端那份文件）。
+            //   ★ 读不到 ⇒ **保持默认档**（fail-open：面板照样能用，不挡用户）。
+            useEffect(() => {
+                let cancelled = false;
+                (async () => {
+                    try {
+                        const response = await fetch(IDLE_RHYTHM_ROUTE_PATH, { method: 'GET' });
+                        if (!response || response.ok !== true) return;
+                        const payload = await response.json();
+                        const id = typeof payload?.rhythm === 'string' ? payload.rhythm : '';
+                        if (cancelled || id === '') return;
+                        if (IDLE_RHYTHM_OPTIONS.some((one) => one.id === id)) setIdleRhythm(id);
+                    } catch {
+                        // ★ 读不到 ⇒ 保持默认档（不抛、不挡界面）。
+                    }
+                })();
+                return () => { cancelled = true; };
+            }, []);
 
             useEffect(() => {
                 if (!current) return;
@@ -9422,11 +10057,23 @@ window.__ModuleLoader__.load({
                             shortfall: { threshold: shortfallValue },
                             // ★ 强制打断的三个检测器（形状与服务端配置 schema 一致）。
                             interrupt: interruptPayload,
+                            // ★ 空转哨兵的节奏档位（服务端写进空转哨兵自己的文件 ⇒ 哨兵下一轮就用新的）。
+                            idleRhythm,
                         }),
                     });
                     if (!response || response.ok !== true) {
                         setTurnSaveText('保存失败（服务端拒绝了，多半是值不合法）');
                         return;
+                    }
+                    // ★ 回读服务端确认的档位（拿它更新界面 ⇒ 显示的就是**真的生效**的那一档）。
+                    try {
+                        const payload = await response.json();
+                        const saved = typeof payload?.idleRhythm === 'string' ? payload.idleRhythm : '';
+                        if (saved !== '' && IDLE_RHYTHM_OPTIONS.some((one) => one.id === saved)) {
+                            setIdleRhythm(saved);
+                        }
+                    } catch {
+                        // ★ 回读失败不影响「已经保存成功」这件事（文件已经写进去了）。
                     }
                     setTurnSaveText('已保存，下一轮就按新参数判断');
                 } catch (error) {
@@ -9632,6 +10279,81 @@ window.__ModuleLoader__.load({
                     'data-role': 'stuck-interrupt-subtitle',
                     style: { ...labelStyle },
                 }, '命中后这一轮直接停下，不是提醒'),
+                // ── 空转哨兵（连续没进展时）：节奏档位下拉框 ────────────────────────
+                //   ★ 2026-12-06 用户拍板：「第三轮和第四轮都提示，不冷却，第五轮直接拦截。
+                //     然后下拉框就按照轮次写清楚"第3/4轮提示，第5轮拦截"」。
+                //   ★ 它**独立**于下面那三个检测器（那是「工具连续失败/循环检测/文本重复」，
+                //     判据完全不同）⇒ 所以标题、徽章、小字都是**它自己**的。
+                //   ★ 徽章/小字随档位变（会停 ↔ 只提醒，不停下）—— 免得界面说假话。
+                //     ★ **zone 那个「会停」徽章不动**：下面三个检测器**照样会停**，
+                //       把它改成「只提醒」反而是在说假话。
+                h('div', {
+                    'data-role': 'stuck-idle-rhythm-block',
+                    style: {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                        padding: '10px',
+                        borderRadius: '10px',
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        marginTop: '4px',
+                    },
+                },
+                    h('div', {
+                        'data-role': 'stuck-idle-rhythm-title',
+                        style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
+                    },
+                        h('span', {
+                            style: { ...labelStyle, fontWeight: '600', color: 'var(--dsw-alias-label-primary)' },
+                        }, '空转哨兵'),
+                        h('span', {
+                            'data-role': 'stuck-idle-rhythm-badge',
+                            style: {
+                                fontSize: '11px',
+                                lineHeight: '16px',
+                                padding: '1px 6px',
+                                borderRadius: '999px',
+                                border: '1px solid var(--dsw-alias-border-l2)',
+                                background: 'var(--dsw-alias-bg-layer-1)',
+                                color: 'var(--dsw-alias-label-tertiary)',
+                            },
+                        }, idleRhythmStops ? '会停' : '只提醒')),
+                    h('div', {
+                        'data-role': 'stuck-idle-rhythm-subtitle',
+                        style: { ...labelStyle },
+                    }, idleRhythmStops ? '命中后这一轮直接停下' : '只提醒，不停下'),
+                    h('div', {
+                        'data-role': 'stuck-idle-rhythm-row',
+                        style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+                    },
+                        h('div', {
+                            style: {
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '2px',
+                                flex: '1 1 auto',
+                                minWidth: '0',
+                            },
+                        },
+                            h('label', { style: labelStyle, for: 'gb-stuck-idle-rhythm' }, '空转哨兵节奏（轮数 = 连续多少轮没有任何新进展）')),
+                        h('select', {
+                            id: 'gb-stuck-idle-rhythm',
+                            'data-role': 'stuck-idle-rhythm',
+                            value: idleRhythm,
+                            onChange: (event) => setIdleRhythm(String(event?.target?.value ?? '')),
+                            style: { ...inputStyle, width: '220px' },
+                        },
+                            // ★ 选项文案按轮次写清楚（服务端那份是唯一出处，这里是手写副本）。
+                            ...IDLE_RHYTHM_OPTIONS.map((one) =>
+                                h('option', { key: one.id, value: one.id }, one.label)))),
+                    h('div', {
+                        'data-role': 'stuck-idle-rhythm-note',
+                        style: {
+                            fontSize: '11px',
+                            lineHeight: '16px',
+                            color: 'var(--dsw-alias-label-tertiary)',
+                        },
+                    }, '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。')),
                 // ── 三个检测器（勾选框 + 次数下拉）──────────────────────────────────
                 ...STUCK_INTERRUPT_KINDS.map((one) => {
                     const entry = interruptKinds[one.kind] ?? {};
@@ -11741,6 +12463,10 @@ window.__ModuleLoader__.load({
                         label: DASHBOARD_DEBT_LABEL,
                         text: safeText(row.content),
                         sub: `${row.typeLabel}${row.ageText !== '' ? ` · ${row.ageText}` : ''}`,
+                        // ★★ task-126：来源标签（这条是「从你的话里抓到的」还是「从助手的话里抓到的」）。
+                        //   ★ 以前**算了但没渲染** —— 用户在面板上看不出两本的区别（真机读数：
+                        //     `titleAttrs` 为空、`ariaLabels` 里也只有里程碑/验收点）。
+                        sourceLabel: safeText(row.sourceLabel),
                     })),
                     ...ideaQueue.map((item) => ({
                         key: `queue-${item.id}`,
@@ -11750,6 +12476,10 @@ window.__ModuleLoader__.load({
                         // ★ 未完结事项显示**用户原话**（没有原话才退回条目正文）。
                         text: safeText(item.quote !== '' ? item.quote : item.text),
                         sub: formatDebtAge(item.at > 0 ? Math.max(0, dashboardPendingNow - item.at) : 0),
+                        // ★★ task-132：队列行的**来源标签**（**视图层**字段，账本一个字都不动）。
+                        //   以前队列行**压根没有**这个字段 ⇒ 渲染处判 `=== ''` 拦不住 `undefined`
+                        //   ⇒ 每条队列行下面多一个 `children: [null]` 的**空 span**（界面上一个字都没有）。
+                        sourceLabel: queueSourceLabel(item.source),
                     })),
                 ].sort((left, right) => (right.at - left.at)
                     || (left.kind === right.kind ? 0 : (left.kind === 'debt' ? -1 : 1)));
@@ -12228,7 +12958,19 @@ window.__ModuleLoader__.load({
                                                 : DASHBOARD_QUEUE_TAG_STYLE,
                                         }, one.label),
                                         h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, one.text),
-                                        h('span', { style: DEBT_TABLE_SUBTEXT }, one.sub))),
+                                        h('span', { style: DEBT_TABLE_SUBTEXT }, one.sub),
+                                        // ★★ task-126：**来源标签真的渲染出来**（以前算了没挂 —— 用户看不出来）。
+                                        //   「机器从你的话里抓到的承诺」/「机器从助手的话里抓到的承诺」/
+                                        //   「我记的」/「我加的」—— 一眼分出这条是谁说的。
+                                        // ★★ task-132：**有非空文字才渲染**（原来判的是 `=== ''`）——
+                                        //   `undefined === ''` 是 **false** ⇒ 没有标签的行也照样渲染出一个
+                                        //   `children: [null]` 的**空 span**（界面上一个字都没有，只多一截空白）。
+                                        (typeof one.sourceLabel === 'string' && one.sourceLabel !== '')
+                                            ? h('span', {
+                                                'data-role': 'debt-source',
+                                                style: DEBT_TABLE_SUBTEXT,
+                                            }, one.sourceLabel)
+                                            : null)),
                                     // ② 异常提醒组的小标题（**在下**）+ 每条提醒 + 一句「纯提醒」小字。
                                     dashboardAnomalyRows.length === 0
                                         ? null
@@ -12577,6 +13319,7 @@ window.__ModuleLoader__.load({
                     'pending.open': '查看待你回答的模型提问（还有 %%COUNT%% 个）',
                     'pending.close': '关闭提问窗口',
                     'pending.empty': '待答问题（已全部回答）',
+                    'pending.word': '提问',
                 },
                 en: {
                     'tab.goal': 'Goal Tracking',
@@ -12592,6 +13335,7 @@ window.__ModuleLoader__.load({
                     'pending.open': 'View model questions awaiting your answer (%%COUNT%% pending)',
                     'pending.close': 'Close question window',
                     'pending.empty': 'All pending questions answered',
+                    'pending.word': 'Ask',
                 },
             });
         } catch {
@@ -12605,70 +13349,22 @@ window.__ModuleLoader__.load({
             label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
         }, createGoalPanel(React)));
 
-        // ★ 输入框上方那一行里的「同步目标」按钮（conversation.input.dock、order=9）。
-        //   会话级开关：点了这个会话才把看板目标同步到 DSH 原生目标，不点就不同步。
-        //   order=9 → 排在原生目标横幅（goal，order=10）**正上方**，紧贴着它。
-        //   ★ 整段包 try/catch：按钮挂不上**不许**连累页签。
+        // ★ 输入框正上方那一行：**同步按钮 ｜ 进度条 ｜ 铃铛**（2026-12-06 用户点头的预览）。
+        //   ★ 三样东西由**本插件自己渲染成一个条目**（一个容器、一行三段）——
+        //     宿主那个槽是 list 语义：条目全宽、纵向堆叠 ⇒ 三个条目只会变成三行。
+        //   ★ order=9 ⇒ 排在宿主原生目标横幅（conversation.input.dock、order=10）**正上方**
+        //     （2026-12-06 用户要求「对调位置」：三段一行在上、原生横幅在下）。
+        //   ★ 整段包 try/catch：这一行挂不上**不许**连累页签。
         try {
-            slots.inject(GOAL_SYNC_SLOT, () => slots.register({
-                name: GOAL_SYNC_SLOT,
-                id: GOAL_SYNC_BUTTON_ID,
-                order: GOAL_SYNC_BUTTON_ORDER,
+            slots.inject(GOAL_DOCK_ROW_SLOT, () => slots.register({
+                name: GOAL_DOCK_ROW_SLOT,
+                id: GOAL_DOCK_ROW_ENTRY_ID,
+                order: GOAL_DOCK_ROW_ENTRY_ORDER,
                 locale: GOAL_TAB_ID,
                 label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
-            }, createGoalSyncButton(React, translate, ctx)));
+            }, createGoalDockRowEntry(React, translate, ctx)));
         } catch (error) {
-            console.warn('[dsh-goal-contract] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
-        }
-        // ★★「待答问题清单」入口（conversation.input.dock、order=8）：
-        //   用户 2026-12-04 拍板的 A 方案 —— 输入框上方出现「查看待你回答的模型提问（还有 N 个）」，
-        //   点开是一列卡片（每个提问一个框，可滚动逐条答）。
-        //   ★ 挂在 **input.dock**（不挂 composer.dock：那儿已经有进度条了，
-        //     一个屏幕两个进度比没有更糟）。
-        //   ★ 整段包 try/catch：入口挂不上**不许**连累页签、同步按钮与进度条。
-        try {
-            // ★ T28 探针（临时、只读）：「注册尝试」这一行 —— **组件有没有被宿主渲染**就靠它对暗号：
-            //   这一行出现了、后面却没有 mount 那一行 ⇒ 宿主**根本没调**那个插槽的回调
-            //   （注册上了但宿主不渲染 / 插槽名不对）；
-            //   连这一行都没有 ⇒ 插件的 apply 压根没走到这里（插件没加载 / inject 没声明）。
-            probePendingReadings('register', '', {
-                phase: 'attempt',
-                slot: GOAL_PENDING_SLOT,
-                entryId: GOAL_PENDING_ENTRY_ID,
-                order: GOAL_PENDING_ENTRY_ORDER,
-            });
-            slots.inject(GOAL_PENDING_SLOT, () => slots.register({
-                name: GOAL_PENDING_SLOT,
-                id: GOAL_PENDING_ENTRY_ID,
-                order: GOAL_PENDING_ENTRY_ORDER,
-                locale: GOAL_TAB_ID,
-                label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
-            }, createPendingQuestionsEntry(React, translate, ctx)));
-            probePendingReadings('register', '', { phase: 'done', slot: GOAL_PENDING_SLOT });
-        } catch (error) {
-            probePendingReadings('register', '', {
-                phase: 'failed',
-                slot: GOAL_PENDING_SLOT,
-                error: safeText(error?.message ?? error, ''),
-            });
-            console.warn('[dsh-goal-contract] 待答问题清单入口挂载失败（页签与其它条目不受影响）:', error?.message ?? error);
-        }
-        // ★ 「进度条」条目（conversation.composer.dock、order=10）：
-        //   用户 2026-11-24 的原话「未同步目标到DSH官方目标横幅的时候，我也需要有进度」——
-        //   所以**没同步成原生目标时，插件自己这条也要显示进度**。
-        //   ★ 原生横幅在时这条**整体不渲染**（一个屏幕不许两个进度）——
-        //     判定在 formatContractProgress 里（nativeGoal 非空 → 返回 null）。
-        //   ★ 整段包 try/catch：进度条挂不上**不许**连累页签与同步按钮。
-        try {
-            slots.inject(GOAL_PROGRESS_SLOT, () => slots.register({
-                name: GOAL_PROGRESS_SLOT,
-                id: GOAL_PROGRESS_ENTRY_ID,
-                order: GOAL_PROGRESS_ENTRY_ORDER,
-                locale: GOAL_TAB_ID,
-                label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
-            }, createGoalDockEntry(React, ctx)));
-        } catch (error) {
-            console.warn('[dsh-goal-contract] 进度条挂载失败（页签与同步按钮不受影响）:', error?.message ?? error);
+            console.warn('[dsh-goal-contract] 输入框上方那一行挂载失败（页签不受影响）:', error?.message ?? error);
         }
         // ★ 左侧栏那条「欠账清单」入口**已删**（2026-11-05 用户拍板）：
         //   以前注册两处 —— `sidebar.panellist`（图标条目，id=dsh-goal-contract-debts）

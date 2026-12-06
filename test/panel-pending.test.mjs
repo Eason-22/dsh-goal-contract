@@ -2,7 +2,7 @@
  * 「待答问题清单」界面（`src/client.js` 的 T9 那一段）。
  *
  * ★ 测的是用户 2026-12-04 拍板的 A 方案：
- *   输入框上方出现「还有 N 个问题」→ 点开是一列卡片 → 每个提问一个框 → 可滚动逐条答。
+ *   输入框上方出现「查看待你回答的模型提问（还有 N 个）」→ 点开是一列卡片 → 每个提问一个框 → 可滚动逐条答。
  *
  * ★ 覆盖的口径（逐条对着需求）：
  *   ① 没有待答问题（视图里**没有** pendingCount / pending 两个键）→ **不渲染入口**；
@@ -22,9 +22,9 @@ import assert from 'node:assert/strict';
 
 import {
     GOAL_ASK_ANSWER_OP,
-    GOAL_PENDING_ENTRY_ID,
-    GOAL_PENDING_ENTRY_ORDER,
-    GOAL_PENDING_SLOT,
+    GOAL_DOCK_ROW_ENTRY_ID,
+    GOAL_DOCK_ROW_ENTRY_ORDER,
+    GOAL_DOCK_ROW_SLOT,
     STATE_ROUTE_PATH,
     buildPendingAnswers,
     createPendingQuestionsEntry,
@@ -198,10 +198,10 @@ async function mountPending(states, props = { sessionId: 's1' }, createEntry = c
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
 
-test('★ T9 常量：入口挂在 conversation.input.dock、order=8、op 与服务端一致', () => {
-    assert.equal(GOAL_PENDING_SLOT, 'conversation.input.dock');
-    assert.equal(GOAL_PENDING_ENTRY_ORDER, 8);
-    assert.equal(GOAL_PENDING_ENTRY_ID, 'dsh-goal-contract-pending');
+test('★ T9 常量：待答问题（铃铛）跟着「一行三段」挂在 conversation.input.dock、order=9、op 与服务端一致', () => {
+    assert.equal(GOAL_DOCK_ROW_SLOT, 'conversation.input.dock');
+    assert.equal(GOAL_DOCK_ROW_ENTRY_ORDER, 9);
+    assert.equal(GOAL_DOCK_ROW_ENTRY_ID, 'dsh-goal-contract-dock-row');
     assert.equal(GOAL_ASK_ANSWER_OP, 'goal-ask-answer');
     // ★ 提交走的是状态路由的**相对路径**（无前导斜杠）。
     assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-contract/state');
@@ -236,7 +236,7 @@ test('★ T9 视图：1 条 / 3 条 → 数字对得上', () => {
     assert.equal(three.entries.length, 3);
 });
 
-test('★ T9 视图：已答的不算进「还有 N 个问题」（投影的 pendingCount 含已答，不许直接用）', () => {
+test('★ T9 视图：已答的不算进「查看待你回答的模型提问（还有 N 个）」（投影的 pendingCount 含已答，不许直接用）', () => {
     const view = formatPendingQuestionsView({
         pendingCount: 2,
         pending: [
@@ -244,7 +244,7 @@ test('★ T9 视图：已答的不算进「还有 N 个问题」（投影的 pen
             PENDING_ENTRY,
         ],
     });
-    assert.equal(view.count, 1, '★ 还有 1 个问题（已答的那条不算）');
+    assert.equal(view.count, 1, '★ 未答的还剩 1 个（已答的那条不算）');
     assert.equal(view.total, 2, '★ 投影给的那个总数（含已答）留在 total 里备查');
 });
 
@@ -266,9 +266,14 @@ test('★ T9 视图：multiSelect 两种拼法都认（multiSelect 与 multi_sel
     assert.equal(plain.entries[0].questions[0].multiSelect, false, '★ 没写就是单选');
 });
 
-test('★ T9 入口文案：1 条 → 「还有 1 个问题」；3 条 → 「还有 3 个问题」', () => {
-    assert.equal(formatPendingEntryLabel(1), '还有 1 个问题');
-    assert.equal(formatPendingEntryLabel(3), '还有 3 个问题');
+test('★ T86 入口文案：折叠态「查看待你回答的模型提问（还有 N 个）」；展开态「关闭提问窗口」', () => {
+    // ★ 用户 2026-12-05 拍板的文案（**带未答条数** —— 条数是最有用的信息，
+    //   删掉反而要用户点开才知道有几条）。
+    assert.equal(formatPendingEntryLabel(1), '查看待你回答的模型提问（还有 1 个）');
+    assert.equal(formatPendingEntryLabel(3), '查看待你回答的模型提问（还有 3 个）');
+    // ★ 展开态：按钮变成「关闭提问窗口」（清单已经摊开，条数不用再说一遍）。
+    assert.equal(formatPendingEntryLabel(3, { open: true }), '关闭提问窗口');
+    // ★ 没有未答问题时的兜底口径（按钮那时候本来就不渲染）。
     assert.equal(formatPendingEntryLabel(0), '待答问题（已全部回答）');
 });
 
@@ -298,7 +303,7 @@ test('★ T9 提交结果：成功 / 失败（服务端给的中文原因原样�
 // ── 渲染 ────────────────────────────────────────────────────────────────────
 
 test('★ T9 渲染：没有待答问题 → **什么都不渲染**（不显示空条）', () => {
-    const { tree } = renderPending([
+    const { tree, nodes } = renderPending([
         { sessionId: 's1', view: { sessionId: 's1', revision: 3 } },
         true,
         {},
@@ -306,7 +311,27 @@ test('★ T9 渲染：没有待答问题 → **什么都不渲染**（不显示�
         {},
         '',
     ]);
-    assert.equal(tree, null, '★ 没有待答问题 → 这条不渲染（节点数 0）');
+    // ★ 用户 2026-12-06 拍板：铃铛**永远在**（没有待答问题时也不消失，只是变灰）。
+    assert.ok(tree, '★ 铃铛仍然渲染（不消失）');
+    const bell = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.ok(bell, '★ 有铃铛');
+    assert.equal(bell.props['data-count'], '0', '★ 0 条');
+    assert.equal(bell.props['data-state'], 'empty', '★ 0 条 ⇒ 灰色状态');
+    assert.equal(
+        nodes.filter((node) => node.props?.['data-role'] === 'pending-bell-badge').length,
+        0,
+        '★ 0 条不显示数字角标',
+    );
+    assert.equal(
+        nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
+        0,
+        '★ 没有待答问题 ⇒ 一张卡都不画',
+    );
+    assert.equal(
+        nodes.filter((node) => node.props?.['data-role'] === 'pending-drawer').length,
+        0,
+        '★ 没有待答问题 ⇒ 抽屉里没有内容',
+    );
 });
 
 test('★ T9 渲染：1 条 / 3 条 → 入口显示对应数字', () => {
@@ -318,12 +343,14 @@ test('★ T9 渲染：1 条 / 3 条 → 入口显示对应数字', () => {
         {},
         '',
     ]);
-    const toggle = one.nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
-    assert.ok(toggle, '★ 有入口');
-    assert.ok(one.texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    const toggle = one.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.ok(toggle, '★ 有铃铛');
+    // ★ 长句只进 aria-label / title（可见的是「提问」+ 角标）。
+    assert.ok(String(toggle.props['aria-label']).includes('查看待你回答的模型提问（还有 1 个）'), '★ 铃铛的 aria-label 写「查看待你回答的模型提问（还有 1 个）」');
     assert.equal(toggle.props['data-count'], '1');
+    assert.equal(toggle.props['data-state'], 'pending', '★ 有待答问题 ⇒ 黄色状态');
     // ★ 没点开 → 清单区**不渲染**（不自动弹）。
-    assert.equal(one.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-list').length, 0);
+    assert.equal(one.nodes.filter((node) => node.props?.['data-role'] === 'pending-drawer').length, 0);
 
     const three = renderPending([
         {
@@ -339,7 +366,9 @@ test('★ T9 渲染：1 条 / 3 条 → 入口显示对应数字', () => {
         {},
         '',
     ]);
-    assert.ok(three.texts.includes('还有 3 个问题'), '★ 入口写「还有 3 个问题」');
+    const threeBell = three.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.ok(String(threeBell.props['aria-label']).includes('查看待你回答的模型提问（还有 3 个）'), '★ 铃铛的 aria-label 写「查看待你回答的模型提问（还有 3 个）」');
+    assert.equal(threeBell.props['data-count'], '3');
 });
 
 test('★ T9 渲染：点开后是一列卡片，问题原文逐字出现、说明出现、备注框存在', () => {
@@ -351,12 +380,13 @@ test('★ T9 渲染：点开后是一列卡片，问题原文逐字出现、说�
         {},
         '',
     ]);
-    // ★ 清单区：可滚动（maxHeight + overflow auto），**零定位**。
-    const list = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-list');
-    assert.ok(list, '★ 点开才有清单区');
-    assert.equal(list.props.style.maxHeight, '320px');
-    assert.equal(list.props.style.overflowY, 'auto');
-    assert.equal(list.props.style.position, undefined, '★ 不许带定位');
+    // ★ 抽屉：高度上限走宿主变量、**零定位**（覆盖式靠 Grid 摆位，不用 position）。
+    const list = nodes.find((node) => node.props?.['data-role'] === 'pending-drawer');
+    assert.ok(list, '★ 点开才有抽屉');
+    assert.equal(list.props.style.maxHeight, 'var(--dsh-conversation-viewport-height)', '★ 高度上限用宿主的会话视口高度变量');
+    assert.equal(list.props.style.position, undefined, '★ 不许带定位（仓库守卫：零定位）');
+    const detail = nodes.find((node) => node.props?.['data-role'] === 'pending-drawer-detail');
+    assert.equal(detail.props.style.overflowY, 'auto', '★ 详情区超出就内部滚动');
     // ★ 一张卡 = 一次提问（一个 callId）。
     const cards = nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
     assert.equal(cards.length, 1);
@@ -408,10 +438,12 @@ test('★ T9 渲染：本地刚提交成功的那张卡**立刻不渲染**（不
     );
     assert.equal(cards[0].props['data-call-id'], 'call-1', '★ 只剩还没答的那张');
     // ★ 入口那个 N 跟着少 1，而且与实际画出来的卡片数**同源**。
-    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
     assert.equal(toggle.props['data-count'], '1', '★ 入口数字少 1');
     assert.equal(toggle.props['data-count'], String(cards.length), '★ 入口数字 = 画出来的卡片数（同一个来源）');
-    assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    // ★ 清单是**展开**的 ⇒ 按钮写「关闭提问窗口」（折叠态才写「查看待你回答的模型提问（还有 N 个）」）。
+    assert.ok(String(toggle.props['aria-label']).includes('关闭提问窗口'), '★ 展开态：铃铛的 aria-label 写「关闭提问窗口」');
+    assert.ok(!String(toggle.props['aria-label']).includes('查看待你回答的模型提问'), '★ 展开态不许再写折叠态那一句');
     // ★ 那张卡上的痕迹一个都不许留（连「只读回看」都没有了 —— 提交成功 ⇒ 直接消失）。
     assert.equal(
         nodes.filter((node) => node.props?.['data-role'] === 'pending-answer').length,
@@ -510,7 +542,14 @@ test('★ T58a 渲染：全部答完 / 全部作废 ⇒ 整个浮窗不渲染（
         {},
         '',
     ]);
-    assert.equal(answered.tree, null, '★ 全答完 ⇒ 整个浮窗不画');
+    assert.ok(answered.tree, '★ 全答完 ⇒ 铃铛仍在（用户拍板：不消失）');
+    const answeredBell = answered.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.equal(answeredBell.props['data-count'], '0', '★ 全答完 ⇒ 铃铛 0 条');
+    assert.equal(
+        answered.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
+        0,
+        '★ 全答完 ⇒ 一张卡都不画',
+    );
 
     const voided = renderPending([
         {
@@ -523,7 +562,14 @@ test('★ T58a 渲染：全部答完 / 全部作废 ⇒ 整个浮窗不渲染（
         {},
         '',
     ]);
-    assert.equal(voided.tree, null, '★ 全作废 ⇒ 整个浮窗不画');
+    assert.ok(voided.tree, '★ 全作废 ⇒ 铃铛仍在（用户拍板：不消失）');
+    const voidedBell = voided.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.equal(voidedBell.props['data-count'], '0', '★ 全作废 ⇒ 铃铛 0 条');
+    assert.equal(
+        voided.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
+        0,
+        '★ 全作废 ⇒ 一张卡都不画',
+    );
 });
 
 test('★ T58a 计数与渲染同源：入口那个 N === 实际画出来的卡片数', () => {
@@ -545,11 +591,13 @@ test('★ T58a 计数与渲染同源：入口那个 N === 实际画出来的卡�
         {},
         '',
     ]);
-    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
     const cards = nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
     assert.equal(cards.length, 1, '★ 只画一张卡');
     assert.equal(toggle.props['data-count'], String(cards.length), '★ 计数 = 画出来的卡片数（同一个来源）');
-    assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+    // ★ 清单是**展开**的 ⇒ 按钮写「关闭提问窗口」（折叠态才写「查看待你回答的模型提问（还有 N 个）」）。
+    assert.ok(String(toggle.props['aria-label']).includes('关闭提问窗口'), '★ 展开态：铃铛的 aria-label 写「关闭提问窗口」');
+    assert.ok(!String(toggle.props['aria-label']).includes('查看待你回答的模型提问'), '★ 展开态不许再写折叠态那一句');
 });
 
 // ── T58c：点「提交」成功后，那张卡**立刻**从浮窗里消失（不等后台同步）────────────
@@ -574,12 +622,18 @@ test('★ T58c 提交成功 ⇒ 那张卡立刻不渲染，入口数字跟着少
         const element = createPendingQuestionsEntry(react)({ sessionId: 's1' });
         const before = flatten(element.type(element.props));
         assert.equal(
-            before.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
+            before.nodes.filter((node) => node.props?.['data-role'] === 'pending-drawer-item').length,
             2,
-            '★ 一开始两张卡都在',
+            '★ 一开始目录里有两条（每条待答提问一项）',
+        );
+        assert.equal(
+            before.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
+            1,
+            '★ 详情区一次只画当前选中的那一条',
         );
         const button = before.nodes.find((node) => node.props?.['data-role'] === 'pending-submit');
         assert.ok(button, '★ 有提交按钮');
+        assert.equal(button.props['data-call-id'], 'call-1', '★ 提交按钮针对当前选中的那一条');
         button.props.onClick();
         await new Promise((resolve) => setTimeout(resolve, 0));
         // ★ 成功 ⇒ 写进了 `sent`（钩子顺序：view / open / drafts / errors / sent / busy ⇒ sent 是第 5 个）。
@@ -592,6 +646,11 @@ test('★ T58c 提交成功 ⇒ 那张卡立刻不渲染，入口数字跟着少
         const element2 = createPendingQuestionsEntry(second.react)({ sessionId: 's1' });
         const after = flatten(element2.type(element2.props));
         const cards = after.nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card');
+        assert.equal(
+            after.nodes.filter((node) => node.props?.['data-role'] === 'pending-drawer-item').length,
+            1,
+            '★ 刚提交成功的那条立刻从目录里消失（不等后台同步）',
+        );
         assert.equal(cards.length, 1, '★ 刚提交成功的那张卡立刻不渲染（不等后台同步）');
         assert.equal(
             cards.filter((node) => node.props['data-call-id'] === 'call-1').length,
@@ -600,10 +659,12 @@ test('★ T58c 提交成功 ⇒ 那张卡立刻不渲染，入口数字跟着少
         );
         assert.equal(cards[0].props['data-call-id'], 'call-2', '★ 只剩没答的那张');
         // ★ 入口那个 N 跟着少 1，而且与实际画出来的卡片数**同源**。
-        const toggle = after.nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        const toggle = after.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
         assert.equal(toggle.props['data-count'], '1', '★ 入口数字少 1');
         assert.equal(toggle.props['data-count'], String(cards.length), '★ 入口数字 = 画出来的卡片数（同源）');
-        assert.ok(after.texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+        // ★ 清单是**展开**的 ⇒ 按钮写「关闭提问窗口」（折叠态才写「查看待你回答的模型提问（还有 N 个）」）。
+        assert.ok(String(toggle.props['aria-label']).includes('关闭提问窗口'), '★ 展开态：铃铛的 aria-label 写「关闭提问窗口」');
+        assert.ok(!String(toggle.props['aria-label']).includes('查看待你回答的模型提问'), '★ 展开态不许再写折叠态那一句');
     } finally {
         globalThis.fetch = original;
     }
@@ -757,7 +818,7 @@ test('★ T9 渲染：失败原因显示在那张卡上（pending-error）', () 
 
 // ── 注册 ────────────────────────────────────────────────────────────────────
 
-test('★ T9 入口注册在 conversation.input.dock（不碰 composer.dock）', () => {
+test('★ T9 待答问题（铃铛）跟着「一行三段」注册在 conversation.input.dock（order=9），composer.dock 上不再挂本插件条目', () => {
     const injections = [];
     const registrations = [];
     const ctx = cordisLikeCtx({
@@ -768,22 +829,24 @@ test('★ T9 入口注册在 conversation.input.dock（不碰 composer.dock）',
         locale: { register: () => {}, bind: () => () => '目标' },
     }, ['slots', 'locale']);
     assert.equal(registerGoalContract(ctx, { createElement: () => null }), true);
-    const entry = registrations.find((item) => item.options.id === GOAL_PENDING_ENTRY_ID);
-    assert.ok(entry, '★ 注册了「待答问题清单」入口');
-    assert.equal(entry.options.name, GOAL_PENDING_SLOT);
+    const entry = registrations.find((item) => item.options.id === GOAL_DOCK_ROW_ENTRY_ID);
+    assert.ok(entry, '★ 注册了「一行三段」条目（同步按钮 ｜ 进度条 ｜ 铃铛）');
+    assert.equal(entry.options.name, GOAL_DOCK_ROW_SLOT);
     assert.equal(entry.options.name, 'conversation.input.dock');
-    assert.equal(entry.options.order, GOAL_PENDING_ENTRY_ORDER);
-    assert.equal(entry.options.order, 8);
+    assert.equal(entry.options.order, GOAL_DOCK_ROW_ENTRY_ORDER);
+    assert.equal(entry.options.order, 9);
     assert.equal(typeof entry.component, 'function');
-    // ★ 进度条仍在 composer.dock（一个屏幕不许两个进度）。
-    const progress = registrations.find((item) => item.options.id === 'dsh-goal-contract-progress');
-    assert.ok(progress, '★ 进度条条目还在');
-    assert.equal(progress.options.name, 'conversation.composer.dock');
+    // ★ 进度条搬进这一行了 ⇒ composer.dock 上不再挂本插件的条目（一个屏幕不许两个进度）。
+    assert.equal(
+        registrations.filter((item) => item.options.name === 'conversation.composer.dock').length,
+        0,
+        '★ composer.dock 上不再有本插件的条目',
+    );
 });
 
-// ── T22：挂载时**主动取一次**数据（真机「还有 N 个问题」从来不出现的根因） ─────────
+// ── T22：挂载时**主动取一次**数据（真机「查看待你回答的模型提问（还有 N 个）」从来不出现的根因） ─────────
 //
-// ★ 真机现象：用户重启 DSH 后调 goal_ask 挂了一个问题，输入框上方**没有**「还有 N 个问题」。
+// ★ 真机现象：用户重启 DSH 后调 goal_ask 挂了一个问题，输入框上方**没有**「查看待你回答的模型提问（还有 N 个）」。
 // ★ 根因：`state` 只在投影订阅的回调里被赋值，而渲染出口是
 //   `if (state === null || state.sessionId !== sessionId) return null;`
 //   —— 订阅回调**永远不来**时（真实宿主里取不到当前视图），`state` 永远停在 null ⇒ 整块不渲染。
@@ -828,20 +891,20 @@ test('★ T22 用例 A：假 face 不带 getSnapshot 且订阅回调永不触发
             [null, false, {}, {}, {}, ''],
             propsWithFace(face),
         );
-        assert.equal(firstTree, null, '★ 第一拍还没取到数 → 不渲染');
+        assert.ok(firstTree, '★ 第一拍还没取到数 ⇒ 铃铛就在（灰、0 条），不消失');
         assert.ok(calls.length >= 1, '★ 挂载时真的发了取数请求');
         assert.equal(calls[0].url, STATE_ROUTE_PATH, '★ 走状态路由的相对路径');
         assert.equal(calls[0].init.method, 'POST');
-        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
         assert.ok(toggle, '★ 兜底取到数之后，入口渲染出来了（订阅没推也照样有）');
         assert.equal(toggle.props['data-count'], '1');
-        assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+        assert.ok(String(toggle.props['aria-label']).includes('查看待你回答的模型提问（还有 1 个）'), '★ 铃铛的 aria-label 写「查看待你回答的模型提问（还有 1 个）」');
     } finally {
         globalThis.fetch = original;
     }
 });
 
-test('★ T22 用例 B（回归）：假 face 带 getSnapshot 且 pendingCount=2 → 正常渲染入口', async () => {
+test('★ T22 用例 B（回归·task-127 改口径）：状态路由答了 ⇒ 正常渲染入口；快照那份**不**单独上屏', async () => {
     const view = {
         pendingCount: 2,
         pending: [PENDING_ENTRY, { ...PENDING_ENTRY, callId: 'call-2' }],
@@ -850,15 +913,35 @@ test('★ T22 用例 B（回归）：假 face 带 getSnapshot 且 pendingCount=2
         getSnapshot: () => view,
         subscribe: () => () => {},
     };
-    const { tree, texts, nodes } = await mountPending(
-        [null, false, {}, {}, {}, ''],
-        propsWithFace(face),
-    );
-    assert.ok(tree, '★ 有入口可渲染');
-    const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
-    assert.ok(toggle, '★ 有入口');
-    assert.equal(toggle.props['data-count'], '2');
-    assert.ok(texts.includes('还有 2 个问题'), '★ 入口写「还有 2 个问题」');
+    const calls = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({
+            status: 200,
+            json: () => Promise.resolve({
+                ok: true,
+                sessionId: 's1',
+                pendingCount: 2,
+                pending: view.pending,
+            }),
+        });
+    };
+    try {
+        const { tree, texts, nodes } = await mountPending(
+            [null, false, {}, {}, {}, ''],
+            propsWithFace(face),
+        );
+        assert.equal(calls.length, 1, '★ 挂载时取一次数');
+        assert.equal(calls[0].url, STATE_ROUTE_PATH, '★ 取数走的是状态路由（不是快照捷径）');
+        assert.ok(tree, '★ 有入口可渲染');
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+        assert.ok(toggle, '★ 有入口');
+        assert.equal(toggle.props['data-count'], '2');
+        assert.ok(String(toggle.props['aria-label']).includes('查看待你回答的模型提问（还有 2 个）'), '★ 铃铛的 aria-label 写「查看待你回答的模型提问（还有 2 个）」');
+    } finally {
+        globalThis.fetch = original;
+    }
 });
 
 test('★ T22 用例 C：两条路都取不到 → 仍然不渲染（不许出空壳、不许报错刷屏）', async () => {
@@ -873,11 +956,14 @@ test('★ T22 用例 C：两条路都取不到 → 仍然不渲染（不许出�
             [null, false, {}, {}, {}, ''],
             propsWithFace(face),
         );
-        assert.equal(tree, null, '★ 取不到数 → 这条不渲染（没有空壳）');
+        assert.ok(tree, '★ 取不到数 ⇒ 铃铛仍在（灰、0 条），但没有待答内容');
+        const bell = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+        assert.ok(bell, '★ 有铃铛');
+        assert.equal(bell.props['data-count'], '0', '★ 0 条（没有假装有内容）');
         assert.equal(
-            nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-toggle').length,
+            nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
             0,
-            '★ 不许渲染出空壳入口',
+            '★ 不许渲染出空壳卡片',
         );
     } finally {
         globalThis.fetch = original;
@@ -886,7 +972,7 @@ test('★ T22 用例 C：两条路都取不到 → 仍然不渲染（不许出�
 
 // ── T26：会话 id 拿不到时的回落（真机「入口从来不显示」的根因） ────────────────
 //
-// ★ 真机现象：待答问题清单的入口在真机上**从来不显示**（调 goal_ask 挂了问题，输入框上方也没有「还有 N 个问题」）。
+// ★ 真机现象：待答问题清单的入口在真机上**从来不显示**（调 goal_ask 挂了问题，输入框上方也没有「查看待你回答的模型提问（还有 N 个）」）。
 // ★ 根因：宿主渲染这个槽时**不传**会话 id（本仓同步按钮的注释原文：
 //   「composer.dock 那个槽，宿主渲染时不传会话 id（源码：`renderSlot("conversation.composer.dock", {})` —— 空对象），
 //     而状态路由必须要会话 id 才给得出契约」），
@@ -929,11 +1015,14 @@ test('★ T26 用例 D：props 是空对象、模块级也没记过会话 id →
             {},
             mod.createPendingQuestionsEntry,
         );
-        assert.equal(tree, null, '★ 拿不到会话 id ⇒ 整块不渲染（没有空壳）');
+        assert.ok(tree, '★ 拿不到会话 id ⇒ 铃铛仍在（灰、0 条），但没有待答内容');
+        const bell = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+        assert.ok(bell, '★ 有铃铛');
+        assert.equal(bell.props['data-count'], '0', '★ 0 条（没有假装有内容）');
         assert.equal(
-            nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-toggle').length,
+            nodes.filter((node) => node.props?.['data-role'] === 'pending-questions-card').length,
             0,
-            '★ 不许渲染出空壳入口',
+            '★ 不许渲染出空壳卡片',
         );
         assert.equal(calls.length, 0, '★ 没有会话 id ⇒ 取数请求发不出去（一条都不该发）');
     } finally {
@@ -967,7 +1056,7 @@ test('★ T26 用例 E：props 是空对象、但模块级已经记过会话 id�
             {},
             mod.createPendingQuestionsEntry,
         );
-        assert.equal(firstTree, null, '★ 第一拍还没取到数 → 不渲染');
+        assert.ok(firstTree, '★ 第一拍还没取到数 ⇒ 铃铛就在（灰、0 条），不消失');
         assert.ok(calls.length >= 1, '★ 挂载时真的发了取数请求（会话 id 拿到了）');
         assert.equal(calls[0].url, STATE_ROUTE_PATH, '★ 走状态路由的相对路径');
         assert.equal(calls[0].init.method, 'POST');
@@ -975,10 +1064,10 @@ test('★ T26 用例 E：props 是空对象、但模块级已经记过会话 id�
             String(calls[0].init.body).includes('s-1'),
             '★ 请求带上模块级记着的那个会话 id',
         );
-        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
         assert.ok(toggle, '★ 拿到会话 id ⇒ 入口渲染出来了');
         assert.equal(toggle.props['data-count'], '1');
-        assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+        assert.ok(String(toggle.props['aria-label']).includes('查看待你回答的模型提问（还有 1 个）'), '★ 铃铛的 aria-label 写「查看待你回答的模型提问（还有 1 个）」');
     } finally {
         globalThis.fetch = original;
     }
@@ -987,7 +1076,7 @@ test('★ T26 用例 E：props 是空对象、但模块级已经记过会话 id�
 // ── T27：空数组被当成「取到了」⇒ 兜底路「假成功」 ────────────────────────────────
 //
 // ★ 真机现象：待答问题清单的入口在真机上**从来不显示**（调 goal_ask 挂了问题，
-//   输入框上方也没有「还有 N 个问题」）。
+//   输入框上方也没有「查看待你回答的模型提问（还有 N 个）」）。
 // ★ 根因（主代理用真实源码跑出来证明过，直接采信）：
 //   `hasPendingQuestionsInfo` 把「**空数组**」也判成「这份数据说得了待答的事」
 //   （`if (Array.isArray(view.pending)) return true;` —— 空数组也返回 true），
@@ -1068,18 +1157,20 @@ function liveReact(initialStates) {
     };
 }
 
-test('★ T27 用例 H：兜底取数拿到空数组后，订阅推来的真视图仍能渲染出入口（不许被空数组卡死）', async () => {
+test('★ T27 用例 H（task-127 改口径）：兜底取数拿到空数组后，投影那份的待答清单变了 ⇒ 重新走状态路由 ⇒ 入口渲染出来', async () => {
+    let fetchCount = 0;
     const original = globalThis.fetch;
-    globalThis.fetch = () => Promise.resolve({
-        status: 200,
-        json: () => Promise.resolve({
-            ok: true,
-            sessionId: 's1',
-            // ★ 兜底回的就是这个形状（服务端读不到待答问题）。
-            pendingCount: 0,
-            pending: [],
-        }),
-    });
+    globalThis.fetch = () => {
+        fetchCount += 1;
+        return Promise.resolve({
+            status: 200,
+            json: () => Promise.resolve(fetchCount === 1
+                // 第一次：服务端还读不到待答问题（兜底回的就是这个形状）。
+                ? { ok: true, sessionId: 's1', pendingCount: 0, pending: [] }
+                // 第二次：投影句柄注册完成 ⇒ 真条目出来了。
+                : { ok: true, sessionId: 's1', pendingCount: 1, pending: [PENDING_ENTRY] }),
+        });
+    };
     try {
         let subscriber = null;
         const face = {
@@ -1093,22 +1184,151 @@ test('★ T27 用例 H：兜底取数拿到空数组后，订阅推来的真视�
         const component = createPendingQuestionsEntry(host.react);
         // 第一拍：挂载（副作用里订阅 + 兜底取数）。
         const firstTree = host.render(component, props);
-        assert.equal(firstTree, null, '★ 第一拍还没取到数 → 不渲染');
+        assert.ok(firstTree, '★ 第一拍还没取到数 ⇒ 铃铛就在（灰、0 条），不消失');
         for (const fn of host.effects) fn();
         await new Promise((resolve) => setTimeout(resolve, 0));
         // 兜底回的是空数组 ⇒ 现在还**不该**有入口（真 React 里 setState 会触发重渲染）。
         const afterFallback = host.render(component, props);
-        assert.equal(afterFallback, null, '★ 兜底回空数组 ⇒ 这时候不渲染入口（还没有真条目）');
-        // 之后订阅推来**真视图**（服务端投影句柄注册完成 ⇒ 有真条目了）。
+        assert.ok(afterFallback, '★ 兜底回空数组 ⇒ 铃铛还在（灰、0 条），但还没有真条目');
+        const emptyBell = flatten(afterFallback).nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+        assert.ok(emptyBell, '★ 有铃铛');
+        assert.equal(emptyBell.props['data-count'], '0', '★ 还没有真条目 ⇒ 0 条');
+        assert.equal(fetchCount, 1, '★ 挂载时取过一次数（只取一次）');
+        // ★★ 投影那份**变了**（待答清单从空变成一条）⇒ 它只当**信号** ⇒ 重新走状态路由取一次。
         subscriber({ sessionId: 's1', pendingCount: 1, pending: [PENDING_ENTRY] });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(fetchCount, 2, '★★ 投影那份变了 ⇒ 又走了一次状态路由');
         const tree = host.render(component, props);
         const { nodes, texts } = flatten(tree);
-        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-questions-toggle');
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
         assert.ok(toggle, '★ 空数组没把后来的真视图挡住 ⇒ 入口渲染出来了');
         assert.equal(toggle.props['data-count'], '1');
-        assert.ok(texts.includes('还有 1 个问题'), '★ 入口写「还有 1 个问题」');
+        assert.ok(String(toggle.props['aria-label']).includes('查看待你回答的模型提问（还有 1 个）'), '★ 铃铛的 aria-label 写「查看待你回答的模型提问（还有 1 个）」');
         assert.equal(host.state[0].view.pending.length, 1, '★ state 里存的是**真**视图（不是那份空数组）');
     } finally {
         globalThis.fetch = original;
     }
+});
+
+// ── T86：首屏自取守卫 + 新按钮文案（用户 2026-12-05 拍板）────────────────────────
+
+test('★ T86 首屏自取：挂载后**投影一个值都没推**也能拿到 state（入口一定出现）', async () => {
+    const mod = await freshClientModule('t86-first-screen');
+    const calls = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({
+            status: 200,
+            json: () => Promise.resolve({
+                ok: true,
+                sessionId: 's1',
+                // ★ 服务端投影算好的两个键（与投影视图同形）。
+                pendingCount: 1,
+                pending: [PENDING_ENTRY],
+            }),
+        });
+    };
+    try {
+        // ★ 假 face：**没有** getSnapshot、订阅回调**永远不触发**
+        //   —— 这正是真机现象（投影推不到值 ⇒ state 停在 null ⇒ 入口永远不显示）。
+        const face = { subscribe: () => () => {} };
+        const ctx = cordisLikeCtx({
+            sessions: {
+                binding: () => ({ session: { projections: { faceOf: () => face } } }),
+            },
+        }, ['sessions']);
+        const { firstTree, texts, nodes } = await mountPending(
+            [null, false, {}, {}, {}, ''],
+            { sessionId: 's1' },
+            (react) => mod.createPendingQuestionsEntry(react, null, ctx),
+        );
+        assert.ok(firstTree, '★ 第一拍还没取到数 ⇒ 铃铛就在（灰、0 条），不消失');
+        assert.equal(calls.length, 1, '★ 挂载时**自己**拉了一次（不是干等投影推）');
+        assert.equal(calls[0].url, STATE_ROUTE_PATH, '★ 走状态路由的相对路径');
+        assert.equal(calls[0].init.method, 'POST');
+        assert.ok(String(calls[0].init.body).includes('s1'), '★ 请求带上会话 id');
+        const toggle = nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+        assert.ok(toggle, '★ 拿到 state ⇒ 入口渲染出来了（投影一个值都没推）');
+        assert.equal(toggle.props['data-count'], '1');
+        assert.ok(String(toggle.props['aria-label']).includes('查看待你回答的模型提问（还有 1 个）'), '★ 铃铛的 aria-label 是新的那一句');
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
+test('★ T86 按钮：折叠态「查看待你回答的模型提问（还有 N 个）」/ 展开态「关闭提问窗口」', () => {
+    // 折叠态（没点开）。
+    const collapsed = renderPending([
+        { sessionId: 's1', view: PENDING_VIEW },
+        false,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    const toggle = collapsed.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.ok(toggle, '★ 有未答问题 ⇒ 入口一定渲染');
+    assert.ok(String(toggle.props['aria-label']).includes('查看待你回答的模型提问（还有 1 个）'), '★ 折叠态文案（带未答条数）');
+    assert.ok(!String(toggle.props['aria-label']).includes('关闭提问窗口'), '★ 折叠态不许写「关闭提问窗口」');
+    assert.equal(toggle.props['aria-expanded'], 'false', '★ 折叠态 aria-expanded=false');
+    // 展开态（点开了）。
+    const expanded = renderPending([
+        { sessionId: 's1', view: PENDING_VIEW },
+        true,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    const toggle2 = expanded.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.ok(String(toggle2.props['aria-label']).includes('关闭提问窗口'), '★ 展开态文案是「关闭提问窗口」');
+    assert.ok(!String(toggle2.props['aria-label']).includes('查看待你回答的模型提问'), '★ 展开态不许再写那句长的（清单已经摊开）');
+    assert.equal(toggle2.props['aria-expanded'], 'true', '★ 展开态 aria-expanded=true');
+});
+
+test('★ T86 英文界面：locale 注册块有 en 的 pending.open / pending.close，按钮上**不留中文**', async () => {
+    const mod = await freshClientModule('t86-locale');
+    let bundle = null;
+    const ctx = cordisLikeCtx({
+        slots: {
+            inject: (_slot, callback) => callback(),
+            register: () => () => {},
+        },
+        locale: {
+            register: (_namespace, words) => { bundle = words; },
+            bind: () => (key) => (bundle?.en?.[key] ?? ''),
+        },
+    }, ['slots', 'locale']);
+    assert.equal(mod.registerGoalContract(ctx, { createElement: () => null }), true);
+    assert.ok(bundle, '★ locale 注册块拿到了');
+    assert.ok(bundle.zh?.['pending.open'], '★ 中文有 pending.open');
+    assert.ok(bundle.en?.['pending.open'], '★ 英文有 pending.open');
+    assert.ok(bundle.en?.['pending.close'], '★ 英文有 pending.close');
+    // ★ 英文词条里**不许留中文**。
+    for (const [key, value] of Object.entries(bundle.en)) {
+        assert.doesNotMatch(String(value), /[\u4e00-\u9fa5]/, `★ 英文词条 ${key} 不许留中文`);
+    }
+    // ★ 用英文 translate 渲染 ⇒ 按钮上是英文（`%%COUNT%%` 由本函数自己填）。
+    const enTranslate = (key) => (bundle?.en?.[key] ?? '');
+    const { react } = fakeReact([
+        { sessionId: 's1', view: PENDING_VIEW },
+        false,
+        {},
+        {},
+        {},
+        '',
+    ]);
+    const element = mod.createPendingQuestionsEntry(react, enTranslate)({ sessionId: 's1' });
+    const collapsed = flatten(element.type(element.props));
+    const enBell = collapsed.nodes.find((node) => node.props?.['data-role'] === 'pending-bell');
+    assert.ok(enBell, '★ 有铃铛');
+    assert.ok(
+        String(enBell.props['aria-label']).includes('View model questions awaiting your answer (1 pending)'),
+        '★ 英文折叠态文案',
+    );
+    assert.ok(
+        !collapsed.texts.some((one) => /[\u4e00-\u9fa5]/.test(one)),
+        '★ 英文界面按钮上不许有中文',
+    );
 });

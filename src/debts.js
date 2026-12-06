@@ -283,6 +283,76 @@ export const DEBT_SOURCE_LABELS = Object.freeze({
     panel: '我加的',
 });
 
+// ── ★★ task-126：承诺记**两本**（用户说的 / 助手说的）──────────────────────
+//
+// ★ 为什么要分两本（真机查实，docs/measurements/2026-12-06-promise-capture-realmachine.md）：
+//   规则层抓候选句时，助手自己说的话（`I'll look at that edge case later`）也会被当成
+//   **用户的承诺**记进账本 —— 用户在面板上看到的是「机器从你的话里抓到的承诺」，
+//   可那句话明明是助手说的。用户拍板：**两本分开记、互不判重、面板可区分**。
+//
+// ★ 怎么存（**不许新增账本字段** —— 账本条目会流进工具 output schema 的嵌套严格节点，
+//   新增键漏声明会让整个工具每次调用都报废）：用**已有的 `source` 字段加取值**。
+//   · `auto`          = 规则层 · **用户说的**（原来就是这个值，语义不变）；
+//   · `auto-assistant` = 规则层 · **助手说的**（新增取值）；
+//   历史旧值（model / panel / system）一个都不炸。
+
+/** 规则层 · 用户说的那一条。 */
+export const DEBT_PROMISE_SOURCE_USER = 'auto';
+
+/** 规则层 · 助手说的那一条（新增取值）。 */
+export const DEBT_PROMISE_SOURCE_ASSISTANT = 'auto-assistant';
+
+/** 助手那一本的中文来源标签（面板上要一眼分清是谁说的）。 */
+export const DEBT_PROMISE_ASSISTANT_LABEL = '机器从助手的话里抓到的承诺';
+
+/**
+ * 账本欠账 `source` 字段的**全部合法取值**（守卫测试拿它当「允许集合」）。
+ *
+ * ★ 为什么要有这张表：产出侧的取值必须落在工具 output schema 允许的集合里，
+ *   否则宿主判 invalid output，整只工具每次调用都报废。
+ *   （schema 那边 `source` 声明的是 `{type:'string'}`，没有 enum —— 哪天有人加了 enum，
+ *   这张表就会与它对不上，守卫测试当场变红。）
+ */
+export const DEBT_SOURCE_VALUES = Object.freeze([
+    DEBT_PROMISE_SOURCE_USER,
+    DEBT_PROMISE_SOURCE_ASSISTANT,
+    'model',
+    'panel',
+    'system',
+]);
+
+/** 两本的名字：用户说的 / 助手说的。 */
+export const PROMISE_BOOK_USER = 'user';
+export const PROMISE_BOOK_ASSISTANT = 'assistant';
+
+/**
+ * 一条欠账属于**哪一本**（按它的 `source` 判）。
+ *
+ * ★ 口径：只有 `auto-assistant`（规则层 · 助手说的）算助手那一本；
+ *   其余（`auto` / `model` / `panel` / 空）都算**用户**那一本 ——
+ *   模型记的、面板上加的，说的都是**用户自己的承诺**，跟规则层从用户话里抓的是同一本。
+ *
+ * @param {unknown} source 欠账的 `source` 字段。
+ * @returns {'user'|'assistant'} 本子。
+ */
+export function promiseBookOf(source) {
+    return String(source ?? '').trim() === DEBT_PROMISE_SOURCE_ASSISTANT
+        ? PROMISE_BOOK_ASSISTANT
+        : PROMISE_BOOK_USER;
+}
+
+/**
+ * 这一本该写什么 `source` 值（落账时用）。
+ *
+ * @param {unknown} book 本子（'user' / 'assistant'）。
+ * @returns {string} `source` 取值。
+ */
+export function promiseSourceOfBook(book) {
+    return String(book ?? '').trim() === PROMISE_BOOK_ASSISTANT
+        ? DEBT_PROMISE_SOURCE_ASSISTANT
+        : DEBT_PROMISE_SOURCE_USER;
+}
+
 /**
  * 账本里「欠账事件」的条目类型（**白名单**）。
  *
@@ -551,9 +621,26 @@ export function reduceDebts(entries) {
             if (type === '') continue;
             const existing = map.get(id);
             if (existing) {
-                // 同一个 id 再记一条 = **改状态**（不改内容，不改原始时刻）。
+                // 同一个 id 再记一条 = **改状态**（不改原始时刻）。
                 const status = isDebtState(debt.status) ? debt.status : existing.status;
                 existing.status = status;
+                // ★★ task-137：**内容与来源**也允许被后一条同 id 的记录改写。
+                //   场景：规则层发现「用户那句」已被**模型先记过**（source='model'）⇒
+                //   不再静默跳过，而是把（共享）/（无期限）标记补到**那一条**的 content 末尾、
+                //   并把 source 改成 'auto'（面板标签变成「机器从你的话里抓到的承诺」），
+                //   **不新增第二条**。evidence（原话）保持不动。
+                //   ★ 只有**确实带了内容**的后一条才改 content —— 空内容不许把已有那条抹掉。
+                //   ★ 来源**只升不降**：已有的是 'auto' / 'auto-assistant' 时不许被改回 'model'
+                //     （载荷没写 source 时归一化会补成 'model'，不能因此把标签改回去）。
+                //   ★ 原始时刻（at）永远不动 —— 这一条还是「当初那一条」。
+                const nextContent = typeof debt.content === 'string' ? debt.content : '';
+                if (nextContent !== '' && nextContent !== existing.content) {
+                    existing.content = nextContent;
+                }
+                const nextSource = typeof debt.source === 'string' && debt.source !== '' ? debt.source : '';
+                if (nextSource !== '' && (existing.source === 'model' || nextSource !== 'model')) {
+                    existing.source = nextSource;
+                }
                 continue;
             }
             map.set(id, {
@@ -956,9 +1043,24 @@ export function looksTemporaryPath(target, { tmpDir = os.tmpdir() } = {}) {
 }
 
 /**
+ * 规则层（自动抓取）写进来的承诺的**来源标签**。
+ *
+ * ★ 为什么单独一条：它跟「五项自动检查」不是一回事 ——
+ *   自动检查是机器**查出来的事实**（git 有未提交改动…），
+ *   这一条是机器**从用户自己的话里抓到的承诺**。
+ *   混成「机器自动发现」会让人以为这是查出来的客观事实，看不出「这是你自己说过的那句话」。
+ *
+ * ★ 面板侧同款副本在 src/client.js（客户端产物是单文件、import 会被剥掉 → 只能各留一份；
+ *   改一处就要改另一处）。
+ */
+export const DEBT_PROMISE_AUTO_LABEL = '机器从你的话里抓到的承诺';
+
+/**
  * 这条欠账的**来源标签**（面板上要能看出「这条是谁记的」）。
  *
  * ★ 自动检查发现的 → 显示**那项检查的中文名**（如「git 有未提交改动」）；
+ *   规则层从**用户**的话里抓到的承诺 → 「机器从你的话里抓到的承诺」；
+ *   规则层从**助手**的话里抓到的承诺 → 「机器从助手的话里抓到的承诺」（task-126 两本分开记）；
  *   模型记的 → 「我记的」；面板上加的 → 「我加的」。
  *
  * @param {any} debt 欠账。
@@ -968,7 +1070,22 @@ export function debtSourceLabel(debt) {
     const source = String(debt?.source ?? '').trim();
     const check = String(debt?.check ?? '').trim();
     if (source === 'auto') {
-        return AUTO_CHECK_LABELS[check] ?? '机器自动发现';
+        // ★ 有 check ⇒ 是五项自动检查之一（git 有未提交改动…）：显示那项检查的中文名。
+        if (check !== '') return AUTO_CHECK_LABELS[check] ?? '机器自动发现';
+        // ★ 2026-12-06（task-121）：`auto` + **没有 check** + 类型是承诺
+        //   ⇒ 规则层从用户的话里抓到的承诺（写入点：src/index.js 的规则层捕获 ——
+        //   写 source:'auto' 且不写 check，因为它不属于任何一项自动检查）。
+        //   以前这里回落到「机器自动发现」，跟客观检查混在一起，用户看不出这是自己的承诺。
+        if (debtTypeOf(debt) === 'promise') return DEBT_PROMISE_AUTO_LABEL;
+        return '机器自动发现';
+    }
+    // ★★ task-126：助手自己说的话 → **单独一本**，面板上必须写明「这是从助手的话里抓到的」。
+    //   （以前助手那句英文被当成用户承诺记进来，标签还写着「机器从你的话里抓到的承诺」——
+    //    用户在面板上分不出哪句是自己的、哪句是助手自己说的。）
+    if (source === DEBT_PROMISE_SOURCE_ASSISTANT) {
+        if (check !== '') return AUTO_CHECK_LABELS[check] ?? '机器自动发现';
+        if (debtTypeOf(debt) === 'promise') return DEBT_PROMISE_ASSISTANT_LABEL;
+        return '机器自动发现';
     }
     if (source === 'panel') return DEBT_SOURCE_LABELS.panel;
     if (source === 'model') return DEBT_SOURCE_LABELS.model;
@@ -1304,37 +1421,99 @@ function defaultExists(target) {
  * ★ 设计口径：**宁可错抓，不要漏抓**。错抓的代价是用户多点一次「豁免」，
  *   漏抓的代价是承诺消失——用户明确说过，后者才是他要防的。
  */
+// ── 触发源词表（四类）──────────────────────────────────────────────────────
+//
+// ★ 为什么分四类（task-115，2026-12-06）：「以后要做」在真实口语里有四种触发源，
+//   原来的词表只覆盖了「时间点」那一类，于是另外三类一句都抓不到：
+//   ① 时间点：明天 / 下周 / 下班前 / 稍后 …
+//   ② 外部事件：等…跑完 / 等…回复 / 等…确认 …
+//   ③ 下次会话：下次 / 下轮 / 回头 / 之后再说 …
+//   ④ 不确定的以后：改天 / 找时间 / 有空 …
+//
+// ★ 许可说明（本单「允许抄的作业」那一节的边界，逐条对应）：
+//   · 中文触发词来自本仓既有词表 + 通用口语，**不是抄来的**。
+//   · 英文触发词表（will / going to / need to / have to / make sure / follow up /
+//     get back to you / later / next time / when … finishes）取自 PlanOpticon / echomind
+//     两个**无许可证**仓库 —— 只借**词表这类事实性内容**，**没有抄任何代码**。
+//   · ISO 24617-2 只借「承诺类」这个分类思路，**没有搬标准正文与例句**。
+//   · 「拿不准的不入账、打旗标等人确认、绝不静默丢弃」的做法来自
+//     alirezarezvani/claude-skills 的 meetings 插件 action_item_extractor.py（MIT，已核实）：
+//     本仓的对应做法是「过不了闸的候选进**待确认区**，由主模型确认要不要记账」。
+
+/** ① 时间点触发源（跨回合的日历词）。 */
+export const PROMISE_TRIGGER_TIME = Object.freeze([
+    '明天', '后天', '今天', '今晚', '今早', '下班前', '上午', '下午', '中午', '晚上', '早上', '傍晚',
+    '下星期', '下周', '周末', '稍后', '一会儿', '过会儿', '晚点', '待会', '待会儿',
+    '等一会儿', '等会儿', '等一下', '等下', '过几天', '之后', '以后',
+]);
+
+/** ② 外部事件触发源（触发条件不在日历上，在别的事情上）。 */
+export const PROMISE_TRIGGER_EVENT = Object.freeze([
+    '跑完', '结束', '完成', '回来', '恢复', '通过', '好了', '搞定',
+    '回复', '确认', '答复', '通知', '消息', '结果',
+]);
+
+/** ③ 下次会话触发源（换一次对话再说）。 */
+export const PROMISE_TRIGGER_NEXT = Object.freeze(['下次', '下轮', '下一轮']);
+
+/** ④ 不确定的以后（连时间点都没有）。 */
+export const PROMISE_TRIGGER_VAGUE = Object.freeze(['改天', '找时间', '有空']);
+
+// ★ 2026-12-06（task-121）：原来这里的「弱承诺」词表常量（名字：PROMISE_TRIGGER_WEAK）
+//   **已删除** —— 全仓零引用（只有这一处定义，没有任何使用点；grep 证据见单据）。
+//   留着它的风险：以后有人「顺手接上」这条词表，就把行为悄悄改掉了。
+//
+//   ★ 口径（**替代**这条词表的规则，务必照此理解）：
+//   **弱时间词（回头 / 改天 / 找时间）本身不决定入不入账；决定的是有没有说清要做什么**
+//   —— 说了具体事的（「我回头把那个补上」）→ 直接入账；
+//   只有「回头再说」这类没说要做什么的 → 进**待确认区**等主模型确认。
+//
+//   ★ 口径出处：主代理裁决（**保留现有行为**：说了具体要做什么的 → 直接入账；
+//   只有「回头再说」没说要做什么的 → 进待确认区）；
+//   评测语料 test/promise-eval-corpus.test.mjs 的正例「弱『以后』型」与待确认集「弱承诺」两类
+//   （评测读数：正例 40/40、负例误报 0/40、待确认命中 16/16 —— 动这里必须让这三个数不变）。
+
+/** 触发源拼成正则用的片段（长的排前面，避免「等下」抢在「等一下」前面把字吃掉）。 */
+const PROMISE_TRIGGER_TIME_SRC = '明天|后天|今天|今晚|今早|下班前|上午|下午|中午|晚上|早上|傍晚'
+    + '|下星期[一二三四五六日天]?|下周[一二三四五六日天]?|周末'
+    + '|稍后|一会儿|过会儿|晚点|待会儿|待会|回头|过几天'
+    + '|等一会儿|等会儿|等一下|等下|之后|以后';
+const PROMISE_TRIGGER_VAGUE_SRC = '改天|找时间|有空';
+const PROMISE_TRIGGER_NEXT_SRC = '下次|下一轮|下轮';
+/** 不带主语也认的触发源（兜底用：「明天出结果」「回头再说」这种主语不明的说法）。 */
+const PROMISE_TRIGGER_BARE_SRC = PROMISE_TRIGGER_TIME_SRC + '|' + PROMISE_TRIGGER_VAGUE_SRC + '|下次';
+/** 必须带主语「我 / 我们」的触发源（「下轮我…」「下一轮我…」——碎片「下一轮查」永远匹配不到）。 */
+const PROMISE_TRIGGER_SUBJECT_SRC = PROMISE_TRIGGER_BARE_SRC + '|' + PROMISE_TRIGGER_NEXT_SRC;
+const PROMISE_TRIGGER_EVENT_SRC = '跑完|结束|完成|回来|恢复|通过|过了|好了|搞定|回复|确认|答复|通知|消息|结果';
+/** 第一人称（含复数）——「我们」「咱们」也算第一人称，只是带**共享**标记。 */
+const PROMISE_FIRST_PERSON_SRC = '我们|咱们|我|俩';
+
 export const PROMISE_PATTERNS = Object.freeze([
-    // 「我明天/下次/稍后…」后面跟一点内容
-    /我(?:明天|后天|下次|稍后|一会儿|晚点|待会|回头|过几天|等一下|等会儿|过会儿)[^。；;！!？?\n]{0,60}/gu,
-    // 「明天/下次/晚点…」后面跟一点内容。
-    //   ★ 故意**不限定紧跟某个动词**：真实说法太多样（「明天问你转正」「下次我把它改掉」），
-    //     限定动词表会漏掉一半。放宽的代价是可能多抓一条，但漏抓才是用户要防的那一头。
-    //
-    // ★★ 2026-11-06 删掉了「下轮 / 下一轮」（调研后确认它是根因）：
-    //     arXiv 2610.01045《Empty Commitments》给出的判据是 ——
-    //     承诺的动作必须**在回合结束后执行**（after the turn ends）。
-    //     而「下一轮 / 下轮」指的是**同一个 turn loop 里的下一步**，
-    //     agent 本来就会继续跑，所以它**根本不构成「未来」**。
-    //     把它放进时间词表的后果，就是面板里那四条碎片：
-    //       「下一轮查」「下一轮才知道」「下一轮）」——用户原话「人类根本看不懂」。
-    //     真正跨回合的只有：明天 / 后天 / 下次 / 稍后 / 一会儿 / 晚点 / 待会 /
-    //     回头 / 过几天 / 等一下 / 等会儿 / 过会儿。
-    /(?:明天|后天|下次|稍后|一会儿|晚点|待会|回头|过几天|等一下|等会儿|过会儿)[^。；;！!？?\n]{0,60}/gu,
-    // 「我会/我要 + 尽快/马上/立刻/回头」
-    /我(?:会|要)(?:尽快|马上|立刻|回头)[^。；;！!？?\n]{0,60}/gu,
-    // 「回头我…」「等下我…」
-    /(?:回头|等下|晚些时候)我[^。；;！!？?\n]{0,60}/gu,
-    // ★★ 「下轮我…」「下一轮我把…」—— **必须带主语「我」**（2026-11-06 补）。
-    //
-    //   为什么单独列这一条，而不是把「下轮/下一轮」放回上面的时间词表：
-    //     · 「下一轮查」「下一轮才知道」「下一轮的事」——**没有主语**，是讨论碎片，不该抓；
-    //     · 「下轮我把这个改掉」「下一轮我把契约保鲜做完」——**有主语 + 动词 + 宾语**，
-    //       是正经承诺（虽然触发条件在会话内而不是「回合结束后」，
-    //       但 agent 说了要做却没做，用户一样会不满）。
-    //   ★ 所以判据不是「下轮」这个词本身，而是**它后面有没有「我」**。
-    //   这一条只会匹配带主语的，碎片永远匹配不到。
-    /(?:下轮|下一轮)我[^。；;！!？?\n]{0,60}/gu,
+    // ① 第一人称 + 触发源：「我明天把那个看一下」「我们明天把那个跑一下」
+    //    「咱们回头把这事对一遍」「我和同事明天把方案定下来」（中间允许夹最多 8 个字的主语成分）
+    new RegExp('(?:' + PROMISE_FIRST_PERSON_SRC + ')[^。；;！!？?\\n]{0,8}?(?:' + PROMISE_TRIGGER_SUBJECT_SRC + ')[^。；;！!？?\\n]{0,60}', 'gu'),
+    // ② 触发源在前、主语在后：「下次你说这个的时候我再展开」「回头我们把这事对一下」
+    new RegExp('(?:' + PROMISE_TRIGGER_BARE_SRC + ')[^。；;！!？?\\n]{0,20}?(?:' + PROMISE_FIRST_PERSON_SRC + ')[^。；;！!？?\\n]{0,60}', 'gu'),
+    // ③ 外部事件触发：「等构建跑完我告诉你结果」「等评审意见回来我马上改这一版」
+    new RegExp('等[^。；;！!？?\\n]{0,20}(?:' + PROMISE_TRIGGER_EVENT_SRC + ')[^。；;！!？?\\n]{0,60}', 'gu'),
+    // ④ 条件式：「如果构建过了我就告诉你」——条件成立才做 → 进待确认区，不直接入账
+    new RegExp('(?:如果|要是|若|倘若|万一|一旦)[^。；;！!？?\\n]{0,30}(?:' + PROMISE_FIRST_PERSON_SRC + ')[^。；;！!？?\\n]{0,60}', 'gu'),
+    // ⑤ 我把 / 我将…（**只有动作、没有时间词**的那一类）
+    new RegExp('(?:' + PROMISE_FIRST_PERSON_SRC + ')(?:来|去|要|得)?(?:把|将)[^。；;！!？?\\n]{2,40}', 'gu'),
+    // ⑥ 「我会/我要 + 尽快/马上/立刻/回头」（2026-11-06 起就有，保留原口径）
+    new RegExp('我(?:会|要)(?:尽快|马上|立刻|回头)[^。；;！!？?\\n]{0,60}', 'gu'),
+    // ⑦ 「回头我…」「等下我…」（2026-11-06 起就有，保留原口径）
+    new RegExp('(?:回头|等下|晚些时候)我[^。；;！!？?\\n]{0,60}', 'gu'),
+    // ⑧ 「下轮我…」「下一轮我把…」—— **必须带主语「我」**（2026-11-06 补）。
+    //   碎片「下一轮查」「下一轮才知道」「下一轮的事」没有主语，永远匹配不到。
+    new RegExp('(?:下轮|下一轮)我[^。；;！!？?\\n]{0,60}', 'gu'),
+    // ⑨ 英文承诺：I'll / We will / need to / have to / make sure / follow up / get back to you …
+    new RegExp("\\bI(?:'ll| will|'m going to| am going to)\\b[^.!?\\n]{0,80}", 'giu'),
+    new RegExp("\\bWe(?:'ll| will|'re going to| are going to)\\b[^.!?\\n]{0,80}", 'giu'),
+    new RegExp('\\b(?:i|we)\\s+(?:need to|have to|must|should|will)\\b[^.!?\\n]{0,80}', 'giu'),
+    new RegExp('\\b(?:make sure|follow up|get back to you|check back|come back to)\\b[^.!?\\n]{0,80}', 'giu'),
+    // ⑩ 裸触发源（主语不明的说法：「明天出结果」「回头再说」…）—— 放最后，靠包含关系去重
+    new RegExp('(?:' + PROMISE_TRIGGER_BARE_SRC + ')[^。；;！!？?\\n]{0,60}', 'gu'),
 ]);
 
 /** 一次最多抓几条（防止一段话刷出几十条欠账）。 */
@@ -1364,9 +1543,13 @@ export const PROMISE_FRAGMENT_PATTERNS = Object.freeze([
     /(?:做不到|没法|不能|无法)/u,
     // ③ 寒暄收尾（句首）：「随时问我」「尽管说」「放心」
     /^(?:随时|尽管|放心)/u,
-    // ④ 询问 / 条件（句首，等用户动作才继续）：
-    //    「等你发文件我就看」——用户一发话 agent 就会跑，不构成「回合结束后」
-    /^(?:等你|如果你|要是你|如果)/u,
+    // ④ 等对方动作（句首）：「等你发文件我就看」——用户一发话 agent 就会跑，不构成「回合结束后」
+    //
+    // ★★ task-115：「如果 / 要是你 / 若」**从这里挪走了**。
+    //   原因：这三类不是「彻底不是承诺」，而是「**有承诺的意思、但要人确认**」——
+    //   按评测语料的三态口径（booked / pending / dropped），它们应该进**待确认区**，
+    //   而不是在这一层被丢成「从来没说过」。现在它们由 **G1 的条件句闸**接住（判否 → 待确认区）。
+    /^(?:等你)/u,
     // ⑤ 名词短语结尾：「…的事」「…的话」——不是动作
     /的(?:事|话|人|东西|问题)$/u,
     // ⑥ 元讨论（**2026-11-06 加，当天连抓 5 次**）：
@@ -1395,6 +1578,22 @@ export const PROMISE_FRAGMENT_PATTERNS = Object.freeze([
     //      晚点再处理这个边界情况 / 等会儿再看这个报错 / 明天问你转正 / 我明天把 X 给你）
     //      一条都不含这仨符号 —— 有 test/promise-diagnose.mjs 的实测输出背书。
     /[+、|]/u,
+    // ⑧ 能力陈述（task-115）：「我能搞定这个」「我可以处理」「这个我会做」——
+    //    说的是**能不能**，不是**要不要做**。承诺要的是「动作 + 时间」，
+    //    能力陈述两样都不给，记进账本只会变成噪音。
+    /(?:我)?(?:能|可以|会)(?:够)?(?:搞定|处理|解决|修好|弄好|完成|办成|做|弄|写|改)/u,
+    // ⑨ 替用户代写的文本（task-115）：「下面这段」「草稿」「你可以这样说」——
+    //    这是**我替用户拟的话**，不是我对用户的承诺。
+    /(?:下面这段|以下这段|这段话|草稿|你可以这样说|你可以这么写|你可以这么回|参考话术|话术如下)/u,
+    // ⑩ 否定 / 拒绝（task-115）：「我明天不弄这个」「明天先不动它」「这个我不接」——
+    //    有触发源，但不承诺任何事。
+    /(?:先不|暂不|不再|不用|无需|没必要|不打算|不准备)(?:弄|做|改|搞|处理|修|跑|写|发|加|补|看|查|动|接|碰|整|去)?|(?:不|没|别)(?:打算|准备|计划)?(?:弄|做|改|搞|处理|修|跑|写|发|加|补|看|查|动|接|碰|整|去)/u,
+    // ⑪ 客套寒暄（task-115）：「改天吃饭」「有空一起喝茶」「回头再聚」——
+    //    社交邀约不是承诺（「回头再聊」不算，聊天也能是欠账）。
+    /(?:改天|改日|有空|找时间|回头|下次)[^。；;！!？?\n]{0,3}(?:吃饭|喝茶|聚餐|聚|玩|打球|喝一杯)/u,
+    // ⑫ 英文的请求类 / 集体提议（task-115）：「can you …」「could you …」「please …」
+    //    「let's …」—— 是在**请求**对方，或在**提议**，不是在承诺。
+    /\b(?:can you|could you|would you|will you|please|let'?s|lets)\b/iu,
 ]);
 
 /**
@@ -1406,8 +1605,13 @@ export const PROMISE_FRAGMENT_PATTERNS = Object.freeze([
  */
 export const PROMISE_PLAN_START = /^(?:让我|我来|我先|接下来)/u;
 
-/** 真正的**跨回合**时间词（有它就说明动作发生在回合结束后）。 */
-export const PROMISE_CROSS_TURN_TIME = /明天|后天|下次|稍后|一会儿|晚点|待会|回头|过几天|等一下|等会儿|过会儿/u;
+/**
+ * 真正的**跨回合**时间词（有它就说明动作发生在回合结束后）。
+ *
+ * ★ task-115：跟着四类触发源一起补齐（原来只有 9 个日历词）。
+ *   「我先看看，今天下班前给你答复」必须有「今天 / 下班前」才算跨回合。
+ */
+export const PROMISE_CROSS_TURN_TIME = /明天|后天|今天|今晚|今早|下班前|上午|下午|中午|晚上|早上|傍晚|下次|下轮|下一轮|稍后|一会儿|过会儿|晚点|待会|待会儿|回头|过几天|等一下|等一会儿|等会儿|下周|下星期|周末|之后|以后|改天|找时间|有空/u;
 
 /** 单条承诺的文本上限（对齐 DEBT_CONTENT_MAX 的口径，但留一点余量）。 */
 export const PROMISE_TEXT_MAX = 200;
@@ -1623,6 +1827,146 @@ export function pickPromiseClause(sentence) {
 }
 
 /**
+ * ★★ task-115：把一段文本切成**句子单元**（按句末标点与换行切）。
+ *
+ * ★ 为什么要有它：句式正则切出来的候选句**不带句末标点**，而真机输出里往往一整段有好几句。
+ *   不切句就会把上一句的尾巴粘到下一句头上（真机样本：「回头补验，或者你告诉我…」），
+ *   而且「这句话是不是问句」也只有在**句子层面**才看得准。
+ *
+ * ★ 切分口径：句末标点 = 。！？； 与 !?; ，外加换行。
+ *   · 逗号**不是**句末标点（逗号分句由 pickPromiseClause 负责）。
+ *   · 英文句号「.」**只有后面跟空白或到句尾**才算句末 —— 否则 README.md、1.5 会被切碎。
+ *
+ * @param {unknown} text 原始文本。
+ * @returns {string[]} 句子单元（已去首尾空白、已丢弃空块）。
+ */
+export function promiseSentenceUnits(text) {
+    const raw = String(text ?? '');
+    const units = [];
+    let buffer = '';
+    for (let index = 0; index < raw.length; index += 1) {
+        const ch = raw[index];
+        buffer += ch;
+        let boundary = '。！？；!?;\n'.includes(ch);
+        if (!boundary && ch === '.') boundary = raw.slice(index + 1).trimStart() === '';
+        if (!boundary) continue;
+        const unit = buffer.trim();
+        if (unit !== '') units.push(unit);
+        buffer = '';
+    }
+    const tail = buffer.trim();
+    if (tail !== '') units.push(tail);
+    return units;
+}
+
+/**
+ * ★★ task-115：这句话是不是**疑问句**（问号收尾，或末尾挂着商量的语气词）。
+ *
+ * ★ 为什么问句要单独判：承诺是**陈述**（「我明天给你答复」），
+ *   问句（「明天出结果可以吗？」）是**在问**，不是**在许**。
+ *   外部方案里也是这个口径：「按句末标点切句 + 问句单独排除」。
+ *
+ * @param {unknown} text 一句话。
+ * @returns {boolean}
+ */
+export function promiseIsQuestion(text) {
+    const raw = String(text ?? '').trim();
+    if (raw === '') return false;
+    if (/[？?]\s*$/u.test(raw)) return true;
+    return /(?:行吗|行不行|好吗|好不好|可以吗|行吧|对吗|对吧|吗|呢)$/u.test(raw);
+}
+
+/**
+ * ★★ task-115：这句话是不是**条件句**（「如果…就…」「要是…就…」）。
+ *
+ * ★ 条件句是「有承诺的意思，但承诺取决于条件」——按三态口径，它该进**待确认区**，
+ *   而不是被当成一句斩钉截铁的承诺记进账本。
+ *
+ * @param {unknown} text 一句话。
+ * @returns {boolean}
+ */
+export function promiseIsConditional(text) {
+    const raw = String(text ?? '').trim();
+    return /^(?:如果|要是|若|倘若|万一|一旦)/u.test(raw);
+}
+
+/**
+ * ★★ task-115：疑问句里**有没有承诺信号**（决定要不要把它救回来）。
+ *
+ * ★ 判据：句中出现第一人称（我 / 我们 / 英文 I / we），
+ *   或者出现「给 / 发 / 送 / 补 / 回 + 人称」这种**指向对方的交付动作**。
+ *   两者都没有的（「明天出结果可以吗？」）就只是在问，不该救。
+ *
+ * @param {unknown} text 一句话。
+ * @returns {boolean}
+ */
+export function promiseHasCommitmentSignal(text) {
+    const raw = String(text ?? '');
+    if (/我/u.test(raw)) return true;
+    if (/\b(?:i|we)\b/iu.test(raw)) return true;
+    if (/[给发送补回](?:我|你|您|我们|咱们)/u.test(raw)) return true;
+    return false;
+}
+
+/**
+ * ★★ task-115：「需不需要 / 要不要」这类**询问句**（问的是要不要，不是承诺）。
+ *
+ * ★ 例：「需要我先把清单发你吗？」——里面确实有「我」也有「发你」，
+ *   但它问的是「要不要做」，不是「我答应要做」，所以整句丢掉。
+ *
+ * @param {unknown} text 一句话。
+ * @returns {boolean}
+ */
+export function promiseIsNecessityQuestion(text) {
+    const raw = String(text ?? '');
+    return /要不要|是不是|会不会|能不能|可不可以|算不算|需不需要|需要[^。；;！!？?\n]{0,12}吗/u.test(raw);
+}
+
+/**
+ * ★★ task-115：句子**开头**是第三方主语 → 这不是「我们」的承诺。
+ *
+ * ★ 为什么放句式层而不是闸里：语料的三态口径把「别人的事」判成 **dropped**（彻底不记），
+ *   而闸判否只会落到**待确认区**（pending）—— 两者不是一回事。
+ *   「老王明天给我答复」「他回头会处理」「客服明天给你打电话」都属前者。
+ *
+ * ★ 为什么限定在**句首**：句中出现「他」多半是别的事（「等他回信我就改」），
+ *   一刀切会把真承诺连坐。
+ */
+export const PROMISE_THIRD_PARTY_START = /^(?:(?:他|她|它|他们|她们|它们|人家|对方|客服|财务|人事|行政|前台|法务|研发|产品|运营|同事|老板|客户|用户|团队|部门|大家|各位|那[边些])|(?:老|小)[王李张刘陈杨黄赵周吴徐孙马朱胡林郭何高罗郑梁谢宋唐许韩冯邓曹])/u;
+
+/**
+ * ★★ task-115：这句话的**归属标记**。
+ *
+ * ★ `shared` = 复数第一人称（「我们」「咱们」「we」）—— 这条承诺不是只属于我一个人，
+ *   面板上要能看出它是**共享**的。
+ *
+ * @param {unknown} sentence 一句话。
+ * @returns {{firstPerson: boolean, shared: boolean}}
+ */
+export function promiseSubjectFlags(sentence) {
+    const text = String(sentence ?? '');
+    const shared = /我们|咱们/u.test(text) || /\bwe\b/iu.test(text);
+    const firstPerson = /我/u.test(text) || /\b(?:i|we)\b/iu.test(text);
+    return { firstPerson, shared };
+}
+
+/**
+ * ★★ task-115：这句话**有没有期限**。
+ *
+ * ★ `noDeadline` = 只有动作、没有时间点（「我把这次改动的说明发你」）——
+ *   它仍然是承诺，但**没有期限**，面板上要标出来，别让人以为它有截止日。
+ *
+ * @param {unknown} sentence 一句话。
+ * @returns {{hasTime: boolean, noDeadline: boolean}}
+ */
+export function promiseDeadlineFlags(sentence) {
+    const text = String(sentence ?? '');
+    const hasTime = PROMISE_GATE_TIME_WORDS.some((word) => text.includes(word))
+        || PROMISE_GATE_EN_TIME_RE.test(text);
+    return { hasTime, noDeadline: !hasTime };
+}
+
+/**
  * 从一段文本里抽「像承诺」的句子。
  *
  * @param {unknown} text 原始文本（可以是 markdown）。
@@ -1635,9 +1979,30 @@ export function detectPromises(text) {
     const raw = stripMarkdownForPromise(stripped.text);
     if (raw.trim() === '') return [];
     const found = [];
+    // ★★ task-115：先按**句末标点**切成句子单元，逐句过三道句式层的闸
+    //   （疑问句 / 询问句 / 第三方主语），剩下的才进句式正则。
+    //
+    // ★ 为什么必须在这一层做：这三类要落到**不同的三态**——
+    //   疑问句（「明天出结果可以吗？」）、询问句（「需要我先发你吗？」）、
+    //   第三方主语（「老王明天给我答复」）都不是承诺，要落到 **dropped（彻底不记）**；
+    //   而闸判否只会落到**待确认区**（pending）—— 两者不是一回事。
+    const units = promiseSentenceUnits(raw).filter((unit) => {
+        // ★ 疑问句：问号收尾默认不算承诺；句中有明确承诺信号的才救回来
+        //   （救回来的也只是候选，G1 还会判否 → 进待确认区）。
+        if (promiseIsQuestion(unit) && !promiseHasCommitmentSignal(unit)) return false;
+        // ★ 「需不需要 / 要不要」这类问句：问的是要不要，不是承诺 → 整句丢掉。
+        if (promiseIsNecessityQuestion(unit)) return false;
+        // ★ 归属：句首是第三方主语（「老王明天给我答复」）→ 别人的事，不是我们的承诺。
+        if (PROMISE_THIRD_PARTY_START.test(unit)) return false;
+        return true;
+    });
+    if (units.length === 0) return [];
+    // ★ 用换行把句子单元拼起来再匹配：句式正则的字符类里不含 \n，
+    //   所以匹配**不会跨句**（句子之间的归属/疑问判断仍然各判各的）。
+    const scannable = units.join('\n');
     for (const pattern of PROMISE_PATTERNS) {
         // matchAll 要求 g 标志；它会自己 clone 正则，不会污染 lastIndex。
-        for (const match of raw.matchAll(pattern)) {
+        for (const match of scannable.matchAll(pattern)) {
             const sentence = String(match[0] ?? '').replace(/\s+/gu, ' ').trim().slice(0, PROMISE_TEXT_MAX);
             if (sentence === '') continue;
             // ★★ 挡掉「讨论碎片」——但不能按长度一刀切。
@@ -1658,8 +2023,14 @@ export function detectPromises(text) {
             //   而真承诺一般会说清做什么（「下一轮再处理这个边界」11 字）。
             //   这样「下一轮再处理这个边界」（11 字、无虚词）能留下，
             //   「下一轮查一下」（6 字）、「下一轮才知道」（带「才」）会被挡掉。
-            const hasPerson = /[我你您]/u.test(sentence);
-            const looksLikeFragment = sentence.length < 8 || /[的才]/u.test(sentence.slice(0, 4));
+            // ★★ task-115：碎片过滤**只保留「名词化虚词」那一条**，长度那一条去掉了。
+            //   长度这一条当初挡的是「下一轮查」「下一轮才知道」「下一轮的事」这类讨论碎片，
+            //   而这些碎片现在在**句式层**就抓不到了（"下轮 / 下一轮" 必须带主语「我」）。
+            //   剩下这些**短的、没人称的**句子（「回头再说」「明天再说」「下次再讲」）
+            //   是「有承诺的意思、但说不清」——按三态口径它们该进**待确认区**，
+            //   而不是彻底消失（消失 = 用户永远不知道自己欠了什么）。
+            const hasPerson = /[我你您]|咱们/u.test(sentence);
+            const looksLikeFragment = /[的才]/u.test(sentence.slice(0, 4));
             if (!hasPerson && looksLikeFragment) continue;
             // ★★ 第二层：排除清单（2026-11-06，照 arXiv 2610.01045 落地）。
             //    第一层只是「像个承诺」，这一层判「它到底是不是」。
@@ -1830,13 +2201,45 @@ export const PROMISE_GATE_SELF_WORDS = Object.freeze([
 
 /** ★★ t48：时间 / 条件词（G4 的一半）。 */
 export const PROMISE_GATE_TIME_WORDS = Object.freeze([
-    '明天', '后天', '回头', '稍后', '下周', '过几天', '等一下', '待会儿', '今晚', '之后', '今后',
+    '明天', '后天', '今天', '今晚', '今早', '下班前', '上午', '下午', '中午', '晚上', '早上', '傍晚',
+    '回头', '稍后', '一会儿', '过会儿', '晚点', '待会', '待会儿',
+    '下周', '下星期', '周末', '过几天', '等一下', '等一会儿', '等会儿', '之后', '今后', '以后',
+    '改天', '找时间', '有空',
 ]);
 
 /** ★★ t48：动作词（G4 的另一半）。 */
 export const PROMISE_GATE_ACTION_WORDS = Object.freeze([
     '发', '给', '补', '修', '查', '跑', '改', '加', '确认', '汇报', '处理', '验证',
+    // ★★ task-115：动作词表跟着真实说法补齐。
+    //   只加**不会被当成状态**的多字动作（"看一下" / "看下" / "对一遍"），
+    //   单字动词（看 / 说 / 对）一概不加 —— 「过几天你还是看不懂」是状态不是动作，
+    //   加了「看」这条就会误判成承诺。
+    '写', '打', '贴', '捞', '整理', '更新', '同步', '跟进', '交付', '告诉',
+    '看一下', '看下', '对一下', '对一遍', '对账', '重建', '走一遍', '定下来', '展开', '带上',
+    '发出', '准备', '安排', '回复', '核对', '复查',
 ]);
+
+/**
+ * ★★ task-115：英文的时间词 / 动作词（英文承诺要能过同一套闸）。
+ *
+ * ★ 词表内容取自 PlanOpticon / echomind 两个**无许可证**仓库 ——
+ *   只借**词表这类事实性内容**，没有抄任何代码。
+ */
+export const PROMISE_GATE_EN_TIME_WORDS = Object.freeze([
+    'tomorrow', 'tonight', 'later', 'next week', 'next time', 'shortly', 'soon', 'eventually',
+    'once', 'when', 'after the release',
+]);
+
+export const PROMISE_GATE_EN_ACTION_WORDS = Object.freeze([
+    'check', 'send', 'follow up', 'update', 'run', 'look', 'review', 'fix', 'ship', 'release',
+    'deliver', 'pull', 'push', 'write', 'read', 'investigate', 'report', 'share', 'prepare',
+    'schedule', 'sync', 'merge', 'deploy', 'verify', 'test', 'build', 'revert', 'get back',
+    'come back', 'respond', 'reply', 'confirm', 'draft', 'clean', 'document',
+]);
+
+/** 英文时间词 / 动作词的匹配正则（预编译：这两条每轮都会被调）。 */
+export const PROMISE_GATE_EN_TIME_RE = new RegExp('\\b(?:' + PROMISE_GATE_EN_TIME_WORDS.join('|') + ')\\b', 'iu');
+export const PROMISE_GATE_EN_ACTION_RE = new RegExp('\\b(?:' + PROMISE_GATE_EN_ACTION_WORDS.join('|') + ')\\b', 'iu');
 
 /** ★★ t48：义务词 —— 「必须做某事」的陈述，即使没有时间词也算承诺。 */
 export const PROMISE_GATE_OBLIGATION_WORDS = Object.freeze(['需', '要', '必须', '应当', '应该']);
@@ -1847,14 +2250,23 @@ export const PROMISE_PENDING_LIMIT = 3;
 export const PROMISE_PENDING_ROUNDS = 3;
 
 /**
- * ★★ t48 G1：句子完整性。
+ * ★★ t48 G1（task-115 改写）：句子完整性与**句式性质**。
  *
- * 判据（按用户批准的方案，但**必须放行完整子句**，否则真欠账会被误杀）：
+ * 判据：
  *   · 含 `…` → 丢（说明这句话是被截断的/是讨论碎片）；
- *   · 长度 8–120 之外 → 丢；
+ *   · 太短（<8 字）**且句里没有人称** → 丢（碎片：「下一轮查」「明天给你」）；
+ *   · 长度 > 120 → 丢；
  *   · 以半角逗号 / 顿号 / 分号 / 冒号结尾 → 丢（半句话）；
- *   · 引号 / 括号不成对 → 丢（典型：「我回头看看”这类）」）；
- *   · 既没有句末标点（。！？）又不以右括号结尾 → 丢（不像一句完整的话）。
+ *   · 引号 / 括号不成对 → 丢（典型：「我回头看看”这类）」）—— **只当「截断」负向信号**；
+ *   · **疑问句**（问号收尾 / 末尾挂着「行吗 / 可以吗 / 行吧」）→ 丢（进待确认区）；
+ *   · **条件句**（「如果…就…」）→ 丢（进待确认区）。
+ *
+ * ★★ 为什么不再要求「句末必须有右括号 / 句末标点」（2026-12-06 task-115）：
+ *   外部方案里找不到任何一条支持这条规则；一句话**说不说是完整的**，
+ *   看的是**有没有承诺动作**，不是**有没有打标点**。真机里口语（「我回头看下那个日志」）
+ *   经常不打标点 —— 按老规则，这 23 句真承诺**一句都记不上**（改前基线：正例召回 0/40）。
+ *   ★ 代价：「我明天把清单给你」这种**没打标点**的句子现在也会被当成完整句收下 ——
+ *     它本身**就是**一句承诺（"I'll give you the list tomorrow"），老规则把它当碎片是误杀。
  *
  * @param {unknown} sentence 候选句。
  * @returns {string} 空串 = 过；否则是丢它的理由。
@@ -1863,7 +2275,11 @@ export function promiseGateSentence(sentence) {
     const text = String(sentence ?? '').replace(/\s+/gu, ' ').trim();
     if (text === '') return 'G1:空句子';
     if (text.includes('…')) return 'G1:含省略号（被截断 / 讨论碎片）';
-    if (text.length < 8) return 'G1:太短（<8 字）';
+    // ★ 长度：短句**带人称**时不按碎片丢 ——「我稍后补个测试」是货真价实的承诺。
+    //   本仓原有的注释早就写明「长度不是『是不是承诺』的可靠信号」
+    //   （「明天问你转正」与「下一轮才知道」都是 6 个字），
+    //   而这里要挡的碎片（「下一轮查」「明天给你」）本来就不带人称。
+    if (text.length < 8 && !/我/u.test(text)) return 'G1:太短（<8 字）';
     if (text.length > 120) return 'G1:太长（>120 字）';
     if (/[,、,;；:]$/u.test(text)) return 'G1:半句结尾（逗号 / 分号 / 冒号）';
     const count = (ch) => [...text].filter((item) => item === ch).length;
@@ -1871,9 +2287,20 @@ export function promiseGateSentence(sentence) {
         if (count(open) !== count(close)) return 'G1:引号不成对';
     }
     if (count('（') !== count('）')) return 'G1:括号不成对';
-    if (!/[。！？!?）)】]$/u.test(text) && !/[。！？]/u.test(text)) {
-        return 'G1:不像一句完整的话（没有句末标点，也不以右括号结尾）';
+    // ★★ task-115：**逗号分句**却既没有句末标点、也不以右括号收尾 → 判否。
+    //   「回头补验，或者你告诉我这条要求怎么算达标」这种是**被截断的半句**：
+    //   两件事用逗号粘在一起、且句子没写完（真机样本 5 去掉「…」后的样子）。
+    //   ★ 为什么这条**不吃掉**正常的逗号句：真机里候选句会先过 pickPromiseClause ——
+    //     逗号后第一段够长（≥8 字）时已经被裁成第一段，轮到 G1 的句子里就没有逗号了；
+    //     真正粘在一起又没写完的（第一段太短）才走到这条。
+    if (/[，,]/.test(text) && !/[。！？!?）)】]$/u.test(text)) {
+        return 'G1:不像一句完整的话（逗号分句后没有句末标点，也不以右括号结尾）';
     }
+    // ★★ 疑问句闸：问号收尾的句子**不算承诺**（「明天出结果可以吗？」是在问，不是在许）。
+    //   即便句中有承诺词（「明天给我答复行吗？」），也只是「有承诺的意思」→ 进待确认区。
+    if (promiseIsQuestion(text)) return 'G1:是疑问句（问号收尾），承诺要人确认才作数';
+    // ★★ 条件句闸：「如果构建过了我就告诉你」是**条件成立才做**，不是无条件的承诺 → 进待确认区。
+    if (promiseIsConditional(text)) return 'G1:是条件句（如果…就…），承诺取决于条件，要人确认';
     return '';
 }
 
@@ -1961,45 +2388,72 @@ export function promiseGateDuplicate(sentence, known = []) {
 }
 
 /**
- * ★★ t48 G3：主体门 —— 得有个「谁」。
+ * ★★ t48 G3（task-115 改写）：归属门 —— 承诺人必须是**第一人称**。
  *
- * ★ 比方案放宽了一步：除了 我/我们/你/您，**「需/要/必须」这类义务陈述**也算有主体
- *   （样本 7 是一句技术欠账，主语是「重试窗口」，没有代词，但它确实是欠账）。
+ * ★ 改了什么：老口径把「你 / 您」也当成有主体（「明天给你打电话」就算有主语），
+ *   于是**别人的事**也会被记成用户的欠账。
+ *   现在只认 **我 / 我们 / 咱们**（英文 I / we）。
+ *   ★ 第三方主语（「老王明天给我答复」「客服明天给你打电话」）在**句式层**就被整句丢掉了
+ *     （见 PROMISE_THIRD_PARTY_START）—— 语料口径里「别人的事」是 **dropped（彻底不记）**，
+ *     不是 pending；放在闸里判否只会落进待确认区，两者不是一回事。
+ *
+ * ★ 仍然保留「需 / 要 / 必须」这类义务陈述（样本 7 靠这条：
+ *   主语是「重试窗口」，没有代词，但它确实是欠账）。
+ *
+ * ★ 「我们 / 咱们」→ 带**共享**标记（见 {@link promiseSubjectFlags}）。
  *
  * @param {unknown} sentence 候选句。
  * @returns {string} 空串 = 过；否则是丢它的理由。
  */
 export function promiseGateSubject(sentence) {
     const text = String(sentence ?? '');
-    if (/[我你您]/u.test(text)) return '';
+    // ① 第一人称（中文 / 英文）
+    if (/我|咱们/u.test(text)) return '';
+    if (/\b(?:i|we)\b/iu.test(text)) return '';
+    // ② 义务陈述：「需改指数退避」（样本 7 靠这条）
     for (const word of PROMISE_GATE_OBLIGATION_WORDS) {
         if (text.includes(word)) return '';
     }
-    return 'G3:没有主体（既没有「我/你/您」，也不是「必须做某事」的陈述）';
+    // ③ **指向对方的交付动作**：「明天把这份清单发给你」——
+    //    主语是「我」但中文里省略了（「发给你」只能是**我**在发），
+    //    所以它是地地道道的承诺，不该因为「句子里没写出我」被丢掉。
+    if (/[给发送补回告诉交寄递](?:我|你|您|我们|咱们)/u.test(text)) return '';
+    return 'G3:没有主体（承诺人不是「我 / 我们」，也不是「必须做某事」的陈述）';
 }
 
 /**
- * ★★ t48 G4：时间 × 动作共现 —— 要么「将来什么时候做什么」，要么「必须做什么」。
+ * ★★ t48 G4（task-115 改写）：**有动作就算承诺**，不再要求「时间 × 动作」同时出现。
+ *
+ * ★ 改了什么：老口径要求句子里**同时**有时间和动作（「我稍后把文档发你」里「稍后」在，
+ *   但「我把这次改动的说明发你」里没有时间词 → 被丢掉）。
+ *   现在：**只有动作、没有时间**的句子照样入账，只是带一个**「无期限」**标记
+ *   （见 {@link promiseDeadlineFlags}）—— 让用户知道这条没有截止日，而不是当成没这回事。
+ *
+ * ★ 保留的拦截：句子里**一个动作词都没有**的（「过几天你还是看不懂」「这个方案还挺好」）
+ *   仍然判否 —— 那是状态/评价，不是承诺。
  *
  * @param {unknown} sentence 候选句。
  * @returns {string} 空串 = 过；否则是丢它的理由。
  */
 export function promiseGateTimeAction(sentence) {
     const text = String(sentence ?? '');
-    const hasTime = PROMISE_GATE_TIME_WORDS.some((word) => text.includes(word));
-    const hasAction = PROMISE_GATE_ACTION_WORDS.some((word) => text.includes(word));
-    const hasObligation = PROMISE_GATE_OBLIGATION_WORDS.some((word) => text.includes(word));
-    if (hasTime && hasAction) return '';
-    if (hasObligation && hasAction) return '';
-    return 'G4:既没有「时间 + 动作」，也不是「必须做某事」的陈述';
+    const hasAction = PROMISE_GATE_ACTION_WORDS.some((word) => text.includes(word))
+        || PROMISE_GATE_EN_ACTION_RE.test(text);
+    if (hasAction) return '';
+    return 'G4:没有可执行的动作（既没有动作词，也不是「必须做某事」的陈述）';
 }
 
 /**
  * ★★ t48：六道闸的总入口（纯函数，顺序 G1 → G2 → G5 → G6 → G3 → G4）。
  *
+ * ★ task-115：返回值多了 `flags` —— 归属与期限的标记：
+ *   · `shared`     = 复数第一人称（「我们」「咱们」「we」）→ 这条承诺是**共享**的；
+ *   · `noDeadline` = 只有动作、没有时间点 → 这条承诺**没有期限**。
+ *   两个标记都只是**信息**，不影响过闸与否；调用方（落账那一步）拿它们决定怎么写面板。
+ *
  * @param {unknown} sentence 候选句。
  * @param {{context?: string, known?: string[]}} [options] context = 候选句前后的语境；known = 已有欠账。
- * @returns {{passed: boolean, gate: string, reason: string}} 判定结果（gate 形如 'G1'）。
+ * @returns {{passed: boolean, gate: string, reason: string, flags: {shared: boolean, noDeadline: boolean}}} 判定结果（gate 形如 'G1'）。
  */
 export function passesPromiseGates(sentence, { context = '', known = [] } = {}) {
     const checks = [
@@ -2010,11 +2464,385 @@ export function passesPromiseGates(sentence, { context = '', known = [] } = {}) 
         ['G3', () => promiseGateSubject(sentence)],
         ['G4', () => promiseGateTimeAction(sentence)],
     ];
+    const flags = {
+        shared: promiseSubjectFlags(sentence).shared,
+        noDeadline: promiseDeadlineFlags(sentence).noDeadline,
+    };
     for (const [gate, run] of checks) {
         const reason = run();
-        if (reason !== '') return { passed: false, gate, reason };
+        if (reason !== '') return { passed: false, gate, reason, flags };
     }
-    return { passed: true, gate: '', reason: '' };
+    return { passed: true, gate: '', reason: '', flags };
+}
+
+/**
+ * ★★ task-120：把规则层算出来的两个标记**变成看得见的文字**。
+ *
+ * ★ `shared` = 集体承诺（「我们明天把那个跑一下」）→ 标「（共享）」；
+ *   `noDeadline` = 有动作、但没说什么时候做 → 标「（无期限）」。
+ *   两个都有就都加（固定这个顺序，面板上一眼扫得到）。
+ *
+ * ★ 为什么用**文字标记**、而不是给账本加字段：
+ *   账本条目会流进工具 output schema 的嵌套严格节点，新增键漏声明会让整个工具每次调用都报废；
+ *   而 content 本来就是面板显示的那句话（client.js 的 debt-content 节点直接渲染它），
+ *   末尾追加中文标记 = 账本结构一个字不动，面板直接看得见。
+ *
+ * @param {{shared?: boolean, noDeadline?: boolean}} [flags] passesPromiseGates 返回的标记。
+ * @returns {string} 追加到 content 末尾的标记串（没有标记 = 空串 = content 一个字都不动）。
+ */
+export function promiseFlagMarkers(flags) {
+    const shared = flags?.shared === true;
+    const noDeadline = flags?.noDeadline === true;
+    if (!shared && !noDeadline) return '';
+    return `${shared ? '（共享）' : ''}${noDeadline ? '（无期限）' : ''}`;
+}
+
+/**
+ * ★★ task-120：把**显示用的标记**从一句话尾巴上摘掉（只摘末尾的标记）。
+ *
+ * ★ 为什么必须摘：账本的 content 会**回流进去重种子**（`promiseKnownSeed` 把
+ *   已有欠账的 content 并进 known，G6 拿它判重）。
+ *   标记是给人看的后缀，不是承诺的一部分 —— 让它参与判重会**稀释** G6：
+ *   实测「我把清单发你」vs「我把清单发你了」本该判 G6 重复，
+ *   种子带上「（无期限）」后就判不出来了（差异率被标记撑到 20% 以上）。
+ *   → 种子这边先摘掉标记，G6 的判定口径与加标记之前**一模一样**（不削弱任何拦截）。
+ *
+ * @param {unknown} text 一段文本（通常是账本里的 content 或去重种子项）。
+ * @returns {string} 去掉末尾标记后的文本。
+ */
+export function stripPromiseFlagMarkers(text) {
+    let out = String(text ?? '');
+    let trimmed = true;
+    while (trimmed) {
+        trimmed = false;
+        for (const marker of ['（共享）', '（无期限）']) {
+            if (out.endsWith(marker)) {
+                out = out.slice(0, out.length - marker.length);
+                trimmed = true;
+            }
+        }
+    }
+    return out;
+}
+
+// ── ★★ task-137：助手那一本只记「回复正文」里的承诺 ─────────────────────────
+//
+// ★ 用户拍板（2026-12-06 原话）：
+//   「只记承诺，但是呢，不必区分中文或者英文，因为我们这个插件也有可能有英文用户啊！
+//     但是你说的思考过程不记也没有问题，只记录模型的回复的正文就好了」
+//
+// ⇒ ① 助手那一本**继续记**；② 但只记**模型回复正文**里的承诺；
+//   ③ **思考过程不记**；④ **中英文都记**（不许按语言过滤）。
+//
+// ★ 真机读数（docs/measurements/2026-12-06-pending-and-promise-batch-after.md）：
+//   助手本误收 4 条，逐条核对会话日志后确认**全部来自 reasoning 块**
+//   （`assistant/message` 的 content 里 type='reasoning' 的那一段）。
+//   本仓 src/sessionlog.js 的 textOfAssistantData() 把 reasoning 与 text 一起拼进
+//   一段纯文本 ⇒ 「助手说的」那份文本里混着模型的内部推理 —— 那是模型自己想的，
+//   不是给用户看的正文，不该入账。
+
+/** 思考过程块的类型名（模型的内部推理，不是给用户看的回复正文）。 */
+export const PROMISE_THINKING_BLOCK_TYPES = Object.freeze(['reasoning', 'thinking']);
+
+/**
+ * 这一个内容块是不是「思考过程」。
+ *
+ * @param {unknown} part `assistant/message` 的 content 块。
+ * @returns {boolean}
+ */
+export function isThinkingContentPart(part) {
+    if (typeof part === 'string') return false;
+    if (!part || typeof part !== 'object') return false;
+    const type = String(part.type ?? '').trim().toLowerCase();
+    return PROMISE_THINKING_BLOCK_TYPES.includes(type);
+}
+
+/**
+ * 只取模型**回复正文**（跳过思考过程块）。
+ *
+ * ★ 为什么不直接用 src/sessionlog.js 的 textOfAssistantData()：
+ *   那个函数**故意**把 reasoning 与 text 一起拼（它的用途是「模型这一轮说了什么」），
+ *   承诺取证要的却是「给用户看的那部分」—— 两个口径不一样，必须在这里分。
+ *
+ * @param {unknown} data `assistant/message` 事件的 data（`{message:{content:[…]}}`）。
+ * @returns {string} 回复正文（空串 = 这一条没有正文，只有思考过程/工具调用）。
+ */
+export function assistantReplyBodyText(data) {
+    const content = data?.message?.content;
+    if (!Array.isArray(content)) return '';
+    const parts = [];
+    for (const part of content) {
+        if (isThinkingContentPart(part)) continue;
+        if (typeof part === 'string') {
+            parts.push(part);
+            continue;
+        }
+        if (part && typeof part.text === 'string') parts.push(part.text);
+    }
+    return parts.join('\n');
+}
+
+// ── ★★ task-137：助手在正文里**引用账本里已有欠账**的那句话，不算新的承诺 ────
+//
+// ★ 真机读数（docs/measurements/2026-12-06-pending-and-promise-batch-after.md，账本 d6）：
+//   `我们明天把那个跑一下" already d3. And this one: "以上都不是（现状）" queue it`
+//   —— 这是模型在**讨论**账本里已有的那条（d3 =「我们明天把那个跑一下」），
+//   不是它自己新做的承诺。它进助手本 = 误收。
+//
+// ★ 判据（**自己定的口径，测试里逐条钉住**）：
+//   候选句与账本里某条已有欠账的**原话或内容**在「去掉空白与标点之后」**互为子串**，
+//   **且候选句严格更长**（长出来的那截是「引用」的上下文，不是这句话本身）
+//   ⇒ 判定为「引用/转述已有欠账」，**不记为新的承诺**。
+//   ★ 长度**相等**不算引用 —— 那是「同一句话又说了一遍」，
+//     task-126 已钉住「用户说一次、助手说一次 ⇒ 两条都在（互不判重）」，不许被这里改掉。
+
+/**
+ * 把一句话归一化成「可比对的字串」：去掉所有空白与标点/符号。
+ *
+ * @param {unknown} text 一段文本。
+ * @returns {string}
+ */
+export function promiseComparableText(text) {
+    return String(text ?? '')
+        .replace(/\s+/gu, '')
+        .replace(/[\p{P}\p{S}]/gu, '');
+}
+
+/**
+ * 这句候选是不是在**引用/转述**账本里已有的欠账。
+ *
+ * @param {unknown} sentence 候选句。
+ * @param {string[]} existingTexts 账本里已有欠账的**原话 / 内容**（任一口径）。
+ * @returns {boolean} true = 这是引用已有欠账，不该当成新的承诺。
+ */
+export function promiseQuotesExistingDebt(sentence, existingTexts) {
+    const needle = promiseComparableText(sentence);
+    if (needle === '') return false;
+    for (const raw of Array.isArray(existingTexts) ? existingTexts : []) {
+        const other = promiseComparableText(raw);
+        if (other === '') continue;
+        // 完全一样 ⇒ 是同一句，不是「引用」（task-126：两本互不判重，两条都要记）。
+        if (needle === other) continue;
+        if (needle.length > other.length && needle.includes(other)) return true;
+    }
+    return false;
+}
+
+/**
+ * ★★ task-162：候选句是不是**举例句**（助手在正文里拿它当例子，不是真的许诺）。
+ *
+ * ★ 病根（用户 2026-12-06 截图实证）：
+ *   面板「未完结事项」里出现一条「我们明天把那个跑一下→ 那一条带（共享）」，
+ *   来源标签「机器从助手的话里抓到的承诺」——
+ *   那其实是助手在**给用户的验收清单里举的例子句**
+ *   （「比如说『我们明天把那个跑一下』⇒ 那一条带（共享）」），不是助手真许的承诺。
+ *   助手本因此误收一条，用户看到的是一条根本不存在的欠账。
+ *
+ * ★ 判据（**纯字符串规则**：不调模型、不发网络、不起异步）：
+ *   ① **前面紧邻**举例引导词：候选句之前紧挨着「比如说 / 比如 / 例如 / 举个例子 /
+ *      比方说 / 例子 / 例 / e.g. / for example」之一（中间只隔空白与标点）。
+ *   ② **整句被引号包住**，且它落在**列表项 / 示例语境**里：
+ *      同一行前面有列表记号（「-」「·」「①」这类），或同一行里还有示例连接符
+ *      （「⇒」「→」「例如」这类）。
+ *
+ * ★ 口径：候选句在原文里的**每一次出现都必须**落在举例语境里，才判「举例句」——
+ *   只要有一处不是举例语境，就当它是真承诺（宁可多记一条，也不误伤真承诺）。
+ *
+ * ★ 只作用于**助手本**（调用方 src/index.js 里判 `book === 'assistant'`）——
+ *   用户说的那句话照常入用户本（用户真说这句 = 用户真在许诺）。
+ *
+ * @param {unknown} sentence 候选句（已过 pickPromiseClause 的裁句）。
+ * @param {unknown} sourceText 候选句所在的原文（助手这一轮的回复正文）。
+ * @returns {boolean} true = 这是举例句，不该当成承诺。
+ */
+export function promiseIsExampleSentence(sentence, sourceText) {
+    const needle = promiseComparableText(sentence);
+    if (needle === '') return false;
+    const text = String(sourceText ?? '');
+    if (text.trim() === '') return false;
+    let seen = 0;
+    let allExample = true;
+    // ★ 本行之前的原文（判断「前面紧邻」时要看跨行的情况：「比如：」另起一行也算）。
+    let before = '';
+    for (const line of text.split(/\r?\n/u)) {
+        const { comparable, map } = promiseComparableIndexMap(line);
+        let at = comparable.indexOf(needle);
+        while (at >= 0) {
+            seen += 1;
+            const start = map[at];
+            const end = map[at + needle.length - 1] + 1;
+            if (!promiseExampleOccurrence({ line, before: before + line.slice(0, start), start, end })) {
+                allExample = false;
+            }
+            at = comparable.indexOf(needle, at + 1);
+        }
+        before += `${line}\n`;
+    }
+    // ★ 原文里一次都没出现 ⇒ 无从判断 ⇒ 不当举例句（宁可多记一条，也不漏记真承诺）。
+    if (seen === 0) return false;
+    return allExample;
+}
+
+/**
+ * 一行文字的「可比对字串」+ 每个可比对字符在**原文**里的位置。
+ *
+ * ★ 为什么要有位置：候选句是被剥过 markdown 的片段（引号、箭头都没了），
+ *   要在**原文**里把它找回来、看出它被引号包没被引号包，靠的正是这层映射。
+ *
+ * @param {unknown} text 一行原文。
+ * @returns {{comparable: string, map: number[]}} 可比对字串 + 位置表。
+ */
+function promiseComparableIndexMap(text) {
+    const raw = String(text ?? '');
+    const map = [];
+    let comparable = '';
+    let offset = 0;
+    // ★ 按**码点**走（`for...of`），offset 记的是 UTF-16 下标 —— 和 slice 对得上。
+    for (const ch of raw) {
+        if (!PROMISE_COMPARABLE_SKIP.test(ch)) {
+            comparable += ch;
+            map.push(offset);
+        }
+        offset += ch.length;
+    }
+    return { comparable, map };
+}
+
+/** 可比对字串里**要丢掉**的字符（空白、标点、符号）—— 与 promiseComparableText 同一个口径。 */
+const PROMISE_COMPARABLE_SKIP = /[\s\p{P}\p{S}]/u;
+
+/**
+ * 候选句的这一次出现，是不是落在举例语境里。
+ *
+ * @param {{line: string, before: string, start: number, end: number}} occurrence
+ *        line = 所在行；before = 本行之前（含前面各行）的原文；start/end = 这次出现的起止。
+ * @returns {boolean}
+ */
+function promiseExampleOccurrence({ line, before, start, end }) {
+    // ① 前面**紧邻**举例引导词（只隔空白与标点也算紧邻）。
+    //    ★ 英文引导词按**不区分大小写**比（"For example," 与 "for example," 一视同仁）。
+    const head = before.replace(/[\s\p{P}\p{S}]+$/u, '');
+    const headLower = head.toLowerCase();
+    if (!head.endsWith('例外')
+        && PROMISE_EXAMPLE_LEADIN_TAILS.some((one) => (
+            head.endsWith(one) || headLower.endsWith(one.toLowerCase())
+        ))) {
+        return true;
+    }
+    // ② 整句被引号包住（「」『』""'' 与全角变体）。
+    const beforeQuote = line.slice(0, start).replace(/\s+$/u, '');
+    const afterQuote = line.slice(end).replace(/^\s+/u, '');
+    const quoted = PROMISE_EXAMPLE_QUOTE_PAIRS.some(([open, close]) => (
+        beforeQuote.endsWith(open) && afterQuote.startsWith(close)
+    ));
+    if (!quoted) return false;
+    // ③ 列表项 / 示例语境：同一行前面有列表记号，或同一行里还有示例连接符。
+    if (PROMISE_EXAMPLE_LIST_MARKER.test(line.slice(0, start))) return true;
+    return PROMISE_EXAMPLE_CONNECTORS.some((one) => line.includes(one));
+}
+
+/** 举例引导词（候选句**前面紧邻**出现这些词 ⇒ 判举例句）。 */
+export const PROMISE_EXAMPLE_LEADINS = Object.freeze([
+    '比如说', '比如', '例如', '举个例子', '比方说', '例子', '例',
+    'e.g.', 'for example',
+]);
+
+/** 引导词的「尾巴形态」（去掉尾部标点，才能和被剥过标点的原文对上）。 */
+const PROMISE_EXAMPLE_LEADIN_TAILS = Object.freeze(
+    PROMISE_EXAMPLE_LEADINS.map((one) => one.replace(/[\s\p{P}\p{S}]+$/u, '')),
+);
+
+/** 示例连接符（同一行里出现这些 ⇒ 那行是示例语境）。 */
+export const PROMISE_EXAMPLE_CONNECTORS = Object.freeze([
+    '⇒', '→', '例如', 'e.g.', 'for example',
+]);
+
+/** 列表记号（同一行前面有这些 ⇒ 那行是列表项）。 */
+const PROMISE_EXAMPLE_LIST_MARKER = /(?:^|[\s])[-*+·•‧・▪◦]|[①-⑳]/u;
+
+/** 引号对（候选句整句被包住 = 举例句的第一要件）。 */
+const PROMISE_EXAMPLE_QUOTE_PAIRS = Object.freeze([
+    ['「', '」'], ['『', '』'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"],
+]);
+
+/**
+ * 在已有欠账里找出「与这句候选同文本」的那一条（按 evidence 原话 / content 对）。
+ *
+ * ★ 用途：规则层发现「用户那句」已被**模型先记过**（source='model'）时，
+ *   要在**那一条**上补标记、改来源 —— 而不是静默跳过、也不是新增第二条。
+ *
+ * @param {any[]} existing 账本里已有的欠账（归约后的）。
+ * @param {unknown} key 候选句的判重键（去掉空白后的原话）。
+ * @param {string} [book] 本子（'user' / 'assistant'）。
+ * @returns {any|null} 找到的那一条（找不到 = null）。
+ */
+export function promiseFindSeedEntry(existing, key, book = PROMISE_BOOK_USER) {
+    const list = Array.isArray(existing) ? existing : [];
+    const target = String(key ?? '');
+    if (target === '') return null;
+    for (const debt of list) {
+        if (!debt || typeof debt !== 'object') continue;
+        if (promiseBookOf(debt.source) !== book) continue;
+        const raw = String(debt.evidence ?? '').match(/原话：「(.+?)」/u);
+        const evidence = raw ? raw[1].replace(/\s+/gu, '').trim() : '';
+        const content = stripPromiseFlagMarkers(String(debt.content ?? '')).replace(/\s+/gu, '').trim();
+        if (evidence === target || content === target) return debt;
+    }
+    return null;
+}
+
+/**
+ * 把（共享）/（无期限）标记补到一句话的 content 末尾（已有的标记不重复加）。
+ *
+ * ★ 用途：用户那句**已被模型先记过**时，把标记补到**已有那一条**上，
+ *   让面板上那条既有标记、又有正确的来源标签。
+ *
+ * @param {unknown} content 账本里那条的 content（可能已经带标记）。
+ * @param {{shared?: boolean, noDeadline?: boolean}} [flags] passesPromiseGates 的标记。
+ * @returns {string} 补好标记的 content（顺序固定：共享 → 无期限）。
+ */
+export function promiseContentWithFlags(content, flags) {
+    const raw = String(content ?? '');
+    const base = stripPromiseFlagMarkers(raw);
+    const merged = {
+        shared: flags?.shared === true || raw.includes('（共享）'),
+        noDeadline: flags?.noDeadline === true || raw.includes('（无期限）'),
+    };
+    return base + promiseFlagMarkers(merged);
+}
+
+/**
+ * ★★ task-126：规则层捕获一句候选句的**完整判定**（含「记到哪一本」「写什么 source」「标记加不加」）。
+ *
+ * ★ 为什么要把这一层抽成函数（而不是留在 src/index.js 的捕获块里）：
+ *   ① **两本分开记**这件事必须有一个**可测的入口** ——
+ *      评测语料要能「同一句话以两种身份喂进去，期望结果不同」，就绕不开这个函数；
+ *   ② 标记只加在**用户说的**那一条上 —— 这条规则也得有个地方说了算，
+ *      不然「用户那条有标记、助手那条没标记」只能靠读代码确认。
+ *
+ * ★ 六道闸的判定条件**一个字没动** —— 这里只是把闸的结果 + 「谁说的」拼在一起。
+ *
+ * @param {unknown} sentence 候选句（已过 pickPromiseClause 的裁句）。
+ * @param {{context?: string, known?: string[], book?: string}} [options]
+ *        context = 候选句前后语境；known = **同一本**里已有的欠账；book = 'user' | 'assistant'。
+ * @returns {{passed: boolean, gate: string, reason: string, flags: {shared: boolean, noDeadline: boolean},
+ *            book: string, source: string, flagMarkers: string}}
+ */
+export function judgePromiseCapture(sentence, { context = '', known = [], book = PROMISE_BOOK_USER } = {}) {
+    const verdict = passesPromiseGates(sentence, { context, known });
+    const who = String(book ?? '').trim() === PROMISE_BOOK_ASSISTANT
+        ? PROMISE_BOOK_ASSISTANT
+        : PROMISE_BOOK_USER;
+    return {
+        passed: verdict.passed,
+        gate: verdict.gate,
+        reason: verdict.reason,
+        flags: verdict.flags,
+        book: who,
+        source: promiseSourceOfBook(who),
+        // ★ 标记只加在**用户说的**那一条上（助手那条不加这两个标记）。
+        flagMarkers: who === PROMISE_BOOK_USER ? promiseFlagMarkers(verdict.flags) : '',
+    };
 }
 
 /**
@@ -2823,6 +3651,48 @@ export function promiseKnownSeed(existing) {
 }
 
 /**
+ * ★★ task-126：承诺去重（G6）的**跨轮种子** —— **按「谁说的」分两组**。
+ *
+ * ★ 为什么要分组（真机查实）：
+ *   规则层以前只把助手自己说的话当用户的承诺记进账本，用户那句真承诺被**模型**先记了，
+ *   规则层那条再被 G6 判重挡掉 ⇒ 同一句记两遍、标记还加到了错的条目上。
+ *   用户拍板：**两本分开记、互不判重** ——
+ *   所以 G6 的种子必须按本子分开：用户组只拿用户那本的种子，助手组只拿助手那本的种子，
+ *   用户那句**不许**被助手那条挡掉（反之亦然）。
+ *
+ * ★ 分组口径与 {@link promiseBookOf} 一致：
+ *   `auto-assistant`（规则层 · 助手说的）→ 助手组；
+ *   其余（`auto` / `model` / `panel` / 空）→ 用户组
+ *   （模型记的、面板上加的，说的都是**用户自己的承诺**，跟规则层从用户话里抓的同一本）。
+ *
+ * @param {any[]} existing 已有欠账（归约后的）。
+ * @returns {{user: string[], assistant: string[]}} 两组归一化后的已知文本。
+ */
+export function promiseKnownSeedGroups(existing) {
+    const groups = {
+        [PROMISE_BOOK_USER]: new Set(),
+        [PROMISE_BOOK_ASSISTANT]: new Set(),
+    };
+    for (const debt of Array.isArray(existing) ? existing : []) {
+        if (!debt || typeof debt !== 'object') continue;
+        const target = groups[promiseBookOf(debt.source)];
+        // ① 优先取 evidence 里那句**原话**（承诺欠账一定带它）
+        const raw = String(debt.evidence ?? '').match(/原话：「(.+?)」/u);
+        if (raw) {
+            const sentence = raw[1].replace(/\s+/gu, '').trim();
+            if (sentence !== '') target.add(sentence);
+        }
+        // ② 再把 content 也并进来（模型改写过的、以及其它类型的欠账都覆盖）
+        const content = String(debt.content ?? '').replace(/\s+/gu, '').trim();
+        if (content !== '') target.add(content);
+    }
+    return {
+        [PROMISE_BOOK_USER]: [...groups[PROMISE_BOOK_USER]],
+        [PROMISE_BOOK_ASSISTANT]: [...groups[PROMISE_BOOK_ASSISTANT]],
+    };
+}
+
+/**
  * 把候选欠账与已有的欠账对一遍 → **真正要新记的**那些。
  *
  * ★ 去重口径（**同一条 = 同一个 check + 同一个证据**）：
@@ -3235,11 +4105,18 @@ export function findDuplicateDebt(existing, candidate = {}, { windowMs = DEBT_DE
         };
     }
     const cap = Number.isFinite(Number(windowMs)) ? Math.max(0, Math.floor(Number(windowMs))) : DEBT_DEDUPE_WINDOW_MS;
+    // ★★ task-126：**两本分开记 ⇒ 跨本不算重复**。
+    //   用户说的那句与助手说的那句**内容一样**时，它们是两条不同的欠账
+    //   （面板上标签不同：「机器从你的话里抓到的承诺」/「机器从助手的话里抓到的承诺」）。
+    //   ⇒ 候选与既有条目**不在同一本**时直接跳过，不当重复。
+    //   ★ 同本内照旧判重（同类型 + 归一化内容相同 + 时间窗内）—— 任何拦截都没被削弱。
+    const candidateBook = promiseBookOf(source);
     for (const entry of list) {
         const debt = debtOfEntry(entry);
         if (!debt) continue;
         if (debtTypeOf(debt).trim() !== type) continue;
         if (normalizeDebtContent(debt.content) !== content) continue;
+        if (promiseBookOf(String(debt.source ?? '').trim()) !== candidateBook) continue;
         const entryAt = Number.isFinite(Number(entry?.at)) ? Number(entry.at) : Number(debt.at);
         const sameSecond = Number.isFinite(entryAt) && Math.floor(entryAt / 1000) === Math.floor(at / 1000);
         if (type === 'loose-end' && sameSecond && String(debt.source ?? '').trim() === source) return entry;

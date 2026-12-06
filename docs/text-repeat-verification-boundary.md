@@ -6,6 +6,9 @@
 写这份文档是因为：我连续三轮试图「真机触发一次截断」都失败了，
 而每次失败的原因不同。把原因记下来，避免下一个人（或下一个我）再走一遍。
 
+> **2026-12-05 对齐**：本文的读数（测试条数、源码行号、检测器默认值）已按当前代码核过一遍；
+> 只改了与代码现状矛盾的地方，设计说明本身一字未动。
+
 ## 一、这条功能是什么
 
 `stuck.interrupt.textRepeat`：模型输出时如果**连续 N 个完全相同的 text-delta**，
@@ -14,7 +17,7 @@
 判据在 `src/stream-breaker.js`：
 
 ```js
-// 节选（完整实现见 src/stream-breaker.js:44-47，开头还有一道
+// 节选（完整实现见 src/stream-breaker.js:50-53，开头还有一道
 //   `if (typeof text !== 'string') return '';` 守卫）
 export function normalizeDelta(text) {
   return text.replace(/\s+/g, ' ').trim();    // ← 整个 delta 规范化
@@ -28,18 +31,18 @@ export function normalizeDelta(text) {
 
 | 验证 | 命令 | 读数 |
 |---|---|---|
-| **判据：计数器 / 规范化 / 空 delta / `Infinity`** | `node --test test/stream-breaker.test.mjs` | **15 / 15 pass** |
-| **流内截断 + 命中后回调**（闭合块 + stop finish；**⑦ `onBreak` 在命中后被调一次、抛错不影响截断**） | `node --test test/stream-breaker.test.mjs` | **15 / 15 pass**（`:183-194`） |
+| **判据：计数器 / 规范化 / 空 delta / `Infinity`** | `node --test test/stream-breaker.test.mjs` | **18 / 18 pass** |
+| **流内截断 + 命中后回调**（闭合块 + stop finish；**⑦ `onBreak` 在命中后被调一次、抛错不影响截断**） | `node --test test/stream-breaker.test.mjs` | **18 / 18 pass**（⑦ 在 `:198-210`） |
 | textRepeat 的 `session/event` 接线（**命中时 `agent.cancel` 绝不被调用**——2026-11-27 口径翻转后的**反面记录**） | `node --test test/text-repeat.test.mjs` | **17 / 17 pass**（接线 ①~⑤；四处 `agent.cancel` 断言**全是 `calls.length === 0`**） |
 | 轮次控制的配置 / 指纹 / 判定 / 文案 | `node --test test/stuck.test.mjs` | **9 / 9 pass** |
 | pre-execute 拒绝路径（`toolFail` / `loop`，**不是 textRepeat**）+ `interruptDenyText` **文案逐字** | `node --test test/interrupt-wiring.test.mjs` | **10 / 10 pass** |
-| 全量回归 | `node test/index.js` | **1798 / 1798 / 0**（2026-11-28 更新；撰写时为 1774） |
+| 全量回归 | `node test/index.js` | **1798 / 1798 / 0**（**这是 2026-11-28 当时的读数**；撰写时为 1774。当前仓里 `test/` 下有 **185** 个 `*.test.mjs`、`test/index.js` 里有 **191** 条 `import`——单本不跑全量，只给结构证据） |
 
-**前 32 条**（15 + 17）覆盖了：阈值边界、规范化（空白折叠）、空 delta 不计数、
+**前 35 条**（18 + 17）覆盖了：阈值边界、规范化（空白折叠）、空 delta 不计数、
 `Infinity`（关闭态）不被兜底成默认值、「会话没有停」的提示（接线 ①~⑤ 断言绝不 cancel、回合正常收尾）。
 
 > **「命中后的文案」要单独说，它不在前两行里**：`agent.steer()` 那条文案
-> （`src/index.js:9058` 的「【轮次控制】刚才那段输出被判定为**连续重复**，已截断本轮。」）
+> （`src/index.js:10840` 的「【轮次控制】刚才那段输出被判定为**连续重复**，已截断本轮。」）
 > **没有任何测试断言**——全 `test/` 里 grep 该文案为 0 处。
 > 有**逐字断言**的是 pre-execute 那条路的 `interruptDenyText`，在**第 5 行**那 10 条里。
 
@@ -52,14 +55,14 @@ export function normalizeDelta(text) {
 > ⚠️ **注意该测试文件第 8-9 行的文件头注释已经过时**：它还写着「命中时 `agent.cancel` 真被调一次，
 > 参数必须是 `{ kind: 'user' }` + `{ keepInbox: true }`」——那是 2026-11-27 口径翻转**之前**的说法。
 > 测试体里的 4 处 `agent.cancel` 断言**全是 `calls.length === 0`**（`:275` / `:295` / `:313` / `:352`），
-> 用例名写着「**不再调** `agent.cancel`」，`:256` 的注释也写明「原测试断言 cancel 必须被调 1 次，**已翻转**」。
+> 用例名写着「**不再调** `agent.cancel`」，`:255` 的注释也写明「原测试断言 cancel 必须被调 1 次，**已翻转**」。
 > 全 `test/` 里 `keepInbox` **只出现在那条过时注释里，没有任何断言碰过它**；
-> 源码 `src/index.js` 里 `agent.cancel` **0 处调用**（`:9007` 注释「绝不在此处 cancel——那正是『静默停止』的来源」）。
+> 源码 `src/index.js` 里 `agent.cancel` **0 处调用**（只有 `:82` / `:10712` 两处注释提到它；`:10703` 注释「绝不在此处 cancel——那正是『静默停止』的来源」）。
 > **这条记录本身就是一次教训：核「哪个测试测什么」要看断言体，不能看文件头注释。**
 >
 > **本轮新查到的事实（之前几版文档都没写）**：
-> - `ctx.on('llm/stream', ...)` 这个**注册动作本身**：全 `test/` 里 **0 处**断言，只能在 `src/index.js:9029` 读到代码。
-> - `agent.steer({...})` 这个**调用本身 + 它的文案**：全 `test/` 里 **0 处**断言（只有 fixture 的 jsonl 里出现过这个词），代码在 `src/index.js:9051-9052` / `:9058`。
+> - `ctx.on('llm/stream', ...)` 这个**注册动作本身**：全 `test/` 里 **0 处**断言，只能在 `src/index.js:10852` 读到代码。
+> - `agent.steer({...})` 这个**调用本身 + 它的文案**：全 `test/` 里 **0 处**断言（只有 fixture 的 jsonl 里出现过这个词），代码在 `src/index.js:10833-10834` / `:10840`。
 > - 能证明「命中后有回调、且回调抛错不影响截断」的是 `stream-breaker.test.mjs` 的 **⑦**——那是 `onBreak`，也就是 steer 的触发点。
 
 > ★ **2026-11-28 修正（原文档把证据挂错了文件）**：本节原写「计数器语义 → `stuck.test.mjs` 9/9」
@@ -120,10 +123,10 @@ delta / chunk / stream 类事件：0 个
 
 | 层 | 状态 | 证据 |
 |---|---|---|
-| 判据正确性（计数器、规范化、边界） | ✅ 已验 | `stream-breaker.test.mjs` **15/15**（①~⑧ 全过） |
-| 流内截断 + 命中后回调 | ✅ 已验 | `stream-breaker.test.mjs:183-194` 的 **⑦**：`onBreak` 在命中后被调一次、且它抛错不影响截断——**这是 steer 触发点的证据** |
+| 判据正确性（计数器、规范化、边界） | ✅ 已验 | `stream-breaker.test.mjs` **18/18**（①~⑪ 全过） |
+| 流内截断 + 命中后回调 | ✅ 已验 | `stream-breaker.test.mjs:198-210` 的 **⑦**：`onBreak` 在命中后被调一次、且它抛错不影响截断——**这是 steer 触发点的证据** |
 | textRepeat 的 `session/event` 接线 | ✅ 已验 | `text-repeat.test.mjs` **17/17**（接线 ①~⑤；**四处 `agent.cancel` 断言全是 `calls.length === 0`**——口径翻转后是「绝不 cancel」的反面记录） |
-| **`ctx.on('llm/stream')` 的注册动作 / `agent.steer()` 的调用本身** | ⚠️ **无测试断言** | 全 `test/` grep **0 处**；只能读代码 `src/index.js:9029` / `:9051-9052`；steer 文案在 `:9058`，**也没有逐字断言** |
+| **`ctx.on('llm/stream')` 的注册动作 / `agent.steer()` 的调用本身** | ⚠️ **无测试断言** | 全 `test/` grep **0 处**；只能读代码 `src/index.js:10852` / `:10833-10834`；steer 文案在 `:10840`，**也没有逐字断言** |
 | **真机截断确实发生** | ⚠️ **未验，且无法主动构造** | 见上节三种原因 |
 
 **判定**：这条功能**可以发布**——判据与流内截断/回调都有测试兜底，
@@ -139,9 +142,12 @@ delta / chunk / stream 类事件：0 个
 反过来说，如果它**真的从不触发**，那说明 30 这个阈值足够安全——那也是好结果。
 
 > ★ **2026-11-28 补充（原文没写清「默认」和「本机」的区别，读者容易误判「装上就生效」）**：
-> **代码里的默认值是关的**——`src/stuck.js:93` 是 `textRepeat: Object.freeze({ enabled: false, max: 30 })`，
-> 三个检测器默认全关（2026-11-27 的拍板）。
-> 上面说的「开着」指的是**这台机器的实盘配置**被显式设成了 `true`，不是出厂默认。
+> **代码里的默认值是开着的**——`src/stuck.js:97` 是 `textRepeat: Object.freeze({ enabled: true, max: 30 })`，
+> 三个检测器**默认全开**（`src/stuck.js:91-93` 注释：2026-11-27 曾改成默认全关，
+> 用户 2026-11-28 明确要求按原拍板执行，故改回全开）。
+> 所以「装上就生效」这个担心**现在不成立**：出厂默认就是开着、阈值 30，不需要额外配置。
+> （本节原先写的是「默认是关的、`src/stuck.js:93` 是 `enabled: false`」——那是 2026-11-27 当时的代码，
+> 2026-11-28 已按用户拍板改回全开，这里跟代码对齐。）
 
 ## 六、这条经验值得带走的一句话
 

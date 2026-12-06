@@ -2,7 +2,7 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.2.11
+Current version: 0.3.0
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 
@@ -31,17 +31,23 @@ Marking something done requires a **command you can re-run** (or a file location
 
 ### 3. It stops the AI before it goes in circles
 
-The same tool failing again and again, the same call swinging back and forth, long repeated output — all three stuck signals are cut off on the spot.
+The same tool failing again and again, the same call swinging back and forth, long repeated output — all three stuck signals are cut off on the spot: the first two **refuse that one call outright**, the third **stops the round**.
 
-Loops and being stuck are **hard blocks**: once they fire, there is no way through until you change the approach.
+Loops and consecutive tool failures are **hard blocks**: they really stop you — you can't get through without changing the approach (one block resets the counter; it is not a permanent ban).
 
 Several rounds on the same problem with no progress: it stops and reports the way you configured, or researches first and then reports. Running out of rounds is only a **soft hint** — one reminder, no block.
+
+There is one more gate, and it watches something different from tool calls: an **idle guard** that asks "does this goal still have work you can do yourself?". When the unfinished milestones left either all need your decision or are all done — and the last round is still waiting for you (or there are pending questions you haven't answered) — it judges "idle" and **parks the goal** until you come back, instead of burning tokens for nothing. Three consecutive rounds with no new progress at all (no new milestone ticked, no new pending question, no new write) counts as idle too.
+
+★ The guard judges in **two layers**: first **structurally** (milestone progress + pending questions + the last round's text); when the structure points to idle, the model gets the last word. When the structure says "there's still work", it also runs a **window judgment over the last 3 rounds** (the three rounds say the same core thing, and the last two produced no forward progress). If the model is unavailable, times out, or returns something that isn't JSON, it is judged "**not idle**" every time (better to miss than to stop wrongly — a wrong stop kills a session that is still working).
 
 ### 4. You won't come back to "an idea nobody wrote down"
 
 Every word you say gets filed: what fits an acceptance item gets attached to it, what doesn't go into "Outstanding Items", and **your exact words are always kept** — never rewritten into the model's own paraphrase.
 
-Promises the AI makes like "I'll give you X later" are recorded as debts automatically, so it doesn't have to remember them. Before work starts you're reminded of the most important ones; the rest you can find on the panel.
+Promises the AI makes can be recorded as debts automatically, so it doesn't have to remember them — but not every promise phrase qualifies, and only after the session already has a goal contract. Measured on 2026-12-06 (hosted web instance), the one sentence shape that landed was a Chinese promise sentence built as **subject + cross-turn time word + action + a closing bracket at the very end** (the panel then shows the sentence without that bracket); promise sentences that don't end that way were blocked by the plugin's gates and not recorded. The patterns the plugin matches are Chinese, so the literal example is quoted in the Chinese README.
+
+The automatic capture has two preconditions (record: `docs/measurements/2026-12-06-exitcode-refusals-debts.md`): the session must already have a goal contract, and the sentence itself must clear the plugin's six gates — it has to end in a closing bracket, and no meta-language about promises may appear within 160 characters before or after it. A candidate that fails a gate is not booked; it only goes to a pending-confirmation list for the model to decide about. Before work starts you're reminded of the most important ones; the rest you can find on the panel.
 
 Debts left open in a long task stay on the panel; when you want to wrap up or archive a session, open debts block it, and you get an itemized list of what is still owed.
 
@@ -61,12 +67,14 @@ dsh plugin --profile <your profile name> add dsh-goal-contract
 
 Restart DSH after installing and it takes effect. The plugin has zero third-party dependencies; it only borrows DSH's own general services.
 
+**Requires DSH host 0.2.1-alpha.4 or newer to deliver the full feature set** (goal tracking panel, pending-question list, idle guard, answer write-back). On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work. The requirement is declared in `package.json` under `engines.dsh`; hosts read and enforce that field from `0.2.1-alpha.4` onward.
+
 ## Five-minute start
 
 Four steps and you can see it watching for you.
 
 **Step 1 · Declare the goal.**
-Just tell the AI "make this a goal, with the acceptance written as…" and it will call `goal_declare` to lay down a contract.
+Just tell the AI "make this a goal, with the acceptance written as…" and it will call `goal_lifecycle` (`action:"declare"`) to lay down a contract.
 > What you'll see: a "Goal Tracking" tab appears on the right of the session; the top bar shows the revision count, the engine state and the rounds run (e.g. "1 revision · engine active · 3 rounds run").
 
 **Step 2 · Watch the progress on the panel.**
@@ -74,7 +82,7 @@ Open "Goal Tracking": the left column is "Goal Milestone Details", the middle co
 > What you'll see: every acceptance item has a checkbox, and the card says "Done N/M".
 
 **Step 3 · Tick a milestone.**
-Tick it on the panel, or let the AI call `goal_accept` with the re-runnable verification command attached.
+Tick it on the panel, or let the AI call `goal_item` (`action:"accept"`) with the re-runnable verification command attached.
 > What you'll see: that milestone gets a strikethrough and turns grey, and "Done N/M" goes up.
 
 **Step 4 · Read the change log.**
@@ -114,17 +122,36 @@ The panel lives in the "Goal Tracking" tab on the right of the session. There is
 
 | Type | Meaning | Example |
 | --- | --- | --- |
-| Promise | Something you said you'd do, not done yet | "I'll fill in the README later" |
+| Promise | Something you said you'd do, not done yet | "I'll fill in the README later." |
 | Owed delivery | A deliverable promised to someone | "I'll bring you that draft by Wednesday" |
 | Loose end | Small unfinished bits | "That switch isn't back where it was" "CI is still red" |
 | Temp file | A temp file this session wrote and hasn't cleaned up | `.work/scratch.tmp` |
 
 **What the panel can't do**:
 
-- It can't change the goal contract — only the model can, via `goal_declare` (first declaration) or `goal_amend` (amendment, **which must state a reason**).
+- It can't change the goal contract — only the model can, via `goal_lifecycle` (`action:"declare"`, the first declaration) or `goal_contract` (`action:"amend"`, amendment, **which must state a reason**).
 - It only sees the requester's own copy — other sessions' content never leaks into yours.
 
-## The 15 tools at a glance
+## The row above the input box
+
+Right above the input box there is a row of the plugin's own, three segments: **sync button | progress bar | bell**.
+
+- **Sync button** — syncs this goal to the DSH native goal; before it is synced the button reads "已创建目标，点此开启同步".
+- **Progress bar** — a bar plus a two-part reading (`N items · M points` and `N/M done`), same source as the "Goal Tracking" panel.
+- **Bell** — the entry for pending questions. Collapsed it reads "查看待你回答的模型提问（还有 N 个）"; once everything is answered it reads "待答问题（已全部回答）" — the bell stays, but no number is shown.
+
+Clicking the bell opens a **right-side drawer**: the list of questions on the left, the current one's details on the right, the submit button at the bottom.
+
+- The drawer's **width follows the main conversation's text width**: measured, the drawer renders 680 → 748 as the window widens, pixel-for-pixel equal to the conversation's text width.
+- The drawer's **height never pushes past the visible area**: the title and the × at the top right stay visible; long content scrolls inside the drawer.
+- **Submitting only touches the question you are on**: with several questions in the drawer, the one you pick is the one that gets sent, the rest stay in the bell; the sentence to the left of the submit button reads "只提交当前这一条提问，其余仍留在铃铛里".
+- After the last one is submitted, the bell **returns to its collapsed state**.
+
+That row sits **above** the host's native goal banner (the plugin row at y=708–752, the host's native goal banner at y=766–802).
+
+The readings in this section come from `docs/measurements/2026-12-06-hosted-web-task146-batch.md` and `docs/measurements/2026-12-06-hosted-web-task149-drawer-width-height.md` (the real host was the WSL hosted web instance; the desktop DSH was not verified in that round).
+
+## The 7 tools at a glance
 
 These tools are for the AI to use; you normally don't call them by hand — what you say makes it call them.
 
@@ -136,6 +163,15 @@ These tools are for the AI to use; you normally don't call them by hand — what
 | `goal_claim` | One call records the ack, pulls the occupancy board and registers the files this session will touch | Several sessions edit one repo and you fear overwriting each other |
 | `goal_query` | Read-only: `what:"status"` shows how far it got, `"history"` shows what changed and why, `"debts"` shows what is still owed | You want progress / history / debts without opening the panel |
 | `goal_todo` | Debts and follow-ups: `action:"owe"` records one (evidence required), `settle` settles one, `settleQueue` closes a loose end outright | You said "I will do X later"; or something is truly done / you decided not to chase it |
+| `goal_ask` | **Ask without blocking**: hang the question on the pending-questions list and keep working; questions are kept forever, no expiry | You gave a long job before bed and the model needs your decision but you aren't there; or the question can wait |
+
+### How "asking without blocking" works
+
+- When the model has a question that needs your decision it **does not stop and wait**: it hangs the question on the list and goes off to do the work it can do.
+- When there is nothing left it can do, it **pauses by itself** (no more burning time) and waits for you to come back.
+- When you come back, the **bell in the row above the input box** lights up with a badge (one per pending question); clicking it opens a **right-side drawer**: the list of questions on the left, the current one's details on the right, every question has options and a note box, and you submit when you're done.
+- After you submit, the answer **goes straight to the model and wakes it up** (the message carries the original question text, so it won't forget what it asked), and that message also shows up in the conversation.
+- Pending questions are **kept forever, with no expiry** — leaving one overnight is a normal need, it won't be cleared away.
 
 ## Configuration options
 
@@ -148,13 +184,13 @@ Want to change the behavior? Start with this table — every option has a defaul
 | `card.provider` | string | `siliconflow` | The model route (provider) used by the **auto goal card** (= route extraction); by default DSH's configured SiliconFlow free model |
 | `card.model` | string | `Qwen/Qwen3-8B` | The model name used by the **auto goal card** (= route extraction); by default Qwen3-8B (measured 83% accuracy / 827ms) |
 | `card.timeoutMs` | integer | `15000` | Timeout for the **auto goal card**'s model call (on timeout → keep the old card, don't write dirty data) |
-| `card.maxOutputTokens` | integer | `300` | Max output tokens for the **auto goal card**'s model call (six fields, enough) |
+| `card.maxOutputTokens` | integer | `300` | Max output tokens for the **auto goal card**'s model call (four fields: quote / hint / near / conf) |
 | `nativeGoal` | boolean | `false` | **Sync this session's goal to the DSH native goal**: changing the goal on the board also changes the native goal, and changing the native goal also raises an inconsistency notice (off by default; `NATIVE_GOAL_DEFAULT_ENABLED = false`) |
 | `critic.enabled` | boolean | `false` | Review method: `false` = code check only (default, **calls no model at all**); `true` = add the second-pass model review (semantic assertions can only rely on it) |
 | `critic.provider` | string | `deepseek-account` | The provider used for the second-pass review |
 | `critic.model` | string | `deepseek-flash` | The model used for the second-pass review |
-| `critic.timeoutMs` | integer | `15000` | Timeout for the second-pass review (ms); a timeout is treated as "not reviewed" |
-| `critic.rounds` | integer | `10` | Second-pass throttle: at most one review per N rounds per session |
+| `critic.timeoutMs` | integer | `120000` | Timeout for the second-pass review (ms); a timeout is treated as "not reviewed" (the default is 120 seconds) |
+| `idle.stop` | boolean | `true` | **The idle guard's stop mode**: on by default (it hints twice first and only stops if it is still idle); turning it off = hints only, the goal is not stopped |
 | `stuck.threshold` | integer | `2` | How many consecutive rounds without progress on the same problem count as "stuck" (min 1, max 10) |
 | `stuck.action` | one of three | `research-after` | What is forced after being stuck: `report-only` = stop and report / `research` = go research / `research-after` = research, then report |
 | `shortfall.threshold` | integer | `3` | The threshold for the round-count **soft hint** (min 1, max 10): after a few bad rounds in a row you get one reminder |
@@ -185,7 +221,22 @@ You can check it on a real machine: after creating or changing a goal, the `maxG
 
 The plugin defaults to **deepseek-account / deepseek-flash** for the second-pass review and **siliconflow / Qwen/Qwen3-8B** for route extraction. If you want to switch, here are measured readings you can use as a reference.
 
-There are three places in this plugin that use a model: mapping your words onto an acceptance item, the second-pass review, and giving "plan / progress" suggestions at the end of a round. All three are "**the model only extracts, the code decides**", so there is just one requirement for the model: **it must be able to emit valid JSON**.
+These are the places in this plugin that use a model:
+
+**The "route extraction" group** (default `siliconflow` / `Qwen/Qwen3-8B`):
+
+- **Automatic goal-card extraction** — maps the user's words in this round onto an acceptance item and updates the goal card. **No switch**; it only extracts when there is a contract *and* the acceptance list is not empty.
+- **"Did this answer a pending question?"** — judges whether what the user just said answers one of the pending questions. **No switch**; when it cannot decide, nothing is withdrawn (the model is only prompted to withdraw it itself).
+- **Round control · semantic judgement of the soft hint** — judges whether what was said counts as "the goal was not met" (the user rejecting / the user pointing out what is wrong / the agent admitting it did a bad job). **No switch**; if the model is unavailable it degrades to the keyword mode.
+- **Idle-sentinel verdict** — judges whether this round is idle. **No switch**; when it cannot decide it is treated as "not idle" and the round is let through.
+
+**The "second-pass review" group** (default `deepseek-account` / `deepseek-flash`):
+
+- **Second-pass review** (soft-signal review / acceptance-evidence review / out-of-scope approval review) — controlled by `critic.enabled`, **off by default**.
+- **"Plan / progress" suggestion at the end of a round** — **no switch**.
+- **Rewriting the promise sentence into a human-readable note** — **no switch**.
+
+Most of these are "**the model only extracts, the code decides**", so there is just one requirement for the model: **it must be able to emit valid JSON** (the promise-sentence rewrite wants a rewritten sentence instead of JSON).
 
 **Measured data** (same batch of extraction tasks; accuracy = the share of outputs the code could use directly):
 
@@ -236,29 +287,76 @@ is caught by the code fallback (grounding check / missing fields / invalid JSON 
 but an independent evaluation put it at **62.6% on the phishing-email task, while regex rules got 91.8%** —
 **measurably worse than a small local model**, so it is not integrated.
 
+## What the second review says now: three verdicts + real rejection data
+
+Marking a milestone done requires evidence. **Hard evidence (a command's exit code) only proves "the command ran", not "the command that ran proves this claim"** — hence the second review. The second review now gives three verdicts:
+
+| Verdict | When it's given | What happens next |
+| --- | --- | --- |
+| **pass** | The evidence directly supports this claim and is specific enough | Booked; the milestone is marked done |
+| **insufficient** | The evidence could have proved it, but some observable reading is missing (add one and it can be added) | Sent back, with a prompt to use a different piece of evidence; **not locked — a new piece of evidence lets you try again** |
+| **needs-human** | The evidence itself is descriptive/subjective and a machine can't tell true from false ("does the UI look good", "is the user satisfied") | **The goal stops at "waiting for your decision"**, a pause is filed, and it **does not use up your evidence attempts or keep burning tokens** |
+
+★ **needs-human is only ever given when the second review itself judges "a machine cannot decide this"** — it is never escalated automatically from "not enough evidence several times in a row"; the latter would overturn the rule that "two failed attempts do not hard-lock; a new piece of evidence lets you try again".
+
+**Real rejection data (a single scan on this machine: all 2,856 ledger shards, measured 2026-12-03)**:
+
+> ⚠️ **These numbers come from one scan on one machine — they are not a general metric of the plugin.**
+> The shard count grows with the local ledger (2,856 on 2026-12-03; 3,122 by the time the numbers were
+> re-checked), and another user's install will not have 2,856 shards at all — read them as "what this
+> machine looked like at that moment".
+
+| Item | Reading |
+| --- | --- |
+| Total rejections | **1,462** |
+| Of which "the command itself never ran (non-zero exit code)" | **1,232 (84.3%)** |
+| Of which "the second review said the evidence wasn't enough" | **202 (13.8%)** |
+
+★ **How the total is classified**: of the 1,462, **1,434 are classified (1,232 + 202)**; the remaining **28 are unclassified** (1,462 − 1,434, derived by subtraction — not a measured category). The original reading has no "other" category and no 1.9% figure.
+
+★ **In one sentence: the large majority of the rejections are not the second review being picky — the evidence command itself was wrong / was written as a description instead of a command.**
+So the thing actually worth doing next round is "catch a wrong evidence command early + tell the model how to write one properly", not adding more tiers to the second review.
+
+### Blind test: how accurate are the three verdicts (measured 2026-12-03)
+
+12 questions (3 pass / 6 insufficient / 3 needs-human), **the questions do not carry the standard answer**, a real model judges them blind, and code scores every one against the answer.
+
+- Three independent models each judge all of them: **36 / 36 = 100%** (pass 9/9, insufficient 18/18, needs-human 9/9)
+- Then feed the **plugin's real prompt text verbatim** to one model for the same 12 questions: **12 / 12 = 100%**, and it emitted the assertions and the verdict completely in the new format
+- Total **48 / 48**
+
+★ **How to read this number**: what it proves is "the three-verdict rule itself is judged correctly" + "a model can produce the output format the real prompt asks for".
+It is **not** the online accuracy — real evidence is far messier than these 12 questions, and in real rejections most of them are the evidence command itself being wrong (see the table above).
+
 ## What it can't do (known limitations)
 
 These are the things it can't do — better to say them up front than to find out later.
 
-**It is not a security boundary. Only two things can really stop you: loop detection and stuck detection. Everything else is "stop for one round" or "just a reminder".**
+**It is not a security boundary. Three things can really stop you: loop detection, consecutive tool failures, and the drift guard (forbidden paths / commands). On top of that, "stuck detection" forces the model to stop and report or go research, and the "idle guard" parks the goal until you are back; everything else is "stop for one round" or "just a reminder".**
 
 | Mechanism | Default threshold | Hardness | What happens after it fires |
 |---|---|---|---|
-| Loop detection | 3 | **Truly hard** | Blocked for good; you have to change the approach |
-| Stuck detection | 2 | **Truly hard** | It asks you directly (stop and report / go research / research then report) |
-| Consecutive tool failures | 6 | Stops one round | Answering "continue" lets it through |
+| Loop detection | 3 | **Truly hard** | Refuses that one call outright; changing the approach gets you through (it is not a permanent ban) |
+| Stuck detection | 2 | Stops one round | It gets an instruction to change approach (stop and report / go research / research then report) |
+| Consecutive tool failures | 6 | **Truly hard** | Refuses that one call outright; changing the approach gets you through |
 | Repeated text | 30 | Stops one round | Same |
 | Round soft hint | 3 | **Purely soft** | Reminds only, doesn't block |
 | Drift guard (forbidden paths / commands) | No threshold | Hard refusal | The call is refused outright |
 
 - **Only tools that take a file path argument can be blocked.** Running a script on the command line that edits files gets around the lock — there is no physical enforcement layer here.
 - **Members of the same session do not lock against each other.** The task graph already handles the ordering, otherwise it would deadlock itself.
-- **The panel can't change the goal contract**; only the model can, via `goal_declare` / `goal_amend` (amendments must state a reason).
+- **The panel can't change the goal contract**; only the model can, via `goal_lifecycle` (`action:"declare"`) / `goal_contract` (`action:"amend"`, amendments must state a reason).
 - **The panel only sees the requester's own copy**; other sessions' content never leaks into yours.
 - **Temp file debts must have their file deleted before they can be settled** (settling checks whether the path is still there); if you don't want to delete it, waive it (leaves a trace, can be undone). The plugin **only records, it never deletes anything for you**.
-- **Semantic judgments rely on code, not on the model.** The second review model (if you enabled it) only records, it never blocks; when the model is unavailable, times out, or returns invalid JSON, everything degrades gracefully — no blocking, no conviction. A reviewer that isn't sure is more dangerous than no reviewer.
+- **By default, semantic judgments rely on code, not on the model.** `critic.enabled` is off by default, and acceptance is checked only by "command exit code / is that text in the file / is it in the ledger". Once you explicitly turn the second review on, it gives the three verdicts and **does affect closing**: not enough evidence (insufficient) sends it back and files one "evidence still needed"; needs your decision (needs-human) parks the goal at "waiting for you". When the model is unavailable, times out, or returns invalid JSON, it degrades to "pass" — it neither blocks nor convicts. A reviewer that isn't sure is more dangerous than no reviewer.
 - **When extraction isn't accurate, it is better to queue it than to attach it wrongly.** Your exact words are always kept, but the cost is that "Outstanding Items" may keep piling up.
 - **"Show original" only expands inside the current panel**; it doesn't switch to another session.
+
+## Measurements
+
+Every sentence in this document that carries a number (test counts, coverage, number of measurements, percentages, real-machine readings...) can be traced back to the original record in the `docs/measurements/` directory of the **source repository**; the record template and the field requirements are in that directory's `README.md`. Treat any sentence with no matching record as unverified.
+
+These records are **not shipped in the npm package** (if you only installed the package, that directory is not on your disk). To check them, look in the GitHub repository: <https://github.com/Eason-22/dsh-goal-contract/tree/main/docs/measurements>
 
 ## Where the full docs are
 

@@ -1,5 +1,5 @@
 /**
- * 六个目标工具：goal_lifecycle / goal_amend / goal_ack / goal_milestone / goal_history / goal_complete。
+ * 七个目标工具：goal_contract / goal_item / goal_lifecycle / goal_claim / goal_query / goal_todo / goal_ask。
  *
  * 宿主工具契约（从 `@deepseek-ai/dsh-tools` 的实际实现读出来的规矩）：
  *   - `ctx.tools.register(definition)` 除非 `definition.output` 是
@@ -204,8 +204,9 @@ export const GOAL_TOOL_NAMES = Object.freeze([
  * ★★★ **对外可见**的工具名 —— **真机只注册这一份**。
  *
  * ★ 为什么要有两份名单：
- *   `{@link GOAL_TOOL_NAMES}` 是「本插件**定义**了哪些工具」（老名字都还在，
- *   老测试照常能调它们）；本名单是「**真机暴露给模型**哪些工具」。
+ *   `{@link GOAL_TOOL_NAMES}` 是「本插件**定义**了哪些工具」（老名字**已不在**工具定义里 ——
+ *   `src/` 下 `name: 'goal_*'` 只剩下面这 7 个；老名字只留在注释里的历史/合并说明
+ *   与 `test/` 夹具中）；本名单是「**真机暴露给模型**哪些工具」。
  *   两者分开，`registerGoalTools` 才能只注册对外的那一份 ——
  *   模型看到的工具列表里不再同时出现 `goal_ack` / `goal_contract_claim` / `goal_claim` 三件套。
  *
@@ -2093,7 +2094,7 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★ 只在这种情况下才是 true：这次的证据和之前被拒的那条**一模一样**，
             //   所以没跑命令、没调二审就退回了（不占补证次数）。
             repeatEvidence: { type: 'boolean' },
-            // ★★ 2026-12-03：二审第三档 needs-human（含连续 2 次不够自动升级）——
+            // ★★ 2026-12-03：二审第三档 needs-human（只认二审主动说的「判不了」，不按次数自动升级）——
             //   这条里程碑**要人来定**，目标已停在「等你拍板」、不再空跑。
             //   ★ 加字段必须同步声明在这里（宿主按严格 schema 校验返回值，
             //     漏声明 = 整只工具在运行时报废，历史坑 t39）。
@@ -4370,6 +4371,12 @@ downgradeApproved = null,
     //   签名：(goalId, content) => string|null（写到的绝对路径；失败 → null）
     //   ★ 不注入 → 用默认实现：写到**插件自己的** data/<目标id>/exec-doc.md。
     execDocWriter = null,
+    // ★★★ T125：**待答结算记录的写入器**（可注入，便于测试写到临时目录）。
+    //   签名：(sessionId, callId, status, answer) => boolean（记进去没有）
+    //   ★ 为什么走注入：真正落文件的那套在 src/index.js（插件状态目录 + pending-settle 分文件），
+    //     工具层**不 import** index.js（会成环）—— 与 reviewEvidence / routeState 同一套路。
+    //   ★ 不注入 → 这一步跳过（老接线不炸，行为与以前逐字一致）。
+    appendPendingSettle = null,
 } = {}) {
     if (!ledger || typeof ledger.append !== 'function') {
         throw new Error('工具需要一个账本（ledger）');
@@ -8911,7 +8918,13 @@ downgradeApproved = null,
             name: 'goal_todo',
             description: '★ 待办三件事，一个入口（用 action 选做哪一件）。'
                 + '① **owe** —— 记一条「欠账」：说过要做还没做的事。'
-                + '四种类型：promise（承诺）/ owed（欠交付）/ loose-end（尾巴）/ temp-file（临时文件）。'
+                // ★★★ T116（第二层：模型自己申报用户承诺）——
+                //   把「什么时候用它」的**触发判据**写进工具说明：模型已经想起这个工具时才会读到这里，
+                //   判据的**长规格**（正例 / 反例 / 字段怎么填）在 type 参数说明里（那是同一个工具定义，
+                //   模型填参数时一定会读到；工具 description 有 700 码点硬上限，放不下长规格）。
+                //   ★ 四种类型的清单与中文名原来重复写在这里，现在移到 type 参数说明里（枚举就在旁边）
+                //     —— 腾出来的位置放触发判据。信息一条没少。
+                + '★ 用户说「以后要做、现在还没做」的事 → type:"promise"；判据、正例、反例见 type 参数。'
                 + '★ 证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接），没证据就不记。'
                 + '② **settle** —— 处理一条欠账：how=done（清掉了）/ doing（在做了）/ reopen（撤销清账）/ waive（豁免）。'
                 + '临时文件类的欠账，how=done 时会**核对那个路径是不是已经不在了** —— 还在就不许说清掉了。'
@@ -8927,12 +8940,52 @@ downgradeApproved = null,
                 action: {
                     type: 'string',
                     enum: [...GOAL_TODO_ACTIONS],
-                    description: '做哪一件：owe（记一笔欠账）/ settle（销一笔欠账）/ settleQueue（销一条待办）。',
+                    description: '做哪一件：owe（记一笔欠账）/ settle（销一笔欠账）/ settleQueue（销一条待办）。'
+                        // ★★★ T116：用户话里「以后要做、现在还没做」的事 → owe + type:"promise"。
+                        + '★ 用户话里「以后要做、现在还没做」的事 → 选 owe + type:"promise"。',
                 },
                 // —— action="owe" 用 ——
-                type: { type: 'string', enum: [...DEBT_KINDS], description: '欠账类型（承诺 / 欠交付 / 尾巴 / 临时文件）—— 仅 action="owe"。' },
-                content: { type: 'string', description: '欠的是什么（一句话，进台账给面板显示）—— 仅 action="owe"。' },
-                evidence: { type: 'string', description: '证据：在哪里能核对（路径 / 命令 / 链接）—— 仅 action="owe"，必填。' },
+                type: {
+                    type: 'string',
+                    enum: [...DEBT_KINDS],
+                    // ★★★ T116（第二层：模型自己申报用户承诺）——
+                    //   这里放**执行细节**（判据 / 正例 / 反例 / 怎么填），因为工具 description 有
+                    //   700 码点硬上限（test/lane-evidence-template.test.mjs ④ 守着），
+                    //   而参数说明没有上限 —— 模型填参数时一定会读到它。
+                    //   ★ 写文案的手法按 docs/model-guidance-first.md 第 2 节六条：
+                    //     原则 → 后果 → 白/黑名单成对 → 排序 → 正反例 → 判据细到可执行。
+                    //   ★ 不写威胁句式（§14：引导不写拒绝规则）。
+                    description: '欠账类型（承诺 / 欠交付 / 尾巴 / 临时文件）—— 仅 action="owe"。'
+                        + '★ **promise（承诺）= 用户说过「以后要做、现在还没做」的事** —— 规则层抓不到的也照样记：'
+                        + '① 直说（「那个导出功能我回头补上」）；'
+                        + '② 委婉（「这个先放着，回头再说」）；'
+                        + '③ 比喻（「那摊事还欠着呢」）；'
+                        + '④ 跨句（前半句「等这版上线了」、后半句「再把 X 收尾」）；'
+                        + "⑤ 英文口语（“let's ship the docs later”“I'll circle back on the review”）。"
+                        + '★ **不算承诺**（记了就是噪音）：用户在讲现状（「这个按钮是灰色的」）、'
+                        + '让你现在做（「帮我把这段改了」）、你自己对用户说的话、已经做完的事。'
+                        + '★ **判据细到可执行**：一句话里**同时**有「一件还没做的事」+'
+                        + '「用户表示以后 / 回头 / 下次 / 先放着要做」才算；'
+                        + '只满足前一条 = 现状，只满足后一条 = 空话。'
+                        + '★ **冲突时先记承诺、再干现在的活**（承诺最容易在干活时被冲掉）。'
+                        + '★ 正例：用户「那个导出功能我回头补上」→ owe/promise，'
+                        + 'content「把导出功能的 CSV 支持补上」，evidence「原话：「那个导出功能我回头补上」」。'
+                        + '★ 反例：用户「这个按钮是灰色的」→ 不是承诺，不记。',
+                },
+                content: {
+                    type: 'string',
+                    description: '欠的是什么（一句话，进台账给面板显示）—— 仅 action="owe"。'
+                        // ★★★ T116：字段怎么填 —— 写「要做什么」，别把用户整句话照抄。
+                        + '写「要做什么」，别把用户整句话照抄（例：「把导出功能的 CSV 支持补上」）。',
+                },
+                evidence: {
+                    type: 'string',
+                    description: '证据：在哪里能核对（路径 / 命令 / 链接）—— 仅 action="owe"，必填。'
+                        // ★★★ T116：字段怎么填 —— 记用户承诺时填**用户原话**（与规则层同一口径：
+                        //   src/index.js 的 buildPromiseEvidence 写的就是「原话：「…」」）。
+                        + '★ 记用户承诺时填**用户原话**（逐字引用那句承诺，例：「原话：「那个导出功能我回头补上」」）'
+                        + '—— 账本里要能看出是哪一句话承诺的。',
+                },
                 dueHint: { type: 'string', description: '什么时候还（可选，比如「周三前」）—— 仅 action="owe"。' },
                 check: { type: 'string', description: '这条欠账是哪个自动检查项发现的（可选）—— 仅 action="owe"。' },
                 milestone: { type: 'string', description: '这条欠账并入契约里的哪条验收（可选，写验收序号或标题原文）—— 仅 action="owe"。' },
@@ -9300,6 +9353,27 @@ downgradeApproved = null,
                     voidCallIds.push(id);
                 }
                 if (voidCallIds.length > 0) {
+                    // ★★★ T125：**作废必须落账** ——
+                    //   把一条待答问题移出待答清单只有一条路：**写一条结算记录**
+                    //   （`mergePendingSettles` 靠它才把那条标成「已作废」）。
+                    //   ★ 以前这一路直接 return，**什么都没写** ⇒ 作废过的问题永远留在清单里
+                    //     （用户报障原话：「回答过/作废过的问题还留在提问卡里」）。
+                    //   ★ `status` 用字面量 'voided' —— 与 projection.js 的 PENDING_STATUS_VOIDED
+                    //     同一个值（工具层不 import projection.js：会多出一条 import 边）。
+                    //     漂移由 test/goal-ask-void-settle.test.mjs 里那条断言钉住。
+                    //   ★ 写失败**绝不影响这一轮**（catch 掉，只 warn）—— 与 appendPendingSettleEvent 同一口径。
+                    if (typeof appendPendingSettle === 'function') {
+                        const settleSessionId = sessionIdFrom(exec);
+                        for (const one of voidCallIds) {
+                            try {
+                                appendPendingSettle(settleSessionId, one, 'voided', null);
+                            } catch (error) {
+                                logger?.warn?.(
+                                    `[dsh-goal-contract] 待答问题作废结算写不进去（不影响这一轮）: ${one} — ${error?.message ?? error}`,
+                                );
+                            }
+                        }
+                    }
                     return { status: 'voided', callIds: voidCallIds };
                 }
                 if (!Array.isArray(questions) || questions.length === 0) {
@@ -9376,6 +9450,10 @@ export function registerGoalTools(ctx, {
     //   ★ 与 t69 同一个坑：**中间层不转手，单测全绿、真机永远拿不到**（闸会一直拦、
     //   goal_route 看不到待处理路由）。所以这里必须转手，接线守卫会遍历键名比对。
     routeState = null,
+    // ★★★ T125：**待答结算记录的写入器**（由 index.js 注入）。
+    //   ★ 与上面那些依赖同一个坑：**中间层不转手 ⇒ 真机永远拿不到** ⇒ 作废不落账。
+    //     所以这里必须转手（接线守卫会遍历键名比对）。
+    appendPendingSettle = null,
 } = {}) {
     const definitions = buildGoalToolDefinitions({
         ledger,
@@ -9397,6 +9475,8 @@ export function registerGoalTools(ctx, {
         ...(typeof downgradeApproved === 'function' ? { downgradeApproved } : {}),
         // ★★ 目标路由闸：同样必须转发（否则 goal_route 永远看不到待处理路由）。
         ...(routeState && typeof routeState === 'object' ? { routeState } : {}),
+        // ★★★ T125：待答结算写入器 —— 同样必须转发（否则真机作废不落账）。
+        ...(typeof appendPendingSettle === 'function' ? { appendPendingSettle } : {}),
     });
     ctx?.inject?.(['tools'], (tctx) => {
         if (typeof tctx?.tools?.register !== 'function') {

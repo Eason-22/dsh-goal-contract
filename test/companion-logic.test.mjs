@@ -21,14 +21,25 @@ import {
     PENDING_JUDGE_SYSTEM_PROMPT,
     PENDING_STATUS_ANSWERED,
     PENDING_STATUS_VOIDED,
+    buildPendingAbsenceNotice,
     buildPendingJudgePrompt,
     createGoalContractProjectionDefinition,
     parsePendingJudgeVerdict,
 } from '../src/projection.js';
+import {
+    ABSENCE_WORDING_MIN_ROUNDS,
+    GOAL_ASK_EVERY_TURN_REMINDER,
+    GOAL_ASK_EVERY_TURN_REMINDER_PRESENT,
+    goalAskEveryTurnReminderFor,
+} from '../src/rules.js';
 import { formatPendingQuestionsView } from '../src/client.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
-import { handlePendingCompanion } from '../src/index.js';
+import {
+    handlePendingCompanion,
+    pendingAbsenceRoundsAfter,
+    pendingAbsenceRoundsOf,
+} from '../src/index.js';
 
 /** 一条挂起中的提问（形状 = 投影状态里的 pending 元素）。 */
 const PENDING_ENTRY = {
@@ -270,8 +281,22 @@ test('T43-⑤ ① 提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用
         appendSettle: () => true,
     });
     assert.equal(second.reason, 'absence-notice', '★ 1 轮没回（自动续跑轮）⇒ 判用户离开了');
+    // ★★ task-165：注入**时机一个字没变**（1 轮没回就照发，那是 T43 陪伴逻辑的判据，
+    //   只有用户本人能改）—— 只有**标题那句话**换了措辞。
+    assert.equal(
+        second.decision.messages.length,
+        2,
+        '★ 1 轮没回 ⇒ 这条注入照发（追加了一条消息，没被推迟到 2 轮）',
+    );
     const injected = second.decision.messages[second.decision.messages.length - 1];
-    assert.ok(injected.content[0].text.includes('用户可能已经离开了'), '★ 注入「用户可能离开了」');
+    assert.ok(
+        injected.content[0].text.includes('【这些提问还没等到回答】'),
+        '★ 1 轮没回 ⇒ 标题用「【这些提问还没等到回答】」那版（还没到 2 轮门槛）',
+    );
+    assert.ok(
+        !/用户可能已经离开了|用户不在场|用户可能不在场/.test(injected.content[0].text),
+        '★ 1 轮没回 ⇒ 整段不许断言「用户不在场」',
+    );
     assert.ok(
         injected.content[0].text.includes('这条清单要不要按「先做能自动化的」排序？'),
         '★ 提醒里要带原问题（模型知道在等哪一条）',
@@ -343,5 +368,267 @@ test('T43-⑥ 模型自己撤：goal_ask 的 voidCallIds ⇒ 那条挂起的问�
         formatPendingQuestionsView(definition.wire.view(state)).count,
         0,
         '★ 作废了 ⇒ 面板读数归零',
+    );
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// task-161（用户 2026-12-06 拍板）：「用户不在场」这句话的门槛
+//   原话：「我不在场的判断似乎不准确，最好了问了 2 轮我都没回答才说我不在场。」
+//   ⇒ 只有挂起的问题**已经连续 2 轮没有等到用户回答**时，才允许说「用户不在场」。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('task-161-① 「用户不在场」只有连续 2 轮没人回答才说（0/1 轮 ⇒ 用不假设缺席那版）', () => {
+    assert.equal(ABSENCE_WORDING_MIN_ROUNDS, 2, '★ 门槛就是连续 2 轮');
+
+    // ① 0 轮 / 1 轮 ⇒ 不假设缺席那版。
+    assert.equal(goalAskEveryTurnReminderFor(0), GOAL_ASK_EVERY_TURN_REMINDER_PRESENT, '★ 0 轮 ⇒ 不假设缺席');
+    assert.equal(goalAskEveryTurnReminderFor(1), GOAL_ASK_EVERY_TURN_REMINDER_PRESENT, '★ 1 轮 ⇒ 不假设缺席');
+    // ② 连续 ≥2 轮 ⇒ 才允许说「用户不在场」。
+    assert.equal(goalAskEveryTurnReminderFor(2), GOAL_ASK_EVERY_TURN_REMINDER, '★ 2 轮 ⇒ 允许说用户不在场');
+    assert.equal(goalAskEveryTurnReminderFor(3), GOAL_ASK_EVERY_TURN_REMINDER, '★ 3 轮 ⇒ 允许说用户不在场');
+
+    // ③ 不假设缺席那版**不许**出现「用户可能不在场 / 用户不在场」这种断言式说法。
+    assert.ok(
+        !GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用户可能不在场'),
+        '★ 不假设缺席那版不许说「用户可能不在场」',
+    );
+    assert.ok(
+        !GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用户不在场'),
+        '★ 不假设缺席那版不许说「用户不在场」',
+    );
+
+    // ④ 判据一条没动：三条判据 + 末尾那句例外都还在（只换了「为什么」那半句）。
+    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('① 用户要在两个以上选项里选一个'), '★ 判据①还在');
+    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('② 要不要做不可逆或对外的事'), '★ 判据②还在');
+    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('③ 方案要用户拍板才能开工'), '★ 判据③还在');
+    assert.ok(
+        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('答案必须立刻到手才能往下走的那种，直接在正文里问'),
+        '★ 末尾那句例外还在',
+    );
+    assert.ok(
+        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用 goal_ask 挂起来')
+        && GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用户回来再答'),
+        '★ 说了「挂起来 … 用户回来再答」（收益口径，不假设缺席）',
+    );
+
+    // ⑤ 在场那版仍然允许说「用户不在场」；两版的码点预算都没破（每回合都念）。
+    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER.includes('用户可能不在场'), '★ 在场那版仍说「用户可能不在场」');
+    assert.ok(Array.from(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT).length <= 200, '★ 不假设缺席那版 ≤ 200 码点');
+    assert.ok(Array.from(GOAL_ASK_EVERY_TURN_REMINDER).length <= 200, '★ 在场那版 ≤ 200 码点');
+});
+
+test('task-161-② 待答清单注入的结尾两行按同一口径分两种措辞', () => {
+    const entries = [{
+        callId: 'call-1',
+        status: 'pending',
+        questions: [{ id: 'q1', question: '这条清单要不要按「先做能自动化的」排序？' }],
+    }];
+    const oneRound = buildPendingAbsenceNotice({ entries, rounds: 1 }).split('\n');
+    const twoRounds = buildPendingAbsenceNotice({ entries, rounds: 2 }).split('\n');
+
+    // ① 只等了 1 轮 ⇒ 结尾两行**不许**断言「用户不在场」。
+    assert.ok(
+        !/用户不在场|用户可能不在场/.test(oneRound.slice(-2).join('\n')),
+        '★ 1 轮 ⇒ 结尾两行不许断言用户不在场',
+    );
+    assert.ok(
+        oneRound.slice(-2).join('\n').includes('需要用户拍板就用 goal_ask 挂起来'),
+        '★ 1 轮 ⇒ 结尾两行用不假设缺席的说法',
+    );
+    assert.ok(
+        oneRound.slice(-2).join('\n').includes('他答了再往下走'),
+        '★ 1 轮 ⇒ 第二行不假设他会离开',
+    );
+
+    // ② 连续 2 轮 ⇒ 用现在那句「用户不在场时…」。
+    assert.ok(twoRounds.slice(-2).join('\n').includes('用户不在场时'), '★ 2 轮 ⇒ 结尾两行用「用户不在场时…」');
+    assert.ok(twoRounds.slice(-2).join('\n').includes('等他回来'), '★ 2 轮 ⇒ 第二行按「等他回来」那版');
+});
+
+test('task-161-③ 计数规则：真人回合归零、换轮才 +1、同一轮不变', () => {
+    assert.equal(pendingAbsenceRoundsAfter(null, { humanTurn: false, turnId: 't1' }), 0, '★ 没有状态 ⇒ 0 轮');
+    assert.equal(
+        pendingAbsenceRoundsAfter({ askTurnId: 't0', autoRounds: 5 }, { humanTurn: true, turnId: 't9' }),
+        0,
+        '★ 真人刚发话 ⇒ 0 轮（用户在场，绝不能说他离开了）',
+    );
+    assert.equal(
+        pendingAbsenceRoundsAfter({ askTurnId: '', autoRounds: 0 }, { humanTurn: false, turnId: 't1' }),
+        0,
+        '★ 这批挂起的问题刚出现 ⇒ 0 轮',
+    );
+    assert.equal(
+        pendingAbsenceRoundsAfter({ askTurnId: 't1', autoRounds: 3 }, { humanTurn: false, turnId: 't1' }),
+        3,
+        '★ 同一轮重复算 ⇒ 不变（不许同一个 pre-step 反复 +1）',
+    );
+    assert.equal(
+        pendingAbsenceRoundsAfter({ askTurnId: 't1', autoRounds: 0 }, { humanTurn: false, turnId: 't2' }),
+        1,
+        '★ 换轮（自动续跑轮）⇒ +1',
+    );
+    assert.equal(
+        pendingAbsenceRoundsAfter({ askTurnId: 't2', autoRounds: 1 }, { humanTurn: false, turnId: 't3' }),
+        2,
+        '★ 再换一轮 ⇒ 2 轮（到门槛了）',
+    );
+});
+
+test('task-161-④ 短唤起读到的就是「含本轮」的轮数；真人回合永远是 0', async () => {
+    const sid = 's-task-161-wording';
+
+    // ① 第一轮（自动续跑轮）：第一次看见这批挂起的问题 ⇒ 0 轮。
+    await handlePendingCompanion({
+        sessionId: sid,
+        decision: {
+            messages: [
+                {
+                    id: 'm1',
+                    role: 'user',
+                    source: { kind: 'system' },
+                    content: [{ type: 'text', text: '<goal_round 1>' }],
+                },
+            ],
+        },
+        humanTurn: false,
+        turnId: 't1',
+        readPending: () => [PENDING_ENTRY],
+        getLlm: () => null,
+        routeConfig: {},
+        appendSettle: () => true,
+    });
+
+    // ② 第二轮：短唤起那一处（pre-step 里**早于**陪伴逻辑）读到的轮数 = 1 ⇒ 仍不假设缺席。
+    assert.equal(
+        pendingAbsenceRoundsOf(sid, { humanTurn: false, turnId: 't2' }),
+        1,
+        '★ 第二轮：连续 1 轮没人回',
+    );
+    assert.equal(
+        goalAskEveryTurnReminderFor(pendingAbsenceRoundsOf(sid, { humanTurn: false, turnId: 't2' })),
+        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT,
+        '★ 1 轮 ⇒ 短唤起用不假设缺席那版',
+    );
+    await handlePendingCompanion({
+        sessionId: sid,
+        decision: {
+            messages: [
+                {
+                    id: 'm2',
+                    role: 'user',
+                    source: { kind: 'system' },
+                    content: [{ type: 'text', text: '<goal_round 2>' }],
+                },
+            ],
+        },
+        humanTurn: false,
+        turnId: 't2',
+        readPending: () => [PENDING_ENTRY],
+        getLlm: () => null,
+        routeConfig: {},
+        appendSettle: () => true,
+    });
+
+    // ③ 第三轮：连续 2 轮没人回 ⇒ 这才允许说「用户不在场」。
+    assert.equal(
+        pendingAbsenceRoundsOf(sid, { humanTurn: false, turnId: 't3' }),
+        2,
+        '★ 第三轮：连续 2 轮没人回（含本轮）',
+    );
+    assert.equal(
+        goalAskEveryTurnReminderFor(pendingAbsenceRoundsOf(sid, { humanTurn: false, turnId: 't3' })),
+        GOAL_ASK_EVERY_TURN_REMINDER,
+        '★ 2 轮 ⇒ 短唤起才用「用户不在场」那版',
+    );
+    await handlePendingCompanion({
+        sessionId: sid,
+        decision: {
+            messages: [
+                {
+                    id: 'm3',
+                    role: 'user',
+                    source: { kind: 'system' },
+                    content: [{ type: 'text', text: '<goal_round 3>' }],
+                },
+            ],
+        },
+        humanTurn: false,
+        turnId: 't3',
+        readPending: () => [PENDING_ENTRY],
+        getLlm: () => null,
+        routeConfig: {},
+        appendSettle: () => true,
+    });
+
+    // ④ 真人回合 ⇒ 归零 ⇒ 短唤起**绝不说**「用户不在场」。
+    assert.equal(
+        pendingAbsenceRoundsOf(sid, { humanTurn: true, turnId: 't4' }),
+        0,
+        '★ 真人刚发话 ⇒ 归零',
+    );
+    assert.equal(
+        goalAskEveryTurnReminderFor(pendingAbsenceRoundsOf(sid, { humanTurn: true, turnId: 't4' })),
+        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT,
+        '★ 真人回合 ⇒ 短唤起绝不说「用户不在场」',
+    );
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// task-165：待答清单注入的**标题行**也收进 task-161 那道门槛
+//   用户口径：「最好了问了 2 轮我都没回答才说我不在场」——
+//   1 轮时标题说「可能已经离开」仍然是一句「用户不在场」的断言 ⇒ 标题也分两种措辞。
+//   ★ **只改措辞，不改注入时机**：1 轮没回时这条注入照发（T43 陪伴逻辑的判据，只有用户本人能改）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('task-165-① 标题行按同一门槛分两种措辞：<2 轮不假设缺席，≥2 轮原文一字不动', () => {
+    const entries = [{
+        callId: 'call-1',
+        status: 'pending',
+        questions: [{ id: 'q1', question: '这条清单要不要按「先做能自动化的」排序？' }],
+    }];
+
+    // ① <2 轮（0 轮 / 1 轮）⇒ 标题换成不假设缺席那版。
+    assert.equal(
+        buildPendingAbsenceNotice({ entries, rounds: 0 }).split('\n')[0],
+        '【这些提问还没等到回答】你已经问了 1 轮，user 还没有回话（待答清单里还有这些）：',
+        '★ 0 轮 ⇒ 标题用不假设缺席那版',
+    );
+    assert.equal(
+        buildPendingAbsenceNotice({ entries, rounds: 1 }).split('\n')[0],
+        '【这些提问还没等到回答】你已经问了 1 轮，user 还没有回话（待答清单里还有这些）：',
+        '★ 1 轮 ⇒ 标题用不假设缺席那版',
+    );
+
+    // ② <2 轮时**整段**都不许出现「不在场」「可能已经离开」这类断言。
+    assert.ok(
+        !/用户可能已经离开了|用户不在场|用户可能不在场/.test(
+            buildPendingAbsenceNotice({ entries, rounds: 1 }),
+        ),
+        '★ 1 轮 ⇒ 整段不许断言「用户不在场」',
+    );
+
+    // ③ ≥2 轮 ⇒ 标题**原文一字不动**。
+    assert.equal(
+        buildPendingAbsenceNotice({ entries, rounds: 2 }).split('\n')[0],
+        '【用户可能已经离开了】你已经问了 2 轮，user 还没有回话（待答清单里还有这些）：',
+        '★ 2 轮 ⇒ 标题原文一字不动',
+    );
+    assert.equal(
+        buildPendingAbsenceNotice({ entries, rounds: 3 }).split('\n')[0],
+        '【用户可能已经离开了】你已经问了 3 轮，user 还没有回话（待答清单里还有这些）：',
+        '★ 3 轮 ⇒ 标题原文一字不动',
+    );
+
+    // ④ 门槛与结尾两行**共用同一个常量**（不许另造第二个门槛）。
+    assert.equal(ABSENCE_WORDING_MIN_ROUNDS, 2, '★ 门槛就是连续 2 轮');
+    assert.equal(
+        buildPendingAbsenceNotice({ entries, rounds: ABSENCE_WORDING_MIN_ROUNDS }).split('\n')[0],
+        '【用户可能已经离开了】你已经问了 2 轮，user 还没有回话（待答清单里还有这些）：',
+        '★ 门槛那一轮 ⇒ 标题原文一字不动',
+    );
+    assert.equal(
+        buildPendingAbsenceNotice({ entries, rounds: ABSENCE_WORDING_MIN_ROUNDS - 1 }).split('\n')[0],
+        '【这些提问还没等到回答】你已经问了 1 轮，user 还没有回话（待答清单里还有这些）：',
+        '★ 门槛前一轮 ⇒ 标题换成不假设缺席那版',
     );
 });

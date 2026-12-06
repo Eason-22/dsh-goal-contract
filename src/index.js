@@ -78,7 +78,7 @@ import { CHANGELOG_FILE_NAME, goalDirPath, writeChangelogDoc } from './changelog
 //   纯函数在 capture-seen.js 里（可单测），磁盘接线（读 / 写 capture-seen.json）在本文件里。
 import { deserializeSeen, isRecentlySeen, markSeen, serializeSeen } from './capture-seen.js';
 // ★ 承诺取证的真正数据源：会话持久化日志（事件层拿不到模型输出，见 sessionlog.js 头部说明）。
-import { readLastTurnAssistantText, textOfAssistantData } from './sessionlog.js';
+import { readLastTurnAssistantText, readSessionEvents, textOfAssistantData } from './sessionlog.js';
 // ★ 2026-11-27：③ 文本重复的「停」从 `agent.cancel` 改成**截断 llm/stream**。
 //   零依赖：stream-breaker.js 只用本仓自己的代码，不 import 任何 @deepseek-ai/*。
 //   判据照抄 dsh-loop-guard：连续 N 个规范化后相同的 text-delta（默认 60）。
@@ -88,7 +88,9 @@ import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules
 // ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
 import { canUseGoalTools, ACK_TOOL_NAMES, SETTLE_TOOL_NAMES } from './rules.js';
 // ★★ T36：goal_ask 的**每回合短唤起**文案（单一真相在 rules.js —— 这里只 import，不改它）。
-import { GOAL_ASK_EVERY_TURN_REMINDER } from './rules.js';
+// ★★★ task-161：短唤起有**两种措辞**（按「挂起的问题连续几轮没等到用户回答」选）——
+//   选择器在 rules.js（goalAskEveryTurnReminderFor），这里只调用，不另判一遍。
+import { goalAskEveryTurnReminderFor } from './rules.js';
 // ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
 // ★★ t36：`detectRepetition` 以前**漏在这个导入里** —— 调用处抛 ReferenceError，
 //   又被外层 catch 吞成「本轮按未触发处理」，于是「同一动作反复做 → 强制提醒」
@@ -174,6 +176,30 @@ import {
     // ★★ t49：B 的稳定去重键与 C 的跨轮种子。
     autoDebtDedupeKey,
     promiseKnownSeed,
+    // ★★ task-126：承诺记**两本**（用户说的 / 助手说的）——
+    //   ① 判重种子按「谁说的」分组（两组互不判重）；
+    //   ② 显示标记（共享 / 无期限）只加在**用户说的**那一条上；
+    //   ③ 「这一本该写什么 source」由一处说了算（不许两处各写一遍）。
+    promiseKnownSeedGroups,
+    promiseFlagMarkers,
+    stripPromiseFlagMarkers,
+    // ★★ task-137：助手那一本只记「回复正文」里的承诺（中英文都记），
+    //   思考过程不记；助手引用账本里已有欠账的那句话不当新承诺；
+    //   用户那句已被模型先记过时，在已有那一条上补标记、改来源。
+    assistantReplyBodyText,
+    isThinkingContentPart,
+    PROMISE_THINKING_BLOCK_TYPES,
+    promiseComparableText,
+    promiseQuotesExistingDebt,
+    // ★★ task-162：助手在正文里**举的例子句**不算它真许的承诺（只作用于助手本）。
+    promiseIsExampleSentence,
+    promiseFindSeedEntry,
+    promiseContentWithFlags,
+    judgePromiseCapture,
+    PROMISE_BOOK_USER,
+    PROMISE_BOOK_ASSISTANT,
+    DEBT_PROMISE_SOURCE_USER,
+    DEBT_PROMISE_SOURCE_ASSISTANT,
     // ★★ t50：归属闸 + 逗号分句（借鉴 dsh-intent-debt-radar 的成熟机制）。
     stripInjectedRegions,
     pickPromiseClause,
@@ -349,6 +375,26 @@ export function injectedSessionMessage(text) {
     };
 }
 
+/**
+ * 「用户说过要做的、还没做的 → 让模型自己记进账本」的**每用户回合短唤起**。
+ *
+ * ★ 这是**第二层**（模型自己申报），第一层是规则层（`src/debts.js` 的承诺取证）：
+ *   规则只认句式，委婉 / 比喻 / 跨句 / 英文口语抓不到 ⇒ 那些只能靠模型自己看出来了。
+ * ★ 为什么**必须每回合在场**（docs/model-guidance-first.md 第 3.1 节）：
+ *   「决定要不要用这个工具」的那条判据不在场，就等于默认「不用」——
+ *   工具 description 只有模型已经想起 `goal_todo` 时才读得到。
+ * ★ 为什么**不放进**「开工前提醒」那条通道：它有**空返回 + 指纹去重**契约
+ *   （没欠账 / 没卡住 / 没承诺 ⇒ 一个字都不注入），普通回合模型根本看不到。
+ *   本插件唯一「每用户回合必念」的通道是 `agent/pre-step` 里检测器短唤起那一段。
+ * ★ 长度：222 码点（短唤起上限 200，但**触发判据必须留在每回合注入里**，
+ *   手册允许略超到 380 —— 这里的判据句就是触发判据，不许搬走）。
+ * ★ 文案按第 2 节六条手法写：原则 → 后果 → 白/黑名单成对 → 排序 → 反例 → 可执行判据。
+ *   判据 / 正例 / 反例的**长规格**在 `goal_todo` 的工具说明里（src/tools.js）。
+ *
+ * @type {string}
+ */
+export const PROMISE_DECLARE_EVERY_TURN_REMINDER = '★ 用户说过「以后要做、现在还没做」的事，就用 goal_todo(action:"owe", type:"promise") 记进账本 —— 只写在正文里系统看不见，下一次开场就忘了。算承诺 = 有一件还没做的事 + 用户表示以后要做（直说、委婉、比喻、跨句、英文口语都算）；不算 = 用户在讲现状、或让你现在做（「这个按钮是灰色的」「帮我把这段改了」）。一句话里既有承诺又有现在的活，先记承诺再动手。用户已经说过要做的，别再问一遍要不要记。';
+
 // ── ★★★ T43 陪伴逻辑（用户 2026-12-05 拍板的四条）────────────────────────────
 //
 // ★ ① 提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用户离开了 ⇒ 注入「用户可能离开了」提醒；
@@ -405,6 +451,52 @@ export function pendingCompanionRecord(sessionId) {
         pendingCompanionState.delete(oldest.value);
     }
     return fresh;
+}
+
+/**
+ * ★★★ 「挂起的问题已经连续几轮没有等到用户回答」——算一遍（**纯函数**，不写状态）。
+ *
+ * ★ 这是**唯一**一条计数规则（task-161）：
+ *   - 人类回合（`humanTurn === true`）⇒ **0 轮**（用户明明在场，绝不能说他离开了）；
+ *   - 这批挂起问题刚出现（`askTurnId` 还空）⇒ 0 轮；
+ *   - 同一轮里重复算 ⇒ 计数不变（`askTurnId === turnId`）；
+ *   - 换了轮（自动续跑轮）⇒ 计数 +1（**只算自动续跑轮**，用户说话的轮不算）。
+ *
+ * ★ 为什么是纯函数而不是直接读计数器：pre-step 里读它的地方（每回合短唤起）
+ *   **早于**陪伴逻辑更新计数的那一步（`handlePendingCompanion` 在同一个 pre-step 的后面），
+ *   直接读会**少一轮**。纯函数把「含本轮」的口径一次算清，两边读的是同一条规则。
+ *
+ * @param {object|null} record 陪伴状态记录（`pendingCompanionRecord` 的那一份）。
+ * @param {{humanTurn?: boolean, turnId?: string}} input 这一轮的形状。
+ * @returns {number} 已经连续几轮没等到用户回答（**含本轮**；≥ 0 的整数）。
+ */
+export function pendingAbsenceRoundsAfter(record, { humanTurn = false, turnId = '' } = {}) {
+    if (!record || typeof record !== 'object') return 0;
+    if (humanTurn === true) return 0;
+    const ask = String(record.askTurnId ?? '');
+    if (ask === '') return 0;
+    const base = Number.isFinite(Number(record.autoRounds)) ? Math.floor(Number(record.autoRounds)) : 0;
+    const safe = base > 0 ? base : 0;
+    if (ask === String(turnId ?? '')) return safe;
+    return safe + 1;
+}
+
+/**
+ * 读这个会话「挂起的问题已经连续几轮没有等到用户回答」（**只读**，不新建状态）。
+ *
+ * ★ 与 {@link pendingAbsenceRoundsAfter} 是**同一条规则**，只是多一步「按会话取状态」。
+ * ★ 没有状态 ⇒ 0 轮（这个会话还没有挂起的问题 ⇒ 没有「用户不在场」这回事）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {{humanTurn?: boolean, turnId?: string}} input 这一轮的形状。
+ * @returns {number} 已经连续几轮没等到用户回答（含本轮；≥ 0 的整数）。
+ */
+export function pendingAbsenceRoundsOf(sessionId, { humanTurn = false, turnId = '' } = {}) {
+    const id = String(sessionId ?? '').trim();
+    if (id === '') return 0;
+    const record = pendingCompanionState.get(id);
+    if (!record) return 0;
+    return pendingAbsenceRoundsAfter(record, { humanTurn, turnId });
 }
 
 /**
@@ -1208,18 +1300,16 @@ export async function handlePendingCompanion({
     //
     // ★ 口径：「超过 1 轮」**只算自动续跑轮**；用户说话的轮**不算**
     //   （而且用户一说话就归零 —— 用户明明在场，绝不能说他离开了）。
-    if (humanTurn === true) {
-        record.autoRounds = 0;
+    // ★★★ task-161：计数规则**只有一条**（pendingAbsenceRoundsAfter）——
+    //   「挂起的问题已经连续几轮没有等到用户回答」（含本轮；真人回合归零）。
+    //   ★ 口径与原来**逐条等价**（人类回合归零 / 首次 sighting 不加 / 换轮 +1 / 同轮不变），
+    //     只是把规则抽成了纯函数，好让「每回合短唤起」那一处也读**同一条**规则。
+    record.autoRounds = pendingAbsenceRoundsAfter(record, { humanTurn, turnId: turn });
+    if (humanTurn === true || record.askTurnId !== turn) {
         record.askTurnId = turn;
-    } else {
-        if (record.askTurnId === '') {
-            // 第一次看见这批挂起的问题 ⇒ 这就是「提问那一轮」。
-            record.askTurnId = turn;
-        } else if (record.askTurnId !== turn) {
-            // 换了轮 ⇒ 进了新的一轮自动续跑。
-            record.askTurnId = turn;
-            record.autoRounds += 1;
-        }
+    }
+    // ── ① 不是人类回合（**自动续跑轮**）⇒ 走「用户可能离开了」那条路 ──────────
+    if (humanTurn !== true) {
         if (record.autoRounds >= 1 && record.reminded !== true) {
             record.reminded = true;
             return {
@@ -5694,6 +5784,59 @@ export function resolveGoalContractSessionHandle(ctx, sessionId) {
     }
 }
 
+/**
+ * ★★ task-137：读一个会话**最后一轮**模型输出的**两份**文本。
+ *
+ *   · `full` —— 这一轮模型说的**全部**话（含思考过程；只作诊断读数用）。
+ *   · `body` —— 只含**给用户看的回复正文**（跳过 reasoning / thinking 块）⇒ 承诺取证只吃它。
+ *
+ * ★ 为什么必须读**结构化**的会话事件（而不是拼好的纯文本）：
+ *   只有拿到 content 里的**块类型**才分得清「思考过程」与「回复正文」。
+ *   真机读数（docs/measurements/2026-12-06-pending-and-promise-batch-after.md）：
+ *   助手本误收的 4 条**全部**来自 reasoning 块。
+ *
+ * ★ 读不到 / 出错 ⇒ 返回空串，**绝不抛穿调用方**（承诺捕获是「锦上添花」，不许拖垮回合结束）。
+ *
+ * @param {any} ctx 插件上下文（live / sessionQuery / persistence 三级都要它）。
+ * @param {string} sessionId 会话 id。
+ * @returns {Promise<{full: string, body: string, found: boolean}>}
+ */
+async function readAssistantTurnTexts(ctx, sessionId) {
+    const empty = { full: '', body: '', found: false };
+    const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (id === '') return empty;
+    try {
+        const result = await readSessionEvents(id, { ctx });
+        if (!result?.ok || !Array.isArray(result.events)) return empty;
+        let maxTurn = -1;
+        const fullParts = [];
+        const bodyParts = [];
+        for (const event of result.events) {
+            if (event?.type !== 'assistant/message') continue;
+            const turn = Number(event?.data?.turn);
+            if (!Number.isFinite(turn)) continue;
+            // 只认**最后一轮**（与 src/sessionlog.js 的 lastTurnAssistantText 同一口径）。
+            if (turn > maxTurn) {
+                maxTurn = turn;
+                fullParts.length = 0;
+                bodyParts.length = 0;
+            }
+            if (turn !== maxTurn) continue;
+            const full = textOfAssistantData(event.data);
+            if (full !== '') fullParts.push(full);
+            const body = assistantReplyBodyText(event.data);
+            if (body !== '') bodyParts.push(body);
+        }
+        return {
+            full: fullParts.join('\n'),
+            body: bodyParts.join('\n'),
+            found: fullParts.length > 0,
+        };
+    } catch {
+        return empty;
+    }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -5914,6 +6057,11 @@ export function apply(ctx, config = {}) {
     //     同一个用户回合会被念第二遍。
     const goalAskTipTurnMarks = new Map();
     const goalAskTipRoundMarks = new Map();
+    // ★★ 第二层（模型自己申报用户承诺）的**每用户回合去重**（sessionId → 那个回合的标识）。
+    //   语义与 detectorTipMarks 同款（进程内会话态、不落盘）：同一回合只念一次、换回合才再念 ——
+    //   pre-step 每个模型步都跑一次，不去重就是每个模型步念一遍（刷屏）。
+    //   去重键用 routeMark（= userTurnMark）：同一回合内不变、用户再发一句话才会变。
+    const promiseDeclareTipMarks = new Map();
     /**
      * 汇报格式提醒的**一句话**（有契约 + 人类回合时注入）。
      *
@@ -7657,6 +7805,10 @@ const actionLandedAt = new Map();
         //   `pending.userQuote`，而写入侧从来没写过这个字段 → 那句话永远是兜底文案。
         //   ★ 写入点也只有一处（pre-step 的人类回合分支），与 userSpokeAt 完全同一处。
         const lastUserText = LAST_USER_TEXT;
+        // ★★ task-126：用户**这一轮原话的全文**（规则层抓承诺要的是全文，不是 200 字摘要）。
+        //   与 lastUserText 同一个写入点（pre-step 的人类回合分支）、同一个读出口
+        //   （回合结束的承诺捕获，读完即删）。
+        const lastUserFullText = LAST_USER_FULL_TEXT;
         /**
          * 每个会话**本轮**助手输出的累积文本（承诺取证的真正数据源）。
          *
@@ -7667,6 +7819,13 @@ const actionLandedAt = new Map();
          *   所以正确做法是：边流边攒 → 回合结束时一次性扫。
          */
         const assistantBuffers = new Map();
+        // ★★ task-137：**助手那一本只记「回复正文」** —— 单开一个 buffer，只装给用户看的正文。
+        //   assistantBuffers 装的是「模型这一轮说的全部话」，里面**混着思考过程**
+        //   （assistant/message 的 content 里 type='reasoning' 的块）——
+        //   那是模型自己的内部推理，不是回复正文，不该被当成承诺记进账本。
+        //   ★ 中英文都记（不许按语言过滤）—— 用户 2026-12-06 拍板：
+        //     「不必区分中文或者英文，因为我们这个插件也有可能有英文用户啊！」
+        const assistantReplyBuffers = new Map();
         /** ★ 空转哨兵：命中后要在**下一轮开头**显示的提示（会话 id → 提示语）。 */
         const idleNoticePending = new Map();
         /** ★★★ t57：空转哨兵的「先提示后停」状态（会话 id → 已提示几次 / 上次提示在第几次判定）。 */
@@ -8662,6 +8821,22 @@ const rememberAction = (sessionId, execution) => {
           },
         }),
         userSpokeAtLookup: (goalId) => Number(userSpokeAt.get(goalId) ?? 0),
+        // ★★★ T125：**待答结算记录的写入器**（作废时落账用 —— 必须真的注入）。
+        //   ★ 把一条待答问题移出待答清单只有一条路：**写一条结算记录**
+        //     （`mergePendingSettles` 靠它才把那条标成「已作废」）。
+        //   ★ 以前「作废」这一路**一条记录都不写** ⇒ 作废过的问题永远留在清单里
+        //     （用户报障原话：「回答过/作废过的问题还留在提问卡里」）。
+        //   ★ 写失败**绝不影响这一轮**（appendPendingSettleEvent 自己 catch 掉）。
+        //   ★ 与 t69 同一个坑：中间层不转手 ⇒ 真机永远拿不到 ⇒ 这里必须真的注入。
+        appendPendingSettle: (sessionId, callId, status, answer) => appendPendingSettleEvent(
+            ctx,
+            String(sessionId ?? ''),
+            String(callId ?? ''),
+            String(status ?? ''),
+            answer === undefined ? null : answer,
+            // ★ 结算落**插件状态目录**里的旁挂文件（与陪伴逻辑那条同一套）。
+            { stateDir: diagnosticDir, logger },
+        ),
         // ★★ 目标路由闸的会话态（**必须真的注入**）：goal_route 靠它看到
         //   「现在有一条待处理路由」，处理完靠它把这条清掉。
         //   ★ 与 t69 的 downgradeApproved 同一个坑：只注到中间层、没转发 →
@@ -9300,6 +9475,10 @@ const rememberAction = (sessionId, execution) => {
                                     .find((one) => isHumanUserMessage(one) === true);
                                 const said = spoken ? messageTextOf(spoken).trim() : '';
                                 if (said !== '') lastUserText.set(sessionId, said.slice(0, LAST_USER_TEXT_MAX));
+                                // ★★ task-126：同一处再存**全文** —— 规则层抓承诺要的是用户原话，
+                                //   200 字摘要会把它截掉（用户那句承诺常在消息后半段）。
+                                //   同一个判定块、同一处写入点 ⇒ 模型伪造不了「用户说过的话」。
+                                if (said !== '') lastUserFullText.set(sessionId, said.slice(0, LAST_USER_FULL_TEXT_MAX));
                             } catch (error) {
                                 logger?.warn?.(`[${name}] 记「用户本轮原话」失败（不影响判定）: ${error?.message ?? error}`);
                             }
@@ -9586,7 +9765,16 @@ const rememberAction = (sessionId, execution) => {
                             : goalAskTipTurnMarks;
                         if (goalAskRound !== '' && goalAskMarks.get(sessionId) !== goalAskRound) {
                             goalAskMarks.set(sessionId, goalAskRound);
-                            goalAskTip = GOAL_ASK_EVERY_TURN_REMINDER;
+                            // ★★★ task-161：短唤起**分两种措辞**，按「挂起的问题已经连续几轮
+                            //   没有等到用户回答」选（用户原话「最好了问了 2 轮我都没回答才说我不在场」）：
+                            //     - 连续 ≥ ABSENCE_WORDING_MIN_ROUNDS 轮没回答 ⇒ 念「用户不在场」那一版；
+                            //     - 其余时候（0/1 轮，或本轮就是真人刚发话）⇒ 念**不假设缺席**那一版。
+                            //   ★ 计数用的是 T43 陪伴逻辑那**同一个**计数（pendingAbsenceRoundsOf）——
+                            //     真人回合 ⇒ 0 轮 ⇒ **永远不会**说「用户不在场」。
+                            //   ★ 判据 / 闸 / 检测器一个都没动：变的只是「念哪一句」。
+                            goalAskTip = goalAskEveryTurnReminderFor(
+                                pendingAbsenceRoundsOf(sessionId, { humanTurn, turnId: routeTurnId }),
+                            );
                         }
                     } catch (error) {
                         logger.debug?.(`[${name}] goal_ask 短唤起判定失败（按不注入处理）: ${error?.message ?? error}`);
@@ -9597,6 +9785,42 @@ const rememberAction = (sessionId, execution) => {
                             messages: [
                                 ...decision.messages,
                                 injectedSessionMessage(goalAskTip),
+                            ],
+                        };
+                    }
+                    // ── ★★ 第二层：让**模型自己申报**用户承诺（每用户回合一次）──────────
+                    //
+                    // ★ 为什么要有它：承诺取证（**规则层**，src/debts.js 的 detectPromises）
+                    //   只认句式 —— 委婉、比喻、跨句、英文口语它抓不到；
+                    //   那些只能靠**模型自己看出来**（这一层）。
+                    // ★ 为什么**必须每用户回合在场**（docs/model-guidance-first.md 第 3.1 节）：
+                    //   「要不要用 goal_todo」这条**触发判据**不在场，就等于默认「不用」——
+                    //   工具 description 只有模型已经想起这个工具时才会读得到。
+                    // ★ 触发条件（与检测器短唤起同款，两个都要满足，缺一不注入）：
+                    //   ① 这一轮是**人类回合**（humanTurn；判据复用 isHumanTurnMessages，
+                    //      **不另造一套**）—— 承诺只能来自用户的话，自动续轮里没有新的话；
+                    //   ② 这个回合**还没念过**（去重键 routeMark = userTurnMark：
+                    //      同一回合内不变、用户再发话才变）—— pre-step 每个模型步都跑一次，
+                    //      不去重就是每个模型步念一遍（刷屏）。
+                    // ★ **只注入、不拦**：这是引导层，不是闸；模型自己决定要不要记。
+                    // ★ 位置：紧跟 goal_ask 短唤起那一段。**不能**放进「捕获提醒」那一块 ——
+                    //   那一块有源码级守卫守着「只许有一处注入调用」。
+                    let promiseDeclareTip = '';
+                    try {
+                        if (humanTurn === true && routeMark !== ''
+                            && promiseDeclareTipMarks.get(sessionId) !== routeMark) {
+                            promiseDeclareTipMarks.set(sessionId, routeMark);
+                            promiseDeclareTip = PROMISE_DECLARE_EVERY_TURN_REMINDER;
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 承诺申报短唤起判定失败（按不注入处理）: ${error?.message ?? error}`);
+                    }
+                    if (promiseDeclareTip !== '') {
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(promiseDeclareTip),
                             ],
                         };
                     }
@@ -11532,6 +11756,16 @@ const rememberAction = (sessionId, execution) => {
                     if (sid !== '') {
                         const prevBuf = assistantBuffers.get(sid) ?? '';
                         assistantBuffers.set(sid, (prevBuf + text).slice(-ASSISTANT_BUFFER_MAX));
+                        // ★★ task-137：**另外**攒一份「只含回复正文」的（跳过 reasoning 块）。
+                        //   承诺取证只吃这一份 ⇒ 模型的思考过程不入账（中英文都记）。
+                        // ★ 拼接**必须带换行**（与 src/sessionlog.js 的 textOfAssistantData 同一口径）：
+                        //   不带分隔符时两句会粘成一句，切句只剩一句 —— 一轮里说的两件事就丢一件。
+                        const bodyText = assistantReplyBodyText(event.data);
+                        if (bodyText !== '') {
+                            const prevBody = assistantReplyBuffers.get(sid) ?? '';
+                            const mergedBody = prevBody === '' ? bodyText : `${prevBody}\n${bodyText}`;
+                            assistantReplyBuffers.set(sid, mergedBody.slice(-ASSISTANT_BUFFER_MAX));
+                        }
                     }
                     if (text === '') return;
                     // ★★★ 2026-11-27：**只在本步内累积**（要判的是「同一步之内的连续重复」）。
@@ -11887,6 +12121,13 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     let buffered = assistantBuffers.get(sessionId) ?? '';
                     assistantBuffers.delete(sessionId);
+                    // ★★ task-137：**助手那一本只吃「回复正文」**。
+                    //   assistantBuffers 装的是「模型这一轮说的全部话」，里面**混着思考过程**
+                    //   （assistant/message 的 content 里 type='reasoning' 的块）——
+                    //   那是模型自己的内部推理，不是给用户看的正文 ⇒ 不该当成承诺入账。
+                    //   这份 buffer 只装正文块（★ 中英文都记，不按语言过滤）。
+                    let replyBody = assistantReplyBuffers.get(sessionId) ?? '';
+                    assistantReplyBuffers.delete(sessionId);
                     // ★★ 真正的数据源（2026-11-06 打通）：会话持久化日志。
                     //   事件层拿不到模型输出（pre-step 只有用户消息、assistant-stream 只发结构事件），
                     //   但消息被写在 <DSH_HOME>/sessions/<ws>/<sessionId>/session.v4.jsonl.zstd 里。
@@ -11900,15 +12141,20 @@ const rememberAction = (sessionId, execution) => {
                             //   把四个读数一次打出来，下轮直接看，不再猜。
                             const diag = { revision, found: false, len: 0, captured: 0, error: '' };
                             if (Number(revision) > 0) {
-                                const fromLog = await readLastTurnAssistantText(sessionId);
-                                buffered = fromLog.text;
-                                diag.found = fromLog.file !== null;
-                                diag.len = fromLog.text.length;
-                                if (buffered !== '') {
-                                    diag.captured = detectPromises(buffered).length;
+                                // ★★ task-137：兜底改读**结构化**的会话事件（readSessionEvents，
+                                //   四级级联：live → sessionQuery → persistence → 文件兜底）——
+                                //   只有拿到 content 里的**块类型**才分得清「思考过程」与「回复正文」。
+                                //   一次读盘同时拿到两份文本：full（含思考）/ body（只含正文）。
+                                const fromEvents = await readAssistantTurnTexts(ctx, sessionId);
+                                buffered = fromEvents.full;
+                                replyBody = fromEvents.body;
+                                diag.found = fromEvents.found;
+                                diag.len = replyBody.length;
+                                if (replyBody !== '') {
+                                    diag.captured = detectPromises(replyBody).length;
                                     // ★★ M6（P1-3）：**噪声读数**。捕获 0 条时，这两个数字能立刻分清是
                                     //   「压根没匹配上」还是「匹配上了但全被当噪声挡了」—— 两种病因，两种修法。
-                                    const noiseReport = promiseNoiseReport(buffered);
+                                    const noiseReport = promiseNoiseReport(replyBody);
                                     diag.candidates = noiseReport.candidates;
                                     diag.noise = noiseReport.noise;
                                     diag.noiseReasons = noiseReport.reasons;
@@ -11948,8 +12194,27 @@ const rememberAction = (sessionId, execution) => {
                         const owned = stripInjectedRegions(buffered);
                         buffered = owned.text;
                     }
-                    if (buffered !== '') {
-                        const captured = detectPromises(buffered);
+                    // ★★ task-137：助手那份**同样**先剥注入区域（口径与用户那份一致）。
+                    if (replyBody !== '') {
+                        const ownedBody = stripInjectedRegions(replyBody);
+                        replyBody = ownedBody.text;
+                    }
+                    // ★★ task-126：这一轮有**两份**文本 —— **用户说的** 与 **助手说的**。
+                    //   · 用户那份：pre-step 的人类回合分支存下来的原话（LAST_USER_FULL_TEXT）——
+                    //     读完即删（跟 assistantBuffers 一个生命周期：回合结束就不再留着）。
+                    //   · 助手那份：这一轮模型自己的输出（buffered，上面已剥掉注入区域）。
+                    //   ★ 两份**分开记、互不判重**（用户拍板 B）：
+                    //     助手自己说的话（`I'll look at that edge case later`）不许再冒充用户的承诺。
+                    // ★★ task-137：助手那份**只取「回复正文」**（replyBody，思考过程不算）；
+                    //   buffered（全量，含思考）只留作诊断读数，不喂给 detectPromises。
+                    const userTurnText = String(lastUserFullText.get(sessionId) ?? '');
+                    lastUserFullText.delete(sessionId);
+                    if (replyBody !== '' || userTurnText !== '') {
+                        // 候选句：**按本子分开抓**（用户那份与助手那份各抓各的）。
+                        const capturedByBook = {
+                            [PROMISE_BOOK_USER]: userTurnText === '' ? [] : detectPromises(userTurnText),
+                            [PROMISE_BOOK_ASSISTANT]: replyBody === '' ? [] : detectPromises(replyBody),
+                        };
 
                         // ★★ 2026-11-07 用户原话：
                         //   「我抓到的是『明天我把这份清单给你』，老实说，我第二天来看这句话
@@ -12019,57 +12284,188 @@ const rememberAction = (sessionId, execution) => {
                          */
                         const buildPromiseEvidence = ({ sentence }) => `原话：「${sentence}」`;
 
-                        if (captured.length > 0) {
+                        /**
+                         * ★★ task-120 / task-126：显示用的标记（共享 / 无期限）——
+                         *   · `promiseFlagMarkers(flags)`：把标记算成文字（**只加在用户说的那一条上**）；
+                         *   · `stripPromiseFlagMarkers(text)`：把尾巴上的标记摘掉（判重种子用）。
+                         *   ★ 两个函数现在住在 src/debts.js（**唯一真相**）——
+                         *     评测语料要能断言「助手那条没有标记」，就不能只留在捕获块里。
+                         *   ★ 判重那边先摘标记，G6 的判定口径与加标记之前**一模一样**（不削弱任何拦截）。
+                         */
+
+                        if (capturedByBook[PROMISE_BOOK_USER].length > 0
+                            || capturedByBook[PROMISE_BOOK_ASSISTANT].length > 0) {
                             const existing = await debts.list(sessionId);                            // ★ 去重按「原文」而不是 content：content 现在是模型改写的，
                             //   同一句话两次改写的措辞可能不同 —— 拿 content 去重会重复记账。
-                            // ★★ t49 C：**跨轮种子** —— known 不再只装当轮句子，而是先用
-                            //   `promiseKnownSeed(existing)` 把**已有欠账**（evidence 里的原话 +
-                            //   content）全部并进来。这样同一句话隔一轮又说一遍，G6 能判重。
+                            // ★★ t49 C：**跨轮种子** —— known 不再只装当轮句子，而是先把**已有欠账**
+                            //   （evidence 里的原话 + content）并进来。这样同一句话隔一轮又说一遍，G6 能判重。
                             //   ★ 只换种子来源，六道闸的判定语义一个字没动。
-                            const known = new Set(promiseKnownSeed(existing));
+                            // ★★ task-120：种子里**先摘掉显示用的标记**（内容里带「（共享）/（无期限）」的尾巴）。
+                            //   标记是给人看的，不是承诺的一部分 —— 让它进 G6 判重会稀释判重口径。
+                            // ★★ task-126：跨轮种子**按「谁说的」分组** —— 用户组与助手组**互不判重**
+                            //   （用户那句不许被助手那条挡掉，反之亦然）；同组内照旧判重。
+                            const seedGroups = promiseKnownSeedGroups(existing);
+                            const knownByBook = {
+                                [PROMISE_BOOK_USER]: new Set(seedGroups[PROMISE_BOOK_USER].map(stripPromiseFlagMarkers)),
+                                [PROMISE_BOOK_ASSISTANT]: new Set(seedGroups[PROMISE_BOOK_ASSISTANT].map(stripPromiseFlagMarkers)),
+                            };
                             const added = [];
                             const heldBack = [];
-                            for (const rawSentence of captured) {
-                                // ★★ t50 逗号分句：候选句把两件事粘在一起时，只取第一句
-                                //   （「这个先放着，我现在有事」→ 只要「这个先放着」，不粘借口）。
-                                const sentence = pickPromiseClause(rawSentence);
-                                const key = sentence.replace(/\s+/gu, '');
-                                if (known.has(key)) continue;
-                                // ★★ t48：**过六道闸才落账**。
-                                //   没过闸的候选不进账本（用户原话：「记录得非常没意义」），
-                                //   只丢进内存待确认区 —— 下一轮 pre-step 会注入一句
-                                //   「疑似承诺（未入账）……如属实请用 goal_owe 记录，不实请忽略」。
-                                //   ★ 这里刻意不调模型、不写账本、不新增 kind：判定全是纯字符串规则。
-                                const nearForGate = promiseContextOf(buffered, sentence);
-                                const verdict = passesPromiseGates(sentence, {
-                                    context: `${nearForGate.before} ${nearForGate.after}`,
-                                    known: [...known],
+                            // ★★ task-137：账本里已有欠账的**原话与内容**
+                            //   （助手在正文里**引用**它们来说明情况时，那句不是它的新承诺）。
+                            const existingWordings = [];
+                            for (const debt of Array.isArray(existing) ? existing : []) {
+                                if (!debt || typeof debt !== 'object') continue;
+                                const rawWord = String(debt.evidence ?? '').match(/原话：「(.+?)」/u);
+                                if (rawWord) existingWordings.push(rawWord[1]);
+                                const wordContent = stripPromiseFlagMarkers(String(debt.content ?? ''));
+                                if (wordContent !== '') existingWordings.push(wordContent);
+                            }
+                            // ★★ task-137：用户那句**已被模型先记过**（source='model'）时，
+                            //   把（共享）/（无期限）标记补到**已有那一条**上，并把来源改成
+                            //   'auto'（面板标签变成「机器从你的话里抓到的承诺」）—— **不新增第二条**。
+                            //   ★ 只有「模型记的那一条」才改：用户自己在面板上加的（panel）不动，
+                            //     规则层自己记过的（auto）也已经在上一轮补过标记了。
+                            const markExistingPromiseEntry = async ({ key, sentence }) => {
+                                const target = promiseFindSeedEntry(existing, key, PROMISE_BOOK_USER);
+                                if (!target) return false;
+                                if (String(target.source ?? '') !== 'model') return false;
+                                const flags = judgePromiseCapture(sentence, {
+                                    context: '',
+                                    known: [],
+                                    book: PROMISE_BOOK_USER,
+                                }).flags;
+                                const nextContent = promiseContentWithFlags(target.content, flags);
+                                // ★ 即使内容没变（这句本来就没有标记）也**要**改来源 ——
+                                //   来源从「我记的」变成「机器从你的话里抓到的承诺」才是这次的重点。
+                                await ledger.append({
+                                    goalId: sessionId,
+                                    revision: await ledger.currentRevision(sessionId),
+                                    at: Date.now(),
+                                    kind: 'owe',
+                                    reason: nextContent,
+                                    by: 'auto',
+                                    debt: {
+                                        id: String(target.id ?? ''),
+                                        type: String(target.type ?? '') === '' ? 'promise' : String(target.type),
+                                        content: nextContent,
+                                        // ★ evidence（原话）**原样保留** —— 只改显示与来源。
+                                        evidence: String(target.evidence ?? ''),
+                                        dueHint: String(target.dueHint ?? ''),
+                                        // ★ 状态不动：这一条清没清过，与这次捕获无关。
+                                        //   ★ task-145：'doing'（用户已经在做了）**也要保住** ——
+                                        //     这次补记是「改来源 / 补标记」，不是「重新开一条」；
+                                        //     把 'doing' 打回 'open' 会丢掉「用户已经动手」这件事。
+                                        status: String(target.status ?? '') === 'done'
+                                            ? 'done'
+                                            : (String(target.status ?? '') === 'doing' ? 'doing' : 'open'),
+                                        source: DEBT_PROMISE_SOURCE_USER,
+                                        check: String(target.check ?? ''),
+                                        milestone: String(target.milestone ?? ''),
+                                        anchor: target.anchor ?? null,
+                                    },
                                 });
-                                if (!verdict.passed) {
-                                    heldBack.push({ sentence, gate: verdict.gate, reason: verdict.reason });
-                                    continue;
-                                }
-                                known.add(key);
-                                const near = nearForGate;
-                                const rewritten = await rewritePromiseSentence({
-                                    sentence,
-                                    before: near.before,
-                                    after: near.after,
-                                });
-                                const readable = rewritten !== '' ? rewritten : sentence;
-                                await debts.add({
-                                    sessionId,
-                                    type: 'promise',
-                                    content: readable,
-                                    evidence: buildPromiseEvidence({
+                                return true;
+                            };
+                            // ★★ task-126：两本**分别**过闸、分别落账 ——
+                            //   同一句话用户说一次、助手说一次 ⇒ **两条都在**（互不判重）。
+                            for (const book of [PROMISE_BOOK_USER, PROMISE_BOOK_ASSISTANT]) {
+                                // 这一本的原文（取前后文、判语境都要用它）。
+                                // ★★ task-137：助手那份是**回复正文**（replyBody），不是含思考的全量。
+                                const sourceText = book === PROMISE_BOOK_USER ? userTurnText : replyBody;
+                                const known = knownByBook[book];
+                                for (const rawSentence of capturedByBook[book]) {
+                                    // ★★ t50 逗号分句：候选句把两件事粘在一起时，只取第一句
+                                    //   （「这个先放着，我现在有事」→ 只要「这个先放着」，不粘借口）。
+                                    const sentence = pickPromiseClause(rawSentence);
+                                    const key = sentence.replace(/\s+/gu, '');
+                                    if (known.has(key)) {
+                                        // ★★ task-137：这一句**已经在这本账本里了**。
+                                        //   · 用户本册且是**模型先记的** ⇒ 不静默跳过：
+                                        //     在已有那一条上补标记、改来源（不新增第二条）。
+                                        //   · 其余（助手本册 / 规则层自己记的）⇒ 照旧跳过。
+                                        if (book === PROMISE_BOOK_USER) {
+                                            await markExistingPromiseEntry({ key, sentence });
+                                        }
+                                        continue;
+                                    }
+                                    // ★★ task-137：助手在正文里**引用账本里已有欠账**来说明情况
+                                    //   （例：`"我们明天把那个跑一下" already d3`）⇒ 那句不是它的新承诺。
+                                    //   ★ 判据在 src/debts.js 的 promiseQuotesExistingDebt()：
+                                    //     去掉空白与标点后，候选句**严格更长**且包含某条已有欠账的原话/内容。
+                                    //   ★ 只作用于**助手本册** —— 用户本册的判重仍由 G6 与同组种子管。
+                                    if (book === PROMISE_BOOK_ASSISTANT
+                                        && promiseQuotesExistingDebt(sentence, existingWordings)) {
+                                        continue;
+                                    }
+                                    // ★★ task-162：助手在正文里**举的例子句** —— 那不是它真许的承诺。
+                                    //   真机症状（用户 2026-12-06 截图）：面板「未完结事项」里出现一条
+                                    //   「我们明天把那个跑一下→ 那一条带（共享）」，来源标签
+                                    //   「机器从助手的话里抓到的承诺」——
+                                    //   那其实是助手在**给用户的验收清单里举的例子句**
+                                    //   （「比如说『我们明天把那个跑一下』⇒ 那一条带（共享）」）。
+                                    //   ★ 判据在 src/debts.js 的 promiseIsExampleSentence()：
+                                    //     **纯字符串规则**（不调模型、不发网络、不起异步）——
+                                    //     ① 候选句前面紧邻举例引导词（比如说/比如/例如/例：/…）；
+                                    //     ② 整句被引号包住且落在列表项/示例语境里（前面有列表记号，
+                                    //        或同一行还有 ⇒/→/例如 这类示例连接符）。
+                                    //   ★ 只作用于**助手本册** —— 用户本册一个字没动
+                                    //     （用户真说这句话 = 用户真在许诺，照常入用户本）。
+                                    //   ★ 位置在**进闸之前**：只是多一条「这不是承诺」的排除，
+                                    //     已有六道闸的判定条件一个字没改，也没有绕开任何一道闸。
+                                    if (book === PROMISE_BOOK_ASSISTANT
+                                        && promiseIsExampleSentence(sentence, sourceText)) {
+                                        continue;
+                                    }
+                                    // ★★ t48：**过六道闸才落账**。
+                                    //   没过闸的候选不进账本（用户原话：「记录得非常没意义」），
+                                    //   只丢进内存待确认区 —— 下一轮 pre-step 会注入一句
+                                    //   「疑似承诺（未入账）……如属实请用 goal_owe 记录，不实请忽略」。
+                                    //   ★ 这里刻意不调模型、不写账本、不新增 kind：判定全是纯字符串规则。
+                                    // ★★ task-126：闸的判定条件一个字没动，只是**多带一个「谁说的」**，
+                                    //   并按本子取**本子的**判重种子（两组互不判重）。
+                                    const nearForGate = promiseContextOf(sourceText, sentence);
+                                    const verdict = judgePromiseCapture(sentence, {
+                                        context: `${nearForGate.before} ${nearForGate.after}`,
+                                        known: [...known],
+                                        book,
+                                    });
+                                    if (!verdict.passed) {
+                                        heldBack.push({ sentence, gate: verdict.gate, reason: verdict.reason });
+                                        continue;
+                                    }
+                                    known.add(key);
+                                    const near = nearForGate;
+                                    const rewritten = await rewritePromiseSentence({
                                         sentence,
                                         before: near.before,
                                         after: near.after,
-                                        rewritten,
-                                    }),
-                                    source: 'auto',
-                                });
-                                added.push(readable);
+                                    });
+                                    const readable = rewritten !== '' ? rewritten : sentence;
+                                    // ★★ task-120：两个标记**落到看得见的地方**。
+                                    //   shared（集体承诺）/ noDeadline（没说什么时候做）以前只停在
+                                    //   passesPromiseGates(...).flags 上，面板上用户看不见，等于白算。
+                                    //   ★ 口径：**文字标记**（中文，固定在 content 末尾）——
+                                    //     账本结构一个字不动（不新增字段），面板直接显示 content。
+                                    // ★★ task-126：标记**只加在用户说的那一条上**（助手那条不加）。
+                                    const marked = readable + verdict.flagMarkers;
+                                    await debts.add({
+                                        sessionId,
+                                        type: 'promise',
+                                        content: marked,
+                                        evidence: buildPromiseEvidence({
+                                            sentence,
+                                            before: near.before,
+                                            after: near.after,
+                                            rewritten,
+                                        }),
+                                        // ★★ task-126：source 写「这一本是用户说的还是助手说的」。
+                                        //   · 用户说的 → 'auto'（历史值不变）；
+                                        //   · 助手说的 → 'auto-assistant'（新增取值，面板标签不一样）。
+                                        source: verdict.source,
+                                    });
+                                    added.push(marked);
+                                }
                             }
                             // ★★ t48：没过闸的候选 —— **不写账本**，只进内存待确认区。
                             //   下一轮 pre-step 注入「疑似承诺（未入账）…」，由主模型自己决定
@@ -12503,6 +12899,25 @@ export const LAST_USER_TEXT = new Map();
 
 /** 「用户这一轮说了什么」最多存多少字（卡片上是一行摘要，不是聊天记录）。 */
 export const LAST_USER_TEXT_MAX = 200;
+
+/**
+ * ★★ task-126：用户**这一轮原话的全文**（会话 id → 原文）。
+ *
+ * ★ 为什么要有这张表（与 {@link LAST_USER_TEXT} 不是一回事）：
+ *   `LAST_USER_TEXT` 只留 200 字摘要（面板卡片上显示一行），**规则层抓承诺要的是全文** ——
+ *   用户那句承诺常常在消息的**后半段**，截断了就抓不到。
+ *
+ * ★ 写入口**只有一个**：`agent/pre-step` 里判定为**人类回合**的那一处
+ *   （与 {@link LAST_USER_TEXT} 同一个判定块、同一处写入点）——
+ *   **模型没有任何工具能写这张表**，模型伪造不了「用户说过的话」。
+ *
+ * ★ 读出口**只有一个**：回合结束（`agent/turn-stopping`）的承诺捕获 —— 读完即删，
+ *   跟 `assistantBuffers` 一个生命周期（回合结束就不再留着）。
+ */
+export const LAST_USER_FULL_TEXT = new Map();
+
+/** 用户原话全文最多存多少字（够抓承诺就行；超长消息截断，截断点之后不算承诺）。 */
+export const LAST_USER_FULL_TEXT_MAX = 4000;
 
 /**
  * 「人类许可」判定（F-R1，2026-11-11 t3 · 复核单 t2 判出的 medium）。

@@ -47,6 +47,7 @@ import {
     readSyncAvailability,
 } from './state-route.js';
 import { reduceGoalState } from './ledger.js';
+import { ABSENCE_WORDING_MIN_ROUNDS } from './rules.js';
 
 /** 投影 key（宿主侧 `SessionProjectionMap` 之外的插件自有 key）。 */
 export const GOAL_CONTRACT_PROJECTION_KEY = 'goalContract';
@@ -859,6 +860,12 @@ export function buildPendingVoidPromptNotice({ entries = [], userText = '', reas
  *
  * ★ ① 用：提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用户离开了 ⇒ 才注入这一段。
  *
+ * ★★★ task-165（用户 2026-12-06 拍板，同 task-161 那道门槛）：**标题行**也分两种措辞 ——
+ *   连续 ≥ {@link ABSENCE_WORDING_MIN_ROUNDS} 轮 ⇒ 标题**原文一字不动**「【用户可能已经离开了】」；
+ *   其余时候（0/1 轮）⇒ 换成**不假设缺席**的说法「【这些提问还没等到回答】」。
+ *   ★ **只改措辞**：注入时机（1 轮没回就注入）、判据 / 闸一个都没动
+ *     （那是 T43 陪伴逻辑的判据，只有用户本人能改）。
+ *
  * @param {{entries?: any[], rounds?: number}} input
  *   `entries`：还没了结的待答条目。
  *   `rounds`：已经过去几轮没人回。
@@ -867,8 +874,17 @@ export function buildPendingVoidPromptNotice({ entries = [], userText = '', reas
 export function buildPendingAbsenceNotice({ entries = [], rounds = 1 } = {}) {
     const list = Array.isArray(entries) ? entries : [];
     const count = Number.isFinite(Number(rounds)) && Number(rounds) > 0 ? Math.floor(Number(rounds)) : 1;
+    // ★★★ task-165（用户 2026-12-06 拍板，同 task-161 那道门槛）：**标题行也**按
+    //   「挂起的问题已经连续几轮没有等到用户回答」分两种措辞 ——
+    //   - 连续 ≥ ABSENCE_WORDING_MIN_ROUNDS 轮 ⇒ 标题**原文一字不动**：「【用户可能已经离开了】」；
+    //   - 其余时候（0/1 轮）⇒ 换成**不假设缺席**的说法：「【这些提问还没等到回答】」。
+    //   ★ **只改措辞**：注入时机（1 轮没回就注入）、判据 / 闸一个都没动
+    //     （那是 T43 陪伴逻辑的判据，只有用户本人能改）。
+    //   ★ 门槛与下面结尾两行**共用同一个常量**（单一真相在 src/rules.js，不另造第二个门槛）。
+    const absenceWording = count >= ABSENCE_WORDING_MIN_ROUNDS;
+    const title = absenceWording ? '【用户可能已经离开了】' : '【这些提问还没等到回答】';
     const lines = [];
-    lines.push(`【用户可能已经离开了】你已经问了 ${count} 轮，user 还没有回话（待答清单里还有这些）：`);
+    lines.push(`${title}你已经问了 ${count} 轮，user 还没有回话（待答清单里还有这些）：`);
     let index = 0;
     for (const entry of list) {
         index += 1;
@@ -883,8 +899,17 @@ export function buildPendingAbsenceNotice({ entries = [], rounds = 1 } = {}) {
         }
         lines.push('');
     }
-    lines.push('★ 用户不在场时**别在正文里干问**（他看不到，下一轮你只会原样再问一遍，白烧 token）。');
-    lines.push('★ 继续做**不需要他拍板**的那些事；真需要他拍板的，留在待答清单里等他回来。');
+    // ★★★ 结尾两行按「已经连续几轮没等到用户回答」分两种措辞（用户 2026-12-06 拍板：
+    //   「最好了问了 2 轮我都没回答才说我不在场」）——
+    //   连续 ≥ ABSENCE_WORDING_MIN_ROUNDS 轮 ⇒ 才允许说「用户不在场」；
+    //   其余时候（0/1 轮）⇒ 用**不假设缺席**的说法（挂起来 ⇒ 问完可以继续做别的，用户回来再答）。
+    if (absenceWording) {
+        lines.push('★ 用户不在场时**别在正文里干问**（他看不到，下一轮你只会原样再问一遍，白烧 token）。');
+        lines.push('★ 继续做**不需要他拍板**的那些事；真需要他拍板的，留在待答清单里等他回来。');
+    } else {
+        lines.push('★ 需要用户拍板就用 goal_ask 挂起来，问完可以继续做别的，用户回来再答；别在正文里干问。');
+        lines.push('★ 继续做**不需要他拍板**的那些事；真需要他拍板的，留在待答清单里，他答了再往下走。');
+    }
     return lines.join('\n');
 }
 
@@ -1090,9 +1115,23 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
                 const bumped = bumpRefreshSeq(state);
                 const callId = String(data.subCallId ?? '');
                 if (callId === '') return bumped;
+                // ★★ task-127：子代理发起的**作废**也要认（与上面 `tool/call` 分支同一套）。
+                //   以前这里**只**读 questions、不读 voidCallIds ⇒ 子代理撤掉的那条
+                //   在投影里永远还是「待答」⇒ 浮窗里那条残留怎么都不消失。
+                const voidCallIds = pendingVoidCallIdsOf(data.arguments);
+                let pending = bumped.pending;
+                if (voidCallIds.length > 0) {
+                    for (const one of voidCallIds) {
+                        pending = settlePendingQuestion(pending, one, { status: PENDING_STATUS_VOIDED });
+                    }
+                }
                 const questions = pendingQuestionsOf(data.arguments);
-                if (questions === null) return bumped;
-                return { ...bumped, pending: upsertPendingQuestion(bumped.pending, callId, questions) };
+                if (questions === null) {
+                    // ★ 参数读不出问题 ⇒ 只把**作废**那条落下（没有就原样返回）。
+                    if (pending === bumped.pending) return bumped;
+                    return { ...bumped, pending };
+                }
+                return { ...bumped, pending: upsertPendingQuestion(pending, callId, questions) };
             }
             // ③' PTC 子调用**返回**：用户**还没答复** ⇒ 那条**仍然算 pending**。
             //   ★ 若连 start 都没见过（检查点恢复后只重放了 dispatch）⇒ 用这条事件里的

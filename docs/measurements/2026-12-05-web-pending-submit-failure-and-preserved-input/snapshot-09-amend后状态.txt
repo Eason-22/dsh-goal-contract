@@ -1,0 +1,178 @@
+[p1 "0.3.0 验收演练目标声明 — DeepSeek Harness" | space "goal-contract-030-web"(1): 1 managed, 0 untracked — p1* "0.3.0 验收演练目标声明 — DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=96, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=97, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=98, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=99, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=100, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=101, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=102, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=103, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=104, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=105, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=106]
+                text "0.3.0 验收演练目标声明"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=107, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=108, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=109, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=110, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=111, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=112, loc=role:tab[name="目标追踪"]]
+              text "目标追踪"
+          button "更多会话视图" [ref=113, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container
+        container
+          container
+            container
+              button "打开目标执行文档" [ref=114, loc=css:button[aria-label="打开目标执行文档"]]
+                text "目标执行文档"
+              button "打开调整记录" [ref=115, loc=css:button[aria-label="打开调整记录"]]
+                text "调整记录"
+              container "web 端 0.3.0 验收演练"
+                text "当前目标："
+                text "web 端 0.3.0 验收演练"
+              container "目标状态：进行中"
+                text "进行中"
+              container "已完成 0 / 2 条验收条目"
+                text "0/2 条"
+              button "打开设置（二审与轮次控制）" [ref=116, loc=css:button[aria-label="打开设置（二审与轮次控制）"]]
+                text "设置"
+            container
+              container
+                heading
+                  text "目标里程碑详情"
+                container
+                  container
+                    container
+                      checkbox "里程碑 / 阶段：浮窗只留未答问题" [ref=117, loc=css:input[aria-label="里程碑 / 阶段：浮窗只留未答问题"]]
+                      text "浮窗只留未答问题"
+                    container
+                      container
+                        checkbox "验收点：已答的问题不出现" [ref=118, loc=css:input[aria-label="验收点：已答的问题不出现"]]
+                        text "已答的问题不出现"
+                      container
+                        checkbox "验收点：已撤销的问题不出现" [ref=119, loc=css:input[aria-label="验收点：已撤销的问题不出现"]]
+                        text "已撤销的问题不出现"
+                      container
+                        checkbox "验收点：提交后当场消失" [ref=120, loc=css:input[aria-label="验收点：提交后当场消失"]]
+                        text "提交后当场消失"
+                  container
+                    container
+                      checkbox "里程碑 / 阶段：面板与进度条同源" [ref=121, loc=css:input[aria-label="里程碑 / 阶段：面板与进度条同源"]]
+                      text "面板与进度条同源"
+                    container
+                      container
+                        checkbox "验收点：里程碑数一致" [ref=122, loc=css:input[aria-label="验收点：里程碑数一致"]]
+                        text "里程碑数一致"
+                      container
+                        checkbox "验收点：验收点数一致" [ref=123, loc=css:input[aria-label="验收点：验收点数一致"]]
+                        text "验收点数一致"
+                  text "已完成 0/2"
+                  text "0/5 点"
+                  text "还差 2 个里程碑 / 阶段没勾"
+              container
+                heading
+                  text "未完结事项"
+                text "暂时没有"
+              container
+                heading
+                  text "目标和里程碑变更台账"
+                group "台账筛选"
+                  button [ref=124, loc=role:button[name="全部"]]
+                    text "全部"
+                  button [ref=125, loc=role:button[name="仅主代理"]]
+                    text "仅主代理"
+                  button [ref=126, loc=role:button[name="仅子代理"]]
+                    text "仅子代理"
+                container
+                  text "12-05 21:37 · 主代理 · 第 1 次"
+                  text "首次声明目标契约"
+          container
+            container
+              text "未同步"
+              text "修订 1 次"
+            container
+              text "同步目标："
+              text "本会话未开启：点输入框左侧的「追踪目标设为本会话目标」按钮才会同步。"
+              text "关掉同步只停止后续同步，不会删除或暂停已建好的原生目标。"
+        container
+          container
+            button "已创建目标，点此开启同步：本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）" [ref=127]
+              svg_root
+              text "已创建目标，点此开启同步"
+            container
+              progressindicator "0/2 项 · 0/5 点"
+              text "0/2 项 · 0/5 点"
+          container
+            container [ref=128]
+              container
+                textfield "发消息或创建任务, / 调用指令, @ 文件或对话" [ref=129, loc=role:textbox[name="发消息或创建任务, / 调用指令, @ 文件或对话"]]
+                text "发消息或创建任务, / 调用指令, @ 文件或对话"
+              container
+                container
+                  button "添加文件或调用指令" [ref=130, loc=css:button[aria-label="添加文件或调用指令"]]
+                    svg_root
+                  button "访问模式，当前：工作区内修改" [ref=131, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                    svg_root
+                    text "工作区内修改"
+                    svg_root
+                container
+                  button "选择模型，当前 DeepSeek-V4.1-Flash，推理等级 High" [ref=132, loc=css:button[aria-label="选择模型，当前 DeepSeek-V4.1-Flash，推理等级 High"]]
+                    text "DeepSeek-V4.1-Flash"
+                    text "High"
+                    svg_root
+                  button "发送消息" [ref=133, loc=css:button[aria-label="发送消息"]]
+                    svg_root
+            container
+              button "2 轮 4 步 · 306 tok/s" [ref=134, loc=css:button[aria-label="2 轮 4 步 · 306 tok/s"]]
+                svg_root
+                container
+                  text "2 轮 4 步"
+                  text "·"
+                  text "306 tok/s"
+              button "114K tok · 缓存命中 76%" [ref=135, loc=css:button[aria-label="114K tok · 缓存命中 76%"]]
+                svg_root
+                container
+                  text "114K tok"
+                  text "·"
+                  text "缓存命中 76%"
+              container
+                container "0/5 已完成"
+                text "0/5 已完成"
+              button "上下文已用 3%" [ref=136, loc=css:button[aria-label="上下文已用 3%"]]
+                svg_root
+                text "3%"
