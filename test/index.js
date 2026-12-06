@@ -30,6 +30,10 @@ import './upstream.test.mjs';
 //    从来没进过验收命令。垫片自检当时写了「目录里每份 *.test.mjs 都要被引用」，
 //    但报错被 node:test 吞成 uncaughtException、不改 fail 计数（见下面的自检改造）。
 import './stream-breaker.test.mjs';
+// ★★ task-95：取会话句柄（agents 服务要走 reflect 层，不能直接 ctx.agents）。
+import './goal-contract-session-handle.test.mjs';
+// ★★ task-99：取会话对象优先走宿主 sessions 服务（权威）+ 发布失败必须把异常原文落盘。
+import './publish-diagnostic.test.mjs';
 // ★★ 2026-11-28 真机事故：真实分片回归夹具（turn 458/459 命中、460 不命中）。
 //   日志只读；日志不在本机时用例 skip，不会把验收命令跑红。
 import './real-stream-fixture.test.mjs';
@@ -104,6 +108,8 @@ import './structured-claims.test.mjs';
 import './promise-capture.test.mjs';
 // 会话日志取证（契约第⑥条的真正数据源）：从 session.v4.jsonl.zstd 读最后一轮助手输出。
 import './sessionlog.test.mjs';
+// t98：多帧 zstd 会话日志必须逐帧读全（Node 某些版本只解第一帧 ⇒ 统计恒 0 条 ⇒ 假结论）。
+import './sessionlog-frames.test.mjs';
 // 卡住闸（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
 import './stuck.test.mjs';
 // 卡住闸的端到端接线（纯逻辑单测证明不了「事件接对了没有」）。
@@ -372,6 +378,23 @@ import './no-circular-import.test.mjs';
 // ★★ t14：路由 / 操作名常量两端一致性守卫（client.js ↔ state-route.js）—— 7 条用例。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './route-path-consistency.test.mjs';
+// ★★ 2026-12-05 发 0.3.0 前垫片自检发现漏引，补上；此前一直没进验收命令（T43 提问卡陪伴逻辑：用户在场作废 / 正文答复识别 / 撤问 / 用户离开提醒，6 条用例）。
+import './companion-logic.test.mjs';
+// ★★ 2026-12-05 发 0.3.0 前垫片自检发现漏引，补上；此前一直没进验收命令（多条证据里某条失败要把那条命令的真实输出带给模型 + 输出上限截断说明，5 条用例）。
+import './multi-evidence-output.test.mjs';
+// ★★ 2026-12-05 发 0.3.0 前垫片自检发现漏引，补上；此前一直没进验收命令（面板读数与进度条读数必须完全相等，2026-12-05 新加的 8 条用例）。
+import './progress-count-parity.test.mjs';
+// ★★ task-102：对外说明「读数句」守卫 —— README.md / README.en.md / CHANGELOG.md 里
+//   带读数的句子必须能对上一份 docs/measurements/ 下的实测记录，对不上就红并点名是哪一句。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './measurements-claims.test.mjs';
+// ★★ 2026-12-06：会话事件那条链换掉之后（不再往会话日志写自定义事件）：
+//   ① 「待答结算」落插件自己的状态文件：**一个会话一份**（pending-settle/<会话id>.json）
+//      + readPendingEntries 合并 + 清理（会话目录不在了才删）+ 文件名安全 + answer 不截断（24 条用例）。
+//   ② 面板的「刷新信号」refreshSeq：变了才重新取数、**不许轮询**（12 条用例）。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './pending-settle-file.test.mjs';
+import './panel-refresh-signal.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

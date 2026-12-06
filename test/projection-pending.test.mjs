@@ -171,18 +171,9 @@ test('★ pending：**无关事件**一律返回**同一个 state 引用**（===
             type: 'user/message',
             data: { source: { kind: 'user-question-reply', callId: 'call-1' }, content: [{ type: 'text', text: 'A' }] },
         },
-        // ★ 答复的 callId 对不上任何一条：不认。
-        { type: 'user/message', data: { source: { kind: GOAL_QUESTION_REPLY_KIND, callId: '别的-call' }, content: [] } },
-        // ★ **工具返回**不等于用户答复（goal_ask 的返回是 {status:'pending'}）⇒ 不认。
-        {
-            type: 'tool/result',
-            data: { message: { toolCallId: 'call-1', content: [{ type: 'text', text: '{"status":"pending","callId":"call-1"}' }] } },
-        },
         // ★ PTC 子调用但**是别的工具**：不认。
         { type: 'tool/ptc-dispatch-start', data: { name: '别的工具', subCallId: 'x', arguments: '{"questions":[{"id":"q","question":"x"}]}' } },
         { type: 'tool/ptc-dispatch', data: { name: '别的工具', subCallId: 'x', content: [] } },
-        // ★ 参数解析不出来 ⇒ **不记**这一条。
-        { type: 'tool/call', data: { name: GOAL_ASK_TOOL_NAME, callId: 'call-2', arguments: '这不是 JSON' } },
         // ★ 没有 callId ⇒ 记不下来。
         { type: 'tool/call', data: { name: GOAL_ASK_TOOL_NAME, arguments: '{"questions":[{"id":"q","question":"x"}]}' } },
     ];
@@ -192,6 +183,50 @@ test('★ pending：**无关事件**一律返回**同一个 state 引用**（===
         assert.strictEqual(next, state, `★ 无关事件 ${JSON.stringify(event)} 必须返回同一个引用`);
     }
     assert.strictEqual(state.pending.length, 1, '★ 上面那一堆事件一条都不许记进清单');
+});
+
+test('★ pending：参数解析不出来 ⇒ **待答清单一条都不许记**（但调用 id 会进配对表）', () => {
+    // ★ 2026-12-06（task-1）：`tool/call` 里的 goal 工具调用会先把 callId 记进
+    //   **配对表**（`tool/result` 本身没有工具名 ⇒ 只能靠 callId 配对），
+    //   所以状态引用**会变**；但**待答清单一条都不许多**。
+    const state = fold([askEvent('call-1', [{ id: 'q1', question: '做哪一件？' }])]);
+    const after = definition.apply(state, {
+        type: 'tool/call',
+        data: { name: GOAL_ASK_TOOL_NAME, callId: 'call-2', arguments: '这不是 JSON' },
+    });
+    assert.strictEqual(after.pending.length, 1, '★ 解析不出来 ⇒ 不许多记一条待答问题');
+    assert.strictEqual(after.pending[0].callId, 'call-1', '★ 还是原来那一条');
+    assert.strictEqual(after.refreshSeq, state.refreshSeq, '★ 解析不出来 ⇒ 不刷新（还没跑完）');
+    assert.ok(Array.isArray(after.goalCallIds), '★ 配对表是数组');
+    assert.ok(after.goalCallIds.includes('call-2'), '★ 这次调用的 callId 记进配对表（给 tool/result 配对用）');
+});
+
+test('★ pending：**工具返回**（tool/result）≠ 用户答复 ⇒ 待答清单**一条都不许动**', () => {
+    // ★ 2026-12-06（task-1）：`tool/result` 现在是**刷新信号**（goal 工具跑完了 ⇒ 该刷新），
+    //   但它**不是**用户答复 ⇒ 待答清单必须原样保留。
+    const state = fold([askEvent('call-1', [{ id: 'q1', question: '做哪一件？' }])]);
+    const after = definition.apply(state, {
+        type: 'tool/result',
+        data: { message: { toolCallId: 'call-1', content: [{ type: 'text', text: '{"status":"pending","callId":"call-1"}' }] } },
+    });
+    assert.strictEqual(after.pending.length, 1, '★ 还是一条（不许因为工具返回就撤掉）');
+    assert.strictEqual(after.pending[0].callId, 'call-1', '★ 还是那一条');
+    assert.strictEqual(after.pending[0].status, 'pending', '★★ 仍然算待答（工具返回 ≠ 用户答复）');
+    assert.strictEqual(after.refreshSeq, state.refreshSeq + 1, '★ 工具返回 ⇒ 刷新信号 +1（面板要重新取数）');
+});
+
+test('★ pending：答复的 callId 对不上任何一条 ⇒ 清单**一条都不许动**（但刷新信号要动）', () => {
+    // ★ 用户答复了（哪怕认不出是哪一条）⇒ 面板要重新取数 ⇒ 刷新信号 +1；
+    //   但**待答清单不许凭空改**（不许把不相干的一条撤掉）。
+    const state = fold([askEvent('call-1', [{ id: 'q1', question: '做哪一件？' }])]);
+    const after = definition.apply(state, {
+        type: 'user/message',
+        data: { source: { kind: GOAL_QUESTION_REPLY_KIND, callId: '别的-call' }, content: [] },
+    });
+    assert.strictEqual(after.pending.length, 1, '★ 还是一条');
+    assert.strictEqual(after.pending[0].callId, 'call-1', '★ 还是那一条（不许被不相干的答复撤掉）');
+    assert.strictEqual(after.pending[0].status, 'pending', '★ 仍然算待答');
+    assert.strictEqual(after.refreshSeq, state.refreshSeq + 1, '★ 用户答复了 ⇒ 刷新信号 +1');
 });
 
 // ── ④ 同一批事件重新 fold ⇒ 同样结果（重启语义） ───────────────────────────
@@ -225,10 +260,10 @@ test('★ pending：`goal-contract/state` 事件**保留**已有的 pending（�
 
 // ── ⑤ stateVersion = 2 ─────────────────────────────────────────────────────
 
-test('★ pending：stateVersion = 2（状态里多了 pending 字段 ⇒ 检查点要失效重来）', () => {
-    assert.strictEqual(definition.stateVersion, 2, '★ stateVersion 必须是 2');
+test('★ pending：stateVersion = 3（状态里多了 pending / refreshSeq / goalCallIds ⇒ 检查点要失效重来）', () => {
+    assert.strictEqual(definition.stateVersion, 3, '★ stateVersion 必须是 3');
     assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ 与导出的常量一致');
-    assert.strictEqual(GOAL_CONTRACT_STATE_EVENT_TYPE, 'goal-contract/state', '★ 会话事件 type 不变');
+    assert.strictEqual(GOAL_CONTRACT_STATE_EVENT_TYPE, 'goal-contract/state', '★ 历史事件 type 不变（老日志还要能折叠）');
 });
 
 // ── ⑥ 指纹**不含** pending ────────────────────────────────────────────────
@@ -301,10 +336,14 @@ test('★ pending：PTC 子调用**返回**（tool/ptc-dispatch）⇒ 那条**�
     let state = fold([ptcStartEvent('sub-1', questions)]);
     const before = state;
     const after = definition.apply(state, ptcDispatchEvent('sub-1', questions));
-    // ★★★ 状态没变（用户还没答复）⇒ 返回**同一个引用**（零下游开销）。
-    assert.strictEqual(after, before, '★ 子调用返回了但用户还没答复 ⇒ 状态没变 ⇒ 同一个引用');
+    // ★ 2026-12-06（task-1）：PTC 子调用**是宿主已知事件** ⇒ 它是**刷新信号**
+    //   （面板要重新取数），所以状态引用**会变**；
+    //   但**待答清单一条都不许变**（用户还没答复 ⇒ 那条仍然挂着）。
+    assert.notStrictEqual(after, before, '★ PTC 子调用返回 ⇒ 刷新信号 +1 ⇒ 状态引用会变');
+    assert.strictEqual(after.refreshSeq, before.refreshSeq + 1, '★ 刷新信号 +1');
     assert.strictEqual(after.pending[0].status, 'pending', '★ ★★★ 仍然算待答（空转哨兵要看得见它）');
     assert.strictEqual(after.pending.length, 1, '★ 不许多记一条');
+    assert.strictEqual(after.pending[0].callId, 'sub-1', '★ 还是那一条');
 });
 
 test('★ pending：PTC 子调用**只有 dispatch 没有 start** ⇒ 用 dispatch 里的参数补记一条', () => {

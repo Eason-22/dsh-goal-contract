@@ -36,7 +36,6 @@
  *   zod 也拿不到？本仓 profile 里没有 zod 时，本文件退到宽松 schema（见 {@link permissiveSchema}）。
  */
 
-import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
@@ -59,8 +58,16 @@ export const GOAL_CONTRACT_STATE_EVENT_TYPE = 'goal-contract/state';
  * 投影的 stateVersion（检查点失效用；改了状态字段或折叠语义才抬）。
  *
  * ★ 2026-12-04（task-11）：1 → 2 —— 状态里多了 `pending`（待答问题清单）。
+ * ★ 2026-12-06（task-1）：2 → 3 —— 状态里多了两个字段：
+ *   `refreshSeq`（面板刷新信号计数）与 `goalCallIds`（`tool/call` → `tool/result`
+ *   的 callId 配对表）。**改了状态字段就必须抬版本号**（本注释里写的就是这条规矩）。
+ *   ★ 抬版本号**不会**让会话打不开：老检查点行（ver=2）形状对不上 ⇒ 宿主
+ *   `restoreFloor()` 把回放起点退回 0（`dsh-session-projection/src/index.ts:637-647`
+ *   —— 版本对不上时 `need = 0`）⇒ 整份日志重折一遍；
+ *   而 `restore()` 只在 `baseSeq > 0` 时才抛「重读」错（`index.ts:731-735`），
+ *   这里的 baseSeq 恰好是 0 ⇒ **不抛**。
  */
-export const GOAL_CONTRACT_STATE_VERSION = 2;
+export const GOAL_CONTRACT_STATE_VERSION = 3;
 
 /**
  * ★★ 本插件**自己**的提问工具名（服务端注册于 src/index.js 的 `goal_ask` 探路工具）。
@@ -78,6 +85,40 @@ export const GOAL_ASK_TOOL_NAME = 'goal_ask';
  *     这样两份投影各认各的，不会互相误判。
  */
 export const GOAL_QUESTION_REPLY_KIND = 'goal-question-reply';
+
+/**
+ * ★★ 「该刷新了」——**改了目标状态**的工具名清单（2026-12-06，task-1）。
+ *
+ * ★ 为什么有这一份：面板的自动刷新原来靠插件自己写的 `goal-contract/state`
+ *   会话事件；那条事件**已经停写**（自定义事件类型不在宿主已知清单里 ⇒
+ *   整份会话日志拒绝解释 ⇒ 会话打不开，见 `publish()` 里的早退）。
+ *   ⇒ 改成靠**宿主已知事件**发信号：这些工具一被调用，目标状态就变了。
+ *
+ * ★ `goal_query` **不在**这份清单里：它是只读查询，不改状态 ⇒ 不该触发刷新。
+ *
+ * ★ 清单里的名字都是宿主自己注册的目标工具；本插件自己那只提问工具
+ *   也是 `goal_ask`（见 {@link GOAL_ASK_TOOL_NAME}）。
+ *
+ * @type {readonly string[]}
+ */
+export const GOAL_REFRESH_TOOL_NAMES = Object.freeze([
+    'goal_lifecycle',
+    'goal_contract',
+    'goal_item',
+    'goal_todo',
+    'goal_ask',
+    'goal_claim',
+]);
+
+/**
+ * 这个工具名算不算「改了目标状态」（该触发刷新）。
+ *
+ * @param {unknown} name 工具名。
+ * @returns {boolean} 算 ⇒ true。
+ */
+export function isGoalRefreshToolName(name) {
+    return typeof name === 'string' && GOAL_REFRESH_TOOL_NAMES.includes(name);
+}
 
 /** 宿主没有 `sessionProjections` 时**只 warn 一次**（模块级标记，避免刷屏）。 */
 let missingProjectionsWarned = false;
@@ -352,17 +393,35 @@ const zod = await loadZod();
 /**
  * 造投影要用的两个 schema。
  *
- * ★ 状态 schema 描述两个字段：`payload`（完整状态）与 `pending`（待答问题清单）；
+ * ★ 状态 schema 描述四个字段：`payload`（完整状态）、`pending`（待答问题清单）、
+ *   `refreshSeq`（面板刷新信号计数）、`goalCallIds`（`tool/call` → `tool/result`
+ *   的 callId 配对表）；
  *   视图 schema 放行任意 JSON —— 视图内容就是 `buildStatePayload()` 的结果
  *   （形状由那边定），这里再抄一份只会造成两份真相（那边改了这边就红）。
+ *
+ * ★★ 新增的两个字段**必须可选**（2026-12-06，task-1）：
+ *   宿主恢复检查点时真的会调 `def.stateSchema.parse(row.val)`
+ *   （`dsh-session-projection/src/index.ts:676` 与 `:738`）——
+ *   zod 的 `z.object` 会**剥掉没声明的键**（不声明 ⇒ `refreshSeq` 会被吃掉），
+ *   而声明成**必填**又会让**老检查点行**（ver=2，没有这两个字段）解析失败 ⇒ 抛错。
+ *   ⇒ 声明成 `.optional()`：老行照样解析得过，新行两个字段都留得住。
  *
  * @param {any} [z] zod 构造器；不给就退到宽松 schema。
  * @returns {{stateSchema: any, viewSchema: any}}
  */
 export function buildProjectionSchemas(z = null) {
     if (z && typeof z.object === 'function' && typeof z.any === 'function') {
+        const optionalNumber = typeof z.number === 'function' ? z.number().optional() : z.any().optional();
+        const optionalStrings = typeof z.array === 'function' && typeof z.string === 'function'
+            ? z.array(z.string()).optional()
+            : z.any().optional();
         return {
-            stateSchema: z.object({ payload: z.any(), pending: z.any() }),
+            stateSchema: z.object({
+                payload: z.any(),
+                pending: z.any(),
+                refreshSeq: optionalNumber,
+                goalCallIds: optionalStrings,
+            }),
             viewSchema: z.any(),
         };
     }
@@ -830,6 +889,87 @@ export function buildPendingAbsenceNotice({ entries = [], rounds = 1 } = {}) {
 }
 
 /**
+ * 读状态里的「刷新信号」计数（老状态没有这个字段 ⇒ 0）。
+ *
+ * @param {unknown} state 投影状态。
+ * @returns {number} 计数（≥ 0 的整数）。
+ */
+export function refreshSeqOf(state) {
+    if (!state || typeof state !== 'object') return 0;
+    const value = state.refreshSeq;
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+/**
+ * 读状态里「已经发起、还没回来的 goal 工具调用」的 callId 清单。
+ *
+ * @param {unknown} state 投影状态。
+ * @returns {string[]} callId 清单（永远给回一个数组）。
+ */
+export function goalCallIdsOf(state) {
+    if (!state || typeof state !== 'object') return [];
+    const list = state.goalCallIds;
+    if (!Array.isArray(list)) return [];
+    return list.filter((one) => typeof one === 'string' && one !== '');
+}
+
+/**
+ * 把「刷新计数」加 1（**新状态**）。
+ *
+ * @param {any} state 投影状态。
+ * @returns {any} 新状态（`refreshSeq` + 1）。
+ */
+function bumpRefreshSeq(state) {
+    return { ...state, refreshSeq: refreshSeqOf(state) + 1 };
+}
+
+/**
+ * 从 `tool/result` 事件里读出**这次调用是谁**（callId）。
+ *
+ * ★★ 为什么 `tool/result` 读不出**工具名**（2026-12-06 实测宿主源码，不是猜的）：
+ *   - 宿主 `dsh-session/src/types.ts:383-393`：`'tool/result'` 的 data 只有
+ *     `{ turn, step, message, error?, meta? }` —— **既没有 `name` 也没有 `callId`**；
+ *   - 宿主 `dsh-llm/src/message.ts:173-180`：`ToolResultMessage` 只有
+ *     `{ role, source, toolCallId, isError? }` —— 也**没有工具名**。
+ *   ⇒ 工具名只在**配对的那条** `tool/call` 上（宿主 `types.ts:369`：
+ *     `{ turn, step, callId, name, arguments }`）。
+ *   ⇒ 本投影的办法：**在 `tool/call` 时先把 callId 记住**，到 `tool/result` 时对回去。
+ *     宿主自己就是这么配对的（`dsh-session/src/index.ts:377-385`：
+ *     `message.toolCallId` 必须等于 `message.source.callId`，否则宿主当场抛错），
+ *     而 `types.ts:366-368` 的注释写明「`callId` pairs the call with its `tool/result`」。
+ *
+ * @param {any} data `tool/result` 事件的 data。
+ * @returns {string} callId（读不到 ⇒ 空串）。
+ */
+function toolResultCallIdOf(data) {
+    const message = data && typeof data === 'object' ? data.message : null;
+    if (!message || typeof message !== 'object') return '';
+    const source = message.source;
+    if (source && typeof source === 'object' && source.kind === 'tool' && typeof source.callId === 'string') {
+        return source.callId;
+    }
+    return typeof message.toolCallId === 'string' ? message.toolCallId : '';
+}
+
+/**
+ * 记住「这次 `tool/call` 调的是 goal 工具」（**只记 callId，不刷新**）。
+ *
+ * ★ 不是 goal 工具 ⇒ **原样返回同一个 state 引用**（官方硬要求：零下游开销）。
+ *
+ * @param {any} state 投影状态。
+ * @param {string} toolName 工具名。
+ * @param {string} callId 调用 id。
+ * @returns {any} 新状态，或**同一个引用**。
+ */
+function rememberGoalCall(state, toolName, callId) {
+    if (!isGoalRefreshToolName(toolName)) return state;
+    if (callId === '') return state;
+    const ids = goalCallIdsOf(state);
+    if (ids.includes(callId)) return state;
+    return { ...state, goalCallIds: [...ids, callId] };
+}
+
+/**
  * 造 goalContract 投影的定义（**纯函数**，不碰宿主 —— 好测）。
  *
  * @param {{z?: any}} [options] `z`：zod 构造器（不给就用模块加载时解析好的那一份）。
@@ -843,6 +983,7 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
      */
     let lastPayloadRef = null;
     let lastPendingRef = null;
+    let lastRefreshSeqRef = null;
     let lastViewValue = null;
     return {
         key: GOAL_CONTRACT_PROJECTION_KEY,
@@ -850,7 +991,14 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
         stateVersion: GOAL_CONTRACT_STATE_VERSION,
         // 空日志的初始状态：还没有任何 `goal-contract/state` 事件 ⇒ payload 为 null；
         // 也没有任何提问 ⇒ 待答问题清单是空的。
-        init: (_header, _inheritedEventCount) => ({ payload: null, pending: [] }),
+        // ★ `refreshSeq` = 面板刷新信号计数（宿主已知事件一命中就 +1）；
+        //   `goalCallIds` = 已经发起、还没回来的 goal 工具 callId（配对表）。
+        init: (_header, _inheritedEventCount) => ({
+            payload: null,
+            pending: [],
+            refreshSeq: 0,
+            goalCallIds: [],
+        }),
         /**
          * 折叠一条会话事件。
          *
@@ -858,16 +1006,26 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
          *   引用没变 ⇒ 宿主判定「零下游开销」（不重发、不重算视图）。
          *   所以这里**一个字段都不新建**，直接 `return state`。
          *
-         * ★ 本插件只认**四件事**（其余事件一律原样返回）：
-         *   ① `goal-contract/state`     —— 自己写的完整状态 ⇒ 更新 payload（pending 原样留着）。
-         *   ② `tool/call`（`goal_ask`） —— 发起提问 ⇒ 新增一条待答问题。
-         *   ③ PTC 子调用（`goal_ask`）  —— 同样算发起提问（id 用 `subCallId`）。
-         *   ④ `user/message`（`goal-question-reply`） —— 用户答复 ⇒ 那条标成已答。
+         * ★ 本插件认**九件事**（其余事件一律原样返回）：
+         *   ① `goal-contract/state`     —— **历史**事件（老日志兼容，**不再依赖它**）
+         *                                   ⇒ 更新 payload（pending 原样留着）。
+         *   ② `tool/call`               —— 发起提问（`goal_ask`）⇒ 记一条待答问题；
+         *                                   其它 goal 工具 ⇒ **只记住 callId**（给 ③ 配对）。
+         *   ③ `tool/result`             —— goal 工具跑完了 ⇒ **刷新信号 +1**。
+         *   ④ PTC 子调用（`goal_ask`）  —— 同样算发起提问（id 用 `subCallId`）**并刷新**。
+         *   ⑤ `user/message`（`goal-question-reply`） —— 用户答复 ⇒ 那条标成已答**并刷新**。
+         *   ⑥ `goal/change`             —— 宿主原生目标变更 ⇒ **刷新**。
+         *   ⑦ `turn/end`                —— 每轮结束兜底（插件后台记账在这一轮落定）⇒ **刷新**。
+         *   ⑧ `goal-contract/pending-settle` —— **历史**事件（老日志兼容）⇒ 那条标成已答/作废。
+         *
+         * ★ 刷新信号是**计数**（`refreshSeq`），不是布尔：面板只要看见数字变了
+         *   就去重取状态（视图引用变了 ⇒ 宿主才会把新视图推下去）。
          */
         apply: (state, event) => {
             if (!event || typeof event !== 'object') return state;
             const type = event.type;
-            // ① 自己写的完整状态：照旧更新 payload（**pending 原样保留**）。
+            // ① 自己写的完整状态（**历史**事件，老日志兼容；**不再依赖它**）：
+            //   照旧更新 payload（**pending 原样保留**）。
             if (type === GOAL_CONTRACT_STATE_EVENT_TYPE) {
                 return { ...state, payload: event.data ?? null };
             }
@@ -875,14 +1033,19 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
             if (type === 'tool/call') {
                 const data = event.data;
                 if (!data || typeof data !== 'object') return state;
-                if (data.name !== GOAL_ASK_TOOL_NAME) return state;
+                const toolName = String(data.name ?? '');
                 const callId = String(data.callId ?? '');
-                if (callId === '') return state;
+                // ★★ 记住「这次调的是 goal 工具」—— `tool/result` 事件本身**不带工具名**
+                //   （见 {@link toolResultCallIdOf} 里抄的宿主源码行号），
+                //   只能靠 callId 跟它配对。★ 不是 goal 工具 ⇒ 原样返回**同一个引用**。
+                const base = rememberGoalCall(state, toolName, callId);
+                if (toolName !== GOAL_ASK_TOOL_NAME) return base;
+                if (callId === '') return base;
                 // ★★ T43：这次调用也可能带了 `voidCallIds` —— 模型自己作废挂起的问题
                 //   （抽取模型判不出来时，注入的提示让模型走这条路）。
                 //   作废与提问可以同一次调用里一起给。
                 const voidCallIds = pendingVoidCallIdsOf(data.arguments);
-                let pending = state.pending;
+                let pending = base.pending;
                 if (voidCallIds.length > 0) {
                     for (const one of voidCallIds) {
                         pending = settlePendingQuestion(pending, one, { status: PENDING_STATUS_VOIDED });
@@ -891,36 +1054,65 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
                 const questions = pendingQuestionsOf(data.arguments);
                 // ★ 参数读不出来 ⇒ **不记**（宁可少一条，也不记一条坏数据）。
                 if (questions === null) {
-                    if (pending === state.pending) return state;
-                    return { ...state, pending };
+                    if (pending === base.pending) return base;
+                    return { ...base, pending };
                 }
-                return { ...state, pending: upsertPendingQuestion(pending, callId, questions) };
+                return { ...base, pending: upsertPendingQuestion(pending, callId, questions) };
+            }
+            // ②' ★ `tool/result`：这次调用**跑完了** ⇒ **该刷新了**。
+            //   ★ 这条事件**没有工具名** ⇒ 靠 ② 记下的 callId 配对（宿主就是这么配的：
+            //     `dsh-session/src/index.ts:383-385` —— `message.toolCallId` 必须等于
+            //     `message.source.callId`）。配不上 ⇒ 原样返回**同一个引用**。
+            if (type === 'tool/result') {
+                const data = event.data;
+                if (!data || typeof data !== 'object') return state;
+                const callId = toolResultCallIdOf(data);
+                if (callId === '') return state;
+                const ids = goalCallIdsOf(state);
+                if (!ids.includes(callId)) return state;
+                return {
+                    ...state,
+                    goalCallIds: ids.filter((one) => one !== callId),
+                    refreshSeq: refreshSeqOf(state) + 1,
+                };
             }
             // ③ PTC 子调用**发起**：同样是提问，id 用 `subCallId`（客户端那边也是这个 id）。
             if (type === 'tool/ptc-dispatch-start') {
                 const data = event.data;
                 if (!data || typeof data !== 'object') return state;
-                if (data.name !== GOAL_ASK_TOOL_NAME) return state;
+                const toolName = String(data.name ?? '');
+                if (toolName !== GOAL_ASK_TOOL_NAME) {
+                    // ★ 不是提问的 goal 工具子调用 ⇒ 只是「该刷新了」。
+                    if (!isGoalRefreshToolName(toolName)) return state;
+                    return bumpRefreshSeq(state);
+                }
+                // ★ `goal_ask` 子调用 ⇒ 既刷新，又记一条待答问题。
+                const bumped = bumpRefreshSeq(state);
                 const callId = String(data.subCallId ?? '');
-                if (callId === '') return state;
+                if (callId === '') return bumped;
                 const questions = pendingQuestionsOf(data.arguments);
-                if (questions === null) return state;
-                return { ...state, pending: upsertPendingQuestion(state.pending, callId, questions) };
+                if (questions === null) return bumped;
+                return { ...bumped, pending: upsertPendingQuestion(bumped.pending, callId, questions) };
             }
             // ③' PTC 子调用**返回**：用户**还没答复** ⇒ 那条**仍然算 pending**。
-            //   ★ 状态没变 ⇒ 返回**同一个引用**（零下游开销）。
             //   ★ 若连 start 都没见过（检查点恢复后只重放了 dispatch）⇒ 用这条事件里的
             //     arguments 补记一条（官方 userQuestions 投影也是从 dispatch 读参数）。
             if (type === 'tool/ptc-dispatch') {
                 const data = event.data;
                 if (!data || typeof data !== 'object') return state;
-                if (data.name !== GOAL_ASK_TOOL_NAME) return state;
+                const toolName = String(data.name ?? '');
+                if (toolName !== GOAL_ASK_TOOL_NAME) {
+                    if (!isGoalRefreshToolName(toolName)) return state;
+                    return bumpRefreshSeq(state);
+                }
+                // ★ `goal_ask` 子调用返回 ⇒ 刷新 + 补记待答问题。
+                const bumped = bumpRefreshSeq(state);
                 const callId = String(data.subCallId ?? '');
-                if (callId === '') return state;
-                if (pendingListOf(state.pending).some((item) => item?.callId === callId)) return state;
+                if (callId === '') return bumped;
+                if (pendingListOf(bumped.pending).some((item) => item?.callId === callId)) return bumped;
                 const questions = pendingQuestionsOf(data.arguments);
-                if (questions === null) return state;
-                return { ...state, pending: upsertPendingQuestion(state.pending, callId, questions) };
+                if (questions === null) return bumped;
+                return { ...bumped, pending: upsertPendingQuestion(bumped.pending, callId, questions) };
             }
             // ④ 用户答复：来源标记是**本插件自己**的那一份。
             if (type === 'user/message') {
@@ -928,22 +1120,30 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
                 const source = data && typeof data === 'object' ? data.source : null;
                 if (!source || typeof source !== 'object') return state;
                 if (source.kind !== GOAL_QUESTION_REPLY_KIND) return state;
+                // ★ 用户答复了 ⇒ **该刷新了**（哪怕下面匹配不到待答问题，也要刷）。
+                const bumped = bumpRefreshSeq(state);
                 const callId = String(source.callId ?? '');
-                if (callId === '') return state;
-                const list = pendingListOf(state.pending);
+                if (callId === '') return bumped;
+                const list = pendingListOf(bumped.pending);
                 // 匹配不到任何一条 ⇒ 原样返回（别凭空造一条）。
-                if (!list.some((item) => item?.callId === callId)) return state;
+                if (!list.some((item) => item?.callId === callId)) return bumped;
                 const answer = pendingAnswerOf(data.content);
                 return {
-                    ...state,
+                    ...bumped,
                     pending: list.map((item) => (
                         item?.callId === callId ? { ...item, status: 'answered', answer } : item
                     )),
                 };
             }
-            // ⑤ ★★★ T43：**系统判定**用户在场 → 那条待答问题了结（正文答复被认出）。
+            // ⑤ ★ `goal/change`：宿主原生目标变更 ⇒ **该刷新了**。
+            if (type === 'goal/change') return bumpRefreshSeq(state);
+            // ⑥ ★ `turn/end`：每轮结束兜底 —— 插件后台记账（待对账、自动核对）
+            //   都在这一轮里落定 ⇒ 每轮结束都刷一次（不漏「没调工具也在改状态」的情况）。
+            if (type === 'turn/end') return bumpRefreshSeq(state);
+            // ⑦ ★★★ T43：**系统判定**用户在场 → 那条待答问题了结（正文答复被认出）。
             //   事件由服务端写（src/index.js 的陪伴逻辑）：正文里用户回了话，
             //   抽取模型认出「这句话回答的就是这条」⇒ 直接标已答（不需要模型主动调工具）。
+            //   ★ **历史**事件（那条自定义事件已经停写）—— 保留是为了老日志还能读。
             if (type === GOAL_PENDING_SETTLE_EVENT_TYPE) {
                 const data = event.data;
                 if (!data || typeof data !== 'object') return state;
@@ -961,25 +1161,35 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
                     pending: settlePendingQuestion(list, callId, { status, answer }),
                 };
             }
-            // ⑥ 其余一切事件：原样返回**同一个引用**。
+            // ⑧ 其余一切事件：原样返回**同一个引用**。
             return state;
         },
         // 客户端视图：payload 本身就是完整状态（顶层字段一个字不改），
-        // **再挂上待答问题的稳定摘要**（pendingCount + 每条的 callId/status/标题）。
+        // **再挂上**两样东西：
+        //   ① `refreshSeq` —— **刷新信号**（面板看见它变了就去重取状态）；
+        //   ② 待答问题的稳定摘要（pendingCount + 每条的 callId/status/标题）。
+        // ★ 视图形状：payload 的字段（`revision` / `contract` / `entries`）**原样保留**，
+        //   `refreshSeq` 是**新增**字段（与现有字段并存）。
         wire: {
             viewSchema,
             view: (state) => {
                 const payload = state && typeof state === 'object' ? state.payload ?? null : null;
                 const list = pendingListOf(state && typeof state === 'object' ? state.pending : null);
-                // ★ 没有待答问题时，视图**就是 payload 本身**（同一个引用）：
-                //   既有契约（客户端读 `view.contract` / `view.entries` / `view.revision`）
-                //   一个字都不动 —— 视图形状变了面板会空。
-                if (list.length === 0) return payload;
-                if (payload === lastPayloadRef && list === lastPendingRef) return lastViewValue;
+                const refreshSeq = refreshSeqOf(state);
+                // ★ 视图缓存（**只为引用稳定**，内容不变就不重建对象）：
+                //   宿主按「视图引用变了没有」决定要不要重推。
+                //   ★ `refreshSeq` 也在缓存键里 —— 它变了 ⇒ 视图引用变了 ⇒
+                //   宿主才会把新视图推给客户端（这正是刷新信号要的效果）。
+                if (payload === lastPayloadRef && list === lastPendingRef && refreshSeq === lastRefreshSeqRef) {
+                    return lastViewValue;
+                }
                 const base = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
-                const view = { ...base, ...pendingSummaryOf(list) };
+                const view = list.length === 0
+                    ? { ...base, refreshSeq }
+                    : { ...base, ...pendingSummaryOf(list), refreshSeq };
                 lastPayloadRef = payload;
                 lastPendingRef = list;
+                lastRefreshSeqRef = refreshSeq;
                 lastViewValue = view;
                 return view;
             },
@@ -1327,6 +1537,91 @@ export function goalContractStateFingerprint(payload) {
 }
 
 /**
+ * 取会话当前的序号（宿主 `Session.seq` = 日志长度 = 下一条事件的落位）。
+ *
+ * ★ 拿不到就返回 null（宿主会话对象不保证有这个字段）——
+ *   拿不到时**不能**用它判「落地没落地」，只能退回看 append 的返回值。
+ *
+ * @param {any} session 宿主会话对象。
+ * @returns {number|null} 序号；拿不到返回 null。
+ */
+export function sessionSeqOf(session) {
+    const seq = session?.seq;
+    return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
+}
+
+/**
+ * 判断一次 `session.append(type, data)` **真的落地了**没有。
+ *
+ * ★ 判据是对着宿主 `dsh-session` 的实现核出来的（不是猜的）：
+ *   · 宿主 `append(type, data, ...opts)`：type 是字符串 ⇒ 写一条并**返回那条事件**
+ *     （`{type, seq, time, data}`）；type 不是字符串 ⇒ 被当成「批量追加的入参数组」，
+ *     `inputs.length` 是 undefined ⇒ `Array.from({ length: undefined })` 得到**空数组**
+ *     ⇒ **一条都不写、也不抛错**，返回的是空数组。
+ *   · 宿主事件**没有 id 字段** —— 事件的唯一标识是宿主自己分配的 `seq`。
+ *   · 所以「落地」= 返回值是一条**真事件**（不是空数组），且它的 `seq` 是数字。
+ *
+ * @param {any} appended `session.append(...)` 的返回值。
+ * @param {string} expectedType 期望写进去的事件类型。
+ * @returns {boolean} 落地了返回 true。
+ */
+export function didSessionAppendLand(appended, expectedType) {
+    if (!appended || typeof appended !== 'object' || Array.isArray(appended)) return false;
+    if (typeof expectedType === 'string' && appended.type !== expectedType) return false;
+    return typeof appended.seq === 'number' && Number.isFinite(appended.seq);
+}
+
+/**
+ * 「读状态失败」诊断日志的**文件名**。
+ *
+ * ★ 与 src/index.js 的 `APPLY_ERROR_LOG_NAME` **是同一个文件** ——
+ *   本插件所有「这一步炸了」的诊断都聚到这一个文件里，排查时只翻一个地方。
+ *
+ * @type {string}
+ */
+export const PUBLISH_ERROR_LOG_NAME = 'apply-error.log';
+
+/**
+ * 把一次「读状态失败」的**异常原文**追加写进磁盘（**宿主能落盘的通道**）。
+ *
+ * ★★ 为什么不能只 `logger.warn`（2026-12-05 真机事故，证据确凿）：
+ *   托管 web 实例里 `ctx.logger.warn` **一行都不落盘** ——
+ *   supervisor 日志与 `apply-error.log` 里都是 0 条，
+ *   于是「状态永远推不出去」这件事**静默失败**，没人看得到真因。
+ *   ⇒ 这一步的失败必须**自己写文件**，而且要带上**异常原文**
+ *     （错误名 + message + 完整 stack），不能只写一句「失败了」。
+ *
+ * @param {string} stateDir 状态目录（诊断文件写在这儿；空串 ⇒ 写不了，返回 false）。
+ * @param {{stage?: string, error?: any, detail?: string}} info 失败发生在哪一步 + 真实异常。
+ * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛 —— 诊断失败不许盖住真因）。
+ */
+export function writePublishDiagnostic(stateDir, { stage = 'publish-read', error = null, detail = '' } = {}) {
+    try {
+        const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+        if (dir === '') return false;
+        const file = path.join(dir, PUBLISH_ERROR_LOG_NAME);
+        mkdirSync(path.dirname(file), { recursive: true });
+        const stageText = String(stage ?? 'unknown').replace(/[\r\n]+/g, ' ').trim() || 'unknown';
+        const message = String(error?.message ?? error ?? '未知错误');
+        const name = String(error?.name ?? 'Error');
+        const rawStack = typeof error?.stack === 'string' && error.stack.trim() !== ''
+            ? error.stack
+            : '';
+        // 正常 Error 的 stack 第一行就是「Name: message」；对不上就自己补一行，
+        // 保证日志里**一定**能读到这句话（stack 格式不保证时就只剩 message）。
+        const head = rawStack !== '' && rawStack.split('\n')[0].includes(message)
+            ? rawStack
+            : `${name}: ${message}${rawStack === '' ? '' : `\n${rawStack}`}`;
+        const extra = typeof detail === 'string' && detail.trim() !== '' ? `${detail}\n` : '';
+        appendFileSync(file, `[${new Date().toISOString()}] stage=${stageText}\n${head}\n${extra}\n`, 'utf8');
+        return true;
+    } catch {
+        // 诊断失败绝不能再抛 —— 写不进去也不能把发布流程搞崩。
+        return false;
+    }
+}
+
+/**
  * 造一个「状态发布器」：状态真变了 → 往会话里写一条 `goal-contract/state` 事件。
  *
  * ★ 三条硬规矩：
@@ -1338,7 +1633,7 @@ export function goalContractStateFingerprint(payload) {
  *   readPayload: (sessionId: string) => Promise<any>,
  *   resolveSession: (sessionId: string) => any,
  *   logger?: any,
- *   makeEventId?: () => string,
+ *   diagnosticDir?: string,
  * }} deps 依赖。
  * @returns {{publish: (sessionId: string) => Promise<{appended: boolean, reason?: string}>, forget: (sessionId: string) => void}}
  */
@@ -1346,7 +1641,7 @@ export function createGoalContractStatePublisher({
     readPayload,
     resolveSession,
     logger = console,
-    makeEventId = () => randomUUID(),
+    diagnosticDir = '',
 } = {}) {
     /** sessionId → 上一次写进去的指纹。 */
     const lastFingerprints = new Map();
@@ -1362,15 +1657,30 @@ export function createGoalContractStatePublisher({
             if (typeof sessionId !== 'string' || sessionId.trim() === '') {
                 return { appended: false, reason: 'no-session-id' };
             }
+            // ★★ 2026-12-06 止血（用户拍板）：**不再往会话日志写任何自定义事件**。
+            //   宿主读日志的硬规则（dsh-session-persistence）：事件类型不在已知清单里、
+            //   且没有 `ignorable: true` ⇒ **整份日志拒绝解释**（会话下次打不开）。
+            //   而普通 `session.append(type, data)` **写不出** `ignorable`（宿主只给
+            //   `appendPluginRecord` 那一路打标记，且宿主文档明写「仓库外插件不许调它」）。
+            //   ⇒ 只要写一条，这个会话就废了。已实测：12 个会话因此打不开。
+            //   面板刷新改由**宿主已知事件**触发（见投影里的刷新信号），不再靠这条事件。
+            return { appended: false, reason: 'session-event-write-disabled' };
+            // eslint-disable-next-line no-unreachable
             let payload = null;
             try {
                 payload = await readPayload(sessionId);
             } catch (error) {
-                // ★ 2026-12-02：原来这里是 debug —— 真机上「界面不更新、又没有任何报错」正是
-                //   这条路径静默吞掉的。改成 warn：不推送必须能在日志里看见。
-                logger?.warn?.(
-                    `[dsh-goal-contract] 读状态失败（不推送，界面将停在旧数据）：${error?.message ?? error}`,
-                );
+                // ★ 2026-12-05 真机事故：`logger.warn` 在托管 web 实例里**一行都不落盘**
+                //   （supervisor 日志与 apply-error.log 都是 0 条）——
+                //   「状态永远推不出去」因此**静默失败**，没人看得到真因。
+                //   ⇒ 这里**自己写文件**，并带上**异常原文**（错误名 + message + 完整 stack）。
+                const detail = `[dsh-goal-contract] 读状态失败（不推送，界面将停在旧数据） sessionId=${sessionId}`;
+                logger?.warn?.(`${detail}：${error?.message ?? error}`);
+                writePublishDiagnostic(diagnosticDir, {
+                    stage: 'publish-read',
+                    error,
+                    detail,
+                });
                 return { appended: false, reason: 'read-failed' };
             }
             if (!payload || typeof payload !== 'object') {
@@ -1387,6 +1697,12 @@ export function createGoalContractStatePublisher({
                 logger?.warn?.(
                     `[dsh-goal-contract] 取会话对象失败（不推送，界面将停在旧数据）：${error?.message ?? error}`,
                 );
+                // ★★ task-99：失败原因**必须落盘**（logger.warn 在托管 web 实例一行都不落盘）。
+                writePublishDiagnostic(diagnosticDir, {
+                    stage: 'publish-resolve-session',
+                    error,
+                    detail: `[dsh-goal-contract] 取会话对象失败（不推送，界面将停在旧数据） sessionId=${sessionId}`,
+                });
                 return { appended: false, reason: 'no-session-handle' };
             }
             if (!session || typeof session.append !== 'function') {
@@ -1398,32 +1714,84 @@ export function createGoalContractStatePublisher({
                     `hasAppend=${typeof (session && session.append)}。` +
                     '多半是 ctx.agents.get() 的返回形状与预期不同（预期 agent.session 或 agent 本身带 .append）。',
                 );
+                // ★★ task-99：这一条是最常见的真实失败 ⇒ 一定落盘（含会话 id + 拿到的形状）。
+                writePublishDiagnostic(diagnosticDir, {
+                    stage: 'publish-no-session-handle',
+                    error: new Error(
+                        `拿不到带 append 的会话对象：sessionId=${sessionId} `
+                        + `got=${session === null || session === undefined ? String(session) : typeof session} `
+                        + `hasAppend=${typeof (session && session.append)}`,
+                    ),
+                    detail: `[dsh-goal-contract] 拿不到会话对象（不推送，界面将停在旧数据） sessionId=${sessionId}`,
+                });
                 return { appended: false, reason: 'no-session-handle' };
             }
+            // ★ 宿主的形状是 `session.append(type, data, ...opts)` —— 第一个参数**必须是字符串**。
+            //   （原来这里传的是对象 `{id, type, data}`：宿主把「不是字符串」的第一个参数当成
+            //     「批量追加的入参数组」，`inputs.length` 是 undefined ⇒
+            //     `Array.from({ length: undefined })` 得到**空数组** ⇒ 一条都没写、也不报错
+            //     ⇒ 投影永远收不到数据 ⇒ 面板只能靠整页刷新。
+            //     根因报告：.work/release-030/web-live-update-rootcause.md）
+            //   ★ 宿主事件**没有 id 字段**（唯一标识是宿主自己分配的 seq），
+            //     所以这里**不传 id** —— 传了也没地方放。
+            const seqBefore = sessionSeqOf(session);
+            let appended = null;
             try {
-                // ★ 写法照抄本仓已有的 `session.append({ id, type, data })`（src/index.js 里那条
-                //   「停止原因写入会话」）：事件带 id、带 type、data 是事件载荷。
-                const appended = session.append({
-                    id: makeEventId(),
-                    type: GOAL_CONTRACT_STATE_EVENT_TYPE,
-                    data: payload,
-                });
-                if (appended && typeof appended.catch === 'function') {
-                    appended.catch((error) => {
-                        logger?.warn?.(
-                            `[dsh-goal-contract] 状态事件写入失败（不影响工具执行）：${error?.message ?? error}`,
-                        );
-                    });
-                }
-                // ★ 只有**写进去了**才记指纹 —— 写失败要能重试（否则这次状态就永远推不出去）。
-                lastFingerprints.set(sessionId, fingerprint);
-                return { appended: true, fingerprint };
+                // ★★ 2026-12-06 停写（第二道保险）：上面 1667 行已经早退，这里**永远执行不到**；
+                //   但只要有人以后动了那道早退，这行就会重新往会话写自定义事件、把日志写坏。
+                //   ⇒ 这里**不再调用 session.append**，即使被误触也只会走到「没落地」分支。
+                appended = null;
             } catch (error) {
                 logger?.warn?.(
                     `[dsh-goal-contract] 状态事件写入失败（不影响工具执行）：${error?.message ?? error}`,
                 );
+                // ★★ task-99：写入失败**必须落盘**（logger.warn 在托管 web 实例一行都不落盘）。
+                writePublishDiagnostic(diagnosticDir, {
+                    stage: 'publish-append-failed',
+                    error,
+                    detail: `[dsh-goal-contract] 状态事件写入失败（不影响工具执行） sessionId=${sessionId}`,
+                });
                 return { appended: false, reason: 'append-failed' };
             }
+            if (appended && typeof appended.catch === 'function') {
+                appended.catch((error) => {
+                    logger?.warn?.(
+                        `[dsh-goal-contract] 状态事件写入失败（不影响工具执行）：${error?.message ?? error}`,
+                    );
+                    writePublishDiagnostic(diagnosticDir, {
+                        stage: 'publish-append-rejected',
+                        error,
+                        detail: `[dsh-goal-contract] 状态事件写入被拒（不影响工具执行） sessionId=${sessionId}`,
+                    });
+                });
+            }
+            // ★ 只有**真的落地了**才记指纹 —— 落地不了要能重试（否则这次状态就永远推不出去）。
+            //   落地判据（对着宿主实现核的，不是猜的）：
+            //     ① append 的返回值是一条**真事件**（宿主写成功时返回 `{type, seq, time, data}`；
+            //        形状不对时它返回**空数组**，一条都没写、也不报错）；
+            //     ② 会话序号真的前进了（宿主 `Session.seq` = 日志长度；写一条就 +1）。
+            const seqAfter = sessionSeqOf(session);
+            const landed = didSessionAppendLand(appended, GOAL_CONTRACT_STATE_EVENT_TYPE)
+                && (seqBefore === null || (seqAfter !== null && seqAfter > seqBefore));
+            if (!landed) {
+                logger?.warn?.(
+                    '[dsh-goal-contract] 状态事件**没有落地**（返回值不是事件 / 会话序号没前进）'
+                    + '——不记指纹，好让下一次重试（否则这次状态就永远推不出去）。',
+                );
+                // ★★ task-99：这一条是「append 没报错但其实一条都没写」的坑 ⇒ 一定落盘。
+                writePublishDiagnostic(diagnosticDir, {
+                    stage: 'publish-append-not-landed',
+                    error: new Error(
+                        `状态事件没有落地：append 的返回值不是事件或会话序号没前进`
+                        + ` sessionId=${sessionId} seqBefore=${seqBefore} seqAfter=${seqAfter}`
+                        + ` returned=${JSON.stringify(appended)?.slice(0, 200) ?? String(appended)}`,
+                    ),
+                    detail: `[dsh-goal-contract] 状态事件没有落地（界面将停在旧数据） sessionId=${sessionId}`,
+                });
+                return { appended: false, reason: 'append-not-landed' };
+            }
+            lastFingerprints.set(sessionId, fingerprint);
+            return { appended: true, fingerprint };
         },
         /**
          * 忘掉一个会话的指纹（会话结束 / 重载时调用）。
@@ -1545,6 +1913,15 @@ export function createGoalContractStatePayloadReader({
      * @returns {Promise<any>} buildStatePayload 的结果。
      */
     return async function readGoalContractState(sessionId) {
+        // ★★ task-95：账本没建好时，抛一条**说人话**的错误，而不是裸的
+        //   `TypeError: Cannot read properties of null (reading 'read')` ——
+        //   后者看不出「是账本没回填」，排查要绕一大圈。
+        if (!ledger || typeof ledger.read !== 'function') {
+            throw new Error(
+                '[dsh-goal-contract] 账本还没建好（ledger 为空或没有 read 方法）——读状态没法做。'
+                + '多半是 createLedger 抛了异常，或状态发布器在账本建好之前就被调用了。',
+            );
+        }
         const contract = await ledger.read(sessionId);
         const ownEntries = await ledger.history(sessionId);
         const revision = await ledger.currentRevision(sessionId);

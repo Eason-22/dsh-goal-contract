@@ -212,8 +212,9 @@ import { parseInterruptPatch, setLocksReader } from './state-route.js';
 import {
     GOAL_CONTRACT_PROJECTION_KEY,
     GOAL_CONTRACT_STATE_EVENT_TYPE,
-    // ★★★ T43 陪伴逻辑：待答问题的「结算」事件 + 判定/文案（纯函数全在 projection.js）。
-    GOAL_PENDING_SETTLE_EVENT_TYPE,
+    // ★★★ T43 陪伴逻辑：待答问题的「结算」判定 + 文案（纯函数全在 projection.js）。
+    //   ★★ 2026-12-06：「什么算已答 / 什么算作废」**只有这一份** —— index.js 不另判一遍。
+    settlePendingQuestion,
     PENDING_JUDGE_SYSTEM_PROMPT,
     PENDING_STATUS_ANSWERED,
     PENDING_STATUS_VOIDED,
@@ -229,6 +230,9 @@ import {
     projProbeEmit,
     // ★★ t31：按官方 Cordis 口径挂投影注册（`ctx.inject(['sessionProjections'], …)`）。
     attachGoalContractProjection,
+    // ★★ task-99：发布失败的**异常原文落盘**通道
+    //   （`logger.debug` 在托管 web 实例里一行都不落盘 —— 已证实）。
+    writePublishDiagnostic,
 } from './projection.js';
 // ★★ t5：待答问题的答案 → 一条用户消息（**纯函数**，不碰宿主）。
 import {
@@ -514,37 +518,642 @@ async function streamPendingJudgeText({ llm, provider, model, system, userText, 
     return { ok: true, text, why: '' };
 }
 
+// ── ★★★ 待答结算（2026-12-06）：**一个会话一份文件** ──────────────────────────
+//
+// ★★ 为什么不再往会话写事件（用户拍板，背景已核实，这里不重新论证）：
+//   宿主读会话日志的硬规则是「事件类型不在宿主已知清单里、且没有 `ignorable:true`
+//   ⇒ 整份日志拒绝解释（会话下次打不开）」。`goal-contract/pending-settle` 是本插件
+//   自己的自定义类型，普通 `session.append` 写不出 `ignorable` ⇒ 写一条就把会话写坏。
+//   ⇒ 结算改落到**插件状态目录**里（与「人话附注」「会话级同步开关」同款做法）。
+//
+// ★★★ 2026-12-06（用户拍板）：从「**单个文件** `<stateDir>/pending-settle.json`」
+//   改成「**一个会话一份文件**」：
+//     目录 `<stateDir>/pending-settle/`，文件名 `<清洗后的 sessionId>.json`，
+//     内容 `{ "<callId>": { status, answer, at } }`（**不再有外层会话键**）。
+//   改掉的是三个真实风险（主代理核实）：
+//     ① **写放大** —— 每结算一次都要「读整份 → 改 → 写整份」；
+//     ② **跨会话互相覆盖** —— 两个会话同时结算，后写的会把先写的整份盖掉
+//        （读-改-写不是原子的）；
+//     ③ **旧会话的桶永不清理**。
+//   改完之后：每个会话只读只写自己那一份（互不影响）；清理靠「会话目录还在不在」
+//   ——那是**可算出来的事实**，不靠时间猜。
+//
+// ★ 答复原文 `answer` **不限长、原样全存**（用户拍板；**不截断**）。
+
+/** 待答结算的**分文件目录名**（`<stateDir>/pending-settle/`）。 */
+export const PENDING_SETTLE_DIR_NAME = 'pending-settle';
+
 /**
- * 往会话里写一条「待答问题结算」事件（投影靠它把那条标成已答 / 作废）。
+ * 待答结算的**老单文件名**（`<stateDir>/pending-settle.json`）。
+ *
+ * ★ 只用于**读老数据**（迁移兼容）：新写入一律走分文件目录；
+ *   老文件**不删**（留给迁移），但也不再写它。
+ */
+export const PENDING_SETTLE_FILE_NAME = 'pending-settle.json';
+
+/**
+ * 清理的**触发阈值 A**：每写满这么多**次**就扫一遍会话目录。
+ *
+ * ★ 为什么是 50：扫一遍要把 `<DSH_HOME>/sessions/<工作区编码目录>/<会话id>/` 全列出来
+ *   （实测这台机器上 5838 个会话目录、分布在 4 个工作区目录下）——
+ *   那是**千级 IO**，不能每次写都做。50 次写才扫一次 ⇒ 摊到每次写的成本
+ *   ≈ 5838/50 ≈ 117 个目录项；同时保证「死会话的结算文件」最迟在几十次结算之后
+ *   被清掉（不会无限堆积）。
+ */
+export const PENDING_SETTLE_CLEAN_EVERY_WRITES = 50;
+
+/**
+ * 清理的**触发阈值 B**：结算目录里的文件数超过这么多就扫一遍。
+ *
+ * ★ 为什么是 200：结算文件只给「有过待答问题」的会话建，正常活跃会话数远小于 200；
+ *   超过就说明有死会话的残留堆积 ⇒ 该扫了。
+ *   （读这个目录很便宜 —— 只有它自己的文件 —— 所以每次写顺手看一眼不算贵。）
+ */
+export const PENDING_SETTLE_CLEAN_MAX_FILES = 200;
+
+/**
+ * 待答结算的**分文件目录**（`<stateDir>/pending-settle/`）。
+ *
+ * ★ 取目录的写法与「人话附注」「会话级同步开关」**同一套**（resolveStateDir）——
+ *   不自己拼新路径。
+ *
+ * @param {string} [stateDir] 插件状态目录（不给或给空串 → 默认的插件状态目录）。
+ * @returns {string} 绝对路径（空串 = 没有地方放）。
+ */
+export function pendingSettleDir(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(resolveStateDir(dir), PENDING_SETTLE_DIR_NAME);
+}
+
+/**
+ * 待答结算的**老单文件**路径（`<stateDir>/pending-settle.json`）—— **只读**。
+ *
+ * ★ 只用于「老数据还在、读得出来」的迁移兼容；新写入**不走**这里。
+ *
+ * @param {string} [stateDir] 插件状态目录（不给或给空串 → 默认的插件状态目录）。
+ * @returns {string} 绝对路径（空串 = 没有地方放）。
+ */
+export function pendingSettlePath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(resolveStateDir(dir), PENDING_SETTLE_FILE_NAME);
+}
+
+/**
+ * 把会话 id 变成**安全的文件名**（只留 `[A-Za-z0-9._-]`，其余换成 `_`）。
+ *
+ * ★ 为什么必须清洗：会话 id 会拼进路径 ⇒ 不清洗就可能拼出 `..`、路径分隔符，
+ *   把文件写到目录**外面**去。
+ * ★ 判据：一个**安全字符都没有**（全是危险字符）⇒ 返回 `''`（**拒绝写**）；
+ *   全是点（`.` / `..` / `...`）也拒绝（这类名字在路径语义里特殊）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @returns {string} 清洗后的文件名（不含 `.json`）；`''` = 这个 id 不能用。
+ */
+export function pendingSettleFileName(sessionId) {
+    const raw = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (raw === '') return '';
+    let hasSafe = false;
+    let out = '';
+    for (const ch of raw) {
+        if (/[A-Za-z0-9._-]/.test(ch)) {
+            hasSafe = true;
+            out += ch;
+        } else {
+            out += '_';
+        }
+    }
+    // ★ 全是危险字符 ⇒ 拒绝（宁可一个都不写，也不写一个说不清是哪来的文件）。
+    if (!hasSafe) return '';
+    // ★ 全是点 ⇒ 也拒绝（`.` / `..` 在路径语义里特殊）。
+    if (/^\.+$/.test(out)) return '';
+    return out;
+}
+
+/**
+ * 某个会话的**分文件**完整路径（`<stateDir>/pending-settle/<清洗后的 id>.json`）。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {string} sessionId 会话 id。
+ * @returns {string} 绝对路径；`''` = 这个 id 不能用（**拒绝读也拒绝写**）。
+ */
+export function pendingSettleSessionPath(stateDir, sessionId) {
+    const dir = pendingSettleDir(stateDir);
+    if (dir === '') return '';
+    const name = pendingSettleFileName(sessionId);
+    if (name === '') return '';
+    return path.join(dir, `${name}.json`);
+}
+
+/**
+ * 把一条结算记录**归一**（形状不对就当没有）。
+ *
+ * @param {any} rec 原始记录。
+ * @returns {{status: string, answer: string|null, at: number}|null}
+ */
+function normalizeSettleRecord(rec) {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
+    return {
+        status: String(rec.status ?? '') === PENDING_STATUS_VOIDED
+            ? PENDING_STATUS_VOIDED
+            : PENDING_STATUS_ANSWERED,
+        answer: typeof rec.answer === 'string' ? rec.answer : null,
+        at: Number.isFinite(rec.at) ? rec.at : 0,
+    };
+}
+
+/**
+ * 把一整桶**归一**（callId → 记录）。
+ *
+ * @param {any} parsed 原始桶。
+ * @returns {Record<string, {status: string, answer: string|null, at: number}>|null}
+ *   `null` = 形状不对（当没有结算处理）。
+ */
+function normalizeSettleBucket(parsed) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const out = {};
+    for (const [callId, rec] of Object.entries(parsed)) {
+        const one = normalizeSettleRecord(rec);
+        if (one) out[callId] = one;
+    }
+    return out;
+}
+
+/**
+ * 读**某个会话**的待答结算（**容错**：任何读不到 / 解析不了的情况都只降级，绝不抛）。
+ *
+ * ★ 2026-12-06：只读**当前会话那一个文件**
+ *   （`<stateDir>/pending-settle/<清洗后的 sessionId>.json`）—— 不再读整份
+ *   （写放大 + 跨会话互相覆盖的根）。
+ * ★ **老单文件兼容**：分文件不存在、但老的 `<stateDir>/pending-settle.json` 在
+ *   ⇒ 从老文件里取**这个会话**的桶用，并**顺手写成分文件**（老文件**不删**，留给迁移）。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {string|{sessionId?: string, logger?: any}} sessionId 会话 id
+ *   （也接受把 options 传在第二个位置：`{ sessionId, logger }`）。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {Record<string, {status: string, answer: string|null, at: number}>}
+ *   callId → 结算记录（没有就是空对象）。
+ */
+export function readPendingSettle(stateDir, sessionId, options = {}) {
+    let sid = '';
+    let opts = options;
+    if (typeof sessionId === 'string') {
+        sid = sessionId.trim();
+    } else if (sessionId && typeof sessionId === 'object') {
+        opts = sessionId;
+        sid = typeof sessionId.sessionId === 'string' ? sessionId.sessionId.trim() : '';
+    }
+    const logger = opts?.logger ?? console;
+    if (sid === '') return {};
+    const file = pendingSettleSessionPath(stateDir, sid);
+    if (file === '') return {};
+    let text = '';
+    try {
+        text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(`[${name}] 待答结算读不出来（按没有结算处理）: ${file} — ${error?.message ?? error}`);
+            return {};
+        }
+        // ★ 分文件还没有 ⇒ 看看**老单文件**里有没有这个会话的桶（迁移兼容，不丢数据）。
+        return readLegacyPendingSettleBucket(stateDir, sid, { logger });
+    }
+    let parsed = null;
+    try {
+        parsed = JSON.parse(text);
+    } catch (error) {
+        logger?.warn?.(`[${name}] 待答结算 JSON 解析失败（按没有结算处理）: ${file} — ${error?.message ?? error}`);
+        return {};
+    }
+    const bucket = normalizeSettleBucket(parsed);
+    if (bucket === null) {
+        logger?.warn?.(`[${name}] 待答结算格式不对（按没有结算处理）: ${file}`);
+        return {};
+    }
+    return bucket;
+}
+
+/**
+ * 从**老单文件**里取某个会话的桶（迁移兼容；老文件**不删**）。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {string} sessionId 会话 id。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {Record<string, {status: string, answer: string|null, at: number}>}
+ */
+function readLegacyPendingSettleBucket(stateDir, sessionId, { logger = console } = {}) {
+    const legacy = pendingSettlePath(stateDir);
+    if (legacy === '') return {};
+    let text = '';
+    try {
+        text = fs.readFileSync(legacy, 'utf8');
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(`[${name}] 老待答结算文件读不出来（按没有结算处理）: ${legacy} — ${error?.message ?? error}`);
+        }
+        return {};
+    }
+    let parsed = null;
+    try {
+        parsed = JSON.parse(text);
+    } catch (error) {
+        logger?.warn?.(`[${name}] 老待答结算文件 JSON 解析失败（按没有结算处理）: ${legacy} — ${error?.message ?? error}`);
+        return {};
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const bucket = normalizeSettleBucket(parsed[sessionId]);
+    if (bucket === null || Object.keys(bucket).length === 0) return {};
+    // ★ 顺手写成分文件（老文件**不删**，留给迁移；写失败也只 warn，不影响读）。
+    writePendingSettleBucket(stateDir, sessionId, bucket, { logger });
+    return bucket;
+}
+
+/**
+ * 把一整桶**原子写**到某个会话的分文件（先写 `.tmp` 再 `renameSync`）。
+ *
+ * ★ `answer` **原样全存，不截断**（用户拍板）。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {string} sessionId 会话 id。
+ * @param {Record<string, {status: string, answer: string|null, at: number}>} bucket
+ *   callId → 结算记录。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {boolean} 写进去了没有（失败只 warn，**绝不抛**）。
+ */
+function writePendingSettleBucket(stateDir, sessionId, bucket, { logger = console } = {}) {
+    const file = pendingSettleSessionPath(stateDir, sessionId);
+    if (file === '') return false;
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        fs.writeFileSync(tmp, `${JSON.stringify(bucket, null, 2)}\n`, 'utf8');
+        fs.renameSync(tmp, file);
+        return true;
+    } catch (error) {
+        logger?.warn?.(`[${name}] 待答结算写不进去（按没结算处理）: ${file} — ${error?.message ?? error}`);
+        return false;
+    }
+}
+
+/**
+ * 记一条「待答结算」（**原子写**：先写临时文件再 rename）。
+ *
+ * ★ 同一个 callId 再记一次 = **覆盖**（后写的赢）。
+ * ★ 只碰**当前会话那一个文件** ⇒ 两个会话同时结算**互不覆盖**。
+ * ★ `answer` **原样全存，不截断**（用户拍板）。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {string} sessionId 会话 id。
+ * @param {string} callId 那次提问的调用 id。
+ * @param {{status?: string, answer?: string|null, at?: number}} [record] 结算内容。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {boolean} 记进去了没有。
+ */
+export function writePendingSettle(stateDir, sessionId, callId, record = {}, { logger = console } = {}) {
+    const file = pendingSettleSessionPath(stateDir, sessionId);
+    if (file === '') return false;
+    const id = typeof callId === 'string' ? callId.trim() : '';
+    if (id === '') return false;
+    const status = String(record?.status ?? '') === PENDING_STATUS_VOIDED
+        ? PENDING_STATUS_VOIDED
+        : PENDING_STATUS_ANSWERED;
+    const answer = typeof record?.answer === 'string' ? record.answer : null;
+    const at = Number.isFinite(record?.at) ? record.at : Date.now();
+    try {
+        // ★ 清理**先**做（低频触发）：这样刚写成功的那一份不会被同一轮清掉。
+        maybeCleanupPendingSettle(stateDir, { logger });
+        const bucket = readPendingSettle(stateDir, sessionId, { logger });
+        bucket[id] = { status, answer, at };
+        return writePendingSettleBucket(stateDir, sessionId, bucket, { logger });
+    } catch (error) {
+        logger?.warn?.(`[${name}] 待答结算写不进去（按没结算处理）: ${file} — ${error?.message ?? error}`);
+        return false;
+    }
+}
+
+/**
+ * 列出**当前还在的会话 id**（集合）。
+ *
+ * ★ 结构：`<DSH_HOME>/sessions/<工作区编码目录>/<会话id>/`（目录名就是会话 id；
+ *   实测这台机器上 5838 个会话目录、分布在 4 个工作区目录下）。
+ * ★ 集合里同时放「原始目录名」与「清洗后的名字」⇒ 会话 id 需要清洗时也对得上。
+ * ★ **读不到 ⇒ 返回 `null`（= 拿不准）** ⇒ 调用方一个文件都不许删。
+ *
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {Set<string>|null} 活着的会话 id 集合；`null` = 拿不准。
+ */
+function liveSessionIdSet({ logger = console } = {}) {
+    const root = path.join(dshHomeDir(), 'sessions');
+    const set = new Set();
+    let workspaces = [];
+    try {
+        workspaces = fs.readdirSync(root, { withFileTypes: true });
+    } catch (error) {
+        logger?.debug?.(`[${name}] 会话根目录读不到（这轮不清理）: ${root} — ${error?.message ?? error}`);
+        return null;
+    }
+    for (const ws of workspaces) {
+        if (!ws.isDirectory()) continue;
+        const wsDir = path.join(root, ws.name);
+        let sessions = [];
+        try {
+            sessions = fs.readdirSync(wsDir, { withFileTypes: true });
+        } catch (error) {
+            logger?.warn?.(`[${name}] 工作区会话目录读不到（这轮不清理）: ${wsDir} — ${error?.message ?? error}`);
+            // ★ 拿不准 ⇒ **整个清理跳过**（宁可多留，不可误删）。
+            return null;
+        }
+        for (const one of sessions) {
+            if (!one.isDirectory()) continue;
+            set.add(one.name);
+            const safe = pendingSettleFileName(one.name);
+            if (safe !== '') set.add(safe);
+        }
+    }
+    return set;
+}
+
+/**
+ * 清理**会话已经不在了**的结算文件（**低频触发**；失败只 warn，**绝不抛**）。
+ *
+ * ★ 判据是**可算出来的事实**：`<DSH_HOME>/sessions/<工作区编码目录>/<会话id>/` 不存在 ⇒
+ *   这个会话的结算文件没有主人了 ⇒ 删掉。**不靠时间猜**（不按「多久没写」猜）。
+ * ★ **拿不准的一律留着**（宁可多留，不可误删）：会话根目录读不到 / 某个工作区
+ *   目录读不到 ⇒ **整个清理跳过**（一个文件都不动）。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {{scanned: number, removed: number, skipped: boolean}} 清理结果。
+ */
+export function cleanupPendingSettleFiles(stateDir, { logger = console } = {}) {
+    const dir = pendingSettleDir(stateDir);
+    if (dir === '') return { scanned: 0, removed: 0, skipped: true };
+    let names = [];
+    try {
+        names = fs.readdirSync(dir);
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(`[${name}] 结算目录读不出来（这轮不清理）: ${dir} — ${error?.message ?? error}`);
+        }
+        return { scanned: 0, removed: 0, skipped: true };
+    }
+    const live = liveSessionIdSet({ logger });
+    if (live === null) return { scanned: names.length, removed: 0, skipped: true };
+    let removed = 0;
+    for (const name of names) {
+        if (!name.endsWith('.json')) continue;   // ★ `.tmp` 之类的临时文件不管。
+        const base = name.slice(0, -'.json'.length);
+        if (live.has(base)) continue;            // ★ 会话还在 ⇒ 留着。
+        try {
+            fs.rmSync(path.join(dir, name), { force: true });
+            removed += 1;
+        } catch (error) {
+            logger?.warn?.(`[${name}] 过期结算文件删不掉（留着）: ${name} — ${error?.message ?? error}`);
+        }
+    }
+    return { scanned: names.length, removed, skipped: false };
+}
+
+/** 写结算的次数（清理的**触发计数器**，模块级）。 */
+let pendingSettleWriteCount = 0;
+
+/**
+ * 清理的**触发器**（低频）：写满 N 次、或结算目录里文件数超阈值 ⇒ 扫一遍。
+ *
+ * ★ 扫会话目录是**千级 IO** ⇒ 不能每次写都做（阈值见 PENDING_SETTLE_CLEAN_EVERY_WRITES
+ *   / PENDING_SETTLE_CLEAN_MAX_FILES 两个常量的注释）。
+ * ★ 清理失败**只 warn，绝不抛**、**绝不影响本次写入**。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {void}
+ */
+function maybeCleanupPendingSettle(stateDir, { logger = console } = {}) {
+    pendingSettleWriteCount += 1;
+    let files = 0;
+    const dir = pendingSettleDir(stateDir);
+    if (dir !== '') {
+        try {
+            files = fs.readdirSync(dir).length;
+        } catch {
+            files = 0;
+        }
+    }
+    const byCount = pendingSettleWriteCount % PENDING_SETTLE_CLEAN_EVERY_WRITES === 0;
+    const bySize = files > PENDING_SETTLE_CLEAN_MAX_FILES;
+    if (!byCount && !bySize) return;
+    try {
+        cleanupPendingSettleFiles(stateDir, { logger });
+    } catch (error) {
+        logger?.warn?.(`[${name}] 清理过期结算文件失败（不影响本次写入）: ${error?.message ?? error}`);
+    }
+}
+
+/**
+ * 把「待答结算」合并进待答清单（**判定口径不在这里另写一套**）。
+ *
+ * ★ 用 projection.js 的 `settlePendingQuestion` 与 `PENDING_STATUS_*` ——
+ *   同一份口径（面板 / 投影 / 陪伴逻辑共用），index.js 里不另判一遍。
+ *
+ * @param {any[]} list 待答清单（投影状态里的 `pending`）。
+ * @param {string} sessionId 会话 id。
+ * @param {string} stateDir 插件状态目录。
+ * @param {{logger?: any}} [options] 日志出口。
+ * @returns {any[]} 合并后的清单（没有结算记录就原样返回）。
+ */
+export function mergePendingSettles(list, sessionId, stateDir, { logger = console } = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const current = Array.isArray(list) ? list : [];
+    if (sid === '' || current.length === 0) return current;
+    let bucket = null;
+    try {
+        bucket = readPendingSettle(stateDir, sid, { logger });
+    } catch (error) {
+        logger?.debug?.(`[${name}] 读待答结算失败（按没有结算处理）: ${error?.message ?? error}`);
+        return current;
+    }
+    if (!bucket || typeof bucket !== 'object') return current;
+    let next = current;
+    for (const [callId, rec] of Object.entries(bucket)) {
+        if (!rec || typeof rec !== 'object') continue;
+        next = settlePendingQuestion(next, callId, {
+            status: rec.status === PENDING_STATUS_VOIDED ? PENDING_STATUS_VOIDED : PENDING_STATUS_ANSWERED,
+            answer: typeof rec.answer === 'string' ? rec.answer : null,
+        });
+    }
+    return next;
+}
+
+/**
+ * 记一条「待答问题结算」（**写插件状态目录里的分文件**，不写会话事件）。
+ *
+ * ★★ 2026-12-06（用户拍板）：**不再往会话日志写自定义事件** —— `goal-contract/pending-settle`
+ *   宿主不认识、也写不出 `ignorable` 标记 ⇒ 写一条就让这个会话下次打不开（已实测 12 个会话）。
+ *   结算改落到**插件状态目录**里的 `pending-settle/<会话id>.json`（**一个会话一份**，
+ *   与「人话附注」「同步开关」同款旁挂文件）。
  *
  * ★ 写失败**绝不影响**这一轮（catch 掉，什么都不抛）。
  *
- * @returns {boolean} 写进去了没有。
+ * @param {any} ctx 宿主 ctx（**结算这一步用不到它**，留着是为了调用方签名不变）。
+ * @param {string} sessionId 会话 id。
+ * @param {string} callId 那次提问的调用 id。
+ * @param {string} status `answered`（已答）或 `voided`（作废）。
+ * @param {string|null} answer 答复原文。
+ * @param {{stateDir?: string, logger?: any}} [options] 状态目录 / 日志出口。
+ * @returns {boolean} 记进去了没有。
  */
-function appendPendingSettleEvent(ctx, sessionId, callId, status, answer) {
+export function appendPendingSettleEvent(ctx, sessionId, callId, status, answer, options = {}) {
+    void ctx;
     try {
-        const agentsService = ctx?.agents;
-        if (!agentsService || typeof agentsService.get !== 'function') return false;
-        const agent = agentsService.get(sessionId);
-        if (!agent) return false;
-        const session = agent.session ?? agent;
-        if (!session || typeof session.append !== 'function') return false;
-        const appended = session.append({
-            id: randomUUID(),
-            type: GOAL_PENDING_SETTLE_EVENT_TYPE,
-            data: {
-                callId: String(callId ?? ''),
-                status: String(status ?? PENDING_STATUS_ANSWERED),
-                answer: typeof answer === 'string' ? answer : null,
-            },
-        });
-        if (appended && typeof appended.catch === 'function') appended.catch(() => {});
-        return true;
+        const stateDir = typeof options?.stateDir === 'string' && options.stateDir.trim() !== ''
+            ? options.stateDir.trim()
+            : resolveStateDir('');
+        const logger = options?.logger ?? console;
+        return writePendingSettle(stateDir, sessionId, callId, { status, answer }, { logger });
     } catch {
         return false;
     }
 }
 
+/**
+ * 读一个会话的**待答问题清单**（投影状态里的 `pending`），并把「待答结算」合并进去。
+ *
+ * ★ 这就是插件内部那个 `readPendingEntries` 的**本体** —— 提到模块级是为了
+ *   它**能单测**（宿主投影句柄、agents 服务、插件状态目录都从参数进）；
+ *   插件里那个同名闭包函数只是它的**接线层**。
+ *
+ * ★ 投影句柄的 `stateOf` 收的是**会话对象**，不是会话 id ——
+ *   所以这里顺手把会话对象也取出来（agents 服务里 `agent.session`）。
+ * ★ 读不到（没有投影句柄 / 会话已经不在了 / 状态读失败）→ 给空数组
+ *   （**降级，绝不抛**：这条链在回合收尾时跑，抛出去会连累整个回合）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {any} [session] 已知的会话对象（有就省一次查表）。
+ * @param {{handle?: any, resolveAgents?: (() => any)|null, logger?: any, stateDir?: string}} [options]
+ * @returns {Array<{callId: string, status: string, questions: any[]}>} 待答清单。
+ */
+export function readPendingEntriesFrom(sessionId, session = null, {
+    handle = null,
+    resolveAgents = null,
+    logger = console,
+    stateDir = '',
+} = {}) {
+    const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (id === '') return [];
+    // ★★ t29 诊断探针：**同一个 sessionId 只打一次**（限频，防刷屏）。
+    //   这一段只读、只打，不参与任何控制流；探针自己炸了也不影响功能。
+    const probe = projProbeBeginRead(id);
+    if (!handle || typeof handle.stateOf !== 'function') {
+        if (probe) {
+            probe.handleIsNull = handle === null || handle === undefined;
+            probe.handleStateOfIsFunction = typeof handle?.stateOf === 'function';
+            probe.outcome = 'no-handle';
+        }
+        projProbeEndRead(probe);
+        return [];
+    }
+    // ★ 观察性读取（**不参与控制流**）：把 agents 这条链的真实形状打出来。
+    //   只在「这个会话第一次被读」时做一次 —— 多一次查表，**不改任何返回值**。
+    let observedAgentSession = null;
+    if (probe) {
+        probe.handleIsNull = false;
+        probe.handleStateOfIsFunction = true;
+        try {
+            const agents = typeof resolveAgents === 'function' ? resolveAgents() : null;
+            probe.agentsServiceFound = agents !== null && agents !== undefined;
+            probe.agentsHasGet = typeof agents?.get === 'function';
+            const agent = probe.agentsHasGet ? agents.get(id) : null;
+            probe.agentFound = agent !== null && agent !== undefined;
+            const agentSession = agent?.session ?? null;
+            observedAgentSession = agentSession;
+            probe.agentSessionType = typeof agentSession;
+            probe.agentSessionCtor = agentSession && typeof agentSession === 'object'
+                ? String(agentSession.constructor?.name ?? '')
+                : '';
+            probe.agentSessionHasId = Boolean(
+                agentSession && typeof agentSession === 'object' && 'id' in agentSession,
+            );
+            probe.agentSessionId = agentSession && typeof agentSession === 'object' && 'id' in agentSession
+                ? agentSession.id
+                : null;
+        } catch (probeError) {
+            probe.agentsProbeError = String(probeError?.message ?? probeError);
+        }
+    }
+    let target = session;
+    try {
+        if (!target) {
+            const agents = typeof resolveAgents === 'function' ? resolveAgents() : null;
+            const agent = agents && typeof agents.get === 'function' ? agents.get(id) : null;
+            target = agent?.session ?? null;
+        }
+    } catch (error) {
+        logger?.debug?.('[' + name + '] 取会话 ' + id + ' 失败（待答清单按空处理）: ' + (error?.message ?? error));
+        if (probe) {
+            probe.outcome = 'agents-lookup-threw';
+            probe.targetLookupError = String(error?.message ?? error);
+        }
+        projProbeEndRead(probe);
+        return [];
+    }
+    if (probe) {
+        probe.targetIsNull = target === null || target === undefined;
+        probe.targetType = typeof target;
+        probe.targetCtor = target && typeof target === 'object'
+            ? String(target.constructor?.name ?? '')
+            : '';
+        probe.targetHasId = Boolean(target && typeof target === 'object' && 'id' in target);
+        probe.targetId = target && typeof target === 'object' && 'id' in target ? target.id : null;
+        probe.targetIsAgentSession = observedAgentSession !== null && target === observedAgentSession;
+        probe.targetCameFromArgument = session !== null && session !== undefined;
+    }
+    if (!target) {
+        if (probe) probe.outcome = 'no-target';
+        projProbeEndRead(probe);
+        return [];
+    }
+    try {
+        const state = handle.stateOf(target);
+        if (probe) {
+            // ★ `stateOf` 的**实际返回值**：是不是 undefined、顶层键有哪些、
+            //   pending 是不是数组、多长。（探针自己读，不额外调第二次 stateOf。）
+            try {
+                probe.stateIsUndefined = state === undefined;
+                probe.stateIsNull = state === null;
+                probe.stateType = typeof state;
+                probe.stateKeys = state && typeof state === 'object' ? Object.keys(state) : [];
+                probe.pendingIsArray = Array.isArray(state?.pending);
+                probe.pendingLength = Array.isArray(state?.pending) ? state.pending.length : null;
+                probe.payloadPresent = Boolean(
+                    state && typeof state === 'object' && state.payload !== undefined && state.payload !== null,
+                );
+                probe.payloadType = state && typeof state === 'object'
+                    ? typeof state.payload
+                    : typeof state;
+            } catch (probeError) {
+                probe.stateInspectError = String(probeError?.message ?? probeError);
+            }
+            probe.outcome = 'state-read-ok';
+        }
+        const list = Array.isArray(state?.pending) ? state.pending : [];
+        projProbeEndRead(probe);
+        // ★★ 2026-12-06：把「待答结算」合并进来 —— 结算不再走会话事件
+        //   （那条路会把会话写坏），改成读插件状态目录里的 pending-settle.json。
+        return mergePendingSettles(list, id, stateDir, { logger });
+    } catch (error) {
+        logger?.debug?.('[' + name + '] 读待答问题清单失败（按空处理）: ' + (error?.message ?? error));
+        if (probe) {
+            probe.outcome = 'state-read-threw';
+            probe.stateOfThrew = true;
+            probe.stateOfError = String(error?.message ?? error);
+            probe.stateOfErrorName = String(error?.name ?? '');
+        }
+        projProbeEndRead(probe);
+        return [];
+    }
+}
 /**
  * ★★★ T43 陪伴逻辑的**主判定**（一次模型调用 + 若干条注入）。
  *
@@ -2207,7 +2816,7 @@ export const PLUGIN_VERSION = '0.3.0';
 //
 // ★ 声明的字段一共**五个**（默认值全部与现状一致，声明只是让它们**可见可改**）：
 //   1. requireContract（布尔，默认 false —— t2 起无契约硬闸默认关闭）
-//   2. critic.enabled（布尔，默认 true）
+//   2. critic.enabled（布尔，默认 false —— 默认只用代码核对，不调任何模型）
 //   3. critic.provider（字符串，默认 deepseek-account）
 //   4. critic.model（字符串，默认 deepseek-flash）
 //   5. critic.timeoutMs（数字，默认 120000 —— 2026-12-04 用户拍板「120 秒」）
@@ -5007,6 +5616,84 @@ function projProbeLogRegisterSettled({ handle, error }) {
     }
 }
 
+/**
+ * ★★ task-99：先问宿主的**会话存储**（sessions 服务）要那个会话对象。
+ *
+ * ★ 为什么优先走它（而不是 agents）：
+ *   宿主 `SessionStore.get(id)`（`dsh-session/lib/index.js:2071-2073`）返回
+ *   `this.store.get(id)?.session` —— **就是宿主驱动、投影当 key 用的那一个会话对象**
+ *   （`enter()` 把同一个 Session 实例放进 store：`:1958 this.store.set(id, entry)`；
+ *     agent 侧 `dsh-agent-loop/lib/index.js:1588-1589 sessions.enter(session)/announce(session)`、
+ *     `dsh-agent/lib/index.js:187 this.session = session` ⇒ 两边拿到的是**同一个对象**）。
+ *   agents 那条是「活着的 agent 登记表」：agent 已经拆掉、但会话还在时**取不到**。
+ *   ⇒ sessions 是**权威来源**，agents 降级成兜底。
+ *
+ * @param {any} ctx 宿主上下文。
+ * @param {string} sessionId 会话 id。
+ * @returns {any} 带 append 的会话对象；取不到就是 null（**绝不抛穿调用方**）。
+ */
+function goalContractSessionFromSessionsService(ctx, sessionId) {
+    let sessionsService = null;
+    // 入口一：reflect 层（本仓 serviceOf 的口径：取不到就 undefined，不抛）。
+    try { sessionsService = serviceOf(ctx, 'sessions'); } catch { sessionsService = null; }
+    // 入口二：ctx.get('sessions')。
+    if (!sessionsService) {
+        try {
+            sessionsService = typeof ctx?.get === 'function' ? (ctx.get('sessions') ?? null) : null;
+        } catch { sessionsService = null; }
+    }
+    if (!sessionsService || typeof sessionsService.get !== 'function') return null;
+    const session = sessionsService.get(sessionId);
+    return session && typeof session.append === 'function' ? session : null;
+}
+
+/**
+ * 取一个会话的**宿主会话句柄**（带 `append(type, data)` 的那个对象）。
+ *
+ * ★★ task-95（真机事故，证据确凿）：
+ *   发布器原来这样取会话：`const agentsService = ctx?.agents;`
+ *   —— **直接读 `ctx.agents` 在 Cordis 4 里会抛**
+ *   （「cannot get property "agents" without inject」，本仓 src/ledger.js:2206 的注释写着同款坑），
+ *   而那一行的外层 `catch` 把异常**静默吞掉** ⇒ 返回 null
+ *   ⇒ 发布器永远拿不到会话对象 ⇒ 状态事件一条都写不进会话日志
+ *   ⇒ 真机日志里只剩 `{"appended":false,"reason":"no-session-handle"}`。
+ *
+ * ★ 正确姿势（与本仓 `resolveAgentsService` 同一口径）：**走 reflect 层**
+ *   （`serviceOf(ctx, 'agents')` → `ctx.reflect.get(name, false)`），再退回 `ctx.get('agents')`。
+ *
+ * ★★ task-99：**先问 sessions 服务**（宿主的会话存储 = 宿主驱动、投影当 key 的那个对象），
+ *   agents 那条降级成兜底（见 goalContractSessionFromSessionsService 的注释）。
+ *
+ * @param {any} ctx 宿主上下文。
+ * @param {string} sessionId 会话 id。
+ * @returns {any} 带 append 的会话句柄；取不到就是 null（**绝不抛穿调用方**）。
+ */
+export function resolveGoalContractSessionHandle(ctx, sessionId) {
+    try {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (id === '') return null;
+        // ★★ task-99：优先走 sessions（权威）；取不到再走 agents（兜底）。
+        const fromSessions = goalContractSessionFromSessionsService(ctx, id);
+        if (fromSessions) return fromSessions;
+        // 两个入口都试（与 resolveAgentsService 同一口径）：reflect 层、ctx.get。
+        let agentsService = null;
+        try { agentsService = serviceOf(ctx, 'agents'); } catch { agentsService = null; }
+        if (!agentsService) {
+            try {
+                agentsService = typeof ctx?.get === 'function' ? (ctx.get('agents') ?? null) : null;
+            } catch { agentsService = null; }
+        }
+        if (!agentsService || typeof agentsService.get !== 'function') return null;
+        const agent = agentsService.get(id);
+        if (!agent) return null;
+        const sessionHandle = agent.session ?? agent;
+        return sessionHandle && typeof sessionHandle.append === 'function' ? sessionHandle : null;
+    } catch {
+        // 取不到就当没有（降级，绝不抛穿调用方）。
+        return null;
+    }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -5033,6 +5720,14 @@ export function apply(ctx, config = {}) {
   //   只记一条 debug 日志，**绝不**让插件加载失败或影响工具执行。
   let publishGoalContractState = () => Promise.resolve({ appended: false, reason: 'not-ready' });
   let goalContractPublisher = null;
+  // ★★★ task-85：**账本必须放在外层作用域**。
+  //   原来 `const ledger = createLedger(...)` 写在下面那个 `try { … }` **块里**（块作用域），
+  //   而发布器闭包在**块外** ⇒ 闭包里引用 `ledger` 抛
+  //   `ReferenceError: ledger is not defined` ⇒ 被外层 catch 吃掉 ⇒
+  //   状态发布永远返回 `{appended:false, reason:'publisher-failed'}` ⇒
+  //   **事件一条都写不进会话日志**（面板不跟着变就是从这儿来的）。
+  //   ⇒ 这里声明一个外层变量，内层 try 建好账本后立刻回填。
+  let goalContractLedger = null;
   // ★★ t5：**投影句柄**要留下来（读这个会话的待答问题清单要用它）。
   //   宿主给的句柄形状是 { stateOf(session), readerFor(session), dispose() } ——
   //   stateOf 收的是**会话对象**（不是会话 id），所以取会话对象也要一起做。
@@ -5065,33 +5760,43 @@ export function apply(ctx, config = {}) {
     publishGoalContractState = (sessionId) => {
       try {
         if (goalContractPublisher === null) {
-          const readGoalContractState = createGoalContractStatePayloadReader({
-            ledger,
-            stateDir: diagnosticDir,
-            logger,
-          });
           goalContractPublisher = createGoalContractStatePublisher({
-            readPayload: readGoalContractState,
-            // 拿会话对象：宿主把活着的 agent 挂在 ctx.agents 上；拿不到就返回 null，
-            // publisher 会以 no-session-handle 跳过（不写别人的会话、不报错）。
-            resolveSession: (targetSessionId) => {
-              try {
-                const agentsService = ctx?.agents;
-                if (!agentsService || typeof agentsService.get !== 'function') return null;
-                const agent = agentsService.get(targetSessionId);
-                if (!agent) return null;
-                const sessionHandle = agent.session ?? agent;
-                return sessionHandle && typeof sessionHandle.append === 'function' ? sessionHandle : null;
-              } catch {
-                return null;
-              }
+            // ★ 账本**延迟到调用时**再取（不能在建 reader 时按值捕获 ——
+            //   那一刻 ledger 可能还没建好；按值捕获会把 null 焊死）。
+            readPayload: async (targetSessionId) => {
+              const readGoalContractState = createGoalContractStatePayloadReader({
+                ledger: goalContractLedger,
+                stateDir: diagnosticDir,
+                logger,
+              });
+              return readGoalContractState(targetSessionId);
             },
+            // 拿会话对象：宿主把活着的 agent 挂在 agents 服务上；拿不到就返回 null，
+            // publisher 会以 no-session-handle 跳过（不写别人的会话、不报错）。
+            //
+            // ★★ task-95：**必须走 serviceOf**（见 resolveGoalContractSessionHandle 的注释）——
+            //   直接读 `ctx.agents` 在 Cordis 4 里会抛，外层 catch 把它静默吞掉
+            //   ⇒ 发布器永远拿不到会话对象 ⇒ 状态事件一条都写不进会话日志。
+            resolveSession: (targetSessionId) => resolveGoalContractSessionHandle(ctx, targetSessionId),
+            // ★ 读状态失败要**自己落盘**（`logger.warn` 在托管 web 实例里一行都不落盘 —— 已证实）。
+            diagnosticDir,
             logger,
           });
         }
         return goalContractPublisher.publish(sessionId);
       } catch (error) {
-        logger.debug?.('[' + name + '] 状态发布器初始化失败: ' + (error?.message ?? error));
+        // ★★ task-99：**失败原因必须落盘**。
+        //   `logger.debug` 在托管 web 实例里**一行都不落盘** —— 真机读到过
+        //   `{"appended":false,"reason":"publisher-failed"}`，而 apply-error.log 里
+        //   **一条对应的异常原文都没有**（stage 计数只有 route-gate / goal-gate / publish-read）。
+        //   ⇒ 这一步失败要**自己写文件**，并带上异常名 + message + 完整堆栈 + sessionId。
+        const detail = `[dsh-goal-contract] 状态发布器初始化失败（不推送，界面将停在旧数据） sessionId=${sessionId}`;
+        logger.warn?.(`${detail}：${error?.message ?? error}`);
+        writePublishDiagnostic(diagnosticDir, {
+            stage: 'publisher-init',
+            error,
+            detail,
+        });
         return Promise.resolve({ appended: false, reason: 'publisher-failed' });
       }
     };
@@ -5143,6 +5848,15 @@ export function apply(ctx, config = {}) {
     stage = 'ledger';
     const port = domainLedgerPort(ctx, { stateDir: ledgerStateDir, logger });
     const ledger = createLedger(port, { logger });
+    // ★★★ task-95：**账本建好后立刻回填到外层变量**。
+    //   `goalContractLedger`（上面声明的那个外层 `let`）在发布器的闭包里被读 ——
+    //   以前**只有声明、没有回填** ⇒ 它永远是 null ⇒ 发布器把 `ledger: null`
+    //   传进 createGoalContractStatePayloadReader ⇒ projection.js 里
+    //   `await ledger.read(sessionId)` 抛
+    //   `TypeError: Cannot read properties of null (reading 'read')`
+    //   ⇒ 被 publisher 的 catch 吃掉 ⇒ 状态永远发不出去（read-failed）。
+    //   task-85 那次只搬走了声明（块作用域的坑），**回填那一行没写**。
+    goalContractLedger = ledger;
     const service = createGoalContractService(config, ledger);
 
     // ── ★★★ t84：自动目标卡 + 新想法队列（模型只抽取，代码做路由）────────────────
@@ -6187,132 +6901,23 @@ export function apply(ctx, config = {}) {
     //   （缺 id 会让整条会话被判 corrupt）。
 
     /**
-     * 读一个会话的**待答问题清单**（投影状态里的 `pending`）。
+     * 读这个会话的**待答问题清单**（**接线层**：把投影句柄 / agents 服务 / 状态目录接上）。
      *
-     * ★ 投影句柄的 `stateOf` 收的是**会话对象**，不是会话 id ——
-     *   所以这里顺手把会话对象也取出来（agents 服务里 `agent.session`）。
-     * ★ 读不到（没有投影句柄 / 会话已经不在了 / 状态读失败）→ 给空数组
-     *   （**降级，绝不抛**：这条链在回合收尾时跑，抛出去会连累整个回合）。
+     * ★ 本体在模块级（`readPendingEntriesFrom`）—— 提到外面是为了**能单测**
+     *   （宿主句柄、agents 服务、插件状态目录都从参数进）。
+     * ★ 结算的合并也在本体里做（读插件状态目录里的 `pending-settle.json`）——
+     *   结算不再走会话事件（那条路会把会话写坏）。
      *
      * @param {string} sessionId 会话 id。
      * @param {any} [session] 已知的会话对象（有就省一次查表）。
      * @returns {Array<{callId: string, status: string, questions: any[]}>} 待答清单。
      */
-    const readPendingEntries = (sessionId, session = null) => {
-        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
-        if (id === '') return [];
-        const handle = goalContractProjectionHandle;
-        // ★★ t29 诊断探针：**同一个 sessionId 只打一次**（限频，防刷屏）。
-        //   这一段只读、只打，不参与任何控制流；探针自己炸了也不影响功能。
-        const probe = projProbeBeginRead(id);
-        if (!handle || typeof handle.stateOf !== 'function') {
-            if (probe) {
-                probe.handleIsNull = handle === null || handle === undefined;
-                probe.handleStateOfIsFunction = typeof handle?.stateOf === 'function';
-                probe.outcome = 'no-handle';
-            }
-            projProbeEndRead(probe);
-            return [];
-        }
-        // ★ 观察性读取（**不参与控制流**）：把 agents 这条链的真实形状打出来。
-        //   只在「这个会话第一次被读」时做一次 —— 多一次查表，**不改任何返回值**。
-        let observedAgentSession = null;
-        if (probe) {
-            probe.handleIsNull = false;
-            probe.handleStateOfIsFunction = true;
-            try {
-                const agents = resolveAgentsService();
-                probe.agentsServiceFound = agents !== null && agents !== undefined;
-                probe.agentsHasGet = typeof agents?.get === 'function';
-                const agent = probe.agentsHasGet ? agents.get(id) : null;
-                probe.agentFound = agent !== null && agent !== undefined;
-                const agentSession = agent?.session ?? null;
-                observedAgentSession = agentSession;
-                probe.agentSessionType = typeof agentSession;
-                probe.agentSessionCtor = agentSession && typeof agentSession === 'object'
-                    ? String(agentSession.constructor?.name ?? '')
-                    : '';
-                probe.agentSessionHasId = Boolean(
-                    agentSession && typeof agentSession === 'object' && 'id' in agentSession,
-                );
-                probe.agentSessionId = agentSession && typeof agentSession === 'object' && 'id' in agentSession
-                    ? agentSession.id
-                    : null;
-            } catch (probeError) {
-                probe.agentsProbeError = String(probeError?.message ?? probeError);
-            }
-        }
-        let target = session;
-        try {
-            if (!target) {
-                const agents = resolveAgentsService();
-                const agent = agents && typeof agents.get === 'function' ? agents.get(id) : null;
-                target = agent?.session ?? null;
-            }
-        } catch (error) {
-            logger?.debug?.('[' + name + '] 取会话 ' + id + ' 失败（待答清单按空处理）: ' + (error?.message ?? error));
-            if (probe) {
-                probe.outcome = 'agents-lookup-threw';
-                probe.targetLookupError = String(error?.message ?? error);
-            }
-            projProbeEndRead(probe);
-            return [];
-        }
-        if (probe) {
-            probe.targetIsNull = target === null || target === undefined;
-            probe.targetType = typeof target;
-            probe.targetCtor = target && typeof target === 'object'
-                ? String(target.constructor?.name ?? '')
-                : '';
-            probe.targetHasId = Boolean(target && typeof target === 'object' && 'id' in target);
-            probe.targetId = target && typeof target === 'object' && 'id' in target ? target.id : null;
-            probe.targetIsAgentSession = observedAgentSession !== null && target === observedAgentSession;
-            probe.targetCameFromArgument = session !== null && session !== undefined;
-        }
-        if (!target) {
-            if (probe) probe.outcome = 'no-target';
-            projProbeEndRead(probe);
-            return [];
-        }
-        try {
-            const state = handle.stateOf(target);
-            if (probe) {
-                // ★ `stateOf` 的**实际返回值**：是不是 undefined、顶层键有哪些、
-                //   pending 是不是数组、多长。（探针自己读，不额外调第二次 stateOf。）
-                try {
-                    probe.stateIsUndefined = state === undefined;
-                    probe.stateIsNull = state === null;
-                    probe.stateType = typeof state;
-                    probe.stateKeys = state && typeof state === 'object' ? Object.keys(state) : [];
-                    probe.pendingIsArray = Array.isArray(state?.pending);
-                    probe.pendingLength = Array.isArray(state?.pending) ? state.pending.length : null;
-                    probe.payloadPresent = Boolean(
-                        state && typeof state === 'object' && state.payload !== undefined && state.payload !== null,
-                    );
-                    probe.payloadType = state && typeof state === 'object'
-                        ? typeof state.payload
-                        : typeof state;
-                } catch (probeError) {
-                    probe.stateInspectError = String(probeError?.message ?? probeError);
-                }
-                probe.outcome = 'state-read-ok';
-            }
-            const list = Array.isArray(state?.pending) ? state.pending : [];
-            projProbeEndRead(probe);
-            return list;
-        } catch (error) {
-            logger?.debug?.('[' + name + '] 读待答问题清单失败（按空处理）: ' + (error?.message ?? error));
-            if (probe) {
-                probe.outcome = 'state-read-threw';
-                probe.stateOfThrew = true;
-                probe.stateOfError = String(error?.message ?? error);
-                probe.stateOfErrorName = String(error?.name ?? '');
-            }
-            projProbeEndRead(probe);
-            return [];
-        }
-    };
-
+    const readPendingEntries = (sessionId, session = null) => readPendingEntriesFrom(sessionId, session, {
+        handle: goalContractProjectionHandle,
+        resolveAgents: resolveAgentsService,
+        logger,
+        stateDir: diagnosticDir,
+    });
     /**
      * 待答问题清单 → 空转哨兵要的那种形状（`{ id, status, question }`）。
      *
@@ -9144,6 +9749,8 @@ const rememberAction = (sessionId, execution) => {
                                 callId,
                                 status,
                                 answer,
+                                // ★ 结算落**插件状态目录**里的旁挂文件（不再写会话事件）。
+                                { stateDir: diagnosticDir, logger },
                             ),
                         });
                         if (companion && companion.decision !== decision) decision = companion.decision;
@@ -10447,16 +11054,66 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     const changedTool = String(exec?.name ?? exec?.tool ?? '');
                     const okResult = !result || result.isError !== true;
+                    if (GOAL_UPDATE_TOOLS.includes(changedTool)) {
+                        console.log(
+                            `[task85-probe] post-execute tool=${changedTool} okResult=${okResult}`
+                            + ` execKeys=${Object.keys(exec ?? {}).join(',')}`
+                            + ` agentId=${String(exec?.agent?.id ?? '')}`
+                            + ` agentKeys=${Object.keys(exec?.agent ?? {}).join(',')}`,
+                        );
+                    }
                     if (okResult && GOAL_UPDATE_TOOLS.includes(changedTool)) {
-                        const evtSid = String(exec?.sessionId ?? '').trim();
+                        // ★★ 会话 id **不在 `exec.sessionId` 上** —— 宿主的 `ToolExecution` 定义
+                        //   （`@deepseek-ai/dsh-tool-cordis` 的 api-catalog）里
+                        //   `ToolExecutionInput` 只有 `callId / name / arguments / agent / …`，
+                        //   **没有 sessionId**；会话 id 在 `exec.agent` 上
+                        //   （宿主 `Agent` 的定义就是 `{ readonly id: SessionId }`）。
+                        //   ⇒ 原来写 `exec?.sessionId` 永远是空串 ⇒ **发布器压根没被调用**
+                        //   ⇒ 状态事件从来没写进会话日志（面板不跟着变就是从这儿来的）。
+                        //   口径与本仓 tools.js 的 `agentIdCandidates` 一致（agent 优先）。
+                        const evtSid = String(
+                            exec?.agent?.id
+                            ?? exec?.agent?.session?.id
+                            ?? exec?.sessionId
+                            ?? '',
+                        ).trim();
                         if (evtSid !== '') {
-                            void publishGoalContractState(evtSid).catch((e) => {
-                                logger.debug?.('[' + name + '] 状态事件发布失败: ' + (e?.message ?? e));
-                            });
+                            void publishGoalContractState(evtSid)
+                                .then((published) => {
+                                    console.log(`[task85-probe] publish tool=${changedTool} sid=${evtSid} result=${JSON.stringify(published)}`);
+                                    // ★ 只在**该写却没写**时喊（'unchanged' 是正常的：状态没变）。
+                                    if (published?.appended === true) return;
+                                    if (published?.reason === 'unchanged') return;
+                                    logger.warn?.(
+                                        `[${name}] 状态事件**没写进会话**（面板会停在旧数据）：`
+                                        + `tool=${changedTool} sessionId=${evtSid} reason=${published?.reason ?? 'unknown'}`,
+                                    );
+                                })
+                                .catch((e) => {
+                                    // ★★ task-99：发布 promise 被拒 ⇒ 异常原文**必须落盘**
+                                    //   （logger.debug 在托管 web 实例一行都不落盘）。
+                                    logger.warn?.('[' + name + '] 状态事件发布失败: ' + (e?.message ?? e));
+                                    writePublishDiagnostic(diagnosticDir, {
+                                        stage: 'publish-rejected',
+                                        error: e,
+                                        detail: `[dsh-goal-contract] 状态事件发布失败 sessionId=${evtSid} tool=${changedTool}`,
+                                    });
+                                });
+                        } else {
+                            logger.warn?.(
+                                `[${name}] 状态事件**没写进会话**（拿不到会话 id）：tool=${changedTool}`
+                                + '（宿主给的是 exec.agent.id，不是 exec.sessionId）',
+                            );
                         }
                     }
                 } catch (error) {
-                    logger.debug?.('[' + name + '] 状态事件发布失败（不影响工具执行）: ' + (error?.message ?? error));
+                    // ★★ task-99：异常原文**必须落盘**（logger.debug 在托管 web 实例一行都不落盘）。
+                    logger.warn?.('[' + name + '] 状态事件发布失败（不影响工具执行）: ' + (error?.message ?? error));
+                    writePublishDiagnostic(diagnosticDir, {
+                        stage: 'publish-hook-threw',
+                        error,
+                        detail: `[dsh-goal-contract] 状态事件发布钩子抛异常（不影响工具执行）`,
+                    });
                 }
                 return typeof next === 'function' ? next() : undefined;
             });
@@ -10672,17 +11329,20 @@ const rememberAction = (sessionId, execution) => {
                         + '    不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。';
                     try {
                         const noticeId = randomUUID();
-                        const appended = session.append({
+                        // ★ 宿主的形状是 `session.append(type, data, ...opts)` —— 第一个参数
+                        //   **必须是字符串**。（原来这里传对象 `{id, type, data}`：宿主把它当成
+                        //   「批量追加的入参数组」⇒ 一条都没写、也不报错 ⇒ 这条说明从来没落过盘。）
+                        // ★ `user/message` 的 data **就是消息本身**（不是 `{message: {...}}`）——
+                        //   宿主自己的写法（dsh-agent-loop/src/agent.ts）：
+                        //   `this.session.append('user/message', message, { surfaceOp: 'append' })`
+                        //   宿主取值也是 `case "user/message": return event.data;`。
+                        // ★ 消息 id 放**消息自己的 id 字段**（`data.id`）—— 宿主事件**没有 id 字段**，
+                        //   事件的唯一标识是宿主分配的 seq。
+                        const appended = session.append('user/message', {
                             id: noticeId,
-                            type: 'user/message',
-                            data: {
-                                message: {
-                                    id: noticeId,
-                                    role: 'user',
-                                    source: { kind: 'system' },
-                                    content: [{ type: 'text', text: noticeText }],
-                                },
-                            },
+                            role: 'user',
+                            source: { kind: 'system' },
+                            content: [{ type: 'text', text: noticeText }],
                         });
                         if (appended && typeof appended.catch === 'function') {
                             appended.catch((e) => {

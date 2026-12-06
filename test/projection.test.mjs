@@ -17,21 +17,40 @@
  *   只有 `strictEqual`（引用相等）才能抓住「每次都新建一个 state」这个错。
  *
  * ★ 契约（定死，不许改）：
- *     会话事件 type = `goal-contract/state`
  *     投影 key       = `goalContract`
- *     stateVersion   = 2（task-11：状态里多了 pending 字段）
+ *     stateVersion   = 3（task-1：状态里多了 refreshSeq 与 goalCallIds 两个字段）
+ *
+ * ★★ 2026-12-06（用户拍板）：**本插件不再往会话日志写任何自定义事件**。
+ *   宿主读会话日志的硬规则是「事件类型不在宿主已知清单里、且没有 `ignorable:true`
+ *   ⇒ 整份日志拒绝解释（会话下次打不开）」；而普通 `session.append(type, data)`
+ *   **写不出** `ignorable`（宿主只给 `appendPluginRecord` 那一路打标记，
+ *   且宿主文档明写「仓库外插件不许调它」）⇒ 写一条就把会话写坏。
+ *   ⇒ 发布器**不写事件**（返回 `{appended:false, reason:'session-event-write-disabled'}`）。
+ *   ⇒ 面板刷新改由投影里的**刷新信号** `refreshSeq` 触发（宿主已知事件一命中就 +1）。
+ *
+ * ★ 历史事件**仍然能折叠**（老日志兼容）：`goal-contract/state`、
+ *   `goal-contract/pending-settle` 这两条自定义类型事件在旧会话日志里还在，
+ *   投影必须认它们（否则老会话的待答清单会空掉）。
  */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import {
+    GOAL_ASK_TOOL_NAME,
     GOAL_CONTRACT_PROJECTION_KEY,
     GOAL_CONTRACT_STATE_EVENT_TYPE,
     GOAL_CONTRACT_STATE_VERSION,
+    GOAL_PENDING_SETTLE_EVENT_TYPE,
+    PUBLISH_ERROR_LOG_NAME,
     createGoalContractProjectionDefinition,
+    createGoalContractStatePayloadReader,
     createGoalContractStatePublisher,
     goalContractStateFingerprint,
+    writePublishDiagnostic,
 } from '../src/projection.js';
 
 /** 一份投影定义（纯函数产物，不碰宿主）。 */
@@ -53,28 +72,55 @@ function samplePayload(overrides = {}) {
     };
 }
 
-/** 造一个假会话：只记下被 append 的事件。 */
-function fakeSession() {
+/**
+ * 造一个假会话：**照着宿主 `dsh-session` 的真实契约**做（2026-12-05，task-85）。
+ *
+ * ★ 宿主 `Session.append(type, data, ...opts)` 的真实行为（对着
+ *   `@deepseek-ai/dsh-session` 的实现核过）：
+ *   · type 是字符串 ⇒ 写一条并**返回那条事件**（`{type, seq, time, data}`）；
+ *   · type 不是字符串 ⇒ 被当成「批量追加的入参数组」，`inputs.length` 是 undefined
+ *     ⇒ `Array.from({ length: undefined })` 得到**空数组**
+ *     ⇒ **一条都不写、也不抛错**，返回的是空数组。
+ *   · `session.seq` = 日志长度（写一条就 +1）。
+ *   ⇒ 假会话必须照这个来，否则测的就不是宿主真实行为。
+ *
+ * @param {{land?: boolean, advanceSeq?: boolean}} options
+ *   `land: false` ⇒ 模拟「形状不对 ⇒ 空写」（返回空数组、什么都不写）。
+ *   `advanceSeq: false` ⇒ 模拟「返回了事件但会话序号没前进」。
+ * @returns {{appended: object[], calls: any[][], session: any}}
+ */
+function fakeSession({ land = true, advanceSeq = true } = {}) {
     const appended = [];
-    return {
-        appended,
-        session: {
-            append: (event) => {
-                appended.push(event);
-                return undefined;
-            },
+    const calls = [];
+    let seq = 0;
+    const session = {
+        get seq() {
+            return seq;
+        },
+        append: (...args) => {
+            calls.push(args);
+            const [type, data] = args;
+            if (!land) {
+                // ★ 宿主「形状不对」时的行为：一条都不写、不报错、返回空数组。
+                return [];
+            }
+            appended.push({ type, data });
+            const event = { type, seq, time: 1000 + seq, data };
+            if (advanceSeq) seq += 1;
+            return event;
         },
     };
+    return { appended, calls, session };
 }
 
 // ── 契约（key / stateVersion / 事件 type） ──────────────────────────────────
 
-test('★ 投影契约：key = goalContract、stateVersion = 2、事件 type = goal-contract/state', () => {
+test('★ 投影契约：key = goalContract、stateVersion = 3、历史事件 type 仍认', () => {
     assert.strictEqual(definition.key, 'goalContract', '★ 投影 key 必须是 goalContract');
     assert.strictEqual(definition.key, GOAL_CONTRACT_PROJECTION_KEY, '★ key 与导出的常量一致');
-    assert.strictEqual(definition.stateVersion, 2, '★ stateVersion 必须是 2（task-11：状态里多了 pending 字段）');
+    assert.strictEqual(definition.stateVersion, 3, '★ stateVersion 必须是 3（task-1：状态里多了 refreshSeq 与 goalCallIds）');
     assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ stateVersion 与导出的常量一致');
-    assert.strictEqual(GOAL_CONTRACT_STATE_EVENT_TYPE, 'goal-contract/state', '★ 会话事件 type 钉死');
+    assert.strictEqual(GOAL_CONTRACT_STATE_EVENT_TYPE, 'goal-contract/state', '★ 历史事件 type 钉死（老日志还要能折叠）');
 });
 
 // ── 最重要的一条：apply 对无关事件必须返回**同一个引用** ─────────────────────
@@ -134,20 +180,37 @@ test('★ apply 对 goal-contract/state 事件但**没有 data**时 payload 为 
 
 // ── init / wire.view ─────────────────────────────────────────────────────────
 
-test('★ init 返回**初始状态**：还没有任何事件 ⇒ payload 为 null、待答清单为空', () => {
+test('★ init 返回**初始状态**：还没有任何事件 ⇒ payload 为 null、待答清单为空、刷新信号为 0', () => {
     const state = definition.init({ sessionId: 's1' }, 0);
-    assert.deepEqual(state, { payload: null, pending: [] }, '★ 初始状态就是 {payload:null, pending:[]}');
+    assert.deepEqual(
+        state,
+        { payload: null, pending: [], refreshSeq: 0, goalCallIds: [] },
+        '★ 初始状态就是 {payload:null, pending:[], refreshSeq:0, goalCallIds:[]}',
+    );
     assert.strictEqual(state.payload, null);
+    assert.strictEqual(state.refreshSeq, 0, '★ 还没有任何事件 ⇒ 刷新信号是 0');
+    assert.deepEqual(state.goalCallIds, [], '★ 还没有任何 goal 工具调用 ⇒ 配对表是空的');
 });
 
-test('★ wire.view 直接把 payload 交出去（客户端要什么就给它什么）', () => {
+test('★ wire.view **恒为对象**（不再是 payload 同一引用）且带上 refreshSeq', () => {
     const data = samplePayload();
     const state = definition.apply(definition.init({}, 0), {
         type: GOAL_CONTRACT_STATE_EVENT_TYPE,
         data,
     });
-    assert.strictEqual(definition.wire.view(state), data, '★ 视图 = payload（同一引用）');
-    assert.strictEqual(definition.wire.view(definition.init({}, 0)), null, '★ 初始状态下视图是 null');
+    const view = definition.wire.view(state);
+    // ★ 视图**恒为对象**（task-1：视图多挂一个 refreshSeq 当面板的刷新信号）。
+    assert.ok(view !== null && typeof view === 'object' && !Array.isArray(view), '★ 视图必须是对象');
+    assert.notStrictEqual(view, data, '★ 视图不再与 payload 共用同一引用（要挂 refreshSeq）');
+    assert.strictEqual(view.revision, data.revision, '★ payload 的字段原样带过去（顶层字段一个字不改）');
+    assert.strictEqual(view.contract, data.contract, '★ contract 原样');
+    assert.deepEqual(view.entries, data.entries, '★ entries 原样');
+    assert.strictEqual(view.refreshSeq, 0, '★ 视图带 refreshSeq（还没刷新过 ⇒ 0）');
+
+    // ★ 初始状态（没有任何事件）下的视图也必须是对象（不是 null）。
+    const empty = definition.wire.view(definition.init({}, 0));
+    assert.ok(empty !== null && typeof empty === 'object', '★ 初始状态下视图也必须是对象');
+    assert.strictEqual(empty.refreshSeq, 0, '★ 初始视图的 refreshSeq 是 0');
 });
 
 // ── 指纹（去抖：状态没真变就不写事件） ──────────────────────────────────────
@@ -206,87 +269,61 @@ test('★ 指纹：**不稳定**的字段（debts / execDoc）不进指纹（否
     );
 });
 
-// ── publisher：指纹没变就不写 ───────────────────────────────────────────────
+// ── publisher：**不再往会话日志写任何自定义事件**（2026-12-06 新口径） ─────────
+//
+// ★★★ 为什么口径整个翻过来了（背景已核实，这里不重新论证）：
+//   宿主读会话日志的硬规则是「事件类型不在宿主已知清单里、且没有 `ignorable:true`
+//   ⇒ **整份日志拒绝解释**（会话下次打不开）」；普通 `session.append(type, data)`
+//   **写不出** `ignorable`（宿主只给 `appendPluginRecord` 那一路打标记，
+//   且宿主文档明写「仓库外插件不许调它」）⇒ 写一条就把这个会话写坏。
+//   ⇒ 发布器**一个字都不许往会话里写**（连 `goal-contract/state` 也不行）。
+//   ⇒ 面板刷新改由投影里的**刷新信号** `refreshSeq` 触发（宿主已知事件一命中就 +1）。
+//
+// ★ 这组用例钉死的**行为**（不是实现细节）：
+//   ① `publish()` 永远返回 `{appended:false, reason:'session-event-write-disabled'}`；
+//   ② `session.append` **一次都不许被调**（调用次数必须是 0）；
+//   ③ `readPayload` **一次都不许被调**（压根不读状态 ⇒ 更不可能写出去）；
+//   ④ 拿不到会话 id 时仍然是 `no-session-id`（这一条在早退**之前**判）。
 
-test('★ publisher：指纹**没变**时不写事件（append 只被调 1 次），返回 {appended:false, reason:\'unchanged\'}', async () => {
-    const { appended, session } = fakeSession();
+test('★★★ publisher：**不再写会话事件**（返回 session-event-write-disabled，且一次 append 都没有）', async () => {
+    const { appended, calls, session } = fakeSession();
+    let payloadReads = 0;
     const publisher = createGoalContractStatePublisher({
-        readPayload: async () => samplePayload(),
-        resolveSession: () => session,
-        logger: { warn() {}, debug() {}, info() {} },
-        makeEventId: () => 'evt-1',
-    });
-
-    const first = await publisher.publish('s1');
-    assert.strictEqual(first.appended, true, '★ 第一次发布要写');
-    assert.strictEqual(appended.length, 1, '★ 第一次写了一条');
-    assert.strictEqual(appended[0].type, 'goal-contract/state', '★ 写的是 goal-contract/state 事件');
-    assert.deepEqual(appended[0].data, samplePayload(), '★ 事件里带的是**完整状态**（不是增量）');
-
-    const second = await publisher.publish('s1');
-    assert.strictEqual(second.appended, false, '★ 指纹没变 ⇒ 不许再写');
-    assert.strictEqual(second.reason, 'unchanged', '★ 原因码是 unchanged');
-    assert.strictEqual(appended.length, 1, '★ append 只被调 1 次（不许写第二条）');
-});
-
-test('★ publisher：状态**真变了** ⇒ 第 2 次才写第 2 条事件', async () => {
-    const { appended, session } = fakeSession();
-    let revision = 7;
-    let eventId = 0;
-    const publisher = createGoalContractStatePublisher({
-        readPayload: async () => samplePayload({ revision }),
-        resolveSession: () => session,
-        logger: { warn() {}, debug() {}, info() {} },
-        makeEventId: () => `evt-${(eventId += 1)}`,
-    });
-
-    await publisher.publish('s1');
-    assert.strictEqual(appended.length, 1, '★ 第一次写了一条');
-
-    revision = 8;
-    const second = await publisher.publish('s1');
-    assert.strictEqual(second.appended, true, '★ 状态变了 ⇒ 要写');
-    assert.strictEqual(appended.length, 2, '★ 这才写第 2 条');
-    assert.strictEqual(appended[1].data.revision, 8, '★ 第 2 条带的是新的完整状态');
-});
-
-test('★ publisher：不同会话各记各的指纹（不许互相顶掉）', async () => {
-    const { appended, session } = fakeSession();
-    const publisher = createGoalContractStatePublisher({
-        readPayload: async (sessionId) => samplePayload({ sessionId }),
+        readPayload: async () => {
+            payloadReads += 1;
+            return samplePayload();
+        },
         resolveSession: () => session,
         logger: { warn() {}, debug() {}, info() {} },
     });
 
-    await publisher.publish('s1');
-    await publisher.publish('s2');
-    assert.strictEqual(appended.length, 2, '★ 两个会话各写一条');
-    await publisher.publish('s1');
-    assert.strictEqual(appended.length, 2, '★ s1 的指纹还在 ⇒ 重复发布不写');
-    await publisher.publish('s2');
-    assert.strictEqual(appended.length, 2, '★ s2 同理');
+    const result = await publisher.publish('s1');
+    assert.strictEqual(result.appended, false, '★★ 绝不许再写会话事件');
+    assert.strictEqual(result.reason, 'session-event-write-disabled', '★ 原因码是 session-event-write-disabled');
+    assert.strictEqual(calls.length, 0, '★★ session.append 一次都不许被调（写一条就把会话写坏）');
+    assert.strictEqual(appended.length, 0, '★★ 一条事件都不许写出去');
+    assert.strictEqual(payloadReads, 0, '★ 连状态都不读（读了也送不出去）');
 });
 
-test('★ publisher：forget 之后指纹被清掉 ⇒ 下次发布重新写', async () => {
-    const { appended, session } = fakeSession();
+test('★★★ publisher：**反复发布也永远不写**（不许「偶尔写一条」）', async () => {
+    const { appended, calls, session } = fakeSession();
     const publisher = createGoalContractStatePublisher({
         readPayload: async () => samplePayload(),
         resolveSession: () => session,
         logger: { warn() {}, debug() {}, info() {} },
     });
 
-    await publisher.publish('s1');
-    assert.strictEqual(appended.length, 1);
-    await publisher.publish('s1');
-    assert.strictEqual(appended.length, 1, '★ 没变 ⇒ 不写');
-
-    publisher.forget('s1');
-    await publisher.publish('s1');
-    assert.strictEqual(appended.length, 2, '★ forget 之后当作「不知道上次状态」⇒ 重新写');
+    for (let i = 0; i < 5; i += 1) {
+        const result = await publisher.publish('s1');
+        assert.strictEqual(result.appended, false, `★ 第 ${i + 1} 次发布也不许写`);
+        assert.strictEqual(result.reason, 'session-event-write-disabled', `★ 第 ${i + 1} 次原因码一致`);
+    }
+    assert.strictEqual(calls.length, 0, '★★ 5 次发布 ⇒ append 一次都没被调');
+    assert.strictEqual(appended.length, 0, '★★ 一条都没写');
 });
 
-test('★ publisher：拿不到会话 id / 会话对象时**不写**（不猜会话）', async () => {
-    const { appended, session } = fakeSession();
+test('★ publisher：拿不到会话 id 时**仍然是 no-session-id**（这一条在早退之前判）', async () => {
+    const { appended, calls, session } = fakeSession();
     const publisher = createGoalContractStatePublisher({
         readPayload: async () => samplePayload(),
         resolveSession: () => session,
@@ -295,19 +332,63 @@ test('★ publisher：拿不到会话 id / 会话对象时**不写**（不猜会
 
     const noId = await publisher.publish('');
     assert.strictEqual(noId.appended, false, '★ 没有会话 id ⇒ 不写');
-    assert.strictEqual(noId.reason, 'no-session-id');
+    assert.strictEqual(noId.reason, 'no-session-id', '★ 原因码是 no-session-id（不是 session-event-write-disabled）');
+    assert.strictEqual(calls.length, 0, '★ append 一次都没被调');
 
-    const noHandle = await publisher.publish('s1');
-    assert.strictEqual(noHandle.appended, true, '★ 对照组：正常路径是会写的');
+    const blankId = await publisher.publish('   ');
+    assert.strictEqual(blankId.reason, 'no-session-id', '★ 空白 id 也算没有会话 id');
+});
 
-    const noSession = createGoalContractStatePublisher({
+test('★ publisher：拿不到会话对象时**也不写**（不猜会话；早退在取会话之前）', async () => {
+    const { appended, calls } = fakeSession();
+    let resolved = 0;
+    const publisher = createGoalContractStatePublisher({
         readPayload: async () => samplePayload(),
-        resolveSession: () => null,
+        resolveSession: () => {
+            resolved += 1;
+            return null;
+        },
         logger: { warn() {}, debug() {}, info() {} },
     });
-    const missing = await noSession.publish('s1');
+
+    const missing = await publisher.publish('s1');
     assert.strictEqual(missing.appended, false, '★ 拿不到会话对象 ⇒ 不写');
-    assert.strictEqual(missing.reason, 'no-session-handle');
+    assert.strictEqual(missing.reason, 'session-event-write-disabled', '★ 原因码是 session-event-write-disabled');
+    assert.strictEqual(calls.length, 0, '★ append 一次都没被调');
+    assert.strictEqual(appended.length, 0, '★ 一条都没写');
+});
+
+test('★ publisher：forget 之后**仍然不写**（早退之后没有指纹可清，也不许写）', async () => {
+    const { appended, calls, session } = fakeSession();
+    const publisher = createGoalContractStatePublisher({
+        readPayload: async () => samplePayload(),
+        resolveSession: () => session,
+        logger: { warn() {}, debug() {}, info() {} },
+    });
+
+    await publisher.publish('s1');
+    publisher.forget('s1');
+    const after = await publisher.publish('s1');
+    assert.strictEqual(after.appended, false, '★ forget 之后也不许写');
+    assert.strictEqual(after.reason, 'session-event-write-disabled', '★ 原因码一致');
+    assert.strictEqual(calls.length, 0, '★★ append 一次都没被调');
+    assert.strictEqual(appended.length, 0, '★★ 一条都没写');
+});
+
+test('★ publisher：**任何会话 id 都不写**（不许「猜会话」——自造一个也不行）', async () => {
+    const { calls, session } = fakeSession();
+    const publisher = createGoalContractStatePublisher({
+        readPayload: async () => samplePayload(),
+        resolveSession: () => session,
+        logger: { warn() {}, debug() {}, info() {} },
+    });
+
+    for (const id of ['s1', 's2', '会话-中文-id', 'x'.repeat(200)]) {
+        const result = await publisher.publish(id);
+        assert.strictEqual(result.appended, false, `★ 会话 ${id} 也不许写`);
+        assert.strictEqual(result.reason, 'session-event-write-disabled', `★ 会话 ${id} 的原因码一致`);
+    }
+    assert.strictEqual(calls.length, 0, '★★ 4 个会话 ⇒ append 一次都没被调');
 });
 
 // ── T18 / O8 追加：把「哪些字段进指纹」「无关事件不新建 state」这两条口径钉死 ──
@@ -374,16 +455,22 @@ test('★ T18 apply：state **已经带 payload** 时遇到无关事件，仍返
     }
 });
 
-test('★ T18 投影定义：stateVersion = 2；init 产出的对象**只有 payload 与 pending 两个键**，payload 为 null', () => {
-    assert.strictEqual(definition.stateVersion, 2, '★ stateVersion 必须是 2（task-11：状态里多了 pending 字段）');
+test('★ T18 投影定义：stateVersion = 3；init 产出 payload/pending/refreshSeq/goalCallIds 四个键', () => {
+    assert.strictEqual(definition.stateVersion, 3, '★ stateVersion 必须是 3（task-1：状态里多了 refreshSeq 与 goalCallIds）');
     assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ 与导出的常量一致');
     const state = definition.init({ sessionId: 's1' }, 0);
-    assert.deepEqual(Object.keys(state), ['payload', 'pending'], '★ init 只产出 payload 与 pending 两个字段（以后要加字段，先改这里）');
+    assert.deepEqual(
+        Object.keys(state),
+        ['payload', 'pending', 'refreshSeq', 'goalCallIds'],
+        '★ init 只产出这四个字段（以后要加字段，先改这里）',
+    );
     assert.strictEqual(state.payload, null, '★ 还没有任何事件 ⇒ payload 为 null');
     assert.deepEqual(state.pending, [], '★ 还没有任何提问 ⇒ 待答清单为空数组');
+    assert.strictEqual(state.refreshSeq, 0, '★ 还没有任何事件 ⇒ 刷新信号是 0');
+    assert.deepEqual(state.goalCallIds, [], '★ 还没有任何 goal 工具调用 ⇒ 配对表是空的');
     assert.deepEqual(
         definition.init({ sessionId: '另一个会话' }, 99),
-        { payload: null, pending: [] },
+        { payload: null, pending: [], refreshSeq: 0, goalCallIds: [] },
         '★ init 不看入参（换 header / 换继承事件数，初始状态都一样）',
     );
 });
@@ -392,4 +479,297 @@ test('★ T18 指纹：**非对象**入参（null / undefined / 字符串 / 数�
     for (const value of [null, undefined, 'x', 42, true]) {
         assert.strictEqual(goalContractStateFingerprint(value), '', `★ ${String(value)} ⇒ 空串（不许抛）`);
     }
+});
+
+// ── ★★ 刷新信号 refreshSeq（task-1 新增）：宿主已知事件 ⇒ 面板重新取数 ──────
+//
+// ★ 为什么要有它：面板原来靠插件自己写的 `goal-contract/state` 会话事件拿到
+//   `{revision, contract, entries}`；那条事件**已经停写**（自定义事件类型不在
+//   宿主已知清单里 ⇒ 整份会话日志拒绝解释 ⇒ 会话打不开）。
+//   ⇒ 改成靠**宿主已知事件**发信号：这些事件一命中，`refreshSeq` 就 +1；
+//     面板看见数字变了 ⇒ 走**现有那条**状态路由重新取一次数（不轮询）。
+//
+// ★ 口径（钉死，不许改）：
+//   ① 只有这 6 个**写账本**工具的 tool/result 才 +1：
+//      goal_lifecycle / goal_contract / goal_item / goal_todo / goal_ask / goal_claim；
+//   ② `goal_query`（只读查询）**不** +1；
+//   ③ `goal/change`（宿主原生目标变更）**+1**；
+//   ④ `turn/end`（每轮结束兜底）**+1**；
+//   ⑤ 用户答复提问（`user/message` + 本插件的来源标记）**+1**；
+//   ⑥ PTC 子调用（`tool/ptc-dispatch` / `tool/ptc-dispatch-start`）**+1**；
+//   ⑦ 其余事件 ⇒ **同一个 state 引用**（官方硬要求：零下游开销）。
+
+/** 6 个「改了目标状态」的写账本工具（名字钉死，少一个都不行）。 */
+const WRITE_LEDGER_TOOLS = [
+    'goal_lifecycle',
+    'goal_contract',
+    'goal_item',
+    'goal_todo',
+    'goal_ask',
+    'goal_claim',
+];
+
+/** 造一条「goal 工具被调用」的事件（`tool/call`）。 */
+function toolCallEvent(name, callId) {
+    return { type: 'tool/call', data: { name, callId, arguments: '{}' } };
+}
+
+/**
+ * 造一条「goal 工具跑完了」的事件（`tool/result`）。
+ *
+ * ★ 宿主 `tool/result` 的 data 里**没有工具名**（只有 `{turn, step, message, error?, meta?}`），
+ *   工具名只在**配对的那条** `tool/call` 上 ⇒ 投影靠 callId 配对
+ *   （宿主自己就是这么配的：`message.source.callId` 必须等于 `message.toolCallId`）。
+ */
+function toolResultEvent(callId) {
+    return {
+        type: 'tool/result',
+        data: {
+            turn: 1,
+            step: 1,
+            message: {
+                role: 'tool',
+                source: { kind: 'tool', callId },
+                content: [],
+            },
+        },
+    };
+}
+
+/** 造一条「发起提问」的会话事件（工具名 = 本插件自己的 `goal_ask`）。 */
+function askEvent(callId, questions) {
+    return {
+        type: 'tool/call',
+        data: {
+            name: GOAL_ASK_TOOL_NAME,
+            callId,
+            arguments: JSON.stringify({ questions }),
+        },
+    };
+}
+
+/** 从初始状态折叠一批事件。 */
+function fold(events) {
+    let state = definition.init({ sessionId: 's1' }, 0);
+    for (const event of events) state = definition.apply(state, event);
+    return state;
+}
+
+test('★ refreshSeq：6 个**写账本**工具的 tool/result ⇒ 刷新信号 +1', () => {
+    for (const name of WRITE_LEDGER_TOOLS) {
+        const called = definition.apply(definition.init({}, 0), toolCallEvent(name, 'c-' + name));
+        const after = definition.apply(called, toolResultEvent('c-' + name));
+        assert.strictEqual(
+            after.refreshSeq,
+            called.refreshSeq + 1,
+            `★ ${name} 的 tool/result 必须让刷新信号 +1（它改了目标状态）`,
+        );
+        assert.notStrictEqual(after, called, `★ ${name} 的 tool/result 必须返回新状态`);
+    }
+});
+
+test('★ refreshSeq：`goal_query`（只读）⇒ **不** +1（连 state 引用都不许变）', () => {
+    const called = definition.apply(definition.init({}, 0), toolCallEvent('goal_query', 'c-query'));
+    assert.strictEqual(called.refreshSeq, 0, '★ 只读查询不刷新');
+    const after = definition.apply(called, toolResultEvent('c-query'));
+    assert.strictEqual(after.refreshSeq, 0, '★★ goal_query 是只读 ⇒ 不许触发刷新');
+    assert.strictEqual(after, called, '★★ 连 state 引用都不许变（零下游开销）');
+});
+
+test('★ refreshSeq：`goal/change`（宿主原生目标变更）⇒ +1', () => {
+    const before = definition.init({}, 0);
+    const after = definition.apply(before, { type: 'goal/change', data: { objective: '换目标' } });
+    assert.strictEqual(after.refreshSeq, 1, '★ 宿主目标变了 ⇒ 该刷新');
+    assert.notStrictEqual(after, before, '★ 必须返回新状态');
+});
+
+test('★ refreshSeq：`turn/end`（每轮结束兜底）⇒ +1', () => {
+    const before = definition.init({}, 0);
+    const after = definition.apply(before, { type: 'turn/end', data: { turn: 3 } });
+    assert.strictEqual(after.refreshSeq, 1, '★ 每轮结束兜底刷新一次（覆盖「没调工具也在改状态」）');
+    assert.notStrictEqual(after, before, '★ 必须返回新状态');
+});
+
+test('★ refreshSeq：用户答复提问 ⇒ +1', () => {
+    const before = fold([
+        askEvent('call-1', [{ id: 'q1', question: '做哪一件？' }]),
+    ]);
+    const after = definition.apply(before, {
+        type: 'user/message',
+        data: {
+            source: { kind: 'goal-question-reply', callId: 'call-1', outcome: 'answered' },
+            content: [{ type: 'text', text: '先做 A' }],
+        },
+    });
+    assert.strictEqual(after.refreshSeq, before.refreshSeq + 1, '★ 用户答复了 ⇒ 该刷新');
+    assert.strictEqual(after.pending[0].status, 'answered', '★ 顺便那条也变已答');
+});
+
+test('★ refreshSeq：PTC 子调用（dispatch-start / dispatch）⇒ +1', () => {
+    const before = definition.init({}, 0);
+    const start = definition.apply(before, {
+        type: 'tool/ptc-dispatch-start',
+        data: { name: 'goal_item', subCallId: 'sub-1', arguments: '{}' },
+    });
+    assert.strictEqual(start.refreshSeq, before.refreshSeq + 1, '★ PTC 子调用发起 ⇒ 该刷新');
+
+    const dispatch = definition.apply(start, {
+        type: 'tool/ptc-dispatch',
+        data: { name: 'goal_item', subCallId: 'sub-1', content: [] },
+    });
+    assert.strictEqual(dispatch.refreshSeq, start.refreshSeq + 1, '★ PTC 子调用返回 ⇒ 该刷新');
+});
+
+test('★ refreshSeq：**无关事件** ⇒ 同一个 state 引用（刷新信号也不许动）', () => {
+    const state = fold([askEvent('call-1', [{ id: 'q1', question: '做哪一件？' }])]);
+    for (const event of [
+        { type: 'assistant/message' },
+        { type: 'step/start' },
+        { type: 'turn-end' },
+        { type: 'something-else' },
+        { type: 'tool/call', data: { name: 'goal_query', callId: 'q-1', arguments: '{}' } },
+        { type: 'user/message', data: { source: { kind: 'user-question-reply', callId: 'call-1' }, content: [] } },
+    ]) {
+        const next = definition.apply(state, event);
+        assert.strictEqual(next, state, `★ 无关事件 ${JSON.stringify(event)} 必须返回同一个引用`);
+        assert.strictEqual(next.refreshSeq, state.refreshSeq, '★ 刷新信号不许被无关事件推动');
+    }
+});
+
+test('★★ 历史事件仍能被折叠（老日志兼容）：`goal-contract/state` 更新 payload', () => {
+    const data = samplePayload();
+    const state = fold([
+        askEvent('call-1', [{ id: 'q1', question: '做哪一件？' }]),
+        { type: GOAL_CONTRACT_STATE_EVENT_TYPE, data },
+    ]);
+    assert.strictEqual(state.payload, data, '★★ 老日志里的 goal-contract/state 事件仍要能折叠（payload 要更新）');
+    assert.strictEqual(state.pending.length, 1, '★ 不许把待答清单冲掉');
+});
+
+test('★★ 历史事件仍能被折叠（老日志兼容）：`goal-contract/pending-settle` 把那条标成已答', () => {
+    const state = fold([
+        askEvent('call-1', [{ id: 'q1', question: '做哪一件？' }]),
+        {
+            type: GOAL_PENDING_SETTLE_EVENT_TYPE,
+            data: { callId: 'call-1', status: 'answered', answer: '先做 A' },
+        },
+    ]);
+    assert.strictEqual(state.pending.length, 1, '★ 还是一条');
+    assert.strictEqual(state.pending[0].status, 'answered', '★★ 老日志里的 pending-settle 事件仍要能折叠');
+    assert.strictEqual(state.pending[0].answer, '先做 A', '★ 答案原样');
+});
+
+test('★ refreshSeq：视图里的刷新信号**跟着状态变**（面板靠它判断要不要重新取数）', () => {
+    const before = definition.wire.view(definition.init({}, 0));
+    assert.strictEqual(before.refreshSeq, 0, '★ 初始视图的刷新信号是 0');
+
+    const after = definition.wire.view(definition.apply(definition.init({}, 0), { type: 'turn/end', data: {} }));
+    assert.strictEqual(after.refreshSeq, 1, '★ 视图里的刷新信号必须跟着状态走');
+    assert.notStrictEqual(after, before, '★ 刷新信号变了 ⇒ 视图引用必须变（宿主才会把新视图推下去）');
+});
+
+// ── task-95：诊断落盘这件事现在归「谁失败谁落盘」（发布器已不写会话事件） ──
+//
+// ★ 真机证据（2026-12-05）：托管 web 实例里 `ctx.logger.warn` **一行都不落盘** ——
+//   supervisor 日志与 apply-error.log 里都是 0 条 ⇒「状态永远推不出去」这件事
+//   **静默失败**，没人看得到真因。
+// ★ 2026-12-06 之后：发布器**压根不往会话写事件**了 ⇒ 它那几条失败分支
+//   （读状态失败 / 取不到会话 / append 抛错 / 没落地）**整条都走不到**。
+//   ⇒ 这一组用例改成钉**新口径**：发布器早退 ⇒ 不读状态、不 append、不写诊断文件；
+//   而「诊断落盘」这个能力本身由 `writePublishDiagnostic` 继续保证
+//   （src/index.js 里还有别的调用点在用）。
+
+/** 造一个临时状态目录（用例完自己删）。 */
+function tempStateDir() {
+    return mkdtempSync(path.join(tmpdir(), 'dsh-goal-contract-t95-'));
+}
+
+test('★★★ task-95：**发布器早退** ⇒ 不读状态、不 append、也不写诊断文件', async () => {
+    const dir = tempStateDir();
+    try {
+        const { calls, session } = fakeSession();
+        let payloadReads = 0;
+        const publisher = createGoalContractStatePublisher({
+            readPayload: async () => {
+                payloadReads += 1;
+                throw new TypeError("Cannot read properties of null (reading 'read')");
+            },
+            resolveSession: () => session,
+            diagnosticDir: dir,
+            logger: { warn() {}, debug() {}, info() {} },
+        });
+
+        const result = await publisher.publish('sess-t95');
+        assert.strictEqual(result.appended, false, '★ 不许推事件');
+        assert.strictEqual(result.reason, 'session-event-write-disabled', '★ 原因码是 session-event-write-disabled');
+        assert.strictEqual(payloadReads, 0, '★★ 压根不读状态（读了也送不出去）');
+        assert.strictEqual(calls.length, 0, '★★ append 一次都没被调');
+        assert.ok(
+            !existsSync(path.join(dir, PUBLISH_ERROR_LOG_NAME)),
+            '★ 没有失败 ⇒ 不许写诊断文件（没失败就不许刷屏）',
+        );
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ task-95：诊断落盘能力**仍然在**（writePublishDiagnostic 把异常原文写进磁盘）', () => {
+    const dir = tempStateDir();
+    try {
+        const ok = writePublishDiagnostic(dir, {
+            stage: 'publish-read',
+            error: new TypeError("Cannot read properties of null (reading 'read')"),
+            detail: '[dsh-goal-contract] 读状态失败 sessionId=sess-t95',
+        });
+        assert.strictEqual(ok, true, '★ 写成功要回报 true');
+
+        const file = path.join(dir, PUBLISH_ERROR_LOG_NAME);
+        assert.ok(existsSync(file), '★★ 诊断文件必须落盘（不然真机上就是静默失败）');
+        const text = readFileSync(file, 'utf8');
+        assert.match(text, /stage=publish-read/, '★ 日志里要标出这是哪一步炸的');
+        assert.match(text, /TypeError/, '★★ 异常原文里的**错误名**必须能读到');
+        assert.match(
+            text,
+            /Cannot read properties of null \(reading 'read'\)/,
+            '★★ 异常原文里的 **message** 必须能读到（这才叫「带原文」）',
+        );
+        assert.match(text, /\bat\b/, '★ **堆栈**也要落盘（只有 message 时定位不到是哪一行）');
+        assert.match(text, /sess-t95/, '★ 要记下是哪个会话出的问题');
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ task-95：诊断落盘**自己失败时也不抛**（写不进去就返回 false）', () => {
+    // ★ 状态目录给成一个**不存在的路径的父级是文件** ⇒ 写不进去。
+    const dir = tempStateDir();
+    try {
+        const blocker = path.join(dir, 'blocker');
+        writeFileSync(blocker, 'not a directory', 'utf8');
+        const ok = writePublishDiagnostic(path.join(blocker, 'nested'), {
+            stage: 'publish-read',
+            error: new Error('炸了'),
+        });
+        assert.strictEqual(ok, false, '★ 写不进去就返回 false');
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ task-95：账本没建好时，读状态给出**说人话的**错误（不是裸 TypeError）', async () => {
+    const reader = createGoalContractStatePayloadReader({ ledger: null, stateDir: '' });
+    await assert.rejects(
+        async () => await reader('sess-t95'),
+        (error) => {
+            assert.ok(error instanceof Error, '★ 必须是一个 Error');
+            assert.match(error.message, /账本/, '★ 错误原文要说清是「账本」没建好');
+            assert.match(
+                error.message,
+                /read/,
+                '★ 要点出是哪个方法不可用（不然还是看不出「账本没回填」）',
+            );
+            return true;
+        },
+        '★ 账本为 null 时必须抛出一条**可诊断**的错误',
+    );
 });

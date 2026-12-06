@@ -4555,6 +4555,93 @@ export function resolveSessionsService(ctx) {
     return null;
 }
 
+// ── 刷新信号 `refreshSeq`（2026-12-06，task-3）────────────────────────────────
+//
+// ★ 为什么要有它（背景已核实，不再论证）：
+//   插件**不再往会话日志写自定义事件**（宿主规则：事件类型不在宿主已知清单里
+//   ⇒ 整份日志拒绝解释）⇒ 投影那份 `{revision, contract, entries}`
+//   在新会话里**恒为空**（`payload` 为 null）⇒ 面板**拿不到数据**。
+//   ⇒ 面板改成：**看见宿主投影里的「刷新信号」变了 ⇒ 走状态路由重新取一次数**。
+//
+// ★ 口径（一条都不许改）：
+//   - 视图带 `refreshSeq`（计数；宿主已知事件一命中就 +1，服务端 src/projection.js）；
+//   - **变了** ⇒ 走**现有那条**状态路由（`STATE_ROUTE_PATH`）重新取一次数；
+//   - **没变** ⇒ 不取（不许每次通知都打一次网络）；
+//   - 视图里**没有**这个字段（老投影 / 老日志）⇒ 不判、不取（降级照旧）。
+//
+// ★ **不许任何定时器**：事件驱动，不是轮询。
+
+/**
+ * 从视图里读「刷新信号」`refreshSeq`（**纯函数**，不碰 DOM、不发请求）。
+ *
+ * @param {any} view 投影视图（可能不是对象、可能没有这个字段）。
+ * @returns {number|null} 计数（视图里没有 / 不像数字 ⇒ null）。
+ */
+export function readRefreshSeq(view) {
+    if (!isPlainObject(view)) return null;
+    const raw = view.refreshSeq;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+    return raw;
+}
+
+/**
+ * 「刷新信号变了没有」——**唯一判定**（纯函数，可单测）。
+ *
+ * ★ 口径：
+ *   - 上一次**没有**基线（null / undefined）⇒ **不判**
+ *     （第一次只记基线：挂载时已经取过一次数了，不许再取一次）；
+ *   - 这一次**没有**信号（null / undefined）⇒ **不判**（老投影没有这个字段）；
+ *   - 两个都是数字 ⇒ **不等就是变了**。
+ *
+ * @param {number|null|undefined} prevRefreshSeq 上一次收到的。
+ * @param {number|null|undefined} nextRefreshSeq 这一次收到的。
+ * @returns {boolean} 这次要不要重新取数。
+ */
+export function shouldRefetchOnRefreshSeq(prevRefreshSeq, nextRefreshSeq) {
+    if (prevRefreshSeq === null || prevRefreshSeq === undefined) return false;
+    if (nextRefreshSeq === null || nextRefreshSeq === undefined) return false;
+    const prev = Number(prevRefreshSeq);
+    const next = Number(nextRefreshSeq);
+    if (!Number.isFinite(prev) || !Number.isFinite(next)) return false;
+    return next !== prev;
+}
+
+/**
+ * 建一个「刷新信号观察器」：**每个订阅一份**（不共用 ⇒ 组件之间不会互相吃掉信号）。
+ *
+ * ★ 用法：把新视图喂进去 ⇒ 返回「这次要不要重新取数」；变了就调 `onRefresh()`（**只调一次**）。
+ * ★ **不建任何定时器**（事件驱动，不是轮询）；回调出错就吞掉（不重试、不重连）。
+ *
+ * @param {() => void} [onRefresh] 判定为「变了」时的回调（不传就只判定、不回调）。
+ * @returns {(view: any) => boolean} 观察器。
+ */
+export function createRefreshSignalWatcher(onRefresh = null) {
+    let last = null;
+    let seen = false;
+    return (view) => {
+        const next = readRefreshSeq(view);
+        // 视图里没有这个字段 ⇒ 不判（老投影 / 老日志）。
+        if (next === null) return false;
+        // 第一次只记基线（挂载时已经取过一次数 ⇒ 不许再取一次）。
+        if (!seen) {
+            seen = true;
+            last = next;
+            return false;
+        }
+        // 没变 ⇒ 不取数。
+        if (next === last) return false;
+        last = next;
+        if (typeof onRefresh === 'function') {
+            try {
+                onRefresh();
+            } catch {
+                // ★ 回调出错就吞掉（不重试、不重连 —— 等下一次事件）。
+            }
+        }
+        return true;
+    };
+}
+
 /**
  * 订阅 `goalContract` 投影（**事件驱动**：宿主推事件才更新，客户端不轮询）。
  *
@@ -4562,22 +4649,56 @@ export function resolveSessionsService(ctx) {
  *   官方插件读法是「订阅里不带参数、自己去 getSnapshot() 取」，
  *   所以这里**两种都认**：回调带了视图就用它，没带就自己去取一次快照。
  *
+ * ★★ **宿主那张脸的真实契约**（`@deepseek-ai/dsh-api-session-controller` 的
+ *   `ProjectionValueStore.channel()`，源码原文）：
+ *   ```ts
+ *   face: {
+ *     getSnapshot: () => this.rows.get(key)?.value,
+ *     subscribe: listener => notifier.subscribe(listener),
+ *   }
+ *   ```
+ *   而 `Notifier.subscribe(listener: () => void)` —— 监听器**签名就是零参数**：
+ *   宿主推的是「**变了，去取**」的通知，**不带视图**。
+ *   ⇒ 收到通知时**必须**自己再 `getSnapshot()` 取一次；
+ *     取到的**还是同一个引用** ⇒ 视图没变 ⇒ 不必再渲染（这才是「避免重复渲染」的本意）。
+ *
+ * ★★★ 2026-12-06（task-100，真机根因）：这里原来写的是 `if (received) return;`
+ *   ——「已经收到过一次就别再取快照」。**那等于把订阅变成一次性订阅**：
+ *   宿主的每一次通知都是**零参数**推送 ⇒ 第一次交付之后，
+ *   **后面每一次更新都被这一句吞掉**（`received` 已是 true ⇒ 直接 return）。
+ *   ⇒ 已挂载的面板 / 进度条 / 提问入口**永远收不到更新**：
+ *     真机现象「面板不刷新就不变、刷新一下就对了」——
+ *     事件、账本、投影数据全对，**只有「不刷新时收不到」这一环断了**。
+ *   ⇒ 现在改成：**每次通知都重新取快照**；
+ *     **只有取到的是同一个引用**（视图真没变）才跳过渲染。
+ *
  * ★ **不许有任何重试**：回调里出错就 try/catch 吞掉 —— 数据没了就是没了，等下一次事件。
  *
  * @param {any} face 投影脸（`session.projections.faceOf('goalContract')`）。
  * @param {(view: any) => void} onView 收到新视图时调用。
+ * @param {() => void} [onRefresh] 「刷新信号变了」时的回调（**重新取数**走它；不给就只交付视图）。
  * @returns {() => void} 取消订阅函数（拿不到 face → 空操作函数）。
  */
-export function subscribeGoalContractFace(face, onView) {
+export function subscribeGoalContractFace(face, onView, onRefresh = null) {
     if (!face || typeof face.subscribe !== 'function') return () => {};
     let cancelled = false;
-    let received = false;
+    // ★ 上一次**交付出去**的那一份视图（按引用比）。
+    //   宿主的脸在视图没变时给的是**同一个引用** ⇒ 引用相同 = 没变 = 不必再渲染。
+    let lastDelivered = null;
+    let delivered = false;
+    // ★★ 刷新信号观察器（**每个订阅一份**，不共用 ⇒ 组件之间不会互相吃掉信号）：
+    //   视图里的 `refreshSeq` 变了 ⇒ 提醒调用方「该重新取一次数了」。
+    //   ★ **不建任何定时器**（事件驱动，不是轮询）；**不重试、不重连**。
+    const watchRefresh = createRefreshSignalWatcher(() => {
+        if (cancelled) return;
+        if (typeof onRefresh === 'function') onRefresh();
+    });
     const emit = (view) => {
         if (cancelled) return;
         let data = view;
         if (data === undefined || data === null) {
-            // 已经收到过一次就别再取快照（避免重复渲染）。
-            if (received) return;
+            // ★ 宿主推的是**零参数通知** ⇒ 这里**必须**自己去取当前视图。
+            //   （取失败不重试 —— 等下一次通知。）
             try {
                 data = typeof face.getSnapshot === 'function' ? face.getSnapshot() : null;
             } catch {
@@ -4585,7 +4706,16 @@ export function subscribeGoalContractFace(face, onView) {
             }
         }
         if (data === undefined || data === null) return;
-        received = true;
+        // ★ 视图没变（**同一个引用**）⇒ 不重复渲染。
+        //   ⚠ **不是**「收到过一次就不管了」—— 那样会把后续每一次更新都吞掉
+        //   （真机根因，见上面的说明）。
+        if (delivered && data === lastDelivered) return;
+        delivered = true;
+        lastDelivered = data;
+        // ★ 先看**刷新信号**（`refreshSeq` 变了 ⇒ 该重新取一次数了），再把视图交给回调。
+        //   ★ 视图里**可能没有** contract / entries（新会话的投影那份就是空的）
+        //     ⇒ 调用方不许把「视图里没有」当成「没有目标」（那是取数那份的事）。
+        watchRefresh(data);
         try {
             onView(data);
         } catch {
@@ -4754,23 +4884,20 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
         //   降级时**只 warn 一次**（模块级布尔量当闸），不刷屏、不重试。
         const [projectionUnavailable, setProjectionUnavailable] = useState(false);
 
-        useEffect(() => {
-            let cancelled = false;
-            if (sessionId === '') {
-                setNativeSync(null);
-                // 没会话 id → 请求**根本没发出去**（这本身就是最该显示出来的一条）。
-                setLoadFailure({ sessionId: '', url: '', status: 0, error: null, code: '', stage: 'no-session' });
-                return () => { cancelled = true; };
-            }
+        // ★★ 2026-12-06（task-3）：取数**只有这一条路**（状态路由 STATE_ROUTE_PATH）——
+        //   挂载时取一次；收到宿主投影的「刷新信号」（`refreshSeq` 变了）时**再取一次**。
+        //   ★ **不轮询、不建任何定时器**（事件驱动，不是轮询）。
+        //   ★ `isCancelled` 是「这一拍还活着吗」的闸（组件卸载后不许再写状态）。
+        const loadGoalState = (isCancelled = () => false) => {
             // ★ 取数：**POST + JSON 请求体**（照抄 dsh-context 的写法）——
             //   没有查询字符串；会话 id 放在请求体里。
             //   显示用的**实际请求地址**（相对路径在 dsh-app://app/ 下会解析到自定义协议上）。
             const displayUrl = resolveStateRequestUrl();
-            fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
+            return fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
                 .then((response) => readStateResponse(response))
                 .catch((error) => ({ ok: false, status: 0, data: null, error, code: '', stage: 'request' }))
                 .then((result) => {
-                    if (cancelled) return;
+                    if (isCancelled()) return result;
                     if (!result.ok) {
                         setNativeSync(null);
                         setLoadFailure({
@@ -4782,7 +4909,7 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
                             code: result.code,
                             stage: result.stage,
                         });
-                        return;
+                        return result;
                     }
                     setNativeSync(isPlainObject(result.data?.nativeSync) ? result.data.nativeSync : null);
                     setNativeGoal(isPlainObject(result.data?.nativeGoal) ? result.data.nativeGoal : null);
@@ -4803,7 +4930,19 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
                     }
                     setFailed(false);
                     setLoadFailure(null);
+                    return result;
                 });
+        };
+
+        useEffect(() => {
+            let cancelled = false;
+            if (sessionId === '') {
+                setNativeSync(null);
+                // 没会话 id → 请求**根本没发出去**（这本身就是最该显示出来的一条）。
+                setLoadFailure({ sessionId: '', url: '', status: 0, error: null, code: '', stage: 'no-session' });
+                return () => { cancelled = true; };
+            }
+            loadGoalState(() => cancelled);
             return () => { cancelled = true; };
         }, [sessionId]);
 
@@ -4859,8 +4998,12 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
                     goalRevisionBySession.set(sessionId, rev);
                 }
                 // ★ 投影也要刷新契约 + 账本条目 —— 不然进度条会停在旧数据上。
-                setContract(isPlainObject(view?.contract) ? view.contract : null);
-                setLedgerEntries(Array.isArray(view?.entries) ? view.entries : []);
+                //   ★★ 2026-12-06（task-3）：**逐字段判空** ——
+                //     视图里**没有**这一项 ⇒ **不盖**（保留取数那份的）。
+                //     （新会话的投影那份是空的：插件不再往会话写自定义事件 ⇒ payload 为 null。）
+                //     盖下去会把刚取到的契约/账本打成空 ⇒ 界面显示成「没有目标」。
+                if (isPlainObject(view?.contract)) setContract(view.contract);
+                if (Array.isArray(view?.entries)) setLedgerEntries(view.entries);
                 // ★★ 2026-11-22：里程碑证据被退回 → 弹一条**非阻断**浮窗（5 秒自动关）。
                 //   用户原话：「不要卡死，他也不要来烦我，我这边只要有浮窗提醒我有变化就可以了」。
                 //   ★ 首次只记基线、不弹（否则一进会话就弹历史记录）；
@@ -4888,7 +5031,11 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
                     }
                 }
             };
-            const unsubscribe = subscribeGoalContractFace(face, applyView);
+            const unsubscribe = subscribeGoalContractFace(face, applyView, () => {
+                // ★ 收到**刷新信号**（`refreshSeq` 变了）⇒ 走**同一条**状态路由重新取一次数。
+                //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
+                loadGoalState(() => cancelled);
+            });
             return () => { cancelled = true; unsubscribe(); };
         }, [sessionId]);
 
@@ -5396,21 +5543,32 @@ export function createGoalProgressEntry(React, ctx = null) {
         const sessionId = resolveGoalProgressSessionId(props);
         useEffect(() => {
             let cancelled = false;
-            // ★ 挂载时取一次数（**一次性**，不是轮询）：拿不到就当没有，不重试。
-            if (sessionId !== '') {
+            // ★ 这一拍最新的那一份（effect 闭包里维护 ⇒ 合并时不依赖假 React 的函数式 setState）。
+            let latest = null;
+            const applyState = (next) => {
+                latest = next;
+                setState(next);
+            };
+            // ★★ 2026-12-06（task-3）：取数**只有这一条路**（状态路由 STATE_ROUTE_PATH）——
+            //   挂载时取一次；收到宿主投影的「刷新信号」（`refreshSeq` 变了）时**再取一次**。
+            //   ★ **不轮询、不建任何定时器**（事件驱动，不是轮询）。
+            const loadGoalProgress = () => {
+                if (sessionId === '') return;
                 fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
                     .then((response) => readStateResponse(response))
                     .catch(() => null)
                     .then((result) => {
                         if (cancelled || !result || !result.ok) return;
-                        setState({
+                        applyState({
                             sessionId,
                             contract: result.data?.contract ?? null,
                             nativeGoal: result.data?.nativeGoal ?? null,
                             entries: Array.isArray(result.data?.entries) ? result.data.entries : [],
                         });
                     });
-            }
+            };
+            // ★ 挂载时取一次数（**一次性**，不是轮询）：拿不到就当没有，不重试。
+            loadGoalProgress();
             // ★★ 事件驱动：订阅宿主投影 `goalContract`（**不轮询**）。
             //   以前这里是「每 2.5 秒轮询一次状态路由」—— 用户明确要求事件驱动。
             const face = resolveGoalContractFace(ctx, props, sessionId);
@@ -5423,12 +5581,25 @@ export function createGoalProgressEntry(React, ctx = null) {
             }
             const unsubscribe = subscribeGoalContractFace(face, (view) => {
                 if (cancelled) return;
-                setState({
+                // ★★ 2026-12-06（task-3）：**逐字段判空** ——
+                //   视图里没有这一项 ⇒ **不盖**（保留取数那份的）。
+                //   （新会话的投影那份是空的：插件不再往会话写自定义事件 ⇒ payload 为 null。）
+                //   盖下去会把刚取到的契约/账本打成空 ⇒ 进度条直接不渲染。
+                const base = isPlainObject(latest) ? latest : null;
+                const next = {
                     sessionId,
-                    contract: view?.contract ?? null,
-                    nativeGoal: view?.nativeGoal ?? null,
-                    entries: Array.isArray(view?.entries) ? view.entries : [],
-                });
+                    contract: base?.contract ?? null,
+                    nativeGoal: base?.nativeGoal ?? null,
+                    entries: Array.isArray(base?.entries) ? base.entries : [],
+                };
+                if (isPlainObject(view?.contract)) next.contract = view.contract;
+                if (isPlainObject(view?.nativeGoal)) next.nativeGoal = view.nativeGoal;
+                if (Array.isArray(view?.entries)) next.entries = view.entries;
+                applyState(next);
+            }, () => {
+                // ★ 收到**刷新信号**（`refreshSeq` 变了）⇒ 走**同一条**状态路由重新取一次数。
+                //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
+                loadGoalProgress();
             });
             return () => { cancelled = true; unsubscribe(); };
         }, [sessionId]);
@@ -5519,8 +5690,11 @@ export function createInterruptBanner(React, ctx = null) {
                 const picked = pickInterruptBanner(records, readDismissedInterruptIds());
                 setState(picked ? { sessionId, record: picked } : null);
             };
-            // ★ 挂载时取一次数（**一次性**，不是轮询）：拿不到就当没有，不重试。
-            if (sessionId !== '') {
+            // ★★ 2026-12-06（task-3）：取数**只有这一条路**（欠账路由 + 状态路由）——
+            //   挂载时取一次；收到宿主投影的「刷新信号」（`refreshSeq` 变了）时**再取一次**。
+            //   ★ **不轮询、不建任何定时器**（事件驱动，不是轮询）。
+            const loadInterruptRecords = () => {
+                if (sessionId === '') return;
                 // ★ ① 欠账路由（**任务单指定的数据源**）：`debts` 数组里带那三条记录。
                 const debtsReq = fetch(DEBTS_ROUTE_PATH, {
                     method: 'GET',
@@ -5543,7 +5717,9 @@ export function createInterruptBanner(React, ctx = null) {
                         : [];
                     applyRecords(crossSessionDebts, sessionRecords);
                 });
-            }
+            };
+            // ★ 挂载时取一次数（**一次性**，不是轮询）：拿不到就当没有，不重试。
+            loadInterruptRecords();
             // ★★ 事件驱动：订阅宿主投影 `goalContract`（**不轮询**）。
             //   以前这里是「每 2.5 秒轮询一次」—— 用户明确要求事件驱动。
             const face = resolveGoalContractFace(ctx, props, sessionId);
@@ -5555,8 +5731,19 @@ export function createInterruptBanner(React, ctx = null) {
                 return () => { cancelled = true; };
             }
             const unsubscribe = subscribeGoalContractFace(face, (view) => {
+                // ★★ 2026-12-06（task-3）：视图里**没有** debts / entries ⇒ **不盖**
+                //   （保留取数那份的）——新会话的投影那份是空的
+                //   （插件不再往会话写自定义事件 ⇒ payload 为 null），
+                //   盖下去会把刚取到的打断记录清空 ⇒ 告警条凭空消失。
+                const source = isPlainObject(view) ? view : {};
+                const hasInfo = Array.isArray(source.debts) || Array.isArray(source.entries);
+                if (!hasInfo) return;
                 const crossSessionDebts = interruptDebtsBySession.get(sessionId) ?? [];
                 applyRecords(crossSessionDebts, collectInterruptRecords(view));
+            }, () => {
+                // ★ 收到**刷新信号**（`refreshSeq` 变了）⇒ 走**同一条**取数路径重新取一次。
+                //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
+                loadInterruptRecords();
             });
             return () => { cancelled = true; unsubscribe(); };
         }, [sessionId]);
@@ -5629,7 +5816,7 @@ export function createInterruptBanner(React, ctx = null) {
 // ── T9：待答问题清单（输入框上方的入口 + 一列可滚动的答题卡） ───────────────────
 //
 // ★ 用户 2026-12-04 拍板的 A 方案：
-//   输入框上方出现「还有 N 个问题」→ 点开是一列卡片 → **每个提问一个框**，可以滚动逐条答。
+//   输入框上方出现「查看待你回答的模型提问（还有 N 个）」→ 点开是一列卡片 → **每个提问一个框**，可以滚动逐条答。
 //
 // ★ 四条硬约束（改的时候别踩）：
 //   ① **不弹浮窗、不自动展开**：用户睡了不该被弹醒 —— 清单只在他自己点开之后才出现；
@@ -5669,7 +5856,7 @@ export const PENDING_LIST_MAX_HEIGHT = '320px';
 //   四轮都只靠单测绿收口，**从没拿到渲染进程里的真实读数**
 //   （外部 HTTP 请求被登录令牌挡 401 / 页面脚本通道被安全策略挡 / 截图与放大只能看像素、
 //     看不到组件状态）。主代理已用真实数据跑通判定链（投影算得出 3 条 → hasPendingQuestionsInfo
-//   = true → entries.length = 3 → 文案「还有 3 个问题」），**逻辑全对**但界面上没有那个控件
+//   = true → entries.length = 3 → 文案「查看待你回答的模型提问（还有 3 个）」），**逻辑全对**但界面上没有那个控件
 //   ⇒ 逻辑与显示之间有一道看不见的墙 ⇒ 这一段**只读**：把那道墙两边的读数打出来。
 //
 // ★ 三条硬约束（改这一段的时候别踩）：
@@ -5728,7 +5915,7 @@ export function probePendingReadings(step, sessionId, readings) {
  *     ⇒ 消费方必须写 `view.pendingCount ?? 0`（这里就是这么写的）；
  *   - 有待答问题时多两个键：`pendingCount`（数字）与 `pending`（数组）。
  *
- * ★ 数字口径：`count` = **还没答的**条数（「还有 N 个问题」里的那个 N）。
+ * ★ 数字口径：`count` = **还没答的**条数（「查看待你回答的模型提问（还有 N 个）」里的那个 N）。
  *   投影给的 `pendingCount` 数的是**全部**条目（含已答的）—— 直接拿它当 N 的话，
  *   答完一条那个数字也不会变小 ⇒ 用户看到的读数会骗人。
  *   `total` 才是投影给的那个总数（留在这儿备查，界面上不显示）。
@@ -5739,7 +5926,7 @@ export function probePendingReadings(step, sessionId, readings) {
  *       所以它**必须**留着全部条目。
  *     · `unanswered` —— **还没答的那份**（`status` 既不是 `answered` 也不是 `voided`）；
  *       ★ **它就是界面要画出来的那份** ⇒ 浮窗里只会有还没答的问题。
- *     · `count` —— `unanswered.length`（**不是**另算一遍）⇒ 入口那句「还有 N 个问题」
+ *     · `count` —— `unanswered.length`（**不是**另算一遍）⇒ 入口那句「查看待你回答的模型提问（还有 N 个）」
  *       与实际画出来的卡片数**永远是同一个数**。
  *   以前是 `count` 过滤了、`entries` 没过滤 ⇒ 两套口径各算各的
  *   ⇒ 已答 / 已作废的问题仍然被画成一张可编辑的待答卡（用户报的现象）。
@@ -5790,7 +5977,7 @@ export function formatPendingQuestionsView(view, sent = {}) {
     // ★★★ T58c：**本地刚提交成功的那次也算「了结」**（不等后台把状态推成 `answered`）——
     //   用户在浮窗里点「提交」成功 ⇒ 那张卡**立刻**从浮窗里消失 ⇒
     //   `sent` 里有的 callId 也不进 `unanswered`。
-    //   ★ 过滤**仍然只在这一个地方**做 ⇒ 入口那句「还有 N 个问题」也跟着少 1，
+    //   ★ 过滤**仍然只在这一个地方**做 ⇒ 入口那句「查看待你回答的模型提问（还有 N 个）」也跟着少 1，
     //     与实际画出来的卡片数**仍然同源**（T58a 的口径不许被破坏）。
     const sentMap = isPlainObject(sent) ? sent : {};
     const unanswered = entries.filter((entry) => entry.status !== 'answered'
@@ -5801,15 +5988,83 @@ export function formatPendingQuestionsView(view, sent = {}) {
 }
 
 /**
- * 入口上那句读数的文案（**纯函数**）。
+ * 入口按钮**折叠态**的文案（**中文兜底**；英文界面走 locale 键 `pending.open`）。
  *
- * @param {number} count 还没答的条数。
+ * ★ 文案是用户 2026-12-05 拍板的：「查看待你回答的模型提问（还有 N 个）」——
+ *   **保留未答条数**（条数是最有用的信息，删掉反而要用户点开才知道有几条）。
+ * ★ `%%COUNT%%` 是**我们自己**的占位符（不是宿主那套 `{param}` 语法）——
+ *   宿主那边就算做参数插值也碰不到它 ⇒ 条数由 `formatPendingEntryLabel` 自己填。
+ */
+export const PENDING_ENTRY_OPEN_LABEL = '查看待你回答的模型提问（还有 %%COUNT%% 个）';
+
+/**
+ * 入口按钮**展开态**的文案（**中文兜底**；英文界面走 locale 键 `pending.close`）。
+ *
+ * ★ 用户 2026-12-05 拍板的：「关闭提问窗口」（这时清单已经摊开，条数不用再说一遍）。
+ */
+export const PENDING_ENTRY_CLOSE_LABEL = '关闭提问窗口';
+
+/** 没有未答问题时的兜底文案（按钮那时候本来就不渲染 —— 纯函数的边角口径）。 */
+export const PENDING_ENTRY_EMPTY_LABEL = '待答问题（已全部回答）';
+
+/**
+ * 取一条 locale 文案（**取不到就用中文兜底**）。
+ *
+ * ★ 为什么必须这么兜底：宿主的 translate 在三种情况下给不了词条 ——
+ *   ① 压根没装 locale 服务；② 键没注册；③ **把键名原样吐回来**。
+ *   第三种最坑：按钮上会写着「pending.open」，比中文兜底还难看。
+ *   ⇒ 一律按「拿不到就当没有」处理，回落中文常量。
+ *
+ * @param {any} translate locale 的 translate 函数（可以没有）。
+ * @param {string} key 词条键。
+ * @param {string} fallback 中文兜底。
  * @returns {string}
  */
-export function formatPendingEntryLabel(count) {
+export function readPendingLocaleText(translate, key, fallback) {
+    if (typeof translate !== 'function') return fallback;
+    let value = '';
+    try {
+        value = translate(key);
+    } catch {
+        // locale 服务抽风也不许连累界面。
+        return fallback;
+    }
+    if (typeof value !== 'string') return fallback;
+    const text = value.trim();
+    if (text === '' || text === key) return fallback;
+    return value;
+}
+
+/**
+ * 入口按钮的文案（**纯函数**）。
+ *
+ * ★ 两种形态（用户 2026-12-05 拍板）：
+ *   ① 折叠态（没点开）：「查看待你回答的模型提问（还有 N 个）」
+ *      —— **带未答条数**（条数是最有用的信息，删掉要用户点开才知道有几条）；
+ *   ② 展开态（点开了）：「关闭提问窗口」。
+ *
+ * ★ 英文界面**不许留中文**：走 locale 键（`pending.open` / `pending.close`），
+ *   拿不到才回落中文常量（回落的是中文，**不是**键名）。
+ *
+ * @param {number} count 还没答的条数。
+ * @param {{open?: boolean, translate?: Function}} [options] 展开态与 locale 的 translate。
+ * @returns {string}
+ */
+export function formatPendingEntryLabel(count, options = {}) {
+    const opts = isPlainObject(options) ? options : {};
+    const open = opts.open === true;
+    const translate = typeof opts.translate === 'function' ? opts.translate : null;
     const value = Number(count);
-    if (!Number.isFinite(value) || value <= 0) return '待答问题（已全部回答）';
-    return `还有 ${value} 个问题`;
+    if (open) {
+        // ★ 展开态：按钮变成「关闭提问窗口」（清单已经摊开，条数不用再说一遍）。
+        return readPendingLocaleText(translate, 'pending.close', PENDING_ENTRY_CLOSE_LABEL);
+    }
+    if (!Number.isFinite(value) || value <= 0) {
+        // ★ 没有未答问题 ⇒ 按钮本来就不渲染（这里只是纯函数的边角口径）。
+        return readPendingLocaleText(translate, 'pending.empty', PENDING_ENTRY_EMPTY_LABEL);
+    }
+    const template = readPendingLocaleText(translate, 'pending.open', PENDING_ENTRY_OPEN_LABEL);
+    return template.replace(/%%COUNT%%/g, String(value));
 }
 
 /**
@@ -5903,7 +6158,7 @@ export function hasPendingQuestionsInfo(view) {
 /**
  * 挂载时**主动取一次**当前视图（**不许只等推送**）。
  *
- * ★★ 为什么必须有这一步（真机现象：重启 DSH 后调 goal_ask，输入框上方没有「还有 N 个问题」）：
+ * ★★ 为什么必须有这一步（真机现象：重启 DSH 后调 goal_ask，输入框上方没有「查看待你回答的模型提问（还有 N 个）」）：
  *   `PendingQuestionsEntry` 的 `state` **只在投影订阅的回调里**被赋值，
  *   而渲染出口是 `if (state === null || state.sessionId !== sessionId) return null;`
  *   —— `state` 为 null 就**整块不渲染**。
@@ -5991,7 +6246,7 @@ export function loadPendingQuestionsView(sessionId, face, probe = null) {
  * 建「待答问题清单」组件（注册在 `conversation.input.dock`，order=8）。
  *
  * ★ 三件事：
- *   ① 入口：没有待答问题 → **什么都不渲染**；有 → 「还有 N 个问题」（点开 / 收起）；
+ *   ① 入口：没有待答问题 → **什么都不渲染**；有 → 「查看待你回答的模型提问（还有 N 个）」（点开 / 收起）；
  *   ② 清单区：一列卡片（每张卡 = 一次提问 = 一个 callId），可滚动逐条答；
  *   ③ 提交：POST 状态路由的 goal-ask-answer，成功 ⇒ 那张卡立刻从浮窗里消失（不等后台同步），
  *      失败显示服务端给的**中文原因**并保留已填内容。
@@ -5999,10 +6254,11 @@ export function loadPendingQuestionsView(sessionId, face, probe = null) {
  * ★ 已答 / 已作废 / 刚提交成功的那张卡都不再渲染（浮窗里只剩还没答的）。
  *
  * @param {any} React 宿主提供的 React。
+ * @param {any} [translate] locale 的 translate 函数（没有 → 按钮文案用中文兜底）。
  * @param {any} [ctx] 插件上下文（取宿主的 `sessions` 服务用；没有 → 降级为「数据源不可用」）。
  * @returns {Function} 组件。
  */
-export function createPendingQuestionsEntry(React, ctx = null) {
+export function createPendingQuestionsEntry(React, translate = null, ctx = null) {
     const h = React.createElement;
     const { useEffect, useState } = React;
     ensureGoalContractStyles();
@@ -6164,12 +6420,38 @@ export function createPendingQuestionsEntry(React, ctx = null) {
         useEffect(() => {
             let cancelled = false;
             // ★ 把一份视图写进状态（会话对不上就换掉 —— 见下面的 guard）。
-            const applyView = (view) => {
+            // ★★ `source` 标明这一份是**从哪儿来的**：
+            //   'subscription' = 宿主投影推来的（**永远更新鲜**）；
+            //   其它（挂载时那次异步取数）= 兜底取数（可能比订阅那份旧）。
+            const applyView = (view, source) => {
                 if (cancelled) return;
                 if (view === null || view === undefined) return;
                 setState((prev) => {
                     const base = isPlainObject(prev) ? prev : null;
-                    // 已经有**带待答信息**的视图了 → 不覆盖（订阅那条更新鲜）。
+                    // ★★★ 2026-12-06（task-6）：'refresh' = 收到**刷新信号**后
+                    //   从**状态路由**取回来的那份（**权威**：待答结算已经合并进去了）。
+                    //   口径与其它入口一致（**逐字段判空**）：
+                    //     · 这份**有**待答信息 ⇒ **无条件生效**（它比订阅那份新）；
+                    //     · 这份**没有**待答信息 ⇒ **不盖**（取数失败 / 服务端说不了
+                    //       待答的事 ⇒ 保留手上那份 ⇒ 不把界面打成空、也不抛错）。
+                    if (source === 'refresh') {
+                        if (!hasPendingQuestionsInfo(view)) return prev;
+                        return { sessionId, view };
+                    }
+                    // ★ 订阅来的那份：**逐字段判空**（与其它入口同一口径）。
+                    //   视图里**没有**待答相关字段 ⇒ **不盖**（保留取数那份的）——
+                    //   新会话的投影那份是空的（插件不再往会话写自定义事件 ⇒ payload 为 null），
+                    //   盖下去会把刚取到的待答清单打成空 ⇒ 入口凭空消失。
+                    //   ★★ **不是**「收到过一次就不管了」—— 那样会把后续每一次更新都吞掉。
+                    //   ★ 「答完了」这件事**不靠少一个字段**表达：待答那条**仍然在**清单里
+                    //   （status 标成 `answered` / `voided`）⇒ 这份视图**照样带** pending 字段
+                    //   ⇒ 入口照样跟着消失（不是单向门闩）。
+                    if (source === 'subscription') {
+                        if (!hasPendingQuestionsInfo(view)) return prev;
+                        return { sessionId, view };
+                    }
+                    // 兜底取数那份：只有在「当前这份**没有**待答信息」时才写
+                    //   （已经有一份带待答信息的 ⇒ 那份更新鲜，不许被盖回去）。
                     if (base && base.sessionId === sessionId && hasPendingQuestionsInfo(base.view)) return prev;
                     return { sessionId, view };
                 });
@@ -6208,26 +6490,41 @@ export function createPendingQuestionsEntry(React, ctx = null) {
                     viewPendingLength: Array.isArray(loaded?.pending) ? loaded.pending.length : null,
                 });
             };
+            // ★★ 2026-12-06（task-6）：取数**只有这一条路**（状态路由 STATE_ROUTE_PATH）。
+            //   ★ `preferSnapshot` = true ⇒ 允许走「快照捷径」（**挂载时**用：零网络、零延迟）；
+            //     false ⇒ **一定**问状态路由（**刷新信号**用 —— 快照那份是投影里的旧清单，
+            //     「待答结算」只合并在状态路由那份里 ⇒ 走快照就看不到最新的结算）。
+            //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
+            const loadPending = (source, preferSnapshot) => {
+                loadPendingQuestionsView(sessionId, preferSnapshot ? face : null, loadProbe)
+                    .then((view) => {
+                        try { emitLoadReadings(view); } catch { /* 探针坏了不许影响取数 */ }
+                        applyView(view, source);
+                    });
+            };
             // ★★★ 挂载时**主动取一次**（不许只等推送 —— 真机根因）：
             //   订阅**不保证**推一次当前值；真实宿主里取不到当前视图时订阅回调永远不来 ——
-            //   而 `state` 只在回调里被赋值 ⇒ 入口永远不显示（「还有 N 个问题」不出现）。
+            //   而 `state` 只在回调里被赋值 ⇒ 入口永远不显示（「查看待你回答的模型提问（还有 N 个）」不出现）。
             //   自己先取一次：快照 → 状态路由兜底（两条路都在 loadPendingQuestionsView 里）；
             //   两条都取不到 ⇒ 保持不渲染（不渲染空壳、不报错刷屏）。
             if (!face) {
                 warnGoalContractProjectionUnavailable(
                     `session.projections.faceOf("${GOAL_CONTRACT_PROJECTION_KEY}") 取不到（会话 ${sessionId}）`,
                 );
-                loadPendingQuestionsView(sessionId, null, loadProbe).then((view) => {
-                    try { emitLoadReadings(view); } catch { /* 探针坏了不许影响取数 */ }
-                    applyView(view);
-                });
+                loadPending(undefined, false);
                 return () => { cancelled = true; };
             }
-            const unsubscribe = subscribeGoalContractFace(face, applyView);
-            loadPendingQuestionsView(sessionId, face, loadProbe).then((view) => {
-                try { emitLoadReadings(view); } catch { /* 探针坏了不许影响取数 */ }
-                applyView(view);
+            // ★ 订阅来的视图标上来源（'subscription'）⇒ 它**无条件**生效
+            //   （宿主每次通知推的都是最新视图；见上面 applyView 的注释）。
+            // ★★ 2026-12-06（task-6）：第 3 个参数 = **刷新信号**回调 ——
+            //   `refreshSeq` 变了 ⇒ 走**现有那条**状态路由重新取一次数
+            //   （用户答复提问后待答清单要跟着变：已答 / 已作废的不许还显示成待答）。
+            const unsubscribe = subscribeGoalContractFace(face, (view) => {
+                applyView(view, 'subscription');
+            }, () => {
+                loadPending('refresh', false);
             });
+            loadPending(undefined, true);
             return () => { cancelled = true; unsubscribe(); };
         }, [sessionId]);
 
@@ -6444,7 +6741,9 @@ export function createPendingQuestionsEntry(React, ctx = null) {
                     'aria-expanded': open ? 'true' : 'false',
                     style: toggleStyle,
                     onClick: () => setOpen(!open),
-                }, formatPendingEntryLabel(pending.count))),
+                    // ★ 折叠态「查看待你回答的模型提问（还有 N 个）」/ 展开态「关闭提问窗口」
+                    //   （用户 2026-12-05 拍板的文案；英文界面走 locale 键，不留中文）。
+                }, formatPendingEntryLabel(pending.count, { open, translate }))),
             // ★ **点开才出现**（不自动弹、不弹浮窗）。
             open
                 ? h('div', { 'data-role': 'pending-questions-list', style: listStyle }, ...cards)
@@ -10779,7 +11078,14 @@ export function createGoalPanel(React) {
                     return next;
                 });
             };
-            const unsubscribe = subscribeGoalContractFace(face, applyView);
+            const unsubscribe = subscribeGoalContractFace(face, applyView, () => {
+                // ★★ 2026-12-06（task-3）：收到**刷新信号**（`refreshSeq` 变了）⇒
+                //   走**现有那条**状态路由取数路径（`reloadState`）重新取一次数。
+                //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
+                //   ★ 取数回来后按**现有合并规则**更新界面
+                //     （applyResult → mergeGoalProjectionLive：修订号大的一份才算数）。
+                reloadState();
+            });
             return () => { cancelled = true; unsubscribe(); };
         }, [sessionId]);
 
@@ -12253,19 +12559,33 @@ export function registerGoalContract(ctx, React) {
                 'sync.goal': '已创建目标，点此开启同步',
                 'sync.nogoal': '未创建目标',
                 'sync.done': '已同步',
+                'sync.loading': '读取中…',
                 // ★ 目标生命周期（用户报障：完成不该显示成「同步丢了」）。
                 'sync.finished': '已完成',
                 'sync.paused': '同步已暂停',
                 'sync.unavailable': '无法同步',
                 'sync.lost': '同步丢了',
+                // ★ 待答问题入口的按钮文案（用户 2026-12-05 拍板）。
+                //   `%%COUNT%%` 是**我们自己的**占位符（不是宿主那套 `{param}` 语法）——
+                //   宿主那边就算做参数插值也碰不到它 ⇒ 条数由 formatPendingEntryLabel 自己填。
+                'pending.open': '查看待你回答的模型提问（还有 %%COUNT%% 个）',
+                'pending.close': '关闭提问窗口',
+                'pending.empty': '待答问题（已全部回答）',
             },
             en: {
                 'tab.goal': 'Goal Tracking',
                 'sync.goal': 'Goal created - click to enable sync',
                 'sync.nogoal': 'No goal yet',
                 'sync.done': 'Synced',
+                'sync.loading': 'Loading…',
+                'sync.finished': 'Completed',
+                'sync.paused': 'Sync paused',
                 'sync.unavailable': 'Cannot Sync',
                 'sync.lost': 'Sync Lost',
+                // ★ 待答问题入口的按钮文案（英文界面**不许留中文**）。
+                'pending.open': 'View model questions awaiting your answer (%%COUNT%% pending)',
+                'pending.close': 'Close question window',
+                'pending.empty': 'All pending questions answered',
             },
         });
     } catch {
@@ -12295,7 +12615,7 @@ export function registerGoalContract(ctx, React) {
         console.warn('[dsh-goal-contract] 同步目标按钮挂载失败（页签不受影响）:', error?.message ?? error);
     }
     // ★★「待答问题清单」入口（conversation.input.dock、order=8）：
-    //   用户 2026-12-04 拍板的 A 方案 —— 输入框上方出现「还有 N 个问题」，
+    //   用户 2026-12-04 拍板的 A 方案 —— 输入框上方出现「查看待你回答的模型提问（还有 N 个）」，
     //   点开是一列卡片（每个提问一个框，可滚动逐条答）。
     //   ★ 挂在 **input.dock**（不挂 composer.dock：那儿已经有进度条了，
     //     一个屏幕两个进度比没有更糟）。
@@ -12317,7 +12637,7 @@ export function registerGoalContract(ctx, React) {
             order: GOAL_PENDING_ENTRY_ORDER,
             locale: GOAL_TAB_ID,
             label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
-        }, createPendingQuestionsEntry(React, ctx)));
+        }, createPendingQuestionsEntry(React, translate, ctx)));
         probePendingReadings('register', '', { phase: 'done', slot: GOAL_PENDING_SLOT });
     } catch (error) {
         probePendingReadings('register', '', {
