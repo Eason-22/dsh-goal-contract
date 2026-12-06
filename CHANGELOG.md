@@ -91,6 +91,10 @@
   超时会 fail-open 判「不是空转」，等于判定器哑掉。现在收敛到唯一一处发请求点，并有测试断言。
 - **声明最低宿主版本**：本版起在 `package.json` 写明 `engines.dsh = ">=0.2.1-alpha.4"` —— 这是**完整提供全部功能**所需的最低 DSH 宿主版本（README 中英同步写了这条要求）。
   更早的宿主上插件仍会尝试加载，但不保证全部功能可用；宿主从 `0.2.1-alpha.4` 起才会读取并执行 `engines.dsh` 这个字段。
+- **「空转拦截」设置项**：设置页「强制打断」组里新增一行「空转拦截」，与「工具连续失败 / 循环检测 / 文本重复」同一套格式
+  （勾选框 + 名称 + 一行说明 + 右侧下拉框）。下拉框按轮次写清四个档位（默认那一档：连续两轮提示之后拦截）；
+  勾选框默认勾上，勾掉它就不参与（不提示也不拦截），「强制打断」总闸关掉时它也不生效。
+  说明文字写明取舍：拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。
 
 ---
 ## 0.2.16 — 2026-12-04
@@ -238,6 +242,11 @@ ledger gains **nothing**.
   request site with a test assertion.
 - **Minimum host version declared**: as of this release `package.json` states `engines.dsh = ">=0.2.1-alpha.4"` — the lowest DSH host version that delivers the **full feature set** (the requirement is stated in both READMEs).
   On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work; hosts read and enforce `engines.dsh` from `0.2.1-alpha.4` onward.
+- **"Idle interrupt" setting**: the "Force interrupt" group in settings now has an "Idle interrupt" row, in the same format as
+  "Repeated tool failures / Loop detection / Text repetition" (checkbox + name + one-line description + dropdown on the right).
+  The dropdown spells out four rhythms by round (the default one hints for two consecutive rounds, then interrupts); the checkbox is on
+  by default, and turning it off takes it out of play (no hints, no interrupts); it is also inactive while the group's master switch is off.
+  The description states the trade-off: blocking earlier saves tokens but risks false blocks; later means fewer false blocks but more tokens burned while spinning.
 
 ---
 ## 0.2.16 — 2026-12-04 (English)
