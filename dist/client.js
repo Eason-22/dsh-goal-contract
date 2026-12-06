@@ -1,4 +1,4 @@
-/* source-sha256: 0f33c3abd1fe5007 */
+/* source-sha256: 09698453cef777f3 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -9902,6 +9902,67 @@ window.__ModuleLoader__.load({
         const { useEffect, useState } = React;
 
         /**
+         * 「强制打断」里**一行**的统一渲染（勾选框 + 名称 + 一行说明 + 右侧下拉框）。
+         *
+         * ★ 三个检测器（工具连续失败 / 循环检测 / 文本重复）与「空转拦截」**共用这一套**：
+         *   各写各的 ⇒ 格式必然走样（用户 2026-12-06 原话：「怎么格式跟别的完全不一样啊，要一样才行」）。
+         * ★ 行里**没有**边框卡片、没有徽章、没有多余的标题行 —— 与那三项逐字一致。
+         *
+         * @param {{key: string, rowRole: string, label: string, desc: string,
+         *          checkbox?: any, select: any, dimmed?: boolean}} spec 这一行的零件。
+         * @returns {any} React 元素。
+         */
+        function renderInterruptRow(spec) {
+            return h('div', {
+                key: spec.key,
+                'data-role': spec.rowRole,
+                style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                    opacity: spec.dimmed === true ? '0.5' : '1',
+                },
+            },
+                h('label', {
+                    style: {
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '6px',
+                        flex: '1 1 240px',
+                        minWidth: '0',
+                        cursor: 'pointer',
+                    },
+                },
+                    // ★ 勾选框（**只给有真开关的行** —— 不许画点了没用的假勾选框）。
+                    spec.checkbox ?? null,
+                    h('span', {
+                        style: {
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '2px',
+                            minWidth: '0',
+                        },
+                    },
+                        h('span', {
+                            style: {
+                                fontSize: '13px',
+                                fontWeight: '500',
+                                lineHeight: '20px',
+                                color: 'var(--dsw-alias-label-primary)',
+                            },
+                        }, spec.label),
+                        h('span', {
+                            style: {
+                                fontSize: '11px',
+                                lineHeight: '16px',
+                                color: 'var(--dsw-alias-label-tertiary)',
+                            },
+                        }, spec.desc))),
+                spec.select);
+        }
+
+        /**
          * @param {{stuck?: {threshold?: number, action?: string}}} props 当前配置（服务端给的）。
          * @returns {any} React 元素。
          */
@@ -9943,8 +10004,9 @@ window.__ModuleLoader__.load({
             // ★ 空转哨兵的「节奏档位」（设置页那个下拉框）。
             //   默认 = 用户拍板的那一档（第3/4轮提示，第5轮拦截）。
             const [idleRhythm, setIdleRhythm] = useState(IDLE_DEFAULT_RHYTHM_ID);
-            // ★ 当前那一档**拦不拦** —— 徽章/小字靠它说实话（「会停」↔「只提醒，不停下」）。
-            const idleRhythmStops = (IDLE_RHYTHM_OPTIONS.find((one) => one.id === idleRhythm) ?? IDLE_RHYTHM_OPTIONS[0]).stops !== false;
+            // ★ 空转拦截「自己的开关」（设置页那一行的勾选框）。
+            //   **默认勾上** = 现在的行为，一个字没变（只有用户本人能关）。
+            const [idleEnabled, setIdleOn] = useState(true);
             // ★ 读回当前生效的档位（服务端那份文件）。
             //   ★ 读不到 ⇒ **保持默认档**（fail-open：面板照样能用，不挡用户）。
             useEffect(() => {
@@ -9954,8 +10016,11 @@ window.__ModuleLoader__.load({
                         const response = await fetch(IDLE_RHYTHM_ROUTE_PATH, { method: 'GET' });
                         if (!response || response.ok !== true) return;
                         const payload = await response.json();
+                        if (cancelled) return;
+                        // ★ 空转拦截「自己的开关」：服务端回的那个才是**真正生效**的值（默认开）。
+                        if (typeof payload?.enabled === 'boolean') setIdleOn(payload.enabled);
                         const id = typeof payload?.rhythm === 'string' ? payload.rhythm : '';
-                        if (cancelled || id === '') return;
+                        if (id === '') return;
                         if (IDLE_RHYTHM_OPTIONS.some((one) => one.id === id)) setIdleRhythm(id);
                     } catch {
                         // ★ 读不到 ⇒ 保持默认档（不抛、不挡界面）。
@@ -10059,6 +10124,9 @@ window.__ModuleLoader__.load({
                             interrupt: interruptPayload,
                             // ★ 空转哨兵的节奏档位（服务端写进空转哨兵自己的文件 ⇒ 哨兵下一轮就用新的）。
                             idleRhythm,
+                            // ★ 空转拦截「自己的开关」：**总闸 AND 自己**（两层都要开才生效）。
+                            //   总闸（强制打断）关掉 ⇒ 这一项也不生效（与另外三项同一口径）。
+                            idleEnabled: interruptEnabled && idleEnabled,
                         }),
                     });
                     if (!response || response.ok !== true) {
@@ -10279,143 +10347,36 @@ window.__ModuleLoader__.load({
                     'data-role': 'stuck-interrupt-subtitle',
                     style: { ...labelStyle },
                 }, '命中后这一轮直接停下，不是提醒'),
-                // ── 空转哨兵（连续没进展时）：节奏档位下拉框 ────────────────────────
-                //   ★ 2026-12-06 用户拍板：「第三轮和第四轮都提示，不冷却，第五轮直接拦截。
-                //     然后下拉框就按照轮次写清楚"第3/4轮提示，第5轮拦截"」。
-                //   ★ 它**独立**于下面那三个检测器（那是「工具连续失败/循环检测/文本重复」，
-                //     判据完全不同）⇒ 所以标题、徽章、小字都是**它自己**的。
-                //   ★ 徽章/小字随档位变（会停 ↔ 只提醒，不停下）—— 免得界面说假话。
-                //     ★ **zone 那个「会停」徽章不动**：下面三个检测器**照样会停**，
-                //       把它改成「只提醒」反而是在说假话。
-                h('div', {
-                    'data-role': 'stuck-idle-rhythm-block',
-                    style: {
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '6px',
-                        padding: '10px',
-                        borderRadius: '10px',
-                        border: '1px solid var(--dsw-alias-border-l2)',
-                        marginTop: '4px',
-                    },
-                },
-                    h('div', {
-                        'data-role': 'stuck-idle-rhythm-title',
-                        style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
-                    },
-                        h('span', {
-                            style: { ...labelStyle, fontWeight: '600', color: 'var(--dsw-alias-label-primary)' },
-                        }, '空转哨兵'),
-                        h('span', {
-                            'data-role': 'stuck-idle-rhythm-badge',
-                            style: {
-                                fontSize: '11px',
-                                lineHeight: '16px',
-                                padding: '1px 6px',
-                                borderRadius: '999px',
-                                border: '1px solid var(--dsw-alias-border-l2)',
-                                background: 'var(--dsw-alias-bg-layer-1)',
-                                color: 'var(--dsw-alias-label-tertiary)',
-                            },
-                        }, idleRhythmStops ? '会停' : '只提醒')),
-                    h('div', {
-                        'data-role': 'stuck-idle-rhythm-subtitle',
-                        style: { ...labelStyle },
-                    }, idleRhythmStops ? '命中后这一轮直接停下' : '只提醒，不停下'),
-                    h('div', {
-                        'data-role': 'stuck-idle-rhythm-row',
-                        style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
-                    },
-                        h('div', {
-                            style: {
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '2px',
-                                flex: '1 1 auto',
-                                minWidth: '0',
-                            },
-                        },
-                            h('label', { style: labelStyle, for: 'gb-stuck-idle-rhythm' }, '空转哨兵节奏（轮数 = 连续多少轮没有任何新进展）')),
-                        h('select', {
-                            id: 'gb-stuck-idle-rhythm',
-                            'data-role': 'stuck-idle-rhythm',
-                            value: idleRhythm,
-                            onChange: (event) => setIdleRhythm(String(event?.target?.value ?? '')),
-                            style: { ...inputStyle, width: '220px' },
-                        },
-                            // ★ 选项文案按轮次写清楚（服务端那份是唯一出处，这里是手写副本）。
-                            ...IDLE_RHYTHM_OPTIONS.map((one) =>
-                                h('option', { key: one.id, value: one.id }, one.label)))),
-                    h('div', {
-                        'data-role': 'stuck-idle-rhythm-note',
-                        style: {
-                            fontSize: '11px',
-                            lineHeight: '16px',
-                            color: 'var(--dsw-alias-label-tertiary)',
-                        },
-                    }, '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。')),
+                // ★★★ 2026-12-06（用户验收不通过 ⇒ 这一项改成与另外三项**完全一样**的行）：
+                //   原来它是**带边框的卡片**（自己的标题 + 「会停」徽章 + 自己的小字 + 单独一行的标签），
+                //   与同组另外三项格式完全不一样（用户原话：「怎么格式跟别的完全不一样啊，要一样才行」）。
+                //   现在它就是**第四行**（见下面 renderInterruptRow）：勾选框 + 名称「空转拦截」
+                //   + **一行**说明 + 右侧下拉框，同组、受同一个总闸控制。
+                //   ★ 档位选项与默认档**一个字都没动**（2026-12-06 用户拍板的那一档）。
                 // ── 三个检测器（勾选框 + 次数下拉）──────────────────────────────────
                 ...STUCK_INTERRUPT_KINDS.map((one) => {
                     const entry = interruptKinds[one.kind] ?? {};
                     const kindEnabled = entry.enabled !== false;
-                    return h('div', {
+                    return renderInterruptRow({
                         key: one.kind,
-                        'data-role': `stuck-interrupt-${one.kind}-row`,
-                        style: {
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            flexWrap: 'wrap',
-                            opacity: interruptEnabled ? '1' : '0.5',
-                        },
-                    },
-                        h('label', {
-                            style: {
-                                display: 'flex',
-                                alignItems: 'flex-start',
-                                gap: '6px',
-                                flex: '1 1 240px',
-                                minWidth: '0',
-                                cursor: 'pointer',
-                            },
-                        },
-                            h('input', {
-                                'data-role': `stuck-interrupt-${one.kind}-enabled`,
-                                type: 'checkbox',
-                                checked: kindEnabled,
-                                disabled: !interruptEnabled,
-                                onChange: (event) => setInterruptKinds((prev) => ({
-                                    ...prev,
-                                    [one.kind]: {
-                                        ...(prev[one.kind] ?? {}),
-                                        enabled: event?.target?.checked === true,
-                                    },
-                                })),
-                            }),
-                            h('span', {
-                                style: {
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: '2px',
-                                    minWidth: '0',
+                        rowRole: `stuck-interrupt-${one.kind}-row`,
+                        label: one.label,
+                        desc: one.desc,
+                        dimmed: !interruptEnabled,
+                        checkbox: h('input', {
+                            'data-role': `stuck-interrupt-${one.kind}-enabled`,
+                            type: 'checkbox',
+                            checked: kindEnabled,
+                            disabled: !interruptEnabled,
+                            onChange: (event) => setInterruptKinds((prev) => ({
+                                ...prev,
+                                [one.kind]: {
+                                    ...(prev[one.kind] ?? {}),
+                                    enabled: event?.target?.checked === true,
                                 },
-                            },
-                                h('span', {
-                                    style: {
-                                        fontSize: '13px',
-                                        fontWeight: '500',
-                                        lineHeight: '20px',
-                                        color: 'var(--dsw-alias-label-primary)',
-                                    },
-                                }, one.label),
-                                h('span', {
-                                    style: {
-                                        fontSize: '11px',
-                                        lineHeight: '16px',
-                                        color: 'var(--dsw-alias-label-tertiary)',
-                                    },
-                                }, one.desc))),
-                        h('select', {
+                            })),
+                        }),
+                        select: h('select', {
                             'data-role': `stuck-interrupt-${one.kind}-max`,
                             value: String(entry.max ?? one.max),
                             // ★ 没勾选时次数下拉置灰（与总开关关掉时其它行变淡同一套路）。
@@ -10432,8 +10393,39 @@ window.__ModuleLoader__.load({
                             // ★ 下拉的档位来源：有 options（离散档位）直接用它，
                             //   没有的仍按旧的 min..limit 连续生成（toolFail / loop 不变）。
                             ...stuckInterruptOptionValues(one)
-                                .map((value) => h('option', { key: value, value }, `${value} 次`))));
+                                .map((value) => h('option', { key: value, value }, `${value} 次`))),
+                        });
                 }),
+                // ── 空转拦截（**第四行**：与上面三项同一套行结构、同一组、受同一个总闸控制）──
+                //   ★ 名称：用户 2026-12-06 拍板「叫空转拦截吧」（设置页里**只**改这一项的显示名）。
+                //   ★ 勾选框绑的是**真开关**（哨兵自己那份配置里的 enabled ⇒ 下一轮真读到）。
+                renderInterruptRow({
+                    key: 'idle',
+                    rowRole: 'stuck-interrupt-idle-row',
+                    label: '空转拦截',
+                    desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。',
+                    dimmed: !interruptEnabled,
+                    checkbox: h('input', {
+                        'data-role': 'stuck-interrupt-idle-enabled',
+                        type: 'checkbox',
+                        checked: idleEnabled,
+                        // ★ 总闸关掉时这一行**不能**单独改（与另外三项同一套路）。
+                        disabled: !interruptEnabled,
+                        onChange: (event) => setIdleOn(event?.target?.checked === true),
+                    }),
+                    select: h('select', {
+                        id: 'gb-stuck-idle-rhythm',
+                        'data-role': 'stuck-idle-rhythm',
+                        value: idleRhythm,
+                        // ★ 没勾选时（或总闸关掉时）下拉置灰 —— 与另外三项同一套路。
+                        disabled: !interruptEnabled || !idleEnabled,
+                        onChange: (event) => setIdleRhythm(String(event?.target?.value ?? '')),
+                        style: { ...inputStyle, width: '220px' },
+                    },
+                        // ★ 选项文案按轮次写清楚（服务端那份是唯一出处，这里是手写副本）。
+                        ...IDLE_RHYTHM_OPTIONS.map((one) =>
+                            h('option', { key: one.id, value: one.id }, one.label))),
+                    }),
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
                     h('button', {
                         type: 'button',

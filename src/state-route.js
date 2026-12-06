@@ -72,7 +72,9 @@ import {
 import {
     IDLE_DEFAULT_RHYTHM_ID,
     IDLE_RHYTHM_PROFILES,
+    readIdleEnabled,
     readIdleRhythmProfile,
+    writeIdleEnabled,
     writeIdleRhythmProfile,
 } from './idle-guard.js';
 
@@ -3033,6 +3035,8 @@ export function createStateRouteHandler({
                     ok: true,
                     rhythm: current.id,
                     defaultRhythm: IDLE_DEFAULT_RHYTHM_ID,
+                    // ★ 空转拦截「自己的开关」当前开不开（默认开；读不到也是开 ⇒ fail-open）。
+                    enabled: readIdleEnabled(),
                     options,
                 }));
             } catch (error) {
@@ -3043,6 +3047,7 @@ export function createStateRouteHandler({
                     ok: false,
                     rhythm: IDLE_DEFAULT_RHYTHM_ID,
                     defaultRhythm: IDLE_DEFAULT_RHYTHM_ID,
+                    enabled: readIdleEnabled(),
                     options,
                 }));
             }
@@ -3123,6 +3128,12 @@ export function createStateRouteHandler({
                     res.statusCode = 400;
                     return res.end(JSON.stringify({ ok: false, error: 'idle-rhythm-rejected' }));
                 }
+                // ★★ 2026-12-06：空转拦截「自己的开关」（设置页那一行的勾选框）。
+                //   **有值才传**：面板没送这一项 ⇒ 不动它（沿用现值，与其它字段同一口径）。
+                //   值只有 true / false 两种 ⇒ 不做「非法值兜底」（勾选框不可能给别的）。
+                const rawIdleEnabled = typeof parsedBody?.idleEnabled === 'boolean'
+                    ? parsedBody.idleEnabled
+                    : null;
                 const next = updateStuckConfig(patch);
                 if (!next || typeof next !== 'object') {
                     // 值不合法（threshold 不是 1~10 的整数 / action 不在三选一里）。
@@ -3139,12 +3150,23 @@ export function createStateRouteHandler({
                         return res.end(JSON.stringify({ ok: false, error: 'idle-rhythm-write-failed' }));
                     }
                 }
+                // ★ 写「空转拦截开不开」（勾选框）：**先落盘、再改内存** ⇒ 哨兵下一轮就用新的。
+                //   ★ 与节奏**同一个文件**（idle-rhythm.json）⇒ 两个字段一次写齐，互不覆盖。
+                if (rawIdleEnabled !== null) {
+                    const writtenEnabled = writeIdleEnabled(rawIdleEnabled, { logger });
+                    if (writtenEnabled === null) {
+                        res.statusCode = 500;
+                        return res.end(JSON.stringify({ ok: false, error: 'idle-enabled-write-failed' }));
+                    }
+                }
                 res.statusCode = 200;
                 return res.end(JSON.stringify({
                     ok: true,
                     stuck: { ...next },
                     // ★ 回当前生效的节奏档位（面板拿它确认「真的写进去了」）。
                     idleRhythm: readIdleRhythmProfile().id,
+                    // ★ 回当前生效的「空转拦截开不开」（同上：确认「真的写进去了」）。
+                    idleEnabled: readIdleEnabled(),
                 }));
             } catch (error) {
                 logger?.warn?.(

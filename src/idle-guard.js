@@ -235,7 +235,21 @@ export async function judgeIdleTurn({
     timeoutMs = IDLE_JUDGE_TIMEOUT_MS,
     sessionId = '',
     fallbackRoute = null,
+    // ★ 空转拦截「自己的开关」：关掉 ⇒ **连判定都不做**（不提示、不拦截，也不烧那次模型调用）。
+    //   自检（runIdleBlindSelfTest）传 false ⇒ 那是测「判定器本身」，与用户那个开关无关。
+    respectEnabled = true,
 } = {}) {
+    // ★ 用户在设置页把「空转拦截」那一行勾掉 ⇒ 这一整套（判定 + 提示 + 拦截）**一律不参与**。
+    //   默认是「开」（IDLE_ENABLED_DEFAULT）⇒ 默认行为与加这个开关之前逐字一致。
+    if (respectEnabled && !getIdleEnabled()) {
+        logger?.debug?.('[dsh-goal-contract] 空转拦截已关掉（设置页那一行没勾）⇒ 这一轮不参与');
+        return {
+            idle: false,
+            why: '空转拦截已关掉（设置页那一行没勾）',
+            confirmation: IDLE_CONFIRM_NONE,
+            codeEvidence: { hasEvidence: false },
+        };
+    }
     const pick = (route) => ({
         provider: typeof route?.provider === 'string' ? route.provider.trim() : '',
         model: typeof route?.model === 'string' ? route.model.trim() : '',
@@ -532,6 +546,8 @@ export async function runIdleBlindSelfTest({ llm, routeConfig = {}, repeat = 1, 
                 milestones: scenario.milestones, lastAssistantText: scenario.lastAssistantText,
                 pendingQuestions: scenario.pendingQuestions,
                 logger,
+                // ★ 自检测的是「判定器本身准不准」⇒ 不受用户那个开关影响。
+                respectEnabled: false,
             });
             rows.push({ ...scoreIdleBlindRow(scenario, verdict), round });
         }
@@ -1483,6 +1499,18 @@ export function idleRhythmConfigPath(stateDir = '') {
 let currentRhythmId = '';
 
 /**
+ * 空转拦截「自己的开关」的默认值：**开着**。
+ *
+ * ★ 为什么默认开：这一行是**新增**的开关（用户 2026-12-06 拍板「要自己的勾选框」），
+ *   缺省必须是「开」—— 否则老用户升级后空转拦截静默失效（那比多拦一次危险得多）。
+ * ★ 文件里**没有**这个键 ⇒ 也按「开」算（老配置 = 现在的行为，一个字没变）。
+ */
+export const IDLE_ENABLED_DEFAULT = true;
+
+/** 内存里当前生效的「空转拦截开不开」（null = 还没读过盘）。 */
+let currentIdleEnabled = null;
+
+/**
  * 设置内存里当前生效的档位（不落盘；落盘走 writeIdleRhythmProfile）。
  * @param {unknown} id 档位 id。
  * @returns {object} 真正生效的档位。
@@ -1494,19 +1522,80 @@ export function setIdleRhythmProfile(id) {
 }
 
 /**
+ * 设置内存里当前生效的「空转拦截开不开」（不落盘；落盘走 writeIdleEnabled）。
+ * @param {boolean} enabled true = 开。
+ * @returns {boolean} 真正生效的那一个。
+ */
+export function setIdleEnabled(enabled) {
+    currentIdleEnabled = enabled !== false;
+    return currentIdleEnabled;
+}
+
+/**
+ * 读整份「空转哨兵配置」（**fail-open**：读不到 / 形状不对 ⇒ 默认档 + 默认开着）。
+ * @param {string} [stateDir] 状态目录。
+ * @returns {{rhythm: string, enabled: boolean}}
+ */
+function readIdleConfigFile(stateDir = '') {
+    try {
+        const raw = readFileSync(idleRhythmConfigPath(stateDir), 'utf8');
+        const parsed = JSON.parse(raw);
+        const id = typeof parsed?.rhythm === 'string' ? parsed.rhythm : '';
+        return {
+            rhythm: idleRhythmProfileById(id).id,
+            // ★ 文件里**没有** enabled 这个键 ⇒ 默认开（老配置 = 现在的行为）。
+            enabled: parsed?.enabled !== false,
+        };
+    } catch {
+        return { rhythm: IDLE_DEFAULT_RHYTHM_ID, enabled: IDLE_ENABLED_DEFAULT };
+    }
+}
+
+/**
  * 读回当前生效的档位（**fail-open**：读不到 / 形状不对 ⇒ 默认档，绝不因此不拦）。
  * @param {string} [stateDir] 状态目录。
  * @returns {object} 档位对象。
  */
 export function readIdleRhythmProfile(stateDir = '') {
+    return idleRhythmProfileById(readIdleConfigFile(stateDir).rhythm);
+}
+
+/**
+ * 读回「空转拦截开不开」（**fail-open**：读不到 ⇒ 开，绝不因此不拦）。
+ * @param {string} [stateDir] 状态目录。
+ * @returns {boolean} true = 开（参与提示与拦截）。
+ */
+export function readIdleEnabled(stateDir = '') {
+    return readIdleConfigFile(stateDir).enabled;
+}
+
+/**
+ * 写整份配置（**先落盘、再改内存**；落盘失败 ⇒ 返回 null，调用方按「没改」处理）。
+ *
+ * ★ 两个字段**一次写齐**（rhythm + enabled）⇒ 改节奏**不会**把 enabled 抹掉，
+ *   改开关也**不会**把节奏抹掉（各写各的会互相覆盖 —— 这是这一层必须合并的原因）。
+ *
+ * @param {{rhythm?: string, enabled?: boolean}} next 只写要改的那几个（不给的沿用现值）。
+ * @param {{stateDir?: string, logger?: any}} [options]
+ * @returns {{rhythm: string, enabled: boolean}|null} 真正写进去的那一份；写盘失败 ⇒ null。
+ */
+function writeIdleConfigFile(next, { stateDir = '', logger = console } = {}) {
+    const file = idleRhythmConfigPath(stateDir);
+    const current = readIdleConfigFile(stateDir);
+    const rhythm = next?.rhythm === undefined ? current.rhythm : String(next.rhythm);
+    const enabled = next?.enabled === undefined ? current.enabled : next.enabled !== false;
     try {
-        const raw = readFileSync(idleRhythmConfigPath(stateDir), 'utf8');
-        const parsed = JSON.parse(raw);
-        const id = typeof parsed?.rhythm === 'string' ? parsed.rhythm : '';
-        return idleRhythmProfileById(id);
-    } catch {
-        return idleRhythmProfileById(IDLE_DEFAULT_RHYTHM_ID);
+        mkdirSync(dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        writeFileSync(tmp, `${JSON.stringify({ rhythm, enabled }, null, 2)}\n`, 'utf8');
+        renameSync(tmp, file);
+    } catch (error) {
+        logger?.warn?.('[dsh-goal-contract] 空转哨兵配置写盘失败（按没改处理）: ' + String(error?.message ?? error));
+        return null;
     }
+    setIdleRhythmProfile(rhythm);
+    setIdleEnabled(enabled);
+    return { rhythm, enabled };
 }
 
 /**
@@ -1517,18 +1606,21 @@ export function readIdleRhythmProfile(stateDir = '') {
  */
 export function writeIdleRhythmProfile(id, { stateDir = '', logger = console } = {}) {
     const profile = idleRhythmProfileById(id);
-    const file = idleRhythmConfigPath(stateDir);
-    try {
-        mkdirSync(dirname(file), { recursive: true });
-        const tmp = `${file}.tmp`;
-        writeFileSync(tmp, `${JSON.stringify({ rhythm: profile.id }, null, 2)}\n`, 'utf8');
-        renameSync(tmp, file);
-    } catch (error) {
-        logger?.warn?.('[dsh-goal-contract] 空转哨兵节奏写盘失败（按没改处理）: ' + String(error?.message ?? error));
-        return null;
-    }
-    setIdleRhythmProfile(profile.id);
+    const written = writeIdleConfigFile({ rhythm: profile.id }, { stateDir, logger });
+    if (written === null) return null;
     return profile;
+}
+
+/**
+ * 写回「空转拦截开不开」（**先落盘、再改内存**；落盘失败 ⇒ 返回 null，调用方按「没改」处理）。
+ * @param {boolean} enabled true = 开。
+ * @param {{stateDir?: string, logger?: any}} [options]
+ * @returns {boolean|null} 真正写进去的那一个；写盘失败 ⇒ null。
+ */
+export function writeIdleEnabled(enabled, { stateDir = '', logger = console } = {}) {
+    const written = writeIdleConfigFile({ enabled: enabled !== false }, { stateDir, logger });
+    if (written === null) return null;
+    return written.enabled;
 }
 
 /**
@@ -1541,6 +1633,17 @@ export function getIdleRhythmProfile(stateDir = '') {
     const profile = readIdleRhythmProfile(stateDir);
     currentRhythmId = profile.id;
     return profile;
+}
+
+/**
+ * 当前生效的「空转拦截开不开」：内存里有就用内存的（面板刚改过的）；没有就**读一次盘**并记下来。
+ * @param {string} [stateDir] 状态目录。
+ * @returns {boolean} true = 开。
+ */
+export function getIdleEnabled(stateDir = '') {
+    if (currentIdleEnabled !== null) return currentIdleEnabled;
+    currentIdleEnabled = readIdleEnabled(stateDir);
+    return currentIdleEnabled;
 }
 
 /** 判定「被确认」的三种来源。 */
@@ -1599,12 +1702,25 @@ export function createIdlePolicyState() {
 /**
  * ★★★ 决定这一轮「命中空转之后做什么」。
  *
- * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean, rhythm?: object|string|null}} input
+ * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean, rhythm?: object|string|null, enabled?: boolean}} input
  * @returns {{action: string, hintText: string, reason: string, state: object, conditions?: object}}
  */
-export function decideIdleAction({ verdict = null, state = null, stopEnabled = true, rhythm = null } = {}) {
+export function decideIdleAction({ verdict = null, state = null, stopEnabled = true, rhythm = null, enabled = undefined } = {}) {
     const base = createIdlePolicyState();
     const st = { ...base, ...(state && typeof state === 'object' ? state : {}) };
+    // ★ 空转拦截「自己的开关」（用户 2026-12-06 拍板「要自己的勾选框」）：
+    //   调用方不传 ⇒ 用**当前生效**的那一个（读盘/内存，与 rhythm 同一套路）。
+    //   关掉 ⇒ 提示与拦截**一律不参与**；状态清零（重新勾上以后从第 1 次提示重新算）。
+    //   默认是「开」⇒ 默认行为与加这个开关之前逐字一致。
+    const idleOn = enabled === undefined ? getIdleEnabled() : enabled !== false;
+    if (!idleOn) {
+        return {
+            action: IDLE_ACTION_CONTINUE,
+            hintText: '',
+            reason: '空转拦截已关掉（设置页那一行没勾）',
+            state: createIdlePolicyState(),
+        };
+    }
     // ★ 节奏档位（设置页下拉框）：调用方不传 ⇒ 用**当前生效**的那一档（读盘/内存）。
     //   传了就用传的（测试与自测可以直接钉某一档）。
     const profile = rhythm === null || rhythm === undefined

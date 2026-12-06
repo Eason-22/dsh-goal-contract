@@ -35,7 +35,19 @@ import {
     IDLE_DEFAULT_RHYTHM_ID,
 } from '../src/client.js';
 // ★ 服务端那一份是**唯一出处**（哨兵就是按那张表跑的）—— 用来钉「客户端那份不许漂」。
-import { IDLE_RHYTHM_PROFILES, readIdleRhythmProfile, getIdleRhythmProfile, setIdleRhythmProfile } from '../src/idle-guard.js';
+import {
+    IDLE_RHYTHM_PROFILES,
+    readIdleRhythmProfile,
+    getIdleRhythmProfile,
+    setIdleRhythmProfile,
+    // ★★★ 2026-12-06：空转拦截「自己的开关」（设置页那一行的勾选框绑的就是它）。
+    IDLE_ENABLED_DEFAULT,
+    readIdleEnabled,
+    getIdleEnabled,
+    setIdleEnabled,
+    decideIdleAction,
+    createIdlePolicyState,
+} from '../src/idle-guard.js';
 // ★ 路由：读当前档位 / 把选中的那一档写回（真生效，不是摆设）。
 import { createStateRouteHandler } from '../src/state-route.js';
 // ★ 状态路由要一个账本（这一轮只是让它把路由跑起来，账本本身不用）。
@@ -74,6 +86,61 @@ const renderStuckCard = (props = {}) => {
 
 /** 渲染出来的所有 data-role。 */
 const rolesOf = (nodes) => nodes.map((one) => one?.props?.['data-role']).filter(Boolean);
+
+/**
+ * 一棵假 React 树的「骨架」（标签 + 样式**键** + 子树）。
+ * ★ 只比结构，不比值（宽度/文案那些本来就不一样）。
+ * ★ 下拉框里的选项个数本来就不一样 ⇒ 到 select 就停。
+ */
+const rowSkeleton = (node) => {
+    if (Array.isArray(node)) return node.map(rowSkeleton);
+    if (!node || typeof node !== 'object') return null;
+    const kids = (node.children ?? []).map(rowSkeleton);
+    return {
+        tag: node.type,
+        style: node.props?.style ? Object.keys(node.props.style).sort().join(',') : '',
+        children: node.type === 'select' ? [] : kids,
+    };
+};
+
+/** 一棵假 React 树里的所有文字（每个节点的第一个子节点是字符串的那些）。 */
+const textOf = (node) => flatten(node)
+    .map((one) => one?.children?.[0])
+    .filter((one) => typeof one === 'string');
+
+/**
+ * 一个**有状态**的假 React：setState 改槽位并立刻重渲染。
+ * ★ 用来测「先勾掉总闸、再点保存」这种要**点两下**的路径。
+ */
+const renderStatefulStuckCard = (props = {}) => {
+    const slots = [];
+    let cursor = 0;
+    let tree = null;
+    const react = {
+        createElement: (type, p, ...children) => ({ type, props: p, children }),
+        useState: (initial) => {
+            const index = cursor;
+            cursor += 1;
+            if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
+            const set = (next) => {
+                slots[index] = typeof next === 'function' ? next(slots[index]) : next;
+                render();
+            };
+            return [slots[index], set];
+        },
+        useEffect: () => {},
+    };
+    const Card = createStuckCardSection(react);
+    function render() {
+        cursor = 0;
+        tree = flatten(Card(props));
+    }
+    render();
+    return {
+        nodes: () => tree,
+        find: (role) => tree.find((one) => one?.props?.['data-role'] === role),
+    };
+};
 
 // ── ① 设置页只有三张卡，顺序 = 二审 → 抽取模型 → 轮次控制 ──────────────────
 test('★ lane-settings-cards ①：设置页只有三张卡，顺序 = 二审 → 抽取模型 → 轮次控制', () => {
@@ -216,16 +283,53 @@ test('★ lane-settings-cards ⑤：对照组 —— 既有设置项没丢，sam
     }
 });
 
-// ── ⑥ 「空转哨兵节奏」下拉框（2026-12-06 用户拍板）─────────────────────────
-test('★ lane-settings-cards ⑥：「空转哨兵节奏」下拉框在「强制打断」组里（选项/默认/文案都在）', () => {
+// ── ⑥ 「空转拦截」那一行：与另外三项**完全一样**（2026-12-06 用户验收不通过 ⇒ 改）──
+test('★ lane-settings-cards ⑥：「空转拦截」那一行与另外三项同一套行结构（勾选框 + 名称 + 一行说明 + 右侧下拉框）', () => {
     const nodes = renderStuckCard({ stuck: null });
     const roles = rolesOf(nodes);
-    assert.ok(roles.includes('stuck-idle-rhythm-block'), '★ 空转哨兵那一块在');
-    assert.ok(roles.includes('stuck-idle-rhythm'), '★ 那个下拉框在');
-    assert.ok(roles.includes('stuck-idle-rhythm-badge'), '★ 它有自己的徽章（会停 / 只提醒）');
-    assert.ok(roles.includes('stuck-idle-rhythm-subtitle'), '★ 它有自己的小字');
-    assert.ok(roles.includes('stuck-idle-rhythm-note'), '★ 它下面有那句权衡说明');
-    // ★ 选项文案按轮次写清楚（用户 2026-12-06 逐字定稿）。
+    // ① 它是「强制打断」组里的**第四行**（同组、同层级、受同一个总闸控制）。
+    assert.ok(roles.includes('stuck-interrupt-idle-row'), '★ 空转拦截是「强制打断」组里的一行');
+    assert.ok(roles.includes('stuck-interrupt-idle-enabled'), '★ 它有自己的勾选框（真开关，不是摆设）');
+    assert.ok(roles.includes('stuck-idle-rhythm'), '★ 它的下拉框在');
+    // ② 原来那一套「带边框卡片 + 徽章 + 多余标题行 + 单独标签行」**一个都不许剩**。
+    for (const role of [
+        'stuck-idle-rhythm-block',
+        'stuck-idle-rhythm-title',
+        'stuck-idle-rhythm-badge',
+        'stuck-idle-rhythm-subtitle',
+        'stuck-idle-rhythm-row',
+        'stuck-idle-rhythm-note',
+    ]) {
+        assert.ok(!roles.includes(role), `★ ${role} 已经删掉了（格式必须与另外三项一样）`);
+    }
+    assert.ok(
+        !SOURCE.includes('空转哨兵节奏（轮数 = 连续多少轮没有任何新进展）'),
+        '★ 那一行单独的标签行删了（名称下面只留一行说明）',
+    );
+    // ③ **结构逐项相同**：与「工具连续失败」那一行一模一样（同一套渲染代码出来的）。
+    const idleRow = nodes.find((one) => one?.props?.['data-role'] === 'stuck-interrupt-idle-row');
+    const toolRow = nodes.find((one) => one?.props?.['data-role'] === 'stuck-interrupt-toolFail-row');
+    assert.deepEqual(
+        rowSkeleton(idleRow),
+        rowSkeleton(toolRow),
+        '★ 空转拦截那一行与「工具连续失败」那一行结构逐项相同（同一套行结构，没有边框卡片与徽章）',
+    );
+    // ④ 名称与说明（**一行**）。
+    const texts = textOf(idleRow);
+    assert.ok(texts.includes('空转拦截'), '★ 那一行显示的名字是「空转拦截」');
+    assert.ok(!texts.includes('空转哨兵'), '★ 设置页里不再显示「空转哨兵」');
+    assert.ok(
+        texts.includes('拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。'),
+        '★ 说明逐字（用户 2026-12-06 定稿）',
+    );
+    // ⑤ 名称下面**只有一行**说明（名称 + 说明 = 两段文字，没有第二行）。
+    const column = idleRow.children[0].children[1];
+    assert.equal(column.children.length, 2, '★ 名称 + 一行说明（就这两段文字）');
+    // ⑥ 勾选框默认勾上（= 现在的行为）。
+    const checkbox = nodes.find((one) => one?.props?.['data-role'] === 'stuck-interrupt-idle-enabled');
+    assert.equal(checkbox?.props?.type, 'checkbox', '★ 勾选框是 checkbox');
+    assert.equal(checkbox?.props?.checked, true, '★ 默认勾上（= 现在的行为）');
+    // ⑦ 选项文案按轮次写清楚（用户 2026-12-06 逐字定稿）+ 默认档。
     const select = nodes.find((one) => one?.props?.['data-role'] === 'stuck-idle-rhythm');
     const optionTexts = flatten(select)
         .filter((one) => one?.type === 'option')
@@ -242,15 +346,27 @@ test('★ lane-settings-cards ⑥：「空转哨兵节奏」下拉框在「强�
     );
     // ★ 默认选中 = 第3/4轮提示，第5轮拦截（用户拍板的那一档）。
     assert.equal(select?.props?.value, IDLE_DEFAULT_RHYTHM_ID, '★ 默认选中用户拍板的那一档');
-    // ★ 标题与说明文字（用户逐字定稿）。
-    assert.ok(
-        SOURCE.includes('空转哨兵节奏（轮数 = 连续多少轮没有任何新进展）'),
-        '★ 标题逐字（用户 2026-12-06 定稿）',
-    );
-    assert.ok(
-        SOURCE.includes('拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。'),
-        '★ 说明逐字（用户 2026-12-06 定稿）',
-    );
+
+    // ── 读数（给验收员直接看的：这一行长什么样、在不在同一组）──────────────
+    const zoneRows = nodes
+        .filter((one) => /^stuck-interrupt-.*-row$/.test(String(one?.props?.['data-role'] ?? '')))
+        .map((one) => one.props['data-role']);
+    const idleStyle = idleRow?.props?.style ?? {};
+    const badgeLeft = flatten(idleRow).some((one) => String(one?.props?.['data-role'] ?? '').includes('badge'));
+    const borderLeft = Object.values(idleStyle).some((v) => String(v).includes('border'));
+    const nameTexts = flatten(idleRow)
+        .map((one) => one?.children?.[0])
+        .filter((t) => typeof t === 'string');
+    console.log('[读数] 「强制打断」组里的行（按顺序）:', JSON.stringify(zoneRows));
+    console.log('[读数] 空转拦截那一行:', JSON.stringify({
+        名称: nameTexts.find((t) => t.includes('空转')) ?? '(没有)',
+        名称下面几段文字: (idleRow.children[0].children[1].children ?? []).length,
+        说明: nameTexts.find((t) => t.includes('token')) ?? '(没有)',
+        行容器的样式键: Object.keys(idleStyle).sort().join(','),
+        还有边框吗: borderLeft,
+        还有徽章吗: badgeLeft,
+        与工具连续失败那行结构相同: JSON.stringify(rowSkeleton(idleRow)) === JSON.stringify(rowSkeleton(toolRow)),
+    }));
 });
 
 test('★ lane-settings-cards ⑦：客户端那份选项与服务端那份**逐字相同**（漂了就红）', () => {
@@ -332,4 +448,136 @@ test('★ lane-settings-cards ⑧：节奏档位走路由 —— 读得到当前
         setIdleRhythmProfile(IDLE_DEFAULT_RHYTHM_ID);
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+// ── ⑨ 空转拦截的勾选框：**真开关**（写盘 → 读回 → 哨兵真读到）──────────────
+test('★ lane-settings-cards ⑨：空转拦截的勾选框**真生效**（写盘 → 读回 → 哨兵读到）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-enabled-route-'));
+    const prevHome = process.env.DSH_HOME;
+    process.env.DSH_HOME = dir;
+    const handler = createStateRouteHandler({
+        ledger: createLedger(memoryLedgerPort()),
+        isKnownSession: () => true,
+        stateDir: dir,
+        updateStuckConfig: (patch) => ({ ok: true, ...patch }),
+        logger: { debug() {}, warn() {}, info() {}, error() {} },
+    });
+    const call = async (req) => {
+        let body = '';
+        const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+        await handler(req, res);
+        return { statusCode: res.statusCode, payload: JSON.parse(body) };
+    };
+    const idleVerdict = {
+        idle: true,
+        confirmation: 'model',
+        codeEvidence: { hasEvidence: true },
+    };
+    try {
+        // ① 默认：配置里**没有** enabled 这个键 ⇒ **开着**（= 现在的行为，一个字没变）。
+        const got = await call({
+            method: 'GET',
+            url: '/api/dsh-goal-contract/idle-rhythm',
+            headers: { host: 'localhost' },
+        });
+        assert.equal(got.statusCode, 200, '★ GET 要拿到东西');
+        assert.equal(got.payload.enabled, true, '★ 默认是「开」');
+        assert.equal(readIdleEnabled(), true, '★ 哨兵从盘上读到的是「开」');
+        assert.equal(
+            decideIdleAction({ verdict: idleVerdict, state: createIdlePolicyState() }).action,
+            'hint',
+            '★ 开着 ⇒ 行为与从前一字不差（第一轮空转照旧提示）',
+        );
+
+        // ② 勾掉 ⇒ 写盘 → 读回 → 哨兵读到「关」。
+        const off = await call({
+            method: 'POST',
+            url: '/api/dsh-goal-contract/stuck-config',
+            headers: { host: 'localhost' },
+            body: JSON.stringify({ enabled: true, idleEnabled: false }),
+        });
+        assert.equal(off.statusCode, 200, '★ 保存成功');
+        assert.equal(off.payload.idleEnabled, false, '★ 回读就是「关」');
+        assert.equal(readIdleEnabled(), false, '★ 从盘上读回来是「关」（真落盘了）');
+        assert.equal(getIdleEnabled(), false, '★ 哨兵当前生效的就是「关」');
+        const offAction = decideIdleAction({ verdict: idleVerdict, state: createIdlePolicyState() });
+        assert.equal(offAction.action, 'continue', '★ 关掉 ⇒ 不提示也不拦截');
+        assert.equal(offAction.hintText, '', '★ 关掉 ⇒ 一句提示都不给');
+
+        // ③ 再勾上 ⇒ 又变回「开」。
+        const on = await call({
+            method: 'POST',
+            url: '/api/dsh-goal-contract/stuck-config',
+            headers: { host: 'localhost' },
+            body: JSON.stringify({ enabled: true, idleEnabled: true }),
+        });
+        assert.equal(on.payload.idleEnabled, true, '★ 回读就是「开」');
+        assert.equal(readIdleEnabled(), true, '★ 从盘上读回来是「开」');
+        assert.equal(getIdleEnabled(), true, '★ 哨兵当前生效的就是「开」');
+        assert.equal(
+            decideIdleAction({ verdict: idleVerdict, state: createIdlePolicyState() }).action,
+            'hint',
+            '★ 勾回来 ⇒ 行为照旧',
+        );
+
+        // ④ 档位与开关**互不覆盖**（同一个文件里两个字段）。
+        assert.equal(readIdleRhythmProfile().id, IDLE_DEFAULT_RHYTHM_ID, '★ 改开关不会把档位改了');
+    } finally {
+        if (prevHome === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = prevHome;
+        setIdleRhythmProfile(IDLE_DEFAULT_RHYTHM_ID);
+        setIdleEnabled(IDLE_ENABLED_DEFAULT);
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ── ⑩ 两层开关：总闸 AND 自己 —— 两个都开才生效 ─────────────────────────────
+test('★ lane-settings-cards ⑩：两层开关（总闸 AND 自己）—— 两个都开才生效', async () => {
+    const prevFetch = globalThis.fetch;
+    const bodies = [];
+    globalThis.fetch = async (url, init) => {
+        bodies.push(JSON.parse(init?.body ?? '{}'));
+        return {
+            ok: true,
+            json: async () => ({ ok: true, idleRhythm: IDLE_DEFAULT_RHYTHM_ID }),
+        };
+    };
+    try {
+        // ① 两个都开（默认）⇒ 写进去的是「开」。
+        const both = renderStatefulStuckCard({ stuck: null });
+        await both.find('stuck-save').props.onClick();
+        assert.equal(bodies.at(-1).idleEnabled, true, '★ 总闸开 + 自己勾上 ⇒ 写进去的是「开」');
+        assert.equal(bodies.at(-1).idleRhythm, IDLE_DEFAULT_RHYTHM_ID, '★ 档位原样带上去');
+
+        // ② 总闸开着、**自己勾掉** ⇒ 写进去的是「关」。
+        const own = renderStatefulStuckCard({ stuck: null });
+        own.find('stuck-interrupt-idle-enabled').props.onChange({ target: { checked: false } });
+        await own.find('stuck-save').props.onClick();
+        assert.equal(bodies.at(-1).idleEnabled, false, '★ 总闸开 + 自己勾掉 ⇒ 写进去的是「关」');
+
+        // ③ **总闸关掉**（自己还勾着）⇒ 写进去的也是「关」（总闸 AND 自己）。
+        const master = renderStatefulStuckCard({ stuck: null });
+        master.find('stuck-interrupt-enabled').props.onChange({ target: { checked: false } });
+        await master.find('stuck-save').props.onClick();
+        assert.equal(bodies.at(-1).idleEnabled, false, '★ 总闸关 ⇒ 空转拦截也不生效（写进去的是「关」）');
+    } finally {
+        globalThis.fetch = prevFetch;
+    }
+});
+
+// ── ⑪ 默认勾上，且默认档与默认行为与改动前逐字一致 ─────────────────────────
+test('★ lane-settings-cards ⑪：默认**勾上**，默认档与默认行为与改动前逐字一致', () => {
+    // ① 缺省是「开」（老配置 = 现在的行为）。
+    assert.equal(IDLE_ENABLED_DEFAULT, true, '★ 缺省是「开」');
+    // ② 默认档没动（用户 2026-12-06 拍板的那一档）。
+    const def = IDLE_RHYTHM_PROFILES.find((one) => one.id === IDLE_DEFAULT_RHYTHM_ID);
+    assert.equal(def.label, '第3/4轮提示，第5轮拦截', '★ 默认档文案没变');
+    assert.equal(def.detectFrom, 3, '★ 第 3 轮开始判（语义窗口 3）没变');
+    assert.equal(def.maxHints, 2, '★ 提示 2 次（第 3、4 轮各一次）没变');
+    assert.equal(def.hintCooldownRounds, 0, '★ 两次提示之间不冷却没变');
+    assert.equal(def.stopEnabled, true, '★ 第 5 轮拦截没变');
+    // ③ 设置页那一行默认就是勾上的。
+    const checkbox = renderStuckCard({ stuck: null })
+        .find((one) => one?.props?.['data-role'] === 'stuck-interrupt-idle-enabled');
+    assert.equal(checkbox?.props?.checked, true, '★ 设置页里默认勾上');
 });
