@@ -2,7 +2,7 @@
   "name": "dsh-goal-contract",
   "version": "0.3.0",
   "type": "module",
-  "description": "DSH plugin that keeps an AI agent's goal under control while you are away: it records a goal contract and an append-only change ledger, and progress only counts with a real command exit code. It refuses calls that touch paths or commands you forbade, books promises as debts, parks questions in a pending list instead of blocking you, and stops the agent on idle loops, repeated tool failures or text repetition instead of grinding all night. It is a questioning and bookkeeping layer, not a security boundary.",
+  "description": "DSH plugin keeping an AI agent goal under control while you are away: a goal contract plus an append-only ledger, forbidden paths refused, promises booked as debts, questions parked not blocking, and the agent stops on loops or repeated failures.",
   "license": "MIT",
   "exports": {
     ".": "./src/index.js",

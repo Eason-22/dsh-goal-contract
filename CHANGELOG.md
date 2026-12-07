@@ -81,6 +81,11 @@
 
 ### 其它
 
+- **「同一个工具连续失败」这条检测以前永远不会触发**：命令类工具跑出非 0 退出码时，宿主按约定只报告、不抛错，
+  插件因此一直把它当成功。现在失败判定会去三个地方找退出码（结果上的结构化字段、结果对象上的退出码、
+  输出末尾那行 `[exit code: N]`）。真机对照：同一批退出码非 0 的调用，修复前连发 12 次一次都没被拦；
+  修复后第 6 次失败之后那一次被拦下，提示写明「同一工具连续失败 6 次」，台账也记了一条。
+  阈值一个都没动（还是 6 次），改的只是「怎么算失败」。
 - **三个洞里的机制改动（洞一未证）**：空转哨兵新增两条结构判定（里程碑全部完成、或只剩待你拍板的事项时，连续多轮无进展即判空转）；
   并把「什么时候该用 `goal_ask`」做成每回合注入一次的短唤起 —— 短唤起本身已上线，但真机实测**没有**观察到模型因此改用 `goal_ask`
   （读数见 `docs/measurements/2026-12-06-three-holes-real-readings.md`）。
@@ -253,6 +258,13 @@ ledger gains **nothing**.
 
 ### Other
 
+- **The "same tool failed repeatedly" check never used to fire at all**: when a command-line tool exits non-zero, the host
+  by contract only reports it and does not raise, so the plugin always saw success. The failure check now looks for the
+  exit code in three places (the structured field on the result, the exit code on the result object, and the
+  `[exit code: N]` marker at the end of the output). Real-host comparison: for the same batch of non-zero-exit calls,
+  sending 12 in a row triggered nothing before the fix; after the fix the call following the sixth failure was blocked,
+  with the message stating "the same tool failed 6 times in a row" and a record written to the ledger. No threshold was
+  touched (still 6); only the definition of "failure" changed.
 - **The mechanisms behind the three holes (hole 1 not yet proven on a real host)**: the idle sentinel gained two
   structural verdicts (all milestones done, or only items waiting on your decision, plus no new progress for
   several rounds ⇒ judged idle); and "when to use `goal_ask`" is now injected as a short reminder on every turn —
