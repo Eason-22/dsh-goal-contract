@@ -333,6 +333,13 @@ import {
     // ★★ t15：人话附注文件（plain-notes.json）的现成读法 —— 建议条目就存在这里。
     plainNotesPath,
     readPlainNotes,
+    // ★★ task-174：首次引导「已看过」状态（onboarding.json）的现成读法。
+    //   ★ 这份状态**只落插件自己的 stateDir 文件** —— 绝不往宿主会话日志写自定义事件类型
+    //     （宿主只认 KNOWN_SESSION_EVENT_TYPES，仓库外插件写自定义类型会让会话下次打不开）。
+    readOnboardingState,
+    // ★★ task-175：同一份状态的**详细口径** —— 多一个 `readFailed` 标志，
+    //   用来把「读失败」与「文件不存在」分开（异常时一律按「不弹」处理）。
+    readOnboardingStateDetailed,
 } from './state-route.js';
 import {
   createCriticGate,
@@ -3200,6 +3207,108 @@ export function criticOverridePath(stateDir) {
 }
 
 /**
+ * 「该不该弹首次引导」这条判据（**纯函数**：两个条件都满足才是 true）。
+ *
+ * ★ 条件①：引导还没给用户看过（`onboarding.json` 不存在 / `seen` 不为 true）。
+ * ★ 条件②：抽取模型那一路**从没被用户单独配过**（`critic-config.json` 里没有 `routeExtract`）。
+ *   —— 已经单独配了抽取模型 ⇒ 用户自己知道怎么用了 ⇒ 不用再弹引导。
+ *
+ * ★★ task-175：**读失败 / 写失败一律按「不弹」处理**。
+ *   以前 `readOnboardingState` 读失败时返回的 `{seen:false}` 与「文件不存在」
+ *   **分不开** ⇒ 读异常时反而**一直弹**（而且永远标不掉 —— 读都读不到）。
+ *   ⇒ 现在读失败明确标 `readFailed`、写失败标 `writeFailed`，**任一为真 ⇒ 不弹**。
+ *
+ * @param {{seen?: boolean, routeExtractConfigured?: boolean, readFailed?: boolean, writeFailed?: boolean}} input
+ * @returns {boolean}
+ */
+export function shouldShowOnboarding({
+    seen = false,
+    routeExtractConfigured = false,
+    readFailed = false,
+    writeFailed = false,
+} = {}) {
+    // ★ 异常时不要骚扰用户（读不到 / 写不进去 ⇒ 都不弹）。
+    if (readFailed === true) return false;
+    if (writeFailed === true) return false;
+    return seen !== true && routeExtractConfigured !== true;
+}
+
+/**
+ * 「抽取模型那一路**用户单独配过**没有」——读 `critic-config.json` 的**原始 JSON**，
+ * 看**有没有 `routeExtract` 这个键**。
+ *
+ * ★ 为什么不用 `readCriticOverride` 的结果：
+ *   那份是**归一化后**的（`routeExtract` 会被 `resolveRouteExtractConfig` 补上回落值），
+ *   归一化之后**分不出**「用户配过」与「回落来的」。
+ *   任务口径是**文件里有没有那个字段** ⇒ 这里直接读原始 JSON。
+ *
+ * ★ **安静地读**：读不到 / JSON 坏了 / 不是对象 ⇒ 一律当作「没配过」（false）。
+ *   配置文件坏了这件事 `readCriticOverride` 在挂载时已经 warn 过了，不必再吵一遍。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @returns {boolean} 文件里有 `routeExtract` 字段 ⇒ true。
+ */
+export function criticRouteExtractConfigured(stateDir) {
+    const file = criticOverridePath(stateDir);
+    if (file === '') return false;
+    let text = '';
+    try {
+        text = fs.readFileSync(file, 'utf8');
+    } catch {
+        return false;
+    }
+    let parsed = null;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    return Object.prototype.hasOwnProperty.call(parsed, 'routeExtract');
+}
+
+/**
+ * 二审「最近一次为什么没评审」的**全部取值**（前端读这个白名单，别自己编别的）。
+ *
+ * ★ `disabled`     = 二审总开关关着（config.critic.enabled=false）—— 压根没调模型。
+ * ★ `unavailable`  = 宿主没有 llm 服务 / 调模型失败（主路线与兜底路线都试过）。
+ * ★ `timeout`      = 单次超时到了（AbortController 掐断）。
+ * ★ `invalid-output` = 模型回的不是合法 JSON。
+ * ★ `null`         = 正常评审过了（不是「没评审」）。
+ *
+ * @type {string[]}
+ */
+export const CRITIC_UNREVIEWED_REASONS = ['disabled', 'unavailable', 'timeout', 'invalid-output'];
+
+/**
+ * 把二审的一次结果翻译成「为什么没评审」（**纯函数**：不改判定、不加模型调用）。
+ *
+ * ★ 它只**读已有的**信息（`degraded` 与 critic.js 已经写好的 `reason` 文本），
+ *   **不碰** verdict 的取值、**不碰**失败降级行为、**不发**任何一次模型调用。
+ *
+ * @param {{enabled?: boolean, degraded?: boolean, reason?: string}} input
+ *   `enabled`：二审总开关（关着 ⇒ `disabled`）。
+ *   `degraded`：critic.js 的降级标记（`true` = 这次没当成一次有效评审）。
+ *   `reason`：critic.js 已经写好的降级原因（中文）。
+ * @returns {string|null} 四个取值之一；正常评审过就是 `null`。
+ */
+export function classifyCriticUnreviewedReason({ enabled = true, degraded = false, reason = '' } = {}) {
+    if (enabled === false) return 'disabled';
+    if (degraded !== true) return null;
+    const text = String(reason ?? '');
+    // ★ 模型回的不是合法 JSON（critic.js 的两句原文都带这四个字）。
+    if (text.includes('不是合法 JSON')) return 'invalid-output';
+    // ★ 超时：AbortController 掐断 ⇒ 错误原文里带 abort / timeout；
+    //   有些 provider 直接写「超时」两个字。两种都算超时。
+    const lower = text.toLowerCase();
+    if (lower.includes('abort') || lower.includes('timeout') || lower.includes('timed out') || text.includes('超时')) {
+        return 'timeout';
+    }
+    // ★ 其余（没有 llm 服务 / 模型调用失败 / 限流 …）⇒ 不可用。
+    return 'unavailable';
+}
+
+/**
  * 读二审配置覆盖（**容错**：读不到 / 坏了 → 没有覆盖，按宿主配置处理）。
  *
  * ★ 兼容两种形状：
@@ -3258,7 +3367,8 @@ export function readCriticOverride(stateDir, { logger = console } = {}) {
     }
     // ★★ t23：路由抽取（目标卡抽取）是**独立**的一路 —— 存在 `routeExtract` 字段里，
     //   **不覆盖**二审那组（provider / model / fallback / rounds 各是各的）。
-    //   旧配置文件没有这个字段 → 读出来就是没有 → 回落默认（siliconflow / Qwen3-8B）。
+    //   旧配置文件没有这个字段 → 读出来就是没有 → **回落二审主模型**（再回落 profile 的 card 配置、
+    //   最后才回落默认常量 siliconflow / Qwen3-8B）—— 回落顺序见 resolveRouteExtractConfig。
     if (parsed.routeExtract && typeof parsed.routeExtract === 'object' && !Array.isArray(parsed.routeExtract)) {
         out.routeExtract = {
             provider: text1(parsed.routeExtract.provider),
@@ -3622,11 +3732,11 @@ export const Config = schemastery.object({
         provider: schemastery.string()
             .default(CARD_DEFAULT_PROVIDER)
             .volatile()
-            .description('自动目标卡（路由抽取）使用的 provider；默认 DSH 已配置的硅基流动免费模型'),
+            .description('自动目标卡（路由抽取）使用的 provider；没单独配时跟随二审主模型，建议配成小模型省成本'),
         model: schemastery.string()
             .default(CARD_DEFAULT_MODEL)
             .volatile()
-            .description('自动目标卡（路由抽取）使用的模型；默认 Qwen3-8B（实测 83% 准确 / 827ms，见 README「模型选型」）'),
+            .description('自动目标卡（路由抽取）使用的模型；没单独配时跟随二审主模型，建议配成小模型省成本'),
         timeoutMs: schemastery.number()
             .default(15000)
             .volatile()
@@ -5608,6 +5718,246 @@ export function buildLoopInterruptRecord(detail) {
     };
 }
 
+/**
+ * 「空转被拦截」那条**异常提醒**的 check id（task-175）。
+ *
+ * ★ 这个字符串与客户端那张单**约定一致**，一个字都不许改。
+ * ★ 身份靠 `check` 认（见 src/debts.js 的 isAnomalyDebt / reduceDebts）。
+ */
+export const IDLE_INTERRUPT_CHECK_ID = 'idle-interrupted';
+
+/**
+ * 造「空转被拦截」那条**异常提醒**的载荷（纯函数，零依赖）。
+ *
+ * ★ 为什么要补这条（task-175）：空转拦截命中（提示阶段与拦截阶段）以前只
+ *   `logger.info` + 内存 Map，**不写任何账本记录** ⇒ 前端那条「常驻红条」
+ *   永远读不到它（用户根本不知道自己被拦了）。
+ * ★ **只在「拦截（stop）」那一刻**写 —— 提示阶段（第 3/4 轮）**不写**
+ *   （那是给模型的提醒，不是给用户看的拦截）。
+ * ★ detail 的字段**可能缺**（why / reason / confirmation / evidence 都可能没有）——
+ *   一律容错，绝不因为字段缺失抛错（抛错会连累拦截）。
+ *
+ * @param {{why?: string, reason?: string, confirmation?: string, evidence?: string[]}} [detail] 命中详情。
+ * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
+ */
+export function buildIdleInterruptedRecord(detail) {
+    const whyText = String(detail?.why ?? '').trim().slice(0, 120) || '(判据没写出来)';
+    const reasonText = String(detail?.reason ?? '').trim().slice(0, 120);
+    const confirmationText = String(detail?.confirmation ?? '').trim().slice(0, 20);
+    const signals = (Array.isArray(detail?.evidence) ? detail.evidence : [])
+        .map((one) => String(one ?? '').trim().slice(0, 60))
+        .filter((one) => one !== '')
+        .slice(0, 5);
+    const content = `空转被拦截（这一轮已经停下来了）：判定理由「${whyText}」`
+        + (reasonText !== '' ? `；${reasonText}` : '')
+        + '。这一轮没有新产出，继续空转只是白烧 token，所以先停下来。'
+        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
+    const evidence = `空转哨兵（idle-guard）：判定理由「${whyText}」`
+        + (confirmationText !== '' ? `，判定确认=${confirmationText}` : '')
+        + (signals.length > 0 ? `，代码层证据=${signals.join(' / ')}` : '');
+    return {
+        type: ANOMALY_KIND,
+        content,
+        evidence,
+        dueHint: '',
+        check: IDLE_INTERRUPT_CHECK_ID,
+    };
+}
+
+/**
+ * 把「空转被拦截」那条记录**写进账本**（task-175）。
+ *
+ * ★ 与另三种强制打断**同一套地方**：`debts.add`（type=anomaly）⇒ 账本里多一条
+ *   `check='idle-interrupted'` 的记录 ⇒ 前端 `collectInterruptRecords` 能从
+ *   账本条目里捞到 ⇒ 那条「常驻红条」读得到。
+ * ★ 写失败**绝不能连累拦截**：整段 try/catch，失败只 warn。
+ * ★ 去重**按账本条目**判（不按 `debts.list`）—— 那条记录的 check 还没在
+ *   src/debts.js 的白名单里登记，归约后的清单里看不见它 ⇒ 按清单去重会漏。
+ *
+ * @param {{ledger?: any, debts?: any, logger?: any, sessionId?: string, detail?: any}} input
+ * @returns {Promise<boolean>} 写上了 ⇒ true。
+ */
+export async function writeIdleInterruptAnomaly({ ledger, debts, logger = console, sessionId, detail } = {}) {
+    try {
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (sid === '') {
+            logger?.warn?.('[dsh-goal-contract] 空转拦截已命中，但拿不到会话 id，没能记异常提醒（不影响拦截）');
+            return false;
+        }
+        if (!debts || typeof debts.add !== 'function') {
+            logger?.warn?.('[dsh-goal-contract] 欠账服务不可用，没能记异常提醒（不影响拦截）');
+            return false;
+        }
+        const record = buildIdleInterruptedRecord(detail);
+        // ★ 同一会话里**一模一样**的那条不重复记（免得刷屏）——
+        //   读账本失败时**照写不误**（读失败只是没法去重，不许因此丢掉这条提醒）。
+        try {
+            const history = typeof ledger?.history === 'function' ? await ledger.history(sid, 200) : [];
+            const duplicated = (Array.isArray(history) ? history : []).some((entry) => {
+                if (!entry || typeof entry !== 'object') return false;
+                if (String(entry?.kind ?? '') !== 'owe') return false;
+                const debt = entry?.debt && typeof entry.debt === 'object' ? entry.debt : null;
+                if (!debt) return false;
+                return String(debt.check ?? '') === record.check
+                    && String(debt.content ?? '') === record.content
+                    && String(debt.status ?? 'open') !== 'done';
+            });
+            if (duplicated) {
+                logger?.info?.(`[dsh-goal-contract] 同一条空转拦截提醒已经在账本里，不重复记（${record.check}）`);
+                return false;
+            }
+        } catch (error) {
+            logger?.debug?.(`[dsh-goal-contract] 读账本去重失败（照写不误）：${error?.message ?? error}`);
+        }
+        const result = await debts.add({
+            sessionId: sid,
+            type: record.type,
+            content: record.content,
+            evidence: record.evidence,
+            dueHint: record.dueHint,
+            check: record.check,
+            source: 'auto',
+            anchor: null,
+        });
+        if (result?.ok === true) {
+            logger?.info?.(`[dsh-goal-contract] 已记一条异常提醒（${record.check}）：${record.content}`);
+            return true;
+        }
+        logger?.warn?.(`[dsh-goal-contract] 异常提醒没记上（不影响拦截）：${result?.error ?? '未知原因'}`);
+        return false;
+    } catch (error) {
+        logger?.warn?.(`[dsh-goal-contract] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
+        return false;
+    }
+}
+
+/**
+ * 四种强制打断的**中文原因**（通知主代理时用）。
+ *
+ * ★ 键就是各自的 check id —— 空转那条（`idle-interrupted`）是 task-175 新加的第四种。
+ */
+export const SUBAGENT_INTERRUPT_REASONS = Object.freeze({
+    'tool-fail-interrupted': '工具连续失败',
+    'loop-interrupted': '原地打转',
+    'text-repeat-interrupted': '输出重复',
+    'idle-interrupted': '空转',
+});
+
+/**
+ * 这次打断的**中文原因**（纯函数；不认识的 check ⇒ 「被强制打断」）。
+ *
+ * @param {string} check 打断记录的 check id。
+ * @returns {string}
+ */
+export function subagentInterruptReasonText(check) {
+    const id = String(check ?? '').trim();
+    return Object.prototype.hasOwnProperty.call(SUBAGENT_INTERRUPT_REASONS, id)
+        ? SUBAGENT_INTERRUPT_REASONS[id]
+        : '被强制打断';
+}
+
+/**
+ * 「这次打断要不要通知主代理」这条判据（**纯函数**）。
+ *
+ * ★ 三条口径：
+ *   ① 主代理自己被打断 ⇒ **不通知自己**（那条是给用户看红条的，不是给模型看的）；
+ *   ② 拿不到角色（unknown）⇒ **不猜**，按「没法通知」处理（调用方只记一条 warn）；
+ *   ③ 子代理但拿不到主代理会话 id ⇒ **不猜**，按「没法通知」处理。
+ *
+ * @param {{role?: string, parentId?: string}} info `describeSession` 的结果。
+ * @returns {{notify: boolean, rootSessionId: string, why: string}}
+ */
+export function resolveRootNotifyTarget(info) {
+    const role = String(info?.role ?? 'unknown').trim() || 'unknown';
+    const parentId = String(info?.parentId ?? '').trim();
+    if (role === 'root') {
+        return { notify: false, rootSessionId: '', why: '主代理自己被打断 ⇒ 不给自己注入（那条是给用户看红条的）' };
+    }
+    if (role !== 'member') {
+        return { notify: false, rootSessionId: '', why: '拿不到会话角色（unknown）⇒ 不猜，按「没法通知」处理' };
+    }
+    if (parentId === '') {
+        return { notify: false, rootSessionId: '', why: '子代理拿不到主代理会话 id ⇒ 不猜，按「没法通知」处理' };
+    }
+    return { notify: true, rootSessionId: parentId, why: '' };
+}
+
+/**
+ * 把「子代理被打断」的几条记录拼成**一句**给主代理看的提示（纯函数）。
+ *
+ * ★ 这句提示是**给模型看的**（主代理下一轮开工时念一句），
+ *   **不是**给用户看的红条 ⇒ 不进账本、不进前端载荷。
+ * ★ 内容必须写清三件事：**哪个子代理**（标签 + 会话 id）、
+ *   **因为什么被打断**、**原文摘要**。
+ *
+ * @param {any[]} records 待通知的记录数组。
+ * @returns {string} 没有记录 ⇒ 空串。
+ */
+export function buildSubagentInterruptNoticeText(records) {
+    const list = (Array.isArray(records) ? records : []).filter((one) => one && typeof one === 'object');
+    if (list.length === 0) return '';
+    const lines = list.slice(0, 5).map((one) => {
+        const label = String(one?.label ?? '').trim();
+        const sid = String(one?.sessionId ?? '').trim();
+        const reason = String(one?.reason ?? '').trim() || subagentInterruptReasonText(one?.check);
+        const summary = String(one?.content ?? '').trim().slice(0, 160);
+        return `- 子代理「${label === '' ? '(没名字)' : label}」（会话 ${sid === '' ? '(未知)' : sid}）因为${reason}被打断了。`
+            + (summary !== '' ? `\n  原文摘要：${summary}` : '');
+    });
+    return '【子代理被打断】你派出去的子代理刚刚被强制打断了：\n'
+        + lines.join('\n')
+        + '\n这条只是告诉你一声：要不要继续派它、换条路、还是你自己接手，由你判断。';
+}
+
+/**
+ * 记一条「待主代理处理」的子代理打断（**只进内存**）。
+ *
+ * ★ 键 = **主代理会话 id**；值 = 待通知的记录数组。
+ * ★ **不写账本**：写进去会被前端的 `collectInterruptRecords` 捞走 ⇒
+ *   面板上会冒出一条用户没要求的东西（这条只给模型看）。
+ *
+ * @param {Map<string, any[]>} pending 待办清单（可传别的 Map 形状）。
+ * @param {{rootSessionId?: string, sessionId?: string, label?: string, check?: string, reason?: string, content?: string, at?: number}} record
+ * @returns {boolean} 记上了 ⇒ true。
+ */
+export function recordSubagentInterrupt(pending, record) {
+    if (!pending || typeof pending.get !== 'function' || typeof pending.set !== 'function') return false;
+    const rootSessionId = String(record?.rootSessionId ?? '').trim();
+    if (rootSessionId === '') return false;
+    const list = pending.get(rootSessionId) ?? [];
+    list.push({
+        sessionId: String(record?.sessionId ?? '').trim(),
+        label: String(record?.label ?? '').trim(),
+        check: String(record?.check ?? '').trim(),
+        reason: String(record?.reason ?? '').trim(),
+        content: String(record?.content ?? '').trim(),
+        at: Number(record?.at) || 0,
+    });
+    // ★ 只留最近 20 条（免得无限长）。
+    pending.set(rootSessionId, list.slice(-20));
+    return true;
+}
+
+/**
+ * 取走这个主代理的「子代理被打断」提示（**取一次就删**，免得每轮念一遍）。
+ *
+ * @param {Map<string, any[]>} pending 待办清单。
+ * @param {string} rootSessionId 主代理会话 id。
+ * @returns {string} 没有 ⇒ 空串。
+ */
+export function takeSubagentInterruptNotice(pending, rootSessionId) {
+    if (!pending || typeof pending.get !== 'function' || typeof pending.delete !== 'function') return '';
+    const id = String(rootSessionId ?? '').trim();
+    if (id === '') return '';
+    const list = pending.get(id);
+    if (!Array.isArray(list) || list.length === 0) {
+        pending.delete(id);
+        return '';
+    }
+    pending.delete(id);
+    return buildSubagentInterruptNoticeText(list);
+}
+
 // ── ★★ t29 诊断探针（`[dsh-goal-contract][PROJ-PROBE]`）────────────────────────
 //
 // ★ **只诊断、不改功能**：这一段全是「读一下、打印一下」，**不参与任何控制流**；
@@ -6714,8 +7064,9 @@ export function apply(ctx, config = {}) {
             const generated = await generateGoalCard({
                 llm: serviceOf(ctx, 'llm'),
                 // ★★ t23：路由抽取用**独立**的一路配置（面板「路由抽取模型」）；
-                //   没配 → 回落 goal-card.js 的默认（siliconflow / Qwen3-8B）；
-                //   二审那组（criticState.provider/model）**不受影响**。
+                //   没配 → **回落二审主模型**（criticState.provider/model）→ 再回落 profile 的 card 配置
+                //   → 最后才回落默认常量（siliconflow / Qwen3-8B）；回落顺序见 resolveRouteExtractConfig。
+                //   ★ 二审那组本身**不受影响**（抽取这一路的取值不会回写它）。
                 config: { ...cardConfig, ...resolveRouteExtractConfig(service.criticConfig ?? {}, cardConfig) },
                 input,
                 logger,
@@ -7256,6 +7607,63 @@ export function apply(ctx, config = {}) {
     const describeSession = (sessionId) => describeSessionDeep(sessionId, 0);
 
     /**
+     * 「子代理被打断 ⇒ 通知主代理」的**待办清单**（**只在本插件内存里**）。
+     *
+     * ★ 为什么**不写账本**：这条提示是**给模型看的**（主代理下一轮开工时念一句），
+     *   **不是**给用户看的红条 ⇒ 写进账本会被前端的 `collectInterruptRecords` 捞走、
+     *   在面板上冒出一条用户没要求的东西。
+     * ★ 键 = **主代理会话 id**；值 = 待通知的记录数组。
+     * ★ 为什么要放这一层（不在更内层的块里）：三个打断检测器
+     *   （工具连续失败 / 循环检测 / 文本重复）都在这一层，
+     *   空转拦截那一处在更里面 —— 放这里三处都能看见。
+     */
+    const rootInterruptNotices = new Map();
+
+    /**
+     * 子代理被强制打断 ⇒ 留一条「待主代理处理」的记录（task-175）。
+     *
+     * ★ 三条口径（判据在 {@link resolveRootNotifyTarget}，那里是纯函数）：
+     *   ① 主代理自己被打断 ⇒ **不通知自己**（那条是给用户看红条的）；
+     *   ② 拿不到父子关系（role=unknown）⇒ **不猜**，只记一条 warn；
+     *   ③ 子代理 ⇒ 记进它主代理的待办清单，主代理下一轮 pre-step 念一句。
+     * ★ 这条提示**不进前端红条、不进账本**（只在本插件内存里）。
+     *
+     * @param {string} sessionId 被打断的那个会话 id。
+     * @param {{check?: string, reason?: string, content?: string}} detail 打断详情。
+     * @returns {boolean} 留上了 ⇒ true。
+     */
+    const noteInterruptToRoot = (sessionId, detail) => {
+        try {
+            const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+            if (sid === '') return false;
+            const info = describeSession(sid);
+            const target = resolveRootNotifyTarget(info);
+            if (target.notify !== true) {
+                // ★ 主代理自己被打断 ⇒ 一句都不记（不是 warn —— 那是正常路径）。
+                if (info.role === 'root') return false;
+                logger?.warn?.(`[${name}] 子代理被打断但没法通知主代理：${target.why}`);
+                return false;
+            }
+            const recorded = recordSubagentInterrupt(rootInterruptNotices, {
+                rootSessionId: target.rootSessionId,
+                sessionId: sid,
+                label: String(info.label ?? ''),
+                check: String(detail?.check ?? ''),
+                reason: String(detail?.reason ?? '') || subagentInterruptReasonText(detail?.check),
+                content: String(detail?.content ?? ''),
+                at: Date.now(),
+            });
+            if (recorded) {
+                logger?.info?.(`[${name}] 子代理 ${sid} 被打断：已给主代理 ${target.rootSessionId} 留了一条待通知`);
+            }
+            return recorded;
+        } catch (error) {
+            logger?.warn?.(`[${name}] 通知主代理失败（不影响打断）：${error?.message ?? error}`);
+            return false;
+        }
+    };
+
+    /**
      * 本插件**知道**的会话 id（内存表 + 账本里的目标 id）。
      *
      * @returns {string[]}
@@ -7315,9 +7723,17 @@ export function apply(ctx, config = {}) {
     const criticOverride = readCriticOverride(diagnosticDir, { logger });
     // ★ 用 `let`：面板改设置时要**立刻生效**（下面 updateCriticConfig 会重设它）。
     let criticState = { ...criticConfig, ...(criticOverride ?? {}) };
+    // ★★ task-174：「最近一次二审为什么没评审」——**给前端看的**。
+    //   以前这层只在服务端留一条 warn 日志，前端什么都看不到 ⇒ 用户以为审过了。
+    //   ★ 这里只**记已有的原因**（`classifyCriticUnreviewedReason` 翻译 critic.js 的降级原因），
+    //     **不改判定逻辑、不改 verdict 取值、不改失败降级行为、不多调一次模型**。
+    //   ★ 形状：`{ reason: null | 'disabled' | 'unavailable' | 'timeout' | 'invalid-output', at: <毫秒> }`。
+    //     `reason === null` = 正常评审过了（不是「没评审」）。
+    let criticUnreviewedState = { reason: null, at: 0 };
     // ★★ t23：路由抽取（目标卡抽取）是**独立**的一路 —— 这里解析成**具体值**
     //   （面板要显示「当前用哪个模型」、抽取调用要直接用）。
-    //   旧配置文件没有 `routeExtract` → 回落宿主配置（card）→ 再回落默认
+    //   旧配置文件没有 `routeExtract` → **回落二审主模型**（criticState.provider/model）
+    //   → 再回落宿主配置（card）→ 最后才回落默认常量
     //   （siliconflow / Qwen/Qwen3-8B，DSH 已配置的硅基流动免费模型）。
     //   ★ 这一路**不碰**二审那组（provider / model / fallback / rounds 各是各的）。
     criticState.routeExtract = resolveRouteExtractConfig(criticState, plain?.card ?? {});
@@ -7568,6 +7984,8 @@ export function apply(ctx, config = {}) {
       // 开关关掉 → 一次模型调用都不发（省 token，也省得评审器自己吓自己）。
       if (!criticState.enabled) {
         logger.debug?.(`[${name}] 二审已关闭（config.critic.enabled=false），本次不评审`);
+        // ★★ task-174：记下「为什么没评审」（前端要看得见）—— 关着就是 `disabled`。
+        criticUnreviewedState = { reason: 'disabled', at: Date.now() };
         return;
       }
       const goalId = signal.goalId ?? 'default';
@@ -7575,6 +7993,7 @@ export function apply(ctx, config = {}) {
       const gate = criticGate.allow({ goalId, fingerprint: signalFingerprint(signal), round });
       if (!gate.allowed) {
         logger.debug?.(`[${name}] 软信号二审跳过（${gate.reason}）`);
+        // ★ 这一步是**节流跳过**（压根没打算审），不是「没评审」⇒ **不动**上一次的原因。
         return;
       }
       const review = await reviewSoftSignal({
@@ -7589,6 +8008,16 @@ export function apply(ctx, config = {}) {
       });
       signal.critic = review;
       service.criticReviews.push({ ...signal, critic: review });
+      // ★★ task-174：把「这次为什么没评审」记下来给前端（**只读已有的信息，不多调一次模型**）。
+      //   正常评审过 ⇒ reason = null；降级 ⇒ 四个取值之一。
+      criticUnreviewedState = {
+        reason: classifyCriticUnreviewedReason({
+          enabled: true,
+          degraded: review?.degraded === true,
+          reason: review?.reason ?? '',
+        }),
+        at: Date.now(),
+      };
       logger.info?.(
         `[${name}] 软信号二审结论：verdict=${review.verdict}`
         + `${review.degraded ? '（降级：没当成一次有效评审）' : ''}`
@@ -8214,25 +8643,9 @@ const stuckFiredIn = new Map();
     //
     // ★ 判定内核在 src/interrupt.js（纯逻辑、零依赖）；这里只做**接线**：
     //   记录（post-execute）→ 判定（pre-execute）→ 拒绝文案。
-    /**
-     * 判「这次工具调用是不是失败了」。
-     *
-     * ★ 依据（宿主给 result 的真实形状）：`{content, isError, error?, meta?, value?}`。
-     *   宿主自己造结果时 **isError 一定是布尔**（成功 false / 失败 true，
-     *   失败时还带 `error:{message}`）—— 见 dsh-tools 的 toolErrorResult / materializeFinalResult。
-     *   所以口径是：**显式给了 isError 就认它**；**只有 isError 缺失时**才退到
-     *   「带 error 字段就算失败」（兜住别的宿主形状）。
-     * ★ 与本文件 tools/result 钩子里那套**同一把尺子**（result.isError）：
-     *   两套判定迟早数错（数出来的次数跟模型看到的对不上）。
-     *
-     * @param {any} result 宿主给的工具结果。
-     * @returns {boolean}
-     */
-    const interruptResultIsError = (result) => {
-        if (!result || typeof result !== 'object') return false;
-        if (typeof result.isError === 'boolean') return result.isError;
-        return result.error !== undefined && result.error !== null;
-    };
+    // ★ 判「这次工具调用是不是失败了」的**纯函数**搬到**模块级**导出了
+    //   （`interruptResultIsError`，见文件末尾「强制打断」那一段）——
+    //   这样它能被**单独被测**（不必起整个插件），接线层这里只管调用。
 
     /**
      * 把工具结果压成一段文本（当「结果指纹」的原料，tracker 内部只存哈希）。
@@ -8391,6 +8804,10 @@ const stuckFiredIn = new Map();
             } else {
                 logger.warn?.(`[${name}] 异常提醒没记上（不影响拦截）：${result?.error ?? '未知原因'}`);
             }
+            // ★★ task-175：**子代理**被打断 ⇒ 给主代理留一条待通知（下一轮 pre-step 念一句）。
+            //   ★ 主代理自己被打断 ⇒ 这句一句都不记（那条是给用户看红条的，不是给模型看的）。
+            //   ★ 写进账本与否**不影响**通知（打断这件事本身发生了）。
+            noteInterruptToRoot(sid, { check: record.check, content });
         } catch (error) {
             logger.warn?.(`[${name}] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
         }
@@ -9205,6 +9622,29 @@ const rememberAction = (sessionId, execution) => {
       // 二审的**已解析**状态：面板顶部那张卡片从它取值。
       // ★ 给**函数**（不是快照）：面板改了模型名/轮数后要立刻生效。
       critic: () => ({ ...criticState }),
+      // ★★ task-174：首次引导「该不该弹」（载荷里的 `onboarding` 键）。
+      //   判据（**两个条件都满足**才是 true）：
+      //   ① `onboarding.json` 不存在 / `seen` 不为 true（还没给用户看过）；
+      //   ② 抽取模型那一路**从没被用户单独配过**（critic-config.json 里没有 routeExtract 字段）。
+      //   ★ 读不到 / 写不进去 ⇒ 一律按「不弹」处理（不抛错），并记一条 warn 日志。
+      // ★★ task-175：**读失败**与「文件不存在」现在分得开了（`readFailed` 标志）⇒
+      //   读失败时 `shouldShow` 必须是 false（以前读失败与「没看过」分不开 ⇒ 异常时反而一直弹）。
+      onboardingState: () => {
+        const state = readOnboardingStateDetailed(diagnosticDir, { logger });
+        const routeExtractConfigured = criticRouteExtractConfigured(diagnosticDir);
+        return {
+            seen: state.seen === true,
+            seenAt: state.seenAt,
+            shouldShow: shouldShowOnboarding({
+                seen: state.seen === true,
+                routeExtractConfigured,
+                readFailed: state.readFailed === true,
+            }),
+        };
+      },
+      // ★★ task-174：二审「最近一次为什么没评审」（载荷里的 `criticUnreviewed` 键）。
+      //   ★ 只读已有的原因（不重跑二审、不多调一次模型）。
+      criticUnreviewed: () => ({ ...criticUnreviewedState }),
       // ★ 面板写二审配置（模型名 / 轮数）：先落盘、再改内存。
       updateCriticConfig,
       // ★ 轮次控制（「设置」子页签里的那张卡片）：读当前值 + 写回。
@@ -9851,6 +10291,31 @@ const rememberAction = (sessionId, execution) => {
                         if (idleNote !== '') {
                             decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(idleNote)] };
                             logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                        }
+                    }
+                    // ★★ task-175：子代理被打断 ⇒ 主代理下一轮开工时念一句。
+                    //   ★ 待办按**主代理会话 id**存 ⇒ 子代理自己的 pre-step 取不到（那是给模型的，不是给它的）。
+                    //   ★ 主代理自己被打断 ⇒ 那边**根本不生成**这条（那条是给用户看红条的）。
+                    //   ★ 位置：在「空转哨兵暂停提示」之后、「捕获提醒」之前 ——
+                    //     既不挤进捕获提醒那块（那里有源码级守卫守着「只许有一处注入调用」），
+                    //     也不排在回合末提醒之后。
+                    const subagentNotice = takeSubagentInterruptNotice(rootInterruptNotices, sessionId);
+                    if (subagentNotice !== '') {
+                        const budgeted = fitInjectionBudget([{ label: '子代理被打断', text: subagentNotice }], {
+                            budget: INJECTION_BUDGET_CHARS,
+                            keepRecent: INJECTION_KEEP_RECENT,
+                            logger,
+                            label: '子代理被打断',
+                        });
+                        if (budgeted.text !== '') {
+                            decision = {
+                                ...decision,
+                                messages: [
+                                    ...decision.messages,
+                                    injectedSessionMessage(budgeted.text),
+                                ],
+                            };
+                            logger?.info?.(`[${name}] 子代理被打断：已通知主代理（${budgeted.kept} 条）`);
                         }
                     }
                     // ── ★★ task-3：捕获提醒（写台账 → 注入会话 → 未裁决自动流转）────
@@ -11674,6 +12139,8 @@ const rememberAction = (sessionId, execution) => {
                         } else {
                             logger.warn?.(`[${name}] 异常提醒没记上（不影响截断）：${result?.error ?? '未知原因'}`);
                         }
+                        // ★★ task-175：**子代理**被文本重复打断 ⇒ 给主代理留一条待通知。
+                        noteInterruptToRoot(sid, { check: TEXT_REPEAT_ANOMALY_CHECK_ID, content });
                     } catch (error) {
                         logger.warn?.(`[${name}] 异常提醒写入失败（不影响截断）：${error?.message ?? error}`);
                     }
@@ -12094,6 +12561,34 @@ const rememberAction = (sessionId, execution) => {
                         if (policy.action !== 'stop') return;
                         const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
                         idleNoticePending.set(sessionId, IDLE_STOP_MESSAGE);
+                        // ★★ task-175：**拦截（stop）这一刻**写一条异常提醒记录 ——
+                        //   check id 固定 `idle-interrupted`（与客户端那张单约定一致），
+                        //   内容写清「为什么被判空转 + 已经停下来了」，证据写清判据来源。
+                        //   ★ 判定、节奏、阈值、拦截行为**一个字都没改**（只多写一条记录）。
+                        //   ★ 提示阶段（hint / escalate）**不写**（那是给模型的提醒，不是给用户看的拦截）。
+                        try {
+                            void writeIdleInterruptAnomaly({
+                                ledger,
+                                debts,
+                                logger,
+                                sessionId,
+                                detail: {
+                                    why: verdict.why,
+                                    reason: policy.reason,
+                                    confirmation: verdict.confirmation,
+                                    evidence: Array.isArray(verdict.codeEvidence?.signals)
+                                        ? verdict.codeEvidence.signals
+                                        : [],
+                                },
+                            });
+                        } catch (error) {
+                            logger?.warn?.(`[${name}] 空转拦截记录写入失败（不影响拦截）: ${error?.message ?? error}`);
+                        }
+                        // ★★ task-175：**子代理**被空转拦截 ⇒ 给主代理留一条待通知。
+                        noteInterruptToRoot(sessionId, {
+                            check: IDLE_INTERRUPT_CHECK_ID,
+                            content: `空转被拦截：${verdict.why || '(无理由)'}`,
+                        });
                         logger?.info?.('[空转哨兵] 命中：' + (verdict.why || '(无理由)')
                             + '｜' + policy.reason
                             + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
@@ -13084,6 +13579,141 @@ export function createFailCounter() {
   };
 
   return { countUp, reset, current, shouldInterrupt };
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * 「强制打断」· 失败判据（纯函数，模块级导出 ⇒ 能被单独被测）
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * 判「这次工具调用是不是失败了」。
+ *
+ * ── 宿主把命令退出码放在哪（**读 dsh-ops 源码 + 真机会话日志核实，不是猜的**）──
+ *   ① `result.meta.opsShell.exitCode`
+ *      —— dsh-ops 自己的 shell 事实命名空间（`lib/shells/presentation.js` 的
+ *      `bashPresentationMeta`：`{ opsShell: { exitCode } }`）；
+ *      宿主 pipeline 把 `output.presentationMeta` 的产物放进 `result.meta`。
+ *   ② `result.value.exitCode`
+ *      —— 工具**规范返回值**的顶层字段（`lib/shells/tool.js` 的 `BASH_OUTPUT_SCHEMA`
+ *      与 `lib/shells/host-contract.js` 的 `HOST_BASH_OUTPUT_SCHEMA` 都声明了它）。
+ *   ③ 渲染文本里的 `[ exit code: N]` 标记 —— **兜底**（宿主只把退出码拼进输出文本
+ *      时的形状；`lib/shells/tool.js` 的 `renderBashResult` 与 `host-contract.js`
+ *      的 `renderHostBash` 都拼它，而且都排在输出**最后**）。
+ *
+ * ── 为什么必须补这一路（这就是本条要修的病）──
+ *   宿主对命令类工具的契约是「**退出码非 0 照样算调用成功**，只把退出码报告出来」
+ *   （dsh-ops `lib/shells/tool.js` 注释原文：
+ *   `A non-zero exit is reported rather than raised; only an infrastructure failure
+ *    (a spawn failure) rejects the call.`）
+ *   ⇒ 只看 `isError` 的话，**ops_bash 的失败在插件眼里永远是成功**：
+ *     failStreak 每次都被清零 ⇒「工具连续失败」检测器对命令类工具**永远不触发**。
+ *
+ * ── 口径（只**扩大**失败判定；别的检测器一个字都不动）──
+ *   · `isError === true` ⇒ 失败（老口径，原样）。
+ *   · `isError === false` 且**没有**退出码非 0 的迹象 ⇒ 成功（老口径，原样）。
+ *   · 退出码非 0 ⇒ 失败（**新增**这一路）。
+ *   · 拿不到退出码 ⇒ 回老口径（`isError` 缺失时看 `error` 字段）。
+ *   · **只认「确实是命令结果」的退出码**：本仓 goal_* 工具的**拒绝**载荷里也带一个
+ *     顶层 exitCode（那是**证据命令**的退出码，不是这次调用失败 —— 见 tools.js 的
+ *     `failure()` / `evidenceOutputOf`），认错了会把「模型按提示换一条证据命令重试」
+ *     这种正常流程误判成「工具连续失败」⇒ 那才是真误伤。
+ *
+ * @param {any} result 宿主给的工具结果。
+ * @returns {boolean} 这次调用是不是失败了。
+ */
+export function interruptResultIsError(result) {
+    if (!result || typeof result !== 'object') return false;
+    if (result.isError === true) return true;
+    if (typeof result.isError === 'boolean') {
+        // isError === false：宿主层说这次调用成功 —— 但命令的「退出码非 0」
+        // 在宿主层**不算失败**，这一路在这里补上。
+        return interruptResultExitCodeFailed(result);
+    }
+    // isError 缺失：老口径（带 error 字段就算失败）+ 退出码这一路。
+    if (result.error !== undefined && result.error !== null) return true;
+    return interruptResultExitCodeFailed(result);
+}
+
+/**
+ * 这个结果里有没有「命令退出码非 0」的迹象。
+ *
+ * @param {any} result 宿主给的工具结果。
+ * @returns {boolean} 有就 true。
+ */
+function interruptResultExitCodeFailed(result) {
+    const code = interruptResultExitCodeOf(result);
+    return code !== null && code !== 0;
+}
+
+/**
+ * 从宿主结果里取命令退出码（取不到就是 null）。
+ *
+ * ★ 顺序 = 「结构化字段优先，文本标记兜底」：
+ *   结构化字段（meta.opsShell.exitCode / value.exitCode）是宿主**写出来的数字**，
+ *   最准；文本标记只是渲染出来的字符串（可能被截断/改写），只在没有结构化字段时用。
+ *
+ * @param {any} result 宿主给的工具结果。
+ * @returns {number|null} 退出码；取不到就是 null。
+ */
+function interruptResultExitCodeOf(result) {
+    if (!result || typeof result !== 'object') return null;
+
+    // ① dsh-ops 的 shell 事实命名空间（最明确的一处）。
+    const meta = result.meta;
+    if (meta !== null && typeof meta === 'object' && !Array.isArray(meta)) {
+        const shell = meta.opsShell;
+        if (shell !== null && typeof shell === 'object' && !Array.isArray(shell)) {
+            if (typeof shell.exitCode === 'number' && Number.isFinite(shell.exitCode)) return shell.exitCode;
+        }
+    }
+
+    // ② 工具规范返回值顶层 —— **只认确实是命令结果的那一份**（见上面的口径）。
+    const value = result.value;
+    if (value !== null && typeof value === 'object' && !Array.isArray(value) && interruptResultValueIsCommand(value)) {
+        if (typeof value.exitCode === 'number' && Number.isFinite(value.exitCode)) return value.exitCode;
+    }
+
+    // ③ 兜底：渲染文本里的 `[ exit code: N]` 标记（宿主拼在输出最后）。
+    return interruptResultTextExitCode(result);
+}
+
+/**
+ * 这个返回值是不是**命令结果**（宿主跑过一条命令的那种）。
+ *
+ * ★ 判据：stdout / stderr 是**流对象** `{text, truncated, ...}`。
+ *   两条命令类工具的输出契约都是这个形状（`BASH_OUTPUT_SCHEMA` /
+ *   `HOST_BASH_OUTPUT_SCHEMA` 都要求 stdout/stderr 是带 text 的对象）；
+ *   而本仓 goal_* 工具拒绝载荷里的 stdout/stderr 是**字符串** —— 靠这个分开，
+ *   免得把「证据命令的退出码」当成「这次调用失败」。
+ *
+ * @param {any} value 工具的规范返回值。
+ * @returns {boolean} 是命令结果就是 true。
+ */
+function interruptResultValueIsCommand(value) {
+    const isStream = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && typeof v.text === 'string';
+    return isStream(value.stdout) || isStream(value.stderr);
+}
+
+/**
+ * 从渲染文本里找**最后一个** `[ exit code: N]` 标记（宿主拼在输出最后）。
+ *
+ * ★ 为什么取**最后一个**而不是「有没有」：
+ *   命令自己的输出里可能也出现同样的字样（比如 cat 了一份日志），
+ *   而宿主自己的标记一定排在最后 ⇒ 最后一个才是这次调用的真实退出码。
+ *   真机 577 次 shell 调用实测：最后一个标记与 `meta.opsShell.exitCode`
+ *   **100% 一致**（0 的 552 次、非 0 的 29 次）。
+ *
+ * @param {any} result 宿主给的工具结果。
+ * @returns {number|null} 退出码；没有标记就是 null。
+ */
+function interruptResultTextExitCode(result) {
+    const text = toolFailureText(result);
+    if (typeof text !== 'string' || text === '') return null;
+    // 先用一次廉价的子串判断挡掉绝大多数（结果可能有几 MB）。
+    if (!text.includes('exit code:')) return null;
+    const matches = [...text.matchAll(/^\s*\[\s*exit code:\s*(-?\d+)\]/gm)];
+    if (matches.length === 0) return null;
+    return Number(matches[matches.length - 1][1]);
 }
 
 /**

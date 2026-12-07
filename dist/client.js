@@ -1,4 +1,4 @@
-/* source-sha256: 09698453cef777f3 */
+/* source-sha256: 0f515bebb4b72cf5 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -571,8 +571,16 @@ window.__ModuleLoader__.load({
     .gb-dock-row-v2 [data-role="pending-drawer"]{grid-column:1 / -1;grid-row:3;align-self:end;justify-self:end;z-index:20;contain:inline-size;width:var(--dsh-chat-content-width,100%);max-width:100%;max-height:var(--dsh-conversation-viewport-height,320px);animation:gbPendingDrawerIn 350ms cubic-bezier(0.16,1,0.3,1) both}
     .gb-dock-row-v2 [data-role="pending-bell"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
     .gb-dock-row-v2 [data-role="pending-drawer-close"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+    /* ★★★ task-177：首次引导卡搬到了**输入框上方那一行**（用户拍板：新用户不会主动去开「目标追踪」面板）。
+         ★ 它**独占一行**：跨全部三列（grid-column:1 / -1）+ 坐在**第二行** ⇒ 不挤进
+           「同步按钮 ｜ 进度条 ｜ 铃铛」那三段里（三段的宽度与布局一个字都没动）。
+         ★ 第二行本来就是空的（grid-template-rows: auto auto 0px 的第二行）⇒ 白捡一行。
+         ★ 零定位：只用 grid 摆放，没有 fixed / absolute / sticky；也不把内容渲染到面板之外。 */
+    .gb-dock-row-v2 [data-role="onboarding-card"]{grid-column:1 / -1;grid-row:2;justify-self:stretch;align-self:start;margin:0 0 8px 0}
     @keyframes gbPendingDrawerIn{from{opacity:0;transform:translateX(100%)}to{opacity:1;transform:none}}
-    @media (max-width:34rem){.gb-dock-row-v2 [data-role="goal-dock-row-progress"]{grid-column:1 / -1;grid-row:2}}
+    /* ★ 窄屏（<34rem）时进度条原本要占第二行（整行铺开）；现在第二行留给引导卡 ⇒ 进度条挪到**第四行**
+         （隐式行，高度自适应）⇒ 两块不打架。没有引导卡时第二行是空的（0 高）⇒ 视觉与从前一致。 */
+    @media (max-width:34rem){.gb-dock-row-v2 [data-role="goal-dock-row-progress"]{grid-column:1 / -1;grid-row:4}}
     @media (prefers-reduced-motion:reduce){.gb-dock-row-v2 [data-role="pending-drawer"]{animation-duration:1ms}}
     .gb-interrupt-banner{display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;margin:0 0 8px 0;padding:10px 12px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);border-left:4px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-error);text-align:left}
     .gb-interrupt-banner-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
@@ -1943,6 +1951,9 @@ window.__ModuleLoader__.load({
         'text-repeat-interrupted',
         'tool-fail-interrupted',
         'loop-interrupted',
+        // ★★ task-176：空转拦截（空转哨兵）的打断记录 —— 服务端那张单约定用这个 check id。
+        //   ★ 加进来**只是让红条认得它**（检测器照旧在服务端跑，客户端一个字都不改判定）。
+        'idle-interrupted',
     ]);
 
     /**
@@ -1955,6 +1966,8 @@ window.__ModuleLoader__.load({
         'text-repeat-interrupted': '⚠️ 已强制打断：输出连续重复',
         'tool-fail-interrupted': '⚠️ 已强制打断：同一个工具连续失败',
         'loop-interrupted': '⚠️ 已强制打断：原地打转',
+        // ★★ task-176：空转拦截的打断记录（与服务端那条单的 check id 一一对应）。
+        'idle-interrupted': '⚠️ 已强制打断：连续空转没有进展',
     });
 
     /**
@@ -2091,13 +2104,271 @@ window.__ModuleLoader__.load({
                     content: debt.content,
                     at: entry.at,
                     status: debt.status,
-                    sessionId: '',
+                    // ★★★ task-176：归属（会话 id）**不许再写成空串**。
+                    //   状态路由的 `entries` 里含**相关会话（子代理）**的条目（各自带自己的 goalId），
+                    //   写成空串 ⇒ 「这条属于哪一场」判不出来 ⇒ 子代理的打断会串到用户那条红条上。
+                    //   ⇒ 这里如实写条目自己的归属；过滤交给 interruptRecordsForSession。
+                    sessionId: safeText(entry.goalId).trim(),
                 });
             }
         } catch {
             // 载荷形状怪不该让状态条炸掉 —— 没有就当没有。
         }
         return out;
+    }
+
+    /**
+     * 只留**当前会话自己**的打断记录（**纯函数**，验收直接调它测）。
+     *
+     * ★★★ task-176（用户口径：「子代理被打断只通知主代理，不弹前端」）：
+     *   状态路由的 `entries` 里**含相关会话（子代理）的条目**（各自带自己的 goalId），
+     *   而 `debts` 那条路（跨会话清单）每条也带自己的 `sessionId`。
+     *   ⇒ 两条路都**按归属过滤**：归属是空串（老数据、判不出归属）⇒ 照旧显示；
+     *     归属是别的会话 ⇒ **丢掉**（那是子代理的打断，不该弹到用户这条红条上）。
+     *   ★ 判不出当前会话 id（空串）⇒ **一条都不丢**（不许在读不到身份时把告警吞掉）。
+     *
+     * @param {any[]} records 打断记录清单（元素形如 `{id, check, content, at, status, sessionId}`）。
+     * @param {string} sessionId 当前会话 id。
+     * @returns {any[]} 留下来的那些（顺序不变）。
+     */
+    function interruptRecordsForSession(records, sessionId) {
+        const list = Array.isArray(records) ? records : [];
+        const wanted = safeText(sessionId).trim();
+        if (wanted === '') return [...list];
+        const out = [];
+        for (const one of list) {
+            if (!isPlainObject(one)) continue;
+            const owner = safeText(one.sessionId).trim();
+            if (owner !== '' && owner !== wanted) continue;
+            out.push(one);
+        }
+        return out;
+    }
+
+    // ── 首次引导（浮窗）+ 设置页那几条状态提示（task-176）──────────────────────
+    //
+    // ★ 判据**全部**来自状态路由的载荷（`payload.onboarding` / `payload.criticUnreviewed`）——
+    //   投影那条路**故意不带**这两个键（服务端 src/state-route.js 的注释写明了）。
+    // ★ 这一段全是**纯函数 + 一层薄壳**：判定与文案都在纯函数里（好单测），
+    //   组件只负责把结果画出来。
+
+    /**
+     * 首次引导「已看过」的写入路由（**相对路径**，与服务端 src/state-route.js 一致）。
+     *
+     * ★ **不带 sessionId** —— 这份状态是**机器级**的（看过一次就永远不再弹）。
+     */
+    const ONBOARDING_ROUTE_PATH = 'api/dsh-goal-contract/onboarding';
+
+    /** 引导浮窗的标题（用户 2026-12-07 逐字定稿，一个字不许改）。 */
+    const ONBOARDING_TITLE = '抽取模型现在用的是你的主模型';
+    /** 引导浮窗的正文（一段；用户 2026-12-07 逐字定稿，一个字不许改）。 */
+    const ONBOARDING_BODY = '「抽取模型」是插件每轮都要调一次的小模型，负责把你说的话归到目标上。现在它用的是你的主模型 —— 又慢又贵。建议换成一个小模型（比如硅基流动的 Qwen3-8B），又快又准且免费。';
+    /**
+     * 引导浮窗**唯一**那个按钮的文案（用户 2026-12-07 逐字定稿）。
+     *
+     * ★ 用户拍板：卡片上**只留一个按钮**（旧的两个已删），而且**不做任何跳转** ——
+     *   把「在哪儿、怎么走」用文字写清楚就行。
+     *   这个按钮只做两件事：写「已看过」＋收起这张卡。
+     */
+    const ONBOARDING_ACK_LABEL = '我知道了';
+
+    /**
+     * 「怎么改」那三步（用户 2026-12-07 逐字定稿；每一步单独一行，界面名加粗）。
+     *
+     * ★ `bold` 里放的是**界面名连同它的引号**（「目标追踪」这样）—— 渲染时整段加粗；
+     *   句子里其余的字（点会话上方的 / 页签 / 按钮 / …）一个字都不加粗。
+     */
+    const ONBOARDING_STEPS = Object.freeze([
+        Object.freeze({
+            text: '点会话上方的「目标追踪」页签',
+            bold: Object.freeze(['「目标追踪」']),
+        }),
+        Object.freeze({
+            text: '点面板右上角的「设置」按钮',
+            bold: Object.freeze(['「设置」']),
+        }),
+        Object.freeze({
+            text: '找到第二张卡「抽取模型」，选好服务商和模型后，点那张卡下面的「保存」',
+            bold: Object.freeze(['「抽取模型」', '「保存」']),
+        }),
+    ]);
+
+    /**
+     * 把一步拆成「哪些字加粗」的若干段（**纯函数**，好单测）。
+     *
+     * @param {{text?: string, bold?: string[]}} step ONBOARDING_STEPS 里的一项。
+     * @returns {{text: string, bold: boolean}[]}
+     */
+    function onboardingStepSegments(step) {
+        const text = typeof step?.text === 'string' ? step.text : '';
+        const bolds = Array.isArray(step?.bold)
+            ? step.bold.filter((one) => typeof one === 'string' && one !== '')
+            : [];
+        const out = [];
+        let rest = text;
+        let guard = 0;
+        while (rest !== '' && guard < 64) {
+            guard += 1;
+            let bestIndex = -1;
+            let best = '';
+            for (const one of bolds) {
+                const at = rest.indexOf(one);
+                if (at >= 0 && (bestIndex < 0 || at < bestIndex)) {
+                    bestIndex = at;
+                    best = one;
+                }
+            }
+            if (bestIndex < 0) {
+                out.push({ text: rest, bold: false });
+                break;
+            }
+            if (bestIndex > 0) out.push({ text: rest.slice(0, bestIndex), bold: false });
+            out.push({ text: best, bold: true });
+            rest = rest.slice(bestIndex + best.length);
+        }
+        return out;
+    }
+
+    /**
+     * 「写已看过」的请求（**不带 sessionId**）。
+     *
+     * @returns {{method: string, headers: Record<string, string>, body: string}}
+     */
+    function buildOnboardingSeenRequestInit() {
+        return {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+        };
+    }
+
+    /**
+     * 服务端说「该不该弹引导」吗（**纯函数**）。
+     *
+     * @param {any} onboarding 状态路由载荷里的 `onboarding` 键。
+     * @returns {boolean}
+     */
+    function shouldShowOnboarding(onboarding) {
+        return isPlainObject(onboarding) && onboarding.shouldShow === true;
+    }
+
+    /**
+     * 本次运行里「已经看过」的标记（模块级，和 `pendingDrawerOpen` 同一个套路）。
+     *
+     * ★ 为什么要有它：服务端那份 `onboarding.json` 是**落盘**的（看过就永远不弹），
+     *   但用户刚点完按钮、服务端还没写成功的那一小会儿里，重新取数会又弹一次 ⇒
+     *   本地先记一笔，直接不再弹（**宁可少弹一次，也不许反复骚扰用户**）。
+     */
+    let onboardingSeenLocally = false;
+
+    /**
+     * 本次运行里是不是已经看过引导（**纯函数**）。
+     * @returns {boolean}
+     */
+    function isOnboardingSeenLocally() {
+        return onboardingSeenLocally === true;
+    }
+
+    /**
+     * 记一笔「用户已经看过引导」（点任一按钮都调它）。
+     */
+    function markOnboardingSeenLocally() {
+        onboardingSeenLocally = true;
+    }
+
+    /**
+     * 把「这次运行里已经看过」的标记清掉（**给测试用**）。
+     */
+    function resetOnboardingSeenLocally() {
+        onboardingSeenLocally = false;
+    }
+
+    /**
+     * 引导浮窗**该不该出现**（服务端判据 + 本地「看过」标记）。
+     *
+     * @param {any} onboarding 状态路由载荷里的 `onboarding` 键。
+     * @returns {boolean}
+     */
+    function shouldShowOnboardingCard(onboarding) {
+        if (onboardingSeenLocally) return false;
+        return shouldShowOnboarding(onboarding);
+    }
+
+    /**
+     * 抽取模型**是不是还跟着二审主模型**（= 用户从没单独配过它）。
+     *
+     * ★ 口径与服务端那道判据一致（服务端 src/index.js 的 `onboardingState` 回调）：
+     *   `critic-config.json` 里**没有** `routeExtract` ⇒ 抽取模型没被单独配过。
+     * ★ 读不到二审状态（`critic` 不是对象）⇒ **不提示**（不知道就别乱说）。
+     *
+     * @param {any} critic 状态路由给的**原始** `critic` 载荷。
+     * @returns {boolean}
+     */
+    function routeExtractFollowsCritic(critic) {
+        if (!isPlainObject(critic)) return false;
+        const route = isPlainObject(critic.routeExtract) ? critic.routeExtract : null;
+        if (route === null) return true;
+        const provider = typeof route.provider === 'string' ? route.provider.trim() : '';
+        return provider === '';
+    }
+
+    /**
+     * 二审「最近一次为什么没评审」的四个原因 → **人话**。
+     *
+     * ★ 四个取值与服务端 `normalizeCriticUnreviewedPayload` 完全一致：
+     *   `disabled` / `unavailable` / `timeout` / `invalid-output`；审过了就是 null。
+     */
+    const CRITIC_UNREVIEWED_REASONS = Object.freeze({
+        'disabled': '二审是关着的（审法选的是「只用代码核对」）',
+        'unavailable': '评审用的模型调不起来（模型不可用）',
+        'timeout': '评审超时了（这一轮没等它返回）',
+        'invalid-output': '模型返回的不是合法 JSON，没法当评审结果用',
+    });
+
+    /**
+     * 二审「最近一次没有评审」那句提示（**纯函数**；没有未评审 ⇒ 返回空串）。
+     *
+     * @param {any} reason 载荷里的 `criticUnreviewed.reason`。
+     * @returns {string}
+     */
+    function formatCriticUnreviewedNote(reason) {
+        const key = typeof reason === 'string' ? reason.trim() : '';
+        if (key === '') return '';
+        const text = CRITIC_UNREVIEWED_REASONS[key];
+        if (typeof text !== 'string' || text === '') return '';
+        return `最近一次没有评审：${text}`;
+    }
+
+    /**
+     * 读载荷里的 `criticUnreviewed`（形状不可信 ⇒ 逐个字段检查）。
+     *
+     * @param {any} payload 状态路由的载荷。
+     * @returns {string} 那句提示（没有 ⇒ 空串）。
+     */
+    function criticUnreviewedNoteOf(payload) {
+        const source = isPlainObject(payload) ? payload : null;
+        if (source === null) return '';
+        const box = isPlainObject(source.criticUnreviewed) ? source.criticUnreviewed : null;
+        if (box === null) return '';
+        return formatCriticUnreviewedNote(box.reason);
+    }
+
+    /**
+     * 读载荷里的 `onboarding`（形状不可信 ⇒ 逐个字段检查）。
+     *
+     * @param {any} payload 状态路由的载荷。
+     * @returns {{shouldShow: boolean, seen: boolean, seenAt: number}}
+     */
+    function onboardingStateOf(payload) {
+        const source = isPlainObject(payload) ? payload : null;
+        const box = source !== null && isPlainObject(source.onboarding) ? source.onboarding : null;
+        if (box === null) return { shouldShow: false, seen: false, seenAt: 0 };
+        const seenAt = Number(box.seenAt);
+        return {
+            shouldShow: box.shouldShow === true,
+            seen: box.seen === true,
+            seenAt: Number.isFinite(seenAt) && seenAt > 0 ? seenAt : 0,
+        };
     }
 
     /**
@@ -5817,12 +6088,12 @@ window.__ModuleLoader__.load({
                     const records = [];
                     // ① 的清单是**跨会话**的 ⇒ 只留本会话那几条
                     //    （别把别的会话的打断显示到这儿 —— 打断是"这一场的事"）。
-                    for (const one of crossSessionDebts) {
-                        const owner = safeText(one.sessionId);
-                        if (owner === '' || owner === sessionId) records.push(one);
-                    }
-                    // ② 本来就是本会话的（sessionId 为空也认 —— 它已经是会话内数据）。
-                    records.push(...sessionRecords);
+                    records.push(...interruptRecordsForSession(crossSessionDebts, sessionId));
+                    // ② 状态路由那份**也**按归属过滤一遍（task-176）：
+                    //    它的 `entries` 里含**相关会话（子代理）**的条目（各自带自己的 goalId），
+                    //    不按 goalId 过滤 ⇒ 子代理的打断会串到用户这条红条上。
+                    //    ★ 用户口径：子代理被打断只通知主代理，不弹前端。
+                    records.push(...interruptRecordsForSession(sessionRecords, sessionId));
                     // ★ 状态里**连会话 id 一起存**（照进度条的口径）：渲染前能判
                     //   「这条告警是不是本会话的」⇒ 切会话时旧会话的告警不会留在新会话屏幕上。
                     const picked = pickInterruptBanner(records, readDismissedInterruptIds());
@@ -6058,6 +6329,117 @@ window.__ModuleLoader__.load({
      *   写清楚这个按钮只是提交当前问题」。
      */
     const PENDING_SUBMIT_HINT = '只提交当前这一条提问，其余仍留在铃铛里';
+
+    // ★★ task-176：铃铛**首次出现**时给的一句说明（**只出现一次**）。
+    //   ★ 文案说清「这个铃铛是干什么的」：模型挂起的问题在这里，点开回答。
+    const PENDING_BELL_HINT = '模型挂起的问题在这里，点开回答';
+    /** 「铃铛说明已看过」的标记（localStorage 的 key；取不到就靠模块级标记兜底）。 */
+    const PENDING_BELL_HINT_KEY = 'dsh-goal-contract.bell-hint-seen';
+    /** 模块级：本次运行里铃铛说明已经显示过了（localStorage 取不到时的兜底）。 */
+    let pendingBellHintShown = false;
+
+    /**
+     * 铃铛说明**是不是已经看过**（纯读，不写）。
+     *
+     * ★ 两层：localStorage（跨重启）+ 模块级标记（本次运行）。
+     *   localStorage 取不到（无痕模式）⇒ 当作没看过（宁可多说一句，不许用户一头雾水）。
+     *
+     * @returns {boolean}
+     */
+    function isPendingBellHintSeen() {
+        if (pendingBellHintShown) return true;
+        try {
+            if (typeof localStorage === 'undefined' || !localStorage) return false;
+            return localStorage.getItem(PENDING_BELL_HINT_KEY) === '1';
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * 记一笔「铃铛说明看过了」（写 localStorage；写不进去就只靠模块级标记）。
+     */
+    function markPendingBellHintSeen() {
+        pendingBellHintShown = true;
+        try {
+            if (typeof localStorage === 'undefined' || !localStorage) return;
+            localStorage.setItem(PENDING_BELL_HINT_KEY, '1');
+        } catch {
+            // 存不了（无痕模式）就只在本次运行里算看过 —— 不许抛错。
+        }
+    }
+
+    /**
+     * 把「铃铛说明看过了」的标记清掉（**给测试用**）。
+     */
+    function resetPendingBellHintSeen() {
+        pendingBellHintShown = false;
+    }
+
+    /**
+     * 建「铃铛首次出现」那一句说明的组件（**独立组件**：它自己的钩子自己挂）。
+     *
+     * ★ 为什么放在**输入框上方那一行的中间那一列**（而不是铃铛自己里面）：
+     *   铃铛在第三列（窄），那句话太长会挤扁那一行 ⇒ 放中间那一列（宽），
+     *   用户一眼能看到「那个铃铛是干什么的」。
+     * ★ **只出现一次**：看过之后（点「知道了」或读过一次 localStorage）就再也不出现。
+     * ★ **不挡干活**：一行普通文字 + 一个「知道了」按钮，不抢焦点、不拦任何操作。
+     *
+     * @param {any} React 宿主的 React。
+     * @returns {Function} 组件。
+     */
+    function createPendingBellHint(React) {
+        const h = React.createElement;
+        const { useState } = React;
+        const wrapStyle = {
+            boxSizing: 'border-box',
+            width: '100%',
+            minWidth: '0',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            padding: '2px 0',
+        };
+        const textStyle = {
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-tertiary)',
+        };
+        const buttonStyle = {
+            flex: '0 0 auto',
+            minHeight: '22px',
+            padding: '0 8px',
+            borderRadius: '11px',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-secondary)',
+            fontSize: '11px',
+            lineHeight: '16px',
+            cursor: 'pointer',
+        };
+
+        function PendingBellHint() {
+            // ★ 初值 = 「还没看过」；看完就把它关掉（本地 state + 落盘标记）。
+            const [open, setOpen] = useState(!isPendingBellHintSeen());
+            if (open) markPendingBellHintSeen();
+            if (!open) return null;
+            return h('div', {
+                'data-role': 'pending-bell-hint',
+                style: wrapStyle,
+            },
+                h('span', { style: textStyle }, PENDING_BELL_HINT),
+                h('button', {
+                    type: 'button',
+                    className: 'gb-focus',
+                    'data-role': 'pending-bell-hint-dismiss',
+                    onClick: () => setOpen(false),
+                    style: buttonStyle,
+                }, '知道了'));
+        }
+
+        return PendingBellHint;
+    }
 
     /**
      * 抽屉左目录里**当前选中**的那一条（模块级）。
@@ -7293,6 +7675,93 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 建「首次引导」那张卡在**输入框上方那一行**里的入口（task-177）。
+     *
+     * ★ 用户拍板（2026-12-07）：引导浮窗**只放输入框上方**（新用户不会主动去开「目标追踪」面板）
+     *   ⇒ 这张卡**从面板里搬到了 dock 行**（面板里那块已删）。
+     * ★ 数据源：状态路由（`STATE_ROUTE_PATH`）载荷里的 `onboarding` ——
+     *   投影那条路**故意不带**这个键（服务端注释写明了）。
+     * ★ ★★ task-178：卡片上**不做任何跳转**（用户拍板：「按钮就留一个我知道了就可以了」）
+     *   ⇒ 这里**没有**「打开设置 / 高亮那张卡 / 人话路径提示」那一整套，
+     *     只负责把卡片挂到那一行（取数 + 显示）。
+     * ★ **不挡干活**：只是那一行里的一块普通内容（文档流里）——
+     *   不抢焦点（没有 autoFocus）、不拦键盘、不 preventDefault、不阻塞输入框。
+     * ★ 零定位：不用 fixed / absolute / sticky，也不把内容渲染到面板之外（脱离文档流那一套一律不许）。
+     *
+     * @param {any} React 宿主提供的 React。
+     * @returns {Function} 组件。
+     */
+    function createOnboardingDockEntry(React) {
+        const h = React.createElement;
+        const { useEffect, useState } = React;
+        const Card = createOnboardingCard(React);
+        const Fragment = React.Fragment ?? null;
+
+        function OnboardingDockEntry(props) {
+            const safeProps = (props && typeof props === 'object') ? props : {};
+            const sessionId = resolveSessionId(safeProps);
+            const [onboarding, setOnboarding] = useState(null);
+
+            useEffect(() => {
+                if (sessionId === '') return undefined;
+                let cancelled = false;
+                // ★ 取数**只有这一条路**（状态路由）：不轮询、不建定时器、取不到不重试。
+                fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
+                    .then((response) => readStateResponse(response))
+                    .then((result) => {
+                        if (cancelled) return;
+                        if (!result.ok) return;
+                        const data = result.data;
+                        setOnboarding(isPlainObject(data) && isPlainObject(data.onboarding) ? data.onboarding : null);
+                    })
+                    .catch(() => null);
+                return () => { cancelled = true; };
+            }, [sessionId]);
+
+            const card = h(Card, { onboarding });
+            if (Fragment) return h(Fragment, null, card);
+            // 没有 Fragment（老 React / 假 React）⇒ 退回归数组（React 16+ 支持）。
+            return [card];
+        }
+
+        return OnboardingDockEntry;
+    }
+
+    /**
+     * 建「铃铛那一段」的内容（**铃铛 + 首次引导卡**）（task-177）。
+     *
+     * ★ 为什么这一段要放两样东西：
+     *   「铃铛」那一段是 **display:contents**（见 createGoalDockRowEntry）⇒ 它的子节点
+     *   **直接**成为那一行三列网格的子项 ⇒ 引导卡放进来就能**独占一行**
+     *   （跨全部三列、坐第二行），**不挤进**「同步按钮 ｜ 进度条 ｜ 铃铛」那三段里
+     *   （那三段的宽度与布局一个字都没动）。
+     * ★ 组件名里带 PendingQuestions：铃铛仍是这一段的主角（既有的结构断言认这个名字）。
+     *
+     * @param {any} React 宿主提供的 React。
+     * @param {Function|null} translate locale 的 translate 函数。
+     * @param {any} ctx 插件上下文。
+     * @returns {Function} 组件。
+     */
+    function createBellColumnEntry(React, translate = null, ctx = null) {
+        const h = React.createElement;
+        const Fragment = React.Fragment ?? null;
+        const Bell = createPendingQuestionsEntry(React, translate, ctx);
+        const Onboarding = createOnboardingDockEntry(React);
+
+        function PendingQuestionsBellColumn(props) {
+            const safeProps = (props && typeof props === 'object') ? props : {};
+            const children = [
+                h(Bell, { ...safeProps, key: 'bell' }),
+                h(Onboarding, { ...safeProps, key: 'onboarding' }),
+            ];
+            if (Fragment) return h(Fragment, null, ...children);
+            return children;
+        }
+
+        return PendingQuestionsBellColumn;
+    }
+
+    /**
      * 输入框正上方那一行：**同步按钮 ｜ 进度条 ｜ 铃铛**（2026-12-06 用户点头的预览）。
      *
      * ★ 为什么是**一个**条目（不是三个条目）：
@@ -7325,7 +7794,9 @@ window.__ModuleLoader__.load({
                     children = {
                         SyncButton: createGoalSyncButton(React, translate, ctx),
                         Middle: createGoalDockEntry(React, ctx),
-                        Bell: createPendingQuestionsEntry(React, translate, ctx),
+                        // ★ task-177：这一段现在是「铃铛 + 首次引导卡」（见 createBellColumnEntry）。
+                        //   引导卡**独占一行**（跨全部三列、坐第二行）⇒ 不挤进那三段里。
+                        Bell: createBellColumnEntry(React, translate, ctx),
                     };
                 } catch {
                     children = false;
@@ -7361,12 +7832,16 @@ window.__ModuleLoader__.load({
         const h = React.createElement;
         const Banner = createInterruptBanner(React, ctx);
         const Progress = createGoalProgressEntry(React, ctx);
+        // ★★ task-176：铃铛**首次出现**时给的一句说明（**只出现一次**）。
+        //   ★ 放在**中间这一列**（宽）而不是铃铛那一列（窄）⇒ 长句不会挤扁那一行。
+        const BellHint = createPendingBellHint(React);
         const Fragment = React.Fragment ?? null;
         return function GoalDockEntry(props) {
             const safeProps = (props && typeof props === 'object') ? props : {};
             const children = [
                 h(Banner, { ...safeProps, key: 'interrupt-banner' }),
                 h(Progress, { ...safeProps, key: 'goal-progress' }),
+                h(BellHint, { ...safeProps, key: 'pending-bell-hint' }),
             ];
             if (Fragment) return h(Fragment, null, ...children);
             // 没有 Fragment（老 React / 假 React）⇒ 退回归数组（React 16+ 支持）。
@@ -9601,6 +10076,18 @@ window.__ModuleLoader__.load({
                 'data-role': 'route-extract-card',
                 style: cardStyle,
             },
+                // ★★ task-176：抽取模型**还没单独配过**（仍跟着二审主模型）⇒ 卡上方给一句。
+                //   ★ 判据由外层算好传进来（routeExtractFollowsCritic）—— 本卡只负责显示。
+                props?.followsCritic === true
+                    ? h('div', {
+                        'data-role': 'route-extract-follows-banner',
+                        style: {
+                            fontSize: '12px',
+                            lineHeight: '18px',
+                            color: 'var(--dsw-alias-state-warn-primary)',
+                        },
+                    }, '抽取模型还没单独配过 —— 现在跟着二审的主模型跑，又慢又贵。建议换一个小模型。')
+                    : null,
                 // ★ 2026-11-27（按设计稿 :270）：标签**在标题里面** ——
                 //   设计稿是 `<h3>抽取模型 <span class="tag teal">独立功能</span></h3>`。
                 h('h2', {
@@ -9723,6 +10210,17 @@ window.__ModuleLoader__.load({
                             color: 'var(--dsw-alias-label-tertiary)',
                         },
                     }, '来源 · 服务商 · 模型 · 思考强度'),
+                    // ★★ task-176：选了「自定义服务商」⇒ 说清还差什么（不然用户填完才发现调不通）。
+                    routeExtractLocal
+                        ? h('div', {
+                            'data-role': 'route-extract-local-hint',
+                            style: {
+                                fontSize: '11px',
+                                lineHeight: '16px',
+                                color: 'var(--dsw-alias-label-tertiary)',
+                            },
+                        }, '还需要宿主里有这个服务商的凭据，否则调用会失败')
+                        : null,
                     // ★★★ 2026-11-26：下拉**为什么不能点**（或**为什么只有「默认」**）→ **写出来**。
                     //   灰框不解释 = 假控件（用户原话：「那个是点不了的，是默认」—— 他以为坏了）。
                     //   三种情况各有一句人话（推导见上面 effortNote）：
@@ -10219,6 +10717,18 @@ window.__ModuleLoader__.load({
                             checked: turnEnabled,
                             onChange: (event) => setTurnEnabled(event?.target?.checked === true),
                         }))),
+                // ★★ task-176：空转拦截**被关掉**时，在卡片顶部挂一句（别让用户以为它还在跑）。
+                //   ★ 判据 = 这一项**自己**的开关（`idleEnabled`），不是那个总闸。
+                idleEnabled
+                    ? null
+                    : h('div', {
+                        'data-role': 'stuck-idle-disabled-note',
+                        style: {
+                            fontSize: '12px',
+                            lineHeight: '18px',
+                            color: 'var(--dsw-alias-state-warn-primary)',
+                        },
+                    }, '空转拦截当前是关的'),
                 h('div', { style: labelStyle },
                     '同一个问题反复没进展就触发「拦截」。'),
                 // ── zone 1 · 软提示（**只提醒，不拦**）──────────────────────────────
@@ -10342,7 +10852,17 @@ window.__ModuleLoader__.load({
                             type: 'checkbox',
                             checked: interruptEnabled,
                             onChange: (event) => setInterruptEnabled(event?.target?.checked === true),
-                        }))),
+                        }),
+                        // ★★ task-176：这个复选框原来**一个字都没有** ⇒ 用户看不出它管什么。
+                        //   补一行小字（总闸关掉 ⇒ 下面四项全部不生效）。
+                        h('span', {
+                            'data-role': 'stuck-interrupt-master-hint',
+                            style: {
+                                fontSize: '11px',
+                                lineHeight: '16px',
+                                color: 'var(--dsw-alias-label-tertiary)',
+                            },
+                        }, '总闸：关掉后下面四项全部不生效'))),
                 h('div', {
                     'data-role': 'stuck-interrupt-subtitle',
                     style: { ...labelStyle },
@@ -10449,6 +10969,126 @@ window.__ModuleLoader__.load({
         return StuckCard;
     }
 
+
+    /**
+     * 建「首次引导」那张卡（**独立组件**：它自己的钩子自己挂）。
+     *
+     * ★ 用户拍板（2026-12-07）：「卡片上直接把『在哪儿、怎么走』写清楚就行」
+     *   ⇒ 这张卡上**一个按钮**（「我知道了」）＋ **三步有序列表**（步骤里的界面名加粗）。
+     * ★ **不做任何跳转**：不打开面板、不打开设置弹层、不高亮任何东西、不发任何事件。
+     *   「我知道了」只做两件事：写「已看过」（POST onboarding）＋收起这张卡。
+     * ★ **不挡干活**：它只是那一行里的一张**普通卡片**（在文档流里）——
+     *   不阻塞输入、不抢焦点（没有 autoFocus）、不拦任何操作（没有全局事件监听）。
+     * ★ 判据全部来自**状态路由**的载荷（`payload.onboarding`）——
+     *   投影那条路**故意不带**这个键（服务端注释写明了）。
+     *
+     * @param {any} React 宿主的 React。
+     * @returns {Function} 组件。
+     */
+    function createOnboardingCard(React) {
+        const h = React.createElement;
+        const { useState } = React;
+        const cardStyle = {
+            boxSizing: 'border-box',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderRadius: '10px',
+            background: 'var(--dsw-alias-bg-module-platform)',
+            padding: '12px 14px',
+            minWidth: '0',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+        };
+        const titleStyle = {
+            margin: 0,
+            fontSize: '14px',
+            fontWeight: '500',
+            lineHeight: '20px',
+            color: 'var(--dsw-alias-label-primary)',
+        };
+        const bodyStyle = {
+            margin: 0,
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-secondary)',
+        };
+        // ★ 三步用**有序列表**渲染（每步一行，不塞成一整段）。
+        const stepsStyle = {
+            boxSizing: 'border-box',
+            margin: 0,
+            paddingLeft: '18px',
+            minWidth: '0',
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-secondary)',
+        };
+        const stepStyle = {
+            margin: '0 0 4px 0',
+            minWidth: '0',
+        };
+        // ★ 界面名加粗，句子里其余的字不加粗。
+        const strongStyle = {
+            fontWeight: '600',
+        };
+        const buttonStyle = {
+            padding: '4px 12px',
+            borderRadius: '8px',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-primary)',
+            fontSize: '12px',
+            lineHeight: '18px',
+            cursor: 'pointer',
+        };
+
+        function OnboardingCard(props) {
+            const onboarding = props?.onboarding;
+            const [busy, setBusy] = useState(null);
+            // ★ 服务端说该弹 **且** 本次运行里还没看过 ⇒ 才渲染。
+            if (!shouldShowOnboardingCard(onboarding)) return null;
+            /** 写「已看过」；写不进去也不许挡住用户。 */
+            const markSeen = () => {
+                markOnboardingSeenLocally();
+                try {
+                    const result = fetch(ONBOARDING_ROUTE_PATH, buildOnboardingSeenRequestInit());
+                    if (result && typeof result.catch === 'function') result.catch(() => null);
+                } catch {
+                    // 取不到 fetch（老宿主 / 无痕模式）⇒ 本地标记已经生效，不再弹。
+                }
+            };
+            // ★ 「我知道了」＝写「已看过」＋收起这张卡。
+            //   **不做任何跳转**（用户 2026-12-07 拍板）：不打开面板、不高亮、不发事件。
+            const ack = () => {
+                markSeen();
+                setBusy('ack');
+            };
+            return h('div', {
+                'data-role': 'onboarding-card',
+                style: cardStyle,
+            },
+                h('h2', { style: titleStyle }, ONBOARDING_TITLE),
+                h('p', { style: bodyStyle }, ONBOARDING_BODY),
+                h('ol', { 'data-role': 'onboarding-steps', style: stepsStyle },
+                    ...ONBOARDING_STEPS.map((step, index) => h('li', {
+                        key: `onboarding-step-${index}`,
+                        'data-role': 'onboarding-step',
+                        style: stepStyle,
+                    }, ...onboardingStepSegments(step).map((segment) => (segment.bold
+                        ? h('strong', { style: strongStyle }, segment.text)
+                        : segment.text))))),
+                h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', minWidth: '0' } },
+                    h('button', {
+                        type: 'button',
+                        className: 'gb-focus',
+                        'data-role': 'onboarding-ack',
+                        disabled: busy !== null,
+                        onClick: ack,
+                        style: buttonStyle,
+                    }, ONBOARDING_ACK_LABEL)));
+        }
+
+        return OnboardingCard;
+    }
 
     /**
      * 建面板组件（React 由宿主模块表提供，不额外安装）。
@@ -10611,6 +11251,11 @@ window.__ModuleLoader__.load({
         // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：抽取模型卡 —— **独立组件**
         //   （它自己一个钩子都没有：草稿在主面板的 criticDraft 里 → 主面板不多挂一个）。
         const RouteExtractCard = createRouteExtractCardSection(React);
+        // ★★ task-177：首次引导那张卡**从面板搬走了**（搬到**输入框上方那一行**）——
+        //   用户拍板的理由：新用户不会主动来开「目标追踪」面板 ⇒ 引导得放在他天天看得到的地方。
+        //   ★ 卡片组件本身还在（createOnboardingCard），只是**不再由面板渲染**。
+        // ★★ task-178：面板这边**也不再保留**任何「把用户带到设置里去」的动作 ——
+        //   引导卡上只留一个按钮，它不跳转。
         // ★★ 2026-11-27（按设计稿收敛）：设置页只剩**三张卡** ——
         //   二审 → 抽取模型 → 轮次控制（设计稿 A 方案 · 纵向堆叠）。
         //   ★ 原来那两张独立的「强制打断」卡与「安全闸」卡**整张删掉**了：
@@ -10912,7 +11557,7 @@ window.__ModuleLoader__.load({
          * @param {object} catalog 模型清单状态（{options, unavailable, notice}）。
          * @returns {any} React 元素。
          */
-        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onTimeout, onEnabled, onSave, catalog) => {
+        const renderCriticCard = (critic, input, open, saveText, onToggle, onRoute, onFallbackRoute, onTimeout, onEnabled, onSave, catalog, unreviewedNote = '') => {
             const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
             // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
             const criticDisabled = !critic.available || catalog.unavailable === true;
@@ -10999,6 +11644,31 @@ window.__ModuleLoader__.load({
             className: 'gb-card',
             style: cardStyle,
         },
+            // ★★ task-176：二审当前是「只用代码核对」⇒ 卡上方给一句
+            //   （用户以为开着大模型复核，其实是关的 —— 别让他以为审过了）。
+            //   ★ 读不到二审状态（available=false）⇒ **不提示**（不知道就别乱说）。
+            critic.available === true && critic.enabled !== true
+                ? h('div', {
+                    'data-role': 'critic-code-only-banner',
+                    style: {
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        color: 'var(--dsw-alias-state-warn-primary)',
+                    },
+                }, '二审当前是「只用代码核对」：验收只看命令退出码、文件内容与账本记录，一个模型都不调。')
+                : null,
+            // ★★ task-176：最近一次**没有评审**（读 `payload.criticUnreviewed.reason`）⇒ 说清为什么。
+            //   四个原因各配一句人话（见 formatCriticUnreviewedNote）。
+            unreviewedNote === ''
+                ? null
+                : h('div', {
+                    'data-role': 'critic-unreviewed-note',
+                    style: {
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, unreviewedNote),
             // ★★ 2026-11-25（task-25 第 3 条）：卡片**顶部**写清「用不用模型判断」的区别 ——
             //   用户原话：「然后默认就是不用模型判断，并且用文字说明写清楚用不用模型判断的区别。」
             //   ★ 两段**都**写出来（不是只写当前那一档）—— 用户要能在**切换前**看清代价。
@@ -11503,6 +12173,9 @@ window.__ModuleLoader__.load({
             const [settingsOpenRaw, setSettingsOpen] = useState(false);
             // 有些假 React 只喂了固定几个状态（多出来的那个是 undefined）→ 这里兜住，别炸。
             const settingsOpen = settingsOpenRaw === true;
+            // ★★ task-178：首次引导那张卡**不做任何跳转**（用户拍板：只留一个「我知道了」）
+            //   ⇒ 面板这边**不再有**给引导卡带路的那个动作；
+            //     引导卡与面板之间那个模块级桥接（挂「带路动作」的那套）也一并删了。
             // ★★ 2026-11-24：同步按钮的「忙 / 失败」可见反馈（用户原话：「点了没反应」——
             //   原来只发请求 + 改 aria-label，屏幕上什么都不变）。
             //   ★ **初值不许是 false**：测试 harness 有个钝器启发式 —— 初值是 false 的钩子会被喂成 true
@@ -11957,6 +12630,12 @@ window.__ModuleLoader__.load({
                 const scope = formatLedgerScope(visibleRows);
                 // 二审设置（**顶部常驻卡片**，默认展开）。
                 const critic = formatCriticCard(state?.critic);
+                // ★★ task-176：设置页那几条状态提示的判据（**全部**来自状态路由的载荷）。
+                //   ① 抽取模型**还没单独配过**（仍跟着二审主模型）⇒ 那张卡上方给一句。
+                const routeExtractFollows = routeExtractFollowsCritic(state?.critic);
+                //   ② 二审「最近一次没有评审」⇒ 二审那张卡上给一句人话（四个原因各一句）。
+                const unreviewedNote = criticUnreviewedNoteOf(state);
+                // ★★ task-178：引导卡上那个跳转按钮**已经删了** ⇒ 也不再有「给那张卡加一句高亮」这档事。
                 // 二审输入框里的草稿值（没改过就用服务端给的值）。
                 const criticInput = criticDraft ?? {
                     provider: critic.provider,
@@ -13083,6 +13762,8 @@ window.__ModuleLoader__.load({
                             submitCritic,
                             // ★ 清单状态（外部输入，形状不可信 → 不许面板崩；见上面的 catalogState）。
                             catalogState,
+                            // ★★ task-176：二审「最近一次没有评审」那句人话（空串 = 审过了，不显示）。
+                            unreviewedNote,
                         )
                         : null,
                     // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：「抽取模型」是**第二张独立卡**
@@ -13098,6 +13779,8 @@ window.__ModuleLoader__.load({
                             onRouteExtract: updateRouteExtract,
                             onSave: submitCritic,
                             saveText: criticSave,
+                            // ★★ task-176：抽取模型**还没单独配过** ⇒ 卡上方给一句。
+                            followsCritic: routeExtractFollows,
                         })
                         : null,
                     // ★★ 2026-11-27（按设计稿收敛 · A 方案纵向堆叠）：设置页**三张卡** ——
@@ -13201,6 +13884,10 @@ window.__ModuleLoader__.load({
                                     }, loadFailureDetail.urlText),
                                     h('span', {}, loadFailureDetail.resultText))
                                 : null,
+                            // ★★ task-177：首次引导卡**从这里搬走了**（搬到**输入框上方那一行**）——
+                            //   用户拍板：新用户不会主动来开「目标追踪」面板 ⇒ 引导得放在他天天看得到的地方。
+                            //   ★ 面板里**不再渲染**这张卡（判据与文案一个字没改：判据仍是
+                            //     `onboarding.shouldShow` + 本地「已看过」标记）。
                             dashboard,
                             h(GoalTabs, null,
                                 h('div', {

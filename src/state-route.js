@@ -164,6 +164,14 @@ export const STUCK_CONFIG_ROUTE_PATH = '/api/dsh-goal-contract/stuck-config';
  *   免得为一个小开关多发一次请求。
  */
 export const IDLE_RHYTHM_ROUTE_PATH = '/api/dsh-goal-contract/idle-rhythm';
+/**
+ * 首次引导「已看过」状态的路由（2026-12-07）。
+ *
+ * ★ GET  = 读当前状态（面板挂载时读一次；纯只读，**不带 sessionId** —— 这份状态是**机器级**的）。
+ * ★ POST = 写「已经看过了」（`{ seen: true, seenAt: <毫秒> }` 落进插件自己的 stateDir）。
+ * ★ 口径与二审配置那条写路由**完全一致**（POST + 同源判定）。
+ */
+export const ONBOARDING_ROUTE_PATH = '/api/dsh-goal-contract/onboarding';
 
 /**
  * **模型清单**只读路由的路径（宿主侧）。
@@ -1152,6 +1160,206 @@ export function setStateRouteRequestGate(source) {
     return previous;
 }
 
+/**
+ * 首次引导「已看过」状态的文件名（写在插件状态目录）。
+ *
+ * ★ 为什么必须是**插件自己的文件**（而不是宿主会话事件）：
+ *   宿主只认 `KNOWN_SESSION_EVENT_TYPES` —— 仓库外插件往会话日志写**自定义事件类型**，
+ *   会让**整个会话下次打不开**（本仓 2026-12-06 实测：12 个会话因此报废）。
+ *   ⇒ 这份状态只落插件自己的 stateDir 文件，一个字节都不进会话日志。
+ */
+export const ONBOARDING_FILE_NAME = 'onboarding.json';
+
+/**
+ * 首次引导状态的完整路径（`<stateDir>/onboarding.json`）。
+ *
+ * @param {string} [stateDir] 插件状态目录（不给或给空串 → 空串 = 没有地方放）。
+ * @returns {string}
+ */
+export function onboardingPath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(dir, ONBOARDING_FILE_NAME);
+}
+
+/**
+ * 「这个文件**确实**不存在吗」（**只判存在性，不读内容**）。
+ *
+ * ★★ task-175 为什么要单独一个函数：
+ *   Windows 把「路径不是目录」（ENOTDIR）也映射成 **ENOENT** ⇒ 老口径只看
+ *   `error.code !== 'ENOENT'`，于是**真·读失败被当成了「文件不存在」** ⇒
+ *   读异常**完全静默**（实测 warns=0），而且与「真·首次安装」分不开。
+ *   ⇒ 这里改成**再查一次父目录**：父目录确实是个目录（或压根不存在）
+ *     ⇒ 文件就是没有（真·首次安装，静默起步）；父目录存在但**不是目录**
+ *     ⇒ 路径本身不可用 ⇒ 那是**真·读失败**（要 warn、要按「不弹」处理）。
+ *
+ * @param {string} file 完整文件路径。
+ * @param {any} error 读文件抛出来的错误。
+ * @returns {boolean} true = 文件确实不存在（正常起步）；false = 真·读失败。
+ */
+function isOnboardingFileMissing(file, error) {
+    // ★ 别的错码（EACCES / EISDIR / EPERM …）一律是真·读失败。
+    if (error?.code !== 'ENOENT') return false;
+    try {
+        const stat = fs.statSync(path.dirname(file));
+        // ★ 父目录在、而且确实是目录 ⇒ 文件真的没有。
+        return stat.isDirectory();
+    } catch (statError) {
+        // ★ 父目录也不在 ⇒ 文件当然也不在（真·首次安装，插件还没建过目录）。
+        if (statError?.code === 'ENOENT') return true;
+        // ★ 父目录探不到（权限 / 路径不是目录 …）⇒ 按真·读失败处理（要 warn）。
+        return false;
+    }
+}
+
+/**
+ * 读「首次引导有没有看过」（**容错**：任何异常都只降级，**绝不抛**）。
+ *
+ * ★ 降级口径（一条都不许抛错）：
+ *   - 状态目录为空 → 视为「没看过」（+ 一条 warn，**标记读失败**）；
+ *   - 文件确实不存在 → 视为「没看过」（**正常起步，不吵**，**不算读失败**）；
+ *   - 读失败 / JSON 坏了 / 顶层不是对象 → 视为「没看过」（+ 一条 warn，**标记读失败**）；
+ *   - `seen` 不是 true → 视为「没看过」。
+ *
+ * ★★ task-175：**「读失败」与「文件不存在」必须能分开**。
+ *   返回值多一个 `readFailed` 标志：**读失败 ⇒ 明确标记 ⇒ 「该不该弹」一律 false**
+ *   （异常时不要骚扰用户）；**只有「文件确实不存在」才走静默起步那一支**。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @param {{logger?: any}} [options]
+ * @returns {{seen: boolean, seenAt: number, readFailed: boolean}}（**永远不会抛错**）
+ */
+export function readOnboardingStateDetailed(stateDir, { logger = console } = {}) {
+    const file = onboardingPath(stateDir);
+    if (file === '') {
+        logger?.warn?.('[dsh-goal-contract] 没有插件状态目录，首次引导状态读不出来（按没看过处理）');
+        return { seen: false, seenAt: 0, readFailed: true };
+    }
+    let text = '';
+    try {
+        text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+        // ★ 文件确实不存在 ⇒ 真·首次安装 ⇒ 静默起步（不吵、也不算读失败）。
+        if (isOnboardingFileMissing(file, error)) {
+            return { seen: false, seenAt: 0, readFailed: false };
+        }
+        logger?.warn?.(
+            `[dsh-goal-contract] 首次引导状态读不出来（按没看过处理）: ${file} — ${error?.message ?? error}`,
+        );
+        return { seen: false, seenAt: 0, readFailed: true };
+    }
+    let parsed = null;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        logger?.warn?.(`[dsh-goal-contract] 首次引导状态 JSON 坏了（按没看过处理）: ${file}`);
+        return { seen: false, seenAt: 0, readFailed: true };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        logger?.warn?.(`[dsh-goal-contract] 首次引导状态不是对象（按没看过处理）: ${file}`);
+        return { seen: false, seenAt: 0, readFailed: true };
+    }
+    if (parsed.seen !== true) return { seen: false, seenAt: 0, readFailed: false };
+    const seenAt = Number(parsed.seenAt);
+    return {
+        seen: true,
+        seenAt: Number.isFinite(seenAt) && seenAt > 0 ? seenAt : 0,
+        readFailed: false,
+    };
+}
+
+/**
+ * 读「首次引导有没有看过」（**形状不变**：只有 `seen` 与 `seenAt`）。
+ *
+ * ★ 为什么要分两个函数（task-175）：老口径下「读失败」与「文件不存在」
+ *   返回的是**同一个** `{seen:false, seenAt:0}` ⇒ 上层分不出「该弹」还是「不该弹」。
+ *   ⇒ 详细口径（带 `readFailed`）走 {@link readOnboardingStateDetailed}；
+ *   这里这个**保持老形状不变**（别的地方按两键用）。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @param {{logger?: any}} [options]
+ * @returns {{seen: boolean, seenAt: number}}（**永远不会抛错**）
+ */
+export function readOnboardingState(stateDir, { logger = console } = {}) {
+    const state = readOnboardingStateDetailed(stateDir, { logger });
+    return { seen: state.seen === true, seenAt: state.seenAt };
+}
+
+/**
+ * 写「首次引导已经看过」（**幂等**：重复写不报错、**不改第一次的 seenAt**）。
+ *
+ * ★ 幂等口径：已经 `seen: true` ⇒ **原样返回、连文件都不重写** ⇒ `seenAt` 永远是第一次那次的。
+ * ★ 写盘：先写临时文件再改名（**原子写**，与 critic-config.json 同一口径）。
+ * ★ 写不进去 ⇒ **返回 null + 一条 warn**（绝不抛错 —— 引导状态写不进去不是致命错误）。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @param {{logger?: any}} [options]
+ * @returns {{seen: true, seenAt: number}|null} 成功（或本来就是 seen）⇒ 那份状态；失败 ⇒ null。
+ */
+export function writeOnboardingSeen(stateDir, { logger = console } = {}) {
+    const file = onboardingPath(stateDir);
+    if (file === '') {
+        logger?.warn?.('[dsh-goal-contract] 没有插件状态目录，首次引导状态写不进去');
+        return null;
+    }
+    // ★ 幂等：已经看过 ⇒ 原样返回，**不重写**（seenAt 保持第一次那次的值）。
+    const current = readOnboardingState(stateDir, { logger });
+    if (current.seen === true) return { seen: true, seenAt: current.seenAt };
+    const payload = { seen: true, seenAt: Date.now() };
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        fs.renameSync(tmp, file);
+        return payload;
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-contract] 首次引导状态写不进去: ${file} — ${error?.message ?? error}`,
+        );
+        return null;
+    }
+}
+
+/**
+ * 净化「该不该弹引导」这份载荷（形状不对就当「不弹」）。
+ *
+ * ★ 形状永远是 `{ shouldShow: boolean, seen: boolean, seenAt: number }` ——
+ *   客户端读它不用做类型判断。
+ *
+ * @param {any} value 原始载荷。
+ * @returns {{shouldShow: boolean, seen: boolean, seenAt: number}}
+ */
+export function normalizeOnboardingPayload(value) {
+    const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const seenAt = Number(source.seenAt);
+    return {
+        shouldShow: source.shouldShow === true,
+        seen: source.seen === true,
+        seenAt: Number.isFinite(seenAt) && seenAt > 0 ? seenAt : 0,
+    };
+}
+
+/**
+ * 净化「二审为什么没评审」这份载荷（形状不对就当「没这回事」）。
+ *
+ * ★ 原因**只有四个取值**：`disabled` / `unavailable` / `timeout` / `invalid-output`；
+ *   正常评审过就是 `null`（= 这次审过了，不是「没评审」）。
+ *
+ * @param {any} value 原始载荷。
+ * @returns {{reason: string|null, at: number}}
+ */
+export function normalizeCriticUnreviewedPayload(value) {
+    const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const raw = source.reason;
+    const allowed = ['disabled', 'unavailable', 'timeout', 'invalid-output'];
+    const reason = typeof raw === 'string' && allowed.includes(raw) ? raw : null;
+    const at = Number(source.at);
+    return {
+        reason,
+        at: Number.isFinite(at) && at > 0 ? at : 0,
+    };
+}
+
 /** 状态路由的完整路径。 */
 export const STATE_ROUTE_PATH = '/api/dsh-goal-contract/state';
 
@@ -1950,7 +2158,7 @@ function buildPendingQuestionsPayload(raw) {
     return { pendingCount: pending.length, pending };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending } = {}) {
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending, onboarding, criticUnreviewed } = {}) {
     // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
     //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
     //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
@@ -2037,6 +2245,19 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         //     当视图返回；载荷里多了这两个键，客户端就会误判「这份数据说得了待答的事」
         //     ⇒ 面板挂载时那条兜底取数的路会被跳过 ⇒ 真机上「还有 N 个问题」出不来）。
         ...(pending === undefined ? {} : buildPendingQuestionsPayload(pending)),
+        // ★★ 首次引导「该不该弹」（客户端那一次性的引导卡读它）。
+        //   判据由**服务端**算（见 src/index.js 的 onboardingState 回调）：
+        //   ① `onboarding.json` 不存在 / `seen` 不为 true；
+        //   ② 且抽取模型那一路**从没被用户单独配过**（critic-config.json 里没有 routeExtract）。
+        //   两个条件都满足才是 true。
+        //   ★ 与 pending **同一口径**：**只有显式传了才带这两个键** ——
+        //     投影那条路（src/projection.js 的 readGoalContractState）**故意不传**：
+        //     它的载荷一个字都不许变。
+        ...(onboarding === undefined ? {} : { onboarding: normalizeOnboardingPayload(onboarding) }),
+        // ★★ 二审「最近一次为什么没评审」（前端要看得见，否则用户以为审过了）。
+        //   `reason` 只有四个取值：disabled / unavailable / timeout / invalid-output；
+        //   正常评审过就是 null。形状永远是 `{ reason, at }`。
+        ...(criticUnreviewed === undefined ? {} : { criticUnreviewed: normalizeCriticUnreviewedPayload(criticUnreviewed) }),
         // ★ 契约保鲜（第⑦条）：用户发过话但还没对账 → 面板亮红。
         //   判据来自账本里的自动欠账（kind=owe、source=auto、内容含「契约对账」），
         //   所以它是**纯数据推导**，不依赖内存状态（重启后仍在）。
@@ -2120,6 +2341,14 @@ export function createStateRouteHandler({
     //   签名：`(input) => Promise<{ok: boolean, error?: string, candidates: Array<object>}>`
     //   （input = {sessionId, debtId}；只读，不改账本）。
     locateDebt = null,
+    // ★★ 首次引导「该不该弹」（只读）：载荷里的 `onboarding` 键的数据源。
+    //   签名：`() => { shouldShow: boolean, seen: boolean, seenAt: number }`（也可以是 Promise）。
+    //   ★ **不抛**：抛出来会打穿整条状态路由 —— 读不到就当「不弹」。
+    onboardingState = null,
+    // ★★ 二审「最近一次为什么没评审」（只读）：载荷里的 `criticUnreviewed` 键的数据源。
+    //   签名：`() => { reason: string|null, at: number }`（也可以是 Promise）。
+    //   ★ **不抛**：读不到就当「没有未评审」（= 正常评审过）。
+    criticUnreviewed = null,
 } = {}) {
     if (!ledger || typeof ledger.read !== 'function') {
         throw new Error('状态路由需要一个账本（ledger）');
@@ -2208,6 +2437,60 @@ export function createStateRouteHandler({
         } catch (error) {
             logger?.warn?.(
                 `[dsh-goal-contract] 二审状态读取失败（按没有处理）: ${error?.message ?? error}`,
+            );
+            return null;
+        }
+    };
+    /**
+     * 「首次引导状态**写不进去**」这件事记下来了没有（task-175）。
+     *
+     * ★ 为什么要有它：写失败 ⇒ 客户端点的「我看过了」**没被记住** ⇒
+     *   下一次读载荷还是「没看过」⇒ 客户端会**一直弹**、而且**永远标不掉**
+     *   （写都写不进去，标了也没用）⇒ 异常时最该做的是**别弹**。
+     * ★ 只在本进程内存里（**不落盘**、不进会话日志）：这是「这一轮的状态」，
+     *   不是账本；写成功一次就清掉。
+     */
+    let onboardingWriteFailed = false;
+    /**
+     * 读「首次引导该不该弹」（**容错**：读不到就当「不弹」，**绝不抛**）。
+     *
+     * ★ 抛出来会打穿整条状态路由 —— 引导读不出来不是致命错误。
+     * ★★ task-175：**写失败过 ⇒ 载荷里的 `shouldShow` 一律 false**
+     *   （否则客户端会一直弹、而且永远标不掉）。
+     *
+     * @returns {Promise<object|null>}
+     */
+    const loadOnboarding = async () => {
+        try {
+            const value = typeof onboardingState === 'function'
+                ? await onboardingState()
+                : await onboardingState;
+            const payload = value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
+            if (payload && onboardingWriteFailed === true) {
+                return { ...payload, shouldShow: false };
+            }
+            return payload;
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-contract] 首次引导状态读取失败（按不弹处理）: ${error?.message ?? error}`,
+            );
+            return null;
+        }
+    };
+    /**
+     * 读「二审最近一次为什么没评审」（**容错**：读不到就当「没有未评审」，**绝不抛**）。
+     *
+     * @returns {Promise<object|null>}
+     */
+    const loadCriticUnreviewed = async () => {
+        try {
+            const value = typeof criticUnreviewed === 'function'
+                ? await criticUnreviewed()
+                : await criticUnreviewed;
+            return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-contract] 二审未评审原因读取失败（按没有处理）: ${error?.message ?? error}`,
             );
             return null;
         }
@@ -3177,6 +3460,51 @@ export function createStateRouteHandler({
             }
         }
 
+        // ── 首次引导「已看过」：GET / POST /api/dsh-goal-contract/onboarding ───
+        //   ★ GET  = 读当前状态（纯只读；**不带 sessionId** —— 这份状态是机器级的）。
+        //   ★ POST = 写「已经看过了」（幂等：重复写**不改第一次的 seenAt**）。
+        //   ★ 落盘位置 = 插件自己的 stateDir（`onboarding.json`）——
+        //     **绝对不往宿主会话日志写自定义事件类型**（宿主只认 KNOWN_SESSION_EVENT_TYPES，
+        //     仓库外插件写自定义类型会让会话下次打不开）。
+        if (pathname === ONBOARDING_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method === 'GET') {
+                const current = readOnboardingState(stateDir, { logger });
+                res.statusCode = 200;
+                return res.end(JSON.stringify({
+                    ok: true,
+                    onboarding: { seen: current.seen, seenAt: current.seenAt },
+                }));
+            }
+            if (method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'GET, POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            // ★ 写路由的同源判定：与二审配置那条**完全一致**（一条都不放宽）。
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-contract] 首次引导状态写入拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            }
+            const written = writeOnboardingSeen(stateDir, { logger });
+            if (written === null) {
+                // ★ 写不进去 ⇒ 如实说写不进去（**不假装成功** —— 面板会以为记住了）。
+                // ★★ task-175：记住「写失败过」⇒ 之后载荷里的 `shouldShow` 一律 false
+                //   （写都写不进去，客户端再弹也是白弹 —— 点了永远标不掉）。
+                onboardingWriteFailed = true;
+                res.statusCode = 500;
+                return res.end(JSON.stringify({ ok: false, error: 'onboarding-write-failed' }));
+            }
+            // ★ 写成功 ⇒ 清掉「写失败过」这个标记（状态恢复正常）。
+            onboardingWriteFailed = false;
+            res.statusCode = 200;
+            return res.end(JSON.stringify({
+                ok: true,
+                onboarding: { seen: true, seenAt: written.seenAt },
+            }));
+        }
+
         if (pathname !== STATE_ROUTE_PATH) {
             res.statusCode = 404;
             return res.end(JSON.stringify({ ok: false, error: 'not-found' }));
@@ -3439,6 +3767,12 @@ export function createStateRouteHandler({
                 critic: loadCritic(),
                     // ★ 轮次控制（「设置」子页签那张卡片读它）。
                     stuck: loadStuck(),
+                // ★★ 首次引导「该不该弹」（客户端那一次性的引导卡读 `onboarding.shouldShow`）。
+                //   判据在**服务端**算（src/index.js 的 onboardingState 回调）：
+                //   ① onboarding.json 不存在 / seen 不为 true；② 抽取模型那一路从没被单独配过。
+                onboarding: await loadOnboarding(),
+                // ★★ 二审「最近一次为什么没评审」（`reason` 只有四个取值；审过了就是 null）。
+                criticUnreviewed: await loadCriticUnreviewed(),
                 // 原生目标状态（只读）+ 反向不一致的标记。
                 nativeGoal,
                 // 会话级同步开关（按钮三态的数据源：enabled / source / available）。
@@ -3555,6 +3889,13 @@ export function registerStateRoute(ctx, {
     listAllDebts = null,
     // ★ 「定位」（面板点「定位」按钮 → 服务端按锚点检索当时的上下文）。
     locateDebt = null,
+    // ★★ 首次引导「该不该弹」（只读）：载荷里的 `onboarding` 键的数据源。
+    //   ★ **必须收下并转发给 createStateRouteHandler** ——
+    //     「收了没转发 = 面板那条路整个是死的」（本仓 2026-11-06 踩过：
+    //     `stuck` 收了没往下传 ⇒ 设置页默认值永远是空的）。
+    onboardingState = null,
+    // ★★ 二审「最近一次为什么没评审」（只读）：载荷里的 `criticUnreviewed` 键的数据源。
+    criticUnreviewed = null,
 } = {}) {
     // ★★ t4：审批卡片的两条通道 —— 从**插件自己的服务**上取（t2 挂在 ctx 上的那个 goalContract 服务）。
     //   ★ 每次请求时**现取**（不缓存快照）：那三个通道是服务挂上之后才有的，
@@ -3618,6 +3959,10 @@ export function registerStateRoute(ctx, {
         applyDebtAction,
         listAllDebts,
         locateDebt,
+        // ★★ 首次引导「该不该弹」+ 二审「最近一次为什么没评审」**真的传下去**
+        //   （不传 = 载荷里永远没有这两个键 ⇒ 客户端读不到 ⇒ 引导一直弹 / 未评审一直看不见）。
+        onboardingState,
+        criticUnreviewed,
     });
     const inject = ctx?.inject;
     if (typeof inject !== 'function') {

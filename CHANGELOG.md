@@ -96,6 +96,30 @@
   勾选框默认勾上，勾掉它就不参与（不提示也不拦截），「强制打断」总闸关掉时它也不生效。
   说明文字写明取舍：拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。
 
+### 第一次装上会告诉你抽取模型在用主模型；强制打断不再静默
+
+这一版只加「引导与提示」—— 不改任何判定、也不改任何闸。目的是让那些**原来悄悄发生**的事，现在都有一句人话。
+
+**① 首次安装引导卡。** 第一次装上、而且抽取模型从没单独配过时，**输入框上方那一行**会出现一张卡，标题是「抽取模型现在用的是你的主模型」，正文说清它每轮都要调一次、跟着主模型跑又慢又贵、建议换成一个小模型；改法写成三步：点会话上方的「目标追踪」页签 → 点面板右上角的「设置」按钮 → 找到第二张卡「抽取模型」，选好服务商和模型后，点那张卡下面的「保存」。卡上只有一个按钮「我知道了」，点了就不再出现。它**不挡你干活**（不抢焦点、不拦输入），也**不做任何跳转** —— 路径直接写在卡片上。
+
+**② 设置页两条状态横幅。** 抽取模型还没单独配过时，那张卡上方提示一句；二审当前是「只用代码核对」时，二审卡上方也提示一句。
+
+**③ 强制打断的总闸补上说明。** 那个原本光秃秃的复选框旁边现在写着「总闸：关掉后下面四项全部不生效」。
+
+**④ 「自定义服务商」补上说明。** 选它的时候会提示「还需要宿主里有这个服务商的凭据，否则调用会失败」。
+
+**⑤ 二审没评审成时不再静默。** 二审模型不可用、超时、或返回的不是合法 JSON 时，二审卡上会写清「最近一次没有评审」和原因（二审是关着的 / 评审用的模型调不起来 / 评审超时了 / 模型返回的不是合法 JSON）；二审开关关着时，也会写明现在的审法是「只用代码核对」。
+
+**⑥ 空转拦截被关掉时提示。** 轮次控制卡顶部写明「空转拦截当前是关的」。
+
+**⑦ 铃铛第一次出现给一句说明。** 第一次看到铃铛时有一句话解释「模型挂起的问题在这里，点开回答」，只出现一次。
+
+**⑧ 空转拦截也进那条常驻红条。** 空转拦截命中时，输入框上方那条常驻红条（不自动关、点「知道了」才关）也会显示它；同一条记录同时出现在面板「异常提醒」那一组里。
+
+**⑨ 子代理被强制打断不再静默。** 子代理被打断时**不弹到你的前端**，而是通知主代理去处理 —— 主代理下一轮会收到「哪个子代理、因为什么被打断」。它不会进你的红条，也不会进你自己会话的「异常提醒」那一组。
+
+**⑩ 主代理被强制打断 → 你看到红条。** 这条一直都在（常驻、点「知道了」才关），本版把空转拦截也接了进来。
+
 ---
 ## 0.2.16 — 2026-12-04
 
@@ -249,6 +273,55 @@ ledger gains **nothing**.
   The dropdown spells out four rhythms by round (the default one hints for two consecutive rounds, then interrupts); the checkbox is on
   by default, and turning it off takes it out of play (no hints, no interrupts); it is also inactive while the group's master switch is off.
   The description states the trade-off: blocking earlier saves tokens but risks false blocks; later means fewer false blocks but more tokens burned while spinning.
+
+### First install tells you the extraction model is running on your main model; forced interrupts are no longer silent
+
+This release only adds **guidance and hints** — it changes no verdict and no gate. The point is that the things
+that used to happen quietly now each carry a sentence in plain language.
+
+**① First-install guidance card.** On the first install, and as long as the extraction model has never been
+configured separately, a card appears **in the row above the input box**. Its title is 「抽取模型现在用的是你的主模型」
+(the extraction model is currently running on your main model); the body explains that it is called once every
+round, that following the main model is slow and expensive, and that a small model is worth switching to. The way
+to change it is written in three steps: click the 「目标追踪」 (goal tracking) tab above the conversation → click the
+「设置」 (Settings) button at the top right of the panel → find the second card 「抽取模型」 (Extraction Model), pick
+the provider and the model, then press 「保存」 (Save) under that card. The card carries a single button,
+「我知道了」 (Got it); once you press it, it does not come back. It **does not get in your way** (it takes no focus
+and blocks no input) and it **does not navigate anywhere** — the path is written on the card itself.
+
+**② Two status banners on the settings page.** When the extraction model has not been configured separately, that
+card gets a line above it; when the second pass is currently "code check only", the second-pass card gets one too.
+
+**③ The master switch of the forced interrupt now explains itself.** The checkbox that used to stand on its own
+now says next to it: 「总闸：关掉后下面四项全部不生效」 (master switch: turning it off makes all four items below
+inactive).
+
+**④ "Custom provider" explains what is still missing.** Picking it shows: 「还需要宿主里有这个服务商的凭据，否则调用会失败」
+(the host must also hold a credential for that provider, otherwise the call fails).
+
+**⑤ The second pass is no longer silent when it did not review.** When the second-pass model is unavailable, times
+out, or returns something that is not valid JSON, the second-pass card states 「最近一次没有评审」 (the most recent
+turn was not reviewed) and why (the second pass is switched off / the review model cannot be reached / the review
+timed out / the model returned something that is not valid JSON). When the switch is off, it also states that the
+method right now is 「只用代码核对」 (code check only).
+
+**⑥ When the idle intercept is switched off, it says so.** The top of the round-control card states
+「空转拦截当前是关的」 (the idle intercept is currently off).
+
+**⑦ The bell explains itself the first time you see it.** The first time the bell appears, one sentence explains
+it: 「模型挂起的问题在这里，点开回答」 (questions the model has parked are here; open it to answer). It shows once.
+
+**⑧ The idle intercept joins the persistent red bar.** When the idle intercept fires, the persistent red bar above
+the input box (it does not close on its own; you press 「知道了」 (Got it) to close it) shows it as well, and the
+same entry appears in the panel's 「异常提醒」 (anomaly notices) group.
+
+**⑨ A sub-agent that is forcibly interrupted is no longer silent.** A sub-agent that gets interrupted **does not
+pop up in your front end**; the main agent is told to deal with it — on its next turn the main agent receives which
+sub-agent was interrupted and why. It does not enter your red bar, and it does not enter the 「异常提醒」
+(anomaly notices) group of your own session.
+
+**⑩ The main agent being forcibly interrupted → you see the red bar.** This one has always been there (persistent,
+closed by pressing 「知道了」 (Got it)); this release brings the idle intercept into it too.
 
 ---
 ## 0.2.16 — 2026-12-04 (English)

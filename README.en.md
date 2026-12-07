@@ -188,7 +188,7 @@ Want to change the behavior? Start with this table — every option has a defaul
 | `card.timeoutMs` | integer | `15000` | Timeout for the **auto goal card**'s model call (on timeout → keep the old card, don't write dirty data) |
 | `card.maxOutputTokens` | integer | `300` | Max output tokens for the **auto goal card**'s model call (four fields: quote / hint / near / conf) |
 | `nativeGoal` | boolean | `false` | **Sync this session's goal to the DSH native goal**: changing the goal on the board also changes the native goal, and changing the native goal also raises an inconsistency notice (off by default; `NATIVE_GOAL_DEFAULT_ENABLED = false`) |
-| `critic.enabled` | boolean | `false` | Review method: `false` = code check only (default, **calls no model at all**); `true` = add the second-pass model review (semantic assertions can only rely on it) |
+| `critic.enabled` | boolean | `false` | Review method: `false` = code check only (default, **calls no model at all**); `true` = add the second-pass model review (semantic assertions can only rely on it). When the second pass did not review (model unavailable / timeout / the answer was not valid JSON), the second-pass card states 「最近一次没有评审」 (the most recent turn was not reviewed) and why; when the switch is off it also states that the method right now is 「只用代码核对」 (code check only) |
 | `critic.provider` | string | `deepseek-account` | The provider used for the second-pass review |
 | `critic.model` | string | `deepseek-flash` | The model used for the second-pass review |
 | `critic.timeoutMs` | integer | `120000` | Timeout for the second-pass review (ms); a timeout is treated as "not reviewed" (the default is 120 seconds) |
@@ -225,6 +225,14 @@ In the "Round control" card on the "Settings" page, the "Hard interrupt" group h
 
 - **Checkbox**: the idle intercept's **own switch**, on by default. **Unchecking it stops even the hints** (not just the block) — it is a separate thing from the `idle.stop` config option (that one only turns off the block and keeps the hints).
 - **Dropdown on the right**: four round-based levels — "Hint on rounds 2/3, block on round 4", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the semantic window is always the last 3 rounds).
+
+### Forced interrupt: the main agent interrupted shows a red bar, a sub-agent interrupted only tells the main agent
+
+When one of the four detectors in the "Hard interrupt" group fires (Consecutive tool failures / Loop detection / Repeated text / Idle intercept), **who** was interrupted decides what you see in the interface:
+
+- **The main agent is interrupted** → the **persistent red bar** appears above the input box (it does not close on its own; you press 「知道了」 (Got it) to close it). As of this release, **the idle intercept also lands in that red bar**, and the same entry appears in the panel's 「异常提醒」 (anomaly notices) group.
+- **A sub-agent is interrupted** → it **does not pop up in your front end**; the main agent is told to deal with it, and on its next turn it receives which sub-agent was interrupted and why. Nothing extra appears in your interface.
+- **When the idle intercept itself is switched off** → the top of the round-control card states 「空转拦截当前是关的」 (the idle intercept is currently off); the master switch's checkbox also says 「总闸：关掉后下面四项全部不生效」 (master switch: turning it off makes all four items below inactive).
 
 ## If you want to switch models: measured reference
 
@@ -290,6 +298,8 @@ is caught by the code fallback (grounding check / missing fields / invalid JSON 
 - **The second pass's own defaults are untouched**: still `deepseek-account` / `deepseek-flash`.
 - **Failures are always silent**: model unavailable / timeout / invalid JSON → that round **writes no card and no queue entry**
   (the previous result is kept, and the panel keeps showing the last card) — **it never throws and never writes dirty data**.
+
+★ **A guidance card on the first install**: as long as the extraction model has never been configured separately, a card appears **in the row above the input box**. It says that the extraction model is currently running on your main model — slow and expensive, and a small model is worth switching to — and it spells out the way to change it in three steps (click the 「目标追踪」 (goal tracking) tab above the conversation → click the 「设置」 (Settings) button at the top right of the panel → find the second card 「抽取模型」 (Extraction Model), pick the provider and the model, then press 「保存」 (Save) under that card). The card carries a single button, 「我知道了」 (Got it); once you press it, it does not come back. It does not take focus, does not block your input, and it **does not navigate anywhere** — the path is written on the card itself.
 
 **JEV is not adopted**: the free channel (classifier.dev) and Laya self-hosting were both checked,
 but an independent evaluation put it at **62.6% on the phishing-email task, while regex rules got 91.8%** —
