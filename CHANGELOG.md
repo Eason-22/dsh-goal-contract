@@ -125,6 +125,8 @@
 
 **⑩ 主代理被强制打断 → 你看到红条。** 这条一直都在（常驻、点「知道了」才关），本版把空转拦截也接了进来。
 
+**⑪ 二审点「保存」后，提示说清变成哪一档、并且变绿。** 以前在设置页把审法改成「加上大模型复核」再点保存，卡片底部只冒一句很小的灰字「已保存」—— 既看不出存成功没有，也看不出二审到底开没开，而唯一能判断的那条黄条在卡片最上面，视线够不到。现在保存成功会直接写明结果：**「已保存：二审已打开，每次验收会多调一次模型复核」** 或 **「已保存：二审已关掉，只用代码核对，不调模型」**，并且用绿色；保存失败用警告色，不再和成功长一个样。
+
 ---
 ## 0.2.16 — 2026-12-04
 
@@ -334,6 +336,15 @@ sub-agent was interrupted and why. It does not enter your red bar, and it does n
 
 **⑩ The main agent being forcibly interrupted → you see the red bar.** This one has always been there (persistent,
 closed by pressing 「知道了」 (Got it)); this release brings the idle intercept into it too.
+
+**⑪ After pressing 「保存」 (Save) on the critic card, the hint says which setting is now in effect — and turns
+green.** Before, changing the reviewer setting and pressing Save only produced a small grey 「已保存」 (Saved) at
+the bottom of the card: you could not tell whether the save had worked, nor whether the reviewer was on at all —
+and the one thing that would tell you (the yellow bar) sits at the top of the card, out of sight. A successful save
+now states the result outright — **「已保存：二审已打开，每次验收会多调一次模型复核」** (Saved: the reviewer is on;
+every turn will call the model once more) or **「已保存：二审已关掉，只用代码核对，不调模型」** (Saved: the reviewer
+is off; code only, no model call) — and it is green. A failed save uses the warning colour instead of looking
+exactly like a success.
 
 ---
 ## 0.2.16 — 2026-12-04 (English)
