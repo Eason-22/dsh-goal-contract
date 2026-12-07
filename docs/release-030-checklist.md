@@ -123,3 +123,22 @@
 > DSH plugin keeping an AI agent goal under control while you are away: a goal contract plus an append-only ledger, forbidden paths refused, promises booked as debts, questions parked not blocking, and the agent stops on loops or repeated failures.
 
 中文意思：一个 DSH 插件，你不在的时候它替你看着 AI 的目标 —— 一份目标契约加上追加式变更台账，你禁掉的路径一律拒绝，答应过的事记成欠账，问题挂进待答清单而不是把你卡住，AI 原地打转或反复失败时它就停下。
+
+### 又发现一个问题：这条简介漏了两个功能
+
+对照 README 的功能清单核了一遍，现在这 246 字符版本**少说了两件事**：
+
+| 漏掉的 | 为什么算漏 |
+| --- | --- |
+| **二审（独立验收员）** | 这是本版的重点功能之一：每轮换一个独立视角复核，防模型自说自话。简介里一个字没提 |
+| **空转拦截** | 三个检测器只写了两个（循环、连续失败），漏了「原地打转」这个本版新重写的 |
+
+### 新草案（255 字符，刚好到上限）—— **等你点头我才改**
+
+> DSH plugin: keeping an AI agent's goal under control. Goal contract + an audit ledger; forbidden paths refused; promises booked as debts; questions parked, not blocking; a reviewer checks turns; loops, repeated failures or going in circles stop the agent.
+
+中文意思：一个 DSH 插件，替你看着 AI 的目标 —— 一份目标契约加一本变更台账；你禁掉的路径一律拒绝；答应过的事记成欠账；问题挂进待答清单、不把你卡住；每轮有个独立复核员检查；原地打转、反复失败或绕圈时把 AI 停下来。
+
+**相比现在只动了三处**：① 加了「a reviewer checks turns」（独立复核员）；② 把「loops or repeated failures」补成三个，多出「going in circles」（绕圈/空转）；③ 「append-only ledger」简写成「audit ledger」，腾出字符。
+
+**一点风险说明**：草案是 255 字符，正好顶到上限、没有余量。要留余量的话，最简单是从「DSH plugin: 」这个前缀砍掉（省 13 字符），但那样搜索结果里就看不出这是个 DSH 插件了——我倾向保留前缀、顶满 255。
