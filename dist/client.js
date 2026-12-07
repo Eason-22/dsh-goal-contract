@@ -1,4 +1,4 @@
-/* source-sha256: 0f515bebb4b72cf5 */
+/* source-sha256: 5bf1c972fbab08be */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -10250,7 +10250,20 @@ window.__ModuleLoader__.load({
                         onClick: onSave,
                         style: saveButtonStyle,
                     }, '保存'),
-                    saveText !== '' ? h('span', { style: noteStyle }, saveText) : null));
+                    // ★★ task-181：这张卡与二审那张卡**共用同一份保存提示状态** ⇒ 颜色口径保持一致
+                    //   （成功 ⇒ 宿主成功色，失败 ⇒ 宿主警告色；判法在渲染这一行，不塞进 noteStyle）。
+                    saveText !== ''
+                        ? h('span', {
+                            style: {
+                                ...noteStyle,
+                                color: String(saveText).startsWith('已保存')
+                                    ? 'var(--dsw-alias-state-success-primary)'
+                                    : (String(saveText).startsWith('保存失败')
+                                        ? 'var(--dsw-alias-state-warn-primary)'
+                                        : noteStyle.color),
+                            },
+                        }, saveText)
+                        : null));
         }
 
         return RouteExtractCard;
@@ -12049,7 +12062,21 @@ window.__ModuleLoader__.load({
                                 cursor: 'pointer',
                             },
                         }, '保存'),
-                        saveText !== '' ? h('span', { style: noteStyle }, saveText) : null),
+                        // ★★ task-181：保存结果**按前缀分颜色** —— 成功（以「已保存」开头）⇒ 宿主成功色（绿），
+                        //   失败（以「保存失败」开头）⇒ 宿主警告色；其余（空串 / 老文案）⇒ 原来的灰。
+                        //   ★ 只在这一行判 —— 不塞进 noteStyle（那个常量别处也在用）。
+                        saveText !== ''
+                            ? h('span', {
+                                style: {
+                                    ...noteStyle,
+                                    color: String(saveText).startsWith('已保存')
+                                        ? 'var(--dsw-alias-state-success-primary)'
+                                        : (String(saveText).startsWith('保存失败')
+                                            ? 'var(--dsw-alias-state-warn-primary)'
+                                            : noteStyle.color),
+                                },
+                            }, saveText)
+                            : null),
                     h('div', { style: noteStyle },
                         '二审只记录、不拦截：它给漂移软信号做一次模型复核，复核结论不拦任何动作。'))
                 : null);
@@ -12702,7 +12729,6 @@ window.__ModuleLoader__.load({
                             setCriticSave(criticSaveErrorText(code));
                             return;
                         }
-                        setCriticSave('已保存');
                         // ★★ t32：保存成功后**把服务端存好的值写回本地 state**（失败路径不走这里 ✓）。
                         //   服务端回的是 `{ ok: true, critic: { ...next } }` —— 那一组才是真相。
                         let saved = null;
@@ -12715,6 +12741,19 @@ window.__ModuleLoader__.load({
                         } catch {
                             saved = null;
                         }
+                        // ★★ task-181（用户报障「保存了看着像没反应」）：成功提示**说清现在是什么档位**。
+                        //   ★ 这句**必须等 saved 解析完再写**（写在解析前 ⇒ 拿不到 enabled，只能说「已保存」）。
+                        //   · enabled === true  → 二审开着（每次验收多调一次模型复核）
+                        //   · enabled === false → 二审关着（只用代码核对，不调模型）
+                        //   · 拿不到 enabled（老服务端 / 形状变了）⇒ 退化成一句「已保存」（**不许空白**）。
+                        const savedEnabled = saved === null
+                            ? null
+                            : (saved.enabled === true ? true : (saved.enabled === false ? false : null));
+                        setCriticSave(savedEnabled === true
+                            ? '已保存：二审已打开，每次验收会多调一次模型复核'
+                            : (savedEnabled === false
+                                ? '已保存：二审已关掉，只用代码核对，不调模型'
+                                : '已保存'));
                         if (saved !== null) {
                             setState((prev) => (prev && typeof prev === 'object'
                                 ? {

@@ -4500,3 +4500,174 @@ test('★ task-16 疑点 A：原生目标存在 + 有契约 → 那条独立进�
     assert.equal(texts.length, 1, '★ 有一条读数文字');
     assert.equal(texts[0].children.join(''), withNative.text, '★ 读数逐字是那句「N/M 已完成」');
 });
+
+// ★★★ task-181（用户报障：「二审设置点了保存，看着像没反应」）
+//
+//   查证结论：**保存是成功的**（服务端已写盘，`critic-config.json` 的 enabled 已变），
+//   坏的是**反馈** —— ① 保存后只在卡片最底部冒一句很小的灰字「已保存」，
+//   而唯一能看出二审开没开的黄条在卡片最上面（视线够不到）；
+//   ② 那句「已保存」**没说清现在是哪一档**（开着 / 关着）。
+//   ★ 用户拍板（B 档）：成功文案**说清档位** + 那句提示**变绿**。
+//
+//   ★ 这条用例走**真实渲染树 + 真实请求**：真的点「保存」，然后逐档断言
+//     ① 二审开着 → 提示里出现「二审已打开」且是**宿主成功色**（绿）
+//     ② 二审关着 → 提示里出现「二审已关掉」且是**宿主成功色**（绿）
+//     ③ 服务端拒收 → 提示是「保存失败…」且是**宿主警告色**
+test('★★ task-181：二审保存后的提示说清档位（成功绿 / 失败警告色）', async () => {
+    const { React, states, collect, textOf, reset } = makePanelHarness({ settingsOpen: true });
+    const originalFetch = globalThis.fetch;
+    // 服务端**存下来的那一档**（面板上要显示的就是它，不是保存前的那档）。
+    let serverEnabled = true;
+    let serverReject = false;
+    globalThis.fetch = async (url) => {
+        if (String(url).includes('critic-config')) {
+            if (serverReject) {
+                return { ok: false, status: 400, json: async () => ({ error: 'write-failed' }) };
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ok: true,
+                    critic: {
+                        enabled: serverEnabled,
+                        provider: 'siliconflow',
+                        model: 'XingChenAGI/Xing4.0-29B',
+                        reasoningEffort: 'medium',
+                        fallback: { provider: '', model: '', reasoningEffort: '' },
+                        rounds: 10,
+                    },
+                }),
+            };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, data: { revision: 1, entries: [] } }) };
+    };
+    try {
+        states[0] = {
+            contract: { objective: '做面板', acceptance: [] },
+            revision: 1,
+            entries: [],
+            critic: {
+                enabled: false,
+                provider: 'siliconflow',
+                model: 'XingChenAGI/Xing4.0-29B',
+                reasoningEffort: 'medium',
+                fallback: { provider: '', model: '', reasoningEffort: '' },
+                rounds: 10,
+            },
+        };
+        // ① 先渲一次：把「模型清单」那份 state 换成可用的（读不到清单时输入框是禁用的）。
+        createGoalPanel(React)({ sessionId: 's1' });
+        const catalogIndex = states.findIndex(
+            (value) => value !== null && typeof value === 'object'
+                && typeof value.unavailable === 'boolean' && Array.isArray(value.options),
+        );
+        assert.ok(catalogIndex > 0, '★ 要能找到「模型清单」那份 state');
+        states[catalogIndex] = {
+            loaded: true,
+            unavailable: false,
+            notice: '',
+            options: [{ provider: 'siliconflow', model: 'XingChenAGI/Xing4.0-29B', efforts: [] }],
+        };
+        // ② 第一档：服务端存的是「二审开着」→ 点保存 → 提示要说「二审已打开」。
+        reset();
+        const tree1 = createGoalPanel(React)({ sessionId: 's1' });
+        // ②-1 还没保存过时**不渲染**那句提示（空串 ⇒ 不渲染，不留空壳元素）。
+        const beforeNodes = [];
+        const beforeStack = [tree1];
+        while (beforeStack.length > 0) {
+            const node = beforeStack.pop();
+            if (Array.isArray(node)) { for (const item of node) beforeStack.push(item); continue; }
+            if (!node || typeof node !== 'object') continue;
+            beforeNodes.push(node);
+            for (const child of node.children ?? []) beforeStack.push(child);
+        }
+        assert.equal(
+            beforeNodes.filter((node) => textOf(node).join('').includes('已保存')).length,
+            0,
+            '★ 还没保存过时那句提示**不渲染**（空串 ⇒ 不渲染）',
+        );
+        await collect(tree1, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        reset();
+        const after1 = createGoalPanel(React)({ sessionId: 's1' });
+        const nodes1 = [];
+        const stack1 = [after1];
+        while (stack1.length > 0) {
+            const node = stack1.pop();
+            if (Array.isArray(node)) { for (const item of node) stack1.push(item); continue; }
+            if (!node || typeof node !== 'object') continue;
+            if (node.props) nodes1.push(node);
+            for (const child of node.children ?? []) stack1.push(child);
+        }
+        // ★ 取**最内层**那个含这句提示的节点（栈是深度优先 ⇒ 后取到的更深）。
+        const hint1 = nodes1.filter((node) => textOf(node).join('').includes('二审已打开')).pop();
+        assert.ok(hint1, '★ 保存成功后要有一句说清档位的提示');
+        assert.match(
+            textOf(hint1).join(''),
+            /已保存：二审已打开，每次验收会多调一次模型复核/u,
+            '★ 提示逐字是「已保存：二审已打开，每次验收会多调一次模型复核」',
+        );
+        assert.equal(
+            hint1.props.style.color,
+            'var(--dsw-alias-state-success-primary)',
+            '★ 成功那句用宿主成功色（绿），不许还是原来的灰',
+        );
+        // ③ 第二档：服务端存的是「二审关着」→ 提示要说「二审已关掉」。
+        serverEnabled = false;
+        reset();
+        const tree2 = createGoalPanel(React)({ sessionId: 's1' });
+        await collect(tree2, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        reset();
+        const after2 = createGoalPanel(React)({ sessionId: 's1' });
+        const nodes2 = [];
+        const stack2 = [after2];
+        while (stack2.length > 0) {
+            const node = stack2.pop();
+            if (Array.isArray(node)) { for (const item of node) stack2.push(item); continue; }
+            if (!node || typeof node !== 'object') continue;
+            if (node.props) nodes2.push(node);
+            for (const child of node.children ?? []) stack2.push(child);
+        }
+        const hint2 = nodes2.filter((node) => textOf(node).join('').includes('二审已关掉')).pop();
+        assert.ok(hint2, '★ 关掉那一档也要有一句说清档位的提示');
+        assert.match(
+            textOf(hint2).join(''),
+            /已保存：二审已关掉，只用代码核对，不调模型/u,
+            '★ 提示逐字是「已保存：二审已关掉，只用代码核对，不调模型」',
+        );
+        assert.equal(
+            hint2.props.style.color,
+            'var(--dsw-alias-state-success-primary)',
+            '★ 关掉那档也是保存成功 ⇒ 一样是绿',
+        );
+        // ④ 服务端拒收 → 那句提示是失败那句，且用**宿主警告色**。
+        serverReject = true;
+        reset();
+        const tree3 = createGoalPanel(React)({ sessionId: 's1' });
+        await collect(tree3, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        reset();
+        const after3 = createGoalPanel(React)({ sessionId: 's1' });
+        const nodes3 = [];
+        const stack3 = [after3];
+        while (stack3.length > 0) {
+            const node = stack3.pop();
+            if (Array.isArray(node)) { for (const item of node) stack3.push(item); continue; }
+            if (!node || typeof node !== 'object') continue;
+            if (node.props) nodes3.push(node);
+            for (const child of node.children ?? []) stack3.push(child);
+        }
+        const hint3 = nodes3.filter((node) => textOf(node).join('').includes('保存失败')).pop();
+        assert.ok(hint3, '★ 服务端拒收要有失败提示（不许空白）');
+        assert.match(textOf(hint3).join(''), /保存失败/u, '★ 失败提示逐字是「保存失败…」');
+        assert.equal(
+            hint3.props.style.color,
+            'var(--dsw-alias-state-warn-primary)',
+            '★ 失败那句用宿主警告色',
+        );
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
