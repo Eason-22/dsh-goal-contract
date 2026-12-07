@@ -4,7 +4,7 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
-## 0.3.0 — 2026-12-04
+## 0.3.0 — 2026-12-07
 
 ### 空转哨兵重写：它原来只看「目标做完没有」，现在看「这三轮是不是在原地打转」
 
@@ -181,7 +181,7 @@
 
 ---
 
-## 0.3.0 — 2026-12-04 (English)
+## 0.3.0 — 2026-12-07 (English)
 
 ### Idle sentinel rewritten: it used to ask "is the goal finished", now it asks "are these three rounds spinning"
 
