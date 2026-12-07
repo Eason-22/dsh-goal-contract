@@ -79,6 +79,24 @@
 
 集体承诺也会带上「（共享）」标记；用户说「这个按钮是灰色的」那一回合**零新增**欠账。
 
+### 设置页三张卡：各管各的提示，改「怎么审」必须点保存才生效
+
+这一版把设置页那三张卡之间的串台修掉了。以前它们共用同一份「保存提示」和同一个提交入口，于是出现三个让人以为「我根本改不了」的现象：
+
+- **改「抽取模型」保存后，提示却写着「二审已打开…」**，而且二审那张卡会跟着一起亮绿色。现在抽取模型卡有自己的提示（「已保存：抽取模型改为 X」），只写自己那一路，不再顺手动二审的开关。
+- **点「加上大模型复核」这个选项，下面立刻弹「已保存」**，让人分不清到底要不要点保存。现在点选项只记在本地、一个请求都不发，并给一句「审法改了还没保存 —— 点下面的保存才生效」；**必须点该卡的保存按钮才提交**。全套统一成「改完要点保存」。
+- **改成「加上大模型复核」并保存后，界面又退回显示「只用代码核对」**。现在保存成功后以服务端实际存下的值为准；万一回包没带这个值，就重新拉一次状态，不再把旧值留在界面上。
+
+### 插件名统一成「目标契约」（以前叫「目标看板」和「目标追踪」）
+
+同一个东西以前有两个名字：插件列表里叫「目标看板」、会话上方的页签叫「目标追踪」，用户对不上，也分不清是不是同一个插件。这一版统一成**目标契约**：
+
+- 插件列表里那一行：目标看板 → **目标契约**（英文 Goal Board → **Goal Contract**）
+- 会话上方的页签：目标追踪 → **目标契约**（英文界面同样是 Goal Contract）
+- 首次引导、同步按钮说明、各种提示里提到这个页面的地方，一并改了口径
+
+**只在界面上改了叫法**：包名（`dsh-goal-contract`）、所有工具名（`goal_*`）、配置文件位置都没动，升级不需要你做任何事。另有一条守卫测试钉住「会话页签的显示名必须等于插件页标题」，以后任何一个语言被单独写死都会当场变红。
+
 ### 其它
 
 - **「同一个工具连续失败」这条检测以前永远不会触发**：命令类工具跑出非 0 退出码时，宿主按约定只报告、不抛错，
@@ -380,6 +398,24 @@ the body's card slot dispatches by type, and a plugin's own type must be registe
 host's type table first; neither the official plugin nor any community plugin puts an answerable card
 there (the official card sits at the composer; the body bubble is a post-hoc record). So the list UI
 replaced it, and the probe code was deleted.
+
+### Settings page: the three cards no longer share save state, and "how to review" now requires Save
+
+This version removes the cross-talk between the three cards on the settings page. They used to share one save message and one submit path, which produced three symptoms that made it feel impossible to change anything:
+
+- **Saving the "extraction model" card showed the review card's message** ("Second review enabled…"), and both cards turned green together. The extraction card now has its own message ("Saved: extraction model set to X") and no longer touches the review toggle.
+- **Clicking the "add model review" option saved immediately**, so it was unclear whether Save was needed. Clicking an option now only records a local draft and sends no request, with a hint saying "not saved yet — click Save below"; **the card's Save button is required**. Every field now follows the same "edit, then Save" rule.
+- **After choosing "add model review" and saving, the UI reverted to "code checks only".** The selection now follows the value the server actually stored; if the response omits it, the state is re-fetched instead of showing a stale value.
+
+### Plugin renamed to "Goal Contract" (previously "Goal Board" and "Goal Tracking")
+
+The same feature used to have two names — "Goal Board" in the plugin list and "Goal Tracking" on the session tab — so people could not tell they were the same plugin. This version unifies both to **Goal Contract** (Chinese: 目标契约):
+
+- Plugin list entry: Goal Board → **Goal Contract** (Chinese: 目标看板 → 目标契约)
+- Session tab: Goal Tracking → **Goal Contract** (Chinese: 目标追踪 → 目标契约)
+- Onboarding copy, the sync-button hint and every other place referring to that page were updated to match
+
+**Only the displayed name changed**: the package name (`dsh-goal-contract`), all tool names (`goal_*`) and the config file location are untouched, so upgrading requires no action. A guard test now pins "the session tab label must equal the plugin title", so hard-coding either language separately turns it red immediately.
 
 ### Other
 
