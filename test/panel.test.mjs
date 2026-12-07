@@ -4962,3 +4962,30 @@ test('★★ task-181：二审保存后的提示说清档位（成功绿 / 失�
         globalThis.fetch = originalFetch;
     }
 });
+
+// ── 防漏（2026-12-07 验收员打回）：英文翻译表里 'tab.goal' 曾**写死**成 'Goal Tracking' ──
+//
+// ★ 事故经过：插件页标题已经改成 "Goal Contract"，但注入给宿主的**英文**翻译表里
+//   'tab.goal' 还是写死的字符串 'Goal Tracking' ⇒ 英文界面下会话页签仍显示旧名字，
+//   用户抱怨的「一会一个名字」在英文界面原样还在。
+//   （中文那一行写的是常量 GOAL_TAB_LABEL，会自动跟着变；英文那行不会。）
+// ★ 这条用例钉住**同一个东西只能有一个名字**：会话页签的显示名 == 插件页标题（中英文各一条）。
+//   ⇒ 以后谁再把任何一个语言的页签名写死，这条立刻红。
+test('★ 防漏：会话页签的显示名必须与插件页标题是同一个名字（中英文各一条）', () => {
+  let dict = null;
+  const ctx = cordisLikeCtx({
+    slots: {
+      inject: (_slot, callback) => { callback(); },
+      register: () => () => {},
+    },
+    // ★ locale 假服务：register 把**整张表**（zh + en）抓下来，bind 返回一个查不到就返空的取词函数。
+    locale: { register: (_id, d) => { dict = d; }, bind: () => () => '' },
+  }, ['slots', 'locale']);
+  assert.equal(registerGoalContract(ctx, { createElement: () => null }), true);
+  assert.ok(dict, '必须向 locale 注册翻译表');
+  const zhTitle = JSON.parse(fs.readFileSync(path.join(ROOT, 'locale', 'zh.json'), 'utf8')).meta.title;
+  const enTitle = JSON.parse(fs.readFileSync(path.join(ROOT, 'locale', 'en.json'), 'utf8')).meta.title;
+  assert.equal(dict.zh['tab.goal'], zhTitle, '★ 中文页签名必须等于插件页中文标题');
+  assert.equal(dict.en['tab.goal'], enTitle, '★ 英文页签名必须等于插件页英文标题');
+  assert.equal(dict.en['tab.goal'], 'Goal Contract', '★ 英文页签名逐字等于 Goal Contract（不许还是 Goal Tracking）');
+});

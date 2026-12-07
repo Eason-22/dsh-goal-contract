@@ -1,4 +1,4 @@
-/* source-sha256: c57ed4ea0ab00767 */
+/* source-sha256: 4cb6d8956c8d2bf9 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -14147,7 +14147,7 @@ window.__ModuleLoader__.load({
                     'pending.word': '提问',
                 },
                 en: {
-                    'tab.goal': 'Goal Tracking',
+                    'tab.goal': 'Goal Contract',
                     'sync.goal': 'Goal created - click to enable sync',
                     'sync.nogoal': 'No goal yet',
                     'sync.done': 'Synced',

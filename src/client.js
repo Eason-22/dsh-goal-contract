@@ -14141,7 +14141,7 @@ export function registerGoalContract(ctx, React) {
                 'pending.word': '提问',
             },
             en: {
-                'tab.goal': 'Goal Tracking',
+                'tab.goal': 'Goal Contract',
                 'sync.goal': 'Goal created - click to enable sync',
                 'sync.nogoal': 'No goal yet',
                 'sync.done': 'Synced',
