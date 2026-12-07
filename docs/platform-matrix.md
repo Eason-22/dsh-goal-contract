@@ -5,16 +5,22 @@
 
 本插件不涉及重启路径（没有看门狗、没有重启命令），所以两端真正的差异在**插件加载方式**与**profile 隔离**，不在重启。
 
-## 0.3.0（2026-12-06）
+## 0.3.0（2026-12-06，2026-12-07 补验桌面端）
 
 | 端 | 本轮实测 | 读数（可核） |
 |---|---|---|
-| **Windows 桌面宿主** | ❌ **未验** | — |
-| **WSL 托管 `dsh web`**（Ubuntu-22.04 / 端口 5601） | ✅ 已验 | 三条判据**全绿**：① 面板开着**不刷新**时 agent 真调 `goal_contract(amend)` 删一个里程碑 → 输入框上方进度条与「目标追踪」面板**一起变**（`0/2 项 · 0/4 点` → `0/2 项 · 0/3 点`；面板 `0/4 点` → `0/3 点`；里程碑 4 条 → 3 条），且 `performance.getEntriesByType('navigation').length = 1`（没发生过整页导航 / 刷新）⇒ 这不是刷新出来的；② agent 真调 `goal_ask` 挂一个问题 → **不刷新**就出现提问入口按钮（`pendingTogglePresent=false` → `true`，文案「查看待你回答的模型提问（还有 1 个）」、`data-count="1"`）；③ 被测会话日志里按事件 type **精确匹配** `"goal-contract/state"` = **2** 条（seq 24、43），≥ 1 |
+| **Windows 桌面宿主** | ✅ **已验**（2026-12-07 补验） | 两批全绿：<br>① **强制打断红条**：循环检测在同参数第 4 次调用被拦（提示原文「同一动作连续 3 次没有新输出」）；**「工具连续失败」在同工具第 7 次调用被拦**（提示原文「同一工具连续失败 6 次」），账本 `tool-fail-interrupted` 由 0 条变 1 条；红条常驻、点「知道了」才关（用户本人点击确认）<br>② **首次引导卡 6 条判据全过**：卡片在输入框上方渲染、内容与三步逐字一致、点「我知道了」后端写入 `{"seen":true,...}`、配置恢复后不再弹、点完无任何跳转 |
+| **WSL 托管 `dsh web`**（Ubuntu-22.04 / 端口 5601） | ✅ 已验 | 三批全绿：<br>① 面板开着**不刷新**时 agent 真调 `goal_contract(amend)` 删一个里程碑 → 输入框上方进度条与「目标追踪」面板**一起变**（`0/2 项 · 0/4 点` → `0/2 项 · 0/3 点`；面板 `0/4 点` → `0/3 点`；里程碑 4 条 → 3 条），且 `performance.getEntriesByType('navigation').length = 1`（没发生过整页导航 / 刷新）⇒ 这不是刷新出来的；② agent 真调 `goal_ask` 挂一个问题 → **不刷新**就出现提问入口按钮（`pendingTogglePresent=false` → `true`，文案「查看待你回答的模型提问（还有 1 个）」、`data-count="1"`）；③ 被测会话日志里按事件 type **精确匹配** `"goal-contract/state"` = **2** 条（seq 24、43），≥ 1<br>④ **首次引导卡 5 条判据全过**（2026-12-07）：标题与新文案「又快又准且免费」渲染出来、旧文案「几乎不花钱」已消失、唯一按钮（无「晚点再说」）、点「我知道了」后卡片消失、后端写入 `{"seen":true,"seenAt":1796629066907}`、刷新后不再弹 |
 | Windows 宿主上的 `dsh web` | ❌ **未验** | — |
 | 原生 Linux 上的 `dsh web` | ❌ **未验** | — |
 
-证据位置（**入库**，读者可核）：`docs/measurements/2026-12-06-panel-live-update-and-pending-entry.md` —— 本节上面这一行读数全部出自这份记录。该记录引用的探针脚本、无障碍树快照原文、截图与事件计数输出在本机 `.work/release-030/web/`（**未入版本库**，不进 npm 包）。
+证据位置（**入库**，读者可核）：
+- 桌面端强制打断：`docs/measurements/2026-12-07-desktop-main-agent-interrupt-red-banner.md`
+- 桌面端引导卡：`docs/measurements/2026-12-07-desktop-onboarding-card.md`
+- 托管 web 端引导卡：`docs/measurements/2026-12-07-web-onboarding-card.md`
+- 面板实时更新 / 待答提问入口：`docs/measurements/2026-12-06-panel-live-update-and-pending-entry.md`
+
+探针脚本、无障碍树快照原文、截图在本机 `.work/`（**未入版本库**，不进 npm 包）。
 
 **备注（本节）**
 

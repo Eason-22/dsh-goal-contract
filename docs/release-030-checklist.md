@@ -85,23 +85,37 @@
 
 ## 六、我核对时发现的 4 个问题
 
-| # | 问题 | 严重度 | 怎么办 |
+| # | 问题 | 严重度 | 现状 |
 | --- | --- | --- | --- |
-| **A** | npm 简介被扩到 510 字符，npm 页面会在 255 字符处截断，**断在「book」这个词中间**，显示成「...commands you forbade, book」 | **中**（影响 npm 搜索页第一眼的观感） | 改成 255 字符以内的完整句子 |
-| **B** | CHANGELOG 里**没写**「工具连续失败」这个修复 | **高**（用户升级后看不到这版最关键的改进） | 补进 CHANGELOG 中英两节 |
-| **C** | **CI 从没跑过我这次的提交** | **高**（发版硬门，本地绿不算数） | 先把分支推上去让 CI 跑，绿了再发 Release / npm |
-| **D** | CHANGELOG 里本版日期写的是 `2026-12-04`，实际会晚于这天 | 低 | 发版时改成实际日期 |
+| **A** | npm 简介被扩到 510 字符，npm 页面会在 255 字符处截断，**断在「book」这个词中间** | 中 | ✅ **已修**：压到 **246 字符**，全文落在 255 内不被截断 |
+| **B** | CHANGELOG 里**没写**「工具连续失败」这个修复 | 高 | ✅ **已修**：中英两节各补一条，含真机对照读数 |
+| **C** | **CI 从没跑过我这次的提交** | 高 | ⏸️ **待办，要用户点头**（要先把分支推上去） |
+| **D** | CHANGELOG 里本版日期写的是 `2026-12-04`，实际会晚于这天 | 低 | ⏸️ 发版当天改（改早了又不对） |
 
 ## 七、结论：现在能不能发
 
-**不能，还差 4 件事，其中 3 件我可以自己做（A / B / D），1 件必须你点头（C）。**
+**还不能，只差两件事：**
 
-顺序建议：
+1. **C（CI）** —— 需要用户点头才能推分支
+2. **3 条未验证项** —— 需要用户明确说「就带着这几条发」，或者先补验
 
-1. 我先修 A、B、D（改 npm 简介、补 CHANGELOG、改日期）—— 这不用你点头
-2. 把「未验证的 3 条」和修完的「发布原文」一起给你看，你决定带不带这几条发
-3. 你点头后，先只推分支让 CI 跑（不发 Release、不发 npm）
-4. CI 绿了，再建 Release + 发 npm
-5. 发完核对（远端 tag 在不在、npm 上版本对不对）→ 收尾
+顺序：
 
-**关于「先别发，我再看看」**：现在这个状态正好适合你看 —— 代码、文档、实测都在本地，什么都没推出去，你随时可以让我继续或改方向。
+1. 用户决定 3 条未验证怎么处理
+2. 用户点头后，只推分支让 CI 跑（不发 Release、不发 npm）
+3. CI 绿了，改日期，再建 Release + 发 npm
+4. 发完核对（远端 tag 在不在、npm 上版本对不对）→ 收尾
+
+**当前状态**：代码、文档、实测都在本地（最后提交 `5a8e064`），什么都没推出去。
+
+## 八、npm 简介：修前 vs 修后
+
+**修前（510 字符，会被截断在「book」中间）**：
+
+> DSH plugin that keeps an AI agent's goal under control while you are away: … It refuses calls that touch paths or commands you forbade, **book**〔断在这里〕
+
+**修后（246 字符，完整）**：
+
+> DSH plugin keeping an AI agent goal under control while you are away: a goal contract plus an append-only ledger, forbidden paths refused, promises booked as debts, questions parked not blocking, and the agent stops on loops or repeated failures.
+
+中文意思：一个 DSH 插件，你不在的时候它替你看着 AI 的目标 —— 一份目标契约加上追加式变更台账，你禁掉的路径一律拒绝，答应过的事记成欠账，问题挂进待答清单而不是把你卡住，AI 原地打转或反复失败时它就停下。
