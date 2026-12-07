@@ -183,8 +183,8 @@ Want to change the behavior? Start with this table — every option has a defaul
 |---|---|---|---|
 | `maxGoalRounds` | integer | `256` | **Maximum automatic continuation rounds** when syncing to a DSH native goal (automatic continuation itself is kept: the goal stays armed and keeps running on its own) |
 | `requireContract` | boolean | `false` | **No-contract hard gate** (off by default since 2026-11-11): without a goal contract, actions that change things are no longer refused. Pass `true` explicitly to restore the old behavior |
-| `card.provider` | string | `siliconflow` | The model route (provider) used by the **auto goal card** (= route extraction); by default DSH's configured SiliconFlow free model |
-| `card.model` | string | `Qwen/Qwen3-8B` | The model name used by the **auto goal card** (= route extraction); by default Qwen3-8B (measured 83% accuracy / 827ms) |
+| `card.provider` | string | follows `critic.provider` | The model route (provider) used by the **auto goal card** (= route extraction); when not set separately it **follows the second-pass main model**, not SiliconFlow (see the "choosing models" section below) |
+| `card.model` | string | follows `critic.model` | The model name used by the **auto goal card** (= route extraction); when not set separately it **follows the second-pass main model** (switching it to a small model is cheaper and faster) |
 | `card.timeoutMs` | integer | `15000` | Timeout for the **auto goal card**'s model call (on timeout → keep the old card, don't write dirty data) |
 | `card.maxOutputTokens` | integer | `300` | Max output tokens for the **auto goal card**'s model call (four fields: quote / hint / near / conf) |
 | `nativeGoal` | boolean | `false` | **Sync this session's goal to the DSH native goal**: changing the goal on the board also changes the native goal, and changing the native goal also raises an inconsistency notice (off by default; `NATIVE_GOAL_DEFAULT_ENABLED = false`) |
@@ -228,26 +228,32 @@ In the "Round control" card on the "Settings" page, the "Hard interrupt" group h
 
 ## If you want to switch models: measured reference
 
-The plugin defaults to **deepseek-account / deepseek-flash** for the second-pass review and **siliconflow / Qwen/Qwen3-8B** for route extraction. If you want to switch, here are measured readings you can use as a reference.
+The places in this plugin that use a model fall into **two groups**. They are **two different things** and their requirements on the model are completely different — do not mix the two sets of requirements up.
 
-These are the places in this plugin that use a model:
+- **Extraction model** — the standalone "Extraction Model" card on the panel (config key `routeExtract`, falling back to `card.*`). It does **structured extraction**: mapping what you said onto an acceptance item, turning judgements like "is this round idle?" into signals the code can use directly. **The model only extracts; the routing and the verdicts live in code.**
+- **Second-pass model** — config keys `critic.*`. It does **semantic review and rewriting**: read a piece of something (one piece of evidence, one soft signal, one out-of-scope classification, one sentence plus its surrounding context), decide whether it actually holds, or rewrite it into a different sentence.
 
-**The "route extraction" group** (default `siliconflow` / `Qwen/Qwen3-8B`):
+The two groups' **config keys, panel location and default models never overwrite each other**: the extraction group's fallback order is "its own value → the second pass's main model → `card.*` → the built-in default", while the second-pass group always uses `critic.*`.
 
-- **Automatic goal-card extraction** — maps the user's words in this round onto an acceptance item and updates the goal card. **No switch**; it only extracts when there is a contract *and* the acceptance list is not empty.
-- **"Did this answer a pending question?"** — judges whether what the user just said answers one of the pending questions. **No switch**; when it cannot decide, nothing is withdrawn (the model is only prompted to withdraw it itself).
-- **Round control · semantic judgement of the soft hint** — judges whether what was said counts as "the goal was not met" (the user rejecting / the user pointing out what is wrong / the agent admitting it did a bad job). **No switch**; if the model is unavailable it degrades to the keyword mode.
-- **Idle-sentinel verdict** — judges whether this round is idle. **No switch**; when it cannot decide it is treated as "not idle" and the round is let through.
+### 1. The extraction model (`routeExtract` / `card.*`)
 
-**The "second-pass review" group** (default `deepseek-account` / `deepseek-flash`):
+**What it does**: turn natural language into **a structure the code can use directly**.
 
-- **Second-pass review** (soft-signal review / acceptance-evidence review / out-of-scope approval review) — controlled by `critic.enabled`, **off by default**.
-- **"Plan / progress" suggestion at the end of a round** — **no switch**.
-- **Rewriting the promise sentence into a human-readable note** — **no switch**.
+| Call site | What the model must output | Does the model get to decide? | On failure |
+| --- | --- | --- | --- |
+| **Automatic goal-card extraction** | Strict JSON: only `quote` / `hint` / `near` / `conf` are accepted | No — which acceptance item it hangs on is decided by fixed rules in code | **No card, no queue entry**; the previous card is kept |
+| **"Did this answer a pending question?"** | Strict JSON: one verdict per pending question | No — code writes the settlement according to its verdict | **Nothing is withdrawn**; the model is merely prompted to withdraw it itself |
+| **Round control · semantic judgement of the soft hint** | Strict JSON: one "does this count as not meeting the goal" per utterance | No — a keyword list and the model are two channels; the model only supplies the signal | Degrades to **keyword mode** |
+| **Idle-sentinel verdict** | Strict JSON | No — the structural check goes first, and if the model says "not idle" the model is obeyed | fail-open: the round is let through as **"not idle"** |
 
-Most of these are "**the model only extracts, the code decides**", so there is just one requirement for the model: **it must be able to emit valid JSON** (the promise-sentence rewrite wants a rewritten sentence instead of JSON).
+**What the model has to do** (these four apply to extraction only):
 
-**Measured data** (same batch of extraction tasks; accuracy = the share of outputs the code could use directly):
+1. **Emit valid JSON reliably** (you can't dig fields out of prose with regex);
+2. **Be able to turn thinking off** (`enable_thinking:false`) — this group **never** passes a reasoning-effort: the host's adapter layer is `enable_thinking = !!options?.reasoningEffort`, so as long as that key is present thinking is on and the latency sits right on the timeout line;
+3. **Have enough parameters** (in the measurement below, every 4B call timed out);
+4. **Not be a reasoning model**.
+
+**Measured data** (the same batch of **extraction tasks**; accuracy = the share of outputs the code could use directly; the raw record is `docs/measurements/2026-11-12-model-selection-benchmark.md`):
 
 | Model | Accuracy | Single-call latency | Notes |
 | --- | --- | --- | --- |
@@ -261,40 +267,75 @@ Most of these are "**the model only extracts, the code decides**", so there is j
 **★ The key point: parameter count is not a predictor.** 8B Qwen3 (83%) beats 29B XingChen (25%) —
 a bigger model doesn't mean it speaks the format you want.
 
-**Selection criteria** (filter by these four, ignore the rest for now):
-1. **Supports JSON output** (you can't dig fields out of prose with regex);
-2. **Can turn thinking off** (`enable_thinking:false`): for Qwen3 that is **14027ms → 694ms (about 20×)**;
-3. **≥7B** (4B timed out on every call in the test);
-4. **Not a reasoning model** (R1 measured 12916ms; among the **candidates that can actually produce JSON** it has the lowest accuracy — the 25% XingChen 29B emits malformed JSON and Qwen3.5-4B times out entirely, so neither counts as "a candidate that can actually produce JSON").
-
 **★ Model + code fallback → 92%** (higher than the single model's 83%): the part the model gets wrong
 is caught by the code fallback (grounding check / missing fields / invalid JSON all degrade to "nothing extracted" — no guessing, no inventing).
 
-**Only two backends are kept**:
-- **`dsh-builtin`** (including SiliconFlow's free models) — the default first choice, works out of the box;
-- **`local-model`** — local weights, data never leaves the machine.
+**The default extraction model = it follows the second-pass main model** (a freshly installed user actually gets `deepseek-account` / `deepseek-flash`):
 
-**The default model for route extraction (mapping your words onto an acceptance item) = `siliconflow` / `Qwen/Qwen3-8B`**:
-
-- **Source**: **the SiliconFlow free model DSH has already configured** — the `siliconflow` provider and
-  the `Qwen/Qwen3-8B` model **are already in the host's llm config**, so it works out of the box (no extra
-  key to configure, no account to sign up for).
-- **Why this one**: in the table above it has the **highest accuracy (83%) and the lowest latency (827ms)**, and it isn't a reasoning model
-  (so thinking can be turned off → 20× faster).
-- **Where to change it**: panel "Settings" page → the standalone "**Extraction Model**" card (the UI labels are Chinese only: the card is titled 「抽取模型」, tagged 「独立功能」) → the "**Source**" row (「来源」).
-  Two sources to choose from: **DSH configured models** (both provider and model are picked from **DSH's model list**, **nothing hard-coded**)
-  / **local model** (local weights that aren't in the list → type the provider and model name in by hand).
-- **Where it lands**: an **independent entry** in the plugin config, which does **not overwrite** the second-pass group
-  (provider / model / fallback / rounds).
-- **Old configs need no change**: an old config without this entry **falls back to the default automatically**
-  (`siliconflow` / `Qwen/Qwen3-8B`), and works just as well.
+- **Fallback order** (`resolveRouteExtractConfig`): the extraction model's own setting → **the second-pass main model** →
+  the profile's card config → the constants `siliconflow` / `Qwen/Qwen3-8B`.
+  ★ That last pair is only a **last-resort fallback**: the second-pass group always has defaults, so the real code path **never reaches it**.
+- **Why you should change it**: the extraction model is called **once every round** (goal-card extraction / recognising a reply in the body text / soft hints /
+  idle detection all go through it). Running it on the main model = paying main-model prices, and if the main model is a reasoning model it is
+  **an order of magnitude slower**.
+- **What to switch to**: in the table above **Qwen3-8B has the highest accuracy (83%) and the lowest latency (827ms)**, and it isn't a reasoning model
+  (so thinking can be turned off → 20× faster). It is the SiliconFlow free model DSH already has configured — no extra key needed.
+- **Only two backends are kept** (these are the two options on the **"Source" row of the extraction-model card**):
+  - **`dsh-builtin`** (including SiliconFlow's free models) — works out of the box;
+  - **`local-model`** — custom provider / local weights (**the host must also have a credential for that provider**).
+- **Where to change it**: sidebar "目标追踪" (goal tracking) → the "设置" (Settings) button at the top right of the dashboard → the standalone "**Extraction Model**" card (the UI labels are Chinese only: the card is titled 「抽取模型」, tagged 「独立功能」) → the "**Source**" row (「来源」).
+- **Where it lands**: an **independent entry** in the plugin config (`routeExtract`), which does **not overwrite** the second-pass group
+  (provider / model / fallback).
+- **Old configs need no change**: an old config without this entry **automatically follows the second-pass main model**, and works just as well.
 - **The second pass's own defaults are untouched**: still `deepseek-account` / `deepseek-flash`.
 - **Failures are always silent**: model unavailable / timeout / invalid JSON → that round **writes no card and no queue entry**
   (the previous result is kept, and the panel keeps showing the last card) — **it never throws and never writes dirty data**.
 
 **JEV is not adopted**: the free channel (classifier.dev) and Laya self-hosting were both checked,
 but an independent evaluation put it at **62.6% on the phishing-email task, while regex rules got 91.8%** —
-**measurably worse than a small local model**, so it is not integrated.
+**measurably worse than a small local model**, so it is not integrated. (This is another conclusion from the same extraction-selection measurement — **it says nothing about the second pass**.)
+
+### 2. The second-pass model (`critic.*`)
+
+**What it does**: **semantic review and rewriting**. The model has to **understand** a piece of something before it judges it, or **rewrite** a sentence as instructed.
+
+| Call site | What the model must output | Switch |
+| --- | --- | --- |
+| **Second-pass review of a soft signal** | Strict JSON: `verdict` (none / soft / hard) + reason + suggestion | `critic.enabled`, **off by default** |
+| **Acceptance-evidence review** (the reviewer) | Strict JSON: pass / insufficient / needs-human | `critic.enabled`, **off by default** |
+| **Out-of-scope approval review** | Strict JSON: should the user be asked? | The out-of-scope call is made by a **deterministic classifier**; the second pass **has no power to let anything through** — "don't ask" just hands the decision back to the existing gate |
+| **Rewriting the promise sentence into a human-readable line** (the one you see on the panel) | ★ **A sentence of Chinese prose, not JSON** | **No switch** |
+| **"Plan / progress" suggestion at the end of a round** | Strict JSON: two fields, `plan` / `progress` | **No switch** |
+
+★ **The promise-sentence rewrite needs "document editor" ability**: it is given the original sentence plus its
+surrounding context and asked to rewrite it into a line that **makes sense even out of context** (keep the
+"when" and the "what", fill in the object the original sentence left out, stay within a length limit, output
+nothing but the rewritten line). **This is not a JSON task** — a model that only knows how to emit JSON
+has no way of "writing that sentence".
+
+★ **The "plan / progress" suggestion at the end of a round runs on the second-pass group**
+(`critic.provider` / `critic.model`), not on the extraction group.
+
+**What the model has to do** (these four apply to the second pass, and they are **not** the extraction group's requirements):
+
+1. **Understand the semantics normally** — this is the primary requirement. The acceptance-evidence review is a
+   **semantic assertion** ("does this piece of evidence actually prove this claim?"), which code cannot check; only a model can.
+2. **Be able to rewrite into a natural-language sentence as instructed** — that is exactly what the promise-sentence rewrite asks for;
+3. **Emit valid JSON reliably** — the three review tasks and the end-of-round plan suggestion still want a JSON verdict,
+   but that is an **additional** requirement, not the only one;
+4. **Being slower is fine, but it must not drag the session down** — a single call that times out degrades to "not reviewed", and a failing main route falls back to the fallback route.
+
+**This group has no model-selection measurement yet.** The only model-selection measurement in the repository
+(`docs/measurements/2026-11-12-model-selection-benchmark.md`) **measured extraction tasks** —
+its accuracy criterion is "valid JSON + all fields present + the grounding check passes", and the grounding check is the hard gate on the goal-card side.
+**Those readings cannot be used as selection evidence for the second pass**, so this section **states no selection conclusion with any numbers in it**.
+The default is the `deepseek-account` / `deepseek-flash` the host has configured; if you want to switch, pick by the four rules above —
+**the first one (understanding the semantics) matters most**.
+
+★ The second-pass card's main route and fallback route are **picked from DSH's model list**; the two-way
+"Source" choice (DSH configured models / custom provider) belongs to the **extraction-model card** only.
+
+**★ The table with readings above belongs to the extraction tasks only, not to the second pass.**
 
 ## What the second review says now: three verdicts + real rejection data
 
