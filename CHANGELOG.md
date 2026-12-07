@@ -25,7 +25,7 @@
 **产出信号必须由代码判**：盲测发现把判据写进提示词反而让对照组通过率从 50% 掉到 25%——
 模型在正文里看不到「有没有新文件、新读数」的证据，就把否定式清单读成了「没有产出」的暗示。
 
-### 两处修复：待答问题清单只留「还没答」的，进度条与「目标追踪」面板数字同源
+### 两处修复：待答问题清单只留「还没答」的，进度条与「目标契约」面板数字同源
 
 **① 待答问题清单现在只留「还没答」的问题。**（入口长什么样、点开是什么，见下面「输入框上方那一行」那一节。）
 
@@ -37,7 +37,7 @@
 清单里剩下的永远是「还没答」的那些。以前答完的卡不会自己走，模型说要撤销某个问题时，那张已撤销的卡也照样显示——
 你看到的问题列表跟真实的待答状态对不上。
 
-**② 「目标追踪」面板与输入框上方进度条的里程碑数 / 验收点数现在同源。**
+**② 「目标契约」面板与输入框上方进度条的里程碑数 / 验收点数现在同源。**
 
 | 你会遇到的情况 | 以前 | 现在 |
 | --- | --- | --- |
@@ -105,7 +105,7 @@
 
 这一版只加「引导与提示」—— 不改任何判定、也不改任何闸。目的是让那些**原来悄悄发生**的事，现在都有一句人话。
 
-**① 首次安装引导卡。** 第一次装上、而且抽取模型从没单独配过时，**输入框上方那一行**会出现一张卡，标题是「抽取模型现在用的是你的主模型」，正文说清它每轮都要调一次、跟着主模型跑又慢又贵、建议换成一个小模型；改法写成三步：点会话上方的「目标追踪」页签 → 点面板右上角的「设置」按钮 → 找到第二张卡「抽取模型」，选好服务商和模型后，点那张卡下面的「保存」。卡上只有一个按钮「我知道了」，点了就不再出现。它**不挡你干活**（不抢焦点、不拦输入），也**不做任何跳转** —— 路径直接写在卡片上。
+**① 首次安装引导卡。** 第一次装上、而且抽取模型从没单独配过时，**输入框上方那一行**会出现一张卡，标题是「抽取模型现在用的是你的主模型」，正文说清它每轮都要调一次、跟着主模型跑又慢又贵、建议换成一个小模型；改法写成三步：点会话上方的「目标契约」页签 → 点面板右上角的「设置」按钮 → 找到第二张卡「抽取模型」，选好服务商和模型后，点那张卡下面的「保存」。卡上只有一个按钮「我知道了」，点了就不再出现。它**不挡你干活**（不抢焦点、不拦输入），也**不做任何跳转** —— 路径直接写在卡片上。
 
 **② 设置页两条状态横幅。** 抽取模型还没单独配过时，那张卡上方提示一句；二审当前是「只用代码核对」时，二审卡上方也提示一句。
 
@@ -188,7 +188,7 @@ Measured over 158 real three-round windows: coverage 75% / 96%, false blocks 0 /
 actually dropped the control group from 50% to 25% — the model cannot see "new file / new reading" evidence
 in the body text and reads the negative checklist as a hint that there was no output.
 
-### Two fixes: the pending-question list keeps only unanswered questions, and the progress bar and the "Goal Tracking" panel share one source of truth
+### Two fixes: the pending-question list keeps only unanswered questions, and the progress bar and the "Goal Contract" panel share one source of truth
 
 **① The pending-question list now keeps only the questions you have not answered yet.** (Where the entry lives and what opens when you click it is described in the section on the row above the input box below.)
 
@@ -201,7 +201,7 @@ What is left in the list is always the set of questions still waiting for an ans
 never left on its own, and when the model said it wanted to withdraw a question, the withdrawn card kept showing
 too — the list of questions you saw did not match the real pending state.
 
-**② The "Goal Tracking" panel and the progress bar above the input box now share one source of truth for the
+**② The "Goal Contract" panel and the progress bar above the input box now share one source of truth for the
 milestone count / acceptance-item count.**
 
 | What you would see | Before | Now |
@@ -209,7 +209,7 @@ milestone count / acceptance-item count.**
 | You delete a milestone | Panel and progress bar each show their own number and disagree | **both change together** |
 | You want the numbers to agree | You had to close and reopen the panel | **no need to reopen the panel** |
 
-The milestone count / acceptance-item count now comes from one single place, so the "Goal Tracking" panel and the
+The milestone count / acceptance-item count now comes from one single place, so the "Goal Contract" panel and the
 progress bar above the input box show the same numbers.
 
 ### The row above the input box is now three segments — sync | progress | bell — and the bell opens a right-side drawer
@@ -297,7 +297,7 @@ that used to happen quietly now each carry a sentence in plain language.
 configured separately, a card appears **in the row above the input box**. Its title is 「抽取模型现在用的是你的主模型」
 (the extraction model is currently running on your main model); the body explains that it is called once every
 round, that following the main model is slow and expensive, and that a small model is worth switching to. The way
-to change it is written in three steps: click the 「目标追踪」 (goal tracking) tab above the conversation → click the
+to change it is written in three steps: click the 「目标契约」 (goal contract) tab above the conversation → click the
 「设置」 (Settings) button at the top right of the panel → find the second card 「抽取模型」 (Extraction Model), pick
 the provider and the model, then press 「保存」 (Save) under that card. The card carries a single button,
 「我知道了」 (Got it); once you press it, it does not come back. It **does not get in your way** (it takes no focus

@@ -596,7 +596,7 @@ test('★★ task-25：3 条验收、第 1 条里 2 个子里程碑只完成 1 �
 
 /**
  * ★ 界面级（2026-11-25 task-25 第 6 条）：右侧那一格的**三态** ——
- *   ① **没有目标** → 一句引导（去「目标追踪」建目标）；② 有目标 → 进度条（上一条用例）；
+ *   ① **没有目标** → 一句引导（去「目标契约」建目标）；② 有目标 → 进度条（上一条用例）；
  *   ③ **还不知道**（还没取到数）→ 仍是那句常驻说明（一个字都不少）。
  */
 test('★★ 右侧那一格的三态：没有目标 → 引导语；还不知道 → 常驻说明', async () => {
@@ -620,7 +620,7 @@ test('★★ 右侧那一格的三态：没有目标 → 引导语；还不知�
     const noGoalNodes = WALK[0](RENDER[0](noGoalHarness));
     const noGoalHints = noGoalNodes.filter((entry) => entry.node.props?.['data-role'] === 'sync-hint');
     assert.equal(noGoalHints.length, 1, '★★ 没有目标 → 右侧是那一句引导');
-    assert.equal(TEXT[0](noGoalHints[0].node), SYNC_NO_GOAL_HINT, '★★ 引导语逐字一致（去「目标追踪」建目标）');
+    assert.equal(TEXT[0](noGoalHints[0].node), SYNC_NO_GOAL_HINT, '★★ 引导语逐字一致（去「目标契约」建目标）');
     assert.equal(
         noGoalNodes.filter((entry) => entry.node.props?.role === 'progressbar').length,
         0,

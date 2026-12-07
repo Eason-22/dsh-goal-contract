@@ -295,7 +295,7 @@ import './interrupt-wiring.test.mjs';
 import './text-repeat.test.mjs';
 // ★ lane-ui2：「修改目标 / 修改里程碑」编辑区**只许内联**的源码守卫（浮层 / portal / 会话容器全禁）。
 import './lane-ui2-popover.test.mjs';
-// ★ lane-ui3：「目标追踪」面板里验收条 + 里程碑**不许渲染两遍**（卡片内一份、卡片外不许重播）。
+// ★ lane-ui3：「目标契约」面板里验收条 + 里程碑**不许渲染两遍**（卡片内一份、卡片外不许重播）。
 import './lane-ui3-dup-render.test.mjs';
 // ★ lane-ledger-count：「目标和里程碑变更台账」**不许只显示 5 条**（12 条就渲染 12 条 + 自己的滚动容器）。
 import './lane-ledger-count.test.mjs';
@@ -348,7 +348,7 @@ import './shortfall-wiring.test.mjs';
 import './shortfall-model.test.mjs';
 // ★ execdoc-sections：五节二审的**逐节对照**（缺任一节都拒 + 点名缺哪节 + 账本不留半截）+ 标题必须独占整行 + 不传 execDoc 完全不参与 —— 11 条用例。
 import './execdoc-sections.test.mjs';
-// ★ lane-panel-render-real：「目标追踪」面板的**真实账本渲染守卫**（假 React 抓不到的那类）+ 错误边界守卫 —— 5 条用例。
+// ★ lane-panel-render-real：「目标契约」面板的**真实账本渲染守卫**（假 React 抓不到的那类）+ 错误边界守卫 —— 5 条用例。
 import './lane-panel-render-real.test.mjs';
 // ★ lane-undeclared-ref：`xxxRef.current` 用到的 ref 必须真的声明过（纯静态扫描）—— 3 条用例。
 //   2026-11-26 面板整块空白的真凶就是这个：`tableRef` 从未声明 → ReferenceError。
@@ -438,7 +438,7 @@ import './interrupt-notify-onboarding.test.mjs';
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './client-onboarding-hints.test.mjs';
 import './idle-anomaly-registration.test.mjs';
-// ★★ task-177：首次引导卡**从「目标追踪」面板搬到输入框上方那一行** —— 8 条用例
+// ★★ task-177：首次引导卡**从「目标契约」面板搬到输入框上方那一行** —— 8 条用例
 //   （面板里不再渲染它 / dock 行里渲染它 / 两个按钮都写「已看过」/ 面板没挂载时给人话路径提示
 //     / 面板挂着时走面板那个动作 / 不挡干活 / 没有新增插槽注册 / 判据来自状态路由）。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。

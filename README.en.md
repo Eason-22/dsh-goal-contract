@@ -55,7 +55,7 @@ Debts left open in a long task stay on the panel; when you want to wrap up or ar
 
 ### 5. Every step is visible on the panel
 
-In the "Goal Tracking" tab on the right of the session, the top bar shows the revision count, the run state and the progress; the acceptance list has a checkbox on every entry.
+In the "Goal Contract" tab on the right of the session, the top bar shows the revision count, the run state and the progress; the acceptance list has a checkbox on every entry.
 
 The top bar's "Change Log" is an overlay: every change to the goal and the contract is in there — what changed, why it changed, what it became.
 
@@ -69,7 +69,7 @@ dsh plugin --profile <your profile name> add dsh-goal-contract
 
 Restart DSH after installing and it takes effect. The plugin has zero third-party dependencies; it only borrows DSH's own general services.
 
-**Requires DSH host 0.2.1-alpha.4 or newer to deliver the full feature set** (goal tracking panel, pending-question list, idle guard, answer write-back). On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work. The requirement is declared in `package.json` under `engines.dsh`; hosts read and enforce that field from `0.2.1-alpha.4` onward.
+**Requires DSH host 0.2.1-alpha.4 or newer to deliver the full feature set** (goal contract panel, pending-question list, idle guard, answer write-back). On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work. The requirement is declared in `package.json` under `engines.dsh`; hosts read and enforce that field from `0.2.1-alpha.4` onward.
 
 ## Five-minute start
 
@@ -77,10 +77,10 @@ Four steps and you can see it watching for you.
 
 **Step 1 · Declare the goal.**
 Just tell the AI "make this a goal, with the acceptance written as…" and it will call `goal_lifecycle` (`action:"declare"`) to lay down a contract.
-> What you'll see: a "Goal Tracking" tab appears on the right of the session; the top bar shows the revision count, the engine state and the rounds run (e.g. "1 revision · engine active · 3 rounds run").
+> What you'll see: a "Goal Contract" tab appears on the right of the session; the top bar shows the revision count, the engine state and the rounds run (e.g. "1 revision · engine active · 3 rounds run").
 
 **Step 2 · Watch the progress on the panel.**
-Open "Goal Tracking": the left column is "Goal Milestone Details", the middle column is "Outstanding Items", the right column is "Goal and Milestone Change Ledger".
+Open "Goal Contract": the left column is "Goal Milestone Details", the middle column is "Outstanding Items", the right column is "Goal and Milestone Change Ledger".
 > What you'll see: every acceptance item has a checkbox, and the card says "Done N/M".
 
 **Step 3 · Tick a milestone.**
@@ -95,13 +95,13 @@ Click "Change Log" in the top bar.
 
 **Where the settings are (the easiest thing to miss — this comes first)**
 
-There is a row of tabs at the top of the session — "Chat / Trace / Context / Crew / **Goal Tracking**" — **click the rightmost one, "Goal Tracking"**; on the page that opens, the **top right** has a "Settings" button. That is the settings area (three cards: "Extraction Model", "Second Review", "Round Control").
+There is a row of tabs at the top of the session — "Chat / Trace / Context / Crew / **Goal Contract**" — **click the rightmost one, "Goal Contract"**; on the page that opens, the **top right** has a "Settings" button. That is the settings area (three cards: "Extraction Model", "Second Review", "Round Control").
 
-> **Prerequisite**: the "Goal Tracking" tab only appears once this session **has a goal**. In a session with no goal yet, that spot shows a single "No goal yet" button — declare a goal first (step 1 above) and the tab shows up.
+> **Prerequisite**: the "Goal Contract" tab only appears once this session **has a goal**. In a session with no goal yet, that spot shows a single "No goal yet" button — declare a goal first (step 1 above) and the tab shows up.
 
-The panel lives in the "Goal Tracking" tab on the right of the session. There is exactly one top-level tab and no sub-tabs inside it.
+The panel lives in the "Goal Contract" tab on the right of the session. There is exactly one top-level tab and no sub-tabs inside it.
 
-**Top bar** (the strip at the very top of the "Goal Tracking" page): two buttons on the left — "Goal Execution Doc" (opens the execution doc for this goal) and "Change Log" (an overlay); in the middle, the one-line goal, the run state and the progress (Done N/M); **on the right, "Settings"**.
+**Top bar** (the strip at the very top of the "Goal Contract" page): two buttons on the left — "Goal Execution Doc" (opens the execution doc for this goal) and "Change Log" (an overlay); in the middle, the one-line goal, the run state and the progress (Done N/M); **on the right, "Settings"**.
 
 **Three-column dashboard**:
 
@@ -145,7 +145,7 @@ The panel lives in the "Goal Tracking" tab on the right of the session. There is
 Right above the input box there is a row of the plugin's own, three segments: **sync button | progress bar | bell**.
 
 - **Sync button** — syncs this goal to the DSH native goal; before it is synced the button reads "已创建目标，点此开启同步".
-- **Progress bar** — the bar in the middle segment plus one reading, `N/M done`, same source as the "Goal Tracking" panel; the sync button on the left carries a separate two-part reading, `N/M items · K/L points` (items + milestones).
+- **Progress bar** — the bar in the middle segment plus one reading, `N/M done`, same source as the "Goal Contract" panel; the sync button on the left carries a separate two-part reading, `N/M items · K/L points` (items + milestones).
 - **Bell** — the entry for pending questions. Collapsed it reads "查看待你回答的模型提问（还有 N 个）"; once everything is answered it reads "待答问题（已全部回答）" — the bell stays, but no number is shown.
 
 Clicking the bell opens a **right-side drawer**: the list of questions on the left, the current one's details on the right, the submit button at the bottom.
@@ -297,7 +297,7 @@ is caught by the code fallback (grounding check / missing fields / invalid JSON 
 - **Only two backends are kept** (these are the two options on the **"Source" row of the extraction-model card**):
   - **`dsh-builtin`** (including SiliconFlow's free models) — works out of the box;
   - **`local-model`** — custom provider / local weights (**the host must also have a credential for that provider**).
-- **Where to change it**: sidebar "目标追踪" (goal tracking) → the "设置" (Settings) button at the top right of the dashboard → the standalone "**Extraction Model**" card (the UI labels are Chinese only: the card is titled 「抽取模型」, tagged 「独立功能」) → the "**Source**" row (「来源」).
+- **Where to change it**: sidebar "目标契约" (goal contract) → the "设置" (Settings) button at the top right of the dashboard → the standalone "**Extraction Model**" card (the UI labels are Chinese only: the card is titled 「抽取模型」, tagged 「独立功能」) → the "**Source**" row (「来源」).
 - **Where it lands**: an **independent entry** in the plugin config (`routeExtract`), which does **not overwrite** the second-pass group
   (provider / model / fallback).
 - **Old configs need no change**: an old config without this entry **automatically follows the second-pass main model**, and works just as well.
@@ -305,7 +305,7 @@ is caught by the code fallback (grounding check / missing fields / invalid JSON 
 - **Failures are always silent**: model unavailable / timeout / invalid JSON → that round **writes no card and no queue entry**
   (the previous result is kept, and the panel keeps showing the last card) — **it never throws and never writes dirty data**.
 
-★ **A guidance card on the first install**: as long as the extraction model has never been configured separately, a card appears **in the row above the input box**. It says that the extraction model is currently running on your main model — slow and expensive, and a small model is worth switching to — and it spells out the way to change it in three steps (click the 「目标追踪」 (goal tracking) tab above the conversation → click the 「设置」 (Settings) button at the top right of the panel → find the second card 「抽取模型」 (Extraction Model), pick the provider and the model, then press 「保存」 (Save) under that card). The card carries a single button, 「我知道了」 (Got it); once you press it, it does not come back. It does not take focus, does not block your input, and it **does not navigate anywhere** — the path is written on the card itself.
+★ **A guidance card on the first install**: as long as the extraction model has never been configured separately, a card appears **in the row above the input box**. It says that the extraction model is currently running on your main model — slow and expensive, and a small model is worth switching to — and it spells out the way to change it in three steps (click the 「目标契约」 (goal contract) tab above the conversation → click the 「设置」 (Settings) button at the top right of the panel → find the second card 「抽取模型」 (Extraction Model), pick the provider and the model, then press 「保存」 (Save) under that card). The card carries a single button, 「我知道了」 (Got it); once you press it, it does not come back. It does not take focus, does not block your input, and it **does not navigate anywhere** — the path is written on the card itself.
 
 **JEV is not adopted**: the free channel (classifier.dev) and Laya self-hosting were both checked,
 but an independent evaluation put it at **62.6% on the phishing-email task, while regex rules got 91.8%** —

@@ -126,7 +126,7 @@ test('★ 启动：模块导出 inject / apply 形状', () => {
   assert.equal(typeof mod.apply, 'function');
 });
 
-test('★ 回归：inject 里**不**有 uiWorkspace（2026-11-06 线上「目标追踪」页签消失的根因）', () => {
+test('★ 回归：inject 里**不**有 uiWorkspace（2026-11-06 线上「目标契约」页签消失的根因）', () => {
   const captured = loadArtifact();
   const mod = captured.factory(fakeRequire);
   assert.ok(!mod.inject.includes('uiWorkspace'), 'inject 是硬依赖声明，宿主拿不到 uiWorkspace 时插件就不 activate');
@@ -151,7 +151,7 @@ test('★ 回归：宿主没有 uiWorkspace → apply 照样成功、「目标�
   };
   const ctx = cordisLikeCtx(services, mod.inject);
   assert.doesNotThrow(() => mod.apply(ctx), '宿主没有 uiWorkspace 时也不能抛（否则插件不 activate、页签消失）');
-  assert.ok(injections.includes('conversation.view'), 'conversation.view 照常注入 → 「目标追踪」页签照常出现');
+  assert.ok(injections.includes('conversation.view'), 'conversation.view 照常注入 → 「目标契约」页签照常出现');
   assert.ok(registrations.length > 0, '页签照常注册');
 });
 

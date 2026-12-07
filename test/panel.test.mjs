@@ -151,7 +151,7 @@ const ENTRIES = [
 
 test('选项卡常量：id / label / order / 路由路径', () => {
   assert.equal(GOAL_TAB_ID, 'dsh-goal-contract');
-  assert.equal(GOAL_TAB_LABEL, '目标追踪');
+  assert.equal(GOAL_TAB_LABEL, '目标契约');
   assert.ok(GOAL_TAB_ORDER > 30, '排在已装插件（context 20 / fleet 30）之后');
   assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-contract/state');
 });
@@ -248,9 +248,9 @@ test('注册 conversation.view：name / id / order / label', () => {
   assert.ok(!registrations.some((item) => item.options.key === 'dsh-goal-contract-debts'), '没有那个键位');
 });
 
-test('★ 回归：左侧栏「欠账清单」入口**已删**（欠账清单进「目标追踪」页签的子页签）', () => {
+test('★ 回归：左侧栏「欠账清单」入口**已删**（欠账清单进「目标契约」页签的子页签）', () => {
   // ★ 用户拍板（2026-11-05）：左侧栏不再有「欠账清单」条目 —— 顶层只有一个
-  //   「目标追踪」页签，欠账清单是它里面的一个子页签。
+  //   「目标契约」页签，欠账清单是它里面的一个子页签。
   // ★ 这里同时钉住两条老坑：既不许注入 `sidebar.panellist` / `main`，
   //   也不许注入 `main.<key>`（那个插槽名根本不存在，注入了也白注入）。
   const injections = [];
@@ -399,7 +399,7 @@ test('构建产物：已落盘、非空、且与当前源码同步', () => {
   // ★ `inject` 必须同时声明 slots 和 locale：apply 里要用 locale 取选项卡名，
   //   而真 Cordis 读未声明的服务会直接抛（见文件顶部的 cordisLikeCtx 注释）。
   //   2026-11-04 这里只写了 `['slots']`，于是渲染进程条目 failed、DSH 起不来。
-  assert.match(artifact, /inject: \['slots', 'locale'\]/, '产物导出必须声明 slots 与 locale（**不要**声明 uiWorkspace：inject 是硬依赖，声明了却拿不到 → 插件不 activate → 「目标追踪」页签消失）');
+  assert.match(artifact, /inject: \['slots', 'locale'\]/, '产物导出必须声明 slots 与 locale（**不要**声明 uiWorkspace：inject 是硬依赖，声明了却拿不到 → 插件不 activate → 「目标契约」页签消失）');
   assert.match(artifact, /apply\(ctx\)/, '产物导出必须带 apply');
   // 只看**代码**，不看注释：注释里会引用「ctx.locale 会抛」这句话，不该被当成代码命中。
   const codeOnly = artifact
@@ -2421,12 +2421,12 @@ test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕�
 //
 // ★ 用户拍板三件事：
 //   ① 包名 / 页签 id / 槽位 id / 路由前缀全改新名；
-//   ② 页签叫「目标追踪」（原来的「目标」太泛，看不出这一页是看有没有跑偏）；
+//   ② 页签叫「目标契约」（原来的「目标」太泛，看不出这一页是看有没有跑偏）；
 //   ③ 按钮文案改成「追踪目标设为本会话目标」，旁边加一行常驻说明。
 // ★ 状态目录也一起改：默认写新目录，旧目录**只读**（36 组历史账本在那儿）。
 
-test('★ 改名：页签 label 逐字等于「目标追踪」，id / 路由前缀都是新名', () => {
-  assert.equal(GOAL_TAB_LABEL, '目标追踪');
+test('★ 改名：页签 label 逐字等于「目标契约」，id / 路由前缀都是新名', () => {
+  assert.equal(GOAL_TAB_LABEL, '目标契约');
   assert.equal(GOAL_TAB_ID, 'dsh-goal-contract');
   assert.equal(STATE_ROUTE_PATH, 'api/dsh-goal-contract/state');
   assert.equal(MODEL_CATALOG_ROUTE_PATH, 'api/dsh-goal-contract/model-catalog');
@@ -2446,7 +2446,7 @@ test('★ 改名：按钮文案逐字等于「已创建目标，点此开启同�
 test('★ 改名：按钮旁常驻一行 11px 灰色说明（不依赖 tooltip）', () => {
   assert.equal(
     SYNC_BUTTON_HINT,
-    '打开后，底部的『进行中目标』会跟随目标追踪内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒',
+    '打开后，底部的『进行中目标』会跟随目标契约内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒',
   );
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),

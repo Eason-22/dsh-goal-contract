@@ -31,7 +31,7 @@
 export const GOAL_TAB_ID = 'dsh-goal-contract';
 
 /** 选项卡名（中文）。 */
-export const GOAL_TAB_LABEL = '目标追踪';
+export const GOAL_TAB_LABEL = '目标契约';
 
 /**
  * 选项卡排序。原生三个选项卡在前，已装插件用 20（context）/ 30（fleet），
@@ -2174,8 +2174,8 @@ export const ONBOARDING_ACK_LABEL = '我知道了';
  */
 export const ONBOARDING_STEPS = Object.freeze([
     Object.freeze({
-        text: '点会话上方的「目标追踪」页签',
-        bold: Object.freeze(['「目标追踪」']),
+        text: '点会话上方的「目标契约」页签',
+        bold: Object.freeze(['「目标契约」']),
     }),
     Object.freeze({
         text: '点面板右上角的「设置」按钮',
@@ -4346,7 +4346,7 @@ export const SYNC_BUTTON_STATES = {
         state: 'no-goal',
         icon: 'warn',
         text: '未创建目标',
-        aria: '本会话还没有目标或里程碑，先在「目标追踪」里声明目标，再回来开启同步',
+        aria: '本会话还没有目标或里程碑，先在「目标契约」里声明目标，再回来开启同步',
         localeKey: 'sync.nogoal',
     },
     synced: {
@@ -4415,7 +4415,7 @@ export const SYNC_BUTTON_STATES = {
  *
  * ★ 文案逐字固定（测试按字断言）：写错一个字就是假红/假绿。
  */
-export const SYNC_BUTTON_HINT = '打开后，底部的『进行中目标』会跟随目标追踪内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒';
+export const SYNC_BUTTON_HINT = '打开后，底部的『进行中目标』会跟随目标契约内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒';
 
 /**
  * 「本会话还没有目标」时的**引导语**（task-25 第 6 条）。
@@ -4423,7 +4423,7 @@ export const SYNC_BUTTON_HINT = '打开后，底部的『进行中目标』会�
  * ★ 用户原话：「在创建目标和里程碑前，这个『追踪目标为本会话目标』按钮改成『未创建目标』。」
  *   这一态**不许假装能同步**：按钮写「未创建目标」，旁边这句话说清下一步该干什么。
  */
-export const SYNC_NO_GOAL_HINT = '本会话还没有目标：先在「目标追踪」页签里声明目标和里程碑，再回来点这个按钮开启同步。';
+export const SYNC_NO_GOAL_HINT = '本会话还没有目标：先在「目标契约」页签里声明目标和里程碑，再回来点这个按钮开启同步。';
 
 /**
  * 「数据源不可用」提示（拿不到宿主投影 `goalContract` 时显示）。
@@ -9809,7 +9809,7 @@ export function createGoalTabs(React) {
             h('div', {
                 'data-role': 'goal-tabbar',
                 role: 'tablist',
-                'aria-label': '目标追踪',
+                'aria-label': '目标契约',
                 style: {
                     display: 'flex',
                     alignItems: 'center',
