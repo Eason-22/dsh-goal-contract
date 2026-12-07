@@ -1,0 +1,64 @@
+name: Release
+
+# 触发方式：**发布 GitHub Release** 那一刻跑（草稿不触发，点 Publish 才触发）。
+# ★ 这份文件的**文件名**（publish.yml）要原样填到 npmjs.com 的「Trusted publishing」里 ——
+#   npm 就是靠「仓库 + 这个文件名」认我们的身份；改名 = 信任关系失效。
+on:
+  release:
+    types: [published]
+
+# ★ OIDC 必需：id-token: write（让 GitHub 签发一次性身份令牌）。
+#   contents: read 只是检出代码。**不需要任何 NPM_TOKEN。**
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: publish to npm
+    # ★ 必须是 GitHub 托管的 runner（self-hosted 不支持可信发布）。
+    runs-on: ubuntu-latest
+    env:
+      # 与 ci.yml 同一口径：runner 默认 UTC，开发机是 +08:00。
+      TZ: UTC
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm for trusted publishing
+        # ★ 可信发布要求 npm CLI >= 11.5.1（Node >= 22.14.0）。
+        run: npm install -g "npm@^11.5.1"
+
+      - name: Install dependencies
+        # 本仓库没有 lock 文件（见 ci.yml 的说明），所以用 npm install 而不是 npm ci。
+        run: npm install --no-audit --no-fund
+
+      - name: Build client bundle
+        # 必须先构建再测试：test/ 里有测试真的去执行 dist/client.js，
+        # 源码改了没重建 → 源哈希对不上 → 会失败。
+        run: npm run build:client
+
+      - name: Run the test suite
+        # 不绿就停：这一步的退出码就是结论。
+        run: node scripts/ci-run-tests.mjs
+
+      - name: Tag must match package.json
+        # 标签与包版本对不上就停 —— 防止「发出去的号」和「仓库里的号」不是同一个。
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          PKG="v$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::Release tag $TAG does not match package version $PKG"
+            exit 1
+          fi
+
+      - name: Publish to npm
+        # ★ 不带任何令牌：npm 用这次运行的 OIDC 身份换一次性发布凭证。
+        run: npm publish --access public --provenance

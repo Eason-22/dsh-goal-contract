@@ -21,12 +21,15 @@
 
 ### 1.1 目录布局：源码在 `src/`，不在 `lib/`
 
+> ⚠ **下面这棵树是 2026-11-03 第一天的骨架**，只为说明「为什么源码放 `src/`」。
+> 现在的目录结构见 `README.md` 与 `docs/implementation-notes.md` 第十五节。
+
 ```
 plugins/dsh-goal-contract/
 ├─ package.json          # 包元数据（入口走 exports["."] → ./src/index.js）+ scripts.test
 ├─ cordis.patch.yml      # 组合层声明（insert 一行）
 ├─ src/
-│  └─ index.js           # Cordis 插件入口（骨架：只注册占位服务）
+│  └─ index.js           # Cordis 插件入口（第一天那版只注册占位服务）
 ├─ test/
 │  ├─ index.js           # 入口垫片（node --test <目录> 需要它）
 │  └─ smoke.test.mjs     # 冒烟用例
@@ -98,7 +101,7 @@ Node 侧不受影响：有 `exports` 时 `main` 本来就不参与解析（工�
 
 - 台账只追加，不删改 —— 事后能完整回答「谁在什么时候把契约改成了什么、依据是什么」；
 - 每条记录带：时间、动作类型（声明 / 修订 / 确认）、变更前后、**理由（reason 必填）**；
-- 修订没有理由就**不算数**（`goal_amend` 强制 `reason`）——
+- 修订没有理由就**不算数**（`goal_contract(action:"amend")` 强制 `reason`）——
   「无理由改目标」本身就是一条漂移硬信号；
 - 当前契约是台账的**投影**：由台账重放得出，不另存一份「当前值」，
   避免两份真相对不上。
@@ -139,8 +142,13 @@ Node 侧不受影响：有 `exports` 时 `main` 本来就不参与解析（工�
 
 | 批次 | 内容 | 模型开销 |
 | --- | --- | --- |
-| **批次一** | 仓库骨架、契约存储、append-only 变更台账、确定性漂移规则、工具与守卫（`goal_declare` / `goal_amend` / `goal_ack` / `goal_history`）、会话上方「目标」选项卡、文档 | **不花钱**（全是确定性规则） |
+| **批次一** | 仓库骨架、契约存储、append-only 变更台账、确定性漂移规则、工具与守卫（现名：`goal_contract` / `goal_item` / `goal_lifecycle` / `goal_claim` / `goal_query` / `goal_todo` / `goal_ask`）、会话上方「目标」选项卡、文档 | **不花钱**（全是确定性规则） |
 | **批次二** | LLM 评审（软信号漂移判断） | 花钱，**默认关**（要显式开启才走模型） |
+
+> **工具名的来历（老名字什么时候没的）**：批次一当时对外是 `goal_declare` / `goal_amend` / `goal_ack` / `goal_history` 等老名字；
+> **0.2.13（2026-12-02）把它们合并成 6 个入口**（`goal_contract` / `goal_item` / `goal_lifecycle` / `goal_claim` / `goal_query` / `goal_todo`），
+> **0.3.0 再加上 `goal_ask`** ⇒ 现在 `src/` 下 `name: 'goal_*'` 一共 **7 个**。
+> 老名字只留在注释里的历史/合并说明与 `test/` 夹具中，**不再对外暴露**（`src/tools.js` 的 `GOAL_TOOL_NAMES_VISIBLE`）。
 
 批次一的原则：**能靠规则判的，绝不花钱去问模型**。
 批次二的软信号默认关，是为了保证「不开启就零开销、零模型依赖」。

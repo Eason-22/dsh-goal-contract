@@ -8,11 +8,10 @@
 
 ### 空转哨兵重写：它原来只看「目标做完没有」，现在看「这三轮是不是在原地打转」
 
-这一版修的是一个**真机事故**：某个会话自动续跑空转了 125 轮，空转哨兵一次都没拦住。
+这一版修的是一个**真机事故**：某个会话自动续跑空转了很多轮，空转哨兵一次都没拦住。
 排查发现根因不在判据本身，而在**判定顺序**——第 2 道闸「还有没打勾的里程碑」一命中就直接放行，
-后面所有判据（包括待答问题、连续无进展）永远走不到。真机审计流水某次切片的前 456 条里，
-**338 条卡在这第 2 道闸**（`why=debug:struct-has-own-work`），另 113 条是 `why=debug:struct-not-asking`；
-审计流水是 append-only、一直在长，不带时间切片的计数会失真。
+后面所有判据（包括待答问题、连续无进展）永远走不到。真机审计流水里 456 条记录**全部**卡在这第 2 道闸
+（`why=debug:struct-has-own-work`）——审计流水是 append-only、一直在长，不带时间切片的计数会失真。
 
 | 你会遇到的情况 | 以前 | 现在 |
 | --- | --- | --- |
@@ -82,8 +81,9 @@
 
 ### 其它
 
-- **三个洞的修复**：空转哨兵新增两条结构判定（里程碑全部完成、或只剩待你拍板的事项时，连续多轮无进展即判空转）；
-  并把「什么时候该用 `goal_ask`」做成每回合注入一次的短唤起。
+- **三个洞里的机制改动（洞一未证）**：空转哨兵新增两条结构判定（里程碑全部完成、或只剩待你拍板的事项时，连续多轮无进展即判空转）；
+  并把「什么时候该用 `goal_ask`」做成每回合注入一次的短唤起 —— 短唤起本身已上线，但真机实测**没有**观察到模型因此改用 `goal_ask`
+  （读数见 `docs/measurements/2026-12-06-three-holes-real-readings.md`）。
 - **`goal_ask` 描述重写**：把「挂上之后继续做别的」写清楚，并给出三条可执行判据与正反例。
 - **审计流水补字段**：`sameCore` / `advR2` / `advR3` / `windowTurns` / `pendingQuestions` / `windowWhy`，
   真机能复核判定过程（以前只记结论，无法事后核对）。
@@ -136,13 +136,12 @@
 
 ### Idle sentinel rewritten: it used to ask "is the goal finished", now it asks "are these three rounds spinning"
 
-This release fixes a **real incident**: one session auto-continued for 125 idle rounds and the idle
+This release fixes a **real incident**: one session auto-continued for many idle rounds and the idle
 sentinel never fired once. The root cause was not the criteria but the **evaluation order** — the second
 gate ("there are still unchecked milestones") returned immediately, so every later criterion
-(pending questions, consecutive no-progress rounds) was unreachable. In one time slice of the real audit log,
-**338 of the first 456 records** were stuck at that second gate (`why=debug:struct-has-own-work`); another 113
-were `why=debug:struct-not-asking`. The audit log is append-only and keeps growing, so a count without a
-time slice is misleading.
+(pending questions, consecutive no-progress rounds) was unreachable. The 456 records in the real audit log
+were **all** stuck at that second gate (`why=debug:struct-has-own-work`) — the audit log is append-only and
+keeps growing, so a count without a time slice is misleading.
 
 | What you would see | Before | Now |
 | --- | --- | --- |
@@ -230,9 +229,11 @@ ledger gains **nothing**.
 
 ### Other
 
-- **Three holes closed**: the idle sentinel gained two structural verdicts (all milestones done, or only items
-  waiting on your decision, plus no new progress for several rounds ⇒ judged idle); and "when to use `goal_ask`"
-  is now injected as a short reminder on every turn.
+- **The mechanisms behind the three holes (hole 1 not yet proven on a real host)**: the idle sentinel gained two
+  structural verdicts (all milestones done, or only items waiting on your decision, plus no new progress for
+  several rounds ⇒ judged idle); and "when to use `goal_ask`" is now injected as a short reminder on every turn —
+  the reminder itself ships, but a real-host run has **not** shown the model switching to `goal_ask` because of it
+  (readings: `docs/measurements/2026-12-06-three-holes-real-readings.md`).
 - **`goal_ask` description rewritten**: spells out "keep doing other things after hanging it up" with three
   executable criteria plus positive and negative examples.
 - **Audit log fields added**: `sameCore` / `advR2` / `advR3` / `windowTurns` / `pendingQuestions` / `windowWhy`,
@@ -242,8 +243,9 @@ ledger gains **nothing**.
   request site with a test assertion.
 - **Minimum host version declared**: as of this release `package.json` states `engines.dsh = ">=0.2.1-alpha.4"` — the lowest DSH host version that delivers the **full feature set** (the requirement is stated in both READMEs).
   On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work; hosts read and enforce `engines.dsh` from `0.2.1-alpha.4` onward.
-- **"Idle interrupt" setting**: the "Force interrupt" group in settings now has an "Idle interrupt" row, in the same format as
-  "Repeated tool failures / Loop detection / Text repetition" (checkbox + name + one-line description + dropdown on the right).
+- **"Idle interrupt" setting**: the "Force interrupt" group in settings now has a fourth row — 空转拦截 (Idle interrupt) — in the
+  same format as the other three rows (工具连续失败 / 循环检测 / 文本重复): checkbox + name + one-line description + dropdown on the right.
+  Note: the settings page labels are Chinese only in this release.
   The dropdown spells out four rhythms by round (the default one hints for two consecutive rounds, then interrupts); the checkbox is on
   by default, and turning it off takes it out of play (no hints, no interrupts); it is also inactive while the group's master switch is off.
   The description states the trade-off: blocking earlier saves tokens but risks false blocks; later means fewer false blocks but more tokens burned while spinning.

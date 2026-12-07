@@ -36,7 +36,7 @@ export function normalizeDelta(text) {
 | textRepeat 的 `session/event` 接线（**命中时 `agent.cancel` 绝不被调用**——2026-11-27 口径翻转后的**反面记录**） | `node --test test/text-repeat.test.mjs` | **17 / 17 pass**（接线 ①~⑤；四处 `agent.cancel` 断言**全是 `calls.length === 0`**） |
 | 轮次控制的配置 / 指纹 / 判定 / 文案 | `node --test test/stuck.test.mjs` | **9 / 9 pass** |
 | pre-execute 拒绝路径（`toolFail` / `loop`，**不是 textRepeat**）+ `interruptDenyText` **文案逐字** | `node --test test/interrupt-wiring.test.mjs` | **10 / 10 pass** |
-| 全量回归 | `node test/index.js` | **1798 / 1798 / 0**（**这是 2026-11-28 当时的读数**；撰写时为 1774。当前仓里 `test/` 下有 **185** 个 `*.test.mjs`、`test/index.js` 里有 **191** 条 `import`——单本不跑全量，只给结构证据） |
+| 全量回归 | `node test/index.js` | **1798 / 1798 / 0**（**这是 2026-11-28 当时的读数**；撰写时为 1774。当前仓里 `test/` 下的 `*.test.mjs` 数量以 `ls test/*.test.mjs | wc -l` **现查为准**、`test/index.js` 里的 import 条数以 `grep -c "^import" test/index.js` **现查为准**——单本不跑全量，只给结构证据） |
 
 **前 35 条**（18 + 17）覆盖了：阈值边界、规范化（空白折叠）、空 delta 不计数、
 `Infinity`（关闭态）不被兜底成默认值、「会话没有停」的提示（接线 ①~⑤ 断言绝不 cancel、回合正常收尾）。

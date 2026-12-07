@@ -12,7 +12,7 @@ npm run build:client      # 这一步不能省，有 5 个测试要读 dist/clie
 npm test
 ```
 
-跑完你会看到一千八百多个测试。**注意：不要只看 `pass` / `fail` 那几行，要看进程退出码。**
+跑完你会看到全部用例跑完的输出（用例条数会随增删漂移，以 `node --test test/` 的实跑输出为准）。**注意：不要只看 `pass` / `fail` 那几行，要看进程退出码。**
 
 这个项目踩过这个坑：`node --test` 会把模块顶层的错误捕获成 uncaughtException，之后照样打印 `pass N / fail 0`。所以：
 

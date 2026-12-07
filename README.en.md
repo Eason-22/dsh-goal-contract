@@ -41,6 +41,8 @@ There is one more gate, and it watches something different from tool calls: an *
 
 ★ The guard judges in **two layers**: first **structurally** (milestone progress + pending questions + the last round's text); when the structure points to idle, the model gets the last word. When the structure says "there's still work", it also runs a **window judgment over the last 3 rounds** (the three rounds say the same core thing, and the last two produced no forward progress). If the model is unavailable, times out, or returns something that isn't JSON, it is judged "**not idle**" every time (better to miss than to stop wrongly — a wrong stop kills a session that is still working).
 
+★ **Rhythm**: with the default level, the 3rd consecutive idle round gets **one hint**, the 4th gets **a second hint**, and the 5th **parks the goal** until you are back; after a block it can block **at most once every 8 rounds**. The level is configurable on the panel's "Settings" page (see "The 'Idle intercept' row on the panel" at the end of the "Configuration options" section).
+
 ### 4. You won't come back to "an idea nobody wrote down"
 
 Every word you say gets filed: what fits an acceptance item gets attached to it, what doesn't go into "Outstanding Items", and **your exact words are always kept** — never rewritten into the model's own paraphrase.
@@ -137,7 +139,7 @@ The panel lives in the "Goal Tracking" tab on the right of the session. There is
 Right above the input box there is a row of the plugin's own, three segments: **sync button | progress bar | bell**.
 
 - **Sync button** — syncs this goal to the DSH native goal; before it is synced the button reads "已创建目标，点此开启同步".
-- **Progress bar** — a bar plus a two-part reading (`N items · M points` and `N/M done`), same source as the "Goal Tracking" panel.
+- **Progress bar** — the bar in the middle segment plus one reading, `N/M done`, same source as the "Goal Tracking" panel; the sync button on the left carries a separate two-part reading, `N/M items · K/L points` (items + milestones).
 - **Bell** — the entry for pending questions. Collapsed it reads "查看待你回答的模型提问（还有 N 个）"; once everything is answered it reads "待答问题（已全部回答）" — the bell stays, but no number is shown.
 
 Clicking the bell opens a **right-side drawer**: the list of questions on the left, the current one's details on the right, the submit button at the bottom.
@@ -195,7 +197,7 @@ Want to change the behavior? Start with this table — every option has a defaul
 | `stuck.action` | one of three | `research-after` | What is forced after being stuck: `report-only` = stop and report / `research` = go research / `research-after` = research, then report |
 | `shortfall.threshold` | integer | `3` | The threshold for the round-count **soft hint** (min 1, max 10): after a few bad rounds in a row you get one reminder |
 
-★ **`stuck.*` is a hard gate, `shortfall.*` is a soft hint** — these two rows plus `stuck.action` are the **underlying mechanism behind the three "round control" items on the panel's "Settings" page** (what the panel changes is written into the plugin's own config file and takes priority over the options here).
+★ **`stuck.*` is a hard gate, `shortfall.*` is a soft hint** — `stuck.*` / `shortfall.*` are the plugin's own config options; on the panel only the **soft-hint count** maps directly onto `shortfall.threshold`, while `stuck.threshold` / `stuck.action` no longer have any control on the panel and can only be changed through the config (what the panel changes is written into the plugin's own config file and takes priority over the options here).
 
 How `maxGoalRounds` is interpreted:
 
@@ -216,6 +218,13 @@ How to change it: override the `config` section in the composition layer under `
 
 It takes effect after you **restart DSH** (the config is read once at mount time).
 You can check it on a real machine: after creating or changing a goal, the `maxGoalRounds` returned by the DSH native goal is the configured value.
+
+### The "Idle intercept" row on the panel
+
+In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Consecutive tool failures" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it).
+
+- **Checkbox**: the idle intercept's **own switch**, on by default. **Unchecking it stops even the hints** (not just the block) — it is a separate thing from the `idle.stop` config option (that one only turns off the block and keeps the hints).
+- **Dropdown on the right**: four round-based levels — "Hint on rounds 2/3, block on round 4", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the semantic window is always the last 3 rounds).
 
 ## If you want to switch models: measured reference
 
@@ -272,7 +281,7 @@ is caught by the code fallback (grounding check / missing fields / invalid JSON 
   key to configure, no account to sign up for).
 - **Why this one**: in the table above it has the **highest accuracy (83%) and the lowest latency (827ms)**, and it isn't a reasoning model
   (so thinking can be turned off → 20× faster).
-- **Where to change it**: panel "Settings" page → the "Second-Pass Review Settings" card has one more row, "**Route extraction model**".
+- **Where to change it**: panel "Settings" page → the standalone "**Extraction Model**" card (the UI labels are Chinese only: the card is titled 「抽取模型」, tagged 「独立功能」) → the "**Source**" row (「来源」).
   Two sources to choose from: **DSH configured models** (both provider and model are picked from **DSH's model list**, **nothing hard-coded**)
   / **local model** (local weights that aren't in the list → type the provider and model name in by hand).
 - **Where it lands**: an **independent entry** in the plugin config, which does **not overwrite** the second-pass group
@@ -337,7 +346,7 @@ These are the things it can't do — better to say them up front than to find ou
 | Mechanism | Default threshold | Hardness | What happens after it fires |
 |---|---|---|---|
 | Loop detection | 3 | **Truly hard** | Refuses that one call outright; changing the approach gets you through (it is not a permanent ban) |
-| Stuck detection | 2 | Stops one round | It gets an instruction to change approach (stop and report / go research / research then report) |
+| Stuck detection | 2 | Injects an instruction | It injects a mandatory instruction (stop and report / go research / research then report) + files a debt; it does **not** refuse tool calls |
 | Consecutive tool failures | 6 | **Truly hard** | Refuses that one call outright; changing the approach gets you through |
 | Repeated text | 30 | Stops one round | Same |
 | Round soft hint | 3 | **Purely soft** | Reminds only, doesn't block |

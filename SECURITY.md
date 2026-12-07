@@ -4,6 +4,7 @@
 
 | Version | Supported |
 |---|---|
+| `0.3.x` | Yes |
 | `0.2.x` | Yes |
 | `< 0.2` | No |
 
@@ -34,7 +35,7 @@ When in doubt, report it privately and we will figure out the classification tog
 
 ### 支持哪些版本
 
-`0.2.x` 支持；`0.2` 以前的版本不再维护。
+`0.3.x` 与 `0.2.x` 支持；`0.2` 以前的版本不再维护。
 
 ### 怎么报告安全问题
 

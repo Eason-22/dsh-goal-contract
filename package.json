@@ -2,7 +2,7 @@
   "name": "dsh-goal-contract",
   "version": "0.3.0",
   "type": "module",
-  "description": "Helps keep an AI agent's goal under control while you are away. It cannot silently change the goal, completing a milestone needs a real command exit code, and it stops on repeated failures, loops or text repetition instead of grinding all night.",
+  "description": "DSH plugin that keeps an AI agent goal under control while you are away: questions go into a pending list instead of blocking you, milestones need a real command exit code, and it stops idle loops, repeated failures and text repetition.",
   "license": "MIT",
   "exports": {
     ".": "./src/index.js",
