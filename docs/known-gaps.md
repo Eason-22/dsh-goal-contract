@@ -169,7 +169,7 @@ grep -n "expandedPaths\|syncBusy\|syncError\|copyHint" src/client.js
 2. 把 `interrupt.textRepeat.max` 改成 **3**（下拉框只有 3/6/10… 这些档位，设 2 会回落到 3）。
    **用 Node 写**（`fs.writeFileSync` + `JSON.stringify`），**不要用 PowerShell** —— 带 BOM 会让宿主起不来（见 AGENTS 第 10 节）。
    写完先 `JSON.parse` 验一遍，通过才继续。
-3. 重启 DSH（`continuum_restart`）—— `stuckState` 是**启动时**读的，改文件不重启不生效。
+3. 重启 DSH（`continuum_apply`）—— `stuckState` 是**启动时**读的，改文件不重启不生效。
 4. 让模型连续输出重复内容（例如「请连续输出 15 遍『好。』」）→ 命中后回合以 `completed` 收尾，
    并注入一条 `source: system` 的说明（文案见 `src/index.js` 的 `onBreak`，关键词「【轮次控制】刚才那段输出被判定为**连续重复**」）。
 5. **判据三条，缺一不算过**：
