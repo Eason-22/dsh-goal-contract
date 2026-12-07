@@ -93,9 +93,15 @@ Click "Change Log" in the top bar.
 
 ## How to read the panel
 
+**Where the settings are (the easiest thing to miss — this comes first)**
+
+There is a row of tabs at the top of the session — "Chat / Trace / Context / Crew / **Goal Tracking**" — **click the rightmost one, "Goal Tracking"**; on the page that opens, the **top right** has a "Settings" button. That is the settings area (three cards: "Extraction Model", "Second Review", "Round Control").
+
+> **Prerequisite**: the "Goal Tracking" tab only appears once this session **has a goal**. In a session with no goal yet, that spot shows a single "No goal yet" button — declare a goal first (step 1 above) and the tab shows up.
+
 The panel lives in the "Goal Tracking" tab on the right of the session. There is exactly one top-level tab and no sub-tabs inside it.
 
-**Top bar**: two buttons on the left — "Goal Execution Doc" (opens the execution doc for this goal) and "Change Log" (an overlay); in the middle, the one-line goal, the run state and the progress (Done N/M); on the right, "Settings".
+**Top bar** (the strip at the very top of the "Goal Tracking" page): two buttons on the left — "Goal Execution Doc" (opens the execution doc for this goal) and "Change Log" (an overlay); in the middle, the one-line goal, the run state and the progress (Done N/M); **on the right, "Settings"**.
 
 **Three-column dashboard**:
 
