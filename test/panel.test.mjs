@@ -898,7 +898,7 @@ test('★★ t32：二审保存成功后，面板显示刚保存的值（不是�
 //     ③ 点「加上大模型复核」→ 请求体里带 enabled:true ④ 面板状态回写成「已启用」
 //     ⑤ 重画之后**仍然是选中的那一项**（不是「看起来像选中了」）
 //     ⑥ 那个老勾选框**一个都不许剩**（data-role='critic-enabled' 计数必须为 0）
-test('★★★ task-7/task-12：设置页「审法」二选一点下去要真的存到服务端（不是一闪就没）', async () => {
+test('★★★ task-7/task-12 → task-182：设置页「审法」二选一**点一下只改草稿（不发请求）**，点「保存」才真的存到服务端', async () => {
     const { React, states, collect, textOf, reset } = makePanelHarness({ settingsOpen: true });
     const originalFetch = globalThis.fetch;
     const sent = [];
@@ -968,14 +968,34 @@ test('★★★ task-7/task-12：设置页「审法」二选一点下去要真�
         assert.equal(codeOption.props['aria-checked'], 'true', '★ 改之前选中「只用代码核对」');
         assert.equal(modelOption.props['aria-checked'], 'false', '★ 改之前没选中「加上大模型复核」');
         // ⑥ 点「加上大模型复核」（模拟用户点一下）。
+        //   ★★ task-182（用户报障「审法点一下就自动保存」）：点选项**只改本地草稿** ——
+        //   **不许发请求**（以前点一下就直接写盘，用户还没看清就存了）。
         await modelOption.props.onClick();
         await new Promise((resolve) => { setTimeout(resolve, 0); });
-        // ⑦ 请求体里必须带 enabled:true —— 这就是以前被白名单丢掉的那个字段。
-        assert.equal(sent.length, 1, '★ 点一下要发一次「写二审设置」请求');
+        assert.equal(sent.length, 0, '★ 点一下审法选项**不许**发请求（要显式点「保存」才发）');
+        assert.equal(states[0].critic.enabled, false, '★ 没点保存之前，服务端那边一个字都不许变');
+        // ⑦ 重画一次：草稿里已经是「加上大模型复核」⇒ 选中态跟草稿走，并给一句「还没保存」。
+        reset();
+        const draftTree = createGoalPanel(React)({ sessionId: 's1' });
+        const draftOptions = collect(draftTree, 'critic-mode-option');
+        assert.equal(
+            draftOptions.find((one) => one.props['data-value'] === 'true').props['aria-checked'],
+            'true',
+            '★ 草稿选了「加上大模型复核」⇒ 界面上它就是选中的',
+        );
+        assert.equal(
+            collect(draftTree, 'critic-mode-dirty-hint').length,
+            1,
+            '★ 改了还没保存 ⇒ 卡片里要说一句（别让用户以为已经生效了）',
+        );
+        // ⑧ 点「保存」⇒ 这才发请求（请求体里必须带 enabled:true）。
+        await collect(draftTree, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 1, '★ 点「保存」才发一次「写二审设置」请求');
         assert.equal(sent[0].enabled, true, '★ 请求体里必须带 enabled:true（以前被丢掉 → 选上又被重画回去）');
-        // ⑧ 服务端回带 enabled:true → 面板状态回写成「已启用」。
+        // ⑨ 服务端回带 enabled:true → 面板状态回写成「已启用」。
         assert.equal(states[0].critic.enabled, true, '★ 面板状态要回写成「已启用」');
-        // ⑨ 重画之后**仍然是选中的那一项**（不是「看起来像选中了」）。
+        // ⑩ 重画之后**仍然是选中的那一项**（不是「看起来像选中了」）。
         reset();
         const after = createGoalPanel(React)({ sessionId: 's1' });
         const afterOptions = collect(after, 'critic-mode-option');
@@ -990,13 +1010,284 @@ test('★★★ task-7/task-12：设置页「审法」二选一点下去要真�
             'false',
             '★ 重画之后「只用代码核对」不再是选中的',
         );
-        // ⑩ 反向再点一次「只用代码核对」→ 请求体里必须带 enabled:false。
+        // ⑪ 反向再点一次「只用代码核对」→ 仍然**不发请求**；点保存才发（且带 enabled:false）。
         const codeAgain = afterOptions.find((one) => one.props['data-value'] === 'false');
         await codeAgain.props.onClick();
         await new Promise((resolve) => { setTimeout(resolve, 0); });
-        assert.equal(sent.length, 2, '★ 再点一次要发第二次请求');
+        assert.equal(sent.length, 1, '★ 再点一次审法选项还是不发请求（还是只改草稿）');
+        reset();
+        const backTree = createGoalPanel(React)({ sessionId: 's1' });
+        await collect(backTree, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 2, '★ 再点一次「保存」才发第二次请求');
         assert.equal(sent[1].enabled, false, '★ 请求体里必须带 enabled:false（点回「只用代码核对」）');
         assert.equal(states[0].critic.enabled, false, '★ 面板状态要回写成「只用代码核对」');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+// ★★ task-182（用户报障「审法点一下就自动保存」）：
+//   点「怎么审」的选项**只改本地草稿** —— 一个请求都不许发；
+//   要落盘得点那张卡的「保存」按钮（那时请求体里才带 enabled）。
+test('★★ task-182：点「怎么审」的选项**不发请求**（只有点「保存」才发）', async () => {
+    const { React, states, collect, reset } = makePanelHarness({ settingsOpen: true });
+    const originalFetch = globalThis.fetch;
+    const sent = [];
+    globalThis.fetch = async (url, init) => {
+        const body = init && typeof init.body === 'string' ? init.body : '';
+        if (String(url).includes('critic-config')) {
+            sent.push(JSON.parse(body));
+            return { ok: true, status: 200, json: async () => ({ ok: true, critic: JSON.parse(body) }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ revision: 1, entries: [] }) };
+    };
+    try {
+        states[0] = {
+            contract: { objective: '做面板', acceptance: [] },
+            revision: 1,
+            entries: [],
+            critic: {
+                enabled: false,
+                provider: 'siliconflow',
+                model: 'XingChenAGI/Xing4.0-29B',
+                reasoningEffort: 'medium',
+                fallback: { provider: '', model: '', reasoningEffort: '' },
+                rounds: 10,
+            },
+        };
+        createGoalPanel(React)({ sessionId: 's1' });
+        const catalogIndex = states.findIndex(
+            (value) => value !== null && typeof value === 'object'
+                && typeof value.unavailable === 'boolean' && Array.isArray(value.options),
+        );
+        assert.ok(catalogIndex > 0, '★ 要能找到「模型清单」那份 state');
+        states[catalogIndex] = {
+            loaded: true,
+            unavailable: false,
+            notice: '',
+            options: [{ provider: 'siliconflow', model: 'XingChenAGI/Xing4.0-29B', efforts: [] }],
+        };
+        reset();
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        const modelOption = collect(tree, 'critic-mode-option')
+            .find((one) => one.props['data-value'] === 'true');
+        assert.ok(modelOption, '★ 要有「加上大模型复核」那一项');
+        // ① 点一下「加上大模型复核」⇒ **一个请求都不许发**。
+        await modelOption.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 0, '★ 点审法选项**不许**发请求（要显式点「保存」才发）');
+        assert.equal(states[0].critic.enabled, false, '★ 没点保存之前服务端那边一个字都不许变');
+        // ② 显式点「保存」⇒ 这才发，且请求体里带草稿里的 enabled:true。
+        reset();
+        const saveTree = createGoalPanel(React)({ sessionId: 's1' });
+        await collect(saveTree, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 1, '★ 点「保存」才发一次请求');
+        assert.equal(sent[0].enabled, true, '★ 请求体里带的是草稿里的 enabled:true');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+// ★★ task-182（用户报障「我改的是抽取模型，提示却写『二审已打开…』」）：
+//   抽取模型卡**自己保存、自己提示** —— 状态与文案都跟二审那张卡**彻底分开**。
+test('★★ task-182：抽取模型卡的保存提示与二审卡完全独立（不再亮「二审已打开…」）', async () => {
+    const { React, states, collect, textOf, reset } = makePanelHarness({ settingsOpen: true });
+    const originalFetch = globalThis.fetch;
+    const sent = [];
+    globalThis.fetch = async (url, init) => {
+        const body = init && typeof init.body === 'string' ? init.body : '';
+        if (String(url).includes('critic-config')) {
+            const parsed = JSON.parse(body);
+            sent.push(parsed);
+            // 真服务端存好后回的是**整组值**（含 routeExtract 那一路）。
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ok: true,
+                    critic: {
+                        ...parsed,
+                        routeExtract: { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
+                    },
+                }),
+            };
+        }
+        return { ok: true, status: 200, json: async () => ({ revision: 1, entries: [] }) };
+    };
+    try {
+        states[0] = {
+            contract: { objective: '做面板', acceptance: [] },
+            revision: 1,
+            entries: [],
+            critic: {
+                enabled: true,
+                provider: 'siliconflow',
+                model: 'XingChenAGI/Xing4.0-29B',
+                reasoningEffort: 'medium',
+                fallback: { provider: '', model: '', reasoningEffort: '' },
+                rounds: 10,
+                routeExtract: { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
+            },
+        };
+        createGoalPanel(React)({ sessionId: 's1' });
+        // 模型清单那份 state（喂一份可用的清单，让下拉不是禁用态）。
+        const catalogIndex = states.findIndex(
+            (value) => value !== null && typeof value === 'object'
+                && typeof value.unavailable === 'boolean' && Array.isArray(value.options),
+        );
+        assert.ok(catalogIndex > 0, '★ 要能找到「模型清单」那份 state');
+        states[catalogIndex] = {
+            loaded: true,
+            unavailable: false,
+            notice: '',
+            options: [{ provider: 'siliconflow', model: 'Qwen/Qwen3-8B', efforts: [] }],
+        };
+        reset();
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        // ① 点**抽取模型那张卡**的「保存」（data-role='route-extract-save'）。
+        const routeSaveButtons = collect(tree, 'route-extract-save');
+        assert.equal(routeSaveButtons.length, 1, '★ 抽取模型卡要有自己的保存按钮');
+        await routeSaveButtons[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 1, '★ 点抽取模型卡的保存要发一次请求');
+        // ② 重画：抽取模型卡亮的是**自己**那句提示；二审那张卡**不许**被点亮。
+        reset();
+        const after = createGoalPanel(React)({ sessionId: 's1' });
+        // 一次广度优先把两个保存按钮的**父节点**捞出来（提示文字是按钮的兄弟节点）。
+        const queue = [{ node: after, parent: null }];
+        let routeParent = null;
+        let criticParent = null;
+        while (queue.length > 0) {
+            const item = queue.shift();
+            const node = item.node;
+            if (!node || typeof node !== 'object') continue;
+            if (node.props?.['data-role'] === 'route-extract-save') routeParent = item.parent;
+            if (node.props?.['data-role'] === 'critic-save') criticParent = item.parent;
+            for (const child of node.children ?? []) queue.push({ node: child, parent: node });
+        }
+        assert.ok(routeParent, '★ 要能找到抽取模型卡的保存按钮');
+        assert.ok(criticParent, '★ 要能找到二审卡的保存按钮');
+        const routeText = textOf(routeParent).join('');
+        const criticText = textOf(criticParent).join('');
+        assert.match(routeText, /已保存：抽取模型改为/u, '★ 抽取模型卡亮的是**自己**那句提示');
+        assert.doesNotMatch(routeText, /二审已打开/u, '★ 抽取模型卡不许亮「二审已打开…」');
+        assert.doesNotMatch(criticText, /已保存/u, '★ 二审那张卡不许被抽取模型的保存点亮');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+// ★★ task-182（用户报障「磁盘里 enabled 已经是 true，界面却回退显示旧的审法」）：
+//   保存后界面显示的审法必须与服务端回包（body.critic.enabled）**一致**；
+//   回包没带 enabled（不知道服务端存成什么样）⇒ **重新拉一次 state**，不许停在旧值上。
+test('★★ task-182：保存后界面显示的审法 = 服务端回包的 enabled（不回退）；回包没带就重新拉 state', async () => {
+    const { React, states, collect, reset } = makePanelHarness({ settingsOpen: true });
+    const originalFetch = globalThis.fetch;
+    const sent = [];
+    let saveCount = 0;
+    let stateReads = 0;
+    globalThis.fetch = async (url, init) => {
+        const body = init && typeof init.body === 'string' ? init.body : '';
+        if (String(url).includes('critic-config')) {
+            const parsed = JSON.parse(body);
+            sent.push(parsed);
+            saveCount += 1;
+            const critic = { ...parsed };
+            if (saveCount === 1) {
+                // ★ 服务端说「还是关着」（我们请求的是打开）⇒ 界面必须显示**服务端那个值**。
+                critic.enabled = false;
+            } else {
+                // ★ 回包**没带** enabled ⇒ 客户端不许停在旧值上 ⇒ 要重新拉一次 state。
+                delete critic.enabled;
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true, critic }) };
+        }
+        if (String(url).includes('state')) {
+            stateReads += 1;
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    revision: 1,
+                    entries: [],
+                    critic: {
+                        enabled: false,
+                        provider: 'siliconflow',
+                        model: 'XingChenAGI/Xing4.0-29B',
+                        rounds: 10,
+                    },
+                }),
+            };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+    };
+    try {
+        states[0] = {
+            contract: { objective: '做面板', acceptance: [] },
+            revision: 1,
+            entries: [],
+            critic: {
+                enabled: false,
+                provider: 'siliconflow',
+                model: 'XingChenAGI/Xing4.0-29B',
+                reasoningEffort: 'medium',
+                fallback: { provider: '', model: '', reasoningEffort: '' },
+                rounds: 10,
+            },
+        };
+        createGoalPanel(React)({ sessionId: 's1' });
+        const catalogIndex = states.findIndex(
+            (value) => value !== null && typeof value === 'object'
+                && typeof value.unavailable === 'boolean' && Array.isArray(value.options),
+        );
+        assert.ok(catalogIndex > 0, '★ 要能找到「模型清单」那份 state');
+        states[catalogIndex] = {
+            loaded: true,
+            unavailable: false,
+            notice: '',
+            options: [{ provider: 'siliconflow', model: 'XingChenAGI/Xing4.0-29B', efforts: [] }],
+        };
+        // ① 选「加上大模型复核」（只改草稿）→ 点保存 → 服务端回 enabled:false。
+        reset();
+        const tree = createGoalPanel(React)({ sessionId: 's1' });
+        const modelOption = collect(tree, 'critic-mode-option')
+            .find((one) => one.props['data-value'] === 'true');
+        assert.ok(modelOption, '★ 要有「加上大模型复核」那一项');
+        await modelOption.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        reset();
+        const saveTree = createGoalPanel(React)({ sessionId: 's1' });
+        await collect(saveTree, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 1, '★ 保存发一次请求');
+        assert.equal(sent[0].enabled, true, '★ 请求体里带的是草稿里的 enabled:true');
+        // ② 服务端说「还是关着」⇒ 界面显示的必须是**服务端那个值**，不是本地草稿。
+        assert.equal(states[0].critic.enabled, false, '★ 面板状态以服务端回包为准');
+        reset();
+        const after = createGoalPanel(React)({ sessionId: 's1' });
+        const afterOptions = collect(after, 'critic-mode-option');
+        assert.equal(
+            afterOptions.find((one) => one.props['data-value'] === 'false').props['aria-checked'],
+            'true',
+            '★ 界面显示的审法 = 服务端回包（body.critic.enabled）—— 不许回退成草稿里的值',
+        );
+        assert.equal(
+            afterOptions.find((one) => one.props['data-value'] === 'true').props['aria-checked'],
+            'false',
+            '★ 本地草稿选了「加上大模型复核」，但服务端说关着 ⇒ 界面显示关着',
+        );
+        // ③ 再选一次「加上大模型复核」并保存 —— 这次回包**没带** enabled ⇒ 要重新拉 state。
+        const modelAgain = afterOptions.find((one) => one.props['data-value'] === 'true');
+        await modelAgain.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        reset();
+        const saveTree2 = createGoalPanel(React)({ sessionId: 's1' });
+        await collect(saveTree2, 'critic-save')[0].props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        assert.equal(sent.length, 2, '★ 第二次保存也发一次请求');
+        assert.ok(stateReads >= 1, '★ 回包没带 enabled ⇒ 必须重新拉一次 state（不许停在旧值上）');
     } finally {
         globalThis.fetch = originalFetch;
     }

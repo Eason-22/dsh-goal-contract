@@ -1,4 +1,4 @@
-/* source-sha256: 5bf1c972fbab08be */
+/* source-sha256: 152ae371471db6b5 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -11574,6 +11574,13 @@ window.__ModuleLoader__.load({
             const catalogOptions = Array.isArray(catalog?.options) ? catalog.options : [];
             // ★ 清单读不到 → 输入禁用（卡片里另有提示，不静默空白）。
             const criticDisabled = !critic.available || catalog.unavailable === true;
+            // ★★ task-182（用户报障「点一下就自动保存」）：「怎么审」那二选一**跟本地草稿走** ——
+            //   点选项只改草稿（不发请求），点这张卡的「保存」才落盘。
+            //   草稿里有 enabled 就用草稿的；草稿里没有（老草稿 / 还没改过）才用服务端给的值。
+            const criticEnabled = typeof input?.enabled === 'boolean' ? input.enabled : (critic.enabled === true);
+            // ★ 草稿与服务端给的值不一致 ⇒ 改了还没保存 ⇒ 卡片里给一句人话
+            //   （别让用户以为已经生效了 —— 以前点一下就直接写盘，连这句提示都没有）。
+            const criticEnabledDirty = criticEnabled !== (critic.enabled === true);
             const primaryChoices = routeChoices({ provider: input.provider, model: input.model }, catalogOptions);
             const fallbackChoices = routeChoices({ provider: input.fallback.provider, model: input.fallback.model }, catalogOptions);
             // ★ 换服务商 → 模型跟着换成这个服务商的第一个；旧强度夹回合法值。
@@ -11825,7 +11832,8 @@ window.__ModuleLoader__.load({
                                     desc: '机器核对完，再让大模型判一次语义。更准，但每次验收会多花几十秒。每次大约 1,100–1,800 token（按模型定价折算），不再是个黑盒。',
                                 },
                             ].map((option) => {
-                                const selected = (critic.enabled === true) === option.value;
+                                // ★★ task-182：选中态跟**本地草稿**走（点一下只是改了草稿，还没落盘）。
+                                const selected = (criticEnabled === true) === option.value;
                                 return h('button', {
                                     key: `critic-mode-${option.value ? 'model' : 'code'}`,
                                     'data-role': 'critic-mode-option',
@@ -11880,7 +11888,20 @@ window.__ModuleLoader__.load({
                                             ? h('span', { style: { ...criticModeCurrentStyle } }, '当前使用')
                                             : null),
                                     h('span', { style: { ...criticModeOptionDescStyle } }, option.desc));
-                            }))),
+                            })),
+                        // ★★ task-182（用户报障「点一下就自动保存」）：审法**改了还没保存**时给一句人话 ——
+                        //   现在点选项只改本地草稿，要落盘得点下面的「保存」按钮。
+                        //   不说这一句 ⇒ 用户以为已经生效了（以前点一下就直接写盘）。
+                        criticEnabledDirty
+                            ? h('div', {
+                                'data-role': 'critic-mode-dirty-hint',
+                                style: {
+                                    fontSize: '11px',
+                                    lineHeight: '16px',
+                                    color: 'var(--dsw-alias-state-warn-primary)',
+                                },
+                            }, '审法改了还没保存 —— 点下面的「保存」才生效。')
+                            : null),
                     // ★ 2026-11-23 甲方案：把「这一档到底意味着什么」写在选项**下面**。
                     //   只给一个开关，用户没法判断关掉会失去什么，于是宁可一直开着 ——
                     //   那正好违背这次改动的初衷。
@@ -12035,7 +12056,9 @@ window.__ModuleLoader__.load({
                         }, '秒（单次复核最多等多久）'),
                         // ★★ 2026-11-28（task-44）：只在「只用代码核对」时出现的灰字说明
                         //   （控件在但不能用 → 必须交代为什么）。
-                        !critic.enabled
+                        // ★★ task-182：跟**草稿**走（用户选了「加上大模型复核」但还没保存时，
+                        //   也要告诉他这个超时框现在是有用的）。
+                        !criticEnabled
                             ? h('span', {
                                 'data-role': 'critic-timeout-hint',
                                 style: {
@@ -12215,6 +12238,10 @@ window.__ModuleLoader__.load({
             // 派生值：只有明确是 true 才算忙 / 有错（undefined 不许当成忙）。
             const syncBusy = syncBusyRaw === true;
             const syncError = typeof syncErrorRaw === 'string' && syncErrorRaw !== '' ? syncErrorRaw : null;
+            // ★★ task-182：抽取模型卡**自己的**保存提示（空串 = 还没保存过）。
+            //   ★ 以前它跟二审那张卡**共用一份** `criticSave` ⇒ 改抽取模型也亮「二审已打开…」。
+            //   ★ **挂在最后**：假 React 按**调用顺序**喂状态，插到中间会打乱前面 hook 的顺序（踩过的坑）。
+            const [routeSave, setRouteSave] = useState('');
             /**
              * 把一次取数结果**落到状态里**（读路径与「写完再取一次」共用这一份）。
              *
@@ -12669,6 +12696,10 @@ window.__ModuleLoader__.load({
                     model: critic.model,
                     reasoningEffort: critic.reasoningEffort,
                     fallback: { ...critic.fallback },
+                    // ★★ task-182：草稿里**带上审法**（enabled）——
+                    //   ① 卡片上「怎么审」那二选一跟草稿走（点一下只改草稿，没保存前不发请求）；
+                    //   ② 点「保存」时请求体里带上它（服务端白名单里有 enabled）⇒ 存的与显示的同一个值。
+                    enabled: critic.enabled,
                     // ★ `rounds`（二审节流）**已下线**（2026-12-04「去掉冷静期」）：判定不看它，
                     //   面板上那个输入框也删了。**这里还带着它**是因为服务端的写接口要求
                     //   请求体里必须有 `rounds`（少一个键 ⇒ 400 拒收）—— 带着当前值原样发过去即可。
@@ -12697,6 +12728,12 @@ window.__ModuleLoader__.load({
                     const value = safeText(event?.target?.value ?? '');
                     setCriticDraft({ ...criticInput, model: value });
                 };
+                // ★★ task-182（用户报障「审法点一下就自动保存」）：点「怎么审」的选项**只改本地草稿** ——
+                //   **不发请求**（以前点一下就直接写盘，用户还没看清就存了）。
+                //   要落盘得点这张卡的「保存」按钮（保存时请求体带上草稿里的 enabled）。
+                const updateCriticEnabled = (value) => {
+                    setCriticDraft({ ...criticInput, enabled: value === true });
+                };
                 // ★★ 2026-12-04：改「单次超时」—— 输入框给的是**秒**，存的是**毫秒**。
                 //   ★ 旧的那个「轮数」输入框与它的 `onRounds` **已删**（二审节流下线，
                 //     轮数不再参与任何判定 ⇒ 留着只会让人以为改它有用）。
@@ -12711,7 +12748,12 @@ window.__ModuleLoader__.load({
                     });
                 };
                 const toggleCritic = () => setCriticOpen((value) => value === true ? false : true);
-                const saveCriticConfig = async (config) => {
+                // ★★ task-182：保存二审设置。
+                //   · `channel` = 'critic'（二审那张卡）/ 'route'（抽取模型那张卡）——
+                //     提示状态与提示文案**按卡片分开**（以前两张卡共用一份 ⇒ 改抽取模型也亮「二审已打开…」）。
+                //   · 审法（enabled）以**服务端回包**为准 ⇒ 界面显示的与服务端存的同一个值（不回退）。
+                const saveCriticConfig = async (config, channel = 'critic') => {
+                    const setSaveText = channel === 'route' ? setRouteSave : setCriticSave;
                     try {
                         const response = await fetch(
                             CRITIC_CONFIG_ROUTE_PATH,
@@ -12726,7 +12768,7 @@ window.__ModuleLoader__.load({
                             } catch {
                                 code = '';
                             }
-                            setCriticSave(criticSaveErrorText(code));
+                            setSaveText(criticSaveErrorText(code));
                             return;
                         }
                         // ★★ t32：保存成功后**把服务端存好的值写回本地 state**（失败路径不走这里 ✓）。
@@ -12749,11 +12791,24 @@ window.__ModuleLoader__.load({
                         const savedEnabled = saved === null
                             ? null
                             : (saved.enabled === true ? true : (saved.enabled === false ? false : null));
-                        setCriticSave(savedEnabled === true
-                            ? '已保存：二审已打开，每次验收会多调一次模型复核'
-                            : (savedEnabled === false
-                                ? '已保存：二审已关掉，只用代码核对，不调模型'
-                                : '已保存'));
+                        // ★★ task-182：抽取模型卡**说自己的话**（不许亮二审那句）。
+                        if (channel === 'route') {
+                            const route = isPlainObject(saved?.routeExtract)
+                                ? saved.routeExtract
+                                : (isPlainObject(config?.routeExtract) ? config.routeExtract : null);
+                            const routeProvider = typeof route?.provider === 'string' ? route.provider.trim() : '';
+                            const routeModel = typeof route?.model === 'string' ? route.model.trim() : '';
+                            const routeName = routeProvider === ''
+                                ? routeModel
+                                : (routeModel === '' ? routeProvider : `${routeProvider}/${routeModel}`);
+                            setSaveText(routeName === '' ? '已保存：抽取模型' : `已保存：抽取模型改为 ${routeName}`);
+                        } else {
+                            setSaveText(savedEnabled === true
+                                ? '已保存：二审已打开，每次验收会多调一次模型复核'
+                                : (savedEnabled === false
+                                    ? '已保存：二审已关掉，只用代码核对，不调模型'
+                                    : '已保存'));
+                        }
                         if (saved !== null) {
                             setState((prev) => (prev && typeof prev === 'object'
                                 ? {
@@ -12764,20 +12819,69 @@ window.__ModuleLoader__.load({
                                     },
                                 }
                                 : (prev ?? {})));
+                            // ★★ task-182（用户报障「保存后界面回退显示旧的审法」）：
+                            //   界面显示的审法必须与服务端回包（body.critic.enabled）**一致**。
+                            //   · 回包带 enabled ⇒ 以它为准（上面那次合并 + 下面那次草稿回写都是它）。
+                            //   · 回包**没带** enabled ⇒ 不知道服务端存成什么样 ⇒ 老实重新拉一次 state
+                            //     （别停在旧值上 —— 那正是「磁盘是新的、界面显示旧的」那个病）。
+                            if (savedEnabled === null) {
+                                await reloadState();
+                            }
                         } else {
                             // ★ 响应里没带新值（老服务端 / 形状变了）→ 老实重新拉一次 state（面板已有这条路径）。
                             await reloadState();
                         }
-                        setCriticDraft(null);
+                        // ★★ task-182：保存成功后**草稿回写服务端存好的那份** ——
+                        //   · 审法（enabled）以服务端为准 ⇒ 界面显示的与服务端存的**同一个值**（不回退）。
+                        //   · **另一张卡**的草稿原样留着 ⇒ 两张卡互不影响（以前是整个草稿一起清掉）。
+                        setCriticDraft((prev) => {
+                            if (!isPlainObject(prev)) return null;
+                            const next = { ...prev };
+                            if (channel === 'route') {
+                                // ★ 抽取模型卡保存 ⇒ **只**换掉抽取模型那一组；二审那组的草稿原样留着。
+                                const route = isPlainObject(saved?.routeExtract) ? saved.routeExtract : null;
+                                if (route !== null) {
+                                    next.routeExtract = {
+                                        ...(isPlainObject(next.routeExtract) ? next.routeExtract : {}),
+                                        ...route,
+                                    };
+                                }
+                                return next;
+                            }
+                            // ★ 二审卡保存 ⇒ 二审那一组换成服务端存好的那份。
+                            if (isPlainObject(saved)) {
+                                if (typeof saved.provider === 'string') next.provider = saved.provider;
+                                if (typeof saved.model === 'string') next.model = saved.model;
+                                if (typeof saved.reasoningEffort === 'string') next.reasoningEffort = saved.reasoningEffort;
+                                if (isPlainObject(saved.fallback)) next.fallback = { ...saved.fallback };
+                                if (Number.isFinite(Number(saved.rounds))) next.rounds = Number(saved.rounds);
+                                if (Number.isFinite(Number(saved.timeoutMs))) next.timeoutMs = Number(saved.timeoutMs);
+                            }
+                            if (typeof saved?.enabled === 'boolean') next.enabled = saved.enabled;
+                            else next.enabled = undefined;
+                            return next;
+                        });
                     } catch (error) {
-                        setCriticSave(`保存失败：${safeText(error?.message ?? error)}`);
+                        setSaveText(`保存失败：${safeText(error?.message ?? error)}`);
                     }
                 };
 
                 // ★ 2026-11-07：接收可选 patch（二审「总开关」用它只改 enabled，不动其它字段）。
-        const submitCritic = (patch) => saveCriticConfig(
-            patch && typeof patch === 'object' ? { ...criticInput, ...patch } : criticInput,
-        );
+                const submitCritic = (patch) => saveCriticConfig(
+                    patch && typeof patch === 'object' ? { ...criticInput, ...patch } : criticInput,
+                );
+                // ★★ task-182：抽取模型卡的保存 —— **只写它自己那一路**（routeExtract），
+                //   提示也走它自己的（routeSave），不再借用二审那张卡的状态与文案。
+                //   ★ 刻意**不带 enabled**（审法）：审法归二审那张卡的「保存」管，两张卡互不越界。
+                const saveRouteExtract = () => saveCriticConfig({
+                    provider: critic.provider,
+                    model: critic.model,
+                    reasoningEffort: critic.reasoningEffort,
+                    fallback: { ...critic.fallback },
+                    rounds: critic.rounds,
+                    timeoutMs: critic.timeoutMs,
+                    routeExtract: criticInput.routeExtract,
+                }, 'route');
                 // 原生目标（DSH goals 服务）状态：没有就整段不渲染。
                 const native = formatNativeGoalStatus(state?.nativeGoal);
                 // ★ 看板目标状态（进行中 / 已完成 / 已暂停）：账本归约 + 原生侧反向同步。
@@ -13796,8 +13900,9 @@ window.__ModuleLoader__.load({
                             critic, criticInput, criticOpen, criticSave,
                             toggleCritic, updateCriticRoute, updateCriticFallback,
                             updateCriticTimeout,
-                            // ★ 二审总开关：只改 enabled，其它字段沿用面板当前值。
-                            (value) => submitCritic({ enabled: value }),
+                            // ★★ task-182：审法（怎么审）**只改本地草稿**（不发请求）——
+                            //   要落盘得点下面这张卡的「保存」按钮（保存时请求体带上草稿里的 enabled）。
+                            updateCriticEnabled,
                             submitCritic,
                             // ★ 清单状态（外部输入，形状不可信 → 不许面板崩；见上面的 catalogState）。
                             catalogState,
@@ -13816,8 +13921,10 @@ window.__ModuleLoader__.load({
                             catalog: catalogState,
                             // ★★ t23：路由抽取（目标卡抽取）那一路的改动回调（只动这一组）。
                             onRouteExtract: updateRouteExtract,
-                            onSave: submitCritic,
-                            saveText: criticSave,
+                            // ★★ task-182：抽取模型卡**自己保存、自己提示** ——
+                            //   以前它借用二审那张卡的保存函数与提示状态 ⇒ 改抽取模型亮的是「二审已打开…」。
+                            onSave: saveRouteExtract,
+                            saveText: routeSave,
                             // ★★ task-176：抽取模型**还没单独配过** ⇒ 卡上方给一句。
                             followsCritic: routeExtractFollows,
                         })
