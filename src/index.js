@@ -2884,7 +2884,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.3.0';
+export const PLUGIN_VERSION = '0.3.1';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //

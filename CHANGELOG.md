@@ -4,6 +4,42 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.3.1 — 2026-12-08
+
+### 「强制打断」这次是真的打断了；另外补了一条「先提醒、再打断」
+
+这一版修的是四个用户当场报上来的问题，共同点都是**说得比做得多**：界面说「已强制打断」，实际只截了一段输出或只拒了一次调用，这一轮照旧往下跑。
+
+| 你会遇到的情况 | 以前 | 现在 |
+| --- | --- | --- |
+| 输出连续重复 | 弹「已强制打断」，但同一秒就开了下一步继续干 | 这一轮**真的结束**；浮窗照旧；下一轮开头模型会收到「你刚才被判重复、别再刷」的说明 |
+| 同一个工具连续失败 / 原地打转 | 只拒绝这一次调用，然后计数清零，模型换个参数继续试 | 先挡住这次调用（文件不写、命令不跑）→ 弹浮窗 → **真正中止这一轮**；你排队没处理的话保留，回一句「继续」就能接着干 |
+| 三个检测器同时开着 | 谁命中就把另外两个的计数也清零（互相降级） | **各算各的账**：命中哪个只清哪个，另一个的累计原样保留 |
+| 快到阈值了 | 没有任何预告，直接到点截断 | **阈值前 5 次先提醒一次**（默认 50 → 第 45 次），不截断、不打断；提醒用独立的「预警」类型，不会冒充「已强制打断」 |
+| 二审选了「加上大模型复核」 | 重启 / 插件重载后自己退回「只用代码核对」 | 读盘补上漏掉的开关字段，**重启不再回退**；另修了「改个模型就把开关整条抹掉」的写盘问题 |
+| 点过「知道了」的打断提示 | 过一会儿又弹一条（其实是队列里下一种打断顶上来了） | 点一次**把这一批一起关掉**；浏览器没存上时红条不消失，并说明「这条没记住」 |
+
+**默认重复阈值从 30 改成 50**：30 次在「交替写别的行 + 连续刷同一句」的形态下容易过早命中。这只改**默认值**，你在设置页里自己配的数字不受影响。
+
+验收：全量 2514 → 2528 项通过、0 项失败；代码图谱复核越界 0 项。
+
+### Interrupts now really stop the turn — plus a warning five repeats before the limit
+
+This release fixes four issues reported in the field. They share one root: the UI promised more than the code did — it said "forced interrupt" while only cutting one message or refusing a single tool call, and the turn kept running.
+
+| What you used to see | Before | Now |
+| --- | --- | --- |
+| Repeated output | A "forced interrupt" banner, but the next step started in the same second | The turn **really ends**; the banner stays; the next turn receives a "you were flagged as repeating, stop" note |
+| Same tool failing over and over / going in circles | Only that one call was denied, then counters reset and the model tried again | The call is blocked (no file write, no command run) → banner → **the turn is really aborted**; queued work is preserved, reply "continue" to resume |
+| All three detectors enabled | Whichever fired first also reset the other two counters | **Each keeps its own count**; firing one resets only its own |
+| Just before the threshold | No warning, cut off at the limit | **One warning five repeats before the limit** (default 50 → at 45), no truncation, no interrupt; it uses its own "warning" type and never claims "already interrupted" |
+| Reviewer mode set to "LLM review" | Reverted to "code-only" after restart / plugin reload | The missing flag field is now read back on load, so **it no longer reverts**; also fixed writes that silently wiped the flag when saving other settings |
+| An interrupt banner you dismissed | Reappeared later (actually the next pending interrupt surfaced) | One click now **dismisses the whole batch**; if the browser fails to store it, the banner stays and says it was not remembered |
+
+**Default repetition threshold raised from 30 to 50**: 30 fired too early when the model interleaves normal lines with a repeated one. Only the **default** changed; values you set in settings are untouched.
+
+Verified: full suite 2514 → 2528 passing, 0 failing; code-graph check reported 0 out-of-scope changes.
+
 ## 0.3.0 — 2026-12-07
 
 ### 空转哨兵重写：它原来只看「目标做完没有」，现在看「这三轮是不是在原地打转」
