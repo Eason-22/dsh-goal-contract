@@ -1697,6 +1697,9 @@ test('★ 二审配置落盘：旧配置读得到；保存后升级成四类字�
     assert.equal(legacy.model, 'deepseek-flash', '旧配置照样读得到');
     assert.equal(legacy.rounds, 10);
     assert.equal(legacy.reasoningEffort, undefined, '旧配置没有强度这一项');
+    // ★★★ 2026-12-08：盘上写了 enabled:true 就必须能读回来。
+    //   以前读函数不解析 enabled ⇒ 每次重挂载回落到宿主默认 false（用户报障「审法自己回退」）。
+    assert.equal(legacy.enabled, true, '盘上的开关必须读得回来（否则重启就回退）');
 
     // 保存 → 升级成新形状（服务商 / 模型 / 思考强度 / 兜底 / 轮数）。
     assert.equal(writeCriticOverride(dir, {
@@ -1708,6 +1711,9 @@ test('★ 二审配置落盘：旧配置读得到；保存后升级成四类字�
     }), true);
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'critic-config.json'), 'utf8'));
     assert.deepEqual(saved, {
+      // ★★★ 2026-12-08：**不带 enabled 的保存不许把它抹掉**（本函数是整份覆盖）。
+      //   盘上原本 enabled:true，这次 patch 没给 enabled ⇒ 必须沿用现值。
+      enabled: true,
       provider: 'deepseek-account',
       model: 'deepseek-flash',
       reasoningEffort: 'high',
@@ -1717,6 +1723,7 @@ test('★ 二审配置落盘：旧配置读得到；保存后升级成四类字�
     const reread = readCriticOverride(dir);
     assert.equal(reread.reasoningEffort, 'high');
     assert.equal(reread.fallback.model, 'deepseek-chat');
+    assert.equal(reread.enabled, true, '改完别的参数，开关还在');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

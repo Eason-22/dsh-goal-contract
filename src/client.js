@@ -1972,6 +1972,28 @@ export const INTERRUPT_TITLES = Object.freeze({
 export const INTERRUPT_DISMISSED_KEY = 'dsh-goal-contract.interrupt-dismissed';
 
 /**
+ * 「知道了」**没记住**时显示的那句话（task-6）。
+ *
+ * ★ 写 localStorage 失败（无痕模式 / 存储被禁）时，**红条不许装作关掉了**：
+ *   这句话告诉用户「这次没存上，下次可能还会出现」——不许静默吞掉失败。
+ */
+export const INTERRUPT_DISMISS_FAILED_TEXT = '这条没记住（浏览器没存上），下次可能还会出现';
+
+/**
+ * 红条正文里那句「还有 N 条同类提醒，点一次一起关掉」。
+ *
+ * ★ 存在的意义：让用户知道**点一次就全关**，而不是「我明明点了怎么还在」。
+ *
+ * @param {number} count 除眼前这条之外、还没处理的提醒条数。
+ * @returns {string} N>0 时是那句话；N<=0 时是空串（不显示）。
+ */
+export function interruptBatchHintText(count) {
+    const n = Number(count);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    return `还有 ${Math.floor(n)} 条同类提醒，点一次一起关掉`;
+}
+
+/**
  * 两条打断记录哪条**更新**（先比 `at`，`at` 相同再比 `id`）。
  *
  * @param {any} candidate 候选那条。
@@ -2009,27 +2031,9 @@ function isNewerInterrupt(candidate, current) {
  */
 export function pickInterruptBanner(debts, dismissedIds) {
     try {
-        const list = Array.isArray(debts) ? debts : [];
-        const dismissed = new Set();
-        const rawDismissed = Array.isArray(dismissedIds) ? dismissedIds : [];
-        for (const one of rawDismissed) {
-            const id = safeText(one).trim();
-            if (id !== '') dismissed.add(id);
-        }
-        /** @type {Map<string, any>} */
-        const latestByCheck = new Map();
-        for (const record of list) {
-            if (!isPlainObject(record)) continue;
-            const check = safeText(record.check).trim();
-            if (!INTERRUPT_CHECK_IDS.includes(check)) continue;
-            if (safeText(record.status).trim() === 'done') continue;
-            const id = safeText(record.id).trim();
-            if (id === '') continue;
-            const current = latestByCheck.get(check);
-            if (!current || isNewerInterrupt(record, current)) latestByCheck.set(check, record);
-        }
+        const dismissed = dismissedIdSet(dismissedIds);
         let best = null;
-        for (const record of latestByCheck.values()) {
+        for (const record of latestInterruptByCheck(debts).values()) {
             // ★ 被点掉「知道了」的那条**整条去掉**（这一步在"同 check 只留最新"之后 ——
             //   否则点掉最新的，同一种 check 的上一条又会冒出来）。
             if (dismissed.has(safeText(record.id).trim())) continue;
@@ -2045,6 +2049,78 @@ export function pickInterruptBanner(debts, dismissedIds) {
     } catch {
         // 畸形输入不许把整条状态条炸掉 —— 没有就当没有。
         return null;
+    }
+}
+
+/**
+ * 按 check 分组，每种 check 只留**最新**一条（**内部共用**，纯函数）。
+ *
+ * ★ 口径与 `pickInterruptBanner` 里那段**逐字一致**（抽出来是为了让
+ *   「红条显示哪一条」与「「知道了」一次关掉哪一批」**永远用同一套分组**，
+ *   不会各写一遍然后漂掉）。
+ *
+ * @param {any[]} records 打断记录清单。
+ * @returns {Map<string, any>} check → 那条最新的记录。
+ */
+function latestInterruptByCheck(records) {
+    /** @type {Map<string, any>} */
+    const latestByCheck = new Map();
+    const list = Array.isArray(records) ? records : [];
+    for (const record of list) {
+        if (!isPlainObject(record)) continue;
+        const check = safeText(record.check).trim();
+        if (!INTERRUPT_CHECK_IDS.includes(check)) continue;
+        if (safeText(record.status).trim() === 'done') continue;
+        const id = safeText(record.id).trim();
+        if (id === '') continue;
+        const current = latestByCheck.get(check);
+        if (!current || isNewerInterrupt(record, current)) latestByCheck.set(check, record);
+    }
+    return latestByCheck;
+}
+
+/**
+ * 把「已经点掉「知道了」的那些 id」变成一个查得到的集合（**内部共用**，纯函数）。
+ *
+ * @param {any[]} [dismissedIds] 已经点掉「知道了」的 id 列表。
+ * @returns {Set<string>}
+ */
+function dismissedIdSet(dismissedIds) {
+    const dismissed = new Set();
+    const rawDismissed = Array.isArray(dismissedIds) ? dismissedIds : [];
+    for (const one of rawDismissed) {
+        const id = safeText(one).trim();
+        if (id !== '') dismissed.add(id);
+    }
+    return dismissed;
+}
+
+/**
+ * 当前这一批**还没处理**的强制打断（**纯函数**，验收直接调它测）。
+ *
+ * ★ 用户口径（task-6）：点一次「知道了」＝ **把当前这一批未处理的打断一次清掉**。
+ *   以前只记**眼前这一条** ⇒ 点掉它，队列里下一条立刻顶上（用户体感「点了又弹」）。
+ *
+ * ★ 口径与 `pickInterruptBanner` **完全一致**（同一套分组 + 同一套过滤），只是：
+ *   红条**只显示一条**（`pickInterruptBanner`），「知道了」**一次关掉整批**（这里）。
+ * ⇒ 这批 id 全部写进 dismissed 之后，`pickInterruptBanner` 必定返回 null。
+ *
+ * @param {any[]} debts 欠账 / 异常提醒清单。
+ * @param {any[]} [dismissedIds] 已经点掉「知道了」的 id 列表。
+ * @returns {any[]} 还没处理的那几条（每种 check 至多一条；顺序 = 清单里首次出现的顺序）。
+ */
+export function pickPendingInterrupts(debts, dismissedIds) {
+    try {
+        const dismissed = dismissedIdSet(dismissedIds);
+        const out = [];
+        for (const record of latestInterruptByCheck(debts).values()) {
+            if (dismissed.has(safeText(record.id).trim())) continue;
+            out.push(record);
+        }
+        return out;
+    } catch {
+        // 畸形输入不许把整条状态条炸掉 —— 没有就当没有。
+        return [];
     }
 }
 
@@ -2391,6 +2467,45 @@ export function readDismissedInterruptIds() {
 }
 
 /**
+ * 把**一批**打断记成「用户知道了」（**一次**写 localStorage；返回写完之后的那份列表）。
+ *
+ * ★ 用户口径（task-6）：点一次「知道了」＝ **把当前这一批未处理的打断一次清掉**。
+ *   以前只记**眼前这一条** ⇒ 点掉它，队列里下一条立刻顶上（用户体感「点了又弹」）。
+ *
+ * ★ 写失败**如实反映**：返回的是**真的写进去之后**的那份列表。
+ *   调用方拿它跟要写的 id 对账 —— 对不上就说明**没记住**（红条不许装作关掉了）。
+ *   （原来那版 catch 之后 `readDismissedInterruptIds()` 重读一遍，值是一样的，
+ *     但语义含糊：看不出「到底写没写进去」。现在返回的就是「写进去之后」那份。）
+ *
+ * @param {any[]} ids 要记的那些 id（空 / 非法值会被跳过）。
+ * @returns {string[]} 写完之后的那份列表（写失败就返回**没写进去**的那份）。
+ */
+export function dismissInterruptIds(ids) {
+    const current = readDismissedInterruptIds();
+    const targets = [];
+    for (const one of Array.isArray(ids) ? ids : []) {
+        const id = safeText(one).trim();
+        if (id !== '' && !targets.includes(id)) targets.push(id);
+    }
+    if (targets.length === 0) return current;
+    const next = [...current];
+    for (const id of targets) {
+        if (!next.includes(id)) next.push(id);
+    }
+    // 全都已经在里面了 ⇒ 不用写（写了也是白写）。
+    if (next.length === current.length) return current;
+    try {
+        if (typeof localStorage === 'undefined' || !localStorage) return current;
+        localStorage.setItem(INTERRUPT_DISMISSED_KEY, JSON.stringify(next));
+        return next;
+    } catch {
+        // 写不进去（无痕模式 / 存储被禁）⇒ 如实返回**没写进去**的那份，
+        //   让调用方能告诉用户「这次没记住」（不许装作成功）。
+        return current;
+    }
+}
+
+/**
  * 把一条打断记成「用户知道了」（写 localStorage；返回写完之后的那份列表）。
  *
  * ★ 只记 id —— 下次**同一条**不再出现，但**以后**再被拦（同 check、不同 id）照样提示。
@@ -2401,17 +2516,7 @@ export function readDismissedInterruptIds() {
 export function dismissInterruptId(id) {
     const target = safeText(id).trim();
     if (target === '') return readDismissedInterruptIds();
-    try {
-        if (typeof localStorage === 'undefined' || !localStorage) return [];
-        const current = readDismissedInterruptIds();
-        if (current.includes(target)) return current;
-        const next = [...current, target];
-        localStorage.setItem(INTERRUPT_DISMISSED_KEY, JSON.stringify(next));
-        return next;
-    } catch {
-        // 写不进去（无痕模式）就只在本次会话里关掉 —— 不许抛错。
-        return readDismissedInterruptIds();
-    }
+    return dismissInterruptIds([target]);
 }
 
 /** 欠了多久开始**标黄**（24 小时）。 */
@@ -6090,8 +6195,21 @@ export function createInterruptBanner(React, ctx = null) {
                 records.push(...interruptRecordsForSession(sessionRecords, sessionId));
                 // ★ 状态里**连会话 id 一起存**（照进度条的口径）：渲染前能判
                 //   「这条告警是不是本会话的」⇒ 切会话时旧会话的告警不会留在新会话屏幕上。
-                const picked = pickInterruptBanner(records, readDismissedInterruptIds());
-                setState(picked ? { sessionId, record: picked } : null);
+                // ★★ task-6：**连「这一批还没处理的全部 id」一起存** ——
+                //   「知道了」要一次关掉**整批**（以前只记眼前这一条 ⇒ 点掉它，
+                //   队列里下一条立刻顶上 ⇒ 用户体感「点了又弹」）。
+                const dismissed = readDismissedInterruptIds();
+                const picked = pickInterruptBanner(records, dismissed);
+                if (!picked) {
+                    setState(null);
+                    return;
+                }
+                const pendingIds = [];
+                for (const one of pickPendingInterrupts(records, dismissed)) {
+                    const id = safeText(one?.id).trim();
+                    if (id !== '' && !pendingIds.includes(id)) pendingIds.push(id);
+                }
+                setState({ sessionId, record: picked, pendingIds, dismissError: '' });
             };
             // ★★ 2026-12-06（task-3）：取数**只有这一条路**（欠账路由 + 状态路由）——
             //   挂载时取一次；收到宿主投影的「刷新信号」（`refreshSeq` 变了）时**再取一次**。
@@ -6157,10 +6275,46 @@ export function createInterruptBanner(React, ctx = null) {
         if (!state || state.sessionId !== sessionId) return null;
         const record = state.record;
         const title = INTERRUPT_TITLES[record.check] ?? '⚠️ 已强制打断';
+        // ★★ task-6：这一批**还没处理的全部 id**（红条只显示一条，但「知道了」一次关掉整批）。
+        const pendingIds = Array.isArray(state.pendingIds)
+            ? state.pendingIds.filter((one) => safeText(one).trim() !== '')
+            : [];
+        const extraCount = pendingIds.length > 1 ? pendingIds.length - 1 : 0;
+        const dismissError = safeText(state.dismissError).trim();
         const onDismiss = () => {
-            dismissInterruptId(record.id);
+            // ★ 要写的是**这一批**（不是只有眼前这条）。
+            const ids = pendingIds.length > 0 ? [...pendingIds] : [safeText(record.id).trim()];
+            const after = dismissInterruptIds(ids);
+            // ★ 写失败**不许装作成功**：写进去之后那份里没有这些 id ⇒ **没记住** ⇒
+            //   红条**不许消失**，并把「没记住」显示出来（用户能看见为什么还在）。
+            const missing = ids.filter((one) => !after.includes(one));
+            if (missing.length > 0) {
+                setState({
+                    sessionId,
+                    record,
+                    pendingIds: ids,
+                    dismissError: INTERRUPT_DISMISS_FAILED_TEXT,
+                });
+                return;
+            }
             setState(null);
         };
+        // ★ 红条正文下面那两行小字（**有才显示**）：
+        //   ① 「还有 N 条同类提醒，点一次一起关掉」——让用户知道点一次就全关；
+        //   ② 「这条没记住（浏览器没存上）」——写失败时如实说，不许装作成功。
+        const hintTexts = [];
+        const batchHint = interruptBatchHintText(extraCount);
+        if (batchHint !== '') hintTexts.push(batchHint);
+        if (dismissError !== '') hintTexts.push(dismissError);
+        const hintNodes = hintTexts.map((one, index) => h('div', {
+            // ★ 复用 body 那套字号（12px/18px）——**不动样式表**（那份有别的用例钉死）。
+            className: 'gb-interrupt-banner-body gb-interrupt-banner-hint',
+            'data-role': 'interrupt-banner-hint',
+            key: `interrupt-banner-hint-${index}`,
+        }, one));
+        const dismissTitle = extraCount > 0
+            ? `知道了（连同另外 ${extraCount} 条一起关掉；以后再被拦照样会提示）`
+            : '知道了（这一条不再提示；以后再被拦照样会提示）';
         return h('div', {
             className: 'gb-interrupt-banner',
             'data-role': 'interrupt-banner',
@@ -6178,13 +6332,14 @@ export function createInterruptBanner(React, ctx = null) {
                 h('div', {
                     className: 'gb-interrupt-banner-body',
                     'data-role': 'interrupt-banner-body',
-                }, record.content)),
+                }, record.content),
+                ...hintNodes),
             h('button', {
                 type: 'button',
                 className: 'gb-interrupt-banner-dismiss',
                 'data-role': 'interrupt-banner-dismiss',
                 onClick: onDismiss,
-                title: '知道了（这一条不再提示；以后再被拦照样会提示）',
+                title: dismissTitle,
                 'aria-label': `知道了：${title}`,
             }, '知道了'));
     }

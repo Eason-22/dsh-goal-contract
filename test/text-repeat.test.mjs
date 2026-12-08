@@ -354,3 +354,312 @@ test('★★★★★ 接线 ⑤：`session.agent` 直挂的兜底路径 → 同
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+/** 造一个假的 next()：把给定 chunk 数组当成流吐出来（与 stream-breaker.test.mjs 同一套写法）。 */
+const streamOf = (chunks) => () => (async function* () {
+    for (const c of chunks) yield c;
+})();
+
+test('★★★★★ 接线 ⑥：命中后 → **下一轮 pre-step 注入纠偏文案**（模型知道为什么被停），且只注入一次', async () => {
+    // ★ 2026-12-08（用户拍板「要真打断」）：命中后那一轮**真的结束**了
+    //   （不再用 agent.steer 叫醒驱动），所以模型是在**下一轮**才知道自己被拦过。
+    //   没有这一步，模型下一轮照旧重复，等于没修。
+    // ★ 注入**读完即清**：pre-step 每个模型步都跑一次，不清就会每步都塞一遍 → 刷屏。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-text-repeat-note-'));
+    try {
+        const steerCalls = [];
+        const agent = {
+            cancel: () => {},
+            steer: (...args) => { steerCalls.push(args); },
+        };
+        const sid = 'sess-text-repeat-note';
+        const agents = { get: (id) => (id === sid ? agent : undefined) };
+        const { handlers } = makeHarness(
+            dir,
+            { stuck: { interrupt: { textRepeat: { enabled: true, max: 3 } } } },
+            agents,
+        );
+
+        // ① 先让流被截断（真插件的 llm/stream 监听器）。
+        const onStream = handlers.get('llm/stream');
+        assert.ok(onStream, 'llm/stream 必须挂上了（没挂 = 根本不会截断）');
+        const chunks = [{ type: 'block-start', index: 0, blockType: 'text' }];
+        for (let i = 0; i < 5; i += 1) chunks.push({ type: 'text-delta', index: 0, text: '重复。' });
+        for await (const _chunk of onStream({ sessionId: sid }, streamOf(chunks))) { /* 消费掉 */ }
+        assert.equal(steerCalls.length, 0, '命中后不许再 steer（steer 会把驱动叫醒、这一轮就又继续了）');
+
+        // ② 下一轮 pre-step → 纠偏文案必须进上下文。
+        const preStep = handlers.get('agent/pre-step');
+        assert.ok(preStep, 'agent/pre-step 必须挂上了');
+        const decision = await preStep({ agent: { session: { id: sid } }, turn: 2 }, async () => ({ messages: [] }));
+        assert.ok(decision && Array.isArray(decision.messages), 'pre-step 必须返回带 messages 的 decision');
+        const texts = decision.messages.map((m) => JSON.stringify(m)).join('\n');
+        assert.ok(texts.includes('连续重复'), '下一轮必须注入「刚才被判定为连续重复」的纠偏文案');
+        assert.ok(texts.includes('回到原任务继续往下做'), '纠偏文案必须写清「回到原任务继续往下做」');
+        assert.equal(
+            texts.includes('已打断本轮'),
+            false,
+            '文案不许声称「已打断本轮」（除非真的停了）——不许说没发生的事',
+        );
+
+        // ③ 再来一次 pre-step → 同一条文案不许重复注入（读完即清）。
+        const again = await preStep({ agent: { session: { id: sid } }, turn: 3 }, async () => ({ messages: [] }));
+        const againTexts = (again?.messages ?? []).map((m) => JSON.stringify(m)).join('\n');
+        assert.equal(
+            againTexts.includes('连续重复'),
+            false,
+            '同一条纠偏文案只注入一次（读完即清，不许每个模型步都塞一遍）',
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ④ 接线：软提醒（2026-12-08 用户口径「提前 5 次提醒」）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ 用户原话：「先注入提醒，提醒无效再拦截，这个设计我认可，
+//   建议改成提前5次提醒，比如设置是30次重复拦截，那就是第25次提醒。」
+// ★ 这条钉住四件事：
+//   ① 软提醒**不截断、不停轮**（还没到阈值就不许动流）。
+//   ② **绝不叫醒驱动**（不许调 agent.steer —— steer 会 wakeDriver 再开一步）。
+//   ③ 模型在**下一个模型步**看到预警（pre-step 注入，且只注入一次）。
+//   ④ 用户可见的那条走**自己的 check id**（text-repeat-warning）——
+//      不会混进「已强制打断」那条（text-repeat-interrupted），面板不会说假话。
+
+/** 扫目录下的所有文件，拼成一段文本（用来查账本里写了什么）。 */
+function readAllFiles(dir) {
+    const out = [];
+    const walk = (current) => {
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            const full = path.join(current, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else {
+                try { out.push(fs.readFileSync(full, 'utf8')); } catch { /* 读不到就跳过 */ }
+            }
+        }
+    };
+    walk(dir);
+    return out.join('\n');
+}
+
+/** 等账本落盘（最多 3 秒；账本写是异步的，不许用固定 sleep 赌时序）。 */
+async function waitForLedger(dir, needle, timeoutMs = 3000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const text = readAllFiles(dir);
+        if (text.includes(needle)) return text;
+        if (Date.now() >= deadline) return text;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+}
+
+test('★★★★★ 接线 ⑦：软提醒（阈值 - 5）→ **不截断、不叫醒驱动**，下一轮 pre-step 注入预警（只注入一次）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-text-repeat-softwarn-'));
+    try {
+        const steerCalls = [];
+        const agent = {
+            cancel: () => {},
+            steer: (...args) => { steerCalls.push(args); },
+        };
+        const sid = 'sess-text-repeat-softwarn';
+        const agents = { get: (id) => (id === sid ? agent : undefined) };
+        const { handlers, logs } = makeHarness(
+            dir,
+            { stuck: { interrupt: { textRepeat: { enabled: true, max: 10 } } } },
+            agents,
+        );
+
+        // ① 先让流跑起来：阈值 10 ⇒ 软提醒档 5 ⇒ 连刷 8 次就该提醒，但还没到 10 ⇒ 不许截断。
+        const onStream = handlers.get('llm/stream');
+        assert.ok(onStream, 'llm/stream 必须挂上了（没挂 = 根本不会提醒）');
+        const chunks = [{ type: 'block-start', index: 0, blockType: 'text' }];
+        for (let i = 0; i < 8; i += 1) chunks.push({ type: 'text-delta', index: 0, text: '好' });
+        const out = [];
+        for await (const chunk of onStream({ sessionId: sid }, streamOf(chunks))) out.push(chunk);
+
+        assert.equal(
+            out.filter((c) => c.type === 'finish').length,
+            0,
+            '软提醒**不许**截断（还没到阈值，流必须原样走完）',
+        );
+        assert.equal(
+            steerCalls.length,
+            0,
+            `软提醒不许 steer（实际 ${steerCalls.length} 次）——steer 会 wakeDriver 再开一步，等于「提醒即叫醒」`,
+        );
+
+        // ② 用户可见的那条：check id 必须是 text-repeat-warning（**不是**「已强制打断」那条）。
+        const ledgerText = await waitForLedger(dir, 'text-repeat-warning');
+        assert.ok(
+            ledgerText.includes('text-repeat-warning'),
+            '软提醒必须写一条自己的异常提醒（check=text-repeat-warning）',
+        );
+        assert.equal(
+            ledgerText.includes('text-repeat-interrupted'),
+            false,
+            '软提醒不许混进「已强制打断」那条 check id —— 面板不能把「没打断」说成「已打断」',
+        );
+
+        // ③ 下一轮 pre-step → 预警文案必须进上下文（模型才知道要收住）。
+        const preStep = handlers.get('agent/pre-step');
+        assert.ok(preStep, 'agent/pre-step 必须挂上了');
+        const decision = await preStep({ agent: { session: { id: sid } }, turn: 2 }, async () => ({ messages: [] }));
+        assert.ok(decision && Array.isArray(decision.messages), 'pre-step 必须返回带 messages 的 decision');
+        const texts = decision.messages.map((m) => JSON.stringify(m)).join('\n');
+        assert.ok(texts.includes('轮次控制·预警'), '下一轮必须注入软提醒文案');
+        assert.ok(texts.includes('截断'), '文案必须写清「继续重复就会被截断」');
+        assert.equal(
+            texts.includes('已打断本轮'),
+            false,
+            '软提醒时什么都没打断，不许说「已打断本轮」——不许说没发生的事',
+        );
+
+        // ④ 再来一次 pre-step → 同一条预警不许重复注入（读完即清）。
+        const again = await preStep({ agent: { session: { id: sid } }, turn: 3 }, async () => ({ messages: [] }));
+        const againTexts = (again?.messages ?? []).map((m) => JSON.stringify(m)).join('\n');
+        assert.equal(
+            againTexts.includes('轮次控制·预警'),
+            false,
+            '同一条软提醒只注入一次（读完即清，不许每个模型步都塞一遍）',
+        );
+
+        // 留痕：提醒这件事本身要有日志（证明软提醒真的跑了）。
+        // ★ 本文件的 makeHarness 把日志存成**数组**（[level, ...args]），不是字符串。
+        assert.ok(
+            logs.some((entry) => String(entry.join(' ')).includes('软提醒')),
+            `软提醒必须留一条日志（实际日志：${JSON.stringify(logs)}）`,
+        );
+
+        // ★★ 源码级读数：软提醒的接线段里**一次都不许出现 agent.steer**
+        //   （宿主 steer = send(input,'next-step',true) + wakeDriver ⇒ 叫醒驱动、再开一步）。
+        const sourceText = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+        const softBlock = sourceText.slice(sourceText.indexOf('onSoftWarn: (agent, detail)'));
+        const breakBlock = sourceText.slice(sourceText.indexOf('onBreak: (agent, detail)'));
+        const softSteerCount = (softBlock.slice(0, softBlock.indexOf('}),')).match(/agent\.steer/g) ?? []).length;
+        const breakSteerCount = (breakBlock.slice(0, breakBlock.indexOf('}),')).match(/agent\.steer/g) ?? []).length;
+        assert.equal(softSteerCount, 0, 'onSoftWarn 段内不许有 agent.steer（软提醒绝不能叫醒驱动）');
+        assert.equal(breakSteerCount, 0, 'onBreak 段内不许有 agent.steer（硬截断也不许叫醒驱动）');
+        console.log(
+            `[软提醒读数] 源码级：onSoftWarn 段内 agent.steer 出现 ${softSteerCount} 次、`
+            + `onBreak 段内 ${breakSteerCount} 次 ⇒ 软提醒与硬截断都走 pre-step 待注入表，不叫醒驱动`,
+        );
+        // ★★ 运行时读数：假 agent 的 steer 被装了探针 —— 源码真调了 steer，这里必然 > 0。
+        console.log(
+            `[软提醒读数] 运行时：agent.steer 实际调用 ${steerCalls.length} 次`
+            + `；流的终止 chunk ${out.filter((c) => c.type === 'finish').length} 个`
+            + `（0 = 软提醒没有截断这一轮）`
+            + `；下一轮 pre-step 注入 ${decision.messages.length} 条消息`,
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★★★ 接线 ⑧：同一会话**只提醒一次**（第二段流再重复也不许再提醒 —— 不许刷屏）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-text-repeat-softwarn-once-'));
+    try {
+        const agent = { cancel: () => {}, steer: () => {} };
+        const sid = 'sess-text-repeat-softwarn-once';
+        const agents = { get: (id) => (id === sid ? agent : undefined) };
+        const { handlers, logs } = makeHarness(
+            dir,
+            { stuck: { interrupt: { textRepeat: { enabled: true, max: 10 } } } },
+            agents,
+        );
+
+        const onStream = handlers.get('llm/stream');
+        assert.ok(onStream, 'llm/stream 必须挂上了');
+        const chunks = [{ type: 'block-start', index: 0, blockType: 'text' }];
+        for (let i = 0; i < 8; i += 1) chunks.push({ type: 'text-delta', index: 0, text: '好' });
+
+        // ① 第一段流：提醒一次。
+        for await (const _chunk of onStream({ sessionId: sid }, streamOf(chunks))) { /* 消费掉 */ }
+        const ledgerText = await waitForLedger(dir, 'text-repeat-warning');
+        const firstCount = (ledgerText.match(/text-repeat-warning/g) ?? []).length;
+        assert.ok(firstCount >= 1, '第一段流必须提醒一次');
+
+        // ② 第二段流（同一会话、同样在重复）：**不许**再提醒。
+        for await (const _chunk of onStream({ sessionId: sid }, streamOf(chunks))) { /* 消费掉 */ }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const afterText = readAllFiles(dir);
+        const secondCount = (afterText.match(/text-repeat-warning/g) ?? []).length;
+        assert.equal(
+            secondCount,
+            firstCount,
+            `同一会话只提醒一次（账本条数 ${firstCount} → ${secondCount}）——刷屏比不提醒更糟`,
+        );
+        assert.ok(
+            logs.some((entry) => String(entry.join(' ')).includes('已提醒过文本重复')),
+            '第二次必须留一条「已提醒过」的日志（证明是**有意**去重，不是没触发）',
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ⑤ 源码级守卫：软提醒与硬截断**都不许**调 agent.steer
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ 为什么单独一条：宿主 `agent.steer(...)` = `send(input,'next-step',true)` + `wakeDriver`
+//   ⇒ **主动把驱动叫醒、再开一步**。
+//   「提醒」一旦走 steer，就会变成「提醒即叫醒」—— 用户明确不许。
+// ★ 这条是**源码级**断言（读 src/index.js 的原文，数回调里的 steer 调用点），
+//   配合接线 ⑦ 的**运行时**探针（假 agent 的 steer 被装了计数器），
+//   两边一起证明「没有 steer 调用」。
+
+test('★★★★★ 接线 ⑨：源码级 —— onSoftWarn / onBreak 两个回调内**一次都不许调 agent.steer**', () => {
+    const sourceText = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+    const countInBlock = (marker) => {
+        const start = sourceText.indexOf(marker);
+        assert.notEqual(start, -1, `源码里必须能找到 ${marker}`);
+        const end = sourceText.indexOf('}),', start);
+        assert.notEqual(end, -1, `${marker} 那一段必须能定位到结尾`);
+        return (sourceText.slice(start, end).match(/agent\.steer/g) ?? []).length;
+    };
+    const softSteer = countInBlock('onSoftWarn: (agent, detail) => {');
+    const breakSteer = countInBlock('onBreak: (agent, detail) => {');
+    assert.equal(softSteer, 0, `onSoftWarn 回调内不许有 agent.steer 调用（实际 ${softSteer} 处）`);
+    assert.equal(breakSteer, 0, `onBreak 回调内不许有 agent.steer 调用（实际 ${breakSteer} 处）`);
+    // ★ 读数留痕（真机验收要看的就是这一行）。
+    console.log(
+        `[源码读数] onSoftWarn 回调内 agent.steer 调用点 = ${softSteer} 处；`
+        + `onBreak 回调内 = ${breakSteer} 处 ⇒ 软提醒与硬截断都不叫醒驱动`,
+    );
+});
+
+test('★★★★★ 接线 ⑩：源码级 —— 软提醒改用 **pre-step 待注入表**（写入点 / 取出点 / 读完即清 各一处）', () => {
+    const sourceText = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+    const countAll = (needle) => (sourceText.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) ?? []).length;
+
+    // ① 写入点：在 onSoftWarn 回调里（不是 steer，是待注入表）。
+    const softStart = sourceText.indexOf('onSoftWarn: (agent, detail) => {');
+    const softEnd = sourceText.indexOf('}),', softStart);
+    const softBlock = sourceText.slice(softStart, softEnd);
+    assert.ok(
+        softBlock.includes('pendingTextRepeatWarnings.set(warnSid, buildTextRepeatSoftWarningNote(detail));'),
+        'onSoftWarn 回调必须把预警写进 pre-step 待注入表 pendingTextRepeatWarnings',
+    );
+    // ② 取出点：在 agent/pre-step 的注入段里。
+    const preStart = sourceText.indexOf("ctx.on('agent/pre-step'");
+    assert.notEqual(preStart, -1, '源码里必须能找到 agent/pre-step 的注入段');
+    const preBlock = sourceText.slice(preStart, preStart + 20000);
+    assert.ok(
+        preBlock.includes("const softWarningNote = pendingTextRepeatWarnings.get(sessionId) ?? '';"),
+        'pre-step 注入段必须从待注入表取出预警',
+    );
+    // ③ 读完即清（不读第二遍就不会每步都塞一遍 ⇒ 不刷屏）。
+    const getAt = preBlock.indexOf("const softWarningNote = pendingTextRepeatWarnings.get(sessionId) ?? '';");
+    const delAt = preBlock.indexOf('pendingTextRepeatWarnings.delete(sessionId);', getAt);
+    assert.notEqual(delAt, -1, '取出后必须立刻删掉（读完即清）');
+    assert.ok(delAt - getAt < 400, '删除必须紧跟着取出（不许隔太远，免得中途又取一次）');
+    // ★ 读数留痕（真机验收要看的就是这一行）。
+    console.log(
+        `[源码读数] pre-step 待注入表：写入点 ${countAll('pendingTextRepeatWarnings.set(')} 处`
+        + `、取出点 ${countAll('pendingTextRepeatWarnings.get(')} 处`
+        + `、读完即清 ${countAll('pendingTextRepeatWarnings.delete(')} 处`
+        + ` ⇒ 软提醒走 pre-step 待注入表，不叫醒驱动`,
+    );
+});

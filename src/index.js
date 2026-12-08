@@ -82,7 +82,7 @@ import { readLastTurnAssistantText, readSessionEvents, textOfAssistantData } fro
 // ★ 2026-11-27：③ 文本重复的「停」从 `agent.cancel` 改成**截断 llm/stream**。
 //   零依赖：stream-breaker.js 只用本仓自己的代码，不 import 任何 @deepseek-ai/*。
 //   判据照抄 dsh-loop-guard：连续 N 个规范化后相同的 text-delta（默认 60）。
-import { createStreamBreaker, DEFAULT_DELTA_REPEAT_MAX } from './stream-breaker.js';
+import { createStreamBreaker, DEFAULT_DELTA_REPEAT_MAX, SOFT_WARN_LEAD } from './stream-breaker.js';
 // ★★ t35：采样摘要的纯函数（构造 / 来源种类 / 按轮去重）—— index.js 只负责 append。
 import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules.js';
 // ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
@@ -152,6 +152,8 @@ import {
     ANOMALY_KIND,
     AUTO_CHECK_IDS,
     TEXT_REPEAT_ANOMALY_CHECK_ID,
+    // ★ 2026-12-08：文本重复的**软提醒**（提前 5 次，还没截断）—— 与「已截断」那条分开。
+    TEXT_REPEAT_WARNING_CHECK_ID,
     // ★ 2026-12-02：另两种强制打断（工具连续失败 / 循环检测）被拦下时写的那两条异常提醒。
     //   三种强制打断是三件事，各用各的 check id —— 面板上才分得清这次是被哪一种拦下的。
     TOOL_FAIL_ANOMALY_CHECK_ID,
@@ -3365,6 +3367,14 @@ export function readCriticOverride(stateDir, { logger = console } = {}) {
     if (Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= CRITIC_TIMEOUT_MAX_MS) {
         out.timeoutMs = timeoutMs;
     }
+    // ★★★ 2026-12-08 修（用户报障「二审选了大模型复核，过一段又回退成只用代码核对」）：
+    //   `enabled` 一直是**只写不读**——writeCriticOverride（:3399）会落盘，
+    //   但这里从来不解出来 ⇒ 合并 criticState（:7725）时只剩宿主配置那份（默认 false）
+    //   ⇒ **每次重挂载 / 宿主重启**都回落到「只用代码核对」，而盘上仍是 true。
+    //   照抄同文件里做对了的 stuck 那套（见 writeStuckOverride 对应的读取，
+    //   `if (typeof parsed.enabled === 'boolean') out.enabled = parsed.enabled;`）。
+    //   ★ 只收 boolean：老文件 / 脏值当作「没配过」，交给 resolveCriticConfig 的默认值。
+    if (typeof parsed.enabled === 'boolean') out.enabled = parsed.enabled;
     // ★★ t23：路由抽取（目标卡抽取）是**独立**的一路 —— 存在 `routeExtract` 字段里，
     //   **不覆盖**二审那组（provider / model / fallback / rounds 各是各的）。
     //   旧配置文件没有这个字段 → 读出来就是没有 → **回落二审主模型**（再回落 profile 的 card 配置、
@@ -3395,8 +3405,15 @@ export function writeCriticOverride(stateDir, patch, { logger = console } = {}) 
     if (file === '') return false;
     const payload = {};
     const text1 = (value) => (typeof value === 'string' ? value.trim() : '');
+    // ★★★ 2026-12-08 修（同一次报障的第二条路）：本函数是**整份覆盖**，不是合并。
+    //   旧实现只把 patch 里给的键写回 ⇒ 任何一次「不带 enabled 的保存」
+    //   （比如只改模型 / 超时）都会把盘上已有的开关**整条抹掉**
+    //   ⇒ 下次读盘读不到 ⇒ 回落默认 false（用户体感：改个别的参数，审法自己关了）。
+    //   修法：patch 没给 boolean 时，**沿用盘上现值**（读-改-写），抹不掉。
+    const existing = readCriticOverride(stateDir, { logger });
     // ★ 2026-11-07：二审总开关也要落盘，否则重启后开关状态就丢了。
     if (typeof patch?.enabled === 'boolean') payload.enabled = patch.enabled;
+    else if (existing && typeof existing.enabled === 'boolean') payload.enabled = existing.enabled;
     const provider = text1(patch?.provider);
     if (provider !== '') payload.provider = provider;
     const model = text1(patch?.model);
@@ -5654,6 +5671,85 @@ export function buildTextRepeatAnomalyRecord(detail) {
 }
 
 /**
+ * 造「文本重复**软提醒**」那条异常提醒的载荷（纯函数，零依赖）。
+ *
+ * ★ 用户 2026-12-08 口径：「先注入提醒，提醒无效再拦截」——
+ *   连续重复到「阈值 - 5」时先提醒一次；这一条就是**用户看得见的那份痕迹**。
+ * ★ 与 {@link buildTextRepeatAnomalyRecord}（已经截断那条）**分开**：
+ *   那一条说的是「已截断本轮」；这一条说的是「还没截断，只是提前提醒」。
+ *   混成一条会让面板说「已强制打断」而实际什么都没打断。
+ *   ⇒ check id 也分开（`text-repeat-warning`）——
+ *     红条只认 client.js 的 INTERRUPT_CHECK_IDS 那四个 id ⇒ 这条**不进红条**，
+ *     只落在面板「异常提醒（纯提醒，不用处理）」那一组。
+ *
+ * ★ `content` **故意不含数字**（不含次数、不含阈值）：
+ *   去重键是 content ⇒ 文案稳定 ⇒ 同一个会话里反复触发只记**一条**，不刷屏。
+ *   具体次数放在 `evidence` 里（那里不进去重键，但留着能核对）。
+ *
+ * @param {{count?: number, unit?: string, kind?: string, soft?: number, limit?: number}} [detail]
+ * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
+ */
+export function buildTextRepeatSoftWarningRecord(detail) {
+    const rawCount = Number(detail?.count);
+    const countText = Number.isFinite(rawCount) && rawCount > 0
+        ? String(Math.floor(rawCount))
+        : '?';
+    const rawLimit = Number(detail?.limit);
+    const limitText = Number.isFinite(rawLimit) && rawLimit > 0
+        ? String(Math.floor(rawLimit))
+        : '?';
+    const rawUnit = typeof detail?.unit === 'string' ? detail.unit : '';
+    const unitText = rawUnit.trim() === '' ? '' : rawUnit.slice(0, 40);
+    const kindText = String(detail?.kind ?? '').trim();
+    const content = '文本重复预警（**还没截断**）：同一段输出已经连续重复到接近上限了，'
+        + '已提醒模型收住；如果继续重复到上限，这一轮会被直接截断。'
+        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
+    const evidence = `llm/stream（文本重复检测·软提醒）：连续重复已达 ${countText} 次`
+        + (limitText !== '?' ? `（上限 ${limitText} 次，还差 ${Math.max(0, Number(limitText) - Number(countText))} 次就截断）` : '')
+        + (unitText !== '' ? `，样本「${unitText}」` : '')
+        + (kindText !== '' ? `，类型 ${kindText}` : '');
+    return {
+        type: ANOMALY_KIND,
+        content,
+        evidence,
+        dueHint: '',
+        check: TEXT_REPEAT_WARNING_CHECK_ID,
+    };
+}
+
+/**
+ * 造**给模型看**的那条软提醒文案（纯函数，零依赖）。
+ *
+ * ★ 这段话会进模型的上下文（下一轮 pre-step 注入），所以按「原则 → 后果 → 可执行判据」写：
+ *   ① 事实：已经连续重复多少次了、还差几次会被截断；
+ *   ② 后果：继续重复 ⇒ 这一轮被截断；
+ *   ③ 动作：现在就收住；必须保留的内容换个说法或只留一份。
+ * ★ **不许**写「已打断本轮」「已强制打断」—— 软提醒时什么都没打断，
+ *   说没发生的事会让模型以为自己已经被拦了（真机口径：提示必须与事实一致）。
+ *
+ * @param {{count?: number, unit?: string, kind?: string, soft?: number, limit?: number}} [detail]
+ * @returns {string}
+ */
+export function buildTextRepeatSoftWarningNote(detail) {
+    const rawCount = Number(detail?.count);
+    const countText = Number.isFinite(rawCount) && rawCount > 0 ? String(Math.floor(rawCount)) : '?';
+    const rawLimit = Number(detail?.limit);
+    const limitText = Number.isFinite(rawLimit) && rawLimit > 0 ? String(Math.floor(rawLimit)) : '?';
+    const rawUnit = typeof detail?.unit === 'string' ? detail.unit : '';
+    const unitText = rawUnit.trim() === '' ? '' : rawUnit.slice(0, 40);
+    const remaining = (Number.isFinite(rawLimit) && Number.isFinite(rawCount) && rawLimit > rawCount)
+        ? String(Math.floor(rawLimit - rawCount))
+        : '';
+    return `【轮次控制·预警】刚才那段输出已经连续重复 ${countText} 次了`
+        + (limitText !== '?' ? `（上限 ${limitText} 次` + (remaining !== '' ? `，再重复 ${remaining} 次这一轮就会被截断` : '') + '）' : '')
+        + (unitText !== '' ? `，重复的内容是「${unitText}」` : '')
+        + '。\n'
+        + '★ 现在就收住：不要再重复同一段内容。\n'
+        + '★ 如果那是必须保留的内容（贴表格 / 贴日志 / 改前改后对照），换个说法或只留一份，不要原样再贴一遍。\n'
+        + '★ 继续重复到上限 ⇒ 这一轮的输出会被直接截断。';
+}
+
+/**
  * 造「工具连续失败被拦下」那条**异常提醒**的载荷（纯函数，零依赖）。
  *
  * ★ 为什么要补这条（2026-12-02，用户原话「强制打断是完全没有提示的」）：
@@ -7396,8 +7492,8 @@ export function apply(ctx, config = {}) {
     //
     // ★ 为什么不用「引导文案」那条注入通道：那条只在**模型自己已经在跑**的时候生效；
     //   模型停着等用户时点「提交」根本不会有反应 ⇒ 用户拍板：只走 steer。
-    // ★ steer 的形状照抄本仓既有的写法（onBreak 那处）：消息必须带**非空 id**
-    //   （缺 id 会让整条会话被判 corrupt）。
+    // ★ steer 的形状照抄本仓既有的写法（src/answer-steer.js 的 deliverAnswer 那处）：
+    //   消息必须带**非空 id**（缺 id 会让整条会话被判 corrupt）。
 
     /**
      * 读这个会话的**待答问题清单**（**接线层**：把投影句柄 / agents 服务 / 状态目录接上）。
@@ -8613,6 +8709,42 @@ const REMIND_EVERY_N_TURNS = 3;
  * ★ 注入过一次就清掉（同一段简报不重复注入）。
  */
 const pendingBriefs = new Map();
+/**
+ * 下一轮要注入的**文本重复纠偏文案**（一个会话一条，注入一次就清）。
+ *
+ * ★ 2026-12-08（用户拍板「要真打断」）：命中后**不再**用 `agent.steer` 纠偏 ——
+ *   宿主 steer = `send(input,'next-step',true)` + `wakeDriver`
+ *   ⇒ **主动把驱动叫醒、再开一步** ⇒ 这一轮就又继续了
+ *     （边喊「已强制打断」、边亲手叫醒它继续干）。
+ *   现在改成：**这一轮就此结束**，把「为什么被停」记进这张表，
+ *   下一轮 `agent/pre-step` 再注入给模型（它下一轮就知道自己被拦过、别再重复）。
+ * ★ 用户可见的那一份走账本异常提醒（noteTextRepeatAnomaly），与这张表互不影响。
+ */
+const pendingTextRepeatNotes = new Map();
+/**
+ * 下一轮要注入的**文本重复软提醒**（一个会话一条，注入一次就清）。
+ *
+ * ★ 2026-12-08（用户口径「提前 5 次提醒」）：连续重复到「阈值 - 5」时**先提醒一次** ——
+ *   提醒无效才轮到硬截断。软提醒**不截断、不停轮**。
+ * ★ 为什么也走这张「待注入表」而不是 `agent.steer`：
+ *   宿主 steer = `send(input,'next-step',true)` + `wakeDriver`
+ *   ⇒ **主动把驱动叫醒、再开一步** ⇒ 软提醒会变成「提醒即叫醒」（用户明确不许）。
+ *   走 pre-step 待注入表 ⇒ 只是把一句话放进**下一个模型步**的上下文，
+ *   驱动本来就在跑，不会有任何额外唤醒。
+ * ★ 与 {@link pendingTextRepeatNotes}（硬截断后的纠偏文案）**分表**：
+ *   两张表各管各的，软提醒不许把硬截断的文案顶掉（反过来也一样）。
+ */
+const pendingTextRepeatWarnings = new Map();
+/**
+ * 已经软提醒过的**会话**（一个会话只提醒一次）。
+ *
+ * ★ 为什么还要这一层（stream-breaker 里已经有「同一 block 只提醒一次」）：
+ *   同一会话里可能有好几段流（好几个模型步），每段流各有自己的 block
+ *   ⇒ 只按 block 去重的话，这个会话能收到好几条预警（刷屏）。
+ *   ★ 任务单口径：「软提醒必须**按块 + 按会话**去重」。
+ *   ★ 达到阈值（硬截断）后也就不再软提醒了 —— 那一轮已经停了，预警没有意义。
+ */
+const softWarnedSessions = new Set();
 // ★ 轮次控制（契约第⑩条）的三张表：
 //   stuckRecords —— 每次工具失败的 {fingerprint, turn}，用来判「同一问题连续几轮没进展」
 //   currentTurns  —— 这个会话当前在第几轮（工具失败事件本身不带 turn，只能靠 pre-step 记）
@@ -8810,6 +8942,79 @@ const stuckFiredIn = new Map();
             noteInterruptToRoot(sid, { check: record.check, content });
         } catch (error) {
             logger.warn?.(`[${name}] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
+        }
+    };
+
+    /**
+     * 「强制打断」（toolFail / loop）命中 → **真停掉这一轮**（不只是拒一次调用）。
+     *
+     * ★ 为什么必须真停（2026-12-08 用户拍板「对外宣传是强制打断，就得真打断」）：
+     *   以前命中后只 `return {kind:'deny', reason}` ⇒ 模型收到拒绝后**换个参数再试**
+     *   ⇒ 「强制打断」实际是「每隔几次拒一次」，永远停不下来（而且拦完还清零计数
+     *   ⇒ 变成「拦一次、重新起算」，连拦的节奏都没有了）。
+     *
+     * ★ 宿主契约（app.asar 里 `@deepseek-ai/dsh-agent/src/runtime-types.ts`）：
+     *   `cancel(cause: AgentCancelCause, options?: CancelOptions): void`
+     *   · AgentCancelCause = {kind:'user'} | {kind:'parent'} | {kind:'hook', reason} | {kind:'disposed'}
+     *   · CancelOptions     = { keepInbox?: boolean }    ← **keepInbox 在第二个参数里**
+     *   ★ 历史写法 `cancel({kind:'user', keepInbox:true})` 把 keepInbox 塞进了 **cause**
+     *     ⇒ 宿主读不到（它只看 `options.keepInbox`）⇒ 收件箱照样被清空
+     *     ⇒ 用户排队的话会被丢掉。这里用**两段式**。
+     *   ★ 用 'hook' 而不是 'user'：'user' 的语义是「用户按了停止键」，
+     *     我们是插件自己判的停 ⇒ 'hook' + reason 才说得清
+     *     （宿主自己的 `dsh-deepseek-account` 就是这么用的：
+     *      `agent.cancel({kind:'hook', reason:'deepseek-account/signed-out'}, {keepInbox:true})`）。
+     *   ★ 客户端显示（`dsh-client-ui-chat/.../conversation-nodes/turn-error.ts`）：
+     *     `case 'aborted'` 只有那一个特判（签出）才显示一行提示，
+     *     其余（含 'hook'）**只显示「这一轮已停止」的摘要、不弹错误行** ⇒ 界面干净。
+     *
+     * ★ 为什么在 `tools/pre-execute` 里停（**不是** `agent/turn-stopping`）：
+     *   `agent/turn-stopping` 是「这一轮**正要结束**」时才发的
+     *   （宿主 `dsh-agent-loop/src/agent.ts`：
+     *    `if (turnEnds && this.inbox.nextStep.length === 0) await this.dispatch.serial('agent/turn-stopping', {turn, signal})`）
+     *   —— 那一刻**已经没有下一步**了；在那里 cancel 只能把「正常结束」改成「中止」，
+     *   **拦不住正在原地打转的那一轮**（原地打转发生在 step 里，还没走到 turn 边界）。
+     *   真要停的是「这一步」⇒ 就在这一步的闸里停。
+     *   ★ 宿主对闸的要求（`tools/pre-execute` 事件说明）：
+     *     「Async gates must observe `exec.signal`; the registry rechecks cancellation after they settle
+     *     but never abandons their promise」⇒ 闸里 abort 掉这一轮后，宿主会在闸落定后
+     *     复查取消状态 ⇒ **这一次工具调用的工具体不会被派发**（不会真的写文件 / 跑命令）。
+     *
+     * @param {any} execution 这次被拦下的调用（用来取 agent 与会话 id）。
+     * @param {{kind?: string, count?: number}} verdict 判定结果（字段可能缺）。
+     * @returns {boolean} 有没有真的停掉这一轮（false = 只拒了这一次调用）。
+     */
+    const stopTurnOnInterrupt = (execution, verdict) => {
+        try {
+            const sid = sessionIdOf(execution);
+            // ★ 拿 agent 的两条路（先近后远）：
+            //   ① `execution.agent` —— 宿主契约：`ToolExecutionInput.agent` 就是**驱动这一轮**的 agent；
+            //   ② agents 服务按会话 id 取（`execution.agent` 拿不到时的兜底）。
+            const agents = resolveAgentsService();
+            const candidates = [
+                execution?.agent,
+                (agents && typeof agents.get === 'function') ? agents.get(sid) : null,
+            ];
+            const agent = candidates.find((one) => one && typeof one.cancel === 'function');
+            if (!agent) {
+                logger.warn?.(
+                    `[${name}] 强制打断已命中，但拿不到可取消的 agent（execution.agent 与 agents 服务都没有），`
+                    + '这一轮只被拒了这一次调用，没能停掉',
+                );
+                return false;
+            }
+            const kind = String(verdict?.kind ?? '') === 'loop' ? 'loop' : 'toolFail';
+            // ★ 两段式：cause 与 options 分开（见上面的宿主契约注释）。
+            agent.cancel(
+                { kind: 'hook', reason: `goal-contract/forced-interrupt-${kind}` },
+                { keepInbox: true },
+            );
+            logger.info?.(`[${name}] 强制打断（${kind}）已停掉这一轮（agent.cancel · hook · keepInbox=true）`);
+            return true;
+        } catch (error) {
+            // ★ 停轮失败**绝不能连累拦截**：deny 照旧返回（闸不得有解不开的状态）。
+            logger.warn?.(`[${name}] 强制打断停轮失败（不影响拦截）：${error?.message ?? error}`);
+            return false;
         }
     };
 
@@ -9832,6 +10037,47 @@ const rememberAction = (sessionId, execution) => {
                     }
                     if (!decision || typeof decision !== 'object' || !Array.isArray(decision.messages)) {
                         return decision;
+                    }
+                    // ── ★★ 文本重复纠偏文案（2026-12-08 用户拍板「要真打断」）──────
+                    //
+                    // ★ 上一轮被文本重复命中 ⇒ 那一轮**真的停了**（不再用 steer 叫醒驱动）
+                    //   ⇒ 这一轮开头把「为什么被停」告诉模型：它不知道就会照旧重复，等于没修。
+                    // ★ **读完即清**：同一条文案只注入一次（pre-step 每个模型步都跑一次，
+                    //   不清就会每步都塞一遍 → 刷屏）。
+                    // ★ 拿不到 / 抛错都不许连累本轮（外层 try/catch 兜着，按不注入处理）。
+                    const repeatNote = pendingTextRepeatNotes.get(sessionId) ?? '';
+                    if (repeatNote !== '') {
+                        pendingTextRepeatNotes.delete(sessionId);
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(repeatNote),
+                            ],
+                        };
+                        logger.info?.(`[${name}] 文本重复纠偏文案已注入（上一轮被截断，这一轮知道原因）`);
+                    }
+                    // ── ★★ 文本重复**软提醒**（2026-12-08 用户口径「提前 5 次提醒」）────
+                    //
+                    // ★ 软提醒**不截断、不停轮**：它只是让模型知道「再重复下去就要被截断」。
+                    // ★ 为什么也走 pre-step 而不是 steer：
+                    //   宿主 steer = send(input,'next-step',true) + wakeDriver
+                    //   ⇒ **主动把驱动叫醒、再开一步** ⇒ 软提醒会变成「提醒即叫醒」（用户明确不许）。
+                    //   pre-step 注入只是把一句话放进**下一个模型步**的上下文 —— 驱动本来就在跑，
+                    //   零唤醒、零额外一步。
+                    // ★ **读完即清**：同一条提醒只注入一次（pre-step 每个模型步都跑一次，
+                    //   不清就会每步都塞一遍 → 刷屏）。
+                    const softWarningNote = pendingTextRepeatWarnings.get(sessionId) ?? '';
+                    if (softWarningNote !== '') {
+                        pendingTextRepeatWarnings.delete(sessionId);
+                        decision = {
+                            ...decision,
+                            messages: [
+                                ...decision.messages,
+                                injectedSessionMessage(softWarningNote),
+                            ],
+                        };
+                        logger.info?.(`[${name}] 文本重复软提醒已注入（模型知道「再重复就要被截断」）`);
                     }
                     // ★★ 承诺自动取证（契约第⑥条，2026-11-06）：**宿主**扫模型自己说过的话，
                     //    命中承诺句式就替它记账 —— 不靠模型主动调 goal_owe。
@@ -11127,12 +11373,14 @@ const rememberAction = (sessionId, execution) => {
                     // ★ 闸自己出错**按放行**（绝不锁死模型 —— 闸不得存在解不开的状态）。
                     logger.warn?.(`[${name}] 目标路由闸判定失败（按放行处理）: ${error?.message ?? error}`);
                 }
-                // ── ★★ 强制打断（2026-11-26 交接文档 2.3）：命中就**只拒这一条调用** ──
+                // ── ★★ 强制打断（2026-11-26 交接文档 2.3）：命中就**拒这一条调用 + 停掉这一轮** ──
                 //
                 // ★ 位置：在**契约闸（下面的审批卡片闸）判断之前** ——
                 //   契约闸那段现有逻辑（file_changed / 路径匹配等）**一行没动**，
                 //   这里是**插入**的一段，不改任何既有判定。
-                // ★ 形态：返回 `{kind:'deny', reason}` —— **只拒这一条调用，绝不 cancel turn**。
+                // ★ 形态：返回 `{kind:'deny', reason}` —— 先挡住这次危险调用（工具体不执行）；
+                //   ★★ 2026-12-08 起**另外真停这一轮**（`stopTurnOnInterrupt` → 宿主 `agent.cancel`）：
+                //   以前只拒一次调用，模型换个参数再试 ⇒ 「强制打断」名不副实（用户已拍板要真打断）。
                 // ★ 判定口径：工具连续失败（只读工具排除）/ 循环检测（只读工具**不**排除）。
                 try {
                     const interruptVerdict = judgeInterruptCall(execution);
@@ -11149,11 +11397,16 @@ const rememberAction = (sessionId, execution) => {
                         //     此后再也不放行 —— 这就是「所有会话动不了」的真因）。
                         //   清零后语义变成「拦一次、重新起算」，绝不是「永久禁止这个工具」：
                         //   真死循环仍然每攒够阈值就被拦一次，只是不再锁死。
+                        // ★★ 修 D（2026-12-08，用户原话「这三个强制打断或互相降级到对方那里去，
+                        //   而不是分别判断的吗？」）：清零**只清命中的那一个** ——
+                        //   以前这里无条件清两个 tracker ⇒ 工具失败命中把循环的窗口也抹了、
+                        //   循环命中把工具失败的连续次数也抹了 ⇒ 另一个**永远攒不到阈值**。
+                        //   现在按 kind 只清自己的（口径见 resetHitInterruptCounters）。
                         try {
                             const sid = sessionIdOf(execution);
                             const trackers = sid ? interruptTrackerOf(sid) : null;
-                            trackers?.fail?.reset?.();
-                            trackers?.loop?.reset?.();
+                            // ★ 只清命中的那一个：toolFail ⇒ 只清 fail；loop ⇒ 只清 loop。
+                            resetHitInterruptCounters(trackers, interruptVerdict?.kind);
                         } catch { /* 清零失败不影响本次拒绝 */ }
                         // ★★ 用户可见的痕迹（2026-12-02，用户原话「强制打断是完全没有提示的」）：
                         //   toolFail / loop 被拦时也写一条**异常提醒**（type=anomaly）——
@@ -11167,6 +11420,15 @@ const rememberAction = (sessionId, execution) => {
                         } catch (error) {
                             logger.warn?.(`[${name}] 强制打断的异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
                         }
+                        // ★★★ 2026-12-08（修 A2，用户拍板「要真打断」）：命中之后**真停这一轮**。
+                        //   顺序：**先写账本（用户看得见的原因）→ 再停轮**（反过来用户就只看到「它自己停了」）。
+                        //   ★ 为什么不能只拒一次调用：模型收到 deny 会**换个参数再试**
+                        //     ⇒ 「强制打断」永远停不下来（加上清零计数，就成了「每隔几次拒一次」）。
+                        //   ★ 停轮用的是宿主 `Agent.cancel`（形状与依据见 {@link stopTurnOnInterrupt}）：
+                        //     `agent.cancel({kind:'hook', reason}, {keepInbox:true})`。
+                        //   ★ 停轮失败**不许连累拦截**：这一段自己 try/catch，失败只 warn，
+                        //     deny 照旧返回（闸不得有解不开的状态）。
+                        stopTurnOnInterrupt(execution, interruptVerdict);
                         return { kind: 'deny', reason: interruptDenyText(interruptVerdict) };
                     }
                 } catch (error) {
@@ -12145,6 +12407,67 @@ const rememberAction = (sessionId, execution) => {
                         logger.warn?.(`[${name}] 异常提醒写入失败（不影响截断）：${error?.message ?? error}`);
                     }
                 };
+                /**
+                 * 文本重复**软提醒**（提前 5 次）→ 写一条**异常提醒**（用户看得见；纯提醒）。
+                 *
+                 * ★ 与 {@link noteTextRepeatAnomaly}（已经截断那条）**分开**：
+                 *   这一条说的是「还没截断，只是提前提醒了一次」——
+                 *   混用同一个 check id 会让面板说「已强制打断」而实际什么都没打断。
+                 * ★ 写失败**绝不能连累流**：全程 try/catch，失败只 warn。
+                 *
+                 * @param {any} agent 触发软提醒那一轮的 agent（用来反查会话 id）。
+                 * @param {{count?: number, unit?: string, kind?: string, soft?: number, limit?: number}} detail
+                 * @returns {Promise<void>}
+                 */
+                const noteTextRepeatSoftWarning = async (agent, detail) => {
+                    try {
+                        const sid = (agent && typeof agent === 'object')
+                            ? (agentSessionIds.get(agent) ?? '')
+                            : '';
+                        if (sid === '') {
+                            logger.warn?.(`[${name}] 文本重复软提醒触发，但反查不到会话 id，没能记异常提醒（不影响截断）`);
+                            return;
+                        }
+                        if (!debts || typeof debts.add !== 'function') {
+                            logger.warn?.(`[${name}] 欠账服务不可用，没能记软提醒（不影响截断）`);
+                            return;
+                        }
+                        // ★ 载荷怎么写见 {@link buildTextRepeatSoftWarningRecord}（纯函数；字段缺失也容错）。
+                        const record = buildTextRepeatSoftWarningRecord(detail);
+                        const content = record.content;
+                        // ★ 同一会话里**一模一样**的那条不重复记（content 是稳定的 ⇒ 一个会话一条）。
+                        try {
+                            const existing = await debts.list(sid);
+                            const duplicated = (Array.isArray(existing) ? existing : []).some((one) => one
+                                && String(one.check ?? '') === TEXT_REPEAT_WARNING_CHECK_ID
+                                && String(one.content ?? '') === content
+                                && String(one.status ?? 'open') !== 'done');
+                            if (duplicated) {
+                                logger.info?.(`[${name}] 同一条文本重复软提醒已经在账本里，不重复记（${TEXT_REPEAT_WARNING_CHECK_ID}）`);
+                                return;
+                            }
+                        } catch (error) {
+                            logger.debug?.(`[${name}] 读账本去重失败（照写不误）：${error?.message ?? error}`);
+                        }
+                        const result = await debts.add({
+                            sessionId: sid,
+                            type: record.type,
+                            content: record.content,
+                            evidence: record.evidence,
+                            dueHint: record.dueHint,
+                            check: record.check,
+                            source: 'auto',
+                            anchor: null,
+                        });
+                        if (result?.ok === true) {
+                            logger.info?.(`[${name}] 已记一条文本重复软提醒（${TEXT_REPEAT_WARNING_CHECK_ID}）`);
+                        } else {
+                            logger.warn?.(`[${name}] 软提醒没记上（不影响截断）：${result?.error ?? '未知原因'}`);
+                        }
+                    } catch (error) {
+                        logger.warn?.(`[${name}] 软提醒写入失败（不影响截断）：${error?.message ?? error}`);
+                    }
+                };
                 const streamBreaker = createStreamBreaker({
                     getAgent: (sid) => {
                         const resolved = resolveAgentOfSession(null, sid);
@@ -12171,7 +12494,9 @@ const rememberAction = (sessionId, execution) => {
                     // ★ 截断之后必须让模型知道「为什么停 + 接下来做什么」。
                     //   没有这一步，截断就只是把话掐断：模型不知道自己被拦了，
                     //   下一轮很可能照旧重复，等于没修。
-                    //   形状沿用 session.append 用过、宿主已经接受的那一份 UserMessage。
+                    //   ★ 2026-12-08：这一条**不再走 steer**（steer 会把驱动叫醒、再开一步，
+                    //     这一轮就又继续了）—— 改成记进 pendingTextRepeatNotes，
+                    //     由下一轮 agent/pre-step 注入（形状照抄本仓既有的注入通道）。
                     onBreak: (agent, detail) => {
                         // ① 用户可见的那一份：**异常提醒**（写账本 ⇒ 面板「异常提醒」组里看得见）。
                         //    ★ 写失败绝不能连累截断 —— try/catch 包住，失败只 warn。
@@ -12180,24 +12505,66 @@ const rememberAction = (sessionId, execution) => {
                         } catch (error) {
                             logger.warn?.(`[${name}] 异常提醒写入失败（不影响截断）：${error?.message ?? error}`);
                         }
-                        // ② 给模型的纠偏提示（原有行为，一个字没改）—— 让模型别再重复下去。
-                        if (!agent || typeof agent.steer !== 'function') return;
-                        agent.steer({
-                            id: randomUUID(),
-                            role: 'user',
-                            source: { kind: 'system' },
-                            content: [{
-                                type: 'text',
-                                text: '【轮次控制】刚才那段输出被判定为**连续重复**，已截断本轮。\n'
-                                    + `依据：同一段内容连续重复已达上限 ${detail?.count ?? '?'} 次（到这个数就截断，不是总次数）`
-                                    + (detail?.unit ? `（「${String(detail.unit).slice(0, 40)}」）` : '')
-                                    + '\n'
-                                    + '\n'
-                                    + '★ 不要重复刚才的内容，**回到原任务继续往下做**。\n'
-                                    + '★ 如果你认为这是正常复述（贴表格 / 贴日志 / 改前改后对照），'
-                                    + '换个说法继续，不要原样再贴一遍。',
-                            }],
-                        });
+                        // ② 给模型的纠偏提示：**不再 steer**（2026-12-08 用户拍板「要真打断」）。
+                        //    宿主 steer = send(input,'next-step',true) + wakeDriver
+                        //    ⇒ 主动把驱动叫醒、再开一步 ⇒ 这一轮就又继续了
+                        //      （边喊「已强制打断」、边亲手叫醒它继续干）。
+                        //    现在改成：**这一轮就此结束**，把「为什么被停」记进待注入表，
+                        //    下一轮 pre-step 再告诉模型「刚才被拦过、别再重复」。
+                        //    ★ 拿不到会话 id 就没地方记 ⇒ 只 warn；
+                        //      **绝不退回 steer**（那正是把驱动叫醒、让这一轮继续的元凶）。
+                        const repeatSid = (agent && typeof agent === 'object')
+                            ? (agentSessionIds.get(agent) ?? '')
+                            : '';
+                        if (repeatSid === '') {
+                            logger.warn?.(`[${name}] 文本重复已命中，但反查不到会话 id，纠偏文案没记下（不影响截断）`);
+                            return;
+                        }
+                        pendingTextRepeatNotes.set(repeatSid,
+                            '【轮次控制】刚才那段输出被判定为**连续重复**，已在输出流里截断。\n'
+                            + `依据：同一段内容连续重复已达上限 ${detail?.count ?? '?'} 次（到这个数就截断，不是总次数）`
+                            + (detail?.unit ? `（「${String(detail.unit).slice(0, 40)}」）` : '')
+                            + '\n'
+                            + '\n'
+                            + '★ 不要重复刚才的内容，**回到原任务继续往下做**。\n'
+                            + '★ 如果你认为这是正常复述（贴表格 / 贴日志 / 改前改后对照），'
+                            + '换个说法继续，不要原样再贴一遍。');
+                    },
+                    // ★★ 软提醒（用户 2026-12-08：「先注入提醒，提醒无效再拦截」）：
+                    //   连续重复到「阈值 - 5」时提醒一次（阈值由 stream-breaker 算好传进来）。
+                    //   ★ **不截断、不停轮** —— 这一段只写提醒，不吐任何终止 chunk。
+                    //   ★ **绝对不许 steer**：宿主 steer = send(input,'next-step',true) + wakeDriver
+                    //     ⇒ 主动把驱动叫醒、再开一步 ⇒ 软提醒会变成「提醒即叫醒」。
+                    //     这里走 pre-step 待注入表（pendingTextRepeatWarnings）——
+                    //     只是把一句话放进**下一个模型步**的上下文，驱动本来就在跑，零唤醒。
+                    onSoftWarn: (agent, detail) => {
+                        // ① 先按**会话**去重：这个会话提醒过就不再提醒（不许刷屏）。
+                        const warnSid = (agent && typeof agent === 'object')
+                            ? (agentSessionIds.get(agent) ?? '')
+                            : '';
+                        if (warnSid === '') {
+                            logger.warn?.(`[${name}] 文本重复软提醒触发，但反查不到会话 id，预警文案没记下（不影响截断）`);
+                            return;
+                        }
+                        if (softWarnedSessions.has(warnSid)) {
+                            logger.info?.(`[${name}] 该会话已提醒过文本重复，不再重复提醒（不刷屏）`);
+                            return;
+                        }
+                        softWarnedSessions.add(warnSid);
+                        // ② 用户可见的那一份：**异常提醒**（写账本 ⇒ 面板「异常提醒」组里看得见）。
+                        //    ★ 这条的 check id 与「已截断」那条**分开** ⇒ 不会误报「已强制打断」。
+                        try {
+                            void noteTextRepeatSoftWarning(agent, detail);
+                        } catch (error) {
+                            logger.warn?.(`[${name}] 软提醒写入失败（不影响截断）：${error?.message ?? error}`);
+                        }
+                        // ③ 给模型的那一份：记进待注入表，下一个模型步的 pre-step 注入。
+                        //    ★ **绝不 steer**：steer 会 wakeDriver 再开一步 ⇒ 变成「提醒即叫醒」。
+                        pendingTextRepeatWarnings.set(warnSid, buildTextRepeatSoftWarningNote(detail));
+                        logger.info?.(
+                            `[${name}] 文本重复软提醒：连续 ${detail?.count ?? '?'} 次（阈值 ${detail?.limit ?? '?'}，`
+                            + `提前 ${SOFT_WARN_LEAD} 次），已记进待注入表（下一轮 pre-step 注入，不叫醒驱动）`,
+                        );
                     },
                 });
                 ctx.on('llm/stream', streamBreaker);
@@ -13764,7 +14131,14 @@ export function formatFailInterruptDenial(toolName, failCount) {
 const DETECTOR_TOGGLE_REMINDER = '检测器（轮次控制 / 自动续跑等）只有用户本人能关；认为误拦就报告，不得自行关掉或削弱。';
 
 /**
- * 「强制打断」被拦下时给模型看的**拒绝文案**（交接文档 2.3 原样，一个字都不许改）。
+ * 「强制打断」被拦下时给模型看的**拒绝文案**（交接文档 2.3 原样；2026-12-08 起改了「停不停」那一句）。
+ *
+ * ★ 2026-12-08（用户拍板「要真打断」）：命中后**这一轮会真的停**
+ *   （见 {@link stopTurnOnInterrupt} → 宿主 `agent.cancel`），
+ *   所以文案里原来那句「**被拦的只是这一次工具调用，会话没有停**，你可以继续往下做」
+ *   **已经变成假话** ⇒ 必须改成「这一轮已经停了」。
+ *   ★ 这条文案会落在会话的 tool/result 里 ⇒ **下一轮的模型看得见**
+ *     （模型下一轮读历史时就知道上一轮为什么停），所以它必须说真话。
  *
  * ★ 为什么单独导出（而不是在钩子里拼字符串）：
  *   文案要能**单独被测**（用例逐字断言），而且拦截那段只留「判 + 取文案」两行，
@@ -13791,22 +14165,65 @@ export function interruptDenyText(verdict) {
     return `【轮次控制 · 已拦截这一步】\n`
         + `原因：${reason}\n`
         + '\n'
-        + '★ 请注意：**被拦的只是这一次工具调用，会话没有停**，你可以继续往下做。\n'
+        + '★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n'
         + '  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n'
         + '\n'
         + '不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成。\n'
-        + '现在只能做这三件事之一：\n'
+        + '下一轮请只做这三件事之一：\n'
         + '  ① 向用户汇报：试过哪几种、各自结果、你现在怀疑什么\n'
         + '  ② 查资料（官方文档 / 同类插件 / 代码图谱）后交叉对比\n'
         + '  ③ 用 goal_todo（action:"owe"）记一条拖到下一轮的尾巴（写明为什么这轮做不了）\n'
         + '\n'
         + '★ 如果你想按原来的方式继续（用户已确认这不是死循环）：\n'
-        + '  · 用户回一句「继续」即可，这一步的计数已被清零，下一次同样的调用会放行；\n'
+        + '  · 用户回一句「继续」即可 —— 那是**新的一轮**，计数已清零，同样的调用会放行；\n'
         + '\n'
         + '★ 关闭检测器**不是模型能自行决定的事**：\n'
         + '  · 只有用户本人能在设置页把它关掉；\n'
         + '  · 如果你认为这是误拦，只能向用户说明情况、请他决定，\n'
         + '    不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。';
+}
+
+/**
+ * 命中之后**只清命中的那一个**计数（2026-12-08 修 D）。
+ *
+ * ★ 背景（用户 2026-12-08 原话）：「这三个强制打断或互相降级到对方那里去，而不是分别判断的吗？」
+ *   三个检测器**计数本身是分开的**（文本重复在 stream-breaker 的按块计数；
+ *   工具失败 / 循环各有自己的 tracker —— `interruptTrackerOf` 里 fail / loop 是**两个独立实例**，
+ *   判定时各取各的 kind），但**命中之后的清零是跨检测器的**：
+ *   命中工具失败 → 循环的窗口也被抹掉；命中循环 → 工具失败的连续次数也被抹掉
+ *   ⇒ 另一个**永远攒不到阈值**（例：工具失败已 5/6，循环命中一次 → 工具失败归零）。
+ * ★ 口径（三个检测器各自独立判断，不许互相降级）：
+ *   · kind === 'toolFail' ⇒ 只清 fail（**它的** failStreak 才是 toolFail 的尺子）；
+ *   · kind === 'loop'    ⇒ 只清 loop（**它的** history 才是 loop 的尺子）；
+ *   · 其它 / 空          ⇒ **一个都不清**（不知道是谁命中的就别乱动别人的累计）。
+ * ★ 「清自己」的意义保留：拦一次、重新起算（不许变成永久锁死）——
+ *   只去掉跨清零，不去掉自清零。
+ *
+ * ★ 为什么单独导出（而不是在钩子里内联）：
+ *   「谁命中只清谁」这条口径必须**能单独被测** —— 端到端只能观察到「另一个检测器还能不能命中」，
+ *   而两个独立 tracker 直接构造场景能把「另一个的累计还在不在」看得一清二楚
+ *   （与 {@link interruptDenyText} 同一个套路：逻辑不散在两处）。
+ *
+ * @param {{ fail?: { reset?: () => void }, loop?: { reset?: () => void } } | null } trackers 这个会话的两个追踪器。
+ * @param {string} [kind] 命中的检测器（'toolFail' | 'loop'）。
+ * @returns {string} 实际清掉的那一个（'toolFail' | 'loop' | ''）—— 便于测试与排查。
+ */
+export function resetHitInterruptCounters(trackers, kind) {
+    try {
+        if (!trackers) return '';
+        if (kind === 'toolFail') {
+            trackers?.fail?.reset?.();
+            return 'toolFail';
+        }
+        if (kind === 'loop') {
+            trackers?.loop?.reset?.();
+            return 'loop';
+        }
+        // ★ 不知道是谁命中的 ⇒ 一个都不清（保守：别去动别的检测器的累计）。
+        return '';
+    } catch {
+        return ''; // 绝不抛错（清零失败不影响拦截本身）
+    }
 }
 
 /**

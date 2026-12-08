@@ -23,7 +23,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { apply, interruptDenyText, resetImplicitOccupations } from '../src/index.js';
+import { apply, interruptDenyText, resetHitInterruptCounters, resetImplicitOccupations } from '../src/index.js';
+// ★ 修 D：直接用判定内核造**两个独立 tracker**（照抄接线那两个实例的分工），
+//   这样「一个命中会不会清掉另一个的累计」能被看得一清二楚。
+import { createInterruptTracker } from '../src/interrupt.js';
 
 /**
  * 造一个能挂 handler 的假 ctx（和 lane-board-implicit.test.mjs 同一套写法）。
@@ -68,9 +71,10 @@ function makeHarness(stateDir, config = {}) {
  * @param {string} sessionId 会话 id。
  * @param {string} tool 工具名。
  * @param {object} args 工具参数。
+ * @param {object} [agent] 覆盖用的 agent（要断言 `agent.cancel` 被调时就传一个带 cancel 的）。
  */
-function call(sessionId, tool, args) {
-    return { name: tool, args, agent: { session: { id: sessionId } } };
+function call(sessionId, tool, args, agent) {
+    return { name: tool, args, agent: agent ?? { session: { id: sessionId } } };
 }
 
 /**
@@ -248,25 +252,114 @@ test('★★★ 决定 ②：turn 边界**不许**清空追踪器（跨轮次的
     }
 });
 
+// ── ★★★ 修 A2（2026-12-08，用户拍板「要真打断」）：命中 → **真停这一轮** ──────────
+//
+// ★ 背景：以前命中只 `return {kind:'deny'}` ⇒ 模型换个参数再试 ⇒ 「强制打断」名不副实。
+// ★ 现在命中会调宿主的 `agent.cancel`（cause 与 options **两段式**）把这一轮真的停掉。
+// ★ 这几条只验「停轮」这一件事；deny 的形状由上面那几条守着。
+
+test('★★★ 修 A2：连续失败命中 → agent.cancel 真被调一次（真停轮）+ 仍然 deny', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-stop-'));
+    try {
+        const handlers = makeHarness(dir);
+        const session = 'sess-interrupt-stop';
+        const calls = [];
+        const agent = { session: { id: session }, cancel: (...args) => { calls.push(args); } };
+        for (let i = 1; i <= 6; i += 1) {
+            const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) }, agent);
+            await after(handlers, execution, failed(`第 ${i} 次失败`));
+        }
+        const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }, agent));
+        assert.equal(result?.kind, 'deny', '这次危险调用仍然必须被拒（不许改成放行）');
+        assert.equal(calls.length, 1, `命中后必须真停这一轮：agent.cancel 恰好被调 1 次（实际 ${calls.length} 次）`);
+        const cause = calls[0]?.[0];
+        const options = calls[0]?.[1];
+        assert.equal(cause?.kind, 'hook', '停轮原因必须是 hook（插件自己判的停，不是用户按了停止键）');
+        assert.match(String(cause?.reason ?? ''), /forced-interrupt-toolFail/, '停轮原因要写清是哪个检测器命中的');
+        assert.equal(options?.keepInbox, true, 'keepInbox 必须在**第二个参数**里（用户排队的话不许被丢掉）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ 修 A2：loop 命中 → 同样真停这一轮（停轮原因里写明是 loop）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-stop-loop-'));
+    try {
+        const handlers = makeHarness(dir);
+        const session = 'sess-interrupt-stop-loop';
+        const calls = [];
+        const agent = { session: { id: session }, cancel: (...args) => { calls.push(args); } };
+        const execution = call(session, 'read', { file_path: path.join(dir, 'same.txt') }, agent);
+        for (let i = 0; i < 5; i += 1) {
+            await after(handlers, execution, failed('读不到：路径不存在'));
+        }
+        const result = await before(handlers, execution);
+        assert.equal(result?.kind, 'deny', '原地打转必须被 loop 拦下');
+        assert.equal(calls.length, 1, `loop 命中也必须真停这一轮（实际 ${calls.length} 次）`);
+        assert.match(String(calls[0]?.[0]?.reason ?? ''), /forced-interrupt-loop/, '停轮原因要写清是 loop 命中的');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ 修 A2：拿不到可取消的 agent → 只拒这一次调用，**不许崩**', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-nostop-'));
+    try {
+        const handlers = makeHarness(dir);
+        const session = 'sess-interrupt-nostop';
+        // agent 上**没有** cancel（退化形状）⇒ 停轮跳过，但 deny 照旧返回、闸不许崩。
+        for (let i = 1; i <= 6; i += 1) {
+            const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) });
+            await after(handlers, execution, failed(`第 ${i} 次失败`));
+        }
+        const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }));
+        assert.equal(result?.kind, 'deny', '拿不到 agent 也必须照常拒（不许放行这次危险调用）');
+        assert.ok(interruptedBy(result), '拒绝理由必须带「轮次控制 · 已拦截这一步」');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ 修 A2 对照组：没命中 → **不许**调 agent.cancel（不许误停正常轮次）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-nostop-guard-'));
+    try {
+        const handlers = makeHarness(dir);
+        const session = 'sess-interrupt-nostop-guard';
+        const calls = [];
+        const agent = { session: { id: session }, cancel: (...args) => { calls.push(args); } };
+        for (let i = 1; i <= 5; i += 1) {
+            const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) }, agent);
+            await after(handlers, execution, failed(`第 ${i} 次失败`));
+        }
+        const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f6.txt') }, agent));
+        assert.equal(interruptedBy(result), false, `不该拦（实际返回：${JSON.stringify(result)}）`);
+        assert.equal(calls.length, 0, `没命中就不许停轮（实际调了 ${calls.length} 次）`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('★★★ 文案逐字：interruptDenyText 的两种原因行 + 三条出路一个字都不许改', () => {
     const toolFail = interruptDenyText({ kind: 'toolFail', count: 6 });
-    // ★ 2026-11-27：文案升级了（多了「会话没停」与「怎么继续」两段，都是用户要求过的），
-    //   这里按**当前源码的真实输出**逐字钉死。改文案时请同步改这里，别让守卫失效。
+    // ★ 2026-12-08（修 A2，用户拍板「要真打断」）：命中后**这一轮真的停了**
+    //   ⇒ 原来那句「**被拦的只是这一次工具调用，会话没有停**，你可以继续往下做」
+    //   变成了假话，文案必须改成「这一轮已经停了」。
+    //   ★ 这份文案会落在会话的 tool/result 里 ⇒ **下一轮的模型看得见** ⇒ 必须说真话。
     assert.equal(toolFail, [
         '【轮次控制 · 已拦截这一步】',
         '原因：同一工具连续失败 6 次',
         '',
-        '★ 请注意：**被拦的只是这一次工具调用，会话没有停**，你可以继续往下做。',
+        '★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。',
         '  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。',
         '',
         '不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成。',
-        '现在只能做这三件事之一：',
+        '下一轮请只做这三件事之一：',
         '  ① 向用户汇报：试过哪几种、各自结果、你现在怀疑什么',
         '  ② 查资料（官方文档 / 同类插件 / 代码图谱）后交叉对比',
         '  ③ 用 goal_todo（action:"owe"）记一条拖到下一轮的尾巴（写明为什么这轮做不了）',
         '',
         '★ 如果你想按原来的方式继续（用户已确认这不是死循环）：',
-        '  · 用户回一句「继续」即可，这一步的计数已被清零，下一次同样的调用会放行；',
+        '  · 用户回一句「继续」即可 —— 那是**新的一轮**，计数已清零，同样的调用会放行；',
         '',
         '★ 关闭检测器**不是模型能自行决定的事**：',
         '  · 只有用户本人能在设置页把它关掉；',
@@ -279,17 +372,17 @@ test('★★★ 文案逐字：interruptDenyText 的两种原因行 + 三条出�
         '【轮次控制 · 已拦截这一步】',
         '原因：同一动作连续 3 次没有新输出',
         '',
-        '★ 请注意：**被拦的只是这一次工具调用，会话没有停**，你可以继续往下做。',
+        '★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。',
         '  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。',
         '',
         '不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成。',
-        '现在只能做这三件事之一：',
+        '下一轮请只做这三件事之一：',
         '  ① 向用户汇报：试过哪几种、各自结果、你现在怀疑什么',
         '  ② 查资料（官方文档 / 同类插件 / 代码图谱）后交叉对比',
         '  ③ 用 goal_todo（action:"owe"）记一条拖到下一轮的尾巴（写明为什么这轮做不了）',
         '',
         '★ 如果你想按原来的方式继续（用户已确认这不是死循环）：',
-        '  · 用户回一句「继续」即可，这一步的计数已被清零，下一次同样的调用会放行；',
+        '  · 用户回一句「继续」即可 —— 那是**新的一轮**，计数已清零，同样的调用会放行；',
         '',
         '★ 关闭检测器**不是模型能自行决定的事**：',
         '  · 只有用户本人能在设置页把它关掉；',
@@ -357,4 +450,135 @@ test('★★★ 源码守卫：接线三件套都在 index.js 里（防止只改
     //       拒绝文案又恒定 → 不清就会把 loop 判据喂满、此后再也放不出来）。
     assert.match(index, /trackers\?\.fail\?\.reset\?\.\(\)/, '拦截分支必须清零 fail 计数（否则会永久锁死）');
     assert.match(index, /trackers\?\.loop\?\.reset\?\.\(\)/, '拦截分支必须清零 loop 历史（否则会永久锁死）');
+    // ★★ 修 A2（2026-12-08）：命中后必须**真停这一轮**（源码守卫：别把 cancel 又删回去）。
+    //   形状照抄宿主契约（@deepseek-ai/dsh-agent/src/runtime-types.ts）：
+    //   `cancel(cause: AgentCancelCause, options?: CancelOptions)`，
+    //   keepInbox 在**第二个参数**里（塞进 cause 会被宿主忽略 ⇒ 用户排队的话被丢掉）。
+    assert.match(index, /agent\.cancel\(/, '必须有 agent.cancel 调用（命中后要真停这一轮，不是只拒一次调用）');
+    assert.match(index, /kind: 'hook'/, '停轮原因必须是 hook（插件自己判的停，不是用户按了停止键）');
+    assert.match(index, /keepInbox: true/, 'keepInbox 必须为 true（用户排队的话不许被丢掉）');
+    // ★ 拒绝文案不许再说「会话没有停」——命中后这一轮是真的停了，
+    //   而这份文案会落在会话的 tool/result 里 ⇒ **下一轮的模型看得见** ⇒ 必须说真话。
+    const denyTextAt = index.indexOf('export function interruptDenyText');
+    assert.ok(denyTextAt > 0, '必须找得到 interruptDenyText');
+    const denyText = index.slice(denyTextAt, denyTextAt + 2400);
+    assert.ok(!denyText.includes('会话没有停'), '拒绝文案不许再说「会话没有停」——命中后这一轮是真的停了');
+});
+
+// ── ★★★ 修 D（2026-12-08）：三个检测器**各自独立** —— 命中一个只清自己的累计 ──────────
+//
+// ★ 背景（用户 2026-12-08 原话）：「这三个强制打断或互相降级到对方那里去，而不是分别判断的吗？」
+// ★ 现状（已核实）：命中分支里**无条件**清了两个 tracker（fail + loop）⇒
+//   工具失败命中把循环的窗口也抹了、循环命中把工具失败的连续次数也抹了
+//   ⇒ 另一个**永远攒不到阈值**（例：工具失败已 5/6，循环命中一次 → 工具失败归零）。
+// ★ 修法：按 kind **只清命中的那一个**（口径见 src/index.js 的 resetHitInterruptCounters）。
+
+/**
+ * 造一对**独立**追踪器（照抄 src/index.js 里 interruptTrackerOf 的接线）。
+ *
+ * ★ 为什么是**两个实例**：判定内核（src/interrupt.js）里没有只读白名单，
+ *   所以接线侧用两个实例分开 ——
+ *   · fail 实例的 failStreak 是 **toolFail** 的尺子；
+ *   · loop 实例的 history 是 **loop** 的尺子；
+ *   两个实例**记同一份数据**、判定时各取各的 kind。
+ * ★ 这对 tracker 就是「工具失败 / 循环」这两个检测器的全部状态 ——
+ *   用它直接构造场景，才能看清「命中一个会不会把另一个的累计也抹掉」。
+ *
+ * @param {number} [toolFailMax] 工具连续失败的阈值。
+ * @param {number} [loopMax] 循环检测的阈值。
+ */
+function makeTrackerPair(toolFailMax = 6, loopMax = 3) {
+    const config = { toolFail: { max: toolFailMax }, loop: { max: loopMax } };
+    const fail = createInterruptTracker(config);
+    const loop = createInterruptTracker(config);
+    /** 两个实例记**同一份数据**（与接线里的 recordInterruptCall 一致）。 */
+    const recordBoth = (entry) => { fail.record(entry); loop.record(entry); };
+    return { fail, loop, recordBoth };
+}
+
+test('★★★ 修 D ①（端到端）：循环命中 → 工具失败的累计**不许被清掉**（差一次就必须还在）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-isolate-loop-'));
+    try {
+        const handlers = makeHarness(dir);
+        const session = 'sess-interrupt-isolate-loop';
+        // ① 先把「工具连续失败」攒到 5/6（参数每次都不同 → 不会顺带命中 loop）。
+        for (let i = 1; i <= 5; i += 1) {
+            const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) });
+            await after(handlers, execution, failed(`第 ${i} 次失败`));
+        }
+        // ② 再用「同一参数 + 同一结果」的 read 连着来 3 次 → 把 loop 的窗口喂满。
+        //   （read 是只读工具 → toolFail 白名单排除它，这里隔离出来的就是 loop。）
+        const readExec = call(session, 'read', { file_path: path.join(dir, 'same.txt') });
+        for (let i = 0; i < 3; i += 1) {
+            await after(handlers, readExec, failed('读不到：路径不存在'));
+        }
+        // 第 4 次同样的 read → 命中 loop（原地打转）。
+        const loopVerdict = await before(handlers, readExec);
+        assert.ok(interruptedBy(loopVerdict), `第 4 次同样的 read 必须被 loop 拦下（实际：${JSON.stringify(loopVerdict)}）`);
+        assert.ok(String(loopVerdict?.reason ?? '').includes('没有新输出'), '必须是 loop 命中（不是 toolFail）');
+        // ③ ★★ 关键：loop 命中**不许**把工具失败那 5/6 抹掉 ⇒ 再失败 1 次就该命中 toolFail。
+        //    （改之前：loop 命中顺手清了 fail ⇒ 这里累计归零 ⇒ 永远差着一次、永远攒不到 6。）
+        const sixth = call(session, 'write', { file_path: path.join(dir, 'f6.txt') });
+        const stillAllowed = await before(handlers, sixth);
+        assert.equal(interruptedBy(stillAllowed), false, `还差一次（5/6）就不该拦（实际：${JSON.stringify(stillAllowed)}）`);
+        await after(handlers, sixth, failed('第 6 次失败'));
+        const toolFailVerdict = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }));
+        assert.ok(interruptedBy(toolFailVerdict), '循环命中后，工具失败的累计必须还在（5/6 + 这次 = 6/6 ⇒ 该命中）');
+        assert.ok(String(toolFailVerdict?.reason ?? '').includes('同一工具连续失败'), '必须是 toolFail 命中（循环的账不许被清掉）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ 修 D ②：工具失败命中 → 循环的窗口**不许被清掉**（两个独立 tracker 直接构造）', () => {
+    const { fail, loop, recordBoth } = makeTrackerPair();
+    // ① 工具失败攒到 6/6（fail 实例的 failStreak 到 6）。
+    for (let i = 1; i <= 6; i += 1) {
+        recordBoth({ toolName: 'write', args: { file_path: `f${i}.txt` }, isError: true, resultText: `失败 ${i}` });
+    }
+    // ② loop 的尺子：最近 3 次「参数 + 结果」完全一样（loop 实例的 history）。
+    for (let i = 0; i < 3; i += 1) {
+        recordBoth({ toolName: 'read', args: { file_path: 'same.txt' }, isError: false, resultText: '同样的内容' });
+    }
+    const toolFailVerdict = fail.judge({ toolName: 'write', args: { file_path: 'f7.txt' } });
+    assert.equal(toolFailVerdict?.kind, 'toolFail', '工具失败必须先命中（否则这条用例测的不是它）');
+
+    // ★ 命中之后**只清命中的那一个**。
+    const cleared = resetHitInterruptCounters({ fail, loop }, 'toolFail');
+    assert.equal(cleared, 'toolFail', '只许清 toolFail 那一个');
+
+    // ★★ 关键断言：循环的窗口**没被清** ⇒ 同样的 read 立刻还是命中 loop。
+    const loopVerdict = loop.judge({ toolName: 'read', args: { file_path: 'same.txt' } });
+    assert.equal(loopVerdict?.kind, 'loop', '工具失败命中不许把 loop 的累计抹掉（循环的窗口必须还在）');
+
+    // ★ 对照组（防上面那条断言空转）：清 loop 那一个时，窗口确实会被清 ⇒ 同样的 read 不再命中。
+    assert.equal(resetHitInterruptCounters({ fail, loop }, 'loop'), 'loop', '只许清 loop 那一个');
+    assert.equal(loop.judge({ toolName: 'read', args: { file_path: 'same.txt' } }), null, 'loop 自己的窗口必须真的被清掉（否则上一条断言就是空转）');
+});
+
+test('★★★ 修 D ③（反向）：循环命中 → 工具失败的连续次数**不许被清掉**（两个独立 tracker 直接构造）', () => {
+    const { fail, loop, recordBoth } = makeTrackerPair();
+    // ① 工具失败攒到 5/6（差一次就命中）。
+    for (let i = 1; i <= 5; i += 1) {
+        recordBoth({ toolName: 'write', args: { file_path: `f${i}.txt` }, isError: true, resultText: `失败 ${i}` });
+    }
+    // ② loop 的窗口喂满（最近 3 次一样）。
+    for (let i = 0; i < 3; i += 1) {
+        recordBoth({ toolName: 'read', args: { file_path: 'same.txt' }, isError: false, resultText: '同样的内容' });
+    }
+    const loopVerdict = loop.judge({ toolName: 'read', args: { file_path: 'same.txt' } });
+    assert.equal(loopVerdict?.kind, 'loop', 'loop 必须先命中（否则这条用例测的不是它）');
+
+    const cleared = resetHitInterruptCounters({ fail, loop }, 'loop');
+    assert.equal(cleared, 'loop', '只许清 loop 那一个');
+
+    // ★★ 关键断言：工具失败那 5/6 **没被清** ⇒ 再失败 1 次就命中。
+    fail.record({ toolName: 'write', args: { file_path: 'f6.txt' }, isError: true, resultText: '失败 6' });
+    const toolFailVerdict = fail.judge({ toolName: 'write', args: { file_path: 'f7.txt' } });
+    assert.equal(toolFailVerdict?.kind, 'toolFail', '循环命中不许把工具失败的累计抹掉（5/6 + 这次 = 6/6 ⇒ 该命中）');
+
+    // ★ 对照组（防上面那条断言空转）：清 fail 那一个时，工具失败的计数确实会归零
+    //   （拦一次、重新起算 —— 这条语义不许被这次修复改掉）。
+    assert.equal(resetHitInterruptCounters({ fail, loop }, 'toolFail'), 'toolFail', '只许清 toolFail 那一个');
+    assert.equal(fail.judge({ toolName: 'write', args: { file_path: 'f8.txt' } }), null, 'toolFail 自己的计数必须真的被清掉（否则上一条断言就是空转）');
 });

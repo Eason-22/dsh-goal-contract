@@ -141,6 +141,21 @@ export const TOOL_ANOMALY_CHECK_ID = 'tool-failed-broken';
 export const TEXT_REPEAT_ANOMALY_CHECK_ID = 'text-repeat-interrupted';
 
 /**
+ * 「文本重复**软提醒**」那条的 check id（2026-12-08，用户口径「提前 5 次提醒」）。
+ *
+ * ★ 为什么与 {@link TEXT_REPEAT_ANOMALY_CHECK_ID} 分开：
+ *   那一条是**已经截断了**（红条「⚠️ 已强制打断」）；
+ *   这一条是**还没截断**、只是提前提醒了一次 —— 混用同一个 id 会让面板说
+ *   「已强制打断」而实际什么都没打断（用户报过障：提示与事实对不上）。
+ *   ★ 分开之后：这条只落在面板的「异常提醒（纯提醒，不用处理）」那一组，
+ *   **不会**进红条（红条只认 client.js 的 INTERRUPT_CHECK_IDS 那四个 id）。
+ * ★ 身份靠 `check` 认（见 {@link isAnomalyDebt} 与 {@link reduceDebts}）——
+ *   所以这个 id **必须**在那两处的 check 白名单里登记，
+ *   不登记的话这条读回来既不算异常提醒、又因类型留空而**整条消失**。
+ */
+export const TEXT_REPEAT_WARNING_CHECK_ID = 'text-repeat-warning';
+
+/**
  * 「工具连续失败被拦下」那条**异常提醒**的 check id（2026-12-02）。
  *
  * ★ 为什么单独一个 id：三种强制打断（文本重复 / 工具连续失败 / 循环检测）是**三件事**，
@@ -238,6 +253,8 @@ export function isAnomalyDebt(debt) {
     if (check === TOOL_ANOMALY_CHECK_ID || check === ANOMALY_CHECK_ID) return true;
     // ★ 2026-11-28：文本重复被拦下的那条（专属 check id）也是异常提醒。
     if (check === TEXT_REPEAT_ANOMALY_CHECK_ID) return true;
+    // ★ 2026-12-08：文本重复的**软提醒**（提前 5 次，还没截断）也是异常提醒。
+    if (check === TEXT_REPEAT_WARNING_CHECK_ID) return true;
     // ★ 2026-12-02：另两种强制打断被拦下的那两条同样是异常提醒。
     if (check === TOOL_FAIL_ANOMALY_CHECK_ID || check === LOOP_ANOMALY_CHECK_ID) return true;
     // ★ 2026-12-07：空转拦截（已停下）那条同样是异常提醒。
@@ -628,6 +645,9 @@ export function reduceDebts(entries) {
                 // ★ 2026-11-28：文本重复被拦下的那条（专属 check id）同样归 anomaly ——
                 //   不登记的话，这条读回来既不是异常提醒，又因类型留空被整条丢掉。
                 || rawCheck === TEXT_REPEAT_ANOMALY_CHECK_ID
+                // ★ 2026-12-08：文本重复的软提醒（提前 5 次，还没截断）同理 ——
+                //   不登记的话，这条读回来既不是异常提醒，又因类型留空被整条丢掉。
+                || rawCheck === TEXT_REPEAT_WARNING_CHECK_ID
                 // ★ 2026-12-02：另两种强制打断（工具连续失败 / 循环检测）同理 ——
                 //   不登记的话，这条读回来既不是异常提醒，又因类型留空被整条丢掉。
                 || rawCheck === TOOL_FAIL_ANOMALY_CHECK_ID

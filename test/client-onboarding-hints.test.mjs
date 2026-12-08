@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import {
     CRITIC_UNREVIEWED_REASONS,
     INTERRUPT_CHECK_IDS,
+    INTERRUPT_DISMISS_FAILED_TEXT,
     INTERRUPT_TITLES,
     ONBOARDING_ACK_LABEL,
     ONBOARDING_BODY,
@@ -36,10 +37,14 @@ import {
     createRouteExtractCardSection,
     createStuckCardSection,
     criticUnreviewedNoteOf,
+    dismissInterruptIds,
     formatCriticUnreviewedNote,
+    interruptBatchHintText,
     interruptRecordsForSession,
     isOnboardingSeenLocally,
     markOnboardingSeenLocally,
+    pickInterruptBanner,
+    pickPendingInterrupts,
     resetOnboardingSeenLocally,
     resetPendingBellHintSeen,
     routeExtractFollowsCritic,
@@ -542,4 +547,214 @@ test('★ 铃铛说明：第一次出现有那句话，看过之后不再出现'
         false,
         '★ 只出现一次（第二次不再出现）',
     );
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * ⑥ task-6：点一次「知道了」＝ 把当前这一批未处理的打断**一次**关掉
+ *
+ * ★ 用户口径：「点一次『知道了』之后，不该再被同批提醒骚扰」。
+ * ★ 以前的毛病：只把**眼前这一条** id 写进 localStorage ⇒ 点掉它，队列里
+ *   下一条未处理的打断立刻顶上 ⇒ 用户体感「我点了怎么又弹」（其实是换了一条）。
+ * ★ 这三条用例钉死新口径：① 批量写；② 一次点全关；③ 写失败**不许装作成功**。
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/** 三条**不同 check** 的未处理记录（模拟同一轮里连着被拦了三次）。 */
+const THREE_PENDING_RECORDS = [
+    { id: 'd31', check: 'text-repeat-interrupted', content: '文本重复被拦截', at: 300, status: 'open' },
+    { id: 'd24', check: 'idle-interrupted', content: '空转拦截', at: 200, status: 'open' },
+    { id: 'd12', check: 'tool-fail-interrupted', content: '工具连续失败', at: 100, status: 'open' },
+];
+
+/**
+ * 装一个假的 localStorage（可写 / 可抛错），返回一个还原函数。
+ *
+ * @param {Map<string,string>} store 存内容的那个 Map。
+ * @param {{failOnSet?: boolean}} [options] failOnSet=true ⇒ setItem 抛错（模拟无痕模式）。
+ * @returns {() => void} 还原函数（把 globalThis.localStorage 还原回去）。
+ */
+const withFakeLocalStorage = (store, { failOnSet = false } = {}) => {
+    const original = globalThis.localStorage;
+    globalThis.localStorage = {
+        getItem: (key) => (store.has(key) ? store.get(key) : null),
+        setItem: (key, value) => {
+            if (failOnSet) throw new Error('localStorage 不可用（无痕模式）');
+            store.set(key, value);
+        },
+    };
+    return () => {
+        if (original === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = original;
+    };
+};
+
+/** 假 fetch：状态路由回那三条未处理记录，欠账路由回空的。 */
+const withThreePendingFetch = () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (url) => {
+        const body = String(url).includes('debts')
+            ? { ok: true, debts: [] }
+            : {
+                ok: true,
+                entries: THREE_PENDING_RECORDS.map((one) => ({
+                    kind: 'owe',
+                    goalId: 'sess-main',
+                    at: one.at,
+                    debt: { id: one.id, check: one.check, content: one.content, status: 'open' },
+                })),
+            };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+    };
+    return () => { globalThis.fetch = original; };
+};
+
+/** 有状态的假 React（setState 会立刻重渲染）——照抄本文件里那条红条渲染用例的写法。 */
+const makeStatefulReact = () => {
+    const slots = [];
+    const effects = [];
+    let cursor = 0;
+    let tree = null;
+    const react = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => {
+            const index = cursor++;
+            if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
+            const set = (next) => {
+                slots[index] = typeof next === 'function' ? next(slots[index]) : next;
+                render();
+            };
+            return [slots[index], set];
+        },
+        useEffect: (fn) => { effects.push(fn); },
+        useRef: () => ({ current: null }),
+    };
+    const Banner = createInterruptBanner(react, null);
+    function render() {
+        cursor = 0;
+        tree = deepRender(Banner({ sessionId: 'sess-main' }));
+    }
+    render();
+    return {
+        react,
+        effects,
+        render,
+        getTree: () => tree,
+    };
+};
+
+test('★ task-6：3 条不同 check 的未处理记录 ⇒ pick 出 1 条；批量 dismiss ⇒ dismissed 含 3 个 id；再 pick ⇒ null', () => {
+    const records = THREE_PENDING_RECORDS;
+    const picked = pickInterruptBanner(records, []);
+    assert.ok(picked, '★ pick 得出一条（红条只显示一条）');
+    assert.equal(picked.id, 'd31', '★ 挑的是最新那条');
+    assert.equal(picked.check, 'text-repeat-interrupted', '★ 是那三种 check 之一');
+
+    const pending = pickPendingInterrupts(records, []);
+    assert.equal(pending.length, 3, '★★ 当前这一批有 3 条未处理（每种 check 至多一条）');
+    assert.deepEqual(
+        pending.map((one) => one.id).sort(),
+        ['d12', 'd24', 'd31'],
+        '★★ 这一批的 id 就是那 3 条',
+    );
+    assert.ok(
+        pending.some((one) => one.id === picked.id),
+        '★ 显示的那条一定在这一批里（红条与「知道了」用的是同一套口径）',
+    );
+
+    const store = new Map();
+    const restore = withFakeLocalStorage(store);
+    try {
+        const after = dismissInterruptIds(pending.map((one) => one.id));
+        assert.equal(after.length, 3, '★ dismissed 含 3 个 id');
+        assert.deepEqual([...after].sort(), ['d12', 'd24', 'd31'], '★ dismissed 就是那 3 个 id');
+        assert.equal(
+            pickInterruptBanner(records, after),
+            null,
+            '★★ 再 pick ⇒ null（点一次就把这一批全关掉了，不该再顶上下一条）',
+        );
+    } finally {
+        restore();
+    }
+});
+
+test('★ task-6（渲染级）：红条说清「还有 2 条」，点一次「知道了」把 3 条一次全关掉', async () => {
+    const restoreFetch = withThreePendingFetch();
+    const store = new Map();
+    const restoreStorage = withFakeLocalStorage(store);
+    try {
+        const app = makeStatefulReact();
+        for (const fn of app.effects) fn();
+        // 让 fetch 那一轮 Promise 跑完（setState 在 then 里 ⇒ 会自动重渲染）。
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+        const flat = flattenTree(app.getTree());
+        const text = flat.texts.join('\n');
+        assert.ok(text.includes('文本重复被拦截'), '★ 红条显示的是最新那条');
+        assert.ok(
+            text.includes('还有 2 条同类提醒，点一次一起关掉'),
+            '★★ 红条正文说清「还有 2 条同类提醒，点一次一起关掉」',
+        );
+        assert.equal(
+            interruptBatchHintText(2),
+            '还有 2 条同类提醒，点一次一起关掉',
+            '★ 那句话逐字一致',
+        );
+        assert.equal(interruptBatchHintText(0), '', '★ 没有别的提醒时不显示那句');
+
+        const button = flat.nodes.find((one) => one.props?.['data-role'] === 'interrupt-banner-dismiss');
+        assert.ok(button, '★ 「知道了」那个按钮在');
+        button.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+        const stored = JSON.parse(store.get('dsh-goal-contract.interrupt-dismissed') ?? '[]');
+        assert.deepEqual(
+            [...stored].sort(),
+            ['d12', 'd24', 'd31'],
+            '★★ 一次点就把 3 个 id 全写进去了（不再只记眼前那一条）',
+        );
+        const after = flattenTree(app.getTree());
+        assert.equal(
+            after.nodes.some((one) => one.props?.['data-role'] === 'interrupt-banner'),
+            false,
+            '★★ 红条消失了（一次全关掉，不该再顶上下一条）',
+        );
+    } finally {
+        restoreStorage();
+        restoreFetch();
+    }
+});
+
+test('★ task-6：localStorage 写失败 ⇒ 红条**不消失**，并说清「这条没记住」', async () => {
+    const restoreFetch = withThreePendingFetch();
+    const store = new Map();
+    const restoreStorage = withFakeLocalStorage(store, { failOnSet: true });
+    try {
+        const app = makeStatefulReact();
+        for (const fn of app.effects) fn();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+        const flat = flattenTree(app.getTree());
+        const button = flat.nodes.find((one) => one.props?.['data-role'] === 'interrupt-banner-dismiss');
+        assert.ok(button, '★ 「知道了」那个按钮在');
+        button.props.onClick();
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+        const after = flattenTree(app.getTree());
+        assert.ok(
+            after.nodes.some((one) => one.props?.['data-role'] === 'interrupt-banner'),
+            '★★ 写失败 ⇒ 红条不许消失（不许装作成功）',
+        );
+        assert.ok(
+            after.texts.join('\n').includes('这条没记住（浏览器没存上），下次可能还会出现'),
+            '★★ 红条上写明「这条没记住（浏览器没存上），下次可能还会出现」',
+        );
+        assert.equal(
+            INTERRUPT_DISMISS_FAILED_TEXT,
+            '这条没记住（浏览器没存上），下次可能还会出现',
+            '★ 那句话逐字一致',
+        );
+        assert.equal(store.size, 0, '★ 写失败 ⇒ localStorage 里确实什么都没写进去');
+    } finally {
+        restoreStorage();
+        restoreFetch();
+    }
 });

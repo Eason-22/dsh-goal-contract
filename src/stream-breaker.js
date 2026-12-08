@@ -33,9 +33,12 @@
  *
  * 起点抄自 dsh-loop-guard 的 `maxRepeatedText` 默认值（60，它按真实会话标定过）。
  * **2026-11-27 用户指定改成 30** —— 他认为 60 太大、卡死时要等太久才拦。
- * 30 意味着「同一句话连续刷 30 次」就停，比 60 早一半；正常对话仍远达不到。
+ * **2026-12-08 用户再改回 50**（原话「确实听起来 30 次有点短了，改成默认 50 次」）——
+ *   30 次在"交替写别的行 + 连续刷同一句"的形态下容易过早命中。
+ *   ★ 这只是**默认值**：用户在设置页里自己配的值（stuck-config.json 的 textRepeat.max）
+ *     优先，这里不覆盖用户已存的值。
  */
-export const DEFAULT_DELTA_REPEAT_MAX = 30;
+export const DEFAULT_DELTA_REPEAT_MAX = 50;
 
 /**
  * 把一段 delta 规范化后再比较。
@@ -67,6 +70,45 @@ function resolveRepeatLimit(max) {
   if (max === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
   if (Number.isFinite(max) && max >= 1) return Math.floor(max);
   return DEFAULT_DELTA_REPEAT_MAX;
+}
+
+/**
+ * 软提醒的**提前量**：连续重复到「阈值 - N」次时先提醒一次（用户 2026-12-08 口径）。
+ *
+ * ★ 用户原话：「先注入提醒，提醒无效再拦截，这个设计我认可，建议改成提前5次
+ *   （或10次，看你的建议）提醒，比如设置是30次重复拦截，那就是第25次提醒。」
+ * ⇒ 取 5（用户给的第一个数；10 太靠后，模型往往没有机会收住）。
+ *
+ * ★ 软提醒**不截断、不停轮**，只是让模型知道「再重复下去就要被截断」。
+ */
+export const SOFT_WARN_LEAD = 5;
+/**
+ * 软提醒的**最小重复次数**：少于这个数不算「在重复」，不许提醒。
+ *
+ * ★ 为什么要有这道闸（2026-12-08 实现时自己踩到）：
+ *   阈值很小的时候（用户把 max 配成 6 或更小），`limit - 5` 会掉到 1
+ *   ⇒ 「连续重复 1 次就提醒」—— 那不是重复，那是**每一段输出的第一句话**，
+ *   等于每个流都在提醒（刷屏，比不提醒更糟）。
+ *   ⇒ 所以实际触发档位取 `max(limit - 5, MIN_SOFT_REPEAT)`。
+ *   ★ 用户实际用的档位（30 / 50）不受影响：25 / 45，都远大于 2。
+ */
+export const MIN_SOFT_REPEAT = 2;
+
+/**
+ * 算出「软提醒阈值」：达到它就提醒一次。
+ *
+ * 口径：`soft = max(1, limit - SOFT_WARN_LEAD)`（**任务单的字面公式**）。
+ * ★ 实际触发时还会再取 `max(soft, MIN_SOFT_REPEAT)`（见 {@link MIN_SOFT_REPEAT}）：
+ *   阈值很小时不许出现「第一句话就提醒」的刷屏。
+ * ★ `limit` 是 `Infinity`（开关关掉）⇒ **永不提醒**（与「永不命中」同一条口径）。
+ *
+ * @param {number} limit 硬截断阈值（已归一化的数字）。
+ * @returns {number} 软提醒阈值；`Infinity` = 永不提醒。
+ */
+export function resolveSoftLimit(limit) {
+  if (limit === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(limit) || limit < 1) return Number.POSITIVE_INFINITY;
+  return Math.max(1, Math.floor(limit) - SOFT_WARN_LEAD);
 }
 
 /**
@@ -214,17 +256,31 @@ export function detectCycleRepeat(text, options = {}) {
  * 个字符，不无限增长），每次喂一段文本就问一遍：
  * 「末尾是不是同一个 L 字符单元连续重复了 ≥ limit 次？」
  *
+ * ★ 第二个参数 `softCount`（可选）是**软提醒档**（用户口径「提前 5 次提醒」）：
+ *   额外做一次「末尾是不是同一个单元连续重复了 ≥ softCount 次」的扫描，
+ *   命中后放进 `softHit`（只报不截断）—— 让调用方能在硬截断**之前**先提醒一次。
+ *   不传 ⇒ 不做这次扫描（零开销、行为与改前完全一致）。
+ *
  * @param {number} [max] 阈值；`Infinity` 表示显式关闭 ⇒ 永不命中。
+ * @param {number|null} [softCount] 软提醒档的连续次数（不传 = 不做软命中扫描）。
  * @returns {{push(text: string): {count: number, unit: string, kind: 'cycle'} | null,
- *            count: number, unit: string, limit: number}}
+ *            count: number, unit: string, limit: number,
+ *            softHit: {count: number, unit: string, kind: 'cycle'} | null}}
  */
-export function createCycleDetector(max) {
+export function createCycleDetector(max, softCount = null) {
   const limit = resolveRepeatLimit(max);
+  // ★ 软提醒档的扫描次数**不得低于 MIN_SOFT_REPEAT**：`minCount: 1` 会让任何一段
+  //   尾巴都被当成「周期重复」（那不是重复，那是巧合）⇒ 提醒会变成刷屏。
+  const soft = (Number.isFinite(softCount) && softCount >= MIN_SOFT_REPEAT)
+    ? Math.floor(softCount)
+    : null;
   const windowSize = Number.isFinite(limit)
     ? Math.max(limit * MAX_CYCLE_UNIT_LEN, MAX_CYCLE_UNIT_LEN)
     : MAX_CYCLE_UNIT_LEN;
   let tail = '';
   let hit = null;
+  /** 软提醒档的命中（只报不截断）；没命中过是 null。 */
+  let softHit = null;
   return {
     /** 喂一段文本；命中返回 { count, unit, kind: 'cycle' }，没命中返回 null。 */
     push(text) {
@@ -235,14 +291,49 @@ export function createCycleDetector(max) {
       if (tail.length > windowSize) tail = tail.slice(tail.length - windowSize);
       const found = detectCycleRepeat(tail, { minCount: limit });
       if (found !== null) hit = found;
+      // ★ 软提醒档：硬档没命中时再按「提前量」扫一遍（找到就粘住，不再重扫）。
+      if (soft !== null && softHit === null && hit === null) {
+        const near = detectCycleRepeat(tail, { minCount: soft });
+        if (near !== null) softHit = near;
+      }
       return hit;
     },
     /** 命中时的连续次数（没命中过是 0）。 */
     get count() { return hit === null ? 0 : hit.count; },
     /** 命中时的重复单元（没命中过是空串）。 */
     get unit() { return hit === null ? '' : hit.unit; },
+    /** 软提醒档的命中（没命中过是 null）。 */
+    get softHit() { return softHit; },
     get limit() { return limit; },
   };
+}
+
+/**
+ * 算「软提醒档」当前命中了没有（**纯计算**，不改任何状态）。
+ *
+ * ★ 口径与硬命中一致：周期判据优先（它能报出「在重复哪一段」），没有周期命中时
+ *   才看「整条 delta 规范化后连续相同」那条。
+ * ★ 只在**还没到硬阈值**时才算软命中（`count < limit`）——
+ *   到了阈值就是硬拦截的事，软提醒不许掺和。
+ * ★ `softLimit` 传进来的已经是**实际触发档位**（≥ {@link MIN_SOFT_REPEAT}）。
+ *
+ * @param {{same: {count: number, unit: string}, cycle: {softHit: any}}} judge 该 block 的两条判据。
+ * @param {number} softLimit 软提醒触发档位（连续次数，≥ MIN_SOFT_REPEAT）。
+ * @param {number} limit 硬阈值（连续次数）。
+ * @returns {{count: number, unit: string, kind: 'cycle' | 'same'} | null}
+ */
+function softHitOf(judge, softLimit, limit) {
+  const trigger = Math.max(softLimit, MIN_SOFT_REPEAT);
+  const cycle = judge?.cycle?.softHit ?? null;
+  if (cycle !== null) {
+    const count = Number(cycle.count) || 0;
+    if (count >= trigger && count < limit) return { count, unit: cycle.unit ?? '', kind: 'cycle' };
+  }
+  const count = Number(judge?.same?.count) || 0;
+  if (count >= trigger && count < limit) {
+    return { count, unit: judge?.same?.unit ?? '', kind: 'same' };
+  }
+  return null;
 }
 
 /**
@@ -257,10 +348,14 @@ export function createCycleDetector(max) {
  *        截断成功后回调，用来给模型发纠偏提示。
  *        `kind` 区分命中的是哪条判据：`'same'` = 整条 delta 规范化后连续相同；
  *        `'cycle'` = 尾部同一单元连续周期重复（这次事故的形态）。
+ * @param {(agent: any, detail: {count: number, unit: string, kind: 'cycle' | 'same', soft: number, limit: number}) => void} [deps.onSoftWarn]
+ *        **软提醒**回调：连续重复达到「阈值 - SOFT_WARN_LEAD」时调一次（同一 block 只调一次）。
+ *        ★ 软提醒**不截断、不停轮** —— 它只是让模型知道「再重复下去就要被截断」。
+ *          不传 ⇒ 零副作用（连软命中扫描都不做，行为与改前逐字一致）。
  * @param {object} [deps.logger]
  * @returns {(options: any, next: () => AsyncIterable<any>) => AsyncIterable<any>}
  */
-export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak, logger }) {
+export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak, onSoftWarn, logger }) {
   return function onStream(options, next) {
     // ── 过滤：只处理能定位到活 agent 的调用 ────────────────────────────────
     // 没有这层过滤，工具流、replay 等无关调用也会被包进来（白白累积计数）。
@@ -282,6 +377,22 @@ export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak
       const judges = new Map();
       /** 阈值。`max` 允许是函数 —— 这样改配置不用重启（每条流开始时求值一次）。 */
       const limit = resolveRepeatLimit(typeof max === 'function' ? max() : max);
+      /**
+       * 软提醒阈值（用户 2026-12-08 口径「提前 5 次提醒」）：`max(1, limit - 5)`。
+       * ★ `limit` 是 Infinity（开关关掉）⇒ 永不提醒。
+       */
+      const softLimit = resolveSoftLimit(limit);
+      /**
+       * 实际触发档位：至少 {@link MIN_SOFT_REPEAT} 次才算「在重复」
+       * （阈值很小时 `limit - 5` 会掉到 1 ⇒ 第一句话就提醒 ⇒ 刷屏）。
+       */
+      const softTrigger = Number.isFinite(softLimit)
+        ? Math.max(softLimit, MIN_SOFT_REPEAT)
+        : Number.POSITIVE_INFINITY;
+      /**
+       * ★ 只有真的接了 `onSoftWarn` 才做软命中扫描 —— 不接时零副作用、零开销。
+       */
+      const softEnabled = typeof onSoftWarn === 'function' && softTrigger !== Number.POSITIVE_INFINITY;
 
       for await (const chunk of next()) {
         // 记录 block 生命周期，供命中时闭合用。
@@ -306,7 +417,12 @@ export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak
 
         let judge = judges.get(chunk.index);
         if (judge === undefined) {
-          judge = { same: createDeltaCounter(limit), cycle: createCycleDetector(limit) };
+          judge = {
+            same: createDeltaCounter(limit),
+            cycle: createCycleDetector(limit, softEnabled ? softTrigger : null),
+            /** 同一 block 已经提醒过没有（软提醒去重：只提醒一次，不许刷屏）。 */
+            warned: false,
+          };
           judges.set(chunk.index, judge);
         }
         // 两条判据任一命中即算命中；周期判据优先（它能报出「在重复哪一段」）。
@@ -315,7 +431,31 @@ export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak
         let hit = null;
         if (cycleHit !== null) hit = cycleHit;
         else if (sameHit) hit = { count: judge.same.count, unit: judge.same.unit ?? '', kind: 'same' };
-        if (hit === null) continue;
+        if (hit === null) {
+          // ★★ 软提醒（用户 2026-12-08：「先注入提醒，提醒无效再拦截」）：
+          //   还没到阈值、但已经到「阈值 - 5」⇒ 给模型提个醒。
+          //   ★ **不截断、不停轮**（这一段只回调 onSoftWarn，一个终止 chunk 都不吐）。
+          //   ★ 同一 block 只提醒一次（judge.warned）—— 刷屏比不提醒更糟。
+          //   ★ 硬命中走下面的分支 ⇒ 软提醒**不会**与硬截断同时触发。
+          if (softEnabled && !judge.warned) {
+            const softHit = softHitOf(judge, softTrigger, limit);
+            if (softHit !== null) {
+              judge.warned = true;
+              try {
+                onSoftWarn(agent, {
+                  count: softHit.count,
+                  unit: softHit.unit ?? '',
+                  kind: softHit.kind,
+                  soft: softTrigger,
+                  limit,
+                });
+              } catch (error) {
+                logger?.warn?.(`[轮次控制] 软提醒发送失败（不影响截断）：${error?.message ?? error}`);
+              }
+            }
+          }
+          continue;
+        }
 
         const tail = buildTerminal(open);
         if (tail === null) {
