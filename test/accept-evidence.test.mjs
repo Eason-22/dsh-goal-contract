@@ -94,6 +94,51 @@ test('★★ 证据退出码非 0 → 拒绝、不记账，并把 stdout / stder
 
 // ── ② 输出截断：几 MB 日志不能把模型窗口撑爆，但要留头留尾 ────────────────────
 
+test('★★ t95：同一条证据原样再交 ⇒ **不再执行命令**（原样重交闸与补证上限无关）', async () => {
+  // ★ 为什么单独钉这一条（t94 真机复验 F1）：
+  //   失败报文一直承诺「原样重复同一条证据会被直接退回（不跑命令、不调二审）」，
+  //   但「原样重交闸」以前被关在 `if (escalated)` 里 ⇒ **没到补证上限时这句承诺是假的**
+  //   （命令被又跑了一遍、又多写了一条 reject）。t95 把闸移出了锁上下文 ⇒ 承诺成真。
+  let runs = 0;
+  const { ledger, defs } = await declaredLedger({
+    runEvidence: async () => {
+      runs += 1;
+      return {
+        exitCode: 2,
+        stdout: '',
+        stderr: 'boom',
+        output: 'boom',
+        failureKind: 'failed',
+        envFailed: false,
+        timedOut: false,
+        errorCode: '',
+      };
+    },
+  });
+  const accept = toolOf(defs, 'goal_item');
+  const evidence = 'node ./check.mjs';
+
+  const first = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
+  assert.equal(first.ok, false, '★ 第一次是被拒');
+  assert.equal(runs, 1, '★ 第一次真的执行了命令');
+
+  const second = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
+  assert.equal(second.ok, false, '★★ 原样重交仍然不算完成');
+  assert.equal(second.repeatEvidence, true, '★★ 判成 repeat-evidence');
+  assert.match(
+    String(second.message),
+    /没有执行命令、也没有调二审/u,
+    '★★ 报文必须说清「没有执行命令、也没有调二审」（这句承诺以前是假的）',
+  );
+  assert.equal(runs, 1, '★★ 命令**不许再执行一次**（原样重交闸与补证上限无关）');
+  const entries = await ledger.history(EXEC.agent.session.id);
+  assert.equal(
+    entries.filter((entry) => entry.kind === 'reject').length,
+    1,
+    '★★ 不许再多写一条 reject（原样重交不占补证次数）',
+  );
+});
+
 test('★ 证据输出超长 → 每路截断到 EVIDENCE_OUTPUT_LIMIT（留头留尾，并标明省略字数）', async () => {
   const huge = `${'X'.repeat(EVIDENCE_OUTPUT_LIMIT * 3)}TAIL-MARKER`;
   const { defs } = await declaredLedger({
@@ -221,6 +266,54 @@ test('★★ 真跑（不注入）：runEvidenceCommand 把 stdout / stderr 分�
 });
 
 // ── ⑥ 纯函数：evidenceOutputOf / truncateEvidenceOutput ──────────────────────
+
+test('★★ t97：证据数组被**序列化成 JSON 字符串**传进来（真机真实形状）⇒ 同一条连交两次，第 2 次仍被直接退回', async () => {
+  // ★ 为什么必须用这个形状：真机上模型把证据数组序列化成了 JSON 字符串
+  //   （`'[{"kind":"command",…}]'`）⇒ 闸若拿**原始参数**算指纹，比的就是「字符串的指纹」，
+  //   而账本存的是「还原后数组的指纹」⇒ 两份永不相等 ⇒ 闸永远不触发（t96 真机实测）。
+  //   单测交的是数组形状 ⇒ 假绿。这条用例就是钉住「JSON 字符串形状也得认」。
+  let runs = 0;
+  const { ledger, defs } = await declaredLedger({
+    runEvidence: async () => {
+      runs += 1;
+      return {
+        exitCode: 2,
+        stdout: '',
+        stderr: 'boom',
+        output: 'boom',
+        failureKind: 'failed',
+        envFailed: false,
+        timedOut: false,
+        errorCode: '',
+      };
+    },
+  });
+  const accept = toolOf(defs, 'goal_item');
+  const query = toolOf(defs, 'goal_query');
+  const evidence = JSON.stringify([{ kind: 'command', command: 'node --test test/x.test.mjs' }]);
+
+  const first = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
+  assert.equal(first.ok, false, '★ 第一次是被拒');
+  assert.equal(runs, 1, '★ 第一次真的执行了命令');
+
+  const second = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
+  assert.equal(second.ok, false, '★★ 原样重交仍然不算完成');
+  assert.equal(second.repeatEvidence, true, '★★ JSON 字符串形状也要判成 repeat-evidence（指纹要同口径）');
+  assert.match(
+    String(second.message),
+    /没有执行命令、也没有调二审/u,
+    '★★ 报文必须说清「没有执行命令、也没有调二审」',
+  );
+  assert.equal(runs, 1, '★★ 命令**不许再执行一次**');
+  const entries = await ledger.history(EXEC.agent.session.id);
+  assert.equal(
+    entries.filter((entry) => entry.kind === 'reject').length,
+    1,
+    '★★ 不许再多写一条 reject',
+  );
+  const status = await query.execute({ what: 'status' }, EXEC);
+  assert.equal(status.deviations.length, 0, '★★ 未到上限 ⇒ 不新增偏差单');
+});
 
 test('★ evidenceOutputOf：分开输出照搬；只有合并 output 时退回它；空就明说 (无输出)', () => {
   const split = evidenceOutputOf({ stdout: 'o1', stderr: 'e1' });

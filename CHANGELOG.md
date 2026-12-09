@@ -4,6 +4,176 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.4.0 — 2026-12-08
+
+### 检测子系统重做：新判定直接接管默认，新检测器只看「有没有新进展」
+
+这一版把「消息处理」与「空转」两套判定**从里到外重做了一遍**。起因是老的空转哨兵误报太多：把「账本这一轮没写入」当成没进展、把「挂着一个等你拍板的问题」当成停滞、把「连续 N 轮」单独当成一条判据 —— 于是**用户明明在等人类拍板、或者明明在写东西，插件也会说它在空转**。
+
+新的判法分两层：
+
+**消息生命周期（8 种处理证据）** —— 判定「你那句话被处理了没有」，看的是**行为**而不是猜：
+
+| 证据 | 意思 |
+| --- | --- |
+| 正文回答 | 模型用正文回答了 ⇒ 已处理 |
+| 工具成功 | 工具调用成功 ⇒ 已处理 |
+| 写落地 | 有写入落地 ⇒ 已处理 |
+| 派活 | 派了活给别人 ⇒ 已处理 |
+| 提问 | 向你提问 ⇒ 算推进（**等你拍板不是空转**） |
+| 纯应答 | 你只回「好 / 嗯」⇒ 豁免，不提醒 |
+| 同句重提 | 你把同一句又说一遍 ⇒ 按新消息记 |
+| 被老闸打断 | 那一轮被拦下了 ⇒ 补记进审计，不当没发生 |
+
+**四层空转（逐层收窄，命中即停）**：
+
+| 层 | 判什么 |
+| --- | --- |
+| 层 1 | **等待态**：刚派了活、在等人 ⇒ 判「在等」，不判空转 |
+| 层 2 | **终态**：契约的事都做完了 ⇒ 判「做完了」，不是空转（文案里也不出现「空转」二字） |
+| 层 3 | **证据式重复**：同一动作 → 同一报错反复出现，或连续自说自话 ⇒ 这才是空转 |
+| 层 4 | **双窗迟滞**：长窗（8 轮）燃烧率高 **且** 短窗（最近 1 轮）仍无推进才提示；恢复阈值 0.3，迟滞保持 —— 治一惊一乍 |
+
+★ **不再**单独用「账本无写入」「挂起待答问题」「连续 N 轮」当判据 —— 那三条正是老口径误报的主要来源。
+
+### 新检测默认直接生效，设置里可以切回老判定
+
+按你的拍板，**新判定默认接管**（不再长时间影子双跑）。设置页多了一张**「检测器」卡**（与二审 / 抽取模型 / 轮次控制并列）：
+
+- 卡上显示当前档位：**新判定** / **老判定**，以及一句话口径说明；
+- 一个按钮切换（`切到老判定` / `切到新判定`），切换**先落盘再热生效**，重启后仍保持；
+- **只有你本人能关** —— 代码里没有任何自动切换或自动关闭的路径；
+- 切不过去时会说清原因（跨源 / 模式非法 / 写盘失败 / 连不上），并说「这次没切」，不会假装成功。
+
+两档**同一时刻最多一个来源注入** —— 新旧提醒不会同时插进会话。
+
+### 勾不上时：面板上有一行诊断 + 三个下一步
+
+以前勾不上只给你一句「证据没通过」。现在面板「接下来做什么」列里，每条被拒的验收/里程碑都有**一行诊断**：
+
+- **一个分类徽标**（环境失败 / 证据太脆 / 证据与结论不对应 / 验收写太硬 / 真没干完 / 二审没评审 / 原样重交 / 验收被改过 / 读不出来）；
+- **一句「为什么」**（人话，例如「命令没跑起来（环境问题），不是活没干。」）；
+- **三个下一步**，每个都带**真实工具名与参数提示**：补证 / 改措辞 / 弃 / 偏差流程。
+
+分类与下一步跟服务端**逐条同源**（面板与服务端 11 类 × 3 动作 = 33 条 id 与文案完全一致），服务端一旦在记录里带上分类，面板自动用服务端的。
+
+真失败时**下一步里一个「勾」字都没有** —— 不会诱导你给没干完的活签字。
+
+### 可证伪预检：声明契约时就告诉你这条标准能不能证
+
+`declare` / `amend` 返回里多一段**预检**（只提示、**不拦**）：一条验收里塞了多件事、写成实现细节、或者说法不可证，都会当场指出并给改写建议（例如「拆成多条里程碑各自判」）。预检**从不阻断** —— 你的标准你说了算。
+
+### 正式偏差单：标准本身有问题时的正式出口
+
+补证连续到上限时，插件**自动登记一张正式偏差单**（不再只有「补证 → 改措辞 → 弃」三条出路）：
+
+- 面板「未完结事项」列里可见：**原因 + 状态（待复审 / 已复审 / 已结案）+ 期限**，点「展开」才显示补偿证据与期限，到期标红「已到期」；
+- 它**只是记录**：不写验收、**不算完成**、不占补证次数、不改契约；
+- 后来真的补证通过了，那张单会**自动结案**（不留与事实相反的 open 单）。
+
+### 二审说清原因，也允许弃权交人
+
+二审的退回理由现在要求**可执行**：缺哪条读数、下一条跑什么命令，都写清楚，并给反例。**「需要人来拍板」不再伪装成技术结论** —— 那叫**弃权交人**，面板与回复里会明写「【二审已弃权交人】」和下一步。
+
+### 影子模式只保留为可选记录
+
+对比模式**不再是默认**、也不再长时间双跑；它只作为**可选的记录**留着（想比的时候自己开）。
+
+★ **实测读数**（全部来自 WSL 托管 web 真机；原始记录在 `docs/measurements/`）：
+
+- 全量单测 **2528 → 2834 项，0 失败**（收口读数见 `docs/measurements/2026-12-08-sentinel-v2-final.md`）；
+- 验收拒绝分类准确率 **126/126 = 100%**（`docs/measurements/2026-12-08-accept-classification-verify.md`）；
+- 新检测真机复验：终态 / 重复层各一条真实命中（`docs/measurements/2026-12-08-web-detection-verify-t87e.md`）；
+- 勾不上诊断 + 预检 + 偏差单真机（`docs/measurements/2026-12-08-web-acceptance-diagnosis-round4.md`）；
+- 既有功能全量回归 **8 pass / 1 部分 / 1 未证**（`docs/measurements/2026-12-08-web-regression-c.md`）。
+
+⚠ **三项未证（不是「已验证」）**：① **等待态**真机不可造 —— web profile 缺 `dsh-agent-teams`，没有派活类工具；② **欠账「不追究了」控件**在本 web 布局未挂载（DOM 计数 0）；③ **首次引导卡**前提不成立（`onboarding.json` 已 `seen:true`，未动该标记）。
+⚠ **桌面端本轮未实测**：所有真机读数来自 **WSL 托管 web（dsh 0.2.2-rc.2）**，桌面端是 0.2.2-rc.5 ⇒ **web 读数不代表桌面端**。桌面实例、桌面 profile 与主工作树本轮一律未动。
+
+### The detection subsystem was rebuilt — the new rules take over by default
+
+This release rebuilds both "was your message handled?" and "is it spinning?" from the inside out. The old idle sentinel cried wolf: it treated "nothing was written to the ledger this round", "a question is waiting for you", and "N consecutive rounds" as standalone evidence of idleness — so the plugin claimed idleness while you were waiting for a human decision or actively writing code.
+
+The new model has two layers:
+
+**Message lifecycle (8 kinds of handling evidence)** — decides from **behaviour**, not guesses:
+
+| Evidence | Meaning |
+| --- | --- |
+| Answered in prose | the model answered in prose ⇒ handled |
+| Tool succeeded | the tool call succeeded ⇒ handled |
+| Wrote something | something was written ⇒ handled |
+| Delegated | work was handed to someone else ⇒ handled |
+| Asked you | it asked you a question ⇒ counts as progress (**waiting on you is not idleness**) |
+| Bare acknowledgement | you only said "ok" / "嗯" ⇒ exempt, no reminder |
+| Same sentence again | you repeated yourself ⇒ booked as a new message |
+| Interrupted | the turn was cut short ⇒ back-filled into the audit, not treated as "nothing happened" |
+
+**Four idle layers (narrowing, first hit wins)**:
+
+| Layer | What it decides |
+| --- | --- |
+| 1 | **Waiting**: work was just delegated, a human is expected ⇒ "waiting", never idle |
+| 2 | **Terminal**: the contract is done ⇒ "finished", not idle (and the wording never says "idle") |
+| 3 | **Evidence-based repetition**: the same action → the same error repeating, or consecutive talking-to-yourself ⇒ *this* is idleness |
+| 4 | **Two-window hysteresis**: only prompt when the long window (8 rounds) burn rate is high **and** the short window (last round) still shows no progress; recovery threshold 0.3, hysteresis holds ⇒ stops the flapping |
+
+★ "Nothing written to the ledger", "a pending question", and "N consecutive rounds" are **no longer standalone criteria** — those were the main sources of the old false positives.
+
+### The new detection takes over by default; you can switch back in settings
+
+Per your decision, the **new rules take over by default** (no more long shadow runs). Settings gains a **"检测器" (Detector) card**, alongside the reviewer / extraction model / round control cards:
+
+- it shows the current mode — **新判定** (new) or **老判定** (legacy) — with a one-line explanation;
+- one button switches between them (written to disk **before** it takes effect, and it survives a restart);
+- **only you can turn it off** — there is no automatic switch or auto-disable anywhere in the code;
+- when a switch fails it says why (cross-origin / illegal mode / write failure / unreachable) and says "this switch did not take effect" rather than pretending to have succeeded.
+
+In both modes **at most one source injects at a time** — the new and old reminders never both land in the same turn.
+
+### When a check can't be ticked: a diagnosis line plus three next steps
+
+Previously you got one sentence ("evidence did not pass"). Now every rejected acceptance item or milestone gets **one diagnosis line** in the panel's "what to do next" column:
+
+- a **category badge** (environment failure / brittle evidence / evidence doesn't match the conclusion / standard too hard / genuinely not done / reviewer didn't review / verbatim resubmit / standard was changed / can't tell);
+- **one sentence saying why**, in plain words ("the command didn't run — that's an environment problem, not unfinished work.");
+- **three next steps**, each with a **real tool name and parameter hints**: fix it / reword it / waive it / file a deviation.
+
+The categories and next steps come from the **same source as the server** (11 categories × 3 actions = 33 entries, ids and wording identical), and the panel automatically prefers the server's classification once the server writes it into the record.
+
+On a genuine failure **not one of the next steps contains the word "tick"** — it never nudges you to sign off on unfinished work.
+
+### Falsifiable preflight: told at declaration time whether a criterion can even be proven
+
+`declare` / `amend` now return a **preflight** section (advice only, **never blocking**): a criterion that bundles several things, one written as an implementation detail, or one that cannot be proven is called out on the spot with a concrete rewrite (e.g. "split it into several milestones"). The preflight **never blocks** — your standard, your call.
+
+### Formal deviation records: the official exit when the criterion itself is wrong
+
+When re-supplementation hits its limit, the plugin **files a formal deviation record** (instead of offering only "re-supply → reword → waive"):
+
+- it is visible in the panel's "outstanding items" column: **reason + status (awaiting review / reviewed / closed) + deadline**; expanding shows the compensating evidence and the deadline, and overdue ones are flagged in red;
+- it is **only a record**: it never ticks an acceptance, **never counts as done**, never consumes a re-supply attempt, and never changes the contract;
+- if you later supply passing evidence, the record **closes automatically** (no open record left contradicting reality).
+
+### The reviewer now says why — and may abstain to a human
+
+Reviewer rejection reasons must now be **actionable**: which reading is missing and what to run next are spelled out, with counter-examples. **"A human needs to decide" is no longer dressed up as a technical verdict** — that is an **abstention to a human**, and both the panel and the reply say "【二审已弃权交人】" plus the next step.
+
+### Shadow mode survives only as an optional record
+
+The comparison mode is **no longer the default** and no longer runs in parallel for long; it survives as an **optional record** you can turn on when you want to compare.
+
+★ **Measured readings** (all from the WSL-hosted web instance; raw records in `docs/measurements/`):
+
+- full unit suite **2528 → 2834 items, 0 failing** (closure readings in `docs/measurements/2026-12-08-sentinel-v2-final.md`);
+- rejection-classification accuracy **126/126 = 100%** (`docs/measurements/2026-12-08-accept-classification-verify.md`);
+- real-machine re-verification of the new detection: one genuine hit each for the terminal layer and the repetition layer (`docs/measurements/2026-12-08-web-detection-verify-t87e.md`);
+- diagnostics + preflight + deviations on the real machine (`docs/measurements/2026-12-08-web-acceptance-diagnosis-round4.md`);
+- full regression of existing features **8 pass / 1 partial / 1 unproven** (`docs/measurements/2026-12-08-web-regression-c.md`).
+
+⚠ **Three unproven items** (not "verified"): ① the **waiting** layer cannot be constructed on the machine — the web profile lacks `dsh-agent-teams`, so there are no delegation tools; ② the debt **"don't pursue this"** control is not mounted in this web layout (DOM count 0); ③ the **first-run guide card** has a false premise (`onboarding.json` is already `seen:true`; that flag was left untouched).
+⚠ **The desktop client was not tested this round**: every real-machine reading comes from the **WSL-hosted web instance (dsh 0.2.2-rc.2)** while the desktop is 0.2.2-rc.5 ⇒ **web readings do not represent the desktop**. The desktop instance, the desktop profile and the main worktree were left untouched.
+
 ## 0.3.1 — 2026-12-08
 
 ### 「强制打断」这次是真的打断了；另外补了一条「先提醒、再打断」

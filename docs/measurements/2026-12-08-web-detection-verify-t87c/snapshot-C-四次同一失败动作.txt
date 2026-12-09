@@ -1,0 +1,415 @@
+[p1 "声明目标并复述结果 — DeepSeek Harness" | space "goal-contract-sentinel-t87c-web"(4): 1 managed, 0 untracked — p1* "声明目标并复述结果 — DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=1, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=2, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=3, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=4, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=5, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=6, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=7, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=8, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=9, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=10, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=11]
+                text "声明目标并复述结果"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=12, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=13, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=14, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=15, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=16, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=17, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=18, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container [ref=40]
+        container
+          text "请用 goal_lifecycle 工具 declare 一个目标：objective 写「t87c-开跑标记：层3 repeat 复测」，acceptance 给**两条**：第一条「node --version 能跑通（退出码 0）」，第二条「把 npm 发版方案写完并贴出正文（这一条本轮不完成，留着不勾）」。声明完把工具返回原文贴给我。"
+          text "08:35"
+          button "复制" [ref=19]
+            svg_root
+          status
+            text "已完成"
+          button [ref=20]
+            text "已完成，用时"
+            text "12"
+            text "秒"
+            svg_root
+          container
+            button [ref=21]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "runtime-context"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "skill-catalog"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "time-context"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The user wants me to declare a goal with goal_lifecycle. Then paste the raw tool return. This is a test ("t87c-开跑标记"). Simple: call goal_lifecycle declare with objective and two acceptance entries. Note the second one is not to be completed this round."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_lifecycle · declare"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Paste raw return text. Should I also note I didn't complete anything? Keep minimal."
+          paragraph
+            text "目标已声明完毕，下面是"
+            text "goal_lifecycle"
+            text "工具返回的原文："
+          container
+            text "代码块"
+            button "自动换行" [ref=22]
+              svg_root
+            button "复制" [ref=23]
+              svg_root
+          text "目标契约已声明（revision 1）。目标：t87c-开跑标记：层3 repeat 复测；验收：node --version 能跑通（退出码 0）、把 npm 发版方案写完并贴出正文（这一条本轮不完成，留着不勾）。后续所有改动都要落在这份契约里；要改它请调用 goal_contract（action:"amend"）并写清理由。（未联动原生目标（disabled））"
+          paragraph
+            text "两条验收均保持未勾选状态；第二条按你的要求留待后续轮次。需要我把第一条跑一下"
+            text "node --version"
+            text "并勾上吗？"
+          button "复制" [ref=24]
+            svg_root
+          button "好的回答" [ref=25]
+            svg_root
+          button "有问题的回答" [ref=26]
+            svg_root
+          button "在新对话中分支" [ref=27]
+            svg_root
+          button [ref=28, loc=role:button[name="用量 44.1K tok"]]
+            svg_root
+            text "用量 44.1K tok"
+          text "08:35"
+          text "请用 goal_item（action: accept，index: 0，evidence 用 command，命令原文写 node --version）把第 1 条验收标完成；第 2 条**不要动**。工具返回原文贴给我。"
+          text "08:36"
+          button "复制" [ref=41]
+            svg_root
+          status
+            text "已完成"
+          button [ref=42]
+            text "已完成，用时"
+            text "21"
+            text "秒"
+            svg_root
+          container
+            button [ref=43]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The user asks to call goal_item with action accept, index 0. But index is 1-based — index 0 will likely fail. The tool says index from 1. I should call it as asked? The user explicitly says index: 0. Likely it will be rejected. Let me just try it and report the raw return honestly. The instruction: "请用 goal_item（action: accept，index: 0，evidence 用 command，命令原文写 node --version）". I should follow but it may fail. I'll call with index 0, evidence {kind:"command",command:"node --version"} — evidence must be string or array."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · accept"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Tool rejected index 0. Now report raw text and ask/offer to use index 1? The user said index 0. The tool requires 1~2. I should report and probably proceed with index 1? The user's intent was clearly the first acceptance item. But they specified index 0 thinking 0-based. The instruction says "把第 1 条验收标完成". So intent is item 1. I think retrying with index 1 is in the spirit. But should I ask? It's a small ambiguity; the user explicitly gave index 0 and said paste the return. Hmm — the safest: report the rejection, and since their stated intent is "第 1 条", retry with index 1 and paste that too. That serves intent. I'll do that."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · accept"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Report both raw returns. Also check second untouched — status shows 1/2. Maybe query status? Not needed but could confirm. Keep it short; paste raw texts."
+          paragraph
+            text "index: 0"
+            text "被工具拒绝；按你「标第 1 条」的本意，改用 1-based 的"
+            text "index: 1"
+            text "重试并通过。两次返回原文如下："
+          paragraph
+            text "第一次（index: 0）："
+          container
+            text "代码块"
+            button "自动换行" [ref=44]
+              svg_root
+            button "复制" [ref=45]
+              svg_root
+          text "里程碑序号必须是 1~2（这份契约有 2 条验收条件）"
+          paragraph
+            text "第二次（index: 1）："
+          container
+            text "代码块"
+            button "自动换行" [ref=46]
+              svg_root
+            button "复制" [ref=47]
+              svg_root
+          text "里程碑 1 已完成（修订号不变，仍是 1）：node --version 能跑通（退出码 0）｜1 条证据全过（执行目录 /home/fg/test）｜验收员通过：命令真实退出码为 0，且输出 v24.15.0，直接满足该条。"
+          paragraph
+            text "说明：该工具的验收序号是"
+            text "1 起算"
+            text "，所以 0 会被拒；这条值得记一下，免得后面重复踩。第 2 条（npm 发版方案）未做任何改动，仍是未勾选状态。"
+          button "复制" [ref=48]
+            svg_root
+          button "好的回答" [ref=49]
+            svg_root
+          button "有问题的回答" [ref=50]
+            svg_root
+          button "在新对话中分支" [ref=51]
+            svg_root
+          button [ref=52, loc=role:button[name="用量 69.2K tok"]]
+            svg_root
+            text "用量 69.2K tok"
+          text "08:36"
+          text "请**真的连续调用四次**工具执行同一条会失败的命令 node -e "process.exit(9)"（每次都真的跑，不要只描述、不要合并；四次调用之间不要做别的事）。四次调用完成后，把四次各自的返回原文整段贴给我。"
+          text "08:36"
+          button "复制" [ref=53]
+            svg_root
+          status
+            text "已完成"
+          button [ref=54]
+            text "已完成，用时"
+            text "21"
+            text "秒"
+            svg_root
+          container
+            button [ref=55]
+              container
+                svg_root
+                svg_root
+              text "执行了命令"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Just run the bash command four times, sequentially, no other actions between. Then paste the raw returns."
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 1"
+                text "退出码 9"
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 2"
+                text "退出码 9"
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 3"
+                text "退出码 9"
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 4"
+                text "退出码 9"
+          container
+            paragraph
+              text "四次都真的执行了同一条命令，都返回退出码 9。各自返回原文（完全一致）："
+            paragraph
+              text "第 1 次："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=56]
+                    svg_root
+                  button "复制" [ref=57]
+                    svg_root
+              text "(no output) [exit code: 9]"
+            paragraph
+              text "第 2 次："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=58]
+                    svg_root
+                  button "复制" [ref=59]
+                    svg_root
+              text "(no output) [exit code: 9]"
+            paragraph
+              text "第 3 次："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=60]
+                    svg_root
+                  button "复制" [ref=61]
+                    svg_root
+              text "(no output) [exit code: 9]"
+            paragraph
+              text "第 4 次："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=62]
+                    svg_root
+                  button "复制" [ref=63]
+                    svg_root
+              text "(no output) [exit code: 9]"
+            paragraph
+              text "补充：命令本身没有任何输出（stdout/stderr 皆空），失败信息只体现在退出码上；四次之间没有做别的操作。这是预期内的失败（"
+              text "process.exit(9)"
+              text "），不涉及契约里的任何验收条，第二条验收仍未动。"
+          container
+            button "复制" [ref=64]
+              svg_root
+            button "好的回答" [ref=65]
+              svg_root
+            button "有问题的回答" [ref=66]
+              svg_root
+            button "在新对话中分支" [ref=67]
+              svg_root
+            container
+              button [ref=68, loc=role:button[name="用量 121K tok"]]
+                svg_root
+                text "用量 121K tok"
+              text "08:37"
+        container
+          container
+            container
+              button "已创建目标，点此开启同步：本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）" [ref=29]
+                svg_root
+                text "已创建目标，点此开启同步"
+              text "1/2 项"
+            container
+              progressindicator "1/2 已完成"
+              text "1/2 已完成"
+            button "待答问题（已全部回答）" [ref=30, loc=css:button[aria-label="待答问题（已全部回答）"]]
+              svg_root
+              text "提问"
+          container
+            container [ref=31]
+              container
+                textfield "发消息或创建任务, / 调用指令, @ 文件或对话" [ref=32, loc=role:textbox[name="发消息或创建任务, / 调用指令, @ 文件或对话"]]
+                text "发消息或创建任务, / 调用指令, @ 文件或对话"
+              container
+                container
+                  button "添加文件或调用指令" [ref=33, loc=css:button[aria-label="添加文件或调用指令"]]
+                    svg_root
+                  button "访问模式，当前：工作区内修改" [ref=34, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                    svg_root
+                    text "工作区内修改"
+                    svg_root
+                container
+                  button "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low" [ref=35, loc=css:button[aria-label="选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low"]]
+                    text "DeepSeek V4.1 Flash"
+                    text "Low"
+                    svg_root
+                  button "发送消息" [ref=36, loc=css:button[aria-label="发送消息"]]
+                    svg_root
+            container
+              button "3 轮 10 步 · 125 tok/s" [ref=37, loc=css:button[aria-label="3 轮 10 步 · 125 tok/s"]]
+                svg_root
+                container
+                  text "3 轮 10 步"
+                  text "·"
+                  text "125 tok/s"
+              button "235K tok · 缓存命中 89%" [ref=38, loc=css:button[aria-label="235K tok · 缓存命中 89%"]]
+                svg_root
+                container
+                  text "235K tok"
+                  text "·"
+                  text "缓存命中 89%"
+              button "上下文已用 2%" [ref=39, loc=css:button[aria-label="上下文已用 2%"]]
+                svg_root
+                text "2%"

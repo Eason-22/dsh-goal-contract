@@ -1,0 +1,22 @@
+{
+  "ok": true,
+  "body": {
+    "ok": true,
+    "sentinel": {
+      "mode": "active",
+      "available": true,
+      "consistent": true,
+      "modes": [
+        "active",
+        "legacy"
+      ],
+      "configFile": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel/config.json",
+      "state": {
+        "mode": "active",
+        "stateDir": "/home/fg/.dsh/storages/dsh-goal-contract",
+        "sentinelDir": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel",
+        "auditExists": true
+      }
+    }
+  }
+}

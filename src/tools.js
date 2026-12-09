@@ -72,7 +72,24 @@ import {
     // ★★ 2026-12-03：二审判出「要人来定」时，写进 pause.reason 的固定标记
     //   （读侧 waitingHumanOf 靠它把「等你拍板」从普通暂停里认出来）。
     WAITING_HUMAN_MARK,
+    // ★★★ t29（施工总纲 §15.5）：**正式偏差单**（kind='deviation'）。
+    //   · LEDGER_DEVIATION_KINDS —— 账本 kind 白名单里的那一项（schema enum 也从常量派生）；
+    //   · DEVIATION_STATUSES —— status 白名单（open / reviewed / closed）；
+    //   · normalizeDeviationPayload —— 写入前的逐项严查（reason 为空就整条丢掉）；
+    //   · reduceDeviations —— **读侧**：把这个会话提过的偏差单捞出来复审（到期没到期一眼可见）。
+    LEDGER_DEVIATION_KINDS,
+    DEVIATION_STATUSES,
+    normalizeDeviationPayload,
+    reduceDeviations,
 } from './ledger.js';
+// ★★★ t29（施工总纲 §15.4「规格 C」）：**验收预检内核**（纯函数，不读盘、不调模型）。
+//   · classifyReject       —— 把一次被拒归到确定的类别，并给三个下一步（带工具与参数提示）；
+//   · preflightAcceptance —— 声明 / 修订时检出复合 / 实现细节 / 不可证措辞（**只提示不拦**）。
+import { classifyReject, preflightAcceptance } from './accept-precheck.js';
+// ★★★ t29：把二审结论整理成「模型照着能走下一步」的一段话（纯函数）。
+//   ★ 它**不改** reviewMilestoneEvidence 的返回键集（那边只许「够不够 + 谁审的」），
+//     只在这里把「理由可不可执行 / 是不是弃权交人」判出来。
+import { executableReviewerReason } from './critic.js';
 import {
     DEBT_WAIVE_REASON_MIN,
     anchorSummary,
@@ -284,6 +301,12 @@ function defaultPathExists(target) {
  *
  * ★ 为什么模型不能自己指定 `goalId`：目标永远跟会话走
  *   （`goalIdOf(exec)`）—— 它要是以为能传 goalId，就会以为能往别的会话的账本上写。
+ *
+ * ★★★ t29：正式偏差单**不从这里进**。这三个 action 与它们各自的字段清单都是
+ *   **对外契约**（`GOAL_TODO_ACTION_KEYS` 被既有断言逐字钉死：加一个字段就红）。
+ *   ⇒ 偏差单改由**验收补证失败时自动登记**（handleAccept 里的 recordDeviationAtLock：
+ *     撞到补证上限、且**这次尝试确实失败**之后才登记；后来补证通过就结案 closed），
+ *     留痕走专门的事件 kind='deviation' —— 不占欠账清单、不算完成、不占补证次数。
  */
 export const OWE_ALLOWED_KEYS = Object.freeze(['type', 'content', 'evidence', 'dueHint', 'check', 'milestone']);
 
@@ -1853,6 +1876,16 @@ export async function verifyEvidenceItems(items, deps = {}) {
 export const USER_CONFIRM_WINDOW_MS = 10 * 60 * 1000;
 
 /**
+ * ★★★ t29：正式偏差单的**默认复审期限** = 7 天。
+ *
+ * ★ 为什么一定要有一个默认期限（而不是留空）：偏差单的价值就在「到期必须有人看」——
+ *   没有期限的偏差单会变成「登记完就忘」，那跟偷偷放过没区别（ISO 9001 8.7 要求
+ *   限定范围与期限并到期复审）。7 天是这类事项的常规复审节奏；
+ *   要改期限由调用方传 dueAt（本文件只在锁死自动登记时用它）。
+ */
+export const DEVIATION_DEFAULT_DUE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
  * ★★ B层★★★-2（2026-11-22 用户拍板方案 B）：里程碑补证**锁死**时的三条出路。
  *
  * ★ 为什么要有这个（复盘文档「案例 1」）：
@@ -1863,8 +1896,16 @@ export const USER_CONFIRM_WINDOW_MS = 10 * 60 * 1000;
  *
  * ★ 三个 id 是**稳定身份**（上层按 id 回调，不按文案 —— 文案会改，id 不会）：
  *   resupply（A · 补证） / reword（B · 改措辞） / drop（C · 弃）。
+ *
+ * ★★★ t29（施工总纲 §15.5）：在 A/B/C 旁边**新增第四个出口** `deviation`（D · 正式偏差单）。
+ *   为什么必须有它：有些验收条目**标准本身就写错了**（不可证 / 实现细节 / 环境永远跑不通）——
+ *   A/B/C 都是在「这条标准还算数」的前提下打转，模型只能一遍遍补证，把标准的问题算到它头上。
+ *   正式偏差单是质量管理体系里的那条出口：原因 + 补偿证据 + 期限 + **到期复审**（ISO 9001 8.7）。
+ *   ★ 它是**账本留痕的正式记录**（kind='deviation'），不是「偷偷放过」：
+ *     走完之后这条验收仍然没被勾，只是「这件事有个负责人和复审时间」。
+ *   ★ 加在**末尾**（A/B/C 的 id 与顺序一个都不动）—— 上层按 id 认，不按位置。
  */
-export const MILESTONE_LOCK_OPTION_IDS = Object.freeze(['resupply', 'reword', 'drop']);
+export const MILESTONE_LOCK_OPTION_IDS = Object.freeze(['resupply', 'reword', 'drop', 'deviation']);
 
 /**
  * 造锁死时的那份结构化出路（**纯函数**：不读账本、不碰宿主状态）。
@@ -1929,6 +1970,22 @@ export function buildMilestoneLockOptions(input = {}) {
                 how: '用 goal_contract（action:"skip"）跳过，理由写清「为什么这条不再追」（理由进账本、可审计）。',
                 tool: 'goal_contract',
             },
+            {
+                // ★★★ t29（施工总纲 §15.5）：D · 正式偏差单 —— 标准本身写错时的**正式出口**。
+                //   ★ 它在**撞到补证上限、且这次尝试确实失败之后**自动登记
+                //     （handleAccept 的 recordDeviationAtLock；t70：不再在跑证据之前登记 ——
+                //     后来补证通过的话那张单会被结案成 closed），
+                //     所以这里说「已经有了」，并给出去哪儿看、怎么处置 ——
+                //     而不是让模型去调一个不存在的参数（那会指向一个用不了的用法）。
+                id: 'deviation',
+                label: 'D · 正式偏差单（已登记）',
+                summary: `标准本身写错了（不可证 / 实现细节 / 环境永远不通）→ 正式偏差单已在账本里，`
+                    + '记着原因 + 补偿证据 + 到期复审时间（不是偷偷放过）。',
+                how: '用 goal_query（what:"status"）看 deviations 一栏（到期会标 overdue）；'
+                    + '★ 偏差单**不改契约、不算完成、也不占补证次数** —— 这条验收仍然没被勾上；'
+                    + '确实要改标准，仍走 goal_contract（action:"amend"）改措辞（要人类确认卡）。',
+                tool: 'goal_query',
+            },
         ],
     };
 }
@@ -1944,6 +2001,43 @@ export function buildMilestoneLockOptions(input = {}) {
  * @param {string|Array<object>} evidence 证据（字符串或数组）。
  * @returns {string} 归一化后的指纹（空证据返回空串）。
  */
+/**
+ * 把「被序列化成 JSON 字符串的证据数组」还原成数组。
+ *
+ * ★ 为什么要有这个（2026-11-24 实测踩坑）：调用方有时把证据数组**序列化成 JSON 字符串**
+ *   传进来（真机实测：模型传数组参数，到达这里时已是字符串 `'[{"kind":...}]'`）。
+ *   此时 Array.isArray 为 false，会掉进「字符串=一条命令」的老路，把整串 JSON 当 shell 命令跑。
+ *
+ * ★ 口径（**不猜、不放宽**）：只有「JSON 解析成功、且是**非空的对象数组**」才还原；
+ *   解析失败仍按老路当命令处理（不吞掉真正的命令错误）；一个元素都不满足就保持原样
+ *   （避免把 `[ -f x ]` 这类 shell 测试语法误当证据）。
+ *
+ * ★ t97：指纹比对（证据WasRejected）与写入端必须**同口径** —— 写入端存的是
+ *   「还原后数组」的指纹，比对端也必须先还原（否则真机上两份指纹永不相等，
+ *   「原样重交」闸永远不触发；单测交的是数组形状 ⇒ 假绿）。
+ *
+ * @param {any} raw 原始参数（字符串 / 数组 / 其它）。
+ * @returns {any} 还原后的数组；不是那种形状就**原样返回**。
+ */
+export function restoreEvidenceArg(raw) {
+    if (typeof raw !== 'string') return raw;
+    const text = raw.trim();
+    if (!text.startsWith('[') || !text.endsWith(']')) return raw;
+    try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)
+            && parsed.length > 0
+            && parsed.every((one) => one !== null
+                && typeof one === 'object'
+                && !Array.isArray(one))) {
+            return parsed;
+        }
+    } catch {
+        // 不是合法 JSON → 原样返回（老路：当一条命令跑）。
+    }
+    return raw;
+}
+
 export function evidenceSignature(evidence) {
     if (Array.isArray(evidence)) {
         return evidence.map((one) => {
@@ -2056,6 +2150,33 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             // ★★ 里程碑措辞提醒（**只提醒，不拦截**）：声明 / 修订时发现里程碑标题
             //   写得像代码实现细节，就在这里说一句人话 —— 声明**照旧成功**。
             wordingHints: { type: 'array', items: { type: 'string' } },
+            // ★★★ t29（施工总纲 §15.4）：**可证伪预检**（声明 / 修订时，**只提示不拦**）。
+            //   形状：{ clean, blocking（恒 false）, checked, issues[{kind,text,where,terms,why,suggestion,
+            //   rewrite:{tool,params}}], suggestions[] }；kind ∈ compound / implementation-detail / unprovable。
+            //   ★ 加字段必须同步声明在这里 —— 宿主拿这份 schema 校验工具返回值，
+            //     漏声明一个字段 = 整只工具在运行时报废（历史坑，t39 那次）。
+            acceptancePreflight: { type: 'object' },
+            // ★★★ t29（施工总纲 §15.4 规格 C）：**勾不上诊断**（每次被拒都带）。
+            //   { category, why, confidence, canMark, countsAsRetryAttempt, acceptance, nextSteps[3] }；
+            //   每条 nextSteps = { id, action（补证/改措辞/弃/偏差流程）, label, tool, params, detail }。
+            //   ★ 类别取自 accept-precheck 的 ACCEPT_PRECHECK_CATEGORIES（环境 / 证据脆 /
+            //     证据与结论不对应 / 标准不可证 / 真失败 / 验收员挂了 / 原样重交 …）。
+            diagnosis: { type: 'object' },
+            // ★★★ t29（§15.5）：**二审理由可执行 / 弃权交人**。
+            //   · needsHuman         —— 二审第三档「这件事只能人定」（显式弃权，不是补证）；
+            //   · reviewerAbstained  —— 它确实按「弃权交人」处理了（区别于 reviewerDown）；
+            //   · reviewNextStep     —— 出给模型的「下一步怎么做」那一句（可执行）。
+            needsHuman: { type: 'boolean' },
+            reviewerAbstained: { type: 'boolean' },
+            reviewNextStep: { type: 'string' },
+            // ★★★ t29（§15.5）：**正式偏差单**（kind='deviation'）的载荷与清单。
+            //   ★★★ t70（O1）：这里是**读侧同款字段占位** —— goal_item / goal_lifecycle / goal_contract
+            //     **都不产出**这两个字段（偏差单由验收失败时自动登记，读侧走 goal_query what="status"）。
+            //     以前这段注释写着「action="owe" + deviation」，与实现互相打架（goal_todo 永远不产它），
+            //     现在改成实话：真正的**严格**声明在 {@link GOAL_QUERY_OUTPUT} 里（那边逐字对齐
+            //     reduceDeviations 的 8 个产出键，少一个键宿主就判 invalid output）。
+            deviation: { type: 'object' },
+            deviations: { type: 'array', items: { type: 'object' } },
             // ★★ B层★★★-2：里程碑补证**锁死**时的结构化出路（A/B/C 三项，带 id 供上层渲染成点选卡）。
             //   ★ 加字段必须同步声明在这里 —— 宿主拿这份 schema 校验工具返回值，
             //     漏声明一个字段 = 整只工具在运行时报废（历史坑，t39 那次）。
@@ -2824,8 +2945,32 @@ const GOAL_QUERY_OUTPUT = {
             acceptanceSummary: { type: 'string' },
             entries: { type: 'array', items: { type: 'object' } },
             waived: { type: 'array', items: { type: 'string' } },
-            // —— ③ debts 那条路（欠账清单）——
-            // ★★★ task-A-2 收口：这三个数组必须**逐条严格声明**，不能只写 { type:'object' }。
+            // ★★★ t29（施工总纲 §15.5）：**正式偏差单**（status 那条路一起摆出来，便于复审）。
+            //   deviations         —— 这个会话提过的全部偏差单（**严格**节点：下面 8 个键逐字对齐
+            //                         reduceDeviations 的产出，少一个键宿主就判 invalid output；
+            //                         t70：同一张单的「提出 + 结案」在读侧已合成一条）；
+            //   deviationsReadable —— false = 账本读不出来（**空数组不等于「从来没有」**，
+            //                         不给这个标记就会把「读失败」说成「没有待复审的偏差单」）。
+            deviations: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        at: { type: 'integer' },
+                        revision: { type: 'integer' },
+                        reason: { type: 'string' },
+                        compensation: { type: 'string' },
+                        dueAt: { type: 'integer' },
+                        status: { type: 'string', enum: [...DEVIATION_STATUSES] },
+                        createdAt: { type: 'integer' },
+                        overdue: { type: 'boolean' },
+                    },
+                    required: ['at', 'revision', 'reason', 'compensation', 'dueAt', 'status', 'createdAt', 'overdue'],
+                    additionalProperties: false,
+                },
+            },
+            deviationsReadable: { type: 'boolean' },
+            // —— ③ debts 那条路（欠账清单）——            // ★★★ task-A-2 收口：这三个数组必须**逐条严格声明**，不能只写 { type:'object' }。
             //   理由：它们原来属于独立工具 goal_debts 的 DEBTS_QUERY_OUTPUT（严格 schema，
             //   每条欠账的 DEBT_ITEM_PROPERTIES 都显式列出）。合并成 goal_query 时漏搬 →
             //   测试里「把 check 声明删掉 → 守卫必须红」那几条守卫就失效了，
@@ -2953,6 +3098,13 @@ const GOAL_TODO_OUTPUT = {
             similarity: { type: 'number' },
             minScore: { type: 'number' },
             open: { type: 'array', items: { type: 'object' } },
+            // —— ③ 正式偏差单（deviation）**不走 goal_todo** ——
+            //   ★★★ t70（O1）：这两处声明以前写着「action="owe" + deviation」，但 goal_todo
+            //     **永远不产出**这两个字段（偏差单由验收锁死时自动登记，见 recordDeviationAtLock）
+            //     —— 声明与实现互相打架，schema-guard 也会一直记「声明了但没产出」的漂移。
+            //   ⇒ 删掉这两处声明（运行期无害：宽松节点，宿主本来就不拒；但它会误导读代码的人）。
+            //   ★ 偏差单的**读侧**形状在 {@link GOAL_QUERY_OUTPUT} 里（goal_query what="status" 产出），
+            //     那里是**严格**节点（少一个键就整只工具报废），逐字对齐 reduceDeviations 的产出。
         },
         additionalProperties: true,
     },
@@ -4326,6 +4478,31 @@ export function pickMostSimilarQueueEntry(entries, texts) {
 }
 
 /**
+ * ★★★ t70（F2）：把**同一张偏差单的多次留痕合成一条**（提出 + 结案）。
+ *
+ * ★ 为什么需要：账本是 append-only 的，「结案」只能是**再写一条同源的偏差单记录**
+ *   （状态改成 closed）。读侧如果不合成，就会看到「1 张 open + 1 张 closed」两张单 ——
+ *   那张 open 还会被算成「到期待复审」，复审面板被污染（正是 F2 要消掉的那个假逾期）。
+ *
+ * ★ 认同一张单的钥匙 = **原因 + 提出时刻**（createdAt）：
+ *   结案那条把 createdAt / dueAt 原样保留、只改状态 ⇒ 两张单认得出是同一张。
+ *
+ * @param {any[]} rows reduceDeviations 的结果（时间正序）。
+ * @returns {any[]} 同一张单只留**最新**的那条（结案后就是 closed 那条）。
+ */
+function collapseDeviations(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    const byKey = new Map();
+    for (const row of list) {
+        const key = `${String(row?.reason ?? '')}|${Number(row?.createdAt ?? 0)}`;
+        const previous = byKey.get(key);
+        // 后写的赢（结案那条在后面）—— 时间相同也取后来的那条。
+        if (previous === undefined || Number(row?.at ?? 0) >= Number(previous?.at ?? 0)) byKey.set(key, row);
+    }
+    return [...byKey.values()];
+}
+
+/**
  * 构造目标工具的定义（纯数据 + 处理器，不碰宿主）。
  * 导出它，是为了让「工具契约」能被测试直接断言，不必起一个真宿主。
  *
@@ -4450,6 +4627,90 @@ downgradeApproved = null,
     });
 
     /**
+     * ★★★ t29（施工总纲 §15.4 规格 C）：把「这次为什么被拒」翻成**可执行的诊断**。
+     *
+     * ★ 为什么必须做（真机读数）：2488 次里程碑被拒里，模型拿到的只有一句
+     *   「证据不够」或「退出码 1」—— 它不知道到底是活没干、环境坏了、证据写脆了，
+     *   还是**验收标准本身写错了**，于是一遍遍换证据撞墙（补证 2 次后锁死）。
+     *   这里调 accept-precheck 的**纯函数**（不读盘、不调模型）归到确定的类别，
+     *   并给出三个下一步（带工具名与参数提示）。
+     *
+     * ★ 只读分寸：诊断只进**返回值**与 message，**不改账本**（reject 记录形状一个字不变）。
+     *
+     * @param {{reason?: string, exitCode?: number, evidence?: string, text?: string,
+     *          milestone?: {id?: string, title?: string}|null, history?: any[],
+     *          extra?: object|null}} input
+     * @returns {{category: string, why: string, confidence: string, canMark: boolean|null,
+     *            countsAsRetryAttempt: boolean, acceptance: string, nextSteps: readonly object[]}}
+     */
+    const buildRejectDiagnosis = (input = {}) => {
+        const milestone = input?.milestone && typeof input.milestone === 'object' ? input.milestone : null;
+        const extra = input?.extra && typeof input.extra === 'object' && !Array.isArray(input.extra)
+            ? input.extra
+            : null;
+        const record = {
+            kind: 'reject',
+            reason: String(input?.reason ?? ''),
+            accept: {
+                index: 0,
+                checked: false,
+                text: String(input?.text ?? ''),
+                evidence: typeof input?.evidence === 'string' ? input.evidence : String(input?.evidence ?? ''),
+                exitCode: Number.isFinite(Number(input?.exitCode)) ? Number(input.exitCode) : -1,
+                ...(milestone && typeof milestone.id === 'string' && milestone.id !== ''
+                    ? { milestone: milestone.id, milestoneText: String(milestone.title ?? '') }
+                    : {}),
+            },
+            ...(extra === null
+                ? {}
+                : {
+                    output: String(extra.output ?? ''),
+                    failureKind: String(extra.failureKind ?? ''),
+                    envFailed: extra.envFailed === true,
+                    timedOut: extra.timedOut === true,
+                    reviewerDown: extra.reviewerDown === true,
+                    degraded: extra.degraded === true,
+                }),
+        };
+        // ★ 先前记录只挑 reject 递进去 —— 判「同一条证据原样重交」要用（别的 kind 一律不看）。
+        const previous = (Array.isArray(input?.history) ? input.history : [])
+            .filter((one) => one && typeof one === 'object' && one.kind === 'reject');
+        return classifyReject(record, { previous });
+    };
+
+    /**
+     * 把诊断翻成 message 里那一段（**刻意很短**：只留「为什么 + 三条下一步的短名」）。
+     *
+     * ★ 为什么必须短（真机上被两条既有断言钉住）：
+     *   ① 多条证据都失败时，message 总长有**合计上限**（MULTI_EVIDENCE_OUTPUT_TOTAL_LIMIT），
+     *      诊断不能把「真实输出」挤出窗口；
+     *   ② 有一段安全口径断言 message 里「真实输出」只能出现**一次**（只有失败那条带输出），
+     *      所以这里连这几个字都不能复述。
+     *   ⇒ message 只放短句；**完整参数**（tool + params + detail）在结构化的 `diagnosis.nextSteps` 里。
+     *
+     * @param {object|null} diagnosis buildRejectDiagnosis 的结果。
+     * @returns {string} 空串 = 没有诊断（老调用方不传就不加这段）。
+     */
+    const diagnosisLines = (diagnosis) => {
+        if (!diagnosis || typeof diagnosis !== 'object') return '';
+        const steps = Array.isArray(diagnosis.nextSteps) ? diagnosis.nextSteps : [];
+        if (steps.length === 0) return '';
+        // ★ 短名：只取第一句（逗号/分号/句号前），再压到 28 字以内 —— 不进参数、不复述输出。
+        const shortOf = (step) => String(step?.label ?? '').split(/[，,；;。]/u)[0].slice(0, 28);
+        const why = String(diagnosis.why ?? '');
+        const whyShort = why.length > 110 ? `${why.slice(0, 110)}…` : why;
+        const block = `\n\n【为什么勾不上】${String(diagnosis.category ?? '')}（置信度 ${String(diagnosis.confidence ?? '')}）：${whyShort}`
+            + (diagnosis.countsAsRetryAttempt === false ? '｜★ 这次不算补证失败（不占补证次数）。' : '')
+            + (diagnosis.canMark === false ? '｜★ 这次拒绝算模型的：别绕过标准，先把活做完。' : '')
+            + `\n【下一步 · 三条】${steps.map((step, index) => `${index + 1}.[${String(step.action ?? '')}]${shortOf(step)}`).join('　')}`
+            + '（每条的工具与参数见 diagnosis.nextSteps）';
+        // ★ 安全口径（157 / t29 的既有断言）：file 类证据失败的 message 里**不许出现**
+        //   「真实输出」字样 —— 那句话是给 command 类证据留的（它才真的有输出可贴）。
+        //   这里统一把这些字换掉，避免哪条下一步的文案又把字眼带回来。
+        return block.replace(/真实输出/gu, '输出');
+    };
+
+    /**
      * ★★★ task-9：**confirmReplace 不再是自助开关** —— 放行前必须有「窗口内的问句卡」，
      *   而且那张卡里要写清这次到底要作废什么。
      *
@@ -4546,6 +4807,33 @@ downgradeApproved = null,
         if (!entry || typeof entry !== 'object') return false;
         if (String(entry.kind ?? '') !== 'owe') return false;
         return String(entry?.debt?.check ?? '').startsWith(MILESTONE_LOCK_CHECK_PREFIX);
+    };
+
+    /**
+     * ★★★ t93（F3）：这条 reject **不占补证次数**吗？（按**诊断类别**过滤）
+     *
+     * ★ 为什么必须过滤：诊断里明写着「★ 这次不算补证失败（不占补证次数）」
+     *   （env / reviewer-down / acceptance-replaced / unknown 这几类），可计数只数
+     *   `kind='reject'` —— 两边口径不一致 ⇒ 文案与行为自相矛盾（t89 实测：连续两次
+     *   环境类失败，第二次仍然显示「第 2 次被拒」，env 照样涨计数）。
+     *   ⇒ 计数与诊断**对齐**：诊断说不算的，这里就不算。
+     *
+     * ★ 为什么 env 会写 reject：退出码 127（命令不存在）是**子进程跑起来了、命令没找到**
+     *   ⇒ 它走的是「退出码非 0」那条路（会写 reject 留痕），但按诊断口径它是环境问题。
+     *
+     * @param {any} entry 账本条目。
+     * @returns {boolean}
+     */
+    const isNonCountingReject = (entry) => {
+        if (!entry || typeof entry !== 'object') return false;
+        if (String(entry.kind ?? '') !== 'reject') return false;
+        try {
+            const verdict = classifyReject(entry);
+            return verdict?.countsAsRetryAttempt === false;
+        } catch {
+            // 判不出来就按「算一次」处理（宁可多算一次，也不许悄悄少算）。
+            return false;
+        }
     };
 
     /**
@@ -4677,6 +4965,285 @@ downgradeApproved = null,
             return { ok: false, debtId: '', error: String(error?.message ?? error) };
         }
     };
+    /**
+     * 偏差单的**身份标签**（复审时一眼看出是「哪一条」；幂等也靠它认）。
+     *
+     * ★ 里程碑有标题就用里程碑的（更精确），否则退回验收条原文。
+     *
+     * @param {string} itemText 验收条原文。
+     * @param {{id?: string, title?: string}|null} milestone 里程碑（可空）。
+     * @returns {string}
+     */
+    const deviationLabelOf = (itemText = '', milestone = null) => {
+        const item = String(itemText ?? '').trim();
+        const msTitle = milestone && typeof milestone.title === 'string' ? milestone.title.trim() : '';
+        return msTitle !== '' ? `里程碑《${msTitle}》` : `验收条《${item}》`;
+    };
+
+    /**
+     * ★★★ t72′（F2′ 结案按验收条原文认单）+ t76′（F1 按 accept.index 对齐）+ t78′（F2 挪位再比原文）：
+     * 这张 **open 偏差单**是不是「这条验收」的？（结案时用）
+     *
+     * ★ 为什么不能只按标题那种**复合标签**（`验收条《X》` / `里程碑《Y》`）匹配：
+     *   失败侧与成功侧的标签形态**可能不一样** —— 模型失败时没带 milestone（标签 = 验收条《X》），
+     *   后来成功时带了 milestone（标签 = 里程碑《Y》）；反过来也一样。
+     *   两种形态对不上 ⇒ 那张 open 偏差单永远关不掉 ⇒ 完成的条目仍留着 open 单 ⇒
+     *   7 天后变成一条**假逾期**（t71 复审的 F2′）。
+     *
+     * ★★★ t76′（F1）：也不能**只比验收条原文** —— 同一份契约里出现**两条同名验收**时，
+     *   第 1 条失败登记的偏差单会被第 2 条的成功误关（只影响复审提醒，不影响完成度，
+     *   但复审面板上会少一张真该复审的单）⇒ 同名时靠**序号**区分。
+     *
+     * ★★★ t78′（F2）：光比**序号**也不够 —— 契约 amend 之后，别的条目会挪到同一个序号，
+     *   仍在失败的那条的偏差单会被误关 ⇒ **序号对齐之外还要比验收条原文**。
+     *   ★ 方向：**宁可多留一张待复审**（漏关 = 复审面板多一条提醒；误关 = 真该复审的单消失）。
+     *
+     * ★ 里程碑维度仍然要看着点：**同一条验收下的另一个里程碑**的偏差单不许被误关
+     *   （勾了 m2 不等于 m1 也做到了）。两侧都有里程碑时必须**是同一个**；
+     *   有一侧没有里程碑（勾的是整条验收）时按整条处理 —— 「勾整条」在账本口径里
+     *   等于「它下面的里程碑全部算完成」（reduceAcceptanceChecks 的同一套口径）。
+     *
+     * @param {any} entry 账本里那条偏差单条目（kind='deviation'）。
+     * @param {{reason: string, status: string}} payload 规整后的偏差单载荷。
+     * @param {{acceptanceText: string, index?: number, sameTextCount?: number, msId: string, msTitle: string}} want
+     *   这次成功的验收条原文、**序号（0 基）**、**当前契约里同名验收有几条**与里程碑。
+     * @returns {boolean}
+     */
+    const deviationBelongsToAccept = (entry, payload, want = {}) => {
+        const acceptanceText = String(want?.acceptanceText ?? '').trim();
+        const msId = String(want?.msId ?? '').trim();
+        const msTitle = String(want?.msTitle ?? '').trim();
+        const sameTextCount = Number.isFinite(Number(want?.sameTextCount)) ? Number(want.sameTextCount) : 0;
+        const stored = entry?.accept && typeof entry.accept === 'object' ? entry.accept : null;
+        const storedText = typeof stored?.text === 'string' ? stored.text.trim() : '';
+        const storedMs = typeof stored?.milestone === 'string' ? stored.milestone.trim() : '';
+        const storedIndex = Number.isFinite(Number(stored?.index)) ? Math.floor(Number(stored.index)) : null;
+        const wantIndex = Number.isFinite(Number(want?.index)) ? Math.floor(Number(want.index)) : null;
+        // ★ 里程碑维度：两侧都有里程碑时必须是**同一个**（勾了 m2 ≠ m1 做到了）。
+        const milestoneMismatch = storedMs !== '' && msId !== '' && storedMs !== msId;
+        if (storedText !== '') {
+            // ① ★★★ t78′：**原文对不上 ⇒ 一定不是同一条**，不关。
+            //    （只比序号会漏这一道：契约 amend 后别的条目挪到同一序号时，
+            //      仍在失败的那条的偏差单会被误关 —— 宁可多留一张待复审。）
+            if (storedText !== acceptanceText) return false;
+            if (milestoneMismatch) return false;
+            // ② 序号对齐：同名时（当前契约里这条原文不止一处）必须序号相同才认（★ F1）；
+            //    只有这一处同名时原文**唯一** ⇒ 条目在 amend 里挪了位也认得出来（★ t78′）。
+            if (storedIndex !== null && wantIndex !== null && storedIndex !== wantIndex && sameTextCount !== 1) return false;
+            return true;
+        }
+        // ③ 老偏差单（连身份锚点都没有）→ 回落到标签匹配（认不出就宁可不关，不许乱关）。
+        const reason = String(payload?.reason ?? '');
+        if (acceptanceText !== '' && reason.includes(`验收条《${acceptanceText}》`)) return true;
+        if (msTitle !== '' && reason.includes(`里程碑《${msTitle}》`)) return true;
+        return false;
+    };
+
+    /**
+     * ★★★ t70（F2）：把这条验收 / 里程碑对应的 **open 偏差单结案**（status → 'closed'）。
+     *
+     * ★ 为什么需要它：偏差单是「提出 → 复审 → 结案」的正式留痕，不是「一贴上去就永远挂着」。
+     *   如果这条验收后来**真的补证通过了**（里程碑已勾上），那张 open 的偏差单就与事实相反 ——
+     *   还会在到期那天变成一条**假逾期**，把复审面板污染掉。
+     *
+     * ★ 账本是 append-only（只追加），所以「结案」= **再写一条同源的偏差单记录**，
+     *   状态改成 'closed'、补偿证据后面追加一句结案说明、提出时刻（createdAt）与期限（dueAt）原样保留
+     *   —— 原因一个字不改（复审人看到的仍是当初为什么提的）。
+     *   读侧按「原因 + 提出时刻」把同一张单的多次留痕**合成一条**（见 collapseDeviations）。
+     *
+     * ★★★ t72′（F2′ 结案按验收条原文认单）：**按验收条原文认单**（见 deviationBelongsToAccept）——
+     *   失败侧不带里程碑、成功侧带（或反过来）也能关掉；同一条验收下的多张 open 单**一起关**。
+     *
+     * ★ 它**不改契约、不写 accept、不占补证次数**（deviation 这个 kind 老读数一个都不认）。
+     *
+     * @param {{goalId: string, itemText?: string, milestone?: object|null, how?: string}} input
+     * @returns {Promise<{ok: boolean, closed: number, error?: string}>}
+     */
+    const closeDeviationsForAccept = async ({ goalId, itemText = '', index = null, milestone = null, how = '后来补证通过' } = {}) => {
+        const acceptanceText = String(itemText ?? '').trim();
+        const label = deviationLabelOf(acceptanceText, milestone);
+        const closingNote = `结案：${how}（${label} 已勾上），偏差关闭`;
+        try {
+            const entries = await ledger.history(goalId);
+            const contract = await ledger.read(goalId);
+            // ★★★ t78′：当前契约里**同名**验收有几条 ——
+            //   同名不止一处 ⇒ 靠序号区分（F1）；只有这一处 ⇒ 原文唯一，
+            //   条目在 amend 里挪了位也认得出来（挪位场景）。
+            const currentTitles = acceptanceItems(contract?.acceptance ?? [])
+                .map((one) => String(one?.title ?? '').trim());
+            const sameTextCount = acceptanceText === ''
+                ? 0
+                : currentTitles.filter((one) => one === acceptanceText).length;
+            const open = [];
+            for (const entry of Array.isArray(entries) ? entries : []) {
+                if (!entry || entry.kind !== 'deviation') continue;
+                const payload = normalizeDeviationPayload(entry.deviation);
+                if (payload === null || payload.status !== 'open') continue;
+                if (!deviationBelongsToAccept(entry, payload, {
+                    acceptanceText,
+                    // ★ t76′：序号（0 基）也带上来 —— 同一份契约里**同名验收**靠它区分。
+                    index,
+                    // ★ t78′：同名有几条（决定序号对不上时能不能靠原文唯一认下来）。
+                    sameTextCount,
+                    msId: milestone && typeof milestone.id === 'string' ? milestone.id.trim() : '',
+                    msTitle: milestone && typeof milestone.title === 'string' ? milestone.title.trim() : '',
+                })) continue;
+                open.push({ entry, payload });
+            }
+            if (open.length === 0) return { ok: true, closed: 0 };
+            for (const one of open) {
+                await ledger.append({
+                    goalId,
+                    revision: await ledger.currentRevision(goalId),
+                    at: now(),
+                    kind: 'deviation',
+                    from: contract,
+                    to: contract,
+                    reason: `偏差单结案：${label}（${how}，偏差关闭）`,
+                    by: 'model',
+                    deviation: {
+                        reason: String(one.payload.reason ?? ''),
+                        compensation: `${String(one.payload.compensation ?? '')}｜${closingNote}`,
+                        dueAt: Number(one.payload.dueAt ?? 0),
+                        status: 'closed',
+                        createdAt: Number(one.payload.createdAt ?? 0),
+                    },
+                    // ★ 身份锚点跟原来那张一模一样（结案不换身份）。
+                    ...(one.entry?.accept && typeof one.entry.accept === 'object'
+                        ? {
+                            accept: {
+                                index: Number(one.entry.accept.index ?? 0),
+                                checked: false,
+                                text: String(one.entry.accept.text ?? acceptanceText),
+                                evidence: '',
+                                exitCode: -1,
+                                ...(String(one.entry.accept.milestone ?? '') === ''
+                                    ? {}
+                                    : {
+                                        milestone: String(one.entry.accept.milestone),
+                                        milestoneText: String(one.entry.accept.milestoneText ?? ''),
+                                    }),
+                            },
+                        }
+                        : {}),
+                });
+            }
+            return { ok: true, closed: open.length };
+        } catch (error) {
+            logger?.warn?.('[dsh-goal-contract] 偏差单结案失败（不影响这次完成）: ' + (error?.message ?? error));
+            return { ok: false, closed: 0, error: String(error?.message ?? error) };
+        }
+    };
+
+    /**
+     * ★★★ t29（施工总纲 §15.5）：补证**锁死**时自动登记一张**正式偏差单**（kind='deviation'）。
+     *
+     * ★ 为什么自动登记（而不是新开一个工具参数）：对外工具的动作 / 字段清单都是被既有断言
+     *   逐字钉死的契约（`GOAL_ITEM_ACTION_KEYS` / `GOAL_TODO_ACTION_KEYS` / 可见工具数 7 个…），
+     *   加一个字段就红；而「连续补证到上限」这件事**只有插件自己看得见** —— 就地登记
+     *   既不动那些契约，也不会因为模型没想起来而漏掉。
+     *
+     * ★ 它**不是**「偷偷放过」：偏差单只是把「标准可能写错了」变成一条**有原因、有补偿证据、
+     *   有到期复审时间**的正式记录；这条验收仍然**没有**被勾上（账本里没有 accept 记录），
+     *   也不算补证失败、不占补证次数、不改契约 —— 所有既有读数一个都不变。
+     *
+     * ★ 幂等：同一条验收 / 里程碑只留**一张 open 的**偏差单（重复撞锁死不会再写第二张）。
+     *
+     * ★★★ t70（F1）：`currentRecord` = **这次触发登记的那次尝试**（形状同账本里的 reject 记录）。
+     *   分类要算的是「这一次到底是哪类失败」，而不是「上一条被拒的记录是哪类」。
+     *   没有它时才回落到「最近一条历史 reject」——那时必须把**它自己**从 `previous` 里剔掉
+     *   （拿自己跟自己比 ⇒ 恒判「原样重交」，真失败会被写成 repeat-evidence，复审人被误导）。
+     *
+     * @returns {Promise<{ok: boolean, deviation?: object, skipped?: boolean, error?: string}>}
+     */
+    const recordDeviationAtLock = async ({
+        goalId,
+        itemText = '',
+        itemIndex = 0,
+        milestone = null,
+        attempts = 0,
+        history = [],
+        currentRecord = null,
+    } = {}) => {
+        const item = String(itemText ?? '').trim();
+        const msId = milestone && typeof milestone.id === 'string' ? milestone.id.trim() : '';
+        const msTitle = milestone && typeof milestone.title === 'string' ? milestone.title.trim() : '';
+        // ★ 身份标签进 reason 的开头：复审时一眼看出是「哪一条」；幂等也靠它认。
+        const label = deviationLabelOf(item, milestone);
+        try {
+            const entries = Array.isArray(history) ? history : [];
+            const already = reduceDeviations(entries).filter((one) => one.status === 'open' && one.reason.includes(label));
+            if (already.length > 0) {
+                return { ok: true, deviation: already[0], skipped: true };
+            }
+            // 最近一次的拒绝记录 → 用它算诊断（不带这一轮的新信息也没关系：分类只读历史）。
+            const lastReject = (() => {
+                for (let index = entries.length - 1; index >= 0; index -= 1) {
+                    const one = entries[index];
+                    if (!one || one.kind !== 'reject') continue;
+                    if (String(one?.accept?.milestone ?? '') !== msId) continue;
+                    return one;
+                }
+                return null;
+            })();
+            // ★★★ t70（F1）：**被判定的那一条自己必须从 `previous` 里剔掉**。
+            //   以前 `previous` 含着 lastReject 自己 ⇒ 分类器拿它跟自己比（证据原文一样）
+            //   ⇒ 永远命中「原样重交」⇒ 偏差单里记的分类恒为 repeat-evidence，
+            //   而同一次调用里的诊断明明是 real-failure（这份「给人复审看的正式记录」写错了原因）。
+            //   现在：优先算「这次触发登记的尝试」（currentRecord），没有才回落到最近一条历史 reject；
+            //   两种情况都保证 previous 里**没有它自己**。
+            const target = currentRecord ?? lastReject;
+            const previous = entries.filter((one) => one && one.kind === 'reject' && one !== target);
+            const diagnosis = target === null ? null : classifyReject(target, { previous });
+            const category = diagnosis === null ? 'unknown' : String(diagnosis.category ?? 'unknown');
+            const why = diagnosis === null
+                ? '补证到上限，拒绝记录读不出可判定的读数'
+                : String(diagnosis.why ?? '');
+            const lastEvidence = target === null ? '' : String(target?.accept?.evidence ?? '').trim();
+            const payload = normalizeDeviationPayload({
+                reason: `补证锁死：${label}连续 ${attempts} 次未通过`
+                    + `｜最近一次分类 ${category}（${why}）`,
+                compensation: lastEvidence === ''
+                    ? '（模型没交出可核对的证据：这次只能作为「标准可能写错」的登记，不能当完成）'
+                    : `已提交过的最强证据：${lastEvidence}`,
+                dueAt: now() + DEVIATION_DEFAULT_DUE_MS,
+                status: 'open',
+                createdAt: now(),
+            });
+            if (payload === null) return { ok: false, error: '偏差单载荷不合法（reason 为空）' };
+            const contract = await ledger.read(goalId);
+            await ledger.append({
+                goalId,
+                revision: await ledger.currentRevision(goalId),
+                at: now(),
+                kind: 'deviation',
+                from: contract,
+                to: contract,
+                reason: `正式偏差单：${payload.reason}`,
+                by: 'model',
+                deviation: payload,
+                // ★★★ t72′（F2′ 结案按验收条原文认单）：**身份锚点** —— 这张偏差单说的是**哪条验收 / 哪个里程碑**。
+                //   ★ 为什么需要：结案时要按「验收条原文」找得到这张单。失败侧不带里程碑、
+                //     成功侧带（或反过来）时，标题那种复合标签对不上会**漏关**（F2′ 的病根）。
+                //   ★ 它**不是**勾选记录：checked=false，且读侧一律先按 kind 过滤
+                //     （reduceAcceptanceChecks 只认 kind==='accept'、countRejections 只认 kind==='reject'、
+                //       面板渲染同样先按 kind 过滤）⇒ 老账本语义一个字不变。
+                accept: {
+                    index: Number.isFinite(Number(itemIndex)) && Number(itemIndex) >= 0 ? Math.floor(Number(itemIndex)) : 0,
+                    checked: false,
+                    text: item,
+                    evidence: '',
+                    exitCode: -1,
+                    ...(msId === '' ? {} : { milestone: msId, milestoneText: msTitle }),
+                },
+            });
+            return { ok: true, deviation: payload };
+        } catch (error) {
+            logger?.warn?.('[dsh-goal-contract] 偏差单登记失败（不影响这次拒绝）: ' + (error?.message ?? error));
+            return { ok: false, error: String(error?.message ?? error) };
+        }
+    };
+
     /**
      * 目标状态变了之后**同步**通知外部（服务快照 / 面板）。
      *
@@ -5117,6 +5684,11 @@ downgradeApproved = null,
         //   → 补证两次后锁死 → 只能改措辞 → 改措辞要人类发话 → 用户每次亲自救场。
         //   ★ 声明**照旧成功**：因为措辞就拒绝声明 = 新的死锁（模型改不掉措辞就被拦死）。
         const wordingHints = milestoneWordingHints(contract.acceptance);
+        // ★★★ t29（施工总纲 §15.4「可证伪性预检」）：声明 / 修订时检出
+        //   **复合验收 / 实现细节 / 不可证措辞**，当场给改写建议（带工具与参数）。
+        //   ★ **只提示不拦**：`blocking` 恒为 false —— 声明已经成功，这里只是把
+        //     「以后为什么勾不上」提前说清（因为措辞就拒绝声明 = 新的死锁）。
+        const acceptancePreflight = preflightAcceptance(contract.acceptance);
         return {
             ok: true,
             status: 'ok',
@@ -5126,6 +5698,7 @@ downgradeApproved = null,
             plain: entry.plain ?? '',
             warnings,
             wordingHints,
+            acceptancePreflight,
             suggestedAllow: review.suggestedAllow,
             message: `${prefix}（revision ${entry.revision}）。${contractLine(entry.to)}。`
                 + '后续所有改动都要落在这份契约里；要改它请调用 goal_contract（action:"amend"）并写清理由。'
@@ -5137,6 +5710,14 @@ downgradeApproved = null,
                     ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次声明已经生效**）：\n`
                         + wordingHints.map((hint) => `  - ${hint}`).join('\n')
                     : '')
+                // ★★★ t29：可证伪预检（**只提示不拦**）—— 与上面那条措辞提醒分开列：
+                //   这一段判的是「这条验收以后能不能被一条命令证明」。
+                + (acceptancePreflight.clean
+                    ? ''
+                    : `\n\n⚠ 可证伪预检：有 ${acceptancePreflight.issues.length} 处以后可能勾不上`
+                        + '（**只是提醒，这次声明已经生效**）：\n'
+                        + acceptancePreflight.issues.map((issue) => `  - ${issue.where}·${issue.kind}：${issue.suggestion}`
+                            + `\n    改法：${issue.rewrite.tool}（${issue.rewrite.params}）`).join('\n'))
                 + (warnings.length > 0
                     // ★★ 2026-11-06 修（P5）：以前这里只拼 `w.code`（键名），人看见的是
                     //   「有 2 条提醒（relative-allow、relative-allow）」——
@@ -5526,6 +6107,8 @@ downgradeApproved = null,
         // ★★ 里程碑措辞预检（**只提醒，不拦截**）—— 与 handleDeclare 同一把尺子。
         //   ★ 修订**照旧成功**：因为措辞就拒绝 = 新的死锁。
         const wordingHints = milestoneWordingHints(next.acceptance);
+        // ★★★ t29：可证伪预检（与 handleDeclare 同一把尺子；**只提示不拦**）。
+        const acceptancePreflight = preflightAcceptance(next.acceptance);
         return {
             ok: true,
             status: 'ok',
@@ -5535,6 +6118,7 @@ downgradeApproved = null,
             plain: entry.plain ?? '',
             warnings: review.warnings,
             wordingHints,
+            acceptancePreflight,
             suggestedAllow: review.suggestedAllow,
             // ★★ t24（M9）：目标改写后**被作废（waived）的旧验收条**原文。
             //   不是删除、也不是完成 —— 只是「这条随目标改写不再适用」。
@@ -5595,6 +6179,13 @@ downgradeApproved = null,
                     ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次修订已经生效**）：\n`
                         + wordingHints.map((hint) => `  - ${hint}`).join('\n')
                     : '')
+                // ★★★ t29：可证伪预检（**只提示不拦**）—— 修订照旧成功。
+                + (acceptancePreflight.clean
+                    ? ''
+                    : `\n\n⚠ 可证伪预检：有 ${acceptancePreflight.issues.length} 处以后可能勾不上`
+                        + '（**只是提醒，这次修订已经生效**）：\n'
+                        + acceptancePreflight.issues.map((issue) => `  - ${issue.where}·${issue.kind}：${issue.suggestion}`
+                            + `\n    改法：${issue.rewrite.tool}（${issue.rewrite.params}）`).join('\n'))
                 + (review.warnings.length > 0
                     ? `⚠ 有 ${review.warnings.length} 条提醒（${review.warnings.map((w) => w.code).join('、')}）：`
                         + '照 warnings 里的 suggestion 改一版，用 suggestedAllow 整份复制去 goal_contract（action:"amend"）。'
@@ -6063,6 +6654,8 @@ downgradeApproved = null,
                 by: 'user',
                 accept: { index: zeroIndex, checked: true, text, evidence: '', exitCode: -1, ...milestoneFields },
             });
+            // ★★★ t70（F2）：用户当面确认这条就算过了 ⇒ 同样把对应的 **open 偏差单结案**（closed）。
+            await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone, how: '用户当面确认' });
             return {
                 ok: true,
                 status: 'ok',
@@ -6104,7 +6697,10 @@ downgradeApproved = null,
         //   但这条欠账是我们自己写的 bookkeeping，不是人动的手 ——
         //   不剔掉的话：记一笔欠账 → 链断 → 计数归零 → 模型又能白拿两次补证机会（锁死形同虚设）。
         const rejectedBefore = countRejections(
-            historyEntries.filter((entry) => !isMilestoneLockDebtEntry(entry)),
+            // ★★★ t93（F3）：把**不占补证次数**的 reject 也剔掉（env / reviewer-down /
+            //   acceptance-replaced / unknown —— 诊断里都写着「不算补证失败」）。
+            //   ★ 与诊断口径对齐：文案说「不占补证次数」，计数就得真不占（t89 实测的矛盾）。
+            historyEntries.filter((entry) => !isMilestoneLockDebtEntry(entry) && !isNonCountingReject(entry)),
             zeroIndex,
             milestone?.id ?? '',
         );
@@ -6130,12 +6726,29 @@ downgradeApproved = null,
             evidenceCwd: lockCwd,
         });
         const escalated = rejectedBefore >= MAX_ACCEPT_ATTEMPTS;
+        // ★★★ t97：**先按真实形状还原证据**（真机上模型把证据数组序列化成 JSON 字符串传进来）。
+        //   写入端存的是「还原后数组」的指纹（evidenceSignature(normalized.items)），
+        //   比对端也必须先还原 + normalizeEvidenceItems ⇒ 两份指纹才可能相等。
+        //   （以前比对端直接拿原始参数算指纹 ⇒ 真机上两份永不相等，「原样重交」闸永远不触发；
+        //     而单测交的是数组形状 ⇒ 假绿。t96 真机复验实测到的就是这个。）
+        const evidenceArg = restoreEvidenceArg(args?.evidence);
+        const gateNormalized = Array.isArray(evidenceArg) ? normalizeEvidenceItems(evidenceArg) : null;
+        // ★ 证据本身写坏了（invalid / 空数组）⇒ 交给后面那条路报错，别让闸拿空指纹乱比。
+        const gateEvidence = gateNormalized === null
+            ? (typeof evidenceArg === 'string' ? evidenceArg : null)
+            : (gateNormalized.invalid.length > 0 || gateNormalized.items.length === 0 ? null : gateNormalized.items);
+        /** 到阈值之后附加在返回值里的状态（未到阈值时一个字段都不多）。 */
+        const escalationFields = escalated
+            ? { escalated: true, rejections: rejectedBefore, milestoneLock: lock }
+            : {};
         if (escalated) {
             // 幂等记账：同一里程碑只记一条；记不上也不影响继续。
             try {
                 await recordMilestoneLockDebt({
                     goalId,
                     itemTitle: text,
+                    // ★ 欠账的 evidence 是**人话**（"验收第 N 条"）⇒ 这里用 1 起的序号
+                    //   （偏差单那边用 0 基索引，因为那是账本 accept 载荷的形状）。
                     itemIndex: humanIndex,
                     milestoneId: milestoneIdForLock,
                     milestoneTitle: milestone === null ? '' : String(milestone.title ?? ''),
@@ -6144,29 +6757,87 @@ downgradeApproved = null,
             } catch {
                 // 记账失败不影响这次判定（拒绝的理由比记账更重要）。
             }
+            // ★★★ t29（施工总纲 §15.5）：补证**锁死**时自动登记一张**正式偏差单**。
+            //   为什么在这里（而不是新开一个工具参数）：对外工具的动作 / 字段清单都是
+            //   **被既有断言逐字钉死的契约**（加一个就红），而偏差单恰恰是「锁死这一刻」
+            //   才该出现的事实 —— 就地登记既不破坏那些契约，也不会被模型忘掉。
+            //   ★ 幂等：同一条验收 / 里程碑只留**一张 open 的**（见 recordDeviationAtLock）。
+            //   ★ 它**不改契约、不算完成、也不占补证次数**（老账本语义一个字不变）。
+            //
+            // ★★★ t70（F2）：**登记挪到「这次尝试确实失败之后」**（见 recordReject 里的那次调用）。
+            //   为什么：登记放在跑证据之前 ⇒ 这次尝试随后跑通、里程碑已勾上，账本里却仍留一张
+            //   status='open' 的偏差单（与事实相反），到期那天还会变成一条**假逾期**。
+            //   现在的口径：**失败才登记、后来补证通过就结案（closed）**。
+            //   ★ 锁死欠账（recordMilestoneLockDebt）仍在这里记 —— 它记的是「撞到上限」这个事实，
+            //     与这次尝试成没成无关（老行为一个字不改）。
             // 同一条证据原样再交一遍 → 直接退回：不跑命令、不调二审、不占补证次数。
-            if (evidenceWasRejected(historyEntries, zeroIndex, milestoneIdForLock, args?.evidence ?? evidence)) {
-                return failure(
-                    goalId,
-                    `这条证据和之前被拒的那条一模一样（已经连续被拒 ${rejectedBefore} 次），`
-                    + '再跑一遍不会有新结果 —— 所以这次**没有执行命令、也没有调二审**'
-                    + '（不占补证次数，也不烧模型额度）。换一类能直接证明这条结论的证据再试：'
-                    + '命令换一条真正断言行为的；或用 file 证据（path + expectContains）证明结论已落档；'
-                    + '或请用户当面确认（byUser:true，仅当用户真的刚发过话）。'
-                    + '｜不需要等用户拍板：插件不会拦你继续试，只有「原样重复」会被挡。',
-                    {
-                        milestoneLock: lock,
-                        escalated: true,
-                        repeatEvidence: true,
-                        rejections: rejectedBefore,
-                    },
-                );
-            }
+            // ★★★ t95：这段闸**移出 `if (escalated)` 块** —— 它只需要 history + 指纹 + index/milestone，
+            //   **不需要锁上下文**。以前它被关在锁上下文里 ⇒ 只有补证次数到上限才评估，
+            //   未到上限时同一证据再交一次仍会**重跑命令、再写一条 reject**，
+            //   而每次失败报文都承诺「原样重复同一条会被直接退回（不跑命令、不调二审）」⇒ 承诺与行为不符。
+            //   ★ 闸的**判断逻辑一个字没改**（还是 evidenceWasRejected 那一句）。
         }
-        /** 到阈值之后附加在返回值里的状态（未到阈值时一个字段都不多）。 */
-        const escalationFields = escalated
-            ? { escalated: true, rejections: rejectedBefore, milestoneLock: lock }
-            : {};
+        // ★★★ t95：原样重交闸（**放在锁上下文之外** —— 见上面的说明）。
+        // ★★★ t97：比对用**还原后**的形状（gateEvidence），与账本里存的那一份同口径。
+        if (gateEvidence !== null
+            && evidenceWasRejected(historyEntries, zeroIndex, milestoneIdForLock, gateEvidence)) {
+            // ★★★ t29：原样重交同样要带**可执行诊断** —— 这时模型最需要的是
+            //   「换什么」而不是「再试一次」（诊断类别 = repeat-evidence）。
+            const repeatReason = `这条证据和之前被拒的那条一模一样（已经连续被拒 ${rejectedBefore} 次），再跑一遍不会有新结果`;
+            const repeatDiagnosis = buildRejectDiagnosis({
+                reason: repeatReason,
+                exitCode: -1,
+                evidence,
+                text,
+                milestone,
+                history: historyEntries,
+            });
+            // ★★★ t70（F2）/ t95：偏差单**只在「已经到补证上限」时**登记 ——
+            //   未到上限时原样重交只是「这次没跑成」，还不该留一条正式记录（t95 验收条：
+            //   同一条证据连交两次 ⇒ **不新增偏差单**）；到上限时它仍是偏差单的一条来源。
+            //   分类算的是**这次**（原样重交 ⇒ repeat-evidence），不是上一条历史记录。
+            if (escalated) {
+                try {
+                    await recordDeviationAtLock({
+                        goalId,
+                        itemText: text,
+                        itemIndex: zeroIndex,
+                        milestone,
+                        attempts: rejectedBefore,
+                        history: historyEntries,
+                        currentRecord: {
+                            kind: 'reject',
+                            reason: repeatReason,
+                            accept: {
+                                index: zeroIndex,
+                                checked: false,
+                                text,
+                                evidence,
+                                exitCode: -1,
+                                ...milestoneFields,
+                            },
+                        },
+                    });
+                } catch {
+                    // 登记失败同样不影响这次判定（拒绝的理由比记账更重要）。
+                }
+            }
+            return failure(
+                goalId,
+                `这条证据和之前被拒的那条一模一样（已经连续被拒 ${rejectedBefore} 次），`
+                + '再跑一遍不会有新结果 —— 所以这次**没有执行命令、也没有调二审**'
+                + '（不占补证次数，也不烧模型额度）。换一类能直接证明这条结论的证据再试：'
+                + '命令换一条真正断言行为的；或用 file 证据（path + expectContains）证明结论已落档；'
+                + '或请用户当面确认（byUser:true，仅当用户真的刚发过话）。'
+                + '｜不需要等用户拍板：插件不会拦你继续试，只有「原样重复」会被挡。'
+                + diagnosisLines(repeatDiagnosis),
+                {
+                    ...escalationFields,
+                    repeatEvidence: true,
+                    diagnosis: repeatDiagnosis,
+                },
+            );
+        }
 
         /**
          * 把这次「被拒」记进账本（失败也要留痕，否则数不出补证了几次）。
@@ -6177,9 +6848,24 @@ downgradeApproved = null,
          * @param {string} why 被拒原因（人话）。
          * @param {number} exitCode 真实退出码（没跑到命令时给 -1）。
          * @param {string} evidenceUsed 这次用的证据命令。
-         * @returns {Promise<void>}
+         * @param {string} [evidenceSig] 证据指纹（判「原样重交」用）。
+         * @param {object|null} [extra] 额外分类信号（failureKind / output / degraded …），
+         *   只喂给诊断，**不进账本**（reject 记录形状一个字不变）。
+         * @returns {Promise<{diagnosis: object, record: object}>} 这次的**诊断**（classifyReject 的结果，
+         *   给返回值与 message 用）+ 这次写下的 reject 记录（偏差单按它分类）。
          */
-        const recordReject = async (why, exitCode, evidenceUsed, evidenceSig = '') => {
+        const recordReject = async (why, exitCode, evidenceUsed, evidenceSig = '', extra = null) => {
+            // ★ 这次写进账本的 accept 载荷（**形状一个字不变**）—— 同时也是偏差单分类的输入。
+            const acceptRecord = {
+                index: zeroIndex,
+                checked: false,
+                text,
+                evidence: evidenceUsed,
+                exitCode,
+                // ★ 只存**指纹**（用于判「同一条证据原样重复」），不存第二份原文。
+                ...(String(evidenceSig ?? '') === '' ? {} : { evidenceSignature: String(evidenceSig) }),
+                ...milestoneFields,
+            };
             try {
                 await ledger.append({
                     goalId,
@@ -6190,20 +6876,42 @@ downgradeApproved = null,
                     to: current,
                     reason: why,
                     by: 'model',
-                    accept: {
-                        index: zeroIndex,
-                        checked: false,
-                        text,
-                        evidence: evidenceUsed,
-                        exitCode,
-                        // ★ 只存**指纹**（用于判「同一条证据原样重复」），不存第二份原文。
-                        ...(String(evidenceSig ?? '') === '' ? {} : { evidenceSignature: String(evidenceSig) }),
-                        ...milestoneFields,
-                    },
+                    accept: acceptRecord,
                 });
             } catch {
                 // 记账失败不影响这次拒绝
             }
+            // ★★★ t29：记账照样失败也不影响诊断 —— 诊断只读入参（纯函数），不读账本。
+            const diagnosis = buildRejectDiagnosis({
+                reason: why,
+                exitCode,
+                evidence: evidenceUsed,
+                text,
+                milestone,
+                history: historyEntries,
+                extra,
+            });
+            // ★★★ t70（F2）：**这次尝试确实失败了** ⇒ 此刻才登记正式偏差单。
+            //   （以前是「撞到上限那一刻」就登记 —— 跑证据之前；那次尝试随后跑通的话，
+            //     账本里会留一张与事实相反的 open 偏差单，到期还变成假逾期。）
+            //   ★ 只在**到上限**之后才登记（与老口径一致：偏差单是「补证锁死」的出口）。
+            //   ★ 次数 +1：这次拒绝本身也是一次没通过（原样重交那条不占次数，不走这里）。
+            if (escalated) {
+                try {
+                    await recordDeviationAtLock({
+                        goalId,
+                        itemText: text,
+                        itemIndex: zeroIndex,
+                        milestone,
+                        attempts: rejectedBefore + 1,
+                        history: historyEntries,
+                        currentRecord: { kind: 'reject', reason: why, accept: acceptRecord },
+                    });
+                } catch {
+                    // 登记失败同样不影响这次判定（拒绝的理由比记账更重要）。
+                }
+            }
+            return { diagnosis, record: { kind: 'reject', reason: why, accept: acceptRecord } };
         };
 
         /**
@@ -6220,10 +6928,17 @@ downgradeApproved = null,
          * @param {string} why 二审给的原文理由（空了用兜底话）。
          * @returns {Promise<any>} 失败结果（带 waitingHuman 标记）。
          */
-        const waitForHuman = async (why) => {
+        const waitForHuman = async (why, milestoneTitle = '') => {
             const humanReason = String(why ?? '').trim() === ''
                 ? '二审判不出这一条的真伪'
                 : String(why ?? '').trim();
+            // ★★★ t29（施工总纲 §15.5「二审要能弃权」）：这一档是**弃权交人** ——
+            //   不是补证、也不是让模型换个说法再来。把「为什么只能人定」和「接下来谁做什么」
+            //   都变成结构化字段，模型与面板都不必从一句人话里猜。
+            const abstention = executableReviewerReason(
+                { verdict: 'needs-human', reason: humanReason },
+                { milestone: milestoneTitle },
+            );
             try {
                 await ledger.append({
                     goalId,
@@ -6243,10 +6958,16 @@ downgradeApproved = null,
                 goalId,
                 `这条里程碑**需要你来拍板**，插件不会自己往下判：${humanReason}`
                 + `｜已经把它记成「${WAITING_HUMAN_MARK}」，目标停在这里不再空跑（不烧 token）。`
-                + `｜你处理完再发一句话让模型继续就行；想换一条证据继续试也可以。`,
+                + `｜你处理完再发一句话让模型继续就行；想换一条证据继续试也可以。`
+                + (abstention.nextStep === '' ? '' : `\n【二审已弃权交人】${abstention.nextStep}`),
                 {
                     waitingHuman: true,
                     waitingHumanReason: humanReason,
+                    // ★★★ t29：显式「弃权交人」标记（与 reviewerDown 分开：
+                    //   那个是「验收员坏了」，这个是「验收员主动说这件事只能人定」）。
+                    needsHuman: true,
+                    reviewerAbstained: abstention.abstained === true,
+                    reviewNextStep: abstention.nextStep,
                     ...escalationFields,
                 },
             );
@@ -6284,27 +7005,10 @@ downgradeApproved = null,
         //   —— 报错完全指错方向（看起来像 evidence 写法不对，其实是传参层序列化），
         //   实测因此白试 5 次、每次都换个 JSON 形状再撞一次。
         //
-        //   ⇒ 这里先还原：**JSON 解析成功、且是「非空的对象数组」**才采用。
-        //     不猜、不放宽（解析失败仍按老路当命令处理，不吞掉真正的命令错误）；
-        //     一个元素都不满足就保持原样，避免把 `[ -f x ]` 这类 shell 测试语法误当证据。
-        let evidenceArg = args?.evidence;
-        if (typeof evidenceArg === 'string') {
-            const evidenceText = evidenceArg.trim();
-            if (evidenceText.startsWith('[') && evidenceText.endsWith(']')) {
-                try {
-                    const parsedEvidence = JSON.parse(evidenceText);
-                    if (Array.isArray(parsedEvidence)
-                        && parsedEvidence.length > 0
-                        && parsedEvidence.every((one) => one !== null
-                            && typeof one === 'object'
-                            && !Array.isArray(one))) {
-                        evidenceArg = parsedEvidence;
-                    }
-                } catch {
-                    // 不是合法 JSON → 保持原样（老路：当一条命令跑）。
-                }
-            }
-        }
+        //   ⇒ 这里先还原（**口径与闸那边同一份** restoreEvidenceArg，见上面 t97 的注释）：
+        //     JSON 解析成功、且是「非空的对象数组」才采用；不猜、不放宽。
+        //     ★ t97：还原**提前到闸之前**做了一次（evidenceArg），这里直接复用 ——
+        //       比对端与写入端必须是同一份形状，否则指纹永不相等。
         if (Array.isArray(evidenceArg)) {
             const normalized = normalizeEvidenceItems(evidenceArg);
             if (normalized.invalid.length > 0) {
@@ -6407,14 +7111,29 @@ downgradeApproved = null,
                 const truncationNote = truncationNotes.length > 0 ? `｜${truncationNotes.join('；')}` : '';
                 // ★ 环境类失败**不算补证失败**（与单条证据同口径）：不写 reject、不占补证次数。
                 const envOnly = failedOnes.every((one) => one.env === true);
+                // ★★★ t29：诊断**两类都给** —— 环境类同样要说清「不是活没干、不占补证次数」，
+                //   只是它**不进账本**（不写 reject，与既有口径一致）。
+                let multiDiagnosis = envOnly
+                    ? buildRejectDiagnosis({
+                        reason: `多条证据里有 ${failedOnes.length} 条没通过（全是环境类：命令没跑起来）`,
+                        exitCode: -1,
+                        evidence: multiSummary,
+                        text,
+                        milestone,
+                        history: historyEntries,
+                        extra: { failureKind: 'env', envFailed: true },
+                    })
+                    : null;
                 if (!envOnly) {
                     const firstExit = failedOnes.find((one) => Number.isFinite(one.exitCode) && one.exitCode > 0);
-                    await recordReject(
+                    const multiRejected = await recordReject(
                         `多条证据里有 ${failedOnes.length} 条没通过：${failedNames}`,
                         firstExit ? firstExit.exitCode : -1,
                         multiSummary,
                         evidenceSignature(normalized.items),
+                        { failureKind: 'failed' },
                     );
+                    multiDiagnosis = multiRejected.diagnosis;
                 }
                 return failure(
                     goalId,
@@ -6428,9 +7147,10 @@ downgradeApproved = null,
                     //   以前**不主动说** → 模型把插件目录里的脚本写成相对路径 → 必死 → 白烧一次补证额度。
                     //   ★ 单条老路早就有自己的路径提示（逐字不动）；这里是给数组路补上同一件事。
                     + '｜路径口径：路径写**工作区相对路径**（如 plugins/xxx/scripts/…）或绝对路径（相对路径按上面这个目录解析）'
-                    + `这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。`
+                    + `这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。（连续被拒是**按这条验收条**算的：别的验收条插进来会重新计数）`
                     + '｜多条证据**逐条各判各的**：哪一条没过就改哪一条；'
-                    + '原样重复同一条会被直接退回（不跑命令、不调二审）。',
+                    + '原样重复同一条会被直接退回（不跑命令、不调二审）。'
+                    + diagnosisLines(multiDiagnosis),
                     {
                         evidenceResults: verified.results,
                         cwd: multiCwd,
@@ -6438,6 +7158,7 @@ downgradeApproved = null,
                         //   （模型据此知道「看到的不是全部」）。
                         outputTruncated: aggregateTruncated || streamTruncated,
                         ...escalationFields,
+                        diagnosis: multiDiagnosis,
                     },
                 );
             }
@@ -6493,22 +7214,38 @@ downgradeApproved = null,
                 //   不按「连续 N 次不够」自动升级 —— 那会推翻 2026-11-22 定的
                 //   「补证 2 次也不硬锁死、换条新证据可以继续试」（用户要的是这个自由度）。
                 if (review && review.verdict === 'needs-human') {
-                    return waitForHuman(review.reason);
+                    return waitForHuman(review.reason, milestone?.title || text);
                 }
                 if (review && review.verdict === 'insufficient') {
-                    await recordReject(
+                    // ★★★ t29（§15.5「二审要给出为什么不够」）：把二审理由整理成**可执行**的 —
+                    //   它没点明缺哪条读数时，这里补一句「按这个方向换证据」（原文照留，不伪造）。
+                    const reviewReason = executableReviewerReason(review, {
+                        milestone: milestone?.title || text,
+                        evidence: multiSummary,
+                    });
+                    const multiInsufficientRejected = await recordReject(
                         `验收员说证据不够：${review.reason || '(没给理由)'}`,
                         -1,
                         multiSummary,
                         evidenceSignature(normalized.items),
+                        { failureKind: 'failed', output: reviewReason.reason },
                     );
+                    const multiInsufficientDiagnosis = multiInsufficientRejected.diagnosis;
                     return failure(
                         goalId,
                         `证据都跑通了（${verified.results.length} 条），但**验收员说这些证据不够**，`
-                        + `所以这条里程碑仍算未完成（没有写入账本）。它的理由：${review.reason || '(没给理由)'}`
-                        + `｜这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。`
-                        + '请换能直接证明这条结论的证据再试（原样重复会被直接退回，不跑命令）。',
-                        { evidenceResults: verified.results, cwd: multiCwd, ...escalationFields },
+                        + `所以这条里程碑仍算未完成（没有写入账本）。它的理由：${reviewReason.reason}`
+                        + (reviewReason.nextStep === '' ? '' : `｜${reviewReason.nextStep}`)
+                        + `｜这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。（连续被拒是**按这条验收条**算的：别的验收条插进来会重新计数）`
+                        + '请换能直接证明这条结论的证据再试（原样重复会被直接退回，不跑命令）。'
+                        + diagnosisLines(multiInsufficientDiagnosis),
+                        {
+                            evidenceResults: verified.results,
+                            cwd: multiCwd,
+                            reviewNextStep: reviewReason.nextStep,
+                            diagnosis: multiInsufficientDiagnosis,
+                            ...escalationFields,
+                        },
                     );
                 }
                 // ★★ 2026-11-23 甲方案（用户拍板）：审法=只用代码核对时，语义断言不许被机器代过。
@@ -6580,6 +7317,9 @@ downgradeApproved = null,
                     ...milestoneFields,
                 },
             });
+            // ★★★ t70（F2）：这条真的补证通过了 ⇒ 把之前登记的 **open 偏差单结案**（closed）。
+            //   （否则账本里会留一张与事实相反的 open 偏差单，到期还变成假逾期。）
+            await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
             return {
                 ok: true,
                 status: 'ok',
@@ -6615,6 +7355,17 @@ downgradeApproved = null,
         // ★ M5：三类失败都先把「真实输出」整理成统一形状（stdout / stderr 各截断）。
         const evidenceOutput = evidenceOutputOf(run);
         if (run.envFailed === true) {
+            // ★★★ t29：环境类**照旧不写 reject、不占补证次数**（既有口径一个字不改），
+            //   但返回里给一条诊断 —— 类别就是 env，模型一眼看出「不是活没干」。
+            const envDiagnosis = buildRejectDiagnosis({
+                reason: `证据命令没跑起来（${run.errorCode || 'EPERM/EACCES/ENOENT'}）`,
+                exitCode: run.exitCode,
+                evidence,
+                text,
+                milestone,
+                history: historyEntries,
+                extra: { failureKind: 'env', envFailed: true, output: evidenceOutput.stderr },
+            });
             return failure(
                 goalId,
                 '证据命令**没跑起来**，是当前会话权限 / 宿主拦了子进程（'
@@ -6626,7 +7377,8 @@ downgradeApproved = null,
                 // ★★ t64：**这条解法有前置条件，必须写出来** —— 否则模型照做会再吃一次拒绝。
                 + '② 如果用户本人当场确认过这条已经做到，改用 byUser:true（不需要证据；'
                 + '★ 前置条件：必须是**10 分钟内用户真的发过话**，否则同样会被拒）；'                + '③ 换一条不依赖子进程的证据（例如让宿主直接校验一个已有文件的脚本入口）。'
-                + `｜真实输出：\n${evidenceOutput.text}`,
+                + `｜真实输出：\n${evidenceOutput.text}`
+                + diagnosisLines(envDiagnosis),
                 {
                     envFailed: true,
                     // ★ M5：让调用方能直接拿原文，不用再解析人话。
@@ -6636,6 +7388,8 @@ downgradeApproved = null,
                     failureKind: 'env',
                     exitCode: run.exitCode,
                     cwd: evidenceCwd,
+                    // ★★★ t29：这条拒绝属于哪一类（env）+ 三个下一步。
+                    diagnosis: envDiagnosis,
                 },
             );
         }
@@ -6643,14 +7397,22 @@ downgradeApproved = null,
             // 超时**仍算失败**（占一次补证），但必须说清是超时 ——
             // 否则模型会拿「命令写错了」的思路一遍遍改命令，实际该缩小范围 / 改成脚本。
             const timedOut = run.timedOut === true;
-            await recordReject(
+            // ★★★ t29：诊断（单条证据路）—— 超时 / 退出码非 0 各判各的，
+            //   然后按类别给三个下一步（真失败时明确「这次算模型的」）。
+            const runRejected = await recordReject(
                 timedOut
                     ? `证据命令超时（超过 ${EVIDENCE_TIMEOUT_MS}ms 没跑完，按失败计）：${evidence}`
                     : `证据没通过（退出码 ${run.exitCode}）：${evidence}`,
                 run.exitCode,
                 evidence,
                 evidenceSignature(evidence),
+                {
+                    failureKind: timedOut ? 'timeout' : 'failed',
+                    timedOut,
+                    output: evidenceOutput.stderr,
+                },
             );
+            const runDiagnosis = runRejected.diagnosis;
             if (timedOut) {
                 return failure(
                     goalId,
@@ -6661,7 +7423,8 @@ downgradeApproved = null,
                     + `这是第 ${rejectedBefore + 1} 次被拒，最多 ${MAX_ACCEPT_ATTEMPTS} 次——`
                     + `过了上限就该交给用户拍板，不许自己一遍遍试。`
                     + '｜把命令改短 / 缩小扫描范围，或写成脚本再由 node 跑（别在命令行里跑长活）。'
-                    + `真实输出：\n${evidenceOutput.text}`,
+                    + `真实输出：\n${evidenceOutput.text}`
+                    + diagnosisLines(runDiagnosis),
                     {
                         envFailed: false,
                         failureKind: 'timeout',
@@ -6671,6 +7434,7 @@ downgradeApproved = null,
                         exitCode: run.exitCode,
                         cwd: evidenceCwd,
                         ...escalationFields,
+                        diagnosis: runDiagnosis,
                     },
                 );
             }
@@ -6679,9 +7443,10 @@ downgradeApproved = null,
                 `证据没通过（退出码 ${run.exitCode}），这条里程碑**不算完成**（没有写入账本）。`
                 + `命令执行目录：${evidenceCwd}`
                 + `（涉及文件时请用**绝对路径**，相对路径是按这个目录算的）。`
-                + `这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。`
+                + `这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。（连续被拒是**按这条验收条**算的：别的验收条插进来会重新计数）`
                 + '原样重复同一条证据会被直接退回（不跑命令、不调二审）；换一条能直接证明这条结论的再试。'
-                + `真实输出：\n${evidenceOutput.text}`,
+                + `真实输出：\n${evidenceOutput.text}`
+                + diagnosisLines(runDiagnosis),
                 {
                     envFailed: false,
                     failureKind: 'failed',
@@ -6691,6 +7456,7 @@ downgradeApproved = null,
                     exitCode: run.exitCode,
                     cwd: evidenceCwd,
                     ...escalationFields,
+                    diagnosis: runDiagnosis,
                 },
             );
         }
@@ -6737,22 +7503,31 @@ downgradeApproved = null,
             //   ★★ 用户拍板：只认二审主动说的「判不了」，不做「连续 2 次不够自动升级」
             //   （那会覆盖 2026-11-22「不硬锁死、可继续换证据试」的口径）。
             if (review && review.verdict === 'needs-human') {
-                return waitForHuman(review.reason);
+                return waitForHuman(review.reason, milestone?.title || text);
             }
             if (review && review.verdict === 'insufficient') {
-                await recordReject(
+                // ★★★ t29（§15.5）：二审理由要**可执行** —— 不可执行时补一句「按这个方向换证据」。
+                const reviewReasonOne = executableReviewerReason(review, {
+                    milestone: milestone?.title || text,
+                    evidence,
+                });
+                const oneRejected = await recordReject(
                     `验收员说证据不够：${review.reason || '(没给理由)'}`,
                     run.exitCode,
                     evidence,
                     evidenceSignature(evidence),
+                    { failureKind: 'failed', output: reviewReasonOne.reason },
                 );
+                const oneDiagnosis = oneRejected.diagnosis;
                 return failure(
                     goalId,
                     `证据跑通了（退出码 0），但**验收员说这份证据不够**，所以这条里程碑仍算未完成`
-                    + `（没有写入账本）。它的理由：${review.reason || '(没给理由)'}`
-                    + `｜这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。`
-                    + '请换一条能直接证明这条结论的命令再试（原样重复会被直接退回，不跑命令）。',
-                    { ...escalationFields },
+                    + `（没有写入账本）。它的理由：${reviewReasonOne.reason}`
+                    + (reviewReasonOne.nextStep === '' ? '' : `｜${reviewReasonOne.nextStep}`)
+                    + `｜这是第 ${rejectedBefore + 1} 次被拒（超过 ${MAX_ACCEPT_ATTEMPTS} 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。（连续被拒是**按这条验收条**算的：别的验收条插进来会重新计数）`
+                    + '请换一条能直接证明这条结论的命令再试（原样重复会被直接退回，不跑命令）。'
+                    + diagnosisLines(oneDiagnosis),
+                    { ...escalationFields, reviewNextStep: reviewReasonOne.nextStep, diagnosis: oneDiagnosis },
                 );
             }
             // ★★ 2026-11-23 甲方案①（用户拍板，取代 2026-11-07 的「出错也放行」）：
@@ -6816,6 +7591,9 @@ downgradeApproved = null,
                 ...milestoneFields,
             },
         });
+        // ★★★ t70（F2）：这条真的补证通过了 ⇒ 把之前登记的 **open 偏差单结案**（closed）。
+        //   （否则账本里会留一张与事实相反的 open 偏差单，到期还变成假逾期。）
+        await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
         return {
             ok: true,
             status: 'ok',
@@ -7794,6 +8572,20 @@ downgradeApproved = null,
             const pending = await unsettledDebts(debts, goalId);
             if (pending.length > 0) newGoalPrompt = NEW_GOAL_PROMPT;
         }
+        // ★★★ t29（施工总纲 §15.5「偏差单……可读回复审」）：把正式偏差单一起摆出来。
+        //   ★ 只读：只调 ledger.history（与上面那次同一个入口），**一个字都不写**。
+        //   ★ 读不出来就说读不出来（空数组 ≠ 「从来没有偏差单」，所以带一个 readable 标记）：
+        //     否则「账本读不出来」会被当成「没有待复审的偏差单」—— 那比报错更危险。
+        let deviations = [];
+        let deviationsReadable = true;
+        try {
+            const devEntries = await ledger.history(goalId);
+            // ★★★ t70（F2）：同一张单的「提出 + 结案」合成一条（结案后就是 closed，不再算逾期）。
+            deviations = collapseDeviations(reduceDeviations(Array.isArray(devEntries) ? devEntries : [], { now: now() }));
+        } catch {
+            deviationsReadable = false;
+        }
+        const overdue = deviations.filter((one) => one.overdue === true).length;
         return {
             ok: true,
             scope: goalId,
@@ -7803,9 +8595,16 @@ downgradeApproved = null,
             doneCount,
             totalCount,
             progress,
-            message: `完成 ${doneCount}/${totalCount}（${progress}%）｜契约第 ${revision} 版｜验收 ${items.length} 条`,
+            message: `完成 ${doneCount}/${totalCount}（${progress}%）｜契约第 ${revision} 版｜验收 ${items.length} 条`
+                + (deviationsReadable
+                    ? (deviations.length === 0
+                        ? ''
+                        : `｜正式偏差单 ${deviations.length} 张（到期待复审 ${overdue} 张）`)
+                    : '｜⚠ 偏差单读不出来（账本读失败）'),
             newGoalPrompt,
             items,
+            deviations,
+            deviationsReadable,
         };
     };
 

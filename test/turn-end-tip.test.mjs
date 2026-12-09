@@ -44,6 +44,30 @@ const messageText = (message) => String(message?.content?.[0]?.text ?? '');
 
 /** 挑出「回合末提醒」那种消息（只认正文形状，不认位置）。 */
 const tipMessages = (decision) => (decision?.messages ?? []).filter((one) => TIPISH.test(messageText(one)));
+/** 挑出「新检测器」的提醒（正文以【未处理的消息】开头）。 */
+const sentinelMessages = (decision) => (decision?.messages ?? []).filter((one) => messageText(one).startsWith('【未处理的消息】'));
+
+/**
+ * 宿主把模型的正文送过来（真机走 `session/event` 的 `assistant/message`）。
+ *
+ * ★ 为什么要补这一步（t52 修 F7）：
+ *   真机上模型答话**一定**走这个事件 —— `agent/pre-step` 的 decision.messages 是
+ *   **发给模型的提示**，模型的回答是回合结束前通过 `session/event` 送回来的。
+ *   不模拟它 = 「这一回合模型一声不吭」——
+ *   那种场景下施工总纲 §7.2 的证据 ①（正文回答）**不成立**，
+ *   判「没处理」是**对的**（另有一条用例专门钉它，见文件末尾）。
+ *   ⇒ 补上它，这两条用例才在**真机前提**下成立，断言不用放宽。
+ *
+ * @param {Map<string, Function>} handlers 事件表。
+ * @param {object} session 会话句柄（`{id}`）。
+ * @param {string} text 模型这一回合说的正文。
+ * @returns {void}
+ */
+const deliverAssistantBody = (handlers, session, text) => {
+  const handler = handlers.get('session/event');
+  assert.equal(typeof handler, 'function', '★ 宿主有 session/event 处理器');
+  handler(session, { type: 'assistant/message', data: { message: { content: [{ text }] } } });
+};
 
 /** 真人说的话。 */
 const humanMessage = (text) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
@@ -107,6 +131,10 @@ test('★★ 回合末提醒已合并 → 不再单独注入（零噪音）', as
     }));
     assert.equal(tipMessages(first).length, 0, '★★ 这一轮还没结算 → 一句提醒都不许有');
 
+    // ★ 真机上模型这一回合**答了话**（正文走 session/event）⇒ 施工总纲 §7.2 证据 ① 成立
+    //   ⇒ 这一轮算「处理过了」（不补这一步就等于「模型一声不吭」，那是另一种场景）。
+    deliverAssistantBody(handlers, { id: 's-turn-end-tip-1' }, '好，文档我记进待办了。');
+
     // ── 回合末：那条路由被兜底结算（force:true）→ 置位「下一轮要说一句」。
     await handlers.get('agent/turn-stopping')(session);
 
@@ -136,6 +164,8 @@ test('★★ 没有待处理路由 → 下一轮一条都不加（零噪音）�
     const first = await handlers.get('agent/pre-step')(session, async () => ({
       messages: [humanMessage('把按钮改大一点')],
     }));
+    // ★ 同上：真机上模型这一回合答了话（正文走 session/event）⇒ 证据 ① 成立 ⇒ 算已处理。
+    deliverAssistantBody(handlers, { id: 's-turn-end-tip-2' }, '好，按钮我改大一点。');
     await handlers.get('agent/turn-stopping')(session);
 
     const input = [injectedMessage('<goal_round> Objective: 继续')];
@@ -147,6 +177,44 @@ test('★★ 没有待处理路由 → 下一轮一条都不加（零噪音）�
       first.messages.length - (first.messages.length - input.length),
       '★ 两轮之间不因为回合末多出任何一条',
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * ★★ 新语义钉死（t52 修 F7 时补的）：模型这一回合**既没有正文、也没有成功工具**
+ *   ⇒ 施工总纲 §7.2 一条证据都不成立 ⇒ 判「没处理」⇒ **该提醒**。
+ *
+ * ★ 这条是上面两条的**反证**：
+ *   老「零噪音」期望在「模型没吭声」的场景下是**过时**的 ——
+ *   那时多出来的那条【未处理的消息】**不是噪音，是正确判定**（不该靠关掉提醒来变绿）。
+ *   ★ 同时钉住：老「回合末提醒」**依然**不单独注入（它已并进捕获提醒）。
+ */
+test('★★ 模型没吭声（无正文、无成功工具）⇒ 新检测器该提醒，且只提醒一条', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-turn-end-tip-silent-'));
+  try {
+    const reply = JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 });
+    const { ctx, handlers, registered } = makeCtx({ reply });
+    apply(ctx, { stateDir: dir });
+
+    const declare = registered.find((d) => d.name === 'goal_lifecycle');
+    assert.ok(declare, '★ 拿到 goal_lifecycle 工具定义');
+    const session = sessionOf('s-turn-end-tip-silent');
+    await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);
+
+    // ★ 这一回合：用户说了话，模型**没有正文、也没有工具**（**不调** deliverAssistantBody）。
+    await handlers.get('agent/pre-step')(session, async () => ({
+      messages: [humanMessage('顺便把文档也补了')],
+    }));
+    await handlers.get('agent/turn-stopping')(session);
+
+    const input = [injectedMessage('<goal_round> Objective: 继续')];
+    const second = await handlers.get('agent/pre-step')(session, async () => ({ messages: input }));
+    const notices = sentinelMessages(second);
+    assert.equal(notices.length, 1, `★★ 该提醒且只提醒一条（实际 ${notices.length}）`);
+    assert.ok(messageText(notices[0]).includes('顺便把文档也补了'), `★★ 提醒里要列出是哪句话：${messageText(notices[0])}`);
+    assert.equal(tipMessages(second).length, 0, '★★ 老「回合末提醒」依然不单独注入（已并进捕获提醒）');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

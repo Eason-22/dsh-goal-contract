@@ -1,0 +1,207 @@
+[p1 "声明目标契约并贴返回 — DeepSeek Harness" | space "goal-contract-sentinel-t90-web"(12): 1 managed, 0 untracked — p1* "声明目标契约并贴返回 — DeepSeek Harness"]
+root
+  container
+    container
+      button "打开侧边栏" [ref=2, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=3, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=4, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=5, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=7, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=9, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=12, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=191, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=22, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=23, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=75]
+                text "声明目标契约并贴返回"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=76, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=77, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=64, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=78, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=79, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=80, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=81, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container [ref=82]
+        container
+          container "轮次导航"
+            button "跳转到第 1 轮" [ref=167, loc=css:button[aria-label="跳转到第 1 轮"]]
+            button "跳转到第 2 轮" [ref=168, loc=css:button[aria-label="跳转到第 2 轮"]]
+            button "跳转到第 3 轮" [ref=169, loc=css:button[aria-label="跳转到第 3 轮"]]
+          container
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=170]
+                    svg_root
+                  button "复制" [ref=171]
+                    svg_root
+              unordered_list
+                list_item
+                  text "问题内容："
+                  text "请确认当前检测档位"
+                list_item
+                  text "状态：等待用户回答（调用 id："
+                  text "call_2462c303b8034d7aaec12d6f"
+                  text "）"
+              paragraph
+                text "我不会替用户作答，等用户回来后答案会自动回到本会话。"
+            container
+              button "复制" [ref=172]
+                svg_root
+              button "好的回答" [ref=173, loc=css:button[aria-label="好的回答"]]
+                svg_root
+              button "有问题的回答" [ref=174]
+                svg_root
+              button "在新对话中分支" [ref=175]
+                svg_root
+              container
+                button [ref=176, loc=role:button[name="用量 45.4K tok"]]
+                  svg_root
+                  text "用量 45.4K tok"
+                text "10:13"
+            container
+              text "当前检测档位是「新判定」（active）。"
+              container
+                text "10:15"
+                button "复制" [ref=177]
+                  svg_root
+            container
+              button [ref=178]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "上下文注入"
+                  text "system"
+              button [ref=179]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "上下文注入"
+                  text "system"
+              button [ref=180]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "上下文注入"
+                  text "system"
+              button [ref=181]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "上下文注入"
+                  text "system"
+              button [ref=182]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "思考"
+                  text "User answered: detection level is 新判定 (active). I should void the old question (T43 rule: user answered in prose → call goal_ask with voidCallIds, no questions)."
+              button [ref=183, loc=role:button[name="工具调用 goal_ask · {\"voidCallIds\":[\"call_2462c303b8034d7aaec12d6f\"]}"]]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "工具调用"
+                  text "goal_ask · {"voidCallIds":["call_2462c303b8034d7aaec12d6f"]}"
+              button [ref=184, loc=role:button[name="运行命令 Check Node.js version"]]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "运行命令"
+                  text "Check Node.js version"
+              button [ref=185]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "思考"
+                  text "Node -v outputs v24.15.0 — acceptance 1 satisfied. Now record via goal_item accept with evidence command "node -v"."
+              button [ref=186, loc=role:button[name="工具调用 goal_item · accept"]]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "工具调用"
+                  text "goal_item · accept"
+              button [ref=187, loc=role:button[name="运行命令 List workspace and plugins dir"]]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "运行命令"
+                  text "List workspace and plugins dir"
+              button [ref=188]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "思考"
+                  text "No plugins dir in workspace. "插件面板的三列" — maybe refers to DSH Web GUI's plugin panel. Does the running GUI have that? Checkout at /home/fg/.npm-global/lib/node_modules/@deepseek-ai/dsh/. Hmm."
+              button [ref=189, loc=role:button[name="运行命令 Inspect DSH checkout for three-column references"]]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "运行命令"
+                  text "Inspect DSH checkout for three-column references"
+              button [ref=190]
+                container
+                  svg_root
+                  svg_root
+                container
+                  container
+                    text "工具调用"
+                    text "plugin_manager · list_plugins"
+                  text "工具调用"
+                  text "plugin_manager · list_plugins"
+            container
+              text "深度求索中，用时 6分16秒 ···"
+              text "深度求索中，用时 6分16秒 ···"
+        container
+          text "等待审批"
+          group "审批详情" [ref=136]
+            text "允许本次操作使用 danger-full-access 权限：plugin_manager {"action":"list_plugins","limit":50}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox."
+          container
+            button [ref=137, loc=role:button[name="拒绝"]]
+              text "拒绝"
+            button [ref=138, loc=role:button[name="允许一次"]]
+              text "允许一次"

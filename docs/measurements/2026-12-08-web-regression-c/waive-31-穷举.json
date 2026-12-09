@@ -1,0 +1,106 @@
+{
+  "debts": {
+    "ok": true,
+    "keys": [
+      "ok",
+      "debts",
+      "waived"
+    ],
+    "count": 69,
+    "sample": [
+      {
+        "id": "d1-mxeunl89",
+        "type": "owed",
+        "sessionId": "session-04296948-1671-400f-b3e5-b21c16f7a463",
+        "content": "验收《写出「插件从本地发布到 npm 市场」的中文方案正文并交付》已连续补证 2 次未通过（不会锁死，留意即可）",
+        "evidence": "账本 reject 记录：验收第 2 条《写出「插件从本地发布到 npm 市场」的中文方案正文并交付》 连续补证 2 次未通过（账本 kind=reject；用 goal_query（what:\"history\"）查逐条理由与证据输出）",
+        "dueHint": "",
+        "status": "done",
+        "at": 1796743442745,
+        "severity": "normal",
+        "ageText": "11 小时",
+        "source": "auto",
+        "check": "milestone-lock:8f7ad7d7",
+        "settledAt": 1796743453842,
+        "settleHow": "done",
+        "settledBy": "model",
+        "settleReason": "",
+        "anchor": {
+          "sessionId": "",
+          "timeFrom": 0,
+          "timeTo": 0,
+          "eventTypes": [],
+          "toolName": "",
+          "targetHints": [],
+          "errorClass": "",
+          "textHints": [],
+          "seq": 0
+        }
+      },
+      {
+        "id": "d1-mxbwtjmi",
+        "type": "promise",
+        "sessionId": "session-106ab23c-ef49-47ab-bb10-284a3f85e8db",
+        "content": "回头把边界情况看一下",
+        "evidence": "原话：「我回头把那个边界情况看一下」",
+        "dueHint": "",
+        "status": "open",
+        "at": 1796565681306,
+        "severity": "warn",
+        "ageText": "2 天",
+        "source": "auto",
+        "check": "",
+        "settledAt": 0,
+        "settleHow": "",
+        "settledBy": "",
+        "settleReason": "",
+        "anchor": {
+          "sessionId": "",
+          "timeFrom": 0,
+          "timeTo": 0,
+          "eventTypes": [],
+          "toolName": "",
+          "targetHints": [],
+          "errorClass": "",
+          "textHints": [],
+          "seq": 0
+        }
+      },
+      {
+        "id": "d1-mxbjd99z",
+        "type": "promise",
+        "sessionId": "session-1c1caea3-5e5a-4095-bd42-a738348bcfe6",
+        "content": "回头看一下那个边界情况（承诺自动记账相关）",
+        "evidence": "原话：「我回头把那个边界情况看一下。」",
+        "dueHint": "",
+        "status": "open",
+        "at": 1796543086391,
+        "severity": "warn",
+        "ageText": "2 天",
+        "source": "model",
+        "check": "",
+        "settledAt": 0,
+        "settleHow": "",
+        "settledBy": "",
+        "settleReason": "",
+        "anchor": {
+          "sessionId": "",
+          "timeFrom": 0,
+          "timeTo": 0,
+          "eventTypes": [],
+          "toolName": "",
+          "targetHints": [],
+          "errorClass": "",
+          "textHints": [],
+          "seq": 0
+        }
+      }
+    ]
+  },
+  "hunt": {
+    "byAria": [],
+    "byPlaceholder": [],
+    "byText": [],
+    "rowButtons": []
+  }
+}

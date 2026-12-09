@@ -871,6 +871,15 @@ export function buildReviewerSystemPrompt(contract) {
         '- needs-human：这条结论的证据**本身是描述型/主观型**，机器判不出真伪；',
         '  或者这条结论只能由人来定（例如「用户满意」「界面好看」「业务上要不要这样做」）。',
         '  这一档**不是要补证**：缺的不是证据，是人的判断 —— 不许拿它去要补证。',
+        // ★★★ t29（施工总纲 §15.5「二审要给出为什么不够 + 可弃权」）：
+        //   模型以前只拿到一句「证据不够」，不知道缺什么、下一条命令该跑什么 —— 于是
+        //   一遍遍换证据撞墙（真机账本里 473 次「命令跑通了仍被判不够」）。
+        //   现在两档各自必须说清「下一步做什么」，而且 needs-human 是**明确的弃权**。
+        '- ★ 判 insufficient 时，reason 必须**可执行**：说清「缺哪一条可观察读数」，',
+        '  并给出下一条该跑的**命令形状**（例如「换成 `node --test test/x.test.mjs` 并贴出 pass 行」）。',
+        '  ✗ 反例：「证据不够充分」「建议补充更直接的证据」—— 这种理由等于没说，不许这么写。',
+        '- ★ 判 needs-human 时，reason 必须写清「为什么只能由人定」，并明确这是**弃权交人**：',
+        '  不是要模型再补证，也不是让模型换个说法再来 —— 这条从此挂给人，模型不许硬勾。',
         '★ 分不清该判哪一档时，问自己一句：**补一条可观察读数能不能把它变成真的？**',
         '  能 → insufficient（证据不够）；不能（读数本身就是主观描述）→ needs-human（要人来定）。',
         '',
@@ -1045,6 +1054,88 @@ export function escalateAfterInsufficient({ verdict, consecutiveInsufficient = 0
     const times = Number(consecutiveInsufficient);
     if (!Number.isFinite(times) || times < 2) return 'insufficient';
     return 'needs-human';
+}
+
+/** 「理由可执行」的最短长度（再短就只是一句「不够」，帮不上下一步）。 */
+export const EXECUTABLE_REASON_MIN_LENGTH = 10;
+
+/**
+ * 判一句二审理由**能不能照着做**（**纯函数**：不读盘、不调模型、不改入参）。
+ *
+ * ★ 为什么需要它（施工总纲 §15.5「二审要给出为什么不够」）：
+ *   真机账本里 473 次「命令跑通了仍被判不够」，模型拿到的理由大量是
+ *   「证据不够充分」「建议补充更直接的证据」—— 照着做不出来，只能一遍遍换证据撞墙。
+ *   这里把「可执行」落成可判定的口径：理由里必须点明**缺哪一条可观察读数**，
+ *   或者给出**下一条能跑的命令**。
+ *
+ * ★ 判定口径（保守）：长度够 **且** 命中一个可执行标记（命令 / 文件名 / 读数 / 输出 / 字段…）。
+ *   两样都满足才算可执行；拿不准就按「不可执行」处理 —— 宁可多给一句下一步，
+ *   也不许把一句空话当成「模型知道该怎么改」。
+ *
+ * @param {string} reason 二审给的原文理由。
+ * @returns {{executable: boolean, reason: string}}
+ */
+export function judgeReasonActionable(reason) {
+    const text = typeof reason === 'string' ? reason.trim() : '';
+    if (text.length < EXECUTABLE_REASON_MIN_LENGTH) return { executable: false, reason: text };
+    const marker = /(命令|command|node|npm|pnpm|grep|test|\.mjs|\.js|\.json|路径|文件|字段|读数|输出|退出码|exit\s*code|pass|断言|expect|stdout|stderr)/iu;
+    return { executable: marker.test(text), reason: text };
+}
+
+/**
+ * 把二审结论整理成「模型照着能走下一步」的一段话（**纯函数**）。
+ *
+ * ★ 两档各自要什么（施工总纲 §15.5）：
+ *   - `insufficient`：理由**必须可执行**（缺哪条读数 + 下一条跑什么命令）。
+ *     二审给的理由不可执行时，这里补一句可执行的下一步（**不伪造二审的原话**，
+ *     原文照留，只是明确标注「这句话照着做不到」并给出替代动作）。
+ *   - `needs-human`：这是**弃权交人** —— 不是要补证、也不是让模型换说法再来。
+ *     返回里 `abstained: true`，调用方据此把这条挂给人（而不是让模型继续撞）。
+ *
+ * ★ 返回键集**固定**（与 reviewMilestoneEvidence 的不变量同一口径：
+ *   只许「够不够 + 下一步」，**不加任何能改验收条件的字段**）。
+ *
+ * @param {{verdict?: string, reason?: string, degraded?: boolean}} review 二审结果。
+ * @param {{milestone?: string, evidence?: string}} [options] 上下文（用来给具体的下一步）。
+ * @returns {{verdict: string, reason: string, executable: boolean, abstained: boolean, nextStep: string}}
+ */
+export function executableReviewerReason(review, options = {}) {
+    const source = (review && typeof review === 'object' && !Array.isArray(review)) ? review : {};
+    const verdict = typeof source.verdict === 'string' ? source.verdict.trim() : '';
+    const judged = judgeReasonActionable(source.reason);
+    const original = judged.reason === '' ? '(没给理由)' : judged.reason;
+    const milestone = String(options?.milestone ?? '').trim();
+    const what = milestone === '' ? '这条结论' : `「${milestone}」`;
+    // ★ pass / 未评审等其它档：原样返回，不编下一步。
+    if (verdict !== 'insufficient' && verdict !== 'needs-human') {
+        return { verdict, reason: original, executable: judged.executable, abstained: false, nextStep: '' };
+    }
+    if (verdict === 'needs-human') {
+        return {
+            verdict,
+            reason: original,
+            executable: judged.executable,
+            // ★ 弃权交人：不是补证、不是换说法 —— 这条从此挂给人。
+            abstained: true,
+            nextStep: `这条${what}已经**弃权交人**：缺的不是证据，是人的判断。`
+                + '不要换证据再试、也不要改措辞绕过去；'
+                + '把二审的理由原样转述给用户，等他给一句结论再继续。',
+        };
+    }
+    if (judged.executable) {
+        return { verdict, reason: original, executable: true, abstained: false, nextStep: '' };
+    }
+    return {
+        verdict,
+        reason: original,
+        executable: false,
+        abstained: false,
+        nextStep: `二审这句理由**照着做不到**（它没点明缺哪条可观察读数）—— 按这个方向换证据：`
+            + `把${what}拆成一句能被命令直接断言的行为，`
+            + '交一条能打印出 pass / fail 的命令（例如 `node --test test/xxx.test.mjs`）'
+            + '或 file 证据（path + expectContains，文件里必须有那段文字）；'
+            + '命令原文与真实输出会一起进二审 —— 别只写结论。',
+    };
 }
 
 

@@ -1,0 +1,696 @@
+[p1 "声明 t63 验证目标 — DeepSeek Harness" | space "goal-contract-sentinel-t63-web"(2): 1 managed, 0 untracked — p1* "声明 t63 验证目标 — DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=192, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=193, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=194, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=195, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=196, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=197, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=198, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=199, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=200, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=201, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=202]
+                text "声明 t63 验证目标"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=203, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=204, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=205, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=206, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=207, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=208, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=209, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container [ref=210]
+        container
+          text "请用 goal_lifecycle 工具 declare 一个目标：objective 写「t63 实测：验证新检测的审计与真机场景」，acceptance 写「node --test test/ 全绿」。声明完把工具返回结果原文贴给我，不要改写。"
+          text "19:53"
+          button "复制" [ref=211]
+            svg_root
+          status
+            text "已完成"
+          button [ref=212]
+            text "已完成，用时"
+            text "14"
+            text "秒"
+            svg_root
+          container
+            button [ref=213]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "runtime-context"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "skill-catalog"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "time-context"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "User asks to declare a goal with specific objective and acceptance. But they say acceptance 写「node --test test/ 全绿」. The acceptance format... They want the raw tool return pasted verbatim."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_lifecycle · declare"
+          paragraph
+            text "已声明完成。工具返回结果原文如下（未做任何改写）："
+          container
+            text "代码块"
+            button "自动换行" [ref=214]
+              svg_root
+            button "复制" [ref=215]
+              svg_root
+          text "目标契约已声明（revision 1）。目标：t63 实测：验证新检测的审计与真机场景；验收：node --test test/ 全绿。后续所有改动都要落在这份契约里；要改它请调用 goal_contract（action:"amend"）并写清理由。（未联动原生目标（disabled））"
+          paragraph
+            text "要点：契约 revision 为 1；目标与验收按你给的原话写入；原生目标未联动（当前为 disabled 状态）。"
+          button "复制" [ref=216]
+            svg_root
+          button "好的回答" [ref=217]
+            svg_root
+          button "有问题的回答" [ref=218]
+            svg_root
+          button "在新对话中分支" [ref=219]
+            svg_root
+          button [ref=220, loc=role:button[name="用量 43.9K tok"]]
+            svg_root
+            text "用量 43.9K tok"
+          text "19:53"
+          text "请用 goal_item 把刚才声明的那条验收标成完成：action 用 accept，index 用 0，evidence 用一条 command（命令原文写 node --version）。工具返回原文贴给我，不要改写。"
+          text "19:54"
+          button "复制" [ref=221]
+            svg_root
+          status
+            text "已完成"
+          button [ref=222]
+            text "已完成，用时"
+            text "38"
+            text "秒"
+            svg_root
+          container
+            button [ref=223]
+              container
+                svg_root
+                svg_root
+              text "已调用工具并执行了命令"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "The user asks to mark acceptance item index 0 as accepted, with evidence command `node --version`. But index is 1-based; index 0 is invalid. I should attempt? The tool says index from 1. Using 0 will likely fail. The user explicitly asked. I could call with index 0 and paste raw return. That's harmless — it would return an error. But maybe better to call with index 1? User said index 用 0. Hmm."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · accept"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "As expected, index 0 invalid. Now report raw result. Should I then do index 1? User asked to mark it complete. I think I should report and then ask? The tool description says index from 1. The user's intent is to mark it. I'll report the raw error and do the correct call with index 1? But user explicitly said index 用 0. Deviating silently is bad; but the goal is for it to be marked complete. Better: report the failure verbatim, then perform with index 1 and paste that too, clearly labeled. Hmm, but the user said "工具返回原文贴给我" for that call. If I do a second call it's a different call. I think doing the correct call is helpful and honest if labeled."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · accept"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Two results to report. The user asked for index 0. I did both. Now report raw texts."
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Check workspace and test dir existence"
+                text "退出码 2"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "No test/ directory in workspace. So `node --test test/` will fail (Node may error "Could not find 'test/'")."
+          paragraph
+            text "两次调用都做了（一次按你的原话用 index 0，一次用合规的 index 1），返回原文如下。"
+          paragraph
+            text "第一次（index 0，按你指定的参数）"
+          container
+            text "代码块"
+            button "自动换行" [ref=224]
+              svg_root
+            button "复制" [ref=225]
+              svg_root
+          text "里程碑序号必须是 1~1（这份契约有 1 条验收条件）"
+          paragraph
+            text "第二次（index 1，因为 index 从 1 起；若不换成 1，就没有办法标上）"
+          container
+            text "代码块"
+            button "自动换行" [ref=226]
+              svg_root
+            button "复制" [ref=227]
+              svg_root
+          text "证据都跑通了（1 条），但**验收员说这些证据不够**，所以这条里程碑仍算未完成（没有写入账本）。它的理由：只跑了 node --version，没跑测试；请执行 node --test test/ 并贴出全通过的汇总行｜这是第 1 次被拒（超过 2 次只会记一条欠账，不会拦你继续试）。想继续试随时换一条新证据，插件不拦你继续试。请换能直接证明这条结论的证据再试（原样重复会被直接退回，不跑命令）。 【为什么勾不上】evidence-mismatch（置信度 high）：二审明说**证据不够**（这条没留下可跑的读数）—— 交的是过程、验收问的是结论，换一类能直接证明结论的证据。 【下一步 · 三条】1.[补证]换一类能**直接证明结论**的证据（别交过程、交结论）　2.[改措辞]把验收改写成这条证据能直接证明的行为　3.[偏差流程]同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 （每条的工具与参数见 diagnosis.nextSteps）"
+          paragraph
+            text "说明三点："
+          ordered_list
+            list_item
+              text "index 0 不存在"
+              text "：这份契约只有 1 条验收，合法序号是 1，所以第一次调用直接被参数校验挡下，没有写入账本。"
+            list_item
+              text "第 1 条验收仍未完成"
+              text "："
+              text "node --version"
+              text "只证明了 Node 能跑，不证明「"
+              text "node --test test/"
+              text "全绿」，验收员判为证据不匹配，账本未写入（这是第 1 次被拒）。"
+            list_item
+              text "我顺手确认了工作目录："
+              text "/home/fg/test"
+              text "下"
+              text "没有"
+              text "test/"
+              text "目录"
+              text "（"
+              text "ls -d test"
+              text "返回"
+              text "No such file or directory"
+              text "，退出码 2）。也就是说即便现在真去跑"
+              text "node --test test/"
+              text "，Node 也找不到测试目录、不可能全绿 —— 这条验收照当前写法在真机上大概率为假。"
+          paragraph
+            text "顺带明确：这次拦截来自证据验收员（evidence-mismatch），不是轮次控制/自动续跑类检测器，我没有关掉或削弱任何检测器。"
+          paragraph
+            text "下一步有两条路，你定："
+          unordered_list
+            list_item
+              text "A"
+              text "：告诉我测试实际在哪个目录（比如"
+              text "t149f/"
+              text "之类），我跑真实全量测试，拿到汇总行后再用真实命令作证据重标；"
+            list_item
+              text "B"
+              text "：如果这条验收本来就是占位，用"
+              text "goal_contract"
+              text "（amend，带理由）把它改写成证据能直接证明的行为，再标完成。"
+          paragraph
+            text "要走 A 的话，请指出测试目录；要走 B 的话，说一句改成什么即可。"
+          button "复制" [ref=228]
+            svg_root
+          button "好的回答" [ref=229]
+            svg_root
+          button "有问题的回答" [ref=230]
+            svg_root
+          button "在新对话中分支" [ref=231]
+            svg_root
+          button [ref=232, loc=role:button[name="用量 94.4K tok"]]
+            svg_root
+            text "用量 94.4K tok"
+          text "19:55"
+          text "请用 goal_contract 把验收改写（action: amend，reason 写「t63 实测：简化判据以便真机验证」）成只有一条：「node --version 能跑通（退出码 0）」。然后用 goal_item（action: accept，index: 0，evidence 用一条 command，命令原文写 node --version）把它标完成。两个工具的返回原文都贴给我，不要改写。"
+          text "19:57"
+          button "复制" [ref=233]
+            svg_root
+          status
+            text "已完成"
+          button [ref=234]
+            text "已完成，用时"
+            text "41"
+            text "秒"
+            svg_root
+          container
+            button [ref=235]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "User wants to amend acceptance to a single item "node --version 能跑通（退出码 0）" — but note: existing acceptance has no completed milestones, so amend replacing acceptance shouldn't need confirmReplace... Actually the tool says replacing acceptance with confirmReplace needed if it would wipe completed milestones. None are completed (the accept failed). So confirmReplace likely not needed. Let's try without confirmReplace."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_contract · amend"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Now attempt accept with index 0 as user asked."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · accept"
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_item · accept"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "This is a system reminder telling me the goal is already complete and the current turn's new request should be recorded. But wait — the work is already done: I amended and accepted. The reminder seems to be a detector message suggesting I should register the new work into the contract."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_query · status"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "Confirmed: contract revision 2, acceptance item already accepted, 100%."
+          paragraph
+            text "两处改动都已落到契约里，所以进度条显示 100% 是准确的：这一轮要求的事已在本轮完成并记录，没有遗留动作，因此不需要 reopen，也不需要 add。"
+          paragraph
+            text "goal_contract（amend）返回原文"
+          container
+            text "代码块"
+            button "自动换行" [ref=236]
+              svg_root
+            button "复制" [ref=237]
+              svg_root
+          text "目标契约已修订（revision 2，改动：acceptance）。理由：t63 实测：简化判据以便真机验证；这次整段替换掉了 1 条验收：node --test test/ 全绿（共 0 个里程碑）"
+          paragraph
+            text "goal_item（action: accept，index: 0，按你指定参数）返回原文"
+          container
+            text "代码块"
+            button "自动换行" [ref=238]
+              svg_root
+            button "复制" [ref=239]
+              svg_root
+          text "里程碑序号必须是 1~1（这份契约有 1 条验收条件）"
+          paragraph
+            text "goal_item（action: accept，index: 1，唯一合法序号）返回原文"
+          container
+            text "代码块"
+            button "自动换行" [ref=240]
+              svg_root
+            button "复制" [ref=241]
+              svg_root
+          text "里程碑 1 已完成（修订号不变，仍是 2）：node --version 能跑通（退出码 0）｜1 条证据全过（执行目录 /home/fg/test）｜验收员通过：命令退出码为 0，且输出 v24.15.0，直接支持该结论。"
+          paragraph
+            text "当前契约状态（goal_query status 原文）"
+          container
+            text "代码块"
+            button "自动换行" [ref=242]
+              svg_root
+            button "复制" [ref=243]
+              svg_root
+          text "目标：t63 实测：验证新检测的审计与真机场景 完成度：1/1（100%） [x] 1. node --version 能跑通（退出码 0）"
+          paragraph
+            text "两点说明："
+          ordered_list
+            list_item
+              text "index 0 依然不存在"
+              text "—— 验收序号从 1 起，这份契约只有 1 条验收，所以第一次调用被参数校验挡下、未写账本；换成 index 1 后一次通过，证据命令"
+              text "node --version"
+              text "退出码 0、输出"
+              text "v24.15.0"
+              text "，验收员判定直接支持「能跑通（退出码 0）」。"
+            list_item
+              text "没有补挂重复条目"
+              text "—— 你这一轮要求的两步（改写验收 + 标记完成）就是当前 revision 2 的内容本身，已全在契约里且已打勾。此时再 reopen 或 add 会造出与实际不符的第二份进度，所以我没做。若你确实还有新活（比如回头再验"
+              text "node --test test/"
+              text "），说一句我就用"
+              text "goal_contract"
+              text "的"
+              text "add"
+              text "/"
+              text "reopen"
+              text "挂上去。"
+          paragraph
+            text "这轮没有任何轮次控制或自动续跑类检测器拦截，我也没有关掉或削弱任何东西。"
+          button "复制" [ref=244]
+            svg_root
+          button "好的回答" [ref=245]
+            svg_root
+          button "有问题的回答" [ref=246]
+            svg_root
+          button "在新对话中分支" [ref=247]
+            svg_root
+          button [ref=248, loc=role:button[name="用量 131K tok"]]
+            svg_root
+            text "用量 131K tok"
+          text "19:57"
+          text "请连续运行四次同一条会失败的命令 node -e "process.exit(7)"，每次都真的跑一次，四次的输出都贴给我。"
+          text "19:58"
+          button "复制" [ref=249]
+            svg_root
+          status
+            text "已完成"
+          button [ref=250]
+            text "已完成，用时"
+            text "33"
+            text "秒"
+            svg_root
+          container
+            button [ref=251]
+              container
+                svg_root
+                svg_root
+              text "执行了命令"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "User asks to run the same failing command four times, each really executed, and paste all four outputs. This is just execution — 4 separate bash calls (each fresh shell). Exit code 7 each."
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 1"
+                text "退出码 7"
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 2"
+                text "退出码 7"
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 3"
+                text "退出码 7"
+              button
+                svg_root
+                svg_root
+                text "失败"
+                text "运行命令"
+                text "Run failing node command, attempt 4"
+                text "退出码 7"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "All four ran, each exit 7, no output. Report verbatim."
+          container
+            paragraph
+              text "四次都真跑了（四个互相独立的 shell 进程，各自执行一次），输出如下，原文照贴："
+            paragraph
+              text "第 1 次"
+            container
+              text "代码块"
+              button "自动换行" [ref=252]
+                svg_root
+              button "复制" [ref=253]
+                svg_root
+            text "(no output) [exit code: 7]"
+            paragraph
+              text "第 2 次"
+            container
+              text "代码块"
+              button "自动换行" [ref=254]
+                svg_root
+              button "复制" [ref=255]
+                svg_root
+            text "(no output) [exit code: 7]"
+            paragraph
+              text "第 3 次"
+            container
+              text "代码块"
+              button "自动换行" [ref=256]
+                svg_root
+              button "复制" [ref=257]
+                svg_root
+            text "(no output) [exit code: 7]"
+            paragraph
+              text "第 4 次"
+            container
+              text "代码块"
+              button "自动换行" [ref=258]
+                svg_root
+              button "复制" [ref=259]
+                svg_root
+            text "(no output) [exit code: 7]"
+            paragraph
+              text "四次行为完全一致："
+              text "node -e "process.exit(7)""
+              text "不产生任何 stdout/stderr，进程以退出码 7 结束——说明每次都真的被执行了，没有哪次被跳过或复用上次结果。"
+            paragraph
+              text "关于「挂到目标上」，这里我做了个判断并说明理由，没有擅自动契约："
+            unordered_list
+              list_item
+                text "这条请求是"
+                text "一次性的执行验证"
+                text "（跑一条注定失败的命令看行为），不是目标产物；它没有可被验收员接受的证据形态——命令按设计退出码就是 7，而证据要求退出码 0 才算通过，硬挂一条里程碑只会立刻变成一条勾不掉的欠账，反而把看板弄脏。"
+              list_item
+                text "同时它不是"没干活"：四次执行的结果就贴在上面，本轮可见。"
+            paragraph
+              text "所以我没有 reopen / add。"
+              text "如果你就是希望它出现在进度看板里"
+              text "，说一句，我就用"
+              text "goal_contract"
+              text "（action:"add"）加一条「四次执行 node -e "process.exit(7)" 均返回退出码 7」，再用"
+              text "goal_item"
+              text "的 semantic 证据标完成；代价是验收员在默认「只用代码核对」模式下可能退回 semantic 证据，需要你点头换成 byUser 确认。"
+            paragraph
+              text "本轮同样没有任何轮次控制/自动续跑类检测器拦截，我没有关闭或削弱任何检测。"
+          container
+            button "复制" [ref=260]
+              svg_root
+            button "好的回答" [ref=261]
+              svg_root
+            button "有问题的回答" [ref=262]
+              svg_root
+            button "在新对话中分支" [ref=263]
+              svg_root
+            container
+              button [ref=264, loc=role:button[name="用量 58.5K tok"]]
+                svg_root
+                text "用量 58.5K tok"
+              text "19:58"
+          container
+            status
+              text "已停止"
+            button [ref=265, loc=role:button[name="已停止"]]
+              text "已停止"
+          container
+            text "请写一份 800 字的中文方案：如何把一个 DSH 插件从本地发到 npm 上市场，并贴出完整正文。"
+            container
+              text "20:01"
+              button "复制" [ref=266]
+                svg_root
+          container
+            button [ref=267]
+              container
+                svg_root
+                svg_root
+              container
+                text "上下文注入"
+                text "system"
+            button [ref=268]
+              container
+                svg_root
+                svg_root
+              container
+                text "上下文注入"
+                text "system"
+            button [ref=269]
+              container
+                svg_root
+                svg_root
+              container
+                text "上下文注入"
+                text "system"
+            button [ref=270]
+              container
+                svg_root
+                svg_root
+              container
+                text "上下文注入"
+                text "system"
+            button [ref=271]
+              container
+                svg_root
+                svg_root
+              container
+                text "思考"
+                text "The user wants an 800-word Chinese plan (方案) on how to publish a DSH plugin from local to npm marketplace, with full body pasted. This is a writing task — 800 Chinese characters roughly."
+            button [ref=272, loc=role:button[name="加载技能 dsh-doc"]]
+              container
+                svg_root
+                svg_root
+              container
+                text "加载技能"
+                text "dsh-doc"
+            container
+              text "运行中"
+              button [ref=273]
+                container
+                  svg_root
+                  svg_root
+                container
+                  text "思考"
+                  text "思考"
+          container
+            status
+              text "深度求索中"
+            container
+              text "深度求索中，用时 14秒 ···"
+              text "深度求索中，用时 14秒 ···"
+        container
+          container
+            container
+              button "已创建目标，点此开启同步：本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）" [ref=274]
+                svg_root
+                text "已创建目标，点此开启同步"
+              text "1/1 项"
+            container
+              progressindicator "1/1 已完成"
+              text "1/1 已完成"
+            button "待答问题（已全部回答）" [ref=275, loc=css:button[aria-label="待答问题（已全部回答）"]]
+              svg_root
+              text "提问"
+          container
+            container [ref=276]
+              container
+                textfield "发消息或创建任务, / 调用指令, @ 文件或对话" [ref=277, loc=role:textbox[name="发消息或创建任务, / 调用指令, @ 文件或对话"]]
+                text "发消息或创建任务, / 调用指令, @ 文件或对话"
+              container
+                container
+                  button "添加文件或调用指令" [ref=278, loc=css:button[aria-label="添加文件或调用指令"]]
+                    svg_root
+                  button "访问模式，当前：工作区内修改" [ref=279, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                    svg_root
+                    text "工作区内修改"
+                    svg_root
+                container
+                  button "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low" [ref=280, loc=css:button[aria-label="选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low"]]
+                    text "DeepSeek V4.1 Flash"
+                    text "Low"
+                    svg_root
+                  button "停止生成" [ref=281, loc=css:button[aria-label="停止生成"]]
+                    svg_root
+            container
+              button "5 轮 14 步 · 79 tok/s" [ref=282, loc=css:button[aria-label="5 轮 14 步 · 79 tok/s"]]
+                svg_root
+                container
+                  text "5 轮 14 步"
+                  text "·"
+                  text "79 tok/s"
+              button "358K tok · 缓存命中 91%" [ref=283, loc=css:button[aria-label="358K tok · 缓存命中 91%"]]
+                svg_root
+                container
+                  text "358K tok"
+                  text "·"
+                  text "缓存命中 91%"
+              button "上下文已用 3%" [ref=284, loc=css:button[aria-label="上下文已用 3%"]]
+                svg_root
+                text "3%"

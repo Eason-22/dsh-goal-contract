@@ -1,0 +1,6 @@
+{"at":1796781649126,"sessionId":"session-c13b5252-d3f9-4a74-bb33-be8e91fa06e8","turnNo":1,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796781649126,"sessionId":"session-c13b5252-d3f9-4a74-bb33-be8e91fa06e8","turnNo":1,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","mode":"active","reason":"不是空转"}
+{"at":1796781681927,"sessionId":"session-c13b5252-d3f9-4a74-bb33-be8e91fa06e8","turnNo":2,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796781681927,"sessionId":"session-c13b5252-d3f9-4a74-bb33-be8e91fa06e8","turnNo":2,"kind":"idle","layer":2,"verdict":"terminal","evidence":["里程碑 1 项全部终态","没有自己能做的活","没有在跑的团队任务"],"action":"continue","mode":"active","reason":"不是空转｜命中第 2 层"}
+{"at":1796781690720,"sessionId":"session-c13b5252-d3f9-4a74-bb33-be8e91fa06e8","turnNo":3,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796781690720,"sessionId":"session-c13b5252-d3f9-4a74-bb33-be8e91fa06e8","turnNo":3,"kind":"idle","layer":2,"verdict":"terminal","evidence":["里程碑 1 项全部终态","没有自己能做的活","没有在跑的团队任务"],"action":"continue","mode":"active","reason":"不是空转｜命中第 2 层"}

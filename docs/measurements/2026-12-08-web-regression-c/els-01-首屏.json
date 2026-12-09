@@ -1,0 +1,322 @@
+{
+  "tabs": [
+    {
+      "tag": "BUTTON",
+      "role": "tab",
+      "label": "",
+      "text": "对话"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "tab",
+      "label": "",
+      "text": "轨迹"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "tab",
+      "label": "",
+      "text": "目标契约"
+    }
+  ],
+  "buttons": [
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "打开侧边栏",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "新建会话",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "插件",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "dsh-superagent",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "自动化任务",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "更多",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "添加工作区",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "搜索会话",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "收工关机：等所有会话收工后关机",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "账号菜单",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "展开底部面板",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "更多操作",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "打开右侧边栏",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "tab",
+      "label": "",
+      "text": "对话"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "tab",
+      "label": "",
+      "text": "轨迹"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "tab",
+      "label": "",
+      "text": "目标契约"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "更多会话视图",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "打开目标执行文档",
+      "text": "目标执行文档"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "打开调整记录",
+      "text": "调整记录"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "打开设置（二审与轮次控制）",
+      "text": "设置"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "全部"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "仅主代理"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "仅子代理"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "已创建目标，点此开启同步：本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）",
+      "text": "已创建目标，点此开启同步"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "待答问题（已全部回答）",
+      "text": "提问"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "添加文件或调用指令",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "访问模式，当前：工作区内修改",
+      "text": "工作区内修改"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low",
+      "text": "DeepSeek V4.1 FlashLow"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "发送消息",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "6 轮 16 步 · 130 tok/s",
+      "text": "6 轮 16 步·130 tok/s"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "442K tok · 缓存命中 92%",
+      "text": "442K tok·缓存命中 92%"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "上下文已用 3%",
+      "text": "3%"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "新标签页",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "分栏",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "全屏",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "收起右侧边栏",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "折叠底部面板",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "新建标签页",
+      "text": ""
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "文件"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "Git"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "任务管理"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "侧边对话(beta)"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "终端"
+    },
+    {
+      "tag": "BUTTON",
+      "role": "",
+      "label": "",
+      "text": "版本"
+    }
+  ],
+  "inputs": [
+    {
+      "tag": "INPUT",
+      "role": "",
+      "label": "里程碑 / 阶段：装插件后 node -v 能输出版本号并且插件面板能打开",
+      "text": "",
+      "type": "checkbox",
+      "placeholder": ""
+    },
+    {
+      "tag": "INPUT",
+      "role": "",
+      "label": "验收点：装插件后 node -v 能输出版本号并且插件面板能打开",
+      "text": "",
+      "type": "checkbox",
+      "placeholder": ""
+    },
+    {
+      "tag": "DIV",
+      "role": "textbox",
+      "label": "发消息或创建任务, / 调用指令, @ 文件或对话",
+      "text": "",
+      "type": "",
+      "placeholder": ""
+    },
+    {
+      "tag": "INPUT",
+      "role": "",
+      "label": "",
+      "text": "",
+      "type": "file",
+      "placeholder": ""
+    }
+  ]
+}

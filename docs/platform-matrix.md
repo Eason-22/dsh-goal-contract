@@ -5,6 +5,21 @@
 
 本插件不涉及重启路径（没有看门狗、没有重启命令），所以两端真正的差异在**插件加载方式**与**profile 隔离**，不在重启。
 
+## 0.4.0（2026-12-08）
+
+| 端 | 本轮实测 | 读数（可核） |
+|---|---|---|
+| **Windows 桌面宿主** | ⚠️ **用户自用客户端，本轮未动、未验** | 本轮所有真机实测**只做 WSL 托管 web**，桌面实例、桌面 profile 与主工作树**一律未动**（用户口径：桌面端是他自用的客户端，本轮不纳入）。⇒ **web 读数不代表桌面端**（web 是 dsh 0.2.2-rc.2，桌面是 0.2.2-rc.5）。 |
+| **WSL 托管 `dsh web`**（Ubuntu-22.04 / 端口 5601） | ✅ **已验**（2026-12-09） | **V4 新检测真机 A**：终态与重复层各一条真机真实命中 —— 终态：验收 accept 通过后下一回合审计逐字 `verdict=terminal layer=2`；重复层：同一失败命令连跑被老闸打断后，审计 `verdict=idle layer=3 action=hint`、证据「同一动作→同一报错反复 3 次」且提醒已注入；去重 30 分钟已实证；页面无错误条。证据：`docs/measurements/2026-12-08-web-detection-verify-t87e.md` ｜ **V5 勾不上诊断 + 预检 + 偏差单**：四条判据全 pass —— JSON 字符串形状下同证据第 2 次重交被闸拦下（不跑命令 / 不调二审 / reject 不变 / 不新增偏差单），并拿到形状正证（轨迹页签原始参数）；诊断区三类徽标各带「为什么」与三条带工具参数的下一步；偏差单面板可读（原因 + 补偿证据 + 期限）。证据：`docs/measurements/2026-12-08-web-acceptance-diagnosis-round4.md` ｜ **V3 全量回归**：npm test 连跑两次全绿、check-client-build 退出 0、7 个工具名全在且无新增。证据：`docs/measurements/2026-12-08-full-regression-verify.md` ｜ **V6 既有功能全量回归**：10 组里 **8 pass / 1 部分 / 1 未证**；legacy 回退真实生效（审计行 `mode=legacy`，非 UI 文案），已复原 active。证据：`docs/measurements/2026-12-08-web-regression-c.md` |
+| Windows 宿主上的 `dsh web` | ❌ 未验 | — |
+| 原生 Linux 上的 `dsh web` | ❌ 未验 | — |
+
+**备注（0.4.0 节）**
+
+- **三项未证**（不是「已验证」）：① **等待态（层 1）**真机不可造 —— web profile 的 `dsh-agent-teams` 软链指向不存在的目录 ⇒ 没有派活类工具、运行层 `pendingTasks` 恒 null；② 欠账**「不追究了」控件**在本 web 布局未挂载（`data-role=debt-board-list` 的 DOM 计数 0）；③ **首次引导卡**前提不成立（`onboarding.json` 已 `{"seen":true}`，按指示**未动**该标记）。
+- 本版的真机读数**全部来自 WSL 托管 web**；桌面端本轮**未动、未验** ⇒ 对外说明里**不得**把 web 读数说成桌面端行为。
+- 收口读数（最终全量 2834 项 / 0 失败、越界清单、证据索引）见 `docs/measurements/2026-12-08-sentinel-v2-final.md`。
+
 ## 0.3.1（2026-12-08）
 
 | 端 | 本轮实测 | 读数（可核） |

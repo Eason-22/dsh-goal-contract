@@ -1,0 +1,201 @@
+[p1 "声明目标契约并贴返回 — DeepSeek Harness" | space "goal-contract-sentinel-t90-web"(12): 1 managed, 0 untracked — p1* "声明目标契约并贴返回 — DeepSeek Harness"]
+root
+  container
+    container
+      container
+        button "新建会话" [ref=1]
+          svg_root
+          svg_root
+        button "收起侧边栏" [ref=2, loc=css:button[aria-label="收起侧边栏"]]
+          svg_root
+      button "新建会话" [ref=3]
+        container
+          svg_root
+          text "新会话"
+        text "Ctrl"
+        text "+"
+        text "Alt"
+        text "+"
+        text "N"
+      container
+        container "全局面板"
+          button "插件" [ref=4, loc=css:button[aria-label="插件"]]
+            svg_root
+            text "插件"
+          container
+            button "dsh-superagent" [ref=5, loc=css:button[aria-label="dsh-superagent"]]
+              svg_root
+              text "dsh-superagent"
+            button "从侧边栏取消固定dsh-superagent" [ref=6, loc=css:button[aria-label="从侧边栏取消固定dsh-superagent"]]
+              svg_root
+          container
+            button "自动化任务" [ref=7, loc=css:button[aria-label="自动化任务"]]
+              svg_root
+              text "自动化任务"
+            button "从侧边栏取消固定自动化任务" [ref=8, loc=css:button[aria-label="从侧边栏取消固定自动化任务"]]
+              svg_root
+          button "更多" [ref=9, loc=css:button[aria-label="更多"]]
+            svg_root
+            text "更多"
+        container
+          container
+            text "工作区"
+            button "搜索会话" [ref=10, loc=css:button[aria-label="搜索会话"]]
+              svg_root
+            container
+              button "视图选项" [ref=11, loc=css:button[aria-label="视图选项"]]
+                svg_root
+              button "添加工作区" [ref=12, loc=css:button[aria-label="添加工作区"]]
+                svg_root
+          tree "会话"
+            treeitem [ref=13, loc=role:treeitem[name="dsh-superagent"]]
+              svg_root
+              text "dsh-superagent"
+            container
+              treeitem [ref=14, loc=role:treeitem[name="test"]]
+                svg_root
+                text "test"
+              treeitem [ref=63]
+                text "声明目标契约并贴返回"
+                text "待审批"
+              treeitem [ref=15, loc=role:treeitem[name="声明 t87d4 终端目标 15分钟"]]
+                text "声明 t87d4 终端目标"
+                text "15分钟"
+              treeitem [ref=16, loc=role:treeitem[name="重复执行失败命令四次 19分钟"]]
+                text "重复执行失败命令四次"
+                text "19分钟"
+              treeitem [ref=17, loc=role:treeitem[name="声明目标并验证 node 版本 51分钟"]]
+                text "声明目标并验证 node 版本"
+                text "51分钟"
+              treeitem [ref=18, loc=role:treeitem[name="四次重复执行命令验证 58分钟"]]
+                text "四次重复执行命令验证"
+                text "58分钟"
+              treeitem [ref=19]
+                text "连续四次执行相同命令"
+                text "待回答"
+              button [ref=20, loc=role:button[name="展开其余 97 个会话"]]
+                text "展开其余 97 个会话"
+            treeitem [ref=21, loc=role:treeitem[name="mini-hr"]]
+              svg_root
+              text "mini-hr"
+      container
+        button "收工关机：等所有会话收工后关机" [ref=22, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+          text "收工关机"
+        button "账号菜单" [ref=23, loc=css:button[aria-label="账号菜单"]]
+          image
+          text "E.C"
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=75]
+                text "声明目标契约并贴返回"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=76, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=77, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=64, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=78, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=79, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=80, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=81, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container
+        container
+          container
+            container
+              button "打开目标执行文档" [ref=139, loc=css:button[aria-label="打开目标执行文档"]]
+                text "目标执行文档"
+              button "打开调整记录" [ref=140, loc=css:button[aria-label="打开调整记录"]]
+                text "调整记录"
+              container "t90V6-独立会话-20260909"
+                text "当前目标："
+                text "t90V6-独立会话-20260909"
+              container "目标状态：进行中"
+                text "进行中"
+              container "已完成 1 / 2 条验收条目"
+                text "1/2 条"
+              button "打开设置（二审与轮次控制）" [ref=141, loc=css:button[aria-label="打开设置（二审与轮次控制）"]]
+                text "设置"
+            container
+              container
+                heading
+                  text "目标里程碑详情"
+                container
+                  container
+                    container
+                      checkbox "里程碑 / 阶段：node -v 能输出版本号" [ref=142, loc=css:input[aria-label="里程碑 / 阶段：node -v 能输出版本号"]]
+                      text "node -v 能输出版本号"
+                    container
+                      checkbox "验收点：node -v 能输出版本号" [ref=143, loc=css:input[aria-label="验收点：node -v 能输出版本号"]]
+                      text "node -v 能输出版本号"
+                  container
+                    container
+                      checkbox "里程碑 / 阶段：插件面板的三列能打开" [ref=144, loc=css:input[aria-label="里程碑 / 阶段：插件面板的三列能打开"]]
+                      text "插件面板的三列能打开"
+                    container
+                      checkbox "验收点：插件面板的三列能打开" [ref=145, loc=css:input[aria-label="验收点：插件面板的三列能打开"]]
+                      text "插件面板的三列能打开"
+                  text "已完成 1/2"
+                  text "还差 1 个里程碑 / 阶段没勾"
+              container
+                heading
+                  text "未完结事项"
+                container
+                  container
+                    text "你说的待定"
+                    text "当前检测档位是「新判定」（active）。"
+                    text "4 分钟"
+                    text "模型路由记下的待定"
+                  container
+                    text "你说的待定"
+                    text "请用目标契约插件的 goal_ask 工具挂一个问题（只挂一个）：问题写「请确认当前检测档位」。挂完把工具返回的原文整段贴出来，不要自己回答，等用户来答。"
+                    text "6 分钟"
+                    text "机器从你的话里抓到的待定"
+                  container
+                    text "你说的待定"
+                    text "请用目标契约插件的 goal_lifecycle 工具 declare 一个目标契约（只声明一次，不要重复声明）：objective 是「t90V6-独立会话-20260909」；验收点两条：「node -v 能输出版本号」「插件面板的三列能打开」。声明完成后把工具返回的原文整段贴出来。"
+                    text "7 分钟"
+                    text "机器从你的话里抓到的待定"
+              container
+                heading
+                  text "目标和里程碑变更台账"
+                group "台账筛选"
+                  button [ref=146, loc=role:button[name="全部"]]
+                    text "全部"
+                  button [ref=147, loc=role:button[name="仅主代理"]]
+                    text "仅主代理"
+                  button [ref=148, loc=role:button[name="仅子代理"]]
+                    text "仅子代理"
+                container
+                  text "12-09 10:12 · 主代理 · 第 1 次"
+                  text "声明本次会话要交付的目标与两条验收点"
+          container
+            container
+              text "未同步"
+              text "修订 1 次"
+            container
+              text "同步目标："
+              text "本会话未开启：点输入框左侧的「追踪目标设为本会话目标」按钮才会同步。"
+              text "关掉同步只停止后续同步，不会删除或暂停已建好的原生目标。"
+        container
+          text "等待审批"
+          group "审批详情" [ref=136]
+            text "允许本次操作使用 danger-full-access 权限：plugin_manager {"action":"list_plugins","limit":50}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox."
+          container
+            button [ref=137, loc=role:button[name="拒绝"]]
+              text "拒绝"
+            button [ref=138, loc=role:button[name="允许一次"]]
+              text "允许一次"

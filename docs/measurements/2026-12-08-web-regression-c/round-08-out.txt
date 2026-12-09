@@ -1,0 +1,55 @@
+[ego-browser:notice] Ego Lite update is available (current 0.6.4.31). Finish the current browser task, then ask the user before running `ego-browser upgrade`; re-read the ego-browser Skill afterward.
+=== 设置页（等 8s，等异步读模式）===
+=== headings === [
+ {
+  "tag": "H3",
+  "text": "目标里程碑详情"
+ },
+ {
+  "tag": "H3",
+  "text": "未完结事项"
+ },
+ {
+  "tag": "H3",
+  "text": "目标和里程碑变更台账"
+ }
+]
+=== 设置页正文 ===
+(设置根节点没找到)
+=== 设置页按钮 === []
+=== 「新判定/老判定/检测器」在页面里的出现次数 === []
+=== 设置页错误条 === []
+=== 回目标面板 ===
+=== 面板：三列网格 === [
+ {
+  "cls": "pI_x6G_frame",
+  "cols": "56px 873px 0px",
+  "text": "目标契约插件工具调用 标准模式 对话 轨迹 目标契约 目标执行文档 调整记录 当前目标：在 WSL web 实例上回归既有功能 本轮只做只读回归，不改实现 进行中 1/3 条 设置 目标里程碑详情 node -v 能输出版本号 node -v 能输出版本号 插件面板的三列能打开 插件面板的三列能打开 node -v 能"
+ },
+ {
+  "cls": "",
+  "cols": "271.328px 271.328px 271.344px",
+  "text": "目标里程碑详情 node -v 能输出版本号 node -v 能输出版本号 插件面板的三列能打开 插件面板的三列能打开 node -v 能输出版本号 node -v 能输出版本号 已完成 1/3 还差 2 个里程碑 / 阶段没勾 未完结事项 有 1 条没销掉 你说的待定 请依次调用目标契约插件的这三个工具，每次调用后把"
+ },
+ {
+  "cls": "gb-dock-row gb-dock-row-v2",
+  "cols": "235.172px 360.828px 60px",
+  "text": "已创建目标，点此开启同步 1/3 项 1/3 已完成 提问"
+ },
+ {
+  "cls": "nArs4W_paneEmptyCards",
+  "cols": "275px 275px 275px",
+  "text": ""
+ }
+]
+=== 面板：关键块是否存在 === {
+ "接下来做什么": false,
+ "未完结事项": true,
+ "顶部通栏": true,
+ "偏差单": false,
+ "欠账": false,
+ "豁免": false,
+ "同步": true
+}
+=== 面板错误条 === []
+

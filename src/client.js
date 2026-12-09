@@ -6641,8 +6641,9 @@ const pendingProbeSeen = new Map();
  */
 export function probePendingReadings(step, sessionId, readings) {
     try {
-        // ★ 想彻底闭嘴（调试别的）：`globalThis.__DSH_GOAL_CONTRACT_PROBE__ = false`。
-        if (globalThis.__DSH_GOAL_CONTRACT_PROBE__ === false) return false;
+        // ★★ 2026-12-09：默认闭嘴（与主分支一致；用户报障：打开 DevTools 满屏黄条）。
+        //   要调试时才显式打开：`globalThis.__DSH_GOAL_CONTRACT_PROBE__ = true` 再刷新页面。
+        if (globalThis.__DSH_GOAL_CONTRACT_PROBE__ !== true) return false;
         const key = typeof sessionId === 'string' ? sessionId : '';
         const name = typeof step === 'string' && step !== '' ? step : 'unknown';
         const payload = isPlainObject(readings) ? readings : {};
@@ -11410,6 +11411,10 @@ export function createGoalPanel(React) {
     const GoalTabs = createGoalTabs(React);
     // ★ 轮次控制卡片（**独立组件**：输入框状态挂在自己身上，主面板不多挂一个）。
     const StuckCard = createStuckCardSection(React);
+    // ★★ t56：设置页「检测器」卡（**独立组件**：自己的钩子自己挂，不占主面板的钩子位）。
+    const SentinelModeCard = createSentinelModeCard(React);
+    // ★★ t56：正式偏差单那块（**独立组件**：展开状态挂在自己身上）。
+    const DeviationList = createDeviationList(React);
     // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：抽取模型卡 —— **独立组件**
     //   （它自己一个钩子都没有：草稿在主面板的 criticDraft 里 → 主面板不多挂一个）。
     const RouteExtractCard = createRouteExtractCardSection(React);
@@ -12712,6 +12717,12 @@ export function createGoalPanel(React) {
                 acceptanceEntries,
             );
             const acceptanceChecks = reduceAcceptanceChecks(state?.entries ?? [], acceptanceEntries);
+            // ★★ t56：**勾不上诊断**（被拒的验收条目 → 徽标 + 为什么 + 三个下一步）。
+            //   数据源是账本里那些 `kind='reject'` 的记录（拒因 + 退出码 + 验收原文）——
+            //   **只读**，不另取数、不另发请求。
+            const rejectDiagnoses = reduceRejectDiagnoses(state?.entries ?? [], acceptanceEntries);
+            // ★★ t56：**正式偏差单**（补证锁死时的正式出口）—— 与欠账/待定**同一列**。
+            const dashboardDeviations = reduceDeviationRows(state?.entries ?? [], { now: Date.now() });
             // ★★★ 唯一真相源（2026-11-26 用户报障「数出来 6、数字说 7」的修法）：
             //   树上的每一个勾、树底下的计数、输入框上方那条的「N/M 项 · K/L 点」
             //   全部由这一个函数算出来 —— 同一份数据、同一套判定。
@@ -13850,6 +13861,10 @@ export function createGoalPanel(React) {
                         //     有待办时这里什么都不画 —— 条目在契约卡里。
                         // ★ 这里用的是**验收条**的待办数（dashboardAcceptanceTodoCount）——
                         //   「未完结事项」那一列的欠账条数是另一个数（dashboardPendingCount）。
+                        // ★★ t56：勾不上诊断（**没有拒绝就一个节点都不加** —— 空区块一条都不画）。
+                        ...(rejectDiagnoses.length === 0
+                            ? []
+                            : [createRejectDiagnosisSection(React, { diagnoses: rejectDiagnoses })]),
                         dashboardAcceptanceTodoCount === 0
                             ? h('div', { 'data-role': 'panel-next-empty', style: noteStyle },
                                 dashboardTotal === 0
@@ -13878,6 +13893,14 @@ export function createGoalPanel(React) {
                                 },
                             }, queueFailureNotice.text)]
                             : []),
+                        // ★★ t56：**正式偏差单**（补证锁死时的正式出口）——
+                        //   与欠账/待定**同一列**（用户原话：这一列就是「未完结事项」）。
+                        //   ★ 没有偏差单时**一个节点都不加**（展开数组而不是三元）——
+                        //     这一列的 children 必须与改动前逐字节相同
+                        //     （回归保护见 test/queue-failure-visible.test.mjs）。
+                        ...(dashboardDeviations.length === 0
+                            ? []
+                            : [h(DeviationList, { deviations: dashboardDeviations })]),
                         dashboardPending.length === 0 && dashboardAnomalyRows.length === 0
                             ? h('div', { 'data-role': 'panel-debts-empty', style: noteStyle }, '暂时没有')
                             // ★★ 2026-11-26：第 2 列**全量渲染**，但套**自己的滚动容器** ——
@@ -14083,7 +14106,11 @@ export function createGoalPanel(React) {
                 //   ★ 「强制打断」不再是一张独立卡：它是「轮次控制」卡里的**第二个 zone**
                 //     （三个检测器都在那儿）；「安全闸」卡整张删掉（设计稿里没有它）。
                 //   ★ 「轮次控制」卡带钩子 → 元素**留在原地**（不挪进 settingsOpen 的条件分支）。
-                h(StuckCard, { stuck: state?.stuck ?? null }));
+                h(StuckCard, { stuck: state?.stuck ?? null }),
+                // ★★ t56：设置页**第四张卡「检测器」**——
+                //   **只有用户能关**（没有自动切换路径）：读一次当前模式（GET 那条路由），
+                //   用户点了才 POST 写模式；写失败显示**中文原因**，模式保持原样。
+                h(SentinelModeCard, { sessionId: state?.sessionId ?? '' }));
             return h('div', {
                 className: 'gb-page',
                 'data-role': 'goal-page-root',
@@ -14350,6 +14377,986 @@ export function registerGoalContract(ctx, React) {
 
 
     return true;
+}
+
+/* ══════════════ t56：勾不上诊断 + 检测器开关 + 偏差单展示 ══════════════ */
+
+/**
+ * 分类 → 面板上的**中文徽标**（人看的那一层）。
+ *
+ * ★ key 与服务端 `src/accept-precheck.js` 的类别**同名**（英文 key 一字不差）——
+ *   服务端那份是**给模型的权威诊断**，这里只是**给人看的徽标**。
+ * ★ 七种说法对应施工总纲 §15.4 的口径：环境 / 证据太脆 / 证据与结论不对应 /
+ *   验收写太硬 / 真没干完 / 二审没评审 / 原样重交。
+ */
+export const REJECT_BADGE_BY_CATEGORY = Object.freeze({
+    env: '环境失败',
+    'brittle-evidence': '证据太脆',
+    'evidence-mismatch': '证据与结论不对应',
+    compound: '验收写太硬',
+    'implementation-detail': '验收写太硬',
+    unprovable: '验收写太硬',
+    'real-failure': '真没干完',
+    'reviewer-down': '二审没评审',
+    'repeat-evidence': '原样重交',
+    'acceptance-replaced': '验收被改过',
+    unknown: '读不出来',
+});
+
+/** 一句话「为什么」（面板上每个徽标后面跟的那一句）。 */
+export const REJECT_WHY_BY_CATEGORY = Object.freeze({
+    env: '命令没跑起来（环境问题），不是活没干。',
+    'brittle-evidence': '证据写法脆（路径/引号/占位串），换一条能核对的证据。',
+    'evidence-mismatch': '交上去的证据没对上这条要的结论。',
+    compound: '一条验收里塞了多件事，拆成多条里程碑各自判。',
+    'implementation-detail': '验收写成了实现细节，改成看得见的行为。',
+    unprovable: '验收的说法不可证，换成带数字门槛的判据。',
+    'real-failure': '证据命令真的跑了并失败了 —— 这次算没干完。',
+    'reviewer-down': '二审自己没给出结论，不算你的锅。',
+    'repeat-evidence': '这条证据跟上次原样重交了，得交一条新的。',
+    'acceptance-replaced': '这条验收被改过了，旧的证据证明不了新标准。',
+    unknown: '读不出可判定的读数，先把证据补齐。',
+});
+
+/**
+ * 每类失败 → **三个下一步**。
+ *
+ * ★ **与服务端 `src/accept-precheck.js` 的 NEXT_STEPS 逐条对齐**（t80 判据②）：
+ *   id / action / label / tool / params / detail **一字不改**（这张表是用 classifyReject
+ *   逐类取出来生成的，不手打）。
+ * ★ 每条既是 **`[动作, 一句话]`**（旧读法：`r[0]` = 动作，旧的核对脚本按这个读），
+ *   又挂着**带字段名的对象**（id / action / label / tool / params / detail）——
+ *   两边都读得懂，不用维护两份。
+ * ★ 这张表只是**过渡期的回落表**：服务端一旦把 diagnosis 写进账本那条 reject 记录，
+ *   面板就直接用服务端的（见 formatRejectDiagnosis）——那时这张表就用不上了
+ *   （t80 判据③的长期方向）。
+ * ★ 每类**恰好三条**，三条的动作互不相同（补证 / 改措辞 / 弃 / 偏差流程 里挑三个）。
+ * ★ 真失败（`real-failure`）的三条里**一个字都不许出现「勾」** —— 真失败不许放行。
+ */
+export const REJECT_NEXT_STEPS_BY_CATEGORY = Object.freeze({
+    "env": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "先把环境修好，再用同一条命令跑通后重新交证据",
+        ], {
+            id: "fix-env",
+            action: "补证",
+            label: "先把环境修好，再用同一条命令跑通后重新交证据",
+            tool: "ops_bash",
+            params: "command: \"<同一条命令>\"（先用 pwd 确认工作目录）；修好依赖后把命令原文与退出码一起交上来",
+            detail: "环境类失败不算「活没干」，也不该占补证次数。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）",
+        ], {
+            id: "rewrite-env",
+            action: "改措辞",
+            label: "把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            detail: "标准与环境耦合时，先把标准说清在什么条件下成立。",
+        })),
+        Object.freeze(Object.assign([
+            "偏差流程",
+            "环境长期不可用 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+        ], {
+            id: "deviation-env",
+            action: "偏差流程",
+            label: "环境长期不可用 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+            tool: "goal_contract",
+            params: "action: 'amend'；reason 写「环境不可用 + 补偿证据 + 到期复审时间」",
+            detail: "偏差单是正式出口，不是偷偷放过。",
+        })),
+    ]),
+    "brittle-evidence": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）",
+        ], {
+            id: "file-evidence",
+            action: "补证",
+            label: "换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）",
+            tool: "goal_item",
+            params: "action: 'accept'；index: <第几条>；milestone: <里程碑 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]",
+            detail: "命令写得脆（引号/路径/权限）时，文件证据最稳。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把这条验收改写成一条命令就能证明的（写清工作目录与参数）",
+        ], {
+            id: "rewrite-brittle",
+            action: "改措辞",
+            label: "把这条验收改写成一条命令就能证明的（写清工作目录与参数）",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            detail: "标准说得越具体，证据越不容易写脆。",
+        })),
+        Object.freeze(Object.assign([
+            "弃",
+            "确认这条不值得再试 → 经用户点头后从验收里去掉",
+        ], {
+            id: "waive-brittle",
+            action: "弃",
+            label: "确认这条不值得再试 → 经用户点头后从验收里去掉",
+            tool: "goal_contract",
+            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么不再试",
+            detail: "弃是正式出路之一，不是偷偷放过。",
+        })),
+    ]),
+    "evidence-mismatch": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "换一类能**直接证明结论**的证据（别交过程、交结论）",
+        ], {
+            id: "direct-evidence",
+            action: "补证",
+            label: "换一类能**直接证明结论**的证据（别交过程、交结论）",
+            tool: "goal_item",
+            params: "action: 'accept'；evidence: [{kind:'command', command:'<一条直接断言结论的命令>'}] 或 {kind:'file', path, expectContains}",
+            detail: "命令跑通了却不被认，多半是证据给的是过程、验收问的是结论。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把验收改写成这条证据能直接证明的行为",
+        ], {
+            id: "rewrite-mismatch",
+            action: "改措辞",
+            label: "把验收改写成这条证据能直接证明的行为",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            detail: "「写结论」还是「写行为」，差别就在这一句。",
+        })),
+        Object.freeze(Object.assign([
+            "偏差流程",
+            "同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+        ], {
+            id: "deviation-mismatch",
+            action: "偏差流程",
+            label: "同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+            tool: "goal_contract",
+            params: "action: 'amend'；reason 写「标准与证据不对应 + 补偿证据 + 到期复审时间」",
+            detail: "连续撞墙说明标准写错了，得正式改，不是硬扛。",
+        })),
+    ]),
+    "compound": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "先给其中一件事单独交一条证据（每件事一条命令）",
+        ], {
+            id: "split-evidence",
+            action: "补证",
+            label: "先给其中一件事单独交一条证据（每件事一条命令）",
+            tool: "goal_item",
+            params: "action: 'accept'；index: <第几条>；milestone: <拆出来的那条里程碑 id>；evidence: [{kind:'command', command:'<只证明其中一件事的命令>'}]",
+            detail: "一条验收塞多件事时，证据永远对不上号 —— 先拆。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把这条验收拆成多条里程碑：每条只写一个可观察行为",
+        ], {
+            id: "rewrite-compound",
+            action: "改措辞",
+            label: "把这条验收拆成多条里程碑：每条只写一个可观察行为",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里把这一条拆成 milestones: [{id:'m1', title:'…'}, {id:'m2', title:'…'}]",
+            detail: "拆条是 §15.4 对复合验收的标准改法。",
+        })),
+        Object.freeze(Object.assign([
+            "弃",
+            "其中一件事决定不做 → 经用户点头后把那一半去掉",
+        ], {
+            id: "waive-compound",
+            action: "弃",
+            label: "其中一件事决定不做 → 经用户点头后把那一半去掉",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里删掉不做的那一半（需要用户点头）；reason 写清为什么不做",
+            detail: "只做一半也要说清，不能含混过去。",
+        })),
+    ]),
+    "implementation-detail": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "换成能观察到行为的证据（用户/系统看得到什么变了）",
+        ], {
+            id: "observable-evidence",
+            action: "补证",
+            label: "换成能观察到行为的证据（用户/系统看得到什么变了）",
+            tool: "goal_item",
+            params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能看出行为变化的命令>'}] 或 {kind:'file', path, expectContains}",
+            detail: "实现细节（flag、变量、行数）不是可观察行为，证据再准也证明不了它。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把实现词换成可观察行为：写「做完之后能看到什么变了」",
+        ], {
+            id: "rewrite-impl",
+            action: "改措辞",
+            label: "把实现词换成可观察行为：写「做完之后能看到什么变了」",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里把里程碑 title 改写成可观察行为（用户/系统看得到什么变了）",
+            detail: "「flag 是 false」→「执行 X 之后界面上不再出现 Y」。",
+        })),
+        Object.freeze(Object.assign([
+            "弃",
+            "这条标准没法被证明 → 经用户点头后从验收里去掉",
+        ], {
+            id: "waive-impl",
+            action: "弃",
+            label: "这条标准没法被证明 → 经用户点头后从验收里去掉",
+            tool: "goal_contract",
+            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
+            detail: "写不出可观察行为的标准，留着只会一直卡住。",
+        })),
+    ]),
+    "unprovable": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "换成可量化的判据：给出前后两个数字或一个明确的通过条件",
+        ], {
+            id: "quantify-evidence",
+            action: "补证",
+            label: "换成可量化的判据：给出前后两个数字或一个明确的通过条件",
+            tool: "goal_item",
+            params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能读出数字的命令>'}]",
+            detail: "「更好」没法证，「从 1200ms 降到 800ms」能证。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把「更好/更稳」换成带数字门槛的可证判据",
+        ], {
+            id: "rewrite-unprovable",
+            action: "改措辞",
+            label: "把「更好/更稳」换成带数字门槛的可证判据",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里把标题换成带数字门槛的判据（例如「同样输入下 P95 从 1200ms 降到 800ms」）",
+            detail: "不可证的描述写进验收，二审会一直判不够。",
+        })),
+        Object.freeze(Object.assign([
+            "偏差流程",
+            "标准本身不可证 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+        ], {
+            id: "deviation-unprovable",
+            action: "偏差流程",
+            label: "标准本身不可证 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+            tool: "goal_contract",
+            params: "action: 'amend'；reason 写「标准不可证 + 补偿证据 + 到期复审时间」",
+            detail: "标准不可证不是模型的错，得正式改标准。",
+        })),
+    ]),
+    "real-failure": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "把活做完再跑一次同一条命令，把真实输出与退出码重新交上来",
+        ], {
+            id: "rerun-real",
+            action: "补证",
+            label: "把活做完再跑一次同一条命令，把真实输出与退出码重新交上来",
+            tool: "goal_item",
+            params: "action: 'accept'；evidence: [{kind:'command', command:'<同一条命令>'}]（这次要先真的跑通）",
+            detail: "这次拒绝算模型的：证据证明事情还没做成。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "若验收标准本身写错了 → 改写成能证明的标准",
+        ], {
+            id: "rewrite-real",
+            action: "改措辞",
+            label: "若验收标准本身写错了 → 改写成能证明的标准",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            detail: "标准确实写错时才走这条；活没做完就别改标准。",
+        })),
+        Object.freeze(Object.assign([
+            "弃",
+            "确认这条本轮不做 → 经用户点头后从验收里去掉",
+        ], {
+            id: "waive-real",
+            action: "弃",
+            label: "确认这条本轮不做 → 经用户点头后从验收里去掉",
+            tool: "goal_contract",
+            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么这轮不做",
+            detail: "弃是正式出路之一，但要先跟用户说清。",
+        })),
+    ]),
+    "reviewer-down": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "等验收员恢复后把同一份证据重新提交一次",
+        ], {
+            id: "retry-review",
+            action: "补证",
+            label: "等验收员恢复后把同一份证据重新提交一次",
+            tool: "goal_item",
+            params: "action: 'accept'；evidence: [<原来那份证据>]（二审恢复后重交，别换内容）",
+            detail: "验收员挂掉/超时**不算**这次失败，不该占补证次数。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把验收写得更可证，少依赖二审的主观判断",
+        ], {
+            id: "rewrite-reviewer",
+            action: "改措辞",
+            label: "把验收写得更可证，少依赖二审的主观判断",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            detail: "证据越硬，越不依赖「模型判不判得够」。",
+        })),
+        Object.freeze(Object.assign([
+            "偏差流程",
+            "长期没有验收员 → 走正式偏差单，改由人审",
+        ], {
+            id: "deviation-reviewer",
+            action: "偏差流程",
+            label: "长期没有验收员 → 走正式偏差单，改由人审",
+            tool: "goal_contract",
+            params: "action: 'amend'；reason 写「验收员不可用 + 改由人审 + 到期复审时间」",
+            detail: "缺评审员时，人审是正式出口。",
+        })),
+    ]),
+    "repeat-evidence": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "交一条**新**证据：换命令、换参数或换证据类型",
+        ], {
+            id: "new-evidence",
+            action: "补证",
+            label: "交一条**新**证据：换命令、换参数或换证据类型",
+            tool: "goal_item",
+            params: "action: 'accept'；evidence: [{kind:'command', command:'<与上次不同的命令>'}] 或 {kind:'file', path, expectContains}",
+            detail: "原样重交同一条证据，等于没交 —— 这次拒绝算模型的。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把验收改写成能直接断言的一条（少绕弯）",
+        ], {
+            id: "rewrite-repeat",
+            action: "改措辞",
+            label: "把验收改写成能直接断言的一条（少绕弯）",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            detail: "绕来绕去的标准，最容易逼出重复证据。",
+        })),
+        Object.freeze(Object.assign([
+            "偏差流程",
+            "同一处连续撞墙 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+        ], {
+            id: "deviation-repeat",
+            action: "偏差流程",
+            label: "同一处连续撞墙 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
+            tool: "goal_contract",
+            params: "action: 'amend'；reason 写「反复交不上 + 补偿证据 + 到期复审时间」",
+            detail: "反复撞墙多半是标准写错了，得正式改。",
+        })),
+    ]),
+    "acceptance-replaced": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "按新的验收措辞重新交一份能证明的证据",
+        ], {
+            id: "reaccept-replaced",
+            action: "补证",
+            label: "按新的验收措辞重新交一份能证明的证据",
+            tool: "goal_item",
+            params: "action: 'accept'；index: <第几条>；evidence: [{kind:'command', command:'<证明新措辞的命令>'}]",
+            detail: "验收被改过之后，旧证据证明不了新标准 —— 重新交。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "确认新措辞就是你要的 → 用新措辞重新声明这条",
+        ], {
+            id: "rewrite-replaced",
+            action: "改措辞",
+            label: "确认新措辞就是你要的 → 用新措辞重新声明这条",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里写清新措辞（每条只写一个可观察行为）",
+            detail: "改措辞要留痕，旧的别悄悄丢掉。",
+        })),
+        Object.freeze(Object.assign([
+            "弃",
+            "旧的这条已经作废 → 经用户点头后把旧记录留在账本里、不再追",
+        ], {
+            id: "waive-replaced",
+            action: "弃",
+            label: "旧的这条已经作废 → 经用户点头后把旧记录留在账本里、不再追",
+            tool: "goal_contract",
+            params: "action: 'amend'；reason 写清「验收已整段替换，旧的这条不再追」",
+            detail: "作废不等于删除：留痕、可恢复。",
+        })),
+    ]),
+    "unknown": Object.freeze([
+        Object.freeze(Object.assign([
+            "补证",
+            "补齐读数再交一次：命令原文 + 真实输出 + 退出码",
+        ], {
+            id: "complete-reading",
+            action: "补证",
+            label: "补齐读数再交一次：命令原文 + 真实输出 + 退出码",
+            tool: "goal_item",
+            params: "action: 'accept'；evidence: [{kind:'command', command:'<命令原文>'}]（宿主会跑出真实退出码与输出）",
+            detail: "没有可判定的读数时，不许把这次拒绝算成任何一类。",
+        })),
+        Object.freeze(Object.assign([
+            "改措辞",
+            "把验收写得更可证（一条只写一个可观察行为）",
+        ], {
+            id: "rewrite-unknown",
+            action: "改措辞",
+            label: "把验收写得更可证（一条只写一个可观察行为）",
+            tool: "goal_contract",
+            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            detail: "读不出读数，往往是因为标准说得太含糊。",
+        })),
+        Object.freeze(Object.assign([
+            "弃",
+            "这条判不了 → 经用户点头后从验收里去掉",
+        ], {
+            id: "waive-unknown",
+            action: "弃",
+            label: "这条判不了 → 经用户点头后从验收里去掉",
+            tool: "goal_contract",
+            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
+            detail: "判不了的条目留着只会一直卡住。",
+        })),
+    ]),
+});
+
+/**
+ * 徽标文案（读不到类别时给「读不出来」，**不猜**）。
+ *
+ * @param {any} category 类别。
+ * @returns {string} 中文徽标。
+ */
+export function formatRejectBadge(category) {
+    const key = String(category ?? '').trim();
+    return REJECT_BADGE_BY_CATEGORY[key] ?? REJECT_BADGE_BY_CATEGORY.unknown;
+}
+
+/**
+ * 面板侧的**徽标级**分类（**只给人看**，不是给模型的权威诊断）。
+ *
+ * ★ 权威分类是服务端 `classifyReject()`（它还给出置信度与更细的下一步）；
+ *   面板这一份只从**账本里那条 reject 记录**（拒因 + 退出码 + 验收原文）取徽标。
+ * ★ 判定顺序与服务端**逐条对齐**（口径写在服务端那份里）：
+ *   二审挂了 → 验收被改过 → 环境 → 证据脆 → 原样重交 → 标准写得不对 → 证据对不上 → 真没干完。
+ * ★ **服务端已经在记录里给了分类时直接用**（将来账本里带上 diagnosis 就自动生效）。
+ *
+ * @param {any} entry 账本里的一条记录（`kind:'reject'`）。
+ * @param {string} [acceptanceText] 这条验收的原文（父条 + 子里程碑）。
+ * @returns {string} 类别。
+ */
+export function classifyRejectForBadge(entry, acceptanceText = '') {
+    const given = String(entry?.diagnosis?.category ?? entry?.accept?.diagnosis?.category ?? '').trim();
+    if (given !== '') return given;
+    const reason = String(entry?.reason ?? '');
+    const accept = entry?.accept && typeof entry.accept === 'object' ? entry.accept : {};
+    const exit = Number(accept.exitCode);
+    const hasExit = Number.isFinite(exit);
+    const signal = `${reason}\n${String(entry?.output ?? '')}`;
+    const text = String(acceptanceText ?? '');
+    if (hasExit && (exit === 127 || exit === 128 || exit === 129)) return 'env';
+    if (/(复核|验收员|二审|评审员)[^\n]{0,12}(超时|挂了|挂掉|不可用|降级|degraded)/iu.test(signal)) return 'reviewer-down';
+    if (/(整段替换|验收被改|改措辞|已作废)/u.test(signal)) return 'acceptance-replaced';
+    if (/(找不到命令|命令不存在|不是内部或外部命令|command not found|缺少依赖|找不到模块|cannot find module|超时|cannot access current directory|EPERM)/iu.test(signal)) return 'env';
+    if (/(引号|转义|未闭合|路径不对|路径写错|目录不对|文件不存在|找不到文件|No such file|Permission denied|拒绝访问|命令\s*[:：]\s*(command|file)\b)/iu.test(signal)) return 'brittle-evidence';
+    if (/(原样重交|原封不动|重复提交|与上次完全相同|同一条证据再次|一模一样的证据)/u.test(signal)) return 'repeat-evidence';
+    if (/(并且|以及|同时)/u.test(text)) return 'compound';
+    if (/(flag|变量|行数|行号|实现|源码|字节|字段名|常量|函数名|标识符)/iu.test(text)) return 'implementation-detail';
+    if (/(更好|更稳|更佳|更友好|更流畅|更智能|更高效)/u.test(text)) return 'unprovable';
+    if (/^\s*(验收员|二审|复核员|复核|评审员|审查员)\s*说\s*证据不够/u.test(reason)) return 'evidence-mismatch';
+    // ★ t80 判据：**读不出可判定的信号 ⇒ 落 'unknown'**（徽标「读不出来」）——
+    //   **绝不当成真失败**（与服务端最后一档同一口径）。
+    //   只有「命令真的跑了并失败（退出码 > 0）」才落真失败（服务端 ⑪ 一档）。
+    return hasExit && exit >= 1 ? 'real-failure' : 'unknown';
+}
+
+/**
+ * 一条 reject 记录的**面板诊断**（徽标 + 为什么 + 三个下一步）。
+ *
+ * ★ **优先用服务端给的 diagnosis**（t80 判据①）：账本那条 reject 记录里带
+ *   `diagnosis` 时，**分类 / 为什么 / 三个下一步（带 tool、params、detail）全用服务端的**
+ *   —— 服务端那份才是权威口径，面板不再自己拼。
+ * ★ 服务端没给（现在 diagnosis 只在工具返回值里、还没写进账本）⇒ 回落本地表
+ *   （那张表与服务端 NEXT_STEPS 逐条对齐，见 REJECT_NEXT_STEPS_BY_CATEGORY）。
+ * ★ 真失败（`real-failure`）的 `canMark` 恒为 `false`，且三个下一步里**没有「勾」字**。
+ *
+ * @param {any} entry 账本里的一条 reject 记录。
+ * @param {string} [acceptanceText] 这条验收的原文。
+ * @returns {{category: string, badge: string, why: string, canMark: boolean|null,
+ *            nextSteps: Array<{id: string, action: string, label: string,
+ *                             tool: string, params: string, detail: string}>}} 诊断。
+ */
+export function formatRejectDiagnosis(entry, acceptanceText = '') {
+    const category = classifyRejectForBadge(entry, acceptanceText);
+    // ★ 服务端给的 diagnosis（账本记录里带了就用它 —— 权威口径）。
+    const server = entry?.diagnosis && typeof entry.diagnosis === 'object' && !Array.isArray(entry.diagnosis)
+        ? entry.diagnosis
+        : null;
+    const serverSteps = Array.isArray(server?.nextSteps)
+        ? server.nextSteps.filter((one) => one && typeof one === 'object' && !Array.isArray(one))
+        : [];
+    const spec = REJECT_NEXT_STEPS_BY_CATEGORY[category] ?? REJECT_NEXT_STEPS_BY_CATEGORY.unknown;
+    const nextSteps = serverSteps.length > 0
+        ? serverSteps.map((one) => ({
+            id: String(one.id ?? ''),
+            action: String(one.action ?? ''),
+            label: String(one.label ?? ''),
+            tool: String(one.tool ?? ''),
+            params: String(one.params ?? ''),
+            detail: String(one.detail ?? ''),
+        }))
+        : spec.map((one) => ({
+            id: String(one.id ?? ''),
+            action: String(one.action ?? ''),
+            label: String(one.label ?? ''),
+            tool: String(one.tool ?? ''),
+            params: String(one.params ?? ''),
+            detail: String(one.detail ?? ''),
+        }));
+    const serverWhy = String(server?.why ?? '').trim();
+    // ★ canMark：**永远不给「可以勾」** —— 服务端说 false 就是 false，其余一律 null。
+    const canMark = server?.canMark === false
+        ? false
+        : (category === 'real-failure' ? false : null);
+    return {
+        category,
+        badge: formatRejectBadge(category),
+        why: serverWhy !== '' ? serverWhy : (REJECT_WHY_BY_CATEGORY[category] ?? REJECT_WHY_BY_CATEGORY.unknown),
+        canMark,
+        nextSteps,
+    };
+}
+
+/**
+ * 归约「哪些验收条目被拒了 + 各自什么毛病」（面板侧读，**只读**）。
+ *
+ * ★ 按**验收条原文**匹配（与服务端 reduceAcceptanceChecks 同一套规则：文本即身份）。
+ * ★ 只保留**最后一次**拒绝（append-only：最后一条说了算）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {any} [acceptanceItems] 当前契约的验收条目（`{title, milestones}` 两层）。
+ * @returns {Array<{text: string, milestone: string, badge: string, category: string,
+ *                  why: string, canMark: boolean|null, nextSteps: object[]}>} 诊断列表。
+ */
+export function reduceRejectDiagnoses(entries, acceptanceItems = null) {
+    const items = Array.isArray(acceptanceItems) ? acceptanceItems : null;
+    const titles = items === null ? null : items.map((one) => safeText(one?.title));
+    if (titles !== null) {
+        const known = new Set(titles.filter((one) => one !== ''));
+        for (const entry of Array.isArray(entries) ? entries : []) {
+            if (!entry || typeof entry !== 'object') continue;
+            if (String(entry.kind ?? '') !== 'reject') continue;
+            const accept = entry.accept && typeof entry.accept === 'object' ? entry.accept : {};
+            const text = safeText(accept.text);
+            if (text === '' || !known.has(text)) continue;
+        }
+    }
+    const byKey = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '') !== 'reject') continue;
+        const accept = entry.accept && typeof entry.accept === 'object' ? entry.accept : {};
+        const text = safeText(accept.text);
+        if (text === '') continue;
+        if (titles !== null && !titles.includes(text)) continue;
+        const milestone = safeText(accept.milestone);
+        const milestoneText = safeText(accept.milestoneText);
+        const key = milestone === '' ? text : `${text}｜${milestone}`;
+        byKey.set(key, { entry, text, milestone, milestoneText });
+    }
+    const out = [];
+    for (const [key, one] of byKey.entries()) {
+        const full = one.milestoneText === '' ? one.text : `${one.text} ｜ ${one.milestoneText}`;
+        const diagnosis = formatRejectDiagnosis(one.entry, full);
+        out.push({
+            key,
+            text: one.text,
+            milestone: one.milestone,
+            milestoneText: one.milestoneText,
+            category: diagnosis.category,
+            badge: diagnosis.badge,
+            why: diagnosis.why,
+            canMark: diagnosis.canMark,
+            nextSteps: diagnosis.nextSteps,
+        });
+    }
+    return out;
+}
+
+/**
+ * 「勾不上诊断」那块（**没有拒绝就不渲染** —— 空区块一条都不画）。
+ *
+ * @param {any} React 假/真 React。
+ * @param {{diagnoses?: any[]}} [input] 诊断列表。
+ * @returns {any} 元素（没有诊断时是 null）。
+ */
+export function createRejectDiagnosisSection(React, input = {}) {
+    const h = React.createElement;
+    const diagnoses = Array.isArray(input?.diagnoses) ? input.diagnoses : [];
+    if (diagnoses.length === 0) return null;
+    return h('div', {
+        'data-role': 'panel-reject-diagnosis',
+        className: 'gb-card',
+        style: {
+            boxSizing: 'border-box',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderRadius: '10px',
+            background: 'var(--dsw-alias-bg-module-platform)',
+            padding: '12px 14px',
+            minWidth: '0',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+        },
+    },
+        h('h3', { 'data-role': 'panel-reject-diagnosis-title', style: { margin: '0', fontSize: '13px' } }, '勾不上诊断'),
+        ...diagnoses.map((one) => h('div', {
+            key: one.key ?? one.text,
+            'data-role': 'panel-diagnosis-item',
+            'data-category': one.category,
+            style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
+        },
+            h('div', { style: { display: 'flex', gap: '6px', alignItems: 'baseline', flexWrap: 'wrap', minWidth: '0' } },
+                h('span', {
+                    'data-role': 'panel-diagnosis-badge',
+                    style: {
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        borderRadius: '999px',
+                        padding: '0 8px',
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        color: 'var(--dsw-alias-label-primary)',
+                    },
+                }, one.badge),
+                h('span', {
+                    'data-role': 'panel-diagnosis-text',
+                    style: { color: 'var(--dsw-alias-label-primary)', minWidth: '0' },
+                }, one.text),
+                one.milestoneText === ''
+                    ? null
+                    : h('span', {
+                        'data-role': 'panel-diagnosis-milestone',
+                        style: { color: 'var(--dsw-alias-label-tertiary)', minWidth: '0' },
+                    }, one.milestoneText)),
+            h('span', {
+                'data-role': 'panel-diagnosis-why',
+                style: { color: 'var(--dsw-alias-label-secondary)', minWidth: '0' },
+            }, one.why),
+            h('ul', {
+                'data-role': 'panel-diagnosis-steps',
+                style: { margin: '0', paddingLeft: '16px', display: 'flex', flexDirection: 'column', gap: '2px' },
+            }, ...one.nextSteps.map((step) => h('li', {
+                'data-role': 'panel-diagnosis-step',
+                'data-action': step.action,
+                'data-step-id': step.id,
+                title: step.detail,
+                style: { color: 'var(--dsw-alias-label-secondary)', minWidth: '0' },
+            },
+                h('span', { 'data-role': 'panel-diagnosis-step-label' }, `${step.action}：${step.label}`),
+                h('span', {
+                    'data-role': 'panel-diagnosis-step-tool',
+                    style: { color: 'var(--dsw-alias-label-tertiary)', marginLeft: '6px' },
+                }, `${step.tool} ｜ ${step.params}`)))))));
+}
+
+/* ── 检测器开关（设置页那张卡） ─────────────────────────────────── */
+
+/** 检测模式路由（相对路径，与服务端 src/state-route.js 一致；**不带前导斜杠**）。 */
+export const SENTINEL_MODE_ROUTE = 'api/dsh-goal-contract/sentinel';
+
+/** 两档模式的中文名。 */
+export const SENTINEL_MODE_LABELS = Object.freeze({ active: '新判定', legacy: '老判定' });
+
+/** 两档模式的口径说明（卡上给用户看的那一句）。 */
+export const SENTINEL_MODE_HINTS = Object.freeze({
+    active: '新判定：消息处理与空转按新规则判；勾不上会给出诊断与三个下一步。',
+    legacy: '老判定：回到旧规则（消息处理与空转的旧口径），只保留老提示。',
+});
+
+/**
+ * 模式 → 给用户看的说法（读不到 / 不认识的值一律当 `active`）。
+ *
+ * @param {any} mode 服务端给的模式。
+ * @returns {{mode: string, label: string, hint: string}} 说法。
+ */
+export function describeSentinelMode(mode) {
+    const key = String(mode ?? '').trim().toLowerCase();
+    const normalized = key === 'legacy' ? 'legacy' : 'active';
+    return {
+        mode: normalized,
+        label: SENTINEL_MODE_LABELS[normalized],
+        hint: SENTINEL_MODE_HINTS[normalized],
+    };
+}
+
+/**
+ * 切模式的请求初始化（**POST + JSON**，与服务端那条路由一致）。
+ *
+ * @param {any} mode 要切的模式（`active` / `legacy`）。
+ * @param {string} [sessionId] 会话 id（有就带上，服务端好发投影事件）。
+ * @returns {{method: string, headers: object, body: string}} 请求初始化。
+ */
+export function buildSentinelModeRequestInit(mode, sessionId = '') {
+    const target = String(mode ?? '').trim().toLowerCase() === 'legacy' ? 'legacy' : 'active';
+    const session = String(sessionId ?? '').trim();
+    return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(session === '' ? { mode: target } : { mode: target, sessionId: session }),
+    };
+}
+
+/** 服务端失败码 → 中文原因（面板上要显示的那一句）。 */
+export const SENTINEL_ERROR_REASONS = Object.freeze({
+    'method-not-allowed': '服务端不接受这个请求方式（这次没切）',
+    'cross-origin': '这次切换被拦下了（不是同一个页面发出来的）',
+    'invalid-json': '发给服务端的内容格式不对（这次没切）',
+    'mode-rejected': '只接受「新判定 / 老判定」两档',
+    'sentinel-config-write-failed': '检测模式写不进去（状态目录不可写）—— 这次切换没有生效',
+    'sentinel-unavailable': '服务端现在读不到检测模式',
+    network: '连不上服务端（这次没切）',
+});
+
+/**
+ * 失败码 → 中文原因（认不出来就说「这次没切」，**不猜**）。
+ *
+ * @param {any} code 服务端给的 `error`。
+ * @param {string} [fallback] 服务端自己给的中文原因（有就优先用它）。
+ * @returns {string} 中文原因。
+ */
+export function describeSentinelError(code, fallback = '') {
+    const reason = String(fallback ?? '').trim();
+    if (reason !== '') return reason;
+    const key = String(code ?? '').trim();
+    return SENTINEL_ERROR_REASONS[key] ?? '这次没切（服务端没给出原因）';
+}
+
+/**
+ * 设置页「检测器」那张卡（**独立组件**：自己的钩子自己挂）。
+ *
+ * ★ **只有用户能关**：卡上没有任何自动切换 —— 读一次当前模式（GET），
+ *   用户点了才 POST 写模式；写失败显示**中文原因**，模式保持原样。
+ *
+ * @param {any} React 假/真 React。
+ * @returns {any} 组件。
+ */
+export function createSentinelModeCard(React) {
+    const h = React.createElement;
+    const { useEffect, useState } = React;
+    function SentinelModeCard(props) {
+        const sessionId = String(props?.sessionId ?? '');
+        const [mode, setMode] = useState('active');
+        const [known, setKnown] = useState(false);
+        const [busy, setBusy] = useState(false);
+        const [error, setError] = useState('');
+        useEffect(() => {
+            let cancelled = false;
+            (async () => {
+                try {
+                    const response = await fetch(SENTINEL_MODE_ROUTE, { method: 'GET' });
+                    if (!response || response.ok !== true) return;
+                    const payload = await response.json();
+                    if (cancelled) return;
+                    const described = describeSentinelMode(payload?.sentinel?.mode);
+                    setMode(described.mode);
+                    setKnown(true);
+                } catch {
+                    // ★ 读不到 ⇒ 保持默认档（fail-open：面板照样能用，不挡用户）。
+                }
+            })();
+            return () => { cancelled = true; };
+        }, []);
+        const switchTo = async (next) => {
+            if (busy) return;
+            setBusy(true);
+            setError('');
+            try {
+                const response = await fetch(SENTINEL_MODE_ROUTE, buildSentinelModeRequestInit(next, sessionId));
+                const payload = response && typeof response.json === 'function' ? await response.json() : null;
+                if (!response || response.ok !== true) {
+                    setError(describeSentinelError(payload?.error, payload?.reason));
+                    return;
+                }
+                const described = describeSentinelMode(payload?.sentinel?.mode);
+                setMode(described.mode);
+                setKnown(true);
+            } catch {
+                setError(describeSentinelError('network'));
+            } finally {
+                setBusy(false);
+            }
+        };
+        const described = describeSentinelMode(mode);
+        return h('div', {
+            'data-role': 'sentinel-card',
+            className: 'gb-card',
+            style: {
+                boxSizing: 'border-box',
+                border: '1px solid var(--dsw-alias-border-l2)',
+                borderRadius: '10px',
+                background: 'var(--dsw-alias-bg-module-platform)',
+                padding: '12px 14px',
+                minWidth: '0',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+            },
+        },
+            h('h3', { 'data-role': 'sentinel-card-title', style: { margin: '0', fontSize: '13px' } }, '检测器'),
+            h('div', { 'data-role': 'sentinel-card-mode', style: { color: 'var(--dsw-alias-label-primary)' } },
+                `当前模式：${described.label}${known ? '' : '（还没读到，按新判定处理）'}`),
+            h('div', {
+                'data-role': 'sentinel-card-hint',
+                style: { color: 'var(--dsw-alias-label-secondary)' },
+            }, described.hint),
+            h('div', { 'data-role': 'sentinel-card-actions', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                h('button', {
+                    'data-role': 'sentinel-card-switch',
+                    'data-mode': described.mode === 'active' ? 'legacy' : 'active',
+                    type: 'button',
+                    disabled: busy,
+                    onClick: () => switchTo(described.mode === 'active' ? 'legacy' : 'active'),
+                    style: {
+                        border: '1px solid var(--dsw-alias-border-l2)',
+                        borderRadius: '8px',
+                        padding: '4px 10px',
+                        background: 'var(--dsw-alias-bg-module-platform)',
+                        color: 'var(--dsw-alias-label-primary)',
+                        cursor: busy ? 'default' : 'pointer',
+                    },
+                }, described.mode === 'active' ? '切到老判定' : '切到新判定')),
+            error === ''
+                ? null
+                : h('div', {
+                    'data-role': 'sentinel-card-error',
+                    style: { color: 'var(--dsw-alias-state-error-primary)' },
+                }, error));
+    }
+    return SentinelModeCard;
+}
+
+/* ── 正式偏差单（未完结事项区） ─────────────────────────────────── */
+
+/** 偏差单状态 → 中文名。 */
+export const DEVIATION_STATUS_LABELS = Object.freeze({ open: '待复审', reviewed: '已复审', closed: '已结案' });
+
+/**
+ * 归约账本里的**正式偏差单**（读侧，纯函数）。
+ *
+ * ★ 账本事件 `kind='deviation'`，载荷在 `entry.deviation`
+ *   （reason / compensation / dueAt / status / createdAt —— 服务端 ledger.js 的形状）。
+ * ★ **到期复审**要看得见 ⇒ 给了 `now` 才算 overdue（不给一律 false，不可瞎判）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {{now?: number}} [options] `now` 给了才算 overdue。
+ * @returns {Array<{reason: string, compensation: string, dueAt: number, dueText: string,
+ *                  status: string, statusLabel: string, overdue: boolean, createdAt: number}>} 偏差单列表。
+ */
+export function reduceDeviationRows(entries, options = {}) {
+    const now = Number(options?.now);
+    const hasNow = Number.isFinite(now) && now > 0;
+    const out = [];
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '') !== 'deviation') continue;
+        const payload = entry.deviation && typeof entry.deviation === 'object' ? entry.deviation : null;
+        if (!payload) continue;
+        const reason = String(payload.reason ?? '').trim();
+        if (reason === '') continue;
+        const statusKey = String(payload.status ?? 'open');
+        const status = DEVIATION_STATUS_LABELS[statusKey] ? statusKey : 'open';
+        const dueAt = Number(payload.dueAt);
+        const due = Number.isFinite(dueAt) && dueAt > 0 ? dueAt : 0;
+        const createdAt = Number(payload.createdAt);
+        out.push({
+            reason,
+            compensation: String(payload.compensation ?? ''),
+            dueAt: due,
+            dueText: due === 0 ? '没写期限' : formatCardTime(due),
+            status,
+            statusLabel: DEVIATION_STATUS_LABELS[status],
+            overdue: hasNow && status === 'open' && due > 0 && due < now,
+            createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : Number(entry.at ?? 0) || 0,
+        });
+    }
+    return out;
+}
+
+/**
+ * 「正式偏差单」那块（**独立组件**：展开状态挂在自己身上，不占主面板的钩子位）。
+ *
+ * @param {any} React 假/真 React。
+ * @param {{deviations?: any[]}} [input] 偏差单列表。
+ * @returns {any} 组件。
+ */
+export function createDeviationList(React, input = {}) {
+    const h = React.createElement;
+    const { useState } = React;
+    function DeviationList(props) {
+        const rows = Array.isArray(props?.deviations) ? props.deviations : [];
+        const [expanded, setExpanded] = useState('');
+        if (rows.length === 0) return null;
+        return h('div', {
+            'data-role': 'panel-deviation-group',
+            style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
+        },
+            h('div', {
+                'data-role': 'panel-deviation-title',
+                style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '12px' },
+            }, `正式偏差单（${rows.length} 张）`),
+            ...rows.map((one, index) => {
+                const key = `${one.createdAt}-${index}`;
+                const open = expanded === key;
+                return h('div', {
+                    key,
+                    'data-role': 'panel-deviation-item',
+                    'data-status': one.status,
+                    'data-overdue': one.overdue ? 'true' : 'false',
+                    style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                },
+                    h('div', { style: { display: 'flex', gap: '6px', alignItems: 'baseline', minWidth: '0' } },
+                        h('button', {
+                            'data-role': 'panel-deviation-toggle',
+                            type: 'button',
+                            onClick: () => { setExpanded(open ? '' : key); },
+                            style: {
+                                border: '1px solid var(--dsw-alias-border-l2)',
+                                borderRadius: '6px',
+                                padding: '0 6px',
+                                background: 'var(--dsw-alias-bg-module-platform)',
+                                color: 'var(--dsw-alias-label-primary)',
+                                cursor: 'pointer',
+                            },
+                        }, open ? '收起' : '展开'),
+                        h('span', {
+                            'data-role': 'panel-deviation-reason',
+                            style: { color: 'var(--dsw-alias-label-primary)', minWidth: '0' },
+                        }, one.reason),
+                        h('span', {
+                            'data-role': 'panel-deviation-status',
+                            style: {
+                                color: one.overdue
+                                    ? 'var(--dsw-alias-state-error-primary)'
+                                    : 'var(--dsw-alias-label-tertiary)',
+                            },
+                        }, one.overdue ? `${one.statusLabel}（已到期）` : one.statusLabel)),
+                    open
+                        ? h('div', {
+                            'data-role': 'panel-deviation-detail',
+                            style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                        },
+                            h('span', {
+                                'data-role': 'panel-deviation-compensation',
+                                style: { color: 'var(--dsw-alias-label-secondary)' },
+                            }, `补偿证据：${one.compensation === '' ? '（没写）' : one.compensation}`),
+                            h('span', {
+                                'data-role': 'panel-deviation-due',
+                                style: { color: 'var(--dsw-alias-label-secondary)' },
+                            }, `期限：${one.dueText}`))
+                        : null);
+            }));
+    }
+    return DeviationList;
 }
 
 /* build-only:start */

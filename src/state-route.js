@@ -77,6 +77,9 @@ import {
     writeIdleEnabled,
     writeIdleRhythmProfile,
 } from './idle-guard.js';
+// ★★★ t31：新检测器的**模式名**只从运行层取一份（不在本文件再写一份字面量）。
+//   `detect-runtime.js` 不 import 本文件 ⇒ 不成环。
+import { DETECT_MODE_ACTIVE, DETECT_MODE_LEGACY, DETECT_STATE_DIR_NAME } from './detect-runtime.js';
 
 // ════════════════════════════════════════════════════════════════════════════
 // ★★ t4：审批卡片的服务端接线（载荷带出「待拍板」+ 两种选择的写回）
@@ -202,6 +205,53 @@ export const DEBTS_ROUTE_PATH = '/api/dsh-goal-contract/debts';
  *   本会话的事件索引 → 硬过滤 + 加权排序 → 返回候选（带命中维度与建议）。
  */
 export const LOCATE_ROUTE_PATH = '/api/dsh-goal-contract/locate';
+
+/**
+ * **新检测器（sentinel）** 的状态读取 + 模式切换路由（t31）。
+ *
+ * ★ GET  = 读当前检测模式与运行读数（面板 / 排障用）。
+ * ★ POST = 切检测模式（`{mode:'active'|'legacy'}`）。
+ *   **只接受这两个值** —— 别的值一律 400（不许「悄悄换成别的档位」）。
+ *
+ * ★ 为什么单独一条路由而不是塞进 state 路由：
+ *   state 路由是**只读**的（只回契约与台账）；切模式是**改服务端状态**
+ *   （而且会改变「谁往会话里注入提醒」），口径必须更严：
+ *   POST + 同源判定 + 严查请求体 —— 与会话开关 / 二审配置那几条写路由**完全一致**。
+ *
+ * ★ 模式写在哪：`<stateDir>/sentinel/config.json`（**新检测器自己的目录**）。
+ *   **绝不写老账本目录**（施工总纲 §2 红线：老账本只有老插件写）。
+ *   写完之后由 `setSentinelController` 注册进来的回调**热生效**
+ *   （不重启宿主，也不 reload 插件）。
+ */
+export const SENTINEL_ROUTE_PATH = '/api/dsh-goal-contract/sentinel';
+
+/**
+ * 新检测器的模式名（**唯一真相**：与 `src/detect-runtime.js` 的导出逐字相同）。
+ *
+ * ★ 为什么不在这里再写一份字符串字面量：
+ *   模式名一旦两处各写一份，改一处就漂一处（本仓已经为「两份真相」付过代价）。
+ *   `detect-runtime.js` 不 import `state-route.js` ⇒ 这里 import 它**不成环**。
+ */
+export const SENTINEL_MODE_ACTIVE = DETECT_MODE_ACTIVE;
+export const SENTINEL_MODE_LEGACY = DETECT_MODE_LEGACY;
+/** 检测模式允许的取值（**只**这两个）。 */
+export const SENTINEL_MODES = Object.freeze([SENTINEL_MODE_ACTIVE, SENTINEL_MODE_LEGACY]);
+/** 新检测器的状态子目录名（与运行层 `detect-runtime.js` 的常量逐字相同）。 */
+export const SENTINEL_STATE_DIR_NAME = DETECT_STATE_DIR_NAME;
+/** 新检测器的配置文件（写在 `<stateDir>/sentinel/config.json`，与老账本目录分开）。 */
+export const SENTINEL_CONFIG_FILE_NAME = 'config.json';
+
+/**
+ * 新检测器所谓「控制器」的注册位（index.js 注册进来，路由调它）。
+ *
+ * ★ 为什么用**注册**而不是直接 import index.js：
+ *   本文件 → index.js 是反向依赖（本仓的单向依赖：index.js → state-route.js），
+ *   反向 import 会成环。用一次注册把回调递过去，比两文件互相 import 干净
+ *   （与 `setLocksReader` 同一套做法）。
+ *
+ * @type {{getMode: Function|null, setMode: Function|null, readState: Function|null}}
+ */
+const sentinelController = { getMode: null, setMode: null, readState: null };
 
 /**
  * 欠账写回请求体允许的**最大字节数**（与会话开关那条同一个上限）。
@@ -1126,6 +1176,155 @@ let locksReader = null;
  */
 export function setLocksReader(reader) {
     locksReader = typeof reader === 'function' ? reader : null;
+}
+
+/**
+ * ★★ t31：注册新检测器的**控制器**（`index.js` 在 apply 时调一次）。
+ *
+ * ★ 为什么用注册而不是 import：本文件 → index.js 是反向依赖（会成环）。
+ *   与 `setLocksReader` 同一套做法：**路由在路由层，检测器在 index.js**，
+ *   用一次注册把三条回调递过来。
+ *
+ * @param {{getMode?: Function, setMode?: Function, readState?: Function}} [controller] 控制器。
+ * @returns {void}
+ */
+export function setSentinelController(controller) {
+    const source = controller && typeof controller === 'object' ? controller : {};
+    sentinelController.getMode = typeof source.getMode === 'function' ? source.getMode : null;
+    sentinelController.setMode = typeof source.setMode === 'function' ? source.setMode : null;
+    sentinelController.readState = typeof source.readState === 'function' ? source.readState : null;
+}
+
+/**
+ * ★★ t31：新检测器配置文件的完整路径（`<stateDir>/sentinel/config.json`）。
+ *
+ * ★ 只落在**新检测器自己的目录**里 —— 老账本目录（`<stateDir>/ledger/`）一个字节都不碰。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @returns {string} 路径；stateDir 为空时返回空串（没有地方放）。
+ */
+export function sentinelConfigPath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(dir, SENTINEL_STATE_DIR_NAME, SENTINEL_CONFIG_FILE_NAME);
+}
+
+/**
+ * ★★ t31：读**磁盘上**的检测模式（**默认 active** —— 用户 2026-12-08 拍板）。
+ *
+ * ★ 读不出来 / 值不合法 ⇒ 一律当 `active`（**绝不因为一个坏文件把检测器关掉**：
+ *   施工总纲 §2 红线「只有用户本人能关」）。坏文件只 warn 一句，不抛。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @param {{logger?: any}} [options] 可选 logger。
+ * @returns {string} `active` / `legacy`。
+ */
+export function readSentinelMode(stateDir, { logger = console } = {}) {
+    const file = sentinelConfigPath(stateDir);
+    if (file === '') return SENTINEL_MODE_ACTIVE;
+    try {
+        const text = fs.readFileSync(file, 'utf8');
+        const parsed = JSON.parse(text);
+        const mode = String(parsed?.mode ?? '').trim().toLowerCase();
+        if (SENTINEL_MODES.includes(mode)) return mode;
+        if (mode !== '') {
+            logger?.warn?.(`[dsh-goal-contract] 检测模式文件里的值不认识（${mode}）⇒ 按 active 处理`);
+        }
+    } catch (error) {
+        // ★ 文件不存在是**正常**的（第一次装 / 从来没切过）—— 静默按默认值处理。
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(`[dsh-goal-contract] 检测模式读不出来（按 active 处理）: ${error?.message ?? error}`);
+        }
+    }
+    return SENTINEL_MODE_ACTIVE;
+}
+
+/**
+ * ★★ t31：把检测模式**写盘**（`<stateDir>/sentinel/config.json`）。
+ *
+ * ★ 写失败**如实返回 null**（调用方回 500 + 中文原因）—— 不许假装写成功。
+ * ★ 原子写：先写临时文件再改名（Windows 上 rename 偶尔失败 → 退回直写）。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @param {string} mode 要写的模式（调用方已校验过是 active / legacy）。
+ * @param {{logger?: any, now?: Function}} [options] 可选 logger / 时钟。
+ * @returns {{mode: string, writtenAt: number, file: string}|null} 写成功返回写入内容；失败 null。
+ */
+export function writeSentinelMode(stateDir, mode, { logger = console, now = Date.now } = {}) {
+    const file = sentinelConfigPath(stateDir);
+    const next = String(mode ?? '').trim().toLowerCase();
+    if (file === '' || !SENTINEL_MODES.includes(next)) return null;
+    const payload = JSON.stringify({ mode: next, updatedAt: Number(now()) || 0 }, null, 2);
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+    } catch (error) {
+        logger?.warn?.(`[dsh-goal-contract] 检测模式写不进去（建目录失败）: ${error?.message ?? error}`);
+        return null;
+    }
+    const temporary = `${file}.tmp`;
+    try {
+        fs.writeFileSync(temporary, payload, 'utf8');
+        fs.renameSync(temporary, file);
+        return { mode: next, writtenAt: Number(now()) || 0, file };
+    } catch (error) {
+        try {
+            fs.unlinkSync(temporary);
+        } catch {
+            // 临时文件删不掉不算事
+        }
+        // 退回直写（Windows 上 rename 到已存在的文件偶尔会失败）。
+        try {
+            fs.writeFileSync(file, payload, 'utf8');
+            return { mode: next, writtenAt: Number(now()) || 0, file };
+        } catch (directError) {
+            logger?.warn?.(`[dsh-goal-contract] 检测模式写不进去: ${directError?.message ?? directError}`);
+            return null;
+        }
+    }
+}
+
+/**
+ * ★★ t31：读一次新检测器的状态（**只读**，给路由的 GET 与排障用）。
+ *
+ * ★ 口径：模式以**控制器（内存里正在跑的那一份）**为准，磁盘上的只作对照 ——
+ *   两者不一致说明「文件写了但没热生效」，这本身就是排障要看的东西。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @param {{logger?: any}} [options] 可选 logger。
+ * @returns {{mode: string, inMemory: string, onDisk: string, consistent: boolean, state: object, available: boolean}} 状态。
+ */
+export function readSentinelState(stateDir, { logger = console } = {}) {
+    const onDisk = readSentinelMode(stateDir, { logger });
+    let inMemory = '';
+    let state = {};
+    let available = false;
+    try {
+        const read = sentinelController.readState;
+        if (typeof read === 'function') {
+            const snapshot = read();
+            if (snapshot && typeof snapshot === 'object') {
+                state = { ...snapshot };
+                inMemory = String(snapshot.mode ?? '').trim().toLowerCase();
+                available = true;
+            }
+        }
+    } catch (error) {
+        logger?.warn?.(`[dsh-goal-contract] 新检测器状态读取失败（按未就绪处理）: ${error?.message ?? error}`);
+    }
+    if (inMemory === '') {
+        // 控制器还没注册（插件没挂上）⇒ 报告磁盘上的值，并标明「未就绪」。
+        const fallback = typeof sentinelController.getMode === 'function' ? sentinelController.getMode() : '';
+        inMemory = String(fallback ?? '').trim().toLowerCase();
+    }
+    const mode = SENTINEL_MODES.includes(inMemory) ? inMemory : onDisk;
+    return {
+        mode,
+        inMemory,
+        onDisk,
+        consistent: inMemory === '' ? false : inMemory === onDisk,
+        state,
+        available,
+    };
 }
 
 /**
@@ -2349,6 +2548,9 @@ export function createStateRouteHandler({
     //   签名：`() => { reason: string|null, at: number }`（也可以是 Promise）。
     //   ★ **不抛**：读不到就当「没有未评审」（= 正常评审过）。
     criticUnreviewed = null,
+    // ★★ t31：检测模式**热切换之后**的通知（把「状态真变了」走既有投影事件告诉面板）。
+    //   签名：`(sessionId, mode) => Promise<void> | void`；**不抛**（失败只降级，不影响切换）。
+    onSentinelModeChanged = null,
 } = {}) {
     if (!ledger || typeof ledger.read !== 'function') {
         throw new Error('状态路由需要一个账本（ledger）');
@@ -3505,6 +3707,110 @@ export function createStateRouteHandler({
             }));
         }
 
+        // ── 新检测器（sentinel）：GET = 读状态 / POST = 切模式（t31）───────────
+        //   ★ 施工总纲 §5.2 / §9：**只有用户能关**检测器 ⇒ 这条路由就是那个开关。
+        //     「默认 active」写在 `readSentinelMode` 里（读不到一律 active）；
+        //     这里**不提供**任何「自动切换」—— 只有人点了 POST 才会改。
+        //   ★ 口径与其它写路由完全一致：只收 POST、必须同源、请求体严查。
+        //     写盘失败**如实回 500 + 中文原因**（不许假装成功）。
+        if (pathname === SENTINEL_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method === 'GET') {
+                const snapshot = readSentinelState(stateDir, { logger });
+                res.statusCode = 200;
+                return res.end(JSON.stringify({
+                    ok: true,
+                    sentinel: {
+                        mode: snapshot.mode,
+                        available: snapshot.available,
+                        // ★ 磁盘与内存不一致 = 「写了没热生效」，排障第一眼要看的就是它。
+                        consistent: snapshot.consistent,
+                        modes: [...SENTINEL_MODES],
+                        configFile: sentinelConfigPath(stateDir),
+                        state: snapshot.state,
+                    },
+                }));
+            }
+            if (method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'GET, POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-contract] 检测模式切换拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            }
+            const body = await readRequestBody(req);
+            let parsedBody;
+            try {
+                parsedBody = JSON.parse(body);
+            } catch {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({ ok: false, error: 'invalid-json' }));
+            }
+            // ★ 只接受 active / legacy —— 别的值**直接 400**（不许悄悄换成别的档位：
+            //   悄悄换 = 用户以为改了、其实没改）。
+            const requested = String(parsedBody?.mode ?? '').trim().toLowerCase();
+            if (!SENTINEL_MODES.includes(requested)) {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({
+                    ok: false,
+                    error: 'mode-rejected',
+                    reason: `检测模式只接受 ${SENTINEL_MODES.join(' / ')}（收到「${requested}」）`,
+                }));
+            }
+            // ① 先落盘（重启后仍保持）。
+            const written = writeSentinelMode(stateDir, requested, { logger });
+            if (written === null) {
+                res.statusCode = 500;
+                return res.end(JSON.stringify({
+                    ok: false,
+                    error: 'sentinel-config-write-failed',
+                    reason: '检测模式写不进去（状态目录不可写）—— 这次切换没有生效，请检查状态目录权限',
+                }));
+            }
+            // ② 再热生效（不重启宿主、不 reload 插件）。
+            let hot = { ok: true, mode: requested };
+            try {
+                const apply = sentinelController.setMode;
+                if (typeof apply === 'function') {
+                    const outcome = apply(requested);
+                    if (outcome && typeof outcome === 'object' && outcome.ok === false) {
+                        hot = { ok: false, mode: requested, error: String(outcome.error ?? 'hot-apply-failed') };
+                    }
+                } else {
+                    // 控制器没注册（插件还没挂上）⇒ 文件写了、下次启动生效（如实说）。
+                    hot = { ok: true, mode: requested, deferred: true };
+                }
+            } catch (error) {
+                logger?.warn?.(`[dsh-goal-contract] 检测模式热切换失败（文件已写入，重启后生效）: ${error?.message ?? error}`);
+                hot = { ok: false, mode: requested, error: String(error?.message ?? error) };
+            }
+            // ③ 状态真变了 ⇒ 走既有投影事件通知面板（不轮询）。
+            //   ★ 只有调用方给了 sessionId 才发布（这条路由是机器级状态，可能没有当前会话）。
+            const sessionId = String(parsedBody?.sessionId ?? '').trim();
+            if (sessionId !== '' && typeof onSentinelModeChanged === 'function') {
+                try {
+                    await onSentinelModeChanged(sessionId, requested);
+                } catch (error) {
+                    logger?.debug?.(`[dsh-goal-contract] 检测模式变更事件发布失败（不影响切换）: ${error?.message ?? error}`);
+                }
+            }
+            res.statusCode = 200;
+            return res.end(JSON.stringify({
+                ok: true,
+                sentinel: {
+                    mode: requested,
+                    previous: String(sentinelController.getMode?.() ?? '').trim().toLowerCase(),
+                    hotApplied: hot.ok === true && hot.deferred !== true,
+                    deferred: hot.deferred === true,
+                    configFile: written.file,
+                    writtenAt: written.writtenAt,
+                },
+            }));
+        }
+
         if (pathname !== STATE_ROUTE_PATH) {
             res.statusCode = 404;
             return res.end(JSON.stringify({ ok: false, error: 'not-found' }));
@@ -3896,6 +4202,10 @@ export function registerStateRoute(ctx, {
     onboardingState = null,
     // ★★ 二审「最近一次为什么没评审」（只读）：载荷里的 `criticUnreviewed` 键的数据源。
     criticUnreviewed = null,
+    // ★★ t31：检测模式热切换之后的投影通知（**必须收下并转发** ——
+    //   不转发 = 面板不知道模式变了，得等下次自己重新取）。
+    //   签名：`(sessionId, mode) => Promise<void> | void`；**不抛**（失败只降级）。
+    onSentinelModeChanged = null,
 } = {}) {
     // ★★ t4：审批卡片的两条通道 —— 从**插件自己的服务**上取（t2 挂在 ctx 上的那个 goalContract 服务）。
     //   ★ 每次请求时**现取**（不缓存快照）：那三个通道是服务挂上之后才有的，
@@ -3963,6 +4273,8 @@ export function registerStateRoute(ctx, {
         //   （不传 = 载荷里永远没有这两个键 ⇒ 客户端读不到 ⇒ 引导一直弹 / 未评审一直看不见）。
         onboardingState,
         criticUnreviewed,
+        // ★★ t31：检测模式热切换后的投影通知**真的传下去**（不传 = 面板要等下次自己重新取）。
+        onSentinelModeChanged,
     });
     const inject = ctx?.inject;
     if (typeof inject !== 'function') {

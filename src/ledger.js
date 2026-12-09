@@ -197,6 +197,48 @@ export const ACCEPTANCE_CLOSED_REASONS = Object.freeze(['goal-replaced', 'goal-c
 export const LEDGER_REJECT_KINDS = Object.freeze(['reject']);
 
 /**
+ * 账本条目的**正式偏差单**类型（`deviation`）。
+ *
+ * ★ 为什么要有它（施工总纲 §15.5「把补证锁死的三条出路升级成正式偏差单」）：
+ *   有些验收条目**标准本身就写错了**（不可证、实现细节、容器环境永远跑不通）——
+ *   让模型一遍遍补证是把标准的问题算到模型头上。质量管理体系里这有一条正式出口：
+ *   提出偏差 → 评估影响 → 责任人批准 → 限定范围与期限 → **到期复审**（ISO 9001 8.7）。
+ *   这里就是那条出口的账本留痕：**原因 + 补偿证据 + 期限 + 到期复审**，一个字段不少。
+ *
+ * ★ 它**不改契约、不算完成、也不算补证失败**：
+ *   `contractOfEntries` 只认 declare / amend，`reduceAcceptanceChecks` 只认 accept，
+ *   `countRejections` 只认 reject —— 所以它**不影响**任何既有读数（老账本语义一个字不变）。
+ *
+ * ★ 载荷（写入端 src/tools.js 的 goal_todo{action:"owe", deviation:{…}}）：
+ *   reason（为什么走偏差）/ compensation（补偿证据）/ dueAt（到期复审时刻）
+ *   / status（open | reviewed | closed）/ createdAt（提出时刻）。
+ *   ★ 这些字段已登记在 freezeEntry 的 deviation 分支里；读侧用 {@link reduceDeviations}。
+ */
+export const LEDGER_DEVIATION_KINDS = Object.freeze(['deviation']);
+
+/**
+ * 插件自己写的**记账类**记录（每轮都在写，**不是**「有人介入」）。
+ *
+ * ★ t93（F2）：`countRejections` 数「连续被拒」时**跳过**这些记录 ——
+ *   它们是插件的**自动留痕**（动作轨迹 / 捕获自动流转 / 抽样 / 阶段变化），
+ *   把 reject 链打断会让真机上的补证锁死**永远够不到**（t89 实测：第 3 次仍是「第 1 次」）。
+ *   ★ 真正算「有人介入」的（declare / amend / accept / complete / pause …）**仍然断链** ——
+ *     用户改了目标或别的动作插进来，之前那次被拒就该重新算。
+ *
+ * ★ `deviation`（偏差单）不在这里：它有自己的一条跳过规则（见 countRejections）。
+ */
+export const LEDGER_BOOKKEEPING_KINDS = Object.freeze(['action', 'route', 'capture-sample', 'phase']);
+
+/**
+ * 偏差单的三个状态（**白名单**：白名单外的值一律丢弃，不许瞎显示）。
+ *
+ * - `open`：已提出，等复审（未到期 / 已到期都还是这一档，到期由 dueAt 判）。
+ * - `reviewed`：已复审过（人看过，结论另记）。
+ * - `closed`：已关闭（这件事不再追）。
+ */
+export const DEVIATION_STATUSES = Object.freeze(['open', 'reviewed', 'closed']);
+
+/**
  * 账本条目的**目标变更被拒**类型（`deny`）。
  *
  * ★ 为什么拒绝也要记账（t22 验收第 5 条原话）：
@@ -308,7 +350,18 @@ export function countRejections(entries, index, milestoneId = '') {
     for (let i = list.length - 1; i >= 0; i -= 1) {
         const entry = list[i];
         if (!entry || typeof entry !== 'object') continue;
-        // 遇到任何非 reject 的记录就断开：说明那之后有人（用户或别的动作）介入过。
+        // ★★★ t29：**插件自己写的偏差单不算「有人介入」** —— 它恰恰是「这条还在连着被拒」
+        //   的自动留痕（补证锁死时登记）。跳过它继续往前数，否则「连续被拒」会在锁死那一刻
+        //   归零 → 下一轮不再 escalate → 出路/欠账/偏差单全都不再出现（真机刚踩到）。
+        if (LEDGER_DEVIATION_KINDS.includes(entry.kind)) continue;
+        // ★★★ t93（F2）：插件自己写的**记账类**记录同样**跳过**，不许把 reject 链打断。
+        //   为什么：这些记录**每轮都在写**（`action` = 「第 N 轮动了 1 种工具调用」、
+        //   `route` = 「捕获未裁决自动流转…」、`capture-sample` = 抽样、`phase` = 阶段变化），
+        //   它们不是「有人介入」——是插件自己在记账。打断链 ⇒ 真机上连续被拒永远数不到
+        //   MAX_ACCEPT_ATTEMPTS ⇒ 既不 escalate、也不登记偏差单（t89 实测：第 3 次仍是「第 1 次」）。
+        //   ★ 真正算「有人介入」的（declare / amend / accept / complete / pause …）**仍然断链**。
+        if (LEDGER_BOOKKEEPING_KINDS.includes(entry.kind)) continue;
+        // 遇到任何其它非 reject 的记录就断开：说明那之后有人（用户或别的动作）介入过。
         if (entry.kind !== 'reject') break;
         const info = entry.accept;
         if (!info || typeof info !== 'object') break;
@@ -737,6 +790,12 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     //   目标被换掉时，旧验收随之结案归档 —— 不记这一条，账本里就没人说得清
     //   「那几条旧验收到底怎么了」（这正是本次要修的真 bug）。
     ...LEDGER_ACCEPTANCE_CLOSED_KINDS,
+    // ★★★ t29（施工总纲 §15.5）：**正式偏差单**（kind='deviation'）。
+    //   标准写错时有一个体面的出口：原因 + 补偿证据 + 期限 + 到期复审，全部留痕。
+    //   ★ 常量声明在文件前部（与 LEDGER_REJECT_KINDS 同一区），所以这里可以直接展开，
+    //     不用像 'round' 那样写字面量绕开 TDZ。
+    //   ★ 它**不参与**任何既有归约（契约 / 验收勾选 / 补证计数），老账本语义一个字不变。
+    ...LEDGER_DEVIATION_KINDS,
     // ★★ task-16：**验收被替换**的留痕（kind='acceptance-replaced'）。
     //   场景：goal_amend 整段替换 acceptance，冲掉了已被勾选的里程碑 ——
     //   不记这一条，账本里就没人说得清「那几条勾过的进度是怎么没的」。
@@ -1271,6 +1330,10 @@ function freezeEntry(entry, goalId) {
     // ★ 验收结案的载荷（kind='acceptance-closed'）——同样**逐项严查**：形状不对就不建字段
     //   （没有它时**连字段都不建** —— 老条目原样兼容，账本结构其余部分一个字没动）。
     const closed = normalizeAcceptanceClosedPayload(entry.closed);
+    // ★★★ t29：正式偏差单的载荷（kind='deviation'）——同样**逐项严查**：
+    //   reason 为空就整条丢掉（见 normalizeDeviationPayload 的说明）。
+    //   没有它时**连字段都不建** —— 其它 kind 的条目形状一个字不变。
+    const deviation = normalizeDeviationPayload(entry.deviation);
     // ★ t84：目标卡与新想法队列的载荷（同样**逐项严查**：形状不对就不建字段）。
     const card = normalizeCardPayload(entry.card);
     const queue = normalizeQueuePayload(entry.queue);
@@ -1308,6 +1371,7 @@ function freezeEntry(entry, goalId) {
         ...(debt === null ? {} : { debt }),
         ...(accept === null ? {} : { accept }),
         ...(closed === null ? {} : { closed }),
+        ...(deviation === null ? {} : { deviation }),
         ...(card === null ? {} : { card }),
         ...(queue === null ? {} : { queue }),
         ...(capture === null ? {} : { capture }),
@@ -1346,6 +1410,14 @@ export function normalizeAcceptPayload(input) {
     //   载荷形状与从前**逐字节相同**（老记录原样兼容，不多建字段）。
     const milestone = typeof input.milestone === 'string' ? input.milestone.trim() : '';
     const milestoneText = typeof input.milestoneText === 'string' ? input.milestoneText : '';
+    // ★★★ t93（F1）：**证据指纹必须能读回来**。
+    //   以前这里是严格白名单（index / checked / text / evidence / exitCode / milestone / milestoneText），
+    //   写入端 recordReject 放的 `evidenceSignature` 被**丢掉** ⇒ 读侧只剩「摘要串」，
+    //   拿它重算出来的指纹与写入端的「原始载荷指纹」**永远不相等**
+    //   ⇒「同一条证据原样重交」在真机上**永远不生效**（命令被重跑、又多写一条 reject），
+    //   而这正是登记正式偏差单的两条路径之一。
+    //   ⇒ 把它纳入白名单；老记录没有该字段时读侧本来就有回落逻辑（拿 evidence 重算）⇒ 兼容。
+    const evidenceSignature = typeof input.evidenceSignature === 'string' ? input.evidenceSignature.trim() : '';
     return Object.freeze({
         index: Math.floor(index),
         checked: input.checked === true,
@@ -1354,6 +1426,7 @@ export function normalizeAcceptPayload(input) {
         exitCode: Number.isFinite(Number(input.exitCode)) ? Number(input.exitCode) : -1,
         ...(milestone === '' ? {} : { milestone }),
         ...(milestoneText === '' ? {} : { milestoneText }),
+        ...(evidenceSignature === '' ? {} : { evidenceSignature }),
     });
 }
 
@@ -1386,6 +1459,75 @@ export function normalizeAcceptanceClosedPayload(input) {
         reason,
         at: Number.isFinite(at) ? at : 0,
     });
+}
+
+/**
+ * 把「正式偏差单」载荷规整成能进账本的形状（**逐项严查**，不合格整条丢掉）。
+ *
+ * ★ 为什么必须有这一步：账本的字段清单是**写死的** —— 写入端带了 deviation
+ *   而 freezeEntry 里没有分支，读回来就是 undefined（本文件 471 / 661 行记着同一族坑）。
+ *
+ * ★ 严查口径（宁可少一条，不许造一条假偏差单）：
+ *   - `reason` **必填**（为什么走偏差单）—— 空的一律整条丢掉：一条不写原因的
+ *     「正式偏差」比没有更坏，它会让读侧以为「这件事有人评估过」。
+ *   - `status` 走白名单（{@link DEVIATION_STATUSES}），白名单外归成 `open`
+ *     （宁可说「还没复审」，也不许编一个不存在状态）。
+ *   - `dueAt` / `createdAt` 必须是有限数字（拿不到就给 0 = 没记录，不瞎填时间）。
+ *
+ * @param {any} input 原始载荷。
+ * @returns {{reason: string, compensation: string, dueAt: number, status: string, createdAt: number}|null}
+ */
+export function normalizeDeviationPayload(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (reason === '') return null;
+    const status = typeof input.status === 'string' && DEVIATION_STATUSES.includes(input.status)
+        ? input.status
+        : 'open';
+    const dueAt = Number(input.dueAt);
+    const createdAt = Number(input.createdAt);
+    return Object.freeze({
+        reason,
+        compensation: typeof input.compensation === 'string' ? input.compensation.trim() : '',
+        dueAt: Number.isFinite(dueAt) && dueAt > 0 ? dueAt : 0,
+        status,
+        createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : 0,
+    });
+}
+
+/**
+ * 归约「这个会话提过哪些正式偏差单」（**读侧**，给复审用）。
+ *
+ * ★ 纯函数：只读条目数组，不读盘、不取当前时间（到期与否由调用方传 `now` 决定）。
+ * ★ 按时间正序返回，每条带上「到期没到期」——「到期复审」这件事才算真的能被看见。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {{now?: number}} [options] `now` 给了才算 overdue（不给一律 false，不可瞎判）。
+ * @returns {Array<{at: number, revision: number, reason: string, compensation: string,
+ *                  dueAt: number, status: string, createdAt: number, overdue: boolean}>}
+ */
+export function reduceDeviations(entries, options = {}) {
+    const list = Array.isArray(entries) ? entries : [];
+    const now = Number(options?.now);
+    const hasNow = Number.isFinite(now) && now > 0;
+    const out = [];
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (!LEDGER_DEVIATION_KINDS.includes(entry.kind)) continue;
+        const payload = normalizeDeviationPayload(entry.deviation);
+        if (payload === null) continue;
+        out.push({
+            at: Number.isFinite(Number(entry.at)) ? Number(entry.at) : 0,
+            revision: Number.isFinite(Number(entry.revision)) ? Number(entry.revision) : 0,
+            reason: payload.reason,
+            compensation: payload.compensation,
+            dueAt: payload.dueAt,
+            status: payload.status,
+            createdAt: payload.createdAt,
+            overdue: hasNow && payload.dueAt > 0 && payload.status === 'open' && payload.dueAt <= now,
+        });
+    }
+    return out;
 }
 
 /**

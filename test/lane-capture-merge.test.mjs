@@ -36,6 +36,9 @@ import {
     CAPTURE_MERGE_MAX_QUOTES,
     CAPTURE_NOTICE_TEMPLATE,
 } from '../src/index.js';
+// ★★★ t31：这份用例测的是**老通道**（捕获提醒），必须显式把它切到 legacy 再挂插件
+//   （默认模式已是 active —— 提醒通道归新检测器；见用例内那一段注释）。
+import { writeSentinelMode } from '../src/state-route.js';
 
 /** 取一条消息的正文。 */
 const messageText = (message) => String(message?.content?.[0]?.text ?? '');
@@ -252,6 +255,13 @@ test('★ 真机链路：捕获到 1 句 → 注入里恰好 1 条【捕获】�
         // ★ near 留空 → 模型判断这句话挂不到现有目标下 → 这句话进队列（兜底会结算它）。
         const reply = JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 });
         const { ctx, handlers, registered } = makeCtx({ reply });
+        // ★★★ t31：这份用例测的是**老通道**（捕获提醒）—— 必须先显式切到 legacy。
+        //   为什么：检测器默认模式已是 **active**（用户 2026-12-08 拍板），
+        //   active 下**提醒通道归新检测器**，老捕获提醒按契约不注入（施工总纲 §5.2「注入权唯一」）。
+        //   不写这一行，「老通道的文案/时序」就会被新通道接管 —— 那时断言红是对的，
+        //   但**红的原因不是老通道坏了**，而是这份用例没说自己测的是哪条通道。
+        //   ★ 用生产用的那个写盘函数（不是手工拼 JSON）：顺带把「配置读得回来」也验了。
+        writeSentinelMode(dir, 'legacy', { logger: { warn() {}, debug() {}, info() {}, error() {} } });
         apply(ctx, { stateDir: dir });
 
         const declare = registered.find((d) => d.name === 'goal_lifecycle');

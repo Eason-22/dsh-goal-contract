@@ -234,7 +234,21 @@ import {
 
 // ★★ t54：把锁状态读取器注册给路由层 —— `LOCKS_ROUTE_PATH` 的分发分支在 state-route.js，
 //   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
-import { parseInterruptPatch, setLocksReader } from './state-route.js';
+import { parseInterruptPatch, setLocksReader, setSentinelController, readSentinelMode } from './state-route.js';
+// ★★★ t31（施工总纲 §5.2 / §6.3 / §7 / §8）：**新检测器的运行层**。
+//   `src/detect-runtime.js` 把三个纯判定内核（活动采集 / 消息生命周期 / 四层空转）
+//   接成一个可注入的检测器；本文件只做**接线**：把五类宿主事件喂进去、
+//   按模式决定谁注入、把它的提醒塞回上下文。
+//   ⇒ **边界**：检测器只产文本（注入动作在本文件），模式切换也在本文件
+//     （`detect-runtime.js` 的 mode 是只读的、没有 setMode —— 它不自己改模式）。
+import {
+    createDetectRuntime,
+    DETECT_MODE_ACTIVE,
+    DETECT_MODE_LEGACY,
+    INJECT_SOURCE_LEGACY,
+    // ★★ t84（F4）：账本读的超时兜底（审计不许被账本读拖住）。
+    withSentinelTimeout,
+} from './detect-runtime.js';
 // ★★ 事件驱动（2026-12-02）：投影定义 + 状态发布器。
 //   客户端订阅 goalContract 投影（不轮询）；服务端在状态真变时往会话里写一条事件。
 import {
@@ -2884,7 +2898,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.3.1';
+export const PLUGIN_VERSION = '0.4.0';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -6446,6 +6460,500 @@ export function apply(ctx, config = {}) {
     //   ⇒ 被 publisher 的 catch 吃掉 ⇒ 状态永远发不出去（read-failed）。
     //   task-85 那次只搬走了声明（块作用域的坑），**回填那一行没写**。
     goalContractLedger = ledger;
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // ── ★★★ t31：新检测器（sentinel）的**接线**（施工总纲 §5.2 / §6.3 / §7 / §8）
+    // ══════════════════════════════════════════════════════════════════════════
+    //
+    // ★ 这一块只做三件事，判定一个字节都不在这里：
+    //   ① 造一个运行层（`src/detect-runtime.js`），把五类宿主事件喂进去；
+    //   ② 按**模式**决定谁注入（active = 新检测注入；legacy = 老检测照旧、新检测只写审计）；
+    //   ③ 把它的提醒**塞回上下文**（注入动作在本文件，检测器只产文本）。
+    //
+    // ★★ 三条边界（与总纲 §5.2 逐条对应）：
+    //   · **注入权唯一**：同一模型步最多注入一条提醒。本文件用 `sentinelStepInjection`
+    //     记「这一步谁已经注入过」—— 新检测与老检测**谁先谁占**，后来的一律让路。
+    //     （`detect-runtime.js` 自己还有一个按回合的注入门，这里再按**模型步**锁一道：
+    //      真机上「回合」与「模型步」不是一回事，只锁回合挡不住同一个回合里的两次 pre-step。）
+    //   · **状态权唯一**：检测器的状态只写 `<stateDir>/sentinel/`，老账本一个字节都不碰。
+    //   · **展示权划分**：本块**不注册面板、不改前端**（面板是 t10 的事）。
+    //
+    // ★★ 默认 active 是**用户 2026-12-08 拍板**的（施工总纲 §9）。
+    //   「只有用户本人能关」⇒ 这里**没有任何自动切换**：`sentinelMode` 只在
+    //   ① apply 时从磁盘读一次、② HTTP 路由 POST 时改一次。
+    //   代码里搜不到任何「命中多少次就切 legacy」之类的逻辑 —— 那是红线。
+
+    /**
+     * 账本读的**上限**（毫秒）—— 新检测器在回合收尾时读老账本用。
+     *
+     * ★★ t84（F4）：真机上老账本读起来可能很慢（几百毫秒到几十秒），
+     *   而**审计必须在这一轮里落盘** —— 不许出现「账本已写、审计长期缺失」。
+     *   ⇒ 账本读最多等这么久；等不到就用上一轮的缓存判定，**审计照写**。
+     *   ★ 取 5000 的理由：正常读（本插件自己的分片账本 = 读一个文件）是毫秒级；
+     *     5000 足够覆盖「慢但没坏」的情况，又不会让每一轮都被拖住。
+     */
+    const SENTINEL_LEDGER_READ_TIMEOUT_MS = 5000;
+
+    /**
+     * 当前检测模式（`active` / `legacy`）。
+     *
+     * ★ 初值从**磁盘**读（`<stateDir>/sentinel/config.json`；读不到 = active）。
+     * ★ 之后只在 HTTP 路由 POST 时被改（{@link applySentinelMode}）。
+     */
+    let sentinelMode = readSentinelMode(diagnosticDir, { logger });
+
+    /** 运行层实例（按模式懒建；换模式就重建 —— 检测器的 mode 是只读的）。 */
+    let sentinelRuntime = null;
+    /** 实例是按哪个模式建的（与 `sentinelMode` 不一致就重建）。 */
+    let sentinelRuntimeMode = '';
+
+    /** 这一轮**要注入**的提醒（turn-stopping 判定 → 下一个 pre-step 注入；取走即删）。 */
+    const sentinelNoticePending = new Map();
+    /** 本模型步**已经注入过**的来源（会话 → 来源）。pre-step 开头清空。 */
+    const sentinelStepInjection = new Map();
+    /**
+     * 账本增量读数的游标（会话 → `{ mark: 已见过的最大序号, established: 基线是否已建立 }`）。
+     *
+     * ★ 为什么用**序号**（追加位置，1 起）而不是 `revision`：
+     *   `revision` 是**契约的修订号** —— 只有 declare / amend 会把它顶上去；
+     *   其余条目（milestone / accept / owe / settle / route / queue…）记的
+     *   **都是当时的契约修订号**，同一份契约下它们全都一样。
+     *   ⇒ 拿 `revision` 当游标，非契约类写入**永远**跨不过那道线
+     *     （`revision > mark` 恒为假）⇒ 施工总纲 §7.2 的证据 ③④⑤
+     *     （里程碑变化 / 记了进展 / 记了欠账）**永远判不出来**
+     *     ⇒ 模型明明记了进展，却被判「没处理」⇒ 真机上每轮一条误报提醒。
+     *   序号（追加位置）是**单调递增**的，拿它当游标才对。
+     */
+    const sentinelLedgerMarks = new Map();
+    /**
+     * 会话 → 上一轮读到的账本快照（`{delta, entries, contract}`）。
+     *
+     * ★ 用途（t84 F4）：账本读**超时/失败**时用这一份兜底 ——
+     *   审计必须在这一轮里落盘（不许「账本已写、审计长期缺失」），
+     *   判定用旧一点的数据也比没有审计强。
+     * @type {Map<string, {delta: any[]|null, entries: any[], contract: any}>}
+     */
+    const sentinelLedgerSnapshots = new Map();
+    /**
+     * 上一轮账本读**卡住了**的会话（这一轮不等，直接用缓存 + 后台补读）。
+     *
+     * ★ 为什么要有：真机上老账本读起来可能很慢 ⇒ 每轮都等满超时会把每一轮都拖住。
+     *   卡住一次之后，下一轮**不等**（用缓存判定）⇒ 最多只拖慢一轮。
+     * @type {Set<string>}
+     */
+    const sentinelLedgerStalled = new Set();
+    /**
+     * 本轮账本增量（**同步**读得到的那一份）。
+     *
+     * ★ 为什么要一个「中转变量」：`detect-runtime.js` 的 `ledgerRead` 是**同步**调的，
+     *   而读账本是 `await ledger.history(...)`（异步）。所以由 turn-stopping
+     *   **先算好放进这个变量**，运行层再同步取走 —— 两边的时序就对上了。
+     */
+    let sentinelLedgerDelta = null;
+    /** 本轮里程碑（同上：turn-stopping 算好，运行层同步取）。 */
+    let sentinelMilestones = null;
+
+    /**
+     * 造（或换）运行层实例。
+     *
+     * ★ 为什么换模式要**重建**而不是改字段：`detect-runtime.js` 的 mode 是
+     *   **只读**的（它故意不提供 setMode —— 检测器不许自己改自己的检测口径）。
+     *   重建的代价是「窗口计数从头数」（换模式那一轮的空转窗口重新开始），
+     *   这个代价**如实写在这里**：换模式是人手动做的低频动作，远小于「检测器自己偷偷切模式」的风险。
+     *
+     * @returns {object} 运行层实例。
+     */
+    const getSentinelRuntime = () => {
+      try {
+        if (sentinelRuntime !== null && sentinelRuntimeMode === sentinelMode) return sentinelRuntime;
+        sentinelRuntimeMode = sentinelMode;
+        sentinelRuntime = createDetectRuntime({
+          // ★ 状态目录 = 插件现有状态目录下的 `sentinel/` 子目录（检测器自己再拼一层）。
+          stateDir: diagnosticDir,
+          mode: sentinelMode,
+          logger,
+          // ★ 只读：本轮的账本增量（同步取上面那个中转变量；没有就走空）。
+          ledgerRead: () => sentinelLedgerDelta,
+          // ★ 只读：本轮的里程碑（层2「终态」要用；没有就不判终态 —— 少判，不误判）。
+          milestones: () => sentinelMilestones,
+        });
+        logger.info?.(
+          `[${name}] 新检测器已就绪（mode=${sentinelMode}，状态目录 ${path.join(diagnosticDir, 'sentinel')}）`,
+        );
+        return sentinelRuntime;
+      } catch (error) {
+        // ★ fail-open：造不出来就当「没有新检测器」—— 老检测器照旧，绝不把回合弄崩。
+        logger.warn?.(`[${name}] 新检测器创建失败（老检测器照旧）: ${error?.message ?? error}`);
+        return null;
+      }
+    };
+
+    /**
+     * 切检测模式（**只由 HTTP 路由调**；返回形状给路由回包用）。
+     *
+     * ★ 不做任何「自动切换」：这是全文件**唯一**改 `sentinelMode` 的地方。
+     *
+     * @param {string} next 目标模式（路由已校验过只能是 active / legacy）。
+     * @returns {{ok: boolean, mode: string, previous?: string}} 结果。
+     */
+    const applySentinelMode = (next) => {
+      const wanted = String(next ?? '').trim().toLowerCase();
+      if (wanted !== DETECT_MODE_ACTIVE && wanted !== DETECT_MODE_LEGACY) {
+        return { ok: false, mode: sentinelMode, error: 'mode-rejected' };
+      }
+      const previous = sentinelMode;
+      sentinelMode = wanted;
+      // ★ 换代：下次取用时按新模式重建（丢窗口计数是已知代价，见 getSentinelRuntime）。
+      sentinelRuntime = null;
+      sentinelRuntimeMode = '';
+      logger.info?.(`[${name}] 检测模式已切换：${previous} → ${wanted}（新检测器按新模式重建）`);
+      return { ok: true, mode: wanted, previous };
+    };
+
+    /**
+     * 本模型步的注入权：问一句「这一步还能不能注入」。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {string} source 想注入的来源（`sentinel` / `legacy`）。
+     * @returns {boolean} true = 允许注入。
+     */
+    const canInjectThisStep = (sessionId, source) => {
+      const owner = String(sentinelStepInjection.get(String(sessionId ?? '')) ?? '');
+      if (owner === '') return true;
+      return owner === source;
+    };
+
+    /**
+     * 记下「这一步由谁注入了」。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {string} source 来源。
+     * @returns {void}
+     */
+    const noteStepInjection = (sessionId, source) => {
+      sentinelStepInjection.set(String(sessionId ?? ''), String(source ?? ''));
+    };
+
+    /**
+     * 老检测器要注入之前，**必须先问这一句**（施工总纲 §5.2「注入权唯一」）。
+     *
+     * ★ 两道锁都要过（缺一道就会双注入，真机上已经见过）：
+     *   ① **步级锁**（{@link canInjectThisStep}）：同一个 pre-step 里新检测已经注入过了 ⇒ 让路；
+     *   ② **回合级门**（运行层的 `noteInjection(sessionId,'legacy')`）：
+     *      本回合已经由 `sentinel` 认领过注入权 ⇒ 返回 false ⇒ **不许注入**。
+     *   ★ 顺序硬性：**先 onTurnEnd、再问这一句**（本文件就是按这个顺序写的：
+     *     turn-stopping 里先跑 `runSentinelTurnEnd`，pre-step 里才问老检测要不要注入）。
+     *     写反了就会出现「两条提醒同时插进会话」—— 那正是这套门要挡的东西。
+     * ★ fail-open 的方向：问不到（运行层没就绪 / 抛错）⇒ **按「不许注入」处理**
+     *   （宁可少一条老提醒，也绝不让会话里出现两份互相矛盾的提示）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {boolean} true = 允许老检测器注入。
+     */
+    const canLegacyInject = (sessionId) => {
+      if (!canInjectThisStep(sessionId, 'legacy')) return false;
+      try {
+        const runtime = getSentinelRuntime();
+        if (runtime === null) return true;
+        return runtime.noteInjection(sessionId, INJECT_SOURCE_LEGACY) !== false;
+      } catch (error) {
+        logger.debug?.(`[${name}] 注入门问失败（按「不许注入」处理）: ${error?.message ?? error}`);
+        return false;
+      }
+    };
+
+    /**
+     * 读本轮账本（**带序号的全量条目**；增量由 {@link takeSentinelLedgerDelta} 算）。
+     *
+     * ★ 口径：按**序号**游标算 —— 只有比「上次结算时见过的最大序号」更新的条目才算本轮新增。
+     *   ★ 为什么不用 `revision`：它是**契约修订号**（见 {@link sentinelLedgerMarks} 的说明），
+     *     非契约类写入全都带着同一个修订号 ⇒ 当游标会让 §7.2 的证据 ③④⑤ 永远判不出来。
+     *   ★ 为什么不用条目数：账本是**分片追加**的，`history(limit)` 可能被截断，
+     *     数长度会在截断时凭空多出「增量」（假证据比没证据更糟）。
+     *     序号按**全量**顺序算（`numberedHistory`），**不受 limit 影响**。
+     *   ★ 第一次跑**不算增量**：那一轮看到的是**历史**，不是本轮新增。
+     *     ★ 这里用 `established` 标志记这件事，**不拿「游标为 0」当代理** ——
+     *       没有契约的会话游标永远是 0，拿它当代理会让增量**永远**判不出来。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {Promise<Array<{ordinal: number, entry: any}>|null>} 带序号的条目（读不到给 null）。
+     */
+    const readSentinelLedgerDelta = async (sessionId) => {
+      try {
+        const key = String(sessionId ?? '');
+        // ★ 读**带序号**的那份（序号 = 追加位置，1 起；按全量顺序算，不受 limit 截断）。
+        const numbered = typeof ledger.numberedHistory === 'function'
+          ? await ledger.numberedHistory(key)
+          : null;
+        if (!Array.isArray(numbered)) return null;
+        return numbered;
+      } catch (error) {
+        logger.debug?.(`[${name}] 新检测器读账本增量失败（按没有增量处理）: ${error?.message ?? error}`);
+        return null;
+      }
+    };
+
+    /**
+     * 按**序号**算本轮新增的账本条目（游标），顺带给出**全量条目**（算验收完成度用）。
+     *
+     * ★ 游标口径（t52 修）：按**序号**（追加位置，1 起），不用 `revision`
+     *   （那是**契约修订号** —— 非契约类写入全都带着同一个修订号 ⇒ 当游标会让
+     *   §7.2 的证据 ③④⑤ **永远判不出来**）。
+     * ★ 第一次跑**不算增量**：那一轮看到的是**历史**，不是本轮新增。
+     * ★ 不用条目数当增量：账本是**分片追加**的，`history(limit)` 可能被截断，
+     *   数长度会在截断时凭空多出「增量」（假证据比没证据更糟）。
+     * ★★ t84（F4）：游标**只在这一读真的用上了的时候**才推进 ——
+     *   读超时那次若也推进了游标，那一批条目就被跳过 ⇒ 证据 ③④⑤ 丢了。
+     *
+     * @param {string} key 会话 id。
+     * @param {Array<{ordinal: number, entry: any}>} numbered 带序号的条目。
+     * @returns {{delta: any[]|null, entries: any[]}} 本轮增量 + 全量条目。
+     */
+    const takeSentinelLedgerDelta = (key, numbered) => {
+      const state = sentinelLedgerMarks.get(key) ?? { mark: 0, established: false };
+      const mark = Number(state.mark ?? 0);
+      let maxOrdinal = mark;
+      const fresh = [];
+      const entries = [];
+      for (const one of Array.isArray(numbered) ? numbered : []) {
+        const ordinal = Number(one?.ordinal);
+        if (!Number.isFinite(ordinal)) continue;
+        if (ordinal > maxOrdinal) maxOrdinal = ordinal;
+        if (state.established === true && ordinal > mark) fresh.push(one?.entry);
+        entries.push(one?.entry);
+      }
+      sentinelLedgerMarks.set(key, { mark: maxOrdinal, established: true });
+      return { delta: fresh.length > 0 ? fresh : null, entries };
+    };
+
+    /**
+     * 读账本（**带上限**）：等不到就返回 undefined（调用方用缓存兜底）。
+     *
+     * ★ t84（F4）：这一读卡住时**不许**把这一轮也拖住 ——
+     *   超时 ⇒ 返回 undefined（调用方用上一轮的缓存），并标记「卡住了」；
+     *   下一轮**不等**（直接用缓存 + 后台补读）⇒ 最多只拖慢一轮。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {Promise<Array<{ordinal: number, entry: any}>|undefined>} 带序号的条目（超时/失败给 undefined）。
+     */
+    const readSentinelLedgerWithLimit = async (sessionId) => {
+      const key = String(sessionId ?? '');
+      if (sentinelLedgerStalled.has(key)) {
+        // ★ 上一轮卡住了 ⇒ 这一轮**不等**（用缓存判定），后台补一次读。
+        sentinelLedgerStalled.delete(key);
+        void refreshSentinelLedgerEntries(key);
+        return undefined;
+      }
+      const numbered = await withSentinelTimeout(
+        readSentinelLedgerDelta(key),
+        SENTINEL_LEDGER_READ_TIMEOUT_MS,
+        undefined,
+      );
+      if (!Array.isArray(numbered)) {
+        sentinelLedgerStalled.add(key);
+        logger.warn?.(
+          `[${name}] 新检测器读账本超时（${SENTINEL_LEDGER_READ_TIMEOUT_MS}ms）—— 这一轮用上一轮的缓存判定，审计照写`,
+        );
+        return undefined;
+      }
+      return numbered;
+    };
+
+    /**
+     * 后台补一次账本读（**只刷新条目与契约，不推进游标**）。
+     *
+     * ★ 为什么不动游标：游标推进 = 「这一批条目已经算过增量了」。
+     *   后台补读的那一批**这一轮还没用上** ⇒ 推进了就等于跳过它们 ⇒ 证据 ③④⑤ 丢了。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {Promise<void>}
+     */
+    const refreshSentinelLedgerEntries = async (sessionId) => {
+      try {
+        const key = String(sessionId ?? '');
+        const numbered = await readSentinelLedgerDelta(key);
+        if (!Array.isArray(numbered)) return;
+        const cached = sentinelLedgerSnapshots.get(key) ?? { delta: null, entries: [], contract: null };
+        sentinelLedgerSnapshots.set(key, {
+          delta: cached.delta,
+          entries: numbered.map((one) => one?.entry),
+          contract: cached.contract,
+        });
+      } catch (error) {
+        logger.debug?.(`[${name}] 新检测器后台补读账本失败（忽略）: ${error?.message ?? error}`);
+      }
+    };
+
+    /**
+     * 把契约里的验收条目摊平成**里程碑数组**（层2「终态」的输入）。
+     *
+     * ★ 形状与老哨兵那段**同一口径**（`{id, title, done}`）——
+     *   两处各算一份会漂，所以这里只抄**口径**（摊平规则），不改老那段。
+     *
+     * ★★ t84（F1）：完成度**按账本的 accept 记录算**（与面板同一把尺）。
+     *   病根（t63 真机实测）：验收完成只记在**账本的 accept 记录**上
+     *   （`accept.checked = true`），**契约的 acceptance 条目上没有 `done` 标志**
+     *   ⇒ 以前只读 `one?.done === true` ⇒ 喂给判定内核的 milestones 永远 `done=false`
+     *   ⇒ 层2「终态」在真机上**永远不触发**（实测：验收真的通过了，idle 行仍是 not-idle）。
+     *   ⇒ 现在按账本记录算：`reduceAcceptanceState`（**服务端那一份**，与面板逐条同口径）。
+     *   ★ 契约里声明的 `done` 仍作**兜底**：只有「账本里从没有 accept 记录碰过这一条」
+     *     时才用它（账本有记录时**以记录为准**，包括 `checked:false` 的撤销）。
+     *   ★ 已结案（`acceptance-closed`）的条目**不再作数** ⇒ 不进这一层（与面板同口径）。
+     *
+     * @param {any} contract 账本里的契约。
+     * @param {any[]} [entries] 账本条目（时间正序）。
+     * @returns {object[]} 里程碑数组。
+     */
+    const flattenSentinelMilestones = (contract, entries = null) => {
+      const out = [];
+      const list = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
+      // ★ 摊平口径与账本读侧一致（`acceptanceItems` 幂等：已摊平的再摊一次逐字相同）。
+      const items = acceptanceItems(list);
+      // ★ 按账本 accept 记录算完成度（与面板同口径）。
+      let state = null;
+      if (Array.isArray(entries) && entries.length > 0) {
+        try {
+          state = reduceAcceptanceState(entries, list);
+        } catch (error) {
+          logger.debug?.(`[${name}] 新检测器算验收完成度失败（按契约声明的 done 兜底）: ${error?.message ?? error}`);
+          state = null;
+        }
+      }
+      const touched = sentinelAcceptTitles(entries);
+      for (let index = 0; index < items.length; index += 1) {
+        const one = items[index] ?? {};
+        const stateItem = state?.items?.[index] ?? null;
+        if (stateItem?.closed === true) continue;
+        const subs = Array.isArray(one?.milestones) ? one.milestones : [];
+        if (subs.length === 0) {
+          const title = String(one?.title ?? '');
+          const checked = stateItem?.checked === true;
+          const declared = one?.done === true;
+          out.push({ title, done: checked || (declared && !touched.has(title)) });
+          continue;
+        }
+        for (const sub of subs) {
+          const hit = (stateItem?.milestones ?? []).find((one2) => String(one2?.id ?? '') === String(sub?.id ?? ''));
+          // ★ 里程碑级：账本有记录以记录为准（含 checked:false 的撤销）；
+          //   没有记录才回落契约里声明的 `done`。
+          out.push({
+            id: String(sub?.id ?? ''),
+            title: String(sub?.title ?? ''),
+            done: hit ? (hit.checked === true) : (sub?.done === true),
+          });
+        }
+      }
+      return out;
+    };
+
+    /**
+     * 账本里**被 accept 记录碰过**的验收条目标题（**文本即身份**，与面板同一把尺）。
+     *
+     * ★ 只用来判「这一条有没有被账本记录管过」——
+     *   管过就以账本为准（哪怕是撤销）；没管过才用契约里声明的 `done`。
+     *
+     * @param {any[]} entries 账本条目（时间正序）。
+     * @returns {Set<string>} 标题集合。
+     */
+    const sentinelAcceptTitles = (entries) => {
+      const out = new Set();
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (entry?.kind !== 'accept') continue;
+        const text = typeof entry?.accept?.text === 'string' ? entry.accept.text : '';
+        if (text !== '') out.add(text);
+      }
+      return out;
+    };
+
+    /**
+     * 回合收尾：跑一次新检测器（消息生命周期 + 四层空转），并把要注入的提醒记下来。
+     *
+     * ★ **每轮都跑**（不管有没有契约）—— 审计与消息状态不能因为「这个会话没声明目标」就断掉。
+     * ★ fail-open：任何异常只 debug，绝不影响这一轮（更不抛给宿主）。
+     * ★★ t84（F4）：**账本读有上限**（{@link SENTINEL_LEDGER_READ_TIMEOUT_MS}）——
+     *   真机上老账本读起来可能很慢，而**审计必须在这一轮里落盘**
+     *   （不许出现「账本已写、审计长期缺失」）⇒ 等不到就用上一轮的缓存，审计照写。
+     *   ★ 写审计的**时序**（离线对齐用）：审计行在 `agent/turn-stopping` 里**同步追加**
+     *   （`appendFileSync`，不排队、不批量），行的 `at` = **回合结束时刻**
+     *   ⇒ 按 `at` 对齐回合（不按文件末尾）。
+     *
+     * @param {any} payload 宿主事件负载。
+     * @param {string} sessionId 会话 id。
+     * @returns {Promise<void>}
+     */
+    const runSentinelTurnEnd = async (payload, sessionId) => {
+      try {
+        const runtime = getSentinelRuntime();
+        if (runtime === null) return;
+        // ① 先把运行层要同步读的两样东西备好（账本增量 / 里程碑）。
+        //    ★ 两样都**有上限**：账本读慢 ⇒ 这一轮用上一轮的缓存判定，审计照写。
+        const key = String(sessionId ?? '');
+        const [numbered, contractRead] = await Promise.all([
+          readSentinelLedgerWithLimit(key),
+          withSentinelTimeout(ledger.read(key), SENTINEL_LEDGER_READ_TIMEOUT_MS, undefined),
+        ]);
+        const cached = sentinelLedgerSnapshots.get(key) ?? null;
+        const snapshot = Array.isArray(numbered)
+          ? { ...takeSentinelLedgerDelta(key, numbered), contract: contractRead === undefined ? (cached?.contract ?? null) : contractRead }
+          : cached;
+        if (snapshot !== null) sentinelLedgerSnapshots.set(key, snapshot);
+        const contract = snapshot?.contract ?? null;
+        sentinelLedgerDelta = snapshot?.delta ?? null;
+        sentinelMilestones = flattenSentinelMilestones(contract, snapshot?.entries ?? null);
+        // ② 待答清单（**不注入也没关系**：运行层会按「反问即挂起」降级处理）。
+        let pendingQuestions = null;
+        try {
+          pendingQuestions = pendingQuestionsForJudge(sessionId);
+        } catch {
+          pendingQuestions = null;
+        }
+        // ③ 判定（运行层自己写审计；这里只关心「要不要注入」）。
+        const decision = runtime.onTurnEnd(payload, {
+          pendingQuestions,
+          // ★ 在跑的团队任务：本插件**不知道**（那是团队插件的事）。
+          //   传 null = 「不知道」⇒ 层1 只看派活类调用、层2 不因它误判终态（少判，不误判）。
+          pendingTasks: null,
+        });
+        if (!decision || typeof decision !== 'object') return;
+        const text = String(decision.text ?? '').trim();
+        if (decision.injected === true && text !== '') {
+          // ④ 记下来，下一个 pre-step 注入（与老哨兵「上一轮判完、下一轮开头念」同一时序）。
+          sentinelNoticePending.set(sessionId, text);
+          logger.info?.(`[${name}] 新检测器要注入一条提醒（kind=${String(decision.kind ?? '')}，下一个模型步注入）`);
+        } else {
+          sentinelNoticePending.delete(sessionId);
+        }
+      } catch (error) {
+        logger.debug?.(`[${name}] 新检测器回合收尾失败（fail-open，不影响这一轮）: ${error?.message ?? error}`);
+      }
+    };
+
+    // ── 把控制器注册给路由层（GET 读状态 / POST 切模式）──────────────────────
+    //   ★ 路由在 state-route.js，检测器在本文件 ⇒ 用一次注册递过去（与 setLocksReader 同款）。
+    try {
+      setSentinelController({
+        getMode: () => sentinelMode,
+        setMode: (next) => applySentinelMode(next),
+        readState: () => {
+          // ★ 只读快照：排障要能一眼看到「当前模式 + 状态目录 + 最近一轮的审计文件在不在」。
+          let auditExists = false;
+          try {
+            auditExists = fs.existsSync(path.join(diagnosticDir, 'sentinel', 'audit.jsonl'));
+          } catch {
+            auditExists = false;
+          }
+          return {
+            mode: sentinelMode,
+            stateDir: diagnosticDir,
+            sentinelDir: path.join(diagnosticDir, 'sentinel'),
+            auditExists,
+          };
+        },
+      });
+    } catch (error) {
+      logger.debug?.(`[${name}] 新检测器控制器注册失败（路由将报「未就绪」）: ${error?.message ?? error}`);
+    }
+
     const service = createGoalContractService(config, ledger);
 
     // ── ★★★ t84：自动目标卡 + 新想法队列（模型只抽取，代码做路由）────────────────
@@ -9919,6 +10427,21 @@ const rememberAction = (sessionId, execution) => {
           reason: `原生目标与看板契约的 objective 不一致（原生：${info?.native ?? ''} / 看板：${info?.board ?? ''}）`,
         });
       },
+      // ★★★ t31：检测模式热切换之后 → **走既有投影事件**通知面板（不再轮询）。
+      //   ★ 只发布、不判定：模式已经由 applySentinelMode 改好了，这里只是把「状态真变了」说出去。
+      //   ★ 发布失败只 debug（模式切换本身已经成功，不该因为通知不到而回滚）。
+      //   ★★ **这里不许写 `await`**：本回调位于 apply 的**挂载主链**上，
+      //     主链里一出现 await，fiber 就会 inactive，后面的 `ctx.inject` / `ctx.effect` 全部作废
+      //     （真机事故：热重载后四个目标工具与硬闸全都不在）。源码级守卫盯着这一条。
+      //     所以用 `void` + `.catch` 发出去 —— fire-and-forget，不阻塞挂载。
+      onSentinelModeChanged: (sessionId, mode) => {
+        logger.info?.(`[${name}] 检测模式已被用户切到 ${mode}（会话 ${sessionId}）`);
+        void Promise.resolve()
+          .then(() => publishGoalContractState(sessionId))
+          .catch((error) => {
+            logger.debug?.(`[${name}] 检测模式变更事件发布失败（不影响切换）: ${error?.message ?? error}`);
+          });
+      },
     });
 
     stage = 'done';
@@ -10007,6 +10530,44 @@ const rememberAction = (sessionId, execution) => {
                 // ★ next() 只调用一次（调用两次 = 宿主这一步跑两遍）。
                 // ★ 用 let：首句引导要往 decision.messages 里追加一条（下面会重新赋值）。
                 let decision = typeof next === 'function' ? await next() : undefined;
+                // ★★★ t31：新检测器 —— ① 用户消息进来（开回合 / 记用户话）；② 本模型步的注入权清零。
+                //   ★ 放在 `next()` **之后**、会话 id 判断**之前**：
+                //     喂给检测器的是**宿主原始事件**（它自己会取会话 id），
+                //     与老逻辑的 `sessionId === ''` 早退无关 —— 那一条是老爷子的降级口径，
+                //     不该连带把新检测器饿死。
+                //   ★ fail-open：检测器出错只 debug，绝不影响这一轮（更不影响老逻辑）。
+                try {
+                    const runtimeForStep = getSentinelRuntime();
+                    if (runtimeForStep !== null) {
+                        // ★★ 把 `next()` 的 decision **并进 payload** 再喂给检测器。
+                        //   为什么必须这么做：宿主的 `agent/pre-step` **payload 本身不带 messages**
+                        //   —— 这一轮的用户消息在 `await next()` 返回的 `decision.messages` 里。
+                        //   检测器读的是 `payload.decision.messages`（见 src/activity.js 的 userMessagesOf），
+                        //   不并进来它永远看不到用户说的话 ⇒ 一条提醒都判不出来（实测就是这个症状）。
+                        //   ★ 不直接改 `payload`（那是宿主的对象）：造一份**浅拷贝**传出去。
+                        const payloadForSentinel = {
+                            ...(payload && typeof payload === 'object' ? payload : {}),
+                            decision,
+                            messages: (decision && Array.isArray(decision.messages))
+                                ? decision.messages
+                                : (payload?.messages ?? []),
+                        };
+                        // ★★ t84（F3）：这一句**可能补记上一轮**（用户把模型打断了，
+                        //   宿主没发 turn-stopping ⇒ 那一轮没进审计/消息状态）。
+                        //   补记判出来的提醒**在这一轮就注入**（别等下一轮 ——
+                        //   用户打断模型的那一刻，最该被提醒的就是模型一声不吭的那一轮）。
+                        const backfilled = runtimeForStep.onUserMessage(payloadForSentinel);
+                        const backfillText = String(backfilled?.text ?? '').trim();
+                        if (backfilled?.injected === true && backfillText !== '') {
+                            sentinelNoticePending.set(String(backfilled.sessionId ?? ''), backfillText);
+                            logger.info?.(`[${name}] 新检测器补记了被用户打断的那一轮（提醒这一轮就注入）`);
+                        }
+                    }
+                    const sidForStep = sessionIdOf(payload);
+                    if (sidForStep !== '') sentinelStepInjection.delete(sidForStep);
+                } catch (error) {
+                    logger.debug?.(`[${name}] 新检测器采集用户消息失败（不影响这一轮）: ${error?.message ?? error}`);
+                }
                 try {
                     const sessionId = sessionIdOf(payload);
                     if (sessionId === '') return decision;
@@ -10535,9 +11096,60 @@ const rememberAction = (sessionId, execution) => {
                         }
                         const idleNote = takeIdleNotice(idleNoticePending, sessionId);
                         if (idleNote !== '') {
-                            decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(idleNote)] };
-                            logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                            // ★★★ t31：**mode=active 时老空转提示不注入**（新检测器接管提示通道）。
+                            //   ★ 注意 `takeIdleNotice` 是「取一次就删」—— 所以这里**先取后判**：
+                            //     即便不注入，这一条也已经被消费掉（不会在切回 legacy 后突然冒出一条旧提示）。
+                            //   ★★ **例外：「等你拍板」那条不受 mode 门控**。
+                            //     它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
+                            //     不是空转提示 —— 被吞掉的话，原生目标被 disarm 了却没人告诉模型为什么，
+                            //     等于把一个既有功能悄悄弄坏。判据就用文案本身（不改那条分支一个字节）。
+                            const keepLegacyNotice = idleNote === WAITING_HUMAN_STOP_MESSAGE;
+                            if (sentinelMode === DETECT_MODE_ACTIVE && !keepLegacyNotice) {
+                                logger.debug?.('[空转哨兵] 老提示不注入（新检测器 mode=active 接管提示通道）');
+                            } else if (canLegacyInject(sessionId)) {
+                                decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(idleNote)] };
+                                noteStepInjection(sessionId, 'legacy');
+                                logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                            }
                         }
+                    }
+                    // ── ★★★ t31：新检测器（sentinel）的提醒 ─────────────────────────
+                    //   ★ 时序：上一轮 turn-stopping 判出来 → 记进 `sentinelNoticePending`
+                    //     → **这一轮 pre-step** 注入（与老哨兵「上一轮判完、下一轮开头念」同一节奏）。
+                    //   ★ 位置：在「空转哨兵暂停提示」之后、「捕获提醒」之前 ——
+                    //     既不挤进捕获提醒那块（那里有源码级守卫守着「只许有一处注入调用」），
+                    //     也不排在其他短唤起之后。
+                    //   ★ **mode=legacy 时这里一个字都不注入**（新检测只写审计）；
+                    //     active 时老检测器那几条（捕获提醒 / 空转提示）在这里让路（见 `canInjectThisStep`）。
+                    try {
+                        if (sentinelMode !== DETECT_MODE_LEGACY) {
+                            const sentinelText = String(sentinelNoticePending.get(sessionId) ?? '').trim();
+                            if (sentinelText !== '') {
+                                // ★ 注入唯一性：同一个模型步只许有一个来源注入（谁先谁占）。
+                                if (canInjectThisStep(sessionId, 'sentinel')) {
+                                    sentinelNoticePending.delete(sessionId);
+                                    decision = {
+                                        ...decision,
+                                        messages: [...decision.messages, injectedSessionMessage(sentinelText)],
+                                    };
+                                    noteStepInjection(sessionId, 'sentinel');
+                                    // ★ 同时向运行层的**回合级注入门**登记：
+                                    //   老检测器若在本回合的后半段还想注入，`noteInjection` 会拒它。
+                                    try {
+                                        getSentinelRuntime()?.noteInjection?.(sessionId, 'sentinel');
+                                    } catch {
+                                        // 登记失败不影响这次注入（步级锁已经占住了）
+                                    }
+                                    logger.info?.(`[${name}] 新检测器提醒已注入（mode=${sentinelMode}）`);
+                                } else {
+                                    logger.debug?.(
+                                        `[${name}] 新检测器提醒让路（本步已由「${String(sentinelStepInjection.get(sessionId) ?? '')}」注入过）`,
+                                    );
+                                }
+                            }
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 新检测器提醒注入失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ★★ task-175：子代理被打断 ⇒ 主代理下一轮开工时念一句。
                     //   ★ 待办按**主代理会话 id**存 ⇒ 子代理自己的 pre-step 取不到（那是给模型的，不是给它的）。
@@ -10608,7 +11220,13 @@ const rememberAction = (sessionId, execution) => {
                         const captureText = captureQuotes.length > 0
                             ? captureMergedNoticeText(captureQuotes)
                             : String(captureStep.remind[0]?.text ?? '');
-                        if (captureText !== '') {
+                        // ★ **mode=active 时这里一个字都不注入**（t31：新检测器接管提醒通道）——
+                        //   但**仍然照常跑 `captureStore.step`**：它的去重与「未裁决自动流转」是
+                        //   台账侧的事，与「谁往会话里注入」是两件事（总纲要的是后者）。
+                        //   所以只是**注入那一句**被 mode 与注入唯一性挡住，判定/落账一个字没改。
+                        if (captureText !== ''
+                            && sentinelMode !== DETECT_MODE_ACTIVE
+                            && canLegacyInject(sessionId)) {
                             decision = {
                                 ...decision,
                                 messages: [
@@ -10616,7 +11234,10 @@ const rememberAction = (sessionId, execution) => {
                                     injectedSessionMessage(captureText),
                                 ],
                             };
+                            noteStepInjection(sessionId, 'legacy');
                             logger.info?.(`[${name}] 捕获提醒已注入：这一轮 ${captureQuotes.length} 句合并成 1 条消息，请模型按四条判据裁决`);
+                        } else if (captureText !== '' && sentinelMode === DETECT_MODE_ACTIVE) {
+                            logger.debug?.(`[${name}] 捕获提醒不注入（新检测器 mode=active 接管提醒通道）`);
                         }
                     } catch (error) {
                         logger.debug?.(`[${name}] 捕获提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
@@ -11354,6 +11975,17 @@ const rememberAction = (sessionId, execution) => {
              *   同时它留在 `apply` 作用域里，闭包变量照常可用。
              */
             async function runPreExecute(execution, next) {
+                // ★★★ t31：新检测器 —— 记「工具调用开始」（工具名 / 参数指纹 / 是否写类 / 是否派活）。
+                //   ★ 为什么放在**闸判断之前**：
+                //     ① 新检测要的是「这一轮到底动过什么手」，被闸拒掉的调用**也是一次尝试**
+                //        （记下来才能判「反复撞同一堵墙」）；
+                //     ② 它只读事件、不改任何判定，放最前面不影响下面任何一道闸。
+                //   ★ fail-open：检测器出错只 debug，绝不影响闸。
+                try {
+                    getSentinelRuntime()?.onToolCall(execution);
+                } catch (error) {
+                    logger.debug?.(`[${name}] 新检测器记工具调用失败（不影响闸）: ${error?.message ?? error}`);
+                }
                 // ★★ 2026-11-10 修 P0-5（用户报 session-554eb0b7：ack 完改目标还是被拦）：
                 //   `goal_ack` 的语义就是「我确认过这一轮用户的发言」，它本身就证明用户发过话。
                 //   但原来它只清「待对账」标记、**没设 userSpokeAt** ——
@@ -11894,6 +12526,15 @@ const rememberAction = (sessionId, execution) => {
         // ★ 成功的调用也要记：同一个工具失败之后又成功了 → 那次失败**不算欠账**。
         try {
             ctx.on('tools/result', (execution, result) => {
+                // ★★★ t31：新检测器 —— 记「工具调用结果」（成功与否 / 结果指纹 / 报错签名）。
+                //   ★ 放在最前面、且**先用 sessionId 早退之前**：检测器自己会取会话 id，
+                //     而老逻辑的 `sessionId === ''` 早退是老爷子的降级口径，不该连带饿死新检测器。
+                //   ★ fail-open：出错只 debug。
+                try {
+                    getSentinelRuntime()?.onToolCall(execution, result);
+                } catch (error) {
+                    logger.debug?.(`[${name}] 新检测器记工具结果失败（不影响这一轮）: ${error?.message ?? error}`);
+                }
                 try {
                     const sessionId = sessionIdOf(execution);
                     const tool = String(execution?.name ?? execution?.tool ?? '').trim();
@@ -12575,6 +13216,15 @@ const rememberAction = (sessionId, execution) => {
             }
 
             ctx.on('session/event', (session, event) => {
+                // ★★★ t31：新检测器 —— 记「模型正文」（只认 assistant/message；检测器自己会判）。
+                //   ★ 放在最前面：下面那些累积逻辑对形状有自己的要求（拿不到 sid 就早退），
+                //     新检测器不该被那些早退连带饿死。
+                //   ★ fail-open：出错只 debug。
+                try {
+                    getSentinelRuntime()?.onAssistantText(session, event);
+                } catch (error) {
+                    logger.debug?.(`[${name}] 新检测器记模型正文失败（不影响这一轮）: ${error?.message ?? error}`);
+                }
                 try {
                     if (event?.type !== 'assistant/message') return;
                     const sid = String(session?.id ?? '');
@@ -12717,6 +13367,20 @@ const rememberAction = (sessionId, execution) => {
                 const sessionId = sessionIdOf(payload);
                 // ★★ t15：**先取**（不删）本轮模型输出 —— 下面承诺捕获那段会把它 delete 掉。
                 const planSourceText = assistantBuffers.get(sessionId) ?? '';
+                // ★★★ t31（施工总纲 §5.2 / §7 / §8）：**新检测器先判**（每轮都跑，不管有没有契约）。
+                //   ★ 为什么在**这里**（handler 顶层）而不是下面那个 fire-and-forget 的 IIFE 里：
+                //     ① 顺序硬性（t28/detect-runtime 的接线契约）：**先 onTurnEnd，再决定老检测器要不要注入**。
+                //        「注入」发生在**下一个** pre-step，所以判定必须在这一轮 handler 里**跑完**，
+                //        不能挂在 void 的 IIFE 上 —— 否则下一个 pre-step 可能先跑，
+                //        提醒就会晚一轮（真机上表现为「前几天都好好的，偶尔漏一次」）。
+                //     ② 它自己整段 try/catch（fail-open），等它不会拖住回合、更不会抛。
+                //   ★ 每轮都跑（不管有没有契约）：审计要「每轮一行」，消息生命周期判的
+                //     「用户那句话处理了没有」也与有没有目标无关。
+                try {
+                    await runSentinelTurnEnd(payload, sessionId);
+                } catch (error) {
+                    logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响老判定）: ${error?.message ?? error}`);
+                }
                 // ★★ 空转哨兵（用户 2026-12-03 的设计）：每轮收尾判一次。
                 //   四条件同时成立才算：① 看里程碑进度；② 没有「不需人类拍板就能做」的未完成项；
                 //   ③ 剩下的全要人类拍板；④ 这一轮最后还在向用户提问。
@@ -12920,6 +13584,18 @@ const rememberAction = (sessionId, execution) => {
                             stopEnabled: idleStopEnabled,
                         });
                         idlePolicyStates.set(sessionId, policy.state);
+                        // ★★★ t31：**mode=active 时老空转这一侧不再注入、也不再拦**。
+                        //   施工总纲 §5.2「注入权唯一」+ 用户拍板「新检测直接切成默认」：
+                        //   active 下提示通道归新检测器，老的这一侧**只留审计**
+                        //   （上面的 idle-audit.jsonl 照写 —— 那是对比基线与排障要用的）。
+                        //   ★ 注意判定本身**一个字没改**（`judgeIdleTurn` / `decideIdleAction` 都是原样调用的），
+                        //     只把「动作」这一半关掉：不排队提示、不 disarm 原生目标、不写拦截异常。
+                        //     这正是任务书说的「老 idle-guard 判定可不跑或只记录，但不得注入」。
+                        if (sentinelMode === DETECT_MODE_ACTIVE) {
+                            logger?.debug?.('[空转哨兵] 老口径只记审计、不注入不拦（新检测器 mode=active 接管）'
+                                + '｜action=' + String(policy.action ?? '') + '｜' + String(policy.reason ?? ''));
+                            return;
+                        }
                         if (policy.action === 'hint' || policy.action === 'escalate') {
                             idleNoticePending.set(sessionId, policy.hintText);
                             logger?.info?.('[空转哨兵] ' + policy.action + '：' + policy.reason + '｜' + policy.hintText);

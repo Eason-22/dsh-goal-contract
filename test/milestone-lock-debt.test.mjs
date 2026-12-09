@@ -55,10 +55,18 @@ async function lockedSession(sessionId) {
     };
 }
 
+/**
+ * 连续被拒 N 次（每次都**换**一条证据）。
+ *
+ * ★ t95：补证次数只数「换了证据的真失败」—— 同一条证据原样再交会被「原样重交闸」
+ *   直接退回（不跑命令、不写 reject、不占次数）。所以要数到 N 次，就得交 N 条**不同**的证据。
+ *   第 1 次仍用传进来的那条（后面的用例常拿它当「原样重交」的对象）。
+ */
 async function rejectTimes(accept, exec, times, evidence = SAME_EVIDENCE) {
     const out = [];
     for (let i = 0; i < times; i += 1) {
-        out.push(await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence }, exec));
+        const one = i === 0 ? evidence : `${evidence}#${i + 1}`;
+        out.push(await accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence: one }, exec));
     }
     return out;
 }

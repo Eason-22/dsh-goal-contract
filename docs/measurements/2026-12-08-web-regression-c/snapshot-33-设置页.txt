@@ -1,0 +1,215 @@
+[p1 "声明目标契约并贴返回 — DeepSeek Harness" | space "goal-contract-sentinel-t90-web"(12): 1 managed, 0 untracked — p1* "声明目标契约并贴返回 — DeepSeek Harness"]
+root
+  container
+    container
+      container
+        button "新建会话" [ref=1]
+          svg_root
+          svg_root
+        button "收起侧边栏" [ref=2, loc=css:button[aria-label="收起侧边栏"]]
+          svg_root
+      button "新建会话" [ref=3]
+        container
+          svg_root
+          text "新会话"
+        text "Ctrl"
+        text "+"
+        text "Alt"
+        text "+"
+        text "N"
+      container
+        container "全局面板"
+          button "插件" [ref=4, loc=css:button[aria-label="插件"]]
+            svg_root
+            text "插件"
+          container
+            button "dsh-superagent" [ref=5, loc=css:button[aria-label="dsh-superagent"]]
+              svg_root
+              text "dsh-superagent"
+            button "从侧边栏取消固定dsh-superagent" [ref=6, loc=css:button[aria-label="从侧边栏取消固定dsh-superagent"]]
+              svg_root
+          container
+            button "自动化任务" [ref=7, loc=css:button[aria-label="自动化任务"]]
+              svg_root
+              text "自动化任务"
+            button "从侧边栏取消固定自动化任务" [ref=8, loc=css:button[aria-label="从侧边栏取消固定自动化任务"]]
+              svg_root
+          button "更多" [ref=9, loc=css:button[aria-label="更多"]]
+            svg_root
+            text "更多"
+        container
+          container
+            text "工作区"
+            button "搜索会话" [ref=10, loc=css:button[aria-label="搜索会话"]]
+              svg_root
+            container
+              button "视图选项" [ref=11, loc=css:button[aria-label="视图选项"]]
+                svg_root
+              button "添加工作区" [ref=12, loc=css:button[aria-label="添加工作区"]]
+                svg_root
+          tree "会话"
+            treeitem [ref=13, loc=role:treeitem[name="dsh-superagent"]]
+              svg_root
+              text "dsh-superagent"
+            container
+              treeitem [ref=14, loc=role:treeitem[name="test"]]
+                svg_root
+                text "test"
+              treeitem [ref=63]
+                text "声明目标契约并贴返回"
+                text "待审批"
+              treeitem [ref=15, loc=role:treeitem[name="声明 t87d4 终端目标 15分钟"]]
+                text "声明 t87d4 终端目标"
+                text "15分钟"
+              treeitem [ref=16, loc=role:treeitem[name="重复执行失败命令四次 19分钟"]]
+                text "重复执行失败命令四次"
+                text "19分钟"
+              treeitem [ref=17, loc=role:treeitem[name="声明目标并验证 node 版本 51分钟"]]
+                text "声明目标并验证 node 版本"
+                text "51分钟"
+              treeitem [ref=18, loc=role:treeitem[name="四次重复执行命令验证 58分钟"]]
+                text "四次重复执行命令验证"
+                text "58分钟"
+              treeitem [ref=19]
+                text "连续四次执行相同命令"
+                text "待回答"
+              button [ref=20, loc=role:button[name="展开其余 97 个会话"]]
+                text "展开其余 97 个会话"
+            treeitem [ref=21, loc=role:treeitem[name="mini-hr"]]
+              svg_root
+              text "mini-hr"
+      container
+        button "收工关机：等所有会话收工后关机" [ref=22, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+          text "收工关机"
+        button "账号菜单" [ref=23, loc=css:button[aria-label="账号菜单"]]
+          image
+          text "E.C"
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=75]
+                text "声明目标契约并贴返回"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=76, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=77, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=64, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=78, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=79, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=80, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=81, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container [ref=82]
+        container
+          container
+            button "返回目标面板" [ref=149, loc=css:button[aria-label="返回目标面板"]]
+              text "← 返回"
+            container
+              heading
+                text "设置"
+              text "二审用哪种审法、用哪个模型，以及轮次控制。改完点各卡片里的「保存」。"
+          container
+            container
+              container
+                heading
+                  text "二审"
+                  text "只记录、不拦截"
+                paragraph
+                  text "对账、验收、越界检查。给漂移软信号做一次模型复核，复核结论不拦任何动作。"
+              container
+                container
+                  text "怎么审"
+                  radiogroup "审法（二选一）"
+                    radiobutton [ref=150]
+                      text "只用代码核对"
+                      text "验收只看命令退出码、文件里有没有这段字、账本记录，一个模型都不调。"
+                    radiobutton [ref=151]
+                      container
+                        text "加上大模型复核"
+                        text "当前使用"
+                      text "机器核对完，再让大模型判一次语义。更准，但每次验收会多花几十秒。每次大约 1,100–1,800 token（按模型定价折算），不再是个黑盒。"
+                container
+                  text "主模型"
+                  container
+                    combobox [ref=152]
+                      text "deepseek-account"
+                    combobox [ref=153]
+                      text "deepseek-flash"
+                    combobox [ref=154]
+                      text "默认"
+                text "服务商 · 模型 · 思考强度"
+                container
+                  text "兜底模型"
+                  container
+                    combobox [ref=155]
+                      text "deepseek-account"
+                    combobox [ref=156]
+                      text "deepseek-flash"
+                    combobox [ref=157]
+                      text "默认"
+                text "主模型不可用时顶上。也是服务商 · 模型 · 思考强度"
+                container
+                  text "超时"
+                  spinbutton [ref=158]
+                    text "120"
+                  text "秒（单次复核最多等多久）"
+                  button [ref=159]
+                    text "保存"
+                text "二审只记录、不拦截：它给漂移软信号做一次模型复核，复核结论不拦任何动作。"
+            container
+              heading
+                text "抽取模型"
+                text "独立功能"
+              text "抽取模型今天负责四件事：把用户这一轮的话归到某条验收条上（自动目标卡）、判断用户这句话是不是在回答某条挂起的问题、判断这条发言算不算「没达到预期」（轮次控制的软提示）、判断这一轮是不是空转（空转哨兵）。承诺与尾巴的自动记账是纯代码，不走这个模型；验收与审批的二审复核走的是「二审」那一组模型。"
+              container
+                text "来源"
+                container
+                  combobox [ref=160]
+                    text "DSH 已配置模型"
+                  combobox [ref=161]
+                    text "deepseek-account"
+                  combobox [ref=162]
+                    text "deepseek-flash"
+                  combobox [ref=163]
+                    text "默认"
+                text "来源 · 服务商 · 模型 · 思考强度"
+              button [ref=164]
+                text "保存"
+            container
+              container
+                heading
+                  text "轮次控制"
+                checkbox [ref=165]
+              text "同一个问题反复没进展就触发「拦截」。"
+              container
+                text "软提示"
+                text "不拦"
+              text "只加一句提醒，不阻止任何动作"
+              container
+                container
+                  text "用户驳回几次后提醒"
+                  text "由抽取模型判断，不靠关键词"
+                combobox [ref=166]
+                  text "3 次"
+        container
+          text "等待审批"
+          group "审批详情" [ref=136]
+            text "允许本次操作使用 danger-full-access 权限：plugin_manager {"action":"list_plugins","limit":50}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox."
+          container
+            button [ref=137, loc=role:button[name="拒绝"]]
+              text "拒绝"
+            button [ref=138, loc=role:button[name="允许一次"]]
+              text "允许一次"
