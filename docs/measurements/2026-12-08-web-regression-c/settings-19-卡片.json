@@ -1,0 +1,18 @@
+{
+  "cards": [
+    "二审",
+    "抽取模型",
+    "轮次控制",
+    "检测器",
+    "空转拦截"
+  ],
+  "detector": "检测器\n当前模式：新判定\n新判定：消息处理与空转按新规则判；勾不上会给出诊断与三个下一步。\n切到老判定\n等待审批\n允许本次操作使用 danger-full-access 权限：plugin_manager {\"action\":\"list_plugins\",\"limit\":50}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox.\n拒绝",
+  "idle": "空转拦截\n拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。\n第2/3轮提示，第4轮拦截\n第3/4轮提示，第5轮拦截\n第4/5轮提示，第6轮拦截\n第3轮起每轮提示，不拦截\n保存\n检测器\n当前模式：新判定\n新判定：消息处理与空转按新规则判；勾不上会给出诊断与三个下一步。\n切到老判定\n等待审批\n允许本次操作使用 danger-full-access 权限：plugin_manager {\"action\":\"list_plugins\",\"limit\":50}. Profile changes persist across sessions; installed Host code runs outside the workspace sandb",
+  "headings": [
+    "设置",
+    "二审只记录、不拦截",
+    "抽取模型独立功能",
+    "轮次控制",
+    "检测器"
+  ]
+}

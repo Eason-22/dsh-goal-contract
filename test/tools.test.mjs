@@ -1767,9 +1767,11 @@ test('★ 行为：同一条里程碑补证 2 次仍不过 → 换一条新证�
   await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
 
   // 第 1、2 次：正常被拒（每次都落一条 reject）
+  // ★ t95：两次用**不同**的证据 —— 补证次数只数「换了证据的真失败」；
+  //   同一条证据原样再交会被「原样重交闸」直接退回（不跑命令、不占次数）。
   const first = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(first.ok, false);
-  const second = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
+  const second = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node -v' }, EXEC);
   assert.equal(second.ok, false);
 
   // 第 3 次：换一条**不同**的证据 → 照常执行 + 二审，只是如实标「已经补证很多次」
@@ -1918,7 +1920,9 @@ test('★ 行为：升级状态不该被永久锁死 —— 中间发生过任�
   assert.equal(revoked.ok, true);
 
   // 再被拒 1 次：计数应该从 0 重新开始，所以这次仍然是「第 1 次」，不该被挡
-  const second = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
+  // ★ t95：这条用**不同**的证据 —— 「撤销之后重新算」与「原样重交闸」是两件事，
+  //   这里测的是前者（撤销后计数清零）。
+  const second = await named('goal_item').execute({ action: 'accept', index: 1, evidence: 'node -v' }, EXEC);
   assert.equal(second.ok, false);
   assert.match(second.message, /第 1 次被拒/u, '★ 计数必须从「撤销」之后重新算，不能累计');
   assert.equal(second.escalated, undefined, '★ 中间介入过就不该被判为「已到阈值」');

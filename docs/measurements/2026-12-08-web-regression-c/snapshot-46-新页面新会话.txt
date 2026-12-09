@@ -1,0 +1,137 @@
+[p2 "DeepSeek Harness" | space "goal-contract-sentinel-t90-web"(12): 2 managed, 0 untracked — p1 "声明目标契约并贴返回 — DeepSeek Harness", p2* "DeepSeek Harness"]
+root
+  container
+    container
+      container
+        button "新建会话" [ref=1]
+          svg_root
+          svg_root
+        button "收起侧边栏" [ref=2, loc=css:button[aria-label="收起侧边栏"]]
+          svg_root
+      button "新建会话" [ref=3]
+        container
+          svg_root
+          text "新会话"
+        text "Ctrl"
+        text "+"
+        text "Alt"
+        text "+"
+        text "N"
+      container
+        container "全局面板"
+          button "插件" [ref=4, loc=css:button[aria-label="插件"]]
+            svg_root
+            text "插件"
+          container
+            button "dsh-superagent" [ref=5, loc=css:button[aria-label="dsh-superagent"]]
+              svg_root
+              text "dsh-superagent"
+            button "从侧边栏取消固定dsh-superagent" [ref=6, loc=css:button[aria-label="从侧边栏取消固定dsh-superagent"]]
+              svg_root
+          container
+            button "自动化任务" [ref=7, loc=css:button[aria-label="自动化任务"]]
+              svg_root
+              text "自动化任务"
+            button "从侧边栏取消固定自动化任务" [ref=8, loc=css:button[aria-label="从侧边栏取消固定自动化任务"]]
+              svg_root
+          button "更多" [ref=9, loc=css:button[aria-label="更多"]]
+            svg_root
+            text "更多"
+        container
+          container
+            text "工作区"
+            button "搜索会话" [ref=10, loc=css:button[aria-label="搜索会话"]]
+              svg_root
+            container
+              button "视图选项" [ref=11, loc=css:button[aria-label="视图选项"]]
+                svg_root
+              button "添加工作区" [ref=12, loc=css:button[aria-label="添加工作区"]]
+                svg_root
+          tree "会话"
+            treeitem [ref=13, loc=role:treeitem[name="dsh-superagent"]]
+              svg_root
+              text "dsh-superagent"
+            container
+              treeitem [ref=14, loc=role:treeitem[name="test"]]
+                svg_root
+                text "test"
+              treeitem [ref=62, loc=role:treeitem[name="新会话"]]
+                text "新会话"
+              treeitem [ref=15]
+                text "声明目标契约并贴返回"
+                text "待审批"
+              treeitem [ref=16, loc=role:treeitem[name="声明 t87d4 终端目标 23分钟"]]
+                text "声明 t87d4 终端目标"
+                text "23分钟"
+              treeitem [ref=17, loc=role:treeitem[name="重复执行失败命令四次 27分钟"]]
+                text "重复执行失败命令四次"
+                text "27分钟"
+              treeitem [ref=18, loc=role:treeitem[name="声明目标并验证 node 版本 59分钟"]]
+                text "声明目标并验证 node 版本"
+                text "59分钟"
+              treeitem [ref=19, loc=role:treeitem[name="四次重复执行命令验证 1小时"]]
+                text "四次重复执行命令验证"
+                text "1小时"
+              treeitem [ref=20]
+                text "连续四次执行相同命令"
+                text "待回答"
+              button [ref=21, loc=role:button[name="展开其余 97 个会话"]]
+                text "展开其余 97 个会话"
+            treeitem [ref=22, loc=role:treeitem[name="mini-hr"]]
+              svg_root
+              text "mini-hr"
+      container
+        button "收工关机：等所有会话收工后关机" [ref=23, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+          text "收工关机"
+        button "账号菜单" [ref=24, loc=css:button[aria-label="账号菜单"]]
+          image
+          text "E.C"
+    container
+      button "打开右侧边栏" [ref=63, loc=css:button[aria-label="打开右侧边栏"]]
+        svg_root
+      container
+        canvas
+        container
+          container
+            svg_root
+            container
+              text "探索未至之境"
+              text "预览版"
+          container
+            button "选择工作区" [ref=64, loc=css:button[aria-label="选择工作区"]]
+              svg_root
+              text "test"
+              svg_root
+            button "选择新任务使用的 Agent 预设" [ref=65]
+              svg_root
+              text "标准模式"
+              svg_root
+          container
+            container
+              button "未创建目标：本会话还没有目标或里程碑，先在「目标契约」里声明目标，再回来开启同步" [ref=66]
+                svg_root
+                text "未创建目标"
+              text "本会话还没有目标：先在「目标契约」页签里声明目标和里程碑，再回来点这个按钮开启同步。"
+            button "待答问题（已全部回答）" [ref=67, loc=css:button[aria-label="待答问题（已全部回答）"]]
+              svg_root
+              text "提问"
+          container [ref=68]
+            container
+              textfield "描述你想要构建的内容, / 调用指令, @ 文件或对话" [ref=69, loc=role:textbox[name="描述你想要构建的内容, / 调用指令, @ 文件或对话"]]
+              text "描述你想要构建的内容, / 调用指令, @ 文件或对话"
+            container
+              container
+                button "添加文件或调用指令" [ref=70, loc=css:button[aria-label="添加文件或调用指令"]]
+                  svg_root
+                button "访问模式，当前：工作区内修改" [ref=71, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                  svg_root
+                  text "工作区内修改"
+                  svg_root
+              container
+                button "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low" [ref=72, loc=css:button[aria-label="选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low"]]
+                  text "DeepSeek V4.1 Flash"
+                  text "Low"
+                  svg_root
+                button "发送消息" [ref=73, loc=css:button[aria-label="发送消息"]]
+                  svg_root

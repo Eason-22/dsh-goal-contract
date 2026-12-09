@@ -1,0 +1,15 @@
+ElementResolutionError: page.click timed out after 3014ms: Selector [aria-label="发送消息"] matched 0 elements
+    at #retryElementAction (file:///C:/Program%20Files/Citro%20Labs/ego%20lite/Application/0.6.4.31/[eval1]:20580:27)
+    at async #withPage.sessionTimeoutMs.sessionTimeoutMs (file:///C:/Program%20Files/Citro%20Labs/ego%20lite/Application/0.6.4.31/[eval1]:20672:29)
+    at async file:///C:/Program%20Files/Citro%20Labs/ego%20lite/Application/0.6.4.31/[eval1]:17798:28
+[ego-browser:notice] Ego Lite update is available (current 0.6.4.31). Finish the current browser task, then ask the user before running `ego-browser upgrade`; re-read the ego-browser Skill afterward.
+=== A. 打开侧边栏 ===
+=== 侧栏 === {
+ "hasDebt": false,
+ "hasWaive": false,
+ "buttons": []
+}
+=== 侧栏错误条 === []
+=== B. goal_ask ===
+
+ego's nodejs process exited with code 1.

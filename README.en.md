@@ -2,7 +2,7 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.3.1
+Current version: 0.4.0
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 
@@ -180,6 +180,50 @@ These tools are for the AI to use; you normally don't call them by hand — what
 - When you come back, the **bell in the row above the input box** lights up with a badge (one per pending question); clicking it opens a **right-side drawer**: the list of questions on the left, the current one's details on the right, every question has options and a note box, and you submit when you're done.
 - After you submit, the answer **goes straight to the model and wakes it up** (the message carries the original question text, so it won't forget what it asked), and that message also shows up in the conversation.
 - Pending questions are **kept forever, with no expiry** — leaving one overnight is a normal need, it won't be cleared away.
+
+## What you see when a check can't be ticked
+
+When an acceptance is rejected, the panel's "what to do next" column gives every rejected acceptance item or milestone **one diagnosis line** (not just "evidence did not pass"):
+
+| What you see | What it means |
+|---|---|
+| A **category badge** | which kind of rejection this is: environment failure / brittle evidence / evidence doesn't match the conclusion / standard too hard / genuinely not done / reviewer didn't review / verbatim resubmit / standard was changed / can't tell |
+| **One sentence saying why**, in plain words | e.g. "the command didn't run — that's an environment problem, not unfinished work." |
+| **Three next steps** | each with a **real tool name and parameter hints**: fix it / reword it / waive it / file a deviation |
+
+- On a genuine failure **not one of the next steps contains the word "tick"** — it never nudges you to sign off on unfinished work.
+- Categories and next steps come from the **same source as the server** (11 categories × 3 actions = 33 identical entries).
+- At declaration time you also get a **falsifiable preflight**: a criterion that bundles several things, one written as an implementation detail, or one that cannot be proven is called out on the spot with a concrete rewrite — **advice only, it never blocks you**.
+
+## The "Detector" switch in settings
+
+Settings has a **"检测器" (Detector) card**, alongside the reviewer / extraction model / round control cards:
+
+- it shows the current mode — **新判定** (new) or **老判定** (legacy) — with a one-line explanation;
+- one button switches between them (written to disk **before** it takes effect, and it survives a restart);
+- **only you can turn it off** — there is no automatic switch or auto-disable anywhere in the code;
+- when a switch fails it says why (cross-origin / illegal mode / write failure / unreachable) and says "this switch did not take effect" rather than pretending to have succeeded.
+
+## Falling back to the old detection
+
+The new rules are the default, but **falling back is available whenever you want it, and reversible**:
+
+1. Settings → the "检测器" card → click `切到老判定`;
+2. it takes effect immediately and **survives a restart** (the mode is written to the plugin's own state directory);
+3. while in legacy mode the new detector **only records an audit trail and injects nothing** — the old prompts behave as before;
+4. click `切到新判定` whenever you want the new behaviour back.
+
+In both modes **at most one source injects at a time** — the new and old reminders never both land in the same turn.
+
+## Deviation records (the official exit when the criterion itself is wrong)
+
+When re-supplementation hits its limit, the plugin **files a formal deviation record**:
+
+- it is visible in the panel's "outstanding items" column: **reason + status (awaiting review / reviewed / closed) + deadline**; expanding shows the compensating evidence and the deadline, and overdue ones are flagged in red;
+- it is **only a record**: it never ticks an acceptance, **never counts as done**, never consumes a re-supply attempt, and never changes your contract;
+- if you later supply passing evidence, the record **closes automatically** (no open record left contradicting reality).
+
+★ This round's measured readings and **three unproven items** (waiting layer — missing environment; the debt "don't pursue this" control — not mounted in this web layout; the first-run guide card — `seen:true`, false premise) are in [`docs/measurements/2026-12-08-sentinel-v2-final.md`](./docs/measurements/2026-12-08-sentinel-v2-final.md); **the desktop client was not tested this round** — every real-machine reading comes from the WSL-hosted web instance ⇒ **web readings do not represent the desktop**.
 
 ## Configuration options
 

@@ -1,0 +1,1099 @@
+/**
+ * 检测运行层（`src/detect-runtime.js`）的单测。
+ *
+ * ★ 覆盖 t28 契约的六条：
+ *   ① active 模式产出注入文本；legacy 模式只写审计不注入；同一时刻最多一个来源注入；
+ *   ② 审计每次判定一行、字段齐全、写失败只 warn；
+ *   ③ 状态只落 `<stateDir>/sentinel/`，**ledger 未被写**；
+ *   ④ 异常 fail-open（ledgerRead 抛、payload 是垃圾，都不许抛）；
+ *   ⑤ 去重持久化（同一句原话 30 分钟内跨 runtime 实例不重复）；
+ *   ⑥ 模式只读（没有改模式的接口）。
+ *
+ * ★ 测试**全部用临时目录**：任何一条用例都不许碰真状态目录
+ *   （插件状态目录里有老账本与老检测的状态，写坏一次要人工修）。
+ * ★ `now` 一律注入固定时刻 ⇒ 同输入同输出，去重窗口可以精确验。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import {
+    DETECT_ACTION_INJECT,
+    DETECT_ACTION_NONE,
+    DETECT_ACTION_SKIP,
+    DETECT_KIND_IDLE,
+    DETECT_KIND_MESSAGE,
+    DETECT_MODE_ACTIVE,
+    DETECT_MODE_LEGACY,
+    INJECT_SOURCE_LEGACY,
+    INJECT_SOURCE_SENTINEL,
+    buildIdleV2Rounds,
+    createDetectRuntime,
+    encodeFingerprintToken,
+    // ★ t84（F4）：账本读的超时兜底。
+    withSentinelTimeout,
+} from '../src/detect-runtime.js';
+
+const NOW = 1_700_000_000_000;
+const RHYTHM = 'r3-hint2-stop5';
+
+/** 收集 warn 的静默 logger（断言「写失败只 warn」要用）。 */
+function makeLogger() {
+    const warns = [];
+    return {
+        warns,
+        logger: {
+            debug() {},
+            info() {},
+            warn(...args) { warns.push(args.join(' ')); },
+            error() {},
+        },
+    };
+}
+
+/** 造一个临时状态目录（用完不用管：OS 临时目录）。 */
+function tempDir(tag) {
+    return fs.mkdtempSync(path.join(os.tmpdir(), 'goal-sentinel-' + tag + '-'));
+}
+
+/** 造一个 `agent/pre-step` 负载（决策里带一条用户消息）。 */
+function preStep(sessionId, quote, turn = 7) {
+    // ★ 原话为空 ⇒ **不带用户消息**（那是「这一轮没人说话」= 自说自话的场景）。
+    //   带一条空内容的 user 消息会被采集层当成「有用户输入」⇒ 判定口径就变了。
+    const messages = quote === '' ? [] : [{ role: 'user', content: quote }];
+    return { sessionId, turn, decision: { messages } };
+}
+
+/** 造一个 `agent/turn-stopping` 负载。 */
+function turnStopping(sessionId, turn = 7) {
+    return { sessionId, turn: { id: String(turn) } };
+}
+
+/** 造一个 `session/event` 的 assistant/message 事件。 */
+function assistantEvent(text, turn = 7) {
+    return { type: 'assistant/message', data: { turn, message: { content: [{ text }] } } };
+}
+
+/** 造一个运行层（默认 active + 固定档位 + 静默 logger）。 */
+function makeRuntime(over = {}) {
+    const { warns, logger } = makeLogger();
+    const stateDir = over.stateDir ?? tempDir('rt');
+    const runtime = createDetectRuntime({
+        stateDir,
+        mode: DETECT_MODE_ACTIVE,
+        now: () => NOW,
+        logger,
+        rhythm: RHYTHM,
+        idleEnabled: false, // 默认定住：消息用例不许被空转提示搅和
+        ...over,
+    });
+    return { runtime, stateDir, warns, logger };
+}
+
+/** 读审计文件，返回解析后的行数组。 */
+function readAudit(stateDir) {
+    const file = path.join(stateDir, 'sentinel', 'audit.jsonl');
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line));
+}
+
+/**
+ * 跑一个**真的能走到空转提示**的场景（层3「连续自说自话」那条路）。
+ *
+ * ★ 为什么单独造这个 helper：验收要求「注入门在消息提醒与空转提示**两条路**上
+ *   都成立」，而空转那条路要走满「连续几轮没进展」才触发 —— 手工拼容易写歪。
+ *   这里的配方是实测能稳定走到提示的那一条：
+ *   ① 第 1 回合：用户发话 + 模型正文回答 ⇒ 这一句**已处理**（不产生消息提醒）；
+ *   ② 之后几回合：**没有新用户消息**（自说自话）+ 同一个**失败**的工具调用
+ *      ⇒ 层3「同一动作→同一报错反复」+「连续自说自话」⇒ 判空转 ⇒ 老节奏给提示。
+ *
+ * @param {object} runtime 运行层。
+ * @param {(turnNo: number) => void} [beforeTurnEnd] 每回合结束前的钩子（用来抢注入门）。
+ * @returns {object|null} 空转提示**真的产出来了**的那一回合的判定结果（没走到给 null）。
+ */
+function driveIdleHint(runtime, beforeTurnEnd) {
+    // ① 用户发话 + 模型回答 ⇒ 已处理（这一回合没有消息提醒）
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三', 1));
+    runtime.onAssistantText({ id: 's1' }, assistantEvent('已经发完了。', 1));
+    runtime.onTurnEnd(turnStopping('s1', 1));
+
+    // ② 之后几回合：没有新用户消息（自说自话）+ 同一个失败工具 ⇒ 判空转
+    for (let turnNo = 2; turnNo <= 8; turnNo += 1) {
+        runtime.onUserMessage(preStep('s1', '', turnNo));
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
+            { content: '同样的报错', isError: true },
+        );
+        if (typeof beforeTurnEnd === 'function') beforeTurnEnd(turnNo);
+        const decision = runtime.onTurnEnd(turnStopping('s1', turnNo));
+        // ★ 判据用「**提示产出来了**」（`idle.hintText`），不是「注入成功了」——
+        //   门挡住注入的那条用例要验的正是「提示有、但没注入」。
+        if (String(decision.idle?.hintText ?? '') !== '') return decision;
+    }
+    return null;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 一、编码器与适配器（纯函数）
+// ════════════════════════════════════════════════════════════════════════════
+
+test('编码器：结果只有小写字母（数字归一化不会碰它）', () => {
+    const out = encodeFingerprintToken('u-1a2b3c-42');
+    assert.ok(/^[a-z]+$/.test(out), '编码结果必须只有小写字母：' + out);
+});
+
+test('编码器：单射 —— 不同指纹不会撞成同一个键（对 ASCII 指纹成立）', () => {
+    const a = encodeFingerprintToken('u-abc-1');
+    const b = encodeFingerprintToken('u-abd-1');
+    const c = encodeFingerprintToken('a-abc-2');
+    assert.notEqual(a, b);
+    assert.notEqual(a, c);
+    assert.notEqual(b, c);
+    // 空值也给一个稳定结果
+    assert.equal(encodeFingerprintToken(null), '');
+    assert.equal(encodeFingerprintToken(undefined), '');
+});
+
+test('编码器：「单射」只对 ASCII 指纹成立（非 ASCII 会撞，如实钉住）', () => {
+    // ★ 编码是 `charCode % 676` ⇒ 码点相差 676 的倍数的两个字符会撞。
+    //   活动指纹全是 ASCII（u-/h-/a-/r- 开头的十六进制串）⇒ 实际不受影响；
+    //   但这条断言**不能**写成「任何字符串都不撞」（那是假的）。
+    const zh = String.fromCharCode(0x4e00);
+    const zhPlus676 = String.fromCharCode(0x4e00 + 676);
+    assert.equal(
+        encodeFingerprintToken(zh),
+        encodeFingerprintToken(zhPlus676),
+        '非 ASCII 确实会撞（这是已知口径损失，不是 bug）',
+    );
+    // 对照：ASCII 指纹不撞
+    assert.notEqual(encodeFingerprintToken('u-abc-1'), encodeFingerprintToken('u-abc-2'));
+});
+
+test('适配器：活动回合 → idle-v2 round（calls/results 按 callId 对齐）', () => {
+    const turns = [{
+        turnNo: 3,
+        startedAt: NOW - 1000,
+        userMessages: [{ fingerprint: 'u-1-5' }],
+        bodyChars: 12,
+        bodyInjected: false,
+        bodyFingerprint: 'h-abc-12',
+        tools: [
+            { tool: 'ops_grep', argsFingerprint: 'a-x-9', ok: true, resultFingerprint: 'r-y-30', wrote: false, dispatched: false },
+            { tool: 'write', argsFingerprint: 'a-z-20', ok: null, resultFingerprint: '', wrote: true, dispatched: false },
+        ],
+    }];
+    const rounds = buildIdleV2Rounds(turns);
+    // ★★ t84（F2）：一个活动回合**拆成多轮** —— 每个工具调用一轮 + 一轮正文。
+    //   （层3 的「同一动作→同一观察 4 次」是**按不同轮次**计的：
+    //    以前一回合只成一轮 ⇒ 真机那 4 次失败调用全挤在一轮里 ⇒ 只能算 1 次 ⇒ 层3 永远打不中。）
+    assert.equal(rounds.length, 3, '两个工具调用 + 一轮正文 = 三轮');
+    const round = rounds[0];
+    assert.equal(round.turn, 3);
+    assert.equal(round.userInput, true);
+    assert.equal(round.calls.length, 1, '每个工具调用各自一轮');
+    assert.equal(round.results.length, 1, '只有拿到结果的那条才进 results');
+    assert.equal(round.calls[0].callId, round.results[0].callId, 'callId 必须对齐');
+    assert.equal(round.calls[0].name, 'ops_grep');
+    // 编码后的参数里没有数字 ⇒ idle-v2 的数字归一化不会改变它
+    assert.ok(/^[a-z]*$/.test(round.calls[0].args));
+    // ★ 第二个工具调用各自一轮（没拿到结果 ⇒ 没有 result）。
+    assert.equal(rounds[1].calls.length, 1);
+    assert.equal(rounds[1].calls[0].name, 'write');
+    assert.equal(rounds[1].results.length, 0);
+    // ★ 正文轮：没有工具调用 ⇒ 推进标记按「用户输入 + 正文」算。
+    assert.equal(rounds[2].calls.length, 0);
+    assert.equal(rounds[2].advance, true);
+});
+
+test('适配器：同一用户轮内的多个模型步 ⇒ 同一个 userTurn（层3 的分组键）', () => {
+    // ★★ t84（F2）：真机上「一个用户回合里连做 4 次同一件失败的事」=
+    //   **一个活动回合里的 4 个工具调用** ⇒ 拆出来的 4 轮必须落在**同一个用户轮**里，
+    //   否则层3 的分组每组只有 1 轮 ⇒ 真机上永远打不中。
+    const rounds = buildIdleV2Rounds([{
+        turnId: 'turn-7',
+        turnNo: 7,
+        startedAt: NOW,
+        userMessages: [{ fingerprint: 'u-1-5' }],
+        tools: [
+            { tool: 'ops_bash', argsFingerprint: 'a-1', ok: false, errorSignature: 'e-1', wrote: false, dispatched: false },
+            { tool: 'ops_bash', argsFingerprint: 'a-1', ok: false, errorSignature: 'e-1', wrote: false, dispatched: false },
+            { tool: 'ops_bash', argsFingerprint: 'a-1', ok: false, errorSignature: 'e-1', wrote: false, dispatched: false },
+            { tool: 'ops_bash', argsFingerprint: 'a-1', ok: false, errorSignature: 'e-1', wrote: false, dispatched: false },
+        ],
+    }]);
+    assert.equal(rounds.length, 4, '四个工具调用 = 四轮（没有正文就不额外造正文轮）');
+    const groups = new Set(rounds.map((one) => one.userTurn));
+    assert.equal(groups.size, 1, '★ 同一活动回合拆出来的轮必须共用一个 userTurn（实际 ' + [...groups].join(',') + '）');
+    assert.equal(rounds[0].userTurn, 'turn-7');
+    // ★ 四次同一失败 ⇒ 四轮都是「无推进」（层4 的燃烧率不再恒 0）。
+    for (const one of rounds) assert.equal(one.advance, false, '失败的调用不算推进');
+});
+
+test('适配器：没有用户输入的回合沿用上一个用户轮（自说自话仍算同一组）', () => {
+    const rounds = buildIdleV2Rounds([
+        { turnId: 't1', turnNo: 1, startedAt: NOW, userMessages: [{ fingerprint: 'u-1' }], tools: [] },
+        { turnId: 't2', turnNo: 2, startedAt: NOW, userMessages: [], tools: [] },
+        { turnId: 't3', turnNo: 3, startedAt: NOW, userMessages: [], tools: [] },
+        { turnId: 't4', turnNo: 4, startedAt: NOW, userMessages: [{ fingerprint: 'u-2' }], tools: [] },
+    ]);
+    assert.equal(rounds[0].userTurn, 't1', '有用户输入 ⇒ 开一个新用户轮');
+    assert.equal(rounds[1].userTurn, 't1', '没有用户输入 ⇒ 沿用上一个用户轮');
+    assert.equal(rounds[2].userTurn, 't1', '同上');
+    assert.equal(rounds[3].userTurn, 't4', '用户又发话了 ⇒ 另开一个用户轮');
+    // ★ 自说自话的那几轮 userInput 仍是 false（层3-③ 的口径没变）。
+    assert.equal(rounds[1].userInput, false);
+    assert.equal(rounds[0].userInput, true);
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// t84：接线缺口的回归（F2 层3/层4 可达 · F3 打断补记 · F4 审计落盘时序）
+// ════════════════════════════════════════════════════════════════════════════
+
+test('t84 F2：真机形状「一个用户轮内 4 次同一失败动作」⇒ 命中层3（层4 燃烧率也不再恒 0）', () => {
+    // ★ 这条**模拟真机**，不是构造内核用例：
+    //   真机上「用户说一句『连着试四次』，模型就在**同一个用户回合**里调了四次同一条失败命令」。
+    //   以前接线是「一个活动回合 = 一轮」⇒ 四次调用全挤在一轮里 ⇒ 层3 按轮去重后只算 1 次
+    //   ⇒ 真机上层3 **永远打不中**（t63 实测：跑了四次同一条失败命令，layer 恒为 0）。
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '连着试四次那条命令', 1));
+    for (let i = 0; i < 4; i += 1) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'ops_bash', args: { command: 'node -e "process.exit(7)"' } },
+            { content: '[exit code: 7] 同样的报错', isError: true },
+        );
+    }
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+
+    assert.equal(decision.idle?.verdict?.layer, 3, '★ 层3 必须命中（实际：' + JSON.stringify(decision.idle?.verdict) + '）');
+    assert.equal(decision.idle?.verdict?.verdict, 'idle');
+    assert.ok(
+        String(decision.idle?.verdict?.reason ?? '').includes('层3'),
+        '★ 理由里要写明是层3：' + decision.idle?.verdict?.reason,
+    );
+    // ★ 层4 的燃烧率不再恒 0（四轮全无推进 ⇒ 燃烧率 1）。
+    const burn = decision.idle?.verdict?.burnRate;
+    assert.equal(typeof burn, 'number', '★ 燃烧率要是个数字（不是 null）');
+    assert.ok(burn > 0, '★ 层4 燃烧率不再恒 0（实际：' + burn + '）');
+});
+
+test('t101：真机形状（4 次失败命令的耗时/临时路径/时间戳都不同）⇒ 稳定指纹相同 ⇒ 仍命中层3', () => {
+    // ★ 这条是 **t87 真机复验** 的形状：模型真跑了 4 次同一条失败命令，
+    //   但每次输出里的**运行期信息**（耗时、临时路径、时间戳）都不同。
+    //   以前采集层直接哈希原文 ⇒ 四次指纹各不相同 ⇒ 层3 打不中（真机 layer 恒为 0）。
+    const outputs = [
+        '[exit code: 7]\nnode -e "process.exit(7)"\n耗时 1.23s\n临时文件 /tmp/tmpA1B2\n2026-12-09T01:02:03.456Z',
+        '[exit code: 7]\nnode -e "process.exit(7)"\n耗时 9.87s\n临时文件 /tmp/tmpC3D4\n2026-12-09T01:02:44.001Z',
+        '[exit code: 7]\nnode -e "process.exit(7)"\n耗时 0.42s\n临时文件 /tmp/tmpE5F6\n2026-12-09T01:03:02.789Z',
+        '[exit code: 7]\nnode -e "process.exit(7)"\n耗时 12.5s\n临时文件 /tmp/tmpG7H8\n2026-12-09T01:03:19.010Z',
+    ];
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '连着试四次那条命令', 1));
+    for (const output of outputs) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'ops_bash', args: { command: 'node -e "process.exit(7)"' } },
+            { content: output, isError: true },
+        );
+    }
+    // ★ 采集层给出的稳定指纹：四次相同（运行层喂的就是它）。
+    const tools = runtime.listTurns('s1')[0].tools;
+    assert.equal(tools.length, 4, '★ 四次工具调用都要记上');
+    assert.equal(
+        new Set(tools.map((one) => one.resultFingerprint)).size,
+        1,
+        '★ 四次的稳定指纹必须相同（实际：' + JSON.stringify(tools.map((one) => one.resultFingerprint)) + '）',
+    );
+
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.equal(
+        decision.idle?.verdict?.layer,
+        3,
+        '★ 层3 必须命中（实际：' + JSON.stringify(decision.idle?.verdict) + '）',
+    );
+    assert.match(
+        String(decision.idle?.verdict?.reason ?? ''),
+        /反复 4 次/,
+        '★ 证据要凑满 4 次：' + decision.idle?.verdict?.reason,
+    );
+    // ★ 燃烧率也不再恒 0（失败的那几次没有推进）。
+    assert.ok(Number(decision.idle?.verdict?.burnRate ?? 0) > 0, '★ 层4 燃烧率不再恒 0');
+});
+
+test('t102：真实运行层 3 次同一失败命令（键序抖动 + 非零退出码 isError:false）⇒ 命中层3', () => {
+    // ★ 这是 t87 attempt 4 的真机形状：
+    //   ① 宿主把非零退出码报成 isError:false（内容里有 [exit code: 9]）；
+    //   ② 第 1 次的参数键序与后 2 次不同（{"description","command"} vs {"command","description"}）。
+    //   ⇒ 层3-②「同一动作 → 同一报错，反复 **3** 次」是本单要验的那条
+    //   （层3-① 的 4 次阈值在老 loop 闸 loop.max=3 存在时不可达 —— 见 detect-runtime.js 文件头）。
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '连着试三次那条命令', 1));
+    const argsList = [
+        { description: '跑一下', command: 'node -e "process.exit(9)"' },
+        { command: 'node -e "process.exit(9)"', description: '跑一下' },
+        { command: 'node -e "process.exit(9)"', description: '跑一下' },
+    ];
+    for (const args of argsList) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'ops_bash', args },
+            // ★ isError:false —— 宿主就是这么报非零退出码的（老打断层看的是退出码）。
+            { content: '[exit code: 9]\n命令失败', isError: false },
+        );
+    }
+    const tools = runtime.listTurns('s1')[0].tools;
+    assert.equal(tools.length, 3, '★ 三次工具调用都要记上');
+    assert.equal(
+        new Set(tools.map((one) => one.argsFingerprint)).size,
+        1,
+        '★ 键序不同也算同一个动作（args 指纹必须相同）：' + JSON.stringify(tools.map((one) => one.argsFingerprint)),
+    );
+    assert.ok(
+        tools.every((one) => one.ok === false && one.errorSignature !== ''),
+        '★ 三次都算失败（退出码 9）且都有报错签名：' + JSON.stringify(tools.map((one) => ({ ok: one.ok, e: one.errorSignature }))),
+    );
+
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.equal(
+        decision.idle?.verdict?.layer,
+        3,
+        '★ 层3 必须命中（实际：' + JSON.stringify(decision.idle?.verdict) + '）',
+    );
+    assert.match(
+        String(decision.idle?.verdict?.reason ?? ''),
+        /同一报错反复 3 次/,
+        '★ 证据要是「同一动作→同一报错反复 3 次」：' + decision.idle?.verdict?.reason,
+    );
+});
+
+test('t102 后果（如实钉住）：只调了**失败命令**的回合 ⇒ 消息判「未处理」⇒ 出提醒', () => {
+    // ★ 这是「失败尺统一」的**直接后果**，不是 bug：
+    //   施工总纲 §7.2 的证据 ② 是「**成功**的工具调用」（失败的**不算** ——
+    //   失败恰恰是「没干成」）。以前非零退出码被当成成功 ⇒ 失败命令也算「处理了」
+    //   ⇒ 不提醒；现在失败尺与老打断层统一 ⇒ 失败命令**不算**处理了 ⇒ 会提醒。
+    //   ★ 真机复验时要盯这一条：**只调了失败命令的回合会多出一条提醒**。
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我跑一下那条命令', 1));
+    runtime.onToolCall(
+        { sessionId: 's1', name: 'ops_bash', args: { command: 'node -e "process.exit(9)"' } },
+        { content: '[exit code: 9]\nboom', isError: false },
+    );
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.equal(decision.injected, true, '★ 失败命令不算「处理了」⇒ 这一回合该提醒');
+    assert.ok(
+        String(decision.text ?? '').includes('帮我跑一下那条命令'),
+        '★ 提醒里要列哪句话没处理：' + decision.text,
+    );
+});
+
+test('t84 F2 反证：同一用户轮内**四次不同**的失败动作 ⇒ 不许命中层3-②（不制造假空转）', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '试试四条不同的命令', 1));
+    for (let i = 0; i < 4; i += 1) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'ops_bash', args: { command: 'cmd-' + i } },
+            { content: '[exit code: 7] 报错 ' + i, isError: true },
+        );
+    }
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.notEqual(decision.idle?.verdict?.layer, 3, '★ 四个不同的动作不算「同一动作反复」');
+});
+
+test('t84 F3：用户打断的那一轮 ⇒ 下一回合开始前补记（审计 + 消息状态 + 提醒）', () => {
+    // ★ 病根（t63 真机实测）：网页上点「停止生成」打断一轮 ⇒ 宿主**不发**
+    //   `agent/turn-stopping` ⇒ 那一轮既没进审计、也没进消息状态 ——
+    //   而它恰恰是最该提醒的一轮（模型一声不吭）。
+    const { runtime, stateDir } = makeRuntime();
+    // 回合 1：用户发话，模型还没干完就被打断（**没有** turn-stopping）。
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三', 1));
+    // 回合 2：用户又发话了 ⇒ 上一轮被打断了 ⇒ 这一轮开始前补记。
+    const backfilled = runtime.onUserMessage(preStep('s1', '算了，先做别的', 2));
+
+    assert.ok(backfilled && typeof backfilled === 'object', '★ 补记要返回判定结果');
+    const audit = readAudit(stateDir);
+    const turn1 = audit.filter((line) => line.turnNo === 1);
+    assert.equal(turn1.length, 2, '★ 被打断的那一轮必须补记两行审计（message + idle）');
+    assert.equal(turn1[0].interrupted, true, '★ 补记的行要标出「这是补记的」');
+    assert.match(
+        String(turn1[0].reason ?? ''),
+        /打断/,
+        '★ 理由里要写明这一轮是被打断的：' + turn1[0].reason,
+    );
+    // ★ 消息状态也要有这一轮（模型一声不吭 ⇒ 该提醒）。
+    assert.equal(backfilled.injected, true, '★ 打断的那一轮要出提醒');
+    assert.ok(
+        String(backfilled.text ?? '').includes('帮我把周报发给张三'),
+        '★ 提醒里要列哪句话没处理：' + backfilled.text,
+    );
+});
+
+test('t84 F3 反证：正常收尾的回合**不会**被补记（不重复记账）', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '第一句', 1));
+    runtime.onTurnEnd(turnStopping('s1', 1));
+    runtime.onUserMessage(preStep('s1', '第二句', 2));
+    const audit = readAudit(stateDir);
+    assert.equal(audit.filter((line) => line.turnNo === 1).length, 2, '★ 收尾过的回合只写两行');
+    assert.ok(
+        !audit.some((line) => line.interrupted === true),
+        '★ 正常收尾不许标成「补记」',
+    );
+});
+
+test('t84 F4：审计在回合结束就落盘（回合一结束立刻读得到），`at` = 回合结束时刻', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '把周报发出去', 1));
+    runtime.onTurnEnd(turnStopping('s1', 1));
+    // ★ 不许等（不排队、不批量）：onTurnEnd 一返回，审计就在盘上。
+    const audit = readAudit(stateDir);
+    assert.equal(audit.length, 2, '★ 回合一结束审计就有两行');
+    for (const line of audit) {
+        assert.equal(line.at, NOW, '★ 审计的 at = 回合结束时刻（离线按 at 对齐用）');
+        assert.equal(line.turnNo, 1, '★ 审计要带回合号（按回合对齐用）');
+    }
+    // ★ 两行的 `at` 相同（一轮两行）⇒ 按 at 对齐不会把一轮拆成两轮。
+    assert.equal(audit[0].at, audit[1].at);
+});
+
+test('t84 F4：withSentinelTimeout —— 超时给兜底值、不抛、正常值照常拿', async () => {
+    assert.equal(await withSentinelTimeout(Promise.resolve(7), 1000, 'fallback'), 7, '正常值');
+    assert.equal(
+        await withSentinelTimeout(new Promise(() => {}), 20, 'fallback'),
+        'fallback',
+        '★ 超时必须给兜底值（审计不许被账本读拖住）',
+    );
+    assert.equal(
+        await withSentinelTimeout(Promise.reject(new Error('boom')), 1000, 'fallback'),
+        'fallback',
+        '★ 失败也给兜底值（不抛）',
+    );
+});
+
+test('适配器：推进标记 —— 写类工具算推进', () => {
+    const rounds = buildIdleV2Rounds([
+        { turnNo: 1, tools: [{ tool: 'write', argsFingerprint: 'a-1-2', ok: true, resultFingerprint: 'r-1-3', wrote: true, dispatched: false }] },
+    ]);
+    assert.equal(rounds[0].advance, true);
+});
+
+test('适配器：推进标记 —— 派活类工具算推进', () => {
+    const rounds = buildIdleV2Rounds([
+        { turnNo: 1, tools: [{ tool: 'agent_teams_create_task', argsFingerprint: 'a-1-2', ok: null, wrote: false, dispatched: true }] },
+    ]);
+    assert.equal(rounds[0].advance, true);
+    assert.equal(rounds[0].newDispatch, true);
+});
+
+test('适配器：推进标记 —— 只有成功的工具算推进，失败的不算', () => {
+    const ok = buildIdleV2Rounds([
+        { turnNo: 1, tools: [{ tool: 'ops_grep', argsFingerprint: 'a-1-2', ok: true, resultFingerprint: 'r-1-3', wrote: false, dispatched: false }] },
+    ]);
+    assert.equal(ok[0].advance, true, '成功的工具调用算推进');
+    const bad = buildIdleV2Rounds([
+        { turnNo: 1, tools: [{ tool: 'ops_grep', argsFingerprint: 'a-1-2', ok: false, errorSignature: 'e-1-4', wrote: false, dispatched: false }] },
+    ]);
+    assert.equal(bad[0].advance, false, '失败的工具调用不算推进');
+});
+
+test('适配器：推进标记 —— 有用户输入 + 正文算推进；只有正文（自说自话）不算', () => {
+    const answered = buildIdleV2Rounds([
+        { turnNo: 1, userMessages: [{ fingerprint: 'u-1-5' }], bodyChars: 20, bodyInjected: false, bodyFingerprint: 'h-1-20', tools: [] },
+    ]);
+    assert.equal(answered[0].advance, true, '用户问、模型答 = 推进');
+    const selfTalk = buildIdleV2Rounds([
+        { turnNo: 2, userMessages: [], bodyChars: 20, bodyInjected: false, bodyFingerprint: 'h-1-20', tools: [] },
+    ]);
+    assert.equal(selfTalk[0].advance, false, '没用户输入只有正文 = 自说自话，不算推进');
+});
+
+test('适配器：注入的正文不算「非空正文」', () => {
+    const rounds = buildIdleV2Rounds([
+        { turnNo: 1, userMessages: [{ fingerprint: 'u-1-5' }], bodyChars: 30, bodyInjected: true, bodyFingerprint: 'h-1-30', tools: [] },
+    ]);
+    assert.equal(rounds[0].advance, false, '注入的消息不算模型推进');
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 二、active 模式：产出注入文本
+// ════════════════════════════════════════════════════════════════════════════
+
+test('active：用户发话、模型什么也没干 ⇒ 产出注入文本', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+
+    assert.equal(decision.injected, true, 'active 模式必须注入');
+    assert.equal(decision.source, INJECT_SOURCE_SENTINEL);
+    assert.ok(decision.text.length > 0, '注入文本不能是空串');
+    assert.ok(decision.text.includes('周报'), '提醒里要列哪句话没处理：' + decision.text);
+
+    const audit = readAudit(stateDir);
+    assert.ok(audit.some((line) => line.kind === DETECT_KIND_MESSAGE && line.action === DETECT_ACTION_INJECT));
+});
+
+test('t82 回归：走**运行层**（它每轮都传 state）+ 未终态团队任务 ⇒ 判 waiting/layer1', () => {
+    // ★ 为什么必须走运行层（t60 验证 V1 的 D1 红灯）：
+    //   运行层每一轮都把 state 传给内核（`wait.startedAt = null` = 「还没开始等」），
+    //   而内核的状态合并曾把 null 当成 **0**（`Number(null) === 0`，不是 NaN！）
+    //   ⇒ 等待预算 `elapsed = now - 0` = 一百多年 ⇒ 恒「已用尽」
+    //   ⇒ **层1「等待态」被整段跳过**（verdict 恒为 not-idle）——
+    //   也就是「等团队」会被误判成空转。内核用例不传 state ⇒ 抓不到 ⇒ 这里钉死。
+    const { runtime, stateDir } = makeRuntime({
+        teamTasks: () => [{ id: 't1', status: 'in_progress' }],
+    });
+    runtime.onUserMessage(preStep('s1', '这事交给团队做'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+
+    assert.equal(decision.idle?.verdict?.verdict, 'waiting', '★ 运行层路径上也要判等待态');
+    assert.equal(Number(decision.idle?.verdict?.layer ?? 0), 1, '★ 命中的是层1');
+    assert.ok(
+        !String(decision.idle?.verdict?.reason ?? '').includes('等待预算已用尽'),
+        `★ 等待预算不该被误判成「已用尽」：${String(decision.idle?.verdict?.reason ?? '')}`,
+    );
+    assert.equal(String(decision.idle?.hintText ?? ''), '', '★ 等待态不给任何空转提示文案');
+
+    const idleLine = readAudit(stateDir).find((line) => line.kind === DETECT_KIND_IDLE);
+    assert.equal(idleLine?.verdict, 'waiting', '★ 审计里也要记成 waiting（不是 not-idle）');
+    assert.equal(Number(idleLine?.layer ?? 0), 1);
+});
+
+test('active：用户发话、模型正文回答了 ⇒ 不注入（已处理）', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    runtime.onAssistantText({ id: 's1' }, assistantEvent('已经把周报发给张三了，抄送了李四。'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+
+    assert.equal(decision.injected, false, '正文回答 = 已处理，不该提醒');
+    assert.equal(decision.text, '');
+    assert.ok(Array.isArray(decision.message.handled) && decision.message.handled.length === 1);
+});
+
+test('active：纯应答（好/嗯）⇒ 不注入', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '好'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(decision.injected, false, '纯应答豁免，不该提醒');
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 三、legacy 模式：只写审计、不注入
+// ════════════════════════════════════════════════════════════════════════════
+
+test('legacy：同样的场景 ⇒ 不注入，但审计里照样有这一行', () => {
+    const { runtime, stateDir } = makeRuntime({ mode: DETECT_MODE_LEGACY });
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+
+    assert.equal(decision.injected, false, 'legacy 模式不许注入');
+    assert.equal(decision.text, '');
+    assert.equal(decision.mode, DETECT_MODE_LEGACY);
+
+    const audit = readAudit(stateDir);
+    const messageLine = audit.find((line) => line.kind === DETECT_KIND_MESSAGE);
+    assert.ok(messageLine, 'legacy 也必须留下审计行');
+    assert.equal(messageLine.action, DETECT_ACTION_SKIP, 'legacy 下有提醒但要记成 skip');
+    assert.equal(messageLine.mode, DETECT_MODE_LEGACY);
+    assert.ok(String(messageLine.reason).includes('legacy'), '理由要说清是 legacy 模式：' + messageLine.reason);
+});
+
+test('legacy：判定结论仍然算出来（不是「直接不判」）', () => {
+    const { runtime } = makeRuntime({ mode: DETECT_MODE_LEGACY });
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    // 有提醒、只是没注入 —— 这两件事必须分开
+    assert.ok(decision.message.reminder, 'legacy 模式下判定照跑，reminder 要有');
+    assert.equal(decision.injected, false);
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 四、注入门：同一时刻最多一个来源注入（双向）
+// ════════════════════════════════════════════════════════════════════════════
+
+test('注入门：新检测先注入 ⇒ 老检测器必须让路', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(decision.injected, true);
+
+    // 接线层随后要注入老检测器的文本 —— 门必须拒绝
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), false, '本回合已经有来源注入过了');
+    assert.equal(runtime.injectionOwner('s1'), INJECT_SOURCE_SENTINEL);
+});
+
+test('注入门：老检测器先注入 ⇒ 新检测这一回合不许注入', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    // 老检测器抢先认领本回合
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true, '没人认领时应当允许');
+
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(decision.injected, false, '门被老检测器占了，新检测不许再注入');
+    assert.equal(decision.text, '');
+    assert.ok(decision.reason.includes('注入门'), '要说清为什么没注入：' + decision.reason);
+});
+
+test('注入门：同一来源重复认领是允许的（幂等）', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '随便'));
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
+});
+
+test('注入门：换回合就换人（上一回合的归属不影响这一回合）', () => {
+    const { runtime } = makeRuntime();
+    // 回合 1：老检测器注入
+    runtime.onUserMessage(preStep('s1', '第一件事', 1));
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
+    runtime.onTurnEnd(turnStopping('s1', 1), { pendingQuestions: [] });
+
+    // 回合 2：换了一句新话 ⇒ 新回合 ⇒ 新检测应当能注入
+    runtime.onUserMessage(preStep('s1', '第二件事，完全不同的要求', 2));
+    const decision = runtime.onTurnEnd(turnStopping('s1', 2));
+    assert.equal(decision.injected, true, '新回合不该被上一回合的归属挡住');
+});
+
+test('注入门：没有归属时 injectionOwner 给空串', () => {
+    const { runtime } = makeRuntime();
+    assert.equal(runtime.injectionOwner('nobody'), '');
+});
+
+// ── F2（t54 复审）：回合绑定有洞 ⇒ 同一回合两头注入 ─────────────────────────
+// ★ 复现方式：先在「没有回合」时认领（归属被记成空串），或用一个运行层不认的
+//   回合号认领 ⇒ 以前都会被放行 ⇒ 随后新检测那一回合也能注入 ⇒ 两头注入。
+
+test('注入门：回合外认领（还没有回合）⇒ 归属空串，并挡住下一个回合的别来源', () => {
+    const { runtime } = makeRuntime();
+    // 还没有回合时认领 ⇒ 运行层认不出它落在哪个回合 ⇒ 归属记成空串
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true, '回合外认领本身允许');
+    assert.equal(runtime.injectionOwner('s1'), INJECT_SOURCE_LEGACY, '归属记下来了（来源可查）');
+
+    // ★ 它「可能就落在接下来这个回合上」⇒ 新检测这一回合**不许**再注入
+    //   （宁可少一条新提醒，也绝不容忍两头注入 —— 这是 F2 的核心）
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(decision.injected, false, '★ 回合外认领挡住了这一回合的新检测（不双注入）');
+    assert.equal(decision.text, '');
+    assert.ok(decision.reason.includes('注入门'), '要说清为什么没注入：' + decision.reason);
+
+    // 换回合 ⇒ 重新开（老检测器那一回合的归属不影响下一回合）
+    runtime.onUserMessage(preStep('s1', '第二件事，完全不同的要求', 8));
+    const next = runtime.onTurnEnd(turnStopping('s1', 8));
+    assert.equal(next.injected, true, '换回合就重新开（这一回合新检测照常注入）');
+});
+
+test('注入门：回合号对不上（运行层不认这个回合）⇒ 拒绝', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    assert.equal(
+        runtime.noteInjection('s1', INJECT_SOURCE_LEGACY, 'turn-A'),
+        false,
+        '★ 认领的回合运行层不认 ⇒ 无法保证不双注入 ⇒ 必须拒绝',
+    );
+    assert.equal(runtime.injectionOwner('s1'), '', '被拒的认领不许留下归属');
+});
+
+test('注入门：回合号对不上的认领被拒 ⇒ 新检测这一回合仍能注入（不双注入）', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY, 'turn-A'), false);
+
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(decision.injected, true, '新检测这一回合照常注入');
+    assert.equal(runtime.injectionOwner('s1'), INJECT_SOURCE_SENTINEL);
+});
+
+// ── F3（t54 复审）：空转提示那条路也要有回归用例 ────────────────────────────
+// ★ 验收要求「注入门在消息提醒与空转提示两条路上都成立」——
+//   以前只测了消息提醒那条路，空转那条路没人守。
+
+test('注入门：空转提示那条路注入 ⇒ 老检测器问门必须被拒', () => {
+    const { runtime } = makeRuntime({ idleEnabled: true });
+    const fired = driveIdleHint(runtime);
+    assert.ok(fired !== null, '★ 这一组场景必须真的走到「空转提示」那条路');
+    assert.equal(fired.injected, true, '这一回合确实注入的是空转提示');
+    assert.equal(fired.kind, DETECT_KIND_IDLE);
+
+    // 这一回合是老检测器想注入 ⇒ 门必须拒绝
+    assert.equal(
+        runtime.noteInjection('s1', INJECT_SOURCE_LEGACY),
+        false,
+        '★ 空转提示这条路也要挡住老检测器（否则两条提醒同时插进会话）',
+    );
+    assert.equal(runtime.injectionOwner('s1'), INJECT_SOURCE_SENTINEL);
+});
+
+test('注入门：老检测器先认领同一回合 ⇒ 空转提示那条路不许注入', () => {
+    const { runtime } = makeRuntime({ idleEnabled: true });
+    // 先跑几回合把空转攒出来（不注入），再在「提示要来的那一回合」让老检测器抢先
+    const fired = driveIdleHint(runtime, (turnNo) => {
+        if (turnNo >= 3) runtime.noteInjection('s1', INJECT_SOURCE_LEGACY);
+    });
+    assert.ok(fired !== null, '这一组场景必须真的走到「空转提示」那条路');
+    assert.equal(fired.injected, false, '★ 老检测器先认领 ⇒ 空转提示这一回合不许再注入');
+    assert.equal(fired.text, '', '没注入就不许给文本');
+    assert.ok(fired.reason.includes('注入门'), '要说清为什么没注入：' + fired.reason);
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 五、审计：一次判定一行、字段齐全、写失败只 warn
+// ════════════════════════════════════════════════════════════════════════════
+
+test('审计：一次回合写两行（message + idle），字段齐全', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    runtime.onTurnEnd(turnStopping('s1'));
+
+    const audit = readAudit(stateDir);
+    assert.equal(audit.length, 2, '一次回合应当两行（消息 1 + 空转 1）');
+    assert.deepEqual(audit.map((line) => line.kind).sort(), [DETECT_KIND_IDLE, DETECT_KIND_MESSAGE]);
+
+    const expected = ['action', 'at', 'evidence', 'kind', 'layer', 'mode', 'reason', 'sessionId', 'turnNo', 'verdict'];
+    for (const line of audit) {
+        assert.deepEqual(Object.keys(line).sort(), expected, '字段名必须逐字对上：' + Object.keys(line).join(','));
+        assert.equal(typeof line.at, 'number');
+        assert.equal(line.sessionId, 's1');
+        assert.equal(line.mode, DETECT_MODE_ACTIVE);
+        assert.ok(Array.isArray(line.evidence), 'evidence 必须是数组');
+        assert.equal(typeof line.reason, 'string');
+        // ★ turnNo：审计要能按回合对齐（影子模式差异清单靠它，不能只靠 at 猜）
+        assert.equal(typeof line.turnNo, 'number', 'turnNo 要是数字：' + JSON.stringify(line));
+        assert.equal(line.turnNo, 7, '这一轮的回合号要对得上：' + JSON.stringify(line));
+    }
+});
+
+test('审计：一次回合只写一次（不是每个事件都写）', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '第一句'));
+    runtime.onToolCall({ sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } }, { content: 'ok', isError: false });
+    runtime.onAssistantText({ id: 's1' }, assistantEvent('查到了'));
+    runtime.onTurnEnd(turnStopping('s1'));
+    // 中间那三个事件都不写审计，只有回合结束写两行
+    assert.equal(readAudit(stateDir).length, 2);
+});
+
+test('审计：目录不可写 ⇒ 只 warn、不抛、判定照常返回', () => {
+    const stateDir = tempDir('nowrite');
+    // 用一个**文件**占住 sentinel 这个名字 ⇒ mkdir 必然失败
+    fs.writeFileSync(path.join(stateDir, 'sentinel'), 'not a directory', 'utf8');
+    const { warns, logger } = makeLogger();
+    const runtime = createDetectRuntime({
+        stateDir,
+        mode: DETECT_MODE_ACTIVE,
+        now: () => NOW,
+        logger,
+        rhythm: RHYTHM,
+        idleEnabled: false,
+    });
+
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    let decision;
+    assert.doesNotThrow(() => { decision = runtime.onTurnEnd(turnStopping('s1')); }, '审计写失败绝不许抛');
+    assert.ok(decision && typeof decision === 'object', '判定结果照样要返回');
+    assert.ok(warns.length > 0, '至少要 warn 一句');
+    assert.ok(warns.some((text) => text.includes('审计写失败')), 'warn 要指出是审计写失败：' + warns.join(' | '));
+});
+
+test('审计：审计文件路径就在 stateDir/sentinel 下', () => {
+    const stateDir = tempDir('paths');
+    const { runtime } = makeRuntime({ stateDir });
+    assert.equal(runtime.auditPath(), path.join(stateDir, 'sentinel', 'audit.jsonl'));
+    // ★ 名字是 sentinelDirPath 不是 stateDirPath：后者 index.js 已经导出了，
+    //   同名会被全仓接线守卫（t39）当成「调了别人的导出却没 import」。
+    assert.equal(runtime.sentinelDirPath(), path.join(stateDir, 'sentinel'));
+});
+
+// ── F1（t54 复审）：「已注入」必须挂在本行自己的路上 ─────────────────────────
+// ★ 一次回合**只注入一条**（消息提醒优先于空转提示）⇒ 两行里只有一行注入。
+//   以前两行都看全局 injected ⇒ 两行都写「已注入」⇒ 审计分不出「谁在提醒」。
+
+test('审计：只有空转提示注入时 ⇒ message 行不许写「已注入」', () => {
+    const { runtime, stateDir } = makeRuntime({ idleEnabled: true });
+    const fired = driveIdleHint(runtime);
+    assert.ok(fired !== null, '这一组场景必须真的走到「空转提示注入」那条路');
+
+    const audit = readAudit(stateDir);
+    const last = audit.slice(-2);
+    const messageLine = last.find((line) => line.kind === DETECT_KIND_MESSAGE);
+    const idleLine = last.find((line) => line.kind === DETECT_KIND_IDLE);
+    assert.ok(messageLine && idleLine, '最后一回合要两行审计');
+
+    assert.ok(
+        !String(messageLine.reason).includes('已注入'),
+        '★ 这一回合注入的是空转提示 ⇒ message 行不许写「已注入」：' + messageLine.reason,
+    );
+    assert.ok(
+        String(messageLine.reason).includes('空转提示'),
+        'message 行要说清「这一回合注入的是空转提示」：' + messageLine.reason,
+    );
+    assert.ok(
+        String(idleLine.reason).includes('已注入'),
+        '★ 真正注入的那一行必须写「已注入」：' + idleLine.reason,
+    );
+});
+
+test('审计：消息提醒注入时 ⇒ idle 行不许写「已注入」', () => {
+    const { runtime, stateDir } = makeRuntime({ idleEnabled: true });
+    // 场景：消息提醒与空转提示**同时**存在（消息提醒优先注入）
+    let found = null;
+    for (let turnNo = 1; turnNo <= 12 && found === null; turnNo += 1) {
+        runtime.onUserMessage(preStep('s1', '第 ' + turnNo + ' 件事：请把报表发出去', turnNo));
+        const decision = runtime.onTurnEnd(turnStopping('s1', turnNo));
+        if (decision.message?.reminder && decision.idle?.hintText) found = decision;
+    }
+    assert.ok(found !== null, '这一组场景必须真的走到「提醒 + 空转提示同时存在」那一回合');
+
+    const audit = readAudit(stateDir);
+    const last = audit.slice(-2);
+    const messageLine = last.find((line) => line.kind === DETECT_KIND_MESSAGE);
+    const idleLine = last.find((line) => line.kind === DETECT_KIND_IDLE);
+
+    assert.equal(messageLine.action, DETECT_ACTION_INJECT, '这一回合注入的是消息提醒');
+    assert.ok(String(messageLine.reason).includes('已注入'), 'message 行写「已注入」：' + messageLine.reason);
+    assert.ok(
+        !String(idleLine.reason).includes('已注入'),
+        '★ 空转提示没被注入 ⇒ idle 行不许写「已注入」：' + idleLine.reason,
+    );
+    assert.ok(
+        String(idleLine.reason).includes('消息提醒'),
+        'idle 行要说清「这一回合注入的是消息提醒」：' + idleLine.reason,
+    );
+});
+
+test('审计：两行都不许写「已注入」（老检测器让路那一回合）', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    // 老检测器抢先认领本回合 ⇒ 新检测这一回合不许注入
+    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
+    runtime.onTurnEnd(turnStopping('s1'));
+
+    const audit = readAudit(stateDir);
+    const last = audit.slice(-2);
+    for (const line of last) {
+        assert.ok(
+            !String(line.reason).includes('已注入'),
+            '★ 这一回合谁都没注入 ⇒ 两行都不许写「已注入」：' + line.reason,
+        );
+    }
+    assert.ok(
+        last.some((line) => String(line.reason).includes('注入门')),
+        '要写清是注入门挡住的：' + last.map((l) => l.reason).join(' | '),
+    );
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 六、状态隔离：只落 sentinel/，绝不写 ledger
+// ════════════════════════════════════════════════════════════════════════════
+
+test('隔离：跑几个回合后，stateDir 下只该出现 sentinel/', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '第一件事'));
+    runtime.onTurnEnd(turnStopping('s1'));
+    runtime.onUserMessage(preStep('s1', '第二件事呢', 8));
+    runtime.onTurnEnd(turnStopping('s1', 8));
+
+    const entries = fs.readdirSync(stateDir).sort();
+    assert.deepEqual(entries, ['sentinel'], 'stateDir 下只许有 sentinel/，实际：' + entries.join(','));
+    assert.equal(fs.existsSync(path.join(stateDir, 'ledger')), false, '绝不许创建 ledger 目录');
+    // 消息状态也确实写进去了
+    assert.ok(fs.existsSync(path.join(stateDir, 'sentinel', 'messages')), '消息状态要落在 sentinel/messages');
+    assert.ok(fs.existsSync(path.join(stateDir, 'sentinel', 'seen.json')), '去重指纹要落在 sentinel/seen.json');
+});
+
+test('隔离：运行层源码不 import 老账本（连读都不读）', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(path.join(here, '..', 'src', 'detect-runtime.js'), 'utf8');
+    assert.ok(!/from\s+['"][^'"]*ledger\.js['"]/.test(source), '不许 import src/ledger.js');
+    assert.ok(!/import\s*\(\s*['"][^'"]*ledger\.js['"]/.test(source), '不许动态 import src/ledger.js');
+});
+
+test('隔离：ledgerRead 只被当成「读」——不传也照常跑', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(decision.injected, true, '没有 ledgerRead 也要能判');
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 七、fail-open：任何异常都不许把回合弄崩
+// ════════════════════════════════════════════════════════════════════════════
+
+test('fail-open：ledgerRead 抛异常 ⇒ 不抛、照常判定', () => {
+    const { warns, logger } = makeLogger();
+    const stateDir = tempDir('throw');
+    const runtime = createDetectRuntime({
+        stateDir,
+        mode: DETECT_MODE_ACTIVE,
+        now: () => NOW,
+        logger,
+        rhythm: RHYTHM,
+        idleEnabled: false,
+        ledgerRead: () => { throw new Error('账本读炸了'); },
+    });
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    let decision;
+    assert.doesNotThrow(() => { decision = runtime.onTurnEnd(turnStopping('s1')); });
+    assert.ok(decision && typeof decision === 'object');
+    assert.ok(warns.some((text) => text.includes('账本增量读取失败')), '要说清是账本读失败：' + warns.join(' | '));
+});
+
+test('fail-open：上下文提供器抛异常 ⇒ 不抛、照常判定', () => {
+    const { warns, logger } = makeLogger();
+    const stateDir = tempDir('provider');
+    const runtime = createDetectRuntime({
+        stateDir,
+        mode: DETECT_MODE_ACTIVE,
+        now: () => NOW,
+        logger,
+        rhythm: RHYTHM,
+        idleEnabled: false,
+        milestones: () => { throw new Error('里程碑读炸了'); },
+    });
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    let decision;
+    assert.doesNotThrow(() => { decision = runtime.onTurnEnd(turnStopping('s1')); });
+    assert.ok(decision);
+    assert.ok(warns.some((text) => text.includes('上下文读取失败')), warns.join(' | '));
+});
+
+test('fail-open：垃圾 payload ⇒ 返回空判定、不抛', () => {
+    const { runtime } = makeRuntime();
+    const cases = [null, undefined, {}, { sessionId: 123 }, { sessionId: '' }, 0, 'x', []];
+    for (const payload of cases) {
+        let decision;
+        assert.doesNotThrow(() => {
+            runtime.onUserMessage(payload);
+            runtime.onToolCall(payload, {});
+            runtime.onAssistantText(payload, payload);
+            decision = runtime.onTurnEnd(payload);
+        }, 'payload 是垃圾也不许抛：' + JSON.stringify(payload));
+        assert.ok(decision && typeof decision === 'object', '总要返回一个对象');
+        assert.equal(decision.injected, false, '垃圾 payload 不许注入');
+    }
+});
+
+test('fail-open：logger 自己也坏掉 ⇒ 仍然不抛', () => {
+    const stateDir = tempDir('badlogger');
+    const runtime = createDetectRuntime({
+        stateDir,
+        mode: DETECT_MODE_ACTIVE,
+        now: () => NOW,
+        logger: { warn() { throw new Error('logger 也炸了'); }, debug() {}, info() {}, error() {} },
+        rhythm: RHYTHM,
+        idleEnabled: false,
+        ledgerRead: () => { throw new Error('boom'); },
+    });
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    assert.doesNotThrow(() => runtime.onTurnEnd(turnStopping('s1')));
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 八、去重持久化（seen.json 跨 runtime 实例）
+// ════════════════════════════════════════════════════════════════════════════
+
+test('去重：同一句原话 30 分钟内换个 runtime 实例也不重复提醒', () => {
+    const stateDir = tempDir('dedup');
+    const first = makeRuntime({ stateDir });
+    first.runtime.onUserMessage(preStep('s1', '请把部署脚本更新一下'));
+    const d1 = first.runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(d1.injected, true, '第一次要提醒');
+
+    // 新实例（= 插件重启），同一个状态目录，同一句原话，另一个会话
+    const second = makeRuntime({ stateDir });
+    second.runtime.onUserMessage(preStep('s2', '请把部署脚本更新一下'));
+    const d2 = second.runtime.onTurnEnd(turnStopping('s2'));
+    assert.equal(d2.injected, false, '30 分钟内同一句原话不许再提醒（跨实例也要生效）');
+});
+
+test('去重：过了 30 分钟会重新提醒（证明窗口是时间相关的）', () => {
+    const stateDir = tempDir('dedup2');
+    const first = makeRuntime({ stateDir });
+    first.runtime.onUserMessage(preStep('s1', '请把部署脚本更新一下'));
+    assert.equal(first.runtime.onTurnEnd(turnStopping('s1')).injected, true);
+
+    const LATER = NOW + 31 * 60 * 1000;
+    const second = makeRuntime({ stateDir, now: () => LATER });
+    second.runtime.onUserMessage(preStep('s2', '请把部署脚本更新一下'));
+    assert.equal(second.runtime.onTurnEnd(turnStopping('s2')).injected, true, '过了 30 分钟应当重新提醒');
+});
+
+test('去重：不同原话照常提醒（对照组）', () => {
+    const stateDir = tempDir('dedup3');
+    const first = makeRuntime({ stateDir });
+    first.runtime.onUserMessage(preStep('s1', '请把部署脚本更新一下'));
+    first.runtime.onTurnEnd(turnStopping('s1'));
+
+    const second = makeRuntime({ stateDir });
+    second.runtime.onUserMessage(preStep('s2', '另外把测试也补上'));
+    assert.equal(second.runtime.onTurnEnd(turnStopping('s2')).injected, true, '换了句话就该提醒');
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 九、模式只读
+// ════════════════════════════════════════════════════════════════════════════
+
+test('模式：getMode 如实返回传入的那一档', () => {
+    assert.equal(makeRuntime().runtime.getMode(), DETECT_MODE_ACTIVE);
+    assert.equal(makeRuntime({ mode: DETECT_MODE_LEGACY }).runtime.getMode(), DETECT_MODE_LEGACY);
+});
+
+test('模式：只读 —— 没有改模式的接口', () => {
+    const { runtime } = makeRuntime();
+    for (const name of ['setMode', 'switchMode', 'useMode', 'toggleMode']) {
+        assert.equal(typeof runtime[name], 'undefined', '运行层不许有改模式的接口：' + name);
+    }
+});
+
+test('模式：传垃圾值 ⇒ 落到 active（默认接管）', () => {
+    for (const mode of ['', null, undefined, 'ACTIVE', 'whatever', 0, {}]) {
+        const { runtime } = makeRuntime({ mode });
+        assert.equal(runtime.getMode(), DETECT_MODE_ACTIVE, '垃圾模式值必须落到默认 active');
+    }
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 十、其他契约
+// ════════════════════════════════════════════════════════════════════════════
+
+test('reset：清空内存但不删审计（审计是留档，不是内存）', () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '第一件事'));
+    runtime.onTurnEnd(turnStopping('s1'));
+    assert.equal(readAudit(stateDir).length, 2);
+    assert.ok(runtime.listTurns('s1').length > 0);
+
+    runtime.reset();
+    assert.deepEqual(runtime.listTurns('s1'), [], '内存回合要清空');
+    assert.equal(readAudit(stateDir).length, 2, '审计文件不许被删');
+});
+
+test('listTurns：没有会话给空数组（不抛）', () => {
+    const { runtime } = makeRuntime();
+    assert.deepEqual(runtime.listTurns('nope'), []);
+    assert.deepEqual(runtime.listTurns(null), []);
+});
+
+test('回放入口：recordUserMessage / recordAssistantText / recordToolResult 都能走', () => {
+    const { runtime } = makeRuntime();
+    assert.ok(runtime.recordUserMessage('s1', { quote: '回放这句话' }));
+    assert.ok(runtime.recordAssistantText('s1', { text: '回放时的正文' }));
+    assert.ok(runtime.recordToolResult('s1', { tool: 'write', args: { file_path: 'a.js' }, isError: false, result: 'ok' }));
+    // 没会话的垃圾输入不许抛
+    assert.equal(runtime.recordUserMessage('', { quote: 'x' }), null);
+    assert.equal(runtime.recordAssistantText('', { text: 'x' }), null);
+    assert.equal(runtime.recordToolResult('', {}), null);
+});
+
+test('空转判定也进了审计（kind=idle），字段带着层与裁决', () => {
+    const { runtime, stateDir } = makeRuntime({ idleEnabled: true });
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    runtime.onTurnEnd(turnStopping('s1'));
+    const idleLine = readAudit(stateDir).find((line) => line.kind === DETECT_KIND_IDLE);
+    assert.ok(idleLine, '要有空转审计行');
+    assert.ok(typeof idleLine.verdict === 'string' && idleLine.verdict !== '', 'verdict 要有值');
+    assert.ok(Number.isInteger(idleLine.layer), 'layer 要是整数');
+    assert.ok(['continue', 'hint', 'escalate', 'stop'].includes(idleLine.action), 'action 要是老节奏的四种之一：' + idleLine.action);
+});

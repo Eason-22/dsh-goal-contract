@@ -1,0 +1,200 @@
+{
+ "inputs": [
+  {
+   "kind": "contenteditable",
+   "ph": "发消息或创建任务, / 调用指令, @ 文件或对话",
+   "aria": "发消息或创建任务, / 调用指令, @ 文件或对话"
+  },
+  {
+   "kind": "input",
+   "type": "file",
+   "ph": "",
+   "aria": ""
+  }
+ ],
+ "buttons": [
+  {
+   "label": "打开侧边栏",
+   "disabled": false
+  },
+  {
+   "label": "新建会话",
+   "disabled": false
+  },
+  {
+   "label": "插件",
+   "disabled": false
+  },
+  {
+   "label": "dsh-superagent",
+   "disabled": false
+  },
+  {
+   "label": "自动化任务",
+   "disabled": false
+  },
+  {
+   "label": "更多",
+   "disabled": false
+  },
+  {
+   "label": "添加工作区",
+   "disabled": false
+  },
+  {
+   "label": "搜索会话",
+   "disabled": false
+  },
+  {
+   "label": "收工关机：等所有会话收工后关机",
+   "disabled": false
+  },
+  {
+   "label": "账号菜单",
+   "disabled": false
+  },
+  {
+   "label": "展开底部面板",
+   "disabled": false
+  },
+  {
+   "label": "更多操作",
+   "disabled": false
+  },
+  {
+   "label": "打开右侧边栏",
+   "disabled": false
+  },
+  {
+   "label": "对话",
+   "disabled": false
+  },
+  {
+   "label": "轨迹",
+   "disabled": false
+  },
+  {
+   "label": "目标契约",
+   "disabled": false
+  },
+  {
+   "label": "更多会话视图",
+   "disabled": false
+  },
+  {
+   "label": "打开目标执行文档",
+   "disabled": true
+  },
+  {
+   "label": "打开调整记录",
+   "disabled": false
+  },
+  {
+   "label": "打开设置（二审与轮次控制）",
+   "disabled": false
+  },
+  {
+   "label": "全部",
+   "disabled": false
+  },
+  {
+   "label": "仅主代理",
+   "disabled": false
+  },
+  {
+   "label": "仅子代理",
+   "disabled": false
+  },
+  {
+   "label": "未创建目标：本会话还没有目标或里程碑，先在「目标契约」里声明目标，再回来开启同步",
+   "disabled": false
+  },
+  {
+   "label": "待答问题（已全部回答）",
+   "disabled": false
+  },
+  {
+   "label": "添加文件或调用指令",
+   "disabled": false
+  },
+  {
+   "label": "访问模式，当前：工作区内修改",
+   "disabled": false
+  },
+  {
+   "label": "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low",
+   "disabled": false
+  },
+  {
+   "label": "发送消息",
+   "disabled": true
+  },
+  {
+   "label": "5 轮 8 步 · 115 tok/s",
+   "disabled": false
+  },
+  {
+   "label": "180K tok · 缓存命中 87%",
+   "disabled": false
+  },
+  {
+   "label": "上下文已用 2%",
+   "disabled": false
+  },
+  {
+   "label": "新标签页",
+   "disabled": false
+  },
+  {
+   "label": "分栏",
+   "disabled": true
+  },
+  {
+   "label": "全屏",
+   "disabled": false
+  },
+  {
+   "label": "收起右侧边栏",
+   "disabled": false
+  },
+  {
+   "label": "折叠底部面板",
+   "disabled": false
+  },
+  {
+   "label": "新建标签页",
+   "disabled": false
+  },
+  {
+   "label": "文件",
+   "disabled": false
+  },
+  {
+   "label": "Git",
+   "disabled": false
+  },
+  {
+   "label": "任务管理",
+   "disabled": false
+  },
+  {
+   "label": "侧边对话(beta)",
+   "disabled": false
+  },
+  {
+   "label": "终端",
+   "disabled": false
+  },
+  {
+   "label": "版本",
+   "disabled": false
+  }
+ ],
+ "tabs": [
+  "对话",
+  "轨迹",
+  "目标契约"
+ ],
+ "textareas": 0,
+ "contenteditables": 1
+}

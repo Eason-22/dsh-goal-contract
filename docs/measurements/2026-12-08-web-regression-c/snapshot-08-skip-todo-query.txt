@@ -1,0 +1,136 @@
+[p1 "目标契约插件工具调用 — DeepSeek Harness" | space "goal-contract-sentinel-t90-web"(4): 1 managed, 0 untracked — p1* "目标契约插件工具调用 — DeepSeek Harness"]
+root
+  container
+    container
+      button "打开侧边栏" [ref=80, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=81, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=82, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=83, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=84, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=85, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=86, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=87, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=88, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=89, loc=css:button[aria-label="账号菜单"]]
+          svg_root
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=90]
+                text "目标契约插件工具调用"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=91, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=92, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=93, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=94, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=95, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=96, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=97, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container [ref=98]
+        container
+          button [ref=99]
+            text "已调用工具"
+          button [ref=100]
+            status
+              text "已重试模型请求（1/5） · 1s"
+          button [ref=101, loc=role:button[name="已完成分析"]]
+            container
+              svg_root
+              svg_root
+            text "已完成分析"
+          container
+            container
+              paragraph
+                text "④ goal_query（what=history）返回原文："
+              container
+                container
+                  text "代码块"
+                  container
+                    button "自动换行" [ref=102]
+                      svg_root
+                    button "复制" [ref=103]
+                      svg_root
+                text "验收进度 1/3：✅1.node -v 能输出版本号 ｜ ⬜2.插件面板的三列能打开 ｜ ⬜3.node -v 能输出版本号 契约流水 20 条（按时间正序）： #1 capture-sample（修订 r0）— 采样：消息 3 条（其中 role=user 3 条）；轮次 1；来源种类 user/runtime-context/skill-catalog（只记种类与条数，不落原文） #2 ack-gate-armed（修订 rnull）— 用户发话，本轮待对账 #3 declare（改动：objective、allow、deny、acceptance）（修订 r1）— 首次声明目标契约 #4 action（修订 r1）— 第 1 轮动了 1 种工具调用 #5 ack（不改契约）（修订 r1）— t90 web 实测：声明目标 #6 action（修订 r1）— 第 2 轮动了 2 种工具调用 #7 capture-sample（修订 r1）— 采样：消息 1 条（其中 role=user 1 条）；轮次 2；来源种类 user（只记种类与条数，不落原文） #8 route（修订 r1）— 目标路由兜底（被新话顶掉了（上一句还没处理））：模型没有处理这句话，按 queue 处理（用户的原话在队列里，一个字不丢） #9 amend（改动：acceptance）（修订 r2）— t90 web 实测：补一条里程碑 #10 route（修订 r2）— 目标路由：append #11 queue（修订 r2）— 兜底也失败：按 id 没匹配上，且没有一条未完结条目像到阈值 0.5 以上（候选 1 条）→ 这次没有结算任何条目（低相似度硬配等于乱记一笔账，比不结算更糟）（goalId=session-43e4cf54-0820-4d63-8dee-d935c4e4dc93 status=noted 候选=1 texts="继续调用目标契约插件的工具（不要重新声明目标，也不要改已声明的验收措辞），依次调这七个，每次调用后把返回原文整段贴出来："） #12 amend（改动：objective）（修订 r3）— 目标路由 append（"
+            text "已停止"
+          container
+            button "复制" [ref=104]
+              svg_root
+            button "好的回答" [ref=105]
+              svg_root
+            button "有问题的回答" [ref=106]
+              svg_root
+            button "在新对话中分支" [ref=107]
+              svg_root
+            text "23:17"
+        container
+          container
+            container
+              button "读取中…：正在读取本会话的同步状态，请稍候" [ref=108, loc=css:button[aria-label="读取中…：正在读取本会话的同步状态，请稍候"]]
+                svg_root
+                text "读取中…"
+              text "打开后，底部的『进行中目标』会跟随目标契约内动态更新的目标，并自动继续往下推进。每次更新目标会有弹窗提醒"
+            button "待答问题（已全部回答）" [ref=109, loc=css:button[aria-label="待答问题（已全部回答）"]]
+              svg_root
+              text "提问"
+          container
+            container [ref=110]
+              container
+                textfield "发消息或创建任务, / 调用指令, @ 文件或对话" [ref=111, loc=role:textbox[name="发消息或创建任务, / 调用指令, @ 文件或对话"]]
+                text "发消息或创建任务, / 调用指令, @ 文件或对话"
+              container
+                container
+                  button "添加文件或调用指令" [ref=112, loc=css:button[aria-label="添加文件或调用指令"]]
+                    svg_root
+                  button "访问模式，当前：工作区内修改" [ref=113, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                    svg_root
+                    text "工作区内修改"
+                    svg_root
+                container
+                  button "正在加载模型…" [ref=114, loc=css:button[aria-label="正在加载模型…"]]
+                    text "正在加载模型…"
+                    svg_root
+                  button "发送消息" [ref=115, loc=css:button[aria-label="发送消息"]]
+                    svg_root
+            container
+              button "3 轮 18 步 · 87 tok/s" [ref=116, loc=css:button[aria-label="3 轮 18 步 · 87 tok/s"]]
+                svg_root
+                container
+                  text "3 轮 18 步"
+                  text "·"
+                  text "87 tok/s"
+              button "417K tok · 缓存命中 93%" [ref=117, loc=css:button[aria-label="417K tok · 缓存命中 93%"]]
+                svg_root
+                container
+                  text "417K tok"
+                  text "·"
+                  text "缓存命中 93%"
+              button "上下文已用 0%" [ref=118, loc=css:button[aria-label="上下文已用 0%"]]
+                svg_root
+                text "0%"

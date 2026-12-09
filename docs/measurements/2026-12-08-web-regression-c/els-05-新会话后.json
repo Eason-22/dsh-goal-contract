@@ -1,0 +1,177 @@
+{
+  "tb": [
+    {
+      "tag": "DIV",
+      "role": "textbox",
+      "aria": "描述你想要构建的内容, / 调用指令, @ 文件或对话",
+      "ph": "",
+      "type": "",
+      "visible": true
+    },
+    {
+      "tag": "INPUT",
+      "role": "",
+      "aria": "",
+      "ph": "",
+      "type": "file",
+      "visible": false
+    }
+  ],
+  "bs": [
+    {
+      "label": "打开侧边栏",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "新建会话",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "插件",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "dsh-superagent",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "自动化任务",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "更多",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "添加工作区",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "搜索会话",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "收工关机：等所有会话收工后关机",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "账号菜单",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "打开右侧边栏",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "选择工作区",
+      "text": "test",
+      "visible": true
+    },
+    {
+      "label": "",
+      "text": "标准模式",
+      "visible": true
+    },
+    {
+      "label": "未创建目标：本会话还没有目标或里程碑，先在「目标契约」里声明目标，再回来开启同步",
+      "text": "未创建目标",
+      "visible": true
+    },
+    {
+      "label": "待答问题（已全部回答）",
+      "text": "提问",
+      "visible": true
+    },
+    {
+      "label": "添加文件或调用指令",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "访问模式，当前：工作区内修改",
+      "text": "工作区内修改",
+      "visible": true
+    },
+    {
+      "label": "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low",
+      "text": "DeepSeek V4.1 FlashLow",
+      "visible": true
+    },
+    {
+      "label": "发送消息",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "新标签页",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "分栏",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "全屏",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "收起右侧边栏",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "折叠底部面板",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "新建标签页",
+      "text": "",
+      "visible": true
+    },
+    {
+      "label": "",
+      "text": "文件",
+      "visible": true
+    },
+    {
+      "label": "",
+      "text": "Git",
+      "visible": true
+    },
+    {
+      "label": "",
+      "text": "任务管理",
+      "visible": true
+    },
+    {
+      "label": "",
+      "text": "侧边对话(beta)",
+      "visible": true
+    },
+    {
+      "label": "",
+      "text": "终端",
+      "visible": true
+    },
+    {
+      "label": "",
+      "text": "版本",
+      "visible": true
+    }
+  ]
+}

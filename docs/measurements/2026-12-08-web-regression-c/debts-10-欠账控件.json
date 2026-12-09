@@ -1,0 +1,10 @@
+{
+  "found": {
+    "欠账": false,
+    "不追究": false,
+    "豁免": false,
+    "待定": true,
+    "未完结事项": true
+  },
+  "btns": []
+}

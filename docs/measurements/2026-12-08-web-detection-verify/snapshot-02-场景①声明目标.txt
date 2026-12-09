@@ -1,0 +1,187 @@
+[p1 "声明 t63 验证目标 — DeepSeek Harness" | space "goal-contract-sentinel-t63-web"(2): 1 managed, 0 untracked — p1* "声明 t63 验证目标 — DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=36, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=37, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=38, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=39, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=40, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=41, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=42, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=43, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=44, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=45, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=46]
+                text "声明 t63 验证目标"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=47, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=48, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=49, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=50, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=51, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=52, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=53, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container
+        container
+          container
+            text "请用 goal_lifecycle 工具 declare 一个目标：objective 写「t63 实测：验证新检测的审计与真机场景」，acceptance 写「node --test test/ 全绿」。声明完把工具返回结果原文贴给我，不要改写。"
+            container
+              text "19:53"
+              button "复制" [ref=54]
+                svg_root
+          container
+            status
+              text "已完成"
+            button [ref=55]
+              container
+                text "已完成，用时"
+                text "14"
+                text "秒"
+              svg_root
+          container
+            button [ref=56]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "runtime-context"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "skill-catalog"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "time-context"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "User asks to declare a goal with specific objective and acceptance. But they say acceptance 写「node --test test/ 全绿」. The acceptance format... They want the raw tool return pasted verbatim."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_lifecycle · declare"
+          container
+            paragraph
+              text "已声明完成。工具返回结果原文如下（未做任何改写）："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=57, loc=css:button[aria-label="自动换行"]]
+                    svg_root
+                  button "复制" [ref=58]
+                    svg_root
+              text "目标契约已声明（revision 1）。目标：t63 实测：验证新检测的审计与真机场景；验收：node --test test/ 全绿。后续所有改动都要落在这份契约里；要改它请调用 goal_contract（action:"amend"）并写清理由。（未联动原生目标（disabled））"
+            paragraph
+              text "要点：契约 revision 为 1；目标与验收按你给的原话写入；原生目标未联动（当前为 disabled 状态）。"
+          container
+            button "复制" [ref=59]
+              svg_root
+            button "好的回答" [ref=60, loc=css:button[aria-label="好的回答"]]
+              svg_root
+            button "有问题的回答" [ref=61, loc=css:button[aria-label="有问题的回答"]]
+              svg_root
+            button "在新对话中分支" [ref=62, loc=css:button[aria-label="在新对话中分支"]]
+              svg_root
+            container
+              button [ref=63, loc=role:button[name="用量 43.9K tok"]]
+                svg_root
+                text "用量 43.9K tok"
+              text "19:53"
+        container
+          container
+            container
+              button "已创建目标，点此开启同步：本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）" [ref=64]
+                svg_root
+                text "已创建目标，点此开启同步"
+              text "0/1 项"
+            container
+              progressindicator "0/1 已完成"
+              text "0/1 已完成"
+            button "待答问题（已全部回答）" [ref=65, loc=css:button[aria-label="待答问题（已全部回答）"]]
+              svg_root
+              text "提问"
+          container
+            container [ref=66]
+              container
+                textfield "发消息或创建任务, / 调用指令, @ 文件或对话" [ref=67, loc=role:textbox[name="发消息或创建任务, / 调用指令, @ 文件或对话"]]
+                text "发消息或创建任务, / 调用指令, @ 文件或对话"
+              container
+                container
+                  button "添加文件或调用指令" [ref=68, loc=css:button[aria-label="添加文件或调用指令"]]
+                    svg_root
+                  button "访问模式，当前：工作区内修改" [ref=69, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                    svg_root
+                    text "工作区内修改"
+                    svg_root
+                container
+                  button "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low" [ref=70, loc=css:button[aria-label="选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low"]]
+                    text "DeepSeek V4.1 Flash"
+                    text "Low"
+                    svg_root
+                  button "发送消息" [ref=71, loc=css:button[aria-label="发送消息"]]
+                    svg_root
+            container
+              button "1 轮 2 步 · 101 tok/s" [ref=72, loc=css:button[aria-label="1 轮 2 步 · 101 tok/s"]]
+                svg_root
+                container
+                  text "1 轮 2 步"
+                  text "·"
+                  text "101 tok/s"
+              button "43.9K tok · 缓存命中 49%" [ref=73, loc=css:button[aria-label="43.9K tok · 缓存命中 49%"]]
+                svg_root
+                container
+                  text "43.9K tok"
+                  text "·"
+                  text "缓存命中 49%"
+              button "上下文已用 2%" [ref=74, loc=css:button[aria-label="上下文已用 2%"]]
+                svg_root
+                text "2%"

@@ -1,0 +1,247 @@
+[p1 "声明 t63 验证目标 — DeepSeek Harness" | space "goal-contract-sentinel-t63-web"(2): 1 managed, 0 untracked — p1* "声明 t63 验证目标 — DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=75, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=76, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=77, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=78, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=79, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=80, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=81, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=82, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=83, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=84, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        container
+          container
+            container "会话层级"
+              container [ref=85]
+                text "声明 t63 验证目标"
+            container "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+              svg_root
+              text "标准模式"
+          container
+            button "展开底部面板" [ref=86, loc=css:button[aria-label="展开底部面板"]]
+              svg_root
+            button "更多操作" [ref=87, loc=css:button[aria-label="更多操作"]]
+              svg_root
+          button "打开右侧边栏" [ref=88, loc=css:button[aria-label="打开右侧边栏"]]
+            svg_root
+        container
+          tablist
+            tab [ref=89, loc=role:tab[name="对话"]]
+              text "对话"
+            tab [ref=90, loc=role:tab[name="轨迹"]]
+              text "轨迹"
+            tab [ref=91, loc=role:tab[name="目标契约"]]
+              text "目标契约"
+          button "更多会话视图" [ref=92, loc=css:button[aria-label="更多会话视图"]]
+            svg_root
+      container [ref=93]
+        container
+          container
+            text "请用 goal_lifecycle 工具 declare 一个目标：objective 写「t63 实测：验证新检测的审计与真机场景」，acceptance 写「node --test test/ 全绿」。声明完把工具返回结果原文贴给我，不要改写。"
+            container
+              text "19:53"
+              button "复制" [ref=94]
+                svg_root
+          container
+            status
+              text "已完成"
+            button [ref=95]
+              container
+                text "已完成，用时"
+                text "14"
+                text "秒"
+              svg_root
+          container
+            button [ref=96]
+              container
+                svg_root
+                svg_root
+              text "已调用工具"
+            container
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "runtime-context"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "skill-catalog"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "system"
+              button
+                svg_root
+                svg_root
+                text "上下文注入"
+                text "time-context"
+              button
+                svg_root
+                svg_root
+                text "思考"
+                text "User asks to declare a goal with specific objective and acceptance. But they say acceptance 写「node --test test/ 全绿」. The acceptance format... They want the raw tool return pasted verbatim."
+              button
+                svg_root
+                svg_root
+                text "工具调用"
+                text "goal_lifecycle · declare"
+          container
+            paragraph
+              text "已声明完成。工具返回结果原文如下（未做任何改写）："
+            container
+              container
+                text "代码块"
+                container
+                  button "自动换行" [ref=97, loc=css:button[aria-label="自动换行"]]
+                    svg_root
+                  button "复制" [ref=98]
+                    svg_root
+              text "目标契约已声明（revision 1）。目标：t63 实测：验证新检测的审计与真机场景；验收：node --test test/ 全绿。后续所有改动都要落在这份契约里；要改它请调用 goal_contract（action:"amend"）并写清理由。（未联动原生目标（disabled））"
+            paragraph
+              text "要点：契约 revision 为 1；目标与验收按你给的原话写入；原生目标未联动（当前为 disabled 状态）。"
+          container
+            button "复制" [ref=99]
+              svg_root
+            button "好的回答" [ref=100, loc=css:button[aria-label="好的回答"]]
+              svg_root
+            button "有问题的回答" [ref=101, loc=css:button[aria-label="有问题的回答"]]
+              svg_root
+            button "在新对话中分支" [ref=102, loc=css:button[aria-label="在新对话中分支"]]
+              svg_root
+            container
+              button [ref=103, loc=role:button[name="用量 43.9K tok"]]
+                svg_root
+                text "用量 43.9K tok"
+              text "19:53"
+          container
+            text "请用 goal_item 把刚才声明的那条验收标成完成：action 用 accept，index 用 0，evidence 用一条 command（命令原文写 node --version）。工具返回原文贴给我，不要改写。"
+            container
+              text "19:54"
+              button "复制" [ref=104]
+                svg_root
+          container
+            button [ref=105]
+              container
+                svg_root
+                svg_root
+              container
+                text "上下文注入"
+                text "system"
+            button [ref=106]
+              container
+                svg_root
+                svg_root
+              container
+                text "上下文注入"
+                text "system"
+            button [ref=107]
+              container
+                svg_root
+                svg_root
+              container
+                text "上下文注入"
+                text "system"
+            button [ref=108]
+              container
+                svg_root
+                svg_root
+              container
+                text "思考"
+                text "The user asks to mark acceptance item index 0 as accepted, with evidence command `node --version`. But index is 1-based; index 0 is invalid. I should attempt? The tool says index from 1. Using 0 will likely fail. The user explicitly asked. I could call with index 0 and paste raw return. That's harmless — it would return an error. But maybe better to call with index 1? User said index 用 0. Hmm."
+            button [ref=109, loc=role:button[name="工具调用 goal_item · accept"]]
+              container
+                svg_root
+                svg_root
+              container
+                text "工具调用"
+                text "goal_item · accept"
+            container
+              text "运行中"
+              button [ref=110]
+                container
+                  svg_root
+                  svg_root
+                container
+                  container
+                    text "思考"
+                    text "As expected, index 0 invalid. Now report raw result. Should I then do index 1? User asked to mark it complete. I think I should report and then ask? The tool description says index from 1. The user's intent is to mark it. I'll report the raw error and do the correct call with index 1? But user explicitly said index 用 0. Deviating silently is bad; but the goal is for it to be marked complete. Better: report the failure verbatim, then perform with index 1 and paste that too, clearly labeled. Hmm, but the user said "工具返回原文贴给我" for that call. If I do a second call it's a different call. I think doing the correct call is helpful and honest if labeled."
+                  text "思考"
+                  text "As expected, index 0 invalid. Now report raw result. Should I then do index 1? User asked to mark it complete. I think I should report and then ask? The tool description says index from 1. The user's intent is to mark it. I'll report the raw error and do the correct call with index 1? But user explicitly said index 用 0. Deviating silently is bad; but the goal is for it to be marked complete. Better: report the failure verbatim, then perform with index 1 and paste that too, clearly labeled. Hmm, but the user said "工具返回原文贴给我" for that call. If I do a second call it's a different call. I think doing the correct call is helpful and honest if labeled."
+          container
+            status
+              text "深度求索中"
+            container
+              text "深度求索中，用时 14秒 ···"
+              text "深度求索中，用时 14秒 ···"
+        container
+          container
+            container
+              button "已创建目标，点此开启同步：本会话已创建目标，点此开启同步（把目标同步到 DSH 原生目标）" [ref=111]
+                svg_root
+                text "已创建目标，点此开启同步"
+              text "0/1 项"
+            container
+              progressindicator "0/1 已完成"
+              text "0/1 已完成"
+            button "待答问题（已全部回答）" [ref=112, loc=css:button[aria-label="待答问题（已全部回答）"]]
+              svg_root
+              text "提问"
+          container
+            container [ref=113]
+              container
+                textfield "发消息或创建任务, / 调用指令, @ 文件或对话" [ref=114, loc=role:textbox[name="发消息或创建任务, / 调用指令, @ 文件或对话"]]
+                text "发消息或创建任务, / 调用指令, @ 文件或对话"
+              container
+                container
+                  button "添加文件或调用指令" [ref=115, loc=css:button[aria-label="添加文件或调用指令"]]
+                    svg_root
+                  button "访问模式，当前：工作区内修改" [ref=116, loc=css:button[aria-label="访问模式，当前：工作区内修改"]]
+                    svg_root
+                    text "工作区内修改"
+                    svg_root
+                container
+                  button "选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low" [ref=117, loc=css:button[aria-label="选择模型，当前 DeepSeek V4.1 Flash，推理等级 Low"]]
+                    text "DeepSeek V4.1 Flash"
+                    text "Low"
+                    svg_root
+                  button "停止生成" [ref=118, loc=css:button[aria-label="停止生成"]]
+                    svg_root
+            container
+              button "2 轮 3 步 · 94 tok/s" [ref=119, loc=css:button[aria-label="2 轮 3 步 · 94 tok/s"]]
+                svg_root
+                container
+                  text "2 轮 3 步"
+                  text "·"
+                  text "94 tok/s"
+              button "66.6K tok · 缓存命中 66%" [ref=120, loc=css:button[aria-label="66.6K tok · 缓存命中 66%"]]
+                svg_root
+                container
+                  text "66.6K tok"
+                  text "·"
+                  text "缓存命中 66%"
+              button "上下文已用 2%" [ref=121, loc=css:button[aria-label="上下文已用 2%"]]
+                svg_root
+                text "2%"

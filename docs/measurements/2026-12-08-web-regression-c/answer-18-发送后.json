@@ -1,0 +1,11 @@
+{
+  "bells": [
+    "有问题的回答",
+    "好的回答",
+    "有问题的回答",
+    "待答问题（已全部回答）"
+  ],
+  "chunk": "(页面里没有「待答问题」字样)",
+  "hasPending": false,
+  "answeredWords": false
+}

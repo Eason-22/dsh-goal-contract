@@ -1,0 +1,68 @@
+{
+  "m0": {
+    "ok": true,
+    "body": {
+      "ok": true,
+      "sentinel": {
+        "mode": "active",
+        "available": true,
+        "consistent": true,
+        "modes": [
+          "active",
+          "legacy"
+        ],
+        "configFile": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel/config.json",
+        "state": {
+          "mode": "active",
+          "stateDir": "/home/fg/.dsh/storages/dsh-goal-contract",
+          "sentinelDir": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel",
+          "auditExists": true
+        }
+      }
+    }
+  },
+  "m1": {
+    "ok": true,
+    "body": {
+      "ok": true,
+      "sentinel": {
+        "mode": "legacy",
+        "available": true,
+        "consistent": true,
+        "modes": [
+          "active",
+          "legacy"
+        ],
+        "configFile": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel/config.json",
+        "state": {
+          "mode": "legacy",
+          "stateDir": "/home/fg/.dsh/storages/dsh-goal-contract",
+          "sentinelDir": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel",
+          "auditExists": true
+        }
+      }
+    }
+  },
+  "m2": {
+    "ok": true,
+    "body": {
+      "ok": true,
+      "sentinel": {
+        "mode": "legacy",
+        "available": true,
+        "consistent": true,
+        "modes": [
+          "active",
+          "legacy"
+        ],
+        "configFile": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel/config.json",
+        "state": {
+          "mode": "legacy",
+          "stateDir": "/home/fg/.dsh/storages/dsh-goal-contract",
+          "sentinelDir": "/home/fg/.dsh/storages/dsh-goal-contract/sentinel",
+          "auditExists": true
+        }
+      }
+    }
+  }
+}

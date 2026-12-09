@@ -22,6 +22,8 @@ const ITEM_TITLE = '根因定位';
 const MS_TITLE = '根因定位结论已落档到文档';
 const MS_ID = 'm1';
 const SAME_EVIDENCE = 'node --test some/where.test.mjs';
+/** ★ t95：另一条**不同**的证据（用来把「补证次数」数到 2 —— 同一条证据原样再交会被直接退回，不占次数）。 */
+const OTHER_EVIDENCE = 'node --test some/where-other.test.mjs';
 
 const toolOf = (defs, name) => defs.find((def) => def.name === name);
 
@@ -64,7 +66,9 @@ const acceptWith = (accept, exec, evidence) => accept.execute({ action: 'accept'
 test('★★ 两次被拒后：同一条证据原样再交 → 不跑命令、不调二审，但带结构化出路', async () => {
     const { exec, accept, calls } = await makeSession('s-lock-same');
     const first = await acceptWith(accept, exec, SAME_EVIDENCE);
-    const second = await acceptWith(accept, exec, SAME_EVIDENCE);
+    // ★ t95：第 2 次用**不同**的证据 —— 补证次数只数「换了证据的真失败」；
+    //   同一条证据原样再交会被「原样重交闸」直接退回（不跑命令、不占次数）。
+    const second = await acceptWith(accept, exec, OTHER_EVIDENCE);
     assert.equal(first.ok, false, '★ 第一次是被拒');
     assert.equal(second.ok, false, '★ 第二次是被拒');
     assert.equal(first.milestoneLock, undefined, '★ 没到阈值 → 不带出路字段（普通拒绝）');
@@ -89,7 +93,8 @@ test('★★ 两次被拒后：同一条证据原样再交 → 不跑命令、�
 test('★★ 到阈值后换一条不同证据 → 照常执行 + 二审；通过就真的标完成', async () => {
     const { exec, accept, state, calls } = await makeSession('s-lock-different');
     await acceptWith(accept, exec, SAME_EVIDENCE);
-    await acceptWith(accept, exec, SAME_EVIDENCE);
+    // ★ t95：第 2 次用**不同**的证据（补证次数只数「换了证据的真失败」）。
+    await acceptWith(accept, exec, OTHER_EVIDENCE);
 
     state.runMode = 'ok';
     state.verdict = 'pass';
@@ -106,7 +111,9 @@ test('★★ 到阈值后换一条不同证据 → 照常执行 + 二审；通�
 test('★★ A/B/C 三项各自指向正确的工具与用法', async () => {
     const { exec, accept } = await makeSession('s-lock-abc');
     await acceptWith(accept, exec, SAME_EVIDENCE);
-    await acceptWith(accept, exec, SAME_EVIDENCE);
+    // ★ t95：第 2 次用**不同**的证据（补证次数只数「换了证据的真失败」）。
+    await acceptWith(accept, exec, OTHER_EVIDENCE);
+    // 第 3 次交回**第 1 次那条**证据 ⇒ 到上限上的「原样重交」闸（出路照样带回）。
     const third = await acceptWith(accept, exec, SAME_EVIDENCE);
     const options = new Map(third.milestoneLock.options.map((one) => [one.id, one]));
 

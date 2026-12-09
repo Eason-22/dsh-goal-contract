@@ -1,0 +1,12 @@
+{"at":1796776558795,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":1,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796776558795,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":1,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","mode":"active","reason":"不是空转"}
+{"at":1796776593611,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":2,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796776593611,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":2,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","mode":"active","reason":"不是空转"}
+{"at":1796776628955,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":3,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796776628955,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":3,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","mode":"active","reason":"不是空转"}
+{"at":1796776646149,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":4,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796776646149,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":4,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","mode":"active","reason":"不是空转"}
+{"at":1796776660702,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":5,"kind":"message","layer":0,"verdict":"none","evidence":[],"action":"none","mode":"active","reason":"本回合没有待处理的消息；这一轮被用户打断（宿主没发回合结束事件），在下一回合开始前补记","interrupted":true}
+{"at":1796776660702,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":5,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","mode":"active","reason":"不是空转","interrupted":true}
+{"at":1796776723083,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":6,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","mode":"active","reason":"已处理 1 条"}
+{"at":1796776723083,"sessionId":"session-458d1770-caa4-4a39-a11f-efd3dfa93e2b","turnNo":6,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","mode":"active","reason":"不是空转"}

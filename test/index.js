@@ -453,6 +453,34 @@ import './onboarding-final-copy.test.mjs';
 //     反证：退出码非 0 连 6 次 ⇒ 第 7 次被拦）。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './interrupt-exit-code.test.mjs';
+// ─────────────────────────────────────────────────────────────────────────────
+// ★★★ t70：把**新检测（sentinel）与验收链路**的新用例登记进垫片。
+//
+//   为什么必须登记（垫片自检的规矩）：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//   否则 `node --test test/` **根本跑不到它** —— 跑出来的是**假绿灯**。
+//   （t26 / t29 / t30 各自新增了用例但没登记，垫片自检当场变红，一直没清。）
+//
+//   这一批 11 份（一次性清干净）：
+//   · 验收链路（t29）：勾不上诊断 / 可证伪预检 / 正式偏差单；
+//   · 新检测内核（t25 / t26 / t28 / t3）与离线回放（t30）。
+// ─────────────────────────────────────────────────────────────────────────────
+// 验收链路（t29 · 施工总纲 §15.5）
+import './accept-diagnosis.test.mjs';
+import './acceptance-preflight.test.mjs';
+import './deviation.test.mjs';
+// 新检测内核（t25 会话活动 / t26 验收预检 / t3 四层空转 / t28 运行层）
+import './sentinel-activity.test.mjs';
+import './sentinel-message-state.test.mjs';
+import './sentinel-accept-precheck.test.mjs';
+import './sentinel-idle-v2.test.mjs';
+import './sentinel-runtime.test.mjs';
+import './sentinel-injection-gate.test.mjs';
+import './sentinel-wiring.test.mjs';
+// 面板（t56）：勾不上诊断区 + 检测器开关 + 偏差单展示。
+//   ★ 为什么单列一行：t56 新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './sentinel-panel.test.mjs';
+// 离线回放（t30）
+import './sentinel-replay.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
