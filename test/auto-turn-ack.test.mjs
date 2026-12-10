@@ -2,10 +2,14 @@
  * t23 / M8（P1-5）：**自动轮对账**。
  *
  * 两件事：
- *  ① 自动续跑的轮次里，模型**可以** goal_ack（只写账本、不改契约修订号）；
+ *  ① 自动续跑的轮次里，模型**可以**用工具（v5：老对账入口 goal_ack / goal_claim
+ *     整族已下线 ⇒ 对账归位到 goal_lifecycle(action:"declare") / goal_lifecycle(action:"amend") 的自带语义）；
  *  ② 自动轮**不再**被当成「用户发话」——既不 arm 对账闸，也不结算「用户发过话但没对账」的尾巴。
  * ★ 反证必须保住：真人在场且确实没对账时，那条尾巴**仍然要记**。
  * ★ 判定复用 rules.js 已落地的 isHarnessInjectedMessage / hasUserMessage，不另造第二套猜测。
+ *
+ * ★★★ v5（0.5.0）/ P3-1：老对账入口 **goal_ack / goal_claim 连定义都不剩了**
+ *   ⇒ 本文件里那两条「调 goal_ack」的正向断言改成「注册表里查不到它」的负向断言。
  */
 
 import { test } from 'node:test';
@@ -42,32 +46,38 @@ test('★★ 判定沿用既有规则：宿主注入的续跑消息被排掉，�
     '★ 续接标签也算注入');
 });
 
-// ── ② 自动轮里 goal_ack 可以用，且不动修订号 ────────────────────────────────
-test('★★ 自动轮里调 goal_ack：成功、写入 ack 条目，但**修订号不变**', async () => {
+// ── ② 自动轮里的对账入口：老 goal_ack / goal_claim 已下线 ────────────────────
+test('★★ 自动轮里的对账入口：goal_ack / goal_claim 整族已下线 —— 注册表里查不到它们', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
-  const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const ack = defs.find((def) => def.name === 'goal_claim');
+  const goal = defs.find((def) => def.name === 'goal_lifecycle');
+  assert.ok(goal, '★ goal 必须在注册表里（对账归位到它）');
+  // ★★★ v5（0.5.0）/ P3-1：老对账入口**连定义都不剩了** ⇒ 注册表里查不到。
+  for (const old of ['goal_claim', 'goal_ack', 'goal_contract_claim']) {
+    assert.equal(defs.find((def) => def.name === old), undefined,
+      `★ 老工具「${old}」的定义已删除（注册表里查不到）`);
+  }
 
-  const declared = await declare.execute({ action: 'declare',
-    objective: '把自动轮对账做对：能 ack、不误记尾巴',
-    acceptance: ['自动轮能 ack 且修订号不变'],
+  // ★ 自动轮里照样能用工具（自动轮不是「用户发话」，但工具不因此被关掉）。
+  const declared = await goal.execute({ action: 'declare',
+    objective: '把自动轮对账做对：能对账、不误记尾巴',
+    acceptance: ['自动轮能对账且不会把自动轮当成用户发话'],
   }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
+  assert.equal(await ledger.currentRevision(EXEC.agent.session.id), 1, '★ 声明占修订号 1');
+
+  // ★★★ v5：**只读动作不许占修订号**（老 goal_ack 的「不改修订号」语义归位到 status）。
   const before = await ledger.currentRevision(EXEC.agent.session.id);
-
-  const acked = await ack.execute({ reason: '自动轮里先对个账，契约仍然准确' }, EXEC);
-  assert.equal(acked.ok, true, `★★ 自动轮必须能 ack（实际：${acked.message}）`);
-  assert.equal(acked.revision, before, '★★ ack 不许改修订号');
-
+  const status = await goal.execute({ action: 'status' }, EXEC);
+  assert.equal(status.ok, true, '★ 查状态必须成功');
   const after = await ledger.currentRevision(EXEC.agent.session.id);
-  assert.equal(after, before, '★★ 反证：修订号前后必须相同');
+  assert.equal(after, before, '★★ 反证：只读动作前后修订号必须相同');
 
+  // ★ 账本里也不该再有 kind='ack' 的条目（老对账入口下线 ⇒ 不再产生 ack 留痕）。
   const history = await ledger.history(EXEC.agent.session.id);
-  const acks = history.filter((entry) => entry.kind === 'ack');
-  assert.equal(acks.length, 1, '★ ack 必须真的有一条目（不是「视为成功什么也没写」）');
-  assert.equal(acks[0].revision, before, '★ ack 条目自己的 revision 也必须是当前值');
+  assert.equal(history.filter((entry) => entry.kind === 'ack').length, 0,
+    '★ 老对账入口下线后账本里不许再有 ack 条目');
 });
 
 // ── ③ 反证：真人没对账时仍然拦（「沉默即违规」没被废掉）──────────────────────

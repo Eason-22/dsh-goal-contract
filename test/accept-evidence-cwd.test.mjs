@@ -26,6 +26,10 @@ import {
   resolveEvidenceCwd,
   runEvidenceCommand,
 } from '../src/tools.js';
+// ★★ v5（0.5.0）/ P8：check 的判定内核（expect.contains / expect.absent / cwd）。
+import { runContractCheck } from '../src/critic.js';
+// ★★ F6：写侧的 path 校验（与 cwd 同一口径）。
+import { normalizeContractCheck } from '../src/rules.js';
 import { sessionWorkspaceOf } from '../src/index.js';
 import { actionFromExecution } from '../src/rules.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
@@ -292,7 +296,7 @@ test('★★ handleAccept：证据命令的执行目录 = 会话工作区（不�
       };
     },
   });
-  const accept = defs.find((def) => def.name === 'goal_item');
+  const accept = defs.find((def) => def.name === 'goal_milestone');
   const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: dir } } },
   );
@@ -321,7 +325,7 @@ test('★★ handleAccept：注入的 sessionWorkspace 优先于 exec 里的根�
       return { exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' };
     },
   });
-  const accept = defs.find((def) => def.name === 'goal_item');
+  const accept = defs.find((def) => def.name === 'goal_milestone');
   const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node check.mjs' },
     { agent: { session: { id: 's1', cwd: b } } },
   );
@@ -347,7 +351,7 @@ test('★ handleAccept：cwd 仍然**不是**工具参数（模型传了也不�
       return { exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' };
     },
   });
-  const accept = defs.find((def) => def.name === 'goal_item');
+  const accept = defs.find((def) => def.name === 'goal_milestone');
   const exec = { agent: { session: { id: 's1', cwd: dir } } };
   // ★ 第十四组之后：合并入口对入参是严格模式，cwd 不在白名单里会被**直接拒收**——
   //   比原来的「传了也不认」更强，所以这里断言的就是这条新契约。
@@ -442,7 +446,7 @@ test('★★ A5-F1：走**真注册路径**（registerGoalTools）时，sessionW
     },
   });
 
-  const accept = registered.get('goal_item');
+  const accept = registered.get('goal_milestone');
   assert.ok(accept, '★ goal_item 要被真注册出来');
   await registered.get('goal_lifecycle').execute({ action: 'declare',  objective: '看板目标', acceptance: ['跑通测试套件'] },
     { agent: { session: { id: 's1', cwd: execB } } },
@@ -536,4 +540,244 @@ test('★★ A5-F2 反证：env.PWD 指向一个存在且非退化的目录时�
     if (saved === undefined) delete process.env.PWD;
     else process.env.PWD = saved;
   }
+});
+
+// ═══════════════ v5（0.5.0）/ P3 / P8：判据冻结后的执行口径 ═══════════════
+
+/** 造一份「已声明契约」的账本 + 工具集（会话工作区 = dir）。 */
+async function workspaceTools(dir, extra = {}) {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    sessionWorkspace: () => dir,
+    ...extra,
+  });
+  const declare = defs.find((def) => def.name === 'goal_lifecycle');
+  const accept = defs.find((def) => def.name === 'goal_milestone');
+  return { ledger, defs, declare, accept };
+}
+
+test('★★ P3：同一条命令在**相关文件变了**之后允许重跑（只拦「命令同且文件未变」）', async () => {
+  const dir = tempDir('p3-fingerprint');
+  const script = path.join(dir, 'proof.mjs');
+  fs.writeFileSync(script, 'process.stdout.write("PROOF V1");\n');
+  const { ledger, declare, accept } = await workspaceTools(dir, {
+    runEvidence: async () => ({ exitCode: 1, output: 'FAILED', failureKind: 'failed' }),
+  });
+  await declare.execute({ action: 'declare', objective: 'P3 目标', acceptance: ['跑通测试套件'] }, EXEC);
+
+  const evidence = 'node proof.mjs';
+  const first = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
+  assert.equal(first.ok, false, '★ 第一次没通过（退出码非 0）');
+  assert.notEqual(first.repeatEvidence, true, '★ 第一次不是「原样重复」');
+
+  // ★★ P3 的正题：**相关文件的内容变了** ⇒ 指纹变了 ⇒ 允许再跑一次。
+  fs.writeFileSync(script, 'process.stdout.write("PROOF V2");\n');
+  const second = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
+  assert.equal(second.ok, false, '★ 还是没过（命令本身失败）');
+  assert.notEqual(
+    second.repeatEvidence,
+    true,
+    '★★ 文件变了就不许按「原样重复」退回 —— 文件变了就该重新跑（P3）',
+  );
+
+  // ★ 反过来：文件**没变** ⇒ 指纹一样 ⇒ 仍然按「原样重复」挡下（不跑命令）。
+  const third = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
+  assert.equal(third.repeatEvidence, true, '★★ 命令同且文件未变 ⇒ 才按原样重交挡下');
+  const history = await ledger.history('s1');
+  assert.equal(
+    history.filter((one) => one.kind === 'reject').length,
+    2,
+    '★ 被挡下的那次不许再写一条 reject（不占补证次数）',
+  );
+});
+
+test('★★ P8：check 的 cwd 越出会话工作区 ⇒ 直接拒绝（命令一个字都不许执行）', async () => {
+  const dir = tempDir('p8-cwd');
+  let ran = 0;
+  const { ledger, accept } = await workspaceTools(dir, {
+    runEvidence: async () => {
+      ran += 1;
+      return { exitCode: 0, output: 'ok', failureKind: 'ok' };
+    },
+  });
+  // ★ 直接把契约写进账本（**绕过写侧校验**）—— 写侧本来就会拒掉越界的 cwd，
+  //   这里要测的是**运行期**那道闸（老契约 / 手改过的账本也得挡住）。
+  await ledger.append({
+    goalId: 's1',
+    revision: 0,
+    at: Date.now(),
+    kind: 'declare',
+    from: null,
+    to: {
+      objective: 'P8 目标',
+      allow: [],
+      deny: [],
+      milestones: [{
+        id: 'm1',
+        title: '跑通测试',
+        acceptance: [{
+          id: 'a1',
+          claim: '单测全绿',
+          judge: 'machine',
+          rubric: [],
+          checks: [{
+            id: 'c1',
+            kind: 'command',
+            command: 'node --version',
+            // ★ 越界：`..` 逃出工作区。
+            cwd: '../outside-the-workspace',
+          }],
+        }],
+      }],
+    },
+    reason: '测试用契约',
+    by: 'model',
+  });
+
+  const result = await accept.execute({ action: 'accept', index: 1, milestone: 'a1' }, EXEC);
+  assert.equal(result.ok, false, '★ 越界的 cwd 不许判通过');
+  assert.ok(
+    result.message.includes('cwd'),
+    `★ 要说清是 cwd 的问题（实际：${result.message}）`,
+  );
+  assert.ok(
+    result.message.includes('工作区'),
+    `★ 要说清「cwd 只能在工作区内」（实际：${result.message}）`,
+  );
+  assert.equal(ran, 0, '★★ 越界的 cwd 一个命令都不许执行');
+});
+
+test('★★ P8 / F3：脚本类证据 —— 脚本内部随便写；**命令行参数里有元字符就拒跑**（不静默丢弃）', async () => {
+  const dir = tempDir('p8-script');
+  fs.writeFileSync(
+    path.join(dir, 'proof.mjs'),
+    [
+      "import { execSync } from 'node:child_process';",
+      // ★ 脚本内部可以有多条命令 / shell 元字符（这里是 `&&`）——
+      //   ★ 只用 shell 内建命令（echo）：不依赖任何外部可执行文件（否则换个环境就飘）。
+      "const out = execSync('echo one && echo two').toString().trim().split(/\\s+/u).join('-');",
+      "process.stdout.write('PROOF ' + out);",
+    ].join('\n'),
+  );
+
+  // ① 直接命令带元字符 ⇒ 仍然拒跑（黑名单只管**直接命令**）。
+  const direct = await runEvidenceCommand('node -e "1" | more', dir);
+  assert.equal(direct.exitCode, 1, '★ 直接命令带元字符必须拒跑');
+  assert.ok(direct.output.includes('拒绝执行'), `要说清是被拒了（实际：${direct.output}）`);
+
+  // ② 脚本类证据（命令行**不带**元字符）⇒ 照跑，脚本内部的管道/多条命令由脚本自己负责。
+  const scripted = await runEvidenceCommand('node proof.mjs', dir);
+  assert.equal(scripted.exitCode, 0, `★★ 脚本类证据必须能跑（实际：${scripted.output}）`);
+  assert.ok(scripted.output.includes('PROOF one-two'), `要拿到脚本的真实输出（实际：${scripted.output}）`);
+
+  // ③ ★★ F3：脚本调用的**参数**里有 shell 元字符 ⇒ 拒跑 + 中文原因（不许静默当普通参数）。
+  for (const command of ['node proof.mjs && node other.mjs', 'node proof.mjs | more', 'node proof.mjs ; node other.mjs']) {
+    const refused = await runEvidenceCommand(command, dir);
+    assert.equal(refused.exitCode, 1, `★ 带元字符的脚本调用必须拒跑：${command}`);
+    assert.ok(
+      refused.output.includes('拒绝执行'),
+      `★ 要说清是被拒了（实际：${refused.output}）`,
+    );
+    assert.ok(
+      refused.output.includes('写进脚本文件'),
+      `★ 要告诉模型怎么办：把管道/多条命令写进脚本文件（实际：${refused.output}）`,
+    );
+  }
+});
+
+test('★★ P8：expect.absent —— 证明「某句**不存在**」也是通过的判据（以前一律算失败）', async () => {
+  const passed = await runContractCheck(
+    { id: 'c1', kind: 'command', command: 'echo hi', expect: { absent: ['ERROR'] } },
+    { runCommand: async () => ({ exitCode: 0, output: 'hi' }) },
+  );
+  assert.equal(passed.passed, true, '★ 输出里没有那一段 ⇒ 通过');
+
+  const hit = await runContractCheck(
+    { id: 'c1', kind: 'command', command: 'echo hi', expect: { absent: ['hi'] } },
+    { runCommand: async () => ({ exitCode: 0, output: 'hi' }) },
+  );
+  assert.equal(hit.passed, false, '★ 输出里有那一段 ⇒ 不过');
+  assert.ok(hit.reason.includes('hi'), `要说清是哪一段（实际：${hit.reason}）`);
+
+  // ★ expect.contains 仍然照旧（老口径一个字没变）。
+  const contains = await runContractCheck(
+    { id: 'c1', kind: 'command', command: 'echo hi', expect: { contains: ['hi'] } },
+    { runCommand: async () => ({ exitCode: 0, output: 'hi' }) },
+  );
+  assert.equal(contains.passed, true);
+  const missing = await runContractCheck(
+    { id: 'c1', kind: 'command', command: 'echo hi', expect: { contains: ['bye'] } },
+    { runCommand: async () => ({ exitCode: 0, output: 'hi' }) },
+  );
+  assert.equal(missing.passed, false);
+});
+
+test('★★ F6：file 类 check 的 path 与 cwd **同一口径**限界（绝对路径 / .. 逃逸一律拒，中文原因）', async () => {
+  const dir = tempDir('f6-file-path');
+
+  // ① 读侧：绝对路径 ⇒ 拒。
+  const absolute = await runContractCheck(
+    { id: 'c1', kind: 'file', path: path.join(dir, 'x.txt') },
+    { workspaceRoot: dir },
+  );
+  assert.equal(absolute.passed, false, '★ 绝对路径必须拒（不然就是一条任意读盘的口子）');
+  assert.ok(absolute.reason.includes('相对路径'), `★ 要说清（实际：${absolute.reason}）`);
+
+  // ② 读侧：`..` 逃逸 ⇒ 拒。
+  const escape = await runContractCheck(
+    { id: 'c1', kind: 'file', path: '../outside/x.txt' },
+    { workspaceRoot: dir },
+  );
+  assert.equal(escape.passed, false, '★ .. 逃逸必须拒');
+  assert.ok(escape.reason.includes('工作区'), `★ 要说清（实际：${escape.reason}）`);
+
+  // ③ 读侧：工作区内的相对路径 ⇒ 照常判。
+  fs.writeFileSync(path.join(dir, 'ok.txt'), 'PROOF');
+  const inside = await runContractCheck(
+    { id: 'c1', kind: 'file', path: 'ok.txt', expect: { contains: ['PROOF'] } },
+    { workspaceRoot: dir },
+  );
+  assert.equal(inside.passed, true, `★ 工作区内的相对路径必须能判（实际：${inside.reason}）`);
+
+  // ④ 写侧：同一口径（绝对路径 / `..` 一律拒，中文原因）。
+  assert.throws(
+    () => normalizeContractCheck({ kind: 'file', path: path.join(dir, 'x.txt') }),
+    /相对路径/u,
+    '★ 写侧也要拒绝对路径',
+  );
+  assert.throws(
+    () => normalizeContractCheck({ kind: 'file', path: '../x.txt' }),
+    /\.\./u,
+    '★ 写侧也要拒 .. 逃逸',
+  );
+});
+
+test('★★ F7③：file 类 check 支持「文件**不存在**」的语义（expect.exists:false）', async () => {
+  const dir = tempDir('f7-exists');
+
+  // ① 文件确实不在 ⇒ 这条判据成立。
+  const gone = await runContractCheck(
+    { id: 'c1', kind: 'file', path: 'gone.txt', expect: { exists: false } },
+    { workspaceRoot: dir },
+  );
+  assert.equal(gone.passed, true, '★ 文件不在 ⇒ 「已经删干净了」成立');
+
+  // ② 文件还在 ⇒ 判不过，并说清为什么。
+  fs.writeFileSync(path.join(dir, 'gone.txt'), 'still here');
+  const still = await runContractCheck(
+    { id: 'c1', kind: 'file', path: 'gone.txt', expect: { exists: false } },
+    { workspaceRoot: dir },
+  );
+  assert.equal(still.passed, false, '★ 文件还在 ⇒ 判不过');
+  assert.ok(still.reason.includes('还在'), `★ 要说清（实际：${still.reason}）`);
+
+  // ③ 不给 exists 时：文件必须存在（老口径）。
+  const missing = await runContractCheck(
+    { id: 'c1', kind: 'file', path: 'never-existed.txt' },
+    { workspaceRoot: dir },
+  );
+  assert.equal(missing.passed, false, '★ 默认必须存在');
+  assert.ok(missing.reason.includes('读不到'), `★ 要说清（实际：${missing.reason}）`);
 });

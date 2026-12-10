@@ -121,9 +121,33 @@ const setup = (dir) => {
     return { service, handlers };
 };
 
-/** 账本里某条会话的承诺欠账。 */
-const promiseDebtsOf = async (service, sessionId) => (await service.ledger.debts(sessionId))
-    .filter((one) => one.type === 'promise');
+/**
+ * 捕获到的承诺记录（**新口径**：承诺落成**一条未完结事项 note**；老口径是欠账）。
+ *
+ * ★ 两个都读、内容统一成 {content, source, type}：0.4.0 落欠账，0.5.0 落 note。
+ * ★ 顺带钉住 O2：同一句**不许**既在 note 又在欠账里（面板同一句两遍）。
+ */
+const promiseRecordsOf = async (service, sessionId) => {
+    const notes = await service.notes.list(sessionId);
+    // ★ 原话（reason 那一格）只在**账本的 note 事件**里 —— notes.list() 的投影没带它
+    //   （notes.js 的 reduceNotes 不归约 reason ⇒ 面板侧看不到；账本侧查得到）。
+    const noteEvents = await service.ledger.history(sessionId);
+    const reasonOf = (id) => String(
+        noteEvents.find((one) => String(one?.kind ?? '') === 'note'
+            && String(one?.note?.id ?? '') === id)?.note?.reason ?? '',
+    );
+    const fromNotes = notes
+        .filter((one) => one.source === 'user-request' || one.source === 'model-promise')
+        .map((one) => ({
+            content: String(one.text ?? ''),
+            reason: reasonOf(String(one.id ?? '')),
+            source: one.source === 'model-promise' ? 'auto-assistant' : 'auto',
+            type: 'promise',
+        }));
+    const debts = (await service.ledger.debts(sessionId)).filter((one) => one.type === 'promise');
+    return [...fromNotes, ...debts];
+};
+
 
 // ══ ① 用户说的承诺入账且带标记 ═════════════════════════════════════════════
 
@@ -136,7 +160,7 @@ test('★★ task-126：用户说的承诺入账（source=auto）且带（无期
         await feedUserText(handlers, sid, '我把面板导出功能补上');
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★ 用户说的那句话必须入账（规则层要看得见用户的话）');
         assert.equal(
             debts[0].source,
@@ -165,7 +189,7 @@ test('★★ task-126：助手说的承诺进助手那一本（source=auto-assis
         feedAssistantText(handlers, sid, "I'll look at that edge case later");
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★ 助手说的那句话仍然入账（只是进它自己那一本）');
         assert.equal(
             debts[0].source,
@@ -198,7 +222,7 @@ test('★★ task-126：同一句话用户说一次、助手说一次 ⇒ 两条
         feedAssistantText(handlers, sid, SAME);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(
             debts.length,
             2,
@@ -226,7 +250,7 @@ test('★★ task-126：同一本里说两次仍只记一条（分组判重不�
         feedAssistantText(handlers, sid, '我明天把那个清单发你');
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(
             debts.length,
             1,
@@ -265,7 +289,7 @@ test('★★ task-126 守卫：账本 source 的取值集合 ⊆ 声明的允许
             allDebts: async () => [],
         },
     });
-    const goalQuery = tools.find((one) => one.name === 'goal_query');
+    const goalQuery = tools.find((one) => one.name === 'goal_lifecycle');
     assert.ok(goalQuery, '★ 必须能拿到 goal_query 工具');
     const sourceNode = goalQuery.output?.schema?.properties?.debts?.items?.properties?.source;
     assert.ok(sourceNode, '★ goal_query 的 debts[] 条目必须声明 source');
@@ -465,7 +489,7 @@ test('★★ task-137：助手正文里的中/英承诺都入助手本（不按�
         ]);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 2, '★★ 助手正文里的中/英承诺都要入助手本');
         for (const one of debts) {
             assert.equal(
@@ -500,7 +524,7 @@ test('★★ task-137：思考过程（reasoning）里的承诺不入账，只�
         ]);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★★ 只有回复正文里的那一条入账（思考过程里的不入账）');
         assert.ok(
             debts[0].content.includes('报告'),
@@ -525,7 +549,7 @@ test('★★ task-137：助手在正文里引用账本里已有欠账的那句�
         // ① 用户先说一句（进用户本册，账本里就有这条了）。
         await feedUserText(handlers, sid, '我们明天把那个跑一下');
         await endTurn(handlers, sid);
-        const before = await promiseDebtsOf(service, sid);
+        const before = await promiseRecordsOf(service, sid);
         assert.equal(before.length, 1, '★ 用户那句先入用户本册');
 
         // ② 助手在**正文**里**引用**账本里已有的那条来说明情况（真机原文）：
@@ -537,7 +561,7 @@ test('★★ task-137：助手在正文里引用账本里已有欠账的那句�
         ]);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         const assistantDebts = debts.filter((one) => one.source === DEBT_PROMISE_SOURCE_ASSISTANT);
         assert.equal(
             assistantDebts.length,
@@ -570,7 +594,7 @@ test('★★ task-137：用户那句已被模型先记 ⇒ 标记补到已有那
             source: 'model',
         });
         assert.equal(added.ok, true, '★ 模型那条先记上');
-        const before = await promiseDebtsOf(service, sid);
+        const before = await promiseRecordsOf(service, sid);
         assert.equal(before.length, 1, '★ 账本里先有那一条');
         assert.equal(before[0].source, 'model', '★ 它的来源先是「我记的」');
         assert.equal(
@@ -583,7 +607,7 @@ test('★★ task-137：用户那句已被模型先记 ⇒ 标记补到已有那
         await feedUserText(handlers, sid, ORIGINAL);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★★ 不许新增第二条（还是原来那一条）');
         const one = debts[0];
         assert.equal(
@@ -643,7 +667,7 @@ test('★★ task-145：模型先记过、这次只改来源（内容没变）�
             source: 'model',
         });
         assert.equal(added.ok, true, '★ 模型那条先记上');
-        const before = await promiseDebtsOf(service, sid);
+        const before = await promiseRecordsOf(service, sid);
         assert.equal(before.length, 1, '★ 账本里先有那一条');
         assert.equal(before[0].source, 'model', '★ 它的来源先是「我记的」');
         assert.equal(
@@ -656,7 +680,7 @@ test('★★ task-145：模型先记过、这次只改来源（内容没变）�
         await feedUserText(handlers, sid, ORIGINAL);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★★ 不许新增第二条（还是原来那一条）');
         const one = debts[0];
         assert.equal(
@@ -712,7 +736,7 @@ test('★★ task-162：助手在正文里举的例子句（「比如说『…�
         ]);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(
             debts.length,
             0,
@@ -734,7 +758,7 @@ test('★★ task-162：助手在正文里举的例子句（列表记号 + 引�
         ]);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(
             debts.length,
             0,
@@ -757,7 +781,7 @@ test('★★ task-162：助手**真的**许同一句承诺（同一句措辞、�
         ]);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(
             debts.length,
             1,
@@ -769,9 +793,9 @@ test('★★ task-162：助手**真的**许同一句承诺（同一句措辞、�
             '★★ 那一条仍然落在助手那一本（source=auto-assistant）',
         );
         assert.match(
-            debts[0].evidence,
+            debts[0].reason,
             /原话：「我们明天把那个跑一下」/u,
-            '★ evidence 原话保留（一个字没改）',
+            '★★ 原话保留（一个字没改）—— v5（P3-3 / O2）起承诺落成 note，原话跟着 note 一起落盘（reason 这一格）',
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -791,7 +815,7 @@ test('★★ task-162：助手许的承诺**带引号但不是举例语境** ⇒
         ]);
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(
             debts.length,
             1,
@@ -816,7 +840,7 @@ test('★★ task-162：用户本不受影响（用户真说同一句 ⇒ 照常
         await feedUserText(handlers, sid, '我们明天把那个跑一下');
         await endTurn(handlers, sid);
 
-        const debts = await promiseDebtsOf(service, sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(
             debts.length,
             1,

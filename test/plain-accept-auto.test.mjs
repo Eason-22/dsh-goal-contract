@@ -129,16 +129,16 @@ test('★ ② goal_accept 按自动 id 勾选成功，且落盘载荷与「不�
     assert.equal(declare.ok, true, `declare 失败：${JSON.stringify(declare)}`);
 
     // 读侧看得见自动子项（模型据此知道有个 id 可用）。
-    const history = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(history.acceptance.length, 1);
+    const history = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(history.items.length, 1);
     assert.equal(
-        history.acceptance[0].autoItem?.id,
+        history.items[0].autoItem?.id,
         deriveAcceptanceItemId('一句话验收'),
         '★ goal_query 必须把自动子项露给模型',
     );
 
     // 按这个 id 勾选 → 成功。
-    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept',
+    const accept = await toolOf(defs, 'goal_milestone').execute({ action: 'accept',
         index: 1,
         milestone: deriveAcceptanceItemId('一句话验收'),
         byUser: true,
@@ -155,9 +155,9 @@ test('★ ② goal_accept 按自动 id 勾选成功，且落盘载荷与「不�
     assert.equal(acceptEntry.accept.milestoneText, undefined, '★ 落盘载荷不许有 milestoneText 字段');
 
     // 勾上了。
-    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(after.acceptance[0].checked, true, '★ 这一条验收要显示为已勾');
-    assert.equal(after.acceptance[0].milestones.length, 0, '★ 账本里不许凭空多出里程碑');
+    const after = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(after.items[0].done, true, '★ 这一条验收要显示为已勾');
+    assert.equal(after.items[0].milestones.length, 0, '★ 账本里不许凭空多出里程碑');
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -178,7 +178,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
         acceptance: ['原来的验收'],
     }, exec);
     const oldId = deriveAcceptanceItemId('原来的验收');
-    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept',
+    const accept = await toolOf(defs, 'goal_milestone').execute({ action: 'accept',
         index: 1,
         milestone: oldId,
         byUser: true,
@@ -188,7 +188,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     // ★★★ 新闸口径（t14 / t15）：**改标题会让旧 ✅ 勾不上 ⇒ 这就是「丢进度」⇒ 必须拦**。
     //   以前这条只断言「勾不上了」，但那次 amend 照旧成功 —— 悄悄丢掉已勾的进度也算成功。
     //   现在口径改成：**不带 confirmReplace 一律拒**（丢进度不许悄悄发生）。
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         acceptance: ['改过的验收'],
         reason: '把验收标题改掉，验证自动子项 id 跟着变',
         plainReason: '改标题',
@@ -199,12 +199,12 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     assert.match(rejected.message, /confirmReplace/, '★★ 拒绝文案要教模型第二条出路');
 
     // 被拒 ≠ 进度被冲掉：账本一笔都没写，旧 ✅ 还在，标题也还没改。
-    const kept = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(kept.acceptance[0].checked, true, '★★ 被拒时旧 ✅ 必须还在（账本没写）');
-    assert.equal(kept.acceptance[0].autoItem?.id, oldId, '★★ 被拒时标题没变（id 还是旧的）');
+    const kept = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(kept.items[0].done, true, '★★ 被拒时旧 ✅ 必须还在（账本没写）');
+    assert.equal(kept.items[0].autoItem?.id, oldId, '★★ 被拒时标题没变（id 还是旧的）');
 
     // ★ 第二条出路：带 confirmReplace: true → 放行，才真的把标题改掉。
-    const amend = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amend = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         acceptance: ['改过的验收'],
         reason: '把验收标题改掉，验证自动子项 id 跟着变（用户已确认要改）',
         plainReason: '改标题',
@@ -216,7 +216,7 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     assert.notEqual(newId, oldId, '★ 改标题 → id 必变');
 
     // 旧 id 现在勾不上（它已经不属于任何条目了）。
-    const stale = await toolOf(defs, 'goal_item').execute({ action: 'accept',
+    const stale = await toolOf(defs, 'goal_milestone').execute({ action: 'accept',
         index: 1,
         milestone: oldId,
         byUser: true,
@@ -228,9 +228,9 @@ test('★ ③ 改标题后：id 变了，旧 id 勾不上，旧 ✅ 也不许继
     );
 
     // ★ 旧 ✅ 不许继承给新标题（文本即身份 —— 与 P0-3a 同一条口径）。
-    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(after.acceptance[0].checked, false, '★ 标题真变了 → 旧 ✅ 不许继承');
-    assert.equal(after.acceptance[0].autoItem?.id, newId, '★ 读侧露的是新 id');
+    const after = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(after.items[0].done, false, '★ 标题真变了 → 旧 ✅ 不许继承');
+    assert.equal(after.items[0].autoItem?.id, newId, '★ 读侧露的是新 id');
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -261,17 +261,19 @@ test('★ ④ 老形状条目行为一字不变：契约形状 + 读侧视图 + 
     );
 
     // ② 读侧视图：老形状条目**没有** autoItem 字段。
-    const history = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(history.acceptance.length, 1);
-    assert.equal(history.acceptance[0].autoItem, undefined, '★ 老形状条目不许有 autoItem 字段');
+    const history = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(history.items.length, 1);
+    assert.equal(history.items[0].autoItem, undefined, '★ 老形状条目不许有 autoItem 字段');
     assert.deepEqual(
-        history.acceptance[0].milestones.map((one) => ({ id: one.id, title: one.title, checked: one.checked })),
-        [{ id: 'm1', title: '单测全绿', checked: false }],
+        history.items[0].milestones.map((one) => ({ id: one.id, title: one.title, done: one.done })),
+        // ★★★ v5（0.5.0）/ P3-1：goal.status 的里程碑条目键是 **done**（老 goal_query 的
+        //   acceptance[].milestones[].checked 随老工具下线）；id 与标题一字不变。
+        [{ id: 'm1', title: '单测全绿', done: false }],
         '★ 老形状的里程碑清单不变',
     );
 
     // ③ 按自己的里程碑 id 勾子里程碑（老路照旧），载荷**带**里程碑字段。
-    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept',
+    const accept = await toolOf(defs, 'goal_milestone').execute({ action: 'accept',
         index: 1,
         milestone: 'm1',
         byUser: true,
@@ -287,9 +289,9 @@ test('★ ④ 老形状条目行为一字不变：契约形状 + 读侧视图 + 
     assert.equal(acceptEntry.accept.milestone, 'm1', '★ 老形状的落盘载荷照旧带里程碑 id');
     assert.equal(acceptEntry.accept.milestoneText, '单测全绿', '★ 老形状的落盘载荷照旧带里程碑标题');
 
-    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(after.acceptance[0].milestones[0].checked, true, '★ 老形状的里程碑被勾上');
-    assert.equal(after.acceptance[0].checked, false, '★ 勾子里程碑不等于勾整条（老语义不变）');
+    const after = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(after.items[0].milestones[0].done, true, '★ 老形状的里程碑被勾上');
+    assert.equal(after.items[0].checked, false, '★ 勾子里程碑不等于勾整条（老语义不变：checked 只看整条被显式勾过）');
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -304,12 +306,12 @@ test('★ ⑤ 老账本（没有 accept 记录的纯文字条目）读得出来�
     }, exec);
 
     // 一条 accept 记录都没有（老会话刚声明、还没勾过任何东西）。
-    const history = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(history.acceptance.length, 1, '★ 老账本读得出验收条目');
-    assert.equal(history.acceptance[0].checked, false, '★ 没勾过就是没勾过');
-    assert.equal(history.acceptance[0].milestones.length, 0, '★ 老账本里不许凭空多出里程碑');
+    const history = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(history.items.length, 1, '★ 老账本读得出验收条目');
+    assert.equal(history.items[0].done, false, '★ 没勾过就是没勾过');
+    assert.equal(history.items[0].milestones.length, 0, '★ 老账本里不许凭空多出里程碑');
     assert.equal(
-        history.acceptance[0].autoItem?.id,
+        history.items[0].autoItem?.id,
         deriveAcceptanceItemId('一句话验收'),
         '★ 老账本也照样露自动子项（模型照样能按 id 指认）',
     );
@@ -324,7 +326,7 @@ test('★ ⑤ 旧调用方：不带 milestone 参数勾一条纯文字验收 —
     }, exec);
 
     // 旧调用方：只给 index（不给 milestone）。
-    const accept = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, byUser: true }, exec);
+    const accept = await toolOf(defs, 'goal_milestone').execute({ action: 'accept', index: 1, byUser: true }, exec);
     assert.equal(accept.ok, true, `不带 milestone 勾选失败：${JSON.stringify(accept)}`);
 
     const entries = await ledger.history('s161-e');
@@ -332,6 +334,6 @@ test('★ ⑤ 旧调用方：不带 milestone 参数勾一条纯文字验收 —
     assert.equal(acceptEntry.accept.milestone, undefined, '★ 旧调用方的载荷不许多出 milestone 字段');
     assert.equal(acceptEntry.accept.milestoneText, undefined, '★ 旧调用方的载荷不许多出 milestoneText 字段');
 
-    const after = await toolOf(defs, 'goal_query').execute({ what: 'history' }, exec);
-    assert.equal(after.acceptance[0].checked, true, '★ 旧调用方照样能勾上整条验收');
+    const after = await toolOf(defs, 'goal_lifecycle').execute({ action: 'status' }, exec);
+    assert.equal(after.items[0].done, true, '★ 旧调用方照样能勾上整条验收');
 });

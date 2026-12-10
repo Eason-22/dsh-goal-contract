@@ -1,5 +1,15 @@
 # 2026-12-06 · 「退出码 0 才算数」「三条拒绝」「欠账三件套」在 0.3.0 上的真机实测
 
+> ⚠ **工具名口径修正（0.5.0 / t132，2026-12-10）**：本文件里出现的 `goal_contract` / `goal_item` / `goal_todo` / `goal_query` / `goal_claim`
+> 都是 **0.4.0 时代的老工具名**。**原文照录、一个字未改**（它是当时的历史记录，改它就是伪造测量）。
+> 0.5.0 起对外只有 **4 个工具 13 个动作**：`goal_lifecycle`（declare / amend / complete / status）、
+> `goal_milestone`（add / accept / waive / list）、`goal_note`（add / list / settle）、`goal_ask`（ask / void）。
+> 对照：`goal_contract(action:"amend")` → `goal_lifecycle(action="amend")`；`goal_contract(action:"add")` →
+> `goal_milestone(action="add")`；`goal_item(action:"accept")` → `goal_milestone(action="accept")`；
+> `goal_todo(action:"owe")` → `goal_note(action="add")`；`goal_todo(action:"settle")` → `goal_note(action="settle")`；
+> `goal_query(what:"status")` / `what:"history"` → `goal_lifecycle(action="status")`；`what:"debts"` → `goal_note(action="list")`；
+> `goal_claim` → **已删除**（对账语义并进 `goal_lifecycle` 的 declare / amend）。
+
 > 这份记录量的是 A 档盘点（`.work/release-030/necessary-measurements.md`）里还剩的三项：
 > **① 退出码 0 才算数 / ② 三条拒绝读数 / ③ 欠账三件套**。
 > 全部走**真实入口**：托管 web 实例（WSL，端口 5601）的网页输入框 → 发送消息 → agent 真调工具 → 宿主侧拿到结果。
@@ -219,7 +229,7 @@ goal_contract（action:"amend"）需要一个至少 8 个字符的理由（现�
 目标契约已修订（revision 2，改动：objective）。理由：用户要求把目标陈述补一句说明，这是带理由的合法修订（未联动原生目标（disabled））⚠ 有 1 条提醒（docs-exempt-note）：照 warnings 里的 suggestion 改一版，用 suggestedAllow 整份复制去 goal_contract（action:"amend"）。
 ```
 
-**降级那道闸（R2 的后半截 · 删掉已勾选的验收条 ⇒ 被拒）**（探针②第 7 步，页面正文原文）：
+**降级那道闸（R2 的后半截 · 删掉已勾选的验收条 ⇒ 被拒）**（探针②第 7 步，**页面正文原文照录**；★ 出路 ① 的口径后来改过，见下方「⚠ 口径修正」）：
 
 ```
 【拒绝】这次 goal_contract（action:"amend"） 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。
@@ -237,6 +247,18 @@ goal_contract（action:"amend"）需要一个至少 8 个字符的理由（现�
 ★ 注意：带 confirmReplace 等于你自己下命令删掉这些进度，**这一步需要用户本人确认**——
   在动手之前先把这个后果说给用户听，拿到同意再发这次调用。
 ```
+
+> ⚠ **口径修正（0.5.0 / t129，2026-12-10）**：上面那段是 **2026-12-06 当天的原文照录**，一个字没改
+> （它是测量证据 —— 改它就是伪造测量）。但**当天那句「出路 ① 只加不删 → 用 appendMilestones」漏了半句**：
+> 漏的是「**追加验收照样要用户批准**」。现在的口径是：
+> **不用 `confirmReplace` ≠ 不需要批准。**
+> `appendMilestones` 追加验收属于「改验收」，
+> **照样要有用户批准**（用户 2026-12-09 拍板：只在改范围 / 验收时弹卡；t129 已把这句话写进工具文案）。
+> 现在工具输出里这句长这样（`src/tools.js:1255`）：
+> `★ 它**不用 confirmReplace**（不冲掉任何勾），但**追加验收 = 改验收，照样要用户批准**。`
+> 批准有**两条路**：① **回答那张问题卡** —— 调 `goal_ask(action:"ask")`，把「这次要改什么、为什么改、影响哪几条」
+> 写进问题里，**用户的原话就是批准**；② **在对话里点名这次要改什么** —— 闸会逐字对上新旧值，对得上就放行。
+> （模型自己填的 `approvedBy`、模型自己弹的那张卡，都**不算**批准。）
 
 **降级不命中 · 只追加、不删 ⇒ 成功**（探针②第 8 步，页面正文原文）：
 

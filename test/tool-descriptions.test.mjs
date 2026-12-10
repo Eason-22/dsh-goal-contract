@@ -40,7 +40,7 @@ const THREAT = /必须|否则拒绝|不建就|会被拦/;
 const MAX_CODEPOINTS = 700;
 
 // 新增段落的起始标记（写进文案里，本身就是契约的一部分）。
-const evidenceText = () => definitions.find((d) => d.name === 'goal_item').parameters.properties.evidence.description;
+const evidenceText = () => definitions.find((d) => d.name === 'goal_milestone').parameters.properties.evidence.description;
 
 const MARKERS = {
     goal_item: '★★ evidence 怎么写：',
@@ -66,7 +66,7 @@ const newSegmentOf = (name, text) => {
 };
 
 test('goal_contract 的 description 给出「改现有目标 vs 另起一件事」的判据，且不再点名已下线的工具', () => {
-    const text = textOf('goal_contract');
+    const text = textOf('goal_lifecycle');
     assert.ok(text.includes('另起一件事'), 'goal_contract 的判据要写清「另起一件事」');
     // ★ 下线一个工具名之后，给模型看的文案里**一个字都不许留** ——
     //   留着模型就会去调一个不存在的工具（老 goal_route 已合并进 goal_contract）。
@@ -110,7 +110,7 @@ test('goal_ask 的 description 写清「挂上之后继续做别的」，并给�
     );
 
     // ── 二、三条可执行判据：导语在，三条各自带 ①②③ 序号，且按 ①②③ 连成一段 ──
-    const LEAD = '★ 这三种情况**一律用 goal_ask，不许在正文里问**';
+    const LEAD = '★ 这三种情况**一律用 ask，不许在正文里问**';
     const leadAt = text.indexOf(LEAD);
     assert.ok(leadAt >= 0, 'goal_ask 的 description 必须写清「这三种情况一律用 goal_ask」');
     const CRITERIA = [
@@ -150,7 +150,7 @@ test('goal_ask 的 description 写清「挂上之后继续做别的」，并给�
 
     // ── 三、正例与反例都要在描述里，且反例排在正例前面 ──
     const ANTI = '★ 反例：在正文里写「你选 A 还是 B？」';
-    const PRO = '★ 正例：调 goal_ask 把 A/B 两个选项挂起来，然后**继续做别的能做的事**。';
+    const PRO = '★ 正例：调 ask 把 A/B 两个选项挂起来，然后**继续做别的能做的事**。';
     assert.ok(text.includes(ANTI), 'goal_ask 的 description 必须给出反例（正文里干问）');
     assert.ok(text.includes(PRO), 'goal_ask 的 description 必须给出正例（挂起来然后继续做别的）');
     assert.ok(
@@ -162,7 +162,7 @@ test('goal_ask 的 description 写清「挂上之后继续做别的」，并给�
 test('三个 description：新增段落不含威胁句式、整体不超 700 码点、既有文案仍在', () => {
     // goal_accept 末尾挂着只读常量 MILESTONE_PLAN_SYNC_REQUIREMENT（既有内容、本单不许动）。
     // 它本身就含「必须」，所以切段与威胁词检查前先把它摘掉。
-    const acceptText = textOf('goal_item') + '\n' + evidenceText();
+    const acceptText = textOf('goal_milestone') + '\n' + evidenceText();
     assert.ok(
         acceptText.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
         'goal_accept 末尾的只读常量 MILESTONE_PLAN_SYNC_REQUIREMENT 不许丢',
@@ -170,7 +170,7 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
     const acceptTextNoConst = acceptText.replace(MILESTONE_PLAN_SYNC_REQUIREMENT, '');
 
     const segments = [
-        ['goal_item', '★★ evidence 怎么写：'],
+        ['goal_milestone', '★★ evidence 怎么写：'],
     ];
     for (const [name, segment] of segments) {
         assert.ok(
@@ -180,8 +180,8 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
     }
 
     const texts = [
-        ['goal_contract', textOf('goal_contract')],
-        ['goal_accept', textOf('goal_item')],
+        ['goal_contract', textOf('goal_lifecycle')],
+        ['goal_accept', textOf('goal_milestone')],
         // ★ task-158：goal_ask 的 description 一并进长度闸（643 码点，上限 700）。
         ['goal_ask', textOf('goal_ask')],
     ];
@@ -195,9 +195,9 @@ test('三个 description：新增段落不含威胁句式、整体不超 700 码
 
     // 既有文案逐字保留（本次只追加，不改写）。
     // ★ 第十三组：goal_amend 的原文案随工具一起下线，改契约的判据已由 goal_contract 里的「① amend」那一段承接。
-    assert.ok(textOf('goal_contract').includes('**amend**'), 'goal_contract 必须写清 amend 这一路怎么用');
+    assert.ok(textOf('goal_lifecycle').includes('**amend**'), 'goal_contract 必须写清 amend 这一路怎么用');
     // ★ 老 goal_route 已下线（第十二组），它那几句「① append：…」整段随定义一起删除；
     //   路由动作本身仍在 goal_contract 里，判据段落已由上面那条用例守着。
-    assert.ok(textOf('goal_contract').includes('另起一件事'), 'goal_contract 的路由判据不许丢');
+    assert.ok(textOf('goal_lifecycle').includes('另起一件事'), 'goal_contract 的路由判据不许丢');
     assert.ok(acceptText.includes('★ 必须带 evidence'), 'goal_accept 的原有句子不许丢（现落在合并入口的文案里）');
 });

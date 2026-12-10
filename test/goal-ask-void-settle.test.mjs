@@ -68,14 +68,14 @@ const stillWaiting = (list) => list.filter(
     (one) => one?.status !== PENDING_STATUS_ANSWERED && one?.status !== PENDING_STATUS_VOIDED,
 );
 
-test('T125-① 作废 → 写一条「已作废」结算记录，读出来那条已经不在还等着答的那堆里', () => {
+test('T125-① 作废 → 写一条「已作废」结算记录，读出来那条已经不在还等着答的那堆里', async () => {
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
         appendPendingSettle: realWriter,
     }).find((definition) => definition.name === 'goal_ask');
 
-    const result = ask.execute({ voidCallIds: ['call-void-1'] }, EXEC);
+    const result = await ask.execute({ action: 'void', voidCallIds: ['call-void-1'] }, EXEC);
     assert.equal(result.status, 'voided', '★ 作废这一路照旧返回 voided');
     assert.deepEqual(result.callIds, ['call-void-1'], '★ 返回的 callIds 是被作废的那条');
 
@@ -102,14 +102,14 @@ test('T125-① 作废 → 写一条「已作废」结算记录，读出来那条
     );
 });
 
-test('T125-② 结算记录里的 status 就是 projection.js 的 PENDING_STATUS_VOIDED（字面量不许漂移）', () => {
+test('T125-② 结算记录里的 status 就是 projection.js 的 PENDING_STATUS_VOIDED（字面量不许漂移）', async () => {
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
         appendPendingSettle: realWriter,
     }).find((definition) => definition.name === 'goal_ask');
 
-    ask.execute({ voidCallIds: ['call-void-2'] }, EXEC);
+    await ask.execute({ action: 'void', voidCallIds: ['call-void-2'] }, EXEC);
 
     const bucket = readPendingSettle(STATE_DIR, SESSION_ID, { logger: LOGGER });
     const record = bucket['call-void-2'];
@@ -119,14 +119,14 @@ test('T125-② 结算记录里的 status 就是 projection.js 的 PENDING_STATUS
     assert.ok(Number.isFinite(record.at) && record.at > 0, '★ 必须带记录时刻');
 });
 
-test('T125-③ 作废不存在的 id 不炸，也不影响别的待答问题', () => {
+test('T125-③ 作废不存在的 id 不炸，也不影响别的待答问题', async () => {
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
         appendPendingSettle: realWriter,
     }).find((definition) => definition.name === 'goal_ask');
 
-    const result = ask.execute({ voidCallIds: ['call-does-not-exist'] }, EXEC);
+    const result = await ask.execute({ action: 'void', voidCallIds: ['call-does-not-exist'] }, EXEC);
     assert.equal(result.status, 'voided', '★ 作废不存在的 id 照旧返回 voided（不抛）');
     assert.deepEqual(result.callIds, ['call-does-not-exist'], '★ callIds 原样回显');
 
@@ -140,7 +140,7 @@ test('T125-③ 作废不存在的 id 不炸，也不影响别的待答问题', (
     );
 });
 
-test('T125-④ 写记录失败绝不影响这一轮（工具照常返回 voided，不抛）', () => {
+test('T125-④ 写记录失败绝不影响这一轮（工具照常返回 voided，不抛）', async () => {
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
@@ -149,14 +149,17 @@ test('T125-④ 写记录失败绝不影响这一轮（工具照常返回 voided�
     }).find((definition) => definition.name === 'goal_ask');
 
     let result = null;
+    // ★ v5：ask 工具的 execute 是 async —— 这里接住那个 Promise，
+    //   「不许抛穿」由工具内部自己兜住（写结算失败只 warn）。
     assert.doesNotThrow(() => {
-        result = ask.execute({ voidCallIds: ['call-void-3'] }, EXEC);
+        result = ask.execute({ action: 'void', voidCallIds: ['call-void-3'] }, EXEC);
     }, '★★ 写结算记录抛错不许把这一轮搞崩');
+    result = await result;
     assert.equal(result.status, 'voided', '★ 写失败也要照常返回 voided');
     assert.deepEqual(result.callIds, ['call-void-3'], '★ callIds 原样回显');
 });
 
-test('T125-⑤ 没注入写入器也不炸（老接线行为不变：这一路只是什么都不写）', () => {
+test('T125-⑤ 没注入写入器也不炸（老接线行为不变：这一路只是什么都不写）', async () => {
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
@@ -164,13 +167,14 @@ test('T125-⑤ 没注入写入器也不炸（老接线行为不变：这一路�
 
     let result = null;
     assert.doesNotThrow(() => {
-        result = ask.execute({ voidCallIds: ['call-void-4'] }, EXEC);
+        result = ask.execute({ action: 'void', voidCallIds: ['call-void-4'] }, EXEC);
     }, '★★ 没注入写入器不许炸');
+    result = await result;
     assert.equal(result.status, 'voided', '★ 照旧返回 voided');
     assert.deepEqual(result.callIds, ['call-void-4'], '★ callIds 原样回显');
 });
 
-test('T125-⑥ 中间层真的转手：走真注册路径（registerGoalTools）时写入器能到工具手里', () => {
+test('T125-⑥ 中间层真的转手：走真注册路径（registerGoalTools）时写入器能到工具手里', async () => {
     const registered = new Map();
     const ctx = {
         inject: (_deps, fn) => fn({
@@ -192,7 +196,7 @@ test('T125-⑥ 中间层真的转手：走真注册路径（registerGoalTools）
 
     const ask = registered.get('goal_ask');
     assert.ok(ask, '★ goal_ask 要被真注册出来');
-    const result = ask.execute({ voidCallIds: ['call-void-5'] }, { agent: { session: { id: SESSION_ID } }, callId: 'call-002' });
+    const result = await ask.execute({ action: 'void', voidCallIds: ['call-void-5'] }, { agent: { session: { id: SESSION_ID } }, callId: 'call-002' });
     assert.equal(result.status, 'voided', '★ 作废照旧成功');
 
     const bucket = readPendingSettle(STATE_DIR, SESSION_ID, { logger: LOGGER });

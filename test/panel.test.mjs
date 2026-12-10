@@ -332,7 +332,8 @@ test('面板内容：没有契约 → 草稿态', () => {
   assert.equal(draft.sessionId, 's1');
   assert.equal(draft.suggestion, '做一个目标面板');
   assert.match(draft.title, /还没有目标契约/);
-  assert.match(draft.hint, /goal_lifecycle/);
+  // ★ v5（0.5.0）/ t36：面板文案**不许教旧工具名** ⇒ 老名 goal_lifecycle 已换成 goal。
+  assert.match(draft.hint, /goal_lifecycle（action:"declare"）/u);
   assert.match(draft.hint, /只读/);
 });
 
@@ -3177,7 +3178,9 @@ test('★★★ t80 面板轮次区：空态说人话（不是空白）', () => 
     assert.equal(empty.props['data-role'], 'round-board-empty', '★ 空态要有专门节点');
     const emptyText = String(empty.children[0] ?? '');
     assert.match(emptyText, /还没有轮次记录/u, '★ 空态要说人话');
-    assert.match(emptyText, /goal_item/u, "★ 空态要告诉人怎么开始记");
+    // ★ v5（0.5.0）/ t36：round 动作已下线（模型不再上报轮次）⇒ 空态不许再教老工具名；
+    //   现在的口径是「轮次由动作账本自动归约，不用模型上报」。
+    assert.match(emptyText, /动作账本自动归约/u, "★ 空态要告诉人轮次是怎么来的");
 });
 
 test('★★★ t80 面板轮次区：可疑轮次有标记，并显示实际按什么计', () => {
@@ -4366,9 +4369,16 @@ test('★ task-12 设置页外观：窄屏靠 flex 自适应（不许 fixed/abso
     assert.match(optionRegion, /minWidth:\s*'0'/u, '★ 选项块要 minWidth: 0（窄屏不撑破）');
     const fixedWidth = optionRegion.match(/width:\s*'\d+px'/g) ?? [];
     assert.deepEqual(fixedWidth, [], '★★ 选项块不许写死像素宽（窄屏会挤爆）');
-    // ④ 整页不许有定位（面板整体仍然是条件渲染换页，不是浮层）。
-    const whole = source.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
-    assert.deepEqual(whole, [], '★★ src/client.js 里不许出现 fixed / absolute / relative 定位');
+    // ④ 定位口径（**已定稿**）：面板**是**真叠层浮窗（用户 2026-12-10 拍板「选 ① 真浮窗」），
+    //   但定位只放行浮层那一段 —— 浮层之外一个定位都不许有。
+    // ★★ t43（用户拍板选①「真浮窗」）：**受控豁免** —— 只放行「面板浮层」那一段，
+    //   其余部分照旧一个定位都不许有（判据同 test/goal-sync-progress.test.mjs）。
+    const overlayBlock2 = source.match(/\/\* PANEL-OVERLAY:BEGIN \*\/[\s\S]*?\/\* PANEL-OVERLAY:END \*\//u)?.[0] ?? '';
+    assert.ok(overlayBlock2 !== '', '★★ 浮层那一段要有 BEGIN/END 标记');
+    assert.match(overlayBlock2, /position:\s*'fixed'/u, '★★ 浮层那一段必须真的用 fixed 定位');
+    const outsideOverlay2 = source.replace(/\/\* PANEL-OVERLAY:BEGIN \*\/[\s\S]*?\/\* PANEL-OVERLAY:END \*\//u, '');
+    const whole = outsideOverlay2.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
+    assert.deepEqual(whole, [], '★★ 浮层之外，src/client.js 里不许出现 fixed / absolute / relative 定位');
 });
 
 // ── task-15：composer.dock 上的「进度条」条目（三态） ─────────────────────────

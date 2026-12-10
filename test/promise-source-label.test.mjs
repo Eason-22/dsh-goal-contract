@@ -214,10 +214,12 @@ test('★★ task-120：每回合承诺申报短唤起 —— 人类回合恰好
             session,
             async () => ({ messages: [humanMessage('那个导出功能我回头补上', 'h1')] }),
         );
+        // ★★ v5（P3-3）：**承诺申报短唤起已删除**（§5.1 #7 ⇒ 改 note 静默捕获）——
+        //   人类回合**一个字的承诺申报提醒都不许注入**。
         assert.equal(
             countTips(first),
-            1,
-            '★★ 人类回合必须恰好注入 1 条承诺申报短唤起（多一条是刷屏，少一条是通道失效）',
+            0,
+            '★★ 承诺申报短唤起这条通道已删（捕获静默 + 按线索召回）',
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -267,10 +269,11 @@ test('★★ task-120：每回合承诺申报短唤起 —— 用户再发话要
                 ],
             }),
         );
+        // ★★ v5（P3-3）：承诺申报短唤起这条通道**已删** ⇒ 用户再发话也不许再念。
         assert.equal(
             countTips(third),
-            1,
-            '★★ 用户又发话（新的回合）必须再念一次（每用户回合一次，不是每会话一次）',
+            0,
+            '★★ 承诺申报短唤起已删（用户再发话也不注入）',
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

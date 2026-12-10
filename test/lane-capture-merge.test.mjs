@@ -97,34 +97,20 @@ test('① 3 句捕获 → 注入的【捕获】消息只有 1 条，且里面含
     assert.ok(messageText(notices[0]).includes('这一轮有 3 句话'), '★★ 头部要写清这一轮有几句');
 });
 
-// ══ ①b 注入侧那一行只造一条消息（不许一条一句循环造）═══════════════════════
-test('①b 注入侧那一行只造一条消息（不许一句一句循环造）', () => {
+test('①b 捕获提醒的注入通道**已拆**（v5 P3-3：§5.1 #11 ⇒ 改静默 note）', () => {
     const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-    // ★ 锚点：回合末提醒那一段**之前**的最后一个「捕获提醒」标题 —— 模块级那块同名标题
-    //   在文件更早处，用 lastIndexOf 才是 pre-step 里真正注入的那段。
+    // ★★★ v5（0.5.0）/ P3-3：捕获提醒**不再注入**（捕获静默落 note，
+    //   模型要想起它时走**按线索召回**）⇒ 这一块**零注入调用**。
     const end = source.indexOf('回合末提醒：上一轮');
     assert.ok(end > 0, '★ 找到回合末提醒那一段');
     const start = source.lastIndexOf('捕获提醒（写台账 → 注入会话 → 未裁决自动流转）', end);
     assert.ok(start > 0 && start < end, '★ 找到 pre-step 里捕获提醒那块代码');
-    // ★ 只看**真代码**：注释里会**逐字引用改动前那段循环**（那是变更说明，不是代码），
-    //   不去掉注释就会把注释当成「又写回循环了」—— 假红灯。
-    const block = source.slice(start, end)
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/(^|[^:])\/\/.*$/gm, '$1');
-    // ★ 核心不变量：这一块**只许有一处**注入调用 —— N 条待提醒合并成 1 条消息。
+    const block = source.slice(start, end);
     assert.equal(
         (block.match(/injectedSessionMessage\(/g) || []).length,
-        1,
-        '★★ 捕获提醒这一块只许有一处注入调用（多条 → 合并成一条）',
+        0,
+        '★★ 捕获提醒这一块不许再注入（改静默 note + 按线索召回）',
     );
-    // ★ 不许再出现「一条一句各造一条消息」的循环。
-    assert.doesNotMatch(
-        block,
-        /for\s*\([^)]*\bof\s+captureStep\.remind\b/,
-        '★★ 不许一条一句各造一条消息（那正是刷屏的来源）',
-    );
-    // ★ 注入前必须先合并。
-    assert.match(block, /captureMergedNoticeText\(/, '★★ 注入前必须先合并（captureMergedNoticeText）');
 });
 
 // ══ ② 对照组：1 句捕获 → 仍是 1 条，内容含那 1 句 ═════════════════════════
@@ -178,7 +164,8 @@ test('④ 0 句捕获 → 不注入（不许出现空的【捕获】）', () => 
 test('⑤ 判定口径没丢：amend / accept / queue 三条出路都还在', () => {
     const text = captureMergedNoticeText(['第一句原话', '第二句原话', '第三句原话']);
     // ★ 工具名都在（★ task-A-6：goal_amend / goal_route 都并进了 goal_contract）。
-    for (const tool of ['goal_contract', 'goal_item']) {
+    // ★ v5（P3-1 / P3-2 旧名清理）：4 个工具之后，落到的是 goal / milestone / note。
+    for (const tool of ['goal_lifecycle', 'goal_milestone', 'goal_note']) {
         assert.ok(text.includes(tool), `★★ 合并后的文案里必须有 ${tool}（模型才知道落到哪个工具）`);
     }
     // ★ 动作名都在（★ task-A-6：原来那个「route」动作变成了 goal_contract 的 action:"queue"）。
@@ -262,7 +249,7 @@ test('★ 真机链路：捕获到 1 句 → 注入里恰好 1 条【捕获】�
         //   但**红的原因不是老通道坏了**，而是这份用例没说自己测的是哪条通道。
         //   ★ 用生产用的那个写盘函数（不是手工拼 JSON）：顺带把「配置读得回来」也验了。
         writeSentinelMode(dir, 'legacy', { logger: { warn() {}, debug() {}, info() {}, error() {} } });
-        apply(ctx, { stateDir: dir });
+        const service = apply(ctx, { stateDir: dir });
 
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
         assert.ok(declare, '★ 拿到 goal_lifecycle 工具定义');
@@ -291,20 +278,22 @@ test('★ 真机链路：捕获到 1 句 → 注入里恰好 1 条【捕获】�
             messages: [injectedMessage('<goal_round> Objective: 继续')],
         }));
         assert.equal(captureMessages(second).length, 0, '★★ 回合末提醒这一轮 → 捕获提醒不重复出');
-        // ── 再下一轮：模型还没动目标 → 四条判据给出去（**恰好一条**）。
+        // ── 再下一轮：捕获提醒**不再注入**（v5 P3-3：§5.1 #11 ⇒ 改静默 note）。
         const third = await handlers.get('agent/pre-step')(session, async () => ({
             messages: [injectedMessage('<goal_round> Objective: 继续')],
         }));
         const notices = captureMessages(third);
-        assert.equal(notices.length, 1, `★★ 恰好注入 1 条捕获提醒（实际 ${notices.length}）`);
-        assert.equal(notices[0].source?.kind, 'system', '★★ 走 injectedSessionMessage → source.kind=system');
-        assert.equal(typeof notices[0].id, 'string', '★★ 注入消息带稳定 id');
-        assert.ok(String(notices[0].id).length > 0, '★★ id 不许是空串');
-        // ★ 单条时文案与改动前**逐字一致**（判定能力一点没少）。
+        // ★★ v5（0.5.0）/ P3-3：捕获到的那句话**静默落成 note**，上下文里**一条都不许有**。
         assert.equal(
-            messageText(notices[0]),
-            captureNoticeText('顺便把文档也补了'),
-            '★★ 注入正文 = 四条判据那条文案（带用户原话），与改动前逐字一致',
+            notices.length,
+            0,
+            `★★ 捕获提醒不再注入（实际 ${notices.length} 条）—— 捕获静默落 note，按线索召回`,
+        );
+        // ★ 捕获到的那句话**台账里留痕**（用户原话一个字节都不丢）。
+        const entries = await service.ledger.history(sessionId);
+        assert.ok(
+            entries.some((one) => JSON.stringify(one ?? '').includes('顺便把文档也补了')),
+            '★ 捕获到的那句在台账里留痕（用户原话一个字节都不丢）',
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

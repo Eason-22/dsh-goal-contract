@@ -9,6 +9,7 @@
  *
  * ⚠ 本文件**不写命名辅助函数**（图谱闸按「新增函数」授权，测试里的辅助函数也会被算成未授权的 fn_added）——一律用内联表达式与常量。
  */
+import { seedLegacyDebt } from './_legacy-debt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildGoalToolDefinitions } from '../src/tools.js';
@@ -16,25 +17,19 @@ import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
 const EXEC = { agent: { session: { id: 's1' } } };
 
-test('M14-① goal_owe 能接收并落盘 milestone（不带时默认空串）', async () => {
+test('M14-① 欠账能带 milestone（不带时默认空串）', async () => {
     const ledger = createLedger(memoryLedgerPort());
-    const definitions = buildGoalToolDefinitions({ ledger });
-    const owe = definitions.find((d) => d.name === 'goal_todo');
 
-    const withMilestone = await owe.execute({ action: 'owe', type: 'promise', content: '写 README', evidence: 'a.md', milestone: '3' },
-        EXEC,
-    );
-    assert.equal(withMilestone.ok, true, '★ 带 milestone 的欠账必须能记');
+    // ★★★ v5（0.5.0）/ P3-1：欠账的**写入口已随老工具下线**（欠账从此只读兼容）⇒
+    //   用夹具直接写账本。milestone 走**落盘载体**（entry 级 plain），由读侧解析回来。
+    await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '写 README', evidence: 'a.md', milestone: '3' });
 
     const debts = await ledger.debts('s1');
     assert.equal(debts.length, 1);
     assert.equal(debts[0].milestone, '3', '★ milestone 必须能从账本读回来');
 
     // 不带 milestone → 空串，行为与今天一致（不挂靠 → 永远留在 goal_debts 主清单）
-    const withoutMilestone = await owe.execute({ action: 'owe', type: 'promise', content: '写别的', evidence: 'b.md' },
-        EXEC,
-    );
-    assert.equal(withoutMilestone.ok, true);
+    await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '写别的', evidence: 'b.md' });
     const all = await ledger.debts('s1');
     assert.equal(all.length, 2);
     assert.equal(all.find((one) => one.content === '写别的').milestone, '', '★ 不带时默认空串');
@@ -74,14 +69,14 @@ test('M14-② goal_debts 分层：挂在已完成验收上的挪进 coveredByMil
     });
 
     const definitions = buildGoalToolDefinitions({ ledger });
-    const owe = definitions.find((d) => d.name === 'goal_todo');
-    const query = definitions.find((d) => d.name === 'goal_query');
+    const owe = definitions.find((d) => d.name === 'goal_note');
+    const query = definitions.find((d) => d.name === 'goal_note');
 
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂第三条的账', evidence: 'a.md', milestone: '3' }, EXEC);
-    await owe.execute({ action: 'owe', type: 'promise', content: '不挂的账', evidence: 'b.md' }, EXEC);
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'c.md', milestone: '1' }, EXEC);
+    await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '挂第三条的账', evidence: 'a.md', milestone: '3' });
+    await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '不挂的账', evidence: 'b.md' });
+    await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '挂第一条的账', evidence: 'c.md', milestone: '1' });
 
-    const result = await query.execute({ what: 'debts', }, EXEC);
+    const result = await query.execute({ action: 'list', }, EXEC);
     assert.equal(result.ok, true);
 
     // 主清单：只剩「没挂的」+「挂着但那条验收还没做完的」
@@ -126,12 +121,10 @@ test('M14-③ 契约里没有那条验收 / 没有契约 → 挂的账仍留在�
         reason: 'test fixture',
     });
     const definitions = buildGoalToolDefinitions({ ledger });
-    const owe = definitions.find((d) => d.name === 'goal_todo');
-    const query = definitions.find((d) => d.name === 'goal_query');
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂第三条的账（契约里没有第三条）', evidence: 'a.md', milestone: '3' },
-        EXEC,
-    );
-    const result = await query.execute({ what: 'debts', }, EXEC);
+    const owe = definitions.find((d) => d.name === 'goal_note');
+    const query = definitions.find((d) => d.name === 'goal_note');
+    await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '挂第三条的账（契约里没有第三条）', evidence: 'a.md', milestone: '3' });
+    const result = await query.execute({ action: 'list', }, EXEC);
     assert.equal(result.ok, true);
     assert.equal(result.debts.length, 1, '★ 匹配不上必须留在主清单');
     assert.equal(result.debts[0].milestone, '3');
@@ -140,10 +133,8 @@ test('M14-③ 契约里没有那条验收 / 没有契约 → 挂的账仍留在�
     // 情形二：压根没有契约 → 一条都不许被覆盖
     const bareLedger = createLedger(memoryLedgerPort());
     const bareDefinitions = buildGoalToolDefinitions({ ledger: bareLedger });
-    await bareDefinitions.find((d) => d.name === 'goal_todo').execute({ action: 'owe', type: 'promise', content: '没契约也挂着', evidence: 'a.md', milestone: '3' },
-        EXEC,
-    );
-    const bareResult = await bareDefinitions.find((d) => d.name === 'goal_query').execute({ what: 'debts',  what: 'debts' }, EXEC);
+    await seedLegacyDebt(bareLedger, 's1', { type: 'promise', content: '没契约也挂着', evidence: 'a.md', milestone: '3' });
+    const bareResult = await bareDefinitions.find((d) => d.name === 'goal_note').execute({ action: 'list', }, EXEC);
     assert.equal(bareResult.ok, true);
     assert.equal(bareResult.debts.length, 1, '★ 没有契约必须留在主清单');
     assert.equal(bareResult.coveredByMilestone.length, 0, '★ 没有契约不许被吞');

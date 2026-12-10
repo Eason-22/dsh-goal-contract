@@ -41,10 +41,23 @@ test('★ 解析器：reason 缺失时给空串，不该整条作废', () => {
   assert.deepEqual(parseReviewerVerdict(text), { verdict: 'pass', reason: '' });
 });
 
-test('★ 解析器：非法 verdict 值必须拒绝（只有 pass / insufficient 两个合法值）', () => {
-  for (const bad of ['"通过"', '"approved"', '"ok"', '""', '"PASS"']) {
+test('★ 解析器：非法 verdict 值必须拒绝（只认 pass / insufficient / needs-human）', () => {
+  for (const bad of ['"通过"', '"approved"', '"ok"', '""', '"maybe"', '"need-human"']) {
     const text = `{"verdict":${bad},"reason":"x"}`;
     assert.equal(parseReviewerVerdict(text), null, `不该接受 verdict=${bad}`);
+  }
+});
+
+test('★ 解析器：verdict 大小写**不区分**（Pass 与 pass 同义 —— 与 rubric 解析器口径统一）', () => {
+  // ★ t85：原来 reviewer 解析器大小写敏感（"Pass" 判解析失败）、
+  //   rubric 解析器不敏感 —— 两条解析器口径不一致，模型随手改个大小写就整条作废。
+  for (const [text, expected] of [
+    ['{"verdict":"Pass","reason":"ok"}', 'pass'],
+    ['{"verdict":"PASS","reason":"ok"}', 'pass'],
+    ['{"verdict":"Insufficient","reason":"ok"}', 'insufficient'],
+    ['{"verdict":"NEEDS-HUMAN","reason":"ok"}', 'needs-human'],
+  ]) {
+    assert.equal(parseReviewerVerdict(text)?.verdict, expected, `★ ${text} 应当认成 ${expected}`);
   }
 });
 

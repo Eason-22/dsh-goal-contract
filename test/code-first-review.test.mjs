@@ -44,14 +44,18 @@ async function sessionWithReviewer(sessionId, review) {
     return {
         ledger,
         exec,
-        accept: toolOf(defs, 'goal_item'),
-        debts: toolOf(defs, 'goal_query'),
+        accept: toolOf(defs, 'goal_milestone'),
+        // ★★ v5（0.5.0）/ P3-1：**欠账读侧归位到 `goal_note(action:"list")`**
+        //   （老 `goal_query(what:"debts")` 的那一册投影还在，键名仍是 `debts`）。
+        //   以前这里拿的是 `goal` 工具 + `action:"list"` —— 那个动作在 4 工具 13 动作之后
+        //   已经不存在了 ⇒ 读回 undefined ⇒ 「验收员挂了」那条欠账永远查不到（假绿/假红都会出现）。
+        debts: toolOf(defs, 'goal_note'),
     };
 }
 
 /** 账本里所有 owed 欠账（含 reviewer-down 那条）。 */
 async function openDebts(debts, exec) {
-    const out = await debts.execute({ what: 'debts' }, exec);
+    const out = await debts.execute({ action: 'list' }, exec);
     return (out.debts ?? []).filter((one) => one?.status === 'open');
 }
 

@@ -18,7 +18,7 @@
  * 三条硬规矩：
  *
  * 1. **只读**：这条路由只读账本，**没有**任何写操作 —— 契约只能由
- *    模型侧的 goal_lifecycle / goal_amend 改，用户点按钮不会改契约。
+ *    模型侧的 goal / goal 改，用户点按钮不会改契约。
  * 2. **只认请求方自己的会话**：请求里必须带**显式的** sessionId，而且它必须是
  *    宿主认识的会话，否则一律 403。
  *    ★ 以前这里是「sessionId == 当前会话」，而「当前会话」是个**全局可变**的字段
@@ -48,9 +48,14 @@ import { EXEC_DOC_FILE_NAME, goalDirPath, readExecDoc } from './changelog-store.
 import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
 // ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
 import { acceptanceItems, findMilestone } from './ledger.js';
+// ★★ v5（P3-3）：注入清理的口径（纯函数在 rules.js；rules.js 不 import 本文件 ⇒ 不成环）。
+import { INJECTION_TOGGLE_CLASSES, INJECTION_TOGGLE_DEFAULTS, normalizeInjectionAudit } from './rules.js';
+
 import {
     DEBT_PAYLOAD_KINDS,
-    DEBT_WAIVE_REASON_MIN,
+    // ★★ t41（t19 审查 F4）：`DEBT_WAIVE_REASON_MIN` 这个导入**从来没用过**
+    //   （豁免理由那几个字的下限是 tools.js 那一侧在管）⇒ 删掉死导入
+    //   （debts.js 那份常量本身留着 —— 那是别人的文件，本单不动它）。
     buildBlockNotices,
     debtSeverity,
     formatDebtAge,
@@ -105,7 +110,7 @@ export const APPROVAL_DECISION_OP = 'approval-allow';
  *
  * ★ 请求体：{ op, sessionId, callId, answers: [{ id, selected?, custom? }] }
  *   —— `callId` 是那次提问的调用 id（面板从投影的 pending 里拿），
- *   `answers[].id` 对回每一条原问题（跟 goal_ask 里的问题 id 同一个）。
+ *   `answers[].id` 对回每一条原问题（跟 ask 里的问题 id 同一个）。
  */
 export const GOAL_ASK_ANSWER_OP = 'goal-ask-answer';
 
@@ -224,6 +229,26 @@ export const LOCATE_ROUTE_PATH = '/api/dsh-goal-contract/locate';
  *   （不重启宿主，也不 reload 插件）。
  */
 export const SENTINEL_ROUTE_PATH = '/api/dsh-goal-contract/sentinel';
+
+/**
+ * **按类开关**的写回路由（v5 §5.5 / t19 审查 F5）。
+ *
+ * ★ GET  = 读当前这张开关表（面板「设置」页那排勾选框的数据源；
+ *   面板载荷里已经有一份 `injectionToggles`，这里是**同源**的独立读口）。
+ * ★ POST = 写回（`{toggles:{"<class>": false}}`）—— **只认开关表里的类名**。
+ *
+ * ★ 为什么单独一条路由而不是塞进 state 路由：
+ *   state 路由是**只读**的；开关写回是**改服务端状态**，
+ *   口径必须更严（POST + 同源判定 + 严查请求体）——
+ *   与会话开关 / 二审配置 / 轮次控制配置那几条写路由**完全一致**。
+ *
+ * ★ 写在哪：`<stateDir>/injection-toggles.json`（**唯一真相**：`readInjectionTogglesFile`
+ *   读的就是它 ⇒ 写完**立刻生效**，下一轮注入就按新开关走，不用重启宿主）。
+ *
+ * ★ **UI 还没做**（面板那一排勾选框归面板单 t37）：
+ *   这条路由是**写回通道**（可用）；界面上看得见、点得动，是面板单的事。
+ */
+export const INJECTION_TOGGLES_ROUTE_PATH = '/api/dsh-goal-contract/injection-toggles';
 
 /**
  * 新检测器的模式名（**唯一真相**：与 `src/detect-runtime.js` 的导出逐字相同）。
@@ -1574,11 +1599,658 @@ export const STATE_ROUTE_PATH = '/api/dsh-goal-contract/state';
 export const PLAIN_NOTES_FILE_NAME = 'plain-notes.json';
 
 /**
+ * ★★ v5（0.5.0）/ P2-2：**召回设置**文件的文件名（`<stateDir>/note-recall.json`）。
+ *
+ * ★ 这个文件里**只放开关**（到点召回默认关、轮询间隔）——
+ *   **surfaced 的唯一真相在账本里**（note 事件，append-only），
+ *   本文件**不做** surfaced 的旁路表（两份真相迟早打架）。
+ *
+ * @type {string}
+ */
+export const NOTE_RECALL_FILE_NAME = 'note-recall.json';
+
+/**
+ * 召回设置文件的完整路径（`<stateDir>/note-recall.json`）。
+ *
+ * @param {string} [stateDir] 状态目录（不给或给空串就返回空串 = 没有设置）。
+ * @returns {string}
+ */
+export function noteRecallPath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(dir, NOTE_RECALL_FILE_NAME);
+}
+
+/**
+ * 读召回设置（**容错**：读不到 / JSON 坏了 / 形状不对 ⇒ 默认设置，绝不抛）。
+ *
+ * @param {string} file 召回设置文件路径（空串 ⇒ 默认设置）。
+ * @param {{logger?: any}} [options]
+ * @returns {{due: {enabled: boolean, intervalMs: number}}}
+ */
+export function readNoteRecallState(file, { logger = console } = {}) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    const empty = { due: { enabled: false, intervalMs: 60000 } };
+    if (target === '') return empty;
+    let text = '';
+    try {
+        text = fs.readFileSync(target, 'utf8');
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(
+                `[dsh-goal-contract] 召回设置读不出来（按默认处理）: ${target} — ${error?.message ?? error}`,
+            );
+        }
+        return empty;
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-contract] 召回设置 JSON 解析失败（按默认处理）: ${target} — ${error?.message ?? error}`,
+        );
+        return empty;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+    const due = parsed.due && typeof parsed.due === 'object' && !Array.isArray(parsed.due) ? parsed.due : {};
+    return {
+        // ★ **默认关**：到点召回是定时检查，不装没必要的常驻任务 ⇒ 用户不开就不查。
+        due: {
+            enabled: due.enabled === true,
+            intervalMs: Number.isFinite(Number(due.intervalMs)) && Number(due.intervalMs) > 0
+                ? Number(due.intervalMs)
+                : 60000,
+        },
+    };
+}
+
+/**
+ * 面板载荷里的**召回记录**（从账本的 note 事件归约出来）。
+ *
+ * ★ 真相只有一份：**账本里的 note 事件**（`event='surface'` 的那些 = 召回流水）。
+ *   面板读的就是它 ⇒ 面板看到的召回历史与账本里的完全一致。
+ *
+ * @param {any[]} entries 账本条目。
+ * @param {string} sessionId 会话 id。
+ * @param {number} [limit] 最多给几条（默认 20）。
+ * @returns {any[]}
+ */
+export function buildRecallsPayload(entries, sessionId, limit = 20) {
+    const list = Array.isArray(entries) ? entries : [];
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const size = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 20;
+    const records = [];
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '') !== 'note') continue;
+        const note = entry.note && typeof entry.note === 'object' ? entry.note : null;
+        if (!note) continue;
+        if (String(note.event ?? 'add') !== 'surface') continue;
+        const owner = String(entry.goalId ?? '');
+        if (sid !== '' && owner !== '' && owner !== sid) continue;
+        const surfaced = Array.isArray(note.surfaced) ? note.surfaced : [];
+        const last = surfaced.length > 0 ? surfaced[surfaced.length - 1] : null;
+        records.push({
+            at: Number(entry.at) || 0,
+            cue: String(last?.cue ?? ''),
+            noteId: String(note.id ?? ''),
+            text: String(note.text ?? ''),
+            turn: Number(last?.turn) || 0,
+        });
+    }
+    return records.slice(-size);
+}
+
+/**
  * 人话附注文件的完整路径（`<stateDir>/plain-notes.json`）。
  *
  * @param {string} [stateDir] 插件状态目录（不给或给空串就返回空串 = 没有附注）。
  * @returns {string}
  */
+
+/**
+ * ★★ v5（P3-3）：**注入审计日志**的文件名（<stateDir>/injections.jsonl）。
+ *
+ * @type {string}
+ */
+export const INJECTION_AUDIT_LOG_NAME = 'injections.jsonl';
+
+/**
+ * ★★ v5（P3-3）：**按类开关**的文件名（<stateDir>/injection-toggles.json）。
+ *
+ * @type {string}
+ */
+export const INJECTION_TOGGLE_FILE_NAME = 'injection-toggles.json';
+
+/**
+ * 注入审计日志的完整路径。
+ * @param {string} [stateDir] 状态目录。
+ * @returns {string}
+ */
+export function injectionAuditLogPath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(dir, INJECTION_AUDIT_LOG_NAME);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 日志封顶 + 轮转（**唯一写入口**）
+//
+// ★★ t62：本仓的追加型日志（`injections.jsonl` 注入审计、`proj-probe.log` 投影探针、
+//   发布失败诊断）以前各写各的：`appendFileSync` 同步写、**没有任何上限** ——
+//   真机上跑几天就能把磁盘写满（injections.jsonl 每轮一行、探针每个事件一行）。
+//   ⇒ 收口成**这一个** helper：单文件封顶 10MB、保留 3 份、超限轮转、**异步追加**。
+//   ★ 为什么必须只有一处：上限/份数/轮转顺序散成三份实现，就一定会有一份漏改
+//     （本仓已经因为「一处口径两种写法」返工过多次）。
+//   ★ 读侧不动：`readInjectionAuditFile(stateDir, 200)` 的 200 行口径照旧
+//     （读侧封顶管「一次读多少行」，写侧封顶管「文件能长多大」，两件事互不替代）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 单个日志文件封顶（字节）：超过就轮转。 */
+export const LOG_MAX_BYTES = 10 * 1024 * 1024;
+
+/** 轮转保留份数（`.1` / `.2` / `.3`；再老的丢掉）。 */
+export const LOG_KEEP_FILES = 3;
+
+/** 投影探针日志文件名。 */
+export const PROJ_PROBE_LOG_NAME = 'proj-probe.log';
+
+/**
+ * 投影探针日志的完整路径（**跟着 stateDir 走**，不再写死某个用户的目录）。
+ *
+ * ★ 以前 projection.js 里写死 `C:/Users/Administrator/.dsh/storages/...` ——
+ *   换个用户/换个 stateDir 就写不进去，而且把某个人的家目录焊进了代码。
+ *
+ * @param {string} stateDir 状态目录（空串 ⇒ 返回空串，调用方据此跳过写）。
+ * @returns {string} 完整路径。
+ */
+export function projProbeLogPath(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return '';
+    return path.join(dir, PROJ_PROBE_LOG_NAME);
+}
+
+/**
+ * 每个文件一条**串行链**：同一个文件的追加/轮转必须按调用顺序执行。
+ *
+ * ★ 为什么必须串行：`stat` 判大小 → 可能 `rename` 轮转 → `append`，三步不是原子的；
+ *   两个事件并发跑同一条链，就会「A 刚 rename 完、B 还往旧 inode 追加」⇒ 丢行。
+ */
+const boundedAppendChains = new Map();
+
+/**
+ * 把 `.1`/`.2`/`.3` 往后挪一格、当前文件变成 `.1`（最老的那份被覆盖丢掉）。
+ *
+ * ★★ t98：**历史遗留的超大文件直接丢弃**，不保留成 `.1` 占着轮转位。
+ *   背景：封顶轮转装上之前的历史文件可能已经很大（实测探针日志 169MB、
+ *   空闲审计 14MB、挂载失败日志 14MB）—— 按老逻辑它第一次轮转只是被改名成 `.1`，
+ *   要等后面再轮转 3 次（约 30MB 新写入）才会被删掉 ⇒ 一个 169MB 的垃圾文件能挂好几天。
+ *   现在：轮转时若「正在写的那个文件」本身就超过上限 ⇒ **直接删掉**（历史遗留的垃圾不留），
+ *   正常文件（≤ 上限）保持原行为（1 份在写 + `keep` 份保留）。
+ *
+ * @param {string} file 当前日志文件。
+ * @param {number} keep 保留份数。
+ * @param {number} maxBytes 单文件封顶（用来判断「当前文件是不是历史超大文件」）。
+ * @returns {Promise<void>}
+ */
+async function rotateLogFile(file, keep, maxBytes) {
+    const fsp = fs.promises;
+    // ★ 先看「当前文件」本身是不是历史超大文件（> 上限）。
+    let currentTooBig = false;
+    try {
+        const stat = await fsp.stat(file);
+        currentTooBig = Number.isFinite(Number(stat.size))
+            && Number(stat.size) > Number(maxBytes);
+    } catch {
+        // 文件不存在 ⇒ 走正常轮转路径（没有 .1 可挪）。
+        currentTooBig = false;
+    }
+    // 从最老的一份开始往后挪：`.{keep-1}` → `.{keep}` … `file` → `.1`
+    for (let index = keep; index >= 1; index -= 1) {
+        const from = index === 1 ? file : `${file}.${index - 1}`;
+        const to = `${file}.${index}`;
+        try {
+            if (index === 1 && currentTooBig) {
+                // ★★ 历史超大文件：直接删（别让它占着 `.1` 的位挂好几天）。
+                await fsp.unlink(file);
+                continue;
+            }
+            // Node 在 Windows 上用 MOVEFILE_REPLACE_EXISTING ⇒ 目标存在也覆盖，不会 EEXIST。
+            await fsp.rename(from, to);
+        } catch {
+            // 这一份本来就不存在（第一次轮转时很常见）—— 跳过，不是错误。
+        }
+    }
+}
+
+/**
+ * 真正干活的写：建目录 → 判大小 → 需要就轮转 → 异步追加。
+ *
+ * @param {string} file 目标文件。
+ * @param {string} text 要追加的文本（调用方负责带换行）。
+ * @param {number} maxBytes 单文件封顶。
+ * @param {number} keep 保留份数。
+ * @returns {Promise<boolean>} 写成功与否（失败不抛，调用方是诊断/审计路径）。
+ */
+async function writeBoundedLine(file, text, maxBytes, keep) {
+    try {
+        const fsp = fs.promises;
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        let size = 0;
+        try {
+            size = (await fsp.stat(file)).size;
+        } catch {
+            size = 0; // 文件还不存在 ⇒ 当 0 处理
+        }
+        const incoming = Buffer.byteLength(text, 'utf8');
+        // ★ 判据是「**写完**会不会超」而不是「现在已经超」——
+        //   只判后者的话，最后那一条会把文件顶过上限，之后每次写都要轮转一次。
+        if (size > 0 && size + incoming > maxBytes) {
+            // ★ t98：把上限也传进去 —— 轮转时若当前文件**本身就超上限**（历史遗留），
+            //   直接删掉它（不留成 `.1` 占位），别让 169MB 的垃圾挂好几天。
+            await rotateLogFile(file, keep, maxBytes);
+        }
+        await fsp.appendFile(file, text, 'utf8');
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * **非阻塞**追加一行到有上限的日志文件（本仓所有追加型日志的唯一写入口）。
+ *
+ * ★ 为什么是「非阻塞」：以前每个事件都 `appendFileSync` —— 同步写盘会卡住事件循环，
+ *   探针/审计这种**纯诊断**路径不该拖慢真实功能。
+ * ★ 返回 `true` 只表示「这一行**被接受**了」，不表示已经落盘（落盘是异步的）。
+ *   要确认落盘（测试、进程退出前）用 {@link flushBoundedAppends}。
+ * ★ 写失败一律静默：诊断/审计写不进去不许连累这一轮。
+ *
+ * @param {string} file 目标文件（空串 ⇒ 不写，返回 false）。
+ * @param {string} line 要追加的一行（**不含**换行，函数自己补）。
+ * @param {{maxBytes?: number, keep?: number}} [options] 覆盖默认封顶/份数（测试用）。
+ * @returns {boolean} 是否被接受。
+ */
+export function appendBoundedLine(file, line, options = {}) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    if (target === '') return false;
+    const text = typeof line === 'string' ? line : String(line ?? '');
+    if (text === '') return false;
+    const maxBytes = Number.isFinite(Number(options?.maxBytes)) && Number(options.maxBytes) > 0
+        ? Math.floor(Number(options.maxBytes))
+        : LOG_MAX_BYTES;
+    const keep = Number.isFinite(Number(options?.keep)) && Number(options.keep) >= 0
+        ? Math.floor(Number(options.keep))
+        : LOG_KEEP_FILES;
+    const prev = boundedAppendChains.get(target) ?? Promise.resolve();
+    const next = prev
+        .then(() => writeBoundedLine(target, `${text}\n`, maxBytes, keep))
+        .catch(() => false);
+    boundedAppendChains.set(target, next);
+    // 链跑完就把它从表里摘掉（否则 Map 会随着不同文件无限长）。
+    void next.finally(() => {
+        if (boundedAppendChains.get(target) === next) boundedAppendChains.delete(target);
+    });
+    return true;
+}
+
+/**
+ * 等所有挂起的追加/轮转都落盘（测试、进程收尾用）。
+ *
+ * @returns {Promise<void>}
+ */
+export async function flushBoundedAppends() {
+    // 链在跑的过程中可能又追加了新的，所以循环到「表里真的空了」为止。
+    for (let round = 0; round < 10; round += 1) {
+        const pending = [...boundedAppendChains.values()];
+        if (pending.length === 0) return;
+        await Promise.all(pending.map((one) => one.catch(() => false)));
+    }
+}
+
+
+/**
+ * 读**按类开关**（容错：读不到 / 形状不对 ⇒ 默认值）。
+ *
+ * ★ 默认值 = v5 §5.1 处置表（保留项 true）；删除项**不出现在文件里**。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @returns {Record<string, boolean>}
+ */
+export function readInjectionTogglesFile(stateDir) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return { ...INJECTION_TOGGLE_DEFAULTS };
+    try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dir, INJECTION_TOGGLE_FILE_NAME), 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { ...INJECTION_TOGGLE_DEFAULTS };
+        }
+        const out = { ...INJECTION_TOGGLE_DEFAULTS };
+        for (const key of INJECTION_TOGGLE_CLASSES) {
+            if (parsed[key] === false) out[key] = false;
+        }
+        return out;
+    } catch {
+        return { ...INJECTION_TOGGLE_DEFAULTS };
+    }
+}
+
+/**
+ * 写**按类开关**（写失败只返回 false，绝不抛）。
+ *
+ * ★★★ 这是**开关的唯一写入口**（t19 审查 F5：以前 `writeInjectionToggles` 挂在
+ *   src/index.js 里、**零调用点** ⇒ 开关文件永远写不出来 ⇒ 8 个开关全是死开关）。
+ *   现在它住在**读它的那一侧**（state-route.js，与 {@link readInjectionTogglesFile} 同一份文件）
+ *   ⇒ 读与写**不可能对不上**（同一份真相）。
+ *   ★ src/index.js 的 `writeInjectionToggles` 转投到这里（保持对外的函数名不变）。
+ *
+ * ★ 口径：**只认开关表里的类名**（`INJECTION_TOGGLE_CLASSES`）——
+ *   别的键（删除项 / 乱写的）一律忽略；值只认 `false`（关掉）与其它（开着）。
+ *   ★ 写的是**整张表**（缺的键按默认值 true 补齐）⇒ 文件里的内容永远是**完整**的一张表。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {Record<string, boolean>} [toggles] 开关表（要写进去的那些）。
+ * @returns {boolean} 写成功没有。
+ */
+export function writeInjectionTogglesFile(stateDir, toggles) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    if (dir === '') return false;
+    const out = { ...INJECTION_TOGGLE_DEFAULTS };
+    const table = toggles && typeof toggles === 'object' && !Array.isArray(toggles) ? toggles : {};
+    for (const key of INJECTION_TOGGLE_CLASSES) {
+        if (table[key] === false) out[key] = false;
+    }
+    try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(
+            path.join(dir, INJECTION_TOGGLE_FILE_NAME),
+            `${JSON.stringify(out, null, 2)}\n`,
+            'utf8',
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 规整一份**开关写回请求**（只认开关表里的类名；其余键忽略）。
+ *
+ * @param {any} body 请求体（可以是 `{toggles:{…}}` 或直接的 `{…}`）。
+ * @returns {{ok: boolean, error?: string, toggles?: Record<string, boolean>}}
+ */
+export function parseInjectionTogglesRequestBody(body) {
+    const raw = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    const source = raw.toggles && typeof raw.toggles === 'object' && !Array.isArray(raw.toggles)
+        ? raw.toggles
+        : raw;
+    const out = {};
+    let known = 0;
+    for (const key of INJECTION_TOGGLE_CLASSES) {
+        if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
+        known += 1;
+        out[key] = source[key] !== false;
+    }
+    if (known === 0) {
+        return { ok: false, error: 'no-known-injection-class' };
+    }
+    return { ok: true, toggles: out };
+}
+
+/**
+ * 注入审计读侧的**尾部窗口上限**（字节）。
+ *
+ * ★ 为什么要有这个上限（t77）：真机上 `injections.jsonl` 已经到 **1.7 亿字节**级，
+ *   以前每次开面板都 `readFileSync` 把**整份**文件读进内存再 `slice(-200)` ——
+ *   内存占用与文件大小成正比，又慢又拖累宿主。
+ *   现在只读文件末尾这一小段 ⇒ **内存占用与文件大小无关**。
+ *
+ * 1MB 够 200 行（一行几百字节 ⇒ 能装下几千行），读侧口径仍是「最近 200 行」。
+ *
+ * @type {number}
+ */
+export const INJECTION_AUDIT_READ_MAX_BYTES = 1024 * 1024;
+
+/**
+ * 注入审计读侧的**总读取量硬上限**（字节）。
+ *
+ * ★ 为什么要有第二个上限（t95）：「按需扩窗」（尾部那一行比窗口还长时把窗口翻倍）
+ *   必须有**天花板**，否则「按需」会退化成「整文件读」—— 那正是 t77 要消灭的事。
+ *   ⇒ 8MB 够装下一条超长审计行（真机上一条正常记录只有一百来字节），
+ *     又不会让读侧变成「整文件读」。
+ *
+ * ★ 扩窗时的**探测字节**（判断窗口起点是不是行首的那 1 个字节）也算进这个上限
+ *   ⇒ 实际读到的总字节数**永远不超过**这个数。
+ *
+ * @type {number}
+ */
+export const INJECTION_AUDIT_READ_HARD_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 扩窗时给「探测字节」预留的位置（字节）。
+ *
+ * ★ 扩窗最多翻 4 次（1MB → 2MB → 4MB → 8MB），每次多读 1 个探测字节 ⇒ 预留 8 字节足够，
+ *   且保证「窗口 + 探测字节」**不越过** {@link INJECTION_AUDIT_READ_HARD_MAX_BYTES}。
+ *
+ * @type {number}
+ */
+const INJECTION_AUDIT_PROBE_RESERVE = 8;
+
+/**
+ * 尾部窗口的**切片口径**（纯函数；读层与用例共用同一份 ⇒ 不许出现两套写法）。
+ *
+ * ★ 为什么抽成纯函数（t95）：以前这段逻辑**内联**在读层里，于是
+ *   「窗口起点落在行中间 ⇒ 那半行被丢弃」这条语义**没有任何钉子**：
+ *   现有用例的断言（「那半行不在返回里」）在「读层显式丢弃」与
+ *   「解析层解析失败跳过」两种实现下**结果完全相同** ⇒ 钉不住。
+ *   抽成纯函数后，「丢多少字节 / 是不是丢了半行」就成了**可单测的返回值**，
+ *   两条独立用例（丢半行 / 完整行照常返回）各钉一条。
+ *
+ * @param {number|null} probeByte 窗口起点**前一个**字节（`null` ⇒ 窗口就是文件开头，没有前一个字节）。
+ * @param {string} windowText 窗口文本（**不含**那个探测字节）。
+ * @returns {{text: string, droppedHalfLine: boolean, droppedBytes: number}} 切片结果：
+ *   · `text` —— 切片后剩下的文本（只有**完整行**）；
+ *   · `droppedHalfLine` —— 是不是丢掉了半行（`true` ⇒ 读层**显式**丢的，不是解析层跳过的）；
+ *   · `droppedBytes` —— 丢了多少字节（半行 + 它的换行符）。
+ */
+export function sliceAuditTailWindow(probeByte, windowText) {
+    const text = typeof windowText === 'string' ? windowText : String(windowText ?? '');
+    const prev = probeByte === null || probeByte === undefined ? null : Number(probeByte);
+    // ① 没有前一个字节（窗口从文件开头开始）**或**前一个字节就是换行
+    //   ⇒ 窗口起点正好在行首 ⇒ 第一行**完整** ⇒ 一行都不丢。
+    if (prev === null || prev === 10) {
+        return { text, droppedHalfLine: false, droppedBytes: 0 };
+    }
+    // ② 窗口起点落在**行中间** ⇒ 丢掉那半行（连同它的换行符）。
+    //   留着它只会让解析层多解析失败一次 —— 但**必须由读层显式丢**（可区分、可钉）。
+    const nl = text.indexOf('\n');
+    if (nl < 0) {
+        // 窗口里连一个换行都没有 ⇒ 整个窗口都是那半行 ⇒ 全丢。
+        return { text: '', droppedHalfLine: true, droppedBytes: Buffer.byteLength(text, 'utf8') };
+    }
+    const dropped = text.slice(0, nl + 1);
+    return {
+        text: text.slice(nl + 1),
+        droppedHalfLine: true,
+        droppedBytes: Buffer.byteLength(dropped, 'utf8'),
+    };
+}
+
+/**
+ * 读一个文件的**尾部窗口**（总读取量不超过 {@link INJECTION_AUDIT_READ_HARD_MAX_BYTES}）。
+ *
+ * ★ 返回的**要么是完整行，要么什么都没有**（**不会返回半行**）：
+ *   - 窗口起点落在行中间 ⇒ 那半行**丢弃**（它本来就解析不出来）；
+ *   - 窗口起点正好是行首 ⇒ 那一行**保留**（为此多读 1 个字节判断这一点 ——
+ *     少这一判断就会平白丢掉一条完整记录）。
+ *
+ * ★★ **尾部那一行比整个窗口还长时 ⇒ 按需扩窗**（t95）：
+ *   以前这里是「窗口内找不到换行 ⇒ 直接返回空数组」——
+ *   那条超长记录**整条静默消失**（老口径整文件读是读得到的 ⇒ 属静默数据丢失）。
+ *   现在改成：窗口里凑不出**一条完整行**时把窗口**翻倍**（1MB → 2MB → 4MB → 8MB），
+ *   一直扩到能读出那条记录为止；总读取量有**硬上限**
+ *   （{@link INJECTION_AUDIT_READ_HARD_MAX_BYTES}，含探测字节）⇒ 「按需」不会退化成「整读」。
+ *   扩到上限仍读不出 ⇒ 那一行**确实太长** ⇒ 返回 `truncated: true`（**显式**，不许静默丢）。
+ *
+ * @param {string} file 文件路径（读不到就抛；调用方负责降级）。
+ * @returns {{text: string, droppedHalfLine: boolean, droppedBytes: number, truncated: boolean}} 窗口结果。
+ */
+function readInjectionAuditTail(file) {
+    const stat = fs.statSync(file);
+    const size = Number(stat.size);
+    if (!Number.isFinite(size) || size <= 0) {
+        return { text: '', droppedHalfLine: false, droppedBytes: 0, truncated: false };
+    }
+    const fd = fs.openSync(file, 'r');
+    try {
+        let window = Math.min(size, INJECTION_AUDIT_READ_MAX_BYTES);
+        let from = size - window;
+        let buf = Buffer.alloc(window);
+        readRangeAt(fd, buf, 0, window, from);
+        let probe = from > 0 ? readByteAt(fd, from - 1) : null;
+        for (;;) {
+            const sliced = sliceAuditTailWindow(probe, buf.toString('utf8'));
+            if (sliced.text !== '') {
+                return { ...sliced, truncated: false };
+            }
+            if (window >= size) {
+                // 整个文件都在窗口里（且没有前一个字节）⇒ 最后一行是完整的（EOF 结束它）。
+                return { text: buf.toString('utf8'), droppedHalfLine: false, droppedBytes: 0, truncated: false };
+            }
+            // ★ 扩窗（翻倍），但**总读取量不许越过硬上限**。
+            const next = Math.min(
+                window * 2,
+                size,
+                INJECTION_AUDIT_READ_HARD_MAX_BYTES - INJECTION_AUDIT_PROBE_RESERVE,
+            );
+            if (next <= window) {
+                // 扩到硬上限仍凑不出一条完整行 ⇒ 尾部那一行**确实太长** ⇒ 显式标记截断。
+                return { text: '', droppedHalfLine: true, droppedBytes: buf.length, truncated: true };
+            }
+            // ★ 只补读**新增**的那一段（不重读）⇒ 总读取量 = 最终窗口大小，不会翻倍累加。
+            const delta = next - window;
+            const head = Buffer.alloc(delta);
+            readRangeAt(fd, head, 0, delta, from - delta);
+            buf = Buffer.concat([head, buf]);
+            from -= delta;
+            window = next;
+            probe = from > 0 ? readByteAt(fd, from - 1) : null;
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+/**
+ * 从文件描述符读一段（**读满为止**；`fs.readSync` 可能只读到一部分）。
+ *
+ * @param {number} fd 文件描述符。
+ * @param {Buffer} buf 目标缓冲。
+ * @param {number} offset 写进 buf 的起始下标。
+ * @param {number} length 要读多少字节。
+ * @param {number} position 从文件的哪个位置开始读。
+ * @returns {number} 实际读到的字节数。
+ */
+function readRangeAt(fd, buf, offset, length, position) {
+    let got = 0;
+    while (got < length) {
+        const n = fs.readSync(fd, buf, offset + got, length - got, position + got);
+        if (n <= 0) break;
+        got += n;
+    }
+    return got;
+}
+
+/**
+ * 从文件描述符读**一个**字节（判断窗口起点是不是行首用）。
+ *
+ * @param {number} fd 文件描述符。
+ * @param {number} position 字节位置。
+ * @returns {number|null} 那个字节的值（读不到 ⇒ `null`）。
+ */
+function readByteAt(fd, position) {
+    const one = Buffer.alloc(1);
+    const got = readRangeAt(fd, one, 0, 1, position);
+    return got === 1 ? one[0] : null;
+}
+
+/**
+ * 「尾部那一行被截断了」的**标记行**（读侧塞进返回数组的最后一条）。
+ *
+ * ★ 为什么要有它（t95）：尾部那一行长到连 8MB 上限都读不下时，
+ *   老口径（整文件读）能读到它、新口径读不到 ⇒ 差别就是**这条记录有没有**。
+ *   以前读侧返回空数组 ⇒ 调用方分不清「这行被丢了」与「这行本来没有」。
+ *   现在塞一条**带 `truncated: true` 标记**的行 ⇒ 分得清了。
+ *
+ * @type {Readonly<Record<string, any>>}
+ */
+export const INJECTION_AUDIT_TRUNCATED_ROW = Object.freeze({
+    at: 0,
+    sessionId: '',
+    turn: 0,
+    class: 'truncated',
+    chars: 0,
+    reason: '（尾部这一行太长，读取上限内读不出完整内容 —— 这条记录**被截断了**，不是没有这条记录）',
+    injected: false,
+    truncated: true,
+});
+
+/**
+ * 读**注入审计**（容错：读不到 / 行坏了 ⇒ 跳过那一行）。
+ *
+ * ★ t77：**只读文件尾部的一段**（总读取量不超过
+ *   {@link INJECTION_AUDIT_READ_HARD_MAX_BYTES}），
+ *   不再整份 `readFileSync` 读进内存 —— 审计文件真机上有 1.7 亿字节级。
+ *   降级口径一个字没变：读不到 ⇒ 空数组；行坏了 / 空行 ⇒ 跳过那一行。
+ *
+ * ★★ **`limit` 是上限，不是承诺**：
+ *   - 窗口里凑不出那么多完整行时（文件小、或大行把窗口吃掉了），
+ *     返回的条数**可能少于 `limit`** —— 只返回窗口里真实存在的完整行；
+ *   - `0` / 负数 / 非数字 / `null` / `undefined` / `NaN` ⇒ **一律回落 200**
+ *     （t95 船长裁定：0 与负数「返回全部」是没有意义的行为）；
+ *   - 小数**向下取整**（`3.7` ⇒ 3）。
+ *
+ * ★★★ t95：**尾部那一行被截断时**（长到连 8MB 上限都读不下），
+ *   返回数组的**最后一条**是 {@link INJECTION_AUDIT_TRUNCATED_ROW}
+ *   （带 `truncated: true` 标记）⇒ 调用方分得清
+ *   「这行被丢了」与「这行本来没有」。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {number} [limit] **最多**读回多少行（默认 200；从尾部取；见上面「是上限不是承诺」）。
+ * @returns {any[]} 记录数组（按时间正序；可能少于 `limit`，也可能是空数组）。
+ */
+export function readInjectionAuditFile(stateDir, limit = 200) {
+    const file = injectionAuditLogPath(stateDir);
+    if (file === '') return [];
+    let tail = { text: '', droppedHalfLine: false, droppedBytes: 0, truncated: false };
+    try {
+        tail = readInjectionAuditTail(file);
+    } catch {
+        return [];
+    }
+    // ★ t95：**非法 limit 一律回落 200**（船长裁定）。
+    //   `0` / 负数 / 非数字 / `null` / `undefined` / `NaN` 都走这一条 ——
+    //   「返回全部」（老口径 `rows.slice(-0)`）是没有意义的行为。
+    const size = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 200;
+    const rows = [];
+    for (const line of tail.text.split(String.fromCharCode(10))) {
+        const trimmed = line.trim();
+        if (trimmed === '') continue;
+        try {
+            rows.push(normalizeInjectionAudit(JSON.parse(trimmed)));
+        } catch {
+            // 坏行跳过（审计文件不该因为一行坏了就读不出来）。
+        }
+    }
+    const picked = rows.slice(-size);
+    // ★ t95：尾部那一行**被截断**（长到 8MB 上限都读不下）⇒ 显式标记一条，
+    //   让调用方分得清「这行被丢了」与「这行本来没有」。
+    if (tail.truncated) {
+        picked.push({ ...INJECTION_AUDIT_TRUNCATED_ROW });
+    }
+    return picked;
+}
 export function plainNotesPath(stateDir) {
     const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
     if (dir === '') return '';
@@ -1862,7 +2534,7 @@ export function parseDebtRequestBody(raw) {
         }
         const evidence = typeof parsed.evidence === 'string' ? parsed.evidence.trim() : '';
         if (evidence === '') {
-            // ★ 证据必填：没有可核对的位置就不许记（与模型侧 goal_owe 同一把尺）。
+            // ★ 证据必填：没有可核对的位置就不许记（与模型侧 note 同一把尺）。
             return { ok: false, error: 'evidence-required', status: 400 };
         }
         const dueHint = typeof parsed.dueHint === 'string' ? parsed.dueHint.trim() : '';
@@ -1892,7 +2564,7 @@ export function parseDebtRequestBody(raw) {
     }
     // ★ 豁免（waive）的理由：**面板这边可以留空**（用户自己点的豁免，
     //   没写理由就是没写 —— **不许自动填一句假理由**冒充用户的话）；
-    //   模型侧（goal_settle）仍然必须写清理由，那条校验在 tools.js 里。
+    //   模型侧（note）仍然必须写清理由，那条校验在 tools.js 里。
     const why = typeof parsed.why === 'string' ? parsed.why.trim() : '';
     return { ok: true, value: { sessionId: sessionId.trim(), op, id, how: parsed.how, why } };
 }
@@ -2357,7 +3029,7 @@ function buildPendingQuestionsPayload(raw) {
     return { pendingCount: pending.length, pending };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending, onboarding, criticUnreviewed } = {}) {
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, recalls, injectionToggles, injectionAudit, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending, onboarding, criticUnreviewed } = {}) {
     // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
     //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
     //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
@@ -2373,6 +3045,15 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         contract: contract ?? null,
         revision: Number.isFinite(Number(revision)) ? Number(revision) : 0,
         entries: mergePlainNotes(Array.isArray(entries) ? entries : [], plainNotes),
+        // ★★ v5（P2-2）：召回记录（按线索召回的流水；没有就是空数组）。
+        //   ★ **入参加一个字段必须同时写进返回值** —— 只加入参不写返回，字段就永远到不了面板。
+        recalls: Array.isArray(recalls) ? recalls : [],
+        // ★★ v5（P3-3）：**按类开关**（设置页读它；默认按 v5 处置表）。
+        injectionToggles: injectionToggles && typeof injectionToggles === 'object' && !Array.isArray(injectionToggles)
+            ? { ...injectionToggles }
+            : {},
+        // ★★ v5（P3-3）：**注入审计**（最近若干条；面板「注入记录」读它）。
+        injectionAudit: Array.isArray(injectionAudit) ? injectionAudit : [],
         // ★ 欠账清单（面板「欠账清单」子页的数据源）：已清的**也在**里面，
         //   由面板决定只显示未清的那些（服务端不做显示决策）。
         debts: buildDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
@@ -2773,6 +3454,21 @@ export function createStateRouteHandler({
         }
     };
     /**
+     * 取召回状态（**任何失败都只降级**，绝不让状态路由抛穿）。
+     *
+     * @returns {{surfaced: Record<string, any[]>, recalls: any[], due: {enabled: boolean, intervalMs: number}}}
+     */
+    const loadRecallState = () => {
+        try {
+            return readNoteRecallState(noteRecallPath(stateDir), { logger });
+        } catch (error) {
+            logger?.warn?.(
+                `[dsh-goal-contract] 召回状态读取失败（按没有召回处理）: ${error?.message ?? error}`,
+            );
+            return { surfaced: {}, recalls: [], due: { enabled: false, intervalMs: 60000 } };
+        }
+    };
+    /**
      * 开关打开后**真的**去建 / 改原生目标（横幅当场出现）。
      *
      * ★ 三条硬规矩（一条都不许打折）：
@@ -2862,7 +3558,7 @@ export function createStateRouteHandler({
      *   ① 只收 POST；
      *   ② 必须同源（isSameOriginRequest —— 含桌面桥剥掉来源头的兜底）；
      *   ③ 请求体逐项严查（parseDebtRequestBody）。
-     * ★ 它**只写欠账**，不碰目标契约（契约只能由模型侧 goal_lifecycle / goal_amend 改）。
+     * ★ 它**只写欠账**，不碰目标契约（契约只能由模型侧 goal / goal 改）。
      *
      * @param {any} req 宿主给的请求对象。
      * @param {any} res 宿主给的响应对象。
@@ -3811,6 +4507,64 @@ export function createStateRouteHandler({
             }));
         }
 
+        // ── ★★ v5（P3-3）/ t41：按类开关的**写回**通道 ──────────────────────
+        //   ★ 这是「关掉某类 ⇒ 该类注入不再产生」的**唯一写入口**（t19 审查 F5：
+        //     以前写开关的函数零调用点 ⇒ 8 个开关全是死的）。
+        //   ★ 口径与其它写路由**完全一致**：POST + 同源 + 严查请求体（只认开关表里的类名）。
+        //   ★ 写完**立刻生效**（读的就是同一个文件）⇒ 下一轮注入就按新开关走。
+        if (pathname === INJECTION_TOGGLES_ROUTE_PATH) {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method === 'GET') {
+                res.statusCode = 200;
+                return res.end(JSON.stringify({
+                    ok: true,
+                    injectionToggles: readInjectionTogglesFile(stateDir),
+                }));
+            }
+            if (method !== 'POST') {
+                res.statusCode = 405;
+                res.setHeader?.('Allow', 'GET, POST');
+                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
+            }
+            if (!isSameOriginRequest(req)) {
+                logger?.debug?.('[dsh-goal-contract] 注入开关写入拒绝：非同源请求');
+                res.statusCode = 403;
+                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
+            }
+            const body = await readRequestBody(req);
+            let parsedBody;
+            try {
+                parsedBody = JSON.parse(body);
+            } catch {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({ ok: false, error: 'invalid-json' }));
+            }
+            const parsed = parseInjectionTogglesRequestBody(parsedBody);
+            if (!parsed.ok) {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({
+                    ok: false,
+                    error: parsed.error,
+                    reason: `请求体里没有一个已知的注入类名（合法的类：${INJECTION_TOGGLE_CLASSES.join(' / ')}）`,
+                }));
+            }
+            // ★ 写**整张表**（缺的键按默认 true 补齐）—— 文件里永远是完整的一张表。
+            const written = writeInjectionTogglesFile(stateDir, parsed.toggles);
+            if (!written) {
+                res.statusCode = 500;
+                return res.end(JSON.stringify({
+                    ok: false,
+                    error: 'injection-toggles-write-failed',
+                    reason: '注入开关写不进去（状态目录不可写）—— 这次没有生效，请检查状态目录权限',
+                }));
+            }
+            res.statusCode = 200;
+            return res.end(JSON.stringify({
+                ok: true,
+                injectionToggles: readInjectionTogglesFile(stateDir),
+            }));
+        }
+
         if (pathname !== STATE_ROUTE_PATH) {
             res.statusCode = 404;
             return res.end(JSON.stringify({ ok: false, error: 'not-found' }));
@@ -4069,7 +4823,13 @@ export function createStateRouteHandler({
                 entries,
                 // 人话附注（老记录的人话在这里补上；读不到就降级，不影响台账本身）。
                 plainNotes: loadPlainNotes(),
-                // 二审状态（面板底部那行只读状态行的数据源）。
+                // ★★ v5（P2-2）：**召回记录**（从**账本的 note 事件**归约出来；面板「召回记录」读它）。
+                //   ★ 真相只有一份：账本（append-only）—— 面板看到的召回历史与账本完全一致。
+                recalls: buildRecallsPayload(entries, wanted),
+                // ★★ v5（P3-3）：注入审计 + 按类开关（设置页的数据源）。
+                // ★★ v5（P3-3）：注入审计 + 按类开关（设置页的数据源）。
+                injectionToggles: readInjectionTogglesFile(stateDir),
+                injectionAudit: readInjectionAuditFile(stateDir, 200),
                 critic: loadCritic(),
                     // ★ 轮次控制（「设置」子页签那张卡片读它）。
                     stuck: loadStuck(),

@@ -69,13 +69,13 @@ test('★★ 稳定性：追加新条目只让编号往后长，既有条目的�
 });
 
 // ── ② 端到端：一次 amend 的多条流水各自独立编号 ───────────────────────────
-test('★★ goal_query 行首是顺序编号（#1 #2 #3…），不是 revision；amend 后不出现两个相同编号', async () => {
+test('★★ v5：流水在 goal_lifecycle(action:"status") 的 history 里（按账本顺序、revision 原样保留）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const amend = defs.find((def) => def.name === 'goal_contract');
-  const milestone = defs.find((def) => def.name === 'goal_item');
-  const historyTool = defs.find((def) => def.name === 'goal_query');
+  const amend = defs.find((def) => def.name === 'goal_lifecycle');
+  const note = defs.find((def) => def.name === 'goal_note');
+  const historyTool = defs.find((def) => def.name === 'goal_lifecycle');
 
   const declared = await declare.execute({ action: 'declare',
     objective: '把流水编号改对',
@@ -83,76 +83,88 @@ test('★★ goal_query 行首是顺序编号（#1 #2 #3…），不是 revision
   }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
   await amend.execute({ action: 'amend', reason: REASON, acceptance: ['编号从 1 起连续', '多行流水编号不重复'] }, EXEC);
-  await milestone.execute({ action: 'milestone', what: '改完了编号' }, EXEC);
+  // ★ v5（0.5.0）/ P3-1：「记一次进展」不再是独立动作 ⇒ 归位成 note.add（阶段成果）。
+  await note.execute({ action: 'add', text: '改完了编号', cue: { keywords: ['编号'] } }, EXEC);
 
-  const shown = await historyTool.execute({ what: 'history' }, EXEC);
-  assert.equal(shown.ok, true, `goal_query 必须成功（实际：${shown.message}）`);
+  const shown = await historyTool.execute({ action: 'status' }, EXEC);
+  assert.equal(shown.ok, true, `goal_lifecycle(action:"status") 必须成功（实际：${shown.message}）`);
 
-  const rows = rowsOf(shown);
-  assert.ok(rows.length >= 3, `至少应有 3 行流水（实际 ${rows.length} 行）`);
-  const numbers = ranksOf(rows);
-  assert.deepEqual(numbers, numbers.map((_, index) => index + 1),
-    `★★ 行首编号必须是 #1 #2 #3…（实际：${numbers.join(' ')}）`);
-  assert.equal(new Set(numbers).size, numbers.length, '★★ 不许出现两个相同编号');
-
-  // ★ 关键：declare 与 amend 的 revision 不同，但行号只跟位置走，且 revision 仍然写着。
-  assert.ok(rows[0].includes('修订 r1'), `行里要保留 revision（实际：${rows[0]}）`);
-  assert.ok(rows[1].includes('修订 r2'), `amend 那行也要保留自己的 revision（实际：${rows[1]}）`);
-
-  assert.deepEqual(shown.entries.map((entry) => entry.ordinal),
-    shown.entries.map((_, index) => index + 1));
-  assert.ok(shown.entries.every((entry) => Number.isFinite(Number(entry.revision))),
+  const rows = shown.history;
+  assert.ok(rows.length >= 3, `至少应有 3 条流水（实际 ${rows.length} 条）`);
+  // ★ 顺序 = 账本追加顺序；revision 原样保留（不丢信息）。
+  assert.equal(rows[0].kind, 'declare');
+  assert.equal(rows[0].revision, 1);
+  assert.equal(rows[1].kind, 'amend');
+  assert.equal(rows[1].revision, 2);
+  assert.ok(rows.every((entry) => Number.isFinite(Number(entry.revision))),
     '★★ revision 字段必须还在（不丢信息）');
-  assert.equal(shown.entries[0].kind, 'declare');
-  assert.equal(shown.entries[0].revision, 1);
+  // ★ 老 goal_query 那个「行首 #1 #2 #3」的渲染**随工具下线**了（总纲 §4.2.4 的
+  //   history 形状是 [{at,kind,reason,by}]）⇒ 顺序编号的口径只剩纯函数那一层。
+  assert.deepEqual(numberHistoryEntries(rows).map((item) => item.ordinal),
+    rows.map((_, index) => index + 1),
+    '★★ 纯函数那一层仍按位置连续编号');
+  assert.ok(
+    !defs.some((def) => def.name === 'goal_query'),
+    '★ 老 goal_query 工具不再注册（查询归 goal_lifecycle(action:"status")）',
+  );
 });
 
 // ── ③ 端到端：再追加一条 → 旧编号不变 ─────────────────────────────────────
-test('★★ 再追加一条流水后，旧条目的编号与行号一个字都不变', async () => {
+test('★★ 再追加一条流水后，旧条目的顺序与内容一个字都不变', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const milestone = defs.find((def) => def.name === 'goal_item');
-  const historyTool = defs.find((def) => def.name === 'goal_query');
+  const note = defs.find((def) => def.name === 'goal_note');
+  const historyTool = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ action: 'declare', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
-  await milestone.execute({ action: 'milestone', what: '第一条进展' }, EXEC);
-  const before = await historyTool.execute({ what: 'history' }, EXEC);
-  const beforeRanks = before.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
-  const beforeRows = rowsOf(before);
+  await note.execute({ action: 'add', text: '第一条进展', cue: { keywords: ['进展'] } }, EXEC);
+  const before = await historyTool.execute({ action: 'status' }, EXEC);
+  const beforeRows = before.history.map((entry) => [entry.kind, entry.revision]);
 
-  await milestone.execute({ action: 'milestone', what: '第二条进展' }, EXEC);
-  const after = await historyTool.execute({ what: 'history' }, EXEC);
-  const afterRanks = after.entries.map((entry) => [entry.ordinal, entry.kind, entry.revision]);
+  await note.execute({ action: 'add', text: '第二条进展', cue: { keywords: ['进展'] } }, EXEC);
+  const after = await historyTool.execute({ action: 'status' }, EXEC);
+  const afterRows = after.history.map((entry) => [entry.kind, entry.revision]);
 
-  assert.deepEqual(afterRanks.slice(0, beforeRanks.length), beforeRanks,
-    '★★ 旧条目的 ordinal / kind / revision 三元组不许变');
-  assert.deepEqual(rowsOf(after).slice(0, beforeRows.length), beforeRows,
-    '★★ 旧行号原文也不许变（不是整体重排）');
-  assert.equal(after.entries.length, before.entries.length + 1, '★ 只多了一条');
+  assert.deepEqual(afterRows.slice(0, beforeRows.length), beforeRows,
+    '★★ 旧条目的 kind / revision 顺序不许变');
+  assert.equal(after.history.length, before.history.length + 1, '★ 只多了一条');
 
-  // 跨重启一致：重新从同一份账本读，编号还是同一套。
-  const again = await historyTool.execute({ what: 'history' }, EXEC);
-  assert.deepEqual(again.entries.map((entry) => entry.ordinal),
-    after.entries.map((entry) => entry.ordinal),
-    '★★ 重复读取（等价于重启后再读）编号必须稳定');
+  // 跨重启一致：重新从同一份账本读，顺序还是同一套（纯函数那一层的编号也不许变）。
+  const again = await historyTool.execute({ action: 'status' }, EXEC);
+  assert.deepEqual(again.history.map((entry) => [entry.kind, entry.revision]), afterRows,
+    '★★ 重复读取（等价于重启后再读）顺序必须稳定');
+  const ordinalsBefore = numberHistoryEntries(await ledger.history(GOAL)).map((item) => item.ordinal);
+  const ordinalsAfter = numberHistoryEntries(await ledger.history(GOAL)).map((item) => item.ordinal);
+  assert.deepEqual(ordinalsAfter.slice(0, ordinalsBefore.length), ordinalsBefore,
+    '★★ 旧条目的位置编号不许变（只往后长）');
 });
 
 // ── ④ limit 截断不改变编号 ─────────────────────────────────────────────────
-test('★ limit 只截断显示条数，不重排编号', async () => {
+test('★ v5：status 这一路零字段 —— limit 不再是它的参数（明确失败，不静默截断）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const milestone = defs.find((def) => def.name === 'goal_item');
-  const historyTool = defs.find((def) => def.name === 'goal_query');
+  const note = defs.find((def) => def.name === 'goal_note');
+  const historyTool = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ action: 'declare', objective: '把流水编号改对', acceptance: ['编号从 1 起连续'] }, EXEC);
-  await milestone.execute({ action: 'milestone', what: '进展一' }, EXEC);
-  await milestone.execute({ action: 'milestone', what: '进展二' }, EXEC);
+  await note.execute({ action: 'add', text: '进展一', cue: { keywords: ['进展'] } }, EXEC);
+  await note.execute({ action: 'add', text: '进展二', cue: { keywords: ['进展'] } }, EXEC);
 
-  const limited = await historyTool.execute({ what: 'history', limit: 2 }, EXEC);
-  assert.equal(limited.entries.length, 2, '★ limit 生效');
-  assert.deepEqual(limited.entries.map((entry) => entry.ordinal), [2, 3],
-    '★★ 截断后编号仍是账本位置（#2 #3），不是重新从 #1 数');
-  assert.deepEqual(ranksOf(rowsOf(limited)), [2, 3]);
+  // ★ 老 goal_query(what:"history") 有个 limit；新 status 这一路**零字段** ⇒
+  //   多余字段要**明确失败**（不许悄悄截断一半流水给模型）。
+  const limited = await historyTool.execute({ action: 'status', limit: 2 }, EXEC);
+  assert.equal(limited.ok, false, '★ status 不接受 limit（多余字段必须明确失败）');
+  assert.match(String(limited.message ?? ''), /limit/u, '★ 失败文案要点名那个多余的字段');
+
+  // 完整流水照旧全给（不截断、不重排）。
+  const full = await historyTool.execute({ action: 'status' }, EXEC);
+  assert.equal(full.ok, true);
+  assert.ok(full.history.length >= 3, `★ 完整流水要全给（实际 ${full.history.length} 条）`);
+  assert.deepEqual(
+    numberHistoryEntries(full.history).map((item) => item.ordinal),
+    full.history.map((_, index) => index + 1),
+    '★★ 编号仍是位置（#1 #2 #3…）',
+  );
 });

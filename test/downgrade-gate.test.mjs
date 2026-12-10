@@ -245,7 +245,7 @@ test('★★ t5：模型用 goal_amend 把里程碑标成已完成 → **放行*
   }, EXEC);
   assert.equal(declaredResult.ok, true, `声明契约必须成功（实际：${declaredResult.message}）`);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+  const result = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '这条其实已经做完了，我先标上',
     acceptance: MILESTONE_ACCEPTANCE_M1_DONE,
   }, EXEC);
@@ -267,7 +267,7 @@ test('★★ t5：拿到人类许可后，同一个「标成已完成」照常�
     acceptance: MILESTONE_ACCEPTANCE,
   }, EXEC);
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+  const result = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '用户已点头：这条确实做完了',
     acceptance: MILESTONE_ACCEPTANCE_M1_DONE,
   }, EXEC);
@@ -346,7 +346,9 @@ test('★★ t7：重复 goal_lifecycle 把里程碑标成已完成 → **放行
 
 test('★★ t7：重复 goal_lifecycle 但没有降级改动（只追加一条验收）→ 正常通过', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => false });
+  // ★ v5（t28 N5）：改验收现在要**宿主记录的批准**（面板点击 / 闸问过之后用户本人发过话）；
+  //   降级闸本身仍然不拦（它只记录、不拒绝）—— 这里给的是「用户已批准」。
+  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
   const declare = toolOf(defs, 'goal_lifecycle');
   await declare.execute({ action: 'declare',
     objective: '把里程碑做完并真机验证',
@@ -423,7 +425,8 @@ test('★ t7：首次 declare（current 为 null）记的是 declare，不是修
 
 test('★★ t9 F-H：重复 declare 想清空验收清单 → **放行**、账本照记（2026-11-14 起降级闸不拦）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => false });
+  // ★ v5（t28 N5）：重复 declare 改验收也要宿主记录的批准（这里给「已批准」）。
+  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
   const declare = toolOf(defs, 'goal_lifecycle');
   await declare.execute({ action: 'declare',
     objective: '把里程碑做完并真机验证',
@@ -635,9 +638,10 @@ test('★★ t13 F-L：继承链保全 milestones[].done —— 放行前后都�
 // ── ② 工具层：降级**不再拦**（2026-11-14 用户拍板）────────────────────────────
 
 test('★★ 降级不再拦：goal_amend 缩减验收标准 → **放行**、账本照记', async () => {
-  const { ledger, defs } = await declared({ downgradeApproved: async () => false });
+  // ★ v5（t28 N5）：改验收要宿主记录的批准（这里给「已批准」）；降级闸本身仍不拦。
+  const { ledger, defs } = await declared({ downgradeApproved: async () => true });
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+  const result = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '想先把验收标准降一降，做不完',
     acceptance: ['里程碑一：跑通测试'],
   }, EXEC);
@@ -658,7 +662,7 @@ test('★★ 降级不再拦：goal_amend 缩减验收标准 → **放行**、�
 test('★★ 拿到人类许可后，同一个降级照常执行（并真的写进账本）', async () => {
   const { ledger, defs } = await declared({ downgradeApproved: async () => true });
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const result = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+  const result = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '用户已点头：先只做第一条里程碑',
     acceptance: ['里程碑一：跑通测试'],
   }, EXEC);
@@ -676,15 +680,16 @@ test('★★ 拿到人类许可后，同一个降级照常执行（并真的写�
 
 // ── ④ 反证：不减少验收条的普通 amend 不需要许可 ─────────────────────────────
 
-test('★★ 普通 amend（只追加验收条 / 只改 allow）不需要人类点头，照常执行', async () => {
-  const { defs } = await declared({ downgradeApproved: async () => false });
-  const appended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+test('★★ 普通 amend（只追加验收条 / 只改 allow）：有宿主记录的批准就照常执行', async () => {
+  // ★ v5（t28 N5）：改范围 / 验收现在要宿主记录的批准（这里给「已批准」）。
+  const { defs } = await declared({ downgradeApproved: async () => true });
+  const appended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '追加一条新的验收条件',
     acceptance: [...ACCEPTANCE, '里程碑四：写回归用例'],
   }, EXEC);
   assert.equal(appended.ok, true, `★★ 追加不该被降级闸拦（实际：${appended.message}）`);
 
-  const scopeOnly = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+  const scopeOnly = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '只调允许范围，不动验收',
     allow: ['plugins/dsh-goal-contract/src/rules.js'],
   }, EXEC);
@@ -756,8 +761,21 @@ test('★ 源码守卫：index.js 里必须真的挂了降级问人 handler（�
   assert.match(source, /tools\/pre-execute/u, '★ 问人只能放 pre-execute（guard 问不了人）');
   assert.doesNotMatch(source, /kind: 'ask'/u, '★★ 不许用 {kind:\'ask\'}：本机审批策略 never 会把它判成拒绝');
   assert.match(source, /kind: 'deny'/u, '★ 必须返回 deny（本机 ask 会被宿主确定性判成拒绝）');
-  assert.match(source, /GOAL_DOWNGRADE_PENDING_ROUNDS/u, '★ 必须有轮次上限');
-  assert.match(source, /downgradePendingDebt/u, '★ 兜底必须挂可见欠账');
+  // ★★ t41（t19 审查 F4 / AC4）：**降级问人闸已被用户拍板删掉**（2026-11-27 原话「降级的闸不要了，
+  //   误判率太高」）⇒ 「轮次上限」与「挂可见欠账」两样都**不该**再出现在 index.js 里。
+  //   ★ 以前这两条断言是靠 index.js 里**两处没人调用的死代码**顶住的（一条 import、一个常量）——
+  //     删掉死代码后它们才露出真相：降级兜底**从来没接上过**（debts.js 里的函数只在单测里被直接调）。
+  //   ★ 兜底函数本身仍在 src/debts.js（纯函数；本文件上面的用例直接调它测行为，覆盖没丢）。
+  assert.doesNotMatch(
+    source,
+    /const GOAL_DOWNGRADE_PENDING_ROUNDS/u,
+    '★★ 降级闸已删 ⇒ index.js 不许再留降级问人的轮次上限',
+  );
+  assert.doesNotMatch(
+    source,
+    /downgradePendingDebt/u,
+    '★★ 降级闸已删 ⇒ index.js 不许再挂降级兜底欠账（函数本身在 debts.js，不许在 index.js 接线）',
+  );
   assert.match(source, /contractDowngradeReasons/u, '★ 判定必须走 rules.js 的纯函数');
   assert.match(source, /const goalChangeGate = \(execution\) => \{/u, '★★ P0-5 的闸必须仍是同步函数（本单没动它）');
 });
@@ -875,7 +893,7 @@ test('★★★ t69 接线守卫：注入 registerGoalTools 的每个键都必�
 test('★★★ t69 工具层：未注入降级许可 → 改写目标照常放行（2026-11-14 起不再 fail-closed）', async () => {
   const { ledger, defs } = await declared();
   const revisionBefore = await ledger.currentRevision(EXEC.agent.session.id);
-  const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+  const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
@@ -891,14 +909,14 @@ test('★★★ t69 工具层：未注入降级许可 → 改写目标照常放�
 
 test('★★★ t69 工具层：注入「未许可」也放行，注入「已许可」也放行（回调不再参与判定）', async () => {
   const denied = await declared({ downgradeApproved: async () => false });
-  const passedAnyhow = await toolOf(denied.defs, 'goal_contract').execute({ action: 'amend',
+  const passedAnyhow = await toolOf(denied.defs, 'goal_lifecycle').execute({ action: 'amend',
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
   assert.equal(passedAnyhow.ok, true, `★★ 回调说「没许可」也必须放行（实际：${passedAnyhow.message}）`);
 
   const allowed = await declared({ downgradeApproved: async () => true });
-  const accepted = await toolOf(allowed.defs, 'goal_contract').execute({ action: 'amend',
+  const accepted = await toolOf(allowed.defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
     reason: '用户要求换一个目标陈述',
     objective: '换一个不同的目标陈述（会触发降级判定）',
   }, EXEC);
@@ -964,10 +982,17 @@ test('★★ F-R1（真实链路）：用户刚说完话的那一轮声明带 do
     await fr1PreStep(app, '干活', 'm-1');
     // ③ 模型声明契约：里程碑自带 done:true（无证据的自我宣布完成）。
     const decision = await fr1PreExecute(app, 'goal_lifecycle', {
+      action: 'declare',
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
     });
-    assert.equal(decision == null, true, '★ 目标变更闸这一轮是放行的（用户发过话）');
+    // ★★★ t125（blocker）新口径：用户只说了句「干活」—— 那**不是**对这次改动的批准。
+    //   以前闸在这一支无条件放行（`spokeThisTurn` 就 return null），是 t107 / t124 真机
+    //   「无卡无批准就改了验收」的根因。现在闸自己就拒，并且把卡推出去。
+    //   ★ 这条断言比原来**更严**（从「放行」变成「必须拒」）；下面继续验证工具层那道
+    //     降级闸（防御纵深：即使闸被绕过，工具层也不许放一个无证据的 done:true）。
+    assert.equal(decision == null, false, '★ t125：用户只说「干活」≠ 批准这次改动 ⇒ 闸必须先拒');
+    assert.match(String(decision?.reason ?? ''), /批准/u, '★ 闸的拒因要说清「要用户就这次改动点头」');
     const result = await fr1Declare(app, {
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
@@ -989,6 +1014,7 @@ test('★★ F-R1（真实链路）：闸问过之后用户说「可以」→ �
     await fr1PreStep(app, '干活', 'm-1');
     // ② 第一次尝试：闸问了用户（记下 askedAt），但用户还没回应 → 被拒。
     await fr1PreExecute(app, 'goal_lifecycle', {
+      action: 'declare',
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
     });
@@ -1004,6 +1030,7 @@ test('★★ F-R1（真实链路）：闸问过之后用户说「可以」→ �
     await fr1PreStep(app, '可以', 'm-2');
     // ④ 再试一次 → 放行。
     await fr1PreExecute(app, 'goal_lifecycle', {
+      action: 'declare',
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
     });
@@ -1053,7 +1080,7 @@ test('★★ F-R1 源码守卫：index.js 必须真的用这套判定（不许�
 //   codekg 报 moved_unchanged（内容没改、只是挪位）→ 契约 allow 清单里没有这一类。
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { apply, isHumanApprovalGranted, USER_SPOKE_AT } from '../src/index.js';
+import { apply, approvalRequestedByMessage, isHumanApprovalGranted, USER_SPOKE_AT } from '../src/index.js';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★ t5（2026-11-11）：出口 —— 面板上的「允许改这一版」按钮 + fail-open + 寿命
@@ -1073,7 +1100,7 @@ test('★★ t5 F-T2（端到端）：面板点「允许改这一版」→ 工�
             objective: '做 A',
             acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
         };
-        await fr1PreExecute(app, 'goal_lifecycle', contract);
+        await fr1PreExecute(app, 'goal_lifecycle', { action: 'declare', ...contract });
         const denied = await fr1Declare(app, contract);
         assert.equal(denied.ok, false, '★ 没有许可 → 工具层的降级闸拒（账本零写入）');
 
@@ -1104,7 +1131,7 @@ test('★★ t5 F-T2（端到端）：面板点「允许改这一版」→ 工�
         assert.equal(JSON.parse(res.body).ok, true, '★ 点头要被服务端记下');
 
         // ⑤ 下一次目标变更调用：闸把这次许可用掉 → 工具层读到 approvedAt > 0 → 放行。
-        await fr1PreExecute(app, 'goal_lifecycle', contract);
+        await fr1PreExecute(app, 'goal_lifecycle', { action: 'declare', ...contract });
         const allowed = await fr1Declare(app, contract);
         assert.equal(allowed.ok, true, `★★ 面板点过头之后必须放行（实际：${allowed.message}）`);
         const landed = await app.service.ledger.read(app.sessionId);
@@ -1235,6 +1262,12 @@ test('★★ t5 源码守卫：面板按钮 + 文案 + 去掉 fail-open（不许
     //   再指向一个用户点不到的按钮 —— 指向了就是把用户领到一条死路上。
     assert.doesNotMatch(tools, /允许改这一版/u, '★ 文案不许再指向已撤掉的面板按钮');
     assert.match(tools, /第一次一定会被拒/u, '★ 文案要说清「第一次必然被拒」是设计后果');
+    // ★★ t129：同一个毛病在 index.js 里也有 —— 拒绝文案写着「面板上会出现『允许改这一版』」，
+    //   而 0.5.0 面板上那个按钮**已经撤了**（t128 实测：面板 28 个按钮里批准类 0 个）。
+    //   ⇒ 文案不许再承诺一个用户点不到的按钮；事实是「挂一张问题卡」+ 两条放行路。
+    assert.doesNotMatch(index, /允许改这一版/u, '★★ index.js 的文案也不许再指向已撤掉的面板按钮');
+    assert.match(index, /问题卡/u, '★ 拒绝文案要写清「会挂一张问题卡」');
+    assert.match(index, /点名/u, '★ 拒绝文案要写清第二条放行路（在对话里点名这次要改什么）');
 });
 
 /** 真人发的消息（宿主官方 MessageSourceMap 的 user 形态）。 */
@@ -1271,9 +1304,9 @@ async function fr1Boot(sessionId) {
   const service = await apply(ctx, { stateDir: dir });
   USER_SPOKE_AT.delete(sessionId);
   const declareTool = registered.find((one) => one.name === 'goal_lifecycle');
-  const amendTool = registered.find((one) => one.name === 'goal_contract');
-  assert.ok(declareTool, '★ goal_lifecycle 必须真的注册上');
-  assert.ok(amendTool, '★ goal_contract 必须真的注册上');
+  const amendTool = registered.find((one) => one.name === 'goal_lifecycle');
+  assert.ok(declareTool, '★ goal 必须真的注册上（declare 那条路）');
+  assert.ok(amendTool, '★ goal 必须真的注册上');
   const routeHandler = routes.find((one) => one && typeof one.handler === 'function')?.handler ?? null;
   assert.ok(routeHandler, '★ 状态路由必须真的挂上（面板按钮走的就是它）');
   return {
@@ -1321,3 +1354,134 @@ async function fr1Declare(app, args) {
 async function fr1Amend(app, args) {
   return app.amendTool.execute(args, app.exec);
 }
+// ═══════════════════════════════════════════════════════════════════════════
+// t122：**「用户 10 分钟内发过话」本身不再构成批准**（t107 真机实测的 high）
+//
+// 现场：用户这一轮只是说了句别的，模型 amend 追加验收条目（revision 1→2）就**静默通过**了
+//   —— 账本 `approvedBy=None`、`userApproved={question:''}`，一个问题都没问过。
+// 根因：闸**只是被调用过**就记下「问过」的时间戳（`downgradeAskedAt`），
+//   于是「用户在问过之后说过话」≈ 恒真 ⇒ 一句话就蒙过去。
+// 现在：askedAt 只来自**真的弹给用户看过的那张卡**（pendingGoalChanges）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t122：没有真弹过卡（askedAt=0）⇒ 用户说过话也不算批准', () => {
+  // 用户这一轮说过话（spokeAt>0），但**没有任何卡弹给他看过**（askedAt=0）。
+  assert.equal(
+    isHumanApprovalGranted({ spokeAt: 5000, askedAt: 0 }),
+    false,
+    '★ 没弹过卡就说不上「用户答复了卡」——这正是 t107 静默通过的那条路',
+  );
+  // 用户说话早于/等于问卡时刻 ⇒ 不是对这张卡的答复 ⇒ 不算。
+  assert.equal(isHumanApprovalGranted({ spokeAt: 1000, askedAt: 1000 }), false, '★ 同刻不算答复');
+  // 用户**在真卡之后**回话 ⇒ 算（这是正路，不许误伤）。
+  assert.equal(isHumanApprovalGranted({ spokeAt: 1001, askedAt: 1000 }), true, '★ 真卡之后的回话仍放行');
+});
+
+test('★★★ t122：「用户这句话本身就在要求这次改动」才算批准（逐字对上新旧值）', () => {
+  const targets = ['导出入口能打开', '导出格式'];
+  // ① 用户明确说要这次改动（原样提到那条验收）⇒ 批准。
+  assert.equal(
+    approvalRequestedByMessage({ spoken: '把「导出入口能打开」这条也加进验收', targets }),
+    true,
+    '★ 用户原话点名了这次要动的那条 ⇒ 批准',
+  );
+  // ② 用户只是说了句别的 ⇒ **不**批准（t107 的现场）。
+  assert.equal(
+    approvalRequestedByMessage({ spoken: '今天天气不错，随便看看', targets }),
+    false,
+    '★ 与改动无关的闲话不算批准',
+  );
+  // ③ 太短的片段不算（「a1」这种在闲话里极易撞上，等于没闸）。
+  assert.equal(approvalRequestedByMessage({ spoken: 'a1 是啥', targets: ['a1'] }), false, '★ 过短片段不参与匹配');
+  // ④ 没有用户原话 / 没有目标 ⇒ 不批准（fail-closed）。
+  assert.equal(approvalRequestedByMessage({ spoken: '', targets }), false, '★ 没原话就是没批准');
+  assert.equal(approvalRequestedByMessage({ spoken: '把导出入口能打开加上', targets: [] }), false, '★ 不知道改什么就无从批准');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// t125（blocker）核心：**跨轮真机序列**用例
+//
+// ★ 为什么单测拦不住：120 条批准用例全是「同一轮内」的判定，没有一条是
+//   「上一轮闸被调用过（写了 pending/askedAt）+ 下一轮用户随意发句话」的**跨轮序列**。
+//   真机 t107 / t124 两次复现的就是这条：declare 那一轮闸写了 askedAt，
+//   下一轮用户说句无关的话 ⇒ spokeAt > askedAt ⇒ amend 静默通过（approvedBy=null）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t125 F1：declare(rev1) → 用户说句无关的话 → amend 必须被拒（无卡无批准不许过）', async () => {
+  const app = await fr1Boot('t125-cross-turn-a');
+  try {
+    // ① 第一轮：用户发话 + 模型声明契约（闸在这一轮被调用过 —— 这就是旧的「假 askedAt」）。
+    fr1Speak(app, '先建个目标：把导出功能做完', 'm-1');
+    await fr1PreStep(app, '先建个目标：把导出功能做完', 'm-1');
+    const declared = await fr1Declare(app, {
+      objective: '把导出功能做完',
+      acceptance: [{ title: '导出入口能打开' }],
+    });
+    assert.equal(declared.ok, true, `★ 第一次声明应当成功：${declared.message}`);
+
+    // ② 第二轮：用户说的是一句**无关**的话（不是对任何改动的批准）。
+    fr1Speak(app, '今天有点热，顺手把窗户开一下', 'm-2');
+    await fr1PreStep(app, '今天有点热，顺手把窗户开一下', 'm-2');
+
+    // ③ 模型想追加一条验收 —— **必须被拒**（t107 现场正是在这里静默通过的）。
+    const decision = await fr1PreExecute(app, 'goal_lifecycle', {
+      action: 'amend',
+      reason: '再加上一条验收',
+      acceptance: [{ title: '导出格式支持 CSV' }],
+      approvedBy: 'user',
+    });
+    assert.notEqual(decision, null, '★★★ 无关消息不许当批准：闸必须拒（t107 的现场）');
+    assert.match(String(decision?.reason ?? ''), /批准/u, '★ 拒因要说清「要用户就这次改动点头」');
+
+    // ④ 账本里这条验收**一条都不许进**（没有批准就不许落）。
+    const contract = await app.service.ledger.read(app.sessionId);
+    const titles = JSON.stringify(contract ?? {});
+    assert.equal(titles.includes('导出格式支持 CSV'), false, '★★ 没批准 ⇒ 那条验收一个字都没落库');
+  } finally {
+    app.cleanup();
+  }
+});
+
+test('★★★ t125 F1：换一个新会话，同样序列同样被拒（不是会话状态残留）', async () => {
+  const app = await fr1Boot('t125-cross-turn-b');
+  try {
+    fr1Speak(app, '帮我立个目标', 'n-1');
+    await fr1PreStep(app, '帮我立个目标', 'n-1');
+    await fr1Declare(app, { objective: '把导出功能做完', acceptance: [{ title: '导出入口能打开' }] });
+    fr1Speak(app, '嗯，先看看别的', 'n-2');
+    await fr1PreStep(app, '嗯，先看看别的', 'n-2');
+    const decision = await fr1PreExecute(app, 'goal_lifecycle', {
+      action: 'amend', reason: '补一条', acceptance: [{ title: '导出格式支持 CSV' }],
+    });
+    assert.notEqual(decision, null, '★★★ 新会话同样必须拒');
+  } finally {
+    app.cleanup();
+  }
+});
+
+test('★★★ t125 F1 对照组：正路「拒 → 用户就这次改动明确点头」⇒ 放行', async () => {
+  const app = await fr1Boot('t125-cross-turn-c');
+  try {
+    fr1Speak(app, '立个目标：把导出功能做完', 'p-1');
+    await fr1PreStep(app, '立个目标：把导出功能做完', 'p-1');
+    await fr1Declare(app, { objective: '把导出功能做完', acceptance: [{ title: '导出入口能打开' }] });
+
+    // 第一次 amend：被拒（并弹卡）。
+    const first = await fr1PreExecute(app, 'goal_lifecycle', {
+      action: 'amend', reason: '补一条', acceptance: [{ title: '导出格式支持 CSV' }],
+    });
+    assert.notEqual(first, null, '★ 第一次必须被拒（并弹卡）');
+
+    // 用户就**这次改动**明确点头（原话里点名了要加的那条）。
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    fr1Speak(app, '对，把「导出格式支持 CSV」这条加上', 'p-2');
+    await fr1PreStep(app, '对，把「导出格式支持 CSV」这条加上', 'p-2');
+    const second = await fr1PreExecute(app, 'goal_lifecycle', {
+      action: 'amend', reason: '补一条', acceptance: [{ title: '导出格式支持 CSV' }],
+    });
+    // ★ 放行时 pre-execute 返回 null / undefined 都算（宿主两种都当「不拦」）。
+    assert.ok(second === null || second === undefined, '★★ 用户就这次改动点头之后必须放行（不许误伤正路）');
+  } finally {
+    app.cleanup();
+  }
+});

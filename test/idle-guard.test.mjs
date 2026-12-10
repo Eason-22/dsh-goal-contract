@@ -648,27 +648,51 @@ test('★★ 产出信号 W3：只有「前面几轮没出现过的 token」才�
     assert.equal(adv[2].advance, true, '第三轮有新 token');
 });
 
-test('★★ 产出信号 B3：只读/记自己的账本 ⇒ 不算推进', async () => {
+test('★★ 产出信号 B3：只读/记自己的账本 ⇒ 不算推进（v5 四工具全部登记）', async () => {
+    // ★★★ v5（0.5.0）/ P3-1：**src 缺口已修**（t55）——`IDLE_LEDGER_TOOL_NAMES` 现在是
+    //   goal / milestone / note / ask + 原生 get_goal（老名字已随 8 个老定义下线）。
+    //   这条用例现在钉的是**真名字**：4 个 v5 工具都要被认成「记自己的账本」。
     const { idleWindowAdvance } = await import('../src/idle-guard.js');
-    const rounds = [{
-        turn: 1,
-        text: '我记一笔账。',
-        calls: [{ name: 'goal_item', args: JSON.stringify({ action: 'round' }), callId: 'c1' }],
-        results: [{ callId: 'c1', text: '记好了', isError: false }],
-    }];
-    const adv = idleWindowAdvance(rounds);
-    assert.equal(adv[0].advance, false, '记账不是推进');
-    assert.ok(adv[0].why.some((w) => /B3/.test(w)), '要留下 B3 的痕迹');
+    for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask', 'get_goal']) {
+        const rounds = [{
+            turn: 1,
+            text: '我记一笔账。',
+            calls: [{ name, args: JSON.stringify({ action: 'status' }), callId: 'c1' }],
+            results: [{ callId: 'c1', text: '记好了', isError: false }],
+        }];
+        const adv = idleWindowAdvance(rounds);
+        assert.equal(adv[0].advance, false, `★ ${name} 记账不是推进`);
+        assert.ok(adv[0].why.some((w) => /B3/.test(w)), `★ ${name} 要留下 B3 的痕迹`);
+    }
 });
 
-test('★★ 产出信号 W2/W4：新任务单与「完成一件挂着的事」都算推进', async () => {
+test('★★ 产出信号 W2/W4：新任务单与「完成一件挂着的事」都算推进（v5 工具名生效）', async () => {
+    // ★★★ v5（0.5.0）/ P3-1：**W4 的 v5 名字已登记**（t55 修 src 缺口）——
+    //   goal_lifecycle(action:"complete") / goal_milestone(action:"accept") / goal_note(action:"settle")。
     const { idleWindowAdvance } = await import('../src/idle-guard.js');
     const task = [{ turn: 1, text: 'a', calls: [{ name: 'team_task_create', args: '{}', callId: 'c1' }], results: [] }];
-    const close = [{ turn: 1, text: 'a', calls: [{ name: 'goal_lifecycle', args: JSON.stringify({ action: 'complete' }), callId: 'c1' }], results: [] }];
     const sub = [{ turn: 1, text: 'a', calls: [{ name: 'subagent', args: '{}', callId: 'c1' }], results: [] }];
     assert.equal(idleWindowAdvance(task)[0].advance, true);
-    assert.equal(idleWindowAdvance(close)[0].advance, true);
     assert.equal(idleWindowAdvance(sub)[0].advance, true);
+
+    // ★ W4：三个 v5 收口动作各自都要被认成「完成一件挂着的事」。
+    const closes = [
+        ['goal_lifecycle', { action: 'complete' }, 'goal_lifecycle(action:"complete")'],
+        ['goal_milestone', { action: 'accept' }, 'goal_milestone(action:"accept")'],
+        ['goal_note', { action: 'settle' }, 'goal_note(action:"settle")'],
+    ];
+    for (const [name, args, label] of closes) {
+        const rounds = [{ turn: 1, text: 'a', calls: [{ name, args: JSON.stringify(args), callId: 'c1' }], results: [] }];
+        assert.equal(idleWindowAdvance(rounds)[0].advance, true, `★ ${label} 必须算推进`);
+    }
+
+    // ★ 反证（**判定不许被削弱**）：同一个工具换个**非收口**动作 ⇒ 不算推进。
+    //   只按工具名认的话，「查一下状态」会被误算成「收口」，空转检测就形同虚设。
+    for (const [name, args] of [['goal_lifecycle', { action: 'status' }], ['goal_milestone', { action: 'list' }], ['goal_note', { action: 'list' }]]) {
+        const rounds = [{ turn: 1, text: 'a', calls: [{ name, args: JSON.stringify(args), callId: 'c1' }], results: [] }];
+        assert.equal(idleWindowAdvance(rounds)[0].advance, false,
+            `★ ${name}(${args.action}) 不是收口 ⇒ 不算推进（判定不许被削弱）`);
+    }
 });
 
 // ── 三轮窗口的取数与提示 ────────────────────────────────────────────────────
@@ -1128,6 +1152,116 @@ test('★★★ t57 数据源④：三个官方服务都不可用 ⇒ 降级到�
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('★★★ t76〈诊断日志封顶〉：诊断日志写不进去（诊断文件被占成目录）⇒ 不抛、窗口判定照常', async () => {
+    const sid = 'diag-fail-1';
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-diag-'));
+    const prevHome = process.env.DSH_HOME;
+    try {
+        // ★ 让诊断日志**写不进去**：把那个文件占成一个目录（追加会 EISDIR）。
+        //   诊断路径是纯旁路 —— 写失败必须静默，且不许连累 idle 窗口判定。
+        fs.mkdirSync(path.join(home, 'storages', 'dsh-goal-contract', 'idle-window-diag.jsonl'), { recursive: true });
+        process.env.DSH_HOME = home;
+        const win = await readIdleWindowRounds(sid, {
+            ctx: liveCtx(sid, threeGoalRounds()),
+            sessionsRoot: 'Z:\\definitely-not-here',
+        });
+        assert.equal(win.ok, true, '★★ 诊断写失败不许影响窗口读取（reason=' + win.reason + '）');
+        assert.equal(win.source, 'live', '★★ 数据源判定照常');
+        assert.equal(win.rounds.length, 3, '★★ 三轮窗口照常拿到');
+    } finally {
+        if (prevHome === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = prevHome;
+        fs.rmSync(home, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t76〈诊断日志封顶〉：写入口模块不可用 ⇒ warn 一句、不抛、下一次调用还会重试', async () => {
+    const warns = [];
+    const logger = { debug() {}, info() {}, warn(...args) { warns.push(args.join(' ')); }, error() {} };
+    let loads = 0;
+    // ★ 模拟「写入口模块不可用」：加载器直接 reject（生产路径加载不到模块就是这个形状）。
+    const loader = () => {
+        loads += 1;
+        return Promise.reject(new Error('写入口模块不可用'));
+    };
+    const sid = 'log-module-down-1';
+    // ★ 先成功一次（把「只报第一次」的闸复位）—— 让这条用例与别的用例的先后无关。
+    await readIdleWindowRounds(sid, {
+        ctx: liveCtx(sid, threeGoalRounds()),
+        sessionsRoot: 'Z:\\definitely-not-here',
+        logger,
+        logModuleLoader: () => import('../src/' + 'state-' + 'route.js'),
+    });
+    const win = await readIdleWindowRounds(sid, {
+        ctx: liveCtx(sid, threeGoalRounds()),
+        sessionsRoot: 'Z:\\definitely-not-here',
+        logger,
+        logModuleLoader: loader,
+    });
+    assert.equal(win.ok, true, '★★ 写入口不可用不许影响窗口判定（reason=' + win.reason + '）');
+    assert.ok(warns.length > 0, '★★ 写入口不可用必须 warn 一句（不能一声不吭、诊断整条静默消失）');
+    assert.ok(
+        warns.some((text) => text.includes('写失败') && text.includes('重试')),
+        '★★ warn 要说清是写失败、且下一次会重试：' + warns.join(' | '),
+    );
+    // ★★ 第二次调用：缓存的 promise 已被置回 null ⇒ 还会重新加载（不是永久半死）。
+    await readIdleWindowRounds(sid, {
+        ctx: liveCtx(sid, threeGoalRounds()),
+        sessionsRoot: 'Z:\\definitely-not-here',
+        logger,
+        logModuleLoader: loader,
+    });
+    assert.equal(loads, 2, '★★ 失败后下一次调用必须重新加载写入口（缓存要置回 null）');
+});
+
+test('★★★ t76〈诊断日志封顶〉：写入口连续失败只报**一次** warn；恢复后再坏 ⇒ 再报一次（共 2 条）', async () => {
+    const warns = [];
+    const logger = { debug() {}, info() {}, warn(...args) { warns.push(args.join(' ')); }, error() {} };
+    let broken = false;
+    let loads = 0;
+    const loader = () => {
+        loads += 1;
+        if (broken) return Promise.reject(new Error('写入口模块不可用'));
+        return import('../src/' + 'state-' + 'route.js');
+    };
+    const sid = 'log-module-warn-once';
+    const call = () => readIdleWindowRounds(sid, {
+        ctx: liveCtx(sid, threeGoalRounds()),
+        sessionsRoot: 'Z:\\definitely-not-here',
+        logger,
+        logModuleLoader: loader,
+    });
+
+    await call();
+    assert.equal(warns.length, 0, '★ 写入口正常时不该有 warn');
+
+    // ★★ 连续 3 次失败 ⇒ 只报**一次**（不许每回合刷屏）。
+    broken = true;
+    await call();
+    await call();
+    await call();
+    assert.equal(warns.length, 1, '★★ 连续 3 次失败只报 1 条 warn（不许刷屏）');
+    assert.ok(loads >= 4, '★★ 每次失败都要重新加载（失败的那次没被缓存住）');
+
+    // ★★ 恢复一次（写成功 ⇒ 闸复位）⇒ 再坏 ⇒ **再报一次**（共 2 条）。
+    broken = false;
+    await call();
+    broken = true;
+    await call();
+    assert.equal(warns.length, 2, '★★ 失败→成功→再失败 ⇒ 共 2 条 warn（成功后要能再报）');
+});
+
+test('★★★ t76〈诊断日志封顶〉：诊断日志走唯一写入口（appendBoundedLine：10MB×3 轮转，不是无上限追加）', async () => {
+    const source = fs.readFileSync(new URL('../src/idle-guard.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /appendFileSync/, '★★ 诊断日志不许再用无上限的同步追加');
+    assert.match(source, /appendBoundedLine/, '★★ 必须走 state-route.js 的唯一写入口');
+    // ★ 那个写入口就是「异步 + 10MB × 3 份轮转」—— 这里钉住它不许被悄悄改掉。
+    const { LOG_MAX_BYTES, LOG_KEEP_FILES, appendBoundedLine } = await import('../src/state-route.js');
+    assert.equal(LOG_MAX_BYTES, 10 * 1024 * 1024, '★★ 单文件封顶 10MB');
+    assert.equal(LOG_KEEP_FILES, 3, '★★ 轮转保留 3 份');
+    assert.equal(typeof appendBoundedLine, 'function', '★★ 唯一写入口必须还在');
 });
 
 test('★★★ t57 契约：service 形状漂了要能被看见（不许静悄悄退回解文件）', async () => {

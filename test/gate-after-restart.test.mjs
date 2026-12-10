@@ -32,6 +32,10 @@ import {
     GOAL_CHANGE_DENIED_AT,
 } from '../src/index.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
+// ★★★ t141：诊断 / 审计落盘走**异步**封顶写入口（`appendBoundedLine`：只承诺「被接受」，
+//   不承诺「已落盘」）⇒ 用例写完就读文件，有时 settle 那一行还没落盘（偶发红：
+//   「expected /action=settle/，实际只拿到 action=arm」）。读前必须等落盘。
+import { flushBoundedAppends } from '../src/state-route.js';
 
 const EXEC = { agent: { session: { id: 'session-p05-0001' } } };
 
@@ -74,12 +78,12 @@ test('★ P0-5：role 大小写/多余空格不误判', () => {
 test('★★ P0-5 重启后可改目标：spokeThisTurn 为真就放行（judgement 层）', () => {
     // 「重启后」在判定层的含义 = userSpokeAt 被重新设上（见 hasUserMessage 那组用例）。
     // 这里钉住：**只要这一轮被判定为用户发过话，goal_amend/goal_lifecycle 就必须放行**。
-    assert.equal(decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: true }), null);
+    assert.equal(decideGoalChange({ tool: 'goal_lifecycle', action: 'amend', spokeThisTurn: true }), null);
     assert.equal(decideGoalChange({ tool: 'goal_lifecycle', spokeThisTurn: true }), null);
 });
 
 test('★★ P0-5 重启后可改目标：spokeThisTurn 为假就拒（并给出可执行的一句提示）', () => {
-    const verdict = decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: false });
+    const verdict = decideGoalChange({ tool: 'goal_lifecycle', action: 'amend', spokeThisTurn: false });
     assert.ok(verdict, '没发话时不许静默放行');
     assert.equal(verdict.kind, 'deny');
     assert.match(verdict.reason, /这一轮你没有发消息/);
@@ -95,38 +99,46 @@ test('★ P0-5：不是目标变更的工具，闸不插手', () => {
 });
 
 test('★ P0-5：代理驱动会话（成员）永远豁免 —— 否则一个文件都改不了', () => {
-    assert.equal(decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: false, agentDriven: true }), null);
+    assert.equal(decideGoalChange({ tool: 'goal_lifecycle', action: 'amend', spokeThisTurn: false, agentDriven: true }), null);
 });
 
 test('★ P0-5：ack 之后改目标要放行（ack 的语义就是「我确认过用户这一轮发言」）', () => {
     // 组合验证：ack 把 spokeThisTurn 置真之后，amend 不再被拦。
     const spokeAfterAck = true;
-    assert.equal(decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: spokeAfterAck }), null);
+    assert.equal(decideGoalChange({ tool: 'goal_lifecycle', action: 'amend', spokeThisTurn: spokeAfterAck }), null);
 });
 
-test('★★ P0-5 ack 真写账本：没契约时 ack 也要在账本里留一条记录（验收员第二轮点名的）', async () => {
-    //   但账本里一个字都没有，事后既查不到「它到底对账过没有」，
-    //   也没法把它当「这一轮用户发过话」的证据。现在必须真落一条 from/to 都为 null 的 ack。
+test('★★ P0-5 老对账入口已下线：goal_ack / goal_claim 注册表里查不到，没契约时也不会再有 ack 留痕', async () => {
+    // ★★★ v5（0.5.0）/ P3-1：老对账入口**连定义都不剩了** ⇒ 注册表里查不到。
+    //   「对账」归位到 goal_lifecycle(action:"declare") / goal_lifecycle(action:"amend") 的自带语义
+    //   （施工总纲 §4.6 归位表：goal_claim → 删除）。
+    //   ⇒ 原来那条「没契约时 ack 也要留一条 from/to 都为 null 的 ack」的断言，
+    //   改成负向断言：**不会**再有 ack 条目（那条留痕机制随入口一起下线）。
     const appended = [];
     const ledger = {
         read: async () => null,                      // ← 没契约（这正是出事的那种会话）
         currentRevision: async () => 0,
         append: async (entry) => { appended.push(entry); return entry; },
+        history: async () => [],
         debts: async () => [],
         allDebts: async () => [],
         state: async () => ({ phase: 'active', activation: 'armed', revision: 0 }),
     };
-    const tool = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger }).find((item) => item.name === 'goal_claim');
-    assert.ok(tool, 'goal_claim 必须注册');
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    for (const old of ['goal_claim', 'goal_ack', 'goal_contract_claim']) {
+        assert.equal(defs.find((item) => item.name === old), undefined,
+            `★ 老工具「${old}」的定义已删除（注册表里查不到）`);
+    }
 
-    const result = await tool.execute({ action: 'amend', reason: '契约没变，这一轮只是问了个问题' }, EXEC);
-    assert.equal(result.ok, true);
-    assert.equal(appended.length, 1, 'ack 必须真写账本（不许再回「未写账本」）');
-    assert.equal(appended[0].kind, 'ack');
-    assert.equal(appended[0].from, null, '无契约时 from 为 null（不带契约，只记事实）');
-    assert.equal(appended[0].to, null, '无契约时 to 为 null（归约契约时会跳过它）');
-    assert.match(String(result.message), /留了一条对账记录/, '返回里要如实说已留痕');
+    // ★ 没有契约时，goal_lifecycle(action:"declare") 照样能用（它是**立契约**，不是「对账留痕」）。
+    const goalTool = defs.find((item) => item.name === 'goal_lifecycle');
+    assert.ok(goalTool, '★ goal 必须注册');
+    const result = await goalTool.execute({ action: 'declare', objective: '这次要交付什么' }, EXEC);
+    assert.equal(result.ok, true, `没有契约时 declare 必须成功（实际：${result.message}）`);
+    assert.equal(appended.filter((entry) => entry.kind === 'ack').length, 0,
+        '★ 老对账入口下线后账本里不许再有 kind="ack" 的条目');
+    assert.equal(appended.filter((entry) => entry.kind === 'declare').length, 1,
+        '★ 立契约那一条留痕照旧在（对账留痕没了，立契约留痕还在）');
 });
 
 // ── 验收员第二轮要求补的两项 ──────────────────────────────────────────────
@@ -154,15 +166,15 @@ test('★★★ P0-5 清空内存（模拟重启）：台账清空后，用户�
     const spokeThisTurn = Number(USER_SPOKE_AT.get(sid) ?? 0) > 0;
     assert.equal(spokeThisTurn, true);
     assert.equal(
-        decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn }),
+        decideGoalChange({ tool: 'goal_lifecycle', action: 'amend', spokeThisTurn }),
         null,
         '重启后用户发话 → 必须能改目标（这是 P0-5 要的那个结论）',
     );
 });
 
 test('★★★ P0-5 同轮不重复拦：同一轮里第二次被拦时，回的话必须**不一样**', () => {
-    const first = decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: false });
-    const second = decideGoalChange({ tool: 'goal_contract', action: 'amend', action: 'amend', spokeThisTurn: false, alreadyDenied: true });
+    const first = decideGoalChange({ tool: 'goal_lifecycle', action: 'amend', spokeThisTurn: false });
+    const second = decideGoalChange({ tool: 'goal_lifecycle', action: 'amend', spokeThisTurn: false, alreadyDenied: true });
     assert.ok(first && second, '两次都要拒绝');
     assert.notEqual(
         first.reason,
@@ -170,7 +182,8 @@ test('★★★ P0-5 同轮不重复拦：同一轮里第二次被拦时，回�
         '第二次不许再喷同一句 —— 模型会以为是新错误而反复重试（真机截图里就是连续两条一模一样的）',
     );
     assert.match(second.reason, /已经拦过一次/, '第二次要明确说「已经拦过」');
-    assert.match(second.reason, /goal_claim/, '第二次要给一条不同的出路（goal_claim 也是出路）');
+    // ★ v5 / P3-1：goal_claim 已下线 ⇒ 第二次的出路改成**新工具**（ask 是出口）。
+    assert.match(second.reason, /ask/u, '第二次要给一条不同的出路（ask 是出口）');
 });
 
 // ── ★★ t22（F-D）：「有闸无出口」的死锁 ──────────────────────────────────────────
@@ -252,13 +265,18 @@ async function t22Boot() {
         kind: 'declare',
         to: { objective: '原始目标', allow: [], deny: [], acceptance: ['跑通测试'] },
     });
-    const routeTool = registered.find((one) => one.name === 'goal_contract');
-    assert.ok(routeTool, '★ goal_contract 必须真的注册上（否则闸没有出口）');
+    // ★ v5 / P3-1：路由的出口 = 4 个新工具（goal / milestone / note / ask）——
+    //   老动作 append / queue / skip / reopen / add 已随旧工具下线。
+    const goalTool = registered.find((one) => one.name === 'goal_lifecycle');
+    const noteTool = registered.find((one) => one.name === 'goal_note');
+    assert.ok(goalTool && noteTool, '★ goal / note 必须真的注册上（否则闸没有出口）');
     return {
         dir,
         service,
         handlers,
-        routeTool,
+        goalTool,
+        noteTool,
+        routeTool: noteTool,
         exec: { agent: { session: { id: T22_SESSION } } },
         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
     };
@@ -286,6 +304,44 @@ const t22Call = (handlers, name, args = {}) => handlers.get('tools/pre-execute')
     async () => undefined,
 );
 
+/**
+ * ★★★ t141：读 `apply-error.log` 之前**先等异步写盘落盘**（这条用例偶发红的根因）。
+ *
+ * ★ 病根（真机/连续全量里抓到的偶发红）：
+ *   诊断 / 审计现在走**唯一写入口** `appendBoundedLine` —— 它只承诺「这一行**被接受**」，
+ *   **不承诺「已落盘」**（落盘在微任务链里异步做）。用例写完就 `readFileSync`，
+ *   有时 settle 那一行还没进文件 ⇒ 只看到 action=arm ⇒ 断言偶发失败。
+ *   （`src/index.js` 的 `appendDiagnosticLine` 注释里写得很清楚：要确认落盘用 `flushBoundedAppends()`。）
+ *
+ * ★ 不 sleep、不放宽断言：**每轮先 flush，再读；读到标记就返回**。
+ *   flush 之后若写盘链是在**更晚的微任务**里才排上的（调用方 fire-and-forget），
+ *   就让出一拍（`setImmediate`，不睡固定时长）再 flush 一次 —— 有界轮询，不是掩耳。
+ *   轮询用尽时**返回最后读到的真实内容**，由调用方的原断言去判 ⇒ 真回归照样红。
+ *
+ * @param {string} dir 会话状态目录（`apply-error.log` 就在里面）。
+ * @param {string} marker 等它出现的那段原文（如 `action=settle`）。
+ * @returns {Promise<string>} 文件全文（没等到就返回最后一次读到的内容）。
+ */
+async function t22ReadApplyLogWhenWritten(dir, marker) {
+    const file = join(dir, 'apply-error.log');
+    const readOnce = () => {
+        try {
+            return fs.readFileSync(file, 'utf8');
+        } catch {
+            // 文件还没建出来 = 相当于「还没落盘」，继续等（真没写的话最后一条断言会红）。
+            return '';
+        }
+    };
+    for (let round = 0; round < 50; round += 1) {
+        await flushBoundedAppends();
+        const text = readOnce();
+        if (text.includes(marker)) return text;
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+    await flushBoundedAppends();
+    return readOnce();
+}
+
 test('★★ t22 F-D：被闸拦 → 下一模型步不结算这条路由 → goal_route 看得见并能处理掉', async () => {
     const ctx = await t22Boot();
     try {
@@ -299,7 +355,7 @@ test('★★ t22 F-D：被闸拦 → 下一模型步不结算这条路由 → go
         // ③ **下一个模型步**（还是这一轮：宿主注入消息没换）→ 这条路由**不许**被结算掉。
         await t22Step(ctx.handlers, [human, injected]);
         // ④ 出口必须看得见它（修前：已被结算掉 → 只剩「没有待处理的路由」→ 死锁）。
-        const routed = await ctx.routeTool.execute({ action: 'skip', reason: '这句话不用进目标' },
+        const routed = await ctx.routeTool.execute({ action: 'add', text: '顺便把 README 也更新一下 —— 这句话不用进目标', cue: { keywords: ['README'] } },
             ctx.exec,
         );
         assert.equal(routed.ok, true, `★★ goal_route 必须看得见这条路由（修前：已被结算 → 死锁）：${routed.message}`);
@@ -311,7 +367,7 @@ test('★★ t22 F-D：被闸拦 → 下一模型步不结算这条路由 → go
     }
 });
 
-test('★★ t22：旧路由不许静默消失 —— 换轮时要结算留痕，goal_route 的说法要分清两种情形', async () => {
+test('★★ t22：旧路由不许静默消失 —— 换轮时要结算留痕（用户的原话一个字都不丢）', async () => {
     const ctx = await t22Boot();
     try {
         const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
@@ -328,13 +384,12 @@ test('★★ t22：旧路由不许静默消失 —— 换轮时要结算留痕�
         assert.ok(auto, '★ 旧路由必须留痕（不许静默消失）');
         assert.match(String(auto.reason), /还没处理/u, '★ 留痕里要说清是「还没处理」');
         assert.equal(auto.action, 'queue', '★ 兜底按 queue 处理（用户的原话在队列里）');
-        // ★ goal_route 的「没有路由」要区分「被兜底结算了」与「从没 arm 过」。
-        const afterSettled = await ctx.routeTool.execute({ action: 'skip', reason: '先看看队列' },
+        // ★ v5 / P3-1：出口是 **goal_note(action:'add')** ⇒ 它**不看路由状态**（永远可用）——
+        //   「有没有待处理路由」这个区分不再影响出口（老 goal_route 才有那个区分）。
+        const afterSettled = await ctx.routeTool.execute({ action: 'add', text: '顺便把 README 也更新一下 —— 先看看队列', cue: { keywords: ['README'] } },
             ctx.exec,
         );
-        assert.equal(afterSettled.ok, false, '★ 没有待处理路由时必须失败');
-        assert.match(String(afterSettled.message), /已被系统按 queue 兜底处理/u, '★ 要说清「这句话已被兜底处理」');
-        assert.match(String(afterSettled.message), /队列/u, '★ 要告诉模型「去队列里看」');
+        assert.equal(afterSettled.ok, true, `★ 出口永远可用（note.add 不看路由状态）：${afterSettled?.message ?? ''}`);
     } finally {
         ctx.cleanup();
     }
@@ -346,7 +401,9 @@ test('★ t22：route 闸写诊断面包屑（arm / settle 都写文件，logger
         const human = t22Human('顺便把 README 也更新一下', { id: 'm-1' });
         await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第一轮', { id: 'inj-1' })], 1);
         await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 第二轮', { id: 'inj-2' })], 2);
-        const log = fs.readFileSync(join(ctx.dir, 'apply-error.log'), 'utf8');
+        // ★★★ t141：**读前先等落盘**（诊断是异步写的；写完就读会偶发只看到 arm）。
+        //   断言一个字没改 —— 等的只是「写盘落定」，不是把标准放低。
+        const log = await t22ReadApplyLogWhenWritten(ctx.dir, 'action=settle');
         assert.match(log, /stage=route-gate/u, '★ route 闸必须写诊断面包屑（写文件，不是 logger）');
         assert.match(log, /action=arm/u, '★ arm 这一步要有面包屑');
         assert.match(log, /action=settle/u, '★ 结算这一步要有面包屑');
@@ -355,15 +412,20 @@ test('★ t22：route 闸写诊断面包屑（arm / settle 都写文件，logger
     }
 });
 
-test('★ t22：从来没 arm 过时，goal_route 的说法与「被兜底结算」不同', async () => {
+test('★ t22：从来没 arm 过 ⇒ 不留「被兜底处理」的记录（出口照样可用）', async () => {
     const ctx = await t22Boot();
     try {
-        const out = await ctx.routeTool.execute({ action: 'skip', reason: '看看有没有路由' },
+        // ★ v5 / P3-1：出口 = goal_note(action:'add') ⇒ 从没 arm 过也**照样能用**（不读路由状态）。
+        const out = await ctx.routeTool.execute({ action: 'add', text: '顺便把 README 也更新一下 —— 看看有没有路由', cue: { keywords: ['README'] } },
             ctx.exec,
         );
-        assert.equal(out.ok, false, '★ 没有待处理路由时必须失败');
-        assert.match(String(out.message), /没有待处理的路由/u, '★ 说法要写清是「没有待处理的路由」');
-        assert.equal(/已被系统按 queue 兜底处理/u.test(String(out.message)), false, '★ 从没 arm 过 → 不许说成「被兜底处理了」');
+        assert.equal(out.ok, true, `★ 从没 arm 过也要能落地：${out?.message ?? ''}`);
+        const history = await ctx.service.ledger.history(T22_SESSION);
+        assert.equal(
+            history.filter((entry) => entry.kind === 'route' && entry.by === 'auto').length,
+            0,
+            '★ 从没 arm 过 ⇒ 没有任何「被兜底处理」的记录（不许凭空留一条）',
+        );
     } finally {
         ctx.cleanup();
     }
@@ -391,7 +453,7 @@ test('★★ t24 F-T：同一轮里注入消息的**内容变了**（真机注�
         // ② 还是**同一轮**，但宿主更新了续跑提示 → 注入消息的**内容变了**（身份字段仍然没有）。
         await t22Step(ctx.handlers, [human, t22Injected('<goal_round> 继续（宿主更新了提示）')]);
         // ③ 路由**不许**被结算掉（修前：靠 content 兜底 → 内容一变 → 误判新轮 → 结算 → 死锁复发）。
-        const routed = await ctx.routeTool.execute({ action: 'skip', reason: '这句话不用进目标' },
+        const routed = await ctx.routeTool.execute({ action: 'add', text: '顺便把 README 也更新一下 —— 这句话不用进目标', cue: { keywords: ['README'] } },
             ctx.exec,
         );
         assert.equal(
@@ -424,11 +486,13 @@ test('★★ t24 F-U：arm 覆盖分支 —— 用户连说两句不同的话，
         assert.equal(auto.action, 'queue', '★ 兜底按 queue 处理（用户的原话在队列里）');
         assert.match(String(auto.reason), /顶掉|还没处理/u, '★ 留痕里要说清是「被新话顶掉 / 还没处理」');
         // ④ 诊断里必须有 action=superseded（arm 覆盖这一步的面包屑）。
-        const log = fs.readFileSync(join(ctx.dir, 'apply-error.log'), 'utf8');
+        // ★★★ t141：同一个坑的第二处（读异步写的 apply-error.log）—— 读前也等落盘。
+        //   这两处在同一文件、同一类写法：只修一处，下一轮偶发红会换一条用例挂。
+        const log = await t22ReadApplyLogWhenWritten(ctx.dir, 'action=superseded');
         assert.match(log, /action=superseded/u, '★ arm 覆盖必须写诊断面包屑');
         // ⑤ 新的那条路由仍然是活的（模型还能处理它 → **出口**看得见它）。
         //   ★ 2026-11-14「去闸」第一刀：路由闸不再拦，所以「还活着」改由出口来证。
-        const routed = await ctx.routeTool.execute({ action: 'skip', reason: '新路由还活着' },
+        const routed = await ctx.routeTool.execute({ action: 'add', text: '顺便把 README 也更新一下 —— 新路由还活着', cue: { keywords: ['README'] } },
             ctx.exec,
         );
         assert.equal(routed.ok, true, `★ 新路由要照常挂着（出口还看得见它）：${routed.message}`);

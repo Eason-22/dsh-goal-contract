@@ -201,10 +201,20 @@ test('★ 端到端：自动捕获的承诺会被 pre-step 贴进上下文（真
       async () => decision,
     );
 
-    assert.equal(out.messages.length, 2, '★ 目标做完那一刻，账本里的自动承诺必须注入上下文');
-    const text = out.messages[1].content[0].text;
-    assert.match(text, /欠账提醒/, '★ 注入的必须是欠账提醒');
-    assert.match(text, /我明天问你转正的事/, '★ 承诺原文必须出现在上下文里');
+    // ★★ v5（P3-3）：**欠账汇总不再每轮注入**（§5.1 #15 ⇒ 并入收尾清单，一次）——
+    //   ⇒ 承诺原文**不会**出现在这一轮的上下文里（它落在 note / 收尾清单里）。
+    const contextText = JSON.stringify(out.messages);
+    assert.ok(!/我明天问你转正的事/.test(contextText), '★★ 欠账原文不许再每轮贴进上下文');
+    // ★ 只看**注入的那几条**（source.kind='system'）—— 目标原文里出现「欠账提醒」四个字不算注入。
+    const injectedText = (out.messages || [])
+        .filter((one) => one?.source?.kind === 'system')
+        .map((one) => JSON.stringify(one))
+        .join('');
+    assert.ok(!/【欠账提醒】/.test(injectedText), '★★ 欠账提醒这条注入通道已删');
+    // ★ 承诺落成**一条未完结事项**（静默捕获：不注入、不复述）。
+    const notes = await service.notes.list(sid);
+    assert.equal(notes.length, 1, '★ 捕获的承诺落成一条未完结事项');
+    assert.ok(notes[0].text.includes('我明天问你转正的事'), '★ 那条 note 里是承诺原文');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -278,4 +288,55 @@ test('★ 承诺识别：描述「清账」的句子不算新承诺（防「越�
     assert.equal(detectPromises('下轮我把契约保鲜做完').length, 1, '带主语的跨轮承诺要抓到');
     assert.equal(detectPromises('明天我把清单发你').length, 1, '带时间的真承诺要抓到');
     assert.equal(detectPromises('晚点再处理这个边界情况').length, 1, '「晚点」开头的也要抓到');
+});
+
+// ══ v5（0.5.0）/ P3-3：召回线索质量（t13-O4）+ O2 双账迁移 ═════════════════════
+
+test('★★ v5-O4：召回线索挑**话题 / 实体词** —— 时间词一律不作线索', async () => {
+    const { promiseCueKeywords } = await import('../src/index.js');
+    // ★ 时间词点了没用，还会误召回（「我先睡了，明天再说」不该把任何一条承诺召回）。
+    const timed = promiseCueKeywords('我明天把构建失败的那份日志发你');
+    assert.equal(timed.includes('明天'), false, '★★ 时间词「明天」不许当线索');
+    assert.ok(timed.includes('日志'), '★ 话题词「日志」要当线索');
+    assert.ok(timed.includes('构建'), '★ 话题词「构建」要当线索');
+    assert.equal(promiseCueKeywords('我回头把那个测试补一下').includes('回头'), false, '★★ 时间词「回头」不许当线索');
+    assert.equal(promiseCueKeywords('我今天下班前把清单整理好发你').includes('今天'), false, '★★ 时间词「今天」不许当线索');
+    // ★ 跨词碎片（「建失」「界情」）不许当线索。
+    assert.equal(timed.includes('建失'), false, '★★ 位置碎片不许当线索');
+});
+
+test('★★ v5-O2：同一句承诺**不许**既落欠账又落 note（面板同一句两遍）', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { apply } = await import('../src/index.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-o2-'));
+    try {
+        const handlers = new Map();
+        const ctx = {
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: () => () => {}, guard: () => () => {} },
+                effect: () => {},
+            }),
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        const service = apply(ctx, { stateDir: dir });
+        const sid = 's-o2';
+        await handlers.get('agent/pre-step')(
+            { agent: { session: { id: sid } } },
+            async () => ({ messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '我明天把那个清单发你' }] }] }),
+        );
+        await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
+
+        const notes = await service.notes.list(sid);
+        const debts = await service.ledger.debts(sid);
+        assert.equal(notes.length, 1, '★ 承诺落成一条未完结事项');
+        assert.equal(debts.length, 0, '★★ 同一句不许再落一条欠账（面板同一句两遍）');
+        assert.equal(notes[0].source, 'user-request', '★ 用户说的那条 source 是 user-request');
+        assert.ok(Array.isArray(notes[0].cue?.keywords) && notes[0].cue.keywords.length > 0, '★ 必须有召回线索（否则永远召不回来）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

@@ -141,7 +141,7 @@ test('★★ C3 有牙齿：验收员说 insufficient → goal_accept 失败，�
         degraded: false,
     }));
     const declare = defs.find((def) => def.name === 'goal_lifecycle');
-    const accept = defs.find((def) => def.name === 'goal_item');
+    const accept = defs.find((def) => def.name === 'goal_milestone');
     const EXEC = { agent: { session: { id: 's-c3' } } };
 
     await declare.execute({ action: 'declare', objective: 'C3：证据与条目必须匹配', acceptance: [MILESTONE, '第二条'] }, EXEC);
@@ -177,7 +177,7 @@ test('★ 反证：同样的证据、验收员改判 pass → 才允许写入 ac
         degraded: false,
     }));
     const declare = defs.find((def) => def.name === 'goal_lifecycle');
-    const accept = defs.find((def) => def.name === 'goal_item');
+    const accept = defs.find((def) => def.name === 'goal_milestone');
     const EXEC = { agent: { session: { id: 's-c3-ok' } } };
 
     await declare.execute({ action: 'declare', objective: 'C3 反证', acceptance: [MILESTONE] }, EXEC);

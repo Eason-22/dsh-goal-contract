@@ -68,7 +68,7 @@ test('★★ 证据退出码非 0 → 拒绝、不记账，并把 stdout / stder
       errorCode: '',
     }),
   });
-  const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, evidence: 'node ./check.mjs' }, EXEC);
+  const result = await toolOf(defs, 'goal_milestone').execute({ action: 'accept', index: 1, evidence: 'node ./check.mjs' }, EXEC);
   assert.equal(result.ok, false, '★★ 退出码 2 → 必须拒绝');
   assert.match(result.message, /退出码 2/u, '★ 拒绝理由要说清退出码');
   assert.match(result.message, /STDOUT-原文/u, '★★ 必须回 stdout 原文（不能只说「失败了」）');
@@ -115,7 +115,7 @@ test('★★ t95：同一条证据原样再交 ⇒ **不再执行命令**（原�
       };
     },
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const evidence = 'node ./check.mjs';
 
   const first = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
@@ -152,7 +152,7 @@ test('★ 证据输出超长 → 每路截断到 EVIDENCE_OUTPUT_LIMIT（留头�
       errorCode: '',
     }),
   });
-  const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, evidence: 'node ./check.mjs' }, EXEC);
+  const result = await toolOf(defs, 'goal_milestone').execute({ action: 'accept', index: 1, evidence: 'node ./check.mjs' }, EXEC);
   assert.equal(result.ok, false);
   assert.equal(result.outputTruncated, true, '★ 必须标记「被截断过」');
   assert.ok(
@@ -177,7 +177,7 @@ test('★★ 环境性失败（子进程没起来）→ 拒绝、不记账、也
       errorCode: 'EPERM',
     }),
   });
-  const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, evidence: 'node ./check.mjs' }, EXEC);
+  const result = await toolOf(defs, 'goal_milestone').execute({ action: 'accept', index: 1, evidence: 'node ./check.mjs' }, EXEC);
   assert.equal(result.ok, false);
   assert.equal(result.envFailed, true, '★ 必须标成环境性失败');
   assert.equal(result.failureKind, 'env');
@@ -204,7 +204,7 @@ test('★ 超时（timedOut）→ 拒绝 + 不记账，且文案说清是超时'
       errorCode: 'SIGTERM',
     }),
   });
-  const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, evidence: 'node ./long.mjs' }, EXEC);
+  const result = await toolOf(defs, 'goal_milestone').execute({ action: 'accept', index: 1, evidence: 'node ./long.mjs' }, EXEC);
   assert.equal(result.ok, false);
   assert.equal(result.failureKind, 'timeout');
   assert.match(result.message, /超时/u);
@@ -226,7 +226,7 @@ test('★★ 反证：证据退出码 0 → 照常记账（不能把成功也拒
       errorCode: '',
     }),
   });
-  const result = await toolOf(defs, 'goal_item').execute({ action: 'accept', index: 1, evidence: 'node --test ./check.mjs' }, EXEC);
+  const result = await toolOf(defs, 'goal_milestone').execute({ action: 'accept', index: 1, evidence: 'node --test ./check.mjs' }, EXEC);
   assert.equal(result.ok, true, `★★ 退出码 0 必须成功（实际：${result.message}）`);
   assert.equal(await checkedCount(ledger), 1, '★★ 成功的证据必须记账');
   const entries = await ledger.history(EXEC.agent.session.id);
@@ -288,8 +288,8 @@ test('★★ t97：证据数组被**序列化成 JSON 字符串**传进来（真
       };
     },
   });
-  const accept = toolOf(defs, 'goal_item');
-  const query = toolOf(defs, 'goal_query');
+  const accept = toolOf(defs, 'goal_milestone');
+  const query = toolOf(defs, 'goal_lifecycle');
   const evidence = JSON.stringify([{ kind: 'command', command: 'node --test test/x.test.mjs' }]);
 
   const first = await accept.execute({ action: 'accept', index: 1, evidence }, EXEC);
@@ -311,7 +311,7 @@ test('★★ t97：证据数组被**序列化成 JSON 字符串**传进来（真
     1,
     '★★ 不许再多写一条 reject',
   );
-  const status = await query.execute({ what: 'status' }, EXEC);
+  const status = await query.execute({ action: 'status' }, EXEC);
   assert.equal(status.deviations.length, 0, '★★ 未到上限 ⇒ 不新增偏差单');
 });
 

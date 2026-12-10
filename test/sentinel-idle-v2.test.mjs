@@ -481,26 +481,33 @@ test('账本有没有新写入不作为判据', () => {
 
     // 只写老账本的一轮**不算**推进（§8.5：记账不是产出）
     const adv = idleV2.idleV2WindowAdvance([
-        mkCallRound('goal_item', { action: 'milestone', what: '记了一笔' }, '已记录'),
+        mkCallRound('goal_milestone', { action: 'milestone', what: '记了一笔' }, '已记录'),
     ]);
     assert.equal(adv[0].advance, false);
 });
 
 // ── 形状 / 确定性 / 不读盘不调模型 ────────────────────────────────────────
 
-test('等人类拍板不算空转（一次新的提问算「把球交给用户」）', () => {
+test('等人类拍板不算空转（一次新的提问算「把球交给用户」）—— v5 的 ask 也登记了', () => {
     // 8 轮里每轮都向用户提一个**不同的**问题（除了提问没有别的推进）⇒
     // 旧口径会当成「连续没进展」，新口径里「把球交给用户」是推进 ⇒ 不判空转
     // （总纲 §5.3：待答问题不作判据）。
     const words = ['预算', '工期', '范围', '顺序', '人手', '上线', '回滚', '验收'];
-    const rounds = words.map((w) => mkCallRound('goal_ask', { question: '需要你拍板：' + w }, '已挂起', { userInput: true }));
-    const v = idleV2.detectIdleV2({ now: NOW, rounds });
-    assert.notEqual(v.verdict, 'idle');
+    // ★★★ v5（0.5.0）/ P3-1：**src 缺口已修**（t55）——`IDLE_V2_QUESTION_TOOL_NAMES`
+    //   现在含 **`ask`**（v5 的提问工具）+ 宿主的 ask_user_question。
+    //   ★★ t59：老名 goal_ask 已从那张表里删掉（它随 8 个老定义下线、不再注册，
+    //     留着只会让「这个名字还能用」的错觉继续存在）⇒ 用例的循环跟着收，
+    //     钉住的仍是**现在真的会发生的两种提问入口**。
+    for (const toolName of ['goal_ask', 'ask_user_question']) {
+        const rounds = words.map((w) => mkCallRound(toolName, { question: '需要你拍板：' + w }, '已挂起', { userInput: true }));
+        const v = idleV2.detectIdleV2({ now: NOW, rounds });
+        assert.notEqual(v.verdict, 'idle', `★ 用 ${toolName} 提问必须算「把球交给用户」（不判空转）`);
 
-    // 关掉这个口径 ⇒ 同样这批轮次会被层4 的双窗判成空转（口径是显式开关，不是暗改）
-    const off = idleV2.detectIdleV2({ now: NOW, rounds, options: { questionCallsCountAsProgress: false } });
-    assert.equal(off.verdict, 'idle');
-    assert.equal(off.layer, 4);
+        // 关掉这个口径 ⇒ 同样这批轮次会被层4 的双窗判成空转（口径是显式开关，不是暗改）
+        const off = idleV2.detectIdleV2({ now: NOW, rounds, options: { questionCallsCountAsProgress: false } });
+        assert.equal(off.verdict, 'idle', `★ 关掉开关后 ${toolName} 照样判空转（判定不许被削弱）`);
+        assert.equal(off.layer, 4);
+    }
 });
 
 test('verdict 结构完整（verdict/layer/evidence/reason/burnRate/windows/confirmed/hasEvidence）', () => {

@@ -88,12 +88,21 @@ test('④ 只读工具连续失败 10 次 → shouldInterrupt 恒 false（白名
     'list_agents',
     'list_windows',
     'list_apps',
-    'goal_query',
   ];
   for (const name of required) {
     assert.ok(
       READONLY_TOOL_NAMES.includes(name),
       `只读工具白名单里必须有 ${name}`,
+    );
+  }
+  // ★★★ v5（0.5.0）/ P3-1：4 个新工具**都不是纯只读**（goal 要 declare/complete、
+  //   note 要 add/settle）⇒ 它们**故意不在**只读白名单里
+  //   （查一眼状态算「写工具失败」的话，连续 6 次就打断用户会话）。
+  for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask']) {
+    assert.equal(
+      READONLY_TOOL_NAMES.includes(name),
+      false,
+      `★ ${name} 会写账本，不许进只读白名单（老 goal_query 是纯只读，已随老工具下线）`,
     );
   }
 

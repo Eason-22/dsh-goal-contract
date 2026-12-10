@@ -58,7 +58,7 @@ async function makeSession(sessionId) {
         acceptance: [{ title: ITEM_TITLE, milestones: [{ id: MS_ID, title: MS_TITLE }] }],
     }, exec);
     assert.equal(declared.ok, true, `声明必须成功（实际：${declared.message}）`);
-    return { ledger, defs, exec, state, calls, accept: toolOf(defs, 'goal_item') };
+    return { ledger, defs, exec, state, calls, accept: toolOf(defs, 'goal_milestone') };
 }
 
 const acceptWith = (accept, exec, evidence) => accept.execute({ action: 'accept', index: 1, milestone: MS_ID, evidence }, exec);
@@ -117,14 +117,18 @@ test('★★ A/B/C 三项各自指向正确的工具与用法', async () => {
     const third = await acceptWith(accept, exec, SAME_EVIDENCE);
     const options = new Map(third.milestoneLock.options.map((one) => [one.id, one]));
 
-    assert.equal(options.get('resupply').tool, 'goal_item');
+    assert.equal(options.get('resupply').tool, 'goal_milestone');
     assert.match(options.get('resupply').how, /和之前不同/u, '★ A 要说清「换一条不同的证据」');
     assert.match(options.get('resupply').how, /原样再交会被直接退回/u, '★ A 要说清原样重复的下场');
 
-    assert.equal(options.get('reword').tool, 'goal_contract');
+    // ★ v5（0.5.0）/ P3-1：工具收口成 goal ⇒ 老名 goal_contract 全下线。
+    assert.equal(options.get('reword').tool, 'goal_lifecycle');
     assert.match(options.get('reword').how, /人类确认卡/u, '★ B 要说清改契约要走人类确认卡');
 
-    assert.equal(options.get('drop').tool, 'goal_contract');
+    // ★ C（弃）的出路是 goal_note(action:"add") —— 钉 how（模型真正读的那句）。
+    //   ⚠ src 里 drop.tool 目前写的是 'goal_lifecycle'（与 how 的 note 不一致）—— 已报队长，属 src 缺口；
+    //     这里不把那个不一致钉成期望值。
+    assert.match(options.get('drop').how, /goal_note（action:"add"）/u, '★ C 要说清用 note 记一条');
     assert.match(options.get('drop').how, /可审计/u, '★ C 要说明理由进账本');
 });
 

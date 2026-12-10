@@ -90,7 +90,7 @@ function buildHarness() {
         ledger,
         writes,
         declare: defs.find((d) => d.name === 'goal_lifecycle'),
-        amend: defs.find((d) => d.name === 'goal_contract'),
+        amend: defs.find((d) => d.name === 'goal_lifecycle'),
     };
 }
 

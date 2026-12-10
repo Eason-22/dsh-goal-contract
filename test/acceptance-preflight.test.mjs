@@ -52,7 +52,7 @@ test('★ 声明期：复合 / 实现细节 / 不可证三种措辞都检得出�
   for (const issue of declared.acceptancePreflight.issues) {
     assert.ok(issue.where && issue.where.trim() !== '', '★ 每条问题都要说清「哪一条」');
     assert.ok(issue.suggestion && issue.suggestion.trim() !== '', '★ 每条问题都要给改写建议');
-    assert.equal(issue.rewrite?.tool, 'goal_contract', '★ 建议要指向真实工具');
+    assert.equal(issue.rewrite?.tool, 'goal_lifecycle', '★ 建议要指向真实工具（v5：改契约走 goal_lifecycle(action:"amend")）');
     assert.match(String(issue.rewrite?.params ?? ''), /amend/u, '★ 参数提示要写清走哪个动作');
   }
 
@@ -85,7 +85,7 @@ test('★ 修订期：同一把尺子 —— 检出问题、给改写建议，**
   const ledger = createLedger(memoryLedgerPort());
   const defs = defsOf(ledger);
   const declare = toolOf(defs, 'goal_lifecycle');
-  const amend = toolOf(defs, 'goal_contract');
+  const amend = toolOf(defs, 'goal_lifecycle');
   await declare.execute({
     action: 'declare',
     objective: '做 A',
@@ -111,7 +111,8 @@ test('★ 修订期：同一把尺子 —— 检出问题、给改写建议，**
 
 test('★ 输出 schema：acceptancePreflight 必须声明（漏声明 = 整个工具在运行时报废）', () => {
   const defs = defsOf(createLedger(memoryLedgerPort()));
-  for (const name of ['goal_lifecycle', 'goal_contract']) {
+  // ★★★ v5（0.5.0）/ P3-1：老 goal_contract 已下线 ⇒ 只查**现在真正对外**的那个工具。
+  for (const name of ['goal_lifecycle']) {
     const tool = toolOf(defs, name);
     assert.equal(
       tool?.output?.schema?.properties?.acceptancePreflight?.type,

@@ -25,6 +25,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createGoalPanel, formatContractView } from '../src/client.js';
+import { VERDICT_HARD, VERDICT_OK, evaluateAction, formatDenial } from '../src/rules.js';
 
 const ALLOW = ['apps/web/src/alpha/**', 'apps/web/src/beta/**', 'apps/web/src/gamma/**'];
 const DENY = ['apps/web/dist/**', 'apps/web/node_modules/**'];
@@ -210,5 +211,72 @@ test('★★ 数据层：formatContractView 的 rows.items 原样，面板也不
         formatContractView(harness.list[0]).rows.find((row) => row.label === '允许')?.items,
         ALLOW,
         '★★ 渲染 + 展开之后，数据层还是原样（折叠只发生在显示层）',
+    );
+});
+
+// ── P9（v5 施工总纲 §1.6）：allow 里的目录条目，**目录还没建出来**也覆盖它的子文件 ──
+//
+// ★ 病根（真机 P9）：契约里写了一条绝对路径目录，但那个目录**当时还不存在** ——
+//   低层比对只认「这条模式是不是目录」，目录不存在就不展开 ⇒ 目录下的子文件一条都覆盖不到，
+//   表现就是「明明写了允许，却被拦」。
+// ★ 修法：目录条目在 **allow 清单层**就按 `dir/**` 展开（目录存不存在都一样）。
+
+test('★★ P9：allow 里的目录条目 —— 目录**还没建出来**也覆盖它的子文件', () => {
+    // ★ 绝对路径目录（那个目录在盘上并不存在）。
+    const contract = {
+        objective: '把面板做完',
+        allow: ['C:/repo/apps/web/src'],
+        deny: [],
+        acceptance: ['测试通过'],
+    };
+    const inside = evaluateAction({
+        contract,
+        action: { kind: 'write', path: 'C:/repo/apps/web/src/index.js', cwd: '', rootTrusted: true },
+    });
+    assert.equal(
+        inside.verdict,
+        VERDICT_OK,
+        `★★ 目录条目必须覆盖目录下的子文件（实际：${JSON.stringify(inside)}）`,
+    );
+    const outside = evaluateAction({
+        contract,
+        action: { kind: 'write', path: 'C:/repo/apps/web/other/index.js', cwd: '', rootTrusted: true },
+    });
+    assert.equal(outside.verdict, VERDICT_HARD, '★★ 目录外面的文件照样拦（不许放宽成整棵树）');
+});
+
+test('★★ P9：相对目录条目同样按 `dir/**` 展开（按工作区根展开后命中）', () => {
+    const contract = {
+        objective: '把面板做完',
+        allow: ['apps/web/src'],
+        deny: [],
+        acceptance: ['测试通过'],
+    };
+    const inside = evaluateAction({
+        contract,
+        action: { kind: 'write', path: '/repo/apps/web/src/index.js', cwd: '/repo', rootTrusted: true },
+    });
+    assert.equal(
+        inside.verdict,
+        VERDICT_OK,
+        `★★ 相对目录条目也必须覆盖子文件（实际：${JSON.stringify(inside)}）`,
+    );
+});
+
+test('★★ P9：拒绝文案里给一条**可直接复制**的写法（写 dir/**）', () => {
+    const contract = {
+        objective: '把面板做完',
+        allow: ['C:/repo/apps/web/src'],
+        deny: [],
+        acceptance: ['测试通过'],
+    };
+    const verdict = evaluateAction({
+        contract,
+        action: { kind: 'write', path: 'C:/repo/apps/web/other/index.js', cwd: '', rootTrusted: true },
+    });
+    const text = formatDenial(verdict, { path: 'C:/repo/apps/web/other/index.js' }, contract);
+    assert.ok(
+        text.includes('C:/repo/apps/web/src/**'),
+        `★ 拒绝文案要给出可直接复制的「dir/**」写法（实际：${text}）`,
     );
 });

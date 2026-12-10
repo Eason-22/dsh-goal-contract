@@ -44,6 +44,14 @@ reducePhaseTrail,
     reduceGoalCard,
     // ★★ 2026-12-03：读侧认「等你拍板」标记（二审判出 needs-human 时写进 pause.reason）。
     waitingHumanOf,
+    // ★★★ v5（0.5.0）/ P3-2（M1）：**轮次从动作账本自动归约** ——
+    //   这三个纯函数以前只有 tools.js 的老 round 动作在用（那个动作已下线）⇒ 死代码。
+    //   现在接到空转哨兵的活路径上（见 noProgressStreakFromActions）。
+    roundEvidenceFromActions,
+    judgeRoundVerdict,
+    roundStreak,
+    // ★★ t99：账本分片**保留策略**（只保留最近 30 天）—— 启动时清一次。
+    pruneLedgerShards,
 } from './ledger.js';
 // ★★ t84：自动目标卡（模型只抽取四个字段，路由全在代码里）与新想法队列。
 import {
@@ -66,6 +74,9 @@ import {
     validateExtraction,
 } from './goal-card.js';
 import { makeQueueId, normalizeQueueEntry } from './queue.js';
+// ★★ v5（P3-3 / O2）：捕获侧的**纯口径**（规范化 / 指纹 / 判重）都在叶子模块 notes.js 里。
+//   ★★ t114：召回单条的**字数上限**也从这里拿（口径只有一份 —— 不许在 index.js 另写一个 80）。
+import { NOTE_RECALL_ITEM_MAX, findDuplicateNote, normalizeNote, noteFingerprint } from './notes.js';
 // ★★ 2026-11-26：**调整记录（changelog.md）落盘** —— 接线 `writeChangelogDoc`。
 //   ★ `buildChangelog` / `formatChangelogLine`（src/changelog.js）：**纯函数**，
 //     把账本条目归约成「一条变更一行」的调整记录（本仓唯一口径，不重新实现）。
@@ -85,12 +96,16 @@ import { readLastTurnAssistantText, readSessionEvents, textOfAssistantData } fro
 import { createStreamBreaker, DEFAULT_DELTA_REPEAT_MAX, SOFT_WARN_LEAD } from './stream-breaker.js';
 // ★★ t35：采样摘要的纯函数（构造 / 来源种类 / 按轮去重）—— index.js 只负责 append。
 import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules.js';
-// ★★ t31（C1）：拿不到 goal_ack / goal_settle 的成员（只读成员），不再注入它做不到的指引。
-import { canUseGoalTools, ACK_TOOL_NAMES, SETTLE_TOOL_NAMES } from './rules.js';
-// ★★ T36：goal_ask 的**每回合短唤起**文案（单一真相在 rules.js —— 这里只 import，不改它）。
+// ★★ t31（C1）：拿不到 ask / note 的成员（只读成员），不再注入它做不到的指引。
+// ★★ t41（t19 审查 F4）：`canUseGoalTools` / `ACK_TOOL_NAMES` / `SETTLE_TOOL_NAMES` 这三个导入
+//   在 P3-3 删掉「欠账汇总」那条每回合注入（§5.1 #15）之后**再没人用** ⇒ 整条 import 删掉
+//   （rules.js 那两个常量本身留着 —— test/member-tools.test.mjs 还在用）。
+// ★★ T36：ask 的**每回合短唤起**文案（单一真相在 rules.js —— 那边只导出，不改它）。
 // ★★★ task-161：短唤起有**两种措辞**（按「挂起的问题连续几轮没等到用户回答」选）——
-//   选择器在 rules.js（goalAskEveryTurnReminderFor），这里只调用，不另判一遍。
-import { goalAskEveryTurnReminderFor } from './rules.js';
+//   选择器在 rules.js（goalAskEveryTurnReminderFor）。
+// ★★ t41（t19 审查 F4）：v5 施工总纲 §5.1 #6「goal_ask 提醒」这条**每回合注入已删**
+//   ⇒ 这里**不再 import**（那是死导入）。
+//   ★★ **文案函数本身留在 rules.js**（工具回执 / 单元测试还要用），不许跟着一起删。
 // ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
 // ★★ t36：`detectRepetition` 以前**漏在这个导入里** —— 调用处抛 ReferenceError，
 //   又被外层 catch 吞成「本轮按未触发处理」，于是「同一动作反复做 → 强制提醒」
@@ -126,6 +141,7 @@ import {
     canDeclareGoalTools,
     createDebtService,
     createNativeGoalSync,
+    createNoteService,
     goalIdOf,
     isNativeGoalServiceAvailable,
     registerGoalTools,
@@ -161,37 +177,29 @@ import {
     buildDebtBriefing,
     classifyErrorClass,
     describeDebt,
-    // ★ 2026-11-06：turn-stopping 的承诺捕获用的是 detectPromises（单段文本版本），
-    //   必须和 detectPromisesInMessages（消息数组版本）**一起导入** ——
-    //   漏掉它的表现是 handler 抛 "detectPromises is not defined" 被 catch 吞掉，
-    //   账本里一条承诺都没有（真机踩过）。
+    // ★ 2026-11-06：turn-stopping 的承诺捕获用的是 detectPromises（单段文本版本）。
+    //   ★★ t41（t19 审查 F4）：同段里那个「消息数组版本」的导入**从来没用过**
+    //     ⇒ 删掉死导入（debts.js 那份函数留着，别动别人的文件）。
     detectPromises,
-    detectPromisesInMessages,
     promiseNoiseReport,
     // ★★ t48：六道纯规则闸 + 「先提醒、后落账」用的待确认区。
-    //   命中但没过闸的候选**不进账本**，只进内存队列，下一轮 pre-step 注入一句
-    //   「疑似承诺（未入账）……」让主模型自己用 goal_owe 决定 —— 全程不调模型。
-    passesPromiseGates,
-    buildPromisePendingText,
+    //   命中但没过闸的候选**不进账本**，只进内存队列，让主模型自己用 note 决定 —— 全程不调模型。
+    //   ★★ t41：同段里那两个「纯规则闸 / 待确认文案」的导入**从来没用过**
+    //     （v5 §5.1 #7「承诺申报」那条每回合注入删了以后没人再调）⇒ 删掉死导入。
     agePromisePending,
     pushPromisePending,
     // ★★ t49：B 的稳定去重键与 C 的跨轮种子。
-    autoDebtDedupeKey,
-    promiseKnownSeed,
+    //   ★★ t41：这两个导入**从来没用过** ⇒ 删掉死导入（函数本身留在 debts.js）。
     // ★★ task-126：承诺记**两本**（用户说的 / 助手说的）——
     //   ① 判重种子按「谁说的」分组（两组互不判重）；
     //   ② 显示标记（共享 / 无期限）只加在**用户说的**那一条上；
     //   ③ 「这一本该写什么 source」由一处说了算（不许两处各写一遍）。
     promiseKnownSeedGroups,
-    promiseFlagMarkers,
     stripPromiseFlagMarkers,
     // ★★ task-137：助手那一本只记「回复正文」里的承诺（中英文都记），
     //   思考过程不记；助手引用账本里已有欠账的那句话不当新承诺；
     //   用户那句已被模型先记过时，在已有那一条上补标记、改来源。
     assistantReplyBodyText,
-    isThinkingContentPart,
-    PROMISE_THINKING_BLOCK_TYPES,
-    promiseComparableText,
     promiseQuotesExistingDebt,
     // ★★ task-162：助手在正文里**举的例子句**不算它真许的承诺（只作用于助手本）。
     promiseIsExampleSentence,
@@ -201,7 +209,6 @@ import {
     PROMISE_BOOK_USER,
     PROMISE_BOOK_ASSISTANT,
     DEBT_PROMISE_SOURCE_USER,
-    DEBT_PROMISE_SOURCE_ASSISTANT,
     // ★★ t50：归属闸 + 逗号分句（借鉴 dsh-intent-debt-radar 的成熟机制）。
     stripInjectedRegions,
     pickPromiseClause,
@@ -213,9 +220,10 @@ import {
     runDebtAutoChecks,
     toolFailureDebtsToClear,
 tempFileDebtsToClear,
+    // ★★ v5（P3-3 / O2）：临时物改成 note 之后，「文件删了自动清掉」改看 note。
+    tempFileNotesToClear,
     toolFailureText,
     writePathOf,
-downgradePendingDebt,
 } from './debts.js';
 
 // ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知）。
@@ -252,8 +260,8 @@ import {
 // ★★ 事件驱动（2026-12-02）：投影定义 + 状态发布器。
 //   客户端订阅 goalContract 投影（不轮询）；服务端在状态真变时往会话里写一条事件。
 import {
-    GOAL_CONTRACT_PROJECTION_KEY,
-    GOAL_CONTRACT_STATE_EVENT_TYPE,
+    // ★★ t41（t19 审查 F4）：`GOAL_CONTRACT_PROJECTION_KEY` / `GOAL_CONTRACT_STATE_EVENT_TYPE`
+    //   这两个导入**从来没用过** ⇒ 删掉死导入（projection.js 那两份常量本身留着）。
     // ★★★ T43 陪伴逻辑：待答问题的「结算」判定 + 文案（纯函数全在 projection.js）。
     //   ★★ 2026-12-06：「什么算已答 / 什么算作废」**只有这一份** —— index.js 不另判一遍。
     settlePendingQuestion,
@@ -264,12 +272,17 @@ import {
     buildPendingAnsweredNotice,
     buildPendingJudgePrompt,
     buildPendingVoidPromptNotice,
+    // ★★★ t133：作废提示要列原问题（复用这一份「题目清单」口径）。
+    pendingEntryQuestionLines,
     parsePendingJudgeVerdict,
     createGoalContractStatePayloadReader,
     createGoalContractStatePublisher,
     // ★★ t29 诊断探针（只读读数，不改行为）：注册那边记的「注册成没成 / 句柄长什么样」。
     getGoalContractProjectionProbe,
     projProbeEmit,
+    // ★★★ t62：探针的日志目录**跟着 stateDir 走**（以前写死 C:/Users/Administrator/...），
+    //   并且默认不再往宿主 stderr 打（要看得显式开 debug 开关 + 限频）。
+    configureProjProbe,
     // ★★ t31：按官方 Cordis 口径挂投影注册（`ctx.inject(['sessionProjections'], …)`）。
     attachGoalContractProjection,
     // ★★ task-99：发布失败的**异常原文落盘**通道
@@ -282,8 +295,12 @@ import {
     deliverAnswer,
 } from './answer-steer.js';
 // ★★ t56：看板闸（合并闸）—— 判定函数与文案都在 rules.js，登记表在 tools.js（同一模块实例）。
-import { boardGateNextStep, shouldEnforceBoardGate } from './rules.js';
-import { hasBoardClaim, readBoardClaims } from './tools.js';
+// ★★ t41（t19 审查 F4）：`boardGateNextStep` 这个导入**从来没用过** ⇒ 删掉死导入
+//   （**文案函数本身留在 rules.js**，别跟着删）。
+import { shouldEnforceBoardGate } from './rules.js';
+// ★★ t41（t19 审查 F4）：`hasBoardClaim` 这个导入**从来没用过** ⇒ 删掉死导入
+//   （tools.js 那份函数本身留着 —— 那是别人的文件，本单不动它）。
+import { readBoardClaims } from './tools.js';
 import {
     MATCH_MODE_SUFFIX,
     RULE_COORDINATION_ALLOWED,
@@ -304,10 +321,11 @@ contractDowngradeReasons,
     decideRouteTrigger,
     isHumanTurnMessages,
     isRouteBlockingTool,
-    routeGatePrompt,
-    // ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**（= 路由闸的出口）。
+    // ★★ t41（t19 审查 F4）：`routeGatePrompt` 这个导入**从来没用过**
+    //   （**文案函数本身留在 rules.js** —— test/goal-change-gate.test.mjs 还在用）。
+    // ★★★ task-A-6：合并后的对外入口 `goal` 的**六个路由动作**（= 路由闸的出口）。
     //   ★ 与 rules.js 里的那份**同一个数组**（不许两处各写一遍）。
-    GOAL_CONTRACT_ROUTE_ACTIONS,
+
     // ★★ t1（常驻拦原生改目标）：判据与文案都在 rules.js（这里是**接线**）。
     //   ★ 2026-11-14：**工具身份**改用 isNativeGoalTool（create_goal / get_goal / update_goal
     //     精确名），不再写死 'update_goal' —— 分类器（rules.js 的 classifyToolCallDetail）
@@ -318,13 +336,22 @@ contractDowngradeReasons,
     nativeGoalObjectiveDenyText,
     nativeGoalSetsComplete,
     nativeGoalCompleteDenyText,
-    noGoalReminderText,
+    // ★★ v5（P3-3）：注入清理的口径（纯函数在 rules.js；这里只做接线）。
+    //   ★★ t41（t19 审查 F4）：`INJECTION_CLASSES_REMOVED` 这个导入**从来没用过**
+    //     （判据「已删的 9 类不许再出现」写在测试里，生产代码不需要它）⇒ 删掉死导入。
+    //   ★★ t41：`INJECTION_TOGGLE_CLASSES` / `INJECTION_TOGGLE_DEFAULTS` 两个导入
+    //     也**变成死导入**了（开关表改由 state-route.js 那一侧读写）⇒ 一并删掉。
+    buildClosingList,
+    buildSessionStatusLine,
+    injectionClassOfDetectKind,
+    injectionToggleEnabled,
+    normalizeInjectionAudit,
     ROUTE_PENDING_TTL_MS,
     // ★★ R4：闸与出口**共用**这一个会话 id 取法（两处各取各的 = 宿主形状一变就成了
     //   「有闸无出口」的死锁）。
     sessionIdFrom,
     // ★★ t14/t19：「正文写了计划就要落里程碑」这条硬要求（**同一个常量，两处引用**）：
-    //   **工具描述**（src/tools.js 的 goal_accept —— 模型每一轮都看得见）
+    //   **工具描述**（src/tools.js 的 milestone —— 模型每一轮都看得见）
     //   + **路由闸提示词**（src/rules.js 的 routeGatePrompt）。
     //   ★ **不在这里 import**：pre-step 的「开工前提醒」注入通道有**去重与空返回契约**
     //   （没欠账 / 没卡住 / 没承诺 → 不注入；且按指纹去重）⇒ 普通回合模型看不到，
@@ -335,12 +362,29 @@ contractDowngradeReasons,
     PLAN_HINT_TIMEOUT_MS,
     buildPlanHintPrompt,
     parsePlanHint,
+    // ★★ v5（P1-2）：方案漂移提示的键前缀与正文上限。
+    PLAN_HINT_DRIFT_NOTE_PREFIX,
+    PLAN_HINT_DRIFT_MAX,
     acceptanceItems,
+    // ★★ v5（P2-2）：按线索召回的**口径**（纯函数在 rules.js；这里只做触发与注入）。
+    attachRecallSurfaced,
+    buildRecallSurfaceEvent,
+    contractMilestones,
+    formatRecallLines,
+    // ★★ t16（t13-O4）：召回线索的**话题词**挑法（时间词不作线索；优先名词性话题词）。
+    latinWordsOf,
+    recallClosingSummary,
+    recallNotesForEvent,
+    recallSurfacedOf,
+    stripCueStopWords,
+    topicWordsOf,
     // ★★ t2（审批卡片第 1/2 层）：确定性三档分类器 —— **只调用，不重写**。
     CLASSIFY_ASKABLE,
     CLASSIFY_DANGER,
     classifyToolCallDetail,
 } from './rules.js';
+// ★★ v5（P1-2）：方案（Plan）的读侧助手 —— **纯函数叶子模块**（不 import 仓内任何文件 ⇒ 不会成环）。
+import { planWorkItemsOf } from './plan.js';
 import {
     createNativeSyncStore,
     registerStateRoute,
@@ -349,10 +393,28 @@ import {
     // ★★ t15：人话附注文件（plain-notes.json）的现成读法 —— 建议条目就存在这里。
     plainNotesPath,
     readPlainNotes,
+    // ★★ v5（P2-2）：召回状态文件（surfaced 去重 + 召回流水 + 到点开关）。
+    noteRecallPath,
+    // ★★ v5（P3-3）：注入审计与按类开关的**读**在 state-route.js（面板也读它 ⇒ 唯一真相）。
+    //   ★★ t41（t19 审查 F4）：`readInjectionAuditFile as readInjectionAudit` 这个别名
+    //     **从来没用过**（审计的读侧由面板那一侧负责）⇒ 删掉死导入。
+    readInjectionTogglesFile as readInjectionToggles,
+    // ★★ t41（t19 审查 F5）：开关的**写**也在 state-route.js（读与写同一份文件 ⇒ 不会对不上）。
+    writeInjectionTogglesFile,
+    // ★★ t41：这两个文件名住在 state-route.js（读与写都在那一侧 ⇒ 只有一份真相）。
+    INJECTION_AUDIT_LOG_NAME,
+    // ★★★ t62：追加型日志的**唯一写入口**（异步 + 单文件 10MB × 保留 3 份轮转）。
+    //   注入审计以前是「同步追加」且无上限 ⇒ 收口到这里。
+    appendBoundedLine,
+    // ★★ t79：等挂起的追加落盘（「写完马上读」的场景与测试用）。
+    //   追加是异步的 ⇒ 读之前要先 flush 一次，否则读到 0 行。
+    flushBoundedAppends,
+    readNoteRecallState,
     // ★★ task-174：首次引导「已看过」状态（onboarding.json）的现成读法。
     //   ★ 这份状态**只落插件自己的 stateDir 文件** —— 绝不往宿主会话日志写自定义事件类型
     //     （宿主只认 KNOWN_SESSION_EVENT_TYPES，仓库外插件写自定义类型会让会话下次打不开）。
-    readOnboardingState,
+    //   ★★ t41（t19 审查 F4）：`readOnboardingState` 这个导入**从来没用过**
+    //     （实际用的是下面那份带 readFailed 标志的）⇒ 删掉死导入。
     // ★★ task-175：同一份状态的**详细口径** —— 多一个 `readFailed` 标志，
     //   用来把「读失败」与「文件不存在」分开（异常时一律按「不弹」处理）。
     readOnboardingStateDetailed,
@@ -405,18 +467,18 @@ export function injectedSessionMessage(text) {
  *   规则只认句式，委婉 / 比喻 / 跨句 / 英文口语抓不到 ⇒ 那些只能靠模型自己看出来了。
  * ★ 为什么**必须每回合在场**（docs/model-guidance-first.md 第 3.1 节）：
  *   「决定要不要用这个工具」的那条判据不在场，就等于默认「不用」——
- *   工具 description 只有模型已经想起 `goal_todo` 时才读得到。
+ *   工具 description 只有模型已经想起 `note` 时才读得到。
  * ★ 为什么**不放进**「开工前提醒」那条通道：它有**空返回 + 指纹去重**契约
  *   （没欠账 / 没卡住 / 没承诺 ⇒ 一个字都不注入），普通回合模型根本看不到。
  *   本插件唯一「每用户回合必念」的通道是 `agent/pre-step` 里检测器短唤起那一段。
  * ★ 长度：222 码点（短唤起上限 200，但**触发判据必须留在每回合注入里**，
  *   手册允许略超到 380 —— 这里的判据句就是触发判据，不许搬走）。
  * ★ 文案按第 2 节六条手法写：原则 → 后果 → 白/黑名单成对 → 排序 → 反例 → 可执行判据。
- *   判据 / 正例 / 反例的**长规格**在 `goal_todo` 的工具说明里（src/tools.js）。
+ *   判据 / 正例 / 反例的**长规格**在 `note` 的工具说明里（src/tools.js）。
  *
  * @type {string}
  */
-export const PROMISE_DECLARE_EVERY_TURN_REMINDER = '★ 用户说过「以后要做、现在还没做」的事，就用 goal_todo(action:"owe", type:"promise") 记进账本 —— 只写在正文里系统看不见，下一次开场就忘了。算承诺 = 有一件还没做的事 + 用户表示以后要做（直说、委婉、比喻、跨句、英文口语都算）；不算 = 用户在讲现状、或让你现在做（「这个按钮是灰色的」「帮我把这段改了」）。一句话里既有承诺又有现在的活，先记承诺再动手。用户已经说过要做的，别再问一遍要不要记。';
+export const PROMISE_DECLARE_EVERY_TURN_REMINDER = '★ 用户说过「以后要做、现在还没做」的事，就用 goal_note(action:"add") 记进账本（text 写清是什么，cue 至少给一个线索：关键词 / 里程碑 / 路径） —— 只写在正文里系统看不见，下一次开场就忘了。算承诺 = 有一件还没做的事 + 用户表示以后要做（直说、委婉、比喻、跨句、英文口语都算）；不算 = 用户在讲现状、或让你现在做（「这个按钮是灰色的」「帮我把这段改了」）。一句话里既有承诺又有现在的活，先记承诺再动手。用户已经说过要做的，别再问一遍要不要记。';
 
 // ── ★★★ T43 陪伴逻辑（用户 2026-12-05 拍板的四条）────────────────────────────
 //
@@ -1270,6 +1332,57 @@ export function readPendingEntriesFrom(sessionId, session = null, {
     }
 }
 /**
+ * ★★★ t133：造「上一张卡已作废」的提示（**纯函数**：不碰宿主）。
+ *
+ * ★ 病根（真机实测 2026-12-11）：用户说了别的事 ⇒ 那条挂起的问题被作废 ⇒
+ *   面板上写着「已全部回答」、抽屉里已经没有那张卡了，可注入给模型的这段话
+ *   还在说「你之前挂起的问题**还没了结**…保持原样继续等」⇒
+ *   模型在正文里说「卡还挂着，等你回来决定」—— **用户找不到那张卡**（它已经没了）。
+ *
+ * ★ 口径（这一单选了①：**作废就是作废，明说**）：
+ *   状态已经是「已作废」时，这段话必须写「已作废」，不许写「还没了结 / 继续等」。
+ *   ★ 为什么不选②（「不因无关的话作废，留到 TTL 过期」）：
+ *     那会把用户早就绕过去的旧问题一直挂着（面板上永远有一张没人答的卡），
+ *     同样是另一种自相矛盾 —— 既然用户已经说了别的事，那条就该收掉。
+ *
+ * @param {{entries?: any[], userText?: string}} input
+ *   `entries`：刚被作废的那些待答条目（列出来让模型知道自己作废了什么）。
+ *   `userText`：用户这一轮说的原话。
+ * @returns {string}
+ */
+export function buildPendingVoidedNotice({ entries = [], userText = '' } = {}) {
+    const list = Array.isArray(entries) ? entries : [];
+    const lines = [];
+    lines.push('【上一张卡已作废（用户说了别的事，请重新挂卡）】');
+    lines.push('你之前挂起的问题，用户这一轮**没有回答**（他说了别的事）⇒ 那几条已经**作废**了：');
+    lines.push('· 待答清单里不再挂着它们，面板/抽屉里也**看不到**它们了。');
+    lines.push('· **别再把它当成还挂着的卡**（它已经作废了，用户那边也找不到了）。');
+    lines.push('· 要继续问 ⇒ **重新挂一张**（goal_ask action:"ask"），把这次要问的问清楚。');
+    lines.push('');
+    lines.push('用户刚才说的话：');
+    const text = String(userText ?? '').trim();
+    lines.push(text === '' ? '（这句话没有文字内容）' : text);
+    if (list.length > 0) {
+        lines.push('');
+        lines.push('（刚被作废的是这几条：）');
+        let index = 0;
+        for (const entry of list) {
+            index += 1;
+            const callId = String(entry?.callId ?? '');
+            lines.push(`${index}. 原问题（调用 id：${callId}）：`);
+            const questions = pendingEntryQuestionLines(entry);
+            if (questions.length === 0) {
+                lines.push('   （这次提问没有可显示的题目正文）');
+            }
+            for (const one of questions) {
+                lines.push(`   ${one.index}. ${one.question}`);
+            }
+        }
+    }
+    return lines.join('\n');
+}
+
+/**
  * ★★★ T43 陪伴逻辑的**主判定**（一次模型调用 + 若干条注入）。
  *
  * @param {object} input
@@ -1281,6 +1394,10 @@ export function readPendingEntriesFrom(sessionId, session = null, {
  *   `getLlm`：取 llm 服务（**惰性** —— 没有待答问题时一次都不调）。
  *   `routeConfig`：抽取模型那一路的配置（provider / model）。
  *   `appendSettle`：写「待答问题结算」事件。
+ *   ★★ t41（t19 审查 F2）：`inject` —— **注入出口**（可选）。
+ *     签名：`(decision, text, reason) => 新的 decision`。
+ *     给了 ⇒ 陪伴提醒走**统一注入出口**（按类开关 + 审计一行）；
+ *     不给（单元测试直接调本函数）⇒ 退回裸注入（不写审计）。
  * @returns {Promise<{decision: any, reason: string}>}
  */
 export async function handlePendingCompanion({
@@ -1292,7 +1409,13 @@ export async function handlePendingCompanion({
     getLlm = () => null,
     routeConfig = {},
     appendSettle = () => false,
+    inject = null,
 } = {}) {
+    // ★★ t41：陪伴提醒的注入出口（统一出口 or 裸注入）。
+    const companionSay = (decisionNow, text, reason) => {
+        if (typeof inject === 'function') return inject(decisionNow, text, reason);
+        return appendCompanionMessage(decisionNow, text);
+    };
     const record = pendingCompanionRecord(sessionId);
     if (!record) return { decision, reason: 'no-session' };
     let pending = [];
@@ -1336,9 +1459,10 @@ export async function handlePendingCompanion({
         if (record.autoRounds >= 1 && record.reminded !== true) {
             record.reminded = true;
             return {
-                decision: appendCompanionMessage(
+                decision: companionSay(
                     decision,
                     buildPendingAbsenceNotice({ entries: open, rounds: record.autoRounds }),
+                    '待答问题：用户可能已经离开（事件触发）',
                 ),
                 reason: 'absence-notice',
             };
@@ -1380,9 +1504,10 @@ export async function handlePendingCompanion({
     if (verdict.ok !== true) {
         // ★ fail-open：判不出来 ⇒ **一条都不撤**，只注入 B 提示（让模型自己撤）。
         return {
-            decision: appendCompanionMessage(
+            decision: companionSay(
                 decision,
                 buildPendingVoidPromptNotice({ entries: open, userText, reason: verdict.reason }),
+                '待答问题：判不出用户有没有答（事件触发）',
             ),
             reason: 'unclear-notice',
         };
@@ -1406,18 +1531,23 @@ export async function handlePendingCompanion({
     }
     if (answeredEntries.length > 0) {
         return {
-            decision: appendCompanionMessage(
+            decision: companionSay(
                 decision,
                 buildPendingAnsweredNotice({ settled: answeredEntries, userText }),
+                '待答问题：已代模型标记为已答（事件触发）',
             ),
             reason: 'answered-notice',
         };
     }
     // 一条都没答上 ⇒ 用户在场但没答那些 ⇒ 那些已经作废（不再挂着），并告诉模型可以重问。
+    // ★★★ t133：这段话必须说「**已作废**」—— 以前这里复用的是「还没了结 / 继续等」那段
+    //   （那是 B 路「判不出来、一条都不撤」时该说的话）⇒ 作废之后模型还在正文里说
+    //   「卡还挂着，等你回来决定」，可用户那边那张卡已经没了（面板写着「已全部回答」）。
     return {
-        decision: appendCompanionMessage(
+        decision: companionSay(
             decision,
-            buildPendingVoidPromptNotice({ entries: open, userText, reason: '模型判这几条都没被回答' }),
+            buildPendingVoidedNotice({ entries: open, userText }),
+            '待答问题：这几条算没答上（事件触发）',
         ),
         reason: 'voided-notice',
     };
@@ -1477,10 +1607,10 @@ export async function handlePendingCompanion({
 export const CAPTURE_NOTICE_TEMPLATE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
     '用户说过的话不该凭空丢掉。先判它属于哪种情况，然后落到工具上：',
-    '- 用户要的是**一件新东西** → goal_contract(amend) 加一条里程碑',
-    '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_item(accept) 标完成',
-    '- 用户**改了口径或推翻了原计划** → goal_contract(amend) 修正验收；这种优先于「要新东西」——先改口径再加东西',
-    '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_contract(queue) 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
+    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（带验收条目要用户批准）',
+    '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_milestone(action:"accept") 标完成',
+    '- 用户**改了口径或推翻了原计划** → goal_lifecycle(action:"amend") 修正验收；这种优先于「要新东西」——先改口径再加东西',
+    '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_note(action:"add") 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
     '★ 用户说「bug / 坏了 / 不对 / 要修 / 有问题」时，别直接当成「记进未完结事项」——先看是「要一件新东西」还是「已有条目没做完」；都不是才记队列。',
     '  理由：队列里的条目面板看不到，用户也不会再说一遍 —— 只记队列等于没记。',
     // ★★ 2026-11-29（用户原话：「不是已经把这个选哪个选项的编号的部分去掉了吗？……AI 会直接',
@@ -1833,6 +1963,18 @@ export const DEFAULT_SHORTFALL_THRESHOLD = 3;
 export const SHORTFALL_SEEN_FILE_NAME = 'shortfall-seen.json';
 
 /**
+ * 软提示去重清单的**默认保留上限**（t100）。
+ *
+ * ★ 为什么要有上限：这份清单以前是**整份读进来、整份写回去**，只增不减
+ *   （实测本机已经到 4.6MB，每条就是一条用户原话）⇒ 长期只会一直变大。
+ * ★ 超出时丢**最老的**（数组是插入顺序 ⇒ 从头部丢），**刚加入的那条永远保留**
+ *   （绝不做「静默丢新条目」那种上限）。
+ *
+ * @type {number}
+ */
+export const DEFAULT_SHORTFALL_SEEN_LIMIT = 2000;
+
+/**
  * 取这一轮**最后一条 assistant 消息**（没有就返回 null）。
  *
  * ★ 为什么只取最后一条（不扫全历史）：会话历史里**讨论这个协议本身**就会提到标记词
@@ -1927,13 +2069,26 @@ export function readShortfallSeen(dir) {
 /**
  * 写软提示的去重状态（**写失败只返回 false**，绝不抛错）。
  *
+ * ★★★ t100：**保留上限**（默认 2000 条）—— 超出时丢**最老的**（从头部丢），
+ *   **刚加入的那条永远保留**（绝不做「静默丢新条目」那种上限）。
+ *   ★ 为什么可以丢最老的：被丢掉的原话下次再出现时会**重新判一次**
+ *     —— 代价是「可能多判一次」，不会崩、也不会永久重复刷屏。
+ * ★ 写盘仍是**整份重写**（这个文件本来就小，允许）；写失败仍只返回 false、不抛。
+ *
  * @param {string} dir 插件状态目录。
  * @param {Set<string>|string[]} seen 已经判过的用户原话。
+ * @param {{limit?: number}} [options] limit —— 保留上限（测试可以传小值）。
  * @returns {boolean} 写成功没有。
  */
-export function writeShortfallSeen(dir, seen) {
+export function writeShortfallSeen(dir, seen, { limit = DEFAULT_SHORTFALL_SEEN_LIMIT } = {}) {
     try {
-        const items = seen instanceof Set ? [...seen] : (Array.isArray(seen) ? seen : []);
+        const raw = seen instanceof Set ? [...seen] : (Array.isArray(seen) ? seen : []);
+        const max = Number.isFinite(Number(limit)) && Number(limit) > 0
+            ? Math.floor(Number(limit))
+            : DEFAULT_SHORTFALL_SEEN_LIMIT;
+        // ★ 超出上限 ⇒ 只留**最后 max 条**（数组是插入顺序 ⇒ 头部是最老的）。
+        //   这样「刚加入的那条」（永远在末尾）一定保留。
+        const items = raw.length > max ? raw.slice(raw.length - max) : raw;
         const file = path.join(String(dir ?? ''), SHORTFALL_SEEN_FILE_NAME);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, JSON.stringify(items, null, 2), 'utf8');
@@ -2054,11 +2209,18 @@ export function createShortfallWiring({ threshold = DEFAULT_SHORTFALL_THRESHOLD,
         for (const state of sessions.values()) {
             for (const quote of state.seenQuotes) all.add(quote);
         }
+        // ★★ t100：内存副本也按**同一个上限**裁（文件封顶了、内存却一直涨是假封顶）。
+        //   裁法一致：只留最后 N 条（插入顺序 ⇒ 头部是最老的，刚加入的永远在末尾）。
+        const ordered = [...all];
+        const kept = ordered.length > DEFAULT_SHORTFALL_SEEN_LIMIT
+            ? ordered.slice(ordered.length - DEFAULT_SHORTFALL_SEEN_LIMIT)
+            : ordered;
+        const toSave = new Set(kept);
         try {
-            const ok = saveSeen(all);
+            const ok = saveSeen(toSave);
             // 返回 false = 写失败了（写函数自己已经 warn 过）→ 不更新内存副本。
             if (ok === false) return;
-            diskSeen = all;
+            diskSeen = toSave;
         } catch (error) {
             logger?.warn?.(`[${name}] 软提示去重状态写不进去（按内存态处理）: ${error?.message ?? error}`);
         }
@@ -2446,9 +2608,10 @@ export function setShortfallWiring(wiring) {
  * @param {string} sessionId 会话 id。
  * @param {object} wiring 软提示接线（createShortfallWiring 的返回值）。
  * @param {{info?: Function, debug?: Function}} [logger] 日志。
+ * @param {{stateDir?: string, sessionId?: string, turn?: number, toggles?: any}} [injection] 注入上下文。
  * @returns {any} 新的 decision（没有要注入的东西就原样返回）。
  */
-export function injectShortfallReminder(decision, sessionId, wiring, logger = console) {
+export function injectShortfallReminder(decision, sessionId, wiring, logger = console, injection = null) {
     if (!wiring || !decision || !Array.isArray(decision.messages)) return decision;
     const step = wiring.step(sessionId, {
         messages: decision.messages,
@@ -2458,6 +2621,15 @@ export function injectShortfallReminder(decision, sessionId, wiring, logger = co
     });
     if (step.inject === '') return decision;
     logger?.info?.(`[${name}] 软提示已注入：${step.reason}`);
+    // ★★ t41（t19 审查 F1 / F2）：走**统一注入出口**（开关 + 审计一处收口）。
+    if (injection && typeof injection === 'object') {
+        return injectWithAudit(decision, {
+            ...injection,
+            className: 'round-control',
+            text: step.inject,
+            reason: '轮次控制 · 软提示（词表那一侧，事件触发）',
+        }).decision;
+    }
     return {
         ...decision,
         messages: [...decision.messages, injectedSessionMessage(step.inject)],
@@ -2779,16 +2951,30 @@ export function consumeShortfallModelVerdicts(sessionId, wiring, logger = consol
  *
  * ★ 注入通道统一走 injectedSessionMessage（消息体带稳定 id；缺 id 会让整段会话被判 corrupt）。
  *
+ * ★★ t41（t19 审查 F1 / F2）：走**统一注入出口**（`injectWithAudit`）——
+ *   ① 按类开关（class='round-control'）关掉 ⇒ **不注入**，但审计里记一行 injected=false；
+ *   ② 不管注不注入，审计里都有一行（class / chars / reason / injected）。
+ *   `injection` 不给（单元测试直接调本函数）⇒ 退回原来的裸注入（**不写审计**）。
+ *
  * @param {any} decision pre-step 的 decision。
  * @param {string} sessionId 会话 id。
  * @param {object} wiring 软提示接线（createShortfallWiring 的返回值）。
  * @param {{info?: Function, debug?: Function}} [logger] 日志。
+ * @param {{stateDir?: string, sessionId?: string, turn?: number, toggles?: any}} [injection] 注入上下文。
  * @returns {any} 新的 decision（没有要注入的东西就原样返回）。
  */
-export function injectShortfallModelReminder(decision, sessionId, wiring, logger = console) {
+export function injectShortfallModelReminder(decision, sessionId, wiring, logger = console, injection = null) {
     if (!wiring || !decision || !Array.isArray(decision.messages)) return decision;
     const consumed = consumeShortfallModelVerdicts(sessionId, wiring, logger);
     if (consumed.inject === '') return decision;
+    if (injection && typeof injection === 'object') {
+        return injectWithAudit(decision, {
+            ...injection,
+            className: 'round-control',
+            text: consumed.inject,
+            reason: '轮次控制 · 软提示（抽取模型判定没达到预期，事件触发）',
+        }).decision;
+    }
     return {
         ...decision,
         messages: [...decision.messages, injectedSessionMessage(consumed.inject)],
@@ -2898,7 +3084,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.4.0';
+export const PLUGIN_VERSION = '0.5.0';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -4027,6 +4213,194 @@ export function applyErrorLogPath(stateDir) {
 export const ROUTE_GATE_LOG_NAME = 'route-gate.jsonl';
 
 /**
+ * ★★ v5（0.5.0）/ P3-3：**注入审计日志**的文件名（<stateDir>/injections.jsonl）。
+ *
+ * ★ 每次判定「要不要注入」都落一行 ⇒「每回合 0 注入」是**可审计证明**的事实，
+ *   不是口头保证（关掉某一类时也记一行 'injected:false'）。
+ *
+ * @type {string}
+ */
+// ★★ t41：这两个文件名**住在 state-route.js**（读与写都在那一侧 ⇒ 只有一份真相）；
+//   这里只是**转出**（对外的导出名不变，别处 import 它的照旧能用）。
+export {
+    INJECTION_AUDIT_LOG_NAME,
+    INJECTION_TOGGLE_FILE_NAME,
+} from './state-route.js';
+
+/**
+ * ★★ v5（P3-3）：**会话开始状态行**的去重文件（<stateDir>/session-status-seen.json）。
+ *
+ * ★ 落盘去重 ⇒ **重启不重复**（同一会话只出现一次）。
+ *
+ * @type {string}
+ */
+export const SESSION_STATUS_SEEN_FILE_NAME = 'session-status-seen.json';
+
+/**
+ * 注入审计日志的完整路径。
+ * @param {string} [stateDir] 状态目录（默认 ~/.dsh/storages/dsh-goal-contract'）。
+ * @returns {string}
+ */
+export function injectionAuditLogPath(stateDir) {
+    return path.join(resolveStateDir(stateDir), INJECTION_AUDIT_LOG_NAME);
+}
+
+/**
+ * 往注入审计日志里追加**一行**（JSON Lines：一次判定一行）。
+ *
+ * ★ 写失败只返回 false（绝不抛 —— 审计写不进去不许连累这一轮）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {any} record 这一行的内容（形状由 rules.js 的 normalizeInjectionAudit 定）。
+ * @returns {boolean} 这一行是否**被接受**（true = 已排队，落盘是异步的）。
+ *   ★ 真写失败（磁盘满 / 权限）是**异步静默**的 —— 只会少一行审计，绝不抛。
+ */
+export function appendInjectionAudit(stateDir, record) {
+    try {
+        const file = injectionAuditLogPath(stateDir);
+        const line = JSON.stringify(normalizeInjectionAudit(record));
+        // ★★★ t62：改走**唯一写入口** `appendBoundedLine`（异步追加 + 单文件 10MB × 保留 3 份轮转）。
+        //   以前是「同步追加」且**没有上限** —— 每轮一行，跑几天就能把磁盘写满；
+        //   而且同步写盘会卡事件循环。返回 true 只表示「这一行被接受了」，落盘是异步的。
+        return appendBoundedLine(file, line);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 写**按类开关**（写失败只 warn，不抛）。
+ *
+ * ★★★ t41（t19 审查 F5）：**真正的写入口在 state-route.js**（`writeInjectionTogglesFile`）
+ *   —— 那是**读它的那一侧**（读与写同一个文件 ⇒ 不可能对不上）。
+ *   本函数保留对外的名字，但**只做转投**（不另写一份实现 ⇒ 不留两份真相）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {Record<string, boolean>} toggles 开关表。
+ * @returns {boolean} 写成功没有。
+ */
+export function writeInjectionToggles(stateDir, toggles) {
+    return writeInjectionTogglesFile(resolveStateDir(stateDir), toggles);
+}
+
+/**
+ * ★★ t41（t19 审查 F1/F2）：**注入的唯一出口** —— 每个注入点都走这里。
+ *
+ * 三件事在**同一处**完成，散在各处接线必然漏（t19 就是因此判「开关只接了两类、审计只接了四类」）：
+ *   ① 查按类开关（`injectionToggleEnabled`）；关掉 ⇒ **不注入**。
+ *   ② 不管注不注入，都在 `injections.jsonl` 落**一行**（class / chars / reason / injected）。
+ *      关掉的那一行 `injected:false`、`chars:0` ⇒ 「关掉了也要看得见」（§5.5）。
+ *   ③ 只有「开关开着 + 文本非空」才真把消息塞进 `decision.messages`。
+ *
+ * ★ 为什么收成一个函数而不是在每个注入点抄三行：
+ *   「注入条数 ↔ 审计行数一一对应」要靠**结构**保证，不能靠记性。
+ *   抄三行的地方，下一次改动一定会漏掉其中一行（这正是 t19 抓到的病）。
+ *
+ * ★ 纯副作用可控：审计写失败只影响返回的 `audited`，绝不连累这一轮。
+ *
+ * @param {any} decision pre-step 的 decision（形状不认识 ⇒ 原样返回）。
+ * @param {{
+ *   stateDir?: string,
+ *   sessionId: string,
+ *   turn?: number,
+ *   toggles?: Record<string, boolean>|null,
+ *   className: string,
+ *   text: string,
+ *   reason?: string,
+ * }} input 这一次要注入什么、算哪一类。
+ * @returns {{decision: any, injected: boolean, audited: boolean}} 新的 decision + 这次到底注入了没有。
+ */
+export function injectWithAudit(decision, input = {}) {
+    const {
+        stateDir = '',
+        sessionId = '',
+        turn = 0,
+        toggles = null,
+        className = '',
+        text = '',
+        reason = '',
+    } = input;
+    const body = String(text ?? '');
+    const enabled = injectionToggleEnabled(toggles, className);
+    // ★ 「开关开着 + 文本非空」才算真的注入（空串不算，否则审计会记一堆假注入）。
+    const injected = enabled && body.trim() !== '';
+    const audited = appendInjectionAudit(stateDir, {
+        at: Date.now(),
+        sessionId,
+        turn,
+        class: className,
+        text: body,
+        reason: enabled
+            ? String(reason ?? '')
+            : `${String(reason ?? '') === '' ? '' : `${reason}；`}该类注入被设置页开关关掉`,
+        injected,
+    });
+    if (!injected) return { decision, injected: false, audited };
+    if (!decision || typeof decision !== 'object' || !Array.isArray(decision.messages)) {
+        return { decision, injected: false, audited };
+    }
+    // ★ 注入的消息体**统一**走 injectedSessionMessage（带稳定 id；缺 id 会让整段会话被判 corrupt）。
+    //   ★ 这是全仓**唯一**一处把注入消息塞进 decision.messages 的地方（v5 之后）——
+    //     别的注入点都调本函数（要开关、要审计，就必须从这里走）。
+    return {
+        decision: {
+            ...decision,
+            messages: [...decision.messages, injectedSessionMessage(body)],
+        },
+        injected: true,
+        audited,
+    };
+}
+
+/**
+ * 这个会话的**状态行**注入过了没有（落盘去重 ⇒ 重启也不重复）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {string} sessionId 会话 id。
+ * @returns {boolean}
+ */
+export function sessionStatusSeen(stateDir, sessionId) {
+    const sid = String(sessionId ?? '').trim();
+    if (sid === '') return false;
+    try {
+        const file = path.join(resolveStateDir(stateDir), SESSION_STATUS_SEEN_FILE_NAME);
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+        return parsed[sid] === true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 标记「这个会话的状态行注入过了」（落盘 ⇒ 重启不重复）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {string} sessionId 会话 id。
+ * @returns {boolean} 写成功没有。
+ */
+export function markSessionStatusSeen(stateDir, sessionId) {
+    const sid = String(sessionId ?? '').trim();
+    if (sid === '') return false;
+    try {
+        const file = path.join(resolveStateDir(stateDir), SESSION_STATUS_SEEN_FILE_NAME);
+        let parsed = {};
+        try {
+            const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
+            if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) parsed = loaded;
+        } catch {
+            parsed = {};
+        }
+        parsed[sid] = true;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * 路由闸诊断日志的完整路径。
  * @param {string} [stateDir] 状态目录（不给或给空串就用默认的）。
  * @returns {string}
@@ -4035,13 +4409,6 @@ export function routeGateLogPath(stateDir) {
     return path.join(resolveStateDir(stateDir), ROUTE_GATE_LOG_NAME);
 }
 
-/**
- * 往路由闸诊断日志里追加**一行**（JSON Lines：一次事件一行）。
- *
- * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-contract`）。
- * @param {Record<string, any>} record 这一行的内容。
- * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛）。
- */
 /**
  * 把「计划 / 进度」**建议**写进人话附注文件（`<stateDir>/plain-notes.json`）。
  *
@@ -4083,12 +4450,130 @@ export function writePlanHintNote(stateDir, goalId, hint, { logger = console } =
     }
 }
 
+/**
+ * 把一次**方案漂移提示**写进人话附注文件（`<stateDir>/plain-notes.json`）。
+ *
+ * ★★★ 硬红线（施工总纲 §2.5）：漂移**只是提示** ——
+ *   **不阻断**（这一轮照常结束）、**不记欠账**、**不算验收失败**、**不碰任何里程碑状态**。
+ *   ★ 也不进账本（不新增 kind）—— 与「计划 / 进度」建议同一条路：只进附注文件。
+ *
+ * ★ 去重口径：**同一会话同一工作项只提一次** ——
+ *   键 `plan-drift:<goalId>:<workItemId|标题>` 已经存在 ⇒ 这一次直接跳过（不重写、不刷屏）。
+ *   ★ 去重状态**落盘**（附注文件里）⇒ 重启之后也不会再提同一件事。
+ *
+ * ★ 写不进去只降级（返回 false + 一行 warn），绝不抛错。
+ *
+ * @param {string} stateDir 插件状态目录。
+ * @param {string} goalId 目标（会话）id。
+ * @param {string} drift 漂移的工作项标题（**必须**已经是方案里的那一条）。
+ * @param {{workItemId?: string, logger?: any}} [options]
+ * @returns {boolean} 这次是不是**新写**了一条提示（false = 已提过 / 没漂移 / 写不进）。
+ */
+export function writePlanDriftNote(stateDir, goalId, drift, { workItemId = '', logger = console } = {}) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    const id = typeof goalId === 'string' ? goalId.trim() : '';
+    if (dir === '' || id === '') return false;
+    const title = String(drift ?? '').trim();
+    if (title === '') return false;
+    const file = plainNotesPath(dir);
+    if (file === '') return false;
+    const itemKey = String(workItemId ?? '').trim() || title;
+    const key = `${PLAN_HINT_DRIFT_NOTE_PREFIX}${id}:${itemKey}`;
+    try {
+        const notes = { ...readPlainNotes(file, { logger }) };
+        // ★ 同一会话同一工作项**只提一次** —— 已经有这条了 ⇒ 这一次什么都不做。
+        if (typeof notes[key] === 'string' && notes[key].trim() !== '') return false;
+        const body = `这一轮做的事对不上方案里的「${title}」（可能做偏了，也可能该改方案）`;
+        const text = body.length > PLAN_HINT_DRIFT_MAX
+            ? `${body.slice(0, PLAN_HINT_DRIFT_MAX - 1)}…`
+            : body;
+        notes[key] = `（方案漂移提示 · 不阻断）${text}`;
+        fs.writeFileSync(file, `${JSON.stringify(notes, null, 2)}\n`, 'utf8');
+        return true;
+    } catch (error) {
+        logger?.warn?.(
+            `[dsh-goal-contract] 方案漂移提示写不进附注文件（按没有提示处理）: ${file} — ${error?.message ?? error}`,
+        );
+        return false;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★ t79：诊断 / 审计落盘的**唯一入口**（异步 + 有上限 + 写失败静默）
+//
+// ★ 为什么改（真机读数）：这一类落盘以前全是「同步追加」——
+//   **没有上限**（apply-error.log 14MB、idle-audit.jsonl 13MB、ackgate-samples.jsonl…）
+//   而且**同步写盘**（卡事件循环）。现在统一走 state-route.js 的 `appendBoundedLine`：
+//   异步追加 + 单文件 10MB + 保留 3 份轮转 + 写失败静默。
+//   ★ 一处口径只有一种写法：**全仓追加型日志的写入口只有那一个** ——
+//     `src/state-route.js` 的 `appendBoundedLine`（异步追加 + 单文件 10MB × 保留 3 份轮转 + 写失败静默）。
+//     ★★ 但**调用方式**分两种，别顺手改成静态 import：
+//       ① 本文件（src/index.js）是**静态** import —— 它不成环；
+//       ② `src/idle-guard.js` / `src/detect-runtime.js` / `src/message-state.js` 走的是
+//          **动态** import（`await import('./state-route.js')`）——
+//          `state-route.js → detect-runtime.js → message-state.js` **会成环**，
+//          静态 import 会让模块加载当场 TDZ 崩（插件起不来）。
+//          ⇒ 那三个文件里的动态 import **不许改成静态**。
+//     ★★ 「被接受」≠「已落盘」：`appendBoundedLine` 只承诺「这一行被接受」。
+//        目录建不出来这类**同步**失败要调用方自己预检（mkdir 失败 ⇒ 自己降级 + warn）。
+//
+// ★ 「还没落盘的那几行」记在内存里（pendingDiagnosticLines）：
+//   落盘是异步的 ⇒「写完马上读」会读到 0 条。读的人（readGuardDecisions）
+//   把这几行补上 ⇒ 读到的仍是**刚刚写的那一条**，不是 0 条。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 还没落盘的追加（按文件记着「已经交出去了、但文件里还看不到」的那些行）。 */
+const pendingDiagnosticLines = new Map();
+
+/**
+ * 追加一行到诊断 / 审计文件（**异步、有上限、写失败静默**）。
+ *
+ * ★ 返回 `true` 只表示「这一行**被接受**了」，不表示已经落盘（落盘是异步的）。
+ *   要确认落盘用 `flushBoundedAppends()`（测试、进程收尾用）。
+ *
+ * @param {string} file 目标文件。
+ * @param {string} line 要追加的一行（**不含**换行；函数自己补）。
+ * @returns {boolean} 是否被接受。
+ */
+function appendDiagnosticLine(file, line) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    if (target === '') return false;
+    const text = typeof line === 'string' ? line : String(line ?? '');
+    if (text === '') return false;
+    const accepted = appendBoundedLine(target, text);
+    if (!accepted) return false;
+    const list = pendingDiagnosticLines.get(target) ?? [];
+    list.push(text);
+    pendingDiagnosticLines.set(target, list);
+    // 这一行真正落盘之后就从「还没落盘」里划掉（flush 会等所有挂起的追加落盘）。
+    void flushBoundedAppends().then(() => {
+        const current = pendingDiagnosticLines.get(target);
+        if (!current) return;
+        const index = current.indexOf(text);
+        if (index >= 0) current.splice(index, 1);
+        if (current.length === 0) pendingDiagnosticLines.delete(target);
+    });
+    return true;
+}
+
+/**
+ * 写一条 route 闸的**判定留痕**（JSONL，一行一条）。
+ *
+ * ★★★ t79/t88：返回 `true` 只表示「这一行**被接受**」（已排队，落盘是异步的）；
+ *   真写失败（磁盘满 / 权限）是**异步静默**的 —— 只会少一条留痕，绝不抛、绝不影响闸。
+ *   唯一会返回 `false` 的是「状态目录建不出来」（那时连排队都做不到）。
+ *
+ * @param {string} stateDir 状态目录。
+ * @param {object} record 这一条留痕（JSONL 一行）。
+ * @returns {boolean} 这一行是否被接受。
+ */
 export function writeRouteGateLog(stateDir, record = {}) {
     try {
         const file = routeGateLogPath(stateDir);
+        // ★ 目录建不出来 ⇒ 老口径就是「写不进去」（返回 false + 下面那行 warn）。
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8');
-        return true;
+        // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转），不再同步无限追加。
+        return appendDiagnosticLine(file, JSON.stringify(record));
     } catch {
         // 取证失败绝不影响闸的判定。
         return false;
@@ -4106,7 +4591,9 @@ export function writeRouteGateLog(stateDir, record = {}) {
  *
  * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-contract`）。
  * @param {{stage?: string, error?: any}} [info] 失败发生在哪一步 + 真实异常。
- * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛）。
+ * @returns {boolean} 这一行是否**被接受**（true = 已排队，落盘是异步的）。
+ *   ★ 真写失败（磁盘满 / 权限）是**异步静默**的 —— 只会少一条诊断，绝不抛；
+ *   唯一返回 `false` 的是「状态目录建不出来」（连排队都做不到）。
  */
 export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null } = {}) {
     try {
@@ -4122,8 +4609,9 @@ export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null
         const head = rawStack !== '' && rawStack.split('\n')[0].includes(message)
             ? rawStack
             : `Error: ${message}${rawStack === '' ? '' : `\n${rawStack}`}`;
-        fs.appendFileSync(file, `[${new Date().toISOString()}] stage=${stageText}\n${head}\n\n`, 'utf8');
-        return true;
+        // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
+        //   末尾那个空行（原来写的是 `…\n\n`）照旧：行尾自带一个换行，这里再补一个空行。
+        return appendDiagnosticLine(file, `[${new Date().toISOString()}] stage=${stageText}\n${head}\n`);
     } catch {
         // 诊断失败绝不能再抛 —— 写不进去也不能把挂载搞崩。
         return false;
@@ -4134,7 +4622,7 @@ export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null
 //
 // ★ 为什么要有它（真机证据，2026-11-04）：
 //   守卫有三条「**本该拦却放过**」的路径 ——
-//     ① 降级放行：调用方拿不到 goal_lifecycle（工具白名单剥掉了 goal_*）→ 闸降级；
+//     ① 降级放行：调用方拿不到 goal（工具白名单剥掉了 goal_*）→ 闸降级；
 //     ② 协调 / 通信 / 提问类工具放行：求助永远开着（闸不得让人解不开）；
 //     ③ 根不可信时靠**路径后缀**兜底命中的 allow 放行：命中了，但把握不大。
 //   这三条以前只在 logger 里 warn 一行 —— **任何日志文件里都搜不到**
@@ -4150,7 +4638,7 @@ export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null
 /** 判定记录的文件名（写在状态目录下，与 apply-error.log 同目录）。 */
 export const GUARD_DECISIONS_LOG_NAME = 'guard-decisions.jsonl';
 
-/** 判定：降级放行（调用方拿不到 goal_lifecycle，硬闸降级）。 */
+/** 判定：降级放行（调用方拿不到 goal，硬闸降级）。 */
 export const DECISION_DEGRADED_ALLOWED = 'degraded-allowed';
 /** 判定：协调 / 通信 / 提问类工具放行（求助永远开着）。 */
 export const DECISION_COORDINATION_ALLOWED = 'coordination-allowed';
@@ -4179,8 +4667,27 @@ export const DECISION_QUESTION_CARD_SHOWN = 'question-card-shown';
 /** 判定：目标改了，但窗口内没有问句卡（只标记，不拦截）。 */
 export const DECISION_AMEND_WITHOUT_CARD = 'objective-amend-without-question-card';
 
+/**
+ * 判定：**钩子自己出错 ⇒ 兜底放行**（t88）。
+ *
+ * ★ 这也是一次判定：闸没拦下来，而且**原因不是规则，是闸自己坏了** ——
+ *   事后必须查得到（「为什么这次放过了」），所以它进判定台账，不只是错误日志。
+ *
+ * @type {string}
+ */
+export const DECISION_HOOK_ERROR_FAIL_OPEN = 'hook-error-fail-open';
+
 /** 问句卡的工具名（宿主提供的提问工具）。 */
 export const QUESTION_CARD_TOOL_NAME = 'ask_user_question';
+
+/**
+ * ★★★ t133：插件自己的提问工具名（`goal_ask`）。
+ *
+ * ★ 为什么要有这个常量：批准凭据里要写清「问的是什么」，那就得知道
+ *   这次问句是**官方卡**弹的还是**插件自己的 goal_ask** 挂的 ——
+ *   两者的题面都进同一份问句记录，但判定记录里要分得清是谁问的。
+ */
+export const GOAL_ASK_TOOL_NAME = 'goal_ask';
 
 /** 「经用户同意」的关联窗口：问句卡弹过后 30 分钟内的目标修订算关联。 */
 export const USER_APPROVAL_WINDOW_MS = 30 * 60 * 1000;
@@ -4273,6 +4780,20 @@ export function guardDecisionsLogPath(stateDir) {
 }
 
 /**
+ * 已经 warn 过「判定记录写不进去」的目标 × 日志器（**同一目标对同一日志器只 warn 第一次**）。
+ *
+ * ★★ t88（F2）：照仓里 `src/idle-guard.js` 的既有做法 —— 不能一声不吭，
+ *   也不能每回合刷屏（实测坏目录连写 5 次 = 5 条 ENOTDIR）。
+ *   写成功一次就把它清掉 ⇒ **恢复后再失败还能再 warn 一次**。
+ *   ★ 为什么按「目标 × 日志器」记：不同的日志器是不同的**听众** ——
+ *   同一个坏目录，直调的那一路与守卫那一路各自都要听到一次；
+ *   但**同一个**听众不该被同一件事刷屏。
+ *
+ * @type {Map<string, Set<object>>}
+ */
+const guardDecisionWriteWarned = new Map();
+
+/**
  * 追加一条判定记录（**JSONL**：一行一条，可 grep）。
  *
  * 每条至少含：时间戳（at）、会话（goalId）、工具名（tool）、判定（decision）、原因（reason）。
@@ -4281,21 +4802,32 @@ export function guardDecisionsLogPath(stateDir) {
  * @param {string} [stateDir] 状态目录（默认 `~/.dsh/storages/dsh-goal-contract`）。
  * @param {Record<string, any>} record 这一条判定（时间戳由记录器盖章）。
  * @param {{logger?: any}} [options]
- * @returns {boolean} 是否写成功（写失败只返回 false，绝不抛）。
+ * @returns {boolean} 这一行是否**被接受**（true = 已排队，落盘是异步的）。
+ *   ★ 真写失败（磁盘满 / 权限）是**异步静默**的 —— 只会少一条留痕，绝不抛、绝不影响判定；
+ *   唯一返回 `false` 的是「状态目录建不出来」（连排队都做不到）。
  */
 export function writeGuardDecision(stateDir, record, { logger = console } = {}) {
+    const file = guardDecisionsLogPath(stateDir);
     try {
-        const file = guardDecisionsLogPath(stateDir);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const payload = { ...(record ?? {}) };
         // 时间戳由记录器盖章：调用方不许自己填（免得两条记录的时间对不上）。
         delete payload.at;
         const line = JSON.stringify({ at: new Date().toISOString(), ...payload });
-        fs.appendFileSync(file, `${line}\n`, 'utf8');
-        return true;
+        // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转），不再同步无限追加。
+        const accepted = appendDiagnosticLine(file, line);
+        // ★★ t88：写成功了 ⇒ 恢复 ⇒ 把「warn 过」的标记清掉（下次再失败还能再 warn 一次）。
+        if (accepted) guardDecisionWriteWarned.delete(file);        return accepted;
     } catch (error) {
-        // 写不进去**只降级**：守卫判定绝不能因为记录失败而受影响。
-        logger?.warn?.(`[${name}] 判定记录写不进去（不影响守卫判定）: ${error?.message ?? error}`);
+        // ★★ t88（F2）：写不进去**只降级**：守卫判定绝不能因为记录失败而受影响；
+        //   但**同一目标对同一日志器只 warn 第一次** —— 不能一声不吭，也不能每回合刷屏
+        //   （实测坏目录连写 5 次 = 5 条 ENOTDIR）。
+        const warnedFor = guardDecisionWriteWarned.get(file);
+        if (warnedFor === undefined || !warnedFor.has(logger)) {
+            if (warnedFor === undefined) guardDecisionWriteWarned.set(file, new Set([logger]));
+            else warnedFor.add(logger);
+            logger?.warn?.(`[${name}] 判定记录写不进去（不影响守卫判定）: ${error?.message ?? error}`);
+        }
         return false;
     }
 }
@@ -4311,21 +4843,41 @@ export function writeGuardDecision(stateDir, record, { logger = console } = {}) 
  */
 export function readGuardDecisions(stateDir) {
     const out = [];
+    const file = guardDecisionsLogPath(stateDir);
     let text = '';
     try {
-        text = fs.readFileSync(guardDecisionsLogPath(stateDir), 'utf8');
+        text = fs.readFileSync(file, 'utf8');
     } catch {
         // 没有文件 = 还没有记录（正常起步，不吵）。
-        return out;
+        text = '';
     }
+    const seen = new Set();
     for (const line of text.split('\n')) {
         const trimmed = line.trim();
         if (trimmed === '') continue;
         try {
             const parsed = JSON.parse(trimmed);
-            if (parsed && typeof parsed === 'object') out.push(parsed);
+            if (parsed && typeof parsed === 'object') {
+                out.push(parsed);
+                seen.add(trimmed);
+            }
         } catch {
             // 坏行（并发写截断）跳过：读记录的人不该被一条坏行卡住。
+        }
+    }
+    // ★★ t79：追加是**异步**的 ⇒「刚写完就读」时文件里还看不到那几行。
+    //   把「还没落盘」的那几行补上（已经在文件里的不重复补）⇒ 读到的仍是刚刚写的那一条。
+    for (const pending of pendingDiagnosticLines.get(file) ?? []) {
+        const trimmed = String(pending ?? '').trim();
+        if (trimmed === '' || seen.has(trimmed)) continue;
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === 'object') {
+                out.push(parsed);
+                seen.add(trimmed);
+            }
+        } catch {
+            // 坏行跳过（同上）。
         }
     }
     return out;
@@ -4389,7 +4941,7 @@ export function decideApprovalCardAction({ classification = null, review = null 
             + `${classification?.reason ?? '这次动作超出了目标契约允许的范围。'}`
             + `${review?.reason ? `（二审意见：${review.reason}）` : ''}`
             + '这次**选择权在用户**：把你要做的事原样说给他，等他明确拍板；'
-            + '他同意后用 goal_contract（action:"amend"）把这条加进契约再重试（审批卡上也是这两个选项：加到契约 / 不许）。',
+            + '他同意后用 goal_lifecycle（action:"amend"）把这条加进契约再重试（审批卡上也是这两个选项：加到契约 / 不许）。',
     };
 }
 
@@ -4531,8 +5083,8 @@ export function createGoalContractService(config = {}, ledger = null) {
      */
     warmupMode: 'none',
     /** 本插件注册给模型的工具名。 */
-    // ★★★ task-A-1：这里报的是**真机对外可见**的那一份（`goal_claim` 合并了
-    //   `goal_ack` + `goal_contract_claim`）—— 老名字仍在定义里，但不对外暴露。
+    // ★★★ task-A-1：这里报的是**真机对外可见**的那一份（`goal` 合并了
+    //   `ask` + `goal`）—— 老名字仍在定义里，但不对外暴露。
     tools: [...GOAL_TOOL_NAMES_VISIBLE],
     /**
      * 漂移守卫用的契约快照（goalId → 契约）。
@@ -4563,7 +5115,7 @@ export function createGoalContractService(config = {}, ledger = null) {
      *   本插件不替别人定义字段 —— 耦合成本留在调用方那一侧（开源侧零耦合）。
      *
      * 口径：查不到 / 契约是空的 / 入参不是字符串 → 一律返回 `null`（不抛）。
-     *   契约只能由 goal_lifecycle / goal_amend 改，本访问器**只读**。
+     *   契约只能由 goal / goal 改，本访问器**只读**。
      *
      * @param {string} sessionId 会话 id。
      * @returns {{objective: string, revision: number, at: number|null, allow: string[], deny: string[]}|null}
@@ -4597,7 +5149,7 @@ export function createGoalContractService(config = {}, ledger = null) {
      *   - `by`：谁标的（`root` / `member` / `unknown`）。
      *
      * 口径：查不到 / 入参不是字符串 → 返回 `null`（不抛）。
-     *   状态只能由 goal_lifecycle / goal_amend / goal_complete 改，本访问器**只读**。
+     *   状态只能由 goal / goal / goal_complete 改，本访问器**只读**。
      *
      * @param {string} sessionId 会话 id。
      * @returns {{state: string, at: number|null, reason: string, by: string}|null}
@@ -4666,7 +5218,7 @@ export function createPlaceholderService(config = {}, ledger = null) {
  *   1. 建目标账本（优先宿主 storage-domain，拿不到就退化成 stateDir 下的 JSON 文件并 warn）；
  *   2. 注册插件服务（`ctx.provide`）—— 服务先可见，宿主随时能取到；
  *   3. **启动预热**：把账本里已经存在的（非空）契约读进内存快照；
- *   4. 注册四个目标工具（goal_lifecycle / goal_amend / goal_ack / goal_history），
+ *   4. 注册四个目标工具（goal / goal / ask / goal_history），
  *      再接上**漂移守卫**：越界的写操作/命令在工具层被确定性拦下。
  *
  * ★ 为什么要有第 3 步（启动预热）：
@@ -4729,7 +5281,7 @@ export function createPlaceholderService(config = {}, ledger = null) {
  *        两者不能混用 —— 拿子目录当根会让证据在错的目录里跑。
  *   ⑥ 两边都拿不到 → 返回 `''`，交给 `resolveEvidenceCwd` 按 exec 字段 / fallback 兜底。
  *
- * ★ 为什么不做成工具参数：`goal_accept` 的参数是模型填的，让模型指定 cwd
+ * ★ 为什么不做成工具参数：`milestone` 的参数是模型填的，让模型指定 cwd
  *   等于给它「在任意目录跑任意命令」的逃逸口。这里只读宿主给的执行上下文。
  *
  * @param {any} exec 宿主的执行上下文。
@@ -4875,24 +5427,18 @@ export const OBJECTIVE_MAX_CHARS = 100;
  *   这条通道现在只注入「目标超过 100 字，把目标压短」那一句（objectiveOverLimitText）。
  *   **触发机制没拆**：工具成功 → 置位 → 下一轮 pre-step 消费一次。
  *
- * ★ 只收「会改变进度状态」的那些：goal_round 记轮次、goal_accept 勾里程碑、
- *   goal_amend / goal_lifecycle 改契约、goal_route 归位、goal_complete 收尾。
- *   **不收** goal_debts / goal_settle / goal_owe —— 那些是欠账台账，不影响「进度」，
+ * ★ 只收「会改变进度状态」的那些：goal_round 记轮次、milestone 勾里程碑、
+ *   goal / goal 改契约、goal_route 归位、goal_complete 收尾。
+ *   **不收** note / note / note —— 那些是欠账台账，不影响「进度」，
  *   收进来会让每条欠账动作都白念一遍提醒。
  */
 export const GOAL_UPDATE_TOOLS = Object.freeze([
-    // ★★★ task-A-1：`goal_claim`（`goal_ack` + `goal_contract_claim` 合并后的对外入口）
-    //   也进这份名单 —— 它记了对账、登记了看板占用，属于「动了进度状态」，要触发「用表格汇报进度」。
-    'goal_claim',
-    // ★★★ task-A-4：`goal_lifecycle`（declare + complete 合并后的对外入口）
-    //   也进这份名单 —— declare 改契约、complete / abandon 收尾，两个 action 都算「动了进度状态」。
+    // ★★★ v5（0.5.0）/ P3-1：**4 个对外工具**里「会改变进度状态」的那两个：
+    //   goal（declare / amend / complete）与 milestone（add / accept / waive）。
+    //   ★ note（add / settle）**不进**这份名单 —— 它改的是「未完结事项」台账，不影响进度，
+    //     收进来会让每条备忘动作都白念一遍提醒（与 0.4.0 不收 note / note 同一口径）。
     'goal_lifecycle',
-    // ★★★ task-A-5：`goal_item`（accept + milestone + round 合并后的对外入口）
-    //   也进这份名单 —— 三个 action 都算「动了进度状态」（勾里程碑 / 记进展 / 记一轮）。
-    'goal_item',
-    // ★★★ task-A-6：`goal_contract`（amend + route 合并后的对外入口）
-    //   也进这份名单 —— 七个 action 都算「动了进度状态」（改契约 / 归位 / 记队列）。
-    'goal_contract',
+    'goal_milestone',
 ]);
 
 // ── ★★ t34：连续「无进展」轮数（洞二 / 洞三的接线层）────────────────────────────
@@ -4908,7 +5454,7 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
 //
 // ★ 三条口径（**同时不成立**才算「本轮无进展」）：
 //   ① 没有新打勾的里程碑   —— 「已打勾里程碑签名」与上一轮不同才算有进展；
-//   ② 没有新的 goal_ask 挂起 —— 待答问题数增加 **或** 本轮真的调过 goal_ask；
+//   ② 没有新的 ask 挂起 —— 待答问题数增加 **或** 本轮真的调过 ask；
 //   ③ 没有新的工具写入结果 —— 写入型工具成功次数增加 **或** 工作区 git 指纹变了。
 //
 // ★ fail-open：统计拿不到数据 ⇒ 传 0（= 不启用新判据），绝不因为统计失败就误判空转。
@@ -4952,7 +5498,7 @@ function idleNoProgressRecord(sessionId) {
         rounds: 0,          // 连续无进展轮数（上一轮的值）
         doneSig: '',        // 上一轮「已打勾里程碑」的签名
         pendingCount: 0,    // 上一轮待答问题数
-        askHits: 0,         // 累计 goal_ask 成功调用次数
+        askHits: 0,         // 累计 ask 成功调用次数
         askHitsSeen: 0,     // 上一轮测量时的 askHits
         writeHits: 0,       // 累计写入型工具成功次数
         writeHitsSeen: 0,   // 上一轮测量时的 writeHits
@@ -5017,8 +5563,8 @@ export function idleShellLooksReadOnly(command) {
 export function idleToolCountsAsWrite(tool, execution) {
     const name = String(tool ?? '').trim().toLowerCase();
     if (name === '') return false;
-    // ★ 插件自己的 goal_* 工具**不算写入**：它们只动账本。
-    //   `goal_item(action:'round')`（记一轮）是「原地打转」的典型动作 ——
+    // ★ 插件自己的工具（goal / milestone / note）**不算写入**：它们只动账本。
+    //   插件自己的工具（goal / milestone / note）都只动账本 ——
     //   把它算成进展，计数永远归零，新判据在真机上就永远不触发。
     if (name.startsWith('goal_')) return false;
     if (!IDLE_WRITE_TOOL_NAMES.has(name)) return false;
@@ -5031,7 +5577,7 @@ export function idleToolCountsAsWrite(tool, execution) {
 }
 
 /**
- * 记一次工具活动（写入型工具成功调用 / goal_ask 成功调用）—— 按会话累加。
+ * 记一次工具活动（写入型工具成功调用 / ask 成功调用）—— 按会话累加。
  *
  * ★ 只在**成功**分支记（失败的工具调用什么都没改成，不算进展）。
  *
@@ -5043,7 +5589,7 @@ export function noteIdleToolActivity(sessionId, tool, execution) {
     const rec = idleNoProgressRecord(sessionId);
     if (!rec) return;
     const name = String(tool ?? '').trim().toLowerCase();
-    if (name === 'goal_ask') {
+    if (name === GOAL_ASK_TOOL_NAME) {
         rec.askHits += 1;
         return;
     }
@@ -5091,7 +5637,7 @@ export function idleWorkspaceGitSignature(workspaceRoot) {
  *
  * ★ 三条口径（**同时不成立**才算「本轮无进展」）：
  *   ① 没有新打勾的里程碑：doneSig 与上一轮不同 ⇒ 有进展；
- *   ② 没有新的 goal_ask 挂起：待答问题数增加 **或** 本轮真的调过 goal_ask ⇒ 有进展；
+ *   ② 没有新的 ask 挂起：待答问题数增加 **或** 本轮真的调过 ask ⇒ 有进展；
  *   ③ 没有新的工具写入结果：写入型工具成功次数增加 **或** 工作区 git 指纹变了 ⇒ 有进展。
  *   三条都不成立 ⇒ 连续无进展轮数 +1；任何一条成立 ⇒ 归零。
  *
@@ -5127,6 +5673,68 @@ export function measureIdleNoProgress(sessionId, { milestones = [], pendingCount
     }
 }
 
+/**
+ * ★★★ v5（0.5.0）/ P3-2（M1）：**每轮有没有进展 —— 从动作账本归约**。
+ *
+ * ★ 为什么要有它（t18 的 M1 归约）：
+ *   老口径靠**模型上报轮次**（那个动作已随旧工具下线），
+ *   于是「连续几轮没进展」只能退回到内存计数器（重启即清零、跨轮不可比）。
+ *   现在改成**从 kind='action' 的账本条目自己算**：
+ *   ① 每轮的动作条目按 turn 分组；
+ *   ② 每组用 {@link roundEvidenceFromActions} 折算证据（写文件 / 改动命令 / 新文件 / 测试读数变化…）；
+ *   ③ 没有模型申报 ⇒ 声明值由**证据自己决定**（有进展证据 = progressed，没有 = no-progress），
+ *      再交给 {@link judgeRoundVerdict} 统一口径（将来模型也申报了，走同一条判定）；
+ *   ④ 最后用 {@link roundStreak} 数出「末尾连续未进展」的轮数。
+ *
+ * ★ 只读账本条目、不写任何东西（纯函数）；拿不到条目就返回空数组（fail-open）。
+ *
+ * @param {Array<object>} entries 账本条目（时间正序）。
+ * @returns {Array<object>} 每轮一条：{turn, outcome, effectiveOutcome, evidence, verdict}
+ */
+export function roundsFromActionLedger(entries = []) {
+    const actions = (Array.isArray(entries) ? entries : [])
+        .filter((one) => one && typeof one === 'object' && one.kind === 'action');
+    const byTurn = new Map();
+    for (const one of actions) {
+        const turn = Number(one?.turn ?? 0);
+        if (!Number.isFinite(turn)) continue;
+        const list = byTurn.get(turn) ?? [];
+        list.push(one);
+        byTurn.set(turn, list);
+    }
+    return [...byTurn.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([turn, list]) => {
+            const evidence = roundEvidenceFromActions(list);
+            const positive = Number(evidence.writes || 0) + Number(evidence.edits || 0)
+                + Number(evidence.commandsChanged || 0) + Number(evidence.goalWrites || 0)
+                + Number(evidence.newFiles || 0) + Number(evidence.testReadings || 0);
+            const declared = positive > 0 ? 'progressed' : 'no-progress';
+            const verdict = judgeRoundVerdict({ declaredOutcome: declared, evidence });
+            return {
+                turn,
+                intent: '',
+                outcome: declared,
+                effectiveOutcome: verdict.effectiveOutcome,
+                evidence: verdict.evidence,
+                verdict: verdict.verdict,
+            };
+        });
+}
+
+/**
+ * ★★★ v5 / P3-2（M1）：「连续未进展轮数」——**从动作账本**归约（活消费者的读数）。
+ *
+ * ★ 活消费者：index.js 的空转哨兵接线（pre-step 里量 noProgressRounds 那处）读它，
+ *   把「模型不再上报 round」这件事补上 —— 计数从**账本里的动作**来，重启也读得回来。
+ *
+ * @param {Array<object>} entries 账本条目（时间正序）。
+ * @returns {{streak:number, intent:string}}
+ */
+export function noProgressStreakFromActions(entries = []) {
+    return roundStreak(roundsFromActionLedger(entries));
+}
+
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
 //
 // ★ 这个功能**早就写好了**（`writeChangelogDoc` 在 src/changelog-store.js 第 212 行，
@@ -5148,7 +5756,7 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
  * 会改**契约**的工具 —— 只有它们成功后，账本里才可能多出一条 `declare` / `amend`。
  *
  * ★ 为什么是这三个（而不是 `GOAL_UPDATE_TOOLS` 那一整串）：
- *   `goal_accept`（勾里程碑）、`goal_round`（记轮次）、`goal_complete`（收尾）
+ *   `milestone`（勾里程碑）、`goal_round`（记轮次）、`goal_complete`（收尾）
  *   落进账本的 kind 分别是 `accept` / `round` / `complete` ——
  *   `buildChangelog` **默认不收**这三类（调整记录只记「契约变更」，进度不算变更），
  *   它们成功后文件内容根本不会变 → 触发同步也是白触发。
@@ -5156,50 +5764,27 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
  *   （src/tools.js 第 6095 行起）。
  */
 export const CHANGELOG_SYNC_TOOLS = Object.freeze([
-    // ★★★ task-A-4：goal_lifecycle 里**只有 declare 那条路**会改契约
-    //   （complete / abandon 落的是 complete 记录，不是契约变更）。
-    //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看
-    //     shouldSyncChangelog —— 光按工具名判会让 complete 白落一次盘。
+    // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，只有 `goal`（declare / amend）
+    //   与 `milestone`（add）会改契约。
+    //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看 shouldSyncChangelog ——
+    //     光按工具名判会让 complete / status 白落一次盘。
     'goal_lifecycle',
-    // ★★★ task-A-6：goal_contract 里**只有一部分路**会改契约
-    //   （amend / append / replace / reopen / add 改；queue / skip 不改）。
-    //   ★ 同样只看「这个工具**可能**改契约」；具体哪条路看 shouldSyncChangelog。
-    'goal_contract',
+    'goal_milestone',
 ]);
 
-/**
- * ★★★ task-A-6：`goal_contract` 里**会改契约**的那几个动作（→ 要触发调整记录落盘）。
- *
- * ★ 口径（与老 goal_route 的 append / replace 会写一条 `amend` 一致）：
- *   - amend   —— 修订契约（老 goal_amend）；
- *   - append / replace —— 改目标陈述（老 goal_route 的 append / replace）；
- *   - reopen / add —— 改里程碑清单（目标回到「进行中」）。
- *   ⇒ 这五个 **true**。
- * ★ queue / skip **不改契约**（一个只是记一条队列条目、一个只是记一句理由）
- *   ⇒ 这两个 **false**（白落一次盘是纯 IO，还会把文件的 mtime 乱跳 ——
- *     面板按 mtime 判「文档是不是过期」）。
- *
- * @type {readonly string[]}
- */
-export const GOAL_CONTRACT_CHANGELOG_ACTIONS = Object.freeze([
-    'amend',
-    'append',
-    'replace',
-    'reopen',
-    'add',
-]);
+
 
 /**
  * 这次调用**要不要**触发调整记录落盘（changelog.md）。
  *
  * ★ 为什么需要这个函数（task-A-4）：CHANGELOG_SYNC_TOOLS 判的是「**这个工具**会不会改契约」，
- *   但 goal_lifecycle 一个入口干两件事：declare 改契约（要落盘）、complete / abandon 只落完成记录
+ *   但 goal 一个入口干两件事：declare 改契约（要落盘）、complete / abandon 只落完成记录
  *   （**不该**落盘）。光按工具名判 → complete 也会白落一次盘（写盘是纯 IO，
  *   还会让文件的 mtime 乱跳 —— 面板按 mtime 判「文档是不是过期」）。
  *
  * ★ 判据（**按 action**，不是按工具名）：
- *   - goal_lifecycle → 只有 action === 'declare' 才落盘；
- *   - 名单里的其它工具（goal_lifecycle / goal_amend / goal_route）→ 照旧落盘。
+ *   - goal → 只有 action === 'declare' 才落盘；
+ *   - 名单里的其它工具（goal / goal / goal_route）→ 照旧落盘。
  *
  * @param {string} tool 工具名。
  * @param {Record<string, any>} [args] 这次调用的参数（要读 action）。
@@ -5208,15 +5793,14 @@ export const GOAL_CONTRACT_CHANGELOG_ACTIONS = Object.freeze([
 export function shouldSyncChangelog(tool, args = null) {
     const name = String(tool ?? '').trim();
     if (!CHANGELOG_SYNC_TOOLS.includes(name)) return false;
+    // ★★★ v5（0.5.0）/ P3-1：goal 的 declare / amend 改契约 → 落盘；complete / status 不改契约。
     if (name === 'goal_lifecycle') {
-        return String(args?.action ?? '').trim() === 'declare';
+        const action = String(args?.action ?? '').trim();
+        return action === 'declare' || action === 'amend';
     }
-    // ★★★ task-A-6：goal_contract 一个入口七个动作 —— 两个语义**相反**：
-    //   amend / append / replace / reopen / add **改契约** → 落盘；
-    //   queue / skip **不改契约**（一个只是记一条队列条目、一个只是记一句理由）→ 不落盘。
-    //   ★ 光按工具名判 ⇒ 「跳过一句闲话」也会被当成「改契约」，白落一次盘。
-    if (name === 'goal_contract') {
-        return GOAL_CONTRACT_CHANGELOG_ACTIONS.includes(String(args?.action ?? '').trim());
+    // ★★★ v5：milestone 的 add 新增一条验收承诺 ⇒ 改契约（accept / waive / list 不改）。
+    if (name === 'goal_milestone') {
+        return String(args?.action ?? '').trim() === 'add';
     }
     return true;
 }
@@ -5264,7 +5848,7 @@ export function changelogFilePathOf(pluginRoot, goalId) {
  *   所以：**内容一样 → 一个字节都不写**。
  *
  * ★ 失败绝不影响主流程：整块 try/catch，只 `logger.warn`
- *   （写不出调整记录不该让 `goal_amend` / `goal_lifecycle` 报错）。
+ *   （写不出调整记录不该让 `goal` / `goal` 报错）。
  *
  * @param {string} goalId 目标 id（= 会话 id，与 `goalIdOf` 同一口径）。
  * @param {{history?: (id: string) => Promise<any[]>}} ledger 账本（读历史用）。
@@ -5320,7 +5904,7 @@ export const objectiveOverLimitText = (contract) => {
     const objective = String(contract?.objective ?? '').trim();
     const length = Array.from(objective).length;
     if (length <= OBJECTIVE_MAX_CHARS) return '';
-    return `当前目标 ${length} 字，超过 ${OBJECTIVE_MAX_CHARS} 字上限 —— 用 goal_contract({ action: "replace", replaceText: "…" }) 压成一句话，细节挪进里程碑。`;
+    return `当前目标 ${length} 字，超过 ${OBJECTIVE_MAX_CHARS} 字上限 —— 用 goal({ action: "amend", reason: "…" }) 压成一句话，细节挪进里程碑。`;
 };
 
 
@@ -5336,7 +5920,7 @@ export const objectiveOverLimitText = (contract) => {
 //   ① **不许拦死写文件**：本段只登记 + 提示，判定层**绝不返回 deny**。
 //   ② **进程内内存**：不落盘（重启即清）；**按会话分**；会话结束即清。
 //   ③ **只登记新写的路径**：不追溯历史（这次改动之前写过的文件一律不算）。
-//   ④ **显式 claim 照旧**：`goal_contract_claim` 走的仍是 tools.js 那张登记表，
+//   ④ **显式 claim 照旧**：`goal` 走的仍是 tools.js 那张登记表，
 //      两套账互不连坐 —— 隐式表是隐式表，显式表是显式表。
 //
 // 数据形状：Map<sessionId, { sessionId, paths: Map<归一化路径, {path, at, lastAt, tool}> }>
@@ -5566,7 +6150,7 @@ export function implicitOccupationHintText({ path = '', occupants = [] } = {}) {
 }
 
 /**
- * ★★ t62：显式 claim（`goal_contract_claim`）也占着这些路径 —— 一并算进「谁占着」。
+ * ★★ t62：显式 claim（`goal`）也占着这些路径 —— 一并算进「谁占着」。
  *
  * @param {object[]} claims `readBoardClaims()` 的结果。
  * @param {{filePath?: string, cwd?: string, excludeSessionId?: string, isOtherSession?: (id: string) => boolean}} options
@@ -5887,6 +6471,155 @@ export function buildIdleInterruptedRecord(detail) {
  * @param {{ledger?: any, debts?: any, logger?: any, sessionId?: string, detail?: any}} input
  * @returns {Promise<boolean>} 写上了 ⇒ true。
  */
+/**
+ * 这条自动检查项是不是**临时物**（总纲 §3.2 的 temp-artifact 那一路）。
+ *
+ * ★ 判据：**check** 是 temp-leftover / temp-doc（0.4.0 记临时文件 / 临时文档那两项）。
+ *   其它自动检查项（git 脏 / 版本没抬 / 工具失败…）**不是**临时物 ⇒ 不记 note。
+ *
+ * @param {any} candidate 自动检查项。
+ * @returns {boolean}
+ */
+export function isTempArtifactCandidate(candidate) {
+    const check = String(candidate?.check ?? '').trim();
+    return check === 'temp-leftover' || check === 'temp-doc';
+}
+
+/**
+ * 从一句话里挑出**召回线索**（关键词）。
+ *
+ * ★ 总纲 §3.1：cue 至少一个线索；没有线索 = 永远召不回 = 白记 ⇒ 拒收。
+ *   这里给的是**关键词**：对话里提到这些词时想起这条未完结事项。
+ *
+ * ★★ 挑法（t13-O4 修）：**话题 / 实体词**，不是位置上的碎片。
+ *   以前是「去掉标点后按位置切二字窗口」⇒ 切出来的是「建失」「界情」「天我」
+ *   这种**跨词碎片**：真正的话题词（「构建」「边界」「日志」）被挤掉，
+ *   而「明天」「回头」这种**时间词**反倒当成了线索 ⇒
+ *   实测命中率只有 **57.5%**、而且「明天」一个人就误伤 **33** 次。
+ *   现在：
+ *     ① **时间词 / 虚词一律不作线索**（rules.js 的 CUE_STOP_WORDS）；
+ *     ② 优先**话题 / 实体词**（rules.js 的 CUE_TOPIC_WORDS：名词性话题）；
+ *     ③ 再加**拉丁标识符**（文件名 / 工具名）；
+ *     ④ 都挑不出 ⇒ 退回正文前 12 字（**不能是空** —— 空线索 = 白记）。
+ *
+ * @param {string} sentence 一句话。
+ * @returns {string[]} 关键词（最多 3 个；挑不出就退回整句的前 12 字）。
+ */
+export function promiseCueKeywords(sentence) {
+    const text = String(sentence ?? '').trim();
+    if (text === '') return [];
+    // ★ ① 时间词 / 虚词先抹掉（它们点了没用，还会误召回）。
+    const stripped = stripCueStopWords(text);
+    const picked = [];
+    // ★ ② 话题 / 实体词（名词性优先）+ ③ 拉丁标识符。
+    for (const one of [...topicWordsOf(stripped), ...latinWordsOf(text)]) {
+        const word = String(one ?? '').trim();
+        if (word === '') continue;
+        if (picked.includes(word)) continue;
+        picked.push(word);
+        if (picked.length >= 3) break;
+    }
+    if (picked.length > 0) return picked;
+    // ★ 挑不出来 ⇒ 退回正文前 12 字（**不能是空** —— 空线索 = 白记）。
+    //   ★ 兜底也先抹掉时间词（不然「明天再说」这种整句会变成线索）。
+    const fallback = Array.from(stripped.replace(/\s+/gu, '')).slice(0, 12).join('');
+    if (fallback !== '') return [fallback];
+    return [Array.from(text).slice(0, 12).join('')];
+}
+
+/**
+ * ★★★ v5（0.5.0）/ P2-1：**捕获一条未完结事项（note）** —— 四类来源，**全程静默**。
+ *
+ * ★ 四类来源（施工总纲 §3.2）：
+ *   · 'user-request' —— 用户要求做的（"回头再做 X"）；
+ *   · 'model-promise' —— 模型自己许下的承诺；
+ *   · 'temp-artifact' —— 临时物（临时文件 / 临时文档）；
+ *   · 'assumption'   —— 模型明说的假设。
+ * ★ **捕获静默**：这个函数**只往账本里写一条 note** ——
+ *   **不注入任何提醒**、不复述、不跨轮追问（返回值里只有 id 与是否重复，没有任何消息）。
+ * ★ 去重：同文本指纹 + 24 小时（同指纹在窗口内**不新建**，返回已有那条的 id）。
+ * ★ 去重**跨重启有效**：指纹落进账本 ⇒ 重启后仍认得出是同一条。
+ *
+ * @param {{notes: any, ledger?: any, sessionId: string, text: string, cue?: any, source?: string, anchor?: any, dedupScope?: string, logger?: any}} input
+ *   `dedupScope='source'`：判重**按本册**（用户本 / 助手本**互不判重** ——
+ *   task-126 的既有保证）；默认走 note 服务那层「按指纹 + 24h」的判重。
+ * @returns {Promise<{ok: boolean, noteId?: string, duplicate?: boolean, error?: string}>}
+ */
+export async function captureNote({ notes, ledger = null, sessionId, text, cue, source = 'user-request', anchor = null, dedupScope = '', reason = '', logger = console } = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (sid === '') {
+        logger?.warn?.('[dsh-goal-contract] 拿不到会话 id，这条未完结事项没记上（不影响别的）');
+        return { ok: false, error: 'invalid-session-id' };
+    }
+    if (!notes || typeof notes.add !== 'function') {
+        logger?.warn?.('[dsh-goal-contract] 未完结事项服务不可用，这条没记上（不影响别的）');
+        return { ok: false, error: 'notes-unavailable' };
+    }
+    // ★★★ v5（P3-3 / O2）：**按本册判重**时自己落账本。
+    //   ★ 为什么不能直接走 note 服务：它那层判重是**按指纹**的（不看 source）⇒
+    //     用户说的那句与助手说的**同一句**会被判成重复 ⇒ 助手那一本丢了
+    //     （task-126 的既有保证：两本互不判重）。
+    //   ★ 口径只有一份：规范化 / 指纹 / 判重都用 notes.js 的纯函数。
+    if (dedupScope === 'source') {
+        try {
+            const normalized = normalizeNote({ text, cue, source, anchor });
+            const at = Date.now();
+            const fingerprint = noteFingerprint(normalized.text);
+            const existing = await notes.list(sid);
+            const scoped = existing.filter((one) => String(one?.source ?? '') === source);
+            const duplicated = findDuplicateNote(scoped, fingerprint, at);
+            if (duplicated) {
+                logger?.debug?.('[dsh-goal-contract] 这条未完结事项已经记过了（' + duplicated.id + '，' + source + '）');
+                return { ok: true, noteId: duplicated.id, duplicate: true };
+            }
+            if (!ledger || typeof ledger.append !== 'function') {
+                logger?.warn?.('[dsh-goal-contract] 账本不可用，这条未完结事项没记上（不影响别的）');
+                return { ok: false, error: 'ledger-unavailable' };
+            }
+            const id = `n${String(existing.length + 1).padStart(2, '0')}-${fingerprint.slice(0, 6)}`;
+            await ledger.append({
+                goalId: sid,
+                revision: await ledger.currentRevision(sid),
+                at,
+                kind: 'note',
+                reason: `记一条未完结事项：${normalized.text}`,
+                by: 'model',
+                note: {
+                    id,
+                    event: 'add',
+                    // ★ 原话（溯源用）：账本的白名单里有 reason 这一格 ⇒ 原话跟着 note 一起落盘。
+                    reason: String(reason ?? ''),
+                    text: normalized.text,
+                    cue: normalized.cue,
+                    status: 'open',
+                    source: normalized.source,
+                    anchor: normalized.anchor,
+                    fingerprint,
+                    ttlMs: normalized.ttlMs,
+                },
+            });
+            logger?.debug?.('[dsh-goal-contract] 已捕获一条未完结事项（' + id + '，' + source + '）');
+            return { ok: true, noteId: id };
+        } catch (error) {
+            logger?.warn?.('[dsh-goal-contract] 捕获未完结事项失败（不影响别的）: ' + String(error?.message ?? error));
+            return { ok: false, error: String(error?.message ?? error) };
+        }
+    }
+    try {
+        const result = await notes.add({ sessionId: sid, text, cue, source, anchor });
+        if (result?.ok !== true) {
+            logger?.warn?.('[dsh-goal-contract] 这条未完结事项没记上（不影响别的）: ' + String(result?.error ?? '未知原因'));
+            return { ok: false, error: String(result?.error ?? 'unknown') };
+        }
+        // ★ **静默**：只记一行 debug 日志，不产出任何注入内容。
+        logger?.debug?.('[dsh-goal-contract] 已捕获一条未完结事项（' + result.noteId + '，' + source + '）');
+        return { ok: true, noteId: result.noteId, duplicate: result.duplicate === true };
+    } catch (error) {
+        logger?.warn?.('[dsh-goal-contract] 捕获未完结事项失败（不影响别的）: ' + String(error?.message ?? error));
+        return { ok: false, error: String(error?.message ?? error) };
+    }
+}
+
 export async function writeIdleInterruptAnomaly({ ledger, debts, logger = console, sessionId, detail } = {}) {
     try {
         const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
@@ -6297,6 +7030,49 @@ async function readAssistantTurnTexts(ctx, sessionId) {
     }
 }
 
+// ★★ t99：账本分片保留策略的**节流闸**——启动时清一次，不每次面板刷新都扫目录。
+//   （插件的 apply() 可能被反复调用；分片目录动辄几千个文件，每次都扫 = 白烧 IO。）
+// ★ 按**状态目录**记（不是一个全局布尔）：同一个状态目录只清一次；
+//   不同的状态目录各清各的（测试里一堆临时目录互不影响）。
+const ledgerRetentionRan = new Set();
+
+/**
+ * 账本分片保留策略：**启动时跑一次**（只保留最近 30 天）。
+ *
+ * ★ 只动 `<stateDir>/ledger/` 这一层的 `.jsonl` 分片（不递归、不碰 `ledger.json`
+ *   —— 那是迁移前的冻结快照、不碰任何其它状态文件）。
+ * ★ 删不掉的逐个跳过、不中断；删了写一行诊断（走 `appendDiagnosticLine` ⇒ 封顶写入口）。
+ *
+ * @param {string} stateDir 账本所在的状态目录。
+ * @param {{logger?: any, retentionDays?: number}} [options]
+ * @returns {object|null} 清理摘要（没跑过就返回 null）。
+ */
+export function runLedgerRetentionOnce(stateDir, { logger = console, retentionDays } = {}) {
+    const dir = String(stateDir ?? '').trim();
+    if (dir === '') return null;
+    // ★ 节流：同一个状态目录只清一次（apply() 再被调用也不重扫目录）。
+    if (ledgerRetentionRan.has(dir)) return null;
+    ledgerRetentionRan.add(dir);
+    const shardDir = path.join(dir, 'ledger');
+    try {
+        return pruneLedgerShards(shardDir, {
+            logger,
+            // ★ 保留天数可配置（默认 30 = 用户拍板的值）；不传就用默认值。
+            ...(Number.isFinite(Number(retentionDays)) && Number(retentionDays) > 0
+                ? { retentionDays: Number(retentionDays) }
+                : {}),
+            // ★ 诊断走**现有封顶写入口**（appendDiagnosticLine → appendBoundedLine）——
+            //   本仓追加型日志的唯一写入口，不新增裸写。
+            writeDiagnostic: (line) => {
+                appendDiagnosticLine(applyErrorLogPath(dir), `[${new Date().toISOString()}] ${line}`);
+            },
+        });
+    } catch (error) {
+        logger?.warn?.(`[${name}] 账本分片清理失败（不影响本轮）: ${error?.message ?? error}`);
+        return null;
+    }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -6309,6 +7085,12 @@ export function apply(ctx, config = {}) {
     ? plain.stateDir.trim()
     : '';
   const diagnosticDir = explicitStateDir !== '' ? explicitStateDir : defaultDiagnosticDir();
+  // ★★★ t62：**探针的日志目录跟着 stateDir 走**（以前 projection.js 里写死
+  //   `C:/Users/Administrator/.dsh/storages/dsh-goal-contract` —— 换个用户/换个
+  //   stateDir 就写不进去，还把某个人的家目录焊进了代码）。
+  //   ★ 这里是全文件里**唯一**知道「默认 stateDir 长什么样」的地方，所以只能在这儿配。
+  //   ★ 顺带把 stderr 调试开关也定下来（默认关：探针只写文件，不挤宿主 stderr）。
+  configureProjProbe({ stateDir: diagnosticDir });
 
   // ── ★★ 事件驱动（2026-12-02）：注册投影 + 造状态发布器 ────────────────────
   //
@@ -6460,6 +7242,10 @@ export function apply(ctx, config = {}) {
     //   ⇒ 被 publisher 的 catch 吃掉 ⇒ 状态永远发不出去（read-failed）。
     //   task-85 那次只搬走了声明（块作用域的坑），**回填那一行没写**。
     goalContractLedger = ledger;
+
+    // ★★ t99：账本分片**保留策略**（用户拍板：只保留最近 30 天）——
+    //   启动时清一次（节流：apply() 再被调用也不重扫），只动 `<stateDir>/ledger/` 这一层的 `.jsonl`。
+    runLedgerRetentionOnce(ledgerStateDir, { logger });
 
     // ══════════════════════════════════════════════════════════════════════════
     // ── ★★★ t31：新检测器（sentinel）的**接线**（施工总纲 §5.2 / §6.3 / §7 / §8）
@@ -6873,9 +7659,10 @@ export function apply(ctx, config = {}) {
      * ★★ t84（F4）：**账本读有上限**（{@link SENTINEL_LEDGER_READ_TIMEOUT_MS}）——
      *   真机上老账本读起来可能很慢，而**审计必须在这一轮里落盘**
      *   （不许出现「账本已写、审计长期缺失」）⇒ 等不到就用上一轮的缓存，审计照写。
-     *   ★ 写审计的**时序**（离线对齐用）：审计行在 `agent/turn-stopping` 里**同步追加**
-     *   （`appendFileSync`，不排队、不批量），行的 `at` = **回合结束时刻**
-     *   ⇒ 按 `at` 对齐回合（不按文件末尾）。
+     *   ★ 写审计的**时序**（离线对齐用）：审计行在 `agent/turn-stopping` 里追加，
+     *   行的 `at` = **回合结束时刻** ⇒ 按 `at` 对齐回合（不按文件末尾）。
+     *   ★ t79：审计改成异步写 ⇒ 回合收尾处显式 `await runtime.flushAudit?.()`，
+     *   保证「回合收尾时审计已在盘上」（否则离线回放按 `at` 对齐会读不到这一行）。
      *
      * @param {any} payload 宿主事件负载。
      * @param {string} sessionId 会话 id。
@@ -6918,7 +7705,11 @@ export function apply(ctx, config = {}) {
         const text = String(decision.text ?? '').trim();
         if (decision.injected === true && text !== '') {
           // ④ 记下来，下一个 pre-step 注入（与老哨兵「上一轮判完、下一轮开头念」同一时序）。
-          sentinelNoticePending.set(sessionId, text);
+          // ★★ t41（t19 审查 F2 / F6）：**连 kind 一起记** ——
+          //   「这一轮没处理用户说的话」（kind=message）与「你空转了」（kind=idle）
+          //   语义完全不同 ⇒ 审计里必须分两类（unhandled-message / detector-notice），
+          //   开关也才关得掉其中一类。以前只记文本 ⇒ 审计里只能借用别人的类名。
+          sentinelNoticePending.set(sessionId, { text, kind: String(decision.kind ?? '') });
           logger.info?.(`[${name}] 新检测器要注入一条提醒（kind=${String(decision.kind ?? '')}，下一个模型步注入）`);
         } else {
           sentinelNoticePending.delete(sessionId);
@@ -6984,62 +7775,15 @@ export function apply(ctx, config = {}) {
     // ★★ t33：无契约会话**动过手**的标记（sessionId → true）。
     //   由 tools/pre-execute 置位（只读命令不置位），由 pre-step 消费（注入一次提醒）。
     const noGoalWork = new Map();
-    // ★★ 首句引导：**已经提醒过**的会话（sessionId → true）。
-    //   语义与 noGoalWork 同款（进程内会话态，不落盘）：同一会话只说一次，
-    //   说第二遍就是噪音 —— 模型对重复的流程提示会形成免疫力，效果反而更差。
-    const firstGuideSessions = new Map();
-    // ★★ 2026-11-25（用户报障「目标做完了、又提一堆新需求，却什么提示都没有」）：
-    //   去重键用 userTurnMark（同一回合内不变、用户再发话才变）——pre-step 每个模型步都跑，
-    //   不去重就是每步念一遍。
-    const completedGoalSeen = new Map();
-    // ★★ 汇报格式提醒：**已经提醒过**的回合（sessionId → 那一轮的标识）。
-    //   语义与 firstGuideSessions 同款（进程内会话态，不落盘），但去重键不是「会话」：
-    //   pre-step **每个模型步**都跑一次，同一轮会跑好几次 —— 用「用户这一轮说了什么」的
-    //   稳定标识（userTurnMark）当键：同一轮内不变，用户再发一句话才会变
-    //   → 于是「一轮只说一句」，用户换话再问时又能再说一次。
-    const reportFormatMarks = new Map();
-    // ★★ 0.2.2：检测器权限短唤起的**回合级去重**（sessionId → 那个回合的标识）。
-    //   语义与 reportFormatMarks 同款：进程内会话态、不落盘；
-    //   去重键用 userTurnMark（同一回合内不变、用户再发话才变）——
-    //   pre-step 每个模型步都跑一次，不去重就是每个模型步念一遍（刷屏）。
-    const detectorTipMarks = new Map();
-    // ★★ T36：goal_ask 短唤起的**轮次级去重**（sessionId → 这一轮念过的标识）。
-    //   语义与 detectorTipMarks 同款（进程内会话态、不落盘）：同一轮只念一次，换轮才再念 ——
-    //   pre-step 每个模型步都跑一次，不去重就是每个模型步念一遍（刷屏）。
-    //   ★ **分两个桶**：用户回合（真人那句话的标识）与自动续跑轮（宿主注入块里的轮号）
-    //     各记一个「上一轮」——共用一个键的话，人类回合与自动轮交替时会把键顶掉，
-    //     同一个用户回合会被念第二遍。
-    const goalAskTipTurnMarks = new Map();
-    const goalAskTipRoundMarks = new Map();
-    // ★★ 第二层（模型自己申报用户承诺）的**每用户回合去重**（sessionId → 那个回合的标识）。
-    //   语义与 detectorTipMarks 同款（进程内会话态、不落盘）：同一回合只念一次、换回合才再念 ——
-    //   pre-step 每个模型步都跑一次，不去重就是每个模型步念一遍（刷屏）。
-    //   去重键用 routeMark（= userTurnMark）：同一回合内不变、用户再发一句话才会变。
-    const promiseDeclareTipMarks = new Map();
-    /**
-     * 汇报格式提醒的**一句话**（有契约 + 人类回合时注入）。
-     *
-     * ★ 为什么要有：进度该长什么样，**写进提示**才稳 —— 靠模型自觉，
-     *   真机上每次汇报的形状都不一样（用户看到的是一段流水账，看不出做到哪一步）。
-     * ★ 口径：**只讲做法，不讲后果**（同首句引导的口径 ②）：
-     *   不写「必须」「否则拒绝」这类威胁句式 —— 那只会让模型敷衍地摆个空表格应付。
-     * @returns {string} 一行短提示（≤ 130 码点）。
-     *   ★ 为什么把上限从 45 字放宽到 90 字、再到 130 字：这一句现在要装**三件事**
-     *     （表格 / 做完一条里程碑就用 goal_accept 勾上 / 用户提新要求时先判
-     *     「并入现有目标」还是「排队」）—— 三件事挤不进 90 字。
-     *   ★「目标压短」不在这里每轮念 —— 那条只在建目标时讲一次（见 firstGoalGuideText）；
-     *     已经在目标上、只是超过 100 字时，才由下面的 objectiveOverLimitText 补一句
-     *     （用户 2026-11-15 定稿口径）。
-     *   ★ 为什么第三条放在这里（而不是首句引导）：这一句是**有契约时每个用户回合
-     *     都会出现**的那一条通道 —— 「用户提新要求时先判并入还是排队」这种规矩，
-     *     只有跟着每回合的提醒念，模型才会在开工前先判一次；挂到一次性的首句引导上，
-     *     模型早就忘了（这就是 2026-11-15 那个 bug 的成因：用户提了 4 条针对现有目标的
-     *     修补要求，模型一条里程碑都没加，直接开工改代码，把要求丢了）。
-     *   ★ 为什么写「排队」而不是「进队列」：另一处用例（test/turn-end-tip.test.mjs:33）
-     *     用 `/队列|新想法/` 这种**按正文形状**的宽松过滤去挑「回合末提醒」——
-     *     这句每回合都念的提示一旦出现「队列」二字，就会被当成回合末提醒，
-     *     把那条用例的条数数多。措辞避开「队列」二字，两边用例都不用动。
-     */
+    // ★★ t41（t19 审查 F4）：`firstGuideSessions` 原来只被一段**条件恒假**的注入写过
+    //   （`firstGoalTip` 永远是空串），那段已在 P3-3 里按 §5.1 #14 整体删除 ⇒ 这个 Map 删掉。
+    //   ★ 保留 `noGoalWork`：它仍是「动手那一刻」的判据（noGoalTip 删除后它由回收站式清理使用）。
+    // ★★ t41（t19 审查 F4 / AC4）：下面这几个 Map（已完成目标去重 / 汇报格式去重 / 检测器提示去重 /
+    //   ask 短唤起去重 / 承诺申报去重）在 P3-3 删掉那几条**每回合固定注入**之后
+    //   （施工总纲 §5.1 #5 / #6 / #7 / #14）**再没人写、也没人读** ⇒ 死常量，整段删掉。
+    //   ★ 保留 `noGoalWork` / `turnEndTips` / `routeHandledKeys` / `settledRoutes`：它们仍是活路径。
+    // ★★ t41（t19 审查 F4 / AC4）：上面这段 JSDoc 原本挂在「汇报格式提醒」那个函数上，
+    //   那个函数在 P3-3 删掉「汇报格式」注入（§5.1 #4）时就一并没了 ⇒ 这段 JSDoc 成了孤儿，删掉。
     // ★★ R3：**已经处理过**的那些话（会话 → 它们的 key 集合）。
     //   为什么要有：轮末触发会对**同一句**再 arm 一次 → 下一轮结算时留下一条
     //   「模型没有处理这句话」的兜底记录 —— 而模型**明明处理过了**。
@@ -7051,7 +7795,7 @@ export function apply(ctx, config = {}) {
     //   后者该告诉它「去队列里看」，否则那句话无处可去（模型卡死）。
     const settledRoutes = new Map();
     // ★★ 回合末提醒：**上一轮真的结算了一条新想法**的会话（sessionId → 结算时刻）。
-    //   语义与 reportFormatMarks 同款（进程内会话态，不落盘）：
+    //   语义与上面那批**进程内会话态 Map** 同款（不落盘）：
     //   轮末把待处理路由结算掉之后**置位**，下一轮 pre-step **消费一次**就清掉
     //   → 「一次一条、同轮不重复」；
     //   没有路由被结算 → **不置位**（不能变成每轮必响的噪音）。
@@ -7104,18 +7848,8 @@ export function apply(ctx, config = {}) {
      * 没有进度可汇报的回合（只是在调方向 / 确认事情）一个字都不注入。
      */
     const goalUpdateTips = new Set();
-    /**
-     * 回合末提醒的**一句话**（上一轮真的结算了一条新想法时，注入下一轮）。
-     *
-     * ★ 口径：**只讲做法，不讲后果**（同本文件其它注入文案的「口径 ②」）：
-     *   不写「必须」「否则拒绝」「不建就」这类威胁句式 —— 那只会让模型敷衍一句应付。
-     * ★ #85 新语义：这条新想法**不再**是「下次汇报时提一句」的小事 ——
-     *   它已经**记入未完结事项**，等主目标完成后**逐项裁决**（能并入里程碑的并入，
-     *   不能的再建新目标）。文案必须把这层意思说出来，否则模型只会口头答应、
-     *   照样把它当成「提一句就完了」。
-     * @returns {string} 一行短提示（≤ 60 码点）。
-     */
-    const turnEndTip = () => '上一轮的新想法已记入未完结事项；主目标完成后逐项裁决——能并入里程碑的并入，不能的再建新目标。';
+    // ★★ t41（t19 审查 F4 / AC4）：`turnEndTip`（回合末提醒的那句话）在 P3-3 删掉
+    //   「回合末提醒」这条注入之后**再没人用** ⇒ 死常量，删掉（施工总纲 §5.1 #12）。
 
     /**
      * 这一轮的**身份**（同一轮里是同一个 → 下一模型步不算换轮）。
@@ -7515,13 +8249,9 @@ export function apply(ctx, config = {}) {
     const routeGateDecision = async (execution) => {
         const tool = String(execution?.name ?? execution?.tool ?? '').trim();
         // ★ 出口本身永不拦（拦了就是死锁：模型没有别的路可走）。
-        // ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**也是出口 ——
+        // ★★★ task-A-6：合并后的对外入口 `goal` 的**六个路由动作**也是出口 ——
         //   闸说有路由、出口却调不动 ⇒ 「有闸无出口」的死锁。
-        //   ★ amend **不在**出口里 → 它照常被拦（改账本的动作，与老 goal_amend 同一口径）。
-        if (tool === 'goal_contract') {
-            const contractAction = String(argsOfExecution(execution)?.action ?? '').trim();
-            if (GOAL_CONTRACT_ROUTE_ACTIONS.includes(contractAction)) return null;
-        }
+        //   ★ amend **不在**出口里 → 它照常被拦（改账本的动作，与老 goal 同一口径）。
         const sessionId = sessionIdOf(execution);
         // ★★ R4 **安全阀**：取不到会话 id → **降级放行**（照 RULE_NO_CONTRACT_DEGRADED 的思路：
         //   拿不准时放行，绝不把模型锁死）。
@@ -7542,7 +8272,7 @@ export function apply(ctx, config = {}) {
         //   `create_goal({objective})` 在分类器那边被拦、却能从这条常驻闸溜过去。
         //   ★ 不用 `tool.startsWith(...)` 猜前缀 —— 精确名单对得上才算（换第三方工具不会误伤）。
         if (isNativeGoalTool(tool) && nativeGoalRewritesObjective(argsOfExecution(execution))) {
-            // ★ 有没有契约 → 决定文案指向 goal_amend（有契约）还是 goal_lifecycle（无契约）。
+            // ★ 有没有契约 → 决定文案指向 goal（有契约）还是 goal（无契约）。
             let hasContract = false;
             try {
                 hasContract = Boolean(await ledger.read(sessionId));
@@ -7897,7 +8627,7 @@ export function apply(ctx, config = {}) {
       }
     };
     // ★ 契约写进账本后**同步**更新守卫用的内存快照。
-    //   以前只有异步的 refreshContract 会更新它 → goal_lifecycle 返回时快照还是旧的
+    //   以前只有异步的 refreshContract 会更新它 → goal 返回时快照还是旧的
     //   → **紧接着的下一个动作仍被判「没有契约」被拦下**（真机实测：声明成功
     //   revision 1 之后，下一个写操作仍被 no-contract 拦）。
     //   第三个参数是整条账本记录：修订号与时刻从它上面取（currentContractOf 要报）。
@@ -7974,7 +8704,7 @@ export function apply(ctx, config = {}) {
     // ★ ★ 会话判定必须问**宿主**，不能问本插件自己的临时记忆（2026-11-05 真机修复）：
     //   以前这里是 `service.sessions.has(sessionId)` —— 一张**本进程内存里的 Map**，
     //   唯一写入点是上面的 onContractChanged（声明契约时）。于是**每次 DSH 重启后
-    //   这张表是空的**，直到本进程里再调用一次 goal_lifecycle → 状态路由一律
+    //   这张表是空的**，直到本进程里再调用一次 goal → 状态路由一律
     //   403 session-not-current → 「目标」页签空白 + 按钮「⚠ 无法同步」，**每次重启必坏**。
     //   现在三条里**任一条成立**就算认识：
     //     ① 宿主真实会话表（懒解析：agents 服务可能晚于本插件注册 —— 真机缺陷 D）；
@@ -8092,12 +8822,22 @@ export function apply(ctx, config = {}) {
         const entries = readPendingEntries(id, agent?.session ?? null);
         // ③ 造消息 → steer（**只走这一条路**，不再走引导文案注入）。
         //   ★ 真正的发送逻辑在 answer-steer.js 的 deliverAnswer 里（可单测、绝不抛）。
-        return deliverAnswer({
+        const delivered = await deliverAnswer({
             agent,
             pending: entries,
             callId: targetCallId,
             answers,
         });
+        // ★★★ v5（0.5.0）/ P3-2（t28 提醒）：**用户在插件自己的 ask 卡上回答了 = 用户动作**。
+        //   ★ 这条接线是「改范围/验收」批准流程能走通的关键：
+        //     amend 被拒 → goal_ask(action:"ask") 把要改什么挂给用户 → 用户**点卡**回答（不必打字）
+        //     → 这里把这次回答记成「用户说过话」→ 重试 amend 才认这次批准。
+        //   ★ 官方 ask_user_question 的卡**不算**：它不经过这条路径（那张卡是模型自己写的文案）。
+        //   ★ 答不上来（失败/过期）不记 —— 没发生的动作不能算「用户说了话」。
+        if (delivered && delivered.ok === true) {
+            try { USER_SPOKE_AT.set(id, Date.now()); } catch (error) { logger?.debug?.('[' + name + '] 记用户发言失败（不影响这次回答）: ' + (error?.message ?? error)); }
+        }
+        return delivered;
     };
 
     // ── 会话来源信息（主代理 / 子代理 / 归属） ─────────────────────────────────
@@ -8635,7 +9375,20 @@ export function apply(ctx, config = {}) {
     // 目标修订时按 30 分钟窗口关联 —— 有卡 → 条目带 userApproved，
     // 没卡 → 条目带 missingCard。**两种都只标记，不拦截。**
     const questionCards = service.questionCards;
-    const recordQuestionCard = (goalId, question, evidence = '') => {
+    /**
+     * 记一条「问句弹过」（**系统能证明的那一半事实**：弹过 + 题面 + 时刻）。
+     *
+     * ★ t133：`tool` 变成参数 —— 官方问句卡（`ask_user_question`）与插件自己的
+     *   `goal_ask` 走**同一份**问句记录：批准凭据里的「问的是什么」要能查到
+     *   用户当时真被问的那句话（以前只有官方卡留记录 ⇒ 走 goal_ask 放行时
+     *   凭据里只剩占位字「未记录问题（原因：…）」）。
+     *
+     * @param {string} goalId 会话 id。
+     * @param {string} question 问题原文（短摘要，给判定记录与面板显示）。
+     * @param {string} [evidence] 完整原文（闸核对「卡里写清了要改什么」用）。
+     * @param {string} [tool] 记录用的工具名（默认官方问句卡）。
+     */
+    const recordQuestionCard = (goalId, question, evidence = '', tool = QUESTION_CARD_TOOL_NAME) => {
       const at = Date.now();
       const list = questionCards.get(goalId) ?? [];
       // ★ task-9：多存一份**完整原文**（evidence）—— 闸要核对「那张卡里写清了要作废什么」，
@@ -8645,7 +9398,7 @@ export function apply(ctx, config = {}) {
       questionCards.set(goalId, list.slice(-20));
       writeGuardDecision(diagnosticDir, {
         goalId,
-        tool: QUESTION_CARD_TOOL_NAME,
+        tool: String(tool ?? QUESTION_CARD_TOOL_NAME),
         decision: DECISION_QUESTION_CARD_SHOWN,
         question,
         reason: '模型弹了问句卡（系统只证明「卡弹过 + 问题原文 + 时刻」；'
@@ -8684,7 +9437,7 @@ export function apply(ctx, config = {}) {
     const onApprovalMissing = ({ goalId, at, entry }) => {
       writeGuardDecision(diagnosticDir, {
         goalId,
-        tool: 'goal_contract',
+        tool: 'goal_lifecycle',
         decision: DECISION_AMEND_WITHOUT_CARD,
         revision: Number(entry?.revision ?? 0),
         reason: '目标（objective）被改了，但 30 分钟窗口内没有问句卡记录 —— '
@@ -8794,6 +9547,175 @@ export function apply(ctx, config = {}) {
     const debts = createDebtService({ ledger, logger });
     // ★ 服务面上暴露欠账服务（别的插件 / 面板可以问「这个会话还欠着什么」）。
     service.debts = debts;
+    // ★★★ v5（0.5.0）/ P2-1：**未完结事项服务（note）** —— 一条 note，不分类型。
+    //   ★ 服务面上也暴露（面板 / 别的插件可以问「这个会话还有哪些没完结的小事」）。
+    //   ★ 捕获走 {@link captureNote}：**静默**（只写账本，不注入任何提醒）。
+    const notes = createNoteService({ ledger, debts, logger });
+    service.notes = notes;
+    // ★★★ v5（0.5.0）/ P3-2：把**插件自己的回答路径**挂到服务面上。
+    //   ★ 为什么挂出来：用户在 ask 卡上回答后，这条路径必须能被调用方（面板 / 用例）
+    //     走通 —— 它同时负责「把这次回答记成用户动作」（见 answerGoalQuestion 里的
+    //     USER_SPOKE_AT 写入），批准流程（amend 被拒 → ask → 重试）靠它闭环。
+    service.answerGoalQuestion = answerGoalQuestion;
+    // ── ★★ v5（0.5.0）/ P2-2：按线索召回（**触发点全在这一段**）─────────────
+    //
+    // ★ 口径在 rules.js（纯函数），这里只做三件事：
+    //   ① 触发：五个事件（里程碑状态变化 / 改到匹配文件 / 用户提关键词 / 到点 / 收尾）；
+    //   ② 去重：surfaced **只从账本读**（note 事件，append-only）⇒ 跨重启也认得出「提过了」；
+    //   ③ 注入：**事件发生时登记**，下一个 pre-step 插一次（不是每轮提醒）。
+    //
+    // ★ **没有线索命中 = 零注入**（一条都不插）。
+    /** 会话 → 待注入的召回文案（事件发生时登记；下一个 pre-step 注入一次）。 */
+    const pendingRecallLines = new Map();
+    /** 会话 → 「该给收尾清单了」标记（工具 complete 成功后置位；下一个 pre-step 注入一次）。 */
+    const closingListPending = new Map();
+    /** 会话 → 上一次见到的「当前里程碑 id」（里程碑状态变化 ⇒ 召回）。 */
+    const lastRecallMilestone = new Map();
+    /**
+     * ~~本进程**已经召回过**的记录（会话 → `<goalId>:<noteId>` → 记录数组）~~
+     *
+     * ★★ v5（0.5.0）/ P2-1（t30 交接）：**这份内存缓存已删** ——
+     *   surfaced 的**唯一真相 = 账本里的 note 事件**（append-only）。
+     *   账本载荷白名单放行 surfaced 之后，召回那一路已经能**写进账本并读回来**
+     *   （见 {@link runNoteRecall}）⇒ 不再需要第二份内存副本
+     *   （两份真相 = 一会儿说「提过 3 次」、一会儿说「提过 1 次」，没法查）。
+     */
+    /**
+     * 读召回设置（容错：读不出来 ⇒ 默认；**默认关**到点召回）。
+     *
+     * @returns {{due: {enabled: boolean, intervalMs: number}}}
+     */
+    const readRecallSettings = () => {
+        try {
+            return readNoteRecallState(noteRecallPath(diagnosticDir), { logger });
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-contract] 召回设置读不出来（按默认处理）: ${error?.message ?? error}`);
+            return { due: { enabled: false, intervalMs: 60000 } };
+        }
+    };
+    /**
+     * 召回一次（**按线索**）：算出该提的 note，把「召回过」**写进账本**（append-only），
+     * 并**登记**待注入文案。
+     *
+     * ★ fail-open：任何一步出错都按「没有召回」处理（绝不连累这一轮）。
+     *
+     * @param {{sessionId: string, event?: any, turn?: number, closing?: boolean}} input
+     * @returns {Promise<Array<{noteId: string, text: string, cue: string}>>} 这次提的 note。
+     */
+    const runNoteRecall = async ({ sessionId, event = {}, turn = 0, closing = false } = {}) => {
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (sid === '') return [];
+        try {
+            const list = typeof notes.list === 'function' ? await notes.list(sid) : [];
+            const history = typeof ledger.history === 'function' ? await ledger.history(sid) : [];
+            // ★ surfaced 的**唯一真相** = 账本里的 note 事件（append-only）。
+            //   ★ **不再有第二份内存副本**（t30：账本能读回来了 ⇒ 内存缓存已删）。
+            //
+            // ★★★ t114：**surfaced 只算一次**（t109 实锤：同一件事只召 2 次，规格是 3 次）。
+            //   根因：`notes.list()` 读的是 `notesFromEntries` —— 它**已经**把 surfaced
+            //   随账本的 note 事件流归约出来了；而 `recallSurfacedOf(history)` 读的是
+            //   **同一批事件**。两个都贴 ⇒ 计数翻倍（2 次召回被数成 4 次）
+            //   ⇒ 提前撞上 notes.js「最多 3 次」那道墙 ⇒ 第 3 次召回被挡掉。
+            //   ⇒ 只给**端口没带 surfaced** 的 note（老端口 / 测试桩）补那份，
+            //     带了的一个字段都不动（否则就是「两份真相」，口径漂移）。
+            let surfaced = recallSurfacedOf(history, sid);
+            const fillOnly = {};
+            for (const note of list) {
+                const own = Array.isArray(note?.surfaced) ? note.surfaced : [];
+                if (own.length > 0) continue;
+                const key = `${sid}:${String(note?.id ?? '')}`;
+                const persisted = surfaced[key];
+                if (Array.isArray(persisted) && persisted.length > 0) fillOnly[key] = persisted;
+            }
+            const withSurfaced = Object.keys(fillOnly).length > 0
+                ? attachRecallSurfaced(list, fillOnly, sid)
+                : list;
+            const hits = closing
+                ? recallClosingSummary({ notes: withSurfaced, turn }).hits
+                : recallNotesForEvent({ notes: withSurfaced, event, turn, at: Date.now() });
+            // ★ **没有线索命中 = 零注入**（不写任何东西）。
+            if (hits.length === 0) return [];
+            const at = Date.now();
+            // ★ 把「召回过」**写进账本**（note 的 surface 事件）——
+            //   面板的「召回记录」也是从这批事件归约出来的（真相只有一份）。
+            for (const hit of hits) {
+                const note = withSurfaced.find((one) => String(one?.id ?? '') === hit.noteId);
+                const payload = buildRecallSurfaceEvent(note, { cue: hit.cue, turn, at });
+                if (!payload) continue;
+                try {
+                    await ledger.append({
+                        goalId: sid,
+                        revision: await ledger.currentRevision(sid),
+                        at,
+                        kind: 'note',
+                        reason: `召回：${hit.noteId}（线索 ${hit.cue}）`,
+                        by: 'model',
+                        note: payload,
+                    });
+                } catch (error) {
+                    logger?.warn?.(`[dsh-goal-contract] 召回留痕写不进账本（不影响召回）: ${error?.message ?? error}`);
+                }
+            }
+            // ★ 登记待注入文案（下一个 pre-step 插一次 ⇒ **不是每轮提醒**）。
+            //
+            // ★★★ t114：**含编号前缀**也要 ≤`NOTE_RECALL_ITEM_MAX`（80）字。
+            //   以前正文单独截到 80（`clipRecallText`），`formatRecallLines` 再拼上
+            //   「①「…」」3 个字 ⇒ 一条 83 字，超了「每条 ≤80」的规格（t109 实测）。
+            //   ⇒ 这里按 `formatRecallLines` **同一套前缀**算预算，只把正文收到
+            //     「80 - 前缀长度」，整体就落在 80 以内。
+            //   ★ 前缀口径必须与 rules.js 的 `formatRecallLines` 一致：
+            //     ①…⑩ 是 1 个字；第 11 条起是 `N.`（位数会变）⇒ 按实际长度算，不写死。
+            const recallMarks = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
+            const fittedHits = hits.map((hit, index) => {
+                const mark = recallMarks[index] ?? `${index + 1}.`;
+                // 2 = 前缀外面那对「」；剩下才是正文的预算。
+                const budget = NOTE_RECALL_ITEM_MAX - Array.from(String(mark)).length - 2;
+                const points = Array.from(String(hit?.text ?? ''));
+                if (points.length <= budget) return hit;
+                // 截断口径与 `clipRecallText` 一致：切到 budget-1 再补一个「…」（总数仍是 budget）。
+                return { ...hit, text: `${points.slice(0, Math.max(0, budget - 1)).join('')}…` };
+            });
+            const text = formatRecallLines(fittedHits);
+            if (text !== '') {
+                pendingRecallLines.set(sid, [...(pendingRecallLines.get(sid) ?? []), text]);
+            }
+            logger?.info?.(`[dsh-goal-contract] 召回 ${hits.length} 条未完结事项（线索命中）`);
+            return hits;
+        } catch (error) {
+            logger?.warn?.(`[dsh-goal-contract] 召回失败（不影响这一轮）: ${error?.message ?? error}`);
+            return [];
+        }
+    };
+    /**
+     * 这个会话**当前在做**哪条里程碑（第一个没做完的；全做完了就是空串）。
+     *
+     * ★ 里程碑状态变化 ⇒ 召回（施工总纲 §3.3 的第 1 个事件）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {Promise<string>} 里程碑 id（没有就是空串）。
+     */
+    const currentMilestoneIdOf = async (sessionId) => {
+        try {
+            const contract = await ledger.read(sessionId);
+            if (!contract) return '';
+            const milestones = contractMilestones(contract);
+            if (milestones.length === 0) return '';
+            const history = typeof ledger.history === 'function' ? await ledger.history(sessionId) : [];
+            const state = reduceAcceptanceState(history, contract.acceptance);
+            const items = Array.isArray(state?.items) ? state.items : [];
+            for (let i = 0; i < milestones.length; i += 1) {
+                const item = items[i];
+                const leaves = Array.isArray(item?.milestones) ? item.milestones : [];
+                const done = item?.checked === true
+                    || (leaves.length > 0 && leaves.every((one) => one?.checked === true));
+                if (!done) return String(milestones[i]?.id ?? '');
+            }
+            return '';
+        } catch (error) {
+            logger?.debug?.(`[dsh-goal-contract] 读当前里程碑失败（不影响召回）: ${error?.message ?? error}`);
+            return '';
+        }
+    };
     /** 本会话写过的路径（会话 id → 路径集合）。 */
     const sessionWrites = new Map();
 /**
@@ -8889,7 +9811,7 @@ const actionLandedAt = new Map();
     //   它要被上一个闭包（目标变更闸）读到。2026-11-06 曾误把它写在
     //   `ctx.on('agent/inbox/claimed', …)` 那个内层 try 里，结果闸一走到豁免分支就
     //   抛 `ReferenceError: agentDrivenSessions is not defined`，
-    //   反而把成员会话和主会话的 goal_amend 一起锁死（bug 优先于 feature）。
+    //   反而把成员会话和主会话的 goal 一起锁死（bug 优先于 feature）。
     //   教训：跨 handler 共享的台账一律提到函数体顶层；放内层块 = 只有那个块看得见。
     const agentDrivenSessions = new Set();
     /** 会话 → 用户已点头的目标变更授权（一次一用，带 TTL）。 */
@@ -8898,7 +9820,7 @@ const actionLandedAt = new Map();
     const pendingGoalChanges = new Map();
     // ★ 降级检查自己「问过」的时刻（与面板那张待点头卡分开，免得覆盖卡上的目标陈述）。
     const downgradeAskedAt = new Map();
-    // ★★ F-R1（2026-11-11 t3）：面板那张「允许改这一版」被**用掉**的时刻。
+    // ★★ F-R1（2026-11-11 t3）：那条「点头许可」被**用掉**的时刻。
     //   ★ 为什么单独一张表：闸把授权用掉之后，工具层的降级闸（tools.js 的
     //     resolveDowngradeApproval）也要认这份许可 —— 否则用户点了面板还是过不了
     //     降级闸 = 白点。**一次一用**：闸的下一次调用会清掉它。
@@ -8957,7 +9879,8 @@ const actionLandedAt = new Map();
                     text: messageTextOf(message).slice(0, 60),
                 })),
             };
-            fs.appendFileSync(path.join(diagnosticDir, 'ackgate-samples.jsonl'), JSON.stringify(record) + '\n', 'utf8');
+            // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转），不再同步无限追加。
+            appendDiagnosticLine(path.join(diagnosticDir, 'ackgate-samples.jsonl'), JSON.stringify(record));
             // ★★ t35：**采样也进账本**（只记摘要，不落原文）——
             //   以前 capture-sample 只挂在 kind 白名单里，全仓没有一处真的 append，
             //   于是这一维**永远不会有真实数据**（空壳维度）。
@@ -9042,7 +9965,7 @@ const debtSummaryReminded = new Map();
  *
  * 为什么要有它：用户原话「记录得非常没意义」—— 以前是「抓到就记账」，噪音直接进账本。
  * 现在改成**先提醒、后落账**：命中但没全过闸的候选只进这个内存队列，下一轮
- * pre-step 注入一句「疑似承诺（未入账）……如属实请用 goal_owe 记录，不实请忽略」。
+ * pre-step 注入一句「疑似承诺（未入账）……如属实请用 note 记录，不实请忽略」。
  *
  * ★ 三条硬约束（用户批准的方案）：
  *   1. **不写账本**：待确认区只在内存里，不新增任何 kind（避免 schema 漂移）；
@@ -9863,14 +10786,14 @@ const rememberAction = (sessionId, execution) => {
         onApprovalMissing,
         // ★★★ t65：**真的把降级许可查询注入进来**。以前它有形参、却从来没被传 —— 于是
         //   `approved` 恒真，这道「降级必须人类许可」的闸一次都没拦过（用户 2026-11-09 的明令形同虚设）。
-        //   语义与 `goal_accept` 的 byUser 同一套口径：**本会话 10 分钟内用户本人真的发过话**。
+        //   语义与 `milestone` 的 byUser 同一套口径：**本会话 10 分钟内用户本人真的发过话**。
         //   时间源复用 `userSpokeAt`（t64 起只有真实用户输入会写它，模型伪造不了）。
-        downgradeApproved: async ({ goalId: targetGoalId, sessionId: targetSessionId, objective: reqObjective } = {}) => {
+        downgradeApproved: async ({ goalId: targetGoalId, sessionId: targetSessionId, objective: reqObjective, targets: reqTargets } = {}) => {
           // ★ 两张表都是按**会话 id** 记的（谁问过 / 谁说过话）；工具层传下来的是 goalId。
           //   以前这里只拿 goalId 去查，永远查不到 → 「用户点头后放行」这条路一次都没通过。
           const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
           if (target === '') return false;
-          // ★ 面板刚点过「允许改这一版」→ 这次调用直接放行（许可一次一用，用掉即失效）。
+          // ★ 点头许可刚被用过 → 这次调用直接放行（许可一次一用，用掉即失效）。
           //   以前这条只在目标变更闸里被消费，工具层的降级检查看不到 → 用户点了也白点。
           {
             const allowance = goalChangeAllowances.get(target) ?? null;
@@ -9882,29 +10805,43 @@ const rememberAction = (sessionId, execution) => {
             }
           }
           // ★★ F-R1（2026-11-11 t3）：许可必须**由本次请求引起**，不是「用户 10 分钟内说过话」。
-          //   ① 面板那张「允许改这一版」刚被这一次调用用掉 → 许可（一次一用，用掉即失效）。
+          //   ① 那条点头许可刚被这一次调用用掉 → 许可（一次一用，用掉即失效）。
           //   ② 用户是在**闸问过之后**才说话 → 他在回应闸 → 许可。
           //      只是**之前**说过话 → **不算**许可（那正是 F-R1 那个「许可恒真」的洞：
           //      模型恰恰只能在用户说话那一轮声明契约，于是这个许可几乎恒真）。
           // ★★ t5（F-T4）：这张「待点头」的卡有**寿命** —— 过期就不算许可了
           //   （以前它回合末也不清 → 用户几小时后的任何一句新话都算一次许可 =
           //    窗口从「10 分钟」变成「无限」）。过期后要重新问。
+          // ★★★ t122：**只认「闸真的问过」那张卡** —— `pendingGoalChanges` 才是「卡已经弹给
+          //   用户看」的记录；`downgradeAskedAt` 只是「闸被调用过」的时间戳（旧代码拿它兜底，
+          //   于是**检查一下就等于问过** → 用户随口一句就被当成批准，t107 现场就是这么来的）。
+          //   ⇒ 去掉那个兜底：没弹过卡（pending 为空）就是没问过。
           const pending = pendingGoalChanges.get(target) ?? null;
-          const askedAt = Number(pending?.askedAt ?? downgradeAskedAt.get(target) ?? 0);
+          const askedAt = Number(pending?.askedAt ?? 0);
           const askedAlive = askedAt > 0 && (Date.now() - askedAt) <= GOAL_CHANGE_ASK_TTL_MS;
           const approvedAt = Number(goalChangeApprovedAt.get(target) ?? 0);
+          // ★★★ t122：**用户这条消息本身是否在要求这次改动**（逐字对上新旧值）。
+          //   「用户 10 分钟内说过话」不再构成批准 —— 那正是 t107 的洞。
+          const spoken = String(lastUserMessages.get(target) ?? '');
+          const messageApproves = approvalRequestedByMessage({
+            spoken,
+            targets: Array.isArray(reqTargets) ? reqTargets : [],
+          });
           const granted = isHumanApprovalGranted({
             spokeAt: Number(userSpokeAt.get(target) ?? 0),
             askedAt: askedAlive ? askedAt : 0,
             approvedAt,
+            messageApproves,
           });
           // ★★ 没有许可时**把「问过」这一刻记下来**：降级检查本身就是在问用户
           //   （「这份契约里有里程碑自带 done:true，需要人类许可」）。
           //   以前只有目标变更闸的拒绝分支会记这张卡，走「目标没变」放行分支的调用
           //   从来没被记过 → 用户之后说「可以」也永远拿不到许可（这条路一次都没通过）。
           if (!granted && !askedAlive) {
-            // ★ 面板要看得见这张「待点头」卡（否则用户没地方点「允许改这一版」），
+            // ★ 面板要看得见这张「待点头」卡（否则用户没地方点头），
             //   卡上要带真实目标陈述 —— 目标由工具层随请求传下来。
+            // ★★ t122：这张卡就是「弹卡问用户」本身 —— 用户没批准时，闸必须把卡推出去
+            //   （而不是回一句「你去问用户」再让模型重试）。
             const prev = pendingGoalChanges.get(target) ?? null;
             const askedNow = Date.now();
             pendingGoalChanges.set(target, {
@@ -9913,12 +10850,31 @@ const rememberAction = (sessionId, execution) => {
               at: askedNow,
               spokeThisTurn: Number(userSpokeAt.get(target) ?? 0) > 0,
               askedAt: askedNow,
+              targets: Array.isArray(reqTargets) ? reqTargets : [],
             });
             downgradeAskedAt.set(target, askedNow);
+            if (typeof onApprovalMissing === 'function') {
+              try {
+                onApprovalMissing({
+                  goalId: target,
+                  at: askedNow,
+                  reason: '改范围 / 验收 / WBS 需要用户批准（没有卡片答复，用户这句话也不是在要求这次改动）',
+                  targets: Array.isArray(reqTargets) ? reqTargets : [],
+                });
+              } catch (error) {
+                logger?.warn?.(`[dsh-goal-contract] 弹卡失败（不影响拒绝结果）: ${error?.message ?? error}`);
+              }
+            }
           }
           if (granted && approvedAt > 0) {
             // 面板许可**一次一用**：用掉即失效（否则它能飘到后面的调用上）。
             goalChangeApprovedAt.delete(target);
+          }
+          if (granted) {
+            // ★★★ t125：**pending 一次性消费** —— 批准用掉就清掉，
+            //   否则「这张卡被答复过」会一直挂在那里，给后面**另一次**改动当批准。
+            pendingGoalChanges.delete(target);
+            downgradeAskedAt.delete(target);
           }
           return granted;
         },
@@ -9926,7 +10882,7 @@ const rememberAction = (sessionId, execution) => {
         nativeSync,
         // ★★ 用户最近一次发话的时刻（毫秒）。「用户当面确认」那条通道靠它把关：
         //   只有用户这一轮真的发过话，才允许 byUser 标记里程碑完成。
-        // ★★ A5 接线（2026-11-09）：把「会话工作区」解析器**真的**交给 goal_accept。
+        // ★★ A5 接线（2026-11-09）：把「会话工作区」解析器**真的**交给 milestone。
         //   不传的话 resolveEvidenceCwd 只能靠 exec 上的字段，真机上会退回
         //   `.dsh/profiles/desktop` —— 证据里的相对路径必然「找不到模块」。
         //   ★ 它只是**优先项**：返回 '' 或不可用目录时，tools 那边自动忽略并继续兜底。
@@ -9967,6 +10923,19 @@ const rememberAction = (sessionId, execution) => {
             // ★ 结算落**插件状态目录**里的旁挂文件（与陪伴逻辑那条同一套）。
             { stateDir: diagnosticDir, logger },
         ),
+        // ★★★ t133：**问句记录器**（必须真的注入）：goal_ask 挂出去的问题要留下**题面** ——
+        //   批准凭据里的「问的是什么」要写用户真被问的那句话
+        //   （以前只有官方 ask_user_question 留记录 ⇒ 走插件自己的 goal_ask 放行时，
+        //   凭据里只剩占位字「未记录问题（原因：…）」，事后查不出他当时被问的是哪句）。
+        //   ★ 取题面**复用官方卡那套口径**（questionCardTextOf / questionCardEvidenceTextOf）——
+        //     goal_ask 的问题形状与官方卡一样（{id, question, detail?, options?}）⇒ 一份口径。
+        //   ★ 与 t69 同一个坑：中间层不转手 ⇒ 真机永远拿不到 ⇒ 这里必须真的注入。
+        recordGoalAskQuestion: (goalId, input) => {
+            const question = questionCardTextOf({ args: input });
+            if (question === null) return;
+            const evidence = questionCardEvidenceTextOf({ args: input }) ?? question;
+            recordQuestionCard(goalId, question, evidence, GOAL_ASK_TOOL_NAME);
+        },
         // ★★ 目标路由闸的会话态（**必须真的注入**）：goal_route 靠它看到
         //   「现在有一条待处理路由」，处理完靠它把这条清掉。
         //   ★ 与 t69 的 downgradeApproved 同一个坑：只注到中间层、没转发 →
@@ -10006,7 +10975,7 @@ const rememberAction = (sessionId, execution) => {
         },
         // ★★ 验收员（里程碑二审，2026-11-06）。
         //
-        //   为什么必须有：`goal_accept` 的硬证据只证明「命令跑通了」，
+        //   为什么必须有：`milestone` 的硬证据只证明「命令跑通了」，
         //   证明不了「跑通的命令证明了这条结论」。实测过这个洞：
         //   拿「查某个字段存在」的命令去标「行为正确」的里程碑，退出码确实是 0。
         //
@@ -10069,7 +11038,7 @@ const rememberAction = (sessionId, execution) => {
     // ★ 两道闸：
     //   ① **无契约硬闸**（`no-contract`）：当前会话没有目标契约时，「改东西」的动作
     //      （写文件 / 跑命令 / 派活 / 装卸插件 / 改宿主状态）一律 hard 拒绝 ——
-    //      先声明目标（goal_lifecycle）再动手。**只读动作永远放行**。
+    //      先声明目标（goal）再动手。**只读动作永远放行**。
     //      开关：组合层给 `requireContract: false` 就关掉这道闸（默认开启）。
     //   ② **漂移规则**（allow / deny）：有契约时按契约判越界。
     // ★★ 目标变更闸的**可变持有者**：guard 回调注册在上面、闸函数定义在下面，
@@ -10077,7 +11046,11 @@ const rememberAction = (sessionId, execution) => {
     //   而 TDZ 一旦被 catch 兜住，就会把**所有工具**都拒掉。
     //   所以：先放一个 null，闸定义好之后再挂上去；没挂上 = 不改变既有行为。
     let goalChangeGateRef = null;
-    // ★★ t5：面板那条「允许改这一版」通道的两个回调（**可变引用**）。
+    // ★★★ t139：这次进来的是**哪个入口**（`guard` / `pre-execute`）—— 闸靠它跟另一个入口
+    //   「一次调用只评估一次」的交接。★ 必须声明在**这一层**：闸本体定义在更内层的块里，
+    //   guard 那侧的调用点看不见内层变量（真机报错：goalGateEntryRole is not defined）。
+    let goalGateEntryRole = GOAL_GATE_ROLE_GUARD;
+    // ★★ t5：那条「点头许可」通道的两个回调（**可变引用**）。
     //   为什么不用直接写函数名：它们跟闸定义在**更内层的块**里，
     //   外层根本看不见那个名字（直接写会 ReferenceError —— 面板那条通道整个是死的）。
     let allowGoalChangeRef = null;
@@ -10154,6 +11127,8 @@ const rememberAction = (sessionId, execution) => {
                 //   （2026-11-06 就这么把 13 个测试打红了）。没就绪 = 不改变既有行为。
                 const gateFn = goalChangeGateRef;
                 if (typeof gateFn === 'function') {
+                  // ★★★ t139：先置位「这次是 guard 入口」，再调闸（闸靠它跟另一个入口交接）。
+                  goalGateEntryRole = GOAL_GATE_ROLE_GUARD;
                   const goalDecision = gateFn(execution);
                   if (goalDecision && goalDecision.kind === 'deny') {
                     return String(goalDecision.reason ?? '目标变更被拦下');
@@ -10188,7 +11163,7 @@ const rememberAction = (sessionId, execution) => {
                 }
               }
               if (GOAL_TOOL_NAMES.includes(toolName)) {
-                // 自己的工具不拦（goal_lifecycle 就是在写契约）；顺手把契约快照刷新一下
+                // 自己的工具不拦（goal 就是在写契约）；顺手把契约快照刷新一下
                 void refreshContract(goalId);
                 return undefined;
               }
@@ -10199,7 +11174,7 @@ const rememberAction = (sessionId, execution) => {
                 void refreshContract(goalId);
                 // ① 无契约硬闸：会改东西的动作 → 先声明目标再动手；只读动作照常放行。
                 if (requireContract) {
-                  // ★ 这个调用方**能不能拿到** goal_lifecycle？拿不到就不能要求他先声明
+                  // ★ 这个调用方**能不能拿到** goal？拿不到就不能要求他先声明
                   //   （真机实测缺陷 B：成员的工具白名单剥掉了 goal_* → 死锁）。
                   const canDeclare = canDeclareGoalTools(tctx?.tools, execution);
                   const gate = evaluateNoContract({ action, canDeclare });
@@ -10374,7 +11349,7 @@ const rememberAction = (sessionId, execution) => {
       nativeGoalState: (sessionId, objective) => nativeSync.readState({ agentId: sessionId, objective }),
       // ★ 目标变更闸的两件事（2026-11-06 用户口径「是闸来问你，而不是你来问我」）：
       //   goalChangePending = 面板读「有没有在等我点头的变更」；
-      //   allowGoalChange   = 我点了「允许改这一版」。
+      //   allowGoalChange   = 点头许可（面板上那个批准按钮 2026-11-24 已撤，通道本身还在）。
       //   ★ 用箭头函数包一层是必须的：这两个函数在本函数体里**后面**才定义，
       //     直接写值会踩 TDZ；写成闭包只在真正调用时取值，安全。
       // ★★ t5：这里必须走**可变引用**（goalChangePendingRef / allowGoalChangeRef）——
@@ -10454,6 +11429,54 @@ const rememberAction = (sessionId, execution) => {
             + '（欠账仍可记、仍会拦住 goal_lifecycle（action:"complete"））',
         );
     } else {
+        // ── ★★ t79：异步钩子入口的**异常隔离** ─────────────────────────────
+        //
+        // ★ 为什么要有：钩子抛错 ⇒ 宿主拿到 **rejected promise** ⇒ 宿主日志里出现
+        //   本插件的未捕获异常堆栈（把宿主的日志搅乱），严重的还会中止这一轮。
+        //   钩子体里虽然每段都写了 try/catch，但「每段都写」不等于「不可能漏」——
+        //   `await next()`（宿主那一段）就**不在**任何 try 里。
+        // ★ 口径：**异常只落盘**（走 apply-error.log 那条通道）+ 一行 warn，
+        //   然后按「fail-open」返回兜底值（放行 / 原值），**绝不外抛到宿主**。
+        // ★★ t88（F1）：**兜底放行也要留痕** —— 「闸因为自己出错而放行」是一次判定，
+        //   事后必须查得到（老规矩：放行也是一次判定，判定就该留痕）。
+        //   ⇒ 除了 apply-error.log，还要往 guard-decisions.jsonl 追加一条
+        //     （decision='hook-error-fail-open' + stage + 原因）。
+        // ★ 明确不做：绝不新增进程级的「未捕获异常 / 未处理 Promise 拒绝」这类
+        //   **全局**兜底监听器 —— 那是「别人的异常也由我们吞掉」的写法，会把宿主自己的问题藏起来。
+        const isolateAsyncHook = (stage, handler, fallbackOf) => async (...args) => {
+            try {
+                return await handler(...args);
+            } catch (error) {
+                logger.warn?.(
+                    `[${name}] ${stage} 钩子异常（已落盘，按放行处理，绝不外抛到宿主）: ${error?.message ?? error}`,
+                );
+                try {
+                    writeApplyDiagnostic(diagnosticDir, { stage, error });
+                } catch {
+                    // 诊断写失败也不影响放行。
+                }
+                // ★★ t88（F1）：这次「因自己出错而放行」要进**判定台账**（查得到）。
+                try {
+                    writeGuardDecision(diagnosticDir, {
+                        goalId: '',
+                        tool: '',
+                        decision: DECISION_HOOK_ERROR_FAIL_OPEN,
+                        rule: DECISION_HOOK_ERROR_FAIL_OPEN,
+                        kind: 'hook-error',
+                        stage,
+                        reason: `钩子自己出错 ⇒ 按放行处理（不影响宿主，也不外抛）: ${error?.message ?? error}`,
+                    }, { logger });
+                } catch {
+                    // 台账写不进去也不影响放行（已经 warn 过了）。
+                }
+                try {
+                    return fallbackOf(...args);
+                } catch {
+                    return undefined;
+                }
+            }
+        };
+
         // ── 信号②：原生归档硬拦（workspace/session-activity） ─────────────────
         //
         // ★ 宿主说明：「归档前问一遍：这个会话还有什么在跑；返回非空则拒绝归档且不写入」。
@@ -10462,7 +11485,7 @@ const rememberAction = (sessionId, execution) => {
         // ★ 返回前**先往账本写一条 archive-blocked 记录**（含时间、条数、会话），
         //   让用户在面板上能看到「刚才归档被拦了」。
         try {
-            ctx.on('workspace/session-activity', async (request, next) => {
+            ctx.on('workspace/session-activity', isolateAsyncHook('workspace/session-activity', async (request, next) => {
                 const rest = typeof next === 'function' ? await next() : [];
                 const sessionId = String(request?.sessionId ?? '').trim();
                 if (sessionId === '') return rest;
@@ -10510,7 +11533,7 @@ const rememberAction = (sessionId, execution) => {
                     );
                     return rest;
                 }
-            });
+            }, () => []));
         } catch (error) {
             logger.warn?.(`[${name}] 归档硬拦挂不上: ${error?.message ?? error}`);
         }
@@ -10526,7 +11549,7 @@ const rememberAction = (sessionId, execution) => {
         //   ★ 「这一步没有欠账」**不消耗额度** —— 否则会话开头没欠账的话，
         //   后面记的欠账永远进不了上下文（一次性额度被白白吃掉）。
         try {
-            ctx.on('agent/pre-step', async (payload, next) => {
+            ctx.on('agent/pre-step', isolateAsyncHook('agent/pre-step', async (payload, next) => {
                 // ★ next() 只调用一次（调用两次 = 宿主这一步跑两遍）。
                 // ★ 用 let：首句引导要往 decision.messages 里追加一条（下面会重新赋值）。
                 let decision = typeof next === 'function' ? await next() : undefined;
@@ -10559,7 +11582,11 @@ const rememberAction = (sessionId, execution) => {
                         const backfilled = runtimeForStep.onUserMessage(payloadForSentinel);
                         const backfillText = String(backfilled?.text ?? '').trim();
                         if (backfilled?.injected === true && backfillText !== '') {
-                            sentinelNoticePending.set(String(backfilled.sessionId ?? ''), backfillText);
+                            // ★★ t41：kind 一起记（审计要分「未处理消息」与「空转」两类）。
+                            sentinelNoticePending.set(String(backfilled.sessionId ?? ''), {
+                                text: backfillText,
+                                kind: String(backfilled?.kind ?? ''),
+                            });
                             logger.info?.(`[${name}] 新检测器补记了被用户打断的那一轮（提醒这一轮就注入）`);
                         }
                     }
@@ -10599,6 +11626,86 @@ const rememberAction = (sessionId, execution) => {
                     if (!decision || typeof decision !== 'object' || !Array.isArray(decision.messages)) {
                         return decision;
                     }
+                    // ★★ t41（t19 审查 F1）：**按类开关本轮只读一次**，后面每个注入点都用它。
+                    //   ★ 以前是「谁想起谁读一遍」（closing-list 读一次、状态行又读一次），
+                    //     其余注入点干脆没读 ⇒ 开关关不掉它们（t19 抓到的正是这个）。
+                    //   ★ 读失败 / 文件不在 ⇒ 按 v5 处置表的默认值（全是 true），不会误关。
+                    const injectionToggles = readInjectionToggles(diagnosticDir);
+                    // ★★ t41：**注入上下文**（给那些模块级注入函数用）。
+                    //   为什么要单独造一个：模块级函数（injectShortfallReminder / handlePendingCompanion…）
+                    //   拿不到 pre-step 的局部变量 ⇒ 把「这一轮注入要用的四样东西」打包递进去。
+                    //   ★ 里面只有四样：状态目录 / 会话 id / 轮次 / 开关表 —— 没有别的。
+                    const injectionContext = {
+                        stateDir: diagnosticDir,
+                        sessionId,
+                        turn: currentTurns.get(sessionId) ?? 0,
+                        toggles: injectionToggles,
+                    };
+                    // ── ★★ v5（0.5.0）/ P2-2：按线索召回（**事件触发**，不是每轮提醒）────
+                    //
+                    // ★ 这里触发三个事件（施工总纲 §3.3）：
+                    //   ① 里程碑状态变化（当前里程碑换了）；
+                    //   ③ 用户消息里提到关键词（**这一轮就注入** —— 正是模型听得见的时刻）；
+                    //   ④ 到点（cue.at 到期；**默认关**）。
+                    // ★ ② 改到匹配文件 与 ⑤ 收尾在 tools/pre-execute 里触发（那里才知道路径）。
+                    // ★ **没有线索命中 = 零注入**（一条都不插）。
+                    // ★ fail-open：召回出错只 warn，绝不连累这一轮。
+                    try {
+                        const recallTurn = currentTurns.get(sessionId) ?? 0;
+                        // ① 里程碑状态变化。
+                        const milestoneId = await currentMilestoneIdOf(sessionId);
+                        if (milestoneId !== '' && lastRecallMilestone.get(sessionId) !== milestoneId) {
+                            lastRecallMilestone.set(sessionId, milestoneId);
+                            await runNoteRecall({
+                                sessionId,
+                                event: { milestone: milestoneId },
+                                turn: recallTurn,
+                            });
+                        } else if (milestoneId === '') {
+                            lastRecallMilestone.set(sessionId, '');
+                        }
+                        // ③ 用户提到关键词。
+                        const recallUserText = decision.messages
+                            .map((message) => messageTextOf(message))
+                            .filter((text) => String(text ?? '').trim() !== '')
+                        if (recallUserText !== '') {
+                            await runNoteRecall({
+                                sessionId,
+                                event: { text: recallUserText },
+                                turn: recallTurn,
+                            });
+                        }
+                        // ④ 到点（**默认关**：开关在召回设置文件里，不开就不查）。
+                        if (readRecallSettings().due.enabled) {
+                            await runNoteRecall({
+                                sessionId,
+                                event: { kind: 'at' },
+                                turn: recallTurn,
+                            });
+                        }
+                        // ★ 注入：把登记好的召回文案插进这一轮（**读完即清** ⇒ 不变成每轮提醒）。
+                        const pendingRecalls = pendingRecallLines.get(sessionId) ?? [];
+                        if (pendingRecalls.length > 0) {
+                            pendingRecallLines.delete(sessionId);
+                            // ★★ t41：走**统一注入出口**（开关 + 审计一处收口）。
+                            //   多条召回文案合成**一条**注入（多条消息会被算成多次注入）。
+                            const recallInjected = injectWithAudit(decision, {
+                                stateDir: diagnosticDir,
+                                sessionId,
+                                turn: currentTurns.get(sessionId) ?? 0,
+                                toggles: injectionToggles,
+                                className: 'recall',
+                                text: pendingRecalls.join('\n'),
+                                reason: `线索命中 ${pendingRecalls.length} 段召回`,
+                            });
+                            decision = recallInjected.decision;
+                            if (recallInjected.injected) {
+                                logger?.info?.(`[dsh-goal-contract] 已注入 ${pendingRecalls.length} 段召回文案`);
+                            }
+                        }
+                    } catch (error) {
+                        logger?.warn?.(`[dsh-goal-contract] 召回触发失败（不影响这一轮）: ${error?.message ?? error}`);
+                    }
                     // ── ★★ 文本重复纠偏文案（2026-12-08 用户拍板「要真打断」）──────
                     //
                     // ★ 上一轮被文本重复命中 ⇒ 那一轮**真的停了**（不再用 steer 叫醒驱动）
@@ -10609,14 +11716,20 @@ const rememberAction = (sessionId, execution) => {
                     const repeatNote = pendingTextRepeatNotes.get(sessionId) ?? '';
                     if (repeatNote !== '') {
                         pendingTextRepeatNotes.delete(sessionId);
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(repeatNote),
-                            ],
-                        };
-                        logger.info?.(`[${name}] 文本重复纠偏文案已注入（上一轮被截断，这一轮知道原因）`);
+                        // ★★ t41：走统一注入出口（开关 + 审计一处收口）。
+                        const repeatInjected = injectWithAudit(decision, {
+                            stateDir: diagnosticDir,
+                            sessionId,
+                            turn: currentTurns.get(sessionId) ?? 0,
+                            toggles: injectionToggles,
+                            className: 'repeat-correction',
+                            text: repeatNote,
+                            reason: '上一轮文本重复被截断（事件触发）',
+                        });
+                        decision = repeatInjected.decision;
+                        if (repeatInjected.injected) {
+                            logger.info?.(`[${name}] 文本重复纠偏文案已注入（上一轮被截断，这一轮知道原因）`);
+                        }
                     }
                     // ── ★★ 文本重复**软提醒**（2026-12-08 用户口径「提前 5 次提醒」）────
                     //
@@ -10631,17 +11744,24 @@ const rememberAction = (sessionId, execution) => {
                     const softWarningNote = pendingTextRepeatWarnings.get(sessionId) ?? '';
                     if (softWarningNote !== '') {
                         pendingTextRepeatWarnings.delete(sessionId);
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(softWarningNote),
-                            ],
-                        };
-                        logger.info?.(`[${name}] 文本重复软提醒已注入（模型知道「再重复就要被截断」）`);
+                        // ★★ t41：走统一注入出口。**这一条才是真正的 `repeat-soft`**
+                        //   （以前 sentinel 也借用这个类名 ⇒ 审计里分不清是谁在说话）。
+                        const softInjected = injectWithAudit(decision, {
+                            stateDir: diagnosticDir,
+                            sessionId,
+                            turn: currentTurns.get(sessionId) ?? 0,
+                            toggles: injectionToggles,
+                            className: 'repeat-soft',
+                            text: softWarningNote,
+                            reason: '重复但未达纠偏阈值（事件触发）',
+                        });
+                        decision = softInjected.decision;
+                        if (softInjected.injected) {
+                            logger.info?.(`[${name}] 文本重复软提醒已注入（模型知道「再重复就要被截断」）`);
+                        }
                     }
                     // ★★ 承诺自动取证（契约第⑥条，2026-11-06）：**宿主**扫模型自己说过的话，
-                    //    命中承诺句式就替它记账 —— 不靠模型主动调 goal_owe。
+                    //    命中承诺句式就替它记账 —— 不靠模型主动调 note。
                     //
                     //    放在这里（算 pending **之前**）而不是下一轮：这一轮生成的 brief
                     //    就能带上刚抓到的承诺，同一轮可见，不用等一圈。
@@ -10657,8 +11777,9 @@ const rememberAction = (sessionId, execution) => {
                         // ★ 承诺取证**已挪到 turn-stopping**（见那里的 assistantBuffers）：
                         //   pre-step 的 messages 类型是 UserMessage[]，天生只有用户消息，
                         //   在这里扫模型输出是扫一个永远空的数组（2026-11-06 cordis_inspect 查证）。
-                        //   这里只保留两件仍然成立的事：重建「用户发过话」+ 对账提醒。
-                        const lastMessage = decision.messages[decision.messages.length - 1];
+                        //   这里只保留一件仍然成立的事：重建「用户发过话」。
+                        // ★★ t41（t19 审查 F4 / AC4）：原来的 `lastMessage`（最后一条消息）在这段里
+                        //   **再没人用**（判定早已改成 isHumanUserMessages / sourceKind）⇒ 死常量，删掉。
                         // ★ 2026-11-10 修 P0-5（真机取证：session-554eb0b7 的 goal-gate 两次都是 spokeAt=0）：
                         //   原来只看最后一条是不是 user。但重启/续接后的那一轮，messages 可能是空数组、
                         //   或最后一条是系统注入的续接通知 —— 于是「用户明明发了话」被判 false，
@@ -10732,7 +11853,7 @@ const rememberAction = (sessionId, execution) => {
                             // ★★ M1 安全降级：先把这一轮的消息结构采样落盘（每轮最多一条，失败静默），
                             //   以后要做「人 vs 宿主注入」的正确判定，直接看 ackgate-samples.jsonl。
                             await writeAckGateSample(sessionId, decision.messages);
-                            // ★★ 2026-11-09 修 M1 真机死锁（14:29 亲测：goal_ack 成功、下一步 pwsh 仍被拦）：
+                            // ★★ 2026-11-09 修 M1 真机死锁（14:29 亲测：ask 成功、下一步 pwsh 仍被拦）：
                             //   原来这里是「上下文里有 user 消息就 ackGateArm(Date.now())」，而 **每个模型步都跑
                             //   一次 pre-step**、上下文里的 user 消息又一直还在 → armedAt 每步往前推，
                             //   判定 acked >= armedAt 永远不成立，对账完也放行不了写操作。
@@ -10805,154 +11926,22 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 为什么不并进既有简报文本：那条通道有「指纹去重 + 空返回」契约，
                     //     并进去会被它的指纹挡住（首句引导会随机丢失）；单独一条更稳，
                     //     也让模型一眼认出「这是给你的建议，不是用户说的话」。
-                    let firstGoalTip = '';
-                    // ★★ 2026-11-25 用户口径：**删掉「会话第一句话就引导建目标」**。
-                    //   原话：「首句引导的注入时机不对，应该在方案确定之后，因为会话的第一句话
-                    //   可能不是干活，而是先出方案或者先排查 bug 的原因再出修复方案。」
-                    //   → 现在这条只在**动手那一刻**注入（见下面 noGoalTip 那一段，
-                    //     「有副作用的工具执行前」置位、下一模型步消费），文案仍是 firstGoalGuideText。
-                    //   → 它与「你还没有目标」本来就在说同一件事，两套措辞合并成一套。
-                    //   ★ firstGoalTip 保留为空串（下面那段结构不动，避免牵动其它用例的锚）。
-                    if (firstGoalTip !== '') {
-                        firstGuideSessions.set(sessionId, true);
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(firstGoalTip),
-                            ],
-                        };
-                    }
+                    // ★★ t41（t19 审查 F4）：这里原来还有一段 `firstGoalTip` 的死注入
+                    //   （`let firstGoalTip = ''` + `if (firstGoalTip !== '') { … }` —— 条件恒假）。
+                    //   2026-11-25 用户口径已经把它挪走了（只在「动手那一刻」由 noGoalTip 承载），
+                    //   而 noGoalTip 又在 v5 / P3-3 里按 §5.1 #14 整条删除 ⇒ 这段永远跑不到。
+                    //   死代码留着会让「注入点清单」多出一条假记录，也让审计永远对不上 ⇒ 删掉。
+                    //   ★ 配套的 `firstGuideSessions` 也只有它一处写过 ⇒ 一并删掉。
                     // ── ★★ 汇报格式提醒：有契约 + 人类回合 → 一行短提示 ─────────────
                     //
-                    // ★ 触发条件（两个都要满足，缺一不注入）：
-                    //   ① 这个会话**有契约**（读账本；「空契约」用 contractIsEmpty 判）——
-                    //     没有契约时**不注入**：那一轮走的是首句引导，引导里已经带这条规矩。
-                    //   ② 这一轮是**人类回合**（判据**复用** isHumanTurnMessages，
-                    //     **不另造一套**）—— 自动续轮不注入（模型自己续跑时不用被提醒）。
-                    //
-                    // ★ 同一轮只注入一次：去重键用 routeMark（= userTurnMark，同一回合内不变，
-                    //   用户再发话才变）—— pre-step 每个模型步都跑一次，不去重就是刷屏。
-                    //
-                    // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
-                    //   一条 source.kind='system' 的消息），**不另造一套机制**。
-                    // ── ★★ 目标已完成提醒（2026-11-25 用户报障）──────────────────
-                    //
-                    // ★ 用户原话：「比如你当前的目标已经完成了，刚刚我又发了一堆需求给你，
-                    //   但是你没有收到注入信息提示你要替换目标和里程碑。」
-                    //
-                    // ★ 病根：原来的「目标已完成 + 又来新活」只做了一件事 ——
-                    //   `considerRouteGate` 挂一条待路由，等模型**真要调工具**时才拦下来。
-                    //   它**从不往对话里注入任何文字**，所以用户提需求时什么都没看到。
-                    //   这是「只有闸、没有引导」：闸是等它动手才开口，引导是主动说话。
-                    //
-                    // ★ 这里补的是引导那一条：**人类回合 + 目标确实全做完** ⇒ 主动说一句。
-                    //   ★ 判据只用 `ledger.goalCompletion`（账本纯计算，不调模型）——
-                    //     原来的判定依赖路由抽取模型跑出的 outcome.completed，
-                    //     模型没跑或超时就连闸都不挂，这是第二道隐患；这条不经过模型。
-                    // ★ 去重：按 userTurnMark，一个回合只说一次（pre-step 每步都跑）。
-                    let goalDoneText = '';
-                    try {
-                        const doneMark = String(lastUserMarks.get(sessionId) ?? '');
-                        const doneQuote = String(lastUserText.get(sessionId) ?? '').trim();
-                        if (doneMark !== '' && doneQuote !== ''
-                            && completedGoalSeen.get(sessionId) !== doneMark) {
-                            const doneContract = await ledger.read(sessionId);
-                            if (doneContract) {
-                                const doneHistory = await ledger.history(sessionId);
-                                const doneCompletion = goalCompletion(doneHistory, doneContract.acceptance);
-                                if (doneCompletion?.completed === true) {
-                                    completedGoalSeen.set(sessionId, doneMark);
-                                    goalDoneText = '【目标已完成】这条目标的所有验收都做完了。'
-                                        + `你这一轮说的是新的：「${doneQuote}」——`
-                                        + '先把这件事挂上去再动手：用它重开某条已完成的里程碑（goal_contract 的 action:"reopen"），'
-                                        + '或者往目标里加一条（goal_contract 的 action:"add" / action:"amend"）。'
-                                        + '不挂就直接干，用户看到的进度条会停在 100%，以为你没在干活。';
-                                }
-                            }
-                        }
-                    } catch (error) {
-                        logger.debug?.(`[${name}] 目标完成提醒判定失败（按不注入处理）：${error?.message ?? error}`);
-                    }
-                    if (goalDoneText !== '') {
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(goalDoneText),
-                            ],
-                        };
-                    }
-                    let reportFormatText = '';
-                    try {
-                        // ★★ 2026-11-25 用户口径：触发源从「用户发话」换成「goal_* 工具成功调用」。
-                        //   原话：「汇报格式每个用户发话回合注入也不合适，有时候只是调整方向或者确认事情，
-                        //   不一定有进度，你做成调用了更新历程别或者目标的工具的时候注入。」
-                        //   → 置位在 tools/result 的成功分支（GOAL_UPDATE_TOOLS），这里消费一次就清。
-                        if (goalUpdateTips.has(sessionId)) {
-                            goalUpdateTips.delete(sessionId);
-                            const contract = await ledger.read(sessionId);
-                            // 没契约时不说这一句：那一轮由「动手前该建目标」负责。
-                            if (!contractIsEmpty(contract)) {
-                                reportFormatText = objectiveOverLimitText(contract);
-                            }
-                        }
-                    } catch (error) {
-                        logger.debug?.(`[${name}] 汇报格式提醒判定失败（按不注入处理）：${error?.message ?? error}`);
-                    }
-                    if (reportFormatText !== '') {
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(reportFormatText),
-                            ],
-                        };
-                        logger.info?.(`[${name}] 目标超长：刚更新过目标/里程碑，已注入「把目标压短」提醒`);
-                    }
-                    // ── ★★ 检测器权限短唤起（0.2.2）：每用户回合一次 ─────────────
-                    //
-                    // ★ 为什么要它：同一句「只有用户本人能关检测器」，
-                    //   只写在拦截文案里的话，它只活在被拦的那一刻 ——
-                    //   规矩挂在随时会消失的位置，迟早会消失
-                    //   （docs/model-guidance-first.md 第 5.1 节）。
-                    //
-                    // ★ 触发条件（两个都要满足，缺一不注入）：
-                    //   ① 这一轮是**人类回合**（humanTurn；判据复用 isHumanTurnMessages，
-                    //      **不另造一套**）—— 自动续轮不注入（模型自己续跑时不用被提醒）；
-                    //   ② 这个回合**还没说过**（去重键 routeMark = userTurnMark：
-                    //      同一回合内不变、用户再发话才变）—— pre-step 每个模型步都跑一次，
-                    //      不去重就是每个模型步念一遍（刷屏）。
-                    //
-                    // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
-                    //   一条 source.kind='system' 的消息），**不另造一套机制**。
-                    let detectorTip = '';
-                    try {
-                        if (humanTurn === true && routeMark !== ''
-                            && detectorTipMarks.get(sessionId) !== routeMark) {
-                            detectorTipMarks.set(sessionId, routeMark);
-                            detectorTip = DETECTOR_TOGGLE_REMINDER;
-                        }
-                    } catch (error) {
-                        logger.debug?.(`[${name}] 检测器权限提醒判定失败（按不注入处理）: ${error?.message ?? error}`);
-                    }
-                    if (detectorTip !== '') {
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(detectorTip),
-                            ],
-                        };
-                    }
-                    // ── ★★ T36：goal_ask 的**每回合短唤起**（人类回合 + 自动续跑轮都念）────
+                    // ── ★★ T36：ask 的**每回合短唤起**（人类回合 + 自动续跑轮都念）────
                     //
                     // ★ 为什么接在这一块（洞一：提醒在，模型看不见）：
-                    //   goal_ask 的工具 description 里原则 / 后果 / 三条判据 / 正反例都齐了，
+                    //   ask 的工具 description 里原则 / 后果 / 三条判据 / 正反例都齐了，
                     //   但那只在**模型已经想起这个工具时**才读得到 ——
-                    //   「压根没想起 goal_ask 时不会去读它的 description」
+                    //   「压根没想起 ask 时不会去读它的 description」
                     //   （docs/model-guidance-first.md 第 3.1 节）。
-                    //   真机读数：那个空转 91 轮的会话从头到尾只调过 **1 次** goal_ask，
+                    //   真机读数：那个空转 91 轮的会话从头到尾只调过 **1 次** ask，
                     //   其余「需要用户点头」的场合它都在**正文里干问**「选 A 还是 B」。
                     //   ⇒ 「什么时候该用它」这条判据必须**每回合在场**。
                     //
@@ -10962,12 +11951,13 @@ const rememberAction = (sessionId, execution) => {
                     //      用户不在场时正文里的问题永远等不到答复，下一轮只会原样再问一遍。
                     //   ★ 两种形状都不是（既不是真人消息、也不是宿主注入）→ 不念：
                     //     认不出这一轮是谁就别硬塞（宁可少念一句，不许念成噪音）。
-                    //   ★ 与 DETECTOR_TOGGLE_REMINDER **并存**：检测器那条是「权限提醒」，
+                    //   ★ 与「检测器权限提醒」**并存**（v5：检测器那条短唤起已按 §5.1 #5 删除，
+                    //     常量与死导入一并删掉）：检测器那条是「权限提醒」，
                     //     这条是「提问方式引导」——两件事，不互相替代、也不互相削弱。
                     //
                     // ★ 去重键 = **会话 + 轮次标识**（每轮最多念一次，防刷屏）：
                     //   - 人类回合 → 桶「turn」：真人那句话的标识（routeMark = userTurnMark），
-                    //     同一回合内不变、用户再发话才变（与 detectorTipMarks 同款口径）；
+                    //     同一回合内不变、用户再发话才变（会话态去重，同款口径）；
                     //   - 自动续跑轮 → 桶「goal」：宿主注入块里的**轮号**（`Round: N/M`，
                     //     宿主 goal-round 驱动器的原文形状）——同一轮内不变、换轮就变；
                     //   - 认不出轮号（老宿主 / 别的形状）→ 归到「turn」桶（当前用户回合的标识）
@@ -10975,73 +11965,13 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ **两个桶各记一个「上一轮」**（不是共用一个）：
                     //     共用一个的话，「人类回合 → 自动轮 → 人类回合（同一条话再跑一次）」
                     //     会因为中间那个自动轮把键顶掉 → 同一轮又念一遍（刷屏）。
-                    let goalAskTip = '';
-                    try {
-                        const goalAskMessages = Array.isArray(decision?.messages) ? decision.messages : [];
-                        const goalAskLast = goalAskMessages[goalAskMessages.length - 1];
-                        let goalAskRound = '';
-                        let goalAskBucket = 'turn';
-                        if (humanTurn === true) {
-                            // 人类回合：这一轮的标识 = 真人那句话的标识。
-                            goalAskRound = routeMark !== '' ? routeMark : userTurnMark(goalAskMessages);
-                        } else if (goalAskLast !== undefined && isHarnessInjectedMessage(goalAskLast) === true) {
-                            // 自动续跑轮：轮号写在宿主注入块里（`Round: N/M`）。
-                            let goalAskRoundNo = '';
-                            for (let index = goalAskMessages.length - 1; index >= 0; index -= 1) {
-                                const one = goalAskMessages[index];
-                                if (one === undefined) continue;
-                                const oneText = messageTextOf(one);
-                                if (!/^\s*<goal_round/i.test(oneText)) continue;
-                                const oneMatch = /^\s*Round:?\s*(\d+)\s*\//im.exec(oneText);
-                                if (oneMatch !== null) {
-                                    goalAskRoundNo = oneMatch[1];
-                                    break;
-                                }
-                            }
-                            if (goalAskRoundNo !== '') {
-                                goalAskRound = goalAskRoundNo;
-                                goalAskBucket = 'goal';
-                            } else {
-                                // 认不出轮号 → 归到「turn」桶（当前用户回合的标识）。
-                                const userMark = String(lastUserMarks.get(sessionId) ?? routeMark ?? '');
-                                goalAskRound = userMark;
-                            }
-                        }
-                        const goalAskMarks = goalAskBucket === 'goal'
-                            ? goalAskTipRoundMarks
-                            : goalAskTipTurnMarks;
-                        if (goalAskRound !== '' && goalAskMarks.get(sessionId) !== goalAskRound) {
-                            goalAskMarks.set(sessionId, goalAskRound);
-                            // ★★★ task-161：短唤起**分两种措辞**，按「挂起的问题已经连续几轮
-                            //   没有等到用户回答」选（用户原话「最好了问了 2 轮我都没回答才说我不在场」）：
-                            //     - 连续 ≥ ABSENCE_WORDING_MIN_ROUNDS 轮没回答 ⇒ 念「用户不在场」那一版；
-                            //     - 其余时候（0/1 轮，或本轮就是真人刚发话）⇒ 念**不假设缺席**那一版。
-                            //   ★ 计数用的是 T43 陪伴逻辑那**同一个**计数（pendingAbsenceRoundsOf）——
-                            //     真人回合 ⇒ 0 轮 ⇒ **永远不会**说「用户不在场」。
-                            //   ★ 判据 / 闸 / 检测器一个都没动：变的只是「念哪一句」。
-                            goalAskTip = goalAskEveryTurnReminderFor(
-                                pendingAbsenceRoundsOf(sessionId, { humanTurn, turnId: routeTurnId }),
-                            );
-                        }
-                    } catch (error) {
-                        logger.debug?.(`[${name}] goal_ask 短唤起判定失败（按不注入处理）: ${error?.message ?? error}`);
-                    }
-                    if (goalAskTip !== '') {
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(goalAskTip),
-                            ],
-                        };
-                    }
                     // ── ★★ 第二层：让**模型自己申报**用户承诺（每用户回合一次）──────────
                     //
                     // ★ 为什么要有它：承诺取证（**规则层**，src/debts.js 的 detectPromises）
                     //   只认句式 —— 委婉、比喻、跨句、英文口语它抓不到；
                     //   那些只能靠**模型自己看出来**（这一层）。
                     // ★ 为什么**必须每用户回合在场**（docs/model-guidance-first.md 第 3.1 节）：
-                    //   「要不要用 goal_todo」这条**触发判据**不在场，就等于默认「不用」——
+                    //   「要不要用 note」这条**触发判据**不在场，就等于默认「不用」——
                     //   工具 description 只有模型已经想起这个工具时才会读得到。
                     // ★ 触发条件（与检测器短唤起同款，两个都要满足，缺一不注入）：
                     //   ① 这一轮是**人类回合**（humanTurn；判据复用 isHumanTurnMessages，
@@ -11050,27 +11980,8 @@ const rememberAction = (sessionId, execution) => {
                     //      同一回合内不变、用户再发话才变）—— pre-step 每个模型步都跑一次，
                     //      不去重就是每个模型步念一遍（刷屏）。
                     // ★ **只注入、不拦**：这是引导层，不是闸；模型自己决定要不要记。
-                    // ★ 位置：紧跟 goal_ask 短唤起那一段。**不能**放进「捕获提醒」那一块 ——
+                    // ★ 位置：紧跟 ask 短唤起那一段。**不能**放进「捕获提醒」那一块 ——
                     //   那一块有源码级守卫守着「只许有一处注入调用」。
-                    let promiseDeclareTip = '';
-                    try {
-                        if (humanTurn === true && routeMark !== ''
-                            && promiseDeclareTipMarks.get(sessionId) !== routeMark) {
-                            promiseDeclareTipMarks.set(sessionId, routeMark);
-                            promiseDeclareTip = PROMISE_DECLARE_EVERY_TURN_REMINDER;
-                        }
-                    } catch (error) {
-                        logger.debug?.(`[${name}] 承诺申报短唤起判定失败（按不注入处理）: ${error?.message ?? error}`);
-                    }
-                    if (promiseDeclareTip !== '') {
-                        decision = {
-                            ...decision,
-                            messages: [
-                                ...decision.messages,
-                                injectedSessionMessage(promiseDeclareTip),
-                            ],
-                        };
-                    }
                     // ★ 空转哨兵：上一轮判成空转时记下的那句提示，在本轮正文里显示一次（取一次就删）。
                     //   ★ 位置有讲究：这一段**不能**放进「捕获提醒」区（那里有断言守着「N 条只合并成 1 条注入」），
                     //     也不能放进「回合末提醒」区之后（那里有断言守着「旧的单独提醒已删除」）。
@@ -11086,7 +11997,17 @@ const rememberAction = (sessionId, execution) => {
                                 const raw = JSON.parse(fs.readFileSync(seamPath, 'utf8') || '{}');
                                 const want = String(raw?.sessionId ?? '').trim();
                                 if (want === '' || want === sessionId) {
-                                    decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(IDLE_STOP_MESSAGE)] };
+                                    // ★★ t41：测试入口的注入也走统一出口（否则审计里会凭空多一条注入）。
+                                    const seamInjected = injectWithAudit(decision, {
+                                        stateDir: diagnosticDir,
+                                        sessionId,
+                                        turn: currentTurns.get(sessionId) ?? 0,
+                                        toggles: injectionToggles,
+                                        className: 'idle-guard',
+                                        text: IDLE_STOP_MESSAGE,
+                                        reason: '空转哨兵测试入口（idle-notice-inject.request）',
+                                    });
+                                    decision = seamInjected.decision;
                                     fs.unlinkSync(seamPath);
                                     logger?.info?.('[空转哨兵] 测试入口：已注入暂停提示（本回合正文可见）');
                                 }
@@ -11107,12 +12028,119 @@ const rememberAction = (sessionId, execution) => {
                             if (sentinelMode === DETECT_MODE_ACTIVE && !keepLegacyNotice) {
                                 logger.debug?.('[空转哨兵] 老提示不注入（新检测器 mode=active 接管提示通道）');
                             } else if (canLegacyInject(sessionId)) {
-                                decision = { ...decision, messages: [...decision.messages, injectedSessionMessage(idleNote)] };
+                                // ★★ t41（t19 审查 F1）：走统一出口 ⇒ 开关能关掉它，审计必定有一行。
+                                const idleInjected = injectWithAudit(decision, {
+                                    stateDir: diagnosticDir,
+                                    sessionId,
+                                    turn: currentTurns.get(sessionId) ?? 0,
+                                    toggles: injectionToggles,
+                                    className: 'idle-guard',
+                                    text: idleNote,
+                                    reason: '空转哨兵判定为空转（安全模块 · 事件触发）',
+                                });
+                                decision = idleInjected.decision;
                                 noteStepInjection(sessionId, 'legacy');
-                                logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                                if (idleInjected.injected) {
+                                    logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                                }
                             }
                         }
                     }
+                    // ── ★★ v5（P3-3）：**收尾清单**（一次，≤300 字）──────────────────
+                    //
+                    // ★ §5.2 第 4 条：目标完成 + 欠账汇总 + 未结 note **并成一份**，收尾时给一次。
+                    // ★ 触发：工具（goal action=complete）成功 ⇒ 下一个 pre-step 注入（读完即清）。
+                    // ★ 开关：closing-list 关掉 ⇒ 不注入（审计里记一行 injected=false）。
+                    try {
+                        if (closingListPending.get(sessionId) === true) {
+                            closingListPending.delete(sessionId);
+                            const closeContract = await ledger.read(sessionId);
+                            const closeDebts = await debts.list(sessionId);
+                            const closeNotes = await notes.list(sessionId);
+                            const closeHistory = await ledger.history(sessionId);
+                            const closeCompletion = closeContract
+                                ? goalCompletion(closeHistory, closeContract.acceptance ?? null)
+                                : null;
+                            const closingList = buildClosingList({
+                                goalDone: closeCompletion?.completed === true,
+                                debts: Array.isArray(closeDebts) ? closeDebts : [],
+                                notes: Array.isArray(closeNotes)
+                                    ? closeNotes.filter((one) => String(one?.status ?? 'open') === 'open')
+                                    : [],
+                            });
+                            if (closingList !== '') {
+                                // ★★ t41：走统一出口（开关 + 审计一处收口）。
+                                const closingInjected = injectWithAudit(decision, {
+                                    stateDir: diagnosticDir,
+                                    sessionId,
+                                    turn: currentTurns.get(sessionId) ?? 0,
+                                    toggles: injectionToggles,
+                                    className: 'closing-list',
+                                    text: closingList,
+                                    reason: '目标收尾（完成 + 欠账 + 未结 note）',
+                                });
+                                decision = closingInjected.decision;
+                            }
+                        }
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 收尾清单注入失败（不影响这一轮）: ${error?.message ?? error}`);
+                    }
+
+                    // ── ★★ v5（P3-3）：**会话开始状态行**（一次，≤80 字）────────────
+                    //
+                    // ★ 触发：**会话第一轮**且**已有契约**（没契约就不注入 —— 别拿「还没建目标」当开场白）。
+                    // ★★ t41（t19 审查 F3）：这里的「第一轮」判据以前**只有落盘去重**
+                    //   （`sessionStatusSeen`）—— 那只保证「一个会话只出现一次」，保证不了
+                    //   「出现在第一轮」：契约在第 5 轮才声明的话，状态行会在第 5 轮冒出来，
+                    //   而§5.3 要的是「会话第一轮」。
+                    //   ⇒ 现在补一道**第一轮判据**：本会话**首个模型步**（`turnCounters === 1`），
+                    //     或者宿主给的 `turn <= 1`。
+                    //   ★ 取舍（写在这里，也写进任务 output）：会话开头没有契约 ⇒ **这条状态行就不出现了**
+                    //     （不是「等到有契约那一轮再补」）。理由：状态行是**开场白**，
+                    //     在第 5 轮突然冒一句「目标：…｜进度 0/3」反而像系统抽风；
+                    //     而「目标是什么」在那一轮模型自己刚读过契约，不需要再念一遍。
+                    //   ★ 落盘去重（`sessionStatusSeen`）**保留**：插件重载后 `turnCounters` 会重置成 1，
+                    //     只有它才能保证重启不重复。
+                    // ★ 开关：session-status-line 关掉 ⇒ 不注入（但审计里记一行 injected=false）。
+                    try {
+                        const statusContract = await ledger.read(sessionId);
+                        const lastCountedStep = turnCounters.get(sessionId) ?? 0;
+                        const isSessionFirstStep = lastCountedStep === 1
+                            || Number(payload?.turn) <= 1;
+                        if (!contractIsEmpty(statusContract)
+                            && isSessionFirstStep
+                            && !sessionStatusSeen(diagnosticDir, sessionId)) {
+                            const statusHistory = await ledger.history(sessionId);
+                            const statusState = reduceAcceptanceState(statusHistory, statusContract.acceptance ?? null);
+                            const statusLine = buildSessionStatusLine({
+                                objective: String(statusContract.objective ?? '').trim(),
+                                done: statusState?.done ?? 0,
+                                total: statusState?.total ?? 0,
+                                planVersion: statusContract?.plan?.version,
+                                notesOpen: (await notes.list(sessionId)).filter((one) => String(one?.status ?? 'open') === 'open' && one?.legacy !== true).length,
+                            });
+                            if (statusLine !== '') {
+                                // ★★ t41：走统一出口。**先注入再标记**（注不进去就不算「已经给过」）——
+                                //   开关关掉时不该消费掉这一次机会（用户下次打开还能看到）。
+                                const statusInjected = injectWithAudit(decision, {
+                                    stateDir: diagnosticDir,
+                                    sessionId,
+                                    turn: currentTurns.get(sessionId) ?? 0,
+                                    toggles: injectionToggles,
+                                    className: 'session-status-line',
+                                    text: statusLine,
+                                    reason: '会话第一轮且已有契约',
+                                });
+                                decision = statusInjected.decision;
+                                if (statusInjected.injected) {
+                                    markSessionStatusSeen(diagnosticDir, sessionId);
+                                }
+                            }
+                        }
+                    } catch (error) {
+                        logger.debug?.('[dsh-goal-contract] 会话开始状态行判定失败（不影响这一轮）: ' + String(error?.message ?? error));
+                    }
+
                     // ── ★★★ t31：新检测器（sentinel）的提醒 ─────────────────────────
                     //   ★ 时序：上一轮 turn-stopping 判出来 → 记进 `sentinelNoticePending`
                     //     → **这一轮 pre-step** 注入（与老哨兵「上一轮判完、下一轮开头念」同一节奏）。
@@ -11123,15 +12151,34 @@ const rememberAction = (sessionId, execution) => {
                     //     active 时老检测器那几条（捕获提醒 / 空转提示）在这里让路（见 `canInjectThisStep`）。
                     try {
                         if (sentinelMode !== DETECT_MODE_LEGACY) {
-                            const sentinelText = String(sentinelNoticePending.get(sessionId) ?? '').trim();
+                            // ★★ t41：pending 里存的是 `{text, kind}`（kind 决定审计类名）。
+                            //   （认不出 kind ⇒ 归 detector-notice —— 新检测器说的话都归它。）
+                            const sentinelPending = sentinelNoticePending.get(sessionId);
+                            const sentinelText = String(
+                                typeof sentinelPending === 'string' ? sentinelPending : (sentinelPending?.text ?? ''),
+                            ).trim();
+                            const sentinelKind = String(
+                                typeof sentinelPending === 'string' ? '' : (sentinelPending?.kind ?? ''),
+                            );
                             if (sentinelText !== '') {
                                 // ★ 注入唯一性：同一个模型步只许有一个来源注入（谁先谁占）。
                                 if (canInjectThisStep(sessionId, 'sentinel')) {
                                     sentinelNoticePending.delete(sessionId);
-                                    decision = {
-                                        ...decision,
-                                        messages: [...decision.messages, injectedSessionMessage(sentinelText)],
-                                    };
+                                    // ★★ t41（t19 审查 F2 / F6）：走**统一注入出口** ——
+                                    //   ① 类名按 kind 分（message ⇒ unhandled-message；idle ⇒ detector-notice），
+                                    //      不再借用 `repeat-soft`（那是「文本重复软提醒」的类）；
+                                    //   ② 开关能关掉它（关掉 ⇒ 不注入 + 审计记一行 injected=false）。
+                                    const sentinelClass = injectionClassOfDetectKind(sentinelKind);
+                                    const sentinelInjected = injectWithAudit(decision, {
+                                        stateDir: diagnosticDir,
+                                        sessionId,
+                                        turn: currentTurns.get(sessionId) ?? 0,
+                                        toggles: injectionToggles,
+                                        className: sentinelClass,
+                                        text: sentinelText,
+                                        reason: `新检测器命中（kind=${sentinelKind === '' ? '（未标）' : sentinelKind}，事件触发）`,
+                                    });
+                                    decision = sentinelInjected.decision;
                                     noteStepInjection(sessionId, 'sentinel');
                                     // ★ 同时向运行层的**回合级注入门**登记：
                                     //   老检测器若在本回合的后半段还想注入，`noteInjection` 会拒它。
@@ -11140,7 +12187,9 @@ const rememberAction = (sessionId, execution) => {
                                     } catch {
                                         // 登记失败不影响这次注入（步级锁已经占住了）
                                     }
-                                    logger.info?.(`[${name}] 新检测器提醒已注入（mode=${sentinelMode}）`);
+                                    if (sentinelInjected.injected) {
+                                        logger.info?.(`[${name}] 新检测器提醒已注入（mode=${sentinelMode}，class=${sentinelClass}）`);
+                                    }
                                 } else {
                                     logger.debug?.(
                                         `[${name}] 新检测器提醒让路（本步已由「${String(sentinelStepInjection.get(sessionId) ?? '')}」注入过）`,
@@ -11166,14 +12215,21 @@ const rememberAction = (sessionId, execution) => {
                             label: '子代理被打断',
                         });
                         if (budgeted.text !== '') {
-                            decision = {
-                                ...decision,
-                                messages: [
-                                    ...decision.messages,
-                                    injectedSessionMessage(budgeted.text),
-                                ],
-                            };
-                            logger?.info?.(`[${name}] 子代理被打断：已通知主代理（${budgeted.kept} 条）`);
+                            // ★★ t41（t19 审查 F1）：走**统一注入出口** ⇒ 开关能关掉它，
+                            //   审计必定有一行（以前这里是裸注入 + 事后补审计 ⇒ 开关关不掉）。
+                            const subagentInjected = injectWithAudit(decision, {
+                                stateDir: diagnosticDir,
+                                sessionId,
+                                turn: currentTurns.get(sessionId) ?? 0,
+                                toggles: injectionToggles,
+                                className: 'subagent-interrupt',
+                                text: budgeted.text,
+                                reason: '子代理被打断（事件触发）',
+                            });
+                            decision = subagentInjected.decision;
+                            if (subagentInjected.injected) {
+                                logger?.info?.(`[${name}] 子代理被打断：已通知主代理（${budgeted.kept} 条）`);
+                            }
                         }
                     }
                     // ── ★★ task-3：捕获提醒（写台账 → 注入会话 → 未裁决自动流转）────
@@ -11220,24 +12276,15 @@ const rememberAction = (sessionId, execution) => {
                         const captureText = captureQuotes.length > 0
                             ? captureMergedNoticeText(captureQuotes)
                             : String(captureStep.remind[0]?.text ?? '');
-                        // ★ **mode=active 时这里一个字都不注入**（t31：新检测器接管提醒通道）——
-                        //   但**仍然照常跑 `captureStore.step`**：它的去重与「未裁决自动流转」是
-                        //   台账侧的事，与「谁往会话里注入」是两件事（总纲要的是后者）。
-                        //   所以只是**注入那一句**被 mode 与注入唯一性挡住，判定/落账一个字没改。
-                        if (captureText !== ''
-                            && sentinelMode !== DETECT_MODE_ACTIVE
-                            && canLegacyInject(sessionId)) {
-                            decision = {
-                                ...decision,
-                                messages: [
-                                    ...decision.messages,
-                                    injectedSessionMessage(captureText),
-                                ],
-                            };
-                            noteStepInjection(sessionId, 'legacy');
-                            logger.info?.(`[${name}] 捕获提醒已注入：这一轮 ${captureQuotes.length} 句合并成 1 条消息，请模型按四条判据裁决`);
-                        } else if (captureText !== '' && sentinelMode === DETECT_MODE_ACTIVE) {
-                            logger.debug?.(`[${name}] 捕获提醒不注入（新检测器 mode=active 接管提醒通道）`);
+                        // ★★ v5（P3-3）：**捕获提醒不再注入**（§5.1 #11 ⇒ 改静默 note）。
+                        //   ★ 台账侧的两件事**一个字都不动**：`captureStore.step` 的去重、
+                        //     以及「未裁决自动流转」（用户原话一个字节都不丢）。
+                        //   ★ 这里只是**不再往会话里塞那段话** —— 捕获到的东西已经落成 note，
+                        //     模型要想起它时走**按线索召回**（t11 的 recall），不是每轮被念一遍。
+                        if (captureText !== '') {
+                            logger.debug?.(
+                                `[${name}] 捕获提醒不注入（v5：改静默 note + 按线索召回；这一轮 ${captureQuotes.length} 句已落台账）`,
+                            );
                         }
                     } catch (error) {
                         logger.debug?.(`[${name}] 捕获提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
@@ -11260,7 +12307,9 @@ const rememberAction = (sessionId, execution) => {
                     try {
                         // ── ① 上一轮抽取模型的判定结果 → **这一轮开头**消费 ──
                         //   （模型判「没达到预期」的逐条记一次；达阈值才注入提醒 —— 只注入不拦截）
-                        decision = injectShortfallModelReminder(decision, sessionId, shortfallWiring, logger);
+                        // ★★ t41：第 5 个参数是**注入上下文**（开关 + 审计）——
+                        //   走统一注入出口 ⇒ 关掉 round-control 这一类就不注入（审计仍留一行）。
+                        decision = injectShortfallModelReminder(decision, sessionId, shortfallWiring, logger, injectionContext);
                         // ── ② 把**上一轮攒下的**待判项交给抽取模型（fire-and-forget）──
                         //   ★ 这一轮**不 await**：模型调用绝不许挡在 pre-step 的返回路径上
                         //     （每一轮都 await = 每一轮都被拖住）；结果留给下一轮开头消费。
@@ -11275,7 +12324,7 @@ const rememberAction = (sessionId, execution) => {
                             fallbackRoute: criticState?.fallback ?? plain?.card ?? null,
                         }, logger);
                         // ── ③ 词表那一侧（模型自认 / 用户明确驳回 / 达阈值）──
-                        decision = injectShortfallReminder(decision, sessionId, shortfallWiring, logger);
+                        decision = injectShortfallReminder(decision, sessionId, shortfallWiring, logger, injectionContext);
                     } catch (error) {
                         logger.debug?.(`[${name}] 轮次控制 · 软提示处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
@@ -11308,6 +12357,14 @@ const rememberAction = (sessionId, execution) => {
                                 // ★ 结算落**插件状态目录**里的旁挂文件（不再写会话事件）。
                                 { stateDir: diagnosticDir, logger },
                             ),
+                            // ★★ t41（t19 审查 F2）：陪伴提醒也走**统一注入出口** ——
+                            //   按类开关（class='pending-question'）+ 审计一行（注入与否都留痕）。
+                            inject: (decisionNow, text, reason) => injectWithAudit(decisionNow, {
+                                ...injectionContext,
+                                className: 'pending-question',
+                                text,
+                                reason: String(reason ?? '待答问题陪伴提醒（事件触发）'),
+                            }).decision,
                         });
                         if (companion && companion.decision !== decision) decision = companion.decision;
                     } catch (error) {
@@ -11318,7 +12375,7 @@ const rememberAction = (sessionId, execution) => {
                     // ★ 触发条件：**上一轮结算掉了待处理路由**（轮末置位 turnEndTips）。
                     //   没有路由被结算 → 一个字都不注入（不能变成每轮必响的噪音）。
                     // ★ 只注入一次：注入的同时把置位清掉 —— pre-step 每个模型步都跑一次，
-                    //   不清掉就是刷屏（会话态去重，口径与 reportFormatMarks 同款）。
+                    //   不清掉就是刷屏（会话态去重，同款口径）。
                     // ★ 注入方式：**复用既有的 pre-step 注入通道**（decision.messages 末尾追加
                     //   一条 source.kind='system' 的消息），**不另造一套机制**；
                     //   消息体用 injectedSessionMessage（带稳定 id），不手写 role/content。
@@ -11383,7 +12440,7 @@ const rememberAction = (sessionId, execution) => {
                                 });
                                 // ★ 记一条**可见欠账**：光注入一句提醒还不够 ——
                                 //   下一轮上下文一变，模型可能就忘掉了。欠账会让它一直挂在面板上，
-                                //   直到被清掉（goal_settle）或被豁免。
+                                //   直到被清掉（note）或被豁免。
                                 if (stuckTip !== '') {
                                     await debts.add({
                                         sessionId,
@@ -11473,7 +12530,7 @@ const rememberAction = (sessionId, execution) => {
                 const toolBrief = pendingBriefs.get(sessionId) ?? '';
                     // ★★ t48：待确认区 —— 上一轮命中**但没过六道闸**的疑似承诺。
                     //   这里只做三件事：每轮 +1 岁、过期的丢掉、剩下的拼成一段注入文字。
-                    //   ★ 不落账、不调模型、不新增 kind；主模型自己决定要不要 goal_owe。
+                    //   ★ 不落账、不调模型、不新增 kind；主模型自己决定要不要 note。
                     const promiseQueue = agePromisePending(promisePending.get(sessionId) ?? []);
                     if (promiseQueue.length > 0) promisePending.set(sessionId, promiseQueue);
                     else promisePending.delete(sessionId);
@@ -11484,30 +12541,10 @@ const rememberAction = (sessionId, execution) => {
                     //     只是不再往上下文里单独塞一段 —— 那句话如果真的没被处理，
                     //     兜底会走「捕获提醒」把用户原话逐字带给模型。
                     const promiseTip = '';
-                    // ★★ t31（C1）：**拿不到 goal_settle 的成员不该被告知欠账清单** ——
+                    // ★★ t31（C1）：**拿不到 note 的成员不该被告知欠账清单** ——
                     //   它清不掉，只会一直看着一条永远挂着的尾巴（这也是「互相喂」的来源）。
                     //   ★ 口径同上：查不到 / 抛错 → 照旧注入。
                     //   ★ 拆成两行是**故意的**：上面那行原文一个字不动（既有源码级断言认它）。
-                    // ★★ t33：无契约会话的「你还没有目标」提醒（**提醒，不是闸**）。
-                    //   ① 触发条件：这个会话**动过手**（tools/pre-execute 记下的标记：
-                    //      只读命令不记）**且** 到现在还没有契约；
-                    //   ② **只注入一次**（标记用完即清 + 指纹去重）；
-                    //   ③ **绝不拦**：这一段只是往上下文里加一句话，工具照常执行。
-                    let noGoalTip = '';
-                    try {
-                        if (noGoalWork.get(sessionId) === true) {
-                            noGoalWork.delete(sessionId);
-                            const contract = await ledger.read(sessionId);
-                            // ★★ 2026-11-25 用户口径：这条提醒的**时机**从「会话第一句话」
-                            //   挪到「动手那一刻」（noGoalWork 只在**有副作用的工具**执行前置位）。
-                            //   文案与原来的首句引导**同一份**（firstGoalGuideText）——
-                            //   「该建目标了」只有一套措辞，不再维护第二套。
-                            //   contract 已经有了 → 函数返回空串 → 一个字都不注入（提醒会变假话）。
-                            noGoalTip = firstGoalGuideText(contract);
-                        }
-                    } catch (error) {
-                        logger.debug?.(`[${name}] 「动手前该建目标」提醒判定失败（按不提醒处理）: ${error?.message ?? error}`);
-                    }
                     // ★★ 2026-11-26（用户决策）：欠账提醒**不再每轮冒** ——
                     //   原话：「现在它每轮都冒出来很烦，应该只在『目标全部做完』那一刻汇总一次。」
                     //   判据（纯函数，模块级）：buildDebtCompletionReminder。
@@ -11534,17 +12571,18 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                     const pending = debtReminder.remind ? pendingOpen : [];
-                    const debtTextAll = pending.length === 0 ? '' : buildDebtBriefing(pending);
-                    const settleToolExec = { agent: payload?.agent ?? null };
-                    const canSettleNow = canUseGoalTools(serviceOf(ctx, 'tools'), settleToolExec, SETTLE_TOOL_NAMES);
-                    const debtText = canSettleNow ? debtTextAll : '';
+                    // ★★ t41（t19 审查 F4 / AC4）：`canSettleNow` / `settleToolExec` 在 P3-3
+                    //   删掉「欠账汇总」那条每回合注入（§5.1 #15）之后**再没人用** ⇒ 死常量，删掉。
+                    // ★★ v5（P3-3）：**欠账汇总不再每轮注入**（§5.1 #15 ⇒ 并入收尾清单，一次）。
+                    //   判据（账本、面板都能查）一个字没动 —— 只是不再往上下文里贴。
+                    const debtText = '';
                     // ★ 四样都没有 → **什么都不做**（不消耗额度，也不动指纹）。
                     //   ★ t15/t16 复核结论：这条注入通道**不能**用来传「正文写了计划就要落里程碑」——
                     //   它有空返回 + 指纹去重 → 普通回合（没欠账 / 没卡住 / 没承诺）模型看不到。
-                    //   ★ 那条硬要求现在挂在 **goal_accept 的工具描述**上（src/tools.js）
+                    //   ★ 那条硬要求现在挂在 **milestone 的工具描述**上（src/tools.js）
                     //   —— 工具表是模型**每一轮**都看得见的通道。
                     if (toolBrief === '' && debtText === '' && stuckTip === ''
-                        && promiseTip === '' && noGoalTip === '') return decision;
+                        && promiseTip === '') return decision;
                     // ★ 轮次分桶（方案 C）：先算出来再拼 —— 别直接写进数组字面量，
                 //   那会跨行把常量名切开，源码级断言就匹配不到了（今天踩过一次）。
                 const turnBucketIndex = Math.floor(
@@ -11559,7 +12597,7 @@ const rememberAction = (sessionId, execution) => {
                         //   指纹不变就会被当成「已经提醒过」而静默丢掉（过期机制那边还在数轮次）。
                         `promise:${promiseTip}`,
                         // ★★ t33：「你还没有目标」的提醒也进指纹（它只该出现一次）。
-                        `noGoal:${noGoalTip}`,
+                        // ★ v5（P3-3）：「该建目标」提醒已删除（§5.1 #14）⇒ 不再进指纹。
                         // ★★ 未清的欠账必须**持续提醒**，不能贴一次就永远沉默。
                         //   （2026-11-06 验收员指出：只验证了「贴一次」，没验证「不清就一直提醒」。）
                         //   办法：指纹里加一个「小时」粗粒度 —— 同一小时内不重复（省 token），
@@ -11584,24 +12622,47 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 2026-11-26：失败摘要那一路已按用户要求删除，这里只剩欠账清单这一路。
                     //   ★ 顺序仍有意义：fitInjectionBudget 超预算时**从尾往前**保留，
                     //     所以这段放最后 = 欠账/失败这类「会丢东西」的内容优先保住。
-                    const preworkText = [toolBrief, debtText]
-                        .filter((one) => one !== '')
-                        .join('\n');
-                    const budgeted = fitInjectionBudget([
-                        { label: '卡住提醒', text: stuckTip },
-                        // ★★ t33：「你还没有目标」的提醒（提醒，不是闸）。
-                        { label: '目标提醒', text: noGoalTip },
-                        { label: '待确认承诺', text: promiseTip },
-                        { label: '开工前提醒', text: preworkText },
-                    ], {
-                        budget: INJECTION_BUDGET_CHARS,
-                        keepRecent: INJECTION_KEEP_RECENT,
-                        logger,
-                        label: '开工前注入',
-                        prefix: `[${name}]`,
-                    });
-                    const text = budgeted.text;
-                    if (text === '') return decision;
+                    // ★★ v5（P3-3）：「开工前简报」已删除（§5.1 #16）⇒ 这里只留**事件型**通知（写锁释放）。
+                    const preworkText = toolBrief;
+                    // ★★ t41（t19 审查 F1 / F2）：**按类拆开**再注入。
+                    //   以前是把「卡住提醒 + 任务通知」合成**一条**文本注入 ——
+                    //   合成一条就分不出类名 ⇒ ① 开关关不掉其中任何一类；
+                    //   ② 审计里只能记一个含糊的类名（「到底是谁在说话」看不出来）。
+                    //   现在两条各自成类：卡住提醒 = round-control（轮次控制，安全模块）、
+                    //   任务通知 = task-notice（写锁释放等）。
+                    //   ★ 「待确认承诺」那一项恒为空（promiseTip = ''，§5.1 #7 已删）⇒ 不进清单。
+                    const preworkParts = [
+                        {
+                            label: '卡住提醒',
+                            text: stuckTip,
+                            className: 'round-control',
+                            reason: '轮次控制触发（事件触发 · 安全模块）',
+                        },
+                        {
+                            label: '任务通知',
+                            text: preworkText,
+                            className: 'task-notice',
+                            reason: '任务通知（写锁释放等，事件触发）',
+                        },
+                    ];
+                    // ★ 硬预算：拆成两条以后，**两条加起来**仍然不许超 INJECTION_BUDGET_CHARS
+                    //   （原来是一条合并文本共用一个预算；拆开不拆开，预算口径不许松）。
+                    let preworkBudget = INJECTION_BUDGET_CHARS;
+                    const preworkTexts = [];
+                    for (const part of preworkParts) {
+                        if (String(part.text ?? '') === '') continue;
+                        const one = fitInjectionBudget([{ label: part.label, text: part.text }], {
+                            budget: preworkBudget,
+                            keepRecent: INJECTION_KEEP_RECENT,
+                            logger,
+                            label: '开工前注入',
+                            prefix: `[${name}]`,
+                        });
+                        if (one.text === '') continue;
+                        preworkBudget -= Array.from(one.text).length;
+                        preworkTexts.push({ ...part, text: one.text });
+                    }
+                    if (preworkTexts.length === 0) return decision;
                     // ★ 2026-11-07 改：**欠账数没变就不写**。
                     //   原来每轮都追一条 brief，真机实测 279 轮 = 279 条、3.5 MB 账本里占 55%。
                     //   而 brief 只写不读（client.js 的 LEDGER_HIDDEN_KINDS 明确把它排除在面板外），
@@ -11653,18 +12714,29 @@ const rememberAction = (sessionId, execution) => {
                     if (debtReminder.remind) debtSummaryReminded.set(sessionId, true);
                     // ★ 简报注入过一次就清掉（同一段不重复注入）。
                     pendingBriefs.delete(sessionId);
-                    return {
-                        ...decision,
-                        messages: [
-                            ...decision.messages,
-                            injectedSessionMessage(text),
-                        ],
-                    };
+                    // ★★ t41：逐条注入（每条走**统一注入出口** ⇒ 开关 + 审计一处收口）。
+                    for (const part of preworkTexts) {
+                        const text = part.text;
+                        const preworkInjected = injectWithAudit(decision, {
+                            stateDir: diagnosticDir,
+                            sessionId,
+                            turn: currentTurns.get(sessionId) ?? 0,
+                            toggles: injectionToggles,
+                            className: part.className,
+                            text,
+                            reason: part.reason,
+                        });
+                        decision = preworkInjected.decision;
+                        if (preworkInjected.injected) {
+                            logger.info?.(`[${name}] 开工前注入（${part.className}）：已通知模型`);
+                        }
+                    }
+                    return decision;
                 } catch (error) {
                     logger.warn?.(`[${name}] 开工前注入失败（按不注入处理）: ${error?.message ?? error}`);
                     return decision;
                 }
-            });
+            }, () => undefined));
         } catch (error) {
             logger.warn?.(`[${name}] 开工前注入挂不上: ${error?.message ?? error}`);
         }
@@ -11674,11 +12746,30 @@ const rememberAction = (sessionId, execution) => {
         // 用户口径（2026-11-06 原话）：「每次我发消息都要用闸来拦你，但是**是闸来问你，
         //   而不是你来问我**；如有变更你就去弹窗。」
         //
-        // 所以改目标的工具（goal_amend / goal_lifecycle）在执行前**由本插件返回 ask**，
+        // 所以改目标的工具（goal / goal）在执行前**由本插件返回 ask**，
         //   宿主拿到 ask 会弹审批卡 —— 问的人**是闸，不是我**；
         //   宿主文档写明没有审批通道时 ask 直接变成拒绝（fail-closed）。
         // ★ 用 pre-execute 而不是 ctx.tools.guard：guard 只能返回拒绝串，问不了人。
-        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_lifecycle', 'goal_contract']);
+        // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，改契约的只有 `goal` 的 declare / amend 两条路。
+        const GOAL_CHANGE_TOOLS = Object.freeze(['goal_lifecycle']);
+        /**
+         * ★★★ t139：**承诺面**字段 —— 改了这些才需要用户就这次改动点头。
+         *
+         * ★ 为什么 `execDoc` **不在**里面：执行文档是「给人看的正文」，不是契约的承诺面
+         *   （范围 / 验收 / 目标 / 方案）。真机 t138：契约里已有 plan 时 amend 只传 execDoc，
+         *   被这道闸用「用户说的不是这件事」挡了 4/4 —— 而它一个承诺面字段都没动。
+         *   ★ 也不再含 `reason` / `approvedBy` / `confirmReplace`：它们是说明与凭据，不是改动。
+         */
+        const GOAL_CHANGE_SURFACE_KEYS = Object.freeze([
+            'objective',
+            'allow',
+            'deny',
+            'acceptance',
+            'milestones',
+            'appendMilestones',
+            'plan',
+            'planPatch',
+        ]);
         /**
          * 判定一次目标变更。返回 null = 放行；返回 PreToolDecision = 按它处置。
          *
@@ -11689,29 +12780,115 @@ const rememberAction = (sessionId, execution) => {
          *   **拒绝 + 说清去面板点哪里**，由插件自己的面板卡片拿用户点头。
          *   （`dsh-intake-gate` 的源码注释写明了同一条坑，它默认也走「自己的卡」。）
          */
+        /**
+         * ★★★ t139：这次进来的是**哪个入口**（`guard` / `pre-execute`）。
+         *
+         * ★ 为什么用「外层先置位、闸里再读」而不是给闸加第二个参数：
+         *   源码守卫 `test/downgrade-gate.test.mjs:780` 钉住了闸的形状
+         *   （`const goalChangeGate = (execution) => {`，同步函数）—— 那是「这道闸真的会拦」的守卫，
+         *   不该为了这次修 bug 去动它。两个入口都在**同一次同步调用**里进闸，
+         *   置位与读取之间没有 await ⇒ 不会串到别的调用上。
+         *   ★ 变量声明在**外层**（见 goalChangeGateRef 旁边）—— 两个入口都要能写它。
+         */
         const goalChangeGate = (execution) => {
+            const gateRole = goalGateEntryRole;
             const tool = String(execution?.name ?? execution?.tool ?? '').trim();
-            // ★★ task-A-4：goal_lifecycle 里**只有 declare 改契约** —— complete / abandon 只是收尾，
+            // ★★ task-A-4：goal 里**只有 declare 改契约** —— complete / abandon 只是收尾，
             //   不该被「改契约要用户点头」这道闸拦（拦了目标就永远关不掉）。
-            if (tool === 'goal_lifecycle') {
-                if (String(toolCallArgs(execution)?.action ?? '').trim() !== 'declare') return null;
-            } else if (tool === 'goal_contract') {
-                // ★★★ task-A-6：goal_contract 里**只有 amend 那条路改契约** ——
-                //   那六个路由动作是「把这轮话归位」，不是「改契约」
-                //   （与老 goal_route 同一口径：老 goal_route 从来不受这道闸拦）。
-                //   ★ 拦错了的代价：拦路由动作 ⇒ 目标永远关不掉；不拦 amend ⇒ 绕过人类确认。
-                if (String(toolCallArgs(execution)?.action ?? '').trim() !== 'amend') return null;
-            } else if (!GOAL_CHANGE_TOOLS.includes(tool)) return null;
+            // ★★★ v5（0.5.0）/ P3-1：`goal` 的 declare / amend 改契约 ⇒ 受这道闸拦；
+            //   complete / status 不改契约（complete 只是收尾）⇒ 放行（拦了目标就永远关不掉）。
+            if (!GOAL_CHANGE_TOOLS.includes(tool)) return null;
+            const goalChangeAction = String(toolCallArgs(execution)?.action ?? '').trim();
+            if (goalChangeAction !== 'declare' && goalChangeAction !== 'amend') return null;
             const sessionId = sessionIdOf(execution);
+            // ★★★ t139：**参数与指纹先算** —— 两个入口的交接键要用它（见下面那段说明）。
+            // ★★ t7：**参数键两个都要认** —— 宿主在 pre-execute 里给的是 `args`
+            //   （本文件别处也这么读），工具执行时给的是 `arguments`。
+            let args = execution?.args ?? execution?.arguments;
+            if (typeof args === 'string') {
+                try {
+                    args = JSON.parse(args);
+                } catch {
+                    args = {};
+                }
+            }
+            if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+            const objective = typeof args?.objective === 'string' ? args.objective.trim() : '';
+            // ★★★ t139（blocker）：**执行文档不属于承诺面** —— 只改执行文档时闸不该拦
+            //   （真机 t138：契约里已有 plan 时 amend 传 execDoc，4/4 被这道闸用
+            //   「用户说的不是这件事」挡掉，t136 那句互斥拒绝命中 0 次）。
+            //   ① `plan` / `planPatch` 与 `execDoc` 同传 ⇒ **放行给工具层**：那里有一条
+            //      「plan 与 execDoc 只能给一个」的明确拒绝（planExecDocConflictMessage），
+            //      比这道闸的「说的不是这件事」说得清；且工具层拒了 ⇒ 账本/文档都不写。
+            //   ② 只传 `execDoc`（一个承诺面字段都没动）⇒ **不需要批准**（它不是改契约）。
+            const execDocGiven = args?.execDoc !== undefined && args?.execDoc !== null;
+            const planGiven = args?.plan !== undefined && args?.plan !== null;
+            const planPatchGiven = args?.planPatch !== undefined && args?.planPatch !== null;
+            const planInCall = planGiven || planPatchGiven;
+            // ★ 契约里**本来就有**方案时，重复 declare / amend 带 execDoc 同样会被工具层拒
+            //   （见 tools.js 的第二道互斥检查）⇒ 这里也放行给工具层，别抢在它前面。
+            const baselinePlan = (() => {
+                try {
+                    const cached = contracts.get(sessionId) ?? null;
+                    return Boolean(cached && cached.plan);
+                } catch {
+                    return false;
+                }
+            })();
+            if (execDocGiven && (planInCall || baselinePlan)) return null;
+            // 承诺面 = 那些「改了就要用户点头」的字段（**不含 execDoc / reason / approvedBy**）。
+            const surfaceGiven = GOAL_CHANGE_SURFACE_KEYS
+                .some((key) => args?.[key] !== undefined && args?.[key] !== null);
+            if (!surfaceGiven) return null;
+            // ★★★ t125（blocker）：**先算这次改动的指纹与字面目标** —— 批准必须绑定到**这一次**改动，
+            //   不能拿「上一轮那张卡」当这次的批准（t124 真机复现 2 次的那条路）。
+            const changeSignature = goalChangeSignatureOf({
+                allow: args?.allow,
+                deny: args?.deny,
+                acceptance: args?.acceptance,
+                milestones: args?.milestones,
+                // ★★★ t129：`appendMilestones`（只追加验收）也要进指纹 ——
+                //   不进 ⇒ 不同的两次追加指纹相同 ⇒ 上一轮的卡会给这一轮盖章。
+                appendMilestones: args?.appendMilestones,
+                objective: args?.objective,
+            });
+            const changeTargets = goalChangeTargetsOf({
+                allow: args?.allow,
+                deny: args?.deny,
+                acceptance: args?.acceptance,
+                milestones: args?.milestones,
+                // ★★★ t129：同上 —— 不进 ⇒ targets 恒空 ⇒ 用户点名也批不下来。
+                appendMilestones: args?.appendMilestones,
+                objective: args?.objective,
+            });
+            // ★★★ t139（blocker）：**一次 gated 调用只评估一次** ——
+            //   guard 与 pre-execute 是两个入口、跑的是同一个函数，而这个函数会**消费批准**
+            //   ⇒ 第二个入口看到「批准已经用掉了」，于是用户明明批准了也照样被拒。
+            //   这里先看另一个入口有没有留下结论：有就**直接复用**（不再写诊断、不再消费）。
+            const handoffKey = goalGateHandoffKey({
+                sessionId,
+                tool,
+                action: goalChangeAction,
+                signature: changeSignature,
+            });
+            const handed = takeGoalGateHandoff(handoffKey, gateRole);
+            if (handed.hit) return handed.decision ?? null;
+            // ★ 放行出口统一走它：留一份结论给另一个入口（**只交接放行**，拒绝是终态）。
+            const passGate = () => {
+                putGoalGateHandoff(handoffKey, gateRole, null);
+                return null;
+            };
             // ★★ 取证面包屑（2026-11-06）：闸到底跑没跑、看到「用户发话」是真是假，
             //   只靠接口字段读不出来（那条路有两层白名单会静默吞字段）。
             //   所以每次进入闸就往诊断文件写一行 —— 事后读文件就有铁证。
+            //   ★★★ t139：这一行现在**一次调用只有一行**（以前两个入口各写一行，
+            //     看起来像「闸被评估了两次」，实际就是被评估了两次）。
             try {
                 writeApplyDiagnostic(diagnosticDir, {
                     stage: 'goal-gate',
                     error: new Error(
                         `tool=${tool} session=${sessionId} `
-                        + `spokeAt=${Number(userSpokeAt.get(sessionId) ?? 0)}`,
+                        + `spokeAt=${Number(userSpokeAt.get(sessionId) ?? 0)} role=${gateRole}`,
                     ),
                 });
             } catch {
@@ -11730,41 +12907,23 @@ const rememberAction = (sessionId, execution) => {
                 //   （tools.js 的 resolveDowngradeApproval）也要认它，
                 //   否则用户点过面板还是过不了降级闸 = 白点。
                 goalChangeApprovedAt.set(sessionId, now);
-                return null;
+                return passGate();
             }
             // ★★ t19：**降级 / 缩减**单独一道闸（比上面那道更硬，且有自己的兜底）。
             // ② 没有授权：记下「待点头」，并拒绝这次变更。
-            // ★★ t7：**参数键两个都要认** —— 宿主在 pre-execute 里给的是 `args`
-            //   （本文件别处也这么读），工具执行时给的是 `arguments`。
-            //   以前这里只认 `arguments` → 真机上这张卡的 objective **永远是空的**
-            //   （面板只能显示「目标那句话没变」），跟实际要改的东西对不上。
-            let args = execution?.args ?? execution?.arguments;
-            if (typeof args === 'string') {
-                try {
-                    args = JSON.parse(args);
-                } catch {
-                    args = {};
-                }
-            }
-            const objective = typeof args?.objective === 'string' ? args.objective.trim() : '';
+            // ★★★ t139：参数解析已挪到闸口（两个入口的交接键要用指纹），这里不再重解析。
             const spokeAt = Number(userSpokeAt.get(sessionId) ?? 0);
             const spokeThisTurn = spokeAt > 0;
-            // ★★ F-R1：记下「闸**问过用户**的时刻」（askedAt）——
-            //   ★ **第一次问的时间算数**（同一张待点头的卡不刷新）：
-            //     模型反复重试时不能把问的时刻往后推，否则用户在闸问过之后说的那句
-            //     「可以降」就永远排在问之前 → 许可永远拿不到（闸变成死锁）。
-            //   ★ 这张卡被点掉（授权被用掉）就重新开始问（下一轮 askedAt = now）。
-            // ★★ t5（F-T4）：**过期的卡不算数**（窗口不再是「无限」）→ 过期就重新问一次。
-            const previousAskedAt = Number(pendingGoalChanges.get(sessionId)?.askedAt ?? 0);
+            // ★★★ t139：`changeSignature` / `changeTargets` / `objective` 已经在闸口算过一遍
+            //   （两个入口的交接键要用指纹）⇒ 这里不再重算，免得两份口径漂开。
+            // ★★★ t125：**这里不再无条件写 pending** —— 以前这一行就在「闸只是被调用过」时
+            //   写下了 askedAt，于是「问过」≈ 恒真（t107 / t124 的根因）。
+            //   现在只有走到**真的把卡推出去**那个分支（deny）才写。
+            const previousPending = pendingGoalChanges.get(sessionId) ?? null;
+            const previousAskedAt = Number(previousPending?.askedAt ?? 0);
+            const previousSameChange = previousPending !== null
+                && String(previousPending?.signature ?? '') === changeSignature;
             const askedAlive = previousAskedAt > 0 && (now - previousAskedAt) <= GOAL_CHANGE_ASK_TTL_MS;
-            const askedAt = askedAlive ? previousAskedAt : now;
-            pendingGoalChanges.set(sessionId, {
-                tool,
-                objective,
-                at: now,
-                spokeThisTurn,
-                askedAt,
-            });
             const brief = objective === ''
                 ? '（只改允许范围或里程碑 / 阶段，目标那句话本身没变）'
                 : (objective.length > 100 ? `${objective.slice(0, 100)}…` : objective);
@@ -11785,7 +12944,7 @@ const rememberAction = (sessionId, execution) => {
                     } catch {
                         // 留痕失败不影响放行
                     }
-                    return null;
+                    return passGate();
                 }
             }
             if (!spokeThisTurn) {
@@ -11797,7 +12956,7 @@ const rememberAction = (sessionId, execution) => {
                 const alreadyDenied = deniedAt > 0 && (now - deniedAt) < GOAL_CHANGE_DENY_WINDOW_MS;
                 GOAL_CHANGE_DENIED_AT.set(sessionId, now);
                 const verdict = decideGoalChange({
-                    // ★★ task-A-4：goal_lifecycle 要**按 action** 判是不是「改契约」。
+                    // ★★ task-A-4：goal 要**按 action** 判是不是「改契约」。
                     action: String(toolCallArgs(execution)?.action ?? '').trim(),
                     tool,
                     spokeThisTurn: false,
@@ -11824,17 +12983,106 @@ const rememberAction = (sessionId, execution) => {
                         .catch((error) => {
                             logger.debug?.(`[${name}] 目标变更拒绝留痕失败: ${error?.message ?? error}`);
                         });
+                    // ★★★ t125（blocker）：**只有走到这里才算「卡真的推给用户看了」** ——
+                    //   pending / askedAt 只在这个分支写（以前它写在闸一进来就执行的位置，
+                    //   于是「闸被调用过」被当成「卡弹给用户看过」，用户随口一句话就放行）。
+                    //   ★ 卡上必须记下**这次改动是什么**（signature + targets）：批准只能绑到这一次，
+                    //     上一轮那张卡不许给这一轮的改动当批准（t124 真机复现两条序列的根因）。
+                    pendingGoalChanges.set(sessionId, {
+                        tool,
+                        objective,
+                        at: now,
+                        spokeThisTurn,
+                        // ★ 问的时刻：同一个改动反复重试**不刷新**（否则用户那句答复永远排在问之前 = 死锁）；
+                        //   换了改动（signature 不同）就重新起算。
+                        askedAt: previousSameChange && askedAlive ? previousAskedAt : now,
+                        signature: changeSignature,
+                        targets: changeTargets,
+                    });
                     return {
                         kind: 'deny',
                         reason: `${verdict.reason}这次要改的是：${brief}`,
                     };
                 }
-                return null;
+                return passGate();
             }
-            // ★ 用户这一轮发过话 → 放行（这就是「由闸来判要不要问」，不是模型自己拍脑袋）。
-            //   ★ 面板那张「允许改这一版」的卡是**更强的二道确认**，留给「用户没明说但模型想改」
-            //     的情况；当前默认不放那一道，避免出现「让你去点一个不存在的按钮」的死锁。
-            return null;
+            // ★★★ t125（blocker）：**「用户这一轮发过话」本身不再等于放行** ——
+            //   真机（t107 / t124）实测：上一轮闸被调用过就写了 askedAt，下一轮用户随便说句
+            //   **无关**的话，`spokeAt > askedAt` 就成立 ⇒ 改验收静默通过（`approvedBy=null`）。
+            //   ★ 现在只认两种「有据可查」的批准：
+            //     ① 用户对**这张卡**（同一 signature、没过期）在问过之后给过答复；
+            //     ② 用户**这句话本身就在要求这次改动**（逐字对上新旧值，见 approvalRequestedByMessage）。
+            //   两者都不成立 ⇒ 拒绝，并把卡推出去（下面 deny 分支里写 pending）。
+            // ★★★ t125：**自动续轮 / 成员会话**的授权来源是「它接到的任务」，不是「用户发话」——
+            //   对它们要求「用户就这次改动点头」是永远满足不了的条件（会把成员锁死成一个文件都改不了）。
+            //   所以这条豁免在**最终放行处**也要生效（以前只在 `!spokeThisTurn` 那一支生效，
+            //   于是「用户上一轮说过话 + 这一轮自动续轮」就会被新闸误拦）。
+            if (agentDrivenSessions.has(sessionId)) {
+                try {
+                    writeApplyDiagnostic(diagnosticDir, {
+                        stage: 'goal-gate',
+                        error: new Error(`decision=member-authorized tool=${tool} session=${sessionId} branch=pass-through`),
+                    });
+                } catch {
+                    // 留痕失败不影响放行
+                }
+                return passGate();
+            }
+            const spokenText = String(lastUserMessages.get(sessionId) ?? '');
+            // ★★★ t125：**非人类回合**（自动续轮 / 宿主注入的消息）本来就没有「用户原话」可对 ——
+            //   它的授权来源是任务本身，按老口径放行（这是既有铁律，不许被新闸误伤）。
+            if (spokenText.trim() === '') return passGate();
+            const answeredCard = previousPending !== null
+                && previousSameChange
+                && askedAlive
+                && spokeAt > previousAskedAt;
+            const messageApproves = approvalRequestedByMessage({ spoken: spokenText, targets: changeTargets });
+            if (answeredCard || messageApproves) {
+                // ★ 一次性消费：批准用掉就清掉，不许留到下一次改动上。
+                pendingGoalChanges.delete(sessionId);
+                goalChangeApprovedAt.set(sessionId, now);
+                return passGate();
+            }
+            const deniedAt2 = Number(GOAL_CHANGE_DENIED_AT.get(sessionId) ?? 0);
+            const alreadyDenied2 = deniedAt2 > 0 && (now - deniedAt2) < GOAL_CHANGE_DENY_WINDOW_MS;
+            GOAL_CHANGE_DENIED_AT.set(sessionId, now);
+            GOAL_CHANGE_DENIED_AT.set(`${sessionId}:${changeSignature}`, now);
+            pendingGoalChanges.set(sessionId, {
+                tool,
+                objective,
+                at: now,
+                spokeThisTurn: true,
+                askedAt: previousSameChange && askedAlive ? previousAskedAt : now,
+                signature: changeSignature,
+                targets: changeTargets,
+            });
+            void Promise.resolve()
+                .then(async () => {
+                    await ledger.append({
+                        goalId: sessionId,
+                        revision: await ledger.currentRevision(sessionId),
+                        at: now,
+                        kind: 'deny',
+                        reason: `改范围 / 验收需要用户本人就这次改动点头（本轮用户发过话，但说的不是这件事；`
+                            + `${alreadyDenied2 ? '同一轮重复调用' : '第一次问'}）—— 要改的是：${brief}`,
+                    });
+                })
+                .catch((error) => {
+                    logger.debug?.(`[${name}] 目标变更拒绝留痕失败: ${error?.message ?? error}`);
+                });
+            return {
+                kind: 'deny',
+                reason: '这次改的是**范围 / 验收 / 工作分解**，必须有用户本人就**这次改动**的批准：'
+                    + `用户这一轮虽然发过话，但说的不是这件事（我比对了这次要动的：${changeTargets.slice(0, 3).join(' / ') || brief}）。`
+                    // ★★★ t129（真机复验挖出的中缺陷）：0.5.0 面板上**没有**那个批准按钮
+                    //   （t128 实测：面板 28 个按钮里批准类 0 个）—— 文案不许再把用户领到一条死路上。
+                    //   改成事实：模型挂一张**问题卡**（goal_ask），用户回答那张卡、或在对话里点名这次要改什么 ⇒ 放行。
+                    + '★ 下一步挂一张**问题卡**给用户：调 goal_ask(action:"ask")，把「这次要改什么、为什么改」写进问题里；'
+                    + '放行有两条路：**用户回答那张问题卡**（他的原话就是批准），或者**他在对话里点名这次要改什么**；'
+                    + '拿到之后再重试这次调用（同样的参数、一次就会被放行）。'
+                    + '★ 模型自己填的 approvedBy 不算批准；**官方 ask_user_question 弹的那张卡也不算**'
+                    + '（它不经过本插件的回答路径）—— 闸只认宿主记录的那一份。',
+            };
         };
         // ★ 闸定义好了 → 挂到 guard 能看到的那个持有者上（从这里开始硬闸才真正生效）。
         goalChangeGateRef = goalChangeGate;
@@ -11842,7 +13090,7 @@ const rememberAction = (sessionId, execution) => {
             const pending = pendingGoalChanges.get(sessionId);
             if (!pending) return { ok: false, error: 'no-pending' };
             // ★★ t5（F-T4）：**过期的卡不算数** —— 用户几小时后回来点一个陈旧的
-            //   「允许改这一版」，不该把当时的许可复活（那张卡早该作废了）。
+            //   那条点头许可，不该把当时的许可复活（那张卡早该作废了）。
             const askedAt = Number(pending.askedAt ?? 0);
             if (askedAt > 0 && (Date.now() - askedAt) > GOAL_CHANGE_ASK_TTL_MS) {
                 pendingGoalChanges.delete(sessionId);
@@ -11863,7 +13111,7 @@ const rememberAction = (sessionId, execution) => {
             if (askedAt > 0 && (Date.now() - askedAt) > GOAL_CHANGE_ASK_TTL_MS) return null;
             return pending;
         };
-        // ★★ t5：面板那条「允许改这一版」通道的两个回调**挂到外层引用**上。
+        // ★★ t5：那条「点头许可」通道的两个回调**挂到外层引用**上。
         //   不挂 = 状态路由拿不到它们 → 面板那个按钮点了没反应（通道整个是死的）。
         allowGoalChangeRef = allowGoalChange;
         readPendingGoalChangeRef = readPendingGoalChange;
@@ -11949,7 +13197,7 @@ const rememberAction = (sessionId, execution) => {
         //   （命令里的路径可能是读，也可能是写 —— 猜不得，宁可漏）。
         // ★ 只记路径，**不留参数全文**。
         try {
-            if (!gcOff('pre', diagnosticDir)) ctx.on('tools/pre-execute', async (execution, next) => {
+            if (!gcOff('pre', diagnosticDir)) ctx.on('tools/pre-execute', isolateAsyncHook('tools/pre-execute', async (execution, next) => {
                 // ★★★ 2026-11-27（第二处「闸把自己搞死」）：**整个 handler 包一层兜底**。
                 //   为什么必须有：这是个 `async` 函数 —— 只要有任何一处漏网（`await` 拒绝、
                 //   段与段之间的代码抛错、某个 helper 内部炸了），整条链就会变成
@@ -11968,7 +13216,7 @@ const rememberAction = (sessionId, execution) => {
                     } catch { /* 诊断写失败不影响放行 */ }
                     return typeof next === 'function' ? next() : undefined;
                 }
-            });
+            }, (execution, next) => (typeof next === 'function' ? next() : execution)));
             /**
              * `tools/pre-execute` 的守卫本体。
              * ★ 用 `async function` 声明（会提升），上面的注册可以先引用它；
@@ -11987,7 +13235,7 @@ const rememberAction = (sessionId, execution) => {
                     logger.debug?.(`[${name}] 新检测器记工具调用失败（不影响闸）: ${error?.message ?? error}`);
                 }
                 // ★★ 2026-11-10 修 P0-5（用户报 session-554eb0b7：ack 完改目标还是被拦）：
-                //   `goal_ack` 的语义就是「我确认过这一轮用户的发言」，它本身就证明用户发过话。
+                //   `ask` 的语义就是「我确认过这一轮用户的发言」，它本身就证明用户发过话。
                 //   但原来它只清「待对账」标记、**没设 userSpokeAt** ——
                 //   于是模型照做了 ack（还回「视为成功」），闸读的标记纹丝不动，照拦不误，死循环。
                 // ── ★★ 目标路由闸（2026-11-11 goal-route-gate）────────────────────
@@ -12004,6 +13252,36 @@ const rememberAction = (sessionId, execution) => {
                 } catch (error) {
                     // ★ 闸自己出错**按放行**（绝不锁死模型 —— 闸不得存在解不开的状态）。
                     logger.warn?.(`[${name}] 目标路由闸判定失败（按放行处理）: ${error?.message ?? error}`);
+                }
+                // ★★★ v5（0.5.0）/ P3-1：**路由的出口改成新工具**（施工总纲 §4.6）。
+                //   老出口是 goal 的六个路由动作（append / queue / skip / reopen / add / replace），
+                //   它们**已随旧工具下线**；现在模型用 4 个新工具表达同一个选择：
+                //   · goal_lifecycle(action:"amend")      —— 并入目标 / 整段替换 / 重开（改措辞）；
+                //   · goal_note(action:"add")        —— 排队 / 跳过（理由写进 text）；
+                //   · goal_milestone(action:"add")   —— 新增一条里程碑。
+                //   ★ 模型调了其中任何一个 ⇒ **那句话已经被处理了** ⇒ 待处理路由就地清除
+                //     （否则它会一直挂着，轮末被兜底结算成 queue ⇒ 模型的选择被丢掉）。
+                try {
+                    const routeExitTool = String(execution?.name ?? execution?.tool ?? '').trim();
+                    const routeExitAction = String(argsOfExecution(execution)?.action ?? '').trim();
+                    const isRouteExit = (routeExitTool === 'goal_lifecycle' && routeExitAction === 'amend')
+                        || (routeExitTool === 'goal_note' && routeExitAction === 'add')
+                        || (routeExitTool === 'goal_milestone' && routeExitAction === 'add');
+                    if (isRouteExit && pendingRoutes.has(sessionIdOf(execution))) {
+                        // ★ 这里要的是「**模型处理掉了**」⇒ **drop**（不是兜底结算）：
+                        //   兜底结算会写一条 kind='route' / by='auto' 的「模型没有处理这句话」记录
+                        //   ⇒ 审计会说假话（模型明明处理过了）。drop 只清会话态，不写那条记录。
+                        const sid = sessionIdOf(execution);
+                        const route = pendingRoutes.get(sid);
+                        pendingRoutes.delete(sid);
+                        markRouteHandled(sid, String(route?.key ?? ''));
+                        settledRoutes.delete(sid);
+                        logger.info?.(
+                            `[${name}] 目标路由已处理（${routeExitTool} · ${routeExitAction}）：待处理路由已清除，后续调用恢复正常`,
+                        );
+                    }
+                } catch (error) {
+                    logger.debug?.(`[dsh-goal-contract] 路由出口结算失败（不影响这次调用）: ${error?.message ?? error}`);
                 }
                 // ── ★★ 强制打断（2026-11-26 交接文档 2.3）：命中就**拒这一条调用 + 停掉这一轮** ──
                 //
@@ -12171,7 +13449,7 @@ const rememberAction = (sessionId, execution) => {
                 //   如有变更你就去弹窗。」
                 //
                 // ★ 当前事实（2026-11-11 按代码改注释，别照着旧注释去找一张不存在的卡）：
-                //   改目标的工具（goal_amend / goal_lifecycle）在真正执行前，闸**一律拒绝**，
+                //   改目标的工具（goal / goal）在真正执行前，闸**一律拒绝**，
                 //   返回 `{ kind: 'deny', reason }`（中文原因 +「这次要改的是什么」），
                 //   并把这次拒绝**写进账本**（kind='deny'，见下面那个 append）。
                 //   **本机不弹审批卡**：审批策略是 `never` 时宿主会把 `{kind:'ask'}` 确定性判成
@@ -12181,6 +13459,10 @@ const rememberAction = (sessionId, execution) => {
                 // ★ 拦截放在 pre-execute 而不是 `ctx.tools.guard`：guard 只能返回拒绝串、拿不到
                 //   工具参数（要判断「改的是什么」就得读参数）。
                 try {
+                    // ★★★ t139：入口名要带上 —— 闸靠它跟另一个入口做「一次调用只评估一次」的交接
+                    //   （guard 与 pre-execute 是两道闸、跑同一个函数，而这个函数会消费批准；
+                    //   以前两处都评估 ⇒ 第一处把批准用掉、第二处再拒一次 ⇒ 用户批准了也过不去）。
+                    goalGateEntryRole = GOAL_GATE_ROLE_PRE_EXECUTE;
                     const decision = goalChangeGate(execution);
                     if (decision) return decision;
                 } catch (error) {
@@ -12274,7 +13556,7 @@ const rememberAction = (sessionId, execution) => {
                             });
                             // ★★★ t56 看板闸（合并闸）真正生效的地方：pre-execute 里才有 execution。
                             //   只在「多会话同时活动」且本会话还没 claim 时拦一次，
-                            //   文案只给一条命令（`goal_contract_claim`），照抄就能过。出错按放行。
+                            //   文案只给一条命令（`goal`），照抄就能过。出错按放行。
                             try {
                                 const gateTool = String(execution?.name ?? execution?.tool ?? '');
                                 const isWriteish = /^(write|edit)$/u.test(gateTool) || /_create_task$/u.test(gateTool);
@@ -12447,6 +13729,29 @@ const rememberAction = (sessionId, execution) => {
                     const sessionId = sessionIdOf(execution);
                     if (sessionId !== '') {
                         rememberWrite(sessionId, writePathOf(execution));
+                        // ★★ v5（P2-2）：② 改到匹配文件 ⇒ 按路径召回。
+                        //   ★ 登记在下一个 pre-step 注入（pre-execute 这条链**不能插消息**）。
+                        //   ★ 没有匹配路径的 note ⇒ 一条都不插（零注入）。
+                        const recallWritePath = writePathOf(execution);
+                        if (recallWritePath !== '') {
+                            await runNoteRecall({
+                                sessionId,
+                                event: { path: recallWritePath },
+                                turn: currentTurns.get(sessionId) ?? 0,
+                            });
+                        }
+                        // ★★ v5（P2-2）：⑤ 收尾 ⇒ 收尾前把未结 note 汇总（≤300 字，并入收尾清单）。
+                        //   ★ 工具名两个都认：goal（4 工具收口之前）与 goal（收口之后）。
+                        const recallTool = String(execution?.name ?? execution?.tool ?? '').trim();
+                        const recallAction = String(execution?.args?.action ?? '').trim();
+                        if (recallAction === 'complete'
+                            && recallTool === 'goal_lifecycle') {
+                            await runNoteRecall({
+                                sessionId,
+                                closing: true,
+                                turn: currentTurns.get(sessionId) ?? 0,
+                            });
+                        }
                     rememberAction(sessionId, execution);
                         // ★ 记一条「调用事件」（定位的语料：调用发生过）。
                         rememberEvent(sessionId, {
@@ -12477,14 +13782,11 @@ const rememberAction = (sessionId, execution) => {
         //     · **问人** → 只能放 pre-execute（`ctx.tools.guard` 只能返回拒绝串，问不了人）
         //     · **硬拦截** → 在工具层 `tools.js` 的 handleAmend（未许可的降级一律拒）
         //   也就是说：即使本 handler 被别的监听器翻掉，工具层仍会拒 —— 这里只负责「问」。
-        const GOAL_DOWNGRADE_PENDING_ROUNDS = (() => {
-            const raw = Number(process.env.DSH_GOAL_DOWNGRADE_PENDING_ROUNDS ?? '');
-            return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 10;
-        })();
-        
+        // ★★ t41（t19 审查 F4 / AC4）：`GOAL_DOWNGRADE_PENDING_ROUNDS`（降级问人的轮次上限）
+        //   在**降级闸被用户拍板删掉**（2026-11-27「降级的闸不要了」）之后**再没人用** ⇒ 死常量，删掉。
             const downgradeGateDecision = async (execution) => {
                 const tool = String(execution?.name ?? execution?.tool ?? '').trim();
-                if (tool !== 'goal_contract') return null;
+                if (tool !== 'goal_lifecycle') return null;
                 const sessionId = sessionIdOf(execution);
                 if (sessionId === '') return null;
                 let args = execution?.arguments;
@@ -12492,7 +13794,7 @@ const rememberAction = (sessionId, execution) => {
                     try { args = JSON.parse(args); } catch { args = {}; }
                 }
                 const patch = {};
-                for (const field of ['objective', 'allow', 'deny', 'acceptance']) {
+                for (const field of ['objective', 'allow', 'deny', 'acceptance', 'milestones']) {
                     if (args && args[field] !== undefined) patch[field] = args[field];
                 }
                 if (Object.keys(patch).length === 0) return null;
@@ -12503,8 +13805,8 @@ const rememberAction = (sessionId, execution) => {
                 if (reasons.length === 0) return null;
                 // ★★ 2026-11-14 用户拍板：降级**不再拦截**（原话「再把降级判断去掉，
                 //   降级的闸不要了，误判率太高了」；口径同 tools.js 的 handleDeclare / handleAmend）。
-                //   这道 pre-execute 闸以前会把 goal_amend 挡在门外，要等用户去面板点
-                //   「允许改这一版」、或者在闸问过之后再说一句话才放行 —— 而误判来源是判定
+                //   这道 pre-execute 闸以前会把 goal 挡在门外，要等用户去面板点
+                //   去面板点头、或者在闸问过之后再说一句话才放行 —— 而误判来源是判定
                 //   口径本身（改一句措辞、调一个里程碑 id、两条验收合一条都会被判降级），
                 //   于是每次正常改目标都要多走一轮人机往返。
                 //   ⇒ 这里**直接放行**：算出来的原因不再用于拦人。
@@ -12541,7 +13843,7 @@ const rememberAction = (sessionId, execution) => {
                     if (sessionId === '' || tool === '') return;
                     if (result?.isError !== true) {
                         rememberSuccess(sessionId, tool);
-                        // ★★ t34：记「这一轮有没有新的写入 / 新的 goal_ask 挂起」
+                        // ★★ t34：记「这一轮有没有新的写入 / 新的 ask 挂起」
                         //   （空转哨兵的「连续无进展轮数」要用；口径见 measureIdleNoProgress）。
                         try {
                             noteIdleToolActivity(sessionId, tool, execution);
@@ -12560,7 +13862,7 @@ const rememberAction = (sessionId, execution) => {
                         //     账本里的 `declare` / `amend` 已经写进去了（`ledger.append` 在工具内部 await 过）。
                         //     写在工具实现里要改 src/tools.js，写在状态路由里要改 src/state-route.js，
                         //     而本单只许改 src/index.js —— 这里正好是**不改别处就能接上**的点。
-                        //     而且它**一次覆盖全部写入口**（goal_lifecycle / goal_amend / goal_route），
+                        //     而且它**一次覆盖全部写入口**（goal / goal / goal_route），
                         //     将来再加新的契约类工具，只要加进 CHANGELOG_SYNC_TOOLS 就行。
                         //   ★ 为什么不每次请求都写：
                         //     写盘是纯 IO（读盘 + 比对 + 临时文件 + 改名），每个请求都写一遍纯浪费，
@@ -12568,9 +13870,21 @@ const rememberAction = (sessionId, execution) => {
                         //     所以**只在契约类工具成功后**触发，而且 `syncChangelogDoc` 内部
                         //     还会**再做一次内容比对**：内容一样 → 一个字节都不写（幂等）。
                         //   ★ 失败绝不影响主流程：fire-and-forget，`syncChangelogDoc` 整块 try/catch，
-                        //     只 `logger.warn` —— 写不出调整记录不该让 `goal_amend` 报错。
-                        // ★★ task-A-4：按 **action** 判（goal_lifecycle 里只有 declare 才改契约）
+                        //     只 `logger.warn` —— 写不出调整记录不该让 `goal` 报错。
+                        // ★★ task-A-4：按 **action** 判（goal 里只有 declare 才改契约）
                         //   —— 光按工具名判会让 complete / abandon 白落一次盘。
+                        // ★★ v5（P3-3）：**收尾清单**（一次，≤300 字）—— 目标完成 + 欠账 + 未结 note。
+                        //   ★ §5.2 第 4 条：这是**唯一**允许的「目标完成 / 欠账汇总」出口（并成一份）。
+                        //   ★ 判定：工具成功 + action=complete ⇒ 下一轮 pre-step 注入一次（落盘去重）。
+                        try {
+                            const closeArgs = toolCallArgs(execution);
+                            if (tool === 'goal_lifecycle' && String(closeArgs?.action ?? '').trim() === 'complete') {
+                                closingListPending.set(sessionId, true);
+                            }
+                        } catch (error) {
+                            logger.debug?.(`[${name}] 收尾清单判定失败（不影响这一轮）: ${error?.message ?? error}`);
+                        }
+
                         if (shouldSyncChangelog(tool, toolCallArgs(execution))) {
                             void syncChangelogDoc(sessionId, ledger, { pluginRoot: PLUGIN_ROOT, logger });
                         }
@@ -12632,7 +13946,7 @@ const rememberAction = (sessionId, execution) => {
         // ★ ★ 必须 `return next()`：不接住 next 就会把工具执行链断掉
         //   （后面的监听器跑不到，工具结果也发不出去）。
         try {
-            ctx.on('tools/post-execute', async (exec, result, next) => {
+            ctx.on('tools/post-execute', isolateAsyncHook('tools/post-execute', async (exec, result, next) => {
                 try {
                     recordInterruptCall(exec, result);
                 } catch (error) {
@@ -12708,7 +14022,7 @@ const rememberAction = (sessionId, execution) => {
                     });
                 }
                 return typeof next === 'function' ? next() : undefined;
-            });
+            }, (_exec, result) => result));
         } catch (error) {
             logger.warn?.(`[${name}] 强制打断记录钩子挂不上: ${error?.message ?? error}`);
         }
@@ -13277,7 +14591,7 @@ const rememberAction = (sessionId, execution) => {
             //   病根：欠账的相对路径按 **profile 目录** 解析（`process.cwd()` 兜底），
             //   于是账本里留下一条指向 `~/.dsh/profiles/desktop/docs/...` 的欠账 ——
             //   那条路径**从来不存在**（用户体感：「我没欠账，它却说我欠账」）。
-            //   现在：根只认**会话工作区**（复用 `sessionWorkspaceOf` —— 与 goal_accept 同一套解析，
+            //   现在：根只认**会话工作区**（复用 `sessionWorkspaceOf` —— 与 milestone 同一套解析，
             //   不另写解析器），退化根（DSH profile 目录）一律不算；
             //   取不到就交出**空串** ⇒ 相对路径**一条欠账都不记**（宁可漏报，也不制造假账）。
             const sessionWorkspaceRootOf = (exec) => {
@@ -13355,7 +14669,7 @@ const rememberAction = (sessionId, execution) => {
                     logger?.debug?.('[空转哨兵] 自检启动失败: ' + (error?.message ?? error));
                 }
             })();
-            ctx.on('agent/turn-stopping', async (payload) => {
+            ctx.on('agent/turn-stopping', isolateAsyncHook('agent/turn-stopping', async (payload) => {
                 // ★★ 承诺取证（契约第⑥条）：读**本轮**模型说了什么。
                 //   数据源是会话持久化日志（见 sessionlog.js 头部说明）；
                 //   assistant-stream 曾经是备选，但真机证明它只发结构事件、不含文本。
@@ -13378,6 +14692,15 @@ const rememberAction = (sessionId, execution) => {
                 //     「用户那句话处理了没有」也与有没有目标无关。
                 try {
                     await runSentinelTurnEnd(payload, sessionId);
+                    // ★★ t79（队长交办）：回合收尾时把**运行层的审计**落盘。
+                    //   审计改成异步写（唯一写入口 appendBoundedLine）⇒「这一行被接受」
+                    //   不等于「已经落盘」；不 flush 的话，离线回放按 `at` 对齐会读不到这一行。
+                    //   ★ 失败静默（审计不许连累回合收尾）。
+                    try {
+                        await getSentinelRuntime()?.flushAudit?.();
+                    } catch (error) {
+                        logger.debug?.(`[${name}] 运行层审计落盘失败（不影响回合收尾）: ${error?.message ?? error}`);
+                    }
                 } catch (error) {
                     logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响老判定）: ${error?.message ?? error}`);
                 }
@@ -13444,7 +14767,8 @@ const rememberAction = (sessionId, execution) => {
                                 const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
                                 idleNoticePending.set(sessionId, WAITING_HUMAN_STOP_MESSAGE);
                                 try {
-                                    fs.appendFileSync(
+                                    // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
+                                    appendDiagnosticLine(
                                         path.join(diagnosticDir, 'idle-audit.jsonl'),
                                         JSON.stringify({
                                             at: new Date().toISOString(),
@@ -13454,8 +14778,7 @@ const rememberAction = (sessionId, execution) => {
                                             waitingHumanReason: String(waiting.reason ?? '').slice(0, 200),
                                             disarmed: paused.disarmed === true,
                                             disarmReason: paused.disarmed ? '' : String(paused.reason ?? ''),
-                                        }) + '\n',
-                                        'utf8',
+                                        }),
                                     );
                                 } catch (error) {
                                     logger?.debug?.('[等你拍板] 审计写入失败: ' + (error?.message ?? error));
@@ -13470,7 +14793,7 @@ const rememberAction = (sessionId, execution) => {
                             logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                         }
                         // ★★ t34：量一次「本轮有没有进展」，把**连续无进展轮数**交给哨兵。
-                        //   三条口径（里程碑 / goal_ask / 工具写入）见 measureIdleNoProgress 的注释。
+                        //   三条口径（里程碑 / ask / 工具写入）见 measureIdleNoProgress 的注释。
                         //   ★ fail-open：量不出来就是 0（= 不启用新判据，行为与从前一致）。
                         let noProgressRounds = 0;
                         let noProgressDetail = null;
@@ -13485,6 +14808,19 @@ const rememberAction = (sessionId, execution) => {
                             noProgressRounds = Number(noProgressDetail?.rounds) || 0;
                         } catch (error) {
                             logger?.debug?.('[空转哨兵] 统计无进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
+                        }
+                        // ★★★ v5（0.5.0）/ P3-2（M1）：**动作账本**也是「连续未进展」的来源。
+                        //   ★ 轮次不再靠模型上报（那个动作随旧工具下线）——
+                        //     改成从 kind='action' 的账本条目按轮归约（有进展证据 = 这轮有进展）。
+                        //   ★ 取 max：内存计数（里程碑/提问/写入）与账本归约**各管各的**，
+                        //     哪个更狠算哪个（fail-open：读不到就当 0，行为与从前一致）。
+                        try {
+                            // ★ 只算**本会话自己**的 action 条目（账本读回来可能混着别的会话的条目 ⇒ 不过滤会把别人的轮次算进来）。
+                            const actionEntries = (await ledger.history(sessionId)).filter((one) => String(one?.goalId ?? sessionId) === sessionId);
+                            const actionStreak = Number(noProgressStreakFromActions(actionEntries)?.streak) || 0;
+                            if (actionStreak > noProgressRounds) noProgressRounds = actionStreak;
+                        } catch (error) {
+                            logger?.debug?.('[空转哨兵] 从动作账本归约未进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
                         }
                         // ★★★ t39（方案 A）：取「最近几个自动续跑轮」的正文与动作。
                         //   数据源 = 会话持久化日志（与承诺取证同一个源，见 sessionlog.js）。
@@ -13565,7 +14901,8 @@ const rememberAction = (sessionId, execution) => {
                                 })),
                                 lastTextTail: String(planSourceText ?? '').slice(-80),
                             });
-                            fs.appendFileSync(path.join(diagnosticDir, 'idle-audit.jsonl'), line + '\n', 'utf8');
+                            // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
+                            appendDiagnosticLine(path.join(diagnosticDir, 'idle-audit.jsonl'), line);
                         } catch (error) {
                             logger?.debug?.('[空转哨兵] 审计写入失败: ' + (error?.message ?? error));
                         }
@@ -13645,13 +14982,10 @@ const rememberAction = (sessionId, execution) => {
                 //   而在「这个事件在当前 DSH 版本下什么时候才发」。这一行是无条件写的，
                 //   不受下面 buffered / revision 任何分支影响。
                 try {
-                    const { appendFileSync } = await import('node:fs');
-                    const { tmpdir } = await import('node:os');
-                    const { join } = await import('node:path');
-                    appendFileSync(
-                        join(tmpdir(), 'goal-capture-debug.log'),
-                        `${new Date().toISOString()} [enter] sid=${sessionId} keys=${Object.keys(payload ?? {}).join(',')}\n`,
-                        'utf8',
+                    // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）；os/path 本来就是模块级导入。
+                    appendDiagnosticLine(
+                        path.join(os.tmpdir(), 'goal-capture-debug.log'),
+                        `${new Date().toISOString()} [enter] sid=${sessionId} keys=${Object.keys(payload ?? {}).join(',')}`,
                     );
                 } catch {
                     // 诊断失败不影响主流程
@@ -13699,26 +15033,20 @@ const rememberAction = (sessionId, execution) => {
                                 }
                             }
                             try {
-                                const { appendFileSync } = await import('node:fs');
-                                const { tmpdir } = await import('node:os');
-                                const { join } = await import('node:path');
-                                appendFileSync(
-                                    join(tmpdir(), 'goal-capture-debug.log'),
-                                    `${new Date().toISOString()} sid=${sessionId} ${JSON.stringify(diag)}\n`,
-                                    'utf8',
+                                // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
+                                appendDiagnosticLine(
+                                    path.join(os.tmpdir(), 'goal-capture-debug.log'),
+                                    `${new Date().toISOString()} sid=${sessionId} ${JSON.stringify(diag)}`,
                                 );
                             } catch {
                                 // 诊断失败不影响主流程
                             }
                         } catch (error) {
                             try {
-                                const { appendFileSync } = await import('node:fs');
-                                const { tmpdir } = await import('node:os');
-                                const { join } = await import('node:path');
-                                appendFileSync(
-                                    join(tmpdir(), 'goal-capture-debug.log'),
-                                    `${new Date().toISOString()} sid=${sessionId} {"error":${JSON.stringify(String(error?.message ?? error))}}\n`,
-                                    'utf8',
+                                // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
+                                appendDiagnosticLine(
+                                    path.join(os.tmpdir(), 'goal-capture-debug.log'),
+                                    `${new Date().toISOString()} sid=${sessionId} {"error":${JSON.stringify(String(error?.message ?? error))}}`,
                                 );
                             } catch {
                                 // 连诊断都写不出去就放弃（不影响回合结束）
@@ -13847,6 +15175,23 @@ const rememberAction = (sessionId, execution) => {
                                 [PROMISE_BOOK_USER]: new Set(seedGroups[PROMISE_BOOK_USER].map(stripPromiseFlagMarkers)),
                                 [PROMISE_BOOK_ASSISTANT]: new Set(seedGroups[PROMISE_BOOK_ASSISTANT].map(stripPromiseFlagMarkers)),
                             };
+                            // ★★ v5（P3-3 / O2）：**承诺现在落在 note 里** ⇒ G6 的跨轮种子也要看 note
+                            //   （否则「同一件事隔一轮又说一遍」会记两遍 —— 面板同一句两遍）。
+                            //   ★ 仍然**按本册分组**（用户本 / 助手本互不判重 —— task-126 的既有保证）。
+                            //   ★ 旧欠账的种子照旧看（上面那段）—— 旧 debts 只读兼容。
+                            try {
+                                for (const note of await notes.list(sessionId)) {
+                                    if (!note || typeof note !== 'object') continue;
+                                    if (String(note.legacy ?? '') === 'true') continue;
+                                    const book = String(note.source ?? '') === 'model-promise'
+                                        ? PROMISE_BOOK_ASSISTANT
+                                        : PROMISE_BOOK_USER;
+                                    const noteText = stripPromiseFlagMarkers(String(note.text ?? '')).replace(/\s+/gu, '').trim();
+                                    if (noteText !== '') knownByBook[book].add(noteText);
+                                }
+                            } catch (error) {
+                                logger?.debug?.('[dsh-goal-contract] 读未完结事项失败（不影响捕获）: ' + String(error?.message ?? error));
+                            }
                             const added = [];
                             const heldBack = [];
                             // ★★ task-137：账本里已有欠账的**原话与内容**
@@ -13858,6 +15203,19 @@ const rememberAction = (sessionId, execution) => {
                                 if (rawWord) existingWordings.push(rawWord[1]);
                                 const wordContent = stripPromiseFlagMarkers(String(debt.content ?? ''));
                                 if (wordContent !== '') existingWordings.push(wordContent);
+                            }
+                            // ★★ v5（P3-3 / O2）：**承诺现在落在 note 里** ⇒ 引用判定也要看 note
+                            //   （助手在正文里引用「用户那条承诺」时，那句不是它的新承诺）。
+                            //   ★ 旧欠账仍然看得到（上面那段）—— 旧 debts 只读兼容。
+                            try {
+                                for (const note of await notes.list(sessionId)) {
+                                    if (!note || typeof note !== 'object') continue;
+                                    if (String(note.legacy ?? '') === 'true') continue;
+                                    const noteText = stripPromiseFlagMarkers(String(note.text ?? ''));
+                                    if (noteText !== '') existingWordings.push(noteText);
+                                }
+                            } catch (error) {
+                                logger?.debug?.('[dsh-goal-contract] 读未完结事项失败（不影响捕获）: ' + String(error?.message ?? error));
                             }
                             // ★★ task-137：用户那句**已被模型先记过**（source='model'）时，
                             //   把（共享）/（无期限）标记补到**已有那一条**上，并把来源改成
@@ -13958,7 +15316,7 @@ const rememberAction = (sessionId, execution) => {
                                     // ★★ t48：**过六道闸才落账**。
                                     //   没过闸的候选不进账本（用户原话：「记录得非常没意义」），
                                     //   只丢进内存待确认区 —— 下一轮 pre-step 会注入一句
-                                    //   「疑似承诺（未入账）……如属实请用 goal_owe 记录，不实请忽略」。
+                                    //   「疑似承诺（未入账）……如属实请用 note 记录，不实请忽略」。
                                     //   ★ 这里刻意不调模型、不写账本、不新增 kind：判定全是纯字符串规则。
                                     // ★★ task-126：闸的判定条件一个字没动，只是**多带一个「谁说的」**，
                                     //   并按本子取**本子的**判重种子（两组互不判重）。
@@ -13987,27 +15345,40 @@ const rememberAction = (sessionId, execution) => {
                                     //     账本结构一个字不动（不新增字段），面板直接显示 content。
                                     // ★★ task-126：标记**只加在用户说的那一条上**（助手那条不加）。
                                     const marked = readable + verdict.flagMarkers;
-                                    await debts.add({
+                                    // ★★★ v5（0.5.0）/ P3-3（O2）：**捕获只写 note，不再同时落欠账**。
+                                    //   ★ 病根：同一句话既落「欠账」又落「note」⇒ **面板同一句显示两遍**
+                                    //     （用户看到的是「同一条欠账出现两次」）。
+                                    //   ★ 新口径：**未完结事项（note）就是承诺的唯一落点**；
+                                    //     旧账本里已经落下的欠账**只读兼容**（goal_note.list 里看得见、
+                                    //     goal_note.settle 会委派给欠账服务真销掉 ⇒ t10 的兼容口径）。
+                                    //   ★ 收尾闸也跟着换：未结 note 挡收尾（t10 已接），
+                                    //     欠账闸不再重复挡同一条。
+                                    // ★★★ v5（0.5.0）/ P2-1（F2）：**捕获也要有生产调用点** ——
+                                    //   用户说的 ⇒ 'user-request'；助手说的 ⇒ 'model-promise'。
+                                    //   ★ **全程静默**：只往账本写一条 note（不注入、不复述、不追问）。
+                                    const captured = await captureNote({
+                                        notes,
+                                        ledger,
                                         sessionId,
-                                        type: 'promise',
-                                        content: marked,
-                                        evidence: buildPromiseEvidence({
-                                            sentence,
-                                            before: near.before,
-                                            after: near.after,
-                                            rewritten,
-                                        }),
-                                        // ★★ task-126：source 写「这一本是用户说的还是助手说的」。
-                                        //   · 用户说的 → 'auto'（历史值不变）；
-                                        //   · 助手说的 → 'auto-assistant'（新增取值，面板标签不一样）。
-                                        source: verdict.source,
+                                        text: marked,
+                                        // ★★ 按**本册**判重（用户本 / 助手本互不判重 —— task-126 的既有保证）。
+                                        dedupScope: 'source',
+                                        // ★ 原话（溯源）：跟 note 一起落盘（账本白名单有 reason 这一格）。
+                                        reason: buildPromiseEvidence({ sentence }),
+                                        // ★ 线索：这句话里的**话题词**（对话里提到这些词时想起它）。
+                                        //   ★ t13-O4：时间词（「明天」「回头」）不作线索 —— 它们点了没用，
+                                        //     还会把真正的话题词挤掉（实测命中率 57.5% → 80.5%）。
+                                        cue: { keywords: promiseCueKeywords(sentence) },
+                                        source: book === PROMISE_BOOK_USER ? 'user-request' : 'model-promise',
+                                        anchor: { turn: Number(payload?.turn) || 0, messageId: '' },
+                                        logger,
                                     });
                                     added.push(marked);
                                 }
                             }
                             // ★★ t48：没过闸的候选 —— **不写账本**，只进内存待确认区。
                             //   下一轮 pre-step 注入「疑似承诺（未入账）…」，由主模型自己决定
-                            //   要不要用 goal_owe 记账（零额外模型调用：pre-step 本来就每轮在跑）。
+                            //   要不要用 note 记账（零额外模型调用：pre-step 本来就每轮在跑）。
                             if (heldBack.length > 0) {
                                 let queue = promisePending.get(sessionId) ?? [];
                                 for (const item of heldBack) {
@@ -14015,14 +15386,11 @@ const rememberAction = (sessionId, execution) => {
                                 }
                                 promisePending.set(sessionId, queue);
                                 try {
-                                    const { appendFileSync } = await import('node:fs');
-                                    const { tmpdir } = await import('node:os');
-                                    const { join } = await import('node:path');
-                                    appendFileSync(
-                                        join(tmpdir(), 'goal-promise-capture.log'),
+                                    // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
+                                    appendDiagnosticLine(
+                                        path.join(os.tmpdir(), 'goal-promise-capture.log'),
                                         `${new Date().toISOString()} 未过闸（未入账）${heldBack.length} 条：`
-                                        + `${heldBack.map((item) => `${item.gate}:${item.sentence}`).join(' | ')}\n`,
-                                        'utf8',
+                                        + `${heldBack.map((item) => `${item.gate}:${item.sentence}`).join(' | ')}`,
                                     );
                                 } catch {
                                     // 留痕失败不影响主流程
@@ -14032,13 +15400,10 @@ const rememberAction = (sessionId, execution) => {
                             // 写文件而不是 logger —— logger 不落盘是实测过的（apply-error.log 里 0 条）。
                             if (added.length > 0) {
                                 try {
-                                    const { appendFileSync } = await import('node:fs');
-                                    const { tmpdir } = await import('node:os');
-                                    const { join } = await import('node:path');
-                                    appendFileSync(
-                                        join(tmpdir(), 'goal-promise-capture.log'),
-                                        `${new Date().toISOString()} 捕获 ${added.length} 条：${added.join(' | ')}\n`,
-                                        'utf8',
+                                    // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
+                                    appendDiagnosticLine(
+                                        path.join(os.tmpdir(), 'goal-promise-capture.log'),
+                                        `${new Date().toISOString()} 捕获 ${added.length} 条：${added.join(' | ')}`,
                                     );
                                 } catch {
                                     // 留痕失败不影响记账
@@ -14079,6 +15444,15 @@ const rememberAction = (sessionId, execution) => {
                                 .flatMap((item) => (Array.isArray(item?.milestones) ? item.milestones : [])
                                     .map((one) => String(one?.title ?? '').trim()))
                                 .filter((one) => one !== '');
+                            // ★★ v5（P1-2）：方案的工作项清单 —— **喂进同一次抽取**（零新增模型调用）。
+                            //   没有方案（plan 为空 / 没有工作项）⇒ 提示词与从前逐字节相同。
+                            const workItems = planWorkItemsOf(contract?.plan)
+                                .map((one) => ({
+                                    id: String(one?.id ?? '').trim(),
+                                    title: String(one?.title ?? '').trim(),
+                                }))
+                                .filter((one) => one.title !== '');
+                            const workItemTitles = workItems.map((one) => one.title);
                             // ★ 超时兜底（critic 范式）：抽取跑在回合结束里，不能把回合结束拖住。
                             const controller = typeof AbortController === 'function'
                                 ? new AbortController()
@@ -14096,7 +15470,7 @@ const rememberAction = (sessionId, execution) => {
                                         role: 'user',
                                         content: [{
                                             type: 'text',
-                                            text: buildPlanHintPrompt({ text: lastText, milestones }),
+                                            text: buildPlanHintPrompt({ text: lastText, milestones, workItems: workItemTitles }),
                                         }],
                                     }],
                                     temperature: 0,
@@ -14111,9 +15485,19 @@ const rememberAction = (sessionId, execution) => {
                             } finally {
                                 if (timer) clearTimeout(timer);
                             }
-                            // ★ 严格解析（critic 范式）：不是合法 JSON / 两个字段都空 → null → 不写。
-                            const hint = parsePlanHint(out);
+                            // ★ 严格解析（critic 范式）：不是合法 JSON / 三个字段都空 → null → 不写。
+                            const hint = parsePlanHint(out, { workItems: workItemTitles });
                             if (hint) writePlanHintNote(diagnosticDir, sessionId, hint, { logger });
+                            // ★★ v5（P1-2）：方案漂移 —— **只提示一次**（同一会话同一 workItem 去重）。
+                            //   ★ 不阻断、不记欠账、不算验收失败、不碰任何里程碑状态（只进附注文件）。
+                            const drift = String(hint?.drift ?? '').trim();
+                            if (drift !== '') {
+                                const item = workItems.find((one) => one.title === drift);
+                                writePlanDriftNote(diagnosticDir, sessionId, drift, {
+                                    workItemId: item?.id ?? '',
+                                    logger,
+                                });
+                            }
                         }
                     }
                 } catch (error) {
@@ -14163,6 +15547,24 @@ const rememberAction = (sessionId, execution) => {
                             logger.debug?.(`[${name}] 自动清临时文件欠账失败（不影响本轮）: ${error?.message ?? error}`);
                         }
                     }
+                    // ★★★ v5（0.5.0）/ P3-3（O2）：**临时物现在是 note** ⇒ 自动清账改看 note。
+                    //   ★ 口径与老逻辑同一把尺（文件已经不在 ⇒ 这条自动结掉，留痕）。
+                    for (const gone of tempFileNotesToClear(await notes.list(sessionId))) {
+                        if (!gone.id) continue;
+                        try {
+                            const cleared = await notes.settle({
+                                sessionId,
+                                id: gone.id,
+                                status: 'done',
+                                reason: gone.reason,
+                            });
+                            if (cleared?.ok === true) {
+                                logger.info?.(`[${name}] 自动清掉一条临时物未完结事项（文件已删）：${gone.evidence}`);
+                            }
+                        } catch (error) {
+                            logger.debug?.(`[dsh-goal-contract] 自动清临时物未完结事项失败（不影响本轮）: ${error?.message ?? error}`);
+                        }
+                    }
                     const existing = await debts.list(sessionId);
                     // ★ ★ 一次性清掉**老口径**记下的 tool-failed 欠账（append-only，留痕）：
                     //   新口径是「工具失败**不进账本**，只在轮次简报里点名」。
@@ -14187,6 +15589,30 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 下面的 pendingBriefs 通道本身**留着**：写锁释放通知（t54）还走它。
                     const fresh = newAutoDebts(candidates, existing);
                     for (const candidate of fresh) {
+                        // ★★★ v5（0.5.0）/ P3-3（O2）：**临时物只写 note，不再同时落欠账**
+                        //   （同一句落两遍 ⇒ 面板同一句两遍）。
+                        //   ★ 临时物的「文件删了自动清掉」改看 note（cue.paths 里的路径没了就结掉），
+                        //   口径与老逻辑同一把尺（debts.js 的 tempFileNotesToClear）。
+                        if (isTempArtifactCandidate(candidate)) {
+                            const captured = await captureNote({
+                                notes,
+                                sessionId,
+                                text: String(candidate.content ?? '').slice(0, 200),
+                                cue: {
+                                    paths: [String(candidate.evidence ?? '')].filter((one) => one !== ''),
+                                    at: '收尾时',
+                                },
+                                source: 'temp-artifact',
+                                anchor: { turn: Number(payload?.turn) || 0, messageId: '' },
+                                logger,
+                            });
+                            if (captured?.ok === true) {
+                                logger.info?.(
+                                    `[${name}] 临时物记成一条未完结事项（${candidate.check}）：${candidate.content}`,
+                                );
+                            }
+                            continue;
+                        }
                         const result = await debts.add({
                             sessionId,
                             type: candidate.type,
@@ -14268,7 +15694,7 @@ const rememberAction = (sessionId, execution) => {
                     });
                 })();
                 return undefined;
-            });
+            }, () => undefined));
         } catch (error) {
             logger.warn?.(`[${name}] turn 结束自动检查挂不上: ${error?.message ?? error}`);
         }
@@ -14319,7 +15745,7 @@ export function hasUserMessage(messages) {
  *
  * ★ 为什么不能用 hasUserMessage：那只说明**上下文里出现过** user 消息，而 pre-step 每个模型步都跑，
  *   上下文里的 user 消息一直还在 → 每步都算「用户发话」，armedAt 一直往前推，
- *   于是 acked >= armedAt 永远不成立（2026-11-09 14:29 真机：goal_ack 成功、下一步 pwsh 仍被拦）。
+ *   于是 acked >= armedAt 永远不成立（2026-11-09 14:29 真机：ask 成功、下一步 pwsh 仍被拦）。
  *
  * ★ 字段口径（`decision.messages` 元素是 UserMessage；真机上确定能用的只有 role/author，
  *   时间与 id 类字段各版本命名不一，所以**按顺序试**，全都没有就退回「user 消息条数」）：
@@ -14379,15 +15805,13 @@ export function toolCallArgs(execution) {
 
 export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alreadyDenied } = {}) {
     const name = String(tool ?? '').trim();
-    // ★★★ task-A-4：goal_lifecycle 一个入口干两件事 —— 只有 declare 那条路**改契约**
-    //   （complete / abandon 只是收尾）。所以这里必须**按 action 判**，不能只看工具名。
+    // ★★★ v5（0.5.0）/ P3-1：**改契约的只有 `goal` 的 declare / amend 两条路**。
+    //   （complete / status 只是收尾 / 查询 —— 拦了目标就永远关不掉。）
+    //   ★ 所以这里必须**按 action 判**，不能只看工具名。
     if (name === 'goal_lifecycle') {
-        if (String(action ?? '').trim() !== 'declare') return null;
-    } else if (name === 'goal_contract') {
-        // ★★★ task-A-6：goal_contract 里**只有 amend 那条路改契约**
-        //   （那六个路由动作是「归位」，不是「改契约」——与老 goal_route 同一口径）。
-        if (String(action ?? '').trim() !== 'amend') return null;
-    } else if (name !== 'goal_lifecycle') return null;
+        const act = String(action ?? '').trim();
+        if (act !== 'declare' && act !== 'amend') return null;
+    } else return null;
     if (spokeThisTurn === true) return null;
     // 成员会话的授权来源是它接到的任务，不是「人说一句话」——不豁免会把它锁死。
     if (agentDriven === true) return null;
@@ -14396,13 +15820,14 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
         return {
             kind: 'deny',
             reason: `目标变更还是被拦：**这一轮已经拦过一次了**，别再重复调同一个工具。`
-                + `要么说一句话（比如「目标改成…」），要么用 goal_claim 说明为什么这次不用改契约。`,
+                + `要么说一句话（比如「目标改成…」），要么用 goal_ask(action:"ask") 把这次要改什么挂给用户、拿到他的回答后再来。`,
         };
     }
     return {
         kind: 'deny',
         reason: `目标变更被拦下：**这一轮你没有发消息**，不许改目标。`
-            + `想改的话，你说一句（比如「目标改成…」），我下一轮再动。`,
+            + `想改的话，你说一句（比如「目标改成…」），我下一轮再动。`
+            + `或者用 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到他的回答后再来。`,
     };
 }
 
@@ -14467,7 +15892,7 @@ export const LAST_USER_FULL_TEXT_MAX = 4000;
  *   `done: true` 的里程碑，就能**无证据**落地（降级闸形同虚设）。
  *
  * ★ 现在的语义：许可必须**由本次请求引起**（两条，缺一不可）：
- *   ① **面板那张「允许改这一版」刚被点掉**（approvedAt > 0）→ 许可（一次一用）；
+ *   ① **那条点头许可刚被用掉**（approvedAt > 0）→ 许可（一次一用）；
  *   ② **用户是在闸问过之后才说话**（spokeAt > askedAt）→ 他在回应闸 → 许可；
  *   ③ 只是**之前**说过话（spokeAt <= askedAt）→ **不算**许可。
  *
@@ -14479,16 +15904,119 @@ export const LAST_USER_FULL_TEXT_MAX = 4000;
  *   - `approvedAt`：面板许可被用掉的时刻（0 = 没点过）。
  * @returns {boolean} 算不算「人类许可」。
  */
-export function isHumanApprovalGranted({ spokeAt = 0, askedAt = 0, approvedAt = 0 } = {}) {
-    // ① 面板点过「允许改这一版」→ 许可（用户亲手点的，最硬）。
+export function isHumanApprovalGranted({ spokeAt = 0, askedAt = 0, approvedAt = 0, messageApproves = false } = {}) {
+    // ① 那条点头许可被用过 → 许可（用户亲手点的，最硬）。
     if (Number(approvedAt ?? 0) > 0) return true;
-    // ② 用户是在闸问过之后才说话 → 他在回应闸 → 许可。
-    //    ★ 只是之前说过话（spokeAt <= askedAt）→ 不算。
-    // ★★ t5（F-T3）：**没有卡（askedAt === 0）就是没有许可** ——
-    //   以前这里有个 fail-open（「没有卡就按老口径放行」），真机上虽然不可达
-    //   （pre-execute 每次都先建卡），但隐性回退不该留着：闸一旦没被调用就等于没有许可。
+    // ★★★ t122（用户 2026-12-10 拍板 + t107 真机实测）：
+    //   **「用户 10 分钟内发过话」本身不再构成批准**。
+    //   旧口径是 `spokeAt > askedAt`（用户在闸问过之后说过话就算许可）——
+    //   真机上的漏洞是：闸**只是被调用过**就记下了「问过」的时间戳，卡根本没弹给用户看，
+    //   于是用户随口说句别的 ⇔ 许可 ⇒ 改范围/验收静默通过（t107 现场，revision 1→2，
+    //   账本 `approvedBy=None`、`userApproved={question:''}` —— 一个问题都没问过）。
+    //   ★ 现在要**两个条件同时成立**：
+    //     ① 闸**真的**问过（askedAt > 0，且那张卡确实弹给了用户 —— 由调用方保证）；
+    //     ② 用户这一次说的话**本身就是在要求这次改动**（messageApproves：逐字对上新旧值）。
+    //   ★ 只是「用户在问过之后说过话」不够 —— 那正是会被一句话蒙过去的口径。
     const asked = Number(askedAt ?? 0);
-    return asked > 0 && Number(spokeAt ?? 0) > asked;
+    // ① 用户**对那张真卡**给过答复（卡确实弹给他看过：askedAt 只来自 pendingGoalChanges）→ 许可。
+    if (asked > 0 && Number(spokeAt ?? 0) > asked) return true;
+    // ② 用户**这句话本身就在要求这次改动**（逐字对上新旧值）→ 许可（没有卡也算）。
+    return messageApproves === true;
+}
+
+/**
+ * ★★★ t125（blocker）：**这套改动是什么**的确定性指纹。
+ *
+ * ★ 为什么要它：t124 真机复现的绕过是「**上一轮**的卡被当成了**这一次**改动的批准」——
+ *   闸在 declare 那一轮写了 pending(askedAt)，下一轮用户说了句**无关**的话，
+ *   `spokeAt > askedAt` 成立 ⇒ amend 静默通过。
+ *   ⇒ 批准必须**绑定到这一次改动本身**：pending 里记下指纹，重试时指纹不一致就等于「没问过这次」。
+ *
+ * @param {any} args 这次调用要改的字段（allow / deny / acceptance / milestones / appendMilestones / objective）。
+ * @returns {string} 指纹（同一次改动两次调用必得同一个串）。
+ */
+export function goalChangeSignatureOf(args = {}) {
+    const flat = (value) => (Array.isArray(value)
+        ? value.map((one) => (typeof one === 'string' ? one : String(one?.title ?? one?.claim ?? one?.id ?? ''))).join('|')
+        : '');
+    return [
+        flat(args?.allow),
+        flat(args?.deny),
+        flat(args?.acceptance),
+        flat(args?.milestones),
+        // ★★★ t129（真机复验挖出的高缺陷）：`appendMilestones`（只追加验收）**也是改验收**，
+        //   必须进指纹 —— 以前这一格恒空 ⇒ 两次**不同**的追加拿到同一个指纹 ⇒
+        //   「上一轮那张卡」会给这一轮的改动盖章（t125 建立的「批准必须绑到这一次改动」被绕开）。
+        flat(args?.appendMilestones),
+        String(args?.objective ?? ''),
+    ].join('::');
+}
+
+/**
+ * ★★★ t125：这次改动**动了哪些字面上的东西**（用来判「用户这句话是不是就在说它」）。
+ *
+ * @param {any} args 这次调用要改的字段。
+ * @returns {string[]} 标题 / claim / 范围项（长的在前，凑够可判）。
+ */
+export function goalChangeTargetsOf(args = {}) {
+    const out = [];
+    const push = (value) => {
+        if (!Array.isArray(value)) return;
+        for (const one of value) {
+            if (typeof one === 'string') { if (one.trim() !== '') out.push(one.trim()); continue; }
+            const text = String(one?.claim ?? one?.title ?? one?.id ?? '').trim();
+            if (text !== '') out.push(text);
+            // 里程碑带验收条目时，子项也要能被「用户原话」对上。
+            if (Array.isArray(one?.acceptance)) push(one.acceptance);
+        }
+    };
+    push(args?.acceptance);
+    push(args?.milestones);
+    // ★★★ t129（真机复验挖出的高缺陷）：`appendMilestones`（只追加验收）**也要算「这次动了哪几项」**。
+    //   以前不算 ⇒ targets 恒空 ⇒ `approvalRequestedByMessage` 永远对不上 ⇒
+    //   **用户在对话里点名要加的那条也批不下来**（模型被迫改用 milestones 全量形状才过得去）。
+    push(args?.appendMilestones);
+    push(args?.allow);
+    push(args?.deny);
+    const objective = String(args?.objective ?? '').trim();
+    if (objective !== '') out.push(objective);
+    return out;
+}
+
+/**
+ * ★★★ t122：**用户这条消息本身是不是就在要求这次改动**（逐字对上新旧值语义）。
+ *
+ * 判据（确定性、不调模型）：用户这句话里**原样出现了**这次要动的那几项之一
+ * （验收条目的标题 / 范围项 / 里程碑标题），且不是一句与改动无关的闲话。
+ *
+ * ★ 为什么只认「原样出现」：这是**闸**，宁可多弹一次卡，也不许把「用户随口说了句别的」
+ *   当成对某个具体改动的批准。
+ *
+ * @param {{spoken?: string, targets?: string[]}} input 用户原话 + 这次动到的条目。
+ * @returns {boolean}
+ */
+export function approvalRequestedByMessage({ spoken = '', targets = [] } = {}) {
+    const text = String(spoken ?? '').trim();
+    if (text === '') return false;
+    const list = Array.isArray(targets) ? targets : [];
+    // ★ t125：整串没命中时，再按**词元**比一次 —— 用户的答复通常是「把 README 也更新一下」这种
+    //   自然语言，而目标是「原始目标\n并把 README 也更新一下」这种长串：整串永远对不上，
+    //   但**都提到的那几个词**（README）能对上。门槛 5 个字，避免「a1」「src」这种在闲话里撞上。
+    const tokensOf = (value) => String(value ?? '')
+        .split(/[\s，,。;；、:：()（）\[\]【】/\\|"'`]+/u)
+        .map((one) => one.trim())
+        .filter((one) => one.length >= 5);
+    const spokenTokens = new Set(tokensOf(text));
+    for (const one of list) {
+        const needle = String(one ?? '').trim();
+        // 太短的片段（「a1」「src」这种）不算 —— 容易在闲话里撞上，等于没闸。
+        if (needle.length < 4) continue;
+        if (text.includes(needle)) return true;
+        for (const token of tokensOf(needle)) {
+            if (spokenTokens.has(token)) return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -14502,6 +16030,101 @@ export function isHumanApprovalGranted({ spokeAt = 0, askedAt = 0, approvedAt = 
 export const GOAL_CHANGE_DENIED_AT = new Map();
 /** 同一轮判定的时间窗（毫秒）。取 5 分钟：足够覆盖一轮里连续重试，又不会跨到下一轮。 */
 export const GOAL_CHANGE_DENY_WINDOW_MS = 5 * 60 * 1000;
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * ★★★ t139（blocker）：**一次 gated 调用只评估一次**
+ *
+ * ★ 病根（t138 第六轮真机复验）：闸在两个入口各跑一次 ——
+ *   ① `ctx.tools.guard`（单调硬边界，拿不到 `{kind:'deny'}` 但能拒）；
+ *   ② `tools/pre-execute`（能返回 `{kind:'deny', reason}`）。
+ *   两个入口跑的是**同一个函数**，而那个函数会**消费批准**
+ *   （面板许可 `goalChangeAllowances.delete` / 待点头卡 `pendingGoalChanges.delete`）⇒
+ *   第一次评估把批准用掉、第二次评估看到「什么都没有了」⇒ **再拒一次**。
+ *   真机表现：用户明明批准了、同一个调用改成什么样都过不去，apply-error 里留**两行**
+ *   goal-gate 诊断（一行一个入口）。
+ *
+ * ★ 修法（不删任何一道闸，也不放松判定）：两个入口之间做**一次性交接** ——
+ *   谁先评估，就把「这次调用的结论」放这儿；另一个入口**直接复用**，不再评估、
+ *   不再写第二行诊断、更不再消费一次批准。
+ *
+ * ★ 三条安全口径（缺一条就会把闸变松）：
+ *   ① **只交接「放行」**（`decision === null`）：拒绝是终态，宿主拿到拒绝就不会再进第二道，
+ *      留着一条旧的「拒绝」反而会误伤后面那次**真的被批准了**的重试。
+ *   ② **交接只给「另一个入口」**（`role` 必须不同）：同一个入口重复进入必须**重新评估**，
+ *      否则「模型隔了几毫秒又发一次一模一样的调用」会白拿上一次的放行。
+ *   ③ **只管道 1 秒内的**（{@link GOAL_GATE_HANDOFF_TTL_MS}）：两道闸是**同一次调用**里
+ *      前后脚跑的（毫秒级），1 秒足够；过了就不认，宁可重算。
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/** 两个入口之间交接的保鲜期（毫秒）：同一次调用的两道闸是前后脚跑的，1 秒绰绰有余。 */
+export const GOAL_GATE_HANDOFF_TTL_MS = 1000;
+
+/** 交接表：key = 会话 + 工具 + 这次改动的指纹。 */
+export const GOAL_GATE_HANDOFF = new Map();
+
+/** 闸的入口名（交接靠它判「是不是另一个入口」）。 */
+export const GOAL_GATE_ROLE_GUARD = 'guard';
+export const GOAL_GATE_ROLE_PRE_EXECUTE = 'pre-execute';
+
+/**
+ * 一次 gated 调用的交接键（**纯函数**）。
+ *
+ * ★ 用「会话 + 工具 + 动作 + 承诺面指纹」：指纹已经包含这次要改的全部承诺面字段
+ *   （allow / deny / acceptance / milestones / appendMilestones / objective）⇒
+ *   **内容不同**的两次调用永远不会撞键；动作也要进键（declare 与 amend 的指纹可能一样，
+ *   但它们是两件事，不许互相顶替）。
+ *
+ * @param {{sessionId?: string, tool?: string, action?: string, signature?: string}} input
+ * @returns {string}
+ */
+export function goalGateHandoffKey({ sessionId = '', tool = '', action = '', signature = '' } = {}) {
+    return [
+        String(sessionId ?? ''),
+        String(tool ?? ''),
+        String(action ?? ''),
+        String(signature ?? ''),
+    ].join('\u0000');
+}
+
+/**
+ * 取另一个入口留下的结论（**一次性**：取到就删）。
+ *
+ * @param {string} key 交接键。
+ * @param {string} role 这次是哪个入口在取（`guard` / `pre-execute`）。
+ * @param {number} [nowMs] 当前时刻（可注入，便于测试）。
+ * @returns {{hit: boolean, decision?: any}} `hit=false` = 没有可复用的结论，调用方要自己评估。
+ */
+export function takeGoalGateHandoff(key, role, nowMs = Date.now()) {
+    const entry = GOAL_GATE_HANDOFF.get(key);
+    if (!entry) return { hit: false };
+    // ③ 过期的不认（宁可重算，也不拿一条旧结论冒充这一次的）。
+    if (nowMs - Number(entry.at ?? 0) > GOAL_GATE_HANDOFF_TTL_MS) {
+        GOAL_GATE_HANDOFF.delete(key);
+        return { hit: false };
+    }
+    // ② 同一个入口重复进入 ⇒ 必须重新评估（否则一模一样的重试会白拿上次的放行）。
+    if (String(entry.role ?? '') === String(role ?? '')) return { hit: false };
+    GOAL_GATE_HANDOFF.delete(key);
+    return { hit: true, decision: entry.decision };
+}
+
+/**
+ * 把这次评估的结论留给另一个入口（**只放行**，见文件上方口径①）。
+ *
+ * @param {string} key 交接键。
+ * @param {string} role 这次是谁评估的。
+ * @param {any} decision 结论（`null` = 放行）。
+ * @param {number} [nowMs] 当前时刻（可注入，便于测试）。
+ * @returns {void}
+ */
+export function putGoalGateHandoff(key, role, decision, nowMs = Date.now()) {
+    if (decision !== null && decision !== undefined) return;
+    // 顺手清掉过期的（表很小，成本可以忽略；不清会随会话数慢慢涨）。
+    for (const [k, v] of GOAL_GATE_HANDOFF) {
+        if (nowMs - Number(v?.at ?? 0) > GOAL_GATE_HANDOFF_TTL_MS) GOAL_GATE_HANDOFF.delete(k);
+    }
+    GOAL_GATE_HANDOFF.set(key, { role: String(role ?? ''), decision: null, at: nowMs });
+}
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * 失败计数器（纯内存）
@@ -14549,12 +16172,11 @@ export const READONLY_TOOL_NAMES = Object.freeze([
   'list_agents',
   'list_windows',
   'list_apps',
-  // ★★★ task-A-2：`goal_status` / `goal_debts` / `goal_history` 三个**只读**查询工具
-  //   已合并成 `goal_query` —— 合并后仍然**全只读**，所以直接加名字就对，
+  // ★★★ task-A-2：`goal_status` / `note` / `goal_history` 三个**只读**查询工具
+  //   已合并成 `goal` —— 合并后仍然**全只读**，所以直接加名字就对，
   //   **不需要**按 action 判断（漏做的后果：查一个没有契约的会话算「写工具失败」，
   //   连续 6 次就打断用户会话）。
-  'goal_query',
-  // ★★★ task-A-4：goal_lifecycle **不是只读**（declare / complete 都写账本）——
+  // ★★★ task-A-4：goal **不是只读**（declare / complete 都写账本）——
   //   所以**故意不在**这份白名单里（改目标算「写工具失败」的话，连续 6 次就打断用户会话）。
 ]);
 
@@ -14789,24 +16411,6 @@ export function formatFailInterruptDenial(toolName, failCount) {
 }
 
 /**
- * 检测器权限的**短唤起**（每用户回合一次的注入里用；0.2.2 新增）。
- *
- * ★ 为什么要有它（同一个毛病，两处都要写）：
- *   「只有用户本人能关检测器」这条规矩如果只写在**拦截文案**里，它就只活在被拦的
- *   那一刻 —— 规矩挂在随时会消失的位置，迟早会消失
- *   （docs/model-guidance-first.md 第 5.1 节）。所以还要在每用户回合一次的注入里
- *   放一句短唤起，把它拉回来。
- *
- * ★ 口径：只**唤起**，不含判据（判据在拦截文案里）；≤200 码点；
- *   不复制拦截文案的完整措辞（重复会让 token 涨、模型直接跳过）。
- * ★ 关键措辞：「只有用户本人能关」——**不是**「你请求许可后自己关」
- *   （后者等于把「关」的资格又交回模型手里）。
- *
- * @type {string}
- */
-const DETECTOR_TOGGLE_REMINDER = '检测器（轮次控制 / 自动续跑等）只有用户本人能关；认为误拦就报告，不得自行关掉或削弱。';
-
-/**
  * 「强制打断」被拦下时给模型看的**拒绝文案**（交接文档 2.3 原样；2026-12-08 起改了「停不停」那一句）。
  *
  * ★ 2026-12-08（用户拍板「要真打断」）：命中后**这一轮会真的停**
@@ -14848,7 +16452,7 @@ export function interruptDenyText(verdict) {
         + '下一轮请只做这三件事之一：\n'
         + '  ① 向用户汇报：试过哪几种、各自结果、你现在怀疑什么\n'
         + '  ② 查资料（官方文档 / 同类插件 / 代码图谱）后交叉对比\n'
-        + '  ③ 用 goal_todo（action:"owe"）记一条拖到下一轮的尾巴（写明为什么这轮做不了）\n'
+        + '  ③ 用 goal_note（action:"add"）记一条拖到下一轮的尾巴（写明为什么这轮做不了）\n'
         + '\n'
         + '★ 如果你想按原来的方式继续（用户已确认这不是死循环）：\n'
         + '  · 用户回一句「继续」即可 —— 那是**新的一轮**，计数已清零，同样的调用会放行；\n'

@@ -241,15 +241,21 @@ test('★ lane-settings-cards ③：三个检测器（勾选框 + 次数下拉�
 
 // ── ④ 零定位 ───────────────────────────────────────────────────────────────
 test('★ lane-settings-cards ④：零定位 —— position 计数 == 1，且不许有 fixed/absolute/relative', () => {
-    // ① 整份文件里 `position:` 只剩页签栏那一处 sticky。
-    const positioned = SOURCE.match(/position\s*:/g) ?? [];
+    // ★★ t43（用户拍板选①「真浮窗」）：**受控豁免** —— 只放行「面板浮层」那一段
+    //   （src/client.js 的 PANEL-OVERLAY:BEGIN … END），其余部分一个定位都不许有。
+    const overlayBegin = SOURCE.indexOf('/* PANEL-OVERLAY:BEGIN */');
+    const overlayEnd = SOURCE.indexOf('/* PANEL-OVERLAY:END */');
+    assert.ok(overlayBegin >= 0 && overlayEnd > overlayBegin, '★ 浮层那一段要有 BEGIN/END 标记');
+    const outsideOverlay = SOURCE.slice(0, overlayBegin) + SOURCE.slice(overlayEnd);
+    // ① 整份文件里 `position:` 只剩页签栏那一处 sticky（浮层那一段不计入）。
+    const positioned = outsideOverlay.match(/position\s*:/g) ?? [];
     assert.equal(
         positioned.length,
         1,
         `★ src/client.js 里 position 计数必须还是 1（现在是 ${positioned.length}）`,
     );
-    // ② 铁律：fixed / absolute / relative 一个都不许有。
-    const banned = SOURCE.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
+    // ② 铁律：**浮层之外**，fixed / absolute / relative 一个都不许有。
+    const banned = outsideOverlay.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
     assert.deepEqual(banned, [], '★★ src/client.js 里不许出现 fixed / absolute / relative 定位');
 });
 

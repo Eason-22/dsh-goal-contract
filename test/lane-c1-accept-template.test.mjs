@@ -33,7 +33,7 @@ const SRC = fs.readFileSync(TOOLS_JS, 'utf8');
 
 /** 取 goal_item 这条工具定义的源码片段（到下一条工具定义为止）。 */
 function goalAcceptBlock(src) {
-    const start = src.indexOf("name: 'goal_item'");
+    const start = src.indexOf("name: 'goal_milestone'");
     assert.ok(start > 0, '★ src/tools.js 里必须有 goal_item 的工具定义（第十四组：accept 已并进来）');
     const next = src.indexOf("\n            name: '", start + 1);
     return src.slice(start, next > 0 ? next : src.length);
@@ -41,7 +41,7 @@ function goalAcceptBlock(src) {
 
 const BLOCK = (() => {
     const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
-    return defs.find((d) => d.name === 'goal_item').parameters.properties.evidence.description;
+    return defs.find((d) => d.name === 'goal_milestone').parameters.properties.evidence.description;
 })();
 
 /** 模板段的起始标记。 */
@@ -79,7 +79,7 @@ test('★ 运行时读数：整个 description 仍不超 700 码点', () => {
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
     });
-    const it = definitions.find((d) => d.name === 'goal_item');
+    const it = definitions.find((d) => d.name === 'goal_milestone');
     const text = it.description; // 预算只管工具描述本体（证据模板住在参数说明里，另一处单独查）
     const evidenceText = it.parameters.properties.evidence.description;
     const length = Array.from(text).length;

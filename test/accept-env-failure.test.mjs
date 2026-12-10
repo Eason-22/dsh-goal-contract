@@ -115,7 +115,7 @@ test('★ goal_accept：env 类失败不写 reject（补证次数不动），返
       errorCode: 'EPERM',
     }),
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, false, '★ 没跑起来就是没完成（不许算通过）');
   assert.equal(result.status, 'error');
@@ -163,7 +163,7 @@ test('★★ goal_accept：连着 3 次环境类失败也不许升级 —— 里
       }
       : { exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' }),
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   for (let round = 1; round <= 3; round += 1) {
     const failed = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
     assert.equal(failed.ok, false);
@@ -202,8 +202,8 @@ test('★★ t93（F3）：连续两次环境类失败（退出码 127）仍显�
       errorCode: '',
     }),
   });
-  const accept = toolOf(defs, 'goal_item');
-  const query = toolOf(defs, 'goal_query');
+  const accept = toolOf(defs, 'goal_milestone');
+  const query = toolOf(defs, 'goal_lifecycle');
 
   const first = await accept.execute({ action: 'accept', index: 1, evidence: 'node --test test/env127-a.test.mjs' }, EXEC);
   assert.equal(first.ok, false);
@@ -232,7 +232,7 @@ test('★★ t93（F3）：连续两次环境类失败（退出码 127）仍显�
     0,
     '★★ 没到上限 ⇒ 不许登记偏差单',
   );
-  const status = await query.execute({ what: 'status' }, EXEC);
+  const status = await query.execute({ action: 'status' }, EXEC);
   assert.equal(status.deviations.length, 0, '★ 读侧也没有偏差单');
 });
 
@@ -255,7 +255,7 @@ test('★★ 环境类失败**不登记**正式偏差单（偏差单是「标准
       }
       : { exitCode: 1, output: 'assertion failed: 3 !== 4', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   // 先两次**真失败**（把补证次数顶到上限），再换成环境类失败。
   await accept.execute({ action: 'accept', index: 1, evidence: 'node --test test/env-a.test.mjs' }, EXEC);
   await accept.execute({ action: 'accept', index: 1, evidence: 'node --test test/env-b.test.mjs' }, EXEC);
@@ -292,7 +292,7 @@ test('★ goal_accept：超时仍算失败（写 reject），但正文与账本�
       errorCode: 'SIGTERM',
     }),
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(result.ok, false, '★ 超时就是没完成');
   assert.equal(result.envFailed, false, '★ 超时不算环境类失败（不能白拿豁免）');
@@ -323,7 +323,7 @@ test('★ goal_accept：真失败（有退出码）行为不变 —— 写 rejec
       errorCode: '',
     }),
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const first = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   // ★ t95：第 2 次用**不同**的证据 —— 补证次数只数「换了证据的真失败」；
   //   同一条证据原样再交现在会被「原样重交闸」直接退回（不跑命令、不占次数）。
@@ -359,7 +359,7 @@ test('★ goal_accept：真失败（有退出码）行为不变 —— 写 rejec
 test('★ 输出 schema：goal_accept 的 envFailed / failureKind 必须声明在 properties 里', () => {
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   assert.ok(accept?.output?.schema, '★ goal_accept 必须有 output.schema');
   const properties = accept.output.schema.properties;
   assert.ok(properties.envFailed, '★ schema 必须声明 envFailed');

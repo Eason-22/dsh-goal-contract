@@ -53,6 +53,25 @@ import {
     writePublishDiagnostic,
 } from '../src/projection.js';
 
+/**
+ * 等诊断行落盘（异步写的**唯一等待点**）。
+ *
+ * ★★ t76：发布失败诊断走 `appendBoundedLine`（**异步** + 单文件 10MB × 保留 3 份轮转）——
+ *   「这一行被接受」**不等于**「已经落盘」。凡是「写完马上读同一个文件」的地方，
+ *   读之前必须先 await 这一句，否则读到的是 0 行。
+ *   ★ 为什么先 `await import(...)`：写入口模块是**动态** import 的
+ *   （静态 import 会成环 ⇒ 模块加载当场炸），第一次写的时候它可能**还在加载** ——
+ *   先等它加载完，再 flush，才真的等到了那一行。
+ *
+ * @returns {Promise<void>}
+ */
+async function flushDiagnosticWrites() {
+    const { flushBoundedAppends } = await import('../src/' + 'state-route.js');
+    await flushBoundedAppends();
+    // ★ 再冲一次：写是在 import 之后的微任务里登记的，第一冲可能还没赶上。
+    await flushBoundedAppends();
+}
+
 /** 一份投影定义（纯函数产物，不碰宿主）。 */
 const definition = createGoalContractProjectionDefinition();
 
@@ -499,14 +518,12 @@ test('★ T18 指纹：**非对象**入参（null / undefined / 字符串 / 数�
 //   ⑥ PTC 子调用（`tool/ptc-dispatch` / `tool/ptc-dispatch-start`）**+1**；
 //   ⑦ 其余事件 ⇒ **同一个 state 引用**（官方硬要求：零下游开销）。
 
-/** 6 个「改了目标状态」的写账本工具（名字钉死，少一个都不行）。 */
+/** 4 个「改了目标状态」的写账本工具（名字钉死，少一个都不行）。 */
 const WRITE_LEDGER_TOOLS = [
     'goal_lifecycle',
-    'goal_contract',
-    'goal_item',
-    'goal_todo',
+    'goal_milestone',
+    'goal_note',
     'goal_ask',
-    'goal_claim',
 ];
 
 /** 造一条「goal 工具被调用」的事件（`tool/call`）。 */
@@ -555,7 +572,7 @@ function fold(events) {
     return state;
 }
 
-test('★ refreshSeq：6 个**写账本**工具的 tool/result ⇒ 刷新信号 +1', () => {
+test('★ refreshSeq：4 个**写账本**工具的 tool/result ⇒ 刷新信号 +1', () => {
     for (const name of WRITE_LEDGER_TOOLS) {
         const called = definition.apply(definition.init({}, 0), toolCallEvent(name, 'c-' + name));
         const after = definition.apply(called, toolResultEvent('c-' + name));
@@ -572,7 +589,7 @@ test('★ refreshSeq：`goal_query`（只读）⇒ **不** +1（连 state 引用
     const called = definition.apply(definition.init({}, 0), toolCallEvent('goal_query', 'c-query'));
     assert.strictEqual(called.refreshSeq, 0, '★ 只读查询不刷新');
     const after = definition.apply(called, toolResultEvent('c-query'));
-    assert.strictEqual(after.refreshSeq, 0, '★★ goal_query 是只读 ⇒ 不许触发刷新');
+    assert.strictEqual(after.refreshSeq, 0, '★★ 不在清单里的工具不许触发刷新');
     assert.strictEqual(after, called, '★★ 连 state 引用都不许变（零下游开销）');
 });
 
@@ -609,13 +626,13 @@ test('★ refreshSeq：PTC 子调用（dispatch-start / dispatch）⇒ +1', () =
     const before = definition.init({}, 0);
     const start = definition.apply(before, {
         type: 'tool/ptc-dispatch-start',
-        data: { name: 'goal_item', subCallId: 'sub-1', arguments: '{}' },
+        data: { name: 'goal_milestone', subCallId: 'sub-1', arguments: '{}' },
     });
     assert.strictEqual(start.refreshSeq, before.refreshSeq + 1, '★ PTC 子调用发起 ⇒ 该刷新');
 
     const dispatch = definition.apply(start, {
         type: 'tool/ptc-dispatch',
-        data: { name: 'goal_item', subCallId: 'sub-1', content: [] },
+        data: { name: 'goal_milestone', subCallId: 'sub-1', content: [] },
     });
     assert.strictEqual(dispatch.refreshSeq, start.refreshSeq + 1, '★ PTC 子调用返回 ⇒ 该刷新');
 });
@@ -713,7 +730,7 @@ test('★★★ task-95：**发布器早退** ⇒ 不读状态、不 append、�
     }
 });
 
-test('★★★ task-95：诊断落盘能力**仍然在**（writePublishDiagnostic 把异常原文写进磁盘）', () => {
+test('★★★ task-95：诊断落盘能力**仍然在**（writePublishDiagnostic 把异常原文写进磁盘）', async () => {
     const dir = tempStateDir();
     try {
         const ok = writePublishDiagnostic(dir, {
@@ -723,6 +740,8 @@ test('★★★ task-95：诊断落盘能力**仍然在**（writePublishDiagnost
         });
         assert.strictEqual(ok, true, '★ 写成功要回报 true');
 
+        // ★★ t76：诊断是**异步**写的 ⇒ 读之前必须先等它落盘（否则读到的是 0 行）。
+        await flushDiagnosticWrites();
         const file = path.join(dir, PUBLISH_ERROR_LOG_NAME);
         assert.ok(existsSync(file), '★★ 诊断文件必须落盘（不然真机上就是静默失败）');
         const text = readFileSync(file, 'utf8');

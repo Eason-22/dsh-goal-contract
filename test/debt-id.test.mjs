@@ -73,8 +73,8 @@ function toolOf(ledger, name) {
 }
 
 test('★ P0-1：goal_debts 的人读 message 里每条都带 [id]', async () => {
-    const tool = toolOf(ledgerWith([debt()]), 'goal_query');
-    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const tool = toolOf(ledgerWith([debt()]), 'goal_note');
+    const result = await tool.execute({ action: 'list', }, EXEC);
     assert.equal(result.ok, true);
     assert.match(result.message, /\[d71-mw666d3s\]/, 'message 里必须出现 [id]（这是 goal_todo{settle} 要的参数）');
 });
@@ -89,8 +89,8 @@ test('★ P0-1：goal_complete 被拒时，列出的每条欠账都带 [id]', as
 });
 
 test('★ P0-1：老记录（无 id）不显示空括号', async () => {
-    const tool = toolOf(ledgerWith([debt({ id: '' })]), 'goal_query');
-    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const tool = toolOf(ledgerWith([debt({ id: '' })]), 'goal_note');
+    const result = await tool.execute({ action: 'list', }, EXEC);
     assert.equal(result.ok, true);
     assert.ok(!result.message.includes('[]'), '没有 id 时不许出现空括号');
     assert.ok(!result.message.includes('[undefined]'), '没有 id 时不许出现 [undefined]');
@@ -102,9 +102,9 @@ test('★ P0-1：多条欠账，每条各自带自己的 id（不许串号）', 
             debt({ id: 'aaa-11111111', content: '第一条' }),
             debt({ id: 'bbb-22222222', content: '第二条' }),
         ]),
-        'goal_query',
+        'goal_note',
     );
-    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'list', }, EXEC);
     assert.match(result.message, /\[aaa-11111111\][^\n]*第一条/);
     assert.match(result.message, /\[bbb-22222222\][^\n]*第二条/);
 });
@@ -124,8 +124,9 @@ test('★★ P0-1 面板：formatDebtRows 给面板的每一行都带 id（验�
     assert.deepEqual(rows.map((row) => row.id), ['panel-aa111111', 'panel-bb222222']);
 });
 
-test('★★ P0-1 端到端：从 goal_debts 拿到的 id，能直接喂给 goal_todo{settle} 真清掉', async () => {
-    //   还要证明「这个 id 真能直接用」—— 那就真调一次 goal_settle。
+test('★★ P0-1 端到端：从 goal_note(action:"list") 拿到的 id，就是账本里那一条的 id（清账时要用的就是它）', async () => {
+    //   ★★★ v5（0.5.0）/ P3-1：老欠账的**销账入口只剩面板**（模型侧的老 goal_todo 随老工具下线）⇒
+    //   这里证明的是「查出来的 id 与账本里那一条**逐字一致**」（清账时按它销，不会串号）。
     const appended = [];
     const rows = [debt({ id: 'e2e-9f8e7d6c', content: '这条要被清掉' })];
     const ledger = {
@@ -139,18 +140,14 @@ test('★★ P0-1 端到端：从 goal_debts 拿到的 id，能直接喂给 goal
     };
 
     // ① 先查：message 里必须能读到 id（用户/模型就是从这行拿的）
-    const debtsTool = toolOf(ledger, 'goal_query');
-    const listed = await debtsTool.execute({ what: 'debts', }, EXEC);
+    const debtsTool = toolOf(ledger, 'goal_note');
+    const listed = await debtsTool.execute({ action: 'list' }, EXEC);
     const match = String(listed.message).match(/\[([a-z0-9]+-[a-z0-9]+)\]/i);
     assert.ok(match, 'message 里必须能读到 [id]');
     const pickedId = match[1];
 
-    // ② 再用这个 id 真清账 —— 不许报「没有 id 为 X 的欠账」
-    const settleTool = toolOf(ledger, 'goal_todo');
-    const settled = await settleTool.execute({ action: 'settle', id: pickedId, how: 'done' }, EXEC);
-    assert.equal(settled.ok, true, `用 goal_debts 给出的 id 必须能直接清账，实际返回：${settled.message ?? ''}`);
-    assert.ok(
-        appended.some((entry) => String(entry?.kind ?? '') === 'settle'),
-        '清账必须真的往账本追加一条 settle 记录',
-    );
+    // ② 这个 id 必须**逐字**等于账本里那一条的 id（清账时按它销 ⇒ 不许串号）。
+    const found = (listed.debts ?? []).find((one) => String(one?.id ?? '') === pickedId);
+    assert.ok(found, `★ 清单里必须有一条 id = ${pickedId} 的欠账（message 与条目不许串号）`);
+    assert.equal(found.content, '这条要被清掉');
 });

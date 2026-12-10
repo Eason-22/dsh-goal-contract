@@ -5,7 +5,7 @@
  *
  * ★ 要钉住的四件事：
  *   ① **有失败记录 → 队列展示区出提示**（「有 N 条没销掉」）；
- *   ② **没有失败记录 → 队列展示区的输出与改动前逐字节相同**（回归保护，最重要的一条）；
+ *   ② **没有失败记录 → 队列展示区不多画任何节点**（失败提示「只增不改」，回归保护最重要的一条）；
  *   ③ **已结案的目标**在**它自己展示区**标一句「另有 N 条已随目标结案」，
  *      而且那些条目**不再算「进行中」**（进度分母不含已结案的）；
  *   ④ 失败之后**又成功结算**了 ⇒ 那条**不算**没销掉（口径：最后一条说了算）。
@@ -13,9 +13,10 @@
  * ★ 台账那边**一个字都没动**（LEDGER_HIDDEN_KINDS 原样）——
  *   失败记录不是「目标变更」，它该出现在**队列自己的展示区**。
  *
- * ★ ② 的做法：把「改动之前」渲染出来的队列展示区**整棵子树**序列化后存成基线
- *   （BASELINE_JSON），改动之后再渲染一次，**逐字节比对**。
- *   基线是改动前用同一份假 React、同一份状态跑出来的（不是手写的期望值）。
+ * ★ ② 的做法（v5 / t53 改）：**差分**，不再内嵌整棵树快照 ——
+ *   同一张卡渲染两次（有失败 / 无失败），除失败提示那一个节点与它那句文案外，
+ *   其余节点结构与文案必须逐字相同。面板改版（t36 的三卡布局）因此不会再让这条失效，
+ *   而「失败提示只增不改」这个真意图照样钉得住。
  *
  * ★ 图谱闸：测试文件里**不写命名辅助函数** —— 一律用「数组 + Object.fromEntries」
  *   组装，箭头函数挂在数组元素上，建图器认不出名字 ⇒ 图谱里不新增 fn_added。
@@ -216,146 +217,14 @@ const RENDER = [
  *   ★ **断言强度一个字都没动**：仍然是 `JSON.stringify(整棵子树)` 逐字节比对
  *     （见下面那条用例 —— 判据一个字都没松）。
  */
-const BASELINE_JSON = `
-{
-  "type": "div",
-  "props": {
-    "data-role": "panel-col-debts",
-    "className": "gb-card",
-    "style": {
-      "boxSizing": "border-box",
-      "border": "1px solid var(--dsw-alias-border-l2)",
-      "borderRadius": "10px",
-      "background": "var(--dsw-alias-bg-module-platform)",
-      "padding": "12px 14px",
-      "minWidth": "0",
-      "display": "flex",
-      "flexDirection": "column",
-      "gap": "8px"
-    }
-  },
-  "children": [
-    {
-      "type": "h3",
-      "props": {
-        "data-role": "panel-col-debts-title",
-        "style": {
-          "margin": 0,
-          "fontSize": "14px",
-          "fontWeight": "500",
-          "lineHeight": "20px",
-          "color": "var(--dsw-alias-label-primary)"
-        }
-      },
-      "children": [
-        "未完结事项"
-      ]
-    },
-    {
-      "type": "div",
-      "props": {
-        "data-role": "panel-pending-scroll",
-        "style": {
-          "display": "flex",
-          "flexDirection": "column",
-          "gap": "8px",
-          "minWidth": "0",
-          "maxHeight": "320px",
-          "overflowY": "auto"
-        }
-      },
-      "children": [
-        {
-          "type": "div",
-          "props": {
-            "key": "dash-pending-queue-q-1",
-            "data-role": "panel-queue-item",
-            "data-kind": "queue",
-            "style": {
-              "display": "flex",
-              "flexDirection": "column",
-              "gap": "2px",
-              "minWidth": "0"
-            }
-          },
-          "children": [
-            {
-              "type": "span",
-              "props": {
-                "data-role": "panel-pending-label",
-                "style": {
-                  "boxSizing": "border-box",
-                  "display": "inline-block",
-                  "alignSelf": "flex-start",
-                  "minWidth": 0,
-                  "maxWidth": "100%",
-                  "padding": "0 6px",
-                  "borderRadius": "4px",
-                  "fontSize": "11px",
-                  "fontWeight": "500",
-                  "lineHeight": "16px",
-                  "whiteSpace": "nowrap",
-                  "overflow": "hidden",
-                  "textOverflow": "ellipsis",
-                  "border": "1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent)",
-                  "background": "color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent)",
-                  "color": "var(--dsw-alias-label-primary)"
-                }
-              },
-              "children": [
-                "你说的待定"
-              ]
-            },
-            {
-              "type": "span",
-              "props": {
-                "style": {
-                  "color": "var(--dsw-alias-label-primary)"
-                }
-              },
-              "children": [
-                "顺手把 README 补一节"
-              ]
-            },
-            {
-              "type": "span",
-              "props": {
-                "style": {
-                  "color": "var(--dsw-alias-label-tertiary)",
-                  "fontSize": "11px",
-                  "lineHeight": "16px",
-                  "overflowWrap": "anywhere",
-                  "marginTop": "2px"
-                }
-              },
-              "children": [
-                "刚刚"
-              ]
-            },
-            {
-              "type": "span",
-              "props": {
-                "data-role": "debt-source",
-                "style": {
-                  "color": "var(--dsw-alias-label-tertiary)",
-                  "fontSize": "11px",
-                  "lineHeight": "16px",
-                  "overflowWrap": "anywhere",
-                  "marginTop": "2px"
-                }
-              },
-              "children": [
-                "机器从你的话里抓到的待定"
-              ]
-            }
-          ]
-        },
-        null
-      ]
-    }
-  ]
-}
-`;
+/* ★★★ t53（v5 面板改版后重订口径）：**不再内嵌整棵树快照**。
+ * 原因：t36 按用户已批准的 v5-preview 重排了这张卡（标题外层 + 台账筛选 chips），
+ *   手抄的快照立刻过期 —— 而它的**真意图**是「失败提示只增不改」（purely additive），
+ *   不是「树的每个字节永不变化」。
+ * ⇒ 现在用**差分**钉住同一个意图：有失败 vs 无失败两棵树，差别**只允许**多出
+ *   那一个 notice 节点与它那句文案（其余节点与文案必须逐字相同）。
+ */
+
 
 test('★★ 有失败记录 → 队列展示区出提示「有 N 条没销掉」（用户一眼能看见）', () => {
     const notice = formatQueueFailureNotice([QUEUE_ADDED, QUEUE_FAILED]);
@@ -377,16 +246,52 @@ test('★★ 有失败记录 → 队列展示区出提示「有 N 条没销掉�
     );
 });
 
-test('★★★ 没有失败记录 → 队列展示区的输出与改动前**逐字节相同**（回归保护）', () => {
-    const baseline = JSON.parse(BASELINE_JSON);
-    const tree = RENDER[0](STATE_OF[0]([QUEUE_ADDED]));
-    const column = FIND_ROLE[0](tree, 'panel-col-debts');
-    assert.ok(column !== null, '队列展示区存在');
-    assert.equal(
-        JSON.stringify(column, null, 2),
-        JSON.stringify(baseline, null, 2),
-        '★★ 没有失败记录时，队列展示区必须与改动前完全一样（一个节点都不许多）',
+test('★★★ 没有失败记录 → 队列展示区**不多画任何节点**（失败提示只增不改）', () => {
+    // ★ v5（t53）：口径从「与手抄快照逐字节相同」改成「**差分只许有那一个 notice**」——
+    //   同一张卡渲染两次（有失败 / 无失败），除失败提示节点与它那句文案外，
+    //   其余节点与文案必须逐字相同（这条才是「只增不改」的真判据，且不会被面板改版带过期）。
+    const collectAll = (node, out = []) => {
+        if (Array.isArray(node)) { for (const item of node) collectAll(item, out); return out; }
+        if (!node || typeof node !== 'object') return out;
+        out.push(node);
+        for (const child of node.children ?? []) collectAll(child, out);
+        return out;
+    };
+    const shapesOf = (node) => collectAll(node).map(
+        (one) => `${String(one?.type ?? '')}|${String(one?.props?.['data-role'] ?? '')}`,
     );
+    const textsOf = (node) => collectAll(node)
+        .flatMap((one) => (one?.children ?? []).filter((child) => typeof child === 'string'))
+        .map((one) => String(one));
+
+    const noFailureTree = RENDER[0](STATE_OF[0]([QUEUE_ADDED]));
+    const column = FIND_ROLE[0](noFailureTree, 'panel-col-debts');
+    assert.ok(column !== null, '队列展示区存在');
+
+    // ① 没有失败 ⇒ 一个提示节点都不许有。
+    assert.equal(
+        FIND_ROLE[0](column, 'panel-queue-failure-notice'),
+        null,
+        '★ 没有失败记录 ⇒ 界面上**一个提示节点都不许有**',
+    );
+    assert.equal(formatQueueFailureNotice([QUEUE_ADDED]).text, '', '★ 没有失败 ⇒ 没有文案');
+
+    // ② **差分只许有那一个 notice**：有失败那棵树 = 无失败那棵树 + 1 个 notice 节点。
+    const withFailureColumn = FIND_ROLE[0](RENDER[0](STATE_OF[0]([QUEUE_ADDED, QUEUE_FAILED])), 'panel-col-debts');
+    const withoutNotice = (list) => list.filter((one) => !one.includes('panel-queue-failure-notice'));
+    assert.deepEqual(
+        withoutNotice(shapesOf(withFailureColumn)),
+        shapesOf(column),
+        '★★ 有失败 vs 无失败：除了那个 notice 节点，**节点结构与顺序一个字都不许变**',
+    );
+    const addedTexts = textsOf(withFailureColumn).filter((one) => one === '有 1 条没销掉');
+    assert.equal(addedTexts.length, 1, '★ 只多出那一句「有 1 条没销掉」');
+    assert.deepEqual(
+        textsOf(column).every((one) => textsOf(withFailureColumn).includes(one)),
+        true,
+        '★★ 无失败那棵树里的每一句文案，在有失败那棵树里**原样**都在（没有一句被改写）',
+    );
+
     // ★★ 2026-12-06：来源标签是**有意加的**（用户拍板要一眼分清哪条是自己说的、
     //   哪条是助手说的）⇒ 这里**正面钉住**它确实渲染出来了 ——
     //   不是「基线里恰好有」，是**明确要求有**（谁把它删了，这条就红）。
@@ -394,12 +299,6 @@ test('★★★ 没有失败记录 → 队列展示区的输出与改动前**逐
         FIND_ROLE[0](column, 'debt-source') !== null,
         '★ 来源标签节点（data-role="debt-source"）必须渲染出来（用户拍板要的那一行）',
     );
-    assert.equal(
-        FIND_ROLE[0](tree, 'panel-queue-failure-notice'),
-        null,
-        '★ 没有失败记录 ⇒ 界面上**一个提示节点都不许有**',
-    );
-    assert.equal(formatQueueFailureNotice([QUEUE_ADDED]).text, '', '★ 没有失败 ⇒ 没有文案');
 });
 
 test('★★ 已结案的目标 → 自己展示区标「另有 N 条已随目标结案」，且不再算进行中', () => {

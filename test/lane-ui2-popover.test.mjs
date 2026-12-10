@@ -94,8 +94,15 @@ test('★ UI-2 ①（撤后）：内联编辑入口**彻底消失** —— 组�
 });
 
 test('★ UI-2 ②（撤后）：**零定位**这条硬约束留着 —— fixed / absolute / relative / portal / 挂 body 全禁', () => {
+    // ★★ t43（用户拍板选①「真浮窗」）：**受控豁免** —— 只放行「面板浮层」那一段
+    //   （src/client.js 的 PANEL-OVERLAY:BEGIN … END），其余部分一个定位都不许有。
+    const overlayBegin = SOURCE.indexOf('/* PANEL-OVERLAY:BEGIN */');
+    const overlayEnd = SOURCE.indexOf('/* PANEL-OVERLAY:END */');
+    assert.ok(overlayBegin >= 0 && overlayEnd > overlayBegin, '★ 浮层那一段要有 BEGIN/END 标记');
+    const outsideOverlay = SOURCE.slice(0, overlayBegin) + SOURCE.slice(overlayEnd);
     // ★ 浮层定位：一旦出现，面板矮时就会溢出到会话区。
-    assert.doesNotMatch(SOURCE, /position:\s*['"](fixed|absolute|relative)['"]/,
+    //   ★ 唯一例外 = 面板浮层那一段（用户拍板选①真浮窗，受控豁免）。
+    assert.doesNotMatch(outsideOverlay, /position:\s*['"](fixed|absolute|relative)['"]/,
         '★ src/client.js 里不许出现任何定位（fixed / absolute / relative）——那正是溢出到会话正文的写法');
     // ★ portal / 挂到 body：浮层换个地方渲染 = 脱离面板容器 = 覆盖会话正文。
     assert.doesNotMatch(SOURCE, /createPortal/,
@@ -103,7 +110,7 @@ test('★ UI-2 ②（撤后）：**零定位**这条硬约束留着 —— fixed
     assert.doesNotMatch(SOURCE, /document\.body\.appendChild/,
         '★ 不许把编辑区挂到 document.body（覆盖会话正文）');
     // ★ 全仓只许剩下 2026-11-06 页签栏那一处 sticky（计数 = 1）。
-    const positionLines = SOURCE.split('\n').filter((line) => line.includes('position:'));
+    const positionLines = outsideOverlay.split('\n').filter((line) => line.includes('position:'));
     assert.equal(positionLines.length, 1,
         `★ src/client.js 里只许剩下页签栏那一处定位（现在 ${positionLines.length} 处）`);
     assert.match(positionLines[0], /position:\s*['"]sticky['"]/,

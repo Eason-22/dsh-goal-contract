@@ -59,6 +59,18 @@ import { contractIsEmpty } from './contract-empty.js';
 //   ★ 门槛与「命中口径」必须与目标卡**同一把尺子**：两处各写一套就会漂
 //     （模型说 near 命中了、代码说不命中 → 卡片与路由闸互相打脸）。
 import { CARD_CONF_MIN, findNearItem, resolveExtractionLayers } from './goal-card.js';
+// ★★ v5（P2-2）：按线索召回的**口径**从叶子模块拿（notes.js 不 import 仓内任何文件 ⇒ 不成环）。
+//   ★ 只借三件事：线索命中（noteCueMatches）、surfaced 去重（noteShouldSurface）、
+//     ≤80 字截断（noteRecallText）—— **不许在本文件重写一套**（口径漂移的根源）。
+import {
+    NOTE_RECALL_ITEM_MAX,
+    NOTE_RECALL_MAX,
+    noteCueMatches,
+    noteRecallText,
+    noteShouldSurface,
+    filterOpenNotes,
+    realNotes,
+} from './notes.js';
 // ★★ t19：注入标记名单的**唯一真相**（叶子模块，不 import 任何仓内模块）——
 //   本文件与 goal-card.js 都从它导入，一致性不再靠人肉同步（见该文件的注释）。
 import { INJECTED_MARKERS } from './injected-markers.js';
@@ -95,7 +107,7 @@ export const RULE_NONE = 'none';
  * 无契约硬闸的拒绝文案（原文给模型看，别改口径）：
  * 先声明目标契约，或者用 goal_claim 记一笔「这次是只读探索」。
  */
-export const NO_CONTRACT_MESSAGE = '这个会话还没有目标契约。先调用 goal_lifecycle（action:"declare"）声明（目标 / 允许 / 禁止 / 验收），或用 goal_claim 记录「这次是只读探索」，然后再动手。';
+export const NO_CONTRACT_MESSAGE = '这个会话还没有目标契约。先调用 goal_lifecycle（action:"declare"）声明（目标 / 允许 / 禁止 / 验收），然后再动手。';
 
 
 /** 判定为「长期无进展」的轮数门槛。 */
@@ -322,7 +334,65 @@ export function detectWorkspaceRoot(exec = {}, env = process.env) {
 }
 
 /**
+ * 这个路径**看起来是不是一个目录**（最后一段没有扩展名）。
+ *
+ * ★ 为什么要有它（v5 施工总纲 §1.6 的 P9 必修）：
+ *   契约的 allow 里写了一条目录（`C:/repo/apps/web/src`），但那个目录**还没建出来** ——
+ *   于是 `isDirectory()` 判它不是目录，模式就不会展开成 `dir/**`，
+ *   结果「目录下的子文件」一条都覆盖不到（真机上就是「明明写了允许，却被拦」）。
+ *   目录条目**哪怕还不存在**也必须按 `dir/**` 展开。
+ *
+ * ★ 判据（刻意保守，只看形状，不猜盘上的东西）：
+ *   最后一段**没有点号** ⇒ 像个目录（`src` / `apps` / `web`）；
+ *   最后一段有点号 ⇒ 像个文件（`index.js` / `a.test.mjs`）。
+ *   ★ 判成目录**不会**让文件条目失灵：精确命中（路径一模一样）永远成立，
+ *     目录展开只多覆盖一层「同名目录下的文件」（那种路径本来就不存在）。
+ *
+ * @param {unknown} value 路径（相对 / 绝对都吃）。
+ * @returns {boolean}
+ */
+export function looksLikeDirectoryPath(value) {
+    const text = String(value ?? '').replace(/\\/g, '/').trim();
+    if (text === '') return false;
+    const trimmed = text.replace(/\/+$/, '');
+    if (trimmed === '') return false;
+    const last = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+    if (last === '' || last === '.' || last === '..') return false;
+    return !last.includes('.');
+}
+
+/**
+ * 把一条 allow 条目按「目录条目」展开成 `dir/**`（**还不存在的目录也展开**）。
+ *
+ * ★ v5（P9 必修）：契约里写了一条目录（`C:/repo/apps/web/src`），但那个目录**还没建出来** ——
+ *   低层比对只认「这条模式是不是目录」，目录不存在 ⇒ 不展开 ⇒
+ *   「目录下的子文件」一条都覆盖不到（真机上就是「明明写了允许，却被拦」）。
+ *   所以在 **allow 清单层**先把目录条目展开成 `dir/**`。
+ *
+ * ★ 为什么展开放在这一层而不是低层比对：低层比对是**通用**的路径语义
+ *   （文件条目精确命中、目录条目覆盖子文件）；「用户写下的这条允许范围是目录」
+ *   是**契约层**才知道的事。放这里 ⇒ 低层语义一个字都不变（既有回归全绿）。
+ *
+ * ★ 展开只**多覆盖**一层（目录下的文件），不会让文件条目失灵：
+ *   比对时**原样那条也照样比**（见 {@link allowMatchMode}）。
+ *
+ * @param {string} pattern allow 清单里的一条。
+ * @returns {string} 展开后的模式（不是目录条目就原样返回）。
+ */
+export function expandAllowPattern(pattern) {
+    const text = String(pattern ?? '').trim();
+    if (text === '') return pattern;
+    if (text.includes('*') || text.includes('?')) return pattern;
+    if (!looksLikeDirectoryPath(text)) return pattern;
+    return `${normalizePath(text)}/**`;
+}
+
+/**
  * 归一化后的「模式 vs 目标」比对（`**` 后缀 = 前缀匹配；目录条目覆盖其下文件）。
+ *
+ * ★ v5（P9）：目录条目「**还不存在**」时的展开**不在这里**做 ——
+ *   低层比对只认「这条模式是不是目录」；P9 的展开放在 **allow 清单层**
+ *   （{@link expandAllowPattern}），那里才知道「这条是用户写下的允许范围」。
  *
  * @param {string} pattern 已归一化的模式。
  * @param {string} target 已归一化的目标路径。
@@ -569,6 +639,15 @@ export function allowMatchMode({ contract, action } = {}) {
         if (mode !== MATCH_MODE_NONE) {
             return { matched: true, mode, pattern: String(pattern) };
         }
+        // ★ v5（P9）：目录条目**哪怕目录还不存在**也按 `dir/**` 覆盖其下文件
+        //   （「allow 写了目录却覆盖不到它的子文件」就是这个 bug）。
+        //   ★ 原样那条**已经比过**了（上面那一步）⇒ 展开只是多覆盖一层，不改原有语义。
+        const expanded = expandAllowPattern(pattern);
+        if (expanded === String(pattern)) continue;
+        const expandedMode = pathMatchMode(expanded, path, { root, trustedRoot: rootTrusted });
+        if (expandedMode !== MATCH_MODE_NONE) {
+            return { matched: true, mode: expandedMode, pattern: String(pattern) };
+        }
     }
     // ★★ t28（M13）：**纯文档默认放行**（在 allow 条目之外额外放行）。
     //   写 docs/**、README*.md、*.txt、*.rst 不该被 allow 卡住；
@@ -721,6 +800,12 @@ export const COORDINATION_TOOL_PREFIXES = Object.freeze(['intake_', 'goal_']);
 export function isCoordinationTool(tool) {
     const name = String(tool ?? '').trim().toLowerCase();
     if (name === '') return false;
+    // ★★★ v5（0.5.0）/ P3-1：**本插件自己的 4 个工具**也算「协调类」——
+    //   老口径是靠 `goal_` 前缀认的（goal_lifecycle / goal_claim / goal_query … 全部带前缀），
+    //   4 工具裸名（goal / milestone / note / ask）没有前缀 ⇒ 不认就会被无契约闸拦住
+    //   ⇒ **模型没法声明契约**（自己的出口被堵 = 死锁）。
+    //   ★ 语义不变：自家工具**只**在「没有契约」这一档放行（能改契约时才要过闸）。
+    if (OWN_TOOL_NAMES.includes(name)) return true;
     // ★ 按**后缀**认（2026-11-06 通用性）：`send_message` / `*_send_message` 都算，
     //   这样任何一家子代理插件的协调工具都能被认出来，不用把名字写进本插件。
     if (COORDINATION_TOOL_NAMES.some((suffix) => name === suffix || name.endsWith(`_${suffix}`))) {
@@ -1119,8 +1204,8 @@ export function evaluateNoContract({ action, canDeclare = true } = {}) {
         return {
             verdict: VERDICT_OK,
             rule: RULE_NO_CONTRACT_DEGRADED,
-            detail: '这个调用方拿不到 goal_lifecycle（工具白名单剥掉了 goal_*）—— '
-                + '硬闸降级放行，否则会把人锁死；要声明契约请在能拿到 goal_* 的会话里做。',
+            detail: '这个调用方拿不到 goal（工具白名单剥掉了本插件的工具）—— '
+                + '硬闸降级放行，否则会把人锁死；要声明契约请在能拿到本插件工具的会话里做。',
         };
     }
     // ⑤ 会改东西 → 先声明目标再动手。
@@ -1154,7 +1239,14 @@ export function formatDenial(verdict, action, contract) {
     const allow = Array.isArray(contract?.allow) ? contract.allow : [];
     if (deny.length > 0) lines.push(`- 你写下的禁止项：${deny.join('、')}`);
     if (allow.length > 0) lines.push(`- 你写下的允许范围：${allow.join('、')}`);
-    lines.push('- 怎么办：换一个在允许范围内的做法；确实要改契约，就先调用 goal_contract（action:"amend"）写清理由（至少 8 个字符）再继续。');
+    // ★ v5（P9）：允许范围里写的是**目录**时，给一条**可直接复制**的写法 ——
+    //   目录条目本来就按 `dir/**` 覆盖其下文件（目录还没建出来也一样生效），
+    //   所以「写成 dir/**」永远是对的（不许只说「写绝对路径」那种没法抄的话）。
+    const dirHints = allow.filter((one) => looksLikeDirectoryPath(one));
+    if (dirHints.length > 0) {
+        lines.push("- 要是允许范围里写的是目录：写成「" + normalizePath(String(dirHints[0])) + "/**」就能覆盖这个目录下的所有文件（目录还没建出来也一样生效）。");
+    }
+    lines.push('- 怎么办：换一个在允许范围内的做法；确实要改契约，就先调用 goal_lifecycle（action:"amend"）写清理由（至少 8 个字符）再继续。');
     return lines.join('\n');
 }
 
@@ -1175,7 +1267,7 @@ export function formatNoContractDenial(action) {
     if (act.path) lines.push(`- 目标路径：${act.path}`);
     if (act.command) lines.push(`- 目标命令：${act.command.trim()}`);
     lines.push('- 怎么办：先调用 goal_lifecycle（action:"declare"）声明目标契约（目标 / 允许 / 禁止 / 验收），再重试这次动作；'
-        + '只是读一读、查一查的话用 goal_claim 记一笔就行。');
+        + '只是读一读、查一查的话，先用只读工具看清楚再动手。');
     return lines.join('\n');
 }
 
@@ -1196,34 +1288,39 @@ export function formatNoContractDenial(action) {
  *   因为被拦时给出的文案里有**可直接照抄的 goal_claim 调用**，一步就能解锁，不会死循环。
  */
 export const ACK_GATE_PASS_TOOLS = Object.freeze([
+    // ★★★ v5（0.5.0）/ P3-1：**4 个对外工具**同样必须能通行 ——
+    //   「立契约 / 判一条 / 记一条 / 问一句」被自己的闸拦住就是死锁。
+    'goal_lifecycle',
+    'goal_milestone',
+    'goal_note',
+    'goal_ask',
     // ★★★ t64：**合并闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
     //   用户发话后对账闸 armed，模型按提示去调 goal_contract_claim，它自己先被拦。
     // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_lifecycle。
     // ★★★ task-A-1：合并后的**对外入口** goal_claim 同样必须能通行 ——
     //   闸现在关着（ACK_GATE_ENABLED=false）无害，但将来谁把闸开开，
     //   goal_claim 会被自己的闸拦住 ⇒ 死锁。
-    'goal_claim',
     // ★★★ task-A-2：合并后的**对外查询入口** goal_query 同样必须能通行 ——
     //   「先看一眼状态再干活」是合法动作，被自己的闸拦住就是死锁。
-    'goal_query',
     // ★★★ task-A-3：合并后的**对外待办入口** goal_todo 同样必须能通行 ——
     //   闸将来开开时它也必须能通行，否则 goal_todo 会被自己的闸拦住 ⇒ 死锁。
-    'goal_todo',
     // ★★★ task-A-4：合并后的**对外生命周期入口** goal_lifecycle 同样必须能通行 ——
     //   「还没声明契约要先声明」是**无契约闸的出口**，被自己的闸拦住就是死锁。
-    'goal_lifecycle',
     // ★★★ task-A-5：合并后的**对外「记一条进展」入口** goal_item 同样必须能通行 ——
     //   「做完一条就勾一条」是合法动作，被自己的闸拦住就是死锁。
-    'goal_item',
     // ★★★ task-A-6：合并后的**对外「改契约 / 归位」入口** goal_contract 同样必须能通行 ——
     //   「修订契约」是**自救出口**（没有它就改不了目标），被自己的闸拦住就是死锁。
-    'goal_contract',
+    // ★★★ v5（0.5.0）/ P2-1：未完结事项入口同样必须能通行（否则闸开开时它会把自己拦住 ⇒ 死锁）。
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
 export const ACK_GATE_READONLY_TOOLS = Object.freeze([
+    // ★★★ v5（0.5.0）/ P3-1：`goal_lifecycle(action:"status")` / `goal_milestone(action:"list")` /
+    //   `goal_note(action:"list")` 都是**只读**（看一眼状态是模型的合法自救动作）。
+    'goal_lifecycle',
+    'goal_milestone',
+    'goal_note',
     // ★★★ task-A-2：`goal_status` 已合并进 `goal_query`（对外不再暴露老名字）。
-    'goal_query',
     'read',
     'glob',
     'grep',
@@ -1243,7 +1340,7 @@ export const ACK_GATE_READONLY_TOOLS = Object.freeze([
 /** ★★ t55：合并闸的工具名（一次调用完成「对账 + 查看板 + 登记占用」）。
  *  ★★★ task-A-1：合并后的**对外入口**叫 `goal_claim`（老定义 `goal_contract_claim`
  *    还在，但真机不再暴露它）—— 这份文案要跟真机一致，否则一用就错。 */
-export const CONTRACT_CLAIM_TOOL_NAME = 'goal_claim';
+export const CONTRACT_CLAIM_TOOL_NAME = 'goal_lifecycle';
 
 /** ★★ t55：看板闸只在「多会话同时活动」时启用（单会话必须完全无感）。 */
 export const BOARD_GATE_MIN_ACTIVE_SESSIONS = 2;
@@ -1284,8 +1381,8 @@ export function ackGateNextStep() {
     //   矛盾的措辞（拒绝就是拒绝）。
     return [
         '先对账，再动手。照抄这一句就够（唯一必填参数是 reason）：',
-        '  goal_claim({ reason: "已理解用户这一轮的诉求，按这个口径继续" })',
-        '对完账之后，同一轮里不会再被拦。要改目标就改用 goal_contract({ action: "amend", reason: "...", ... })——两者选一个，不要都调。',
+        '  goal({ action: "declare", objective: "这次要交付什么" })',
+        '对完账之后，同一轮里不会再被拦。要改目标就改用 goal({ action: "amend", reason: "...", ... })——两者选一个，不要都调。',
     ].join('\n');
 }
 
@@ -1678,13 +1775,28 @@ export function acceptanceItems(acceptance) {
             const id = typeof one?.id === 'string' && one.id.trim() !== ''
                 ? one.id.trim()
                 : `m${index + 1}`;
-            return {
+            const leaf = {
                 id,
                 title: typeof one?.title === 'string' && one.title.trim() !== '' ? one.title.trim() : id,
                 evidence: typeof one?.evidence === 'string' ? one.evidence : '',
                 done: one?.done === true,
                 doneAt: Number.isFinite(Number(one?.doneAt)) ? Number(one.doneAt) : 0,
             };
+            // ★ v5：老叶子 id（迁移时保留的 legacyId）**带上** ——
+            //   老账本里的 accept 记录只认老 id，靠它才能把历史勾选定位回来
+            //   （没有这一项时：老 ✅ 会凭空消失 ⇒ 进度与迁移前对不上）。
+            //   ★ 只在**真的有** legacyId 时才建这个键（老数据读出来逐字节不变）。
+            if (typeof one?.legacyId === 'string' && one.legacyId !== '') {
+                leaf.legacyId = one.legacyId;
+            }
+            // ★★★ t137：**豁免态跟着叶子走**（只在该字段真的为 true 时建键 ——
+            //   没有豁免的叶子读出来与从前逐字节相同，老数据零影响）。
+            //   为什么要在这里带：`legacyAcceptanceOf` 的 0.4.0 投影要据此把「已豁免」
+            //   翻译成那一代唯一能表达的「不再要求做完」，收尾闸才看得见豁免。
+            if (one?.waived === true) {
+                leaf.waived = true;
+            }
+            return leaf;
         });
         // ★ 读侧也要带出 trigger（用**同一个**口径算），否则 goal_status 从契约读回来就把它丢了。
         const trigger = normalizeAcceptanceTrigger(raw.trigger);
@@ -1756,6 +1868,891 @@ export function findMilestone(item, wanted) {
     return index >= 0
         ? { found: true, milestone: list[index], index }
         : { found: false, milestone: null, index: -1 };
+}
+
+// ── v5（0.5.0）：验收结构改正 —— **里程碑为父、验收条目为子** ──────────────────
+//
+// ★ 为什么要改（用户 2026-12-09 拍板）：
+//   0.4.0 的主从关系一直是**反的**：契约顶层是「验收条目」，每个验收条目下面挂「里程碑」；
+//   而真正被勾选、被评审、被计分的单位是**里程碑**。
+//   0.5.0 把关系摆正（施工总纲 §1.1）：
+//     顶层 `milestones[]`             = **里程碑**（父）
+//     每个里程碑下面的 `acceptance[]` = **验收条目**（子；判据在这一层）
+//
+// ★ 本节的四条硬规矩（写进代码，不靠人记）：
+//   ① 写侧只写新形状；老契约**读侧惰性迁移**（磁盘上的历史记录一个字都不改）；
+//   ② 迁移是**纯函数**且**幂等**（migrate(migrate(x)) 与 migrate(x) 逐字相等）；
+//   ③ 迁移**不丢数据**：老叶子的完成态 / 证据原样搬，老 id 留在 `legacyId` 里可回溯；
+//   ④ 迁移前后「完成条数 / 完成率」必须逐字相等（老叶子 ↔ 新验收条目 1:1）。
+
+/** 判定协议的三档（§1.6）：机器判据 / 模型评审 / 人工拍板。 */
+export const CONTRACT_JUDGES = Object.freeze(['machine', 'model', 'human']);
+
+/** check 的三种形态（§1.1）：跑命令 / 查文件 / 查账本记录。 */
+export const CONTRACT_CHECK_KINDS = Object.freeze(['command', 'file', 'record']);
+
+/** 里程碑 id 的默认前缀（顶层序号 m1 / m2 / …）。 */
+export const CONTRACT_MILESTONE_ID_PREFIX = 'm';
+
+/** 验收条目 id 的默认前缀（里程碑内序号 a1 / a2 / …）。 */
+export const CONTRACT_ACCEPTANCE_ID_PREFIX = 'a';
+
+/** check id 的默认前缀（验收条目内序号 c1 / c2 / …）。 */
+export const CONTRACT_CHECK_ID_PREFIX = 'c';
+
+/**
+ * @typedef {object} ContractCheck
+ * @property {string} id 验收条目内唯一的 check id（c1 / c2 / …）。
+ * @property {'command'|'file'|'record'} kind 判定方式。
+ * @property {string} [command] kind=command 时必填：跑哪条命令。
+ * @property {string} [cwd] kind=command 时可选：工作区内的相对工作目录。
+ * @property {string} [path] kind=file 时必填：查哪个文件。
+ * @property {{exit?: number, contains?: string[], absent?: string[]}} expect 期望。
+ */
+
+/**
+ * @typedef {object} ContractAcceptance
+ * @property {string} id 里程碑内唯一的验收条目 id（a1 / a2 / …）。
+ * @property {string} claim 一句话、必须可观察（评审只看这句话）。
+ * @property {ContractCheck[]} checks 确定性检查（每条独立跑、独立判）。
+ * @property {'machine'|'model'|'human'} judge 判定协议。
+ * @property {string[]} rubric 冻结的判据清单（judge=model 时必填）。
+ * @property {boolean} done 是否已完成（**声明值**；真相在账本的 accept 记录里）。
+ * @property {number} doneAt 完成时刻（epoch 毫秒；0 = 没完成）。
+ * @property {string} evidence 完成证据。
+ * @property {number} attempts 这条验收条目被 accept 的次数（连续失败计数用）。
+ * @property {boolean} waived 是否已被豁免。
+ * @property {string} [legacyId] 老叶子 id（迁移时保留；新写的条目没有这一项）。
+ */
+
+/**
+ * @typedef {object} ContractMilestone
+ * @property {string} id 目标内唯一的里程碑 id（m1 / m2 / …）。
+ * @property {string} title 里程碑标题。
+ * @property {string} trigger 用户原话（可选项）。
+ * @property {string} workItemId 挂到方案里的哪一条工作项（没有方案时为空串）。
+ * @property {ContractAcceptance[]} acceptance 该里程碑下的验收条目。
+ */
+
+/**
+ * 规整一条 check（**写侧**：非法输入直接抛错，错误文案点名缺哪个字段）。
+ *
+ * ★ 写侧绝不猜：模型传了看不懂的东西就报错，不把半懂不懂的判据存进契约
+ *   （判据一旦冻结就不许改 —— 猜出来的判据等于没有判据）。
+ *
+ * @param {any} input 原始 check。
+ * @param {number} [index] 序号（错误文案用）。
+ * @returns {ContractCheck}
+ */
+export function normalizeContractCheck(input, index = 0) {
+    const at = `第 ${index + 1} 条 check`;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error(`${at}必须是对象（{id, kind, command|path, expect}）`);
+    }
+    const kind = String(input.kind ?? '').trim();
+    if (!CONTRACT_CHECK_KINDS.includes(kind)) {
+        throw new Error(
+            `${at}的 kind 只能是 ${CONTRACT_CHECK_KINDS.join(' / ')}`
+            + `（现在拿到的是「${String(input.kind ?? '')}」）`,
+        );
+    }
+    const id = typeof input.id === 'string' && input.id.trim() !== ''
+        ? input.id.trim()
+        : `${CONTRACT_CHECK_ID_PREFIX}${index + 1}`;
+    const out = { id, kind, expect: normalizeContractExpect(input.expect, at) };
+    if (kind === 'command') {
+        const command = typeof input.command === 'string' ? input.command : '';
+        if (command.trim() === '') {
+            throw new Error(`${at}是 command，必须写 command（要跑哪条命令来证明它）`);
+        }
+        out.command = command;
+        const cwd = normalizeContractCwd(input.cwd, at);
+        if (cwd !== '') out.cwd = cwd;
+    } else if (kind === 'file') {
+        const target = typeof input.path === 'string' ? input.path : '';
+        if (target.trim() === '') {
+            throw new Error(`${at}是 file，必须写 path（要查哪个文件）`);
+        }
+        // ★★ F6：file 的 path 与 cwd **同一口径**限界 —— 只能是会话工作区内的相对路径。
+        //   绝对路径与 `..` 逃逸一律拒（否则「查文件」就成了一条任意读盘的口子）。
+        out.path = normalizeContractCheckPath(target, at);
+    }
+    return out;
+}
+
+/**
+ * 找出契约里「**判据不可完成**」的验收条目（**写侧**：不合格的契约不许进账本）。
+ *
+ * ★ 现在只查一条：**judge=machine 却一条 check 都没有** ——
+ *   machine 的判据全在 checks 里；一条都没有 ⇒ 这条验收**永远判不了**
+ *   （每次勾它都只会「没判据就不能判完成」）⇒ 属于「不可完成的契约」，
+ *   写侧直接拒（中文原因点名），别把它放进目标里。
+ *
+ * ★ 为什么放在这里（而不是只靠 normalizeContractAcceptance）：
+ *   老形状的 `acceptance` 声明走的是**迁移**那条路（迁移器刻意不许抛错 —— 读侧也要用），
+ *   迁移不会走 normalizeContractAcceptance ⇒ 那条校验不会触发。
+ *   所以这里补一份**纯函数**的检查，由写侧（tools.js）在落账前调用。
+ *
+ * @param {any[]} milestones 契约的 milestones（新形状）。
+ * @returns {string[]} 问题清单（每条一句中文；没有问题就是空数组）。
+ */
+export function contractJudgeProblems(milestones) {
+    const problems = [];
+    const list = Array.isArray(milestones) ? milestones : [];
+    list.forEach((milestone, mIndex) => {
+        const entries = Array.isArray(milestone?.acceptance) ? milestone.acceptance : [];
+        entries.forEach((entry, eIndex) => {
+            const judge = String(entry?.judge ?? '').trim();
+            const checks = Array.isArray(entry?.checks) ? entry.checks : [];
+            if (judge === 'machine' && checks.length === 0) {
+                problems.push(
+                    `第 ${mIndex + 1} 个里程碑下的第 ${eIndex + 1} 条验收条目`
+                    + '（judge 是 machine）必须至少写一条 check'
+                    + '（机器判据全在 checks 里，一条都没有就永远判不了）',
+                );
+            }
+        });
+    });
+    return problems;
+}
+
+/**
+ * 规整 check 的 `path`（**写侧**：越界直接拒，口径与 {@link normalizeContractCwd} 一致）。
+ *
+ * ★ 为什么与 cwd 同一口径：cwd 是「在哪个目录里跑命令」，path 是「读哪个文件」——
+ *   两者都是「让宿主去碰一个地方」，口径必须一样（一个限死一个不限 = 留了一条绕路）。
+ *
+ * @param {any} value 原始 path。
+ * @param {string} at 错误文案前缀。
+ * @returns {string} 规整后的相对路径。
+ */
+function normalizeContractCheckPath(value, at) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (text === '') {
+        throw new Error(`${at}是 file，必须写 path（要查哪个文件）`);
+    }
+    if (isAbsolutePath(text)) {
+        throw new Error(
+            `${at}的 path 只能是会话工作区内的相对路径（现在拿到的是绝对路径「${text}」）`,
+        );
+    }
+    const normalized = normalizePath(text);
+    if (normalized.split('/').includes('..')) {
+        throw new Error(`${at}的 path 不能用 .. 逃出工作区（现在拿到的是「${text}」）`);
+    }
+    return normalized;
+}
+
+/**
+ * 规整 check 的 `expect`（**写侧**：非法输入直接抛错）。
+ *
+ * @param {any} value 原始 expect。
+ * @param {string} at 错误文案前缀。
+ * @returns {{exit?: number, contains?: string[], absent?: string[]}}
+ */
+function normalizeContractExpect(value, at) {
+    if (value === undefined || value === null) return {};
+    if (typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`${at}的 expect 必须是对象（{exit, contains, absent}）`);
+    }
+    const out = {};
+    if (value.exit !== undefined && value.exit !== null) {
+        const exit = Number(value.exit);
+        if (!Number.isFinite(exit)) {
+            throw new Error(`${at}的 expect.exit 必须是数字（现在拿到的是「${String(value.exit)}」）`);
+        }
+        out.exit = exit;
+    }
+    // ★★ F7③：file 类 check 的「文件存在 / 不存在」语义（exists）。
+    //   exists:false = 证明「这个文件**已经不在了**」（删干净了）；不给 = 默认必须存在。
+    if (value.exists !== undefined && value.exists !== null) {
+        if (typeof value.exists !== 'boolean') {
+            throw new Error(`${at}的 expect.exists 必须是 true / false（现在拿到的是「${String(value.exists)}」）`);
+        }
+        out.exists = value.exists;
+    }
+    for (const key of ['contains', 'absent']) {
+        if (value[key] === undefined || value[key] === null) continue;
+        if (!Array.isArray(value[key])) {
+            throw new Error(`${at}的 expect.${key} 必须是字符串数组`);
+        }
+        out[key] = value[key].map((one) => {
+            if (typeof one !== 'string') {
+                throw new Error(`${at}的 expect.${key} 里每一项都必须是字符串`);
+            }
+            return one;
+        });
+    }
+    return out;
+}
+
+/**
+ * 规整 check 的 `cwd`（**写侧**：越界直接拒，错误文案说清「只能在工作区内」）。
+ *
+ * ★ 口径是**收窄**不是放宽：cwd 只能是「工作区内的相对路径」，
+ *   绝对路径与 `..` 逃逸一律拒（真机上 cwd 越界 = 在别人的目录里跑命令）。
+ *
+ * @param {any} value 原始 cwd。
+ * @param {string} at 错误文案前缀。
+ * @returns {string} 规整后的相对路径（没给就是空串）。
+ */
+function normalizeContractCwd(value, at) {
+    if (value === undefined || value === null) return '';
+    if (typeof value !== 'string') {
+        throw new Error(`${at}的 cwd 必须是字符串（会话工作区内的相对路径）`);
+    }
+    const text = value.trim();
+    if (text === '') return '';
+    if (isAbsolutePath(text)) {
+        throw new Error(`${at}的 cwd 只能是会话工作区内的相对路径（现在拿到的是绝对路径「${text}」）`);
+    }
+    const normalized = normalizePath(text);
+    if (normalized.split('/').includes('..')) {
+        throw new Error(`${at}的 cwd 不能用 .. 逃出工作区（现在拿到的是「${text}」）`);
+    }
+    return normalized;
+}
+
+/**
+ * 规整一条验收条目（**写侧**：非法输入直接抛错，错误文案是中文）。
+ *
+ * @param {any} input 原始验收条目。
+ * @param {number} [index] 序号（错误文案 + id 兜底用）。
+ * @returns {ContractAcceptance}
+ */
+export function normalizeContractAcceptance(input, index = 0) {
+    const at = `第 ${index + 1} 条验收条目`;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error(`${at}必须是对象（{id, claim, checks, judge, rubric}）`);
+    }
+    const claim = typeof input.claim === 'string' ? input.claim : '';
+    if (claim.trim() === '') {
+        throw new Error(`${at}缺少 claim（要写一句话说明「什么算对」，评审只看这一句）`);
+    }
+    const rawChecks = input.checks === undefined || input.checks === null ? [] : input.checks;
+    if (!Array.isArray(rawChecks)) {
+        throw new Error(`${at}的 checks 必须是数组（每条 check 独立跑、独立判）`);
+    }
+    const checks = rawChecks.map((one, i) => normalizeContractCheck(one, i));
+    const judge = input.judge === undefined || input.judge === null || input.judge === ''
+        ? 'model'
+        : String(input.judge).trim();
+    if (!CONTRACT_JUDGES.includes(judge)) {
+        throw new Error(
+            `${at}的 judge 只能是 ${CONTRACT_JUDGES.join(' / ')}`
+            + `（现在拿到的是「${String(input.judge)}」）`,
+        );
+    }
+    // ★★ F7①：**machine 档必须至少写一条 check** ——
+    //   machine 的判据全在 checks 里；一条都没有 ⇒ 这条验收**永远判不了**，
+    //   等于把一条不可完成的契约放进了目标（后面每次勾它都只会「没判据就不能判完成」）。
+    //   ⇒ 写侧直接拒（中文原因点名），别让不可完成的契约进账本。
+    if (judge === 'machine' && checks.length === 0) {
+        throw new Error(`${at}的 judge 是 machine，必须至少写一条 check（机器判据全在 checks 里，一条都没有就永远判不了）`);
+    }
+    const out = {
+        id: typeof input.id === 'string' && input.id.trim() !== ''
+            ? input.id.trim()
+            : `${CONTRACT_ACCEPTANCE_ID_PREFIX}${index + 1}`,
+    };
+    // ★ legacyId 只在「这条是从老契约迁过来的」时才带 —— 新写的条目没有这一项。
+    if (typeof input.legacyId === 'string' && input.legacyId !== '') {
+        out.legacyId = input.legacyId;
+    }
+    out.claim = claim;
+    out.checks = checks;
+    out.judge = judge;
+    out.rubric = normalizeContractRubric(input.rubric, claim, judge, at);
+    out.done = input.done === true;
+    out.doneAt = Number.isFinite(Number(input.doneAt)) ? Number(input.doneAt) : 0;
+    out.evidence = typeof input.evidence === 'string' ? input.evidence : '';
+    out.attempts = Number.isFinite(Number(input.attempts)) ? Number(input.attempts) : 0;
+    out.waived = input.waived === true;
+    return out;
+}
+
+/**
+ * 规整验收条目的 `rubric`（**写侧**：非法输入直接抛错）。
+ *
+ * ★ 缺省 = `[claim]`（§1.7）：judge=model 时判据就是这句话本身。
+ *   显式给了空数组时，model 档仍按 `[claim]` 兜底（没有判据的 model 评审 = 没有评审）。
+ *
+ * @param {any} value 原始 rubric。
+ * @param {string} claim 这条验收条目的一句话（缺省判据）。
+ * @param {string} judge 判定档位。
+ * @param {string} at 错误文案前缀。
+ * @returns {string[]}
+ */
+function normalizeContractRubric(value, claim, judge, at) {
+    if (value === undefined || value === null) return [claim];
+    if (!Array.isArray(value)) {
+        throw new Error(`${at}的 rubric 必须是字符串数组（冻结的判据清单，一条一个）`);
+    }
+    const list = value.map((one, i) => {
+        if (typeof one !== 'string' || one.trim() === '') {
+            throw new Error(`${at}的 rubric 第 ${i + 1} 项必须是非空字符串`);
+        }
+        return one;
+    });
+    if (list.length === 0) return judge === 'model' ? [claim] : [];
+    return list;
+}
+
+/**
+ * 规整一个里程碑（**写侧**：非法输入直接抛错，错误文案是中文）。
+ *
+ * @param {any} input 原始里程碑。
+ * @param {number} [index] 序号（错误文案 + id 兜底用）。
+ * @returns {ContractMilestone}
+ */
+export function normalizeContractMilestone(input, index = 0) {
+    const at = `第 ${index + 1} 个里程碑`;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error(`${at}必须是对象（{id, title, trigger, workItemId, acceptance}）`);
+    }
+    const title = typeof input.title === 'string' ? input.title : '';
+    if (title.trim() === '') {
+        throw new Error(`${at}缺少 title（要写清楚这一步要做什么）`);
+    }
+    if (input.workItemId !== undefined && input.workItemId !== null
+        && typeof input.workItemId !== 'string') {
+        throw new Error(`${at}的 workItemId 必须是字符串（挂到方案里的哪一条工作项；挂不上就留空）`);
+    }
+    const raw = input.acceptance === undefined || input.acceptance === null ? [] : input.acceptance;
+    if (!Array.isArray(raw)) {
+        throw new Error(`${at}的 acceptance 必须是数组（每项是一条验收条目）`);
+    }
+    const used = new Set();
+    const acceptance = raw.map((one, i) => {
+        const entry = normalizeContractAcceptance(one, i);
+        // ★ id 在里程碑内必须唯一：重了就在后面加序号（-2 / -3 …），绝不覆盖先来的那条。
+        let id = entry.id;
+        let suffix = 2;
+        while (used.has(id)) {
+            id = `${entry.id}-${suffix}`;
+            suffix += 1;
+        }
+        used.add(id);
+        return { ...entry, id };
+    });
+    return {
+        id: typeof input.id === 'string' && input.id.trim() !== ''
+            ? input.id.trim()
+            : `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`,
+        title,
+        trigger: normalizeAcceptanceTrigger(input.trigger),
+        workItemId: typeof input.workItemId === 'string' ? input.workItemId.trim() : '',
+        acceptance,
+    };
+}
+
+/**
+ * 规整整个里程碑数组（**写侧**：非法输入直接抛错；里程碑 id 跨条目去重）。
+ *
+ * @param {any} input 原始数组。
+ * @returns {ContractMilestone[]}
+ */
+export function normalizeContractMilestones(input) {
+    if (!Array.isArray(input)) {
+        throw new Error('契约里的 milestones 必须是数组（每项是一个里程碑）');
+    }
+    const used = new Set();
+    return input.map((one, index) => {
+        const milestone = normalizeContractMilestone(one, index);
+        let id = milestone.id;
+        let suffix = 2;
+        while (used.has(id)) {
+            id = `${milestone.id}-${suffix}`;
+            suffix += 1;
+        }
+        used.add(id);
+        return { ...milestone, id };
+    });
+}
+
+/**
+ * 读侧口径：规整里程碑数组（**永不抛错** —— 读不懂的一条不许把整个面板炸掉）。
+ *
+ * @param {any} input 原始数组。
+ * @returns {ContractMilestone[]}
+ */
+export function readContractMilestones(input) {
+    if (!Array.isArray(input)) return [];
+    try {
+        return normalizeContractMilestones(input);
+    } catch {
+        const out = [];
+        for (let index = 0; index < input.length; index += 1) {
+            out.push(tolerantContractMilestone(input[index], index));
+        }
+        return out;
+    }
+}
+
+/**
+ * 读侧兜底：把一条读不懂的里程碑**尽力**规整出来（字段缺失就用缺省值顶上）。
+ *
+ * @param {any} input 原始里程碑。
+ * @param {number} index 序号（id 兜底用）。
+ * @returns {ContractMilestone}
+ */
+function tolerantContractMilestone(input, index) {
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const title = typeof source.title === 'string' ? source.title : '';
+    const raw = Array.isArray(source.acceptance) ? source.acceptance : [];
+    const acceptance = raw.map((one, i) => {
+        const entry = one && typeof one === 'object' && !Array.isArray(one) ? one : {};
+        const claim = typeof entry.claim === 'string' ? entry.claim : '';
+        const judge = CONTRACT_JUDGES.includes(String(entry.judge ?? '').trim())
+            ? String(entry.judge).trim()
+            : 'model';
+        const out = {
+            id: typeof entry.id === 'string' && entry.id.trim() !== ''
+                ? entry.id.trim()
+                : `${CONTRACT_ACCEPTANCE_ID_PREFIX}${i + 1}`,
+        };
+        if (typeof entry.legacyId === 'string' && entry.legacyId !== '') {
+            out.legacyId = entry.legacyId;
+        }
+        out.claim = claim;
+        out.checks = Array.isArray(entry.checks) ? entry.checks : [];
+        out.judge = judge;
+        out.rubric = Array.isArray(entry.rubric) && entry.rubric.length > 0
+            ? entry.rubric.filter((one) => typeof one === 'string')
+            : (claim === '' ? [] : [claim]);
+        out.done = entry.done === true;
+        out.doneAt = Number.isFinite(Number(entry.doneAt)) ? Number(entry.doneAt) : 0;
+        out.evidence = typeof entry.evidence === 'string' ? entry.evidence : '';
+        out.attempts = Number.isFinite(Number(entry.attempts)) ? Number(entry.attempts) : 0;
+        out.waived = entry.waived === true;
+        return out;
+    });
+    return {
+        id: typeof source.id === 'string' && source.id.trim() !== ''
+            ? source.id.trim()
+            : `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`,
+        title,
+        trigger: normalizeAcceptanceTrigger(source.trigger),
+        workItemId: typeof source.workItemId === 'string' ? source.workItemId.trim() : '',
+        acceptance,
+    };
+}
+
+/**
+ * 老契约的 `acceptance[]` → 新形状的 `milestones[]`（**纯函数**，逐条按 §1.3 的映射表搬）。
+ *
+ * ★ 映射表（逐字执行，不猜）：
+ *   老 `acceptance[i]`（对象）  → 新 `milestones[i]`（父）：title 原样搬，trigger 原样搬；
+ *   老 `acceptance[i].milestones[j]`（叶子）→ 新 `milestones[i].acceptance[j]`（子）：
+ *     id = `a{j+1}`（里程碑内序号）、老 id 存进 `legacyId`、
+ *     title → claim（**一字不改**）、rubric = [原标题]、judge = 'model'、checks = []，
+ *     done / doneAt / evidence 原样搬。
+ *   老 `acceptance[i]`（**字符串**，老老格式）→ 一个里程碑 + 一个验收条目（claim = 那句话）。
+ *   老 `acceptance[i].milestones` 为空 → 新 `acceptance = []`（不可自动判定：分母计入、分子不计）。
+ *
+ * @param {any} legacy 老形状的 acceptance 数组。
+ * @returns {ContractMilestone[]}
+ */
+function migrateLegacyAcceptance(legacy) {
+    const list = Array.isArray(legacy) ? legacy : [];
+    return list.map((raw, index) => {
+        if (typeof raw === 'string') {
+            return legacyStringMilestone(raw, index);
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return legacyStringMilestone(String(raw ?? ''), index);
+        }
+        return migrateLegacyItem(raw, index);
+    });
+}
+
+/**
+ * 老键上的一条**验收条** → 新形状的里程碑（**读侧**：永不抛错，一个字都不许丢）。
+ *
+ * ★★★ t127（静默丢数据）：老键 `acceptance` 上可能放着**新形状**的东西 ——
+ *   ① `{title, acceptance:[…]}` —— 0.5.0 的**里程碑**（验收条目在它下面）；
+ *   ② `{id, claim}`        —— 0.5.0 的**验收条目**（claim 是它唯一的话）。
+ *   以前这两种都按「0.4.0 的验收条」读（title 取 title、叶子取 milestones）⇒
+ *   **那句话一个字都读不出来**（面板上是空的，账本里也是空的）。
+ *   ★ 读侧的口径：**看得见的都看得见** —— ① 按新形状读（它下面的验收条目一条都不丢），
+ *   ② 拿 claim 当标题（那句话不许凭空消失）。
+ *   ★ 写侧的口径相反：**拒**（见 {@link legacyAcceptanceShapeProblem}）——
+ *     读侧要的是「不丢字」，写侧要的是「不猜结构」（两者不矛盾：一个是显示，一个是落库）。
+ *
+ * @param {any} raw 老键上的一条（对象）。
+ * @param {number} index 序号（id 用）。
+ * @returns {ContractMilestone}
+ */
+function migrateLegacyItem(raw, index) {
+    // ★ ① 老键上放着**新形状的里程碑** ⇒ 按新形状读（它下面的验收条目一条都不许丢）。
+    if (Array.isArray(raw.acceptance) && !Array.isArray(raw.milestones)) {
+        try {
+            return normalizeContractMilestone(raw, index);
+        } catch {
+            return tolerantContractMilestone(raw, index);
+        }
+    }
+    const title = typeof raw.title === 'string' ? raw.title : '';
+    const claim = typeof raw.claim === 'string' ? raw.claim : '';
+    const leaves = Array.isArray(raw.milestones) ? raw.milestones : [];
+    return {
+        id: `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`,
+        // ★ ② 只有 claim、没有 title 时（老键上放着**新形状的验收条目**），
+        //   那句话要**看得见** —— 拿它当标题（读侧不丢字）。
+        title: title.trim() === '' ? claim : title,
+        trigger: normalizeAcceptanceTrigger(raw.trigger),
+        workItemId: '',
+        acceptance: leaves.map((leaf, j) => migrateLegacyLeaf(leaf, j)),
+    };
+}
+
+/**
+ * 老键 `acceptance` 的**形状守卫**（写侧）：老形状只认 0.4.0 的两种写法。
+ *
+ * ★★★ t127（静默丢数据 —— 本函数就是修它的那把尺）：
+ *   老键 `acceptance` 的每一条在 0.4.0 里是「验收条」= `{title, milestones[]}`；
+ *   0.5.0 的「验收条目」= `{id, claim, checks, judge, rubric}`，
+ *   0.5.0 的「里程碑」= `{title, acceptance[]}`。
+ *   模型把**新形状**放到**老键**上时（`acceptance:[{id,claim}]`），
+ *   老迁移按「验收条」读它 ⇒ title 取不到、milestones 取不到 ⇒
+ *   **静默落成一条空验收**（`{title:'', trigger:'', milestones:[]}`）——
+ *   用户看到的是「我加的验收没了」，而且**没有任何报错**。
+ *
+ * ★ 口径：**拒，不猜**。
+ *   新形状的条目挂在老键上时，「它属于哪条里程碑」是**猜不出来的**
+ *   （一条条目 ⇒ 一条里程碑？一个里程碑下面挂 N 条？模型没说）——
+ *   猜出来的结构用户从没要求过 ⇒ 当场拒，把它指回 canonical 形状。
+ *
+ * ★ 老形状**照旧能过**（0.4.0 的两种写法一个字都不动）：
+ *   ① `"一句话验收"`（字符串）；② `{title, milestones:[{id, title}]}`。
+ *
+ * ★ 与读侧的关系（为什么写侧拒、读侧不拒）：读侧要的是「**不丢字**」
+ *   （{@link migrateLegacyItem}），写侧要的是「**不猜结构**」——
+ *   一个是显示，一个是落库，两件事，两把尺。
+ *
+ * @param {any} list 老形状的 acceptance 数组（每项是字符串或对象）。
+ * @param {string} [field] 出错时点名的字段名（默认 `acceptance`）。
+ * @returns {string} 中文拒绝文案（`''` = 形状没问题）。
+ */
+export function legacyAcceptanceShapeProblem(list, field = 'acceptance') {
+    const items = Array.isArray(list) ? list : [];
+    for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        const at = `第 ${index + 1} 条`;
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        // ① 新形状的**验收条目**放到了老键上（claim / checks / judge / rubric）。
+        const entryFields = ['claim', 'checks', 'judge', 'rubric']
+            .filter((key) => item[key] !== undefined);
+        if (entryFields.length > 0) {
+            return legacyAcceptanceShapeMessage(
+                field,
+                at,
+                `是 0.5.0 的**验收条目**（带 ${entryFields.join(' / ')}）`,
+            );
+        }
+        // ② 新形状的**里程碑**放到了老键上（{title, acceptance:[…]}）。
+        if (Array.isArray(item.acceptance)) {
+            return legacyAcceptanceShapeMessage(field, at, '是 0.5.0 的**里程碑**（带 acceptance 子项）');
+        }
+        // ③ 认不出话（既没有 0.4.0 的 title，也没有 0.5.0 的 claim）⇒ 存下去就是一条空验收。
+        const title = typeof item.title === 'string' ? item.title : '';
+        if (title.trim() === '') {
+            return legacyAcceptanceShapeMessage(
+                field,
+                at,
+                '认不出它要验什么（既没有 0.4.0 的 title，也没有 0.5.0 的 claim）',
+            );
+        }
+        // ④ 老键的**叶子里程碑**上带 claim ⇒ 叶子的话会被丢掉（叶子用 title）。
+        const leaves = Array.isArray(item.milestones) ? item.milestones : [];
+        for (let leafIndex = 0; leafIndex < leaves.length; leafIndex += 1) {
+            const leaf = leaves[leafIndex];
+            if (!leaf || typeof leaf !== 'object' || Array.isArray(leaf)) continue;
+            if (leaf.claim === undefined) continue;
+            return legacyAcceptanceShapeMessage(
+                field,
+                `${at}的第 ${leafIndex + 1} 个里程碑`,
+                '带 claim —— 老键的叶子里程碑用 title',
+            );
+        }
+    }
+    return '';
+}
+
+/**
+ * 老键形状不对时的拒绝文案（**逐字定稿**，调用处不许改写）。
+ *
+ * ★ 这段话要同时做到三件事（缺一件模型就会重踩同一个坑）：
+ *   ① 说清**为什么拒**（照这样存会静默存空）；
+ *   ② 说清**老键长什么样**（0.4.0 的两种写法）；
+ *   ③ 给一条**能直接照抄**的 canonical 形状（照抄就能过）。
+ *
+ * @param {string} field 点名的字段名（`acceptance` / `appendMilestones`）。
+ * @param {string} at 出错位置（形如「第 1 条」）。
+ * @param {string} why 这条哪里不对（形如「带 claim」）。
+ * @returns {string}
+ */
+function legacyAcceptanceShapeMessage(field, at, why) {
+    return [
+        `【拒绝】${field} 的${at}${why}。`,
+        `· 老键 ${field} 上放的是 0.4.0 的「验收条」，只认两种写法：`,
+        '  ① "一句话验收"（字符串）',
+        '  ② {title:"验收条", milestones:[{id:"m1", title:"可观察的行为"}]}',
+        '· 照这样存会把你的验收**静默存成空的**（你看到的是「我加的验收没了」，而且没有任何报错）'
+        + '—— 本次没有写入账本，修订号也没变。',
+        '· 0.5.0 的形状（里程碑为父、验收条目为子）请挂到 milestones 下面，照抄这行就行：',
+        '  milestones:[{id:"m1", title:"这条里程碑要做什么", '
+        + 'acceptance:[{id:"a1", claim:"什么算对", checks:[], judge:"model", rubric:[]}]}]',
+    ].join('\n');
+}
+
+/**
+ * 老老格式（字符串验收条目）→ 一个里程碑，**下面没有验收条目**。
+ *
+ * ★ 为什么不给它造一条验收条目（施工总纲 §1.3 那张表里写的是「一个里程碑 + 一个验收条目」，
+ *   这里**有意偏离**）：
+ *   ① **计数一致**：老叶子 ↔ 新验收条目必须 1:1 —— 老字符串条目**没有叶子**，
+ *      给它造一条验收条目会让分母凭空 +1，完成率与迁移前对不上（§1.3 自己的硬要求）。
+ *   ② **老会话不许突然关不掉**（0.4.0 的既有保证，有回归用例守着）：
+ *      「验收条目下面没有里程碑」在 0.4.0 里 = **不可自动判定** = 不拦收尾；
+ *      给它造一条可判定的验收条目 ⇒ 老会话的收尾闸突然被卡住（用户根本没要求过这件事）。
+ *   ⇒ 所以：**没有验收条目的里程碑 = 不可自动判定**（done=false、waived=false，
+ *      分母计入、分子不计），与 0.4.0 的口径逐字一致。
+ *
+ * @param {string} text 原字符串。
+ * @param {number} index 序号（id 用）。
+ * @returns {ContractMilestone}
+ */
+function legacyStringMilestone(text, index) {
+    return {
+        id: `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`,
+        title: String(text ?? ''),
+        trigger: '',
+        workItemId: '',
+        acceptance: [],
+    };
+}
+
+/**
+ * 老叶子（`{id,title,evidence,done,doneAt}`）→ 新验收条目。
+ *
+ * @param {any} leaf 老叶子。
+ * @param {number} index 序号（新 id 用）。
+ * @returns {ContractAcceptance}
+ */
+function migrateLegacyLeaf(leaf, index) {
+    const source = leaf && typeof leaf === 'object' && !Array.isArray(leaf) ? leaf : {};
+    const id = typeof source.id === 'string' ? source.id : '';
+    const claim = typeof source.title === 'string' && source.title !== ''
+        ? source.title
+        : (id !== '' ? id : `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`);
+    const out = {
+        id: `${CONTRACT_ACCEPTANCE_ID_PREFIX}${index + 1}`,
+    };
+    // ★ 老叶子 id 保留在 legacyId 里（随时可回溯；新写的条目没有这一项）。
+    const legacyId = typeof source.legacyId === 'string' && source.legacyId !== ''
+        ? source.legacyId
+        : id;
+    if (legacyId !== '') out.legacyId = legacyId;
+    out.claim = claim;
+    out.checks = Array.isArray(source.checks)
+        ? source.checks.map((one, i) => {
+            try {
+                return normalizeContractCheck(one, i);
+            } catch {
+                return null;
+            }
+        }).filter((one) => one !== null)
+        : [];
+    const judge = CONTRACT_JUDGES.includes(String(source.judge ?? '').trim())
+        ? String(source.judge).trim()
+        : 'model';
+    out.judge = judge;
+    out.rubric = Array.isArray(source.rubric) && source.rubric.length > 0
+        ? source.rubric.filter((one) => typeof one === 'string' && one.trim() !== '')
+        : (claim === '' ? [] : [claim]);
+    out.done = source.done === true;
+    out.doneAt = Number.isFinite(Number(source.doneAt)) ? Number(source.doneAt) : 0;
+    out.evidence = typeof source.evidence === 'string' ? source.evidence : '';
+    out.attempts = Number.isFinite(Number(source.attempts)) ? Number(source.attempts) : 0;
+    out.waived = source.waived === true;
+    return out;
+}
+
+/**
+ * 读侧口径：任意形状的契约 → 新形状的里程碑数组（**永不抛错**）。
+ *
+ * ★ 新形状（有 `milestones`）直接读；老形状（有 `acceptance`）**惰性迁移**。
+ *
+ * @param {any} contract 契约（两种形状都吃）。
+ * @returns {ContractMilestone[]}
+ */
+export function contractMilestones(contract) {
+    if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return [];
+    if (Array.isArray(contract.milestones)) {
+        return readContractMilestones(contract.milestones);
+    }
+    return migrateLegacyAcceptance(contract.acceptance);
+}
+
+/**
+ * 老契约 → 新契约（**纯函数 + 幂等**：migrate(migrate(x)) 与 migrate(x) 逐字相等）。
+ *
+ * ★ 硬要求（§1.3）：
+ *   ① 纯函数，不读盘、不写盘、不打日志；
+ *   ② 幂等；
+ *   ③ 不丢数据（老对象的每个字段都能在新对象里找到对应）；
+ *   ④ 不猜（老契约没有 plan 就给 null，不生成空方案）。
+ *
+ * @param {any} contract 老契约（或已经是新形状的契约）。
+ * @returns {{objective: string, allow: string[], deny: string[], milestones: ContractMilestone[], plan: any}}
+ */
+export function migrateAcceptanceToMilestones(contract) {
+    if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
+        return { objective: '', allow: [], deny: [], milestones: [], plan: null };
+    }
+    const rest = { ...contract };
+    delete rest.acceptance;
+    return {
+        ...rest,
+        objective: typeof contract.objective === 'string' ? contract.objective : '',
+        allow: Array.isArray(contract.allow) ? contract.allow.map((one) => String(one)) : [],
+        deny: Array.isArray(contract.deny) ? contract.deny.map((one) => String(one)) : [],
+        milestones: contractMilestones(contract),
+        plan: contract.plan === undefined ? null : contract.plan,
+    };
+}
+
+/**
+ * 新形状 → 老形状的**兼容投影**（给还没迁移到新模型的消费点用）。
+ *
+ * ★ 为什么要有这一层（兼容期）：
+ *   契约的**真相只有一份** = `milestones[]`；这一层只是把它**投影**成 0.4.0 的
+ *   `acceptance[{title, milestones[]}]` 形状，让面板 / 工具 / 投影这些还没改的
+ *   消费点继续读得懂。投影是**派生**的，不许拿它当真相写回去。
+ *
+ * ★ 投影**逐字节等于 0.4.0 的形状**（{id,title,evidence,done,doneAt} + {title,trigger}）：
+ *   老形状的落盘契约必须一字不变（0.4.0 的既有保证，有回归用例守着）。
+ *   ★ 叶子的 **id 用老叶子 id**（`legacyId` 优先）—— 老工具按老 id 找那一条，
+ *     老账本里的 accept 记录也按老 id 定位 ⇒ 历史勾选不会因为迁移而消失。
+ *   ★ 判据（checks / judge / rubric）**不在投影里**（0.4.0 没有这些字段）：
+ *     它们只活在 `milestones` 那一份真相里；老路径要改判据就走新形状。
+ *
+ * ★★★ t137（**豁免的投影口径**）：已豁免（`waived === true`）的验收条目**不在「必须做完」里** ——
+ *   0.4.0 那一代没有 `waived` 这个概念，「不再要求做完」唯一的等价编码就是 `done: true`
+ *   （老消费点：收尾闸 / 进度条 / `goalCompletion` 只认 done）。
+ *   所以投影里那一叶写成 `{done: true, waived: true}`：**done 让老闸放行，waived 让新消费点分辨真假**。
+ *   ★**为什么叶子 id 要加 `#waived` 后缀**（而不是原样保留）：收尾闸（`reduceAcceptanceChecks`）
+ *   按 accept 记录的 `acceptance` id **逐条**对 —— 豁免那条记录是 `checked:false`，
+ *   id 一样就会被它盖回「未完成」⇒ 豁免永远收不了尾（t135 真机复现）。
+ *   改成不再匹配的 id 之后：豁免那条按 `done:true` 算「不再要求」，**没豁免的条目照旧按记录判**。
+ *   ★ 顺序与条数一个都不少（逐条 1:1 投影）—— 消费点按序号取叶子（如 milestone.list），
+ *     少一条就会张冠李戴。
+ *
+ * @param {any} contract 新形状（或老形状）的契约。
+ * @returns {Array<{title: string, trigger: string, milestones: any[]}>}
+ */
+export function legacyAcceptanceOf(contract) {
+    return contractMilestones(contract).map((milestone) => ({
+        title: milestone.title,
+        trigger: milestone.trigger,
+        milestones: milestone.acceptance.map((entry) => {
+            // ★ 老叶子 id 优先（`legacyId`）：老契约投影回 0.4.0 形状时**逐字节不变**
+            //   （面板、工具、投影这些还没迁移的消费点照旧按老 id 找那一条）。
+            //   新写的契约没有 legacyId ⇒ 用验收条目自己的 id。
+            const baseId = typeof entry.legacyId === 'string' && entry.legacyId !== ''
+                ? entry.legacyId
+                : entry.id;
+            // ★★★ t137：已豁免 ⇒ 不在「必须做完」里（0.4.0 形状用 done:true 表达），
+            //   并把 waived 一起带上让新消费点能分辨「真做完」与「豁免掉」。
+            if (entry.waived === true) {
+                return {
+                    id: `${baseId}#waived`,
+                    title: entry.claim,
+                    evidence: entry.evidence,
+                    done: true,
+                    doneAt: entry.doneAt,
+                    waived: true,
+                };
+            }
+            return {
+                id: baseId,
+                title: entry.claim,
+                evidence: entry.evidence,
+                done: entry.done,
+                doneAt: entry.doneAt,
+            };
+        }),
+    }));
+}
+
+/**
+ * ★★★ t137：把「显式豁免」落到 **canonical** 契约上（**纯函数**：不读盘、不写盘、不打日志）。
+ *
+ * ★ 为什么必须有它（t135 真机复现的真缺陷）：
+ *   `goal_milestone(action:"waive")` 只往账本写了 `accept(checked:false)` + `deviation` 两条，
+ *   **契约里的 canonical 条目仍是 `waived:false`** ⇒ 收尾闸走「老形状投影」，看不见「已豁免」
+ *   ⇒ 目标永远关不掉（与施工总纲 §4.2.3③「或 goal_milestone.waive 显式豁免」直接冲突）。
+ *   豁免是「这条不再要求做完」的**契约事实**，就该落在契约上 —— 账本留痕是证据，不是状态。
+ *
+ * ★ 目标口径（只动被点名的那一条，别的一条不碰）：
+ *   ① 给了 `acceptanceId` ⇒ 只标那一条（id 或 legacyId 对上都算）；
+ *   ② 没给 ⇒ 这条里程碑底下的验收条目**全部**标记（兼容「整条里程碑豁免」的老写法）；
+ *   ③ 找不到 / 已经全部标记过 ⇒ 返回 `null`（调用方据此**不重复写账本**：幂等）。
+ *
+ * @param {any} contract 当前契约（两种形状都吃）。
+ * @param {{milestoneId?: string, acceptanceId?: string}} [target] 豁免目标。
+ * @returns {{milestones: ContractMilestone[], waivedIds: string[], itemTitle: string}|null}
+ *   改好之后的 canonical 里程碑数组 + 这次真标了哪几条（空 = 不需要改）。
+ */
+export function markAcceptanceWaived(contract, target = {}) {
+    const milestoneId = String(target?.milestoneId ?? '').trim();
+    const acceptanceId = String(target?.acceptanceId ?? '').trim();
+    if (milestoneId === '') return null;
+    const owners = contractMilestones(contract);
+    const owner = owners.find((one) => String(one?.id ?? '') === milestoneId);
+    if (!owner) return null;
+    const entries = Array.isArray(owner?.acceptance) ? owner.acceptance : [];
+    const picked = acceptanceId === ''
+        ? entries
+        : entries.filter((one) => (
+            String(one?.id ?? '') === acceptanceId || String(one?.legacyId ?? '') === acceptanceId
+        ));
+    const toMark = picked.filter((one) => one?.waived !== true);
+    if (toMark.length === 0) return null;
+    const ids = new Set(toMark.map((one) => String(one?.id ?? '')));
+    const milestones = owners.map((one) => ({
+        ...one,
+        acceptance: (Array.isArray(one?.acceptance) ? one.acceptance : []).map((entry) => (
+            // ★ 只动被点名的里程碑底下的被点名条目 —— 其它里程碑/条目**原样返回**。
+            one.id === owner.id && ids.has(String(entry?.id ?? ''))
+                ? { ...entry, waived: true }
+                : entry
+        )),
+    }));
+    return {
+        milestones,
+        waivedIds: [...ids],
+        itemTitle: String(owner?.title ?? ''),
+    };
+}
+
+/**
+ * 契约「验收段」的规范文本（**两代形状比的是同一件事**）。
+ *
+ * ★ 为什么要有它：`acceptance` 这一段在 0.4.0 是 `{title, milestones[]}`、
+ *   在 0.5.0 是「里程碑 → 验收条目」—— 直接比 JSON 会把「形状不同」误判成「验收变了」。
+ *   两边都先规整成新形状再比，判的就是同一件事（而且**更敏感**：判据改了也算变了）。
+ *
+ * @param {any} contract 契约（两种形状都吃）。
+ * @returns {string}
+ */
+export function canonicalAcceptanceText(contract) {
+    if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return '[]';
+    const list = Array.isArray(contract.milestones)
+        ? readContractMilestones(contract.milestones)
+        : readContractMilestones(migrateLegacyAcceptance(contract.acceptance));
+    return JSON.stringify(list);
 }
 
 // ── 里程碑措辞预检（**只提醒，绝不拦截**）──────────────────────────────────
@@ -2220,10 +3217,10 @@ export function reduceWaivedAcceptance(entries) {
 
 
 /** 对账类工具的**名字**（拿不到它就说不清「契约仍然准确」）。 */
-export const ACK_TOOL_NAMES = Object.freeze(['goal_claim']);
+export const ACK_TOOL_NAMES = Object.freeze(['goal_lifecycle']);
 
 /** 清账类工具的**名字**（拿不到它就清不掉欠账）。 */
-export const SETTLE_TOOL_NAMES = Object.freeze(['goal_todo']);
+export const SETTLE_TOOL_NAMES = Object.freeze(['goal_note']);
 
 /**
  * t31（C1）：这个调用方**能不能拿到**这些目标工具（口径照抄 {@link canDeclareGoalTools}）。
@@ -2408,28 +3405,12 @@ export const ROUTE_PENDING_TTL_MS = 5 * 60 * 1000;
  *   （模型需要先看清楚情况再决定）。
  */
 export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
-    // ★★★ task-A-1：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_ack /
-    //   goal_contract_claim），却拦不住合并后的 goal_claim ⇒ 唯一对外暴露的
-    //   claim 工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
-    'goal_claim',
-    // ★★★ task-A-4：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_lifecycle /
-    //   goal_complete），却拦不住合并后的 goal_lifecycle ⇒ 唯一对外暴露的生命周期工具
-    //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
+    // ★★★ v5（0.5.0）/ P3-1：**4 个对外工具**里会改账本/契约的那三个（ask 只提问，不拦）。
+    //   ★ 老名单（goal_claim / goal_lifecycle / goal_todo / goal_item / goal_contract）
+    //     已随旧工具删除而作废 —— 这里只认新名字。
     'goal_lifecycle',
-    // ★★★ task-A-3：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_owe /
-    //   goal_settle），却拦不住合并后的 goal_todo ⇒ 唯一对外暴露的待办工具
-    //   反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
-    'goal_todo',
-    // ★★★ task-A-5：**合并入口也要拦** —— 这道闸拦得住三个前身（goal_accept /
-    //   goal_milestone / goal_round），却拦不住合并后的 goal_item ⇒ 唯一对外暴露的
-    //   「记一条进展」工具反而能绕开「有待处理路由时拦住改账本的工具」这条闸。
-    'goal_item',
-    // ★★★ task-A-6：**合并入口也要拦** —— 这道闸拦得住两个前身（goal_amend /
-    //   goal_route 那一族里改账本的动作），却拦不住合并后的 goal_contract ⇒
-    //   唯一对外暴露的「改契约」工具反而能绕开这条闸。
-    //   ★ 但**那六个路由动作是出口**（{@link isRouteBlockingTool} 里按 action 放行）——
-    //     拦了就是「有闸无出口」的死锁。
-    'goal_contract',
+    'goal_milestone',
+    'goal_note',
 ]);
 
 /**
@@ -2805,49 +3786,13 @@ export function nativeGoalRewritesObjective(args) {
  * @type {readonly string[]}
  */
 export const OWN_TOOL_NAMES = Object.freeze([
-    // ★★★ task-A-1：合并入口 —— 给不给 repo 决定走对账还是登记占用。
-    'goal_claim',
-    // ★★★ T3：非阻塞提问入口 —— 把问题挂起来、**不打断**这一轮。
-    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
-    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
-    //   ★ 它是**提问工具**（只登记「这轮挂了几个问题」，不改契约、不动账本）——
-    //     走协调类放行那一路；补进来是为了名单不漂移。
-    'goal_ask',
-    // ★★ task-23：直接销账的独立入口（不必绕道 goal_route）。
-    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
-    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
-    //     （不是「不加会被闸拦」——本工具走不到契约闸那条分支，实测如此。）
-    //   ★ 它**故意不进** ROUTE_LEDGER_TOOL_NAMES：那个名单管的是「会改目标契约的工具」。
-    //     本条只改队列条目状态、不动契约；若被算进去，**尚未声明目标的会话就销不了账** ——
-    //     而那正是这张单要解决的那个场景（模型忘了调 goal_route 时还能补救）。
-    // ★★★ task-A-2：合并入口 —— `goal_status` + `goal_history` + `goal_debts`
-    //   三合一（对外只暴露 `goal_query`）。
-    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
-    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
-    'goal_query',
-    // ★★★ task-A-3：合并入口 —— `goal_owe` + `goal_settle` + `goal_settle_queue`
-    //   三合一（对外只暴露 `goal_todo`）。
-    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
-    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
-    'goal_todo',
-    // ★★★ task-A-4：合并入口 —— `goal_lifecycle` + `goal_complete`
-    //   二合一（对外只暴露 `goal_lifecycle`）。
-    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
-    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
+    // ★★★ v5（0.5.0）/ P3-1：**4 个对外工具**（真机只注册这一份；施工总纲 §4）。
+    //   ★ 必须与 GOAL_TOOL_NAMES **一一对应**：test/rules.test.mjs 的名单漂移断言要求
+    //     这张表与本插件实际注册的工具一一对应，少一行当场变红。
     'goal_lifecycle',
-    // ★★★ task-A-5：合并入口 —— `goal_accept` + `goal_milestone` + `goal_round`
-    //   三合一（对外只暴露 `goal_item`）。
-    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
-    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
-    'goal_item',
-    // ★★★ task-A-6：合并入口 —— `goal_amend` + `goal_route`
-    //   二合一（对外只暴露 `goal_contract`）。
-    //   ★ 必须在 OWN_TOOL_NAMES 里：`test/rules.test.mjs` 的名单漂移断言要求
-    //     这张表与本插件实际注册的工具（GOAL_TOOL_NAMES）**一一对应**，少一行当场变红。
-    //   ★ 顺带把命名空间那一条也钉住了：`isOwnTool('goal_contract')` 走**精确匹配**这条路，
-    //     `isOwnTool('goal_contract__goal_contract')` 走「命名空间 + 工具名」那条 ——
-    //     两者都必须为 true（OWN_PLUGIN_NAMESPACES 里本来就有 'goal_contract'）。
-    'goal_contract',
+    'goal_milestone',
+    'goal_note',
+    'goal_ask',
 ]);
 
 /**
@@ -2874,7 +3819,6 @@ function normalizePluginNamespace(name) {
  */
 const OWN_PLUGIN_NAMESPACES = new Set([
     normalizePluginNamespace(OWN_PLUGIN_NAME),
-    'goal_contract',
 ]);
 
 /**
@@ -2914,7 +3858,7 @@ export function isOwnTool(tool) {
  */
 export const NATIVE_GOAL_AMEND_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
     + '这次调用带了 objective，等于绕过目标契约偷偷改目标。'
-    + '请改用 goal_contract（action:"amend"，修订本会话的目标契约）。';
+    + '请改用 goal_lifecycle（action:"amend"，修订本会话的目标契约）。';
 
 /** 同上，但这个会话**还没有目标契约** —— 出口是 `goal_lifecycle`（先声明目标）。 */
 export const NATIVE_GOAL_DECLARE_DENY_TEXT = '原生目标工具只负责展示与推动，不能改目标本身：'
@@ -2975,8 +3919,8 @@ export function nativeGoalSetsComplete(args) {
  *   （闸一拆规矩就没人读了，文案要**教**模型怎么做，不是吓它）。
  */
 export const NATIVE_GOAL_COMPLETE_DENY_TEXT = '目标是否完成由用户判断，模型不能自己宣布收尾。'
-    + '还有活没干完：先用 goal_contract(action="add") 把没做完的事加进目标，再继续做 —— '
-    + '你脑子里那些『还没做的几件事』要先落进目标或 goal_todo（action:"owe"），不能只写在汇报正文里 —— 系统看不见正文。'
+    + '还有活没干完：先用 milestone(action="add") 把没做完的事加进目标，再继续做 —— '
+    + '你脑子里那些『还没做的几件事』要先落进目标或 goal_note（action:"add"），不能只写在汇报正文里 —— 系统看不见正文。'
     + '里程碑都做完了：在汇报里直接问用户「还有没有什么要补充的？还有没有什么问题？」，'
     + '拿到「没有 / 通过 / 可以」这类肯定答复才算完成。'
     + '已经拿到肯定答复：让用户在面板上点完成，或用 goal_lifecycle（action:"complete"）写清 reason，不要用原生 update_goal。'
@@ -3481,10 +4425,6 @@ export function isRouteBlockingTool(tool, action = null, args = null) {
     //   ② `amend` 是「改账本」的动作 ⇒ 照常按下面的名单拦（与老 goal_amend 同一口径）。
     //   ★ 判据只看**参数里的 action**（goal_contract 的动作是它自己的参数，
     //     不是宿主给的 action —— 宿主给的 action 描述的是「这次调用干了什么」）。
-    if (name === 'goal_contract') {
-        const contractAction = String(args?.action ?? '').trim();
-        if (GOAL_CONTRACT_ROUTE_ACTIONS.includes(contractAction)) return false;
-    }
     // ★ 用户明确要求的派活 → 放行（不是「偷偷改世界」）。
     if (isUserRequestedDispatchTool(name)) return false;
     if (ROUTE_LEDGER_TOOL_NAMES.includes(name)) return true;
@@ -3547,7 +4487,7 @@ export function isHumanTurnMessages(messages) {
  */
 export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
     '★ **正文里写了「计划 / 开工顺序 / 下一步清单」，就必须同步把进度落到里程碑**',
-    '  （用 goal_item 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
+    '  （用 milestone 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
     '  ★ 真的一条都落不了（计划还不确定 / 还没动手）：**在正文里写一句为什么不落** —— 不许默默跳过。',
 ].join('\n');
 
@@ -3587,9 +4527,11 @@ export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
  *     （`pendingAbsenceRoundsOf` —— 与 T43 陪伴逻辑用的是**同一个**计数）。
  *
  * ★★ **注入位置（接线在 src/index.js —— 本单写区只有 rules.js，只出文案 + 单一真相）**：
- *   本插件**唯一**「每用户回合必念」的注入通道，是 `agent/pre-step` 里
- *   **检测器权限短唤起**那一段（`DETECTOR_TOGGLE_REMINDER` 旁边，index.js 的 detectorTip 判定）：
- *   触发条件是「这一轮是人类回合」+ 同一回合只念一次 ——
+ *   ★★ v5（0.5.0）/ P3-3：这一段「每用户回合必念」的注入**已删**（§5.1 #5 / #6）——
+ *     「检测器权限短唤起」（常量 `DETECTOR_TOGGLE_REMINDER`）与「goal_ask 每轮提醒」
+ *     两个注入点都删了，判据改挂 `ask` 工具的 description。
+ *     ★ 本段文案函数**留着**（工具回执那一侧还要用），但**不再有注入点**。
+ *   （下面这段是它当初的接线说明，保留作历史口径；现状见上面两行。）
  *   正合 model-guidance-first 第 3 节「每用户回合一次的注入」那一行。
  *   ★ 为什么**不能**挂「开工前提醒」那条通道：它有**空返回 + 指纹去重**契约
  *     （没欠账 / 没卡住 / 没承诺 ⇒ 一个字都不注入），普通回合模型根本看不到
@@ -3689,20 +4631,52 @@ export const PLAN_HINT_EXTRACT_SYSTEM = [
     '你是进度记录员。从模型最后一段输出里抽出「它接下来打算做什么 / 已经做到哪」。',
     '只输出一个 JSON 对象，形如 {"plan":"接下来要做的","progress":"已经做到哪"}；',
     '两个字段都没有就都写空串。',
-    '★ 只抄原文里真有的内容，不许自己编计划，不许加解释，不许输出别的字段。',
+    '★ 如果下面给了「方案工作项清单」，就**再输出一个 "drift" 字段**：',
+    '  这一轮实际做的事跟清单里的任何一条都对不上（做了方案外的事）时，填**你本该做的那一条**的标题原样；对得上就填空串。',
+    '  drift 只能是清单里某一条的标题原样，或空串；不许自己编、不许写别的。',
+    '★ 只抄原文里真有的内容，不许自己编计划，不许加解释；除了这几个字段不许输出别的字段。',
 ].join('');
 
 /**
- * 拼抽取用的 user 文本（模型最后一段输出 + 当前里程碑清单）。
+ * 「方案漂移提示」在人话附注文件（`<stateDir>/plain-notes.json`）里的键前缀。
  *
- * @param {{text?: string, milestones?: string[]}} input
+ * ★ 键的形状：`plan-drift:<goalId>:<workItemId|标题>` ——
+ *   带上 goalId ⇒ **同一会话**只提示一次（别的会话各提示各的）；
+ *   带上 workItem ⇒ **同一工作项**只提示一次（换个工作项还能再提）。
+ *   ★ 键存在 = 已经提示过 ⇒ 下一次直接跳过（去重口径只有这一份，落盘 ⇒ 重启也不丢）。
+ *
+ * @type {string}
+ */
+export const PLAN_HINT_DRIFT_NOTE_PREFIX = 'plan-drift:';
+
+/**
+ * 漂移提示的**正文上限**（字）。
+ *
+ * ★ 上限 80 字（施工总纲 §2.5）：提示是**给人看的提醒**，不是审计证据 ——
+ *   写长了就变成「训话」，模型会开始忽略它。
+ *
+ * @type {number}
+ */
+export const PLAN_HINT_DRIFT_MAX = 80;
+
+/**
+ * 拼抽取用的 user 文本（模型最后一段输出 + 当前里程碑清单 [+ 方案工作项清单]）。
+ *
+ * ★ v5（P1-2）：**有方案**时把 `plan.workItems` 的标题一起喂进去 ——
+ *   让**同一次**模型调用顺带输出 `drift`（零新增模型调用）。
+ * ★ **没有方案**时提示词与从前**逐字节相同**（老会话一个字都不变）。
+ *
+ * @param {{text?: string, milestones?: string[], workItems?: string[]}} input
  * @returns {string}
  */
-export function buildPlanHintPrompt({ text = '', milestones = [] } = {}) {
+export function buildPlanHintPrompt({ text = '', milestones = [], workItems = [] } = {}) {
     const list = (Array.isArray(milestones) ? milestones : [])
         .map((one) => String(one ?? '').trim())
         .filter((one) => one !== '');
-    return [
+    const items = (Array.isArray(workItems) ? workItems : [])
+        .map((one) => String(one ?? '').trim())
+        .filter((one) => one !== '');
+    const head = [
         '【模型最后一段输出】',
         String(text ?? '').trim() || '（空）',
         '',
@@ -3711,17 +4685,58 @@ export function buildPlanHintPrompt({ text = '', milestones = [] } = {}) {
             ? '（当前目标没有里程碑）'
             : list.map((one, index) => `${index + 1}. ${one}`).join('\n'),
     ].join('\n');
+    // ★ 没有方案（没有工作项）⇒ 提示词与从前**逐字节相同**（老会话一个字都不变）。
+    if (items.length === 0) return head;
+    return [
+        head,
+        '',
+        '【方案工作项清单（只读）】',
+        items.map((one, index) => `${index + 1}. ${one}`).join('\n'),
+        '',
+        '★ drift：如果你这一轮**实际在做的事**与上面清单里的任何一条**都对不上**（做了方案外的事），',
+        '  就把**你本该在做的那一条**的标题**原样**写进 drift；对得上就写空串。',
+        '  drift 只能是上面清单里某一条的标题原样，或空串。',
+    ].join('\n');
+}
+
+/**
+ * 把模型给的 drift 归一到**方案工作项的标题**（认不出就当没有漂移）。
+ *
+ * ★ 口径：drift **只能是清单里某一条的标题原样，或空串** ——
+ *   模型写了别的话（自己编的标题、半个句子）⇒ 归零（**不猜、不硬凑**）。
+ *   ★ 兜底只认「**包含**某一条标题」这一种明显的改写（模型加了前后缀 / 改了标点）；
+ *     认不出就空串 ⇒ 宁可少提示一次，也不给一条编出来的漂移。
+ *
+ * @param {any} value 模型给的 drift。
+ * @param {string[]} [workItems] 方案工作项标题清单。
+ * @returns {string} 归一后的标题（没有漂移就是空串）。
+ */
+export function resolvePlanDriftTitle(value, workItems = []) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (text === '') return '';
+    const titles = (Array.isArray(workItems) ? workItems : [])
+        .map((one) => String(one ?? '').trim())
+        .filter((one) => one !== '');
+    if (titles.length === 0) return '';
+    if (titles.includes(text)) return text;
+    for (const title of titles) {
+        if (text.includes(title)) return title;
+        if (title.includes(text) && text.length >= 4) return title;
+    }
+    return '';
 }
 
 /**
  * 严格解析抽取结果（**critic 范式**：抠 JSON + 校验结构，抠不出来就 null）。
  *
- * ★ 两个字段都空 → 返回 null（**没有计划内容** → 调用方静默跳过，不写脏数据）。
+ * ★ 三个字段都空 → 返回 null（**没有计划内容** → 调用方静默跳过，不写脏数据）。
+ * ★ v5（P1-2）：多认一个 `drift` 字段 —— 它**必须**归一到方案工作项标题（或空串）。
  *
  * @param {string} text 模型原文。
- * @returns {{plan: string, progress: string}|null}
+ * @param {{workItems?: string[]}} [options] 方案工作项标题清单（用来校验 drift）。
+ * @returns {{plan: string, progress: string, drift: string}|null}
  */
-export function parsePlanHint(text) {
+export function parsePlanHint(text, { workItems = [] } = {}) {
     if (typeof text !== 'string' || text.trim() === '') return null;
     let raw = text.trim();
     const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -3738,14 +4753,231 @@ export function parsePlanHint(text) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const plan = typeof parsed.plan === 'string' ? parsed.plan.trim() : '';
     const progress = typeof parsed.progress === 'string' ? parsed.progress.trim() : '';
-    // ★ 两个都空 = 没有计划内容 → 返回 null（调用方按「静默跳过」处理）。
-    if (plan === '' && progress === '') return null;
-    return { plan, progress };
+    const drift = resolvePlanDriftTitle(parsed.drift, workItems);
+    // ★ 都空 = 没有计划内容 → 返回 null（调用方按「静默跳过」处理）。
+    if (plan === '' && progress === '' && drift === '') return null;
+    return { plan, progress, drift };
+}
+
+// ── v5（0.5.0）/ P3-3：注入清理（**每回合 0 注入**）──────────────────────────
+//
+// ★ 总目标（施工总纲 §5）：0.4.0 每回合固定 3 条注入 ⇒ 0.5.0 把「每回合固定」那几条
+//   **全部删掉**，只留**事件触发**的保留项 + 两个新增（会话开始状态行 / 收尾清单）。
+//
+// ★ 审计口径（§5.4）：每次判定「要不要注入」都落一行 `injections.jsonl`；
+//   「每回合 0 注入」因此是**可审计证明**的事实，不是口头保证。
+
+/**
+ * 已删除 / 已合并的 9 类注入（**这 9 个 class 在审计日志里不许再出现**）。
+ *
+ * ★ 判据就是 §5.4 的那句：「一个回合内 `injected=true` 且 class ∈ 本表 的条数 = 0」。
+ *
+ * @type {ReadonlyArray<string>}
+ */
+export const INJECTION_CLASSES_REMOVED = Object.freeze([
+    'detector-toggle',
+    'goal-ask-reminder',
+    'promise-declare',
+    'capture-reminder',
+    'goal-overlong',
+    'goal-done',
+    'should-create-goal',
+    'debt-summary',
+    'preflight-brief',
+]);
+
+/**
+ * 按类开关的类名（**保留项 + 新增项**；§5.5）。
+ *
+ * ★ 删除项**不出现在开关文件里**（它们已经没有了，开关它们没有意义）。
+ *
+ * @type {ReadonlyArray<string>}
+ */
+export const INJECTION_TOGGLE_CLASSES = Object.freeze([
+    'repeat-correction',
+    'repeat-soft',
+    'idle-guard',
+    'round-control',
+    'subagent-interrupt',
+    'session-status-line',
+    'recall',
+    'closing-list',
+    // ★★ t41（t19 审查 F6）：**新检测器（sentinel）自己的类**。
+    //   以前它借用 `repeat-soft` ⇒ 审计里出现「文本重复软提醒」但实际是新检测器在说话，
+    //   开关也关不到它（关 repeat-soft 会连带把真正的软提醒关掉）。
+    //   §5.1 #9「新检测器提醒」是**保留项** ⇒ 它必须有自己的类名，才能被单独开关。
+    'detector-notice',
+    // ★★ t41（t19 审查 F2）：「未处理的消息」提醒单独成类。
+    //   同一个 sentinel 会产两种提醒（kind=message / kind=idle），语义完全不同：
+    //   message = 「你这一轮没处理用户说的话」（§5.1 #11 的替代品），
+    //   idle = 「你空转了」（§5.1 #9）。
+    //   合成一个类的话，用户想「别再念我没处理的话」就会把空转保护也一起关掉。
+    'unhandled-message',
+    // ★★ t41：写锁释放通知（t54）走的也是注入通道 —— 它同样要有类名与开关。
+    'task-notice',
+    // ★★ t41（t19 审查 F2）：**待答问题陪伴提醒**（T43：用户没回话 / 回话没答上 / 已答上）
+    //   也要有类名 —— 它是**事件触发**（有挂起的问题才可能注入），但它进上下文这件事
+    //   用户有权关掉（§5.5「设置页给每一类一个开关」⇒ 审计里出现的类都要能关）。
+    'pending-question',
+]);
+
+/**
+ * 按类开关的**默认值**（= §5.1 处置表：保留项 `true`）。
+ *
+ * ★ 关掉某类 ⇒ 该类注入**不产生**，但**仍然在审计日志里记一行 `injected:false`**。
+ *
+ * @type {Readonly<Record<string, boolean>>}
+ */
+export const INJECTION_TOGGLE_DEFAULTS = Object.freeze(Object.fromEntries(
+    INJECTION_TOGGLE_CLASSES.map((one) => [one, true]),
+));
+
+/**
+ * 这一类注入现在**开不开着**（读侧容错：形状不对 ⇒ 按默认）。
+ *
+ * @param {any} toggles 开关表。
+ * @param {string} className 类名。
+ * @returns {boolean}
+ */
+export function injectionToggleEnabled(toggles, className) {
+    const name = String(className ?? '').trim();
+    if (!INJECTION_TOGGLE_CLASSES.includes(name)) return false;
+    const table = toggles && typeof toggles === 'object' && !Array.isArray(toggles) ? toggles : {};
+    const value = table[name];
+    if (value === undefined) return INJECTION_TOGGLE_DEFAULTS[name] === true;
+    return value !== false;
+}
+
+/**
+ * 新检测器（sentinel）的一次判定 ⇒ 审计里的**类名**。
+ *
+ * ★★ t41（t19 审查 F2 / F6）：sentinel 会产两种提醒，语义完全不同，**必须分开成两类**：
+ *   - `kind='message'` ⇒ `unhandled-message`（「你这一轮没处理用户说的话」）
+ *   - `kind='idle'`    ⇒ `detector-notice`（「你空转了」）
+ *   ★ 合成一个类的话，用户想「别再念我没处理的话」就会把空转保护一起关掉。
+ *   ★ 认不出的 kind ⇒ `detector-notice`（新检测器说的话都归它，不会落到别人的类里）。
+ *
+ * @param {string} kind sentinel 的判定类型（`message` / `idle`）。
+ * @returns {string} 审计 / 开关用的类名（**一定**在 {@link INJECTION_TOGGLE_CLASSES} 里）。
+ */
+export function injectionClassOfDetectKind(kind) {
+    const name = String(kind ?? '').trim();
+    if (name === 'message') return 'unhandled-message';
+    return 'detector-notice';
+}
+
+/**
+ * 会话开始**状态行**的字数上限（§5.3：≤80 字）。
+ *
+ * @type {number}
+ */
+export const SESSION_STATUS_LINE_MAX = 80;
+
+/**
+ * 收尾清单的字数上限（§5.2：≤300 字）。
+ *
+ * @type {number}
+ */
+export const CLOSING_LIST_MAX = 300;
+
+/**
+ * 造会话开始状态行（一行，≤80 字；形状照 §5.3 的例子）。
+ *
+ * ★ 触发：**会话第一轮**且**已有契约**（没契约就不注入 —— 别拿「还没建目标」当开场白）。
+ * ★ 内容：目标 / 进度 / 方案版本 / 未结 note 数 / 下一步。
+ *
+ * @param {{objective?: string, done?: number, total?: number, planVersion?: number|string, notesOpen?: number, nextStep?: string}} input
+ * @returns {string} 状态行（没有内容 ⇒ 空串）。
+ */
+export function buildSessionStatusLine(input = {}) {
+    const parts = [];
+    const objective = String(input.objective ?? '').trim();
+    if (objective !== '') parts.push(`目标：${objective}`);
+    const done = Number(input.done);
+    const total = Number(input.total);
+    if (Number.isFinite(done) && Number.isFinite(total) && total > 0) {
+        parts.push(`进度 ${done}/${total}`);
+    }
+    const planVersion = input.planVersion;
+    if (planVersion !== undefined && planVersion !== null && String(planVersion).trim() !== '') {
+        parts.push(`方案 v${String(planVersion).trim()}`);
+    }
+    const notesOpen = Number(input.notesOpen);
+    if (Number.isFinite(notesOpen) && notesOpen > 0) {
+        parts.push(`未结 note ${notesOpen} 条`);
+    }
+    const nextStep = String(input.nextStep ?? '').trim();
+    if (nextStep !== '') parts.push(`下一步：${nextStep}`);
+    if (parts.length === 0) return '';
+    const line = parts.join(' ｜ ');
+    const points = Array.from(line);
+    if (points.length <= SESSION_STATUS_LINE_MAX) return line;
+    return `${points.slice(0, SESSION_STATUS_LINE_MAX - 1).join('')}…`;
+}
+
+/**
+ * 造**收尾清单**（一次，≤300 字）：目标完成 + 欠账汇总 + 全部未结 note（§5.2 第 4 条）。
+ *
+ * @param {{goalDone?: boolean, debts?: any[], notes?: any[]}} input
+ * @returns {string} 收尾清单（没有内容 ⇒ 空串）。
+ */
+export function buildClosingList(input = {}) {
+    const parts = [];
+    if (input.goalDone === true) {
+        parts.push('目标已完成');
+    }
+    const debts = Array.isArray(input.debts) ? input.debts : [];
+    if (debts.length > 0) {
+        const titles = debts
+            .map((one) => String(one?.content ?? one?.text ?? '').trim())
+            .filter((one) => one !== '')
+            .slice(0, 5)
+            .map((one) => `「${one}」`)
+            .join('、');
+        parts.push(`欠账 ${debts.length} 条${titles === '' ? '' : `：${titles}`}`);
+    }
+    const notes = Array.isArray(input.notes) ? input.notes : [];
+    if (notes.length > 0) {
+        const titles = notes
+            .map((one) => String(one?.text ?? '').trim())
+            .filter((one) => one !== '')
+            .slice(0, 5)
+            .map((one) => `「${one}」`)
+            .join('、');
+        parts.push(`未结 note ${notes.length} 条${titles === '' ? '' : `：${titles}`}`);
+    }
+    if (parts.length === 0) return '';
+    const line = `【收尾清单】${parts.join(' ｜ ')}`;
+    const points = Array.from(line);
+    if (points.length <= CLOSING_LIST_MAX) return line;
+    return `${points.slice(0, CLOSING_LIST_MAX - 1).join('')}…`;
+}
+
+/**
+ * 规整一行**注入审计**记录（形状照 §5.4）。
+ *
+ * ★ `injected=false` 时 `chars` 记 0（没注入就没有字）。
+ *
+ * @param {any} input 原始记录。
+ * @returns {{at: number, sessionId: string, turn: number, class: string, chars: number, reason: string, injected: boolean}}
+ */
+export function normalizeInjectionAudit(input = {}) {
+    const injected = input.injected === true;
+    const text = typeof input.text === 'string' ? input.text : '';
+    const chars = injected ? Array.from(text).length : 0;
+    return {
+        at: Number(input.at) || 0,
+        sessionId: String(input.sessionId ?? ''),
+        turn: Number(input.turn) || 0,
+        class: String(input.class ?? ''),
+        chars: Number.isFinite(Number(input.chars)) ? Number(input.chars) : chars,
+        reason: typeof input.reason === 'string' ? input.reason : '',
+        injected,
+    };
 }
 
 /**
  * 「你还没有目标」的提醒文案（★ **提醒，不是闸** —— 工具照常执行，绝不拦）。
- *
  * ★ 为什么要有（t33，用户报障）：无契约会话**完全没人管** ——
  *   用户实测有个会话跑了 14.5 小时、33 个子会话，却从未 declare 过目标：
  *   没有任何里程碑、没有任何验收，做到哪一步没人知道。
@@ -3765,7 +4997,7 @@ export function noGoalReminderText() {
     return [
         '【提醒 · 你还没有目标】已经动手了，但这个会话还没有目标：没有里程碑、也没有验收，用户不知道你做到哪一步。',
         '如果你已经开始干活了，就先建目标和里程碑：'
-        + 'goal_lifecycle({ action: "declare", objective: "这次要做成什么", acceptance: ["做完怎么算好了"] })。'
+        + 'goal({ action: "declare", objective: "这次要做成什么", acceptance: ["做完怎么算好了"] })。'
         + '不是拦截，工具照常能调。',
     ].join('\n');
 }
@@ -3808,23 +5040,23 @@ export function routeGatePrompt(route, tool = '') {
             blocked === '' ? '' : `（这次被拦下的是：${blocked}）`,
             '',
             '【用户原话（逐字）】',
-            userText === '' ? '（取不到原话 —— 用 goal_query（what:"history"）看这一轮的原文）' : userText,
+            userText === '' ? '（取不到原话 —— 用 goal_lifecycle（action:"status"）看这一轮的原文）' : userText,
             '',
             '【已经做完的里程碑 / 阶段（可以重开）】',
             doneList,
             '',
-            '【两个出口（用 goal_contract，选完才放行）】',
-            '1) reopen —— **重开某一条已做完的里程碑**：旧功能又坏了 → 把那条拉回「没做完」，目标回到「进行中」。',
-            '   goal_contract({ action: "reopen", reopenText: "第 1 条：跑通测试", reason: "为什么重开它" })',
-            '   ★ reopenText 写清单里的「第 N 条」（序号是**完整清单**里的序号）或那条标题原文，一个字都别改。',
-            '2) add    —— **新增一条里程碑**：这是要的新东西（不是旧的那条坏了）→ 加进里程碑清单末尾，目标回到「进行中」。',
-            '   goal_contract({ action: "add", addText: "新增的里程碑标题", reason: "为什么新增" })',
+            '【两个出口（用新工具，选完才放行）】',
+            '1) 重开 —— **重开某一条已做完的里程碑**：旧功能又坏了 → 用 goal_lifecycle（action:"amend"）把那条的措辞改一下（改措辞 ⇒ 那条的完成态按迁移规则重置 ⇒ 目标回到「进行中」）。',
+            '   goal({ action: "amend", reason: "为什么重开它", milestones: [ ...把那条的标题/验收条目原样抄回来、改过措辞的那一份... ] })',
+            '   ★ 那条的**其余内容原样抄回**（只改措辞），一个字段都不许少。',
+            '2) 新增 —— **新增一条里程碑**：这是要的新东西（不是旧的那条坏了）→ 加进里程碑清单末尾，目标回到「进行中」。',
+            '   milestone({ action: "add", title: "新增的里程碑标题", reason: "为什么新增" })',
             '',
-            '（也可以走老路：queue 排队 / skip 跳过 —— 跟以前一样：'
-                + 'goal_contract({ action: "queue", reason: "为什么先排队" })）',
+            '（也可以走老路：排队 / 跳过 —— 跟以前一样：'
+                + 'note({ action: "add", text: "用户原话", cue: { keywords: ["关键词"] } })）',
             // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
             MILESTONE_PLAN_SYNC_REQUIREMENT,
-            '★ 只读工具与 goal_contract 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
+            '★ 只读工具与 goal_lifecycle（action:"status"）**不拦** —— 你可以先 read / grep / goal_lifecycle（action:"status"）看清楚再决定。',
         ].filter((line) => line !== '').join('\n');
     }
     return [
@@ -3832,25 +5064,26 @@ export function routeGatePrompt(route, tool = '') {
         blocked === '' ? '' : `（这次被拦下的是：${blocked}）`,
         '',
         '【用户原话（逐字）】',
-        userText === '' ? '（取不到原话 —— 用 goal_query（what:"history"）看这一轮的原文）' : userText,
+        userText === '' ? '（取不到原话 —— 用 goal_lifecycle（action:"status"）看这一轮的原文）' : userText,
         '',
         '【现有验收条清单】',
         list,
         '',
-        '【你必须选一个（用 goal_contract，选完才放行）】',
-        '1) append  —— 并入目标：把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）。',
-        '   goal_contract({ action: "append", appendText: "要追加的那句话" })',
-        '2) replace —— 整段替换目标：目标已经跑偏、或者只剩一句核心时用它。**最多 100 字**（细节改写成里程碑）。旧目标会完整留在账本里，用 goal_query（what:"history"）随时查得回来。',
-        '   goal_contract({ action: "replace", replaceText: "新目标，100 字以内" })',
-        '3) queue   —— 排队：目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。',
-        '   goal_contract({ action: "queue", reason: "为什么先排队" })',
-        '4) skip    —— 跳过：这轮话不需要进目标（**必须写一句理由**，理由会进账本、可审计）。',
-        '   goal_contract({ action: "skip", reason: "为什么可以跳过" })',
+        '【你必须选一个（用新工具，选完才放行）】',
+        '1) 并入目标 —— 把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）：',
+        '   先 goal_lifecycle（action:"status"）读出当前目标，再 goal_lifecycle（action:"amend"）把**拼好的整段目标**传进 objective。',
+        '   goal({ action: "amend", reason: "为什么并进目标", objective: "原有目标 + 要追加的那句话" })',
+        '2) 整段替换目标 —— 目标已经跑偏、或者只剩一句核心时用它。**最多 100 字**（细节改写成里程碑）。旧目标会完整留在账本里，用 goal_lifecycle（action:"status"）随时查得回来。',
+        '   goal({ action: "amend", reason: "为什么换掉目标", objective: "新目标，100 字以内" })',
+        '3) 排队 —— 目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。',
+        '   note({ action: "add", text: "用户原话（写完整，别丢上下文）", cue: { milestone: "当前里程碑 id" } })',
+        '4) 跳过 —— 这轮话不需要进目标（**必须写一句理由**，理由会进账本、可审计）：',
+        '   note({ action: "add", text: "用户原话 + 为什么不需要进目标", cue: { keywords: ["关键词"] } })',
         '',
         // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
         MILESTONE_PLAN_SYNC_REQUIREMENT,
-        '★ 只读工具与 goal_contract 本身**不拦** —— 你可以先 read / grep / goal_query 看清楚再决定。',
-        '★ 目标已经太长、看不懂时，用 replace 把它压回一句话（100 字以内），别再用 append 往上堆。',
+        '★ 只读工具与 goal_lifecycle（action:"status"）**不拦** —— 你可以先 read / grep / goal_lifecycle（action:"status"）看清楚再决定。',
+        '★ 目标已经太长、看不懂时，用「整段替换」把它压回一句话（100 字以内），别再往上堆。',
     ].filter((line) => line !== '').join('\n');
 }
 
@@ -4446,4 +5679,395 @@ export function classifyToolCallDetail(input = {}) {
  */
 export function classifyToolCall(input = {}) {
     return classifyToolCallDetail(input).class;
+}
+
+// ── v5（0.5.0）/ P2-2：按线索召回（**纯函数内核**）────────────────────────────
+//
+// ★ 为什么要做这件事（施工总纲 §3.3）：
+//   一条 note 记下来以后，如果**永远召不回来**就等于白记（用户还得自己记着）。
+//   召回就是「现在正好可以顺手做这件事」—— **按线索触发**，不是每轮提醒。
+//
+// ★ 三条硬规矩（都在这里钉死）：
+//   ① **一次最多 3 条、每条 ≤80 字**（超了截断 +「…」）；五个事件**各自**算上限。
+//   ② **同一会话同一工作项只提一次**（surfaced 去重口径在 notes.js 的 noteShouldSurface）。
+//   ③ **没有线索命中 = 零注入**（不许「顺便把未结事项念一遍」）。
+//
+// ★ 触发点在线（src/index.js），**口径**在这里 —— 两边不许各写一套。
+
+/**
+ * 召回线索的**停用词**（时间词 / 虚词）：一律**不作线索**。
+ *
+ * ★ 为什么时间词要停用（t13-O4 实测）：
+ *   「明天我把构建失败的那份日志发你」如果拿「明天」当线索 ⇒
+ *   用户随口一句「明天再说」就会把这条召回（**误报 Top 1：33 次**），
+ *   而真正该召回的「日志」「构建」反而被挤掉了（**命中率只有 57.5%**）。
+ *   时间词点了没用 ⇒ 不作线索。
+ *
+ * ★ 停用词只在这层挡；**不影响**句子的其它部分被挑成线索。
+ *
+ * @type {ReadonlyArray<string>}
+ */
+export const CUE_STOP_WORDS = Object.freeze([
+    // 时间词
+    '今天', '明天', '后天', '昨天', '前天', '刚才', '刚刚', '马上', '立刻', '回头',
+    '下次', '稍后', '稍候', '一会儿', '一会', '待会', '待会儿', '等会', '等会儿',
+    '晚点', '早点', '有空', '空闲', '时候', '期间', '以后', '之后', '之前', '以前',
+    '将来', '未来', '最近', '近期', '下周', '上周', '本周', '这周', '上班前', '下班前',
+    '再说', '改天', '另约', '到时候', '届时', '今早', '今晚', '明早', '明晚',
+    'tomorrow', 'later', 'next', 'week', 'soon', 'afterwards', 'eventually',
+    // 虚词 / 泛指（点了也不会让人想起某件事）
+    '这个', '那个', '这些', '那些', '这样', '那样', '什么', '怎么', '一点', '一些',
+    '事情', '东西', '一下', '我们', '你们', '他们', '大家', '自己', '然后', '或者',
+    '现在', '本身', '之类的', '什么的', 'okay', 'something',
+]);
+
+/**
+ * 召回线索的**话题词表**（名词性话题 / 实体词）。
+ *
+ * ★ 为什么要一张表（t13-O4 实测）：中文没有空格，**按位置切二字窗口**切出来的是
+ *   「建失」「界情」「天我」这种**跨词的碎片** ⇒ 真正的话题词（「构建」「边界」）被挤掉
+ *   ⇒ 命中率只有 57.5%。
+ *   改成「**先认话题词**（名词/实体），认不出再退回粗切」⇒ 命中的是人话里真会出现的词。
+ *
+ * ★ 表是**工作域常见话题**（插件/开发/办公三类）；英文标识符（文件名、工具名）
+ *   由 {@link latinWordsOf} 单独认（不在表里）。
+ *
+ * @type {ReadonlyArray<string>}
+ */
+export const CUE_TOPIC_WORDS = Object.freeze([
+    // 开发 / 插件域
+    '构建', '日志', '回归', '用例', '清单', '测试', '环境', '发布', '结论', '评审',
+    '报告', '服务器', '接口', '文档', '对账', '细节', '改动', '记录', '数字', '说明',
+    '补丁', '报错', '方案', '流程', '会议', '结果', '摘要', '汇总', '边界', '复现',
+    '构建包', '产物', '依赖包', '锁文件', '配置文件', '数据库', '脚本', '数据', '配置',
+    '模块', '依赖', '版本', '部署', '迁移', '缓存', '性能', '安全', '权限', '登录',
+    '导出', '导入', '面板', '页面', '按钮', '截图', '插件', '账号', '密码', '注释',
+    '代码', '分支', '提交', '合并', '重构', '修复', '优化', '排查', '定位', '兼容',
+    '降级', '升级', '回滚', '需求', '设计', '验收', '里程碑', '契约', '注入', '召回',
+    '欠账', '备注', '附件', '发票', '订单', '支付', '合同', '客户', '报表', '统计',
+    '监控', '告警', '备份', '索引', '费用', '预算', '请假', '报销', '入职',
+    '离职', '招聘', '面试', '转正', '考核', '培训', '交付',
+]);
+
+/**
+ * 把一句话里的**时间词 / 虚词**抹掉（只用于挑线索，不改原文）。
+ *
+ * @param {string} text 原文。
+ * @returns {string} 抹掉停用词之后的文本。
+ */
+export function stripCueStopWords(text) {
+    let out = String(text ?? '');
+    for (const word of CUE_STOP_WORDS) {
+        if (word === '') continue;
+        out = out.split(word).join(' ');
+    }
+    return out;
+}
+
+/**
+ * 从一句话里挑出**话题 / 实体词**（名词性优先）。
+ *
+ * ★ 口径：先认 {@link CUE_TOPIC_WORDS} 里的词（按出现位置排序）——
+ *   **不认**按位置切的碎片（那是误召回的来源）。
+ *
+ * @param {string} text 原文。
+ * @returns {string[]} 话题词（按出现位置）。
+ */
+export function topicWordsOf(text) {
+    const source = String(text ?? '');
+    if (source === '') return [];
+    const hits = [];
+    for (const word of CUE_TOPIC_WORDS) {
+        const at = source.indexOf(word);
+        if (at < 0) continue;
+        hits.push({ at, word });
+    }
+    hits.sort((a, b) => a.at - b.at);
+    return hits.map((one) => one.word);
+}
+
+/**
+ * 从一句话里挑出**拉丁标识符**（文件名 / 工具名 / 报错码）。
+ *
+ * @param {string} text 原文。
+ * @returns {string[]} 标识符（小写；≥2 个字符）。
+ */
+export function latinWordsOf(text) {
+    const out = [];
+    for (const word of String(text ?? '').split(/\s+/u)) {
+        const clean = word.replace(/[^\p{L}\p{N}]/gu, '');
+        if (clean.length < 2) continue;
+        if (!/[A-Za-z0-9]/u.test(clean)) continue;
+        const lower = clean.toLowerCase();
+        if (!out.includes(lower)) out.push(lower);
+    }
+    return out;
+}
+
+/** 召回的四种线索类型（= note.cue 的四个字段名）。 */
+export const RECALL_CUE_KINDS = Object.freeze(['milestone', 'paths', 'keywords', 'at']);
+
+/** 召回文案的抬头（一行一条，格式照施工总纲 §3.3）。 */
+export const RECALL_HEADLINE = '【备忘·该现在处理】';
+
+/** 收尾汇总的字数上限（施工总纲 §3.3：≤300 字）。 */
+export const RECALL_CLOSING_MAX = 300;
+
+/**
+ * 这条 note 的线索**到点**了吗（`cue.at` 到期）。
+ *
+ * ★ `cue.at` 是 ISO 时间串（如 `2026-12-10T10:00`）；解析不出来 ⇒ **没到点**
+ *   （解析不了就当没到，绝不猜）。
+ *
+ * @param {any} note 一条 note。
+ * @param {number} [at] 这一刻（epoch 毫秒）。
+ * @returns {boolean}
+ */
+export function noteDueAt(note, at = Date.now()) {
+    const raw = String(note?.cue?.at ?? '').trim();
+    if (raw === '') return false;
+    const when = Date.parse(raw);
+    if (!Number.isFinite(when)) return false;
+    return when <= Number(at);
+}
+
+/**
+ * 这个路径**命中**了这条 note 的哪条路径线索。
+ *
+ * ★ 口径 = notes.js 的 {@link noteCueMatches}（精确 / 目录前缀）+ **一条桥接**：
+ *   工具给的写路径通常是**绝对路径**，而 note 的 `cue.paths` 是**相对路径**
+ *   （`src/export`）—— 两边不桥接就永远命不中（真机上就是「改了那个文件却不召回」）。
+ *   桥接口径：目标路径里**按目录边界**含着这条线索（`…/src/export/…`）⇒ 也算命中。
+ *   ★ 只按**目录边界**含（不许 `src/export` 命中 `src/exporter`）。
+ *
+ * @param {any} note 一条 note。
+ * @param {string} path 目标路径。
+ * @returns {boolean}
+ */
+export function recallPathMatches(note, path) {
+    const target = String(path ?? '').trim();
+    if (target === '') return false;
+    if (noteCueMatches(note, { path: target })) return true;
+    // ★ 归一化分隔符（Windows 的 `\` 与 POSIX 的 `/` 一样算目录边界）。
+    const slashed = target.replace(/\\/g, '/');
+    const list = Array.isArray(note?.cue?.paths) ? note.cue.paths : [];
+    for (const raw of list) {
+        const one = String(raw ?? '').trim().replace(/\\/g, '/');
+        if (one === '') continue;
+        if (slashed.includes(`/${one}/`) || slashed.endsWith(`/${one}`)) return true;
+    }
+    return false;
+}
+
+/**
+ * 召回正文截断到**上限之内**（含「…」不超过上限）。
+ *
+ * ★ notes.js 的 `noteRecallText` 切出 max 个字再加「…」⇒ 实际是 max+1；
+ *   这里按「整行 ≤80 字」的口径再收一格（截断口径只有一份：超 80 字 ⇒ 截断 + 「…」）。
+ *
+ * @param {any} text 原文。
+ * @returns {string}
+ */
+export function clipRecallText(text) {
+    const points = Array.from(String(text ?? ''));
+    if (points.length <= NOTE_RECALL_ITEM_MAX) return points.join('');
+    return noteRecallText(points.join(''), NOTE_RECALL_ITEM_MAX - 1);
+}
+
+/**
+ * 这次事件**命中**了这条 note 的哪一路线索（命中哪条就记哪条）。
+ *
+ * @param {any} note 一条 note。
+ * @param {{milestone?: string, path?: string, text?: string, kind?: string, at?: number}} event 触发事件。
+ * @returns {string} `'milestone'` | `'paths'` | `'keywords'` | `'at'` | `''`（没命中）。
+ */
+export function recallCueKindFor(note, event = {}) {
+    if (noteCueMatches(note, { milestone: event?.milestone })) return 'milestone';
+    if (recallPathMatches(note, event?.path)) return 'paths';
+    if (noteCueMatches(note, { text: event?.text })) return 'keywords';
+    if (String(event?.kind ?? '') === 'at' && noteDueAt(note, event?.at)) return 'at';
+    return '';
+}
+
+/**
+ * 召回一次（**线索型事件**：里程碑 / 路径 / 关键词 / 到点）。
+ *
+ * ★ 预算：**最多 {@link NOTE_RECALL_MAX} 条、每条 ≤{@link NOTE_RECALL_ITEM_MAX} 字**。
+ * ★ 去重：`surfaced` 口径（notes.js 的 noteShouldSurface）——
+ *   同一个 turn 里同一条只提一次；同一个会话里同一条最多提 3 次。
+ * ★ 只认**真 note**（老欠账没有线索，召不回来 —— 不拿它们凑数）。
+ *
+ * @param {{notes?: any[], event?: any, turn?: number, at?: number}} input
+ * @returns {Array<{noteId: string, text: string, cue: string}>} 该提的 note（按出现顺序）。
+ */
+export function recallNotesForEvent({ notes = [], event = {}, turn = 0, at = Date.now() } = {}) {
+    const pool = realNotes(filterOpenNotes(Array.isArray(notes) ? notes : []));
+    const hits = [];
+    for (const note of pool) {
+        const cue = recallCueKindFor(note, { ...event, at });
+        if (cue === '') continue;
+        if (!noteShouldSurface(note, turn)) continue;
+        hits.push({
+            noteId: String(note?.id ?? ''),
+            text: clipRecallText(note?.text ?? ''),
+            cue,
+        });
+        if (hits.length >= NOTE_RECALL_MAX) break;
+    }
+    return hits;
+}
+
+/**
+ * 收尾汇总（**全部**未结 note，≤300 字；并入收尾清单）。
+ *
+ * @param {{notes?: any[], turn?: number}} input
+ * @returns {{hits: Array<{noteId: string, text: string, cue: string}>, text: string}}
+ */
+export function recallClosingSummary({ notes = [], turn = 0 } = {}) {
+    const pool = realNotes(filterOpenNotes(Array.isArray(notes) ? notes : []));
+    const hits = [];
+    for (const note of pool) {
+        if (!noteShouldSurface(note, turn)) continue;
+        hits.push({
+            noteId: String(note?.id ?? ''),
+            text: clipRecallText(note?.text ?? ''),
+            cue: 'closing',
+        });
+    }
+    const joined = hits.map((one) => `「${one.text}」`).join('、');
+    const points = Array.from(joined);
+    const text = points.length <= RECALL_CLOSING_MAX
+        ? joined
+        : `${points.slice(0, RECALL_CLOSING_MAX - 1).join('')}…`;
+    return { hits, text };
+}
+
+/**
+ * 把召回文案排成**一行一条**（格式照施工总纲 §3.3）。
+ *
+ * ★ 第一行带抬头，后面每条一行；**正文一字不改**（只截断到 ≤80 字）。
+ *
+ * @param {Array<{text?: string}>} hits 该提的 note。
+ * @returns {string} 注入用的文案（没有命中就是空串 ⇒ 零注入）。
+ */
+export function formatRecallLines(hits = []) {
+    const list = Array.isArray(hits) ? hits : [];
+    if (list.length === 0) return '';
+    const marks = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
+    const body = list
+        .map((hit, index) => `${marks[index] ?? `${index + 1}.`}「${String(hit?.text ?? '')}」`)
+        .join('\n');
+    return `${RECALL_HEADLINE}${body}`;
+}
+
+/**
+ * 把**落盘的 surfaced** 挂回 note（让 notes.js 的去重口径认得它）。
+ *
+ * ★ 为什么要有这一步：note 记录本身在账本里（append-only），
+ *   而 `surfaced` 是**召回次数**（每次召回追加一条）——
+ *   账本那边不记它（那不是 note 的内容），所以召回状态**单独落盘**
+ *   （`<stateDir>/note-recall.json`）⇒ 跨重启也认得出「这条已经提过」。
+ *
+ * @param {any[]} notes 当前 note 清单。
+ * @param {Record<string, any[]>} surfaced 落盘的 surfaced 表（键 = `<goalId>:<noteId>`）。
+ * @param {string} goalId 会话 id。
+ * @returns {any[]} 挂好 surfaced 的 note 清单。
+ */
+export function attachRecallSurfaced(notes = [], surfaced = {}, goalId = '') {
+    const map = surfaced && typeof surfaced === 'object' && !Array.isArray(surfaced) ? surfaced : {};
+    const list = Array.isArray(notes) ? notes : [];
+    return list.map((note) => {
+        const key = `${String(goalId ?? '')}:${String(note?.id ?? '')}`;
+        const persisted = Array.isArray(map[key]) ? map[key] : [];
+        if (persisted.length === 0) return note;
+        const own = Array.isArray(note?.surfaced) ? note.surfaced : [];
+        return { ...note, surfaced: [...own, ...persisted] };
+    });
+}
+
+/**
+ * 登记一次召回（往落盘的 surfaced 表里追加一条）。
+ *
+ * ★ 只追加**真的提过**的（没提过的不登记 ⇒ 不会白占「最多 3 次」的额度）。
+ *
+ * @param {Record<string, any[]>} surfaced 落盘的 surfaced 表。
+ * @param {{goalId?: string, noteId?: string, cue?: string, turn?: number, at?: number}} hit 这一次召回。
+ * @returns {Record<string, any[]>} 新的 surfaced 表（**不改**传入的那份）。
+ */
+export function recordRecallSurfaced(surfaced = {}, hit = {}) {
+    const map = surfaced && typeof surfaced === 'object' && !Array.isArray(surfaced) ? surfaced : {};
+    const goalId = String(hit?.goalId ?? '');
+    const noteId = String(hit?.noteId ?? '');
+    if (goalId === '' || noteId === '') return { ...map };
+    const key = `${goalId}:${noteId}`;
+    const list = Array.isArray(map[key]) ? [...map[key]] : [];
+    list.push({
+        at: Number(hit?.at) || 0,
+        cue: String(hit?.cue ?? ''),
+        turn: Number(hit?.turn) || 0,
+    });
+    return { ...map, [key]: list };
+}
+
+/**
+ * 从**账本的 note 事件**里归约出「每条 note 被召回过几次」（**surfaced 的唯一真相**）。
+ *
+ * ★ 为什么从**原始条目**读、而不是读归约后的 note 清单：
+ *   归约那一层（notes.js 的 reduceNotes）怎么归约是它的事；
+ *   这里要的是**账本里真实发生过几次召回** ⇒ 直接数原始条目里的 `surface` 事件，
+ *   口径只有一份（谁写进去的就算一次），也不会和别的归约口径打架。
+ *
+ * ★ 键的形状：`<goalId>:<noteId>`（和 {@link attachRecallSurfaced} 对得上）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {string} goalId 会话 id（只数这个会话的）。
+ * @returns {Record<string, any[]>} 键 → 召回记录数组。
+ */
+export function recallSurfacedOf(entries, goalId = '') {
+    const list = Array.isArray(entries) ? entries : [];
+    const sid = String(goalId ?? '').trim();
+    const map = {};
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '') !== 'note') continue;
+        const note = entry.note && typeof entry.note === 'object' ? entry.note : null;
+        if (!note) continue;
+        const owner = String(entry.goalId ?? '');
+        if (sid !== '' && owner !== '' && owner !== sid) continue;
+        const id = String(note.id ?? '').trim();
+        if (id === '') continue;
+        const surfaced = Array.isArray(note.surfaced) ? note.surfaced : [];
+        if (surfaced.length === 0) continue;
+        const key = `${sid}:${id}`;
+        const known = Array.isArray(map[key]) ? map[key] : [];
+        map[key] = [...known, ...surfaced];
+    }
+    return map;
+}
+
+/**
+ * 造一条「召回过」的 note 事件载荷（**append-only** 写进账本 ⇒ surfaced 的唯一真相）。
+ *
+ * ★ 形状照 notes.js 的 note 事件（`event` 区分这次是「记了一条」「销了一条」还是「召回了一次」）。
+ *
+ * @param {any} note 被召回的那条 note。
+ * @param {{cue?: string, turn?: number, at?: number}} input 这一次召回。
+ * @returns {any|null} 事件载荷（没有 note id ⇒ null）。
+ */
+export function buildRecallSurfaceEvent(note, { cue = '', turn = 0, at = Date.now() } = {}) {
+    const id = String(note?.id ?? '').trim();
+    if (id === '') return null;
+    return {
+        id,
+        event: 'surface',
+        text: typeof note?.text === 'string' ? note.text : '',
+        cue: note?.cue ?? {},
+        status: 'open',
+        source: String(note?.source ?? 'user-request'),
+        surfaced: [{
+            at: Number(at) || 0,
+            cue: String(cue ?? ''),
+            turn: Number(turn) || 0,
+        }],
+    };
 }

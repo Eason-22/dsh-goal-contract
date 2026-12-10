@@ -219,8 +219,9 @@ test('t56 诊断：有拒绝时渲染出徽标 / 为什么 / 三个下一步（�
     assert.equal(all.includes('弃'), true);
     assert.equal(all.includes('偏差流程'), false, '真失败的第三步是「弃」，不是偏差流程');
     // 工具与参数提示也要在（面板上照着就能调工具）。
-    assert.equal(all.includes('goal_item'), true);
-    assert.equal(all.includes('goal_contract'), true);
+    assert.equal(all.includes('goal_milestone'), true);
+    // ★★ t43：服务端的 NEXT_STEPS 已迁到新名（goal / milestone）—— 老名 goal_contract 已下线。
+    assert.equal(/\bgoal_lifecycle\b/.test(all), true);
     // ★ 真失败那三条下一步里**不许出现「勾」字**（卡标题「勾不上诊断」不算 —— 那是这块的名字）。
     assert.equal(steps.map((one) => textOf(one)).join('').includes('勾'), false, '真失败的下一步里不许出现「勾」字');
 });
@@ -415,7 +416,7 @@ test('t80 ①：账本记录里带了 diagnosis ⇒ 面板**优先用服务端�
                     id: 'server-step-1',
                     action: '补证',
                     label: '服务端给的第一步',
-                    tool: 'goal_item',
+                    tool: 'goal_milestone',
                     params: "action: 'accept'；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含文字>'}]",
                     detail: '服务端给的第一步的说明',
                 },
@@ -445,7 +446,7 @@ test('t80 ①：账本记录里带了 diagnosis ⇒ 面板**优先用服务端�
     assert.equal(result.nextSteps.length, 3);
     assert.equal(result.nextSteps[0].id, 'server-step-1');
     assert.equal(result.nextSteps[0].label, '服务端给的第一步');
-    assert.equal(result.nextSteps[0].tool, 'goal_item');
+    assert.equal(result.nextSteps[0].tool, 'goal_milestone');
     assert.equal(result.nextSteps[0].params.includes('expectContains'), true);
     assert.equal(result.nextSteps[0].detail, '服务端给的第一步的说明');
     // 服务端说 canMark=null ⇒ 面板也不给「可以勾」。
@@ -462,7 +463,7 @@ test('t80 ①：服务端说 canMark=false ⇒ 面板照着「不许放行」，
             why: '服务端说：这次拒绝算模型的',
             canMark: false,
             nextSteps: [
-                { id: 'a', action: '补证', label: '把活做完再跑一次', tool: 'goal_item', params: 'p', detail: 'd' },
+                { id: 'a', action: '补证', label: '把活做完再跑一次', tool: 'goal_milestone', params: 'p', detail: 'd' },
                 { id: 'b', action: '改措辞', label: '标准写错了才改', tool: 'goal_contract', params: 'p', detail: 'd' },
                 { id: 'c', action: '弃', label: '经用户点头后去掉', tool: 'goal_contract', params: 'p', detail: 'd' },
             ],
@@ -499,7 +500,9 @@ test('t80 ①：服务端**没给** diagnosis ⇒ 回落本地表；本地表那
     assert.equal(steps.length, 3);
     for (const step of steps) {
         const text = textOf(step);
-        assert.equal(/goal_item|goal_contract|ops_bash/.test(text), true, '每条下一步都要带工具名：' + text);
+        // ★★ t43：工具名口径已迁到 v5 的 4 工具（goal / milestone / note / ask）+ ops_bash；
+        //   老名（goal_item / goal_contract）在 t15 之后**已下线**，断言要认新名。
+        assert.equal(/ops_bash|\bgoal_lifecycle\b|\bgoal_milestone\b|\bgoal_note\b|\bgoal_ask\b/.test(text), true, '每条下一步都要带工具名：' + text);
         assert.equal(text.includes('action:'), true, '每条下一步都要带参数提示：' + text);
     }
 });

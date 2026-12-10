@@ -47,7 +47,7 @@ test('兜底：主路线抛错时自动换 fallback，并按兜底结论返回',
         },
         logger: silentLogger,
     });
-    assert.deepEqual(seen, ['primary-x', 'backup-y']);
+    assert.deepEqual(seen, ['primary-x', 'primary-x', 'backup-y'], '★ t85：抛异常也先在本路线重试一次，再换兜底路线');
     assert.equal(result.degraded, false);
     assert.equal(result.verdict, 'pass');
     // ★ 「是不是兜底答的」看 provider/model 身份即可（返回值键集是安全不变量，别加字段）
@@ -115,7 +115,7 @@ test('兜底：两条路线都失败才降级，且理由点名「都试过」',
     assert.match(result.reason, /503/);
 });
 
-test('兜底：没配 fallback（或与主路线相同）时不会重复调用同一条路线', async () => {
+test('兜底：没配 fallback（或与主路线相同）时不会多走第二条路线（只在本路线内重试一次）', async () => {
     let calls = 0;
     const llm = {
         stream() {
@@ -134,9 +134,11 @@ test('兜底：没配 fallback（或与主路线相同）时不会重复调用�
         config: { provider: 'primary-x', model: 'm1' },
         logger: silentLogger,
     });
-    assert.equal(calls, 1);
+    // ★ t85：抛异常也走「重试 + 兜底」同一条链 ⇒ 同一条路线最多调 2 次（重试一次）。
+    //   但**没有第二条路线**（没配 fallback）⇒ 不会多走一条路线。
+    assert.equal(calls, 2);
     assert.equal(result.degraded, true);
-    // 没配 fallback → 只走主路线一次，返回的身份仍是主路线
+    // 没配 fallback → 只走主路线，返回的身份仍是主路线
     assert.equal(result.model, 'm1');
     assert.equal(result.provider, 'primary-x');
 });

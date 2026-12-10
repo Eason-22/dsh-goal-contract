@@ -2,11 +2,13 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.4.0
+Current version: 0.5.0
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 
-Set a goal contract for a session (objective / allow / deny / acceptance), write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time), and stop the AI when it goes in circles, fails repeatedly, repeats itself, or gets stuck.
+Set a goal contract for a session — **milestones are the parents, acceptance items are the children** (every acceptance item carries its own judgement: a machine check, a model review, or a decision from you) — write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time), and stop the AI when it goes in circles, fails repeatedly, repeats itself, or gets stuck.
+
+★ Since 0.5.0 the plugin gives the AI **4 tools and 13 actions** (`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`). The old set of tools is gone; existing contracts **migrate automatically** — nothing to fix by hand.
 
 > ⚠ This plugin is an **interrogator + bookkeeper**, not a security boundary.
 > The model can only propose; the contract and its amendments are decided by you.
@@ -45,51 +47,68 @@ There is one more gate, and it watches something different from tool calls: an *
 
 ### 4. You won't come back to "an idea nobody wrote down"
 
-Every word you say gets filed: what fits an acceptance item gets attached to it, what doesn't go into "Outstanding Items", and **your exact words are always kept** — never rewritten into the model's own paraphrase.
+Every word you say gets filed: what fits an acceptance item gets attached to it, what doesn't becomes an **outstanding item** (a single note record carrying **cues**: keywords / paths / milestones / a due time), and **your exact words are always kept** — never rewritten into the model's own paraphrase.
 
-Promises the AI makes can be recorded as debts automatically, so it doesn't have to remember them — but not every promise phrase qualifies, and only after the session already has a goal contract. Measured on 2026-12-06 (hosted web instance), the one sentence shape that landed was a Chinese promise sentence built as **subject + cross-turn time word + action + a closing bracket at the very end** (the panel then shows the sentence without that bracket); promise sentences that don't end that way were blocked by the plugin's gates and not recorded. The patterns the plugin matches are Chinese, so the literal example is quoted in the Chinese README.
+Promises the model makes land as the same kind of note record — there is no longer a parallel set of "debt" books. What makes a note come back is **recall by cue**, not a reminder every turn: only when the current work touches the same cue does the plugin bring that note up — at most 3 notes at a time, 80 characters each; a note is mentioned once per turn and stops being mentioned after the 4th time in a session. **With no cue hit, nothing is injected at all.**
 
-The automatic capture has two preconditions (record: `docs/measurements/2026-12-06-exitcode-refusals-debts.md`): the session must already have a goal contract, and the sentence itself must clear the plugin's six gates — it has to end in a closing bracket, and no meta-language about promises may appear within 160 characters before or after it. A candidate that fails a gate is not booked; it only goes to a pending-confirmation list for the model to decide about. Before work starts you're reminded of the most important ones; the rest you can find on the panel.
-
-Debts left open in a long task stay on the panel; when you want to wrap up or archive a session, open debts block it, and you get an itemized list of what is still owed.
+Notes left open in a long task stay on the panel; when you want to wrap up, open notes block it and you get an itemized list of what is still open — or you say "close it as is" and they are carried into the execution doc unchanged, nothing is lost.
 
 ### 5. Every step is visible on the panel
 
-In the "Goal Contract" tab on the right of the session, the top bar shows the revision count, the run state and the progress; the acceptance list has a checkbox on every entry.
+In the "Goal Contract" tab on the right of the session, the top bar has just two buttons: **"Execution Plan" and "Settings"**.
 
-The top bar's "Change Log" is an overlay: every change to the goal and the contract is in there — what changed, why it changed, what it became.
+Below it three cards sit side by side: **Goal Milestone Details** (milestones as parents, acceptance items as children, each tickable), **Outstanding Items** (debts + notes) and the **Goal and Milestone Change Ledger** (what changed, why, what it became — always visible).
 
-How long something has been owed isn't written into the table; color says it: over 24 hours is yellow, over 72 hours is red.
+All three entries open as **overlays**: **Execution Plan** (goal / background / work items / allowed scope / must-not-touch / constraints / decisions / outstanding items / next step / the execution doc body), **Change Log** (on the title of the "Goal Milestone Details" card) and **Recall Log** (on the title of the "Outstanding Items" card — which note was recalled, when, and by which cue).
 
 ## Installation
 
+**From the plugin marketplace (recommended)**: search for `dsh-goal-contract` in the DSH marketplace, install, then restart DSH.
+
+**From the command line** (replace `<profile>` with your own profile name; the desktop and web builds are the same):
+
 ```bash
-dsh plugin --profile <your profile name> add dsh-goal-contract
+dsh plugin --profile <profile> add dsh-goal-contract
 ```
 
 Restart DSH after installing and it takes effect. The plugin has zero third-party dependencies; it only borrows DSH's own general services.
 
-**Requires DSH host 0.2.1-alpha.4 or newer to deliver the full feature set** (goal contract panel, pending-question list, idle guard, answer write-back). On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work. The requirement is declared in `package.json` under `engines.dsh`; hosts read and enforce that field from `0.2.1-alpha.4` onward.
+**Local development** (source edits take effect immediately; install it as a symlink):
+
+```bash
+dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
+```
+
+### What you have to change in another environment
+
+**Nothing.** Every capability runs on its defaults and depends on no local path, user name, profile name or particular host shape:
+
+- State lives in the **plugin's own state directory** (provided by the host, `<stateDir>`); the docs never hard-code an absolute path;
+- The panel uses the **relative** path `api/dsh-goal-contract/state` (no leading slash) — the same form on desktop and web;
+- The review and extraction models are **empty by default**: with nothing configured that step is skipped (no error, no blocking); it only switches on once you configure it;
+- Injection follows the v5 disposition table by default (see "Injection policy" below) and depends on no local environment variable.
+
+**Requires DSH host 0.2.1-alpha.4 or newer** (the goal contract panel, the pending-question list, the idle guard and answer write-back need it). On earlier hosts the plugin will still try to load, but the full feature set is not guaranteed to work. The requirement is declared in `package.json` under `engines.dsh`; hosts read and enforce that field from `0.2.1-alpha.4` onward.
 
 ## Five-minute start
 
-Four steps and you can see it watching for you.
+Four steps and you can watch it keep an eye on things for you.
 
 **Step 1 · Declare the goal.**
-Just tell the AI "make this a goal, with the acceptance written as…" and it will call `goal_lifecycle` (`action:"declare"`) to lay down a contract.
-> What you'll see: a "Goal Contract" tab appears on the right of the session; the top bar shows the revision count, the engine state and the rounds run (e.g. "1 revision · engine active · 3 rounds run").
+Just tell the AI "turn what we're doing into a goal, with acceptance written as …" and it calls `goal_lifecycle` (`action:"declare"`) to lay down a contract.
+> What you see: a "Goal Contract" tab appears on the right of the session, and the top bar shows the revision count, the engine state and the rounds run (e.g. "revision 1 · engine active · 3 rounds run").
 
-**Step 2 · Watch the progress on the panel.**
-Open "Goal Contract": the left column is "Goal Milestone Details", the middle column is "Outstanding Items", the right column is "Goal and Milestone Change Ledger".
-> What you'll see: every acceptance item has a checkbox, and the card says "Done N/M".
+**Step 2 · Watch progress on the panel.**
+Open "Goal Contract": three cards side by side — "Goal Milestone Details", "Outstanding Items", "Goal and Milestone Change Ledger".
+> What you see: milestones as parents with acceptance items as children, each tickable, and the cards read "milestones N/M" and "acceptance N/M" separately.
 
-**Step 3 · Tick a milestone.**
-Tick it on the panel, or let the AI call `goal_item` (`action:"accept"`) with the re-runnable verification command attached.
-> What you'll see: that milestone gets a strikethrough and turns grey, and "Done N/M" goes up.
+**Step 3 · Tick one acceptance item.**
+Tick it on the panel, or let the AI call `goal_milestone` (`action:"accept"`) with the re-runnable command as evidence.
+> What you see: that item turns grey with a strikethrough and both progress readings go up.
 
 **Step 4 · Read the change log.**
-Click "Change Log" in the top bar.
-> What you'll see: a three-column table — what changed / why / what it became, every row with a timestamp and a reason.
+Click "Change Log" on the title of the "Goal Milestone Details" card.
+> What you see: a three-column table — what changed / why / what it became — every row carrying its time, revision number and source.
 
 ## How to read the panel
 
@@ -101,23 +120,24 @@ There is a row of tabs at the top of the session — "Chat / Trace / Context / C
 
 The panel lives in the "Goal Contract" tab on the right of the session. There is exactly one top-level tab and no sub-tabs inside it.
 
-**Top bar** (the strip at the very top of the "Goal Contract" page): two buttons on the left — "Goal Execution Doc" (opens the execution doc for this goal) and "Change Log" (an overlay); in the middle, the one-line goal, the run state and the progress (Done N/M); **on the right, "Settings"**.
+**Top bar** (the strip at the very top of the "Goal Contract" page): on the left the one-line goal, the run state and the progress (milestones N/M · acceptance N/M); **on the right just two buttons — "Execution Plan" and "Settings"**.
+
+(The execution doc body moved into the "Execution Plan" overlay — it no longer takes a button of its own.)
 
 **Three-column dashboard**:
 
 | Column | Title | What you see in it |
 | --- | --- | --- |
-| Left | Goal Milestone Details | The acceptance items, each with its milestones underneath, each one tickable; ticked items get a strikethrough and turn grey |
-| Middle | Outstanding Items | Three groups: "I owe you" (debts owed), "Your pending items" (things you said that haven't been filed yet), "Notices (reminders only, nothing to act on)" |
-| Right | Goal and Milestone Change Ledger | A three-column table: what changed / why / what it became |
+| Left | Goal Milestone Details | **Milestones as parents, acceptance items as children**, each tickable; under every acceptance item a line of judgement (machine check / model review / your call + which check failed + how many attempts). "Change Log" sits on this card's title |
+| Middle | Outstanding Items | Debts + **notes (open)** in the same list; a note carries its cues, recall count and source; plus "Notices (reminders only, nothing to act on)". "Recall Log" sits on this card's title |
+| Right | Goal and Milestone Change Ledger | A three-column table: what changed / why / what it became (always visible, never collapsed) |
 
 **Acceptance items can be ticked off to close**: an item that is not fully ticked shows a grey line underneath saying how many milestones / stages are still unticked; once all of them are ticked, that line says they are all complete and the goal can be closed, and the item turns grey with a strikethrough.
 
 **How to read the "Outstanding Items" table**:
 
-- One row per item: a settlement checkbox first, then the type / item / created time / actions.
-- The table does **not** have an "owed for how long" column — overdue is expressed with color: over 24 hours is yellow, over 72 hours is red.
-- Under the "item" cell there is a line of small grey text with the evidence and the retrieval hints.
+- One row per item: debts / pending items / **notes** share the list, with a settlement checkbox first.
+- Under the "item" cell there is a line of small grey text with the **cues** (keywords / paths / milestones / due time) and the **recall count**.
 - Ticking = settled, and it can be undone; once settled, the item moves into the "Completed" section (collapsed by default, searchable, reopenable).
 - "Waive" is a single button; clicking it opens a small box for you to write a reason (it can be left empty). Writing back only touches the debt, **not the goal contract**.
 - Top right there is also "Waive all (N)", with a second confirmation.
@@ -126,18 +146,9 @@ The panel lives in the "Goal Contract" tab on the right of the session. There is
 - If the write-back fails, the checkbox snaps back and the server's reason is shown right there on the row — you never get a "nothing happened" click.
 - "Show original" expands the words from that round in place, without switching sessions.
 
-**Debts come in four kinds**:
-
-| Type | Meaning | Example |
-| --- | --- | --- |
-| Promise | Something you said you'd do, not done yet | "I'll fill in the README later." |
-| Owed delivery | A deliverable promised to someone | "I'll bring you that draft by Wednesday" |
-| Loose end | Small unfinished bits | "That switch isn't back where it was" "CI is still red" |
-| Temp file | A temp file this session wrote and hasn't cleaned up | `.work/scratch.tmp` |
-
 **What the panel can't do**:
 
-- It can't change the goal contract — only the model can, via `goal_lifecycle` (`action:"declare"`, the first declaration) or `goal_contract` (`action:"amend"`, amendment, **which must state a reason**).
+- It can't change the goal contract — only the model can, via `goal_lifecycle` (`action:"declare"`, the first declaration) or `goal_lifecycle` (`action:"amend"`, amendment, **which must state a reason**).
 - It only sees the requester's own copy — other sessions' content never leaks into yours.
 
 ## The row above the input box
@@ -159,19 +170,44 @@ That row sits **above** the host's native goal banner (the plugin row at y=708�
 
 The readings in this section come from `docs/measurements/2026-12-06-hosted-web-task146-batch.md` and `docs/measurements/2026-12-06-hosted-web-task149-drawer-width-height.md` (the real host was the WSL hosted web instance; the desktop DSH was not verified in that round).
 
-## The 7 tools at a glance
+## 4 tools · 13 actions
 
 These tools are for the AI to use; you normally don't call them by hand — what you say makes it call them.
 
-| Tool | What it does | When you will use it |
-| --- | --- | --- |
-| `goal_lifecycle` | Set up / close out: `action:"declare"` lays down the contract, `action:"complete"` closes it, `action:"abandon"` gives up (the latter two both need a reason) | You set a goal for a long job, or think it is time to close / drop it |
-| `goal_contract` | Change the contract: `action:"amend"` revises (reason required), `append` / `replace` / `reopen` / `add` place a remark that fits nowhere, `queue` / `skip` park it or drop it | The goal needs changing or new acceptance items; or you said something new and the AI cannot tell where it belongs |
-| `goal_item` | Record one piece of progress: `action:"accept"` ticks an acceptance item (with a re-runnable command), `milestone` records a milestone, `round` records what this round set out to do | Something is genuinely done and you tick it; or a milestone is worth leaving a trace |
-| `goal_claim` | One call records the ack, pulls the occupancy board and registers the files this session will touch | Several sessions edit one repo and you fear overwriting each other |
-| `goal_query` | Read-only: `what:"status"` shows how far it got, `"history"` shows what changed and why, `"debts"` shows what is still owed | You want progress / history / debts without opening the panel |
-| `goal_todo` | Debts and follow-ups: `action:"owe"` records one (evidence required), `settle` settles one, `settleQueue` closes a loose end outright | You said "I will do X later"; or something is truly done / you decided not to chase it |
-| `goal_ask` | **Ask without blocking**: hang the question on the pending-questions list and keep working; questions are kept forever, no expiry | You gave a long job before bed and the model needs your decision but you aren't there; or the question can wait |
+**Who owns what**: `goal_lifecycle` owns the **objective and its plan**, `goal_milestone` owns **milestones and acceptance items**, `goal_note` owns **outstanding items**, `goal_ask` owns **questions**. Four tools, four separate concerns — none of them reaches into another.
+
+| Tool | Owns | Action | What it does |
+| --- | --- | --- | --- |
+| `goal_lifecycle` | Objective + plan (4 actions) | `declare` | Lay down the contract for the first time (objective + milestones + acceptance items) |
+| | | `amend` | Revise the contract (**reason required**; changing scope or acceptance needs your approval) |
+| | | `complete` | Close out (open notes block it unless you pass `force`) |
+| | | `status` | Read-only: how far it got |
+| `goal_milestone` | Milestones + acceptance items (4 actions) | `add` | Add a milestone |
+| | | `accept` | Tick an acceptance item (**re-runnable evidence required**) |
+| | | `waive` | Explicitly give up on an acceptance item (reason required) |
+| | | `list` | Read-only: list milestones and acceptance items |
+| `goal_note` | Outstanding items (3 actions, **no type field**) | `add` | Record an outstanding item (with cues) |
+| | | `list` | Read-only: see what is still open |
+| | | `settle` | Settle one |
+| `goal_ask` | Questions (2 actions) | `ask` | **Ask without blocking**: hang it on the pending list and keep working |
+| | | `void` | Withdraw a question that no longer needs an answer |
+
+**4 tools / 13 actions in total** (4 + 4 + 3 + 2 = 13). One more action is a breach; these four names are the **only** tool names this plugin registers.
+
+### What an acceptance item looks like
+
+In the contract **milestones are the parents and acceptance items are the children**:
+
+```
+Milestone "Export entry"
+  └ Acceptance "Clicking export produces a file"
+      · Judgement: machine check (`node --test test/export.test.mjs` exits 0)
+      · Attempts: 2 (the last failure was check c1)
+```
+
+Every acceptance item carries three things: a **claim** (one sentence saying what counts as done), **checks** (commands a machine can run) and a **judge** (`machine` check / `model` review / `human` — you). **Machine checks come first** — when `checks` exist they run first, and a pass needs no model review.
+
+Old contracts (the flat `acceptance` string array of 0.4.0) are **migrated automatically** when read into this two-level shape; the bytes on disk are not touched.
 
 ### How "asking without blocking" works
 
@@ -180,6 +216,65 @@ These tools are for the AI to use; you normally don't call them by hand — what
 - When you come back, the **bell in the row above the input box** lights up with a badge (one per pending question); clicking it opens a **right-side drawer**: the list of questions on the left, the current one's details on the right, every question has options and a note box, and you submit when you're done.
 - After you submit, the answer **goes straight to the model and wakes it up** (the message carries the original question text, so it won't forget what it asked), and that message also shows up in the conversation.
 - Pending questions are **kept forever, with no expiry** — leaving one overnight is a normal need, it won't be cleared away.
+
+### How "asking without blocking" works
+
+- When the model has a question that needs your decision it **does not stop and wait**: it hangs the question on the list and goes off to do the work it can do.
+- When there is nothing left it can do, it **pauses by itself** (no more burning time) and waits for you to come back.
+- When you come back, the **bell in the row above the input box** lights up with a badge (one per pending question); clicking it opens a **right-side drawer**: the list of questions on the left, the current one's details on the right, every question has options and a note box, and you submit when you're done.
+- After you submit, the answer **goes straight to the model and wakes it up** (the message carries the original question text, so it won't forget what it asked), and that message also shows up in the conversation.
+- Pending questions are **kept forever, with no expiry** — leaving one overnight is a normal need, it won't be cleared away.
+
+## Execution plan (`plan`)
+
+The contract carries an **execution plan**: objective / background / work items / allowed scope / must-not-touch / constraints / decisions / risks / open questions / changelog.
+
+The "Execution Plan" overlay on the top bar is its full view; **the execution doc is rendered from the plan** (it is no longer a second document someone has to keep in sync by hand).
+
+- **Changing scope or acceptance needs your approval**: when the model wants to touch `allow` / `deny` / an acceptance item it is asked to bring you in first; your own words are what counts as approval.
+- **Drift hint**: when the scope in the plan no longer matches the files actually touched, the panel says so (a hint only, never a block).
+
+## Outstanding items and recall
+
+**One note record covers it all.** What you said, what the model promised, temporary artifacts it wrote but has not cleaned up — all land as the same kind of note:
+
+```
+[ n01 ] The export needs a date range
+         cues: export, date · recalled 1 time
+         source: user-request
+```
+
+- **Cues**: keywords / paths / milestones / a due time (`at`). Recall means "match the current context against these cues".
+- **Recall**: only when a cue is hit — at most **3 notes**, **80 characters** each; a note is mentioned once per turn and stops after the 4th mention in a session. **With no cue hit, nothing is injected at all.**
+- **Recall log**: the "Recall Log" overlay on the title of the "Outstanding Items" card records which note was recalled, when, and by which cue (the ledger is the single source of truth).
+- **Closing gate**: `goal_lifecycle` (`action:"complete"`) is blocked while notes are still open, and they are listed one by one; if you explicitly say "close it as is", use `force` and they are carried into the execution doc unchanged.
+
+## Injection policy: zero per-turn injection
+
+Since 0.5.0 the plugin **no longer pushes reminders into the conversation every turn**. Only these five classes remain:
+
+| Class | When it appears | How often |
+| --- | --- | --- |
+| Session status line | First turn of a session, and only when a contract already exists (≤80 chars: goal ｜ progress ｜ plan version ｜ open notes ｜ next step) | **Once** (deduplicated on disk, so a restart does not repeat it) |
+| Event-type keepers | Idle loop / repeated text / sub-agent interrupted / round control / pending questions — all only when they actually happen | Per event |
+| Hard-signal rejection | The tool receipt carries the reason and the next steps when a call is refused | Per event |
+| Closing list | One after a successful `goal_lifecycle` (`action:"complete"`) (≤300 chars: goal done + debts + open notes in one) | **Once** (cleared after reading) |
+| Recall | When the context hits a note's cue (≤3 notes × ≤80 chars) | Per cue |
+
+**Audit log**: every decision about whether to inject appends a line to `<stateDir>/injections.jsonl` (`{at, sessionId, turn, class, chars, reason, injected}`) — classes switched off also log a line with `injected: false`, so "why did it stay silent this turn" is always answerable.
+
+**Per-class switches** live in `<stateDir>/injection-toggles.json`; the "Settings" page reads the same file (single source of truth) and a change takes effect on the next turn.
+
+## Off by default / empty by default
+
+| Item | Default | Notes |
+| --- | --- | --- |
+| Second review (model) | **Off** | With no model configured the review step is skipped; nothing is blocked |
+| Extraction model (routing / cards) | **Empty** | Falls back to heuristics when unset; everything still works |
+| Native goal sync | **Off** | Kept inside this plugin's own panel; the host's official goal is untouched |
+| Idle intercept | **On** (fail-open) | Unreadable config still counts as on; only you can turn it off |
+| Detector | **active** (new verdicts) | Can be switched back to the legacy verdicts |
+| Per-class injection switches | Per the v5 disposition table | Kept classes default to `true`; removed classes are not in the table at all |
 
 ## What you see when a check can't be ticked
 
@@ -455,9 +550,9 @@ These are the things it can't do — better to say them up front than to find ou
 
 - **Only tools that take a file path argument can be blocked.** Running a script on the command line that edits files gets around the lock — there is no physical enforcement layer here.
 - **Members of the same session do not lock against each other.** The task graph already handles the ordering, otherwise it would deadlock itself.
-- **The panel can't change the goal contract**; only the model can, via `goal_lifecycle` (`action:"declare"`) / `goal_contract` (`action:"amend"`, amendments must state a reason).
+- **The panel can't change the goal contract**; only the model can, via `goal_lifecycle` (`action:"declare"`) / `goal_lifecycle` (`action:"amend"`, amendments must state a reason).
 - **The panel only sees the requester's own copy**; other sessions' content never leaks into yours.
-- **Temp file debts must have their file deleted before they can be settled** (settling checks whether the path is still there); if you don't want to delete it, waive it (leaves a trace, can be undone). The plugin **only records, it never deletes anything for you**.
+- **A note about a temporary artifact can only be settled once the file is gone** (settling checks whether the path is still there); if you don't want to delete it, waive it (leaves a trace, can be undone). The plugin **only records, it never deletes anything for you**.
 - **By default, semantic judgments rely on code, not on the model.** `critic.enabled` is off by default, and acceptance is checked only by "command exit code / is that text in the file / is it in the ledger". Once you explicitly turn the second review on, it gives the three verdicts and **does affect closing**: not enough evidence (insufficient) sends it back and files one "evidence still needed"; needs your decision (needs-human) parks the goal at "waiting for you". When the model is unavailable, times out, or returns invalid JSON, it degrades to "pass" — it neither blocks nor convicts. A reviewer that isn't sure is more dangerous than no reviewer.
 - **When extraction isn't accurate, it is better to queue it than to attach it wrongly.** Your exact words are always kept, but the cost is that "Outstanding Items" may keep piling up.
 - **"Show original" only expands inside the current panel**; it doesn't switch to another session.

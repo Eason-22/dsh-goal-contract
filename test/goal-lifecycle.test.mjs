@@ -60,19 +60,25 @@ const DECLARE_ARGS = {
     acceptance: ['登录页按钮真的变成深蓝'],
 };
 
-test('goal_lifecycle：工具存在；action 必填且只有三个合法值；严格模式；输出契约不许出现 goalId', () => {
+test('goal_lifecycle：工具存在；action 必填且只有三个合法值；严格模式；输出契约不许出现 goalId；v5 的 **milestones** / plan 参数在册', () => {
     const { defs } = freshDefs();
     const tool = toolOf(defs, 'goal_lifecycle');
     assert.deepEqual(
         Object.keys(tool.parameters?.properties ?? {}).sort(),
-        ['acceptance', 'action', 'allow', 'confirmReplace', 'deny', 'execDoc', 'objective', 'plainReason', 'reason', 'summary'],
-        '参数只有这些（两个老工具的字段并起来，不许多出 goalId 之类）',
+        [
+            'acceptance', 'action', 'allow', 'appendMilestones', 'approvedBy', 'confirmReplace', 'deny', 'execDoc',
+            // ★ v5（0.5.0）/ P2-1：紧急出口 force（只给 complete 这一路用）。
+            'force',
+            // ★ v5（0.5.0）/ P1-1：canonical 新形状（顶层 milestones）+ 执行方案（plan）。
+            'milestones', 'objective', 'plainReason', 'plan', 'planPatch', 'reason', 'summary',
+        ],
+        '参数只有这些（两个老工具的字段并起来 + v5 的 milestones/plan，不许多出 goalId 之类）',
     );
     assert.deepEqual(tool.parameters?.required ?? [], ['action'], 'action 必填');
     assert.deepEqual(
         tool.parameters?.properties?.action?.enum,
-        ['declare', 'complete', 'abandon'],
-        'action 的三个合法值',
+        ['declare', 'amend', 'complete', 'status'],
+        '★ action 的四个合法值（施工总纲 §4.2）',
     );
     assert.equal(tool.parameters?.additionalProperties, false, '严格模式：不多余属性');
     assert.ok(
@@ -98,31 +104,36 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
     assert.deepEqual([...GOAL_LIFECYCLE_ACTIONS], ['declare', 'complete', 'abandon'], '三个动作');
     assert.deepEqual(
         [...(GOAL_LIFECYCLE_ACTION_KEYS?.declare ?? [])],
-        ['objective', 'allow', 'deny', 'acceptance', 'confirmReplace', 'plainReason', 'execDoc'],
-        'declare 这一路认 declare 老工具的字段',
+        [
+            'objective', 'allow', 'deny', 'acceptance',
+            // ★ v5（0.5.0）/ P1-1：canonical 新形状（顶层 milestones）+ 执行方案（plan）。
+            'milestones', 'plan',
+            'confirmReplace', 'plainReason', 'execDoc',
+        ],
+        'declare 这一路认 declare 老工具的字段 + v5 的 milestones/plan',
     );
     assert.deepEqual(
         [...(GOAL_LIFECYCLE_ACTION_KEYS?.complete ?? [])],
-        ['reason', 'summary'],
-        'complete 这一路认 complete 老工具的字段',
+        ['reason', 'summary', 'force'],
+        'complete 这一路认 complete 老工具的字段 + v5 的紧急出口 force',
     );
     assert.deepEqual(
         [...(GOAL_LIFECYCLE_ACTION_KEYS?.abandon ?? [])],
         ['reason', 'summary'],
-        'abandon 与 complete 走同一条路，字段一样',
+        '★ abandon 不认 force（放弃目标不需要「强行」；note 闸也只挡 complete）',
     );
     // ★ 对外可见名单：真机只暴露 goal_lifecycle，老两个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '对外名单里必须有 goal_lifecycle');
-    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '对外可见名单必须是 7 个（8 − 2 + 1）');
+    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 4, '★ 对外可见名单必须是 4 个（goal / milestone / note / ask）');
     // ★ 老工具已彻底下线：两张名单里都不许再有它们。
     for (const old of ['goal_declare', 'goal_complete', 'goal_abandon']) {
         assert.ok(!GOAL_TOOL_NAMES_VISIBLE.includes(old), );
         assert.ok(!GOAL_TOOL_NAMES.includes(old), );
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
+    assert.equal(GOAL_TOOL_NAMES.length, 4, '★ 定义名单必须是 4 个（真机只注册这一份）');
 });
 
-test('★ 非法 action：明确失败 + 说清三个合法值，**不抛异常**、账本一个字节都不许变', async () => {
+test('★ 非法 action：明确失败 + 说清四个合法值，**不抛异常**、账本一个字节都不许变', async () => {
     // ★ 最后一项是**完全不带 action**（undefined）—— 合并入口后模型很容易只给 objective，
     //   必须明确失败并说清合法值，不能悄悄当成 declare。
     for (const bad of ['nope', '', 'DECLARE', 'completed', undefined]) {
@@ -131,7 +142,7 @@ test('★ 非法 action：明确失败 + 说清三个合法值，**不抛异常*
             .execute({ action: bad, objective: '不该被记下', reason: '不该被记下的理由' }, EXEC);
         assert.equal(result?.ok, false, `action=${JSON.stringify(bad)} 必须明确失败`);
         assert.equal(result?.status, 'error');
-        for (const legal of ['declare', 'complete', 'abandon']) {
+        for (const legal of ['declare', 'amend', 'complete', 'status']) {
             assert.ok(
                 String(result?.message ?? '').includes(legal),
                 `★ 失败文案必须说出合法值 ${legal}（收到：${result?.message}）`,
@@ -173,15 +184,14 @@ test('★ OWN_TOOL_NAMES 与 GOAL_TOOL_NAMES 双向等值（名单漂移当场�
     assert.ok(own.includes('goal_lifecycle'), 'goal_lifecycle 必须在放行名单里');
 });
 
-test('★ 调整记录落盘闸：declare 会落盘，complete / abandon **不白落盘**', () => {
+test('★ 调整记录落盘闸：declare / amend 会落盘，complete **不白落盘**', () => {
     assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'declare' }), true, 'declare 改契约 → 要落盘');
     assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'complete' }), false, 'complete 只落完成记录 → 不该落盘');
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'abandon' }), false, 'abandon 同理 → 不该落盘');
+    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'status' }), false, 'status 只读 → 不该落盘');
     assert.equal(shouldSyncChangelog('goal_lifecycle', {}), false, '没有 action 就不落盘');
-    assert.equal(shouldSyncChangelog('goal_contract', { action: 'amend' }), true, '改契约（amend）→ 要落盘');
-    assert.equal(shouldSyncChangelog('goal_contract', {}), false, '没有 action 就不落盘');
-    assert.equal(shouldSyncChangelog('goal_contract', { action: 'amend' }), true, 'amend 改契约 → 要落盘');
-    assert.equal(shouldSyncChangelog('goal_contract', { action: 'queue' }), false, 'queue 不改契约 → 不落盘');
-    assert.equal(shouldSyncChangelog('goal_contract', {}), false, '没有 action 就不落盘');
+    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'amend' }), true, 'amend 改契约 → 要落盘');
+    assert.equal(shouldSyncChangelog('goal_milestone', { action: 'add' }), true, 'milestone.add 新增验收承诺 → 要落盘');
+    assert.equal(shouldSyncChangelog('goal_milestone', { action: 'accept' }), false, 'accept 只记判定 → 不该落盘');
+    assert.equal(shouldSyncChangelog('goal_milestone', {}), false, '没有 action 就不落盘');
     assert.equal(shouldSyncChangelog('goal_accept', {}), false, '名单外的工具不落盘');
 });

@@ -54,6 +54,34 @@ const makeCtx = () => {
     return { ctx, handlers, registered };
 };
 
+/**
+ * 捕获到的承诺记录（**新口径**：承诺落成**一条未完结事项 note**；老口径是欠账）。
+ *
+ * ★ 为什么要两个都读：0.4.0 的承诺落成欠账，0.5.0 起落成 note（面板同一句不许两遍）。
+ *   这里把两边的内容统一成 {content, source, type}，断言不用改口径。
+ * ★ 顺带钉住 O2：同一句**不许**既在 note 又在欠账里（面板同一句两遍）。
+ */
+const promiseRecordsOf = async (service, sessionId) => {
+    const notes = await service.notes.list(sessionId);
+    // ★ 原话（reason 那一格）只在**账本的 note 事件**里 —— notes.list() 的投影没带它
+    //   （notes.js 的 reduceNotes 不归约 reason ⇒ 面板侧看不到；账本侧查得到）。
+    const noteEvents = await service.ledger.history(sessionId);
+    const reasonOf = (id) => String(
+        noteEvents.find((one) => String(one?.kind ?? '') === 'note'
+            && String(one?.note?.id ?? '') === id)?.note?.reason ?? '',
+    );
+    const fromNotes = notes
+        .filter((one) => one.source === 'user-request' || one.source === 'model-promise')
+        .map((one) => ({
+            content: String(one.text ?? ''),
+            reason: reasonOf(String(one.id ?? '')),
+            source: one.source === 'model-promise' ? 'auto-assistant' : 'auto',
+            type: 'promise',
+        }));
+    const debts = (await service.ledger.debts(sessionId)).filter((one) => one.type === 'promise');
+    return [...fromNotes, ...debts];
+};
+
 /** 把一句模型输出喂进这个会话的助手缓冲（真实链路：宿主推 `assistant/message` 事件）。 */
 const feedAssistantText = (handlers, sessionId, text) => {
     handlers.get('session/event')({ id: sessionId }, {
@@ -124,12 +152,11 @@ for (const { label, marker } of MARKER_CASES) {
             // ① 先把那条带标记的承诺记进账本（content = 可读正文 + 标记尾巴）。
             //   ★★ task-126：模型说的话进**助手那一本** ⇒ source='auto-assistant'
             //   （种子必须与本轮候选句同本，G6 才挡得住；跨本不判重是另一条用例的事）。
-            const seeded = await service.debts.add({
+            const seeded = await service.notes.add({
                 sessionId: sid,
-                type: 'promise',
-                content: READABLE + marker,
-                evidence: `原话：「${ORIG_QUOTE}」`,
-                source: 'auto-assistant',
+                text: READABLE + marker,
+                cue: { keywords: ['承诺'] },
+                source: 'model-promise',
             });
             assert.equal(seeded.ok, true, '★ 前置：带标记的那条承诺必须先记进账本');
 
@@ -137,7 +164,7 @@ for (const { label, marker } of MARKER_CASES) {
             feedAssistantText(handlers, sid, REPEAT);
             await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
-            const debts = await service.ledger.debts(sid);
+            const debts = await promiseRecordsOf(service, sid);
             const promiseDebts = debts.filter((one) => one.type === 'promise');
             assert.equal(
                 promiseDebts.length,
@@ -168,7 +195,7 @@ test('★★ task-120：对照组 —— 同一句话在账本里没有那条承
         feedAssistantText(handlers, sid, REPEAT);
         await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
-        const promiseDebts = (await service.ledger.debts(sid)).filter((one) => one.type === 'promise');
+        const promiseDebts = await promiseRecordsOf(service, sid);
         assert.equal(
             promiseDebts.length,
             1,
@@ -201,7 +228,7 @@ test('★★ task-126：对照组 —— 用户说的同一句话进**用户那�
         await feedUserText(handlers, sid, REPEAT);
         await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
-        const promiseDebts = (await service.ledger.debts(sid)).filter((one) => one.type === 'promise');
+        const promiseDebts = await promiseRecordsOf(service, sid);
         assert.equal(
             promiseDebts.length,
             1,
@@ -249,7 +276,7 @@ for (const { label, said, expect } of MARKER_TEXT_CASES) {
             await feedUserText(handlers, sid, said);
             await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
-            const debts = await service.ledger.debts(sid);
+            const debts = await promiseRecordsOf(service, sid);
             assert.equal(debts.length, 1, '★ 这句话必须被记成一条承诺');
             assert.equal(
                 debts[0].content,
@@ -274,7 +301,7 @@ test('★★ task-126：助手说的那句话 —— 一条承诺也不许带用
         feedAssistantText(handlers, sid, '我们把面板导出功能补上');
         await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
-        const debts = await service.ledger.debts(sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★ 助手说的这句话仍要记进账本（只是进助手那一本）');
         assert.equal(
             debts[0].content,
@@ -301,7 +328,7 @@ test('★★ task-120：标记文案 —— 都没有时尾巴上不许多加一
         await feedUserText(handlers, sid, '我明天把面板导出功能补上');
         await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
-        const debts = await service.ledger.debts(sid);
+        const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★ 这句话必须被记成一条承诺');
         assert.equal(
             debts[0].content,

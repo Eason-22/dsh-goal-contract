@@ -828,15 +828,67 @@ export const DASHBOARD_QUEUE_LABEL = '你说的待定';
  *
  * ★ 用户 2026-11-26 原话：「在目标追踪界面的进行中状态栏的左侧跟目标之前…按两个按钮…点击就可以打开这个文件。」
  */
-export const EXEC_DOC_BUTTON_LABEL = '目标执行文档';
-/** 「调整记录」按钮上的字（面板顶栏最左边那一个，紧挨着「目标执行文档」）。 */
-export const CHANGELOG_BUTTON_LABEL = '调整记录';
+// ★★ t43（t39 审查 F8）：旧的「目标执行文档」按钮**已撤**（正文并进执行方案那一页），
+//   常量一并删掉 —— 留着就是「界面上没有、代码里还在」的死声明面。
+//   ★ 它下面那个「还没生成」的说明文字**留着**：执行方案页仍要用它说清「为什么是空的」。
+// ★★ t43：旧的「调整记录」按钮**已撤**（台账的正式入口是卡上的「改动记录」），
+//   常量一并删掉。
+/**
+ * ★★ v5（0.5.0）/ t36：顶栏「执行方案」按钮上的字。
+ *
+ * ★ 旧的「目标执行文档」**并进它**（执行文档与执行方案是同一件事）——
+ *   顶栏只剩「执行方案」和「设置」两个按钮。
+ */
+export const PANEL_PLAN_BUTTON_LABEL = '执行方案';
+/** v5：改动记录浮窗的标题（台账的正式入口，不再折叠台账卡）。 */
+export const PANEL_CHANGES_MODAL_TITLE = '改动记录';
+/** v5：召回记录浮窗的标题（默认收起，点开才看）。 */
+export const PANEL_RECALL_MODAL_TITLE = '召回记录';
+/** v5：变更台账卡（第三张卡）的标题。 */
+export const PANEL_CHANGE_LEDGER_CARD_TITLE = '目标和里程碑变更台账';
+
+/**
+ * 判据的人话标签（judge → 界面上写什么）。
+ *
+ * ★ v5（0.5.0）：验收条目自带判据（claim / checks / judge / rubric），
+ *   面板上要让人一眼看出「这条是机器判 / 模型判 / 还是等我拍板」。
+ *
+ * @param {any} judge 契约里的 judge 值。
+ * @returns {string} 人话标签。
+ */
+export const JUDGMENT_LABELS = Object.freeze({
+    machine: '机器判定',
+    model: '模型复核',
+    human: '等你拍板',
+});
+
+/**
+ * 取一条判据的人话标签。
+ *
+ * @param {any} judge 契约里的 judge 值。
+ * @returns {string} 人话标签（认不出来一律按「模型复核」——最保守的一档）。
+ */
+export function judgmentLabelOf(judge) {
+    const key = String(judge ?? '').trim();
+    return Object.hasOwn(JUDGMENT_LABELS, key) ? JUDGMENT_LABELS[key] : JUDGMENT_LABELS.model;
+}
+
+/**
+ * 从一条拒绝理由里取出「失败的 check id」（账本里写成【check c1】）。
+ *
+ * @param {any} reason 拒绝理由原文。
+ * @returns {string} check id（取不到就是空串）。
+ */
+export function failedCheckIdOfReason(reason) {
+    const hit = /【check\s+([^\]】]+)】/u.exec(String(reason ?? ''));
+    return hit ? String(hit[1] ?? '').trim() : '';
+}
 /**
  * 目标执行文档**还没生成**时，按钮上要说的**为什么**。
  *
  * ★ 不许让按钮「点了没反应」：要么能点开，要么说清为什么点不了。
  */
-export const EXEC_DOC_MISSING_TITLE = '还没生成（模型还没调 goal_lifecycle / goal_contract 写过执行文档）';
+export const EXEC_DOC_MISSING_TITLE = '还没生成（模型还没用 goal_lifecycle（action:"declare"）把目标写下来）';
 /** 浮层里那个滚动区的**可视高度**（长文档滚着看，别把面板撑爆）。 */
 export const DOC_OVERLAY_MAX_HEIGHT = '320px';
 
@@ -8012,7 +8064,7 @@ export function formatDraftView({ sessionId, suggestion } = {}) {
         suggestion: text,
         title: '这个会话还没有目标契约',
         hint: '本版本只读：面板不会替你改契约。让模型调用 goal_lifecycle（action:"declare"）把下面这条建议确认为目标契约'
-            + '（要改范围就让模型调 goal_contract（action:"amend"）并写清理由）。',
+            + '（要改范围就让模型调 goal_lifecycle（action:"amend"）并写清理由）。',
     };
 }
 
@@ -8133,7 +8185,7 @@ export function createRoundSection(React, props) {
             streak > 0 ? `当前连续未进展 ${streak} 轮` : '当前没有连续未进展的轮次'),
         rows.length === 0
             ? h('div', { style: note, 'data-role': 'round-board-empty' },
-                '还没有轮次记录：每轮开始时用 goal_item（action:"round"）记一句「这一轮想解决什么」。')
+                '还没有轮次记录：轮次由动作账本自动归约（动过工具就会记一条），不用模型上报。')
             : h('div', { 'data-role': 'round-board-list', style: { display: 'flex', flexDirection: 'column', minWidth: '0' } },
                 ...rows.map((row, index) => h('div', {
                     key: `round-${index}`,
@@ -10479,8 +10531,11 @@ export const STUCK_INTERRUPT_KINDS = Object.freeze([
     }),
     Object.freeze({
         kind: 'textRepeat',
-        label: '文本重复',
-        desc: '输出按固定周期／固定块重复，或换说法反复搜同一件事',
+        // ★★ t37：名字里带上「（检测）」—— 这一行是**检测**（几次算重复），
+        //   「要不要提醒」是设置页「插话开关」那张卡里的**提醒开关**（另一个键）。
+        //   两件事都叫「文本重复」⇒ 用户以为关了这行的勾选框就少一句提醒 ⇒ 那是同键两义，必须写清。
+        label: '文本重复（检测）',
+        desc: '输出按固定周期／固定块重复，或换说法反复搜同一件事（这里是检测：几次算重复；要不要提醒，看设置页「插话开关」那张卡）',
         // ★★★ 2026-11-28（用户拍板）：文本重复的次数下拉改成 **5 个固定档位**
         //   —— 15 / 30 / 50 / 75 / 100（用户原话「文本重复下拉框改成用15/30/50/75/100这4个」，
         //   说「4 个」却列了 5 个值，**按列出的 5 个做**）。
@@ -12320,9 +12375,18 @@ export function createGoalPanel(React) {
         //     「浮层已经开着」—— 看着像功能坏了。所以这里用 null 当初值，再用字符串判定派生。
         //   ★ 位置：`tableWidth` 那个 useState 之后（上面那条注释写了「后面新挂的 hook 一律接在它后面」）。
         const [docOverlayRaw, setDocOverlay] = useState(null);
+        // ★★ v5（0.5.0）/ t36：浮窗现在有五种（execdoc / changelog 是老口径的遗留入口，
+        //   plan / changes / recall 是 v5 的三个新浮窗）。
+        //   ★ **初值仍是 null**（不是 false）—— 测试 harness 的钝器启发式会把 false 喂成 true。
         const docOverlay = docOverlayRaw === 'execdoc'
             ? 'execdoc'
-            : (docOverlayRaw === 'changelog' ? 'changelog' : '');
+            : (docOverlayRaw === 'changelog'
+                ? 'changelog'
+                : (docOverlayRaw === 'plan'
+                    ? 'plan'
+                    : (docOverlayRaw === 'changes'
+                        ? 'changes'
+                        : (docOverlayRaw === 'recall' ? 'recall' : ''))));
         // 「复制路径」的可见反馈（空串 = 不显示；复制失败也要**说一句话**，不许静默）。
         const [copyHintRaw, setCopyHint] = useState(null);
         const copyHint = typeof copyHintRaw === 'string' ? copyHintRaw : '';
@@ -12689,6 +12753,98 @@ export function createGoalPanel(React) {
             });
             return () => { cancelled = true; unsubscribe(); };
         }, [sessionId]);
+
+        // ★★ v5（0.5.0）/ t37：设置页那两张开关卡（插话开关 / 安全拦截）的**草稿**。
+        //   ★ 这个钩子**追加在所有现有钩子之后**（假 React 按**调用顺序**喂状态 ——
+        //     插到中间会把后面所有状态错位，踩过的坑）。
+        //   ★ 草稿只存「**与已存值不同**的那些键」⇒ 服务端那份晚到也能自动显示最新已存值。
+        //   ★ `busy` = 正在保存哪张卡；`texts` = 每张卡各自的提示（已保存 / 失败原因）。
+        const [toggleUi, setToggleUi] = useState({ draft: {}, busy: '', texts: {} });
+
+        // ★ 这一份**容错**：假 React 的单测有时按**固定长度**喂状态（喂不到的那几格是 undefined）
+        //   ⇒ 这里不许直接摸 `toggleUi.xxx`（会炸）。
+        const toggleUiSafe = isPlainObject(toggleUi) ? toggleUi : {};
+        const toggleDraft = isPlainObject(toggleUiSafe.draft) ? toggleUiSafe.draft : {};
+        const toggleBusy = String(toggleUiSafe.busy ?? '');
+        const toggleTexts = isPlainObject(toggleUiSafe.texts) ? toggleUiSafe.texts : {};
+
+        // ★ 勾一个开关：**只改草稿**，不发请求（跟二审那张卡一个套路：改完点「保存」才落盘）。
+        const setInjectionToggle = (key, value) => {
+            setToggleUi((prev) => {
+                const base = isPlainObject(prev) ? prev : {};
+                const draft = isPlainObject(base.draft) ? base.draft : {};
+                return { ...base, draft: { ...draft, [key]: value === true } };
+            });
+        };
+
+        // ★ 保存某一张卡的开关 —— **走现有那条按类开关的写回通道**（POST injection-toggles）。
+        //   ★ 服务端回的是**整张表**（它写完盘又从文件里读了一遍）⇒ 界面显示的就是存下来的那份。
+        const saveInjectionToggles = async (cardId) => {
+            const card = INJECTION_TOGGLE_CARDS.find((one) => one.id === cardId);
+            if (!card) return;
+            const saved = isPlainObject(state?.injectionToggles) ? state.injectionToggles : {};
+            const changed = {};
+            let count = 0;
+            for (const row of card.rows) {
+                const next = injectionToggleValue(saved, toggleDraft, row.key);
+                const current = saved[row.key] === undefined ? true : saved[row.key] !== false;
+                if (next === current) continue;
+                changed[row.key] = next;
+                count += 1;
+            }
+            if (count === 0) {
+                setToggleUi((prev) => {
+                    const base = isPlainObject(prev) ? prev : {};
+                    const texts = isPlainObject(base.texts) ? base.texts : {};
+                    return { ...base, texts: { ...texts, [cardId]: '没有改动（不用保存）' } };
+                });
+                return;
+            }
+            setToggleUi((prev) => {
+                const base = isPlainObject(prev) ? prev : {};
+                const texts = isPlainObject(base.texts) ? base.texts : {};
+                return { ...base, busy: cardId, texts: { ...texts, [cardId]: '保存中…' } };
+            });
+            try {
+                const response = await fetch(
+                    INJECTION_TOGGLES_ROUTE_PATH,
+                    buildInjectionTogglesRequestInit(changed),
+                );
+                const payload = response && typeof response.json === 'function' ? await response.json() : null;
+                if (!response || response.ok !== true) {
+                    const code = String(payload?.error ?? '').trim();
+                    setToggleUi((prev) => {
+                        const base = isPlainObject(prev) ? prev : {};
+                        const texts = isPlainObject(base.texts) ? base.texts : {};
+                        return {
+                            ...base,
+                            busy: '',
+                            texts: { ...texts, [cardId]: describeInjectionTogglesError(code, payload?.reason) },
+                        };
+                    });
+                    return;
+                }
+                // ★★ 写完的真相 = 服务端回的那张表（它刚从文件里读回来）：
+                //   面板把它写进 state ⇒ 界面上显示的就是**存下来的**那份（刷新也不丢）。
+                const table = isPlainObject(payload?.injectionToggles) ? payload.injectionToggles : {};
+                setState((prev) => (isPlainObject(prev) ? { ...prev, injectionToggles: { ...table } } : prev));
+                // ★ 草稿里已经落盘的那些键**清掉** ⇒ 界面回到「以服务端存的那份为准」。
+                setToggleUi((prev) => {
+                    const base = isPlainObject(prev) ? prev : {};
+                    const draft = isPlainObject(base.draft) ? base.draft : {};
+                    const next = { ...draft };
+                    for (const key of Object.keys(changed)) delete next[key];
+                    const texts = isPlainObject(base.texts) ? base.texts : {};
+                    return { ...base, busy: '', draft: next, texts: { ...texts, [cardId]: '已保存' } };
+                });
+            } catch {
+                setToggleUi((prev) => {
+                    const base = isPlainObject(prev) ? prev : {};
+                    const texts = isPlainObject(base.texts) ? base.texts : {};
+                    return { ...base, busy: '', texts: { ...texts, [cardId]: describeInjectionTogglesError('network') } };
+                });
+            }
+        };
 
         // 渲染体单独抽出来：GoalPanel 整体包 try/catch 时，它就是那个「被包的核」。
         // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
@@ -13158,6 +13314,24 @@ export function createGoalPanel(React) {
             }, `修订 ${contractView.revision} 次`);
 
             // ── ③ 目标契约卡片 ───────────────────────────────────────────────
+            // ══════════════ v5（0.5.0）/ t36：里程碑为父、验收条目为子 ══════════════
+            //
+            // ★ **真相 = state.contract.milestones**（里程碑是父，每条下面挂着它的验收条目）；
+            //   老契约没有这个字段 ⇒ 下面的判断全部走老路（渲染一个字都不变）。
+            // ★ 每条验收条目要让人一眼看出：**判据是机器判 / 模型判 / 等我拍板**、
+            //   **哪条 check 没过**、**试了几次**。
+            const v5Milestones = Array.isArray(state?.contract?.milestones) ? state.contract.milestones : [];
+            // ★ 失败的 check id：账本里的 reject 记录写着「【check c1】」⇒ 读出来按验收条目归位。
+            const v5FailedChecks = (() => {
+                const map = new Map();
+                for (const one of (Array.isArray(state?.entries) ? state.entries : [])) {
+                    if (String(one?.kind ?? '') !== 'reject') continue;
+                    const acceptanceId = String(one?.accept?.acceptance ?? '').trim();
+                    const checkId = failedCheckIdOfReason(one?.reason ?? '');
+                    if (acceptanceId !== '' && checkId !== '') map.set(acceptanceId, checkId);
+                }
+                return map;
+            })();
             const contractCard = h('div', {
                 'data-role': 'contract-card',
                 className: 'gb-card',
@@ -13320,7 +13494,26 @@ export function createGoalPanel(React) {
                                                         style: mChecked
                                                             ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
                                                             : undefined,
-                                                    }, one.title));
+                                                    }, one.title),
+                                                    // ★★ v5（0.5.0）/ t36：**判据细节**（判法 / 失败的 check / 试了几次）。
+                                                    //   数据来自**规范形状**（state.contract.milestones）——
+                                                    //   老契约没有这个字段 ⇒ 这一行**一个节点都不加**
+                                                    //   （老契约的渲染与改动前逐字相同）。
+                                                    (() => {
+                                                        const v5Entry = Array.isArray(v5Milestones[row.index]?.acceptance)
+                                                            ? v5Milestones[row.index].acceptance[mIndex]
+                                                            : null;
+                                                        if (!v5Entry || typeof v5Entry !== 'object') return null;
+                                                        const judgeText = judgmentLabelOf(v5Entry.judge);
+                                                        const attempts = Number(v5Entry.attempts ?? 0);
+                                                        const failedCheck = v5FailedChecks.get(String(v5Entry.id ?? '').trim()) ?? '';
+                                                        return h('span', {
+                                                            'data-role': 'acceptance-item-judgment',
+                                                            style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+                                                        }, `${judgeText}`
+                                                            + (attempts > 0 ? ` · 试了 ${attempts} 次` : '')
+                                                            + (failedCheck === '' ? '' : ` · 没过的是 check ${failedCheck}`));
+                                                    })());
                                             }))
                                             : null);
                                 }),
@@ -13332,6 +13525,27 @@ export function createGoalPanel(React) {
                                     'data-role': 'acceptance-progress',
                                     style: { color: 'var(--dsh-alias-label-secondary)' },
                                 }, `已完成 ${acceptanceCounts.doneItems}/${acceptanceCounts.totalItems}`),
+                                // ★★ v5（0.5.0）/ t36：进度**拆成两个读数**（里程碑一套、验收条目一套）。
+                                //   ★ 上面那两行**一个字都不改**（老用例逐字断言它们）——
+                                //     新读数另起两行，data-role 也另起（不与老读数混）。
+                                // ★★★ t116 / F3：**老契约不许显示「里程碑 0/0」**。
+                                //   为什么 0/0 是误导：老契约（0.4.0 那批）根本没有「里程碑」这一层 ——
+                                //   它的验收条目就是点位（`acceptance: ['一句话验收', …]`，没有 milestones[]）。
+                                //   于是点位总数确实是 0，但把它印成「0/0」会被读成「一个都没做完」，
+                                //   而事实是「这个概念在老契约上不成立」。
+                                //   ★ 为什么不选「按派生投影给真实值」：派生投影只能从**已经拆过里程碑**的
+                                //     契约里投影；老契约没有可派生的源，硬造一个数就是编数据。
+                                //   ⇒ 如实说不适用，真实进度看紧挨着的「验收 N/M」那一行。
+                                h('div', {
+                                    'data-role': 'acceptance-milestone-progress-v5',
+                                    style: { color: 'var(--dsh-alias-label-secondary)' },
+                                }, acceptanceCounts.totalMilestones === 0
+                                    ? '里程碑：不适用（老契约没有拆里程碑，进度看下面的「验收」）'
+                                    : `里程碑 ${acceptanceCounts.doneMilestones}/${acceptanceCounts.totalMilestones}`),
+                                h('div', {
+                                    'data-role': 'acceptance-item-progress-v5',
+                                    style: { color: 'var(--dsh-alias-label-secondary)' },
+                                }, `验收 ${acceptanceCounts.doneItems}/${acceptanceCounts.totalItems}`),
                                 // ★ 点位读数（树上那些缩进的里程碑勾）—— 与输入框上方那条同源。
                                 acceptanceCounts.totalMilestones > 0
                                     ? h('div', {
@@ -13511,6 +13725,304 @@ export function createGoalPanel(React) {
                     },
                 }, one.label));
             }
+            // ══════════════ v5（0.5.0）/ t36：执行方案 / 改动记录 / 召回记录 三个浮窗 ══════════════
+            //
+            // ★ **数据全部来自服务端下发的 state**（面板跑在浏览器里，读不了磁盘）：
+            //   方案 = state.contract.plan；未完结事项 = state.entries 里的 note 事件；
+            //   变更台账 = state.entries 里的 declare / amend；召回记录 = state.recalls；
+            //   下一步 = state.card.next。
+            //   ★ **服务端返回形状一个字都不改**（本单只读，不加字段、不改字段）。
+            const v5Plan = isPlainObject(state?.contract?.plan) ? state.contract.plan : null;
+            const v5PlanScope = isPlainObject(v5Plan?.scope) ? v5Plan.scope : null;
+            const v5PlanWorkItems = Array.isArray(v5Plan?.workItems) ? v5Plan.workItems : [];
+            const v5PlanConstraints = Array.isArray(v5Plan?.constraints) ? v5Plan.constraints : [];
+            const v5PlanDecisions = Array.isArray(v5Plan?.decisions) ? v5Plan.decisions : [];
+            const v5PlanChangelog = Array.isArray(v5Plan?.changelog) ? v5Plan.changelog : [];
+            // ★★ t43（t39 审查 F2/F9）：**未完结事项 = note 事件**（未结的才进列）。
+            //   ★ 每条带：id（[n01] 那种要显示出来）、正文、**中文状态**（未结 / 已销掉）、
+            //     线索（cue 是**对象** {milestone,paths,keywords,at} —— 直接渲染会变成
+            //     '[object Object]'，必须在这儿拆成人话）、已召回次数、来源。
+            const v5NoteRows = (Array.isArray(state?.entries) ? state.entries : [])
+                .filter((one) => String(one?.kind ?? '') === 'note')
+                .map((one) => {
+                    const note = isPlainObject(one?.note) ? one.note : {};
+                    const cue = isPlainObject(note.cue) ? note.cue : {};
+                    // ★ 线索拆人话：关键词优先（用户原话里的词最像线索），再退到里程碑 / 路径 / 到点。
+                    const cueText = [
+                        ...(Array.isArray(cue.keywords) ? cue.keywords.map((one2) => safeText(one2)).filter((one2) => one2 !== '') : []),
+                        ...(typeof cue.milestone === 'string' && cue.milestone.trim() !== '' ? [cue.milestone.trim()] : []),
+                        ...(Array.isArray(cue.paths) ? cue.paths.map((one2) => safeText(one2)).filter((one2) => one2 !== '') : []),
+                        ...(typeof cue.at === 'string' && cue.at.trim() !== '' ? [cue.at.trim()] : []),
+                    ].join('、');
+                    const status = String(note.status ?? 'open');
+                    return {
+                        id: String(note.id ?? ''),
+                        text: String(note.text ?? ''),
+                        status,
+                        // ★ 中文状态（面板不写 open/done 这种机器词）。
+                        statusText: status === 'open' ? '未结' : '已销掉',
+                        source: String(note.source ?? ''),
+                        cueText,
+                        // ★ 已召回次数 = 账本里这条 note 的 surfaced 事件数（唯一真相在账本）。
+                        surfacedCount: Array.isArray(note.surfaced) ? note.surfaced.length : 0,
+                        at: Number(one.at) || 0,
+                    };
+                });
+            // ★ 未结的那些（进「未完结事项」列与执行方案页）。
+            const v5Notes = v5NoteRows.filter((one) => one.status === 'open');
+            // ★★ t43（t39 审查 F5）：**改动记录直接复用变更台账卡那份行数据** ——
+            //   台账卡渲染的就是 `visibleRows`（timeShort / revisionLabel / 来源 / 描述都在里面），
+            //   这里再自己从 state.entries 取 kind/reason 就是**第二套口径**（两边会各说各话）。
+            const v5Changes = Array.isArray(visibleRows) ? visibleRows : [];
+            // ★ 召回记录（服务端 buildRecallsPayload 的**真形状**：{at, cue, noteId, text, turn}）。
+            const v5Recalls = Array.isArray(state?.recalls) ? state.recalls : [];
+            const v5NextStep = safeText(state?.card?.next ?? '');
+            // ★★ t43（t39 审查 F3）：**读真字段** —— 以前读 title/milestone/detail 三个
+            //   **服务端根本不发的字段** ⇒ 每条都退化成「（按线索召回）」+ 空描述。
+            const v5RecallRows = v5Recalls.map((one) => {
+                const row = isPlainObject(one) ? one : {};
+                return {
+                    at: Number(row.at) || 0,
+                    cue: safeText(row.cue),
+                    noteId: safeText(row.noteId),
+                    text: safeText(row.text),
+                    turn: Number(row.turn) || 0,
+                };
+            });
+
+            // ══════════════ v5（0.5.0）/ t36：执行方案 / 改动记录 / 召回记录 三个页面 ══════════════
+            //
+            // ★ **条件渲染换页**，不是浮层：本仓的硬约束是「src/client.js 里不许出现定位」
+            //   （test/goal-sync-progress.test.mjs 的源码级守卫）⇒ 「浮窗」按**整页替换**做
+            //   （设置页已经是这个做法，这里是同一套）。
+            // ★ 数据全部来自服务端下发的 state（面板在浏览器里读不了磁盘）：
+            //   方案 = state.contract.plan；未完结事项 = state.entries 里的 note 事件；
+            //   变更台账 = state.entries 里的 declare / amend；召回记录 = state.recalls；
+            //   下一步 = state.card.next。**服务端返回形状一个字都不改**（本单只读）。
+            /* PANEL-OVERLAY:BEGIN */
+            // ══════════════════════════════════════════════════════════════════
+            // ★★ t43（用户拍板选①）：**真叠层浮窗** —— 全仓**唯一**允许用定位的地方。
+            //
+            //   为什么单独圈出来：面板整体那条「不许定位」的约束仍然有效（它保护的是
+            //   「面板不脱离文档流、窄屏不被挤爆」）。用户拍板要按预览做叠层浮窗 ⇒ 只给
+            //   **这一段**受控豁免。两条守卫（test/goal-sync-progress.test.mjs、
+            //   test/panel.test.mjs）的判据因此改成：
+            //     ① 把 BEGIN/END 之间这段**抠掉**之后，src/client.js 其余部分**一个定位都不许有**；
+            //     ② 这一段里**必须真的有** position: 'fixed'（否则豁免是空豁免）。
+            //   ⇒ 谁想在别处偷偷加定位，照样会被抓住；谁想把这个浮层改成不定位，也会被抓住。
+            // ══════════════════════════════════════════════════════════════════
+            // ★★ t50（t44 复审 L3）：**观感对齐已批准的 v5-preview** —— 与预览的
+            //   `.modal` 逐条对应：暗色半透明遮罩（预览里那个 32% 的暗色）、**顶部对齐**、
+            //   遮罩层自己滚（卡片不再各自滚）。
+            //   ★ 颜色不写死：用宿主 token + color-mix 算出同一个值
+            //     （--dsw-alias-label-primary 就是那个近黑的标签色，
+            //      32% 透明度 ⇒ 视觉上等于预览那个半透明暗色）。本仓视觉契约要求颜色走变量。
+            const PANEL_OVERLAY_BACKDROP_STYLE = {
+                position: 'fixed',
+                inset: '0',
+                zIndex: 1000,
+                display: 'flex',
+                alignItems: 'flex-start',
+                justifyContent: 'center',
+                padding: '40px 16px',
+                overflowY: 'auto',
+                background: 'color-mix(in srgb, var(--dsw-alias-label-primary) 32%, transparent)',
+                boxSizing: 'border-box',
+            };
+            // ★★ t50：卡片与预览的 `.modal-card` 逐条对应 ——
+            //   560px 宽（窄屏 maxWidth:100% 自适应）、白底（bg-layer-1）、细边框、
+            //   12px 圆角、**带阴影**（同样用 color-mix 从宿主 token 算，不写死颜色）。
+            const PANEL_OVERLAY_CARD_STYLE = {
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                minWidth: '0',
+                width: '560px',
+                maxWidth: '100%',
+                padding: '14px 16px 16px',
+                borderRadius: '12px',
+                border: '1px solid var(--dsw-alias-border-l2)',
+                background: 'var(--dsw-alias-bg-layer-1)',
+                boxShadow: '0 12px 32px color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent)',
+                boxSizing: 'border-box',
+            };
+            /**
+             * 叠层浮窗（**只有这一段**允许定位）。
+             *
+             * @param {object} options
+             * @param {boolean} options.open 开没开（false ⇒ 返回 null，一个节点都不渲染）
+             * @param {string} options.title 标题
+             * @param {string} options.overlay 哪个浮窗（plan / changes / recall，落 data-overlay）
+             * @param {string} options.pageRole 内容区的 data-role
+             * @param {() => void} options.onClose 关闭
+             * @param {any} options.children 内容
+             * @returns {any|null}
+             */
+            const panelOverlay = ({ open, title, overlay, pageRole, onClose, children }) => {
+                if (open !== true) return null;
+                return h('div', {
+                    'data-role': 'panel-overlay',
+                    'data-overlay': overlay,
+                    // ★ 无障碍：对话框语义 + 模态标记（预览里也是 role="dialog"）。
+                    role: 'dialog',
+                    'aria-modal': 'true',
+                    'aria-label': title,
+                    style: PANEL_OVERLAY_BACKDROP_STYLE,
+                    // ★ 点遮罩关闭（点卡片里面不关 —— 由卡片自己吞掉冒泡）。
+                    onClick: (event) => {
+                        if (event && event.target === event.currentTarget) onClose();
+                    },
+                },
+                    h('div', {
+                        'data-role': 'panel-overlay-card',
+                        style: PANEL_OVERLAY_CARD_STYLE,
+                        onClick: (event) => {
+                            if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+                        },
+                    },
+                        h('div', {
+                            'data-role': 'panel-overlay-head',
+                            style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: '0' },
+                        },
+                            h('h2', {
+                                'data-role': 'panel-overlay-title',
+                                style: { margin: 0, fontSize: '14px', fontWeight: '600', lineHeight: '20px', color: 'var(--dsw-alias-label-primary)' },
+                            }, title),
+                            h('button', {
+                                'data-role': 'panel-overlay-close',
+                                type: 'button',
+                                className: 'gb-focus',
+                                'aria-label': '关闭',
+                                onClick: onClose,
+                                style: { ...DEBT_SMALL_BUTTON_STYLE, marginLeft: 'auto' },
+                            }, '关闭')),
+                        // ★ 内容体自己带 data-role（pageRole 只做断言锚点，不再重复挂一层，
+                        //   否则同一个 data-role 会出现两个节点）。
+                        h('div', { 'data-role': 'panel-overlay-body', 'data-page': pageRole, style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' } },
+                            children)));
+            };
+            /* PANEL-OVERLAY:END */
+            const v5PlanBody = h('div', {
+                'data-role': 'goal-page-plan',
+                style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+            },
+                h('div', {
+                    'data-role': 'panel-plan-plan',
+                    style: { display: 'flex', flexDirection: 'column', gap: '4px' },
+                },
+                    h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '执行方案'),
+                    v5Plan === null
+                        ? h('div', { 'data-role': 'panel-plan-empty', style: { color: 'var(--dsw-alias-label-secondary)' } }, '这个目标还没有执行方案')
+                        : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                            h('div', { 'data-role': 'panel-plan-version' }, `方案 v${Number(v5Plan.version ?? 0)}`),
+                            // ★★ t43（t39 审查 F4）：预览的十段要与实现**逐段对得上** ——
+                            //   补「目标」「背景」两行，并把「范围」拆回预览的两行（允许范围 / 不许动）。
+                            h('div', { 'data-role': 'panel-plan-objective' }, `目标：${safeText(v5Plan.objective) || '（没写）'}`),
+                            h('div', { 'data-role': 'panel-plan-background' }, `背景：${safeText(v5Plan.background) || '（没写）'}`),
+                            h('div', { 'data-role': 'panel-plan-workitems' }, `工作项：${v5PlanWorkItems.length ? v5PlanWorkItems.map((one) => String(one?.title ?? one?.id ?? '')).join(' · ') : '（还没有）'}`),
+                            h('div', { 'data-role': 'panel-plan-scope-in' }, `允许范围：${v5PlanScope && Array.isArray(v5PlanScope.in) && v5PlanScope.in.length > 0 ? v5PlanScope.in.join('、') : '（空）'}`),
+                            h('div', { 'data-role': 'panel-plan-scope-out' }, `不许动：${v5PlanScope && Array.isArray(v5PlanScope.out) && v5PlanScope.out.length > 0 ? v5PlanScope.out.join('、') : '（空）'}`),
+                            h('div', { 'data-role': 'panel-plan-constraints' }, `关键约束：${v5PlanConstraints.length ? v5PlanConstraints.map((one) => String(one ?? '')).join('；') : '（无）'}`),
+                            h('div', { 'data-role': 'panel-plan-decisions' }, `已定方案：${v5PlanDecisions.length ? v5PlanDecisions.map((one) => String(one?.decision ?? one?.title ?? '')).join('；') : '（无）'}`),
+                            h('div', { 'data-role': 'panel-plan-changelog' }, `改动记录：${v5PlanChangelog.length ? String(v5PlanChangelog.length) + ' 条' : '（无）'}`))),
+                h('div', {
+                    'data-role': 'panel-plan-notes',
+                    style: { display: 'flex', flexDirection: 'column', gap: '4px' },
+                },
+                    h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '未完结事项'),
+                    v5Notes.length === 0
+                        ? h('div', { 'data-role': 'panel-plan-notes-empty', style: { color: 'var(--dsw-alias-label-secondary)' } }, '没有未结事项')
+                        : v5Notes.map((one) => h('div', {
+                            key: `plan-note-${one.id}`,
+                            'data-role': 'panel-plan-note',
+                            style: { display: 'flex', flexDirection: 'column', gap: '2px' },
+                        },
+                            // ★★ t43（t39 审查 F9）：**id 要显示出来**（[n01] …），状态翻成中文。
+                            h('span', {}, `${one.id === '' ? '' : `[${one.id}] `}${one.text}`),
+                            h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, `状态：${one.statusText}`)))),
+                h('div', {
+                    'data-role': 'panel-plan-next',
+                    style: { display: 'flex', flexDirection: 'column', gap: '2px' },
+                },
+                    h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '下一步'),
+                    h('div', {}, v5NextStep === '' ? '（没有下一步的读数）' : v5NextStep)),
+                execDocContent === ''
+                    ? null
+                    : h('div', {
+                        'data-role': 'panel-plan-execdoc',
+                        style: { display: 'flex', flexDirection: 'column', gap: '4px' },
+                    },
+                        h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '目标执行文档'),
+                        h('div', { style: { whiteSpace: 'pre-wrap' } }, execDocContent)));
+            const v5ChangesBody = h('div', {
+                'data-role': 'goal-page-changes',
+                style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+            },
+                h('div', {
+                    'data-role': 'panel-changes-body',
+                    style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+                },
+                    v5Changes.length === 0
+                        ? h('div', { 'data-role': 'panel-changes-empty', style: { color: 'var(--dsw-alias-label-secondary)' } }, '还没有变更记录')
+                        // ★★ t43（t39 审查 F5）：**直接用台账卡那份行**（visibleRows）——
+                        //   时间（timeShort）/ 修订号（revisionLabel）/ 来源（sourceLabel）/ 描述（why / what）。
+                        : v5Changes.map((one, index) => h('div', {
+                            key: `changes-${index}`,
+                            'data-role': 'panel-change-item',
+                            style: { display: 'flex', flexDirection: 'column', gap: '2px' },
+                        },
+                            h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, `${safeText(one?.timeShort)} · ${safeText(one?.revisionLabel)}${safeText(one?.sourceLabel) === '' ? '' : ` · ${safeText(one.sourceLabel)}`}`),
+                            h('span', {}, safeText(one?.why) === '' ? safeText(one?.reason) : safeText(one.why)),
+                            safeText(one?.what) === ''
+                                ? null
+                                : h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, safeText(one.what))))));
+            const v5RecallBody = h('div', {
+                'data-role': 'goal-page-recall',
+                style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
+            },
+                h('div', {
+                    'data-role': 'panel-recall-body',
+                    style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+                },
+                    v5RecallRows.length === 0
+                        ? h('div', { 'data-role': 'panel-recall-empty', style: { color: 'var(--dsw-alias-label-secondary)' } }, '还没有召回记录')
+                        // ★★ t43（t39 审查 F3）：**读服务端真字段**（cue / turn / text / at）。
+                        //   标题行 = 「线索… · 第 N 轮」；正文 = text；时间 = at。
+                        : v5RecallRows.map((one, index) => h('div', {
+                            key: `recall-${index}`,
+                            'data-role': 'panel-recall-item',
+                            style: { display: 'flex', flexDirection: 'column', gap: '2px' },
+                        },
+                            h('span', { style: { fontWeight: '500' } }, `线索「${one.cue === '' ? '（未记线索）' : one.cue}」${one.turn > 0 ? ` · 第 ${one.turn} 轮` : ''}`),
+                            h('span', {}, one.text === '' ? '（这条召回没有正文）' : one.text),
+                            h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, `${one.noteId === '' ? '' : `[${one.noteId}] `}${one.at > 0 ? formatEntryTimeShort(one.at) : ''}`)))));
+            // ★★ t43（用户拍板选①）：三个入口都是**真叠层浮窗**（role=dialog / 关闭 / 点遮罩关）。
+            //   ★ 默认**都收起**（docOverlay 为空 ⇒ panelOverlay 返回 null，一个节点都不渲染）。
+            const v5PlanModal = panelOverlay({
+                open: docOverlay === 'plan',
+                title: PANEL_PLAN_BUTTON_LABEL,
+                overlay: 'plan',
+                pageRole: 'goal-page-plan',
+                onClose: () => { setDocOverlay(null); },
+                children: v5PlanBody,
+            });
+            const v5ChangesModal = panelOverlay({
+                open: docOverlay === 'changes',
+                title: PANEL_CHANGES_MODAL_TITLE,
+                overlay: 'changes',
+                pageRole: 'goal-page-changes',
+                onClose: () => { setDocOverlay(null); },
+                children: v5ChangesBody,
+            });
+            const v5RecallModal = panelOverlay({
+                open: docOverlay === 'recall',
+                title: PANEL_RECALL_MODAL_TITLE,
+                overlay: 'recall',
+                pageRole: 'goal-page-recall',
+                onClose: () => { setDocOverlay(null); },
+                children: v5RecallBody,
+            });
+
             const dashboard = h('div', {
                 'data-role': 'panel-dashboard',
                 style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
@@ -13534,206 +14046,19 @@ export function createGoalPanel(React) {
                     //   「在目标追踪界面的进行中状态栏的左侧跟目标之前…按两个按钮…点击就可以打开这个文件」）。
                     //   ★ 位置：**顶栏最左边** —— 也就是「当前目标」文本**之前**、状态标签（进行中）**左侧**。
                     //   ★ 文档还没生成时**按钮置灰**并说清为什么（不许「点了没反应」）。
+                    // ★★ v5（0.5.0）/ t36：顶栏**只留「执行方案」和「设置」**——
+                    //   ① 「目标执行文档」与「执行方案」是同一件事 ⇒ 合并进执行方案浮窗；
+                    //   ② 「调整记录」与里程碑卡右侧的「改动记录」重复 ⇒ 那个才是台账的正式入口。
+                    //   （「设置」按钮在后面那一行，位置没动。）
                     h('button', {
-                        'data-role': 'panel-execdoc-btn',
+                        'data-role': 'panel-plan-btn',
                         type: 'button',
                         className: 'gb-focus',
-                        'aria-label': '打开目标执行文档',
-                        title: execDocExists ? '打开目标执行文档（全文）' : EXEC_DOC_MISSING_TITLE,
-                        disabled: !execDocExists,
-                        onClick: () => { setDocOverlay(docOverlay === 'execdoc' ? null : 'execdoc'); },
+                        'aria-label': '打开执行方案',
+                        title: '打开执行方案（方案 / 未完结事项 / 下一步）',
+                        onClick: () => { setDocOverlay(docOverlay === 'plan' ? null : 'plan'); },
                         style: { ...DEBT_SMALL_BUTTON_STYLE, fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE },
-                    }, EXEC_DOC_BUTTON_LABEL),
-                    h('button', {
-                        'data-role': 'panel-changelog-btn',
-                        type: 'button',
-                        className: 'gb-focus',
-                        'aria-label': '打开调整记录',
-                        title: '打开调整记录（改了哪些 / 为什么 / 变成什么样）',
-                        onClick: () => { setDocOverlay(docOverlay === 'changelog' ? null : 'changelog'); },
-                        style: { ...DEBT_SMALL_BUTTON_STYLE, fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE },
-                    }, CHANGELOG_BUTTON_LABEL),
-                    // ★★ 浮层（**面板内**展开 —— 本仓硬约束：全仓只有一处 sticky，不许新增定位；
-                    //   滚动一律靠 overflow + maxHeight）。
-                    //   ★ 它是顶栏的子节点，靠 flexWrap 自己换一行（`flex: 1 1 100%`）。
-                    docOverlay === 'execdoc'
-                        ? h('div', {
-                            'data-role': 'execdoc-overlay',
-                            style: {
-                                flex: '1 1 100%',
-                                minWidth: '0',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '8px',
-                                marginTop: '8px',
-                                padding: '10px 12px',
-                                border: '1px solid var(--dsw-alias-border-l2)',
-                                borderRadius: '10px',
-                                background: 'var(--dsw-alias-bg-module-platform)',
-                            },
-                        },
-                            h('div', {
-                                style: {
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '8px',
-                                    flexWrap: 'wrap',
-                                },
-                            },
-                                h('span', {
-                                    style: {
-                                        fontSize: '13px',
-                                        fontWeight: '500',
-                                        color: 'var(--dsw-alias-label-primary)',
-                                    },
-                                }, EXEC_DOC_BUTTON_LABEL),
-                                h('button', {
-                                    'data-role': 'execdoc-copy-path',
-                                    type: 'button',
-                                    className: 'gb-focus',
-                                    title: '复制这个文件的绝对路径',
-                                    onClick: () => { copyPathToClipboard(execDocPath); },
-                                    style: { ...DEBT_SMALL_BUTTON_STYLE },
-                                }, '复制路径'),
-                                h('button', {
-                                    'data-role': 'execdoc-close',
-                                    type: 'button',
-                                    className: 'gb-focus',
-                                    onClick: () => { setDocOverlay(null); },
-                                    style: { ...DEBT_SMALL_BUTTON_STYLE },
-                                }, '关闭'),
-                                copyHint !== ''
-                                    ? h('span', {
-                                        'data-role': 'execdoc-copy-hint',
-                                        style: {
-                                            fontSize: '11px',
-                                            lineHeight: '16px',
-                                            color: 'var(--dsw-alias-label-secondary)',
-                                        },
-                                    }, copyHint)
-                                    : null),
-                            // ★ 全文用 `<pre>` 保留换行；太长就**自己滚**（不许把面板撑爆）。
-                            h('pre', {
-                                'data-role': 'execdoc-content',
-                                style: {
-                                    margin: '0',
-                                    maxHeight: DOC_OVERLAY_MAX_HEIGHT,
-                                    overflowY: 'auto',
-                                    overflowX: 'auto',
-                                    whiteSpace: 'pre-wrap',
-                                    wordBreak: 'break-word',
-                                    fontSize: '12px',
-                                    lineHeight: '18px',
-                                    color: 'var(--dsw-alias-label-primary)',
-                                },
-                            }, execDocContent !== '' ? execDocContent : '（这个目标执行文档是空的）'))
-                        : null,
-                    // ★★ 「调整记录」浮层：按「改了什么 / 为什么 / 变成什么样」三列显示**台账条目**。
-                    //   ★ **与台账栏同一数据源**（`visibleRows` —— 台账那一栏就是它），
-                    //     面板不许自己再算一套（用户口径：「维护一个数据源就可以了」）。
-                    docOverlay === 'changelog'
-                        ? h('div', {
-                            'data-role': 'changelog-overlay',
-                            style: {
-                                flex: '1 1 100%',
-                                minWidth: '0',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '8px',
-                                marginTop: '8px',
-                                padding: '10px 12px',
-                                border: '1px solid var(--dsw-alias-border-l2)',
-                                borderRadius: '10px',
-                                background: 'var(--dsw-alias-bg-module-platform)',
-                            },
-                        },
-                            h('div', {
-                                style: {
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '8px',
-                                    flexWrap: 'wrap',
-                                },
-                            },
-                                h('span', {
-                                    style: {
-                                        fontSize: '13px',
-                                        fontWeight: '500',
-                                        color: 'var(--dsw-alias-label-primary)',
-                                    },
-                                }, CHANGELOG_BUTTON_LABEL),
-                                h('button', {
-                                    'data-role': 'changelog-close',
-                                    type: 'button',
-                                    className: 'gb-focus',
-                                    onClick: () => { setDocOverlay(null); },
-                                    style: { ...DEBT_SMALL_BUTTON_STYLE },
-                                }, '关闭')),
-                            h('div', {
-                                'data-role': 'changelog-table',
-                                style: {
-                                    maxHeight: DOC_OVERLAY_MAX_HEIGHT,
-                                    overflowY: 'auto',
-                                    overflowX: 'auto',
-                                },
-                            },
-                                visibleRows.length === 0
-                                    ? h('div', {
-                                        style: {
-                                            fontSize: '12px',
-                                            lineHeight: '18px',
-                                            color: 'var(--dsw-alias-label-tertiary)',
-                                        },
-                                    }, '还没有调整记录')
-                                    : h('div', {
-                                        style: {
-                                            display: 'grid',
-                                            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)',
-                                            gap: '0',
-                                            minWidth: '480px',
-                                        },
-                                    },
-                                        // 表头（三列的名字）。
-                                        h('div', { style: { ...DASHBOARD_GROUP_TITLE_STYLE, padding: '4px 6px' } }, '改了什么'),
-                                        h('div', { style: { ...DASHBOARD_GROUP_TITLE_STYLE, padding: '4px 6px' } }, '为什么'),
-                                        h('div', { style: { ...DASHBOARD_GROUP_TITLE_STYLE, padding: '4px 6px' } }, '变成什么样'),
-                                        // 台账条目（**同一个数据源**：台账栏的 `visibleRows`）。
-                                        ...visibleRows.flatMap((row) => [
-                                            h('div', {
-                                                'data-role': 'changelog-row-what',
-                                                style: {
-                                                    padding: '4px 6px',
-                                                    fontSize: '12px',
-                                                    lineHeight: '18px',
-                                                    borderTop: '1px solid var(--dsw-alias-border-l1)',
-                                                    color: 'var(--dsw-alias-label-secondary)',
-                                                    overflowWrap: 'anywhere',
-                                                },
-                                            }, `${row.time} · ${row.revisionLabel}${row.badge !== '' ? ` · ${row.badge}` : ''}`),
-                                            h('div', {
-                                                'data-role': 'changelog-row-why',
-                                                style: {
-                                                    padding: '4px 6px',
-                                                    fontSize: '12px',
-                                                    lineHeight: '18px',
-                                                    borderTop: '1px solid var(--dsw-alias-border-l1)',
-                                                    color: 'var(--dsw-alias-label-primary)',
-                                                    overflowWrap: 'anywhere',
-                                                },
-                                            }, row.why !== '' ? row.why : '（未记录）'),
-                                            h('div', {
-                                                'data-role': 'changelog-row-what-became',
-                                                style: {
-                                                    padding: '4px 6px',
-                                                    fontSize: '12px',
-                                                    lineHeight: '18px',
-                                                    borderTop: '1px solid var(--dsw-alias-border-l1)',
-                                                    color: 'var(--dsw-alias-label-primary)',
-                                                    overflowWrap: 'anywhere',
-                                                },
-                                            }, row.what !== '' ? row.what : '（未记录）'),
-                                        ]))))
-                        : null,
+                    }, PANEL_PLAN_BUTTON_LABEL),
 
                     // 目标一句话（★ 2026-11-25 task-25 第 5 条：**不截断**，不够长就换行；
                     //   前面加「当前目标：」前缀标签，同一行）。
@@ -13845,7 +14170,22 @@ export function createGoalPanel(React) {
                         className: 'gb-card',
                         style: cardStyle,
                     },
-                        h('h3', { 'data-role': 'panel-col-next-title', style: cardTitleStyle }, '目标里程碑详情'),
+                        h('div', {
+                            style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+                        },
+                            h('h3', { 'data-role': 'panel-col-next-title', style: cardTitleStyle }, '目标里程碑详情'),
+                            // ★★ t43（t39 审查 F7）：**与预览对齐** —— 预览里「改动记录」挂的是
+                            //   **目标里程碑详情卡的标题**（addTitleLink(nextTitle, '改动记录')），
+                            //   不是台账卡的标题。点开是「改动记录」那一页（不折叠台账卡）。
+                            h('button', {
+                                'data-role': 'panel-changes-btn',
+                                type: 'button',
+                                className: 'gb-focus',
+                                'aria-label': '打开改动记录',
+                                title: '打开改动记录（改了哪些 / 为什么 / 变成什么样）',
+                                onClick: () => { setDocOverlay(docOverlay === 'changes' ? null : 'changes'); },
+                                style: { ...DEBT_SMALL_BUTTON_STYLE },
+                            }, PANEL_CHANGES_MODAL_TITLE)),
                         // ★ 契约卡（目标原文 + 里程碑 + 勾选状态）搬到这里了
                         //   （用户原话：「那个目标契约界面…挪到仪表盘…就叫目标里程碑详情」）。
                         //   ★ data-role 不变（还是 contract-card）—— 它的测试还能用。
@@ -13877,7 +14217,20 @@ export function createGoalPanel(React) {
                         className: 'gb-card',
                         style: cardStyle,
                     },
-                        h('h3', { 'data-role': 'panel-col-debts-title', style: cardTitleStyle }, DASHBOARD_PENDING_TITLE),
+                        h('div', {
+                            style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+                        },
+                            h('h3', { 'data-role': 'panel-col-debts-title', style: cardTitleStyle }, DASHBOARD_PENDING_TITLE),
+                            // ★★ v5（0.5.0）/ t36：「召回记录」**开浮窗**（默认收起 —— 不点开就一条都不渲染）。
+                            h('button', {
+                                'data-role': 'panel-recall-btn',
+                                type: 'button',
+                                className: 'gb-focus',
+                                'aria-label': '打开召回记录',
+                                title: '打开召回记录（按线索唤回过哪些事）',
+                                onClick: () => { setDocOverlay(docOverlay === 'recall' ? null : 'recall'); },
+                                style: { ...DEBT_SMALL_BUTTON_STYLE },
+                            }, PANEL_RECALL_MODAL_TITLE)),
                         // ★★ 队列展示区：有**没销掉的记录**时必须一眼看见
                         //   （用户原话：「队列里销不掉的记录，用户在界面上看不见」）。
                         //   ★ **用展开数组而不是三元**：没有失败记录时这一列的 children
@@ -13901,7 +14254,9 @@ export function createGoalPanel(React) {
                         ...(dashboardDeviations.length === 0
                             ? []
                             : [h(DeviationList, { deviations: dashboardDeviations })]),
-                        dashboardPending.length === 0 && dashboardAnomalyRows.length === 0
+                        // ★★ t43：**note（备忘）也是这一列的内容** —— 空态判据必须把它算进去，
+                        //   否则「只有备忘」时这一列显示「暂时没有」、note 一行都渲染不出来。
+                        dashboardPending.length === 0 && dashboardAnomalyRows.length === 0 && v5Notes.length === 0
                             ? h('div', { 'data-role': 'panel-debts-empty', style: noteStyle }, '暂时没有')
                             // ★★ 2026-11-26：第 2 列**全量渲染**，但套**自己的滚动容器** ——
                             //   「一条都不砍」+「卡片不被撑爆」两件事同时成立（跟台账那一栏一套做法）。
@@ -13957,6 +14312,21 @@ export function createGoalPanel(React) {
                                             style: DEBT_TABLE_SUBTEXT,
                                         }, one.sourceLabel)
                                         : null)),
+                                // ★★ t43（t39 审查 F2）：**note（备忘）也进这一列** ——
+                                //   与欠账 / 待定**同列**、不新增第四张卡；标签「备忘 · 未结」，
+                                //   带线索 / 已召回次数 / 来源；正文前面显示 [n01] 那种 id。
+                                ...v5Notes.map((one) => h('div', {
+                                    key: `dash-pending-note-${one.id}`,
+                                    'data-role': 'panel-note-item',
+                                    'data-kind': 'note',
+                                    style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
+                                },
+                                    h('span', { 'data-role': 'panel-note-label', style: DASHBOARD_QUEUE_TAG_STYLE }, '备忘 · 未结'),
+                                    h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, `${one.id === '' ? '' : `[${one.id}] `}${one.text}`),
+                                    h('span', { 'data-role': 'panel-note-cue', style: DEBT_TABLE_SUBTEXT }, `线索：${one.cueText === '' ? '（未记线索）' : one.cueText}${one.surfacedCount > 0 ? ` · 已召回 ${one.surfacedCount} 次` : ' · 还没召回过'}`),
+                                    one.source === ''
+                                        ? null
+                                        : h('span', { 'data-role': 'panel-note-source', style: DEBT_TABLE_SUBTEXT }, `来源：${one.source}`))),
                                 // ② 异常提醒组的小标题（**在下**）+ 每条提醒 + 一句「纯提醒」小字。
                                 dashboardAnomalyRows.length === 0
                                     ? null
@@ -13986,7 +14356,7 @@ export function createGoalPanel(React) {
                         // ★★ 2026-11-25 用户口径：这栏改名叫「目标和里程碑变更台账」，
                         //   并且**只记目标内容的变更**（过滤已由 LEDGER_VISIBLE_KINDS 收紧）。
                         //   原话：「最近做什么改成目标和里程碑变更台账，并且只记录目标和里程碑的变化，其他的不记录。」
-                        h('h3', { 'data-role': 'panel-col-recent-title', style: cardTitleStyle }, '目标和里程碑变更台账'),
+                        h('h3', { 'data-role': 'panel-col-recent-title', style: cardTitleStyle }, PANEL_CHANGE_LEDGER_CARD_TITLE),
                         // ★ 台账筛选按钮：三个档（全部 / 仅主代理 / 仅子代理），紧跟在标题下面。
                         //   ★ 档位来自 LEDGER_FILTERS 常量；点击只改显示，不重新取数。
                         h('div', {
@@ -14110,7 +14480,36 @@ export function createGoalPanel(React) {
                 // ★★ t56：设置页**第四张卡「检测器」**——
                 //   **只有用户能关**（没有自动切换路径）：读一次当前模式（GET 那条路由），
                 //   用户点了才 POST 写模式；写失败显示**中文原因**，模式保持原样。
-                h(SentinelModeCard, { sessionId: state?.sessionId ?? '' }));
+                h(SentinelModeCard, { sessionId: state?.sessionId ?? '' }),
+                // ★★ v5（0.5.0）/ t37：设置页**新增两张全宽卡**（插话开关 / 安全拦截）。
+                //   ★ 位置：现有三张卡（抽取模型 / 轮次控制 / 检测器）**之后** ——
+                //     样稿（docs/ui-preview/v5-preview.html）就是「现有设置在前、新开关在后」。
+                //   ★ 这两张卡**各有自己的「保存」**：保存只写这张卡里的那几类
+                //     （走现有那条按类开关的写回通道：POST injection-toggles）。
+                settingsOpen
+                    ? renderInjectionToggleCards({
+                        h,
+                        toggles: state?.injectionToggles ?? null,
+                        draft: toggleDraft,
+                        onToggle: setInjectionToggle,
+                        onSave: saveInjectionToggles,
+                        busy: toggleBusy,
+                        texts: toggleTexts,
+                    })
+                    : null,
+                // ★★ t45（t40 审查 F3）：设置页**底部**补上样稿里那一句（≤80 字，不是噪音）——
+                //   「检测器只有你能关，模型侧没有开关」。检测器卡里也有一句（同一件事，
+                //   样稿就是两处都有）⇒ 用户滚到底也能看到同一句口径。
+                settingsOpen
+                    ? h('div', {
+                        'data-role': 'settings-detector-note',
+                        style: {
+                            fontSize: '11px',
+                            lineHeight: '16px',
+                            color: 'var(--dsw-alias-label-tertiary)',
+                        },
+                    }, SETTINGS_DETECTOR_NOTE)
+                    : null);
             return h('div', {
                 className: 'gb-page',
                 'data-role': 'goal-page-root',
@@ -14211,6 +14610,11 @@ export function createGoalPanel(React) {
                         //   ★ 面板里**不再渲染**这张卡（判据与文案一个字没改：判据仍是
                         //     `onboarding.shouldShow` + 本地「已看过」标记）。
                         dashboard,
+                        // ★★ v5（0.5.0）/ t36 + t43：三个**叠层浮窗**（执行方案 / 改动记录 / 召回记录）。
+                        //   ★ 挂在仪表盘之后（DOM 里在后 ⇒ 盖在上面），默认**都收起**。
+                        v5PlanModal,
+                        v5ChangesModal,
+                        v5RecallModal,
                         h(GoalTabs, null,
                             h('div', {
                                 'data-role': 'goal-page-contract',
@@ -14435,389 +14839,290 @@ export const REJECT_WHY_BY_CATEGORY = Object.freeze({
  */
 export const REJECT_NEXT_STEPS_BY_CATEGORY = Object.freeze({
     "env": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "先把环境修好，再用同一条命令跑通后重新交证据",
-        ], {
+        Object.freeze({
             id: "fix-env",
             action: "补证",
             label: "先把环境修好，再用同一条命令跑通后重新交证据",
             tool: "ops_bash",
             params: "command: \"<同一条命令>\"（先用 pwd 确认工作目录）；修好依赖后把命令原文与退出码一起交上来",
             detail: "环境类失败不算「活没干」，也不该占补证次数。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-env",
             action: "改措辞",
             label: "把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: "标准与环境耦合时，先把标准说清在什么条件下成立。",
-        })),
-        Object.freeze(Object.assign([
-            "偏差流程",
-            "环境长期不可用 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-        ], {
+        }),
+        Object.freeze({
             id: "deviation-env",
             action: "偏差流程",
             label: "环境长期不可用 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；reason 写「环境不可用 + 补偿证据 + 到期复审时间」",
             detail: "偏差单是正式出口，不是偷偷放过。",
-        })),
+        }),
     ]),
     "brittle-evidence": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）",
-        ], {
+        Object.freeze({
             id: "file-evidence",
             action: "补证",
             label: "换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）",
-            tool: "goal_item",
-            params: "action: 'accept'；index: <第几条>；milestone: <里程碑 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]",
+            tool: "goal_milestone",
+            params: "action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]（这条验收条目声明了判据就不用再交证据）",
             detail: "命令写得脆（引号/路径/权限）时，文件证据最稳。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把这条验收改写成一条命令就能证明的（写清工作目录与参数）",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-brittle",
             action: "改措辞",
             label: "把这条验收改写成一条命令就能证明的（写清工作目录与参数）",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: "标准说得越具体，证据越不容易写脆。",
-        })),
-        Object.freeze(Object.assign([
-            "弃",
-            "确认这条不值得再试 → 经用户点头后从验收里去掉",
-        ], {
+        }),
+        Object.freeze({
             id: "waive-brittle",
             action: "弃",
             label: "确认这条不值得再试 → 经用户点头后从验收里去掉",
-            tool: "goal_contract",
-            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么不再试",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；从 milestones 里去掉这一条（需要用户点头）；reason 写清为什么不再试",
             detail: "弃是正式出路之一，不是偷偷放过。",
-        })),
+        }),
     ]),
     "evidence-mismatch": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "换一类能**直接证明结论**的证据（别交过程、交结论）",
-        ], {
+        Object.freeze({
             id: "direct-evidence",
             action: "补证",
             label: "换一类能**直接证明结论**的证据（别交过程、交结论）",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；evidence: [{kind:'command', command:'<一条直接断言结论的命令>'}] 或 {kind:'file', path, expectContains}",
             detail: "命令跑通了却不被认，多半是证据给的是过程、验收问的是结论。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把验收改写成这条证据能直接证明的行为",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-mismatch",
             action: "改措辞",
             label: "把验收改写成这条证据能直接证明的行为",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: "「写结论」还是「写行为」，差别就在这一句。",
-        })),
-        Object.freeze(Object.assign([
-            "偏差流程",
-            "同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-        ], {
+        }),
+        Object.freeze({
             id: "deviation-mismatch",
             action: "偏差流程",
             label: "同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；reason 写「标准与证据不对应 + 补偿证据 + 到期复审时间」",
             detail: "连续撞墙说明标准写错了，得正式改，不是硬扛。",
-        })),
+        }),
     ]),
     "compound": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "先给其中一件事单独交一条证据（每件事一条命令）",
-        ], {
+        Object.freeze({
             id: "split-evidence",
             action: "补证",
             label: "先给其中一件事单独交一条证据（每件事一条命令）",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；index: <第几条>；milestone: <拆出来的那条里程碑 id>；evidence: [{kind:'command', command:'<只证明其中一件事的命令>'}]",
             detail: "一条验收塞多件事时，证据永远对不上号 —— 先拆。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把这条验收拆成多条里程碑：每条只写一个可观察行为",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-compound",
             action: "改措辞",
             label: "把这条验收拆成多条里程碑：每条只写一个可观察行为",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里把这一条拆成 milestones: [{id:'m1', title:'…'}, {id:'m2', title:'…'}]",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]",
             detail: "拆条是 §15.4 对复合验收的标准改法。",
-        })),
-        Object.freeze(Object.assign([
-            "弃",
-            "其中一件事决定不做 → 经用户点头后把那一半去掉",
-        ], {
+        }),
+        Object.freeze({
             id: "waive-compound",
             action: "弃",
             label: "其中一件事决定不做 → 经用户点头后把那一半去掉",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；acceptance 里删掉不做的那一半（需要用户点头）；reason 写清为什么不做",
             detail: "只做一半也要说清，不能含混过去。",
-        })),
+        }),
     ]),
     "implementation-detail": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "换成能观察到行为的证据（用户/系统看得到什么变了）",
-        ], {
+        Object.freeze({
             id: "observable-evidence",
             action: "补证",
             label: "换成能观察到行为的证据（用户/系统看得到什么变了）",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能看出行为变化的命令>'}] 或 {kind:'file', path, expectContains}",
             detail: "实现细节（flag、变量、行数）不是可观察行为，证据再准也证明不了它。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把实现词换成可观察行为：写「做完之后能看到什么变了」",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-impl",
             action: "改措辞",
             label: "把实现词换成可观察行为：写「做完之后能看到什么变了」",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；acceptance 里把里程碑 title 改写成可观察行为（用户/系统看得到什么变了）",
             detail: "「flag 是 false」→「执行 X 之后界面上不再出现 Y」。",
-        })),
-        Object.freeze(Object.assign([
-            "弃",
-            "这条标准没法被证明 → 经用户点头后从验收里去掉",
-        ], {
+        }),
+        Object.freeze({
             id: "waive-impl",
             action: "弃",
             label: "这条标准没法被证明 → 经用户点头后从验收里去掉",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
             detail: "写不出可观察行为的标准，留着只会一直卡住。",
-        })),
+        }),
     ]),
     "unprovable": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "换成可量化的判据：给出前后两个数字或一个明确的通过条件",
-        ], {
+        Object.freeze({
             id: "quantify-evidence",
             action: "补证",
             label: "换成可量化的判据：给出前后两个数字或一个明确的通过条件",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能读出数字的命令>'}]",
             detail: "「更好」没法证，「从 1200ms 降到 800ms」能证。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把「更好/更稳」换成带数字门槛的可证判据",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-unprovable",
             action: "改措辞",
             label: "把「更好/更稳」换成带数字门槛的可证判据",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；acceptance 里把标题换成带数字门槛的判据（例如「同样输入下 P95 从 1200ms 降到 800ms」）",
             detail: "不可证的描述写进验收，二审会一直判不够。",
-        })),
-        Object.freeze(Object.assign([
-            "偏差流程",
-            "标准本身不可证 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-        ], {
+        }),
+        Object.freeze({
             id: "deviation-unprovable",
             action: "偏差流程",
             label: "标准本身不可证 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；reason 写「标准不可证 + 补偿证据 + 到期复审时间」",
             detail: "标准不可证不是模型的错，得正式改标准。",
-        })),
+        }),
     ]),
     "real-failure": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "把活做完再跑一次同一条命令，把真实输出与退出码重新交上来",
-        ], {
+        Object.freeze({
             id: "rerun-real",
             action: "补证",
             label: "把活做完再跑一次同一条命令，把真实输出与退出码重新交上来",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；evidence: [{kind:'command', command:'<同一条命令>'}]（这次要先真的跑通）",
             detail: "这次拒绝算模型的：证据证明事情还没做成。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "若验收标准本身写错了 → 改写成能证明的标准",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-real",
             action: "改措辞",
             label: "若验收标准本身写错了 → 改写成能证明的标准",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: "标准确实写错时才走这条；活没做完就别改标准。",
-        })),
-        Object.freeze(Object.assign([
-            "弃",
-            "确认这条本轮不做 → 经用户点头后从验收里去掉",
-        ], {
+        }),
+        Object.freeze({
             id: "waive-real",
             action: "弃",
             label: "确认这条本轮不做 → 经用户点头后从验收里去掉",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么这轮不做",
             detail: "弃是正式出路之一，但要先跟用户说清。",
-        })),
+        }),
     ]),
     "reviewer-down": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "等验收员恢复后把同一份证据重新提交一次",
-        ], {
+        Object.freeze({
             id: "retry-review",
             action: "补证",
             label: "等验收员恢复后把同一份证据重新提交一次",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；evidence: [<原来那份证据>]（二审恢复后重交，别换内容）",
             detail: "验收员挂掉/超时**不算**这次失败，不该占补证次数。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把验收写得更可证，少依赖二审的主观判断",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-reviewer",
             action: "改措辞",
             label: "把验收写得更可证，少依赖二审的主观判断",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: "证据越硬，越不依赖「模型判不判得够」。",
-        })),
-        Object.freeze(Object.assign([
-            "偏差流程",
-            "长期没有验收员 → 走正式偏差单，改由人审",
-        ], {
+        }),
+        Object.freeze({
             id: "deviation-reviewer",
             action: "偏差流程",
             label: "长期没有验收员 → 走正式偏差单，改由人审",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；reason 写「验收员不可用 + 改由人审 + 到期复审时间」",
             detail: "缺评审员时，人审是正式出口。",
-        })),
+        }),
     ]),
     "repeat-evidence": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "交一条**新**证据：换命令、换参数或换证据类型",
-        ], {
+        Object.freeze({
             id: "new-evidence",
             action: "补证",
             label: "交一条**新**证据：换命令、换参数或换证据类型",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；evidence: [{kind:'command', command:'<与上次不同的命令>'}] 或 {kind:'file', path, expectContains}",
             detail: "原样重交同一条证据，等于没交 —— 这次拒绝算模型的。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把验收改写成能直接断言的一条（少绕弯）",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-repeat",
             action: "改措辞",
             label: "把验收改写成能直接断言的一条（少绕弯）",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: "绕来绕去的标准，最容易逼出重复证据。",
-        })),
-        Object.freeze(Object.assign([
-            "偏差流程",
-            "同一处连续撞墙 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-        ], {
+        }),
+        Object.freeze({
             id: "deviation-repeat",
             action: "偏差流程",
             label: "同一处连续撞墙 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；reason 写「反复交不上 + 补偿证据 + 到期复审时间」",
             detail: "反复撞墙多半是标准写错了，得正式改。",
-        })),
+        }),
     ]),
     "acceptance-replaced": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "按新的验收措辞重新交一份能证明的证据",
-        ], {
+        Object.freeze({
             id: "reaccept-replaced",
             action: "补证",
             label: "按新的验收措辞重新交一份能证明的证据",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；index: <第几条>；evidence: [{kind:'command', command:'<证明新措辞的命令>'}]",
             detail: "验收被改过之后，旧证据证明不了新标准 —— 重新交。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "确认新措辞就是你要的 → 用新措辞重新声明这条",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-replaced",
             action: "改措辞",
             label: "确认新措辞就是你要的 → 用新措辞重新声明这条",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；acceptance 里写清新措辞（每条只写一个可观察行为）",
             detail: "改措辞要留痕，旧的别悄悄丢掉。",
-        })),
-        Object.freeze(Object.assign([
-            "弃",
-            "旧的这条已经作废 → 经用户点头后把旧记录留在账本里、不再追",
-        ], {
+        }),
+        Object.freeze({
             id: "waive-replaced",
             action: "弃",
             label: "旧的这条已经作废 → 经用户点头后把旧记录留在账本里、不再追",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；reason 写清「验收已整段替换，旧的这条不再追」",
             detail: "作废不等于删除：留痕、可恢复。",
-        })),
+        }),
     ]),
     "unknown": Object.freeze([
-        Object.freeze(Object.assign([
-            "补证",
-            "补齐读数再交一次：命令原文 + 真实输出 + 退出码",
-        ], {
+        Object.freeze({
             id: "complete-reading",
             action: "补证",
             label: "补齐读数再交一次：命令原文 + 真实输出 + 退出码",
-            tool: "goal_item",
+            tool: "goal_milestone",
             params: "action: 'accept'；evidence: [{kind:'command', command:'<命令原文>'}]（宿主会跑出真实退出码与输出）",
             detail: "没有可判定的读数时，不许把这次拒绝算成任何一类。",
-        })),
-        Object.freeze(Object.assign([
-            "改措辞",
-            "把验收写得更可证（一条只写一个可观察行为）",
-        ], {
+        }),
+        Object.freeze({
             id: "rewrite-unknown",
             action: "改措辞",
             label: "把验收写得更可证（一条只写一个可观察行为）",
-            tool: "goal_contract",
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: "goal_lifecycle",
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: "读不出读数，往往是因为标准说得太含糊。",
-        })),
-        Object.freeze(Object.assign([
-            "弃",
-            "这条判不了 → 经用户点头后从验收里去掉",
-        ], {
+        }),
+        Object.freeze({
             id: "waive-unknown",
             action: "弃",
             label: "这条判不了 → 经用户点头后从验收里去掉",
-            tool: "goal_contract",
+            tool: "goal_lifecycle",
             params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
             detail: "判不了的条目留着只会一直卡住。",
-        })),
+        }),
     ]),
 });
 
@@ -15225,6 +15530,17 @@ export function createSentinelModeCard(React) {
                         cursor: busy ? 'default' : 'pointer',
                     },
                 }, described.mode === 'active' ? '切到老判定' : '切到新判定')),
+            // ★★ v5（0.5.0）/ t37：检测器这张卡**只说明「只有你能关」**——
+            //   轮次控制 / 自动续跑 / 空转拦截是**用户**的开关，**模型侧没有开关**。
+            //   ★ 这里**不许**出现任何勾选框（模型能拨的开关一个都不许有）。
+            h('div', {
+                'data-role': 'sentinel-card-note',
+                style: {
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                    color: 'var(--dsw-alias-label-tertiary)',
+                },
+            }, '轮次控制 / 自动续跑 / 空转拦截：只有你能关，模型侧没有开关。'),
             error === ''
                 ? null
                 : h('div', {
@@ -15233,6 +15549,365 @@ export function createSentinelModeCard(React) {
                 }, error));
     }
     return SentinelModeCard;
+}
+
+/* ── v5（0.5.0）/ t37：设置页的两张开关卡（插话开关 / 安全拦截） ───────────────── */
+
+/**
+ * 按类开关的**写回路由**（客户端这一份）。
+ *
+ * ★ 服务端那一份在 `src/state-route.js`（`INJECTION_TOGGLES_ROUTE_PATH`，**带**前导斜杠）。
+ *   客户端这份**不带**前导斜杠 —— 跟同文件其它路由一个写法（面板可能挂在 `dsh-app://app/` 下，
+ *   相对路径才不会被解析到自定义协议外面去）。
+ *
+ * @type {string}
+ */
+export const INJECTION_TOGGLES_ROUTE_PATH = 'api/dsh-goal-contract/injection-toggles';
+
+/**
+ * 按类开关的**类名清单**（客户端这一份）。
+ *
+ * ★ 与服务端 `src/rules.js` 的 `INJECTION_TOGGLE_CLASSES` **逐字相同** ——
+ *   客户端产物是普通脚本（不能 import 仓内文件），所以这里照抄一份；
+ *   `test/client-settings-toggles.test.mjs` 有一条守卫钉住「两份逐字相同」（漂了就红）。
+ * ★ 清单里的每一类都**真的接在生产注入点上**（不许出现死开关）。
+ *
+ * @type {ReadonlyArray<string>}
+ */
+export const INJECTION_TOGGLE_KEYS = Object.freeze([
+    'repeat-correction',
+    'repeat-soft',
+    'idle-guard',
+    'round-control',
+    'subagent-interrupt',
+    'session-status-line',
+    'recall',
+    'closing-list',
+    'detector-notice',
+    'unhandled-message',
+    'task-notice',
+    'pending-question',
+]);
+
+/**
+ * 设置页那两张开关卡的**内容清单**（事件类 / 安全提醒类）。
+ *
+ * ★ 口径（施工总纲 §5.5 + 用户已批准的 v5-preview 样稿）：
+ *   · **插话开关（事件类）** —— 管「机器什么时候会往对话里插话」；
+ *     关掉只是少插话，**不影响判定**。
+ *   · **安全提醒（这两项只影响提醒）** —— 按类开关**只管注入（提醒）**：
+ *     真门点是 `src/index.js` 里那几处 `className: 'idle-guard'` / `'round-control'`
+ *     （**都在 `injectWithAudit` 上**）；**判定与停轮不查开关**
+ *     （`disarmNativeGoal` 那两处不查）⇒ 关掉只是**少那句提醒**，
+ *     **卡住照样会被拦下来**。
+ *     ★ 所以这里**不许**写「关掉就没有拦截」「关掉后卡住不再自动拦」这类**假话**
+ *     （t40 审查 F1：那句与同一张卡里另一句互斥）—— 一张卡里只留**一句**真话。
+ * ★ 每一类一个开关、**独立管**（关掉哪一类就只少哪一类）。
+ * ★ 页面上**只出现人话名**（代码类名只在注入审计那一页的小字里出现）。
+ * ★ ★★ **开关表里的每一类都要出现在这两张卡上**（总纲 §5.5「设置页给每一类一个开关」）：
+ *   少一类 ⇒ 审计日志里那一类用户就关不掉。
+ *
+ * @type {ReadonlyArray<{id: string, title: string, note: string, footNote?: string, rows: ReadonlyArray<{key: string, label: string, hint: string}>}>}
+ */
+export const INJECTION_TOGGLE_CARDS = Object.freeze([
+    Object.freeze({
+        id: 'event',
+        title: '插话开关（事件类）',
+        note: '管的是「机器什么时候会往对话里插话」。关掉只是少插话，不影响判定；每一类独立管。这些开关只有你能改，模型侧没有开关。',
+        rows: Object.freeze([
+            Object.freeze({
+                key: 'session-status-line',
+                label: '会话开始状态行',
+                hint: '开会话时插一行：目标、进度、下一步。关掉就没有那一行。',
+            }),
+            Object.freeze({
+                key: 'recall',
+                label: '备忘召回',
+                hint: '说到关键词时把相关备忘带出来。关掉就不再带（收尾清单不受它影响）。',
+            }),
+            Object.freeze({
+                key: 'closing-list',
+                label: '收尾清单',
+                hint: '收尾时列一遍清单和没销的备忘。关掉就没有那一段。',
+            }),
+            Object.freeze({
+                key: 'repeat-correction',
+                label: '文本重复纠偏（提醒）',
+                hint: '同一段话重复时提醒一次。关掉只是不提醒；「强制打断」里的检测照旧按它自己的次数走。',
+            }),
+            Object.freeze({
+                key: 'repeat-soft',
+                label: '文本重复软提醒',
+                hint: '重复但还不算严重时轻提醒一句。关掉就没有这一句。',
+            }),
+            Object.freeze({
+                key: 'subagent-interrupt',
+                label: '子代理被打断提示',
+                hint: '子代理被打断时告诉你一声。关掉就不告诉你。',
+            }),
+            Object.freeze({
+                key: 'unhandled-message',
+                label: '未处理消息提醒',
+                hint: '你这一轮没处理用户说的话时提醒你。关掉就不提醒。',
+            }),
+            Object.freeze({
+                key: 'detector-notice',
+                label: '检测器提醒',
+                hint: '检测器发现空转之类的情况时提醒你。关掉就不提醒。',
+            }),
+            Object.freeze({
+                key: 'task-notice',
+                label: '任务通知',
+                hint: '写锁释放等任务状态变化的通知。关掉就不通知。',
+            }),
+            Object.freeze({
+                key: 'pending-question',
+                label: '待答问题陪伴提醒',
+                hint: '有挂起的问题等你回答时提醒你。关掉就不提醒。',
+            }),
+        ]),
+    }),
+    Object.freeze({
+        id: 'safety',
+        // ★★★ t45（t40 审查 F1/F2 返修）：标题与说明改成**与实际两行一致**的真话。
+        //   真门点（src/index.js）：`className: 'idle-guard'` / `'round-control'`
+        //   **只在 `injectWithAudit` 里**（注入点）；`disarmNativeGoal` 那两处**不查开关**
+        //   ⇒ 这两个开关**只管提醒**，管不了「拦不拦」「停不停」。
+        //   ★ 所以标题**不叫「安全拦截」**（那会让人以为关掉就没人拦了），
+        //   说明里也**不许**再出现「关掉就没有的那份保护」这句假话。
+        title: '安全提醒（这两项只影响提醒）',
+        note: '这两项只管「要不要提醒」：关掉只是少那句提醒，判定与停轮照旧 —— 卡住照样会被拦下来。',
+        rows: Object.freeze([
+            Object.freeze({
+                key: 'idle-guard',
+                label: '空转暂停提示',
+                hint: '关掉只是不再提醒；空转的判定与停轮照旧，卡住照样会被拦下来。',
+            }),
+            Object.freeze({
+                key: 'round-control',
+                label: '轮次控制提醒',
+                hint: '关掉只是不再提醒；轮次控制的判定照旧。',
+            }),
+        ]),
+        // ★ 那三道硬闸（路径越界拦截 / 危险命令拦截 / 契约闸）**不是注入**，
+        //   也不在按类开关那张表里 ⇒ **不给它们做假开关**（总纲：给不存在的类别一个开关是骗人）。
+        //   这里只把名字写清楚，让用户知道「这三道闸不归上面这两项管」。
+        footNote: '路径越界拦截 / 危险命令拦截 / 契约闸：固定闸，不提供开关（模型侧也没有开关）—— 不归上面这两项管。',
+    }),
+]);
+
+/**
+ * 设置页**底部**那一句（与样稿逐字一致）：检测器只有用户能关，模型侧没有开关。
+ *
+ * ★ 为什么页面底部也有一句（检测器卡里已经有一句）：样稿
+ *   （docs/ui-preview/v5-preview.html）**两处都有**（卡内一句 + 页面底部一句）
+ *   ⇒ 这里照抄样稿，用户滚到底也能看到同一句。
+ * ★ **≤80 字**（总纲 §5.3 的既定口径）⇒ 不是噪音。
+ *
+ * @type {string}
+ */
+export const SETTINGS_DETECTOR_NOTE = '检测器（轮次控制 / 自动续跑 / 空转拦截）只有你能关；模型侧没有开关。';
+
+/**
+ * 某个类现在**开着没有**（读侧容错：形状不对 ⇒ 按默认「开着」）。
+ *
+ * ★ 草稿里**优先**于已存的值（草稿 = 用户勾了还没点保存的那几项）。
+ *
+ * @param {any} toggles 已存的那张表（`state.injectionToggles`）。
+ * @param {any} draft 草稿（只存「与已存值不同」的那些键）。
+ * @param {string} key 类名。
+ * @returns {boolean} 开着 = true。
+ */
+export function injectionToggleValue(toggles, draft, key) {
+    const name = String(key ?? '').trim();
+    if (name === '') return true;
+    const draftTable = draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : {};
+    if (Object.prototype.hasOwnProperty.call(draftTable, name)) return draftTable[name] === true;
+    const table = toggles && typeof toggles === 'object' && !Array.isArray(toggles) ? toggles : {};
+    const value = table[name];
+    if (value === undefined) return true;
+    return value !== false;
+}
+
+/**
+ * 写回请求的初始化（**POST + JSON**，与服务端那条路由一致）。
+ *
+ * ★ 请求体形状：`{"toggles":{"<类名>": false}}` —— 服务端只认开关表里的类名。
+ *
+ * @param {Record<string, boolean>} toggles 要写的那几类。
+ * @returns {{method: string, headers: object, body: string}} 请求初始化。
+ */
+export function buildInjectionTogglesRequestInit(toggles) {
+    const table = toggles && typeof toggles === 'object' && !Array.isArray(toggles) ? toggles : {};
+    const out = {};
+    for (const key of INJECTION_TOGGLE_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(table, key)) continue;
+        out[key] = table[key] === true;
+    }
+    return {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ toggles: out }),
+    };
+}
+
+/** 服务端失败码 → 中文原因（面板上要显示的那一句）。 */
+export const INJECTION_TOGGLES_ERROR_TEXT = Object.freeze({
+    'method-not-allowed': '服务端不接受这个请求方式（这次没保存）',
+    'cross-origin': '这次保存被拦下了（不是同一个页面发出来的）',
+    'invalid-json': '发给服务端的内容格式不对（这次没保存）',
+    'no-known-injection-class': '请求里的开关名服务端不认（这次没保存）',
+    'injection-toggles-write-failed': '开关写不进去（状态目录不可写）—— 这次没有生效',
+    network: '连不上服务端（这次没保存）',
+});
+
+/**
+ * 失败码 → 中文原因（认不出来就说「这次没保存」，**不猜**）。
+ *
+ * @param {any} code 服务端给的 `error`。
+ * @param {string} [fallback] 服务端自己给的中文原因（有就优先用它）。
+ * @returns {string} 中文原因。
+ */
+export function describeInjectionTogglesError(code, fallback = '') {
+    const reason = String(fallback ?? '').trim();
+    if (reason !== '') return reason;
+    const key = String(code ?? '').trim();
+    return INJECTION_TOGGLES_ERROR_TEXT[key] ?? '这次没保存（服务端没给出原因）';
+}
+
+/**
+ * 设置页那两张开关卡（**纯函数**：不挂钩子 ⇒ 主面板不多挂一个钩子）。
+ *
+ * ★ 两张卡都是**全宽**（设置页本来就是单列纵排 ⇒ 每张卡占满整行）。
+ * ★ 每张卡**各有自己的「保存」**（保存只写这张卡里的那几类）。
+ *
+ * @param {{h: Function, toggles?: any, draft?: any, onToggle?: Function, onSave?: Function, busy?: string, texts?: any}} input
+ * @returns {any[]} 两张卡（数组）。
+ */
+export function renderInjectionToggleCards(input) {
+    const h = input?.h;
+    if (typeof h !== 'function') return [];
+    const toggles = input?.toggles ?? null;
+    const draft = input?.draft ?? {};
+    const onToggle = typeof input?.onToggle === 'function' ? input.onToggle : () => {};
+    const onSave = typeof input?.onSave === 'function' ? input.onSave : () => {};
+    const busy = String(input?.busy ?? '');
+    const texts = input?.texts && typeof input.texts === 'object' && !Array.isArray(input.texts) ? input.texts : {};
+    const cardStyle = {
+        boxSizing: 'border-box',
+        // ★ 全宽（设置页是单列纵排 ⇒ 每张卡占满整行；不许写死像素宽）。
+        width: '100%',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: '10px',
+        background: 'var(--dsw-alias-bg-module-platform)',
+        padding: '14px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+        minWidth: '0',
+    };
+    const rowStyle = {
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: '8px',
+        flexWrap: 'wrap',
+        minWidth: '0',
+        cursor: 'pointer',
+    };
+    return INJECTION_TOGGLE_CARDS.map((card) => h('div', {
+        'data-role': `injection-toggle-card-${card.id}`,
+        className: 'gb-card',
+        style: cardStyle,
+    },
+        h('h2', {
+            style: {
+                margin: '0',
+                fontSize: '14px',
+                fontWeight: '600',
+                lineHeight: '20px',
+                color: 'var(--dsw-alias-label-primary)',
+            },
+        }, card.title),
+        h('div', {
+            'data-role': `injection-toggle-card-note-${card.id}`,
+            style: {
+                fontSize: '12px',
+                lineHeight: '18px',
+                color: 'var(--dsw-alias-label-secondary)',
+            },
+        }, card.note),
+        ...card.rows.map((row) => h('label', {
+            'data-role': `injection-toggle-row-${row.key}`,
+            style: rowStyle,
+        },
+            h('input', {
+                'data-role': `injection-toggle-${row.key}`,
+                type: 'checkbox',
+                checked: injectionToggleValue(toggles, draft, row.key),
+                onChange: (event) => onToggle(row.key, event?.target?.checked === true),
+            }),
+            h('span', {
+                style: {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                    flex: '1 1 240px',
+                    minWidth: '0',
+                },
+            },
+                h('span', {
+                    style: {
+                        fontSize: '13px',
+                        fontWeight: '500',
+                        lineHeight: '20px',
+                        color: 'var(--dsw-alias-label-primary)',
+                    },
+                }, row.label),
+                h('span', {
+                    style: {
+                        fontSize: '11px',
+                        lineHeight: '16px',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                    },
+                }, row.hint)))),
+        card.footNote
+            ? h('div', {
+                'data-role': `injection-toggle-card-foot-${card.id}`,
+                style: {
+                    fontSize: '11px',
+                    lineHeight: '16px',
+                    color: 'var(--dsw-alias-label-tertiary)',
+                },
+            }, card.footNote)
+            : null,
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+            h('button', {
+                type: 'button',
+                className: 'gb-focus',
+                'data-role': `injection-toggle-save-${card.id}`,
+                disabled: busy === card.id,
+                onClick: () => onSave(card.id),
+                style: {
+                    padding: '6px 16px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--dsw-alias-border-l2)',
+                    background: 'var(--dsw-alias-bg-layer-2)',
+                    color: 'var(--dsw-alias-label-primary)',
+                    fontSize: '13px',
+                    lineHeight: '18px',
+                    cursor: 'pointer',
+                },
+            }, '保存'),
+            String(texts?.[card.id] ?? '') === ''
+                ? null
+                : h('span', {
+                    'data-role': `injection-toggle-save-text-${card.id}`,
+                    style: {
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                        color: 'var(--dsw-alias-label-secondary)',
+                    },
+                }, String(texts[card.id])))));
 }
 
 /* ── 正式偏差单（未完结事项区） ─────────────────────────────────── */

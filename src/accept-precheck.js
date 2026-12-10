@@ -198,6 +198,17 @@ const REVIEWER_DOWN_RE = new RegExp(
  */
 const REVIEWER_INSUFFICIENT_RE = /^\s*(验收员|二审|复核员|复核|评审员|审查员|reviewer|judge)\s*说\s*证据不够/iu;
 
+/**
+ * v5（0.5.0）：**拒绝带不出判据编号** ⇒ 不可执行 ⇒ **不计补证次数**。
+ *
+ * ★ 标记写在 reason 的开头（账本**原样**存 reason ⇒ 读侧随时认得出来）。
+ * ★ 为什么要有它：0.4.0 的「连续被拒几次」是**间接信号** —— 评审说「证据不够」
+ *   就被算一次失败，模型换了句话、评审又说不够，就白烧额度。
+ *   0.5.0 的规矩是「**拒绝必须带 check id 或 rubric 序号**；带不出 = 不可执行 =
+ *   不计入补证次数」（施工总纲 §1.6 统一规则 1）。
+ */
+const NOT_EXECUTABLE_RE = /^【不可执行】/u;
+
 /** 环境类补充：**工作目录/cwd 不存在**（t74 判据：cwd 不存在算环境，不算活没干）。 */
 const CWD_ENV_RE = /((cwd|工作目录|当前目录)[^\n]{0,16}(不存在|找不到|不对|无效|没建)|(不存在|找不到)[^\n]{0,16}(cwd|工作目录|当前目录)|cannot access current directory)/iu;
 
@@ -290,15 +301,15 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-env',
             action: '改措辞',
             label: '把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: '标准与环境耦合时，先把标准说清在什么条件下成立。',
         }),
         Object.freeze({
             id: 'deviation-env',
             action: '偏差流程',
             label: '环境长期不可用 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；reason 写「环境不可用 + 补偿证据 + 到期复审时间」",
             detail: '偏差单是正式出口，不是偷偷放过。',
         }),
@@ -308,24 +319,24 @@ const NEXT_STEPS = Object.freeze({
             id: 'file-evidence',
             action: '补证',
             label: '换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）',
-            tool: 'goal_item',
-            params: "action: 'accept'；index: <第几条>；milestone: <里程碑 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]",
+            tool: 'goal_milestone',
+            params: "action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]（这条验收条目声明了判据就不用再交证据）",
             detail: '命令写得脆（引号/路径/权限）时，文件证据最稳。',
         }),
         Object.freeze({
             id: 'rewrite-brittle',
             action: '改措辞',
             label: '把这条验收改写成一条命令就能证明的（写清工作目录与参数）',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: '标准说得越具体，证据越不容易写脆。',
         }),
         Object.freeze({
             id: 'waive-brittle',
             action: '弃',
             label: '确认这条不值得再试 → 经用户点头后从验收里去掉',
-            tool: 'goal_contract',
-            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么不再试",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；从 milestones 里去掉这一条（需要用户点头）；reason 写清为什么不再试",
             detail: '弃是正式出路之一，不是偷偷放过。',
         }),
     ]),
@@ -334,7 +345,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'direct-evidence',
             action: '补证',
             label: '换一类能**直接证明结论**的证据（别交过程、交结论）',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；evidence: [{kind:'command', command:'<一条直接断言结论的命令>'}] 或 {kind:'file', path, expectContains}",
             detail: '命令跑通了却不被认，多半是证据给的是过程、验收问的是结论。',
         }),
@@ -342,15 +353,15 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-mismatch',
             action: '改措辞',
             label: '把验收改写成这条证据能直接证明的行为',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: '「写结论」还是「写行为」，差别就在这一句。',
         }),
         Object.freeze({
             id: 'deviation-mismatch',
             action: '偏差流程',
             label: '同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；reason 写「标准与证据不对应 + 补偿证据 + 到期复审时间」",
             detail: '连续撞墙说明标准写错了，得正式改，不是硬扛。',
         }),
@@ -360,7 +371,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'split-evidence',
             action: '补证',
             label: '先给其中一件事单独交一条证据（每件事一条命令）',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；index: <第几条>；milestone: <拆出来的那条里程碑 id>；evidence: [{kind:'command', command:'<只证明其中一件事的命令>'}]",
             detail: '一条验收塞多件事时，证据永远对不上号 —— 先拆。',
         }),
@@ -368,15 +379,15 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-compound',
             action: '改措辞',
             label: '把这条验收拆成多条里程碑：每条只写一个可观察行为',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里把这一条拆成 milestones: [{id:'m1', title:'…'}, {id:'m2', title:'…'}]",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]",
             detail: '拆条是 §15.4 对复合验收的标准改法。',
         }),
         Object.freeze({
             id: 'waive-compound',
             action: '弃',
             label: '其中一件事决定不做 → 经用户点头后把那一半去掉',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；acceptance 里删掉不做的那一半（需要用户点头）；reason 写清为什么不做",
             detail: '只做一半也要说清，不能含混过去。',
         }),
@@ -386,7 +397,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'observable-evidence',
             action: '补证',
             label: '换成能观察到行为的证据（用户/系统看得到什么变了）',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能看出行为变化的命令>'}] 或 {kind:'file', path, expectContains}",
             detail: '实现细节（flag、变量、行数）不是可观察行为，证据再准也证明不了它。',
         }),
@@ -394,7 +405,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-impl',
             action: '改措辞',
             label: '把实现词换成可观察行为：写「做完之后能看到什么变了」',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；acceptance 里把里程碑 title 改写成可观察行为（用户/系统看得到什么变了）",
             detail: '「flag 是 false」→「执行 X 之后界面上不再出现 Y」。',
         }),
@@ -402,7 +413,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'waive-impl',
             action: '弃',
             label: '这条标准没法被证明 → 经用户点头后从验收里去掉',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
             detail: '写不出可观察行为的标准，留着只会一直卡住。',
         }),
@@ -412,7 +423,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'quantify-evidence',
             action: '补证',
             label: '换成可量化的判据：给出前后两个数字或一个明确的通过条件',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能读出数字的命令>'}]",
             detail: '「更好」没法证，「从 1200ms 降到 800ms」能证。',
         }),
@@ -420,7 +431,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-unprovable',
             action: '改措辞',
             label: '把「更好/更稳」换成带数字门槛的可证判据',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；acceptance 里把标题换成带数字门槛的判据（例如「同样输入下 P95 从 1200ms 降到 800ms」）",
             detail: '不可证的描述写进验收，二审会一直判不够。',
         }),
@@ -428,7 +439,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'deviation-unprovable',
             action: '偏差流程',
             label: '标准本身不可证 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；reason 写「标准不可证 + 补偿证据 + 到期复审时间」",
             detail: '标准不可证不是模型的错，得正式改标准。',
         }),
@@ -438,7 +449,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'retry-review',
             action: '补证',
             label: '等验收员恢复后把同一份证据重新提交一次',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；evidence: [<原来那份证据>]（二审恢复后重交，别换内容）",
             detail: '验收员挂掉/超时**不算**这次失败，不该占补证次数。',
         }),
@@ -446,15 +457,15 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-reviewer',
             action: '改措辞',
             label: '把验收写得更可证，少依赖二审的主观判断',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: '证据越硬，越不依赖「模型判不判得够」。',
         }),
         Object.freeze({
             id: 'deviation-reviewer',
             action: '偏差流程',
             label: '长期没有验收员 → 走正式偏差单，改由人审',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；reason 写「验收员不可用 + 改由人审 + 到期复审时间」",
             detail: '缺评审员时，人审是正式出口。',
         }),
@@ -464,7 +475,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'new-evidence',
             action: '补证',
             label: '交一条**新**证据：换命令、换参数或换证据类型',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；evidence: [{kind:'command', command:'<与上次不同的命令>'}] 或 {kind:'file', path, expectContains}",
             detail: '原样重交同一条证据，等于没交 —— 这次拒绝算模型的。',
         }),
@@ -472,15 +483,15 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-repeat',
             action: '改措辞',
             label: '把验收改写成能直接断言的一条（少绕弯）',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: '绕来绕去的标准，最容易逼出重复证据。',
         }),
         Object.freeze({
             id: 'deviation-repeat',
             action: '偏差流程',
             label: '同一处连续撞墙 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；reason 写「反复交不上 + 补偿证据 + 到期复审时间」",
             detail: '反复撞墙多半是标准写错了，得正式改。',
         }),
@@ -490,7 +501,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'reaccept-replaced',
             action: '补证',
             label: '按新的验收措辞重新交一份能证明的证据',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；index: <第几条>；evidence: [{kind:'command', command:'<证明新措辞的命令>'}]",
             detail: '验收被改过之后，旧证据证明不了新标准 —— 重新交。',
         }),
@@ -498,7 +509,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-replaced',
             action: '改措辞',
             label: '确认新措辞就是你要的 → 用新措辞重新声明这条',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；acceptance 里写清新措辞（每条只写一个可观察行为）",
             detail: '改措辞要留痕，旧的别悄悄丢掉。',
         }),
@@ -506,7 +517,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'waive-replaced',
             action: '弃',
             label: '旧的这条已经作废 → 经用户点头后把旧记录留在账本里、不再追',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；reason 写清「验收已整段替换，旧的这条不再追」",
             detail: '作废不等于删除：留痕、可恢复。',
         }),
@@ -516,7 +527,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'rerun-real',
             action: '补证',
             label: '把活做完再跑一次同一条命令，把真实输出与退出码重新交上来',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；evidence: [{kind:'command', command:'<同一条命令>'}]（这次要先真的跑通）",
             detail: '这次拒绝算模型的：证据证明事情还没做成。',
         }),
@@ -524,15 +535,15 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-real',
             action: '改措辞',
             label: '若验收标准本身写错了 → 改写成能证明的标准',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: '标准确实写错时才走这条；活没做完就别改标准。',
         }),
         Object.freeze({
             id: 'waive-real',
             action: '弃',
             label: '确认这条本轮不做 → 经用户点头后从验收里去掉',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么这轮不做",
             detail: '弃是正式出路之一，但要先跟用户说清。',
         }),
@@ -542,7 +553,7 @@ const NEXT_STEPS = Object.freeze({
             id: 'complete-reading',
             action: '补证',
             label: '补齐读数再交一次：命令原文 + 真实输出 + 退出码',
-            tool: 'goal_item',
+            tool: 'goal_milestone',
             params: "action: 'accept'；evidence: [{kind:'command', command:'<命令原文>'}]（宿主会跑出真实退出码与输出）",
             detail: '没有可判定的读数时，不许把这次拒绝算成任何一类。',
         }),
@@ -550,15 +561,15 @@ const NEXT_STEPS = Object.freeze({
             id: 'rewrite-unknown',
             action: '改措辞',
             label: '把验收写得更可证（一条只写一个可观察行为）',
-            tool: 'goal_contract',
-            params: "action: 'amend'；acceptance 里改写这一条（每条只写一个可观察行为）",
+            tool: 'goal_lifecycle',
+            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
             detail: '读不出读数，往往是因为标准说得太含糊。',
         }),
         Object.freeze({
             id: 'waive-unknown',
             action: '弃',
             label: '这条判不了 → 经用户点头后从验收里去掉',
-            tool: 'goal_contract',
+            tool: 'goal_lifecycle',
             params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
             detail: '判不了的条目留着只会一直卡住。',
         }),
@@ -731,6 +742,18 @@ export function classifyReject(record, options = {}) {
     const commandReallyFailed = positiveExit;
     // ★ 二审明说「证据不够」—— 这是二审给出的结论，不是「二审挂了」（t61 根因④）。
     const reviewerSaidInsufficient = REVIEWER_INSUFFICIENT_RE.test(info.reason);
+
+    // ⓪ v5（0.5.0）：**拒绝带不出判据编号** ⇒ 不可执行 ⇒ **不计补证次数**。
+    //   ★ 排在最前面：它是**显式标记**（reason 开头就写着），比任何关键词推断都准。
+    //   ★ 归到 `unknown`（那一类的口径就是「判不了的不算补证失败」）。
+    if (NOT_EXECUTABLE_RE.test(info.reason)) {
+        return makeResult(
+            'unknown',
+            '这次拒绝**带不出 check id / rubric 序号** —— 不可执行，**不计入补证次数**（也不生成欠账）。',
+            'high',
+            info.acceptance,
+        );
+    }
 
     // ① 验收员/二审自己挂了 —— 这不是模型的失败（§15.2 场景 10）。
     if (info.reviewerDown || info.degraded) {
@@ -1048,8 +1071,8 @@ export function preflightAcceptance(acceptance) {
                     why: '一条验收里塞了多件事 —— 以后会因为「证据证明不了全部」而勾不上。',
                     suggestion: `把「${text.trim()}」拆成多条里程碑：每条只写一个可观察行为（「前提 → 动作 → 可观察结果」），再分别交证据。`,
                     rewrite: {
-                        tool: 'goal_contract',
-                        params: "action: 'amend'；acceptance 里把这一条拆成 milestones: [{id:'m1', title:'…'}, {id:'m2', title:'…'}]",
+                        tool: 'goal_lifecycle',
+                        params: "action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]",
                     },
                 });
                 suggestions.push(`「${target.where}」是复合验收 —— 拆成多条里程碑（每条一个可观察行为）。`);
@@ -1066,7 +1089,7 @@ export function preflightAcceptance(acceptance) {
                     why: '验收写成了实现细节 —— 实现对不对没人能看见，证据再准也证明不了它。',
                     suggestion: `把「${text.trim()}」里的「${implWord}」换成可观察行为：写「做完之后用户/系统能看到什么变了」。`,
                     rewrite: {
-                        tool: 'goal_contract',
+                        tool: 'goal_lifecycle',
                         params: "action: 'amend'；把里程碑 title 改写成可观察行为（用户/系统看得到什么变了）",
                     },
                 });
@@ -1082,7 +1105,7 @@ export function preflightAcceptance(acceptance) {
                     why: '验收用了不可证的说法 —— 「更好/更稳」没法用一条命令证明，二审会一直判不够。',
                     suggestion: `把「${text.trim()}」换成带数字门槛的可证判据（例如「同样输入下 P95 从 1200ms 降到 800ms」）。`,
                     rewrite: {
-                        tool: 'goal_contract',
+                        tool: 'goal_lifecycle',
                         params: "action: 'amend'；把标题换成带数字门槛的判据（给出前后两个数字或一个明确的通过条件）",
                     },
                 });

@@ -472,8 +472,18 @@ test('★★ 退化：契约没有子里程碑 → 只写「1/2 项」，条宽�
  * ★ 源码级：不许出现定位属性；目标 / 里程碑浮窗还在；产物已重建。
  */
 test('★★ 源码级：不许 fixed / absolute 定位；目标浮窗还在；产物已重建', () => {
-    const positioned = SOURCE_TEXT.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
-    assert.equal(positioned.length, 0, '★★ src/client.js 里不许出现 fixed / absolute / relative 定位');
+    // ★★ t43（用户拍板选①「真浮窗」）：**受控豁免**，不是删光这条守卫。
+    //   判据分两半，两边都要成立：
+    //     ① 把「面板浮层」那一段（PANEL-OVERLAY:BEGIN … END 之间）**抠掉**之后，
+    //        src/client.js 其余部分**一个定位都不许有** —— 面板整体「不脱离文档流」这条约束照旧；
+    //     ② 那一段里**必须真的有** position: 'fixed' —— 否则「豁免」是空豁免（浮层没做出来也算过）。
+    //   ⇒ 想在别处偷偷加定位照样被抓住；想把这个浮层改回不定位也会被抓住。
+    const overlayBlock = SOURCE_TEXT.match(/\/\* PANEL-OVERLAY:BEGIN \*\/[\s\S]*?\/\* PANEL-OVERLAY:END \*\//u)?.[0] ?? '';
+    assert.ok(overlayBlock !== '', '★★ 浮层那一段要有 BEGIN/END 标记（否则受控豁免无从判定）');
+    assert.match(overlayBlock, /position:\s*'fixed'/u, '★★ 浮层那一段必须真的用 fixed 定位（真叠层浮窗）');
+    const outsideOverlay = SOURCE_TEXT.replace(/\/\* PANEL-OVERLAY:BEGIN \*\/[\s\S]*?\/\* PANEL-OVERLAY:END \*\//u, '');
+    const positioned = outsideOverlay.match(/position\s*:\s*['"](?:fixed|absolute|relative)['"]/g) ?? [];
+    assert.equal(positioned.length, 0, '★★ 浮层之外，src/client.js 里不许出现 fixed / absolute / relative 定位');
     assert.ok(SOURCE_TEXT.includes("'data-role': 'goal-toast'"), '★★ 目标 / 里程碑浮窗还在（没被删）');
     assert.ok(SOURCE_TEXT.includes('goalToast ?'), '★★ 浮窗的显示条件还在');
     assert.ok(SOURCE_TEXT.includes("'data-role': 'milestone-progress'"), '★★ 源码里有进度条标记');

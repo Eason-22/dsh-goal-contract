@@ -13,8 +13,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { apply } from '../src/index.js';
-import { buildGoalToolDefinitions, createDebtService } from '../src/tools.js';
+import { buildGoalToolDefinitions, createDebtService, NOTE_ACTIONS } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+// ★★★ v5（0.5.0）/ P3-1：欠账的写入口已随老工具下线 ⇒ 老欠账用夹具直接写账本。
+import { seedLegacyDebt, settleLegacyDebt } from './_legacy-debt.mjs';
 import {
   AUTO_CHECK_IDS,
   DEBT_AGE_ERROR_MS,
@@ -159,104 +161,87 @@ test('欠账：开工简报 —— 有未清欠账才有文字，没有就是空
 
 // ── 2. 两个新工具 ───────────────────────────────────────────────────────────
 
-test('goal_owe：四种类型都能记，返回欠账 id（清账要用）', async () => {
+test('★ v5 / P3-1：欠账的**写入口已下线**（归位到 note.add）—— 老欠账仍**读得到**（只读兼容）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
+  const note = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
+  // ★ 老 goal_todo(action:"owe") 随 8 个老工具定义一起下线 ⇒ 模型侧再也写不了欠账。
+  //   老欠账**只读兼容**：账本里已有的那些，goal_note(action:"list") 照样读得到。
+  const refused = await note.execute({ action: 'add',
+    type: 'promise',
+    content: '欠一条 promise',
+    evidence: 'evidence/promise.md',
+  }, EXEC);
+  assert.equal(refused.ok, false, '★ note.add 不认 type（不分类型）');
+  assert.match(refused.message, /没有 type 参数/);
+
+  // 老欠账（直接写账本造的）⇒ goal_note(action:"list") 的欠账投影里读得到。
   for (const type of DEBT_KINDS) {
-    const result = await owe.execute({ action: 'owe',
-      type,
-      content: `欠一条 ${type}`,
-      evidence: `evidence/${type}.md`,
-    }, EXEC);
-    assert.equal(result.ok, true, `${type} 要能记下来`);
-    assert.equal(result.debtType, type);
-    assert.equal(typeof result.debtId, 'string');
-    assert.equal(result.debtId !== '', true);
+    await seedLegacyDebt(ledger, 's1', { type, content: `欠一条 ${type}` });
   }
-  const debts = await ledger.debts('s1');
-  assert.equal(debts.length, 4);
-  assert.equal(openDebts(debts).length, 4);
+  const listed = await note.execute({ action: 'list' }, EXEC);
+  assert.equal(listed.ok, true);
+  assert.equal(listed.count, DEBT_KINDS.length, '★ 老欠账一条都不许丢');
+  assert.equal(openDebts(listed.debts ?? []).length, DEBT_KINDS.length);
 });
 
-test('goal_owe：证据为空 → 拒绝，且不写账本', async () => {
+test('★ v5 / P3-1：note.add 没有线索 → 拒绝，且不写账本', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const result = await owe.execute({ action: 'owe', type: 'promise', content: '写 README', evidence: '' }, EXEC);
+  const note = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
+  const result = await note.execute({ action: 'add', text: '写 README' }, EXEC);
   assert.equal(result.ok, false);
-  assert.match(result.message, /证据必填/);
+  assert.match(result.message, /线索/);
   assert.equal((await ledger.debts('s1')).length, 0, '拒绝了就一条都不许写');
 });
 
-test('goal_owe：未知键一律拒收（白名单校验）', async () => {
+test('★ v5 / P3-1：note.add 未知键一律拒收（白名单校验）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const result = await owe.execute({ action: 'owe',
-    type: 'promise', content: '写 README', evidence: 'a.md', extra: '偷偷塞进来的',
+  const note = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
+  const result = await note.execute({ action: 'add',
+    text: '写 README', cue: { keywords: ['README'] }, extra: '偷偷塞进来的',
   }, EXEC);
   assert.equal(result.ok, false);
   assert.match(result.message, /不接受这些字段/);
   assert.equal((await ledger.debts('s1')).length, 0);
 });
 
-test('goal_todo{settle}：done / doing / reopen 三种动作都能改状态', async () => {
+test('★ v5 / P3-1：note{settle} 的 status 只有 done / dropped —— 销掉后未结数归零', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const created = await owe.execute({ action: 'owe', type: 'promise', content: 'A', evidence: 'a.md' }, EXEC);
-  const id = created.debtId;
+  const note = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
+  const created = await note.execute({ action: 'add', text: 'A', cue: { keywords: ['A'] } }, EXEC);
+  assert.equal(created.ok, true);
+  assert.equal(created.noteStatus, 'open');
 
-  const doing = await settle.execute({ action: 'settle', id, how: 'doing' }, EXEC);
-  assert.equal(doing.ok, true);
-  assert.equal(doing.debtStatus, 'doing');
-
-  const done = await settle.execute({ action: 'settle', id, how: 'done' }, EXEC);
+  const done = await note.execute({ action: 'settle', id: created.noteId, status: 'done', reason: '已经做完了' }, EXEC);
   assert.equal(done.ok, true);
-  assert.equal(done.debtStatus, 'done');
+  assert.equal(done.noteStatus, 'done');
+  assert.equal(done.openCount, 0, '销掉之后未结数归零');
 
-  const reopen = await settle.execute({ action: 'settle', id, how: 'reopen' }, EXEC);
-  assert.equal(reopen.ok, true);
-  assert.equal(reopen.debtStatus, 'open', 'reopen = 撤销清账');
+  // ★ 非法 status → 明确失败（并说清两个合法值）。
+  const bad = await note.execute({ action: 'settle', id: created.noteId, status: 'whatever' }, EXEC);
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /done \/ dropped/);
 });
 
-test('goal_todo{settle}：未知键 / 非法 how / 不存在的 id 都拒绝', async () => {
+test('★ v5 / P3-1：临时物类 note 的线索是路径 —— 模型侧**不许替用户删东西**', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const created = await owe.execute({ action: 'owe', type: 'promise', content: 'A', evidence: 'a.md' }, EXEC);
-  const id = created.debtId;
-  assert.equal((await settle.execute({ action: 'settle', id, how: 'done', force: true }, EXEC)).ok, false);
-  assert.equal((await settle.execute({ action: 'settle', id, how: 'whatever' }, EXEC)).ok, false);
-  assert.equal((await settle.execute({ action: 'settle', id: 'nope', how: 'done' }, EXEC)).ok, false);
-});
-
-test('goal_todo{settle}：临时文件类 —— 路径还在就不许说清掉了（已清必须能核对）', async () => {
-  const ledger = createLedger(memoryLedgerPort());
-  const owe = buildGoalToolDefinitions({
+  const note = buildGoalToolDefinitions({
     ledger,
     // 路径还在（exists 恒为 true）。
     pathExists: () => true,
-  }).find((d) => d.name === 'goal_todo');
-  const settle = buildGoalToolDefinitions({
-    ledger,
-    pathExists: () => true,
-  }).find((d) => d.name === 'goal_todo');
-  const created = await owe.execute({ action: 'owe',
-    type: 'temp-file', content: '删掉临时文件', evidence: '/tmp/x.tmp',
+  }).find((d) => d.name === 'goal_note');
+  const created = await note.execute({ action: 'add',
+    text: '删掉临时文件', cue: { paths: ['/tmp/x.tmp'] },
   }, EXEC);
-  const refused = await settle.execute({ action: 'settle', id: created.debtId, how: 'done' }, EXEC);
-  assert.equal(refused.ok, false);
-  assert.match(refused.message, /还在/);
-  assert.match(refused.message, /不会替你删/, '删除仍要用户自己确认');
-  // 路径没了 → 允许清账。
-  const ledger2 = createLedger(memoryLedgerPort());
-  const owe2 = buildGoalToolDefinitions({ ledger: ledger2, pathExists: () => false }).find((d) => d.name === 'goal_todo');
-  const settle2 = buildGoalToolDefinitions({ ledger: ledger2, pathExists: () => false }).find((d) => d.name === 'goal_todo');
-  const created2 = await owe2.execute({ action: 'owe',
-    type: 'temp-file', content: '删掉临时文件', evidence: '/tmp/x.tmp',
-  }, EXEC);
-  const ok = await settle2.execute({ action: 'settle', id: created2.debtId, how: 'done' }, EXEC);
-  assert.equal(ok.ok, true);
-  assert.equal(ok.debtStatus, 'done');
+  assert.equal(created.ok, true, '★ 临时物也要能记（线索是路径）');
+  assert.equal(created.noteStatus, 'open');
+
+  // ★ note 的三个动作里**没有「删文件」** —— 删除永远要用户自己确认。
+  assert.deepEqual([...NOTE_ACTIONS].sort(), ['add', 'list', 'settle'], '★ note 只有三个动作，没有删除');
+  const listed = await note.execute({ action: 'list' }, EXEC);
+  assert.equal(listed.ok, true);
+  const found = (listed.notes ?? []).find((one) => one.id === created.noteId);
+  assert.ok(found, '★ 这条临时物 note 要在清单里看得见');
+  assert.deepEqual(found.cue?.paths, ['/tmp/x.tmp'], '★ 线索里的路径原样带出来（自动清账按它核对）');
 });
 
 // ── 3. goal_complete 的欠账硬闸 ─────────────────────────────────────────────
@@ -264,11 +249,12 @@ test('goal_todo{settle}：临时文件类 —— 路径还在就不许说清掉�
 test('goal_complete：有未清欠账 → 拒绝，并逐条列出欠的是什么', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const declare = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
-  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
+  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
   const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
   await declare.execute({ action: 'declare', objective: '做完欠账功能' }, EXEC);
-  await owe.execute({ action: 'owe', type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
-  await owe.execute({ action: 'owe', type: 'owed', content: '给用户那版方案', evidence: 'plan.md' }, EXEC);
+  // ★★★ v5（0.5.0）/ P3-1：欠账的**写入口已随老工具下线** ⇒ 老欠账用夹具直接写账本。
+  await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '补 README', evidence: 'docs/README.md' });
+  await seedLegacyDebt(ledger, 's1', { type: 'owed', content: '给用户那版方案', evidence: 'plan.md' });
 
   const refused = await complete.execute({ action: 'complete', reason: '做完了应该收工了' }, EXEC);
   assert.equal(refused.ok, false);
@@ -286,11 +272,11 @@ test('goal_complete：有未清欠账 → 拒绝，并逐条列出欠的是什�
 test('goal_complete：欠账清完 → 允许完成', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const declare = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
-  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
-  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_todo');
+  const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
+  const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
   const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
   await declare.execute({ action: 'declare', objective: '做完欠账功能' }, EXEC);
-  const created = await owe.execute({ action: 'owe', type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
+  const created = await owe.execute({ action: 'add', type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
   await settle.execute({ action: 'settle', id: created.debtId, how: 'done' }, EXEC);
   const done = await complete.execute({ action: 'complete', reason: '欠账都清了，可以收工' }, EXEC);
   assert.equal(done.ok, true);
@@ -668,17 +654,19 @@ test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下
       { agent: { session: { id: 's1' } } },
       async () => decision,
     );
-    assert.equal(first.messages.length, 2, '欠账简报要进上下文');
-    assert.match(first.messages[1].content[0].text, /欠账提醒/);
-    assert.match(first.messages[1].content[0].text, /补 README/);
-    assert.match(first.messages[1].content[0].text, /docs\/README\.md/);
+    // ★★ v5（P3-3）：欠账汇总**不再每轮注入**（§5.1 #15 ⇒ 并入收尾清单，一次）。
+    //   第一轮只有**会话开始状态行**（≤80 字）—— 欠账一个字都不许出现在上下文里。
+    assert.equal(first.messages.length, 2, '第一轮只有会话开始状态行一条');
+    assert.match(first.messages[1].content[0].text, /目标：/, '★ 那一条是状态行');
+    assert.ok(!/补 README/.test(first.messages[1].content[0].text), '★★ 欠账不许再每轮贴进上下文');
+    //   （欠账原文与路径都不许出现在这一轮 —— 它们在**收尾清单**里给一次。）
 
     // 同一会话第二次开工 → 不再重复注入。
     const second = await handlers.get('agent/pre-step')(
       { agent: { session: { id: 's1' } } },
       async () => decision,
     );
-    assert.equal(second.messages.length, 1, '同一会话只注入一次');
+    assert.equal(second.messages.length, 1, '同一会话只注入一次（状态行也只一次）');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -711,10 +699,12 @@ test('turn 结束（只记不拦）：本会话写过的临时文件还在 → �
     const result = await handlers.get('agent/turn-stopping')({ agent: { session: { id: 's1' } } });
     assert.equal(result, undefined, 'turn 结束只记不拦（不返回拒绝）');
 
+    // ★★ v5（P3-3 / O2）：临时物**落成一条未完结事项**（不再新建 owe 债务 —— 面板同一句两遍的病根）。
     const debts = await service.ledger.debts('s1');
-    assert.equal(debts.length, 1);
-    assert.equal(debts[0].type, 'temp-file');
-    assert.equal(debts[0].evidence, tmp, '证据就是那个路径（可核对）');
+    assert.equal(debts.length, 0, '★★ 临时物不许再落欠账（同一句不许两遍）');
+    const notes = await service.notes.list('s1');
+    assert.equal(notes.length, 1, '★ 临时物落成一条未完结事项');
+    assert.deepEqual(notes[0].cue.paths, [tmp], '线索里就是那个路径（可核对）');
   } finally {
     restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -761,7 +751,10 @@ test('F-A 开工前注入：先无债跑一次 pre-step（不消耗额度）→ 
       { agent: { session: { id: 's1' } } },
       async () => idleDecision,
     );
-    assert.equal(first.messages.length, 1, '非用户轮次且没欠账就不注入');
+    // ★★ v5（P3-3）：第一轮**有契约** ⇒ 会有**会话开始状态行**（≤80 字，一次）；
+    //   欠账/简报一律不注入（并入收尾清单）。
+    assert.equal(first.messages.length, 2, '★ 只有会话开始状态行一条（欠账不注入）');
+    assert.match(first.messages[1].content[0].text, /目标：/, '★ 那一条是状态行');
 
     // ② 中途**真实 add** 记一条欠账（走 createDebtService.add → 账本）。
     await service.debts.add({
@@ -773,15 +766,15 @@ test('F-A 开工前注入：先无债跑一次 pre-step（不消耗额度）→ 
       { agent: { session: { id: 's1' } } },
       async () => idleDecision,
     );
-    assert.equal(second.messages.length, 2, '中途新增的欠账必须在下一次 pre-step 进上下文');
-    assert.match(second.messages[1].content[0].text, /欠账提醒/);
-    assert.match(second.messages[1].content[0].text, /补 README/);
+    // ★★ v5（P3-3）：欠账汇总**不再每轮注入**（§5.1 #15 ⇒ 并入收尾清单，一次）。
+    //   ⇒ 中途新增的欠账**不会**出现在这一轮的上下文里。
+    assert.equal(second.messages.length, 1, '★ 欠账不许再每轮进上下文（并入收尾清单）');
+    assert.ok(!/补 README/.test(JSON.stringify(second.messages)), '★★ 欠账原文不许出现在上下文里');
 
-    // ④ 账本里有一条 brief（注入这件事留痕）。
+    // ④ ★★ v5（P3-3）：「开工前简报」这条注入通道**已删除**（§5.1 #16）⇒ 账本里不再留 brief。
     const entries = await service.ledger.history('s1');
     const briefs = entries.filter((entry) => entry.kind === 'brief');
-    assert.equal(briefs.length, 1, '注入要在账本里留一条 brief');
-    assert.ok(briefs[0].at > 0, 'brief 要带时间');
+    assert.equal(briefs.length, 0, '★ 不再往账本里写 brief（那条通道删了）');
 
     // ⑤ 指纹没变 → 不重复注入。
     const third = await handlers.get('agent/pre-step')(
@@ -917,12 +910,13 @@ test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重
       async () => undefined,
     );
     await handlers.get('agent/turn-stopping')({ agent: { session: { id: 's1' } } });
-    const afterFirst = await service.ledger.debts('s1');
+    // ★★ v5（P3-3 / O2）：临时物落成**note** ⇒ 去重口径也看 note（同指纹 24h 内不重复记）。
+    const afterFirst = await service.notes.list('s1');
     assert.equal(afterFirst.length, 1, '第一轮记一条');
     await handlers.get('agent/turn-stopping')({ agent: { session: { id: 's1' } } });
-    const afterSecond = await service.ledger.debts('s1');
+    const afterSecond = await service.notes.list('s1');
     assert.equal(afterSecond.length, 1, `第二轮不许再记一条（实际 ${afterSecond.length} 条）`);
-    assert.equal(afterSecond[0].check, 'temp-leftover', 'check 必须落盘（去重键的一半）');
+    assert.deepEqual(afterSecond[0].cue.paths, [tmp], '线索里要留着那个路径（可核对）');
   } finally {
     restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1159,10 +1153,12 @@ test('R2-3 真实链路：%TEMP%\\build\\out.json 被记成临时文件欠账（
       async () => undefined,
     );
     await handlers.get('agent/turn-stopping')({ agent: { session: { id: 's1' } } });
+    // ★★ v5（P3-3 / O2）：临时物落成**note**（不再落欠账）。
     const debts = await service.ledger.debts('s1');
-    assert.equal(debts.length, 1, '系统临时目录里的文件要记成一条临时文件欠账');
-    assert.equal(debts[0].type, 'temp-file');
-    assert.equal(debts[0].evidence, file);
+    assert.equal(debts.length, 0, '★★ 临时物不许再落欠账');
+    const notes = await service.notes.list('s1');
+    assert.equal(notes.length, 1, '系统临时目录里的文件要记成一条未完结事项');
+    assert.deepEqual(notes[0].cue.paths, [file], '线索里留着那个路径');
   } finally {
     restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1249,22 +1245,20 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
     await definitions.find((tool) => tool.name === 'goal_lifecycle').execute({ action: 'declare', objective: '把欠账清单做完', allow: ['**'], deny: [], acceptance: ['欠账能看清'] },
       exec,
     );
-    await definitions.find((tool) => tool.name === 'goal_todo').execute({ action: 'owe', type: 'promise', content: '补 README', evidence: 'docs/README.md' },
-      exec,
-    );
-    // ① 模型自己豁免（必须写清理由）。
-    const waived = await definitions.find((tool) => tool.name === 'goal_todo').execute({ action: 'owe', action: 'settle', id: (await service.ledger.debts('s1'))[0].id, how: 'waive', why: '模型写的具体原因' },
-      exec,
-    );
-    assert.equal(waived.ok, true, '模型豁免要成功');
-
-    // ★ 回归（2026-11-06 真机）：豁免的回话必须说「已豁免」，不许说成「已清账」——
-    //   以前 settle() 直接返回输入的那个 debt 对象，它身上的 settleHow 还是空串，
-    //   于是调用方把豁免显示成「已清账」，用户看不出这条是删了还是留痕豁免了。
-    assert.ok(
-      String(waived.message).includes('已豁免'),
-      `豁免的回话必须说「已豁免」，实际是：${waived.message}`,
-    );
+    // ★★★ v5（0.5.0）/ P3-1：老欠账的**豁免 / 重开**入口只剩**面板**（模型侧的老 goal_todo 随老工具下线）⇒
+    //   这里用夹具直接写那条事实条目（等价于「面板上豁免了它」）。
+    await seedLegacyDebt(service.ledger, 's1', { type: 'promise', content: '补 README', evidence: 'docs/README.md' });
+    const debtId = (await service.ledger.debts('s1'))[0].id;
+    // ① 豁免（必须写清理由）。
+    await settleLegacyDebt(service.ledger, 's1', debtId, {
+        action: 'waive',
+        by: 'model',
+        settleHow: 'waive',
+        waiveReason: '模型写的具体原因',
+        waivedBy: 'model',
+        waivePending: true,
+        reason: '模型写的具体原因',
+    });
 
     // ② 账本里**记录还在**（豁免 ≠ 删除）：一条 owe + 一条 settle。
     const entries = await service.ledger.history('s1');
@@ -1288,9 +1282,7 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
     assert.equal(during.ok, true, '豁免后不该再被欠账闸拦住');
 
     // ⑤ reopen → 回到未清，**重新参与硬拦**。
-    await definitions.find((tool) => tool.name === 'goal_todo').execute({ action: 'owe', action: 'settle', id: debts[0].id, how: 'reopen' },
-      exec,
-    );
+    await settleLegacyDebt(service.ledger, 's1', debts[0].id, { action: 'reopen', reason: '撤销豁免' });
     const after = await service.ledger.debts('s1');
     assert.equal(after.length, 1, '豁免的记录还在账本里');
     assert.equal(after[0].status, 'open', 'reopen 之后回到未清');
@@ -1433,7 +1425,8 @@ test('★ 开工注入瘦身：最多列 3 条 + 一句「另有 N 条…用 goa
   assert.equal(lines.length, 3, '最多列 3 条（用户原话：尾巴上百条清到吐都清不）');
   assert.match(lines[0], /最老的一条/, '超期最久的排最前');
   assert.match(text, /另有 2 条/, '末尾写清还有几条');
-  assert.match(text, /goal_query/, '告诉模型可以用查询工具');
+  // ★ v5（P3-2 旧名清理）：查询工具改叫 goal_note(action:"list") —— 文案跟着改。
+  assert.match(text, /goal_note（action:"list"）/u, '告诉模型可以用查询工具');
   // 没有欠账 → 什么都不注入。
   assert.equal(buildDebtBriefing([], now), '');
   // **不做自动过期**（用户明确不要）：老的欠账照样在清单里。
@@ -1444,8 +1437,8 @@ test('★ 开工注入瘦身：最多列 3 条 + 一句「另有 N 条…用 goa
 test('★ goal_debts：主代理能自己查欠账（kind/status/会话/limit 过滤 + 带 anchor）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const definitions = buildGoalToolDefinitions({ ledger });
-  const owe = definitions.find((d) => d.name === 'goal_todo');
-  const query = definitions.find((d) => d.name === 'goal_query');
+  const owe = definitions.find((d) => d.name === 'goal_note');
+  const query = definitions.find((d) => d.name === 'goal_note');
   assert.ok(query, 'goal_debts 这个工具要注册（用户点名要的）');
   // ★★★ 第八组（goal_debts → goal_query 的 what:"debts"）：严格性**下沉到欠账分支**。
   //   顶层三路（status / history / debts）返回的键各不相同，所以顶层只能是
@@ -1464,9 +1457,10 @@ test('★ goal_debts：主代理能自己查欠账（kind/status/会话/limit �
     ['id', 'kind', 'content', 'evidence', 'createdAt', 'status', 'source', 'sessionId', 'anchor', 'check', 'settleable', 'isTempDoc'],
     '返回的字段一个不落地写进 schema',
   );
-  await owe.execute({ action: 'owe', type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
-  await owe.execute({ action: 'owe', type: 'owed', content: '交测试报告', evidence: 'docs/report.md' }, EXEC);
-  const all = await query.execute({ what: 'debts', }, EXEC);
+  // ★★★ v5（0.5.0）/ P3-1：欠账的**写入口已随老工具下线** ⇒ 老欠账用夹具直接写账本。
+  await seedLegacyDebt(ledger, 's1', { type: 'promise', content: '补 README', evidence: 'docs/README.md' });
+  await seedLegacyDebt(ledger, 's1', { type: 'owed', content: '交测试报告', evidence: 'docs/report.md' });
+  const all = await query.execute({ action: 'list', }, EXEC);
   assert.equal(all.ok, true);
   assert.equal(all.count, 2);
   // ★ 两条欠账可能落在**同一毫秒**（排序打平）→ 断言**集合**，不断言先后
@@ -1478,17 +1472,19 @@ test('★ goal_debts：主代理能自己查欠账（kind/status/会话/limit �
   assert.equal(typeof all.debts[0].source, 'string');
   assert.ok('anchor' in all.debts[0], '每条带 anchor（检索线索）');
   // 按类型过滤。
-  const promises = await query.execute({ what: 'debts', kind: 'promise' }, EXEC);
+  const promises = await query.execute({ action: 'list', kind: 'promise' }, EXEC);
   assert.equal(promises.count, 1);
   assert.equal(promises.debts[0].kind, 'promise');
   // limit 上限（total 仍是范围内总数）。
-  const limited = await query.execute({ what: 'debts', limit: 1 }, EXEC);
+  const limited = await query.execute({ action: 'list', limit: 1 }, EXEC);
   assert.equal(limited.count, 1);
   assert.equal(limited.total, 2);
   // 状态过滤 + 非法值要说人话。
-  const open = await query.execute({ what: 'debts', status: 'open' }, EXEC);
+  // ★★★ v5（0.5.0）/ P3-1：欠账那一册的状态过滤走 **`debtStatus`** ——
+  //   `status` 那一键说的是「note 的状态」（同键两义会让模型自己踩坑）。
+  const open = await query.execute({ action: 'list', debtStatus: 'open' }, EXEC);
   assert.equal(open.count, 2);
-  const bad = await query.execute({ what: 'debts', kind: 'nope' }, EXEC);
+  const bad = await query.execute({ action: 'list', kind: 'nope' }, EXEC);
   assert.equal(bad.ok, false);
   assert.match(bad.message, /kind/);
   // 只读：查完账本一个字都没变。

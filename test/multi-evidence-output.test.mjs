@@ -52,7 +52,7 @@ async function session(sessionId, runEvidence) {
 }
 
 /** 调 goal_item(action=accept)。 */
-const accept = (defs, args, exec) => toolOf(defs, 'goal_item').execute({ action: 'accept', ...args }, exec);
+const accept = (defs, args, exec) => toolOf(defs, 'goal_milestone').execute({ action: 'accept', ...args }, exec);
 
 // ─────────────────────────────────────────────────────────────────────────
 // ① 验收主线：多条证据里某条失败 → 消息里带**那条命令的真实输出**

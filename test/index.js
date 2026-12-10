@@ -46,10 +46,14 @@ import './ledger-waiting-human.test.mjs';
 // 账本一次性迁移（domainLedgerPort 路径 C）：整本 ledger.json → 分片目录；幂等 + 失败回退。
 import './ledger-migrate.test.mjs';
 import './tools.test.mjs';
+// ★★★ v5（0.5.0）/ P3-1：老路由动作（append/queue/skip/replace/reopen/settleQueue）已下线 —— 替掉 4 个老文件。
+import './route-retired.test.mjs';
+// ★★★ v5（0.5.0）/ P3-1：工具面收口的机械守卫（4 工具 13 动作 / 老名字零注册 / N2 scope 只有一种形状）。
+import './tool-registry.test.mjs';
 // ★★★ task-A-2：goal_query（goal_status + goal_history + goal_debts 三合一）—— 6 条行为级用例。
 import './goal-query.test.mjs';
 // ★★★ task-A-3：goal_todo（goal_owe + goal_settle + goal_settle_queue 三合一）—— 7 条行为级用例。
-import './goal-todo.test.mjs';
+import './note-tool.test.mjs';
 import './goal-lifecycle.test.mjs';
 import './goal-item.test.mjs';
 import './goal-contract.test.mjs';
@@ -62,6 +66,11 @@ import './state-route-gate-ctx.test.mjs';
 import './panel.test.mjs';
 import './critic.test.mjs';
 import './client-boot.test.mjs';
+// ★★★ v5（0.5.0）/ P3-1：面板 v5 改版（方案 / 里程碑为父 / note）—— 新增用例必须在本垫片里引用，
+//   否则验收命令 `node --test plugins/dsh-goal-contract/test/` 跑不到它。
+import './client-v5-panel.test.mjs';
+// ★★ v5（0.5.0）/ t37：设置页按 v5-preview 重排（插话开关 / 安全拦截两张全宽卡 + 每卡保存）。
+import './client-settings-toggles.test.mjs';
 import './debts.test.mjs';
 import './debts-query.test.mjs';
 // ★★ t39（2026-11-28 真机事故）：「异常提醒」越界 → goal_debts 整只工具报废（70 个会话）。
@@ -166,7 +175,7 @@ import './debt-priority.test.mjs';
 // ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知 + shell 绕过如实标注）。
 import './lock-conflict.test.mjs';
 // ★★ t55：合并闸 / 占用看板 / 提示文案必须能照抄。
-import './board-claim.test.mjs';
+
 // ★★★ t57：全工具 render 契约守卫（返回值必须是内容数组，不是字符串）。
 import './render-contract.test.mjs';
 // ★★ t58：账本改名重试的退避 / 抖动 / 报文（累计等待毫秒数）。
@@ -240,9 +249,7 @@ import './goal-amend-native-resync.test.mjs';
 // ★ task-5：当前队列只留 open —— noted（已并入目标）/ dropped 不再出现在队列里。
 import './queue-open-only.test.mjs';
 // ★ task-6：写侧看得见 noted —— 队列状态结算（settleQueueStatus）不再只认 open。
-import './queue-settle-noted.test.mjs';
 // ★ task-18：settleQueueStatus 的兜底结算 / 失败留痕 / texts 全空早退（四个场景）。
-import './queue-settle-fallback.test.mjs';
 // ★ task-7：面板队列的显示层截断（几百字的原话在面板上要能一眼扫完；数据层一个字都不动）。
 import './queue-truncate.test.mjs';
 // ★ task-21：队列展示区 —— 没销掉的记录看得见（有 N 条没销掉）+ 已结案的目标标出来。
@@ -250,9 +257,7 @@ import './queue-failure-visible.test.mjs';
 // ★★ task-132：面板「未完结事项」那几行的来源标签 —— 有来源就要**看得见字**，没来源不许渲染空标签。
 import './queue-source-label.test.mjs';
 // ★ task-22：兜底结算按文字相似度挑最像的一条（全都不像才退回最后一条 open）。
-import './queue-fallback-similarity.test.mjs';
 // ★ task-23：直接销账的独立入口 goal_settle_queue（按 id / 按文字挑；挑不中时账本一条都不写）。
-import './settle-queue-tool.test.mjs';
 // ★ task-9：汇报格式写进插件注入（目标 + 里程碑表格）—— 首句引导文案 + pre-step 一行提示。
 import './report-format-tip.test.mjs';
 // task-2：注入上下文硬预算上限（injection-budget）。
@@ -348,6 +353,25 @@ import './shortfall-wiring.test.mjs';
 import './shortfall-model.test.mjs';
 // ★ execdoc-sections：五节二审的**逐节对照**（缺任一节都拒 + 点名缺哪节 + 账本不留半截）+ 标题必须独占整行 + 不传 execDoc 完全不参与 —— 11 条用例。
 import './execdoc-sections.test.mjs';
+// ★ acceptance-replace-guard：**canonical milestones 入口**上的验收替换闸（替换掉已勾的条目 ⇒ 拒绝；没有问句卡的 confirmReplace ⇒ 仍拒绝；有卡 ⇒ 放行 + acceptance-replaced 留痕；没勾的条目照旧放行；整份重抄不许抹掉已挣到的勾）—— 5 条用例。
+import './acceptance-replace-guard.test.mjs';
+// ★ plan-contract（v5 / P1-1）：执行方案进契约（字段齐 + 非法方案中文拒绝）+ 版本规则（范围/验收/WBS 才 +1）+ canonical `milestones` 入口 + 两份输入冲突时拒绝 —— 10 条用例。
+import './plan-contract.test.mjs';
+// ★ plan-execdoc（v5 / P1-1）：执行文档**由方案自动渲染**（五节逐字齐 + 正文非空 + 面板读盘兼容）+ 老路径一个字都不受影响 —— 7 条用例。
+import './plan-execdoc.test.mjs';
+// ★ plan-approval-gate（v5 / P1-1）：改范围/验收要有**宿主记录**的用户批准（伪造拒绝 + 只改措辞不弹卡 + 老目标保持既有闸）—— 8 条用例。
+import './plan-approval-gate.test.mjs';
+// ★ plan-hint-drift（v5 / P1-2）：方案漂移检测（复用回合末 plan-hint 抽取，零新增模型调用；同会话同 workItem 只提示一次；不阻断、不记欠账、不当验收）—— 10 条用例。
+import './plan-hint-drift.test.mjs';
+// ★ injection-zero（v5 / P3-3）：注入清理（每回合固定注入 = 0 + 状态行 + 收尾清单 + 审计 + 按类开关）—— 6 条用例。
+import './injection-zero.test.mjs';
+// ★ log-bounded（v5 / P3-3 / t62）：探针降噪 + 追加型日志封顶轮转（探针不写 stderr + 路径跟 stateDir +
+//   10MB×3 轮转 + 注入审计同一 helper + 写侧非阻塞 + 读侧 200 行口径照旧）—— 9 条用例。
+import './log-bounded.test.mjs';
+// ★ injection-toggle（v5 / P3-3 / t41）：按类开关 + 注入审计的**回归**（六个死开关逐个可关 + 注入条数与审计行数一一对应 + 状态行只在第一轮 + 开关写回通道 + 类名一一对应）—— 16 条用例。
+import './injection-toggle.test.mjs';
+// ★ recall-events（v5 / P2-2）：按线索召回（五类事件 + ≤3 条×80 字 + surfaced 去重 + 零线索零注入）—— 8 条用例。
+import './recall-events.test.mjs';
 // ★ lane-panel-render-real：「目标契约」面板的**真实账本渲染守卫**（假 React 抓不到的那类）+ 错误边界守卫 —— 5 条用例。
 import './lane-panel-render-real.test.mjs';
 // ★ lane-undeclared-ref：`xxxRef.current` 用到的 ref 必须真的声明过（纯静态扫描）—— 3 条用例。
@@ -481,6 +505,23 @@ import './sentinel-wiring.test.mjs';
 import './sentinel-panel.test.mjs';
 // 离线回放（t30）
 import './sentinel-replay.test.mjs';
+// ★★★ v5（0.5.0）/ P2-1：未完结事项（note）—— 形状与工具行为 / 旧欠账读侧兼容 / 四类来源静默捕获。
+//   ★ 为什么单列三行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './note-contract.test.mjs';
+import './note-legacy-debts.test.mjs';
+import './note-capture.test.mjs';
+// ★★★ v5（0.5.0）/ P2-1：总纲 §6.4 点名的 P2 验收文件（§6.6 的验证命令 `node --test test/v5-*.test.mjs` 跑它）。
+import './v5-note.test.mjs';
+// ★★★ t101：**证据脚本**（scripts/verify-tests.mjs）自己的回归用例 ——
+//   钉住三条行为：有失败 exit 1 / 全过 exit 0 / 1 通过 + 1 skipped exit 0 且报出 SKIPPED。
+//   ★ 为什么必须登记：垫片自检要求目录里每份 *.test.mjs 都被引用，
+//     不登记它当场变红，而且验收命令 `node --test test/` 根本跑不到它（= 假绿灯）。
+import './verify-tests-script.test.mjs';
+// ★★★ t123：**测试专用开关的静态守卫** —— 禁止用例用 `idleOptions` / `requireFullWindow`
+//   这类「只有测试才会传」的开关把不可达场景伪造成可达（t115 事故的机制性防线）。
+//   ★ 为什么必须登记：垫片自检要求目录里每份 *.test.mjs 都被引用，
+//     不登记它当场变红，而且验收命令 `node --test test/` 根本跑不到这道守卫。
+import './no-test-only-switches.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

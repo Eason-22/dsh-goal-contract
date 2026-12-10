@@ -32,8 +32,9 @@ function fileLedger(file) {
 
 function statusTool(ledger) {
     const definitions = buildGoalToolDefinitions({ ledger });
-    const tool = definitions.find((one) => one.name === 'goal_query');
-    assert.ok(tool, '工具注册表里应该能查到 goal_query');
+    // ★ v5（0.5.0）/ P3-1：查状态归 **goal_lifecycle(action:"status")**（老 goal_query 的 what:"status" 那一路）。
+    const tool = definitions.find((one) => one.name === 'goal_lifecycle');
+    assert.ok(tool, '工具注册表里应该能查到 goal');
     return tool;
 }
 
@@ -63,11 +64,15 @@ test('goal_query（what:"status"）：没有目标契约 → 全 0，且不报�
     const { dir, file } = tempLedgerFile({});
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ action: 'amend', what: 'debts',  what: 'status' }, EXEC);
+        const value = await tool.execute({ action: 'status' }, EXEC);
         assertMatchesSchema(value, tool.output.schema);
         assert.equal(value.ok, true, '没有契约不是错误');
         assert.equal(value.hasContract, false);
-        assert.equal(value.scope, SESSION);
+        // ★ v5（0.5.0）/ P3-1：**scope 的形状只剩一种**了 —— 老 goal_query 已下线，
+        //   不用再兼容「会话范围字符串」那一路 ⇒ 现在就是**生效范围对象** {allow, deny}（有方案时另带 planScope）。
+        assert.equal(typeof value.scope, 'object', '★ scope 是生效范围对象');
+        assert.ok(Array.isArray(value.scope?.allow), '★ scope.allow 是数组');
+        assert.ok(Array.isArray(value.scope?.deny), '★ scope.deny 是数组');
         assert.equal(value.revision, 0);
         assert.equal(value.objective, '');
         assert.equal(value.doneCount, 0);
@@ -101,11 +106,15 @@ test('goal_query（what:"status"）：有契约、有完成有未完成 → 计�
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, contract)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ action: 'amend', what: 'debts',  what: 'status' }, EXEC);
+        const value = await tool.execute({ action: 'status' }, EXEC);
         assertMatchesSchema(value, tool.output.schema);
         assert.equal(value.ok, true);
         assert.equal(value.hasContract, true);
-        assert.equal(value.scope, SESSION);
+        // ★ v5（0.5.0）/ P3-1：**scope 的形状只剩一种**了 —— 老 goal_query 已下线，
+        //   不用再兼容「会话范围字符串」那一路 ⇒ 现在就是**生效范围对象** {allow, deny}（有方案时另带 planScope）。
+        assert.equal(typeof value.scope, 'object', '★ scope 是生效范围对象');
+        assert.ok(Array.isArray(value.scope?.allow), '★ scope.allow 是数组');
+        assert.ok(Array.isArray(value.scope?.deny), '★ scope.deny 是数组');
         assert.equal(value.revision, 1);
         assert.equal(value.objective, '把 goal_query（what:"status"） 装上');
         // 计数单元：2 个里程碑 + 1 条无里程碑的验收 = 3
@@ -149,7 +158,7 @@ test('goal_query（what:"status"）：全部完成 → 100%', async () => {
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, contract)] });
     try {
         const tool = statusTool(fileLedger(file));
-        const value = await tool.execute({ action: 'amend', what: 'debts',  what: 'status' }, EXEC);
+        const value = await tool.execute({ action: 'status' }, EXEC);
         assertMatchesSchema(value, tool.output.schema);
         assert.equal(value.hasContract, true);
         assert.equal(value.totalCount, 3);
@@ -175,7 +184,7 @@ test('goal_query（what:"status"）：全部完成 → 100%', async () => {
         const full = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, one)] });
         try {
             const fullTool = statusTool(fileLedger(full.file));
-            const fullValue = await fullTool.execute({ what: 'status' }, EXEC);
+            const fullValue = await fullTool.execute({ action: 'status' }, EXEC);
             assertMatchesSchema(fullValue, fullTool.output.schema);
             assert.equal(fullValue.totalCount, 2);
             assert.equal(fullValue.doneCount, 2);
@@ -184,6 +193,113 @@ test('goal_query（what:"status"）：全部完成 → 100%', async () => {
         } finally {
             fs.rmSync(full.dir, { recursive: true, force: true });
         }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// v5（0.5.0）/ P1-1：**方案与进度汇总**（goal_query what:"status"）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ 守的是**回执里那几项**（模型读的是它们，不是那份 md）：
+//   方案版本 / 进度（里程碑 done·total）/ 未结事项数 / 偏差 / 最近变更 / 下一步。
+
+test('★ v5：goal.status 返回方案版本、进度、未结事项数、偏差、最近变更与下一步', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-status-plan-'));
+    try {
+        const file = path.join(dir, 'ledger.json');
+        fs.writeFileSync(file, JSON.stringify({}), 'utf8');
+        const ledger = fileLedger(file);
+        const defs = buildGoalToolDefinitions({ ledger });
+        const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+        const query = defs.find((one) => one.name === 'goal_lifecycle');
+        assert.ok(lifecycle && query, '★ goal_lifecycle 与 goal_query 都必须注册上');
+
+        const declared = await lifecycle.execute({
+            action: 'declare',
+            objective: '把插件升到 0.5.0',
+            milestones: [{
+                id: 'm1',
+                title: '验收结构改正',
+                workItemId: 'w1',
+                acceptance: [
+                    { id: 'a1', claim: '契约顶层键是 milestones', judge: 'human', rubric: [] },
+                    { id: 'a2', claim: '老契约能迁移', judge: 'human', rubric: [] },
+                ],
+            }],
+            plan: {
+                objective: '把插件升到 0.5.0',
+                scope: { in: ['src/**'], out: ['面板改版'] },
+                constraints: ['不改 src/index.js'],
+                decisions: [{
+                    id: 'd1',
+                    decision: '里程碑为父、验收条目为子',
+                    why: '用户纠正',
+                    alternatives: ['保留验收条目为父'],
+                    status: 'accepted',
+                }],
+                workItems: [{ id: 'w1', title: '验收结构改正' }],
+            },
+        }, EXEC);
+        assert.equal(declared?.ok, true, `声明必须成功：${String(declared?.message ?? '')}`);
+
+        const value = await query.execute({ action: 'status' }, EXEC);
+        assert.equal(value?.ok, true);
+        // ★ 方案版本。
+        assert.equal(value.planVersion, 1, '★ 方案版本要报出来');
+        assert.equal(value.hasPlan, true, '★ 这个目标有方案');
+        assert.equal(value.plan?.present, true);
+        assert.equal(value.plan?.version, 1);
+        assert.equal(value.plan?.status, 'draft');
+        assert.deepEqual(value.plan?.scope?.in, ['src/**'], '★ 方案范围要报出来');
+        assert.equal(value.plan?.workItems?.[0]?.id, 'w1', '★ workItem 要报出来');
+        // ★ 进度（**里程碑级**：done / total / percent）。
+        assert.equal(value.planProgress?.total, 1, '★ 里程碑总数');
+        assert.equal(value.planProgress?.done, 0, '★ 还没做完');
+        assert.equal(value.planProgress?.percent, 0);
+        // ★ 未完结事项数 / 偏差 / 最近变更 / 下一步。
+        // ★ v5 / P2-1：**两个口径不许同名两义**（t8-F9）——
+        //   notesOpen = 未结 note 数（未完结事项）；debtsOpen = 未清欠账数。
+        assert.equal(typeof value.notesOpen, 'number', '★ 未结 note 数要报出来');
+        assert.equal(typeof value.debtsOpen, 'number', '★ 未清欠账数要报出来');
+        assert.equal(
+            Object.prototype.hasOwnProperty.call(value, 'openNotes'),
+            false,
+            '★ 老字段 openNotes（原本装的是欠账数）已改名 notesOpen —— 不许同名两义',
+        );
+        assert.ok(Array.isArray(value.deviations), '★ 偏差要报出来');
+        assert.ok(Array.isArray(value.recentChanges), '★ 最近变更要报出来');
+        assert.ok(String(value.nextStep ?? '').length > 0, '★ 下一步要有一句人话');
+        assert.ok(String(value.nextStep ?? '').includes('0/1'), `★ 下一步要说清进度：${String(value.nextStep ?? '')}`);
+        // ★ 形状过自己的 schema。
+        assertMatchesSchema(value, query.output.schema);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★ v5：没有方案的老目标 ⇒ plan 是一份空的（present=false），形状照样稳', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-status-noplan-'));
+    try {
+        const file = path.join(dir, 'ledger.json');
+        fs.writeFileSync(file, JSON.stringify({}), 'utf8');
+        const ledger = fileLedger(file);
+        const defs = buildGoalToolDefinitions({ ledger });
+        const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+        const query = defs.find((one) => one.name === 'goal_lifecycle');
+        await lifecycle.execute({
+            action: 'declare',
+            objective: '老目标',
+            acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '全绿' }] }],
+        }, EXEC);
+
+        const value = await query.execute({ action: 'status' }, EXEC);
+        assert.equal(value?.hasPlan, false, '★ 老目标没有方案');
+        assert.equal(value.plan?.present, false, '★ plan 是一份空的（present=false）');
+        assert.equal(value.planVersion, 0, '★ 没有方案 ⇒ 版本 0');
+        assert.equal(value.plan?.workItems?.length, 0);
+        assertMatchesSchema(value, query.output.schema);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

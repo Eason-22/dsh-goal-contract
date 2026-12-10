@@ -1,5 +1,15 @@
 # 实测记录：规则层（自动抓取）在**模型不记账**时能不能独立把承诺记进账 · 托管 web 实例真机
 
+> ⚠ **工具名口径修正（0.5.0 / t132，2026-12-10）**：本文件里出现的 `goal_contract` / `goal_item` / `goal_todo` / `goal_query` / `goal_claim`
+> 都是 **0.4.0 时代的老工具名**。**原文照录、一个字未改**（它是当时的历史记录，改它就是伪造测量）。
+> 0.5.0 起对外只有 **4 个工具 13 个动作**：`goal_lifecycle`（declare / amend / complete / status）、
+> `goal_milestone`（add / accept / waive / list）、`goal_note`（add / list / settle）、`goal_ask`（ask / void）。
+> 对照：`goal_contract(action:"amend")` → `goal_lifecycle(action="amend")`；`goal_contract(action:"add")` →
+> `goal_milestone(action="add")`；`goal_item(action:"accept")` → `goal_milestone(action="accept")`；
+> `goal_todo(action:"owe")` → `goal_note(action="add")`；`goal_todo(action:"settle")` → `goal_note(action="settle")`；
+> `goal_query(what:"status")` / `what:"history"` → `goal_lifecycle(action="status")`；`what:"debts"` → `goal_note(action="list")`；
+> `goal_claim` → **已删除**（对账语义并进 `goal_lifecycle` 的 declare / amend）。
+
 > 接上一份记录 `2026-12-06-promise-flag-markers-real-host.md`：那一轮记的是「模型先记 ⇒ 规则层在那一条上补来源」，
 > 记录里写明「规则层**完全独立**入账这条路**没有被验到**」——因为真机每一轮**模型自己都会先记**（`source=model`），
 > 规则层只是在那一条上补来源（`by=auto` + `source=auto`，**同一个 `debt.id`**）。

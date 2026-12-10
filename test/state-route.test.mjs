@@ -22,6 +22,10 @@ import {
   APPROVAL_DECISION_OP,
   GOAL_CONTRACT_SERVICE_NAME,
   CRITIC_CONFIG_ROUTE_PATH,
+  // ★★ t77：注入审计读侧的**尾部窗口上限**（字节）—— 读侧不再整文件读进内存。
+  INJECTION_AUDIT_READ_MAX_BYTES,
+  // ★★ t95：尾部窗口读的**总读取量硬上限**（含探测字节）+ 切片口径纯函数。
+  INJECTION_AUDIT_READ_HARD_MAX_BYTES,
   MODEL_CATALOG_ROUTE_PATH,
   NATIVE_SYNC_FILE_NAME,
   NATIVE_SYNC_ROUTE_PATH,
@@ -46,6 +50,10 @@ import {
   parseNativeSyncRequestBody,
   parseStateRequestBody,
   plainNotesPath,
+  // ★★ t77：注入审计读侧（**只读文件尾部固定窗口**，不再整文件读进内存）。
+  readInjectionAuditFile,
+  // ★★ t95：尾部窗口的**切片口径纯函数**（「丢半行」钉在读层，不靠解析失败）。
+  sliceAuditTailWindow,
   readNativeSyncStore,
   readPlainNotes,
   registerStateRoute,
@@ -67,7 +75,7 @@ import { createNativeGoalSync } from '../src/tools.js';
 import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride, SERVICE_NAME } from '../src/index.js';
 // ★★ t4：面板那个渲染函数（载荷里的条目要能被它认出来）+ 确定性分类器（写回之后不再被判越界）。
 import { formatApprovalCard, APPROVAL_CHOICE_ALLOW as CLIENT_APPROVAL_CHOICE_ALLOW } from '../src/client.js';
-import { classifyToolCall, classifyToolCallDetail } from '../src/rules.js';
+import { classifyToolCall, classifyToolCallDetail, normalizeInjectionAudit } from '../src/rules.js';
 
 const CONTRACT = {
   objective: '做目标面板',
@@ -250,6 +258,10 @@ test('路由：宿主认识的会话 → 200 + 它自己的契约与台账', asy
     //   旧账本里的 string[] 也摊平成这样（只读兼容，不迁移磁盘上的原文）。
     // ★ task-34：验收条目的内部形状还有第三个字段 trigger（用户原话摘录），没写就是空串。
     acceptance: [{ title: CONTRACT.acceptance[0], milestones: [], trigger: '' }],
+    // ★ v5（0.5.0）：顶层键换成 `milestones`（里程碑为父、验收条目为子），
+    //   `plan` 是执行方案（没有就是 null）—— 老会话读出来照样是「一条没有验收条目的里程碑」。
+    milestones: [{ id: 'm1', title: CONTRACT.acceptance[0], trigger: '', workItemId: '', acceptance: [] }],
+    plan: null,
   });
   assert.equal(payload.entries.length, 1);
   assert.equal(payload.entries[0].reason, '首次声明目标契约');
@@ -2687,3 +2699,453 @@ test('★★ 待答问题：registerStateRoute **真的**把回调转发下去�
     assert.equal(parsed.pending[0].callId, 'call-1');
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 注入审计读侧（t77）：**只读文件尾部固定窗口**，不再整文件读进内存
+//
+// ★ 为什么要有这一组用例：真机上 `injections.jsonl` 已经到 **1.7 亿字节**级，
+//   以前每次开面板都把**整份**文件 `readFileSync` 进内存再 `slice(-200)` ——
+//   内存占用与文件大小成正比，又慢又拖累宿主。
+//   现在改成「只读末尾固定字节上限」⇒ 内存/读取量与文件大小**无关**。
+//   降级口径一个字没变：读不到 ⇒ 空数组；坏行 / 空行 ⇒ 跳过那一行。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★ 注入审计读侧：坏行跳过 / 空行跳过 / 文件读不到 ⇒ 空数组（降级口径逐字不变）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-degrade-'));
+    const file = path.join(dir, 'injections.jsonl');
+    fs.writeFileSync(file, [
+        JSON.stringify({ at: 1, sessionId: 's1', turn: 1, class: 'status', chars: 3, reason: 'ok', injected: true }),
+        '',
+        '   ',
+        '{ 这行不是 json',
+        'null',
+        JSON.stringify({ at: 2, sessionId: 's1', turn: 2, class: 'status', chars: 5, reason: 'ok', injected: true }),
+        JSON.stringify({ at: 3, sessionId: 's1', turn: 3, class: 'status', chars: 7, reason: 'ok', injected: true }),
+    ].join('\n') + '\n', 'utf8');
+    const rows = readInjectionAuditFile(dir, 200);
+    assert.equal(rows.length, 3, '★ 坏行 / 空行都跳过，只剩三条好行');
+    assert.deepEqual(rows.map((one) => one.at), [1, 2, 3], '★ 顺序照旧（文件顺序 = 时间正序）');
+    assert.equal(rows[0].chars, 3, '★ 好行照旧按原样规整');
+    assert.equal(rows[0].class, 'status', '★ 好行的字段照旧');
+    assert.deepEqual(
+        readInjectionAuditFile(path.join(dir, 'not-there'), 200),
+        [],
+        '★ 文件读不到 ⇒ 空数组（不许抛）',
+    );
+    assert.deepEqual(readInjectionAuditFile('', 200), [], '★ 没给状态目录 ⇒ 空数组');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★ 注入审计读侧：返回最近 limit 行、按时间正序', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-limit-'));
+    const file = path.join(dir, 'injections.jsonl');
+    const lines = [];
+    for (let i = 1; i <= 300; i += 1) {
+        lines.push(JSON.stringify({ at: i, sessionId: 's1', turn: i, class: 'status', chars: 1, reason: 'r', injected: true }));
+    }
+    fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
+    const rows = readInjectionAuditFile(dir, 200);
+    assert.equal(rows.length, 200, '★ 只回最近 200 行');
+    assert.equal(rows[0].at, 101, '★ 第一行 = 第 101 行（最近 200 行里的第一条）');
+    assert.equal(rows[199].at, 300, '★ 最后一行 = 第 300 行（最新那条）');
+    for (let i = 1; i < rows.length; i += 1) {
+        assert.ok(rows[i].at > rows[i - 1].at, '★ 必须按时间正序（不许倒着来）');
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★ 注入审计读侧：小文件（≤ 窗口上限）与「整读再 slice」的老口径逐字一致', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-equiv-'));
+    const file = path.join(dir, 'injections.jsonl');
+    fs.writeFileSync(file, [
+        JSON.stringify({ at: 1, sessionId: 's', turn: 1, class: 'status', chars: 1, reason: 'r', injected: true }),
+        '{ 这行不是 json',
+        '',
+        '   ',
+        JSON.stringify({ at: 2, sessionId: 's', turn: 2, class: 'status', chars: 1, reason: 'r', injected: true }),
+        JSON.stringify({ at: 3, sessionId: 's', turn: 3, class: 'status', chars: 1, reason: 'r', injected: true }),
+    ].join('\n') + '\n', 'utf8');
+    // 老口径（整文件读进来再 slice）—— 当作对照。
+    const oldRows = [];
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed === '') continue;
+        try {
+            oldRows.push(normalizeInjectionAudit(JSON.parse(trimmed)));
+        } catch {
+            // 坏行跳过（对照口径也一样）
+        }
+    }
+    const fresh = readInjectionAuditFile(dir, 200);
+    assert.deepEqual(fresh, oldRows, '★ 小文件上，新旧两种读法逐字一致（坏行 / 空行照样跳过）');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★★ 注入审计读侧：20MB 以上的文件也只读尾部固定窗口（读取量与文件大小无关）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-big-'));
+    const file = path.join(dir, 'injections.jsonl');
+    // 造一个 20MB 以上的审计文件：14 万行老记录 + 最后 250 行新记录。
+    const fd = fs.openSync(file, 'w');
+    let at = 0;
+    for (let i = 0; i < 140; i += 1) {
+        const part = [];
+        for (let j = 0; j < 1000; j += 1) {
+            part.push(JSON.stringify({ at: at + j, sessionId: 's1', turn: at + j, class: 'status', chars: 1, reason: 'r'.repeat(100), injected: true }));
+        }
+        fs.writeSync(fd, part.join('\n') + '\n');
+        at += 1000;
+    }
+    const tail = [];
+    for (let i = 0; i < 250; i += 1) {
+        tail.push(JSON.stringify({ at: at + i, sessionId: 's1', turn: at + i, class: 'status', chars: 1, reason: 'r'.repeat(100), injected: true }));
+    }
+    fs.writeSync(fd, tail.join('\n') + '\n');
+    fs.closeSync(fd);
+    const fileSize = fs.statSync(file).size;
+    assert.ok(fileSize > 20 * 1024 * 1024, `★ 造出来的审计文件必须超过 20MB（实际 ${fileSize} 字节）`);
+
+    // 取证：把 fs 的读接口盯上 —— 整读一次都不许发生，读到的字节数必须有上限。
+    const origReadSync = fs.readSync;
+    const origReadFileSync = fs.readFileSync;
+    let bytesRead = 0;
+    let wholeFileReads = 0;
+    fs.readSync = function patchedReadSync(target, buffer, offset, length, position) {
+        const n = origReadSync.call(fs, target, buffer, offset, length, position);
+        bytesRead += n;
+        return n;
+    };
+    fs.readFileSync = function patchedReadFileSync(target, ...rest) {
+        if (String(target) === file) {
+            wholeFileReads += 1;
+            throw new Error('注入审计文件不许再被整读');
+        }
+        return origReadFileSync.call(fs, target, ...rest);
+    };
+    let rows = [];
+    try {
+        rows = readInjectionAuditFile(dir, 200);
+    } finally {
+        fs.readSync = origReadSync;
+        fs.readFileSync = origReadFileSync;
+    }
+    assert.equal(wholeFileReads, 0, '★ 审计文件一次都不许被整读');
+    assert.ok(bytesRead > 0, '★ 确实读了东西');
+    assert.ok(
+        bytesRead <= INJECTION_AUDIT_READ_MAX_BYTES + 1,
+        `★ 实际只读了 ${bytesRead} 字节（上限 ${INJECTION_AUDIT_READ_MAX_BYTES}，+1 是那个「判断行首」的探测字节）`,
+    );
+    assert.ok(bytesRead < fileSize / 10, `★ 读的量必须远小于文件大小（${bytesRead} vs ${fileSize}）`);
+    assert.equal(rows.length, 200, '★ 20MB 的文件照样回最近 200 行');
+    assert.equal(rows[0].at, at + 50, '★ 第一行 = 最后 250 行里的第 51 行（最近 200 行从这儿开始）');
+    assert.equal(rows[199].at, at + 249, '★ 最后一行 = 最新那条记录');
+    for (let i = 1; i < rows.length; i += 1) {
+        assert.ok(rows[i].at > rows[i - 1].at, '★ 按时间正序');
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★ 注入审计读侧：窗口起点正好是行首时，那一条完整行不许被丢掉', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-edge-'));
+    const file = path.join(dir, 'injections.jsonl');
+    // 每条记录**正好 256 字节**（JSON 255 + 一个换行）⇒ 行边界位置可算（窗口上限 1MB = 4096 条）。
+    const windowLines = INJECTION_AUDIT_READ_MAX_BYTES / 256;
+    const base = { sessionId: 's1', class: 'status', chars: 1, injected: true };
+    const lines = [];
+    for (let i = 0; i <= windowLines; i += 1) {
+        const skeleton = JSON.stringify({ ...base, at: 1000000 + i, turn: 1000000 + i, reason: '' });
+        lines.push(JSON.stringify({ ...base, at: 1000000 + i, turn: 1000000 + i, reason: 'r'.repeat(255 - skeleton.length) }));
+    }
+    fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
+    const fileSize = fs.statSync(file).size;
+    assert.equal(fileSize, (windowLines + 1) * 256, '★ 每行 256 字节，行数算得出来');
+    assert.ok(fileSize > INJECTION_AUDIT_READ_MAX_BYTES, '★ 文件比窗口大 ⇒ 才会走「读尾部窗口」这条路');
+    // limit 开大一点，好把「窗口里到底有几行」看清楚（旧口径会回全文件 4097 行）。
+    const rows = readInjectionAuditFile(dir, windowLines + 100);
+    assert.equal(rows.length, windowLines, '★ 窗口里整整齐齐 4096 行（窗口起点落在行首时，第一行不许丢）');
+    assert.equal(rows[0].at, 1000001, '★ 第一行 = 窗口里的第一行（第 2 行，at=1000001）');
+    assert.equal(rows[rows.length - 1].at, 1000000 + windowLines, '★ 最后一行 = 文件的最后一行');
+    assert.equal(
+        rows.filter((one) => one.at === 1000000).length,
+        0,
+        '★ 文件第 1 行在窗口之外（读的是尾部窗口，不是整文件）',
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+
+// ════════════════════════════════════════════════════════════════════════════
+// t89（t84 审查的 3 条 low）：把「尾部窗口读」的边界语义钉死
+//   F1 窗口起点落在**行中间** ⇒ 那半行丢弃，其余与「整读再 slice」逐字一致
+//   F2 单行**超过整个窗口** ⇒ 该行整条丢弃、不抛、后续行照常
+//   F3 limit 是**上限**（装不下就少于 limit；0/负数/非数字/undefined 回落 200；小数向下取整）
+// ════════════════════════════════════════════════════════════════════════════
+
+// ★ 测试自己的「整读 + 解析」口径（与产品实现无关，只用来算对照答案）。
+const parseAuditLinesWholeFile = (file) => {
+    const out = [];
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed === '') continue;
+        try {
+            out.push(JSON.parse(trimmed));
+        } catch {
+            // 坏行跳过（与产品口径一致）
+        }
+    }
+    return out;
+};
+
+test('★★★ F1：窗口起点落在**行中间** ⇒ 那半行被丢弃，其余与「整读再 slice」逐字一致', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-midline-'));
+    const file = path.join(dir, 'injections.jsonl');
+    const W = INJECTION_AUDIT_READ_MAX_BYTES;
+    // ★ 构造：第一行比别的行**长 100 字节** ⇒ 窗口起点（size - W - 1）落进行中间而不是行首。
+    //   其余行统一 256 字节（JSON 255 + 换行），行边界算得出来。
+    const SHIFT = 100;
+    const base = { sessionId: 's1', class: 'status', chars: 1, injected: true };
+    const lineOf = (i) => {
+        const skeleton = JSON.stringify({ ...base, at: 2000000 + i, turn: 2000000 + i, reason: '' });
+        return JSON.stringify({ ...base, at: 2000000 + i, turn: 2000000 + i, reason: 'r'.repeat(255 - skeleton.length) });
+    };
+    const windowLines = W / 256; // 4096
+    const total = windowLines + 5;
+    // ★ 第一行比别的行多 pad 一点，把窗口起点推进行中间。pad 长度要**试出来**：
+    //   对齐正好落在换行符上就再加 1 个字节（不然这条用例根本没测到「行中间」那条路径）。
+    let SHIFT_BYTES = 1;
+    let content = '';
+    let size = 0;
+    for (; SHIFT_BYTES < 512; SHIFT_BYTES += 1) {
+        const lines = [];
+        for (let i = 0; i < total; i += 1) lines.push(lineOf(i));
+        // ★ pad 加在**最后一行**、不是第一行：加在第一行会让「窗口起点」和「行网格」
+        //   同步平移，永远落在换行符上（试了 511 次都对齐）；加在最后一行才真正错开字节数。
+        // ★ 用**已有字段**（reason）加长最后一行，不另加新字段 ——
+        //   这样「整读 + JSON.parse」与产品实现归一化后的记录逐字可比（新字段会被归一化丢掉）。
+        const lastIdx = lines.length - 1;
+        const lastObj = JSON.parse(lines[lastIdx]);
+        lastObj.reason = lastObj.reason + 'p'.repeat(SHIFT_BYTES);
+        lines[lastIdx] = JSON.stringify(lastObj);
+        content = lines.join('\n') + '\n';
+        size = Buffer.byteLength(content, 'utf8');
+        if (size <= W) continue;
+        // 窗口起点不是换行符 ⇒ 这次真的落在行中间。
+        if (content.charCodeAt(size - W - 1) !== 10) break;
+    }
+    fs.writeFileSync(file, content, 'utf8');
+
+    // ① 先证明「这次构造真的让窗口起点落在行中间」（否则用例白跑）。
+    const size2 = fs.statSync(file).size;
+    assert.ok(size2 > W, `★ 文件必须比窗口大（${size2} vs ${W}）`);
+    assert.equal(size2, size, '★ 写下去的字节数要与算的一致');
+    const cut = size2 - W - 1;
+    assert.notEqual(content.charCodeAt(cut), 10, '★ 前提：窗口起点必须是「行中间」（不是行首）');
+    // 那半行属于第几条记录 —— 用它断言「它确实不见了」。
+    const lineStartBefore = content.lastIndexOf('\n', cut - 1) + 1;
+    const cutRecordAt = JSON.parse(content.slice(lineStartBefore, content.indexOf('\n', lineStartBefore) + 1)).at;
+    assert.ok(cutRecordAt >= 2000000, '★ 被切掉的那半行确实是一条真记录');
+
+    // ② 产品实现：窗口是瓶颈（limit 开到很大），它只能返回窗口里的完整行。
+    const rows = readInjectionAuditFile(dir, total + 1000);
+
+    // ③ 对照答案 = **整读 + 解析** 那条尾巴（逐字比记录数组，不是只比条数）。
+    const whole = parseAuditLinesWholeFile(file);
+    assert.ok(rows.length > 0, '★ 窗口里必须有完整行');
+    assert.ok(rows.length < whole.length, `★ 窗口确实截断了（窗口 ${rows.length} 行 / 全文件 ${whole.length} 行）`);
+    assert.deepEqual(rows, whole.slice(-rows.length), '★★ 窗口内的完整行必须与「整读再 slice 同长度」逐字一致');
+
+    // ④ 被切掉的那半行**不许**出现（这正是 F1 要钉的语义）。
+    assert.equal(
+        rows.filter((one) => one.at === cutRecordAt).length,
+        0,
+        '★★ 窗口起点落在行中间 ⇒ 那半行必须被丢弃（不许出现在返回里）',
+    );
+    // ⑤ 紧跟在它后面的那一条必须在（证明只丢了那半行，没有多丢）。
+    assert.equal(rows[0].at, cutRecordAt + 1, '★ 第一条 = 被切掉那半行的**下一条**完整记录');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★★ F2（t95 改）：单行**超过整个窗口** ⇒ 窗口内无换行就扩窗，把它读出来（不再静默丢整条）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-huge-'));
+    const file = path.join(dir, 'injections.jsonl');
+    const W = INJECTION_AUDIT_READ_MAX_BYTES;
+    const base = { sessionId: 's1', class: 'status', chars: 1, injected: true };
+
+    // ① 一条 2MB 的超长行（比窗口大一倍）+ 后面 3 条正常行。
+    const huge = JSON.stringify({ ...base, at: 3000000, turn: 3000000, reason: 'h'.repeat(2 * W) });
+    assert.ok(Buffer.byteLength(huge, 'utf8') > W, '★ 这一行必须比整个窗口还大');
+    const after = [1, 2, 3].map((i) => JSON.stringify({ ...base, at: 3000000 + i, turn: 3000000 + i, reason: 'after-' + i }));
+    fs.writeFileSync(file, [huge, ...after].join('\n') + '\n', 'utf8');
+
+    // ② 窗口里**有**换行（后面三条都在）⇒ 窗口起点落在超长行中间 ⇒ 那半行照旧丢
+    //     （与 F1 同一条语义），后面的完整行照常读出来。
+    const rows = readInjectionAuditFile(dir, 200);
+    assert.equal(rows.filter((one) => one.at === 3000000).length, 0, '★ 窗口起点落在超长行中间 ⇒ 那半行丢掉（同 F1）');
+    assert.deepEqual(rows.map((one) => one.at), [3000001, 3000002, 3000003], '★ 后续行照常解析，顺序不变');
+
+    // ③ ★★★ t95：**超长行是最后一行**（窗口整段落在它内部 ⇒ 窗口内**没有换行**）
+    //     ⇒ 以前整条静默消失、连返回都是空的；现在**扩窗**把它读出来。
+    fs.writeFileSync(file, [after[0], huge].join('\n') + '\n', 'utf8');
+    const onlyHuge = readInjectionAuditFile(dir, 200);
+    assert.deepEqual(
+        onlyHuge.map((one) => one.at),
+        [3000001, 3000000],
+        '★ 窗口整段落在超长行内部 ⇒ 扩窗后**读得出来**（不许静默丢整条），不抛',
+    );
+
+    // ④ 超长行**独占整个文件** ⇒ 同样读得出来（不抛）。
+    fs.writeFileSync(file, huge + '\n', 'utf8');
+    assert.deepEqual(
+        readInjectionAuditFile(dir, 200).map((one) => one.at),
+        [3000000],
+        '★ 超长行独占文件 ⇒ 扩窗后读得出来',
+    );
+
+    // ⑤ 空文件 / 0 字节 ⇒ 空数组（不抛）。
+    fs.writeFileSync(file, '', 'utf8');
+    assert.deepEqual(readInjectionAuditFile(dir, 200), [], '★ 0 字节文件 ⇒ 空数组');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★★ F3：limit 是**上限**不是承诺 —— 装不下就少于 limit；0/负数/非数字/undefined 回落 200；小数向下取整', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-limit-'));
+    const file = path.join(dir, 'injections.jsonl');
+    const base = { sessionId: 's1', class: 'status', chars: 1, injected: true };
+    const rows = [1, 2, 3, 4, 5].map((i) => JSON.stringify({ ...base, at: 4000000 + i, turn: 4000000 + i, reason: 'r' + i }));
+    fs.writeFileSync(file, rows.join('\n') + '\n', 'utf8');
+
+    // ① 上限比文件里的行数大 ⇒ 只返回真实存在的 5 条（少于 limit，不是补空、也不是报错）。
+    const over = readInjectionAuditFile(dir, 100000);
+    assert.equal(over.length, 5, '★ limit 很大时只返回文件里真实有的行数（少于 limit）');
+    assert.deepEqual(over.map((one) => one.at), [4000001, 4000002, 4000003, 4000004, 4000005]);
+
+    // ② 小数向下取整：3.7 ⇒ 3 条（最近 3 条）。
+    const floored = readInjectionAuditFile(dir, 3.7);
+    assert.deepEqual(floored.map((one) => one.at), [4000003, 4000004, 4000005], '★ 3.7 向下取整成 3（取最近 3 条）');
+
+    // ③ 0 / 负数 / 非数字 / undefined ⇒ 一律回落 200（这里文件只有 5 条，所以都回 5 条全部）。
+    for (const [label, value] of [['0', 0], ['负数', -7], ['NaN', Number.NaN], ['字符串', 'abc'], ['undefined', undefined]]) {
+        const got = readInjectionAuditFile(dir, value);
+        assert.equal(got.length, 5, `★ limit=${label} ⇒ 回落 200（文件只有 5 条 ⇒ 全给）`);
+    }
+
+    // ④ 真的能截到 200 这个默认值：造 250 条，默认调用只回 200（最近 200）。
+    const many = [];
+    for (let i = 0; i < 250; i += 1) many.push(JSON.stringify({ ...base, at: 5000000 + i, turn: 5000000 + i, reason: 'r' }));
+    fs.writeFileSync(file, many.join('\n') + '\n', 'utf8');
+    const dflt = readInjectionAuditFile(dir);
+    assert.equal(dflt.length, 200, '★ 默认 limit = 200');
+    assert.equal(dflt[0].at, 5000050, '★ 默认取的是**最近** 200 条（第 51 条起）');
+    assert.equal(dflt[199].at, 5000249, '★ 最后一条 = 最新那条');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ── t95：尾部窗口读的三条收口 ──────────────────────────────────────────────
+//   背景（reviewer-3 / reviewer-5 交叉复核补出）：
+//     ① limit 非法值口径变了且**无任何用例**（船长裁定：保留「一律回落 200」）；
+//     ② 单行超过整个窗口 ⇒ 整条记录**被静默丢掉**（老口径读得到 ⇒ 属静默数据丢失）；
+//     ③ 「半行被显式丢弃」的钉子**不成立** —— 旧断言在「读层丢」与「解析层跳过」
+//        两种实现下结果完全相同 ⇒ 没钉住。
+//   本组用例分别钉住这三条（每条都有独立的行为断言，不是同一条的复述）。
+
+test('★★★ t95-①：limit 六种非法值（0 / -5 / abc / null / undefined / NaN）一律回落 200，且是**最近 200 行**', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-badlimit-'));
+    const file = path.join(dir, 'injections.jsonl');
+    const base = { sessionId: 's1', class: 'status', chars: 1, injected: true };
+    // 造 260 条 ⇒ 回落 200 时必须正好给回 200 条（而不是「全部 260 条」）。
+    const all = [];
+    for (let i = 0; i < 260; i += 1) {
+        all.push(JSON.stringify({ ...base, at: 6000000 + i, turn: 6000000 + i, reason: 'r' + i }));
+    }
+    fs.writeFileSync(file, all.join('\n') + '\n', 'utf8');
+
+    // ★ 期望答案：**最近 200 条**（逐条记录的内容，不只比条数）。
+    const expected = all.slice(-200).map((one) => normalizeInjectionAudit(JSON.parse(one)));
+
+    const illegal = [['0', 0], ['负数', -5], ['abc', 'abc'], ['null', null], ['undefined', undefined], ['NaN', Number.NaN]];
+    for (const [label, value] of illegal) {
+        const got = readInjectionAuditFile(dir, value);
+        assert.equal(got.length, 200, `★ limit=${label} ⇒ 回落 200（正好 200 条，不是全部 260 条）`);
+        // ★★★ 断言比**行内容**（deepEqual 整份记录数组），不许只比条数。
+        assert.deepEqual(got, expected, `★ limit=${label} ⇒ 回落 200 且是**最近 200 行**（逐条内容一致）`);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★★ t95-②：单行超过整个窗口 ⇒ 扩窗读得出来；总读取量有 8MB 硬上限（钉死）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-grow-'));
+    const file = path.join(dir, 'injections.jsonl');
+    const base = { sessionId: 's1', class: 'status', chars: 1, injected: true };
+    // 一条 2MB 的超长行（比 1MB 初始窗口大一倍）⇒ 扩窗到 2MB 才读得出来。
+    const huge = JSON.stringify({ ...base, at: 7000000, turn: 7000000, reason: 'h'.repeat(2 * 1024 * 1024) });
+    fs.writeFileSync(file, huge + '\n', 'utf8');
+
+    // 取证：盯住 fs.readSync ⇒ 数一数**实际读了多少字节**。
+    const origReadSync = fs.readSync;
+    let bytesRead = 0;
+    fs.readSync = function patchedReadSync(target, buffer, offset, length, position) {
+        const n = origReadSync.call(fs, target, buffer, offset, length, position);
+        bytesRead += n;
+        return n;
+    };
+    let rows = [];
+    try {
+        rows = readInjectionAuditFile(dir, 200);
+    } finally {
+        fs.readSync = origReadSync;
+    }
+
+    // ① 超长行**读得出来**（不再静默丢整条）。
+    assert.equal(rows.filter((one) => one.at === 7000000).length, 1, '★★ 超长行必须读得出来');
+    // ② ★★★ 总读取量**有硬上限**（防止「按需扩窗」退化成无上限读）。
+    assert.ok(
+        bytesRead <= INJECTION_AUDIT_READ_HARD_MAX_BYTES,
+        `★ 实际读了 ${bytesRead} 字节 ⇒ 必须不超过硬上限 ${INJECTION_AUDIT_READ_HARD_MAX_BYTES}`,
+    );
+    assert.ok(bytesRead > 0, '★ 确实读了东西');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★★ t95-②续：连 8MB 上限都读不下的那一行 ⇒ 返回**可区分的截断标记**（不是静默空数组）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-audit-trunc-'));
+    const file = path.join(dir, 'injections.jsonl');
+    const base = { sessionId: 's1', class: 'status', chars: 1, injected: true };
+    // 一条**超过 8MB 硬上限**的行 ⇒ 扩窗到顶也读不出完整的一行。
+    const giant = JSON.stringify({
+        ...base,
+        at: 8000000,
+        turn: 8000000,
+        reason: 'g'.repeat(INJECTION_AUDIT_READ_HARD_MAX_BYTES + 4096),
+    });
+    fs.writeFileSync(file, giant + '\n', 'utf8');
+
+    const rows = readInjectionAuditFile(dir, 200);
+    // ★★★ 必须**可区分**：有一条带 truncated 标记 ⇒ 调用方分得清
+    //   「这行被丢了」与「这行本来没有」（以前是静默返回空数组 ⇒ 两者分不清）。
+    const truncated = rows.filter((one) => one?.truncated === true);
+    assert.equal(truncated.length, 1, '★★ 必须有一条**带 truncated 标记**的行（不许静默返回空数组）');
+    assert.equal(rows.length, 1, '★ 这一条就是那个标记（没有别的记录被误标）');
+    assert.match(String(truncated[0].reason), /截断/u, '★ 标记行要说清「这条被截断了」');
+
+    // ★ 对照：文件**本来就没有**那条记录时（只有别的行）⇒ **不带** truncated 标记
+    //   ⇒ 两种情况分得开。
+    fs.writeFileSync(file, JSON.stringify({ ...base, at: 8000001, turn: 8000001, reason: 'normal' }) + '\n', 'utf8');
+    const normal = readInjectionAuditFile(dir, 200);
+    assert.equal(normal.filter((one) => one?.truncated === true).length, 0, '★ 没有超长行时**不许**出现 truncated 标记');
+    assert.deepEqual(normal.map((one) => one.at), [8000001], '★ 正常记录照常读出来');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★★ t95-③：「半行被读层丢弃」钉在**读层**（两条独立用例，不靠解析失败得到同样结果）', async () => {
+    // ① 「读层**显式**丢半行」：窗口起点落在行中间 ⇒ 读层丢掉那半行 + 它的换行符。
+    //    ★ 关键：这里断言的是**丢多少字节 / 是不是丢了半行** —— 这是读层的**决定**，
+    //      「解析层跳过坏行」的实现**给不出**这两个值（它只会让结果里少一条）。
+    const dropped = sliceAuditTailWindow(0x41 /* 'A'，不是换行 */, '{"at":1}\n{"at":2}\n');
+    assert.equal(dropped.droppedHalfLine, true, '★ 窗口起点落在行中间 ⇒ 读层**显式**标记「丢了半行」');
+    assert.equal(dropped.droppedBytes, 9, '★ 丢的是那半行 + 它的换行符（9 字节）');
+    assert.equal(dropped.text, '{"at":2}\n', '★ 剩下的只有**完整行**');
+
+    // ② 「完整行照常返回」：窗口起点正好在行首（前一个字节是换行）⇒ 一行都不丢。
+    const kept = sliceAuditTailWindow(0x0a /* '\n' */, '{"at":1}\n{"at":2}\n');
+    assert.equal(kept.droppedHalfLine, false, '★ 窗口起点在行首 ⇒ **不许**丢半行');
+    assert.equal(kept.droppedBytes, 0, '★ 一行都不丢（丢了 0 字节）');
+    assert.equal(kept.text, '{"at":1}\n{"at":2}\n', '★ 完整行照常返回（逐字一致）');
+});

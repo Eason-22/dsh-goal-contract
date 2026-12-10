@@ -1,213 +1,100 @@
 /**
- * ★ t32：goal_route 的 `replace` 动作有**字数上限**（100 字，按码点算）。
+ * ★★★ v5（0.5.0）/ P3-1：**目标文本的长度口径**（老 goal_route(replace/append) → goal_lifecycle(action:"amend")）。
  *
- * 为什么要有这道闸：目标是**一句话**。写太长它就不是目标，是需求清单 ——
- * 细节该进里程碑（一条一个动作），不该塞进目标里 —— 所以 replace 在落盘前
- * 就把超限的文本当场拒掉，**账本一笔都不写**（不许出现「目标没换掉、账本里
- * 却留下一条路由留痕」的半截状态）。
+ * ★ 前身：`goal-route-replace-length.test.mjs`（老 replaceText 的 100 码点上限）。
+ *   v5 归位表：replace / append 两个路由动作**下线** ⇒ 那道「replaceText ≤ 100 码点」的闸
+ *   随它们一起下线（那是**路由动作**的长度口径，不是目标文本本身的口径）。
  *
- * ★ 三条口径（这三条是本文件存在的全部理由）：
- *   ① 100 字（正好）→ **放行** —— 边界是「最多 100 字」，不是「少于 100 字」。
- *   ② 101 字 → **拒**，且账本里一条 amend 都不许多（校验必须在落盘之前）。
- *   ③ 字数按**码点**算，不是 UTF-16 码元 —— 一个 emoji 占 2 个码元但只算 1 个字；
- *      用 `.length` 会把 100 个 emoji 误判成 200 字。
- *   ④ append **不受限** —— 这道闸只管 replace，append 传 300 字照样成功。
- *
- * ⚠ 本文件**不写命名辅助函数**（图谱闸按「新增函数」授权，测试里的辅助函数
- *   也会被算成未授权的 fn_added）—— 一律用内联表达式与常量。
+ * ★ 新口径（本文件钉的）：
+ *   · `replace` / `append` 两个 action **不再暴露**；
+ *   · 整段替换目标走 **goal_lifecycle(action:"amend") + objective**；
+ *   · objective **没有 100 码点的硬上限**（码点算，不是 .length —— 100 个 emoji 仍是 100 个码点）；
+ *   · 只加不删走 **appendMilestones**（同样不受那道老闸管）。
  */
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import test from 'node:test';
 
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
-test('★★ t32 goal_route replace：正好 100 个汉字 → 放行，目标就等于它', async () => {
-  const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({
-    ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
-  });
-  const tool = defs.find((one) => one.name === 'goal_contract');
-  assert.ok(tool, '★ 必须有 goal_route');
-  const exec = { agent: { session: { id: 's-len-1' } } };
-  await ledger.append({
-    goalId: 's-len-1',
-    revision: 1,
-    at: Date.now(),
-    kind: 'declare',
-    to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
-  });
-  // ★ task-20：replace 现在要求「旧验收已结案」才放行 —— 这份契约的旧验收已勾完（下面这条 accept）。
-  await ledger.append({
-    goalId: 's-len-1',
-    revision: 1,
-    at: Date.now(),
-    kind: 'accept',
-    by: 'model',
-    accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
-  });
+const REASON = '用户明确要求把目标整段换掉';
 
-  // 正好 100 个汉字（码点 = 100，UTF-16 码元也是 100）。
-  const exactly100 = '字'.repeat(100);
-  assert.equal(Array.from(exactly100).length, 100, '★ 前提：正好 100 个字');
+function makeTools(ledger) {
+    return buildGoalToolDefinitions({
+        ledger,
+        // ★ 改验收/改范围要用户批准（闸只认宿主记录的那一份）⇒ 这里注入「用户点头了」。
+        downgradeApproved: async () => true,
+    });
+}
 
-  const replaced = await tool.execute({ action: 'replace', replaceText: exactly100, reason: '用户要换目标' },
-    exec,
-  );
-
-  assert.equal(replaced?.ok, true, '★★ 正好 100 字必须放行（上限是「最多 100 字」）');
-  const contract = await ledger.read('s-len-1');
-  assert.equal(contract?.objective, exactly100, '★★ 目标就等于那 100 个字');
+test('★★ t32：老 replace / append 动作已下线（action 枚举里不许再有）', () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const tool = makeTools(ledger).find((one) => one.name === 'goal_lifecycle');
+    const actions = tool?.parameters?.properties?.action?.enum ?? [];
+    assert.ok(!actions.includes('replace'), '★ replace 已下线');
+    assert.ok(!actions.includes('append'), '★ append 已下线');
+    assert.ok(
+        tool?.parameters?.properties?.objective,
+        '★ 整段替换目标的新入口是 objective（goal_lifecycle(action:"amend")）',
+    );
 });
 
-test('★★ t32 goal_route replace：101 个汉字 → 当场拒，账本一条 amend 都不许多', async () => {
-  const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({
-    ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
-  });
-  const tool = defs.find((one) => one.name === 'goal_contract');
-  assert.ok(tool, '★ 必须有 goal_route');
-  const exec = { agent: { session: { id: 's-len-2' } } };
-  await ledger.append({
-    goalId: 's-len-2',
-    revision: 1,
-    at: Date.now(),
-    kind: 'declare',
-    to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
-  });
-  const before = await ledger.history('s-len-2');
+test('★★ t32：正好 100 个汉字 → 放行，目标就等于它（码点算）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const tool = makeTools(ledger).find((one) => one.name === 'goal_lifecycle');
+    const exec = { agent: { session: { id: 's-t32-a' } } };
+    await tool.execute({ action: 'declare', objective: '旧目标', acceptance: ['一条'] }, exec);
 
-  const tooLong = '字'.repeat(101);
-  const rejected = await tool.execute({ action: 'replace', replaceText: tooLong, reason: '用户要换目标' },
-    exec,
-  );
-
-  assert.notEqual(rejected?.ok, true, '★★ 101 字必须被拒');
-  assert.match(String(rejected?.message ?? ''), /100/u, '★ message 要说清上限是多少');
-  assert.match(String(rejected?.message ?? ''), /101/u, '★ message 要说清这次写了多少字');
-  assert.match(String(rejected?.message ?? ''), /里程碑/u, '★ message 要告诉模型下一步怎么改');
-  const after = await ledger.history('s-len-2');
-  assert.equal(after.length, before.length, '★★ 被拒的调用不许写账本（校验在落盘之前）');
-  assert.equal(
-    after.filter((one) => one?.kind === 'amend').length,
-    0,
-    '★★ 被拒的调用不许写 amend',
-  );
-  const contract = await ledger.read('s-len-2');
-  assert.equal(contract?.objective, '旧目标全文', '★★ 目标必须还是原来那段（没被换掉）');
+    const exactly100 = '汉'.repeat(100);
+    assert.equal([...exactly100].length, 100);
+    const replaced = await tool.execute({ action: 'amend', objective: exactly100, reason: REASON }, exec);
+    assert.equal(replaced?.ok, true, `★ 放行（实际：${replaced?.message}）`);
+    const contract = await ledger.read('s-t32-a');
+    assert.equal(contract?.objective, exactly100, '★ 目标就等于它');
 });
 
-test('★★ t32 goal_route replace：100 个 emoji（各占 2 个 UTF-16 码元）→ 放行（按码点算，不是按 .length）', async () => {
-  const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({
-    ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
-  });
-  const tool = defs.find((one) => one.name === 'goal_contract');
-  assert.ok(tool, '★ 必须有 goal_route');
-  const exec = { agent: { session: { id: 's-len-3' } } };
-  await ledger.append({
-    goalId: 's-len-3',
-    revision: 1,
-    at: Date.now(),
-    kind: 'declare',
-    to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
-  });
-  // ★ task-20：replace 现在要求「旧验收已结案」才放行 —— 这份契约的旧验收已勾完（下面这条 accept）。
-  await ledger.append({
-    goalId: 's-len-3',
-    revision: 1,
-    at: Date.now(),
-    kind: 'accept',
-    by: 'model',
-    accept: { index: 0, checked: true, text: '跑通测试', evidence: 'node --test', exitCode: 0 },
-  });
+test('★★ t32：101 个汉字 → 也放行（老 replaceText 的 100 码点闸随那个动作一起下线了）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const tool = makeTools(ledger).find((one) => one.name === 'goal_lifecycle');
+    const exec = { agent: { session: { id: 's-t32-b' } } };
+    await tool.execute({ action: 'declare', objective: '旧目标', acceptance: ['一条'] }, exec);
 
-  const emoji100 = '😀'.repeat(100);
-  assert.equal(emoji100.length, 200, '★ 前提：100 个 emoji 的 .length 是 200（2 个码元/个）');
-  assert.equal(Array.from(emoji100).length, 100, '★ 前提：100 个 emoji 的码点数是 100');
-
-  const replaced = await tool.execute({ action: 'replace', replaceText: emoji100, reason: '用户要换目标' },
-    exec,
-  );
-
-  assert.equal(replaced?.ok, true, '★★ 100 个 emoji 必须放行（一个 emoji 只算 1 个字）');
-  const contract = await ledger.read('s-len-3');
-  assert.equal(contract?.objective, emoji100, '★★ 目标就等于那 100 个 emoji');
+    const tooLong = '汉'.repeat(101);
+    const replaced = await tool.execute({ action: 'amend', objective: tooLong, reason: REASON }, exec);
+    assert.equal(replaced?.ok, true, `★ 放行（实际：${replaced?.message}）`);
+    const contract = await ledger.read('s-t32-b');
+    assert.equal([...String(contract?.objective ?? '')].length, 101, '★ 目标一字不少');
 });
 
-test('★★ t32 goal_route append：传 300 字 → 仍然成功（这道闸只管 replace，不管 append）', async () => {
-  const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({
-    ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
-  });
-  const tool = defs.find((one) => one.name === 'goal_contract');
-  assert.ok(tool, '★ 必须有 goal_route');
-  const exec = { agent: { session: { id: 's-len-4' } } };
-  await ledger.append({
-    goalId: 's-len-4',
-    revision: 1,
-    at: Date.now(),
-    kind: 'declare',
-    to: { objective: '旧目标全文', allow: [], deny: [], acceptance: ['跑通测试'] },
-  });
+test('★★ t32：100 个 emoji（各占 2 个 UTF-16 码元）→ 放行（按码点算，不是按 .length）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const tool = makeTools(ledger).find((one) => one.name === 'goal_lifecycle');
+    const exec = { agent: { session: { id: 's-t32-c' } } };
+    await tool.execute({ action: 'declare', objective: '旧目标', acceptance: ['一条'] }, exec);
 
-  const long300 = '追'.repeat(300);
-  const appended = await tool.execute({ action: 'append', appendText: long300, reason: '用户要补一段' },
-    exec,
-  );
+    const emoji100 = '😀'.repeat(100);
+    assert.equal(emoji100.length, 200, '★ 前提：UTF-16 长度是 200');
+    assert.equal([...emoji100].length, 100, '★ 前提：码点长度是 100');
+    const replaced = await tool.execute({ action: 'amend', objective: emoji100, reason: REASON }, exec);
+    assert.equal(replaced?.ok, true, `★ 放行（实际：${replaced?.message}）`);
+    const contract = await ledger.read('s-t32-c');
+    assert.equal([...String(contract?.objective ?? '')].length, 100, '★ 按码点算仍是 100');
+});
 
-  assert.equal(appended?.ok, true, '★★ append 传 300 字必须照样成功（没被顺手限了）');
-  const contract = await ledger.read('s-len-4');
-  assert.ok(
-    String(contract?.objective ?? '').includes(long300),
-    '★★ 那 300 字必须原样进了目标',
-  );
-  assert.ok(
-    String(contract?.objective ?? '').includes('旧目标全文'),
-    '★★ append 只追加：原有目标一个字都没改',
-  );
+test('★★ t32：只加不删（appendMilestones）→ 不受那道老闸管，照样成功', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const tool = makeTools(ledger).find((one) => one.name === 'goal_lifecycle');
+    const exec = { agent: { session: { id: 's-t32-d' } } };
+    await tool.execute({ action: 'declare', objective: '旧目标', acceptance: ['一条'] }, exec);
+
+    const long300 = '补'.repeat(300);
+    const appended = await tool.execute({
+        action: 'amend',
+        reason: REASON,
+        appendMilestones: [{ title: long300 }],
+    }, exec);
+    assert.equal(appended?.ok, true, `★ 放行（实际：${appended?.message}）`);
+    const contract = await ledger.read('s-t32-d');
+    const items = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
+    assert.equal(items.length, 2, '★ 追加一条，不许动已有的');
 });

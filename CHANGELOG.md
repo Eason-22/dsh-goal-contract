@@ -4,6 +4,179 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.0 — 2026-12-10
+
+### 验收结构改正：里程碑为父、验收条目为子
+
+以前契约里的验收是**一层扁平字符串**（`acceptance: ['测试通过', ...]`），分不出「哪条里程碑下面挂哪几条验收」，也没法说清「这条验收谁来判、判几次、判据是什么」。这一版把它改成**两层**：
+
+```
+里程碑「导出入口」
+  └ 验收条目「点导出能出文件」
+      · claim：一句话说清算什么做完
+      · checks：机器能跑的命令（退出码 0 才算过）
+      · judge：machine 机器检查 / model 模型复核 / human 等你拍板
+      · rubric：模型复核时的评分点
+```
+
+- **机器检查优先**：有 `checks` 就先跑，跑通了不用模型再审。
+- **判据看得见**：面板上每条验收条目下面一行，写着判法、没过的是哪个 check、试过几次。
+- **进度拆成两个读数**：「里程碑 N/M」和「验收 N/M」分开算，不再混成一个数。
+- **老契约自动迁移**：0.4.0 那种扁平数组读的时候自动变成两层结构，**磁盘上的原文一个字不改**，你不用手工改任何东西。
+
+### 执行方案（`plan`）进契约，执行文档由方案渲染
+
+契约里多一份执行方案：目标 / 背景 / 工作项 / 允许范围 / 不许动 / 约束 / 决定 / 风险 / 待解问题 / 改动记录。
+
+- 面板顶栏的「执行方案」浮窗就是它的完整视图；**执行文档由方案渲染出来**，不再是另一份要人肉同步的文档。
+- **改范围 / 改验收要你点头**：模型想动允许范围、禁止范围或验收条目，会被要求先把你请出来拍板，**你的原话才算批准**。
+- **漂移提示**：方案里的范围与实际动过的文件对不上时，面板会提示（只提示，不拦）。
+
+### 未完结事项：一条 note 管到底
+
+以前「你随口说的话」「模型许的愿」「写出来没收拾的临时物」走**四套并行的账**（承诺 / 欠交付 / 尾巴 / 临时文件），同一个想法在面板上可能出现两遍。这一版合成**一条 note 记录**：
+
+- 每条带**线索**：关键词 / 路径 / 里程碑 / 到点。
+- **召回**：干活时碰上同一条线索才提，一次最多 3 条、每条不超过 80 字；同一条一轮里只提一次，整个会话提到第 4 次就不再提。**没有线索命中就一个字都不注入。**
+- **召回记录**：面板「未完结事项」卡标题右边的浮窗，记着哪条在什么时候被哪条线索召回过。
+- **收尾闸**：还有未结 note 时结不了案，逐条列出来；你明确说「就这样收」，用 `force` 收尾，它们会原样带进执行文档。
+
+### 工具收口：4 个工具、13 个动作
+
+老版本对外是 7 个工具、二十来个动作，模型经常挑错。这一版收成 **4 个工具、13 个动作**：
+
+| 工具 | 管什么 | 动作 |
+| --- | --- | --- |
+| `goal_lifecycle` | 目标 + 执行方案 | `declare` / `amend` / `complete` / `status` |
+| `goal_milestone` | 里程碑 + 验收条目 | `add` / `accept` / `waive` / `list` |
+| `goal_note` | 未完结事项 | `add` / `list` / `settle` |
+| `goal_ask` | 提问 | `ask` / `void` |
+
+**工具名改为 `goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`（13 个动作不变）。**
+2026-12-10 用户拍板：**保留 `goal_` 前缀**（同一族的工具一眼认得出是一套），其中 **3 个复用旧名**——`goal_milestone` / `goal_note` / `goal_ask` 都沿用了旧名里的那个词（milestone / note / ask），只有 `goal_lifecycle` 是新词（旧名 `goal` 太泛，容易和宿主的原生目标工具撞）。
+
+老工具名**全部下线、不再注册**；老契约照常读、照常迁移。
+
+### 追加验收照样要用户批准：不用 `confirmReplace` ≠ 不需要批准
+
+改范围、改验收要你点头，这条现在**一条都不漏** —— 包括**追加验收**（往验收清单末尾加一条）。
+
+以前有一句容易被读歪的话（「只加不删 → 走 `appendMilestones`」那一串）：
+它后半句只说了**不会冲掉已勾的进度**，没说**不用批准**。现在这句话写死在工具的参数说明里：
+
+- **不用 `confirmReplace` ≠ 不需要批准。** 追加验收属于「改验收」，照样要有你的批准。
+- 批准只有两条路：① **回答那张问题卡**（模型挂一张卡，写清「这次要改什么、为什么改、影响哪几条」，**你的原话就是批准**）；② **你在对话里点名这次要改什么**（闸逐字对上新旧值，对得上就放行）。模型自己写的 `approvedBy`、模型自己弹的那张卡，都**不算**。
+- 「新增一条里程碑」同理：`goal_milestone(action:"add")` = 新增一条验收承诺 ⇒ 同样要你点头。
+
+### 注入清理：每回合 0 注入
+
+以前每回合都会往对话里塞提醒（承诺申报、捕获提醒、该建目标、开工前简报、欠账汇总、目标完成……）。用户的原话是「注入我一般看不到」。这一版把它们**全部删掉**，只留五类：
+
+| 类 | 什么时候出现 | 几次 |
+| --- | --- | --- |
+| 会话开始状态行 | 会话第一轮且已有契约（≤80 字） | 一次（落盘去重，重启不重复） |
+| 事件型保留项 | 空转 / 文本重复 / 子代理被打断 / 轮次控制 / 待答问题 | 按事件 |
+| 硬信号拒绝 | 工具调用被拒时的回执 | 按事件 |
+| 收尾清单 | 结案成功后一份（≤300 字） | 一次 |
+| 召回 | 碰上 note 线索时 | 按线索 |
+
+- **审计日志**：每次判定「要不要注入」都往 `<stateDir>/injections.jsonl` 落一行，被开关关掉的也落（`injected: false`）—— 「为什么这轮没说话」永远查得到。
+- **按类开关**：面板「设置」页读的是同一份文件，改了下一轮就生效。
+
+### 面板改版
+
+顶栏只剩「执行方案」和「设置」；下面三张卡横着并排（目标里程碑详情 / 未完结事项 / 目标和里程碑变更台账）；三个入口点开都是浮窗；里程碑为父、验收条目为子，每条带判据。
+
+### 迁移
+
+**不用手工改任何东西。** 老契约读的时候自动迁移成两层结构，老账本照常读；老工具名不再注册，模型看到的就是新的 4 个工具。
+
+## 0.5.0 — 2026-12-10 (English)
+
+### Acceptance structure corrected: milestones are the parents, acceptance items the children
+
+Acceptance used to be a **flat array of strings** (`acceptance: ['tests pass', ...]`). It could not say which milestones an item belonged to, nor who judges it, how many attempts it took, or what the criterion is. It is now **two levels**:
+
+```
+Milestone "Export entry"
+  └ Acceptance "Clicking export produces a file"
+      · claim: one sentence saying what counts as done
+      · checks: commands a machine can run (exit code 0 to pass)
+      · judge: machine check / model review / human — you
+      · rubric: what the model review scores against
+```
+
+- **Machine checks come first**: when `checks` exist they run first, and a pass needs no model review.
+- **The judgement is visible**: under every acceptance item the panel shows how it is judged, which check failed, and how many attempts there were.
+- **Progress splits into two readings**: "milestones N/M" and "acceptance N/M" are computed separately.
+- **Old contracts migrate automatically**: the flat 0.4.0 array becomes the two-level shape when read — **the bytes on disk are not touched**, and you have nothing to fix by hand.
+
+### The execution plan (`plan`) joins the contract; the execution doc is rendered from it
+
+The contract now carries an execution plan: objective / background / work items / allowed scope / must-not-touch / constraints / decisions / risks / open questions / changelog.
+
+- The "Execution Plan" overlay on the panel's top bar is its full view; **the execution doc is rendered from the plan**, no longer a second document someone has to keep in sync by hand.
+- **Changing scope or acceptance needs your approval**: when the model wants to touch the allowed scope, the denied scope or an acceptance item, it must bring you in first; **your own words are what counts as approval**.
+- **Drift hint**: when the plan's scope no longer matches the files actually touched, the panel says so (a hint only, never a block).
+
+### Outstanding items: one note record covers it all
+
+Things you said in passing, promises the model made and temporary artifacts it left behind used to travel through **four parallel books** (promise / owed delivery / loose end / temp file), so the same idea could show up twice on the panel. They are now **one note record**:
+
+- Every note carries **cues**: keywords / paths / milestones / a due time.
+- **Recall**: only when the current work touches the same cue — at most 3 notes, 80 characters each; a note is mentioned once per turn and stops after the 4th mention in a session. **With no cue hit, nothing is injected at all.**
+- **Recall log**: the overlay on the "Outstanding Items" card title records which note was recalled, when, and by which cue.
+- **Closing gate**: a goal cannot be closed while notes are still open, and they are listed one by one; if you explicitly say "close it as is", use `force` and they are carried into the execution doc unchanged.
+
+### Tool surface collapsed: 4 tools, 13 actions
+
+The old surface was 7 tools with roughly twenty actions, and the model kept picking the wrong one. It is now **4 tools and 13 actions**:
+
+| Tool | Owns | Actions |
+| --- | --- | --- |
+| `goal_lifecycle` | Objective + plan | `declare` / `amend` / `complete` / `status` |
+| `goal_milestone` | Milestones + acceptance items | `add` / `accept` / `waive` / `list` |
+| `goal_note` | Outstanding items | `add` / `list` / `settle` |
+| `goal_ask` | Questions | `ask` / `void` |
+
+**The tool names are now `goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask` (the 13 actions are unchanged).**
+Decided by the user on 2026-12-10: **keep the `goal_` prefix** so the family is recognisable at a glance, and **three of the four reuse an old name's own word** — `goal_milestone` / `goal_note` / `goal_ask` each keep milestone / note / ask. Only `goal_lifecycle` is a new word, because the old bare `goal` was too generic and collided with the host's native goal tools.
+
+The old tool names are **gone and no longer registered**; old contracts still read and still migrate.
+
+### Appending acceptance needs approval too: not needing `confirmReplace` is not the same as not needing approval
+
+Changing the scope or the acceptance needs your nod, and that now covers **appending** acceptance as well (adding one more entry at the end of the list).
+
+One sentence used to be misread: "append-only → use `appendMilestones` … no `confirmReplace` needed". The first half was right; the second only said that already-checked progress is not wiped — it never said that no approval is needed. The rule now lives in the tool's parameter description:
+
+- **Not needing `confirmReplace` is not the same as not needing approval.** Appending acceptance is still changing the acceptance, so it still needs your approval.
+- There are exactly two ways to get it: ① **answer the question card** (the model hangs a card saying what changes, why, and which entries are affected — **your own words are the approval**); ② **name the change in the conversation** (the gate compares the new and old values word for word and lets it through when they match). An `approvedBy` the model wrote itself, or a card the model raised itself, counts for nothing.
+- "Add one more milestone" is the same thing: `goal_milestone(action:"add")` adds an acceptance promise ⇒ it needs your nod too.
+
+### Injection cleanup: zero per-turn injection
+
+The plugin used to push reminders into the conversation every turn (promise declaration, capture reminder, should-create-goal, pre-flight brief, debt summary, goal-done …). In the user's words: "I usually don't even see the injections." They are **all removed**; only five classes remain:
+
+| Class | When it appears | How often |
+| --- | --- | --- |
+| Session status line | First turn of a session, and only when a contract exists (≤80 chars) | Once (deduplicated on disk; a restart does not repeat it) |
+| Event-type keepers | Idle loop / repeated text / sub-agent interrupted / round control / pending questions | Per event |
+| Hard-signal rejection | The receipt of a refused tool call | Per event |
+| Closing list | One after a successful close-out (≤300 chars) | Once |
+| Recall | When a note's cue is hit | Per cue |
+
+- **Audit log**: every decision about whether to inject appends a line to `<stateDir>/injections.jsonl`; classes switched off also log a line with `injected: false` — so "why was it silent this turn" is always answerable.
+- **Per-class switches**: the "Settings" page reads the same file, and a change takes effect on the next turn.
+
+### Panel redesign
+
+The top bar has just "Execution Plan" and "Settings"; three cards sit side by side below it (Goal Milestone Details / Outstanding Items / Goal and Milestone Change Ledger); all three entries open as overlays; milestones are parents with acceptance items as children, each carrying its judgement.
+
+### Migration
+
+**Nothing to fix by hand.** Old contracts migrate to the two-level shape when read and old ledgers still read; the old tool names are no longer registered, so the model only ever sees the new 4 tools.
+
 ## 0.4.0 — 2026-12-08
 
 ### 检测子系统重做：新判定直接接管默认，新检测器只看「有没有新进展」

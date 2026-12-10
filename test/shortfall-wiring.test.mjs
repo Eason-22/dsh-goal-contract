@@ -337,8 +337,10 @@ test('⑪ 源码守卫：软提示这一段只注入不拦截（没有 deny、�
     );
     // ★ 注入的**实现**放在模块级（injectShortfallReminder）：pre-step 那几段有源码级守卫盯着，
     //   在那儿再加一处注入调用会把守卫顶红（捕获提醒只许有一处注入调用）。
+    // ★★ v5（0.5.0）/ t41：调用点多了一个参数（注入上下文：开关 + 审计）⇒
+    //   断言**不再写死右括号**（守的还是同一件事：pre-step 里只许有一行调用）。
     assert.ok(
-        src.includes('injectShortfallReminder(decision, sessionId, shortfallWiring, logger)'),
+        src.includes('injectShortfallReminder(decision, sessionId, shortfallWiring, logger'),
         'pre-step 里只许有一行调用（实现放模块级）',
     );
 });

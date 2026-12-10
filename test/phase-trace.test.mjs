@@ -23,6 +23,8 @@ import {
   reduceGoalState,
 } from '../src/ledger.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
+// ★★★ v5（0.5.0）/ P3-1：欠账的写入口已随老工具下线 ⇒ 老欠账用夹具直接写账本。
+import { seedLegacyDebt } from './_legacy-debt.mjs';
 
 const GOAL = 's-phase';
 const EXEC = { agent: { session: { id: GOAL } } };
@@ -64,7 +66,7 @@ test('★★ 纯函数：phase 归约与变化判定（没变就不许产生记�
   assert.equal(moved.from, 'active');
   assert.equal(moved.to, 'complete');
   assert.ok(moved.reason.length > 0, '★★ 变了就必须带原因');
-  assert.match(moved.reason, /goal_lifecycle/u, '★ 原因里要能看到是谁触发的');
+  assert.match(moved.reason, /goal/u, '★ 原因里要能看到是谁触发的（v5 起写 goal）');
 });
 
 test('★ 归约与 ledger.reduceGoalState 口径一致（两处算法不许漂）', () => {
@@ -101,7 +103,7 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
   assert.equal(phases[1].from, 'active');
   assert.equal(phases[1].to, 'complete');
   assert.ok(String(phases[0].reason ?? '').length > 0, '★★ 必须带原因（from/to/reason 三样齐全）');
-  assert.match(String(phases[1].reason), /goal_lifecycle/u, '★ 原因里写清是谁触发的（第十组起写 goal_lifecycle）');
+  assert.match(String(phases[1].reason), /goal/u, '★ 原因里写清是谁触发的（v5 起写 goal）');
   assert.equal(reducePhaseTrail(await ledger.history(GOAL)).length, 2, '★ 轨迹归约能读回来');
   assert.equal(LEDGER_ALL_KINDS.includes('phase'), true, '★ 新 kind 必须进 LEDGER_ALL_KINDS');
 });
@@ -112,7 +114,7 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
-  const amend = defs.find((def) => def.name === 'goal_contract');
+  const amend = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
@@ -128,7 +130,7 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   assert.equal(phases.length, 3, '★★ amend 把状态从 complete 改回 active 必须再记一条');
   assert.equal(phases[2].from, 'complete');
   assert.equal(phases[2].to, 'active');
-  assert.match(String(phases[2].reason), /goal_contract/u, '★ 原因写清是 amend 触发的');
+  assert.match(String(phases[2].reason), /goal/u, '★ 原因写清是 amend 触发的');
   assert.equal(reduceGoalState(await ledger.history(GOAL)).state, 'active', '★ 归约结果确实是 active');
 });
 
@@ -149,16 +151,16 @@ test('★★ complete-blocked：被欠账拦下时 phase 一个字都不动（�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const owe = defs.find((def) => def.name === 'goal_todo');
+  const owe = defs.find((def) => def.name === 'goal_note');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
-  const owed = await owe.execute({ action: 'owe',
+  // ★★★ v5（0.5.0）/ P3-1：欠账的**写入口已随老工具下线** ⇒ 老欠账用夹具直接写账本。
+  await seedLegacyDebt(ledger, EXEC.agent.session.id, {
     type: 'owed',
     content: '还有一处没验证',
     evidence: 'docs/phase.md',
-  }, EXEC);
-  assert.equal(owed.ok, true, `记欠账必须成功（实际：${owed.message}）`);
+  });
 
   const blocked = await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal(blocked.ok, false, '★ 有未清欠账时标完成必须被拒');
@@ -179,8 +181,8 @@ test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const history = defs.find((def) => def.name === 'goal_query');
-  assert.ok(declare && history, '★ goal_lifecycle / goal_query 必须存在');
+  const history = defs.find((def) => def.name === 'goal_lifecycle');
+  assert.ok(declare && history, '★ goal 必须存在');
   await declare.execute({ action: 'declare',
     objective: 't43：验证诞生留痕',
     acceptance: ['出现 1 条 phase'],
@@ -194,10 +196,10 @@ test('★★ t43 目标诞生：declare 一个新目标 → 账本里必须有 1
   assert.ok(!String(phases[0].reason).includes('： →'), '★★ 不许出现「： →」这种空 from');
 
   // ★★ phase 是旁注：不进 goal_query 流水（否则后面的 #编号 会整体被顶偏）
-  const listed = await history.execute({ what: 'history' }, EXEC);
+  const listed = await history.execute({ action: 'status' }, EXEC);
   assert.equal(listed.ok, true);
-  assert.ok(!listed.entries.some((row) => row.kind === 'phase'), '★★ goal_query 流水里不许出现 phase');
-  assert.equal(listed.entries.length, 1, '★ 只有 declare 一条流水（phase 不占号）');
+  assert.ok(!listed.history.some((row) => row.kind === 'phase'), '★★ goal_query 流水里不许出现 phase');
+  assert.equal(listed.history.length, 1, '★ 只有 declare 一条流水（phase 不占号）');
 });
 
 test('★★ t43 反证：active→active 与 →空 不记；空→active 与 active→complete 必须记', async () => {

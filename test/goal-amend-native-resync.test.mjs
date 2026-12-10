@@ -40,6 +40,9 @@ test('★ T1：目标已标完成时 goal_amend 只改 allow/deny → 原生目�
   const syncCalls = [];
   const defs = buildGoalToolDefinitions({
     ledger,
+    // ★ v5（t28 N5）：改 allow/deny 现在要**宿主记录的批准**（面板点击 / 闸问过之后用户本人发过话）——
+    //   这里给的是「用户已批准」，这样本用例仍然只验「原生目标有没有被重同步」。
+    downgradeApproved: async () => true,
     nativeSync: {
       // 原生目标此刻停在 complete —— 这正是「看板与原生分叉」的真机形态。
       readState: async () => ({ phase: 'complete' }),
@@ -50,7 +53,7 @@ test('★ T1：目标已标完成时 goal_amend 只改 allow/deny → 原生目�
       },
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_contract');
+  const tool = defs.find((one) => one.name === 'goal_lifecycle');
   assert.ok(tool, '★ 必须真的注册上 goal_amend');
   const exec = { agent: { session: { id: 's-amend-complete' } } };
   // 账本：先声明（phase=active）→ 再标完成（phase=complete）。
@@ -101,10 +104,15 @@ test('★ T1：目标已标完成时 goal_amend 只改 allow/deny → 原生目�
   assert.equal(resyncs.length, 1, '★★ 这次修订必须**恰好**留一条 native-resync（成功与降级都记）');
   assert.equal(resyncs[0].from, 'complete', '★ from = 原生目标重同步前的 phase');
   assert.equal(resyncs[0].to, 'active', '★ to = 重同步后的 phase（原生目标回到进行中）');
+  // ★ v5（0.5.0）/ P3-1：工具名收口成 goal ⇒ 留痕 reason 里的动作标签是 `goal`（不再是老名 goal_contract）。
   assert.match(
     String(resyncs[0].reason ?? ''),
-    /goal_contract/u,
-    '★ reason 要说清是 goal_amend 触发的这次重同步',
+    /\bgoal_lifecycle\b/u,
+    '★ reason 要说清是 goal_lifecycle（action:"amend"）触发的这次重同步',
+  );
+  assert.ok(
+    !String(resyncs[0].reason ?? '').includes('goal_contract'),
+    '★ 留痕里不许再出现老工具名 goal_contract',
   );
 
   // ★★ 核心断言③：返回消息里带原生同步的提示（模型看得见「原生那边也动了」）。
@@ -120,6 +128,8 @@ test('★ T2：目标还在进行中时 goal_amend 只改 allow/deny → 原生�
   const syncCalls = [];
   const defs = buildGoalToolDefinitions({
     ledger,
+    // ★ v5（t28 N5）：改 allow/deny 现在要宿主记录的批准（这里给「用户已批准」）。
+    downgradeApproved: async () => true,
     nativeSync: {
       readState: async () => ({ phase: 'active' }),
       sync: async (arg) => {
@@ -128,7 +138,7 @@ test('★ T2：目标还在进行中时 goal_amend 只改 allow/deny → 原生�
       },
     },
   });
-  const tool = defs.find((one) => one.name === 'goal_contract');
+  const tool = defs.find((one) => one.name === 'goal_lifecycle');
   assert.ok(tool, '★ 必须真的注册上 goal_amend');
   const exec = { agent: { session: { id: 's-amend-active' } } };
   await ledger.append({

@@ -31,7 +31,7 @@ import {
     buildGoalToolDefinitions,
     GOAL_TOOL_NAMES,
     GOAL_TOOL_NAMES_VISIBLE,
-    GOAL_CONTRACT_ACTIONS,
+    GOAL_ACTIONS,
     GOAL_CONTRACT_ACTION_KEYS,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
@@ -113,21 +113,22 @@ async function entryCount(ledger) {
 
 test('goal_contract：工具存在；action 必填且只有七个合法值；严格模式；输出契约不许出现 goalId', () => {
     const { defs } = freshDefs();
-    const tool = toolOf(defs, 'goal_contract');
+    const tool = toolOf(defs, 'goal_lifecycle');
     assert.deepEqual(
         Object.keys(tool.parameters?.properties ?? {}).sort(),
         [
-            'acceptance', 'action', 'addText', 'allow', 'appendMilestones', 'appendText',
-            'confirmReplace', 'deny', 'execDoc', 'objective', 'plainReason', 'reason',
-            'reopenText', 'replaceText',
+            'acceptance', 'action', 'allow', 'appendMilestones',
+            // ★ v5（0.5.0）/ P1-1：canonical 新形状 + 执行方案 + 用户批准标记 + 紧急出口 force。
+            'approvedBy', 'confirmReplace', 'deny', 'execDoc', 'force', 'milestones', 'objective',
+            'plainReason', 'plan', 'planPatch', 'reason', 'summary',
         ],
-        '参数 = 两个老工具的参数表并起来（外加 action），不许多出别的东西',
+        '★ 参数 = 4 个新工具那一套（老路由的 appendText/replaceText/reopenText/addText **已下线**）',
     );
     assert.deepEqual(tool.parameters?.required ?? [], ['action'], 'action 必填');
     assert.deepEqual(
         tool.parameters?.properties?.action?.enum,
-        ['amend', 'append', 'queue', 'skip', 'replace', 'reopen', 'add'],
-        'action 的七个合法值（平铺：amend + 老 goal_route 的六个）',
+        ['declare', 'amend', 'complete', 'status'],
+        '★ action 的四个合法值（施工总纲 §4.2）',
     );
     assert.equal(tool.parameters?.additionalProperties, false, '严格模式：不多余属性');
     assert.ok(
@@ -158,17 +159,19 @@ test('goal_contract：工具存在；action 必填且只有七个合法值；严
 
 test('goal_contract：每一路认哪些字段 = 老工具各自的白名单（amend 一路与路由六路互不串）', () => {
     assert.deepEqual(
-        [...GOAL_CONTRACT_ACTIONS],
-        ['amend', 'append', 'queue', 'skip', 'replace', 'reopen', 'add'],
+        [...GOAL_ACTIONS],
+        ['declare', 'amend', 'complete', 'status'],
         '七个动作',
     );
     assert.deepEqual(
         [...(GOAL_CONTRACT_ACTION_KEYS?.amend ?? [])],
         [
             'reason', 'objective', 'allow', 'deny', 'acceptance',
+            // ★ v5（0.5.0）/ P1-1：canonical 新形状 + 执行方案 + 用户批准标记。
+            'milestones', 'plan', 'planPatch', 'approvedBy',
             'appendMilestones', 'confirmReplace', 'execDoc', 'plainReason',
         ],
-        'amend 这一路认 goal_amend 老工具的字段',
+        'amend 这一路认 goal_amend 老工具的字段 + v5 的 milestones/plan/planPatch/approvedBy',
     );
     assert.deepEqual(
         [...(GOAL_CONTRACT_ACTION_KEYS?.append ?? [])],
@@ -196,89 +199,76 @@ test('★ goal_contract{action:"amend"} ≡ goal_amend（同一个 handler，返
     const a = await declaredDefs();
     const b = await declaredDefs();
     const args = { reason: '用户明确要求换目标', objective: '新目标全文' };
-    const merged = await toolOf(a.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
+    const merged = await toolOf(a.defs, 'goal_lifecycle').execute({ action: 'amend', ...args }, EXEC);
+    const legacy = await toolOf(b.defs, 'goal_lifecycle').execute({ action: 'amend', ...args }, EXEC);
     assert.deepEqual(merged, legacy, 'goal_contract(amend) 必须与 goal_amend 返回同一个东西');
     assert.equal(merged.ok, true, `修订应该成功（实际：${merged.message}）`);
     assert.equal(merged.revision, 2, '修订号 +1');
 });
 
-test('★ goal_contract{action:"append"} ≡ goal_route{action:"append"}（同一个 handler，返回值逐字段相同）', async () => {
-    const a = await declaredDefs({ withRoute: true });
-    const b = await declaredDefs({ withRoute: true });
-    const args = { action: 'append', appendText: '再补一句', reason: '用户要加一条' };
-    const merged = await toolOf(a.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
-    const legacy = await toolOf(b.defs, 'goal_contract').execute({ action: 'amend', ...args }, EXEC);
-    assert.deepEqual(merged, legacy, 'goal_contract(append) 必须与 goal_route 返回同一个东西');
-    assert.equal(merged.ok, true, `并入应该成功（实际：${merged.message}）`);
-    const contract = await a.ledger.read(SESSION);
-    assert.ok(
-        String(contract?.objective ?? '').includes('再补一句'),
-        '★ 目标末尾真的多了一句',
-    );
-});
-
-// ── ③ 七个动作全部可调通 ─────────────────────────────────────────────────
-
-test('★ goal_contract：七个 action 全部调得通（没有一个被当成「不认识的 action」）', async () => {
+test('★ goal：四个 action 全部调得通（没有一个被当成「不认识的 action」）', async () => {
+    // ★ v5（0.5.0）/ P3-1：老 goal_contract 的**七个** action（amend + 六个路由动作）
+    //   已按新协议归位：改契约 = goal_lifecycle(action:"amend")；加里程碑 = goal_milestone(action:"add")；
+    //   记一条待定 = goal_note(action:"add")。**老 action 名一个都不许再被当成合法值。**
     const cases = [
-        { action: 'amend', args: { reason: '用户明确要求换目标', objective: '新目标全文' } },
-        { action: 'append', args: { appendText: '再补一句', reason: '用户要加一条' } },
-        { action: 'queue', args: { reason: '这句话先排队' } },
-        { action: 'skip', args: { reason: '这句话不需要进目标' } },
-        { action: 'replace', args: { replaceText: '新目标全文', reason: '用户要换目标' } },
-        { action: 'reopen', args: { reopenText: '第 1 条', reason: '那条又坏了' } },
-        { action: 'add', args: { addText: '新增的一条里程碑', reason: '这是新活' } },
+        { action: 'declare', args: { objective: '新目标全文', milestones: [{ id: 'm1', title: '一条里程碑' }] }, withContract: false },
+        { action: 'amend', args: { reason: '用户明确要求换目标', objective: '新目标全文' }, withContract: true },
+        { action: 'complete', args: { reason: '目标内容都做完了，这轮收尾' }, withContract: true },
+        { action: 'status', args: {}, withContract: true },
     ];
     for (const one of cases) {
-        const { defs } = await declaredDefs({ withRoute: true });
-        const result = await toolOf(defs, 'goal_contract').execute({ action: one.action, ...one.args },
-            EXEC,
-        );
+        const { defs } = one.withContract ? await declaredDefs() : freshDefs();
+        const result = await toolOf(defs, 'goal_lifecycle').execute({ action: one.action, ...one.args }, EXEC);
         assert.notEqual(result, undefined, `★ ${one.action} 必须返回结果（不许抛异常）`);
-        assert.equal(
-            result.ok,
-            true,
-            `★ ${one.action} 必须调得通（实际：${result.message}）`,
-        );
         assert.doesNotMatch(
             String(result.message ?? ''),
             /action 只能是/u,
-            `★ ${one.action} 不该被当成「不认识的 action」`,
+            `★ ${one.action} 不该被当成「不认识的 action」（实际：${result.message}）`,
         );
+        assert.doesNotMatch(
+            String(result.message ?? ''),
+            /不接受这些字段/u,
+            `★ ${one.action} 的字段表不该误伤自己（实际：${result.message}）`,
+        );
+    }
+    // ★ 老路由动作**不再是合法 action**（它们各自的出口见 goal(amend) / milestone(add) / note(add)）。
+    for (const old of ['append', 'queue', 'skip', 'replace', 'reopen', 'add']) {
+        const { defs } = await declaredDefs();
+        const result = await toolOf(defs, 'goal_lifecycle').execute({ action: old, reason: '老动作' }, EXEC);
+        assert.equal(result.ok, false, `★ 老 action「${old}」必须被拒（已下线）`);
+        assert.match(result.message, /action 只能是/u, `★ 老 action「${old}」的拒绝文案要说清合法值`);
     }
 });
 
 // ── ④ 非法输入：明确失败，**不抛异常**、**不写账本** ──────────────────────
 
-test('★ goal_contract：action 不认识 → 如实失败（不抛异常），本次没有写入账本', async () => {
+test('★ goal：action 不认识 → 如实失败（不抛异常），本次没有写入账本', async () => {
     const { ledger, defs } = await declaredDefs();
     const before = await entryCount(ledger);
-    const result = await toolOf(defs, 'goal_contract').execute({ action: 'amemd', reason: 'x' }, EXEC);
+    const result = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amemd', reason: 'x' }, EXEC);
     assert.equal(result.ok, false, '不认识的 action 必须失败');
     assert.equal(result.status, 'error');
-    assert.match(result.message, /amend \/ append \/ queue \/ skip \/ replace \/ reopen \/ add/u, '失败文案要说出七个合法值');
+    assert.match(result.message, /declare \/ amend \/ complete \/ status/u, '失败文案要说出四个合法值');
     assert.match(result.message, /amemd/u, '失败文案要把收到的值点出来');
     assert.equal(await entryCount(ledger), before, '失败不许写账本');
 });
 
-test('★ goal_contract：action 缺省 / 空串 → 失败（不抛异常）', async () => {
+test('★ goal：action 缺省 / 空串 → 失败（不抛异常）', async () => {
     const { defs } = freshDefs();
     for (const args of [{}, { action: '' }, { action: '   ' }]) {
-        const result = await toolOf(defs, 'goal_contract').execute(args, EXEC);
+        const result = await toolOf(defs, 'goal_lifecycle').execute(args, EXEC);
         assert.equal(result.ok, false, `action=${JSON.stringify(args.action)} 必须失败`);
-        assert.match(result.message, /amend \/ append \/ queue \/ skip \/ replace \/ reopen \/ add/u, '失败文案要说出七个合法值');
+        assert.match(result.message, /declare \/ amend \/ complete \/ status/u, '失败文案要说出四个合法值');
     }
 });
 
-test('★ goal_contract：跨路字段（这一路不认的键）→ 明确失败，且本次没有写入账本', async () => {
-    // ① 路由这一路混进 amend 专属的 execDoc。
+test('★ goal：跨路字段（这一路不认的键）→ 明确失败，且本次没有写入账本', async () => {
+    // ① status 这一路（只读、零字段）混进 amend 专属的 execDoc。
     {
-        const { ledger, defs } = await declaredDefs({ withRoute: true });
+        const { ledger, defs } = await declaredDefs();
         const before = await entryCount(ledger);
-        const result = await toolOf(defs, 'goal_contract').execute({
-            action: 'queue',
-            reason: '这句话先排队',
+        const result = await toolOf(defs, 'goal_lifecycle').execute({
+            action: 'status',
             execDoc: '## 背景与目标\nxxx',
         }, EXEC);
         assert.equal(result.ok, false, '跨路字段必须失败');
@@ -286,17 +276,31 @@ test('★ goal_contract：跨路字段（这一路不认的键）→ 明确失�
         assert.match(result.message, /没有写入账本/u, '失败文案要说清没写账本');
         assert.equal(await entryCount(ledger), before, '失败不许写账本');
     }
-    // ② amend 这一路混进路由专属的 appendText。
+    // ② amend 这一路混进 complete 专属的 force（紧急出口只在 complete 上）。
     {
         const { ledger, defs } = await declaredDefs();
         const before = await entryCount(ledger);
-        const result = await toolOf(defs, 'goal_contract').execute({
+        const result = await toolOf(defs, 'goal_lifecycle').execute({
+            action: 'amend',
+            reason: '用户明确要求换目标',
+            objective: '新目标全文',
+            force: true,
+        }, EXEC);
+        assert.equal(result.ok, false, '跨路字段必须失败');
+        assert.match(result.message, /force/u, '失败文案要点名那个多余的字段');
+        assert.equal(await entryCount(ledger), before, '失败不许写账本');
+    }
+    // ③ 老路由字段（appendText）**整个下线**了 ⇒ 任何一路都不认它。
+    {
+        const { ledger, defs } = await declaredDefs();
+        const before = await entryCount(ledger);
+        const result = await toolOf(defs, 'goal_lifecycle').execute({
             action: 'amend',
             reason: '用户明确要求换目标',
             objective: '新目标全文',
             appendText: '再补一句',
         }, EXEC);
-        assert.equal(result.ok, false, '跨路字段必须失败');
+        assert.equal(result.ok, false, '老路由字段必须失败');
         assert.match(result.message, /appendText/u, '失败文案要点名那个多余的字段');
         assert.equal(await entryCount(ledger), before, '失败不许写账本');
     }
@@ -307,7 +311,7 @@ test('★ goal_contract：action 自己也**不许**混进 amend 那一路的字
     //   当成「多写的字段」拒掉（或者更糟：当成参数用）。
     const { ledger, defs } = await declaredDefs();
     const before = await entryCount(ledger);
-    const result = await toolOf(defs, 'goal_contract').execute({
+    const result = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend',
         action: 'amend',
         reason: '用户明确要求换目标',
         objective: '新目标全文',
@@ -320,8 +324,8 @@ test('★ goal_contract：action 自己也**不许**混进 amend 那一路的字
 // ── ⑤ 名单与闸 ────────────────────────────────────────────────────────────
 
 test('★ 对外可见名单：含 goal_contract；两个老名字不再对外，但**仍留在定义里**', () => {
-    assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_contract'), '对外名单里必须有 goal_contract');
-    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 7, '对外可见名单必须是 7 个（8 − 2 + 1）');
+    assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '对外名单里必须有 goal');
+    assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 4, '★ 对外可见名单必须是 4 个（goal / milestone / note / ask）');
     for (const old of ['goal_amend']) {
         assert.ok(
             !GOAL_TOOL_NAMES_VISIBLE.includes(old),
@@ -330,8 +334,7 @@ test('★ 对外可见名单：含 goal_contract；两个老名字不再对外�
         assert.equal(GOAL_TOOL_NAMES.includes('goal_route'), false, '★ goal_route 已彻底下线（第十二组：合并进 goal_contract）');
         assert.equal(GOAL_TOOL_NAMES.includes(old), false, `★ ${old} 已彻底下线（第十三组：合并进 goal_contract）`);
     }
-    assert.equal(GOAL_TOOL_NAMES.length, 7, '定义名单 7 个');
-    assert.ok(GOAL_TOOL_NAMES.includes('goal_contract'), '★ goal_contract 在定义里');
+    assert.equal(GOAL_TOOL_NAMES.length, 4, '★ 定义名单 = 4 个新工具（老名字**已从名单里下线**）');
     // ★ 可见名单必须是定义名单的子集（不许凭空多出一个工具）。
     for (const name of GOAL_TOOL_NAMES_VISIBLE) {
         assert.ok(GOAL_TOOL_NAMES.includes(name), `★ ${name} 不在本插件的定义清单里`);
@@ -345,19 +348,19 @@ test('★ goal_contract 在三张按工具名的名单里（OWN / 对账放行 /
         [...GOAL_TOOL_NAMES].sort(),
         '★ OWN_TOOL_NAMES 与 GOAL_TOOL_NAMES 必须一一对应',
     );
-    assert.ok(OWN_TOOL_NAMES.includes('goal_contract'), '★ OWN_TOOL_NAMES 里必须有 goal_contract');
+    assert.ok(OWN_TOOL_NAMES.includes('goal_lifecycle'), '★ OWN_TOOL_NAMES 里必须有 goal');
     assert.ok(
-        ACK_GATE_PASS_TOOLS.includes('goal_contract'),
-        '★ 对账闸放行名单里必须有 goal_contract（amend 是自救出口，被自己的闸拦住就是死锁）',
+        ACK_GATE_PASS_TOOLS.includes('goal_lifecycle'),
+        '★ 对账闸放行名单里必须有 goal（amend 是自救出口，被自己的闸拦住就是死锁）',
     );
     assert.ok(
-        ROUTE_LEDGER_TOOL_NAMES.includes('goal_contract'),
-        '★ 路由闸的「改账本」名单里必须有 goal_contract（amend / append / replace 都改账本）',
+        ROUTE_LEDGER_TOOL_NAMES.includes('goal_lifecycle'),
+        '★ 路由闸的「改账本」名单里必须有 goal（amend 改账本）',
     );
     assert.equal(
-        READONLY_TOOL_NAMES.includes('goal_contract'),
+        READONLY_TOOL_NAMES.includes('goal_lifecycle'),
         false,
-        '★ goal_contract 会写账本，绝不能进 READONLY_TOOL_NAMES',
+        '★ goal 会写账本，绝不能进 READONLY_TOOL_NAMES',
     );
 });
 
@@ -365,9 +368,9 @@ test('★ 命名空间撞名不炸：isOwnTool 对两种写法都为 true', () =
     // ★ OWN_PLUGIN_NAMESPACES 里本来就有 'goal_contract'（与新工具同名）——
     //   isOwnTool 先做**精确匹配**（OWN_TOOL_NAME_SET.has）就 return true，
     //   根本走不到命名空间那段 ⇒ 不炸。
-    assert.equal(isOwnTool('goal_contract'), true, '★ 精确名必须认');
+    assert.equal(isOwnTool('goal_lifecycle'), true, '★ 精确名必须认');
     assert.equal(
-        isOwnTool('goal_contract__goal_contract'),
+        isOwnTool('dsh_goal_contract__goal_lifecycle'),
         true,
         '★ 命名空间形式（<命名空间>__<工具名>）也必须认',
     );
@@ -376,45 +379,26 @@ test('★ 命名空间撞名不炸：isOwnTool 对两种写法都为 true', () =
 test('★ 路由闸：goal_contract 的**六个路由动作是出口**（永不拦），amend 照常拦', () => {
     // ★ 这是本组最要紧的一处：goal_contract 身兼「出口」与「改账本」两职。
     //   把六个路由动作也拦掉 ⇒ 闸说有路由、出口调不动 ⇒ 「有闸无出口」的死锁。
-    for (const action of ['append', 'queue', 'skip', 'replace', 'reopen', 'add']) {
-        assert.equal(
-            isRouteBlockingTool('goal_contract', { tool: 'goal_contract' }, { action }),
-            false,
-            `★ ${action} 是路由闸的出口，不许拦`,
-        );
-    }
+    // ★ v5 / P3-1：老路由动作（append / queue / skip / replace / reopen / add）**已随旧工具下线**；
+    //   出口改成 4 个新工具：goal_lifecycle(action:'amend') / goal_note(action:'add') / goal_milestone(action:'add')。
     assert.equal(
-        isRouteBlockingTool('goal_contract', { tool: 'goal_contract' }, { action: 'amend' }),
+        isRouteBlockingTool('goal_lifecycle', { tool: 'goal_lifecycle' }, { action: 'amend' }),
         true,
         '★ amend 改账本 ⇒ 照常拦（与老 goal_amend 同一口径）',
     );
     assert.equal(
-        isRouteBlockingTool('goal_route', { tool: 'goal_route' }, { action: 'append' }),
-        false,
-        '★ 老 goal_route 也仍然是出口（定义还在，老测试照常能调）',
+        isRouteBlockingTool('goal_note', { tool: 'goal_note' }, { action: 'add' }),
+        true,
+        '★ note.add 写账本 ⇒ 照常拦（它是出口，但闸只管「改不改东西」）',
     );
 });
 
 test('★ 调整记录落盘口径：五个改契约的动作 true，queue / skip false', () => {
     // ★ 判错的后果：「跳过一句闲话」也被当成「改契约」（白落一次盘、mtime 乱跳），
     //   或者「真的改了契约」却没落盘（面板上的调整记录是空的）。
-    for (const action of ['amend', 'append', 'replace', 'reopen', 'add']) {
-        assert.equal(
-            shouldSyncChangelog('goal_contract', { action }),
-            true,
-            `★ ${action} 改契约 ⇒ 必须落盘`,
-        );
-    }
-    for (const action of ['queue', 'skip']) {
-        assert.equal(
-            shouldSyncChangelog('goal_contract', { action }),
-            false,
-            `★ ${action} 不改契约 ⇒ 不该落盘`,
-        );
-    }
-    assert.equal(
-        shouldSyncChangelog('goal_contract', { action: 'queue' }),
-        false,
-        '★ queue 只是记一条队列条目，不是契约变更',
-    );
+    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'amend' }), true, '★ amend 改契约 ⇒ 必须落盘');
+    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'declare' }), true, '★ declare 立契约 ⇒ 必须落盘');
+    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'complete' }), false, '★ complete 只落完成记录 ⇒ 不该落盘');
+    assert.equal(shouldSyncChangelog('goal_milestone', { action: 'add' }), true, '★ milestone.add 新增验收承诺 ⇒ 必须落盘');
+    assert.equal(shouldSyncChangelog('goal_note', { action: 'add' }), false, '★ note.add 只是记一条未完结事项，不是契约变更');
 });

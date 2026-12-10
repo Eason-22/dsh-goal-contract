@@ -8,6 +8,7 @@
  *  ④ 反证：未知 kind 不许进账本；`capture-sample` **不出现在** 未清欠账列表里。
  */
 
+import { seedLegacyDebt, settleLegacyDebt } from './_legacy-debt.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -66,22 +67,22 @@ const makeTools = (ledger) => buildGoalToolDefinitions({
 /** 造一份「四种事件都发生过」的账本（走真实工具 + 一条采样）。 */
 const buildFullLedger = async () => {
   const port = memoryLedgerPort();
-  const defs = makeTools(createLedger(port));
+  const ledger = createLedger(port);
+  const defs = makeTools(ledger);
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const amend = defs.find((def) => def.name === 'goal_contract');
-  const owe = defs.find((def) => def.name === 'goal_todo');
-  const settle = defs.find((def) => def.name === 'goal_todo');
+  const amend = defs.find((def) => def.name === 'goal_lifecycle');
+  const owe = defs.find((def) => def.name === 'goal_note');
+  const settle = defs.find((def) => def.name === 'goal_note');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
-  const history = defs.find((def) => def.name === 'goal_query');
+  const history = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ action: 'declare', objective: '把采集器补齐', acceptance: ['四维都能读'] }, EXEC);
   await amend.execute({ action: 'amend', reason: REASON, acceptance: ['四维都能读', '重启后仍在'] }, EXEC);
-  const owed = await owe.execute({ action: 'owe', type: 'owed', content: '还差一条采样', evidence: 'docs/collect.md' }, EXEC);
-  assert.equal(owed.ok, true, `记欠账要成功（实际：${owed.message}）`);
-  const debtId = owed.debt?.id ?? (Array.isArray(owed.debts) ? owed.debts[0]?.id : '') ?? '';
+  const owed = await seedLegacyDebt(ledger, GOAL, { type: 'owed', content: '还差一条采样', evidence: 'docs/collect.md' });
+  const debtId = String(owed.id ?? '');
   if (debtId !== '') {
-    const done = await settle.execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
-    assert.equal(done.ok, true, `清账要成功（实际：${done.message}）`);
+    // ★★★ v5（0.5.0）/ P3-1：老欠账的销账入口只剩**面板** ⇒ 夹具直接写那条事实条目。
+    await settleLegacyDebt(ledger, GOAL, debtId, { action: 'done', reason: '已经补完了' });
   }
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
 
@@ -111,7 +112,7 @@ test('★★ 枚举是唯一真相：四维 kind 都在 LEDGER_ALL_KINDS 与工�
   assert.ok(COLLECTOR_SOURCES['debt-lifecycle'].includes('settle'), '★ 欠账迁移由 owe/settle 承载');
 
   const defs = makeTools(createLedger(memoryLedgerPort()));
-  const history = defs.find((def) => def.name === 'goal_query');
+  const history = defs.find((def) => def.name === 'goal_lifecycle');
   const kindEnum = history.output.schema.properties.kind.enum;
   for (const kind of COLLECTOR_DIMENSIONS) {
     assert.ok(kindEnum.includes(kind), `★★ schema 的 kind enum 缺 ${kind}（宿主会运行时炸）`);
@@ -144,7 +145,7 @@ test('★★ 四维采集：契约 / 欠账生命周期 / phase / 采样 全都�
   assert.equal(phase.to, 'complete');
   assert.ok(phase.reason.length > 0);
 
-  const shown = await history.execute({ what: 'history' }, EXEC);
+  const shown = await history.execute({ action: 'status' }, EXEC);
   assert.equal(shown.ok, true, `goal_query 要成功（实际：${shown.message}）`);
   assert.equal(shown.collectors.contract >= 2, true);
   // ★★ t43：这条 fixture 里 phase 有**两次**迁移（诞生 + 收尾），采集器的计数要与账本一致。
@@ -235,7 +236,7 @@ const entriesUnder = (dir) => {
                     if (Array.isArray(value)) {
                         for (const item of value) push(item);
                     } else if (value && typeof value === 'object') {
-                        for (const item of Array.isArray(value.entries) ? value.entries : []) push(item);
+                        for (const item of Array.isArray(value.history) ? value.history : []) push(item);
                         for (const [key, item] of Object.entries(value)) {
                             if (key === 'entries') continue;
                             if (Array.isArray(item)) for (const child of item) push(child);

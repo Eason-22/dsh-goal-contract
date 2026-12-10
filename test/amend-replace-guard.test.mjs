@@ -102,7 +102,7 @@ async function declaredSession(sessionId, deps = {}) {
 
 /** 真走 `goal_accept` 勾掉第 1 条验收的里程碑 m1（账本里会多一条 accept 记录）。 */
 async function acceptFirstItem({ defs, exec }) {
-    const accepted = await toolOf(defs, 'goal_item').execute({ action: 'accept',
+    const accepted = await toolOf(defs, 'goal_milestone').execute({ action: 'accept',
         index: 1,
         milestone: MS_A.id,
         byUser: true,
@@ -184,7 +184,7 @@ test('④ 端到端：勾过 → 整段替换（不含那条）→ 必须被拒�
     const revBefore = await ledger.currentRevision(sessionId);
 
     // ★ 整段替换：新清单里只有第 2 条，第 1 条（已勾）没了。
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '把验收清单整段换掉，故意丢掉已经勾过的第一条',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
     }, exec);
@@ -218,7 +218,7 @@ test('⑤ 端到端：同一场景带 confirmReplace: true → 放行，且修�
     await acceptFirstItem({ defs, exec });
 
     const revBefore = await ledger.currentRevision(sessionId);
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '用户已确认要删掉这条已勾的验收，允许丢掉旧勾',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
         confirmReplace: true,
@@ -244,7 +244,7 @@ test('⑥ appendMilestones 只加不删：前两条原样保留（连勾的状�
     const { ledger, defs, exec } = await declaredSession(sessionId);
     await acceptFirstItem({ defs, exec });
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '只往末尾追加一条新验收，已有的一条一个字都不动',
         appendMilestones: [{ title: ITEM_C, milestones: [MS_C] }],
     }, exec);
@@ -272,7 +272,7 @@ test('⑦ appendMilestones 与 acceptance 同传 → 被拒（两条路不能一
     const { ledger, defs, exec } = await declaredSession(sessionId);
     const revBefore = await ledger.currentRevision(sessionId);
 
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '同时传了整段替换和只追加两条路，应该被拒',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
         appendMilestones: [{ title: ITEM_C, milestones: [MS_C] }],
@@ -298,7 +298,7 @@ test('⑧ 账本真能记下「冲掉了哪几条」：kind=acceptance-replaced�
     });
     await acceptFirstItem({ defs, exec });
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '用户已确认要删掉这条已勾的验收，允许丢掉旧勾',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
         confirmReplace: true,
@@ -360,7 +360,7 @@ test('⑨ 一条都没勾 → 整段替换成 1 条 → 放行，但必须逐条
     const { ledger, defs, exec } = await declaredWith(sessionId, FIVE_ITEMS);
     // ★ 刻意**不调 goal_accept** —— 一条都没勾过（用户 2026-11-29 踩到的正是这一档）。
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '把五条验收整段换成一条新的',
         acceptance: [{ title: '新验收', milestones: [{ id: 'm1', title: '新里程碑' }] }],
     }, exec);
@@ -413,7 +413,7 @@ test('⑩ 条目同名、里程碑 id 与标题全换（旧勾会被作废）→
 
     // ★ 条目标题没变（闸按标题配对 ⇒ 看不见「条目丢了」），
     //   但它下面的里程碑 id 与标题**全换了** ⇒ 迁移认不出原来那条 ⇒ 那个勾会被作废。
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '条目同名，但里程碑的 id 与标题全换了',
         acceptance: [
             { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
@@ -452,7 +452,7 @@ test('⑩b 对照组：同一场景带 confirmReplace: true → 放行，且放�
 
     const entriesBefore = await ledger.history(sessionId);
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '条目同名、里程碑全换，用户已确认放行',
         acceptance: [
             { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
@@ -501,7 +501,7 @@ test('⑩c 对照组：带 confirmReplace 放行 → 账本里必须多一条 ac
     });
     await acceptFirstItem({ defs, exec });
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '条目同名、里程碑全换，用户已确认放行',
         acceptance: [
             { title: ITEM_A, milestones: [{ id: 'brand-new', title: '全新的里程碑' }] },
@@ -529,7 +529,7 @@ test('⑪ 原样写回 + 末尾追加 → 不许出现「整段替换」字样�
     const { ledger, defs, exec } = await declaredSession(sessionId);
     await acceptFirstItem({ defs, exec });
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '原来的两条原样写回，末尾再加一条新的',
         acceptance: [
             { title: ITEM_A, milestones: [MS_A] },
@@ -558,7 +558,7 @@ test('⑫ 只改 objective、不传 acceptance → 不许出现「整段替换�
     const { defs, exec } = await declaredSession(sessionId);
     await acceptFirstItem({ defs, exec });
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '只换一个目标陈述，不碰验收清单',
         objective: '换一个目标陈述',
     }, exec);
@@ -785,7 +785,7 @@ test('⑲ amend 侧未受影响：拒绝文案的第一行必须逐字节不变'
     const { ledger, defs, exec } = await declaredSession(sessionId);
     await acceptFirstItem({ defs, exec });
 
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '整段替换掉已勾的那条',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
     }, exec);
@@ -793,10 +793,13 @@ test('⑲ amend 侧未受影响：拒绝文案的第一行必须逐字节不变'
     assert.equal(rejected.ok, false, `★★ amend 侧仍必须被拒（实际：${rejected.message}）`);
     // ★ 全等，不许用 includes —— declare 侧接了同一把尺子之后，
     //   amend 侧的抬头**一个字节都不许变**（否则模型收到的指示就串了）。
+    // ★★ v5（0.5.0）/ P3-2：工具名从 `goal_contract` 收敛成 `goal`（4 工具 13 动作）
+    //   ⇒ 抬头里的名字跟着换；**其余每一个字节仍然逐字钉死**（这行的用意是防漂移，
+    //   不是防改名 —— 改名是 P3-2 的既定改动，已经在别处钉过）。
     assert.equal(
         String(rejected.message ?? '').split('\n')[0],
-        '【拒绝】这次 goal_contract（action:"amend"） 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
-        '★★ amend 侧拒绝文案的首行必须逐字节不变',
+        '【拒绝】这次 goal_lifecycle（action:"amend"） 会把已打勾的里程碑冲掉，账本一笔都没写、目标也没变。',
+        '★★ amend 侧拒绝文案的首行必须逐字节不变（除 P3-2 的工具名）',
     );
 });
 
@@ -829,7 +832,7 @@ test('⑳ 无问句卡 + 有损失 + 带 confirmReplace → 必须被拒（并�
     const entriesBefore = await ledger.history(sessionId);
     const revBefore = await ledger.currentRevision(sessionId);
 
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '用户已确认要删掉这条已勾的验收',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
         confirmReplace: true,
@@ -873,7 +876,7 @@ test('㉑ 有问句卡但卡里没写清要作废什么 → 必须被拒（弹�
     const entriesBefore = await ledger.history(sessionId);
     const revBefore = await ledger.currentRevision(sessionId);
 
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '用户已确认要删掉这条已勾的验收',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
         confirmReplace: true,
@@ -912,7 +915,7 @@ test('㉒ 有问句卡且卡里写清了要作废什么 → 放行，账本恰�
         .filter((one) => one.kind === 'acceptance-replaced');
     assert.equal(replacedBefore.length, 0, '★ 改之前账本里一条 acceptance-replaced 都没有');
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '用户已经在问句卡里同意了，删掉这条已勾的验收',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
         confirmReplace: true,
@@ -939,7 +942,7 @@ test('㉓ 没有已勾里程碑时整段替换 → 不阻塞（回归保护：�
     const { ledger, defs, exec } = await declaredWith(sessionId, FIVE_ITEMS);
     const revBefore = await ledger.currentRevision(sessionId);
 
-    const amended = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const amended = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '把五条验收整段换掉（一条都没勾过，没有进度可丢）',
         acceptance: [{ title: '新验收', milestones: [{ id: 'm1', title: '新里程碑' }] }],
         // ★ 刻意**不带** confirmReplace —— 没有损失时那道闸根本不该触发。
@@ -967,7 +970,7 @@ test('㉔ 问句卡通道没接线 + 有损失 + 带 confirmReplace → 必须�
     const entriesBefore = await ledger.history(sessionId);
     const revBefore = await ledger.currentRevision(sessionId);
 
-    const rejected = await toolOf(defs, 'goal_contract').execute({ action: 'amend',
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amend', action: 'amend',
         reason: '用户已确认要删掉这条已勾的验收',
         acceptance: [{ title: ITEM_B, milestones: [MS_B] }],
         confirmReplace: true,

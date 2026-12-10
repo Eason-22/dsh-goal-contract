@@ -279,6 +279,36 @@ test('★★ 盲测场景全过（零模型依赖）', () => {
     assert.deepEqual(wrong, [], '结构化判定必须和盲测场景的期望完全一致：' + JSON.stringify(wrong));
 });
 
+// ── t76〈诊断日志封顶〉：诊断日志写不进去 ⇒ 空转判定照常（诊断路径不许连累判定逻辑）──────────────
+
+test('★★ t76〈诊断日志封顶〉：诊断日志写不进去（诊断文件被占成目录）⇒ 空转判定照常、照常停', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-t76-pending-'));
+    const prevHome = process.env.DSH_HOME;
+    try {
+        // ★ 让诊断日志**写不进去**：把那个文件占成一个目录（追加会 EISDIR）。
+        fs.mkdirSync(path.join(home, 'storages', 'dsh-goal-contract', 'idle-window-diag.jsonl'), { recursive: true });
+        process.env.DSH_HOME = home;
+        const r = await judgeIdleTurn({
+            // ★ 模型哑火 ⇒ 走结构兜底（有挂起问题 ⇒ 判停）。
+            llm: { stream() { return (async function* () {})(); } },
+            routeConfig: ROUTE,
+            milestones: ONLY_WAITING,
+            lastAssistantText: '本地提交已经做好了。分支名我按 origin/master 写的，你确认一下。',
+            pendingQuestions: ONE_PENDING,
+            logger: quiet,
+        });
+        assert.equal(r.idle, true, '★★ 诊断写失败不许影响空转判定（有挂起问题仍要判停）');
+        assert.match(String(r.why), /待答问题/, '★★ 理由照常');
+    } finally {
+        if (prevHome === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = prevHome;
+        fs.rmSync(home, { recursive: true, force: true });
+    }
+});
+
 // ── 回归：用户指定的原文一个字都不许改 ──────────────────────────────────────
 
 test('★ 提示语必须是用户指定的那句原文，一个字都不许改', () => {

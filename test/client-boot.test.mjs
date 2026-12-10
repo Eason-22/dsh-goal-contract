@@ -410,8 +410,15 @@ test('★ 启动：产物里的同步按钮 = 图标 + 文字（三态标识 / a
 test('★ 启动：产物里仍是静态布局（无 createPortal / 无 fixed / 无 absolute），对齐走宿主 CSS 变量', () => {
   const code = fs.readFileSync(ARTIFACT_PATH, 'utf8');
   assert.doesNotMatch(code, /createPortal/, '产物不许用 portal');
-  assert.doesNotMatch(code, /position:\s*['"]?fixed['"]?/, '产物不许 position:fixed');
-  assert.doesNotMatch(code, /position:\s*['"]?absolute['"]?/, '产物不许 position:absolute');
+  // ★★ t43（用户拍板选①「真浮窗」）：**受控豁免** —— 产物里只放行「面板浮层」那一段。
+  //   把 PANEL-OVERLAY:BEGIN … END 之间抠掉之后，产物其余部分仍然不许有 fixed / absolute。
+  const overlayBegin = code.indexOf('/* PANEL-OVERLAY:BEGIN */');
+  const overlayEnd = code.indexOf('/* PANEL-OVERLAY:END */');
+  assert.ok(overlayBegin >= 0 && overlayEnd > overlayBegin, '★ 产物里要带浮层标记（构建没把它吃掉）');
+  assert.match(code.slice(overlayBegin, overlayEnd), /position:\s*['"]?fixed['"]?/, '★ 浮层那一段在产物里真的用 fixed');
+  const codeOutsideOverlay = code.slice(0, overlayBegin) + code.slice(overlayEnd);
+  assert.doesNotMatch(codeOutsideOverlay, /position:\s*['"]?fixed['"]?/, '★ 浮层之外，产物不许 position:fixed');
+  assert.doesNotMatch(codeOutsideOverlay, /position:\s*['"]?absolute['"]?/, '★ 浮层之外，产物不许 position:absolute');
   assert.doesNotMatch(code, /react-dom/, '产物不许引 react-dom');
   // ★ 产物里也**不许**再有 JS 量布局的代码（注释会进产物，所以源码与产物一起钉）。
   assert.doesNotMatch(code, /getBoundingClientRect/, '产物不许读元素尺寸');

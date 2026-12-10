@@ -53,23 +53,23 @@ test('T3-① goal_ask 在对外可见名单里（不加进去，模型看不见�
   );
 });
 
-test('T3-② execute 立即返回 pending + callId（不阻塞、不 await）', () => {
+test('T3-② execute 立刻给出 pending + callId（不阻塞、不 await 任何 I/O）', async () => {
   const ask = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
     ledger: createLedger(memoryLedgerPort()),
   }).find((definition) => definition.name === 'goal_ask');
-  const result = ask.execute(
-    { questions: [{ id: 'q1', question: '要按哪套方案继续？' }] },
+  // ★ v5（0.5.0）/ P3-1：ask 工具的 execute 是 async 包装（内部**不 await 任何 I/O**，
+  //   同步算出 pending + callId 就交回）—— 这里 await 的是那个「立刻就绪」的 Promise。
+  const result = await ask.execute(
+    { action: 'ask', questions: [{ id: 'q1', question: '要按哪套方案继续？' }] },
     EXEC,
   );
-  // ★ 立即返回：返回值**不是** Promise（不许等 anybody）。
-  assert.ok(!(result instanceof Promise), '★ execute 必须立即返回（不许是 Promise）');
   assert.equal(result.status, 'pending', '★ 合法输入必须返回 pending');
   assert.equal(result.callId, 'call-001', '★ pending 必须带上 callId（答案靠它对回这次调用）');
   assert.equal(result.error, undefined, '★ pending 这一路不许带 error');
 });
 
-test('T3-③ 输入不合规 → rejected + 中文原因（不抛）', () => {
+test('T3-③ 输入不合规 → rejected + 中文原因（不抛）', async () => {
   const ask = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
     ledger: createLedger(memoryLedgerPort()),
@@ -77,17 +77,18 @@ test('T3-③ 输入不合规 → rejected + 中文原因（不抛）', () => {
   const hasChinese = (text) => /[\u4e00-\u9fff]/.test(String(text ?? ''));
 
   // ① 缺 questions
-  const missing = ask.execute({}, EXEC);
+  const missing = await ask.execute({ action: 'ask' }, EXEC);
   assert.equal(missing.status, 'rejected', '★ 缺 questions 必须 rejected');
   assert.ok(hasChinese(missing.error), `★ error 必须是中文：${missing.error}`);
 
   // ② questions 是空数组
-  const emptyList = ask.execute({ questions: [] }, EXEC);
+  const emptyList = await ask.execute({ action: 'ask', questions: [] }, EXEC);
   assert.equal(emptyList.status, 'rejected', '★ 空 questions 必须 rejected');
   assert.ok(hasChinese(emptyList.error), `★ error 必须是中文：${emptyList.error}`);
 
   // ③ id 重复
-  const duplicated = ask.execute({
+  const duplicated = await ask.execute({
+    action: 'ask',
     questions: [
       { id: 'q1', question: '先做哪一件？' },
       { id: 'q1', question: '还是先做那件？' },
@@ -98,12 +99,12 @@ test('T3-③ 输入不合规 → rejected + 中文原因（不抛）', () => {
   assert.ok(duplicated.error.includes('q1'), '★ error 要点名是哪个 id 重复了');
 
   // ④ question 为空
-  const blankQuestion = ask.execute({ questions: [{ id: 'q2', question: '   ' }] }, EXEC);
+  const blankQuestion = await ask.execute({ action: 'ask', questions: [{ id: 'q2', question: '   ' }] }, EXEC);
   assert.equal(blankQuestion.status, 'rejected', '★ question 为空必须 rejected');
   assert.ok(hasChinese(blankQuestion.error), `★ error 必须是中文：${blankQuestion.error}`);
 
   // ⑤ 缺 id
-  const missingId = ask.execute({ questions: [{ question: '没有 id 的问题' }] }, EXEC);
+  const missingId = await ask.execute({ action: 'ask', questions: [{ question: '没有 id 的问题' }] }, EXEC);
   assert.equal(missingId.status, 'rejected', '★ 缺 id 必须 rejected');
   assert.ok(hasChinese(missingId.error), `★ error 必须是中文：${missingId.error}`);
 });

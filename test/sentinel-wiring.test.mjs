@@ -25,6 +25,9 @@ import { execFileSync } from 'node:child_process';
 
 import { apply } from '../src/index.js';
 import { writeSentinelMode } from '../src/state-route.js';
+// ★ t55：⑪ 那两条用例要直接造账本 + 拿工具定义（原生重同步的接线）。
+import { buildGoalToolDefinitions } from '../src/tools.js';
+import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
 /** 不吵的 logger。 */
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -99,8 +102,29 @@ function mount({ mode = 'active' } = {}) {
     };
 }
 
+/**
+ * 等审计行落盘（异步写的**唯一等待点**）。
+ *
+ * ★★ t76：审计走 `appendBoundedLine`（异步 + 单文件 10MB × 保留 3 份轮转）——
+ *   「这一行被接受」不等于「已经落盘」。凡是「写完马上读同一个文件」的地方
+ *   必须先 await 这一句，否则读到的是 0 行。
+ *   ★ 为什么先 `await import(...)`：运行层是**动态** import 那个写入口模块
+ *   （静态 import 会成环 ⇒ 模块加载当场炸），所以第一次写的时候那个模块
+ *   可能**还在加载** —— 先等它加载完，再 flush，才真的等到了那一行。
+ *
+ * @returns {Promise<void>}
+ */
+async function flushAuditWrites() {
+    const { flushBoundedAppends } = await import("../src/state-route.js");
+    await flushBoundedAppends();
+    // ★ 再冲一次：运行层 append 是在 import 之后的微任务里登记的，第一冲可能还没赶上。
+    await flushBoundedAppends();
+}
 /** 读 sentinel 审计（每行一个 JSON）。 */
-function readAudit(dir) {
+async function readAudit(dir) {
+    // ★★ t76：审计走唯一写入口 `appendBoundedLine`（**异步**）——
+    //   「这一行被接受」不等于「已经落盘」⇒ 读之前必须先等它落盘。
+    await flushAuditWrites();
     const file = path.join(dir, 'sentinel', 'audit.jsonl');
     if (!fs.existsSync(file)) return [];
     return fs.readFileSync(file, 'utf8')
@@ -216,13 +240,13 @@ test('① 反证：模型有正文回答 ⇒ 不算没处理，不提醒', async
 //   （同一份契约下全都一样）⇒ `revision > mark` 恒为假 ⇒ 证据 ③④⑤ **永远判不出来**
 //   ⇒ 模型明明记了进展，却被判「没处理」⇒ 真机上每轮一条误报提醒。
 //   ★ 反证用例会把它钉死：游标退回 `revision` ⇒ 下面这条立刻变红。
-test('① 账本增量：模型这一轮只记了进展（kind=milestone）⇒ 算已处理，不提醒', async () => {
+test('① 账本增量：模型这一轮只判了一条验收条目（kind=accept）⇒ 算已处理，不提醒', async () => {
     const mounted = mount();
     try {
         const session = sessionOf('s-wire-ledger-1');
         const declare = mounted.registered.find((d) => d.name === 'goal_lifecycle');
-        const item = mounted.registered.find((d) => d.name === 'goal_item');
-        assert.ok(declare && item, '★ 拿到 goal_lifecycle / goal_item 工具定义');
+        const item = mounted.registered.find((d) => d.name === 'goal_milestone');
+        assert.ok(declare && item, '★ 拿到 goal / milestone 工具定义');
 
         // ── 回合 1：声明契约 + 模型有正文回答（把账本基线立起来；这一轮已处理）。
         await declare.execute({ action: 'declare', objective: '把面板做完', acceptance: ['跑通测试'] }, session);
@@ -235,15 +259,20 @@ test('① 账本增量：模型这一轮只记了进展（kind=milestone）⇒ �
         });
         await mounted.handlers.get('agent/turn-stopping')(session);
 
-        // ── 回合 2：模型**只**记了一条进展。
+        // ── 回合 2：模型**只**判了一条验收条目（账本新增 kind='accept'）。
         //   ★ 直接调工具的 execute（**不经宿主工具事件**）⇒ 证据 ②「成功工具调用」不成立，
-        //     唯一能判「已处理」的就是账本增量里的 kind=milestone ⇒ 证据 ④。
+        //     唯一能判「已处理」的就是账本增量 ⇒ 证据 ③（LEDGER_EVIDENCE_KINDS.milestone = accept / amend）。
+        //   ★ v5（P3-1 工具收口）：老写法 goal_item(action:"milestone") 已下线，而且
+        //     v5 **不再有** kind='milestone' 这一种账本条目（「记一次进展」→ note.add / milestone.add）。
+        //     所以这里换成 v5 真会写进那份 kind 清单里的动作：goal_milestone(action:"accept")。
         await mounted.handlers.get('agent/pre-step')(session, async () => ({
             messages: [humanMessage('还有别的要做吗')],
         }));
-        await item.execute({ action: 'milestone', what: '周报已经发出去了' }, session);
+        await item.execute({ action: 'accept', index: 1, evidence: 'node --test' }, session);
         await mounted.handlers.get('agent/turn-stopping')(session);
 
+        // ★★ t91 F6：这条断言原来在（HEAD 原文），v5 改名那条用例时被弄丢了 ——
+        //   「只验工具定义在」不够 ⇒ 还得验「记了进展 ⇒ 算已处理 ⇒ **不许提醒**」。
         const next = await mounted.handlers.get('agent/pre-step')(session, async () => ({
             messages: [injectedMessage('<goal_round> Objective: 继续')],
         }));
@@ -270,7 +299,7 @@ test('② legacy 模式：同样的「没处理」场景 ⇒ 新检测**不注�
         assert.equal(sentinelMessages(next).length, 0, '★★ legacy 下新检测不许注入');
 
         // ★ 但审计照写（「只记录不注入」的「记录」必须是真的）。
-        const audit = readAudit(mounted.dir);
+        const audit = (await readAudit(mounted.dir));
         const messageLines = audit.filter((line) => line.kind === 'message');
         assert.ok(messageLines.length >= 1, '★★ legacy 下也要留审计');
         assert.equal(messageLines[messageLines.length - 1].mode, 'legacy', '审计里要写清当时的模式');
@@ -286,7 +315,7 @@ test('③ 每轮 turn-stopping 都写审计：message / idle 各一行，字段�
     try {
         const session = sessionOf('s-wire-audit-1');
         await idleTurn(mounted.handlers, session, '帮我把周报发给张三');
-        const audit = readAudit(mounted.dir);
+        const audit = (await readAudit(mounted.dir));
         assert.ok(audit.length >= 2, `★★ 一轮至少两行（message + idle），实际 ${audit.length}`);
         const kinds = audit.map((line) => line.kind);
         assert.ok(kinds.includes('message'), '要有 message 行');
@@ -302,7 +331,7 @@ test('③ 每轮 turn-stopping 都写审计：message / idle 各一行，字段�
 
         // ★ 再走一轮 → 再两行（「每轮」要真的是每轮）。
         await idleTurn(mounted.handlers, session, '顺便把文档也补了');
-        const after = readAudit(mounted.dir);
+        const after = (await readAudit(mounted.dir));
         assert.ok(after.length > audit.length, '★★ 第二轮必须继续写审计（每轮都写）');
     } finally {
         mounted.cleanup();
@@ -470,7 +499,7 @@ test('⑨ F1：账本里 accept 通过（契约条目上没有 done）⇒ 下一
         const sessionId = 's-wire-terminal-1';
         const session = sessionOf(sessionId);
         const declare = mounted.registered.find((d) => d.name === 'goal_lifecycle');
-        const item = mounted.registered.find((d) => d.name === 'goal_item');
+        const item = mounted.registered.find((d) => d.name === 'goal_milestone');
         assert.ok(declare && item, '★ 拿到 goal_lifecycle / goal_item 工具定义');
 
         // ── 回合 1：声明契约（**验收条目上没有 done 标志**）+ 模型回答。
@@ -511,7 +540,7 @@ test('⑨ F1：账本里 accept 通过（契约条目上没有 done）⇒ 下一
         }));
         await mounted.handlers.get('agent/turn-stopping')(session);
 
-        const audit = readAudit(mounted.dir);
+        const audit = (await readAudit(mounted.dir));
         const idleLines = audit.filter((line) => line.kind === 'idle');
         const last = idleLines[idleLines.length - 1];
         assert.equal(last.verdict, 'terminal', '★ accept 之后的下一回合必须判 terminal（实际：' + last.verdict + '，' + last.reason + '）');
@@ -530,7 +559,7 @@ test('⑩ F4：turn-stopping 一返回，审计就在盘上（`at` = 回合结�
         const session = sessionOf(sessionId);
         await idleTurn(mounted.handlers, session, '帮我把周报发给张三');
         // ★ 不许等（不排队、不批量）：handler 一返回，审计就在盘上。
-        const audit = readAudit(mounted.dir);
+        const audit = (await readAudit(mounted.dir));
         assert.equal(audit.length, 2, '★ 一轮两行，回合结束立刻可读（实际 ' + audit.length + ' 行）');
         assert.equal(typeof audit[0].turnNo, 'number', '★ 审计要带回合号（按回合对齐用）');
         assert.equal(audit[0].turnNo, audit[1].turnNo, '★ 同一轮的两行回合号相同');
@@ -539,7 +568,7 @@ test('⑩ F4：turn-stopping 一返回，审计就在盘上（`at` = 回合结�
 
         // ★ 再走一轮 ⇒ 新的两行 at 更大（按 at 排序就是按回合顺序）。
         await idleTurn(mounted.handlers, session, '顺便把文档也补了');
-        const after = readAudit(mounted.dir);
+        const after = (await readAudit(mounted.dir));
         assert.equal(after.length, 4, '★ 第二轮再写两行');
         assert.ok(after[2].at >= after[0].at, '★ 后一轮的 at 不许比前一轮早（离线按 at 对齐用）');
     } finally {
@@ -558,7 +587,7 @@ test('⑪ F3：打断的那一轮在下一回合开始前补记（审计里出�
         await mounted.handlers.get('agent/pre-step')(session, async () => ({
             messages: [humanMessage('帮我把周报发给张三')],
         }));
-        assert.equal(readAudit(mounted.dir).length, 0, '★ 打断的那一轮此刻还没有审计（宿主没发 turn-stopping）');
+        assert.equal((await readAudit(mounted.dir)).length, 0, '★ 打断的那一轮此刻还没有审计（宿主没发 turn-stopping）');
 
         // ── 回合 2：用户又发话了 ⇒ 上一轮被打断 ⇒ 这一轮开始前补记。
         const next = await mounted.handlers.get('agent/pre-step')(session, async () => ({
@@ -568,7 +597,7 @@ test('⑪ F3：打断的那一轮在下一回合开始前补记（审计里出�
         assert.equal(notices.length, 1, '★ 打断的那一轮必须出提醒（实际 ' + notices.length + ' 条）');
         assert.ok(notices[0].includes('帮我把周报发给张三'), '★ 提醒里要列哪句话没处理：' + notices[0]);
 
-        const audit = readAudit(mounted.dir);
+        const audit = (await readAudit(mounted.dir));
         // ★ 假宿主没给回合号 ⇒ 两轮的 turnNo 都是 0 ⇒ 按「补记的那两行在最前面」认。
         assert.equal(audit.length, 2, '★ 被打断的那一轮必须补记两行审计（实际 ' + audit.length + ' 行）');
         assert.equal(audit[0].interrupted, true, '★ 补记的行要标出「这是补记的」');
@@ -609,9 +638,18 @@ test('⑧ 上一轮接线成果仍在：没有被回退（t31 的接线 / 路由
     assert.match(indexSrc, /readSentinelMode\(diagnosticDir, \{ logger \}\)/, '★★ 挂载时读模式那一句还在');
 
     // ③ 老通道**没有被删**，只是被 mode 门控住（legacy 下照旧注入）。
-    assert.match(indexSrc, /injectedSessionMessage\(idleNote\)/, '★★ 老空转提示注入那一句还在（legacy 通道没被删）');
-    assert.match(indexSrc, /injectedSessionMessage\(captureText\)/, '★★ 老捕获提醒注入那一句还在（legacy 通道没被删）');
-    assert.match(indexSrc, /sentinelMode !== DETECT_MODE_ACTIVE/, '★★ 老捕获提醒的 active 门控还在');
+    // ★★ v5（0.5.0）/ t41：注入点改走**统一注入出口**（injectWithAudit：开关 + 审计一处收口），
+    //   所以锚点从「injectedSessionMessage(idleNote)」改成「className: 'idle-guard' + text: idleNote」
+    //   —— 守的还是同一件事：**老空转提示这一条注入还在**（legacy 通道没被删）。
+    assert.match(indexSrc, /className: 'idle-guard'/, '★★ 老空转提示注入那一条还在（legacy 通道没被删；v5 起走统一注入出口）');
+    assert.match(indexSrc, /text: idleNote/, '★★ 老空转提示注入的正文还是那句 idleNote');
+    // ★★ v5（0.5.0）/ P3-3：老**捕获提醒**注入已删（§5.1 #11 ⇒ 改静默 note + 按线索召回）
+    //   ⇒ legacy 通道下它也不注入（捕获那一路只落台账）。
+    assert.doesNotMatch(
+        indexSrc,
+        /injectedSessionMessage\(captureText\)/,
+        '★★ 老捕获提醒注入已删（改静默 note + 按线索召回）',
+    );
     assert.match(indexSrc, /sentinelMode === DETECT_MODE_ACTIVE && !keepLegacyNotice/, '★★ 老空转提示的 active 门控还在');
     assert.match(indexSrc, /WAITING_HUMAN_STOP_MESSAGE/, '★★ 「等你拍板」那条豁免还在（老功能保留）');
 
@@ -697,4 +735,98 @@ test('⑦ 新检测器写出来的文件全在 sentinel/ 子目录（不碰老�
     } finally {
         mounted.cleanup();
     }
+});
+
+// ── ⑪ goal_milestone(action:"add") 必须接上**原生目标重同步**（t55） ──────────────
+//
+// ★ 为什么归在这里：这是**接线**问题，不是判定问题。
+//   老 `goal_route(add)` 会 resync 原生目标；能力归位到 `goal_milestone(action:"add")` 之后
+//   这一步漏了 ⇒ 下面那条 amend 把**看板**从 complete 拉回 active，
+//   而**原生目标**还停在 complete（原生侧自动续轮已经停了）⇒
+//   看板显示「进行中」、原生横幅还写着「已完成」，两边彻底分叉（老 bug 复现）。
+test('⑪ goal_milestone(action:"add") 后原生目标被重同步：看板与原生不分叉（complete → active）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const syncCalls = [];
+    const defs = buildGoalToolDefinitions({
+        ledger,
+        // 新增里程碑 = 改 WBS ⇒ 要宿主记录的批准（这里给「用户已批准」，只验接线）。
+        downgradeApproved: async () => true,
+        nativeSync: {
+            // 原生目标此刻停在 complete —— 正是「看板与原生分叉」的真机形态。
+            readState: async () => ({ phase: 'complete' }),
+            sync: async (arg) => {
+                syncCalls.push(arg);
+                return { status: 'created', view: { phase: 'active' } };
+            },
+        },
+    });
+    const exec = { agent: { session: { id: 's-milestone-add-resync' } } };
+    // 账本：声明（active）→ 标完成（complete）。
+    await ledger.append({
+        goalId: 's-milestone-add-resync',
+        revision: 1,
+        at: Date.now(),
+        kind: 'declare',
+        to: { objective: '把分叉修掉', allow: [], deny: [], acceptance: ['跑通测试'] },
+        by: 'model',
+        reason: '首次声明目标契约',
+    });
+    await ledger.append({
+        goalId: 's-milestone-add-resync',
+        revision: 1,
+        at: Date.now(),
+        kind: 'complete',
+        state: 'complete',
+        by: 'model',
+        reason: '做完了，验收全部通过',
+    });
+    assert.equal((await ledger.state('s-milestone-add-resync')).state, 'complete', '★ 前置条件：已完成');
+
+    const added = await defs.find((one) => one.name === 'goal_milestone')
+        .execute({ action: 'add', title: '新加一条要做的' }, exec);
+    assert.equal(added?.ok, true, `★ 新增必须成功：${String(added?.message ?? '')}`);
+
+    // ★★ 核心断言①：原生同步**被调用了**（修复前这一路一次都不会调）。
+    assert.equal(syncCalls.length, 1, '★★ 新增里程碑必须重同步原生目标（否则看板 active、原生还 complete）');
+    assert.equal(syncCalls[0]?.objective, '把分叉修掉', '★ 重同步用的是当前目标文本');
+
+    // ★★ 核心断言②：账本里**恰好一条** native-resync，from=complete / to=active。
+    const resyncs = (await ledger.history('s-milestone-add-resync'))
+        .filter((one) => one?.kind === 'native-resync');
+    assert.equal(resyncs.length, 1, '★★ 必须**恰好**留一条 native-resync');
+    assert.equal(resyncs[0].from, 'complete', '★ from = 重同步前原生目标的 phase');
+    assert.equal(resyncs[0].to, 'active', '★ to = 重同步后的 phase（原生目标回到进行中）');
+    assert.match(String(resyncs[0].reason ?? ''), /milestone/u, '★ reason 要说清是 milestone.add 触发的');
+});
+
+test('⑪ 反证：看板还在进行中时 goal_milestone(action:"add") 一次都不许重同步（防过度触发）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const syncCalls = [];
+    const defs = buildGoalToolDefinitions({
+        ledger,
+        downgradeApproved: async () => true,
+        nativeSync: {
+            readState: async () => ({ phase: 'active' }),
+            sync: async (arg) => { syncCalls.push(arg); return { status: 'skipped', reason: 'same-objective' }; },
+        },
+    });
+    const exec = { agent: { session: { id: 's-milestone-add-active' } } };
+    await ledger.append({
+        goalId: 's-milestone-add-active',
+        revision: 1,
+        at: Date.now(),
+        kind: 'declare',
+        to: { objective: '还在做', allow: [], deny: [], acceptance: ['跑通测试'] },
+        by: 'model',
+        reason: '首次声明目标契约',
+    });
+    const added = await defs.find((one) => one.name === 'goal_milestone')
+        .execute({ action: 'add', title: '再加一条' }, exec);
+    assert.equal(added?.ok, true, `★ 新增必须成功：${String(added?.message ?? '')}`);
+    assert.equal(syncCalls.length, 0, '★ 看板本来就是 active ⇒ 没有 phase 变化可同步，不许乱调');
+    assert.equal(
+        (await ledger.history('s-milestone-add-active')).filter((one) => one?.kind === 'native-resync').length,
+        0,
+        '★ 没同步就不许留 native-resync（没发生的事不许写成「发生了」）',
+    );
 });

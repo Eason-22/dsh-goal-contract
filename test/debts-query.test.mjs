@@ -57,7 +57,7 @@ function weirdLedger(debts) {
  */
 function queryTool(ledger) {
     const definitions = buildGoalToolDefinitions({ ledger });
-    const tool = definitions.find((item) => item.name === 'goal_query');
+    const tool = definitions.find((item) => item.name === 'goal_note');
     assert.ok(tool, 'goal_debts 这个工具必须注册');
     return tool;
 }
@@ -66,13 +66,13 @@ test('★ 真机回归：真实账本文件形状 → goal_debts 不崩，字段
     assert.ok(fs.existsSync(FIXTURE), 'fixture 必须在（真实账本的脱敏副本）');
     const query = queryTool(fileLedger(FIXTURE));
     // ★ 以前这里会抛：账本里的条目形状 → `.map` / `.length` 一碰就炸。
-    const result = await query.execute({ what: 'debts' }, EXEC);
+    const result = await query.execute({ action: 'list' }, EXEC);
     assert.equal(result.ok, true);
     assert.equal(typeof result.message, 'string');
     assert.ok(result.message.length > 0, 'message 要有话');
     assert.equal(typeof result.count, 'number');
     assert.equal(typeof result.total, 'number');
-    assert.equal(typeof result.scope, 'string');
+    assert.equal(typeof result.sessionScope, 'string');
     assert.ok(Array.isArray(result.debts), 'debts 必须是数组');
     assert.ok(result.count > 0, 'fixture 里是有欠账的');
     for (const debt of result.debts) {
@@ -101,8 +101,8 @@ test('★ 各种参数组合都不崩（() / limit / status / kind / sessionId�
         { kind: 'loose-end' },
         { sessionId: FIXTURE_SESSION },
         { sessionId: 'not-a-session' },
-        { limit: 1, status: 'settled', kind: 'promise' },
-    ].map((a) => ({ what: 'debts', ...a }));
+        { limit: 1, debtStatus: 'settled', kind: 'promise' },
+    ].map((a) => ({ action: 'list', ...a }));
     for (const args of cases) {
         const result = await query.execute(args, EXEC);
         assert.equal(result.ok, true, `${JSON.stringify(args)} → 应该正常返回`);
@@ -117,7 +117,7 @@ test('★ 账本里一条欠账都没有 → count=0 + debts:[] + 一句中文�
     fs.writeFileSync(file, JSON.stringify({}), 'utf8');
     try {
         const query = queryTool(fileLedger(file));
-        const result = await query.execute({ what: 'debts' }, EXEC);
+        const result = await query.execute({ action: 'list' }, EXEC);
         assert.equal(result.ok, true);
         assert.equal(result.count, 0);
         assert.equal(result.total, 0);
@@ -133,7 +133,7 @@ test('★ 账本文件缺失 → 不崩（当空账本）', async () => {
     const file = path.join(dir, 'ledger.json');
     try {
         const query = queryTool(fileLedger(file));
-        const result = await query.execute({ what: 'debts' }, EXEC);
+        const result = await query.execute({ action: 'list' }, EXEC);
         assert.equal(result.ok, true);
         assert.equal(result.count, 0);
         assert.deepEqual(result.debts, []);
@@ -150,7 +150,7 @@ test('★ 账本文件损坏（不是合法 JSON）→ 不崩，返回空清单 
     fs.writeFileSync(file, '{ 这不是 JSON', 'utf8');
     try {
         const query = queryTool(fileLedger(file));
-        const result = await query.execute({ what: 'debts' }, EXEC);
+        const result = await query.execute({ action: 'list' }, EXEC);
         assert.equal(result.ok, true);
         assert.equal(result.count, 0);
         assert.deepEqual(result.debts, []);
@@ -165,7 +165,7 @@ test('★ 账本端口抛异常 → ok=false + 可读的中文错误（**不抛�
     const query = queryTool(weirdLedger(async () => {
         throw new Error('账本文件读不出来');
     }));
-    const result = await query.execute({ what: 'debts' }, EXEC);
+    const result = await query.execute({ action: 'list' }, EXEC);
     assert.equal(result.ok, false, '读不出来要说清楚，不能假装没事');
     assert.equal(result.count, 0);
     assert.deepEqual(result.debts, []);
@@ -175,7 +175,7 @@ test('★ 账本端口抛异常 → ok=false + 可读的中文错误（**不抛�
 
 test('★ 账本端口返回 undefined（形态不对）→ 不崩（这一条就是线上那次的形状）', async () => {
     const query = queryTool(weirdLedger(undefined));
-    const result = await query.execute({ what: 'debts' }, EXEC);
+    const result = await query.execute({ action: 'list' }, EXEC);
     assert.equal(result.ok, true);
     assert.equal(result.count, 0);
     assert.deepEqual(result.debts, []);
@@ -183,18 +183,20 @@ test('★ 账本端口返回 undefined（形态不对）→ 不崩（这一条�
 
 test('★ 端口返回 undefined 时，记欠账那条路也不许炸（`.length` 那一步）', async () => {
     const definitions = buildGoalToolDefinitions({ ledger: weirdLedger(undefined) });
-    const owe = definitions.find((item) => item.name === 'goal_todo');
-    assert.ok(owe, 'goal_owe 必须在');
-    const result = await owe.execute({ action: 'owe', type: 'promise', content: '补一份说明', evidence: 'docs/readme.md' },
+    const noteTool = definitions.find((item) => item.name === 'goal_note');
+    assert.ok(noteTool, 'note 必须在');
+    // ★★★ v5（0.5.0）/ P3-1：**欠账的写入口已随老工具下线**（欠账从此只读兼容）——
+    //   现在能写的只有未完结事项（note.add）。这一条钉的是「端口给不出清单时也不许炸」。
+    const result = await noteTool.execute({ action: 'add', text: '补一份说明', cue: { keywords: ['补一份'] } },
         EXEC,
     );
-    assert.equal(result.ok, true, '端口给不出清单时，记欠账要能从 1 开始编号，不许炸');
-    assert.ok(String(result.debtId ?? '').startsWith('d1-'), '第一条的 id 从 d1 开始');
+    assert.equal(result.ok, true, '端口给不出清单时，记一条未完结事项不许炸');
+    assert.ok(String(result.noteId ?? '').length > 0, '要给出那条 note 的 id');
 });
 
 test('★ ledgerHealth：正常账本 → ok（读得到）', async () => {
     const query = queryTool(fileLedger(FIXTURE));
-    const result = await query.execute({ what: 'debts' }, EXEC);
+    const result = await query.execute({ action: 'list' }, EXEC);
     assert.equal(result.ledgerHealth, 'ok', '读得到 → ok');
     assert.equal(result.ok, true);
     assert.ok(result.count > 0, 'fixture 里是有欠账的');
@@ -203,7 +205,7 @@ test('★ ledgerHealth：正常账本 → ok（读得到）', async () => {
 
 test('★ ledgerHealth：账本文件不存在 → missing，且**不许说「没有欠账」**', async () => {
     const missingFile = path.join(os.tmpdir(), `dsh-goal-contract-missing-${process.pid}-${Date.now()}.json`);
-    const result = await queryTool(fileLedger(missingFile)).execute({ what: 'debts' }, EXEC);
+    const result = await queryTool(fileLedger(missingFile)).execute({ action: 'list' }, EXEC);
     assert.equal(result.ledgerHealth, 'missing', '文件不存在 → missing');
     assert.equal(result.count, 0);
     assert.match(result.message, /账本/, '要说清是账本的问题');
@@ -217,7 +219,7 @@ test('★ ledgerHealth：账本是坏 JSON → unreadable，且**不许说「没
     const brokenFile = path.join(os.tmpdir(), `dsh-goal-contract-broken-${process.pid}-${Date.now()}.json`);
     fs.writeFileSync(brokenFile, '{ 这不是 JSON', 'utf8');
     try {
-        const result = await queryTool(fileLedger(brokenFile)).execute({ what: 'debts' }, EXEC);
+        const result = await queryTool(fileLedger(brokenFile)).execute({ action: 'list' }, EXEC);
         assert.equal(result.ledgerHealth, 'unreadable', '坏 JSON → unreadable');
         assert.match(result.message, /账本/, '要说清是账本的问题');
         assert.ok(
@@ -252,7 +254,7 @@ test('★ 工具的输出 schema 里声明了 ledgerHealth（严格三值）', (
  */
 test('★★ t38 真机事故回归：goal_debts 的**真实返回值**必须过得了它自己的 output.schema', async () => {
     const tool = queryTool(fileLedger(FIXTURE));
-    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'list', }, EXEC);
     assert.equal(result.ok, true);
     // ★ 这一句就是宿主在真机上做的事 —— 漂移一个字段就当场红。
     assertMatchesSchema(result, tool.output.schema, 'value');
@@ -266,7 +268,7 @@ test('★★ t38 真机事故回归：goal_debts 的**真实返回值**必须过
 
 test('★★ t38 校验器不是摆设：多一个未声明字段必须当场抓到', async () => {
     const tool = queryTool(fileLedger(FIXTURE));
-    const result = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const result = await tool.execute({ action: 'list', }, EXEC);
     const dirtied = {
         ...result,
         debts: result.debts.map((debt, i) => (i === 0 ? { ...debt, unexpectedField: 1 } : debt)),
@@ -279,7 +281,7 @@ test('★★ t38 校验器不是摆设：多一个未声明字段必须当场抓
 });
 
 test('★★ t38 四个字段的类型声明与产出侧一致（防再次漂移）', async () => {
-    const tool = buildGoalToolDefinitions({ ledger: fileLedger(FIXTURE) }).find((item) => item.name === 'goal_query');
+    const tool = buildGoalToolDefinitions({ ledger: fileLedger(FIXTURE) }).find((item) => item.name === 'goal_note');
     const props = tool.output.schema.properties.debts.items.properties;
     assert.equal(props.check.type, 'string', '★ check 声明成字符串');
     assert.equal(props.settleable.type, 'boolean', '★ settleable 声明成布尔');

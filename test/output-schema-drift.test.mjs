@@ -127,7 +127,8 @@ function allTools() {
 
 test('★★ t39 schema 漂移（全工具）：每个 goal_* 的**真实返回值**都必须过得了自己的 output.schema', async () => {
     const tools = allTools();
-    assert.ok(tools.length >= 6, `★ 至少要扫到 6 个工具，实际 ${tools.length}`);
+    // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作 ⇒ 工具定义**只有 4 个**（老 goal_* 八个全下线了）。
+    assert.equal(tools.length, 4, `★ 要扫到 4 个工具（goal / milestone / note / ask），实际 ${tools.length}`);
 
     const problems = [];
     for (const tool of tools) {
@@ -198,9 +199,9 @@ test('★★ t39 schema 漂移守卫不是摆设：欠账条目里塞一个未�
     // ★ 第八组之后严格性在**欠账条目**上（顶层 additionalProperties 必须为 true，
     //   因为 status / history / debts 三路返回的键完全不同）——所以脏数据要打条目层。
     const ledger = { ...cleanLedger(), debts: async () => [oneDebtRow()] };
-    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
-    assert.ok(tool, '★ 必须能拿到 goal_query');
-    const value = await tool.execute({ action: 'amend', what: 'debts' }, EXEC);
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_note');
+    assert.ok(tool, '★ 必须能拿到 note（欠账读侧归位到 goal_note(action:"list")）');
+    const value = await tool.execute({ action: 'list', }, EXEC);
     assert.equal(value.debts?.length, 1, '★ 先要有一条真欠账当底稿');
     assertMatchesSchema(value, tool.output.schema, 'value');
     const dirtied = { ...value, debts: [{ ...value.debts[0], brandNewField: 1 }] };
@@ -221,9 +222,9 @@ test('★★ t39 schema 漂移复现：把 goal_debts 的 check 声明删掉 →
         allDebts: async () => [oneDebt],
         history: async () => [],
     };
-    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
-    assert.ok(tool, '★ 必须能拿到 goal_debts');
-    const value = await tool.execute({ action: 'amend', what: 'debts' }, EXEC);
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_note');
+    assert.ok(tool, '★ 必须能拿到 note（欠账读侧归位到 goal_note(action:"list")）');
+    const value = await tool.execute({ action: 'list', }, EXEC);
     assert.equal(value.debts?.length, 1, '★ fixture 里得真有一条欠账，否则反证等于空转');
 
     const broken = JSON.parse(JSON.stringify(tool.output.schema));
@@ -242,7 +243,7 @@ test('★★ t39 全部工具都配了 output.schema（register 时否则会静�
         // ★ 再用文件账本跑一遍，确保「换一种账本实现」也不炸（真机就是文件账本）
         const ledger = createLedger(fileLedgerPort({ file: path.join(workspace, 'ledger.json'), logger: { warn() {} } }));
         const tools = buildGoalToolDefinitions({ ledger });
-        assert.ok(tools.length >= 6, `★ 文件账本下也要有 6 个工具，实际 ${tools.length}`);
+        assert.equal(tools.length, 4, `★ 文件账本下也要有 4 个工具，实际 ${tools.length}`);
         for (const tool of tools) {
             assert.ok(tool.output?.schema, `${tool.name}: 缺 output.schema`);
             assert.equal(typeof tool.output.render, 'function', `${tool.name}: 缺 output.render`);
@@ -256,9 +257,9 @@ test('★★ t39 全部工具都配了 output.schema（register 时否则会静�
 test('★★ t40 空账本命中：新会话还没有任何契约记录时，goal_query 的返回值必须过 schema', async () => {
     // ★ 这条就是 2026-11-09 真机事故的复现路径：新会话第一次调 goal_query。
     const tools = allTools();
-    const tool = tools.find((item) => item.name === 'goal_query');
-    assert.ok(tool, '★ 必须能拿到 goal_query');
-    const value = await tool.execute({ action: 'amend', what: 'history' }, EXEC);
+    const tool = tools.find((item) => item.name === 'goal_lifecycle');
+    assert.ok(tool, '★ 必须能拿到 goal（status 路）');
+    const value = await tool.execute({ action: 'status', }, EXEC);
     assert.equal(value.ok, true, '★ 空账本也要正常返回（不是报错）');
     assert.equal(value.count, 0, '★ 空账本 count=0');
     assert.equal(typeof value.contract, 'object', '★★ contract 必须是对象（不能是 null —— 那会被宿主判 invalid output）');

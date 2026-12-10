@@ -67,13 +67,20 @@ import {
   DECISION_COORDINATION_ALLOWED,
   DECISION_DEGRADED_ALLOWED,
   DECISION_SUFFIX_MATCH_ALLOWED,
+  DEFAULT_SHORTFALL_SEEN_LIMIT,
   GUARD_DECISIONS_LOG_NAME,
   RULE_ALLOW_SUFFIX_MATCH,
+  SHORTFALL_SEEN_FILE_NAME,
   applyErrorLogPath,
   guardDecisionsLogPath,
   readGuardDecisions,
+  readShortfallSeen,
   writeGuardDecision,
+  writeShortfallSeen,
 } from '../src/index.js';
+// ★★ t79：判定记录改成**异步**写（唯一写入口 appendBoundedLine）⇒
+//   「写完马上读同一个文件」必须先 await flushBoundedAppends()，否则读到 0 行。
+import { flushBoundedAppends } from '../src/state-route.js';
 
 /** 真机实测：宿主给的 cwd 是 DSH profile 目录（不是会话工作区）。 */
 const PROFILE_DIR = 'C:/Users/Administrator/.dsh/profiles/desktop';
@@ -197,7 +204,7 @@ test('拒绝文本说清三件事：哪条规则、命中哪条边界、怎么�
   assert.match(text, /目标契约守卫/);
   assert.match(text, /path-denied/);
   assert.match(text, /dist\/bundle\.js/);
-  assert.match(text, /goal_contract/);
+  assert.match(text, /goal_lifecycle（action:"amend"）/);
 });
 
 test('动作抽取：从执行上下文里找出路径 / 命令 / 写类工具', () => {
@@ -311,7 +318,7 @@ test('硬闸：没有契约时，改东西的动作 → hard / no-contract；只
   assert.equal(write.verdict, 'hard');
   assert.equal(write.rule, RULE_NO_CONTRACT);
   assert.equal(write.detail, NO_CONTRACT_MESSAGE);
-  assert.match(write.detail, /goal_lifecycle/);
+  assert.match(write.detail, /goal/);
 
   assert.equal(evaluateNoContract({ action: { kind: 'command', command: 'npm test', tool: 'pwsh' } }).verdict, 'hard');
   // 派活类：改团队状态的那种（不是协调类）照样硬拦。
@@ -354,9 +361,9 @@ test('★ 回归（缺陷 B）：调用方拿不到 goal_lifecycle → 降级放
     action: { kind: 'write', path: 'src/a.js', tool: 'write' },
     canDeclare: false,
   });
-  assert.equal(degraded.verdict, 'ok', '拿不到 goal_lifecycle 时不许把人锁死');
+  assert.equal(degraded.verdict, 'ok', '拿不到 goal 时不许把人锁死');
   assert.equal(degraded.rule, RULE_NO_CONTRACT_DEGRADED);
-  assert.match(degraded.detail, /拿不到 goal_lifecycle/);
+  assert.match(degraded.detail, /拿不到 goal/);
 
   // 能拿到 goal_lifecycle → 照旧硬拦（闸还是闸）。
   const locked = evaluateNoContract({
@@ -387,7 +394,7 @@ test('★ 真机事故回归：计划模式不能被无契约闸拦（真机事�
   });
   assert.equal(verdict.verdict, 'ok', '计划模式不能被无契约闸拦');
   assert.notEqual(verdict.rule, RULE_NO_CONTRACT, '不许命中 no-contract');
-  assert.doesNotMatch(verdict.detail, /goal_lifecycle/, '放行时不许再要求先声明目标');
+  assert.doesNotMatch(verdict.detail, /goal/, '放行时不许再要求先声明目标');
   // 计划正文**不许**被当成目标路径（正文被当路径 → 越界 → 整轮失败的老坑）。
   const action = actionFromExecution({
     name: 'exit_plan_mode',
@@ -459,7 +466,7 @@ test('★ 判据改成「改不改东西」：不改东西的一律放行（无�
   for (const tool of [
     'goal_lifecycle',
     'goal_amend',
-    'goal_claim',
+    'goal_lifecycle',
     'goal_query',
     'intake_elicit',
     'intake_ask',
@@ -495,7 +502,7 @@ test('★ 判据改成「改不改东西」：会改东西的仍然硬拦，且�
     const verdict = evaluateNoContract({ action: actionFromExecution({ name: tool, args: {} }) });
     assert.equal(verdict.verdict, 'hard', `${tool} 必须被拦`);
     assert.equal(verdict.rule, RULE_NO_CONTRACT, `${tool} 必须命中 no-contract`);
-    assert.match(verdict.detail, /goal_lifecycle/, `${tool} 的拒绝文案必须点名 goal_lifecycle`);
+    assert.match(verdict.detail, /goal/, `${tool} 的拒绝文案必须点名 goal_lifecycle`);
   }
 });
 
@@ -531,7 +538,7 @@ test('硬闸：改东西的判定（写文件 / 跑命令 / 派活 / 装卸插�
 test('硬闸：拒绝文案点名 goal_lifecycle，并说清是哪条规则', () => {
   const text = formatNoContractDenial({ kind: 'write', path: 'src/a.js', tool: 'write_file' });
   assert.match(text, /no-contract/);
-  assert.match(text, /goal_lifecycle/);
+  assert.match(text, /goal/);
   assert.match(text, /src\/a\.js/);
 });
 
@@ -939,7 +946,7 @@ test('★ 回归（缺陷 B）：守卫接线层 —— 协调工具与「拿不
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },
       agent: { id: 'member-1' },
     });
-    assert.equal(degraded, undefined, '拿不到 goal_lifecycle 时不许把人锁死');
+    assert.equal(degraded, undefined, '拿不到 goal 时不许把人锁死');
 
     // ③ 降级必须**留痕**（否则「闸时灵时不灵」又查无实据）。
     assert.ok(
@@ -1055,7 +1062,7 @@ test('★ 回归：allowMatchMode 说清「靠哪条 allow、哪一档模式放�
 //   **任何日志文件里都搜不到**（t2 探针的降级放行查无实据）。
 //   下面这几条把三条路径都钉住：每条都必须在插件状态目录里留下一行 JSON。
 
-test('判定记录：降级放行（拿不到 goal_lifecycle）落成一行 JSONL', () => {
+test('判定记录：降级放行（拿不到 goal_lifecycle）落成一行 JSONL', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-decision-'));
   const logs = [];
   let guard = null;
@@ -1087,9 +1094,11 @@ test('判定记录：降级放行（拿不到 goal_lifecycle）落成一行 JSON
       args: { file_path: 'C:/tmp/x.txt', content: 'x' },
       agent: { id: 'member-1' },
     });
-    assert.equal(verdict, undefined, '拿不到 goal_lifecycle 时不许把人锁死');
+    assert.equal(verdict, undefined, '拿不到 goal 时不许把人锁死');
 
     // ★ 判定记录必须落盘（以前只在 logger 里 warn 一行 → 查无实据）。
+    //   ★★ t79：判定记录改成**异步**写 ⇒ 读之前先 flush 一次（断言一条没松）。
+    await flushBoundedAppends();
     const file = path.join(tmp, GUARD_DECISIONS_LOG_NAME);
     assert.ok(fs.existsSync(file), '判定记录文件必须落盘');
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '');
@@ -1216,17 +1225,20 @@ test('判定记录：根不可信时靠后缀匹配放行的写操作也留痕�
   }
 });
 
-test('判定记录：追加式 —— 已有记录不会被覆盖，一行一条可 grep', () => {
+test('判定记录：追加式 —— 已有记录不会被覆盖，一行一条可 grep', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-append-'));
   try {
     assert.equal(writeGuardDecision(tmp, {
       goalId: 's1', tool: 'write', decision: DECISION_DEGRADED_ALLOWED, reason: '第一条',
     }), true);
+    // ★★ t79：判定记录改成**异步**写 ⇒ 读之前先 flush 一次（断言一条没松）。
+    await flushBoundedAppends();
     const first = fs.readFileSync(guardDecisionsLogPath(tmp), 'utf8');
 
     assert.equal(writeGuardDecision(tmp, {
       goalId: 's2', tool: 'pwsh', decision: DECISION_COORDINATION_ALLOWED, reason: '第二条',
     }), true);
+    await flushBoundedAppends();
     const text = fs.readFileSync(guardDecisionsLogPath(tmp), 'utf8');
 
     const lines = text.split('\n').filter((line) => line.trim() !== '');
@@ -1292,6 +1304,89 @@ test('判定记录：写失败只降级（warn + 继续），绝不抛穿守卫�
       logs.some(([level, message]) => level === 'warn' && /判定记录写不进去/.test(String(message))),
       '写失败要留一行 warn',
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ── t88：审查发现收口（F1 兜底放行留痕 / F2 写失败 warn 节流） ───────────────
+//
+// ★ F1：「闸因为自己出错而放行」也是一次判定 ⇒ 必须进**判定台账**（guard-decisions.jsonl），
+//   事后才查得到「为什么这次放过了」；光写 apply-error.log 不算数。
+// ★ F2：判定记录写不进去时，同一目标对同一日志器**只 warn 第一次**（不许每回合刷屏）；
+//   恢复（写得进去了）之后再次失败，还能再 warn 一次。
+test('★★ t88 F1：钩子自己出错而放行 ⇒ 判定台账里多一条 hook-error-fail-open（带 stage）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-hookfail-'));
+  const handlers = new Map();
+  const warns = [];
+  const ctx = {
+    logger: { info() {}, warn: (m) => warns.push(String(m)), debug() {}, error() {} },
+    provide: () => {},
+    on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+    inject: (_deps, cb) => cb({
+      tools: {
+        register: () => () => {},
+        guard: () => () => {},
+        get: (name) => ({ name }),
+      },
+      effect: () => {},
+    }),
+  };
+  try {
+    await apply(ctx, { stateDir: dir });
+    const preStep = handlers.get('agent/pre-step');
+    assert.equal(typeof preStep, 'function', 'pre-step 钩子要挂上');
+    // 让宿主那一段抛错 ⇒ 钩子自己兜底放行（不许外抛到宿主）。
+    const returned = await preStep({ agent: { session: { id: 's1' } } }, async () => {
+      throw new Error('宿主那一段炸了');
+    });
+    assert.equal(returned, undefined, '★ 钩子出错时按放行处理（不外抛）');
+    assert.ok(warns.some((w) => w.includes('钩子异常')), '★ 要有一行 warn');
+    // 台账里必须多一条「因自己出错而放行」。
+    await flushBoundedAppends();
+    const decisions = fs.readFileSync(path.join(dir, 'guard-decisions.jsonl'), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => JSON.parse(line));
+    const failOpen = decisions.find((row) => row.decision === 'hook-error-fail-open');
+    assert.ok(failOpen, '★ 台账里必须有一条 hook-error-fail-open（放行也是一次判定）');
+    assert.equal(failOpen.stage, 'agent/pre-step', '★ 必须带 stage（是哪条钩子出的错）');
+    assert.ok(String(failOpen.reason ?? '').includes('宿主那一段炸了'), '★ 必须带原因');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★★ t88 F2：判定记录写不进去 ⇒ 同一目标只 warn 第一次（恢复后还能再 warn 一次）', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-throttle-'));
+  const blocker = path.join(tmp, 'blocker');
+  fs.writeFileSync(blocker, 'not-a-directory', 'utf8');
+  const warns = [];
+  // ★ 同一个日志器（真实场景就是这样：守卫那一路只有一个 logger）。
+  const logger = { warn: (message) => warns.push(String(message)) };
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      writeGuardDecision(blocker, {
+        goalId: 's1', tool: 'write', decision: DECISION_DEGRADED_ALLOWED, reason: '写不进去',
+      }, { logger });
+    }
+    assert.equal(warns.length, 1, '★ 连续 5 次失败 ⇒ warn 恰好 1 条（不许刷屏）');
+    assert.ok(/判定记录写不进去/.test(warns[0]), '★ 那一条要写清是「判定记录写不进去」');
+
+    // 恢复：把挡路的文件删掉（同一个目标能写了）⇒ 允许下次再失败时再 warn 一次。
+    fs.rmSync(blocker, { force: true });
+    const recovered = writeGuardDecision(blocker, {
+      goalId: 's1', tool: 'write', decision: DECISION_DEGRADED_ALLOWED, reason: '恢复了',
+    }, { logger });
+    assert.equal(recovered, true, '★ 恢复后同一个目标写得进去了');
+
+    // 又坏了 ⇒ 还能再 warn 一次（不许一直哑巴）。
+    fs.rmSync(blocker, { recursive: true, force: true });
+    fs.writeFileSync(blocker, 'not-a-directory', 'utf8');
+    writeGuardDecision(blocker, {
+      goalId: 's1', tool: 'write', decision: DECISION_DEGRADED_ALLOWED, reason: '又坏了',
+    }, { logger });
+    assert.equal(warns.length, 2, '★ 恢复后再次失败 ⇒ 还能再 warn 一次');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1430,6 +1525,52 @@ test('开源零耦合：src/ 里不出现 agent-teams 字样（通用 API 不是
       /agent-teams/i.test(text),
       false,
       `src/${rel} 里出现了 agent-teams 字样 —— 开源侧必须零耦合`,
+    );
+  }
+});
+
+// ── t79 源码守卫：诊断落盘收口 + 异步钩子隔离 ────────────────────────────────
+//
+// ★ 为什么要有守卫（源码级，钉住三条不变量）：
+//   ① src/index.js 里**不许再有**同步无限追加（`appendFileSync`）——
+////     诊断/审计落盘统一走 state-route.js 的 `appendBoundedLine`
+//     （异步追加 + 单文件 10MB × 保留 3 份轮转 + 写失败静默）；
+//   ② 不许新增进程级的「未捕获异常 / 未处理 Promise 拒绝」全局兜底监听器
+//     （那是「别人的异常也由我们吞掉」的写法，会把宿主自己的问题藏起来）；
+//   ③ 五个异步钩子入口必须包在 `isolateAsyncHook` 里（异常只落盘，不外抛宿主）。
+test('★★ t79 源码守卫：index.js 的诊断落盘走 appendBoundedLine、钩子包隔离、没有全局兜底', () => {
+  const source = fs.readFileSync(fileURLToPath(new URL('../src/index.js', import.meta.url)), 'utf8');
+  const lines = source.split('\n');
+  // ① appendFileSync：每一处命中都必须在**注释**里（历史写法的说明），代码里一处都不许有。
+  for (const [no, line] of lines.map((line, i) => [i + 1, line])) {
+    if (!line.includes('appendFileSync')) continue;
+    assert.ok(
+      /^\s*(\/\/|\*|\/\*)/.test(line),
+      `★ src/index.js 第 ${no} 行还有 appendFileSync 的真实调用（诊断落盘必须走 appendBoundedLine）：${line.trim()}`,
+    );
+  }
+  // ② 不许有全局兜底监听器。
+  for (const [no, line] of lines.map((line, i) => [i + 1, line])) {
+    if (!line.includes('process.on(')) continue;
+    assert.ok(
+      /^\s*(\/\/|\*|\/\*)/.test(line),
+      `★ src/index.js 第 ${no} 行新增了 process.on 全局兜底（会把宿主自己的问题藏起来）：${line.trim()}`,
+    );
+  }
+  // ③ 诊断落盘统一走 appendDiagnosticLine → appendBoundedLine。
+  assert.ok(source.includes('appendBoundedLine'), '★ 诊断落盘要走唯一写入口 appendBoundedLine');
+  assert.ok(source.includes('appendDiagnosticLine'), '★ 诊断/审计落盘统一走 appendDiagnosticLine 这一处');
+  // ④ 五个异步钩子入口都要包 isolateAsyncHook。
+  for (const hook of [
+    'workspace/session-activity',
+    'agent/pre-step',
+    'tools/pre-execute',
+    'tools/post-execute',
+    'agent/turn-stopping',
+  ]) {
+    assert.ok(
+      source.includes(`ctx.on('${hook}', isolateAsyncHook('${hook}'`),
+      `★ ${hook} 钩子入口必须包 isolateAsyncHook（异常只落盘，不许外抛到宿主）`,
     );
   }
 });
@@ -1822,23 +1963,23 @@ test('★ 审批卡片分类器：同一份输入 → 同一份输出（纯函�
 //          **完全不看工具是谁** → 声明契约的入口被自己的闸锁死。
 // ════════════════════════════════════════════════════════════════════════════
 
-test('★★ 死锁修复：没有契约时调 goal_lifecycle（带 objective）判 allow，不再被拦', () => {
+test('★★ 死锁修复：没有契约时调 goal_lifecycle（action:"declare"，带 objective）判 allow，不再被拦', () => {
   const detail = classifyToolCallDetail({
     tool: 'goal_lifecycle',
-    args: { objective: '这次要做成什么', acceptance: ['做完怎么算好了'] },
+    args: { action: 'declare', objective: '这次要做成什么', acceptance: ['做完怎么算好了'] },
   });
-  assert.equal(detail.class, CLASSIFY_ALLOW, '★ goal_lifecycle 是声明契约的入口，绝不许被契约闸拦');
+  assert.equal(detail.class, CLASSIFY_ALLOW, '★ goal 是声明契约的入口，绝不许被契约闸拦');
   assert.notEqual(detail.class, CLASSIFY_ASKABLE, '★ 契约永远建不起来就是这条拦的');
   assert.equal(detail.rule, RULE_OWN_TOOL, '★ 放行理由必须写明「这是本插件自己的工具」');
   assert.equal(detail.dangerKind, null, '★ 放行不是危险类');
-  // 修订目标（goal_amend）同理：它也是管理契约的工具。
+  // 修订目标（goal 的 amend）同理：它也是管理契约的工具。
   assert.equal(
     classifyToolCallDetail({
-      tool: 'goal_amend',
-      args: { objective: '换个说法', reason: '理由写够八个字' },
+      tool: 'goal_lifecycle',
+      args: { action: 'amend', objective: '换个说法', reason: '理由写够八个字' },
     }).class,
     CLASSIFY_ALLOW,
-    '★ goal_amend 也是管理契约的工具 —— 不许被契约闸拦',
+    '★ goal_lifecycle(action:"amend") 也是管理契约的工具 —— 不许被契约闸拦',
   );
 });
 
@@ -2026,5 +2167,100 @@ test('★★ 单一真相：原生目标工具的判定只有一处（路由闸�
     assert.equal(isNativeGoalTool('other_plugin__update_goal'), false, '★ 命名空间形式不是原生目标工具');
     assert.equal(isNativeGoalTool(''), false, '★ 空名不是原生目标工具');
     assert.equal(isNativeGoalTool(null), false, '★ 拿不到工具名 → 不是原生目标工具');
+});
+
+// ── t100：softfall 去重清单（shortfall-seen.json）加上限 ─────────────────────
+
+test('★★★ t100：`shortfall-seen.json` 默认上限 2000 条（可配置）', () => {
+    assert.equal(DEFAULT_SHORTFALL_SEEN_LIMIT, 2000, '★★ 默认最多保留 2000 条');
+    assert.equal(SHORTFALL_SEEN_FILE_NAME, 'shortfall-seen.json', '★ 文件名不许改（老文件还要能读）');
+});
+
+test('★★★ t100：塞超上限 ⇒ 条数 == 上限，且**最后一条是刚加的那条**（丢最老，不丢新）', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-trim-'));
+    try {
+        const limit = 5;
+        const all = [];
+        for (let i = 0; i < 12; i += 1) all.push(`原话-${i}`);
+        // ★ 一次写 12 条、上限 5 ⇒ 只留最后 5 条（原话-7 … 原话-11）。
+        assert.equal(writeShortfallSeen(dir, all, { limit }), true, '★ 写成功要返回 true');
+
+        const file = path.join(dir, SHORTFALL_SEEN_FILE_NAME);
+        const items = JSON.parse(fs.readFileSync(file, 'utf8'));
+        assert.equal(items.length, limit, '★★ 文件里条数 == 上限（实际 ' + items.length + '）');
+        assert.equal(items[items.length - 1], '原话-11', '★★ 最后一条必须是刚加的那条（绝不许丢新条目）');
+        assert.equal(items[0], '原话-7', '★★ 丢的是最老的（头部），保留的是最近的');
+        assert.ok(!items.includes('原话-0'), '★★ 最老的那条必须被丢掉');
+        // ★ 读回来也是同样的 5 条。
+        const seen = readShortfallSeen(dir);
+        assert.equal(seen.size, limit, '★ 读侧读回来同样只有上限条数');
+        assert.ok(seen.has('原话-11'), '★ 刚加的那条读得回来');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t100：刚好等于上限 ⇒ 一条都不丢', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-eq-'));
+    try {
+        const limit = 5;
+        const all = ['a', 'b', 'c', 'd', 'e'];
+        writeShortfallSeen(dir, all, { limit });
+        const items = JSON.parse(fs.readFileSync(path.join(dir, SHORTFALL_SEEN_FILE_NAME), 'utf8'));
+        assert.deepEqual(items, all, '★ 等于上限不许裁（边界不许误伤）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t100：被丢掉的旧原话再次出现 ⇒ 重新判一次（不崩、也不会永久刷屏）', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-again-'));
+    try {
+        // ★ 先按上限 2 写一批，让「旧原话」被挤掉。
+        writeShortfallSeen(dir, ['旧原话', '中间', '最新'], { limit: 2 });
+        const seen = readShortfallSeen(dir);
+        assert.equal(seen.has('旧原话'), false, '★ 旧原话确实被挤掉了（前提）');
+        // ★ 被挤掉之后它再出现：会重新判一次（代价可接受），但**写入后又会进入清单**，
+        //   所以下一轮再出现就不会再判 —— 不会永久重复刷屏。
+        seen.add('旧原话');
+        assert.equal(writeShortfallSeen(dir, seen, { limit: 2 }), true, '★ 重新写进去不许抛');
+        const after = readShortfallSeen(dir);
+        assert.equal(after.has('旧原话'), true, '★★ 再次出现后会重新进入清单 ⇒ 下一次不再重复判（不会永久刷屏）');
+        assert.equal(after.size, 2, '★ 条数仍在上限内');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t100：读侧既有容错不许改松（坏内容 / 非数组 ⇒ 当空、绝不抛）', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-bad-'));
+    try {
+        const file = path.join(dir, SHORTFALL_SEEN_FILE_NAME);
+        for (const bad of ['{ 不是 JSON', '"字符串不是数组"', '{"a":1}', 'null', '']) {
+            fs.writeFileSync(file, bad, 'utf8');
+            const seen = readShortfallSeen(dir);
+            assert.equal(seen.size, 0, '★ 坏内容必须当空处理（绝不许抛）：' + JSON.stringify(bad));
+        }
+        // ★ 数组里混着非字符串 / 空串 ⇒ 只收有效的那几条（既有口径不变）。
+        fs.writeFileSync(file, JSON.stringify(['有效', '', '  ', 42, null, '  也有效  ']), 'utf8');
+        const mixed = readShortfallSeen(dir);
+        assert.equal(mixed.size, 2, '★ 只收非空字符串（trim 后）：' + [...mixed].join(','));
+        assert.ok(mixed.has('也有效'), '★ trim 后收进来');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t100：写侧写不进去只返回 false、绝不抛（既有承诺不变）', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-fail-'));
+    try {
+        // 用一个**文件**占住目标路径 ⇒ 写不进去。
+        const blocker = path.join(dir, 'blocker');
+        fs.writeFileSync(blocker, '不是目录', 'utf8');
+        const ok = writeShortfallSeen(path.join(blocker, 'nested'), ['a'], { limit: 5 });
+        assert.equal(ok, false, '★ 写失败只返回 false');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 

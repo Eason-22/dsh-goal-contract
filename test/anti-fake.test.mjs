@@ -38,7 +38,7 @@ test('★ 哨兵不误伤：正常提交照常通过（哨兵不进 evidenceResu
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF', acceptance: ['AF-1 能过'] }, EXEC);
 
-  const result = await named('goal_item').execute({ action: 'accept',
+  const result = await named('goal_milestone').execute({ action: 'accept',
     index: 1,
     evidence: [
       { kind: 'command', command: 'node --version' },
@@ -81,7 +81,7 @@ test('★ 哨兵抓篡改：账本文本里出现哨兵串 → 本次验收作�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF2', acceptance: ['AF2-1 能过'] }, EXEC);
 
-  const result = await named('goal_item').execute({ action: 'accept',
+  const result = await named('goal_milestone').execute({ action: 'accept',
     index: 1,
     evidence: [{ kind: 'command', command: 'node --version' }],
   }, EXEC);
@@ -110,7 +110,7 @@ test('★ 变异自证-记录：claim 一条账本里根本没有的记录 → �
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF3', acceptance: ['AF3-1 能过'] }, EXEC);
 
-  const result = await named('goal_item').execute({ action: 'accept',
+  const result = await named('goal_milestone').execute({ action: 'accept',
     index: 1,
     evidence: [{ kind: 'record', expectContains: '这段记录账本里从来没有' }],
   }, EXEC);
@@ -141,7 +141,7 @@ test('★ 变异自证-文件：file 证据不含 expectContains 那段文字 �
   const doc = path.join(dir, '交付物.md');
   fs.writeFileSync(doc, '结论：根因是缓存键没带租户维度。', 'utf8');
   try {
-    const result = await named('goal_item').execute({ action: 'accept',
+    const result = await named('goal_milestone').execute({ action: 'accept',
       index: 1,
       evidence: [{ kind: 'file', path: doc, expectContains: '这句话文件里根本没有' }],
     }, EXEC);
@@ -167,7 +167,7 @@ test('★ 哨兵不来自模型输入：模型自述（label）里带哨兵串�
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_lifecycle').execute({ action: 'declare', objective: '做 AF5', acceptance: ['AF5-1 能过'] }, EXEC);
 
-  const result = await named('goal_item').execute({ action: 'accept',
+  const result = await named('goal_milestone').execute({ action: 'accept',
     index: 1,
     evidence: [{ kind: 'command', command: 'node --version', label: `自述 ${SENTINEL}` }],
   }, EXEC);

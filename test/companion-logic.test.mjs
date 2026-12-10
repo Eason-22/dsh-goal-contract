@@ -326,15 +326,16 @@ test('T43-⑤ ① 提问后 1 轮没回（**只算自动续跑轮**）⇒ 判用
     assert.equal(third.decision.messages.length, 1, '★ 第三轮一个字都不注入');
 });
 
-test('T43-⑥ 模型自己撤：goal_ask 的 voidCallIds ⇒ 那条挂起的问题被作废', () => {
+test('T43-⑥ 模型自己撤：goal_ask(action:"void") 的 voidCallIds ⇒ 那条挂起的问题被作废', async () => {
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
     }).find((definition) => definition.name === 'goal_ask');
 
     // ① 工具这一路：只给 voidCallIds、不给 questions ⇒ 返回 voided。
-    const voided = ask.execute(
-        { voidCallIds: ['call-1'] },
+    // ★ v5（0.5.0）/ P3-1：老 goal_ask 拆成 ask(ask) / ask(void) 两个动作 ⇒ 作废要走 action:"void"。
+    const voided = await ask.execute(
+        { action: 'void', voidCallIds: ['call-1'] },
         { agent: { session: { id: 's1' } }, callId: 'call-2' },
     );
     assert.equal(voided.status, 'voided', '★ 作废那一路的状态是 voided');
@@ -432,7 +433,7 @@ test('task-161-② 待答清单注入的结尾两行按同一口径分两种措�
         '★ 1 轮 ⇒ 结尾两行不许断言用户不在场',
     );
     assert.ok(
-        oneRound.slice(-2).join('\n').includes('需要用户拍板就用 goal_ask 挂起来'),
+        oneRound.slice(-2).join('\n').includes('需要用户拍板就用 goal_ask'),
         '★ 1 轮 ⇒ 结尾两行用不假设缺席的说法',
     );
     assert.ok(

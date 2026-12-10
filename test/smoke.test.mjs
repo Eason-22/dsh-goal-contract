@@ -14,6 +14,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+// ★★ t79：判定记录改成**异步**写（唯一写入口 appendBoundedLine）⇒
+//   「写完马上读同一个文件」必须先 await flushBoundedAppends()，否则读到 0 行。
+import { flushBoundedAppends } from '../src/state-route.js';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -202,10 +205,12 @@ test('诚实边界：README 写清「做不到什么」，实现清单在 docs',
     assert.ok(notes.includes(item), `docs 未提到 ${item}`);
   }
   // 工具清单可以留在 README（用户要看），用起止两个名字作锚点。
-  // 2026-12-02：15 个工具合并成 6 个，锚点跟着换成首尾两个新入口
-  // （断言强度不变：仍要求两个名字同时出现，才能证明工具表还在）。
+  // 2026-12-02：15 个工具合并成 6 个，锚点跟着换成首尾两个新入口。
+  // ★★ v5（0.5.0）/ t17：工具面收成 4 个（goal / milestone / note / ask）——
+  //   老锚点 goal_todo 已下线，换成新面的首尾两个；断言强度不变
+  //   （仍要求两个名字同时出现，才能证明工具表还在）。
   assert.ok(
-    readme.includes('goal_lifecycle') && readme.includes('goal_todo'),
+    readme.includes('goal_lifecycle') && readme.includes('goal_ask'),
     'README 必须列出模型可用的工具',
   );
 });
@@ -386,6 +391,8 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
     });
     assert.equal(denial, undefined, '问句卡永远放行');
 
+    // ★★ t79：判定记录改成**异步**写 ⇒ 读之前先 flush 一次（断言一条没松）。
+    await flushBoundedAppends();
     const decisions = fs.readFileSync(path.join(dir, 'guard-decisions.jsonl'), 'utf8')
       .split('\n')
       .filter((line) => line.trim() !== '')
@@ -399,7 +406,7 @@ test('★ 问句卡 → 判定记录 + 目标修订带「经用户同意」（�
 
     // ② 目标改了 → 条目带 userApproved（系统证明「卡弹过 + 问题原文」）。
     const declareTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-    const amendTool = definitions.find((definition) => definition.name === 'goal_contract');
+    const amendTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
     const exec = { agent: { session: { id: 's1' } } };
   USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
     await declareTool.execute({ action: 'declare', objective: '做目标面板' }, exec);
@@ -448,7 +455,7 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
     };
     const service = await apply(ctx, { stateDir: dir });
     const declareTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
-    const amendTool = definitions.find((definition) => definition.name === 'goal_contract');
+    const amendTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
     const exec = { agent: { session: { id: 's1' } } };
   USER_SPOKE_AT.set('s1', Date.now()); // ★ t67：模拟用户本人刚发过话
     await declareTool.execute({ action: 'declare', objective: '做目标面板' }, exec);
@@ -471,6 +478,8 @@ test('★ 目标改了却没有问句卡 → 条目带 missingCard，并落一�
     assert.equal(amended.ok, true, '没有问句卡也不拦（口头同意也合法）');
     const entry = (await service.ledger.history('s1')).at(-1);
     assert.equal(entry.missingCard, true);
+    // ★★ t79：判定记录改成**异步**写 ⇒ 读之前先 flush 一次（断言一条没松）。
+    await flushBoundedAppends();
     const decisions = fs.readFileSync(path.join(dir, 'guard-decisions.jsonl'), 'utf8')
       .split('\n')
       .filter((line) => line.trim() !== '')

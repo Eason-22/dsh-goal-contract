@@ -94,8 +94,29 @@ function makeRuntime(over = {}) {
     return { runtime, stateDir, warns, logger };
 }
 
+/**
+ * 等审计行落盘（异步写的**唯一等待点**）。
+ *
+ * ★★ t76〈诊断日志封顶〉：审计走 `appendBoundedLine`（异步 + 单文件 10MB × 保留 3 份轮转）——
+ *   「这一行被接受」不等于「已经落盘」。凡是「写完马上读同一个文件」的地方
+ *   必须先 await 这一句，否则读到的是 0 行。
+ *   ★ 为什么先 `await import(...)`：运行层是**动态** import 那个写入口模块
+ *   （静态 import 会成环 ⇒ 模块加载当场炸），所以第一次写的时候那个模块
+ *   可能**还在加载** —— 先等它加载完，再 flush，才真的等到了那一行。
+ *
+ * @returns {Promise<void>}
+ */
+async function flushAuditWrites() {
+    const { flushBoundedAppends } = await import("../src/state-route.js");
+    await flushBoundedAppends();
+    // ★ 再冲一次：运行层 append 是在 import 之后的微任务里登记的，第一冲可能还没赶上。
+    await flushBoundedAppends();
+}
 /** 读审计文件，返回解析后的行数组。 */
-function readAudit(stateDir) {
+async function readAudit(stateDir) {
+    // ★★ t76〈诊断日志封顶〉：审计走唯一写入口 `appendBoundedLine`（**异步**）——
+    //   「这一行被接受」不等于「已经落盘」⇒ 读之前必须先等它落盘。
+    await flushAuditWrites();
     const file = path.join(stateDir, 'sentinel', 'audit.jsonl');
     if (!fs.existsSync(file)) return [];
     return fs.readFileSync(file, 'utf8')
@@ -403,7 +424,7 @@ test('t84 F2 反证：同一用户轮内**四次不同**的失败动作 ⇒ 不�
     assert.notEqual(decision.idle?.verdict?.layer, 3, '★ 四个不同的动作不算「同一动作反复」');
 });
 
-test('t84 F3：用户打断的那一轮 ⇒ 下一回合开始前补记（审计 + 消息状态 + 提醒）', () => {
+test('t84 F3：用户打断的那一轮 ⇒ 下一回合开始前补记（审计 + 消息状态 + 提醒）', async () => {
     // ★ 病根（t63 真机实测）：网页上点「停止生成」打断一轮 ⇒ 宿主**不发**
     //   `agent/turn-stopping` ⇒ 那一轮既没进审计、也没进消息状态 ——
     //   而它恰恰是最该提醒的一轮（模型一声不吭）。
@@ -414,7 +435,7 @@ test('t84 F3：用户打断的那一轮 ⇒ 下一回合开始前补记（审计
     const backfilled = runtime.onUserMessage(preStep('s1', '算了，先做别的', 2));
 
     assert.ok(backfilled && typeof backfilled === 'object', '★ 补记要返回判定结果');
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     const turn1 = audit.filter((line) => line.turnNo === 1);
     assert.equal(turn1.length, 2, '★ 被打断的那一轮必须补记两行审计（message + idle）');
     assert.equal(turn1[0].interrupted, true, '★ 补记的行要标出「这是补记的」');
@@ -431,12 +452,12 @@ test('t84 F3：用户打断的那一轮 ⇒ 下一回合开始前补记（审计
     );
 });
 
-test('t84 F3 反证：正常收尾的回合**不会**被补记（不重复记账）', () => {
+test('t84 F3 反证：正常收尾的回合**不会**被补记（不重复记账）', async () => {
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '第一句', 1));
     runtime.onTurnEnd(turnStopping('s1', 1));
     runtime.onUserMessage(preStep('s1', '第二句', 2));
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     assert.equal(audit.filter((line) => line.turnNo === 1).length, 2, '★ 收尾过的回合只写两行');
     assert.ok(
         !audit.some((line) => line.interrupted === true),
@@ -444,12 +465,12 @@ test('t84 F3 反证：正常收尾的回合**不会**被补记（不重复记账
     );
 });
 
-test('t84 F4：审计在回合结束就落盘（回合一结束立刻读得到），`at` = 回合结束时刻', () => {
+test('t84 F4：审计在回合结束就落盘（回合一结束立刻读得到），`at` = 回合结束时刻', async () => {
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '把周报发出去', 1));
     runtime.onTurnEnd(turnStopping('s1', 1));
     // ★ 不许等（不排队、不批量）：onTurnEnd 一返回，审计就在盘上。
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     assert.equal(audit.length, 2, '★ 回合一结束审计就有两行');
     for (const line of audit) {
         assert.equal(line.at, NOW, '★ 审计的 at = 回合结束时刻（离线按 at 对齐用）');
@@ -521,7 +542,7 @@ test('适配器：注入的正文不算「非空正文」', () => {
 // 二、active 模式：产出注入文本
 // ════════════════════════════════════════════════════════════════════════════
 
-test('active：用户发话、模型什么也没干 ⇒ 产出注入文本', () => {
+test('active：用户发话、模型什么也没干 ⇒ 产出注入文本', async () => {
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     const decision = runtime.onTurnEnd(turnStopping('s1'));
@@ -531,11 +552,11 @@ test('active：用户发话、模型什么也没干 ⇒ 产出注入文本', () 
     assert.ok(decision.text.length > 0, '注入文本不能是空串');
     assert.ok(decision.text.includes('周报'), '提醒里要列哪句话没处理：' + decision.text);
 
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     assert.ok(audit.some((line) => line.kind === DETECT_KIND_MESSAGE && line.action === DETECT_ACTION_INJECT));
 });
 
-test('t82 回归：走**运行层**（它每轮都传 state）+ 未终态团队任务 ⇒ 判 waiting/layer1', () => {
+test('t82 回归：走**运行层**（它每轮都传 state）+ 未终态团队任务 ⇒ 判 waiting/layer1', async () => {
     // ★ 为什么必须走运行层（t60 验证 V1 的 D1 红灯）：
     //   运行层每一轮都把 state 传给内核（`wait.startedAt = null` = 「还没开始等」），
     //   而内核的状态合并曾把 null 当成 **0**（`Number(null) === 0`，不是 NaN！）
@@ -556,7 +577,7 @@ test('t82 回归：走**运行层**（它每轮都传 state）+ 未终态团队�
     );
     assert.equal(String(decision.idle?.hintText ?? ''), '', '★ 等待态不给任何空转提示文案');
 
-    const idleLine = readAudit(stateDir).find((line) => line.kind === DETECT_KIND_IDLE);
+    const idleLine = (await readAudit(stateDir)).find((line) => line.kind === DETECT_KIND_IDLE);
     assert.equal(idleLine?.verdict, 'waiting', '★ 审计里也要记成 waiting（不是 not-idle）');
     assert.equal(Number(idleLine?.layer ?? 0), 1);
 });
@@ -583,7 +604,7 @@ test('active：纯应答（好/嗯）⇒ 不注入', () => {
 // 三、legacy 模式：只写审计、不注入
 // ════════════════════════════════════════════════════════════════════════════
 
-test('legacy：同样的场景 ⇒ 不注入，但审计里照样有这一行', () => {
+test('legacy：同样的场景 ⇒ 不注入，但审计里照样有这一行', async () => {
     const { runtime, stateDir } = makeRuntime({ mode: DETECT_MODE_LEGACY });
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     const decision = runtime.onTurnEnd(turnStopping('s1'));
@@ -592,7 +613,7 @@ test('legacy：同样的场景 ⇒ 不注入，但审计里照样有这一行', 
     assert.equal(decision.text, '');
     assert.equal(decision.mode, DETECT_MODE_LEGACY);
 
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     const messageLine = audit.find((line) => line.kind === DETECT_KIND_MESSAGE);
     assert.ok(messageLine, 'legacy 也必须留下审计行');
     assert.equal(messageLine.action, DETECT_ACTION_SKIP, 'legacy 下有提醒但要记成 skip');
@@ -742,12 +763,12 @@ test('注入门：老检测器先认领同一回合 ⇒ 空转提示那条路不
 // 五、审计：一次判定一行、字段齐全、写失败只 warn
 // ════════════════════════════════════════════════════════════════════════════
 
-test('审计：一次回合写两行（message + idle），字段齐全', () => {
+test('审计：一次回合写两行（message + idle），字段齐全', async () => {
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     runtime.onTurnEnd(turnStopping('s1'));
 
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     assert.equal(audit.length, 2, '一次回合应当两行（消息 1 + 空转 1）');
     assert.deepEqual(audit.map((line) => line.kind).sort(), [DETECT_KIND_IDLE, DETECT_KIND_MESSAGE]);
 
@@ -765,14 +786,32 @@ test('审计：一次回合写两行（message + idle），字段齐全', () => 
     }
 });
 
-test('审计：一次回合只写一次（不是每个事件都写）', () => {
+test('★★★ t76〈诊断日志封顶〉：审计是异步写的 ⇒ 不 flush 读不到，await runtime.flushAudit() 之后读得到', async () => {
+    const { runtime, stateDir } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
+    runtime.onTurnEnd(turnStopping('s1'));
+    // ★ 「被接受」≠「已落盘」：这一刻还没 flush ⇒ 盘上读不到这一行。
+    const file = path.join(stateDir, 'sentinel', 'audit.jsonl');
+    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    assert.equal(before.trim(), '', '★ 还没 flush 就读不到这一行（钉住「被接受 ≠ 已落盘」）');
+    // ★ 显式 flush 暴露点：await 之后那一行确实在盘上、读得到。
+    await runtime.flushAudit();
+    const after = fs.readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line));
+    assert.equal(after.length, 2, '★ flush 之后两行审计都在盘上');
+    assert.deepEqual(after.map((line) => line.kind).sort(), [DETECT_KIND_IDLE, DETECT_KIND_MESSAGE]);
+});
+
+test('审计：一次回合只写一次（不是每个事件都写）', async () => {
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '第一句'));
     runtime.onToolCall({ sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } }, { content: 'ok', isError: false });
     runtime.onAssistantText({ id: 's1' }, assistantEvent('查到了'));
     runtime.onTurnEnd(turnStopping('s1'));
     // 中间那三个事件都不写审计，只有回合结束写两行
-    assert.equal(readAudit(stateDir).length, 2);
+    assert.equal((await readAudit(stateDir)).length, 2);
 });
 
 test('审计：目录不可写 ⇒ 只 warn、不抛、判定照常返回', () => {
@@ -810,12 +849,12 @@ test('审计：审计文件路径就在 stateDir/sentinel 下', () => {
 // ★ 一次回合**只注入一条**（消息提醒优先于空转提示）⇒ 两行里只有一行注入。
 //   以前两行都看全局 injected ⇒ 两行都写「已注入」⇒ 审计分不出「谁在提醒」。
 
-test('审计：只有空转提示注入时 ⇒ message 行不许写「已注入」', () => {
+test('审计：只有空转提示注入时 ⇒ message 行不许写「已注入」', async () => {
     const { runtime, stateDir } = makeRuntime({ idleEnabled: true });
     const fired = driveIdleHint(runtime);
     assert.ok(fired !== null, '这一组场景必须真的走到「空转提示注入」那条路');
 
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     const last = audit.slice(-2);
     const messageLine = last.find((line) => line.kind === DETECT_KIND_MESSAGE);
     const idleLine = last.find((line) => line.kind === DETECT_KIND_IDLE);
@@ -835,18 +874,47 @@ test('审计：只有空转提示注入时 ⇒ message 行不许写「已注入�
     );
 });
 
-test('审计：消息提醒注入时 ⇒ idle 行不许写「已注入」', () => {
-    const { runtime, stateDir } = makeRuntime({ idleEnabled: true });
-    // 场景：消息提醒与空转提示**同时**存在（消息提醒优先注入）
+test('审计：消息提醒注入时 ⇒ idle 行不许写「已注入」', async () => {
+    // ★★★ t121（2026-12-10）：这条用例**曾经用测试开关绕过「不可达」**，现在改成**自然可达**。
+    //
+    //   t115 当时这么写的：`idleOptions: { requireFullWindow: false }` —— 把空转提示
+    //   硬提前到第 1/2 轮，好让它和「消息提醒」撞在同一回合。那是**测试造时序**：
+    //   生产里 `requireFullWindow` 默认就是 true（src/idle-v2.js:115），没人会关它；
+    //   关掉之后测的是一个**生产不会发生**的时序。
+    //
+    //   ★ 为什么默认配置下真的不可达（这才是要写清楚的事实）：
+    //     · 提醒上限 = 同会话 3 次（t115 加的 `REMINDER_MAX_TIMES_PER_SESSION`）；
+    //     · 默认节奏 `r3-hint2-stop5` 的空转提示只落在**第 3/4 轮**（两轮就停）；
+    //     · 而第 3/4 轮时**还没有待提醒的消息**（用户那两轮没说话，没登记新消息）
+    //       ⇒ 「两条同时存在」在默认配置下**永远等不到**。
+    //
+    //   ★ 现在的做法（不用任何测试专用开关，`requireFullWindow` 保持默认 true）：
+    //     换一个**生产里真实存在、用户在设置页能选**的节奏档位
+    //     `r3-hint-every-no-stop`（src/idle-guard.js:1551，「第3轮起每轮提示，不拦截」）。
+    //     它每轮都提示 ⇒ 前 8 轮先让空转节奏跑起来（**这几轮没人说话 ⇒ 不登记消息、
+    //     不消耗 3 次提醒额度**），第 9 轮起用户说话且模型不干活 ⇒
+    //     「消息提醒（第 1 次）+ 空转提示」**在同一回合自然出现**。
+    //     实测：第 9/10/11 轮都是 R1I1（提醒 + 空转提示同时在），不是造出来的。
+    //
+    //   ★ 断言一条没动（与 t115 之前逐字相同）—— 改的是**怎么到达那个回合**，
+    //     不是「到达之后要求什么」。
+    const { runtime, stateDir } = makeRuntime({ idleEnabled: true, rhythm: 'r3-hint-every-no-stop' });
+
+    // 前 8 轮：没人说话（只攒空转节奏；不登记消息 ⇒ 不消耗提醒额度）
+    for (let turnNo = 1; turnNo <= 8; turnNo += 1) {
+        runtime.onUserMessage(preStep('s1', '', turnNo));
+        runtime.onTurnEnd(turnStopping('s1', turnNo));
+    }
+    // 第 9 轮起：用户说话、模型什么都不干 ⇒ 消息提醒与空转提示同回合
     let found = null;
-    for (let turnNo = 1; turnNo <= 12 && found === null; turnNo += 1) {
+    for (let turnNo = 9; turnNo <= 12 && found === null; turnNo += 1) {
         runtime.onUserMessage(preStep('s1', '第 ' + turnNo + ' 件事：请把报表发出去', turnNo));
         const decision = runtime.onTurnEnd(turnStopping('s1', turnNo));
         if (decision.message?.reminder && decision.idle?.hintText) found = decision;
     }
     assert.ok(found !== null, '这一组场景必须真的走到「提醒 + 空转提示同时存在」那一回合');
 
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     const last = audit.slice(-2);
     const messageLine = last.find((line) => line.kind === DETECT_KIND_MESSAGE);
     const idleLine = last.find((line) => line.kind === DETECT_KIND_IDLE);
@@ -863,14 +931,14 @@ test('审计：消息提醒注入时 ⇒ idle 行不许写「已注入」', () =
     );
 });
 
-test('审计：两行都不许写「已注入」（老检测器让路那一回合）', () => {
+test('审计：两行都不许写「已注入」（老检测器让路那一回合）', async () => {
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     // 老检测器抢先认领本回合 ⇒ 新检测这一回合不许注入
     assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
     runtime.onTurnEnd(turnStopping('s1'));
 
-    const audit = readAudit(stateDir);
+    const audit = (await readAudit(stateDir));
     const last = audit.slice(-2);
     for (const line of last) {
         assert.ok(
@@ -1058,16 +1126,16 @@ test('模式：传垃圾值 ⇒ 落到 active（默认接管）', () => {
 // 十、其他契约
 // ════════════════════════════════════════════════════════════════════════════
 
-test('reset：清空内存但不删审计（审计是留档，不是内存）', () => {
+test('reset：清空内存但不删审计（审计是留档，不是内存）', async () => {
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '第一件事'));
     runtime.onTurnEnd(turnStopping('s1'));
-    assert.equal(readAudit(stateDir).length, 2);
+    assert.equal((await readAudit(stateDir)).length, 2);
     assert.ok(runtime.listTurns('s1').length > 0);
 
     runtime.reset();
     assert.deepEqual(runtime.listTurns('s1'), [], '内存回合要清空');
-    assert.equal(readAudit(stateDir).length, 2, '审计文件不许被删');
+    assert.equal((await readAudit(stateDir)).length, 2, '审计文件不许被删');
 });
 
 test('listTurns：没有会话给空数组（不抛）', () => {
@@ -1087,11 +1155,11 @@ test('回放入口：recordUserMessage / recordAssistantText / recordToolResult 
     assert.equal(runtime.recordToolResult('', {}), null);
 });
 
-test('空转判定也进了审计（kind=idle），字段带着层与裁决', () => {
+test('空转判定也进了审计（kind=idle），字段带着层与裁决', async () => {
     const { runtime, stateDir } = makeRuntime({ idleEnabled: true });
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     runtime.onTurnEnd(turnStopping('s1'));
-    const idleLine = readAudit(stateDir).find((line) => line.kind === DETECT_KIND_IDLE);
+    const idleLine = (await readAudit(stateDir)).find((line) => line.kind === DETECT_KIND_IDLE);
     assert.ok(idleLine, '要有空转审计行');
     assert.ok(typeof idleLine.verdict === 'string' && idleLine.verdict !== '', 'verdict 要有值');
     assert.ok(Number.isInteger(idleLine.layer), 'layer 要是整数');

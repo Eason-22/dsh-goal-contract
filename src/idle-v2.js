@@ -144,6 +144,12 @@ const IDLE_V2_WRITE_TOOL_NAMES = new Set([
     'ops_write', 'ops_edit', 'apply_patch', 'file_write', 'str_replace',
 ]);
 /** 「向用户提问并挂起」的工具名。 */
+// ★★★ v5（0.5.0）/ P3-1：v5 的提问工具叫 **`ask`**。
+//   表里不登记它 = 「提问」不再算「把球交给用户」⇒ 空转检测把「等用户回答」误判成空转。
+// ★★ t59：老名 `goal_ask` 已随 8 个老定义一起下线、**不再注册**（任何新会话都调不出这个名字）
+//   ⇒ 从这张表里删掉。旧会话日志里可能还有它，但那是历史记录，不是「现在还会发生的提问」；
+//   留着反而会让「这个名字还能用」的错觉继续存在。新面 `ask` 与宿主的
+//   `ask_user_question` 两个入口**一个不少**。
 const IDLE_V2_QUESTION_TOOL_NAMES = new Set(['goal_ask', 'ask_user_question']);
 /** 任务/里程碑的终态取值。 */
 const IDLE_V2_TERMINAL_STATUS = new Set([

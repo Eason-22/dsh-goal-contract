@@ -20,6 +20,7 @@ import path from 'node:path';
 
 import { resolveGoalContractSessionHandle } from '../src/index.js';
 import { createGoalContractStatePublisher, PUBLISH_ERROR_LOG_NAME, writePublishDiagnostic } from '../src/projection.js';
+import { flushBoundedAppends } from '../src/state-route.js';
 
 /** 一个带 append 的假会话句柄（照着宿主 Session 的真实契约做）。 */
 function fakeSessionHandle() {
@@ -43,8 +44,14 @@ function tempStateDir() {
     return mkdtempSync(path.join(tmpdir(), 'goal-contract-publish-'));
 }
 
-/** 读诊断文件内容（不存在就是空串）。 */
-function diagnosticText(dir) {
+/**
+ * 读诊断文件内容（不存在就是空串）。
+ *
+ * ★★ t62：诊断落盘改成**非阻塞追加**（异步 + 封顶轮转）⇒ 写完那一刻文件里还看不到，
+ *   读之前必须先把挂起的追加 flush 掉。
+ */
+async function diagnosticText(dir) {
+    await flushBoundedAppends();
     const file = path.join(dir, PUBLISH_ERROR_LOG_NAME);
     if (!existsSync(file)) return '';
     return readFileSync(file, 'utf8');
@@ -159,10 +166,10 @@ test('★★★ task-99：发布器**压根不碰会话**（不 append、不取�
     assert.strictEqual(appended, 0, '★★ session.append 一次都不许被调');
     assert.strictEqual(resolved, 0, '★★ 连会话对象都不许去取');
     assert.strictEqual(payloadReads, 0, '★★ 连状态都不许读');
-    assert.strictEqual(diagnosticText(dir), '', '★ 没有失败 ⇒ 不许写诊断文件（没失败就不许刷屏）');
+    assert.strictEqual((await diagnosticText(dir)), '', '★ 没有失败 ⇒ 不许写诊断文件（没失败就不许刷屏）');
 });
 
-test('★★★ task-99：**取会话对象抛异常** ⇒ 异常原文落盘（apply-error.log）', () => {
+test('★★★ task-99：**取会话对象抛异常** ⇒ 异常原文落盘（apply-error.log）', async () => {
     // ★ 发布器那条路走不到了 ⇒ 这条能力由 \`writePublishDiagnostic\` 直接保证。
     const dir = tempStateDir();
     const ok = writePublishDiagnostic(dir, {
@@ -172,7 +179,7 @@ test('★★★ task-99：**取会话对象抛异常** ⇒ 异常原文落盘（
     });
     assert.strictEqual(ok, true, '★ 写成功要回报 true');
 
-    const text = diagnosticText(dir);
+    const text = (await diagnosticText(dir));
     assert.ok(text.length > 0, '★★ 诊断文件必须存在（原来只有 logger.debug ⇒ 一行都不落盘）');
     assert.ok(text.includes('TypeError'), '★ 异常**名**要落盘');
     assert.ok(text.includes('resolveSession 炸了'), '★ 异常 **message** 要落盘');
@@ -181,7 +188,7 @@ test('★★★ task-99：**取会话对象抛异常** ⇒ 异常原文落盘（
     assert.ok(text.includes('stage=publish-resolve-session'), '★ 要能一眼看出卡在哪一步');
 });
 
-test('★★★ task-99：拿不到带 append 的会话对象 ⇒ 异常原文落盘（含会话 id 与形状）', () => {
+test('★★★ task-99：拿不到带 append 的会话对象 ⇒ 异常原文落盘（含会话 id 与形状）', async () => {
     const dir = tempStateDir();
     const ok = writePublishDiagnostic(dir, {
         stage: 'publish-no-session-handle',
@@ -192,13 +199,13 @@ test('★★★ task-99：拿不到带 append 的会话对象 ⇒ 异常原文�
     });
     assert.strictEqual(ok, true, '★ 写成功要回报 true');
 
-    const text = diagnosticText(dir);
+    const text = (await diagnosticText(dir));
     assert.ok(text.includes('stage=publish-no-session-handle'), '★ 要能一眼看出卡在哪一步');
     assert.ok(text.includes('s1'), '★ 会话 id 要落盘');
     assert.ok(text.includes('hasAppend'), '★ 拿到的形状也要落盘（下次不用再猜）');
 });
 
-test('★★★ task-99：append 抛异常 ⇒ 异常原文落盘（名 + message + 堆栈）', () => {
+test('★★★ task-99：append 抛异常 ⇒ 异常原文落盘（名 + message + 堆栈）', async () => {
     const dir = tempStateDir();
     const ok = writePublishDiagnostic(dir, {
         stage: 'publish-append-failed',
@@ -207,14 +214,14 @@ test('★★★ task-99：append 抛异常 ⇒ 异常原文落盘（名 + messag
     });
     assert.strictEqual(ok, true, '★ 写成功要回报 true');
 
-    const text = diagnosticText(dir);
+    const text = (await diagnosticText(dir));
     assert.ok(text.includes('stage=publish-append-failed'), '★ 要能一眼看出卡在哪一步');
     assert.ok(text.includes('RangeError'), '★ 异常名要落盘');
     assert.ok(text.includes('宿主 append 炸了'), '★ 异常 message 要落盘');
     assert.ok(/at\s/.test(text), '★ 堆栈要落盘');
 });
 
-test('★★ task-99：append **没落地**（宿主空写）⇒ 落盘（含 seq 前后与会话 id）', () => {
+test('★★ task-99：append **没落地**（宿主空写）⇒ 落盘（含 seq 前后与会话 id）', async () => {
     const dir = tempStateDir();
     const ok = writePublishDiagnostic(dir, {
         stage: 'publish-append-not-landed',
@@ -226,7 +233,7 @@ test('★★ task-99：append **没落地**（宿主空写）⇒ 落盘（含 se
     });
     assert.strictEqual(ok, true, '★ 写成功要回报 true');
 
-    const text = diagnosticText(dir);
+    const text = (await diagnosticText(dir));
     assert.ok(text.includes('stage=publish-append-not-landed'), '★ 要能一眼看出卡在哪一步');
     assert.ok(text.includes('s1'), '★ 会话 id 要落盘');
     assert.ok(text.includes('seqBefore'), '★ 会话序号前后要落盘（这是「没落地」的判据）');
@@ -246,7 +253,7 @@ test('★★ task-99：**正常路径不许写诊断文件**（没失败就不�
 
     const result = await publisher.publish('s1');
     assert.strictEqual(result.appended, false, '★ 不写会话事件（所以也不写诊断）');
-    assert.strictEqual(diagnosticText(dir), '', '★ 没失败 ⇒ 不许写诊断文件');
+    assert.strictEqual((await diagnosticText(dir)), '', '★ 没失败 ⇒ 不许写诊断文件');
 });
 
 test('★★ task-99：诊断落盘**自己失败时也不抛**（写不进去就返回 false）', () => {

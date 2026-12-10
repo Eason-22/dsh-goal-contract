@@ -69,7 +69,7 @@ function stubLedger(rows) {
 
 /** 拿 goal_debts 这个工具。 */
 function queryTool(ledger) {
-    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_query');
+    const tool = buildGoalToolDefinitions({ ledger }).find((item) => item.name === 'goal_note');
     assert.ok(tool, 'goal_debts 这个工具必须注册');
     return tool;
 }
@@ -117,7 +117,8 @@ test('★★ t39-① 账本里有「工具可能坏了」那条（check=tool-fai
     assert.equal(DEBT_KINDS.includes(listed[0].type), false, 'anomaly 不在四类欠账白名单里');
 
     const tool = queryTool(ledger);
-    const value = await tool.execute({ action: 'amend', what: 'history' }, EXEC);
+    // ★★★ v5（0.5.0）/ P3-1：欠账读侧归位到 **goal_note(action:"list")**（老 goal_debts 随老工具下线）。
+    const value = await tool.execute({ action: 'list' }, EXEC);
     assert.equal(value.ok, true, '工具要正常返回（不是报错）');
     // ★★★ 核心断言：整次输出必须过得了自己的严格 schema
     //   （修前这一句会炸：`value.debts[0].kind` 不在 enum 里 → 宿主判 invalid output → 整只工具报废）。
@@ -138,7 +139,7 @@ test('★★ t39-② 同一条记录 → anomalies 里看得见，debts 里没�
     assert.equal(added.ok, true);
 
     const tool = queryTool(ledger);
-    const value = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const value = await tool.execute({ action: 'list', }, EXEC);
     assertMatchesSchema(value, tool.output.schema, 'value');
 
     assert.ok(Array.isArray(value.anomalies), '★★ anomalies 键永远在（严格 schema 的 required）');
@@ -165,7 +166,7 @@ test('★★ t39-③ 对照组：只有普通欠账 → debts 有它、anomalies
     await debts.add({ sessionId: SESSION, type: 'promise', content: '补 README', evidence: 'docs/README.md' });
 
     const tool = queryTool(ledger);
-    const value = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const value = await tool.execute({ action: 'list', }, EXEC);
     assertMatchesSchema(value, tool.output.schema, 'value');
     assert.equal(value.debts.length, 1, '★ 普通欠账照旧在主清单里');
     assert.equal(value.debts[0].kind, 'promise', '★ kind 一字不改');
@@ -178,7 +179,7 @@ test('★★ t39-④ 白名单兜底：账本里混进「四类欠账之外」�
     // ★ 模拟「将来账本里再混进怪值」：type='weird-kind'（不在 DEBT_KINDS 里、也不是 anomaly）。
     const weird = row({ id: 't39-weird-0001', type: 'weird-kind', content: '一条类型不认识的记录' });
     const tool = queryTool(stubLedger([weird]));
-    const value = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const value = await tool.execute({ action: 'list', }, EXEC);
     assert.equal(value.ok, true, '工具要正常返回');
     assertMatchesSchema(value, tool.output.schema, 'value');
     assert.equal(value.debts.length, 0, '★ 类型不在白名单的记录不进 debts');
@@ -195,7 +196,7 @@ test('★★ t39-⑤ 反证（守卫不是摆设）：把一条 kind=anomaly 塞
     //     产出侧现在**正确地**把它分到 anomalies 了（那正是修好的证据），
     //     所以反证必须落在「产出物被人为改坏」这一层。
     const tool = queryTool(stubLedger([row()]));
-    const value = await tool.execute({ action: 'amend', what: 'debts', }, EXEC);
+    const value = await tool.execute({ action: 'list', }, EXEC);
     assert.equal(value.debts.length, 1, '★ 先有一条正常欠账当底稿');
     const broken = { ...value, debts: [{ ...value.debts[0], kind: ANOMALY_KIND }] };
     assert.throws(

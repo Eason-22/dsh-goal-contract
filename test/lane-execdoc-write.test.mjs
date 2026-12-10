@@ -177,7 +177,7 @@ test('⑤ 覆盖写：先写 v1，再写 v2 → 文件里是 v2（不是两份�
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const defs = buildDefs(root);
     const declareTool = defs.find((d) => d.name === 'goal_lifecycle');
-    const amendTool = defs.find((d) => d.name === 'goal_contract');
+    const amendTool = defs.find((d) => d.name === 'goal_lifecycle');
     const v1 = [...SECTIONS.background, ...SECTIONS.options, ...SECTIONS.decision, ...SECTIONS.excluded, ...SECTIONS.constraints].join('\n')
         + '\n第一版的独有标记：V1-MARKER';
     const v2 = [...SECTIONS.background, ...SECTIONS.options, ...SECTIONS.decision, ...SECTIONS.excluded, ...SECTIONS.constraints].join('\n')

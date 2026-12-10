@@ -30,8 +30,10 @@ import {
   isTempDocPath,
   runDebtAutoChecks,
 } from '../src/debts.js';
-import { buildGoalToolDefinitions } from '../src/tools.js';
+import { buildGoalToolDefinitions, createDebtService } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+// ★★★ v5（0.5.0）/ P3-1：欠账的写入口已随老工具下线 ⇒ 老欠账用夹具直接写账本。
+import { seedLegacyDebt } from './_legacy-debt.mjs';
 
 const EXEC = { agent: { session: { id: 's-doc' } } };
 const toolOf = (defs, name) => defs.find((def) => def.name === name);
@@ -142,20 +144,22 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ ledger });
 
-    // ① 模型按候选记一条欠账（等价于自动检查把它记下来）。
+    // ① 记一条**老欠账**（临时文档类）。
+    //   ★★★ v5（0.5.0）/ P3-1：欠账的**写入口已随老工具下线**（欠账从此只读兼容）⇒
+    //   这里用夹具直接写账本（等价于「自动检查把它记下来」）。
     const [candidate] = checkTempDoc({ writePaths: ['docs/handoff-2026-11-09.md'], root });
     assert.ok(candidate, '候选必须存在');
-    const owed = await toolOf(defs, 'goal_todo').execute({ action: 'owe',
+    const seeded = await seedLegacyDebt(ledger, EXEC.agent.session.id, {
       type: 'temp-file',
       content: candidate.content,
       evidence: candidate.evidence,
-    }, EXEC);
-    assert.equal(owed.ok, true, `记欠账必须成功（实际：${owed.message}）`);
-    const debtId = String(owed.debtId ?? '');
+      check: candidate.check,
+    });
+    const debtId = String(seeded.id ?? '');
     assert.notEqual(debtId, '');
 
     // ② 文件还在 → 查询时 settleable=false，文案说「文档还在」而不是「已删」。
-    const before = await toolOf(defs, 'goal_query').execute({ what: 'debts' }, EXEC);
+    const before = await toolOf(defs, 'goal_note').execute({ action: 'list' }, EXEC);
     const beforeItem = before.debts.find((item) => item.id === debtId);
     assert.ok(beforeItem, '欠账必须能被查到');
     assert.equal(beforeItem.settleable, false, '★★ 文件还在 → 不可清账');
@@ -163,7 +167,9 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
     assert.match(before.message, /状态 open/u);
 
     // ③ 文件还在时清账 → 必须拒绝（与既有 temp-file 语义一致）。
-    const blocked = await toolOf(defs, 'goal_todo').execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
+    //   ★ 清账入口现在是**面板**那条（模型侧的老 goal_todo 随老工具下线）⇒ 走欠账服务。
+    const debtService = createDebtService({ ledger });
+    const blocked = await debtService.settle({ sessionId: EXEC.agent.session.id, id: debtId, action: 'done', why: '清掉它' });
     assert.equal(blocked.ok, false, '★★ 文件还在就绝不许说清掉了（不管它是文档还是文件）');
     const blockedText = String(blocked.message ?? blocked.error ?? '');
     assert.match(blockedText, /临时文档还在/u, '★ 文案要说清是「临时文档」');
@@ -171,16 +177,16 @@ test('★★★ 真实链路：临时文档欠账按路径核对「可清账」�
 
     // ④ 用户把文档删掉 → 查询时 settleable=true，且文案明确提示「文档已删」
     fs.rmSync(docPath);
-    const after = await toolOf(defs, 'goal_query').execute({ what: 'debts' }, EXEC);
+    const after = await toolOf(defs, 'goal_note').execute({ action: 'list' }, EXEC);
     const afterItem = after.debts.find((item) => item.id === debtId);
     assert.equal(afterItem.settleable, true, '★★ 文件已删 → 标为「可清账」');
     assert.equal(afterItem.gone, true);
     assert.match(after.message, /文档已删/u, '★ 文案要明说可以清账了');
 
-    // ⑤ 现在清账必须成功。
-    const settled = await toolOf(defs, 'goal_todo').execute({ action: 'settle', id: debtId, how: 'done' }, EXEC);
+    // ⑤ 现在清账必须成功（清账入口 = 面板那条：欠账服务）。
+    const settled = await debtService.settle({ sessionId: EXEC.agent.session.id, id: debtId, action: 'done', why: '文件真的不在了' });
     assert.equal(settled.ok, true, `★★ 文件真的不在了 → 清账必须成功（实际：${settled.error ?? ''}）`);
-    const finalList = await toolOf(defs, 'goal_query').execute({ what: 'debts' }, EXEC);
+    const finalList = await toolOf(defs, 'goal_note').execute({ action: 'list' }, EXEC);
     assert.equal(
       finalList.debts.filter((item) => item.id === debtId && item.status !== 'done').length,
       0,

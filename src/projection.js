@@ -36,13 +36,15 @@
  *   zod 也拿不到？本仓 profile 里没有 zod 时，本文件退到宽松 schema（见 {@link permissiveSchema}）。
  */
 
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 import {
+    appendBoundedLine,
     buildGoalStatus,
     buildStatePayload,
     plainNotesPath,
+    projProbeLogPath,
     readPlainNotes,
     readSyncAvailability,
 } from './state-route.js';
@@ -71,7 +73,7 @@ export const GOAL_CONTRACT_STATE_EVENT_TYPE = 'goal-contract/state';
 export const GOAL_CONTRACT_STATE_VERSION = 3;
 
 /**
- * ★★ 本插件**自己**的提问工具名（服务端注册于 src/index.js 的 `goal_ask` 探路工具）。
+ * ★★ 本插件**自己**的提问工具名（服务端注册于 src/index.js 的 `ask` 探路工具）。
  *
  *   ★ **不是**官方的 `ask_user_question`：那只工具走官方的提问服务，
  *     事件里也有同名的 `tool/call`，但那**不是**本插件的待答问题。
@@ -95,20 +97,19 @@ export const GOAL_QUESTION_REPLY_KIND = 'goal-question-reply';
  *   整份会话日志拒绝解释 ⇒ 会话打不开，见 `publish()` 里的早退）。
  *   ⇒ 改成靠**宿主已知事件**发信号：这些工具一被调用，目标状态就变了。
  *
- * ★ `goal_query` **不在**这份清单里：它是只读查询，不改状态 ⇒ 不该触发刷新。
+ * ★ `goal` **不在**这份清单里：它是只读查询，不改状态 ⇒ 不该触发刷新。
  *
  * ★ 清单里的名字都是宿主自己注册的目标工具；本插件自己那只提问工具
- *   也是 `goal_ask`（见 {@link GOAL_ASK_TOOL_NAME}）。
+ *   也是 `ask`（见 {@link GOAL_ASK_TOOL_NAME}）。
  *
  * @type {readonly string[]}
  */
 export const GOAL_REFRESH_TOOL_NAMES = Object.freeze([
+    // ★★★ v5（0.5.0）/ P3-1：**4 个对外工具**（真机只注册这一份）。
     'goal_lifecycle',
-    'goal_contract',
-    'goal_item',
-    'goal_todo',
+    'goal_milestone',
+    'goal_note',
     'goal_ask',
-    'goal_claim',
 ]);
 
 /**
@@ -138,13 +139,50 @@ const PROJ_PROBE_PREFIX = '[dsh-goal-contract][PROJ-PROBE]';
 // ★★ t30：探针读数**落盘** —— 桌面版 DSH 主进程**没有控制台窗口**，
 //   `console.warn` 一行都不落盘（实测 `~/.dsh/logs/` 里搜不到任何 PROJ-PROBE）。
 //   ⇒ 同一批读数再追加写一份到文件，每行一条 JSON（`{"at":..,"pid":..,"event":"..",..}`）。
-//   **只加通道，不改任何功能**：写失败就静默跳过。
-/** 探针日志目录（第一次写之前建一次；之后不再重复 mkdir）。 */
-const PROJ_PROBE_LOG_DIR = 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract';
-/** 探针日志文件（绝对路径）。 */
-const PROJ_PROBE_LOG_FILE = PROJ_PROBE_LOG_DIR + '/proj-probe.log';
-/** 目录是否已经建过（**只做一次** mkdir；写失败时复位，下次重试）。 */
-let projProbeLogDirReady = false;
+//
+// ★★★ t62：**探针只写文件，不再往宿主 stderr 打**。
+//   以前每个探针事件都 `console.warn` 一次 —— 真机上宿主 stderr 被这些读数挤爆，
+//   真正的报错反而看不见（降噪）。确需在 stderr 上看时走**显式 debug 开关 + 限频**：
+//     · 开关：`DSH_GOAL_CONTRACT_PROBE_DEBUG=1`，或 `configureProjProbe({ debug: true })`
+//     · 限频：同一个进程里最多每 {@link PROJ_PROBE_STDERR_MIN_MS} 毫秒一行
+//   ★ 目录也**跟着 stateDir 走**（以前写死 `C:/Users/Administrator/...` ——
+//     换个用户/换个 stateDir 就写不进去，还把某个人的家目录焊进了代码）。
+/** 探针 stderr 调试开关的环境变量名（默认关）。 */
+export const PROJ_PROBE_DEBUG_ENV = 'DSH_GOAL_CONTRACT_PROBE_DEBUG';
+/** stderr 调试输出的最小间隔（毫秒）—— 限频，防止又把 stderr 刷爆。 */
+export const PROJ_PROBE_STDERR_MIN_MS = 5000;
+
+/** 探针日志目录（= stateDir；由 {@link configureProjProbe} 注入，空串 ⇒ 不写文件）。 */
+let projProbeStateDir = '';
+/** stderr 调试开关（默认按环境变量）。 */
+let projProbeDebug = String(process.env?.[PROJ_PROBE_DEBUG_ENV] ?? '') === '1';
+/** 上一次往 stderr 打探针的时刻（限频用）。 */
+let projProbeLastStderrAt = 0;
+
+/**
+ * 配置探针：日志写哪个目录、要不要往 stderr 打。
+ *
+ * ★ **必须在 apply 里调一次**（`stateDir` 只有那一层知道怎么解析默认值）。
+ *   没配置 ⇒ `stateDir` 是空串 ⇒ 探针**一行都不写**（宁可没有读数，也不写到一个猜出来的目录）。
+ *
+ * @param {{stateDir?: string, debug?: boolean}} [options] 配置。
+ * @returns {{stateDir: string, debug: boolean}} 生效后的配置（测试用）。
+ */
+export function configureProjProbe({ stateDir, debug } = {}) {
+    if (typeof stateDir === 'string') projProbeStateDir = stateDir.trim();
+    if (typeof debug === 'boolean') projProbeDebug = debug;
+    return { stateDir: projProbeStateDir, debug: projProbeDebug };
+}
+
+/**
+ * 探针日志文件的完整路径（空串 = 还没配置 stateDir）。
+ *
+ * @returns {string} 路径。
+ */
+export function projProbeLogFilePath() {
+    return projProbeLogPath(projProbeStateDir);
+}
+
 
 /**
  * 把一个值变成「读数文本」（key=value 那种一行里能塞进去的形状）。
@@ -191,48 +229,57 @@ export function projProbeFormat(fields) {
 /**
  * 打印一条投影诊断读数（**探针失败绝不影响功能**）。
  *
+ * ★★★ t62：**默认一行都不打** —— 探针只写文件。要临时在 stderr 上看，
+ *   必须显式开 debug 开关（`DSH_GOAL_CONTRACT_PROBE_DEBUG=1` 或
+ *   `configureProjProbe({ debug: true })`），且**限频**（每
+ *   {@link PROJ_PROBE_STDERR_MIN_MS} 毫秒最多一行）—— 否则又回到把宿主 stderr 挤爆的老路。
+ *
  * @param {string} message 正文（不含前缀）。
+ * @returns {boolean} 这次有没有真的往 stderr 打（测试用）。
  */
 export function projProbeWarn(message) {
     try {
-        console.warn(PROJ_PROBE_PREFIX + ' ' + message);
+        if (!projProbeDebug) return false;
+        const now = Date.now();
+        if (now - projProbeLastStderrAt < PROJ_PROBE_STDERR_MIN_MS) return false;
+        projProbeLastStderrAt = now;
+        // 用 process.stderr.write 而不是 console.warn：不经过 console 的格式化，
+        // 也不会被宿主的 console 接管/染色（探针要的是**原始一行**）。
+        process.stderr.write(PROJ_PROBE_PREFIX + ' ' + String(message ?? '') + '\n');
+        return true;
     } catch {
         // 探针失败不影响功能。
+        return false;
     }
 }
 
 /**
- * 打一条探针读数：**控制台照旧打一行**（`console.warn` 不删）+ **追加写一行 JSON 进日志文件**。
+ * 打一条探针读数：**只追加写一行 JSON 进日志文件**（不碰 stderr）。
  *
  * ★ **写文件失败绝不影响功能**：整段包在 try/catch 里，失败就静默跳过
  *   （桌面版可能没有写权限；探针只是诊断通道，不是功能的一部分）。
  * ★ 字段表**原样保留**：`at` / `pid` 之后是 `event`，其余字段按原来的顺序原样带上。
- * ★ 目录只建一次（`mkdirSync(..., { recursive: true })`）；万一写失败（目录被删等），
- *   把标记复位，下次再试一次。
+ * ★★★ t62：写盘走 `appendBoundedLine`（**异步 + 单文件 10MB × 保留 3 份轮转**）——
+ *   以前是 `appendFileSync`，每来一个事件就同步写一次盘、而且文件**没有上限**。
  *
  * @param {Record<string, any>} payload 字段表（`event` 会被提到 `at`/`pid` 之后）。
+ * @returns {boolean} 这一行有没有被接受（不代表已落盘）。
  */
 export function projProbeEmit(payload) {
-    // ① 控制台：跟以前一模一样（输出一个字节都不变）。
-    try {
-        projProbeWarn(projProbeFormat(payload));
-    } catch {
-        // 探针失败不影响功能。
-    }
-    // ② 落盘：一行一条 JSON（`{"at":..,"pid":..,"event":"..",..原有字段..}`）。
     try {
         const source = (payload && typeof payload === 'object') ? payload : {};
         const { event, ...rest } = source;
         const record = { at: Date.now(), pid: process.pid, event, ...rest };
-        const line = JSON.stringify(record) + '\n';
-        if (!projProbeLogDirReady) {
-            mkdirSync(PROJ_PROBE_LOG_DIR, { recursive: true });
-            projProbeLogDirReady = true;
-        }
-        appendFileSync(PROJ_PROBE_LOG_FILE, line, 'utf8');
+        const line = JSON.stringify(record);
+        // ★ debug 开着时额外往 stderr 打一行（限频在 projProbeWarn 里）。
+        if (projProbeDebug) projProbeWarn(projProbeFormat(payload));
+        // ★ 没配置 stateDir ⇒ 不写（不猜目录）。
+        const file = projProbeLogFilePath();
+        if (file === '') return false;
+        return appendBoundedLine(file, line);
     } catch {
-        // 写不进去就静默跳过（下次再试：目录可能刚被删掉）。
-        projProbeLogDirReady = false;
+        // 写不进去就静默跳过。
+        return false;
     }
 }
 
@@ -578,7 +625,7 @@ export function pendingSummaryOf(pending) {
  *     ① **系统判定**：用户在正文里回了话，抽取模型认出「这句话回答的就是这条」
  *        ⇒ 直接标已答（不需要模型主动调工具）；
  *     ② **模型自己撤**：抽取模型判不出来（超时 / 看不懂）⇒ 注入提示，
- *        模型用 `goal_ask` 的 `voidCallIds` 作废 ⇒ 投影从那次工具调用的参数里读到要作废的 id。
+ *        模型用 `ask` 的 `voidCallIds` 作废 ⇒ 投影从那次工具调用的参数里读到要作废的 id。
  *
  * @type {string}
  */
@@ -627,7 +674,7 @@ export function settlePendingQuestion(pending, callId, { status = PENDING_STATUS
 /**
  * 从工具调用的参数里读出「要作废哪些提问」（**纯函数**）。
  *
- * ★ 模型自己撤那条问题的入口：`goal_ask({ voidCallIds: ['call-1'] })`。
+ * ★ 模型自己撤那条问题的入口：`ask({ voidCallIds: ['call-1'] })`。
  *   参数既认 JSON 字符串（宿主记下来的形状）也认已经解析好的对象。
  *
  * @param {unknown} raw `data.arguments`。
@@ -817,7 +864,7 @@ export function buildPendingAnsweredNotice({ settled = [], userText = '' } = {})
  * 造「用户在场，但你挂起的问题还没了结」的兜底提示（**纯函数**）。
  *
  * ★ B 路用：抽取模型判不出来（超时 / 看不懂）⇒ **不撤任何一条**（fail-open），
- *   只把选择权交回模型：它要么用 `goal_ask` 的 `voidCallIds` 作废，要么继续等。
+ *   只把选择权交回模型：它要么用 `ask` 的 `voidCallIds` 作废，要么继续等。
  *
  * @param {{entries?: any[], userText?: string, reason?: string}} input
  *   `entries`：还没了结的待答条目。
@@ -850,7 +897,7 @@ export function buildPendingVoidPromptNotice({ entries = [], userText = '', reas
         }
         lines.push('');
     }
-    lines.push('★ 如果用户这句话其实已经回答了其中某一条 ⇒ 调 goal_ask（带 voidCallIds: ["<调用 id>"]）把它作废，');
+    lines.push('★ 如果用户这句话其实已经回答了其中某一条 ⇒ 调 goal_ask（action:"void"，带 voidCallIds: ["<调用 id>"]）把它作废，');
     lines.push('  作废之后**不要再问它**；如果用户确实还没答 ⇒ 保持原样继续等（用户可能晚点才回）。');
     return lines.join('\n');
 }
@@ -907,7 +954,7 @@ export function buildPendingAbsenceNotice({ entries = [], rounds = 1 } = {}) {
         lines.push('★ 用户不在场时**别在正文里干问**（他看不到，下一轮你只会原样再问一遍，白烧 token）。');
         lines.push('★ 继续做**不需要他拍板**的那些事；真需要他拍板的，留在待答清单里等他回来。');
     } else {
-        lines.push('★ 需要用户拍板就用 goal_ask 挂起来，问完可以继续做别的，用户回来再答；别在正文里干问。');
+        lines.push('★ 需要用户拍板就用 goal_ask（action:"ask"）挂起来，问完可以继续做别的，用户回来再答；别在正文里干问。');
         lines.push('★ 继续做**不需要他拍板**的那些事；真需要他拍板的，留在待答清单里，他答了再往下走。');
     }
     return lines.join('\n');
@@ -1034,10 +1081,10 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
          * ★ 本插件认**九件事**（其余事件一律原样返回）：
          *   ① `goal-contract/state`     —— **历史**事件（老日志兼容，**不再依赖它**）
          *                                   ⇒ 更新 payload（pending 原样留着）。
-         *   ② `tool/call`               —— 发起提问（`goal_ask`）⇒ 记一条待答问题；
+         *   ② `tool/call`               —— 发起提问（`ask`）⇒ 记一条待答问题；
          *                                   其它 goal 工具 ⇒ **只记住 callId**（给 ③ 配对）。
          *   ③ `tool/result`             —— goal 工具跑完了 ⇒ **刷新信号 +1**。
-         *   ④ PTC 子调用（`goal_ask`）  —— 同样算发起提问（id 用 `subCallId`）**并刷新**。
+         *   ④ PTC 子调用（`ask`）  —— 同样算发起提问（id 用 `subCallId`）**并刷新**。
          *   ⑤ `user/message`（`goal-question-reply`） —— 用户答复 ⇒ 那条标成已答**并刷新**。
          *   ⑥ `goal/change`             —— 宿主原生目标变更 ⇒ **刷新**。
          *   ⑦ `turn/end`                —— 每轮结束兜底（插件后台记账在这一轮落定）⇒ **刷新**。
@@ -1054,7 +1101,7 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
             if (type === GOAL_CONTRACT_STATE_EVENT_TYPE) {
                 return { ...state, payload: event.data ?? null };
             }
-            // ② 发起提问：自己那只 `goal_ask` 工具被调用。
+            // ② 发起提问：自己那只 `ask` 工具被调用。
             if (type === 'tool/call') {
                 const data = event.data;
                 if (!data || typeof data !== 'object') return state;
@@ -1111,7 +1158,7 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
                     if (!isGoalRefreshToolName(toolName)) return state;
                     return bumpRefreshSeq(state);
                 }
-                // ★ `goal_ask` 子调用 ⇒ 既刷新，又记一条待答问题。
+                // ★ `ask` 子调用 ⇒ 既刷新，又记一条待答问题。
                 const bumped = bumpRefreshSeq(state);
                 const callId = String(data.subCallId ?? '');
                 if (callId === '') return bumped;
@@ -1144,7 +1191,7 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
                     if (!isGoalRefreshToolName(toolName)) return state;
                     return bumpRefreshSeq(state);
                 }
-                // ★ `goal_ask` 子调用返回 ⇒ 刷新 + 补记待答问题。
+                // ★ `ask` 子调用返回 ⇒ 刷新 + 补记待答问题。
                 const bumped = bumpRefreshSeq(state);
                 const callId = String(data.subCallId ?? '');
                 if (callId === '') return bumped;
@@ -1639,7 +1686,6 @@ export function writePublishDiagnostic(stateDir, { stage = 'publish-read', error
         const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
         if (dir === '') return false;
         const file = path.join(dir, PUBLISH_ERROR_LOG_NAME);
-        mkdirSync(path.dirname(file), { recursive: true });
         const stageText = String(stage ?? 'unknown').replace(/[\r\n]+/g, ' ').trim() || 'unknown';
         const message = String(error?.message ?? error ?? '未知错误');
         const name = String(error?.name ?? 'Error');
@@ -1652,8 +1698,13 @@ export function writePublishDiagnostic(stateDir, { stage = 'publish-read', error
             ? rawStack
             : `${name}: ${message}${rawStack === '' ? '' : `\n${rawStack}`}`;
         const extra = typeof detail === 'string' && detail.trim() !== '' ? `${detail}\n` : '';
-        appendFileSync(file, `[${new Date().toISOString()}] stage=${stageText}\n${head}\n${extra}\n`, 'utf8');
-        return true;
+        // ★★★ t62：真正的写入改走 `appendBoundedLine`（异步 + 单文件 10MB × 保留 3 份轮转）——
+        //   发布失败诊断以前也是 `appendFileSync` 且无上限，出错多的机器上会一直长。
+        // ★ 但**同步预检保留**：目录建不出来（路径被文件占着）⇒ 这一行**注定**写不进去 ⇒
+        //   立刻如实回报 false。异步 helper 只承诺「被接受」，不承诺「已落盘」，
+        //   所以这个「写不进去」的判据必须在这里自己判（否则调用方会拿到一个假的 true）。
+        mkdirSync(path.dirname(file), { recursive: true });
+        return appendBoundedLine(file, `[${new Date().toISOString()}] stage=${stageText}\n${head}\n${extra}`);
     } catch {
         // 诊断失败绝不能再抛 —— 写不进去也不能把发布流程搞崩。
         return false;

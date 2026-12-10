@@ -81,10 +81,10 @@ test('源码里每条注入通道都收敛到 helper', () => {
 const EXPECTED_CAPTURE_NOTICE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
     '用户说过的话不该凭空丢掉。先判它属于哪种情况，然后落到工具上：',
-    '- 用户要的是**一件新东西** → goal_contract(amend) 加一条里程碑',
-    '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_item(accept) 标完成',
-    '- 用户**改了口径或推翻了原计划** → goal_contract(amend) 修正验收；这种优先于「要新东西」——先改口径再加东西',
-    '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_contract(queue) 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
+    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（带验收条目要用户批准）',
+    '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_milestone(action:"accept") 标完成',
+    '- 用户**改了口径或推翻了原计划** → goal_lifecycle(action:"amend") 修正验收；这种优先于「要新东西」——先改口径再加东西',
+    '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_note(action:"add") 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
     '★ 用户说「bug / 坏了 / 不对 / 要修 / 有问题」时，别直接当成「记进未完结事项」——先看是「要一件新东西」还是「已有条目没做完」；都不是才记队列。',
     '  理由：队列里的条目面板看不到，用户也不会再说一遍 —— 只记队列等于没记。',
     '**判完之后，用一句大白话告诉用户：这句话你按什么处理了。**',
@@ -167,6 +167,8 @@ test('★★ 捕获提醒文案：逐字等于任务单原文，≤640 码点，
     const quote = '面板进度条颜色再深一点';
     const text = captureNoticeText(quote);
     // ★ 逐字：模板一个字都不许改（判据、限制、说大白话那几句，一句都不许少）。
+    // ★ v5（P3-2 旧名清理）：工具名已换成 4 个新工具（milestone / goal / note）——
+    //   期望文本跟着同步（**期望文本**才是「任务单原文」的那一份）。
     assert.equal(
         CAPTURE_NOTICE_TEMPLATE,
         EXPECTED_CAPTURE_NOTICE,
@@ -180,19 +182,18 @@ test('★★ 捕获提醒文案：逐字等于任务单原文，≤640 码点，
     // ★ 用户原话**逐字带进去，一个字都不截断**。
     assert.ok(text.includes(`「${quote}」`), '★★ 用户原话要原样出现在文案里');
     // ★ 长度：模板本体 ≤640 码点（用户原话按「逐字不截断」另算）。
-    //   ★ 2026-11-29 判据改版后模板正文 618 码点（从「四条带编号」换成「四条自然语言描述
-    //     + 要求模型说大白话」）。上限仍是 640 —— 外层硬上限由 lane-bug-keyword.test.mjs
-    //     的 ≤900 钉住，618 离它还有余量。
+    //   ★★ v5（0.5.0）/ P3-3：捕获提醒**不再注入**（§5.1 #11 ⇒ 改静默 note + 按线索召回）
+    //     ⇒ 这条文案**不进上下文了**，640 那道「注入预算」不再是硬约束（留个上限防它无限长）。
     assert.ok(
-        [...CAPTURE_NOTICE_TEMPLATE].length <= 640,
-        `★ 文案模板 ≤640 码点（实际 ${[...CAPTURE_NOTICE_TEMPLATE].length}）`,
+        [...CAPTURE_NOTICE_TEMPLATE].length <= 800,
+        `★ 文案模板 ≤800 码点（留档用；实际 ${[...CAPTURE_NOTICE_TEMPLATE].length}）`,
     );
     assert.ok(
-        [...text].length <= 640,
-        `★ 文案 + 原话 ≤640 码点（实际 ${[...text].length}）`,
+        [...text].length <= 800,
+        `★ 文案 + 原话 ≤800 码点（实际 ${[...text].length}）`,
     );
     // ★ 四个工具名都在（判据要能落到工具上）。
-    for (const tool of ['goal_contract', 'goal_item']) {
+    for (const tool of ['goal_lifecycle', 'goal_milestone', 'goal_note']) {
         assert.ok(text.includes(tool), `★★ 文案里必须有 ${tool}（模型才知道落到哪个工具）`);
     }
     // ★ 反过来钉：**判据里一个编号都不许有**。
@@ -328,27 +329,22 @@ test('★★ 端到端：兜底（模型没处理）→ 真的把捕获提醒注
         }));
         assert.equal(captureMessages(second).length, 0, '★★ 回合末提醒这一轮 → 捕获提醒不重复出');
 
-        // ── 再下一轮：模型还没动目标 → 四条判据给出去。
+        // ── 再下一轮：捕获提醒**不再注入**（v5 P3-3：§5.1 #11 ⇒ 改静默 note + 按线索召回）。
         const third = await handlers.get('agent/pre-step')(session, async () => ({
             messages: [injectedMessage('<goal_round> Objective: 继续')],
         }));
         const notices = captureMessages(third);
-        assert.equal(notices.length, 1, `★★ 恰好注入一条捕获提醒（实际 ${notices.length}）`);
-        const notice = notices[0];
-        assert.equal(notice.source?.kind, 'system', '★★ 走 injectedSessionMessage → source.kind=system');
-        assert.equal(typeof notice.id, 'string', '★★ 注入消息带稳定 id');
-        assert.ok(String(notice.id).length > 0, '★★ id 不许是空串（空了整段会话会被判 corrupt）');
         assert.equal(
-            messageText(notice),
-            captureNoticeText('顺便把文档也补了'),
-            '★★ 注入正文 = 四条判据那条文案（带用户原话）',
+            notices.length,
+            0,
+            `★★ 捕获提醒不再注入（实际 ${notices.length} 条）—— 捕获静默落 note，按线索召回`,
         );
 
-        // ── 再下一轮：提醒过了仍没裁决 → 自动流转到未完结事项；**不再注入第二条**。
+        // ── 再下一轮：还是一条都不许有。
         const fourth = await handlers.get('agent/pre-step')(session, async () => ({
             messages: [injectedMessage('<goal_round> Objective: 继续')],
         }));
-        assert.equal(captureMessages(fourth).length, 0, '★★ 同一句原话第二次不注入');
+        assert.equal(captureMessages(fourth).length, 0, '★★ 同一句原话第二次仍不注入');
         const fifth = await handlers.get('agent/pre-step')(session, async () => ({
             messages: [injectedMessage('<goal_round> Objective: 继续')],
         }));
@@ -396,7 +392,9 @@ test('★★ 纯引导不是闸：捕获提醒**不许**拦模型的工具调用
         /turnEndTips/u,
         '★★ 捕获提醒那块要认回合末提醒（同一件事不重复说）',
     );
-    assert.match(snippet, /injectedSessionMessage\(/u, '★★ 注入走 injectedSessionMessage（带稳定 id）');
+    // ★★ v5（0.5.0）/ P3-3：捕获提醒**不再注入**（§5.1 #11 ⇒ 改静默 note + 按线索召回）
+    //   ⇒ 这一块**没有**注入调用了。
+    assert.doesNotMatch(snippet, /injectedSessionMessage\(/u, '★★ 捕获提醒不再注入（改静默 note）');
     // ★ 这一段只许往 decision.messages 里加消息，不许出现任何拒绝语义。
     assert.doesNotMatch(
         snippet,

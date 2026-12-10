@@ -9,7 +9,7 @@
 ## goal_amend 传新 acceptance 数组会静默覆盖旧勾（2026-11-28 实战踩到）—— **已修，不是现缺口**
 
 > ✅ **这条缺口已经修掉了**，留档是因为踩坑本身值得记。现在**整段替换 `acceptance` 冲掉已勾里程碑会被拒**，账本一笔都不写。
-> （工具名也更新过：`goal_amend` 已并入 `goal_contract(action:"amend")`，老名字不再对外暴露 —— `src/tools.js:241-243`。）
+> （工具名也更新过：`goal_amend` 已并入 `goal_lifecycle(action:"amend")`。0.5.0 起对外只有 **4 个工具 13 个动作** —— `goal_lifecycle`（declare / amend / complete / status）、`goal_milestone`（add / accept / waive / list）、`goal_note`（add / list / settle）、`goal_ask`（ask / void）；老名字一律不再对外暴露。）
 
 **现象（当时）**：想让目标多一条验收，调 `goal_amend({acceptance:[...新数组...]})`。返回里写着「有 7 个勾被作废
 （id 和标题都变了，认不出原来那条）」，进度条从 100% 掉到 0%，9 条已完成的验收全部变回未完成。
@@ -30,15 +30,28 @@
 
 **现在的正确做法**：
 
-1. **只加不删 → 走 `appendMilestones`**（把新条目追加到末尾，已有的一条不动），不需要 `confirmReplace`；
+1. **只加不删 → 走 `appendMilestones`**（把新条目追加到末尾，已有的一条不动）：它**不会冲掉已勾的进度**，
+   所以**不用 `confirmReplace`** —— 但**不用 `confirmReplace` ≠ 不需要批准**：
+   **追加验收就是改验收，照样要有用户批准**（用户 2026-12-09 拍板：只在改范围 / 验收时弹卡）。
+   批准有**两条路**：① **回答那张问题卡** —— 调 `goal_ask(action:"ask")`，把「这次要改什么、为什么改、影响哪几条」
+   写进问题里，**用户的原话就是批准**；② **在对话里点名这次要改什么** —— 闸会逐字对上新旧值，对得上就放行。
+   （模型自己填的 `approvedBy`、模型自己弹的那张卡，都**不算**批准。）
 2. **确实要作废已勾的条目 → 先弹问句卡问用户，用户同意后再带 `confirmReplace: true` 重试**（卡里要写清要作废哪几条）；
-3. **目标已经完成、只想再加一条** → 用 `goal_contract(action:"add", addText:"…")`（实现 `src/tools.js:8321`；
-   工具说明里标的是「目标已完成时」可用，`src/tools.js:9127`）；
+3. **目标已经完成、只想再加一条** → 用 `goal_milestone(action:"add", …)`（0.5.0 的 4 工具 13 动作里，
+   「新增一条里程碑」在 `goal_milestone` 这个工具上；0.4.0 那条老路已下线）；
+   ★ **新增一条里程碑 = 新增一条验收承诺 ⇒ 照样要用户批准**（带 `approvedBy`；批准闸只认宿主记录的那一份 ——
+   回答那张问题卡，或用户在对话里点名这次要改什么）；
 4. **已经丢了勾（老账本）** → 手工重建整份数组，把原来的 `id` 与 `title` 逐字写回、已完成的带 `done:true`；
-   **重建后还要复查**：`done:true` 不一定都生效（实测有两条没吃进去），要逐条 `goal_item(action:"accept")` 补证据。
+   **重建后还要复查**：`done:true` 不一定都生效（实测有两条没吃进去），要逐条 `goal_milestone(action:"accept")` 补证据。
 
 **自检口诀**：调 amend 之前先问一句「我这次要动的是一条，还是整份？」——动一条就别交整份；
-真要交整份，先问用户。
+真要交整份，先问用户。**只要动了验收（哪怕只是加一条），就要用户批准** ——
+「不用 `confirmReplace`」只说明不冲勾，不等于免批准。
+
+> **口径自检（可复跑，仓库根目录）**：`node docs/_check-append-wording.mjs` ——
+> 退出码 0 = docs 里旧口径（「追加验收 = 免批准 / 免问用户」）规范性残留 0；
+> stdout 同时打印两份目标文档的新口径原文与锚点。加 `--all` 看全仓 `appendMilestones` 命中清单，
+> 加 `--judge` 看全仓逐条判定（含「规范性残留 = 0」那一行）。
 
 ## 0. 0.3.0 新增的两条限制（2026-12-06 真机读出来的）
 
@@ -571,9 +584,9 @@ agent.steer({
 
 所以：**不是这条没做，是「用现有判据触发一次」这件事本身不成立。**
 
-## 为什么不用 `goal_item(action:"accept")` 标它完成
+## 为什么不用 `goal_milestone(action:"accept")` 标它完成
 
-> ★ 工具名更新：`goal_accept` **已并入 `goal_item`**（`src/tools.js:244`「合并进 goal_item：goal_accept（勾里程碑完成）+ goal_milestone（记一次进展）+ goal_round（记一轮）三个**记进展**动作合成一个入口 —— 老名字不再对外暴露」；对外可见的工具名清单见 `GOAL_TOOL_NAMES_VISIBLE`，`src/tools.js:240-262`）。
+> ★ 工具名更新：勾里程碑完成这条路 0.5.0 叫 **`goal_milestone(action:"accept")`**（对外 4 个工具 13 个动作：`goal_lifecycle` declare / amend / complete / status、`goal_milestone` add / accept / waive / list、`goal_note` add / list / settle、`goal_ask` ask / void）；0.4.0 那几个老名字（勾完成 / 记进展 / 记一轮）都并进了这条路或已下线，不再对外暴露。
 
 「代码测试通过」不等于「真机验过」——这是本仓 AGENTS 第 9 条的硬规矩。
 18 例单测只能证明「截断路径的三条硬约束有测试守着」，

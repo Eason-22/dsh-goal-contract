@@ -124,33 +124,37 @@ test('★★★ t62 ② 另一会话占用同一文件：仍放行 + 给一条�
     }
 });
 
-test('★★★ t62 ③ 对照组：显式 goal_contract_claim 行为不变（一次调用 = 对账 + 看板 + 登记占用）', async () => {
+test('★★★ t62 ③ 对照组：显式 claim 入口已下线（goal_claim / goal_contract_claim 注册表里查不到）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-ctl-'));
     try {
-        const { registered } = makeHarness(dir);
-        const tool = registered.find((item) => item.name === 'goal_claim');
-        assert.ok(tool, '★ goal_claim 必须被真的注册');
-        const result = await tool.execute({ action: 'amend', repo: dir, scope: ['src/a.js'] },
-            { agent: { session: { id: 'sess-claim-ctl' } } },
+        const handlers = makeHarness(dir);
+        const { registered } = handlers;
+        // ★★★ v5（0.5.0）/ P3-1：**跨会话占用看板随 goal_claim 一起下线**
+        //   （施工总纲 §4.6 归位表：goal_claim（对账 + 看板 + 登记占用）→ 删除，
+        //    理由②「跨会话占用看板不属于目标契约职责，移出交 agent-teams」）。
+        //   ⇒ 显式 claim 入口**不再注册**，注册表里查不到它。
+        for (const old of ['goal_claim', 'goal_contract_claim', 'goal_ack']) {
+            assert.equal(registered.find((item) => item.name === old), undefined,
+                `★ 老工具「${old}」不再注册（注册表里查不到）`);
+        }
+        // ★ 对照：看板现在**只有隐式占用这一条来源**（写文件时自动登记）。
+        const pre = handlers.get('tools/pre-execute');
+        const target = path.join(dir, 'a.txt');
+        const result = await pre(
+            { name: 'write', args: { file_path: target }, agent: { session: { id: 'sess-claim-ctl' } } },
+            async () => undefined,
         );
-        assert.equal(result.ok, true, '★ 显式 claim 照旧成功');
-        assert.equal(result.acked, true, '★ 一次调用仍然同时完成对账');
-        assert.equal(
-            result.board.occupations.some((row) => row.sessionId === 'sess-claim-ctl'),
-            true,
-            '★ 显式 claim 仍然登记到看板',
-        );
-        // ★ 显式登记表（tools.js）照旧有它 —— 这次改动没碰过它。
-        assert.equal(
-            readBoardClaims().some((row) => row.sessionId === 'sess-claim-ctl'),
-            true,
-            '★ 显式登记表照旧有它（goal_contract_claim 行为不变）',
-        );
-        // ★ 两套账互不连坐：显式 claim 不写进隐式占用表。
+        assert.equal(result, undefined, '★★ 写文件必须放行（不许返回任何决策）');
         assert.equal(
             readImplicitOccupations().some((row) => row.sessionId === 'sess-claim-ctl'),
+            true,
+            '★ 隐式占用照旧登记（看板的唯一来源）',
+        );
+        // ★ 显式登记表（tools.js）不再被任何工具写 —— 两套账互不连坐的老口径不许被改坏。
+        assert.equal(
+            readBoardClaims().some((row) => row.sessionId === 'sess-claim-ctl'),
             false,
-            '★ 显式 claim 不写进隐式占用表（两套账互不连坐）',
+            '★ 显式登记表不许多出占用（显式 claim 入口已下线）',
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

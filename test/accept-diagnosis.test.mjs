@@ -46,7 +46,7 @@ test('★ 真失败（退出码 1，无环境/引号信号）→ diagnosis.categ
     run: { exitCode: 1, output: 'assertion failed: 3 !== 4', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' },
   };
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: runOf(state) });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const rejected = await accept.execute({ action: 'accept', index: 1, evidence: 'node --test test/x.test.mjs' }, EXEC);
 
   assert.equal(rejected.ok, false, '真失败不许算完成');
@@ -82,7 +82,7 @@ test('★ 环境类失败：不写 reject、不占补证次数，但同样带诊
     run: { exitCode: 1, output: 'spawn EPERM: operation not permitted', failureKind: 'env', envFailed: true, timedOut: false, errorCode: 'EPERM' },
   };
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: runOf(state) });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const result = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(result.ok, false);
@@ -103,7 +103,7 @@ test('★ 证据写脆了（退出码 1 + 引号类报错）→ brittle-evidence
     run: { exitCode: 1, output: 'unexpected EOF while looking for matching `"\': 引号未闭合', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' },
   };
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: runOf(state) });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const rejected = await accept.execute({ action: 'accept', index: 1, evidence: 'grep -n "TODO" src/a.js' }, EXEC);
 
   assert.equal(rejected.ok, false);
@@ -122,7 +122,7 @@ test('★ 跑通了但二审说不够（理由不可执行）→ evidence-mismat
     runEvidence: runOf(state),
     reviewEvidence: async () => ({ verdict: 'insufficient', reason: '证据不够', degraded: false }),
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const rejected = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
 
   assert.equal(rejected.ok, false, '二审说不够就不许算完成');
@@ -148,7 +148,7 @@ test('★ 二审理由已经可执行时，不再硬塞一句（原文照留）'
       degraded: false,
     }),
   });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const rejected = await accept.execute({ action: 'accept', index: 1, evidence: 'echo ok' }, EXEC);
   assert.equal(rejected.ok, false);
   assert.equal(rejected.reviewNextStep, '', '★ 可执行就不重复补话（避免把二审原文淹没）');
@@ -157,7 +157,7 @@ test('★ 二审理由已经可执行时，不再硬塞一句（原文照留）'
 
 test('★ 输出 schema：diagnosis / needsHuman / reviewerAbstained / reviewNextStep 都要声明', () => {
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const properties = accept?.output?.schema?.properties;
   assert.ok(properties, '★ goal_item 必须有 output.schema');
   assert.equal(properties.diagnosis?.type, 'object', '★ 必须声明 diagnosis');
@@ -180,7 +180,7 @@ test('★★ 这批新字段「声明在、产出侧也在」（删掉声明必�
     run: { exitCode: 1, output: 'assertion failed: 3 !== 4', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' },
   };
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: runOf(state) });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const lifecycle = toolOf(defs, 'goal_lifecycle');
 
   // ── 声明侧：五个字段都必须在 schema 里声明。
@@ -196,7 +196,7 @@ test('★★ 这批新字段「声明在、产出侧也在」（删掉声明必�
     '★ goal_lifecycle 必须声明 acceptancePreflight',
   );
   assert.equal(
-    toolOf(defs, 'goal_contract')?.output?.schema?.properties?.acceptancePreflight?.type,
+    toolOf(defs, 'goal_lifecycle')?.output?.schema?.properties?.acceptancePreflight?.type,
     'object',
     '★ goal_contract 也必须声明 acceptancePreflight',
   );
@@ -213,7 +213,7 @@ test('★★ 这批新字段「声明在、产出侧也在」（删掉声明必�
     runEvidence: async () => ({ exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' }),
     reviewEvidence: async () => ({ verdict: 'needs-human', reason: '这条只能由人定：读不出真伪' }),
   });
-  const accept2 = toolOf(defs2, 'goal_item');
+  const accept2 = toolOf(defs2, 'goal_milestone');
   const abstained = await accept2.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(abstained.ok, false, '★ 二审弃权交人 → 这条不算完成');
   assert.equal(abstained.needsHuman, true, '★ 产出侧必须真有 needsHuman');
@@ -279,7 +279,7 @@ test('★ legacy 行为不变：通过的那条路不多带 diagnosis，老字�
     run: { exitCode: 0, output: 'ok', failureKind: 'ok', envFailed: false, timedOut: false, errorCode: '' },
   };
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: runOf(state) });
-  const accept = toolOf(defs, 'goal_item');
+  const accept = toolOf(defs, 'goal_milestone');
   const done = await accept.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
   assert.equal(done.ok, true);
   assert.equal(done.diagnosis, undefined, '★ 成功那条路不带诊断（不传就没有，老客户端照旧）');

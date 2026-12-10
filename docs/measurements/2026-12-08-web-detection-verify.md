@@ -1,5 +1,15 @@
 # WSL web 真机实测 A —— 新检测真实场景（t63 / 验证 V4）
 
+> ⚠ **工具名口径修正（0.5.0 / t132，2026-12-10）**：本文件里出现的 `goal_contract` / `goal_item` / `goal_todo` / `goal_query` / `goal_claim`
+> 都是 **0.4.0 时代的老工具名**。**原文照录、一个字未改**（它是当时的历史记录，改它就是伪造测量）。
+> 0.5.0 起对外只有 **4 个工具 13 个动作**：`goal_lifecycle`（declare / amend / complete / status）、
+> `goal_milestone`（add / accept / waive / list）、`goal_note`（add / list / settle）、`goal_ask`（ask / void）。
+> 对照：`goal_contract(action:"amend")` → `goal_lifecycle(action="amend")`；`goal_contract(action:"add")` →
+> `goal_milestone(action="add")`；`goal_item(action:"accept")` → `goal_milestone(action="accept")`；
+> `goal_todo(action:"owe")` → `goal_note(action="add")`；`goal_todo(action:"settle")` → `goal_note(action="settle")`；
+> `goal_query(what:"status")` / `what:"history"` → `goal_lifecycle(action="status")`；`what:"debts"` → `goal_note(action="list")`；
+> `goal_claim` → **已删除**（对账语义并进 `goal_lifecycle` 的 declare / amend）。
+
 > **结论：部分通过。**
 > **已证 3 条**：① 检测审计开始写（每回合两行、`mode=active`、消息生命周期 handled）；⑤ 正常回一句 ⇒ **无未处理提醒**（6 个回合逐条读数）；⑦ 页面**无红色错误条**（6 份 snapshot 原文 + 6 张截图）。
 > **未证 4 条**：② waiting（**环境缺失**：web profile 的 `dsh-agent-teams` 软链指向不存在的目录）、③ terminal（**实测发现接线缺口**：验收完成不写进契约的 `done` 标志 ⇒ 层2 在真机上永不触发）、④ repeat（**实测发现结构不可达**：真机每个回合 `userInput=true` ⇒ 层3 的分组只有 1 轮）、⑥ 30 分钟去重（真机上没产生过未处理提醒；被打断的那一轮连审计都没写 ⇒ 去重表至今为空）。

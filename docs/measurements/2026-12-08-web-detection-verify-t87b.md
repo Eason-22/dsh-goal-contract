@@ -1,5 +1,15 @@
 # WSL web 真机复验 A（t87 · attempt 2）—— 干净重跑记录
 
+> ⚠ **工具名口径修正（0.5.0 / t132，2026-12-10）**：本文件里出现的 `goal_contract` / `goal_item` / `goal_todo` / `goal_query` / `goal_claim`
+> 都是 **0.4.0 时代的老工具名**。**原文照录、一个字未改**（它是当时的历史记录，改它就是伪造测量）。
+> 0.5.0 起对外只有 **4 个工具 13 个动作**：`goal_lifecycle`（declare / amend / complete / status）、
+> `goal_milestone`（add / accept / waive / list）、`goal_note`（add / list / settle）、`goal_ask`（ask / void）。
+> 对照：`goal_contract(action:"amend")` → `goal_lifecycle(action="amend")`；`goal_contract(action:"add")` →
+> `goal_milestone(action="add")`；`goal_item(action:"accept")` → `goal_milestone(action="accept")`；
+> `goal_todo(action:"owe")` → `goal_note(action="add")`；`goal_todo(action:"settle")` → `goal_note(action="settle")`；
+> `goal_query(what:"status")` / `what:"history"` → `goal_lifecycle(action="status")`；`what:"debts"` → `goal_note(action="list")`；
+> `goal_claim` → **已删除**（对账语义并进 `goal_lifecycle` 的 declare / amend）。
+
 > **结论：部分通过（且这一轮本身被串会话污染了 ⇒ 有两条必须重测）。**
 > **本轮新拿到的一条硬证据：⑥「30 分钟去重」在真机上命中了** —— 打断轮被判「没处理」并**真的注入了一条【未处理的消息】**，**同一句再发一次没有再提醒**，`seen.json` 只有一条指纹。t63 那轮真机上从没产生过任何提醒（打断轮连审计都不进），所以这条是 t84 的 F3 修复之后**第一次**在真机上跑通。
 > **④ repeat 仍未证** —— 不是「判不出」，是**场景根本没触发**：模型没执行我的命令（见第五节污染取证）。

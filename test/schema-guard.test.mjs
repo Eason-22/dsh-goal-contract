@@ -45,6 +45,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+// ★★ F1：v5 accept 路线的产出侧要过**同一份** schema 断言（全仓唯一一份）。
+import { assertMatchesSchema } from './_schema-assert.mjs';
+// ★ 真实内存账本（v5 accept 路线要**声明 → 勾完成**，得有个能写的账本）。
+import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(HERE, '..');
@@ -54,7 +58,6 @@ const SOURCE_TEXT = fs.readFileSync(TOOLS_JS, 'utf8');
 
 /** 模块私有的 schema 常量（副本里额外 export 出来，只为这个守卫能拿到它们）。 */
 const INTERNAL_NAMES = [
-    'ROUND_TOOL_OUTPUT',
     'DEBT_ITEM_PROPERTIES',
     'ANOMALY_ITEM_PROPERTIES',
     'ACCEPTANCE_SCHEMA',
@@ -65,12 +68,12 @@ const INTERNAL_NAMES = [
     'QUEUE_SETTLE_TOOL_OUTPUT',
     'GOAL_TOOL_OUTPUT',
     'GOAL_QUERY_OUTPUT',
-    'GOAL_TODO_OUTPUT',
     'GOAL_COMPLETE_OUTPUT',
     'GOAL_LIFECYCLE_OUTPUT',
     'GOAL_ITEM_OUTPUT',
     'GOAL_CONTRACT_OUTPUT',
-    'GOAL_CLAIM_OUTPUT',
+    // ★★★ v5（0.5.0）/ P3-1：GOAL_TODO_OUTPUT / GOAL_CLAIM_OUTPUT 随 8 个老工具定义一起删掉了
+    //   （老 goal_todo / goal_claim 的输出契约）⇒ 不再列进来（列了副本 import 会直接炸）。
 ];
 const EXPORT_BLOCK = `\nexport const __schemaGuardInternals = { ${INTERNAL_NAMES.join(', ')} };\n`;
 
@@ -577,19 +580,76 @@ const tools = buildGoalToolDefinitions({
 const toolByName = new Map(tools.map((tool) => [tool.name, tool]));
 
 /**
+ * ★★ F1：v5 accept 路线用的**真实工具集**（真内存账本 + 真实声明）。
+ *
+ * ★ 为什么单独一套工具：v5 的 accept 路线要「**先声明一份带 checks/judge 的契约**，
+ *   再勾完成」—— 上面那个 guardLedger 是**只读夹具**（read 永远返回同一份 CONTRACT），
+ *   装不下「声明 → 勾完成」这条链。
+ */
+const v5Ledger = createLedger(memoryLedgerPort());
+const v5Tools = buildGoalToolDefinitions({
+    ledger: v5Ledger,
+    logger: QUIET_LOGGER,
+    // ★ 命令里带 fail 的那条**会失败**，其余通过 —— 两种返回形状都能造出来。
+    runEvidence: async (command) => (String(command ?? '').includes('fail')
+        ? { exitCode: 1, output: 'FAILED', failureKind: 'failed' }
+        : { exitCode: 0, output: 'pass 1', failureKind: 'ok' }),
+    reviewEvidence: async () => ({ verdict: 'pass' }),
+    syncNativeGoal: async () => ({ status: 'skipped', reason: 'no-native-goal', phase: '' }),
+    approvalLookup: () => null,
+    onApprovalMissing: () => {},
+    notifyContractChanged: () => {},
+});
+const v5ToolByName = new Map(v5Tools.map((tool) => [tool.name, tool]));
+
+/** v5 契约：三个里程碑（machine 能过 / machine 会失败 / human 要人拍板）。 */
+const V5_ACCEPTANCE = [{
+    title: '跑通测试',
+    milestones: [
+        {
+            id: 'm1',
+            title: '机器能判的那条',
+            judge: 'machine',
+            checks: [{ id: 'c1', kind: 'command', command: 'node --test test/ok.test.mjs' }],
+        },
+        {
+            id: 'm2',
+            title: '会失败的那条',
+            judge: 'machine',
+            checks: [{ id: 'c1', kind: 'command', command: 'node --test test/fail.test.mjs' }],
+        },
+        {
+            id: 'm3',
+            title: '要人拍板的那条',
+            judge: 'human',
+            checks: [{ id: 'c1', kind: 'command', command: 'node --test test/ok.test.mjs' }],
+        },
+    ],
+}];
+
+/** 声明 v5 契约（真调用；失败要说清是哪一步失败）。 */
+async function declareV5() {
+    const declared = await v5ToolByName.get('goal_lifecycle').execute({
+        action: 'declare',
+        objective: 'v5 目标',
+        acceptance: V5_ACCEPTANCE,
+    }, EXEC);
+    assert.equal(declared.ok, true, `★ v5 契约声明必须成功（实际：${declared.message}）`);
+    return declared;
+}
+
+/**
  * 产出侧要跑的**路线**（每条都得是成功路线：失败路线的返回形状本来就不同，比对没意义）。
  *
  * @type {Array<{label: string, tool: string, args: any}>}
  */
 const ROUTES = [
-    { label: 'goal_claim(只记对账)', tool: 'goal_claim', args: { reason: '这是一段足够长的理由文本' } },
-    { label: 'goal_claim(合并闸)', tool: 'goal_claim', args: { reason: '这是一段足够长的理由文本', repo: 'C:/tmp/proj', scope: ['a.mjs'] } },
-    { label: 'goal_query(what=status)', tool: 'goal_query', args: { what: 'status' } },
-    { label: 'goal_query(what=history)', tool: 'goal_query', args: { what: 'history' } },
-    { label: 'goal_query(what=debts)', tool: 'goal_query', args: { what: 'debts' } },
-    { label: 'goal_todo(action=owe)', tool: 'goal_todo', args: { action: 'owe', type: 'promise', content: '欠一条账', evidence: 'C:\\tmp\\probe.mjs' } },
+    // ★★★ v5（0.5.0）/ P3-1：老工具的产出侧路线**全部删除**（goal_claim / goal_query / goal_todo /
+    //   goal_contract / goal_lifecycle / goal_item / goal_ask / goal_note —— 那 8 个定义已从
+    //   src/tools.js 里删掉，真机注册表只剩 goal / milestone / note / ask 四个工具 13 个动作）。
+    { label: 'goal(action=status)', tool: 'goal_lifecycle', args: { action: 'status' } },
     {
-        label: 'goal_lifecycle(action=declare)',
+        label: 'goal(action=declare)',
         tool: 'goal_lifecycle',
         args: {
             action: 'declare',
@@ -598,15 +658,32 @@ const ROUTES = [
             acceptance: [{ title: '验收条', milestones: [{ id: 'm1', title: '可观察的行为' }] }],
         },
     },
-    { label: 'goal_item(action=milestone)', tool: 'goal_item', args: { action: 'milestone', what: '干成了什么' } },
-    { label: 'goal_item(action=round)', tool: 'goal_item', args: { action: 'round', intent: '这一轮想干什么', outcome: 'progressed' } },
-    { label: 'goal_contract(action=amend)', tool: 'goal_contract', args: { action: 'amend', reason: '这是一段足够长的理由文本', objective: '新目标文本' } },
+    // ★ v5 / P3-1：「记一次进展」归位到 **goal_note(action:'add')**（milestone 没有那个动作了）。
+    { label: 'note(action=add)', tool: 'goal_note', args: { action: 'add', text: '干成了什么', cue: { keywords: ['干成'] } } },
+    // ★ v5 / P3-1 / t18 L1：**ask 的成功路线**（ask 是 4 个注册工具之一，也是批准流程的关键入口
+    //   —— 被拒时教模型「先 ask 拿用户回答」，它的产出形状得有人看着）。
+    { label: 'ask(action=ask)', tool: 'goal_ask', args: { action: 'ask', questions: [{ id: 'q1', question: '要不要改范围？', options: [{ label: '要' }] }] } },
+    // ★★ F1：v5 accept 路线（判据在声明时冻结的那条路）—— 走**自己那套工具**（真账本）。
+    {
+        label: 'milestone(action=accept, v5 machine 通过)',
+        tool: 'goal_milestone',
+        args: { action: 'accept', index: 1, milestone: 'm1' },
+        tools: v5ToolByName,
+    },
+    { label: 'goal(action=amend)', tool: 'goal_lifecycle', args: { action: 'amend', reason: '这是一段足够长的理由文本', objective: '新目标文本' } },
+    // ★★★ v5（0.5.0）/ P2-1（F7）：**goal_note 进产出侧双向比对**（总纲 §6.5：4 个新工具全覆盖）。
+    //   ★ 成功路线两条：记一条（add）/ 看清单（list）——
+    //     「产出侧多出来的键」在严格节点里是硬违规，「schema 要求的键产出侧缺了」同样。
+    { label: 'note(action=add, 导出的 CSV)', tool: 'goal_note', args: { action: 'add', text: '导出的 CSV 这次也要改', cue: { keywords: ['导出'] } } },
+    { label: 'note(action=list)', tool: 'goal_note', args: { action: 'list', status: 'all' } },
 ];
 
 /** 跑一遍所有路线，把产出侧的值按标签收起来。 */
 const produced = new Map();
+// ★★ F1：v5 accept 路线**先声明**一份带 checks/judge 的契约（真调用）。
+await declareV5();
 for (const route of ROUTES) {
-    const tool = toolByName.get(route.tool);
+    const tool = (route.tools ?? toolByName).get(route.tool);
     assert.ok(tool, `★ 找不到工具 ${route.tool}`);
     const value = await tool.execute(route.args, EXEC);
     assert.equal(value?.ok, true, `★ 样例路线「${route.label}」没走成功（ok=${value?.ok}）—— 产出侧比对会不可信，先修夹具`);
@@ -618,32 +695,10 @@ for (const route of ROUTES) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /** 私有常量 ↔ 产出侧的对应关系（拿得到产出侧的才做第二层）。 */
-const INTERNAL_PRODUCE = [
-    {
-        name: 'ROUND_TOOL_OUTPUT',
-        kind: 'schema',
-        usage: 'goal_item.output.schema',
-        source: 'goal_item(action=round) 的产出',
-        pick: () => [produced.get('goal_item(action=round)')],
-    },
-    {
-        name: 'DEBT_ITEM_PROPERTIES',
-        kind: 'properties',
-        usage: 'goal_query.output.schema.properties.debts.items',
-        source: 'goal_query(what=debts) 的 debts[] / coveredByMilestone[] 条目',
-        pick: () => {
-            const value = produced.get('goal_query(what=debts)');
-            return [...(value?.debts ?? []), ...(value?.coveredByMilestone ?? [])];
-        },
-    },
-    {
-        name: 'ANOMALY_ITEM_PROPERTIES',
-        kind: 'properties',
-        usage: 'goal_query.output.schema.properties.anomalies.items',
-        source: 'goal_query(what=debts) 的 anomalies[] 条目',
-        pick: () => [...(produced.get('goal_query(what=debts)')?.anomalies ?? [])],
-    },
-];
+// ★★★ v5（0.5.0）/ P3-1：老 goal_query(what=debts) 那条路随老工具一起删掉了 ⇒
+//   DEBT_ITEM_PROPERTIES / ANOMALY_ITEM_PROPERTIES **拿不到产出侧对象**，按本文件的口径
+//   「只做第一层」（覆盖清单里会点名，不假装覆盖）。
+const INTERNAL_PRODUCE = [];
 
 /**
  * 按路径取工具 output.schema 里的一个节点。
@@ -746,7 +801,7 @@ test('★★ 第二层：ROUND_TOOL_OUTPUT / DEBT_ITEM_PROPERTIES / ANOMALY_ITEM
     const advisory = [];
     for (const entry of INTERNAL_PRODUCE) {
         const usageNode = schemaNodeOf('goal_query', entry.usage.replace(/^goal_query\.output\.schema\.?/, ''))
-            ?? schemaNodeOf('goal_item', entry.usage.replace(/^goal_item\.output\.schema\.?/, ''));
+            ?? schemaNodeOf('goal_milestone', entry.usage.replace(/^goal_item\.output\.schema\.?/, ''));
         const strict = usageNode?.additionalProperties === false;
         const values = entry.pick();
         assert.ok(values.length > 0, `★ ${entry.name}: 没拿到产出侧对象（${entry.source}）—— 这一项没法做产出侧比对`);
@@ -831,6 +886,34 @@ test('★★ 覆盖清单：哪些 schema 做了两层、哪些只做了第一�
     assert.ok(onlyLayer1.length > 0, '★ 覆盖清单必须点名「只做了一层」的项（不许假装全覆盖）');
 });
 
+test('★★ P3-1：老工具的产出侧路线一条都不许留；4 个新工具每个都得有产出侧路线', () => {
+    // ★ 老定义（goal_claim / goal_query / goal_todo / goal_contract / goal_lifecycle /
+    //   goal_item / goal_ask / goal_note）随 t33 从 src/tools.js 里删掉了 ⇒
+    //   **产出侧路线也必须一起删**：留着的路线要么找不到工具（守卫直接红），
+    //   要么指向一个已经不对外暴露的老名字（那就等于把老工具面偷偷留着）。
+    const LEGACY_TOOLS = [
+        // ★ 2026-12-10 用户拍板（t118）：goal_lifecycle / goal_ask / goal_note 已**复活**为现行名字，
+        //    不再属于「老工具」；这里只钉真正下线的那些。
+        'goal_claim', 'goal_query', 'goal_todo', 'goal_contract',
+        'goal_item', 'goal_ack', 'goal_debts', 'goal_owe',
+        'goal_settle', 'goal_settle_queue', 'goal_route', 'goal_amend', 'goal_accept',
+        'goal_round', 'goal_status', 'goal_history', 'goal_contract_claim',
+    ];
+    for (const route of ROUTES) {
+        assert.ok(!LEGACY_TOOLS.includes(route.tool),
+            `★ 产出侧路线「${route.label}」还在用老工具 ${route.tool}（老定义已删，路线必须一起删）`);
+    }
+    // ★ 反过来：4 个新工具**每个**都得有产出侧路线（少一个 = 那个工具的输出没人看着）。
+    const covered = new Set(ROUTES.map((route) => route.tool));
+    for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask']) {
+        assert.ok(covered.has(name), `★ ${name} 必须有产出侧路线（产出侧双向比对是这道守卫的核心）`);
+    }
+    // ★ 而且真机注册表里就只剩这 4 个（老名字零定义）。
+    for (const name of LEGACY_TOOLS) {
+        assert.ok(!toolByName.has(name), `★ 工具注册表里不许还有老工具 ${name}`);
+    }
+});
+
 test('★★ 反证：这道守卫真的能抓到那几类违规（不是摆设）', () => {
     // ① 严格节点里产出侧多一个未声明的键 → 第二层必须抓到（硬违规）
     const strictSchema = {
@@ -901,4 +984,39 @@ test('★★ 反证：这道守卫真的能抓到那几类违规（不是摆设�
         typeMismatch.some((one) => one.rule === 'type-mismatch' && one.severity === 'hard'),
         '★★ 第二层必须抓到「声明的 type 与产出侧实际类型对不上」',
     );
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★ F1：v5 accept 的**三种返回形状**都要过 goal_item 自己的 output.schema
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ 为什么单独一个测试（不并进上面的 ROUTES 循环）：ROUTES 里只放**成功**路线
+//   （失败路线的返回形状本来就不同，比对没意义 —— 那是本文件开头写的老规矩）；
+//   但**宿主校验的是每一次返回值** ⇒ 失败路线同样必须过 schema。
+// ★ 用的是全仓唯一那份 assertMatchesSchema（test/_schema-assert.mjs）。
+
+test('★★ F1：v5 accept 的三种返回形状（machine 通过 / check 失败 / human）都过 goal_item 的 output.schema', async () => {
+    const acceptTool = v5ToolByName.get('goal_milestone');
+    const schema = acceptTool.output?.schema;
+    assert.ok(schema, '★ goal_item 必须声明 output.schema');
+
+    // ① machine 通过（成功路线）。
+    const passed = await acceptTool.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+    assert.equal(passed.ok, true, `★ machine 档必须判完成（实际：${passed.message}）`);
+    assertMatchesSchema(passed, schema, 'goal_item(accept, v5 machine 通过)');
+    // ★ 四个新键真的在这条返回值里（不然这道守卫是空的）。
+    assert.ok(Array.isArray(passed.checkResults), '★ 返回值必须带 checkResults');
+    assert.equal(passed.unreviewed, false, '★ 真判过了就不是「未评审」');
+
+    // ② check 失败（失败路线 —— 宿主校验的是每一次返回值）。
+    const failed = await acceptTool.execute({ action: 'accept', index: 1, milestone: 'm2' }, EXEC);
+    assert.equal(failed.ok, false, '★ check 没过就不许算完成');
+    assert.equal(failed.failedCheckId, 'c1', '★ 必须报得出是哪条 check 挂了');
+    assertMatchesSchema(failed, schema, 'goal_item(accept, v5 check 失败)');
+
+    // ③ human（挂起等用户）。
+    const human = await acceptTool.execute({ action: 'accept', index: 1, milestone: 'm3' }, EXEC);
+    assert.equal(human.ok, false, '★ human 档机器不许代判');
+    assert.equal(human.waitingHuman, true, '★ 必须挂起等用户');
+    assertMatchesSchema(human, schema, 'goal_item(accept, v5 human)');
 });

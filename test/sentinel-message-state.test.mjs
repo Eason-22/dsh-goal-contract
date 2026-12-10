@@ -22,8 +22,11 @@ import {
     HANDLED_EVIDENCE_KINDS,
     MAX_QUOTE_CHARS,
     MESSAGE_STATES,
+    UNHANDLED_REASON,
     REMINDER_MAX_ITEMS,
+    REMINDER_MAX_TIMES_PER_SESSION,
     REMINDER_WINDOW_MS,
+    MAX_CACHED_RECORDS_PER_SESSION,
     buildReminderText,
     checkHandlingEvidence,
     classifyMessageState,
@@ -91,7 +94,11 @@ test('★★ 八种处理证据每种至少一条，且互不串味', () => {
     assert.equal(checkHandlingEvidence('milestone', { ledgerDelta: { kinds: ['amend'] } }), true);
     assert.equal(checkHandlingEvidence('milestone', { ledgerDelta: { kinds: ['milestone'] } }), false);
     // ④ 记了进展
-    assert.equal(checkHandlingEvidence('progress', { ledgerDelta: { kinds: ['milestone'] } }), true);
+    // ★★★ v5（0.5.0）/ P3-1：v5 把「记一次进展」归位到 **goal_note(action:"add")**（账本 kind='note'），
+    //   老 `kind='milestone'` 不再产生 ⇒ 只认 milestone 等于这条证据路**永远不亮**。
+    //   现在两条都认：新账本看 `note`，老账本看 `milestone`（读侧兼容）。
+    assert.equal(checkHandlingEvidence('progress', { ledgerDelta: { kinds: ['note'] } }), true, '★ v5 的进展是 kind=note');
+    assert.equal(checkHandlingEvidence('progress', { ledgerDelta: { kinds: ['milestone'] } }), true, '★ 老账本仍要算数');
     assert.equal(checkHandlingEvidence('progress', { ledgerDelta: { kinds: ['accept'] } }), false);
     // ⑤ 记了欠账
     assert.equal(checkHandlingEvidence('debt', { ledgerDelta: { kinds: ['owe'] } }), true);
@@ -133,17 +140,23 @@ test('★★ 任一条成立即 handled；都不成立才判「没处理」', ()
 });
 
 test('★★ 账本增量三种写法归一（条目数组 / kinds / 数字字段）', () => {
+    // ★★★ v5（0.5.0）/ P3-1：计数表多了 **note** 这一格（v5 的「记一次进展」落 kind='note'），
+    //   否则归一时会被丢掉、progress 证据路永远数不到。
     assert.deepEqual(normalizeLedgerDelta([{ kind: 'accept' }, { kind: 'owe' }]).counts, {
-        accept: 1, amend: 0, milestone: 0, owe: 1, settle: 0,
+        accept: 1, amend: 0, milestone: 0, note: 0, owe: 1, settle: 0,
     });
     assert.deepEqual(normalizeLedgerDelta({ kinds: ['amend', 'settle'] }).counts, {
-        accept: 0, amend: 1, milestone: 0, owe: 0, settle: 1,
+        accept: 0, amend: 1, milestone: 0, note: 0, owe: 0, settle: 1,
     });
     assert.deepEqual(normalizeLedgerDelta({ accepts: 2, milestones: 1 }).counts, {
-        accept: 2, amend: 0, milestone: 1, owe: 0, settle: 0,
+        accept: 2, amend: 0, milestone: 1, note: 0, owe: 0, settle: 0,
     });
+    // ★ note 也要能被三种写法数到（kinds / 数字字段）。
+    assert.equal(normalizeLedgerDelta({ kinds: ['note'] }).counts.note, 1);
+    assert.equal(normalizeLedgerDelta({ notes: 3 }).counts.note, 3);
+    assert.equal(normalizeLedgerDelta([{ kind: 'note' }, { kind: 'note' }]).counts.note, 2);
     assert.deepEqual(normalizeLedgerDelta(null).counts, {
-        accept: 0, amend: 0, milestone: 0, owe: 0, settle: 0,
+        accept: 0, amend: 0, milestone: 0, note: 0, owe: 0, settle: 0,
     });
 });
 
@@ -363,12 +376,15 @@ test('★★ 反问证据：待答清单没注入 ⇒ 降级按「反问即挂�
     assert.equal(checkHandlingEvidence('question', { activity: { tools: [{ tool: 'goal_ask', ok: false }] }, pendingQuestions: ['q1'] }), false, '提问工具失败不算挂起');
 });
 
-test('★★ 消息状态文件跨实例读回仍然生效（重启后账还在）', () => {
+test('★★ 消息状态文件跨实例读回仍然生效（重启后账还在）', async () => {
     const dir = makeStateDir();
     const before = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 1000 });
     before.settleTurn({
         sessionId: 's1', turnNo: 1, at: 1000, quotes: ['帮我把周报发给张三'], activity: EMPTY_ACTIVITY,
     });
+    // ★★ t87：消息状态改成**异步**写（唯一封顶写入口）——「被接受」≠「已落盘」，
+    //   跨实例读之前必须先等它落盘（否则新实例读到的是空文件）。
+    await before.flushMessages();
 
     const after = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 2000 });
     const records = after.listRecords('s1');
@@ -380,12 +396,14 @@ test('★★ 消息状态文件跨实例读回仍然生效（重启后账还在�
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('★★ 状态记录落盘到 sentinel/messages/<会话id>.jsonl（一条消息一行）', () => {
+test('★★ 状态记录落盘到 sentinel/messages/<会话id>.jsonl（一条消息一行）', async () => {
     const dir = makeStateDir();
     const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 1000 });
     store.settleTurn({
         sessionId: 's1', turnNo: 1, at: 1000, quotes: ['帮我把周报发给张三'], activity: EMPTY_ACTIVITY,
     });
+    // ★★ t87：写是**异步**的 ⇒ 读文件之前先 flush（断言一条没松）。
+    await store.flushMessages();
     const file = path.join(dir, 'sentinel', 'messages', 's1.jsonl');
     assert.ok(fs.existsSync(file), '状态文件必须在 sentinel/messages/ 下面');
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '');
@@ -397,6 +415,136 @@ test('★★ 状态记录落盘到 sentinel/messages/<会话id>.jsonl（一条�
     assert.equal(typeof parsed.quote, 'string', '要留一点原话（提醒要列给用户看）');
     assert.ok(parsed.quote.length <= MAX_QUOTE_CHARS, '原话要截断');
     fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★ t87：消息状态文件走**唯一封顶写入口**（不再有同步无上限追加）', async () => {
+    const source = fs.readFileSync(new URL('../src/message-state.js', import.meta.url), 'utf8');
+    // ★ 只查**调用**（注释里可以提到旧名字：t93 要求把「改动前是无上限同步追加」写准）。
+    assert.doesNotMatch(source, /\bfs\.appendFileSync\s*\(/, '★★ 消息状态文件不许再无上限同步追加（会长到把磁盘写满）');
+    assert.doesNotMatch(source, /import\s*\{[^}]*appendFileSync[^}]*\}/, '★★ 也不许再 import 它');
+    assert.match(source, /appendBoundedLine/, '★★ 必须走 state-route.js 的唯一封顶写入口');
+    const { LOG_MAX_BYTES, LOG_KEEP_FILES } = await import('../src/' + 'state-' + 'route.js');
+    assert.equal(LOG_MAX_BYTES, 10 * 1024 * 1024, '★★ 封顶口径 = 全仓口径 10MB');
+    assert.equal(LOG_KEEP_FILES, 3, '★★ 轮转保留 3 份');
+});
+
+test('★★ t87：封顶轮转 ⇒ 只丢最老的记录，**刚写的那条一定在**（去重语义不被打乱）', async () => {
+    const dir = makeStateDir();
+    // ★ 用一条超大原话把文件顶过 10MB 的封顶线（封顶口径 = 全仓的 10MB）。
+    const store = createMessageStateStore({
+        stateDir: dir,
+        logger: quiet,
+        now: () => 1000,
+        maxQuoteChars: 11 * 1024 * 1024,
+    });
+    store.settleTurn({
+        sessionId: 's1', turnNo: 1, at: 1000, quotes: ['x'.repeat(11 * 1024 * 1024)], activity: EMPTY_ACTIVITY,
+    });
+    await store.flushMessages();
+    store.settleTurn({
+        sessionId: 's1', turnNo: 2, at: 2000, quotes: ['第二条'], activity: EMPTY_ACTIVITY,
+    });
+    await store.flushMessages();
+
+    const file = path.join(dir, 'sentinel', 'messages', 's1.jsonl');
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '');
+    assert.ok(lines.length >= 1, '★ 轮转后主文件里还有内容');
+    const newest = JSON.parse(lines[lines.length - 1]);
+    assert.equal(newest.turnNo, 2, '★★ 刚写的那条一定在（轮转只丢最老的）');
+    assert.equal(newest.quote, '第二条', '★★ 主文件最后一行就是最新那条');
+    // ★★ t98：当前文件本身就是**超大**（> 封顶）⇒ 轮转时**直接丢弃**，不保留成 .1 占位。
+    assert.ok(!fs.existsSync(file + '.1'), '★★ 历史超大文件在轮转时被直接丢弃（t98 的新口径：不留成 .1）');
+    assert.ok(
+        fs.statSync(file).size <= 12 * 1024 * 1024,
+        '★ 主文件没有一路涨到几十 MB（封顶真的生效了）',
+    );
+    // ★★ 去重/状态语义不受影响：内存里两条记录都还在（轮转只动文件，不动判定状态）。
+    assert.ok(store.listRecords('s1').length >= 2, '★★ 轮转不许把状态记录弄丢（去重语义不被打乱）');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★ t87 查证读数：一条消息状态记录多大、一轮写几行（把读数打出来供人核对）', async () => {
+    const dir = makeStateDir();
+    const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 1000 });
+    // ★ 一条 300 字（原话上限）的用户消息 = 一次 settleTurn。
+    store.settleTurn({
+        sessionId: 's1', turnNo: 1, at: 1000, quotes: ['x'.repeat(300)], activity: EMPTY_ACTIVITY,
+    });
+    await store.flushMessages();
+    const file = path.join(dir, 'sentinel', 'messages', 's1.jsonl');
+    const text = fs.readFileSync(file, 'utf8');
+    const lines = text.split('\n').filter((line) => line.trim() !== '');
+    const bytes = Buffer.byteLength(text, 'utf8');
+    // ★ 写频率出处：登记 1 行 + 每次状态变化 1 行（handled/no_action/continued/escalated）+ 提醒 1 行。
+    console.log(
+        '[t87 查证读数] 一条 300 字原话 ⇒ 一轮写 ' + lines.length + ' 行，共 ' + bytes
+        + ' 字节（每行约 ' + Math.round(bytes / Math.max(1, lines.length)) + ' 字节）；'
+        + '按最坏 6 行/消息 ≈ ' + Math.round((bytes / Math.max(1, lines.length)) * 6 / 1024) + 'KB/用户消息',
+    );
+    assert.ok(lines.length >= 1, '至少要写一行');
+    assert.ok(bytes > 300, '一条记录至少装得下 300 字原话 + 其余字段');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★ t93：写入口模块加载失败 ⇒ warn 一句、第二次调用会重试、恢复后能正常落盘', async () => {
+    const warns = [];
+    const logger = { debug() {}, info() {}, warn(...args) { warns.push(args.join(' ')); }, error() {} };
+    let broken = true;
+    let loads = 0;
+    const loader = () => {
+        loads += 1;
+        if (broken) return Promise.reject(new Error('写入口模块加载失败'));
+        return import('../src/' + 'state-' + 'route.js');
+    };
+    const dir = makeStateDir();
+    try {
+        const store = createMessageStateStore({
+            stateDir: dir, logger, now: () => 1000, logModuleLoader: loader,
+        });
+        // ① 加载失败 ⇒ 有 warn（零痕迹是不行的）、判定照常。
+        const record = store.receive({ sessionId: 's1', quote: '帮我把周报发给张三', turnNo: 1, at: 1000 });
+        await store.flushMessages();
+        assert.ok(record !== null, '★★ 加载失败不许影响判定（记录照样登记）');
+        assert.ok(warns.length >= 1, '★★ 写入口加载失败必须 warn 一句（不能零痕迹）：' + warns.join(' | '));
+        assert.ok(
+            warns.some((text) => text.includes('跳过') && text.includes('重试')),
+            '★★ warn 要说清「这行跳过、下一次会重试」：' + warns.join(' | '),
+        );
+        // ② 第二次调用 ⇒ 会重试（缓存被置回 null）。
+        store.receive({ sessionId: 's1', quote: '第二句', turnNo: 2, at: 2000 });
+        await store.flushMessages();
+        assert.ok(loads >= 2, '★★ 失败后第二次调用必须重新加载（缓存要置回 null）：loads=' + loads);
+        // ③ 加载恢复 ⇒ 能正常落盘。
+        broken = false;
+        store.receive({ sessionId: 's1', quote: '第三句', turnNo: 3, at: 3000 });
+        await store.flushMessages();
+        const file = path.join(dir, 'sentinel', 'messages', 's1.jsonl');
+        assert.ok(fs.existsSync(file), '★★ 加载恢复后能正常落盘');
+        const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '');
+        assert.ok(lines.length >= 1, '★ 落盘的行读得到');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t93：内存里的记录有上限（长会话不会把内存吃满），且本回合刚写的那条不被淘汰', async () => {
+    const dir = makeStateDir();
+    try {
+        const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 1000 });
+        // ★ 塞超过上限的记录（上限 = MAX_CACHED_RECORDS_PER_SESSION）。
+        const total = MAX_CACHED_RECORDS_PER_SESSION + 5;
+        for (let i = 0; i < total; i += 1) {
+            store.receive({ sessionId: 's1', quote: '第' + i + '句', turnNo: i + 1, at: 1000 + i });
+        }
+        const records = store.listRecords('s1');
+        assert.ok(records.length <= MAX_CACHED_RECORDS_PER_SESSION, '★★ 内存里的记录不许超过上限：' + records.length);
+        assert.ok(records.length >= MAX_CACHED_RECORDS_PER_SESSION - 1, '★ 淘汰的是最老的，不是乱淘汰：' + records.length);
+        // ★ 本回合刚写进去的那条**不许**被淘汰。
+        const newest = records[records.length - 1];
+        assert.equal(String(newest.quote ?? ''), '第' + (total - 1) + '句', '★★ 本回合刚写的那条必须还在（淘汰只从最老的开始）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('★★ 指纹稳定、会话文件名不许穿越目录', () => {
@@ -536,4 +684,247 @@ test('★★ 提醒文案要说明「按什么口径判的」（大白话）', (
     assert.ok(text.includes('帮我把周报发给张三'));
     assert.ok(text.includes('另有 3 句'));
     assert.ok(text.includes('没有正文回答'), '要说清为什么判它没处理');
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// t115（2026-12-10）：未处理消息提醒的两处修正
+//   ① 文案说假话：旧常量断言「也没有成功的工具调用」，可这条提醒**能在
+//      「这一轮已经调过工具」的回合里发出**（t109 实测：有成功的读类调用，提醒照样出）
+//      —— 因为待提醒的是**更早那一轮**登记的消息，本轮的证据不参与它的判定。
+//   ② 噪音：同一句话只提一次是对的，但用户每轮**换说法**催时会每轮提一条（t110 实测 4/4）
+//      ⇒ 船长裁定「同会话最多提 3 次」。
+// ══════════════════════════════════════════════════════════════════════════
+
+/** 一份「调了成功工具」的活动对象（读类工具也算 —— 判据就是「任一成功工具」）。 */
+const READ_TOOL_ACTIVITY = {
+    tools: [{ tool: 'ops_grep', ok: true, dispatched: false }],
+    bodyFingerprint: '',
+    bodyInjected: false,
+    bodyNoAction: false,
+};
+
+test('★★ t115①：文案不再断言「没有成功的工具调用」（有读类工具成功时它照样会出）', () => {
+    // 这条断言的是**常量本身**：只要这句里有「没有成功的工具调用」，就一定会有回合在说假话。
+    assert.ok(
+        !UNHANDLED_REASON.includes('没有成功的工具调用'),
+        `★ 文案不许断言「没有成功的工具调用」（实际：${UNHANDLED_REASON}）`,
+    );
+    // 也不许把话说成「这一轮」——提醒可能在「已经调过工具的回合」里发出，那是另一轮的事。
+    assert.ok(
+        !UNHANDLED_REASON.includes('这一轮'),
+        `★ 文案不许用「这一轮」把话说死（实际：${UNHANDLED_REASON}）`,
+    );
+    // 但必须把**判据**说清楚（大白话），否则模型不知道拿什么算处理过。
+    for (const word of ['正文回答', '成功工具', '派活', '反问']) {
+        assert.ok(UNHANDLED_REASON.includes(word), `★ 判据要写明：${word}`);
+    }
+});
+
+test('★★ t115①：读类工具成功 + 没有正文回答 ⇒ 算处理过，**不提醒**（判据没被动过）', () => {
+    // ★ 这一条钉的是「判定行为与改动前逐字一致」：`tool` 证据是「任一成功工具」，
+    //   读类（ops_grep / read / glob…）也算 —— 不许为了改文案而收窄判据。
+    const handled = evaluateHandlingEvidence({ activity: READ_TOOL_ACTIVITY, ledgerDelta: null, pendingQuestions: [] });
+    assert.equal(handled.handled, true, '★ 有成功的读类工具 ⇒ 算处理过');
+    assert.equal(handled.evidence, 'tool', '★ 命中的证据就是 tool');
+    assert.ok(handled.reason.includes('ops_grep'), '★ 理由里点名那个工具');
+
+    const dir = makeStateDir();
+    const collector = createActivityCollector({ now: () => 5000 });
+    const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 5000 });
+    try {
+        collector.onPreStep({ sessionId: 's-read', turn: 1, decision: { messages: [{ role: 'user', content: '帮我看下仓库里有没有 xxx' }] } });
+        collector.onToolResult({ sessionId: 's-read', name: 'ops_grep', args: { pattern: 'xxx' } }, { content: '命中 0 条', isError: false });
+        const ended = collector.onTurnStopping({ sessionId: 's-read', turn: { id: '1' } });
+        const settled = store.settleTurn({
+            sessionId: ended.sessionId,
+            turnNo: ended.turn.turnNo,
+            quotes: collector.takeTurnQuotes(ended.sessionId),
+            activity: ended.turn,
+            ledgerDelta: null,
+            pendingQuestions: [],
+        });
+        assert.equal(settled.reminder, null, '★ 读类工具成功 ⇒ 不许提醒');
+        assert.equal(settled.handled.length, 1);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t115①：提醒真的发出时，正文里不含「没有成功的工具调用」（端到端读整段文案）', () => {
+    // ★ 场景复刻 t109：**插件没看见那个读类调用**（比如工具在子代理/别的会话里跑的），
+    //   于是这条消息被判「没处理」并提醒 —— 但文案**不许**声称「这一轮没有工具调用」。
+    const dir = makeStateDir();
+    const collector = createActivityCollector({ now: () => 6000 });
+    const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 6000 });
+    try {
+        collector.onPreStep({ sessionId: 's-blind', turn: 1, decision: { messages: [{ role: 'user', content: '把周报发给张三' }] } });
+        const ended = collector.onTurnStopping({ sessionId: 's-blind', turn: { id: '1' } });
+        const settled = store.settleTurn({
+            sessionId: ended.sessionId,
+            turnNo: ended.turn.turnNo,
+            quotes: collector.takeTurnQuotes(ended.sessionId),
+            activity: ended.turn,
+            ledgerDelta: null,
+            pendingQuestions: [],
+        });
+        assert.ok(settled.reminder, '这一次确实该提醒');
+        const text = settled.reminder.text;
+        assert.ok(text.includes('把周报发给张三'), '要列出是哪句话');
+        assert.ok(
+            !text.includes('没有成功的工具调用'),
+            `★ 提醒正文不许断言「没有成功的工具调用」（实际文案：${text}）`,
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t115②：同会话最多提 3 次 —— 第 4 次起不再提（换说法催也不提）', () => {
+    const dir = makeStateDir();
+    const collector = createActivityCollector({ now: () => 7000 });
+    const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 7000 });
+    try {
+        const texts = [];
+        // ★ 每轮**换一种说法**（不同指纹，避开 30 分钟去重），且都不干活 ⇒ 每轮都想提醒。
+        const quotes = ['先把周报发出去', '周报还没发呢', '我说的是周报啊', '你到底发不发周报'];
+        for (let turn = 1; turn <= quotes.length; turn += 1) {
+            collector.onPreStep({ sessionId: 's-cap', turn, decision: { messages: [{ role: 'user', content: quotes[turn - 1] }] } });
+            const ended = collector.onTurnStopping({ sessionId: 's-cap', turn: { id: String(turn) } });
+            const settled = store.settleTurn({
+                sessionId: ended.sessionId,
+                turnNo: ended.turn.turnNo,
+                quotes: collector.takeTurnQuotes(ended.sessionId),
+                activity: ended.turn,
+                ledgerDelta: null,
+                pendingQuestions: [],
+            });
+            texts.push(settled.reminder === null ? null : settled.reminder.text);
+        }
+        assert.equal(REMINDER_MAX_TIMES_PER_SESSION, 3, '船长裁定：3 次');
+        assert.ok(texts[0] !== null && texts[1] !== null && texts[2] !== null, '前 3 轮都该提醒');
+        assert.equal(texts[3], null, `★ 第 4 轮起不许再提醒（实际：${texts[3]}）`);
+        // 计数口径 = 提醒注入次数 ⇒ 账本里「提醒过的轮次」恰好 3 个。
+        const remindedTurns = new Set(
+            store.listRecords('s-cap')
+                .filter((record) => Number(record.remindedAtTurn) > 0)
+                .map((record) => Number(record.remindedAtTurn)),
+        );
+        assert.deepEqual([...remindedTurns].sort((a, b) => a - b), [1, 2, 3], '★ 恰好提醒了 3 个轮次');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t115②：同一句话只提一次（到上限之前也不许同一句反复提）', () => {
+    const dir = makeStateDir();
+    const collector = createActivityCollector({ now: () => 8000 });
+    const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 8000 });
+    try {
+        const results = [];
+        for (let turn = 1; turn <= 3; turn += 1) {
+            collector.onPreStep({ sessionId: 's-same', turn, decision: { messages: [{ role: 'user', content: '帮我把周报发给张三' }] } });
+            const ended = collector.onTurnStopping({ sessionId: 's-same', turn: { id: String(turn) } });
+            results.push(store.settleTurn({
+                sessionId: ended.sessionId,
+                turnNo: ended.turn.turnNo,
+                quotes: collector.takeTurnQuotes(ended.sessionId),
+                activity: ended.turn,
+                ledgerDelta: null,
+                pendingQuestions: [],
+            }));
+        }
+        assert.ok(results[0].reminder, '第 1 次该提');
+        assert.equal(results[1].reminder, null, '★ 同一句话第 2 次不许再提');
+        assert.equal(results[2].reminder, null, '★ 同一句话第 3 次也不许再提');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t115：次数闸只关「提不提醒」—— 判定与升级一个字不动（到上限后仍记 queued）', () => {
+    const dir = makeStateDir();
+    const collector = createActivityCollector({ now: () => 9000 });
+    const store = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 9000 });
+    try {
+        const quotes = ['第一件事', '第二件事', '第三件事', '第四件事'];
+        let fourth = null;
+        for (let turn = 1; turn <= quotes.length; turn += 1) {
+            collector.onPreStep({ sessionId: 's-judge', turn, decision: { messages: [{ role: 'user', content: quotes[turn - 1] }] } });
+            const ended = collector.onTurnStopping({ sessionId: 's-judge', turn: { id: String(turn) } });
+            const settled = store.settleTurn({
+                sessionId: ended.sessionId,
+                turnNo: ended.turn.turnNo,
+                quotes: collector.takeTurnQuotes(ended.sessionId),
+                activity: ended.turn,
+                ledgerDelta: null,
+                pendingQuestions: [],
+            });
+            if (turn === 4) fourth = settled;
+        }
+        // ④ 第 4 轮：不提醒，但那条消息**照样登记并判成 received**（判定没被影响）。
+        assert.equal(fourth.reminder, null, '到上限后不提醒');
+        assert.deepEqual(fourth.handled, [], '没人干活 ⇒ 没有 handled（判定照旧）');
+        assert.deepEqual(fourth.noAction, [], '不是纯应答 ⇒ 没有 no_action（判定照旧）');
+        const fourthRecord = store.listRecords('s-judge').find((record) => record.quote === '第四件事');
+        assert.ok(fourthRecord, '第 4 条消息照样被登记（没有被次数闸吞掉）');
+        assert.equal(fourthRecord.state, 'received', '它的状态仍然是「还欠着」');
+        // ⑤ 再走一轮（第 5 轮）：第 1 条消息（提醒于第 1 轮）已满 3 轮 ⇒ 照旧升级成 queued。
+        collector.onPreStep({ sessionId: 's-judge', turn: 5, decision: { messages: [{ role: 'user', content: '第五件事' }] } });
+        const ended5 = collector.onTurnStopping({ sessionId: 's-judge', turn: { id: '5' } });
+        const fifth = store.settleTurn({
+            sessionId: ended5.sessionId,
+            turnNo: ended5.turn.turnNo,
+            quotes: collector.takeTurnQuotes(ended5.sessionId),
+            activity: ended5.turn,
+            ledgerDelta: null,
+            pendingQuestions: [],
+        });
+        assert.equal(fifth.reminder, null, '到上限后仍然不提醒');
+        assert.ok(
+            fifth.escalated.some((record) => record.state === 'queued'),
+            '★ 超时升级照旧（次数闸不许把升级也关掉）',
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t115②：次数按**会话**记，重启后不重置（新实例读同一 stateDir 仍然不再提）', async () => {
+    const dir = makeStateDir();
+    const empty = { tools: [], bodyFingerprint: '', bodyInjected: false, bodyNoAction: false };
+    const quotes = ['第一件事请做A', '第二件事请做B', '第三件事请做C', '第四件事请做D'];
+    try {
+        const first = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 1700000000000 });
+        const said = [];
+        for (let i = 0; i < quotes.length; i += 1) {
+            const settled = first.settleTurn({
+                sessionId: 's-restart',
+                turnNo: i + 1,
+                at: 1700000000000 + (i + 1) * 1000,
+                quotes: [{ quote: quotes[i] }],
+                activity: empty,
+                ledgerDelta: null,
+                pendingQuestions: [],
+            });
+            said.push(settled.reminder !== null);
+        }
+        assert.deepEqual(said, [true, true, true, false], '★ 前 3 次提、第 4 次不提');
+        // ★ 消息状态是异步落盘的：换实例之前必须先 flush，否则读到的是空文件（t87 的口径）。
+        await first.flushMessages();
+
+        const second = createMessageStateStore({ stateDir: dir, logger: quiet, now: () => 1700000000000 + 60000 });
+        const afterRestart = second.settleTurn({
+            sessionId: 's-restart',
+            turnNo: 11,
+            at: 1700000000000 + 61000,
+            quotes: [{ quote: '重启之后又说的一件事' }],
+            activity: empty,
+            ledgerDelta: null,
+            pendingQuestions: [],
+        });
+        assert.equal(afterRestart.reminder, null, '★ 重启不许把 3 次额度重置掉');
+        await second.flushMessages();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

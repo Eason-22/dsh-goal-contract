@@ -19,20 +19,48 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.join(here, '..', 'src');
 
-/** 已下线、对外不再存在的工具名。新增下线时把名字加到这里。 */
+/**
+ * ★★★ 2026-12-10 用户拍板（t118）后的口径：
+ *   **已下线的工具名不许回来** —— 但「已下线」这张表**逐条点名**，
+ *   不再是「所有带 goal_ 的老名字一律禁」。
+ *
+ * ★ 为什么要改：新名字里有三个（`goal_lifecycle` / `goal_note` / `goal_ask`）
+ *   本来就是 0.4.x 用过的名字，用户明确点头**复用**它们；
+ *   如果继续按「老名字一律禁」扫，现行代码会被自己的守卫判违规。
+ *   ★ 这**不是放松**：本条的**语义没变**（已下线的不许回到活代码里），
+ *     只是把「已下线」从「一锅端的老名字」改成**逐条点名的名单**，
+ *     并且白名单那侧由 tool-registry 用例钉住「恰好 4 个」。
+ */
 const LEGACY_NAMES = Object.freeze([
+    // —— 用户拍板明确要禁的 5 个 ——
+    'goal_claim', 'goal_contract', 'goal_item', 'goal_query', 'goal_todo',
+    // —— 它们的兄弟别名 / 更早的老名字 ——
     'goal_declare', 'goal_state', 'goal_ack', 'goal_settle', 'goal_settle_queue',
-    'goal_milestone', 'goal_owe', 'goal_debts', 'goal_amend', 'goal_route',
-    'goal_history', 'goal_complete', 'goal_acknowledge', 'goal_remind',
+    'goal_owe', 'goal_debts', 'goal_amend', 'goal_route', 'goal_history',
+    'goal_complete', 'goal_acknowledge', 'goal_remind', 'goal_round', 'goal_accept',
+    'goal_status', 'goal_contract_claim',
 ]);
 
-/** 这一行是不是注释（行注释 / 块注释续行 / 块开头）。 */
+/** 这一行是不是注释（行注释 / 块注释续行 / 块开头 / JSDoc 里 `- xxx` 这种条目）。 */
 function isCommentLine(line) {
     const t = line.trim();
-    return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*');
+    return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*') || t.startsWith('- ');
 }
 
-test('★★★ 守卫：src 的活代码里不出现已下线工具名（注释不算）', () => {
+/**
+ * 明确规定**允许在活代码里出现**的旧名位置（逐条写明理由，不是放行一片）。
+ *
+ * ★ 为什么需要它们：这两处不是「还在提供老工具」，而是**为了兼容老账本/老注入标记**
+ *   不得已把旧名当**数据**留着 —— 它们不注册工具、也不对模型暴露。
+ */
+const LEGACY_NAME_EXEMPTIONS = Object.freeze([
+    // 老账本里「只读工具」的兼容集合：读旧记录时要认得这个老名字（不注册、不暴露）。
+    'const LEGACY_READ_ONLY_GOAL_TOOLS',
+    // 注入标记的字面前缀（宿主注入过的文本原样保留，对账时能一眼对上）。
+    "'<goal_round',",
+]);
+
+test('★★★ t118：已下线工具名（goal_claim / goal_query / goal_todo / goal_contract / goal_item 等）不许回到 src 活代码里（注释不算）', () => {
     const hits = [];
     for (const name of fs.readdirSync(srcDir)) {
         if (!name.endsWith('.js')) continue;
@@ -40,6 +68,8 @@ test('★★★ 守卫：src 的活代码里不出现已下线工具名（注释
         const lines = fs.readFileSync(file, 'utf8').split('\n');
         lines.forEach((line, i) => {
             if (isCommentLine(line)) return;
+            const exempted = LEGACY_NAME_EXEMPTIONS.some((one) => line.includes(one));
+            if (exempted) return;
             for (const legacy of LEGACY_NAMES) {
                 if (line.includes(legacy)) hits.push('src/' + name + ':' + (i + 1) + ' → ' + legacy);
             }

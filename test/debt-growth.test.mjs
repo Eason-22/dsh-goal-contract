@@ -127,35 +127,43 @@ test('★★ 干活写的临时文件删掉后 → 自动清账，未清数回�
 });
 
 // ── ③ 反证：真承诺 / 真临时文件仍然记账 ──────────────────────────────────
-test('★★ 反证：真承诺仍然被抓出来 → 欠账 +1（不许为了不增长把记账关掉）', async () => {
+test('★★ 反证：真承诺仍然被抓出来 → 未完结事项 +1（不许为了不增长把记账关掉）', async () => {
+  // ★★ v5（0.5.0）/ O2：**承诺 / 临时物捕获只写 note，不再同时落欠账**（施工总纲 §3.2）。
+  //   所以「记账」这件事现在落在**未完结事项那一册**（`note`）上，而不是欠账那一册（`debts`）——
+  //   断言要盯的那件事没变：**真承诺仍然会被记下来**（不许为了「不增长」把记账关掉）。
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     downgradeApproved: async () => true, ledger });
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const owe = defs.find((def) => def.name === 'goal_todo');
+  const note = defs.find((def) => def.name === 'goal_note');
 
   const declared = await declare.execute({ action: 'declare',
     objective: '把欠账增长压住',
     acceptance: ['干活不涨欠账'],
   }, EXEC);
   assert.equal(declared.ok, true, `声明契约必须成功（实际：${declared.message}）`);
-  const before = openOf(await ledger.history(GOAL));
+  const before = (await note.execute({ action: 'list', status: 'open' }, EXEC)).openCount;
 
   const promised = detectPromises('我明天把这份清单发你，别担心。');
   assert.ok(promised.length >= 1, `★★ 真承诺必须抓出来（实际：${promised.join(' / ')}）`);
   for (const sentence of promised) {
-    const added = await owe.execute({ action: 'owe',
-      type: 'promise',
-      content: sentence,
-      evidence: `原话：「${sentence}」`,
+    // ★ note 的字段是 text / cue / source（v5 没有 type / content / evidence 那三个键）。
+    //   cue 至少给一个线索（不给就永远召不回来 = 白记，工具会直接拒）。
+    const added = await note.execute({ action: 'add',
+      text: sentence,
+      cue: { keywords: ['清单'] },
+      source: 'model-promise',
     }, EXEC);
     assert.equal(added.ok, true, `记承诺必须成功（实际：${added.message}）`);
   }
 
-  const after = reduceDebts(await ledger.history(GOAL)).filter((debt) => debt.status !== 'done');
-  assert.equal(after.length, before.length + promised.length,
-    '★★ 真承诺仍然让欠账变多（不能为了不增长把所有记账关掉）');
-  assert.deepEqual(newDebtIds(before, after).length, promised.length, '★ 差集口径也认同这确实是增长');
+  const after = (await note.execute({ action: 'list', status: 'open' }, EXEC)).openCount;
+  assert.equal(after, before + promised.length,
+    '★★ 真承诺仍然让未完结事项变多（不能为了不增长把所有记账关掉）');
+  // ★ 欠账那一册**不再**因为承诺而增长（O2：承诺只写 note，不同时落欠账）。
+  const debtAfter = reduceDebts(await ledger.history(GOAL)).filter((debt) => debt.status !== 'done');
+  assert.equal(debtAfter.length, 0,
+    '★★ 承诺只写 note，不再同时落欠账（同一件事不许记两册）');
 });
 
 test('★★ 反证：确实还在的临时文件仍然记账（清理只对「已消失」生效）', () => {

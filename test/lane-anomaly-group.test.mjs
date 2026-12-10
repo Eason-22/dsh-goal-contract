@@ -277,8 +277,15 @@ test('★ 异常提醒分组 ④ 异常提醒每条后面带一句「纯提醒 /
 });
 
 test('★ 异常提醒分组 ⑤ 零定位：`position:` 仍只有那一处（2026-11-06 的 sticky 页签栏）', () => {
-    // ★ 等价于 `grep -c "position:" src/client.js`（grep -c 数的是**匹配的行数**）。
-    const positionLines = SOURCE.split(/\r?\n/).filter((line) => line.includes('position:'));
+    // ★★ t43（用户拍板选①「真浮窗」）：**受控豁免** —— 只放行「面板浮层」那一段
+    //   （src/client.js 的 PANEL-OVERLAY:BEGIN … END），其余部分一个定位都不许有。
+    const overlayBegin = SOURCE.indexOf('/* PANEL-OVERLAY:BEGIN */');
+    const overlayEnd = SOURCE.indexOf('/* PANEL-OVERLAY:END */');
+    assert.ok(overlayBegin >= 0 && overlayEnd > overlayBegin, '★ 浮层那一段要有 BEGIN/END 标记');
+    const outsideOverlay = SOURCE.slice(0, overlayBegin) + SOURCE.slice(overlayEnd);
+    // ★ 等价于 `grep -c "position:" src/client.js`（grep -c 数的是**匹配的行数**）——
+    //   但**浮层那一段不计入**（受控豁免：那一段就是浮窗，允许定位）。
+    const positionLines = outsideOverlay.split(/\r?\n/).filter((line) => line.includes('position:'));
     assert.equal(positionLines.length, 1,
         `★ src/client.js 里 position: 仍必须**只有一处**（现在 ${positionLines.length} 处）——`
         + '本仓硬约束：滚动靠 overflow，不许新增 fixed/absolute/sticky');

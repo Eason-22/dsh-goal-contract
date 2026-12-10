@@ -10,12 +10,17 @@ import { apply } from '../src/index.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * 契约第⑥条的**行为实测**（2026-11-07 验收员点名要的）：
- *   「未实测队列未清空时真的反复提醒、清空后停止」
+ * 欠账汇总的**行为实测**（2026-12-10 / v5 P3-3 改口径）。
  *
- * ★ 为什么必须是端到端：单测只能证明「指纹怎么算」，证明不了
- *   「真的在 pre-step 里反复注入、清掉之后真的停」。用户拍板方案 C：
- *   同一欠账**连续 3 轮没清**就再提醒一次（不是每轮都吵，也不是只提醒一次）。
+ * ★★ v5（0.5.0）/ P3-3：欠账汇总**不再每轮注入**了 ——
+ *   施工总纲 §5.1 #15「欠账汇总」⇒ **并入收尾清单**（一次，≤300 字）。
+ *   ⇒ 本文件原来守的那条「目标做完那一刻汇总一次」已经不成立：
+ *      **任何一轮都不许再把欠账贴进上下文**；欠账只在收尾清单里给一次。
+ *
+ * ★ 仍然保留的实测（防止有人把它接回去）：
+ *   ① 目标没做完 ⇒ 7 轮都不提醒；
+ *   ② 目标做完了 ⇒ 依然**不提醒**（只在收尾清单里给一次）；
+ *   ③ 源码级：每轮注入通道里的 debtText 恒为空 + 收尾清单那条路才带欠账。
  */
 
 function makeCtx() {
@@ -40,7 +45,7 @@ function userDecision() {
     return { messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] }] };
 }
 
-test('★ ⑥ 行为实测：欠账提醒只在「目标全部里程碑完成」那一刻汇总一次（同会话不再重复）', async () => {
+test('★ ⑥ 行为实测：欠账**任何时候都不再每轮注入**（v5 P3-3：并入收尾清单，一次）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-remind-'));
     try {
         const { ctx, handlers } = makeCtx();
@@ -60,8 +65,7 @@ test('★ ⑥ 行为实测：欠账提醒只在「目标全部里程碑完成」
         const seed = await service.debts.list(sessionId);
         assert.equal(seed.length, 1, '欠账要真的进队列');
 
-        // ★ 2026-11-26 用户决策：欠账提醒**只在「目标全部里程碑完成」那一刻**汇总一次
-        //   （以前是「有未清欠账就每 3 轮反复提醒」）→ 这里先立一个**还没做完**的契约。
+        // 立一份契约（目标做没做完都要看）。
         await service.ledger.append({
             kind: 'declare', goalId: sessionId, revision: 1, at: Date.now(), reason: '立契约',
             to: {
@@ -71,8 +75,7 @@ test('★ ⑥ 行为实测：欠账提醒只在「目标全部里程碑完成」
             },
         });
 
-        // ★ 只认「欠账简报」——不能用「有没有注入」当判据，
-        //   因为契约对账提醒(contractCheckTip)每轮都在，会把它盖掉。
+        // ★ 只认「欠账原文」——不能用「有没有注入」当判据（状态行也会注入）。
         const sawDebt = (out) => {
             const extra = Array.isArray(out?.messages) ? out.messages.slice(1) : [];
             const text = extra.map((m) => (Array.isArray(m?.content) ? m.content : [])
@@ -92,7 +95,7 @@ test('★ ⑥ 行为实测：欠账提醒只在「目标全部里程碑完成」
             '目标没做完 → 7 轮都不该提醒',
         );
 
-        // ★ 目标做完了（里程碑勾上）→ 下一轮才**汇总一次**，之后不再重复。
+        // ★ 目标做完了（里程碑勾上）→ 依然**不提醒**（欠账只在收尾清单里给一次）。
         await service.ledger.append({
             kind: 'accept', goalId: sessionId, revision: 1, at: Date.now(), reason: '验收第 1 条做完了',
             accept: { index: 0, checked: true, text: '第 1 条验收', milestone: 'm1' },
@@ -102,17 +105,17 @@ test('★ ⑥ 行为实测：欠账提醒只在「目标全部里程碑完成」
             const out = await pre(prePayload(sessionId, turn), async () => userDecision());
             after.push(sawDebt(out));
         }
-        assert.equal(after[0], true, '目标做完那一刻：汇总一次');
-        assert.deepEqual(after.slice(1), [false, false, false, false], '同会话不再重复');
+        assert.deepEqual(
+            after,
+            [false, false, false, false, false],
+            '★★ 欠账任何时候都不许再每轮注入（并入收尾清单）',
+        );
 
-        // ★ 「没有可提醒的事就不注入」用**源码逻辑**证明。
-        //   依据：pre-step 里 `pending = openDebts(await debts.list(sessionId))`，
-        //   `debtText = pending.length === 0 ? '' : buildDebtBriefing(pending)`，
-        //   而「四样都没有 → 直接 return」—— 队列空了就不会再注入欠账简报。
+        // ★ 口径（源码级）：每轮注入通道里的 debtText 恒为空；
+        //   带欠账的那条路是**收尾清单**（closing-list）。
         const idxSrc = fs.readFileSync(path.join(ROOT, 'src/index.js'), 'utf8');
-        assert.match(idxSrc, /openDebts\(await debts\.list/, '★ 注入只取 open 的欠账');
-        assert.match(idxSrc, /pending\.length === 0 \? '' : buildDebtBriefing/, '★ 队列空就不拼简报');
-        assert.match(idxSrc, /if \(toolBrief === '' && debtText === ''/, '★ 全空直接 return，不注入');
+        assert.match(idxSrc, /const debtText = ''/, '★ 欠账不进每轮注入通道（并入收尾清单）');
+        assert.match(idxSrc, /buildClosingList\(\{/, '★ 收尾清单那条路才带欠账');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -39,7 +39,7 @@ const definitions = buildGoalToolDefinitions({
     ledger: createLedger(memoryLedgerPort()),
 });
 
-const acceptDef = definitions.find((d) => d.name === 'goal_item');
+const acceptDef = definitions.find((d) => d.name === 'goal_milestone');
 assert.ok(acceptDef, '★ 工具表里必须有 goal_item（第十四周：accept 已并进来）');
 
 /** 模板所在处：evidence 参数的 schema description。 */

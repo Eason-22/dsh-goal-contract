@@ -206,10 +206,17 @@ test('★ ④ 「目标契约」整块删掉了（渲染结果里没有那四个
     assert.ok(nodes.some((one) => one.props?.['data-role'] === 'acceptance-list'), '★ 里程碑列表还在');
 });
 
-test('★ ⑤ 零定位守卫：grep -c "position:" 仍然是 1', () => {
+test('★ ⑤ 零定位守卫：浮层之外，position: 仍然只有 1 处', () => {
     const source = fs.readFileSync(path.join(REPO, 'src', 'client.js'), 'utf8');
-    const hits = source.split('position:').length - 1;
-    assert.equal(hits, 1, '★ 客户端里只允许那一处 sticky 页签栏的定位');
+    // ★★ t43（用户拍板选①「真浮窗」）：**受控豁免** —— 只放行「面板浮层」那一段。
+    //   把 PANEL-OVERLAY:BEGIN … END 之间抠掉之后，剩下的必须仍然只有 1 处
+    //   （那一处是 sticky 页签栏，历史遗留、本次不动）。
+    const begin = source.indexOf('/* PANEL-OVERLAY:BEGIN */');
+    const end = source.indexOf('/* PANEL-OVERLAY:END */');
+    assert.ok(begin >= 0 && end > begin, '★ 浮层那一段要有 BEGIN/END 标记');
+    const outside = source.slice(0, begin) + source.slice(end);
+    const hits = outside.split('position:').length - 1;
+    assert.equal(hits, 1, '★ 浮层之外，客户端里只允许那一处 sticky 页签栏的定位');
 });
 
 test('★ ⑧ amend 之后完成状态不丢（快照的 done 被冲掉也不许丢勾）', () => {

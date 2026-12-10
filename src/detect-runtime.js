@@ -132,7 +132,8 @@
  *     否则审计分不出「这一回合到底是谁在提醒」（总纲 §9 影子模式差异清单靠它）。
  *   ★ 写失败只 `warn` 一句，**不抛**、不影响本回合的判定结果。
  *   ★★ **写入时序（t84 F4，离线对齐用）**：审计行在 `agent/turn-stopping` 里
- *     **同步追加**（`appendFileSync` —— 不排队、不批量），行的 `at` = **回合结束时刻**
+ *     **当回合追加**（走唯一写入口 `appendBoundedLine` —— 异步、不排队、不批量），
+ *     行的 `at` = **回合结束时刻**
  *     ⇒ 离线对齐**按 `at`**（不按文件末尾）；接线层保证账本读**有上限**，
  *     审计不会被「账本已写、审计长期缺失」的窗口拖住。
  *
@@ -471,6 +472,43 @@ export async function withSentinelTimeout(promise, ms, fallback = null) {
 // ════════════════════════════════════════════════════════════════════════════
 
 /**
+ * ★★★ t76〈诊断日志封顶〉：`state-route.js`（审计日志的唯一写入口）懒加载用的模块 promise。
+ *
+ * ★ 为什么是**动态** import：`state-route.js` 反过来 import 本文件（读模式常量），
+ *   静态 import 会成环 ⇒ 环一旦成，`state-route.js` 顶层读本文件的常量当场炸（TDZ）。
+ *   动态 import 不进静态依赖图 ⇒ 运行期加载时两个模块都已就绪。
+ *
+ * @type {Promise<any>|null}
+ */
+let boundedAuditModulePromise = null;
+
+/**
+ * 生产路径的写入口加载器（固定同一个函数 —— 缓存按它分格）。
+ * @returns {Promise<any>} state-route.js 的模块。
+ */
+const defaultAuditModuleLoader = () => import('./state-route.js');
+
+/**
+ * 加载写入口模块（**缓存为空才加载**；落定后清掉 ⇒ 失败的那次不会被缓存住）。
+ *
+ * ★ 与 `src/idle-guard.js` 的 `loadLogModuleOnce` **同一口径**（t96）：
+ *   注入路径与生产路径都从这里走 ⇒ 「加载器被调用了 N 次」那条断言才是**真断言**。
+ *
+ * @param {() => Promise<any>} loader 加载器。
+ * @returns {Promise<any>} 模块 promise。
+ */
+function loadAuditModuleOnce(loader) {
+    if (boundedAuditModulePromise !== null) return boundedAuditModulePromise;
+    const promise = loader();
+    boundedAuditModulePromise = promise;
+    void promise.then(
+        () => { if (boundedAuditModulePromise === promise) boundedAuditModulePromise = null; },
+        () => { if (boundedAuditModulePromise === promise) boundedAuditModulePromise = null; },
+    );
+    return promise;
+}
+
+/**
  * 造一个检测运行层。
  *
  * @param {{
@@ -504,6 +542,7 @@ export function createDetectRuntime({
     ownTasks = null,
     teamTasks = null,
     teamCalls = null,
+    logModuleLoader = null,
 } = {}) {
     const clock = typeof now === 'function' ? now : Date.now;
     const log = logger && typeof logger === 'object' ? logger : console;
@@ -516,9 +555,39 @@ export function createDetectRuntime({
     const collector = createActivityCollector({ maxTurns, now: clock });
     const store = createMessageStateStore({ stateDir: rootDir, logger: log, now: clock });
 
+    /**
+     * 最近一次审计写的**落地 promise**（t76〈诊断日志封顶〉的显式 flush 暴露点用）。
+     *
+     * ★ 为什么要有：审计走唯一写入口 `appendBoundedLine`（**异步**）——
+     *   「这一行被接受」不代表「已经落盘」。谁要「写完立刻读同一个文件」，
+     *   必须先 `await runtime.flushAudit()`（见运行层公开的那个方法）。
+     *
+     * @type {Promise<void>}
+     */
+    let pendingAuditWrite = Promise.resolve();
+
+    /**
+     * 审计写失败**只报第一次**的闸（t91 F1）。
+     *
+     * ★ 为什么要有：一回合要写**两行**审计（message + idle）⇒
+     *   不加闸的话「写不进去」时**每回合刷 2 条 warn**（实测：第一回合 2 条、第二回合又 2 条）。
+     * ★ 口径与 `src/idle-guard.js` 的 `boundedLogModuleWarned` **完全一致**：
+     *   只报第一次；**写成功一次就复位**（下次再坏可以再报一句）。
+     * ★★ 为什么与 idle-guard 那边**刻意不同**（那边「写不进去」不 warn）：
+     *   这边是**正式审计**（一回合两行）⇒ 写不进去要留一句痕迹；
+     *   那边是**每回合都写的旁路诊断** ⇒ 每回合 warn 就是刷屏。
+     *   但「写入口模块不可用 ⇒ 只报第一次 + 成功后复位」这条口径两边一致。
+     * ★★ **作用域：实例级**（每个运行层一份）—— 与 idle-guard 的**模块级**闸（全进程一份）
+     *   刻意不同（t96 写清，别让人以为两边一样）：
+     *   · idle-guard 的诊断写入口是**模块级函数**（没有实例概念）⇒ 闸只能挂在模块上；
+     *   · 这边的审计属于**运行层实例**（每个 stateDir 一份）⇒ 闸挂在实例上，
+     *     **多会话/多实例时每个实例各报一次**（各自的听众与生命周期不同）。
+     * @type {boolean}
+     */
+    let auditWriteWarned = false;
+
     /** @type {Map<string, object>} sessionId → idle-v2 的判定状态。 */
-    const idleStates = new Map();
-    /** @type {Map<string, object>} sessionId → 老节奏（decideIdleAction）的策略状态。 */
+    const idleStates = new Map();    /** @type {Map<string, object>} sessionId → 老节奏（decideIdleAction）的策略状态。 */
     const policyStates = new Map();
     /** @type {Map<string, {source: string, turnId: string, at: number}>} 注入门：会话 → 本回合的注入归属。 */
     const injectOwners = new Map();
@@ -558,18 +627,58 @@ export function createDetectRuntime({
     }
 
     /**
-     * 写一行审计（**写失败只 warn**）。
+     * 写一行审计（**写失败只 warn**、绝不抛、绝不影响本回合的判定）。
+     *
+     * ★★★ t76〈诊断日志封顶〉：改走 `src/state-route.js` 的**唯一写入口** `appendBoundedLine`
+     *   （异步追加 + 单文件 10MB × 保留 3 份轮转）—— 以前是**无上限**的同步追加，
+     *   每回合两行，真机上跑几天就能把磁盘写满（实测百 MB 级）。
+     *   ★ 为什么用**动态** import：`state-route.js` 反过来 import 本文件（读模式常量），
+     *     静态 import 会成环 ⇒ 环一旦成，`state-route.js` 顶层读本文件的常量当场炸（TDZ）。
+     *     动态 import 不进静态依赖图 ⇒ 运行期加载时两个模块都已就绪。
+     *   ★ 写失败只 warn 一句（不抛、不连累这一轮）—— 口径与 `src/idle-guard.js` 一致：
+     *     「不许一边警告一边静默」。
      *
      * @param {object} line 审计行（字段齐全由调用方保证）。
-     * @returns {boolean} 是否写成功。
+     * @returns {boolean} 这一行有没有被接受（落盘是异步的）。
      */
     function appendAudit(line) {
         try {
+            const text = JSON.stringify(line);
+            // ★ 目录建不出来 ⇒ 跟从前一个口径：warn 一句、不写、不影响本回合的判定。
+            //   （写入口自己也会建目录；这里先建一次，是为了把「建不出来」这件事
+            //     **当场**看见并 warn —— 异步写入口把写失败吞掉了，调用方看不到。）
             fs.mkdirSync(sentinelDir, { recursive: true });
-            fs.appendFileSync(auditFile, JSON.stringify(line) + '\n', 'utf8');
+            // ★★★ t96：注入路径与生产路径**同一个口径**（缓存为空才加载）——
+            //   这样「加载器被调用了 N 次」才是**真断言**（t92 复审的覆盖缺口就是这条）。
+            const loader = typeof logModuleLoader === 'function' ? logModuleLoader : defaultAuditModuleLoader;
+            const loading = loadAuditModuleOnce(loader);
+            // ★★★ t76〈诊断日志封顶〉：**显式 flush 暴露点** —— 记住「这一行什么时候真正落盘」。
+            //   「这一行被接受」≠「已经落盘」；凡是「写完马上读同一个文件」的地方
+            //   （接线层 / 面板 / 离线回放 / 测试）都要先 await `flushAudit()`。
+            pendingAuditWrite = loading
+                .then(async (mod) => {
+                    mod.appendBoundedLine(auditFile, text);
+                    // ★ 等它落盘：审计行要在这一轮收尾后尽快在盘上（离线按 `at` 对齐）。
+                    await mod.flushBoundedAppends();
+                    // ★ 写成功 ⇒ 复位（下次再坏可以再报一句 —— 别一直哑巴）。
+                    auditWriteWarned = false;
+                })
+                .catch((err) => {
+                    // ★★ t91 F1：写失败**只报第一次**（一回合写两行审计 ⇒ 不加闸每回合刷 2 条）。
+                    //   口径与 `src/idle-guard.js` 的 `boundedLogModuleWarned` 一致。
+                    if (auditWriteWarned) return;
+                    auditWriteWarned = true;
+                    // ★ 写失败只 warn 一句（**不抛、不影响本回合的判定**）——
+                    //   原来的同步写也是这个口径：审计写不进去只留一句 warn。
+                    warn('审计写失败（不抛、不影响判定）：' + String(err?.message ?? err));
+                });
             return true;
         } catch (err) {
-            warn('审计写失败（不抛、不影响判定）：' + String(err?.message ?? err));
+            // ★★ 同一个闸：目录建不出来（写不进去）也只报第一次。
+            if (!auditWriteWarned) {
+                auditWriteWarned = true;
+                warn('审计写失败（不抛、不影响判定）：' + String(err?.message ?? err));
+            }
             return false;
         }
     }
@@ -1059,6 +1168,26 @@ export function createDetectRuntime({
         /** @returns {string} 审计文件绝对路径。 */
         auditPath() {
             return auditFile;
+        },
+
+        /**
+         * **显式 flush 暴露点**：等审计行真正落盘。
+         *
+         * ★★★ t76〈诊断日志封顶〉：审计改成**异步**写（唯一写入口 `appendBoundedLine` ——
+         *   异步追加 + 单文件 10MB × 保留 3 份轮转）。
+         *   ⇒ 「这一行被接受」**不等于**「已经落盘」；凡是「写完马上读同一个文件」
+         *   的地方（接线层收尾、面板看「审计在不在」、离线回放、测试），
+         *   都必须先 `await runtime.flushAudit()`，否则读到的是 0 行。
+         *   ★ 写失败静默（审计不许连累判定）。
+         *
+         * @returns {Promise<void>}
+         */
+        async flushAudit() {
+            try {
+                await pendingAuditWrite;
+            } catch {
+                // 写失败静默（审计不许连累判定）。
+            }
         },
 
         /**

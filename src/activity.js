@@ -136,8 +136,8 @@ export const TEAM_NON_DISPATCH_SUFFIXES = Object.freeze([
 /**
  * 「提问类」工具名（**精确匹配，小写**）—— 判「反问并挂起」。
  *
- * ★ 口径：施工总纲 §7.2「本回合调用 goal_ask 或等价提问，且问题进待答清单」。
- *   `goal_ask` 是本仓自己的工具；`ask_user_question` 是宿主的原生提问卡片；
+ * ★ 口径：施工总纲 §7.2「本回合调用 ask 或等价提问，且问题进待答清单」。
+ *   `ask` 是本仓自己的工具；`ask_user_question` 是宿主的原生提问卡片；
  *   `intake_ask` 是需求质询插件的提问入口。
  *
  * @type {readonly string[]}

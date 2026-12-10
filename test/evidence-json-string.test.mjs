@@ -57,7 +57,7 @@ async function session(sessionId) {
 }
 
 /** 调 goal_accept。 */
-const accept = (defs, args, exec) => toolOf(defs, 'goal_item').execute({ action: 'accept', ...args }, exec);
+const accept = (defs, args, exec) => toolOf(defs, 'goal_milestone').execute({ action: 'accept', ...args }, exec);
 
 /** 账本里「已勾选」的记录数（有没有真记账的硬指标）。 */
 const acceptedCount = async (ledger, sessionId) => (await ledger.history(sessionId))

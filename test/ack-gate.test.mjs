@@ -38,6 +38,40 @@ import {
   memoryLedgerPort,
 } from '../src/ledger.js';
 import { apply, userTurnMark } from '../src/index.js';
+// ★★★ t143（同 t141 的根因）：ackgate 采样走**异步**封顶写入口（`appendDiagnosticLine`
+//   → `appendBoundedLine`：只承诺「被接受」，**不承诺已落盘**）⇒ 写完就读会偶发读到空文件。
+//   读前必须 `await flushBoundedAppends()`（见 t143WaitFileContains）。
+import { flushBoundedAppends } from '../src/state-route.js';
+
+/**
+ * ★★★ t143：读诊断文件前**先等异步写盘落盘**（原来写完就 `readFileSync`，偶发读早一步）。
+ *
+ * ★ 做法（与 t141 同一套，不 sleep）：**每轮先 flush 再读**，读到 marker 就返回；
+ *   写盘链排在更晚的微任务时用 `setImmediate` 让一拍再 flush（有界 50 轮）。
+ *   轮询用尽返回**最后读到的真实内容** —— 由调用方的原断言去判，真回归照样红。
+ *
+ * @param {string} file 目标文件（绝对路径）。
+ * @param {string} marker 等它出现的那段原文。
+ * @returns {Promise<string>} 文件全文（没等到就返回最后一次读到的内容）。
+ */
+async function t143WaitFileContains(file, marker) {
+  const readOnce = () => {
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch {
+      // 文件还没建出来 = 还没落盘，继续等（真没写的话调用方的断言会红）。
+      return '';
+    }
+  };
+  for (let round = 0; round < 50; round += 1) {
+    await flushBoundedAppends();
+    const text = readOnce();
+    if (text.includes(marker)) return text;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await flushBoundedAppends();
+  return readOnce();
+}
 import * as toolsModule from '../src/tools.js';const WORK_TOOL = 'pwsh'; // 典型的「会改状态 / 推进工作」的调用
 
 // ★★ M1-FIX3（2026-11-09 真机证据）：判「真人发话」只看 `source.kind === 'user'`。
@@ -72,10 +106,10 @@ test('★★ t2：首调**不再被拦** —— 用户发话后没对账也照�
 
 test('★★ M1 提示文案里仍给出**可照抄**的下一步', () => {
   const reminder = ackGateReminderFor(WORK_TOOL);
-  assert.match(reminder.text, /goal_claim/u, '★ 必须点名 goal_claim（它才是真机注册的对外入口）');
-  assert.match(reminder.text, /goal_claim\(\{ reason:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
+  assert.match(reminder.text, /goal/u, '★ 必须点名 goal（它才是真机注册的对外入口）');
+  assert.match(reminder.text, /goal\(\{ action:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
   const hint = ackGateNextStep();
-  assert.match(hint, /goal_claim\(\{ reason: "/u);
+  assert.match(hint, /goal\(\{ action: "/u);
   assert.match(hint, /不会再被拦/u, '★ 要讲清「对完账就放行」，否则模型会以为永远过不去');
 });
 
@@ -102,8 +136,9 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
     //   否则 goal_claim 会被自己的闸拦住 ⇒ 死锁。数量仍**精确匹配**（个数以下面的 deepEqual 为准，别在注释里写死数字）。
     // ★★★ task-A-3：再补上**合并后的对外待办入口** `goal_todo` —— 同一条理由：
     //   闸将来开开时它也必须能通行，否则 goal_todo 会被自己的闸拦住 ⇒ 死锁。
-    ['goal_claim', 'goal_contract', 'goal_item', 'goal_lifecycle', 'goal_query', 'goal_todo'],
-    '★ 对账类名单：既有对账动作，也含**自救出口**（claim / declare / 合并入口 goal_claim / goal_todo / goal_contract）',
+    // ★★★ v5（0.5.0）/ P2-1：未完结事项入口 goal_note 同样必须能通行（否则闸开开时它会把自己拦住）。
+    ['goal_ask', 'goal_lifecycle', 'goal_milestone', 'goal_note'],
+    '★ 对账类名单 = 4 个对外工具（goal / milestone / note / ask）—— 老名字一个都不许留',
   );
   // ★★★ t64：白名单里**每一个**工具都必须在真实工具注册表里存在（防幽灵工具再混进来）。
   for (const tool of ACK_GATE_PASS_TOOLS) {
@@ -118,7 +153,7 @@ test('★ M1 对账类工具本身永不拦（否则模型没法自救）', () =
 // ── ③ 只读类永不拦 ──────────────────────────────────────────────────────
 
 test('★★ M1 只读类工具永不拦（看状态是合法自救）', () => {
-  for (const tool of ['read', 'glob', 'grep', 'goal_query', 'web_search', 'session_search']) {
+  for (const tool of ['read', 'glob', 'grep', 'goal_lifecycle', 'web_search', 'session_search']) {
     assert.equal(
       judgeAckGate({ tool, spokeThisTurn: true, acked: false }),
       null,
@@ -200,18 +235,28 @@ test('★★ M1 被拦这件事真的能写进账本，并带 sessionId / 工具
 
 test('★★ M1 抗重启：重启后从账本重建「待对账 / 已对账 / 拦过一次」', () => {
   // ★ 条目形状与真账本一致：会话 id 在 goalId，工具名在 from（freezeEntry 的白名单字段）。
+  // ★★★ v5（0.5.0）/ P3-1：今天写这条留痕的是 **goal** 的 declare / amend
+  //   （老对账入口 goal_ack 已下线）⇒ 夹具用今天的名字。
   const entries = [
     { kind: 'ack-gate-armed', at: 100, goalId: 's' },
     { kind: 'ack-gate-blocked', at: 110, goalId: 's', from: WORK_TOOL },
     { kind: 'ack-gate-armed', at: 200, goalId: 's' },
-    { kind: 'ack-gate-acked', at: 210, goalId: 's', from: 'goal_ack' },
+    { kind: 'ack-gate-acked', at: 210, goalId: 's', from: 'goal_lifecycle' },
   ];
   const times = ackGateTimesFrom(entries);
   assert.equal(times.armedAt, 200, '★ 取**最近一次**用户发话');
   assert.equal(times.ackedAt, 210);
-  assert.equal(times.ackedTool, 'goal_ack');
+  assert.equal(times.ackedTool, 'goal_lifecycle');
   assert.equal(times.blockedAt, 110);
   assert.equal(times.blockedTool, WORK_TOOL);
+  // ★★ 历史账本（0.4.0 遗留）里 from 可能是老名字 goal_ack —— **读侧不挑名字，照样读得出来**；
+  //   今天已经没有工具会再写这种条目了（见「注册表里查不到」那组用例）。
+  const legacy = ackGateTimesFrom([
+    { kind: 'ack-gate-armed', at: 100, goalId: 's' },
+    { kind: 'ack-gate-acked', at: 210, goalId: 's', from: 'goal_ack' },
+  ]);
+  assert.equal(legacy.ackedAt, 210, '★ 历史条目的时间照旧读得出来');
+  assert.equal(legacy.ackedTool, 'goal_ack', '★ 历史条目里的老名字照旧原样报出来（读侧不改写历史）');
   // 用重建出来的时间线喂判定：这一轮已对账 → 不拦；对账发生在发话之前 → 仍然拦。
   assert.equal(
     ackGateWouldRemind({ tool: WORK_TOOL, spokeThisTurn: times.armedAt > 0, acked: times.ackedAt >= times.armedAt }),
@@ -281,14 +326,15 @@ test('★★ M1 死锁回归①：userTurnMark 同一弧次稳定，用户再发
   assert.equal(userTurnMark(null), '');
 });
 
-test('★★ M1 死锁回归②：arm(T1) → goal_ack(T2) → 同轮再 pre-step（不再 arm）→ 写工具(T3) 必须放行', () => {
+test('★★ M1 死锁回归②：arm(T1) → 对账(T2，今天由 goal 承担) → 同轮再 pre-step（不再 arm）→ 写工具(T3) 必须放行', () => {
   const T1 = 1_700_000_001_000;
   const T2 = 1_700_000_002_000;
   const T3 = 1_700_000_003_000;
   // 真机账本里重建出来的时间线（ackGateTimesFrom 的返回形状）。
+  // ★★★ v5（0.5.0）/ P3-1：对账语义归位到 goal 的 declare / amend（老 goal_ack 已下线）⇒ from 用今天的名字。
   const state = ackGateTimesFrom([
     { kind: 'ack-gate-armed', at: T1, goalId: 's' },
-    { kind: 'ack-gate-acked', at: T2, goalId: 's', from: 'goal_ack' },
+    { kind: 'ack-gate-acked', at: T2, goalId: 's', from: 'goal_lifecycle' },
   ]);
   // ★ 关键：同一弧次再跑 pre-step **不再 arm**，所以 armedAt 仍是 T1（不会被刷新成 T3）。
   const spokeAt = state.armedAt;
@@ -529,8 +575,10 @@ test('★★ t2（真实链路）：未对账调写工具 → 放行，无拦截
       async () => decision,
     );
     const sampleFile = path.join(dir, 'ackgate-samples.jsonl');
+    // ★★★ t143：采样是**异步**写的 —— 读前先等它真落盘（不再「写完马上读」）。
+    const samplesRaw = await t143WaitFileContains(sampleFile, 's-ackgate');
     assert.ok(fs.existsSync(sampleFile), '★★ 采样文件要落盘（诊断证据来源）');
-    const samples = fs.readFileSync(sampleFile, 'utf8').trim().split(/\r?\n/);
+    const samples = samplesRaw.trim().split(/\r?\n/);
     assert.equal(samples.length, 1, '★ 每轮最多一条采样');
     const sample = JSON.parse(samples[0]);
     assert.equal(sample.sessionId, 's-ackgate');

@@ -22,7 +22,11 @@
  */
 
 // ★★ t85（F-1）：两层验收的摊平口径**只认 rules.js 那一份**（别在这里重写一份）。
-import { acceptanceItems } from './rules.js';
+import { acceptanceItems, isAbsolutePath, CONTRACT_JUDGES } from './rules.js';
+// ★ v5（0.5.0）：判定协议这一节要读文件（kind=file 的 check）——
+//   只读、不写、不改入参。
+import fs from 'node:fs';
+import nodePath from 'node:path';
 // ★★ t23：路由抽取（目标卡抽取）的默认 provider / model —— **真相只有一份**（goal-card.js），
 //   这里只是再导出给配置层用（goal-card.js 零 import ⇒ 这里 import 它不成环）。
 //
@@ -1002,6 +1006,246 @@ export function buildReviewerUserPrompt({
     ].join('\n');
 }
 
+/* ══════════════════════════════════════════════════════════════════════════
+ * t85：验收判定的**失败面**（原因可分辨 + 原文进 reason）
+ * ══════════════════════════════════════════════════════════════════════════
+ *
+ * ★ 由来（验证者 t82 确定性复现，不是偶发）：真机那次「验收判定返回的不是
+ *   合法 JSON」把**四种完全不同的坏法**报成同一句话 ——
+ *     ① 空回复（模型什么也没回）
+ *     ② 被 token 截断（JSON 写了一半）
+ *     ③ 形状不对（回的是 JSON，但不是 {verdict:…} 这个对象）
+ *     ④ 结论词不在白名单里（{"verdict":"maybe"}）
+ *   用户拿到这一句话既没法排障，也没法判断该换模型、换提示词还是改证据；
+ *   而模型原文只进了日志前 300 字，**用户看不到**。
+ *
+ * ★ 本节做两件事：
+ *   ① 失败原因**可分辨**（四种各有独立文案 + 回归用例）；
+ *   ② 降级时把**模型原文摘录**附进 reason（用户看得见「它到底返回了什么」）。
+ */
+
+/** 验收员结论解析失败的**四种可分辨原因**。 */
+export const REVIEW_PARSE_FAILURES = Object.freeze({
+    /** 模型什么也没回（或只回了一个空围栏）。 */
+    EMPTY: 'empty',
+    /** 模型回的是 JSON，但**被 token 上限从中间切断了**。 */
+    TRUNCATED: 'truncated',
+    /** 是 JSON，但**不是 {verdict:…} 这个对象**（数组、标量、缺 verdict 字段都算）。 */
+    SHAPE: 'shape',
+    /** 对象里有 verdict，但**结论词不在白名单里**。 */
+    VERDICT: 'verdict',
+});
+
+/** 模型原文摘录进 reason 的**长度上限**（超出以省略号结尾）。 */
+export const REVIEW_RAW_EXCERPT_MAX = 240;
+
+/**
+ * 剥掉模型爱加的代码围栏（```json … ```）。
+ *
+ * ★ 围栏**没闭合**（被 token 截断）时也要剥掉开头那一行 ——
+ *   否则 `{` 根本找不到，截断会被误判成「形状不对」。
+ *
+ * @param {string} text 模型原文。
+ * @returns {string} 剥掉围栏后的正文。
+ */
+function stripJsonFence(text) {
+    let out = String(text ?? '').trim();
+    out = out.replace(/^```[a-zA-Z0-9_-]*[ \t]*\r?\n?/u, '');
+    out = out.replace(/```[ \t]*$/u, '');
+    return out.trim();
+}
+
+/**
+ * 数一数大括号有没有闭合（**截断**的兜底判据）。
+ *
+ * @param {string} text 文本。
+ * @returns {boolean} true = 还有没闭合的 `{`（多半是被截断）。
+ */
+function hasUnclosedBrace(text) {
+    let depth = 0;
+    for (const ch of String(text ?? '')) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}') depth -= 1;
+    }
+    return depth > 0;
+}
+
+/**
+ * 从模型原文里抽出「结论对象」。
+ *
+ * ★ 返回值把**坏法**分成四种（空回复 / 被截断 / 形状不对 / 结论词不在白名单），
+ *   调用方据此给出**可分辨**的原因，而不是一律「不是合法 JSON」。
+ *
+ * ★ 数组输入**必须判为无效**：`[{…}]` 这种形状，切片会把数组里的对象切出来
+ *   当成一个「看起来合法」的结论 —— 那不是模型给的结论对象。
+ *
+ * @param {string} text 模型原文。
+ * @returns {{ok: true, value: object}
+ *          |{ok: false, failure: string, detail: string}}
+ */
+function extractVerdictObject(text) {
+    const raw = String(text ?? '').trim();
+    if (raw === '') {
+        return { ok: false, failure: REVIEW_PARSE_FAILURES.EMPTY, detail: '模型没有返回任何内容' };
+    }
+    const cleaned = stripJsonFence(raw);
+    if (cleaned === '') {
+        return { ok: false, failure: REVIEW_PARSE_FAILURES.EMPTY, detail: '模型只回了代码围栏，没有任何内容' };
+    }
+
+    // ① 整段就是合法 JSON ⇒ 直接用（数组 / 标量 ⇒ 形状不对）。
+    try {
+        const whole = JSON.parse(cleaned);
+        if (Array.isArray(whole)) {
+            return {
+                ok: false,
+                failure: REVIEW_PARSE_FAILURES.SHAPE,
+                detail: '模型返回的是数组，结论必须是 {verdict:…} 这个对象',
+            };
+        }
+        if (whole === null || typeof whole !== 'object') {
+            return { ok: false, failure: REVIEW_PARSE_FAILURES.SHAPE, detail: '模型返回的不是 JSON 对象' };
+        }
+        return { ok: true, value: whole };
+    } catch {
+        // 整段不是合法 JSON ⇒ 走 ②（模型爱在 JSON 前后加话）。
+    }
+
+    // ② 从中间切出第一个对象。
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start < 0) {
+        return {
+            ok: false,
+            failure: REVIEW_PARSE_FAILURES.SHAPE,
+            detail: '模型返回的内容里没有 JSON 对象',
+        };
+    }
+    if (end <= start) {
+        return {
+            ok: false,
+            failure: REVIEW_PARSE_FAILURES.TRUNCATED,
+            detail: '模型返回的 JSON 没有闭合（缺 }）',
+        };
+    }
+    // ★ 数组里的对象**不算**结论（切片会把它伪装成一个合法对象）。
+    const before = cleaned.slice(0, start).replace(/\s+$/u, '');
+    if (before.endsWith('[')) {
+        return {
+            ok: false,
+            failure: REVIEW_PARSE_FAILURES.SHAPE,
+            detail: '模型返回的是数组里的对象，结论必须是顶层 {verdict:…} 对象',
+        };
+    }
+    const slice = cleaned.slice(start, end + 1);
+    try {
+        const value = JSON.parse(slice);
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+            return {
+                ok: false,
+                failure: REVIEW_PARSE_FAILURES.SHAPE,
+                detail: '模型返回的不是 {verdict:…} 对象',
+            };
+        }
+        return { ok: true, value };
+    } catch (error) {
+        const message = String(error?.message ?? error);
+        const truncated = /end of (?:JSON )?input/iu.test(message) || hasUnclosedBrace(cleaned);
+        return {
+            ok: false,
+            failure: truncated ? REVIEW_PARSE_FAILURES.TRUNCATED : REVIEW_PARSE_FAILURES.SHAPE,
+            detail: message,
+        };
+    }
+}
+
+/**
+ * 把模型原文压成**一行**摘录（进 reason 用 —— 让用户看得见「它到底返回了什么」）。
+ *
+ * ★ 换行与围栏必须处理：原文里一个换行就把 reason 撑成多行，围栏标记
+ *   （```json）会把 reason 变成一段噪音。
+ * ★ 长度必须有上限：**不许把整段原文无界拼进 reason**（那会撑爆账本记录）。
+ *
+ * @param {string} text 模型原文。
+ * @param {number} [limit] 最多保留多少字（超出以省略号结尾）。
+ * @returns {string} 一行摘录（空原文返回空串）。
+ */
+export function excerptModelText(text, limit = REVIEW_RAW_EXCERPT_MAX) {
+    const raw = String(text ?? '');
+    if (raw.trim() === '') return '';
+    const flat = raw
+        .replace(/```[a-zA-Z0-9_-]*/gu, ' ')
+        .replace(/\s+/gu, ' ')
+        .trim();
+    const max = Number.isFinite(Number(limit)) && Number(limit) > 0
+        ? Math.floor(Number(limit))
+        : REVIEW_RAW_EXCERPT_MAX;
+    if (flat.length <= max) return flat;
+    return `${flat.slice(0, max)}…`;
+}
+
+/**
+ * 把解析失败原因翻成人话（**四种各有独立文案**）。
+ *
+ * ★ 共同前缀「返回的不是合法 JSON」**必须留着**：src/index.js 的
+ *   classifyCriticUnreviewedReason 靠这四个字把降级判成 `invalid-output`
+ *   （那是别人的写区，不许在这里改口径 ⇒ 只能改「后半句」把它拆细）。
+ *
+ * @param {string} failure REVIEW_PARSE_FAILURES 里的一个取值。
+ * @param {string[]} allowed 这条解析器的结论词白名单（给用户看「到底该回什么」）。
+ * @returns {string} 人话原因。
+ */
+function describeParseFailure(failure, allowed = []) {
+    const list = Array.isArray(allowed) && allowed.length > 0 ? allowed.join(' / ') : '（空）';
+    if (failure === REVIEW_PARSE_FAILURES.EMPTY) {
+        return '返回的不是合法 JSON（空回复：模型什么也没回）';
+    }
+    if (failure === REVIEW_PARSE_FAILURES.TRUNCATED) {
+        return '返回的不是合法 JSON（被 token 截断：JSON 没写完）';
+    }
+    if (failure === REVIEW_PARSE_FAILURES.VERDICT) {
+        return `返回的不是合法 JSON（结论词不在白名单里，只认 ${list}）`;
+    }
+    return '返回的不是合法 JSON（形状不对：要的是 {verdict:…} 这个对象）';
+}
+
+/**
+ * 解析验收员的结论（**带失败原因**：解析不出来时说得清是哪一种坏法）。
+ *
+ * ★ 大小写口径与 rubric 解析器**统一**（`Pass` 与 `pass` 同义）——
+ *   原来 reviewer 解析器大小写敏感、rubric 解析器不敏感，两条路口径不一致。
+ *
+ * @param {string} text 模型原文。
+ * @returns {{ok: true, verdict: string, reason: string}
+ *          |{ok: false, failure: string, detail: string}}
+ */
+export function parseReviewerVerdictDetailed(text) {
+    const extracted = extractVerdictObject(text);
+    if (!extracted.ok) return extracted;
+    const value = extracted.value;
+    const rawVerdict = typeof value.verdict === 'string' ? value.verdict.trim() : '';
+    if (rawVerdict === '') {
+        return {
+            ok: false,
+            failure: REVIEW_PARSE_FAILURES.SHAPE,
+            detail: 'JSON 里没有 verdict 字段',
+        };
+    }
+    const verdict = rawVerdict.toLowerCase();
+    if (!REVIEWER_VERDICTS.includes(verdict)) {
+        return {
+            ok: false,
+            failure: REVIEW_PARSE_FAILURES.VERDICT,
+            detail: `verdict=${rawVerdict}`,
+        };
+    }
+    return {
+        ok: true,
+        verdict,
+        reason: typeof value.reason === 'string' ? value.reason.trim() : '',
+    };
+}
+
 /**
  * 解析验收员的结论（只认 pass / insufficient / needs-human —— 白名单就是 REVIEWER_VERDICTS）。
  *
@@ -1009,25 +1253,9 @@ export function buildReviewerUserPrompt({
  * @returns {{verdict: string, reason: string}|null} 解析不出来返回 null。
  */
 export function parseReviewerVerdict(text) {
-    const raw = String(text ?? '').trim();
-    if (raw === '') return null;
-    // 模型有时会包一层 ```json 围栏，先剥掉。
-    const cleaned = raw.replace(/^```(?:json)?/iu, '').replace(/```$/u, '').trim();
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
-    let parsed;
-    try {
-        parsed = JSON.parse(cleaned.slice(start, end + 1));
-    } catch {
-        return null;
-    }
-    const verdict = typeof parsed?.verdict === 'string' ? parsed.verdict.trim() : '';
-    if (!REVIEWER_VERDICTS.includes(verdict)) return null;
-    return {
-        verdict,
-        reason: typeof parsed?.reason === 'string' ? parsed.reason.trim() : '',
-    };
+    const outcome = parseReviewerVerdictDetailed(text);
+    if (!outcome.ok) return null;
+    return { verdict: outcome.verdict, reason: outcome.reason };
 }
 
 /**
@@ -1140,6 +1368,25 @@ export function executableReviewerReason(review, options = {}) {
 
 
 /**
+ * 拼降级时给用户看的 reason（**原因 + 模型原文摘录**）。
+ *
+ * ★ 为什么必须带原文：只说「返回的不是合法 JSON」时，用户**看不到模型到底返回了什么**
+ *   ⇒ 既没法排障，也没法判断是换模型、换提示词还是改证据。
+ * ★ 摘录有长度上限（excerptModelText）且压成一行 ⇒ 不会把账本记录撑爆。
+ *
+ * @param {{triedFallback?: boolean, lastFailure?: string, lastRaw?: string}} input
+ * @returns {string} 降级原因。
+ */
+function degradedReviewReason({ triedFallback = false, lastFailure = '', lastRaw = '' } = {}) {
+    const cause = String(lastFailure || '').trim() || '返回的不是合法 JSON';
+    const head = triedFallback
+        ? `验收员主路线与兜底路线都没给出有效结论（最后失败：${cause}），这份证据没有经过有效评审`
+        : `验收员${cause}，这份证据没有经过有效评审`;
+    const excerpt = excerptModelText(lastRaw);
+    return excerpt === '' ? head : `${head}；模型最后返回：${excerpt}`;
+}
+
+/**
  * 让验收员看一份证据，回答「够不够证明这条里程碑」。
  *
  * ★ 失败时的分寸（**这条最容易做错，写清楚**）：
@@ -1165,6 +1412,9 @@ export async function reviewMilestoneEvidence({
     // ★★ t35：当前会话 id（**可选**）—— opencode-go 这类 provider 缺了它会报 MissingSessionID。
     sessionId = '',
 } = {}) {
+    // ★ v5（0.5.0）：契约副本上带了 `reviewRubric` ⇒ 这一路走「**冻结 rubric**」的评审口径
+    //   （只判声明时冻结的那几条、拒绝必须带序号）。没有它 ⇒ 走 0.4.0 的老口径（一字不变）。
+    const rubricSpec = readReviewRubricSpec(contract);
     // ★ 空串 = 不带这个键（与 reasoningEffort 同一口径：别给 provider 传空串）。
     const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
     const provider = typeof config.provider === 'string' && config.provider.trim() !== ''
@@ -1222,6 +1472,8 @@ export async function reviewMilestoneEvidence({
     let parsed = null;
     let usedFallback = false;
     let lastFailure = '';
+    // ★ t85：最后一次失败的**模型原文**（降级时摘录进 reason ⇒ 用户看得见它到底返回了什么）。
+    let lastRaw = '';
     let lastRoute = routes[0];
     let triedFallback = false;
     for (let routeIndex = 0; routeIndex < routes.length && !parsed && !budgetHit; routeIndex += 1) {
@@ -1255,19 +1507,26 @@ export async function reviewMilestoneEvidence({
                     ...(route.reasoningEffort === '' ? {} : { reasoningEffort: route.reasoningEffort }),
                     // ★★ t35：会话 id —— **只有非空才带**（严格校验的 provider 才需要它）。
                     ...(sid === '' ? {} : { sessionId: sid }),
-                    system: buildReviewerSystemPrompt(contract),
+                    system: rubricSpec ? RUBRIC_REVIEW_SYSTEM : buildReviewerSystemPrompt(contract),
                     messages: [{
                         role: 'user',
                         content: [{
                             type: 'text',
-                            text: buildReviewerUserPrompt({
-                                milestone,
-                                acceptanceTitle,
-                                contract,
-                                evidence,
-                                exitCode,
-                                output,
-                            }),
+                            text: rubricSpec
+                                ? buildRubricReviewPrompt({
+                                    claim: rubricSpec.claim,
+                                    rubric: rubricSpec.rubric,
+                                    checkSummary: evidence,
+                                    output,
+                                })
+                                : buildReviewerUserPrompt({
+                                    milestone,
+                                    acceptanceTitle,
+                                    contract,
+                                    evidence,
+                                    exitCode,
+                                    output,
+                                }),
                         }],
                     }],
                     temperature: 0,
@@ -1278,23 +1537,37 @@ export async function reviewMilestoneEvidence({
                 const collected = await collectStream(stream);
                 if (collected.error) {
                     lastFailure = `调用失败：${collected.error}`;
+                    lastRaw = collected.text;
                     logger?.warn?.(`[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`);
-                    break;
+                    // ★ t85：**与解析失败同一条链** —— 本路线重试一次，再换兜底路线。
+                    //   （原来这里是 break ⇒ 调用失败只调一次就放弃，跟解析失败不对称。）
+                    continue;
                 }
                 text = collected.text;
             } catch (error) {
                 lastFailure = `调用失败：${String(error?.message ?? error)}`;
+                lastRaw = '';
                 logger?.warn?.(`[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`);
-                break;
+                // ★ t85：**抛异常也走重试 + 兜底**（原来这里是 break ⇒ 只调一次就放弃）。
+                continue;
             } finally {
                 if (timer) clearTimeout(timer);
             }
-            parsed = parseReviewerVerdict(text);
-            if (!parsed) {
-                lastFailure = '返回的不是合法 JSON';
+            // ★ t85：解析失败**分四种原因**（空回复 / 被截断 / 形状不对 / 结论词不在白名单），
+            //   不再一律报「不是合法 JSON」—— 用户要能据此排障。
+            const outcome = rubricSpec ? parseRubricVerdictDetailed(text) : parseReviewerVerdictDetailed(text);
+            if (outcome.ok) {
+                parsed = outcome;
+            } else {
+                lastFailure = describeParseFailure(
+                    outcome.failure,
+                    rubricSpec ? RUBRIC_VERDICTS : REVIEWER_VERDICTS,
+                );
+                lastRaw = text;
                 // ★ 降级时必须留原文：否则事后只看到「不是合法 JSON」，查不出模型到底回了什么。
                 logger?.warn?.(
-                    `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）第 ${attempt + 1} 次没按 JSON 回（原文前 300 字）：`
+                    `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）第 ${attempt + 1} 次${lastFailure}`
+                    + `（明细：${outcome.detail}；原文前 300 字）：`
                     + String(text ?? '').slice(0, 300),
                 );
             }
@@ -1307,9 +1580,7 @@ export async function reviewMilestoneEvidence({
             + `${lastFailure || '未知原因'}（照常记账，但标注未评审）`,
         );
         return degraded(
-            triedFallback
-                ? `验收员主路线与兜底路线都没给出有效结论（最后失败：${lastFailure || '未知原因'}），这份证据没有经过有效评审`
-                : `验收员${lastFailure || '返回的不是合法 JSON'}，这份证据没有经过有效评审`,
+            degradedReviewReason({ triedFallback, lastFailure, lastRaw }),
             lastRoute,
         );
     }
@@ -1319,11 +1590,768 @@ export async function reviewMilestoneEvidence({
         + `${usedFallback ? '，兜底路线' : ''}）`
         + `${parsed.reason ? ` · ${parsed.reason}` : ''}`,
     );
+    // ★ v5（冻结 rubric 那一路）：结论词统一成老口径的三档（fail → insufficient），
+    //   并且**把 rubric 序号写进 reason** —— 拒绝必须带序号（带不出就是不可执行）。
+    const finalVerdict = rubricSpec && parsed.verdict === 'fail' ? 'insufficient' : parsed.verdict;
+    const finalReason = rubricSpec
+        ? markRubricReason(Array.isArray(parsed.failed) ? parsed.failed : [], parsed.reason)
+        : parsed.reason;
     return {
-        verdict: parsed.verdict,
-        reason: parsed.reason,
+        verdict: finalVerdict,
+        reason: finalReason,
         degraded: false,
         model: lastRoute.model,
         provider: lastRoute.provider,
+    };
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * v5 判定协议（施工总纲 §1.6 / §1.7）：判据在**声明时冻结**，评审只读这一份
+ * ══════════════════════════════════════════════════════════════════════════
+ *
+ * ── 它解决什么 ──
+ * 0.4.0 的判定是「**判据现场生成**」：验收员拿着模型临时交上来的证据，
+ * 自己决定「这算不算证明」。于是同一条验收每次判的门槛都可能不一样，
+ * 补证次数也只能靠「连续被拒几次」这种间接信号去数。
+ *
+ * 0.5.0 把判据**在声明时冻结**（G-2）：
+ *   验收条目 = claim（一句人话）+ checks（机器判据）+ judge（谁判）+ rubric（冻结清单）
+ *   · machine —— 跑 checks；**全过即完成**，不调模型；
+ *   · model   —— 先跑 checks（必须全过），再让评审**只**判冻结的 rubric 每一条；
+ *   · human   —— 跑完 checks 直接挂起等用户拍板，**不消耗补证次数**。
+ *
+ * ── 三条硬规矩（G-3 / G-4 / G-5）──
+ *   ① 拒绝必须带 **check id** 或 **rubric 序号**；带不出 = 不可执行 = 不计补证次数；
+ *   ② 同一 check 连续失败 2 次 ⇒ 自动升级 needs-human（挂起等用户）；
+ *   ③ 未评审 / 评审不可用 / 评审返回非法 JSON ⇒ **机器判据优先**：
+ *      checks 全过就记完成并标「未评审」，**不阻塞、不记欠账**；拒绝**不生成欠账**。
+ *
+ * ★ 本节除了那一次**可选**的模型评审，其余全是**确定性规则**（不调模型、不读盘、
+ *   不改入参）—— 同一个输入两次跑出同一个结论。
+ */
+
+/** 判定结果的四档（§1.6）：完成 / 不通过 / 要人定 / 未评审。 */
+export const JUDGE_OUTCOMES = Object.freeze(['pass', 'fail', 'needs-human', 'unreviewed']);
+
+/** 同一 check 连续失败几次 ⇒ 自动升级 needs-human（G-4）。 */
+export const CHECK_FAILURE_ESCALATE_AFTER = 2;
+
+/** 拒绝理由里的 check id 标记（账本只存 reason 原文 ⇒ 标记必须写在 reason 里）。 */
+const CHECK_MARK_RE = /【check\s+([^\]】]+)】/u;
+
+/** 拒绝理由里的 rubric 序号标记。 */
+const RUBRIC_MARK_RE = /【rubric\s+([^\]】]+)】/u;
+
+/** 插件自己写的记账类记录（**不打断**「连续失败」的连击）。 */
+const BOOKKEEPING_ENTRY_KINDS = new Set(['deviation', 'action', 'route', 'capture-sample', 'phase']);
+
+/**
+ * 给一条拒绝理由打上 check id 标记（机器可读）。
+ *
+ * ★ 为什么标记写在 reason 里：账本的 accept 载荷是**白名单**（多一个字段就被丢掉），
+ *   而 reason 是**原文**、一字不落地存着 ⇒ 标记跟着它走，读侧随时能解析回来。
+ *
+ * @param {string} checkId 失败的那条 check 的 id。
+ * @param {string} text 人话理由。
+ * @returns {string}
+ */
+export function markCheckReason(checkId, text) {
+    const id = String(checkId ?? '').trim();
+    if (id === '') return String(text ?? '');
+    return `【check ${id}】${String(text ?? '')}`;
+}
+
+/**
+ * 从一条拒绝理由里取出 check id（没有标记就返回空串）。
+ * @param {string} reason 拒绝理由原文。
+ * @returns {string}
+ */
+export function checkIdOfReason(reason) {
+    const hit = CHECK_MARK_RE.exec(String(reason ?? ''));
+    return hit ? String(hit[1] ?? '').trim() : '';
+}
+
+/**
+ * 给一条拒绝理由打上 rubric 序号标记。
+ * @param {number[]} numbers 没通过的那几条 rubric 的序号（1 起）。
+ * @param {string} text 人话理由。
+ * @returns {string}
+ */
+export function markRubricReason(numbers, text) {
+    const list = (Array.isArray(numbers) ? numbers : [])
+        .map((one) => Number(one))
+        .filter((one) => Number.isFinite(one) && one > 0);
+    if (list.length === 0) return String(text ?? '');
+    return `【rubric ${list.join(',')}】${String(text ?? '')}`;
+}
+
+/**
+ * 从一条拒绝理由里取出 rubric 序号（带不出就是空数组 = 不可执行）。
+ * @param {string} reason 拒绝理由原文。
+ * @returns {number[]}
+ */
+export function rubricNumbersOfReason(reason) {
+    const hit = RUBRIC_MARK_RE.exec(String(reason ?? ''));
+    if (!hit) return [];
+    return String(hit[1] ?? '')
+        .split(',')
+        .map((one) => Number(one.trim()))
+        .filter((one) => Number.isFinite(one) && one > 0);
+}
+
+/**
+ * 从一段拒绝理由里找出「第几条 rubric 没通过」（**兜底口径**）。
+ *
+ * ★ 先看标记（`【rubric 2,3】`）；没有标记就找「第 N 条」这种写法 ——
+ *   模型与评审实现都可能出现这种说法，认得出来才谈得上「拒绝带得出编号」。
+ *
+ * @param {string} text 拒绝理由原文。
+ * @returns {number[]}
+ */
+export function rubricNumbersFromText(text) {
+    const marked = rubricNumbersOfReason(text);
+    if (marked.length > 0) return marked;
+    const out = [];
+    const re = /第\s*([0-9]+)\s*条/gu;
+    let hit = re.exec(String(text ?? ''));
+    while (hit !== null) {
+        const num = Number(hit[1]);
+        if (Number.isFinite(num) && num > 0 && !out.includes(num)) out.push(num);
+        hit = re.exec(String(text ?? ''));
+    }
+    return out;
+}
+
+/**
+ * 解析一条 check 的 `cwd`（§1.6 的 cwd 安全口径 —— **收窄**，不是放宽）。
+ *
+ * ★ cwd 只能落在**会话工作区内**：
+ *   绝对路径、`..` 逃逸、落在工作区之外 ⇒ 一律拒（错误文案说清「只能在工作区内」）。
+ *
+ * @param {string} cwd 声明的 cwd（相对路径）。
+ * @param {string} workspaceRoot 会话工作区根（绝对路径）。
+ * @returns {{ok: boolean, cwd: string, reason: string}}
+ */
+export function resolveCheckCwd(cwd, workspaceRoot = '') {
+    const text = typeof cwd === 'string' ? cwd.trim() : '';
+    const root = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+    if (text === '') return { ok: true, cwd: root, reason: '' };
+    if (isAbsolutePath(text)) {
+        return {
+            ok: false,
+            cwd: '',
+            reason: `cwd 只能是会话工作区内的相对路径（现在拿到的是绝对路径「${text}」）`,
+        };
+    }
+    const normalized = text.replace(/\\/g, '/').replace(/^\.\//u, '');
+    if (normalized.split('/').includes('..')) {
+        return { ok: false, cwd: '', reason: `cwd 不能用 .. 逃出工作区（现在拿到的是「${text}」）` };
+    }
+    if (root === '') {
+        return {
+            ok: false,
+            cwd: '',
+            reason: '取不到会话工作区根，没法确认 cwd 在工作区内 —— 请去掉 cwd，或改成工作区内的相对路径',
+        };
+    }
+    const base = nodePath.resolve(root);
+    const full = nodePath.resolve(base, normalized);
+    const rel = nodePath.relative(base, full);
+    if (rel.startsWith('..') || nodePath.isAbsolute(rel)) {
+        return {
+            ok: false,
+            cwd: '',
+            reason: `cwd「${text}」不在会话工作区（${root}）内 —— cwd 只能落在工作区里`,
+        };
+    }
+    return { ok: true, cwd: full, reason: '' };
+}
+
+/** 认得出的脚本解释器（P8：脚本类证据靠它识别）。 */
+const SCRIPT_RUNNERS = new Set(['node', 'node.exe', 'python', 'python3', 'py', 'bash', 'sh', 'pwsh', 'powershell']);
+
+/** 脚本文件的后缀。 */
+const SCRIPT_EXT_RE = /\.(?:mjs|cjs|js|py|sh|ps1|bat|cmd)$/iu;
+
+/**
+ * 这条命令是不是「**跑一个脚本文件**」（P8 ②④）。
+ *
+ * ★ 为什么要单独认出来：脚本类证据的**脚本内部**可以随便写（管道、多条命令、
+ *   退出码判断）—— 黑名单只该管**直接命令**那一条命令行，不该管脚本文件里的话。
+ *
+ * @param {string} command 命令原文。
+ * @returns {{runner: string, script: string, args: string}|null} 不是脚本调用就返回 null。
+ */
+export function scriptInvocationOf(command) {
+    const text = String(command ?? '').trim();
+    if (text === '') return null;
+    const hit = /^([A-Za-z0-9_.\-]+)\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))(?:\s+([\s\S]*))?$/u.exec(text);
+    if (!hit) return null;
+    const runner = String(hit[1] ?? '').toLowerCase();
+    if (!SCRIPT_RUNNERS.has(runner)) return null;
+    const script = String(hit[2] ?? hit[3] ?? hit[4] ?? '').trim();
+    if (!SCRIPT_EXT_RE.test(script)) return null;
+    return { runner, script, args: String(hit[5] ?? '').trim() };
+}
+
+/**
+ * 解析一条 check 的 `path`（**与 cwd 同一口径**的限界：只能在会话工作区内）。
+ *
+ * ★ 为什么与 cwd 同一口径（F6）：cwd 是「在哪个目录里跑命令」，path 是「读哪个文件」——
+ *   两者都是「让宿主去碰一个地方」，口径必须一样（一个限死一个不限 = 留了一条绕路）。
+ *
+ * @param {string} target 声明的 path（相对路径）。
+ * @param {string} workspaceRoot 会话工作区根（绝对路径）。
+ * @returns {{ok: boolean, path: string, reason: string}}
+ */
+export function resolveCheckPath(target, workspaceRoot = '') {
+    const text = typeof target === 'string' ? target.trim() : '';
+    const root = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+    if (text === '') {
+        return { ok: false, path: '', reason: '这条 check 是 file，但没写 path（要查哪个文件）' };
+    }
+    if (isAbsolutePath(text)) {
+        return {
+            ok: false,
+            path: '',
+            reason: `path 只能是会话工作区内的相对路径（现在拿到的是绝对路径「${text}」）`,
+        };
+    }
+    const normalized = text.replace(/\\/g, '/').replace(/^\.\//u, '');
+    if (normalized.split('/').includes('..')) {
+        return { ok: false, path: '', reason: `path 不能用 .. 逃出工作区（现在拿到的是「${text}」）` };
+    }
+    if (root === '') {
+        return {
+            ok: false,
+            path: '',
+            reason: '取不到会话工作区根，没法确认 path 在工作区内 —— 请去掉 path 或改成工作区内的相对路径',
+        };
+    }
+    const base = nodePath.resolve(root);
+    const full = nodePath.resolve(base, normalized);
+    const rel = nodePath.relative(base, full);
+    if (rel.startsWith('..') || nodePath.isAbsolute(rel)) {
+        return {
+            ok: false,
+            path: '',
+            reason: `path「${text}」不在会话工作区（${root}）内 —— path 只能落在工作区里`,
+        };
+    }
+    return { ok: true, path: full, reason: '' };
+}
+
+/**
+ * 按 `expect` 判一次检查的结果（`exit` / `contains` / `absent`）。
+ *
+ * ★ `absent` 是 P8 ③：「证明某句**不存在**」以前一律算失败，现在它是**一等公民**。
+ * ★★ F7②：`contains` / `absent` **不是数组** ⇒ 直接判失败并说清「必须是字符串数组」
+ *   （以前是「当成没这条判据」—— 静默忽略 = 把一条非法判据当成通过）。
+ *
+ * @param {{expect?: any, exitCode?: number, output?: string}} input
+ * @returns {{passed: boolean, reason: string}}
+ */
+function checkExpect({ expect = {}, exitCode = -1, output = '' } = {}) {
+    for (const key of ['contains', 'absent']) {
+        const value = expect?.[key];
+        if (value === undefined || value === null) continue;
+        if (!Array.isArray(value)) {
+            return {
+                passed: false,
+                reason: `expect.${key} 必须是字符串数组（现在拿到的是「${typeof value === 'object' ? JSON.stringify(value) : String(value)}」）`,
+            };
+        }
+    }
+    const wantExit = Number.isFinite(Number(expect?.exit)) ? Number(expect.exit) : 0;
+    if (exitCode !== wantExit) {
+        return { passed: false, reason: `退出码 ${exitCode}（期望 ${wantExit}）` };
+    }
+    const text = String(output ?? '');
+    const contains = Array.isArray(expect?.contains) ? expect.contains : [];
+    for (const one of contains) {
+        if (!text.includes(String(one))) {
+            return { passed: false, reason: `输出里没有「${String(one)}」` };
+        }
+    }
+    const absent = Array.isArray(expect?.absent) ? expect.absent : [];
+    for (const one of absent) {
+        if (text.includes(String(one))) {
+            return { passed: false, reason: `输出里出现了不该有的「${String(one)}」` };
+        }
+    }
+    return { passed: true, reason: '' };
+}
+
+/**
+ * 跑**一条** check（§1.1 的三种形态：command / file / record）。
+ *
+ * ★ 每条 check **独立跑、独立判**（§1.7：一条 check 不许证明整条里程碑）。
+ *
+ * @param {any} check 声明时冻结的一条 check。
+ * @param {{runCommand?: Function, readFile?: Function, recordText?: Function, workspaceRoot?: string}} deps
+ * @returns {Promise<{id: string, kind: string, passed: boolean, reason: string,
+ *                    exitCode: number, output: string, env: boolean, cwd: string}>}
+ */
+export async function runContractCheck(check, deps = {}) {
+    const source = check && typeof check === 'object' && !Array.isArray(check) ? check : {};
+    const id = String(source.id ?? '').trim() || 'c1';
+    const kind = String(source.kind ?? '').trim();
+    const expect = source.expect && typeof source.expect === 'object' && !Array.isArray(source.expect)
+        ? source.expect : {};
+    const base = { id, kind, passed: false, reason: '', exitCode: -1, output: '', env: false, cwd: '' };
+
+    if (kind === 'command') {
+        const command = String(source.command ?? '');
+        const cwdInfo = resolveCheckCwd(source.cwd, deps.workspaceRoot ?? '');
+        if (!cwdInfo.ok) return { ...base, reason: cwdInfo.reason };
+        const run = typeof deps.runCommand === 'function'
+            ? await deps.runCommand(command, cwdInfo.cwd)
+            : { exitCode: -1, output: '没有可用的命令执行器', envFailed: true };
+        const output = String(run?.output ?? '');
+        const exitCode = Number.isFinite(Number(run?.exitCode)) ? Number(run.exitCode) : -1;
+        const env = run?.envFailed === true || run?.failureKind === 'env';
+        const verdict = checkExpect({ expect, exitCode, output });
+        return {
+            ...base,
+            passed: verdict.passed,
+            reason: verdict.reason,
+            exitCode,
+            output,
+            env,
+            cwd: cwdInfo.cwd,
+        };
+    }
+
+    if (kind === 'file') {
+        const target = String(source.path ?? '').trim();
+        if (target === '') return { ...base, reason: '这条 check 是 file，但没写 path（要查哪个文件）' };
+        const root = String(deps.workspaceRoot ?? '');
+        // ★★ F6：path 与 cwd 同一口径 —— 绝对路径 / `..` 逃逸 / 落在工作区外 ⇒ 一律拒。
+        const resolved = resolveCheckPath(target, root);
+        if (!resolved.ok) return { ...base, reason: resolved.reason };
+        let text = null;
+        try {
+            text = typeof deps.readFile === 'function'
+                ? deps.readFile(resolved.path)
+                : fs.readFileSync(resolved.path, 'utf8');
+        } catch {
+            text = null;
+        }
+        // ★★ F7③：`expect.exists` —— file 类 check 的「文件在 / 不在」语义。
+        //   不给 = 默认必须存在（老口径）；exists:false = 证明「这个文件已经不在了」。
+        const wantExists = expect.exists === undefined ? true : expect.exists === true;
+        if (text === null || text === undefined) {
+            if (!wantExists) {
+                // ★ 文件确实不在 ⇒ 这条判据成立（「已经删干净了」）。
+                return { ...base, passed: true, reason: '', exitCode: 0 };
+            }
+            return { ...base, reason: `文件读不到：${target}` };
+        }
+        if (!wantExists) {
+            return { ...base, passed: false, reason: `文件还在（期望它不存在）：${target}`, exitCode: 0 };
+        }
+        // ★ absent / contains 只对**已存在**的文件生效（内容级断言）。
+        const verdict = checkExpect({ expect, exitCode: 0, output: String(text) });
+        return { ...base, passed: verdict.passed, reason: verdict.reason, exitCode: 0 };
+    }
+
+    if (kind === 'record') {
+        const text = typeof deps.recordText === 'function' ? String(deps.recordText() ?? '') : '';
+        const verdict = checkExpect({ expect, exitCode: 0, output: text });
+        return { ...base, passed: verdict.passed, reason: verdict.reason, exitCode: 0 };
+    }
+
+    return { ...base, reason: `这条 check 的 kind 认不出来（${kind || '(空)'}）—— 只能是 command / file / record` };
+}
+
+/**
+ * 跑一组 checks（**逐条独立**，一条挂了不影响后面几条继续跑）。
+ *
+ * @param {any[]} checks 声明时冻结的 checks。
+ * @param {any} deps 同 {@link runContractCheck}。
+ * @returns {Promise<Array<object>>}
+ */
+export async function runContractChecks(checks, deps = {}) {
+    const list = Array.isArray(checks) ? checks : [];
+    const results = [];
+    for (const one of list) {
+        results.push(await runContractCheck(one, deps));
+    }
+    return results;
+}
+
+/**
+ * 数「**同一个 check** 连续失败了几次」（G-4 的判据）。
+ *
+ * ★★ F4（计数口径）：连击**只**被「**人介入**」打断 —— declare / amend / complete /
+ *   pause（等你拍板）/ 同一条验收条目被人勾上或撤销（byUser 也算）。
+ *   ★ **别的验收条目的 accept / reject 不算打断**（那是「另一条的事」，
+ *     不该把这一条的连击清零）；别的 check 的失败也不算打断（各算各的）。
+ *   ★ 插件自己的记账类记录（action / route / capture-sample / phase / owe / deviation）
+ *     **不打断**（与账本 countRejections 同一族口径）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @param {{acceptanceId?: string, checkId?: string}} input
+ * @returns {number}
+ */
+export function countCheckFailures(entries, { acceptanceId = '', checkId = '' } = {}) {
+    const wanted = String(checkId ?? '').trim();
+    if (wanted === '') return 0;
+    const wantedAcceptance = String(acceptanceId ?? '').trim();
+    const list = Array.isArray(entries) ? entries : [];
+    let count = 0;
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+        const entry = list[index];
+        if (!entry || typeof entry !== 'object') continue;
+        const kind = String(entry.kind ?? '');
+        if (kind === 'reject') {
+            const entryCheck = checkIdOfReason(entry.reason);
+            // ★ 别的 check 的失败：不打断、不计（各算各的）。
+            if (entryCheck !== wanted) continue;
+            const acc = String(entry.accept?.acceptance ?? '').trim();
+            // ★ 别的验收条目的失败：不打断、不计。
+            if (wantedAcceptance !== '' && acc !== '' && acc !== wantedAcceptance) continue;
+            count += 1;
+            continue;
+        }
+        if (BOOKKEEPING_ENTRY_KINDS.has(kind)) continue;
+        if (kind === 'pause' || kind === 'declare' || kind === 'amend' || kind === 'complete') {
+            // ★ 人介入（改了契约 / 收了尾 / 让你拍板）⇒ 连击重新计数。
+            break;
+        }
+        if (kind === 'accept') {
+            const acc = String(entry.accept?.acceptance ?? '').trim();
+            const mid = String(entry.accept?.milestone ?? '').trim();
+            const same = wantedAcceptance !== '' && (acc === wantedAcceptance || mid === wantedAcceptance);
+            // ★ 同一条被人动过（勾上 / 撤销 / 用户当面确认）⇒ 重新计数；
+            //   **别的验收条目**的 accept ⇒ 不打断。
+            if (same) break;
+            continue;
+        }
+        // 其它 kind（ owe / deviation / …）：不打断。
+    }
+    return count;
+}
+
+/**
+ * 评审员的人格提示词（**冻结 rubric 专用**）。
+ *
+ * ★ 与 0.4.0 的验收员提示词**分开**：那一位判「证据够不够证明这条结论」，
+ *   这一位判「**冻结的每一条判据**有没有被支持」—— 后者必须给出**序号**。
+ */
+const RUBRIC_REVIEW_SYSTEM = [
+    '你是「验收判据评审员」。有人提交了一份机器检查的结果，你要回答的是：',
+    '**声明时冻结的每一条判据**，有没有被这份结果支持。',
+    '',
+    '硬规矩（写死，不许商量）：',
+    '- **只判给你的那几条判据**：不许新增判据、不许改写判据、不许把几条并成一条；',
+    '- 每条判据单独给「过 / 不过」，序号必须来自给你的清单（**从 1 起**）；',
+    '- 判据本身就是主观描述、机器判不出真伪 → needs-human；',
+    '- 差一条可观察读数（证据不足） → fail，并在 failed 里点名**是第几条**；',
+    '- 全部都有支持 → pass。',
+    '',
+    '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
+    '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"不超过 40 字"}',
+].join('\n');
+
+/**
+ * 评审员要看的材料（**只给冻结的 rubric**，一条不多）。
+ *
+ * @param {{claim?: string, rubric?: string[], checkSummary?: string, output?: string}} input
+ * @returns {string}
+ */
+export function buildRubricReviewPrompt({ claim = '', rubric = [], checkSummary = '', output = '' } = {}) {
+    const list = (Array.isArray(rubric) ? rubric : [])
+        .filter((one) => typeof one === 'string' && one.trim() !== '');
+    const lines = list.map((one, index) => `${index + 1}. ${one}`);
+    return [
+        `这条验收要证明的是：${String(claim ?? '')}`,
+        '',
+        '判据（**声明时冻结，就只有下面这几条；不许新增、不许改写、不许合并**）：',
+        ...(lines.length > 0 ? lines : ['（这条验收没有冻结判据）']),
+        '',
+        '机器检查的结果：',
+        String(checkSummary ?? '').trim() === '' ? '(无)' : String(checkSummary),
+        '',
+        '机器检查的真实输出：',
+        String(output ?? '').trim() === '' ? '(无输出)' : String(output),
+        '',
+        '请**逐条**判断上面每一条判据有没有被上面的事实支持：',
+        '- 全部支持 → "verdict":"pass"；',
+        '- 有任何一条不被支持 → "verdict":"fail"，并在 "failed" 里给出**那些判据的序号**（从 1 起）；',
+        '- 判据本身就是主观描述、机器判不出真伪 → "verdict":"needs-human"。',
+        '',
+        '★ "failed" 里的序号**必须**是上面判据清单里的编号；',
+        '  给不出序号 = 你的结论不可执行（宿主会当它没跑成，按「不可执行」处理）。',
+        '',
+        '只回一段 JSON：',
+        '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"不超过 40 字"}',
+    ].join('\n');
+}
+
+/** 冻结 rubric 评审员的结论词白名单（**只认三种**）。 */
+export const RUBRIC_VERDICTS = Object.freeze(['pass', 'fail', 'needs-human']);
+
+/**
+ * 解析冻结 rubric 的评审结论（**带失败原因**：解析不出来时说得清是哪一种坏法）。
+ *
+ * ★ `insufficient` 也认（模型沿用老词汇）⇒ 归到 fail。
+ * ★ 大小写口径与 reviewer 解析器**统一**（`Pass` 与 `pass` 同义）。
+ *
+ * @param {string} text 模型原文。
+ * @returns {{ok: true, verdict: string, failed: number[], reason: string}
+ *          |{ok: false, failure: string, detail: string}}
+ */
+export function parseRubricVerdictDetailed(text) {
+    const extracted = extractVerdictObject(text);
+    if (!extracted.ok) return extracted;
+    const value = extracted.value;
+    const rawVerdict = typeof value.verdict === 'string' ? value.verdict.trim() : '';
+    if (rawVerdict === '') {
+        return {
+            ok: false,
+            failure: REVIEW_PARSE_FAILURES.SHAPE,
+            detail: 'JSON 里没有 verdict 字段',
+        };
+    }
+    let verdict = rawVerdict.toLowerCase();
+    if (verdict === 'insufficient') verdict = 'fail';
+    if (!RUBRIC_VERDICTS.includes(verdict)) {
+        return {
+            ok: false,
+            failure: REVIEW_PARSE_FAILURES.VERDICT,
+            detail: `verdict=${rawVerdict}`,
+        };
+    }
+    const failed = Array.isArray(value.failed)
+        ? value.failed.map((one) => Number(one)).filter((one) => Number.isFinite(one) && one > 0)
+        : [];
+    return {
+        ok: true,
+        verdict,
+        failed,
+        reason: typeof value.reason === 'string' ? value.reason.trim() : '',
+    };
+}
+
+/**
+ * 解析冻结 rubric 的评审结论（**只认三种**：pass / fail / needs-human）。
+ *
+ * ★ `insufficient` 也认（模型沿用老词汇）⇒ 归到 fail。
+ *
+ * @param {string} text 模型原文。
+ * @returns {{verdict: string, failed: number[], reason: string}|null} 解析不出来返回 null。
+ */
+export function parseRubricVerdict(text) {
+    const outcome = parseRubricVerdictDetailed(text);
+    if (!outcome.ok) return null;
+    return { verdict: outcome.verdict, failed: outcome.failed, reason: outcome.reason };
+}
+
+/**
+ * 从契约里读出「本次要按冻结 rubric 评审」的说明。
+ *
+ * ★ 传输方式：契约**副本**上多带一个 `reviewRubric` 字段（调用方临时加的，
+ *   不落账本、不改契约）—— 评审入口只认 `milestone / evidence / exitCode /
+ *   output / contract / sessionId` 这几个通道，rubric 只能搭 contract 过来。
+ *
+ * @param {any} contract 契约（可以是副本）。
+ * @returns {{id: string, claim: string, rubric: string[]}|null}
+ */
+export function readReviewRubricSpec(contract) {
+    if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return null;
+    const spec = contract.reviewRubric;
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+    const rubric = (Array.isArray(spec.rubric) ? spec.rubric : [])
+        .filter((one) => typeof one === 'string' && one.trim() !== '');
+    if (rubric.length === 0) return null;
+    return {
+        id: String(spec.id ?? '').trim(),
+        claim: typeof spec.claim === 'string' ? spec.claim : '',
+        rubric,
+    };
+}
+
+/**
+ * ★★★ v5 判定协议的主流程（§1.6）。
+ *
+ * 判定顺序（**顺序本身就是判据**）：
+ *   ① 跑 checks（model 档也必须先跑 —— §1.6「先跑 checks（必须全过）」）；
+ *   ② 有 check 没过 ⇒ 不通过（带 check id）；同一 check 连续失败 2 次 ⇒ 升级 needs-human；
+ *   ③ 全过 ⇒ 看 judge：
+ *      machine ⇒ **直接完成，不调模型**；
+ *      human   ⇒ 挂起等用户拍板（不消耗补证次数）；
+ *      model   ⇒ 让评审**只**判冻结的 rubric；
+ *   ④ 评审不可用 / 返回非法 JSON ⇒ **机器判据优先**：记完成并标「未评审」
+ *      （**不阻塞、不记欠账**）。
+ *
+ * @param {{acceptance?: any, deps?: any, history?: any[]}} input
+ * @returns {Promise<{outcome: string, done: boolean, reason: string, checkResults: any[],
+ *                    failedCheckId: string, failedRubric: number[], countsAsAttempt: boolean,
+ *                    unreviewed: boolean, escalated: boolean, output: string, exitCode: number}>}
+ */
+export async function judgeContractAcceptance({ acceptance = null, deps = {}, history = [] } = {}) {
+    const entry = acceptance && typeof acceptance === 'object' && !Array.isArray(acceptance)
+        ? acceptance : {};
+    const claim = typeof entry.claim === 'string' ? entry.claim : '';
+    // ★ id 口径：**投影里的叶子 id**（legacyId 优先）—— 账本里写的就是它，
+    //   两边必须一致（不然「连续失败几次」数不准、面板也找不到落点）。
+    const acceptanceId = String(entry.legacyId || entry.id || '').trim();
+    const judge = CONTRACT_JUDGES.includes(String(entry.judge ?? '').trim())
+        ? String(entry.judge).trim()
+        : 'model';
+    const checks = Array.isArray(entry.checks) ? entry.checks : [];
+    const rubric = (Array.isArray(entry.rubric) && entry.rubric.length > 0
+        ? entry.rubric.filter((one) => typeof one === 'string' && one.trim() !== '')
+        : (claim.trim() === '' ? [] : [claim]));
+
+    const base = {
+        outcome: 'fail',
+        done: false,
+        reason: '',
+        checkResults: [],
+        failedCheckId: '',
+        failedRubric: [],
+        // ★ 这次拒绝**算不算**一次补证失败（默认不算：判不出来的不许消耗额度）。
+        countsAsAttempt: false,
+        unreviewed: false,
+        escalated: false,
+        output: '',
+        exitCode: -1,
+        judge,
+        rubric,
+        acceptanceId,
+        claim,
+    };
+
+    // ① 机器判据先跑。
+    const checkResults = await runContractChecks(checks, deps);
+    const failed = checkResults.filter((one) => one.passed !== true);
+    if (failed.length > 0) {
+        const first = failed[0];
+        const streak = countCheckFailures(history, { acceptanceId, checkId: first.id });
+        const escalated = streak + 1 >= CHECK_FAILURE_ESCALATE_AFTER;
+        return {
+            ...base,
+            outcome: escalated ? 'needs-human' : 'fail',
+            // ★★ F10：reason 里**不再点名 check id** —— 编号由 failedCheckId 带，
+            //   由 markCheckReason 统一加一次（前缀重复出现「【check c1】check c1 …」是噪音）。
+            reason: escalated
+                ? `已经连续失败 ${streak + 1} 次 —— 自动升级为「等你拍板」，不再让你自己一遍遍试`
+                : `没通过：${first.reason}`,
+            checkResults,
+            failedCheckId: first.id,
+            // ★ check 失败**带得出 check id** ⇒ 算一次补证失败。
+            countsAsAttempt: true,
+            escalated,
+            output: first.output,
+            exitCode: first.exitCode,
+        };
+    }
+
+    // ② machine：checks 全过即完成，**不调模型**。
+    if (judge === 'machine') {
+        if (checks.length === 0) {
+            return {
+                ...base,
+                outcome: 'fail',
+                reason: '这条验收声明为 machine 判定，但一条 check 都没有 —— 没有判据就不能判完成（改契约补上 checks）',
+                checkResults,
+                countsAsAttempt: false,
+            };
+        }
+        return { ...base, outcome: 'pass', done: true, reason: 'checks 全过', checkResults };
+    }
+
+    // ③ human：挂起等用户拍板（**不消耗补证次数**）。
+    if (judge === 'human') {
+        return {
+            ...base,
+            outcome: 'needs-human',
+            reason: '这条验收声明为 human 判定 —— 机器不代判，等用户拍板',
+            checkResults,
+            countsAsAttempt: false,
+        };
+    }
+
+    // ④ model：只判**声明时冻结**的 rubric。
+    if (rubric.length === 0) {
+        return {
+            ...base,
+            outcome: 'fail',
+            reason: '这条验收没有冻结判据（rubric 为空）—— 判不了，请改契约补上 rubric',
+            checkResults,
+            countsAsAttempt: false,
+        };
+    }
+    const checkSummary = checkResults
+        .map((one) => `${one.id}：${one.passed ? '过' : '不过'}${one.reason ? `（${one.reason}）` : ''}`)
+        .join('；');
+    const outputs = checkResults
+        .map((one) => (one.output === '' ? '' : `[${one.id}] ${one.output}`))
+        .filter((one) => one !== '')
+        .join('\n');
+    const review = typeof deps.review === 'function'
+        ? await deps.review({
+            milestone: claim,
+            evidence: checkSummary,
+            exitCode: 0,
+            output: outputs,
+            contract: {
+                ...(deps.contract && typeof deps.contract === 'object' ? deps.contract : {}),
+                reviewRubric: { id: acceptanceId, claim, rubric },
+            },
+            sessionId: typeof deps.sessionId === 'string' ? deps.sessionId : '',
+        })
+        : { verdict: 'unreviewed', reason: '没有评审入口', degraded: true };
+
+    // ★ G-3：未评审 / 评审不可用 / 评审返回非法 JSON ⇒ **机器判据优先**。
+    //   checks 全过就记完成并标「未评审」；**不阻塞、不记欠账**。
+    if (review?.degraded === true || review?.verdict === 'disabled' || review?.verdict === 'unreviewed') {
+        return {
+            ...base,
+            outcome: 'unreviewed',
+            done: true,
+            unreviewed: true,
+            reason: `checks 全过，但评审没跑成（${review?.reason || '未知原因'}）—— 按「机器判据优先」记完成并标注未评审`,
+            checkResults,
+            countsAsAttempt: false,
+        };
+    }
+    if (review?.verdict === 'needs-human') {
+        return {
+            ...base,
+            outcome: 'needs-human',
+            reason: review?.reason || '评审说这条只能由人定',
+            checkResults,
+            countsAsAttempt: false,
+        };
+    }
+    if (review?.verdict === 'insufficient' || review?.verdict === 'fail') {
+        // ★ 序号有三个来源（按可靠度排）：评审结构化给的 `failed` → 理由里的标记 → 理由里的「第 N 条」。
+        const fromField = Array.isArray(review?.failed)
+            ? review.failed.map((one) => Number(one)).filter((one) => Number.isFinite(one) && one > 0)
+            : [];
+        const numbers = fromField.length > 0 ? fromField : rubricNumbersFromText(review?.reason);
+        // ★ 拒绝必须带 rubric 序号；带不出 = 不可执行 = **不计补证次数**。
+        const executable = numbers.length > 0;
+        return {
+            ...base,
+            outcome: 'fail',
+            // ★★ F10：编号由 failedRubric 带（markRubricReason 统一加一次），这里不重复写。
+            reason: executable
+                ? `没被证明：${review?.reason || '(没给理由)'}`
+                : `评审说没通过，但**给不出 rubric 序号**（不可执行）：${review?.reason || '(没给理由)'}`,
+            checkResults,
+            failedRubric: numbers,
+            countsAsAttempt: executable,
+        };
+    }
+    return {
+        ...base,
+        outcome: 'pass',
+        done: true,
+        reason: review?.reason || 'rubric 全部通过',
+        checkResults,
     };
 }

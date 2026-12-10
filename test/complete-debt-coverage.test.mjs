@@ -16,6 +16,7 @@
  *
  * ⚠ 本文件**不写命名辅助函数**（图谱闸按「新增函数」授权，测试里的辅助函数也会被算成未授权的 fn_added）——一律用内联表达式与常量。
  */
+import { seedLegacyDebt } from './_legacy-debt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildGoalToolDefinitions } from '../src/tools.js';
@@ -44,14 +45,14 @@ test('★ 168-① 验收**还没做完**：挂那条验收的欠账 → 挡路 +
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168a' } } };
-    const owe = defs.find((d) => d.name === 'goal_todo');
+    const owe = defs.find((d) => d.name === 'goal_note');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
-    const query = defs.find((d) => d.name === 'goal_query');
+    const query = defs.find((d) => d.name === 'goal_note');
 
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
+    await seedLegacyDebt(ledger, exec.agent.session.id, { type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' });
 
     // 对外口径：验收没做完 → 留在主清单里（在追）。
-    const listed = await query.execute({ what: 'debts', }, exec);
+    const listed = await query.execute({ action: 'list', }, exec);
     assert.equal(listed.debts.length, 1, '★ 验收没做完 → 欠账必须在 goal_debts 主清单里');
     assert.equal(listed.debts[0].content, '挂第一条的账');
     assert.equal(listed.debts[0].covered, false);
@@ -97,14 +98,14 @@ test('★★ 168-② 验收**已经做完**：挂那条验收的欠账 → **不
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168b' } } };
-    const owe = defs.find((d) => d.name === 'goal_todo');
+    const owe = defs.find((d) => d.name === 'goal_note');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
-    const query = defs.find((d) => d.name === 'goal_query');
+    const query = defs.find((d) => d.name === 'goal_note');
 
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
+    await seedLegacyDebt(ledger, exec.agent.session.id, { type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' });
 
     // 对外口径：验收已做完 → 不在主清单，挪进 coveredByMilestone。
-    const listed = await query.execute({ what: 'debts', }, exec);
+    const listed = await query.execute({ action: 'list', }, exec);
     assert.equal(listed.debts.length, 0, '★ 已完成的验收 → 欠账必须不在 goal_debts 主清单里');
     assert.equal(listed.coveredByMilestone.length, 1, '★ 它必须出现在 coveredByMilestone 里');
     assert.equal(listed.coveredByMilestone[0].covered, true);
@@ -137,13 +138,13 @@ test('★ 168-③ 对照：**没挂验收**的欠账 → 照旧挡路 + 留在�
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168c' } } };
-    const owe = defs.find((d) => d.name === 'goal_todo');
+    const owe = defs.find((d) => d.name === 'goal_note');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
-    const query = defs.find((d) => d.name === 'goal_query');
+    const query = defs.find((d) => d.name === 'goal_note');
 
-    await owe.execute({ action: 'owe', type: 'promise', content: '不挂的账', evidence: 'b.md' }, exec);
+    await seedLegacyDebt(ledger, exec.agent.session.id, { type: 'promise', content: '不挂的账', evidence: 'b.md' });
 
-    const listed = await query.execute({ what: 'debts', }, exec);
+    const listed = await query.execute({ action: 'list', }, exec);
     assert.equal(listed.debts.length, 1, '★ 没挂验收 → 欠账留在主清单');
     assert.equal(listed.coveredByMilestone.length, 0);
 
@@ -172,14 +173,14 @@ test('★ 168-④ 对照：挂了**契约里没有**的验收 → 照旧挡路 +
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168d' } } };
-    const owe = defs.find((d) => d.name === 'goal_todo');
+    const owe = defs.find((d) => d.name === 'goal_note');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
-    const query = defs.find((d) => d.name === 'goal_query');
+    const query = defs.find((d) => d.name === 'goal_note');
 
     // 挂了「第 9 条」，但契约里只有 1 条 → 匹配不上 → 必须留在主清单、照旧挡路。
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂不存在那条的账', evidence: 'c.md', milestone: '9' }, exec);
+    await seedLegacyDebt(ledger, exec.agent.session.id, { type: 'promise', content: '挂不存在那条的账', evidence: 'c.md', milestone: '9' });
 
-    const listed = await query.execute({ what: 'debts', }, exec);
+    const listed = await query.execute({ action: 'list', }, exec);
     assert.equal(listed.debts.length, 1, '★ 匹配不上验收 → 欠账必须留在主清单（不许误吞）');
     assert.equal(listed.coveredByMilestone.length, 0);
 
@@ -221,14 +222,14 @@ test('★ 168-⑤ 两条混着：一已完成一没完成 → 只有没完成的
     });
     const defs = buildGoalToolDefinitions({ ledger });
     const exec = { agent: { session: { id: 's168e' } } };
-    const owe = defs.find((d) => d.name === 'goal_todo');
+    const owe = defs.find((d) => d.name === 'goal_note');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
-    const query = defs.find((d) => d.name === 'goal_query');
+    const query = defs.find((d) => d.name === 'goal_note');
 
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' }, exec);
-    await owe.execute({ action: 'owe', type: 'promise', content: '挂第二条的账', evidence: 'b.md', milestone: '2' }, exec);
+    await seedLegacyDebt(ledger, exec.agent.session.id, { type: 'promise', content: '挂第一条的账', evidence: 'a.md', milestone: '1' });
+    await seedLegacyDebt(ledger, exec.agent.session.id, { type: 'promise', content: '挂第二条的账', evidence: 'b.md', milestone: '2' });
 
-    const listed = await query.execute({ what: 'debts', }, exec);
+    const listed = await query.execute({ action: 'list', }, exec);
     assert.equal(listed.debts.length, 1, '★ 主清单只剩没完成那条');
     assert.equal(listed.debts[0].content, '挂第一条的账');
     assert.equal(listed.coveredByMilestone.length, 1);
@@ -240,4 +241,122 @@ test('★ 168-⑤ 两条混着：一已完成一没完成 → 只有没完成的
     assert.match(String(done.message), /挂第一条的账/, '★ 挡路的必须是没完成那条');
     assert.doesNotMatch(String(done.message), /挂第二条的账/, '★ 已完成那条不许出现在挡路清单里');
     assert.match(String(done.message), /另有 1 条欠账挂在/, '★ 要说清另有一条不挡路');
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// ★★★ v5（0.5.0）/ P2-1：**未完结事项（note）的收尾闸** —— 三条出路。
+// ═══════════════════════════════════════════════════════════════════════
+
+test('★ v5/P2-1：还有未结 note ⇒ complete 被拒，文案给三条出路（出路① note settle status=done / 出路② note settle status=dropped 带理由 / 出路③ complete 带 force:true）', async () => {
+    const port = memoryLedgerPort();
+    const ledger = createLedger(port);
+    port.append('s-note-gate', {
+        goalId: 's-note-gate',
+        revision: 1,
+        at: Date.now(),
+        kind: 'declare',
+        from: null,
+        to: {
+            objective: 'note 收尾闸',
+            allow: [],
+            deny: [],
+            acceptance: [{ title: '第一条验收', milestones: [] }],
+        },
+        by: 'human',
+        reason: 'test fixture',
+    });
+    const defs = buildGoalToolDefinitions({ ledger });
+    const exec = { agent: { session: { id: 's-note-gate' } } };
+    const note = defs.find((d) => d.name === 'goal_note');
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
+
+    const added = await note.execute({
+        action: 'add', text: '回头把导出补上', cue: { keywords: ['导出'] },
+    }, exec);
+    assert.equal(added.ok, true, `★ 记一条必须成功：${String(added.message ?? '')}`);
+
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
+    assert.equal(done.ok, false, '★★ 有未结 note ⇒ complete 必须被拒');
+    assert.match(String(done.message), /还有 1 条未完结事项没处理/, '★ 文案要说清还差几条');
+    assert.match(String(done.message), /回头把导出补上/, '★ 文案要逐条列出是哪一条');
+    // ★★★ 三条出路（逐条给，用户照着就能走）。
+    assert.match(String(done.message), /status="done"/, '★ 出路①：真做完了 → settle done');
+    assert.match(String(done.message), /status="dropped"/, '★ 出路②：不追了 → settle dropped（带理由）');
+    assert.match(String(done.message), /force:true/, '★ 出路③：紧急出口 → force:true');
+});
+
+test('★ v5/P2-1：note 销掉之后 ⇒ complete 不再被它挡路', async () => {
+    const port = memoryLedgerPort();
+    const ledger = createLedger(port);
+    port.append('s-note-gate2', {
+        goalId: 's-note-gate2',
+        revision: 1,
+        at: Date.now(),
+        kind: 'declare',
+        from: null,
+        to: {
+            objective: 'note 收尾闸',
+            allow: [],
+            deny: [],
+            acceptance: [{ title: '第一条验收', milestones: [] }],
+        },
+        by: 'human',
+        reason: 'test fixture',
+    });
+    const defs = buildGoalToolDefinitions({ ledger });
+    const exec = { agent: { session: { id: 's-note-gate2' } } };
+    const note = defs.find((d) => d.name === 'goal_note');
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
+
+    const added = await note.execute({
+        action: 'add', text: '回头把导出补上', cue: { keywords: ['导出'] },
+    }, exec);
+    const settled = await note.execute({
+        action: 'settle', id: added.noteId, status: 'done',
+    }, exec);
+    assert.equal(settled.ok, true, `★ 销一条必须成功：${String(settled.message ?? '')}`);
+
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
+    assert.equal(done.ok, true, `★ note 销掉后不该再被挡：${String(done.message ?? '')}`);
+    assert.doesNotMatch(String(done.message ?? ''), /未完结事项/, '★ 文案里不该再有未完结事项');
+});
+
+test('★ v5/P2-1：**旧欠账不归 note 闸管**（各有各的闸，口径不混）', async () => {
+    const port = memoryLedgerPort();
+    const ledger = createLedger(port);
+    port.append('s-note-gate3', {
+        goalId: 's-note-gate3',
+        revision: 1,
+        at: Date.now(),
+        kind: 'declare',
+        from: null,
+        to: {
+            objective: 'note 收尾闸',
+            allow: [],
+            deny: [],
+            acceptance: [{ title: '第一条验收', milestones: [] }],
+        },
+        by: 'human',
+        reason: 'test fixture',
+    });
+    port.append('s-note-gate3', {
+        goalId: 's-note-gate3',
+        revision: 1,
+        at: Date.now(),
+        kind: 'owe',
+        by: 'model',
+        reason: '记一笔旧欠账',
+        debt: {
+            id: 'd1-old', type: 'promise', content: '旧的一条欠账',
+            evidence: '原话：「回头做」', status: 'open', source: 'auto',
+        },
+    });
+    const defs = buildGoalToolDefinitions({ ledger });
+    const exec = { agent: { session: { id: 's-note-gate3' } } };
+    const complete = defs.find((d) => d.name === 'goal_lifecycle');
+
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
+    assert.equal(done.ok, false, '★ 旧欠账照样挡路');
+    assert.match(String(done.message), /欠账没清/, '★ 说的是欠账（不是未完结事项）');
+    assert.doesNotMatch(String(done.message), /未完结事项没处理/, '★ 不许拿 note 的闸去挡旧账');
 });

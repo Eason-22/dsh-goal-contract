@@ -28,7 +28,7 @@
 //   ★ t57：数据源改**官方四级级联**（live → sessionQuery → persistence → 文件兜底），
 //     级联本体在 sessionlog.js 的 readSessionEvents 里（抄 dsh-cost-meter 的官方级联）。
 import { readSessionEvents } from './sessionlog.js';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -749,13 +749,20 @@ export function parseIdleSameCoreOutput(text) {
 /** 写文件的工具名（W1 的候选）。 */
 const IDLE_WRITE_TOOL_NAMES = new Set(['write', 'edit', 'patch', 'create_file', 'create_file_for_write']);
 /** 只读/记自己账本的工具名（B3：记账不是推进）。 */
-const IDLE_LEDGER_TOOL_NAMES = new Set(['goal_item', 'goal_query', 'goal_todo', 'goal_contract', 'get_goal']);
+// ★★★ v5（0.5.0）/ P3-1：**4 个对外工具**（goal / milestone / note / ask）+ 宿主原生 get_goal。
+//   老名字（goal_item / goal_query / goal_todo / goal_contract）已随 8 个老定义一起下线 ⇒
+//   表里留着它们 = B3 对**新工具**完全不生效（记账被当成推进，空转检测失效）。
+const IDLE_LEDGER_TOOL_NAMES = new Set(['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask', 'get_goal']);
 /** 「完成一件挂着的事」（W4）：工具名 → 动作匹配。 */
+// ★★★ v5（0.5.0）/ P3-1：老 goal_lifecycle(complete) → **goal_lifecycle(action:"complete")**；
+//   老 goal_item(accept) → **goal_milestone(action:"accept")**；老 goal_todo(settle) → **goal_note(action:"settle")**。
+//   ★ 这里认的是**动作串**（args 的 JSON 文本）—— `goal` 这个工具名同时承担 declare/amend/complete/status，
+//     所以必须按 action 匹配，不能只看名字（否则「查一下状态」会被误算成「收口」，空转检测被削弱）。
 const IDLE_CLOSE_ACTIONS = new Map([
     ['goal_lifecycle', /"action"\s*:\s*"complete"/],
     ['codekg_workflow', /"action"\s*:\s*"finish"/],
-    ['goal_item', /"action"\s*:\s*"accept"/],
-    ['goal_todo', /"action"\s*:\s*"settle"/],
+    ['goal_milestone', /"action"\s*:\s*"accept"/],
+    ['goal_note', /"action"\s*:\s*"settle"/],
 ]);
 
 /**
@@ -1009,7 +1016,10 @@ export function extractIdleRounds(events = []) {
  * ★ fail-open：读不到 / 解不开 / 解析不出轮次 ⇒ 返回 `{ ok:false, rounds: [] }`。
  *
  * @param {string} sessionId
- * @param {{sessionsRoot?: string, currentText?: string}} [options]
+ * @param {{sessionsRoot?: string, currentText?: string, ctx?: any, logger?: any, logModuleLoader?: () => Promise<any>}} [options]
+ *   ctx —— 宿主上下文（数据源级联用；里面有 `ctx.logger`）。
+ *   logger —— 诊断日志写入口不可用时 warn 用（不给就取 `ctx.logger`；都没有就静默）。
+ *   logModuleLoader —— **只给测试用**（模拟「写入口模块不可用」）。
  * @returns {Promise<{ok: boolean, rounds: Array<object>, turns: number[], reason: string}>}
  */
 // ★★ t50：诊断日志落盘位置（与 idle-audit.jsonl 同目录，独立文件便于比对）。
@@ -1020,12 +1030,127 @@ function diagPath() {
     return join(dir, 'idle-window-diag.jsonl');
 }
 
+// ★★★ t76〈诊断日志封顶〉：诊断日志的**唯一写入口** = `src/state-route.js` 的 `appendBoundedLine`
+//   （异步追加 + 单文件 10MB × 保留 3 份轮转）。
+//   ★ 以前这里是**无上限**的同步追加（每读一次会话窗口就写一行）——
+//     实测跑久了能长到百 MB 级 ⇒ 磁盘白占、事后翻日志也慢。
+//   ★ 为什么用**动态** import：`state-route.js` 反过来 import 本文件（读节奏档位），
+//     静态 import 会成环；而 `state-route.js` 顶层要读 `detect-runtime.js` 的常量，
+//     环一旦成，模块加载当场炸（TDZ）⇒ 动态 import 不进静态依赖图，运行期才加载。
+//   ★ 写失败**不许连累**判定逻辑；但**不能一声不吭**（静默消失 = 没人知道诊断没了）——
+//     口径与 `src/detect-runtime.js` 的 warn 对齐：失败 warn 一句，判定照常。
+/** @type {Promise<any>|null} state-route.js 的模块（**缓存为空才加载**；落定后清掉）。 */
+let boundedLogModulePromise = null;
+/**
+ * 写入口模块失败**只 warn 一次**的闸（别每回合刷屏）。
+ *
+ * ★ 作用域：**模块级**（全进程一份）—— 与 `src/detect-runtime.js` 的**实例级**闸
+ *   （每个运行层一份）刻意不同（t96 写清）：
+ *   · 这边的诊断写入口是**模块级函数**（`readIdleWindowRounds` 没有实例概念）⇒ 闸只能挂在模块上；
+ *   · 那边的审计属于**运行层实例** ⇒ 闸挂在实例上，多实例时每个实例各报一次。
+ * @type {boolean}
+ */
+let boundedLogModuleWarned = false;
+
+/**
+ * 生产路径的写入口加载器（**固定同一个函数** —— 缓存按它分格）。
+ * @returns {Promise<any>} state-route.js 的模块。
+ */
+const defaultLogModuleLoader = () => import('./state-route.js');
+
+/**
+ * 加载写入口模块（**缓存为空才加载**）。
+ *
+ * ★★ 落定后（成功**或**失败）就把缓存清掉，这是本轮（t91 F2）修的关键：
+ *   · 失败 ⇒ 缓存置回 null ⇒ **下一次调用会重新加载**（能重试，不是永久半死）；
+ *   · 成功 ⇒ 缓存也清掉（模块本身由 ESM 缓存着，再 import 很快）——
+ *     连带的后果：注入路径与生产路径走**同一个口径**，
+ *     「加载器被调用了 N 次」这条断言才**真的**证明「失败的那次没有被缓存住」
+ *     （以前注入路径无条件覆盖缓存 ⇒ 那条断言即使把置空删掉也照样绿 = 假测试）。
+ *
+ * @param {() => Promise<any>} loader 加载器。
+ * @returns {Promise<any>} 模块 promise。
+ */
+function loadLogModuleOnce(loader) {
+    if (boundedLogModulePromise !== null) return boundedLogModulePromise;
+    const promise = loader();
+    boundedLogModulePromise = promise;
+    void promise.then(
+        () => { if (boundedLogModulePromise === promise) boundedLogModulePromise = null; },
+        () => { if (boundedLogModulePromise === promise) boundedLogModulePromise = null; },
+    );
+    return promise;
+}
+
+/**
+ * 往**有上限**的诊断日志里追加一行（写失败不抛、不连累判定）。
+ *
+ * ★ 失败分两种，**口径不一样**：
+ *   ① **写入口模块加载失败**（模块不可用）⇒ warn 一句 + **把缓存的 promise 置回 null**
+ *      （不然这个 promise 一 reject 就永远半死 ⇒ 诊断日志整条静默消失、也不恢复）
+ *      ⇒ 下一次调用会重新加载（能重试）。
+ *   ② **写本身失败**（目录建不出来、磁盘满 …）⇒ 静默跳过（诊断路径不许连累判定）。
+ *
+ * ★★ 为什么与 `src/detect-runtime.js` 的审计**刻意不同口径**：
+ *   · detect-runtime 那边是**正式审计**（一回合两行）⇒ 写不进去值得留一句痕迹；
+ *   · 这边是**每回合都写的旁路诊断** ⇒ 「写不进去」是常态级别的环境问题，
+ *     每回合 warn 就是刷屏 ⇒ 只对「写入口模块不可用」warn 一次（成功后复位）。
+ *   而「写入口模块不可用 ⇒ 只报第一次 + 成功后复位」这条口径**两边完全一致**。
+ *
+ * @param {string} file 目标文件（空串 ⇒ 不写）。
+ * @param {string} text 一行内容（**不含**换行 —— 写入口自己补）。
+ * @param {{logger?: any, loadModule?: () => Promise<any>}} [options]
+ *   logger —— 用来 warn（调用方手里有 `ctx/logger`；不传就只静默）。
+ *   loadModule —— **只给测试用**：模拟「写入口模块不可用」（生产调用方不要传）。
+ * @returns {Promise<boolean>} 是否写成功（失败给 false，绝不抛）。
+ */
+async function appendDiagnosticLine(file, text, { logger = null, loadModule = null } = {}) {
+    let mod = null;
+    try {
+        // ★ 注入路径与生产路径**同一个口径**（缓存为空才加载）——
+        //   这样「加载器被调用了 N 次」才是**真断言**（t91 F2）。
+        const loader = typeof loadModule === 'function' ? loadModule : defaultLogModuleLoader;
+        mod = await loadLogModuleOnce(loader);
+        // ★ 加载回来了 ⇒ 允许下一次失败再 warn 一次（一直只报第一次就成哑巴了）。
+        boundedLogModuleWarned = false;
+    } catch (error) {
+        // ★★ 加载失败：**先把缓存置回 null**（下次调用要能重试，不是永久半死）。
+        boundedLogModulePromise = null;
+        // ★★ 只 warn **第一次**：不能一声不吭，但也不能每回合刷屏。
+        if (!boundedLogModuleWarned) {
+            boundedLogModuleWarned = true;
+            try {
+                logger?.warn?.(
+                    '[dsh-goal-contract][idle-guard] 诊断日志写失败（不抛、不影响判定）：'
+                    + '写入口模块不可用，这一行跳过；下一次调用会重试：'
+                    + String(error?.message ?? error),
+                );
+            } catch {
+                // logger 自己坏了 ⇒ 什么都不做（fail-open 的最后一道）。
+            }
+        }
+        return false;
+    }
+    try {
+        if (mod.appendBoundedLine(file, text) !== true) return false;
+        // ★ 等它落盘：诊断日志要在这一轮返回前就在盘上（否则事后对时序会错位）。
+        await mod.flushBoundedAppends();
+        return true;
+    } catch {
+        // 写不进去就静默跳过 —— 诊断失败绝不能影响判定。
+        return false;
+    }
+}
+
 // ★★ t52：窗口不足时的重读次数与间隔（宿主边跑边追加 zstd 帧，等它长起来）。
 const IDLE_READ_RETRY_MAX = 3;
 const IDLE_READ_RETRY_DELAY_MS = 1200;
 
 export async function readIdleWindowRounds(sessionId, options = {}) {
     const { ctx, sessionsRoot, currentText = '' } = options;
+    // ★ 诊断日志写入口不可用时要 warn 一句 ⇒ logger 从 options 里拿。
+    //   调用点（src/index.js）手里有 `ctx`（里面有 logger）—— 这里只读，不改接线层。
+    const diagLogger = options.logger ?? options.ctx?.logger ?? null;
     try {
         // ★★★ t57：数据源改**官方四级级联**（live → sessionQuery → persistence → 文件兜底）。
         //   每级异常降级下一步；全部失败 ⇒ ok:false（fail-open：绝不误停）。
@@ -1050,7 +1175,8 @@ export async function readIdleWindowRounds(sessionId, options = {}) {
                 if (ev?.type === 'session/end-seed') lastSeedLine = i;
             }
             const diagExtracted = extractIdleRounds(events);
-            appendFileSync(diagPath(), JSON.stringify({
+            // ★★★ t76〈诊断日志封顶〉：改走唯一写入口（appendBoundedLine：异步 + 10MB×3 轮转）。
+            await appendDiagnosticLine(diagPath(), JSON.stringify({
                 at: new Date().toISOString(),
                 sessionId,
                 file: String(fetched?.file ?? ''),
@@ -1065,7 +1191,7 @@ export async function readIdleWindowRounds(sessionId, options = {}) {
                 extractedRounds: diagExtracted.rounds.length,
                 lastTurnIsGoal: diagExtracted.lastTurnIsGoal,
                 turnTail: (diagExtracted.turns || []).slice(-5),
-            }) + String.fromCharCode(10), 'utf8');
+            }), { logger: diagLogger, loadModule: options.logModuleLoader });
         } catch { /* 诊断失败绝不能影响判定 */ }
         if (fetched?.ok !== true) {
             return {

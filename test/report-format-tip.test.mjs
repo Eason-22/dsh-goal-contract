@@ -55,12 +55,12 @@ test('★ ② 「汇报进度用表格」这串字不许再出现在 src/index.j
     assert.doesNotMatch(text, /不建也不拦你|照常干活/, '★ 旧口径「通用退出许可」不许回来');
 });
 
-test('★ ③ 对照组：objectiveOverLimitText 还在、还接在同一条通道上、行为边界也没变', () => {
-    // 源码级：函数还在，且仍被 pre-step 那条通道调用（没被连坐删掉）。
+test('★ ③ 对照组：objectiveOverLimitText 文案函数还在、行为边界也没变（注入通道已拆）', () => {
+    // 源码级：文案函数还在（工具回执那一侧还要用），但**不再被 pre-step 注入通道调用**。
     assert.ok(src.includes('objectiveOverLimitText'), '★ objectiveOverLimitText 还在');
     assert.ok(
-        src.includes('objectiveOverLimitText(contract)'),
-        '★ 它仍被 pre-step 那条注入通道调用（删的时候没把它连坐）',
+        !src.includes('objectiveOverLimitText(contract)'),
+        '★★ 目标超长不再走 pre-step 注入通道（v5 P3-3：§5.1 #4 删除）',
     );
     // 行为级：边界一条没变（50 字不提 / 恰好 100 字不提 / 101 字才提并说清怎么压）。
     // ★ 全仓只有这一个文件测它的行为 —— 只做源码级断言就等于真丢了一条真功能的覆盖。
@@ -69,14 +69,17 @@ test('★ ③ 对照组：objectiveOverLimitText 还在、还接在同一条通�
     const over = objectiveOverLimitText({ objective: '目'.repeat(101) });
     assert.notEqual(over, '', '★ 101 字 → 要补一句');
     assert.match(over, /101 字/, '★ 要说清当前多少字');
-    assert.match(over, /goal_contract/, '★ 要给出能直接用的下一步（goal_contract 压短）');
+    // ★ v5（P3-2 旧名清理）：改目标的工具现在是 goal_lifecycle(action:"amend")。
+    assert.match(over, /goal/, '★ 要给出能直接用的下一步（goal 的 amend 压短）');
     assert.doesNotMatch(over, /必须|否则拒绝|不建就|会被拦/, '★ 不许用威胁句式');
 });
 
-test('★ ④ 注入那条通道没拆：reportFormatText 变量与 injectedSessionMessage(reportFormatText) 都还在', () => {
-    assert.ok(src.includes('reportFormatText'), '★ reportFormatText 变量还在');
+test('★ ④ 目标超长的注入通道**已拆**（v5 P3-3：§5.1 #4 删除 ⇒ 改工具回执 + 冷却）', () => {
+    // ★★★ v5（0.5.0）/ P3-3：这条注入**已删除**（每回合固定注入必须为 0）。
+    //   文案函数本身留着（工具回执那一侧还要用）。
+    assert.ok(!src.includes('reportFormatText'), '★★ reportFormatText 这条注入通道不许再存在');
     assert.ok(
-        src.includes('injectedSessionMessage(reportFormatText)'),
-        '★ 注入那一步还在（内容空了，机制保留 —— 以后这条通道还要用）',
+        !src.includes('injectedSessionMessage(reportFormatText)'),
+        '★★ 目标超长不许再注入（改工具回执 + 冷却）',
     );
 });

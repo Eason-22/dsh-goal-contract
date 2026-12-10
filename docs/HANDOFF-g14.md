@@ -1,5 +1,15 @@
 # 第十四组（下线 goal_accept）交接单
 
+> ⚠ **工具名口径修正（0.5.0 / t132，2026-12-10）**：本文件里出现的 `goal_contract` / `goal_item` / `goal_todo` / `goal_query` / `goal_claim`
+> 都是 **0.4.0 时代的老工具名**。**原文照录、一个字未改**（它是当时的历史记录，改它就是伪造测量）。
+> 0.5.0 起对外只有 **4 个工具 13 个动作**：`goal_lifecycle`（declare / amend / complete / status）、
+> `goal_milestone`（add / accept / waive / list）、`goal_note`（add / list / settle）、`goal_ask`（ask / void）。
+> 对照：`goal_contract(action:"amend")` → `goal_lifecycle(action="amend")`；`goal_contract(action:"add")` →
+> `goal_milestone(action="add")`；`goal_item(action:"accept")` → `goal_milestone(action="accept")`；
+> `goal_todo(action:"owe")` → `goal_note(action="add")`；`goal_todo(action:"settle")` → `goal_note(action="settle")`；
+> `goal_query(what:"status")` / `what:"history"` → `goal_lifecycle(action="status")`；`what:"debts"` → `goal_note(action="list")`；
+> `goal_claim` → **已删除**（对账语义并进 `goal_lifecycle` 的 declare / amend）。
+
 ## 现状（2026-12-03，未提交、工作区红）
 - 源码：goal_accept 已从 GOAL_TOOL_NAMES / rules.js 两张名单 / index.js 名单与定义块下线；
   定义名单 = 7，对外可见 = 6。语法通过。

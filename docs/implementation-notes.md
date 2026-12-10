@@ -66,27 +66,27 @@
 | 插件服务 | `src/index.js` | `createGoalContractService()`：带账本、工具清单、当前会话 id、软信号清单、二审结论清单 |
 | 目标契约存储 | `src/ledger.js` | 四段契约 `objective/allow/deny/acceptance` + 规整/差异/空契约判定（纯函数）；**验收是两层**（验收条目 + 其下里程碑），旧账本的字符串验收**只读兼容、不迁移**（见下「验收条目 + 里程碑」） |
 | append-only 变更台账 | `src/ledger.js` | 条目 `{revision, at, kind, from, to, reason, by}`；**kind 共 7 种**：`declare` / `amend` / `ack` / `milestone` / `card` / `queue` / `route`（`LEDGER_KINDS`）；只追加、记录冻结；端口：内存端口（测试）+ 生产端口（宿主 storage-domain，拿不到就退化成 stateDir 下的 JSON 文件并 **warn**） |
-| 目标工具 | `src/tools.js` | `goal_lifecycle(action="declare")` / `goal_contract(action="amend")`（**reason 必填且 ≥ 8 字**，不合格不写账本）/ `goal_claim` / `goal_item(action="milestone")` / `goal_item(action="accept")` / `goal_query(what="history")` / `goal_lifecycle(action="complete")` / `goal_item(action="round")` / `goal_contract`（路由动作：append / replace / queue / skip / reopen / add）；宿主契约：output 一律 `{schema, render}` |
-| **欠账查询工具** | `src/tools.js` | **`goal_query(what="debts")`**（只读）：按 `kind` / `status` / `sessionId` 过滤、`limit` 限条数；返回每条欠账含**检索锚点**。给主代理一条**不用点界面**的查询通道 |
-| **其余三个工具（补齐到 7 个）** | `src/tools.js` | `goal_claim`（**合并闸**：一次调用同时完成「记一次对账 + 拉看板 + 登记本会话的占用范围」三件事）/ `goal_todo(action="settleQueue")`（**直接销账**：把一条未完结事项销成 done / dropped，**不必绕道 `goal_contract`**）/ `goal_query(what="status")`（**只读仪表盘**：目标做到哪一步 —— 完成条数 / 百分比 / 里程碑清单；查一次不动账本）。加上欠账三件套（`goal_todo(action="owe")` / `goal_todo(action="settle")` / `goal_query(what="debts")`），模型侧工具共 **7 个**（`GOAL_TOOL_NAMES`） |
+| 目标工具 | `src/tools.js` | **4 个工具 13 个动作**：`goal_lifecycle`（declare / amend / complete / status）/ `goal_milestone`（add / accept / waive / list）/ `goal_note`（add / list / settle）/ `goal_ask`（ask / void）；`goal_lifecycle(action="amend")` 的 **reason 必填且 ≥ 8 字**，不合格不写账本；宿主契约：output 一律 `{schema, render}` |
+| **未完结事项查询工具** | `src/tools.js` | **`goal_note(action="list")`**（只读）：按 `kind` / `status` / `sessionId` 过滤、`limit` 限条数；返回每条未完结事项含**检索锚点**。给主代理一条**不用点界面**的查询通道（`goal_lifecycle(action="status")` 的 `notes` 字段给同一份读数） |
+| **其余三个工具** | `src/tools.js` | 0.5.0 的另外三个：`goal_milestone`（**新增 / 勾完成 / 豁免 / 列出**；新增一条里程碑 = 新增一条验收承诺 ⇒ 照样要用户批准）/ `goal_note`（**记一笔 / 销一条 / 列出**：把一条未完结事项销成 done / dropped，**不必绕道 `goal_lifecycle`**）/ `goal_ask`（**挂一张问题卡给用户 / 作废**：拿到用户的原话批准）。加上 `goal_lifecycle`，模型侧工具共 **4 个、动作 13 个** |
 | 确定性漂移规则 | `src/rules.js` | `evaluateAction({contract, action})` → `{verdict:'ok'|'soft'|'hard', rule, detail}`；规则：`path-denied` / `path-not-allowed` / `command-denied`（hard）、`no-progress`（≥6 轮，soft）；路径归一化 + `**` 前缀匹配；**纯函数、零副作用、同输入同输出** |
 | 漂移守卫接线 | `src/index.js` | 挂在宿主 `ctx.tools.guard`（单调守卫：被拒就不会被别的监听器翻回来）；hard → 中文拒绝文本（规则名 + 命中边界 + 怎么办）；soft → 不拦，记 warn 并进 `service.softSignals`；**没有契约 → 一律放行** |
 | 只读状态路由 | `src/state-route.js` | `GET /api/dsh-goal-contract/state?sessionId=…`；**鉴权口径**：请求必须显式带 `sessionId`，且该会话必须是**宿主认识的**（`isKnownSession`）。**缺 id 或不认识 → 403**（`session-id-required`）。★ 注意这里**没有**「当前会话」这道门 —— 任何宿主认识的会话 id 都能查自己的契约；跨会话拿不到别人的内容，是因为 id 本身对应各自会话，不是因为有一道全局门。没有契约 → 200 + 空契约 |
 | 「目标追踪」选项卡 | `src/client.js` | 注册 `conversation.view`；**产物导出 `{ inject, apply }`**（插件身份由 `window.__ModuleLoader__.load({ id: 'dsh-goal-contract' })` 的 id 决定）；**页签内没有子页签**（`GOAL_SUB_TABS` 是空数组，旧 UI 已整个撤完）—— 页签内就是**顶部通栏 + 三列仪表盘**；原「变更台账」现在是顶栏里的**「调整记录」浮层**；视觉只用 `var(--dsw-*)` 变量 |
 | 客户端构建 | `src/client.js`（构建段）→ `dist/client.js` | `npm run build:client`（= `node src/client.js`）：零依赖、确定性、可重复执行；产物带源码 sha256，源码改了没重建会被用例当场发现。**只校验不写盘**：`node src/client.js --check`（产物不同步 → 退出码 1） |
 | LLM 二审（软信号） | `src/critic.js` | 软漂移信号交给云端模型做一次独立判断：用 `ctx.get('llm')` 的 `stream()`；**只记录不拦截**；**失败一律降级**；节流：同会话每 N 轮最多一次 |
-| 本会话未完结事项 | `src/debts.js` + `src/tools.js` + `src/state-route.js` + `src/index.js` | 四类欠账（promise / owed / loose-end / temp-file）+ 两个写工具（`goal_todo(action="owe")` / `goal_todo(action="settle")`）+ 一个只读查询工具（`goal_query(what="debts")`）+ 未完结事项的销账入口（`goal_todo(action="settleQueue")`）+ 合并闸（`goal_claim`）+ 只读仪表盘（`goal_query(what="status")`）+ **证据必填** + **goal_lifecycle(action="complete") 硬拦** + **归档硬拦**（`workspace/session-activity`）+ **开工前注入（最多 3 条）** + **五个客观自动检查项**（turn 结束只记不拦）+ 面板**带表头的表格**；详见下面「本会话未完结事项」一节 |
+| 本会话未完结事项 | `src/debts.js` + `src/tools.js` + `src/state-route.js` + `src/index.js` | 四类欠账（promise / owed / loose-end / temp-file）+ 两个写工具（`goal_note(action="add")` / `goal_note(action="settle")`）+ 一个只读查询工具（`goal_note(action="list")`）+ 未完结事项的销账入口（`goal_note(action="settle")`）+ 只读仪表盘（`goal_lifecycle(action="status")`）+ **证据必填** + **goal_lifecycle(action="complete") 硬拦** + **归档硬拦**（`workspace/session-activity`）+ **开工前注入（最多 3 条）** + **五个客观自动检查项**（turn 结束只记不拦）+ 面板**带表头的表格**；详见下面「本会话未完结事项」一节 |
 | 验收可勾选（结案） | `src/client.js` + `src/ledger.js` + `src/state-route.js` | 验收点每条一个复选框：勾上 → **删除线 + 变灰**；卡片显示 **「已完成 N/M」**；全勾 → 「全部里程碑 / 阶段已完成，可以结案了」，没全勾 → 「还差 N 个里程碑 / 阶段没勾」（**不静默禁用**）。状态走**账本新条目 `accept`**：**只追加不改历史**，归约时**最后一条说了算**，所以刷新/重启后勾选态仍在 |
-| **验收条目 + 里程碑（两层）** | `src/rules.js`（形状口径）+ `src/ledger.js`（归约）+ `src/tools.js`（`goal_item(action="accept")` / `goal_lifecycle(action="complete")`）+ `src/state-route.js`（面板勾选）+ `src/client.js`（两层渲染） | 每条验收可以挂**若干里程碑**（`{id,title,evidence,done,doneAt}`）：`goal_item(action="accept")` 多一个可选的 `milestone`（序号或 id）→ **只标那一个里程碑**；`goal_lifecycle(action="complete")` 遇到**没做完的里程碑**会拒绝并**逐条列出还差哪几条**；降级判定改按**里程碑总数**比（删一条 = 降级，追加不算）；面板把里程碑渲染成条目下面的子项，可单独勾。**旧式字符串验收照旧能用**（摊平成「没有里程碑的条目」，收尾不拦） |
+| **验收条目 + 里程碑（两层）** | `src/rules.js`（形状口径）+ `src/ledger.js`（归约）+ `src/tools.js`（`goal_milestone(action="accept")` / `goal_lifecycle(action="complete")`）+ `src/state-route.js`（面板勾选）+ `src/client.js`（两层渲染） | 每条验收可以挂**若干里程碑**（`{id,title,evidence,done,doneAt}`）：`goal_milestone(action="accept")` 多一个可选的 `milestone`（序号或 id）→ **只标那一个里程碑**；`goal_lifecycle(action="complete")` 遇到**没做完的里程碑**会拒绝并**逐条列出还差哪几条**；降级判定改按**里程碑总数**比（删一条 = 降级，追加不算）；面板把里程碑渲染成条目下面的子项，可单独勾。**旧式字符串验收照旧能用**（摊平成「没有里程碑的条目」，收尾不拦） |
 | **自动目标卡 + 未完结事项（新想法）** | `src/goal-card.js` + `src/queue.js` + `src/index.js`（两个钩子）+ `src/ledger.js`（kind `card` / `queue`）+ `src/state-route.js` + `src/client.js` | **模型只抽取** quote/hint/attach/action/near/conf **六个字段**（`attach`/`action` 是**第二层**，**可选** —— 缺了就按旧口径推导），**路由全在代码**：命中某条且置信度够 → 挂 note；其余 → 进未完结事项（新想法）；`objective` **只从契约取**（全仓没有改它的路径，用例 grep 源码钉住）。用户发话后与轮末**各触发一次**；失败（没 llm / 超时 / 非法 JSON / 字段缺失）→ **保留旧卡**。**面板**：未完结事项（新想法）与「本会话未完结事项（四类欠账）」**在同一列展示**（用户 2026-11-26 原话：「欠账清单跟未完结事项，你把这两个合并成一个，他们都要显示在那个『未完结事项』里面去」）。**目标卡部分：服务端产出、面板未渲染**（`formatGoalCard` 零调用点）；下面讲的都是**路由** |
 | **强制打断（三个检测器）** | `src/interrupt.js` + `src/index.js`（接线）+ `src/stream-breaker.js` | 纯逻辑的**判定内核**（不碰宿主、不碰 IO）：`record()` 登记一次工具调用 / `judge()` 回答「这一次该不该拦」/ `reset()` 回合结束清计数。命中任一检测器就拦：① **toolFail**（同一个工具 `isError` 连续 N 次，默认 **6**）② **loop**（调用参数 + 结果指纹连续没新东西，默认 **3**，或来回摆 A→B→A→B）③ **textRepeat**（**文本重复**：判据是 `src/interrupt.js` 的 `detectTextRepeat`，默认 **30**；接线在 `src/index.js:9164`「★★ 第三个检测器：文本重复 → 中途打断」，配套还有 `src/stream-breaker.js`）。★ `src/interrupt.js` 头注释只写了**两个检测器**（工具连续失败 / 循环检测）—— 第三个（文本重复）的判据在**同一个文件**（`interrupt.js:280,354`），接线在 `src/index.js` |
 | **卡住检测 + 轮次控制设置** | `src/stuck.js` + `src/index.js`（接线） | 同一个问题连续 N 轮没进展 → **强制**按配置执行一个动作（`report-only` / `research` / `research-after`）；阈值与动作写在插件状态目录的 **`stuck-config.json`**（面板改 → 落盘 → 立刻生效），**硬闸**（会拦） |
 | **轮次控制 · 软提示** | `src/shortfall.js` + `src/index.js`（接线） | 「连着几次没干好 → 提醒一句」的**软提示**层：**只提醒、不拦**；阈值来自 `shortfall.threshold`（默认 3），语义判定「没干好」有两个来源（主代理自我验收没通过 / 用户驳回），两个来源都先**二次确认**再计数 |
 | **目标与里程碑变更台账** | `src/changelog.js` + `src/changelog-store.js` | 把账本里的**变更事件**归约成用户要看的**「调整记录」**条目（`CHANGELOG_KINDS` 与面板的 `LEDGER_VISIBLE_KINDS` **同一把尺子**：只认 `declare` / `amend`）；`changelog.js` 是**零依赖纯函数**，`changelog-store.js` 负责落盘到 `<插件目录>/data/<目标id>/` 并做两级过期清理 |
-| **目标路由闸（拦住模型四选一）** | `src/rules.js`（判定）+ `src/index.js`（待处理路由 + pre-execute 拦截）+ `src/tools.js`（`goal_contract`）+ `src/ledger.js`（kind `route`） | 人类回合里「这句话挂不上任何验收条」→ 生成**待处理路由** → 拦住**有副作用**的调用（写文件 / 跑命令 / 派活 / 改账本 / **桌面控制族** / 真在改目标的原生 `update_goal`），只读工具与 `goal_contract` 的**路由动作**（append / replace / queue / skip / reopen / add）本身不拦 → 模型必须四选一：**append**（`objective` **只追加**）/ **replace**（**整段替换**，旧目标原样留在账本里）/ **queue**（进未完结事项（新想法），状态跟着走）/ **skip**（**必须写理由**，理由进账本）；`append` **只在人类回合允许**；**有效期 + 回合边界**两层兜底（自动按 queue 处理）→ 不会卡死；**同一句话不会重复 arm**（已处理的不再 arm → 审计不说假话）。★ 闸的触发**与「卡片有没有生成成功」彻底解耦**（验收条为空 / 无 llm / 原话没接地时照样亮）。★ **目标已完成**时再多两个出口：**reopen**（重开某条已做完的里程碑）/ **add**（新增一条里程碑）—— 目标做完了又来新工作不许直接放行（详见下面「目标路由闸」一节） |
+| **目标路由闸（拦住模型三选一）** | `src/rules.js`（判定）+ `src/index.js`（待处理路由 + pre-execute 拦截）+ `src/tools.js`（0.5.0 的出口是 `goal_lifecycle` / `goal_note` / `goal_milestone`）+ `src/ledger.js`（kind `route`） | 人类回合里「这句话挂不上任何验收条」→ 生成**待处理路由** → 拦住**有副作用**的调用（写文件 / 跑命令 / 派活 / 改账本 / **桌面控制族** / 真在改目标的原生 `update_goal`），只读工具与**归位后的出口动作**（`goal_lifecycle(action="amend")` / `goal_note(action="add")` / `goal_milestone(action="add")`）本身不拦 → 模型必须三选一：**并入目标**（`amend`）/ **排队**（`note`）/ **跳过**（`note` 带理由）；改承诺面**只在人类回合允许**；**有效期 + 回合边界**两层兜底（自动按 queue 处理）→ 不会卡死；**同一句话不会重复 arm**（已处理的不再 arm → 审计不说假话）。★ 闸的触发**与「卡片有没有生成成功」彻底解耦**（验收条为空 / 无 llm / 原话没接地时照样亮）。★ **目标已完成**时再多两个出口：**重开**（重开某条已做完的里程碑，走 `amend`）/ **新增**（新增一条里程碑，走 `goal_milestone(action="add")`，**要用户批准**）—— 目标做完了又来新工作不许直接放行（详见下面「目标路由闸」一节） |
 | ❌ 已移除：跳转会话 | —— | 曾经做过「点按钮切到另一场会话」，**已按用户口径删除**：原文就在当前会话，「跳到某一场会话」不是用户要的。现在叫「**展开原文**」，就地展开、**不切会话**（有用例断言 `openSession` 一次都没被调）。原因见下面「检索锚点」一节。**入口已删、`openSessionById` 函数体仍在但零调用**（`src/client.js:2319`）—— 属于待清理的死代码，不影响行为 |
 | 测试垫片 | `test/index.js` | Node v24 的 `node --test <目录>` 不会把目录展开成用例，靠这个垫片把用例装进来；并自带「新增用例必须被引用」的防复发自检 |
-| 用例（**全量**；**条数以 `node --test test/` 的实跑输出为准** —— 本 README 不写死条数；**测试文件数也以 `ls test/*.test.mjs | wc -l` 现查为准**） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_query(what="debts")` 真实路径、maxGoalRounds 配置）/ **验收两层**（两种形状、按里程碑勾选、里程碑没做完不许收尾、按里程碑总数判降级、面板两层渲染）/ **自动目标卡 + 未完结事项（新想法）**（六字段两层抽取、代码路由、objective 不被改写、队列留原话、id 按文本去重、硬超时兜级、上一版卡片入输入）/ **目标路由闸**（两道闸放一起，都放在 `test/goal-change-gate.test.mjs`：拦截生效、四个 action 各一条、skip 缺理由被拒、非人类回合 append 被拒、选完解锁、兜底不卡死；**复核修复 R1-R5 + O2**：验收条为空仍亮、无 llm 仍亮、原话没接地仍亮且摆用户原话、桌面控制族被拦、已处理的话不再重复 arm、闸与出口同取会话 id、队列状态跟着四选一走、`update_goal` 按是否真改目标判；**再复核 t5**：抽取不可用时队列/路由/兜底三处都留用户原话、`goalIdOf === sessionIdFrom` 守卫、闸与出口取到同一个会话、命令执行族 + 网络族 + job_kill 算有副作用） |
+| 用例（**全量**；**条数以 `node --test test/` 的实跑输出为准** —— 本 README 不写死条数；**测试文件数也以 `ls test/*.test.mjs | wc -l` 现查为准**） | `test/*.test.mjs` | 冒烟（含**真实 Cordis 挂载**）/ 上游内核 / 账本 / 工具 / 漂移规则 + 守卫 / 状态路由 / 面板与构建产物 / LLM 二审 / **未完结事项**（四类欠账、证据必填、状态流转与撤销、完成硬闸、归档硬闸、开工注入、五个自动检查项、临时文件归属、表格渲染口径、检索锚点与加权排序、`goal_note(action="list")` 真实路径、maxGoalRounds 配置）/ **验收两层**（两种形状、按里程碑勾选、里程碑没做完不许收尾、按里程碑总数判降级、面板两层渲染）/ **自动目标卡 + 未完结事项（新想法）**（六字段两层抽取、代码路由、objective 不被改写、队列留原话、id 按文本去重、硬超时兜级、上一版卡片入输入）/ **目标路由闸**（两道闸放一起，都放在 `test/goal-change-gate.test.mjs`：拦截生效、四个 action 各一条、skip 缺理由被拒、非人类回合 append 被拒、选完解锁、兜底不卡死；**复核修复 R1-R5 + O2**：验收条为空仍亮、无 llm 仍亮、原话没接地仍亮且摆用户原话、桌面控制族被拦、已处理的话不再重复 arm、闸与出口同取会话 id、队列状态跟着四选一走、`update_goal` 按是否真改目标判；**再复核 t5**：抽取不可用时队列/路由/兜底三处都留用户原话、`goalIdOf === sessionIdFrom` 守卫、闸与出口取到同一个会话、命令执行族 + 网络族 + job_kill 算有副作用） |
 | 出处说明 | `ORIGIN.md` | 自建声明、契约四段、append-only 台账、硬信号 vs 软信号、模型只能提案、批次划分 |
 | 状态清单 | `README.md`（本文件） | 已实现 / 未实现 |
 
@@ -116,8 +116,8 @@
 
 | 能力 | 怎么用 |
 | --- | --- |
-| **声明 / 修订** | `goal_lifecycle(action="declare")` / `goal_contract(action="amend")` 的 `acceptance` **两种形状都收**（schema 用 `oneOf`：字符串 或 对象） |
-| **按里程碑标完成** | `goal_item(action="accept", {index: 1, milestone: "m1", evidence: "…"})` —— `milestone` 可给**序号**（1 起）或**里程碑 id**；**不给 `milestone` 就是标整条验收**（载荷与从前逐字节一致，回归不破） |
+| **声明 / 修订** | `goal_lifecycle(action="declare")` / `goal_lifecycle(action="amend")` 的 `acceptance` **两种形状都收**（schema 用 `oneOf`：字符串 或 对象） |
+| **按里程碑标完成** | `goal_milestone(action="accept", {index: 1, milestone: "m1", evidence: "…"})` —— `milestone` 可给**序号**（1 起）或**里程碑 id**；**不给 `milestone` 就是标整条验收**（载荷与从前逐字节一致，回归不破） |
 | **收尾前核对验收** | `goal_lifecycle(action="complete")` 遇到「验收条目下还有没做完的里程碑」会**拒绝**，并**逐条列出还差哪几条**（结构化字段 `pendingMilestones` 也一起给出）。旧式纯文本验收条**不拦** —— 老会话照旧能收尾 |
 | **降级判定** | 按**里程碑总数**比：删一条里程碑 = 降级；追加里程碑 = 不算降级；删整条验收 = 仍算降级；里程碑**改名**（id 还在）= 不算降级；里程碑被**换掉**（id 变了）= 降级 |
 | **面板** | 验收条目下面渲染出它的里程碑（可单独勾）；勾选写回时带上里程碑 id，服务端**按契约原文核对**（不采信客户端传来的文本） |
@@ -225,8 +225,8 @@
 - `near` 在队列里是**模型说的、未经核对**的值（只有**卡片的 note** 用代码核对过的标题）；
 
 面板里这份**未完结事项（新想法）**是**只读展示**，但**队列本身现在可写**：
-`goal_todo(action="settleQueue")` 能把一条**直接销账**（done / dropped），不必绕道 `goal_contract`；
-`goal_contract` 的 `append` / `replace` / `skip` 也会改它的状态（`noted` / `dropped`）。
+`goal_note(action="settle")` 能把一条**直接销账**（done / dropped），不必绕道 `goal_lifecycle(action="amend")`；
+`goal_lifecycle(action="amend")` 与 `goal_note(action="add")` 也会改它的状态（`noted` / `dropped`）。
 
 **账本**：卡片与队列条目各是一种 kind（`card` / `queue`），都**只追加**、都不占修订号、
 都不进变更台账列表 —— **变更台账只显示 `declare` 和 `amend`**（白名单 `LEDGER_VISIBLE_KINDS`）：
@@ -244,7 +244,7 @@
 
 上面的「自动目标卡 + 未完结事项（新想法）」有一个**结构性漏洞**：用户这一轮说了句影响目标的话，
 代码把这句话**判成「挂不上」→ 写进未完结事项（新想法）→ 结束**。**模型全程不知道这件事发生过。**
-于是「用户说的话影响目标」这条约束，靠的是**模型自觉**去 `goal_query(what="history")` 里翻 ——
+于是「用户说的话影响目标」这条约束，靠的是**模型自觉**去 `goal_lifecycle(action="status")` 的 `history` 里翻 ——
 而模型不会去翻。
 
 ★ **真机与账本实测**（这是本节存在的理由，不是推测）：
@@ -254,8 +254,8 @@
 
 | 机制 | 靠自觉吗 | 536 个会话里的调用次数 |
 |---|---|---|
-| `goal_item(action="accept")`（标里程碑完成） | 是（提示 + 文档） | **35 次** |
-| `goal_claim`（记一次对账） | 否（**会被闸拦住**） | **371 次** |
+| `goal_item(action="accept")`（标里程碑完成 · **当时的老工具名**，0.5.0 叫 `goal_milestone(action="accept")`） | 是（提示 + 文档） | **35 次** |
+| `goal_claim`（记一次对账 · **当时的老工具名，0.5.0 已下线**） | 否（**会被闸拦住**） | **371 次** |
 
 结论：**靠模型自觉的机制永远会被绕过；会被拦住的机制才会被执行。**
 所以这次用「**拦**」，不用「提示」。
@@ -286,7 +286,7 @@
 - 生成一条**待处理路由**（会话态；**与目标卡状态同源** —— 它就是这一轮目标卡抽取的结论，
   不另开一套存储、不新建文件）。
 - 存在待处理路由时，在**工具执行前**拦住**有副作用**的调用：写文件、跑命令、派活、
-  任何会改账本的动作（`goal_claim` / `goal_item(action="milestone")` 这类也算），
+  任何会改账本的动作（`goal_note(action="add")` / `goal_milestone(action="add")` 这类也算），
   **桌面控制族**（`cua_driver_native__*` 等 —— 能点、能打字、能跑程序）也算
   （原来不在判定表里，是一条现成的绕过路）；
   **命令执行族**（`exec` / `run` / `run_command` / `python` / `node` …，**分段匹配**不是精确名单）、
@@ -294,8 +294,8 @@
   **杀后台任务**（`job_kill` / `kill_app`）也都算。
 - **原生 `update_goal`**：按「它是不是**真在改目标**」判 —— 带 `objective` 就拦
   （否则模型能用原生工具偷偷改目标），只改 `status` 就放行。
-- **不拦**：只读工具（`read` / `grep` / `glob` / `goal_query(what="history")` / `goal_query(what="debts")` …）
-  以及 **`goal_contract` 的路由动作**（append / replace / queue / skip / reopen / add）本身 —— 模型得先看清情况再决定，而且 `goal_contract` 是唯一的出口
+- **不拦**：只读工具（`read` / `grep` / `glob` / `goal_lifecycle(action="status")` / `goal_note(action="list")` …）
+  以及 **归位后的出口动作**（`goal_lifecycle(action="amend")` / `goal_note(action="add")` / `goal_milestone(action="add")`）本身 —— 模型得先看清情况再决定，而且这几个动作是唯一的出口
   （拦它就是死锁）。
 - 拦截提示必须包含三样：**① 用户原话（逐字）② 现有验收条标题清单 ③ 三个选项及后果**。
 - ★ 闸与出口**用同一个会话 id 取法**（`rules.js` 的 `sessionIdFrom`，**全插件统一** ——
@@ -308,46 +308,45 @@
   队列条目、`kind:'route'` 记录、兜底结算记录里的 quote 都落到用户原话上
   （接地门守的是「别把模型**编**的 quote 写进账本」，用户自己的话写进去是安全的）。
 
-#### `goal_contract` 工具（目标**进行中**：四选一；目标**已完成**：再多两个出口）
+#### 0.5.0 的目标这一族：4 个工具 13 个动作（0.4.0 的老动作已下线）
 
-| 参数 | 说明 |
-|---|---|
-| `action` | `append` / `replace` / `queue` / `skip`（**必填**；进行中**四选一**）；**目标已完成时**还能 `reopen` / `add` |
-| `reason` | 一句话理由；**`skip` 时必填且非空**（`reopen` / `add` 时也建议写） |
-| `appendText` | `append` 时追加到目标末尾的文字（`append` 必填） |
-| `replaceText` | `replace` 时替换后的**整段**目标文字（**必填、≤ 100 字**，按字算、emoji 也算 1 个字）；旧目标**一个字都不丢**，原样留在账本这条 `amend` 的 `from` 里，可用 `goal_query(what="history")` 查回 |
-| `reopenText` | `reopen` 时要重开的那条：「第 N 条」（里程碑清单里的序号）或那条标题原文（`reopen` 必填） |
-| `addText` | `add` 时要新增的那条里程碑标题（`add` 必填） |
-
-| 动作 | 做什么 | 副作用 |
+| 0.4.0 的老动作（**已下线**） | 0.5.0 归位 | 说明 |
 |---|---|---|
-| `append` | 把 `appendText` **追加到 `objective` 末尾**（**原有文字一个字都不改**） | 记一条 `kind:'amend'`（目标变更）+ 一条 `kind:'route'`；**未完结事项里那条标记为 `noted`**（已经并入目标，不再是待办） |
-| `replace` | 把 `replaceText` **整段替换**成新目标（**旧目标一个字都不丢** —— 原样留在账本这条 `amend` 的 `from` 里，可用 `goal_query(what="history")` 查回） | 记一条 `kind:'amend'`（目标变更）+ 一条 `kind:'route'`；**未完结事项里那条标记为 `noted`**（跟 `append` 同一档状态） |
-| `queue` | 目标一个字都不改，这句话进未完结事项（新想法） | 记一条 `kind:'queue'`（载荷形状与既有队列条目一致）+ 一条 `kind:'route'`（状态仍是 `open`） |
-| `skip` | 这句话不进目标 | 记一条 `kind:'route'`（**跳过了哪句话 + 理由**）；**未完结事项里那条标记为 `dropped`**（不再以 open 留着 —— 否则四选一的结果与未完结事项的现状对不上，账本会说假话） |
-| `reopen`（**仅目标已完成时**） | **重开某条已做完的里程碑**：把那条拉回「没做完」，目标回到「进行中」 | 记一条 `kind:'accept'`（`checked:false` —— 条目与它下面的验收点**都**撤）+ 一条 `kind:'amend'`（`state:'active'`）+ 一条 `kind:'route'` |
-| `add`（**仅目标已完成时**） | **新增一条里程碑**：加进里程碑清单末尾，目标回到「进行中」 | 记一条 `kind:'amend'`（验收清单多一条 + `state:'active'`）+ 一条 `kind:'route'` |
+| `goal_contract(action="append")` | `goal_lifecycle(action="amend")` | 「把这句话并进目标末尾」= 改承诺面 ⇒ 走 amend（范围 / 验收闸） |
+| `goal_contract(action="replace")` | `goal_lifecycle(action="amend")`（只改 `objective`，≤ 100 字） | 替换目标文字属于改目标；旧目标原样留在账本这条 `amend` 的 `from` 里，用 `goal_lifecycle(action="status")` 的 `history` 查回 |
+| `goal_contract(action="queue")` | `goal_note(action="add")` | 这轮话先记着 = 一条未完结事项（note 带线索） |
+| `goal_contract(action="skip")` | `goal_note(action="add")`（理由写进 `text`） | 不归位、但要写理由 = 一条带理由的 note；目标路由闸仍保留 skip 语义 |
+| `goal_contract(action="reopen")` | `goal_lifecycle(action="amend")` | 重开 = 改验收 ⇒ 走 amend（验收闸 + 版本 +1） |
+| `goal_contract(action="add")` | `goal_milestone(action="add")` | ★ **新增一条里程碑 = 新增一条验收承诺 ⇒ 照样要用户批准**（带 `approvedBy`；批准闸只认宿主记录的那一份） |
+| `goal_item(action="milestone")`（记一次进展） | `goal_note(action="add")`（阶段成果）/ `goal_milestone(action="add")`（新增承诺） | 「记一次进展」不是一个独立对象 |
+| `goal_item(action="accept")`（勾完成） | `goal_milestone(action="accept")` | 对象没变，只是粒度下沉到**验收条目** |
+| `goal_item(action="round")`（记一轮） | **删除** | 卡住判定改为从 action 账本自动归约，不再要求模型每轮上报 |
+| `goal_query(what="status")` | `goal_lifecycle(action="status")` | 同一只读查询 |
+| `goal_query(what="history")` | `goal_lifecycle(action="status")` 的 `history` 字段 | 三条路合一，只读口径不变 |
+| `goal_query(what="debts")` | `goal_note(action="list")` + `goal_lifecycle(action="status")` 的 `notes` | 欠账 = 未完结事项 = note |
+| `goal_todo(action="owe")` | `goal_note(action="add")` | 记一笔「还有件事没做」= 记一条 note |
+| `goal_todo(action="settle")` / `goal_todo(action="settleQueue")` | `goal_note(action="settle")` | 销一条 note（note 的 settle 本来就按 id 销） |
+| `goal_claim`（对账 + 看板 + 登记占用） | **删除** | 对账是 `goal_lifecycle` declare / amend 的自带语义；跨会话占用看板不属于目标契约职责（交 agent-teams） |
 
-★ **目标已完成时的两个出口**（2026-11-12，t30）：目标做完了又来新工作，**不许直接放行** ——
-  要么**重开**某条已做完的里程碑（旧功能又坏了），要么**新增**一条里程碑（要的是新东西）。
-  闸的判据只有一处（`ledger.goalCompletion`：状态是 `complete` **或**所有验收条都勾完了）；
-  目标**还在进行中**时，闸的行为与文案**一个字都不变**（还是四选一）。
+★ **目标已完成时的两个出口**：0.4.0 给的「重开 / 新增」现在分别归位到 `goal_lifecycle(action="amend")`
+（重开 = 改验收）与 `goal_milestone(action="add")`（新增 = 新增一条验收承诺 ⇒ 要用户批准）；
+目标**还在进行中**时，闸的行为与文案不变。
 
-★ **`replace` 的前置条件（换目标前，先给旧验收一个交代）**：`replace` **只换目标陈述（objective）**，**不碰验收条目** ——
+★ **换目标前，先给旧验收一个交代**：`goal_lifecycle(action="amend")` 只改目标陈述（objective）时**不碰验收条目** ——
   所以换目标之前必须先交代旧验收（**能自动判断的自动做，判断不了的才拦**）：
-  - 旧验收**全勾完** → 自动写一条结案记录（`kind='acceptance-closed'`）再照常 replace；
-  - 旧验收**没勾完** → **拒绝**这次 replace（**账本一笔都不写，目标也没换**），并把三条出路说清楚：
-    ① 先用 `goal_item(action="accept")` 把那几条标完成（每条带能跑的证据命令）；② 用 `goal_contract(action="amend")` 把那几条从验收里删掉或改写
-    （这就是「废弃」的落地方式，账本那次 `amend` 会记着旧验收是哪几条）；③ 目标没变、只是想加内容 → 用 `append`。
-  ★ `replaceText` **必填、≤ 100 字**（按字算，emoji 也算 1 个字）——超了当场被拒。
+  - 旧验收**全勾完** → 自动写一条结案记录（`kind='acceptance-closed'`）再照常改；
+  - 旧验收**没勾完** → **拒绝**这次修订（**账本一笔都不写，目标也没换**），并把三条出路说清楚：
+    ① 先用 `goal_milestone(action="accept")` 把那几条标完成（每条带能跑的证据命令）；② 用 `goal_lifecycle(action="amend")` 把那几条从验收里删掉或改写
+    （这就是「废弃」的落地方式，账本那次 `amend` 会记着旧验收是哪几条）；③ 目标没变、只是想加内容 → 照样走 `amend`（追加 `milestones`）。
+  ★ 目标正文替换 ≤ 100 字（按字算，emoji 也算 1 个字）——超了当场被拒。
 
-★ **未完结事项的状态跟着四选一走**（2026-11-11 复核修掉的 R5）：未完结事项是 append-only 的，
+★ **未完结事项的状态跟着那次归位走**：未完结事项是 append-only 的，
 状态变化靠**再写一条同 id 的条目**体现，读侧按 id 取最后一条说了算。
 
-★ **为什么 `skip` 必须写理由**：没有理由的「跳过」等于**默认放行** —— 那这道闸就被绕过了。
+★ **为什么「跳过」必须写理由**：没有理由的「跳过」等于**默认放行** —— 那这道闸就被绕过了。
 理由进账本 → 「跳过」可审计。
 
-★ **为什么 `append` 只在人类回合允许**：目标由人决定。自动续轮里调 `append` 会被**直接拒绝**，
+★ **为什么「改目标」只在人类回合允许**：目标由人决定。自动续轮里改目标会被**直接拒绝**，
 并说明「目标只能在人类发话的那一轮修改」。待处理路由**只可能**由人类回合产生，
 所以「有没有待处理路由」就是「现在是不是人类那一轮」的判据。
 
@@ -389,7 +388,7 @@
 | **采集四维** | `src/ledger.js`（`COLLECTOR_DIMENSIONS`） | 四个证据维度：`contract` / `debt-lifecycle` / `phase` / `capture-sample`。**四维都必须在真机账本里有真实数据**，否则「采集』只是名字 |
 | **`capture-sample` 采样汇总** | `src/index.js`（`writeAckGateSample`） | ACK 闸放行时追加一条 `kind:'capture-sample'` 汇总。**曾经只有枚举与白名单、全仓零写入点**（空壳），2026-11-09 补上写入 |
 | **`phase` 阶段留痕** | `src/rules.js`（`phaseOfEntries` / `phaseChangeRecord`） | `active → complete` 之类的迁移记一条 `kind:'phase'`。**曾经的死因**：`phaseOfEntries` 起点写死 `'active'`，空账本被读成「已经是 active」，于是 `before` 永远等于 `after` → 78 次目标声明、**0 条记录** |
-| **降级闸** | `src/rules.js`（`contractDowngradeReasons`，L1856） | 四种算降级：① 验收条**变少** ② 任何**已有条目文本消失** ③ **里程碑总数变少**（删里程碑）/ 已有里程碑 id 消失 ④ 目标陈述被改写。**未经用户明确许可一律拒**；追加验收条、**追加里程碑**、空白差异、改 allow/deny **不算**降级 |
+| **降级闸** | `src/rules.js`（`contractDowngradeReasons`，L1856） | 四种算降级：① 验收条**变少** ② 任何**已有条目文本消失** ③ **里程碑总数变少**（删里程碑）/ 已有里程碑 id 消失 ④ 目标陈述被改写。**未经用户明确许可一律拒**；追加验收条、**追加里程碑**、空白差异、改 allow/deny **不算**降级。★ **「不算降级」≠「不用批准」**：追加验收属于「改验收」，照样要有用户批准（口径见 `docs/known-gaps.md`） |
 | **纯文档默认放行** | `src/rules.js`（`isDocExemptPath`，L528） | 扩展名 ∈ `.md/.markdown/.txt/.rst` **且**（路径含 `docs` 段 **或** 文件名 `README*.md` **或** 扩展名是 `.txt`/`.rst`）。`src/docs.js`、`docs/example.js`、根目录 `notes.md` **都不放行** |
 | **只读成员提示** | `src/index.js` | 只读工具策略的成员不可能写文件时，不再注入「请你改文件」这类做不到的指令 |
 | **schema 漂移守卫** | `test/output-schema-drift.test.mjs` | 遍历**全部 7 个工具**，按各自 `parameters.required` 自动造参数**真调一次**，再拿 `output.schema` 严格校验返回值。漂移与抛错都算红。**这条守卫上线后第一次回扫就抓到了 `goal_query(what="history")` 的崩溃** |
@@ -409,7 +408,7 @@
 | 项 | 计划批次 | 备注 |
 | --- | --- | --- |
 | **越界审批卡片**（两个选项：加到契约 / 不许） | 批次一 | ✅ **已做（2026-11-13，三层设计）**：①**确定性规则判越界**（`src/rules.js` 的 `classifyToolCall` → 危险类 / 越界可询问 / 放行）；②**危险类直接拒**（动密钥目录 / 删改数据 / 对外发布 —— **永不弹卡**，二审根本不调用）；③**二审只回答「要不要弹卡问用户」**（`src/critic.js` 的 `reviewAskDecision`，返回值只有「建议询问 / 建议不问」，**结构上没有放行权**）。面板上那张「待你拍板」卡（`src/client.js`）四行大白话 + **只有两个选项**（加到契约 / 不许），**没有「就放过这一次」** |
-| 面板直接写目标契约 | —— | ⚠️ **已部分实现**：面板可**批准契约变更**（写通道 `goal-change-allow`，`src/state-route.js:3175`）与**写验收**（`acceptance`，`src/state-route.js:3200`）—— 但**仍不能直接改目标文本**（改目标文本只能由模型调 `goal_lifecycle(action=declare)` / `goal_contract(action=amend)`） |
+| 面板直接写目标契约 | —— | ⚠️ **已部分实现**：面板可**批准契约变更**（写通道 `goal-change-allow`，`src/state-route.js:3175`）与**写验收**（`acceptance`，`src/state-route.js:3200`）—— 但**仍不能直接改目标文本**（改目标文本只能由模型调 `goal_lifecycle(action="declare")` / `goal_lifecycle(action="amend")`） |
 | **`paused` 阶段不可达** | —— | ❌ **已不成立**：`paused` **现在能到** —— 验收员判 `needs-human`（这条只能由人拍板）时，会自动往账本写一条 `kind:'pause'` / `state:'paused'`（`src/tools.js:6225`），并回「需要你来拍板……目标停在这里不再空跑」。`PHASE_VALUES` 声明的 `active/complete/paused` 三档现在都有真实入口 |
 | **`goal_lifecycle(action="complete")` 不检查里程碑** | —— | ✅ **已实现（2026-11-11，t83）**：`goal_lifecycle(action="complete")` 现在会核对验收条目下**没做完的里程碑**，有就**拒绝并逐条列出还差哪几条**。口径是**保守**的：只有**带里程碑**的验收条会被卡（旧式纯文本验收条照旧放行，老会话不会突然收不了尾） |
 | **`phase` 只对「新声明的目标」生效** | —— | 修复前的目标不会被补记（`active→active` 按规定不算变化）。所以历史会话的 phase 永远是 0，不是数据丢了 |
@@ -454,7 +453,7 @@
 | 读上一轮的会话日志（`session.v4.jsonl.zstd`） | 回合结束时兜底 | 主路径没拿到时用 |
 
 **抓到了什么（真机实测）**：自动记了 3 条「我明天把 X 给你」这类承诺，并且**在下一轮的注入里看到了它们**，
-不需要模型自己调 `goal_todo(action="owe")`。
+不需要模型自己调 `goal_note(action="add")`。
 
 #### 怎么判「这是承诺」——严到什么程度
 
@@ -573,11 +572,11 @@
 
 会话**开工**时（`agent/pre-step`），未清欠账会被贴进上下文 —— 但**最多只列 3 条**
 （按欠了多久倒序，超期最久的在前），末尾跟一句
-**「另有 N 条未完结，可在「目标追踪」面板查看，或让我用 `goal_query(what="debts")` 工具查」**。
+**「另有 N 条未完结，可在「目标追踪」面板查看，或让我用 `goal_query(what="debts")` 工具查」**。（**0.4.0 原文照搬**；0.5.0 起未完结事项归 note，这句开工前注入已下线 —— 查未完结事项用 `goal_note(action="list")`）
 **没有欠账时完全不注入**（不消耗额度）。
 
 为什么只列 3 条：欠账攒到几十上百条时，全量注入会让每次开工都烧掉大量 token，
-而人真正要处理的永远只是最要紧的那几条；其余的**按需查**即可（用 `goal_query(what="debts")`）。
+而人真正要处理的永远只是最要紧的那几条；其余的**按需查**即可（用 `goal_query(what="debts")`）。（**0.4.0 原文照搬**；0.5.0 改成 `goal_note(action="list")`）
 
 ---
 
@@ -635,7 +634,7 @@
 
 - **目标变更闸**（改目标要在用户发话的轮次里做）—— 那是另一道闸，本单没碰。
 - **漂移规则**（allow / deny）：**有契约时**仍然照常判越界。
-- `goal_lifecycle(action="declare")` / `goal_contract(action="amend")` / `goal_claim` / `goal_query(what="debts")` / `goal_lifecycle(action="complete")`
+- `goal_lifecycle(action="declare")` / `goal_lifecycle(action="amend")` / `goal_note(action="list")` / `goal_lifecycle(action="complete")`
   **全部照旧注册、照旧可用**，只是不再因为「没契约 / 没对账」被拒绝。
 
 ---
@@ -646,6 +645,7 @@
 
 ## 目录结构
 
+<!-- t132:历史原文开始（0.4.0 的目录结构原文照搬，允许出现已下线的工具名） -->
 ```
 plugins/dsh-goal-contract/
 ├─ package.json          # 包元数据 + scripts.build:client / scripts.test
@@ -687,7 +687,7 @@ plugins/dsh-goal-contract/
 ├─ ORIGIN.md             # 出处 + 设计意图 + 批次划分
 └─ README.md             # 本文件：已实现 / 未实现清单
 ```
-
+<!-- t132:历史原文结束 -->
 > **源码目录为什么是 `src/`，以及 `package.json` 里为什么没有 `main`**
 >
 > 代码知识图谱的构建器有一条「构建产物目录」启发式：**`package.json` 的 `main` / `module` /

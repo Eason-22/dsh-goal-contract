@@ -15,7 +15,7 @@
  *   | ④ | `progress`      | 账本新增 `kind=milestone`（记进展）                        |
  *   | ⑤ | `debt`          | 账本新增 `kind=owe` / `kind=settle`（记欠账 / 清欠账）      |
  *   | ⑥ | `dispatch`      | 本回合出现「派活类」工具（建活 / 改派 / 加人 / 发消息 / 批准）      |
- *   | ⑦ | `question`      | 本回合调用提问类工具（`goal_ask` 等）**且**待答清单非空     |
+ *   | ⑦ | `question`      | 本回合调用提问类工具（`ask` 等）**且**待答清单非空     |
  *   | ⑧ | `no_action_needed` | 模型一句话说明「这句是信息类，不需要改目标」              |
  *
  * ── 提醒规格（施工总纲 §7.4）────────────────────────────────────────────
@@ -193,7 +193,15 @@ export const PURE_ACK_TEXTS = Object.freeze([
  */
 export const LEDGER_EVIDENCE_KINDS = Object.freeze({
     milestone: Object.freeze(['accept', 'amend']),
-    progress: Object.freeze(['milestone']),
+    // ★★★ v5（0.5.0）/ P3-1：**progress 证据路不能再只认 `kind='milestone'`** ——
+    //   v5 把「记一次进展」（老 goal_item(action:"milestone")）归位到
+    //   **goal_note(action:"add")**，账本里落的是 `kind='note'`；老 `kind='milestone'` 不再产生
+    //   ⇒ 只写 ['milestone'] 等于这条证据路**永远不亮**（判定被悄悄削弱）。
+    //   ★ 两个都留着：老账本里的 `kind='milestone'` 仍要算数（读侧兼容），
+    //     新账本的 `kind='note'` 也要算（v5 的进展就是它）。
+    // ★ t118：这里是**账本 kind**（不是工具名）—— 改名时被「名字连成串」的判据误伤过，
+    //   现已改回；工具名与账本 kind 是两套词表，别混。
+    progress: Object.freeze(['milestone', 'note']),
     debt: Object.freeze(['owe', 'settle']),
 });
 
@@ -224,6 +232,23 @@ export const REMINDER_WINDOW_MS = CAPTURE_SEEN_WINDOW_MS;
 export const ESCALATE_TURNS = 3;
 
 /**
+ * 同**一个会话**最多提醒几次（船长 2026-12-10 裁定：3 次）。
+ *
+ * ★ 为什么要有这道闸（t110 实测）：同一句话只提一次是对的，但「用户每轮换说法催、
+ *   模型一直不回」时，**每句新话**都会各提一条 —— 实测 4/4 轮都有，越催越多。
+ *   船长裁定上限 3 次：够提醒，又不至于把提示通道变成噪音源。
+ *
+ * ★ 计数口径 = **提醒注入的次数**，不是「提过几句话」：
+ *   一次合并提醒里列 5 句也只算 1 次（一次注入 = 一次打扰）。
+ *
+ * ★ 达到上限之后：不再产提醒，但**超时升级（queued）照旧** ——
+ *   这道闸只管「提不提醒」，**不管判定、不管停轮**。
+ *
+ * @type {number}
+ */
+export const REMINDER_MAX_TIMES_PER_SESSION = 3;
+
+/**
  * 落盘时**用户原话最多留多少字**（超了截断）。
  *
  * ★ 为什么要留原话：合并提醒里要把「哪句话没处理」列给用户看，没有原话列不出来。
@@ -236,9 +261,22 @@ export const MAX_QUOTE_CHARS = 300;
 /**
  * 「还没处理」的标准说法（提醒与状态记录里都用它）。
  *
+ * ★★★ t115（2026-12-10）：**旧文案在说假话** ——
+ *   旧句：`这一轮既没有正文回答，也没有成功的工具调用，账本也没有新增。`
+ *   它断言「没有成功的工具调用」，但这条**提醒可以在「这一轮已经调过读类工具」的回合里发出**
+ *   （t109 实测：有成功的读类调用，提醒照样出）—— 因为待提醒的是**更早那一轮**登记的记录，
+ *   本轮的证据不参与它的判定（步骤③ 只判本回合新登记的消息）。
+ *   ⇒ 模型/用户读到「这一轮…没有工具调用」就被误导，去找一个根本不存在的事实。
+ *
+ * ★ 新口径（**与判据逐字对齐**）：只说「这句话发出来那一轮，八条处理证据一条都没命中」，
+ *   不再声称**当前**这一轮没有工具调用。
+ *   为什么不去改判据（把「只认回答类工具」）：`tool` 这条证据本来就是「任一成功工具」，
+ *   收窄成「回答类」需要一套工具分类，而且会让提醒**更多**（读类不再算处理）——
+ *   与 t110「噪音太多」的诉求相反。所以口径选 ①：判据不动，只把话说准。
+ *
  * @type {string}
  */
-export const UNHANDLED_REASON = '这一轮既没有正文回答，也没有成功的工具调用，账本也没有新增。';
+export const UNHANDLED_REASON = '这句话还没看到处理动作（判据：正文回答 / 成功工具 / 记进展 / 记欠账 / 派活 / 反问 / 说明不用处理；它发出来那一轮，这几项一条都没命中）。';
 
 /**
  * 算一条用户消息的**指纹**（同原话必同指纹；不含原文）。
@@ -278,7 +316,10 @@ export function isPureAck(text) {
  * @returns {{counts: {accept: number, amend: number, milestone: number, owe: number, settle: number}}} 计数。
  */
 export function normalizeLedgerDelta(delta) {
-    const counts = { accept: 0, amend: 0, milestone: 0, owe: 0, settle: 0 };
+    // ★★★ v5（0.5.0）/ P3-1：**`note` 必须在这个计数表里** ——
+    //   v5 的「记一次进展」落的是 `kind='note'`；表里没有它，归一时就被 `if (key in counts)` 丢掉
+    //   ⇒ `LEDGER_EVIDENCE_KINDS.progress` 就算列了 note 也永远数不到（证据路照样死）。
+    const counts = { accept: 0, amend: 0, milestone: 0, note: 0, owe: 0, settle: 0 };
     const add = (kind) => {
         const key = String(kind ?? '').trim().toLowerCase();
         if (key in counts) counts[key] += 1;
@@ -300,6 +341,7 @@ export function normalizeLedgerDelta(delta) {
         accept: ['accept', 'accepts'],
         amend: ['amend', 'amends'],
         milestone: ['milestone', 'milestones'],
+        note: ['note', 'notes'],
         owe: ['owe', 'owes'],
         settle: ['settle', 'settles'],
     };
@@ -560,6 +602,132 @@ export function sentinelStatePaths(stateDir = '') {
 }
 
 /**
+ * ★★★ t87/t93：消息状态文件的**唯一写入口** = `src/state-route.js` 的 `appendBoundedLine`
+ *   （异步追加 + 单文件 10MB × 保留 3 份轮转）。
+ *
+ * ★★ **查证结论（为什么它必须封顶）**：
+ *   这个文件是「**每会话**追加的 JSONL」：一条用户消息典型写 **3 行**
+ *   （登记 + 状态 + 提醒标记），最多 5~6 行；每行 ≈ 1.1KB
+ *   （300 字原话是 UTF-8 三字节字 ⇒ 光原话就 ~900 字节）⇒
+ *   **1 万条用户消息 ≈ 11~15MB**（单会话文件）；
+ *   改动前这个文件**没有上限、只增不减**（同步 appendFileSync）⇒ 磁盘会涨 ⇒ 必须封顶。
+ *
+ * ★ 为什么用**动态** import：**静态 import 会成环**；
+ *   本仓当前不崩是因为环的回边绑定（`appendBoundedLine`）只在**函数体**里用，
+ *   一旦有人在模块顶层用它就会 TDZ 崩。
+ *   动态 import 的收益是「**断开环 + 把加载失败降级成一次写失败**」。
+ *
+ * ★ **轮转不会打乱去重语义（同一实例内）**：
+ *   · 写入口是「先判大小 → 超了先轮转 → 再追加」⇒ **刚写的那条永远不会被丢掉**
+ *     （轮转只丢最老的记录）。
+ *   · 跨回合的 30 分钟去重表在**另一个文件**（`seen.json`，整份重写 + 原子改名）⇒ 不受轮转影响。
+ *   · 「同回合同原话不重复登记」靠的是内存 cache + 本回合刚写的那条 ⇒ 轮转丢最老的记录不影响它。
+ *   ★ **跨重启的语义**：被轮转掉的老记录**不再参与同回合去重**（10MB 才触发，可接受）。
+ *
+ * @type {Promise<any>|null} state-route.js 的模块（懒加载；**加载失败就置回 null**，下次重新 import）。
+ */
+let boundedLogModulePromise = null;
+
+/**
+ * 写入口加载失败**只报第一次**的闸（别每回合刷屏；加载成功后复位）。
+ * @type {boolean}
+ */
+let boundedLogModuleWarned = false;
+
+/**
+ * 生产路径的写入口加载器（固定同一个函数 —— 缓存按它分格）。
+ * @returns {Promise<any>} state-route.js 的模块。
+ */
+const defaultLogModuleLoader = () => import('./state-route.js');
+
+/**
+ * 加载写入口模块（**缓存为空才加载**；落定后清掉 ⇒ 失败的那次不会被缓存住）。
+ *
+ * @param {() => Promise<any>} loader 加载器。
+ * @returns {Promise<any>} 模块 promise。
+ */
+function loadLogModuleOnce(loader) {
+    if (boundedLogModulePromise !== null) return boundedLogModulePromise;
+    const promise = loader();
+    boundedLogModulePromise = promise;
+    void promise.then(
+        () => { if (boundedLogModulePromise === promise) boundedLogModulePromise = null; },
+        () => { if (boundedLogModulePromise === promise) boundedLogModulePromise = null; },
+    );
+    return promise;
+}
+
+/**
+ * 往**有上限**的消息状态文件里追加一行（写失败静默、不抛、不连累判定）。
+ *
+ * ★★ t93 F1：写入口模块**加载失败**时（不是写失败）——
+ *   ① warn 一句（说清「这行跳过、下一次会重试」；**只报第一次**，加载成功后复位）；
+ *   ② 把缓存的 promise **置回 null** ⇒ 下一次调用会重新 import（能重试，不是永久半死）。
+ *   以前这两样都没有 ⇒ 整个进程的消息状态落盘**永久失效且零痕迹**（一个 warn 都看不到）。
+ *
+ * @param {string} file 目标文件。
+ * @param {string} text 一行内容（**不含**换行 —— 写入口自己补）。
+ * @param {{logger?: any, loadModule?: (() => Promise<any>)|null}} [options]
+ *   logger —— warn 用（不给就只静默）；loadModule —— **只给测试用**（模拟加载失败）。
+ * @returns {Promise<boolean>} 是否写成功（失败给 false，绝不抛）。
+ */
+async function appendBoundedMessageLine(file, text, { logger = null, loadModule = null } = {}) {
+    try {
+        const loader = typeof loadModule === 'function' ? loadModule : defaultLogModuleLoader;
+        const mod = await loadLogModuleOnce(loader);
+        // ★ 加载回来了 ⇒ 允许下一次失败再 warn 一次（一直只报第一次就成哑巴了）。
+        boundedLogModuleWarned = false;
+        if (mod.appendBoundedLine(file, text) !== true) return false;
+        // ★ 等它落盘：调用方要「写完立刻读」时，先 await `flushMessages()`。
+        await mod.flushBoundedAppends();
+        return true;
+    } catch (error) {
+        // ★★ 加载失败：**缓存置回 null**（下次调用重新 import ⇒ 能重试）+ warn 一句。
+        boundedLogModulePromise = null;
+        if (!boundedLogModuleWarned) {
+            boundedLogModuleWarned = true;
+            try {
+                logger?.warn?.(
+                    '[sentinel] 消息状态写入口加载失败（这一行跳过；下一次调用会重试）：'
+                    + String(error?.message ?? error),
+                );
+            } catch {
+                // logger 自己坏了也不能让回合崩掉。
+            }
+        }
+        return false;
+    }
+}
+
+/**
+ * 每个会话在内存里最多留多少条状态记录（t93 F2）。
+ *
+ * ★ 为什么要有上限：内存里的记录**不受文件封顶约束** —— 文件 10MB 封顶了，
+ *   内存却会随会话长度一直涨 ⇒ 长会话的内存占用与会话长度成正比。
+ * ★ 淘汰只从**最老**的开始，且**本回合刚写进去的那条永远不被淘汰**
+ *   （写的时候把它挪到 Map 的末尾 ⇒ 它就是最新的一条）。
+ */
+export const MAX_CACHED_RECORDS_PER_SESSION = 1000;
+
+/**
+ * 淘汰内存里最老的记录（t93 F2）。
+ *
+ * @param {Map<string, object>} map 会话的记录表。
+ * @returns {void}
+ */
+function trimCachedRecords(map) {
+    try {
+        while (map.size > MAX_CACHED_RECORDS_PER_SESSION) {
+            const oldest = map.keys().next();
+            if (oldest.done === true) break;
+            map.delete(oldest.value);
+        }
+    } catch {
+        // 淘汰失败不影响判定。
+    }
+}
+
+/**
  * 造一个**消息状态仓库**（判定 + 自己的状态目录）。
  *
  * ★ 依赖注入（detect-runtime 侧只需要给这几样）：
@@ -579,6 +747,7 @@ export function createMessageStateStore({
     logger = console,
     now = Date.now,
     maxQuoteChars = MAX_QUOTE_CHARS,
+    logModuleLoader = null,
 } = {}) {
     const clock = typeof now === 'function' ? now : Date.now;
     const paths = sentinelStatePaths(stateDir);
@@ -590,6 +759,16 @@ export function createMessageStateStore({
     /** 去重表：指纹 → 上次提醒时刻。 */
     let seen = new Map();
     let warnedNoStateDir = false;
+    /**
+     * 最近一次消息状态追加的**落地 promise**（t87 的显式 flush 暴露点用）。
+     *
+     * ★ 「被接受」≠「已落盘」—— 写入口是异步的（还要排队 + 可能轮转）。
+     *   谁要「写完立刻读同一个文件」（跨进程读、离线回放、测试），
+     *   先 `await store.flushMessages()`。
+     *
+     * @type {Promise<unknown>}
+     */
+    let pendingAppend = Promise.resolve();
 
     /**
      * 记一条 warn（**只 warn，不抛**）。
@@ -633,6 +812,8 @@ export function createMessageStateStore({
                     if (recordId === '') continue;
                     map.set(recordId, { ...parsed });
                 }
+                // ★ t93 F2：从盘上读回来的也要封顶（读进来的那些同样不能无限堆积）。
+                trimCachedRecords(map);
             } catch (error) {
                 if (error?.code !== 'ENOENT') {
                     warn(`消息状态读不出来（按空处理）: ${error?.message ?? error}`);
@@ -646,12 +827,20 @@ export function createMessageStateStore({
     /**
      * 追加一条状态记录（**写失败只 warn**）。
      *
+     * ★★★ t87：改走**唯一封顶写入口**（`appendBoundedLine`：异步 + 单文件 10MB × 保留 3 份轮转）
+     *   —— 以前这里是**同步无上限追加**（每会话一个 JSONL，只增不减 ⇒ 会长到把磁盘写满）。
+     *   ★ 「被接受」≠「已落盘」：要确认落盘就 `await store.flushMessages()`。
+     *
      * @param {object} record 记录（整条快照）。
-     * @returns {boolean} 写成功了返回 true。
+     * @returns {boolean} 这一行有没有被接受（落盘是异步的）。
      */
     const append = (record) => {
         const map = loadRecords(String(record?.sessionId ?? ''));
-        map.set(String(record.id), { ...record });
+        const key = String(record.id);
+        // ★ t93 F2：写过的记录挪到 Map 末尾 ⇒ 它是「最新的一条」⇒ 淘汰最老的时碰不到它。
+        map.delete(key);
+        map.set(key, { ...record });
+        trimCachedRecords(map);
         if (!paths.enabled) {
             if (!warnedNoStateDir) {
                 warnedNoStateDir = true;
@@ -661,7 +850,12 @@ export function createMessageStateStore({
         }
         try {
             fs.mkdirSync(paths.messagesDir, { recursive: true });
-            fs.appendFileSync(paths.messagesFile(record.sessionId), `${JSON.stringify(record)}\n`, 'utf8');
+            // ★ t87：唯一封顶写入口（异步）。轮转只丢最老的记录 ⇒ 刚写的这条不会被丢掉。
+            pendingAppend = appendBoundedMessageLine(
+                paths.messagesFile(record.sessionId),
+                JSON.stringify(record),
+                { logger, loadModule: logModuleLoader },
+            );
             return true;
         } catch (error) {
             warn(`消息状态写不进去（按内存态处理）: ${error?.message ?? error}`);
@@ -916,6 +1110,24 @@ export function createMessageStateStore({
         paths,
 
         /**
+         * **显式 flush 暴露点**（t87）：等这一轮写的消息状态行真正落盘。
+         *
+         * ★ 「被接受」≠「已落盘」：写入口是**异步**的（appendBoundedLine：异步追加 +
+         *   单文件 10MB × 保留 3 份轮转）。凡是「写完马上读同一个文件」的地方
+         *   （换进程/换实例再读、离线回放、测试断言）都要先 await 这一句，
+         *   否则读到的是 0 行。
+         *
+         * @returns {Promise<void>}
+         */
+        async flushMessages() {
+            try {
+                await pendingAppend;
+            } catch {
+                // 写失败静默（消息状态不许连累判定）。
+            }
+        },
+
+        /**
          * 登记一条**用户消息**（同一条未处理的原话不重复登记）。
          *
          * @param {{sessionId?: string, quote?: string, turnNo?: number, at?: number}} input 输入。
@@ -1122,6 +1334,19 @@ export function createMessageStateStore({
                     && !isRecentlySeen(table, String(record.fingerprint ?? ''), stamp)
                 ));
                 if (pending.length === 0) {
+                    return { handled, noAction, continued, reminder: null, escalated };
+                }
+                // ★★★ t115：**同会话最多提醒 3 次**（船长裁定）。
+                //   计数口径 = 提醒注入的次数：同一个 `remindedAtTurn`（同一轮那次合并提醒）
+                //   无论列了几句，只算 1 次 —— 所以这里数的是**不同的提醒轮次**，不是记录条数。
+                //   ★ 到上限后直接不产提醒（reminder:null），但**升级（queued）已经算完了**：
+                //     这道闸只关「提不提醒」，判定与停轮一个字不动。
+                const remindedTurns = new Set(
+                    listRecordsOf(id)
+                        .filter((record) => Number.isFinite(Number(record.remindedAtTurn)) && Number(record.remindedAtTurn) > 0)
+                        .map((record) => Number(record.remindedAtTurn)),
+                );
+                if (remindedTurns.size >= REMINDER_MAX_TIMES_PER_SESSION) {
                     return { handled, noAction, continued, reminder: null, escalated };
                 }
                 const items = pending.slice(0, REMINDER_MAX_ITEMS);

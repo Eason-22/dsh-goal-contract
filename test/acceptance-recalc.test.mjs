@@ -69,8 +69,8 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger });
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const amend = defs.find((def) => def.name === 'goal_contract');
-  const historyTool = defs.find((def) => def.name === 'goal_query');
+  const amend = defs.find((def) => def.name === 'goal_lifecycle');
+  const historyTool = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declareContract(declare, ['条 A', '条 B']);
   // 先把「条 A」标完成（写一条 accept 记录，模拟面板勾选）。
@@ -103,11 +103,20 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
     '★★ 已完成的勾选记录不许被删掉',
   );
 
-  const shown = await historyTool.execute({ what: 'history' }, EXEC);
-  assert.deepEqual([...(shown.waived ?? [])], ['条 B'], '★ goal_query 要能查出 waived');
-  const keptItem = shown.acceptance.find((item) => item.text === '条 A');
+  const shown = await historyTool.execute({ action: 'status' }, EXEC);
+  // ★★ v5（0.5.0）/ P3-1：老 `goal_query` 的**顶层 `waived` 数组**没有搬到 `goal.status`
+  //   （总纲 §4.2.4 的输出键里没有它；作废条目的读侧口径是「里程碑 / 验收条目上的 `waived`
+  //   标记 + `history` 里的 amend 条目」）。
+  //   ⇒ 这里改从 **`history` 里那条 amend** 读（`goal.status` 的 history 是**完整账本条目**，
+  //     amend 的 `waived` 载荷原样在里面）——「waived 查得回来」这件事一个字没松。
+  const shownAmend = shown.history.filter((entry) => entry.kind === 'amend').at(-1);
+  assert.deepEqual([...(shownAmend?.waived ?? [])], ['条 B'], '★ goal.status 要能查出 waived');
+  const keptItem = shown.items.find((item) => item.title === '条 A');
+  // ★ 勾选按**文本**保住：账本里那条 accept 记录（checked:true / text='条 A'）要归约回来。
+  //   `checked` = 显式勾上整条（老 acceptance[].checked 的语义）——比 `done` 更严（`done`
+  //   还会被「子项全绿」点亮）⇒ 这里坚持用 `checked`，断言强度不降。
   assert.equal(keptItem?.checked, true, '★★ 保留下来的条目勾选状态不能丢（按文本匹配）');
-  assert.equal(shown.acceptance.some((item) => item.text === '条 B'), false,
+  assert.equal(shown.items.some((item) => item.title === '条 B'), false,
     '★ 作废条目已不在当前契约里');
 
   // waived 与「完成」是两件事：勾选归约里看不见它。
@@ -123,9 +132,10 @@ test('★★ goal_amend 改写目标：旧条目标 waived（不删除、不算�
 //    删掉的只是「拿这个判定去拒绝模型」那一步。
 test('★★ 重算不绕判定：降级不再拦 → amend 照常执行、账本照记（2026-11-14 起）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = makeTools({ ledger, downgradeApproved: async () => false });
+  // ★ v5（t28 N5）：改验收要宿主记录的批准（这里给「已批准」）；降级闸本身仍不拦。
+  const defs = makeTools({ ledger, downgradeApproved: async () => true });
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const amend = defs.find((def) => def.name === 'goal_contract');
+  const amend = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declareContract(declare, ['条 A', '条 B']);
   const before = await ledger.currentRevision(GOAL);
@@ -157,7 +167,7 @@ test('★★ 反证（端到端）：只追加验收条时 amend 不重算、不
   const ledger = createLedger(memoryLedgerPort());
   const defs = makeTools({ ledger });
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
-  const amend = defs.find((def) => def.name === 'goal_contract');
+  const amend = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declareContract(declare, ['条 A']);
   await ledger.append({

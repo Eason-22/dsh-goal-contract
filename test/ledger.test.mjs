@@ -12,6 +12,7 @@ import path from 'node:path';
 
 import {
   LEDGER_KINDS,
+  LEDGER_SHARD_RETENTION_DAYS,
   REASON_MIN_LENGTH,
   contractIsEmpty,
   createLedger,
@@ -19,10 +20,16 @@ import {
   domainLedgerPort,
   emptyContract,
   fileLedgerPort,
+  legacyAcceptanceOf,
   memoryLedgerPort,
+  migrateAcceptanceToMilestones,
   normalizeContract,
+  pruneLedgerShards,
   resolveService,
 } from '../src/ledger.js';
+// ★★ t99：启动接线（账本分片保留策略跑一次 + 节流）与封顶写入口的 flush。
+import { applyErrorLogPath, runLedgerRetentionOnce } from '../src/index.js';
+import { flushBoundedAppends } from '../src/state-route.js';
 
 import { CLASSIFY_DANGER, DANGER_KIND_DATA, classifyToolCallDetail } from '../src/rules.js';
 
@@ -310,7 +317,12 @@ test('契约工具函数：空契约判定、规整与差异', () => {
   assert.ok(!contractIsEmpty({ ...emptyContract(), allow: ['src/'] }));
 
   const normalized = normalizeContract({ objective: '做目标面板', allow: ['src/'] });
-  assert.deepEqual(Object.keys(normalized).sort(), ['acceptance', 'allow', 'deny', 'objective']);
+  // ★ v5（0.5.0）：顶层键从 `acceptance` 换成 `milestones`（里程碑为父、验收条目为子）；
+  //   `acceptance` 是**派生**的兼容投影（0.4.0 形状），`plan` 是方案字段（没有就是 null）。
+  assert.deepEqual(
+    Object.keys(normalized).sort(),
+    ['acceptance', 'allow', 'deny', 'milestones', 'objective', 'plan'],
+  );
   assert.deepEqual(normalized.deny, []);
   assert.throws(() => normalizeContract({ allow: 'src/' }), /必须是字符串数组/);
 
@@ -705,4 +717,319 @@ test('★ 危险类闸：读账本不算覆盖写（只有会改东西的动作�
     args: { file_path: 'C:/Users/Administrator/.dsh/storages/dsh-goal-contract/ledger.json' },
   });
   assert.notEqual(detail.class, CLASSIFY_DANGER, '★ 读账本不是覆盖写账本');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// t99 / t102：账本分片**保留策略**（用户拍板：只保留最近 **7 天**）
+//
+// ★ 真机读数：分片目录 3584 个分片 / 119MB，而且**只增不减** ⇒ 必须有清理。
+// ★ 这组用例钉住五件事：
+//   ① 只删**过期**的 `.jsonl` 分片；非 `.jsonl`、子目录、上层的 `ledger.json` 都不动；
+//   ② 保留天数可配置（**生产默认 7 天**，测试可传小值）；
+//   ③ 删不掉的**逐个跳过**：其它照删，不抛、不中断；
+//   ④ 启动接线跑一次（**有节流**：第二次不再扫目录），诊断写进 apply-error.log；
+//   ⑤ ★★ t102：**不传参数**时按的就是 7 天（生产默认值），且诊断行印出的天数是 7
+//      —— 上一版这条是假绿：用例自己传了参数，默认值写错成 30 也全绿。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ t99：分片保留策略 —— 只删过期分片（非 .jsonl / 子目录 / 上层 ledger.json 都不动）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-retention-'));
+  const shardDir = path.join(dir, 'ledger');
+  fs.mkdirSync(shardDir, { recursive: true });
+  const oldShard = path.join(shardDir, 'old-target.jsonl');
+  const freshShard = path.join(shardDir, 'fresh-target.jsonl');
+  const noteFile = path.join(shardDir, 'notes.txt');
+  const subDir = path.join(shardDir, 'sub');
+  fs.writeFileSync(oldShard, '{"entry":1}\n', 'utf8');
+  fs.writeFileSync(freshShard, '{"entry":2}\n', 'utf8');
+  fs.writeFileSync(noteFile, '不是分片\n', 'utf8');
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(path.join(subDir, 'nested.jsonl'), '{"entry":3}\n', 'utf8');
+  // ★ 上层的 ledger.json = 迁移前的**冻结快照** —— 它在分片目录外面，更不许动。
+  const legacySnapshot = path.join(dir, 'ledger.json');
+  fs.writeFileSync(legacySnapshot, '{"legacy":true}\n', 'utf8');
+  // ★ mtime：40 天前 / 5 天前 / 更老（默认保留 7 天 ⇒ 只该删 40 天前那个）。
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  fs.utimesSync(oldShard, new Date(now - 40 * day), new Date(now - 40 * day));
+  fs.utimesSync(freshShard, new Date(now - 5 * day), new Date(now - 5 * day));
+  fs.utimesSync(noteFile, new Date(now - 400 * day), new Date(now - 400 * day));
+  fs.utimesSync(path.join(subDir, 'nested.jsonl'), new Date(now - 400 * day), new Date(now - 400 * day));
+  fs.utimesSync(legacySnapshot, new Date(now - 400 * day), new Date(now - 400 * day));
+
+  const lines = [];
+  const summary = pruneLedgerShards(shardDir, { now, writeDiagnostic: (line) => lines.push(String(line)) });
+
+  assert.equal(fs.existsSync(oldShard), false, '★ 40 天前的分片必须被删掉');
+  assert.equal(fs.existsSync(freshShard), true, '★ 5 天前的分片必须留着');
+  assert.equal(fs.existsSync(noteFile), true, '★ 非 .jsonl 文件不许动');
+  assert.equal(fs.existsSync(subDir), true, '★ 子目录不许动（不递归）');
+  assert.equal(fs.existsSync(path.join(subDir, 'nested.jsonl')), true, '★ 子目录里的分片不许动');
+  assert.equal(fs.existsSync(legacySnapshot), true, '★ 上层的 ledger.json（冻结快照）不许动');
+  assert.equal(summary.removed, 1, '★ 只清理了 1 个');
+  assert.equal(summary.kept, 1, '★ 保留 1 个');
+  assert.equal(summary.failed, 0, '★ 没有删不掉的');
+  assert.equal(lines.length, 1, '★ 清理要有一行诊断（不许静默删）');
+  assert.match(lines[0], /清理 1 个/u, '★ 诊断要写清清理了几个');
+  assert.match(lines[0], /保留 1 个/u, '★ 诊断要写清保留了几个');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★ t99：保留天数可配置（生产默认 7 天；传更小的值时更近的分片也会被清）', () => {
+  assert.equal(LEDGER_SHARD_RETENTION_DAYS, 7, '★ 生产默认保留 7 天（用户拍板）');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-retention-days-'));
+  const shardDir = path.join(dir, 'ledger');
+  fs.mkdirSync(shardDir, { recursive: true });
+  const fiveDays = path.join(shardDir, 'five.jsonl');
+  const twoDays = path.join(shardDir, 'two.jsonl');
+  fs.writeFileSync(fiveDays, '{"entry":1}\n', 'utf8');
+  fs.writeFileSync(twoDays, '{"entry":2}\n', 'utf8');
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  fs.utimesSync(fiveDays, new Date(now - 5 * day), new Date(now - 5 * day));
+  fs.utimesSync(twoDays, new Date(now - 2 * day), new Date(now - 2 * day));
+
+  // ★ 保留期改成 1 天 ⇒ 5 天前那个也过期了（默认 7 天时它是「保留」的）。
+  const lines = [];
+  const summary = pruneLedgerShards(shardDir, {
+    retentionDays: 1,
+    now,
+    writeDiagnostic: (line) => lines.push(String(line)),
+  });
+  // ★ 天数**跟着实际值走**：传 1 就印 1 天（与「不传参印 7 天」对照）。
+  console.log('t102 传 retentionDays=1 时的诊断行 =', lines[0] ?? '（没写诊断）');
+  assert.match(String(lines[0] ?? ''), /保留策略（1 天）/u, '★ 传 1 天时诊断行必须印 1 天');
+  assert.equal(summary.removed, 2, '★ 保留期 1 天 ⇒ 两个都过期');
+  assert.equal(summary.retentionDays, 1, '★ 摘要要写清用的保留天数');
+  assert.equal(fs.existsSync(fiveDays), false, '★ 5 天前的分片在 1 天保留期下也被清');
+  assert.equal(fs.existsSync(twoDays), false, '★ 2 天前的分片在 1 天保留期下也被清');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ★★★ t102 守卫：**不传参数**时按生产默认值（7 天）判 —— 这条专门堵上一版那种假绿。
+//
+// 上一版的坑：`LEDGER_SHARD_RETENTION_DAYS` 写的是 30（用户拍板的是 7），
+// 而所有用例**自己传了 retentionDays** ⇒ 默认值错了也全绿。
+// 现在这条用例**一个参数都不传**（只给 now / writeDiagnostic），走的就是真机那条路：
+//   src/index.js 的启动接线 `runLedgerRetentionOnce(ledgerStateDir, { logger })` 不传 retentionDays。
+test('★★★ t102：不传任何参数 ⇒ 按生产默认 7 天判（诊断行也必须印 7 天，不许印 30）', async () => {
+  // ① 常量本身就是 7（生产默认值 = 用户拍板的 7 天）。
+  assert.equal(LEDGER_SHARD_RETENTION_DAYS, 7, '★ 生产默认保留期必须是 7 天');
+
+  // ② 纯函数层：**不传 retentionDays**（只传 now 与诊断通道）。
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-retention-default-'));
+  const shardDir = path.join(dir, 'ledger');
+  fs.mkdirSync(shardDir, { recursive: true });
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  // 10 天前 ⇒ 7 天保留期下**过期**（若是旧的 30 天默认值，它会**留着** —— 正好区分两者）。
+  const tenDays = path.join(shardDir, 'ten-days.jsonl');
+  // 6 天前 / 3 天前 ⇒ 7 天保留期下**都留着**（若误用 1 天等更小值就会被清 —— 也区分得开）。
+  const sixDays = path.join(shardDir, 'six-days.jsonl');
+  const threeDays = path.join(shardDir, 'three-days.jsonl');
+  for (const [file, age] of [[tenDays, 10], [sixDays, 6], [threeDays, 3]]) {
+    fs.writeFileSync(file, '{"entry":1}\n', 'utf8');
+    fs.utimesSync(file, new Date(now - age * day), new Date(now - age * day));
+  }
+  const lines = [];
+  const summary = pruneLedgerShards(shardDir, { now, writeDiagnostic: (line) => lines.push(String(line)) });
+  // ★ 把「删完之后还剩哪些分片」打出来（取证用：一眼看清是 10 天前那个被删、6/3 天前留着）。
+  console.log(
+    't102 不传参清理后，还剩下的分片 =',
+    JSON.stringify(fs.readdirSync(shardDir).filter((name) => name.endsWith('.jsonl')).sort()),
+    '｜removed =', summary.removed, '｜kept =', summary.kept, '｜retentionDays =', summary.retentionDays,
+  );
+
+  assert.equal(summary.retentionDays, 7, '★ 不传参数 ⇒ 摘要里的保留天数必须是 7');
+  assert.equal(fs.existsSync(tenDays), false, '★ 10 天前的分片在默认 7 天下必须被删（30 天默认值下它会留着）');
+  assert.equal(fs.existsSync(sixDays), true, '★ 6 天前的分片在默认 7 天下必须留着');
+  assert.equal(fs.existsSync(threeDays), true, '★ 3 天前的分片在默认 7 天下必须留着');
+  assert.equal(summary.removed, 1, '★ 只删 1 个（就那个 10 天前的）');
+  assert.equal(summary.kept, 2, '★ 保留 2 个');
+  assert.equal(lines.length, 1, '★ 清理要有一行诊断');
+  // ③ 诊断行的天数**跟着实际值走**：必须是 7，不许还是 30。
+  assert.match(lines[0], /保留策略（7 天）/u, `★ 诊断行必须印 7 天（实际：${lines[0]}）`);
+  assert.doesNotMatch(lines[0], /30 天/u, '★ 诊断行不许再印 30 天（默认值已经改了）');
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // ④ 真机那条路：启动接线 `runLedgerRetentionOnce(ledgerStateDir, { logger })` ——
+  //    只给 logger，**不给 retentionDays**，看它是不是也按 7 天。
+  const bootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-retention-default-boot-'));
+  const bootShardDir = path.join(bootDir, 'ledger');
+  fs.mkdirSync(bootShardDir, { recursive: true });
+  const bootOld = path.join(bootShardDir, 'ten-days.jsonl');
+  const bootFresh = path.join(bootShardDir, 'three-days.jsonl');
+  for (const [file, age] of [[bootOld, 10], [bootFresh, 3]]) {
+    fs.writeFileSync(file, '{"entry":1}\n', 'utf8');
+    fs.utimesSync(file, new Date(Date.now() - age * day), new Date(Date.now() - age * day));
+  }
+  const bootSummary = runLedgerRetentionOnce(bootDir, { logger: { warn() {}, info() {}, debug() {} } });
+  assert.equal(bootSummary?.retentionDays, 7, '★ 启动接线不传参数 ⇒ 也必须按 7 天');
+  assert.equal(bootSummary?.removed, 1, '★ 启动接线真的删掉了 10 天前的分片');
+  assert.equal(fs.existsSync(bootOld), false, '★ 10 天前的分片被清掉');
+  assert.equal(fs.existsSync(bootFresh), true, '★ 3 天前的分片留着');
+  await flushBoundedAppends();
+  const bootLog = fs.readFileSync(applyErrorLogPath(bootDir), 'utf8');
+  const bootLine = bootLog.split('\n').find((line) => line.includes('账本分片保留策略')) ?? '';
+  console.log('t102 默认值诊断行 =', bootLine);
+  assert.match(bootLine, /保留策略（7 天）/u, `★ 真机那条路的诊断行也要印 7 天（实际：${bootLine}）`);
+  fs.rmSync(bootDir, { recursive: true, force: true });
+});
+
+test('★ t99：有一个分片删不掉 ⇒ 跳过它、其它照删（不抛、不中断）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-retention-locked-'));
+  const shardDir = path.join(dir, 'ledger');
+  fs.mkdirSync(shardDir, { recursive: true });
+  const locked = path.join(shardDir, 'locked.jsonl');
+  const deletable = path.join(shardDir, 'deletable.jsonl');
+  fs.writeFileSync(locked, '{"entry":1}\n', 'utf8');
+  fs.writeFileSync(deletable, '{"entry":2}\n', 'utf8');
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  fs.utimesSync(locked, new Date(now - 40 * day), new Date(now - 40 * day));
+  fs.utimesSync(deletable, new Date(now - 40 * day), new Date(now - 40 * day));
+
+  const warns = [];
+  const summary = pruneLedgerShards(shardDir, {
+    now,
+    // ★ 模拟「被占用 / 权限不足」：这一个删不掉。
+    removeFile: (file) => {
+      if (file === locked) throw new Error('EBUSY: resource busy or locked');
+      fs.rmSync(file, { force: true });
+    },
+    logger: { warn: (m) => warns.push(String(m)) },
+  });
+
+  assert.equal(fs.existsSync(locked), true, '★ 删不掉的那个必须还在');
+  assert.equal(fs.existsSync(deletable), false, '★ 其它过期分片照删（不许被一个失败打断）');
+  assert.equal(summary.removed, 1, '★ 删成了 1 个');
+  assert.equal(summary.failed, 1, '★ 跳过 1 个');
+  assert.equal(warns.length, 1, '★ 删不掉要 warn 一句（跳过，不是静默）');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★ t99：升级场景 —— 装新版前就存在的超期分片，第一次启动就被清掉（不依赖任何新写入）', async () => {
+  // ★★ 用户亲自点出来的硬要求：
+  //   「为什么刚刚你手动删了？不应该用机制来删吗？不然别的用户装了我们的插件，他们那些历史的多余的不就删不了了吗」
+  //   ⇒ 清理**不依赖任何新写入**：升级前就在那儿的老分片，第一次启动就要被清掉。
+  //   ⇒ 这里**不写任何账本记录**，直接把分片摆好（mtime 改老），只跑一次启动清理。
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-retention-upgrade-'));
+  const shardDir = path.join(dir, 'ledger');
+  fs.mkdirSync(shardDir, { recursive: true });
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const aged = [];
+  for (const [name, age] of [['old-a.jsonl', 10], ['old-b.jsonl', 10], ['old-c.jsonl', 9]]) {
+    const file = path.join(shardDir, name);
+    fs.writeFileSync(file, '{"entry":1}\n', 'utf8');
+    fs.utimesSync(file, new Date(now - age * day), new Date(now - age * day));
+    aged.push(file);
+  }
+  const kept = [];
+  // ★ 边界别踩在「正好 7 天」上（mtime 与 cutoff 比的是毫秒）—— 取 6/3/0 天，
+  //   都是「保留期内」的分片。
+  for (const [name, age] of [['fresh-a.jsonl', 6], ['fresh-b.jsonl', 3], ['fresh-c.jsonl', 0]]) {
+    const file = path.join(shardDir, name);
+    fs.writeFileSync(file, '{"entry":2}\n', 'utf8');
+    fs.utimesSync(file, new Date(now - age * day), new Date(now - age * day));
+    kept.push(file);
+  }
+
+  // ★ 保留期 7 天（可配置）⇒ 10 天前 / 9 天前的超期，7 天内的一条不少。
+  const summary = runLedgerRetentionOnce(dir, {
+    logger: { warn() {}, info() {}, debug() {} },
+    retentionDays: 7,
+  });
+  assert.equal(summary?.removed, 3, '★ 升级前就在的超期分片，第一次启动就要被清掉（不依赖新写入）');
+  for (const file of aged) {
+    assert.equal(fs.existsSync(file), false, `★ 超期分片必须被删：${path.basename(file)}`);
+  }
+  for (const file of kept) {
+    assert.equal(fs.existsSync(file), true, `★ 保留期内的分片一条都不许少：${path.basename(file)}`);
+  }
+  assert.equal(summary?.kept, 3, '★ 保留 3 个');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('★ t99：启动接线 —— 跑一次就有节流（第二次不再扫目录），诊断写进 apply-error.log', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-retention-boot-'));
+  const shardDir = path.join(dir, 'ledger');
+  fs.mkdirSync(shardDir, { recursive: true });
+  const oldShard = path.join(shardDir, 'old-target.jsonl');
+  fs.writeFileSync(oldShard, '{"entry":1}\n', 'utf8');
+  const day = 24 * 60 * 60 * 1000;
+  fs.utimesSync(oldShard, new Date(Date.now() - 40 * day), new Date(Date.now() - 40 * day));
+
+  // ★ 第一次：启动时清一次（走的是插件接线那条路：目录 = <stateDir>/ledger）。
+  const first = runLedgerRetentionOnce(dir, { logger: { warn() {}, info() {}, debug() {} } });
+  assert.equal(first?.removed, 1, '★ 启动时必须清掉过期分片');
+  assert.equal(fs.existsSync(oldShard), false, '★ 过期分片被删了');
+
+  // ★ 诊断写进 apply-error.log（走封顶写入口 ⇒ 异步 ⇒ 读之前先 flush）。
+  await flushBoundedAppends();
+  const log = fs.readFileSync(applyErrorLogPath(dir), 'utf8');
+  const logLine = log.split('\n').find((line) => line.includes('账本分片保留策略')) ?? '';
+  // ★ 把**日志里那一行的原文**打出来（取证用：跑一次就能看到用户/运维看到的那行字）。
+  console.log('清理诊断行 =', logLine);
+  assert.match(log, /账本分片保留策略/u, '★ 清理要有一行诊断（不是静默删）');
+  assert.match(log, /清理 1 个/u, '★ 诊断要写清清理了几个');
+
+  // ★ 第二次：**节流** —— 同一个进程里不再扫目录（apply() 可能被反复调用）。
+  const second = runLedgerRetentionOnce(dir, { logger: { warn() {}, info() {}, debug() {} } });
+  assert.equal(second, null, '★ 第二次必须被节流掉（不许每次面板刷新都扫目录）');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ── t127：读侧不许被「修写入」的动作搞坏（历史老契约照常读）────────────────────
+//
+// ★ t127 在**写侧**加了一道形状守卫（老键 `acceptance` 上放着 0.5.0 的形状 ⇒ 当场拒，
+//   绝不静默落成一条空验收）。读侧的口径与写侧**相反**：读侧要的是「**不丢字**」——
+//   磁盘上已经有的老契约必须照常读得出来，派生投影必须正确。
+
+test('★★★ t127：读侧 —— 磁盘上的 0.4.0 老契约照常读，派生投影逐字正确', () => {
+  const OLD = {
+    objective: '只读调研插件',
+    allow: ['只读：读 src/*.js'],
+    deny: ['修改任何文件'],
+    acceptance: [{
+      title: '三张表齐全且可核对',
+      milestones: [
+        { id: 'm1', title: '表一：逐个列出', evidence: '', done: false, doneAt: 0 },
+        { id: 'm2', title: '表二：残留清零', evidence: '命令：node x.mjs', done: true, doneAt: 123 },
+      ],
+      trigger: '用户原话：三张表都要',
+    }],
+  };
+  const migrated = migrateAcceptanceToMilestones(OLD);
+  assert.equal(migrated.acceptance, undefined, '★ 迁移后不再有老的 acceptance 键');
+  assert.equal(migrated.milestones.length, 1, '★ 老的一条验收条 → 一个里程碑');
+  assert.equal(migrated.milestones[0].title, '三张表齐全且可核对', '★ 标题一字不改');
+  assert.equal(migrated.milestones[0].trigger, '用户原话：三张表都要', '★ trigger 原样搬');
+  assert.equal(migrated.milestones[0].acceptance.length, 2, '★ 老的两个叶子 → 两个验收条目');
+  assert.equal(migrated.milestones[0].acceptance[0].claim, '表一：逐个列出', '★ claim = 原标题，一字不改');
+  assert.equal(migrated.milestones[0].acceptance[0].legacyId, 'm1', '★ 老叶子 id 落在 legacyId 里');
+  assert.equal(migrated.milestones[0].acceptance[1].done, true, '★ done 原样搬');
+  assert.equal(migrated.milestones[0].acceptance[1].doneAt, 123, '★ doneAt 原样搬');
+  assert.equal(migrated.milestones[0].acceptance[1].evidence, '命令：node x.mjs', '★ 证据原样搬');
+  // ★ 派生投影回 0.4.0 形状必须**逐字不变**（面板 / 工具照旧按老口径读）。
+  assert.deepEqual(legacyAcceptanceOf(migrated), OLD.acceptance, '★ 投影逐字不变（老契约照旧读得懂）');
+});
+
+test('★★★ t127：读侧 —— 老键上放着新形状时，那句话**看得见**（读侧不许丢字）', () => {
+  // ① 老键上放着 0.5.0 的**验收条目**（只有 claim、没有 title）。
+  const entry = migrateAcceptanceToMilestones({
+    objective: 'x',
+    acceptance: [{ id: 'a1', claim: '跑通测试并全绿' }],
+  });
+  assert.equal(entry.milestones.length, 1, '★ 读得出来（不许整条丢掉）');
+  assert.equal(entry.milestones[0].title, '跑通测试并全绿', '★ 那句话看得见（不许静默变空）');
+  // ② 老键上放着 0.5.0 的**里程碑**（{title, acceptance:[…]}）。
+  const milestone = migrateAcceptanceToMilestones({
+    objective: 'x',
+    acceptance: [{ title: '里程碑一', acceptance: [{ id: 'a1', claim: '跑通测试并全绿' }] }],
+  });
+  assert.equal(milestone.milestones.length, 1, '★ 读得出来');
+  assert.equal(milestone.milestones[0].title, '里程碑一', '★ 标题一字不改');
+  assert.equal(milestone.milestones[0].acceptance.length, 1, '★ 它下面的验收条目一条都不许丢');
+  assert.equal(milestone.milestones[0].acceptance[0].claim, '跑通测试并全绿', '★ claim 一字不改');
 });
