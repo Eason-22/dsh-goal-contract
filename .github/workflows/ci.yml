@@ -44,12 +44,14 @@ jobs:
           # 而本仓库没有 lock 文件（见下一步的说明）。
 
       - name: Install dependencies
+        id: install
         # 本仓库没有 package-lock.json（也没有 npm-shrinkwrap.json / yarn.lock / pnpm-lock.yaml），
         # 所以只能用 npm install —— npm ci 找不到 lock 文件会直接报错退出。
         # 运行时依赖是空的（dependencies 为空），只有 optional 的 peerDependencies。
         run: npm install --no-audit --no-fund
 
       - name: Build client bundle
+        id: build
         # 必须先构建再测试：test/ 里有 5 个测试真的去执行 dist/client.js
         # （client-boot / goal-sync-progress / lane-ui2-popover / tools / universality），
         # 而产物首行带着 src/client.js 的 source-sha256。
@@ -57,12 +59,144 @@ jobs:
         run: npm run build:client
 
       - name: Run tests
+        id: checks
         # 这一步的退出码就是 CI 的结论：非 0 就是红。
         # 所以本地也要看退出码，别只看输出里那几行 pass / fail 数字。
         # 用包装脚本跑：测试照跑、退出码不变，但失败时会把失败用例名打成
         # GitHub 注解（::error::），这样不登录网页、不用令牌也能看到是哪条红的。
-        run: node scripts/ci-run-tests.mjs
+        #
+        # ★ 输出同时 tee 到**仓库外**的日志文件（下一步要靠它写摘要）：
+        #   放在仓库里的话，将来哪个自检扫仓库树，就可能被这个日志文件带偏（假红）。
+        #   Windows runner 上 $RUNNER_TEMP 有时判不成可写 ⇒ 依次兜底 $TMPDIR / /tmp。
+        shell: bash
+        run: |
+          log_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          log_dir=$(printf '%s' "$log_dir" | tr '\\' '/')
+          if [ ! -d "$log_dir" ] || [ ! -w "$log_dir" ]; then
+            log_dir="$PWD"
+          fi
+          node scripts/ci-run-tests.mjs 2>&1 | tee "$log_dir/checks.log"
 
+      # ── 失败摘要：失败原文 + 环境指纹（**公开可见**：不用登录、不用令牌）────────
+      # ★ 这一步必须**独立成一步**、而且必须带 if: always()：
+      #   GitHub 的 `shell: bash` 实际执行 `bash --noprofile --norc -eo pipefail {0}`，
+      #   `-e` 会在「上一步管道失败」的那一刻就中断**同一个 run 块**
+      #   ⇒ 同一个块里用 PIPESTATUS 写摘要**根本走不到**（那样写，摘要从来没生效过）。
+      #   拆成两步之后：上一步红不绿，这一步都会跑 ⇒ 失败原文一定进得了摘要。
+      - name: 写作业摘要（失败原文 + 环境指纹）
+        if: always()
+        shell: bash
+        env:
+          # ★ 三个关键步骤各自的结论（GitHub 自己记的，不是猜的）
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          CHECKS_OUTCOME: ${{ steps.checks.outcome }}
+        run: |
+          set -uo pipefail; set +e   # ★ 为什么要 set +e：GitHub 的 shell 恒带 -e（bash --noprofile --norc -eo pipefail），
+                                     #   只写 set -uo pipefail **关不掉**它 ⇒ 这一步里任何一条命令失败都会**打断后面的写入**，
+                                     #   摘要会写不全（指纹段直接就没了）。显式 set +e 才是「写入不被前面的失败打断」。
+          summary="${GITHUB_STEP_SUMMARY:-}"
+          if [ -z "$summary" ]; then
+            echo "GITHUB_STEP_SUMMARY 没设 —— 跳过写摘要" >&2
+            exit 0
+          fi
+          # GitHub 对单个作业的摘要有 1 MiB 硬上限 ⇒ 本步骤自己再兜一层（超了截断）
+          LIMIT=$((1024 * 1024))
+          # ★ 日志路径与上一步同一处算法算出来（同一个文件名：checks.log）
+          log_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          log_dir=$(printf '%s' "$log_dir" | tr '\\' '/')
+          if [ ! -d "$log_dir" ] || [ ! -w "$log_dir" ]; then
+            log_dir="$PWD"
+          fi
+          LOG="$log_dir/checks.log"
+          INSTALL_OUTCOME="${INSTALL_OUTCOME:-unknown}"
+          BUILD_OUTCOME="${BUILD_OUTCOME:-unknown}"
+          CHECKS_OUTCOME="${CHECKS_OUTCOME:-unknown}"
+
+          # ── 失败原文：从日志里捞「失败行 + 它下面的缩进原文」──────────────────
+          # ★ 与本仓自己的检查脚本口径一致（scripts/ci-run-tests.mjs 的 FAILURE_LINE）：
+          #   它的失败标记是 `✖ …` / `not ok …`，并把失败用例名与失败原因打成
+          #   `::error title=Failed test::…` / `::error title=Failure reason::…` 注解行。
+          #   这里认那两行注解（纯 ASCII）：★ 不要把 `✖` 直接写进 awk 的正则 ——
+          #   在 C 语言环境的 awk 里那个多字节字符会让正则直接报错（invalid regexp）。
+          # ★ 这一行 = 「什么算失败行」：要改口径只改这一行。
+          FAIL_RE='^[[:space:]]*(not ok[[:space:]]|::error[[:space:]]+title=(Failed test|Failure reason)::)'
+          fail_lines=""
+          if [ -f "$LOG" ]; then
+            fail_lines=$(awk -v re="$FAIL_RE" '
+              $0 ~ re { inblk = 1; print; next }
+              inblk && /^[[:space:]]+/ { print; next }
+              inblk { inblk = 0 }' "$LOG" 2>/dev/null || true)
+          fi
+
+          # ── 1. 步骤结论（永远写：让人一眼知道是哪个步骤红了）──────────────────
+          #   这一段也暴露「联动」有没有接对：id 与 steps.<id>.outcome 对不上时，
+          #   这里显示 unknown（而不是编一个结论出来）。
+          {
+            echo "## 📋 步骤结论"
+            echo ""
+            echo "| 步骤 | 结论 |"
+            echo "| --- | --- |"
+            echo "| 装依赖 | $INSTALL_OUTCOME |"
+            echo "| 构建浏览器半侧产物 | $BUILD_OUTCOME |"
+            echo "| 跑测试 | $CHECKS_OUTCOME |"
+            echo ""
+          } | head -c "$LIMIT" >> "$summary" || true
+
+          # ── 2. 失败块 ───────────────────────────────────────────────────────
+          if [ "$CHECKS_OUTCOME" = "failure" ] || [ -n "$fail_lines" ]; then
+            {
+              echo "## ❌ 检查失败"
+              echo ""
+              if [ -n "$fail_lines" ]; then
+                echo "失败原文（$LOG —— 上一步 tee 出来的原始输出）："
+                echo ""
+                echo '```text'
+                printf '%s\n' "$fail_lines"
+                echo '```'
+              else
+                # ★ 不许留空块：捞不到失败行也要说清楚，并指向作业日志
+                echo "（没从日志里匹配到失败行 —— 完整输出见作业日志）"
+              fi
+            } | head -c "$LIMIT" >> "$summary" || true
+          elif [ "$CHECKS_OUTCOME" = "success" ] && [ -f "$LOG" ]; then
+            {
+              echo "## ✅ 检查通过"
+            } | head -c "$LIMIT" >> "$summary" || true
+          else
+            {
+              echo "## ❌ 更早一步就红了（检查没跑到）"
+              echo ""
+              echo "检查没跑起来（或没留下日志文件）⇒ 失败点在更早那几步（看上面的步骤结论表）；完整输出见作业日志。"
+            } | head -c "$LIMIT" >> "$summary" || true
+          fi
+
+          # ── 3. 环境指纹（永远写：失败时最需要的就是它）────────────────────────
+          # ★ 只放版本/平台这类读数；**绝不** dump 环境变量、令牌、密钥（摘要是公开的）。
+          nav_lang=$(node -e "console.log('navigator.language:', typeof navigator==='undefined'?'none':navigator.language)" 2>/dev/null || true)
+          loc=$(locale 2>/dev/null || true)
+          {
+            echo "## 🧪 环境指纹"
+            echo ""
+            echo '```text'
+            echo "node -v: $(node -v 2>/dev/null || echo 'node 不可用')"
+            echo "npm -v: $(npm -v 2>/dev/null || echo 'npm 不可用')"
+            echo "uname -a: $(uname -a 2>/dev/null || echo 'uname 不可用')"
+            echo "pwd: $(pwd 2>/dev/null || echo 'pwd 不可用')"
+            echo "git rev-parse HEAD: $(git rev-parse HEAD 2>/dev/null || echo '取不到（不是 git 仓？）')"
+            echo "git status --short:"
+            git status --short 2>/dev/null | head -50 || true
+            # ★ lock 在不在：装依赖自己生成的 lock 正是经典 CI 红因 ⇒ 这一项能一眼看出来。
+            echo "package-lock.json: $(ls package-lock.json 2>/dev/null || echo 'no lock')"
+            echo "${nav_lang:-navigator.language: none}"
+            echo "locale:"
+            if [ -n "$loc" ]; then
+              printf '%s\n' "$loc"
+            else
+              echo "（locale 不可用）"
+            fi
+            echo '```'
+          } | head -c "$LIMIT" >> "$summary" || true
   # ★ 这个 job 故意把仓库检出到非 plugins 目录名：用来抓「测试依赖检出路径」这类问题
   env-independence:
     name: Env independence (checkout path is not plugins)
@@ -87,20 +221,156 @@ jobs:
           # 而本仓库没有 lock 文件（见上面那个 job 的说明）。
 
       - name: Install dependencies
+        id: install
         # 仓库在 env-probe/ 下，所以工作目录必须跟着走 —— 否则 npm 会跑到
         # <workspace> 根目录去，那里连 package.json 都没有。
         working-directory: env-probe
         run: npm install --no-audit --no-fund
 
       - name: Build client bundle
+        id: build
         # 同上：test/ 里有测试会真的执行 dist/client.js，
         # 源码改了没重新构建 → 源哈希对不上 → 会失败。
         working-directory: env-probe
         run: npm run build:client
 
       - name: Run tests
+        id: checks
         # 这一步的退出码就是这个 job 的结论：非 0 就是红。
-        working-directory: env-probe
         # 用包装脚本跑：测试照跑、退出码不变，但失败时会把失败用例名打成
         # GitHub 注解（::error::），这样不登录网页、不用令牌也能看到是哪条红的。
-        run: node scripts/ci-run-tests.mjs
+        #
+        # ★ 输出同时 tee 到**仓库外**的日志文件（下一步要靠它写摘要）：
+        #   放在仓库里的话，将来哪个自检扫仓库树，就可能被这个日志文件带偏（假红）。
+        #   Windows runner 上 $RUNNER_TEMP 有时判不成可写 ⇒ 依次兜底 $TMPDIR / /tmp。
+        working-directory: env-probe
+        shell: bash
+        run: |
+          log_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          log_dir=$(printf '%s' "$log_dir" | tr '\\' '/')
+          if [ ! -d "$log_dir" ] || [ ! -w "$log_dir" ]; then
+            log_dir="$PWD"
+          fi
+          node scripts/ci-run-tests.mjs 2>&1 | tee "$log_dir/checks.log"
+
+      # ── 失败摘要：失败原文 + 环境指纹（**公开可见**：不用登录、不用令牌）────────
+      # ★ 这一步必须**独立成一步**、而且必须带 if: always()：
+      #   GitHub 的 `shell: bash` 实际执行 `bash --noprofile --norc -eo pipefail {0}`，
+      #   `-e` 会在「上一步管道失败」的那一刻就中断**同一个 run 块**
+      #   ⇒ 同一个块里用 PIPESTATUS 写摘要**根本走不到**（那样写，摘要从来没生效过）。
+      #   拆成两步之后：上一步红不绿，这一步都会跑 ⇒ 失败原文一定进得了摘要。
+      - name: 写作业摘要（失败原文 + 环境指纹）
+        if: always()
+        working-directory: env-probe
+        shell: bash
+        env:
+          # ★ 三个关键步骤各自的结论（GitHub 自己记的，不是猜的）
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          CHECKS_OUTCOME: ${{ steps.checks.outcome }}
+        run: |
+          set -uo pipefail; set +e   # ★ 为什么要 set +e：GitHub 的 shell 恒带 -e（bash --noprofile --norc -eo pipefail），
+                                     #   只写 set -uo pipefail **关不掉**它 ⇒ 这一步里任何一条命令失败都会**打断后面的写入**，
+                                     #   摘要会写不全（指纹段直接就没了）。显式 set +e 才是「写入不被前面的失败打断」。
+          summary="${GITHUB_STEP_SUMMARY:-}"
+          if [ -z "$summary" ]; then
+            echo "GITHUB_STEP_SUMMARY 没设 —— 跳过写摘要" >&2
+            exit 0
+          fi
+          # GitHub 对单个作业的摘要有 1 MiB 硬上限 ⇒ 本步骤自己再兜一层（超了截断）
+          LIMIT=$((1024 * 1024))
+          # ★ 日志路径与上一步同一处算法算出来（同一个文件名：checks.log）
+          log_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          log_dir=$(printf '%s' "$log_dir" | tr '\\' '/')
+          if [ ! -d "$log_dir" ] || [ ! -w "$log_dir" ]; then
+            log_dir="$PWD"
+          fi
+          LOG="$log_dir/checks.log"
+          INSTALL_OUTCOME="${INSTALL_OUTCOME:-unknown}"
+          BUILD_OUTCOME="${BUILD_OUTCOME:-unknown}"
+          CHECKS_OUTCOME="${CHECKS_OUTCOME:-unknown}"
+
+          # ── 失败原文：从日志里捞「失败行 + 它下面的缩进原文」──────────────────
+          # ★ 与本仓自己的检查脚本口径一致（scripts/ci-run-tests.mjs 的 FAILURE_LINE）：
+          #   它的失败标记是 `✖ …` / `not ok …`，并把失败用例名与失败原因打成
+          #   `::error title=Failed test::…` / `::error title=Failure reason::…` 注解行。
+          #   这里认那两行注解（纯 ASCII）：★ 不要把 `✖` 直接写进 awk 的正则 ——
+          #   在 C 语言环境的 awk 里那个多字节字符会让正则直接报错（invalid regexp）。
+          # ★ 这一行 = 「什么算失败行」：要改口径只改这一行。
+          FAIL_RE='^[[:space:]]*(not ok[[:space:]]|::error[[:space:]]+title=(Failed test|Failure reason)::)'
+          fail_lines=""
+          if [ -f "$LOG" ]; then
+            fail_lines=$(awk -v re="$FAIL_RE" '
+              $0 ~ re { inblk = 1; print; next }
+              inblk && /^[[:space:]]+/ { print; next }
+              inblk { inblk = 0 }' "$LOG" 2>/dev/null || true)
+          fi
+
+          # ── 1. 步骤结论（永远写：让人一眼知道是哪个步骤红了）──────────────────
+          #   这一段也暴露「联动」有没有接对：id 与 steps.<id>.outcome 对不上时，
+          #   这里显示 unknown（而不是编一个结论出来）。
+          {
+            echo "## 📋 步骤结论"
+            echo ""
+            echo "| 步骤 | 结论 |"
+            echo "| --- | --- |"
+            echo "| 装依赖 | $INSTALL_OUTCOME |"
+            echo "| 构建浏览器半侧产物 | $BUILD_OUTCOME |"
+            echo "| 跑测试 | $CHECKS_OUTCOME |"
+            echo ""
+          } | head -c "$LIMIT" >> "$summary" || true
+
+          # ── 2. 失败块 ───────────────────────────────────────────────────────
+          if [ "$CHECKS_OUTCOME" = "failure" ] || [ -n "$fail_lines" ]; then
+            {
+              echo "## ❌ 检查失败"
+              echo ""
+              if [ -n "$fail_lines" ]; then
+                echo "失败原文（$LOG —— 上一步 tee 出来的原始输出）："
+                echo ""
+                echo '```text'
+                printf '%s\n' "$fail_lines"
+                echo '```'
+              else
+                # ★ 不许留空块：捞不到失败行也要说清楚，并指向作业日志
+                echo "（没从日志里匹配到失败行 —— 完整输出见作业日志）"
+              fi
+            } | head -c "$LIMIT" >> "$summary" || true
+          elif [ "$CHECKS_OUTCOME" = "success" ] && [ -f "$LOG" ]; then
+            {
+              echo "## ✅ 检查通过"
+            } | head -c "$LIMIT" >> "$summary" || true
+          else
+            {
+              echo "## ❌ 更早一步就红了（检查没跑到）"
+              echo ""
+              echo "检查没跑起来（或没留下日志文件）⇒ 失败点在更早那几步（看上面的步骤结论表）；完整输出见作业日志。"
+            } | head -c "$LIMIT" >> "$summary" || true
+          fi
+
+          # ── 3. 环境指纹（永远写：失败时最需要的就是它）────────────────────────
+          # ★ 只放版本/平台这类读数；**绝不** dump 环境变量、令牌、密钥（摘要是公开的）。
+          nav_lang=$(node -e "console.log('navigator.language:', typeof navigator==='undefined'?'none':navigator.language)" 2>/dev/null || true)
+          loc=$(locale 2>/dev/null || true)
+          {
+            echo "## 🧪 环境指纹"
+            echo ""
+            echo '```text'
+            echo "node -v: $(node -v 2>/dev/null || echo 'node 不可用')"
+            echo "npm -v: $(npm -v 2>/dev/null || echo 'npm 不可用')"
+            echo "uname -a: $(uname -a 2>/dev/null || echo 'uname 不可用')"
+            echo "pwd: $(pwd 2>/dev/null || echo 'pwd 不可用')"
+            echo "git rev-parse HEAD: $(git rev-parse HEAD 2>/dev/null || echo '取不到（不是 git 仓？）')"
+            echo "git status --short:"
+            git status --short 2>/dev/null | head -50 || true
+            # ★ lock 在不在：装依赖自己生成的 lock 正是经典 CI 红因 ⇒ 这一项能一眼看出来。
+            echo "package-lock.json: $(ls package-lock.json 2>/dev/null || echo 'no lock')"
+            echo "${nav_lang:-navigator.language: none}"
+            echo "locale:"
+            if [ -n "$loc" ]; then
+              printf '%s\n' "$loc"
+            else
+              echo "（locale 不可用）"
+            fi
+            echo '```'
+          } | head -c "$LIMIT" >> "$summary" || true
