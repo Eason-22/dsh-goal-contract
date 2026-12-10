@@ -19,17 +19,6 @@ test('★★ t31 goal_route replace：有契约 + 有待处理路由 → 整段�
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
   });
   const tool = defs.find((one) => one.name === 'goal_lifecycle');
   assert.ok(tool, '★ 必须有 goal_route');
@@ -71,17 +60,6 @@ test('★★ t31 goal_route replace：replaceText 为空 → 当场拒，账本�
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
   });
   const tool = defs.find((one) => one.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 's-t32' } } };
@@ -111,17 +89,6 @@ test('★★ t31 goal_route replace：这个会话还没有目标契约 → 当�
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
   });
   const tool = defs.find((one) => one.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 's-t33' } } };
@@ -137,17 +104,6 @@ test('★★ t31 goal_route replace：旧目标没丢 —— 账本那条 amend 
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
-    routeState: {
-      pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-      }),
-      settled: () => null,
-      resolve: () => {},
-    },
   });
   const tool = defs.find((one) => one.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 's-t34' } } };

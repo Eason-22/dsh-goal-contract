@@ -101,12 +101,13 @@ test('★★ 账本层去重：同一件事写两次只落一条，返回里看�
 });
 
 // ── ⑤ 工具层：goal_owe 命中重复时给「已合并」提示 ──────────────────────────
-test('★ 工具层：goal_owe 命中重复时不再新增，并说明合并到哪条（源码守卫）', () => {
-  const source = fs.readFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
-  assert.match(source, /findDuplicateDebt/u, '★ goal_owe 必须接去重判定');
-  assert.match(source, /已合并到既有欠账/u, '★ 命中重复要在返回里说清合并到哪条');
-  assert.match(source, /debts\.list\(/u, '★ 判重要看既有欠账');
-});
+// ★★★ t148（§16「删掉机制，连名字一起删」）：这条**源码守卫**测的是旧 `goal_owe`
+//   handler 的返回文案（`已合并到既有欠账`）—— 那个 handler 随旧工具整套删掉了，
+//   再对 tools.js 做字符串断言等于「测一段不存在的代码」⇒ 跟着删。
+//   ★ 去重行为本身**仍有覆盖**：本文件 ①–④ 直接测 `findDuplicateDebt` / 账本层去重
+//     （`src/ledger.js` 的 append 走同一把尺），一行断言都没少。
+// ★ 什么条件下该把这层加回来：等 `goal_note.add` 真的接上「命中重复就回一句合并到哪条」
+//   之后 —— 那时按**新入口**重写这条守卫（不是恢复旧字符串）。
 
 // ── ⑥ 施工单 ①：**已清 / 已豁免的内容不许再记**（waiver 之后同指纹重生） ──────
 test('★★ 豁免 / 已完成的内容，下一轮再提交不会被重记（不受时间窗限制）', async () => {

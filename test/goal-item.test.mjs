@@ -30,8 +30,7 @@ import {
     buildGoalToolDefinitions,
     GOAL_TOOL_NAMES,
     GOAL_TOOL_NAMES_VISIBLE,
-    GOAL_ITEM_ACTIONS,
-    GOAL_ITEM_ACTION_KEYS,
+
     MILESTONE_ACTION_KEYS,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
@@ -145,24 +144,13 @@ test('goal_item：工具存在；action 必填且只有三个合法值；严格�
     );
 });
 
-test('goal_item：每一路认哪些字段 = 老工具各自的白名单（互不重叠）', () => {
-    assert.deepEqual([...GOAL_ITEM_ACTIONS], ['accept', 'milestone', 'round'], '三个动作');
-    assert.deepEqual(
-        [...(GOAL_ITEM_ACTION_KEYS?.accept ?? [])],
-        ['index', 'milestone', 'evidence', 'revoke', 'reason', 'byUser'],
-        'accept 这一路认 goal_accept 老工具的字段',
-    );
-    assert.deepEqual(
-        [...(GOAL_ITEM_ACTION_KEYS?.milestone ?? [])],
-        ['what', 'plainReason'],
-        'milestone 这一路认 goal_milestone 老工具的字段',
-    );
-    assert.deepEqual(
-        [...(GOAL_ITEM_ACTION_KEYS?.round ?? [])],
-        ['intent', 'outcome', 'blocker'],
-        'round 这一路认 goal_round 老工具的字段',
-    );
-});
+// ★★★ t150（2026-12-11 用户明确要求「这三个都删掉」）：这里原来有一个
+//   「每一路认哪些字段 = 老工具各自的白名单」的用例，**整条删掉**。
+//   它三条断言（accept / milestone / round 三路的字段集合）测的是 `src/tools.js` 里
+//   **另一张按动作列的字段白名单表**（与 `GOAL_ACTION_KEYS` 信息重复，本轮连名字一起删）
+//   ⇒ **测的是已删除机制，无法保留**。
+//   ★ 字段白名单的**真实行为**仍被下面那条 `goal_item{action:"accept"}` 用例与
+//     工具的参数表（多余字段一律拒收）钉着，覆盖面没丢。
 
 // ── ② 三个动作与老工具**逐字段相同** ─────────────────────────────────────
 
@@ -475,7 +463,6 @@ test('★★ v5 R2：老迁移件（rubric 就是那句 claim）⇒ 行为一字
     );
 });
 
-
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★★ v5（0.5.0）/ P3-2（M1）：轮次**从动作账本自动归约**（不再靠模型上报 round）
 // ═══════════════════════════════════════════════════════════════════════════
@@ -533,5 +520,68 @@ test('★★ M1：**活消费者** —— 真链：工具调用 → 落 kind=act
     assert.ok(
         indexSrc.includes('noProgressStreakFromActions('),
         '★ index.js 的空转哨兵必须真的调它（不许只是导出没人用）',
+    );
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t147（合并前审查 t145 F7）：`list(status:"waived")` **恒空**
+//   病根：输出里 `waived: false` 是**硬编码**的（不看契约），于是哪怕那条早就
+//   waived:true，按 waived 过滤一条都查不到 —— 用户以为「豁免没生效」。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t147 F7：waive 之后 list(status:"waived") 必须列出那条（不许恒空）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't147-f7' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    const declared = await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't147 F7：豁免要查得到',
+        milestones: [
+            {
+                id: 'm1',
+                title: '导出入口',
+                acceptance: [{ id: 'a1', claim: '点导出能出文件', judge: 'model', rubric: ['点导出能出文件'] }],
+            },
+            {
+                id: 'm2',
+                title: '导出格式',
+                acceptance: [{ id: 'a2', claim: '导出支持 CSV', judge: 'model', rubric: ['导出支持 CSV'] }],
+            },
+        ],
+    });
+    assert.equal(declared?.ok, true, `声明必须成功：${String(declared?.message ?? '')}`);
+
+    const waived = await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm1', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做',
+    });
+    assert.equal(waived?.ok, true, `豁免必须成功：${String(waived?.message ?? '')}`);
+
+    // ★ 契约里那条确实 waived:true（前置条件，不是本用例要验的那条）
+    const contract = await ledger.read('t147-f7');
+    const entry = contract.milestones.find((one) => one.id === 'm1')
+        .acceptance.find((one) => one.id === 'a1');
+    assert.equal(entry.waived, true, '★ 契约里那条必须是 waived:true');
+
+    const listed = await call('goal_milestone', { action: 'list', status: 'waived' });
+    assert.equal(listed?.ok, true, `list 必须成功：${String(listed?.message ?? '')}`);
+    const ids = listed.milestones.map((one) => one.id);
+    assert.deepEqual(ids, ['m1'], `★★ 按 waived 过滤必须列出那条（以前恒空）：${JSON.stringify(ids)}`);
+    assert.equal(listed.milestones[0].waived, true, '★★ 输出里的 waived 不许再硬编码 false');
+    // ★ 不断言 done 的取值：豁免与「做完」是两条口径（t137 让「全豁免」也能收尾，
+    //   所以 done 可能是 true）—— 本单只钉「按 waived 过滤查得到」，不擅自改另一条口径。
+
+    // ★ 另外两档口径也要对：已豁免的不算 open；未豁免的那条仍在 open。
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    const openIds = open.milestones.map((one) => one.id);
+    assert.equal(openIds.includes('m1'), false, '★ 已豁免的不该算「还没做」');
+    assert.equal(openIds.includes('m2'), true, '★ 没豁免的那条必须还在 open 里');
+
+    // ★ 只豁免一条的里程碑（部分豁免）仍算有活要干 —— 不许被当成整条 waived。
+    const partial = await call('goal_milestone', { action: 'list', status: 'waived' });
+    assert.equal(
+        partial.milestones.some((one) => one.id === 'm2'),
+        false,
+        '★ 只是别的里程碑，不许被误列进 waived',
     );
 });

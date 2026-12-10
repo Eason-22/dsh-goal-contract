@@ -11,7 +11,7 @@
  *   ② 记录里的 status 与 projection.js 的 `PENDING_STATUS_VOIDED` **同一个值**
  *      （钉住 tools.js 里那个字面量 'voided' 不许漂移）；
  *   ③ 作废**不存在的 id** 不炸，也不影响别的待答问题；
- *   ④ **写记录失败绝不影响这一轮**（工具照常返回 voided，不抛）；
+ *   ④ **写记录失败绝不影响这一轮**（工具**不抛穿**；但按 F9 口径：没落账 ⇒ 返回 rejected，不再谎报 voided）；
  *   ⑤ 没注入写入器也不炸（老接线行为不变）；
  *   ⑥ **中间层真的转手**（走真注册路径 `registerGoalTools`）—— 同一个坑复发过三次
  *      （reviewEvidence / userSpokeAtLookup / downgradeApproved），中间层不转手 ⇒ 真机永远拿不到。
@@ -140,7 +140,7 @@ test('T125-③ 作废不存在的 id 不炸，也不影响别的待答问题', a
     );
 });
 
-test('T125-④ 写记录失败绝不影响这一轮（工具照常返回 voided，不抛）', async () => {
+test('T125-④ 写记录失败绝不抛穿，且**不许谎报 voided**（没落账 ⇒ rejected）', async () => {
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
@@ -155,7 +155,17 @@ test('T125-④ 写记录失败绝不影响这一轮（工具照常返回 voided�
         result = ask.execute({ action: 'void', voidCallIds: ['call-void-3'] }, EXEC);
     }, '★★ 写结算记录抛错不许把这一轮搞崩');
     result = await result;
-    assert.equal(result.status, 'voided', '★ 写失败也要照常返回 voided');
+    // ★★★ 口径变更（2026-12-11，队长裁决 ①；依据：合并前审查 t145 F9）：
+    //   原先断言 `status === 'voided'`（写失败也算成功）；**改成 rejected** ——
+    //   没落账就不许回 voided（否则面板/召回还会把这问题当待答，用户却以为已作废），
+    //   但「不许抛穿」那半**一个字没松**（上面的 assert.doesNotThrow 原样保留）。
+    //   ★ 这不是把断言改松：改的是「写失败该算什么」的口径；下面还多钉了一条「文案必须说清没落账」。
+    assert.equal(result.status, 'rejected', '★★ 写失败不许谎报 voided（F9：没落账就不算作废）');
+    assert.match(
+        String(result.error ?? ''),
+        /没有落账/u,
+        '★★ 文案要说清「作废没有落账」（用户/模型据此知道还得重试）',
+    );
     assert.deepEqual(result.callIds, ['call-void-3'], '★ callIds 原样回显');
 });
 

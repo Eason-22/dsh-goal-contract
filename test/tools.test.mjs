@@ -4131,3 +4131,309 @@ test('★★★ t136：互斥文案只有一处（同一个决定不许两套说
   assert.match(planExecDocConflictMessage('declare'), /action:"declare"/u, '★ declare 那条路要按自己的动作名报');
   assert.match(planExecDocConflictMessage('amend'), /action:"amend"/u, '★ amend 那条路要按自己的动作名报');
 });
+
+// ═══════════════════════════════════════════════════════════════════════
+// ★★★ t146（blocker + high，t145 合并前独立审查挖出来的）
+//
+//   F1（blocker）：`goal_note(action:"settle")` 回 ok「未结 0 条」，但**欠账本身**还是 open
+//     ⇒ 随后 `complete` 被拒「还有 1 条欠账没清…调 goal_note.settle 清账」⇒ **死循环**。
+//     根因：`createNoteService` 没把同文件已建好的 `debts` 传进去 ⇒
+//     「旧账一律委派给欠账服务销」那个分支永远走不到（只写了一条 note 事件）。
+//     ★ 为什么以前的用例没抓住：它们只看 **note 列表**（投影，写进 note 事件就显示 done），
+//       没看**欠账状态**（`status.debtsOpen` / 账本里的结算记录）。
+//   F3（high）：收尾闸读 note 失败时当 0 处理 ⇒ `ledger.notes` 抛错时 `complete` 仍回 ok
+//     「目标已标记完成」= **失败当成功**（未做完的目标被标成完成）。
+// ═══════════════════════════════════════════════════════════════════════
+
+const T146_QUIET = Object.freeze({ warn() {}, error() {}, info() {}, log() {}, debug() {} });
+
+test('★★★ t146 F1：goal_note.settle 真的把旧欠账销掉（debtsOpen 1→0、complete 不再被欠账闸挡）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ ledger, now: () => 1_700_000_000_000, logger: T146_QUIET });
+  const sessionId = 't146-settle-e2e';
+  const exec = { agent: { session: { id: sessionId } } };
+  // ① 账本里塞一条 **0.4.0 的旧欠账**（kind='owe'）：它在 note 里只是投影，真相在欠账那一侧。
+  await ledger.append({
+    goalId: sessionId,
+    revision: 0,
+    at: 1_700_000_000_000,
+    kind: 'owe',
+    reason: '记一笔欠账',
+    by: 'model',
+    debt: {
+      id: 't146-d1',
+      type: 'promise',
+      content: '回头把导出补上',
+      evidence: '原话：「回头把导出补上」',
+      status: 'open',
+      source: 'auto',
+    },
+  });
+  // ★ 空验收：这次只考「欠账闸」那一道，不让验收闸掺和。
+  const declared = await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare', objective: '把插件升到 0.5.0', acceptance: [],
+  }, exec);
+  assert.equal(declared?.ok, true, `★ 声明必须成功：${String(declared?.message ?? '')}`);
+
+  // ② 前置条件：清账前欠账闸真的挡路（否则「清得掉」不算证据）。
+  const before = await defs.find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  assert.equal(before?.debtsOpen, 1, '★ 前置条件：1 条未清欠账');
+  const blockedBefore = await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'complete', reason: '这个理由写得够长，能过长度门槛',
+  }, exec);
+  assert.equal(blockedBefore?.ok, false, '★ 前置条件：欠账没清 ⇒ complete 被拒');
+  assert.match(String(blockedBefore?.message ?? ''), /还有 1 条欠账没清/u, '★ 拒绝文案要指路 goal_note.settle');
+
+  // ③ 按工具指的那条路清账。
+  const settled = await defs.find((one) => one.name === 'goal_note').execute({
+    action: 'settle', id: 't146-d1', status: 'done',
+  }, exec);
+  assert.equal(settled?.ok, true, `★ 旧账必须能销：${String(settled?.message ?? '')}`);
+  assert.equal(settled?.openCount, 0, '★ 销完未结 0 条');
+
+  // ④ **欠账侧**真的没了（这一格以前没有 ⇒ blocker 被放过去）。
+  const after = await defs.find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  assert.equal(after?.debtsOpen, 0, '★★ 欠账真的销了（debtsOpen 1→0），不是只在 note 列表里显示 done');
+  assert.equal(after?.notesOpen, 0, '★ 未结 note 也是 0');
+  const entries = await ledger.history(sessionId);
+  const settledEntry = entries.find((one) => one?.debt?.id === 't146-d1' && String(one?.debt?.status ?? '') !== 'open');
+  assert.ok(settledEntry, '★★ 账本里有一条该欠账的结算记录（status 不再是 open）');
+
+  // ⑤ 收尾真的能过（不再被同一道闸反复拒 = 死循环断掉）。
+  const done = await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'complete', reason: '这个理由写得够长，能过长度门槛',
+  }, exec);
+  assert.equal(done?.ok, true, `★★ 清账之后 complete 必须成功：${String(done?.message ?? '')}`);
+});
+
+test('★★★ t146 F3：读不到待办 ⇒ complete 必须**拒绝**（不许把读失败当 0 条、把未完成标成完成）', async () => {
+  const base = createLedger(memoryLedgerPort());
+  // ★ 模拟 `ledger.notes` 读失败（磁盘 / 权限 / 账本损坏）：只有这一个能力坏掉，其它照常。
+  const broken = new Proxy(base, {
+    get(target, prop, receiver) {
+      if (prop === 'notes') {
+        return () => { throw new Error('模拟账本读失败（磁盘错误）'); };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const defs = buildGoalToolDefinitions({ ledger: broken, now: () => 1_700_000_000_000, logger: T146_QUIET });
+  const sessionId = 't146-unreadable-notes';
+  const exec = { agent: { session: { id: sessionId } } };
+
+  const declared = await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare', objective: '把插件升到 0.5.0', acceptance: [],
+  }, exec);
+  assert.equal(declared?.ok, true, `★ 声明必须成功：${String(declared?.message ?? '')}`);
+  // 账本里真的有一条未结 note（不是「本来就没有待办」）。
+  // ★ 直接写账本，不走 goal_note.add —— 这次要考的是**收尾闸读失败**，
+  //   不该被 add 那条路自己的读失败（它 fail-loud 抛错）掺进来。
+  await base.append({
+    goalId: sessionId,
+    revision: 1,
+    at: 1_700_000_000_000,
+    kind: 'note',
+    reason: '记一条未完结事项',
+    by: 'model',
+    note: {
+      id: 't146-n1',
+      event: 'add',
+      text: '回头把导出补上',
+      cue: { keywords: ['导出'] },
+      status: 'open',
+      source: 'user-request',
+    },
+  });
+
+  const done = await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'complete', reason: '这个理由写得够长，能过长度门槛',
+  }, exec);
+  assert.equal(done?.ok, false, '★★ 读不到待办 ⇒ 不许收尾（以前这里回 ok「目标已标记完成」= 失败当成功）');
+  const message = String(done?.message ?? '');
+  assert.match(message, /读不到待办/u, `★ 文案要点名「读不到待办」：${message}`);
+  assert.match(message, /为安全起见这次不收尾/u, `★ 文案要说清这次不收尾：${message}`);
+  assert.match(message, /模拟账本读失败/u, '★ 要带出真实错误（不然模型不知道是读账本失败）');
+  // ★ 真的没写成：账本里没有 kind='complete' 的完成记录，状态仍不是 complete。
+  const entries = await base.history(sessionId);
+  assert.equal(entries.filter((one) => one.kind === 'complete').length, 0, '★★ 拒绝 ⇒ 一个字都不许写成完成');
+  const state = await base.state(sessionId);
+  assert.notEqual(state?.state, 'complete', '★★ 状态不许变成 complete');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t147（合并前审查 t145）：噪音 / 静默失败 / 文案自相矛盾
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t147 F2/F10：默认路径零输出 —— 不打 [task85-probe]、不往 TEMP 写调试日志', async () => {
+  // ★ 前提：跑在**没有设 DSH_GOAL_DEBUG** 的环境（插件默认形态）。
+  //   你把 DSH_GOAL_DEBUG 设成 1 时这条会红 —— 那是你主动打开了调试探针，不是 bug。
+  const t147fs = await import('node:fs');
+  const t147os = await import('node:os');
+  const t147path = await import('node:path');
+  const { apply, GOAL_DEBUG_ENABLED } = await import('../src/index.js');
+
+  // ① 默认没开（没设 DSH_GOAL_DEBUG）⇒ 开关必须是 false
+  assert.equal(GOAL_DEBUG_ENABLED, false, '★★ 生产默认不许打开调试探针（要显式设 DSH_GOAL_DEBUG）');
+
+  const tempDir = t147fs.mkdtempSync(t147path.join(t147os.tmpdir(), 'dsh-t147-nowrite-'));
+  const stateDir = t147fs.mkdtempSync(t147path.join(t147os.tmpdir(), 'dsh-t147-state-'));
+  const oldTemp = process.env.TEMP;
+  const oldTmp = process.env.TMP;
+  const logged = [];
+  const realLog = console.log;
+  const handlers = new Map();
+  const ctx = {
+    logger: { info() {}, warn() {}, debug() {}, error() {} },
+    provide: () => {},
+    reflect: { get: () => undefined },
+    inject: (_deps, cb) => cb({
+      tools: { register: () => () => {}, guard: () => () => {} },
+      effect: () => {},
+    }),
+    on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+  };
+  try {
+    // ★ 把 os.tmpdir() 指到一个空目录（Node 每次调用读 TEMP/TMP）⇒ 有没有写文件一目了然。
+    process.env.TEMP = tempDir;
+    process.env.TMP = tempDir;
+    console.log = (...args) => { logged.push(args.join(' ')); };
+    await apply(ctx, { stateDir });
+
+    // ② 真实的 post-execute 钩子（每次目标 / 里程碑调用都会走到它）
+    const post = handlers.get('tools/post-execute');
+    assert.equal(typeof post, 'function', '★ post-execute 钩子必须挂上（否则这条用例是空转）');
+    await post(
+      { name: 'goal_lifecycle', agent: { id: 't147-f2', session: { id: 't147-f2' } } },
+      { isError: false },
+      async () => ({ content: 'ok' }),
+    );
+    // ③ 真实的回合结束钩子（以前每次都会无条件写 %TEMP% 调试日志）
+    const stop = handlers.get('agent/turn-stopping');
+    if (typeof stop === 'function') {
+      await stop({ agent: { session: { id: 't147-f2' } } });
+    }
+    // 给异步写盘链几拍时间（真写了就一定看得见）
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+
+    const probeLines = logged.filter((line) => line.includes('[task85-probe]'));
+    assert.deepEqual(probeLines, [], `★★ 默认路径不许打 [task85-probe]（实际打了：${probeLines.join(' | ')}）`);
+    const tempFiles = t147fs.readdirSync(tempDir);
+    assert.deepEqual(
+      tempFiles.filter((name) => name.includes('goal-capture-debug') || name.includes('goal-promise-capture')),
+      [],
+      `★★ 默认路径不许往 TEMP 写调试日志（实际写了：${JSON.stringify(tempFiles)}）`,
+    );
+  } finally {
+    console.log = realLog;
+    if (oldTemp === undefined) delete process.env.TEMP; else process.env.TEMP = oldTemp;
+    if (oldTmp === undefined) delete process.env.TMP; else process.env.TMP = oldTmp;
+    t147fs.rmSync(tempDir, { recursive: true, force: true });
+    t147fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('★★★ t147 F2/F10 源码守卫：探针必须挂在开关后面（不许只改测试）', () => {
+  const source = t136ReadFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  assert.match(source, /export const GOAL_DEBUG_ENABLED/u, '★ 必须有那个默认关闭的开关');
+  // ① 两处 console.log('[task85-probe] …') 都必须在开关后面
+  const consoleHits = [...source.matchAll(/console\.log\(\s*`\[task85-probe\]/gu)];
+  assert.equal(consoleHits.length, 2, `★ 探针 console.log 应有 2 处（实际 ${consoleHits.length}）`);
+  assert.equal(
+    (source.match(/if \(GOAL_DEBUG_ENABLED\) \{\n\s+console\.log\(`\[task85-probe\]/gu) ?? []).length,
+    1,
+    '★ publish 那条探针必须包在 if (GOAL_DEBUG_ENABLED) 里',
+  );
+  assert.match(
+    source,
+    /if \(GOAL_DEBUG_ENABLED && GOAL_UPDATE_TOOLS\.includes\(changedTool\)\) \{/u,
+    '★ post-execute 那条探针必须包在开关里',
+  );
+  // ② 五处 TEMP 调试写入都必须在开关后面
+  const tempWrites = [...source.matchAll(/if \(GOAL_DEBUG_ENABLED\) appendDiagnosticLine\(\n\s+path\.join\(os\.tmpdir\(\), 'goal-(?:capture-debug|promise-capture)\.log'\),/gu)];
+  assert.equal(tempWrites.length, 5, `★ TEMP 调试写入应有 5 处且都在开关后面（实际 ${tempWrites.length}）`);
+});
+
+test('★★★ t147 F8：执行文档写失败 ⇒ 必须明说「没写进去」（不许静默回 ok）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const logger = { warn() {}, info() {}, debug() {} };
+  const defs = buildGoalToolDefinitions({
+    ledger,
+    logger,
+    now: () => 1700000000000,
+    downgradeApproved: async () => true,
+    // ★ 模拟写盘失败（磁盘满 / 权限）：写入器返回 null = 没写成。
+    execDocWriter: () => null,
+  });
+  const exec = { agent: { session: { id: 't147-f8' } } };
+  const call = (name, args) => defs.find((d) => d.name === name).execute(args, exec);
+  const doc = ['## 背景与目标', 'x', '## 讨论过的方案', 'x', '## 最终定案', 'x', '## 排除项与原因', 'x', '## 关键约束', 'x'].join('\n');
+
+  const declared = await call('goal_lifecycle', { action: 'declare', objective: 't147 F8', execDoc: doc });
+  assert.equal(declared.ok, true, `账本写成功 ⇒ ok 仍是 true：${declared.message}`);
+  assert.match(
+    String(declared.message ?? ''),
+    /没写进去/u,
+    `★★ 写失败必须明说「文档没写进去」（实际）：${declared.message}`,
+  );
+  assert.match(String(declared.message ?? ''), /旧的/u, '★ 要说明磁盘上还是旧正文');
+
+  const amended = await call('goal_lifecycle', {
+    action: 'amend', reason: '再补一次执行文档正文（写盘会失败）', execDoc: doc,
+  });
+  assert.equal(amended.ok, true, `账本写成功 ⇒ ok 仍是 true：${amended.message}`);
+  assert.match(String(amended.message ?? ''), /没写进去/u, '★★ amend 同样要明说没写进去');
+});
+
+test('★★★ t147 F9：goal_ask(void) 落账失败 ⇒ 不许回 voided（要如实报失败）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const build = (writer) => {
+    const defs = buildGoalToolDefinitions({
+      downgradeApproved: async () => true,
+      ledger,
+      ...(writer === undefined ? {} : { appendPendingSettle: writer }),
+    });
+    return defs.find((d) => d.name === 'goal_ask');
+  };
+  const exec = { agent: { session: { id: 't147-f9' } }, callId: 'call-1' };
+
+  // ① 写入器返回 false（= 没写成）⇒ 必须 rejected，且文案说清「没落账」
+  const broken = await build(() => false).execute({ action: 'void', voidCallIds: ['call-a'] }, exec);
+  assert.equal(broken.status, 'rejected', `★★ 没写成不许回 voided（实际：${JSON.stringify(broken)}）`);
+  assert.match(String(broken.error ?? ''), /没有落账/u, '★ 文案要说清「作废没有落账」');
+  assert.match(String(broken.error ?? ''), /call-a/u, '★ 要点名是哪一条没写成');
+
+  // ② 写入器抛错 ⇒ 同样 rejected
+  const throwing = await build(() => { throw new Error('disk full'); }).execute({ action: 'void', voidCallIds: ['call-b'] }, exec);
+  assert.equal(throwing.status, 'rejected', '★★ 抛错也要如实报（不许吞成 voided）');
+  assert.match(String(throwing.error ?? ''), /disk full/u, '★ 要把原因带出来');
+
+  // ③ 写入器返回 true（正常）⇒ 照旧 voided（不许把好路也堵了）
+  const ok = await build(() => true).execute({ action: 'void', voidCallIds: ['call-c'] }, exec);
+  assert.equal(ok.status, 'voided', '★ 正常落账必须照旧 voided');
+  assert.deepEqual(ok.callIds, ['call-c']);
+});
+
+test('★★★ t147 F5/F6：add 的批准口径与 approvedBy 文案不许自相矛盾', () => {
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger: createLedger(memoryLedgerPort()),
+  });
+  const milestone = defs.find((one) => one.name === 'goal_milestone');
+  const toolText = String(milestone.description ?? '');
+  // ★ 实现是「任何 add 都要批准」⇒ 文案不许再说「带验收条目就要用户批准」
+  assert.doesNotMatch(toolText, /带验收条目就要用户批准/u, `★★ 文案不许再与实现矛盾：${toolText}`);
+  assert.match(toolText, /任何 add 都要用户批准/u, '★★ 要写准：任何 add 都要批准');
+  const acceptanceText = String(milestone.parameters?.properties?.acceptance?.description ?? '');
+  assert.doesNotMatch(acceptanceText, /带验收条目 = 新增一条验收承诺 ⇒ 要用户批准/u, '★ 参数说明同样不许留旧口径');
+  assert.match(acceptanceText, /任何 add 都要用户批准/u, '★ 参数说明要写准');
+
+  // ★ approvedBy 那段：前半句「你填的不算」与后半句「填进 approvedBy 再来」不许并存
+  const approvedText = String(milestone.parameters?.properties?.approvedBy?.description ?? '');
+  assert.doesNotMatch(approvedText, /拿到回答后再来/u, '★★ 不许再教「填 approvedBy 再来」（自相矛盾）');
+  assert.match(approvedText, /永远不算批准/u, '★ 要写清：模型填的永远不算批准');
+  assert.match(approvedText, /回答/u, '★ 要说清放行靠「用户回答那张卡」');
+  // ★ 全仓：那句矛盾的模板话不许再出现
+  const source = t136ReadFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /把批准信息填进 approvedBy 再重试/u, '★★ 全仓不许再出现「填进 approvedBy 再重试」');
+});

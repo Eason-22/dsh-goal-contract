@@ -159,6 +159,28 @@ import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, 
  * ★ 用大白话写：这句话会直接出现在正文里，用户不是程序员。
  */
 export const WAITING_HUMAN_STOP_MESSAGE = '二审说这条得你来定，目标已经停在这里等你拍板，不再空跑。';
+
+/**
+ * ★★★ t147（t145 审查 F2 / F10）：**生产路径的调试探针默认全关**。
+ *
+ * ★ 为什么要这个开关（审查原文）：
+ *   ① `console.log('[task85-probe] …')` 在**每次目标 / 里程碑调用**都无条件打 —— 用户的
+ *      web 控制台里会被这类行刷屏，且没有任何开关能关掉；
+ *   ② 每次回合结束都无条件往 `%TEMP%/goal-capture-debug.log`、
+ *      `goal-promise-capture.log` 写文件 —— 用户机器上凭空多出两份**没人清理**的日志。
+ *   两者都是排障时加的探针，**不是产品行为**。
+ *
+ * ★ 为什么不直接删：真机排障时它们是唯一能看到「事件到底触发没有」的读数
+ *   （历史上就是靠这些行定位到「发布器压根没被调用」这类问题）。
+ *   所以留**默认关闭的开关**：只有显式设 `DSH_GOAL_DEBUG=1`（或 true/yes/on）才打、才写；
+ *   默认路径**一个字节都不写、一行都不打**（有用例钉着这条）。
+ *
+ * @type {boolean}
+ */
+export const GOAL_DEBUG_ENABLED = (() => {
+    const raw = String(process.env.DSH_GOAL_DEBUG ?? '').trim().toLowerCase();
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+})();
 import { collectOpenMilestones, runAutoCheck, applyAutoCheckToMilestones } from './auto-check.js';
 import { runEvidenceCommand } from './tools.js';
 import {
@@ -294,13 +316,10 @@ import {
     ANSWER_ERROR_NO_SESSION,
     deliverAnswer,
 } from './answer-steer.js';
-// ★★ t56：看板闸（合并闸）—— 判定函数与文案都在 rules.js，登记表在 tools.js（同一模块实例）。
-// ★★ t41（t19 审查 F4）：`boardGateNextStep` 这个导入**从来没用过** ⇒ 删掉死导入
-//   （**文案函数本身留在 rules.js**，别跟着删）。
-import { shouldEnforceBoardGate } from './rules.js';
-// ★★ t41（t19 审查 F4）：`hasBoardClaim` 这个导入**从来没用过** ⇒ 删掉死导入
-//   （tools.js 那份函数本身留着 —— 那是别人的文件，本单不动它）。
-import { readBoardClaims } from './tools.js';
+// ★★★ t150：占用看板整套已删除（用户 2026-12-11「这三个都删掉」）——
+//   这里原来有两条导入：rules.js 那条「多会话才启用看板闸」的判据、tools.js 那张登记表的读侧。
+//   它们唯一的消费者就是 pre-execute 里「写文件时提示『这个文件好像有人在弄』」那段 ——
+//   那段一起删了，导入随之删掉。★ 连名字一起删：本注释不写那几个旧名字。
 import {
     MATCH_MODE_SUFFIX,
     RULE_COORDINATION_ALLOWED,
@@ -5909,281 +5928,20 @@ export const objectiveOverLimitText = (contract) => {
 
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ★★ t62：隐式占用表（写文件时自动登记占用）——「看板闸」的新口径
+// ★★★ t150：隐式占用表整套**已删除**（2026-12-11 用户明确要求「这三个都删掉」）
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// 为什么改：看板闸原来守的是「先 claim 再写」，而**没人 claim** —— 闸形同虚设
-//   （真机一周 0 命中）。用户要的是「别挡路，但要留下占用痕迹」：
-//   **写文件时自动登记一条占用（隐式 claim），而不是拦下来。**
-//
-// ★ 四条硬约束（改这一段时别踩）：
-//   ① **不许拦死写文件**：本段只登记 + 提示，判定层**绝不返回 deny**。
-//   ② **进程内内存**：不落盘（重启即清）；**按会话分**；会话结束即清。
-//   ③ **只登记新写的路径**：不追溯历史（这次改动之前写过的文件一律不算）。
-//   ④ **显式 claim 照旧**：`goal` 走的仍是 tools.js 那张登记表，
-//      两套账互不连坐 —— 隐式表是隐式表，显式表是显式表。
-//
-// 数据形状：Map<sessionId, { sessionId, paths: Map<归一化路径, {path, at, lastAt, tool}> }>
-//   - `at` = **首次**登记时刻（提示语里的「什么时候占的」以它为准；重复写不刷新）。
-//   - `lastAt` = 最近一次写这条路径的时刻（只做留痕，不进提示语）。
-const implicitOccupations = new Map();
-
-/** ★★ t62：占用提示队列（进程内，按会话分；随会话结束清）。 */
-const occupancyHints = new Map();
-
-/**
- * ★★ t62：一条占用记录在「多久没动」之后算作「会话已经结束」时的兜底清扫窗口。
- *
- * ★ 为什么要它：宿主**没有**暴露「会话结束」事件（写锁那边是同一处境，
- *   见 README「安全阀每轮都在跑」一节），所以占用表只能靠「这个会话很久
- *   没有动静了」来近似判断会话结束。窗口给得宽（30 分钟），宁可让占用多留
- *   一会儿（提示多一句），也不要刚写完就消失（提示漏一句）。
- */
-export const IMPLICIT_OCCUPATION_TTL_MS = 30 * 60 * 1000;
-
-/**
- * ★★ t62：归一化一条路径（用来判「是不是同一个文件」）。
- *
- * @param {string} filePath 工具收到的路径（可能绝对、可能相对）。
- * @param {string} cwd 会话工作区（相对路径靠它补成绝对）。
- * @returns {string} 归一化后的 key；补不出绝对路径时返回空串（= 不登记）。
- */
-export function normalizeOccupiedPath(filePath, cwd = '') {
-    let value = String(filePath ?? '').trim();
-    if (value === '') return '';
-    value = value.replace(/\\/gu, '/');
-    // 绝对路径判定：`C:/...`、`/...`、`//server/...`。
-    if (!/^([a-zA-Z]:)?\//u.test(value)) {
-        const base = String(cwd ?? '').trim().replace(/\\/gu, '/').replace(/\/+$/u, '');
-        // ★ 相对路径补不出根 → 宁可不登记，也不拿一条错的绝对路径去比。
-        if (base === '') return '';
-        value = `${base}/${value}`;
-    }
-    value = value.replace(/\/{2,}/gu, '/').replace(/\/+$/u, '');
-    // Windows 大小写不敏感 → 统一小写，两边写法不同也能认出是同一个文件。
-    return value.toLowerCase();
-}
-
-/**
- * ★★ t62：登记一次隐式占用（写文件时自动登记）。
- *
- * @param {{sessionId?: string, filePath?: string, tool?: string, cwd?: string, at?: number}} input
- * @returns {{ok: boolean, added: boolean, path: string, occupants: object[]}}
- */
-export function registerImplicitOccupation({
-    sessionId = '',
-    filePath = '',
-    tool = '',
-    cwd = '',
-    at = Date.now(),
-} = {}) {
-    const sid = String(sessionId ?? '').trim();
-    if (sid === '') return { ok: false, added: false, path: '', occupants: [] };
-    const key = normalizeOccupiedPath(filePath, cwd);
-    if (key === '') return { ok: false, added: false, path: '', occupants: [] };
-    const entry = implicitOccupations.get(sid) ?? { sessionId: sid, paths: new Map(), updatedAt: at };
-    const previous = entry.paths.get(key);
-    // ★ 幂等：同一个会话反复写同一个文件 → **不新增条目**（占用表不许膨胀）。
-    //   `at`（首次占用时刻）保持不变 —— 提示语里的「什么时候占的」指的就是它。
-    entry.paths.set(key, {
-        path: String(filePath ?? '').trim(),
-        key,
-        at: previous?.at ?? at,
-        lastAt: at,
-        tool: String(tool ?? '').trim() || previous?.tool || '',
-    });
-    entry.updatedAt = at;
-    implicitOccupations.set(sid, entry);
-    return {
-        ok: true,
-        added: previous === undefined,
-        path: String(filePath ?? '').trim(),
-        occupants: findImplicitOccupants(filePath, { excludeSessionId: sid, cwd }),
-    };
-}
-
-/**
- * ★★ t62：还有谁占着这条路径（排除本会话）。
- *
- * @param {string} filePath 路径。
- * @param {{excludeSessionId?: string, cwd?: string}} [options]
- * @returns {object[]} 占用者清单（{sessionId, path, at, lastAt, tool}）。
- */
-export function findImplicitOccupants(filePath, { excludeSessionId = '', cwd = '' } = {}) {
-    const key = normalizeOccupiedPath(filePath, cwd);
-    if (key === '') return [];
-    const skip = String(excludeSessionId ?? '');
-    const out = [];
-    for (const [sid, entry] of implicitOccupations) {
-        if (sid === skip) continue;
-        const held = entry.paths.get(key);
-        if (!held) continue;
-        out.push({ sessionId: sid, path: held.path, at: held.at, lastAt: held.lastAt, tool: held.tool });
-    }
-    return out;
-}
-
-/**
- * ★★ t62：占用表快照（面板 / 用例看）。
- *
- * @returns {object[]} [{sessionId, updatedAt, paths: [{path, key, at, lastAt, tool}]}]
- */
-export function readImplicitOccupations() {
-    return [...implicitOccupations.values()].map((entry) => ({
-        sessionId: entry.sessionId,
-        updatedAt: entry.updatedAt,
-        paths: [...entry.paths.values()].map((one) => ({ ...one })),
-    }));
-}
-
-/**
- * ★★ t62：会话结束 → 清掉它的占用（约束②）。
- *
- * @param {string} sessionId 会话。
- * @returns {boolean} true = 真清掉了。
- */
-export function releaseImplicitOccupations(sessionId) {
-    const sid = String(sessionId ?? '').trim();
-    if (sid === '') return false;
-    occupancyHints.delete(sid);
-    return implicitOccupations.delete(sid);
-}
-
-/**
- * ★★ t62：兜底清扫 —— 很久没活动的会话，它的占用就地作废（会话结束的近似）。
- *
- * @param {number} [now] 时刻。
- * @returns {number} 清掉了几条会话的占用。
- */
-export function sweepImplicitOccupations(now = Date.now()) {
-    let cleared = 0;
-    for (const [sid, entry] of [...implicitOccupations]) {
-        if (now - Number(entry.updatedAt ?? 0) <= IMPLICIT_OCCUPATION_TTL_MS) continue;
-        implicitOccupations.delete(sid);
-        occupancyHints.delete(sid);
-        cleared += 1;
-    }
-    return cleared;
-}
-
-/**
- * ★★ t62：只给测试用的清空入口（生产路径绝不要调用它）。
- *
- * @returns {number} 清掉了几条会话的占用。
- */
-export function resetImplicitOccupations() {
-    const cleared = implicitOccupations.size;
-    implicitOccupations.clear();
-    occupancyHints.clear();
-    return cleared;
-}
-
-/**
- * ★★ t62：排队一条占用提示（进程内；随会话结束清）。
- *
- * @param {string} sessionId 会话。
- * @param {string} text 提示正文。
- * @returns {number} 这个会话现在排了几条提示。
- */
-export function queueOccupancyHint(sessionId, text) {
-    const sid = String(sessionId ?? '').trim();
-    const body = String(text ?? '').trim();
-    if (sid === '' || body === '') return 0;
-    const list = occupancyHints.get(sid) ?? [];
-    if (!list.includes(body)) list.push(body);
-    occupancyHints.set(sid, list);
-    return list.length;
-}
-
-/**
- * ★★ t62：读本会话排队的占用提示（用例 / 面板看）。
- *
- * @param {string} sessionId 会话。
- * @returns {string[]} 提示正文清单。
- */
-export function readOccupancyHints(sessionId) {
-    const sid = String(sessionId ?? '').trim();
-    return [...(occupancyHints.get(sid) ?? [])];
-}
-
-/**
- * ★★ t62：把一个时刻排成一句人话（提示语里的「什么时候占的」）。
- *
- * @param {number} at 时刻（epoch 毫秒）。
- * @returns {string} 例如 `2026-11-26 06:05:03Z`。
- */
-function formatOccupancyTime(at) {
-    const ms = Number(at);
-    if (!Number.isFinite(ms) || ms <= 0) return '时间未知';
-    const iso = new Date(ms).toISOString();
-    return `${iso.slice(0, 10)} ${iso.slice(11, 19)}Z`;
-}
-
-/**
- * ★★ t62：占用冲突的提示文案（**只是提醒，不拦**）。
- *
- * @param {{path?: string, occupants?: object[]}} input
- * @returns {string} 提示正文；没有占用者时返回空串。
- */
-export function implicitOccupationHintText({ path = '', occupants = [] } = {}) {
-    const target = String(path ?? '').trim();
-    const rows = (Array.isArray(occupants) ? occupants : [])
-        .map((one) => ({
-            sessionId: String(one?.sessionId ?? '').trim(),
-            at: Number(one?.at ?? 0),
-            tool: String(one?.tool ?? '').trim(),
-            source: String(one?.source ?? '').trim(),
-        }))
-        .filter((one) => one.sessionId !== '');
-    if (rows.length === 0) return '';
-    const lines = rows.map((one) => {
-        const how = one.tool === '' ? '改过它' : `用 ${one.tool} 改过它`;
-        const kind = one.source === 'claim' ? '（显式 claim）' : '';
-        return `  - 会话 ${one.sessionId}${kind}：自 ${formatOccupancyTime(one.at)} 起${how}`;
-    });
-    return [
-        `【占用看板】${target} 还有别的会话在改：`,
-        ...lines,
-        '这次写入**已经放行**（看板闸不再拦写文件），只是提醒你可能撞车：',
-        '要避开就换个文件名，或先跟那个会话对一下再写。',
-    ].join('\n');
-}
-
-/**
- * ★★ t62：显式 claim（`goal`）也占着这些路径 —— 一并算进「谁占着」。
- *
- * @param {object[]} claims `readBoardClaims()` 的结果。
- * @param {{filePath?: string, cwd?: string, excludeSessionId?: string, isOtherSession?: (id: string) => boolean}} options
- * @returns {object[]} 占用者清单。
- */
-function explicitClaimOccupants(claims, {
-    filePath = '',
-    cwd = '',
-    excludeSessionId = '',
-    isOtherSession = () => true,
-} = {}) {
-    const key = normalizeOccupiedPath(filePath, cwd);
-    if (key === '') return [];
-    const out = [];
-    for (const row of Array.isArray(claims) ? claims : []) {
-        const sid = String(row?.sessionId ?? '').trim();
-        if (sid === '' || sid === String(excludeSessionId ?? '')) continue;
-        if (!isOtherSession(sid)) continue;
-        const repo = String(row?.repo ?? '').trim();
-        const scope = Array.isArray(row?.scope) ? row.scope : [];
-        for (const item of scope) {
-            const text = String(item ?? '').trim();
-            if (text === '') continue;
-            const claimKey = normalizeOccupiedPath(text, repo);
-            if (claimKey === '') continue;
-            // 目录型占用：claim 了 `src/`，写 `src/a.js` 也算撞车。
-            if (claimKey !== key && !key.startsWith(`${claimKey}/`)) continue;
-            out.push({ sessionId: sid, path: text, at: Number(row?.at ?? 0), tool: '', source: 'claim' });
-            break;
-        }
-    }
-    return out;
-}
+// ★ 原来这里是一整块「写文件时自动登记占用 + 冲突就给一条提示」的东西：
+//   进程内的占用表、按路径归一化、占用者查询、提示队列、提示文案、
+//   以及把「显式 claim 过的路径」也并进来算的那段 —— 十来个导出函数。
+// ★ 为什么整块删掉（用户 2026-12-11 拍板，这是**一次明确授权的行为变更**）：
+//   写文件时**不再**登记占用、**不再**提示「这个文件好像有人在弄」。
+//   真机上一周 0 命中：旧 claim 工具下线之后，这张表只剩测试往里写。
+// ★ 连名字一起删：本注释**不写那些旧名字**（全仓搜旧名字必须 0 命中）。
+// ★ 不许留空壳 / 兼容别名 / 「新表优先、旧表兜底」：这条行为已经没有了，
+//   留一个空函数只会让下一个会话以为它还在（§16：删掉机制，连名字一起删）。
+// ★ 与写锁（跨会话单锁 / 任务终结释放 / 安全阀 / 派活时登记锁范围）**无关**：
+//   那套账一行没动（判据是「持有者还在不在」，与占用提示不是一回事）。
 
 /**
  * 「欠账提醒」的触发判据（2026-11-26 用户决策）。
@@ -7790,8 +7548,8 @@ export function apply(ctx, config = {}) {
     //   **审计会说假话，比不拦更糟。** 所以处理过的话不再 arm。
     const routeHandledKeys = new Map();
     // ★★ t22：**被兜底结算掉**的那些话（会话 → 最近一条结算留痕）。
-    //   为什么要有：goal_route 报「没有待处理的路由」时，模型分不清
-    //   「这句话从来没 arm 过」与「这句话被系统按 queue 结算了」——
+    //   为什么要有：模型处理这条路由时（以前是旧 `goal_route`，它已按 t148/§16 删除），
+    //   要能分清「这句话从来没 arm 过」与「这句话被系统按 queue 结算了」——
     //   后者该告诉它「去队列里看」，否则那句话无处可去（模型卡死）。
     const settledRoutes = new Map();
     // ★★ 回合末提醒：**上一轮真的结算了一条新想法**的会话（sessionId → 结算时刻）。
@@ -8201,8 +7959,8 @@ export function apply(ctx, config = {}) {
             ? why
             : (expired ? '超过有效期还没处理' : (spokeAgain ? '用户又发新话了，上一句还没处理' : '新一轮开始，上一轮还没处理'));
         await recordAutoRoute(sessionId, route, reason);
-        // ★★ t22：留一条「这句话被结算了」的会话态 —— goal_route 报「没有待处理的路由」时
-        //   要能区分「从没 arm 过」与「被兜底结算了」（后者该提示去队列里看）。
+        // ★★ t22：留一条「这句话被结算了」的会话态 —— 读侧要能区分
+        //   「从没 arm 过」与「被兜底结算了」（后者该提示去队列里看）。
         settledRoutes.set(sessionId, {
             at: Date.now(),
             why: reason,
@@ -8237,11 +7995,17 @@ export function apply(ctx, config = {}) {
     };
 
     /**
-     * 目标路由闸：**存在待处理路由**时，拦下有副作用的调用，逼模型三选一。
+     * 目标路由闸：**存在待处理路由**时，判定这次调用要不要被提醒/拦下。
      *
-     * ★ 拦的是「会改东西」的调用（写文件 / 跑命令 / 派活 / 改账本）；
-     *   **只读工具与 goal_route 本身不拦** —— 模型得先看清情况再决定，
-     *   而且 goal_route 是唯一的出口（拦它就是死锁）。
+     * ★★★ t148（§16）：**「三选一」的出口工具已经删了**（旧 `goal_route` 与
+     *   `goal_contract` 的六个路由动作）。现在的口径是 **不再拦** ——
+     *   本函数末尾一律 `return null`（2026-11-14 起「拦模型」改成「事后提醒」），
+     *   轮末按 queue 结算 + 下一轮提醒一次。所以「拦下来却没有出口」那种死锁
+     *   **不可能再发生**，下面那句历史注释也一并说明白。
+     *
+     * ★ 历史（保留作教训）：闸曾用 `isRouteBlockingTool` 判「会改东西」的调用
+     *   （写文件 / 跑命令 / 派活 / 改账本），只读工具与出口工具本身不拦 ——
+     *   出口工具不在以后，那把尺子仍被别处复用（判「有没有副作用」）。
      *
      * @param {any} execution 宿主给的一次工具调用。
      * @returns {Promise<{kind: string, reason: string}|null>} 拦下时的拒绝对象；放行 null。
@@ -10031,11 +9795,8 @@ function releaseTaskWriteLock(taskId, reason = '任务已终结') {
 /** ★★ t55：观察到的跨会话写冲突次数（只记账，不拦截）。 */
 let lockObservedCount = 0;
 
-/** ★★ t56：最近活动过的会话（看板闸的「多会话同时活动」判据；只增不减，重启即清）。 */
-const boardActiveSessions = new Map();
-
-/** ★★ t56：看板闸拦过几次（面板/用例可见，防止它静默失效）。 */
-let boardGateBlockedCount = 0;
+// ★★★ t150：原来这里还有两个「看板闸」计数（活跃会话表 + 拦过几次）——
+//   看板整套删掉之后它们没有任何消费者，连名字一起删。
 
 /**
  * ★★ t55：自动登记占用 —— 派活工具（名字以 `_create_task` 结尾的那个）带 `inScope` 时**不用人再记一笔**。
@@ -10196,8 +9957,10 @@ const stuckFiredIn = new Map();
      */
     const sessionIdOf = (payload) => {
         // ★★ R4：**唯一**取法（rules.js 的 sessionIdFrom）——
-        //   闸（这里）与出口（tools.js 的 goal_route）必须认到**同一个**会话 id，
-        //   否则宿主形状一变就成了「有闸无出口」：闸拦住了，模型却找不到那条路由。
+        //   闸与「以前那个出口工具」必须认到**同一个**会话 id，否则宿主形状一变就成了
+        //   「有闸无出口」。
+        //   ★★★ t148：那个出口（旧 `goal_route` / `goal_contract` 的路由动作）**已按 §16 删干净**；
+        //     现在闸只做「记账 + 轮末按 queue 结算 + 提醒」，**不再拦**（2026-11-14 起的口径）。
         //   取不到就是**空串**（调用方据此降级放行，不猜、不写进别人的账本）。
         return sessionIdFrom(payload);
     };
@@ -10936,43 +10699,11 @@ const rememberAction = (sessionId, execution) => {
             const evidence = questionCardEvidenceTextOf({ args: input }) ?? question;
             recordQuestionCard(goalId, question, evidence, GOAL_ASK_TOOL_NAME);
         },
-        // ★★ 目标路由闸的会话态（**必须真的注入**）：goal_route 靠它看到
-        //   「现在有一条待处理路由」，处理完靠它把这条清掉。
-        //   ★ 与 t69 的 downgradeApproved 同一个坑：只注到中间层、没转发 →
-        //   真机上 goal_route 永远看不到待处理路由（闸会一直拦）。
-        //   ★ 方法名**故意不叫 resolve**：codekg 建图器把「全仓没有定义的调用名」
-        //   记成 external.<name>，我这边一旦定义了一个裸名 resolve，
-        //   全仓的 Promise.resolve / path.resolve … 都会被算到它头上
-        //   （diff 里凭空多出一条 fn_removed:external.resolve）。drop 不存在这个问题。
-        routeState: {
-            pending: (goalId) => {
-                const route = pendingRoutes.get(String(goalId ?? ''));
-                return route ? { ...route } : null;
-            },
-            drop: (goalId, decision) => {
-                const id = String(goalId ?? '');
-                const route = pendingRoutes.get(id);
-                pendingRoutes.delete(id);
-                // ★★ R3：这句话**已经处理过** → 记进「已处理」表。
-                //   轮末触发会对**同一句**再 arm 一次；不记这一笔，下一轮结算时
-                //   就会留下一条「模型没有处理这句话」的**假**记录（审计会说假话，比不拦更糟）。
-                markRouteHandled(id, route?.key ?? '');
-                // ★★ t22：模型处理掉了 → 这条不再是「被结算掉」的，别留在结算表里。
-                settledRoutes.delete(id);
-                logger.info?.(
-                    `[${name}] 目标路由已处理（${String(decision?.action ?? '')}）：待处理路由已清除，后续调用恢复正常`,
-                );
-            },
-            // ★★ t22：**最近一次被兜底结算掉**的那条路由（没有 → null）。
-            //   goal_route 报「没有待处理的路由」时要能区分两种情形：
-            //   「从没 arm 过」与「被系统按 queue 结算了」—— 后者该提示「去队列里看」，
-            //   否则那句话无处可去（模型卡死）。
-            settled: (goalId) => {
-                const id = String(goalId ?? '');
-                const record = settledRoutes.get(id);
-                return record ? { ...record } : null;
-            },
-        },
+        // ★★★ t148：**这里原来注入一份「目标路由闸的会话态」给旧 `goal_route`** ——
+        //   旧工具按 §16 下线后，工具层已经没有调用方（`pendingRoute` / `settled` 两个方法
+        //   一个字都不再被读），注入本身成了死接线 ⇒ 删掉（连名字一起删）。
+        //   ★ 路由闸自己的 `pendingRoutes` / `settledRoutes` **仍在 index.js 内部使用**
+        //     （arm / settle / 审计），这一步只摘掉「给工具层的那份转手」。
         // ★★ 验收员（里程碑二审，2026-11-06）。
         //
         //   为什么必须有：`milestone` 的硬证据只证明「命令跑通了」，
@@ -12520,13 +12251,13 @@ const rememberAction = (sessionId, execution) => {
                 } catch (sweepError) {
                     logger.debug?.(`[${name}] 写锁安全阀清扫失败（不影响本轮）: ${sweepError?.message ?? sweepError}`);
                 }
-                // ★★ t56：记住「这个会话还活着」（看板闸只在 ≥2 个会话活跃时才启用）。
-                boardActiveSessions.set(sessionId, Date.now());
                 // ★★★ t64：这里原本还有一段 pre-step 看板闸 —— 它引用了**这个作用域里不存在的
                 //   `execution`**（pre-step 拿的是 payload，没有 execution），所以永远 ReferenceError，
                 //   再被 catch 吞成「按放行」：**一条死闸**（真机账本里 reason='board-gate' 0 条即为铁证）。
                 //   活的看板闸在 pre-execute 里（带父子会话判定），这一段删掉，不留第二道。
                 //   ★ 别把它"修好"复活：两道闸并存会凭空多拦一次。
+                // ★★★ t150：看板**整套**已删（用户 2026-12-11 拍板）—— pre-execute 那一道也一起删了，
+                //   所以这里不再有任何「活跃会话登记」/「拦一次计数」的写入（那些名字已随机制删除）。
                 const toolBrief = pendingBriefs.get(sessionId) ?? '';
                     // ★★ t48：待确认区 —— 上一轮命中**但没过六道闸**的疑似承诺。
                     //   这里只做三件事：每轮 +1 岁、过期的丢掉、剩下的拼成一段注入文字。
@@ -13242,10 +12973,12 @@ const rememberAction = (sessionId, execution) => {
                 //
                 // ★ 为什么放在**最前面**：有「待处理路由」时，这件事比别的都优先 ——
                 //   用户这一轮说了句影响目标的话，模型还没处理就去干别的了。
-                //   先把它按下去（逼模型 goal_route 三选一），后面的闸再说。
                 //
-                // ★ 拦的是**有副作用**的调用（写文件 / 跑命令 / 派活 / 改账本）；
-                //   只读工具与 goal_route 本身**不拦**（模型得先看清情况，出口不能堵）。
+                // ★★★ t148：**出口工具已经不在了**（旧 `goal_route` / `goal_contract` 的
+                //   路由动作按 §16 删除）。这道闸现在的真实行为是：
+                //   **只记账、不拦**（2026-11-14 起的口径：`routeGateDecision` 末尾返回 null），
+                //   轮末按 queue 结算并在下一轮提醒一次 —— 所以「有闸无出口」不会把模型锁死。
+                //   下面 `isRouteBlockingTool` 那把尺子**仍被复用**（别处判「有没有副作用」）。
                 try {
                     const routeDecision = await routeGateDecision(execution);
                     if (routeDecision) return routeDecision;
@@ -13523,26 +13256,9 @@ const rememberAction = (sessionId, execution) => {
                         const lockRoot = action.rootTrusted === true && action.cwd !== ''
                             ? action.cwd
                             : (sessionRoots.get(lockSession) ?? '');
-                        // ★★★ t62 隐式占用：**写文件时自动登记占用**（不拦，只留痕）。
-                        //   ① 本会话没 claim → 自动登记（占用表里出现「这个会话正在改这些路径」）。
-                        //   ② 别的会话已占同一个文件 → **仍然放行**，只给一条提示（谁占着、什么时候占的）。
-                        //   ★ 底线：这一段**绝不返回 deny** —— 写文件照常进行。
-                        //   ★ 登记放在 `lockRoot` 判定**之外**：根不可信时也要留下痕迹。
-                        const occupancyCwd = action.rootTrusted === true && action.cwd !== ''
-                            ? action.cwd
-                            : lockRoot;
-                        try {
-                            // 会话结束的兜底清扫（宿主没暴露「会话结束」事件，见上面 TTL 的说明）。
-                            sweepImplicitOccupations();
-                            registerImplicitOccupation({
-                                sessionId: lockSession,
-                                filePath: lockPath,
-                                tool: String(execution?.name ?? execution?.tool ?? ''),
-                                cwd: occupancyCwd,
-                            });
-                        } catch (occupancyError) {
-                            logger.debug?.(`[${name}] 隐式占用登记失败（按放行）: ${occupancyError?.message ?? occupancyError}`);
-                        }
+                        // ★★★ t150：这里原来是「写文件时自动登记隐式占用」那一段（t62）——
+                        //   随占用看板整套一起删除（用户 2026-12-11 授权这次行为变更：
+                        //   写文件不再登记占用，也不再提示「别人在改」）。
                         if (lockRoot !== '') {
                             // ★ 任务 id 取得到就用它；取不到就**如实降级为按会话判**（同会话不互锁，所以
                             //   退化成会话级锁仍然安全：不会自己卡自己）。
@@ -13554,119 +13270,14 @@ const rememberAction = (sessionId, execution) => {
                                 repoRoot: lockRoot,
                                 filePath: lockPath,
                             });
-                            // ★★★ t56 看板闸（合并闸）真正生效的地方：pre-execute 里才有 execution。
-                            //   只在「多会话同时活动」且本会话还没 claim 时拦一次，
-                            //   文案只给一条命令（`goal`），照抄就能过。出错按放行。
-                            try {
-                                const gateTool = String(execution?.name ?? execution?.tool ?? '');
-                                const isWriteish = /^(write|edit)$/u.test(gateTool) || /_create_task$/u.test(gateTool);
-                                // ★★ t56：冲突判据直接用**锁引擎的判定结果**（`lockDecision.ok === false`
-                                //   就是「别的会话正占着这个文件」），不再自己算 scope 重叠 —— 重复实现
-                                //   一套路径比较只会让两处口径漂移。没有冲突就不拦（人数本身不是理由）。
-                                // ★★ t56：拦的条件是「有人**认领过**这个占用，而你还没认领」——
-                                //   不是「有人随手写过」。原因：t55 的契约是「跨会话写同一文件只观察、
-                                //   不拒绝」，只有真的走看板登记这条线才该拦，两条契约才不打架。
-                                const claims = readBoardClaims();
-                                // ★★★ t61：**父子会话感知** —— 本会话自己的子会话（子代理）claim
-                                //   不算「别人」。谱系来源是宿主会话头自己的字段
-                                //   `agent.session.header.parentSession`（与 `describeSessionDeep` 同一个字段，
-                                //   见 src/index.js:1721-1727），沿父链走到根，再比「根」而不是比叶子。
-                                const sessionTreeRootOf = (sid) => {
-                                    const id = String(sid ?? '').trim();
-                                    if (id === '') return '';
-                                    let agents = null;
-                                    try { agents = serviceOf(ctx, 'agents'); } catch { agents = null; }
-                                    if (!agents) {
-                                        try { agents = typeof ctx?.get === 'function' ? (ctx.get('agents') ?? null) : null; } catch { agents = null; }
-                                    }
-                                    if (!agents || typeof agents.get !== 'function') return '';
-                                    let cursor = id;
-                                    const seen = new Set();
-                                    for (let depth = 0; depth < 8; depth += 1) {
-                                        if (seen.has(cursor)) break;
-                                        seen.add(cursor);
-                                        let agent = null;
-                                        try { agent = agents.get(cursor); } catch { agent = null; }
-                                        // 第 0 层查不到 = 谱系不明；更深层查不到 = 上一层就是已知最高根。
-                                        if (!agent || typeof agent !== 'object') return depth === 0 ? '' : cursor;
-                                        const parent = String(agent?.session?.header?.parentSession ?? '').trim();
-                                        if (parent === '') return cursor;
-                                        cursor = parent;
-                                    }
-                                    return cursor;
-                                };
-                                const myTreeRoot = sessionTreeRootOf(lockSession) || lockSession;
-                                // ★★★ t62：把「是不是别人」抽成一个函数 —— 隐式占用与显式 claim
-                                //   共用同一套谱系口径（父子会话不算「别人」，t61 的口径原样保留）。
-                                const isOtherTreeSession = (sid) => {
-                                    const rowSession = String(sid ?? '').trim();
-                                    if (rowSession === '' || rowSession === lockSession) return false;
-                                    const rowRoot = sessionTreeRootOf(rowSession);
-                                    // ★ 拿不到谱系 → 按「别人」处理：宁可多提醒一次，也不漏判。
-                                    if (rowRoot === '') return true;
-                                    return rowRoot !== myTreeRoot;
-                                };
-                                // ★ 正在调工具 = 这个会话活着（pre-step 之外的第二条登记来源）。
-                                if (lockSession !== '') boardActiveSessions.set(lockSession, Date.now());
-                                // ★★★ t62 看板闸：**从「拦」改成「提示」**。
-                                //   旧口径：多会话 + 别人 claim 过 + 锁冲突 + 本会话没 claim → **deny**。
-                                //   新口径（用户 2026-11-26 拍板）：写文件时**自动登记占用**（隐式 claim），
-                                //   冲突也**照常放行**，只给一条提示（谁占着、什么时候占的）。
-                                //   ★ 底线：这一段**绝不返回 deny** —— 写文件照常进行（用户要的是
-                                //     「看得见占用」，不是「多一道门」）。
-                                if (isWriteish && lockSession !== ''
-                                    && shouldEnforceBoardGate({ activeSessions: boardActiveSessions.size })) {
-                                    // ★ 同一个会话可能**同时**出现在两张表里（隐式写过 + 显式 claim 过）
-                                    //   → 按会话去重，提示里同一会话只出现一次；时间取**最早**的那次
-                                    //   （「什么时候占的」以它为准）。
-                                    const merged = new Map();
-                                    for (const one of [
-                                        ...explicitClaimOccupants(claims, {
-                                            filePath: lockPath,
-                                            cwd: occupancyCwd,
-                                            excludeSessionId: lockSession,
-                                            isOtherSession: isOtherTreeSession,
-                                        }),
-                                        ...findImplicitOccupants(lockPath, {
-                                            excludeSessionId: lockSession,
-                                            cwd: occupancyCwd,
-                                        }),
-                                    ]) {
-                                        if (!isOtherTreeSession(one.sessionId)) continue;
-                                        const prev = merged.get(one.sessionId);
-                                        if (prev === undefined) {
-                                            merged.set(one.sessionId, one);
-                                            continue;
-                                        }
-                                        merged.set(one.sessionId, {
-                                            ...one,
-                                            at: Math.min(Number(prev.at ?? 0), Number(one.at ?? 0)),
-                                            source: prev.source === 'claim' || one.source === 'claim'
-                                                ? 'claim'
-                                                : one.source,
-                                        });
-                                    }
-                                    const occupants = [...merged.values()];
-                                    if (occupants.length > 0) {
-                                        const hint = implicitOccupationHintText({
-                                            path: lockPath,
-                                            occupants,
-                                        });
-                                        if (hint !== '') {
-                                            queueOccupancyHint(lockSession, hint);
-                                            // 提示走**既有**简报通道（pendingBriefs）→ 下一轮注入上下文。
-                                            const previousBrief = pendingBriefs.get(lockSession) ?? '';
-                                            pendingBriefs.set(
-                                                lockSession,
-                                                previousBrief === '' ? hint : `${previousBrief}\n${hint}`,
-                                            );
-                                            boardGateBlockedCount += 1;
-                                        }
-                                    }
-                                }
-                            } catch (boardGateError) {
-                                logger.debug?.(`[${name}] 看板闸判定失败（按放行）: ${boardGateError?.message ?? boardGateError}`);
-                            }
+                            // ★★★ t150：这里原来是「看板闸」（t56 合并闸 + t62 隐式占用提示）
+                            //   整段 —— 读登记表、沿父链判「是不是别人」、把隐式占用与显式 claim 并起来，
+                            //   再往简报通道塞一句「这个文件好像有人在弄」。
+                            //   用户 2026-12-11 拍板**整套删除**（明确授权的行为变更）：
+                            //   写文件不再登记占用、也不再提示「别人在改」。
+                            //   ★ 连名字一起删：本注释不写那些旧名字。
+                            //   ★ 写锁（下面 `lockDecision` 那段）**没动** —— 它判的是「持有者还在不在」，
+                            //     与占用提示不是一回事。
                             if (lockDecision.ok === false) {
                                 // ★★ t55：**不再拒绝**。用户拍板「锁的方案可以不用了，改用占用看板」——
                                 //   跨会话写同一文件只**记账观察**（面板与账本能看见冲突发生过），
@@ -13960,7 +13571,7 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     const changedTool = String(exec?.name ?? exec?.tool ?? '');
                     const okResult = !result || result.isError !== true;
-                    if (GOAL_UPDATE_TOOLS.includes(changedTool)) {
+                    if (GOAL_DEBUG_ENABLED && GOAL_UPDATE_TOOLS.includes(changedTool)) {
                         console.log(
                             `[task85-probe] post-execute tool=${changedTool} okResult=${okResult}`
                             + ` execKeys=${Object.keys(exec ?? {}).join(',')}`
@@ -13986,7 +13597,10 @@ const rememberAction = (sessionId, execution) => {
                         if (evtSid !== '') {
                             void publishGoalContractState(evtSid)
                                 .then((published) => {
-                                    console.log(`[task85-probe] publish tool=${changedTool} sid=${evtSid} result=${JSON.stringify(published)}`);
+                                    // ★★★ t147：默认不打（见 GOAL_DEBUG_ENABLED）。
+                                    if (GOAL_DEBUG_ENABLED) {
+                                        console.log(`[task85-probe] publish tool=${changedTool} sid=${evtSid} result=${JSON.stringify(published)}`);
+                                    }
                                     // ★ 只在**该写却没写**时喊（'unchanged' 是正常的：状态没变）。
                                     if (published?.appended === true) return;
                                     if (published?.reason === 'unchanged') return;
@@ -14983,7 +14597,7 @@ const rememberAction = (sessionId, execution) => {
                 //   不受下面 buffered / revision 任何分支影响。
                 try {
                     // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）；os/path 本来就是模块级导入。
-                    appendDiagnosticLine(
+                    if (GOAL_DEBUG_ENABLED) appendDiagnosticLine(
                         path.join(os.tmpdir(), 'goal-capture-debug.log'),
                         `${new Date().toISOString()} [enter] sid=${sessionId} keys=${Object.keys(payload ?? {}).join(',')}`,
                     );
@@ -15034,7 +14648,7 @@ const rememberAction = (sessionId, execution) => {
                             }
                             try {
                                 // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
-                                appendDiagnosticLine(
+                                if (GOAL_DEBUG_ENABLED) appendDiagnosticLine(
                                     path.join(os.tmpdir(), 'goal-capture-debug.log'),
                                     `${new Date().toISOString()} sid=${sessionId} ${JSON.stringify(diag)}`,
                                 );
@@ -15044,7 +14658,7 @@ const rememberAction = (sessionId, execution) => {
                         } catch (error) {
                             try {
                                 // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
-                                appendDiagnosticLine(
+                                if (GOAL_DEBUG_ENABLED) appendDiagnosticLine(
                                     path.join(os.tmpdir(), 'goal-capture-debug.log'),
                                     `${new Date().toISOString()} sid=${sessionId} {"error":${JSON.stringify(String(error?.message ?? error))}}`,
                                 );
@@ -15387,7 +15001,7 @@ const rememberAction = (sessionId, execution) => {
                                 promisePending.set(sessionId, queue);
                                 try {
                                     // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
-                                    appendDiagnosticLine(
+                                    if (GOAL_DEBUG_ENABLED) appendDiagnosticLine(
                                         path.join(os.tmpdir(), 'goal-promise-capture.log'),
                                         `${new Date().toISOString()} 未过闸（未入账）${heldBack.length} 条：`
                                         + `${heldBack.map((item) => `${item.gate}:${item.sentence}`).join(' | ')}`,
@@ -15401,7 +15015,7 @@ const rememberAction = (sessionId, execution) => {
                             if (added.length > 0) {
                                 try {
                                     // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
-                                    appendDiagnosticLine(
+                                    if (GOAL_DEBUG_ENABLED) appendDiagnosticLine(
                                         path.join(os.tmpdir(), 'goal-promise-capture.log'),
                                         `${new Date().toISOString()} 捕获 ${added.length} 条：${added.join(' | ')}`,
                                     );

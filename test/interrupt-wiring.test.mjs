@@ -23,13 +23,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { apply, interruptDenyText, resetHitInterruptCounters, resetImplicitOccupations } from '../src/index.js';
+import { apply, interruptDenyText, resetHitInterruptCounters } from '../src/index.js';
 // ★ 修 D：直接用判定内核造**两个独立 tracker**（照抄接线那两个实例的分工），
 //   这样「一个命中会不会清掉另一个的累计」能被看得一清二楚。
 import { createInterruptTracker } from '../src/interrupt.js';
 
 /**
- * 造一个能挂 handler 的假 ctx（和 lane-board-implicit.test.mjs 同一套写法）。
+ * 造一个能挂 handler 的假 ctx（本仓别的用例也用这同一套写法）。
  *
  * @param {string} stateDir 插件状态目录（临时目录，测试结束删掉）。
  * @param {object} config 追加的插件配置（比如关掉某个检测器）。
@@ -120,9 +120,8 @@ function interruptedBy(result) {
     return result?.kind === 'deny' && String(result?.reason ?? '').includes('轮次控制 · 已拦截这一步');
 }
 
-// ★ 占用表是**进程内**的模块级 Map → 用例之间必须自己清干净（t60 踩过同样的坑）。
-test.beforeEach(() => { resetImplicitOccupations(); });
-test.afterEach(() => { resetImplicitOccupations(); });
+// ★★★ t150：占用看板整套已删除 —— 原来这里每例前后清一次隐式占用表
+//   （那个清空入口随机制一起删了）。本文件测的是失败计数 → 拦截，与占用表无关。
 
 test('★★★ 接线 ①：同一工具连续失败 6 次 → pre-execute 真返回 deny（勾了就会拦）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-6-'));

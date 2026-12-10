@@ -1337,41 +1337,16 @@ export const ACK_GATE_READONLY_TOOLS = Object.freeze([
 //   协作类工具（*_status / *_task / send_message …）由 isCoordinationTool 按形状放行，
 //   绝不把某家插件的全名写进源码。
 
-/** ★★ t55：合并闸的工具名（一次调用完成「对账 + 查看板 + 登记占用」）。
- *  ★★★ task-A-1：合并后的**对外入口**叫 `goal_claim`（老定义 `goal_contract_claim`
- *    还在，但真机不再暴露它）—— 这份文案要跟真机一致，否则一用就错。 */
-export const CONTRACT_CLAIM_TOOL_NAME = 'goal_lifecycle';
-
-/** ★★ t55：看板闸只在「多会话同时活动」时启用（单会话必须完全无感）。 */
-export const BOARD_GATE_MIN_ACTIVE_SESSIONS = 2;
-
-/**
- * ★★ t55：这条写入 / 派活要不要看板闸拦。
- *
- * 用户口径：「单开一个会话干活必须完全无感」。所以只有**≥2 个会话在最近有活动**时才启用。
- *
- * @param {{activeSessions?: number}} input 当前活跃会话数。
- * @returns {boolean} true = 启用看板闸。
- */
-export function shouldEnforceBoardGate({ activeSessions = 0 } = {}) {
-    return Number(activeSessions) >= BOARD_GATE_MIN_ACTIVE_SESSIONS;
-}
-
-/**
- * ★★ t55：被看板闸拦下时给的「下一步」——**只有一条命令**，而且必须能照抄成功。
- *
- * @param {{tool?: string}} [input] 被拦的工具名（只用于说明，不影响命令）。
- * @returns {string} 提示文案。
- */
-export function boardGateNextStep({ tool = '' } = {}) {
-    const what = String(tool ?? '') === '' ? '这条操作' : `\`${tool}\``;
-    return [
-        `先看一眼占用看板，再动手：${what}会改共享文件，而现在有别的会话也在干活。`,
-        '照抄这一句就够（一条命令同时完成对账 + 看板 + 登记占用）：',
-        `  ${CONTRACT_CLAIM_TOOL_NAME}({ repo: "<仓库绝对路径>", scope: ["<你要动的文件或目录>"] })`,
-        '调用成功后，本轮剩下的写 / 派活都不会再被拦。',
-    ].join('\n');
-}
+// ★★★ t150：占用看板整套已删除（用户 2026-12-11「这三个都删掉」，含**明确授权的行为变更**）——
+//   这里原来有四样东西，全部随看板一起删掉：
+//   ① 合并闸的对外工具名常量（值其实是 0.5.0 的 `goal_lifecycle`，只被下面那句文案用）；
+//   ② 「多会话才启用看板闸」的阈值常量；
+//   ③ 那个阈值判定函数（唯一消费者是 index.js 的 pre-execute，那段已删）；
+//   ④ 被看板闸拦下时的「下一步」文案（它引用的签名早就不是真机签名了，且这道闸
+//      从 t62 起就改成「只提示、绝不拦」⇒ 这段文案没有任何可达的调用点）。
+//   ★ 连名字一起删：本注释**不写那四个旧名字**（全仓搜旧名字必须 0 命中）。
+//   ★ 不许留空壳 / 兼容别名：看板这条行为已经没有了；写文件不再登记占用、
+//     也不再提示「这个文件好像有人在弄」（用户明确授权的行为变更）。
 
 /** 被拦时给出的「下一步」——**必须能照抄**，所以直接写出工具名与参数。 */
 export function ackGateNextStep() {
@@ -3361,22 +3336,14 @@ export const ROUTE_COMPLETED_ACTIONS = Object.freeze(['reopen', 'add']);
 /** 工具参数里 `action` 的全部合法取值（三 + 二）。 */
 export const ROUTE_ALL_ACTIONS = Object.freeze([...ROUTE_ACTIONS, ...ROUTE_COMPLETED_ACTIONS]);
 
-/**
- * ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**（= 路由闸的**出口**）。
- *
- * ★ 为什么要有这一份（而不是在两处各写一遍）：
- *   - `rules.js` 的 {@link isRouteBlockingTool} 判「这个调用要不要被路由闸拦」；
- *   - `tools.js` 的 `goal_contract` 定义用它拼参数表 / 判 action。
- *   两处必须**同一个数组** —— 否则会出现「schema 说没有、运行时却收」的错位，
- *   或者更糟：**出口被拦**（路由闸拦下改账本的工具，却把唯一的出口也拦了 ⇒ 死锁）。
- *
- * ★ 取值 = `ROUTE_ALL_ACTIONS`（append / queue / skip / reopen / add）+ `replace`
- *   （replace 不在 ROUTE_ALL_ACTIONS 里 —— 它是 tools.js 在本仓补上的第六个动作）。
- * ★ `amend` **不在**这里：它是「改账本」的动作，不是出口 —— 照样拦。
- *
- * @type {readonly string[]}
- */
-export const GOAL_CONTRACT_ROUTE_ACTIONS = Object.freeze([...ROUTE_ALL_ACTIONS, 'replace']);
+// ★★★ t149（§16「删掉机制，连名字一起删」）：这里原来还有一份「老 goal_contract 那六个
+//   路由动作」的平铺清单（= ROUTE_ALL_ACTIONS + 'replace'；常量名已随本单删除，
+//   所以这段墓碑里也**不写它的名字**）。
+//   0.5.0 的 4 工具 13 动作里没有 `goal_contract`，tools.js 的 re-export 已在 t148
+//   随旧工具定义一起删掉 ⇒ 这份定义是**最后一处**，本轮连名字一起删。
+//   ★ 不许留「空壳导出 / 兼容别名」：留着就会有下一个会话以为老入口还在。
+//   ★ 现在路由闸判「出口」用的是 {@link isRouteBlockingTool} 里的活口径（按新工具 + action），
+//     不再需要一份平铺的动作名清单。
 
 /** 路由闸的置信度门槛（与目标卡同一个常量，避免两处漂）。 */
 export const ROUTE_CONF_MIN = CARD_CONF_MIN;

@@ -1,5 +1,17 @@
 /**
- * 七个目标工具：goal_contract / goal_item / goal_lifecycle / goal_claim / goal_query / goal_todo / goal_ask。
+ * ★★★ v5（0.5.0）：**4 个目标工具 / 13 个动作**（施工总纲 §4，用户拍板「严格 13 动作」）。
+ *
+ *   goal_lifecycle —— declare / amend / complete / status
+ *   goal_milestone —— add / accept / waive / list
+ *   goal_note      —— add / list / settle
+ *   goal_ask       —— ask / void
+ *
+ * ★ t148（§16「删掉机制，连名字一起删」）：**旧工具整套已经删干净** ——
+ *   `goal_contract` / `goal_item` / `goal_claim` / `goal_query` / `goal_todo` /
+ *   `goal_route` / `goal_owe` / `goal_settle` / `goal_settle_queue` / `goal_history` /
+ *   `goal_round` / `goal_ack` 的 **7 个 handler、只服务它们的常量、给它们的那份会话态注入**
+ *   一个都不留（留着它们 = 下一个会话会照着去「修」已经下线的功能）。
+ *   真机调用旧路由动作仍然**明确失败**（`test/route-retired.test.mjs` 钉着）。
  *
  * 宿主工具契约（从 `@deepseek-ai/dsh-tools` 的实际实现读出来的规矩）：
  *   - `ctx.tools.register(definition)` 除非 `definition.output` 是
@@ -12,13 +24,12 @@
  *   - `parameters` 原样交给模型，输入契约也得手写在这个子集里。
  *
  * 语义（与 ORIGIN.md 的「宪法」一致）：
- *   - goal_lifecycle：声明目标契约；再次调用视为修订并递增 revision。
+ *   - goal_lifecycle（action:"declare"）：声明目标契约；已有契约时视为修订并递增 revision。
  *   - goal_lifecycle（action:"amend"）：修订契约；**reason 必填且 ≥ 8 字**，否则不写账本。
- *   - goal_ack：记一次「允许范围内的探索」；**不改 revision**。
- *   - goal_goal_milestone（action:"add"）：记一次进展（**记「干成了什么」**）；**不改契约、不占 revision**。
- *   - goal_goal_milestone（action:"accept"）：**标记某条验收点完成**——必须带一条宿主亲自执行、退出码为 0 的证据；
- *     **不改契约、不占 revision**（里程碑完成永远不该让目标文本变化）。
- *   - goal_lifecycle（action:"status"）：按时间正序读回账本。
+ *   - goal_milestone（action:"add"）：新增一条里程碑（可一并带验收条目）；**要用户批准**。
+ *   - goal_milestone（action:"accept"）：**标记某条验收条目完成** —— 机器判据优先，
+ *     需要证据时由宿主自己执行并核对退出码；**不改契约、不占 revision**。
+ *   - goal_lifecycle（action:"status"）：读回契约 / 方案 / 进度 / 历史 / 未结事项。
  *
  * @module dsh-goal-contract/tools
  */
@@ -67,7 +78,7 @@ import {
     migrateAcceptanceMilestones,
     contractFingerprint,
     isLazyAckReason,
-    ackFingerprintTrail,
+
     // ★ t81：契约久未变更（同一指纹连续 ack 次数 + 去重标记）。
     ackStaleness,
     ACK_STALENESS_THRESHOLD,
@@ -130,8 +141,8 @@ import {
     ANOMALY_KIND,
     isAnomalyDebt,
     isTempDocPath,
-findDuplicateDebt,
-closedDebtContentsFromDebts,
+
+
     // ★★ M14：把「挂在**已完成**验收里程碑上」的欠账从主清单里摘出去时用的匹配器。
     //   ★ 放 debts.js 而不是 tools.js：debts.js 零依赖（不能 import ledger.js —— 会成环）。
     matchCompletedMilestone,
@@ -154,8 +165,8 @@ contractDowngradeReasons,
 //   （judge=machine 却一条 check 都没有 ⇒ 这条验收永远判不了 ⇒ 契约不合格）。
 contractJudgeProblems,
 acceptanceRecalcPlan,
-reduceWaivedAcceptance,
-numberHistoryEntries,
+
+
 phaseChangeRecord,
 phaseOfEntries,
     isDocExemptPath,
@@ -163,11 +174,8 @@ phaseOfEntries,
     //   验收员会判「证据不够」→ 补证两次后锁死 → 改措辞又被目标变更闸拦（要人类发话）
     //   → 用户陷入死循环。声明期就把这件事说清楚，**但绝不因为措辞拒绝声明**。
     milestoneWordingHints,
-    // ★★ 目标路由闸（goal-route-gate）：三个动作的白名单 + **闸与出口共用的会话 id 取法**。
-    ROUTE_ALL_ACTIONS,
-    // ★★★ task-A-6：合并后的对外入口 `goal_contract` 的**六个路由动作**（= 路由闸的出口）。
-    //   ★ 定义在 rules.js（那边是判「要不要拦」的地方）—— **同一个数组**，不许两处各写一遍。
-    GOAL_CONTRACT_ROUTE_ACTIONS,
+    // ★★ 目标路由闸：`sessionIdFrom` 是闸与出口共用的会话 id 取法（仍被 accept / note 等路用）。
+    //   ★ t148：旧路由动作的两个常量导入随旧 `goal_route` 一起删了（§16：删掉机制，连名字一起删）。
     sessionIdFrom,
     // ★★ t15/t16：「正文写了计划就必须同步落里程碑」这条硬要求（**同一个常量，三处共用**）：
     //   工具描述（模型每轮都看得见）+ 路由闸提示词 + pre-step 注入。
@@ -184,12 +192,8 @@ phaseOfEntries,
     //   只标被点名的那一条（给了 acceptanceId 就只标它），别的一条不碰；已经标过 → null（幂等）。
     markAcceptanceWaived,
 } from './rules.js';
-// ★★ 目标路由闸：queue 动作要写一条**形状完全一致**的队列条目
-    //   （和 t84 自动路由进队列用的是同一套规整函数 —— 两套形状迟早漂）。
-    //   ★ queueStatusAfterRoute：三选一之后队列条目的状态该跟着走（R5）。
-    import { makeQueueId, normalizeQueueEntry, QUEUE_STATUSES, queueStatusAfterRoute, reduceAllQueueEntries, reduceQueueEntries, updateQueueEntry } from './queue.js';
-    // ★★ #85 补充：收尾时把「后来已经做过了」的那批**另列一区**（只标注，不销账 —— 账本状态一个字都不动）。
-    import { annotateDoneIdeas } from './queue-done.js';
+// ★★ #85 补充：收尾时把「后来已经做过了」的那批**另列一区**（只标注，不销账 —— 账本状态一个字都不动）。
+import { annotateDoneIdeas } from './queue-done.js';
 // ★★ 目标执行文档的**落盘**（原子写 + 覆盖写；本仓唯一的写入口）。
 //   ★ changelog-store.js 不依赖 tools.js（单向依赖，不会成环）。
 import { writeExecDoc } from './changelog-store.js';
@@ -240,11 +244,11 @@ export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool
 
 // ★★★ t72：轮次记录相关（核对是纯函数，工具层只负责「折算证据 + 落账」）。
 import {
-    ROUND_OUTCOMES,
+
     ROUND_OUTCOME_SCHEMA,
-    judgeRoundVerdict,
-    roundEvidenceFromActions,
-    roundStreak,
+
+
+
 } from './ledger.js';
 
 /** 本插件拥有的模型侧工具名。 */
@@ -263,40 +267,20 @@ export const GOAL_TOOL_NAMES = Object.freeze([
 
 
 /**
- * ★★★ **对外可见**的工具名 —— **真机只注册这一份**。
+ * ★★★ **对外可见**的工具名 —— **真机只注册这一份**（用户拍板「严格 4 工具 13 动作」）。
  *
- * ★ 为什么要有两份名单：
- *   `{@link GOAL_TOOL_NAMES}` 是「本插件**定义**了哪些工具」（老名字**已不在**工具定义里 ——
- *   `src/` 下 `name: 'goal_*'` 只剩下面这 7 个；老名字只留在注释里的历史/合并说明
- *   与 `test/` 夹具中）；本名单是「**真机暴露给模型**哪些工具」。
- *   两者分开，`registerGoalTools` 才能只注册对外的那一份 ——
- *   模型看到的工具列表里不再同时出现 `goal_ack` / `goal_contract_claim` / `goal_claim` 三件套。
+ * ★ 现状（v5 / 0.5.0）：goal_lifecycle（declare / amend / complete / status）
+ *   + goal_milestone（add / accept / waive / list）+ goal_note（add / list / settle）
+ *   + goal_ask（ask / void） = **4 个工具 / 13 个动作**。
  *
- * ★ 本轮（task-A-2）的内容 = 在 task-A-1 的 14 个基础上，
- *   **去掉** `goal_history` / `goal_debts` / `goal_status`，
- *   **加上** `goal_query` ⇒ 12 个。
- *   ★ 去掉的三个都**合并进 `goal_query`**（一个入口，`what` 选查什么：
- *     status=进度仪表盘 / history=契约台账 / debts=欠账清单）。
+ * ★ 为什么还要跟 {@link GOAL_TOOL_NAMES} 分开写两份：那份是「本插件**定义了**哪些工具」
+ *   （现与这份逐字相同），这份是「**真机暴露给模型**哪些工具」。分开的意义是
+ *   注册入口只认这一份 —— 将来若再出现「定义了但不暴露」的过渡期，模型侧不会跟着漂。
  *
- * ★ 本轮（task-A-3）的内容 = 在 task-A-2 的 12 个基础上，
- *   **去掉** `goal_owe` / `goal_settle` / `goal_settle_queue`，
- *   **加上** `goal_todo` ⇒ 10 个。
- *   ★ 去掉的三个都**合并进 `goal_todo`**（一个入口，`action` 选做哪一件：
- *     owe=记一笔欠账 / settle=销一笔欠账 / settleQueue=销一条待办）。
- *   ★ 注意 `goal_todo` **不是只读**（settle 会写账本）——它**不在**
- *     `src/index.js` 的 `READONLY_TOOL_NAMES` 白名单里（查待办不许被算成「写工具失败」）。
- *
- * ★ 本轮（task-A-6）的内容 = 在 task-A-5 的 7 个基础上，
- *   **去掉** `goal_amend` / `goal_route`，
- *   **加上** `goal_contract` ⇒ **6 个（最终目标）**。
- *   ★ 去掉的两个都**合并进 `goal_contract`**（一个入口，`action` 选做哪一件：
- *     amend=修订契约 / append|replace|queue|skip|reopen|add=把这轮话归位）。
- *   ★ `goal_contract` **不是只读**（它写账本）——它**不在**
- *     `src/index.js` 的 `READONLY_TOOL_NAMES` 白名单里。
- *
- * ★ 老名字**留在定义里**是有意的：几十个测试文件直接调 `goal_status` /
- *   `goal_history` / `goal_debts` / `goal_amend` / `goal_route` 的定义（它们测行为），
- *   定义还在就一个都不许改。
+ * ★★★ t148（§16）：**旧工具面（老名字那一整套）已删干净** ——
+ *   之前这里记的「7 个 / 6 个 / goal_query / goal_todo 归位史」连同那些名字一起删了。
+ *   现在 src 里 `name: 'goal_*'` 只剩这 4 个；老名字一个都不在定义里、也不在注册表里，
+ *   真机调旧路由动作明确失败（test/route-retired.test.mjs 钉着）。
  *
  * @type {readonly string[]}
  */
@@ -333,8 +317,9 @@ function defaultPathExists(target) {
  * ★ 为什么模型不能自己指定 `goalId`：目标永远跟会话走
  *   （`goalIdOf(exec)`）—— 它要是以为能传 goalId，就会以为能往别的会话的账本上写。
  *
- * ★★★ t29：正式偏差单**不从这里进**。这三个 action 与它们各自的字段清单都是
- *   **对外契约**（`GOAL_TODO_ACTION_KEYS` 被既有断言逐字钉死：加一个字段就红）。
+ * ★★★ t29：正式偏差单**不从这里进**。这些字段清单是**对外契约**
+ *   （旧工具已按 §16 删除：`goal_owe` / `goal_settle` / `goal_settle_queue` 的
+ *   action 与字段白名单**连名字一起删掉了** —— 现行口子只有 `goal_note`）。
  *   ⇒ 偏差单改由**验收补证失败时自动登记**（handleAccept 里的 recordDeviationAtLock：
  *     撞到补证上限、且**这次尝试确实失败**之后才登记；后来补证通过就结案 closed），
  *     留痕走专门的事件 kind='deviation' —— 不占欠账清单、不算完成、不占补证次数。
@@ -492,115 +477,25 @@ const EXEC_DOC_PARAM_DESCRIPTION = '目标执行文档正文（可选）：把�
     + '★ **这个目标已经有 plan 时不要传 execDoc**（plan 与 execDoc 只能给一个）：'
     + '有方案 ⇒ 执行文档由方案渲染；要改文字请改方案字段，传 execDoc 会被拒。';
 
-// ── ★★ t56：占用看板（进程内登记表）───────────────────────────────────────────
-//   ★ 为什么放在 tools.js：工具处理函数在这里，闸在 index.js —— 两边 import 的是
-//     **同一个模块实例**，所以这一份 Map 就是两边共享的唯一真相。
-const boardClaims = new Map();
+// ── 占用看板：**整套已删除**（t150，2026-12-11 用户明确要求「这三个都删掉」）──────────
+//   ★ 原来这里是一张**进程内的占用登记表**（Map）+ 四个导出（登记 / 查有没有 / 读全部 / 清空），
+//     给「写文件时提示『这个文件好像有人在弄』」那条行为供给数据。
+//   ★ 为什么整张删掉：它的**写入口**（旧 claim 工具）随 0.5.0 归位下线之后，
+//     真机上只剩测试往里写 ⇒ 提示基本不会触发；而留着一张没人写的表 + 一堆名字，
+//     下一个会话就会照着它去「修」一个已经下线的功能（§16：删掉机制，连名字一起删）。
+//   ★ 连名字一起删：本注释**不写那几个旧名字**（全仓搜旧名字必须 0 命中）。
+//   ★ 不许留空壳 / 兼容别名 / 「新表优先、旧表兜底」：这条行为已经**没有**了 ——
+//     写文件时不再登记占用、也不再提示「别人在改」（用户 2026-12-11 明确授权这次行为变更）。
+//   ★ 与写锁（跨会话单锁 + 任务终结释放 + 安全阀）**无关**：那套账还在，且一行没动。
 
-/**
- * ★★ t56：登记「本会话已经 claim 过占用」。
- *
- * @param {string} sessionId 会话。
- * @param {string} repo 仓库。
- * @param {string[]} scope 即将动的路径。
- * @param {number} at 时刻。
- * @returns {object} 登记后的条目。
- */
-export function registerBoardClaim(sessionId, repo, scope, at = Date.now(), taskId = '') {
-    // ★★ t61：登记时把「这条记录属于哪个会话」原样存下来。**父子会话的归一化不在这里做** ——
-    //   谱系只有宿主（agents 服务的 `session.header.parentSession`）知道，统一的解析在
-    //   `src/index.js` 的看板闸里（沿父链走到根再比）。这里只存叶子 id，不做猜测，
-    //   免得两个地方各发明一套归属规则。
-    const entry = { sessionId, repo, scope: [...scope], at, taskId: String(taskId ?? '') };
-    boardClaims.set(sessionId, entry);
-    return entry;
-}
-
-/** ★★ t56：某个会话 claim 过没有（看板闸用）。 */
-export function hasBoardClaim(sessionId) {
-    return boardClaims.has(sessionId);
-}
-
-/** ★★ t56：当前全部登记（看板 / 用例 / 面板用）。 */
-export function readBoardClaims() {
-    return [...boardClaims.values()].map((entry) => ({ ...entry, scope: [...entry.scope] }));
-}
-
-/** ★★ t56：清掉一条登记（任务终结 / 会话结束时用）。 */
-export function releaseBoardClaim(sessionId) {
-    return boardClaims.delete(sessionId);
-}
-
-/**
- * ★★ t60：**只给测试用**的清空入口 —— 生产路径绝不要调用它。
- *
- * 为什么需要：`boardClaims` 是**模块级 Map**（生产里这是有意设计：看板要跨会话共享），
- * 于是同一个进程里跑多个测试文件时，前一个文件用例留下的 claim 会让后一个文件的
- * 看板闸把它当成「别人 claim 过」而误拦 —— 表现为「单文件跑全绿、全量跑 3 红」。
- * 用例在每例前后各调一次，隔离就干净了。
- */
-export function resetBoardClaims() {
-    const cleared = boardClaims.size;
-    boardClaims.clear();
-    return cleared;
-}
-
-/**
- * ★★ t56：`goal_contract_claim` 的输出契约。
- *
- * ★ 本仓踩过「输出 schema 漂移把整个工具打废」的坑：这里逐字段声明，且
- *   `additionalProperties: true`（返回值可能比声明多，宿主校验只认声明的键）。
- */
-const BOARD_CLAIM_OUTPUT = {
-    schema: {
-        type: 'object',
-        properties: {
-            ok: { type: 'boolean' },
-            acked: { type: 'boolean' },
-            board: {
-                type: 'object',
-                properties: {
-                    occupations: {
-                        type: 'array',
-                        items: {
-                            type: 'object',
-                            properties: {
-                                sessionId: { type: 'string' },
-                                // ★ 契约要求 occupations 带 task（谁在改哪些文件）；拿不到任务 id 时给空串。
-                                taskId: { type: 'string' },
-                                repo: { type: 'string' },
-                                scope: { type: 'array', items: { type: 'string' } },
-                                since: { type: 'integer' },
-                            },
-                        },
-                    },
-                },
-            },
-            claimed: {
-                type: 'object',
-                properties: {
-                    repo: { type: 'string' },
-                    scope: { type: 'array', items: { type: 'string' } },
-                },
-            },
-        },
-        additionalProperties: true,
-    },
-    // ★★★ t57：**render 的签名是 `(args, value)`，返回值必须是内容数组，不是字符串。**
-    //   ★ 曾经这里写成 `(value) => '已对账…'`：只有一个形参（收到的是 args，不是 value）+ 返回字符串，
-    //     宿主把它当内容数组并调 `content.some(...)`，真机直接抛 `content.some is not a function`。
-    //   ★ 教训：只检查 `{schema, render}` 两个键是否存在**不够**（output-schema-drift 就这样放过了它），
-    //     必须按真实调用形状跑一遍并检查返回的是数组 —— 见 `test/render-contract.test.mjs`。
-    render: (_args, value) => {
-        const counts = Array.isArray(value?.board?.occupations) ? value.board.occupations.length : 0;
-        const repo = String(value?.claimed?.repo ?? '');
-        const scope = Array.isArray(value?.claimed?.scope) ? value.claimed.scope.join(', ') : '';
-        return [{
-            type: 'text',
-            text: `已对账并登记占用（看板上共 ${counts} 条登记）：${repo} ← ${scope}`,
-        }];
-    },
-};
+// ★★★ t149（§16「删掉机制，连名字一起删」）：这里原来还有旧 claim 工具的
+//   输出契约常量（看板 occupations + claimed 的 schema 与 render，常量名已随本单删除，
+//   所以这段墓碑里也**不写它的名字**）。
+//   那个工具在 0.5.0 的 4 工具 13 动作里**已经不存在**，这个常量随后**全仓零引用**
+//   （只剩 `test/schema-guard.test.mjs` 的 INTERNAL_NAMES 名单还在「保护」它 ——
+//   保护一个死常量等于让它永远不被删）。
+//   ⇒ 本轮连名字一起删：常量本体 + 那份守卫名单里的一行**必须同时删**（只删一边，
+//     守卫复制 tools.js 时会 import 不到这个名字，当场红）。
 
 
 /**
@@ -612,7 +507,7 @@ const BOARD_CLAIM_OUTPUT = {
  *   ② 输入不合规 → `{status:'rejected', error}`。
  *   两条路的字段**不同**，用严格 schema（`additionalProperties: false`）的话
  *   另一条路会当场报「X is not a declared property」而报废
- *   （跟 {@link BOARD_CLAIM_OUTPUT} 同一个理由放开顶层）。
+ *   （同一个理由也适用于别的「一条工具多条返回路」的输出契约：顶层一律放开）。
  */
 const GOAL_ASK_OUTPUT = {
     schema: {
@@ -873,9 +768,13 @@ const ACCEPTANCE_ENTRY_SCHEMA = {
 const APPROVED_BY_SCHEMA = {
     type: 'object',
     description: '★ amend / milestone.add 用：**用户批准的证据**（改范围 / 验收时用）。'
-        + '⚠ **你自己填的 approvedBy 不算批准** —— 闸只认宿主记录的那一份'
-        + '（面板上的用户点击，或用户本人在这 10 分钟内真的发过话）。'
-        + '拿不到就先用 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到回答后再来。',
+        // ★★★ t147（t145 审查 F5/F6）：这段文案以前自相矛盾 ——
+        //   前半句说「你自己填的不算」，后半句又教「拿到回答填进 approvedBy 再来」。
+        //   事实（也是闸的口径）：**模型填的只是「申请凭据」，永远不能当批准**；
+        //   放行靠宿主记下的「用户本人回答了那张卡 / 本人发过话」。
+        + '⚠ **你自己填的 approvedBy 永远不算批准**（它只是「我申请过」的凭据）。'
+        + '放行靠宿主记录：用户本人**回答 goal_ask 挂出的那张卡**（或本人发话）之后，**直接重试**这次调用即可 —— '
+        + '不需要、也不可能靠把 approvedBy 填满来过闸。',
     properties: {
         by: { type: 'string', description: '谁批的（一般是 user）。' },
         at: { type: 'integer', description: '批准时刻（epoch 毫秒）。' },
@@ -1698,6 +1597,18 @@ function withDecodedAcceptance(args) {
  *
  * ★ 老形状**照旧能过**（0.4.0 的两种写法一个字都不动）：
  *   ① `"一句话验收"`（字符串）；② `{title, milestones:[{id, title}]}`。
+ *
+ * ★★★ t148（§16「一个决定只留一条路」的例外条款）：**这条兼容写路为什么还留着、
+ *   什么条件下它才是对的** ——
+ *   · **留着的唯一理由**：0.4.0 的调用方 / 老账本回放还在发老形状；直接拒会让它们的
+ *     历史契约读不回来、也无法就地修订（读侧惰性迁移靠它）。
+ *   · **什么条件下才是对的**：**只有**「入参是老形状（字符串 / {title, milestones}）」时。
+ *     新写的一律走 canonical `milestones:[{title, acceptance:[{claim, checks, judge, rubric}]}]`
+ *     —— 旧键上放 0.5.0 的形状会被 {@link legacyAcceptanceShapeFailure} **当场拒**
+ *     （不是「新优先、旧兜底」：两条路各有各的入参，互不重叠）。
+ *   · **什么时候删**：等 0.4.0 的账本全部迁移完、且确认没有老调用方之后
+ *     （届时连同 `legacyAcceptanceShapeFailure` 与 `appendMilestones` 一起删，
+ *     并同步删掉 test/tools.test.mjs 里那批老形状用例）。
  *
  * @param {any} args 工具参数。
  * @returns {string} 中文拒绝文案（`''` = 形状没问题，可以往下走）。
@@ -3136,15 +3047,6 @@ export const QUEUE_MATCHED_BY_VALUES = Object.freeze(['id', 'text', 'text-prefix
 export const QUEUE_SETTLE_ALLOWED_KEYS = Object.freeze(['id', 'text', 'status', 'reason']);
 
 /**
- * ★★★ task-A-3：`goal_todo` 的三个动作（一个入口替代三个老工具）。
- *
- * ★ 为什么是这三个：它们是「待办」这一族的三件事 ——
- *   记一笔欠账（owe）/ 销一笔欠账（settle）/ 销一条待办（settleQueue）。
- *   ★ 查待办（debts）**不在这儿** —— 那是只读查询，第 2 组已经并进 `goal_query`。
- */
-export const GOAL_TODO_ACTIONS = Object.freeze(['owe', 'settle', 'settleQueue']);
-
-/**
  * ★★★ v5（0.5.0）/ P2-1：**未完结事项（note）的三个动作**。
  *
  * ★ 施工总纲 §4：`note(add / list / settle)` —— 一条 note，不分类型。
@@ -3171,29 +3073,6 @@ export const NOTE_ACTION_KEYS = Object.freeze({
     list: Object.freeze(['status', 'limit', 'kind', 'debtStatus', 'sessionId']),
     settle: Object.freeze(['id', 'status', 'reason']),
 });
-
-/**
- * ★★★ task-A-3：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
- *
- * ★ 直接**复用**三个老工具各自的白名单常量（{@link OWE_ALLOWED_KEYS} /
- *   {@link SETTLE_ALLOWED_KEYS} / {@link QUEUE_SETTLE_ALLOWED_KEYS}）——
- *   不许另写一套：写第二套就会漂移（老工具改了字段，这里还按老的拒）。
- */
-export const GOAL_TODO_ACTION_KEYS = Object.freeze({
-    owe: OWE_ALLOWED_KEYS,
-    settle: SETTLE_ALLOWED_KEYS,
-    settleQueue: QUEUE_SETTLE_ALLOWED_KEYS,
-});
-
-/**
- * ★★★ task-A-4：goal_lifecycle 的三个动作（一个入口替代两个老工具）。
- *
- * ★ 为什么是这三个：它们是「目标生命周期」这一族的三件事 ——
- *   定契约（declare）/ 收尾（complete）/ 放弃收尾（abandon）。
- *   ★ abandon **不单独做一种 kind**（用户拍板「都算结束，另加一句话写原因」）：
- *     它走的是**同一条 complete 路**，靠 reason 区分 —— 账本里落的是 complete 记录。
- */
-export const GOAL_LIFECYCLE_ACTIONS = Object.freeze(['declare', 'complete', 'abandon']);
 
 /**
  * ★★★ task-A-4：declare 这一路认哪些字段（白名单外的字段一律拒）。
@@ -3236,24 +3115,6 @@ export const COMPLETE_ALLOWED_KEYS = Object.freeze(['reason', 'summary']);
 export const COMPLETE_FORCE_KEYS = Object.freeze(['force']);
 
 /**
- * ★★★ task-A-4：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
- */
-export const GOAL_LIFECYCLE_ACTION_KEYS = Object.freeze({
-    declare: DECLARE_ALLOWED_KEYS,
-    complete: Object.freeze([...COMPLETE_ALLOWED_KEYS, ...COMPLETE_FORCE_KEYS]),
-    abandon: COMPLETE_ALLOWED_KEYS,
-});
-
-/**
- * ★★★ task-A-5：goal_item 的三个动作（一个入口替代三个老工具）。
- *
- * ★ 为什么是这三个：它们是「记一条进展」这一族的三件事 ——
- *   勾某条验收完成（accept）/ 记一条进展（milestone）/ 记一轮（round）。
- *   ★ 这三个都**写账本**，但**都不改契约**（所以 goal_item 不进 CHANGELOG_SYNC_TOOLS）。
- */
-export const GOAL_ITEM_ACTIONS = Object.freeze(['accept', 'milestone', 'round']);
-
-/**
  * ★★★ task-A-5：accept 这一路认哪些字段（白名单外的字段一律拒）。
  *
  * ★ 与老 goal_accept 的参数**逐项一致** —— 不许另写一套：写第二套就会漂
@@ -3279,19 +3140,6 @@ export const MILESTONE_ALLOWED_KEYS = Object.freeze(['what', 'plainReason']);
  * ★★★ task-A-5：round 这一路认哪些字段（与老 goal_round 的参数**逐项一致**）。
  */
 export const ROUND_ALLOWED_KEYS = Object.freeze(['intent', 'outcome', 'blocker']);
-
-/**
- * ★★★ task-A-5：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
- *
- * ★ 三路的字段**互不重叠**（accept: index/milestone/evidence/revoke/reason/byUser；
- *   milestone: what/plainReason；round: intent/outcome/blocker）——
- *   所以 goal_item 的输入参数表是三份并起来，不会有同名不同义的键。
- */
-export const GOAL_ITEM_ACTION_KEYS = Object.freeze({
-    accept: ACCEPT_ALLOWED_KEYS,
-    milestone: MILESTONE_ALLOWED_KEYS,
-    round: ROUND_ALLOWED_KEYS,
-});
 
 /* ══════════════ v5（0.5.0）/ P3-1：**4 个工具 / 13 个动作** ══════════════
  *
@@ -3486,7 +3334,8 @@ const MILESTONE_TOOL_PARAMS = {
             + 'judge 只认 machine / model / human（带 checks 又没写 judge ⇒ 按 machine 记）；'
             + 'rubric 是冻结的判据清单（judge=model 时缺省 = [claim]）。'
             + '★ 不挂验收就**整个不要传**这一项；传**空数组**会被当场拒（那不是「没传」）。'
-            + '★ 带验收条目 = 新增一条验收承诺 ⇒ 要用户批准（闸只认宿主记录的那一份，见 approvedBy）。',
+            + '★ **任何 add 都要用户批准**（新增里程碑 = 新增验收承诺，带不带验收条目都一样）；'
+            + '闸只认宿主记录的那一份（见 approvedBy）。',
     },
     // ★★★ t140：`add` 的白名单里也认这个键（见 MILESTONE_ACTION_KEYS.add）⇒ 可见表必须声明它，
     //   否则「模型可见的参数」与「实际校验的参数」又是两张对不上的表（本单要堵的就是这一类）。
@@ -3565,41 +3414,20 @@ const ASK_TOOL_DESCRIPTION = '★ 把问题挂起来，**不打断**这一轮（
     + '★ 挂上之后**继续做别的**：别停在等答案上。'
     + '★★ 用户已经在正文里回答了你之前挂起的问题 ⇒ 调 goal_ask(action:"void"，带 voidCallIds) 把那条作废，作废之后**不要再问它**。';
 
-/**
- * ★★★ task-A-6：goal_contract 的七个动作（一个入口替代 `goal_amend` + `goal_route`）。
- *
- * ★ 为什么是**平铺**的一组动作（不是「action 里套 action」）：
- *   `goal_route` 自己的参数就叫 `action`（值 append/queue/skip/reopen/add/replace）。
- *   如果做成 `goal_contract.action='amend'` 再套 `goal_route.action`，就成了
- *   「action 里套 action」—— 模型一定会用错（外层写 amend、内层不知道填什么）。
- *   ⇒ 本工具的 `action` **同时**容纳两套取值，**一个入口一次选一个动作**。
- *
- * ★ 取值与顺序（**固定**）：
- *   amend   —— 修订契约（老 goal_amend 那条路）；
- *   append / queue / skip / replace / reopen / add —— 路由（老 goal_route 那条路，
- *   **原样当作 goal_route 的 action 传下去**，一个值都不改）。
- *
- * ★ `ROUTE_ACTIONS` / `ROUTE_COMPLETED_ACTIONS` / `ROUTE_ALL_ACTIONS`
- *   **一个都没改**（它们被别处按语义引用）—— 本清单只是**并集**。
- */
-export const GOAL_CONTRACT_ACTIONS = Object.freeze([
-    'amend',
-    'append',
-    'queue',
-    'skip',
-    'replace',
-    'reopen',
-    'add',
-]);
+// ★★★ t150（2026-12-11 用户明确要求「这三个都删掉」）：这里原来还有两张**按动作列字段白名单**
+//   的导出表（`goal_lifecycle` 的 declare / complete / abandon 三路、`goal_item` 的
+//   accept / milestone / round 三路）。
+//   ★ 为什么删：它们的信息与 `GOAL_ACTION_KEYS` **完全重复**（同一份白名单的第二种说法），
+//     唯一消费者是两条把「每个动作认哪些字段」逐字钉住的用例 —— 那种钉法测的是**这张表的副本**，
+//     不是工具的真实行为（改这张表、不改工具，用例照样绿）。
+//   ★ 连名字一起删：本注释**不写那两个旧名字**（全仓搜旧名字必须 0 命中）。
+//   ★ 不许留空壳 / 兼容别名（`export const X = GOAL_ACTION_KEYS.…` 也不行）：那会让下一个人
+//     以为还有第二个权威。字段白名单的唯一权威是 `GOAL_ACTION_KEYS`。
 
-/**
- * ★★★ task-A-6：**六个路由动作**（不含 amend）—— 路由闸的「出口」就是它们。
- *
- * ★ 定义**在 rules.js**（那边是判「这次调用要不要被路由闸拦」的地方）——
- *   这里**原样再导出**，让调用方从 tools.js 也能拿到**同一个数组**
- *   （写第二份就会漂：闸那边认六个、工具那边认五个 ⇒ 出口被拦 ⇒ 死锁）。
- */
-export { GOAL_CONTRACT_ROUTE_ACTIONS };
+// ★★★ t150：`goal_item` 那张「按动作列字段白名单」的表**也删了**（与上面那张一起；
+//   同一份白名单不许有两种说法）。它原来列的三路字段（accept: index / milestone /
+//   evidence / revoke / reason / byUser；milestone: what / plainReason；round: intent /
+//   outcome / blocker）仍由工具的参数表与 `GOAL_ACTION_KEYS` 承载。
 
 /**
  * ★★★ task-A-6：amend 这一路认哪些字段（白名单外的字段一律拒）。
@@ -3629,35 +3457,6 @@ export const GOAL_ACTION_KEYS = Object.freeze({
     amend: AMEND_ALLOWED_KEYS,
     complete: Object.freeze([...COMPLETE_ALLOWED_KEYS, ...COMPLETE_FORCE_KEYS]),
     status: Object.freeze([]),
-});
-
-/**
- * ★★★ task-A-6：六个路由动作这一路认哪些字段（与老 goal_route 的参数**逐项一致**）。
- *
- * ★ `action` **在里面**：路由那六个动作要**原样**把 action 递给 handleRoute
- *   （它自己读 `args.action`）—— 摘掉就认不出是哪一路了。
- *   ★ amend 那一路的字段表里**没有** action（老 handler 认不得它，带过去会被拒）。
- */
-export const ROUTE_ALLOWED_KEYS = Object.freeze([
-    'action',
-    'reason',
-    'appendText',
-    'replaceText',
-    'reopenText',
-    'addText',
-]);
-
-/**
- * ★★★ task-A-6：每个动作**各自**认哪些字段（白名单外的字段一律拒）。
- */
-export const GOAL_CONTRACT_ACTION_KEYS = Object.freeze({
-    amend: AMEND_ALLOWED_KEYS,
-    append: ROUTE_ALLOWED_KEYS,
-    queue: ROUTE_ALLOWED_KEYS,
-    skip: ROUTE_ALLOWED_KEYS,
-    replace: ROUTE_ALLOWED_KEYS,
-    reopen: ROUTE_ALLOWED_KEYS,
-    add: ROUTE_ALLOWED_KEYS,
 });
 /**
  * ★★★ task-A-5：三个老工具的**参数表**（模块级常量，**单一真相**）。
@@ -4497,7 +4296,7 @@ const GOAL_COMPLETE_OUTPUT = {
  * ★★★ task-A-4：goal **声明 / 收尾**这两路的输出契约（v5 里合并进 `goal` 工具）。
  *
  * ★ 为什么单独一份：declare（定契约）与 complete（收尾）两条路的返回字段
- *   **完全不同**（与 {@link BOARD_CLAIM_OUTPUT} 同一个做法）：用严格 schema 的话，
+ *   **完全不同**（同一个做法也适用于别的多返回路输出契约）：用严格 schema 的话，
  *   另外一条路会当场报「X is not a declared property」而整只工具报废。
  *   所以顶层 additionalProperties: true，该声明的字段照样声明。
  *
@@ -6110,11 +5909,6 @@ downgradeApproved = null,
     //   只是**优先项**：返回的不是可用目录时自动忽略，退回 exec 自带字段与 fallback。
     //   签名：(exec) => string | {root: string} | null
     sessionWorkspace = null,
-    // ★★ 目标路由闸的**会话态**（由 index.js 注入；工具层自己不知道「待处理路由」在哪）。
-    //   形状：`{ pending(goalId) => 待处理路由|null, drop(goalId, decision) => void }`
-    //   ★ 与 t69 的 downgradeApproved 同一个坑：**中间层不转手，单测全绿、真机永远拿不到**。
-    //     所以 registerGoalTools 也必须转手（接线守卫用例会遍历键名比对）。
-    routeState = null,
     // ★★ 目标执行文档的**写入器**（可注入，便于测试把文件写到临时目录）。
     //   签名：(goalId, content) => string|null（写到的绝对路径；失败 → null）
     //   ★ 不注入 → 用默认实现：写到**插件自己的** data/<目标id>/exec-doc.md。
@@ -6122,7 +5916,7 @@ downgradeApproved = null,
     // ★★★ T125：**待答结算记录的写入器**（可注入，便于测试写到临时目录）。
     //   签名：(sessionId, callId, status, answer) => boolean（记进去没有）
     //   ★ 为什么走注入：真正落文件的那套在 src/index.js（插件状态目录 + pending-settle 分文件），
-    //     工具层**不 import** index.js（会成环）—— 与 reviewEvidence / routeState 同一套路。
+    //     工具层**不 import** index.js（会成环）—— 与 reviewEvidence 同一套路。
     //   ★ 不注入 → 这一步跳过（老接线不炸，行为与以前逐字一致）。
     appendPendingSettle = null,
     // ★★★ t133：**问句记录器**（可注入，便于测试）。
@@ -6140,7 +5934,12 @@ downgradeApproved = null,
     // ★ 欠账服务：模型侧（goal_owe / goal_settle）与面板侧共用**同一份**判定。
     const debts = createDebtService({ ledger, logger, now, pathExists });
     // ★★★ v5（0.5.0）/ P2-1：未完结事项服务（note）—— 一条 note，不分类型。
-    const notes = createNoteService({ ledger, logger, now });
+    // ★★★ t146（blocker）：**`debts` 必须传进去** —— 0.4.0 的旧欠账在 note 里只是**投影**，
+    //   它真正的状态由欠账的结算记录说了算；不传 `debts` ⇒ `notes.settle` 的委派分支
+    //   （旧账一律交给欠账服务销）**永远走不到** ⇒ 只写一条 note 事件，
+    //   欠账闸（`debts.open`）照样挡路：`goal_note.settle` 回 ok「未结 0 条」，
+    //   随后 `complete` 仍被拒「还有 1 条欠账没清…调 goal_note.settle 清账」= **死循环**。
+    const notes = createNoteService({ ledger, debts, logger, now });
 
     // ── note（未完结事项）三个动作 ──────────────────────────────────────────
     const handleNoteAdd = async (args = {}, exec = {}) => {
@@ -6898,8 +6697,8 @@ downgradeApproved = null,
      * ★★★ t29（施工总纲 §15.5）：补证**锁死**时自动登记一张**正式偏差单**（kind='deviation'）。
      *
      * ★ 为什么自动登记（而不是新开一个工具参数）：对外工具的动作 / 字段清单都是被既有断言
-     *   逐字钉死的契约（`GOAL_ITEM_ACTION_KEYS` / `GOAL_TODO_ACTION_KEYS` / 可见工具数 7 个…），
-     *   加一个字段就红；而「连续补证到上限」这件事**只有插件自己看得见** —— 就地登记
+     *   逐字钉死的契约（4 个工具 × 13 个动作、每个动作的字段白名单），加一个字段就红；
+     *   而「连续补证到上限」这件事**只有插件自己看得见** —— 就地登记
      *   既不动那些契约，也不会因为模型没想起来而漏掉。
      *
      * ★ 它**不是**「偷偷放过」：偏差单只是把「标准可能写错了」变成一条**有原因、有补偿证据、
@@ -7398,8 +7197,9 @@ downgradeApproved = null,
                         + (targets.length > 0 ? `具体动了：${targets.join(' / ')}。` : '')
                         + '★ **你自己传的 approvedBy 不算批准**；**弹过问句卡也不算**（卡文是模型自己写的）。'
                         + '闸只认**宿主记录**的那一份：闸问过之后**用户本人发过话**。'
-                        + '下一步：先 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到他的回答后，'
-                        + '把批准信息填进 approvedBy 再重试 —— 改范围 / 验收就用 goal_lifecycle（action:"amend"，带理由）。',
+                        + '下一步：先 goal_ask(action:"ask") 把这次要改什么挂给用户，**用户回答之后**'
+                        + '直接重试这次调用（你填的 approvedBy 不算批准，填满也不会放行）—— '
+                        + '改范围 / 验收就用 goal_lifecycle（action:"amend"，带理由）。',
                     );
                 }
             }
@@ -7577,6 +7377,11 @@ downgradeApproved = null,
         const declareExecDocFromPlan = Boolean(contract?.plan);
         const declareExecDoc = declareExecDocFromPlan ? renderPlanExecDoc(contract.plan, contract) : execDocInput;
         const execDocPath = declareExecDoc === null ? null : writeExecDocument(goalId, declareExecDoc);
+        // ★★★ t147（t145 审查 F8）：**写失败不许静默回 ok**。
+        //   以前写不进去（磁盘满 / 权限 / 注入的写入器抛错）只吞成 null，返回照样是成功，
+        //   一句「执行文档没写」都没有 —— 用户以为文档更新了，其实还是旧正文。
+        //   ★ 不改 ok（账本确实写成功了）；但必须**明说正文没写进去**。
+        const declareExecDocFailed = declareExecDoc !== null && execDocPath === null;
         // 原生目标联动（开关关着 / 没有 goals 服务 / 不是主会话 → 什么都不做）。
         // ★★ 2026-12-01：**这里刻意不写 native-resync 留痕**（与 goal_amend 不同）——
         //   两个原因，都不是「懒得写」：
@@ -7637,6 +7442,11 @@ downgradeApproved = null,
                     ? (declareExecDocFromPlan
                         ? `（目标执行文档已按方案渲染并写入：${execDocPath}）`
                         : `（目标执行文档已写入：${execDocPath}）`)
+                    : '')
+                // ★★★ t147（F8）：写失败要**明说**（否则用户以为文档更新了，其实还是旧正文）。
+                + (declareExecDocFailed
+                    ? '（⚠ 目标执行文档**没写进去**：账本已记，但磁盘上的正文仍是旧的 —— 别对外说「文档已更新」；'
+                        + '原因见日志，检查状态目录权限后重试一次 declare 即可）'
                     : '')
                 + (wordingHints.length > 0
                     // ★ 措辞提醒**不阻塞**：声明已经成功了，这里只是把「怎么写才对」说清楚。
@@ -8096,7 +7906,7 @@ downgradeApproved = null,
                     //   ① 回答那张问题卡；② 在对话里**点名这次要改什么**。
                     + '下一步：先 goal_ask(action:"ask") **挂一张问题卡**给用户'
                     + '（把「这次要改什么、为什么改、影响哪几条」写进问题里），'
-                    + '拿到他的回答（他的原话就是批准）后，把批准信息填进 approvedBy 再重试这次修订；'
+                    + '拿到他的回答（他的原话就是批准）后，**直接重试这次修订**（不用把 approvedBy 填进来 —— 你填的不算）；'
                     + '或者他直接在对话里**点名这次要改什么**（闸会逐字对上新旧值，对得上就放行）。'
                     + '（只改措辞 / 顺序不用等批准 —— 那种改动直接改。）',
                 );
@@ -8316,6 +8126,8 @@ downgradeApproved = null,
         const amendExecDocFromPlan = Boolean(finalNext?.plan);
         const amendExecDoc = amendExecDocFromPlan ? renderPlanExecDoc(finalNext.plan, finalNext) : execDocInput;
         const execDocPath = amendExecDoc === null ? null : writeExecDocument(goalId, amendExecDoc);
+        // ★★★ t147（t145 审查 F8）：同上 —— 写失败必须**明说「正文没写进去」**（不改 ok）。
+        const amendExecDocFailed = amendExecDoc !== null && execDocPath === null;
         if (missingCard && typeof onApprovalMissing === 'function') {
             try {
                 onApprovalMissing({ goalId, at, entry });
@@ -8464,6 +8276,10 @@ downgradeApproved = null,
                         ? `（目标执行文档已按方案渲染并写入：${execDocPath}）`
                         : `（目标执行文档已写入：${execDocPath}）`)
                     : '')
+                + (amendExecDocFailed
+                    ? '（⚠ 目标执行文档**没写进去**：账本已记，但磁盘上的正文仍是旧的 —— 别对外说「文档已更新」；'
+                        + '原因见日志，检查状态目录权限后重试一次 amend 即可）'
+                    : '')
                 + (wordingHints.length > 0
                     // ★ 措辞提醒**不阻塞**：修订已经生效，这里只是把「怎么写才对」说清楚。
                     ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次修订已经生效**）：\n`
@@ -8584,162 +8400,6 @@ downgradeApproved = null,
             revision: entry.revision,
             kind: entry.kind,
             message: `已记录一次「允许范围内的探索」（revision 不变，仍是 ${entry.revision}）。理由：${reason}${lazyHint}${staleTip}`,
-        };
-    };
-
-    // ── goal_contract_claim（合并闸）────────────────────────────────────────
-    //   ★★★ task-A-1：这一段原来**内联**在 `goal_contract_claim` 那个定义对象里，
-    //     现在提成具名函数 —— `goal_claim` 与 `goal_contract_claim` 共用同一份实现。
-    //   ★ **行为一个字都没改**：只是把匿名箭头函数换了个位置、换了个名字。
-    const handleContractClaim = async (input, toolCtx) => {
-        // ★★★ t59：会话 id 必须走 `goalIdOf(exec)` —— 和本文件其它工具同一个取法。
-        //   ★ 曾经写的是 `toolCtx?.sessionId ?? toolCtx?.session?.id`：**这两个字段名都不存在**，
-        //     于是 sessionId 永远是空串 → 对账写到 goalId='unknown' 名下、占用根本没登记，
-        //     看板永远 0 条（真机表现：刚登记完却显示「共 0 条登记」）。
-        //   ★ 注意 `goalIdOf` 在拿不到任何字段时会**退化到 DEFAULT_GOAL_ID**，
-        //     所以「有没有拿到」要按它相同的字段顺序单独判一次，不能只看返回值。
-        const rawSessionId = String(
-            toolCtx?.agent?.session?.id
-            ?? toolCtx?.agent?.id
-            ?? toolCtx?.sessionId
-            ?? toolCtx?.session?.id
-            ?? '',
-        ).trim();
-        // ★ 取不到就**明确失败**，绝不往账本写无法归属的脏记录
-        //   （那即无法归属，又会让调用方误以为已经对账）。
-        if (rawSessionId === '') {
-            return {
-                ok: false,
-                message: '拿不到当前会话标识，这次没有登记占用，也没有记对账——请重试；'
-                    + '若持续出现，说明插件拿不到执行上下文。',
-            };
-        }
-        const sessionId = goalIdOf(toolCtx);
-        const repo = String(input?.repo ?? '');
-        const scope = Array.isArray(input?.scope)
-            ? input.scope.filter((item) => typeof item === 'string' && item.trim() !== '')
-            : [];
-        // ① 对账：写一条与 goal_ack 同形的留痕（对账闸就是靠这类条目判「本轮已对账」）。
-        //   ★ 账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`
-        //     （见 ledger.js / ack-gate.test.mjs 的口径）。写成两参会在真账本上静默失败。
-        let acked = false;
-        // ★★★ 2026-12-02：用户写的理由不许丢。
-        //   合并后 goal_claim 的必填字段是 reason（原来是 goal_ack 的名字），
-        //   而 note 只是可选的口头备注。这段原来只读 input?.note：
-        //   走合并闸那条路时，用户写在 reason 里的理由被静默丢弃，
-        //   账本里只剩一句已对账兜底——审计时看不到人话。
-        //   取值顺序：reason（必填，人写的）→ note（老调用方只给 note）→ 兜底。
-        const ackReason = String(
-            input?.reason ?? input?.note ?? '已对账（goal）',
-        );
-        try {
-            await ledger.append({
-                kind: 'ack-gate-acked',
-                at: now(),
-                goalId: sessionId,
-                // 旧名 goal_contract_claim 已下线，账本 from 跟对外入口对齐；
-                // 历史条目里的旧值原样保留，不迁移（账本只追加）。
-                from: 'goal_lifecycle',
-                reason: ackReason,
-            });
-            acked = true;
-        } catch (error) {
-            logger.warn?.(`[dsh-goal-contract] 对账留痕失败: ${error?.message ?? error}`);
-        }
-        // ③ 登记占用（闸与看板都读这一份）。
-        const claimed = sessionId === ''
-            ? { repo, scope }
-            : (() => {
-                const entry = registerBoardClaim(sessionId, repo, scope, now());
-                return { repo: entry.repo, scope: entry.scope };
-            })();
-        // ② 返回看板。
-        return {
-            ok: true,
-            acked,
-            board: {
-                occupations: readBoardClaims().map((entry) => ({
-                    sessionId: entry.sessionId,
-                    taskId: entry.taskId,
-                    repo: entry.repo,
-                    scope: entry.scope,
-                    since: entry.at,
-                })),
-            },
-            claimed,
-        };
-    };
-
-    // ── goal_round ──────────────────────────────────────────────────────────
-    /**
-     * 记一轮（**intent + outcome**，供后续按**声明的意图**判定卡住）。
-     *
-     * ★★★ task-A-5：这段逻辑以前是**内联**在 `goal_round` 的工具定义里的。
-     *   现在抽成具名 handler，让老 `goal_round` 与合并后的 `goal_item`
-     *   **共用同一份实现** —— 合并入口和老入口的返回值逐字段相同（不是「长得像」）。
-     *
-     * ★ 行为**一个字没改**：不要求已有契约（没有契约的会话也能记轮次）、
-     *   证据只算「上一轮之后、这一轮之前」的 action 条目、streak 用刚写的那条 + 之前的轮次。
-     *
-     * @param {any} args 工具参数（intent / outcome / blocker）。
-     * @param {any} exec 执行上下文。
-     * @returns {Promise<any>} 工具返回值。
-     */
-    const handleRound = async (args = {}, exec = {}) => {
-        const goalId = goalIdOf(exec);
-        const intent = String(args?.intent ?? '').trim();
-        const outcome = String(args?.outcome ?? '').trim();
-        const blocker = String(args?.blocker ?? '').trim();
-        if (intent === '') return { ok: false, message: '必须写清 intent：这一轮想解决什么（一句话）' };
-        if (!ROUND_OUTCOMES.includes(outcome)) {
-            return { ok: false, message: `outcome 只能是 ${ROUND_OUTCOMES.join(' / ')}` };
-        }
-        // 证据只看「上一轮之后、这一轮之前」的 action 条目（不跨轮、不重复计）。
-        const history = await ledger.history(goalId, 2000);
-        const rounds = history.filter((entry) => entry.kind === 'round');
-        const lastAt = rounds.length > 0 ? Number(rounds[rounds.length - 1].at) || 0 : 0;
-        const actions = history.filter((entry) => entry.kind === 'action' && (Number(entry.at) || 0) > lastAt);
-        const evidence = roundEvidenceFromActions(actions);
-        const verdict = judgeRoundVerdict({ declaredOutcome: outcome, evidence });
-        const at = now();
-        // ★★★ t74：账本的 append 是**单参数** `append(entry)`，会话 id 写在条目里的 `goalId`。
-        //   写成两参 `append(goalId, entry)` → entry 位置收到 undefined →
-        //   真机第一次调用就抛「账本条目必须是一个对象」（914 条测试当时没发现，见 t74 补的端到端用例）。
-        await ledger.append({
-            kind: 'round',
-            goalId,
-            at,
-            intent,
-            outcome,
-            ...(blocker === '' ? {} : { blocker }),
-            verdict: verdict.verdict,
-            suspicious: verdict.suspicious,
-            effectiveOutcome: verdict.effectiveOutcome,
-            evidence: verdict.evidence,
-        });
-        const after = (await ledger.history(goalId, 2000)).filter((entry) => entry.kind === 'round');
-        // ★★★ t74：计数直接用「刚写的这一条 + 之前读到的轮次」，不依赖再读回来的字段形状
-        //   （真机/内存账本对读回条目的字段处理可能不同，重读会把刚写的 effectiveOutcome 抹掉，
-        //     于是 streak 永远 0 —— 这条是端到端用例抓出来的第二个 bug）。
-        const streak = roundStreak([
-            ...rounds.map((entry) => ({
-                intent: entry.intent,
-                effectiveOutcome: entry.effectiveOutcome ?? entry.outcome,
-            })),
-            { intent, effectiveOutcome: verdict.effectiveOutcome },
-        ]);
-        return {
-            ok: true,
-            round: after.length,
-            intent,
-            outcome,
-            effectiveOutcome: verdict.effectiveOutcome,
-            suspicious: verdict.suspicious,
-            note: verdict.note,
-            blocker,
-            streak: streak.streak,
-            streakIntent: streak.intent,
-            evidence: verdict.evidence,
         };
     };
 
@@ -10299,102 +9959,6 @@ downgradeApproved = null,
         };
     };
 
-    // ── goal_owe / goal_settle（欠账清单） ──────────────────────────────────
-    //
-    // ★ 两条硬规矩：
-    //   ① **证据必填**：没有可核对的位置（路径 / 命令 / 链接）就不记 ——
-    //      「欠着」必须有出处，否则清单很快就变成一堆没法核对的空话。
-    //   ② **未知键一律拒收**：模型多传一个字段就拒（白名单校验），
-    //      不给「顺手塞点别的东西进来」留门。
-    const handleOwe = async (args = {}, exec = {}) => {
-        const goalId = goalIdOf(exec);
-        const unknown = Object.keys(args ?? {}).filter((key) => !OWE_ALLOWED_KEYS.includes(key));
-        if (unknown.length > 0) {
-            return failure(
-                goalId,
-                `goal_note（action:"add"）不接受这些字段：${unknown.join('、')}`
-                + `（只接受 ${OWE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
-            );
-        }
-        // ★★ t22（M7）：先在既有欠账里查重 —— 同类型同内容同窗口 → 直接回报「合并到哪条」，不再新增。
-        const existingDebts = await debts.list(goalId);
-        const duplicate = findDuplicateDebt(existingDebts, {
-            type: args?.type,
-            content: args?.content,
-            at: now(),
-            source: 'model',
-        }, {
-            // ★ 2026-11-26（施工单 ①）：已清掉 / 已豁免的同内容欠账，**不许再记一次**。
-            closedContents: closedDebtContentsFromDebts(existingDebts),
-        });
-        if (duplicate?.closed) {
-            const openList = openDebts(existingDebts);
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'owe',
-                debtId: '',
-                debtType: duplicate?.debt?.type ?? '',
-                debtStatus: 'closed',
-                openCount: openList.length,
-                debts: openList.map((debt) => debtSummary(debt)),
-                message: '这条欠账**早前已经清掉 / 豁免过了**（同类型 + 同内容），所以不再记第二次 —— '
-                    + '同一个问题记两遍没有意义，账本里那条账照旧在（可用 goal_note（action:"list"）复核）。'
-                    + '这个会话现在有 ' + openList.length + ' 条未清欠账。',
-            };
-        }
-        if (duplicate) {
-            const mergedId = duplicate?.debt?.id ?? duplicate?.id ?? '';
-            const open = openDebts(existingDebts);
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'owe',
-                debtId: mergedId,
-                debtType: duplicate?.debt?.type ?? '',
-                debtStatus: 'open',
-                openCount: open.length,
-                debts: open.map((debt) => debtSummary(debt)),
-                message: '这条欠账和既有的一条**完全同义**（同类型 + 同内容，且在去重时间窗内），'
-                    + '所以没有重复记 —— 已合并到既有欠账 ' + mergedId + '（清账仍用这个 id）。'
-                    + '这个会话现在有 ' + open.length + ' 条未清欠账。',
-            };
-        }
-        const result = await debts.add({
-            sessionId: goalId,
-            type: args?.type,
-            content: args?.content,
-            evidence: args?.evidence,
-            dueHint: typeof args?.dueHint === 'string' ? args.dueHint : '',
-            // ★ `check`（哪个自动检查项发现的）：可选，模型自己记的欠账留空。
-            check: typeof args?.check === 'string' ? args.check : '',
-            // ★ `milestone`（并入契约里的哪条验收）：可选，写验收序号（如 '3'）或标题原文。
-            //   挂上之后，那条验收**做完了**，这条欠账就不再占 goal_query（what:"debts"）的主清单。
-            milestone: typeof args?.milestone === 'string' ? args.milestone : '',
-            source: 'model',
-        });
-        if (!result.ok) return failure(goalId, result.error);
-        const pending = openDebts(await debts.list(goalId));
-        return {
-            ok: true,
-            status: 'ok',
-            goalId,
-            kind: 'owe',
-            debtId: result.debtId,
-            debtType: result.debt?.type ?? '',
-            debtStatus: 'open',
-            openCount: pending.length,
-            debts: pending.map((debt) => debtSummary(debt)),
-            message: `已记一条欠账（${debtKindLabel(result.debt?.type)}）：${result.debt?.content ?? ''}`
-                + `｜证据：${result.debt?.evidence ?? ''}`
-                + `${result.debt?.dueHint ? `｜什么时候还：${result.debt.dueHint}` : ''}`
-                + `。欠账 id：${result.debtId}（清账用 goal_note（action:"settle"），id 填这个）。`
-                + `这个会话现在有 ${pending.length} 条未清欠账。`,
-        };
-    };
-
     const handleSettle = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
         const unknown = Object.keys(args ?? {}).filter((key) => !SETTLE_ALLOWED_KEYS.includes(key));
@@ -10469,12 +10033,25 @@ downgradeApproved = null,
         //     ② 决定不追了 → goal_note.settle status=dropped（必填理由）；③ 紧急出口 → 带 force:true
         //     强行收尾（未结的会写进执行文档交给下一轮）。
         //   ★ **只挡 note**：旧欠账由上面那道闸管（口径各归各，不混）。
+        // ★★★ t146（high）：**读不到待办就不许收尾**（fail-closed）。
+        //   ★ 真机审查（t145）实测：`ledger.notes` 抛错时以前这里当「没有未结 note」处理 ⇒
+        //     `complete` 回 ok「目标已标记完成」—— **未做完的目标被标成完成**（失败当成功）。
+        //   ★ 口径：读失败 ≠ 0 条。读不到就拒绝收尾，并把「读不到」说清楚（三条出路照旧）。
         let pendingNotes = [];
         try {
             pendingNotes = realNotes(await notes.open(goalId));
         } catch (error) {
-            logger?.debug?.(`[dsh-goal-contract] 未完结事项读不出来（按没有处理）: ${error?.message ?? error}`);
-            pendingNotes = [];
+            logger?.warn?.(
+                `[dsh-goal-contract] 未完结事项读不出来（按**安全**处理：这次不收尾）: ${error?.message ?? error}`,
+            );
+            return failure(
+                goalId,
+                '读不到待办（这个目标的未完结事项）：'
+                + `读账本时出错 —— ${String(error?.message ?? error)}。\n`
+                + '**为安全起见这次不收尾**：读失败不等于「没有待办」，凭读不到就把目标标完成 = 失败当成功。\n'
+                + '先让账本可读（重试一次 complete；仍读不到就查状态目录 / 账本文件），再收尾。\n'
+                + '本次没有写入账本。',
+            );
         }
         const forceComplete = args?.force === true;
         if (pendingNotes.length > 0 && forceComplete !== true) {
@@ -10797,135 +10374,6 @@ downgradeApproved = null,
                 // ★★ 异常提醒提一嘴（纯提醒、不用清账、不挡收尾）。
                 //   没有异常提醒时 buildAnomalyNote 返回空串 → 这里等于一个字都不加。
                 + anomalyNote,
-        };
-    };
-
-    // ── goal_history ────────────────────────────────────────────────────────
-    const handleHistory = async (args = {}, exec = {}) => {
-        const goalId = goalIdOf(exec);
-        const limit = typeof args?.limit === 'number' && Number.isFinite(args.limit) && args.limit > 0
-            ? Math.floor(args.limit)
-            : undefined;
-        // ★★ 2026-11-07 修（用户报的问题：模型看不到契约，标里程碑只能靠验收员拒因反推）：
-        //   1) 以前直接 `ledger.history(goalId, limit)` —— 拿到的只是「最近 N 条」，
-        //      而「开工前提醒」(brief) 这类自动简报会把真正的契约修订挤出视野。
-        //      现在**取全量**、过滤掉 brief/ping 噪音，`limit` 只作用在**返回给模型的流水**上。
-        //   2) 算勾选态必须看**全部** accept 记录（reduceAcceptanceChecks），所以不能截断，
-        //      acceptance 永远按全量算。
-        //   3) 额外返回：当前契约四段 + 每条验收项 + 是否已标 + 一行进度摘要。
-        const all = await ledger.history(goalId);
-        // ★★ t25（M10）：行号改成**顺序编号**（#1 #2 #3…），不再拿契约修订号当行号。
-        //   序号 = 条目在**全量账本**里的追加位置（1 起）：
-        //     · 一条 amend 造成的多行流水各自 +#（例如 #4 #5 #6），不会全都显示 #3；
-        //     · 追加新条目只让编号往后长，既有条目的编号永不改变（不是整体重排）；
-        //     · 跨重启一致（算的是账本顺序，不是内存计数器）。
-        //   ★★ t43：改口径 —— 编号必须对**过滤掉旁注之后**的数组计算。
-        //     原来先 `numberHistoryEntries(all)` 再过滤（注释理由是「怕过滤导致整体重排」），
-        //     但 phase 一旦真的写进账本，就会出现 `#2 #3 #4` 这种「眼前根本没有 #1」的流水，
-        //     模型按编号找条目会直接找空。旁注（brief / ping / phase）本来就不该占号。
-        //     编号语义保持不变：**仍是账本顺序、追加只往后长、既有条目的编号永不改变**，
-        //     只是分母换成了「有资格占号的那些条目」。
-        // ★★ t43：`phase` 是**旁注**（谁把状态从什么改成了什么），与 brief / ping 同级别，
-        //   **不占 `#` 流水号**；但它照旧完整写在账本里（kind=phase，from/to/reason 齐全）。
-        const NOISE = new Set(['brief', 'ping', 'phase']);
-        const entries = all.filter((entry) => !NOISE.has(String(entry?.kind ?? '')));
-        const ordinalOf = new Map();
-        for (const item of numberHistoryEntries(entries)) ordinalOf.set(item.entry, item.ordinal);
-        const shown = typeof limit === 'number' ? entries.slice(-limit) : entries;
-        // ★★★ t78：ack 指纹轨迹（只读视图，不新增工具名）——
-        //   一眼看到「最近 N 次 ack 的契约指纹变没变过」与「每次 ack 时的 round intent」。
-        const ackTrail = ackFingerprintTrail(all, 10);
-        let contract = null;
-        for (const entry of all) {
-            if (entry?.kind === 'declare' || entry?.kind === 'amend') {
-                if (entry?.to && typeof entry.to === 'object') contract = entry.to;
-            }
-        }
-        const text = Array.isArray(contract?.acceptance) ? contract.acceptance : [];
-        // ★ 2026-11-09 修 P0-3a：把当前验收条件传进去，让 reduce 做**文本比对** ——
-        //   不然 amend 一改契约，旧契约下标过的 ✅ 会按序号长到新条目上（今晚实测两次）。
-        // ★★ t83：验收是两层（条目 + 里程碑）—— 用完整视图，每条验收、每个里程碑都在场。
-        const acceptanceState = reduceAcceptanceState(all, text);
-        const acceptance = acceptanceState.items.map((item) => ({
-            index: item.index,
-            text: item.title,
-            checked: item.checked,
-            evidence: item.checked ? item.title : '',
-            // ★★ B层★★-2：纯文字验收条目的自动子项（id 由标题派生 → 稳定可复算）。
-            //   模型据此能按 id 指认这一条验收（不用靠会漂移的「第几条」）。
-            //   ★ 有自己里程碑的条目**不给**自动子项（老形状行为一字不变）。
-            ...(autoAcceptanceItemOf(item) === null ? {} : { autoItem: autoAcceptanceItemOf(item) }),
-            // ★ 这条验收下面的里程碑（逐个的勾选态 + 证据）。
-            milestones: item.milestones.map((one) => ({
-                id: one.id,
-                title: one.title,
-                checked: one.checked,
-                evidence: one.evidence,
-                exitCode: one.exitCode,
-            })),
-        }));
-        const done = acceptanceState.done;
-        const acceptanceSummary = acceptance.length === 0
-            ? '当前没有验收项。'
-            : `验收进度 ${done}/${acceptance.length}：`
-                + acceptance.map((item) => `${item.checked ? '✅' : '⬜'}${item.index}.${item.text}`).join(' ｜ ')
-                + (acceptanceState.milestoneTotal > 0
-                    ? `（里程碑 ${acceptanceState.milestoneDone}/${acceptanceState.milestoneTotal}）`
-                    : '');
-        if (entries.length === 0 && acceptance.length === 0) {
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                count: 0,
-                entries: [],
-                // ★★ t40（P0 真机事故）：这里原来返回 `null`，而 `GOAL_TOOL_OUTPUT` 声明的是
-                //   `contract: { type: 'object' }` —— 严格 schema（additionalProperties: false）下，
-                //   **新会话第一次调 goal_history 就被宿主判 invalid output**（整只工具报废）。
-                //   ★ 修法选「返回 `{}`」而不是「schema 允许 null」：
-                //     宿主的 schema 校验器**只支持单 type**，`type: ['object', 'null']` 会被直接拒
-                //     （见本文件头部的宿主契约说明），所以那条路根本走不通。
-                //   ★ 语义不变：所有消费方都是 `contract?.objective` 这种可选链，`{}` 与 `null` 等价；
-                //     `contractIsEmpty({})` 仍然是 true（空契约就是空契约）。
-                contract: {},
-                acceptance: [],
-                acceptanceSummary,
-                waived: [],
-                message: '这个会话还没有任何目标契约记录。',
-            };
-        }
-        const lines = shown.map((entry) => {
-            const changed = Object.keys(diffContracts(entry.from, entry.to));
-            // ★ v5（0.5.0）/ P1-1：方案也是契约的一段 —— 变了要如实显示
-            //   （diffContracts 是 0.4.0 的字段表，里面没有 plan）。
-            if (JSON.stringify(entry.from?.plan ?? null) !== JSON.stringify(entry.to?.plan ?? null)) {
-                changed.push('plan');
-            }
-            const detail = entry.kind === 'ack' || entry.kind === 'milestone'
-                ? '（不改契约）'
-                : changed.length > 0 ? `（改动：${changed.join('、')}）` : '';
-            return `#${ordinalOf.get(entry) ?? 0} ${entry.kind}${detail}（修订 r${entry.revision}）— ${entry.reason}`;
-        });
-        return {
-            // ★ t78：ack 指纹轨迹（只读视图）——指纹变没变、每次 ack 时的 round intent。
-            ackTrail,
-            ok: true,
-            status: 'ok',
-            goalId,
-            count: shown.length,
-            // ★★ t24（M9）：**被作废的验收条**（不是完成、不是删除），单独一栏可查。
-            waived: reduceWaivedAcceptance(all),
-            // ★ 每条流水带 ordinal（顺序编号）；revision 原样保留，不丢信息。
-            entries: shown.map((entry) => ({ ...entry, ordinal: ordinalOf.get(entry) ?? 0 })),
-            // ★★ t30（M14）：四维采集覆盖（contract / debt-lifecycle / phase / capture-sample）。
-            //   纯投影，不额外写条目 —— 免得同一桩事实在账本里存两份。
-            collectors: collectorCoverage(all),
-            // ★★ 第九组：输出契约里 contract 声明为 object；null 会被宿主判 invalid output（t40 事故）。
-            //   没有契约时给 {}（语义等价：消费方全是 `contract?.x` 可选链）。
-            contract: contract ?? {},
-            acceptance,
-            acceptanceSummary,
-            message: `${acceptanceSummary}\n\n契约流水 ${entries.length} 条（按时间正序）：\n${lines.join('\n')}`,
         };
     };
 
@@ -11694,11 +11142,17 @@ downgradeApproved = null,
             });
             const done = stateItem?.checked === true
                 || (acceptance.length > 0 && acceptance.every((one) => one.done === true));
+            // ★★★ t147（t145 审查 F7）：`waived` **不许硬编码 false**。
+            //   以前写死 `waived: false` ⇒ `list(status:"waived")` **恒空**（哪怕契约里那条
+            //   早就 waived:true），用户以为「豁免没生效」。
+            //   ★ 口径与 done 对称：这条里程碑下的验收条目**全部被豁免** ⇒ 这条里程碑算「已豁免」；
+            //     只豁免了一部分 ⇒ 它还有活要干（不算 waived，也不算 done，仍归 pending）。
+            const waived = acceptance.length > 0 && acceptance.every((one) => one.waived === true);
             return {
                 id: String(owner?.id ?? ''),
                 title: String(owner?.title ?? ''),
                 done,
-                waived: false,
+                waived,
                 workItemId: String(owner?.workItemId ?? ''),
                 acceptance,
             };
@@ -11985,7 +11439,9 @@ downgradeApproved = null,
             return failure(
                 goalId,
                 '豁免一条验收承诺等于改验收：先 goal_ask（action:"ask"）弹卡问用户，'
-                + '用户点头（或面板批准）后再调（模型不能自己豁免 —— 模型自己填的 byUser 不算批准）。',
+                + '用户点头（或面板批准）后再调。'
+                + '（模型不能自己豁免 —— 闸只认**宿主记录的**那份批准；'
+                + '这一路根本没有 byUser 参数，传了会被当成非法字段拒掉。）',
             );
         }
         const revision = await ledger.currentRevision(goalId);
@@ -12147,1047 +11603,6 @@ downgradeApproved = null,
         };
     };
 
-    // ── goal_route（★★ 目标路由闸）──────────────────────────────────────────
-    //
-    // ★ 它是路由闸的**唯一出口**：有「待处理路由」时，闸会拦下有副作用的调用，
-    //   直到模型用这个工具三选一（append / queue / skip）为止。
-    //
-    // ★ 三条铁律：
-    //   ① **只允许追加**（append）：objective 末尾追加，原有文字一个字都不改
-    //      （不许重写 —— 重写会让目标与里程碑错位）。
-    //   ② **skip 必须写理由**：没有理由的跳过 = 默认放行（等于闸被绕过）。
-    //   ③ **append 只在人类回合允许**：待处理路由**只可能**由人类回合产生，
-    //      所以「有路由」= 「现在就是人类那一轮」；没有路由时调 append 直接拒。
-    const handleRoute = async (args = {}, exec = {}) => {
-        // ★★ R4：出口与闸**用同一个取法**（rules.js 的 sessionIdFrom）。
-        //   以前这里用 goalIdOf（顺序与 fallback 都与闸不同）→ 宿主形状一变就成了
-        //   **「有闸无出口」**：闸拦住了，模型却找不到那条路由，永远解不开（死锁）。
-        //   ★ 安全阀：取不到会话 id 就**明确失败**（绝不猜一个 'default' 写进别人的账本）。
-        const goalId = sessionIdFrom(exec);
-        const action = String(args?.action ?? '').trim();
-        const reason = String(args?.reason ?? '').trim();
-        const appendText = String(args?.appendText ?? '').trim();
-        // ★★ t30：两个新动作各自的参数（重开哪一条 / 新增哪一条）。
-        const reopenText = String(args?.reopenText ?? '').trim();
-        const addText = String(args?.addText ?? '').trim();
-        // ★★ t31：replace 的参数 —— 替换后的**整段**目标文字（不是追加的一段）。
-        const replaceText = String(args?.replaceText ?? '').trim();
-        // ★★ t32：replace 的**字数上限**（按码点算 = 用户嘴里的「字」）。
-        //   目标是一句话 —— 写太长它就不是目标，是需求清单；细节该进里程碑，不该塞进目标。
-        //   ★ 只限 replace 这一个动作：append / reopen / add / queue / skip 五个动作
-        //     一个字都不许受限（本常量不许出现在那些分支里）。
-        //   ★ 计数用 Array.from(...).length（码点），不用 .length（UTF-16 码元）：
-        //     一个 emoji 占 2 个码元但只算 1 个字，用 .length 会把 100 字算成 200。
-        const REPLACE_MAX_CHARS = 100;
-        if (goalId === '') {
-            return failure(
-                goalId,
-                '拿不到当前会话标识：这次没有写入任何记录，也没有处理任何路由。'
-                + '（闸与出口必须认到同一个会话 —— 认错了就会出现「有闸无出口」的死锁。）',
-            );
-        }
-        // ★★ t31：replace 是第六个路由动作（整段替换目标文字）。
-        //   ★ rules.js 的 ROUTE_ALL_ACTIONS 里**没有** replace（rules.js 不在本次改动范围内），
-        //     所以这里在本文件内放行它 —— 运行时白名单与 tool schema 的 enum 用**同一个数组**
-        //     （否则会出现「schema 说没有、运行时却收」的错位）。
-        if (!ROUTE_ALL_ACTIONS.includes(action) && action !== 'replace') {
-            return failure(
-                goalId,
-                `action 只能是 ${[...ROUTE_ALL_ACTIONS, 'replace'].join(' / ')} —— 必须选一个`
-                + '（目标还在进行中时：append / replace / queue / skip；目标已完成时还能 reopen / add）'
-                + '（replace = 整段替换目标文字；旧目标原样留在账本里，可用 goal_lifecycle（action:"status"）查回）',
-            );
-        }
-        // ★ skip 必须带理由 —— **在查路由之前就拒**：理由缺失是「这次调用本身不合法」，
-        //   与「有没有待处理路由」无关。
-        if (action === 'skip' && reason === '') {
-            return failure(
-                goalId,
-                '跳过（skip）必须写一句理由：这次为什么不需要进目标。'
-                + '理由会原样记进账本（可审计），空理由不算数 —— 这次没有写入任何记录，'
-                + '待处理路由还在（可以补一句理由再调一次）。',
-            );
-        }
-        // ★ 待处理路由（由 index.js 注入的会话态；工具层自己不知道它在哪）。
-        // ★★ 2026-11-12（加固「有闸无出口」那一类故障）：**出口没接上**与**没有待处理路由**
-        //   是两件事，必须分开说 —— 以前两者都说「没有待处理的路由」，
-        //   接线一旦断（routeState 没注入 / pending 不成形），模型会被误导成
-        //   「闸在说谎」，于是改去别处找路 → 真正的死锁。
-        //   断线时要说清是**接线断了**（这是要修代码的），不是「没什么可路由的」。
-        if (!routeState || typeof routeState.pending !== 'function') {
-            return failure(
-                goalId,
-                '目标路由的**出口没接上**（这一层拿不到待处理路由的会话态）'
-                + '—— 这不是「没有待处理的路由」，是接线断了。'
-                + '这次没有写入任何记录；请把这句话原样报给用户（要查的是接线，不是路由）。',
-            );
-        }
-        const pending = routeState.pending(goalId);
-        if (!pending) {
-            // ★★ t22：「没有待处理的路由」有两种情形，**必须说清是哪一种** ——
-            //   ① 从没 arm 过（这一轮用户没发话 / 那句话已经处理过了）；
-            //   ② 被系统**兜底结算**了（这句话已被按 queue 处理，原话在队列里）。
-            //   以前两种都说同一句 → 模型在「闸拦了但出口说没路由」时**无处可去**（卡死）。
-            const settled = typeof routeState?.settled === 'function' ? routeState.settled(goalId) : null;
-            const because = settled !== null
-                ? `这句话已被系统按 queue 兜底处理了（原因：${String(settled.why ?? '没处理')}）`
-                    + '—— 用户的原话在队列里，一个字不丢；要去队列里看'
-                : '这一轮用户没有发话，或那句话已经处理过了';
-            return failure(
-                goalId,
-                action === 'append' || action === 'replace'
-                    ? '目标只能在人类发话的那一轮修改：现在**没有待处理的路由**'
-                        + `（${because}）—— 这次没有写入任何记录。`
-                    : `现在**没有待处理的路由**（${because}）`
-                        + '—— 不用路由，什么都没写。',
-            );
-        }
-        if (action === 'append' && appendText === '') {
-            return failure(
-                goalId,
-                'append 必须带 appendText：要追加到目标末尾的那段文字'
-                + '（原有目标一个字都不改，只在末尾追加）。',
-            );
-        }
-        // ★★ t31：replace 的必填参数（缺了就是这次调用本身不合法 —— 什么都不写）。
-        if (action === 'replace' && replaceText === '') {
-            return failure(
-                goalId,
-                'replace 必须带 replaceText：替换后的整段目标文字'
-                + '（整段替换，不是追加；旧目标会原样留在账本里，可用 goal_lifecycle（action:"status"）查回）。',
-            );
-        }
-        // ★★ t32：replace 的**字数上限**（硬校验）。
-        //   ★ 位置要紧：**空值校验之后、任何 ledger.append 之前** —— 超限时账本一笔都不写
-        //     （不许出现「目标没换掉、账本里却留下一条路由留痕」这种半截状态）。
-        //   ★ 只判 replace 这一个动作：append / reopen / add / queue / skip 都不受限。
-        //   ★ 字数按**码点**算（Array.from(...).length），不是 UTF-16 码元（.length）：
-        //     一个 emoji 占 2 个码元但只算 1 个字 —— 用 .length 会把 100 字误判成 200 字。
-        if (action === 'replace') {
-            const charCount = Array.from(replaceText).length;
-            if (charCount > REPLACE_MAX_CHARS) {
-                return failure(
-                    goalId,
-                    `目标最多 ${REPLACE_MAX_CHARS} 字，你这次写了 ${charCount} 字。`
-                    + `请把这句话压到 ${REPLACE_MAX_CHARS} 字以内；`
-                    + '细节改写成里程碑（一条一个动作，30 字以内），别塞进目标。',
-                );
-            }
-        }
-        // ★★ t30：reopen / add 各自的必填参数（缺了就是这次调用本身不合法）。
-        if (action === 'reopen' && reopenText === '') {
-            return failure(
-                goalId,
-                'reopen 必须带 reopenText：写要重开的那条 —— 「第 N 条」（N 是里程碑清单里的序号）'
-                + '或那条的标题原文（一个字都别改）。',
-            );
-        }
-        if (action === 'add' && addText === '') {
-            return failure(
-                goalId,
-                'add 必须带 addText：要新增的那条里程碑标题（一句话，写清楚要做什么）。',
-            );
-        }
-        const at = now();
-        const revision = await ledger.currentRevision(goalId);
-        const quote = String(pending.quote ?? '').trim();
-        const hint = String(pending.hint ?? '').trim();
-        const near = String(pending.near ?? '').trim();
-        const conf = Number(pending.conf ?? 0);
-
-        // ① append / replace / reopen / add：先确认有契约（没有就别写路由记录 —— 那只是一次无效调用）。
-        let current = null;
-        if (action === 'append' || action === 'replace' || action === 'reopen' || action === 'add') {
-            current = await ledger.read(goalId);
-            if (!current) {
-                return failure(goalId, action === 'append'
-                    ? '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再追加。'
-                    : action === 'replace'
-                        ? '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再整段替换目标。'
-                        : `这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再${action === 'reopen' ? '重开里程碑' : '新增里程碑'}。`);
-            }
-        }
-        // ★★ task-20：**replace 的前置检查** —— 换目标之前，先给旧验收一个交代。
-        //   ★ 要修的真 bug（用户 2026-11-24 拍板方案 A）：
-        //     `replace` 只换目标陈述（objective），**不碰验收条目（acceptance）** ——
-        //     换完目标后，旧目标的验收原样留着标「进行中」，账本里**没有任何一条记录说明它们怎么了**：
-        //     目标和验收对不上，但没人知道。
-        //     用户拍板的修法：**能自动判断的自动做，判断不了的才拦** ——
-        //     旧验收**全勾完** → 自动写一条结案记录（kind='acceptance-closed'）再照常 replace；
-        //     旧验收**没勾完** → **拒绝**这次 replace，并把三条出路说清楚。
-        //   ★ 位置要紧：**读出 current 之后、任何 ledger.append 之前** ——
-        //     不满足条件时账本**一笔都不写**（不许出现「目标没换掉、账本里却留了一条半截记录」）。
-        //   ★ 只判 replace 这一个动作：append 只追加、不改验收，不该被这道闸拦
-        //     （reopen / add / queue / skip 同理 —— 一个都不受影响）。
-        if (action === 'replace') {
-            // 读侧口径与 reduceAcceptanceState **同一把尺**：
-            //   · 已结案的条目不算「进行中」（task-19 的结案层）；
-            //   · 「做完」= 整条被勾上 **或** 它下面的里程碑全做完（与 done 的口径逐字一致）。
-            const oldAcceptance = reduceAcceptanceState(await ledger.history(goalId), current.acceptance);
-            const openItems = oldAcceptance.items.filter((one) => one.closed !== true);
-            const pendingItems = openItems.filter((one) => !(one.checked
-                || (one.milestones.length > 0 && one.milestones.every((m) => m.checked))));
-            if (pendingItems.length > 0) {
-                // ★ 拒绝：账本一笔都不写（这次调用到此为止，目标也没换）。
-                return failure(
-                    goalId,
-                    `旧验收还有 ${pendingItems.length} 条没做完，换目标前得先给它们一个交代`
-                    + ' —— 这次 replace 一笔都没写，目标也没换：\n'
-                    + pendingItems.map((one, index) => `  ${index + 1}. ${one.title}`).join('\n')
-                    + '\n三条出路（挑一条做掉，再重新调 replace）：\n'
-                    + `① 先做完：用 goal_milestone（action:"accept"）把上面这 ${pendingItems.length} 条标完成`
-                    + '（每条都要带能跑的证据命令），然后再 replace。\n'
-                    + '② 明确废弃：用 goal_lifecycle（action:"amend"）把上面这几条从验收里删掉或改写'
-                    + '（这一步就是「废弃」的落地方式 —— 账本那次 amend 会记着旧验收是哪几条），然后再 replace。\n'
-                    + '③ 目标没变、只是想加内容：用 append 而不是 replace'
-                    + '（append 不改验收，不会被这道闸拦）。',
-                );
-            }
-            // ★ 全做完（或旧验收本来就是空的）→ **自动结案**：把旧验收归档一条，
-            //   账本里从此说得清「那几条旧验收怎么了」（是「已结案」，不是「已完成」）。
-            //   ★ 旧验收为空 / 已全部结案 → 没什么可结，就**不写**结案记录
-            //     （没东西可结还留一条空记录，比没有记录更坏）。
-            const closedTitles = openItems
-                .map((one) => String(one.title ?? '').trim())
-                .filter((one) => one !== '');
-            if (closedTitles.length > 0) {
-                await ledger.append({
-                    goalId,
-                    revision,
-                    at,
-                    kind: 'acceptance-closed',
-                    reason: '目标路由 replace：旧验收全做完，随旧目标结案归档',
-                    by: 'model',
-                    closed: { closedAcceptanceTitles: closedTitles, reason: 'goal-replaced', at },
-                });
-            }
-        }
-        // ★★ t30：reopen 的目标**先找出来**（找不到 / 那条还没做完 → 就别写路由记录 ——
-        //   写一条「已重开」的假记录，账本会说假话）。
-        let reopenTarget = null;
-        if (action === 'reopen') {
-            const acc = reduceAcceptanceState(await ledger.history(goalId), current.acceptance);
-            const wanted = reopenText.replace(/^第\s*/, '').replace(/\s*条$/, '').trim();
-            const ordinal = wanted.match(/^(\d+)$/);
-            reopenTarget = ordinal
-                ? (acc.items[Number(ordinal[1]) - 1] ?? null)
-                : (acc.items.find((one) => String(one.title ?? '').trim() === reopenText) ?? null);
-            if (reopenTarget === null) {
-                return failure(
-                    goalId,
-                    `找不到要重开的那条（reopenText「${reopenText}」）—— 里程碑清单：\n`
-                    + acc.items.map((one, index) => `  ${index + 1}. ${one.title}`).join('\n'),
-                );
-            }
-            const alreadyDone = reopenTarget.checked === true
-                || (reopenTarget.milestones.length > 0
-                    && reopenTarget.milestones.every((one) => one.checked === true));
-            if (!alreadyDone) {
-                return failure(
-                    goalId,
-                    `第 ${reopenTarget.index} 条「${reopenTarget.title}」还没做完，不用重开 —— `
-                    + '要是它是这次要做的事，用 add 新增一条。',
-                );
-            }
-        }
-        // ② 路由决定**一定**留痕（append / queue / skip 都记一条 kind='route'）：
-        //   「跳过了哪句话 + 理由」必须可审计 —— 没有理由的跳过等于闸被绕过。
-        await ledger.append({
-            goalId,
-            revision,
-            at,
-            kind: 'route',
-            action,
-            quote,
-            ...(appendText === '' ? {} : { appendText }),
-            // ★★ t30：两个新动作各自的参数也留痕（事后查得到「重开了哪条 / 新增了哪条」）。
-            ...(reopenText === '' ? {} : { reopenText }),
-            ...(addText === '' ? {} : { addText }),
-            // ★★ t31：replace 的替换文字也留痕（事后查得到「当时换成了什么」）。
-            ...(replaceText === '' ? {} : { replaceText }),
-            hint,
-            near,
-            conf: Number.isFinite(conf) ? conf : 0,
-            reason: reason === '' ? `目标路由：${action}` : `目标路由：${action} —— ${reason}`,
-            by: 'model',
-        });
-        // ★★ R5：**队列条目的状态跟着三选一走**（append → noted；skip → dropped）。
-        //   不做的话，三选一的结果与队列现状对不上（skip 之后那句话还以 open 留在队列里）
-        //   —— 账本会说假话，比不拦更糟。
-        //   ★ t31：replace 的队列状态跟 append 一样（noted）—— queue.js 的映射表里没有
-        //     replace（queue.js 不在本次改动范围内），所以这里把**查状态用的动作**映射成
-        //     append；**账本 reason 里记的仍是真实的动作**（replace），账本不说假话。
-        const queueSettle = await settleQueueStatus(
-            goalId,
-            action,
-            [quote, String(pending.userText ?? '').trim()],
-            at,
-            revision,
-            action === 'replace' ? 'append' : action,
-        );
-        // ★★ task-4：这次**队列没结算**时，要把这件事**如实告诉模型**
-        //   （否则模型以为那条待办已经销掉了 —— 模型看到的与账本对不上）。
-        //   触发条件：按 id 没匹配上 + 相似度又不够（低于 `SIMILARITY_MIN`）→
-        //   **不许**退回「最后一条 open」硬配（那是乱记一笔账）。
-        const settleNote = String(queueSettle?.note ?? '') === ''
-            ? ''
-            : ` ⚠ 队列这次没有结算：${queueSettle.note}`;
-        // ③ 动作本身的**效果**。
-        if (action === 'append') {
-            const before = String(current.objective ?? '');
-            // ★★ **只追加**：原有文字一个字都不改（不许重写 —— 重写会让目标与里程碑错位）。
-            const after = before === '' ? appendText : `${before}\n${appendText}`;
-            const next = { ...current, objective: after };
-            const amended = await ledger.append({
-                goalId,
-                revision: revision + 1,
-                at,
-                kind: 'amend',
-                state: 'active',
-                from: current,
-                to: next,
-                reason: `目标路由 append（只追加，原有目标一个字都没改）：${appendText}`,
-                by: 'model',
-            });
-            // 快照同步更新：守卫下一眼就能看到追加后的目标（不等异步刷新）。
-            notifyContractChanged(goalId, amended.to, amended);
-            // ★ 清掉待处理路由（无论哪个动作，处理完都必须清 —— 否则下一轮还拦）。
-            resolvePendingRoute(goalId, { action, reason, appendText, at });
-            // ★★ 2026-11-14：append **也在改 objective**，所以必须像 goal_amend 一样联动原生目标。
-            //   漏这一句的真机后果（用户 11-14 报障「原生目标同步不出来」）：整天都用 append
-            //   往目标末尾加话，契约已经 revision 28，而 DSH 那条原生目标一直停在
-            //   revision 9 / phase complete / 很久以前的旧目标 —— 两边的目标文本彻底分叉。
-            //   ★ 与 goal_amend 同一口径：不传 agentId，靠 agentIdCandidates(exec) 从宿主上下文推。
-            // ★★ 2026-12-01：改走 resyncNativeGoal —— 与 goal_amend / goal_lifecycle 用**同一个实现**
-            //   算 status / note，并把「真的同步了」如实留痕（skipped 不留）。
-            const phaseBeforeAppend = phaseOfEntries(await ledger.history(goalId));
-            const appendResync = await resyncNativeGoal({
-                action: 'goal amend',
-                objective: amended.to.objective,
-                exec,
-                fallbackPhase: phaseBeforeAppend,
-            });
-            const nativeNote = appendResync.note;
-            if (appendResync.record) {
-                try {
-                    await ledger.append({
-                        goalId,
-                        revision: amended.revision,
-                        at,
-                        kind: 'native-resync',
-                        from: appendResync.from,
-                        to: appendResync.to,
-                        reason: appendResync.reason,
-                        by: 'model',
-                    });
-                } catch (error) {
-                    // ★ 留痕失败**不许**把这次路由搞挂（看板已经写好了，原生目标也同步过了）。
-                    logger?.warn?.(`[dsh-goal-contract] native-resync 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
-                }
-            }
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'route',
-                action,
-                revision: amended.revision,
-                message: `已并入目标（append）：目标末尾追加了「${appendText}」（原有目标一个字都没改）。`
-                    + `目标现在是 revision ${amended.revision}。`
-                    + (reason === '' ? '' : `理由：${reason}`)
-                    + (nativeNote ? `（${nativeNote}）` : '')
-                    + settleNote,
-            };
-        }
-        // ★★ t31：**replace** —— 把目标**整段换成** replaceText（不是追加一段）。
-        //   ★ 旧目标一个字都不丢：它原样留在下面这条 amend 的 `from` 里（账本 append-only），
-        //     随时可用 goal_query（what:"history"）查回来 —— 「换目标」不等于「抹掉历史」。
-        //   ★ 与 append 的区别只有一个字：**整段替换**（`next.objective` 就是 replaceText 本身）。
-        if (action === 'replace') {
-            const before = String(current.objective ?? '');
-            const next = { ...current, objective: replaceText };
-            const amended = await ledger.append({
-                goalId,
-                revision: revision + 1,
-                at,
-                kind: 'amend',
-                state: 'active',
-                from: current,
-                to: next,
-                reason: '目标路由 replace（整段替换，旧目标保留在本条 from 里）：' + replaceText,
-                by: 'model',
-            });
-            // 快照同步更新：守卫下一眼就能看到替换后的目标（不等异步刷新）。
-            notifyContractChanged(goalId, amended.to, amended);
-            // ★ 清掉待处理路由（处理完必须清 —— 否则下一轮还拦）。
-            resolvePendingRoute(goalId, { action, reason, replaceText, at });
-            // ★★ replace 也在改 objective → 同样要联动原生目标（否则两边目标文本分叉）。
-            // ★★ 2026-12-01：改走 resyncNativeGoal —— 与 goal_amend / goal_lifecycle 用**同一个实现**
-            //   算 status / note，并把「真的同步了」如实留痕（skipped 不留）。
-            const phaseBeforeReplace = phaseOfEntries(await ledger.history(goalId));
-            const replaceResync = await resyncNativeGoal({
-                action: 'goal amend',
-                objective: amended.to.objective,
-                exec,
-                fallbackPhase: phaseBeforeReplace,
-            });
-            const nativeNote = replaceResync.note;
-            if (replaceResync.record) {
-                try {
-                    await ledger.append({
-                        goalId,
-                        revision: amended.revision,
-                        at,
-                        kind: 'native-resync',
-                        from: replaceResync.from,
-                        to: replaceResync.to,
-                        reason: replaceResync.reason,
-                        by: 'model',
-                    });
-                } catch (error) {
-                    // ★ 留痕失败**不许**把这次路由搞挂（看板已经写好了，原生目标也同步过了）。
-                    logger?.warn?.(`[dsh-goal-contract] native-resync 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
-                }
-            }
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'route',
-                action,
-                revision: amended.revision,
-                message: `已整段替换目标（replace）：目标现在是「${replaceText}」（**整段替换**，不是追加 —— 原来的目标文字已经不在目标里了）。`
-                    + `目标现在是 revision ${amended.revision}。`
-                    + `旧目标没有丢：它原样留在账本这一条 amend 的 from 里，可用 goal_lifecycle（action:"status"）查回。`
-                    + (reason === '' ? '' : `理由：${reason}`)
-                    + (nativeNote ? `（${nativeNote}）` : '')
-                    + settleNote,
-            };
-        }
-        // ★★ t30：**reopen** —— 把某条已做完的里程碑拉回「没做完」，目标回到「进行中」。
-        //   ★ 「重开」= **撤销那条的勾选**（条目 + 它下面的验收点都要撤）——
-        //     只撤条目的话，「里程碑全做完」那条口径仍然算它做完（白撤）。
-        if (action === 'reopen') {
-            const zeroIndex = reopenTarget.index - 1;
-            const why = reason === '' ? '（没写理由）' : reason;
-            await ledger.append({
-                goalId,
-                revision,
-                at,
-                kind: 'accept',
-                from: current,
-                to: current,
-                reason: `重开里程碑：第 ${reopenTarget.index} 条「${reopenTarget.title}」拉回没做完 —— ${why}`,
-                by: 'model',
-                accept: { index: zeroIndex, checked: false, text: reopenTarget.title, evidence: '', exitCode: -1 },
-            });
-            for (const one of reopenTarget.milestones) {
-                await ledger.append({
-                    goalId,
-                    revision,
-                    at,
-                    kind: 'accept',
-                    from: current,
-                    to: current,
-                    reason: `重开里程碑：第 ${reopenTarget.index} 条「${reopenTarget.title}」的验收点「${one.title}」拉回没做完 —— ${why}`,
-                    by: 'model',
-                    accept: {
-                        index: zeroIndex,
-                        checked: false,
-                        text: reopenTarget.title,
-                        milestone: one.id,
-                        milestoneText: one.title,
-                        evidence: '',
-                        exitCode: -1,
-                    },
-                });
-            }
-            // ★ 目标从「已完成」拉回「进行中」（目标那句话一个字都不改）。
-            const phaseBefore = phaseOfEntries(await ledger.history(goalId));
-            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal reopen' });
-            const amended = await ledger.append({
-                goalId,
-                revision: revision + 1,
-                at,
-                kind: 'amend',
-                state: 'active',
-                from: current,
-                to: current,
-                reason: `目标路由 reopen：重开第 ${reopenTarget.index} 条「${reopenTarget.title}」`
-                    + '（目标回到进行中，目标那句话一个字都没改）',
-                by: 'model',
-            });
-            notifyContractChanged(goalId, amended.to, amended);
-            resolvePendingRoute(goalId, { action, reason, reopenText, at });
-            // ★★ task-17：目标从「已完成」拉回「进行中」→ **DSH 原生目标也得跟着拉回来**，
-            //   否则看板显示「进行中」而原生目标横幅还停在「已完成」，自动续轮不会自己继续。
-            //   ★ 原生目标已完成时它走的是 **create**（重建一个），不是 resume —— 照常调 syncNativeGoal 就行。
-            //   ★ 原生目标本来就不是 complete 时也照常跑（幂等），不加条件跳过。
-            const resync = await resyncNativeGoal({
-                action: 'goal amend',
-                objective: amended.to.objective,
-                exec,
-                fallbackPhase: phaseBefore,
-            });
-            const nativeNote = resync.note;
-            // 账本留痕：原生目标重同步（**成功与降级都记一条** —— 失败必须写，不许装作成功）。
-            if (resync.record) {
-                try {
-                    await ledger.append({
-                        goalId,
-                        revision: amended.revision,
-                        at,
-                        kind: 'native-resync',
-                        from: resync.from,
-                        to: resync.to,
-                        reason: resync.reason,
-                        by: 'model',
-                    });
-                } catch (error) {
-                    // ★ 留痕失败**不许**把这次路由搞挂（看板已经写好了，原生目标也同步过了）。
-                    logger?.warn?.(`[dsh-goal-contract] native-resync 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
-                }
-            }
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'route',
-                action,
-                revision: amended.revision,
-                message: `已重开第 ${reopenTarget.index} 条「${reopenTarget.title}」：它回到「没做完」，`
-                    + '目标也回到「进行中」（目标那句话一个字都没改）。'
-                    + (reason === '' ? '' : `理由：${reason}`)
-                    + (nativeNote ? `（${nativeNote}）` : '')
-                    + settleNote,
-            };
-        }
-        // ★★ t30：**add** —— 新增一条里程碑（加到里程碑清单末尾），目标回到「进行中」。
-        if (action === 'add') {
-            const list = Array.isArray(current.acceptance) ? current.acceptance : [];
-            const items = list.map((one) => (typeof one === 'string'
-                ? { title: one, milestones: [] }
-                : {
-                    // ★ 2026-11-26（施工单②）：**不许用 `String()` 把 title 兜底成文本** ——
-                    //   title 本来就该是字符串；对象不许变成 "[object Object]"。
-                    title: plainText(one?.title),
-                    milestones: Array.isArray(one?.milestones) ? one.milestones : [],
-                }));
-            const next = { ...current, acceptance: [...items, { title: addText, milestones: [] }] };
-            const phaseBefore = phaseOfEntries(await ledger.history(goalId));
-            await recordPhaseChange({ goalId, before: phaseBefore, after: 'active', trigger: 'goal add' });
-            const amended = await ledger.append({
-                goalId,
-                revision: revision + 1,
-                at,
-                kind: 'amend',
-                state: 'active',
-                from: current,
-                to: next,
-                reason: `目标路由 add：新增一条里程碑「${addText}」`
-                    + '（目标回到进行中，原有目标一个字都没改）',
-                by: 'model',
-            });
-            notifyContractChanged(goalId, amended.to, amended);
-            resolvePendingRoute(goalId, { action, reason, addText, at });
-            // ★★ task-17：新增里程碑 → 目标回到「进行中」→ **DSH 原生目标也得跟着拉回来**，
-            //   否则看板显示「进行中」而原生目标横幅还停在「已完成」，自动续轮不会自己继续。
-            //   ★ 原生目标已完成时它走的是 **create**（重建一个），不是 resume —— 照常调 syncNativeGoal 就行。
-            //   ★ 原生目标本来就不是 complete 时也照常跑（幂等），不加条件跳过。
-            const resync = await resyncNativeGoal({
-                action: 'milestone add',
-                objective: amended.to.objective,
-                exec,
-                fallbackPhase: phaseBefore,
-            });
-            const nativeNote = resync.note;
-            // 账本留痕：原生目标重同步（**成功与降级都记一条** —— 失败必须写，不许装作成功）。
-            if (resync.record) {
-                try {
-                    await ledger.append({
-                        goalId,
-                        revision: amended.revision,
-                        at,
-                        kind: 'native-resync',
-                        from: resync.from,
-                        to: resync.to,
-                        reason: resync.reason,
-                        by: 'model',
-                    });
-                } catch (error) {
-                    // ★ 留痕失败**不许**把这次路由搞挂（看板已经写好了，原生目标也同步过了）。
-                    logger?.warn?.(`[dsh-goal-contract] native-resync 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
-                }
-            }
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'route',
-                action,
-                revision: amended.revision,
-                message: `已新增一条里程碑「${addText}」，目标回到「进行中」（原有目标一个字都没改）。`
-                    + (reason === '' ? '' : `理由：${reason}`)
-                    + (nativeNote ? `（${nativeNote}）` : '')
-                    + settleNote,
-            };
-        }
-        if (action === 'queue') {
-            // ★ quote || hint 之后**再回落到用户原话**（pending.userText）：
-            //   抽取不可用 / 原话没接地时，quote 与 hint 都可能是空的 ——
-            //   那时队列条目就**写不出来**（用户的原话彻底消失）。
-            //   回落值**同时写进 quote 字段**（队列里留的必须是用户自己说的那句）。
-            const fallback = quote || hint || String(pending.userText ?? '').trim();
-            const entry = normalizeQueueEntry({
-                // ★ id 只由**想法文本**决定（与 t84 自动路由同一口径）——
-                //   同一句话不会在队列里出现两条。
-                id: makeQueueId(fallback),
-                text: fallback,
-                quote: fallback,
-                hint,
-                near,
-                conf: Number.isFinite(conf) ? conf : 0,
-                status: 'open',
-                source: 'route',
-                at,
-            });
-            if (entry !== null) {
-                await ledger.append({
-                    goalId,
-                    revision,
-                    at,
-                    kind: 'queue',
-                    queue: entry,
-                    reason: reason === '' ? '目标路由 queue（模型没写理由）' : `目标路由 queue：${reason}`,
-                    by: 'model',
-                });
-            }
-            resolvePendingRoute(goalId, { action, reason, appendText, at });
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'route',
-                action,
-                message: '已记入未完结事项（新想法）：目标一个字都没改，这句话先攒着，'
-                    + '主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。'
-                    + (reason === '' ? '' : `理由：${reason}`)
-                    + settleNote,
-            };
-        }
-        // skip：路由记录本身就是全部留痕（跳过了哪句话 + 理由）。
-        resolvePendingRoute(goalId, { action, reason, appendText, at });
-        return {
-            ok: true,
-            status: 'ok',
-            goalId,
-            kind: 'route',
-            action,
-            message: '已跳过（skip）：目标一个字都没改，这句话不进目标。理由已记进账本。'
-                + (reason === '' ? '' : `理由：${reason}`)
-                + settleNote,
-        };
-    };
-
-    /**
-     * 清掉待处理路由（三个动作处理完都要调 —— 不清就会一直拦）。
-     *
-     * @param {string} goalId 会话 id。
-     * @param {any} decision 这次的决定（只留痕，不参与判定）。
-     * @returns {void}
-     */
-    const resolvePendingRoute = (goalId, decision) => {
-        if (typeof routeState?.drop !== 'function') return;
-        try {
-            routeState.drop(goalId, decision);
-        } catch (error) {
-            logger?.warn?.(`[dsh-goal-contract] 清待处理路由失败（闸可能还会拦一次）: ${error?.message ?? error}`);
-        }
-    };
-
-    /**
-     * ★★ R5：三选一之后，**队列条目的状态跟着走**。
-     *
-     * ★ 为什么必须有：路由闸让模型三选一，但**队列的现状没跟着走** ——
-     *   `skip` 之后那句话还以 `open` 留在队列里（用户回看队列时它还在那儿）；
-     *   `append` 之后它已经并进目标了，却还挂在队列里当一条待办。
-     *   **三选一的结果与队列现状对不上 = 账本会说假话**（比不拦更糟）。
-     *   于是：append → `noted`（已并入目标）；skip → `dropped`（明确丢弃）；
-     *   queue → `open`（继续留在队列里等下一个目标）。
-     *
-     * ★ 队列是 append-only 的：状态变化靠**再写一条同 id 的条目**体现，
-     *   读侧按 id 取最后一条说了算（见 reduceQueueEntries）。
-     *
-     * @param {string} goalId 会话 id。
-     * @param {string} action 路由动作。
-     * @param {string[]} texts 可能对应这条队列条目的文本（模型 quote + 用户原话）。
-     * @param {number} at 时刻。
-     * @param {number} revision 当前修订号。
-     * @param {string} [statusAction] 查状态用的动作（默认 = action）。
-     *   ★ t31：replace 的队列状态与 append 一样（noted），但 queue.js 的映射表里
-     *     没有 replace（queue.js 不在本次改动范围内）——所以由调用方把**查状态用的动作**
-     *     映射成 append 传进来；**账本 reason 里记的仍是真实的动作**。
-     * @returns {Promise<{ok: boolean, note: string}>}
-     *   ok = 真的改到状态了；
-     *   note = 给**模型**看的话（这次队列**没结算**时说明为什么 —— 空 = 无事要说）。
-     */
-    const settleQueueStatus = async (goalId, action, texts, at, revision, statusAction = action) => {
-        const status = queueStatusAfterRoute(statusAction);
-        // `queue` 的目标状态就是 open —— 什么都不用做（它本来就开着）。
-        if (status === 'open') return { ok: false, note: '' };
-        // ★ 状态值只许用白名单（QUEUE_STATUSES）：白名单外的一律丢弃，不写进账本。
-        if (!QUEUE_STATUSES.includes(status)) {
-            logger?.warn?.(
-                '[dsh-goal-contract] 队列状态迁移跳过：目标状态不在白名单内'
-                + `（goalId=${goalId} 动作=${statusAction}）`,
-            );
-            return { ok: false, note: '' };
-        }
-        try {
-            const history = await ledger.history(goalId, 500);
-            const entries = reduceAllQueueEntries(history);
-            const textList = (Array.isArray(texts) ? texts : [])
-                .map((one) => String(one ?? '').trim())
-                .filter((one) => one !== '');
-            const ids = new Set(textList.map((one) => makeQueueId(one)));
-            // ★★ texts 全空 = 这次路由**没有任何可对账的引文** → 不许去动队列里别人的待办。
-            //   （早退放在兜底**之前**：不然一次没引文的路由会把最近一条 open 直接销掉 ——
-            //     作用面被放大，账本会说假话。）
-            //   这不是失败，是「无事可做」，但要让日志能看出来，别静默。
-            if (ids.size === 0) {
-                logger?.warn?.(
-                    `[dsh-goal-contract] settleQueueStatus 跳过：texts 全空（goalId=${goalId}, 目标状态=${status}）`,
-                );
-                return { ok: false, note: '' };
-            }
-            // ★ 失败时要说清「本来想改哪一条」：摘要截到 60 字内。
-            const summary = textList.join(' / ').slice(0, 60);
-            // ★★ 真失败时的唯一出口：warn 说清是哪一次、哪条、为什么，账本也留一条
-            //   （append-only：只追加，不改历史条目）。
-            // ★ task-4：多带一个 `note` —— 给**模型**看的话（「这次结算没落地」）。
-            //   空 = 老行为（只有日志与账本留痕）；非空 = 必须如实告诉模型。
-            const recordFailure = async (why, closest, note = '') => {
-                logger?.warn?.(
-                    `[dsh-goal-contract] 队列状态迁移失败：${why}`
-                    + `（goalId=${goalId} status=${status} 候选=${entries.length} texts="${summary}"）`,
-                );
-                await ledger.append({
-                    goalId,
-                    revision,
-                    at,
-                    kind: 'queue',
-                    queue: closest ?? null,
-                    reason: `兜底也失败：${why}`
-                        + `（goalId=${goalId} status=${status} 候选=${entries.length} texts="${summary}"）`,
-                    by: 'model',
-                });
-                return { ok: false, note };
-            };
-            // ① 先按 id 找（老逻辑一个字没动：id 只由文字决定，文字对得上就是它）。
-            let target = entries.find((entry) => ids.has(String(entry?.id ?? ''))) ?? null;
-            // ② ★★ 兜底：按 id 找不到（模型 quote 与当初记进队列的原话不完全一致）时，
-            //   按**文字相似度**挑最像的那一条（task-22）。
-            //   ★ 为什么不再「无条件取最后一条」：多条待办同时挂着时会关错 ——
-            //     用户看到的是「关掉的不是我说过的那件事」。
-            // ★★ task-4：**配不上（分数低于 `SIMILARITY_MIN`）→ 绝不退回「最后一条
-            //   open」硬配**。低相似度硬配 = 乱记一笔账（比不结算坏得多）。
-            //   现在如实说「没配上」，由调用方告诉模型「这次结算没落地」。
-            let byFallback = false;
-            let fallbackNote = '';
-            // ★★ task-4：配不上时的说明（空 = 配上了 / 与本次结算无关）。
-            let unmatchedNote = '';
-            if (!target) {
-                const openEntries = reduceQueueEntries(history);
-                if (openEntries.length > 0) {
-                    const picked = pickMostSimilarQueueEntry(openEntries, textList);
-                    if (picked) {
-                        const chosen = picked.entry;
-                        const score = picked.score;
-                        const label = String(chosen?.quote || chosen?.text || '').slice(0, 30);
-                        target = chosen;
-                        byFallback = true;
-                        // ★ reason 里必须看得出「选的是哪条、像多少、比了几条」——
-                        //   万一还是挑错了，账本能还原当时的判断依据。
-                        fallbackNote = ' —— ★ 按 id 没匹配上，'
-                            + '按文字相似度挑最像的一条兜底结算'
-                            + `（选中「${label}」 相似度=${score.toFixed(3)} 候选=${openEntries.length} 条）`;
-                    } else {
-                        // ★★ task-4：一条都配不上 → **不结算**（不许退回最后一条硬配）。
-                        unmatchedNote = `按 id 没匹配上，且没有一条未完结条目像到阈值 ${SIMILARITY_MIN} 以上`
-                            + `（候选 ${openEntries.length} 条）→ 这次没有结算任何条目`
-                            + '（低相似度硬配等于乱记一笔账，比不结算更糟）';
-                    }
-                }
-            }
-            // ③ 一条 open 都没有 / 都配不上 → 真失败（不许静默：账本要留痕）。
-            if (!target) {
-                return await recordFailure(
-                    unmatchedNote !== ''
-                        ? unmatchedNote
-                        : '没有可结算的队列条目（按 id 没匹配上，也没有 open 的条目可兜底）',
-                    entries.length > 0 ? entries[entries.length - 1] : null,
-                    unmatchedNote,
-                );
-            }
-            // ④ 目标状态已经是它了 → 什么都不用改（不是失败）。
-            if (String(target.status ?? '') === status) return { ok: false, note: '' };
-            const updated = updateQueueEntry(entries, target.id, { status });
-            const payload = updated.find((entry) => String(entry?.id ?? '') === String(target.id ?? ''));
-            if (!payload) {
-                return await recordFailure(
-                    '找到条目但改不出新状态（updateQueueEntry 没给出改后的条目）',
-                    target,
-                );
-            }
-            await ledger.append({
-                goalId,
-                revision,
-                at,
-                kind: 'queue',
-                queue: payload,
-                reason: `目标路由 ${action}：队列条目状态改为 ${status}`
-                    + `（${String(target.quote ?? target.text ?? '')}）`
-                    + (byFallback ? fallbackNote : ''),
-                by: 'model',
-            });
-            return { ok: true, note: '' };
-        } catch (error) {
-            // ★ 队列状态迁移失败**不许让整个路由失败**（路由本身已经记完账了）。
-            //   ★ 这里**不**再 append 账本：catch 抓的很可能就是账本写失败，
-            //     再写一次会递归失败 —— 只把 warn 说全（哪次、什么状态、什么原因）。
-            logger?.warn?.(
-                `[dsh-goal-contract] 队列状态迁移失败（不影响本次路由）: goalId=${goalId} 目标状态=${status} 原因=${error?.message ?? error}`,
-            );
-            return { ok: false, note: '' };
-        }
-    };
-
-    /**
-     * ★★ task-23：**直接销账**的独立入口（不必绕道 goal_route）。
-     *
-     * ★ 为什么要有：销账原本只有 goal_route 一个入口 ——
-     *   模型觉得某件事处理完了、直接干活忘了路由，那条待办就**永远 open**
-     *   （这正是用户报的「旧事重提」的深层原因之一）。
-     *   这里多开一个口：模型能直接把某条待办销成 done / dropped。
-     *
-     * ★★ 为什么**不抽 settleQueueStatus 出来共用**（本单最关键的取舍）：
-     *   settleQueueStatus 的依赖**全在模块级**（queue.js 的纯函数 + deps 里的
-     *   ledger / logger），抽出来技术上不难。但它与本工具的语义有**三处不一样**：
-     *     ① 目标状态：它是**由路由动作推导**的（queueStatusAfterRoute），
-     *        本工具由调用方**直接给** done / dropped；
-     *     ② 匹配不上时：它**必须兜底结账**（全都不像就退回最后一条 open）——
-     *        那正是「关错」的风险；本工具**必须明确失败**并列出当前 open；
-     *     ③ 失败时：它要往账本写一条失败留痕；本工具**账本一条都不许写**。
-     *   合成一个函数就得让其中一边变错 → 所以**各自一份**，
-     *   只共享 queue.js 的**纯函数**（同一套读侧 / 同一套改状态 / 同一个相似度挑选）。
-     *
-     * ★ 账本写法和 goal_route 内部**完全一致**：kind='queue' + 改后的整条条目 +
-     *   reason 里留痕（谁销的 / 为什么）—— 读侧按 id 取最后一条说了算。
-     */
-    const handleSettleQueue = async (args = {}, exec = {}) => {
-        // ★ 与 goal_route 同一个取法（rules.js 的 sessionIdFrom）：
-        //   取不到会话 id 就**明确失败**（绝不猜一个 id 写进别人的账本）。
-        const goalId = sessionIdFrom(exec);
-        if (!goalId) {
-            return failure(goalId, '取不到会话 id —— 不许把销账写进别人的账本，本次没有写入账本。');
-        }
-        const unknown = Object.keys(args ?? {})
-            .filter((key) => !QUEUE_SETTLE_ALLOWED_KEYS.includes(key));
-        if (unknown.length > 0) {
-            return failure(
-                goalId,
-                `goal_note 不接受这些字段：${unknown.join('、')}`
-                + `（只接受 ${QUEUE_SETTLE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
-            );
-        }
-        const wantedId = String(args?.id ?? '').trim();
-        const wantedText = String(args?.text ?? '').trim();
-        const status = String(args?.status ?? '').trim();
-        const reason = String(args?.reason ?? '').trim();
-        if (!QUEUE_SETTLE_STATUSES.includes(status)) {
-            return failure(
-                goalId,
-                `note 的 status 只许是 ${QUEUE_SETTLE_STATUSES.join(' / ')}`
-                + `（收到「${status}」）—— 本次没有写入账本。`,
-            );
-        }
-        if (reason === '') {
-            return failure(
-                goalId,
-                'note 必须写 reason（为什么销这一条）—— 没有理由的销账说不清，'
-                + '本次没有写入账本。',
-            );
-        }
-        if (wantedId === '' && wantedText === '') {
-            return failure(
-                goalId,
-                'note 要销哪条？给 id（精确指定）或 text（按文字挑最像的一条）'
-                + '—— 本次没有写入账本。',
-            );
-        }
-        try {
-            const history = await ledger.history(goalId, 500);
-            const allEntries = reduceAllQueueEntries(history);
-            const openEntries = reduceQueueEntries(history);
-            // 当前还开着哪些（挑不中时要能据此改口 / 改用 id 精确指定）。
-            // ★★ task-12：每项多带两个字段 ——
-            //   id：失败信息里**点名**它（模型照抄 id 再销一次就能销掉）；
-            //   length：条目全文的字数 —— 文字被截断时告诉调用方「这条一共多少字」，
-            //     免得它把截断后的残句当成整条去改口。
-            const openList = openEntries.map((entry) => {
-                const full = String(entry?.quote || entry?.text || '');
-                return {
-                    id: String(entry?.id ?? ''),
-                    text: full.slice(0, 30),
-                    length: full.length,
-                };
-            });
-            let target = null;
-            let matchedBy = 'id';
-            let similarity = null;
-            if (wantedId !== '') {
-                // ① 按 id 精确找（在**全部**条目里找 —— noted 的条目也能被销成 dropped）。
-                //   ★ 找不到就**明确失败**：绝不退回「按文字猜一条」——
-                //     调用方点名要销哪条，销错一条比不销更糟。
-                target = allEntries.find((entry) => String(entry?.id ?? '') === wantedId) ?? null;
-                if (!target) {
-                    return failure(
-                        goalId,
-                        `队列里没有 id=${wantedId} 的条目 —— 本次没有写入账本。`
-                        + `当前有 ${openEntries.length} 条未完结：`
-                        + (
-                            openList.length === 0
-                                ? '（没有）'
-                                : openList.map((one) => `〔${one.id}〕「${one.text}${one.text.length < one.length ? `…（共 ${one.length} 字）` : ''}」`).join('、')
-                        ),
-                        { openCount: openEntries.length, open: openList },
-                    );
-                }
-            } else {
-                // ② 按文字挑最像的一条（task-22 的**同一个**函数 → 口径完全一致）。
-                //   ★ 挑不中（相似度低于 `SIMILARITY_MIN`）→ **明确失败**，不许退回「最后一条 open」：
-                //     兜底结账是 goal_route 的口径（那里宁可不结账也不让队列永远 open）；
-                //     本工具是「人/模型点名销一条」—— 猜错一条就是销错一条。
-                //   ★ task-4：失败信息里要带上**阈值**，让调用方知道差多少、
-                //     也能自己判断是「改口」还是「按 id 精确指定」。
-                matchedBy = 'text';
-                // ★★ task-12：**前缀直接命中**（排在相似度分数**之前**）。
-                //   为什么要有：调用方给的常常是条目原文的**前几十字**（模型照抄时
-                //   自己截了一段），而 textSimilarity 是 Dice 系数 —— 条目 130 字、
-                //   只给 30 字时分数被长尾稀释到阈值以下 → **明明是同一条却挑不中**，
-                //   模型只好反复改口（改到最后常常销错一条）。
-                //   ★ 前缀命中比「像」**更严**：不是相似，是「开头就是它」。
-                //   ★ 长度门槛（去空白后 ≥ 10 字）：太短的前缀（「修一下」这种）是
-                //     公共词，拿它开头匹配会乱销账 —— 宁可挑不中，不乱销。
-                const prefixNeedle = String(wantedText ?? '').replace(/\s+/gu, '');
-                const prefixHit = prefixNeedle.length >= 10
-                    ? openEntries.find((entry) => {
-                        const one = String(entry?.text ?? '');
-                        if (one === '') return false;
-                        if (one.startsWith(wantedText)) return true;
-                        // ★ 与 textSimilarity 同一口径（它也去空白再比）：空白差异不算差异。
-                        return one.replace(/\s+/gu, '').startsWith(prefixNeedle);
-                    })
-                    : null;
-                // ★ 前缀不命中时**原分数路径原样保留**（同一个 pickMostSimilarQueueEntry、
-                //   同一个阈值、同一套失败文案）。
-                const picked = prefixHit
-                    ? { entry: prefixHit, score: 1 }
-                    : pickMostSimilarQueueEntry(openEntries, [wantedText]);
-                if (prefixHit) {
-                    matchedBy = 'text-prefix';
-                }
-                if (!picked) {
-                    return failure(
-                        goalId,
-                        `没有找到跟「${wantedText}」像的未完结条目`
-                        + `（相似度阈值 ${SIMILARITY_MIN}：低于它的都不算「像」）—— 本次没有写入账本。`
-                        + `当前有 ${openEntries.length} 条未完结：`
-                        + (
-                            openList.length === 0
-                                ? '（没有）'
-                                : openList.map((one) => `〔${one.id}〕「${one.text}${one.text.length < one.length ? `…（共 ${one.length} 字）` : ''}」`).join('、')
-                        )
-                        + '。改口再试，或改用 id 精确指定。',
-                        { openCount: openEntries.length, open: openList, minScore: SIMILARITY_MIN },
-                    );
-                }
-                target = picked.entry;
-                similarity = picked.score;
-            }
-            const targetId = String(target?.id ?? '');
-            const targetText = String(target?.quote || target?.text || '');
-            // ③ 已经是这个状态了 → 什么都不用改（不是失败，也不写账本）。
-            if (String(target?.status ?? '') === status) {
-                return {
-                    ok: true,
-                    status: 'ok',
-                    goalId,
-                    kind: 'queue',
-                    settledId: targetId,
-                    settledStatus: status,
-                    settledText: targetText,
-                    changed: false,
-                    matchedBy,
-                    ...(similarity === null ? {} : { similarity }),
-                    openCount: openEntries.length,
-                    open: openList,
-                    message: `队列条目「${targetText}」已经是 ${status} 了，不用再销 —— 本次没有写入账本。`,
-                };
-            }
-            // ④ 改状态 + 留痕（与 goal_route 内部**同一种写法**：append-only，再写一条同 id 的）。
-            const updated = updateQueueEntry(allEntries, targetId, { status });
-            const payload = updated.find((entry) => String(entry?.id ?? '') === targetId);
-            if (!payload) {
-                return failure(
-                    goalId,
-                    '找到条目但改不出新状态（updateQueueEntry 没给出改后的条目）—— 本次没有写入账本。',
-                );
-            }
-            const at = now();
-            const revision = await ledger.currentRevision(goalId);
-            await ledger.append({
-                goalId,
-                revision,
-                at,
-                kind: 'queue',
-                queue: payload,
-                reason: `直接销账：队列条目状态改为 ${status}（${targetText}）—— ${reason}`,
-                by: 'model',
-            });
-            const stillOpen = reduceQueueEntries(await ledger.history(goalId, 500));
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                kind: 'queue',
-                revision,
-                settledId: targetId,
-                settledStatus: status,
-                settledText: targetText,
-                changed: true,
-                matchedBy,
-                ...(similarity === null ? {} : { similarity }),
-                openCount: stillOpen.length,
-                open: stillOpen.map((entry) => ({
-                    id: String(entry?.id ?? ''),
-                    text: String(entry?.quote || entry?.text || '').slice(0, 30),
-                })),
-                message: `队列条目「${targetText}」已销为 ${status}。`
-                    + `这个会话还剩 ${stillOpen.length} 条未完结。`,
-            };
-        } catch (error) {
-            // ★ 失败不许写账本（写账本本身就是失败的原因之一，再写一次会递归失败）。
-            logger?.warn?.(
-                `[dsh-goal-contract] 直接销账失败（不影响其它工具）: goalId=${goalId} 原因=${error?.message ?? error}`,
-            );
-            return failure(
-                goalId,
-                `直接销账失败：${error?.message ?? error} —— 本次没有写入账本。`,
-            );
-        }
-    };
-
     /**
      * ★★★ v5（0.5.0）/ P3-1：**ask** 的执行体（挂起问题 / 作废已挂起的问题）。
      *
@@ -13220,16 +11635,33 @@ downgradeApproved = null,
             //   ★ 写失败**绝不影响这一轮**（catch 掉，只 warn）。
             if (typeof appendPendingSettle === 'function') {
                 const settleSessionId = sessionIdFrom(exec);
+                // ★★★ t147（t145 审查 F9）：**落账失败不许当成功**。
+                //   作废一条待答问题只有一条路：写一条结算记录（`mergePendingSettles` 靠它才认）。
+                //   以前写失败只 warn，照样回 `{status:'voided'}` ⇒ 界面看着「作废了」、
+                //   实际那条还挂着（下一次召回 / 面板都还会出现）—— 那是**假成功**。
+                //   ★ 只认 `true`（写入器的唯一成功值）：返回 false / undefined / 抛错都算没写成。
+                const failed = [];
                 for (const one of voidCallIds) {
                     try {
-                        appendPendingSettle(settleSessionId, one, 'voided', null);
+                        const written = appendPendingSettle(settleSessionId, one, 'voided', null);
+                        if (written !== true) failed.push(`${one}（写入器返回 ${String(written)}）`);
                     } catch (error) {
-                        logger?.warn?.(
-                            `[dsh-goal-contract] 待答问题作废结算写不进去（不影响这一轮）: ${one} — ${error?.message ?? error}`,
-                        );
+                        failed.push(`${one}（${error?.message ?? error}）`);
                     }
                 }
+                if (failed.length > 0) {
+                    return {
+                        status: 'rejected',
+                        // ★ 仍然原样回显这次要作废的 id（调用方要能知道「是哪几条没落账」）。
+                        callIds: voidCallIds,
+                        error: `作废**没有落账**（没写结算记录就不算作废）：${failed.join('；')}。`
+                            + '这些仍会留在待答清单里（面板 / 召回还会出现）。'
+                            + '别对用户说「已作废」；先确认状态目录可写，再重试。',
+                    };
+                }
             }
+            // ★ 没注入写入器 = 这条通道不存在（单元夹具的最小形状）；生产路径 index.js 一定会注入。
+            //   ★ 不在这里 fail-closed：那不是「落账失败」，而是「没有落账通道」（另一条闸的事）。
             return { status: 'voided', callIds: voidCallIds };
         }
         if (!Array.isArray(questions) || questions.length === 0) {
@@ -13294,9 +11726,9 @@ downgradeApproved = null,
                 //   goal_lifecycle 的 description 有 700 码点硬预算（test/lane-execdoc-write.test.mjs），
                 //   这里已经正好 700，塞进去就会把另一个守卫顶爆（那才是真的目标外改动）。
                 + '③ **complete** —— 收尾：reason 必填（≥8 字）；有未结 note 或验收没判完会被拒（会说明差什么）。'
-                + '④ **status** —— 查目标到哪一步：契约、方案版本、进度、open note、偏差、最近变更。'
-                + '★ **改范围 / 验收**：先 goal_lifecycle(action:"amend")；要用户批准就用 goal_ask(action:"ask") '
-                + '问用户，拿到回答填进 approvedBy 再来。'
+                + '④ **status** —— 查进度：契约、方案版本、进度、open note、偏差、最近变更。'
+                + '★ **改范围 / 验收**：先 amend；要批准就用 goal_ask(action:"ask") 问用户，'
+                + '**回答之后**重试（自填 approvedBy 不算）。'
                 // ★★★ v5（0.5.0）/ P3-1：**「改现有目标 vs 另起一件事」这条判据不许丢** ——
                 //   老 goal_contract 的 description 里就有它；4 工具 13 动作之后路由动作下线了，
                 //   但**判据还在**（模型仍要决定：这次是改这个目标，还是另一件事）。
@@ -13335,7 +11767,7 @@ downgradeApproved = null,
             // ★★★ v5（0.5.0）/ P3-1：**milestone** —— 里程碑/验收条目那四件事（施工总纲 §4.3）。
             name: 'goal_milestone',
             description: '★ 里程碑与验收条目，四件事一个入口（用 action 选做哪一件）。'
-                + '① **add** —— 新增一条里程碑（= 新增一条验收承诺）：title 必填；带验收条目就要用户批准。'
+                + '① **add** —— 新增一条里程碑（= 新增一条验收承诺）：title 必填；**任何 add 都要用户批准**（带不带验收条目都一样）。'
                 + '② **accept** —— 判一条验收条目：milestoneId + acceptanceId；'
                 + '**这条验收条目声明了判据（checks / judge）时，宿主按声明时冻结的那一份判**（不用再交证据）；'
                 + '只有没声明判据的老条目才需要 evidence（一条宿主能自己核对的断言）。'
@@ -13758,10 +12190,6 @@ export function registerGoalTools(ctx, {
     //   真机上 `downgradeApproved` 恒为 null → 降级闸永远拒绝，用户说了「可以降」也过不去。
     //   t69 起由「接线守卫」用例遍历比对，断一个名字就红。
     downgradeApproved = null,
-    // ★★ 目标路由闸的会话态（由 index.js 注入）。
-    //   ★ 与 t69 同一个坑：**中间层不转手，单测全绿、真机永远拿不到**（闸会一直拦、
-    //   goal_route 看不到待处理路由）。所以这里必须转手，接线守卫会遍历键名比对。
-    routeState = null,
     // ★★★ T125：**待答结算记录的写入器**（由 index.js 注入）。
     //   ★ 与上面那些依赖同一个坑：**中间层不转手 ⇒ 真机永远拿不到** ⇒ 作废不落账。
     //     所以这里必须转手（接线守卫会遍历键名比对）。
@@ -13789,8 +12217,6 @@ export function registerGoalTools(ctx, {
         ...(typeof sessionWorkspace === 'function' ? { sessionWorkspace } : {}),
         // ★★★ t69：这一行是「接线守卫」钉住的那一手 —— 中间层必须转发，否则真机拿不到。
         ...(typeof downgradeApproved === 'function' ? { downgradeApproved } : {}),
-        // ★★ 目标路由闸：同样必须转发（否则 goal_route 永远看不到待处理路由）。
-        ...(routeState && typeof routeState === 'object' ? { routeState } : {}),
         // ★★★ T125：待答结算写入器 —— 同样必须转发（否则真机作废不落账）。
         ...(typeof appendPendingSettle === 'function' ? { appendPendingSettle } : {}),
         // ★★★ t133：问句记录器 —— 同样必须转发（否则真机凭据里只有占位字）。

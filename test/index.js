@@ -80,8 +80,9 @@ import './debts-anomaly-split.test.mjs';
 //   放行 anomaly + 白名单过滤仍在 + 「还有 N 条没清」不计入异常提醒 —— 3 条行为级用例。
 import './debts-anomaly-filter.test.mjs';
 import './board.test.mjs';
-// ★★ t62 看板闸改「隐式占用」：写文件自动登记占用（一律放行，只提示）—— 5 条行为级用例。
-import './lane-board-implicit.test.mjs';
+// ★★★ t150：占用看板整套已删除（用户 2026-12-11 明确要求）——
+//   原来这里导入的 `lane-board-implicit.test.mjs` 测的就是「写文件时自动登记占用 + 只提示不拦」
+//   那套行为；机制连名字一起删了，用例文件也一起删（**测的是已删除机制，无法保留**）。
 import './tabs.test.mjs';
 import './closed.test.mjs';
 import './tool-failed.test.mjs';

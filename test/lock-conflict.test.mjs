@@ -15,12 +15,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { resetBoardClaims } from '../src/tools.js';
-
-// ★★ t60：登记表跨文件共享 → 每例前后清空，避免「单文件绿、全量红」。
-test.beforeEach(() => { resetBoardClaims(); });
-test.afterEach(() => { resetBoardClaims(); });
-
 import { apply } from '../src/index.js';
 import { LOCKS_ROUTE_PATH, buildLocksPayload, readLocksPayload, setLocksReader } from '../src/state-route.js';
 
@@ -447,25 +441,6 @@ test('★★★ t54 通知注入：任务终结释放后，排队方的简报通
     }
 });
 
-// ★★ t61：登记表（看板）与写锁是**两套账**，清一边不许连坐另一边。
-import { hasBoardClaim, registerBoardClaim } from '../src/tools.js';
-
-test('★★ t61 登记表与写锁互不连坐：清登记表不动锁，清锁不动登记', async () => {
-    const store = createLockStore();
-    const now = Date.now();
-    const hold = acquireWriteLock(store, {
-        repoRoot: ROOT_A,
-        sessionId: 'sess-t61-lock',
-        taskId: 'task-t61',
-        filePath: path.join(ROOT_A, 'a.js'),
-        now,
-    });
-    assert.equal(hold.ok, true, '先拿到锁');
-    registerBoardClaim('sess-t61-lock', ROOT_A, ['a.js'], now);
-    assert.equal(hasBoardClaim('sess-t61-lock'), true, '登记表里有它');
-    // ★ 清登记表：锁必须还在（父子会话归一化只在看板闸里做，不许顺手把锁也清了）。
-    resetBoardClaims();
-    assert.equal(hasBoardClaim('sess-t61-lock'), false, '登记表被清空');
-    assert.equal(typeof lockStatus(store), 'object', '锁账本仍然可读（清登记表没动它）');
-    releaseHold(store, hold.hold, 'test-cleanup');
-});
+// ★★★ t150：这里原来还有一条「登记表（看板）与写锁是两套账、清一边不许连坐另一边」的用例 ——
+//   它测的是**已删除机制**（占用登记表的清空入口），**无法保留**：表连同那几个导出函数一起删了。
+//   写锁自身「清锁不影响别的会话」那一条仍在上面那些用例里（本文件主体未动）。

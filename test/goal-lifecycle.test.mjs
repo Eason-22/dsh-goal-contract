@@ -28,8 +28,7 @@ import {
     buildGoalToolDefinitions,
     GOAL_TOOL_NAMES,
     GOAL_TOOL_NAMES_VISIBLE,
-    GOAL_LIFECYCLE_ACTIONS,
-    GOAL_LIFECYCLE_ACTION_KEYS,
+
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { READONLY_TOOL_NAMES, shouldSyncChangelog } from '../src/index.js';
@@ -100,28 +99,16 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
         true,
         '顶层放开：declare 与 complete 两条路返回字段不同（严格 schema 会让另外一条路当场报废）',
     );
-    // ★ 每个动作各自认哪些字段：白名单互不重叠。
-    assert.deepEqual([...GOAL_LIFECYCLE_ACTIONS], ['declare', 'complete', 'abandon'], '三个动作');
-    assert.deepEqual(
-        [...(GOAL_LIFECYCLE_ACTION_KEYS?.declare ?? [])],
-        [
-            'objective', 'allow', 'deny', 'acceptance',
-            // ★ v5（0.5.0）/ P1-1：canonical 新形状（顶层 milestones）+ 执行方案（plan）。
-            'milestones', 'plan',
-            'confirmReplace', 'plainReason', 'execDoc',
-        ],
-        'declare 这一路认 declare 老工具的字段 + v5 的 milestones/plan',
-    );
-    assert.deepEqual(
-        [...(GOAL_LIFECYCLE_ACTION_KEYS?.complete ?? [])],
-        ['reason', 'summary', 'force'],
-        'complete 这一路认 complete 老工具的字段 + v5 的紧急出口 force',
-    );
-    assert.deepEqual(
-        [...(GOAL_LIFECYCLE_ACTION_KEYS?.abandon ?? [])],
-        ['reason', 'summary'],
-        '★ abandon 不认 force（放弃目标不需要「强行」；note 闸也只挡 complete）',
-    );
+    // ★★★ t148：旧 `goal_lifecycle` 的「三个动作」清单常量随旧工具按 §16 删了 ——
+    //   那条「三个动作」的断言跟着删（现行对外是 `goal_lifecycle(declare/amend/complete/status)`，
+    //   动作枚举由 `GOAL_ACTIONS` 钉着）。
+    // ★★★ t150（2026-12-11 用户明确要求「这三个都删掉」）：这里原来还有三条
+    //   「declare / complete / abandon 各认哪些字段」的断言，**一起删掉** ——
+    //   它们测的是 `src/tools.js` 里**另一张按动作列的字段白名单表**
+    //   （与 `GOAL_ACTION_KEYS` 信息重复，本轮连名字一起删）
+    //   ⇒ **测的是已删除机制，无法保留**。
+    //   ★ 字段白名单的**真实行为**仍被本文件的 `declare` / `complete` 行为级用例
+    //     与工具参数表（多余字段一律拒收）钉着，覆盖面没丢。
     // ★ 对外可见名单：真机只暴露 goal_lifecycle，老两个不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_lifecycle'), '对外名单里必须有 goal_lifecycle');
     assert.equal(GOAL_TOOL_NAMES_VISIBLE.length, 4, '★ 对外可见名单必须是 4 个（goal / milestone / note / ask）');

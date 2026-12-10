@@ -32,7 +32,7 @@ import {
     GOAL_TOOL_NAMES,
     GOAL_TOOL_NAMES_VISIBLE,
     GOAL_ACTIONS,
-    GOAL_CONTRACT_ACTION_KEYS,
+    AMEND_ALLOWED_KEYS,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { READONLY_TOOL_NAMES, shouldSyncChangelog } from '../src/index.js';
@@ -47,28 +47,16 @@ import {
 const SESSION = 's-gc-1';
 const EXEC = { agent: { session: { id: SESSION } } };
 
-/** 一份待处理路由（路由闸 arm 之后的样子）。 */
-const ROUTE_STATE = Object.freeze({
-    pending: () => ({
-        quote: '跑通测试',
-        hint: '那条又坏了',
-        near: '跑通测试',
-        conf: 0.9,
-        userText: '跑通测试',
-    }),
-    settled: () => null,
-    resolve: () => {},
-});
-
 /** 一份全新的内存账本 + 它的工具定义（不碰磁盘、不起 DSH）。 */
-function freshDefs({ withRoute = false } = {}) {
+function freshDefs() {
     const ledger = createLedger(memoryLedgerPort());
+    // ★★★ t148：这里原来会按需注入一份「旧路由闸的会话态」（withRoute）——
+    //   旧工具按 §16 删除后工具层不再有这个参数，注入一份也是死接线 ⇒ 删掉。
     const defs = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger,
         now: () => 0,
         logger: { warn() {}, info() {}, error() {}, log() {} },
-        ...(withRoute ? { routeState: ROUTE_STATE } : {}),
     });
     return { ledger, defs };
 }
@@ -84,8 +72,8 @@ function toolOf(defs, name) {
  * 一份**已声明契约、且那条验收已结案**的账本。
  * （replace / reopen 这两个动作要求「旧验收已结案」才放行 —— 这里先把它勾掉。）
  */
-async function declaredDefs({ withRoute = false } = {}) {
-    const { ledger, defs } = freshDefs({ withRoute });
+async function declaredDefs() {
+    const { ledger, defs } = freshDefs();
     await ledger.append({
         goalId: SESSION,
         revision: 1,
@@ -161,10 +149,10 @@ test('goal_contract：每一路认哪些字段 = 老工具各自的白名单（a
     assert.deepEqual(
         [...GOAL_ACTIONS],
         ['declare', 'amend', 'complete', 'status'],
-        '七个动作',
+        'goal 的四个动作（t148：旧 goal_contract 的七个动作随旧工具删了，见下）',
     );
     assert.deepEqual(
-        [...(GOAL_CONTRACT_ACTION_KEYS?.amend ?? [])],
+        [...AMEND_ALLOWED_KEYS],
         [
             'reason', 'objective', 'allow', 'deny', 'acceptance',
             // ★ v5（0.5.0）/ P1-1：canonical 新形状 + 执行方案 + 用户批准标记。
@@ -173,22 +161,13 @@ test('goal_contract：每一路认哪些字段 = 老工具各自的白名单（a
         ],
         'amend 这一路认 goal_amend 老工具的字段 + v5 的 milestones/plan/planPatch/approvedBy',
     );
-    assert.deepEqual(
-        [...(GOAL_CONTRACT_ACTION_KEYS?.append ?? [])],
-        ['action', 'reason', 'appendText', 'replaceText', 'reopenText', 'addText'],
-        '路由这一路认 goal_route 老工具的字段（action 原样传下去）',
-    );
-    // ★ 六条路由动作共用同一份字段表。
-    for (const action of ['append', 'queue', 'skip', 'replace', 'reopen', 'add']) {
-        assert.deepEqual(
-            [...(GOAL_CONTRACT_ACTION_KEYS?.[action] ?? [])],
-            [...(GOAL_CONTRACT_ACTION_KEYS?.append ?? [])],
-            `${action} 这一路与 append 同一份字段表`,
-        );
-    }
-    // ★ amend 那一路**没有** action（老 handler 认不得它，带过去会被拒）。
+    // ★★★ t148：**路由六路（append / queue / skip / replace / reopen / add）的字段表**
+    //   随旧 `goal_contract` 工具按 §16 一起删了（连名字一起删）—— 那六条断言测的机制
+    //   已经不存在（`test/route-retired.test.mjs` 钉着「调它们必须明确失败」）。
+    //   ⇒ 这里只保留还活着的 amend 那一路：
+    // ★ amend 那一路**没有** action（分派时会被摘掉）。
     assert.ok(
-        !(GOAL_CONTRACT_ACTION_KEYS?.amend ?? []).includes('action'),
+        !AMEND_ALLOWED_KEYS.includes('action'),
         '★ amend 这一路的字段表里没有 action（分派时会被摘掉）',
     );
 });

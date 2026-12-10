@@ -1003,15 +1003,14 @@ test('★★ 目标路由闸：三个动作与账本 kind 白名单必须同步�
     }
 });
 
-test('★★ 目标路由闸接线守卫：routeState 必须**层层转发**（中间层漏转发 = 真机永远拿不到）', async () => {
-    const src = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'tools.js'), 'utf8');
-    const registerStart = src.indexOf('export function registerGoalTools');
-    const defsStart = src.indexOf('export function buildGoalToolDefinitions');
-    const registerBody = src.slice(registerStart, defsStart > registerStart ? defsStart : src.length);
-    assert.match(registerBody, /routeState/, '★ registerGoalTools 必须把 routeState 转发给 buildGoalToolDefinitions');
-    const defsBody = src.slice(defsStart);
-    assert.match(defsBody, /routeState/, '★ buildGoalToolDefinitions 必须接住 routeState');
-});
+// ★★★ t148（§16「删掉机制，连名字一起删」）：这里原来有一条**接线守卫**
+//   「旧路由闸的会话态必须层层转发（registerGoalTools → buildGoalToolDefinitions）」——
+//   它测的是**旧 `goal_route` 的那份注入**，而旧工具整套已按 §16 删除
+//   （连那个注入名一起删了：工具层不再有任何调用方）。
+//   ⇒ 这条守卫跟着删；**不是放松**：同文件下面「4 个新工具必须真的被构造出来」
+//   与 `test/tool-registry.test.mjs` 的注册层守卫仍逐条钉着现行工具面。
+// ★ 什么条件下该加回来：将来若再引入「由 index.js 注入给工具层的会话态」，
+//   就按**当时的新名字**重写这条守卫（不是恢复旧名字）。
 
 test('★★ 目标路由闸 goal_route 的参数 schema 必须严格（动作 + 理由 + 各动作的正文）', () => {
     const defs = buildGoalToolDefinitions({
@@ -2069,14 +2068,15 @@ test('★★ ③ 诊断文件真的生成：arm / superseded / settle 各写一�
     }
 });
 
-test('★★ ② v5：归位出口**不读路由状态** —— 中间层没注入 routeState 也照样能落地（不是「接线断了」）', async () => {
+test('★★ ② v5：归位出口**不读路由状态** —— 中间层没注入那份会话态也照样能落地（不是「接线断了」）', async () => {
     // ★★ v5（0.5.0）/ P3-1 的口径变化（队长裁决，t14 R3）：
     //   老 `goal_route` 那个「出口」会读**待处理路由的会话态** ⇒ 中间层没转发时它要说
     //   「出口没接上（接线断了）」。
     //   4 工具 13 动作之后，**归位出口不再读路由状态**：
     //     append/replace → goal(amend)｜queue/skip → note(add)｜add → milestone(add)
     //   ⇒ 「接线断了」这一类故障在出口上**不存在了**（它也没法再拿它当借口）。
-    //   这里钉住的就是这条新契约：**没注入 routeState 也必须能落地**。
+    //   ★ t148：那份会话态的注入名已随旧工具一起删掉（工具层不再有这个参数）。
+    //   这里钉住的就是这条新契约：**没有那份注入也必须能落地**。
     const appended = [];
     const defs = buildGoalToolDefinitions({
         ledger: {
@@ -2091,7 +2091,8 @@ test('★★ ② v5：归位出口**不读路由状态** —— 中间层没注�
             notes: async () => [],
             listNotes: async () => [],
         },
-        // ★ 刻意**不注入 routeState**（模拟「中间层漏转发」那类接线断）。
+        // ★ 刻意不注入那份「待处理路由的会话态」（模拟「中间层漏转发」那类接线断）。
+        //   ★ t148：该注入名已随旧工具删除 —— 这里连传都不传，行为必须一样。
     });
     const note = defs.find((one) => one.name === 'goal_note');
     assert.ok(note, '★ 必须有 note');
@@ -2099,7 +2100,7 @@ test('★★ ② v5：归位出口**不读路由状态** —— 中间层没注�
         { agent: { session: { id: 'session-route-gate-0001' } } },
     );
     // ★ 出口不读路由状态 ⇒ 照样落地（这是**特性**，不是故障）。
-    assert.equal(out.ok, true, `★ 归位出口不读路由状态 ⇒ 没注入 routeState 也必须能落地（实际：${String(out?.message ?? '')}）`);
+    assert.equal(out.ok, true, `★ 归位出口不读路由状态 ⇒ 没有那份注入也必须能落地（实际：${String(out?.message ?? '')}）`);
     assert.doesNotMatch(String(out.message ?? ''), /出口没接上/u, '★ 不许再说「出口没接上」（v5 的出口不读路由状态）');
 
     // ★ 但**这一路不认的字段**仍然要明确失败、且说清没写账本（不许把「字段写错」说成路由问题）。

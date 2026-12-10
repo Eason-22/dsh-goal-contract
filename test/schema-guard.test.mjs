@@ -63,7 +63,10 @@ const INTERNAL_NAMES = [
     'ACCEPTANCE_SCHEMA',
     'DEBT_ITEM_REQUIRED',
     'ANOMALY_ITEM_REQUIRED',
-    'BOARD_CLAIM_OUTPUT',
+    // ★★★ t149：这里原来还列着一个**已下线工具**（老 goal_claim 那族）的输出契约常量 ——
+    //   本单把它连同常量本体一起删了（§16：删机制要连名字一起删；名单里留着死名字
+    //   等于让它永远不被删）。★ 只删名单不加删常量、或只删常量不改名单都会红：
+    //   守卫会复制 tools.js 并 import 名单里的每个名字。
     'DEBT_TOOL_OUTPUT',
     'QUEUE_SETTLE_TOOL_OUTPUT',
     'GOAL_TOOL_OUTPUT',
