@@ -2113,6 +2113,186 @@ export const PROMISE_IMPERATIVE_START = /^(?:帮我|帮忙|给我|请你?|请帮
  */
 export const PROMISE_ECHO_LEAD = /^(?:你说|你说过|你说的|按你说的|你提到|你刚才说|你要求|你想|引用你)[「『“"'\s]{0,2}我/u;
 
+// ── ★★★ t144：**叙述 / 已完成的事**不是承诺 ──────────────────────────────────
+//
+// ★ 病根（读真机账本时用户当场指出来）：
+//   助手那一本（`detectPromisesInMessages` 只扫 role==='assistant'）把**自己的叙述**当承诺抓走：
+//     ·「我今天早上检查时」
+//     ·「我前面踩过坑之后改的做法」
+//     ·「今天我们已经修过一批『写完马上读』的用例」
+//   它们都有「我 + 时间词」的外形（撞句式 ①），但**没有任何将来 / 延后信号**，
+//   说的是**已经发生过的事**；而且「我今天早上检查时」是**时间状语从句残片**
+//   （句尾是「时」）—— 那是正则按 60 字硬切出来的半句，根本不是一个完整的句子。
+//
+// ★ 判据（与用户拍板那句话逐字对齐）：
+//   「帧里必须同时有**将来时 / 延后**信号 + **一件还没做的事**；纯叙述 / 已完成的事一律不抓。」
+//   ⇒ 三道新闸，全部**确定性**（纯正则 + 词表，不调模型）：
+//     ① {@link promiseNarrativeReason}     —— 叙述 / 已完成 / 时间状语残片 / 名词化结尾；
+//     ② {@link promiseFragmentReason}      —— 半句（悬空虚词收尾 / 只剩时间状语）；
+//     ③ {@link promiseHasUnfinishedAction} —— 必须真的有「还没做 + 以后做」的成分。
+//   ★ 三条任一不过 ⇒ **连候选都不生成**（不占待确认区、不注入、不入账）。
+//
+// ★ 方向仍然是「宁可漏抓，不要垃圾」（用户 2026-11-06 原话）：
+//   这三条只**收紧**，不放宽任何既有闸；正样本（直说 / 委婉 / 比喻 / 跨句 / 英文）
+//   由 test/note-capture.test.mjs 的语料逐条钉住（负样本一条都不许被抓）。
+
+/**
+ * ★★★ t144：**将来 / 延后**的明确信号（明确指向「回合结束之后」）。
+ *
+ * ★ 为什么不含「今天 / 早上 / 上午 / 晚上」：这些词**既可以是过去也可以是将来** ——
+ *   「我今天早上检查时」是过去，「我今天把清单发你」是将来。
+ *   把它们当将来信号 = 又把「已完成叙述」放回账本（正是这次的 bug）。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_FUTURE_CUES = /明天|后天|下次|下轮|下一轮|下周|下星期|稍后|待会儿|待会|晚点|一会儿|过会儿|等会儿|等一下|回头|改天|以后|之后|将来|未来|晚些|过后|到时候/u;
+
+/** ★★★ t144：英文的将来 / 延后信号（`later` / `tomorrow` / `next week` / `I'll …`…）。 */
+export const PROMISE_EN_FUTURE_CUES = /\b(?:later|tomorrow|soon|next\s+\w+|afterwards?|after\s+that|i'?ll|we'?ll|i\s+will|we\s+will|i'?m\s+going\s+to|we'?re\s+going\s+to|follow\s+up|get\s+back\s+to|come\s+back\s+to|make\s+sure)\b/iu;
+
+/**
+ * ★★★ t144：**明确的过去标记**（+ 完成体「了 / 过」= 已经做完的叙述）。
+ *
+ * ★ 刻意**不含**「今天 / 早上 / 上午 / 晚上」这类时辰词：它们单独出现说明不了是过去还是将来。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_PAST_MARKERS = /(?:已经|已|刚刚|刚才|前面|上次|之前|昨天|前天|早些时候|本来|原先|起初)/u;
+
+/**
+ * ★★★ t144：「了」后面紧跟**将来动作**（「等这版上线了，再…」「…了再/就/然后…」）——
+ * 这种「了」不是完成体，是**条件 / 顺序**，不许被当成「已经做完」。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_COMPLETION_TAIL_EXEMPT = /了[，,]?\s*(?:再|就|然后|接着|之后|随后|才)/u;
+
+/**
+ * ★★★ t144：**悬空收尾**（句子到一半就断了）—— 以虚词 / 介词 / 连词结尾。
+ *
+ * ★ 为什么要有它：「我今天早上检查时」正是以「时」收尾的时间状语残片；
+ *   句式正则按长度硬切出来的半句大多长这样（「…的」「…之后」「…和」）。
+ *   ★ 不把「了」列进来：「我明天把它修了」是完整的将来句（别误杀）。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_DANGLING_TAIL = /(?:的|和|与|或|及|、|在|把|将|对|向|从|于|给|让|被|是|有|时|的时候|时候|之后|之前|以后|然后|因为|所以|但是|并且|而且|如果|要是)$/u;
+
+/**
+ * ★★★ t144：**名词化结尾**（「…改的做法」「…的思路」）—— 是一块**名词**，不是一个动作。
+ *
+ * ★ 与 {@link PROMISE_FRAGMENT_PATTERNS} 第 ⑤ 条（`的事 / 的话 / 的人 / 的东西 / 的问题`）
+ *   同一个口径，这里补的是这次真机账本里实际出现的那几个（做法 / 思路 / 方式 / 写法 …）。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_NOUN_PHRASE_TAIL = /的(?:做法|思路|方式|方法|写法|选择)$/u;
+
+/** ★★★ t144：时间词表（判「是否只剩时间状语」用）。 */
+const PROMISE_TIME_WORDS_ALL = /明天|后天|今天|今晚|今早|早上|上午|中午|下午|晚上|傍晚|下班前|下次|下轮|下一轮|下周|下星期|周末|稍后|一会儿|过会儿|晚点|待会儿|待会|等一下|回头|过几天|改天|找时间|有空|之后|以后|将来|未来|晚些|过后|到时候/gu;
+
+/** ★★★ t144：动作词表（判「删掉时间词之后还剩下一个动作」用）。 */
+const PROMISE_ACTION_WORDS = /说|做|改|补|写|查|看|弄|搞|跑|发|加|删|整理|处理|收尾|确认|回复|答复|给|来|去|办|修|检查|验证|更新|提交|合并|对一下|过一遍/u;
+
+/**
+ * ★★★ t144：这句话是不是**叙述 / 已完成的事 / 半个从句**（是就返回原因，`''` = 不是）。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 原因标签（`''` = 不是叙述，可以继续判）。
+ */
+export function promiseNarrativeReason(sentence) {
+    const text = String(sentence ?? '').trim();
+    if (text === '') return 'empty';
+    // ① 时间状语从句残片：「我今天早上检查时」「跑完测试之后」
+    if (/(?:时|的时候|时候|时侯)$/u.test(text)) return 'time-clause-fragment';
+    // ② 名词化结尾：「我前面踩过坑之后改的做法」
+    if (PROMISE_NOUN_PHRASE_TAIL.test(text)) return 'noun-phrase';
+    // ③ 明确的过去标记 + 完成体：「今天我们已经修过一批『写完马上读』的用例」
+    if (PROMISE_PAST_MARKERS.test(text) && /(?:了|过)/u.test(text)) return 'completed';
+    // ④ 只有完成体、没有任何将来信号：「我早上查了一下日志」
+    //   ★ 「了 + 再/就/然后」是**条件 / 顺序**，不是完成体（「等这版上线了，再…」）。
+    //   ★ 「如果…了…就…」同样是条件句（「如果你确认了我就开始改」）—— 也是将来，不是完成。
+    if (/(?:了|过)/u.test(text)
+        && !PROMISE_FUTURE_CUES.test(text)
+        && !PROMISE_EN_FUTURE_CUES.test(text)
+        && !PROMISE_DEFERRAL_MARKERS.some((word) => text.includes(word))
+        && !PROMISE_COMPLETION_TAIL_EXEMPT.test(text)
+        && !(/(?:如果|要是|若|倘若|万一|一旦)/u.test(text) && /(?:就|再|然后|才)/u.test(text))
+        && !/(?:还没|没有|未|待办|欠着|还欠)/u.test(text)) return 'completed-verb';
+    // ⑤ 进行中的叙述：「我正在改这一段」
+    if (/正在/u.test(text)) return 'ongoing';
+    return '';
+}
+
+/**
+ * ★★★ t144：这句话是不是**半句 / 只剩时间状语**（是就返回原因，`''` = 完整）。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 原因标签（`''` = 句子完整）。
+ */
+export function promiseFragmentReason(sentence) {
+    const text = String(sentence ?? '').trim();
+    if (text === '') return 'empty';
+    // ① 悬空收尾（以虚词 / 介词 / 连词结尾）
+    if (PROMISE_DANGLING_TAIL.test(text)) return 'dangling-tail';
+    // ② 只剩时间状语（把时间词全剥掉之后什么都不剩）
+    const body = text.replace(PROMISE_TIME_WORDS_ALL, '').replace(/[\s\p{P}\p{S}]/gu, '');
+    if (body === '') return 'time-only';
+    // ③ 剥完时间词只剩一个残字、而且不是动作（「我今天早上」这种）
+    if ([...body].length < 2 && !PROMISE_ACTION_WORDS.test(body)) return 'too-short';
+    return '';
+}
+
+/**
+ * ★★★ t144：这句话里有没有「**还没做 + 以后做**」的成分（用户拍板的那个「帧」）。
+ *
+ * ★ 认这几种（任一成立即可，都是**确定性**判据）：
+ *   ① 明确的将来 / 延后信号（明天、回头、以后…；英文 later / tomorrow…）；
+ *   ② 委婉 / 比喻的延迟标记（先放着、回头再说、还欠着呢…）；
+ *   ③ 意图助动词（会 / 要 / 打算 / 计划 / 准备 / 记得 / 待办 / 还欠 / 剩下 / 还没…）；
+ *   ④ 「把 / 将 + 动作」（「我把这条写进合并后的验证清单」—— 有动作对象，是**要去做**的）；
+ *   ⑤ 条件 / 顺序句（「等…了，再…」「如果…就…」）。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {boolean}
+ */
+export function promiseHasUnfinishedAction(sentence) {
+    const text = String(sentence ?? '');
+    if (text === '') return false;
+    if (PROMISE_FUTURE_CUES.test(text)) return true;
+    if (PROMISE_EN_FUTURE_CUES.test(text)) return true;
+    if (PROMISE_DEFERRAL_MARKERS.some((word) => text.includes(word))) return true;
+    if (/(?:会|要|得|打算|计划|准备|应该|需要|必须|记得|别忘|待办|欠着|还欠|剩下|还没|尚未|留待)/u.test(text)) return true;
+    // ★ 立刻 / 马上 / 尽快 —— 也是**还没做**（「等评审意见回来我马上改这一版」）。
+    if (/(?:马上|立刻|立即|赶紧|赶快|尽快)/u.test(text)) return true;
+    // ★ 义务陈述（技术欠账常这么写，t48 样本 7）：「需改指数退避 + 抖动」。
+    if (/需(?:改|补|修|加|做|处理|重试|报|要|拆|合并|验证|优化)/u.test(text)) return true;
+    // ★ 带**接收方**的动作（「给你答复」「发你」「告诉你」）—— 这是「还没交付给对方」的那件事。
+    if (/(?:给|发|告诉|答复|回复|回)[你您]/u.test(text)) return true;
+    if (/[把将][^。；;！!？?\n]{2,}/u.test(text)) return true;
+    if (/等[^。；;！!？?\n]{1,30}(?:了|完|后|之后|回来)[，,]?\s*(?:再|然后|接着|随后)/u.test(text)) return true;
+    if (/(?:如果|要是|若|倘若|万一|一旦)[^。；;！!？?\n]{1,40}(?:就|再|然后|才)/u.test(text)) return true;
+    return false;
+}
+
+/**
+ * ★★★ t144：**这一句该不该算「承诺」的一句话判定**（叙述 / 半句 / 没有未完成动作 ⇒ 不是）。
+ *
+ * ★ 为什么要有这个单一入口：`detectPromises` 的候选收集、六道闸里新增的 G7、
+ *   以及测试里的语料判定必须读**同一份**口径 —— 三处各写一遍就会再漂一次。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 原因标签（`''` = 通过 = 可能是承诺）。
+ */
+export function promiseQualityReason(sentence) {
+    const narrative = promiseNarrativeReason(sentence);
+    if (narrative !== '') return narrative;
+    const fragment = promiseFragmentReason(sentence);
+    if (fragment !== '') return fragment;
+    if (!promiseHasUnfinishedAction(sentence)) return 'no-unfinished-action';
+    return '';
+}
+
 /**
  * 从一段文本里抽「像承诺」的句子。
  *
@@ -2208,6 +2388,12 @@ export function detectPromises(text) {
         // ★★ M6（P1-3）：**四类噪声**一律不算承诺（callId / JSON / 代码块 / 超长）。
         const noiseReason = promiseNoiseReason(sentence);
         if (noiseReason !== '') return false;
+        // ★★★ t144：**叙述 / 已完成 / 半句 / 没有未完成动作** 一律不算承诺。
+        //   真机账本实证（用户当场指出）：「我今天早上检查时」「我前面踩过坑之后改的做法」
+        //   「今天我们已经修过一批『写完马上读』的用例」全被记成了欠账 —— 它们是**助手自己的叙述**。
+        //   ★ 放在这一层（候选收集处）而不是只放闸里：这些句子连**待确认区**都不该进
+        //     （待确认区会变成注入 = 噪音），而且「半句」在源头就该消失。
+        if (promiseQualityReason(sentence) !== '') return false;
         // ★ 去重不能只比「完全相等」：多个句式会抓到**长度不同的同一段话**
         //   （「我明天再问你」vs「明天再问你这件事」），必须按包含关系判重，
         //   否则同一句承诺会被记成两三条欠账。
@@ -2652,6 +2838,12 @@ export function passesPromiseGates(sentence, { context = '', known = [] } = {}) 
         ['G6', () => promiseGateDuplicate(sentence, known)],
         ['G3', () => promiseGateSubject(sentence)],
         ['G4', () => promiseGateTimeAction(sentence)],
+        // ★★★ t144：**G7 = 叙述 / 已完成 / 半句 / 没有未完成动作**。
+        //   ★ 放在**最后**：G1/G6 那些既有的「倒在哪道闸」断言（test/promise-gate.test.mjs）
+        //     一个字都不许受影响 —— 只有前六道都过了，才轮到这道兜底。
+        //   ★ 它与 {@link promiseQualityReason} 同源：候选收集处已经拦过一遍，
+        //     这里兜的是**直接调 passesPromiseGates / judgePromiseCapture** 的入口。
+        ['G7', () => promiseQualityReason(sentence)],
     ];
     const flags = {
         shared: promiseSubjectFlags(sentence).shared,
@@ -4201,7 +4393,10 @@ export function promiseNoiseReport(text) {
                 if (sentence === '' || seen.has(sentence)) continue;
                 seen.add(sentence);
                 candidates += 1;
-                const reason = promiseNoiseReason(sentence);
+                // ★★★ t144：诊断口径必须与**真实捕获**一致 —— 真实捕获在 addCandidate 里
+                //   既查噪声、也查「叙述 / 半句 / 没有未完成动作」；这里少查一类，
+                //   诊断就会把「其实抓不到」的句子算进 kept（真机上误导排查方向）。
+                const reason = promiseNoiseReason(sentence) || promiseQualityReason(sentence);
                 if (reason === '') continue;
                 noise += 1;
                 reasons[reason] = (reasons[reason] ?? 0) + 1;

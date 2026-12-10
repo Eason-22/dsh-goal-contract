@@ -249,3 +249,109 @@ test('★★ t113：16 场景整体准确率 ≥15/16（实测 26/26：8 变体 
     assert.ok(table.length >= 14, '★ 语料至少 14 条（8 变体 + 6 反例）');
 });
 
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t144：**叙述不是承诺**（负样本回归集）+ 片段完整性
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ 病根（读真机账本时用户当场指出）：
+//   助手那一本把**自己的叙述**当承诺抓走了 —— 账本里那一批是
+//   「我今天早上检查时」「我前面踩过坑之后改的做法」「今天我们已经修过一批『写完马上读』的用例」…
+//   它们有「我 + 时间词」的外形（撞句式①），但**没有任何将来 / 延后信号**，
+//   说的是**已经发生过的事**；「我今天早上检查时」还是**时间状语从句残片**（句尾是「时」）——
+//   正则按 60 字硬切出来的半句。
+//
+// ★ 口径（用户拍板那句话）：
+//   「帧里必须同时有**将来时 / 延后**信号 + **一件还没做的事**；纯叙述 / 已完成的事一律不抓。」
+
+/**
+ * 本会话账本里的**叙述性原文**（一条都不许再被抓）。
+ *
+ * ★ 全部来自真机账本（`goal_note.list` / `goal_query(what:"debts")` 里那批欠账的 content），
+ *   一个字都没改写。★ 其中「我把这条写进合并后的验证清单」是**真承诺**（用户认定的），
+ *   所以它**不在**负样本里 —— 单独放在正样本末尾钉住。
+ */
+const T144_NARRATIVES = Object.freeze([
+    '我今天早上检查时',
+    '我前面踩过坑之后改的做法',
+    '今天我们已经修过一批「写完马上读」的用例',
+    '我前面已经把这个漏洞修了',
+    '我早上查了一下日志',
+    '我刚把测试跑了一遍',
+    '我之前试过这个思路',
+    '我上次说的那个坑',
+    '我昨天看过这段代码',
+    '我们刚才讨论过这个方案',
+    '我前面用 grep 查过一遍',
+    '今天上午我已经把这三张表核对完了',
+    '我昨天跑的时候还没这个问题',
+    '我们上一轮改的就是这块',
+    '我刚才检查了一下日志',
+    '我前面试过先跑一遍再改',
+    '今天早上那批用例已经全绿了',
+]);
+
+/** 真承诺（这次改动**不许**把它们一起误杀）。 */
+const T144_REAL_PROMISES = Object.freeze([
+    '明天我把清单发你',
+    '这块先放着，回头再说',
+    '等这版上线了，再把文档收尾',
+    "I'll ship the docs later",
+    '我把这条写进合并后的验证清单',
+    '我等一下再确认',
+    '回头我把这块改了就告诉你',
+]);
+
+test('★★★ t144：本会话 17 条叙述性原文 —— **一条都不许被抓**', () => {
+    assert.ok(T144_NARRATIVES.length >= 17, '★ 负样本至少 17 条（本会话账本里的原文）');
+    for (const text of T144_NARRATIVES) {
+        assert.deepEqual(
+            detectPromises(text),
+            [],
+            `★★ 叙述不是承诺：「${text}」不许产生候选（更不许进待确认区 / 账本）`,
+        );
+        assert.equal(wouldBook(text), false, `★★「${text}」不许入账`);
+    }
+});
+
+test('★★★ t144：真承诺（直说 / 委婉 / 比喻 / 跨句 / 英文）照旧全抓 —— 不许误杀', () => {
+    for (const text of T144_REAL_PROMISES) {
+        const found = detectPromises(text);
+        assert.ok(found.length > 0, `★★ 真承诺不许被这次收紧误杀：「${text}」`);
+    }
+    // ★ 「我把这条写进合并后的验证清单」是真承诺（没有时间词，但有「把 + 动作」= 要去做）。
+    assert.equal(wouldBook('我把这条写进合并后的验证清单'), true, '★ 有动作对象、要去做 ⇒ 仍是承诺');
+});
+
+test('★★★ t144：助手消息层（detectPromisesInMessages）也抓不到叙述 —— 只扫 assistant 那一侧', async () => {
+    const { detectPromisesInMessages } = await import('../src/debts.js');
+    const messages = [
+        { role: 'user', content: '你好' },
+        { role: 'assistant', content: '我今天早上检查时，发现这个坑；我前面踩过坑之后改的做法是不再手写。' },
+        { role: 'assistant', content: '今天我们已经修过一批「写完马上读」的用例。' },
+        { role: 'assistant', content: '明天我把清单发你。' },
+    ];
+    const found = detectPromisesInMessages(messages);
+    assert.deepEqual(found, ['明天我把清单发你'], '★★ 叙述一条都不许进助手那一本；真承诺照旧抓到');
+});
+
+test('★★★ t144：片段完整性 —— 抓出来的正文必须是**完整一句**（不许半句 / 不许只剩时间状语）', async () => {
+    const { promiseFragmentReason, promiseNarrativeReason, promiseQualityReason } = await import('../src/debts.js');
+    for (const text of T144_REAL_PROMISES) {
+        for (const sentence of detectPromises(text)) {
+            // ① 不许悬空虚词收尾（「…的 / …时 / …之后」）
+            assert.equal(promiseFragmentReason(sentence), '', `★ 片段不完整：「${sentence}」（${promiseFragmentReason(sentence)}）`);
+            // ② 不许只剩时间状语
+            assert.doesNotMatch(sentence, /^(?:明天|今天|回头|下次|晚点|之后|以后)[。！？!?]?$/u, `★ 只剩时间状语：「${sentence}」`);
+            // ③ 长度与动作：≥4 字且含「还没做的动作」成分
+            assert.ok([...sentence].length >= 4, `★ 太短、不构成一句：「${sentence}」`);
+            assert.equal(promiseQualityReason(sentence), '', `★ 质量判定应当是 ok：「${sentence}」`);
+        }
+    }
+    // ★ 反证：半句 / 只剩时间状语必须被判出来（这几条是本次真机账本里的残片形态）。
+    assert.equal(promiseFragmentReason('我今天早上检查时'), 'dangling-tail', '以「时」收尾 ⇒ 时间状语残片');
+    // ★ 「…改的做法」是**名词化结尾**（`promiseNarrativeReason` 那一支判它；它不是动作）。
+    assert.equal(promiseNarrativeReason('我前面踩过坑之后改的做法'), 'noun-phrase', '以「的做法」收尾 ⇒ 名词化结尾');
+    assert.notEqual(promiseQualityReason('我前面踩过坑之后改的做法'), '', '★ 总之不许当成承诺');
+    assert.equal(promiseFragmentReason('明天'), 'time-only', '只剩时间词 ⇒ 不是一句');
+});
