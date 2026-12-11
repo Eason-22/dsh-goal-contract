@@ -71,12 +71,23 @@ const CONTRACT_WITHOUT_TRIGGER = {
 /**
  * 改前（HEAD）`goal_status` 对上面那份契约渲染出来的文本，**逐字**抄在这里。
  * 改后 trigger 为空时必须还是这串 —— 一个字都不许多。
+ *
+ * ★★★ t177（2026-12-11）：**有意变更** —— 这一档（**有契约 + 还有待办**）现在多**一行**
+ *   「下一步：按里程碑往下做（0/1）」。
+ *   口径由船长拍板：**`goal_lifecycle(action:"status")` 的渲染一律追加「下一步」**，
+ *   不再只限「正文里没有待办条目时」（那三档是：空会话 / 全做完 / 全豁免）。
+ *   理由：**模型在任何状态下都该看到「下一步做什么」**，而不是只在没事可做时看到；
+ *   有清单时多一行指引不影响理解。
+ *   ★ **本次唯一的期望文本变更就是上面加的这一行**；前四行**逐字未动**，
+ *     断言仍然是**全文逐字相等**（不许改成「只匹配前缀」那种弱断言）。
  */
 const EXPECTED_RENDER_WITHOUT_TRIGGER = [
     '目标：验收条目要能回溯到用户原话',
     '完成度：0/1（0%）',
     '[ ] 1. 第一条验收',
     '    [ ] 第一步',
+    // ★ t177（2026-12-11 有意变更）：多了这一行「下一步」—— 理由见上面的说明。
+    '下一步：按里程碑往下做（0/1）',
 ].join('\n');
 
 test('写侧 normalizeAcceptanceItem：收下 trigger 并去掉首尾空白', () => {
@@ -195,7 +206,8 @@ test('渲染：不写 trigger 时跟改前逐字相同；写了就能看见用�
         const tool = statusTool(fileLedger(file));
         const value = await tool.execute({ action: 'status' }, EXEC);
         const rendered = tool.output.render({}, value);
-        assert.equal(rendered[0].text, EXPECTED_RENDER_WITHOUT_TRIGGER, 'trigger 为空时一个字都不许多');
+        assert.equal(rendered[0].text, EXPECTED_RENDER_WITHOUT_TRIGGER,
+            'trigger 为空时逐字相同（t177 有意变更：多一行「下一步」，其余逐字未动）');
         // ★ 注意：判据是渲染器追加的那个标记「（用户原话：」，不是「用户原话」四个字本身
         //   （fixture 的目标标题里就有「用户原话」这四个字，判据写宽了就永远为真）。
         assert.ok(!rendered[0].text.includes('（用户原话：'), 'trigger 为空时不该出现「（用户原话：…）」');

@@ -2978,7 +2978,7 @@ export const DECLARE_ALLOWED_KEYS = Object.freeze([
  *
  * ★ 与老 goal_complete 的参数**逐项一致**（reason / summary）。
  * ★★ v5（0.5.0）/ P2-1：**`force` 只给 complete**（总纲 §3.4 的紧急出口：
- *   「goal.complete 带 force: true ⇒ 允许带未结 note 收尾」）。
+ *   「goal_lifecycle（action:"complete"）带 force: true ⇒ 允许带未结 note 收尾」）。
  * ★★★ t164（第四轮审查 K13）：**`abandon` 这个动作已经不存在了** ——
  *   0.5.0 的 `goal_lifecycle` 只有 declare / amend / complete / status 四个动作
  *   （用户拍板「严格 13 动作」）；放弃一个目标走 complete + 理由，不再有单独的 abandon。
@@ -3525,7 +3525,7 @@ const NEW_GOAL_PROMPT = '目标全部完成。'
  * 未清欠账（**读侧**）。
  *
  * ★★★ t167（第五轮审查 N8）：**读失败要往上抛，不许在这里吞成「没有欠账」**。
- *   以前这里自己 catch 掉返回 []，调用方（goal.status）于是把「账本读不出来」
+ *   以前这里自己 catch 掉返回 []，调用方（goal_lifecycle（action:"status"））于是把「账本读不出来」
  *   渲染成「没有未清欠账」—— 与收尾闸的 fail-closed 口径相反。
  *   现在：服务不可用（没注入）⇒ [] 是**真实**的「没有这条能力」；读**抛错** ⇒ 原样抛给调用方，
  *   由调用方在回执里如实写「读不到」。
@@ -3740,7 +3740,7 @@ const GOAL_QUERY_OUTPUT = {
             acceptance: { type: 'array', items: { type: 'object' } },
             acceptanceSummary: { type: 'string' },
             entries: { type: 'array', items: { type: 'object' } },
-            // ★★★ v5（0.5.0）/ P3-1：goal.status 的**契约流水**（老 goal_query(what:"history") 归位过来的）。
+            // ★★★ v5（0.5.0）/ P3-1：goal_lifecycle（action:"status"）的**契约流水**（老 goal_query(what:"history") 归位过来的）。
             history: { type: 'array', items: { type: 'object' } },
             waived: { type: 'array', items: { type: 'string' } },
             // ★★★ t29（施工总纲 §15.5）：**正式偏差单**（status 那条路一起摆出来，便于复审）。
@@ -3920,6 +3920,18 @@ const GOAL_QUERY_OUTPUT = {
             }
             const prompt = String(value?.newGoalPrompt ?? '').trim();
             if (prompt !== '') lines.push(prompt);
+            // ★★★ t176（N3）：**nextStep 必须进模型可见文本** ——
+            //   宿主只把 render 的产物交给模型（光有字段模型看不见）⇒ 成功路径算出来的
+            //   nextStep 以前**从不进 render**：空会话只显示「还没有目标契约 / 完成度 0/0」，
+            //   模型根本看不到「先声明契约」；有契约时「按里程碑往下做 / 可以收尾」也一样看不见。
+            // ★★★ t177（2026-12-11 口径拍板）：**无条件追加** ——
+            //   模型在**任何**状态下都该看到「下一步做什么」，不该只在「正文里没有待办条目」
+            //   （空会话 / 全做完 / 全豁免）时才看得到；有清单时多一行指引不影响理解。
+            //   ★ 以前「有契约 + 还有待办」那一档不加，是因为 0.4.0 的逐字基线钉着那一档的渲染；
+            //     口径改了 ⇒ 那条基线用例按「**只加这一行**」更新并在用例里写明是有意变更
+            //     （见 test/acceptance-trigger.test.mjs 的 EXPECTED_RENDER_WITHOUT_TRIGGER）。
+            const nextStepText = String(value?.nextStep ?? '').trim();
+            if (nextStepText !== '') lines.push(nextStepText);
             return [{ type: 'text', text: lines.join('\n') }];
         }
         const message = String(value?.message ?? '').trim();
@@ -5921,7 +5933,7 @@ downgradeApproved = null,
             : [];
         const open = all.filter((one) => String(one?.status ?? 'open') === 'open');
         // ★★★ v5（0.5.0）/ P3-1：**欠账投影也在这里**（总纲 §4.6：goal_query(what:"debts")
-        //   归位到 goal_note.list + goal.status 的 notes）—— 0.4.0 的欠账读侧那几份
+        //   归位到 goal_note(action:"list") + goal_lifecycle(action:"status") 的 notes）—— 0.4.0 的欠账读侧那几份
         //   （debts / coveredByMilestone / anomalies / ledgerHealth）原样带出来，老口径不丢。
         let debtView = {};
         try {
@@ -7403,7 +7415,7 @@ downgradeApproved = null,
         //   不然就是清空目标"）；replace 动作下线后这道闸跟着没了 ——
         //   于是 `goal_lifecycle(action:"amend", objective: "")` 会**把目标文本抹掉**还照样 +1 修订号
         //   （实测：目标变成空串，账本里什么都没留）。
-        //   ⇒ 现在 goal.amend 自己守这条：**给了就许非空**；不给 = 不改目标文本。
+        //   ⇒ 现在 goal_lifecycle（action:"amend"）自己守这条：**给了就许非空**；不给 = 不改目标文本。
         if (args?.objective !== undefined && String(args.objective).trim() === '') {
             return failure(
                 goalId,
@@ -10196,7 +10208,7 @@ downgradeApproved = null,
         const rawLimit = Number(args?.limit);
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50;
         // ★★★ v5（0.5.0）/ P3-1 / N2：**这个键叫 sessionScope，不叫 scope** ——
-        //   `scope` 已经被**生效范围**占住了（{allow, deny, planScope}，见 goal.status / goal_note.list 的 schema）。
+        //   `scope` 已经被**生效范围**占住了（{allow, deny, planScope}，见 goal_lifecycle(action:"status") / goal_note(action:"list") 的 schema）。
         //   同键两义会让宿主按 schema 判 invalid output ⇒ 整只工具报废。
         //   （老 goal_query 的 debts 那条路给的就是这个「会话范围字符串」—— 随老工具下线后改叫 sessionScope。）
         const sessionScope = sessionFilter === '' ? goalId : sessionFilter;
@@ -10513,11 +10525,23 @@ downgradeApproved = null,
                 // ★★★ t172（K3/K5）：读失败一律带 `ledgerHealth='unreadable'`（enum 里已有），
                 //   与 stateReadError / handleDebtsQuery 同一个词。
                 ledgerHealth: 'unreadable',
-                nextStep: '下一步：账本读不出来，先修账本（goal.status 读不出来时别猜进度）',
+                // ★★★ t176（N2）：**工具名必须是真的** —— 0.5.0 只有 4 工具 13 动作，
+                //   「goal + 点号 + 动作」那种写法**根本不是工具名**（真实入口是 goal_lifecycle 的 action:"status"）
+                //   ⇒ 模型照抄就是去调一个不存在的工具（§16「名字教旧做法」）。
+                nextStep: '下一步：账本读不出来，先修账本（goal_lifecycle（action:"status"）读不出来时别猜进度）',
             };
         }
         if (!contract) {
             // 没有契约不是错误：如实说「还没有契约」，计数全 0。
+            // ★★★ t176（N1）：**「没有契约」与「读不出来」两句话都要在** ——
+            //   以前 note 那一册读不出来时，这句被「没有目标契约」盖住了：
+            //   回执里 readDegraded / notesReadable 有值，可 message 只说「还没有目标契约」
+            //   ⇒ 模型看到的是「没有契约、也没有未完结事项」（把「读不到」说成了「没有」）。
+            //   ⇒ 读不到就把告警写进 message（与有契约分支同一口径）。
+            const noteRead = await countOpenNotes();
+            const noteWarning = noteRead.readable
+                ? ''
+                : '（⚠ 未完结事项读不出来，不代表没有未结 note）';
             return {
                 ok: true,
                 scope: { allow: [], deny: [] },
@@ -10527,7 +10551,7 @@ downgradeApproved = null,
                 doneCount: 0,
                 totalCount: 0,
                 progress: 0,
-                message: '这个会话还没有目标契约（账本里没有 declare / amend 记录）。',
+                message: '这个会话还没有目标契约（账本里没有 declare / amend 记录）。' + noteWarning,
                 newGoalPrompt: '',
                 items: [],
                 // ★ v5 / P1-1：形状与有契约时一致（没有方案就是一份空的）。
@@ -10541,13 +10565,10 @@ downgradeApproved = null,
                 // ★★★ v5（0.5.0）/ P3-1：**notesOpen**（未结 note 数）——
                 //   `openNotes` 那个键名已退休（它当年装的是欠账数 ⇒ 同名两义）。
                 //   ★ 没有契约**不代表**没有未完结事项（note 与契约无关）⇒ 这里给真数。
-                ...await (async () => {
-                    const read = await countOpenNotes();
-                    // ★★★ t172（K6）：读不到就把「未完结事项」这一册标成不可读（不许当 0）。
-                    return read.readable
-                        ? { notesOpen: read.count, notesReadable: true }
-                        : { notesOpen: 0, notesReadable: false, readDegraded: true };
-                })(),
+                // ★★★ t172（K6）：读不到就把「未完结事项」这一册标成不可读（不许当 0）。
+                ...(noteRead.readable
+                    ? { notesOpen: noteRead.count, notesReadable: true }
+                    : { notesOpen: 0, notesReadable: false, readDegraded: true }),
                 debtsOpen: 0,
                 count: 0,
                 contract: {},
@@ -10555,7 +10576,8 @@ downgradeApproved = null,
                 history: [],
                 notes: [],
                 recentChanges: [],
-                nextStep: '下一步：先声明目标契约（goal.declare：写清 objective 与里程碑）',
+                // ★★★ t176（N2）：真实入口是 `goal_lifecycle（action:"declare"）`（0.5.0 没有「goal + 点号」那种工具名）。
+                nextStep: '下一步：先声明目标契约（goal_lifecycle（action:"declare"）：写清 objective 与里程碑）',
             };
         }
         let revision = Number(contract?.revision) || 0;
@@ -10778,7 +10800,7 @@ downgradeApproved = null,
         const nextStep = planProgress.total > 0 && planProgress.done >= planProgress.total
             ? (pendingDebts.length > 0
                 ? `目标内容已做满（${planProgress.done}/${planProgress.total}）；还有 ${pendingDebts.length} 条未清欠账要销`
-                : '目标内容已做满，可以收尾（goal.complete）')
+                : '目标内容已做满，可以收尾（goal_lifecycle（action:"complete"））')
             : (plan
                 ? `下一步：按方案往下做（里程碑 ${planProgress.done}/${planProgress.total}）`
                 : `下一步：按里程碑往下做（${doneCount}/${totalCount}）`);
@@ -10808,7 +10830,7 @@ downgradeApproved = null,
             historyEntries = [];
         }
         // ★★★ v5（0.5.0）/ P3-1：**旁注不进流水**（老 goal_query(what:"history") 的口径，
-        //   能力归位到 goal.status 时不能丢）。
+        //   能力归位到 goal_lifecycle（action:"status"）时不能丢）。
         //   brief / ping / phase 都是**旁注**（谁把状态从什么改成了什么）——
         //   它们照旧完整写在账本里，但**不占契约流水的号**：一旦混进来，
         //   模型按编号找条目会找空（`#2 #3 #4` 而眼前没有 `#1`）。
@@ -10902,7 +10924,7 @@ downgradeApproved = null,
             debtsOpen: pendingDebts.length,
             // ★★★ v5（0.5.0）/ P3-1 / t18 M3：**scope（生效范围）读回** ——
             //   0.4.0 的 goal_query(what:'status'/'history') 会回 contract.allow / contract.deny，
-            //   4 工具 13 动作之后没有新家 ⇒ 能力丢了。现在 goal.status 补一个 scope：
+            //   4 工具 13 动作之后没有新家 ⇒ 能力丢了。现在 goal_lifecycle（action:"status"）补一个 scope：
             //   {allow, deny}（**生效范围**，不是 suggestedAllow 那种建议值）；
             //   有执行方案时同时回 plan.scope（方案自己的范围 —— 两者可以不同，各说各的）。
             scope: {
@@ -10918,7 +10940,7 @@ downgradeApproved = null,
             collectors: collectorCoverage(historyEntries),
             // ★★★ v5（0.5.0）/ P3-1：**contract 与 count 也不许丢** ——
             //   老 goal_query(what:"status") 给的就是这两键：contract = 整份契约（allow / deny /
-            //   acceptance 一眼看得见），count = 流水条数。能力归位到 goal.status 时不能少给。
+            //   acceptance 一眼看得见），count = 流水条数。能力归位到 goal_lifecycle（action:"status"）时不能少给。
             //   ★ 没有契约时给 {}（语义等价：消费方全是 `contract?.x` 可选链；null 会被宿主判 invalid output）。
             contract: contract ?? {},
             count: historyFlow.length,
@@ -10937,7 +10959,7 @@ downgradeApproved = null,
                 reason: String(entry?.reason ?? ''),
                 by: String(entry?.by ?? ''),
                 // ★ v5 / P3-1：台账条目带上 revision 与 from/to（老 goal_query(what:"history")
-                //   的 entries 就是这个形状 —— 归位到 goal.status 的 history 字段后不能把它弄丢）。
+                //   的 entries 就是这个形状 —— 归位到 goal_lifecycle（action:"status"）的 history 字段后不能把它弄丢）。
                 revision: Number(entry?.revision) || 0,
                 from: entry?.from ?? null,
                 to: entry?.to ?? null,
@@ -10977,7 +10999,7 @@ downgradeApproved = null,
         if (wantedId !== '' && !owners.some((one) => String(one?.id ?? '') === wantedId)) {
             return failure(goalId, `没有 id 为「${wantedId}」的里程碑（现有：${owners.map((one) => String(one?.id ?? '')).join('、') || '（无）'}）`);
         }
-        // 真实状态 = 账本里的 accept 记录（reduceAcceptanceState 口径，与 goal.status 同源）。
+        // 真实状态 = 账本里的 accept 记录（reduceAcceptanceState 口径，与 goal_lifecycle（action:"status"）同源）。
         // ★★★ t167（第五轮审查 N8）：**读失败不许静默按 0** ——
         //   以前 catch 里把 state 置 null，于是「账本读不出来」被渲染成「真做完 0/1」：
         //   用户/模型会以为**真的**一条都没做。与收尾闸同口径 **fail-closed**：
@@ -11100,7 +11122,22 @@ downgradeApproved = null,
             }
         }
         const total = list.reduce((sum, one) => sum + Math.max(one.acceptance.length, 1), 0);
-        const doneCount = list.reduce((sum, one) => sum + one.acceptance.filter((x) => x.done === true).length, 0);
+        // ★★★ t176（K1R）：**一把尺** —— 「已处理」= 真做完 + 已豁免（与 `doneRealCount` 同一口径）。
+        //   病根：`doneCount` 只数 acceptance **叶子** ⇒ 零验收条目的里程碑
+        //   （0.4.0 字符串验收的迁移件、`add` 不挂验收的里程碑）明明被账本整条勾过了，
+        //   `doneCount` 还是 0 ⇒ **同一份回执里三处口径打架**：
+        //   message 说「真做完 1/1」、percent=100，`progress.done` 却是 0、
+        //   `nextStep` 还说「还有 1 条没判」（真机 + 第七轮审查实测到的是同一个回执）。
+        //   ⇒ 现在 `doneCount` / `progress.done` / `nextStep` 全部按**同一个单元口径**数：
+        //     · 有验收条目 ⇒ 数条目（真做完的 + 已豁免的）；
+        //     · 没有验收条目 ⇒ **整条算一个单元**（账本勾过 = 已处理 = 1）。
+        //   ★ 恒等式 `progress.done === progress.doneReal + progress.waived` 现在**由构造保证**。
+        const unitHandled = (one) => {
+            const leaves = Array.isArray(one?.acceptance) ? one.acceptance : [];
+            if (leaves.length === 0) return one?.done === true ? 1 : 0;
+            return leaves.filter((x) => x.done === true || x.waived === true).length;
+        };
+        const doneCount = list.reduce((sum, one) => sum + unitHandled(one), 0);
         // ★★★ t153：**计数不许误导** ——
         //   「验收条目 2/2」里如果混着一条「豁免来的」，模型会以为真做完了两条。
         //   ⇒ 单独数一条「真做完」（done 且没被豁免）与「已豁免」，汇总行两个数都写出来。
@@ -11125,7 +11162,7 @@ downgradeApproved = null,
             ? filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.waived === true).length, 0)
             : waivedCount;
         const scopedDone = scoped
-            ? filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.done === true).length, 0)
+            ? filtered.reduce((sum, one) => sum + unitHandled(one), 0)
             : doneCount;
         const scopedWaivedMilestones = scoped
             ? filtered.filter((one) => Number(one.waivedCount) > 0).length
@@ -11157,15 +11194,18 @@ downgradeApproved = null,
         // ★★★ t167（N6）：**nextStep / percent 也跟过滤范围**（以前这两个还是全局口径）：
         //   · `percent` 用**真做完**算（以前用「含豁免的 done」，waived 视图会出现 75% 而 message 说 1/4）；
         //   · `nextStep` 只用**本档**剩余数（以前 done 视图说 0 条、nextStep 却说还有 2 条没判）。
+        // ★★★ t176（K1R）：**剩下的数也用同一把尺** ——
+        //   「还剩几条没判」= 总单元 −（真做完 + 已豁免）；豁免的不用做，不该算进「没判」。
+        //   以前这里用的是 `total - doneCount`（doneCount 只数叶子）⇒ 零验收单元算错、
+        //   豁免但没勾的条目也算「没判」⇒ 与 message / percent 打架。
+        //   ★ 不带过滤时 scopedTotal/scopedDoneReal/scopedWaived 就是全局三个数 ⇒ 同一句话。
         const scopedRemaining = Math.max(scopedTotal - scopedDoneReal - scopedWaived, 0);
         const percent = scopedTotal === 0 ? 0 : Math.round(scopedDoneReal / scopedTotal * 100);
         const nextStep = scopedRemaining > 0
             ? `下一步：${scoped ? '这一档' : ''}还有 ${scopedRemaining} 条验收条目没判（goal_milestone(action:"accept")）。`
             : (scoped
                 ? '下一步：这一档没有待判的条目。'
-                : (doneCount >= total
-                    ? '下一步：里程碑都判完了，可以 goal_lifecycle（action:"complete"）收尾。'
-                    : `下一步：还有 ${total - doneCount} 条验收条目没判（goal_milestone(action:"accept")）。`));
+                : '下一步：里程碑都判完了，可以 goal_lifecycle（action:"complete"）收尾。');
         return {
             ok: true,
             status: MILESTONE_STATUS_LISTED,

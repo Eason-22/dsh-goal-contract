@@ -1268,3 +1268,122 @@ test('★★★ t172 K1：零验收条目的里程碑（迁移件 / add 不挂�
     assert.deepEqual(all.milestones.map((one) => one.id), ['m1', 'm2'], '★ all 仍是全部');
     assert.match(String(all.message ?? ''), /真做完 1\/2 条验收条目/u, `★ all 的全局计数：${all.message}`);
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t176（K1R）：零验收里程碑的**计数三处必须相等**
+//   病根（第七轮审查 t174 与第十三轮真机 t175 实测到的是**同一个回执**）：
+//     message 说「真做完 1/1」、percent=100，可 `progress.done` 却是 0、
+//     `nextStep` 还说「还有 1 条没判」—— 同一份回执里三处口径打架。
+//   口径：**一把尺** —— 「已处理」= 真做完 + 已豁免；
+//     **没有验收条目的里程碑整条算一个单元**（账本勾过 = 已处理 = 1）。
+//   ⇒ 恒等式（每一档都要成立）：
+//     · progress.done === progress.doneReal + progress.waived
+//     · progress.percent === round(doneReal / total * 100)
+//     · nextStep 里的「还有 N 条没判」的 N === progress.total - progress.done
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t176 K1R：零验收里程碑勾过后，doneCount / nextStep / progress.done 三处必须相等', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't176-k1r' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
+        .output.render(args, value).map((one) => one.text).join('\n');
+
+    // 两条**零验收条目**的里程碑（0.4.0 字符串验收的迁移件 + `add` 不挂验收）。
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't176 K1R：计数三处相等',
+        acceptance: ['一句话验收（0.4.0 老形状）'],
+    });
+    assert.equal((await call('goal_milestone', { action: 'add', title: '不挂验收的里程碑' }))?.ok, true);
+    // 账本把第一条整条勾上（0.4.0 迁移件的 accept 记录：只带 index）。
+    const rev = await ledger.currentRevision('t176-k1r');
+    await ledger.append({
+        goalId: 't176-k1r',
+        revision: rev + 1,
+        at: Date.now(),
+        kind: 'accept',
+        accept: { index: 0, checked: true, text: '一句话验收（0.4.0 老形状）', evidence: 'true', exitCode: 0 },
+    });
+
+    // ① `all` 视图：两个单元、一条已处理 ⇒ 1/2、50%。
+    const all = await call('goal_milestone', { action: 'list', status: 'all' });
+    assert.equal(all.progress.total, 2, '★ 计数单元 = 2（零验收的里程碑整条算一个）');
+    assert.equal(all.progress.doneReal, 1, '★★ 真做完 1（勾过的那条零验收里程碑算 1）');
+    assert.equal(all.progress.waived, 0, '★ 没有豁免');
+    assert.equal(all.progress.done, 1,
+        `★★ progress.done 必须认这条零验收里程碑（以前 0 ⇒ 与 message/percent 打架；实际 ${all.progress.done}）`);
+    assert.equal(all.progress.done, all.progress.doneReal + all.progress.waived,
+        '★★ 恒等式：done = 真做完 + 已豁免');
+    assert.equal(all.progress.percent, 50, `★★ percent 与 progress 同一口径（1/2=50；实际 ${all.progress.percent}）`);
+    assert.match(String(all.nextStep ?? ''), /还有 1 条验收条目没判/u,
+        `★★ nextStep 的剩余数要按同一把尺（实际：${all.nextStep}）`);
+    assert.doesNotMatch(String(all.nextStep ?? ''), /还有 2 条验收条目没判/u,
+        `★★ nextStep 不许把已勾的那条也算成没判（实际：${all.nextStep}）`);
+
+    // ② `done` 视图：**以前** JSON 里写的是 "done":0,"percent":100（同一份回执自相矛盾）。
+    const done = await call('goal_milestone', { action: 'list', status: 'done' });
+    assert.equal(done.progress.total, 1, '★ done 档只有一个单元');
+    assert.equal(done.progress.done, 1,
+        `★★ done 档的 progress.done 必须是 1（以前 0；实际 ${done.progress.done}）`);
+    assert.equal(done.progress.done, done.progress.doneReal, '★★ done 档：done 与真做完同一把尺');
+    assert.equal(done.progress.percent, 100, `★★ done 档 percent=100（实际 ${done.progress.percent}）`);
+    assert.match(String(done.nextStep ?? ''), /这一档没有待判的条目/u,
+        `★★ done 档的 nextStep 不许再说「还有 N 条没判」（实际：${done.nextStep}）`);
+    const doneText = render({ action: 'list', status: 'done' }, done);
+    const doneJsonLine = doneText.split('\n').find((line) => line.startsWith('结构化（JSON）：'));
+    assert.ok(doneJsonLine, '★ done 视图仍要给结构化 JSON');
+    const donePayload = JSON.parse(doneJsonLine.replace('结构化（JSON）：', ''));
+    assert.equal(donePayload.progress.done, 1,
+        `★★ done 视图的 JSON 里 progress.done 必须与 percent 同一口径（以前 "done":0,"percent":100；实际 ${JSON.stringify(donePayload.progress)}）`);
+    assert.equal(donePayload.progress.percent, 100, '★★ done 视图 JSON 的 percent 仍是 100');
+
+    // ③ `open` 视图：只剩没勾的那条 ⇒ 0/1、0%。
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    assert.equal(open.progress.total, 1, '★ open 档只有一个单元');
+    assert.equal(open.progress.done, 0, '★ open 档没有已处理的单元');
+    assert.equal(open.progress.doneReal, 0, '★ open 档真做完 0');
+    assert.equal(open.progress.percent, 0, '★ open 档 percent=0');
+    assert.match(String(open.nextStep ?? ''), /这一档还有 1 条验收条目没判/u,
+        `★★ open 档的 nextStep 报本档剩余数（实际：${open.nextStep}）`);
+
+    // ④ `waived` 视图：这一档没有里程碑 ⇒ 0/0。
+    const waived = await call('goal_milestone', { action: 'list', status: 'waived' });
+    assert.equal(waived.progress.total, 0, '★ waived 档没有单元');
+    assert.equal(waived.progress.done, 0, '★ waived 档没有已处理的单元');
+    assert.equal(waived.progress.percent, 0, '★ waived 档 percent=0');
+
+    // ⑤ 三处必须相等（all + 三个过滤视图逐档核对）：
+    //     nextStep 里的「还有 N 条没判」+ progress.done === progress.total
+    for (const [name, view] of [['all', all], ['done', done], ['open', open], ['waived', waived]]) {
+        const said = Number(/还有 (\d+) 条验收条目没判/u.exec(String(view.nextStep ?? ''))?.[1] ?? '0');
+        assert.equal(said, view.progress.total - view.progress.done,
+            `★★ ${name} 档：nextStep 说的剩余数 + progress.done 必须等于 progress.total`
+            + `（实际 nextStep=${view.nextStep}／progress=${JSON.stringify(view.progress)}）`);
+        assert.equal(view.progress.done, view.progress.doneReal + view.progress.waived,
+            `★★ ${name} 档：progress.done === 真做完 + 已豁免（实际 ${JSON.stringify(view.progress)}）`);
+        assert.equal(view.progress.percent, view.progress.total === 0
+            ? 0
+            : Math.round(view.progress.doneReal / view.progress.total * 100),
+        `★★ ${name} 档：percent 与真做完同一口径（实际 ${JSON.stringify(view.progress)}）`);
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t176（N2）：**nextStep 里的工具名必须是真的** —— 0.5.0 只有 4 工具 13 动作，
+//   「goal + 点号 + 动作」那种写法**根本不是工具名**（真实入口是
+//   `goal_lifecycle（action:"status"/"declare"/"complete"）`）⇒ 模型照抄就是去调死工具。
+//   守卫：src/tools.js 里再出现这种点号写法就红（模型可见的文案与注释一起管）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t176 N2：src/tools.js 里不许再留「goal.<动作>」这种点号工具名', async () => {
+    const source = await readFile(new URL('../src/tools.js', import.meta.url), 'utf8');
+    const hits = source.match(
+        /\bgoal\.(status|declare|complete|amend|accept|waive|add|settle|list|note|ask|milestone|query|lifecycle|ack)\b/gu,
+    ) ?? [];
+    assert.deepEqual(hits, [],
+        `★★ src/tools.js 里不许再出现点号工具名（模型照抄就是调一个不存在的工具；实际：${hits.join('、')}）`);
+    // ★ 真实入口的名字必须还在（不许为了躲守卫把真名字也删了）。
+    assert.ok(source.includes('goal_lifecycle（action:"declare"）'), '★ 真实入口（declare）必须写在文案里');
+    assert.ok(source.includes('goal_lifecycle（action:"complete"）'), '★ 真实入口（complete）必须写在文案里');
+    assert.ok(source.includes('goal_lifecycle（action:"status"）'), '★ 真实入口（status）必须写在文案里');
+});

@@ -4507,6 +4507,14 @@ test('★★★ t153：status 渲染必须把「豁免」与「已完成」分�
   assert.equal(status.doneRealCount + status.waivedCount, status.doneCount, '★★ 真做完 + 已豁免 = 放行数');
 });
 
+// ★★★ t177（2026-12-11）：**有意变更** —— 这一档（**有契约 + 还有待办**）现在多**一行**
+//   「下一步：按里程碑往下做（0/1）」。
+//   口径由船长拍板：**`goal_lifecycle(action:"status")` 的渲染一律追加「下一步」**，
+//   不再只限「正文里没有待办条目时」（那三档是：空会话 / 全做完 / 全豁免）。
+//   理由：**模型在任何状态下都该看到「下一步做什么」**，而不是只在没事可做时看到。
+//   ★ 本用例的**原意一点没动**：「**没有豁免时，豁免那一段一个字都不许冒出来**」
+//     —— 加的这一行与豁免无关（它不含「豁免」二字，下面那条 doesNotMatch 仍然钉着）。
+//   ★ **本次唯一的期望文本变更就是加的那一行**；前四行逐字未动，断言仍是全文逐字相等。
 test('★★★ t153：没有任何豁免时 status 渲染**逐字不变**（零回归）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
@@ -4526,8 +4534,10 @@ test('★★★ t153：没有任何豁免时 status 渲染**逐字不变**（零
       '完成度：0/1（0%）',
       '[ ] 1. 第一条验收',
       '    [ ] 第一步',
+      // ★ t177（2026-12-11 有意变更）：多了这一行「下一步」—— 理由见上面的说明。
+      '下一步：按里程碑往下做（0/1）',
     ].join('\n'),
-    '★★ 没有豁免时渲染必须逐字不变（豁免那段一个字都不许冒出来）',
+    '★★ 没有豁免时渲染必须逐字不变（豁免那段一个字都不许冒出来；t177 有意变更：多一行「下一步」）',
   );
   assert.doesNotMatch(text, /\[豁免\]|已豁免/u, '★ 不许无中生有冒出「豁免」标记（目标文案里那两个字不算）');
 });
@@ -4863,4 +4873,123 @@ test('★★★ t172 K6：milestone list 的 notesOpen 读失败不许当 0（�
   const ok = await defs.find((one) => one.name === 'goal_milestone').execute({ action: 'list', status: 'all' }, exec);
   assert.equal(ok.notesReadable, true, '★ 正常时 notesReadable=true');
   assert.equal(ok.ledgerHealth, undefined, '★ 正常时不许出现 ledgerHealth 键');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t176（N1 / N2 / N3）
+//   N1 —— 无契约 + note 读失败：「没有契约」与「读不出来」**两句话都要出现**；
+//   N2 —— nextStep 里的工具名必须是真的（不许「goal + 点号」那种写法）；
+//   N3 —— status **成功路径**的 nextStep 必须进 render（空会话要能看到「先声明契约」）。
+//   （K1R 的逐档计数用例在 test/goal-item.test.mjs 里。）
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t176 N1：无契约 + note 读失败时，「没有契约」与「读不出来」两句话都要出现', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const exec = { agent: { session: { id: 't176-n1' } } };
+  // 只有「note 那一册」读不出来（ledger.notes 抛错）；这个会话本来就没有契约。
+  const broken = Object.create(ledger);
+  Object.defineProperty(broken, 'notes', { value: async () => { throw new Error('notes store down'); } });
+  const brokenDefs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: broken });
+  const status = await brokenDefs.find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+
+  assert.equal(status.ok, true, '★ 没有契约不是错误');
+  assert.equal(status.hasContract, false, '★ 前置：这个会话没有契约');
+  assert.equal(status.notesReadable, false, '★★ 必须标出 note 那一册读不出来');
+  assert.equal(status.readDegraded, true, '★★ 部分读不到必须带 readDegraded=true');
+  // ① 两句话都要在 message 里（以前「读不出来」被「没有契约」盖住了）。
+  assert.match(String(status.message ?? ''), /还没有目标契约/u, `★★「没有契约」这句要留着：${status.message}`);
+  assert.match(String(status.message ?? ''), /未完结事项读不出来/u, `★★「读不出来」这句也要在：${status.message}`);
+  assert.match(String(status.message ?? ''), /不代表没有未结 note/u, '★★ 要说明「不代表没有」');
+  // ② 渲染文本（宿主只交 render 产物）里两句都要在。
+  const text = brokenDefs.find((one) => one.name === 'goal_lifecycle')
+    .output.render({ action: 'status' }, status).map((one) => one.text).join('\n');
+  assert.match(text, /还没有目标契约/u, `★★ 渲染里也要说「没有契约」：\n${text}`);
+  assert.match(text, /未完结事项读不出来/u, `★★ 渲染里也要说「读不出来」：\n${text}`);
+});
+
+test('★★★ t176 N2：nextStep 里的工具名必须是真的（不许「goal + 点号」那种写法）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const exec = { agent: { session: { id: 't176-n2' } } };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+
+  // ① 空会话：下一步要给 declare 的**真实**入口。
+  const empty = await lifecycle.execute({ action: 'status' }, exec);
+  assert.match(String(empty.nextStep ?? ''), /goal_lifecycle（action:"declare"）/u,
+    `★★ 空会话的下一步必须给真实入口（实际：${empty.nextStep}）`);
+  assert.doesNotMatch(String(empty.nextStep ?? ''), /\bgoal\.[a-z]+/u,
+    `★★ nextStep 不许出现点号工具名（实际：${empty.nextStep}）`);
+
+  // ② 全做完：下一步要给 complete 的**真实**入口。
+  await lifecycle.execute({
+    action: 'declare',
+    objective: 't176 N2：工具名必须是真的',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }],
+    }],
+  }, exec);
+  assert.equal((await defs.find((one) => one.name === 'goal_milestone')
+    .execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' }, exec))?.ok, true);
+  const done = await lifecycle.execute({ action: 'status' }, exec);
+  assert.match(String(done.nextStep ?? ''), /goal_lifecycle（action:"complete"）/u,
+    `★★ 收尾的下一步必须给真实入口（实际：${done.nextStep}）`);
+  assert.doesNotMatch(String(done.nextStep ?? ''), /\bgoal\.[a-z]+/u,
+    `★★ nextStep 不许出现点号工具名（实际：${done.nextStep}）`);
+
+  // ③ 账本读失败的两条路：都不许出现点号工具名；连契约都读不出来的那一路要给真实入口。
+  const broken = Object.create(ledger);
+  Object.defineProperty(broken, 'history', { value: async () => { throw new Error('disk down'); } });
+  const failed = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: broken })
+    .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  assert.match(String(failed.nextStep ?? ''), /账本读不出来/u, `★★ 读失败的下一步要说「读不出来」（实际：${failed.nextStep}）`);
+  assert.doesNotMatch(String(failed.nextStep ?? ''), /\bgoal\.[a-z]+/u,
+    `★★ nextStep 不许出现点号工具名（实际：${failed.nextStep}）`);
+  const brokenRead = Object.create(ledger);
+  Object.defineProperty(brokenRead, 'read', { value: async () => { throw new Error('disk down'); } });
+  const failedRead = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: brokenRead })
+    .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  assert.match(String(failedRead.nextStep ?? ''), /goal_lifecycle（action:"status"）/u,
+    `★★ 连契约都读不出来时，下一步必须给真实入口（实际：${failedRead.nextStep}）`);
+  assert.doesNotMatch(String(failedRead.nextStep ?? ''), /\bgoal\.[a-z]+/u,
+    `★★ nextStep 不许出现点号工具名（实际：${failedRead.nextStep}）`);
+
+  // ④ milestone list 的 nextStep 同样只许写真入口。
+  const listed = await defs.find((one) => one.name === 'goal_milestone')
+    .execute({ action: 'list', status: 'open' }, exec);
+  assert.doesNotMatch(String(listed.nextStep ?? ''), /\bgoal\.[a-z]+/u,
+    `★★ milestone 的 nextStep 也不许出现点号工具名（实际：${listed.nextStep}）`);
+});
+
+test('★★★ t176 N3：status 成功路径的 nextStep 必须进渲染文本（空会话要能看到「先声明契约」）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const exec = { agent: { session: { id: 't176-n3' } } };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+
+  // ① 空会话：正文里一条明细都没有 ⇒ 模型必须看见「先声明契约」。
+  const empty = await lifecycle.execute({ action: 'status' }, exec);
+  const emptyText = lifecycle.output.render({ action: 'status' }, empty).map((one) => one.text).join('\n');
+  assert.match(emptyText, /还没有目标契约/u, `★ 空会话的正文照旧（实际：\n${emptyText}）`);
+  assert.match(emptyText, /下一步：先声明目标契约/u,
+    `★★ 空会话必须让模型看见「先声明契约」（以前正文只有「还没有目标契约 / 完成度 0/0」；实际：\n${emptyText}）`);
+  assert.match(emptyText, /goal_lifecycle（action:"declare"）/u,
+    `★★ 下一步要给**真实**入口（实际：\n${emptyText}）`);
+
+  // ② 有契约且全做完：正文里没有待办条目 ⇒ 也要补一句下一步（可以收尾）。
+  await lifecycle.execute({
+    action: 'declare',
+    objective: 't176 N3：做完也要说下一步',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }],
+    }],
+  }, exec);
+  assert.equal((await defs.find((one) => one.name === 'goal_milestone')
+    .execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' }, exec))?.ok, true);
+  const done = await lifecycle.execute({ action: 'status' }, exec);
+  const doneText = lifecycle.output.render({ action: 'status' }, done).map((one) => one.text).join('\n');
+  assert.match(doneText, /可以收尾/u, `★★ 全做完了要告诉模型可以收尾（实际：\n${doneText}）`);
+  assert.match(doneText, /goal_lifecycle（action:"complete"）/u, '★★ 收尾入口必须是真实的');
 });
