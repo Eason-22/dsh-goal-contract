@@ -367,7 +367,20 @@ test('纯函数：同一输入两次结果一致，且不改入参', () => {
     const second = classifyReject(record);
     assert.deepEqual(first, second);
     assert.equal(JSON.stringify(record), before, '不许改入参');
-    assert.deepEqual(preflightAcceptance(['a 并且 b']), preflightAcceptance(['a 并且 b']));
+    // ★★★ t168（第五轮审查弱断言）：这里原来是
+    //   `assert.deepEqual(preflightAcceptance([...]), preflightAcceptance([...]))` ——
+    //   自己跟自己比，**把实现改成"永远返回同一个常量"也照样绿**（假绿）。
+    //   现在：① 仍然验「同一输入两次一致」；② 把**预期值逐项钉死**。
+    const preflightFirst = preflightAcceptance(['a 并且 b']);
+    assert.deepEqual(preflightAcceptance(['a 并且 b']), preflightFirst, '同一输入两次结果必须一致');
+    assert.equal(preflightFirst.clean, false, '★ 「并且」= 复合验收 ⇒ 不算干净（预期值钉死）');
+    assert.equal(preflightFirst.blocking, false, '★ 预检只提示不拦截（blocking 恒 false）');
+    assert.equal(preflightFirst.checked, 1, '★ 检查了 1 条文本');
+    assert.deepEqual(
+        preflightFirst.issues.map((one) => `${one.kind}|${one.where}|${one.terms.join(',')}`),
+        ['compound|验收条 #1|并且'],
+        '★ 问题清单必须**逐项**是「复合 + 验收条 #1 + 命中词『并且』」（改坏必红）',
+    );
 });
 
 /* ── t74（t61 验证 V2 不通过后的修复单）：6 条根因各自的用例 ── */

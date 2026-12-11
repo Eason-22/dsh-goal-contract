@@ -869,7 +869,7 @@ test('★★★ t158 K2：没有豁免时 list 的渲染**逐字**等于老文�
     assert.match(renderedAfter, /结构化（JSON）/u, '★ 有豁免时必须给结构化 JSON');
 });
 
-test('★★★ t158 K6：list 的 open / done / waived 三个过滤**互斥**，且文案与过滤范围一致', async () => {
+test('★★★ t158 K6 / t167 N7：list 的 open / done / waived 三档口径（open=还有没做完的、done=真做完的都完成），且文案与过滤范围一致', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
     const exec = { agent: { session: { id: 't158-k6' } } };
@@ -894,54 +894,86 @@ test('★★★ t158 K6：list 的 open / done / waived 三个过滤**互斥**�
             },
             // m4：什么都没做 ⇒ 只该出现在 open
             { id: 'm4', title: '没开始', acceptance: [{ id: 'a1', claim: '丁一', judge: 'model', rubric: ['丁一'] }] },
+            // ★★ t167（N7 构造②）：「全部做完 + 一条豁免」⇒ 必须留在 done（也同时在 waived）
+            {
+                id: 'm5',
+                title: '全做完但有一条豁免',
+                acceptance: [
+                    { id: 'a1', claim: '戊一', judge: 'model', rubric: ['戊一'] },
+                    { id: 'a2', claim: '戊二', judge: 'model', rubric: ['戊二'] },
+                ],
+            },
         ],
     });
     // m1 真判完
     const accepted = await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' });
     assert.equal(accepted?.ok, true, `m1 必须真判完：${String(accepted?.message ?? '')}`);
-    // m2 / m3 各豁免
+    // m5 的 a1 真判完、a2 豁免（构造②）
+    const acceptedM5 = await call('goal_milestone', { action: 'accept', milestoneId: 'm5', acceptanceId: 'a1', evidence: 'true' });
+    assert.equal(acceptedM5?.ok, true, `m5/a1 必须真判完：${String(acceptedM5?.message ?? '')}`);
+    // m2 / m3 / m5 各豁免
     const w2 = await call('goal_milestone', { action: 'waive', milestoneId: 'm2', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做' });
     assert.equal(w2?.ok, true, `m2 豁免必须成功：${String(w2?.message ?? '')}`);
     const w3 = await call('goal_milestone', { action: 'waive', milestoneId: 'm3', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做' });
     assert.equal(w3?.ok, true, `m3 豁免必须成功：${String(w3?.message ?? '')}`);
+    const w5 = await call('goal_milestone', { action: 'waive', milestoneId: 'm5', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做' });
+    assert.equal(w5?.ok, true, `m5 豁免必须成功：${String(w5?.message ?? '')}`);
 
     const open = await call('goal_milestone', { action: 'list', status: 'open' });
     const done = await call('goal_milestone', { action: 'list', status: 'done' });
     const waived = await call('goal_milestone', { action: 'list', status: 'waived' });
     const ids = (one) => one.milestones.map((m) => m.id);
 
-    // ① 互斥：同一里程碑只在一档里出现（这里给出三档的完整分区）。
-    assert.deepEqual(ids(open), ['m4'], `open = 只有没做的（实际 ${JSON.stringify(ids(open))}）`);
-    assert.deepEqual(ids(done), ['m1'], `★★ done = 只认真做完的，被豁免的不许混进来（实际 ${JSON.stringify(ids(done))}）`);
-    assert.deepEqual(ids(waived), ['m2', 'm3'], `waived = 有豁免的（含部分豁免；实际 ${JSON.stringify(ids(waived))}）`);
-    // ② 三档两两不相交，且并集 = 全部里程碑
+    // ① ★★★ t167（第五轮审查 N7）：三档不再追求「互斥」——互斥正是这轮修的病根。
+    //   `open` = **还有没做完的条目**（不论是否含豁免）；`done` = **真做完的条目全部完成**；
+    //   `waived` = **有任何一条被豁免**。三者按设计可以重叠。
+    assert.deepEqual(
+        ids(open), ['m3', 'm4'],
+        `★★ open 必须包含「部分豁免但仍有未做完」的 m3（未做的 a1 不许被隐藏）：${JSON.stringify(ids(open))}`,
+    );
+    assert.deepEqual(
+        ids(done), ['m1', 'm5'],
+        `★★ done 必须包含「全做完 + 一条豁免」的 m5：${JSON.stringify(ids(done))}`,
+    );
+    assert.deepEqual(ids(waived), ['m2', 'm3', 'm5'], `waived = 有任何一条被豁免的：${JSON.stringify(ids(waived))}`);
+    // ② 重叠是**设计**（并集覆盖全部）；但两条铁律必须成立：
+    //    · 「全豁免」的 m2 不许出现在 done（豁免不能顶成「做完」）；
+    //    · 「还有没做完」的 m3 不许出现在 done。
     const all = await call('goal_milestone', { action: 'list', status: 'all' });
-    const allIds = ids(all);
-    assert.equal(new Set([...ids(open), ...ids(done), ...ids(waived)]).size, allIds.length, '★★ 三档必须是互斥分区（并集覆盖全部、两两不重）');
-    for (const id of ids(open)) assert.ok(!ids(done).includes(id) && !ids(waived).includes(id), `${id} 不许同时出现在两档`);
+    assert.equal(new Set([...ids(open), ...ids(done), ...ids(waived)]).size, ids(all).length, '★ 三档并集 = 全部里程碑');
+    assert.equal(ids(done).includes('m2'), false, '★★ 全豁免的里程碑不许进 done（豁免 ≠ 做完）');
+    assert.equal(ids(done).includes('m3'), false, '★★ 还有没做完的 milestone 不许进 done');
 
-    // ③ 文案与过滤范围一致：open 视图**不许**混进全局豁免数；waived 视图只报这一档的数。
+    // ③ 文案 / 计数 / nextStep / percent 都只报**本档**的数：
+    //   open：m3(2 条：1 未做 + 1 豁免) + m4(1 条) = 3 条，真做完 0、豁免 1、待判 2
     const openMsg = String(open.message ?? '');
-    assert.match(openMsg, /只看还没做完的/u, `★ open 文案要标明这是过滤后的范围：${openMsg}`);
-    assert.doesNotMatch(openMsg, /已豁免/u, `★★ open 视图不许出现全局豁免数（本次结果里一条豁免都没有）：${openMsg}`);
-    assert.match(openMsg, /真做完 0\/1/u, `★ open 视图的计数只算这一档（m4 一条未做）：${openMsg}`);
+    assert.match(openMsg, /只看还没做完的/u, `★ open 文案要标明范围：${openMsg}`);
+    assert.match(openMsg, /真做完 0\/3 条验收条目/u, `★ open 的计数只算这一档：${openMsg}`);
+    assert.match(openMsg, /1 条已豁免/u, `★ open 里 m3 的那条豁免也要算进来（本档内）：${openMsg}`);
+    assert.match(String(open.nextStep ?? ''), /这一档还有 2 条验收条目没判/u,
+        `★★ N6：open 的 nextStep 只算本档（实际：${open.nextStep}）`);
+    assert.equal(open.progress.percent, 0, `★ N6：open 的 percent 用真做完算（0/3）`);
+
+    //   done：m1(1 条真做完) + m5(2 条：1 真做完 + 1 豁免) = 3 条，真做完 2、豁免 1、待判 0
+    const doneMsg = String(done.message ?? '');
+    assert.match(doneMsg, /真做完 2\/3 条验收条目/u, `★ done 的计数只算这一档：${doneMsg}`);
+    assert.match(String(done.nextStep ?? ''), /这一档没有待判的条目/u,
+        `★★ N6：done 视图 nextStep 不许再说「还有 N 条没判」（以前全局口径会这么说；实际：${done.nextStep}）`);
+    assert.equal(done.progress.percent, 67, `★★ N6：done 的 percent 用真做完算（2/3=67）`);
+
+    //   waived：m2(1 豁免) + m3(2) + m5(2) = 5 条，真做完 1（m5.a1）、豁免 3、待判 1（m3.a1）
     const waivedMsg = String(waived.message ?? '');
     assert.match(waivedMsg, /只看有豁免的/u, `★ waived 文案要标明范围：${waivedMsg}`);
-    assert.match(waivedMsg, /已豁免/u, `★ waived 视图必须点出豁免数：${waivedMsg}`);
-    // m2（1 条）+ m3（2 条）= 3 条计数单元，其中 2 条被豁免
-    assert.match(waivedMsg, /真做完 0\/3/u, `★ waived 视图的计数只算这一档：${waivedMsg}`);
-    assert.match(waivedMsg, /2 条已豁免/u, `★ waived 视图里豁免数必须与这一档一致：${waivedMsg}`);
-    // ★★★ t164（K6R）：**同一个数不许说两遍** ——
-    //   以前「（其中 2 条验收条目已豁免）」与「另 2 条已豁免」会把同一个 2 重复报两遍。
-    assert.equal(
-        (waivedMsg.match(/2 条已豁免/gu) ?? []).length,
-        1,
-        `★★ 豁免数在汇总句里只许出现一次（实际：${waivedMsg}）`,
-    );
+    assert.match(waivedMsg, /真做完 1\/5 条验收条目/u, `★ waived 的计数只算这一档：${waivedMsg}`);
+    assert.match(waivedMsg, /3 条已豁免/u, `★ waived 里豁免数必须与这一档一致：${waivedMsg}`);
+    assert.match(String(waived.nextStep ?? ''), /这一档还有 1 条验收条目没判/u,
+        `★★ N6：waived 的 nextStep 只算本档（实际：${waived.nextStep}）`);
+    assert.equal(waived.progress.percent, 20, `★★ N6：waived 的 percent 用真做完算（1/5=20）`);
+    // ★★★ t164（K6R）：**同一个数不许说两遍**（旧句「其中 K 条验收条目已豁免」必须已删）。
+    assert.equal((waivedMsg.match(/3 条已豁免/gu) ?? []).length, 1, `★★ 豁免数只许出现一次：${waivedMsg}`);
     assert.doesNotMatch(waivedMsg, /其中 \d+ 条验收条目已豁免/u, '★★ 旧那句重复计数必须删掉');
-    const doneMsg = String(done.message ?? '');
-    assert.match(doneMsg, /真做完 1\/1/u, `★ done 视图只算这一档：${doneMsg}`);
-    assert.doesNotMatch(doneMsg, /已豁免/u, `★★ done 视图不许出现豁免数：${doneMsg}`);
+    // ④ all 仍是全局：m1(1) + m2(1) + m3(2) + m4(1) + m5(2) = 7 条计数单元，真做完 2、豁免 3
+    assert.match(String(all.message ?? ''), /真做完 2\/7 条验收条目/u, `★ all 仍是全局口径：${String(all.message ?? '')}`);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1024,4 +1056,61 @@ test('★★★ t164 K6R：open / done 视图不许挂全局豁免明细，progr
     const waivedText = render({ action: 'list', status: 'waived' }, waivedView);
     assert.match(waivedText, /已豁免明细 1 条（本档：只看有豁免的；不再要求做完）/u, `★★ waived 视图的明细段要标出本档：\n${waivedText}`);
     assert.match(waivedText, /乙一/u, '★ waived 视图必须列出被豁免的那条 claim');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t167（第五轮审查 N8 / N10）：读失败 fail-closed + milestoneId 真过滤
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t167 N8：list 读账本失败 ⇒ 不许说「真做完 0/1」（fail-closed）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't167-n8-list' } } };
+    await defs.find((one) => one.name === 'goal_lifecycle').execute({
+        action: 'declare',
+        objective: 't167 N8：读失败要如实说',
+        acceptance: [{ title: '一条验收', milestones: [{ id: 'm1', title: '第一步' }] }],
+    }, exec);
+    // ★ 只让 history 坏掉（契约本身还读得出来）——正是「读不到 accept 记录」那种故障。
+    const broken = Object.create(ledger);
+    Object.defineProperty(broken, 'history', {
+        value: async () => { throw new Error('disk down'); },
+    });
+    const brokenDefs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: broken });
+    const listed = await brokenDefs.find((one) => one.name === 'goal_milestone')
+        .execute({ action: 'list', status: 'all' }, exec);
+    // ① 不许 ok:true（以前 catch 掉 state 之后照样 ok:true、并报「真做完 0/1」）。
+    assert.equal(listed.ok, false, `★★ 读失败不许回 ok:true（实际：${JSON.stringify(listed).slice(0, 200)}）`);
+    assert.equal(listed.status, 'error', '★ status 必须是 error');
+    assert.equal(listed.ledgerHealth, 'unreadable', '★★ 要带 ledgerHealth="unreadable"（读侧按它判结论不可用）');
+    assert.match(String(listed.message ?? ''), /读不出来/u, `★★ 文案要说「读不出来」：${listed.message}`);
+    assert.match(String(listed.message ?? ''), /不可用/u, '★★ 文案要说「这次结论不可用」');
+    assert.doesNotMatch(String(listed.message ?? ''), /真做完 0\//u, '★★ 不许把读失败渲染成「真做完 0/N」');
+    assert.deepEqual(listed.milestones, [], '★ 读不到就不要给一份假清单');
+});
+
+test('★★★ t167 N10：list 的 milestoneId 必须**真过滤**（以前只校验不过滤）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't167-n10' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't167 N10：milestoneId 要真过滤',
+        milestones: [
+            { id: 'm1', title: '甲', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }] },
+            { id: 'm2', title: '乙', acceptance: [{ id: 'a1', claim: '乙一', judge: 'model', rubric: ['乙一'] }] },
+        ],
+    });
+    const onlyM2 = await call('goal_milestone', { action: 'list', status: 'all', milestoneId: 'm2' });
+    assert.deepEqual(onlyM2.milestones.map((one) => one.id), ['m2'], `★★ list(m2) 只许回 m2（实际：${JSON.stringify(onlyM2.milestones.map((one) => one.id))}）`);
+    // 计数/文案也只描述这一条
+    assert.match(String(onlyM2.message ?? ''), /里程碑（只看里程碑 m2） 1 条/u, `★ 文案要标出 milestoneId 范围：${onlyM2.message}`);
+    assert.match(String(onlyM2.message ?? ''), /真做完 0\/1 条验收条目/u, '★ 计数只算这一条里程碑');
+    assert.equal(onlyM2.progress.total, 1, '★★ progress 也只算这一条');
+    assert.equal(onlyM2.scope.milestoneId, 'm2', '★ scope 里要回显 milestoneId');
+    // 与 status 取交集：m2 + status=open ⇒ 只有 m2；m1 + status=done ⇒ 空集（不是「忽略 status」）。
+    const m2Open = await call('goal_milestone', { action: 'list', status: 'open', milestoneId: 'm2' });
+    assert.deepEqual(m2Open.milestones.map((one) => one.id), ['m2'], '★ milestoneId 与 status 是交集');
+    const m1Done = await call('goal_milestone', { action: 'list', status: 'done', milestoneId: 'm1' });
+    assert.deepEqual(m1Done.milestones, [], '★★ 交集为空就回空集（不许忽略其中一个条件）');
 });

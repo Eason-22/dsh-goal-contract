@@ -3932,7 +3932,7 @@ export const Config = schemastery.object({
     nativeGoal: schemastery.boolean()
         .default(NATIVE_GOAL_DEFAULT_ENABLED)
         .volatile()
-        .description('把本会话的目标同步到 DSH 原生目标：看板改目标时自动改原生目标，原生改了也提示不一致'),
+        .description('把本会话的目标同步到 DSH 原生目标：改目标时自动改原生目标，原生改了也提示不一致'),
     maxGoalRounds: schemastery.number()
         .default(DEFAULT_MAX_GOAL_ROUNDS)
         .volatile()
@@ -5446,9 +5446,9 @@ export const OBJECTIVE_MAX_CHARS = 100;
  *   这条通道现在只注入「目标超过 100 字，把目标压短」那一句（objectiveOverLimitText）。
  *   **触发机制没拆**：工具成功 → 置位 → 下一轮 pre-step 消费一次。
  *
- * ★ 只收「会改变进度状态」的那些：goal_round 记轮次、milestone 勾里程碑、
- *   goal / goal 改契约、goal_route 归位、goal_complete 收尾。
- *   **不收** note / note / note —— 那些是欠账台账，不影响「进度」，
+ * ★ 只收「会改变进度状态」的那些（★★★ t168/N11：旧工具名已删，按 0.5.0 的四工具口径写）：
+ *   `goal_lifecycle`（declare / amend 改契约、complete 收尾）、`goal_milestone`（add 加条、accept 勾条）。
+ *   **不收** `goal_note` —— 那是未完结事项台账，不影响「进度」，
  *   收进来会让每条欠账动作都白念一遍提醒。
  */
 export const GOAL_UPDATE_TOOLS = Object.freeze([
@@ -5774,13 +5774,14 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 /**
  * 会改**契约**的工具 —— 只有它们成功后，账本里才可能多出一条 `declare` / `amend`。
  *
- * ★ 为什么是这三个（而不是 `GOAL_UPDATE_TOOLS` 那一整串）：
- *   `milestone`（勾里程碑）、`goal_round`（记轮次）、`goal_complete`（收尾）
- *   落进账本的 kind 分别是 `accept` / `round` / `complete` ——
- *   `buildChangelog` **默认不收**这三类（调整记录只记「契约变更」，进度不算变更），
+ * ★ 为什么是这两个（而不是 `GOAL_UPDATE_TOOLS` 那一整串）：
+ *   `goal_milestone` 的 accept（勾一条）、`goal_lifecycle` 的 complete（收尾）
+ *   落进账本的 kind 分别是 `accept` / `complete` ——
+ *   `buildChangelog` **默认不收**这两类（调整记录只记「契约变更」，进度不算变更），
  *   它们成功后文件内容根本不会变 → 触发同步也是白触发。
- *   `goal_route` **要收**：它的 `append` / `replace` 动作**会写一条 `amend`**
- *   （src/tools.js 第 6095 行起）。
+ *   ★★★ t168/N11：旧注释里写的「`goal_route` 要收，它的 append / replace 会写 amend」已经作废 ——
+ *   那个工具在 0.5.0 里**不存在**；现在会写 `amend` 的只有 `goal_lifecycle` 的 declare / amend
+ *   （具体哪一条路由 `shouldSyncChangelog` 按 action 判）。
  */
 export const CHANGELOG_SYNC_TOOLS = Object.freeze([
     // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，只有 `goal`（declare / amend）
@@ -11516,7 +11517,8 @@ const rememberAction = (sessionId, execution) => {
                         // ★★★ 2026-11-12：身份改用**宿主的轮次号**（`payload.turn`）。
                         //   以前是从「最后一条宿主注入消息」算的 → 真机上每个模型步都重新注入一条
                         //   （新 id）→ 同一轮里身份每个模型步都变 → 待处理路由在模型还没来得及
-                        //   三选一时就被结算掉 → **有闸无出口**（闸说有路由，goal_route 说没有）。
+                        //   处理时就被结算掉 → **那句话无处可去**（当时还叠加「闸拦着、出口又失效」的死锁）。
+                        //   ★ t168/N11：旧注释在此点了已删除的出口工具名，已去掉（§16）。
                         routeTurnId = routeTurnIdentityOf(decision.messages, payload?.turn);
                         lastTurnIdentities.set(sessionId, routeTurnId);
                         // ★★ t24：兜底结算**挪到本轮判定之后**（见下面的 settlePendingRoute 调用）。
@@ -15194,8 +15196,9 @@ const rememberAction = (sessionId, execution) => {
                 // ★★★ 2026-11-12：**轮末结算**还没处理的待处理路由（这一轮真的结束了）。
                 //   ★ 为什么必须在这里结算（而不是只靠 pre-step 判「轮身份变了」）：
                 //     真机上宿主**每个模型步都会重新注入**一条 `<goal_round>`（新 id），
-                //     以前那个「轮身份」每个模型步都变 → 路由在模型还没来得及三选一时
-                //     就被结算掉 → 闸说有路由、goal_route 说没有（**有闸无出口**）。
+                //     以前那个「轮身份」每个模型步都变 → 路由在模型还没来得及处理时
+                //     就被结算掉 → 闸说有路由、出口工具却说没有（**有闸无出口**）。
+                //     ★ t168/N11：旧注释要点名那个已删除的出口工具，已去掉（§16）。
                 //     轮身份改用宿主自己的轮次号以后，pre-step 只在「轮次号真的变了」时结算；
                 //     **轮末由这个事件结算** —— 它才是权威的「这一轮结束了」信号。
                 //   ★ 结算 = 按 queue 处理（用户的原话进队列，一个字不丢），

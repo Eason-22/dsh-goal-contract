@@ -105,7 +105,8 @@ export const RULE_NONE = 'none';
 
 /**
  * 无契约硬闸的拒绝文案（原文给模型看，别改口径）：
- * 先声明目标契约，或者用 goal_claim 记一笔「这次是只读探索」。
+ * 先声明目标契约 —— 0.5.0 **没有**「记一笔只读探索」这种豁免工具
+ * （旧 `goal_claim` 已按 §16 删除），所以文案只指 `goal_lifecycle`。
  */
 export const NO_CONTRACT_MESSAGE = '这个会话还没有目标契约。先调用 goal_lifecycle（action:"declare"）声明（目标 / 允许 / 禁止 / 验收），然后再动手。';
 
@@ -801,9 +802,10 @@ export function isCoordinationTool(tool) {
     const name = String(tool ?? '').trim().toLowerCase();
     if (name === '') return false;
     // ★★★ v5（0.5.0）/ P3-1：**本插件自己的 4 个工具**也算「协调类」——
-    //   老口径是靠 `goal_` 前缀认的（goal_lifecycle / goal_claim / goal_query … 全部带前缀），
+    //   老口径是靠 `goal_` 前缀认的（那时候每个入口都带 `goal_` 前缀），
     //   4 工具裸名（goal / milestone / note / ask）没有前缀 ⇒ 不认就会被无契约闸拦住
     //   ⇒ **模型没法声明契约**（自己的出口被堵 = 死锁）。
+    //   ★★★ t168/N11：旧注释在这里点了几个**已删除**的老名字，不再复述（§16：名字一起删）。
     //   ★ 语义不变：自家工具**只**在「没有契约」这一档放行（能改契约时才要过闸）。
     if (OWN_TOOL_NAMES.includes(name)) return true;
     // ★ 按**后缀**认（2026-11-06 通用性）：`send_message` / `*_send_message` 都算，
@@ -1279,13 +1281,15 @@ export function formatNoContractDenial(action) {
  *   这道闸把它变成**确定性拒绝**：拦一次，并给出可照抄的下一步。
  *
  * ★ 放行清单（**这三类一律不拦**，否则模型无法自救）：
- *   ① 对账类：goal_ack / goal_amend / goal_history / goal_debts，以及**自救出口**
- *      goal_contract_claim / goal_claim / goal_lifecycle（`goal_get` 从来不存在，t65 已把它从注释里清掉）。
+ *   ① 对账类：0.5.0 的四个工具（`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`）一律放行
+ *      —— 它们是模型的**自救出口**（立契约 / 判一条 / 记一条 / 问一句），拦住就死锁。
+ *      ★★★ t168/N11：旧口径里的 `goal_ack` / `goal_amend` / `goal_history` / `goal_debts` /
+ *      `goal_contract_claim` / `goal_claim` / `goal_get` **全部已删除**（§16），别再往清单里加回旧名。
  *   ② 只读类：read / glob / grep / 各类查询 —— 拦住「先看一眼状态」只会把模型钉死在原地。
  *   ③ 协作类（*_status / *_claim_task / *_send_message 这类通用形状）与**自动轮**（agentDriven）：
  *
  * ★ 保守方向：认不出的工具**照拦**（宁可多拦一次，也不要漏掉真正的「先干活」）——
- *   因为被拦时给出的文案里有**可直接照抄的 goal_claim 调用**，一步就能解锁，不会死循环。
+ *   因为被拦时给出的文案里有**可直接照抄的 goal_lifecycle 声明调用**，一步就能解锁，不会死循环。
  */
 export const ACK_GATE_PASS_TOOLS = Object.freeze([
     // ★★★ v5（0.5.0）/ P3-1：**4 个对外工具**同样必须能通行 ——
@@ -1294,23 +1298,12 @@ export const ACK_GATE_PASS_TOOLS = Object.freeze([
     'goal_milestone',
     'goal_note',
     'goal_ask',
-    // ★★★ t64：**合并闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
-    //   用户发话后对账闸 armed，模型按提示去调 goal_contract_claim，它自己先被拦。
-    // ★ 无契约闸的出口同理：还没声明契约的会话要先能 goal_lifecycle。
-    // ★★★ task-A-1：合并后的**对外入口** goal_claim 同样必须能通行 ——
-    //   闸现在关着（ACK_GATE_ENABLED=false）无害，但将来谁把闸开开，
-    //   goal_claim 会被自己的闸拦住 ⇒ 死锁。
-    // ★★★ task-A-2：合并后的**对外查询入口** goal_query 同样必须能通行 ——
-    //   「先看一眼状态再干活」是合法动作，被自己的闸拦住就是死锁。
-    // ★★★ task-A-3：合并后的**对外待办入口** goal_todo 同样必须能通行 ——
-    //   闸将来开开时它也必须能通行，否则 goal_todo 会被自己的闸拦住 ⇒ 死锁。
-    // ★★★ task-A-4：合并后的**对外生命周期入口** goal_lifecycle 同样必须能通行 ——
-    //   「还没声明契约要先声明」是**无契约闸的出口**，被自己的闸拦住就是死锁。
-    // ★★★ task-A-5：合并后的**对外「记一条进展」入口** goal_item 同样必须能通行 ——
-    //   「做完一条就勾一条」是合法动作，被自己的闸拦住就是死锁。
-    // ★★★ task-A-6：合并后的**对外「改契约 / 归位」入口** goal_contract 同样必须能通行 ——
-    //   「修订契约」是**自救出口**（没有它就改不了目标），被自己的闸拦住就是死锁。
-    // ★★★ v5（0.5.0）/ P2-1：未完结事项入口同样必须能通行（否则闸开开时它会把自己拦住 ⇒ 死锁）。
+    // ★★★ t64 / v5（0.5.0）：**闸的出口必须自己能通行** —— 否则「照抄这一句就够」是假的：
+    //   用户发话后对账闸 armed，模型按提示去调本插件自己的工具，它自己先被拦 = 死锁。
+    // ★★★ t168（N11）：这里原来还有 task-A-1…A-6 六段注释，逐个点名当时合并出来的对外入口
+    //   （旧 `goal_claim` / `goal_query` / `goal_todo` / `goal_lifecycle` / `goal_item` / `goal_contract`）——
+    //   那些名字**现在都不存在**（0.5.0 只有四个工具），继续写着会让下一个人往清单里加回旧名。
+    //   现在只认四个活名（上面四行），别再加旧名进这份清单。
 ]);
 
 /** 只读类工具（永不拦）：看一眼状态是模型的合法自救动作。 */
@@ -3363,7 +3356,9 @@ export const ROUTE_LEDGER_TOOL_NAMES = Object.freeze([
  *   全是「会改变外部世界」的动作，可写类判定（按工具名认 write / edit / pwsh）**认不出**它们，
  *   于是它们成了一条**现成的绕过路**：闸拦着写文件，模型却能直接去点桌面。
  *   ★ 口径：这一族**一律算有副作用**（宁可多拦一次）。
- *   想先看桌面截图？先 goal_contract 把这句话处理完，再看 —— 那正是这道闸的用意。
+ *   ★★★ t168/N11：旧注释里那句「先 goal_contract 把这句话处理完，再看」已作废 ——
+ *   那个工具与它的路由闸**都已删除**（路由闸现在恒不拦，只记账 + 兜底结算）。
+ *   现在这一族的意义是：**写操作的判定**要把它算进去，别让它成为绕过「写工具失败计数」的路。
  */
 export const ROUTE_DESKTOP_TOOL_PREFIXES = Object.freeze([
     'cua_driver',

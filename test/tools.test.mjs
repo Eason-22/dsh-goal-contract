@@ -4615,3 +4615,84 @@ test('★★★ t158 K1：status 与 list 对「整条里程碑全豁免」用**
   assert.equal(jsonItem?.waived, true, '★★ JSON 的父级必须带 waived:true（以前只有扁平叶子明细）');
   assert.equal(jsonItem?.waivedCount, 2, '★★ JSON 的父级必须带 waivedCount');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t167（第五轮审查 N8 / N9）：status 读失败 fail-closed + notesOpen 已声明
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t167 N8：status 读账本失败 ⇒ ok:false + ledgerHealth=unreadable（不许当成 0）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const EXEC167 = { agent: { session: { id: 't167-n8-status' } } };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare',
+    objective: 't167 N8：status 读失败要如实说',
+    acceptance: [{ title: '一条验收', milestones: [{ id: 'm1', title: '第一步' }] }],
+  }, EXEC167);
+
+  // ★ 只让 history 坏掉：契约本身还读得出来，但 accept 记录读不到（= 不知道做到哪了）。
+  const broken = Object.create(ledger);
+  Object.defineProperty(broken, 'history', {
+    value: async () => { throw new Error('disk down'); },
+  });
+  const status = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: broken })
+    .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, EXEC167);
+
+  assert.equal(status.ok, false, `★★ status 读失败不许 ok:true（实际：${JSON.stringify(status).slice(0, 200)}）`);
+  assert.equal(status.status, 'error', '★ status 必须是 error');
+  assert.equal(status.ledgerHealth, 'unreadable', '★★ 必须带 ledgerHealth="unreadable"');
+  assert.match(String(status.message ?? ''), /读不出来/u, `★★ 文案要说「读不出来」：${status.message}`);
+  assert.match(String(status.message ?? ''), /不可用/u, '★★ 文案要说「这次结论不可用」');
+  assert.deepEqual(status.items, [], '★ 读不到就不要给一份假清单');
+});
+
+test('★★★ t167 N8：status 的欠账/note 读失败 ⇒ 回执明说读不到（不许把失败当「没有」）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const EXEC167B = { agent: { session: { id: 't167-n8-partial' } } };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare',
+    objective: 't167 N8：部分读失败要标记',
+    acceptance: [{ title: '一条验收', milestones: [{ id: 'm1', title: '第一步' }] }],
+  }, EXEC167B);
+  // ★ 契约与 accept 记录都能读，只有「note 那一册」读不出来（ledger.notes 抛错）。
+  const partlyBroken = Object.create(ledger);
+  Object.defineProperty(partlyBroken, 'notes', {
+    value: async () => { throw new Error('notes store down'); },
+  });
+  const status = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: partlyBroken })
+    .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, EXEC167B);
+  assert.equal(status.ok, true, '★ 契约本身还能读 ⇒ 不算整体失败（但下面必须标出来）');
+  assert.equal(status.notesReadable, false, '★★ 必须带 notesReadable=false（失败不许当「没有」）');
+  assert.equal(status.ledgerHealth, 'partial-unreadable', '★★ ledgerHealth=partial-unreadable');
+  assert.match(String(status.message ?? ''), /未完结事项读不出来/u, `★★ 文案要说清哪一路读不到：${status.message}`);
+  assert.match(String(status.message ?? ''), /不代表没有未结 note/u, '★★ 要说明「不代表没有」');
+  // 对照组：两路都正常时**不出现** ledgerHealth（不制造噪音）。
+  const ok = await defs.find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, EXEC167B);
+  assert.equal(ok.ledgerHealth, undefined, '★ 读得出来时不许出现 ledgerHealth 键');
+  assert.equal(ok.notesReadable, true, '★ 正常时 notesReadable=true');
+  assert.equal(ok.debtsReadable, true, '★ 正常时 debtsReadable=true');
+
+  // ② 欠账那一册读不出来（`ledger.debts` 抛错）⇒ 同样要如实标出来（不许当「没有未清欠账」）。
+  const debtsBroken = Object.create(ledger);
+  Object.defineProperty(debtsBroken, 'debts', {
+    value: async () => { throw new Error('debts store down'); },
+  });
+  const status2 = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: debtsBroken })
+    .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, EXEC167B);
+  assert.equal(status2.debtsReadable, false, '★★ 必须带 debtsReadable=false');
+  assert.equal(status2.ledgerHealth, 'partial-unreadable', '★★ 欠账读失败同样算 partial-unreadable');
+  assert.match(String(status2.message ?? ''), /欠账读不出来/u, `★★ 文案要说清欠账读不到：${status2.message}`);
+});
+
+test('★★★ t167 N9：milestone 的输出 schema 必须声明 notesOpen（严格节点漏声明会被宿主判废）', () => {
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger: createLedger(memoryLedgerPort()),
+  });
+  const schema = defs.find((one) => one.name === 'goal_milestone').output.schema;
+  assert.equal(schema.properties?.notesOpen?.type, 'integer', '★★ notesOpen 必须在 milestone 输出 schema 里声明成 integer');
+  // ★ 同一份 schema 必须声明 scope / progress / waived / nextStep（这几个 list 都在返回）。
+  for (const key of ['scope', 'progress', 'waived', 'nextStep']) {
+    assert.ok(schema.properties?.[key], `★ ${key} 也必须在 schema 里声明`);
+  }
+});

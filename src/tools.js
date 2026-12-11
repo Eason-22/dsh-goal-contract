@@ -3515,14 +3515,18 @@ const NEW_GOAL_PROMPT = '目标全部完成。'
  * @param {string} goalId 哪一场会话。
  * @returns {Promise<Array<any>>}
  */
+/**
+ * 未清欠账（**读侧**）。
+ *
+ * ★★★ t167（第五轮审查 N8）：**读失败要往上抛，不许在这里吞成「没有欠账」**。
+ *   以前这里自己 catch 掉返回 []，调用方（goal.status）于是把「账本读不出来」
+ *   渲染成「没有未清欠账」—— 与收尾闸的 fail-closed 口径相反。
+ *   现在：服务不可用（没注入）⇒ [] 是**真实**的「没有这条能力」；读**抛错** ⇒ 原样抛给调用方，
+ *   由调用方在回执里如实写「读不到」。
+ */
 async function unsettledDebts(debts, goalId) {
     if (!debts || typeof debts.list !== 'function') return [];
-    let rows = [];
-    try {
-        rows = await debts.list(goalId);
-    } catch {
-        return [];
-    }
+    const rows = await debts.list(goalId);
     if (!Array.isArray(rows)) return [];
     return rows.filter((debt) => matchesDebtQueryStatus(debt, 'open'));
 }
@@ -4376,6 +4380,10 @@ const MILESTONE_OUTPUT = {
             //   明细 / JSON / progress 都只描述这一档；render 也靠它决定要不要打范围标签。
             scope: { type: 'object' },
             progress: { type: 'object' },
+            // ★★★ t167（第五轮审查 N9）：**notesOpen 必须声明** —— list 一直在返回它，
+            //   而这里是个严格节点（漏声明会被宿主判 invalid output、整只工具动作报废）。
+            notesOpen: { type: 'integer', description: '未结 note 数（未完结事项）——与里程碑无关，照实报。' },
+            ledgerHealth: { type: 'string', description: '★ 账本健康度（正常不出现；读不出来时="unreadable"，此时 ok=false）。' },
             nextStep: { type: 'string' },
         },
         required: ['ok'],
@@ -10490,15 +10498,56 @@ downgradeApproved = null,
         // 骨架 = 契约里声明的验收条目（acceptanceItems 摊平两层，永远不抛错）。
         const declared = acceptanceItems(contract.acceptance);
         // 真实状态 = 账本里的 accept 记录覆盖声明的初始 done（拿不到就退回「只按声明」）。
+        // ★★★ t167（第五轮审查 N8）：**读失败不许当成「没有」** ——
+        //   以前 catch 里把 stateItems 置 null 就算了，于是「账本读不出来」与
+        //   「账本里一条 accept 都没有」在输出上**完全一样**（都是 0/0、全未完成）——
+        //   那是把失败说成了「没有」。与收尾闸同口径 **fail-closed**：读不到就明说结论不可用。
         let stateItems = null;
+        let stateReadError = null;
         try {
             if (typeof ledger?.history === 'function') {
                 const entries = await ledger.history(goalId);
                 const state = reduceAcceptanceState(Array.isArray(entries) ? entries : [], contract.acceptance);
                 stateItems = Array.isArray(state?.items) ? state.items : null;
             }
-        } catch {
+        } catch (error) {
             stateItems = null;
+            stateReadError = error;
+        }
+        if (stateReadError !== null) {
+            return {
+                ok: false,
+                status: 'error',
+                scope: goalId,
+                hasContract: true,
+                revision,
+                objective: String(contract?.objective ?? ''),
+                doneCount: 0,
+                totalCount: 0,
+                progress: 0,
+                message: `账本读不出来（${stateReadError?.message ?? stateReadError}）—— 这次结论**不可用**，`
+                    + '不代表目标没有进展、也不代表都做完了。先修账本再查。',
+                newGoalPrompt: '',
+                items: [],
+                plan: {
+                    present: false, id: '', version: 0, status: '', objective: '',
+                    scope: { in: [], out: [] }, workItems: [],
+                },
+                hasPlan: false,
+                planVersion: 0,
+                planProgress: { done: 0, total: 0, percent: 0 },
+                notesOpen: await countOpenNotes(),
+                debtsOpen: 0,
+                count: 0,
+                contract: {},
+                collectors: collectorCoverage([]),
+                history: [],
+                notes: [],
+                recentChanges: [],
+                // ★ 读侧按这个标记判「结论不可用」（与 handleDebtsQuery / 收尾闸同一个词）。
+                ledgerHealth: 'unreadable',
+                nextStep: '下一步：账本读不出来，先修账本（这次状态/进度读数别信、别猜）',
+            };
         }
         const items = declared.map((item, index) => {
             const stateItem = stateItems ? stateItems[index] : null;
@@ -10574,10 +10623,13 @@ downgradeApproved = null,
         //   没契约、还没做完、没有未清欠账 —— 都不给引导。
         // ★★★ v5（0.5.0）/ P1-1：未结事项数与「下一步」都从这里出（读侧，不写任何东西）。
         let pendingDebts = [];
+        // ★★★ t167（N8）：**欠账读失败不许当「没有欠账」** —— 如实记一个标记，下面写进回执与文案。
+        let debtsReadable = true;
         try {
             pendingDebts = await unsettledDebts(debts, goalId);
         } catch {
             pendingDebts = [];
+            debtsReadable = false;
         }
         let newGoalPrompt = '';
         if (totalCount > 0 && doneCount === totalCount) {
@@ -10684,10 +10736,19 @@ downgradeApproved = null,
             (entry) => !HISTORY_NOISE_KINDS.has(String(entry?.kind ?? '')),
         );
         let allNotes = [];
+        // ★★★ t167（N8）：**note 读失败同样不许当「没有」**（收尾闸就是靠它判的）。
+        let notesReadable = true;
         try {
             allNotes = await notes.list(goalId);
         } catch {
             allNotes = [];
+            notesReadable = false;
+        }
+        // ★★★ t167（N8）：任何一路读失败 ⇒ 回执必须**明说读不到**，且不许把失败当成 0。
+        //   `ledgerHealth`：两路都正常时**不出现**这个键；部分失败 = 'partial-unreadable'。
+        const ledgerHealth = debtsReadable && notesReadable ? '' : 'partial-unreadable';
+        if (ledgerHealth !== '') {
+            // 读不到的那一路数字不可信 ⇒ 不报「0」，回执里明确说读不到（数字字段保留形状，但不作结论）。
         }
         return {
             ok: true,
@@ -10711,11 +10772,18 @@ downgradeApproved = null,
                     ? (deviations.length === 0
                         ? ''
                         : `｜正式偏差单 ${deviations.length} 张（到期待复审 ${overdue} 张）`)
-                    : '｜⚠ 偏差单读不出来（账本读失败）'),
+                    : '｜⚠ 偏差单读不出来（账本读失败）')
+                // ★★★ t167（N8）：**读不到就说读不到**（不许把失败说成「没有」）。
+                + (debtsReadable ? '' : '｜⚠ 欠账读不出来（不代表没有未清欠账）')
+                + (notesReadable ? '' : '｜⚠ 未完结事项读不出来（不代表没有未结 note）'),
             newGoalPrompt,
             items,
             deviations,
             deviationsReadable,
+            // ★★★ t167（N8）：两路都正常时**不出现这个键**；任一路失败 = 'partial-unreadable'。
+            ...(ledgerHealth === '' ? {} : { ledgerHealth }),
+            debtsReadable,
+            notesReadable,
             // ★★★ v5（0.5.0）/ P1-1：方案与进度汇总（模型读的是这些字段，不是那份 md）。
             //   ★ `plan` **永远是对象**（没有方案就是一份空的 + present=false）——
             //     回执里字段形状要稳定（宿主按 schema 校验输出，null 会让形状变来变去）。
@@ -10823,11 +10891,27 @@ downgradeApproved = null,
             return failure(goalId, `没有 id 为「${wantedId}」的里程碑（现有：${owners.map((one) => String(one?.id ?? '')).join('、') || '（无）'}）`);
         }
         // 真实状态 = 账本里的 accept 记录（reduceAcceptanceState 口径，与 goal.status 同源）。
+        // ★★★ t167（第五轮审查 N8）：**读失败不许静默按 0** ——
+        //   以前 catch 里把 state 置 null，于是「账本读不出来」被渲染成「真做完 0/1」：
+        //   用户/模型会以为**真的**一条都没做。与收尾闸同口径 **fail-closed**：
+        //   读不到就说读不到、这次结论不可用，绝不把失败当成「没有」。
         let state = null;
         try {
             state = reduceAcceptanceState(await ledger.history(goalId), contract.acceptance);
-        } catch {
-            state = null;
+        } catch (error) {
+            return {
+                ok: false,
+                status: 'error',
+                goalId,
+                milestones: [],
+                waived: [],
+                progress: { done: 0, total: 0, percent: 0, doneReal: 0, waived: 0, waivedMilestones: 0 },
+                notesOpen: 0,
+                // ★ 与 handleDebtsQuery / 收尾闸同一个标记（读侧按它判「结论不可用」）。
+                ledgerHealth: 'unreadable',
+                message: `账本读不出来（${error?.message ?? error}）—— 这次结论**不可用**，`
+                    + '不代表没有里程碑、也不代表一条都没做完。先修账本再查。',
+            };
         }
         const list = owners.map((owner, index) => {
             const stateItem = Array.isArray(state?.items) ? state.items[index] : null;
@@ -10855,37 +10939,55 @@ downgradeApproved = null,
             //   ★ 以前只认 `waived`（= 全部条目都被豁免）⇒ 真机那种「m2 里豁免了 a2」的里程碑
             //     在 `list(status:"waived")` 里**整条消失**：用户看不到自己豁免了哪一条。
             const waivedCount = acceptance.filter((one) => one.waived === true).length;
+            // ★★★ t167（第五轮审查 N7）：**集合口径要分两个数** ——
+            //   · `doneRealCount`：**真做完**的条目（done 且没被豁免）—— 「做完」只能靠它；
+            //   · `unfinishedCount`：**还没做完**的条目（既没 done、也没被豁免）—— 豁免的不算未做完。
+            //   以前 `open`/`done` 只看「整条是否全豁免」「整条 done」，于是
+            //   ①「部分豁免 + 还有没做的」被当成 waived 从 open 消失（未做的被隐藏）；
+            //   ②「全做完 + 有一条豁免」因为 waivedCount>0 被 done 剔除。
+            const doneRealCount = acceptance.filter((one) => one.done === true && one.waived !== true).length;
+            const unfinishedCount = acceptance.filter((one) => one.done !== true && one.waived !== true).length;
             return {
                 id: String(owner?.id ?? ''),
                 title: String(owner?.title ?? ''),
                 done,
                 waived,
                 waivedCount,
+                doneRealCount,
+                unfinishedCount,
                 workItemId: String(owner?.workItemId ?? ''),
                 acceptance,
             };
         });
-        // ★★★ t158（第三轮审查 K6）：**三个过滤范围必须互斥**，且与文案同一口径 ——
-        //   · `done`  = **真做完**且**没有任何豁免**（以前只要 done 就收，全豁免的里程碑会混进来）；
-        //   · `waived` = **有任何一条被豁免**（t153 起：部分豁免也要查得到）；
-        //   · `open`  = 既没真做完、也没有任何豁免（还有活要干）。
-        //   三者互斥：同一里程碑在 done / open / waived 里**只会在其中一档出现**。
-        const isDone = (one) => one.done === true && Number(one.waivedCount) === 0;
+        // ★★★ t167（N7）：三档改成**三个不同问题**（不再追求两两互斥 —— 互斥正是这轮修的病根）：
+        //   · `open`   = **还有没做完的条目**（不论是否含豁免：部分豁免的里程碑里那条没做的必须看得见）；
+        //   · `done`   = **真做完的条目全部完成**（至少有一条真做完；豁免的不算「做完」，
+        //                但也不该把它从 done 里踢出去 —— 「全做完 + 一条豁免」属于 done）；
+        //   · `waived` = **有任何一条被豁免**（t153 起：部分豁免也要查得到）。
+        //   ★ 三者可以重叠（一条里程碑可以「有未做完的」且「有豁免」）；
+        //     `all` 仍是全部。
+        const isDone = (one) => Number(one.unfinishedCount) === 0 && Number(one.doneRealCount) > 0;
+        const isOpen = (one) => Number(one.unfinishedCount) > 0;
         const isWaived = (one) => Number(one.waivedCount) > 0;
-        const filtered = wanted === 'all'
+        const scopedByStatus = wanted === 'all'
             ? list
             : list.filter((one) => {
                 if (wanted === 'done') return isDone(one);
                 if (wanted === 'waived') return isWaived(one);
-                // open：既不是「真做完」，也没有任何豁免。
-                return !isDone(one) && !isWaived(one);
+                // open：还有没做完的条目（豁免的不算未做完）。
+                return isOpen(one);
             });
+        // ★★★ t167（N10）：`milestoneId` **真过滤**（以前只校验不过滤：list(m2) 仍然回 m1、m2）——
+        //   与 status 一起取交集；两个条件都不满足就是空集（不是「忽略掉其中一个」）。
+        const filtered = wantedId === ''
+            ? scopedByStatus
+            : scopedByStatus.filter((one) => String(one.id ?? '') === wantedId);
         // ★★★ t153：**逐条的豁免明细**（扁平数组）——模型/用户直接读得到「豁免的是哪一条」。
         //   ★ 键名固定：milestoneId / acceptanceId / claim / waived:true（真机复验就按这四个字段核）。
         // ★★★ t164（第四轮审查 K6R）：**明细必须跟着过滤范围走** ——
         //   以前这里对 `list`（全部）算，于是查 `open` 也会把**全局**的豁免明细挂出来。
         const waived = [];
-        for (const one of (wanted === 'all' ? list : filtered)) {
+        for (const one of (wanted === 'all' && wantedId === '' ? list : filtered)) {
             for (const entry of one.acceptance) {
                 if (entry.waived !== true) continue;
                 waived.push({
@@ -10912,27 +11014,31 @@ downgradeApproved = null,
         //   于是 `status:"open"` 的回复里也会冒出「另 1 条已豁免」（那条根本不在这次结果里）。
         //   现在：`all` 报全局；`open/done/waived` 只报**这一档过滤后**的数。
         // ★★★ t164（K6R）：**明细 / JSON / progress 一起跟着过滤范围走**（以前只有文案跟着走）。
-        const scopedTotal = wanted === 'all'
-            ? total
-            : filtered.reduce((sum, one) => sum + Math.max(one.acceptance.length, 1), 0);
-        const scopedDoneReal = wanted === 'all'
-            ? doneRealCount
-            : filtered.reduce((sum, one) => sum + one.acceptance.filter(
+        // ★★★ t167（N10）：**按 milestoneId 过滤也是「过滤」** —— 只查一条里程碑时，
+        //   明细 / 计数 / progress / 文案都要只描述那一条（否则同样是「收了参数不用」）。
+        const scoped = wanted !== 'all' || wantedId !== '';
+        const scopedTotal = scoped
+            ? filtered.reduce((sum, one) => sum + Math.max(one.acceptance.length, 1), 0)
+            : total;
+        const scopedDoneReal = scoped
+            ? filtered.reduce((sum, one) => sum + one.acceptance.filter(
                 (x) => x.done === true && x.waived !== true,
-            ).length, 0);
-        const scopedWaived = wanted === 'all'
-            ? waivedCount
-            : filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.waived === true).length, 0);
-        const scopedDone = wanted === 'all'
-            ? doneCount
-            : filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.done === true).length, 0);
-        const scopedWaivedMilestones = wanted === 'all'
-            ? waivedMilestoneCount
-            : filtered.filter((one) => Number(one.waivedCount) > 0).length;
-        const scopeLabelText = wanted === 'all' ? '全部' : (
-            wanted === 'done' ? '只看真做完的' : (wanted === 'waived' ? '只看有豁免的' : '只看还没做完的')
-        );
-        const scopeLabel = wanted === 'all' ? '' : `（${scopeLabelText}）`;
+            ).length, 0)
+            : doneRealCount;
+        const scopedWaived = scoped
+            ? filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.waived === true).length, 0)
+            : waivedCount;
+        const scopedDone = scoped
+            ? filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.done === true).length, 0)
+            : doneCount;
+        const scopedWaivedMilestones = scoped
+            ? filtered.filter((one) => Number(one.waivedCount) > 0).length
+            : waivedMilestoneCount;
+        const scopeLabelText = wanted === 'all'
+            ? (wantedId === '' ? '全部' : `只看里程碑 ${wantedId}`)
+            : `${wanted === 'done' ? '只看真做完的' : (wanted === 'waived' ? '只看有豁免的' : '只看还没做完的')}`
+                + (wantedId === '' ? '' : ` · 里程碑 ${wantedId}`);
+        const scopeLabel = scoped ? `（${scopeLabelText}）` : '';
         let notesOpen = 0;
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
@@ -10941,10 +11047,22 @@ downgradeApproved = null,
         }
         // ★★★ t164（K6R）：**同一个数不再说两遍** ——
         //   以前「（其中 K 条验收条目已豁免）」与「另 K 条已豁免」重复报同一个 K。
-        const countText = `${wanted === 'all' ? '里程碑' : `里程碑${scopeLabel}`} ${filtered.length} 条`
+        const countText = `${scoped ? `里程碑${scopeLabel}` : '里程碑'} ${filtered.length} 条`
             + `；真做完 ${scopedDoneReal}/${scopedTotal} 条验收条目`
             + (scopedWaived > 0 ? `，${scopedWaived} 条已豁免（不再要求做完）` : '')
             + '。';
+        // ★★★ t167（N6）：**nextStep / percent 也跟过滤范围**（以前这两个还是全局口径）：
+        //   · `percent` 用**真做完**算（以前用「含豁免的 done」，waived 视图会出现 75% 而 message 说 1/4）；
+        //   · `nextStep` 只用**本档**剩余数（以前 done 视图说 0 条、nextStep 却说还有 2 条没判）。
+        const scopedRemaining = Math.max(scopedTotal - scopedDoneReal - scopedWaived, 0);
+        const percent = scopedTotal === 0 ? 0 : Math.round(scopedDoneReal / scopedTotal * 100);
+        const nextStep = scopedRemaining > 0
+            ? `下一步：${scoped ? '这一档' : ''}还有 ${scopedRemaining} 条验收条目没判（goal_milestone(action:"accept")）。`
+            : (scoped
+                ? '下一步：这一档没有待判的条目。'
+                : (doneCount >= total
+                    ? '下一步：里程碑都判完了，可以 goal_lifecycle（action:"complete"）收尾。'
+                    : `下一步：还有 ${total - doneCount} 条验收条目没判（goal_milestone(action:"accept")）。`));
         return {
             ok: true,
             status: MILESTONE_STATUS_LISTED,
@@ -10954,17 +11072,18 @@ downgradeApproved = null,
             // ★★ t164：**范围声明**（render 与模型都要知道这份结果对应哪一档过滤）。
             scope: {
                 status: wanted,
-                scoped: wanted !== 'all',
+                milestoneId: wantedId,
+                scoped,
                 label: scopeLabelText,
             },
             // ★★★ t153：扁平豁免明细（status=waived 时就是「逐条列出被豁免的条目」）。
             //   ★ t164：只描述**本次过滤出的集合**（`all` 时就是全局）。
             waived,
             progress: {
-                // ★ t164（K6R）：过滤查询只报这一档的数；`all` 仍是全局。
+                // ★ t164（K6R）/ t167（N6）：过滤查询只报这一档的数，percent 用**真做完**算；`all` 仍是全局。
                 done: scopedDone,
                 total: scopedTotal,
-                percent: scopedTotal === 0 ? 0 : Math.round(scopedDone / scopedTotal * 100),
+                percent,
                 // ★ 新增：真做完（不含豁免）/ 已豁免 / 被豁免的里程碑条数。
                 doneReal: scopedDoneReal,
                 waived: scopedWaived,
@@ -10973,9 +11092,7 @@ downgradeApproved = null,
                 scope: scopeLabelText,
             },
             notesOpen,
-            nextStep: doneCount >= total
-                ? '下一步：里程碑都判完了，可以 goal_lifecycle（action:"complete"）收尾。'
-                : `下一步：还有 ${total - doneCount} 条验收条目没判（goal_milestone(action:"accept")）。`,
+            nextStep,
             message: countText,
         };
     };

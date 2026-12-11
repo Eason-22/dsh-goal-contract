@@ -309,11 +309,13 @@ test('★★★ t53 真实 pre-execute：另一个会话写同一文件 → 真�
         // ① 会话 A 先动手 → 放行。
         assert.equal(await call('sess-lock-A', 'write', { file_path: target }), undefined, 'A 第一次写应放行');
 
-        // ② 会话 B 写同一文件 → ★★ t55 起**不再拒绝**（用户拍板弃用写锁，改占用看板）：
-        //   调用放行，但看板上能看见 B 在排队等这把占用（这就是「只记账观察」）。
+        // ② 会话 B 写同一文件 → ★★ t55 起**不再拒绝**（用户拍板弃用写锁的拒绝行为）：
+        //   调用放行，只留一条观察记录（写锁仍然存在，负责「持有者还在不在」的判定）。
+        //   ★★★ t168/N11：旧注释里「改占用看板 / 看板上能看见 B 在排队等这把占用」已作废 ——
+        //   占用看板**整套删除**（t150，用户授权），现在既没有看板、也不登记占用。
         const observed = await call('sess-lock-B', 'write', { file_path: target });
         assert.equal(observed, undefined, '★★ t55：跨会话写同一文件不再 deny（写锁的拒绝行为已移除）');
-        assert.equal(readLocksPayload().waiting.length >= 1, true, '★ 但要留下观察记录（看板上能看见有人在等）');
+        assert.equal(readLocksPayload().waiting.length >= 1, true, '★ 但要留下观察记录（写锁里能看到有人在等）');
 
         // ③ 同一会话再写同一文件 → 放行（同会话不互锁）。
         assert.equal(await call('sess-lock-A', 'write', { file_path: target }), undefined, '同会话不互锁');
