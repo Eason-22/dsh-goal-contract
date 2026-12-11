@@ -114,7 +114,7 @@ const MATRIX = [
             milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
         },
         expect: {
-            status: 'ok', ok: true, goalId: true,
+            status: 'ok', ok: true,
             critical: [['message', /目标契约已声明/u], ['revision', /revision 1/u]],
             mustNot: [/验收条件/u],
         },
@@ -125,7 +125,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'declare', objective: '把导出功能做完', nope: 1 },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /不接受这些字段/u]],
             mustNot: [/验收条件/u],
         },
@@ -141,7 +141,7 @@ const MATRIX = [
             milestones: [{ id: 'm1', title: '里程碑一', judge: 'model', checks: [] }],
         },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /不认识的字段/u]],
             mustNot: [/验收条件/u],
         },
@@ -155,7 +155,7 @@ const MATRIX = [
         }]],
         args: { action: 'amend', reason: '把目标措辞改准一点', objective: '把导出功能做完（措辞更准）' },
         expect: {
-            status: 'ok', ok: true, goalId: true,
+            status: 'ok', ok: true,
             critical: [['message', /目标契约已修订/u], ['revision', /revision 2/u]],
             mustNot: [/验收条件/u],
         },
@@ -169,7 +169,7 @@ const MATRIX = [
         }]],
         args: { action: 'amend', reason: '短', objective: '换个说法' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /至少 8 个字符的理由/u]],
             mustNot: [/验收条件/u],
         },
@@ -186,7 +186,7 @@ const MATRIX = [
         ],
         args: { action: 'complete', reason: '收尾：验收条目都判完了' },
         expect: {
-            status: 'ok', ok: true, goalId: true,
+            status: 'ok', ok: true,
             critical: [['message', /目标已标记完成/u]],
             mustNot: [/验收条件/u],
         },
@@ -200,7 +200,7 @@ const MATRIX = [
         }]],
         args: { action: 'complete', reason: '想收尾但还有没判完的' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /这个目标还不能标完成/u]],
             mustNot: [/验收条件/u],
         },
@@ -214,7 +214,7 @@ const MATRIX = [
         }]],
         args: { action: 'status' },
         expect: {
-            status: null, ok: true, goalId: false,
+            status: null, ok: true,
             critical: [
                 ['objective', /目标：把导出功能做完/u],
                 ['doneCount', /完成度：0\/1（0%）/u],
@@ -237,7 +237,7 @@ const MATRIX = [
         ],
         args: { action: 'status' },
         expect: {
-            status: null, ok: true, goalId: false,
+            status: null, ok: true,
             critical: [
                 ['waivedCount', /其中 1 条已豁免/u],
                 ['nextStep', /下一步：目标内容已做满，可以收尾/u],
@@ -251,7 +251,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'status' },
         expect: {
-            status: null, ok: true, goalId: false,
+            status: null, ok: true,
             critical: [
                 ['message', /还没有目标契约/u],
                 ['nextStep', /下一步：先声明目标契约/u],
@@ -265,7 +265,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'status' },
         expect: {
-            status: null, ok: false, goalId: false,
+            status: null, ok: false,
             critical: [
                 ['message', /账本读不出来/u],
                 ['nextStep', /下一步：账本读不出来/u],
@@ -283,7 +283,7 @@ const MATRIX = [
         }]],
         args: { action: 'add', title: '里程碑二', acceptance: [{ id: 'a2', claim: '第二条验收条目' }] },
         expect: {
-            status: 'milestone_added', ok: true, goalId: true,
+            status: 'milestone_added', ok: true,
             critical: [
                 ['message', /已新增里程碑/u],
                 ['nextStep', /下一步：判这条里程碑下面的验收条目/u],
@@ -300,7 +300,7 @@ const MATRIX = [
         }]],
         args: { action: 'add' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /缺 title/u]],
             mustNot: [/验收条件/u],
         },
@@ -314,7 +314,7 @@ const MATRIX = [
         }]],
         args: { action: 'add', title: '里程碑二' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /需要用户批准/u]],
             mustNot: [/验收条件/u],
         },
@@ -328,7 +328,7 @@ const MATRIX = [
         }]],
         args: { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' },
         expect: {
-            status: 'ok', ok: true, goalId: true,
+            status: 'ok', ok: true,
             critical: [['message', /已完成/u]],
             mustNot: [/验收条件/u],
         },
@@ -348,7 +348,7 @@ const MATRIX = [
         }]],
         args: { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /没通过/u], ['failedCheckId', /【check c1】/u]],
             mustNot: [/验收条件/u],
         },
@@ -365,7 +365,7 @@ const MATRIX = [
         ],
         args: { action: 'waive', milestoneId: 'm2', acceptanceId: 'a2', reason: '这条标准本身有问题，显式豁免掉' },
         expect: {
-            status: 'waived', ok: true, goalId: true,
+            status: 'waived', ok: true,
             critical: [
                 ['message', /已豁免/u],
                 ['nextStep', /下一步：继续判其它验收条目/u],
@@ -382,7 +382,7 @@ const MATRIX = [
         }]],
         args: { action: 'waive', milestoneId: 'm1', acceptanceId: 'a1', reason: '这条标准本身有问题，显式豁免掉' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /用户点头/u]],
             mustNot: [/验收条件/u],
         },
@@ -396,7 +396,7 @@ const MATRIX = [
         }]],
         args: { action: 'list' },
         expect: {
-            status: 'listed', ok: true, goalId: true,
+            status: 'listed', ok: true,
             critical: [
                 ['message', /里程碑 1 条/u],
                 ['nextStep', /下一步：还有 1 条验收条目没判/u],
@@ -410,7 +410,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'list' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /还没有目标契约/u]],
             mustNot: [/验收条件/u],
         },
@@ -422,7 +422,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'add', text: '顺手把 README 也更新一下', cue: { keywords: ['README'] } },
         expect: {
-            status: 'note_added', ok: true, goalId: true,
+            status: 'note_added', ok: true,
             critical: [['message', /已记一条未完结事项/u]],
             mustNot: [/验收条件/u],
         },
@@ -433,7 +433,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'add', text: '没有线索的一条' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /至少一个线索/u]],
             mustNot: [/验收条件/u],
         },
@@ -444,7 +444,7 @@ const MATRIX = [
         setup: [['goal_note', { action: 'add', text: '一条未完结事项', cue: { keywords: ['README'] } }]],
         args: { action: 'list' },
         expect: {
-            status: 'ok', ok: true, goalId: true,
+            status: 'ok', ok: true,
             critical: [['message', /未完结事项 1 条/u]],
             mustNot: [/验收条件/u],
         },
@@ -455,7 +455,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'list' },
         expect: {
-            status: 'ok', ok: true, goalId: true,
+            status: 'ok', ok: true,
             critical: [['message', /未完结事项 0 条/u]],
             mustNot: [/验收条件/u],
         },
@@ -466,7 +466,7 @@ const MATRIX = [
         setup: [['goal_note', { action: 'add', text: '一条未完结事项', cue: { keywords: ['README'] } }]],
         args: { action: 'settle', id: '$noteId', status: 'done', reason: '已经做完了，不用再追' },
         expect: {
-            status: 'ok', ok: true, goalId: true,
+            status: 'ok', ok: true,
             critical: [['message', /未结 0 条/u]],
             mustNot: [/验收条件/u],
         },
@@ -477,7 +477,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'settle', id: 'note-does-not-exist', status: 'done', reason: '销一条不存在的' },
         expect: {
-            status: 'error', ok: false, goalId: true,
+            status: 'error', ok: false,
             critical: [['message', /没有 id 为/u]],
             mustNot: [/验收条件/u],
         },
@@ -489,7 +489,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'ask', questions: [{ id: 'q1', question: '这次按哪个口径做？', options: [{ label: 'A', description: '甲' }] }] },
         expect: {
-            status: 'pending', ok: true, goalId: false,
+            status: 'pending', ok: true,
             critical: [['status', /问题已挂起/u]],
             mustNot: [/验收条件/u],
         },
@@ -500,7 +500,7 @@ const MATRIX = [
         setup: [],
         args: { action: 'ask', questions: [] },
         expect: {
-            status: 'rejected', ok: null, goalId: false,
+            status: 'rejected', ok: null,
             critical: [['status', /问题没挂上/u]],
             mustNot: [/验收条件/u],
         },
@@ -511,7 +511,7 @@ const MATRIX = [
         setup: [['goal_ask', { action: 'ask', questions: [{ id: 'q1', question: '这次按哪个口径做？', options: [{ label: 'A', description: '甲' }] }] }]],
         args: { action: 'void', voidCallIds: ['$callId'] },
         expect: {
-            status: 'voided', ok: null, goalId: false,
+            status: 'voided', ok: null,
             critical: [['status', /已作废/u]],
             mustNot: [/验收条件/u],
         },
@@ -522,12 +522,68 @@ const MATRIX = [
         setup: [],
         args: { action: 'void', voidCallIds: ['call-nope'] },
         expect: {
-            status: 'rejected', ok: null, goalId: false,
+            status: 'rejected', ok: null,
             critical: [['status', /作废\*\*没有落账\*\*/u]],
             mustNot: [/验收条件/u],
         },
     },
+    // ★★★ t206：**这两格是「枚举冲突」那一类 bug 唯一的兜底** ——
+    //   以前矩阵没有「分发层失败」的格子 ⇒ `status:'error'` 不在 ask 的枚举里这件事
+    //   永远测不出来（矩阵全绿，宿主真机会判 invalid output）。
+    {
+        id: 'goal_ask/ask/拒绝·未知字段',
+        tool: 'goal_ask', action: 'ask', path: '拒绝·未知字段', env: 'default',
+        setup: [],
+        args: { action: 'ask', questions: [{ id: 'q1', question: '这次按哪个口径做？' }], foo: 'bar' },
+        expect: {
+            // ★ 分发层拒绝 = `status:'error'`（与另外三个工具同一口径，见 src/tools.js 的说明）。
+            status: 'error', ok: false,
+            critical: [['message', /不接受这些字段/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_ask/ask/拒绝·非法 action',
+        tool: 'goal_ask', action: 'nope', path: '拒绝·非法 action', env: 'default',
+        setup: [],
+        args: { action: 'nope' },
+        expect: {
+            status: 'error', ok: false,
+            critical: [['message', /action 只能是/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
 ];
+
+/**
+ * ★★★ t206（机制）：**「这一格要不要带 goalId」只由一条规则派生**。
+ *
+ * ★ 为什么要有（今天这轮的病根）：
+ *   矩阵原来让**每一格手写** `expect.goalId`，于是 status×4 + ask×4 全写了 `false` ——
+ *   而 `false` 的**真实原因**是「实现忘了带」，不是「这条路径不该带」。
+ *   ⇒ 矩阵**绿着**（它要求不许带），与文件头「必带 goalId」自相矛盾，bug 被编码成期望。
+ *
+ * ★ 现在的口径（唯一一条）：
+ *   **默认每一格都必带 goalId**（目标永远跟会话走，它是审计事实）；
+ *   确实不该带的格子，只能登记进 {@link GOALID_FALSE_WHITELIST} 并逐条写清理由 ——
+ *   白名单是**封闭**的：每条都要有 `cell` + `why`（≥8 字），cell 必须真实存在、不许重复。
+ *
+ * ★ 变异守卫（见下面的用例）：格子对象里再出现 `expect.goalId` ⇒ 必红；
+ *   白名单条目缺理由 / 指向不存在的格子 / 重复 ⇒ 必红。
+ */
+const GOALID_FALSE_WHITELIST = [
+    // （空：4 工具 13 动作的**每一条**真实返回路径都带 goalId —— 本轮的修法就是让这句话成立）
+];
+
+/**
+ * 这一格期望的 goalId（**单一规则**：默认 true，白名单逐条豁免）。
+ *
+ * @param {string} cellId 格子编号。
+ * @returns {boolean} true = 必带；false = 不该带（只有白名单里的才可能）。
+ */
+function expectedGoalIdOf(cellId) {
+    return !GOALID_FALSE_WHITELIST.some((one) => one.cell === cellId);
+}
 
 /**
  * ★ 「渲染 vs 数据」的白名单：**返回对象里有、但 render 里没有**的关键信息，
@@ -536,18 +592,28 @@ const MATRIX = [
  * ★ 白名单是**封闭**的：新增一条 ⇒ 必须同时写清理由；
  *   少一条（旧的理由已经不成立）⇒ 矩阵红（那条白名单自己会被判「已失效」）。
  */
+/**
+ * ★★★ t206：**这些键永远不该进渲染文本**（键级规则，一条口径）。
+ *
+ * ★ 为什么把它们从「逐格白名单」里提出来：
+ *   30 个格子各写了一条 `goalId` 白名单，理由**逐字相同**（「会话 id 是审计事实」）——
+ *   那不是 30 个决定，是**一个**决定被抄了 30 遍（§14「一处口径只有一种说法」）。
+ *   ⇒ 现在按**键**登记一次：每格出现的 goalId 都按这一条放行。
+ *   ★ 这不是放松：**只有列在这里的键**才放行，而且每条必须写清理由（≥8 字，下面有用例）。
+ *     别的键「返回里有、render 里没有」照样红。
+ */
+const RENDER_NEVER_KEYS = [
+    {
+        key: 'goalId',
+        why: '会话 id 是审计事实（目标永远跟会话走）：模型不需要在渲染文本里读它，返回值里带着就够',
+    },
+];
+
 const RENDER_WHITELIST = [
-    { cell: 'goal_lifecycle/declare/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_lifecycle/declare/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
-    { cell: 'goal_lifecycle/declare/拒绝·未知字段', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_lifecycle/declare/拒绝·判据挂里程碑层', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_lifecycle/amend/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_lifecycle/amend/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
-    { cell: 'goal_lifecycle/amend/拒绝·理由太短', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_lifecycle/complete/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_lifecycle/complete/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
     { cell: 'goal_lifecycle/complete/成功', key: 'state', why: '收尾后的状态名：render 已用「目标已标记完成」表达' },
-    { cell: 'goal_lifecycle/complete/拒绝·还有没判完的', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_lifecycle/status/成功', key: 'message', why: 'render 把 message 拆成分行口径（完成度 / 明细 / 下一步），不是逐字照抄' },
     { cell: 'goal_lifecycle/status/成功', key: 'doneBasis', why: '计数口径的**说明**：render 的完成度行只给数字，口径说明在 message 里' },
     { cell: 'goal_lifecycle/status/成功', key: 'percentBasis', why: '百分比口径说明：与 doneBasis 同理，只在 message 里' },
@@ -556,26 +622,13 @@ const RENDER_WHITELIST = [
     { cell: 'goal_lifecycle/status/成功·有豁免', key: 'percentBasis', why: '百分比口径说明：与 doneBasis 同理，只在 message 里' },
     { cell: 'goal_lifecycle/status/空会话', key: 'message', why: 'render 把 message 拆成分行口径（完成度 / 明细 / 下一步），不是逐字照抄' },
     { cell: 'goal_lifecycle/status/读失败', key: 'ledgerHealth', why: '账本健康度枚举：render 用「账本读不出来」表达这一档（枚举字面量不必出现在文本里）' },
-    { cell: 'goal_milestone/add/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_milestone/add/成功', key: 'acceptanceIds', why: '验收条目 id 是模型**自己传进去的**（add 时就写明了 id）⇒ render 回条数与里程碑 id 就够' },
-    { cell: 'goal_milestone/add/拒绝·缺 title', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_milestone/add/拒绝·没批准', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_milestone/accept/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_milestone/accept/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
     { cell: 'goal_milestone/accept/成功', key: 'evidence', why: '证据原文：render 只给退出码与执行目录，原始输出在结构化字段里（模型可按字段读）' },
-    { cell: 'goal_milestone/accept/拒绝·判据没通过', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_milestone/waive/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_milestone/waive/拒绝·没批准', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_milestone/list/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_milestone/list/拒绝·没有契约', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_note/add/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_note/add/成功', key: 'noteStatus', why: 'note 状态：render 用「已记一条未完结事项」/「已销掉这一条」表达' },
     { cell: 'goal_note/add/成功', key: 'noteText', why: 'note 正文：render 用「（编号）」表达，正文在 notes 列表里（模型要正文时去 list）' },
-    { cell: 'goal_note/add/拒绝·缺线索', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
-    { cell: 'goal_note/settle/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
     { cell: 'goal_note/settle/成功', key: 'noteStatus', why: 'note 状态：render 用「已记一条未完结事项」/「已销掉这一条」表达' },
     { cell: 'goal_note/settle/成功', key: 'noteText', why: 'note 正文：render 用「（编号）」表达，正文在 notes 列表里（模型要正文时去 list）' },
-    { cell: 'goal_note/settle/拒绝·没有这条', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
 ];
 /**
  * ★ 旧守卫被矩阵里的哪一条取代（**只留一处真相**的对照表）。
@@ -781,10 +834,20 @@ test('★★★ t195：行为契约矩阵（4 工具 × 13 动作 × 每条真�
             assert.equal(value?.ok ?? null, cell.expect.ok,
                 `${at}：ok 必须是 ${JSON.stringify(cell.expect.ok)}（实际 ${JSON.stringify(value?.ok ?? null)}）`);
         }
-        // ② goalId：这一格该带就得带（带在哪一行由白名单说明）。
+        // ② goalId：**期望由一条规则派生**（默认全部必带；只有白名单逐条写理由才能免）。
+        //   ★★★ t206：以前每一格手写 `goalId: false` —— 于是「返回里没带 goalId」这个 **bug**
+        //     被**编码成了期望**（矩阵绿着，因为它要求「不许带」），与文件头「必带 goalId」自相矛盾。
+        //   ⇒ 现在格子对象里**不许**再出现 goalId；期望一律走 expectedGoalIdOf(cell.id)。
+        //     「这一格确实不该带」只能进 GOALID_FALSE_WHITELIST 并逐条写理由。
+        const expectGoalId = expectedGoalIdOf(cell.id);
         const hasGoalId = Object.prototype.hasOwnProperty.call(value ?? {}, 'goalId');
-        assert.equal(hasGoalId, cell.expect.goalId,
-            `${at}：goalId ${cell.expect.goalId ? '必须' : '不该'}出现在返回值里（实际：${JSON.stringify(value?.goalId ?? null)}）`);
+        assert.equal(hasGoalId, expectGoalId,
+            `${at}：goalId ${expectGoalId ? '必须' : '不该'}出现在返回值里（实际：${JSON.stringify(value?.goalId ?? null)}）`);
+        if (expectGoalId) {
+            // ★ 不止「有那个键」：值也得是这一格的真会话 id（空串 / 别的会话都不算）。
+            assert.equal(typeof value?.goalId, 'string', `${at}：goalId 必须是字符串（实际 ${typeof value?.goalId}）`);
+            assert.notEqual(String(value.goalId).trim(), '', `${at}：goalId 不许是空串`);
+        }
         // ③ render 完备性：关键信息必须在渲染文本里看得见。
         for (const [key, match] of (cell.expect.critical ?? [])) {
             assert.ok(Object.prototype.hasOwnProperty.call(value ?? {}, key),
@@ -851,6 +914,13 @@ test('★★★ t195：**渲染 vs 数据** —— 返回里有、render 里没�
             if (!isString && !isStringArray) continue;
             const sample = isString ? raw : raw.join('、');
             if (rendered.includes(sample)) continue;
+            // ★★★ t206：键级规则优先（`goalId` 这类「永远不该渲染」的键只登记一次）。
+            const neverRendered = RENDER_NEVER_KEYS.find((one) => one.key === key);
+            if (neverRendered) {
+                assert.ok(typeof neverRendered.why === 'string' && neverRendered.why.trim().length >= 8,
+                    `★ 键级规则 ${key} 必须写清理由（≥8 字）`);
+                continue;
+            }
             const hit = RENDER_WHITELIST.find((one) => one.cell === cell.id && one.key === key);
             if (!hit) {
                 missing.push(`${cell.id} :: ${key} :: ${JSON.stringify(sample).slice(0, 60)}`);
@@ -1274,4 +1344,64 @@ test('★★★ t195：旧守卫被矩阵取代的对照表**不许空**（写�
         assert.ok(String(one.now ?? '').length > 10, '★ 每条都要写清矩阵里的哪一条取代它');
         assert.ok(String(one.why ?? '').trim().length >= 10, '★ 每条都要写清为什么不是重复面');
     }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t206（机制）：**goalId 的期望只由一条规则派生** —— 格子不许再手写。
+//   ★ 为什么这是机制而不是补丁：上一版的 bug **被编码成了期望**（8 格写 goalId:false），
+//     矩阵绿着、宿主真机会判 invalid output。修那 8 格只是止血；
+//     要治的是「**谁都能往格子里写一个期望**」这件事 —— 写错了没人拦。
+//   ★ 下面三条：① 格子对象里出现 expect.goalId ⇒ 红（有人想手写）；
+//     ② 白名单每条必须有理由、必须指向真实格子、不许重复；
+//     ③ 变异反证：把 false 手写回去 / 塞一条没理由的白名单 ⇒ 同一套判据必须报出来。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 扫一遍矩阵 + 白名单，返回违规清单（**空 = 合规**）。 */
+function goalIdRuleViolations(cells, whitelist) {
+    const violations = [];
+    const ids = new Set(cells.map((one) => one.id));
+    for (const cell of cells) {
+        if (Object.prototype.hasOwnProperty.call(cell.expect ?? {}, 'goalId')) {
+            violations.push(`格子 ${cell.id} 手写了 expect.goalId —— 期望必须由规则派生（GOALID_FALSE_WHITELIST）`);
+        }
+    }
+    const seen = new Set();
+    for (const one of whitelist) {
+        const cell = String(one?.cell ?? '');
+        const why = String(one?.why ?? '').trim();
+        if (cell === '') { violations.push('白名单有一条没写 cell（它豁免哪一格？）'); continue; }
+        if (!ids.has(cell)) violations.push(`白名单指向的格子不存在：${cell}`);
+        if (why.length < 8) violations.push(`白名单条目 ${cell} 没写理由（少于 8 字）`);
+        if (seen.has(cell)) violations.push(`白名单重复登记：${cell}`);
+        seen.add(cell);
+    }
+    return violations;
+}
+
+test('★★★ t206 机制：goalId 期望只由一条规则派生（格子手写 / 白名单没理由 ⇒ 红）', () => {
+    // ① 真矩阵 + 真白名单必须合规。
+    assert.deepEqual(goalIdRuleViolations(MATRIX, GOALID_FALSE_WHITELIST), [],
+        '矩阵里有人手写 goalId，或白名单条目没写清理由 —— 期望必须由一条规则派生');
+    // ② 报告扫了多少（真实数量，不许写死）。
+    assert.ok(MATRIX.length >= 30, `★ 矩阵格子数要报出来（本次 ${MATRIX.length} 格）`);
+    assert.equal(GOALID_FALSE_WHITELIST.length, 0,
+        `★ 现在**没有**任何一格可以不带 goalId（4 工具 13 动作的每条真实返回路径都带）；`
+        + `实际白名单 ${GOALID_FALSE_WHITELIST.length} 条 —— 真有豁免请写清理由`);
+
+    // ③ 变异反证：手写 goalId ⇒ 必红。
+    const mutatedCell = [{ id: 'x/1', expect: { status: null, ok: true, goalId: false } }];
+    assert.ok(goalIdRuleViolations(mutatedCell, []).length > 0,
+        '★★ 往格子里手写 goalId 必须被拦住（否则「把 bug 编码成期望」会再来一次）');
+    // ④ 变异反证：白名单缺理由 / 指向不存在的格子 / 重复 ⇒ 必红。
+    assert.ok(goalIdRuleViolations([{ id: 'x/1', expect: {} }], [{ cell: 'x/1', why: '' }]).length > 0,
+        '★★ 白名单没写理由必须被拦住');
+    assert.ok(goalIdRuleViolations([{ id: 'x/1', expect: {} }], [{ cell: 'nope/1', why: '这条路径确实不该带会话 id' }]).length > 0,
+        '★★ 白名单指向不存在的格子必须被拦住');
+    assert.ok(goalIdRuleViolations([{ id: 'x/1', expect: {} }], [
+        { cell: 'x/1', why: '这条路径确实不该带会话 id' },
+        { cell: 'x/1', why: '这条路径确实不该带会话 id' },
+    ]).length > 0, '★★ 白名单重复登记必须被拦住');
+    // ⑤ 派生函数本身：默认 true，只有白名单里的才是 false。
+    assert.equal(expectedGoalIdOf('任何一格都不在白名单里'), true,
+        '★ 默认必须要求带 goalId（缺了就是静默放行）');
 });

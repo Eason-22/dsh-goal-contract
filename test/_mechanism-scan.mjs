@@ -13,9 +13,15 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 /**
- * 递归列目录下的源文件（跳过 node_modules / .git / dist）。
+ * 递归列目录下的源文件（跳过 node_modules / .git / dist / data / **.work**）。
+ *
+ * ★ 注意：**这不是「调用点宇宙」的正确来源** —— 它看得见本机**未跟踪**的文件
+ *   （`.work/` 里的历史备份等）。零引用扫描必须用 {@link listGitTrackedFiles}
+ *   （只认 git 跟踪的文件 = CI 干净检出能看到的那些）。
+ *   本函数留给「在临时副本上造变异」这类场景用。
  *
  * @param {string} root 根目录。
  * @param {string[]} [exts] 要收的后缀。
@@ -33,7 +39,9 @@ export function listSourceFiles(root, exts = ['.js', '.mjs']) {
         for (const entry of entries) {
             const full = path.join(dir, entry.name);
             if (entry.isDirectory()) {
-                if (/^(node_modules|\.git|dist|data)$/.test(entry.name)) continue;
+                // ★ `.work` 必须在这里（t207 blocker）：它是 gitignored 的临时目录，
+                //   里面有历史备份。把它算进「调用点宇宙」⇒ 本机绿、CI 红（假绿灯）。
+                if (/^(node_modules|\.git|dist|data|\.work)$/.test(entry.name)) continue;
                 walk(full);
             } else if (exts.includes(path.extname(entry.name))) {
                 out.push(full);
@@ -42,6 +50,65 @@ export function listSourceFiles(root, exts = ['.js', '.mjs']) {
     };
     walk(root);
     return out.sort();
+}
+
+/**
+ * 调用点宇宙里**不算**的路径前缀（仓库相对）。
+ *
+ * ★ 三类都不算「调用点」：
+ *   ① **构建产物**（`dist/`）—— 它是 `src/` 编译出来的同一份代码，里面的标识符是**复制的**，
+ *      不是调用。把它算进来 ⇒ 一个死导出被自己的编译产物「引用」⇒ 假绿灯（与 `.work` 同一类）。
+ *   ② **依赖 / 第三方**（`node_modules/`、`vendor/`）—— 不是本仓写的。
+ *   ③ **gitignored 的临时目录**（`.work/`、`data/`）—— 本机有、CI 没有；而且里面是历史备份。
+ *      ★ `.work/` 里**有 15 个文件是被 git 跟踪的**（早年误提交的验证脚本）——
+ *        但按 `.gitignore` 的口径它就不该参与判定 ⇒ 这里按**名字**排除，不看是否跟踪。
+ */
+const UNIVERSE_EXCLUDED_PREFIXES = Object.freeze(['dist/', 'node_modules/', 'vendor/', '.work/', 'data/']);
+
+/**
+ * ★★★ t207：**只认 git 跟踪的文件**（= CI 干净检出能看到的那些），并排除构建产物 / 依赖 / 临时目录。
+ *
+ * ★ 为什么零引用扫描**必须**用这个：
+ *   用目录遍历会看见本机**未跟踪**的文件（`.work/` 里的历史备份是最典型的）——
+ *   那些文件在干净检出（CI）里**根本不存在**。于是同一个导出：
+ *     本机 = 「.work/t147/index.js 里提到过」⇒ 不算零引用 ⇒ 绿
+ *     CI   = 「哪里都没有」⇒ 零引用 ⇒ 红
+ *   **测试在自己机器上绿、在 CI 上红**，还把真死代码藏住了（t205 审查抓到的正是这个）。
+ *   ⇒ 调用点宇宙统一取 `git ls-files`：本机与 CI **同一份清单**。
+ *
+ * ★ 拿不到 git（不是仓库 / 没有 git 命令）⇒ 返回 null，由调用方**如实报告**
+ *   「这次不是 git 跟踪口径」（不静默退回目录遍历：那等于把假绿灯藏起来）。
+ *
+ * @param {string} repoRoot 仓库根目录（`git ls-files` 的工作目录）。
+ * @param {string[]} [exts] 要收的后缀。
+ * @param {string} [prefix] 只看这个子目录（仓库相对，如 'src'）。
+ * @returns {{files: string[], tracked: true, total: number, excludedCount: number} | {files: null, tracked: false, reason: string}} 结果。
+ */
+export function listGitTrackedFiles(repoRoot, exts = ['.js', '.mjs'], prefix = '') {
+    try {
+        const raw = execFileSync('git', ['ls-files', '-z'], {
+            cwd: repoRoot,
+            encoding: 'utf8',
+            maxBuffer: 32 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        const all = raw.split('\0').filter((one) => one !== '');
+        const want = prefix === '' ? '' : `${prefix.replace(/\\/g, '/').replace(/\/$/, '')}/`;
+        const afterScope = all.filter((one) => (want === '' ? true : one.startsWith(want)));
+        const kept = afterScope.filter((one) => !UNIVERSE_EXCLUDED_PREFIXES.some((p) => one.startsWith(p)));
+        const files = kept
+            .filter((one) => exts.includes(path.extname(one)))
+            .map((one) => path.join(repoRoot, one))
+            .sort();
+        return {
+            files,
+            tracked: true,
+            total: all.length,
+            excludedCount: afterScope.length - kept.length,
+        };
+    } catch (error) {
+        return { files: null, tracked: false, reason: String(error?.message ?? error) };
+    }
 }
 
 /** 把一组文件读成 { file, lines } 列表。 */
@@ -129,12 +196,21 @@ export function stripCommentsAndStrings(src) {
  * ★ 判据：这个名字在整个仓里**只出现在它自己的定义那一处**。
  *   （定义那一处不算调用点。）
  *
+ * ★★★ t207（blocker）：**调用点宇宙只取 git 跟踪的文件**（`git ls-files`）。
+ *   以前用目录遍历 ⇒ 会把本机**未跟踪**的 `.work/` 历史备份当成调用点 ⇒
+ *   本机绿、CI 红（假绿灯），还把真死代码藏住了。
+ *
  * @param {{srcRoot: string, repoRoot: string, excludeFiles?: string[]}} roots 根目录（excludeFiles = 不算调用点的文件）。
- * @returns {{scanned: number, exports: number, hits: {file: string, line: number, name: string}[]}} 扫描读数。
+ * @returns {{scanned: number, exports: number, hits: object[], trackedUniverse: number, gitTracked: boolean, universeNote: string}} 扫描读数。
  */
 export function scanZeroReferenceExports({ srcRoot, repoRoot, excludeFiles = [] }) {
     const srcFiles = listSourceFiles(srcRoot, ['.js']);
-    const allFiles = listSourceFiles(repoRoot, ['.js', '.mjs']);
+    // ★ 调用点宇宙来自 git 跟踪清单（CI 干净检出能看到的，就是这一份）。
+    const tracked = listGitTrackedFiles(repoRoot, ['.js', '.mjs']);
+    const allFiles = tracked.files === null ? listSourceFiles(repoRoot, ['.js', '.mjs']) : tracked.files;
+    const universeNote = tracked.tracked
+        ? `git 跟踪文件（git ls-files 共 ${tracked.total} 个，其中 .js/.mjs ${allFiles.length} 个）`
+        : `⚠ 拿不到 git（${tracked.reason}）⇒ 退回目录遍历（**不是** CI 同口径，本机绿不代表 CI 绿）`;
     // ① 先把「全仓每个标识符出现几次」数出来（一次扫完，不做 O(导出数 × 文件数) 的平方)。
     // ★ excludeFiles：把**登记了那些名字的文件**排除掉 ——
     //   守卫自己的白名单里写了那些名字 ⇒ 那是**登记**，不是**调用点**。
@@ -164,7 +240,14 @@ export function scanZeroReferenceExports({ srcRoot, repoRoot, excludeFiles = [] 
         });
     }
     const hits = exports.filter((one) => (counts.get(one.name) ?? 0) <= 1);
-    return { scanned: srcFiles.length, exports: exports.length, hits };
+    return {
+        scanned: srcFiles.length,
+        exports: exports.length,
+        hits,
+        trackedUniverse: allFiles.length,
+        gitTracked: tracked.tracked,
+        universeNote,
+    };
 }
 
 /**

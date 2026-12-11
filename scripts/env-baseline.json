@@ -1,13 +1,33 @@
 {
   "note": "验证环境的期望基准：这里写的就是「本轮结论建立在哪个环境上」。改它 = 换环境 = 过去的结论要重验（改的时候在验证报告里写明为什么换）。",
-  "extraction": {
-    "provider": "siliconflow",
-    "model": "Qwen/Qwen3-8B",
-    "reasoningEffort": "low"
-  },
-  "review": {
-    "provider": "opencode-go",
-    "model": "deepseek-v4.1-flash",
-    "reasoningEffort": "low"
+  "note_profile": "★ t209（F5）：基准**按 profile 分档** —— 不再钉死某一台机器的真值。钥匙 = profile 名（`~/.dsh/profiles/<id>/` 里那个 <id>，或 DSH_PROFILE，或 --profile）。查不到的档位会明确报「基线里没有这一档（现有：…）」，不会含糊地说「不一致」。`default` 只在实例 profile 认不出来时用。",
+  "default": "desktop",
+  "profiles": {
+    "desktop": {
+      "note": "Windows 桌面版：抽取走 siliconflow 免费小模型，评审走 opencode-go。",
+      "extraction": {
+        "provider": "siliconflow",
+        "model": "Qwen/Qwen3-8B",
+        "reasoningEffort": "low"
+      },
+      "review": {
+        "provider": "opencode-go",
+        "model": "deepseek-v4.1-flash",
+        "reasoningEffort": "low"
+      }
+    },
+    "web": {
+      "note": "WSL 托管 web 实例：最终结论必须在**与桌面同一模型配置**下取得，否则两边的读数不能互相引用。",
+      "extraction": {
+        "provider": "siliconflow",
+        "model": "Qwen/Qwen3-8B",
+        "reasoningEffort": "low"
+      },
+      "review": {
+        "provider": "opencode-go",
+        "model": "deepseek-v4.1-flash",
+        "reasoningEffort": "low"
+      }
+    }
   }
 }

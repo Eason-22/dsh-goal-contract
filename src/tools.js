@@ -512,29 +512,53 @@ const GOAL_ASK_OUTPUT = {
             ok: { type: 'boolean' },
             // ★★★ t191（R4）：这一族**不继承** GOAL_TOOL_OUTPUT（它是独立的一份）⇒ goalId 要**自己**声明。
             goalId: { type: 'string', description: '★ 这次落在哪个目标的账上（= 会话 id；只读，不可传）。' },
-            status: { type: 'string', enum: ['pending', 'rejected', 'voided'] },
+            // ★★★ t206：**枚举必须含分发层拒绝的 'error'** ——
+            //   未知字段 / 非法 action 走的是共享的 `failure()`（它返回 `status:'error'`），
+            //   而这里原来只有 pending / rejected / voided ⇒ 那两条真实返回会被宿主判
+            //   `invalid output`（整条回执丢掉）。
+            //   ★ 为什么选「补枚举」而不是「把分发层改走 rejected」：
+            //     四个工具的分发层拒绝是**同一个契约**（`failure()` 一处定义）——
+            //     只把 ask 这一路改成 rejected，会让**同一类失败**在四个工具里报两种 status
+            //     （§14「一处口径只有一种说法」）。『error = 这次调用没被接受』是统一口径；
+            //     'rejected' 留给 handler 自己拒绝了输入语义（比如 questions 为空）。
+            status: { type: 'string', enum: ['pending', 'rejected', 'voided', 'error'] },
             callId: { type: 'string' },
             error: { type: 'string' },
             callIds: { type: 'array', items: { type: 'string' } },
         },
+        // ★★★ t206：**goalId / ok / status 都要 required** —— 以前这里**一个 required 都没有**，
+        //   于是「少了 goalId」这类漏字段会被静默放行（宿主不校验、测试也没盯）。
+        required: ['ok', 'goalId', 'status'],
         additionalProperties: true,
     },
     render: (_args, value) => {
         const status = String(value?.status ?? '');
+        // ★★★ t206：**分发层拒绝（status='error'）也要把原因说给模型听** ——
+        //   未知字段 / 非法 action 走共享的 `failure()`，原因在 `message` 里（不在 `error`）。
+        //   以前这里对它一律落到最后的「问题已挂起」，模型读到的是**假成功**文案。
+        if (status === 'error') {
+            return [{
+                type: 'text',
+                text: `这次提问**没被接受**：${String(value?.message ?? value?.error ?? '（原因不明）')}`,
+            }];
+        }
         if (status === 'rejected') {
             // ★★★ t155（新问题①）：rejected 有**两种**原因 ——
             //   ① 挂问题输入不合规（没挂上）；② **作废没落账**（t147 起：写入器失败 ⇒ rejected）。
             //   以前两种都渲染成「问题没挂上」，作废失败时那句话在说另一件事（用户看不懂）。
             //   判据：作废失败那条路会带 `callIds`（要作废的 id 原样回显）；挂问题那条不带。
+            // ★★★ t206：原因**只在一处取**（`error` 是 handler 侧的字段，`message` 是分发层的）
+            //   —— 只认一个会让另一条路变成「（原因不明）」。
+            const reason = String(value?.error ?? value?.message ?? '').trim() || '（原因不明）';
             const ids = Array.isArray(value?.callIds) ? value.callIds.map((one) => String(one ?? '')) : [];
             if (ids.length > 0) {
                 return [{
                     type: 'text',
-                    text: `作废**没有落账**（没写结算记录就不算作废）：${String(value?.error ?? '（原因不明）')}`
+                    text: `作废**没有落账**（没写结算记录就不算作废）：${reason}`
                         + `｜这些仍在待答清单里：${ids.join('、')} —— 别对用户说「已作废」。`,
                 }];
             }
-            return [{ type: 'text', text: `问题没挂上：${String(value?.error ?? '（原因不明）')}` }];
+            return [{ type: 'text', text: `问题没挂上：${reason}` }];
         }
         if (status === 'voided') {
             const ids = Array.isArray(value?.callIds) ? value.callIds.map((one) => String(one ?? '')) : [];
@@ -4471,7 +4495,9 @@ const GOAL_OUTPUT = {
             coveredByMilestone: GOAL_QUERY_OUTPUT.schema.properties.coveredByMilestone,
             anomalies: GOAL_QUERY_OUTPUT.schema.properties.anomalies,
         },
-        required: ['ok'],
+        // ★★★ t206：**goalId 进 required** —— 以前只要求 ok，四条 status 路径漏了 goalId
+        //   也照样过校验（静默放行）。现在缺了当场判 missing required。
+        required: ['ok', 'goalId'],
         additionalProperties: true,
     },
     render: (args, value) => {
@@ -10788,6 +10814,10 @@ downgradeApproved = null,
             // 读不出来就说读不出来 —— 但**不能**说成「一条验收都没有」。
             return {
                 ok: false,
+                // ★★★ t206：**goalId 是审计事实，每条真实返回路径都要带**（第 18 轮真机 R4 遗留）。
+                //   以前这四条 status 返回全不带 ⇒ 与「必带 goalId」的契约不符；而旧矩阵把
+                //   「不带」**写成了期望**（goalId:false）⇒ 矩阵绿着、真机判 invalid output。
+                goalId,
                 scope: { allow: [], deny: [] },
                 hasContract: false,
                 revision: 0,
@@ -10842,6 +10872,7 @@ downgradeApproved = null,
                 : '（⚠ 未完结事项读不出来，不代表没有未结 note）';
             return {
                 ok: true,
+                goalId,
                 scope: { allow: [], deny: [] },
                 hasContract: false,
                 revision: 0,
@@ -10911,6 +10942,7 @@ downgradeApproved = null,
             return {
                 ok: false,
                 status: 'error',
+                goalId,
                 // ★★★ t172（K3）：**必须是对象** —— 以前这里写的是 `scope: goalId`（字符串），
                 //   违反 `scope: {type:'object'}` 的 schema ⇒ 宿主判 `invalid output`，
                 //   **这段失败文案反而到不了模型**（最需要它的时候被丢掉）。
@@ -11173,6 +11205,8 @@ downgradeApproved = null,
             //   本身就是 bug（读的人以为它俩是两样东西），而且字符串形态违反 `scope: object` 的 schema。
             //   ⇒ 删掉这个字符串形态，只保留后面那个对象（生效范围 allow / deny）。
             hasContract: true,
+            // ★★★ t206：成功路径也带 goalId（四条 status 路径一个不落）。
+            goalId,
             revision,
             objective: String(contract?.objective ?? ''),
             doneCount,
@@ -12161,6 +12195,9 @@ downgradeApproved = null,
                 }
                 if (failed.length > 0) {
                     return {
+                        // ★★★ t206：**goal_ask 的每条返回都带 goalId + ok**（以前一条都不带）。
+                        ok: false,
+                        goalId: goalIdOf(exec),
                         status: 'rejected',
                         // ★ 仍然原样回显这次要作废的 id（调用方要能知道「是哪几条没落账」）。
                         callIds: voidCallIds,
@@ -12177,6 +12214,8 @@ downgradeApproved = null,
             //   ★ 不抛异常（抛出去整次调用就崩了），也不写账本。
             if (typeof appendPendingSettle !== 'function') {
                 return {
+                    ok: false,
+                    goalId: goalIdOf(exec),
                     status: 'rejected',
                     callIds: voidCallIds,
                     error: '作废**没有落账通道**：这次调用拿不到结算写入器（接线缺失），'
@@ -12184,10 +12223,12 @@ downgradeApproved = null,
                         + '别对用户说「已作废」；先确认插件接线（appendPendingSettle 注入）再重试。',
                 };
             }
-            return { status: 'voided', callIds: voidCallIds };
+            return { ok: true, goalId: goalIdOf(exec), status: 'voided', callIds: voidCallIds };
         }
         if (!Array.isArray(questions) || questions.length === 0) {
             return {
+                ok: false,
+                goalId: goalIdOf(exec),
                 status: 'rejected',
                 error: 'questions 至少要有一条问题（一次可以问多条，但一条都不能少）；'
                     + '如果只是作废已经挂起的问题，请给 voidCallIds。',
@@ -12199,12 +12240,16 @@ downgradeApproved = null,
             const id = String(one?.id ?? '').trim();
             if (id === '') {
                 return {
+                    ok: false,
+                    goalId: goalIdOf(exec),
                     status: 'rejected',
                     error: `第 ${index + 1} 条问题缺 id（每条问题都要有 id，答案要靠它对回这条问题）。`,
                 };
             }
             if (seen.has(id)) {
                 return {
+                    ok: false,
+                    goalId: goalIdOf(exec),
                     status: 'rejected',
                     error: `问题 id「${id}」重复了（同一批里每条问题的 id 必须唯一）。`,
                 };
@@ -12212,6 +12257,8 @@ downgradeApproved = null,
             seen.add(id);
             if (String(one?.question ?? '').trim() === '') {
                 return {
+                    ok: false,
+                    goalId: goalIdOf(exec),
                     status: 'rejected',
                     error: `第 ${index + 1} 条问题的 question 是空的（问题正文不能为空）。`,
                 };
@@ -12231,7 +12278,7 @@ downgradeApproved = null,
                 );
             }
         }
-        return { ok: true, status: 'pending', callId };
+        return { ok: true, goalId: goalIdOf(exec), status: 'pending', callId };
     };
 
     return [

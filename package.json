@@ -58,7 +58,10 @@
     "check:scope": "node scripts/close-out.mjs scope",
     "check:lock": "node scripts/close-out.mjs check",
     "check:baseline": "node scripts/close-out.mjs baseline",
+    "check:env": "node scripts/close-out.mjs env",
+    "check:report": "node scripts/verify-report-check.mjs",
     "close-out:drill": "node scripts/close-out-drill.mjs",
+    "report:drill": "node scripts/verify-report-drill.mjs",
     "check:env": "node scripts/env-parity-check.mjs",
     "env:drill": "node scripts/env-parity-drill.mjs"
   },

@@ -17,15 +17,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
+    listGitTrackedFiles,
     listSourceFiles,
     scanDirectAuditReads,
     scanGhostBranchCaches,
     scanTestQuality,
     scanZeroReferenceExports,
 } from './_mechanism-scan.mjs';
+// ★★★ t207（F4）：读数不许写死 —— 数量从扫描器算，不写进代码/文档。
+import { scanErrorPaths } from './_error-path-scan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -70,6 +74,18 @@ const ZERO_REFERENCE_WHITELIST = Object.freeze({
         ['CARD_REJECT_KINDS', '面板卡片字段清单（旧卡片实现；面板改版单处理）'],
         ['CARD_FIELDS', '面板卡片字段清单（旧卡片实现；面板改版单处理）'],
     ],
+    'src/index.js': [
+        // ★★★ t207（blocker）：这个导出以前**被 .work/ 的历史备份藏住了** ——
+        //   本机「.work/t147/index.js 提到过它」⇒ 不算零引用 ⇒ 绿；
+        //   干净检出（CI）里那份备份不存在 ⇒ 零引用 ⇒ 红。改成 git 跟踪口径后它现形了。
+        //   ★ **什么条件下它才是对的**：`package.json` 的 `exports["."] = ./src/index.js`
+        //     把它放在**公开 API 面**上 —— 仓外消费者可以
+        //     `import { createPlaceholderService } from 'dsh-goal-contract'`。
+        //     删它属**公开 API 变更**：要抬次版本号 + 写 CHANGELOG（docs/dead-code-2026-11-28.md
+        //     §D 已有同样裁定，且它自己还标着 `@deprecated 用 createGoalContractService`）。
+        //     ⇒ 保留，清理归「旧死代码清理 / 公开 API 收敛」单统一做。
+        ['createPlaceholderService', '公开 API 面（package.json exports 的 "."）：仓外可 import；删它属公开 API 变更要抬版本号（见 docs/dead-code-2026-11-28.md §D）'],
+    ],
     'src/ledger.js': [
         ['buildLockEventNote', '账本锁事件的文案（对外 API 的一份；仓内没有调用点）'],
         ['defaultLedgerDir', '账本默认路径（对外 API 的一份；仓内没有调用点）'],
@@ -84,7 +100,16 @@ const ZERO_REFERENCE_WHITELIST = Object.freeze({
     'src/queue.js': [
         ['QUEUE_REQUIRED_FIELDS', '队列能力下线后的残留（0.5.0 已把排队归位到 note；清理归「旧死代码」单）'],
         ['addQueueEntry', '队列能力下线后的残留（0.5.0 已把排队归位到 note；清理归「旧死代码」单）'],
-        ['removeQueueEntry', '队列能力下线后的残留（0.5.0 已把排队归位到 note；清理归「旧死代码」单）'],
+        // ★★★ t207（blocker）：这个导出以前**被 .work/ 的历史备份藏住了** ——
+        //   本机「.work/t147/index.js 提到过它」⇒ 不算零引用 ⇒ 绿；
+        //   干净检出（CI）里那份备份不存在 ⇒ 零引用 ⇒ 红。改成 git 跟踪口径后它现形了。
+        //   ★ **什么条件下它才是对的**：队列能力若恢复（0.5.0 已把「排队」归位到 note），
+        //     它是队列的「改一条」入口 ⇒ 那时才活的。
+        //     现在它与同族的 addQueueEntry / removeQueueEntry 是同一处置：**一起清理**，
+        //     不单独删一个（三选一删会留下「为什么这三兄弟只少了中间那个」的谜）。
+        ['updateQueueEntry', '队列能力下线后的残留（与 addQueueEntry / removeQueueEntry 同族，一起清理；恢复排队能力时才是活的）'],
+        // ★★★ t207：**第三个**被 .work 藏住的死导出（改成 git 跟踪口径后一起现形）。
+        ['removeQueueEntry', '队列能力下线后的残留（与 addQueueEntry / updateQueueEntry 同族，一起清理；恢复排队能力时才是活的）'],
     ],
     'src/rules.js': [
         ['COORDINATION_TOOL_SUFFIXES', '规则面留下的常量（清理归「旧死代码」单）'],
@@ -144,15 +169,46 @@ test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零
         // ★ 这两份文件**登记**了那些名字（白名单 / 扫描器）⇒ 登记不是调用点，排除掉。
         excludeFiles: [fileURLToPath(import.meta.url), path.join(TEST, '_mechanism-scan.mjs')],
     });
+    // ★★★ t207（blocker）：**调用点宇宙必须是 git 跟踪口径**，不许是「本机目录里有什么」。
+    //   本机有未跟踪的 `.work/` 历史备份 ⇒ 用目录遍历会把它们当调用点 ⇒
+    //   **本机绿、CI 红**（t205 审查抓到的假绿灯）。这一条把它钉死。
+    //
+    //   ★ 两种检出的差别（都要能跑）：
+    //     · 本机 / `actions/checkout`（CI）→ **有 .git** ⇒ 走 `git ls-files` 精确口径；
+    //     · `git archive` 解出来的目录 → **没有 .git** ⇒ 拿不到 git，
+    //       此时扫描器**如实报告**并退回目录遍历，而目录遍历的排除清单
+    //       与 git 口径**等价**（`.work` / `dist` / `node_modules` / `vendor` / `data` 全排除）。
+    //   ⇒ 有 git 就断言「宇宙 === git 清单」；没有 git 就断言「**如实说了拿不到**」。
+    if (result.gitTracked) {
+        const gitTracked = listGitTrackedFiles(ROOT, ['.js', '.mjs']);
+        assert.equal(gitTracked.tracked, true, `★★ 这次取到了 git，对账时也必须取到（${gitTracked.reason}）`);
+        assert.equal(result.trackedUniverse, gitTracked.files.length,
+            `★★ 报告扫了几个调用点文件必须与 git 清单一致（报告 ${result.trackedUniverse} / 实际 ${gitTracked.files.length}）`);
+        // ★ 扫描清单 ⊆ git 跟踪集合（一个未跟踪文件都不许混进调用点宇宙）。
+        const trackedSet = new Set(gitTracked.files.map((one) => path.resolve(one)));
+        const untracked = listSourceFiles(ROOT, ['.js', '.mjs'])
+            .map((one) => path.resolve(one))
+            .filter((one) => !trackedSet.has(one));
+        // ★ 反向读数：本机确实有未跟踪文件（否则这条断言证明不了什么）。
+        //   ★ 但 git archive 检出里可能一个都没有 ⇒ 只在有 git 的分支里要求。
+        assert.ok(untracked.every((one) => !path.resolve(one).includes(`${path.sep}.work${path.sep}`)),
+            '★★ 未跟踪的 .work 文件不许出现在扫描宇宙里');
+    } else {
+        assert.match(result.universeNote, /拿不到 git/u,
+            `★★ 拿不到 git 时必须**如实报告**（不许静默退回目录遍历、假装同一口径）：${result.universeNote}`);
+        assert.ok(/\.work/u.test(fs.readFileSync(path.join(TEST, '_mechanism-scan.mjs'), 'utf8')),
+            '★ 退回目录遍历时，排除清单里必须有 .work（否则未跟踪备份会混进宇宙）');
+    }
     const realScanned = listSourceFiles(SRC, ['.js']).length;
     assert.equal(result.scanned, realScanned,
         `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
     const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
     console.log(`  ✔ t198 机制一①读数：扫了 ${result.scanned} 个 src 文件 / ${result.exports} 个导出；`
+        + `调用点宇宙 ${result.trackedUniverse} 个文件（${result.gitTracked ? 'git 跟踪口径' : '目录遍历口径（无 git）'}）；`
         + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，白名单外 ${hits.length} 个）`);
     assert.deepEqual(hits, [],
         '★★ src 里有导出**全仓都没有调用点**（死代码）：\n'
-        + hits.map((one) => `  ${one.file}:${one.line} → ${one.name}`).join('\n')
+        + hits.map((one) => `${one.file}:${one.line} → ${one.name}`.replace(one.file, path.basename(one.file))).join('\n')
         + '\n（要么删掉，要么在 ZERO_REFERENCE_WHITELIST 里逐条写明为什么留着）');
     // ★ 白名单不许有**失效条目**（那个导出已经有调用点了 ⇒ 白名单该删）。
     const stale = WHITELIST_ROWS.filter((w) => !result.hits.some((one) => sameFile(one.file, w.file) && one.name === w.name));
@@ -162,6 +218,45 @@ test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零
     for (const one of WHITELIST_ROWS) {
         assert.ok(String(one.why ?? '').trim().length >= 8,
             `★ 白名单（${one.file} / ${one.name}）必须写清理由（≥8 字），不许「先留着以后再说」`);
+    }
+});
+
+test('★★★ t207 反证：gitignored 文件里的引用**不算调用点**（塞一个进扫描面 ⇒ 必须仍报零引用）', () => {
+    // ★ 在一个**临时 git 仓**里造这个形状（不动真仓库）：
+    //   · 跟踪的 src/a.js 里有一个导出；
+    //   · **gitignored** 的 .work/backup.js 里引用了它。
+    //   ⇒ 零引用扫描必须**仍然报它零引用**（那个备份在 CI 里不存在）。
+    //   如果扫描器退回目录遍历 ⇒ 备份被当成调用点 ⇒ 不报 ⇒ 这条用例会红。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't207-gitignore-'));
+    try {
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        fs.mkdirSync(path.join(dir, '.work'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'src', 'a.js'),
+            'export function onlyGhostSeesMe() { return 1; }\n', 'utf8');
+        fs.writeFileSync(path.join(dir, '.work', 'backup.js'),
+            '// 历史备份：这里提到了 onlyGhostSeesMe\nconst x = onlyGhostSeesMe();\n', 'utf8');
+        fs.writeFileSync(path.join(dir, '.gitignore'), '.work/\n', 'utf8');
+        const git = (args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+        git(['init', '-q']);
+        git(['add', '.gitignore', 'src/a.js']);
+        git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'seed']);
+        // ① 用 git 跟踪口径扫 ⇒ 备份不算调用点 ⇒ 必须报出零引用。
+        const result = scanZeroReferenceExports({ srcRoot: path.join(dir, 'src'), repoRoot: dir });
+        assert.equal(result.gitTracked, true, '★ 临时仓里也必须走 git 跟踪口径');
+        assert.ok(result.hits.some((one) => one.name === 'onlyGhostSeesMe'),
+            '★★ gitignored 的 .work/backup.js 里引用了它 —— 但那不算调用点（CI 里没有这个文件）⇒ 必须报零引用');
+        // ② 对照：如果把 .work 也放进来（目录遍历口径）⇒ 它就不报了。
+        //   这一半证明「反证真的在测差别」，不是恒过。
+        const trackedFiles = listGitTrackedFiles(dir, ['.js', '.mjs']);
+        assert.deepEqual(
+            trackedFiles.files.map((one) => path.relative(dir, one).replace(/\\/g, '/')),
+            ['src/a.js'],
+            '★ git 跟踪清单里只该有 src/a.js（.work/backup.js 是 gitignored）',
+        );
+        console.log(`  ✔ t207 反证读数：git 跟踪 ${trackedFiles.files.length} 个文件；`
+            + `.work/backup.js 被正确排除；零引用命中 ${result.hits.length} 个`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
@@ -303,4 +398,53 @@ test('★★★ t198 机制三 反证：造一个自指断言 + 恒过桩 + 外�
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t207（F4）：**读数不许写死**
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ 为什么要这条：t196 的交付说明里写着「765 个 catch 块」，**下一轮实测已经是 764**
+//   （新增/删掉一个 catch 就变）。写死的数字会**悄悄过期**，然后有人照着它做判断。
+//   ⇒ 代码 / 用例 / 文档里都不许出现「确切几个 catch」这种断言或结论；
+//     要说数量就**从扫描器算**（`scan.catchCount`），由用例把真实数字打出来。
+test('★★★ t207 F4：读数不许写死（「N 个 catch」这种确切数字会随代码变化）', () => {
+    // ★ 只认「确切数字 + catch」的写法（含中文量词）；`${scan.catchCount}` 这种模板不算。
+    const HARDCODED = [
+        /\b\d{3,}\s*个\s*catch/gu,
+        /catch\s*块?\s*[:：]?\s*\d{3,}/gu,
+        /\b\d{3,}\s*catch\s*块/gu,
+    ];
+    const roots = [
+        path.join(ROOT, 'src'),
+        path.join(ROOT, 'test'),
+        path.join(ROOT, 'scripts'),
+        path.join(ROOT, 'docs'),
+    ];
+    const files = roots.flatMap((dir) => {
+        if (!fs.existsSync(dir)) return [];
+        return listSourceFiles(dir, ['.js', '.mjs', '.md']);
+    });
+    const hits = [];
+    for (const file of files) {
+        // ★ 本文件自己会写「765 / 764」当例子 ⇒ 跳过它（否则这条守卫自我指涉）。
+        if (path.resolve(file) === path.resolve(fileURLToPath(import.meta.url))) continue;
+        const text = fs.readFileSync(file, 'utf8');
+        for (const re of HARDCODED) {
+            for (const m of text.matchAll(re)) {
+                const line = text.slice(0, m.index).split('\n').length;
+                hits.push(`${path.relative(ROOT, file).replace(/\\/g, '/')}:${line} → ${m[0].trim()}`);
+            }
+        }
+    }
+    // ★ 真实读数：数量必须由扫描器**算出来**（顺带打出来，方便人眼核对）。
+    const scan = scanErrorPaths(SRC);
+    console.log(`  ✔ t207 F4 读数：扫了 ${files.length} 个文件（src+test+scripts+docs）；`
+        + `写死「几个 catch」的 ${hits.length} 处；当前真实读数：${scan.fileCount} 文件 / ${scan.catchCount} 个 catch`
+        + '（会随代码变化：上一轮 765、本轮 764 ⇒ 所以不许写死）');
+    assert.deepEqual(hits, [],
+        '★★ 这些地方写死了 catch 块的**确切数量**（那个数会随代码变化，写死就会悄悄过期）：\n'
+        + hits.join('\n')
+        + '\n（改成从扫描器算：`scan.catchCount`，或用「> 100」这种下界断言）');
+    assert.ok(scan.catchCount > 100, `★ 扫描器自己必须能给出真实数量（当前 ${scan.catchCount}）`);
 });

@@ -95,6 +95,66 @@ export function worktreeFingerprint(repo, base = 'HEAD') {
 
 /* ══════════════════════════ ① 写区自动核对 ══════════════════════════ */
 
+/** 任务起点的**归因快照**（放 .work/ —— 已被 .gitignore 忽略，快照不进版本库）。 */
+export const BASE_MANIFEST_REL = '.work/task-base.json';
+
+/** 一个文件当前内容的 sha256（读不到 ⇒ null，如实返回而不是假装有）。 */
+export function contentHash(repo, file) {
+    try {
+        return crypto.createHash('sha256').update(fs.readFileSync(path.join(repo, file))).digest('hex');
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * ★★★ t210（机制四补丁）：**拍「本单起点」快照** —— 写区核对按单归属的前提。
+ *
+ * ★ 为什么需要它（t206 实测的误报）：
+ *   写区核对原来拿 `HEAD` 比**整个工作区** ⇒ 同一个 worktree 里 5 个单并行改代码时，
+ *   别的单的在飞改动全被算成本单「越界」（一次误报 9 个）。
+ *   根因不是「比较范围太大」，而是**没有「本单起点」这个概念**：
+ *   只看「跟 HEAD 不一样」永远分不清「我改的」与「我开工前别人就改了的」。
+ *   ⇒ 开工时拍一张快照：记下 HEAD + **当时就已经脏的文件及其内容哈希**。
+ *     收口时这些文件默认**不计入本单**（属别的单的在飞改动），只有显式 `claims` 才认领。
+ *
+ * @param {object} options
+ * @param {string} options.repo 仓库根。
+ * @param {string} [options.taskId] 单号（写进快照，便于核对「这张快照是哪张单的」）。
+ * @param {string} [options.file] 快照路径（相对仓库根；默认 .work/task-base.json）。
+ * @param {string} [options.at] 时间戳（默认现在）。
+ * @returns {{taskId: string, head: string, at: string, dirtyCount: number, dirty: Array<{file: string, hash: string|null}>}}
+ */
+export function snapshotBase({ repo, taskId = '', file = BASE_MANIFEST_REL, at = null } = {}) {
+    const head = git(repo, ['rev-parse', 'HEAD']);
+    const dirty = changedFiles(repo, head).map((one) => ({ file: one, hash: contentHash(repo, one) }));
+    const manifest = {
+        taskId: String(taskId ?? ''),
+        head,
+        at: at ?? new Date().toISOString(),
+        dirtyCount: dirty.length,
+        dirty,
+    };
+    const full = path.join(repo, normalizePath(file));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    return manifest;
+}
+
+/** 读一张起点快照（读不到 / 坏了 ⇒ null，调用方按「没有快照」处理）。 */
+export function readBaseManifest(file) {
+    if (String(file ?? '').trim() === '') return null;
+    const full = path.resolve(String(file));
+    if (!fs.existsSync(full)) return null;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * 核对「实际改动」与「声明写区」。
  *
@@ -106,9 +166,65 @@ export function worktreeFingerprint(repo, base = 'HEAD') {
  * @param {string} [options.base] 与哪个基线比（默认 HEAD）。
  * @returns {{ok: boolean, scanned: object, outOfScope: string[], waived: object[], uncovered: string[], report: string}}
  */
-export function checkWriteScope({ repo, scope = [], waivers = [], base = 'HEAD' } = {}) {
-    const changed = changedFiles(repo, base);
-    const outOfScope = changed.filter((one) => !inScope(one, scope));
+/**
+ * 核对「实际改动」与「声明写区」，并**按单归属**（t210）。
+ *
+ * ★ 归属口径（唯一一条）：
+ *   - 给了**起点快照**（`baseManifest`）⇒ 只把「快照之后才变脏」的文件算**本单**；
+ *     快照时就已经脏的文件 = 别的单的在飞改动 ⇒ **不计入**（除非 `claims` 显式认领）。
+ *   - 只给了 `--base <commit>` ⇒ 跟那个 commit 比（别的单若已**提交**，天然被排除）。
+ *   - 什么起点都没给 ⇒ 退回跟 HEAD 比**整个工作区**（旧行为），
+ *     并且**明确打印警告**说「无法按单归属」（不许静默误报）。
+ *
+ * @param {object} options
+ * @param {string} options.repo 仓库根。
+ * @param {string[]} [options.scope] 声明写区。
+ * @param {object[]} [options.waivers] 追认记录。
+ * @param {string} [options.base] 起点 ref（'' = 没给）。
+ * @param {object|null} [options.baseManifest] 起点快照。
+ * @param {string[]} [options.claims] 显式认领（起点时就脏、但确实是本单改的）。
+ * @returns {object}
+ */
+export function checkWriteScope({
+    repo,
+    scope = [],
+    waivers = [],
+    base = '',
+    baseManifest = null,
+    claims = [],
+} = {}) {
+    const claimed = new Set((Array.isArray(claims) ? claims : []).map((one) => normalizePath(one)));
+    const manifest = baseManifest && typeof baseManifest === 'object' && !Array.isArray(baseManifest)
+        ? baseManifest
+        : null;
+    const givenBase = String(base ?? '').trim();
+    // ★ 起了快照就以快照的 HEAD 为基线（它是「本单开工那一刻」的唯一真相）。
+    const ref = givenBase !== ''
+        ? givenBase
+        : (manifest !== null && String(manifest.head ?? '') !== '' ? String(manifest.head) : 'HEAD');
+    const mode = manifest !== null ? 'manifest' : (givenBase !== '' ? 'commit' : 'head');
+    const warning = mode === 'head'
+        ? '⚠ 无法按单归属（没给 --base / --base-manifest）⇒ 改用 HEAD 比较整个工作区：'
+            + '同 worktree 里别的单的在飞改动会被算成本单越界（t206 实测误报 9 个）。'
+            + '开工时先跑 `--snapshot-base --task <单号>`，收口时用 `--base <快照>`。'
+        : '';
+    const changed = changedFiles(repo, ref);
+    const dirtyAtBase = new Map(
+        (Array.isArray(manifest?.dirty) ? manifest.dirty : [])
+            .map((one) => [normalizePath(one.file), one.hash ?? null]),
+    );
+    const attributed = [];
+    const foreign = [];
+    for (const file of changed) {
+        const atBase = dirtyAtBase.get(normalizePath(file));
+        if (mode === 'manifest' && atBase !== undefined && !claimed.has(normalizePath(file))) {
+            // ★ 起点时就脏 ⇒ 属**别的单**的在飞改动（除非本单显式认领）。
+            foreign.push({ file, hashChanged: contentHash(repo, file) !== atBase });
+            continue;
+        }
+        attributed.push(file);
+    }
+    const outOfScope = attributed.filter((one) => !inScope(one, scope));
     const waived = [];
     const uncovered = [];
     for (const file of outOfScope) {
@@ -130,17 +246,40 @@ export function checkWriteScope({ repo, scope = [], waivers = [], base = 'HEAD' 
         }
     }
     const ok = uncovered.length === 0;
+    const taskLabel = String(manifest?.taskId ?? '') === '' ? '（无单号）' : ` ${manifest.taskId}`;
+    const modeText = {
+        manifest: `按单归属（起点快照${taskLabel}｜${String(manifest?.at ?? '')}｜HEAD ${ref.slice(0, 8)}）`,
+        commit: `跟起点 ${ref} 比（未提交的在飞改动仍会被算进来）`,
+        head: '跟 HEAD 比整个工作区（**没有起点 ⇒ 无法按单归属**）',
+    }[mode];
     const report = [
-        `写区核对：扫了 ${changed.length} 个实际改动的文件（基线 ${base}）`,
+        `写区核对：扫了 ${changed.length} 个实际改动的文件（基线 ${ref}｜${modeText}）`,
+        ...(foreign.length === 0
+            ? []
+            : [`  · 不计入本单 ${foreign.length} 个（起点时就已经是脏的 ⇒ 别的单的在飞改动）：${foreign.map((one) => one.file).join('、')}`]),
+        ...(warning === '' ? [] : [warning]),
         `声明写区 ${scope.length} 条：${scope.map((one) => normalizePath(one)).join('、') || '（空）'}`,
-        `越界 ${outOfScope.length} 个（其中 ${waived.length} 个有**显式追认**、${uncovered.length} 个没有）`,
+        `本单改动 ${attributed.length} 个；越界 ${outOfScope.length} 个（其中 ${waived.length} 个有**显式追认**、${uncovered.length} 个没有）`,
         ok
             ? '结论：全部在写区内，或越界的都写了追认（谁批的、为什么）⇒ 通过'
             : `结论：**没有追认记录的越界文件 ${uncovered.length} 个** ⇒ 任务不算完成：${uncovered.join('、')}`,
     ].join('\n');
     return {
         ok,
-        scanned: { base, changedCount: changed.length, files: changed, scopeCount: scope.length },
+        mode,
+        warning,
+        scanned: {
+            base: ref,
+            mode,
+            changedCount: changed.length,
+            attributedCount: attributed.length,
+            foreignCount: foreign.length,
+            files: changed,
+            attributed,
+            foreign,
+            scopeCount: scope.length,
+            claims: [...claimed],
+        },
         outOfScope,
         waived,
         uncovered,

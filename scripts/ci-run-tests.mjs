@@ -15,9 +15,21 @@
  * 平台无关：不依赖 bash 的 $? / PIPESTATUS（Windows runner 默认是 pwsh，
  * 那套语法在那儿不成立），只用 Node 自己的 child_process 和退出码。
  *
+ * ★★ t209（机制四/六接线）：测试**全绿之后**再跑一次**验证报告校验**
+ *   （`scripts/verify-report-check.mjs --latest`）。
+ *   为什么必须接在这里：机制四/六写完之后**全仓零调用** —— 没人会跑 = 机制不存在。
+ *   CI 是唯一「一定会被执行」的位置，所以把「最近一份测量文档必须过机器校验」钉在这里。
+ *   ★ 干净检出（没有测量文档 / 没有实例模型配置）⇒ **跳过并打印跳过原因**，
+ *     不许因此把 CI 判红（那会把机制变成噪音，比没有机制更糟）。
+ *
  * 用法：node scripts/ci-run-tests.mjs
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPORT_CHECK = path.join(HERE, 'verify-report-check.mjs');
 
 /** 最多报多少条失败用例（注解太多会刷屏，20 条足够定位）。 */
 const MAX_REPORTED = 20;
@@ -51,6 +63,35 @@ child.on('error', (err) => {
   console.error(`::error title=Runner error::无法启动测试进程：${err.message}`);
   process.exit(1);
 });
+
+/**
+ * 测试通过之后：跑一次**验证报告校验**（最近一份测量文档）。
+ *
+ * ★ 三条口径：
+ *   ① 测试已经红了 ⇒ **不再跑**（先修红，报告校验没意义，也免得日志两处红抢注意力）；
+ *   ② 没有报告 / 没有实例配置 ⇒ 子进程自己会跳过并打印原因，退出码 0；
+ *   ③ 报告不合格 ⇒ 退出码非零 ⇒ 让 CI 红，并打成注解（否则"Process completed with exit
+ *      code 1"看不出原因，与这个脚本存在的第一条理由冲突）。
+ *
+ * @returns {number} 这一段自己的退出码（0 = 通过或跳过）。
+ */
+function checkLatestReport() {
+  console.log('::group::验证报告机器校验（最近一份 docs/measurements 报告）');
+  const result = spawnSync(process.execPath, [REPORT_CHECK, '--latest'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    env: process.env,
+  });
+  const out = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  const code = typeof result.status === 'number' ? result.status : 1;
+  process.stdout.write(out);
+  if (code !== 0) {
+    const lastLine = out.trim().split(/\r?\n/u).slice(-1)[0] ?? `退出码 ${code}`;
+    console.log(`::error title=Report check failed::${lastLine.slice(0, 300)}`);
+  }
+  console.log('::endgroup::');
+  return code;
+}
 
 child.on('close', (code) => {
   const exitCode = typeof code === 'number' ? code : 1;
@@ -89,7 +130,10 @@ child.on('close', (code) => {
         '::error title=Tests failed::测试失败，但输出里没有 ✖ / not ok 行 —— 可能是模块加载期就抛错，请直接看上方日志',
       );
     }
+    process.exit(exitCode);
   }
 
-  process.exit(exitCode);
+  // ★★ t209：测试全绿之后才跑到这里 —— 再校验一次「最近一份测量文档」。
+  const reportCode = checkLatestReport();
+  process.exit(reportCode === 0 ? 0 : reportCode);
 });
