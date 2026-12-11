@@ -36,12 +36,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+    BASE_MANIFEST_REL,
     checkCodekgBaseline,
     checkVerificationLock,
     checkWriteScope,
     clearLock,
     lockVerification,
+    readBaseManifest,
     readLock,
+    snapshotBase,
 } from './agent-mechanisms.mjs';
 // ★★★ t201（机制六）：**环境一致性**也挂在同一个收口入口上（验证开工前跑一次）。
 import { checkEnvParity, defaultStateDir } from './env-parity-check.mjs';
@@ -158,12 +161,46 @@ if (action === 'baseline') {
 /* ── ④ 任务收口：写区核对 ───────────────────────────────────────────────── */
 
 if (action === 'scope') {
+    // ★★★ t210：**按单归属** —— 开工时先 `scope --snapshot-base --task <单号>` 拍起点，
+    //   收口时 `scope --scope "…" --base .work/task-base.json` 就只统计本单的改动。
+    //   没给起点 ⇒ 明确提示「无法按单归属」，不再静默误报（t206 实测误报 9 个）。
+    if (flag('snapshot-base')) {
+        const manifest = snapshotBase({ repo, taskId: arg('task', ''), file: arg('base', BASE_MANIFEST_REL) });
+        report(
+            {
+                lines: [
+                    `起点快照：${path.resolve(repo, arg('base', BASE_MANIFEST_REL))}`,
+                    `单号 ${manifest.taskId === '' ? '（没给 --task）' : manifest.taskId}｜HEAD ${manifest.head.slice(0, 8)}｜${manifest.at}`,
+                    `当时已脏的文件 ${manifest.dirtyCount} 个（默认不计入本单）：${manifest.dirty.map((one) => one.file).join('、') || '（无）'}`,
+                ],
+                manifest,
+            },
+            `收口结论：本单起点已记下（当时已脏 ${manifest.dirtyCount} 个文件属于别的单）—— 收口时用 --base <这张快照>。`,
+            true,
+        );
+    }
     const scope = arg('scope', '').split(',').map((one) => one.trim()).filter((one) => one !== '');
     const waiverRaw = readJsonFile(arg('waivers', ''));
     const waivers = waiverRaw === null
         ? []
         : (Array.isArray(waiverRaw) ? waiverRaw : (Array.isArray(waiverRaw.waivers) ? waiverRaw.waivers : []));
-    const result = checkWriteScope({ repo, scope, waivers, base: arg('base', 'HEAD') });
+    const baseArg = arg('base', '');
+    const isManifestPath = baseArg !== '' && /\.json$/iu.test(baseArg);
+    const manifestFile = arg('base-manifest', isManifestPath ? baseArg : '');
+    const baseManifest = manifestFile === '' ? null : readBaseManifest(path.resolve(repo, manifestFile));
+    if (manifestFile !== '' && baseManifest === null) {
+        report({ lines: [`起点快照读不出来：${path.resolve(repo, manifestFile)}`] },
+            '收口结论：**起点快照读不出来**（先用 --snapshot-base 拍一张）—— 这次没法按单归属。', false);
+    }
+    const claims = arg('claim', '').split(',').map((one) => one.trim()).filter((one) => one !== '');
+    const result = checkWriteScope({
+        repo,
+        scope,
+        waivers,
+        base: isManifestPath ? '' : baseArg,
+        baseManifest,
+        claims,
+    });
     const lines = result.report.split('\n');
     for (const one of result.waived) {
         lines.push(`  · 已追认：${one.file}（${one.approvedBy}：${one.why}${one.taskId === '' ? '' : `；单号 ${one.taskId}`}）`);
@@ -222,5 +259,9 @@ if (action === 'env') {
     );
 }
 
-console.error(`用法：lock | check | baseline | scope | env | unlock（收到的是「${action}」）`);
+console.error(
+    `用法：lock | check | baseline | scope | env | unlock（收到的是「${action}」）\n`
+    + '  scope：--scope "a,b" [--base <commit|快照.json>] [--base-manifest <快照.json>] [--claim "x,y"] [--waivers <file.json>]\n'
+    + '  scope：--snapshot-base --task <单号>（开工时拍起点，收口时用 --base <快照>）',
+);
 process.exit(2);
