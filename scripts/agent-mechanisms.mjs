@@ -290,7 +290,7 @@ export function checkWriteScope({
 /* ══════════════════════════ ② 验证窗口锁 ══════════════════════════ */
 
 /** 写锁文件（含 HEAD、时间、验证主题 + 当时的工作区指纹）。 */
-export function lockVerification({ repo, topic, taskId = '', head = null, at = null } = {}) {
+export function lockVerification({ repo, topic, taskId = '', sessionId = '', head = null, at = null } = {}) {
     const file = path.join(repo, LOCK_REL);
     const currentHead = head ?? git(repo, ['rev-parse', 'HEAD']);
     const lock = {
@@ -298,6 +298,9 @@ export function lockVerification({ repo, topic, taskId = '', head = null, at = n
         startedAt: at ?? new Date().toISOString(),
         topic: String(topic ?? ''),
         taskId: String(taskId ?? ''),
+        // ★★★ t212：**这条窗口是谁开的**（会话 id）—— 同 worktree 多会话并行时，
+        //   光有主题分不清「谁在等我关窗」；不给就空串（老调用方形状不变）。
+        sessionId: String(sessionId ?? ''),
         fingerprint: worktreeFingerprint(repo).fingerprint,
     };
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -431,4 +434,140 @@ export function checkCodekgBaseline({ repo, baseline = null, allowDirty = false 
         },
         report,
     };
+}
+
+/* ══════════════════════════ ③ 写者锁（t213） ══════════════════════════ */
+
+/** 写者锁文件（放 .work/ —— 已被 .gitignore 忽略，锁不进版本库、也不算改动）。 */
+export const WRITER_LOCK_REL = '.work/writer-lock.json';
+
+/**
+ * ★★★ t214：写者锁的 **TTL（小时）** —— 超时**只标「可能失效」，绝不自动释放**。
+ *
+ * ★ 为什么不自动放（这是刻意选的反方向）：
+ *   自动放 = 悄悄让第二个人也以为自己能写 ⇒ 两个人同时改同一个仓
+ *   —— 那正是这条机制要消灭的事（t210/t212/t213 连续三单的读数污染）。
+ *   ⇒ 超时只**标记 + 提示**，放锁必须由人显式 `--force`（人知道那个单是真的死了还是还在跑）。
+ */
+export const WRITER_TTL_HOURS = 4;
+export const WRITER_TTL_MS = WRITER_TTL_HOURS * 3600 * 1000;
+
+/**
+ * 写者锁已经占了多久（小时，保留 1 位小数；时间戳坏掉 ⇒ 0）。
+ *
+ * @param {object|null} lock 写者锁。
+ * @param {number} [now] 当前时间（毫秒）。
+ * @returns {number}
+ */
+export function writerLockAgeHours(lock, now = Date.now()) {
+    const at = Date.parse(String(lock?.at ?? ''));
+    if (!Number.isFinite(at)) return 0;
+    return Math.max(0, Math.round(((now - at) / 3600000) * 10) / 10);
+}
+
+/**
+ * 这把锁是不是**可能失效**（超过 TTL）。
+ *
+ * ★ 判据是**只读**的：它只影响「怎么描述这把锁」，**不影响「能不能拿锁」** ——
+ *   超时的锁照样拒别人（见 {@link acquireWriter}：TTL 不参与放锁）。
+ *
+ * @param {object|null} lock 写者锁。
+ * @param {number} [now] 当前时间（毫秒）。
+ * @returns {{stale: boolean, hours: number}}
+ */
+export function writerLockStale(lock, now = Date.now()) {
+    const hours = writerLockAgeHours(lock, now);
+    return { stale: hours >= WRITER_TTL_HOURS, hours };
+}
+
+/** 读写者锁（没有 = null）。 */
+export function readWriterLock(repo) {
+    const file = path.join(repo, WRITER_LOCK_REL);
+    if (!fs.existsSync(file)) return null;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * ★★★ t213（机制）：**占写者锁** —— 同一个 worktree 同一时刻**只允许一个单改代码**。
+ *
+ * ★ 为什么要有（连续三单都在报同一件事）：
+ *   ① 验证窗口里别的单改了 48 个文件 ⇒ 结论「字节失效」；
+ *   ② 写区核对把别人的在飞改动算成本单越界（误报 9 个）；
+ *   ③ 全量测试出现「不是我造成的红」、codekg 判 exit 7。
+ *   根因只有一条：**同一个 worktree 里允许多个「正在改」的单** —— 读数互相污染。
+ *   ⇒ 改代码前先占锁；被别人占着就**当场非零退出并点名占用人**（不许靠记性）。
+ *
+ * ★ 只约束**改代码**：审查 / 验证 / 跑测试是只读的 ⇒ 不需要这把锁，照常并行。
+ *
+ * @param {object} options
+ * @param {string} options.repo 仓库根。
+ * @param {string} options.task 单号（谁在写）。
+ * @param {string} [options.sessionId] 会话 id（可选，便于找人）。
+ * @param {string} [options.at] 时间戳。
+ * @returns {{ok: boolean, lock?: object, holder?: object}}
+ */
+export function acquireWriter({ repo, task, sessionId = '', at = null } = {}) {
+    const me = String(task ?? '').trim();
+    if (me === '') return { ok: false, reason: '必须给 --task（谁在写：没有单号就分不清该谁让路）' };
+    const held = readWriterLock(repo);
+    if (held !== null && String(held.task ?? '') !== me) {
+        // ★ 被别人占着 ⇒ 拒绝，并**点名占用人**（不点名就等于让人自己去猜）。
+        return { ok: false, holder: held };
+    }
+    const lock = {
+        task: me,
+        sessionId: String(sessionId ?? ''),
+        at: at ?? new Date().toISOString(),
+        head: git(repo, ['rev-parse', 'HEAD']),
+    };
+    const file = path.join(repo, WRITER_LOCK_REL);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+    return { ok: true, lock, reused: held !== null };
+}
+
+/**
+ * 释放写者锁（**只有占用人能放**；要强放必须显式 force）。
+ *
+ * @param {object} options
+ * @param {string} options.repo 仓库根。
+ * @param {string} options.task 单号。
+ * @param {boolean} [options.force] 强放（越权释放 —— 只在占用人已经失联时用）。
+ * @returns {{ok: boolean, released: boolean, lock?: object, holder?: object}}
+ */
+export function releaseWriter({ repo, task, force = false } = {}) {
+    const me = String(task ?? '').trim();
+    const held = readWriterLock(repo);
+    if (held === null) return { ok: true, released: false };
+    if (String(held.task ?? '') !== me && force !== true) {
+        // ★ 不许「别人替你把锁放了」：那会让两个单同时以为自己能写。
+        return { ok: false, holder: held };
+    }
+    fs.rmSync(path.join(repo, WRITER_LOCK_REL), { force: true });
+    return { ok: true, released: true, lock: held };
+}
+
+/**
+ * ★ 收口互斥判据：**有别的单还占着写者锁 ⇒ 不许宣布「可收口」**。
+ *
+ * @param {object} options
+ * @param {string} options.repo 仓库根。
+ * @param {string} [options.task] 本单号（占用人就是自己 ⇒ 通过）。
+ * @returns {{ok: boolean, holder: object|null, self: boolean}}
+ */
+export function checkWriterExclusive({ repo, task = '', now = Date.now() } = {}) {
+    const held = readWriterLock(repo);
+    if (held === null) return { ok: true, holder: null, self: false, stale: false, hours: 0 };
+    const { stale, hours } = writerLockStale(held, now);
+    const mine = String(task ?? '').trim();
+    // ★ TTL 在这里**只带出 stale/hours**，不改变 ok —— 「可能失效」不等于「可以拿」。
+    if (mine !== '' && String(held.task ?? '') === mine) return { ok: true, holder: held, self: true, stale, hours };
+    if (mine === '' && String(held.task ?? '') === '') return { ok: true, holder: held, self: true, stale, hours };
+    return { ok: false, holder: held, self: false, stale, hours };
 }

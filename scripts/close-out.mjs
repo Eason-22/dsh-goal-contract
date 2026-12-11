@@ -37,13 +37,19 @@ import path from 'node:path';
 
 import {
     BASE_MANIFEST_REL,
+    acquireWriter,
     checkCodekgBaseline,
     checkVerificationLock,
     checkWriteScope,
+    checkWriterExclusive,
     clearLock,
     lockVerification,
     readBaseManifest,
     readLock,
+    readWriterLock,
+    releaseWriter,
+    writerLockStale,
+    WRITER_TTL_HOURS,
     snapshotBase,
 } from './agent-mechanisms.mjs';
 // ★★★ t201（机制六）：**环境一致性**也挂在同一个收口入口上（验证开工前跑一次）。
@@ -97,24 +103,126 @@ function report(detail, conclusion, ok) {
     process.exit(ok ? 0 : 1);
 }
 
+/* ── ⓪ 改代码前：写者锁（同一 worktree 只允许一个写者） ───────────────────── */
+
+if (action === 'writer') {
+    // ★★★ t213：**一个 worktree 同一时刻只允许一个单改代码** —— 改之前 acquire、提交/收口后 release。
+    //   ★ 只约束**改代码**：审查 / 验证 / 跑测试（只读）不需要这把锁，照常并行。
+    const task = arg('task', '');
+    if (flag('status')) {
+        const held = readWriterLock(repo);
+        const age = held === null ? { stale: false, hours: 0 } : writerLockStale(held);
+        report(
+            {
+                lines: held === null
+                    ? ['写者锁：**空**（没人占 ⇒ 谁都可以改代码）']
+                    : [
+                        `写者锁：被 **${String(held.task ?? '(无单号)')}** 占着`,
+                        `占有时间 ${String(held.at ?? '')}｜已占 ${age.hours} 小时｜会话 ${String(held.sessionId ?? '') === '' ? '（未记）' : held.sessionId}｜HEAD ${String(held.head ?? '').slice(0, 8)}`,
+                        // ★★★ t214：超 TTL **只标「可能失效」，不自动放**。
+                        ...(age.stale
+                            ? [`⚠ **可能失效**（已超 ${age.hours} 小时，占用人 ${String(held.task ?? '(无单号)')}）—— TTL ${WRITER_TTL_HOURS} 小时；`
+                                + `确认它真的没在写，才用 writer --task ${String(held.task ?? '<单号>')} --release --force 人工放掉（**不会自动放**：悄悄放会让两个人同时写）。`]
+                            : []),
+                    ],
+                holder: held,
+                ...age,
+            },
+            held === null
+                ? '收口结论：写者锁空着 ⇒ 可以改代码。'
+                : age.stale
+                    ? `收口结论：写者锁被 ${String(held.task ?? '(无单号)')} 占着（**可能失效**：已超 ${age.hours} 小时）—— 别的单仍**只读**；确认它死了再 --force 人工放。`
+                    : `收口结论：写者锁被 ${String(held.task ?? '(无单号)')} 占着 ⇒ 别的单现在**只读**（改代码要先等它 release）。`,
+            true,
+        );
+    }
+    if (flag('acquire')) {
+        const got = acquireWriter({ repo, task, sessionId: arg('session', '') });
+        if (!got.ok) {
+            report(
+                {
+                    lines: [
+                        `✘ 写者锁被 **${String(got.holder?.task ?? '(无单号)')}** 占着（${String(got.holder?.at ?? '')}）`,
+                        `占用人还没 release ⇒ 你现在**不许改代码**（只读可以：审查 / 验证 / 跑测试不受限）。`,
+                    ],
+                    holder: got.holder,
+                },
+                `收口结论：**拿不到写者锁**（被 ${String(got.holder?.task ?? '(无单号)')} 占着）—— 等它 release，或先 writer --status 看清谁在写。`,
+                false,
+            );
+        }
+        report(
+            {
+                lines: [
+                    `写者锁已拿到：单号 ${got.lock.task}｜${got.lock.at}｜HEAD ${got.lock.head.slice(0, 8)}`,
+                    ...(got.reused === true ? ['（同一单重复 acquire ⇒ 幂等，没换锁）'] : []),
+                ],
+                lock: got.lock,
+            },
+            `收口结论：写者锁已拿到（${got.lock.task}）⇒ 现在只有你能改代码；提交/收口后记得 writer --release --task ${got.lock.task}。`,
+            true,
+        );
+    }
+    if (flag('release')) {
+        const dropped = releaseWriter({ repo, task, force: flag('force') });
+        if (!dropped.ok) {
+            report(
+                { lines: [`✘ 写者锁被 **${String(dropped.holder?.task ?? '(无单号)')}** 占着，只能由它自己 release`], holder: dropped.holder },
+                `收口结论：**不能替别人释放**（写者锁被 ${String(dropped.holder?.task ?? '(无单号)')} 占着）—— 越权释放会让两个单同时以为自己能写。`,
+                false,
+            );
+        }
+        report(
+            { lines: [dropped.released ? `写者锁已释放（原占用人 ${String(dropped.lock?.task ?? '')}）` : '本来就没有写者锁'] },
+            dropped.released
+                ? '收口结论：写者锁已释放 ⇒ 下一个单可以改代码了。'
+                : '收口结论：本来就没有写者锁（空着的锁不用放）。',
+            true,
+        );
+    }
+    console.error('writer 要给 --acquire / --release / --status 其中之一');
+    process.exit(2);
+}
+
 /* ── ① 派验证前：写锁 ───────────────────────────────────────────────────── */
 
 if (action === 'lock') {
-    const topic = arg('topic', '');
+    // ★★★ t212：**一个动作两件事** —— 锁验证窗口 **+** 拍本单起点。
+    //   ★ 为什么必须合成一步：t210 实测「拍起点」这一步**没人记得**（协议写了两步），
+    //     拍晚了（改完才拍）会把自己刚改的文件判成「别的单的」⇒ 收口时误报。
+    //   ⇒ 现在 lock 顺手拍；不给 --task 时**明确说没拍**（不许静默）。
+    const task = arg('task', arg('task-id', ''));
+    const topic = arg('topic', task === '' ? '' : `单 ${task} 的验证窗口`);
     if (topic === '') {
-        console.error('lock 必须给 --topic（验证主题：这条锁是给哪次验证开的）');
+        console.error('lock 必须给 --topic（验证主题）或 --task（单号：顺便拍本单起点）');
         process.exit(2);
     }
-    const lock = lockVerification({ repo, topic, taskId: arg('task-id', '') });
+    const lock = lockVerification({
+        repo,
+        topic,
+        taskId: task,
+        sessionId: arg('session', ''),
+    });
+    const lines = [
+        `验证窗口已锁：HEAD ${lock.head.slice(0, 12)}｜${lock.startedAt}｜${lock.topic}`,
+        `当时的工作区指纹：${lock.fingerprint.slice(0, 16)}`,
+    ];
+    let manifest = null;
+    if (task === '') {
+        // ★ 不许静默：没拍起点就得说清楚后果。
+        lines.push('⚠ 这次只锁窗口、没拍单起点；收口时无法按单归属'
+            + '（--scope 会退回按 HEAD 比全工作区，同 worktree 里别的单的在飞改动会被算成本单越界）。'
+            + '要按单归属请带 --task <单号>。');
+    } else {
+        manifest = snapshotBase({ repo, taskId: task, file: arg('base', BASE_MANIFEST_REL) });
+        lines.push(`本单起点已拍：${path.resolve(repo, arg('base', BASE_MANIFEST_REL))}`
+            + `（单号 ${manifest.taskId}｜HEAD ${manifest.head.slice(0, 8)}｜当时已脏 ${manifest.dirtyCount} 个文件属别的单）`);
+    }
     report(
-        {
-            lines: [
-                `验证窗口已锁：HEAD ${lock.head.slice(0, 12)}｜${lock.startedAt}｜${lock.topic}`,
-                `当时的工作区指纹：${lock.fingerprint.slice(0, 16)}`,
-            ],
-            lock,
-        },
-        `收口结论：验证窗口已锁（HEAD ${lock.head.slice(0, 12)}）—— 窗口内仓库被动过 ⇒ 验证结论**字节失效**；锁未清 ⇒ 不许改代码。`,
+        { lines, lock, manifest },
+        task === ''
+            ? `收口结论：验证窗口已锁（HEAD ${lock.head.slice(0, 12)}）—— 窗口内仓库被动过 ⇒ 验证结论**字节失效**；锁未清 ⇒ 不许改代码。★ 但**这次没拍单起点** ⇒ 收口时无法按单归属。`
+            : `收口结论：验证窗口已锁 + 本单起点已拍（HEAD ${lock.head.slice(0, 12)}｜单号 ${manifest.taskId}｜当时已脏 ${manifest.dirtyCount} 个属别的单）—— 窗口内仓库被动过 ⇒ 验证结论**字节失效**；锁未清 ⇒ 不许改代码；收口时用 --scope "…" --base .work/task-base.json 按单归属。`,
         true,
     );
 }
@@ -122,6 +230,25 @@ if (action === 'lock') {
 /* ── ② 验证结论前：核对锁 ───────────────────────────────────────────────── */
 
 if (action === 'check') {
+    // ★★★ t213：**收口互斥** —— 有别的单还占着写者锁 ⇒ 不许宣布「可收口」。
+    //   （两单同时在改的时候，这份「字节有效」根本无从谈起。）
+    const writer = checkWriterExclusive({ repo, task: arg('task', '') });
+    if (!writer.ok) {
+        report(
+            {
+                lines: [
+                    `写者锁被 **${String(writer.holder?.task ?? '(无单号)')}** 占着（${String(writer.holder?.at ?? '')}）`,
+                    '它还没 release ⇒ 现在这个仓有人在改代码，任何「可收口」结论都不成立。',
+                    ...(writer.stale
+                        ? [`⚠ 这把锁**可能失效**（已超 ${writer.hours} 小时，占用人 ${String(writer.holder?.task ?? '(无单号)')}）—— 确认它没在写就用 writer --release --task <单号> --force 人工放掉后再来（不会自动放）。`]
+                        : []),
+                ],
+                writer,
+            },
+            `收口结论：**拒绝给结论**（写者锁被 ${String(writer.holder?.task ?? '(无单号)')} 占着——等它 release 再来）。`,
+            false,
+        );
+    }
     const result = checkVerificationLock(repo);
     report(
         {
@@ -193,6 +320,21 @@ if (action === 'scope') {
             '收口结论：**起点快照读不出来**（先用 --snapshot-base 拍一张）—— 这次没法按单归属。', false);
     }
     const claims = arg('claim', '').split(',').map((one) => one.trim()).filter((one) => one !== '');
+    // ★★★ t213：**收口互斥** —— 有别的单还占着写者锁 ⇒ 写区核对也没有意义（改动里混着别人的活）。
+    const writerGuard = checkWriterExclusive({ repo, task: arg('task', '') });
+    if (!writerGuard.ok) {
+        report(
+            {
+                lines: [
+                    `写者锁被 **${String(writerGuard.holder?.task ?? '(无单号)')}** 占着（${String(writerGuard.holder?.at ?? '')}）`,
+                    '它还没 release ⇒ 现在这个仓有人在改代码 —— 写区核对会把它的改动算进来，结论不成立。',
+                ],
+                writer: writerGuard,
+            },
+            `收口结论：**拒绝收口**（写者锁被 ${String(writerGuard.holder?.task ?? '(无单号)')} 占着——等它 release 再来，或本单先 writer --status 看清谁在写）。`,
+            false,
+        );
+    }
     const result = checkWriteScope({
         repo,
         scope,
@@ -260,8 +402,9 @@ if (action === 'env') {
 }
 
 console.error(
-    `用法：lock | check | baseline | scope | env | unlock（收到的是「${action}」）\n`
-    + '  scope：--scope "a,b" [--base <commit|快照.json>] [--base-manifest <快照.json>] [--claim "x,y"] [--waivers <file.json>]\n'
-    + '  scope：--snapshot-base --task <单号>（开工时拍起点，收口时用 --base <快照>）',
+    `用法：writer | lock | check | baseline | scope | env | unlock（收到的是「${action}」）\n`
+    + '  writer：--task <单号> --acquire | --release | --status（改代码前必须 acquire；只读不受限）\n'
+    + '  lock：--topic "<验证主题>" [--task <单号>] [--session <id>]（给 --task 就**顺手拍本单起点**）\n'
+    + '  scope：--scope "a,b" [--base <commit|快照.json>] [--base-manifest <快照.json>] [--claim "x,y"] [--waivers <file.json>]',
 );
 process.exit(2);

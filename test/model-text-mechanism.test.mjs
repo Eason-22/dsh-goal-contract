@@ -14,6 +14,11 @@
  *   F1 里程碑层带 judge/checks 的示例 ⇒ 必须被「示例可照抄」用例抓出来；
  *   F2 守卫的扫描范围必须**递归**并**报告扫了几个文件**（写死 32 这种会被机制当场发现）；
  *   F3 占位符识别只认**单一常量**的形态（不许用「尖括号带中文」那种启发式）。
+ *
+ * ★ t209（补 t205 的洞）：机制一原来只扫「工具说明 + 顶层参数说明」48 段、按 `[。；！？\n]` 切句，
+ *   而本仓文案是「★ 子句 + ★ 子句」链式拼接 ⇒ 39% 的句子一个来源都指不回去（手抄进 src 也不红）。
+ *   现在：扫描面 = **整棵参数树**（递归取全部 description，189 条）、切句认 **★ / • / 编号** 子句起点、
+ *   载体认 **`+` 拼接与 `${…}` / `+ 常量` 插值**；判据是「失明句子数 = 0」（读数现算，见下面的用例）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,6 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildGoalToolDefinitions, evidencePlaceholderReasonOf } from '../src/tools.js';
+import * as toolsModule from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import {
     EVIDENCE_SLOT,
@@ -126,6 +132,16 @@ function modelVisibleSurface() {
     collectStrings(MODEL_TEXT, textTable);
     collectStrings(NEXT_STEPS, textTable);
     textTable.forEach((text, index) => segments.push({ where: `MODEL_TEXT/NEXT_STEPS#${index}`, text }));
+    // ★ t212：**运行期才会出现的渲染 / 拒绝 / 错误文案**也是模型可见面 ——
+    //   从 tools.js 导出的文案常量里收（字符串 / 字符串数组；短枚举会被 MIN_UNIT 过滤掉）。
+    const exportedTexts = [];
+    for (const [name, value] of Object.entries(toolsModule)) {
+        if (typeof value === 'string') exportedTexts.push({ where: `EXPORTED:${name}`, text: value });
+        else if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+            value.forEach((text, index) => exportedTexts.push({ where: `EXPORTED:${name}#${index}`, text }));
+        }
+    }
+    segments.push(...exportedTexts);
     return {
         segments,
         readings: {
@@ -134,24 +150,10 @@ function modelVisibleSurface() {
             paramDescriptions,
             legacyTopLevelParams,
             textTableStrings: textTable.length,
+            exportedTexts: exportedTexts.length,
             surfaceSegments: segments.length,
         },
     };
-}
-
-/** 旧扫描面（t194 那一版：工具说明 + 顶层参数 + 文案表的 JSON 串）—— 重复判据的判句面。 */
-function legacySurface() {
-    const defs = buildGoalDefinitions();
-    const segments = [];
-    for (const tool of defs) {
-        segments.push(String(tool.description ?? ''));
-        for (const value of Object.values(tool.parameters?.properties ?? {})) {
-            segments.push(String(value?.description ?? ''));
-        }
-    }
-    segments.push(JSON.stringify(MODEL_TEXT));
-    segments.push(JSON.stringify(NEXT_STEPS));
-    return segments;
 }
 
 // ── 切句口径 ─────────────────────────────────────────────────────────────
@@ -166,8 +168,18 @@ const MIN_UNIT = 20;
  */
 const CLAUSE_SPLIT = /[。；！？\n]+|(?=[★•▪◦●⓪①-⑳])|(?=[（(]\d+[)）])|(?=\d+[.、)）]\s)/u;
 
-/** 旧判句口径（t194 原样；重复判据仍按这个粒度判「同一句话」，断言强度不变）。 */
-const LEGACY_SENTENCE_SPLIT = /[。；！？\n]/u;
+/**
+ * 重复判据的**两种切句口径**（t212：判据扩到整棵树之后，两种都要过）。
+ *
+ * ★ 为什么两种都要：本仓文案既有「句号 / 分号」分句，也有「★ 子句」链式拼接 ——
+ *   · 含分号那档能抓「两个说明共用一个前半句」（如 rubric 说明的公共前缀）；
+ *   · 不含分号那档能抓「整句说明被手抄两份」（如验收条目 id 说明、证据命令说明）。
+ *   只判一种都会漏掉另一类（t212 清掉的 3 处存量重复正好横跨这两档）。
+ */
+const DUPLICATE_SPLITS = [
+    { name: '含分号（t194 原口径）', re: /[。；！？\n]+/u },
+    { name: '不含分号（按句号 / 子句起点）', re: /[。！？\n]+|(?=[★•▪◦●⓪①-⑳])|(?=[（(]\d+[)）])|(?=\d+[.、)）]\s)/u },
+];
 
 /**
  * 把一个面切成句子。
@@ -498,28 +510,43 @@ function sourceRunsOf(unit, index) {
 }
 
 /**
- * 扫描 A（重复判据）：**同一句话**被手抄了多份。
+ * 扫描 A（重复判据 / t212 扩到**整棵树**）：**同一句话**被手抄了多份。
  *
- * ★ 判句面/粒度与 t194 一致（旧扫描面 + `[。；！？\n]`），但**载体判定换成能认拼接/插值的那套**
- *   ⇒ 断言强度只升不降：旧守卫「看不见所以永远绿」的那些句子，现在也能参与重复判定
- *     （反证用例会证明：手抄一句原先失明的句子 ⇒ 红）。
+ * ★ 判句面 = **全部模型可见面**：工具说明 + 递归参数说明 + 文案表 / 回落表 +
+ *   **导出文案常量**（渲染 / 拒绝 / 错误文案在运行期才会出现，但模型照样读得到）。
+ *   不再只判旧的那 48 段 —— 漏掉一段就是留一个「手抄也不红」的洞。
+ * ★ **两种切句口径都判**（见 {@link DUPLICATE_SPLITS}）：只判一种会漏掉另一类重复
+ *   （t212 清掉的 5 处存量正好横跨两档：3 处在参数说明里，2 处是导出文案）。
+ * ★ 判据红了就**把重复抽成常量**，不许把判据收窄回去（这条规矩写在 t212 的验收里）。
  */
 function duplicateAudit(srcRoot) {
-    const index = carrierIndexFor(srcRoot, LEGACY_SENTENCE_SPLIT);
-    const sentences = legacySurface().flatMap((text) => splitUnits(text, LEGACY_SENTENCE_SPLIT));
-    const entries = sentences.map((sentence) => ({ sentence, carriers: sourceRunsOf(sentence, index) }));
-    const duplicated = entries
-        .filter((entry) => entry.carriers > 1)
-        .map((entry) => `${JSON.stringify(entry.sentence.slice(0, 60))} ← ${entry.carriers} 个来源`);
+    const surface = modelVisibleSurface();
+    const entries = [];
+    const duplicates = [];
+    for (const { name, re } of DUPLICATE_SPLITS) {
+        const index = carrierIndexFor(srcRoot, re);
+        const units = [];
+        for (const segment of surface.segments) units.push(...splitUnits(segment.text, re));
+        for (const unit of units) {
+            const carriers = sourceRunsOf(unit, index);
+            entries.push({ unit, carriers, split: name });
+            if (carriers > 1) duplicates.push({ unit, carriers, split: name });
+        }
+    }
+    const unique = [...new Map(duplicates.map((entry) => [entry.unit, entry])).values()];
+    const firstIndex = carrierIndexFor(srcRoot, DUPLICATE_SPLITS[0].re);
     return {
         readings: {
-            files: index.files,
-            sourceRuns: index.runs,
-            sourceUnits: index.sourceUnits,
-            sentences: sentences.length,
+            surfaceSegments: surface.segments.length,
+            paramDescriptions: surface.readings.paramDescriptions,
+            sourceFiles: firstIndex.files,
+            sourceRuns: firstIndex.runs,
+            sourceUnits: firstIndex.sourceUnits,
+            units: entries.length,
         },
         entries,
-        duplicated,
+        duplicates: unique,
+        duplicated: unique.map((entry) => `${JSON.stringify(entry.unit.slice(0, 60))} ← ${entry.carriers} 个来源（${entry.split}）`),
     };
 }
 
@@ -554,19 +581,23 @@ function coverageAudit(srcRoot) {
 // ═══════════════════════════════════════════════════════════════════════════
 // 机制一：模型可见文案只允许有一个来源
 // ═══════════════════════════════════════════════════════════════════════════
-test('★★★ t194 机制一：模型看得见的每句话，源码里只允许有一份（手抄两份 ⇒ 当场红）', () => {
+test('★★★ t194 / t212 机制一：模型看得见的每句话，源码里只允许有一份（整棵树，手抄两份 ⇒ 当场红）', () => {
     const audit = duplicateAudit(ROOT);
     const files = listSrcFiles();
     // ★ 扫描范围必须**递归**（第十二轮审查 F2：readdir 非递归 ⇒ src/upstream 扫不到）。
     assert.ok(files.length > 30, `★★ 扫描范围必须递归（本次扫到 ${files.length} 个文件；src/upstream 那几个也要在里面）`);
     assert.ok(files.some((one) => one.includes(`${path.sep}upstream${path.sep}`)),
         '★★ src/upstream 必须在扫描范围里（第十二轮审查 F2：非递归 ⇒ 那 4 个文件全绿）');
-    assert.equal(audit.readings.files, files.length, '★ 索引里的文件数必须与现扫的一致（不许写死）');
+    assert.equal(audit.readings.sourceFiles, files.length, '★ 索引里的文件数必须与现扫的一致（不许写死）');
 
-    // ★ 读数由算法现算（不许写死）：扫了多少来源、切出多少句。
+    // ★ 判句面 = **整棵树**（t212）：不再只判旧的 48 段（读数现算，不许写死）。
+    assert.ok(audit.readings.surfaceSegments > 400,
+        `★★ 判句面必须是整棵树（实际 ${audit.readings.surfaceSegments} 段可见面 / `
+        + `${audit.readings.paramDescriptions} 条参数说明）`);
+    assert.ok(audit.readings.units > 300,
+        `★ 两种切句口径合起来要切出足够多的句子（实际 ${audit.readings.units} 句）`);
     assert.ok(audit.readings.sourceRuns > 1000,
         `★ 载体要扫出真实条数（实际 ${audit.readings.sourceRuns} 条连续字符串段 / ${audit.readings.sourceUnits} 条句子）`);
-    assert.ok(audit.readings.sentences > 20, `★ 模型可见面要抽得出句子（实际 ${audit.readings.sentences} 句）`);
 
     // ★ 判据：同一句模型看得见的话，被**几个来源**生成；>1 就是手抄了多份。
     assert.deepEqual(audit.duplicated, [],
@@ -574,13 +605,37 @@ test('★★★ t194 机制一：模型看得见的每句话，源码里只允�
         + '「两份一字不差」那道守卫照样绿，模型照着过期那份写就会当场被拒）：\n' + audit.duplicated.join('\n'));
 });
 
+test('★★★ t212 机制一：3 处存量重复抽成常量之后，渲染文本必须逐字不变（对照断言）', () => {
+    const texts = modelVisibleSurface().segments.map((segment) => segment.text);
+
+    // ① rubric 说明：两处**只差**「缺省 = [这句话] / [claim]」，其余逐字相同。
+    const rubricTexts = [...new Set(texts.filter((text) => text.startsWith('冻结的判据清单（judge=model 时必填')))]
+        .sort();
+    assert.deepEqual(rubricTexts, [
+        '冻结的判据清单（judge=model 时必填；缺省 = [这句话]）。★ 评审只判这几条，拒绝时必须报得出**第几条**。',
+        '冻结的判据清单（judge=model 时必填；缺省 = [claim]）。',
+    ].sort(), '★★ rubric 说明渲染出来的文字必须与抽常量之前**逐字相同**（抽的只是来源，不是文案）');
+
+    // ② 验收条目 id 说明：两处渲染同一句（常量被复用，文案没变）。
+    const idText = '验收条目 id（里程碑内唯一；不给就自动补 a1、a2…）。';
+    assert.equal(texts.filter((text) => text === idText).length, 2,
+        `★★ 验收条目 id 说明在两处的渲染文本必须逐字相同（实际出现 ${texts.filter((text) => text === idText).length} 次）`);
+
+    // ③ 证据命令说明：两处渲染同一句。
+    const evidenceText = '★ 证据命令里不许出现 ; | &；一次只标一条。';
+    const evidenceHits = texts.filter((text) => text.includes(evidenceText)).length;
+    assert.ok(evidenceHits >= 2,
+        `★★ 证据命令说明在两处说明里都要逐字出现（实际命中 ${evidenceHits} 处）`);
+});
+
 test('★★★ t209 机制一：扫描面 = 整棵参数树（失明句子数必须是 0，读数现算）', () => {
     const audit = coverageAudit(ROOT);
     const readings = audit.readings;
 
     // ① 扫描面确实扩到了**整棵参数树**（结构关系由算法保证，数字不写死）。
-    assert.equal(readings.surfaceSegments, readings.tools + readings.paramDescriptions + readings.textTableStrings,
-        '★ 可见面 = 工具说明 + 递归到的全部参数说明 + 文案表字符串（一个都不能漏）');
+    assert.equal(readings.surfaceSegments,
+        readings.tools + readings.paramDescriptions + readings.textTableStrings + readings.exportedTexts,
+        '★ 可见面 = 工具说明 + 递归到的全部参数说明 + 文案表字符串 + 导出文案常量（一个都不能漏）');
     assert.ok(readings.paramDescriptions > 180,
         `★★ 参数树里的 description 必须**递归**取（实际 ${readings.paramDescriptions} 条；`
         + `旧口径只有顶层 ${readings.legacyTopLevelParams} 条）`);
@@ -616,34 +671,75 @@ test('★★★ t209 机制一（反证）：手抄一句**原先失明**的句�
         // ★ 挑一句**不带引号/反引号/转义**的（这样「手抄」出来就是一份逐字相同的字面量，
         //   旧守卫也看得见它 —— 对照组的读数才有意义）。
         const target = before.entries.find((entry) => entry.carriers === 1
-            && legacyCarrierCount(entry.sentence, oldLiterals) === 0
-            && !entry.sentence.includes('`')
-            && !entry.sentence.includes('${')
-            && !entry.sentence.includes('\\'));
+            && legacyCarrierCount(entry.unit, oldLiterals) === 0
+            && !entry.unit.includes('`')
+            && !entry.unit.includes('${')
+            && !entry.unit.includes('\\'));
         assert.ok(target, '★ 前置：必须存在「旧守卫 0 份、新守卫 1 份」的句子（这正是 t205 报的失明形状）');
-        assert.equal(legacyCarrierCount(target.sentence, oldLiterals), 0,
+        assert.equal(legacyCarrierCount(target.unit, oldLiterals), 0,
             '★ 前置：这句话在旧守卫眼里一个来源都没有（所以手抄它以前永远绿）');
 
         // ★ 真手抄：把这句话原样写进 src 里的一份新字面量（临时副本，不碰真仓库）。
         fs.writeFileSync(path.join(tmp, 'src', 'zz-mutant-copied-sentence.js'),
-            `export const COPIED = \`${target.sentence}\`;\n`);
+            `export const COPIED = \`${target.unit}\`;\n`);
         CARRIER_INDEX_CACHE.clear();
 
         const after = duplicateAudit(tmp);
-        const afterEntry = after.entries.find((entry) => entry.sentence === target.sentence);
+        const afterEntry = after.entries.find((entry) => entry.unit === target.unit && entry.split === target.split);
         assert.ok(afterEntry, '★ 手抄之后这句话仍在可见面上');
         assert.equal(afterEntry.carriers, 2,
             `★★ 手抄一份之后必须数得到 2 个来源（实际 ${afterEntry.carriers}）⇒ 守卫当场红`);
-        assert.ok(after.duplicated.some((line) => line.includes(JSON.stringify(target.sentence.slice(0, 60)))),
+        assert.ok(after.duplicated.some((line) => line.includes(JSON.stringify(target.unit.slice(0, 60)))),
             '★★ 重复判据必须把这句话报出来（否则这道守卫还是摆设）');
         // ★ 对照组：同样一份变异，**旧守卫**只数到刚抄进去的那 1 份 ⇒ 它那时是绿的（bug 的形状）。
-        assert.equal(legacyCarrierCount(target.sentence, legacyLiterals(tmp)), 1,
+        assert.equal(legacyCarrierCount(target.unit, legacyLiterals(tmp)), 1,
             '★★ 旧守卫（不认拼接/插值）只会数到刚抄进去的 1 份 ⇒ 这就是「手抄也照样绿」的那个洞');
     } finally {
         CARRIER_INDEX_CACHE.clear();
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
+
+test('★★★ t212 机制一（反证二）：把常量改回手抄 ⇒ 重复判据必须当场红（5 处都抓得到）', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t212-'));
+    try {
+        fs.cpSync(path.join(ROOT, 'src'), path.join(tmp, 'src'), { recursive: true });
+        const toolsPath = path.join(tmp, 'src', 'tools.js');
+        const original = fs.readFileSync(toolsPath, 'utf8');
+        // ★ 每个常量各改回一处手抄（一次变异证明每一处都被判据覆盖）。
+        const mutated = original
+            .replace("description: RUBRIC_DESCRIPTION_HEAD + '缺省 = [claim]）。'",
+                "description: '冻结的判据清单（judge=model 时必填；缺省 = [claim]）。'")
+            .replace('description: ACCEPTANCE_ITEM_ID_DESCRIPTION',
+                "description: '验收条目 id（里程碑内唯一；不给就自动补 a1、a2…）。'")
+            .replace('    EVIDENCE_COMMAND_DESCRIPTION,',
+                "    '★ 证据命令里不许出现 ; | &；一次只标一条。',")
+            .replace('            + EVIDENCE_REQUIRED_SENTENCE,',
+                "            + '★ **什么时候要交 evidence**：' + EVIDENCE_REQUIRED_RULE,")
+            .replace('    return HOST_APPROVAL_QUESTION_NO_CARD;',
+                "    return '未记录问题（原因：这次批准来自用户本人直接发话，没有对应的问句卡）';");
+        assert.notEqual(mutated, original, '★ 前置：5 处都确实改成了手抄（源码被打动过）');
+        fs.writeFileSync(toolsPath, mutated);
+        CARRIER_INDEX_CACHE.clear();
+
+        const audit = duplicateAudit(tmp);
+        const units = audit.duplicates.map((entry) => entry.unit);
+        assert.ok(units.includes('冻结的判据清单（judge=model 时必填'),
+            '★★ rubric 说明的公共前半句改回手抄 ⇒ 必须报出来（含分号那档判据）');
+        assert.ok(units.includes('验收条目 id（里程碑内唯一；不给就自动补 a1、a2…）'),
+            '★★ 验收条目 id 说明改回手抄 ⇒ 必须报出来（不含分号那档判据）');
+        assert.ok(units.includes('★ 证据命令里不许出现 ; | &；一次只标一条'),
+            '★★ 证据命令说明改回手抄 ⇒ 必须报出来（不含分号那档判据）');
+        assert.ok(units.some((unit) => unit.startsWith('★ **什么时候要交 evidence**：')),
+            '★★ 「什么时候要交 evidence」那句改回手抄 ⇒ 必须报出来（扩到整棵树才发现的第 4 处）');
+        assert.ok(units.includes('未记录问题（原因：这次批准来自用户本人直接发话，没有对应的问句卡）'),
+            '★★ 批准问题文案改回手抄 ⇒ 必须报出来（把导出文案也算进可见面才发现的第 5 处）');
+    } finally {
+        CARRIER_INDEX_CACHE.clear();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
 
 // 机制二：示例必须「可照抄且能跑通」
 // ═══════════════════════════════════════════════════════════════════════════

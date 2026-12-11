@@ -2,6 +2,23 @@
 /**
  * ★★★ t210 **自证演练**：写区核对**按单归属**真的能消除并行误报。
  *
+ * ★★★ t214 再追加三个场景：**写者锁的 TTL** ——
+ *   ⑩ TTL 内正常（status 不标失效）；⑪ 超 TTL ⇒ 标「**可能失效**」但**仍拒别人拿锁**
+ *      （不许悄悄放：悄悄放会让两个人同时写）；⑫ 人工 `--force` 放掉后别人才能拿。
+ *   ★ 超时怎么模拟：把锁文件里的 `at` 改成 5 小时前 —— 一个「老锁」在磁盘上就是这个样子，
+ *     不需要给机制加测试专用开关。
+ *
+ * ★★★ t213 再追加两个场景：**写者锁** ——
+ *   ⑧ A 占着写者锁时 B 想 acquire ⇒ **被拒并点名 A**；B 越权 release ⇒ 也被拒；
+ *      A release 后 B 才能 acquire。**两单同时收口**（check / scope）⇒ 拒绝并说明。
+ *   ★ 只读不受限：writer --status 随时可跑（审查/验证不需要锁），演练里断言它恒为 0。
+ *
+ * ★★★ t212 追加两个场景：**「开工一步到位」真的成立** ——
+ *   ⑥ `close-out.mjs lock --task <单号>` 一个动作**锁窗口 + 拍起点**，收口时能按单归属；
+ *   ⑦ `lock` **不带 --task** ⇒ 明确提示「没拍起点」，收口退回头比较并**打印警告**。
+ *   ★ 为什么这也要演练：t210 的教训是「协议写了两步，人只记得第一步」——
+ *     合并成一个动作之后**必须证明它真的一次做了两件事**，否则又回到靠记性。
+ *
  * ★ 要证明的三件事（对应验收条目）：
  *   ① 临时仓里造**两个并发改动**（A 单 base 之后改了 x，B 单改了 y）：
  *      A 单收口**只报 x、不报 y**（y 记成「不计入本单」）。
@@ -22,6 +39,24 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, 'write-scope-check.mjs');
+const CLOSE_OUT = path.join(HERE, 'close-out.mjs');
+
+/** 跑一次收口入口（lock / unlock / scope），返回 {code, out}。 */
+function runCloseOut(repo, args) {
+    try {
+        const out = execFileSync(process.execPath, [CLOSE_OUT, ...args], {
+            cwd: repo,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        return { code: 0, out };
+    } catch (error) {
+        return {
+            code: typeof error?.status === 'number' ? error.status : 1,
+            out: `${String(error?.stdout ?? '')}${String(error?.stderr ?? '')}`,
+        };
+    }
+}
 
 /** 在临时仓里跑一条 git 命令。 */
 function git(repo, args) {
@@ -127,11 +162,139 @@ try {
         failures.push(`场景⑤：--claim 认领后 y.txt 必须算本单改动（写区外 ⇒ 越界）：\n${e2.out}`);
     }
 
+    /* ── 场景⑥：开工一步到位 —— lock --task 顺手拍起点，收口能按单归属 ── */
+    // 把工作区恢复干净（②③④⑤ 弄脏的东西全撤掉），再模拟「B 单先改 y（未提交）」。
+    git(repo, ['checkout', '--', '.']);
+    fs.rmSync(path.join(repo, 'z.txt'), { force: true });
+    fs.rmSync(path.join(repo, '.work'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(repo, 'y.txt'), 'y 被 B 单改了（场景⑥）\n', 'utf8');
+    const lockWith = runCloseOut(repo, ['lock', '--session', 'sess-A', '--task', 'A', '--repo', repo]);
+    if (lockWith.code !== 0) failures.push(`场景⑥：lock --task 失败（退出码 ${lockWith.code}）：\n${lockWith.out}`);
+    // ★ 两件事都要**在输出里点名**：窗口锁了 + 起点拍了（不许只做一件还说做了两件）。
+    if (!lockWith.out.includes('验证窗口已锁')) failures.push(`场景⑥：输出里没点名「验证窗口已锁」：\n${lockWith.out}`);
+    if (!lockWith.out.includes('本单起点已拍')) failures.push(`场景⑥：输出里没点名「本单起点已拍」：\n${lockWith.out}`);
+    if (/这次只锁窗口、没拍单起点/u.test(lockWith.out)) failures.push(`场景⑥：带了 --task 却说「没拍单起点」：\n${lockWith.out}`);
+    const snapFile = path.join(repo, '.work', 'task-base.json');
+    if (!fs.existsSync(snapFile)) failures.push('场景⑥：带 --task 的 lock 必须真的写出 .work/task-base.json');
+    else {
+        const manifest = JSON.parse(fs.readFileSync(snapFile, 'utf8'));
+        if (manifest.taskId !== 'A') failures.push(`场景⑥：快照里的单号应是 A（实际 ${manifest.taskId}）`);
+        if (!Array.isArray(manifest.dirty) || !manifest.dirty.some((one) => one.file === 'y.txt')) {
+            failures.push(`场景⑥：快照必须记下 B 单已脏的 y.txt（实际 ${JSON.stringify(manifest.dirty)}）`);
+        }
+    }
+    fs.writeFileSync(path.join(repo, 'x.txt'), 'x 被 A 单改了（场景⑥）\n', 'utf8');
+    const s6 = runCli(repo, ['--scope', 'x.txt', '--base', '.work/task-base.json']);
+    if (s6.code !== 0) failures.push(`场景⑥：lock 拍过起点后收口应通过（实际 ${s6.code}）：\n${s6.out}`);
+    if (!/本单改动 1 个/u.test(s6.out)) failures.push(`场景⑥：收口应只算本单 1 个改动：\n${s6.out}`);
+    runCloseOut(repo, ['unlock', '--repo', repo]);
+
+    /* ── 场景⑦：lock 不带 --task ⇒ 明确提示「没拍起点」，收口退回 HEAD 比较并警告 ── */
+    fs.rmSync(snapFile, { force: true });
+    const lockWithout = runCloseOut(repo, ['lock', '--topic', '只看窗口', '--repo', repo]);
+    if (lockWithout.code !== 0) failures.push(`场景⑦：lock（不带 --task）失败（${lockWithout.code}）：\n${lockWithout.out}`);
+    if (!/这次只锁窗口、没拍单起点；收口时无法按单归属/u.test(lockWithout.out)) {
+        failures.push(`场景⑦：不给 --task 必须明确提示「只锁窗口、没拍单起点；收口时无法按单归属」：\n${lockWithout.out}`);
+    }
+    if (fs.existsSync(snapFile)) failures.push('场景⑦：没给 --task 时**不该**写起点快照（否则「提示」就是假话）');
+    const s7 = runCli(repo, ['--scope', 'x.txt']);
+    if (!s7.out.includes('无法按单归属') || !s7.out.includes('改用 HEAD 比较')) {
+        failures.push(`场景⑦：没有起点时收口必须警告「无法按单归属 / 改用 HEAD 比较」：\n${s7.out}`);
+    }
+    if (!/没追认：y.txt/u.test(s7.out)) {
+        failures.push(`场景⑦：没有起点 ⇒ 回退到 HEAD 比较，y.txt 确实会被算越界（这是要证明的旧行为）：\n${s7.out}`);
+    }
+    runCloseOut(repo, ['unlock', '--repo', repo]);
+
+    /* ── 场景⑧：写者锁 —— A 持有 ⇒ B 被拒并点名 A；越权 release 被拒；A 放后 B 可拿 ── */
+    const wStatus0 = runCloseOut(repo, ['writer', '--status', '--repo', repo]);
+    if (wStatus0.code !== 0) failures.push(`场景⑧：writer --status 必须恒为 0（只读不受限），实际 ${wStatus0.code}：\n${wStatus0.out}`);
+    if (!wStatus0.out.includes('空')) failures.push(`场景⑧：开局写者锁应为空：\n${wStatus0.out}`);
+
+    const wA = runCloseOut(repo, ['writer', '--task', 'A', '--acquire', '--session', 'sess-A', '--repo', repo]);
+    if (wA.code !== 0) failures.push(`场景⑧：A acquire 应成功（实际 ${wA.code}）：\n${wA.out}`);
+    if (!wA.out.includes('写者锁已拿到')) failures.push(`场景⑧：A acquire 输出未点名「写者锁已拿到」：\n${wA.out}`);
+
+    const wB = runCloseOut(repo, ['writer', '--task', 'B', '--acquire', '--repo', repo]);
+    if (wB.code === 0) failures.push(`场景⑧：A 还占着，B acquire **必须**非零退出（实际 ${wB.code}）：\n${wB.out}`);
+    if (!/写者锁被 \*\*A\*\*/u.test(wB.out)) failures.push(`场景⑧：B 被拒时必须**点名占用人 A**：\n${wB.out}`);
+
+    const wBRelease = runCloseOut(repo, ['writer', '--task', 'B', '--release', '--repo', repo]);
+    if (wBRelease.code === 0) failures.push(`场景⑧：B **不许**替 A 释放写者锁（实际 ${wBRelease.code}）：\n${wBRelease.out}`);
+    if (!/不能替别人释放/u.test(wBRelease.out)) failures.push(`场景⑧：越权释放要说清「不能替别人释放」：\n${wBRelease.out}`);
+
+    const wARelease = runCloseOut(repo, ['writer', '--task', 'A', '--release', '--repo', repo]);
+    if (wARelease.code !== 0) failures.push(`场景⑧：A 自己 release 应成功（实际 ${wARelease.code}）：\n${wARelease.out}`);
+    const wB2 = runCloseOut(repo, ['writer', '--task', 'B', '--acquire', '--repo', repo]);
+    if (wB2.code !== 0) failures.push(`场景⑧：A release 后 B **必须**能 acquire（实际 ${wB2.code}）：\n${wB2.out}`);
+    runCloseOut(repo, ['writer', '--task', 'B', '--release', '--repo', repo]);
+
+    /* ── 场景⑨：两单同时收口 ⇒ check / scope 都拒绝并说明 ── */
+    runCloseOut(repo, ['writer', '--task', 'A', '--acquire', '--repo', repo]);
+    const c9 = runCloseOut(repo, ['check', '--task', 'B', '--repo', repo]);
+    if (c9.code === 0) failures.push(`场景⑨：A 占着写者锁时 B 跑 check **必须**非零退出（实际 ${c9.code}）：\n${c9.out}`);
+    if (!/拒绝给结论/u.test(c9.out) || !/A/u.test(c9.out)) {
+        failures.push(`场景⑨：check 拒绝时要说清「拒绝给结论」并点名 A：\n${c9.out}`);
+    }
+    const s9 = runCloseOut(repo, ['scope', '--scope', 'x.txt', '--task', 'B', '--repo', repo]);
+    if (s9.code === 0) failures.push(`场景⑨：A 占着写者锁时 B 跑 scope **必须**非零退出（实际 ${s9.code}）：\n${s9.out}`);
+    if (!/拒绝收口/u.test(s9.out)) failures.push(`场景⑨：scope 拒绝时要说清「拒绝收口」：\n${s9.out}`);
+    // ★ 占用人自己收口不受影响（锁是「谁在写」，不是「谁不能收口」）。
+    const self9 = runCloseOut(repo, ['scope', '--scope', 'x.txt', '--task', 'A', '--repo', repo]);
+    if (/拒绝收口/u.test(self9.out)) failures.push(`场景⑨：占用人自己收口不该被写者锁拦：\n${self9.out}`);
+    runCloseOut(repo, ['writer', '--task', 'A', '--release', '--repo', repo]);
+
+    /* ── 场景⑩：TTL 内正常 —— status 不标「可能失效」，别人照样被拒 ── */
+    const lockFile = path.join(repo, '.work', 'writer-lock.json');
+    const wFresh = runCloseOut(repo, ['writer', '--task', 'A', '--acquire', '--repo', repo]);
+    if (wFresh.code !== 0) failures.push(`场景⑩：A acquire 应成功（实际 ${wFresh.code}）：\n${wFresh.out}`);
+    const sFresh = runCloseOut(repo, ['writer', '--status', '--repo', repo]);
+    if (sFresh.code !== 0) failures.push(`场景⑩：status 必须恒为 0（只读），实际 ${sFresh.code}`);
+    if (/可能失效/u.test(sFresh.out)) failures.push(`场景⑩：TTL 内的锁**不该**被标「可能失效」：\n${sFresh.out}`);
+    if (!/已占 0 小时/u.test(sFresh.out)) failures.push(`场景⑩：status 要报「已占 N 小时」（刚拿应是 0）：\n${sFresh.out}`);
+
+    /* ── 场景⑪：超 TTL ⇒ 标「可能失效」，但**仍拒别人拿锁**（不许悄悄放） ── */
+    if (!fs.existsSync(lockFile)) failures.push('场景⑪：拿锁后锁文件应存在，否则无从模拟「老锁」');
+    else {
+        const old = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+        old.at = new Date(Date.now() - 5 * 3600 * 1000).toISOString();
+        fs.writeFileSync(lockFile, `${JSON.stringify(old, null, 2)}\n`, 'utf8');
+    }
+    const sStale = runCloseOut(repo, ['writer', '--status', '--repo', repo]);
+    if (!/可能失效/u.test(sStale.out)) failures.push(`场景⑪：超 TTL 的锁必须标「可能失效」：\n${sStale.out}`);
+    if (!/已超 5 小时/u.test(sStale.out)) failures.push(`场景⑪：必须报「已超 N 小时」的真实读数：\n${sStale.out}`);
+    if (!/占用人 A/u.test(sStale.out)) failures.push(`场景⑪：必须点名占用人：\n${sStale.out}`);
+    if (!/--force/u.test(sStale.out)) failures.push(`场景⑪：必须提示人工 --force：\n${sStale.out}`);
+    // ★ 核心断言：**标了失效也不许放**（悄悄放 = 两个人同时写）。
+    const wStaleOthers = runCloseOut(repo, ['writer', '--task', 'B', '--acquire', '--repo', repo]);
+    if (wStaleOthers.code === 0) {
+        failures.push(`场景⑪：超 TTL **不等于**可以拿 —— 别人 acquire 必须仍被拒（实际 ${wStaleOthers.code}）：\n${wStaleOthers.out}`);
+    }
+    if (!/写者锁被 \*\*A\*\*/u.test(wStaleOthers.out)) failures.push(`场景⑪：被拒时要点名占用人 A：\n${wStaleOthers.out}`);
+    if (!fs.existsSync(lockFile)) failures.push('场景⑪：别人 acquire 被拒后，锁文件必须**还在**（没有被悄悄删掉）');
+    const cStale = runCloseOut(repo, ['check', '--task', 'B', '--repo', repo]);
+    if (cStale.code === 0) failures.push(`场景⑪：超 TTL 时 check 仍必须拒绝给结论（实际 ${cStale.code}）：\n${cStale.out}`);
+    if (!/可能失效/u.test(cStale.out)) failures.push(`场景⑪：check 也要标「可能失效」：\n${cStale.out}`);
+
+    /* ── 场景⑫：人工 --force 放掉后，别人才能拿 ── */
+    const forced = runCloseOut(repo, ['writer', '--task', 'A', '--release', '--force', '--repo', repo]);
+    if (forced.code !== 0) failures.push(`场景⑫：--force 放锁应成功（实际 ${forced.code}）：\n${forced.out}`);
+    const wAfterForce = runCloseOut(repo, ['writer', '--task', 'B', '--acquire', '--repo', repo]);
+    if (wAfterForce.code !== 0) failures.push(`场景⑫：--force 放掉后 B **必须**能拿到（实际 ${wAfterForce.code}）：\n${wAfterForce.out}`);
+    runCloseOut(repo, ['writer', '--task', 'B', '--release', '--repo', repo]);
+
     console.log(`场景① A 单按起点收口 ⇒ 退出码 ${a.code}，只算 x，y 记成「不计入本单」`);
     console.log(`场景② A 单越界改 z ⇒ 退出码 ${b.code}，只点名 z`);
     console.log(`场景③ 不给起点 ⇒ 退出码 ${c.code}，明确提示「无法按单归属」并退回旧行为（y 被算越界）`);
     console.log(`场景④ 只给 commit 起点（B 已提交）⇒ 退出码 ${d.code}，只扫到 x`);
     console.log(`场景⑤ --claim 显式认领 ⇒ 退出码 ${e2.code}，认领的文件算本单`);
+    console.log(`场景⑥ lock --task ⇒ 一次做两件事（窗口已锁 + 起点已拍），收口只算本单 1 个改动`);
+    console.log(`场景⑦ lock 不带 --task ⇒ 明确提示「没拍起点」，收口退回 HEAD 比较并警告（y 被算越界）`);
+    console.log(`场景⑧ 写者锁：A 持有 ⇒ B 被拒并点名 A（${wB.code}）；B 越权 release 被拒；A 放后 B 可拿（${wB2.code}）`);
+    console.log(`场景⑨ 两单同时收口 ⇒ check/scope 都拒绝并点名 A（${c9.code}/${s9.code}）；占用人自己收口不受影响`);
+    console.log(`场景⑩ TTL 内 ⇒ status 不标失效（已占 0 小时）`);
+    console.log(`场景⑪ 超 TTL（5 小时）⇒ 标「可能失效」+ 提示 --force，但 B acquire 仍被拒（${wStaleOthers.code}）、锁文件还在`);
+    console.log(`场景⑫ 人工 --force 放掉 ⇒ B 才能拿到（${wAfterForce.code}）`);
 } finally {
     fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -141,5 +304,8 @@ if (failures.length > 0) {
     for (const one of failures) console.error(`  · ${one}`);
     process.exit(1);
 }
-console.log('演练通过：按单归属只统计本单改动；没有起点时明确提示并退回旧行为；--claim 显式认领可用。');
+console.log('演练通过：按单归属只统计本单改动；没有起点时明确提示并退回旧行为；--claim 显式认领可用；'
+    + 'lock --task 一个动作做两件事（锁窗口 + 拍起点），不带 --task 时明确提示没拍；'
+    + '写者锁：同一 worktree 同时只有一个写者，别人 acquire 被拒并点名，两单同时收口被拒；'
+    + 'TTL 超时只标「可能失效」不自动放，必须人工 --force。');
 process.exit(0);

@@ -570,6 +570,30 @@ const GOAL_ASK_OUTPUT = {
 
 
 /**
+ * ★★★ t212（机制一收口）：**模型可见的长句只允许有一个来源**。
+ *
+ * 下面几条是「文案单源」守卫（test/model-text-mechanism.test.mjs）扩到**整棵树**之后
+ * 查出来的存量重复：同一个长句在源码里**手抄了两份**（一份改了另一份不跟着改 ⇒
+ * 模型照着过期那份写就被拒）。抽成常量后各处**引用同一份**；渲染出来的文字与抽之前
+ * **逐字相同**（用例里有一条对照断言钉着）。
+ * ★ 前 3 条是「参数说明」里的；第 4 条（evidence 那句）与第 5 条（批准问题文案）是
+ *   把**导出文案常量**也算进可见面之后才露出来的 —— 扩判据不许收窄，抓到就一起抽。
+ */
+/** 冻结判据（rubric）说明的**公共前半句**：两处只差「缺省 = [这句话] / [claim]」。 */
+const RUBRIC_DESCRIPTION_HEAD = '冻结的判据清单（judge=model 时必填；';
+/** 验收条目 id 说明（里程碑下验收条目的 id 与验收条目模板的 id 共用一份）。 */
+const ACCEPTANCE_ITEM_ID_DESCRIPTION = '验收条目 id（里程碑内唯一；不给就自动补 a1、a2…）。';
+/** 「证据命令里不许出现元字符」那条（两处说明里提示的是同一句）。 */
+const EVIDENCE_COMMAND_DESCRIPTION = '★ 证据命令里不许出现 ; | &；一次只标一条。';
+/**
+ * 「什么时候要交 evidence」那一整句（前半句 + 规则真身 {@link EVIDENCE_REQUIRED_RULE}）。
+ *
+ * ★ t212：工具说明与收尾闸原来各拼一遍 `'★ **什么时候要交 evidence**：' + EVIDENCE_REQUIRED_RULE`
+ *   ⇒ 扩到整棵树的重复判据当场报出「两句同一来源以外的第二份」。抽成整句后两处**引用同一份**。
+ */
+const EVIDENCE_REQUIRED_SENTENCE = `★ **什么时候要交 evidence**：${EVIDENCE_REQUIRED_RULE}`;
+
+/**
  * ★★ v5（0.5.0）：一条 **check** 的输入契约（判据在**声明时冻结**）。
  *
  * ★ 三种形态：跑命令（command）/ 查文件（file）/ 查账本记录（record）。
@@ -672,7 +696,7 @@ const ACCEPTANCE_SCHEMA = {
                                 rubric: {
                                     type: 'array',
                                     items: { type: 'string' },
-                                    description: '冻结的判据清单（judge=model 时必填；缺省 = [这句话]）。'
+                                    description: RUBRIC_DESCRIPTION_HEAD + '缺省 = [这句话]）。'
                                         + '★ 评审只判这几条，拒绝时必须报得出**第几条**。',
                                 },
                             },
@@ -730,7 +754,7 @@ const ACCEPTANCE_SCHEMA = {
 const ACCEPTANCE_ENTRY_SCHEMA = {
     type: 'object',
     properties: {
-        id: { type: 'string', description: '验收条目 id（里程碑内唯一；不给就自动补 a1、a2…）。' },
+        id: { type: 'string', description: ACCEPTANCE_ITEM_ID_DESCRIPTION },
         claim: { type: 'string', description: '一句话说明「什么算对」—— 评审只看这一句。' },
         title: { type: 'string', description: '★ claim 的别名（写 title 也收；两个都给时以 claim 为准）。' },
         checks: CHECK_SCHEMA,
@@ -739,7 +763,7 @@ const ACCEPTANCE_ENTRY_SCHEMA = {
             enum: ['machine', 'model', 'human'],
             description: '谁来判：machine（checks 全过即完成）/ model（只判冻结的 rubric）/ human（挂起等用户）。',
         },
-        rubric: { type: 'array', items: { type: 'string' }, description: '冻结的判据清单（judge=model 时必填；缺省 = [claim]）。' },
+        rubric: { type: 'array', items: { type: 'string' }, description: RUBRIC_DESCRIPTION_HEAD + '缺省 = [claim]）。' },
     },
     required: [],
     additionalProperties: false,
@@ -800,7 +824,7 @@ const MILESTONES_SCHEMA = {
                 items: {
                     type: 'object',
                     properties: {
-                        id: { type: 'string', description: '验收条目 id（里程碑内唯一；不给就自动补 a1、a2…）。' },
+                        id: { type: 'string', description: ACCEPTANCE_ITEM_ID_DESCRIPTION },
                         claim: { type: 'string', description: '一句话、必须可观察：这条要证明什么。' },
                         checks: CHECK_SCHEMA,
                         judge: {
@@ -1388,7 +1412,7 @@ export const ACCEPTANCE_APPEND_CONFLICT_MESSAGE = [
     '要加新的验收/里程碑 → 只传 appendMilestones；',
     '要整段改写验收清单 → 只传 acceptance。',
     '（本次没有写入账本，修订号也没变。）',
-    '★ 证据命令里不许出现 ; | &；一次只标一条。',
+    EVIDENCE_COMMAND_DESCRIPTION,
 ].join('\n');
 
 /**
@@ -2042,7 +2066,7 @@ export const EVIDENCE_TEMPLATE = [
     '· 审法是「只用代码核对」（默认）时 kind=semantic 会被退回（语义断言只由验收员判）—— 改用 kind=command / file / record。',
     '· 证据命令里不许出现 shell 元字符 ; | & > <（一次只跑一条命令）；要跑多条请写成脚本文件再 node 跑它。',
 
-    '★ 证据命令里不许出现 ; | &；一次只标一条。',
+    EVIDENCE_COMMAND_DESCRIPTION,
 ].join('\n');
 
 /**
@@ -3224,7 +3248,7 @@ const ACCEPT_TOOL_PARAMS = {
             //   可 judge=model（也声明了 judge）仍强制要 evidence ⇒ 文案承诺了一条不存在的路。
             //   ★★★ t191 收口：这里**不再各写各的**，直接用那条**唯一可判规则**
             //     （与实现 isFrozenJudgmentEntry 同源）—— 三处文案共用一句，不许漂。
-            + '★ **什么时候要交 evidence**：' + EVIDENCE_REQUIRED_RULE,
+            + EVIDENCE_REQUIRED_SENTENCE,
     },
     evidence: {
         // ★★★ B层★★-1（2026-11-22 用户拍板方案 B）：evidence 可以是**一条命令**，
@@ -12339,7 +12363,7 @@ downgradeApproved = null,
             description: '★ 里程碑与验收条目，四件事一个入口（用 action 选做哪一件）。'
                 + '① **add** —— 新增一条里程碑（= 新增一条验收承诺）：title 必填；**任何 add 都要用户批准**（带不带验收条目都一样）。'
                 + '② **accept** —— 判一条验收条目：milestoneId + acceptanceId（底下没有验收条目时只给 milestoneId）；'
-                + '★ **什么时候要交 evidence**：' + EVIDENCE_REQUIRED_RULE
+                + EVIDENCE_REQUIRED_SENTENCE
                 + '③ **waive** —— 显式豁免一条验收条目（标准本身有问题就直说）：reason 必填（≥8 字）+ **要用户批准**。'
                 + '④ **list** —— 查里程碑与进度（每条里程碑下面挂它自己的验收条目与判据）。'
                 + '★ **要用户批准时**：先 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到回答后再来。'
@@ -13919,7 +13943,7 @@ export function hostApprovalQuestionOf(approvalLookup, goalId, at) {
     }
     const question = typeof found?.question === 'string' ? found.question.trim() : '';
     if (question !== '') return question;
-    return '未记录问题（原因：这次批准来自用户本人直接发话，没有对应的问句卡）';
+    return HOST_APPROVAL_QUESTION_NO_CARD;
 }
 
 /**
