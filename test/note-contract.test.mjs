@@ -98,7 +98,7 @@ test('★ v5：add 记一条（返回 id），list 看得见，settle 能销', a
 
 test('★ v5：非法输入一律中文拒绝（点名是哪个字段），且账本一个字都不写', async () => {
     const cases = [
-        [{ action: 'add' }, 'note.add 缺 text'],
+        [{ action: 'add' }, 'goal_note(action:"add") 缺 text'],
         [{ action: 'add', text: 'x'.repeat(NOTE_TEXT_MAX + 1), cue: CUE }, '正文最长'],
         [{ action: 'add', text: '有正文' }, '必须带至少一个线索'],
         [{ action: 'add', text: '有正文', cue: {} }, '必须带至少一个线索'],

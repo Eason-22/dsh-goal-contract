@@ -856,7 +856,7 @@ test('★★★ t158 K2：没有豁免时 list 的渲染**逐字**等于老文�
     assert.equal(
         rendered,
         '里程碑 1 条；真做完 0/2 条验收条目（口径：验收条目各算 1 条；没有验收条目的里程碑整条算 1 条）。\n'
-        + '下一步：还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2")。',
+        + '下一步：还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1", evidence:"<一条宿主能自己核对的断言>")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2", evidence:"<一条宿主能自己核对的断言>")。',
         '★★ 无豁免时渲染必须逐字等于这段冻结文本（自指断言已按 N2 改掉；t183 有意变更：加口径说明 + 加「下一步」一行）',
     );
     assert.doesNotMatch(rendered, /已豁免明细/u, '★ 无豁免不许出现「已豁免明细」段');
@@ -1222,7 +1222,7 @@ test('★★★ t183（R1 + R5，2026-12-11 有意变更）：不带过滤时渲
     // ★ 冻结字面量（与 t164 N2 同一份基线的精神）：当前**正确输出**逐字写死。
     //   ★★★ t183 有意变更：① R1 加了口径说明；② R5 加了「下一步」一行。
     assert.equal(text, '里程碑 1 条；真做完 0/2 条验收条目（口径：验收条目各算 1 条；没有验收条目的里程碑整条算 1 条）。\n'
-        + '下一步：还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2")。',
+        + '下一步：还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1", evidence:"<一条宿主能自己核对的断言>")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2", evidence:"<一条宿主能自己核对的断言>")。',
     '★★ 不带过滤的渲染必须与冻结文本逐字相同（t183 有意变更：口径说明 + 「下一步」一行）');
     // ★ 分母还是 2（口径说明只是**解释**它，没有把数改掉）。
     assert.match(text, /真做完 0\/2 条验收条目/u, '★★ 分母必须是 2（1 个里程碑挂 2 条验收条目）');
@@ -1493,7 +1493,7 @@ test('★★★ t183 R1 · 构造②：含零验收里程碑 —— 两处的**�
 //   ⇒ 修法（本次采用）：**② nextStep 给出真能执行的入口** ——
 //     有验收条目 ⇒ milestoneId + acceptanceId；零验收条目的里程碑 ⇒ **按里程碑序号**（index）。
 // ═══════════════════════════════════════════════════════════════════════════
-test('★★★ t183 R2：零验收里程碑的 nextStep 必须给出「按序号 accept」的入口，且照着做真能成', async () => {
+test('★★★ t183 R2 + t184 F1/F4：零验收里程碑的 nextStep 必须给出「按 milestoneId accept」的入口，且**原样照抄**真能成', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
     const exec = { agent: { session: { id: 't183-r2' } } };
@@ -1516,26 +1516,35 @@ test('★★★ t183 R2：零验收里程碑的 nextStep 必须给出「按序�
 
     const open = await call('goal_milestone', { action: 'list', status: 'open' });
     const nextStep = String(open.nextStep ?? '');
-    // ★ 下一步必须给出**按里程碑序号**的入口（零验收里程碑没有 acceptanceId ⇒ canonical 用不了）。
-    assert.match(nextStep, /goal_milestone\(action:"accept", index:\d+\)/u,
-        `★★ 零验收里程碑的下一步必须给出「按序号 accept」的入口（实际：${nextStep}）`);
+    // ★★★ t184（F4）：**定位用 milestoneId**（稳定，不会随 amend 漂移）——
+    //   零验收里程碑没有 acceptanceId，而只给 milestoneId 现在也认（它底下没有子条目可漏）。
+    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m2"/u,
+        `★★ 零验收里程碑的下一步必须给出「按 milestoneId accept」的入口（实际：${nextStep}）`);
     // ★ 这一档不许出现 canonical 定位（那个入口对它**无效**）。
     assert.doesNotMatch(nextStep, /acceptanceId/u,
         `★★ 零验收里程碑没有 acceptanceId ⇒ 下一步不许指向 canonical 定位（实际：${nextStep}）`);
-    // ★ 序号必须是 1 起的里程碑序号。
-    const index = Number(/index:(\d+)/u.exec(nextStep)?.[1] ?? '0');
-    assert.ok(index >= 1, `★ 下一步里的序号必须是 1 起的里程碑序号（实际：${nextStep}）`);
-    // ★★★ 关键：**照着 nextStep 做必须真的成**（不是一条会被拒的路）。
-    const accepted = await call('goal_milestone', { action: 'accept', index, evidence: 'true' });
+    // ★★★ t184（F1）：**必填参数一起写出来** —— 缺 evidence 的调用照抄必被拒（第十五轮真机复现）。
+    assert.match(nextStep, /evidence:"[^"]+"/u,
+        `★★ 下一步的调用必须带 evidence（说能照抄就得真能照抄；实际：${nextStep}）`);
+    // ★★★ t184（F7）：**序号口径不许偷换** —— 文案要说清 index 指的是「契约里第几条里程碑」。
+    assert.match(nextStep, /契约里第 N 条里程碑/u,
+        `★★ 下一步要写清序号的含义（实际：${nextStep}）`);
+
+    // ★★★ 关键（F1）：**把 nextStep 里的调用原样（一个字不加）执行必须成功**。
+    const params = /goal_milestone\(([^)]*)\)/u.exec(nextStep)?.[1] ?? '';
+    assert.notEqual(params, '', `★ 必须能从下一步里取出调用（实际：${nextStep}）`);
+    const args = { action: 'accept' };
+    for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+    const accepted = await call('goal_milestone', args);
     assert.equal(accepted?.ok, true,
-        `★★ 照着 nextStep 做必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
-    // ★ 做完之后这一档空了（下一步改口）。
+        `★★ 照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+    // 做完之后这一档空了（下一步改口）。
     const after = await call('goal_milestone', { action: 'list', status: 'open' });
     assert.match(String(after.nextStep ?? ''), /这一档没有待判的条目/u,
         `★★ 做完之后下一步要改口（实际：${after.nextStep}）`);
 });
 
-test('★★★ t183 R2：有验收条目时，下一步也要给出 canonical 的定位参数（不许只写工具名）', async () => {
+test('★★★ t183 R2 + t184 F1：有验收条目时，下一步也要给出 canonical 的定位参数，且**原样照抄**真能成', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
     const exec = { agent: { session: { id: 't183-r2-b' } } };
@@ -1555,16 +1564,98 @@ test('★★★ t183 R2：有验收条目时，下一步也要给出 canonical �
     });
     const open = await call('goal_milestone', { action: 'list', status: 'open' });
     const nextStep = String(open.nextStep ?? '');
-    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m1", acceptanceId:"a1"\)/u,
-        `★★ 下一步必须给出 canonical 的定位参数（实际：${nextStep}）`);
-    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m1", acceptanceId:"a2"\)/u,
+    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m1", acceptanceId:"a1", evidence:"[^"]+"\)/u,
+        `★★ 下一步必须给出 canonical 的定位参数 + evidence 槽位（实际：${nextStep}）`);
+    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m1", acceptanceId:"a2", evidence:"[^"]+"\)/u,
         `★★ 两条都要列出来（实际：${nextStep}）`);
-    // ★ 照着做必须真成。
-    const accepted = await call('goal_milestone', {
-        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true',
-    });
+    // ★★★ 关键（F1）：**原样执行**（一个字不加）必须成功。
+    const params = /goal_milestone\(([^)]*)\)/u.exec(nextStep)?.[1] ?? '';
+    assert.notEqual(params, '', `★ 必须能从下一步里取出调用（实际：${nextStep}）`);
+    const args = { action: 'accept' };
+    for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+    const accepted = await call('goal_milestone', args);
     assert.equal(accepted?.ok, true,
-        `★★ 照着 nextStep 做必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+        `★★ 照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t184（F1，真机已复现）：**「下一步」给出的 accept 调用必须能原样成功**
+//   病根（第十五轮真机 + 第九轮审查 F1）：nextStep 拼出来的调用**缺 evidence**
+//   ⇒ 模型原样照抄必被拒（「里程碑完成必须带 evidence」）—— 说能照抄、其实照抄就撞墙。
+//   ⇒ 修法：调用文案里**带上 evidence 槽位**；**声明时冻结了判据的条目不用交证据**
+//     （那条的调用里就不写 evidence —— 写了反而教模型「证据永远要交」）。
+//   ★ 本用例逐条**原样执行 nextStep 里的调用**（一个字不加），三种条目形状都要成。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t184 F1：nextStep 里的 accept 调用**原样执行**必须成功（三种条目形状 × 零验收里程碑）', async () => {
+    // ① 形状 A：**冻结判据**（有 checks）⇒ 不用交 evidence ⇒ 调用里没有 evidence 也能成。
+    // ② 形状 B：**judge=model + rubric**（老迁移件）⇒ 仍要 evidence ⇒ 调用里必须带 evidence 槽位。
+    // ③ 形状 C：**零验收里程碑**（底下没有验收条目）⇒ 只给 milestoneId + evidence。
+    for (const [shape, entry, expectEvidence] of [
+        ['A 冻结判据（checks）', {
+            id: 'a1',
+            claim: '甲一',
+            checks: [{ kind: 'command', command: 'node -e "process.exit(0)"' }],
+            judge: 'machine',
+        }, false],
+        ['B 老迁移件（judge=model + rubric）', {
+            id: 'a1',
+            claim: '甲一',
+            judge: 'model',
+            rubric: ['甲一'],
+        }, true],
+    ]) {
+        const ledger = createLedger(memoryLedgerPort());
+        const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+        const exec = { agent: { session: { id: `t184-f1-${shape[0]}` } } };
+        const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+        await call('goal_lifecycle', {
+            action: 'declare',
+            objective: `t184 F1：${shape}`,
+            milestones: [{ id: 'm1', title: '甲', acceptance: [entry] }],
+        });
+        const open = await call('goal_milestone', { action: 'list', status: 'open' });
+        const nextStep = String(open.nextStep ?? '');
+        assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m1", acceptanceId:"a1"/u,
+            `★★ ${shape}：下一步必须给出 canonical 定位（实际：${nextStep}）`);
+        if (expectEvidence) {
+            assert.match(nextStep, /evidence:"[^"]+"/u,
+                `★★ ${shape}：这条要交 evidence ⇒ 调用里必须有 evidence 槽位（实际：${nextStep}）`);
+        } else {
+            assert.doesNotMatch(nextStep, /evidence:/u,
+                `★★ ${shape}：这条声明时冻结了判据 ⇒ 不用交 evidence（调用里不该有 evidence；实际：${nextStep}）`);
+        }
+        // ★★★ 原样执行（一个字不加）。
+        const params = /goal_milestone\(([^)]*)\)/u.exec(nextStep)?.[1] ?? '';
+        assert.notEqual(params, '', `★ ${shape}：必须能从下一步里取出调用（实际：${nextStep}）`);
+        const args = { action: 'accept' };
+        for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+        const accepted = await call('goal_milestone', args);
+        assert.equal(accepted?.ok, true,
+            `★★ ${shape}：照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+    }
+
+    // ④ 零验收里程碑（add 不挂验收条目）⇒ 只给 milestoneId（+ evidence）。
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't184-f1-zero' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't184 F1：零验收里程碑',
+        milestones: [{ id: 'm0', title: '零', acceptance: [] }],
+    });
+    assert.equal((await call('goal_milestone', { action: 'add', title: '乙（不挂验收条目）' }))?.ok, true);
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    const nextStep = String(open.nextStep ?? '');
+    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"[^"]+", evidence:"[^"]+"\)/u,
+        `★★ 零验收里程碑：下一步必须给出「milestoneId + evidence」的调用（实际：${nextStep}）`);
+    const params = /goal_milestone\(([^)]*)\)/u.exec(nextStep)?.[1] ?? '';
+    const args = { action: 'accept' };
+    for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+    const accepted = await call('goal_milestone', args);
+    assert.equal(accepted?.ok, true,
+        `★★ 零验收里程碑：照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

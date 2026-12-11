@@ -50,7 +50,7 @@ export const NOTE_REASON_MIN_LENGTH = 8;
  *   · 规则层筛出来的**用户要求** ⇒ 'user-request'；
  *   · 扫**模型正文**里的承诺 ⇒ 'model-promise'；
  *   · 扫**工具调用**里的临时物 ⇒ 'temp-artifact'；
- *   · 模型**显式**调 goal_note.add 自报 ⇒ 'assumption'。
+ *   · 模型**显式**调 goal_note(action:"add") 自报 ⇒ 'assumption'。
  * ★ 四类都只做内部标签（不参与任何判定与召回）。
  */
 export const NOTE_SOURCE_BY_CHANNEL = Object.freeze({
@@ -141,7 +141,7 @@ export function normalizeNote(input, options = {}) {
     }
     const text = typeof input.text === 'string' ? input.text.trim() : '';
     if (text === '') {
-        throw new Error(`goal_note.add 缺 text：一句话说清要记什么`);
+        throw new Error(`goal_note(action:"add") 缺 text：一句话说清要记什么`);
     }
     const points = Array.from(text);
     if (points.length > NOTE_TEXT_MAX) {
@@ -155,7 +155,7 @@ export function normalizeNote(input, options = {}) {
     }
     // ★★★ source：**不传就是没指定**（不猜！），非法值**拒收**（不静默改标签）。
     //   总纲 §3.1：「source 不传 ⇒ 由插件按捕获通道自动判定」——
-    //     谁在记决定它是什么：模型显式调 goal_note.add ⇒ assumption；
+    //     谁在记决定它是什么：模型显式调 goal_note(action:"add") ⇒ assumption；
     //     规则层筛出来的用户要求 ⇒ user-request；扫模型正文 ⇒ model-promise；
     //     扫工具调用里的临时物 ⇒ temp-artifact。
     //   总纲 §3.1：「source 传了 ⇒ 接受四类中任意一个」—— 四类之外**拒**（静默改标签会骗人）。
@@ -208,7 +208,7 @@ export function normalizeNoteSettle(input) {
     // ★ 总纲 §4.4.3 / §3.4：dropped 的理由**至少 8 字** —— 一个字的「x」不算理由。
     if (status === 'dropped' && reason.length < NOTE_REASON_MIN_LENGTH) {
         throw new Error(
-            '决定不追了要写理由（≥8 字）：goal_note.settle 的 reason 必填'
+            '决定不追了要写理由（≥8 字）：goal_note(action:"settle") 的 reason 必填'
             + (reason === '' ? '' : `（现在只有 ${reason.length} 个字）`),
         );
     }
@@ -406,7 +406,7 @@ export function filterOpenNotes(notes) {
 /**
  * **真正的 note**（**不含旧欠账的兼容投影**）。
  *
- * ★ 为什么分这一层：0.4.0 的欠账在读侧被投影成 note（老账在 goal_note.list 里看得见、能销），
+ * ★ 为什么分这一层：0.4.0 的欠账在读侧被投影成 note（老账在 goal_note(action:"list") 里看得见、能销），
  *   但**收尾闸挡的是 note**（未完结事项），**欠账由它自己那道闸管**（口径各归各）。
  *   两道闸都算旧欠账 ⇒ 一条旧账会被拒两次、且文案只说「欠账」不说「未完结事项」——
  *   用户按文案去销 note 会发现那条其实是旧账 ⇒ 口径漂移。

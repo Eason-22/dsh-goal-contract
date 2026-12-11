@@ -3130,7 +3130,16 @@ const GOAL_TOOL_PARAMS = {
 
 /** `milestone` 的参数表（四个动作并起来）。 */
 const ACCEPT_TOOL_PARAMS = {
-    index: { type: 'integer', description: '第几条验收点（从 1 起，对应契约 acceptance 的顺序）。' },
+    index: {
+        type: 'integer',
+        // ★★★ t184（F8）：**index 的说明不许两套说法打架** ——
+        //   以前这里写「第几条验收点（对应契约 acceptance 的顺序）」，
+        //   同表 milestone 的说明却写「index 指里程碑」⇒ 模型按 index 自己的说明会数错。
+        //   ⇒ 现在统一成 v5 口径（index = 里程碑序号），并说明老单层契约里它指什么。
+        description: '第几条（从 1 起）：0.5.0 的契约是「里程碑 → 验收条目」两层 ⇒ **index 指第几条里程碑**；'
+            + '老单层契约里它指第几条验收条目。'
+            + '★ 序号会随契约改动漂移（契约一改，序号就变）—— 能给 milestoneId 就给 milestoneId。',
+    },
     milestone: {
         oneOf: [
             { type: 'integer' },
@@ -3141,8 +3150,11 @@ const ACCEPT_TOOL_PARAMS = {
             + '★ 一句话验收条目（没有自己的里程碑）有一个按标题派生的自动子项 id'
             + '（goal_lifecycle（action:"status"）的验收条目里看得到 autoItem.id）——带上它 = 标这一条验收本身。'
             + '★ v5（0.5.0）：契约是「里程碑 → 验收条目」两层时，index 指**里程碑**、'
-            + 'milestone 指它下面的**验收条目**（一次只判一条；那条自带 checks/judge/rubric ⇒ '
-            + '宿主按**声明时冻结的判据**判定，不用你再交证据）。',
+            + 'milestone 指它下面的**验收条目**（一次只判一条）。'
+            // ★★★ t184（F5）：**免证据的条件要说准** —— 以前写「自带 checks/judge/rubric ⇒ 不用再交证据」，
+            //   可 judge=model（也声明了 judge）仍强制要 evidence ⇒ 文案承诺了一条不存在的路。
+            + '那条**声明时冻结了判据**时（有 checks、或 judge 是 machine/human、或 rubric 非空且不是老迁移件）'
+            + '宿主按**声明的那一份**判定，不用你再交证据；**judge=model 且没有 checks 的仍要交 evidence**。',
     },
     evidence: {
         // ★★★ B层★★-1（2026-11-22 用户拍板方案 B）：evidence 可以是**一条命令**，
@@ -3643,6 +3655,10 @@ const GOAL_QUERY_OUTPUT = {
             //   `status` 是严格节点（`additionalProperties:false`）⇒ 漏声明就是宿主判 invalid output。
             doneRealCount: { type: 'integer', description: '★ 真做完的条目数（不含豁免顶上来的）。' },
             waivedCount: { type: 'integer', description: '★ 已豁免的条目数。' },
+            // ★★★ t184（F6）：**两个口径都要说清** —— 同一契约两处百分比不同
+            //   （status 的 percent 含豁免、list 的 percent 只算真做完）⇒ 模型/user 看得见差别。
+            doneBasis: { type: 'string', description: '★ done 是怎么数出来的（口径说明）。' },
+            percentBasis: { type: 'string', description: '★ percent 是怎么算出来的（口径说明）。' },
             debtsReadable: { type: 'boolean', description: '★ 欠账那一册读得出来吗（false = 读不到，不代表没有）。' },
             notesReadable: { type: 'boolean', description: '★ 未完结事项那一册读得出来吗（false = 读不到，不代表没有）。' },
             readDegraded: { type: 'boolean', description: '★ 部分读不到（上面两册之一失败）：true 时那两路数字不作结论。' },
@@ -4423,7 +4439,7 @@ const GOAL_OUTPUT = {
  * ★ 为什么**扩声明**而不是把实现改成 'ok'（这是本单的关键判断，不是掩盖问题）：
  *   ① **实现返回的值语义是对的**：施工总纲 §4.3 就是这么定的 ——
  *      `milestone.add` → `status:"milestone_added"`、`milestone.waive` → `status:"waived"`；
- *   ② **同族的 note / ask 本来就是这么干的**：`goal_note.add` 返回 `note_added`、
+ *   ② **同族的 note / ask 本来就是这么干的**：`goal_note(action:"add")` 返回 `note_added`、
  *      `goal_ask` 返回 `pending` / `voided` / `rejected` —— 每个工具声明**自己那几条路**的 status；
  *   ③ 把它们一律改成 'ok' 会**抹掉「这次是哪条路成了」这个信号**（模型看得见的东西变少），
  *      而且与施工总纲、与 note/ask 两族的既有做法都对不上。
@@ -5912,8 +5928,8 @@ downgradeApproved = null,
     // ★★★ t146（blocker）：**`debts` 必须传进去** —— 0.4.0 的旧欠账在 note 里只是**投影**，
     //   它真正的状态由欠账的结算记录说了算；不传 `debts` ⇒ `notes.settle` 的委派分支
     //   （旧账一律交给欠账服务销）**永远走不到** ⇒ 只写一条 note 事件，
-    //   欠账闸（`debts.open`）照样挡路：`goal_note.settle` 回 ok「未结 0 条」，
-    //   随后 `complete` 仍被拒「还有 1 条欠账没清…调 goal_note.settle 清账」= **死循环**。
+    //   欠账闸（`debts.open`）照样挡路：`goal_note(action:"settle")` 回 ok「未结 0 条」，
+    //   随后 `complete` 仍被拒「还有 1 条欠账没清…调 goal_note(action:"settle") 清账」= **死循环**。
     const notes = createNoteService({ ledger, debts, logger, now });
 
     // ── note（未完结事项）三个动作 ──────────────────────────────────────────
@@ -5929,7 +5945,7 @@ downgradeApproved = null,
             sessionId: rawSession,
             text: args?.text,
             cue: args?.cue,
-            // ★ 模型显式调 goal_note.add ⇒ 这条是**它自报的**（总纲 §3.2 assumption 通道）。
+            // ★ 模型显式调 goal_note(action:"add") ⇒ 这条是**它自报的**（总纲 §3.2 assumption 通道）。
             //   不传 source 就按 assumption 落（**不默认 user-request** —— 那会把模型自报的假设
             //   标成「用户要求」，查来源时对不上）。
             source: args?.source ?? '',
@@ -6005,7 +6021,7 @@ downgradeApproved = null,
         }
         // ★★★ v5（0.5.0）/ P3-1：**账本读不出来 ⇒ 如实说读不出来**（不许说「没有欠账」）。
         //   0.4.0 的 goal_debts 口径：账本坏了 ⇒ ok=false + 一句人话 + ledgerHealth='unreadable'。
-        //   归位到 goal_note.list 之后这条口径**不许丢** —— 「读不到」说成「没有」比报错更危险
+        //   归位到 goal_note(action:"list") 之后这条口径**不许丢** —— 「读不到」说成「没有」比报错更危险
         //   （模型会以为欠账清完了）。
         if (debtView?.ok === false || notesReadError !== null) {
             const reason = notesReadError !== null
@@ -6061,7 +6077,7 @@ downgradeApproved = null,
             openCount: open.length,
             // ★★★ v5（0.5.0）/ P3-1：**message 也把欠账那一册的话带上** ——
             //   老 goal_debts 的 message 说的是欠账（「没有欠账」/「账本读不出来」…），
-            //   归位到 goal_note.list 之后**不许丢**（读侧要能一眼看出「账本是不是读到了」）。
+            //   归位到 goal_note(action:"list") 之后**不许丢**（读侧要能一眼看出「账本是不是读到了」）。
             message: `未完结事项 ${filtered.length} 条（未结 ${open.length} 条）。`
                 + (debtMessage === '' ? '' : `｜${debtMessage}`),
         };
@@ -8299,7 +8315,7 @@ downgradeApproved = null,
         }
         const acceptance = Array.isArray(current.acceptance) ? current.acceptance : [];
         if (acceptance.length === 0) {
-            return failure(goalId, '这份契约没有任何验收条件（acceptance 是空的），先补上再标里程碑');
+            return failure(goalId, '这份契约没有任何验收条目（acceptance 是空的），先补上再标里程碑');
         }
         // ★★ t83：验收是「条目 + 里程碑」两层 —— 摊平成条目再按序号取。
         const acceptanceEntries = acceptanceItems(acceptance);
@@ -8310,6 +8326,9 @@ downgradeApproved = null,
         const acceptanceIdArg = String(args?.acceptanceId ?? '').trim();
         const milestoneIdArg = String(args?.milestoneId ?? '').trim();
         let zeroIndex = -1;
+        // ★★★ t184（F4）：milestoneId 是不是**已经**被用来「定位里程碑本身」了
+        //   （零验收里程碑那条路：只给 milestoneId ⇒ 整条判它）。
+        let milestoneIdResolved = false;
         // ★★★ t87：**canonical 定位**（施工总纲 §4.3.2）—— 按**验收条目（子）的 id**找。
         //   ★ 以前拿 acceptanceId 跟**父**（里程碑投影）的 id 比 —— 那个字段压根不存在
         //     （父的 id 在 0.4.0 投影里被丢掉了）⇒ 必然 miss；
@@ -8390,12 +8409,51 @@ downgradeApproved = null,
             }
         }
         let humanIndex = Number(args?.index);
+        // ★★★ t184（F4）：**只给 milestoneId 也是一条正路** ——
+        //   这条里程碑**底下没有验收条目**时（0.4.0 字符串验收的迁移件、
+        //   `add` 不挂验收的里程碑），「整条判它」就是它唯一的判法
+        //   （底下没有子条目可漏 ⇒ 不会把没做完的一起顶掉）。
+        //   ★ 底下**有**验收条目的里程碑仍然要 acceptanceId ——
+        //     只给 milestoneId 会把没做完的子条目一起顶掉（不许）。
+        if (zeroIndex < 0 && acceptanceIdArg === '' && milestoneIdArg !== '') {
+            const owners = contractMilestones(current);
+            const ownerIndex = owners.findIndex((one) => String(one?.id ?? '') === milestoneIdArg);
+            if (ownerIndex >= 0) {
+                const ownerEntries = Array.isArray(owners[ownerIndex]?.acceptance)
+                    ? owners[ownerIndex].acceptance
+                    : [];
+                if (ownerEntries.length === 0) {
+                    const givenIndex = Number(args?.index);
+                    if (Number.isFinite(givenIndex) && givenIndex >= 1 && givenIndex !== ownerIndex + 1) {
+                        return failure(
+                            goalId,
+                            `index「${givenIndex}」与 milestoneId「${milestoneIdArg}」指向的不是同一条里程碑`
+                            + '—— 请只留一个定位参数',
+                        );
+                    }
+                    zeroIndex = ownerIndex;
+                    humanIndex = ownerIndex + 1;
+                    // ★ 这个 milestoneId **已经用来定位里程碑本身了** ⇒ 它不能再被当成
+                    //   老参数 `milestone`（= 某条验收底下的那个子里程碑）再找一次。
+                    milestoneIdResolved = true;
+                }
+            }
+        }
         if (zeroIndex < 0) {
             if (!Number.isFinite(humanIndex) || humanIndex < 1 || humanIndex > acceptanceEntries.length) {
+                // ★★★ t184（F9）：**报错按新口径说** ——
+                //   以前这里写「这份契约有 N 条验收条件」，可 N 数的是**里程碑**（legacy 投影一条里程碑一项）
+                //   ⇒ 零验收契约会报「2 条验收条件」（实际 0 条验收条目 / 2 条里程碑），
+                //   与 R1 定的口径句（「验收条目各算 1 条；没有验收条目的里程碑整条算 1 条」）自相矛盾。
+                const totalAcceptanceEntries = contractMilestones(current).reduce(
+                    (sum, one) => sum + (Array.isArray(one?.acceptance) ? one.acceptance.length : 0),
+                    0,
+                );
                 return failure(
                     goalId,
                     `要么给 milestoneId + acceptanceId（canonical 定位），要么给里程碑序号 1~${acceptanceEntries.length}`
-                    + `（这份契约有 ${acceptanceEntries.length} 条验收条件）`,
+                    + '（这条里程碑底下没有验收条目时，只给 milestoneId 也行）'
+                    + `（这份契约有 ${acceptanceEntries.length} 条里程碑、验收条目 ${totalAcceptanceEntries} 条）`,
                 );
             }
             zeroIndex = Math.floor(humanIndex) - 1;
@@ -8409,7 +8467,14 @@ downgradeApproved = null,
         // ★★ t83：可选的 `milestone` —— 勾「这条验收下面的某一个里程碑」。
         //   **不给 = 勾整条验收**（行为与从前逐字节一致：载荷里连字段都不多建）。
         //   给了就按「序号（1 起）或里程碑 id」找那一个。
-        const milestoneArg = args?.milestone ?? (milestoneIdArg !== '' && canonicalChild === null ? milestoneIdArg : undefined);
+        //   ★★★ t184（F4）：milestoneId **已经定位到里程碑本身**时（零验收里程碑那条路），
+        //   它**不再**被当成老参数 `milestone` 去找「这条验收底下的子里程碑」
+        //   （否则会报「第 N 条验收下找不到里程碑「m2」」—— 那条路对零验收里程碑无效）。
+        const milestoneArg = args?.milestone ?? (
+            !milestoneIdResolved && milestoneIdArg !== '' && canonicalChild === null
+                ? milestoneIdArg
+                : undefined
+        );
         const wantsMilestone = milestoneArg !== undefined && milestoneArg !== null
             && String(milestoneArg).trim() !== '';
         let milestone = null;
@@ -9824,8 +9889,8 @@ downgradeApproved = null,
         }
         // ★★★ v5（0.5.0）/ P2-1：**未完结事项（note）硬闸** —— 有未结 note 就不许宣布完成。
         //   ★ 口径：note 是「目标和里程碑之外的小事」，**收尾前必须处理或豁免**。
-        //   ★ 三条出路（文案里逐条给）：① 真的做完了 → goal_note.settle status=done；
-        //     ② 决定不追了 → goal_note.settle status=dropped（必填理由）；③ 紧急出口 → 带 force:true
+        //   ★ 三条出路（文案里逐条给）：① 真的做完了 → goal_note(action:"settle") status=done；
+        //     ② 决定不追了 → goal_note(action:"settle") status=dropped（必填理由）；③ 紧急出口 → 带 force:true
         //     强行收尾（未结的会写进执行文档交给下一轮）。
         //   ★ **只挡 note**：旧欠账由上面那道闸管（口径各归各，不混）。
         // ★★★ t146（high）：**读不到待办就不许收尾**（fail-closed）。
@@ -10929,9 +10994,17 @@ downgradeApproved = null,
             //   收尾闸认它；但**展示与判据核对**要用下面这两个数）。
             doneRealCount,
             waivedCount: waivedLeafCount,
+            // ★★★ t184（F6）：**status 也要说清两个口径各自算什么** ——
+            //   同一份契约两个百分比不同（status 的 progress **含豁免**、list 的 percent **只算真做完**）
+            //   ⇒ 以前 status 一个 basis 字段都没有（list 有 doneBasis / percentBasis），
+            //     模型/user 只能自己猜那个百分比是怎么来的。
+            //   ⇒ 现在两边各带一对**同一套说法**的口径字段（文案也写清）。
+            doneBasis: 'done = 已勾上的条目数（被豁免但已勾上的也算勾上）',
+            percentBasis: 'percent = done ÷ total（**豁免计入分子**）；'
+                + 'list 那一路（goal_milestone（action:"list"））的 percent 只算真做完 ⇒ 同一契约两处百分比可能不同',
             message: `完成 ${doneCount}/${totalCount}（${progress}%）`
                 + (waivedLeafCount > 0
-                    ? `｜其中 ${waivedLeafCount} 条已豁免（不再要求做完；真做完 ${doneRealCount} 条）`
+                    ? `｜其中 ${waivedLeafCount} 条已豁免（不再要求做完；真做完 ${doneRealCount} 条；**这个百分比含豁免**）`
                     : '')
                 // ★★★ t183（R1）：**「验收 N 条」必须与 list 的分母是同一个数** ——
                 //   以前这里写的是 `items.length`（**里程碑数**），而 list 的分母是
@@ -11301,35 +11374,62 @@ downgradeApproved = null,
         //     · 没有验收条目的里程碑 ⇒ goal_milestone(action:"accept", index:N)（N = 里程碑序号，从 1 起）。
         //   ★ 单元的划分与 `scopedRemaining` **同一把尺**（两边的条数必须相等）。
         const pendingUnits = [];
+        // ★★★ t184（F1 / F4 / F7）：**下一步给的调用必须是「完整的、能直接跑的」** ——
+        //   ① **定位用 milestoneId**（稳定，不会随 amend 漂移；零验收里程碑只给 milestoneId 也认，
+        //      见 F4）；序号只在文案里说明它是「契约里第几条」，不许再当定位参数用。
+        //   ② **必填参数一起写出来**：`accept` 缺 `evidence` 会被当场拒（「里程碑完成必须带 evidence」）
+        //      ⇒ 说能照抄、其实照抄就撞墙（第十五轮真机复现）。这里把 evidence 槽位一起写出来。
+        //   ③ **免证据的条目不写 evidence**（声明时冻结了判据的那条：checks / judge=machine|human /
+        //      非迁移件的 rubric ⇒ 宿主按声明判，用不着模型再交证据；见 F5）。
+        const ownerById = new Map(owners.map((one) => [String(one?.id ?? ''), one]));
         for (const one of filtered) {
             const entries = Array.isArray(one?.acceptance) ? one.acceptance : [];
+            const owner = ownerById.get(String(one?.id ?? ''));
+            const ownerEntries = Array.isArray(owner?.acceptance) ? owner.acceptance : [];
             if (entries.length === 0) {
                 // 零验收条目的里程碑：整条算一个单元（账本没勾过 = 还剩一条）。
                 if (Number(one?.unfinishedCount) > 0) {
-                    const at = owners.findIndex((x) => String(x?.id ?? '') === String(one?.id ?? '')) + 1;
-                    pendingUnits.push({ kind: 'milestone', index: at, milestoneId: String(one?.id ?? '') });
+                    pendingUnits.push({
+                        kind: 'milestone',
+                        milestoneId: String(one?.id ?? ''),
+                        needsEvidence: true,
+                    });
                 }
                 continue;
             }
             for (const entry of entries) {
                 if (entry?.done === true) continue;
                 if (entry?.waived === true) continue;
+                const full = ownerEntries.find((x) => String(x?.id ?? '') === String(entry?.id ?? '')) ?? entry;
                 pendingUnits.push({
                     kind: 'entry',
                     milestoneId: String(one?.id ?? ''),
                     acceptanceId: String(entry?.id ?? ''),
+                    // ★ 冻结判据的条目**不用交证据**（isFrozenJudgmentEntry 与 accept 的判定同源）。
+                    needsEvidence: !isFrozenJudgmentEntry(full),
                 });
             }
         }
         const PENDING_HINT_LIMIT = 3;
-        const pendingHints = pendingUnits.slice(0, PENDING_HINT_LIMIT).map((one) => (one.kind === 'entry'
-            ? `goal_milestone(action:"accept", milestoneId:"${one.milestoneId}", acceptanceId:"${one.acceptanceId}")`
-            : `goal_milestone(action:"accept", index:${one.index})`));
+        // ★ evidence 槽位：明写「这是一条宿主能自己核对的断言」（模型照着填真证据）。
+        const EVIDENCE_SLOT = '<一条宿主能自己核对的断言>';
+        const pendingHints = pendingUnits.slice(0, PENDING_HINT_LIMIT).map((one) => {
+            const evidencePart = one.needsEvidence ? `, evidence:"${EVIDENCE_SLOT}"` : '';
+            return one.kind === 'entry'
+                ? `goal_milestone(action:"accept", milestoneId:"${one.milestoneId}", acceptanceId:"${one.acceptanceId}"${evidencePart})`
+                : `goal_milestone(action:"accept", milestoneId:"${one.milestoneId}"${evidencePart})`;
+        });
         const pendingMore = pendingUnits.length > pendingHints.length
             ? `；其余 ${pendingUnits.length - pendingHints.length} 条同形`
             : '';
+        // ★★★ t184（F7）：**序号口径不许偷换** ——
+        //   以前这里写「按序号判，序号从 1 起」，而过滤视图的文案是「这一档还有 N 条」⇒
+        //   模型会以为序号是**这一档里**的第几条（实测「这一档还有 1 条」却给 index:2）。
+        //   ⇒ 现在：定位一律用 milestoneId；若真要用序号，它是**契约里第 N 条里程碑**、不是这一档的第几条，
+        //     而且契约一改就会漂移 ⇒ 优先用 milestoneId。
         const pendingZeroNote = pendingUnits.some((one) => one.kind === 'milestone')
-            ? '（没有验收条目的里程碑按序号判，序号从 1 起）'
+            ? '（milestoneId 是稳定定位；里程碑序号 index:N 指的是**契约里第 N 条里程碑**、不是这一档的第几条，'
+                + '契约一改就会漂移 ⇒ 优先用 milestoneId）'
             : '';
         const nextStep = scopedRemaining > 0
             ? `下一步：${scoped ? '这一档' : ''}还有 ${scopedRemaining} 条验收条目没判 —— ${pendingHints.join('；')}${pendingMore}${pendingZeroNote}。`
@@ -11705,7 +11805,7 @@ downgradeApproved = null,
         //   以前豁免只写 accept(checked:false) + deviation ⇒ 契约里那条仍是 `waived:false`
         //   ⇒ 收尾闸走老形状投影、看不见「已豁免」⇒ `goal_lifecycle(action:"complete")`
         //   永远报「验收还没做完…那条还没完成」，与施工总纲 §4.2.3③
-        //   「全部做完 **或 goal_milestone.waive 显式豁免**」直接冲突。
+        //   「全部做完 **或 goal_milestone（action:"waive"）显式豁免**」直接冲突。
         //   豁免是「这条不再要求做完」的**契约事实** —— 账本留痕是证据，不是状态。
         //   ★ 一次 amend 同时干两件事（标 waived + 有方案时写 changelog）：同一个真相不许拆两条记录。
         const waiveTarget = acceptanceId === '' ? milestoneId : `${milestoneId}/${acceptanceId}`;
@@ -11992,9 +12092,9 @@ downgradeApproved = null,
             name: 'goal_milestone',
             description: '★ 里程碑与验收条目，四件事一个入口（用 action 选做哪一件）。'
                 + '① **add** —— 新增一条里程碑（= 新增一条验收承诺）：title 必填；**任何 add 都要用户批准**（带不带验收条目都一样）。'
-                + '② **accept** —— 判一条验收条目：milestoneId + acceptanceId；'
-                + '**这条验收条目声明了判据（checks / judge）时，宿主按声明时冻结的那一份判**（不用再交证据）；'
-                + '只有没声明判据的老条目才需要 evidence（一条宿主能自己核对的断言）。'
+                + '② **accept** —— 判一条验收条目：milestoneId + acceptanceId（这条里程碑底下没有验收条目时，只给 milestoneId）；'
+                + '**声明时冻结了判据的那条，宿主按声明的那一份判**（不用你交证据）——判据 = 有 checks、或 judge 是 machine/human、或 rubric 非空（老迁移件除外）；'
+                + '**judge=model 且没有 checks 的条目仍要交 evidence**（一条宿主能自己核对的断言）。'
                 + '③ **waive** —— 显式豁免一条验收条目（标准本身有问题就直说）：reason 必填（≥8 字）+ **要用户批准**。'
                 + '④ **list** —— 查里程碑与进度（每条里程碑下面挂它自己的验收条目与判据）。'
                 + '★ **要用户批准时**：先 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到回答后再来。'
@@ -12149,7 +12249,7 @@ export function createNoteService({
             return { ok: false, error: `这条未完结事项记不下来：${error?.message ?? error}` };
         }
         // ★★★ source 由**捕获通道**判定（总纲 §3.1 / §3.2）：
-        //   没指定 ⇒ 按通道来：模型显式调 goal_note.add ⇒ 'assumption'；
+        //   没指定 ⇒ 按通道来：模型显式调 goal_note(action:"add") ⇒ 'assumption'；
         //   规则层筛出来的 ⇒ 通道自己带 source（user-request / model-promise / temp-artifact）。
         //   ★ **不许默认成 user-request**（把模型自报的假设标成「用户要求」会查错来源）。
         const resolvedSource = normalized.source !== ''
@@ -12233,7 +12333,7 @@ export function createNoteService({
     const settle = async ({ sessionId, id, status, reason = '' } = {}) => {
         const noteId = typeof id === 'string' ? id.trim() : '';
         if (noteId === '') {
-            return { ok: false, error: 'goal_note.settle 缺 id：用 goal_note.list 查有哪些 note' };
+            return { ok: false, error: 'goal_note(action:"settle") 缺 id：用 goal_note(action:"list") 查有哪些 note' };
         }
         let settled;
         try {
@@ -12249,7 +12349,7 @@ export function createNoteService({
         }
         const target = all.find((one) => String(one?.id ?? '') === noteId);
         if (!target) {
-            return { ok: false, error: `没有 id 为 ${noteId} 的 note（用 goal_note.list 看有哪些）` };
+            return { ok: false, error: `没有 id 为 ${noteId} 的 note（用 goal_note(action:"list") 看有哪些）` };
         }
         // ★★ **旧欠账走欠账那条路销**（读侧兼容的关键）：
         //   0.4.0 的欠账在 note 里只是**投影** —— 它真正的状态由欠账的结算记录说了算。

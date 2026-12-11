@@ -486,7 +486,7 @@ test('§4.4 错误文案逐字对齐总纲（§6.5 的文档↔代码对齐守�
     const noId = await note.execute({ action: 'settle', status: 'done' }, exec);
     assert.equal(noId?.ok, false);
     assert.ok(
-        String(noId?.message ?? '').includes('goal_note.settle 缺 id：用 goal_note.list 查有哪些 note'),
+        String(noId?.message ?? '').includes('goal_note(action:"settle") 缺 id：用 goal_note(action:"list") 查有哪些 note'),
         `★ 逐字对齐总纲 §4.4.3：${String(noId?.message ?? '')}`,
     );
     // ③ id 不存在。

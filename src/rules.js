@@ -2660,7 +2660,7 @@ export function legacyAcceptanceOf(contract) {
  * ★ 为什么必须有它（t135 真机复现的真缺陷）：
  *   `goal_milestone(action:"waive")` 只往账本写了 `accept(checked:false)` + `deviation` 两条，
  *   **契约里的 canonical 条目仍是 `waived:false`** ⇒ 收尾闸走「老形状投影」，看不见「已豁免」
- *   ⇒ 目标永远关不掉（与施工总纲 §4.2.3③「或 goal_milestone.waive 显式豁免」直接冲突）。
+ *   ⇒ 目标永远关不掉（与施工总纲 §4.2.3③「或 goal_milestone（action:"waive"）显式豁免」直接冲突）。
  *   豁免是「这条不再要求做完」的**契约事实**，就该落在契约上 —— 账本留痕是证据，不是状态。
  *
  * ★ 目标口径（只动被点名的那一条，别的一条不碰）：
@@ -4436,7 +4436,7 @@ export function isHumanTurnMessages(messages) {
  */
 export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
     '★ **正文里写了「计划 / 开工顺序 / 下一步清单」，就必须同步把进度落到里程碑**',
-    '  （用 milestone 勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
+    '  （用 goal_milestone（action:"accept"）勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的）。',
     '  ★ 真的一条都落不了（计划还不确定 / 还没动手）：**在正文里写一句为什么不落** —— 不许默默跳过。',
 ].join('\n');
 
