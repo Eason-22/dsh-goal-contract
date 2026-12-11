@@ -546,6 +546,9 @@ import './verify-tests-script.test.mjs';
 //     不登记它当场变红，而且验收命令 `node --test test/` 根本跑不到这道守卫。
 import './no-test-only-switches.test.mjs';
 
+// ★★★ t225：证据清单脚本（scripts/evidence-0.5.0.mjs）的用例 —— 14 行读数 / 判据式退出 / 干净检出可跑。
+import './evidence-script.test.mjs';
+
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
 const OPTIONAL_CASES = [];

@@ -1,0 +1,20 @@
+# dsh-goal-contract 0.5.0 验收读数（脚本原文）
+# 生成命令：node scripts/evidence-0.5.0.mjs
+# 生成时间：2026-12-12T03:15:33+08:00
+[1.1] ✔ 验收结构：里程碑为父、验收条目为子（逐条 diff 为空） —— 迁移前 3 条 [里程碑甲/a1/甲-1 ｜ 里程碑甲/a2/甲-2 ｜ 里程碑乙/a1/乙-1] ⇒ 迁移后 3 条 [里程碑甲/a1/甲-1 ｜ 里程碑甲/a2/甲-2 ｜ 里程碑乙/a1/乙-1]｜逐条 diff：缺 [] 多 []（两边逐条相等）
+[1.2] ✔ 机器判据优先 + rubric 冻结 + 连续失败升级 —— checks 全过 ⇒ 免证据 ok=true（未评审 true）｜check 失败 ⇒ failedCheckId=c1｜无验收员 ⇒ unreviewed=true 且不阻断（ok=true）｜rubric 冻结：无批准改判据 ⇒ ok=false，契约里 rubric 仍是 ["原来的判据一"]（改它无效）｜连续失败：3 次 ok=[false,false,false]，第 2 次转人工（escalated=[false,true,false]），账面 reject×3 / pause×1
+[1.3] ✔ 命令重跑（文件变了才允许）+ 目录 allow 覆盖子文件 —— 命令重跑：同一命令 + 文件没变 ⇒ 指纹相同（按原样重交拦下 成立）；文件内容变了 ⇒ 指纹不同（**允许重跑** 成立）｜目录 allow：src 覆盖 src/deep/a/b.js=true、src/ 覆盖 src/a.js=true、scripts 覆盖 scripts/evidence-0.5.0.mjs=true、范围外拒绝=true；目录不存在（存在=false）仍覆盖子文件=true
+[2.1] ✔ 执行方案进契约（plan）+ amend 落库回执 + exec-doc 全文 —— declare ok=true，plan.workItems=2 条 ⇒ amend ok=true，读回 workItems=3 条（scope.in=["src/**"]）｜执行文档五节全文：背景与目标：目标：把插件升到 0.5.0 ｜ 讨论过的方案：- 定了：里程碑为父 ｜ 最终定案：方案 v2（状态：draft） ｜ 排除项与原因：- 不做：面板改版 ｜ 关键约束：- 允许：src/**
+[2.2] ✔ 改验收要批准 vs 只改措辞不要批准（两例分开） —— 改验收 + 无批准 ⇒ ok=false｜理由原文：「拒绝：这次改的是**范围 / 验收**，必须有**用户本人的批准**（本次没有写…」｜只改措辞 + 无批准 ⇒ ok=true，回执里无批准提示=true
+[2.3] ✔ exec-doc 由方案渲染 —— exec-doc 落盘 成立｜五节齐全 5/5（140 字）
+[3.1] ✔ 未完结事项只记一条 + cue —— 带 cue ⇒ add ok=true，list 回来 1 条，cue 关键词 2 个（文档、README）｜无 cue ⇒ add ok=false（被拒，理由里点名「必须带至少一个线索」：1 处）
+[3.2] ✔ 未完结事项可召回 —— 未结 note 数：goal_note(list) openCount=1｜goal_lifecycle(status) notesOpen=1（两路必须一致）
+[3.3] ✔ 收尾闸：有未结 note 不许完成 —— 记下 1 条未结 note（ok=true）后 complete ⇒ ok=false｜notesOpen=1｜闸话术「未完结事项」出现 1 处
+[4.1] ✔ 4 工具 13 动作 —— 注册名 goal_lifecycle(4) / goal_milestone(4) / goal_note(3) / goal_ask(2) ⇒ 共 4 个工具 / 13 个动作
+[4.2] ✔ 每回合 0 注入 —— 4 轮 class 计数 [0,0,0,0]（每回合注入注册点 0 处 / 扫了 36 个 src 文件）
+[4.3] ✔ 审计日志落盘 —— 诊断/审计流 7 个文件名｜落盘调用点 8 处
+[5.1] ✔ 旧工具名 0 残留 —— 模型可见面里 7 个旧工具名命中 0 处
+[5.2] ✔ 守卫读数（错误路径 + 裸 await） —— 错误路径未表态 0 处（扫 767 个 catch）｜handler 裸 await 新增 0 处 / 已护栏 51 处
+
+合计 14 条：14 通过 / 0 未通过
+EXIT=0

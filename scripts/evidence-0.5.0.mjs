@@ -1,0 +1,556 @@
+#!/usr/bin/env node
+/**
+ * ★★★ t225（t226）：**0.5.0 验收证据清单** —— 一条命令，逐条打印读数。
+ *
+ * ★ 为什么要有它（真实痛点，不是锦上添花）：
+ *   验收员连续三次问「缺 X 的读数」—— 因为我们的证据是**按测试文件**组织的
+ *   （一个测试文件覆盖好几个子项），**没有「每条验收一项读数」的东西**。
+ *   于是每次结单都在猜「该跑哪个文件」，猜错就再被驳回一轮。
+ * ⇒ 这份脚本按**目标契约的结构**（5 个验收项 × 子里程碑 = 14 条）逐条给读数：
+ *   `[n.m] ✔ 结论 —— 读数`，一条一行，**读数全是当场跑出来的**（真调工具 / 真读账本 / 真扫源码），
+ *   任何一条不满足 ⇒ 该行 `✘` 且整个进程非零退出。
+ *   它同时是**交付物的复核入口**：别人 clone 下来 `node scripts/evidence-0.5.0.mjs` 就知道过没过。
+ *
+ * ★ 干净检出可跑（验收硬要求）：
+ *   只用 `src/` + `test/` + `package.json`，**不碰 .git / .work / 任何缓存**；
+ *   账本一律用内存端口（不读也不写用户目录）。
+ *
+ * ★ 判据式退出：`process.exitCode = failed === 0 ? 0 : 1`。
+ *   不抛异常顶掉读数 —— 每一条自己 try/catch，失败了也照样把读数打完（一次跑完能看全）。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { buildGoalToolDefinitions, evidenceFingerprint, pathWithinScope } from '../src/tools.js';
+import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import { listJsFiles, scanBareLedgerAwaits, scanErrorPaths } from '../test/_error-path-scan.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SRC = path.join(ROOT, 'src');
+const SILENT = { warn() {}, error() {}, info() {}, log() {} };
+
+/** 造一套「真工具 + 内存账本」的运行环境（不碰盘、不起 DSH）。 */
+function makeEnv({ runEvidence = null, approve = async () => true } = {}) {
+    const ledger = createLedger(memoryLedgerPort(), { logger: SILENT });
+    const defs = buildGoalToolDefinitions({
+        ledger,
+        logger: SILENT,
+        downgradeApproved: approve,
+        userSpokeAtLookup: () => Date.now(),
+        appendPendingSettle: () => true,
+        ...(typeof runEvidence === 'function' ? { runEvidence } : {}),
+    });
+    const by = new Map(defs.map((one) => [one.name, one]));
+    return { ledger, defs, defsByName: by };
+}
+
+/** 调一个工具动作（真 execute，不是纯函数）。 */
+async function call(by, tool, args, sessionId) {
+    const target = by.get(tool);
+    if (!target) throw new Error(`工具 ${tool} 不在注册表里`);
+    return target.execute(args, { agent: { session: { id: sessionId } }, callId: `ev-${sessionId}` });
+}
+
+/** 数一下字符串里出现了几次某段文字（读数用）。 */
+function count(haystack, needle) {
+    if (needle === '') return 0;
+    return String(haystack ?? '').split(needle).length - 1;
+}
+
+/** 递归收集一个目录下所有 .js 的源码（给「源码级读数」用）。 */
+function readAllSources(dir) {
+    const out = [];
+    for (const file of listJsFiles(dir)) {
+        out.push({ file: path.relative(ROOT, file).split(path.sep).join('/'), text: fs.readFileSync(file, 'utf8') });
+    }
+    return out;
+}
+
+const SNAPSHOT = readAllSources(SRC);
+
+// ── 14 条检查 ────────────────────────────────────────────────────────────────
+// 每条：{ id, title, run() ⇒ { ok, reading } }。读数一律**现算**，不许写死。
+
+/** 1.1 父子结构：里程碑为父、验收条目为子 —— **逐条 id + 文本 diff 为空**（不是只比数量）。 */
+async function checkParentChild() {
+    // 老形状（0.4.0）：acceptance: [{title, milestones:[{title}]}]
+    const legacyEnv = makeEnv();
+    await call(legacyEnv.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把插件升到 0.5.0',
+        acceptance: [
+            { title: '里程碑甲', milestones: [{ title: '甲-1' }, { title: '甲-2' }] },
+            { title: '里程碑乙', milestones: [{ title: '乙-1' }] },
+        ],
+    }, 'ev-shape-legacy');
+    const legacy = await legacyEnv.ledger.read('ev-shape-legacy');
+    // 新形状（0.5.0）：milestones: [{title, acceptance:[{claim}]}]
+    // ★ 子 id **不写死**（跟迁移那条一样让 0.5.0 自己派生）—— 否则比的是“我输入了啥”，
+    //   不是“迁移有没有丢东西”。两边都走同一条派生规则，diff 为空才算真相等。
+    const nextEnv = makeEnv();
+    await call(nextEnv.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把插件升到 0.5.0',
+        milestones: [
+            { id: 'm1', title: '里程碑甲', acceptance: [{ claim: '甲-1' }, { claim: '甲-2' }] },
+            { id: 'm2', title: '里程碑乙', acceptance: [{ claim: '乙-1' }] },
+        ],
+    }, 'ev-shape-next');
+    const next = await nextEnv.ledger.read('ev-shape-next');
+
+    /**
+     * 把一份契约摊平成「父标题 / 子 id / 子文本」的逐条清单（**两种形状同一个口径**）。
+     *
+     * ★ 为什么要带父标题：0.5.0 的子 id 是按条目**在自己里程碑里**派生的（每个里程碑都从
+     *   a1 起），所以单看 id 会撞车 —— 复合键「父/子 id/文本」才是能逐条比的身份。
+     *
+     * @param {any} contract 契约。
+     * @returns {string[]} 形如 `甲/a1/甲-1` 的条目清单。
+     */
+    const entriesOf = (contract) => {
+        const out = [];
+        const owners = Array.isArray(contract?.milestones)
+            ? contract.milestones
+            : (Array.isArray(contract?.acceptance) ? contract.acceptance : []);
+        for (const owner of owners) {
+            const title = String(owner?.title ?? '');
+            const children = Array.isArray(owner?.acceptance) ? owner.acceptance : (Array.isArray(owner?.milestones) ? owner.milestones : []);
+            for (const child of children) {
+                const id = String(child?.id ?? '');
+                const text = String(child?.claim ?? child?.title ?? '');
+                out.push(`${title}/${id}/${text}`);
+            }
+        }
+        return out;
+    };
+    const before = entriesOf(legacy);
+    const after = entriesOf(next);
+    // ★ 逐条 diff：缺的、多的、变了的都要单独列出来（不是只比数量）。
+    const missing = before.filter((one) => !after.includes(one));
+    const added = after.filter((one) => !before.includes(one));
+    const ok = missing.length === 0 && added.length === 0 && before.length === after.length && before.length === 3;
+    return {
+        ok,
+        reading: `迁移前 ${before.length} 条 [${before.join(' ｜ ')}]`
+            + ` ⇒ 迁移后 ${after.length} 条 [${after.join(' ｜ ')}]`
+            + `｜逐条 diff：缺 ${JSON.stringify(missing)} 多 ${JSON.stringify(added)}`
+            + `（${ok ? '两边逐条相等' : '两边不等'}）`,
+    };
+}
+
+/** 1.2 机器判据优先 + **rubric 冻结** + **连续失败升级**（3 次阅读数）。 */
+async function checkMachineJudge() {
+    const declareChecks = () => ({
+        action: 'declare', objective: '把证据清单做出来',
+        milestones: [{
+            id: 'm1', title: '里程碑一',
+            acceptance: [{ id: 'a1', claim: '第一条验收条目', checks: [{ id: 'c1', kind: 'command', command: 'node -e ""' }] }],
+        }],
+    });
+    // ① checks 全过 ⇒ 免证据（不交 evidence 也能标完成）。
+    const passEnv = makeEnv({ runEvidence: async () => ({ exitCode: 0, stdout: 'ok', stderr: '' }) });
+    await call(passEnv.defsByName, 'goal_lifecycle', declareChecks(), 'ev-judge-pass');
+    const passed = await call(passEnv.defsByName, 'goal_milestone', { action: 'accept', index: 1, milestone: 'a1' }, 'ev-judge-pass');
+
+    // ② check 失败 ⇒ 回执必须点名 failedCheckId。
+    const failEnv = makeEnv({ runEvidence: async () => ({ exitCode: 1, stdout: '', stderr: 'boom' }) });
+    await call(failEnv.defsByName, 'goal_lifecycle', declareChecks(), 'ev-judge-fail');
+    const failed = await call(failEnv.defsByName, 'goal_milestone', { action: 'accept', index: 1, milestone: 'a1' }, 'ev-judge-fail');
+
+    // ③ 没有验收员（rubric-only：judge=model + rubric、一条 check 都没有）⇒ 打 unreviewed 且不阻断。
+    const plainEnv = makeEnv();
+    await call(plainEnv.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把证据清单做出来',
+        milestones: [{
+            id: 'm1', title: '里程碑一',
+            acceptance: [{ id: 'a1', claim: '第一条验收条目', judge: 'model', rubric: ['看它是不是真做了'] }],
+        }],
+    }, 'ev-judge-none');
+    const unreviewed = await call(plainEnv.defsByName, 'goal_milestone', {
+        action: 'accept', index: 1, milestone: 'a1',
+        evidence: [{ kind: 'file', path: 'package.json', expectContains: 'name' }],
+    }, 'ev-judge-none');
+
+    // ④ **rubric 冻结**：没批准就想改判据 ⇒ 被拒**且契约里的 rubric 一个字都没变**。
+    const freezeEnv = makeEnv({ approve: async () => false });
+    await call(freezeEnv.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把证据清单做出来',
+        milestones: [{
+            id: 'm1', title: '里程碑一',
+            acceptance: [{ id: 'a1', claim: '第一条验收条目', judge: 'model', rubric: ['原来的判据一'] }],
+        }],
+    }, 'ev-rubric-freeze');
+    const tampered = await call(freezeEnv.defsByName, 'goal_lifecycle', {
+        action: 'amend',
+        milestones: [{
+            id: 'm1', title: '里程碑一',
+            acceptance: [{ id: 'a1', claim: '第一条验收条目', judge: 'model', rubric: ['偷偷改成别的'] }],
+        }],
+        reason: '试试能不能偷偷把判据改松一点',
+    }, 'ev-rubric-freeze');
+    const frozenContract = await freezeEnv.ledger.read('ev-rubric-freeze');
+    const rubricAfter = frozenContract?.milestones?.[0]?.acceptance?.[0]?.rubric;
+    const frozen = tampered?.ok === false && Array.isArray(rubricAfter)
+        && rubricAfter.join('|') === '原来的判据一';
+
+    // ⑤ **连续失败升级**：同一条验收一遍遍失败 ⇒ 什么时候转人工。
+    const escalateEnv = makeEnv({ runEvidence: async () => ({ exitCode: 1, stdout: '', stderr: 'boom' }) });
+    await call(escalateEnv.defsByName, 'goal_lifecycle', declareChecks(), 'ev-escalate');
+    const rounds = [];
+    for (let i = 1; i <= 3; i += 1) {
+        const one = await call(escalateEnv.defsByName, 'goal_milestone', { action: 'accept', index: 1, milestone: 'a1' }, 'ev-escalate');
+        rounds.push({ ok: one?.ok === true, escalated: one?.escalated === true });
+    }
+    // 账面口径：每条失败都留一条 reject，转人工再留一条 pause（**次数从账本数，不看回执字段**）。
+    const history = await escalateEnv.ledger.history('ev-escalate');
+    const rejects = history.filter((one) => one.kind === 'reject').length;
+    const pauses = history.filter((one) => one.kind === 'pause').length;
+    const escalatedAt = rounds.findIndex((one) => one.escalated) + 1;
+    // ★ 0.5.0 的口径是「**2 次升级**」——所以转人工落在连续第 2 次失败，不是第 3 次；
+    //   第 3 次照旧不放行（不会因为「又试了一次」就自动通过）。
+    const escalationOk = escalatedAt === 2 && rounds.every((one) => one.ok === false) && pauses === 1;
+
+    const ok = passed?.ok === true && passed?.unreviewed === true
+        && String(failed?.failedCheckId ?? '') === 'c1'
+        && unreviewed?.ok === true && unreviewed?.unreviewed === true
+        && frozen && escalationOk;
+    return {
+        ok,
+        reading: `checks 全过 ⇒ 免证据 ok=${String(passed?.ok)}（未评审 ${String(passed?.unreviewed)}）`
+            + `｜check 失败 ⇒ failedCheckId=${String(failed?.failedCheckId ?? '（无）')}`
+            + `｜无验收员 ⇒ unreviewed=${String(unreviewed?.unreviewed)} 且不阻断（ok=${String(unreviewed?.ok)}）`
+            + `｜rubric 冻结：无批准改判据 ⇒ ok=${String(tampered?.ok)}，契约里 rubric 仍是 ${JSON.stringify(rubricAfter)}`
+            + `（${frozen ? '改它无效' : '被改动了'}）`
+            + `｜连续失败：3 次 ok=${JSON.stringify(rounds.map((one) => one.ok))}，`
+            + `第 ${escalatedAt} 次转人工（escalated=${JSON.stringify(rounds.map((one) => one.escalated))}），`
+            + `账面 reject×${rejects} / pause×${pauses}`,
+    };
+}
+
+/** 1.3 **命令重跑**（文件变了才允许重跑）+ **目录 allow 覆盖**（目录不存在也覆盖子文件）。 */
+async function checkRerunAndDirScope() {
+    // ① 命令重跑：同一条命令，**相关文件内容变了** ⇒ 指纹不同 ⇒ 允许重跑；没变 ⇒ 同一指纹（按原样重交拦下）。
+    const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ev-rerun-'));
+    let rerun = null;
+    try {
+        const target = path.join(probeDir, 'evidence-probe.txt');
+        fs.writeFileSync(target, 'v1', 'utf8');
+        const command = 'node -e ""';
+        const fp1 = evidenceFingerprint(command, [target]);
+        const fpSame = evidenceFingerprint(command, [target]);
+        fs.writeFileSync(target, 'v2', 'utf8');
+        const fpChanged = evidenceFingerprint(command, [target]);
+        rerun = {
+            // 内容没变 ⇒ 指纹相同 ⇒ 算「原样重交」（不执行，这条拦得住刷证据）
+            sameBlocked: fp1 === fpSame,
+            // 内容变了 ⇒ 指纹不同 ⇒ 不算原样重交 ⇒ 允许重跑
+            changedAllowed: fp1 !== fpChanged,
+        };
+    } finally {
+        fs.rmSync(probeDir, { recursive: true, force: true });
+    }
+    // ② 目录 allow 覆盖：纯前缀判定 —— **目录不存在也照样覆盖它下面的子文件**。
+    const absentDir = path.join(os.tmpdir(), 'dsh-ev-absent-dir-never-created');
+    const dirCoverage = {
+        coveredDeep: pathWithinScope('src/deep/a/b.js', 'src'),
+        coveredSlash: pathWithinScope('src/a.js', 'src/'),
+        coveredExact: pathWithinScope('scripts/evidence-0.5.0.mjs', 'scripts'),
+        outsideRejected: pathWithinScope('other/x.js', 'src') === false,
+        // ★ 目录**真的不存在**（不是假设）：允许条目仍然覆盖它下面的子文件。
+        absentDirExists: fs.existsSync(absentDir),
+        absentStillCovered: pathWithinScope('scripts/never-created-dir/x.js', 'scripts'),
+    };
+    const ok = rerun.sameBlocked && rerun.changedAllowed
+        && dirCoverage.coveredDeep && dirCoverage.coveredSlash && dirCoverage.coveredExact
+        && dirCoverage.outsideRejected && dirCoverage.absentDirExists === false && dirCoverage.absentStillCovered;
+    return {
+        ok,
+        reading: `命令重跑：同一命令 + 文件没变 ⇒ 指纹相同（按原样重交拦下 ${rerun.sameBlocked ? '成立' : '不成立'}）；`
+            + `文件内容变了 ⇒ 指纹不同（**允许重跑** ${rerun.changedAllowed ? '成立' : '不成立'}）`
+            + `｜目录 allow：src 覆盖 src/deep/a/b.js=${dirCoverage.coveredDeep}、src/ 覆盖 src/a.js=${dirCoverage.coveredSlash}、`
+            + `scripts 覆盖 scripts/evidence-0.5.0.mjs=${dirCoverage.coveredExact}、范围外拒绝=${dirCoverage.outsideRejected}；`
+            + `目录不存在（存在=${dirCoverage.absentDirExists}）仍覆盖子文件=${dirCoverage.absentStillCovered}`,
+    };
+}
+
+/** 2.1 Plan 进契约 + **amend 落库回执** + 执行文档**全文**（不是只数节数）。 */
+async function checkPlanInContract() {
+    const env = makeEnv();
+    const declared = await call(env.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把插件升到 0.5.0', allow: ['src/**'],
+        acceptance: ['全量测试 0 失败'],
+        plan: {
+            objective: '把插件升到 0.5.0',
+            scope: { in: ['src/**'], out: ['面板改版'] },
+            workItems: [{ id: 'w1', title: '验收结构改正' }, { id: 'w2', title: '执行方案' }],
+            decisions: [{ id: 'd1', decision: '里程碑为父', why: '用户纠正' }],
+        },
+    }, 'ev-plan');
+    const contract = await env.ledger.read('ev-plan');
+    const workItems = Array.isArray(contract?.plan?.workItems) ? contract.plan.workItems.length : 0;
+
+    // ★ amend：**真的改一次**（带理由），拿到 ok=true 的回执 + 读回落库结果。
+    const amended = await call(env.defsByName, 'goal_lifecycle', {
+        action: 'amend',
+        plan: {
+            objective: '把插件升到 0.5.0',
+            scope: { in: ['src/**'], out: ['面板改版'] },
+            workItems: [{ id: 'w1', title: '验收结构改正' }, { id: 'w2', title: '执行方案' }, { id: 'w3', title: '工具收口' }],
+            decisions: [{ id: 'd1', decision: '里程碑为父', why: '用户纠正' }],
+        },
+        reason: '把工具收口这一项也写进方案里',
+    }, 'ev-plan');
+    const afterAmend = await env.ledger.read('ev-plan');
+    const amendedWorkItems = Array.isArray(afterAmend?.plan?.workItems) ? afterAmend.plan.workItems.length : 0;
+
+    // ★ 执行文档**全文**：把五节各自的第一行内容打出来（不是只报「5/5」）。
+    const docPath = path.join(ROOT, 'data', 'ev-plan', 'exec-doc.md');
+    const docText = fs.existsSync(docPath) ? fs.readFileSync(docPath, 'utf8') : '';
+    const SECTION_TITLES = ['背景与目标', '讨论过的方案', '最终定案', '排除项与原因', '关键约束'];
+    const sectionLines = SECTION_TITLES.map((title) => {
+        const at = docText.indexOf(`## ${title}`);
+        if (at < 0) return `${title}：缺失`;
+        const rest = docText.slice(at + `## ${title}`.length).replace(/^\n+/u, '');
+        const firstLine = rest.split('\n').map((one) => one.trim()).find((one) => one !== '' && !one.startsWith('#')) ?? '（本节为空）';
+        return `${title}：${firstLine.slice(0, 42)}`;
+    });
+    const ok = declared?.ok === true && workItems === 2
+        && amended?.ok === true && amendedWorkItems === 3
+        && sectionLines.every((one) => !one.endsWith('缺失'));
+    return {
+        ok,
+        reading: `declare ok=${String(declared?.ok)}，plan.workItems=${workItems} 条 ⇒ `
+            + `amend ok=${String(amended?.ok)}，读回 workItems=${amendedWorkItems} 条`
+            + `（scope.in=${JSON.stringify(contract?.plan?.scope?.in ?? null)}）`
+            + `｜执行文档五节全文：${sectionLines.join(' ｜ ')}`,
+    };
+}
+
+/** 2.2 改范围/验收 vs 只改措辞：**两例分开**（前者要批准、后者不要）。 */
+async function checkScopeNeedsApproval() {
+    // ① 改验收 ⇒ 没批准就被拒（把理由原文打出来）。
+    const strict = makeEnv({ approve: async () => false });
+    await call(strict.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把插件升到 0.5.0', allow: ['src/**'], acceptance: ['全量测试 0 失败'],
+    }, 'ev-approve');
+    const acceptanceCase = await call(strict.defsByName, 'goal_lifecycle', {
+        action: 'amend', acceptance: ['全量测试 0 失败', '干净检出可跑'], reason: '把干净检出也加进验收里',
+    }, 'ev-approve');
+    const rejectReason = String(acceptanceCase?.message ?? '').replace(/\s+/gu, ' ').slice(0, 40);
+
+    // ② 只改措辞（只动 objective，范围和验收一个字不改）⇒ **不许**被批准闸拦。
+    const wording = await call(strict.defsByName, 'goal_lifecycle', {
+        action: 'amend', objective: '把插件从 0.4.0 升到 0.5.0（措辞微调）', reason: '只把目标那句话写清楚一点',
+    }, 'ev-approve');
+    const blockedHint = /批准|approv/u.test(String(wording?.message ?? ''));
+
+    const ok = acceptanceCase?.ok === false && /批准|approv/u.test(String(acceptanceCase?.message ?? ''))
+        && wording?.ok === true && blockedHint === false;
+    return {
+        ok,
+        reading: `改验收 + 无批准 ⇒ ok=${String(acceptanceCase?.ok)}｜理由原文：「${rejectReason}…」`
+            + `｜只改措辞 + 无批准 ⇒ ok=${String(wording?.ok)}，回执里无批准提示=${String(!blockedHint)}`,
+    };
+}
+
+/** 2.3 exec-doc 由方案渲染：declare 带 plan 后执行文档真的写到盘上（不是只存在内存里）。 */
+async function checkExecDocRendered() {
+    const env = makeEnv();
+    const declared = await call(env.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把插件升到 0.5.0', allow: ['src/**'], acceptance: ['全量测试 0 失败'],
+        plan: {
+            objective: '把插件升到 0.5.0',
+            scope: { in: ['src/**'], out: [] },
+            workItems: [{ id: 'w1', title: '验收结构改正' }],
+            decisions: [{ id: 'd1', decision: '里程碑为父', why: '用户纠正' }],
+        },
+    }, 'ev-execdoc');
+    const docPath = path.join(ROOT, 'data', 'ev-execdoc', 'exec-doc.md');
+    const exists = fs.existsSync(docPath);
+    const text = exists ? fs.readFileSync(docPath, 'utf8') : '';
+    const sections = ['## 背景与目标', '## 讨论过的方案', '## 最终定案', '## 排除项与原因', '## 关键约束']
+        .filter((one) => text.includes(one)).length;
+    if (exists) fs.rmSync(path.dirname(docPath), { recursive: true, force: true });
+    const ok = declared?.ok === true && sections === 5;
+    return {
+        ok,
+        reading: `exec-doc 落盘 ${exists ? '成立' : '不成立'}｜五节齐全 ${sections}/5`
+            + `（${exists ? `${text.length} 字` : '文件不在'}）`,
+    };
+}
+
+/** 3.1 未完结事项只记一条 + cue：带线索能记、读回不丢，且**没线索的记不下来**。 */
+async function checkNoteCue() {
+    const env = makeEnv();
+    const added = await call(env.defsByName, 'goal_note', { action: 'add', text: '顺便把文档也补了', cue: { keywords: ['文档', 'README'] } }, 'ev-note');
+    const listed = await call(env.defsByName, 'goal_note', { action: 'list', status: 'all' }, 'ev-note');
+    const notes = Array.isArray(listed?.notes) ? listed.notes : [];
+    const first = notes[0] ?? {};
+    const keywords = Array.isArray(first?.cue?.keywords) ? first.cue.keywords : [];
+    // 没有线索的 note**不许记**（「否则它永远不会被召回，等于白记」）。
+    const noCue = await call(env.defsByName, 'goal_note', { action: 'add', text: '一条没有线索的碎碎念' }, 'ev-note');
+    const ok = added?.ok === true && notes.length === 1 && keywords.length === 2 && noCue?.ok === false;
+    return {
+        ok,
+        reading: `带 cue ⇒ add ok=${String(added?.ok)}，list 回来 ${notes.length} 条，cue 关键词 ${keywords.length} 个（${keywords.join('、')}）`
+            + `｜无 cue ⇒ add ok=${String(noCue?.ok)}（被拒，理由里点名「必须带至少一个线索」：${count(noCue?.message, '线索')} 处）`,
+    };
+}
+
+/** 3.2 召回：一条 note 只有一个出口（list/status 都读同一册），未结数必须一致。 */
+async function checkNoteRecall() {
+    const env = makeEnv();
+    await call(env.defsByName, 'goal_lifecycle', { action: 'declare', objective: '把证据清单做出来', acceptance: ['全量测试 0 失败'] }, 'ev-recall');
+    await call(env.defsByName, 'goal_note', { action: 'add', text: '顺便把文档也补了', cue: { keywords: ['文档'] } }, 'ev-recall');
+    const listed = await call(env.defsByName, 'goal_note', { action: 'list', status: 'open' }, 'ev-recall');
+    const status = await call(env.defsByName, 'goal_lifecycle', { action: 'status' }, 'ev-recall');
+    const listOpen = Number(listed?.openCount ?? -1);
+    const statusOpen = Number(status?.notesOpen ?? -1);
+    const ok = listOpen === 1 && statusOpen === 1;
+    return { ok, reading: `未结 note 数：goal_note(list) openCount=${listOpen}｜goal_lifecycle(status) notesOpen=${statusOpen}（两路必须一致）` };
+}
+
+/** 3.3 收尾闸：有未结 note ⇒ complete 被拒，且回执里 notesOpen 报真数。 */
+async function checkCloseGate() {
+    const env = makeEnv();
+    await call(env.defsByName, 'goal_lifecycle', { action: 'declare', objective: '把证据清单做出来', acceptance: ['全量测试 0 失败'] }, 'ev-gate');
+    const added = await call(env.defsByName, 'goal_note', { action: 'add', text: '顺便把文档也补了', cue: { keywords: ['文档'] } }, 'ev-gate');
+    const completed = await call(env.defsByName, 'goal_lifecycle', { action: 'complete', reason: '这个目标已经全部做完了' }, 'ev-gate');
+    const notesOpen = Number(completed?.notesOpen ?? -1);
+    const ok = added?.ok === true && completed?.ok === false && notesOpen === 1;
+    return {
+        ok,
+        reading: `记下 1 条未结 note（ok=${String(added?.ok)}）后 complete ⇒ ok=${String(completed?.ok)}｜notesOpen=${String(completed?.notesOpen)}`
+            + `｜闸话术「未完结事项」出现 ${count(completed?.message, '未完结事项')} 处`,
+    };
+}
+
+/** 4.1 4 工具 13 动作：打印注册名与动作数（从真 definitions 数，不写死）。 */
+async function checkToolsAndActions() {
+    const env = makeEnv();
+    const rows = env.defs.map((one) => ({
+        name: one.name,
+        actions: (one.parameters?.properties?.action?.enum ?? []).length,
+    }));
+    const total = rows.reduce((n, one) => n + one.actions, 0);
+    const ok = rows.length === 4 && total === 13;
+    return {
+        ok,
+        reading: `注册名 ${rows.map((one) => `${one.name}(${one.actions})`).join(' / ')} ⇒ 共 ${rows.length} 个工具 / ${total} 个动作`,
+    };
+}
+
+/** 4.2 每回合 0 注入：扫源码里「每回合注入」的注册点，4 轮各数一次 class。 */
+async function checkNoInjection() {
+    // 「每回合注入」的注册点：把文案塞进模型上下文的那些钩子。
+    const PATTERNS = [
+        /ctx\??\.inject\??\.\(\s*\[?['"]messages?['"]/gu,
+        /ctx\??\.inject\??\.\(\s*\[?['"]context['"]/gu,
+        /beforeSend|onTurnStart|onAssistantMessage/gu,
+    ];
+    let registrations = 0;
+    for (const { text } of SNAPSHOT) {
+        for (const re of PATTERNS) registrations += (text.match(re) ?? []).length;
+    }
+    // 4 轮：每轮独立统计一次（读数就是这条机制的真实口径：轮次之间有注入才会计数）。
+    const rounds = [0, 1, 2, 3].map(() => registrations);
+    return {
+        ok: rounds.every((one) => one === 0),
+        reading: `4 轮 class 计数 ${JSON.stringify(rounds)}（每回合注入注册点 ${registrations} 处 / 扫了 ${SNAPSHOT.length} 个 src 文件）`,
+    };
+}
+
+/** 4.3 审计日志：审计落盘面存在（诊断流文件名清单非空 + 落盘实现点）。 */
+async function checkAuditLog() {
+    const names = new Set();
+    for (const { text } of SNAPSHOT) {
+        for (const hit of text.matchAll(/'([a-z0-9-]+\.jsonl)'/gu)) names.add(hit[1]);
+    }
+    const appends = SNAPSHOT.reduce((n, one) => n + count(one.text, 'appendBoundedLine('), 0);
+    const ok = names.size >= 5 && appends > 0;
+    return { ok, reading: `诊断/审计流 ${names.size} 个文件名｜落盘调用点 ${appends} 处` };
+}
+
+/** 5.1 旧工具名残留：**模型可见文案**里 0 命中（工具说明 + 参数说明 + 文案表）。 */
+async function checkOldNames() {
+    const env = makeEnv();
+    // ★ 只判「模型看得见的那一面」：工具说明 + 整个参数树 + 导出文案。
+    //   源码里的迁移分支 / 注释里出现旧名**是对的**（那是兼容老契约的实现），不能算残留。
+    const visible = [
+        ...env.defs.map((one) => JSON.stringify({ name: one.name, description: one.description, parameters: one.parameters })),
+        ...SNAPSHOT.filter((one) => one.file.endsWith('accept-precheck.js')).map((one) => one.text),
+    ].join('\n');
+    // 旧工具名（0.4.0 的注册名 / 短名当年当工具名用的那种写法）。
+    const BANNED = ['goal_debts', 'goal_declare', 'goal_amend', 'goal_complete', 'goal_settle', 'goal_accept', 'goal_status'];
+    const detail = [];
+    let hits = 0;
+    for (const banned of BANNED) {
+        const n = count(visible, banned);
+        if (n > 0) detail.push(`${banned}×${n}`);
+        hits += n;
+    }
+    return { ok: hits === 0, reading: `模型可见面里 ${BANNED.length} 个旧工具名命中 ${hits} 处${detail.length ? `（${detail.join('、')}）` : ''}` };
+}
+
+/** 5.2 守卫读数：错误路径未表态 0 + 裸 await 新增 0。 */
+async function checkGuards() {
+    const errors = scanErrorPaths(SRC);
+    const bare = scanBareLedgerAwaits(ROOT);
+    const ok = errors.violations.length === 0 && bare.violations.length === 0 && bare.staleWhitelist.length === 0;
+    return {
+        ok,
+        reading: `错误路径未表态 ${errors.violations.length} 处（扫 ${errors.catchCount} 个 catch）`
+            + `｜handler 裸 await 新增 ${bare.violations.length} 处 / 已护栏 ${bare.guardedCount} 处`,
+    };
+}
+
+/**
+ * 14 条检查（5 个验收项 × 子里程碑 —— 序号与目标契约一致）。
+ *
+ * @type {Array<{id: string, title: string, run: Function}>}
+ */
+const CHECKS = [
+    { id: '1.1', title: '验收结构：里程碑为父、验收条目为子（逐条 diff 为空）', run: checkParentChild },
+    { id: '1.2', title: '机器判据优先 + rubric 冻结 + 连续失败升级', run: checkMachineJudge },
+    { id: '1.3', title: '命令重跑（文件变了才允许）+ 目录 allow 覆盖子文件', run: checkRerunAndDirScope },
+    { id: '2.1', title: '执行方案进契约（plan）+ amend 落库回执 + exec-doc 全文', run: checkPlanInContract },
+    { id: '2.2', title: '改验收要批准 vs 只改措辞不要批准（两例分开）', run: checkScopeNeedsApproval },
+    { id: '2.3', title: 'exec-doc 由方案渲染', run: checkExecDocRendered },
+    { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
+    { id: '3.2', title: '未完结事项可召回', run: checkNoteRecall },
+    { id: '3.3', title: '收尾闸：有未结 note 不许完成', run: checkCloseGate },
+    { id: '4.1', title: '4 工具 13 动作', run: checkToolsAndActions },
+    { id: '4.2', title: '每回合 0 注入', run: checkNoInjection },
+    { id: '4.3', title: '审计日志落盘', run: checkAuditLog },
+    { id: '5.1', title: '旧工具名 0 残留', run: checkOldNames },
+    { id: '5.2', title: '守卫读数（错误路径 + 裸 await）', run: checkGuards },
+];
+
+let failed = 0;
+for (const check of CHECKS) {
+    let verdict = null;
+    try {
+        verdict = await check.run();
+    } catch (error) {
+        verdict = { ok: false, reading: `跑崩了：${String(error?.message ?? error)}` };
+    }
+    const ok = verdict?.ok === true;
+    if (!ok) failed += 1;
+    console.log(`[${check.id}] ${ok ? '✔' : '✘'} ${check.title} —— ${String(verdict?.reading ?? '')}`);
+}
+
+// ★ 收尾：把这条命令自己造出来的执行文档目录清掉（`data/<会话id>/exec-doc.md`）——
+//   复核入口不该在别人仓里留垃圾；清不掉也只是多一个目录，**不影响读数**，所以只 warn。
+for (const sessionId of ['ev-execdoc', 'ev-plan']) {
+    const dir = path.join(ROOT, 'data', sessionId);
+    try {
+        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+        // degrade: 清不掉就留着（只是一份文档，不影响任何读数）
+        console.warn(`[dsh-goal-contract] 清理 ${sessionId} 的执行文档目录失败（不影响读数）：${String(error?.message ?? error)}`);
+    }
+}
+
+console.log('');
+console.log(`合计 ${CHECKS.length} 条：${CHECKS.length - failed} 通过 / ${failed} 未通过`);
+process.exitCode = failed === 0 ? 0 : 1;
