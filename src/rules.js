@@ -1206,7 +1206,7 @@ export function evaluateNoContract({ action, canDeclare = true } = {}) {
         return {
             verdict: VERDICT_OK,
             rule: RULE_NO_CONTRACT_DEGRADED,
-            detail: '这个调用方拿不到 goal（工具白名单剥掉了本插件的工具）—— '
+            detail: '这个调用方拿不到 goal_lifecycle（工具白名单剥掉了本插件的工具）—— '
                 + '硬闸降级放行，否则会把人锁死；要声明契约请在能拿到本插件工具的会话里做。',
         };
     }
@@ -1348,9 +1348,9 @@ export function ackGateNextStep() {
     //   直接原因。现在只给一条真实签名；并且删掉了「仅提示、不拦截 / 照常执行」那种与实际行为
     //   矛盾的措辞（拒绝就是拒绝）。
     return [
-        '先对账，再动手。照抄这一句就够（唯一必填参数是 reason）：',
-        '  goal({ action: "declare", objective: "这次要交付什么" })',
-        '对完账之后，同一轮里不会再被拦。要改目标就改用 goal({ action: "amend", reason: "...", ... })——两者选一个，不要都调。',
+        '先对账，再动手。照抄这一句就够（declare 必填 objective，其余键都不给）：',
+        '  goal_lifecycle({ action: "declare", objective: "这次要交付什么" })',
+        '对完账之后，同一轮里不会再被拦。要改目标就改用 goal_lifecycle({ action: "amend", reason: "...", ... })——两者选一个，不要都调。',
     ].join('\n');
 }
 
@@ -3863,11 +3863,14 @@ export function nativeGoalSetsComplete(args) {
  *   （闸一拆规矩就没人读了，文案要**教**模型怎么做，不是吓它）。
  */
 export const NATIVE_GOAL_COMPLETE_DENY_TEXT = '目标是否完成由用户判断，模型不能自己宣布收尾。'
-    + '还有活没干完：先用 milestone(action="add") 把没做完的事加进目标，再继续做 —— '
+    + '还有活没干完：先用 goal_milestone(action="add") 把没做完的事加进目标，再继续做 —— '
     + '你脑子里那些『还没做的几件事』要先落进目标或 goal_note（action:"add"），不能只写在汇报正文里 —— 系统看不见正文。'
     + '里程碑都做完了：在汇报里直接问用户「还有没有什么要补充的？还有没有什么问题？」，'
     + '拿到「没有 / 通过 / 可以」这类肯定答复才算完成。'
-    + '已经拿到肯定答复：让用户在面板上点完成，或用 goal_lifecycle（action:"complete"）写清 reason，不要用原生 update_goal。'
+    // ★★★ t181：这里原来写的是「让用户在面板上点完成」—— **面板没有那个按钮**（0.5.0 面板 28 个按钮里
+    //   批准类 0 个），接口里也没有「完成」这个操作 ⇒ 那句话把模型领到一条死路上。
+    //   改成**真实可行的路径**：拿到用户肯定答复后，直接调本插件的收尾工具，把用户那句原话写进 reason。
+    + '已经拿到肯定答复：直接用 goal_lifecycle（action:"complete"）写清 reason（把用户那句肯定答复的原话写进去），不要用原生 update_goal。'
     + '标成完成后横幅会消失、自动续跑会停，没做完的事就没人推进了。';
 
 /**
@@ -4475,7 +4478,7 @@ export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
  * ★★ **注入位置（接线在 src/index.js —— 本单写区只有 rules.js，只出文案 + 单一真相）**：
  *   ★★ v5（0.5.0）/ P3-3：这一段「每用户回合必念」的注入**已删**（§5.1 #5 / #6）——
  *     「检测器权限短唤起」（常量 `DETECTOR_TOGGLE_REMINDER`）与「goal_ask 每轮提醒」
- *     两个注入点都删了，判据改挂 `ask` 工具的 description。
+ *     两个注入点都删了，判据改挂 `goal_ask` 工具的 description。
  *     ★ 本段文案函数**留着**（工具回执那一侧还要用），但**不再有注入点**。
  *   （下面这段是它当初的接线说明，保留作历史口径；现状见上面两行。）
  *   正合 model-guidance-first 第 3 节「每用户回合一次的注入」那一行。
@@ -4943,7 +4946,7 @@ export function noGoalReminderText() {
     return [
         '【提醒 · 你还没有目标】已经动手了，但这个会话还没有目标：没有里程碑、也没有验收，用户不知道你做到哪一步。',
         '如果你已经开始干活了，就先建目标和里程碑：'
-        + 'goal({ action: "declare", objective: "这次要做成什么", acceptance: ["做完怎么算好了"] })。'
+        + 'goal_lifecycle({ action: "declare", objective: "这次要做成什么", acceptance: ["做完怎么算好了"] })。'
         + '不是拦截，工具照常能调。',
     ].join('\n');
 }
@@ -4993,13 +4996,20 @@ export function routeGatePrompt(route, tool = '') {
             '',
             '【两个出口（用新工具，选完才放行）】',
             '1) 重开 —— **重开某一条已做完的里程碑**：旧功能又坏了 → 用 goal_lifecycle（action:"amend"）把那条的措辞改一下（改措辞 ⇒ 那条的完成态按迁移规则重置 ⇒ 目标回到「进行中」）。',
-            '   goal({ action: "amend", reason: "为什么重开它", milestones: [ ...把那条的标题/验收条目原样抄回来、改过措辞的那一份... ] })',
+            '   goal_lifecycle({ action: "amend", reason: "为什么重开它", milestones: [ ...把那条的标题/验收条目原样抄回来、改过措辞的那一份... ] })',
             '   ★ 那条的**其余内容原样抄回**（只改措辞），一个字段都不许少。',
             '2) 新增 —— **新增一条里程碑**：这是要的新东西（不是旧的那条坏了）→ 加进里程碑清单末尾，目标回到「进行中」。',
-            '   milestone({ action: "add", title: "新增的里程碑标题", reason: "为什么新增" })',
+            // ★★★ t181：这一条原来写的是**短名** `milestone` 加一个 `reason` 键 ——
+            //   ① 工具名 `milestone` **不存在**（0.5.0 的注册名是 `goal_milestone`）；
+            //   ② `reason` **不在 `add` 的白名单里**（只有 title / workItemId / acceptance / approvedBy）
+            //      ⇒ **照抄必被当场拒**（第八轮审查实测复现过）。
+            //   现在这条示例是**真能跑通**的（test/goal-tool-name-example-runs.test.mjs 每次真调一遍）。
+            '   goal_milestone({ action: "add", title: "新增的里程碑标题（做完什么＝可观察的行为）", acceptance: [{ id: "a1", claim: "这条怎么算做完（可观察的行为）" }] })',
+            '   ★ `add` 只认 title / workItemId / acceptance / approvedBy 四个键（**没有 reason**）——「为什么新增」写进 title 或验收条目的 claim。',
+            '   ★ 新增里程碑 = 新增一条验收承诺 ⇒ **要用户点头**（先问一句，用户答应了再调）。',
             '',
             '（也可以走老路：排队 / 跳过 —— 跟以前一样：'
-                + 'note({ action: "add", text: "用户原话", cue: { keywords: ["关键词"] } })）',
+                + 'goal_note({ action: "add", text: "用户原话", cue: { keywords: ["关键词"] } })）',
             // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
             MILESTONE_PLAN_SYNC_REQUIREMENT,
             '★ 只读工具与 goal_lifecycle（action:"status"）**不拦** —— 你可以先 read / grep / goal_lifecycle（action:"status"）看清楚再决定。',
@@ -5018,13 +5028,13 @@ export function routeGatePrompt(route, tool = '') {
         '【你必须选一个（用新工具，选完才放行）】',
         '1) 并入目标 —— 把这轮话的意思**追加到目标末尾**（原有目标一个字都不改，只追加）：',
         '   先 goal_lifecycle（action:"status"）读出当前目标，再 goal_lifecycle（action:"amend"）把**拼好的整段目标**传进 objective。',
-        '   goal({ action: "amend", reason: "为什么并进目标", objective: "原有目标 + 要追加的那句话" })',
+        '   goal_lifecycle({ action: "amend", reason: "为什么并进目标", objective: "原有目标 + 要追加的那句话" })',
         '2) 整段替换目标 —— 目标已经跑偏、或者只剩一句核心时用它。**最多 100 字**（细节改写成里程碑）。旧目标会完整留在账本里，用 goal_lifecycle（action:"status"）随时查得回来。',
-        '   goal({ action: "amend", reason: "为什么换掉目标", objective: "新目标，100 字以内" })',
+        '   goal_lifecycle({ action: "amend", reason: "为什么换掉目标", objective: "新目标，100 字以内" })',
         '3) 排队 —— 目标不动，这句话记入未完结事项（新想法），主目标完成后逐项裁决（能并入里程碑的并入，不能的再建新目标）。',
-        '   note({ action: "add", text: "用户原话（写完整，别丢上下文）", cue: { milestone: "当前里程碑 id" } })',
+        '   goal_note({ action: "add", text: "用户原话（写完整，别丢上下文）", cue: { milestone: "当前里程碑 id" } })',
         '4) 跳过 —— 这轮话不需要进目标（**必须写一句理由**，理由会进账本、可审计）：',
-        '   note({ action: "add", text: "用户原话 + 为什么不需要进目标", cue: { keywords: ["关键词"] } })',
+        '   goal_note({ action: "add", text: "用户原话 + 为什么不需要进目标", cue: { keywords: ["关键词"] } })',
         '',
         // ★★ t14：正文写了计划就必须落里程碑（见 {@link MILESTONE_PLAN_SYNC_REQUIREMENT}）。
         MILESTONE_PLAN_SYNC_REQUIREMENT,

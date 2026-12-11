@@ -110,7 +110,11 @@ test('goal_ask 的 description 写清「挂上之后继续做别的」，并给�
     );
 
     // ── 二、三条可执行判据：导语在，三条各自带 ①②③ 序号，且按 ①②③ 连成一段 ──
-    const LEAD = '★ 这三种情况**一律用 ask，不许在正文里问**';
+    // ★★★ t183（R3，2026-12-11 **有意变更**）：导语与正例里的**短名** `ask`
+    //   换成了**注册名** `goal_ask` —— 0.5.0 只有 goal_lifecycle / goal_milestone /
+    //   goal_note / goal_ask 四个注册名，`ask` 根本不是工具名，模型照抄会去调死工具。
+    //   ★ 断言的**强度一字未改**（仍然是 `includes` 逐字钉住，只是钉的是新文案）。
+    const LEAD = '★ 这三种情况**一律用 goal_ask（action:"ask"），不许在正文里问**';
     const leadAt = text.indexOf(LEAD);
     assert.ok(leadAt >= 0, 'goal_ask 的 description 必须写清「这三种情况一律用 goal_ask」');
     const CRITERIA = [
@@ -150,7 +154,7 @@ test('goal_ask 的 description 写清「挂上之后继续做别的」，并给�
 
     // ── 三、正例与反例都要在描述里，且反例排在正例前面 ──
     const ANTI = '★ 反例：在正文里写「你选 A 还是 B？」';
-    const PRO = '★ 正例：调 ask 把 A/B 两个选项挂起来，然后**继续做别的能做的事**。';
+    const PRO = '★ 正例：调 goal_ask（action:"ask"）把 A/B 两个选项挂起来，然后**继续做别的能做的事**。';
     assert.ok(text.includes(ANTI), 'goal_ask 的 description 必须给出反例（正文里干问）');
     assert.ok(text.includes(PRO), 'goal_ask 的 description 必须给出正例（挂起来然后继续做别的）');
     assert.ok(

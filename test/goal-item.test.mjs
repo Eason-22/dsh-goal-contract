@@ -849,10 +849,15 @@ test('★★★ t158 K2：没有豁免时 list 的渲染**逐字**等于老文�
     //   拿渲染结果跟它自己的输入 message 比，**自指**：渲染写坏了（比如把 message 原样吐出）
     //   照样绿）。现在把当前**正确输出**逐字写死；以后谁改了 message 文案或渲染，这里必须同步
     //   显式改字面量（而不是跟着实现一起漂）。
+    // ★★★ t183（R1 + R5，2026-12-11 **有意变更**）：这段冻结文本**多了两块** ——
+    //   ① R1：分母与 status 的「验收条目 N 条」统一 ⇒ 后面多一句口径说明；
+    //   ② R5：**下一步在每一档都可见**（与 status 已定的口径对齐）⇒ 后面多一行「下一步：…」。
+    //   ★ 断言仍然是**全文逐字相等**（没有改成「只匹配前缀」那种弱断言）。
     assert.equal(
         rendered,
-        '里程碑 1 条；真做完 0/2 条验收条目。',
-        '★★ 无豁免时渲染必须逐字等于这段冻结文本（自指断言已按 N2 改掉）',
+        '里程碑 1 条；真做完 0/2 条验收条目（口径：验收条目各算 1 条；没有验收条目的里程碑整条算 1 条）。\n'
+        + '下一步：还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2")。',
+        '★★ 无豁免时渲染必须逐字等于这段冻结文本（自指断言已按 N2 改掉；t183 有意变更：加口径说明 + 加「下一步」一行）',
     );
     assert.doesNotMatch(rendered, /已豁免明细/u, '★ 无豁免不许出现「已豁免明细」段');
     assert.doesNotMatch(rendered, /结构化（JSON）/u, '★ 无豁免不许追加结构化 JSON');
@@ -871,7 +876,7 @@ test('★★★ t158 K2：没有豁免时 list 的渲染**逐字**等于老文�
 
 test('★★★ t158 K6 / t167 N7：list 的 open / done / waived 三档口径（open=还有没做完的、done=真做完的都完成），且文案与过滤范围一致', async () => {
     const ledger = createLedger(memoryLedgerPort());
-    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
     const exec = { agent: { session: { id: 't158-k6' } } };
     const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
 
@@ -983,7 +988,7 @@ test('★★★ t158 K6 / t167 N7：list 的 open / done / waived 三档口径�
 // ═══════════════════════════════════════════════════════════════════════════
 test('★★★ t164 K6R：open / done 视图不许挂全局豁免明细，progress 只描述本档', async () => {
     const ledger = createLedger(memoryLedgerPort());
-    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
     const exec = { agent: { session: { id: 't164-k6r' } } };
     const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
     const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
@@ -1124,7 +1129,7 @@ test('★★★ t167 N10：list 的 milestoneId 必须**真过滤**（以前只�
 // ═══════════════════════════════════════════════════════════════════════════
 test('★★★ t171：过滤视图的「下一步」必须以**渲染文本**出现（done / waived / milestoneId 三种）', async () => {
     const ledger = createLedger(memoryLedgerPort());
-    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
     const exec = { agent: { session: { id: 't171-nextstep' } } };
     const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
     const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
@@ -1176,26 +1181,33 @@ test('★★★ t171：过滤视图的「下一步」必须以**渲染文本**�
     assert.match(onlyM3Text, /只看里程碑 m3/u, '★ 还是要标出范围');
     assert.doesNotMatch(onlyM3Text, /甲一|乙一|乙二/u, '★★ milestoneId 视图不许出现别的里程碑的条目');
 
-    // ④ 对照：**不带过滤**（all + 无 milestoneId）一律不输出「下一步」。
+    // ④ 对照：**不带过滤**（all + 无 milestoneId）现在**也**输出「下一步」。
+    //   ★★★ t183（R5，2026-12-11 **有意变更**）：以前这一档走早退路径、一个「下一步」都不吐，
+    //   而 status 那一侧早就是「无条件追加」（t177 口径）⇒ 两边口径不一致。
+    //   ⇒ 现在统一：all 视图也必须让模型看见「下一步做什么」。
     const all = await call('goal_milestone', { action: 'list', status: 'all' });
     const allText = render({ action: 'list', status: 'all' }, all);
-    assert.doesNotMatch(allText, /^下一步：/mu, `★★ all 视图不许输出「下一步」（老基线逐字不变）：\n${allText}`);
-    // 且 JSON 仍然是最后一行（说明没有把新行追加到末尾）。
+    assert.match(allText, /^下一步：/mu, `★★ all 视图也必须输出「下一步」（口径与 status 对齐）：\n${allText}`);
+    // 结构化 JSON 仍然在（没被新行破坏）；「下一步」是最后一行。
     const allLines = allText.split('\n');
-    assert.match(allLines[allLines.length - 1], /^结构化（JSON）：/u, '★ all 视图最后一行仍是结构化 JSON（没被追加破坏）');
+    assert.ok(
+        allLines.some((line) => line.startsWith('结构化（JSON）：')),
+        '★ all 视图仍要给结构化 JSON（没被追加的那行破坏）',
+    );
+    assert.match(allLines[allLines.length - 1], /^下一步：/mu, '★ all 视图最后一行是「下一步」');
 });
 
-test('★★★ t171：不带过滤时渲染**逐字等于**老基线（22 字 message，不含「下一步」）', async () => {
+test('★★★ t183（R1 + R5，2026-12-11 有意变更）：不带过滤时渲染 = 冻结文本（口径说明 + 「下一步」一行）', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
-    const exec = { agent: { session: { id: 't171-baseline' } } };
+    const exec = { agent: { session: { id: 't183-baseline' } } };
     const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
     const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
         .output.render(args, value).map((one) => one.text).join('\n');
 
     await call('goal_lifecycle', {
         action: 'declare',
-        objective: 't171：基线不许破',
+        objective: 't183：基线按新口径更新',
         milestones: [{
             id: 'm1',
             title: '甲',
@@ -1207,10 +1219,14 @@ test('★★★ t171：不带过滤时渲染**逐字等于**老基线（22 字 m
     });
     const all = await call('goal_milestone', { action: 'list', status: 'all' });
     const text = render({ action: 'list', status: 'all' }, all);
-    // ★ 冻结字面量（与 t164 N2 同一份基线）：22 个字，一个字都不许多。
-    assert.equal(text, '里程碑 1 条；真做完 0/2 条验收条目。', '★★ 不带过滤的渲染必须与老基线逐字相同');
-    assert.equal([...text].length, 22, '★★ 22 字基线不许破');
-    assert.doesNotMatch(text, /下一步/u, '★★ 不是过滤视图就不许出现「下一步」');
+    // ★ 冻结字面量（与 t164 N2 同一份基线的精神）：当前**正确输出**逐字写死。
+    //   ★★★ t183 有意变更：① R1 加了口径说明；② R5 加了「下一步」一行。
+    assert.equal(text, '里程碑 1 条；真做完 0/2 条验收条目（口径：验收条目各算 1 条；没有验收条目的里程碑整条算 1 条）。\n'
+        + '下一步：还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2")。',
+    '★★ 不带过滤的渲染必须与冻结文本逐字相同（t183 有意变更：口径说明 + 「下一步」一行）');
+    // ★ 分母还是 2（口径说明只是**解释**它，没有把数改掉）。
+    assert.match(text, /真做完 0\/2 条验收条目/u, '★★ 分母必须是 2（1 个里程碑挂 2 条验收条目）');
+    assert.match(text, /^下一步：/mu, '★★ all 视图也必须带「下一步」（R5）');
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1386,4 +1402,255 @@ test('★★★ t176 N2：src/tools.js 里不许再留「goal.<动作>」这种�
     assert.ok(source.includes('goal_lifecycle（action:"declare"）'), '★ 真实入口（declare）必须写在文案里');
     assert.ok(source.includes('goal_lifecycle（action:"complete"）'), '★ 真实入口（complete）必须写在文案里');
     assert.ok(source.includes('goal_lifecycle（action:"status"）'), '★ 真实入口（status）必须写在文案里');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（第八轮审查 R1）：**status 与 list 的计数分母必须是同一个数** ——
+//   病根：status 的「验收 N 条」数的是**里程碑数**，list 的「真做完 X/Y 条验收条目」
+//   分母是**验收条目数 + 零验收里程碑数** ⇒ 同一份数据（1 个里程碑挂 2 条验收条目）
+//   一处说 1、一处说 2，模型/user 没法对账。
+//   口径（**一把尺**）：一条验收条目算 1 条；没有验收条目的里程碑整条算 1 条。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 R1 · 构造①：1 个里程碑挂 2 条验收条目（全做完）—— status 与 list 的**分母**相同（都报 2）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't183-r1-a' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't183 R1：一条里程碑挂两条验收条目',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [
+                { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+                { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+            ],
+        }],
+    });
+    assert.equal((await call('goal_milestone', {
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true',
+    }))?.ok, true);
+    assert.equal((await call('goal_milestone', {
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a2', evidence: 'true',
+    }))?.ok, true);
+
+    const status = await call('goal_lifecycle', { action: 'status' });
+    const listed = await call('goal_milestone', { action: 'list', status: 'all' });
+
+    // ★ status 说的是「验收条目 2 条」（**不是**「1 条」—— 以前数的是里程碑数）。
+    assert.match(String(status.message ?? ''), /验收条目 2 条/u,
+        `★★ status 必须报 2 条验收条目（以前报 1 条 = 里程碑数）：${status.message}`);
+    // ★ list 的分母也是 2（真做完 2/2）。
+    assert.match(String(listed.message ?? ''), /真做完 2\/2 条验收条目/u,
+        `★★ list 的分母必须是 2：${listed.message}`);
+    // ★ 两处分母**逐字相等**（不许一处说 1、一处说 2）。
+    assert.equal(status.totalCount, listed.progress.total,
+        `★★ status 与 list 必须用同一个分母（status=${status.totalCount}／list=${listed.progress.total}）`);
+    // ★ 口径要写清「数的是什么」。
+    assert.match(String(status.message ?? ''), /口径：验收条目各算 1 条/u, '★★ status 文案要写清计数口径');
+    assert.match(String(listed.message ?? ''), /口径：验收条目各算 1 条/u, '★★ list 文案要写清计数口径');
+});
+
+test('★★★ t183 R1 · 构造②：含零验收里程碑 —— 两处的**分母**都按「整条算 1 条」数成同一个数', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't183-r1-b' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    // 一条挂验收条目的里程碑 + 一条**零验收条目**的里程碑（`add` 不挂 acceptance）。
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't183 R1：零验收里程碑也算一个单元',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }],
+        }],
+    });
+    assert.equal((await call('goal_milestone', { action: 'add', title: '乙（不挂验收条目）' }))?.ok, true);
+
+    const status = await call('goal_lifecycle', { action: 'status' });
+    const listed = await call('goal_milestone', { action: 'list', status: 'all' });
+
+    // ★ 1 条验收条目 + 1 条零验收里程碑 = 2 个计数单元（两处同一个数）。
+    assert.equal(status.totalCount, 2, `★ status 的分母 = 2（实际 ${status.totalCount}）`);
+    assert.equal(listed.progress.total, 2, `★ list 的分母 = 2（实际 ${listed.progress.total}）`);
+    assert.equal(status.totalCount, listed.progress.total,
+        '★★ status 与 list 的分母必须相等（同一把尺）');
+    assert.match(String(status.message ?? ''), /验收条目 2 条/u,
+        `★★ status 要报「验收条目 2 条」：${status.message}`);
+    assert.match(String(listed.message ?? ''), /真做完 0\/2 条验收条目/u,
+        `★★ list 要报「真做完 0/2 条验收条目」：${listed.message}`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（第八轮审查 R2）：**下一步必须指向「真能执行」的入口** ——
+//   零验收条目的里程碑**没有 acceptanceId** ⇒ canonical 定位（milestoneId + acceptanceId）
+//   用不了；而旧文案只写「goal_milestone(action:"accept")」（**不带定位参数**）
+//   ⇒ 模型照抄就是调一条**必被拒**的调用。
+//   ⇒ 修法（本次采用）：**② nextStep 给出真能执行的入口** ——
+//     有验收条目 ⇒ milestoneId + acceptanceId；零验收条目的里程碑 ⇒ **按里程碑序号**（index）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 R2：零验收里程碑的 nextStep 必须给出「按序号 accept」的入口，且照着做真能成', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't183-r2' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't183 R2：零验收里程碑的下一步要能执行',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }],
+        }],
+    });
+    // 甲做完（它有验收条目 ⇒ 走 canonical 那条路）；乙零验收条目 ⇒ 剩下的待判单元只有它。
+    assert.equal((await call('goal_milestone', {
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true',
+    }))?.ok, true);
+    assert.equal((await call('goal_milestone', { action: 'add', title: '乙（不挂验收条目）' }))?.ok, true);
+
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    const nextStep = String(open.nextStep ?? '');
+    // ★ 下一步必须给出**按里程碑序号**的入口（零验收里程碑没有 acceptanceId ⇒ canonical 用不了）。
+    assert.match(nextStep, /goal_milestone\(action:"accept", index:\d+\)/u,
+        `★★ 零验收里程碑的下一步必须给出「按序号 accept」的入口（实际：${nextStep}）`);
+    // ★ 这一档不许出现 canonical 定位（那个入口对它**无效**）。
+    assert.doesNotMatch(nextStep, /acceptanceId/u,
+        `★★ 零验收里程碑没有 acceptanceId ⇒ 下一步不许指向 canonical 定位（实际：${nextStep}）`);
+    // ★ 序号必须是 1 起的里程碑序号。
+    const index = Number(/index:(\d+)/u.exec(nextStep)?.[1] ?? '0');
+    assert.ok(index >= 1, `★ 下一步里的序号必须是 1 起的里程碑序号（实际：${nextStep}）`);
+    // ★★★ 关键：**照着 nextStep 做必须真的成**（不是一条会被拒的路）。
+    const accepted = await call('goal_milestone', { action: 'accept', index, evidence: 'true' });
+    assert.equal(accepted?.ok, true,
+        `★★ 照着 nextStep 做必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+    // ★ 做完之后这一档空了（下一步改口）。
+    const after = await call('goal_milestone', { action: 'list', status: 'open' });
+    assert.match(String(after.nextStep ?? ''), /这一档没有待判的条目/u,
+        `★★ 做完之后下一步要改口（实际：${after.nextStep}）`);
+});
+
+test('★★★ t183 R2：有验收条目时，下一步也要给出 canonical 的定位参数（不许只写工具名）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't183-r2-b' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't183 R2：有验收条目时给 canonical 入口',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [
+                { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+                { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+            ],
+        }],
+    });
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    const nextStep = String(open.nextStep ?? '');
+    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m1", acceptanceId:"a1"\)/u,
+        `★★ 下一步必须给出 canonical 的定位参数（实际：${nextStep}）`);
+    assert.match(nextStep, /goal_milestone\(action:"accept", milestoneId:"m1", acceptanceId:"a2"\)/u,
+        `★★ 两条都要列出来（实际：${nextStep}）`);
+    // ★ 照着做必须真成。
+    const accepted = await call('goal_milestone', {
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true',
+    });
+    assert.equal(accepted?.ok, true,
+        `★★ 照着 nextStep 做必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183 R1 · 文案：status 与 list 两处都要**写清「数的是什么」** ——
+//   只对上数字还不够：模型/user 看到「验收条目 2 条」得知道这个 2 是怎么数出来的
+//   （一条验收条目算 1 条；没有验收条目的里程碑整条算 1 条）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 R1 文案：status 与 list 两处都写清「这个分母数的是什么」', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't183-r1-wen' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't183 R1 文案：两处都要写清口径',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [
+                { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+                { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+            ],
+        }],
+    });
+    const status = await call('goal_lifecycle', { action: 'status' });
+    const listed = await call('goal_milestone', { action: 'list', status: 'all' });
+
+    // ★ 两处的口径说明**逐字相同**（一处口径只许一种说法）。
+    const statusBasis = /（口径：[^）]*）/u.exec(String(status.message ?? ''))?.[0] ?? '';
+    const listBasis = /（口径：[^）]*）/u.exec(String(listed.message ?? ''))?.[0] ?? '';
+    assert.notEqual(statusBasis, '', `★ status 文案里必须写口径（实际：${status.message}）`);
+    assert.equal(listBasis, statusBasis,
+        `★★ 两处的口径说明必须逐字相同（status=${statusBasis}／list=${listBasis}）`);
+    // ★ 口径说明必须点明两件事：验收条目各算 1 条 + 零验收里程碑整条算 1 条。
+    assert.match(statusBasis, /验收条目/u, `★ 口径要说明数的是验收条目（实际：${statusBasis}）`);
+    assert.match(statusBasis, /没有验收条目的里程碑/u,
+        `★ 口径要说明零验收条目的里程碑怎么算（实际：${statusBasis}）`);
+    // ★ 渲染文本里也看得见（宿主只把 render 产物交给模型）。
+    const rendered = defs.find((one) => one.name === 'goal_lifecycle')
+        .output.render({ action: 'status' }, status).map((one) => one.text).join('\n');
+    assert.ok(rendered.includes('完成度：'), `★ status 渲染文本要看得见（实际：\n${rendered}）`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（第八轮审查 R7）：**waived 档两个进度口径并排，必须说清各自算什么** ——
+//   `progress.done`（含豁免）与 `progress.percent`（只算真做完）不是一回事，
+//   不说清的话模型会把 `done` 当成「真做完了几条」。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 R7：waived 档要写清 done（含豁免）与 percent（只算真做完）两个口径', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't183-r7' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't183 R7：两个进度口径要说清',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [
+                { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+                { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+            ],
+        }],
+    });
+    assert.equal((await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm1', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
+    }))?.ok, true);
+
+    const waived = await call('goal_milestone', { action: 'list', status: 'waived' });
+    // ★ 结构化输出里两个口径各有一句话（不是只给数）。
+    assert.match(String(waived.progress?.doneBasis ?? ''), /真做完/u,
+        `★★ progress.doneBasis 要说清 done 算什么（实际：${waived.progress?.doneBasis}）`);
+    assert.match(String(waived.progress?.doneBasis ?? ''), /豁免/u,
+        `★★ progress.doneBasis 要说清 done 含豁免（实际：${waived.progress?.doneBasis}）`);
+    assert.match(String(waived.progress?.percentBasis ?? ''), /真做完/u,
+        `★★ progress.percentBasis 要说清 percent 算什么（实际：${waived.progress?.percentBasis}）`);
+    assert.match(String(waived.progress?.percentBasis ?? ''), /豁免/u,
+        `★★ progress.percentBasis 要说清豁免不计入分子（实际：${waived.progress?.percentBasis}）`);
+    // ★ 文案里也要说清（模型先看文案）。
+    assert.match(String(waived.message ?? ''), /进度 done 含豁免、percent 只算真做完/u,
+        `★★ 汇总文案要说清两个进度口径（实际：${waived.message}）`);
+    // ★ 数值本身不变（done = 真做完 + 已豁免；percent 只按真做完算）。
+    assert.equal(waived.progress.done, waived.progress.doneReal + waived.progress.waived,
+        '★ done 恒等式不变');
+    assert.equal(waived.progress.percent, 0, '★ percent 仍只算真做完（0/2）');
 });

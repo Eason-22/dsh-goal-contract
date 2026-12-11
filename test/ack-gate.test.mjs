@@ -106,10 +106,12 @@ test('★★ t2：首调**不再被拦** —— 用户发话后没对账也照�
 
 test('★★ M1 提示文案里仍给出**可照抄**的下一步', () => {
   const reminder = ackGateReminderFor(WORK_TOOL);
-  assert.match(reminder.text, /goal/u, '★ 必须点名 goal（它才是真机注册的对外入口）');
-  assert.match(reminder.text, /goal\(\{ action:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
+  // ★★★ t181：原来这里钉的是**已下线的短工具名** `goal` —— 0.5.0 的注册名是 `goal_lifecycle`。
+  //   现在钉注册名（更严：`goal` 那个不存在的入口不再能蒙混过关）。
+  assert.match(reminder.text, /goal_lifecycle/u, '★ 必须点名 goal_lifecycle（它才是真机注册的对外入口）');
+  assert.match(reminder.text, /goal_lifecycle\(\{ action:/u, '★★ 要给出可直接照抄的调用形状（含参数名）');
   const hint = ackGateNextStep();
-  assert.match(hint, /goal\(\{ action: "/u);
+  assert.match(hint, /goal_lifecycle\(\{ action: "/u);
   assert.match(hint, /不会再被拦/u, '★ 要讲清「对完账就放行」，否则模型会以为永远过不去');
 });
 

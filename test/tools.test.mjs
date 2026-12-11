@@ -7,6 +7,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 
 import {
   DECISION_NATIVE_GOAL_DEGRADED,
@@ -4445,7 +4446,7 @@ test('★★★ t147 F5/F6：add 的批准口径与 approvedBy 文案不许自�
 // ═══════════════════════════════════════════════════════════════════════════
 test('★★★ t153：status 渲染必须把「豁免」与「已完成」分开（[豁免] ≠ [x]，并写清不再要求做完）', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: async () => ({ exitCode: 0, output: 'ok', failureKind: 'ok' }) });
   const EXEC153 = { agent: { session: { id: 't153-status-render' } } };
   const named = (name) => defs.find((tool) => tool.name === name);
 
@@ -4714,7 +4715,7 @@ test('★★★ t167 N9：milestone 的输出 schema 必须声明 notesOpen（�
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★★ t171（第十二轮真机复验 t170）：nextStep 必须以**渲染文本**出现（宿主只交 render 产物）
 // ═══════════════════════════════════════════════════════════════════════════
-test('★★★ t171：milestone list 的渲染 —— 过滤视图带「下一步」，不带过滤**一字不加**', async () => {
+test('★★★ t171 + t183：milestone list 的渲染 —— 每一档都带「下一步」（含不带过滤）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
   const EXEC171 = { agent: { session: { id: 't171-tools' } } };
@@ -4735,33 +4736,38 @@ test('★★★ t171：milestone list 的渲染 —— 过滤视图带「下一�
     }],
   });
 
-  // ① 不带过滤：message 逐字（22 字），**不许**出现「下一步」。
+  // ① 不带过滤：**现在也**输出「下一步」（★★★ t183 R5，2026-12-11 有意变更：
+  //   以前这一档一个字都不加，与 status 那一侧「无条件追加」的口径不一致 ⇒ 统一）。
   const all = await call('goal_milestone', { action: 'list', status: 'all' });
   const allText = render({ action: 'list', status: 'all' }, all);
-  assert.equal(allText, '里程碑 1 条；真做完 0/2 条验收条目。', '★★ 不带过滤必须逐字等于老基线');
-  assert.doesNotMatch(allText, /下一步/u, '★★ 不带过滤不许输出「下一步」');
+  assert.equal(allText, '里程碑 1 条；真做完 0/2 条验收条目（口径：验收条目各算 1 条；没有验收条目的里程碑整条算 1 条）。\n'
+    + '下一步：还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2")。',
+  '★★ 不带过滤的渲染必须与冻结文本逐字相同（t183 有意变更：口径说明 + 「下一步」一行）');
+  assert.match(allText, /^下一步：/mu, '★★ 不带过滤也必须输出「下一步」（R5：与 status 口径对齐）');
 
   // ② 过滤视图（open）：渲染末尾必须有「下一步」，且是本档的剩余数（2 条都没判）。
   const open = await call('goal_milestone', { action: 'list', status: 'open' });
   const openText = render({ action: 'list', status: 'open' }, open);
   assert.match(openText, /^下一步：这一档还有 2 条验收条目没判/mu, `★★ open 渲染必须带本档下一步：\n${openText}`);
   // ③ 返回对象里也有同一句话（渲染与字段同源，不许两套说法）。
-  assert.equal(String(open.nextStep ?? ''), '下一步：这一档还有 2 条验收条目没判（goal_milestone(action:"accept")）。',
-    '★ nextStep 字段与渲染文本必须一致（同一个来源）');
+  //   ★★★ t183（R2）：下一步必须**指向真能执行的入口** ⇒ 现在带上 milestoneId + acceptanceId。
+  assert.equal(String(open.nextStep ?? ''), '下一步：这一档还有 2 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1")；goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2")。',
+    '★ nextStep 字段与渲染文本必须一致（同一个来源），且必须给出可执行的定位参数');
   // ④ 传了 milestoneId 也算过滤视图 ⇒ 必须带下一步。
   const byId = await call('goal_milestone', { action: 'list', milestoneId: 'm1' });
   const byIdText = render({ action: 'list', milestoneId: 'm1' }, byId);
   assert.match(byIdText, /^下一步：/mu, `★★ milestoneId 视图必须带下一步：\n${byIdText}`);
 
-  // ⑤ 关键对照：**all 且有豁免**时渲染会走「明细 + JSON」那条路（不早退），此时也**不许**加下一步
-  //   （否则「不带过滤一律不输出」这条只被早退路径保护，改一行就破）。
+  // ⑤ 关键对照：**all 且有豁免**时渲染会走「明细 + JSON」那条路（不早退）——
+  //   ★★★ t183（R5，2026-12-11 有意变更）：这一档**也**必须带「下一步」
+  //   （以前「不带过滤一律不输出」这条只被早退路径保护，改一行就破；现在两档都输出）。
   assert.equal((await call('goal_milestone', {
     action: 'waive', milestoneId: 'm1', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
   }))?.ok, true);
   const allWaived = await call('goal_milestone', { action: 'list', status: 'all' });
   const allWaivedText = render({ action: 'list', status: 'all' }, allWaived);
   assert.match(allWaivedText, /已豁免明细/u, '★ 前置：all+豁免时确实走了明细渲染（不是早退）');
-  assert.doesNotMatch(allWaivedText, /^下一步：/mu, `★★ 不带过滤（哪怕有豁免）也不许输出「下一步」：\n${allWaivedText}`);
+  assert.match(allWaivedText, /^下一步：/mu, `★★ all + 豁免那一档也必须输出「下一步」（R5）：\n${allWaivedText}`);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -4909,7 +4915,7 @@ test('★★★ t176 N1：无契约 + note 读失败时，「没有契约」与�
 test('★★★ t176 N2：nextStep 里的工具名必须是真的（不许「goal + 点号」那种写法）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const exec = { agent: { session: { id: 't176-n2' } } };
-  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: async () => ({ exitCode: 0, output: 'ok', failureKind: 'ok' }) });
   const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
 
   // ① 空会话：下一步要给 declare 的**真实**入口。
@@ -4964,7 +4970,7 @@ test('★★★ t176 N2：nextStep 里的工具名必须是真的（不许「goa
 test('★★★ t176 N3：status 成功路径的 nextStep 必须进渲染文本（空会话要能看到「先声明契约」）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const exec = { agent: { session: { id: 't176-n3' } } };
-  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: async () => ({ exitCode: 0, output: 'ok', failureKind: 'ok' }) });
   const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
 
   // ① 空会话：正文里一条明细都没有 ⇒ 模型必须看见「先声明契约」。
@@ -4992,4 +4998,233 @@ test('★★★ t176 N3：status 成功路径的 nextStep 必须进渲染文本�
   const doneText = lifecycle.output.render({ action: 'status' }, done).map((one) => one.text).join('\n');
   assert.match(doneText, /可以收尾/u, `★★ 全做完了要告诉模型可以收尾（实际：\n${doneText}）`);
   assert.match(doneText, /goal_lifecycle（action:"complete"）/u, '★★ 收尾入口必须是真实的');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（第八轮审查 R4）：**产出键与 schema 双向对齐** ——
+//   病根：`GOAL_OUTPUT` 里还声明着**已退休**的 `openNotes`（它当年装的是欠账数），
+//   而真正产的 `notesOpen` / `notes` **一个都没声明** ⇒ 声明面与产出面各说各话。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 R4：goal_lifecycle 的输出 schema 不许再声明已退休的 openNotes，且必须声明 notesOpen / notes', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+  });
+  const tool = defs.find((one) => one.name === 'goal_lifecycle');
+  const schema = tool.output.schema;
+  assert.equal(schema.properties?.openNotes, undefined,
+    '★★ openNotes 已退休（同名两义：当年装的是欠账数）⇒ 不许再出现在声明里');
+  assert.equal(schema.properties?.notesOpen?.type, 'integer',
+    '★★ 真正产的 notesOpen（未结 note 数）必须在 schema 里声明成 integer');
+  assert.equal(schema.properties?.notes?.type, 'array',
+    '★★ 真正产的 notes（全部 note）必须在 schema 里声明成 array');
+  // ★ 欠账数是另一个键（不许与 notesOpen 同名两义）。
+  assert.equal(schema.properties?.debtsOpen?.type, 'integer',
+    '★ debtsOpen（未清欠账数）必须继续单独声明');
+
+  // ★★★ **双向对齐**（第八轮审查 R4 的原话）：**实际产出的键**必须逐个在 schema 里有声明，
+  //   而且**声明里不许有产出侧根本不产的死键**（openNotes 就是那种）。
+  const exec = { agent: { session: { id: 't183-r4' } } };
+  const produced = await tool.execute({ action: 'declare', objective: 't183 R4：产出键与 schema 对齐' }, exec);
+  assert.equal(produced?.ok, true, `★ 声明必须成功：${String(produced?.message ?? '')}`);
+  const status = await tool.execute({ action: 'status' }, exec);
+  const producedKeys = Object.keys(status ?? {});
+  const undeclared = producedKeys.filter((key) => schema.properties?.[key] === undefined);
+  assert.deepEqual(undeclared, [],
+    `★★ status 产出的这些键在 schema 里没有声明（双向对齐破了）：${undeclared.join('、')}`);
+  // ★ 产出侧真的产了 notesOpen / notes（不是只声明不产）。
+  assert.ok(Object.prototype.hasOwnProperty.call(status, 'notesOpen'),
+    '★ status 产出里必须真的有 notesOpen');
+  assert.ok(Object.prototype.hasOwnProperty.call(status, 'notes'),
+    '★ status 产出里必须真的有 notes');
+  assert.equal(Object.prototype.hasOwnProperty.call(status, 'openNotes'), false,
+    '★★ 产出侧不许再有 openNotes 这个退休键');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（第八轮审查 R6）：**读失败也要给下一步** —— 与 status 已定的口径对齐（都可见）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 R6：milestone list 读账本失败 ⇒ 回执必须带下一步（不许只说「读不出来」）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const sessionId = 't183-r6';
+  const exec = { agent: { session: { id: sessionId } } };
+  await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger })
+    .find((one) => one.name === 'goal_lifecycle')
+    .execute({ action: 'declare', objective: 't183 R6：读失败也要说下一步' }, exec);
+
+  // ① 账本主读（history）失败。
+  const broken = Object.create(ledger);
+  Object.defineProperty(broken, 'history', { value: async () => { throw new Error('disk down'); } });
+  const failed = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: broken })
+    .find((one) => one.name === 'goal_milestone').execute({ action: 'list', status: 'all' }, exec);
+  assert.equal(failed?.ok, false, '★ 读失败必须是 ok:false（不许把失败说成「没有」）');
+  assert.match(String(failed?.message ?? ''), /账本读不出来/u, `★ 文案要说「读不出来」：${failed?.message}`);
+  assert.match(String(failed?.nextStep ?? ''), /^下一步：/u,
+    `★★ 读失败也必须给「下一步：…」（R6）：${failed?.nextStep}`);
+  assert.match(String(failed?.nextStep ?? ''), /账本/u,
+    `★★ 下一步要说清先干什么（修账本）：${failed?.nextStep}`);
+
+  // ② 连契约都读不出来（ledger.read 抛错）—— 以前这里是裸 await ⇒ 整只工具抛异常。
+  const brokenRead = Object.create(ledger);
+  Object.defineProperty(brokenRead, 'read', { value: async () => { throw new Error('disk down'); } });
+  const failedRead = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: brokenRead })
+    .find((one) => one.name === 'goal_milestone').execute({ action: 'list', status: 'all' }, exec);
+  assert.equal(failedRead?.ok, false, '★ 读失败必须是 ok:false');
+  assert.match(String(failedRead?.nextStep ?? ''), /^下一步：/u,
+    `★★ 连契约都读不出来时也要给「下一步：…」（R6）：${failedRead?.nextStep}`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（口径裁定，第十四轮真机提的）：**status 的下一步四支一律带「下一步：」前缀** ——
+//   以前「目标内容已做满…」那两支没有前缀（其余两支有）⇒ 同一口径两种写法。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 口径裁定：「可以收尾」与「还有欠账」那两句都带「下一步：」前缀（四支统一，同一口径只许一种写法）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: async () => ({ exitCode: 0, output: 'ok', failureKind: 'ok' }) });
+  const sessionId = 't183-prefix';
+  const exec = { agent: { session: { id: sessionId } } };
+  const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+  // ① 无契约（空会话）那一支。
+  const empty = await lifecycle.execute({ action: 'status' }, exec);
+  assert.match(String(empty.nextStep ?? ''), /^下一步：/u,
+    `★★ 空会话的下一步必须带前缀（实际：${empty.nextStep}）`);
+
+  // ② 无方案、还有待办那一支。
+  await lifecycle.execute({
+    action: 'declare',
+    objective: 't183 口径裁定',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }],
+    }],
+  }, exec);
+  const pending = await lifecycle.execute({ action: 'status' }, exec);
+  assert.match(String(pending.nextStep ?? ''), /^下一步：按里程碑往下做/u,
+    `★★ 「按里程碑往下做」那一支必须带前缀（实际：${pending.nextStep}）`);
+
+  // ③ 做完且有未清欠账那一支（以前**没有**前缀 —— 就是第十四轮真机没过的那一支）。
+  assert.equal((await defs.find((one) => one.name === 'goal_milestone')
+    .execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' }, exec))?.ok, true);
+  await ledger.append({
+    goalId: sessionId,
+    revision: 0,
+    at: 1_700_000_000_000,
+    kind: 'owe',
+    reason: '记一笔欠账',
+    by: 'model',
+    debt: {
+      id: 't183-d1',
+      type: 'promise',
+      content: '回头把导出补上',
+      evidence: '原话：「回头把导出补上」',
+      status: 'open',
+      source: 'auto',
+    },
+  });
+  const withDebt = await lifecycle.execute({ action: 'status' }, exec);
+  assert.equal(withDebt?.debtsOpen, 1, '★ 前置条件：1 条未清欠账');
+  assert.match(String(withDebt.nextStep ?? ''), /^下一步：目标内容已做满/u,
+    `★★ 「已做满 + 还有欠账」那一支必须带「下一步：」前缀（实际：${withDebt.nextStep}）`);
+  assert.match(String(withDebt.nextStep ?? ''), /未清欠账要销/u,
+    `★★ 这一支要说清还欠着什么（实际：${withDebt.nextStep}）`);
+
+  // ④ 做完且没有欠账那一支（以前**没有**前缀）。
+  await call('goal_note', { action: 'settle', id: 't183-d1', status: 'done' });
+  const done = await lifecycle.execute({ action: 'status' }, exec);
+  assert.equal(done?.debtsOpen, 0, '★ 前置条件：欠账已销');
+  assert.match(String(done.nextStep ?? ''), /^下一步：目标内容已做满，可以收尾/u,
+    `★★ 「可以收尾」那一支必须带「下一步：」前缀（实际：${done.nextStep}）`);
+  // ★ 四支的写法现在**只有一种**（都带前缀）。
+  for (const [name, value] of [['空会话', empty], ['按里程碑往下做', pending], ['还有欠账', withDebt], ['可以收尾', done]]) {
+    assert.match(String(value.nextStep ?? ''), /^下一步：/u,
+      `★★ ${name} 那一支的下一步必须带「下一步：」前缀（实际：${value.nextStep}）`);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（第八轮审查 R3 的 tools.js 部分）：**模型可见文案里不许出现短工具名** ——
+//   `goal` / `milestone` / `note` / `ask` 这四个短名**都不是工具名**
+//   （0.5.0 只有 goal_lifecycle / goal_milestone / goal_note / goal_ask 四个注册名），
+//   模型照抄就是去调一个不存在的工具 ⇒ 出现就红。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 R3：src/tools.js 的模型可见字符串里不许把短名（goal / milestone / note / ask）当工具名（注册名必须还在）', async () => {
+  const source = await readFile(new URL('../src/tools.js', import.meta.url), 'utf8');
+  // ★ **先剔掉注释行**：模型看不见注释；JSDoc 里的代码块（`` `milestone.add` ``）不是模型可见文案
+  //   （不剔会把「历史说明里的写法」误判成「给模型看的文案」—— 与 test/no-legacy-tool-names.test.mjs 同一口径）。
+  const codeOnly = source.split('\n')
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'));
+    })
+    .join('\n');
+  // ★ 只扫**字符串字面量**（模型真正看得见的文案）。
+  const literals = codeOnly.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/gs) ?? [];
+  const SHORT = '(?<![A-Za-z0-9_])(?:goal|milestone|note|ask)';
+  // 四种「当工具名」的形态：
+  //   ① 调用位：note({action:…}) / goal（action:…）
+  //   ② 「goal action:"complete"」这种「名 + action」
+  //   ③ 中文动词 + 短名（调 ask / 用 goal / 一律用 note …）
+  //   ④ 点号形：milestone.list（真名是 goal_milestone + action:"list"）——
+  //     ★ 只认**动作名**（13 个动作那几个）：`milestone.id` / `milestone.title` 是
+  //     **JS 属性访问**，不是工具名（不许一起判红）。
+  const TOOL_NAME_RE = new RegExp(
+    SHORT + '\\s*[（(]\\s*(?:action|\\{)'
+    + '|' + SHORT + '\\s+action\\s*[:：]'
+    + '|(?:调|用|调用|走|请用|一律用)\\s*' + SHORT + '(?![A-Za-z0-9_])'
+    + '|' + SHORT + '\\.(?:add|accept|waive|list|settle|ask|void|declare|amend|complete|status)(?![A-Za-z0-9_])',
+    'gu',
+  );
+  const hits = [];
+  for (const lit of literals) {
+    const body = lit.slice(1, -1);
+    const found = body.match(TOOL_NAME_RE);
+    if (found !== null) hits.push(`${found[0]} ← ${body.slice(0, 120)}`);
+  }
+  assert.deepEqual(hits, [],
+    `★★ src/tools.js 的模型可见文案里不许出现短工具名（模型照抄就是调死工具）：\n${hits.join('\n')}`);
+  // ★ 反证：守卫本身必须能抓到东西（否则它只是摆设）。
+  const FAKE = '★ 这三种情况**一律用 ask，不许在正文里问**';
+  assert.ok(FAKE.match(TOOL_NAME_RE) !== null,
+    '★ 守卫的正则必须能匹配到「短名当工具名」（反证）');
+  const FAKE_DOT = '★ accept 用：里程碑 id（milestone.list 看有哪些）。';
+  assert.ok(FAKE_DOT.match(TOOL_NAME_RE) !== null,
+    '★ 守卫的正则必须能匹配到「milestone.list」这种点号形（反证）');
+  // ★ 注册名必须还在（不许为了躲守卫把真名字也删了）。
+  for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask']) {
+    assert.ok(source.includes(name), `★ 注册名 ${name} 必须还在`);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t183（队长追加）：**「面板点击」不是批准通道** —— t159 已把那整条通道删掉，
+//   模型可见文案里再写「面板点击」⇒ 模型会去面板上找一个**根本不存在**的按钮。
+//   现在只写还活着的两条：问句卡（用户回答了那张卡）/ 用户本人发过话。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t183 队长追加：src/tools.js 的模型可见文案里「面板点击」0 处（那不是批准通道）', async () => {
+  const source = await readFile(new URL('../src/tools.js', import.meta.url), 'utf8');
+  const codeOnly = source.split('\n')
+    .filter((line) => {
+      const t = line.trim();
+      return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'));
+    })
+    .join('\n');
+  const literals = codeOnly.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/gs) ?? [];
+  const hits = [];
+  for (const lit of literals) {
+    const body = lit.slice(1, -1);
+    if (body.includes('面板点击')) hits.push(body.slice(0, 160));
+  }
+  assert.deepEqual(hits, [],
+    `★★ 模型可见文案里不许再提「面板点击」（t159 已删那条通道）：\n${hits.join('\n')}`);
+  // ★ 两条**还活着**的通道必须写出来（不许把批准来源删空了）。
+  const approval = literals
+    .map((one) => one.slice(1, -1))
+    .find((one) => one.includes('批准来源'));
+  assert.ok(approval !== undefined, '★ 批准来源的说明必须还在');
+  assert.match(approval, /问句卡/u, `★ 批准来源要写「问句卡」：${approval}`);
+  assert.match(approval, /用户本人发过话/u, `★ 批准来源要写「用户本人发过话」：${approval}`);
 });

@@ -486,14 +486,14 @@ export function injectedSessionMessage(text) {
  *   规则只认句式，委婉 / 比喻 / 跨句 / 英文口语抓不到 ⇒ 那些只能靠模型自己看出来了。
  * ★ 为什么**必须每回合在场**（docs/model-guidance-first.md 第 3.1 节）：
  *   「决定要不要用这个工具」的那条判据不在场，就等于默认「不用」——
- *   工具 description 只有模型已经想起 `note` 时才读得到。
+ *   工具 description 只有模型已经想起 `goal_note` 时才读得到。
  * ★ 为什么**不放进**「开工前提醒」那条通道：它有**空返回 + 指纹去重**契约
  *   （没欠账 / 没卡住 / 没承诺 ⇒ 一个字都不注入），普通回合模型根本看不到。
  *   本插件唯一「每用户回合必念」的通道是 `agent/pre-step` 里检测器短唤起那一段。
  * ★ 长度：222 码点（短唤起上限 200，但**触发判据必须留在每回合注入里**，
  *   手册允许略超到 380 —— 这里的判据句就是触发判据，不许搬走）。
  * ★ 文案按第 2 节六条手法写：原则 → 后果 → 白/黑名单成对 → 排序 → 反例 → 可执行判据。
- *   判据 / 正例 / 反例的**长规格**在 `note` 的工具说明里（src/tools.js）。
+ *   判据 / 正例 / 反例的**长规格**在 `goal_note` 的工具说明里（src/tools.js）。
  *
  * @type {string}
  */
@@ -4642,7 +4642,7 @@ export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null
 //
 // ★ 为什么要有它（真机证据，2026-11-04）：
 //   守卫有三条「**本该拦却放过**」的路径 ——
-//     ① 降级放行：调用方拿不到 goal（工具白名单剥掉了 goal_*）→ 闸降级；
+//     ① 降级放行：调用方拿不到 goal_lifecycle（工具白名单剥掉了本插件的工具）→ 闸降级；
 //     ② 协调 / 通信 / 提问类工具放行：求助永远开着（闸不得让人解不开）；
 //     ③ 根不可信时靠**路径后缀**兜底命中的 allow 放行：命中了，但把握不大。
 //   这三条以前只在 logger 里 warn 一行 —— **任何日志文件里都搜不到**
@@ -5301,7 +5301,7 @@ export function createPlaceholderService(config = {}, ledger = null) {
  *        两者不能混用 —— 拿子目录当根会让证据在错的目录里跑。
  *   ⑥ 两边都拿不到 → 返回 `''`，交给 `resolveEvidenceCwd` 按 exec 字段 / fallback 兜底。
  *
- * ★ 为什么不做成工具参数：`milestone` 的参数是模型填的，让模型指定 cwd
+ * ★ 为什么不做成工具参数：`goal_milestone` 的参数是模型填的，让模型指定 cwd
  *   等于给它「在任意目录跑任意命令」的逃逸口。这里只读宿主给的执行上下文。
  *
  * @param {any} exec 宿主的执行上下文。
@@ -5785,8 +5785,8 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
  *   （具体哪一条路由 `shouldSyncChangelog` 按 action 判）。
  */
 export const CHANGELOG_SYNC_TOOLS = Object.freeze([
-    // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，只有 `goal`（declare / amend）
-    //   与 `milestone`（add）会改契约。
+    // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，只有 `goal_lifecycle`（declare / amend）
+    //   与 `goal_milestone`（add）会改契约。
     //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看 shouldSyncChangelog ——
     //     光按工具名判会让 complete / status 白落一次盘。
     'goal_lifecycle',
@@ -5799,7 +5799,7 @@ export const CHANGELOG_SYNC_TOOLS = Object.freeze([
  * 这次调用**要不要**触发调整记录落盘（changelog.md）。
  *
  * ★ 为什么需要这个函数（task-A-4）：CHANGELOG_SYNC_TOOLS 判的是「**这个工具**会不会改契约」，
- *   但 goal 一个入口干两件事：declare 改契约（要落盘）、complete 只落完成记录
+ *   但 goal_lifecycle 一个入口干两件事：declare 改契约（要落盘）、complete 只落完成记录
  *   （**不该**落盘）。光按工具名判 → complete 也会白落一次盘（写盘是纯 IO，
  *   还会让文件的 mtime 乱跳 —— 面板按 mtime 判「文档是不是过期」）。
  * ★ t154：`abandon` 这个动作**已经不存在**（0.5.0 的 goal_lifecycle 只有
@@ -5873,7 +5873,7 @@ export function changelogFilePathOf(pluginRoot, goalId) {
  *   所以：**内容一样 → 一个字节都不写**。
  *
  * ★ 失败绝不影响主流程：整块 try/catch，只 `logger.warn`
- *   （写不出调整记录不该让 `goal` / `goal` 报错）。
+ *   （写不出调整记录不该让 `goal_lifecycle` 报错）。
  *
  * @param {string} goalId 目标 id（= 会话 id，与 `goalIdOf` 同一口径）。
  * @param {{history?: (id: string) => Promise<any[]>}} ledger 账本（读历史用）。
@@ -5929,7 +5929,7 @@ export const objectiveOverLimitText = (contract) => {
     const objective = String(contract?.objective ?? '').trim();
     const length = Array.from(objective).length;
     if (length <= OBJECTIVE_MAX_CHARS) return '';
-    return `当前目标 ${length} 字，超过 ${OBJECTIVE_MAX_CHARS} 字上限 —— 用 goal({ action: "amend", reason: "…" }) 压成一句话，细节挪进里程碑。`;
+    return `当前目标 ${length} 字，超过 ${OBJECTIVE_MAX_CHARS} 字上限 —— 用 goal_lifecycle({ action: "amend", reason: "…" }) 压成一句话，细节挪进里程碑。`;
 };
 
 
@@ -10545,7 +10545,7 @@ const rememberAction = (sessionId, execution) => {
         onApprovalMissing,
         // ★★★ t65：**真的把降级许可查询注入进来**。以前它有形参、却从来没被传 —— 于是
         //   `approved` 恒真，这道「降级必须人类许可」的闸一次都没拦过（用户 2026-11-09 的明令形同虚设）。
-        //   语义与 `milestone` 的 byUser 同一套口径：**本会话 10 分钟内用户本人真的发过话**。
+        //   语义与 `goal_milestone` 的 byUser 同一套口径：**本会话 10 分钟内用户本人真的发过话**。
         //   时间源复用 `userSpokeAt`（t64 起只有真实用户输入会写它，模型伪造不了）。
         downgradeApproved: async ({ goalId: targetGoalId, sessionId: targetSessionId, objective: reqObjective, targets: reqTargets } = {}) => {
           // ★ 两张表都是按**会话 id** 记的（谁问过 / 谁说过话）；工具层传下来的是 goalId。
@@ -10695,7 +10695,7 @@ const rememberAction = (sessionId, execution) => {
         //     （arm / settle / 审计），这一步只摘掉「给工具层的那份转手」。
         // ★★ 验收员（里程碑二审，2026-11-06）。
         //
-        //   为什么必须有：`milestone` 的硬证据只证明「命令跑通了」，
+        //   为什么必须有：`goal_milestone` 的硬证据只证明「命令跑通了」，
         //   证明不了「跑通的命令证明了这条结论」。实测过这个洞：
         //   拿「查某个字段存在」的命令去标「行为正确」的里程碑，退出码确实是 0。
         //
@@ -11653,9 +11653,9 @@ const rememberAction = (sessionId, execution) => {
                     // ── ★★ T36：ask 的**每回合短唤起**（人类回合 + 自动续跑轮都念）────
                     //
                     // ★ 为什么接在这一块（洞一：提醒在，模型看不见）：
-                    //   ask 的工具 description 里原则 / 后果 / 三条判据 / 正反例都齐了，
+                    //   goal_ask 的工具 description 里原则 / 后果 / 三条判据 / 正反例都齐了，
                     //   但那只在**模型已经想起这个工具时**才读得到 ——
-                    //   「压根没想起 ask 时不会去读它的 description」
+                    //   「压根没想起 goal_ask 时不会去读它的 description」
                     //   （docs/model-guidance-first.md 第 3.1 节）。
                     //   真机读数：那个空转 91 轮的会话从头到尾只调过 **1 次** ask，
                     //   其余「需要用户点头」的场合它都在**正文里干问**「选 A 还是 B」。
@@ -12297,7 +12297,7 @@ const rememberAction = (sessionId, execution) => {
                     // ★ 四样都没有 → **什么都不做**（不消耗额度，也不动指纹）。
                     //   ★ t15/t16 复核结论：这条注入通道**不能**用来传「正文写了计划就要落里程碑」——
                     //   它有空返回 + 指纹去重 → 普通回合（没欠账 / 没卡住 / 没承诺）模型看不到。
-                    //   ★ 那条硬要求现在挂在 **milestone 的工具描述**上（src/tools.js）
+                    //   ★ 那条硬要求现在挂在 **goal_milestone 的工具描述**上（src/tools.js）
                     //   —— 工具表是模型**每一轮**都看得见的通道。
                     if (toolBrief === '' && debtText === '' && stuckTip === ''
                         && promiseTip === '') return decision;
@@ -12464,11 +12464,11 @@ const rememberAction = (sessionId, execution) => {
         // 用户口径（2026-11-06 原话）：「每次我发消息都要用闸来拦你，但是**是闸来问你，
         //   而不是你来问我**；如有变更你就去弹窗。」
         //
-        // 所以改目标的工具（goal / goal）在执行前**由本插件返回 ask**，
-        //   宿主拿到 ask 会弹审批卡 —— 问的人**是闸，不是我**；
-        //   宿主文档写明没有审批通道时 ask 直接变成拒绝（fail-closed）。
+        // 所以改目标的工具（goal_lifecycle）在执行前**由本插件返回一张审批卡**
+        //   （宿主那套 `{kind:'ask'}`）—— 宿主拿到它会弹审批卡，问的人**是闸，不是我**；
+        //   宿主文档写明没有审批通道时这张卡直接变成拒绝（fail-closed）。
         // ★ 用 pre-execute 而不是 ctx.tools.guard：guard 只能返回拒绝串，问不了人。
-        // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，改契约的只有 `goal` 的 declare / amend 两条路。
+        // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，改契约的只有 `goal_lifecycle` 的 declare / amend 两条路。
         const GOAL_CHANGE_TOOLS = Object.freeze(['goal_lifecycle']);
         /**
          * ★★★ t139：**承诺面**字段 —— 改了这些才需要用户就这次改动点头。
@@ -12495,7 +12495,8 @@ const rememberAction = (sessionId, execution) => {
          *   本机会话的审批策略是 `never`，此时宿主会把 `ask` **确定性地判成 rejected**，
          *   用户根本看不到卡片，模型只会收到「用户拒绝了工具」——
          *   看起来像「闸在问你」，其实是宿主替用户拒了。所以这里改成
-         *   **拒绝 + 说清去面板点哪里**，由插件自己的面板卡片拿用户点头。
+         *   **拒绝 + 教模型挂一张问题卡**（goal_ask action:"ask"），由插件自己的面板卡片拿用户点头。
+         *   （0.5.0 面板上**没有**批准按钮 ⇒ 放行只走「用户回答那张问题卡」或「他在对话里点名要改什么」。）
          *   （`dsh-intake-gate` 的源码注释写明了同一条坑，它默认也走「自己的卡」。）
          */
         /**
@@ -13296,7 +13297,7 @@ const rememberAction = (sessionId, execution) => {
                             });
                         }
                         // ★★ v5（P2-2）：⑤ 收尾 ⇒ 收尾前把未结 note 汇总（≤300 字，并入收尾清单）。
-                        //   ★ 工具名两个都认：goal（4 工具收口之前）与 goal（收口之后）。
+                        //   ★ 收尾这一路只有 `goal_lifecycle`（4 工具收口之后的现行名）会触发。
                         const recallTool = String(execution?.name ?? execution?.tool ?? '').trim();
                         const recallAction = String(execution?.args?.action ?? '').trim();
                         if (recallAction === 'complete'
@@ -13425,7 +13426,7 @@ const rememberAction = (sessionId, execution) => {
                         //     所以**只在契约类工具成功后**触发，而且 `syncChangelogDoc` 内部
                         //     还会**再做一次内容比对**：内容一样 → 一个字节都不写（幂等）。
                         //   ★ 失败绝不影响主流程：fire-and-forget，`syncChangelogDoc` 整块 try/catch，
-                        //     只 `logger.warn` —— 写不出调整记录不该让 `goal` 报错。
+                        //     只 `logger.warn` —— 写不出调整记录不该让 `goal_lifecycle` 报错。
                         // ★★ task-A-4：按 **action** 判（goal_lifecycle 里只有 declare / amend 改契约）
                         //   —— 光按工具名判会让 complete 白落一次盘。
                         //   ★ t154：`abandon` 动作已不存在，别按它判。
@@ -14352,7 +14353,7 @@ const rememberAction = (sessionId, execution) => {
                             logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                         }
                         // ★★ t34：量一次「本轮有没有进展」，把**连续无进展轮数**交给哨兵。
-                        //   三条口径（里程碑 / ask / 工具写入）见 measureIdleNoProgress 的注释。
+                        //   三条口径（里程碑 / goal_ask / 工具写入）见 measureIdleNoProgress 的注释。
                         //   ★ fail-open：量不出来就是 0（= 不启用新判据，行为与从前一致）。
                         let noProgressRounds = 0;
                         let noProgressDetail = null;
@@ -15368,7 +15369,7 @@ export function toolCallArgs(execution) {
 
 export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alreadyDenied } = {}) {
     const name = String(tool ?? '').trim();
-    // ★★★ v5（0.5.0）/ P3-1：**改契约的只有 `goal` 的 declare / amend 两条路**。
+    // ★★★ v5（0.5.0）/ P3-1：**改契约的只有 `goal_lifecycle` 的 declare / amend 两条路**。
     //   （complete / status 只是收尾 / 查询 —— 拦了目标就永远关不掉。）
     //   ★ 所以这里必须**按 action 判**，不能只看工具名。
     if (name === 'goal_lifecycle') {

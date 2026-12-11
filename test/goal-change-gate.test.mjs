@@ -3157,8 +3157,14 @@ test('★★ t30：目标已完成 + 这句话挂上的那条**已经做完了**
         assert.match(prompt, /已经做完了/, '★ 理由要说清「那条已经做完了」');
         assert.match(prompt, /重开/, '★ 提示里要给出「重开某条已做完的里程碑」这个出口');
         assert.match(prompt, /新增一条里程碑/, '★ 也要给出「新增一条里程碑」这个出口');
-        assert.match(prompt, /goal\(\{ action: "amend"/, '★ 文案要写清怎么调（重开 = goal action:amend 改措辞）');
-        assert.match(prompt, /milestone\(\{ action: "add"/, '★ 文案要写清怎么调（新增 = milestone action:add）');
+        // ★★★ t181：这两个断言原来钉的是**已下线的短调用形状** `goal({…})` / `milestone({…})`
+        //   —— 0.5.0 里那两个工具**不存在**（注册名是 goal_lifecycle / goal_milestone）。
+        //   现在钉**注册名**（更严：短名不再能蒙混过关）。
+        assert.match(prompt, /goal_lifecycle\(\{ action: "amend"/, '★ 文案要写清怎么调（重开 = goal_lifecycle action:amend 改措辞）');
+        assert.match(prompt, /goal_milestone\(\{ action: "add"/, '★ 文案要写清怎么调（新增 = goal_milestone action:add）');
+        // ★ 那条「新增」的示例**必须真能跑通**（不许照抄必被拒）——
+        //   `add` 的白名单里没有 `reason`，所以示例里不许出现它。
+        assert.doesNotMatch(prompt, /goal_milestone\(\{[^}]*\breason\b/, '★ 「新增里程碑」那条示例不许传白名单外的 reason（照抄必被拒）');
     } finally {
         ctx.cleanup();
     }

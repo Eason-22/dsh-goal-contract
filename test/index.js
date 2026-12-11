@@ -191,6 +191,11 @@ import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-check.test.mjs';
 import './no-legacy-tool-names.test.mjs';
+// ★★★ t181：模型可见文案里的**短工具名**（goal / milestone / note / ask）不许再出现
+//   —— 那是 0.5.0 **不存在**的工具名，模型照抄就会调一个不存在的工具。
+//   配套两份：① 短名守卫 + 豁免清单；② 「教给模型的示例真能跑通」（真调一遍工具）。
+import './goal-tool-name-guard.test.mjs';
+import './goal-tool-name-example-runs.test.mjs';
 import './capture-dedupe-restart.test.mjs';
 import './auto-turn-ack.test.mjs';
 import './acceptance-recalc.test.mjs';
