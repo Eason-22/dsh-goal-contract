@@ -3177,11 +3177,12 @@ export function createStateRouteHandler({
     stuck = null,
     nativeGoalState = null,
     onNativeMismatch = null,
-    // ★ 目标变更闸（2026-11-06）：面板读「有没有在等我点头的变更」+ 我点「允许改这一版」。
+    // ★ 目标变更闸（2026-11-06）：面板读「有没有在等我点头的变更」。
     //   ★ 宿主的 `{kind:'ask'}` 在本机会话（审批策略 never）会被**确定性判成 rejected**，
-    //     用户看不到卡片 —— 所以点头这件事走插件自己的面板卡片，这两个回调就是它的出入口。
+    //     用户看不到卡片 —— 所以这件事走插件自己的话术。
+    //   ★★★ t159（F14）：那条「点面板按钮 → 记一条许可」的写侧**已按 §16 删除**（连名字一起）——
+    //     面板按钮 2026-11-24 就撤了，一个发送方都没有；放行只走「用户在对话里发话」。
     goalChangePending = null,
-    allowGoalChange = null,
     // ★★ t4：审批卡片的两条通道（读「待拍板」条目 / 写回用户的两种选择）。
     //   ★ 这两个回调由 registerStateRoute 从**插件自己的服务**上接过来
     //     （服务是 t2 挂在 ctx 上的那个 goalContract 服务；这里不 import index.js —— 那是单向依赖）。
@@ -4664,24 +4665,10 @@ export function createStateRouteHandler({
                     res.end(JSON.stringify({ ok: true }));
                     return undefined;
                 }
-                if (probe.op === 'goal-change-allow') {
-                    const method = String(req?.method ?? 'GET').toUpperCase();
-                    if (method !== 'POST') {
-                        res.statusCode = 405;
-                        res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
-                        return undefined;
-                    }
-                    const sessionId = typeof probe?.sessionId === 'string' ? probe.sessionId.trim() : '';
-                    if (sessionId === '' || typeof allowGoalChange !== 'function') {
-                        res.statusCode = 400;
-                        res.end(JSON.stringify({ ok: false, error: 'no-pending' }));
-                        return undefined;
-                    }
-                    const outcome = allowGoalChange(sessionId);
-                    res.statusCode = outcome?.ok === true ? 200 : 404;
-                    res.end(JSON.stringify(outcome ?? { ok: false }));
-                    return undefined;
-                }
+                // ★★★ t159（F14，§16）：「允许改这一版」那条许可 op 的**服务端分支已删**
+                //   （面板按钮 2026-11-24 撤掉后一个发送方都没有，测试却还钉着它）。
+                //   闸现在的放行路径只有一条：用户在对话里发话（isHumanApprovalGranted）。
+                //   ★ 读侧（goalChangePending）**保留**：面板展示「有没有在等我点头的变更」。
                 // ★★ t4：审批卡片的两个选择（面板上那两个按钮）。
                 //   形状：{ op:'approval-allow', sessionId, choice:'add-to-contract'|'not-allowed', entry:'<要加进允许范围的路径>' }
                 if (probe.op === APPROVAL_DECISION_OP) {
@@ -4938,9 +4925,10 @@ export function registerStateRoute(ctx, {
     //     面板上也因此**永远看不到**「待点头」那张卡（goalChangePending 恒为 null）。
     //   这两个回调是那条通道的**唯一出入口**：不转发 = 按钮点了没反应。
     goalChangePending = null,
-    allowGoalChange = null,
+    // ★★★ t159（F14，§16）：那条「面板点头 → 记许可」的回调已随撤销通道一起删除
+    //   （名字也不再出现）；下面的注释保留「不转发 = 面板那条路是死的」这条教训。
     // ★★ t5：待答问题的答案写回回调（**必须收下并转发** ——
-    //   以前 t5 的 goalChangePending / allowGoalChange 就是因为「收了没转发」
+    //   以前 t5 的那两个回调就是因为「收了没转发」
     //   而让面板那条通道整个是死的：不转发 = 按钮点了没反应）。
     answerGoalQuestion = null,
     // ★★ 待答问题清单（**只读**：面板「还有 N 个问题」的那两个键的数据源）。
@@ -4999,9 +4987,9 @@ export function registerStateRoute(ctx, {
         describeSession,
         listRelatedSessions,
         updateCriticConfig,
-        // ★★ t5：把「点头通道」这两个回调**真的传下去**（不传 = 面板那条通道是死的）。
+        // ★★ t5：把「待点头」的**读侧**真的传下去（不传 = 面板看不到那张卡）。
+        //   ★★★ t159（F14）：写侧那条「点头」回调已删（通道没有发送方），不再转发。
         goalChangePending,
-        allowGoalChange,
         // ★★ t4：把审批卡片那两条通道**真的传下去**（不传 = 面板那张卡永远读不到内容、点了也没反应）。
         approvalPending: (sessionId) => {
             const reader = resolveApprovalService()?.readPendingApproval;

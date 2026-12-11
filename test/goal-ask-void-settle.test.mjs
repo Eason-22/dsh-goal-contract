@@ -180,8 +180,14 @@ test('T125-⑤ 没注入写入器也不炸（老接线行为不变：这一路�
         result = ask.execute({ action: 'void', voidCallIds: ['call-void-4'] }, EXEC);
     }, '★★ 没注入写入器不许炸');
     result = await result;
-    assert.equal(result.status, 'voided', '★ 照旧返回 voided');
+    // ★★★ t158（第三轮审查 K9）**口径变更**：没有写入器 ≠ 作废成功。
+    //   以前断言 `status === 'voided'`（接线缺失也谎报作废）；现在与「写失败」同口径
+    //   —— 如实 rejected 并说清「没有落账通道」，callIds 仍原样回显（知道是哪几条没落账）。
+    //   ★ 这不是把断言改松：`voided` 那一档由 T125-① ③ ⑥ 用**真写入器**继续钉着。
+    assert.equal(result.status, 'rejected', '★★ 没有落账通道不许回 voided（K9：假成功）');
     assert.deepEqual(result.callIds, ['call-void-4'], '★ callIds 原样回显');
+    assert.match(String(result.error ?? ''), /没有落账通道/u, '★★ 必须说清「没有落账通道」（不是「作废成功」）');
+    assert.match(String(result.error ?? ''), /别对用户说/u, '★ 文案要明确交代「别对用户说已作废」');
 });
 
 test('T125-⑥ 中间层真的转手：走真注册路径（registerGoalTools）时写入器能到工具手里', async () => {

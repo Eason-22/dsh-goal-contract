@@ -1087,7 +1087,7 @@ import { apply, approvalRequestedByMessage, isHumanApprovalGranted, USER_SPOKE_A
 // ═══════════════════════════════════════════════════════════════════════════
 //
 
-test('★★ t5 F-T2（端到端）：面板点「允许改这一版」→ 工具层的降级闸真的放行', async () => {
+test('★★ t5 F-T2（端到端）：闸问过之后**用户在对话里发话** → 工具层的降级闸真的放行', async () => {
     const app = await fr1Boot('fr1-panel');
     try {
         // ① 用户发话 + 模型这一轮开始跑。
@@ -1105,8 +1105,7 @@ test('★★ t5 F-T2（端到端）：面板点「允许改这一版」→ 工�
         assert.equal(denied.ok, false, '★ 没有许可 → 工具层的降级闸拒（账本零写入）');
 
         // ③ **面板看得见这张卡**（同一个真路由 handler 发一次 GET）——
-        //   「面板看得见卡 → 点了才放行」必须是一条**完整真链路**：
-        //   读侧（GET → payload.goalChangePending）与写侧（POST → allowGoalChange）走的是同一个 handler。
+        //   读侧保留：「有没有在等我点头的变更」仍然要被展示出来。
         const getRes = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
         await app.routeHandler({
             method: 'GET',
@@ -1115,30 +1114,25 @@ test('★★ t5 F-T2（端到端）：面板点「允许改这一版」→ 工�
         }, getRes);
         assert.equal(getRes.statusCode, 200, `★ 面板取状态要通（实际：${getRes.body}）`);
         const payload = JSON.parse(getRes.body);
-        assert.ok(payload.goalChangePending, '★★ 面板必须看得见「待点头」这张卡（否则按钮不会显示）');
+        assert.ok(payload.goalChangePending, '★★ 面板必须看得见「待点头」这张卡（否则用户不知道要发话）');
         assert.equal(payload.goalChangePending.tool, 'goal_lifecycle', '★ 卡上的工具名要对得上');
         assert.equal(payload.goalChangePending.objective, contract.objective, '★ 卡上的目标陈述要对得上');
 
-        // ④ **面板上点「允许改这一版」** → 走的就是面板那条 POST 通道（state 路由）。
-        const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
-        await app.routeHandler({
-            method: 'POST',
-            url: '/api/dsh-goal-contract/state',
-            headers: { host: 'localhost' },
-            body: JSON.stringify({ op: 'goal-change-allow', sessionId: app.sessionId }),
-        }, res);
-        assert.equal(res.statusCode, 200, `★ 面板那条通道要通（实际：${res.body}）`);
-        assert.equal(JSON.parse(res.body).ok, true, '★ 点头要被服务端记下');
+        // ④ **★★★ t159（F14）**：原来这一步是「面板 POST `goal-change-allow` → 记一条许可」。
+        //   那条撤销通道已按 §16 删除（面板按钮 2026-11-24 就撤了、一个发送方都没有），
+        //   所以这里改成**唯一还活着的那条放行路径**：用户在对话里发话（原话就是批准）。
+        fr1Speak(app, '按这一版改，我同意', 'm-2');
+        await fr1PreStep(app, '按这一版改，我同意', 'm-2');
 
-        // ⑤ 下一次目标变更调用：闸把这次许可用掉 → 工具层读到 approvedAt > 0 → 放行。
+        // ⑤ 下一次目标变更调用：闸看到「问过之后用户说了话」→ 放行。
         await fr1PreExecute(app, 'goal_lifecycle', { action: 'declare', ...contract });
         const allowed = await fr1Declare(app, contract);
-        assert.equal(allowed.ok, true, `★★ 面板点过头之后必须放行（实际：${allowed.message}）`);
+        assert.equal(allowed.ok, true, `★★ 用户发话之后必须放行（实际：${allowed.message}）`);
         const landed = await app.service.ledger.read(app.sessionId);
         assert.equal(
             landed?.acceptance?.[0]?.milestones?.[0]?.done,
             true,
-            '★ 点头之后那条里程碑才真的落地（面板那个按钮不是摆设）',
+            '★ 用户发话之后那条里程碑才真的落地（放行不是摆设）',
         );
     } finally {
         app.cleanup();
@@ -1206,34 +1200,42 @@ test('★★ t5 源码守卫：面板按钮 + 文案 + 去掉 fail-open（不许
     const index = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
     const tools = readFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
     // ① ★★ 2026-11-24：面板上那个「允许改这一版」按钮**撤了**（契约详情栏的旧内容
-    //   一起去掉，只留台账）。★ 但**后端那个 op 一个字没动** —— 模型在闸里问过用户、
-    //   用户再说一句话，许可照样生效（下面两条断言继续守着这条命）。
+    //   一起去掉，只留台账）。
+    //   ★★★ t159（F14，§16）：那条 op 的**后端通道也已删除**（面板撤了之后一个发送方都没有，
+    //   测试却还钉着它 ⇒ 旧路替已定案的决定说话）。所以下面两条断言方向改成「必须 0 命中」：
+    //   客户端不拼这个 op、服务端不认这个 op、index.js 不再对外暴露那个回调。
     assert.ok(
         !client.includes("'data-role': 'goal-change-allow'"),
         '★ 面板上不再有「允许改这一版」按钮（旧界面内容已撤）',
     );
-    // ★ 文案「允许改这一版」在 client.js 里**还有**（闸的报错说明里用得到），
-    //   所以这条只能钉 data-role（上面那条）；面板上那个按钮本身已经撤了。
     assert.ok(
-        client.includes("op: 'goal-change-allow'"),
-        '★ 后端那个 op 还在（闸里问过 + 用户再说一句话 → 许可照样生效）',
+        !client.includes("op: 'goal-change-allow'"),
+        '★★ t159：客户端**不许**再拼这条已删通道的 op（没有发送方）',
+    );
+    const stateRoute = readFileSync(new URL('../src/state-route.js', import.meta.url), 'utf8');
+    assert.ok(
+        !stateRoute.includes("'goal-change-allow'"),
+        '★★ t159：服务端**不许**再认这条已删通道的 op（通道本体已按 §16 删除）',
+    );
+    assert.ok(
+        !index.includes('allowGoalChange'),
+        '★★ t159：index.js 不许再对外暴露那条已删通道的回调（连名字一起删）',
     );
     // ★★ task-11：面板上那个「允许改这一版」按钮**撤了**（task-6：契约详情栏只留台账）
     //   → 面板侧那段「待点头」的读侧死代码（`const goalChangePending = ...`）也一起清掉了。
     //   ★ 所以这条守卫的**方向**反过来了：客户端**不许再读**这个键
     //   （留着就是一份没人用的死代码 —— 面板上已经没有那个键的用处了）。
-    //   ★ 后端那条通道**一个字没动**：服务端照样把「待点头」那张卡带给面板，
-    //   闸照样认「允许改这一版」（下面那条 op 断言继续守着这条命）。
+    //   ★ 后端那条通道的**读侧**保留：服务端照样把「待点头」那张卡带给面板；
+    //     写侧（op 那条）已按 t159 删除（见上面那条断言）。
     assert.ok(
         !client.includes('state?.goalChangePending'),
         '★★ 死代码已清，不许再出现（面板不再读服务端 payload 里那个键）',
     );
-    // ★★ task-11：发送侧那个死函数（点按钮 → POST 那个 op）也一起清了。
-    //   ★ op 本身**还活着**：客户端侧的唯一出处是那个纯请求构造函数
-    //   （`buildGoalChangeAllowRequestInit`），服务端认这个 op —— 下面那条断言守着。
+    // ★★★ t159（F14）：客户端侧那个纯请求构造函数也已随通道删除（原来它是 op 的唯一出处）。
+    //   现在守的是「名字也不许留」：client.js 里再出现这个回调名 = 旧路又活了一部分。
     assert.ok(
         !client.includes('allowGoalChange'),
-        '★★ 死代码已清，不许再出现（面板上已经没有那个点按钮的处理器）',
+        '★★ t159：面板侧那个点按钮的处理器不许回来（通道已按 §16 删除）',
     );
     // ② fail-open 不许回来。
     //   ★★ t7：以前这里是一句**逐字正则**（钉死实现写法）—— 改个缩进就假失败、

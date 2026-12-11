@@ -1,4 +1,4 @@
-/* source-sha256: b41bbd64526c3dcd */
+/* source-sha256: 16f78926832a5a70 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -1274,26 +1274,13 @@ window.__ModuleLoader__.load({
         };
     }
 
-    /**
-     * 「允许改这一版」这条许可通道的请求（**纯函数**：只拼请求，不发）。
-     *
-     * ★ 面板上那个按钮已经撤了（契约详情栏只留台账）→ 面板**不再**发这个请求，
-     *   那段死代码（读侧 + 发送侧）已经清掉。
-     *   ★ 但**后端那条通道还活着**：闸里问过用户、用户再说一句同意的话 → 许可照样生效
-     *   （服务端认这个 op → 插件里那个「用户点头」入口）。
-     *   所以这里保留客户端侧这条通道的**唯一出处**：以后谁要再发这个 op，从这里取，
-     *   不用再抄一遍 op 名（t5 守卫钉的就是这一行）。
-     *
-     * @param {string} sessionId 会话 id。
-     * @returns {{method: string, headers: Record<string, string>, body: string}}
-     */
-    function buildGoalChangeAllowRequestInit(sessionId) {
-        return {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ op: 'goal-change-allow', sessionId: safeText(sessionId) }),
-        };
-    }
+    // ★★★ t159（F14，§16）：这里原来还有「允许改这一版」那条许可通道的**唯一出处**
+    //   （一个纯请求构造函数，拼一个已下线的 POST body）。
+    //   审查指出：面板按钮 2026-11-24 就撤了，**发送方一个都没有**，后端那条通道却原样活着，
+    //   测试还钉着它 —— 等于让一条没人走的旧路替已定案的决定说话。
+    //   ⇒ 本单把通道**连名字一起删**（客户端构造函数 + 服务端 op + 钉它的断言）；
+    //     闸现在的放行路径只有一条：**用户在对话里发话**（`isHumanApprovalGranted`）。
+    //   ★ 不许留「兼容别名 / 以后再接」的空壳：要重新接审批卡，就重新设计一条通道。
 
     /**
      * 把一条台账记录压成「from → to」摘要。

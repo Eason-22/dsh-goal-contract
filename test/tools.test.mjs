@@ -4531,3 +4531,87 @@ test('★★★ t153：没有任何豁免时 status 渲染**逐字不变**（零
   );
   assert.doesNotMatch(text, /\[豁免\]|已豁免/u, '★ 不许无中生有冒出「豁免」标记（目标文案里那两个字不算）');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t158（第三轮审查 K9 / K1）：void 无写入器不许假成功 + status 两处口径统一
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t158 K9：goal_ask(void) 在「没有落账通道」时不许回 voided（接线缺失 ≠ 作废成功）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  // ★ 刻意**不注入** appendPendingSettle（模拟接线缺失）。
+  const ask = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger })
+    .find((d) => d.name === 'goal_ask');
+  const result = await ask.execute(
+    { action: 'void', voidCallIds: ['call-no-channel'] },
+    { agent: { session: { id: 't158-k9' } }, callId: 'call-9' },
+  );
+  assert.equal(result.status, 'rejected', `★★ 没有落账通道不许回 voided（实际：${JSON.stringify(result)}）`);
+  assert.deepEqual(result.callIds, ['call-no-channel'], '★ 仍要回显这次要作废的 id（知道是哪几条没落账）');
+  assert.match(String(result.error ?? ''), /没有落账通道/u, '★★ 文案必须说清「没有落账通道」');
+  assert.match(String(result.error ?? ''), /别对用户说/u, '★ 文案要明确交代「别对用户说已作废」');
+  // ★ 对照组：有真写入器 ⇒ 照旧 voided（不许把正常路堵了）。
+  const ok = await buildGoalToolDefinitions({
+    downgradeApproved: async () => true, ledger, appendPendingSettle: () => true,
+  }).find((d) => d.name === 'goal_ask').execute(
+    { action: 'void', voidCallIds: ['call-ok'] }, { agent: { session: { id: 't158-k9' } } },
+  );
+  assert.equal(ok.status, 'voided', '★ 有通道时照旧 voided');
+});
+
+test('★★★ t158 K1：status 与 list 对「整条里程碑全豁免」用**同一个**标记（[豁免] 而不是 [x]）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const EXEC158 = { agent: { session: { id: 't158-k1' } } };
+  const named = (name) => defs.find((tool) => tool.name === name);
+
+  await named('goal_lifecycle').execute({
+    action: 'declare',
+    objective: 't158 K1：两处说法统一',
+    milestones: [
+      {
+        id: 'm1',
+        title: '整条全豁免',
+        acceptance: [
+          { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+          { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+        ],
+      },
+      { id: 'm2', title: '没开始', acceptance: [{ id: 'a1', claim: '乙一', judge: 'model', rubric: ['乙一'] }] },
+    ],
+  }, EXEC158);
+  // 整条 m1 的两条全豁免
+  for (const acceptanceId of ['a1', 'a2']) {
+    const w = await named('goal_milestone').execute({
+      action: 'waive', milestoneId: 'm1', acceptanceId, reason: '这条判据本身写错了，本轮不做',
+    }, EXEC158);
+    assert.equal(w?.ok, true, `m1/${acceptanceId} 豁免必须成功：${String(w?.message ?? '')}`);
+  }
+
+  const status = await named('goal_lifecycle').execute({ action: 'status' }, EXEC158);
+  const item = status.items.find((one) => one.title === '整条全豁免');
+  // ① 数据层：父级必须带 waived / waivedCount（以前只有叶子有）
+  assert.equal(item?.waived, true, '★★ status 的父条目必须带 waived:true（整条全豁免）');
+  assert.equal(item?.waivedCount, 2, '★ waivedCount = 2（两条子项都被豁免）');
+
+  // ② 渲染层：父条目画 `[豁免]`，**不许**画 `[x]`（真机报的就是两处不一致）
+  const text = named('goal_lifecycle').output.render({ action: 'status' }, status)
+    .map((one) => one.text).join('\n');
+  const parentLine = text.split('\n').find((line) => line.includes('整条全豁免') && !line.startsWith('    '));
+  assert.ok(parentLine, `★ 父条目必须出现在渲染里：\n${text}`);
+  assert.match(parentLine, /\[豁免\]/u, `★★ 整条全豁免的里程碑必须画 [豁免]（实际：${parentLine}）`);
+  assert.doesNotMatch(parentLine, /\[x\]/u, '★★ 不许再画 [x]（与 list 的说法不一致就是这条）');
+
+  // ③ 与 list 同口径：list 里这条也必须画 [豁免]
+  const listed = await named('goal_milestone').execute({ action: 'list', status: 'all' }, EXEC158);
+  const listText = named('goal_milestone').output.render({ action: 'list', status: 'all' }, listed)
+    .map((one) => one.text).join('\n');
+  const listLine = listText.split('\n').find((line) => line.includes('整条全豁免') && !line.startsWith('    '));
+  assert.match(listLine ?? '', /\[豁免\]/u, '★ list 里同一里程碑也必须是 [豁免]');
+
+  // ④ 结构化 JSON 的父级要带 waived / waivedCount（模型能按字段核）
+  const jsonLine = text.split('\n').find((line) => line.startsWith('结构化（JSON）：'));
+  assert.ok(jsonLine, '★ 有豁免时必须给结构化 JSON');
+  const payload = JSON.parse(jsonLine.replace('结构化（JSON）：', ''));
+  const jsonItem = payload.items.find((one) => one.title === '整条全豁免');
+  assert.equal(jsonItem?.waived, true, '★★ JSON 的父级必须带 waived:true（以前只有扁平叶子明细）');
+  assert.equal(jsonItem?.waivedCount, 2, '★★ JSON 的父级必须带 waivedCount');
+});

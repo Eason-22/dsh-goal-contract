@@ -163,7 +163,11 @@ test('★ 源码守卫：index.js / state-route.js / client.js 里必须真的�
   assert.ok(index.includes('goalChangeGate'), 'index.js 里必须有 goalChangeGate');
   assert.ok(index.includes("'goal_lifecycle'") && index.includes('declare') && index.includes('amend'), '闸必须按 action 管 goal 的 declare / amend 两条路');
   assert.ok(index.includes('userSpokeAt'), '必须记录「这一轮用户发话了吗」');
-  assert.ok(index.includes('allowGoalChange'), '必须有「用户点头」的入口');
+  // ★★★ t159（F14，§16）：这里原来钉着「必须有『用户点头』的入口」（那个面板点按钮的回调）。
+  //   那条撤销通道已删除（面板按钮 2026-11-24 撤了、一个发送方都没有），所以改成**反方向**：
+  //   index.js 里**不许**再有那个回调；放行路径只剩「用户在对话里发话」这一条
+  //   （下一行 userSpokeAt 的断言仍然守着它）。
+  assert.ok(!index.includes('allowGoalChange'), '★★ t159：那条已删通道的回调不许回来（连名字一起删）');
   assert.ok(
     index.includes("ctx.on('agent/inbox/claimed'"),
     '必须有「用户发消息」的监听（agent/inbox/claimed）',
@@ -176,9 +180,12 @@ test('★ 源码守卫：index.js / state-route.js / client.js 里必须真的�
   const gateCall = index.indexOf('goalChangeGate(');
   assert.ok(preExecute > 0 && gateCall > preExecute, '闸必须挂在 tools/pre-execute 里被调用');
 
+  // ★★★ t159（F14，§16）：这条原来钉「state-route 必须处理『允许改这一版』的写请求」。
+  //   那条写通道已删除（面板按钮早撤了、一个发送方都没有），所以改反方向：
+  //   服务端**不许**再认那个 op —— 留着就等于让一条没人走的旧路继续活着。
   assert.ok(
-    route.includes("probe.op === 'goal-change-allow'"),
-    'state-route 必须处理「允许改这一版」的写请求',
+    !route.includes("probe.op === 'goal-change-allow'"),
+    '★★ t159：那条已删的写通道不许回来（连 op 名一起删）',
   );
   assert.ok(route.includes('goalChangePending'), 'state-route 必须把「待点头」带给面板');
 

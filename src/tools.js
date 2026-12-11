@@ -6,10 +6,11 @@
  *   goal_note      —— add / list / settle
  *   goal_ask       —— ask / void
  *
- * ★ t148（§16「删掉机制，连名字一起删」）：**旧工具整套已经删干净** ——
+ * ★ t148 + t158（§16「删掉机制，连名字一起删」）：**旧工具整套已经删干净** ——
  *   `goal_contract` / `goal_item` / `goal_claim` / `goal_query` / `goal_todo` /
  *   `goal_route` / `goal_owe` / `goal_settle` / `goal_settle_queue` / `goal_history` /
- *   `goal_round` / `goal_ack` 的 **7 个 handler、只服务它们的常量、给它们的那份会话态注入**
+ *   `goal_round` / `goal_ack` 那一套的 **handler（含 t158 补删的三个残余执行体：
+ *   探索 / note-add / settle 那三个零引用函数）、只服务它们的常量与函数、给它们的那份会话态注入**
  *   一个都不留（留着它们 = 下一个会话会照着去「修」已经下线的功能）。
  *   真机调用旧路由动作仍然**明确失败**（`test/route-retired.test.mjs` 钉着）。
  *
@@ -316,9 +317,6 @@ function defaultPathExists(target) {
     }
 }
 
-
-/** `goal_settle` 允许的**参数键**（白名单）。 */
-export const SETTLE_ALLOWED_KEYS = Object.freeze(['id', 'how', 'why']);
 
 /**
  * 一条欠账的**摘要**（工具返回值 / 拒绝文案里用）。
@@ -2922,30 +2920,6 @@ const GOAL_TOOL_OUTPUT = {    schema: {
 };
 
 
-/**
- * ★★ task-23：`goal_settle_queue`（**直接销账**）能销成的状态。
- *
- * ★ 为什么只有 done / dropped：销账 = 这条待办**不再挂着**。
- *   `noted`（已并入目标）是**别的入口**（goal_route 的 append / replace）写的；
- *   `open`（还在排队）不是「销掉」——
- *   本工具只负责「这件事处理完了」与「这件事不做了」两种结局。
- */
-export const QUEUE_SETTLE_STATUSES = Object.freeze(['done', 'dropped']);
-
-/**
- * 「按什么挑中那条未完结事项」的**唯一真相**（schema 与产出侧都从它派生）。
- *
- * ★ 为什么必须有这个常量（2026-12-02 修真 bug）：产出侧在「前缀命中」时写
- *   `matchedBy = 'text-prefix'`，而两处 output schema 的 enum 只声明了 `['id', 'text']`
- *   —— 宿主的严格校验直接报 `value.matchedBy must be one of ["id","text"]`，
- *   **整个 goal_todo 工具当场报废**（不只是 settleQueue 那个动作）。
- *   实测：一次真实调用就这样失败了，而单测全绿（单测直接调函数、不过宿主 schema）。
- *
- * 口径：`id` 精确指定 / `text` 按相似度挑 / `text-prefix` 按前缀直接命中
- *   （前缀命中比相似更严，但不是完全一致 —— 分开报，调用方才知道这次是「凑上的」）。
- */
-export const QUEUE_MATCHED_BY_VALUES = Object.freeze(['id', 'text', 'text-prefix']);
-
 
 /**
  * ★★★ v5（0.5.0）/ P2-1：**未完结事项（note）的三个动作**。
@@ -3691,6 +3665,10 @@ const GOAL_QUERY_OUTPUT = {
                         //   老 goal_query 的 acceptance[].checked 就是这个语义；归位到 items 时
                         //   只留了 done ⇒ 「勾子里程碑」与「勾整条」分不开（读侧少一个可判定的状态）。
                         checked: { type: 'boolean' },
+                        // ★★★ t158（K1）：**父级豁免口径**（与 list 同一把尺）——
+                        //   漏声明就会被宿主判 invalid output（这个节点是 `additionalProperties:false`）。
+                        waived: { type: 'boolean' },
+                        waivedCount: { type: 'integer' },
                         // ★★★ v5（0.5.0）/ P3-1：**autoItem**（纯文字验收条目的自动子项）——
                         //   milestone 工具的描述里明写「验收条目里看得到 autoItem.id」，
                         //   产出侧补上之后 schema 也得声明（否则严格节点判 invalid output）。
@@ -3868,11 +3846,22 @@ const GOAL_QUERY_OUTPUT = {
                 for (const one of waivedItems) {
                     lines.push(`- ${one.parentIndex}. ${one.parentTitle} / ${one.acceptanceId} ${one.title}`);
                 }
+                // ★★★ t158（K1）：**父级也要进结构化 JSON**（带 waived / waivedCount）——
+                //   以前 JSON 里只有扁平的叶子明细，父条目「整条全豁免」这件事看不出来，
+                //   于是 status 画 `[x]` 与 list 画 `[豁免]` 两种说法谁也说不清哪个对。
+                const parentItems = items.map((item) => ({
+                    index: Number(item?.index) || 0,
+                    title: String(item?.title ?? ''),
+                    done: item?.done === true,
+                    waived: item?.waived === true,
+                    waivedCount: Number(item?.waivedCount) || 0,
+                }));
                 lines.push(`结构化（JSON）：${JSON.stringify({
                     doneCount,
                     doneRealCount: Number(value?.doneRealCount ?? 0),
                     totalCount,
                     waivedCount: waivedTotal,
+                    items: parentItems,
                     waived: waivedItems,
                 })}`);
             }
@@ -4386,15 +4375,23 @@ const MILESTONE_OUTPUT = {
         required: ['ok'],
         additionalProperties: true,
     },
-    // ★★★ t153：render 不再只是 `message` —— 查询类结果（list）必须把**结构化明细**交给模型：
-    //   每条里程碑、每条验收条目的 id / claim / waived / done，外加一段紧凑 JSON。
-    //   ★ 没有明细时（add / accept / waive 那几条路）输出与从前逐字相同（零回归）。
+    // ★★★ t158（第三轮审查 K2）：**无豁免时逐字回归** ——
+    //   t153 曾经让 list 恒加「明细 + 结构化 JSON」（22 字符 → 600 字符），
+    //   但那份明细只在**真有豁免**时才需要（用户/模型要看清豁免了哪一条）。
+    //   ⇒ 现在：**没有豁免 ⇒ 只回 message**（与 t153 之前逐字一致）；
+    //     **有豁免 ⇒ message + 逐条明细 + 已豁免明细 + 结构化 JSON**（模型能按字段核，不再只有散文）。
+    //   ★ add / accept / waive 那几条路本来就没有 milestones / waived 键 ⇒ 输出与从前逐字相同。
     render: (_args, value) => {
-        const lines = [];
         const message = String(value?.message ?? '').trim();
-        if (message !== '') lines.push(message);
         const milestones = Array.isArray(value?.milestones) ? value.milestones : [];
         const waivedEntries = Array.isArray(value?.waived) ? value.waived : [];
+        if (waivedEntries.length === 0) {
+            // 无豁免：老文本（逐字）。
+            if (message !== '') return [{ type: 'text', text: message }];
+            if (milestones.length === 0) return [{ type: 'text', text: JSON.stringify(value ?? {}) }];
+        }
+        const lines = [];
+        if (message !== '') lines.push(message);
         for (const one of milestones) {
             const mark = one?.waived === true
                 ? '[豁免]'
@@ -4411,39 +4408,34 @@ const MILESTONE_OUTPUT = {
                     + (entry?.waived === true ? '（已豁免：这条不再要求做完）' : ''));
             }
         }
-        if (waivedEntries.length > 0) {
-            lines.push(`已豁免明细 ${waivedEntries.length} 条：`);
-            for (const one of waivedEntries) {
-                lines.push(`- ${String(one?.milestoneId ?? '')}/${String(one?.acceptanceId ?? '')}`
-                    + ` ${String(one?.claim ?? '')}（waived=true，不再要求做完）`);
-            }
+        lines.push(`已豁免明细 ${waivedEntries.length} 条：`);
+        for (const one of waivedEntries) {
+            lines.push(`- ${String(one?.milestoneId ?? '')}/${String(one?.acceptanceId ?? '')}`
+                + ` ${String(one?.claim ?? '')}（waived=true，不再要求做完）`);
         }
         // ★ F3：**结构化字段**（模型要能按字段核判据，不能只有散文）。
-        if (milestones.length > 0 || waivedEntries.length > 0) {
-            const payload = {
-                status: String(value?.status ?? ''),
-                milestones: milestones.map((one) => ({
-                    milestoneId: String(one?.id ?? ''),
-                    title: String(one?.title ?? ''),
-                    done: one?.done === true,
-                    waived: one?.waived === true,
-                    waivedCount: Number(one?.waivedCount) || 0,
-                    acceptance: (Array.isArray(one?.acceptance) ? one.acceptance : []).map((entry) => ({
-                        acceptanceId: String(entry?.id ?? ''),
-                        claim: String(entry?.claim ?? ''),
-                        judge: String(entry?.judge ?? ''),
-                        done: entry?.done === true,
-                        waived: entry?.waived === true,
-                        attempts: Number(entry?.attempts) || 0,
-                    })),
+        const payload = {
+            status: String(value?.status ?? ''),
+            milestones: milestones.map((one) => ({
+                milestoneId: String(one?.id ?? ''),
+                title: String(one?.title ?? ''),
+                done: one?.done === true,
+                waived: one?.waived === true,
+                waivedCount: Number(one?.waivedCount) || 0,
+                acceptance: (Array.isArray(one?.acceptance) ? one.acceptance : []).map((entry) => ({
+                    acceptanceId: String(entry?.id ?? ''),
+                    claim: String(entry?.claim ?? ''),
+                    judge: String(entry?.judge ?? ''),
+                    done: entry?.done === true,
+                    waived: entry?.waived === true,
+                    attempts: Number(entry?.attempts) || 0,
                 })),
-                waived: waivedEntries,
-                progress: value?.progress ?? {},
-                notesOpen: Number(value?.notesOpen) || 0,
-            };
-            lines.push(`结构化（JSON）：${JSON.stringify(payload)}`);
-        }
-        if (lines.length === 0) return [{ type: 'text', text: JSON.stringify(value ?? {}) }];
+            })),
+            waived: waivedEntries,
+            progress: value?.progress ?? {},
+            notesOpen: Number(value?.notesOpen) || 0,
+        };
+        lines.push(`结构化（JSON）：${JSON.stringify(payload)}`);
         return [{ type: 'text', text: lines.join('\n') }];
     },
 };
@@ -5647,59 +5639,6 @@ export function reviewContractPaths({ allow, deny, workspaceRoot = '', rootTrust
     }
     return { warnings, suggestedAllow };
 }
-
-/**
- * ★★ task-22：两段文字的**相似度**（0~1）—— 2 字片段的 Dice 系数。
- *
- * ★ 为什么不引库：这个仓**零第三方依赖**是硬规矩，
- *   而「像不像」这件事用字符重叠就够 —— 不需要编辑距离库，更不需要向量库。
- *
- * ★ 怎么算：
- *   - 两段文字各自去掉空白、转小写，切成**相邻 2 字片段**（中文按字切）；
- *   - 分数 = 2 × 共有片段数 ÷ (两边片段总数)  ← Dice 系数，落在 0~1；
- *   - 只有 1 个字的文字按「那一个字」算一个片段
- *     （不然「甲」这种短句永远得 0 分，兜底就永远挑不出来）。
- *
- * @param {string} left 左边的文字。
- * @param {string} right 右边的文字。
- * @returns {number} 0~1 的相似度（完全不像 = 0）。
- */
-export function textSimilarity(left, right) {
-    const shingles = (value) => {
-        const text = String(value ?? '').replace(/\s+/gu, '').toLowerCase();
-        const out = new Set();
-        if (text.length === 0) return out;
-        if (text.length === 1) {
-            out.add(text);
-            return out;
-        }
-        for (let i = 0; i + 1 < text.length; i += 1) out.add(text.slice(i, i + 2));
-        return out;
-    };
-    const a = shingles(left);
-    const b = shingles(right);
-    if (a.size === 0 || b.size === 0) return 0;
-    let shared = 0;
-    for (const one of a) {
-        if (b.has(one)) shared += 1;
-    }
-    return (2 * shared) / (a.size + b.size);
-}
-
-/**
- * ★★ task-4：兜底结算的**相似度阈值** —— 低于它就**不许配**。
- *
- * ★ 为什么是这个数（0.5）：
- *   `textSimilarity` 是**相邻 2 字片段的 Dice 系数**。中文短句里，分数掉到 0.3
- *   以下基本是「都含『修复』两个字」「都含『飞书』两个字」这类**巧合匹配** ——
- *   两条说的根本不是一件事。配上它 = **乱记一笔账**（用户看到的是「关掉的不是
- *   我说过的那件事」），比不结算坏得多。
- *   0.5 之上才算「这两句说的是同一件事」：同义改写（0.7~0.9）稳过，
- *   只差一两个字（0.9+）当然也过。
- * ★ 为什么不能「取最高分就行」：那正是**乱配**的根源 ——
- *   以前只判 `score <= 0`，于是 0.01 分也会配上。
- */
-export const SIMILARITY_MIN = 0.5;
 
 
 /**
@@ -8190,149 +8129,6 @@ downgradeApproved = null,
         };
     };
 
-    // ── goal_ack ────────────────────────────────────────────────────────────
-    const handleAck = async (args = {}, exec = {}) => {
-        const goalId = goalIdOf(exec);
-        const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
-        // ★★★ t78：ack 从「自证」变成「可被事后推翻的断言」——
-        //   落账时记下当期 round intent（最近一条 kind=round 的 intent，没有就 null）；
-        //   理由敷衍时**只提示、不拒绝**（用户明确讨厌「看着很凶实际瞎拦」）。
-        let ackTrailAll = [];
-        try { ackTrailAll = await ledger.history(goalId, 500); } catch { ackTrailAll = []; }
-        const roundIntent = (() => {
-            for (let i = ackTrailAll.length - 1; i >= 0; i -= 1) {
-                if (String(ackTrailAll[i]?.kind ?? '') === 'round') return String(ackTrailAll[i]?.intent ?? '');
-            }
-            return null;
-        })();
-        const lazyHint = isLazyAckReason(reason)
-            ? ' ⚠ 对账理由没有说明「本轮做的事对应契约的哪一条」。本次已记账，但下轮可能被要求解释。'
-            : '';
-
-        if (reason === '') {
-            return failure(goalId, 'goal 需要写清这次探索为什么在允许范围内（reason 不能为空）');
-        }
-        // ★★ 2026-11-06 修（P2 死锁）：**没有契约时，ack 必须成功**。
-        //
-        //   原来这里直接 failure「先用 goal_lifecycle 声明，再记录放行」，
-        //   而每轮注入又说「要改就 goal_amend，不改就 goal_ack」——
-        //   于是形成死锁：想 ack 被要求先 declare，不 declare 又被记欠账。
-        //   另一个会话的实录：goal_ack 连续失败，欠账从 1 条涨到 7 条。
-        //
-        //   语义上也说得通：ack 的意思是「**契约仍然准确**」——
-        //   本来就没有契约，就没有「准不准确」可对账，**直接成功、不写账本**。
-        //   不写账本是对的：没有 from/to 的 ack 记录会让归约多出一条无意义的空契约。
-        const current = await ledger.read(goalId);
-        if (!current) {
-            // ★ 2026-11-10 修 P0-5（验收员点名「ack 真写账本」）：
-            //   原来这里直接返回「视为成功（**未写账本**）」——契约语义上没错（避免空契约记录），
-            //   但真机后果是：账本里一个字都没有，事后既查不到「它到底对账过没有」，
-            //   也没法把它当「这一轮用户发过话」的证据。现在补一条**只记事实、不带契约**的 ack。
-            let appended = null;
-            try {
-                appended = await ledger.append({
-                    goalId,
-                    revision: await ledger.currentRevision(goalId),
-                    at: now(),
-                    kind: 'ack',
-                    from: null,
-                    to: null,
-                    reason,
-                    by: 'model',
-                    contractFingerprint: null,
-                    roundIntent,
-                });
-            } catch (error) {
-                // 落盘失败不许让 ack 本身失败（否则又是个「点了没反应」的死锁）。
-                logger?.warn?.(`[dsh-goal-contract] 无契约时的 ack 留痕失败（不影响本次成功）: ${error?.message ?? error}`);
-            }
-            return {
-                ok: true,
-                status: 'ok',
-                goalId,
-                revision: await ledger.currentRevision(goalId),
-                kind: 'ack',
-                message: '这个会话本来就没有目标契约，所以不需要对账 —— 这次 goal 视为成功'
-                    + (appended ? '，并已在账本里留了一条对账记录（不带契约，只证明「我对过账了」）。' : '（留痕失败，但不影响本次结果）。')
-                    + '如果确实要立契约，再用 goal_lifecycle（action:"declare"）。',
-            };
-        }
-        const revision = await ledger.currentRevision(goalId);
-        // ★★★ t81：契约久未变更的提示（非阻断、按指纹去重）。
-        //
-        //   治的是「用 goal_ack 顶着不改契约」里**唯一能确定性判定**的那一半：
-        //   同一契约指纹已经连续对账多少次没变。**不做「契约 vs 实际工作」的漂移比对**——
-        //   工作侧数据（round 的 intent）还不够，数据不够就判必然瞎报。
-        //   ★ 语气是陈述事实（「这份契约已经很久没变」），不是指控（不说「你漂移了」）。
-        const fingerprintNow = contractFingerprint(current);
-        const stale = ackStaleness(ackTrailAll, fingerprintNow);
-        const staleTip = stale.streak + 1 >= ACK_STALENESS_THRESHOLD && stale.warned !== true
-            ? ` 这份契约已经连续 ${stale.streak + 1} 次对账没有变过。`
-                + '它现在还准确描述你在做的事吗？如果已经不是，请用 goal_lifecycle（action:"amend"）更新它（改目标需要你本人发话）。'
-            : '';
-        const entry = await ledger.append({
-            goalId,
-            revision,
-            at: now(),
-            kind: 'ack',
-            from: current,
-            to: current,
-            reason,
-            by: 'model',
-            contractFingerprint: fingerprintNow,
-            roundIntent,
-            // ★ t81：提醒过就记下来 —— 同一指纹不再重复提醒（否则每轮都烦，用户会学会无视它）。
-            ...(staleTip === '' ? {} : { stalenessWarned: true }),
-        });
-        return {
-            ok: true,
-            status: 'ok',
-            goalId,
-            revision: entry.revision,
-            kind: entry.kind,
-            message: `已记录一次「允许范围内的探索」（revision 不变，仍是 ${entry.revision}）。理由：${reason}${lazyHint}${staleTip}`,
-        };
-    };
-
-    // ── goal_milestone ──────────────────────────────────────────────────────
-    const handleMilestone = async (args = {}, exec = {}) => {
-        const goalId = goalIdOf(exec);
-        const what = typeof args?.what === 'string' ? args.what.trim() : '';
-        if (what === '') {
-            return failure(goalId, 'goal_note（action:"add"）要写清「干成了什么」（what 不能为空）');
-        }
-        const current = await ledger.read(goalId);
-        if (!current) {
-            return failure(goalId, '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再记进展');
-        }
-        // ★ 里程碑**不改契约、不占修订号**：修订号沿用当前的。
-        const revision = await ledger.currentRevision(goalId);
-        const plain = typeof args?.plainReason === 'string' ? args.plainReason.trim() : '';
-        const entry = await ledger.append({
-            goalId,
-            revision,
-            at: now(),
-            kind: 'milestone',
-            from: current,
-            to: current,
-            reason: what,
-            what,
-            by: 'model',
-            ...(plain === '' ? {} : { plain }),
-        });
-        return {
-            ok: true,
-            status: 'ok',
-            goalId,
-            revision: entry.revision,
-            kind: entry.kind,
-            what: entry.what ?? what,
-            plain: entry.plain ?? '',
-            message: `已记一条进展（修订号不变，仍是 ${entry.revision}）：${what}`
-                + (entry.plain ? `（${entry.plain}）` : ''),
-        };
-    };
-
     // ── goal_accept（带证据的里程碑完成）──────────────────────────────────
     /**
      * 标记**某一条验收条件**完成 —— 必须带一条宿主亲自跑过、退出码为 0 的证据。
@@ -9850,43 +9646,6 @@ downgradeApproved = null,
         };
     };
 
-    const handleSettle = async (args = {}, exec = {}) => {
-        const goalId = goalIdOf(exec);
-        const unknown = Object.keys(args ?? {}).filter((key) => !SETTLE_ALLOWED_KEYS.includes(key));
-        if (unknown.length > 0) {
-            return failure(
-                goalId,
-                `goal_note（action:"settle"）不接受这些字段：${unknown.join('、')}`
-                + `（只接受 ${SETTLE_ALLOWED_KEYS.join(' / ')}）—— 本次没有写入账本。`,
-            );
-        }
-        const result = await debts.settle({
-            sessionId: goalId,
-            id: args?.id,
-            action: typeof args?.how === 'string' ? args.how.trim() : '',
-            why: typeof args?.why === 'string' ? args.why : '',
-            source: 'model',
-        });
-        if (!result.ok) return failure(goalId, result.error);
-        const pending = openDebts(await debts.list(goalId));
-        const actionText = result.status === 'done'
-            ? (result.debt?.settleHow === 'waive' ? '已豁免（留痕：谁、什么时候、为什么都在账本里；reopen 可以撤销）' : '已清账')
-            : (result.status === 'doing' ? '标记为在做了' : '撤销了清账（重新打开）');
-        return {
-            ok: true,
-            status: 'ok',
-            goalId,
-            kind: 'settle',
-            debtId: result.debt?.id ?? '',
-            debtType: result.debt?.type ?? '',
-            debtStatus: result.status,
-            openCount: pending.length,
-            debts: pending.map((debt) => debtSummary(debt)),
-            message: `欠账 ${result.debt?.id ?? ''} ${actionText}：${result.debt?.content ?? ''}`
-                + `。这个会话还剩 ${pending.length} 条未清欠账。`,
-        };
-    };
-
     // ── goal_complete ────────────────────────────────────────────────────────
     //
     // ★ 为什么要有这个工具（用户原话）：
@@ -10744,6 +10503,13 @@ downgradeApproved = null,
                 ? stateItem?.checked === true || allMilestonesDone
                 : allMilestonesDone;
             const title = String(item?.title ?? '');
+            // ★★★ t158（第三轮审查 K1）：**父级也要带豁免口径** ——
+            //   以前只有叶子带 `waived`，父条目在 `done` 为真时一律画 `[x]` ⇒
+            //   「整条里程碑全豁免」在 status 里画 `[x]`、在 list 里画 `[豁免]`：**同一份数据两种说法**。
+            //   ★ 口径与 list 严格对齐：`waivedCount` = 被豁免的子项数；
+            //     `waived` = 有子项且**全部**被豁免（没有子项的条目不算豁免）。
+            const waivedCount = milestones.filter((one) => one.waived === true).length;
+            const waived = milestones.length > 0 && waivedCount === milestones.length;
             // ★★★ v5（0.5.0）/ P3-1：**纯文字验收条目的自动子项**（id 由标题派生 → 稳定可复算）。
             //   milestone 工具的描述里明写「goal_lifecycle（action:"status"）的验收条目里看得到 autoItem.id
             //   ——带上它 = 标这一条验收本身」，但产出侧一直没给这个键（描述与实现漂了）。
@@ -10753,6 +10519,9 @@ downgradeApproved = null,
                 index: index + 1,
                 title,
                 done,
+                // ★★★ t158（K1）：父级豁免口径（与 list 同一把尺；渲染据此画 `[豁免]` 而不是 `[x]`）。
+                waived,
+                waivedCount,
                 // ★ **显式勾上整条**（老 acceptance[].checked 的语义）——
                 //   与 `done`（勾上 **或** 里程碑全绿）分开报，读侧才分得清「勾子里程碑」与「勾整条」。
                 checked: stateItem?.checked === true,
@@ -11013,7 +10782,7 @@ downgradeApproved = null,
     // ── v5 / P3-1：milestone 的三条新动作（新增 / 豁免 / 查进度）─────────────────
     //
     // ★ **批准只有一个来源**：`resolveHostApproval`（宿主记录的那一份 ——
-    //   面板的 goal-change-allow 点击，或用户本人 10 分钟内真的发过话）。
+    //   用户本人 10 分钟内真的发过话；t159 起面板那条撤销通道已整条删除）。
     //   模型自己填的 `approvedBy` / `byUser` **都不算**（模型自己弹一张卡就能自证
     //   ⇒ 那等于没有闸）。
 
@@ -11078,14 +10847,21 @@ downgradeApproved = null,
                 acceptance,
             };
         });
+        // ★★★ t158（第三轮审查 K6）：**三个过滤范围必须互斥**，且与文案同一口径 ——
+        //   · `done`  = **真做完**且**没有任何豁免**（以前只要 done 就收，全豁免的里程碑会混进来）；
+        //   · `waived` = **有任何一条被豁免**（t153 起：部分豁免也要查得到）；
+        //   · `open`  = 既没真做完、也没有任何豁免（还有活要干）。
+        //   三者互斥：同一里程碑在 done / open / waived 里**只会在其中一档出现**。
+        const isDone = (one) => one.done === true && Number(one.waivedCount) === 0;
+        const isWaived = (one) => Number(one.waivedCount) > 0;
         const filtered = wanted === 'all'
             ? list
-            : list.filter((one) => (wanted === 'done'
-                ? one.done === true
-                : wanted === 'waived'
-                    // ★ t153：**有任何一条被豁免**就要列出来（不只是「整条都豁免」）。
-                    ? Number(one.waivedCount) > 0
-                    : one.done !== true && one.waived !== true));
+            : list.filter((one) => {
+                if (wanted === 'done') return isDone(one);
+                if (wanted === 'waived') return isWaived(one);
+                // open：既不是「真做完」，也没有任何豁免。
+                return !isDone(one) && !isWaived(one);
+            });
         // ★★★ t153：**逐条的豁免明细**（扁平数组）——模型/用户直接读得到「豁免的是哪一条」。
         //   ★ 键名固定：milestoneId / acceptanceId / claim / waived:true（真机复验就按这四个字段核）。
         const waived = [];
@@ -11111,17 +10887,34 @@ downgradeApproved = null,
             (x) => x.done === true && x.waived !== true,
         ).length, 0);
         const waivedMilestoneCount = list.filter((one) => Number(one.waivedCount) > 0).length;
-        const filteredWaivedCount = filtered.reduce((sum, one) => sum + Number(one.waivedCount ?? 0), 0);
+        // ★★★ t158（K6）：**文案必须与过滤范围一致** ——
+        //   以前不管 status 是哪一档，文案都拿**全局**的 doneReal / waived 去报，
+        //   于是 `status:"open"` 的回复里也会冒出「另 1 条已豁免」（那条根本不在这次结果里）。
+        //   现在：`all` 报全局；`open/done/waived` 只报**这一档过滤后**的数。
+        const scopedTotal = wanted === 'all'
+            ? total
+            : filtered.reduce((sum, one) => sum + Math.max(one.acceptance.length, 1), 0);
+        const scopedDoneReal = wanted === 'all'
+            ? doneRealCount
+            : filtered.reduce((sum, one) => sum + one.acceptance.filter(
+                (x) => x.done === true && x.waived !== true,
+            ).length, 0);
+        const scopedWaived = wanted === 'all'
+            ? waivedCount
+            : filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.waived === true).length, 0);
+        const scopeLabel = wanted === 'all' ? '' : (
+            wanted === 'done' ? '（只看真做完的）' : (wanted === 'waived' ? '（只看有豁免的）' : '（只看还没做完的）')
+        );
         let notesOpen = 0;
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
         } catch {
             notesOpen = 0;
         }
-        const countText = `里程碑 ${filtered.length} 条`
-            + (filteredWaivedCount > 0 ? `（其中 ${filteredWaivedCount} 条验收条目已豁免）` : '')
-            + `；真做完 ${doneRealCount}/${total} 条验收条目`
-            + (waivedCount > 0 ? `，另 ${waivedCount} 条已豁免（不再要求做完）` : '')
+        const countText = `${wanted === 'all' ? '里程碑' : `里程碑${scopeLabel}`} ${filtered.length} 条`
+            + (scopedWaived > 0 ? `（其中 ${scopedWaived} 条验收条目已豁免）` : '')
+            + `；真做完 ${scopedDoneReal}/${scopedTotal} 条验收条目`
+            + (scopedWaived > 0 ? `，另 ${scopedWaived} 条已豁免（不再要求做完）` : '')
             + '。';
         return {
             ok: true,
@@ -11641,8 +11434,20 @@ downgradeApproved = null,
                     };
                 }
             }
-            // ★ 没注入写入器 = 这条通道不存在（单元夹具的最小形状）；生产路径 index.js 一定会注入。
-            //   ★ 不在这里 fail-closed：那不是「落账失败」，而是「没有落账通道」（另一条闸的事）。
+            // ★★★ t158（第三轮审查 K9）：**没有落账通道 = 不许回成功**。
+            //   以前这里直接 `return {status:'voided'}` —— 写入器没注入（接线缺失 / 老夹具）时，
+            //   模型与用户都以为「作废了」，实际**一条结算记录都没有**，那条问题还挂在待答清单里。
+            //   ⇒ 与「写失败」同口径：如实 rejected，并说清「没有落账通道」，让调用方去修接线。
+            //   ★ 不抛异常（抛出去整次调用就崩了），也不写账本。
+            if (typeof appendPendingSettle !== 'function') {
+                return {
+                    status: 'rejected',
+                    callIds: voidCallIds,
+                    error: '作废**没有落账通道**：这次调用拿不到结算写入器（接线缺失），'
+                        + '所以一条结算记录都没写——那几条仍会留在待答清单里（面板 / 召回还会出现）。'
+                        + '别对用户说「已作废」；先确认插件接线（appendPendingSettle 注入）再重试。',
+                };
+            }
             return { status: 'voided', callIds: voidCallIds };
         }
         if (!Array.isArray(questions) || questions.length === 0) {
@@ -13322,8 +13127,9 @@ export function hostApprovalQuestionOf(approvalLookup, goalId, at) {
 /**
  * ★★★ v5（0.5.0）/ P1-1：**用户批准的宿主记录**（唯一判定口，模块级导出好让用例直接钉住）。
  *
- * ★ 只有一个来源：**`downgradeApproved`**（宿主记录的「用户点了 / 用户本人发过话」——
- *   面板的 goal-change-allow 点击，或闸问过之后用户本人发过话，isHumanApprovalGranted 的 askedAt 口径）。
+ * ★ 只有一个来源：**`downgradeApproved`**（宿主记录的「用户本人发过话」——
+ *   闸问过之后用户本人发过话，isHumanApprovalGranted 的 askedAt 口径；
+ *   t159 起面板那条撤销通道已整条删除，注释里也不再提它的名字）。
  * ★ **问句卡不算批准**（t28 N1）：官方卡弹过、卡文提到这次要改的东西、模型自写 `approvedBy` ——
  *   全部不算。卡文是**模型自己写的** ⇒ 模型自己弹一张就能自证 ⇒ 那等于没有闸。
  *   官方卡只用于 objective 变更的 advisory 留痕（onApprovalMissing），不参与放行。
@@ -13335,9 +13141,9 @@ export function hostApprovalQuestionOf(approvalLookup, goalId, at) {
  * @returns {Promise<{approved: boolean, source: string, at: number, question: string}>}
  */
 export async function resolveHostApproval(deps, request, hooks = {}) {
-    // ★★★ v5（0.5.0）/ P1-1 / t28 N1：**批准只有一个来源 —— 宿主记录的「用户点了 / 用户本人发过话」**
-    //   （downgradeApproved：面板的 goal-change-allow 点击，或闸问过之后用户本人发过话 ——
-    //   isHumanApprovalGranted 的 askedAt 口径）。
+    // ★★★ v5（0.5.0）/ P1-1 / t28 N1：**批准只有一个来源 —— 宿主记录的「用户本人发过话」**
+    //   （downgradeApproved：闸问过之后用户本人发过话 —— isHumanApprovalGranted 的 askedAt 口径；
+    //   t159 起面板那条撤销通道已整条删除）。
     // ★ **问句卡不算批准**：官方 ask_user_question 弹过卡、卡文里提到这次要改的东西 ——
     //   都不算。卡文是**模型自己写的**，模型自己弹一张就能自证 ⇒ 那等于没有闸。
     //   官方卡只用于 objective 变更的 advisory 留痕（onApprovalMissing），不参与放行。

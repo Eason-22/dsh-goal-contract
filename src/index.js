@@ -9714,14 +9714,14 @@ const actionLandedAt = new Map();
      * ★ 返回 null = 放行；返回 {kind:'deny', reason} = 拦下。
      * ★ 判定本身出错时由调用方按放行处理（闸坏了不该把模型锁死）。
      */
-    const GOAL_CHANGE_ALLOW_TTL_MS = 10 * 60 * 1000;
+    // ★★★ t159（F14）：原来这里还有一个「许可寿命」常量（只被已删的那条撤销通道用）——
+    //   通道删掉后它成了死常量，按 §16 一起删（下面「待点头卡的寿命」仍在，是本文件现役口径）。
     /**
      * 「待点头」这张卡的**寿命**（毫秒）。
      *
      * ★★ t5（F-T4）：以前这张卡回合末**故意不清**（面板上还要留着等你点），
      *   于是 `askedAt` 变成**永久有效** —— 用户几小时后的任何一句新话都算一次许可
      *   （窗口从「10 分钟」变成「无限」）。现在过期就作废：要重新问。
-     *   ★ 口径与 {@link GOAL_CHANGE_ALLOW_TTL_MS} 一样（10 分钟）。
      */
     const GOAL_CHANGE_ASK_TTL_MS = 10 * 60 * 1000;
     /** 已经注入过开工简报的会话（同一会话只注入一次）。 */
@@ -10769,10 +10769,11 @@ const rememberAction = (sessionId, execution) => {
     //   「一次调用只评估一次」的交接。★ 必须声明在**这一层**：闸本体定义在更内层的块里，
     //   guard 那侧的调用点看不见内层变量（真机报错：goalGateEntryRole is not defined）。
     let goalGateEntryRole = GOAL_GATE_ROLE_GUARD;
-    // ★★ t5：那条「点头许可」通道的两个回调（**可变引用**）。
-    //   为什么不用直接写函数名：它们跟闸定义在**更内层的块**里，
+    // ★★ t5：那条「点头许可」通道的**读侧**回调（可变引用）。
+    //   为什么不用直接写函数名：它跟闸定义在**更内层的块**里，
     //   外层根本看不见那个名字（直接写会 ReferenceError —— 面板那条通道整个是死的）。
-    let allowGoalChangeRef = null;
+    //   ★★★ t159（F14，§16）：写侧（面板那个批准按钮 → 记一条许可）已连通道一起删除，
+    //   本注释也不再写它的名字；放行只走「用户在对话里发话」。
     let readPendingGoalChangeRef = null;
     let goalGateDebugRef = null;
     stage = 'guard';
@@ -11066,22 +11067,16 @@ const rememberAction = (sessionId, execution) => {
       listRelatedSessions,
       // 原生目标的当前状态（只读；顺带做反向不一致检测）。
       nativeGoalState: (sessionId, objective) => nativeSync.readState({ agentId: sessionId, objective }),
-      // ★ 目标变更闸的两件事（2026-11-06 用户口径「是闸来问你，而不是你来问我」）：
-      //   goalChangePending = 面板读「有没有在等我点头的变更」；
-      //   allowGoalChange   = 点头许可（面板上那个批准按钮 2026-11-24 已撤，通道本身还在）。
-      //   ★ 用箭头函数包一层是必须的：这两个函数在本函数体里**后面**才定义，
+      // ★ 目标变更闸的读侧（2026-11-06 用户口径「是闸来问你，而不是你来问我」）：
+      //   goalChangePending = 面板读「有没有在等我点头的变更」。
+      //   ★★★ t159（F14）：点头写侧那条通道已按 §16 删除（没有发送方），这里只剩读侧。
+      //   ★ 用箭头函数包一层是必须的：这个函数在本函数体里**后面**才定义，
       //     直接写值会踩 TDZ；写成闭包只在真正调用时取值，安全。
-      // ★★ t5：这里必须走**可变引用**（goalChangePendingRef / allowGoalChangeRef）——
-      //   闸与这两个函数定义在**更内层的块**里，外层根本看不见那个名字：
-      //   直接写 `allowGoalChange(sessionId)` 一调用就是 ReferenceError
-      //   （面板那条通道整个是死的：POST 一律 no-pending / 面板永远看不到待点头的卡）。
+      // ★★ t5：这里必须走**可变引用**（readPendingGoalChangeRef）——
+      //   闸与这个函数定义在**更内层的块**里，外层根本看不见那个名字
+      //   （面板那条通道整个是死的：面板永远看不到待点头的卡）。
       goalChangePending: (sessionId) => (
         typeof readPendingGoalChangeRef === 'function' ? readPendingGoalChangeRef(sessionId) : null
-      ),
-      allowGoalChange: (sessionId) => (
-        typeof allowGoalChangeRef === 'function'
-            ? allowGoalChangeRef(sessionId)
-            : { ok: false, error: 'not-ready' }
       ),
       // ★ 闸的诊断读数（真机上判断「自动续轮算不算用户发话」靠它）。
       //   ★ 同样走**可变引用**（它也定义在更内层的块里）。
@@ -12107,9 +12102,11 @@ const rememberAction = (sessionId, execution) => {
                     if (turnEndTips.has(sessionId)) turnEndTips.delete(sessionId);
                     // ★★ t24：兜底结算挪到了这里（本轮判定**之后**）。
                     //   ★ 结算条件不变（有效期到了 / 用户又发新话 / 真的进了新一轮），
-                    //     同一轮里**绝不结算** —— 那正是模型要三选一的时候
-                    //     （t22：不再看「是不是人类回合」—— goal 会话每轮末尾都有宿主注入，
-                    //      恒为 false，以前恰恰在模型要三选一的那一步把它结算了 → 有闸无出口的死锁）。
+                    //     同一轮里**绝不结算** —— 那一轮还没结束，模型可能还要按提示归位这句话。
+                    //     （★★ t159/F13：这几行原来写「那正是模型要三选一的时候」——**过时描述**：
+                    //       路由闸现在**恒不拦**，没有任何工具调用会被它拒绝，也没有「三选一」出口；
+                    //       闸只剩「记下这句话没归位 + 轮末兜底按 queue 落账」。
+                    //       t22 那条「不再看是不是人类回合」的历史理由见 settlePendingRoute 的注释。）
                     //   ★ 为什么要挪到 arm 之后：用户连说两句不同的话时，
                     //     旧路由由 considerRouteGate 的「arm 覆盖」分支结算留痕（理由也更准：
                     //     「被新话顶掉」），而不是在这里笼统地结算掉 —— 那样覆盖分支永远走不到。
@@ -12804,23 +12801,9 @@ const rememberAction = (sessionId, execution) => {
         };
         // ★ 闸定义好了 → 挂到 guard 能看到的那个持有者上（从这里开始硬闸才真正生效）。
         goalChangeGateRef = goalChangeGate;
-        /** 面板/接口拿到用户点头时调用（一次一用，10 分钟过期）。 */        const allowGoalChange = (sessionId) => {
-            const pending = pendingGoalChanges.get(sessionId);
-            if (!pending) return { ok: false, error: 'no-pending' };
-            // ★★ t5（F-T4）：**过期的卡不算数** —— 用户几小时后回来点一个陈旧的
-            //   那条点头许可，不该把当时的许可复活（那张卡早该作废了）。
-            const askedAt = Number(pending.askedAt ?? 0);
-            if (askedAt > 0 && (Date.now() - askedAt) > GOAL_CHANGE_ASK_TTL_MS) {
-                pendingGoalChanges.delete(sessionId);
-                return { ok: false, error: 'expired' };
-            }
-            goalChangeAllowances.set(sessionId, {
-                at: Date.now(),
-                expiresAt: Date.now() + GOAL_CHANGE_ALLOW_TTL_MS,
-                tool: pending.tool,
-            });
-            return { ok: true, pending };
-        };
+        // ★★★ t159（F14，§16）：这里原来还有一个「面板/接口点头 → 记一条许可」的回调
+        //   （名字已随通道删除，本注释不再写它）—— 面板按钮 2026-11-24 撤掉后再没有任何
+        //   发送方，按「删掉机制，连名字一起删」处理。放行只走用户在对话里发话。
         /** 面板读「有没有待点头的变更」（过期的卡不显示 —— 它已经作废了）。 */
         const readPendingGoalChange = (sessionId) => {
             const pending = pendingGoalChanges.get(sessionId) ?? null;
@@ -12829,9 +12812,8 @@ const rememberAction = (sessionId, execution) => {
             if (askedAt > 0 && (Date.now() - askedAt) > GOAL_CHANGE_ASK_TTL_MS) return null;
             return pending;
         };
-        // ★★ t5：那条「点头许可」通道的两个回调**挂到外层引用**上。
-        //   不挂 = 状态路由拿不到它们 → 面板那个按钮点了没反应（通道整个是死的）。
-        allowGoalChangeRef = allowGoalChange;
+        // ★★★ t159（F14，§16）：那条「点头许可」通道的写侧已删，这里只挂**读侧**。
+        //   挂上 = 状态路由拿得到「有没有在等我点头的变更」（面板展示用）。
         readPendingGoalChangeRef = readPendingGoalChange;
         /**
          * 目标变更闸的**诊断读数**（只读，给面板/排查用）。
@@ -13174,8 +13156,8 @@ const rememberAction = (sessionId, execution) => {
                 //   并把这次拒绝**写进账本**（kind='deny'，见下面那个 append）。
                 //   **本机不弹审批卡**：审批策略是 `never` 时宿主会把 `{kind:'ask'}` 确定性判成
                 //   rejected（见上面 pre-execute 注释），弹了也是「让你去点一个不存在的按钮」。
-                //   `allowGoalChange` / `readPendingGoalChange` 这条「用户点头」通道**保留**，
-                //   但默认不启用 —— 它是给「以后真要接审批卡」留的接口，不是现在的路径。
+                //   只保留「待点头」的**读侧**（面板展示）；写侧那条通道已按 t159 删除 ——
+                //   它是给「以后真要接审批卡」留的接口，不是现在的路径。
                 // ★ 拦截放在 pre-execute 而不是 `ctx.tools.guard`：guard 只能返回拒绝串、拿不到
                 //   工具参数（要判断「改的是什么」就得读参数）。
                 try {
@@ -14562,8 +14544,11 @@ const rememberAction = (sessionId, execution) => {
                 })();
                 // ★★ 入口诊断（2026-11-06，临时）：证明这个处理器在**真机回合**里到底跑不跑。
                 //   如果连 `[enter]` 都不出现，说明事件根本没触发 —— 那么问题就不在承诺扫描逻辑里，
-                //   而在「这个事件在当前 DSH 版本下什么时候才发」。这一行是无条件写的，
-                //   不受下面 buffered / revision 任何分支影响。
+                //   而在「这个事件在当前 DSH 版本下什么时候才发」。
+                //   ★★★ t160（K7 收尾）：这里原来写「这一行是无条件写的」——**已被代码推翻**：
+                //   t147 起生产路径探针默认全关，这一行现在包在 `if (GOAL_DEBUG_ENABLED)` 里
+                //   （只有显式设 `DSH_GOAL_DEBUG=1` 才写；默认**一个字节都不写**）。
+                //   仍然成立的那半句是：「只要进了这段就判开关，不受下面 buffered / revision 任何分支影响」。
                 try {
                     // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）；os/path 本来就是模块级导入。
                     if (GOAL_DEBUG_ENABLED) appendDiagnosticLine(

@@ -494,7 +494,7 @@ The default is the `deepseek-account` / `deepseek-flash` the host has configured
 
 ## What the second review says now: three verdicts + real rejection data
 
-Marking a milestone done requires evidence. **Hard evidence (a command's exit code) only proves "the command ran", not "the command that ran proves this claim"** — hence the second review. The second review now gives three verdicts:
+Marking a milestone done: **when the item declares machine checks (`checks`) the host runs them, and a pass completes it with no separate evidence**; only items without declared checks need evidence. **Hard evidence (a command's exit code) only proves "the command ran", not "the command that ran proves this claim"** — hence the second review. The second review now gives three verdicts:
 
 | Verdict | When it's given | What happens next |
 | --- | --- | --- |

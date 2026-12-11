@@ -330,6 +330,11 @@ test('T43-⑥ 模型自己撤：goal_ask(action:"void") 的 voidCallIds ⇒ 那�
     const ask = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
+        // ★★★ t158（第三轮审查 K9）：**作废必须有落账通道** ——
+        //   以前「没注入写入器也回 voided」是假成功（一条结算记录都没写），
+        //   K9 起那种情况会如实回 rejected。本用例测的是「作废这一路能走通」，
+        //   所以补一个**最小真实写入器**（返回 true = 写成了），断言一个字没改。
+        appendPendingSettle: () => true,
     }).find((definition) => definition.name === 'goal_ask');
 
     // ① 工具这一路：只给 voidCallIds、不给 questions ⇒ 返回 voided。

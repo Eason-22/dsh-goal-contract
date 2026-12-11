@@ -817,3 +817,115 @@ test('★★★ t155 ④：旧 acceptance 写法的兼容条件写在模型看�
     assert.match(acceptanceText, /当场拒/u, '★★ 要写清旧键上放新形状会被当场拒');
     assert.doesNotMatch(acceptanceText, /两种写法都行/u, '★★ 不许再说「两种写法都行」（模型会照抄错的那条）');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t158（第三轮审查 K2 / K6）：list 的「无豁免回归」+「三个过滤范围互斥」
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t158 K2：没有豁免时 list 的渲染**逐字**等于老文本（不许恒加明细 / JSON）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't158-k2' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't158 K2：无豁免要逐字回归',
+        milestones: [
+            {
+                id: 'm1',
+                title: '甲',
+                acceptance: [
+                    { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+                    { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+                ],
+            },
+        ],
+    });
+    const listed = await call('goal_milestone', { action: 'list', status: 'all' });
+    const message = String(listed.message ?? '');
+    const rendered = defs.find((one) => one.name === 'goal_milestone')
+        .output.render({ action: 'list', status: 'all' }, listed)
+        .map((one) => one.text).join('\n');
+    // ★ 判据：无豁免 ⇒ render **正好**就是 message（长度与内容逐字相等）。
+    assert.equal(rendered, message, `★★ 无豁免时渲染必须与老文本逐字相同（实际：${rendered.slice(0, 120)}…）`);
+    assert.doesNotMatch(rendered, /已豁免明细/u, '★ 无豁免不许出现「已豁免明细」段');
+    assert.doesNotMatch(rendered, /结构化（JSON）/u, '★ 无豁免不许追加结构化 JSON');
+    assert.doesNotMatch(rendered, /\[豁免\]/u, '★ 无豁免不许出现 `[豁免]` 标记');
+    // ★ 但有豁免时仍然要附加（对照：同一张契约豁免一条后再看）。
+    await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm1', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
+    });
+    const afterWaive = await call('goal_milestone', { action: 'list', status: 'all' });
+    const renderedAfter = defs.find((one) => one.name === 'goal_milestone')
+        .output.render({ action: 'list', status: 'all' }, afterWaive)
+        .map((one) => one.text).join('\n');
+    assert.match(renderedAfter, /已豁免明细/u, '★ 有豁免时必须有「已豁免明细」（K2 只放开无豁免那一档）');
+    assert.match(renderedAfter, /结构化（JSON）/u, '★ 有豁免时必须给结构化 JSON');
+});
+
+test('★★★ t158 K6：list 的 open / done / waived 三个过滤**互斥**，且文案与过滤范围一致', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't158-k6' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't158 K6：三档互斥',
+        milestones: [
+            // m1：真做完（不豁免）⇒ 只该出现在 done
+            { id: 'm1', title: '真做完', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }] },
+            // m2：整条全豁免 ⇒ 只该出现在 waived
+            { id: 'm2', title: '全豁免', acceptance: [{ id: 'a1', claim: '乙一', judge: 'model', rubric: ['乙一'] }] },
+            // m3：部分豁免（a1 没做、a2 豁免）⇒ 也只该出现在 waived（t153 起「有豁免就算 waived」）
+            {
+                id: 'm3',
+                title: '部分豁免',
+                acceptance: [
+                    { id: 'a1', claim: '丙一', judge: 'model', rubric: ['丙一'] },
+                    { id: 'a2', claim: '丙二', judge: 'model', rubric: ['丙二'] },
+                ],
+            },
+            // m4：什么都没做 ⇒ 只该出现在 open
+            { id: 'm4', title: '没开始', acceptance: [{ id: 'a1', claim: '丁一', judge: 'model', rubric: ['丁一'] }] },
+        ],
+    });
+    // m1 真判完
+    const accepted = await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' });
+    assert.equal(accepted?.ok, true, `m1 必须真判完：${String(accepted?.message ?? '')}`);
+    // m2 / m3 各豁免
+    const w2 = await call('goal_milestone', { action: 'waive', milestoneId: 'm2', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做' });
+    assert.equal(w2?.ok, true, `m2 豁免必须成功：${String(w2?.message ?? '')}`);
+    const w3 = await call('goal_milestone', { action: 'waive', milestoneId: 'm3', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做' });
+    assert.equal(w3?.ok, true, `m3 豁免必须成功：${String(w3?.message ?? '')}`);
+
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    const done = await call('goal_milestone', { action: 'list', status: 'done' });
+    const waived = await call('goal_milestone', { action: 'list', status: 'waived' });
+    const ids = (one) => one.milestones.map((m) => m.id);
+
+    // ① 互斥：同一里程碑只在一档里出现（这里给出三档的完整分区）。
+    assert.deepEqual(ids(open), ['m4'], `open = 只有没做的（实际 ${JSON.stringify(ids(open))}）`);
+    assert.deepEqual(ids(done), ['m1'], `★★ done = 只认真做完的，被豁免的不许混进来（实际 ${JSON.stringify(ids(done))}）`);
+    assert.deepEqual(ids(waived), ['m2', 'm3'], `waived = 有豁免的（含部分豁免；实际 ${JSON.stringify(ids(waived))}）`);
+    // ② 三档两两不相交，且并集 = 全部里程碑
+    const all = await call('goal_milestone', { action: 'list', status: 'all' });
+    const allIds = ids(all);
+    assert.equal(new Set([...ids(open), ...ids(done), ...ids(waived)]).size, allIds.length, '★★ 三档必须是互斥分区（并集覆盖全部、两两不重）');
+    for (const id of ids(open)) assert.ok(!ids(done).includes(id) && !ids(waived).includes(id), `${id} 不许同时出现在两档`);
+
+    // ③ 文案与过滤范围一致：open 视图**不许**混进全局豁免数；waived 视图只报这一档的数。
+    const openMsg = String(open.message ?? '');
+    assert.match(openMsg, /只看还没做完的/u, `★ open 文案要标明这是过滤后的范围：${openMsg}`);
+    assert.doesNotMatch(openMsg, /已豁免/u, `★★ open 视图不许出现全局豁免数（本次结果里一条豁免都没有）：${openMsg}`);
+    assert.match(openMsg, /真做完 0\/1/u, `★ open 视图的计数只算这一档（m4 一条未做）：${openMsg}`);
+    const waivedMsg = String(waived.message ?? '');
+    assert.match(waivedMsg, /只看有豁免的/u, `★ waived 文案要标明范围：${waivedMsg}`);
+    assert.match(waivedMsg, /已豁免/u, `★ waived 视图必须点出豁免数：${waivedMsg}`);
+    // m2（1 条）+ m3（2 条）= 3 条计数单元，其中 2 条被豁免
+    assert.match(waivedMsg, /真做完 0\/3/u, `★ waived 视图的计数只算这一档：${waivedMsg}`);
+    assert.match(waivedMsg, /另 2 条已豁免/u, `★ waived 视图里豁免数必须与这一档一致：${waivedMsg}`);
+    const doneMsg = String(done.message ?? '');
+    assert.match(doneMsg, /真做完 1\/1/u, `★ done 视图只算这一档：${doneMsg}`);
+    assert.doesNotMatch(doneMsg, /已豁免/u, `★★ done 视图不许出现豁免数：${doneMsg}`);
+});
