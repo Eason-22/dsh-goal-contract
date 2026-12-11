@@ -80,9 +80,9 @@ import {
     contractFingerprint,
     isLazyAckReason,
 
-    // ★ t81：契约久未变更（同一指纹连续 ack 次数 + 去重标记）。
-    ackStaleness,
-    ACK_STALENESS_THRESHOLD,
+    // ★★★ t163（N1，§16）：这里原来还导入了「契约久未变更」的两个读侧件
+    //   （一个计数函数 + 一个阈值常量，t81 那套的残留）—— tools.js 里**一次都没用到**，
+    //   本单删掉（连名字一起）。真要算「久未变更」的读侧仍在本仓的账本模块里，用得到时从那里取。
     // ★★ 2026-12-03：二审判出「要人来定」时，写进 pause.reason 的固定标记
     //   （读侧 waitingHumanOf 靠它把「等你拍板」从普通暂停里认出来）。
     WAITING_HUMAN_MARK,
@@ -2971,13 +2971,16 @@ export const DECLARE_ALLOWED_KEYS = Object.freeze([
 ]);
 
 /**
- * ★★★ task-A-4：complete / abandon 这一路认哪些字段（白名单外的字段一律拒）。
+ * ★★★ task-A-4：complete 这一路认哪些字段（白名单外的字段一律拒）。
  *
  * ★ 与老 goal_complete 的参数**逐项一致**（reason / summary）。
  * ★★ v5（0.5.0）/ P2-1：**`force` 只给 complete**（总纲 §3.4 的紧急出口：
  *   「goal.complete 带 force: true ⇒ 允许带未结 note 收尾」）。
- *   ★ abandon **不认** force —— 放弃一个目标不需要「强行」，
- *   而且 §3.4 的 note 闸只点名 complete（abandon 不受 note 闸管）。
+ * ★★★ t164（第四轮审查 K13）：**`abandon` 这个动作已经不存在了** ——
+ *   0.5.0 的 `goal_lifecycle` 只有 declare / amend / complete / status 四个动作
+ *   （用户拍板「严格 13 动作」）；放弃一个目标走 complete + 理由，不再有单独的 abandon。
+ *   ⇒ 本常量只服务 complete；旧文档里「abandon 不认 force」这类现在时描述已删除
+ *   （留着等于告诉下一个人这个动作还在）。
  */
 export const COMPLETE_ALLOWED_KEYS = Object.freeze(['reason', 'summary']);
 
@@ -4369,6 +4372,9 @@ const MILESTONE_OUTPUT = {
             //   以前 list 只回一句汇总、`milestones` 里也只有「整条都豁免」的里程碑 ⇒
             //   真机上模型拿到的是「里程碑 1 条（验收条目 2/2）」，原话「不是 JSON」，判据没法核。
             waived: { type: 'array', items: { type: 'object' } },
+            // ★★★ t164（K6R）：**范围声明**（`{status, scoped, label}`）——
+            //   明细 / JSON / progress 都只描述这一档；render 也靠它决定要不要打范围标签。
+            scope: { type: 'object' },
             progress: { type: 'object' },
             nextStep: { type: 'string' },
         },
@@ -4378,20 +4384,27 @@ const MILESTONE_OUTPUT = {
     // ★★★ t158（第三轮审查 K2）：**无豁免时逐字回归** ——
     //   t153 曾经让 list 恒加「明细 + 结构化 JSON」（22 字符 → 600 字符），
     //   但那份明细只在**真有豁免**时才需要（用户/模型要看清豁免了哪一条）。
-    //   ⇒ 现在：**没有豁免 ⇒ 只回 message**（与 t153 之前逐字一致）；
+    //   ⇒ 现在：**没有豁免 ⇒ 只回 message**（与**上一提交**逐字一致；★ 不要写成「与 t153 之前一致」——
+    //     t153 改过 message 文案，那句话是过头承诺）；
     //     **有豁免 ⇒ message + 逐条明细 + 已豁免明细 + 结构化 JSON**（模型能按字段核，不再只有散文）。
     //   ★ add / accept / waive 那几条路本来就没有 milestones / waived 键 ⇒ 输出与从前逐字相同。
+    // ★★★ t164（第四轮审查 K6R）：**过滤查询（open/done/waived）时明细与 JSON 只描述本次集合**，
+    //   并打一行范围标签；`all` 仍是全局。早退只对 `all` + 无豁免保留（零回归）。
     render: (_args, value) => {
         const message = String(value?.message ?? '').trim();
         const milestones = Array.isArray(value?.milestones) ? value.milestones : [];
         const waivedEntries = Array.isArray(value?.waived) ? value.waived : [];
-        if (waivedEntries.length === 0) {
-            // 无豁免：老文本（逐字）。
+        const scope = value?.scope && typeof value.scope === 'object' ? value.scope : {};
+        const scoped = scope.scoped === true;
+        const scopeLabel = String(scope.label ?? '全部');
+        if (waivedEntries.length === 0 && !scoped) {
+            // 全局 + 无豁免：老文本（逐字）。
             if (message !== '') return [{ type: 'text', text: message }];
             if (milestones.length === 0) return [{ type: 'text', text: JSON.stringify(value ?? {}) }];
         }
         const lines = [];
         if (message !== '') lines.push(message);
+        if (scoped) lines.push(`范围：${scopeLabel}（status=${String(scope.status ?? '?')}）；下面每一行都只属于这一档。`);
         for (const one of milestones) {
             const mark = one?.waived === true
                 ? '[豁免]'
@@ -4408,14 +4421,19 @@ const MILESTONE_OUTPUT = {
                     + (entry?.waived === true ? '（已豁免：这条不再要求做完）' : ''));
             }
         }
-        lines.push(`已豁免明细 ${waivedEntries.length} 条：`);
-        for (const one of waivedEntries) {
-            lines.push(`- ${String(one?.milestoneId ?? '')}/${String(one?.acceptanceId ?? '')}`
-                + ` ${String(one?.claim ?? '')}（waived=true，不再要求做完）`);
+        if (waivedEntries.length > 0) {
+            lines.push(`已豁免明细 ${waivedEntries.length} 条（${scoped ? `本档：${scopeLabel}；` : ''}不再要求做完）：`);
+            for (const one of waivedEntries) {
+                lines.push(`- ${String(one?.milestoneId ?? '')}/${String(one?.acceptanceId ?? '')}`
+                    + ` ${String(one?.claim ?? '')}（waived=true，不再要求做完）`);
+            }
         }
         // ★ F3：**结构化字段**（模型要能按字段核判据，不能只有散文）。
+        // ★★★ t164（K6R）：`scope` 与 `progress` 都来自**本次过滤后的集合**（`all` 时是全局），
+        //   并带上范围标签 —— 查 `open` 时 JSON 里不会再冒出全局豁免明细。
         const payload = {
             status: String(value?.status ?? ''),
+            scope: { status: String(scope.status ?? 'all'), label: scopeLabel, scoped },
             milestones: milestones.map((one) => ({
                 milestoneId: String(one?.id ?? ''),
                 title: String(one?.title ?? ''),
@@ -10864,8 +10882,10 @@ downgradeApproved = null,
             });
         // ★★★ t153：**逐条的豁免明细**（扁平数组）——模型/用户直接读得到「豁免的是哪一条」。
         //   ★ 键名固定：milestoneId / acceptanceId / claim / waived:true（真机复验就按这四个字段核）。
+        // ★★★ t164（第四轮审查 K6R）：**明细必须跟着过滤范围走** ——
+        //   以前这里对 `list`（全部）算，于是查 `open` 也会把**全局**的豁免明细挂出来。
         const waived = [];
-        for (const one of list) {
+        for (const one of (wanted === 'all' ? list : filtered)) {
             for (const entry of one.acceptance) {
                 if (entry.waived !== true) continue;
                 waived.push({
@@ -10891,6 +10911,7 @@ downgradeApproved = null,
         //   以前不管 status 是哪一档，文案都拿**全局**的 doneReal / waived 去报，
         //   于是 `status:"open"` 的回复里也会冒出「另 1 条已豁免」（那条根本不在这次结果里）。
         //   现在：`all` 报全局；`open/done/waived` 只报**这一档过滤后**的数。
+        // ★★★ t164（K6R）：**明细 / JSON / progress 一起跟着过滤范围走**（以前只有文案跟着走）。
         const scopedTotal = wanted === 'all'
             ? total
             : filtered.reduce((sum, one) => sum + Math.max(one.acceptance.length, 1), 0);
@@ -10902,19 +10923,27 @@ downgradeApproved = null,
         const scopedWaived = wanted === 'all'
             ? waivedCount
             : filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.waived === true).length, 0);
-        const scopeLabel = wanted === 'all' ? '' : (
-            wanted === 'done' ? '（只看真做完的）' : (wanted === 'waived' ? '（只看有豁免的）' : '（只看还没做完的）')
+        const scopedDone = wanted === 'all'
+            ? doneCount
+            : filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.done === true).length, 0);
+        const scopedWaivedMilestones = wanted === 'all'
+            ? waivedMilestoneCount
+            : filtered.filter((one) => Number(one.waivedCount) > 0).length;
+        const scopeLabelText = wanted === 'all' ? '全部' : (
+            wanted === 'done' ? '只看真做完的' : (wanted === 'waived' ? '只看有豁免的' : '只看还没做完的')
         );
+        const scopeLabel = wanted === 'all' ? '' : `（${scopeLabelText}）`;
         let notesOpen = 0;
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
         } catch {
             notesOpen = 0;
         }
+        // ★★★ t164（K6R）：**同一个数不再说两遍** ——
+        //   以前「（其中 K 条验收条目已豁免）」与「另 K 条已豁免」重复报同一个 K。
         const countText = `${wanted === 'all' ? '里程碑' : `里程碑${scopeLabel}`} ${filtered.length} 条`
-            + (scopedWaived > 0 ? `（其中 ${scopedWaived} 条验收条目已豁免）` : '')
             + `；真做完 ${scopedDoneReal}/${scopedTotal} 条验收条目`
-            + (scopedWaived > 0 ? `，另 ${scopedWaived} 条已豁免（不再要求做完）` : '')
+            + (scopedWaived > 0 ? `，${scopedWaived} 条已豁免（不再要求做完）` : '')
             + '。';
         return {
             ok: true,
@@ -10922,16 +10951,26 @@ downgradeApproved = null,
             goalId,
             revision: await ledger.currentRevision(goalId),
             milestones: filtered,
+            // ★★ t164：**范围声明**（render 与模型都要知道这份结果对应哪一档过滤）。
+            scope: {
+                status: wanted,
+                scoped: wanted !== 'all',
+                label: scopeLabelText,
+            },
             // ★★★ t153：扁平豁免明细（status=waived 时就是「逐条列出被豁免的条目」）。
+            //   ★ t164：只描述**本次过滤出的集合**（`all` 时就是全局）。
             waived,
             progress: {
-                done: doneCount,
-                total,
-                percent: total === 0 ? 0 : Math.round(doneCount / total * 100),
+                // ★ t164（K6R）：过滤查询只报这一档的数；`all` 仍是全局。
+                done: scopedDone,
+                total: scopedTotal,
+                percent: scopedTotal === 0 ? 0 : Math.round(scopedDone / scopedTotal * 100),
                 // ★ 新增：真做完（不含豁免）/ 已豁免 / 被豁免的里程碑条数。
-                doneReal: doneRealCount,
-                waived: waivedCount,
-                waivedMilestones: waivedMilestoneCount,
+                doneReal: scopedDoneReal,
+                waived: scopedWaived,
+                waivedMilestones: scopedWaivedMilestones,
+                // ★ 范围标签（与 scope 同一句话，模型读 JSON 也知道这是哪一档）。
+                scope: scopeLabelText,
             },
             notesOpen,
             nextStep: doneCount >= total

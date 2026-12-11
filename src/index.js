@@ -9588,8 +9588,11 @@ const actionLandedAt = new Map();
     //   反而把成员会话和主会话的 goal 一起锁死（bug 优先于 feature）。
     //   教训：跨 handler 共享的台账一律提到函数体顶层；放内层块 = 只有那个块看得见。
     const agentDrivenSessions = new Set();
-    /** 会话 → 用户已点头的目标变更授权（一次一用，带 TTL）。 */
-    const goalChangeAllowances = new Map();
+    // ★★★ t163（K14，§16）：这里原来还有一张「用户已点头的目标变更授权」表
+    //   （写侧在 t159 已随面板按钮一起删除）—— 写侧删了、读侧分支却还留着，
+    //   于是那些分支**永远不可达**，下一个看代码的人会以为那条通道还活着、然后去「修」它。
+    //   本单把表本体 + 所有读分支一起删（连名字也不留）。批准只走两条活路：
+    //   ① 用户回答那张问题卡；② 用户在对话里点名这次要改什么。
     /** 会话 → 待用户点头的变更请求（面板据此显示卡片）。 */
     const pendingGoalChanges = new Map();
     // ★ 降级检查自己「问过」的时刻（与面板那张待点头卡分开，免得覆盖卡上的目标陈述）。
@@ -10544,19 +10547,12 @@ const rememberAction = (sessionId, execution) => {
           //   以前这里只拿 goalId 去查，永远查不到 → 「用户点头后放行」这条路一次都没通过。
           const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
           if (target === '') return false;
-          // ★ 点头许可刚被用过 → 这次调用直接放行（许可一次一用，用掉即失效）。
-          //   以前这条只在目标变更闸里被消费，工具层的降级检查看不到 → 用户点了也白点。
-          {
-            const allowance = goalChangeAllowances.get(target) ?? null;
-            if (allowance && Date.now() < Number(allowance.expiresAt ?? 0)) {
-              goalChangeAllowances.delete(target);
-              pendingGoalChanges.delete(target);
-              downgradeAskedAt.delete(target);
-              return true;
-            }
-          }
+          // ★★★ t163（K14）：这里原来还有一段「点头许可刚被用过 → 直接放行」的前置分支。
+          //   那张许可表现在**没有任何写入点**（写侧 t159 已删）⇒ 这段永远不成立，
+          //   按 §16 删掉（留着就是让旧通道看起来还活着）。下面两条判据才是活路。
           // ★★ F-R1（2026-11-11 t3）：许可必须**由本次请求引起**，不是「用户 10 分钟内说过话」。
-          //   ① 那条点头许可刚被这一次调用用掉 → 许可（一次一用，用掉即失效）。
+          //   ① ★★★ t163（K14）：原来的「点了面板许可 → 许可」那条**已随那条通道删除**
+          //      （写侧 t159 删、读侧本单删）；现在只剩下面这一条活路。
           //   ② 用户是在**闸问过之后**才说话 → 他在回应闸 → 许可。
           //      只是**之前**说过话 → **不算**许可（那正是 F-R1 那个「许可恒真」的洞：
           //      模型恰恰只能在用户说话那一轮声明契约，于是这个许可几乎恒真）。
@@ -10618,7 +10614,7 @@ const rememberAction = (sessionId, execution) => {
             }
           }
           if (granted && approvedAt > 0) {
-            // 面板许可**一次一用**：用掉即失效（否则它能飘到后面的调用上）。
+            // 批准**一次一用**：用掉即失效（否则它能飘到后面的调用上）。
             goalChangeApprovedAt.delete(target);
           }
           if (granted) {
@@ -12610,20 +12606,12 @@ const rememberAction = (sessionId, execution) => {
                 // 取证失败绝不影响判定
             }
             const now = Date.now();
-            // ★★ F-R1（2026-11-11 t3）：上一次调用留下的「面板许可已用掉」标记
+            // ★★ F-R1（2026-11-11 t3）：上一次调用留下的「批准已用掉」标记
             //   **只对那一次调用有效** —— 这一轮先清掉（别让它飘到后面的调用上）。
             goalChangeApprovedAt.delete(sessionId);
-            // ① 用户已经点过「允许」→ 放行（一次一用，用掉即失效）。
-            const allowance = goalChangeAllowances.get(sessionId);
-            if (allowance && now < allowance.expiresAt) {
-                goalChangeAllowances.delete(sessionId);
-                pendingGoalChanges.delete(sessionId);
-                // ★ F-R1：这份许可已经被**这一次调用**用掉了 → 工具层的降级闸
-                //   （tools.js 的 resolveDowngradeApproval）也要认它，
-                //   否则用户点过面板还是过不了降级闸 = 白点。
-                goalChangeApprovedAt.set(sessionId, now);
-                return passGate();
-            }
+            // ★★★ t163（K14）：这里原来还有一条「① 用户已经点过『允许』→ 放行」前置分支
+            //   （消费那张已无写入点的许可表）—— 永远不可达，按 §16 连表一起删除。
+            //   ★ 下面紧接着的降级闸那段注释里提到的「①」也一并改准（见该段）。
             // ★★ t19：**降级 / 缩减**单独一道闸（比上面那道更硬，且有自己的兜底）。
             // ② 没有授权：记下「待点头」，并拒绝这次变更。
             // ★★★ t139：参数解析已挪到闸口（两个入口的交接键要用指纹），这里不再重解析。
@@ -12825,11 +12813,11 @@ const rememberAction = (sessionId, execution) => {
          */
         const goalGateDebug = (sessionId) => {
             const spokeAt = Number(userSpokeAt.get(sessionId) ?? 0);
-            const allowance = goalChangeAllowances.get(sessionId);
             return {
                 spokeThisTurn: spokeAt > 0,
                 spokeAt,
-                hasAllowance: Boolean(allowance && Date.now() < allowance.expiresAt),
+                // ★★★ t163（K14）：这里原来还有一个「有没有许可」的读数（恒 false）——
+                //   那张许可表已无写入点，读数没有任何意义，随表一起删（§16）。
                 hasPending: pendingGoalChanges.has(sessionId),
             };
         };
@@ -15469,7 +15457,7 @@ export const LAST_USER_FULL_TEXT_MAX = 4000;
  * @param {{spokeAt?: number, askedAt?: number, approvedAt?: number}} input
  *   - `spokeAt`：用户**这一轮**发话的时刻（0 = 没发话）。
  *   - `askedAt`：闸**问过用户**的时刻（0 = 还没问过）。
- *   - `approvedAt`：面板许可被用掉的时刻（0 = 没点过）。
+ *   - `approvedAt`：闸**问过之后**用户批准的时刻（0 = 还没批准过）。
  * @returns {boolean} 算不算「人类许可」。
  */
 export function isHumanApprovalGranted({ spokeAt = 0, askedAt = 0, approvedAt = 0, messageApproves = false } = {}) {
@@ -15606,7 +15594,7 @@ export const GOAL_CHANGE_DENY_WINDOW_MS = 5 * 60 * 1000;
  *   ① `ctx.tools.guard`（单调硬边界，拿不到 `{kind:'deny'}` 但能拒）；
  *   ② `tools/pre-execute`（能返回 `{kind:'deny', reason}`）。
  *   两个入口跑的是**同一个函数**，而那个函数会**消费批准**
- *   （面板许可 `goalChangeAllowances.delete` / 待点头卡 `pendingGoalChanges.delete`）⇒
+ *   （待点头卡 `pendingGoalChanges.delete` 与「问过」时间戳）⇒
  *   第一次评估把批准用掉、第二次评估看到「什么都没有了」⇒ **再拒一次**。
  *   真机表现：用户明明批准了、同一个调用改成什么样都过不去，apply-error 里留**两行**
  *   goal-gate 诊断（一行一个入口）。

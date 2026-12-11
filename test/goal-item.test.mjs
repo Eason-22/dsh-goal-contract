@@ -842,12 +842,18 @@ test('★★★ t158 K2：没有豁免时 list 的渲染**逐字**等于老文�
         ],
     });
     const listed = await call('goal_milestone', { action: 'list', status: 'all' });
-    const message = String(listed.message ?? '');
     const rendered = defs.find((one) => one.name === 'goal_milestone')
         .output.render({ action: 'list', status: 'all' }, listed)
         .map((one) => one.text).join('\n');
-    // ★ 判据：无豁免 ⇒ render **正好**就是 message（长度与内容逐字相等）。
-    assert.equal(rendered, message, `★★ 无豁免时渲染必须与老文本逐字相同（实际：${rendered.slice(0, 120)}…）`);
+    // ★★★ t164（第四轮审查 N2）：**冻结字面量**（以前这里是 `assert.equal(rendered, message)` ——
+    //   拿渲染结果跟它自己的输入 message 比，**自指**：渲染写坏了（比如把 message 原样吐出）
+    //   照样绿）。现在把当前**正确输出**逐字写死；以后谁改了 message 文案或渲染，这里必须同步
+    //   显式改字面量（而不是跟着实现一起漂）。
+    assert.equal(
+        rendered,
+        '里程碑 1 条；真做完 0/2 条验收条目。',
+        '★★ 无豁免时渲染必须逐字等于这段冻结文本（自指断言已按 N2 改掉）',
+    );
     assert.doesNotMatch(rendered, /已豁免明细/u, '★ 无豁免不许出现「已豁免明细」段');
     assert.doesNotMatch(rendered, /结构化（JSON）/u, '★ 无豁免不许追加结构化 JSON');
     assert.doesNotMatch(rendered, /\[豁免\]/u, '★ 无豁免不许出现 `[豁免]` 标记');
@@ -924,8 +930,98 @@ test('★★★ t158 K6：list 的 open / done / waived 三个过滤**互斥**�
     assert.match(waivedMsg, /已豁免/u, `★ waived 视图必须点出豁免数：${waivedMsg}`);
     // m2（1 条）+ m3（2 条）= 3 条计数单元，其中 2 条被豁免
     assert.match(waivedMsg, /真做完 0\/3/u, `★ waived 视图的计数只算这一档：${waivedMsg}`);
-    assert.match(waivedMsg, /另 2 条已豁免/u, `★ waived 视图里豁免数必须与这一档一致：${waivedMsg}`);
+    assert.match(waivedMsg, /2 条已豁免/u, `★ waived 视图里豁免数必须与这一档一致：${waivedMsg}`);
+    // ★★★ t164（K6R）：**同一个数不许说两遍** ——
+    //   以前「（其中 2 条验收条目已豁免）」与「另 2 条已豁免」会把同一个 2 重复报两遍。
+    assert.equal(
+        (waivedMsg.match(/2 条已豁免/gu) ?? []).length,
+        1,
+        `★★ 豁免数在汇总句里只许出现一次（实际：${waivedMsg}）`,
+    );
+    assert.doesNotMatch(waivedMsg, /其中 \d+ 条验收条目已豁免/u, '★★ 旧那句重复计数必须删掉');
     const doneMsg = String(done.message ?? '');
     assert.match(doneMsg, /真做完 1\/1/u, `★ done 视图只算这一档：${doneMsg}`);
     assert.doesNotMatch(doneMsg, /已豁免/u, `★★ done 视图不许出现豁免数：${doneMsg}`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t164（第四轮审查 K6R）：过滤查询的**明细 / 结构化 JSON / progress** 必须跟着过滤范围走
+//   病根：三档过滤已互斥，但 render 用的 `waived`（扁平明细）、`progress` 还是按**全局**算的
+//   ⇒ 查 `status:"open"` 时也会把全局豁免明细 / 全局 progress 挂出来（混入信息）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t164 K6R：open / done 视图不许挂全局豁免明细，progress 只描述本档', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't164-k6r' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
+        .output.render(args, value).map((one) => one.text).join('\n');
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't164 K6R：明细跟着过滤走',
+        milestones: [
+            { id: 'm1', title: '真做完', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }] },
+            { id: 'm2', title: '全豁免', acceptance: [{ id: 'a1', claim: '乙一', judge: 'model', rubric: ['乙一'] }] },
+            { id: 'm3', title: '没开始', acceptance: [{ id: 'a1', claim: '丙一', judge: 'model', rubric: ['丙一'] }] },
+        ],
+    });
+    assert.equal((await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' }))?.ok, true);
+    assert.equal((await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm2', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做',
+    }))?.ok, true);
+
+    const all = await call('goal_milestone', { action: 'list', status: 'all' });
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    const done = await call('goal_milestone', { action: 'list', status: 'done' });
+
+    // ① 数据层：`all` 有 1 条豁免明细；open / done 的 waived 数组必须**空**（不挂全局明细）。
+    assert.equal(all.waived.length, 1, '★ all 视图带全局豁免明细（前置条件）');
+    assert.deepEqual(open.waived, [], '★★ open 视图不许挂全局豁免明细（K6R）');
+    assert.deepEqual(done.waived, [], '★★ done 视图也不许挂全局豁免明细（K6R）');
+
+    // ② progress：只描述本档；all 仍是全局。
+    assert.deepEqual(
+        { done: open.progress.done, total: open.progress.total, waived: open.progress.waived },
+        { done: 0, total: 1, waived: 0 },
+        `★★ open 的 progress 只算本档（实际 ${JSON.stringify(open.progress)}）`,
+    );
+    assert.deepEqual(
+        { done: done.progress.done, total: done.progress.total, waived: done.progress.waived },
+        { done: 1, total: 1, waived: 0 },
+        `★★ done 的 progress 只算本档（实际 ${JSON.stringify(done.progress)}）`,
+    );
+    assert.deepEqual(
+        { done: all.progress.done, total: all.progress.total, waived: all.progress.waived },
+        { done: 2, total: 3, waived: 1 },
+        '★ all 的 progress 仍是全局',
+    );
+    assert.equal(open.progress.scope, '只看还没做完的', '★ progress 里带范围标签');
+    assert.equal(all.progress.scope, '全部', '★ all 的标签是「全部」');
+
+    // ③ 渲染层：open 视图带范围标签、**不含**任何豁免明细 / `[豁免]`；done 同理。
+    const openText = render({ action: 'list', status: 'open' }, open);
+    assert.match(openText, /范围：只看还没做完的（status=open）/u, `★★ open 渲染必须给范围标签：\n${openText}`);
+    assert.doesNotMatch(openText, /已豁免明细/u, `★★ open 渲染不许出现「已豁免明细」：\n${openText}`);
+    assert.doesNotMatch(openText, /\[豁免\]/u, '★★ open 渲染不许出现 `[豁免]` 标记');
+    assert.doesNotMatch(openText, /乙一/u, '★★ open 渲染不许出现别的档的条目（乙一属于 waived 档）');
+    const doneText = render({ action: 'list', status: 'done' }, done);
+    assert.match(doneText, /范围：只看真做完的（status=done）/u, '★ done 渲染必须给范围标签');
+    assert.doesNotMatch(doneText, /已豁免明细/u, '★★ done 渲染不许出现「已豁免明细」');
+
+    // ④ 结构化 JSON：范围 + progress 都是本档的；open 的 JSON 里 waived 必须是空数组。
+    const openJsonLine = openText.split('\n').find((line) => line.startsWith('结构化（JSON）：'));
+    assert.ok(openJsonLine, '★ open 视图仍要给结构化 JSON（模型要能按字段核）');
+    const openPayload = JSON.parse(openJsonLine.replace('结构化（JSON）：', ''));
+    assert.deepEqual(openPayload.waived, [], '★★ open 的 JSON 里 waived 必须是空数组（不混全局）');
+    assert.equal(openPayload.scope.status, 'open', '★ JSON 的 scope.status 必须是 open');
+    assert.equal(openPayload.scope.scoped, true, '★ JSON 的 scope.scoped = true');
+    assert.equal(openPayload.progress.total, 1, '★★ JSON 的 progress 只描述本档');
+
+    // ⑤ 对照组：waived 视图仍必须给豁免明细（K6R 只让明细跟范围走，不是把它删了）。
+    const waivedView = await call('goal_milestone', { action: 'list', status: 'waived' });
+    assert.equal(waivedView.waived.length, 1, '★ waived 视图必须有那 1 条明细');
+    const waivedText = render({ action: 'list', status: 'waived' }, waivedView);
+    assert.match(waivedText, /已豁免明细 1 条（本档：只看有豁免的；不再要求做完）/u, `★★ waived 视图的明细段要标出本档：\n${waivedText}`);
+    assert.match(waivedText, /乙一/u, '★ waived 视图必须列出被豁免的那条 claim');
 });
