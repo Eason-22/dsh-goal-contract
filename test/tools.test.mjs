@@ -4437,3 +4437,97 @@ test('★★★ t147 F5/F6：add 的批准口径与 approvedBy 文案不许自�
   const source = t136ReadFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /把批准信息填进 approvedBy 再重试/u, '★★ 全仓不许再出现「填进 approvedBy 再重试」');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t153（第八轮真机复验 t152 判 FAIL）：status 里「豁免」显示成 `[x]`，与「真做完」无法区分
+//   真机原话：「被豁免的 a2 显示 [x]，与真通过不可区分」。病根：status 的叶子只挑
+//   id / title / done 三个字段（豁免在 0.4.0 投影里编码成 done:true）⇒ waived 丢了。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t153：status 渲染必须把「豁免」与「已完成」分开（[豁免] ≠ [x]，并写清不再要求做完）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const EXEC153 = { agent: { session: { id: 't153-status-render' } } };
+  const named = (name) => defs.find((tool) => tool.name === name);
+
+  await named('goal_lifecycle').execute({
+    action: 'declare',
+    objective: 't153：豁免与完成要分得清',
+    milestones: [
+      {
+        id: 'm1',
+        title: '真做完的里程碑',
+        acceptance: [
+          { id: 'a1', claim: '这条真的做完了', judge: 'model', rubric: ['这条真的做完了'] },
+          { id: 'a2', claim: '这条被豁免了', judge: 'model', rubric: ['这条被豁免了'] },
+        ],
+      },
+    ],
+  }, EXEC153);
+  // ★ 先把 a1 真的判完（带证据：`true` 这种常量断言 —— 宿主自己核对），a2 走豁免
+  const accepted = await named('goal_milestone').execute({
+    action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true',
+  }, EXEC153);
+  assert.equal(accepted?.ok, true, `先把 a1 真判完（前置条件）：${String(accepted?.message ?? '')}`);
+  const waived = await named('goal_milestone').execute({
+    action: 'waive', milestoneId: 'm1', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
+  }, EXEC153);
+  assert.equal(waived?.ok, true, `再豁免 a2（前置条件）：${String(waived?.message ?? '')}`);
+
+  const status = await named('goal_lifecycle').execute({ action: 'status' }, EXEC153);
+  // ① 数据层：豁免态必须带出来（不是只剩 done:true）
+  const leaves = status.items[0].milestones;
+  assert.equal(leaves.find((one) => String(one.id).startsWith('a2'))?.waived, true, '★ 读侧叶子必须带 waived:true');
+  assert.equal(leaves.find((one) => String(one.id) === 'a1')?.waived, false, '★ 真做完的那条不许被标成豁免');
+
+  // ② 渲染层：两种标记必须**不同**（这正是真机报的那条）
+  const rendered = named('goal_lifecycle').output.render({ action: 'status' }, status);
+  const text = rendered.map((one) => one.text).join('\n');
+  const doneLine = text.split('\n').find((line) => line.includes('这条真的做完了') && line.includes('[x]'));
+  const waivedLine = text.split('\n').find((line) => line.includes('这条被豁免了'));
+  assert.ok(doneLine, `★ 真做完的那条应当画 [x]：\n${text}`);
+  assert.ok(waivedLine, `★ 被豁免的那条必须出现在渲染里：\n${text}`);
+  assert.match(waivedLine, /\[豁免\]/u, '★★ 被豁免的条目必须画 [豁免]（不许再画 [x]）');
+  assert.doesNotMatch(waivedLine, /\[x\]/u, '★★ 被豁免的条目**不许**出现 [x]（真机就是这里分不清）');
+  assert.match(waivedLine, /不再要求做完/u, '★★ 同一条里要写清「这条不再要求做完」');
+  assert.notEqual(doneLine, waivedLine, '★★ 「已完成」与「已豁免」两行的文案必须不同');
+
+  // ③ 完成度行：不许把豁免算成「真做完」
+  assert.match(text, /已豁免/u, '★★ 完成度行必须点出「已豁免」');
+  assert.match(text, /真做完 1 条/u, `★★ 完成度行要写真做完的真实条数（1 条）：\n${text}`);
+
+  // ④ F3：结构化字段（模型要能按字段核判据，不能只有散文）
+  assert.match(text, /结构化（JSON）/u, '★★ F3：status 渲染必须给结构化字段');
+  assert.match(text, /"waivedCount":1/u, '★★ 结构化段里要有 waivedCount');
+  assert.match(text, /"acceptanceId":"a2"/u, '★★ 结构化段里要有豁免条目的 acceptanceId');
+
+  // ⑤ 计数三件套互相对得上
+  assert.equal(status.waivedCount, 1, '★ waivedCount = 1');
+  assert.equal(status.doneRealCount, 1, '★ doneRealCount = 1（那条真做完的）');
+  assert.equal(status.doneCount, 2, '★ 老口径 doneCount 仍是 2（豁免也算放行 —— 收尾闸认它）');
+  assert.equal(status.doneRealCount + status.waivedCount, status.doneCount, '★★ 真做完 + 已豁免 = 放行数');
+});
+
+test('★★★ t153：没有任何豁免时 status 渲染**逐字不变**（零回归）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const EXEC153B = { agent: { session: { id: 't153-status-no-waiver' } } };
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_lifecycle').execute({
+    action: 'declare',
+    objective: '没有豁免的契约',
+    acceptance: [{ title: '第一条验收', milestones: [{ id: 'm1', title: '第一步' }] }],
+  }, EXEC153B);
+  const status = await named('goal_lifecycle').execute({ action: 'status' }, EXEC153B);
+  const text = named('goal_lifecycle').output.render({ action: 'status' }, status).map((one) => one.text).join('\n');
+  assert.equal(
+    text,
+    [
+      '目标：没有豁免的契约',
+      '完成度：0/1（0%）',
+      '[ ] 1. 第一条验收',
+      '    [ ] 第一步',
+    ].join('\n'),
+    '★★ 没有豁免时渲染必须逐字不变（豁免那段一个字都不许冒出来）',
+  );
+  assert.doesNotMatch(text, /\[豁免\]|已豁免/u, '★ 不许无中生有冒出「豁免」标记（目标文案里那两个字不算）');
+});

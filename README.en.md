@@ -103,7 +103,7 @@ Open "Goal Contract": three cards side by side — "Goal Milestone Details", "Ou
 > What you see: milestones as parents with acceptance items as children, each tickable, and the cards read "milestones N/M" and "acceptance N/M" separately.
 
 **Step 3 · Tick one acceptance item.**
-Tick it on the panel, or let the AI call `goal_milestone` (`action:"accept"`) with the re-runnable command as evidence.
+Tick it on the panel, or let the AI call `goal_milestone` (`action:"accept"`). When the acceptance item declares machine checks (`checks`), the host runs them and a pass is enough — **no separate evidence is needed**; only older items without declared checks require the re-runnable command as evidence.
 > What you see: that item turns grey with a strikethrough and both progress readings go up.
 
 **Step 4 · Read the change log.**
@@ -183,7 +183,7 @@ These tools are for the AI to use; you normally don't call them by hand — what
 | | | `complete` | Close out (open notes block it unless you pass `force`) |
 | | | `status` | Read-only: how far it got |
 | `goal_milestone` | Milestones + acceptance items (4 actions) | `add` | Add a milestone |
-| | | `accept` | Tick an acceptance item (**re-runnable evidence required**) |
+| | | `accept` | Tick an acceptance item (**when `checks` are declared the host runs them, so no separate evidence is needed**; only items without checks require re-runnable evidence) |
 | | | `waive` | Explicitly give up on an acceptance item (reason required) |
 | | | `list` | Read-only: list milestones and acceptance items |
 | `goal_note` | Outstanding items (3 actions, **no type field**) | `add` | Record an outstanding item (with cues) |

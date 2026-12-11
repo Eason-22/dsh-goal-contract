@@ -175,7 +175,9 @@ import './inject-message-id.test.mjs';
 import './debt-priority.test.mjs';
 // ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知 + shell 绕过如实标注）。
 import './lock-conflict.test.mjs';
-// ★★ t55：合并闸 / 占用看板 / 提示文案必须能照抄。
+// ★★★ t150/t154：原来这里有「合并闸 / 占用看板 / 提示文案」那组用例的引用注释 ——
+//   占用看板已整套删除（登记、提示、读侧都删了），那组用例随机制一起下线；
+//   写锁的用例仍在上面（lock-conflict），它测的是「持有者还在不在」，与占用无关。
 
 // ★★★ t57：全工具 render 契约守卫（返回值必须是内容数组，不是字符串）。
 import './render-contract.test.mjs';

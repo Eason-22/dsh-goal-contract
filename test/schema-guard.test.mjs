@@ -34,7 +34,7 @@
  *
  * ★ 产出侧对象从哪拿：先把 `src/` 整份复制到临时目录，在副本的 `tools.js` 末尾追加一行
  *   `export const __schemaGuardInternals = {...}`，再 import 副本。
- *   为什么绕这一圈：`ROUND_TOOL_OUTPUT` / `DEBT_ITEM_PROPERTIES` / `ANOMALY_ITEM_PROPERTIES` /
+ *   为什么绕这一圈：`DEBT_ITEM_PROPERTIES` / `ANOMALY_ITEM_PROPERTIES` /
  *   `ACCEPTANCE_SCHEMA` 这几份**严格 schema 是模块私有的**（没 export），外部 import 不到 ——
  *   拿不到它们就等于没覆盖事故现场的那几份声明。
  *   副本与源码逐字节一致（只多末尾那行 export），本文件里有断言钉住这一点。
@@ -63,12 +63,8 @@ const INTERNAL_NAMES = [
     'ACCEPTANCE_SCHEMA',
     'DEBT_ITEM_REQUIRED',
     'ANOMALY_ITEM_REQUIRED',
-    // ★★★ t149：这里原来还列着一个**已下线工具**（老 goal_claim 那族）的输出契约常量 ——
-    //   本单把它连同常量本体一起删了（§16：删机制要连名字一起删；名单里留着死名字
-    //   等于让它永远不被删）。★ 只删名单不加删常量、或只删常量不改名单都会红：
-    //   守卫会复制 tools.js 并 import 名单里的每个名字。
-    'DEBT_TOOL_OUTPUT',
-    'QUEUE_SETTLE_TOOL_OUTPUT',
+    // ★★★ t155（F4）：老「欠账 / 排队结算」两个已下线工具的输出契约常量也删了 ——
+    //   全仓零引用。名单里留着死名字 = 让它永远不被删；守卫会 import 名单里每个名字，缺一个就炸。
     'GOAL_TOOL_OUTPUT',
     'GOAL_QUERY_OUTPUT',
     'GOAL_COMPLETE_OUTPUT',
@@ -755,7 +751,7 @@ test('★★ 第一层：每个工具的输入契约（parameters）也都只用
     );
 });
 
-test('★★ 第一层：模块私有的严格 schema 常量（ROUND_TOOL_OUTPUT / DEBT_ITEM_PROPERTIES / ANOMALY_ITEM_PROPERTIES / ACCEPTANCE_SCHEMA …）', () => {
+test('★★ 第一层：模块私有的严格 schema 常量（DEBT_ITEM_PROPERTIES / ANOMALY_ITEM_PROPERTIES / ACCEPTANCE_SCHEMA …）', () => {
     const violations = [];
     // ① 当作完整输出契约的（{ schema, render }）
     for (const name of INTERNAL_NAMES) {
@@ -799,7 +795,7 @@ test('★★ 第二层：产出侧的键集合 vs schema 的键集合（双向�
     for (const line of advisory) console.log(`  · ${line}`);
 });
 
-test('★★ 第二层：ROUND_TOOL_OUTPUT / DEBT_ITEM_PROPERTIES / ANOMALY_ITEM_PROPERTIES 与产出侧逐字对齐', () => {
+test('★★ 第二层：DEBT_ITEM_PROPERTIES / ANOMALY_ITEM_PROPERTIES 与产出侧逐字对齐', () => {
     const hard = [];
     const advisory = [];
     for (const entry of INTERNAL_PRODUCE) {
@@ -1022,4 +1018,46 @@ test('★★ F1：v5 accept 的三种返回形状（machine 通过 / check 失�
     assert.equal(human.ok, false, '★ human 档机器不许代判');
     assert.equal(human.waitingHuman, true, '★ 必须挂起等用户');
     assertMatchesSchema(human, schema, 'goal_item(accept, v5 human)');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t155（F4）：已下线机制的**名字**不许再留在源码里
+//   §16「删掉机制，连名字一起删」——t148 只清了点名项，同类的 8 个常量 + 1 个函数还在。
+//   这里把「零引用」钉成守卫：名字再出现（哪怕只是注释）就红。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t155 F4：已删的 9 个死名字在 src/local tools.js 里 0 命中', () => {
+    const names = [
+        'ROUND_TOOL_OUTPUT',
+        'ROUND_TOOL_PARAMS',
+        'DEBT_TOOL_OUTPUT',
+        'QUEUE_SETTLE_TOOL_OUTPUT',
+        'OWE_ALLOWED_KEYS',
+        'QUEUE_SETTLE_ALLOWED_KEYS',
+        'MILESTONE_ALLOWED_KEYS',
+        'ROUND_ALLOWED_KEYS',
+        'pickMostSimilarQueueEntry',
+    ];
+    const hits = names.filter((name) => SOURCE_TEXT.includes(name));
+    assert.deepEqual(hits, [], `★★ 死名字必须连名字一起删（还留着：${hits.join('、')}）`);
+    // ★ 名单里也不许再钉着它们（名单里留死名字 = 让它永远不被删）。
+    const stillInList = names.filter((name) => INTERNAL_NAMES.includes(name));
+    assert.deepEqual(stillInList, [], `★★ INTERNAL_NAMES 里不许再钉已删的名字：${stillInList.join('、')}`);
+});
+
+test('★★★ t155 F11/F12：对外只有 4 个工具，注释里不许再说「老名字还在 definitions」', async () => {
+    // ★ 动态 import：本文件其余部分拿的是「副本里的 internals」，这里要读就地的导出常量。
+    const { GOAL_TOOL_NAMES } = await import('../src/tools.js');
+    assert.deepEqual(
+        [...tools.map((one) => one.name)].sort(),
+        [...GOAL_TOOL_NAMES].sort(),
+        '★★ definitions 就是那 4 个（没有「老工具还留着」这种隐藏项）',
+    );
+    assert.equal(GOAL_TOOL_NAMES.length, 4, '★ 严格 4 工具');
+    // ★ 那句「goal_ack / goal_contract_claim 仍留在 definitions 里」已经不成立 ⇒ 源码里不许再有它。
+    assert.equal(SOURCE_TEXT.includes('goal_contract_claim'), false, '★★ 已下线的工具名不许再出现在源码里');
+    assert.equal(
+        SOURCE_TEXT.includes('默认 goal_contract（action:"amend"）'),
+        false,
+        '★★ waive 相关 JSDoc 的默认工具名必须与实现一致（goal_lifecycle）',
+    );
 });

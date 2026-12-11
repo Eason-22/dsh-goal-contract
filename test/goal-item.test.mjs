@@ -585,3 +585,235 @@ test('★★★ t147 F7：waive 之后 list(status:"waived") 必须列出那条�
         '★ 只是别的里程碑，不许被误列进 waived',
     );
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t153（第八轮真机复验 t152 判 FAIL）：`list(status:"waived")` **只回汇总、无明细**
+//   真机现象：豁免 m2/a2 成功、契约里 `a2.waived=true`，但 list 只回一句
+//   「里程碑 1 条（验收条目 2/2）」——**没有 id / claim / waived 字段、没有明细数组**，
+//   模型原话「不是 JSON」，用户看不到自己豁免了哪一条。
+//   病根：① `waived` 过滤器只认「整条里程碑**全部**条目被豁免」⇒ 部分豁免的里程碑整条消失；
+//        ② 输出只有里程碑级对象，没有**扁平的条目级**豁免清单；
+//        ③ 渲染只吐 `message`（结构化字段根本没交到模型手里）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t153：waive 之后 list(status:"waived") 必须**逐条**列出被豁免的条目（字段齐全，不是只有汇总）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't153-waived-list' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    const declared = await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't153：豁免明细要看得见',
+        milestones: [
+            {
+                id: 'm1',
+                title: '导出入口',
+                acceptance: [{ id: 'a1', claim: '点导出能出文件', judge: 'model', rubric: ['点导出能出文件'] }],
+            },
+            {
+                id: 'm2',
+                title: '导出格式',
+                acceptance: [
+                    { id: 'a1', claim: '导出支持 CSV', judge: 'model', rubric: ['导出支持 CSV'] },
+                    { id: 'a2', claim: '导出支持 XLSX', judge: 'model', rubric: ['导出支持 XLSX'] },
+                ],
+            },
+        ],
+    });
+    assert.equal(declared?.ok, true, `声明必须成功：${String(declared?.message ?? '')}`);
+
+    // ★ 只豁免 m2 下的 a2（**部分豁免** —— 真机就是这种形状）
+    const waived = await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm2', acceptanceId: 'a2', reason: 'XLSX 这条判据本身写错了，本轮不做',
+    });
+    assert.equal(waived?.ok, true, `豁免必须成功：${String(waived?.message ?? '')}`);
+    const contract = await ledger.read('t153-waived-list');
+    assert.equal(
+        contract.milestones.find((one) => one.id === 'm2').acceptance.find((one) => one.id === 'a2').waived,
+        true,
+        '★ 前置条件：契约里那条必须 waived:true',
+    );
+
+    const listed = await call('goal_milestone', { action: 'list', status: 'waived' });
+    assert.equal(listed?.ok, true, `list 必须成功：${String(listed?.message ?? '')}`);
+
+    // ① **结构化明细数组**（真机判据：模型「拿不到明细」就是这里缺）
+    assert.ok(Array.isArray(listed.waived), '★★ 必须带扁平豁免明细数组 waived[]（不是只有一句汇总）');
+    assert.equal(listed.waived.length, 1, '★★ 恰好 1 条被豁免的**条目**');
+    const entry = listed.waived[0];
+    // ② 字段齐全（四个字段逐个断言 —— 不是「文案里出现过」）
+    assert.equal(entry.milestoneId, 'm2', '★ 明细必须带 milestoneId');
+    assert.equal(entry.acceptanceId, 'a2', '★ 明细必须带 acceptanceId');
+    assert.equal(entry.claim, '导出支持 XLSX', '★ 明细必须带 claim（用户看得到豁免的是哪一条）');
+    assert.equal(entry.waived, true, '★ 明细必须带 waived:true');
+    // ③ 部分豁免的里程碑**本身**也要列出来（以前整条消失）
+    assert.deepEqual(listed.milestones.map((one) => one.id), ['m2'], '★★ 部分豁免的里程碑也要列出来（以前整条消失）');
+    assert.equal(listed.milestones[0].waivedCount, 1, '★ 里程碑级要带 waivedCount');
+
+    // ④ 未豁免的条目 / 里程碑一个都不许混进来
+    assert.equal(listed.waived.some((one) => one.acceptanceId === 'a1' && one.milestoneId === 'm2'), false, '★ 未豁免的条目不许出现');
+    assert.deepEqual(listed.milestones.map((one) => one.id).includes('m1'), false, '★ 与豁免无关的里程碑不许出现');
+
+    // ⑤ **渲染**里也要有（宿主只把 render 产物交给模型 —— 光有字段模型看不见）
+    const rendered = defs.find((one) => one.name === 'goal_milestone').output.render({ action: 'list', status: 'waived' }, listed);
+    const text = rendered.map((one) => one.text).join('\n');
+    assert.match(text, /m2\/a2/u, '★★ 渲染里必须出现豁免条目（m2/a2）');
+    assert.match(text, /导出支持 XLSX/u, '★★ 渲染里必须写清豁免的是哪一条（claim）');
+    assert.match(text, /已豁免/u, '★ 渲染必须标明「已豁免」');
+    assert.match(text, /结构化（JSON）/u, '★★ F3：渲染里必须给结构化字段（模型拿到的不能只有散文）');
+    assert.match(text, /"acceptanceId":"a2"/u, '★★ 结构化段里必须有 acceptanceId');
+    assert.match(text, /"waived":true/u, '★★ 结构化段里必须有 waived:true');
+});
+
+test('★★★ t153：汇总计数与明细一致 —— 不许把「豁免来的」混成「做完的」', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't153-counts' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't153：计数不许误导',
+        milestones: [
+            {
+                id: 'm1',
+                title: '甲',
+                acceptance: [
+                    { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+                    { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+                ],
+            },
+        ],
+    });
+    await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm1', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
+    });
+
+    const all = await call('goal_milestone', { action: 'list', status: 'all' });
+    const progress = all.progress ?? {};
+    // ★ 计数三条必须互相对得上
+    assert.equal(progress.total, 2, '★ 计数单元 = 2 条验收条目');
+    assert.equal(progress.waived, 1, '★ 已豁免 1 条（与明细数组长度一致）');
+    assert.equal(all.waived.length, progress.waived, '★★ 汇总里的豁免数必须等于明细条数');
+    assert.equal(progress.doneReal, 0, '★ 真做完 0 条（那条是豁免来的，不许算成做完）');
+    assert.equal(
+        progress.doneReal + progress.waived,
+        progress.done,
+        '★★ 真做完 + 已豁免 = 老口径 done（两个新数加起来必须对得上老数）',
+    );
+
+    // ★ 汇总文案：不许出现「2/2」而不提其中一条是豁免来的
+    const message = String(all.message ?? '');
+    assert.match(message, /已豁免/u, '★★ 汇总行必须写出「已豁免」（不许只说 2/2）');
+    assert.match(message, /真做完 0\/2/u, '★★ 汇总行要写「真做完」的真实条数');
+    assert.equal(/\d+\/2/u.test(message.replace(/真做完 \d+\/2/gu, '')), false, '★ 除了「真做完 x/2」之外不许再出现 x/2 这种混算');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t155（第二轮审查 t151）：
+//   ① 零验收条目的里程碑 waive 回成功但契约没变（假成功）
+//   ② 重复 waive（本来就已豁免）不许被说成「契约没能更新」
+//   ③ goal_ask 作废失败时 render 仍说「问题没挂上」
+//   ④ 旧 acceptance 写法的兼容条件要写在**模型看得见**的地方
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** t155：起一套真工具（豁免要宿主批准 ⇒ 一律给「已批准」）。 */
+function t155Tools(ledger) {
+    return buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+}
+
+test('★★★ t155 ①：零验收条目的里程碑 waive ⇒ 当场拒（契约没变就许回成功，那是假成功）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = t155Tools(ledger);
+    const exec = { agent: { session: { id: 't155-zero' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    // ★ 旧写法（一句话一条）迁成「里程碑 + 零验收条目」—— z 那种里程碑没有可豁免的承诺。
+    const declared = await call('goal_lifecycle', {
+        action: 'declare', objective: 't155：零验收条目', acceptance: ['跑通测试'],
+    });
+    assert.equal(declared?.ok, true, `声明必须成功：${String(declared?.message ?? '')}`);
+    const listed = await call('goal_milestone', { action: 'list' });
+    const milestoneId = String(listed.milestones[0]?.id ?? '');
+    assert.ok(milestoneId !== '', '★ 要有里程碑才谈得上豁免（前置）');
+    assert.equal(listed.milestones[0].acceptance.length, 0, '★ 前置：这个里程碑底下确实一条验收条目都没有');
+    const revisionBefore = await ledger.currentRevision('t155-zero');
+
+    const waived = await call('goal_milestone', {
+        action: 'waive', milestoneId, reason: '这条判据本身写错了，本轮不做',
+    });
+
+    assert.equal(waived?.ok, false, '★★ 没有可豁免的承诺 ⇒ 不许回成功（那是假成功）');
+    assert.match(String(waived?.message ?? ''), /一条验收条目都没有/u, '★ 文案要说清「为什么没有可豁免的」');
+    assert.equal(await ledger.currentRevision('t155-zero'), revisionBefore, '★★ 被拒 ⇒ 账本一个字都不许写');
+    const after = await call('goal_milestone', { action: 'list', status: 'waived' });
+    assert.deepEqual(after.milestones, [], '★★ 契约没变 ⇒ 它也不许出现在 waived 列表里');
+});
+
+test('★★★ t155 ②：重复 waive（本来就已豁免）⇒ 照旧成功，但不许说「契约没能更新」', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = t155Tools(ledger);
+    const exec = { agent: { session: { id: 't155-again' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't155：重复豁免',
+        milestones: [{
+            id: 'm1',
+            title: '导出入口',
+            acceptance: [{ id: 'a1', claim: '点导出能出文件', judge: 'model', rubric: ['点导出能出文件'] }],
+        }],
+    });
+    const first = await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm1', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做',
+    });
+    assert.equal(first?.ok, true, `第一次豁免必须成功：${String(first?.message ?? '')}`);
+    const second = await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm1', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做',
+    });
+    assert.equal(second?.ok, true, '★ 幂等：重复豁免照旧成功');
+    assert.match(String(second?.message ?? ''), /之前就已经是「已豁免」/u, '★ 要说清「之前就豁免过了」');
+    assert.doesNotMatch(
+        String(second?.message ?? ''),
+        /契约没能更新/u,
+        '★★ 幂等不是失败 —— 不许再报「契约没能更新」（那是假消息）',
+    );
+});
+
+test('★★★ t155 ③：goal_ask 作废失败的 render 要说「作废没落账」，不许再说「问题没挂上」', () => {
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger: createLedger(memoryLedgerPort()),
+    });
+    const ask = defs.find((one) => one.name === 'goal_ask');
+    assert.equal(typeof ask?.output?.render, 'function', '★ goal_ask 必须有 render（宿主只把 render 产物给模型）');
+
+    const voidFailed = ask.output.render({ action: 'void' }, {
+        status: 'rejected',
+        callIds: ['call-a'],
+        error: '作废**没有落账**（没写结算记录就不算作废）：call-a（写入器返回 false）。',
+    });
+    const voidText = voidFailed.map((one) => String(one?.text ?? '')).join('\n');
+    assert.match(voidText, /作废\*\*没有落账\*\*/u, `★★ 作废失败要如实说没落账（实际：${voidText}）`);
+    assert.match(voidText, /call-a/u, '★ 要点名是哪一条没落账');
+    assert.doesNotMatch(voidText, /问题没挂上/u, '★★ 不许把「作废失败」说成「问题没挂上」');
+
+    const askFailed = ask.output.render({ action: 'ask' }, { status: 'rejected', error: '第 1 条问题缺 id' });
+    assert.match(
+        askFailed.map((one) => String(one?.text ?? '')).join('\n'),
+        /问题没挂上/u,
+        '★ 挂问题失败那条路照旧说「问题没挂上」（两种 rejected 不许混成一句）',
+    );
+});
+
+test('★★★ t155 ④：旧 acceptance 写法的兼容条件写在模型看得见的参数说明里', () => {
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger: createLedger(memoryLedgerPort()),
+    });
+    const goal = defs.find((one) => one.name === 'goal_lifecycle');
+    const acceptanceText = String(goal?.parameters?.properties?.acceptance?.description ?? '');
+    assert.match(acceptanceText, /只对.*兼容/u, `★★ 要写清旧写法「只在读/迁移时兼容」（实际：${acceptanceText.slice(0, 200)}）`);
+    assert.match(acceptanceText, /当场拒/u, '★★ 要写清旧键上放新形状会被当场拒');
+    assert.doesNotMatch(acceptanceText, /两种写法都行/u, '★★ 不许再说「两种写法都行」（模型会照抄错的那条）');
+});

@@ -1626,7 +1626,7 @@ export async function handlePendingCompanion({
 export const CAPTURE_NOTICE_TEMPLATE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
     '用户说过的话不该凭空丢掉。先判它属于哪种情况，然后落到工具上：',
-    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（带验收条目要用户批准）',
+    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（新增里程碑=新增一条验收承诺 ⇒ **一律要用户批准**，不管带不带验收条目）',
     '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_milestone(action:"accept") 标完成',
     '- 用户**改了口径或推翻了原计划** → goal_lifecycle(action:"amend") 修正验收；这种优先于「要新东西」——先改口径再加东西',
     '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_note(action:"add") 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
@@ -5797,9 +5797,11 @@ export const CHANGELOG_SYNC_TOOLS = Object.freeze([
  * 这次调用**要不要**触发调整记录落盘（changelog.md）。
  *
  * ★ 为什么需要这个函数（task-A-4）：CHANGELOG_SYNC_TOOLS 判的是「**这个工具**会不会改契约」，
- *   但 goal 一个入口干两件事：declare 改契约（要落盘）、complete / abandon 只落完成记录
+ *   但 goal 一个入口干两件事：declare 改契约（要落盘）、complete 只落完成记录
  *   （**不该**落盘）。光按工具名判 → complete 也会白落一次盘（写盘是纯 IO，
  *   还会让文件的 mtime 乱跳 —— 面板按 mtime 判「文档是不是过期」）。
+ * ★ t154：`abandon` 这个动作**已经不存在**（0.5.0 的 goal_lifecycle 只有
+ *   declare / amend / complete / status 四个动作），旧注释里提到它是历史残留。
  *
  * ★ 判据（**按 action**，不是按工具名）：
  *   - goal → 只有 action === 'declare' 才落盘；
@@ -7518,9 +7520,14 @@ export function apply(ctx, config = {}) {
 
     // ── ★★ 目标路由闸：会话态（待处理路由）────────────────────────────────
     //
-    // ★ 病根（用户口径）：代码把用户的话**静默塞进队列**，模型被蒙在鼓里 ——
-    //   等于换了个方式绕过。所以改成「**拦住模型**，把用户说了什么摆到它面前，
-    //   逼它三选一（并入目标 / 排队 / 跳过），选完才放行」。
+    // ★ 历史病根（用户口径，当时）：代码把用户的话**静默塞进队列**，模型被蒙在鼓里。
+    //   当时的修法是「拦住模型、逼它三选一（并入目标 / 排队 / 跳过），选完才放行」。
+    //
+    // ★★★ t154（F13）：**那个「拦」已经不在了** —— 现在这一段只做两件事：
+    //   ① 记下「这一轮有句话没归位」（会话态，供兜底结算用）；
+    //   ② 轮末/换轮时按 queue 兜底结算（用户原话一个字不丢，写进账本）。
+    //   `routeGateDecision` 里明确写着「不再拦」——**不要再按「闸会拦」理解这段代码**。
+    //   模型要靠捕获提醒/召回自己判断怎么归位，不再有工具调用被这里拒绝。
     //
     // ★ 放哪（任务书说「放哪由你定」）：**与目标卡状态同源** ——
     //   待处理路由就是**这一轮目标卡抽取的结论**（「这句话挂不上任何验收条」）。
@@ -7616,8 +7623,9 @@ export function apply(ctx, config = {}) {
      *   以前这个身份是**只**从「最后一条宿主注入消息」算出来的（取它的 id，没有 id 就取注入条数）。
      *   而真机上宿主**每个模型步都会重新注入一条 `<goal_round>`**（新 id）——
      *   于是**同一轮里**身份每个模型步都变 → `settlePendingRoute` 的 newTurn 判成真 →
-     *   闸刚拦下工具、模型正要调 `goal_route` 三选一，那条待处理路由就被「兜底结算」掉了
-     *   → 模型调 goal_route 只得到「**没有待处理的路由**」。
+     *   待处理路由被「兜底结算」掉了 → 模型再去处理时只得到「**没有待处理的路由**」。
+     *   （★ t154：那段「闸拦下工具、模型正要调 goal_route 三选一」的描述是**当时**的行为；
+     *    现在闸恒不拦，这段历史只解释「为什么身份必须按回合算」。）
      *   ★ 铁证（2026-11-12 读真机账本 `~/.dsh/storages/dsh-goal-contract/ledger.json`）：
      *     26 条 route 记录**全部**是 `by='auto'`（兜底结算），**一条** `by='model'` 都没有 ——
      *     模型一次都没能三选一成功过。
@@ -7696,7 +7704,7 @@ export function apply(ctx, config = {}) {
      *
      * ★★ 「**inj 变了但 human 没变**」现在判成**不是**换轮（② 先于 ③）：
      *   这正是真机事故的形态 —— 宿主每个模型步都重新注入一条 `<goal_round>`（新 id），
-     *   而真人那句话没变；老口径拿 inj 判「换轮」→ 路由在模型还没来得及三选一时就被结算掉
+     *   而真人那句话没变；老口径拿 inj 判「换轮」→ 路由在模型还没来得及处理时就被结算掉
      *   → **有闸无出口**。
      *
      * @param {string} stored 上一次记下的身份。
@@ -7786,7 +7794,7 @@ export function apply(ctx, config = {}) {
             // ★ 回合标识：用来判「用户又发新话了」（同一条 mark = 同一轮）。
             mark: String(mark ?? ''),
             // ★★ t22：**这一轮的身份**（宿主注入消息的身份）——
-            //   用来判「是不是进了新一轮」。同一轮里它不变（模型正在被闸拦着做三选一）→
+            //   用来判「是不是进了新一轮」。同一轮里它不变（模型可能正在处理这条路由）→
             //   绝不结算；换了 = 真的新一轮 → 上一轮确实没处理 → 兜底结算。
             turnIdentity: String(turnIdentity ?? ''),
             // ★ 去重键（R3）：同一句话只 arm 一次。
@@ -7927,14 +7935,16 @@ export function apply(ctx, config = {}) {
      * ★★ t22（F-D 真凶）：结算条件**不再看「是不是人类回合」**。
      *   以前是 `humanTurn !== true || …` —— 而 goal 会话**每轮末尾**都有宿主注入的
      *   `<goal_round>`，`isHumanTurnMessages` 在这种上下文里**恒为 false**
-     *   → 下一模型步的 pre-step 把路由结算掉 → 模型再调 goal_route 只得到
-     *   「没有待处理的路由」→ **有闸无出口**的死锁（那句话无处可去）。
+     *   → 下一模型步的 pre-step 把路由结算掉 → 模型再去处理时只得到
+     *   「没有待处理的路由」→ 那句话无处可去（当时确实还附带「闸拦下工具」的死锁）。
      *
      * ★ 现在的结算条件（三个都兜得住）：
      *   - **有效期到了**（ROUTE_PENDING_TTL_MS = 5 分钟）—— 模型一直不理它；
      *   - **用户又发新话**（mark 变了）→ 上一句已经是旧账；
      *   - **真的进了新一轮**（宿主注入消息的身份变了）→ 上一轮确实结束了。
-     *   同一轮里（注入消息没换、mark 没变）**绝不结算** —— 那正是模型要三选一的时候。
+     *   同一轮里（注入消息没换、mark 没变）**绝不结算** —— 那一轮还没结束。
+     *   ★ t154：闸现在**恒不拦**（只记账 + 兜底结算），所以这里不是「谁被闸挡着」的配套，
+     *     而是「这句话会不会丢」的兜底：拖到轮末也要按 queue 落进账本。
      *
      * @param {string} sessionId 会话 id。
      * @param {{humanTurn?: boolean, mark?: string, turnIdentity?: string, why?: string}} input 这一轮的判据。
@@ -9792,37 +9802,15 @@ function releaseTaskWriteLock(taskId, reason = '任务已终结') {
  * @param {Iterable<string>|null} aliveSessions 当前还活着的会话（null = 不按会话判）。
  * @returns {object[]} 要注入的通知。
  */
-/** ★★ t55：观察到的跨会话写冲突次数（只记账，不拦截）。 */
-let lockObservedCount = 0;
+// ★★★ t150/t154：原来这里还有一个「观察到的跨会话写冲突次数」计数器 ——
+//   它只增不减、也没有任何读者（面板与用例都不读），属死变量，随看板残留一起删。
+//   写锁 release/sweep 那套仍在（管的是「持有者还在不在」，与占用无关）。
 
-// ★★★ t150：原来这里还有两个「看板闸」计数（活跃会话表 + 拦过几次）——
-//   看板整套删掉之后它们没有任何消费者，连名字一起删。
-
-/**
- * ★★ t55：自动登记占用 —— 派活工具（名字以 `_create_task` 结尾的那个）带 `inScope` 时**不用人再记一笔**。
- *   ★ 认形状不认名字：这里写后缀 `_create_task`，不写死某家插件的全名（换生态不废）。
- *
- * 用户原话：「每次干活/派活也要在占用面板记一笔，干完还得记得清掉」——
- * 登记挂在「派活那一刻」，清除挂在「任务终结那一刻」（`releaseTaskWriteLock`）。
- *
- * @param {{sessionId?: string, repoRoot?: string, taskId?: string, scope?: string[]}} input 登记信息。
- * @returns {boolean} true = 真的登记了。
- */
-function autoRegisterClaimFromTask({ sessionId = '', repoRoot = '', taskId = '', scope = [] } = {}) {
-    const paths = Array.isArray(scope)
-        ? scope.filter((item) => typeof item === 'string' && item.trim() !== '')
-        : [];
-    if (sessionId === '' || repoRoot === '' || paths.length === 0) return false;
-    const registered = acquireWriteLock(writeLocks, {
-        repoRoot,
-        sessionId,
-        taskId: taskId === '' ? `${sessionId}#claim` : taskId,
-        member: '',
-        filePath: paths[0],
-        scope: paths,
-    });
-    return registered.ok === true;
-}
+// ★★★ t150/t154：原来这里还有两个「看板闸」计数（活跃会话表 + 拦过几次），
+//   以及一个「派活时自动登记占用」的函数 —— 看板整套删掉之后它们**没有任何消费者**
+//   （tools.js 里的看板读侧也随 t148 删了），本单把最后的死代码一起删。
+//   ★ 写文件/派活现在**不做占用登记、也不提示「别人在改」**：只按既有权限判定放行
+//     （写锁 release/sweep 那套仍在，管的是「持有者还在不在」，与占用无关）。
 
 function sweepWriteLocks(aliveSessions = null) {
     const bySession = aliveSessions === null ? [] : [...aliveSessions].flatMap((id) => releaseBySession(writeLocks, id, ''));
@@ -11532,7 +11520,7 @@ const rememberAction = (sessionId, execution) => {
                         humanTurn = isHumanTurnMessages(decision.messages);
                         routeMark = userTurnMark(decision.messages);
                         // ★★ t22：**这一轮的身份**（宿主注入消息的身份）——
-                        //   同一轮里它不变（模型正在被闸拦着做三选一）→ 绝不结算这条路由；
+                        //   同一轮里它不变（模型可能正在处理这条路由）→ 绝不结算这条路由；
                         //   换了 = 真的进了新一轮 → 上一轮确实没处理 → 才兜底结算。
                         // ★★★ 2026-11-12：身份改用**宿主的轮次号**（`payload.turn`）。
                         //   以前是从「最后一条宿主注入消息」算的 → 真机上每个模型步都重新注入一条
@@ -12524,10 +12512,9 @@ const rememberAction = (sessionId, execution) => {
         const goalChangeGate = (execution) => {
             const gateRole = goalGateEntryRole;
             const tool = String(execution?.name ?? execution?.tool ?? '').trim();
-            // ★★ task-A-4：goal 里**只有 declare 改契约** —— complete / abandon 只是收尾，
-            //   不该被「改契约要用户点头」这道闸拦（拦了目标就永远关不掉）。
-            // ★★★ v5（0.5.0）/ P3-1：`goal` 的 declare / amend 改契约 ⇒ 受这道闸拦；
+            // ★★★ v5（0.5.0）/ P3-1：`goal_lifecycle` 的 declare / amend 改契约 ⇒ 受这道闸拦；
             //   complete / status 不改契约（complete 只是收尾）⇒ 放行（拦了目标就永远关不掉）。
+            //   ★ t154：`abandon` 动作已不存在（只有 declare / amend / complete / status）。
             if (!GOAL_CHANGE_TOOLS.includes(tool)) return null;
             const goalChangeAction = String(toolCallArgs(execution)?.action ?? '').trim();
             if (goalChangeAction !== 'declare' && goalChangeAction !== 'amend') return null;
@@ -13279,9 +13266,10 @@ const rememberAction = (sessionId, execution) => {
                             //   ★ 写锁（下面 `lockDecision` 那段）**没动** —— 它判的是「持有者还在不在」，
                             //     与占用提示不是一回事。
                             if (lockDecision.ok === false) {
-                                // ★★ t55：**不再拒绝**。用户拍板「锁的方案可以不用了，改用占用看板」——
-                                //   跨会话写同一文件只**记账观察**（面板与账本能看见冲突发生过），
-                                //   但调用照常放行。锁的存储与看板照旧复用，引擎一行没删。
+                                // ★★ t55：**不再拒绝**（跨会话写同一文件只记账观察，调用照常放行）。
+                                //   ★★★ t154：注释里原来的「改用占用看板 / 看板照旧复用」是
+                                //   **看板删除前**的口径 —— 现在看板已整套删除，这里只写一条
+                                //   观察记录（面板/账本能看见冲突发生过），**不做任何占用登记**。
                                 try {
                                     await ledger.append(sessionIdOf(execution), {
                                         kind: 'note',
@@ -13289,7 +13277,6 @@ const rememberAction = (sessionId, execution) => {
                                         reason: 'write-lock-observed',
                                         text: `观察：${lockDecision.reason}（t55 起只记账、不拦截）`,
                                     });
-                                    lockObservedCount += 1;
                                 } catch (ledgerError) {
                                     logger.debug?.(`[${name}] 写锁观察留痕失败: ${ledgerError?.message ?? ledgerError}`);
                                 }
@@ -13299,28 +13286,9 @@ const rememberAction = (sessionId, execution) => {
                 } catch (error) {
                     logger.warn?.(`[${name}] 写锁闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
                 }
-                // ★★ t55 自动登记占用：派活那一刻就把范围记进看板（不用人再记一笔）。
-                //   清除走下面那段「任务终结即释放」。
-                try {
-                    const callName = String(execution?.name ?? execution?.tool ?? '');
-                    const callArgs = execution?.args ?? {};
-                    if (/_create_task$/u.test(callName)) {
-                        const claimedSession = sessionIdOf(execution);
-                        const claimedAction = actionFromExecution(execution);
-                        const claimedRoot = claimedAction.rootTrusted === true && claimedAction.cwd !== ''
-                            ? claimedAction.cwd
-                            : (sessionRoots.get(claimedSession) ?? '');
-                        const ok = autoRegisterClaimFromTask({
-                            sessionId: claimedSession,
-                            repoRoot: claimedRoot,
-                            taskId: String(callArgs?.task_id ?? callArgs?.taskId ?? ''),
-                            scope: Array.isArray(callArgs?.inScope) ? callArgs.inScope : [],
-                        });
-                        if (ok) logger.debug?.(`[${name}] 已自动登记占用（create_task 带 inScope）`);
-                    }
-                } catch (error) {
-                    logger.debug?.(`[${name}] 自动登记占用失败（不影响工具调用）: ${error?.message ?? error}`);
-                }
+                // ★★★ t154：这里原来还有「派活那一刻自动登记占用（写进看板）」一整段 ——
+                //   看板整套删除后它写的登记**没有任何读者**（读侧随 t148 一起删了），
+                //   本单把这最后一段死代码删掉。现在派活**不登记占用**，写文件只按既有权限判定。
                 // ★★ t53：任务终结即释放 —— agents-team 把任务标成终态的那次调用，先把它的锁放掉，
                 //   把「已释放，可以继续」的通知挂到锁仓里（面板与下一次注入都能看到）。
                 try {
@@ -13482,8 +13450,9 @@ const rememberAction = (sessionId, execution) => {
                         //     还会**再做一次内容比对**：内容一样 → 一个字节都不写（幂等）。
                         //   ★ 失败绝不影响主流程：fire-and-forget，`syncChangelogDoc` 整块 try/catch，
                         //     只 `logger.warn` —— 写不出调整记录不该让 `goal` 报错。
-                        // ★★ task-A-4：按 **action** 判（goal 里只有 declare 才改契约）
-                        //   —— 光按工具名判会让 complete / abandon 白落一次盘。
+                        // ★★ task-A-4：按 **action** 判（goal_lifecycle 里只有 declare / amend 改契约）
+                        //   —— 光按工具名判会让 complete 白落一次盘。
+                        //   ★ t154：`abandon` 动作已不存在，别按它判。
                         // ★★ v5（P3-3）：**收尾清单**（一次，≤300 字）—— 目标完成 + 欠账 + 未结 note。
                         //   ★ §5.2 第 4 条：这是**唯一**允许的「目标完成 / 欠账汇总」出口（并成一份）。
                         //   ★ 判定：工具成功 + action=complete ⇒ 下一轮 pre-step 注入一次（落盘去重）。
@@ -15786,12 +15755,15 @@ export const READONLY_TOOL_NAMES = Object.freeze([
   'list_agents',
   'list_windows',
   'list_apps',
-  // ★★★ task-A-2：`goal_status` / `note` / `goal_history` 三个**只读**查询工具
-  //   已合并成 `goal` —— 合并后仍然**全只读**，所以直接加名字就对，
-  //   **不需要**按 action 判断（漏做的后果：查一个没有契约的会话算「写工具失败」，
-  //   连续 6 次就打断用户会话）。
-  // ★★★ task-A-4：goal **不是只读**（declare / complete 都写账本）——
-  //   所以**故意不在**这份白名单里（改目标算「写工具失败」的话，连续 6 次就打断用户会话）。
+  // ★★★ t154（F13）：这里原来写着 `goal_status` / `note` / `goal_history` 三个只读工具
+  //   「已合并成 goal，仍然全只读」—— 那是 0.4.0 的口径，**现在不成立**：
+  //   0.5.0 的四个工具每个都同时有读动作和写动作（`goal_lifecycle` 的 status 只读但
+  //   declare / amend / complete 写账本；`goal_note` 的 list 只读但 add / settle 写；
+  //   `goal_milestone` 的 list 只读但 add / accept / waive 写；`goal_ask` 的 ask / void 写）,
+  //   而这份白名单是**按工具名**判的（拿不到 action），所以这四个**都进不来**。
+  //   ⇒ 不列它们不是漏了，是故意的（列进来会让「改账本的失败」被当成只读失败、不再计数）。
+  //   ★ 什么条件下才该删这份名单本身：等判定从「按工具名」改成「按工具 + action」之后 ——
+  //     那时只读的 status / list 才可能被单独放进来。
 ]);
 
 /** 白名单查表用（内部，不导出）。 */

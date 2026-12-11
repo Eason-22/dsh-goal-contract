@@ -994,7 +994,10 @@ test('★★ 目标路由闸 isRouteBlockingTool：拦有副作用的，放行�
 });
 
 test('★★ 目标路由闸：三个动作与账本 kind 白名单必须同步（严格模式漏了工具会报废）', () => {
-    assert.deepEqual([...ROUTE_ACTIONS], ['append', 'queue', 'skip']);
+    // ★★★ t154（§16）：这里原来还钉着 `ROUTE_ACTIONS === ['append','queue','skip']` ——
+    //   那个常量只剩测试在引用（生产代码零引用），已连常量一起删。
+    //   闸现在**恒不拦**，不再有「模型必须选的动作清单」这回事；下面的账本 kind 与
+    //   工具名单断言仍然有效（它们测的是**还在用的**东西）。
     assert.ok(LEDGER_KINDS.includes('route'), '★ 新 kind 必须进 LEDGER_KINDS');
     assert.ok(LEDGER_ALL_KINDS.includes('route'), '★ 新 kind 必须进 LEDGER_ALL_KINDS（工具输出 schema 从它派生）');
     assert.equal(GOAL_TOOL_NAMES.includes('goal_contract'), false, '★ 老名字已从工具名单里下线（归位到 4 个新工具）');
@@ -1082,7 +1085,7 @@ import { firstGoalGuideText } from '../src/index.js';
 import { GOAL_TOOL_NAMES, buildGoalToolDefinitions } from '../src/tools.js';
 import { LEDGER_ALL_KINDS, LEDGER_KINDS } from '../src/ledger.js';
 import {
-  ROUTE_ACTIONS,
+  // ★★★ t154：`ROUTE_ACTIONS` 已随死常量一起删（它只剩测试引用），不再从这里导入。
   isHumanTurnMessages,
   isReadOnlyShellCommand,
   isRouteBlockingTool,
@@ -1631,9 +1634,10 @@ test('★★ nativeGoalRewritesObjective：只看「有没有改目标文本」'
     assert.equal(nativeGoalRewritesObjective(null), false);
 });
 
-test('★★ 三个动作与白名单没变（回归）', () => {
-    assert.deepEqual([...ROUTE_ACTIONS], ['append', 'queue', 'skip']);
-});
+// ★★★ t154（§16）：这条「三个动作与白名单没变（回归）」用例已删 ——
+//   它断言的唯一对象 `ROUTE_ACTIONS` 只剩它自己在引用（生产代码零引用），
+//   随常量一起删（留着就是「给已删机制守灵」）。闸恒不拦之后，
+//   「动作清单」不再是一个存在的东西；行为回归由 route-retired / tool-registry 覆盖。
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★ 目标路由闸的**复核修复**用例（R1-R5 + O2，2026-11-11 t3）
