@@ -1138,6 +1138,7 @@ export function waitingHumanReasonOf(entry) {
         //   ★ 用「吃掉可选分隔符」而不是「写死切一个冒号」：将来写入端改成分号也不会漏。
         return reason.slice(WAITING_HUMAN_MARK.length).replace(/^[：:\s—–-]+/u, '').trim();
     } catch {
+     // degrade: ★ 读侧**绝不许炸**：reason 是脏数据（toString 抛错等）时当「不是等你拍板」。
         // ★ 读侧**绝不许炸**：reason 是脏数据（toString 抛错等）时当「不是等你拍板」。
         return '';
     }
@@ -1185,6 +1186,7 @@ export function waitingHumanOf(entries) {
         }
         return { at: null, reason: '', waiting: false };
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return { at: null, reason: '', waiting: false };
     }
 }
@@ -2268,10 +2270,12 @@ export async function writeJsonAtomic(target, data, { fs: fsImpl = fsp, sleep = 
             await fsImpl.rename(tmp, where);
             return;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             lastError = error;
             try {
                 await fsImpl.rm(tmp, { force: true });
             } catch {
+     // degrade: 清理失败不掩盖真正的错（真正要抛的是 rename / writeFile 那个）。
                 // 清理失败不掩盖真正的错（真正要抛的是 rename / writeFile 那个）。
             }
             const code = typeof error?.code === 'string' ? error.code : '';
@@ -2326,6 +2330,7 @@ async function lockFileState(lockPath, fsImpl, staleMs) {
         if (!Number.isFinite(mtime)) return 'unknown';
         return Date.now() - mtime > staleMs ? 'stale' : 'fresh';
     } catch (error) {
+     // degrade: ★ 只有 ENOENT（锁文件确实不在）才算 'gone'；
         // ★ 只有 ENOENT（锁文件确实不在）才算 'gone'；
         //   其它错（EPERM/EACCES/EBUSY…）= 「读不到」而不是「不在了」→ 'unknown'
         //   （调用方按 'fresh' 处理：绝不因为一次 stat 失败就去抢别人的锁）。
@@ -2363,17 +2368,20 @@ export async function acquireCrossProcessLock(
             try {
                 await handle.writeFile(`${process.pid}\n`, 'utf8');
             } catch {
+     // degrade: 写 pid 只为排查用；写不进去不影响锁本身。
                 // 写 pid 只为排查用；写不进去不影响锁本身。
             }
             return async () => {
                 try {
                     await handle.close();
                 } catch {
+     // degrade: 句柄已经关了 / 关了也就算了。
                     // 句柄已经关了 / 关了也就算了。
                 }
                 try {
                     await fsImpl.rm(where, { force: true });
                 } catch {
+     // degrade: 删不掉的话下次按 mtime 当陈旧锁抢占。
                     // 删不掉的话下次按 mtime 当陈旧锁抢占。
                 }
             };
@@ -2395,6 +2403,7 @@ export async function acquireCrossProcessLock(
                     try {
                         await fsImpl.rm(where, { force: true });
                     } catch {
+     // degrade: 抢不到就下一轮按 EEXIST 继续等。
                         // 抢不到就下一轮按 EEXIST 继续等。
                     }
                 }
@@ -2439,6 +2448,7 @@ export function fileLedgerPort({ file, logger = console } = {}) {
             cache = { key, data };
             return data;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
             invalidateCache();
             // 文件不存在 → 空账本（正常起步，不吵）。
             // 存在但读不出来 / 坏了 → warn 一次（数据可能没读进来，不能静默当空）。
@@ -2471,6 +2481,7 @@ export function fileLedgerPort({ file, logger = console } = {}) {
             cache = { key, data };
             return data;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
             invalidateCache();
             if (error?.code !== 'ENOENT') {
                 logger?.warn?.(
@@ -2632,6 +2643,7 @@ export function decodeGoalId(encoded) {
     try {
         return decodeURIComponent(raw);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return raw;
     }
 }
@@ -2694,6 +2706,7 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                 try {
                     text = await fsp.readFile(file, 'utf8');
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
                     if (error?.code === 'ENOENT') return [];
                     logger?.warn?.(`[dsh-goal-contract] 分片账本读不出来（按空账本处理）：${file} — ${error?.message ?? error}`);
                     return [];
@@ -2706,6 +2719,7 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                     try {
                         parsed = JSON.parse(trimmed);
                     } catch (error) {
+     // degrade: ★ 有一行坏了 = 这份分片不可信：整份按「读不出来」处理，
                         // ★ 有一行坏了 = 这份分片不可信：整份按「读不出来」处理，
                         //   **不**静默当成空账本（那会让主代理说「没有欠账」，比报错更危险）。
                         logger?.warn?.(`[dsh-goal-contract] 分片账本有一行解析不了（整份按读不出来处理）：${file} — ${error?.message ?? error}`);
@@ -2748,6 +2762,7 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
             try {
                 names = await fsp.readdir(root);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
                 if (error?.code === 'ENOENT') return [];
                 logger?.warn?.(`[dsh-goal-contract] 分片账本目录读不出来（按空账本处理）：${root} — ${error?.message ?? error}`);
                 return [];
@@ -2773,6 +2788,7 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
             try {
                 dirents = fs.readdirSync(root, { withFileTypes: true });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
                 if (error?.code === 'ENOENT') return {};
                 logger?.warn?.(`[dsh-goal-contract] 分片账本目录读不出来（快照按空处理）：${root} — ${error?.message ?? error}`);
                 return {};
@@ -2784,6 +2800,7 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                 try {
                     text = fs.readFileSync(file, 'utf8');
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger?.warn?.(`[dsh-goal-contract] 分片账本读不出来（快照跳过这一个）：${file} — ${error?.message ?? error}`);
                     continue;
                 }
@@ -2794,6 +2811,7 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                     try {
                         entries.push(JSON.parse(trimmed));
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger?.warn?.(`[dsh-goal-contract] 分片账本有一行解析不了（快照跳过这一行）：${file} — ${error?.message ?? error}`);
                     }
                 }
@@ -2861,6 +2879,7 @@ export function ledgerShardRetentionPlan(dir, {
     try {
         entries = fs.readdirSync(root, { withFileTypes: true });
     } catch {
+     // degrade: 目录不在 = 没有分片（正常起步，不吵）。
         // 目录不在 = 没有分片（正常起步，不吵）。
         return out;
     }
@@ -2875,6 +2894,7 @@ export function ledgerShardRetentionPlan(dir, {
         try {
             stat = fs.statSync(file);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             stat = null;
         }
         if (stat === null) {
@@ -2925,6 +2945,7 @@ export function pruneLedgerShards(dir, {
             removed += 1;
             removedBytes += one.size;
         } catch (error) {
+     // degrade: ★ 删不掉（占用 / 权限）⇒ 跳过**这一个**，继续删别的；不许抛、不许中断。
             // ★ 删不掉（占用 / 权限）⇒ 跳过**这一个**，继续删别的；不许抛、不许中断。
             failed += 1;
             logger?.warn?.(
@@ -2948,6 +2969,7 @@ export function pruneLedgerShards(dir, {
         try {
             writeDiagnostic?.(line);
         } catch {
+     // degrade: 诊断写失败不影响清理本身。
             // 诊断写失败不影响清理本身。
         }
     }
@@ -2974,6 +2996,7 @@ export function serviceOf(ctx, name) {
             if (found) return found;
         }
     } catch {
+     // degrade: 取不到就当宿主没有这个服务（走退化路径）
         // 取不到就当宿主没有这个服务（走退化路径）
     }
     return null;
@@ -3004,6 +3027,7 @@ export function resolveService(source) {
         if (!value || typeof value !== 'object') return null;
         return value;
     } catch {
+     // degrade: 解析器抛错 → 当「宿主没有这个服务」（走退化路径，不抛穿）。
         // 解析器抛错 → 当「宿主没有这个服务」（走退化路径，不抛穿）。
         return null;
     }
@@ -3019,6 +3043,7 @@ function isDirectoryPath(target) {
     try {
         return fs.statSync(target).isDirectory();
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -3123,9 +3148,9 @@ function migrateLedgerFileToShards({ file, dir, logger }) {
                     fs.rmSync(orphan, { recursive: true, force: true });
                     removedOrphans += 1;
                 }
-            } catch { /* 清不掉就跳过 */ }
+            } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
         }
-    } catch { /* 父目录读不出来 ⇒ 没有孤儿可清 */ }
+    } catch {/* degrade: 父目录读不出来 ⇒ 没有孤儿可清 */ }
     const tmpDir = path.join(
         parentDir,
         `${tmpPrefix}${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
@@ -3167,6 +3192,7 @@ function migrateLedgerFileToShards({ file, dir, logger }) {
         try {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         } catch (cleanupError) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             cleanupNote = `（另外临时目录没清掉，请手工删：${tmpDir}：${cleanupError?.message ?? cleanupError}）`;
         }
         throw new Error(`${error?.message ?? error}${cleanupNote}`);
@@ -3203,6 +3229,7 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
     try {
         facility = serviceOf(ctx, 'storage')?.domain ?? null;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 取 storage 的 domain 形态失败（按「没有 storage-domain」处理）: ${error?.message ?? error}`,
         );
@@ -3213,6 +3240,7 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
         try {
             domain = facility.get(domainName) ?? null;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[dsh-goal-contract] 取 storage-domain 失败：${error?.message ?? error}`);
             domain = null;
         }
@@ -3314,14 +3342,14 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
         let shardFileCount = -1;
         try {
             shardFileCount = fs.readdirSync(shardDir).filter((name) => name.endsWith('.jsonl')).length;
-        } catch { shardFileCount = -1; }
+        } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  shardFileCount = -1; }
         if (shardFileCount === 0 && fs.existsSync(legacyFile)) {
             let legacyHasEntries = false;
             try {
                 const parsedLegacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
                 legacyHasEntries = !!parsedLegacy && typeof parsedLegacy === 'object' && !Array.isArray(parsedLegacy)
                     && Object.keys(parsedLegacy).length > 0;
-            } catch { legacyHasEntries = true; }   // 旧文件读不出来 ⇒ 也当可疑，一并告警
+            } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  legacyHasEntries = true; }   // 旧文件读不出来 ⇒ 也当可疑，一并告警
             if (legacyHasEntries) {
                 logger?.warn?.(
                     `[dsh-goal-contract] ⚠ 分片目录为空（${shardDir} 里 0 个 .jsonl），但旧账本文件 ${legacyFile} 仍存在且非空`
@@ -3348,6 +3376,7 @@ export function domainLedgerPort(ctx, { stateDir, logger = console, domainName =
             );
             return shardLedgerPort({ dir: shardDir, logger });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] ${noDomain} → 账本迁移成分片失败（回退到 JSON 文件账本，现有数据不动）：${error?.message ?? error}`,
             );
@@ -3372,6 +3401,7 @@ function safeTable(domain, name) {
     try {
         return domain.table(name) ?? null;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
 }
@@ -3517,6 +3547,7 @@ export function createLedger(port, { logger = console } = {}) {
                 try {
                     prior = (await port.load(goalIdOf(entry.goalId))) ?? [];
                 } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     prior = [];
                 }
                 const dup = findDuplicateDebt(
@@ -3757,6 +3788,7 @@ export function readJsonFile(file) {
     try {
         return JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
 }

@@ -1,0 +1,306 @@
+/**
+ * ★★★ t198 机制五（P0）：**四条机制**的守卫。
+ *
+ * ★ 为什么是四条机制（审计第 5/7/8/9/14 项）：
+ *   ① **零引用导出**：src 里导出、但全仓没有调用点 ⇒ 死代码（今天「撤销通道只删一半」那类
+ *      缺陷的温床：一个没人调用的导出，下一个人会以为它还活着）。
+ *   ② **幽灵分支**：某个 Map / Set / 数组缓存**没有任何写入点**，却存在读分支 ⇒ 读到的永远是空。
+ *   ③ **异步写读一致性**：诊断 / 审计文件的写是**异步**的 ⇒ 读它们**必须走统一入口**
+ *      （有界 + 补上还没落盘的那几行）；直接 readFileSync 会「刚写完就读不到」。
+ *   ④ **测试质量**：自指断言 / 恒过桩 / 依赖外部命令 ⇒ 用例抓不到东西，还换台机器就红。
+ *
+ * ★ 每条机制都：**报告扫了什么、扫了多少**（数字是算出来的，不写死）+ **变异必红**
+ *   （在**临时副本**上做变异，不碰真仓库文件）。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+    listSourceFiles,
+    scanDirectAuditReads,
+    scanGhostBranchCaches,
+    scanTestQuality,
+    scanZeroReferenceExports,
+} from './_mechanism-scan.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const SRC = path.join(ROOT, 'src');
+const TEST = path.join(ROOT, 'test');
+
+/**
+ * ★ 零引用导出的**白名单**（逐条：文件 → [名字, 为什么留着]）。
+ *
+ * ★ 口径：白名单是**封闭**的 ——
+ *   ① 白名单外的零引用导出 ⇒ 红；
+ *   ② 白名单里**已经不零引用**的那条 ⇒ 红（该删了）；
+ *   ③ 每条必须写清理由（≥ 8 字），不许「先留着以后再说」。
+ */
+const ZERO_REFERENCE_WHITELIST = Object.freeze({
+    'src/client.js': [
+        ['formatGoalCard', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['DOC_OVERLAY_MAX_HEIGHT', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['onboardingStateOf', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['dismissInterruptId', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['openSessionById', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['formatAnchorLine', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['GOAL_SYNC_SLOT', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['GOAL_SYNC_BUTTON_ID', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['GOAL_PENDING_SLOT', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['GOAL_PENDING_ENTRY_ID', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['GOAL_PENDING_ENTRY_ORDER', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['SIDEBAR_PANEL_LABEL', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+        ['describeGoalChangeError', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
+    ],
+    'src/critic.js': [
+        ['JUDGE_OUTCOMES', '评审结论枚举（对外契约的一份清单；本轮只建机制，不动验收员的判定面）'],
+    ],
+    'src/debts.js': [
+        ['isSettleAction', '旧欠账能力下线后的残留（0.5.0 已把欠账归位到 note；清理归「旧死代码」单）'],
+        ['PROMISE_TRIGGER_TIME', '旧欠账能力下线后的残留（0.5.0 已把欠账归位到 note；清理归「旧死代码」单）'],
+        ['PROMISE_TRIGGER_EVENT', '旧欠账能力下线后的残留（0.5.0 已把欠账归位到 note；清理归「旧死代码」单）'],
+        ['PROMISE_TRIGGER_NEXT', '旧欠账能力下线后的残留（0.5.0 已把欠账归位到 note；清理归「旧死代码」单）'],
+        ['PROMISE_TRIGGER_VAGUE', '旧欠账能力下线后的残留（0.5.0 已把欠账归位到 note；清理归「旧死代码」单）'],
+    ],
+    'src/goal-card.js': [
+        ['CARD_REJECT_KINDS', '面板卡片字段清单（旧卡片实现；面板改版单处理）'],
+        ['CARD_FIELDS', '面板卡片字段清单（旧卡片实现；面板改版单处理）'],
+    ],
+    'src/ledger.js': [
+        ['buildLockEventNote', '账本锁事件的文案（对外 API 的一份；仓内没有调用点）'],
+        ['defaultLedgerDir', '账本默认路径（对外 API 的一份；仓内没有调用点）'],
+        ['defaultLedgerFile', '账本默认路径（对外 API 的一份；仓内没有调用点）'],
+    ],
+    'src/plan.js': [
+        ['missingPlanExecDocSections', '执行文档缺段的判定（v5 方案面刚落地，调用点在后续单）'],
+    ],
+    'src/projection.js': [
+        ['PENDING_SETTLED_STATUSES', '投影的状态枚举（旧投影实现；清理归「旧死代码」单）'],
+    ],
+    'src/queue.js': [
+        ['QUEUE_REQUIRED_FIELDS', '队列能力下线后的残留（0.5.0 已把排队归位到 note；清理归「旧死代码」单）'],
+        ['addQueueEntry', '队列能力下线后的残留（0.5.0 已把排队归位到 note；清理归「旧死代码」单）'],
+        ['removeQueueEntry', '队列能力下线后的残留（0.5.0 已把排队归位到 note；清理归「旧死代码」单）'],
+    ],
+    'src/rules.js': [
+        ['COORDINATION_TOOL_SUFFIXES', '规则面留下的常量（清理归「旧死代码」单）'],
+        ['noGoalReminderText', '规则面留下的文案（清理归「旧死代码」单）'],
+        ['recordRecallSurfaced', '规则面留下的回调（清理归「旧死代码」单）'],
+    ],
+    'src/sessionlog.js': [
+        ['SESSION_EVENT_SOURCES', '会话日志来源枚举（对外契约的一份；仓内没有调用点）'],
+    ],
+    'src/state-route.js': [
+        ['ALIGN_READOUT_FIELDS', '状态路由的读出口径清单（面板侧读；仓内没有调用点）'],
+    ],
+});
+
+/** 白名单摊平成 {file, name, why} 列表。 */
+const WHITELIST_ROWS = Object.entries(ZERO_REFERENCE_WHITELIST)
+    .flatMap(([file, rows]) => rows.map(([name, why]) => ({ file, name, why })));
+
+/**
+ * 扫描器报的是**绝对路径**，白名单写的是**仓库相对路径** ⇒ 这里按后缀对上。
+ *
+ * @param {string} absolute 扫描器报的绝对路径。
+ * @param {string} relative 白名单里的仓库相对路径。
+ * @returns {boolean} 是同一个文件吗。
+ */
+function sameFile(absolute, relative) {
+    const abs = String(absolute ?? '').replace(/\\/g, '/');
+    const rel = String(relative ?? '').replace(/\\/g, '/');
+    return abs === rel || abs.endsWith(`/${rel}`);
+}
+
+/**
+ * 在**临时副本**上跑一次扫描（不碰真仓库文件）。
+ *
+ * @param {(dir: string, copy: string) => any} fn 回调（拿到临时目录与副本路径）。
+ * @returns {any} 回调的返回值。
+ */
+function withSrcCopy(fn) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't198-src-'));
+    const copy = path.join(dir, 'src');
+    fs.cpSync(SRC, copy, { recursive: true });
+    try {
+        return fn(dir, copy);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 机制一①：零引用导出
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零引用 ⇒ 白名单外一律红）', () => {
+    const result = scanZeroReferenceExports({
+        srcRoot: SRC,
+        repoRoot: ROOT,
+        // ★ 这两份文件**登记**了那些名字（白名单 / 扫描器）⇒ 登记不是调用点，排除掉。
+        excludeFiles: [fileURLToPath(import.meta.url), path.join(TEST, '_mechanism-scan.mjs')],
+    });
+    const realScanned = listSourceFiles(SRC, ['.js']).length;
+    assert.equal(result.scanned, realScanned,
+        `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
+    const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
+    console.log(`  ✔ t198 机制一①读数：扫了 ${result.scanned} 个 src 文件 / ${result.exports} 个导出；`
+        + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，白名单外 ${hits.length} 个）`);
+    assert.deepEqual(hits, [],
+        '★★ src 里有导出**全仓都没有调用点**（死代码）：\n'
+        + hits.map((one) => `  ${one.file}:${one.line} → ${one.name}`).join('\n')
+        + '\n（要么删掉，要么在 ZERO_REFERENCE_WHITELIST 里逐条写明为什么留着）');
+    // ★ 白名单不许有**失效条目**（那个导出已经有调用点了 ⇒ 白名单该删）。
+    const stale = WHITELIST_ROWS.filter((w) => !result.hits.some((one) => sameFile(one.file, w.file) && one.name === w.name));
+    assert.deepEqual(stale.map((w) => `${w.file} / ${w.name}`), [],
+        '★★ 白名单里有**已失效**的条目（那个导出现在有调用点了 ⇒ 把这条白名单删掉）');
+    // ★ 每条白名单都要写清理由。
+    for (const one of WHITELIST_ROWS) {
+        assert.ok(String(one.why ?? '').trim().length >= 8,
+            `★ 白名单（${one.file} / ${one.name}）必须写清理由（≥8 字），不许「先留着以后再说」`);
+    }
+});
+
+test('★★★ t198 机制一① 反证：造一个没人用的导出 ⇒ 必须报出来', () => {
+    withSrcCopy((dir, copy) => {
+        fs.appendFileSync(path.join(copy, 'rules.js'),
+            '\n// ★ 变异：一个没人用的导出。\nexport function __t198UnusedExport() { return 1; }\n', 'utf8');
+        const result = scanZeroReferenceExports({ srcRoot: copy, repoRoot: dir });
+        assert.ok(result.hits.some((one) => one.name === '__t198UnusedExport'),
+            '★★ 造一个没人用的导出之后，零引用检测必须报出来（否则这道守卫是摆设）');
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 机制一②：幽灵分支
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t198 机制一②：没有「只有读、没有写」的缓存（幽灵分支）', () => {
+    const result = scanGhostBranchCaches({ srcRoot: SRC });
+    const realScanned = listSourceFiles(SRC, ['.js']).length;
+    assert.equal(result.scanned, realScanned,
+        `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
+    console.log(`  ✔ t198 机制一②读数：扫了 ${result.scanned} 个 src 文件 / ${result.caches} 个缓存；幽灵分支 ${result.hits.length} 个`);
+    assert.deepEqual(result.hits, [],
+        '★★ 有缓存**没有任何写入点**、却存在读分支（读到的永远是空 —— 「撤销通道只删一半」那类）：\n'
+        + result.hits.map((one) => `  ${one.file}:${one.line} → ${one.name}（读 ${one.reads} 处、0 处写）`).join('\n'));
+});
+
+test('★★★ t198 机制一② 反证：造一个「只读不写」的缓存 ⇒ 必须报出来', () => {
+    withSrcCopy((dir, copy) => {
+        fs.appendFileSync(path.join(copy, 'rules.js'),
+            '\n// ★ 变异：只有读、没有写的缓存。\nexport const __t198GhostCache = new Map();\n'
+            + 'export function __t198GhostRead(id) { return __t198GhostCache.get(id); }\n', 'utf8');
+        const result = scanGhostBranchCaches({ srcRoot: copy });
+        assert.ok(result.hits.some((one) => one.name === '__t198GhostCache'),
+            '★★ 造一个「只读不写」的缓存之后，幽灵分支检测必须报出来');
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 机制二：异步写读一致性（读诊断 / 审计文件必须走统一入口）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t198 机制二：读诊断 / 审计文件**必须走统一入口**（直接 readFileSync ⇒ 红）', () => {
+    // ★ 统一入口必须真的存在（否则「必须走它」是空话）。
+    const route = fs.readFileSync(path.join(SRC, 'state-route.js'), 'utf8');
+    assert.match(route, /export function readDiagnosticFileSync\(/u,
+        '★★ 统一读入口 readDiagnosticFileSync 必须在 src/state-route.js 里导出');
+    const result = scanDirectAuditReads({ srcRoot: SRC });
+    const realScanned = listSourceFiles(SRC, ['.js']).length;
+    assert.equal(result.scanned, realScanned,
+        `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
+    console.log(`  ✔ t198 机制二读数：扫了 ${result.scanned} 个 src 文件；直读审计文件 ${result.hits.length} 处`);
+    assert.deepEqual(result.hits, [],
+        '★★ 有函数**直接读**诊断 / 审计文件（追加是异步的 ⇒ 会「刚写完就读不到」）：\n'
+        + result.hits.map((one) => `  ${one.file}:${one.line} → ${one.fn}()`).join('\n')
+        + '\n（请改走 readDiagnosticFileSync —— 它有界，而且会把「还没落盘」的那几行补上）');
+});
+
+test('★★★ t198 机制二 反证：造一处直读审计文件 ⇒ 必须报出来', () => {
+    withSrcCopy((dir, copy) => {
+        fs.appendFileSync(path.join(copy, 'index.js'),
+            '\n// ★ 变异：直接读审计文件（不走统一入口）。\n'
+            + 'export function __t198DirectAuditRead(stateDir) {\n'
+            + '    const file = routeGateLogPath(stateDir);\n'
+            + '    return fs.readFileSync(file, \'utf8\');\n}\n', 'utf8');
+        const result = scanDirectAuditReads({ srcRoot: copy });
+        assert.ok(result.hits.some((one) => one.fn === '__t198DirectAuditRead'),
+            '★★ 造一处直读审计文件之后，异步写读一致性那道必须报出来');
+    });
+});
+
+test('★★★ t198 机制二（行为证明）：刚写完的判定记录**不 flush 也能读到**（旧读法读到 0 条）', async () => {
+    const { readGuardDecisions, writeGuardDecision, guardDecisionsLogPath } = await import('../src/index.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't198-e2e-'));
+    try {
+        // ① 写一条判定记录（异步追加 —— **不 flush、不 sleep**）。
+        const accepted = writeGuardDecision(dir, { kind: 't198-e2e', note: '刚写完马上读' });
+        assert.equal(accepted, true, '★ 这一行必须被接受（排队成功）');
+        // ② **立刻**读 —— 走统一入口 ⇒ 看得见。
+        const rows = readGuardDecisions(dir);
+        assert.equal(rows.length, 1,
+            `★★ 刚写完、没 flush 就立刻读，统一入口必须看得到那一条（实际读到 ${rows.length} 条）`);
+        assert.equal(rows[0]?.note, '刚写完马上读', '★ 读到的就是刚写的那一条');
+        // ③ 对照：直接 readFileSync（老写法）这一刻读到 **0 条** —— 这就是机制要堵的洞。
+        let rawCount = 0;
+        try {
+            rawCount = fs.readFileSync(guardDecisionsLogPath(dir), 'utf8')
+                .split('\n').filter((one) => one.trim() !== '').length;
+        } catch {
+            rawCount = 0;
+        }
+        assert.equal(rawCount, 0,
+            '★ 对照：直接 readFileSync 这一刻应该读到 0 条（追加是异步的）——'
+            + `如果它也读到了，说明这个用例证明不了「统一入口补上了还没落盘的那几行」（实际 ${rawCount} 条）`);
+        console.log(`  ✔ t198 机制二行为证明：统一入口 ${rows.length} 条 / 直接 readFileSync ${rawCount} 条`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 机制三：测试质量（自指断言 / 恒过桩 / 依赖外部命令）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t198 机制三：用例不许自指断言 / 恒过桩 / 依赖外部命令', () => {
+    const result = scanTestQuality({ testRoot: TEST });
+    const realScanned = listSourceFiles(TEST, ['.mjs', '.js']).length;
+    assert.equal(result.scanned, realScanned,
+        `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
+    console.log(`  ✔ t198 机制三读数：扫了 ${result.scanned} 个测试文件；质量问题 ${result.hits.length} 处`);
+    assert.deepEqual(result.hits, [],
+        '★★ 用例质量有问题（自指断言 / 恒过桩 / 依赖外部命令 ⇒ 抓不到东西，或换台机器就红）：\n'
+        + result.hits.map((one) => `  ${one.file}:${one.line} → ${one.kind}：${one.why}`).join('\n'));
+});
+
+test('★★★ t198 机制三 反证：造一个自指断言 + 恒过桩 + 外部命令 ⇒ 必须报出来', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't198-test-'));
+    try {
+        // ★ 「true」拆开写：本文件自己**也会被机制三扫**（它就在 test/ 里）⇒
+        //   直接把 `assert.ok(true)` 写在源码里 ⇒ 这道守卫会把自己报出来（假绿灯变红）。
+        const TRUTHY = 'tr' + 'ue';
+        fs.writeFileSync(path.join(dir, 'zz-t198-mutant.test.mjs'), [
+            "import assert from 'node:assert/strict';",
+            "test('变异用例', () => {",
+            '    const a = 1;',
+            '    assert.equal(a, a);',
+            `    assert.ok(${TRUTHY});`,
+            `    const e = { evidence: '${TRUTHY}' };`,
+            '    assert.ok(e);',
+            '});',
+            '',
+        ].join('\n'), 'utf8');
+        const result = scanTestQuality({ testRoot: dir });
+        const kinds = new Set(result.hits.map((one) => one.kind));
+        for (const need of ['自指断言', '恒过断言', '依赖外部命令']) {
+            assert.ok(kinds.has(need), `★★ 变异里造了「${need}」，扫描必须报出来（实际报出：${[...kinds].join('、')}）`);
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

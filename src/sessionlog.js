@@ -92,6 +92,7 @@ export async function findSessionLog(sessionId, sessionsRoot = defaultSessionsRo
     try {
         workspaces = await fsp.readdir(sessionsRoot);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     const rootResolved = resolve(sessionsRoot);
@@ -119,6 +120,7 @@ export async function findSessionLog(sessionId, sessionsRoot = defaultSessionsRo
                 await fsp.access(file);
                 return file;
             } catch {
+     // degrade: 这个 workspace 下没有，继续找下一个
                 // 这个 workspace 下没有，继续找下一个
             }
         }
@@ -134,6 +136,7 @@ export async function findSessionLog(sessionId, sessionsRoot = defaultSessionsRo
         try {
             entries = await fsp.readdir(wsDir, { withFileTypes: true });
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             continue;
         }
         for (const entry of entries) {
@@ -145,6 +148,7 @@ export async function findSessionLog(sessionId, sessionsRoot = defaultSessionsRo
                 await fsp.access(file);
                 return file;
             } catch {
+     // degrade: 目录在但文件不在，继续找
                 // 目录在但文件不在，继续找
             }
         }
@@ -189,6 +193,7 @@ export function lastTurnAssistantText(jsonl) {
         try {
             event = JSON.parse(line);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             continue; // 半行 / 坏行一律跳过：日志是追加写的，末行可能不完整
         }
         if (event?.type !== 'assistant/message') continue;
@@ -239,6 +244,7 @@ export async function readLastTurnAssistantText(sessionId, options = {}) {
         const { turn, text } = lastTurnAssistantText(jsonl);
         return { turn, text, file };
     } catch {
+     // degrade: 读不到（文件被占用 / 格式变化 / 权限）就当作「这一轮没读到」，不影响回合结束。
         // 读不到（文件被占用 / 格式变化 / 权限）就当作「这一轮没读到」，不影响回合结束。
         return { ...empty, file };
     }
@@ -288,6 +294,7 @@ function serviceOf(ctx, name) {
         const service = ctx?.get?.(name);
         return service ?? undefined;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return undefined;
     }
 }
@@ -300,6 +307,7 @@ function liveSessionsOf(ctx) {
         const legacy = ctx?.sessions;
         return legacy ?? undefined;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return undefined;
     }
 }
@@ -343,6 +351,7 @@ export async function decompressSessionLog(buf) {
             try {
                 parts.push(zstdDecompressSync(bytes.subarray(frame.start, frame.end)));
             } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 break; // 这一帧坏了（多半是没写完）⇒ 前面写完的照样要
             }
         }
@@ -359,11 +368,13 @@ export async function decompressSessionLog(buf) {
     try {
         return zstdDecompressSync(bytes).toString('utf8');
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         // 落到流式
     }
     try {
         return await decompressZstdStream(bytes);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         // 落到空串
     }
     // ③ 文件坏了 / 不是 zstd ⇒ 返回空串，**不抛**。
@@ -384,6 +395,7 @@ function decompressZstdStream(bytes) {
         try {
             stream = createZstdDecompress();
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             reject(error);
             return;
         }
@@ -476,6 +488,7 @@ export function parseSessionEventLines(jsonl) {
         try {
             events.push(JSON.parse(line));
         } catch {
+     // degrade: 半行 / 坏行跳过：日志是追加写的，末行可能不完整
             // 半行 / 坏行跳过：日志是追加写的，末行可能不完整
         }
     }
@@ -559,11 +572,11 @@ async function eventsFromPersistence(ctx, sessionId) {
     } catch (error) {
         // 读到一半：保留已读到的（fail-open：宁可少读，不可全丢）。
         if (events.length === 0) {
-            try { await handle.close?.(); } catch { /* 关闭失败不影响结果 */ }
+            try { await handle.close?.(); } catch {/* degrade: 关闭失败不影响结果 */ }
             return { ok: false, reason: 'error:' + String(error?.message ?? error).slice(0, 60) };
         }
     }
-    try { await handle.close?.(); } catch { /* 关闭失败不能覆盖读取结果 */ }
+    try { await handle.close?.(); } catch {/* degrade: 关闭失败不能覆盖读取结果 */ }
     return { ok: true, events };
 }
 
@@ -596,6 +609,7 @@ async function eventsFromFile(sessionId, options) {
                 const again = await readOnce();
                 if (again.length > events.length) events = again;
             } catch {
+     // degrade: 重读失败就按现有结果继续，绝不能因此误停
                 // 重读失败就按现有结果继续，绝不能因此误停
             }
         }

@@ -563,6 +563,7 @@ export function readNativeSyncStore(file, { logger = console } = {}) {
     try {
         text = fs.readFileSync(target, 'utf8');
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(
                 `[dsh-goal-contract] 会话同步开关读不出来（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
@@ -574,6 +575,7 @@ export function readNativeSyncStore(file, { logger = console } = {}) {
     try {
         parsed = JSON.parse(text);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 会话同步开关 JSON 解析失败（按没有显式设置处理）: ${target} — ${error?.message ?? error}`,
         );
@@ -637,6 +639,7 @@ export function writeNativeSyncStore(file, store, { logger = console } = {}) {
         fs.renameSync(tmp, target);
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 会话同步开关写不进去（按没写成功处理）: ${target} — ${error?.message ?? error}`,
         );
@@ -696,6 +699,7 @@ export function createNativeSyncStore({
             if (typeof available === 'function') return available() === true;
             return available === true;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 原生目标可用性判定失败（按不可用处理）: ${error?.message ?? error}`,
             );
@@ -781,6 +785,7 @@ export function readSyncAvailability(syncStore, logger = console) {
         if (typeof syncStore.isAvailable === 'function') return syncStore.isAvailable() === true;
         return syncStore.available !== false;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 原生目标可用性读取失败（按不可用处理）: ${error?.message ?? error}`,
         );
@@ -819,6 +824,7 @@ export function isTrustedDshAppSource(value) {
     try {
         parsed = new URL(text);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
     return parsed.protocol === 'dsh-app:' && parsed.host === 'app';
@@ -847,6 +853,7 @@ export function isLoopbackHost(host) {
         //   （自己切端口切错就会把 `127.0.0.1.evil.com` 之类的当成回环）。
         hostname = new URL(`http://${text}`).hostname.toLowerCase();
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
     return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
@@ -869,6 +876,7 @@ function requestPathOf(req) {
         try {
             return new URL(raw).pathname;
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
             return '';
         }
     }
@@ -1030,6 +1038,7 @@ export function isSameOriginRequest(req) {
         try {
             parsed = new URL(value);
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             return false;
         }
         if (parsed.host !== host) {
@@ -1115,9 +1124,9 @@ export async function readRequestBody(req) {
         let text = '';
         let over = false;
         const finish = () => {
-            try { req.removeListener?.('data', onData); } catch { /* 忽略 */ }
-            try { req.removeListener?.('end', onEnd); } catch { /* 忽略 */ }
-            try { req.removeListener?.('error', onEnd); } catch { /* 忽略 */ }
+            try { req.removeListener?.('data', onData); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
+            try { req.removeListener?.('end', onEnd); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
+            try { req.removeListener?.('error', onEnd); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
             resolve(text);
         };
         const onData = (chunk) => {
@@ -1256,6 +1265,7 @@ export function readSentinelMode(stateDir, { logger = console } = {}) {
             logger?.warn?.(`[dsh-goal-contract] 检测模式文件里的值不认识（${mode}）⇒ 按 active 处理`);
         }
     } catch (error) {
+     // degrade: ★ 文件不存在是**正常**的（第一次装 / 从来没切过）—— 静默按默认值处理。
         // ★ 文件不存在是**正常**的（第一次装 / 从来没切过）—— 静默按默认值处理。
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(`[dsh-goal-contract] 检测模式读不出来（按 active 处理）: ${error?.message ?? error}`);
@@ -1283,6 +1293,7 @@ export function writeSentinelMode(stateDir, mode, { logger = console, now = Date
     try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[dsh-goal-contract] 检测模式写不进去（建目录失败）: ${error?.message ?? error}`);
         return null;
     }
@@ -1292,9 +1303,11 @@ export function writeSentinelMode(stateDir, mode, { logger = console, now = Date
         fs.renameSync(temporary, file);
         return { mode: next, writtenAt: Number(now()) || 0, file };
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         try {
             fs.unlinkSync(temporary);
         } catch {
+     // degrade: 临时文件删不掉不算事
             // 临时文件删不掉不算事
         }
         // 退回直写（Windows 上 rename 到已存在的文件偶尔会失败）。
@@ -1302,6 +1315,7 @@ export function writeSentinelMode(stateDir, mode, { logger = console, now = Date
             fs.writeFileSync(file, payload, 'utf8');
             return { mode: next, writtenAt: Number(now()) || 0, file };
         } catch (directError) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(`[dsh-goal-contract] 检测模式写不进去: ${directError?.message ?? directError}`);
             return null;
         }
@@ -1334,6 +1348,7 @@ export function readSentinelState(stateDir, { logger = console } = {}) {
             }
         }
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.warn?.(`[dsh-goal-contract] 新检测器状态读取失败（按未就绪处理）: ${error?.message ?? error}`);
     }
     if (inMemory === '') {
@@ -1429,6 +1444,7 @@ function isOnboardingFileMissing(file, error) {
         // ★ 父目录在、而且确实是目录 ⇒ 文件真的没有。
         return stat.isDirectory();
     } catch (statError) {
+     // degrade: ★ 父目录也不在 ⇒ 文件当然也不在（真·首次安装，插件还没建过目录）。
         // ★ 父目录也不在 ⇒ 文件当然也不在（真·首次安装，插件还没建过目录）。
         if (statError?.code === 'ENOENT') return true;
         // ★ 父目录探不到（权限 / 路径不是目录 …）⇒ 按真·读失败处理（要 warn）。
@@ -1463,6 +1479,7 @@ export function readOnboardingStateDetailed(stateDir, { logger = console } = {})
     try {
         text = fs.readFileSync(file, 'utf8');
     } catch (error) {
+     // degrade: ★ 文件确实不存在 ⇒ 真·首次安装 ⇒ 静默起步（不吵、也不算读失败）。
         // ★ 文件确实不存在 ⇒ 真·首次安装 ⇒ 静默起步（不吵、也不算读失败）。
         if (isOnboardingFileMissing(file, error)) {
             return { seen: false, seenAt: 0, readFailed: false };
@@ -1476,6 +1493,7 @@ export function readOnboardingStateDetailed(stateDir, { logger = console } = {})
     try {
         parsed = JSON.parse(text);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.warn?.(`[dsh-goal-contract] 首次引导状态 JSON 坏了（按没看过处理）: ${file}`);
         return { seen: false, seenAt: 0, readFailed: true };
     }
@@ -1537,6 +1555,7 @@ export function writeOnboardingSeen(stateDir, { logger = console } = {}) {
         fs.renameSync(tmp, file);
         return payload;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 首次引导状态写不进去: ${file} — ${error?.message ?? error}`,
         );
@@ -1636,6 +1655,7 @@ export function readNoteRecallState(file, { logger = console } = {}) {
     try {
         text = fs.readFileSync(target, 'utf8');
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(
                 `[dsh-goal-contract] 召回设置读不出来（按默认处理）: ${target} — ${error?.message ?? error}`,
@@ -1647,6 +1667,7 @@ export function readNoteRecallState(file, { logger = console } = {}) {
     try {
         parsed = JSON.parse(text);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 召回设置 JSON 解析失败（按默认处理）: ${target} — ${error?.message ?? error}`,
         );
@@ -1803,6 +1824,7 @@ async function rotateLogFile(file, keep, maxBytes) {
         currentTooBig = Number.isFinite(Number(stat.size))
             && Number(stat.size) > Number(maxBytes);
     } catch {
+     // degrade: 文件不存在 ⇒ 走正常轮转路径（没有 .1 可挪）。
         // 文件不存在 ⇒ 走正常轮转路径（没有 .1 可挪）。
         currentTooBig = false;
     }
@@ -1819,6 +1841,7 @@ async function rotateLogFile(file, keep, maxBytes) {
             // Node 在 Windows 上用 MOVEFILE_REPLACE_EXISTING ⇒ 目标存在也覆盖，不会 EEXIST。
             await fsp.rename(from, to);
         } catch {
+     // degrade: 这一份本来就不存在（第一次轮转时很常见）—— 跳过，不是错误。
             // 这一份本来就不存在（第一次轮转时很常见）—— 跳过，不是错误。
         }
     }
@@ -1841,6 +1864,7 @@ async function writeBoundedLine(file, text, maxBytes, keep) {
         try {
             size = (await fsp.stat(file)).size;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             size = 0; // 文件还不存在 ⇒ 当 0 处理
         }
         const incoming = Buffer.byteLength(text, 'utf8');
@@ -1854,6 +1878,7 @@ async function writeBoundedLine(file, text, maxBytes, keep) {
         await fsp.appendFile(file, text, 'utf8');
         return true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -1888,9 +1913,22 @@ export function appendBoundedLine(file, line, options = {}) {
         .then(() => writeBoundedLine(target, `${text}\n`, maxBytes, keep))
         .catch(() => false);
     boundedAppendChains.set(target, next);
+    // ★★★ t198：这一行**已经交出去了、但文件里还看不到** ⇒ 记在内存里（按文件记）。
+    //   追加是异步的 ⇒「写完马上读」会读到 0 条；读侧（{@link readDiagnosticFileSync}）
+    //   把这几行补上 ⇒ 读到的仍是**刚刚写的那一条**。
+    //   ★ 记账放在**唯一写入口**这里 ⇒ 任何走这个入口的追加都会被记到（不漏）。
+    const pendingList = pendingDiagnosticLines.get(target) ?? [];
+    pendingList.push(text);
+    pendingDiagnosticLines.set(target, pendingList);
     // 链跑完就把它从表里摘掉（否则 Map 会随着不同文件无限长）。
     void next.finally(() => {
         if (boundedAppendChains.get(target) === next) boundedAppendChains.delete(target);
+        // 这一行真正落盘之后就从「还没落盘」里划掉。
+        const current = pendingDiagnosticLines.get(target);
+        if (!current) return;
+        const index = current.indexOf(text);
+        if (index >= 0) current.splice(index, 1);
+        if (current.length === 0) pendingDiagnosticLines.delete(target);
     });
     return true;
 }
@@ -1907,6 +1945,76 @@ export async function flushBoundedAppends() {
         if (pending.length === 0) return;
         await Promise.all(pending.map((one) => one.catch(() => false)));
     }
+}
+
+/**
+ * ★★★ t198：**还没落盘的追加**（按文件记着「已经交出去了、但文件里还看不到」的那些行）。
+ *
+ * ★ 为什么它住在**唯一写入口**（{@link appendBoundedLine}）旁边：
+ *   追加是异步的 ⇒「写完马上读」会读到 0 条（真机踩过：刚写完就查判定记录，读到 0 条）。
+ *   记账放在写入口 ⇒ **任何**走这个入口的追加都会被记到（不漏、不靠调用方自觉）。
+ */
+const pendingDiagnosticLines = new Map();
+
+/**
+ * 这个文件「还没落盘」的那几行（按追加顺序）。
+ *
+ * @param {string} file 文件路径。
+ * @returns {string[]} 还没落盘的行（没有 ⇒ 空数组）。
+ */
+export function pendingDiagnosticLinesOf(file) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    if (target === '') return [];
+    return [...(pendingDiagnosticLines.get(target) ?? [])];
+}
+
+/**
+ * ★★★ t198：**读诊断 / 审计文件的唯一入口**（有界 + 看得见还没落盘的那几行）。
+ *
+ * ★ 为什么必须有这个入口（机制五）：
+ *   追加型日志（apply-error.log / route-gate.jsonl / guard-decisions.jsonl /
+ *   injections.jsonl …）的写是**异步**的 ⇒ 直接 `readFileSync` 会**读到 0 条**，
+ *   或者读到**上一次**的内容 —— 诊断信息当场失真（这正是「写完马上读」的老坑）。
+ *   ⇒ 读这些文件**必须**走这里：
+ *     ① **有界**：最多读 `maxBytes`（默认 {@link LOG_MAX_BYTES}），不把大文件读进内存；
+ *     ② **补齐**：把「还没落盘」的那几行接在后面（读到的仍是刚刚写的那一条）；
+ *     ③ **容错**：文件不存在 / 读不动 ⇒ 空串（不抛）。
+ *
+ * @param {string} file 文件路径。
+ * @param {{maxBytes?: number}} [options] 上限。
+ * @returns {string} 文件内容（+ 还没落盘的那几行）。
+ */
+export function readDiagnosticFileSync(file, options = {}) {
+    const target = typeof file === 'string' ? file.trim() : '';
+    if (target === '') return '';
+    const maxBytes = Number.isFinite(Number(options?.maxBytes)) && Number(options.maxBytes) > 0
+        ? Math.floor(Number(options.maxBytes))
+        : LOG_MAX_BYTES;
+    let text = '';
+    try {
+        const stat = fs.statSync(target);
+        const size = Number(stat.size);
+        if (Number.isFinite(size) && size > 0) {
+            // ★ 有界：文件比上限大 ⇒ 只读**尾部**那一段（诊断日志要看的是最近的）。
+            const from = size > maxBytes ? size - maxBytes : 0;
+            const fd = fs.openSync(target, 'r');
+            try {
+                const window = size - from;
+                const buf = Buffer.alloc(window);
+                readRangeAt(fd, buf, 0, window, from);
+                text = buf.toString('utf8');
+            } finally {
+                fs.closeSync(fd);
+            }
+        }
+    } catch {
+        // degrade: 读不到 ⇒ 空串（没有文件 = 还没有记录，正常起步）。
+        text = '';
+    }
+    // ★ 补上还没落盘的那几行（读到的仍是刚刚写的那一条）。
+    const pending = pendingDiagnosticLinesOf(target);
+    if (pending.length === 0) return text;
+    return `${text}${text === '' ? '' : ''}${pending.map((one) => `${one}\n`).join('')}`;
 }
 
 
@@ -1932,6 +2040,7 @@ export function readInjectionTogglesFile(stateDir) {
         }
         return out;
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return { ...INJECTION_TOGGLE_DEFAULTS };
     }
 }
@@ -1970,6 +2079,7 @@ export function writeInjectionTogglesFile(stateDir, toggles) {
         );
         return true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -2227,7 +2337,14 @@ export function readInjectionAuditFile(stateDir, limit = 200) {
     try {
         tail = readInjectionAuditTail(file);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
         return [];
+    }
+    // ★★★ t198：注入审计的写也是**异步**的 ⇒「刚写完就查」读不到那几行。
+    //   把「还没落盘」的那几行补上（统一口径：{@link readDiagnosticFileSync}）。
+    const pendingRows = pendingDiagnosticLinesOf(file);
+    if (pendingRows.length > 0) {
+        tail = { ...tail, text: `${tail.text}${pendingRows.map((one) => `${one}\n`).join('')}` };
     }
     // ★ t95：**非法 limit 一律回落 200**（船长裁定）。
     //   `0` / 负数 / 非数字 / `null` / `undefined` / `NaN` 都走这一条 ——
@@ -2240,6 +2357,7 @@ export function readInjectionAuditFile(stateDir, limit = 200) {
         try {
             rows.push(normalizeInjectionAudit(JSON.parse(trimmed)));
         } catch {
+     // degrade: 坏行跳过（审计文件不该因为一行坏了就读不出来）。
             // 坏行跳过（审计文件不该因为一行坏了就读不出来）。
         }
     }
@@ -2281,6 +2399,7 @@ export function readPlainNotes(file, { logger = console } = {}) {
     try {
         text = fs.readFileSync(target, 'utf8');
     } catch (error) {
+     // degrade: 文件不存在 → 还没有附注（正常起步，不吵）；读不出来 → warn 一行。
         // 文件不存在 → 还没有附注（正常起步，不吵）；读不出来 → warn 一行。
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(
@@ -2293,6 +2412,7 @@ export function readPlainNotes(file, { logger = console } = {}) {
     try {
         parsed = JSON.parse(text);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 人话附注 JSON 解析失败（按没有附注处理）: ${target} — ${error?.message ?? error}`,
         );
@@ -2874,6 +2994,7 @@ export function buildExecDocPayload(goalId, pluginRoot = PLUGIN_ROOT) {
     try {
         raw = readExecDoc(goalId, pluginRoot);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         raw = null; // readExecDoc 自己不抛；这里只是双保险（绝不把异常穿出去）
     }
     if (typeof raw !== 'string') {
@@ -2889,6 +3010,7 @@ export function buildExecDocPayload(goalId, pluginRoot = PLUGIN_ROOT) {
             content = `${cut}\n${EXEC_DOC_TRUNCATED_NOTICE}`;
         }
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         content = raw; // 量长度失败就原样下发（不许因为量长度把文档丢了）
     }
     return { exists: true, content, path: expectedPath };
@@ -2916,6 +3038,7 @@ export function normalizeExecDocPayload(explicit, sessionId, pluginRoot = PLUGIN
     try {
         return buildExecDocPayload(typeof sessionId === 'string' ? sessionId : '', pluginRoot);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return { exists: false, content: '', path: '' };
     }
 }
@@ -3274,6 +3397,7 @@ export function createStateRouteHandler({
                 parentLabel: typeof value.parentLabel === 'string' ? value.parentLabel : '',
             };
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 会话来源信息读取失败（按「来源未知」处理）: ${error?.message ?? error}`,
             );
@@ -3303,6 +3427,7 @@ export function createStateRouteHandler({
             }
             return out;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 相关会话解析失败（按「没有相关会话」处理）: ${error?.message ?? error}`,
             );
@@ -3319,6 +3444,7 @@ export function createStateRouteHandler({
             const value = typeof critic === 'function' ? critic() : critic;
             return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 二审状态读取失败（按没有处理）: ${error?.message ?? error}`,
             );
@@ -3355,6 +3481,7 @@ export function createStateRouteHandler({
             }
             return payload;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 首次引导状态读取失败（按不弹处理）: ${error?.message ?? error}`,
             );
@@ -3373,6 +3500,7 @@ export function createStateRouteHandler({
                 : await criticUnreviewed;
             return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 二审未评审原因读取失败（按没有处理）: ${error?.message ?? error}`,
             );
@@ -3385,6 +3513,7 @@ export function createStateRouteHandler({
             const value = typeof stuck === 'function' ? stuck() : stuck;
             return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 轮次控制配置读取失败（按没有处理）: ${error?.message ?? error}`,
             );
@@ -3407,6 +3536,7 @@ export function createStateRouteHandler({
             const value = await listPendingQuestions(sessionId);
             return Array.isArray(value) ? value : [];
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 待答问题清单读取失败（按没有处理）: ${error?.message ?? error}`,
             );
@@ -3426,6 +3556,7 @@ export function createStateRouteHandler({
             const value = nativeGoalState(sessionId, objective);
             return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 原生目标状态读取失败（按没有处理）: ${error?.message ?? error}`,
             );
@@ -3448,6 +3579,7 @@ export function createStateRouteHandler({
             }
             return readPlainNotes(plainNotesPath(stateDir), { logger });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 人话附注读取失败（按没有附注处理）: ${error?.message ?? error}`,
             );
@@ -3463,6 +3595,7 @@ export function createStateRouteHandler({
         try {
             return readNoteRecallState(noteRecallPath(stateDir), { logger });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 召回状态读取失败（按没有召回处理）: ${error?.message ?? error}`,
             );
@@ -3494,6 +3627,7 @@ export function createStateRouteHandler({
             const contract = await ledger.read(sessionId);
             objective = typeof contract?.objective === 'string' ? contract.objective.trim() : '';
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 读账本里的目标失败（按「还没声明目标」处理）: ${error?.message ?? error}`,
             );
@@ -3510,6 +3644,7 @@ export function createStateRouteHandler({
                 String(result?.reason ?? ''),
             );
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 原生目标同步失败（降级，不影响开关写入）: ${error?.message ?? error}`,
             );
@@ -3546,6 +3681,7 @@ export function createStateRouteHandler({
                 goalState: typeof goalState === 'string' ? goalState : '',
             };
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 会话同步开关读取失败（按没有开关处理）: ${error?.message ?? error}`,
             );
@@ -3598,6 +3734,7 @@ export function createStateRouteHandler({
         try {
             body = JSON.parse(rawBody);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             body = null;
         }
         const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
@@ -3617,6 +3754,7 @@ export function createStateRouteHandler({
             try {
                 knownSession = Boolean(await isKnownSession(sessionId));
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(`[dsh-goal-contract] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
                 knownSession = false;
             }
@@ -3758,6 +3896,7 @@ export function createStateRouteHandler({
             try {
                 knownSession = Boolean(await isKnownSession(sessionId));
             } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 knownSession = false;
             }
             if (!knownSession) {
@@ -3916,6 +4055,7 @@ export function createStateRouteHandler({
             try {
                 knownSession = Boolean(await isKnownSession(parsed.value.sessionId));
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(`[dsh-goal-contract] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
                 knownSession = false;
             }
@@ -4139,6 +4279,7 @@ export function createStateRouteHandler({
                 res.statusCode = 200;
                 return res.end(JSON.stringify(buildModelCatalogPayload(catalog)));
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 读模型清单失败（降级成空清单，不抛）: ${error?.message ?? error}`,
                 );
@@ -4491,6 +4632,7 @@ export function createStateRouteHandler({
                 try {
                     await onSentinelModeChanged(sessionId, requested);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger?.debug?.(`[dsh-goal-contract] 检测模式变更事件发布失败（不影响切换）: ${error?.message ?? error}`);
                 }
             }
@@ -4600,6 +4742,7 @@ export function createStateRouteHandler({
                     probe = raw;
                 }
             } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 probe = null;
             }
             if (probe !== null) {
@@ -4714,6 +4857,7 @@ export function createStateRouteHandler({
             try {
                 knownSession = Boolean(await isKnownSession(wanted));
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(`[dsh-goal-contract] 会话判定失败（按「不认识」处理）: ${error?.message ?? error}`);
                 knownSession = false;
             }
@@ -4745,6 +4889,7 @@ export function createStateRouteHandler({
                 try {
                     otherEntries = await ledger.history(other);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger?.warn?.(
                         `[dsh-goal-contract] 相关会话 ${other} 的台账读不出来（跳过这一段）: ${error?.message ?? error}`,
                     );
@@ -4796,6 +4941,7 @@ export function createStateRouteHandler({
                         board: String(nativeGoal.boardObjective ?? ''),
                     });
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger?.warn?.(
                         `[dsh-goal-contract] 不一致留痕失败（不影响状态返回）: ${error?.message ?? error}`,
                     );
@@ -4964,6 +5110,7 @@ export function registerStateRoute(ctx, {
         try {
             return serviceOf(ctx, GOAL_CONTRACT_SERVICE_NAME);
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null;
         }
     };
@@ -4997,6 +5144,7 @@ export function registerStateRoute(ctx, {
             try {
                 return reader(sessionId) ?? null;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -5054,10 +5202,12 @@ export function registerStateRoute(ctx, {
                                 const code = gate.call(connection, request);
                                 return typeof code === 'number' ? code : undefined;
                             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                                 return undefined;
                             }
                         };
                     } catch {
+     // degrade: 取 connection 本身抛错也不能让请求挂掉；拿不到闸就放行（与无闸版行为一致）。
                         // 取 connection 本身抛错也不能让请求挂掉；拿不到闸就放行（与无闸版行为一致）。
                         return undefined;
                     }
@@ -5069,16 +5219,18 @@ export function registerStateRoute(ctx, {
                 });
                 if (typeof unregister === 'function' && typeof tctx?.effect === 'function') {
                     tctx.effect(() => () => {
-                        try { unregister(); } catch { /* 注销失败不影响卸载 */ }
+                        try { unregister(); } catch {/* degrade: 注销失败不影响卸载 */ }
                     }, 'dsh-goal-contract: state route');
                 }
                 logger?.info?.('[dsh-goal-contract] 目标状态路由已挂上（webServer 就绪）');
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(`[dsh-goal-contract] 目标状态路由注册失败: ${error?.message ?? error}`);
             }
         });
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[dsh-goal-contract] 目标状态路由排注册失败: ${error?.message ?? error}`);
         return false;
     }

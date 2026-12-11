@@ -1,0 +1,1277 @@
+/**
+ * ★★★ t195 机制二：**行为契约矩阵**（4 工具 × 13 动作 × 每条真实返回路径）。
+ *
+ * ★ 为什么要有这个文件：
+ *   守卫原来是一把把**零散的尺**（13 动作输出校验 / 可见参数表 / goalId 声明 /
+ *   短名守卫 / 旧词守卫……），每把只量一个面 ⇒ 「守卫绿着但没覆盖」反复出现
+ *   （t171 的 nextStep 算对了却不进 render、t176 N3 的空会话看不见下一步，
+ *   都是「那一把尺没量到这个面」）。
+ *   ⇒ 这里改成**一张表驱动的矩阵**：每个格子都**真调**一次工具，然后一次性验四件事：
+ *     ① 过输出 schema（含枚举）；
+ *     ② 必带 goalId（输出契约里声明、返回值里带）；
+ *     ③ render 里含**模型必需信息**（下一步 / 计数口径 / 豁免明细 / 失败原因）；
+ *     ④ 模型可见文本**禁区**：短工具名 / 旧词 / 占位符冒充真证据。
+ *   另加一条（堵「宿主只认 render」那类洞）：
+ *     ⑤ **渲染 vs 数据**：返回对象里有、render 里没有的关键信息 ⇒ 除非**白名单逐条写明理由**，否则红。
+ *
+ * ★★★ 本文件**并入**了五把旧尺（旧的重复守卫已删，替代关系见 {@link ABSORBED}）：
+ *   · 13 动作输出校验        → {@link MATRIX} 的 13 个动作都有格子 + 「覆盖」那条断言
+ *   · 可见参数表双向一致    → 「M2 可见参数表 ↔ 实际校验表」那一节
+ *   · goalId 声明           → 「M3 goalId」那一节 + 每格子的 goalId 断言
+ *   · 短名守卫              → 「M4 文本禁区」那一节（源码扫描 + 运行时渲染两路）
+ *   · 旧词守卫              → 「M5 文本禁区」那一节（源码扫描 + 运行时渲染两路）
+ *
+ * ★ 为什么矩阵**不替代** schema-guard.test.mjs：
+ *   那份量的是**声明本身的质量**（关键字受不支持、严格节点多不多出键）——
+ *   矩阵量的是**真实返回**（跑起来是什么样）。两个面，不是重复。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readFile, readdir } from 'node:fs/promises';
+
+import {
+    ASK_ACTION_KEYS,
+    GOAL_ACTION_KEYS,
+    MILESTONE_ACTION_KEYS,
+    NOTE_ACTION_KEYS,
+    buildGoalToolDefinitions,
+} from '../src/tools.js';
+import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import { EVIDENCE_SLOT_TOKENS } from '../src/accept-precheck.js';
+// ★ 全仓唯一一份的 schema 校验（宿主怎么判，这里就怎么判）。
+import { assertMatchesSchema } from './_schema-assert.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+
+/** 施工总纲 §4：4 个工具 × 13 个动作。 */
+const EXPECTED_SURFACE = Object.freeze({
+    goal_lifecycle: ['declare', 'amend', 'complete', 'status'],
+    goal_milestone: ['add', 'accept', 'waive', 'list'],
+    goal_note: ['add', 'list', 'settle'],
+    goal_ask: ['ask', 'void'],
+});
+
+/** 每个工具「实际校验表」（= 动作 → 这一路认哪些键）。 */
+const ACTION_KEY_TABLES = Object.freeze({
+    goal_lifecycle: GOAL_ACTION_KEYS,
+    goal_milestone: MILESTONE_ACTION_KEYS,
+    goal_note: NOTE_ACTION_KEYS,
+    goal_ask: ASK_ACTION_KEYS,
+});
+
+/**
+ * 旧工具名（已下线）—— 模型可见文本里出现它们就是死路。
+ * ★ 与「短名」分开：短名是 `goal` / `milestone` / `note` / `ask`（0.5.0 根本不存在），
+ *   旧名是 `goal_item` / `goal_query` …（曾经存在、现在下线了）。
+ */
+const LEGACY_TOOL_NAMES = Object.freeze([
+    'goal_claim', 'goal_contract', 'goal_item', 'goal_query', 'goal_todo',
+    'goal_ack', 'goal_debts', 'goal_owe', 'goal_settle', 'goal_settle_queue',
+    'goal_route', 'goal_amend', 'goal_accept', 'goal_round', 'goal_status',
+    'goal_history', 'goal_contract_claim', 'goal_declare', 'goal_state', 'goal_complete',
+]);
+
+/** 0.5.0 的现行注册名（唯一真相在 src/tools.js 的注册表，这里抄一份给守卫用）。 */
+const LIVE_TOOL_NAMES = Object.freeze(['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask']);
+
+/** 不存在的短名。 */
+const SHORT_NAMES = Object.freeze(['goal', 'milestone', 'note', 'ask']);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 一、**矩阵表**（表驱动：每个格子一行，声明这一格该怎么跑、该验什么）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * 每一格：
+ * - `id`     格子编号（`工具/动作/路径`）；
+ * - `env`    这格要哪种环境（见 {@link makeEnv}）：
+ *             'default'（批准通道开着 + 结算写入器写得下去）/
+ *             'no-approval'（没批准）/
+ *             'broken-read'（账本主读抛错）/
+ *             'no-writer'（没注入结算写入器）；
+ * - `setup`  前置调用（同一会话，按顺序真调）；
+ * - `args`   这一格调什么；
+ * - `expect` 这一格的期望：
+ *             `status`（返回值里的 status；null = 这一格不检查）/
+ *             `ok`（true / false / null = 不检查）/
+ *             `goalId`（返回里带不带 goalId）/
+ *             `critical`（关键信息：键 + render 必须匹配的正则）/
+ *             `mustNot`（render 里不许出现的正则）。
+ */
+const MATRIX = [
+    // ── goal_lifecycle ────────────────────────────────────────────────────
+    {
+        id: 'goal_lifecycle/declare/成功',
+        tool: 'goal_lifecycle', action: 'declare', path: '成功', env: 'default',
+        setup: [],
+        args: {
+            action: 'declare',
+            objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        },
+        expect: {
+            status: 'ok', ok: true, goalId: true,
+            critical: [['message', /目标契约已声明/u], ['revision', /revision 1/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/declare/拒绝·未知字段',
+        tool: 'goal_lifecycle', action: 'declare', path: '拒绝·未知字段', env: 'default',
+        setup: [],
+        args: { action: 'declare', objective: '把导出功能做完', nope: 1 },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /不接受这些字段/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ t194 的 F1 那一族：**判据挂里程碑层**（judge / checks）⇒ 当场被拒，不许静默丢。
+        id: 'goal_lifecycle/declare/拒绝·判据挂里程碑层',
+        tool: 'goal_lifecycle', action: 'declare', path: '拒绝·判据挂里程碑层', env: 'default',
+        setup: [],
+        args: {
+            action: 'declare',
+            objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', judge: 'model', checks: [] }],
+        },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /不认识的字段/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/amend/成功',
+        tool: 'goal_lifecycle', action: 'amend', path: '成功', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'amend', reason: '把目标措辞改准一点', objective: '把导出功能做完（措辞更准）' },
+        expect: {
+            status: 'ok', ok: true, goalId: true,
+            critical: [['message', /目标契约已修订/u], ['revision', /revision 2/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/amend/拒绝·理由太短',
+        tool: 'goal_lifecycle', action: 'amend', path: '拒绝·理由太短', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'amend', reason: '短', objective: '换个说法' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /至少 8 个字符的理由/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/complete/成功',
+        tool: 'goal_lifecycle', action: 'complete', path: '成功', env: 'default',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '收尾那条路',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+        ],
+        args: { action: 'complete', reason: '收尾：验收条目都判完了' },
+        expect: {
+            status: 'ok', ok: true, goalId: true,
+            critical: [['message', /目标已标记完成/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/complete/拒绝·还有没判完的',
+        tool: 'goal_lifecycle', action: 'complete', path: '拒绝·还有没判完的', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '收尾那条路',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'complete', reason: '想收尾但还有没判完的' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /这个目标还不能标完成/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/status/成功',
+        tool: 'goal_lifecycle', action: 'status', path: '成功', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'status' },
+        expect: {
+            status: null, ok: true, goalId: false,
+            critical: [
+                ['objective', /目标：把导出功能做完/u],
+                ['doneCount', /完成度：0\/1（0%）/u],
+                ['nextStep', /下一步：按里程碑往下做（0\/1）/u],
+            ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/status/成功·有豁免',
+        tool: 'goal_lifecycle', action: 'status', path: '成功·有豁免', env: 'default',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '把导出功能做完',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+            ['goal_milestone', { action: 'add', title: '里程碑二', acceptance: [{ id: 'a2', claim: '第二条验收条目' }] }],
+            ['goal_milestone', { action: 'waive', milestoneId: 'm2', acceptanceId: 'a2', reason: '这条标准本身有问题，显式豁免掉' }],
+        ],
+        args: { action: 'status' },
+        expect: {
+            status: null, ok: true, goalId: false,
+            critical: [
+                ['waivedCount', /其中 1 条已豁免/u],
+                ['nextStep', /下一步：目标内容已做满，可以收尾/u],
+            ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/status/空会话',
+        tool: 'goal_lifecycle', action: 'status', path: '空会话', env: 'default',
+        setup: [],
+        args: { action: 'status' },
+        expect: {
+            status: null, ok: true, goalId: false,
+            critical: [
+                ['message', /还没有目标契约/u],
+                ['nextStep', /下一步：先声明目标契约/u],
+            ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_lifecycle/status/读失败',
+        tool: 'goal_lifecycle', action: 'status', path: '读失败', env: 'broken-read',
+        setup: [],
+        args: { action: 'status' },
+        expect: {
+            status: null, ok: false, goalId: false,
+            critical: [
+                ['message', /账本读不出来/u],
+                ['nextStep', /下一步：账本读不出来/u],
+            ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    // ── goal_milestone ────────────────────────────────────────────────────
+    {
+        id: 'goal_milestone/add/成功',
+        tool: 'goal_milestone', action: 'add', path: '成功', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'add', title: '里程碑二', acceptance: [{ id: 'a2', claim: '第二条验收条目' }] },
+        expect: {
+            status: 'milestone_added', ok: true, goalId: true,
+            critical: [
+                ['message', /已新增里程碑/u],
+                ['nextStep', /下一步：判这条里程碑下面的验收条目/u],
+            ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/add/拒绝·缺 title',
+        tool: 'goal_milestone', action: 'add', path: '拒绝·缺 title', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'add' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /缺 title/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/add/拒绝·没批准',
+        tool: 'goal_milestone', action: 'add', path: '拒绝·没批准', env: 'no-approval',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'add', title: '里程碑二' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /需要用户批准/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/accept/成功',
+        tool: 'goal_milestone', action: 'accept', path: '成功', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' },
+        expect: {
+            status: 'ok', ok: true, goalId: true,
+            critical: [['message', /已完成/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/accept/拒绝·判据没通过',
+        tool: 'goal_milestone', action: 'accept', path: '拒绝·判据没通过', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{
+                id: 'm1', title: '里程碑一',
+                acceptance: [{
+                    id: 'a1', claim: '第一条验收条目', judge: 'machine',
+                    checks: [{ id: 'c1', kind: 'command', command: 'node -e "process.exit(3)"', expect: { exit: 0 } }],
+                }],
+            }],
+        }]],
+        args: { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /没通过/u], ['failedCheckId', /【check c1】/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/waive/成功',
+        tool: 'goal_milestone', action: 'waive', path: '成功', env: 'default',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '把导出功能做完',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'add', title: '里程碑二', acceptance: [{ id: 'a2', claim: '第二条验收条目' }] }],
+        ],
+        args: { action: 'waive', milestoneId: 'm2', acceptanceId: 'a2', reason: '这条标准本身有问题，显式豁免掉' },
+        expect: {
+            status: 'waived', ok: true, goalId: true,
+            critical: [
+                ['message', /已豁免/u],
+                ['nextStep', /下一步：继续判其它验收条目/u],
+            ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/waive/拒绝·没批准',
+        tool: 'goal_milestone', action: 'waive', path: '拒绝·没批准', env: 'no-approval',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'waive', milestoneId: 'm1', acceptanceId: 'a1', reason: '这条标准本身有问题，显式豁免掉' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /用户点头/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/list/成功',
+        tool: 'goal_milestone', action: 'list', path: '成功', env: 'default',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '把导出功能做完',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'list' },
+        expect: {
+            status: 'listed', ok: true, goalId: true,
+            critical: [
+                ['message', /里程碑 1 条/u],
+                ['nextStep', /下一步：还有 1 条验收条目没判/u],
+            ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_milestone/list/拒绝·没有契约',
+        tool: 'goal_milestone', action: 'list', path: '拒绝·没有契约', env: 'default',
+        setup: [],
+        args: { action: 'list' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /还没有目标契约/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    // ── goal_note ─────────────────────────────────────────────────────────
+    {
+        id: 'goal_note/add/成功',
+        tool: 'goal_note', action: 'add', path: '成功', env: 'default',
+        setup: [],
+        args: { action: 'add', text: '顺手把 README 也更新一下', cue: { keywords: ['README'] } },
+        expect: {
+            status: 'note_added', ok: true, goalId: true,
+            critical: [['message', /已记一条未完结事项/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_note/add/拒绝·缺线索',
+        tool: 'goal_note', action: 'add', path: '拒绝·缺线索', env: 'default',
+        setup: [],
+        args: { action: 'add', text: '没有线索的一条' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /至少一个线索/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_note/list/成功',
+        tool: 'goal_note', action: 'list', path: '成功', env: 'default',
+        setup: [['goal_note', { action: 'add', text: '一条未完结事项', cue: { keywords: ['README'] } }]],
+        args: { action: 'list' },
+        expect: {
+            status: 'ok', ok: true, goalId: true,
+            critical: [['message', /未完结事项 1 条/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_note/list/空',
+        tool: 'goal_note', action: 'list', path: '空', env: 'default',
+        setup: [],
+        args: { action: 'list' },
+        expect: {
+            status: 'ok', ok: true, goalId: true,
+            critical: [['message', /未完结事项 0 条/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_note/settle/成功',
+        tool: 'goal_note', action: 'settle', path: '成功', env: 'default',
+        setup: [['goal_note', { action: 'add', text: '一条未完结事项', cue: { keywords: ['README'] } }]],
+        args: { action: 'settle', id: '$noteId', status: 'done', reason: '已经做完了，不用再追' },
+        expect: {
+            status: 'ok', ok: true, goalId: true,
+            critical: [['message', /未结 0 条/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_note/settle/拒绝·没有这条',
+        tool: 'goal_note', action: 'settle', path: '拒绝·没有这条', env: 'default',
+        setup: [],
+        args: { action: 'settle', id: 'note-does-not-exist', status: 'done', reason: '销一条不存在的' },
+        expect: {
+            status: 'error', ok: false, goalId: true,
+            critical: [['message', /没有 id 为/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    // ── goal_ask ──────────────────────────────────────────────────────────
+    {
+        id: 'goal_ask/ask/成功',
+        tool: 'goal_ask', action: 'ask', path: '成功', env: 'default',
+        setup: [],
+        args: { action: 'ask', questions: [{ id: 'q1', question: '这次按哪个口径做？', options: [{ label: 'A', description: '甲' }] }] },
+        expect: {
+            status: 'pending', ok: true, goalId: false,
+            critical: [['status', /问题已挂起/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_ask/ask/拒绝·一条问题都没给',
+        tool: 'goal_ask', action: 'ask', path: '拒绝·一条问题都没给', env: 'default',
+        setup: [],
+        args: { action: 'ask', questions: [] },
+        expect: {
+            status: 'rejected', ok: null, goalId: false,
+            critical: [['status', /问题没挂上/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_ask/void/成功',
+        tool: 'goal_ask', action: 'void', path: '成功', env: 'default',
+        setup: [['goal_ask', { action: 'ask', questions: [{ id: 'q1', question: '这次按哪个口径做？', options: [{ label: 'A', description: '甲' }] }] }]],
+        args: { action: 'void', voidCallIds: ['$callId'] },
+        expect: {
+            status: 'voided', ok: null, goalId: false,
+            critical: [['status', /已作废/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        id: 'goal_ask/void/拒绝·没写进结算',
+        tool: 'goal_ask', action: 'void', path: '拒绝·没写进结算', env: 'no-writer',
+        setup: [],
+        args: { action: 'void', voidCallIds: ['call-nope'] },
+        expect: {
+            status: 'rejected', ok: null, goalId: false,
+            critical: [['status', /作废\*\*没有落账\*\*/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+];
+
+/**
+ * ★ 「渲染 vs 数据」的白名单：**返回对象里有、但 render 里没有**的关键信息，
+ *   逐条写明为什么（没有理由 ⇒ 矩阵红）。
+ *
+ * ★ 白名单是**封闭**的：新增一条 ⇒ 必须同时写清理由；
+ *   少一条（旧的理由已经不成立）⇒ 矩阵红（那条白名单自己会被判「已失效」）。
+ */
+const RENDER_WHITELIST = [
+    { cell: 'goal_lifecycle/declare/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_lifecycle/declare/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/declare/拒绝·未知字段', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_lifecycle/declare/拒绝·判据挂里程碑层', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_lifecycle/amend/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_lifecycle/amend/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/amend/拒绝·理由太短', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_lifecycle/complete/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_lifecycle/complete/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/complete/成功', key: 'state', why: '收尾后的状态名：render 已用「目标已标记完成」表达' },
+    { cell: 'goal_lifecycle/complete/拒绝·还有没判完的', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_lifecycle/status/成功', key: 'message', why: 'render 把 message 拆成分行口径（完成度 / 明细 / 下一步），不是逐字照抄' },
+    { cell: 'goal_lifecycle/status/成功', key: 'doneBasis', why: '计数口径的**说明**：render 的完成度行只给数字，口径说明在 message 里' },
+    { cell: 'goal_lifecycle/status/成功', key: 'percentBasis', why: '百分比口径说明：与 doneBasis 同理，只在 message 里' },
+    { cell: 'goal_lifecycle/status/成功·有豁免', key: 'message', why: 'render 把 message 拆成分行口径（完成度 / 明细 / 下一步），不是逐字照抄' },
+    { cell: 'goal_lifecycle/status/成功·有豁免', key: 'doneBasis', why: '计数口径的**说明**：render 的完成度行只给数字，口径说明在 message 里' },
+    { cell: 'goal_lifecycle/status/成功·有豁免', key: 'percentBasis', why: '百分比口径说明：与 doneBasis 同理，只在 message 里' },
+    { cell: 'goal_lifecycle/status/空会话', key: 'message', why: 'render 把 message 拆成分行口径（完成度 / 明细 / 下一步），不是逐字照抄' },
+    { cell: 'goal_lifecycle/status/读失败', key: 'ledgerHealth', why: '账本健康度枚举：render 用「账本读不出来」表达这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_milestone/add/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/add/成功', key: 'acceptanceIds', why: '验收条目 id 是模型**自己传进去的**（add 时就写明了 id）⇒ render 回条数与里程碑 id 就够' },
+    { cell: 'goal_milestone/add/拒绝·缺 title', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/add/拒绝·没批准', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/accept/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/accept/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_milestone/accept/成功', key: 'evidence', why: '证据原文：render 只给退出码与执行目录，原始输出在结构化字段里（模型可按字段读）' },
+    { cell: 'goal_milestone/accept/拒绝·判据没通过', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/waive/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/waive/拒绝·没批准', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/list/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_milestone/list/拒绝·没有契约', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_note/add/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_note/add/成功', key: 'noteStatus', why: 'note 状态：render 用「已记一条未完结事项」/「已销掉这一条」表达' },
+    { cell: 'goal_note/add/成功', key: 'noteText', why: 'note 正文：render 用「（编号）」表达，正文在 notes 列表里（模型要正文时去 list）' },
+    { cell: 'goal_note/add/拒绝·缺线索', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_note/settle/成功', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+    { cell: 'goal_note/settle/成功', key: 'noteStatus', why: 'note 状态：render 用「已记一条未完结事项」/「已销掉这一条」表达' },
+    { cell: 'goal_note/settle/成功', key: 'noteText', why: 'note 正文：render 用「（编号）」表达，正文在 notes 列表里（模型要正文时去 list）' },
+    { cell: 'goal_note/settle/拒绝·没有这条', key: 'goalId', why: '会话 id 是审计事实（目标永远跟会话走），不是模型要读的内容' },
+];
+/**
+ * ★ 旧守卫被矩阵里的哪一条取代（**只留一处真相**的对照表）。
+ *   —— 这张表就是「删掉旧守卫时逐条说明」的正式载体。
+ */
+const ABSORBED = Object.freeze([
+    {
+        old: 'test/tool-registry.test.mjs · 「★ t135：13 个动作的真实返回逐个过输出 schema 校验」',
+        now: '本文件「矩阵」那一节（13 个动作每个都有格子，逐格过 output.schema）',
+        why: '矩阵的格子表**包含**这 13 个动作（覆盖断言钉死），且每格还多验了 status/goalId/render ⇒ 旧守卫是矩阵的**子集**。',
+    },
+    {
+        old: 'test/tool-registry.test.mjs · 「★ t135 反证：声明退回旧枚举 ⇒ 必红」',
+        now: '本文件「F1 反证」那一节（把矩阵的格子变异成坏的 ⇒ 矩阵必须报出来）',
+        why: '反证的**对象**从「某一条声明」换成「矩阵自己」——矩阵红才算守得住。',
+    },
+    {
+        old: 'test/tool-registry.test.mjs · 「★★★ t140：可见参数表 ↔ 实际校验表 双向一致」',
+        now: '本文件「M2 可见参数表 ↔ 实际校验表」那一节',
+        why: '同一张 ACTION_KEY_TABLES、同一套双向比对，搬进矩阵文件 ⇒ 只有一处真相。',
+    },
+    {
+        old: 'test/tool-registry.test.mjs · 「★★ t140：四处具体的缺口被钉死」',
+        now: '本文件「M2」那一节的「必须存在」清单（acceptance / approvedBy / kind / debtStatus / sessionId）',
+        why: '它是双向一致的**子集**（缺任何一个键，双向一致那道就红）⇒ 不用单独立一条。',
+    },
+    {
+        old: 'test/tool-registry.test.mjs · 「★★ t140 反证：把 acceptance 从可见表拿掉 ⇒ 必红」',
+        now: '本文件「M2」那一节末尾的反证（同一套比对，两个方向的变异都要红）',
+        why: '变异逻辑与判据一字未改，位置搬进矩阵文件。',
+    },
+    {
+        old: 'test/tools.test.mjs · 「★★★ t191 R4：四个工具的输出 schema 都声明 goalId，输入参数里仍然不许出现」',
+        now: '本文件「M3 goalId」那一节（+ 每个格子对返回值的 goalId 断言）',
+        why: '矩阵除了查 schema 声明，还查**返回值里到底带没带** goalId ⇒ 比旧守卫多一层。',
+    },
+    {
+        old: 'test/goal-tool-name-guard.test.mjs（整份：短名守卫 + 伪入口两种形态 + 它们的反证）',
+        now: '本文件「M4 文本禁区」那一节（源码扫描搬进来 + **新增**运行时渲染扫描）',
+        why: '旧守卫只扫源码；矩阵**多扫一层**：每一格真调出来的 render 文本也要过同一套禁区 ⇒ 覆盖从「写的时候」扩到「跑出来的时候」。',
+    },
+    {
+        old: 'test/tools.test.mjs · 「★★★ t191 N2（扩·含反证）：全 src 的活文案里「验收条件」0 处」',
+        now: '本文件「M5 文本禁区」那一节（源码扫描搬进来 + **新增**运行时渲染扫描）',
+        why: '同上：旧守卫只扫源码字面量；矩阵多扫运行时渲染文本。',
+    },
+]);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 二、跑矩阵的环境
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * 造一套运行环境（内存账本 —— 不碰盘）。
+ *
+ * @param {'default'|'no-approval'|'broken-read'|'no-writer'} kind 环境档位。
+ */
+function makeEnv(kind) {
+    const ledger = createLedger(memoryLedgerPort());
+    if (kind === 'broken-read') {
+        // 账本主读抛错 ⇒ 走「读失败」那条真实返回路径。
+        const broken = Object.create(ledger);
+        Object.defineProperty(broken, 'read', { value: async () => { throw new Error('disk down'); } });
+        const defs = buildGoalToolDefinitions({
+            ledger: broken,
+            downgradeApproved: async () => true,
+            userSpokeAtLookup: () => Date.now(),
+            appendPendingSettle: () => true,
+        });
+        return { defs, byName: new Map(defs.map((one) => [one.name, one])) };
+    }
+    const defs = buildGoalToolDefinitions({
+        ledger,
+        // 宿主记录的批准通道（面板点了 / 闸问过之后用户本人发过话）。
+        downgradeApproved: async () => (kind !== 'no-approval'),
+        userSpokeAtLookup: () => (kind === 'no-approval' ? 0 : Date.now()),
+        // 结算写入器：'no-writer' 那一档**不注入** ⇒ 走「作废没有落账」那条路。
+        ...(kind === 'no-writer' ? {} : { appendPendingSettle: () => true }),
+    });
+    return { defs, byName: new Map(defs.map((one) => [one.name, one])) };
+}
+
+/** 跑一格：先 setup 再调，返回 { value, rendered, tool }。 */
+async function runCell(cell) {
+    const { byName } = makeEnv(cell.env);
+    const tool = byName.get(cell.tool);
+    assert.ok(tool, `★ 工具「${cell.tool}」必须在注册表里`);
+    const exec = { agent: { session: { id: `t195-${cell.id.replace(/[^\w一-龥]+/gu, '-')}` } }, callId: 'call-t195' };
+    let last = null;
+    for (const [name, args] of (cell.setup ?? [])) {
+        last = await byName.get(name).execute(args, exec);
+    }
+    // ★ 有些 id 是**运行时生成**的（note 的编号、挂起问题的调用 id）——
+    //   矩阵里用 `$noteId` / `$callId` 占位，setup 的返回值替上去（不许写死一个假 id）。
+    const subst = (value) => {
+        if (value === '$noteId') return String(last?.noteId ?? '');
+        if (value === '$callId') return String(last?.callId ?? '');
+        if (Array.isArray(value)) return value.map(subst);
+        if (value && typeof value === 'object') {
+            const out = {};
+            for (const [key, one] of Object.entries(value)) out[key] = subst(one);
+            return out;
+        }
+        return value;
+    };
+    const value = await tool.execute(subst(cell.args), exec);
+    const rendered = tool.output.render({}, value).map((one) => one.text).join('\n');
+    return { value, rendered, tool, exec };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 三、文本禁区（短名 / 旧工具名 / 旧词 / 占位符冒充真证据）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 检测 ①：调用形状 —— `短名(` 后面紧跟 `{` 或 `action`。 */
+const CALL_SHAPE = /(?<![\w-])(goal|milestone|note|ask)\s*\(\s*(?:\{|action\b)/g;
+/**
+ * 检测 ②：短名后面紧跟「工具 / 入口 / description」这类工具语境词。
+ *
+ * ★ 为什么**不含「参数」**：那一条会把**参数名**当成工具名 ——
+ *   「带 milestone = 只标那一个」「不用带 milestone 参数」说的都是**字段**，
+ *   不是工具 ⇒ 那是误报。
+ *   真正的「拿短名当工具用」（用/调 milestone 勾上）由检测 ③ 抓（那条更准）。
+ */
+const SHORT_NAME = /(?<![\w-])(goal|milestone|note|ask)(?![\w-])/g;
+const TOOL_CONTEXT = /(?:工具|入口|description)/;
+/** 检测 ③：中文动词 + 短名（「用 milestone 勾上」这种拿它当工具用的写法）。 */
+const VERB_SHORT_NAME = /(?:用|调|调用|走|改用|请用|换成)\s*[`'"]?(goal|milestone|note|ask)(?![\w-])/g;
+/** 检测 ④：注册名 + 点号 + 动作名（`goal_note.list` 这种伪入口）。 */
+const DOTTED_ACTION = /\b(?:goal_lifecycle|goal_milestone|goal_note|goal_ask)\.(?:add|accept|waive|list|settle|ask|void|declare|amend|complete|status)\b/g;
+/** 旧词：0.5.0 的模型是「里程碑 → 验收条目」，「验收条件」是老词。 */
+const OLD_WORD = '验收条件';
+
+/**
+ * 这个短名**不是工具名**吗？（两个合法形态）
+ *
+ * @param {string} text 整段文本。
+ * @param {number} index 命中位置。
+ * @param {number} len 命中长度。
+ * @returns {boolean} true = 不是工具名（键声明 / 动作值）。
+ */
+function isLegitimateShortName(text, index, len) {
+    // ① 键声明：`note: { type: 'string' … }` —— 那是**参数名**。
+    if (text[index + len] === ':') return true;
+    // ② 动作值：`action:"ask"` —— 那是**动作名**（goal_ask 的那个动作）。
+    if (/action\s*:\s*["'`]?$/u.test(text.slice(Math.max(0, index - 12), index))) return true;
+    return false;
+}
+
+/**
+ * 扫一段**模型可见文本**，返回命中（空数组 = 干净）。
+ *
+ * @param {string} text 模型看得见的文本（render 产物 / 工具说明 / 参数说明）。
+ * @param {string} where 位置说明（报错了要知道是哪一块）。
+ * @returns {{where: string, why: string, text: string}[]} 命中位置
+ */
+function findTextZoneHits(text, where) {
+    const hits = [];
+    for (const m of text.matchAll(CALL_SHAPE)) {
+        hits.push({ where, why: `调用形状「${m[0].trim()}」`, text: m[0].trim() });
+    }
+    for (const m of text.matchAll(SHORT_NAME)) {
+        if (isLegitimateShortName(text, m.index, m[0].length)) continue;
+        const after = text.slice(m.index + m[0].length).replace(/^[`'"“”\s]{0,3}/u, '');
+        if (TOOL_CONTEXT.test(after)) {
+            hits.push({ where, why: `短工具名「${m[0]}」后面跟着工具语境`, text: m[0] });
+        }
+    }
+    for (const m of text.matchAll(VERB_SHORT_NAME)) {
+        hits.push({ where, why: `中文动词 + 短名「${m[0].trim()}」`, text: m[0].trim() });
+    }
+    for (const m of text.matchAll(DOTTED_ACTION)) {
+        hits.push({ where, why: `注册名 + 点号 + 动作「${m[0]}」`, text: m[0] });
+    }
+    for (const m of text.matchAll(/\b(?:goal_claim|goal_contract|goal_item|goal_query|goal_todo|goal_ack|goal_debts|goal_owe|goal_settle|goal_settle_queue|goal_route|goal_amend|goal_accept|goal_round|goal_status|goal_history|goal_contract_claim|goal_declare|goal_state|goal_complete)\b/g)) {
+        hits.push({ where, why: `已下线的工具名「${m[0]}」`, text: m[0] });
+    }
+    if (text.includes(OLD_WORD)) {
+        hits.push({ where, why: `旧词「${OLD_WORD}」（0.5.0 的模型是「里程碑 → 验收条目」）`, text: OLD_WORD });
+    }
+    return hits;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 四、矩阵本体
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t195：行为契约矩阵（4 工具 × 13 动作 × 每条真实返回路径，逐格真调）', async () => {
+    const cells = [];
+    for (const cell of MATRIX) {
+        const { value, rendered, tool } = await runCell(cell);
+        const at = `矩阵格子 ${cell.id}`;
+        // ① 过输出 schema（含枚举）—— 宿主判废的错当场红。
+        const schema = tool.output?.schema;
+        assert.ok(schema, `★ ${cell.tool} 必须声明 output.schema（没声明＝宿主无从校验）`);
+        assertMatchesSchema(value, schema, at);
+        // 期望的 status / ok。
+        if (cell.expect.status !== null) {
+            assert.equal(value?.status ?? null, cell.expect.status,
+                `${at}：status 必须是 ${JSON.stringify(cell.expect.status)}（实际 ${JSON.stringify(value?.status ?? null)}）`);
+        }
+        if (cell.expect.ok !== null) {
+            assert.equal(value?.ok ?? null, cell.expect.ok,
+                `${at}：ok 必须是 ${JSON.stringify(cell.expect.ok)}（实际 ${JSON.stringify(value?.ok ?? null)}）`);
+        }
+        // ② goalId：这一格该带就得带（带在哪一行由白名单说明）。
+        const hasGoalId = Object.prototype.hasOwnProperty.call(value ?? {}, 'goalId');
+        assert.equal(hasGoalId, cell.expect.goalId,
+            `${at}：goalId ${cell.expect.goalId ? '必须' : '不该'}出现在返回值里（实际：${JSON.stringify(value?.goalId ?? null)}）`);
+        // ③ render 完备性：关键信息必须在渲染文本里看得见。
+        for (const [key, match] of (cell.expect.critical ?? [])) {
+            assert.ok(Object.prototype.hasOwnProperty.call(value ?? {}, key),
+                `${at}：返回里必须有 ${key}（矩阵要验的关键信息键）`);
+            assert.match(rendered, match,
+                `${at}：render 里必须看得见 ${key}（模型要读的就是这段文本）—— 实际渲染：\n${rendered}`);
+        }
+        // ④ 文本禁区：这一格的渲染文本不许出现短名 / 旧工具名 / 旧词。
+        const zoneHits = findTextZoneHits(rendered, `${cell.id} · render`);
+        assert.deepEqual(zoneHits, [],
+            `${at}：渲染文本里出现了模型可见面的**死路**（短工具名 / 旧工具名 / 旧词）：\n`
+            + zoneHits.map((one) => `  ${one.where} → ${one.why}：${one.text}`).join('\n'));
+        // 占位符不许冒充真证据：返回值里的 evidence 不能是占位符本身。
+        if (Object.prototype.hasOwnProperty.call(value ?? {}, 'evidence')) {
+            assert.ok(!EVIDENCE_SLOT_TOKENS.includes(String(value.evidence)),
+                `${at}：evidence 不许是占位符本身（那是模板，不是真证据）：${String(value.evidence)}`);
+        }
+        cells.push({ cell, value, rendered });
+    }
+    // 读数：这一轮矩阵跑了多少格、覆盖了几个动作。
+    const actions = new Set(cells.map((one) => `${one.cell.tool}/${one.cell.action}`));
+    console.log(`  ✔ t195 矩阵读数：${cells.length} 格 / ${actions.size} 个动作 / `
+        + `${new Set(cells.map((one) => one.cell.tool)).size} 个工具`);
+    assert.ok(cells.length >= MATRIX.length, '★ 矩阵格子必须都真跑过（不许跳过）');
+});
+
+test('★★★ t195：矩阵**必须覆盖 13 个动作**（漏一个动作 = 那个面没人量）', () => {
+    const covered = new Set(MATRIX.map((cell) => `${cell.tool}/${cell.action}`));
+    const expected = [];
+    for (const [tool, actions] of Object.entries(EXPECTED_SURFACE)) {
+        for (const action of actions) expected.push(`${tool}/${action}`);
+    }
+    assert.equal(expected.length, 13, '★ 对外就是 13 个动作');
+    assert.deepEqual(
+        expected.filter((one) => !covered.has(one)),
+        [],
+        '★ 13 个动作每个都必须在矩阵里有格子（漏掉的动作 = 没验到）',
+    );
+    // ★ 还要覆盖**每条真实返回路径**：成功 / 拒绝 / 读失败 / 空会话 / 无待答。
+    const paths = new Set(MATRIX.map((cell) => cell.path));
+    for (const needed of ['成功', '拒绝·未知字段', '读失败', '空会话', '空']) {
+        assert.ok([...paths].some((one) => one.includes(needed)),
+            `★ 矩阵必须覆盖「${needed}」那条返回路径（实际覆盖：${[...paths].join(' / ')}）`);
+    }
+    // ★ 格子 id 唯一（两格共用一个 id ⇒ 报错了分不清是哪格）。
+    const ids = MATRIX.map((cell) => cell.id);
+    assert.equal(new Set(ids).size, ids.length, '★ 格子 id 必须唯一');
+});
+
+test('★★★ t195：**渲染 vs 数据** —— 返回里有、render 里没有的关键信息，白名单外一律红', async () => {
+    // ★ 这两个键**由格子自己验**（expect.status / expect.ok + critical 断言）：
+    //   枚举字面量（'error' / 'listed' / 'ok'）在中文渲染里不必出现 ——
+    //   渲染用中文说这一档（critical 断言盯的就是那句中文）。
+    const SWEEP_SKIP_KEYS = new Set(['status', 'ok']);
+    const used = new Set();
+    const missing = [];
+    for (const cell of MATRIX) {
+        const { value, rendered } = await runCell(cell);
+        for (const [key, raw] of Object.entries(value ?? {})) {
+            if (SWEEP_SKIP_KEYS.has(key)) continue;
+            // 只看**字符串**与**纯字符串数组**（数字 / 对象 / 对象数组由格子的 critical 清单管）。
+            const isString = typeof raw === 'string' && raw.trim().length >= 4;
+            const isStringArray = Array.isArray(raw) && raw.length > 0 && raw.every((one) => typeof one === 'string');
+            if (!isString && !isStringArray) continue;
+            const sample = isString ? raw : raw.join('、');
+            if (rendered.includes(sample)) continue;
+            const hit = RENDER_WHITELIST.find((one) => one.cell === cell.id && one.key === key);
+            if (!hit) {
+                missing.push(`${cell.id} :: ${key} :: ${JSON.stringify(sample).slice(0, 60)}`);
+                continue;
+            }
+            assert.ok(typeof hit.why === 'string' && hit.why.trim().length >= 6,
+                `${cell.id}：白名单里的 ${key} 必须写清理由（≥6 字）`);
+            used.add(`${cell.id}::${key}`);
+        }
+    }
+    assert.deepEqual(missing, [],
+        '★ 返回里有、render 里没有的关键信息（白名单外一律红）：\n' + missing.join('\n'));
+    // ★ 白名单不许有**失效条目**（那条键已经渲染出来了 ⇒ 白名单该删）。
+    const stale = RENDER_WHITELIST
+        .filter((one) => !used.has(`${one.cell}::${one.key}`))
+        .map((one) => `${one.cell} :: ${one.key}`);
+    console.log(`  ★ 白名单**该留**的（${used.size} 条）：\n${[...used].sort().join('\n')}`);
+    assert.deepEqual(stale, [],
+        `★ 白名单里有**已失效**的条目（那一格现在渲染出来了 ⇒ 把这些白名单删掉）：\n${stale.join('\n')}`);
+});
+
+test('★★★ t195 F1 反证：矩阵**抓得住**「判据挂里程碑层 / 静默丢字段」⇒ 矩阵红', async () => {
+    // ① 真调一次：判据挂里程碑层 ⇒ 当场被拒（不许静默丢掉 judge / checks）。
+    const broken = MATRIX.find((one) => one.id === 'goal_lifecycle/declare/拒绝·判据挂里程碑层');
+    const { value } = await runCell(broken);
+    assert.equal(value?.ok, false, '★ 判据挂里程碑层必须被拒（静默丢字段是这一族缺陷）');
+    assert.match(String(value?.message ?? ''), /不认识的字段/u,
+        `★ 拒绝文案必须点名是哪个字段（实际：${String(value?.message ?? '').slice(0, 120)}）`);
+
+    // ② 把矩阵的期望**改坏**（把这一格当成成功路）⇒ 矩阵自己的判据必须报出来。
+    const mutated = MATRIX.map((one) => (one.id === broken.id ? { ...one, expect: { ...one.expect, status: 'ok' } } : one));
+    const cell = mutated.find((one) => one.id === broken.id);
+    const { value: v2, tool } = await runCell(cell);
+    assert.throws(
+        () => assert.equal(
+            v2?.status ?? null,
+            cell.expect.status,
+            `status 必须是 ${JSON.stringify(cell.expect.status)}（实际 ${JSON.stringify(v2?.status ?? null)}）`,
+        ),
+        /status 必须是/u,
+        '★★ 把矩阵的期望改坏（这一格其实被拒了，却写成成功）⇒ 矩阵必须红（否则矩阵就是摆设）',
+    );
+    assert.ok(tool, '★ 矩阵格子必须仍然指向真实工具（变异不许改掉工具本身）');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 五、M2 / M3：工具面契约（可见参数表 ↔ 实际校验表 / goalId 声明）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * 比对「模型看得见的参数表」与「实际校验表」—— 多一个、少一个都红。
+ *
+ * @param {string} name 工具名。
+ * @param {Set<string>} visible 可见参数表的键。
+ * @param {Record<string, string[]>} table 实际校验表（动作 → 这一路认哪些键）。
+ */
+function tableMismatches(name, visible, table) {
+    const accepted = new Set();
+    for (const keys of Object.values(table)) {
+        for (const key of keys) accepted.add(key);
+    }
+    const missing = [...accepted].filter((one) => !visible.has(one)).sort();
+    assert.deepEqual(missing, [],
+        `★ ${name}：模型照可见表根本不知道能传 ${missing.join('、')}（可见参数表与实际校验表不一致）`);
+    const unused = [...visible].filter((one) => one !== 'action' && !accepted.has(one)).sort();
+    assert.deepEqual(unused, [],
+        `★ ${name}：可见参数表里有这些键，但**没有任何动作认**：${unused.join('、')} ⇒ 模型传了会被当场拒`);
+    return { missing, unused };
+}
+
+test('★★★ t195 M2：可见参数表 ↔ 实际校验表（双向一致，多一个少一个都红）', () => {
+    const { byName } = makeEnv('default');
+    for (const [name, table] of Object.entries(ACTION_KEY_TABLES)) {
+        const tool = byName.get(name);
+        assert.ok(tool, `工具「${name}」必须在定义里`);
+        const visible = new Set(Object.keys(tool.parameters?.properties ?? {}));
+        const declared = tool.parameters?.properties?.action?.enum ?? [];
+        assert.deepEqual(
+            [...declared].sort(),
+            Object.keys(table).sort(),
+            `★ ${name} 的 action 枚举必须与校验表的动作逐字一致`,
+        );
+        tableMismatches(name, visible, table);
+    }
+    // ★ 那几个「必须看得见」的键（t140 钉死的那几个）—— 它们是双向一致的子集，
+    //   这里再点名一次，免得有人只删其中一条断言。
+    const visibleOf = (name) => new Set(Object.keys(byName.get(name).parameters?.properties ?? {}));
+    assert.ok(visibleOf('goal_milestone').has('acceptance'), '★ goal_milestone 的可见参数表必须有 acceptance');
+    assert.ok(visibleOf('goal_milestone').has('approvedBy'), '★ goal_milestone 的可见参数表必须有 approvedBy');
+    for (const key of ['kind', 'debtStatus', 'sessionId']) {
+        assert.ok(visibleOf('goal_note').has(key), `★ goal_note 的可见参数表必须有 ${key}（list 的欠账过滤）`);
+    }
+});
+
+test('★★★ t195 M2 反证：可见表少一个 / 多一个 ⇒ 双向一致那道必须红', () => {
+    // ★ 可见表从**实际校验表**推出来（否则「少一个」那条会先被别的缺口挡住）。
+    const accepted = [...new Set(Object.values(MILESTONE_ACTION_KEYS).flat())];
+    // ① 少一个（验收条目挂不上）：模型看不见 acceptance。
+    const missingOne = new Set(accepted.filter((one) => one !== 'acceptance'));
+    assert.throws(
+        () => tableMismatches('goal_milestone', missingOne, MILESTONE_ACTION_KEYS),
+        /模型照可见表根本不知道能传/u,
+        '★ 可见表少一个键 ⇒ 必须红（这道守卫抓得住「模型传不进去」）',
+    );
+    // ② 多一个（没人认）：模型照可见表传了会被当场拒。
+    const extraOne = new Set(accepted);
+    extraOne.add('notARealKey');
+    assert.throws(
+        () => tableMismatches('goal_milestone', extraOne, MILESTONE_ACTION_KEYS),
+        /没有任何动作认/u,
+        '★ 可见表多一个没人认的键 ⇒ 必须红',
+    );
+});
+
+test('★★★ t195 M3：四个工具的输出 schema **都声明 goalId**，输入参数里仍然不许出现', () => {
+    const { defs } = makeEnv('default');
+    const rows = defs.map((one) => `${one.name}: 输出=${'goalId' in (one.output?.schema?.properties ?? {}) ? '已声明' : '缺'}`
+        + ` / 输入=${'goalId' in (one.parameters?.properties ?? {}) ? '有(错)' : '无'}`);
+    console.log(`  ✔ t195 M3 读数：${rows.join(' | ')}`);
+    for (const one of defs) {
+        assert.ok('goalId' in (one.output?.schema?.properties ?? {}),
+            `★★ ${one.name} 的输出 schema 必须声明 goalId（它每次返回都带它）`);
+        assert.ok(!('goalId' in (one.parameters?.properties ?? {})),
+            `★★ ${one.name} 的输入参数里不许出现 goalId（模型不能指定目标）`);
+    }
+    // ★ 注册名对得上（那 4 个，一个不多一个不少）。
+    assert.deepEqual(defs.map((one) => one.name).sort(), [...LIVE_TOOL_NAMES].sort(),
+        '★ 注册表里就这 4 个工具');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 六、M4 / M5：模型可见文本的禁区（源码扫描 + 运行时渲染两路）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 源码扫描要看的文件（旧短名守卫那套 + 旧词守卫那套的并集）。 */
+const SOURCE_SCAN_TARGETS = Object.freeze([
+    'src/rules.js', 'src/index.js', 'src/tools.js', 'src/notes.js',
+]);
+
+/**
+ * 把源码里的**注释**抹掉（只留活代码）—— 注释里逐字引用旧文案当历史留痕是允许的。
+ *
+ * @param {string} src 源码。
+ * @returns {string} 抹掉注释后的源码（行数不变）。
+ */
+function codeWithoutComments(src) {
+    let out = '';
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+        const ch = src[i];
+        const next = src[i + 1];
+        if (ch === '/' && next === '/') {
+            while (i < n && src[i] !== '\n') { out += ' '; i += 1; }
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
+                out += src[i] === '\n' ? '\n' : ' ';
+                i += 1;
+            }
+            out += '  ';
+            i += 2;
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+            const quote = ch;
+            out += ch;
+            i += 1;
+            while (i < n) {
+                if (src[i] === '\\') { out += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
+                out += src[i];
+                if (src[i] === quote) { i += 1; break; }
+                i += 1;
+            }
+            continue;
+        }
+        out += ch;
+        i += 1;
+    }
+    return out;
+}
+
+/**
+ * 短名守卫的**豁免清单**（逐条：`contains` = 该行里逐字存在的稳定片段；`why` = 为什么它不是工具名）。
+ *
+ * ★ 从 test/goal-tool-name-guard.test.mjs 搬来（那一整份文件已删）——
+ *   口径一条没改，只是住进了矩阵这一个地方。
+ */
+const SHORT_NAME_EXEMPTIONS = Object.freeze([
+    { file: 'src/rules.js', contains: '于是**任何**带 goal 参数的第三方工具都被当成', why: '第三方插件的工具参数名 `goal`（别的插件注册的工具）' },
+    { file: 'src/rules.js', contains: '换个第三方插件注册一个带 goal 参数的工具', why: '第三方插件的参数名（本插件的工具面里没有 `goal` 这个注册名）' },
+    { file: 'src/rules.js', contains: '把任何带 goal 参数的第三方工具误判成改目标', why: '第三方插件的参数名' },
+    { file: 'src/rules.js', contains: '**第三方工具带 goal 参数照样被误拦**', why: '第三方插件的参数名' },
+    { file: 'src/rules.js', contains: '第三方工具带 goal 参数一律放行', why: '第三方插件的参数名' },
+    { file: 'src/rules.js', contains: "['objective', 'goal', 'goalText', 'text']", why: '从用户原话里抽取目标文本的候选键名清单（键名，不是工具名）' },
+    { file: 'src/rules.js', contains: "RECALL_CUE_KINDS = Object.freeze(['milestone', 'paths', 'keywords', 'at'])", why: 'note.cue 的四个线索字段名（召回口径的数据取值）' },
+    { file: 'src/rules.js', contains: "if (noteCueMatches(note, { milestone: event?.milestone })) return 'milestone';", why: '`milestone` 是线索种类的返回值（数据），不是工具名' },
+    { file: 'src/rules.js', contains: "if (String(entry.kind ?? '') !== 'note') continue;", why: '`note` 是账本条目的 kind 值（数据），不是工具名' },
+    { file: 'src/index.js', contains: '合并后的对外入口 `goal` 的**六个路由动作**（= 路由闸的出口）。', why: '历史叙述：0.4.x 合并期那段「六个路由动作」的记录' },
+    { file: 'src/index.js', contains: '合并后的对外入口 `goal` 的**六个路由动作**也是出口', why: '历史叙述：合并期的旧入口名（已下线）' },
+    { file: 'src/index.js', contains: '这里报的是**真机对外可见**的那一份（`goal` 合并了', why: '历史叙述：合并期「老名字仍在定义里但不对外暴露」的留痕' },
+    { file: 'src/index.js', contains: '`ask` + `goal`）—— 老名字仍在定义里，但不对外暴露。', why: '历史叙述：同上（老名字仍在定义里，但不对外暴露）' },
+    { file: 'src/index.js', contains: '这里原来写着 `goal_status` / `note` / `goal_history` 三个只读工具', why: '历史叙述：t154 记录「这里原来写着哪三个已下线工具」' },
+]);
+
+/**
+ * 旧词守卫的**豁免清单**（注释里的旧词：文件 + 处数 + 理由）。
+ * ★ 从 test/tools.test.mjs 搬来（那一整段已删）—— 口径一条没改。
+ */
+const OLD_WORD_COMMENT_EXEMPTIONS = Object.freeze([
+    { file: 'src/client.js', count: 8, why: '面板侧**旧形状**的历史叙述（勾选态归约 / 回执字段说明）—— 模型与用户可见的文案里已清零' },
+    { file: 'src/critic.js', count: 4, why: '验收员提示词的**历史说明**（以前那一行写了什么）—— 提示词正文已改成「验收条目」' },
+    { file: 'src/ledger.js', count: 3, why: '账本内部**字段形状**的说明（acceptance 这个键名照旧）—— 不是模型可见文案' },
+    { file: 'src/rules.js', count: 1, why: '**参数名** acceptance 的形状说明（键名照旧，不是措辞）' },
+    { file: 'src/state-route.js', count: 2, why: '面板**勾选动作**的内部说明（append-only 口径）—— 不是模型可见文案' },
+    { file: 'src/tools.js', count: 6, why: '工具内部**参数形状 / 历史变更**的说明（含一句「以前这里写…」的变更留痕）—— 不是模型可见文案' },
+]);
+
+/**
+ * 抽出一个文件里的**字符串字面量**（逐字符状态机，不用正则抽字面量 ——
+ * 正则靠引号配对，遇到「引号数为奇」的文件会配错 ⇒ 漏扫 ⇒ 假绿灯）。
+ *
+ * @param {string} text 源码。
+ * @returns {string[]} 字符串字面量（不含引号）。
+ */
+function stringLiteralsOf(text) {
+    const literals = [];
+    let state = 'code';
+    let buf = '';
+    let prev = '';
+    let i = 0;
+    while (i < text.length) {
+        const ch = text[i];
+        const next = text[i + 1];
+        if (state === 'code') {
+            if (ch === '/' && next === '/') { state = 'line'; i += 2; continue; }
+            if (ch === '/' && next === '*') { state = 'block'; i += 2; continue; }
+            if (ch === '/' && (prev === '' || '(,=:[!&|?{};+-*%~^<>'.includes(prev))) {
+                state = 'regex';
+                i += 1;
+                continue;
+            }
+            if (ch === "'") { state = 'single'; buf = ''; i += 1; continue; }
+            if (ch === '"') { state = 'double'; buf = ''; i += 1; continue; }
+            if (ch === '`') { state = 'template'; buf = ''; i += 1; continue; }
+            if (!/\s/u.test(ch)) prev = ch;
+            i += 1;
+            continue;
+        }
+        if (state === 'line') {
+            if (ch === '\n') state = 'code';
+            i += 1;
+            continue;
+        }
+        if (state === 'block') {
+            if (ch === '*' && next === '/') { state = 'code'; i += 2; continue; }
+            i += 1;
+            continue;
+        }
+        if (state === 'regex') {
+            if (ch === '\\') { i += 2; continue; }
+            if (ch === '[') { state = 'regexClass'; i += 1; continue; }
+            if (ch === '/') { state = 'code'; prev = '/'; i += 1; continue; }
+            i += 1;
+            continue;
+        }
+        if (state === 'regexClass') {
+            if (ch === '\\') { i += 2; continue; }
+            if (ch === ']') state = 'regex';
+            i += 1;
+            continue;
+        }
+        if (ch === '\\') { buf += text.slice(i, i + 2); i += 2; continue; }
+        if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+            literals.push(buf);
+            state = 'code';
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        buf += ch;
+        i += 1;
+    }
+    return literals;
+}
+
+/** 递归列出 src 下所有 .js（相对路径）。 */
+async function listSrcFiles() {
+    const srcDir = new URL('../src/', import.meta.url);
+    const out = [];
+    const walk = async (prefix) => {
+        const entries = await readdir(new URL(prefix === '' ? '' : `${prefix}/`, srcDir), { withFileTypes: true });
+        for (const entry of entries) {
+            const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+            if (entry.isDirectory()) await walk(rel);
+            else if (entry.name.endsWith('.js')) out.push(rel);
+        }
+    };
+    await walk('');
+    return out.sort();
+}
+
+test('★★★ t195 M4：源码里的短名 / 伪入口（注册名.动作 / 中文动词+短名）0 处', async () => {
+    const hits = [];
+    for (const rel of SOURCE_SCAN_TARGETS) {
+        const source = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+        const lines = source.split('\n');
+        const liveLines = codeWithoutComments(source).split('\n');
+        lines.forEach((line, i) => {
+            const reasons = [];
+            for (const m of liveLines[i].matchAll(VERB_SHORT_NAME)) reasons.push(`中文动词 + 短名「${m[0].trim()}」`);
+            for (const m of liveLines[i].matchAll(CALL_SHAPE)) reasons.push(`调用形状「${m[0].trim()}」`);
+            for (const m of liveLines[i].matchAll(SHORT_NAME)) {
+                if (isLegitimateShortName(liveLines[i], m.index, m[0].length)) continue;
+                const after = liveLines[i].slice(m.index + m[0].length).replace(/^[`'"“”\s]{0,3}/u, '');
+                if (TOOL_CONTEXT.test(after)) reasons.push(`短工具名「${m[0]}」后面跟着工具语境`);
+            }
+            for (const m of line.matchAll(DOTTED_ACTION)) reasons.push(`注册名 + 点号 + 动作「${m[0]}」`);
+            if (reasons.length === 0) return;
+            const exempted = SHORT_NAME_EXEMPTIONS.find((one) => one.file === rel && line.includes(one.contains));
+            if (exempted) return;
+            hits.push({ file: rel, line: i + 1, text: line.trim(), why: reasons.join(' + ') });
+        });
+    }
+    assert.deepEqual(hits, [],
+        '出现了**伪入口**：①「用/调 + 短名」把不存在的短名当工具用；②「注册名.动作」不是合法调用形状'
+        + '（正解是 goal_note(action:"list") 这种）—— 模型照抄就会调一个不存在的工具 / 一个会被拒的形状。\n'
+        + hits.map((one) => `  ${one.file}:${one.line} → ${one.why}\n    ${one.text}`).join('\n'));
+});
+
+test('★★★ t195 M4 反证：把这两种形态塞回真文件里，守卫必须报出来', () => {
+    const rel = 'src/rules.js';
+    const source = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    // ① 注册名.动作：把真文件里的一处 `goal_note(action:"list")` 改成 `goal_note.list` ⇒ 必红。
+    assert.ok(source.includes('goal_note(action:"list")'), '★ 前置：源文件里确实有这一处');
+    const mutated = source.replace('goal_note(action:"list")', 'goal_note.list');
+    assert.notEqual(mutated, source, '★ 前置：变异真的发生了');
+    const dottedHits = findTextZoneHits(mutated, `${rel} · 变异`);
+    assert.ok(dottedHits.some((one) => one.why.includes('注册名 + 点号 + 动作')),
+        '★★ 把 goal_note(action:"list") 改成 goal_note.list 之后守卫必须报出来');
+    // ② 中文动词 + 短名：在真文件里塞一句「用 milestone 勾上」⇒ 必红。
+    const withVerb = source.replace('MILESTONE_PLAN_SYNC_REQUIREMENT', '用 milestone 勾上对应的那一条');
+    assert.notEqual(withVerb, source, '★ 前置：变异真的发生了');
+    assert.ok(findTextZoneHits(withVerb, `${rel} · 变异`).some((one) => one.why.includes('中文动词 + 短名')),
+        '★★ 中文动词 + 短名（用 milestone 勾上）必须被抓住');
+    // ③ 反向：注册名的**正确**写法不许被误判。
+    assert.deepEqual(findTextZoneHits('goal_note(action:"list") 的用法是对的', '反证'), [],
+        '★ 合法写法不许被误判（守得准才有用）');
+});
+
+test('★★★ t195 M5：全 src 的活文案里旧词「验收条件」0 处（含反证 + 注释豁免逐条登记）', async () => {
+    const names = await listSrcFiles();
+    const scannedCount = names.length;
+    assert.ok(scannedCount >= 30, `★ src 下至少扫 30 个 .js（实际扫了 ${scannedCount} 个）—— 扫太少等于没扫`);
+    assert.ok(names.includes('tools.js'), '★ 守卫必须扫到 src/tools.js（模型可见工具说明就住在那儿）');
+    assert.ok(names.includes('client.js'), '★ 守卫必须扫到 src/client.js（面板文案）');
+    assert.ok(names.includes('upstream/policy-text.js'),
+        `★ 扫描范围必须**递归**（src/upstream 也要在里头；本次共扫 ${scannedCount} 个文件）`);
+    const literalBodies = {};
+    for (const name of names) {
+        const source = await readFile(new URL(name, new URL('../src/', import.meta.url)), 'utf8');
+        // 注入旧词的一份副本（**放在最后一行**：不改动原文的任何配对 ⇒ 扫描口径不变）。
+        const injected = `${source}\nconst __t195_probe = '${OLD_WORD}';\n`;
+        for (const [label, text] of [['原文件', source], ['注入旧词的副本', injected]]) {
+            const literals = stringLiteralsOf(text);
+            const hits = literals.filter((body) => body.includes(OLD_WORD));
+            if (label === '原文件') {
+                literalBodies['src/' + name] = literals;
+                assert.deepEqual(hits.slice(0, 5), [],
+                    `★★ src/${name} 的模型可见文案里不许再出现旧词「${OLD_WORD}」（0.5.0 的模型是「里程碑 → 验收条目」）：\n${hits.join('\n')}`);
+            } else {
+                // 反证：**守卫必须真能抓到旧词**（否则它只是摆设）。
+                assert.ok(hits.length > 0,
+                    `★ 守卫必须能抓到旧词「${OLD_WORD}」（反证：注入旧词后同一套扫描必须报出命中；文件 ${name}）`);
+            }
+        }
+    }
+    // 新词要真的在**活文案**里（不许只是把旧词删了）。
+    const critic = await readFile(new URL('../src/critic.js', import.meta.url), 'utf8');
+    assert.match(critic, /某一条验收条目已经完成/u, '★ 验收员提示词要写「验收条目」（不是「验收条件」）');
+    // 注释里的旧词豁免（逐文件登记 + 逐条写理由 + 计数钉住）。
+    const commentCounts = {};
+    for (const name of names) {
+        const source = await readFile(new URL(name, new URL('../src/', import.meta.url)), 'utf8');
+        const total = source.split(OLD_WORD).length - 1;
+        let inside = 0;
+        for (const body of (literalBodies['src/' + name] ?? [])) inside += body.split(OLD_WORD).length - 1;
+        commentCounts['src/' + name] = total - inside;
+    }
+    const registered = Object.fromEntries(OLD_WORD_COMMENT_EXEMPTIONS.map((one) => [one.file, one.count]));
+    console.log(`  ✔ t195 M5 守卫读数：扫描 ${names.length} 个 src/*.js；活文案里「${OLD_WORD}」0 处；`
+        + `注释豁免登记 ${OLD_WORD_COMMENT_EXEMPTIONS.length} 行（逐条带理由）；`
+        + `注入旧词后 ${names.length} 个文件全部报出命中`);
+    assert.deepEqual(
+        Object.fromEntries(Object.entries(commentCounts).filter(([, count]) => count > 0)),
+        registered,
+        `★★ 注释里的旧词豁免**逐条登记**（文件 + 处数）：多一处/少一处都要当场红 —— 要么改文案，要么补一行理由`,
+    );
+});
+
+test('★★★ t195 M5/M4：四个工具的**说明文字**（工具说明 + 参数说明）也过同一套禁区', () => {
+    const { defs } = makeEnv('default');
+    const hits = [];
+    for (const tool of defs) {
+        hits.push(...findTextZoneHits(String(tool.description ?? ''), `${tool.name} · description`));
+        const params = tool.parameters?.properties ?? {};
+        for (const [key, spec] of Object.entries(params)) {
+            hits.push(...findTextZoneHits(String(spec?.description ?? ''), `${tool.name} · 参数 ${key}`));
+        }
+    }
+    assert.deepEqual(hits, [],
+        '工具说明 / 参数说明里出现了模型可见面的**死路**（短工具名 / 旧工具名 / 旧词）：\n'
+        + hits.map((one) => `  ${one.where} → ${one.why}：${one.text}`).join('\n'));
+});
+
+test('★★★ t195：旧守卫被矩阵取代的对照表**不许空**（写清楚谁取代了谁）', () => {
+    assert.ok(ABSORBED.length >= 8, `★ 取代对照表不许太空（实际 ${ABSORBED.length} 条）`);
+    for (const one of ABSORBED) {
+        assert.ok(String(one.old ?? '').length > 10, '★ 每条都要写清被删掉的是哪条旧守卫');
+        assert.ok(String(one.now ?? '').length > 10, '★ 每条都要写清矩阵里的哪一条取代它');
+        assert.ok(String(one.why ?? '').trim().length >= 10, '★ 每条都要写清为什么不是重复面');
+    }
+});

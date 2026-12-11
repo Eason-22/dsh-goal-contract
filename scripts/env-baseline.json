@@ -1,0 +1,13 @@
+{
+  "note": "验证环境的期望基准：这里写的就是「本轮结论建立在哪个环境上」。改它 = 换环境 = 过去的结论要重验（改的时候在验证报告里写明为什么换）。",
+  "extraction": {
+    "provider": "siliconflow",
+    "model": "Qwen/Qwen3-8B",
+    "reasoningEffort": "low"
+  },
+  "review": {
+    "provider": "opencode-go",
+    "model": "deepseek-v4.1-flash",
+    "reasoningEffort": "low"
+  }
+}

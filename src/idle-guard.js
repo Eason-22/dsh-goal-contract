@@ -202,6 +202,7 @@ export function parseIdleJudgeOutput(text) {
         if (typeof parsed.idle !== 'boolean') return null;
         return { idle: parsed.idle, why: String(parsed.why ?? '').slice(0, 200) };
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
 }
@@ -732,6 +733,7 @@ export function parseIdleSameCoreOutput(text) {
                 if (typeof parsed.idle === 'boolean') return parsed.idle;
             }
         } catch {
+     // degrade: 不是 JSON 就走下面的逐字匹配
             // 不是 JSON 就走下面的逐字匹配
         }
     }
@@ -797,7 +799,7 @@ export function idleWritePaths(round) {
         const callId = String(call?.callId ?? '');
         if (IDLE_WRITE_TOOL_NAMES.has(name)) {
             let args = {};
-            try { args = JSON.parse(String(call?.args ?? '')); } catch { args = {}; }
+            try { args = JSON.parse(String(call?.args ?? '')); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  args = {}; }
             const p = args.file_path || args.path || args.filePath || '';
             if (p) out.push({ tool: name, path: String(p), callId });
         } else if (name === 'ops_bash' || name === 'bash') {
@@ -1026,7 +1028,7 @@ export function extractIdleRounds(events = []) {
 function diagPath() {
     const home = process.env.DSH_HOME || join(homedir(), '.dsh');
     const dir = join(home, 'storages', 'dsh-goal-contract');
-    try { mkdirSync(dir, { recursive: true }); } catch { /* 建不了就算了 */ }
+    try { mkdirSync(dir, { recursive: true }); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
     return join(dir, 'idle-window-diag.jsonl');
 }
 
@@ -1114,6 +1116,7 @@ async function appendDiagnosticLine(file, text, { logger = null, loadModule = nu
         // ★ 加载回来了 ⇒ 允许下一次失败再 warn 一次（一直只报第一次就成哑巴了）。
         boundedLogModuleWarned = false;
     } catch (error) {
+     // degrade: ★★ 加载失败：**先把缓存置回 null**（下次调用要能重试，不是永久半死）。
         // ★★ 加载失败：**先把缓存置回 null**（下次调用要能重试，不是永久半死）。
         boundedLogModulePromise = null;
         // ★★ 只 warn **第一次**：不能一声不吭，但也不能每回合刷屏。
@@ -1126,6 +1129,7 @@ async function appendDiagnosticLine(file, text, { logger = null, loadModule = nu
                     + String(error?.message ?? error),
                 );
             } catch {
+     // degrade: logger 自己坏了 ⇒ 什么都不做（fail-open 的最后一道）。
                 // logger 自己坏了 ⇒ 什么都不做（fail-open 的最后一道）。
             }
         }
@@ -1137,6 +1141,7 @@ async function appendDiagnosticLine(file, text, { logger = null, loadModule = nu
         await mod.flushBoundedAppends();
         return true;
     } catch {
+     // degrade: 写不进去就静默跳过 —— 诊断失败绝不能影响判定。
         // 写不进去就静默跳过 —— 诊断失败绝不能影响判定。
         return false;
     }
@@ -1192,7 +1197,7 @@ export async function readIdleWindowRounds(sessionId, options = {}) {
                 lastTurnIsGoal: diagExtracted.lastTurnIsGoal,
                 turnTail: (diagExtracted.turns || []).slice(-5),
             }), { logger: diagLogger, loadModule: options.logModuleLoader });
-        } catch { /* 诊断失败绝不能影响判定 */ }
+        } catch {/* degrade: 诊断失败绝不能影响判定 */ }
         if (fetched?.ok !== true) {
             return {
                 ok: false,
@@ -1673,6 +1678,7 @@ function readIdleConfigFile(stateDir = '') {
             enabled: parsed?.enabled !== false,
         };
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return { rhythm: IDLE_DEFAULT_RHYTHM_ID, enabled: IDLE_ENABLED_DEFAULT };
     }
 }
@@ -1716,6 +1722,7 @@ function writeIdleConfigFile(next, { stateDir = '', logger = console } = {}) {
         writeFileSync(tmp, `${JSON.stringify({ rhythm, enabled }, null, 2)}\n`, 'utf8');
         renameSync(tmp, file);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.('[dsh-goal-contract] 空转哨兵配置写盘失败（按没改处理）: ' + String(error?.message ?? error));
         return null;
     }

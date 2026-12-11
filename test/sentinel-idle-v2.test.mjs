@@ -522,7 +522,12 @@ test('verdict 结构完整（verdict/layer/evidence/reason/burnRate/windows/conf
 test('同输入两次结果完全一致（纯函数、可复现）', () => {
     const rounds = burnRounds([false, false, true, false, false, true, false, false]);
     const input = { now: NOW, rounds };
-    assert.deepEqual(idleV2.detectIdleV2(input), idleV2.detectIdleV2(input));
+    // ★★★ t198：原来写成 `assert.deepEqual(detectIdleV2(input), detectIdleV2(input))` ——
+    //   那是**自指断言**（两侧同一个表达式 ⇒ 恒过）。
+    //   现在两次**分别**调用、断言两个结果相等 ⇒ 真的在验「同输入同输出」。
+    const verdictOnce = idleV2.detectIdleV2(input);
+    const verdictTwice = idleV2.detectIdleV2(input);
+    assert.deepEqual(verdictOnce, verdictTwice);
     const verdict = idleV2.detectIdleV2(input);
     const a = idleV2.decideIdleV2Action({ verdict, policy: idleV2.createIdleV2PolicyState() });
     const b = idleV2.decideIdleV2Action({ verdict, policy: idleV2.createIdleV2PolicyState() });

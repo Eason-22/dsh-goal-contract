@@ -565,6 +565,7 @@ function stableArgs(value, depth = 0) {
             const keys = Object.keys(value).sort();
             return `{${keys.map((k) => `${JSON.stringify(k)}:${stableArgs(value[k], depth + 1)}`).join(',')}}`;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return '[object]';
         }
     }

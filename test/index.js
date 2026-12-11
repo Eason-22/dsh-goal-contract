@@ -191,11 +191,23 @@ import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
 import './auto-check.test.mjs';
 import './no-legacy-tool-names.test.mjs';
-// ★★★ t181：模型可见文案里的**短工具名**（goal / milestone / note / ask）不许再出现
-//   —— 那是 0.5.0 **不存在**的工具名，模型照抄就会调一个不存在的工具。
-//   配套两份：① 短名守卫 + 豁免清单；② 「教给模型的示例真能跑通」（真调一遍工具）。
-import './goal-tool-name-guard.test.mjs';
+
+
+
 import './goal-tool-name-example-runs.test.mjs';
+// ★★★ t194（机制一 / 机制二 / 机制三）：**模型可见文案单源 + 示例可照抄可跑通 +
+//   写侧未知字段一律拒**（第十二轮审查 F1/F2/F3 做成机制的用例，不单独打补丁）。
+import './model-text-mechanism.test.mjs';
+// ★★★ t195 机制二：**行为契约矩阵**（4 工具 × 13 动作 × 每条真实返回路径，逐格真调）。
+//   它并入了五把旧尺（13 动作输出校验 / 可见参数表 / goalId 声明 / 短名 / 旧词），
+//   旧的那几把已删 —— 行为契约只留这一处真相。
+import './behavior-contract-matrix.test.mjs';
+// ★★★ t196 机制三：**错误路径必须表态**（每个 catch 都要 fail-closed 或标 degrade）。
+import './error-path-policy.test.mjs';
+// ★★★ t196 机制三：**守卫注册表 + 变异自证**（每条守卫必须能被改坏触发，报告真实数量）。
+import './guard-registry.test.mjs';
+// ★★★ t198 机制五（P0）：**零引用 / 幽灵分支 / 异步写读一致 / 测试质量**四条机制。
+import './mechanism-guards.test.mjs';
 import './capture-dedupe-restart.test.mjs';
 import './auto-turn-ack.test.mjs';
 import './acceptance-recalc.test.mjs';

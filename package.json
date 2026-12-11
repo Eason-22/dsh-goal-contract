@@ -54,7 +54,13 @@
   },
   "scripts": {
     "build:client": "node src/client.js",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "check:scope": "node scripts/close-out.mjs scope",
+    "check:lock": "node scripts/close-out.mjs check",
+    "check:baseline": "node scripts/close-out.mjs baseline",
+    "close-out:drill": "node scripts/close-out-drill.mjs",
+    "check:env": "node scripts/env-parity-check.mjs",
+    "env:drill": "node scripts/env-parity-drill.mjs"
   },
   "repository": {
     "type": "git",

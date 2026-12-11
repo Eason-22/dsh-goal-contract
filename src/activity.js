@@ -326,6 +326,7 @@ export function toolArgsOf(execution) {
         try {
             args = JSON.parse(args);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             args = {};
         }
     }
@@ -359,6 +360,7 @@ export function resultTextOf(result) {
         try {
             visible = JSON.stringify(content);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             visible = '';
         }
     }
@@ -367,6 +369,7 @@ export function resultTextOf(result) {
         try {
             valueText = typeof result.value === 'string' ? result.value : JSON.stringify(result.value);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             valueText = '';
         }
     }
@@ -1141,6 +1144,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 }
                 return { sessionId, turnId: turn.turnId, userMessages: turn.userMessages.length, newMessage };
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1161,6 +1165,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 applyToolStart(turn, { tool, args: toolArgsOf(execution), at: clock() });
                 return true;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
                 return false;
             }
         },
@@ -1188,6 +1193,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 });
                 return true;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
                 return false;
             }
         },
@@ -1212,6 +1218,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 applyAssistantText(turn, { text, at: clock() });
                 return true;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
                 return false;
             }
         },
@@ -1238,6 +1245,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 turn.endedAt = clock();
                 return { sessionId, turnId, turn };
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1261,6 +1269,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 bucket.quotes = [];
                 return quotes;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
                 return [];
             }
         },
@@ -1289,6 +1298,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 }
                 return turn;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1308,6 +1318,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 applyAssistantText(turn, { text, at: at || clock() });
                 return turn;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1327,6 +1338,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 applyToolResult(turn, { tool, args, isError, result, at: at || clock() });
                 return turn;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1345,6 +1357,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 if (id === '') return null;
                 return bucket.turns.get(id) ?? null;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1365,6 +1378,7 @@ export function createActivityCollector({ maxTurns = ACTIVITY_DEFAULT_MAX_TURNS,
                 }
                 return out;
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
                 return [];
             }
         },

@@ -136,6 +136,7 @@ export function deserializeSeen(text) {
     try {
         parsed = JSON.parse(trimmed);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return new Map();
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map();

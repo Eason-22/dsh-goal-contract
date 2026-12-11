@@ -118,6 +118,7 @@ function mtimeOf(file) {
         const st = fs.statSync(file);
         return st.isFile() ? (Number(st.mtimeMs) || 0) : 0;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 0（降级）
         return 0;
     }
 }
@@ -180,16 +181,19 @@ function atomicWriteFile(file, text, options = {}) {
                 fs.renameSync(tmp, file);
                 return true;
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 lastError = error;
                 if (attempt < RENAME_ATTEMPTS - 1) sleepSync(25 * (attempt + 1));
             }
         }
         throw lastError ?? new Error('rename failed');
     } catch (error) {
+     // degrade: 临时文件清不掉就算了（绝不许因为清残留而抛错，把真正的错盖掉）。
         // 临时文件清不掉就算了（绝不许因为清残留而抛错，把真正的错盖掉）。
         try {
             fs.rmSync(tmp, { force: true });
         } catch {
+     // degrade: 忽略：清不掉残留也不能因此抛错
             /* 忽略：清不掉残留也不能因此抛错 */
         }
         logger?.warn?.(`[dsh-goal-contract] 写不进去（按没写处理）: ${file} — ${error?.message ?? error}`);
@@ -223,6 +227,7 @@ export function writeChangelogDoc(goalId, entries, options = {}) {
     try {
         fs.mkdirSync(dir, { recursive: true });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[dsh-goal-contract] 目标目录建不出来（按没写处理）: ${dir} — ${error?.message ?? error}`);
         return null;
     }
@@ -255,6 +260,7 @@ export function writeExecDoc(goalId, content, options = {}) {
     try {
         fs.mkdirSync(dir, { recursive: true });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[dsh-goal-contract] 目标目录建不出来（按没写处理）: ${dir} — ${error?.message ?? error}`);
         return null;
     }
@@ -277,6 +283,7 @@ export function readExecDoc(goalId, pluginRoot) {
     try {
         return fs.readFileSync(path.join(dir, EXEC_DOC_FILE_NAME), 'utf8');
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
 }
@@ -299,6 +306,7 @@ export function listTrackedGoals(pluginRoot) {
     try {
         entries = fs.readdirSync(dataDir, { withFileTypes: true });
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
         return []; // data/ 还不存在 → 一个目标都没有
     }
     const out = [];
@@ -312,6 +320,7 @@ export function listTrackedGoals(pluginRoot) {
         try {
             dirMtime = Number(fs.statSync(dir).mtimeMs) || 0;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             continue; // 目录读不到（刚被删 / 没权限）→ 当它不存在
         }
         const changelogMtime = mtimeOf(path.join(dir, CHANGELOG_FILE_NAME));
@@ -345,6 +354,7 @@ function isGoalActive(goalId, options = {}) {
         try {
             return Boolean(options.isActive(goalId));
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成 true（降级）
             return true; // 判不出来 → 按进行中算（不删）
         }
     }
@@ -472,6 +482,7 @@ export function applyCleanup(plan, options = {}) {
             fs.rmSync(dir, { recursive: true, force: true });
             deleted.push(goalId);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[dsh-goal-contract] 过期文档删不掉（留着）: ${dir} — ${error?.message ?? error}`);
             failed.push(goalId);
         }

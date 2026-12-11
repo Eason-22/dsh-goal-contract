@@ -474,6 +474,7 @@ export function checkHandlingEvidence(kind, input = {}) {
     try {
         return check(prepareEvidenceInput(input)) !== '';
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false; // ★ 判据自己坏了 → 当作不成立（宁可多提醒，不漏提醒）
     }
 }
@@ -682,6 +683,7 @@ async function appendBoundedMessageLine(file, text, { logger = null, loadModule 
         await mod.flushBoundedAppends();
         return true;
     } catch (error) {
+     // degrade: ★★ 加载失败：**缓存置回 null**（下次调用重新 import ⇒ 能重试）+ warn 一句。
         // ★★ 加载失败：**缓存置回 null**（下次调用重新 import ⇒ 能重试）+ warn 一句。
         boundedLogModulePromise = null;
         if (!boundedLogModuleWarned) {
@@ -692,6 +694,7 @@ async function appendBoundedMessageLine(file, text, { logger = null, loadModule 
                     + String(error?.message ?? error),
                 );
             } catch {
+     // degrade: logger 自己坏了也不能让回合崩掉。
                 // logger 自己坏了也不能让回合崩掉。
             }
         }
@@ -723,6 +726,7 @@ function trimCachedRecords(map) {
             map.delete(oldest.value);
         }
     } catch {
+     // degrade: 淘汰失败不影响判定。
         // 淘汰失败不影响判定。
     }
 }
@@ -780,6 +784,7 @@ export function createMessageStateStore({
         try {
             logger?.warn?.(`[sentinel] ${text}`);
         } catch {
+     // degrade: logger 自己坏了也不能让回合崩掉
             // logger 自己坏了也不能让回合崩掉
         }
     };
@@ -805,6 +810,7 @@ export function createMessageStateStore({
                     try {
                         parsed = JSON.parse(trimmed);
                     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         continue; // ★ 坏行跳过：追加写的末行可能不完整
                     }
                     if (parsed === null || typeof parsed !== 'object') continue;
@@ -815,6 +821,7 @@ export function createMessageStateStore({
                 // ★ t93 F2：从盘上读回来的也要封顶（读进来的那些同样不能无限堆积）。
                 trimCachedRecords(map);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 if (error?.code !== 'ENOENT') {
                     warn(`消息状态读不出来（按空处理）: ${error?.message ?? error}`);
                 }
@@ -858,6 +865,7 @@ export function createMessageStateStore({
             );
             return true;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             warn(`消息状态写不进去（按内存态处理）: ${error?.message ?? error}`);
             return false;
         }
@@ -879,6 +887,7 @@ export function createMessageStateStore({
                 if (previous === undefined || at > previous) seen.set(fingerprint, at);
             }
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             if (error?.code !== 'ENOENT') {
                 warn(`去重表读不出来（按内存态处理）: ${error?.message ?? error}`);
             }
@@ -901,6 +910,7 @@ export function createMessageStateStore({
         try {
             fs.mkdirSync(paths.root, { recursive: true });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             warn(`状态目录建不出来（去重表只留内存）: ${error?.message ?? error}`);
             seen = next;
             return false;
@@ -912,9 +922,11 @@ export function createMessageStateStore({
             seen = next;
             return true;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             try {
                 fs.unlinkSync(temporary);
             } catch {
+     // degrade: 临时文件删不掉不算事
                 // 临时文件删不掉不算事
             }
             // 退回直写（Windows 上 rename 到已存在的文件偶尔会失败）。
@@ -923,6 +935,7 @@ export function createMessageStateStore({
                 seen = next;
                 return true;
             } catch (directError) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
                 warn(`去重表写不进去（按内存态处理）: ${directError?.message ?? directError}`);
                 return false;
             }
@@ -1000,6 +1013,7 @@ export function createMessageStateStore({
             append(record);
             return record;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn(`登记用户消息失败（不影响判定）: ${error?.message ?? error}`);
             return null;
         }
@@ -1041,6 +1055,7 @@ export function createMessageStateStore({
             append(next);
             return next;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn(`更新消息状态失败（不影响判定）: ${error?.message ?? error}`);
             return null;
         }
@@ -1069,6 +1084,7 @@ export function createMessageStateStore({
             append(next);
             return next;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn(`标记已提醒失败（不影响判定）: ${error?.message ?? error}`);
             return null;
         }
@@ -1085,6 +1101,7 @@ export function createMessageStateStore({
             const map = loadRecords(String(sessionId ?? ''));
             return [...map.values()];
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
             return [];
         }
     };
@@ -1101,6 +1118,7 @@ export function createMessageStateStore({
             const map = loadRecords(String(sessionId ?? ''));
             return map.get(String(recordId ?? '')) ?? null;
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null;
         }
     };
@@ -1123,6 +1141,7 @@ export function createMessageStateStore({
             try {
                 await pendingAppend;
             } catch {
+     // degrade: 写失败静默（消息状态不许连累判定）。
                 // 写失败静默（消息状态不许连累判定）。
             }
         },
@@ -1369,6 +1388,7 @@ export function createMessageStateStore({
                     escalated,
                 };
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn(`结算回合失败（按不提醒处理）: ${error?.message ?? error}`);
                 return { handled: [], noAction: [], continued: [], reminder: null, escalated: [] };
             }

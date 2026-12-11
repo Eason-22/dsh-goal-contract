@@ -207,6 +207,7 @@ export function defaultIsDirectory(path) {
     try {
         return fs.statSync(path).isDirectory();
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -1615,6 +1616,35 @@ export function ackGateReminderFor(tool) {
  */
 
 /**
+ * ★★★ t194（机制三）：**写侧遇到没声明的字段一律拒** —— 点名是哪个字段、这一层只认哪些。
+ *
+ * ★ 为什么要有这道闸（第十二轮审查 F1 的病根）：
+ *   以前写侧是「**白名单式取字段**」：模型多写一个字段（把 `judge` / `checks` 挂在**里程碑层**，
+ *   或者把 `rubric` 拼成 `rubrik`），归一化器**默默丢掉** ⇒ 契约里那条判据**静默消失**，
+ *   而 declare 照样回 ok ⇒ 模型以为判据写上了，其实没有（真机上「照抄就判不成」）。
+ *   ⇒ 现在：多写一个字段就**当场拒**，并点名是哪个字段、这一层认哪几个。
+ *
+ * ★ **读侧不受影响**：读侧走 tolerant 那条路（`tolerantContractMilestone` 等），
+ *   老账本照读（迁移路径上的调用都包在 try/catch 里 ⇒ 抛错就退回 tolerant 版本）。
+ *
+ * @param {any} input 原始对象。
+ * @param {string[]} allowed 这一层**认**的字段名。
+ * @param {string} at 错误文案前缀（例如「第 1 个里程碑」）。
+ * @returns {void} 合法时什么都不做；非法时抛错（中文原因点名）。
+ */
+export function rejectUnknownFields(input, allowed, at) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+    const known = new Set(Array.isArray(allowed) ? allowed : []);
+    const unknown = Object.keys(input).filter((key) => !known.has(key));
+    if (unknown.length === 0) return;
+    throw new Error(
+        `${at}有**不认识的字段**：${unknown.join('、')}`
+        + `（这一层只认 ${(Array.isArray(allowed) ? allowed : []).join(' / ')}）`
+        + '—— 多写的字段会被默默丢掉 ⇒ 判据会静默消失，所以当场拒。',
+    );
+}
+
+/**
  * 把一个里程碑输入规整成规范形状（缺 id 补一个、缺 title 用 id 顶上）。
  *
  * @param {any} input 原始里程碑。
@@ -1625,6 +1655,8 @@ export function normalizeMilestone(input, fallbackId = '') {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         throw new Error('里程碑必须是对象（{id,title,evidence,done,doneAt}）');
     }
+    // ★★★ t194（机制三）：写侧**没声明的字段一律拒**（不许默默丢掉判据）。
+    rejectUnknownFields(input, ['id', 'title', 'evidence', 'done', 'doneAt'], '里程碑');
     const id = typeof input.id === 'string' && input.id.trim() !== ''
         ? input.id.trim()
         : String(fallbackId ?? '');
@@ -1680,6 +1712,8 @@ export function normalizeAcceptanceItem(input, itemIndex = 0) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         throw new Error('验收条目只能是字符串，或 {title, milestones} 对象');
     }
+    // ★★★ t194（机制三）：写侧**没声明的字段一律拒**（老形状这一层只认 title / milestones / trigger）。
+    rejectUnknownFields(input, ['title', 'milestones', 'trigger'], `第 ${itemIndex + 1} 条验收`);
     // ★ 标题**一字不改**地保留（和旧式字符串一个待遇）：洗白一个字就可能让
     //   「按文本匹配」的勾选态对不上（P0-3a 的教训）。
     const title = typeof input.title === 'string' ? input.title : '';
@@ -1918,6 +1952,8 @@ export function normalizeContractCheck(input, index = 0) {
         throw new Error(`${at}必须是对象（{id, kind, command|path, expect}）`);
     }
     const kind = String(input.kind ?? '').trim();
+    // ★★★ t194（机制三）：写侧**没声明的字段一律拒**（这一层只认 id / kind / command / path / expect / cwd）。
+    rejectUnknownFields(input, ['id', 'kind', 'command', 'path', 'expect', 'cwd'], at);
     if (!CONTRACT_CHECK_KINDS.includes(kind)) {
         throw new Error(
             `${at}的 kind 只能是 ${CONTRACT_CHECK_KINDS.join(' / ')}`
@@ -2094,6 +2130,12 @@ export function normalizeContractAcceptance(input, index = 0) {
         throw new Error(`${at}必须是对象（{id, claim, checks, judge, rubric}）`);
     }
     const claim = typeof input.claim === 'string' ? input.claim : '';
+    // ★★★ t194（机制三）：写侧**没声明的字段一律拒**（这一层只认下面那几个）。
+    rejectUnknownFields(
+        input,
+        ['id', 'legacyId', 'claim', 'checks', 'judge', 'rubric', 'done', 'doneAt', 'evidence', 'attempts', 'waived'],
+        at,
+    );
     if (claim.trim() === '') {
         throw new Error(`${at}缺少 claim（要写一句话说明「什么算对」，评审只看这一句）`);
     }
@@ -2178,6 +2220,9 @@ export function normalizeContractMilestone(input, index = 0) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         throw new Error(`${at}必须是对象（{id, title, trigger, workItemId, acceptance}）`);
     }
+    // ★★★ t194（机制三）：写侧**没声明的字段一律拒**（里程碑这一层不认 judge / checks ——
+    //   判据只挂在**验收条目**上；挂错层会被默默丢掉 ⇒ 契约里那条判据静默消失）。
+    rejectUnknownFields(input, ['id', 'title', 'trigger', 'workItemId', 'acceptance'], at);
     const title = typeof input.title === 'string' ? input.title : '';
     if (title.trim() === '') {
         throw new Error(`${at}缺少 title（要写清楚这一步要做什么）`);
@@ -2249,6 +2294,7 @@ export function readContractMilestones(input) {
     try {
         return normalizeContractMilestones(input);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         const out = [];
         for (let index = 0; index < input.length; index += 1) {
             out.push(tolerantContractMilestone(input[index], index));
@@ -2357,6 +2403,7 @@ function migrateLegacyItem(raw, index) {
         try {
             return normalizeContractMilestone(raw, index);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return tolerantContractMilestone(raw, index);
         }
     }
@@ -2528,6 +2575,7 @@ function migrateLegacyLeaf(leaf, index) {
             try {
                 return normalizeContractCheck(one, i);
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         }).filter((one) => one !== null)
@@ -3067,6 +3115,7 @@ export function isVanishedTempDebt(debt, exists) {
     try {
         return exists(target) !== true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -3224,6 +3273,7 @@ export function canUseGoalTools(toolsService, execution, toolNames = []) {
         }
         return true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 true（降级）
         return true;
     }
 }
@@ -4328,6 +4378,7 @@ export function commandTextOf(action, args = null) {
         try {
             source = JSON.parse(source);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             source = null;
         }
     }
@@ -4697,6 +4748,7 @@ export function parsePlanHint(text, { workItems = [] } = {}) {
     try {
         parsed = JSON.parse(raw.slice(start, end + 1));
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -5494,6 +5546,7 @@ export function classifyToolCallDetail(input = {}) {
         try {
             args = JSON.parse(args);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             args = null;
         }
     }

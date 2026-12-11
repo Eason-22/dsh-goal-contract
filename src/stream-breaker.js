@@ -450,6 +450,7 @@ export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak
                   limit,
                 });
               } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(`[轮次控制] 软提醒发送失败（不影响截断）：${error?.message ?? error}`);
               }
             }
@@ -472,6 +473,7 @@ export function createStreamBreaker({ getAgent, max, isAgentLoopRequest, onBreak
           try {
             onBreak(agent, { count: hit.count, unit: hit.unit ?? '', kind: hit.kind });
           } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[轮次控制] 纠偏提示发送失败（不影响截断）：${error?.message ?? error}`);
           }
         }

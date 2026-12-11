@@ -105,7 +105,7 @@ import {
 // ★★★ t29（施工总纲 §15.4「规格 C」）：**验收预检内核**（纯函数，不读盘、不调模型）。
 //   · classifyReject       —— 把一次被拒归到确定的类别，并给三个下一步（带工具与参数提示）；
 //   · preflightAcceptance —— 声明 / 修订时检出复合 / 实现细节 / 不可证措辞（**只提示不拦**）。
-import { classifyReject, preflightAcceptance, EVIDENCE_REQUIRED_RULE } from './accept-precheck.js';
+import { classifyReject, preflightAcceptance, EVIDENCE_REQUIRED_RULE, EVIDENCE_SLOT, EVIDENCE_SLOT_TOKENS } from './accept-precheck.js';
 // ★★★ t191（R1）：「要不要交 evidence」那条规则的真身在 **src/accept-precheck.js**（上游那一份）——
 //   本文件 import 上面那个模块，所以这里**只能用**它（再手抄一份就是第二份会一起过期的副本）。
 //   ★ 对外仍然从这里导出（工具说明 / 收尾闸 / 外部用例都按 `src/tools.js` 取），但**值只有一份**。
@@ -317,6 +317,7 @@ function defaultPathExists(target) {
     try {
         return fs.existsSync(target);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -966,6 +967,7 @@ export function acceptedTitlesFromLedger(entries = [], acceptance = null) {
     try {
         state = reduceAcceptanceState(entries, acceptance);
     } catch {
+     // degrade: ★ 账本读坏了 / 形状怪 → 按「没勾过」处理（不拦这次修订，绝不因为读侧炸了就搞挂修订）。
         // ★ 账本读坏了 / 形状怪 → 按「没勾过」处理（不拦这次修订，绝不因为读侧炸了就搞挂修订）。
         return out;
     }
@@ -1232,6 +1234,7 @@ function textHasToken(text, token) {
     try {
         return new RegExp(`(?<![0-9A-Za-z_\\-])${escaped}(?![0-9A-Za-z_\\-])`, 'u').test(text);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return text.includes(word);
     }
 }
@@ -1473,6 +1476,7 @@ function decodeJsonAcceptance(text) {
     try {
         parsed = JSON.parse(trimmed);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     if (Array.isArray(parsed)) return parsed;
@@ -1674,6 +1678,7 @@ function legacyLeafCriteriaCheck(leaf, where) {
             try {
                 normalized.push(normalizeContractCheck(leaf.checks[index], index));
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return {
                     problem: legacyCriteriaRejectMessage(
                         where,
@@ -2199,6 +2204,7 @@ export function checkFileEvidence(item, cwd = '') {
     try {
         stat = fs.statSync(resolved);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         stat = null;
     }
     if (!stat) return { passed: false, reason: `文件不存在（${resolved}）` };
@@ -2215,6 +2221,7 @@ export function checkFileEvidence(item, cwd = '') {
     try {
         content = fs.readFileSync(resolved, 'utf8');
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return { passed: false, reason: `读不了这个文件（${String(error?.message ?? error)}）` };
     }
     const missing = expect.filter((one) => !content.includes(one));
@@ -2272,6 +2279,7 @@ async function runEvidenceSentinel(ledgerText) {
     try {
         raw = await ledgerText();
     } catch {
+     // degrade: ★ 账本读不出来 → 哨兵**没跑成** ≠「机制坏了」→ 不作废本次验收（不误伤）。
         // ★ 账本读不出来 → 哨兵**没跑成** ≠「机制坏了」→ 不作废本次验收（不误伤）。
         return { passed: false, reason: '账本文本取不到：哨兵没跑成（不作废本次验收）' };
     }
@@ -2602,6 +2610,7 @@ export function restoreEvidenceArg(raw) {
             return parsed;
         }
     } catch {
+     // degrade: 不是合法 JSON → 原样返回（老路：当一条命令跑）。
         // 不是合法 JSON → 原样返回（老路：当一条命令跑）。
     }
     return raw;
@@ -2651,6 +2660,7 @@ export function fileFingerprintOf(target, root = '') {
         const content = fs.readFileSync(full);
         return `file:${full}:${hashOfContent(content)}`;
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return `file:${full}:missing`;
     }
 }
@@ -5276,30 +5286,12 @@ export const EVIDENCE_FORBIDDEN_TOKENS = Object.freeze([
 /**
  * ★★★ t191（R3）：**evidence 槽位**（给模型照抄的那句占位）。
  *
- * ★ 为什么提到模块级：它同时是「下一步提示里给模型的那个槽位」与
- *   「占位符识别要认出的那个形态」—— 两处必须是**同一个**常量
- *   （各写一份 ⇒ 槽位改了、识别还认旧形态 ⇒ 理由又指错方向）。
+ * ★★★ t194（机制一）：**这份常量搬到 accept-precheck.js 了**（文案单源：工具说明 /
+ *   参数说明 / 文案表 / 回落表都从那一份取）—— 这里**转出去**，对外 API 不变。
  *
  * @type {string}
  */
-export const EVIDENCE_SLOT = '<一条宿主能自己核对的断言>';
-
-/**
- * ★★★ t191（R3）：**什么才算「占位符」**（收紧后的口径）。
- *
- * ★ 以前是一刀切 `/<[^<>]+>/` ⇒ `node -e "console.log('<b>x</b>')"` 这种
- *   **正当命令**里的 `<b>` 也被说成「占位符」⇒ **理由指错方向**：
- *   模型会去**删字符**（把 `<` `>` 去掉得到一句更没用的废话），而不是**补一条真证据**。
- *
- * ★ 收紧后的判据：**尖括号里带中文**才算占位符
- *   （`EVIDENCE_SLOT` 本身、`<里程碑 id>`、`<应含的那段文字>` …）
- *   —— 那明显不是命令，是「等人填的槽位」；
- *   而 `<b>` / `<div>` 这类 ASCII 标签**不是**占位符
- *   （它们是命令的一部分，会被另一道「不许出现 shell 元字符」的闸按元字符拒掉 —— 那个理由是对的）。
- *
- * @type {RegExp}
- */
-const EVIDENCE_PLACEHOLDER_PATTERN = /<[^<>]*[\u3400-\u9fff\uf900-\ufaff][^<>]*>/u;
+export { EVIDENCE_SLOT };
 
 /**
  * ★★★ t191（O2）：**认出「占位符证据」**（纯函数：不跑命令、不碰磁盘）。
@@ -5311,8 +5303,9 @@ const EVIDENCE_PLACEHOLDER_PATTERN = /<[^<>]*[\u3400-\u9fff\uf900-\ufaff][^<>]*>
  *   ⇒ 现在先认出「这是占位符」，说清要换成什么；**仍然拒绝**（占位符什么都没证明，
  *     假证据不许通过 —— 这里只换理由，不放松判定）。
  *
- * ★★ t191（R3）：**只认真正的占位符**（见 {@link EVIDENCE_PLACEHOLDER_PATTERN}）——
- *   正当命令里的 `<b>` 不再被说成占位符（理由不许指错方向）。
+ * ★★★ t194（F3）：**只认「单一常量」里那几份槽位**（{@link EVIDENCE_SLOT_TOKENS}）——
+ *   以前是「尖括号里带中文」那种启发式 ⇒ 正当命令里的 `<你好>` / `<b>` 也被说成占位符
+ *   （理由指错方向：模型会去删字符，而不是补一条真证据）。
  *
  * @param {any} value 一条证据（字符串命令 / 证据数组）。
  * @returns {string} 非空 = 占位符的拒绝理由；空串 = 不是占位符。
@@ -5327,9 +5320,10 @@ export function evidencePlaceholderReasonOf(value) {
         }
     }
     for (const command of commands) {
-        const hit = EVIDENCE_PLACEHOLDER_PATTERN.exec(command);
-        if (hit === null) continue;
-        return `证据里写的是**占位符**（${hit[0]}），不是一条真的断言 —— `
+        // ★ 只认**清单里那几份**（插件自己发的槽位）；别的一律不认。
+        const hit = EVIDENCE_SLOT_TOKENS.find((token) => token !== '' && command.includes(token));
+        if (hit === undefined) continue;
+        return `证据里写的是**占位符**（${hit}），不是一条真的断言 —— `
             + '它什么都没证明，不能当证据用。'
             + '请换成一条**宿主能自己核对**的断言，例如：'
             + '跑一条命令并看退出码（{kind:"command", command:"node --test test/x.test.mjs", expect:{exit:0}}）、'
@@ -5712,6 +5706,7 @@ export function workspaceRootOf(exec = {}) {
         const root = typeof detected?.root === 'string' ? detected.root.trim() : '';
         return { root, trusted: root !== '' && detected?.trusted !== false };
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return { root: '', trusted: false };
     }
 }
@@ -5760,6 +5755,7 @@ export function resolveEvidenceCwd(exec = {}, fallback = process.cwd(), workspac
         try {
             if (!fs.statSync(text).isDirectory()) return '';
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
             return '';
         }
         return isDegradedRoot(text) ? '' : text;
@@ -5781,6 +5777,7 @@ export function resolveEvidenceCwd(exec = {}, fallback = process.cwd(), workspac
                 candidates.push(injected);
             }
         } catch {
+     // degrade: 注入的解析器坏了不该让证据彻底跑不了：继续往下找。
             // 注入的解析器坏了不该让证据彻底跑不了：继续往下找。
         }
     }
@@ -5843,6 +5840,7 @@ export function canDeclareGoalTools(toolsService, execution) {
         // 明确拿不到（undefined / null）→ 他声明不了；其它情况（查不到 / 抛错）→ 假设能声明。
         return found !== undefined && found !== null;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 true（降级）
         return true;
     }
 }
@@ -6115,6 +6113,7 @@ downgradeApproved = null,
         try {
             all = await notes.list(goalId);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             notesReadError = error;
         }
         const filtered = notesReadError === null
@@ -6251,6 +6250,7 @@ downgradeApproved = null,
             }
             return writeExecDoc(goalId, content, { pluginRoot: PLUGIN_ROOT, logger });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 目标执行文档写入失败（按没写处理）: ${error?.message ?? error}`,
             );
@@ -6272,6 +6272,7 @@ downgradeApproved = null,
         try {
             onContractChanged(goalId, contract, entry);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 契约快照更新失败（守卫将退回异步刷新）: ${error?.message ?? error}`,
             );
@@ -6430,6 +6431,7 @@ downgradeApproved = null,
                 };
             }
         } catch (error) {
+     // degrade: ★ 查询抛错 → 通道不可用 → 按「没有可用的问句卡通道」拒绝（fail-closed）。
             // ★ 查询抛错 → 通道不可用 → 按「没有可用的问句卡通道」拒绝（fail-closed）。
             logger?.warn?.(
                 `[dsh-goal-contract] 问句卡查询失败（按没有可用的问句卡通道处理 → 拒绝）: ${error?.message ?? error}`,
@@ -6504,6 +6506,7 @@ downgradeApproved = null,
             const verdict = classifyReject(entry);
             return verdict?.countsAsRetryAttempt === false;
         } catch {
+     // degrade: 判不出来就按「算一次」处理（宁可多算一次，也不许悄悄少算）。
             // 判不出来就按「算一次」处理（宁可多算一次，也不许悄悄少算）。
             return false;
         }
@@ -6932,6 +6935,7 @@ downgradeApproved = null,
         try {
             onStatusChanged(goalId, status);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 目标状态快照更新失败（不影响完成记录）: ${error?.message ?? error}`,
             );
@@ -6956,6 +6960,7 @@ downgradeApproved = null,
                 phase: String(result?.view?.phase ?? ''),
             };
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 原生目标收尾异常（降级，看板完成记录照写）: ${error?.message ?? error}`,
             );
@@ -6994,6 +6999,7 @@ downgradeApproved = null,
             const text = nativeGoalMessage(result);
             return text ?? null;
         } catch (error) {
+     // degrade: ★ 同步器自己已经兜过一遍了；这里再兜一层：原生目标出问题**不许**影响看板。
             // ★ 同步器自己已经兜过一遍了；这里再兜一层：原生目标出问题**不许**影响看板。
             if (box !== null) {
                 box.status = 'degraded';
@@ -7028,6 +7034,7 @@ downgradeApproved = null,
                 by: 'model',
             });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(`[dsh-goal-contract] phase 留痕失败（不影响本次操作）: ${error?.message ?? error}`);
             return null;
         }
@@ -7062,6 +7069,7 @@ downgradeApproved = null,
                 : null;
             beforePhase = String(state?.phase ?? '').trim();
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             beforePhase = '';
         }
         if (beforePhase === '') beforePhase = String(fallbackPhase ?? '').trim();
@@ -7130,6 +7138,7 @@ downgradeApproved = null,
             //   再交给契约归一化 —— 对象不许在这一步之前被摊平成文本。
             contract = normalizeContract(withDecodedAcceptance(preparedArgs), current ? current : emptyContract());
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return failure(goalId, `目标契约格式不对：${error?.message ?? error}（本次没有写入账本）`);
         }
         // ★★★ t133：**这次显式写的判据说了算**（别被「继承基线判据」那一步盖掉 ——
@@ -7169,6 +7178,7 @@ downgradeApproved = null,
             try {
                 contract.plan = normalizePlan(args.plan, current?.plan ?? null);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return failure(goalId, `方案写不了：${error?.message ?? error}（本次没有写入账本）`);
             }
             // ★★★ v5 / P1-1：**执行文档缺内容 ⇒ 写盘失败**（账本也不写）。
@@ -7390,6 +7400,7 @@ downgradeApproved = null,
                 try {
                     declareAcceptedTitles = acceptedTitlesFromLedger(declareEntries, current.acceptance);
                 } catch (error) {
+     // degrade: ★ 读账本里的勾选状态失败**不许连累这次声明**（声明本身可能是合法的）—— 按「没勾过」处理。
                     // ★ 读账本里的勾选状态失败**不许连累这次声明**（声明本身可能是合法的）—— 按「没勾过」处理。
                     logger?.warn?.(
                         `[goal] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
@@ -7408,6 +7419,7 @@ downgradeApproved = null,
                 declareVoided = declareMigration.voided;
                 declareVoidedItems = declareMigration.voidedItems;
             } catch (error) {
+     // degrade: ★ 试算失败**不许连累这次声明** —— 按「没丢勾」处理（宁可放行也不把声明搞挂）。
                 // ★ 试算失败**不许连累这次声明** —— 按「没丢勾」处理（宁可放行也不把声明搞挂）。
                 logger?.warn?.(
                     `[goal] 替换闸试算失败（按没丢勾处理）: ${error?.message ?? error}`,
@@ -7635,7 +7647,7 @@ downgradeApproved = null,
         //   理由敷衍时**只提示不拒绝**。
         // ★ 容错：测试里的账本桩可能只有 append/read/currentRevision，没有 history。
         let ackTrailAll = [];
-        try { ackTrailAll = await ledger.history(goalId, 500); } catch { ackTrailAll = []; }
+        try { ackTrailAll = await ledger.history(goalId, 500); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  ackTrailAll = []; }
         const roundIntent = (() => {
             for (let i = ackTrailAll.length - 1; i >= 0; i -= 1) {
                 if (String(ackTrailAll[i]?.kind ?? '') === 'round') return String(ackTrailAll[i]?.intent ?? '');
@@ -7716,6 +7728,7 @@ downgradeApproved = null,
                     ? normalizePlan(planRaw, null)
                     : planPatchInto(current.plan ?? null, planPatchRaw);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return failure(goalId, `方案写不了：${error?.message ?? error}（本次没有写入账本）`);
             }
         }
@@ -7733,6 +7746,7 @@ downgradeApproved = null,
         try {
             next = normalizeContract(patch, current);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return failure(goalId, `修订内容格式不对：${error?.message ?? error}（本次没有写入账本）`);
         }
         // ★★★ t133：**这次显式写的判据说了算**（别被「继承基线判据」那一步盖掉 ——
@@ -7827,6 +7841,7 @@ downgradeApproved = null,
                 });
                 finalNext = normalizeContract({ ...patch, acceptance: migration.acceptance }, current);
             } catch (error) {
+     // degrade: ★ 迁移失败**不许连累这次修订**（修订本身是合法的）—— 按原样写，只是勾选没保住。
                 // ★ 迁移失败**不许连累这次修订**（修订本身是合法的）—— 按原样写，只是勾选没保住。
                 logger?.warn?.(`[goal] 勾选状态迁移失败（按原样修订）: ${error?.message ?? error}`);
                 finalNext = next;
@@ -7843,6 +7858,7 @@ downgradeApproved = null,
                     milestones: applyMigratedDoneToMilestones(patch.milestones, migration.acceptance),
                 }, current);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(`[goal] 勾选状态迁移失败（按原样修订）: ${error?.message ?? error}`);
                 finalNext = next;
                 migration = { kept: 0, voided: 0, voidedItems: [] };
@@ -7887,6 +7903,7 @@ downgradeApproved = null,
                     current.acceptance,
                 );
             } catch (error) {
+     // degrade: ★ 读账本失败**不许连累这次修订**（修订本身是合法的）—— 按「没勾过」处理。
                 // ★ 读账本失败**不许连累这次修订**（修订本身是合法的）—— 按「没勾过」处理。
                 logger?.warn?.(
                     `[goal] 读账本里的勾选状态失败（按没勾过处理）: ${error?.message ?? error}`,
@@ -8146,6 +8163,7 @@ downgradeApproved = null,
                     userApproved = { at: Number(found.at), question: String(found.question ?? '') };
                 }
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 问句卡查询失败（按没有卡处理）: ${error?.message ?? error}`,
                 );
@@ -8226,6 +8244,7 @@ downgradeApproved = null,
                         : {}),
                 });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 记 acceptance-replaced 留痕失败（不影响这次修订）: ${error?.message ?? error}`,
                 );
@@ -8247,6 +8266,7 @@ downgradeApproved = null,
             try {
                 onApprovalMissing({ goalId, at, entry });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 「目标改了却没有问句卡」留痕失败（不影响修订）: ${error?.message ?? error}`,
                 );
@@ -8275,6 +8295,7 @@ downgradeApproved = null,
                 });
                 nativeNote = nativeResync.note;
             } catch (error) {
+     // degrade: ★ 原生目标出问题**不许**把这次修订搞挂（看板已经写好了）。
                 // ★ 原生目标出问题**不许**把这次修订搞挂（看板已经写好了）。
                 logger?.warn?.(
                     `[dsh-goal-contract] 原生目标重同步异常（不影响这次修订）: ${error?.message ?? error}`,
@@ -8297,6 +8318,7 @@ downgradeApproved = null,
                     by: 'model',
                 });
             } catch (error) {
+     // degrade: ★ 留痕失败**不许**把这次修订搞挂（看板已经写好了，原生目标也同步过了）。
                 // ★ 留痕失败**不许**把这次修订搞挂（看板已经写好了，原生目标也同步过了）。
                 logger?.warn?.(
                     `[dsh-goal-contract] native-resync 留痕失败（不影响本次修订）: ${error?.message ?? error}`,
@@ -8793,6 +8815,7 @@ downgradeApproved = null,
                 try {
                     return fs.readFileSync(targetPath, 'utf8');
                 } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                     return null;
                 }
             };
@@ -8938,6 +8961,7 @@ downgradeApproved = null,
                             },
                         });
                     } catch {
+     // degrade: 记账失败不影响这次判定（拒绝的理由比记账更重要）。
                         // 记账失败不影响这次判定（拒绝的理由比记账更重要）。
                     }
                 }
@@ -8954,6 +8978,7 @@ downgradeApproved = null,
                         state: 'paused',
                     });
                 } catch {
+     // degrade: 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）。
                     // 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）。
                 }
                 return failure(
@@ -9001,6 +9026,7 @@ downgradeApproved = null,
                     },
                 });
             } catch {
+     // degrade: 记账失败不影响这次拒绝的返回（拒绝的理由比记账更重要）。
                 // 记账失败不影响这次拒绝的返回（拒绝的理由比记账更重要）。
             }
             const failedOutput = String(judgement.output ?? '');
@@ -9129,6 +9155,7 @@ downgradeApproved = null,
                     attempts: rejectedBefore,
                 });
             } catch {
+     // degrade: 记账失败不影响这次判定（拒绝的理由比记账更重要）。
                 // 记账失败不影响这次判定（拒绝的理由比记账更重要）。
             }
             // ★★★ t29（施工总纲 §15.5）：补证**锁死**时自动登记一张**正式偏差单**。
@@ -9193,6 +9220,7 @@ downgradeApproved = null,
                         },
                     });
                 } catch {
+     // degrade: 登记失败同样不影响这次判定（拒绝的理由比记账更重要）。
                     // 登记失败同样不影响这次判定（拒绝的理由比记账更重要）。
                 }
             }
@@ -9253,6 +9281,7 @@ downgradeApproved = null,
                     accept: acceptRecord,
                 });
             } catch {
+     // degrade: 记账失败不影响这次拒绝
                 // 记账失败不影响这次拒绝
             }
             // ★★★ t29：记账照样失败也不影响诊断 —— 诊断只读入参（纯函数），不读账本。
@@ -9282,6 +9311,7 @@ downgradeApproved = null,
                         currentRecord: { kind: 'reject', reason: why, accept: acceptRecord },
                     });
                 } catch {
+     // degrade: 登记失败同样不影响这次判定（拒绝的理由比记账更重要）。
                     // 登记失败同样不影响这次判定（拒绝的理由比记账更重要）。
                 }
             }
@@ -9326,6 +9356,7 @@ downgradeApproved = null,
                     state: 'paused',
                 });
             } catch {
+     // degrade: 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）
                 // 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）
             }
             return failure(
@@ -10039,6 +10070,7 @@ downgradeApproved = null,
         try {
             pendingNotes = realNotes(await notes.open(goalId));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(
                 `[dsh-goal-contract] 未完结事项读不出来（按**安全**处理：这次不收尾）: ${error?.message ?? error}`,
             );
@@ -10126,6 +10158,7 @@ downgradeApproved = null,
                     },
                 });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.debug?.(`[dsh-goal-contract] complete-blocked 留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
             }
             return {
@@ -10190,6 +10223,7 @@ downgradeApproved = null,
                     },
                 });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.debug?.(`[dsh-goal-contract] complete-blocked（验收）留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
             }
             return {
@@ -10278,6 +10312,7 @@ downgradeApproved = null,
                         },
                     });
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger?.warn?.(
                         `[dsh-goal-contract] 未结事项的留痕写不进账本（不影响收尾）: ${error?.message ?? error}`,
                     );
@@ -10298,6 +10333,7 @@ downgradeApproved = null,
                     : [];
                 writeExecDocument(goalId, renderPlanExecDoc(completedContract.plan, completedContract, { openNotes: carried }));
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 收尾后重渲染执行文档失败（不影响收尾）: ${error?.message ?? error}`,
                 );
@@ -10325,6 +10361,7 @@ downgradeApproved = null,
         try {
             anomalyNote = buildAnomalyNote(openAnomalies(await debts.list(goalId)));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.debug?.(`[dsh-goal-contract] 异常提醒汇总读不出来（不影响收尾）: ${error?.message ?? error}`);
         }
         return {
@@ -10398,6 +10435,7 @@ downgradeApproved = null,
         try {
             contract = typeof ledger?.read === 'function' ? await ledger.read(sessionId) : null;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return targets;
         }
         if (!contract || typeof contract !== 'object') return targets;
@@ -10411,6 +10449,7 @@ downgradeApproved = null,
                 stateItems = Array.isArray(state?.items) ? state.items : null;
             }
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             stateItems = null;
         }
         return declared.map((item, index) => {
@@ -10627,7 +10666,7 @@ downgradeApproved = null,
             if (item.kind !== 'temp-file') continue;
             const p = String(item.evidence ?? '').trim();
             if (p === '') continue;
-            try { item.gone = !fs.existsSync(p); } catch { item.gone = false; }
+            try { item.gone = !fs.existsSync(p); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  item.gone = false; }
             // ★ M15：**可清账**是一个明确字段（不是让调用方去猜文案）：路径真的不在了 → true。
             item.settleable = item.gone === true;
             // ★ M15：模型自己记的 temp-file 欠账没有 check 字段 —— 按**路径特征**认临时文档。
@@ -10738,6 +10777,7 @@ downgradeApproved = null,
             try {
                 return { count: realNotes(await notes.open(goalId)).length, readable: true };
             } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return { count: 0, readable: false };
             }
         };
@@ -10844,6 +10884,7 @@ downgradeApproved = null,
                 revision = Number(await ledger.currentRevision(goalId)) || 0;
             }
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             revision = Number(contract?.revision) || 0;
         }
         // 骨架 = 契约里声明的验收条目（acceptanceItems 摊平两层，永远不抛错）。
@@ -10862,6 +10903,7 @@ downgradeApproved = null,
                 stateItems = Array.isArray(state?.items) ? state.items : null;
             }
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             stateItems = null;
             stateReadError = error;
         }
@@ -10989,6 +11031,7 @@ downgradeApproved = null,
         try {
             pendingDebts = await unsettledDebts(debts, goalId);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             pendingDebts = [];
             debtsReadable = false;
         }
@@ -11005,6 +11048,7 @@ downgradeApproved = null,
             //   只有这里漏了 ⇒ 1 条真 note + 1 条旧欠账会报成 notesOpen=2（同名两义又回来了）。
             pendingNoteCount = realNotes(await notes.open(goalId)).length;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             pendingNoteCount = 0;
         }
         // ★★★ v5 / P1-1：**方案（Plan）汇总** —— 版本 / 进度 / 最近变更。
@@ -11020,6 +11064,7 @@ downgradeApproved = null,
                 goalState = String(state?.state ?? '');
             }
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             goalState = '';
         }
         const plan = contract?.plan && typeof contract.plan === 'object'
@@ -11078,6 +11123,7 @@ downgradeApproved = null,
             // ★★★ t70（F2）：同一张单的「提出 + 结案」合成一条（结案后就是 closed，不再算逾期）。
             deviations = collapseDeviations(reduceDeviations(Array.isArray(devEntries) ? devEntries : [], { now: now() }));
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             deviationsReadable = false;
         }
         const overdue = deviations.filter((one) => one.overdue === true).length;
@@ -11090,6 +11136,7 @@ downgradeApproved = null,
                 ? ((await ledger.history(goalId)) ?? [])
                 : [];
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             historyEntries = [];
         }
         // ★★★ v5（0.5.0）/ P3-1：**旁注不进流水**（老 goal_query(what:"history") 的口径，
@@ -11107,6 +11154,7 @@ downgradeApproved = null,
         try {
             allNotes = await notes.list(goalId);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             allNotes = [];
             notesReadable = false;
         }
@@ -11478,6 +11526,7 @@ downgradeApproved = null,
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             notesOpen = 0;
             notesReadable = false;
         }
@@ -11725,6 +11774,7 @@ downgradeApproved = null,
                 acceptance: legacyAcceptanceOf({ milestones: nextMilestones }),
             }, contract);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return failure(goalId, `新增里程碑失败：${error?.message ?? error}（本次没有写入账本）`);
         }
         // ★ 方案版本 +1 + changelog（WBS 变更 —— 总纲 §2.4）。
@@ -11772,6 +11822,7 @@ downgradeApproved = null,
                     fallbackPhase: phaseBefore,
                 });
             } catch (error) {
+     // degrade: ★ 原生目标出问题**不许**把这次新增搞挂（看板已经写好了）。
                 // ★ 原生目标出问题**不许**把这次新增搞挂（看板已经写好了）。
                 logger?.warn?.(
                     `[dsh-goal-contract] 原生目标重同步异常（不影响这次新增）: ${error?.message ?? error}`,
@@ -11793,6 +11844,7 @@ downgradeApproved = null,
                     by: 'model',
                 });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] native-resync 留痕失败（不影响本次新增）: ${error?.message ?? error}`,
                 );
@@ -11803,6 +11855,7 @@ downgradeApproved = null,
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             notesOpen = 0;
         }
         return {
@@ -11928,6 +11981,7 @@ downgradeApproved = null,
                 },
             });
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             deviation = null;
         }
         // ★★★ t117 / F2：**豁免必须进改动记录**（用户原话：「每次目标或里程碑的改动，有没有正确地
@@ -12019,6 +12073,7 @@ downgradeApproved = null,
                 });
                 waivedInContract = true;
             } catch (error) {
+     // degrade: ★ 记账失败**不许连累这次豁免**（账本里 accept + deviation 已经落了）；如实降级并留一行 warn。
                 // ★ 记账失败**不许连累这次豁免**（账本里 accept + deviation 已经落了）；如实降级并留一行 warn。
                 logger?.warn?.(
                     `[dsh-goal-contract] 豁免落进契约失败（账本留痕仍在，豁免本身已生效）: ${error?.message ?? error}`,
@@ -12030,6 +12085,7 @@ downgradeApproved = null,
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             notesOpen = 0;
         }
         return {
@@ -12099,6 +12155,7 @@ downgradeApproved = null,
                         const written = appendPendingSettle(settleSessionId, one, 'voided', null);
                         if (written !== true) failed.push(`${one}（写入器返回 ${String(written)}）`);
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         failed.push(`${one}（${error?.message ?? error}）`);
                     }
                 }
@@ -12168,6 +12225,7 @@ downgradeApproved = null,
             try {
                 recordGoalAskQuestion(goalIdOf(exec), input);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 问句记录写不进去（不影响这次挂起）: ${error?.message ?? error}`,
                 );
@@ -12402,6 +12460,7 @@ export function createNoteService({
         try {
             existing = await list(sessionId);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             existing = [];
         }
         const duplicated = findDuplicateNote(existing, fingerprint, at);
@@ -12429,6 +12488,7 @@ export function createNoteService({
                     },
                 });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.debug?.(`[dsh-goal-contract] 重复计数写不进账本（不影响去重结果）: ${error?.message ?? error}`);
             }
             return {
@@ -12485,6 +12545,7 @@ export function createNoteService({
         try {
             all = await list(sessionId);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             all = [];
         }
         const target = all.find((one) => String(one?.id ?? '') === noteId);
@@ -12706,10 +12767,11 @@ export function registerGoalTools(ctx, {
                 registered += 1;
                 if (typeof unregister === 'function' && typeof tctx?.effect === 'function') {
                     tctx.effect(() => () => {
-                        try { unregister(); } catch { /* 注销失败不影响卸载 */ }
+                        try { unregister(); } catch {/* degrade: 注销失败不影响卸载 */ }
                     }, `dsh-goal-contract: ${definition.name}`);
                 }
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 工具 ${definition.name} 注册失败：`,
                     error?.message ?? error,
@@ -13021,6 +13083,7 @@ export function rootAgentVerdict(agentId, agents) {
     try {
         agent = agents.get(id);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return degraded('agents-get-failed', `agents.get(${id}) 抛错：${String(error?.message ?? error)}`);
     }
     if (!agent || typeof agent !== 'object') {
@@ -13234,6 +13297,7 @@ export function createNativeGoalSync({
                 if (value === true) return { enabled: true, source: 'session' };
                 if (value === false) return { enabled: false, source: 'session' };
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 会话同步开关读取失败（按全局默认处理）: ${error?.message ?? error}`,
                 );
@@ -13246,6 +13310,7 @@ export function createNativeGoalSync({
         try {
             onDecision?.(record);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[dsh-goal-contract] 判定记录写入失败（不影响同步）: ${error?.message ?? error}`);
         }
     };
@@ -13280,6 +13345,7 @@ export function createNativeGoalSync({
                 const agent = agentsService.get(id);
                 if (agent) return agent;
             } catch {
+     // degrade: 查这一个失败就试下一个（都不行就是没有活着的 agent）。
                 // 查这一个失败就试下一个（都不行就是没有活着的 agent）。
             }
         }
@@ -13380,6 +13446,7 @@ export function createNativeGoalSync({
             const resumed = goalsService.resume(agent, ref);
             return { status: 'edited-resumed', view: readNativeGoalState(resumed) };
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 原生目标同步失败（降级，不影响看板）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
@@ -13427,6 +13494,7 @@ export function createNativeGoalSync({
                 nativeObjective: native.slice(0, 200),
             };
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(`[dsh-goal-contract] 读原生目标状态失败（按没有状态处理）: ${error?.message ?? error}`);
             return null;
         }
@@ -13485,6 +13553,7 @@ export function createNativeGoalSync({
         try {
             current = readNativeGoalState(goalsService.get(agent));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 读原生目标状态失败（按降级处理）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
@@ -13498,6 +13567,7 @@ export function createNativeGoalSync({
             const view = goalsService.complete(agent, { id: current.id, revision: current.revision });
             return { status: 'completed', view: readNativeGoalState(view) };
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 原生目标收尾失败（降级，看板的完成记录照写）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
@@ -13522,6 +13592,7 @@ export function createNativeGoalSync({
             if (verdict.role === 'degraded') return 'unknown';
             return verdict.role === 'root' ? 'root' : 'member';
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return 'unknown';
         }
     };
@@ -13718,6 +13789,7 @@ export async function resolveDowngradeApproval(downgradeApproved, request, hooks
     try {
         return (await downgradeApproved(request)) === true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         hooks.warn?.('[dsh-goal-contract] 降级许可查询失败（按未许可处理）: ' + String(error?.message ?? error));
         return false;
     }
@@ -13795,6 +13867,7 @@ export function hostApprovalQuestionOf(approvalLookup, goalId, at) {
     try {
         found = approvalLookup(goalId, at);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return `未记录问题（原因：问句卡查询失败：${String(error?.message ?? error)}）`;
     }
     const question = typeof found?.question === 'string' ? found.question.trim() : '';

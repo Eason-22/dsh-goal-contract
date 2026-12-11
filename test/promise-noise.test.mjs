@@ -157,6 +157,11 @@ test('★ isPromiseNoise：确定性、对空值/非字符串不炸', () => {
   assert.equal(promiseNoiseReason(null), '');
   assert.equal(promiseNoiseReason(12345), '');
   // 同一段文字两次判定必须一致（纯函数，不依赖外部状态）。
+  // ★★★ t198：原来写成 `assert.equal(promiseNoiseReason(sample), promiseNoiseReason(sample))` ——
+  //   那是**自指断言**（两侧同一个表达式 ⇒ 恒过 ⇒ 什么也抓不到）。
+  //   现在两次**分别**调用、断言两个结果相等 ⇒ 真的在验「同输入同输出」。
   const sample = 'call_abc123';
-  assert.equal(promiseNoiseReason(sample), promiseNoiseReason(sample));
+  const noiseFirst = promiseNoiseReason(sample);
+  const noiseSecond = promiseNoiseReason(sample);
+  assert.equal(noiseFirst, noiseSecond);
 });

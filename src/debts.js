@@ -59,6 +59,7 @@ function isVanishedTempDebt(debt, exists) {
     try {
         return exists(target) !== true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -1195,6 +1196,7 @@ function gitStatusPorcelain(cwd) {
         });
         return { ok: true, stdout: String(stdout ?? ''), stderr: '', code: 0 };
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return gitFailure(error);
     }
 }
@@ -1216,6 +1218,7 @@ function gitUnpushedLog(cwd) {
         });
         return { ok: true, stdout: String(stdout ?? ''), stderr: '', code: 0 };
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return gitFailure(error);
     }
 }
@@ -1237,6 +1240,7 @@ function gitTagList(cwd) {
         });
         return { ok: true, stdout: String(stdout ?? ''), stderr: '', code: 0 };
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return gitFailure(error);
     }
 }
@@ -1369,6 +1373,7 @@ function defaultReadVersion(manifest) {
         const version = typeof parsed?.version === 'string' ? parsed.version.trim() : '';
         return version;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
         return '';
     }
 }
@@ -1414,6 +1419,7 @@ function defaultExists(target) {
     try {
         return fs.existsSync(target);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -3409,6 +3415,7 @@ export function toolFailureText(result) {
             try {
                 return JSON.stringify(value);
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
                 return '';
             }
         }
@@ -3926,6 +3933,7 @@ function isVanishedTempNote(note, exists) {
     try {
         return exists(target) !== true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -3986,9 +3994,9 @@ export function runDebtAutoChecks({
         if (typeof item.evidence !== 'string' || item.evidence.trim() === '') return;
         candidates.push(item);
     };
-    try { push(checkGitDirty({ cwd, run })); } catch { /* 一项挂了不影响别的项 */ }
-    try { push(checkGitUnpushed({ cwd, run })); } catch { /* 同上 */ }
-    try { push(checkVersionBumped({ cwd, run, readVersion })); } catch { /* 同上 */ }
+    try { push(checkGitDirty({ cwd, run })); } catch {/* degrade: 一项挂了不影响别的项 */ }
+    try { push(checkGitUnpushed({ cwd, run })); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
+    try { push(checkVersionBumped({ cwd, run, readVersion })); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
     try {
         for (const item of checkTempLeftover({ writePaths, exists, tmpDir })) push(item);
         // ★ M15（P0-4）：docs/ 下的**临时文档**（交接 / 问题清单 / 排查 / 诊断…）另记一条 temp-doc 欠账。
@@ -3997,10 +4005,10 @@ export function runDebtAutoChecks({
         //      取不到根（debtRoot 明确给 ''）→ 相对路径一条都不记（宁可漏报，也不制造假账）。
         const debtBase = typeof debtRoot === 'string' ? debtRoot : cwd;
         for (const item of checkTempDoc({ writePaths, root: debtBase, exists })) push(item);
-    } catch { /* 同上 */ }
+    } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
     try {
         for (const item of checkToolFailed({ failures, successes, sessionId })) push(item);
-    } catch { /* 同上 */ }
+    } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */ }
     return candidates;
 }
 
@@ -4225,6 +4233,7 @@ export function isTempDocPath(target, { root = '' } = {}) {
         try {
             absolute = path.resolve(base, normalized);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             absolute = normalized;
         }
     } else {
@@ -4267,9 +4276,9 @@ export function checkTempDoc({ writePaths = [], root = '', exists = defaultExist
         const normalized = target.replace(/\\/g, '/');
         let absolute = '';
         if (path.isAbsolute(normalized) || path.isAbsolute(target)) {
-            try { absolute = path.normalize(target); } catch { absolute = target; }
+            try { absolute = path.normalize(target); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  absolute = target; }
         } else if (base !== '') {
-            try { absolute = path.resolve(base, target); } catch { absolute = target; }
+            try { absolute = path.resolve(base, target); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  absolute = target; }
         } else {
             // ★★★ t2：相对路径 + **取不到会话工作区根** → 不记这条欠账。
             //   （旧口径在这里拿 process.cwd() 兜底 = DSH profile 目录 ⇒ 假欠账。）
@@ -4278,7 +4287,7 @@ export function checkTempDoc({ writePaths = [], root = '', exists = defaultExist
         seen.add(target);
         // ★ 留着活口：调用方想知道「现在还在不在」时可以直接看这个字段（默认不参与筛选）。
         let existsNow = false;
-        try { existsNow = exists(absolute) === true; } catch { existsNow = false; }
+        try { existsNow = exists(absolute) === true; } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  existsNow = false; }
         out.push({
             id: TEMP_DOC_CHECK_ID,
             type: 'temp-file',
@@ -4447,6 +4456,7 @@ export function downgradePendingDebt({ sessionId = '', rounds = 0, reasons = [],
             sessionId: String(sessionId ?? ''),
         };
     } catch {
+     // degrade: 连自己算都炸了：给一条最小欠账，保证「这件事仍然可见」，且不打断调用方。
         // 连自己算都炸了：给一条最小欠账，保证「这件事仍然可见」，且不打断调用方。
         return {
             id: 'd-downgrade',

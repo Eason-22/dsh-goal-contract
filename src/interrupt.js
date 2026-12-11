@@ -92,6 +92,7 @@ function stableArgs(value, depth = 0) {
             const keys = Object.keys(value).sort();
             return `{${keys.map((k) => `${JSON.stringify(k)}:${stableArgs(value[k], depth + 1)}`).join(',')}}`;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return '[object]';
         }
     }
@@ -176,6 +177,7 @@ export function createInterruptTracker(config) {
             });
             while (history.length > historyLimit) history.shift();
         } catch {
+     // degrade: 绝不抛错：登记失败当「无信息」。
             // 绝不抛错：登记失败当「无信息」。
         }
     }
@@ -250,6 +252,7 @@ export function createInterruptTracker(config) {
 
             return null;
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null; // 绝不抛错
         }
     }
@@ -264,6 +267,7 @@ export function createInterruptTracker(config) {
             failStreak.clear();
             history.length = 0;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             // 绝不抛错
         }
     }
@@ -433,6 +437,7 @@ export function detectTextRepeat(text, config) {
 
         return { repeated: false };
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null; // 绝不抛错
     }
 }

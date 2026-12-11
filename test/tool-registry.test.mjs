@@ -262,149 +262,15 @@ function t135Env() {
     return { ledger, settles, byName: new Map(defs.map((one) => [one.name, one])) };
 }
 
-test('★ t135：13 个动作的真实返回逐个过输出 schema 校验（宿主判废的错当场红）', async () => {
-    const { byName } = t135Env();
-    const execA = { agent: { session: { id: 's-t135-a' } }, callId: 'call-a' };
-    const execB = { agent: { session: { id: 's-t135-b' } }, callId: 'call-b' };
-    const callA = (name, args) => byName.get(name).execute(args, execA);
-    const callB = (name, args) => byName.get(name).execute(args, execB);
 
-    // ── 会话 A：12 条路（declare → … → void）──
-    const declared = await callA('goal_lifecycle', {
-        action: 'declare',
-        objective: '把导出功能做完',
-        milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
-    });
-    const status = await callA('goal_lifecycle', { action: 'status' });
-    const amended = await callA('goal_lifecycle', {
-        action: 'amend', reason: '把目标措辞改准一点', objective: '把导出功能做完（措辞更准）',
-    });
-    const listed = await callA('goal_milestone', { action: 'list' });
-    const accepted = await callA('goal_milestone', {
-        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version',
-    });
-    const added = await callA('goal_milestone', {
-        action: 'add', title: '里程碑二', acceptance: [{ id: 'a2', claim: '第二条验收条目' }],
-    });
-    const waived = await callA('goal_milestone', {
-        action: 'waive', milestoneId: 'm2', acceptanceId: 'a2', reason: '这条标准本身有问题，显式豁免掉',
-    });
-    const noteAdded = await callA('goal_note', {
-        action: 'add', text: '顺手把 README 也更新一下', cue: { keywords: ['README'] },
-    });
-    const noteListed = await callA('goal_note', { action: 'list' });
-    const noteSettled = await callA('goal_note', {
-        action: 'settle', id: noteAdded.noteId, status: 'done', reason: '已经做完了，不用再追',
-    });
-    const asked = await callA('goal_ask', {
-        action: 'ask',
-        questions: [{ id: 'q1', question: '这次按哪个口径做？', options: [{ label: 'A', description: '甲' }] }],
-    });
-    const voided = await callA('goal_ask', { action: 'void', voidCallIds: ['call-a'] });
+// ★★★ t195：这条守卫已**并入** test/behavior-contract-matrix.test.mjs ——
+//   矩阵「行为契约矩阵」那一节（13 个动作每个都有格子，逐格过 output.schema + status + goalId + render）
+//   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）
 
-    // ── 会话 B：complete 的成功路（单独一个会话）──
-    await callB('goal_lifecycle', {
-        action: 'declare',
-        objective: '收尾那条路',
-        milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
-    });
-    await callB('goal_milestone', {
-        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version',
-    });
-    const completed = await callB('goal_lifecycle', {
-        action: 'complete', reason: '收尾：验收条目都判完了',
-    });
 
-    // ★ 13 个动作逐个过 schema（宿主怎么判，这里就怎么判）。
-    const rows = [
-        ['goal_lifecycle', 'declare', declared],
-        ['goal_lifecycle', 'status', status],
-        ['goal_lifecycle', 'amend', amended],
-        ['goal_lifecycle', 'complete', completed],
-        ['goal_milestone', 'add', added],
-        ['goal_milestone', 'accept', accepted],
-        ['goal_milestone', 'waive', waived],
-        ['goal_milestone', 'list', listed],
-        ['goal_note', 'add', noteAdded],
-        ['goal_note', 'list', noteListed],
-        ['goal_note', 'settle', noteSettled],
-        ['goal_ask', 'ask', asked],
-        ['goal_ask', 'void', voided],
-    ];
-    for (const [tool, action, value] of rows) {
-        const schema = byName.get(tool)?.output?.schema;
-        assert.ok(schema, `★ ${tool} 必须声明 output.schema（没声明＝宿主无从校验）`);
-        // ★ 这一句就是宿主那句 `returned invalid output` 的等价物。
-        assertMatchesSchema(value, schema, `${tool}(action:"${action}")`);
-        assert.notEqual(value?.ok, false, `★ ${tool}(action:"${action}") 必须跑的是**成功路**（这次返回：${JSON.stringify(value?.message ?? '').slice(0, 120)}）`);
-        // ★ 逐条读数（13 个动作一行一行打出来 —— 事后看日志就知道哪条路过了 schema）。
-        console.log(`  ✔ ${tool}(action:"${action}") status=${JSON.stringify(value?.status ?? null)} 过输出 schema`);
-    }
-
-    // ★ 13 个动作**一个都不许漏**（对照那张表；只挑几个跑＝这道守卫就是摆设）。
-    const covered = new Set(rows.map(([tool, action]) => `${tool}/${action}`));
-    const expected = [];
-    for (const [tool, actions] of Object.entries(EXPECTED_SURFACE)) {
-        for (const action of actions) expected.push(`${tool}/${action}`);
-    }
-    assert.equal(expected.length, 13, '★ 对外就是 13 个动作');
-    assert.deepEqual(
-        expected.filter((one) => !covered.has(one)),
-        [],
-        '★ 13 个动作必须逐个过 schema（漏掉的动作 = 没验到）',
-    );
-    assert.equal(covered.size, 13, '★ 这道守卫必须覆盖全部 13 个动作');
-});
-
-test('★ t135 反证：这道守卫抓得住本次这个 bug（声明退回旧枚举 ⇒ 必红）', async () => {
-    const { byName } = t135Env();
-    const execA = { agent: { session: { id: 's-t135-mut' } }, callId: 'call-mut' };
-    await byName.get('goal_lifecycle').execute({
-        action: 'declare',
-        objective: '抓 bug 用',
-        milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
-    }, execA);
-    const listed = await byName.get('goal_milestone').execute({ action: 'list' }, execA);
-    assert.equal(listed.status, 'listed', '★ 这一条路的真实 status 就是 listed');
-
-    // ★ 变异①：**把声明改回本次修复前的样子**（老基类继承来的 enum 只有 ok/error）
-    //   ⇒ 真实返回的 'listed' 立刻判非法 ⇒ 守卫必红（= 这次的真 bug 会被抓住）。
-    const brokenSchema = {
-        ...byName.get('goal_milestone').output.schema,
-        properties: {
-            ...byName.get('goal_milestone').output.schema.properties,
-            status: { type: 'string', enum: ['ok', 'error'] },
-        },
-    };
-    assert.throws(
-        () => assertMatchesSchema(listed, brokenSchema, 'goal_milestone(action:"list")'),
-        /不在 enum 里/u,
-        '★ 声明退回旧枚举 ⇒ 这次的真 bug 必然被守卫抓住',
-    );
-
-    // ★ 变异②：**任一动作返回枚举外的 status** ⇒ 一律红（守卫不是摆设）。
-    assert.throws(
-        () => assertMatchesSchema(
-            { ...listed, status: 'listed_v2' },
-            byName.get('goal_milestone').output.schema,
-            'goal_milestone(action:"list")',
-        ),
-        /不在 enum 里/u,
-        '★ 返回枚举外的 status 必须当场红',
-    );
-
-    // ★ 变异③：**别的工具的值不许串门**（'listed' 在 milestone 那族合法，在 lifecycle 那族不合法）。
-    const statusValue = await byName.get('goal_lifecycle').execute({ action: 'status' }, execA);
-    assert.throws(
-        () => assertMatchesSchema(
-            { ...statusValue, status: 'listed' },
-            byName.get('goal_lifecycle').output.schema,
-            'goal_lifecycle(action:"status")',
-        ),
-        /不在 enum 里/u,
-        '★ 枚举外的 status 一律红（不许因为「别的工具这么返」就放行）',
-    );
-});
+// ★★★ t195：这条守卫已**并入** test/behavior-contract-matrix.test.mjs ——
+//   矩阵「F1 反证」那一节（把矩阵的期望改坏 ⇒ 矩阵必须报出来）
+//   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）
 
 test('★ t135 回归：goal_milestone 的 add / list 在真机等价路径上可用（模型不用绕道 goal_lifecycle(status)）', async () => {
     const { byName } = t135Env();
@@ -458,90 +324,23 @@ const ACTION_KEY_TABLES = Object.freeze({
     goal_ask: ASK_ACTION_KEYS,
 });
 
-/**
- * 双向比对一张「可见参数表」与一张「实际校验表」——不符就抛。
- *
- * ★ 抽成一个函数是为了**反证**能复用同一把尺（把可见表里的 acceptance 拿掉 ⇒ 必须抛）。
- *
- * @param {string} name 工具名。
- * @param {Set<string>} visible 模型可见的参数名集合。
- * @param {Record<string, string[]>} table 动作 → 白名单。
- * @returns {{missing: string[][], unused: string[]}} 逐动作缺失的键 + 可见但没人认的键
- */
-function tableMismatches(name, visible, table) {
-    const missing = [];
-    for (const [action, allowed] of Object.entries(table)) {
-        const lost = allowed.filter((key) => !visible.has(key));
-        if (lost.length > 0) missing.push([action, ...lost]);
-    }
-    const allAllowed = new Set(Object.values(table).flat());
-    const unused = [...visible].filter((key) => key !== 'action' && !allAllowed.has(key));
-    assert.deepEqual(
-        missing,
-        [],
-        `★ ${name}：这些动作的白名单里有键，但**模型可见的参数表里没有** —— `
-        + `${missing.map(([action, ...keys]) => `${action}(${keys.join('、')})`).join(' / ')}`
-        + ' ⇒ 模型照可见表根本不知道能传（t140 的真机缺陷）',
-    );
-    assert.deepEqual(
-        unused,
-        [],
-        `★ ${name}：可见参数表里有这些键，但**没有任何动作认**：${unused.join('、')} ⇒ 模型传了会被当场拒`,
-    );
-    return { missing, unused };
-}
+// ★★★ t195：可见参数表 ↔ 实际校验表的双向比对已搬进
+//   test/behavior-contract-matrix.test.mjs（M2 那一节）—— 本文件不再留第二份实现。
 
-test('★★★ t140：四个工具的「可见参数表」与「实际校验表」双向一致（多一个、少一个都红）', () => {
-    const byName = new Map(defs().map((one) => [one.name, one]));
-    // ★ 必须是**四个工具逐个动作**都验（只挑一个 = 这道守卫挡不住另外三处的漂移）。
-    for (const [name, table] of Object.entries(ACTION_KEY_TABLES)) {
-        const tool = byName.get(name);
-        assert.ok(tool, `工具「${name}」必须在定义里`);
-        const visible = new Set(Object.keys(tool.parameters?.properties ?? {}));
-        // 动作枚举必须与校验表**同一套**（否则连「比哪些动作」都对不上）。
-        const declared = tool.parameters?.properties?.action?.enum ?? [];
-        assert.deepEqual(
-            [...declared].sort(),
-            Object.keys(table).sort(),
-            `★ ${name} 的 action 枚举必须与校验表的动作逐字一致`,
-        );
-        tableMismatches(name, visible, table);
-    }
-});
 
-test('★★ t140：四处具体的缺口被钉死（acceptance / approvedBy / kind / debtStatus / sessionId 都在可见表里）', () => {
-    const byName = new Map(defs().map((one) => [one.name, one]));
-    const visibleOf = (name) => new Set(Object.keys(byName.get(name).parameters?.properties ?? {}));
-    // ★ t140 的原始缺陷：add 的 acceptance 看不见 ⇒ 模型不知道能一次挂验收。
-    assert.ok(visibleOf('goal_milestone').has('acceptance'),
-        '★ goal_milestone 的可见参数表必须有 acceptance（否则「新增里程碑时一并写验收」这条用法真机传不进去）');
-    // ★ 同一个动作的白名单里还有 approvedBy。
-    assert.ok(visibleOf('goal_milestone').has('approvedBy'), '★ goal_milestone 的可见参数表必须有 approvedBy');
-    // ★ 顺带修掉的第二处：note.list 的欠账过滤三键。
-    for (const key of ['kind', 'debtStatus', 'sessionId']) {
-        assert.ok(visibleOf('goal_note').has(key), `★ goal_note 的可见参数表必须有 ${key}（list 的欠账过滤）`);
-    }
-});
+// ★★★ t195：这条守卫已**并入** test/behavior-contract-matrix.test.mjs ——
+//   矩阵「M2 可见参数表 ↔ 实际校验表」那一节
+//   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）
 
-test('★★ t140 反证：把 acceptance 从可见参数表里拿掉 ⇒ 双向一致那道守卫当场红', () => {
-    const byName = new Map(defs().map((one) => [one.name, one]));
-    const visible = new Set(Object.keys(byName.get('goal_milestone').parameters?.properties ?? {}));
-    // ★ 变异：退回本次修复前的样子（可见表里没有 acceptance）。
-    visible.delete('acceptance');
-    assert.throws(
-        () => tableMismatches('goal_milestone', visible, MILESTONE_ACTION_KEYS),
-        /模型照可见表根本不知道能传/u,
-        '★ 把 acceptance 从可见表拿掉 ⇒ 必须红（这道守卫抓得住 t140 这个 bug）',
-    );
-    // ★ 反方向的变异：可见表多一个没人认的键 ⇒ 同样红。
-    visible.add('acceptance');           // 先还原
-    visible.add('notARealKey');
-    assert.throws(
-        () => tableMismatches('goal_milestone', visible, MILESTONE_ACTION_KEYS),
-        /没有任何动作认/u,
-        '★ 可见表多一个没人认的键 ⇒ 必须红',
-    );
-});
+
+// ★★★ t195：这条守卫已**并入** test/behavior-contract-matrix.test.mjs ——
+//   矩阵「M2」那一节末尾的「必须存在」清单（acceptance / approvedBy / kind / debtStatus / sessionId）
+//   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）
+
+
+// ★★★ t195：这条守卫已**并入** test/behavior-contract-matrix.test.mjs ——
+//   矩阵「M2 反证」那一节（少一个 / 多一个两个方向的变异都要红）
+//   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）
 
 test('★★★ t140：goal_milestone(action:"add") 带 acceptance（claim + checks + judge）⇒ 成功落库，读回三样都在', async () => {
     const { byName, ledger } = t135Env();

@@ -1,0 +1,15 @@
+# 收口协议（谁在什么时候跑哪一条、失败了怎么办）
+
+> 三条机制都挂在**一个入口** `scripts/close-out.mjs` 上（lock / check / baseline / scope / unlock 五步）；
+> 每步的**最后一行**是「收口结论：…」，退出码 0 = 可收，1 = 拦住了，2 = 用法错。
+> 三条 npm 命令（check:scope / check:lock / check:baseline）就是其中三步的快捷方式。
+
+1. **队长派验证任务之前**：`node scripts/close-out.mjs lock --topic "第十五轮真机复验"` ⇒ 记下 HEAD + 工作区指纹 + 主题；失败就别派（没锁 = 结论无从核对）。
+2. **锁没清时任何人都不许改代码**：改之前先跑 `node scripts/verify-lock.mjs write-gate`；非零 ⇒ 等窗口关。
+3. **验证者出结论之前**：`npm run check:lock` ⇒ 非零 = **字节失效**（窗口内仓库被动过），这条结论不能当通过依据，重开窗口重验。
+4. **验证窗口结束时**：`node scripts/close-out.mjs unlock` ⇒ 关窗口（不解锁 = 后面谁都不许改代码）。
+5. **拍 codekg 基线之前 / 任务收口之前**：`npm run check:baseline` ⇒ 非零 = **拒绝收口**（工作区脏 / 基线指纹 ≠ HEAD）；确实该有未提交改动时加 `-- --dirty-ok` 显式放行。
+6. **实现者交回任务之前**：`npm run check:scope -- --scope "src/tools.js,test"` ⇒ 非零 = **写区越界**，任务不算完成。
+7. **越界要追认**：把 `[{file, approvedBy, why, taskId}]` 写进一个 JSON，用 `-- --waivers <file>` 带上去；没有追认记录就越界 ⇒ 非零。
+8. **队长收到「非零」时**：不许口头放行 —— 先补追认（或把越界改回写区），再重跑同一条命令。
+9. **每次接完线先演练**：`npm run close-out:drill` ⇒ 在临时仓里证明「越界 / 窗口内改仓 / 脏基线」三条**真会拦**（演练自己红 = 机制坏了）。

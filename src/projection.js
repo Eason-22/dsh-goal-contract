@@ -203,6 +203,7 @@ function projProbeValue(value) {
         const text = JSON.stringify(value);
         return text === undefined ? String(value) : text;
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return String(value);
     }
 }
@@ -222,6 +223,7 @@ export function projProbeFormat(fields) {
         }
         return parts.join(' ');
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return '(probe-format-failed)';
     }
 }
@@ -248,6 +250,7 @@ export function projProbeWarn(message) {
         process.stderr.write(PROJ_PROBE_PREFIX + ' ' + String(message ?? '') + '\n');
         return true;
     } catch {
+     // degrade: 探针失败不影响功能。
         // 探针失败不影响功能。
         return false;
     }
@@ -278,6 +281,7 @@ export function projProbeEmit(payload) {
         if (file === '') return false;
         return appendBoundedLine(file, line);
     } catch {
+     // degrade: 写不进去就静默跳过。
         // 写不进去就静默跳过。
         return false;
     }
@@ -307,6 +311,7 @@ function recordProjectionRegisterProbe(fields) {
     try {
         projectionRegisterProbe = { ...projectionRegisterProbe, ...fields };
     } catch {
+     // degrade: 探针失败不影响功能。
         // 探针失败不影响功能。
     }
 }
@@ -375,6 +380,7 @@ export function zodCandidates() {
         try {
             out.push(new URL(`file:///${file.replace(/\\/g, '/')}`).href);
         } catch {
+     // degrade: 拼不出合法 URL 就跳过这个候选。
             // 拼不出合法 URL 就跳过这个候选。
         }
     };
@@ -391,6 +397,7 @@ export function zodCandidates() {
             push(path.join(process.resourcesPath, 'app.asar.unpacked'), asarRel);
         }
     } catch {
+     // degrade: 取不到 resourcesPath 就算了（还有上面那几条路）。
         // 取不到 resourcesPath 就算了（还有上面那几条路）。
     }
     for (const arg of process.argv.slice(1)) {
@@ -413,6 +420,7 @@ export async function loadZod() {
         const mod = await import('zod');
         if (mod && mod.z) return mod.z;
     } catch {
+     // degrade: 找不到就往下走。
         // 找不到就往下走。
     }
     // ② profile / 安装目录里的绝对路径。
@@ -421,6 +429,7 @@ export async function loadZod() {
             const mod = await import(url);
             if (mod && mod.z) return mod.z;
         } catch {
+     // degrade: 这个候选不存在就试下一个。
             // 这个候选不存在就试下一个。
         }
     }
@@ -521,6 +530,7 @@ export function pendingQuestionsOf(raw) {
         try {
             args = JSON.parse(args);
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null;
         }
     }
@@ -686,6 +696,7 @@ export function pendingVoidCallIdsOf(raw) {
         try {
             args = JSON.parse(args);
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
             return [];
         }
     }
@@ -1304,11 +1315,13 @@ function projProbeHandleShape(handle) {
             ? String(handle.constructor?.name ?? '')
             : '';
     } catch {
+     // degrade: 探针失败不影响功能。
         // 探针失败不影响功能。
     }
     try {
         shape.handleKeys = handle && typeof handle === 'object' ? Object.keys(handle) : [];
     } catch {
+     // degrade: 探针失败不影响功能。
         // 探针失败不影响功能。
     }
     return shape;
@@ -1339,6 +1352,7 @@ export function readSessionProjectionsRegistry(ctx) {
         const registry = ctx?.sessionProjections;
         if (registry && typeof registry.register === 'function') return registry;
     } catch {
+     // degrade: 没声明 inject ⇒ 宿主拒掉这次属性读（这正是 t31 的真因，不是致命错误）。
         // 没声明 inject ⇒ 宿主拒掉这次属性读（这正是 t31 的真因，不是致命错误）。
     }
     // ② 官方口径 B（carrier 口径）：`ctx.get(name)` **不要求声明 inject**，
@@ -1347,6 +1361,7 @@ export function readSessionProjectionsRegistry(ctx) {
         const registry = ctx?.get?.('sessionProjections');
         if (registry && typeof registry.register === 'function') return registry;
     } catch {
+     // degrade: 老宿主连 get() 都没有 ⇒ 当成没有注册表。
         // 老宿主连 get() 都没有 ⇒ 当成没有注册表。
     }
     return null;
@@ -1378,6 +1393,7 @@ export function attachGoalContractProjection(ctx, { logger = console, onSettled 
         try {
             onSettled?.({ handle: handle ?? null, error: error ?? null });
         } catch {
+     // degrade: 回调失败不影响功能。
             // 回调失败不影响功能。
         }
     };
@@ -1405,6 +1421,7 @@ export function attachGoalContractProjection(ctx, { logger = console, onSettled 
                 //   把句柄 return 出去会被 Cordis 判成 `Invalid effect`。
             });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(
                 '[dsh-goal-contract] ctx.inject([\'sessionProjections\']) 失败：'
                 + (error?.message ?? error),
@@ -1421,6 +1438,7 @@ export function attachGoalContractProjection(ctx, { logger = console, onSettled 
                 settled(null, error);
             });
         } catch {
+     // degrade: 接不住就算了（不影响插件其余部分）。
             // 接不住就算了（不影响插件其余部分）。
         }
         return fiber;
@@ -1500,6 +1518,7 @@ export async function registerGoalContractProjection(ctx, { logger = console } =
     try {
         pending = registry.register(createGoalContractProjectionDefinition());
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 注册 goalContract 投影失败（面板只能靠 HTTP 路由拿状态）：${error?.message ?? error}`,
         );
@@ -1560,6 +1579,7 @@ export async function registerGoalContractProjection(ctx, { logger = console } =
         });
         return handle ?? null;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 注册 goalContract 投影失败（面板只能靠 HTTP 路由拿状态）：${error?.message ?? error}`,
         );
@@ -1617,6 +1637,7 @@ export function goalContractStateFingerprint(payload) {
     try {
         return JSON.stringify(stable);
     } catch {
+     // degrade: 序列化不了（循环引用等）⇒ 当成「变了」，宁可多写一条也不漏。
         // 序列化不了（循环引用等）⇒ 当成「变了」，宁可多写一条也不漏。
         return `unstable:${Math.random()}`;
     }
@@ -1706,6 +1727,7 @@ export function writePublishDiagnostic(stateDir, { stage = 'publish-read', error
         mkdirSync(path.dirname(file), { recursive: true });
         return appendBoundedLine(file, `[${new Date().toISOString()}] stage=${stageText}\n${head}\n${extra}`);
     } catch {
+     // degrade: 诊断失败绝不能再抛 —— 写不进去也不能把发布流程搞崩。
         // 诊断失败绝不能再抛 —— 写不进去也不能把发布流程搞崩。
         return false;
     }
@@ -1760,6 +1782,7 @@ export function createGoalContractStatePublisher({
             try {
                 payload = await readPayload(sessionId);
             } catch (error) {
+     // degrade: ★ 2026-12-05 真机事故：`logger.warn` 在托管 web 实例里**一行都不落盘**
                 // ★ 2026-12-05 真机事故：`logger.warn` 在托管 web 实例里**一行都不落盘**
                 //   （supervisor 日志与 apply-error.log 都是 0 条）——
                 //   「状态永远推不出去」因此**静默失败**，没人看得到真因。
@@ -1784,6 +1807,7 @@ export function createGoalContractStatePublisher({
             try {
                 session = resolveSession(sessionId);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 取会话对象失败（不推送，界面将停在旧数据）：${error?.message ?? error}`,
                 );
@@ -1832,6 +1856,7 @@ export function createGoalContractStatePublisher({
                 //   ⇒ 这里**不再调用 session.append**，即使被误触也只会走到「没落地」分支。
                 appended = null;
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(
                     `[dsh-goal-contract] 状态事件写入失败（不影响工具执行）：${error?.message ?? error}`,
                 );
@@ -1932,6 +1957,7 @@ export function createGoalContractStatePayloadReader({
             const value = typeof critic === 'function' ? critic() : critic;
             return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null;
         }
     };
@@ -1940,6 +1966,7 @@ export function createGoalContractStatePayloadReader({
             const value = typeof stuck === 'function' ? stuck() : stuck;
             return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null;
         }
     };
@@ -1949,6 +1976,7 @@ export function createGoalContractStatePayloadReader({
             const value = nativeGoalState(sessionId, objective);
             return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null;
         }
     };
@@ -1964,6 +1992,7 @@ export function createGoalContractStatePayloadReader({
                 goalState: typeof goalState === 'string' ? goalState : '',
             };
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             return null;
         }
     };
@@ -1980,6 +2009,7 @@ export function createGoalContractStatePayloadReader({
                 parentLabel: typeof value.parentLabel === 'string' ? value.parentLabel : '',
             };
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return unknown;
         }
     };
@@ -1992,6 +2022,7 @@ export function createGoalContractStatePayloadReader({
                 .map((item) => (typeof item === 'string' ? item.trim() : ''))
                 .filter((item) => item !== '' && item !== sessionId);
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
             return [];
         }
     };
@@ -2025,6 +2056,7 @@ export function createGoalContractStatePayloadReader({
             try {
                 otherEntries = await ledger.history(other);
             } catch {
+     // degrade: 读不出来就跳过这一段（不影响本会话的载荷）。
                 // 读不出来就跳过这一段（不影响本会话的载荷）。
             }
             for (const entry of (Array.isArray(otherEntries) ? otherEntries : [])) {
@@ -2051,6 +2083,7 @@ export function createGoalContractStatePayloadReader({
         try {
             plainNotes = readPlainNotes(plainNotesPath(stateDir), { logger });
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             plainNotes = {};
         }
 

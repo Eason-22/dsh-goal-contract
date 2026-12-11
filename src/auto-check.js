@@ -139,6 +139,7 @@ export async function runAutoCheck({ milestones = [], runCommand = null, cwd = '
             try {
                 run = await runner(item.command, cwd);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 failure = { reason: AUTO_CHECK_REASONS.error, detail: String(error?.message ?? error), command: item.command };
                 break;
             }

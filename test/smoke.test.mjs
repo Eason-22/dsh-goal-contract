@@ -18,6 +18,16 @@ import path from 'node:path';
 //   「写完马上读同一个文件」必须先 await flushBoundedAppends()，否则读到 0 行。
 import { flushBoundedAppends } from '../src/state-route.js';
 import { createRequire } from 'node:module';
+// ★★★ t197（机制四）：三条流程机制（写区核对 / 验证窗口锁 / 基线卫生）的实现都在这儿。
+import {
+    assertNoLockForWrite,
+    checkCodekgBaseline,
+    checkVerificationLock,
+    checkWriteScope,
+    clearLock,
+    lockVerification,
+} from '../scripts/agent-mechanisms.mjs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as plugin from '../src/index.js';
@@ -537,4 +547,221 @@ test('真实 Cordis 里能挂载本插件', { skip: cordis ? false : '本机找�
   } finally {
     await ctx.fiber.dispose();
   }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t197（机制四 / P1）：**三条「靠人盯」的流程 → 机制**（审计第 10/11/13 项）
+//   ① 写区自动核对：实际改动 ∉ 声明写区 ⇒ 必须有**显式追认**（谁批的、为什么），否则不算完成；
+//   ② 验证窗口锁：窗口内仓库被动过 ⇒ 验证结论「字节失效」；锁未清 ⇒ 不许改代码；
+//   ③ codekg 基线卫生：工作区脏 / 基线指纹 ≠ HEAD ⇒ 拒绝收口。
+//   ★ 三条都要能**被改坏触发**（下面每条都有「模拟越界 / 并发改动 / 脏基线 ⇒ 必红」），
+//     并且**报告扫了什么、扫了多少**（真实数量，不许写死）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 一个**临时 git 仓**（机制用例不许碰真仓库）。 */
+function mechanismTempRepo() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-mech-'));
+    const run = (args) => execFileSync('git', args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    run(['init', '-q']);
+    run(['config', 'user.email', 'mechanism@test']);
+    run(['config', 'user.name', 'mechanism']);
+    fs.writeFileSync(path.join(dir, 'inside.txt'), 'inside\n');
+    fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sub', 'nested.txt'), 'nested\n');
+    run(['add', '-A']);
+    run(['commit', '-qm', 'init']);
+    return dir;
+}
+
+test('★★★ t197 机制四①：写区自动核对（越界必须显式追认，否则不算完成）', () => {
+    const repo = mechanismTempRepo();
+    try {
+        // ① 改**写区里**的文件（写区是目录 ⇒ 目录下的文件都算数）⇒ 通过。
+        fs.writeFileSync(path.join(repo, 'sub', 'nested.txt'), 'changed\n');
+        const inside = checkWriteScope({ repo, scope: ['sub'] });
+        assert.equal(inside.ok, true, `★ 写区内的改动必须放行（实际：${inside.report}）`);
+        assert.equal(inside.scanned.changedCount, 1, `★ 必须报告扫了几个（实际 ${inside.scanned.changedCount}）`);
+        assert.match(inside.report, /扫了 1 个实际改动的文件/u, `★ 报告要写真实数量：${inside.report}`);
+
+        // ② 改**写区外**的文件 ⇒ 必须被拦（没有追认记录 ⇒ 任务不算完成）。
+        fs.writeFileSync(path.join(repo, 'inside.txt'), '越界\n');
+        const outside = checkWriteScope({ repo, scope: ['sub'] });
+        assert.equal(outside.ok, false, '★★ 越界且没追认 ⇒ 必须拦下');
+        assert.deepEqual(outside.uncovered, ['inside.txt'], `★ 必须点名没追认的文件：${JSON.stringify(outside.uncovered)}`);
+        assert.match(outside.report, /不算完成/u, `★ 报告要说清「不算完成」：${outside.report}`);
+        assert.equal(outside.scanned.changedCount, 2, '★ 报告要写真实数量（两个文件都改了）');
+
+        // ③ 给了**显式追认**（谁批的、为什么）⇒ 放行，但记录要带出来。
+        const waived = checkWriteScope({
+            repo,
+            scope: ['sub'],
+            waivers: [{ file: 'inside.txt', approvedBy: '队长', why: '产物必须与源码逐字一致', taskId: 't197' }],
+        });
+        assert.equal(waived.ok, true, `★ 有追认记录就放行（实际：${waived.report}）`);
+        assert.equal(waived.waived.length, 1, '★ 追认记录要带出来');
+        assert.equal(waived.waived[0].approvedBy, '队长', '★ 追认记录要有「谁批的」');
+
+        // ④ 追认记录**缺字段**（没写谁批的 / 为什么）⇒ 不算数 ⇒ 照样拦。
+        const broken = checkWriteScope({
+            repo,
+            scope: ['sub'],
+            waivers: [{ file: 'inside.txt', approvedBy: '', why: '' }],
+        });
+        assert.equal(broken.ok, false, '★★ 追认记录不完整（缺谁批的/为什么）⇒ 不算数');
+    } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t197 机制四②：验证窗口锁（窗口内被动过 ⇒ 字节失效；锁未清不许改代码）', () => {
+    const repo = mechanismTempRepo();
+    try {
+        // ① 开锁。
+        const lock = lockVerification({ repo, topic: '第十五轮真机复验', taskId: 't197' });
+        assert.equal(lock.head.length > 0, true, '★ 锁文件必须记 HEAD');
+        assert.equal(lock.startedAt.length > 0, true, '★ 锁文件必须记时间');
+        assert.equal(lock.topic, '第十五轮真机复验', '★ 锁文件必须记验证主题');
+
+        // ② 窗口内没动仓库 ⇒ 验证结论有效。
+        const valid = checkVerificationLock(repo);
+        assert.equal(valid.valid, true, `★ 没动过就有效（实际：${valid.reason}）`);
+        assert.equal(valid.state, 'valid', `★ 状态要是 valid（实际 ${valid.state}）`);
+
+        // ③ 锁未清 ⇒ **不许改代码**。
+        const gate = assertNoLockForWrite(repo);
+        assert.equal(gate.ok, false, '★★ 验证窗口开着 ⇒ 不许改代码');
+        assert.match(gate.reason, /不许改代码/u, `★ 理由要说清：${gate.reason}`);
+
+        // ④ 窗口内有人改了仓库 ⇒ 验证结论**字节失效**（不能当通过依据）。
+        fs.writeFileSync(path.join(repo, 'inside.txt'), '并发改动\n');
+        const stale = checkVerificationLock(repo);
+        assert.equal(stale.valid, false, '★★ 窗口内动过仓库 ⇒ 结论字节失效');
+        assert.equal(stale.state, 'stale', `★ 状态要是 stale（实际 ${stale.state}）`);
+        assert.match(stale.reason, /字节失效/u, `★ 理由要写明「字节失效」：${stale.reason}`);
+        assert.equal(stale.scanned.changedCount, 1, '★ 要报告扫了几个改动文件');
+
+        // ⑤ 解锁 ⇒ 窗口关闭 ⇒ 可以改代码，check 回到「没有锁」。
+        clearLock(repo);
+        assert.equal(checkVerificationLock(repo).state, 'none', '★ 解锁后不该还有锁');
+        assert.equal(assertNoLockForWrite(repo).ok, true, '★ 解锁后可以改代码');
+    } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t197 机制四③：codekg 基线卫生（工作区脏 / 基线 ≠ HEAD ⇒ 拒绝收口）', () => {
+    const repo = mechanismTempRepo();
+    try {
+        const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+        const clean = checkCodekgBaseline({ repo });
+        assert.equal(clean.ok, true, `★ 干净的工作区必须放行（实际：${clean.report}）`);
+        assert.equal(clean.scanned.dirtyCount, 0, '★ 要报告工作区有几项改动');
+        assert.equal(clean.scanned.head, head, '★ 要报告当前 HEAD');
+
+        // ① 工作区脏 ⇒ 拒绝收口（不许拿脏基线当证据）。
+        fs.writeFileSync(path.join(repo, 'inside.txt'), '脏了\n');
+        const dirty = checkCodekgBaseline({ repo });
+        assert.equal(dirty.ok, false, '★★ 工作区脏 ⇒ 拒绝收口');
+        assert.equal(dirty.scanned.dirtyCount, 1, '★ 要报告脏了几项');
+        assert.match(dirty.report, /拒绝收口/u, `★ 报告要写明「拒绝收口」：${dirty.report}`);
+
+        // ② 显式放行脏工作区（--dirty-ok）⇒ 放行。
+        const allowed = checkCodekgBaseline({ repo, allowDirty: true });
+        assert.equal(allowed.ok, true, '★ 显式放行后不该再拦（工作区脏这一项）');
+
+        // ③ 基线指纹 ≠ 当前 HEAD ⇒ **照样拒绝**（放行的是工作区脏，不是基线不符）。
+        const mismatch = checkCodekgBaseline({
+            repo,
+            allowDirty: true,
+            baseline: { baseline_head: '0000000000000000000000000000000000000000' },
+        });
+        assert.equal(mismatch.ok, false, '★★ 基线 HEAD 与当前 HEAD 不一致 ⇒ 拒绝收口');
+        assert.match(mismatch.problems.join('；'), /基线 HEAD/u, `★ 要点名基线不符：${mismatch.problems.join('；')}`);
+    } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t201（机制六）：**验证环境一致性** —— 环境不一致 ⇒ 本轮结论不可信。
+//   ★ 三条都要能**被改坏触发**（下面每个场景都是「造一个坏环境 ⇒ 脚本必红」）；
+//     并且**报告扫了什么、扫了多少**（真实数量，不许写死）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t201 机制六：环境不一致 ⇒ 脚本必红；一致 ⇒ 必绿；输出里必须带「本次模型配置」', () => {
+    const repo = mechanismTempRepo();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-env-'));
+    try {
+        const check = path.join(ROOT, 'scripts', 'env-parity-check.mjs');
+        const runCheck = (stateDir, baselineFile) => {
+            try {
+                const out = execFileSync(process.execPath, [
+                    check, '--state-dir', stateDir, '--baseline', baselineFile,
+                ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+                return { code: 0, out };
+            } catch (error) {
+                return {
+                    code: typeof error?.status === 'number' ? error.status : 1,
+                    out: `${String(error?.stdout ?? '')}${String(error?.stderr ?? '')}`,
+                };
+            }
+        };
+
+        // 基准：抽取 = siliconflow/Qwen3-8B，评审 = opencode-go/deepseek-v4.1-flash。
+        const baselineFile = path.join(dir, 'baseline.json');
+        fs.writeFileSync(baselineFile, JSON.stringify({
+            extraction: { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
+            review: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+        }, null, 2), 'utf8');
+
+        // ① 环境**不一致**（抽取模型换成了大模型）⇒ 必须红，结论写明「结论不可信」。
+        const badDir = path.join(dir, 'bad');
+        fs.mkdirSync(badDir, { recursive: true });
+        fs.writeFileSync(path.join(badDir, 'critic-config.json'), JSON.stringify({
+            provider: 'opencode-go',
+            model: 'deepseek-v4.1-flash',
+            routeExtract: { provider: 'opencode-go', model: 'big-model' },
+        }, null, 2), 'utf8');
+        const bad = runCheck(badDir, baselineFile);
+        assert.equal(bad.code, 1, '★★ 环境不一致必须非零退出（否则验证结论就没了前提）');
+        assert.match(bad.out, /环境不一致，本轮结论不可信/u,
+            `★★ 结论要写明「本轮结论不可信」（实际输出：\n${bad.out}）`);
+        assert.match(bad.out, /本次模型配置：抽取 /u,
+            `★★ 输出里必须有「本次模型配置」那一行（验证报告要原样贴它）：\n${bad.out}`);
+        assert.match(bad.out, /provider=opencode-go｜model=big-model/u,
+            `★★ 要报出**实际**用的抽取模型（含来源）：\n${bad.out}`);
+        assert.match(bad.out, /来源=配置/u, `★★ 要报出这个值是「配置」来的：\n${bad.out}`);
+
+        // ② 环境**一致** ⇒ 必须绿。
+        const goodDir = path.join(dir, 'good');
+        fs.mkdirSync(goodDir, { recursive: true });
+        fs.writeFileSync(path.join(goodDir, 'critic-config.json'), JSON.stringify({
+            provider: 'opencode-go',
+            model: 'deepseek-v4.1-flash',
+            routeExtract: { provider: 'siliconflow', model: 'Qwen/Qwen3-8B' },
+        }, null, 2), 'utf8');
+        const good = runCheck(goodDir, baselineFile);
+        assert.equal(good.code, 0, `★★ 环境一致必须放行（实际输出：\n${good.out}）`);
+        assert.match(good.out, /环境一致/u, '★ 结论要写明「环境一致」');
+
+        // ③ 实例**没有**配置文件（取出厂默认）⇒ 与基准不符时仍必须红（不许当「没配＝随便」）。
+        const emptyDir = path.join(dir, 'empty');
+        fs.mkdirSync(emptyDir, { recursive: true });
+        const empty = runCheck(emptyDir, baselineFile);
+        assert.equal(empty.code, 1, '★★ 实例没有配置文件 ⇒ 取出厂默认 ⇒ 与基准不符必须红');
+        assert.match(empty.out, /默认/u, `★★ 要说清取的是默认：\n${empty.out}`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(repo, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t201 机制六：验证报告模板里必须有「本次模型配置」这一行（缺了报告不合格）', () => {
+    const template = fs.readFileSync(path.join(ROOT, 'scripts', 'verification-report-template.md'), 'utf8');
+    assert.match(template, /本次模型配置/u,
+        '★★ 验证报告模板必须有一行「本次模型配置」（环境没记 ⇒ 结论无从判断能不能信）');
+    assert.match(template, /check:env/u,
+        '★★ 模板要指明那条命令（npm run check:env）');
+    assert.match(template, /不可信/u,
+        '★★ 模板要写明「环境不一致 ⇒ 结论不可信」这条口径');
 });

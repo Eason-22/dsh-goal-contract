@@ -913,10 +913,10 @@ test('★★★ t158 K6 / t167 N7：list 的 open / done / waived 三档口径�
         ],
     });
     // m1 真判完
-    const accepted = await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' });
+    const accepted = await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' });
     assert.equal(accepted?.ok, true, `m1 必须真判完：${String(accepted?.message ?? '')}`);
     // m5 的 a1 真判完、a2 豁免（构造②）
-    const acceptedM5 = await call('goal_milestone', { action: 'accept', milestoneId: 'm5', acceptanceId: 'a1', evidence: 'true' });
+    const acceptedM5 = await call('goal_milestone', { action: 'accept', milestoneId: 'm5', acceptanceId: 'a1', evidence: 'node --version' });
     assert.equal(acceptedM5?.ok, true, `m5/a1 必须真判完：${String(acceptedM5?.message ?? '')}`);
     // m2 / m3 / m5 各豁免
     const w2 = await call('goal_milestone', { action: 'waive', milestoneId: 'm2', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做' });
@@ -1005,7 +1005,7 @@ test('★★★ t164 K6R：open / done 视图不许挂全局豁免明细，progr
             { id: 'm3', title: '没开始', acceptance: [{ id: 'a1', claim: '丙一', judge: 'model', rubric: ['丙一'] }] },
         ],
     });
-    assert.equal((await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' }))?.ok, true);
+    assert.equal((await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }))?.ok, true);
     assert.equal((await call('goal_milestone', {
         action: 'waive', milestoneId: 'm2', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做',
     }))?.ok, true);
@@ -1156,7 +1156,7 @@ test('★★★ t171：过滤视图的「下一步」必须以**渲染文本**�
             { id: 'm3', title: '全豁免', acceptance: [{ id: 'a1', claim: '丙一', judge: 'model', rubric: ['丙一'] }] },
         ],
     });
-    assert.equal((await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' }))?.ok, true);
+    assert.equal((await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }))?.ok, true);
     assert.equal((await call('goal_milestone', {
         action: 'waive', milestoneId: 'm2', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
     }))?.ok, true);
@@ -1268,7 +1268,7 @@ test('★★★ t172 K1：零验收条目的里程碑（迁移件 / add 不挂�
         revision: rev + 1,
         at: Date.now(),
         kind: 'accept',
-        accept: { index: 0, checked: true, text: '一句话验收（0.4.0 老形状）', evidence: 'true', exitCode: 0 },
+        accept: { index: 0, checked: true, text: '一句话验收（0.4.0 老形状）', evidence: 'node --version', exitCode: 0 },
     });
     const done = await call('goal_milestone', { action: 'list', status: 'done' });
     assert.deepEqual(done.milestones.map((one) => one.id), ['m1'],
@@ -1321,7 +1321,7 @@ test('★★★ t176 K1R：零验收里程碑勾过后，doneCount / nextStep / 
         revision: rev + 1,
         at: Date.now(),
         kind: 'accept',
-        accept: { index: 0, checked: true, text: '一句话验收（0.4.0 老形状）', evidence: 'true', exitCode: 0 },
+        accept: { index: 0, checked: true, text: '一句话验收（0.4.0 老形状）', evidence: 'node --version', exitCode: 0 },
     });
 
     // ① `all` 视图：两个单元、一条已处理 ⇒ 1/2、50%。
@@ -1432,10 +1432,10 @@ test('★★★ t183 R1 · 构造①：1 个里程碑挂 2 条验收条目（全
         }],
     });
     assert.equal((await call('goal_milestone', {
-        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true',
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version',
     }))?.ok, true);
     assert.equal((await call('goal_milestone', {
-        action: 'accept', milestoneId: 'm1', acceptanceId: 'a2', evidence: 'true',
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a2', evidence: 'node --version',
     }))?.ok, true);
 
     const status = await call('goal_lifecycle', { action: 'status' });
@@ -1512,7 +1512,7 @@ test('★★★ t183 R2 + t184 F1/F4：零验收里程碑的 nextStep 必须给�
     });
     // 甲做完（它有验收条目 ⇒ 走 canonical 那条路）；乙零验收条目 ⇒ 剩下的待判单元只有它。
     assert.equal((await call('goal_milestone', {
-        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true',
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version',
     }))?.ok, true);
     assert.equal((await call('goal_milestone', { action: 'add', title: '乙（不挂验收条目）' }))?.ok, true);
 

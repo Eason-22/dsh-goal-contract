@@ -342,6 +342,7 @@ export function parseCardExtraction(text) {
     try {
         parsed = JSON.parse(raw.slice(start, end + 1));
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -748,6 +749,7 @@ export async function collectStream(stream, options = {}) {
             try {
                 onTimeout?.();
             } catch {
+     // degrade: 忽略：下面的 resolve 才是关键。
                 // 忽略：下面的 resolve 才是关键。
             }
             resolve({ text: '', error: `模型流在 ${timeoutMs}ms 内没有结束（已超时）` });

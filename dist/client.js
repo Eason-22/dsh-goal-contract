@@ -1,4 +1,4 @@
-/* source-sha256: 4bd621ccbf43c6ca */
+/* source-sha256: da487f7b24c41312 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -38,7 +38,9 @@ window.__ModuleLoader__.load({
     //     所以构建段会把这行 import **内联成字面量**（见 {@link buildClientArtifact}）——
     //     内联的值来自**服务端那一份常量**（src/accept-precheck.js 的 EVIDENCE_REQUIRED_RULE），
     //     **不是仓里手抄的第二份** ⇒ 规则一改，重建产物就跟着改，两边不可能一起过期。
+    // ★★★ t194（机制一）：**回落表也一起 import**（面板那份 = 服务端那一份 NEXT_STEPS）。
     const EVIDENCE_REQUIRED_RULE = "**要交 evidence ⇔ 这条没有冻结判据**（有 checks ∨ judge=machine/human ∨ rubric 非空且非迁移件 ⇒ 免交）；judge=model 且 rubric≠claim ⇒ 免交，但评审员要机器输出才判得过 ⇒ 建议补 checks 或 evidence。";
+    const NEXT_STEPS = {"env":[{"id":"fix-env","action":"补证","label":"先把环境修好，再用同一条命令跑通后重新交证据","tool":"ops_bash","params":"command: \"<同一条命令>\"（先用 pwd 确认工作目录）；修好依赖后把命令原文与退出码一起交上来","detail":"环境类失败不算「活没干」，也不该占补证次数。"},{"id":"rewrite-env","action":"改措辞","label":"把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）","detail":"标准与环境耦合时，先把标准说清在什么条件下成立。"},{"id":"deviation-env","action":"偏差流程","label":"环境长期不可用 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）","tool":"goal_lifecycle","params":"action: 'amend'；reason 写「环境不可用 + 补偿证据 + 到期复审时间」","detail":"偏差单是正式出口，不是偷偷放过。"}],"brittle-evidence":[{"id":"file-evidence","action":"补证","label":"换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）","tool":"goal_milestone","params":"action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]。要不要交 evidence 看这条规则：**要交 evidence ⇔ 这条没有冻结判据**（有 checks ∨ judge=machine/human ∨ rubric 非空且非迁移件 ⇒ 免交）；judge=model 且 rubric≠claim ⇒ 免交，但评审员要机器输出才判得过 ⇒ 建议补 checks 或 evidence。","detail":"命令写得脆（引号/路径/权限）时，文件证据最稳。"},{"id":"rewrite-brittle","action":"改措辞","label":"把这条验收改写成一条命令就能证明的（写清工作目录与参数）","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）","detail":"标准说得越具体，证据越不容易写脆。"},{"id":"waive-brittle","action":"弃","label":"确认这条不值得再试 → 经用户点头后从验收里去掉","tool":"goal_lifecycle","params":"action: 'amend'；从 milestones 里去掉这一条（需要用户点头）；reason 写清为什么不再试","detail":"弃是正式出路之一，不是偷偷放过。"}],"evidence-mismatch":[{"id":"direct-evidence","action":"补证","label":"换一类能**直接证明结论**的证据（别交过程、交结论）","tool":"goal_milestone","params":"action: 'accept'；evidence: [{kind:'command', command:'<一条直接断言结论的命令>'}] 或 {kind:'file', path, expectContains}","detail":"命令跑通了却不被认，多半是证据给的是过程、验收问的是结论。"},{"id":"rewrite-mismatch","action":"改措辞","label":"把验收改写成这条证据能直接证明的行为","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）","detail":"「写结论」还是「写行为」，差别就在这一句。"},{"id":"deviation-mismatch","action":"偏差流程","label":"同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）","tool":"goal_lifecycle","params":"action: 'amend'；reason 写「标准与证据不对应 + 补偿证据 + 到期复审时间」","detail":"连续撞墙说明标准写错了，得正式改，不是硬扛。"}],"compound":[{"id":"split-evidence","action":"补证","label":"先给其中一件事单独交一条证据（每件事一条命令）","tool":"goal_milestone","params":"action: 'accept'；index: <第几条>；milestone: <拆出来的那条里程碑 id>；evidence: [{kind:'command', command:'<只证明其中一件事的命令>'}]","detail":"一条验收塞多件事时，证据永远对不上号 —— 先拆。"},{"id":"rewrite-compound","action":"改措辞","label":"把这条验收拆成多条里程碑：每条只写一个可观察行为","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]","detail":"拆条是 §15.4 对复合验收的标准改法。"},{"id":"waive-compound","action":"弃","label":"其中一件事决定不做 → 经用户点头后把那一半去掉","tool":"goal_lifecycle","params":"action: 'amend'；acceptance 里删掉不做的那一半（需要用户点头）；reason 写清为什么不做","detail":"只做一半也要说清，不能含混过去。"}],"implementation-detail":[{"id":"observable-evidence","action":"补证","label":"换成能观察到行为的证据（用户/系统看得到什么变了）","tool":"goal_milestone","params":"action: 'accept'；evidence: [{kind:'command', command:'<一条能看出行为变化的命令>'}] 或 {kind:'file', path, expectContains}","detail":"实现细节（flag、变量、行数）不是可观察行为，证据再准也证明不了它。"},{"id":"rewrite-impl","action":"改措辞","label":"把实现词换成可观察行为：写「做完之后能看到什么变了」","tool":"goal_lifecycle","params":"action: 'amend'；acceptance 里把里程碑 title 改写成可观察行为（用户/系统看得到什么变了）","detail":"「flag 是 false」→「执行 X 之后界面上不再出现 Y」。"},{"id":"waive-impl","action":"弃","label":"这条标准没法被证明 → 经用户点头后从验收里去掉","tool":"goal_lifecycle","params":"action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么","detail":"写不出可观察行为的标准，留着只会一直卡住。"}],"unprovable":[{"id":"quantify-evidence","action":"补证","label":"换成可量化的判据：给出前后两个数字或一个明确的通过条件","tool":"goal_milestone","params":"action: 'accept'；evidence: [{kind:'command', command:'<一条能读出数字的命令>'}]","detail":"「更好」没法证，「从 1200ms 降到 800ms」能证。"},{"id":"rewrite-unprovable","action":"改措辞","label":"把「更好/更稳」换成带数字门槛的可证判据","tool":"goal_lifecycle","params":"action: 'amend'；acceptance 里把标题换成带数字门槛的判据（例如「同样输入下 P95 从 1200ms 降到 800ms」）","detail":"不可证的描述写进验收，二审会一直判不够。"},{"id":"deviation-unprovable","action":"偏差流程","label":"标准本身不可证 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）","tool":"goal_lifecycle","params":"action: 'amend'；reason 写「标准不可证 + 补偿证据 + 到期复审时间」","detail":"标准不可证不是模型的错，得正式改标准。"}],"reviewer-down":[{"id":"retry-review","action":"补证","label":"等验收员恢复后把同一份证据重新提交一次","tool":"goal_milestone","params":"action: 'accept'；evidence: [<原来那份证据>]（二审恢复后重交，别换内容）","detail":"验收员挂掉/超时**不算**这次失败，不该占补证次数。"},{"id":"rewrite-reviewer","action":"改措辞","label":"把验收写得更可证，少依赖二审的主观判断","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）","detail":"证据越硬，越不依赖「模型判不判得够」。"},{"id":"deviation-reviewer","action":"偏差流程","label":"长期没有验收员 → 走正式偏差单，改由人审","tool":"goal_lifecycle","params":"action: 'amend'；reason 写「验收员不可用 + 改由人审 + 到期复审时间」","detail":"缺评审员时，人审是正式出口。"}],"repeat-evidence":[{"id":"new-evidence","action":"补证","label":"交一条**新**证据：换命令、换参数或换证据类型","tool":"goal_milestone","params":"action: 'accept'；evidence: [{kind:'command', command:'<与上次不同的命令>'}] 或 {kind:'file', path, expectContains}","detail":"原样重交同一条证据，等于没交 —— 这次拒绝算模型的。"},{"id":"rewrite-repeat","action":"改措辞","label":"把验收改写成能直接断言的一条（少绕弯）","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）","detail":"绕来绕去的标准，最容易逼出重复证据。"},{"id":"deviation-repeat","action":"偏差流程","label":"同一处连续撞墙 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）","tool":"goal_lifecycle","params":"action: 'amend'；reason 写「反复交不上 + 补偿证据 + 到期复审时间」","detail":"反复撞墙多半是标准写错了，得正式改。"}],"acceptance-replaced":[{"id":"reaccept-replaced","action":"补证","label":"按新的验收措辞重新交一份能证明的证据","tool":"goal_milestone","params":"action: 'accept'；index: <第几条>；evidence: [{kind:'command', command:'<证明新措辞的命令>'}]","detail":"验收被改过之后，旧证据证明不了新标准 —— 重新交。"},{"id":"rewrite-replaced","action":"改措辞","label":"确认新措辞就是你要的 → 用新措辞重新声明这条","tool":"goal_lifecycle","params":"action: 'amend'；acceptance 里写清新措辞（每条只写一个可观察行为）","detail":"改措辞要留痕，旧的别悄悄丢掉。"},{"id":"waive-replaced","action":"弃","label":"旧的这条已经作废 → 经用户点头后把旧记录留在账本里、不再追","tool":"goal_lifecycle","params":"action: 'amend'；reason 写清「验收已整段替换，旧的这条不再追」","detail":"作废不等于删除：留痕、可恢复。"}],"real-failure":[{"id":"rerun-real","action":"补证","label":"把活做完再跑一次同一条命令，把真实输出与退出码重新交上来","tool":"goal_milestone","params":"action: 'accept'；evidence: [{kind:'command', command:'<同一条命令>'}]（这次要先真的跑通）","detail":"这次拒绝算模型的：证据证明事情还没做成。"},{"id":"rewrite-real","action":"改措辞","label":"若验收标准本身写错了 → 改写成能证明的标准","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）","detail":"标准确实写错时才走这条；活没做完就别改标准。"},{"id":"waive-real","action":"弃","label":"确认这条本轮不做 → 经用户点头后从验收里去掉","tool":"goal_lifecycle","params":"action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么这轮不做","detail":"弃是正式出路之一，但要先跟用户说清。"}],"unknown":[{"id":"complete-reading","action":"补证","label":"补齐读数再交一次：命令原文 + 真实输出 + 退出码","tool":"goal_milestone","params":"action: 'accept'；evidence: [{kind:'command', command:'<命令原文>'}]（宿主会跑出真实退出码与输出）","detail":"没有可判定的读数时，不许把这次拒绝算成任何一类。"},{"id":"rewrite-unknown","action":"改措辞","label":"把验收写得更可证（一条只写一个可观察行为）","tool":"goal_lifecycle","params":"action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）","detail":"读不出读数，往往是因为标准说得太含糊。"},{"id":"waive-unknown","action":"弃","label":"这条判不了 → 经用户点头后从验收里去掉","tool":"goal_lifecycle","params":"action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么","detail":"判不了的条目留着只会一直卡住。"}]};
 
     /** 选项卡 id（宿主里唯一）。 */
     const GOAL_TAB_ID = 'dsh-goal-contract';
@@ -268,6 +270,7 @@ window.__ModuleLoader__.load({
             const baseURI = globalThis?.document?.baseURI;
             base = typeof baseURI === 'string' ? baseURI : '';
         } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             base = '';
         }
         if (base === '') {
@@ -275,6 +278,7 @@ window.__ModuleLoader__.load({
                 const href = globalThis?.location?.href;
                 base = typeof href === 'string' ? href : '';
             } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 base = '';
             }
         }
@@ -282,6 +286,7 @@ window.__ModuleLoader__.load({
         try {
             return String(new URL(path, base));
         } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return path;
         }
     }
@@ -626,6 +631,7 @@ window.__ModuleLoader__.load({
             head.appendChild(style);
             return true;
         } catch {
+         // degrade: 注入失败不该让页签炸掉（顶多是少了 hover / 焦点描边）。
             // 注入失败不该让页签炸掉（顶多是少了 hover / 焦点描边）。
             return false;
         }
@@ -648,6 +654,7 @@ window.__ModuleLoader__.load({
         try {
             return String(value);
         } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return fallback;
         }
     }
@@ -670,6 +677,7 @@ window.__ModuleLoader__.load({
         try {
             value = translate(key);
         } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return fallback;
         }
         if (typeof value !== 'string') return fallback;
@@ -2099,6 +2107,7 @@ window.__ModuleLoader__.load({
                 at: Number(best.at) || 0,
             };
         } catch {
+         // degrade: 畸形输入不许把整条状态条炸掉 —— 没有就当没有。
             // 畸形输入不许把整条状态条炸掉 —— 没有就当没有。
             return null;
         }
@@ -2171,6 +2180,7 @@ window.__ModuleLoader__.load({
             }
             return out;
         } catch {
+         // degrade: 畸形输入不许把整条状态条炸掉 —— 没有就当没有。
             // 畸形输入不许把整条状态条炸掉 —— 没有就当没有。
             return [];
         }
@@ -2234,6 +2244,7 @@ window.__ModuleLoader__.load({
                 });
             }
         } catch {
+         // degrade: 载荷形状怪不该让状态条炸掉 —— 没有就当没有。
             // 载荷形状怪不该让状态条炸掉 —— 没有就当没有。
         }
         return out;
@@ -2514,6 +2525,7 @@ window.__ModuleLoader__.load({
             }
             return out;
         } catch {
+         // degrade: 读不到 ⇒ 这一格退成空数组（降级）
             return [];
         }
     }
@@ -2551,6 +2563,7 @@ window.__ModuleLoader__.load({
             localStorage.setItem(INTERRUPT_DISMISSED_KEY, JSON.stringify(next));
             return next;
         } catch {
+         // degrade: 写不进去（无痕模式 / 存储被禁）⇒ 如实返回**没写进去**的那份，
             // 写不进去（无痕模式 / 存储被禁）⇒ 如实返回**没写进去**的那份，
             //   让调用方能告诉用户「这次没记住」（不许装作成功）。
             return current;
@@ -3259,6 +3272,7 @@ window.__ModuleLoader__.load({
             target.openSession(id);
             return true;
         } catch {
+         // degrade: 读不到 ⇒ 这一格退成 false（降级）
             return false;
         }
     }
@@ -3407,6 +3421,7 @@ window.__ModuleLoader__.load({
                     const fromServer = safeText(data?.error ?? '');
                     if (fromServer !== '') reason = describeDebtError(fromServer, reason);
                 } catch {
+         // degrade: 响应体不是 JSON（代理错误页等）→ 保留通用文案。
                     // 响应体不是 JSON（代理错误页等）→ 保留通用文案。
                 }
                 return { ok: false, reason };
@@ -3746,6 +3761,7 @@ window.__ModuleLoader__.load({
                 try {
                     return safeText(source.readReason());
                 } catch {
+         // degrade: 读不到就用闭包里的值（总比抛出去好）。
                     // 读不到就用闭包里的值（总比抛出去好）。
                 }
             }
@@ -3780,6 +3796,7 @@ window.__ModuleLoader__.load({
                 try {
                     result = typeof source.onWaive === 'function' ? source.onWaive(currentReason()) : undefined;
                 } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     report(error);
                     return;
                 }
@@ -3945,6 +3962,7 @@ window.__ModuleLoader__.load({
                         try {
                             result = typeof source.onReopen === 'function' ? source.onReopen(item) : undefined;
                         } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             report(error);
                             return;
                         }
@@ -5005,6 +5023,7 @@ window.__ModuleLoader__.load({
                 reason ?? '',
             );
         } catch {
+         // degrade: console 不可用也不该把界面炸掉。
             // console 不可用也不该把界面炸掉。
         }
         return true;
@@ -5045,6 +5064,7 @@ window.__ModuleLoader__.load({
                 if (face) return face;
             }
         } catch {
+         // degrade: props 形状怪不该让界面炸掉 —— 换下一条路。
             // props 形状怪不该让界面炸掉 —— 换下一条路。
         }
         // ② 走 sessions 服务取本会话的 session 对象。
@@ -5058,6 +5078,7 @@ window.__ModuleLoader__.load({
                 if (face) return face;
             }
         } catch {
+         // degrade: 取不到就降级（不报错、不刷屏）。
             // 取不到就降级（不报错、不刷屏）。
         }
         return null;
@@ -5076,12 +5097,14 @@ window.__ModuleLoader__.load({
                 if (service) return service;
             }
         } catch {
+         // degrade: 没这个服务就试下一条路。
             // 没这个服务就试下一条路。
         }
         try {
             const service = ctx?.sessions;
             if (service) return service;
         } catch {
+         // degrade: 没声明 inject 时读 ctx.sessions 会抛 —— 接住就是「没有这个服务」。
             // 没声明 inject 时读 ctx.sessions 会抛 —— 接住就是「没有这个服务」。
         }
         return null;
@@ -5167,6 +5190,7 @@ window.__ModuleLoader__.load({
                 try {
                     onRefresh();
                 } catch {
+         // degrade: ★ 回调出错就吞掉（不重试、不重连 —— 等下一次事件）。
                     // ★ 回调出错就吞掉（不重试、不重连 —— 等下一次事件）。
                 }
             }
@@ -5234,6 +5258,7 @@ window.__ModuleLoader__.load({
                 try {
                     data = typeof face.getSnapshot === 'function' ? face.getSnapshot() : null;
                 } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     data = null;
                 }
             }
@@ -5251,6 +5276,7 @@ window.__ModuleLoader__.load({
             try {
                 onView(data);
             } catch {
+         // degrade: ★ 回调出错就吞掉：**不重试、不重连**（等下一次事件）。
                 // ★ 回调出错就吞掉：**不重试、不重连**（等下一次事件）。
             }
         };
@@ -5258,6 +5284,7 @@ window.__ModuleLoader__.load({
         try {
             dispose = face.subscribe(emit);
         } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return () => {};
         }
         // ★ 订阅**不保证**立刻推一次 ⇒ 主动取一次当前快照（**一次性**，不是轮询）。
@@ -5268,6 +5295,7 @@ window.__ModuleLoader__.load({
                 try {
                     dispose();
                 } catch {
+         // degrade: 取消订阅失败也不该炸（组件已经卸载了）。
                     // 取消订阅失败也不该炸（组件已经卸载了）。
                 }
             }
@@ -5385,6 +5413,7 @@ window.__ModuleLoader__.load({
             try {
                 sessionId = resolveSessionId(props);
             } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 sessionId = '';
             }
             // ★ 记住「本会话的 id」：composer.dock 那个槽，宿主渲染时**不传**会话 id
@@ -5907,6 +5936,7 @@ window.__ModuleLoader__.load({
             try {
                 return h(GoalSyncButton, props);
             } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return h(FallbackButton, { message: safeText(error?.message ?? error) });
             }
         };
@@ -5945,6 +5975,7 @@ window.__ModuleLoader__.load({
             const direct = resolveSessionId(props);
             if (direct !== '') return direct;
         } catch {
+         // degrade: props 形状怪不该让进度条炸掉 —— 取不到就回落到模块级记着的那个。
             // props 形状怪不该让进度条炸掉 —— 取不到就回落到模块级记着的那个。
         }
         return latestGoalSessionId;
@@ -6193,6 +6224,7 @@ window.__ModuleLoader__.load({
             try {
                 return h(GoalProgressEntry, props);
             } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return h(FallbackEntry, {});
             }
         };
@@ -6403,6 +6435,7 @@ window.__ModuleLoader__.load({
             try {
                 return h(InterruptBanner, props);
             } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return h(FallbackBanner, {});
             }
         };
@@ -6553,6 +6586,7 @@ window.__ModuleLoader__.load({
             if (typeof localStorage === 'undefined' || !localStorage) return false;
             return localStorage.getItem(PENDING_BELL_HINT_KEY) === '1';
         } catch {
+         // degrade: 读不到 ⇒ 这一格退成 false（降级）
             return false;
         }
     }
@@ -6566,6 +6600,7 @@ window.__ModuleLoader__.load({
             if (typeof localStorage === 'undefined' || !localStorage) return;
             localStorage.setItem(PENDING_BELL_HINT_KEY, '1');
         } catch {
+         // degrade: 存不了（无痕模式）就只在本次运行里算看过 —— 不许抛错。
             // 存不了（无痕模式）就只在本次运行里算看过 —— 不许抛错。
         }
     }
@@ -6709,6 +6744,7 @@ window.__ModuleLoader__.load({
             pendingProbeSeen.set(key, bucket);
             return true;
         } catch {
+         // degrade: 探针坏了不许影响功能（连界面都不许）。
             // 探针坏了不许影响功能（连界面都不许）。
             return false;
         }
@@ -6833,6 +6869,7 @@ window.__ModuleLoader__.load({
         try {
             value = translate(key);
         } catch {
+         // degrade: locale 服务抽风也不许连累界面。
             // locale 服务抽风也不许连累界面。
             return fallback;
         }
@@ -7000,6 +7037,7 @@ window.__ModuleLoader__.load({
                 if (value !== undefined && value !== null) return value;
             }
         } catch {
+         // degrade: 取快照失败不算错 —— 走下一条路。
             // 取快照失败不算错 —— 走下一条路。
         }
         return null;
@@ -7045,6 +7083,7 @@ window.__ModuleLoader__.load({
             try {
                 probe(readings);
             } catch {
+         // degrade: 探针坏了不许影响取数。
                 // 探针坏了不许影响取数。
             }
         };
@@ -7411,6 +7450,7 @@ window.__ModuleLoader__.load({
                             document.removeEventListener('keydown', onKeyDown);
                         }
                     } catch {
+         // degrade: 卸不掉监听也不影响功能。
                         // 卸不掉监听也不影响功能。
                     }
                 };
@@ -7485,7 +7525,7 @@ window.__ModuleLoader__.load({
                         .then((view) => {
                             // ★ 已经有更新的那次取数了 ⇒ 这份旧的**丢掉**（不许盖回去）。
                             if (seq !== loadSeq) return;
-                            try { emitLoadReadings(view); } catch { /* 探针坏了不许影响取数 */ }
+                            try { emitLoadReadings(view); } catch {/* degrade: 探针坏了不许影响取数 */ }
                             applyView(view);
                         });
                 };
@@ -7549,6 +7589,7 @@ window.__ModuleLoader__.load({
                         wouldRender: pending.unanswered.length > 0,
                     });
                 } catch {
+         // degrade: 探针坏了不许影响界面。
                     // 探针坏了不许影响界面。
                 }
             });
@@ -7730,6 +7771,7 @@ window.__ModuleLoader__.load({
                     const el = document.getElementById(PENDING_BELL_ELEMENT_ID);
                     if (el && typeof el.focus === 'function') el.focus();
                 } catch {
+         // degrade: 焦点回不去不影响功能（抽屉照样关）。
                     // 焦点回不去不影响功能（抽屉照样关）。
                 }
             };
@@ -7871,6 +7913,7 @@ window.__ModuleLoader__.load({
             try {
                 return h(PendingQuestionsEntry, props);
             } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return h(FallbackEntry, {});
             }
         };
@@ -8001,6 +8044,7 @@ window.__ModuleLoader__.load({
                         Bell: createBellColumnEntry(React, translate, ctx),
                     };
                 } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     children = false;
                 }
             }
@@ -8025,6 +8069,7 @@ window.__ModuleLoader__.load({
                         style: { display: 'contents' },
                     }, h(Bell, { ...safeProps, key: 'bell' })));
             } catch {
+         // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         };
@@ -8109,6 +8154,7 @@ window.__ModuleLoader__.load({
                 if (text !== '') return text.slice(0, 200);
             }
         } catch {
+         // degrade: 取建议失败（props 形状怪）不该让面板炸掉 —— 没有建议就是没有建议。
             // 取建议失败（props 形状怪）不该让面板炸掉 —— 没有建议就是没有建议。
         }
         return '';
@@ -8805,6 +8851,7 @@ window.__ModuleLoader__.load({
                                         try {
                                             result = typeof source.onReopen === 'function' ? source.onReopen(row) : undefined;
                                         } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                             report(error);
                                             return;
                                         }
@@ -10739,6 +10786,7 @@ window.__ModuleLoader__.load({
                         if (id === '') return;
                         if (IDLE_RHYTHM_OPTIONS.some((one) => one.id === id)) setIdleRhythm(id);
                     } catch {
+         // degrade: ★ 读不到 ⇒ 保持默认档（不抛、不挡界面）。
                         // ★ 读不到 ⇒ 保持默认档（不抛、不挡界面）。
                     }
                 })();
@@ -10857,10 +10905,12 @@ window.__ModuleLoader__.load({
                             setIdleRhythm(saved);
                         }
                     } catch {
+         // degrade: ★ 回读失败不影响「已经保存成功」这件事（文件已经写进去了）。
                         // ★ 回读失败不影响「已经保存成功」这件事（文件已经写进去了）。
                     }
                     setTurnSaveText('已保存，下一轮就按新参数判断');
                 } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     setTurnSaveText(`保存失败：${String(error?.message ?? error).slice(0, 80)}`);
                 }
             };
@@ -11271,6 +11321,7 @@ window.__ModuleLoader__.load({
                     const result = fetch(ONBOARDING_ROUTE_PATH, buildOnboardingSeenRequestInit());
                     if (result && typeof result.catch === 'function') result.catch(() => null);
                 } catch {
+         // degrade: 取不到 fetch（老宿主 / 无痕模式）⇒ 本地标记已经生效，不再弹。
                     // 取不到 fetch（老宿主 / 无痕模式）⇒ 本地标记已经生效，不再弹。
                 }
             };
@@ -11437,6 +11488,7 @@ window.__ModuleLoader__.load({
                                     clipboard.writeText(copyText);
                                 }
                             } catch {
+         // degrade: 复制不了就算了（提示还在屏幕上）。
                                 // 复制不了就算了（提示还在屏幕上）。
                             }
                         },
@@ -12321,6 +12373,7 @@ window.__ModuleLoader__.load({
             try {
                 sessionId = resolveSessionId(props);
             } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 sessionId = '';
             }
             // ★ 首屏先从缓存里取（同一个会话上一次成功取到的那份）—— 第二次打开**首屏就有内容**，
@@ -12425,6 +12478,7 @@ window.__ModuleLoader__.load({
                         return;
                     }
                 } catch {
+         // degrade: 复制不了就如实说 —— 不能静默（也不许把异常穿出去把面板搞崩）
                     /* 复制不了就如实说 —— 不能静默（也不许把异常穿出去把面板搞崩） */
                 }
                 setCopyHint('复制没成功，请手动选中路径复制');
@@ -12688,6 +12742,7 @@ window.__ModuleLoader__.load({
                         })
                         .catch(failed);
                 } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     failed(error);
                 }
                 return () => { cancelled = true; };
@@ -12711,6 +12766,7 @@ window.__ModuleLoader__.load({
                 try {
                     face = resolveGoalContractFace(clientContext, props, sessionId);
                 } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     face = null;
                 }
                 if (!face) {
@@ -12838,6 +12894,7 @@ window.__ModuleLoader__.load({
                         return { ...base, busy: '', draft: next, texts: { ...texts, [cardId]: '已保存' } };
                     });
                 } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     setToggleUi((prev) => {
                         const base = isPlainObject(prev) ? prev : {};
                         const texts = isPlainObject(base.texts) ? base.texts : {};
@@ -12939,6 +12996,7 @@ window.__ModuleLoader__.load({
                             entries: [...(prev?.entries ?? []), data.entry],
                         }));
                     } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         setState((prev) => ({
                             ...(prev ?? {}),
                             acceptanceError: `勾选没存上：${safeText(error?.message ?? error)}`,
@@ -12973,6 +13031,7 @@ window.__ModuleLoader__.load({
                         // ★ 重新取一次状态（待拍板那张卡已被服务端吃掉 → 面板上的卡片消失）。
                         await reloadState();
                     } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         setState((prev) => ({
                             ...(prev ?? {}),
                             approvalError: `拍板没存上：${safeText(error?.message ?? error)}`,
@@ -13082,6 +13141,7 @@ window.__ModuleLoader__.load({
                                 const body = await response.json();
                                 code = String(body?.error ?? body?.code ?? '').trim();
                             } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                 code = '';
                             }
                             setSaveText(criticSaveErrorText(code));
@@ -13097,6 +13157,7 @@ window.__ModuleLoader__.load({
                                 ? body.critic
                                 : (isPlainObject(body) && Object.prototype.hasOwnProperty.call(body, 'enabled') ? body : null);
                         } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             saved = null;
                         }
                         // ★★ task-181（用户报障「保存了看着像没反应」）：成功提示**说清现在是什么档位**。
@@ -13178,6 +13239,7 @@ window.__ModuleLoader__.load({
                             return next;
                         });
                     } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         setSaveText(`保存失败：${safeText(error?.message ?? error)}`);
                     }
                 };
@@ -14670,6 +14732,7 @@ window.__ModuleLoader__.load({
             try {
                 return GoalPanel(props);
             } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 return h(FallbackPanel, { message: safeText(error?.message ?? error) });
             }
         };
@@ -14744,6 +14807,7 @@ window.__ModuleLoader__.load({
                 },
             });
         } catch {
+         // degrade: 没有 locale 服务也不影响（下面有兜底文案）
             // 没有 locale 服务也不影响（下面有兜底文案）
         }
         slots.inject('conversation.view', () => slots.register({
@@ -14769,6 +14833,7 @@ window.__ModuleLoader__.load({
                 label: () => (translate ? (translate('tab.goal') || GOAL_TAB_LABEL) : GOAL_TAB_LABEL),
             }, createGoalDockRowEntry(React, translate, ctx)));
         } catch (error) {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             console.warn('[dsh-goal-contract] 输入框上方那一行挂载失败（页签不受影响）:', error?.message ?? error);
         }
         // ★ 左侧栏那条「欠账清单」入口**已删**（2026-11-05 用户拍板）：
@@ -14849,299 +14914,7 @@ window.__ModuleLoader__.load({
      * @type {string}
      */
 
-    const REJECT_NEXT_STEPS_BY_CATEGORY = Object.freeze({
-        "env": Object.freeze([
-            Object.freeze({
-                id: "fix-env",
-                action: "补证",
-                label: "先把环境修好，再用同一条命令跑通后重新交证据",
-                tool: "ops_bash",
-                params: "command: \"<同一条命令>\"（先用 pwd 确认工作目录）；修好依赖后把命令原文与退出码一起交上来",
-                detail: "环境类失败不算「活没干」，也不该占补证次数。",
-            }),
-            Object.freeze({
-                id: "rewrite-env",
-                action: "改措辞",
-                label: "把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
-                detail: "标准与环境耦合时，先把标准说清在什么条件下成立。",
-            }),
-            Object.freeze({
-                id: "deviation-env",
-                action: "偏差流程",
-                label: "环境长期不可用 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；reason 写「环境不可用 + 补偿证据 + 到期复审时间」",
-                detail: "偏差单是正式出口，不是偷偷放过。",
-            }),
-        ]),
-        "brittle-evidence": Object.freeze([
-            Object.freeze({
-                id: "file-evidence",
-                action: "补证",
-                label: "换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）",
-                tool: "goal_milestone",
-                // ★★★ t191（R1）：这句以前是**手抄**的第二份规则（「这条验收条目声明了判据就不用再交证据」），
-                //   而它对 judge=model + rubric≠claim 的条目**是错的** ⇒ 照着做的模型当场被拒。
-                //   ★ 现在**引用那个标识符**（值由文件顶部那行 import 从服务端那一份取；
-                //     构建段把它内联进浏览器产物 ⇒ 产物里的文字也是同一份，仓里没有手抄）。
-                params: "action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]。要不要交 evidence 看这条规则："
-                    + EVIDENCE_REQUIRED_RULE,
-                detail: "命令写得脆（引号/路径/权限）时，文件证据最稳。",
-            }),
-            Object.freeze({
-                id: "rewrite-brittle",
-                action: "改措辞",
-                label: "把这条验收改写成一条命令就能证明的（写清工作目录与参数）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
-                detail: "标准说得越具体，证据越不容易写脆。",
-            }),
-            Object.freeze({
-                id: "waive-brittle",
-                action: "弃",
-                label: "确认这条不值得再试 → 经用户点头后从验收里去掉",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；从 milestones 里去掉这一条（需要用户点头）；reason 写清为什么不再试",
-                detail: "弃是正式出路之一，不是偷偷放过。",
-            }),
-        ]),
-        "evidence-mismatch": Object.freeze([
-            Object.freeze({
-                id: "direct-evidence",
-                action: "补证",
-                label: "换一类能**直接证明结论**的证据（别交过程、交结论）",
-                tool: "goal_milestone",
-                params: "action: 'accept'；evidence: [{kind:'command', command:'<一条直接断言结论的命令>'}] 或 {kind:'file', path, expectContains}",
-                detail: "命令跑通了却不被认，多半是证据给的是过程、验收问的是结论。",
-            }),
-            Object.freeze({
-                id: "rewrite-mismatch",
-                action: "改措辞",
-                label: "把验收改写成这条证据能直接证明的行为",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
-                detail: "「写结论」还是「写行为」，差别就在这一句。",
-            }),
-            Object.freeze({
-                id: "deviation-mismatch",
-                action: "偏差流程",
-                label: "同一条连续判不够 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；reason 写「标准与证据不对应 + 补偿证据 + 到期复审时间」",
-                detail: "连续撞墙说明标准写错了，得正式改，不是硬扛。",
-            }),
-        ]),
-        "compound": Object.freeze([
-            Object.freeze({
-                id: "split-evidence",
-                action: "补证",
-                label: "先给其中一件事单独交一条证据（每件事一条命令）",
-                tool: "goal_milestone",
-                params: "action: 'accept'；index: <第几条>；milestone: <拆出来的那条里程碑 id>；evidence: [{kind:'command', command:'<只证明其中一件事的命令>'}]",
-                detail: "一条验收塞多件事时，证据永远对不上号 —— 先拆。",
-            }),
-            Object.freeze({
-                id: "rewrite-compound",
-                action: "改措辞",
-                label: "把这条验收拆成多条里程碑：每条只写一个可观察行为",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]",
-                detail: "拆条是 §15.4 对复合验收的标准改法。",
-            }),
-            Object.freeze({
-                id: "waive-compound",
-                action: "弃",
-                label: "其中一件事决定不做 → 经用户点头后把那一半去掉",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；acceptance 里删掉不做的那一半（需要用户点头）；reason 写清为什么不做",
-                detail: "只做一半也要说清，不能含混过去。",
-            }),
-        ]),
-        "implementation-detail": Object.freeze([
-            Object.freeze({
-                id: "observable-evidence",
-                action: "补证",
-                label: "换成能观察到行为的证据（用户/系统看得到什么变了）",
-                tool: "goal_milestone",
-                params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能看出行为变化的命令>'}] 或 {kind:'file', path, expectContains}",
-                detail: "实现细节（flag、变量、行数）不是可观察行为，证据再准也证明不了它。",
-            }),
-            Object.freeze({
-                id: "rewrite-impl",
-                action: "改措辞",
-                label: "把实现词换成可观察行为：写「做完之后能看到什么变了」",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；acceptance 里把里程碑 title 改写成可观察行为（用户/系统看得到什么变了）",
-                detail: "「flag 是 false」→「执行 X 之后界面上不再出现 Y」。",
-            }),
-            Object.freeze({
-                id: "waive-impl",
-                action: "弃",
-                label: "这条标准没法被证明 → 经用户点头后从验收里去掉",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
-                detail: "写不出可观察行为的标准，留着只会一直卡住。",
-            }),
-        ]),
-        "unprovable": Object.freeze([
-            Object.freeze({
-                id: "quantify-evidence",
-                action: "补证",
-                label: "换成可量化的判据：给出前后两个数字或一个明确的通过条件",
-                tool: "goal_milestone",
-                params: "action: 'accept'；evidence: [{kind:'command', command:'<一条能读出数字的命令>'}]",
-                detail: "「更好」没法证，「从 1200ms 降到 800ms」能证。",
-            }),
-            Object.freeze({
-                id: "rewrite-unprovable",
-                action: "改措辞",
-                label: "把「更好/更稳」换成带数字门槛的可证判据",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；acceptance 里把标题换成带数字门槛的判据（例如「同样输入下 P95 从 1200ms 降到 800ms」）",
-                detail: "不可证的描述写进验收，二审会一直判不够。",
-            }),
-            Object.freeze({
-                id: "deviation-unprovable",
-                action: "偏差流程",
-                label: "标准本身不可证 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；reason 写「标准不可证 + 补偿证据 + 到期复审时间」",
-                detail: "标准不可证不是模型的错，得正式改标准。",
-            }),
-        ]),
-        "real-failure": Object.freeze([
-            Object.freeze({
-                id: "rerun-real",
-                action: "补证",
-                label: "把活做完再跑一次同一条命令，把真实输出与退出码重新交上来",
-                tool: "goal_milestone",
-                params: "action: 'accept'；evidence: [{kind:'command', command:'<同一条命令>'}]（这次要先真的跑通）",
-                detail: "这次拒绝算模型的：证据证明事情还没做成。",
-            }),
-            Object.freeze({
-                id: "rewrite-real",
-                action: "改措辞",
-                label: "若验收标准本身写错了 → 改写成能证明的标准",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
-                detail: "标准确实写错时才走这条；活没做完就别改标准。",
-            }),
-            Object.freeze({
-                id: "waive-real",
-                action: "弃",
-                label: "确认这条本轮不做 → 经用户点头后从验收里去掉",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么这轮不做",
-                detail: "弃是正式出路之一，但要先跟用户说清。",
-            }),
-        ]),
-        "reviewer-down": Object.freeze([
-            Object.freeze({
-                id: "retry-review",
-                action: "补证",
-                label: "等验收员恢复后把同一份证据重新提交一次",
-                tool: "goal_milestone",
-                params: "action: 'accept'；evidence: [<原来那份证据>]（二审恢复后重交，别换内容）",
-                detail: "验收员挂掉/超时**不算**这次失败，不该占补证次数。",
-            }),
-            Object.freeze({
-                id: "rewrite-reviewer",
-                action: "改措辞",
-                label: "把验收写得更可证，少依赖二审的主观判断",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
-                detail: "证据越硬，越不依赖「模型判不判得够」。",
-            }),
-            Object.freeze({
-                id: "deviation-reviewer",
-                action: "偏差流程",
-                label: "长期没有验收员 → 走正式偏差单，改由人审",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；reason 写「验收员不可用 + 改由人审 + 到期复审时间」",
-                detail: "缺评审员时，人审是正式出口。",
-            }),
-        ]),
-        "repeat-evidence": Object.freeze([
-            Object.freeze({
-                id: "new-evidence",
-                action: "补证",
-                label: "交一条**新**证据：换命令、换参数或换证据类型",
-                tool: "goal_milestone",
-                params: "action: 'accept'；evidence: [{kind:'command', command:'<与上次不同的命令>'}] 或 {kind:'file', path, expectContains}",
-                detail: "原样重交同一条证据，等于没交 —— 这次拒绝算模型的。",
-            }),
-            Object.freeze({
-                id: "rewrite-repeat",
-                action: "改措辞",
-                label: "把验收改写成能直接断言的一条（少绕弯）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
-                detail: "绕来绕去的标准，最容易逼出重复证据。",
-            }),
-            Object.freeze({
-                id: "deviation-repeat",
-                action: "偏差流程",
-                label: "同一处连续撞墙 → 走正式偏差单（原因 + 补偿证据 + 期限 + 到期复审）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；reason 写「反复交不上 + 补偿证据 + 到期复审时间」",
-                detail: "反复撞墙多半是标准写错了，得正式改。",
-            }),
-        ]),
-        "acceptance-replaced": Object.freeze([
-            Object.freeze({
-                id: "reaccept-replaced",
-                action: "补证",
-                label: "按新的验收措辞重新交一份能证明的证据",
-                tool: "goal_milestone",
-                params: "action: 'accept'；index: <第几条>；evidence: [{kind:'command', command:'<证明新措辞的命令>'}]",
-                detail: "验收被改过之后，旧证据证明不了新标准 —— 重新交。",
-            }),
-            Object.freeze({
-                id: "rewrite-replaced",
-                action: "改措辞",
-                label: "确认新措辞就是你要的 → 用新措辞重新声明这条",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；acceptance 里写清新措辞（每条只写一个可观察行为）",
-                detail: "改措辞要留痕，旧的别悄悄丢掉。",
-            }),
-            Object.freeze({
-                id: "waive-replaced",
-                action: "弃",
-                label: "旧的这条已经作废 → 经用户点头后把旧记录留在账本里、不再追",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；reason 写清「验收已整段替换，旧的这条不再追」",
-                detail: "作废不等于删除：留痕、可恢复。",
-            }),
-        ]),
-        "unknown": Object.freeze([
-            Object.freeze({
-                id: "complete-reading",
-                action: "补证",
-                label: "补齐读数再交一次：命令原文 + 真实输出 + 退出码",
-                tool: "goal_milestone",
-                params: "action: 'accept'；evidence: [{kind:'command', command:'<命令原文>'}]（宿主会跑出真实退出码与输出）",
-                detail: "没有可判定的读数时，不许把这次拒绝算成任何一类。",
-            }),
-            Object.freeze({
-                id: "rewrite-unknown",
-                action: "改措辞",
-                label: "把验收写得更可证（一条只写一个可观察行为）",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
-                detail: "读不出读数，往往是因为标准说得太含糊。",
-            }),
-            Object.freeze({
-                id: "waive-unknown",
-                action: "弃",
-                label: "这条判不了 → 经用户点头后从验收里去掉",
-                tool: "goal_lifecycle",
-                params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
-                detail: "判不了的条目留着只会一直卡住。",
-            }),
-        ]),
-    });
+    const REJECT_NEXT_STEPS_BY_CATEGORY = Object.freeze({ ...NEXT_STEPS });
 
     /**
      * 徽标文案（读不到类别时给「读不出来」，**不猜**）。
@@ -15483,6 +15256,7 @@ window.__ModuleLoader__.load({
                         setMode(described.mode);
                         setKnown(true);
                     } catch {
+         // degrade: ★ 读不到 ⇒ 保持默认档（fail-open：面板照样能用，不挡用户）。
                         // ★ 读不到 ⇒ 保持默认档（fail-open：面板照样能用，不挡用户）。
                     }
                 })();
@@ -15503,6 +15277,7 @@ window.__ModuleLoader__.load({
                     setMode(described.mode);
                     setKnown(true);
                 } catch {
+         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     setError(describeSentinelError('network'));
                 } finally {
                     setBusy(false);

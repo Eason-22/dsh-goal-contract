@@ -438,6 +438,7 @@ export async function withSentinelTimeout(promise, ms, fallback = null) {
         try {
             return await promise;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return fallback;
         }
     }
@@ -455,12 +456,14 @@ export async function withSentinelTimeout(promise, ms, fallback = null) {
         const winner = await Promise.race([guarded, timed]);
         return winner?.ok === true ? winner.value : fallback;
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return fallback;
     } finally {
         if (timer !== null) {
             try {
                 clearTimeout(timer);
             } catch {
+     // degrade: 忽略（清理失败不影响判定）。
                 // 忽略（清理失败不影响判定）。
             }
         }
@@ -622,6 +625,7 @@ export function createDetectRuntime({
         try {
             log?.warn?.('[dsh-goal-contract][detect-runtime] ' + String(text ?? ''));
         } catch {
+     // degrade: logger 自己也坏了 ⇒ 什么都不做（fail-open 的最后一道）。
             // logger 自己也坏了 ⇒ 什么都不做（fail-open 的最后一道）。
         }
     }
@@ -674,6 +678,7 @@ export function createDetectRuntime({
                 });
             return true;
         } catch (err) {
+     // degrade: ★★ 同一个闸：目录建不出来（写不进去）也只报第一次。
             // ★★ 同一个闸：目录建不出来（写不进去）也只报第一次。
             if (!auditWriteWarned) {
                 auditWriteWarned = true;
@@ -694,6 +699,7 @@ export function createDetectRuntime({
             const turn = collector.getTurn(String(sessionId ?? ''));
             return String(turn?.turnId ?? '');
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
             return '';
         }
     }
@@ -712,6 +718,7 @@ export function createDetectRuntime({
             const turn = collector.getTurn(String(sessionId ?? ''), id);
             return turn ? id : '';
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
             return '';
         }
     }
@@ -779,6 +786,7 @@ export function createDetectRuntime({
         try {
             return ledgerRead() ?? null;
         } catch (err) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn('账本增量读取失败（按空处理）：' + String(err?.message ?? err));
             return null;
         }
@@ -795,6 +803,7 @@ export function createDetectRuntime({
         try {
             return provider() ?? null;
         } catch (err) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn('上下文读取失败（按空处理）：' + String(err?.message ?? err));
             return null;
         }
@@ -823,6 +832,7 @@ export function createDetectRuntime({
             const latest = latestUserTextOf(payload?.decision?.messages ?? payload?.messages);
             return latest !== '' && !known.has(fingerprintText(latest, 'u'));
         } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             return false;
         }
     }
@@ -854,6 +864,7 @@ export function createDetectRuntime({
             // ★ 按回合结束的口径补判那一轮（`turnId` 指名要补哪一轮）。
             return api.onTurnEnd({ sessionId, turnId: pending.turnId }, { interrupted: true });
         } catch (err) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn('打断补记失败（忽略，不影响这一轮）：' + String(err?.message ?? err));
             return null;
         }
@@ -911,6 +922,7 @@ export function createDetectRuntime({
             try {
                 backfilled = backfillInterruptedTurn(payload);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn('打断补记失败（忽略）：' + String(error?.message ?? error));
                 backfilled = null;
             }
@@ -922,6 +934,7 @@ export function createDetectRuntime({
                     pendingTurns.set(String(opened.sessionId ?? ''), { turnId: String(opened.turnId) });
                 }
             } catch (err) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn('用户消息采集失败（忽略）：' + String(err?.message ?? err));
             }
             return backfilled;
@@ -939,6 +952,7 @@ export function createDetectRuntime({
                 collector.onToolPreExecute(execution);
                 if (result !== undefined) collector.onToolResult(execution, result);
             } catch (err) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn('工具调用采集失败（忽略）：' + String(err?.message ?? err));
             }
         },
@@ -954,6 +968,7 @@ export function createDetectRuntime({
             try {
                 collector.onSessionEvent(session, event);
             } catch (err) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn('正文采集失败（忽略）：' + String(err?.message ?? err));
             }
         },
@@ -1120,6 +1135,7 @@ export function createDetectRuntime({
                     },
                 };
             } catch (err) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn('判定失败（fail-open：不判定、不注入）：' + String(err?.message ?? err));
                 return emptyDecision(sessionId);
             }
@@ -1139,6 +1155,7 @@ export function createDetectRuntime({
             try {
                 return claimInjection(sessionId, String(source ?? INJECT_SOURCE_LEGACY), turnId);
             } catch (err) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
                 warn('注入门问失败（按「不许注入」处理）：' + String(err?.message ?? err));
                 return false;
             }
@@ -1154,6 +1171,7 @@ export function createDetectRuntime({
             try {
                 return String(injectOwners.get(String(sessionId ?? ''))?.source ?? '');
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
                 return '';
             }
         },
@@ -1186,6 +1204,7 @@ export function createDetectRuntime({
             try {
                 await pendingAuditWrite;
             } catch {
+     // degrade: 写失败静默（审计不许连累判定）。
                 // 写失败静默（审计不许连累判定）。
             }
         },
@@ -1205,6 +1224,7 @@ export function createDetectRuntime({
             try {
                 return collector.listTurns(String(sessionId ?? ''));
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
                 return [];
             }
         },
@@ -1222,6 +1242,7 @@ export function createDetectRuntime({
             try {
                 return collector.recordUserMessage(sessionId, input);
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1237,6 +1258,7 @@ export function createDetectRuntime({
             try {
                 return collector.recordAssistantText(sessionId, input);
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1252,6 +1274,7 @@ export function createDetectRuntime({
             try {
                 return collector.recordToolResult(sessionId, input);
             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 return null;
             }
         },
@@ -1265,6 +1288,7 @@ export function createDetectRuntime({
             try {
                 collector.reset();
             } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 // 忽略。
             }
             idleStates.clear();
@@ -1331,6 +1355,7 @@ function lastActivityAtOf(turn) {
         if (latest === 0 && Number.isFinite(started)) latest = started;
         return latest;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 0（降级）
         return 0;
     }
 }

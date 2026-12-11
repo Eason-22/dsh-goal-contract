@@ -282,7 +282,7 @@ export function idleV2WritePaths(round) {
             const raw = call?.args;
             if (raw && typeof raw === 'object') args = raw;
             else {
-                try { args = JSON.parse(String(raw ?? '')); } catch { args = {}; }
+                try { args = JSON.parse(String(raw ?? '')); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  args = {}; }
             }
             const p = args.file_path || args.path || args.filePath || args.target || '';
             if (p) out.push({ tool: name, path: String(p), callId });

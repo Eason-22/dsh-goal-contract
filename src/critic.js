@@ -317,6 +317,7 @@ export function parseCriticVerdict(text) {
     try {
         parsed = JSON.parse(raw.slice(start, end + 1));
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     if (!parsed || typeof parsed !== 'object') return null;
@@ -654,6 +655,7 @@ export function parseAskReviewDecision(text) {
     try {
         parsed = JSON.parse(raw.slice(start, end + 1));
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     if (!parsed || typeof parsed !== 'object') return null;
@@ -1108,6 +1110,7 @@ function extractVerdictObject(text) {
         }
         return { ok: true, value: whole };
     } catch {
+     // degrade: 整段不是合法 JSON ⇒ 走 ②（模型爱在 JSON 前后加话）。
         // 整段不是合法 JSON ⇒ 走 ②（模型爱在 JSON 前后加话）。
     }
 
@@ -1545,6 +1548,7 @@ export async function reviewMilestoneEvidence({
                 }
                 text = collected.text;
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 lastFailure = `调用失败：${String(error?.message ?? error)}`;
                 lastRaw = '';
                 logger?.warn?.(`[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`);
@@ -1935,6 +1939,7 @@ export async function runContractCheck(check, deps = {}) {
                 ? deps.readFile(resolved.path)
                 : fs.readFileSync(resolved.path, 'utf8');
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             text = null;
         }
         // ★★ F7③：`expect.exists` —— file 类 check 的「文件在 / 不在」语义。

@@ -425,9 +425,9 @@ import {
     // ★★★ t62：追加型日志的**唯一写入口**（异步 + 单文件 10MB × 保留 3 份轮转）。
     //   注入审计以前是「同步追加」且无上限 ⇒ 收口到这里。
     appendBoundedLine,
-    // ★★ t79：等挂起的追加落盘（「写完马上读」的场景与测试用）。
-    //   追加是异步的 ⇒ 读之前要先 flush 一次，否则读到 0 行。
-    flushBoundedAppends,
+    // ★★★ t198：读诊断 / 审计文件的**唯一入口**（有界 + 补上还没落盘的那几行）。
+    //   读这些文件必须走它 —— 直接 readFileSync 会「刚写完就读不到」。
+    readDiagnosticFileSync,
     readNoteRecallState,
     // ★★ task-174：首次引导「已看过」状态（onboarding.json）的现成读法。
     //   ★ 这份状态**只落插件自己的 stateDir 文件** —— 绝不往宿主会话日志写自定义事件类型
@@ -909,6 +909,7 @@ export function readPendingSettle(stateDir, sessionId, options = {}) {
     try {
         text = fs.readFileSync(file, 'utf8');
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(`[${name}] 待答结算读不出来（按没有结算处理）: ${file} — ${error?.message ?? error}`);
             return {};
@@ -920,6 +921,7 @@ export function readPendingSettle(stateDir, sessionId, options = {}) {
     try {
         parsed = JSON.parse(text);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
         logger?.warn?.(`[${name}] 待答结算 JSON 解析失败（按没有结算处理）: ${file} — ${error?.message ?? error}`);
         return {};
     }
@@ -946,6 +948,7 @@ function readLegacyPendingSettleBucket(stateDir, sessionId, { logger = console }
     try {
         text = fs.readFileSync(legacy, 'utf8');
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(`[${name}] 老待答结算文件读不出来（按没有结算处理）: ${legacy} — ${error?.message ?? error}`);
         }
@@ -955,6 +958,7 @@ function readLegacyPendingSettleBucket(stateDir, sessionId, { logger = console }
     try {
         parsed = JSON.parse(text);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空对象（降级）
         logger?.warn?.(`[${name}] 老待答结算文件 JSON 解析失败（按没有结算处理）: ${legacy} — ${error?.message ?? error}`);
         return {};
     }
@@ -988,6 +992,7 @@ function writePendingSettleBucket(stateDir, sessionId, bucket, { logger = consol
         fs.renameSync(tmp, file);
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[${name}] 待答结算写不进去（按没结算处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
@@ -1024,6 +1029,7 @@ export function writePendingSettle(stateDir, sessionId, callId, record = {}, { l
         bucket[id] = { status, answer, at };
         return writePendingSettleBucket(stateDir, sessionId, bucket, { logger });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[${name}] 待答结算写不进去（按没结算处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
@@ -1047,6 +1053,7 @@ function liveSessionIdSet({ logger = console } = {}) {
     try {
         workspaces = fs.readdirSync(root, { withFileTypes: true });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.debug?.(`[${name}] 会话根目录读不到（这轮不清理）: ${root} — ${error?.message ?? error}`);
         return null;
     }
@@ -1057,6 +1064,7 @@ function liveSessionIdSet({ logger = console } = {}) {
         try {
             sessions = fs.readdirSync(wsDir, { withFileTypes: true });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
             logger?.warn?.(`[${name}] 工作区会话目录读不到（这轮不清理）: ${wsDir} — ${error?.message ?? error}`);
             // ★ 拿不准 ⇒ **整个清理跳过**（宁可多留，不可误删）。
             return null;
@@ -1090,6 +1098,7 @@ export function cleanupPendingSettleFiles(stateDir, { logger = console } = {}) {
     try {
         names = fs.readdirSync(dir);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(`[${name}] 结算目录读不出来（这轮不清理）: ${dir} — ${error?.message ?? error}`);
         }
@@ -1106,6 +1115,7 @@ export function cleanupPendingSettleFiles(stateDir, { logger = console } = {}) {
             fs.rmSync(path.join(dir, name), { force: true });
             removed += 1;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[${name}] 过期结算文件删不掉（留着）: ${name} — ${error?.message ?? error}`);
         }
     }
@@ -1134,6 +1144,7 @@ function maybeCleanupPendingSettle(stateDir, { logger = console } = {}) {
         try {
             files = fs.readdirSync(dir).length;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             files = 0;
         }
     }
@@ -1143,6 +1154,7 @@ function maybeCleanupPendingSettle(stateDir, { logger = console } = {}) {
     try {
         cleanupPendingSettleFiles(stateDir, { logger });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.warn?.(`[${name}] 清理过期结算文件失败（不影响本次写入）: ${error?.message ?? error}`);
     }
 }
@@ -1167,6 +1179,7 @@ export function mergePendingSettles(list, sessionId, stateDir, { logger = consol
     try {
         bucket = readPendingSettle(stateDir, sid, { logger });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.debug?.(`[${name}] 读待答结算失败（按没有结算处理）: ${error?.message ?? error}`);
         return current;
     }
@@ -1209,6 +1222,7 @@ export function appendPendingSettleEvent(ctx, sessionId, callId, status, answer,
         const logger = options?.logger ?? console;
         return writePendingSettle(stateDir, sessionId, callId, { status, answer }, { logger });
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -1275,6 +1289,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
                 ? agentSession.id
                 : null;
         } catch (probeError) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             probe.agentsProbeError = String(probeError?.message ?? probeError);
         }
     }
@@ -1286,6 +1301,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
             target = agent?.session ?? null;
         }
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
         logger?.debug?.('[' + name + '] 取会话 ' + id + ' 失败（待答清单按空处理）: ' + (error?.message ?? error));
         if (probe) {
             probe.outcome = 'agents-lookup-threw';
@@ -1329,6 +1345,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
                     ? typeof state.payload
                     : typeof state;
             } catch (probeError) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 probe.stateInspectError = String(probeError?.message ?? probeError);
             }
             probe.outcome = 'state-read-ok';
@@ -1339,6 +1356,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
         //   （那条路会把会话写坏），改成读插件状态目录里的 pending-settle.json。
         return mergePendingSettles(list, id, stateDir, { logger });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
         logger?.debug?.('[' + name + '] 读待答问题清单失败（按空处理）: ' + (error?.message ?? error));
         if (probe) {
             probe.outcome = 'state-read-threw';
@@ -1441,6 +1459,7 @@ export async function handlePendingCompanion({
     try {
         pending = readPending();
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         pending = [];
     }
     const open = (Array.isArray(pending) ? pending : []).filter(
@@ -1823,6 +1842,7 @@ export function createCaptureReminderStore({ loadSeen, saveSeen, logger = consol
             // 返回的不是 Map（注入方写错了）→ 当作「没读出来」，保留已知副本。
             return diskSeen;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[${name}] 捕获去重状态读不出来（按内存态处理）: ${error?.message ?? error}`);
             return diskSeen;
         }
@@ -1843,6 +1863,7 @@ export function createCaptureReminderStore({ loadSeen, saveSeen, logger = consol
             diskSeen = next;
             return true;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             logger?.warn?.(`[${name}] 捕获去重状态写不进去（按内存态处理）: ${error?.message ?? error}`);
             return false;
         }
@@ -2070,6 +2091,7 @@ export function readShortfallSeen(dir) {
     try {
         raw = fs.readFileSync(path.join(String(dir ?? ''), SHORTFALL_SEEN_FILE_NAME), 'utf8');
     } catch {
+     // degrade: ★ 没写过这个文件 = 还没去重过（不是错误，别 warn）。
         // ★ 没写过这个文件 = 还没去重过（不是错误，别 warn）。
         return empty;
     }
@@ -2082,6 +2104,7 @@ export function readShortfallSeen(dir) {
         }
         return out;
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return empty;
     }
 }
@@ -2114,6 +2137,7 @@ export function writeShortfallSeen(dir, seen, { limit = DEFAULT_SHORTFALL_SEEN_L
         fs.writeFileSync(file, JSON.stringify(items, null, 2), 'utf8');
         return true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -2214,6 +2238,7 @@ export function createShortfallWiring({ threshold = DEFAULT_SHORTFALL_THRESHOLD,
             // 读出来是空的 / 形状不对 → 保留已知副本（不因为一次读失败把「已经判过」忘掉）。
             if (next.size > 0) diskSeen = next;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[${name}] 软提示去重状态读不出来（按内存态处理）: ${error?.message ?? error}`);
         }
     };
@@ -2242,6 +2267,7 @@ export function createShortfallWiring({ threshold = DEFAULT_SHORTFALL_THRESHOLD,
             if (ok === false) return;
             diskSeen = toSave;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[${name}] 软提示去重状态写不进去（按内存态处理）: ${error?.message ?? error}`);
         }
     };
@@ -2763,6 +2789,7 @@ function parseShortfallVerdicts(text, count) {
     try {
         parsed = JSON.parse(raw.slice(start, end + 1));
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     if (!Array.isArray(parsed)) return null;
@@ -2839,6 +2866,7 @@ export async function judgeShortfallBatch({ llm, routeConfig = {}, items = [], l
             }
         }
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.debug?.(`[${name}] 抽取模型调用失败，软提示语义判断按没判到处理（不影响这一轮）：${error?.message ?? error}`);
         return none;
     } finally {
@@ -3153,6 +3181,7 @@ async function loadSchemastery() {
         const api = loaded?.default ?? loaded;
         if (api && typeof api.object === 'function') return api;
     } catch {
+     // degrade: 解析不到（profile 里没装 / 不在本仓的解析路径上）→ 走下面的候选。
         // 解析不到（profile 里没装 / 不在本仓的解析路径上）→ 走下面的候选。
     }
     for (const candidate of schemasteryCandidates()) {
@@ -3161,6 +3190,7 @@ async function loadSchemastery() {
             const api = loaded?.default ?? loaded;
             if (api && typeof api.object === 'function') return api;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             // 换下一个候选。
         }
     }
@@ -3186,6 +3216,7 @@ export function schemasteryCandidates() {
         try {
             out.push(new URL(`file:///${file.replace(/\\/g, '/')}`).href);
         } catch {
+     // degrade: 拼不出合法 URL 就跳过这个候选。
             // 拼不出合法 URL 就跳过这个候选。
         }
     };
@@ -3204,6 +3235,7 @@ export function schemasteryCandidates() {
             push(path.join(process.resourcesPath, 'app.asar.unpacked'), asarRel);
         }
     } catch {
+     // degrade: 取不到 resourcesPath 就算了（还有上一条路）。
         // 取不到 resourcesPath 就算了（还有上一条路）。
     }
     for (const arg of process.argv.slice(1)) {
@@ -3477,12 +3509,14 @@ export function criticRouteExtractConfigured(stateDir) {
     try {
         text = fs.readFileSync(file, 'utf8');
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
     let parsed = null;
     try {
         parsed = JSON.parse(text);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
@@ -3550,6 +3584,7 @@ export function readCriticOverride(stateDir, { logger = console } = {}) {
     try {
         text = fs.readFileSync(file, 'utf8');
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(`[${name}] 二审配置覆盖读不出来（按没有覆盖处理）: ${file} — ${error?.message ?? error}`);
         }
@@ -3559,6 +3594,7 @@ export function readCriticOverride(stateDir, { logger = console } = {}) {
     try {
         parsed = JSON.parse(text);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[${name}] 二审配置覆盖 JSON 坏了（按没有覆盖处理）: ${file}`);
         return null;
     }
@@ -3676,6 +3712,7 @@ export function writeCriticOverride(stateDir, patch, { logger = console } = {}) 
         fs.renameSync(tmp, file);
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[${name}] 二审配置覆盖写不进去（按没改处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
@@ -3729,6 +3766,7 @@ export function readCaptureSeen(stateDir, { logger = console } = {}) {
     try {
         text = fs.readFileSync(file, 'utf8');
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         if (error?.code !== 'ENOENT') {
             logger?.warn?.(`[${name}] 捕获去重状态读不出来（按没去重处理）: ${file} — ${error?.message ?? error}`);
         }
@@ -3738,6 +3776,7 @@ export function readCaptureSeen(stateDir, { logger = console } = {}) {
     try {
         parsed = JSON.parse(text);
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger?.warn?.(`[${name}] 捕获去重状态 JSON 坏了（按没去重处理）: ${file}`);
         return new Map();
     }
@@ -3765,6 +3804,7 @@ export function writeCaptureSeen(stateDir, seen, { logger = console } = {}) {
     try {
         payload = serializeSeen(seen);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[${name}] 捕获去重状态写不进去（按没改处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
@@ -3775,6 +3815,7 @@ export function writeCaptureSeen(stateDir, seen, { logger = console } = {}) {
         fs.renameSync(tmp, file);
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[${name}] 捕获去重状态写不进去（按没改处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
@@ -3818,12 +3859,14 @@ export function readStuckOverride(stateDir, { logger = console } = {}) {
     try {
         raw = fs.readFileSync(file, 'utf8');
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
     let parsed;
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[${name}] 轮次控制配置读不出来（按默认值处理）: ${file} — ${error?.message ?? error}`);
         return null;
     }
@@ -3910,6 +3953,7 @@ export function writeStuckOverride(stateDir, patch, { logger = console } = {}) {
         fs.renameSync(tmp, file);
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[${name}] 轮次控制配置写不进去（按没改处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
@@ -4118,6 +4162,7 @@ function isExistingDir(dir) {
     try {
         return fs.statSync(dir).isDirectory();
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -4188,10 +4233,12 @@ export function migrateLegacyStateDir({ logger = console } = {}) {
         );
         return done(true, 'copied');
     } catch (error) {
+     // degrade: 复制失败**绝不能**当成「迁完了」：清掉临时目录，老目录原样不动。
         // 复制失败**绝不能**当成「迁完了」：清掉临时目录，老目录原样不动。
         try {
             fs.rmSync(tmp, { recursive: true, force: true });
         } catch {
+     // degrade: 临时目录清不掉就算了（下次启动会按 pid 换名重试）。
             // 临时目录清不掉就算了（下次启动会按 pid 换名重试）。
         }
         logger?.warn?.(
@@ -4284,6 +4331,7 @@ export function appendInjectionAudit(stateDir, record) {
         //   而且同步写盘会卡事件循环。返回 true 只表示「这一行被接受了」，落盘是异步的。
         return appendBoundedLine(file, line);
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -4388,6 +4436,7 @@ export function sessionStatusSeen(stateDir, sessionId) {
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
         return parsed[sid] === true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -4409,6 +4458,7 @@ export function markSessionStatusSeen(stateDir, sessionId) {
             const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) parsed = loaded;
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             parsed = {};
         }
         parsed[sid] = true;
@@ -4416,6 +4466,7 @@ export function markSessionStatusSeen(stateDir, sessionId) {
         fs.writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
         return true;
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         return false;
     }
 }
@@ -4463,6 +4514,7 @@ export function writePlanHintNote(stateDir, goalId, hint, { logger = console } =
         fs.writeFileSync(file, `${JSON.stringify(notes, null, 2)}\n`, 'utf8');
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 计划建议写不进附注文件（按没有建议处理）: ${file} — ${error?.message ?? error}`,
         );
@@ -4511,6 +4563,7 @@ export function writePlanDriftNote(stateDir, goalId, drift, { workItemId = '', l
         fs.writeFileSync(file, `${JSON.stringify(notes, null, 2)}\n`, 'utf8');
         return true;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(
             `[dsh-goal-contract] 方案漂移提示写不进附注文件（按没有提示处理）: ${file} — ${error?.message ?? error}`,
         );
@@ -4542,14 +4595,14 @@ export function writePlanDriftNote(stateDir, goalId, drift, { workItemId = '', l
 //   把这几行补上 ⇒ 读到的仍是**刚刚写的那一条**，不是 0 条。
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** 还没落盘的追加（按文件记着「已经交出去了、但文件里还看不到」的那些行）。 */
-const pendingDiagnosticLines = new Map();
-
 /**
  * 追加一行到诊断 / 审计文件（**异步、有上限、写失败静默**）。
  *
  * ★ 返回 `true` 只表示「这一行**被接受**了」，不表示已经落盘（落盘是异步的）。
  *   要确认落盘用 `flushBoundedAppends()`（测试、进程收尾用）。
+ * ★★★ t198：「还没落盘的那几行」由**唯一写入口**自己记（src/state-route.js 的
+ *   appendBoundedLine）—— 读侧统一走 `readDiagnosticFileSync`（同一份真相，
+ *   这里不再记第二遍；两处各记一份就会出现「读侧以为在、其实不在」）。
  *
  * @param {string} file 目标文件。
  * @param {string} line 要追加的一行（**不含**换行；函数自己补）。
@@ -4560,20 +4613,7 @@ function appendDiagnosticLine(file, line) {
     if (target === '') return false;
     const text = typeof line === 'string' ? line : String(line ?? '');
     if (text === '') return false;
-    const accepted = appendBoundedLine(target, text);
-    if (!accepted) return false;
-    const list = pendingDiagnosticLines.get(target) ?? [];
-    list.push(text);
-    pendingDiagnosticLines.set(target, list);
-    // 这一行真正落盘之后就从「还没落盘」里划掉（flush 会等所有挂起的追加落盘）。
-    void flushBoundedAppends().then(() => {
-        const current = pendingDiagnosticLines.get(target);
-        if (!current) return;
-        const index = current.indexOf(text);
-        if (index >= 0) current.splice(index, 1);
-        if (current.length === 0) pendingDiagnosticLines.delete(target);
-    });
-    return true;
+    return appendBoundedLine(target, text);
 }
 
 /**
@@ -4595,6 +4635,7 @@ export function writeRouteGateLog(stateDir, record = {}) {
         // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转），不再同步无限追加。
         return appendDiagnosticLine(file, JSON.stringify(record));
     } catch {
+     // degrade: 取证失败绝不影响闸的判定。
         // 取证失败绝不影响闸的判定。
         return false;
     }
@@ -4633,6 +4674,7 @@ export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null
         //   末尾那个空行（原来写的是 `…\n\n`）照旧：行尾自带一个换行，这里再补一个空行。
         return appendDiagnosticLine(file, `[${new Date().toISOString()}] stage=${stageText}\n${head}\n`);
     } catch {
+     // degrade: 诊断失败绝不能再抛 —— 写不进去也不能把挂载搞崩。
         // 诊断失败绝不能再抛 —— 写不进去也不能把挂载搞崩。
         return false;
     }
@@ -4839,6 +4881,7 @@ export function writeGuardDecision(stateDir, record, { logger = console } = {}) 
         // ★★ t88：写成功了 ⇒ 恢复 ⇒ 把「warn 过」的标记清掉（下次再失败还能再 warn 一次）。
         if (accepted) guardDecisionWriteWarned.delete(file);        return accepted;
     } catch (error) {
+     // degrade: ★★ t88（F2）：写不进去**只降级**：守卫判定绝不能因为记录失败而受影响；
         // ★★ t88（F2）：写不进去**只降级**：守卫判定绝不能因为记录失败而受影响；
         //   但**同一目标对同一日志器只 warn 第一次** —— 不能一声不吭，也不能每回合刷屏
         //   （实测坏目录连写 5 次 = 5 条 ENOTDIR）。
@@ -4864,13 +4907,9 @@ export function writeGuardDecision(stateDir, record, { logger = console } = {}) 
 export function readGuardDecisions(stateDir) {
     const out = [];
     const file = guardDecisionsLogPath(stateDir);
-    let text = '';
-    try {
-        text = fs.readFileSync(file, 'utf8');
-    } catch {
-        // 没有文件 = 还没有记录（正常起步，不吵）。
-        text = '';
-    }
+    // ★★★ t198：读判定记录**必须走统一入口**（有界 + 补上还没落盘的那几行）——
+    //   直接 readFileSync 会「刚写完就读不到」（追加是异步的）⇒ 诊断信息当场失真。
+    const text = readDiagnosticFileSync(file);
     const seen = new Set();
     for (const line of text.split('\n')) {
         const trimmed = line.trim();
@@ -4882,22 +4921,8 @@ export function readGuardDecisions(stateDir) {
                 seen.add(trimmed);
             }
         } catch {
+     // degrade: 坏行（并发写截断）跳过：读记录的人不该被一条坏行卡住。
             // 坏行（并发写截断）跳过：读记录的人不该被一条坏行卡住。
-        }
-    }
-    // ★★ t79：追加是**异步**的 ⇒「刚写完就读」时文件里还看不到那几行。
-    //   把「还没落盘」的那几行补上（已经在文件里的不重复补）⇒ 读到的仍是刚刚写的那一条。
-    for (const pending of pendingDiagnosticLines.get(file) ?? []) {
-        const trimmed = String(pending ?? '').trim();
-        if (trimmed === '' || seen.has(trimmed)) continue;
-        try {
-            const parsed = JSON.parse(trimmed);
-            if (parsed && typeof parsed === 'object') {
-                out.push(parsed);
-                seen.add(trimmed);
-            }
-        } catch {
-            // 坏行跳过（同上）。
         }
     }
     return out;
@@ -4997,6 +5022,7 @@ export async function approvalCardDecision(input = {}, deps = {}) {
     try {
         review = await deps.review(classification);
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[${name}] 越界二审失败（按「建议不问」处理）: ${error?.message ?? error}`);
         return null;
     }
@@ -5023,6 +5049,7 @@ export async function approvalCardDecision(input = {}, deps = {}) {
                 at: Date.now(),
             });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[${name}] 记「待拍板」失败（不影响这次拒绝）: ${error?.message ?? error}`);
         }
     }
@@ -5316,6 +5343,7 @@ function usableSessionDir(value) {
     try {
         return fs.statSync(text).isDirectory() ? text : '';
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
         return '';
     }
 }
@@ -5334,6 +5362,7 @@ export function sessionWorkspaceOf(exec = {}, {
         const hosted = usableSessionDir(typeof hostDirectoryOf === 'function' ? hostDirectoryOf(exec) : '');
         if (hosted !== '') return hosted;
     } catch {
+     // degrade: 服务抛错 / 注销 → 继续往下降级，绝不让证据跑不了。
         // 服务抛错 / 注销 → 继续往下降级，绝不让证据跑不了。
     }
     // ★② 宿主给的会话目录 `exec.agent.session.cwd` / `exec.session.cwd`
@@ -5347,6 +5376,7 @@ export function sessionWorkspaceOf(exec = {}, {
         const sessionCwd = usableSessionDir(exec?.agent?.session?.cwd ?? exec?.session?.cwd);
         if (sessionCwd !== '') return sessionCwd;
     } catch {
+     // degrade: 形状不对 / getter 抛错 → 继续往下降级。
         // 形状不对 / getter 抛错 → 继续往下降级。
     }
     // ③ Host 官方 `Session.header.cwd`（SessionHeader 的公开字段，见同一份类型声明）。
@@ -5354,6 +5384,7 @@ export function sessionWorkspaceOf(exec = {}, {
         const headerCwd = usableSessionDir(typeof headerCwdOf === 'function' ? headerCwdOf(exec) : '');
         if (headerCwd !== '') return headerCwd;
     } catch {
+     // degrade: 同上：读不到就继续降级。
         // 同上：读不到就继续降级。
     }
     // ④ 允许范围闸的可信根（actionFromExecution：rootTrusted === true 才算；含 env.PWD 兜底）。
@@ -5362,6 +5393,7 @@ export function sessionWorkspaceOf(exec = {}, {
         const root = typeof action?.cwd === 'string' ? action.cwd.trim() : '';
         if (action?.rootTrusted === true && root !== '') return root;
     } catch {
+     // degrade: 判定本身出错 → 当作「没拿到」，不许因此让证据彻底跑不了。
         // 判定本身出错 → 当作「没拿到」，不许因此让证据彻底跑不了。
     }
     // ⑤ 本会话「可信根台账」（只在 rootTrusted 为真时写入）。
@@ -5369,6 +5401,7 @@ export function sessionWorkspaceOf(exec = {}, {
         const remembered = typeof rememberedOf === 'function' ? rememberedOf(exec) : '';
         return typeof remembered === 'string' ? remembered.trim() : '';
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
         return '';
     }
 }
@@ -5648,6 +5681,7 @@ export function idleWorkspaceGitSignature(workspaceRoot) {
         });
         return String(status ?? '').trim() + '\n#head=' + String(head ?? '').trim();
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
         return '';
     }
 }
@@ -5904,12 +5938,14 @@ export async function syncChangelogDoc(goalId, ledger, options = {}) {
         try {
             current = fs.readFileSync(file, 'utf8');
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             current = null; // 文件还不存在（或读不出来）→ 当成「没有」→ 写。
         }
         if (current === changelogTextOf(changelog)) return { file, written: false };
         const written = writeChangelogDoc(id, changelog, { pluginRoot, logger });
         return { file: written ?? '', written: written !== null };
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[dsh-goal-contract] 调整记录落盘失败（按没写处理）: ${error?.message ?? error}`);
         return null;
     }
@@ -6414,6 +6450,7 @@ export async function writeIdleInterruptAnomaly({ ledger, debts, logger = consol
                 return false;
             }
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.debug?.(`[dsh-goal-contract] 读账本去重失败（照写不误）：${error?.message ?? error}`);
         }
         const result = await debts.add({
@@ -6433,6 +6470,7 @@ export async function writeIdleInterruptAnomaly({ ledger, debts, logger = consol
         logger?.warn?.(`[dsh-goal-contract] 异常提醒没记上（不影响拦截）：${result?.error ?? '未知原因'}`);
         return false;
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger?.warn?.(`[dsh-goal-contract] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
         return false;
     }
@@ -6594,6 +6632,7 @@ function projProbeBeginRead(sessionId) {
         if (projProbeFirstRead === null) projProbeFirstRead = { at, sessionId };
         return { sessionId, readAt: at };
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         return null;
     }
 }
@@ -6623,6 +6662,7 @@ function projProbeEndRead(probe) {
             firstReadSessionId: projProbeFirstRead ? projProbeFirstRead.sessionId : null,
         });
     } catch {
+     // degrade: 探针失败不影响功能。
         // 探针失败不影响功能。
     }
 }
@@ -6659,6 +6699,7 @@ function projProbeLogRegisterSettled({ handle, error }) {
             readMinusRegisterMs: first && register.registeredAt ? first.at - register.registeredAt : null,
         });
     } catch {
+     // degrade: 探针失败不影响功能。
         // 探针失败不影响功能。
     }
 }
@@ -6682,12 +6723,12 @@ function projProbeLogRegisterSettled({ handle, error }) {
 function goalContractSessionFromSessionsService(ctx, sessionId) {
     let sessionsService = null;
     // 入口一：reflect 层（本仓 serviceOf 的口径：取不到就 undefined，不抛）。
-    try { sessionsService = serviceOf(ctx, 'sessions'); } catch { sessionsService = null; }
+    try { sessionsService = serviceOf(ctx, 'sessions'); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  sessionsService = null; }
     // 入口二：ctx.get('sessions')。
     if (!sessionsService) {
         try {
             sessionsService = typeof ctx?.get === 'function' ? (ctx.get('sessions') ?? null) : null;
-        } catch { sessionsService = null; }
+        } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  sessionsService = null; }
     }
     if (!sessionsService || typeof sessionsService.get !== 'function') return null;
     const session = sessionsService.get(sessionId);
@@ -6724,11 +6765,11 @@ export function resolveGoalContractSessionHandle(ctx, sessionId) {
         if (fromSessions) return fromSessions;
         // 两个入口都试（与 resolveAgentsService 同一口径）：reflect 层、ctx.get。
         let agentsService = null;
-        try { agentsService = serviceOf(ctx, 'agents'); } catch { agentsService = null; }
+        try { agentsService = serviceOf(ctx, 'agents'); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  agentsService = null; }
         if (!agentsService) {
             try {
                 agentsService = typeof ctx?.get === 'function' ? (ctx.get('agents') ?? null) : null;
-            } catch { agentsService = null; }
+            } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  agentsService = null; }
         }
         if (!agentsService || typeof agentsService.get !== 'function') return null;
         const agent = agentsService.get(id);
@@ -6736,6 +6777,7 @@ export function resolveGoalContractSessionHandle(ctx, sessionId) {
         const sessionHandle = agent.session ?? agent;
         return sessionHandle && typeof sessionHandle.append === 'function' ? sessionHandle : null;
     } catch {
+     // degrade: 取不到就当没有（降级，绝不抛穿调用方）。
         // 取不到就当没有（降级，绝不抛穿调用方）。
         return null;
     }
@@ -6790,6 +6832,7 @@ async function readAssistantTurnTexts(ctx, sessionId) {
             found: fullParts.length > 0,
         };
     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return empty;
     }
 }
@@ -6832,6 +6875,7 @@ export function runLedgerRetentionOnce(stateDir, { logger = console, retentionDa
             },
         });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(`[${name}] 账本分片清理失败（不影响本轮）: ${error?.message ?? error}`);
         return null;
     }
@@ -6934,6 +6978,7 @@ export function apply(ctx, config = {}) {
         }
         return goalContractPublisher.publish(sessionId);
       } catch (error) {
+     // degrade: ★★ task-99：**失败原因必须落盘**。
         // ★★ task-99：**失败原因必须落盘**。
         //   `logger.debug` 在托管 web 实例里**一行都不落盘** —— 真机读到过
         //   `{"appended":false,"reason":"publisher-failed"}`，而 apply-error.log 里
@@ -6950,6 +6995,7 @@ export function apply(ctx, config = {}) {
       }
     };
   } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
     logger.warn?.('[' + name + '] 事件驱动接线失败（客户端将降级显示「数据源不可用」）: ' + (error?.message ?? error));
     // ★★ t29 诊断探针：整条接线炸了（连注册都没跑起来）—— 错误原文必须打出来。
     try {
@@ -6962,6 +7008,7 @@ export function apply(ctx, config = {}) {
         handleIsNull: true,
       });
     } catch {
+     // degrade: 探针失败不影响功能。
       // 探针失败不影响功能。
     }
   }
@@ -7132,6 +7179,7 @@ export function apply(ctx, config = {}) {
         );
         return sentinelRuntime;
       } catch (error) {
+     // degrade: ★ fail-open：造不出来就当「没有新检测器」—— 老检测器照旧，绝不把回合弄崩。
         // ★ fail-open：造不出来就当「没有新检测器」—— 老检测器照旧，绝不把回合弄崩。
         logger.warn?.(`[${name}] 新检测器创建失败（老检测器照旧）: ${error?.message ?? error}`);
         return null;
@@ -7207,6 +7255,7 @@ export function apply(ctx, config = {}) {
         if (runtime === null) return true;
         return runtime.noteInjection(sessionId, INJECT_SOURCE_LEGACY) !== false;
       } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger.debug?.(`[${name}] 注入门问失败（按「不许注入」处理）: ${error?.message ?? error}`);
         return false;
       }
@@ -7238,6 +7287,7 @@ export function apply(ctx, config = {}) {
         if (!Array.isArray(numbered)) return null;
         return numbered;
       } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger.debug?.(`[${name}] 新检测器读账本增量失败（按没有增量处理）: ${error?.message ?? error}`);
         return null;
       }
@@ -7330,6 +7380,7 @@ export function apply(ctx, config = {}) {
           contract: cached.contract,
         });
       } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger.debug?.(`[${name}] 新检测器后台补读账本失败（忽略）: ${error?.message ?? error}`);
       }
     };
@@ -7365,6 +7416,7 @@ export function apply(ctx, config = {}) {
         try {
           state = reduceAcceptanceState(entries, list);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
           logger.debug?.(`[${name}] 新检测器算验收完成度失败（按契约声明的 done 兜底）: ${error?.message ?? error}`);
           state = null;
         }
@@ -7456,6 +7508,7 @@ export function apply(ctx, config = {}) {
         try {
           pendingQuestions = pendingQuestionsForJudge(sessionId);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
           pendingQuestions = null;
         }
         // ③ 判定（运行层自己写审计；这里只关心「要不要注入」）。
@@ -7479,6 +7532,7 @@ export function apply(ctx, config = {}) {
           sentinelNoticePending.delete(sessionId);
         }
       } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger.debug?.(`[${name}] 新检测器回合收尾失败（fail-open，不影响这一轮）: ${error?.message ?? error}`);
       }
     };
@@ -7495,6 +7549,7 @@ export function apply(ctx, config = {}) {
           try {
             auditExists = fs.existsSync(path.join(diagnosticDir, 'sentinel', 'audit.jsonl'));
           } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             auditExists = false;
           }
           return {
@@ -7506,6 +7561,7 @@ export function apply(ctx, config = {}) {
         },
       });
     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
       logger.debug?.(`[${name}] 新检测器控制器注册失败（路由将报「未就绪」）: ${error?.message ?? error}`);
     }
 
@@ -7851,6 +7907,7 @@ export function apply(ctx, config = {}) {
                 ),
             });
         } catch {
+     // degrade: 取证失败绝不影响闸的判定。
             // 取证失败绝不影响闸的判定。
         }
     };
@@ -7889,6 +7946,7 @@ export function apply(ctx, config = {}) {
             //   ★ 同一句原话只登记一次（captureStore.register 内部按原话指纹去重）。
             captureStore.register(sessionId, quote);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.debug?.(`[${name}] 目标路由兜底留痕失败: ${error?.message ?? error}`);
         }
     };
@@ -8056,6 +8114,7 @@ export function apply(ctx, config = {}) {
             try {
                 hasContract = Boolean(await ledger.read(sessionId));
             } catch (error) {
+     // degrade: ★ 读契约失败**不等于**放行：这条判定是常驻的（拦住改目标这件事本身），
                 // ★ 读契约失败**不等于**放行：这条判定是常驻的（拦住改目标这件事本身），
                 //   只是「指向哪个工具」退回到「还没有契约」这一档。
                 logger.debug?.(`[${name}] 读目标契约失败（按「无契约」处理，仍拒绝改目标）: ${error?.message ?? error}`);
@@ -8071,6 +8130,7 @@ export function apply(ctx, config = {}) {
             try {
                 hasContract = Boolean(await ledger.read(sessionId));
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger.debug?.(`[${name}] 读目标契约失败（按「无契约」处理，仍拒绝宣布完成）: ${error?.message ?? error}`);
             }
             return { kind: 'deny', reason: nativeGoalCompleteDenyText(hasContract) };
@@ -8274,6 +8334,7 @@ export function apply(ctx, config = {}) {
             outcome.early = '';
             return outcome;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.debug?.(`[${name}] 目标卡生成失败（保留上一版，不影响主流程）：${error?.message ?? error}`);
             return outcome;
         }
@@ -8355,6 +8416,7 @@ export function apply(ctx, config = {}) {
             logger.info?.(`[${name}] 目标路由闸已挂上：${verdict.reason}`);
             return route;
         } catch (error) {
+     // degrade: ★ 闸自己出错**按不拦处理**（绝不锁死模型 —— 闸不得存在解不开的状态）。
             // ★ 闸自己出错**按不拦处理**（绝不锁死模型 —— 闸不得存在解不开的状态）。
             logger.warn?.(`[${name}] 目标路由闸判定失败（按不拦处理）: ${error?.message ?? error}`);
             return null;
@@ -8402,6 +8464,7 @@ export function apply(ctx, config = {}) {
           collectors: collectorCoverage(entries),
         });
       } catch (err) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger.warn?.(`[${name}] 读取目标契约失败（守卫按「没有契约」放行）: ${err?.message ?? err}`);
       }
     };
@@ -8437,6 +8500,7 @@ export function apply(ctx, config = {}) {
         try {
             if (typeof ctx?.get === 'function') return ctx.get('agents') ?? null;
         } catch {
+     // degrade: 取不到就当宿主没有这个服务（降级，绝不抛穿调用方）。
             // 取不到就当宿主没有这个服务（降级，绝不抛穿调用方）。
         }
         return null;
@@ -8450,6 +8514,7 @@ export function apply(ctx, config = {}) {
         try {
             if (typeof ctx?.get === 'function') return ctx.get('llm') ?? null;
         } catch {
+     // degrade: 取不到就当宿主没有 llm 服务（降级，绝不抛穿调用方）。
             // 取不到就当宿主没有 llm 服务（降级，绝不抛穿调用方）。
         }
         return null;
@@ -8473,6 +8538,7 @@ export function apply(ctx, config = {}) {
             if (!agents || typeof agents.get !== 'function') return false;
             return Boolean(agents.get(sessionId));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             logger?.debug?.(`[${name}] 查宿主会话表失败（跳过这一条判定）: ${error?.message ?? error}`);
             return false;
         }
@@ -8500,6 +8566,7 @@ export function apply(ctx, config = {}) {
             const entries = await ledger.history(id);
             if (Array.isArray(entries) && entries.length > 0) return true;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.debug?.(`[${name}] 账本里查会话 ${id} 失败（跳过这一条兜底）: ${error?.message ?? error}`);
         }
         return service.sessions.has(id);
@@ -8591,6 +8658,7 @@ export function apply(ctx, config = {}) {
             const agents = resolveAgentsService();
             agent = agents && typeof agents.get === 'function' ? agents.get(id) : null;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.debug?.('[' + name + '] 取会话 ' + id + ' 的 agent 失败（按「不在运行」处理）: ' + (error?.message ?? error));
             agent = null;
         }
@@ -8614,7 +8682,7 @@ export function apply(ctx, config = {}) {
         //   ★ 官方 ask_user_question 的卡**不算**：它不经过这条路径（那张卡是模型自己写的文案）。
         //   ★ 答不上来（失败/过期）不记 —— 没发生的动作不能算「用户说了话」。
         if (delivered && delivered.ok === true) {
-            try { USER_SPOKE_AT.set(id, Date.now()); } catch (error) { logger?.debug?.('[' + name + '] 记用户发言失败（不影响这次回答）: ' + (error?.message ?? error)); }
+            try { USER_SPOKE_AT.set(id, Date.now()); } catch (error) {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  logger?.debug?.('[' + name + '] 记用户发言失败（不影响这次回答）: ' + (error?.message ?? error)); }
         }
         return delivered;
     };
@@ -8689,6 +8757,7 @@ export function apply(ctx, config = {}) {
         try {
             agents = resolveAgentsService();
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             agents = null;
         }
         if (!agents || typeof agents.get !== 'function') return unknown;
@@ -8696,6 +8765,7 @@ export function apply(ctx, config = {}) {
         try {
             agent = agents.get(id);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.debug?.(`[${name}] 查会话 ${id} 失败（按「来源未知」处理）: ${error?.message ?? error}`);
             return unknown;
         }
@@ -8781,6 +8851,7 @@ export function apply(ctx, config = {}) {
             }
             return recorded;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
             logger?.warn?.(`[${name}] 通知主代理失败（不影响打断）：${error?.message ?? error}`);
             return false;
         }
@@ -8803,6 +8874,7 @@ export function apply(ctx, config = {}) {
                 if (id !== '') out.add(id);
             }
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.debug?.(`[${name}] 枚举账本里的目标失败（只用内存表）: ${error?.message ?? error}`);
         }
         return [...out];
@@ -9368,6 +9440,7 @@ export function apply(ctx, config = {}) {
         try {
             return readNoteRecallState(noteRecallPath(diagnosticDir), { logger });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger?.warn?.(`[dsh-goal-contract] 召回设置读不出来（按默认处理）: ${error?.message ?? error}`);
             return { due: { enabled: false, intervalMs: 60000 } };
         }
@@ -9432,6 +9505,7 @@ export function apply(ctx, config = {}) {
                         note: payload,
                     });
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger?.warn?.(`[dsh-goal-contract] 召回留痕写不进账本（不影响召回）: ${error?.message ?? error}`);
                 }
             }
@@ -9461,6 +9535,7 @@ export function apply(ctx, config = {}) {
             logger?.info?.(`[dsh-goal-contract] 召回 ${hits.length} 条未完结事项（线索命中）`);
             return hits;
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
             logger?.warn?.(`[dsh-goal-contract] 召回失败（不影响这一轮）: ${error?.message ?? error}`);
             return [];
         }
@@ -9491,6 +9566,7 @@ export function apply(ctx, config = {}) {
             }
             return '';
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
             logger?.debug?.(`[dsh-goal-contract] 读当前里程碑失败（不影响召回）: ${error?.message ?? error}`);
             return '';
         }
@@ -9697,9 +9773,11 @@ const actionLandedAt = new Map();
                     });
                 }
             } catch {
+     // degrade: ★ 采样写账本失败**静默**：诊断绝不影响真实流程（与 jsonl 同一个口径）。
                 // ★ 采样写账本失败**静默**：诊断绝不影响真实流程（与 jsonl 同一个口径）。
             }
         } catch {
+     // degrade: ★ 采样失败**静默**：诊断信息绝不影响任何真实流程。
             // ★ 采样失败**静默**：诊断信息绝不影响任何真实流程。
         }
     };
@@ -9713,6 +9791,7 @@ const actionLandedAt = new Map();
         try {
             await ledger.append({ kind: 'ack-gate-armed', at, goalId: sessionId, by: 'gate', reason: '用户发话，本轮待对账' });
         } catch {
+     // degrade: 留痕失败不影响闸（内存态仍然拦得住这一次）。
             // 留痕失败不影响闸（内存态仍然拦得住这一次）。
         }
     };
@@ -9990,6 +10069,7 @@ const stuckFiredIn = new Map();
             try {
                 valueText = typeof result.value === 'string' ? result.value : JSON.stringify(result.value);
             } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 valueText = '';
             }
         }
@@ -10109,6 +10189,7 @@ const stuckFiredIn = new Map();
                     return;
                 }
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger.debug?.(`[${name}] 读账本去重失败（照写不误）：${error?.message ?? error}`);
             }
             const result = await debts.add({
@@ -10131,6 +10212,7 @@ const stuckFiredIn = new Map();
             //   ★ 写进账本与否**不影响**通知（打断这件事本身发生了）。
             noteInterruptToRoot(sid, { check: record.check, content });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
         }
     };
@@ -10202,6 +10284,7 @@ const stuckFiredIn = new Map();
             logger.info?.(`[${name}] 强制打断（${kind}）已停掉这一轮（agent.cancel · hook · keepInbox=true）`);
             return true;
         } catch (error) {
+     // degrade: ★ 停轮失败**绝不能连累拦截**：deny 照旧返回（闸不得有解不开的状态）。
             // ★ 停轮失败**绝不能连累拦截**：deny 照旧返回（闸不得有解不开的状态）。
             logger.warn?.(`[${name}] 强制打断停轮失败（不影响拦截）：${error?.message ?? error}`);
             return false;
@@ -10261,7 +10344,7 @@ const rememberAction = (sessionId, execution) => {
         } else if (tool === 'pwsh' || tool === 'shell' || tool === 'bash') {
             seed = String(args?.command ?? args?.script ?? '').slice(0, 300);
         } else {
-            try { seed = JSON.stringify(args ?? {}).slice(0, 300); } catch { seed = ''; }
+            try { seed = JSON.stringify(args ?? {}).slice(0, 300); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  seed = ''; }
         }
         const digest = createHash('sha256').update(tool + ':' + seed).digest('hex').slice(0, 8);
         const set = sessionActions.get(sessionId) ?? new Set();
@@ -10312,6 +10395,7 @@ const rememberAction = (sessionId, execution) => {
                 ...(typeof metaForLand?.changed === 'boolean' ? { changed: metaForLand.changed } : {}),
             });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] 动作轨迹落盘失败（不影响本轮）：${error?.message ?? error}`);
         }
     };
@@ -10614,6 +10698,7 @@ const rememberAction = (sessionId, execution) => {
                   targets: Array.isArray(reqTargets) ? reqTargets : [],
                 });
               } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.warn?.(`[dsh-goal-contract] 弹卡失败（不影响拒绝结果）: ${error?.message ?? error}`);
               }
             }
@@ -10804,10 +10889,11 @@ const rememberAction = (sessionId, execution) => {
               try {
                 return guardImpl(execution);
               } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 logger.warn?.(`[${name}] 守卫自身抛错（按放行处理，绝不让它锁死会话）: ${error?.message ?? error}`);
                 try {
                   writeApplyDiagnostic(diagnosticDir, { stage: 'guard-run', error });
-                } catch { /* 诊断写失败不影响放行 */ }
+                } catch {/* degrade: 诊断写失败不影响放行 */ }
                 return null;
               }
             });
@@ -10831,6 +10917,7 @@ const rememberAction = (sessionId, execution) => {
                       failCounter.reset(key);
                       return denial;
                   } catch (error) {
+     // degrade: 计数器自己坏了不许把工具全拒掉（fail-open：闸坏 ≠ 动作危险）。
                       // 计数器自己坏了不许把工具全拒掉（fail-open：闸坏 ≠ 动作危险）。
                       logger.debug?.(`[${name}] 失败计数器判定出错（放行）: ${error?.message ?? error}`);
                       return null;
@@ -10856,6 +10943,7 @@ const rememberAction = (sessionId, execution) => {
                   }
                 }
               } catch (error) {
+     // degrade: 闸**已就绪**却抛错 → fail-closed（宁可拒绝，也不放行一次目标变更）。
                 // 闸**已就绪**却抛错 → fail-closed（宁可拒绝，也不放行一次目标变更）。
                 // 闸没就绪时不进这里（上面已跳过）。
                 if (goalChangeGateRef) {
@@ -10991,7 +11079,7 @@ const rememberAction = (sessionId, execution) => {
           }
           if (typeof unregister === 'function' && typeof tctx?.effect === 'function') {
             tctx.effect(() => () => {
-              try { unregister(); } catch { /* 注销失败不影响卸载 */ }
+              try { unregister(); } catch {/* degrade: 注销失败不影响卸载 */ }
             }, 'dsh-goal-contract: drift guard');
           }
         } catch (err) {
@@ -11091,6 +11179,7 @@ const rememberAction = (sessionId, execution) => {
         try {
           return readPendingEntries(sessionId);
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
           logger?.debug?.('[' + name + '] 读待答问题清单失败（按空处理）: ' + (error?.message ?? error));
           return [];
         }
@@ -11162,12 +11251,14 @@ const rememberAction = (sessionId, execution) => {
             try {
                 return await handler(...args);
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                 logger.warn?.(
                     `[${name}] ${stage} 钩子异常（已落盘，按放行处理，绝不外抛到宿主）: ${error?.message ?? error}`,
                 );
                 try {
                     writeApplyDiagnostic(diagnosticDir, { stage, error });
                 } catch {
+     // degrade: 诊断写失败也不影响放行。
                     // 诊断写失败也不影响放行。
                 }
                 // ★★ t88（F1）：这次「因自己出错而放行」要进**判定台账**（查得到）。
@@ -11182,11 +11273,13 @@ const rememberAction = (sessionId, execution) => {
                         reason: `钩子自己出错 ⇒ 按放行处理（不影响宿主，也不外抛）: ${error?.message ?? error}`,
                     }, { logger });
                 } catch {
+     // degrade: 台账写不进去也不影响放行（已经 warn 过了）。
                     // 台账写不进去也不影响放行（已经 warn 过了）。
                 }
                 try {
                     return fallbackOf(...args);
                 } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                     return undefined;
                 }
             }
@@ -11242,6 +11335,7 @@ const rememberAction = (sessionId, execution) => {
                         })),
                     }];
                 } catch (error) {
+     // degrade: 判定失败**不许**把归档也拖垮（降级：放行 + 一行 warn）。
                     // 判定失败**不许**把归档也拖垮（降级：放行 + 一行 warn）。
                     logger.warn?.(
                         `[${name}] 欠账判定失败（归档按放行处理）: ${error?.message ?? error}`,
@@ -11250,6 +11344,7 @@ const rememberAction = (sessionId, execution) => {
                 }
             }, () => []));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] 归档硬拦挂不上: ${error?.message ?? error}`);
         }
 
@@ -11308,6 +11403,7 @@ const rememberAction = (sessionId, execution) => {
                     const sidForStep = sessionIdOf(payload);
                     if (sidForStep !== '') sentinelStepInjection.delete(sidForStep);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器采集用户消息失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 try {
@@ -11336,6 +11432,7 @@ const rememberAction = (sessionId, execution) => {
             //   诊断证明 rawTurn 在这个位置还是 undefined（账本里 turn 字段一直空着）。
             await landActions(sessionId, currentTurns.get(sessionId) ?? 0);
                     } catch {
+     // degrade: 记不到就按 -1 处理，不影响主流程
                         // 记不到就按 -1 处理，不影响主流程
                     }
                     if (!decision || typeof decision !== 'object' || !Array.isArray(decision.messages)) {
@@ -11419,6 +11516,7 @@ const rememberAction = (sessionId, execution) => {
                             }
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger?.warn?.(`[dsh-goal-contract] 召回触发失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★ 文本重复纠偏文案（2026-12-08 用户拍板「要真打断」）──────
@@ -11564,6 +11662,7 @@ const rememberAction = (sessionId, execution) => {
                                 //   同一个判定块、同一处写入点 ⇒ 模型伪造不了「用户说过的话」。
                                 if (said !== '') lastUserFullText.set(sessionId, said.slice(0, LAST_USER_FULL_TEXT_MAX));
                             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                 logger?.warn?.(`[${name}] 记「用户本轮原话」失败（不影响判定）: ${error?.message ?? error}`);
                             }
                             // ★★ M1 安全降级：先把这一轮的消息结构采样落盘（每轮最多一条，失败静默），
@@ -11622,6 +11721,7 @@ const rememberAction = (sessionId, execution) => {
                             }
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.warn?.(`[${name}] 承诺自动取证失败（本轮继续）：${error?.message ?? error}`);
                     }
                     // ── ★★ 首句引导：没有契约时，**第一句话**就说清「建目标对你有好处」────
@@ -11729,6 +11829,7 @@ const rememberAction = (sessionId, execution) => {
                                 }
                             }
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger?.debug?.('[空转哨兵] 测试入口失败: ' + (error?.message ?? error));
                         }
                         const idleNote = takeIdleNotice(idleNoticePending, sessionId);
@@ -11799,6 +11900,7 @@ const rememberAction = (sessionId, execution) => {
                             }
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 收尾清单注入失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
 
@@ -11854,6 +11956,7 @@ const rememberAction = (sessionId, execution) => {
                             }
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.('[dsh-goal-contract] 会话开始状态行判定失败（不影响这一轮）: ' + String(error?.message ?? error));
                     }
 
@@ -11901,6 +12004,7 @@ const rememberAction = (sessionId, execution) => {
                                     try {
                                         getSentinelRuntime()?.noteInjection?.(sessionId, 'sentinel');
                                     } catch {
+     // degrade: 登记失败不影响这次注入（步级锁已经占住了）
                                         // 登记失败不影响这次注入（步级锁已经占住了）
                                     }
                                     if (sentinelInjected.injected) {
@@ -11914,6 +12018,7 @@ const rememberAction = (sessionId, execution) => {
                             }
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 新检测器提醒注入失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ★★ task-175：子代理被打断 ⇒ 主代理下一轮开工时念一句。
@@ -12003,6 +12108,7 @@ const rememberAction = (sessionId, execution) => {
                             );
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 捕获提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★ 轮次控制 · 软提示（语义层：模型自认 / 用户驳回 / 达阈值）────────
@@ -12042,6 +12148,7 @@ const rememberAction = (sessionId, execution) => {
                         // ── ③ 词表那一侧（模型自认 / 用户明确驳回 / 达阈值）──
                         decision = injectShortfallReminder(decision, sessionId, shortfallWiring, logger, injectionContext);
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 轮次控制 · 软提示处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★★ T43 陪伴逻辑 ────────────────────────────────────────
@@ -12084,6 +12191,7 @@ const rememberAction = (sessionId, execution) => {
                         });
                         if (companion && companion.decision !== decision) decision = companion.decision;
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 陪伴逻辑处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★ 回合末提醒：上一轮**真的结算了一条新想法** → 这一轮说「已记入未完结事项」 ──────
@@ -12198,6 +12306,7 @@ const rememberAction = (sessionId, execution) => {
                         try {
                             rep = detectRepetition(recentActions, { threshold: 3, window: 10 });
                         } catch (error) {
+     // degrade: 行为不变（仍按未触发处理），但**日志必须说明这是缺陷、并带错误原文**。
                             // 行为不变（仍按未触发处理），但**日志必须说明这是缺陷、并带错误原文**。
                             logger.warn?.(`[${name}] 重复动作判据**抛错**（本轮按未触发处理，但这是缺陷，不是正常未触发）：${error?.message ?? error}`);
                         }
@@ -12226,6 +12335,7 @@ const rememberAction = (sessionId, execution) => {
                     }
 
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.warn?.(`[${name}] 轮次控制判定**抛错**（本轮按未触发处理；正常「未触发」不会走到这条日志）：${error?.message ?? error}`);
                     }
                     // ★ 2026-11-26：原来这行指的是「上一轮失败摘要」的注入（工具失败不进账本、只点名那一路），
@@ -12236,6 +12346,7 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     sweepWriteLocks(null);
                 } catch (sweepError) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 写锁安全阀清扫失败（不影响本轮）: ${sweepError?.message ?? sweepError}`);
                 }
                 // ★★★ t64：这里原本还有一段 pre-step 看板闸 —— 它引用了**这个作用域里不存在的
@@ -12285,6 +12396,7 @@ const rememberAction = (sessionId, execution) => {
                                 alreadyReminded: debtSummaryReminded.get(sessionId) === true,
                             });
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[${name}] 欠账汇总提醒判定失败（按不提醒处理）: ${error?.message ?? error}`);
                         }
                     }
@@ -12399,6 +12511,7 @@ const rememberAction = (sessionId, execution) => {
                             const matched = prev ? String(prev.reason ?? '').match(/(\d+) 条/) : null;
                             if (matched) seed = matched[1];
                         } catch {
+     // degrade: 读账本失败就当作没有历史（退化成「这一轮写一条」），不抛错。
                             // 读账本失败就当作没有历史（退化成「这一轮写一条」），不抛错。
                         }
                         lastBriefKeys.set(sessionId, seed);
@@ -12451,11 +12564,13 @@ const rememberAction = (sessionId, execution) => {
                     }
                     return decision;
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] 开工前注入失败（按不注入处理）: ${error?.message ?? error}`);
                     return decision;
                 }
             }, () => undefined));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] 开工前注入挂不上: ${error?.message ?? error}`);
         }
 
@@ -12527,6 +12642,7 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     args = JSON.parse(args);
                 } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     args = {};
                 }
             }
@@ -12550,6 +12666,7 @@ const rememberAction = (sessionId, execution) => {
                     const cached = contracts.get(sessionId) ?? null;
                     return Boolean(cached && cached.plan);
                 } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
                     return false;
                 }
             })();
@@ -12610,6 +12727,7 @@ const rememberAction = (sessionId, execution) => {
                     ),
                 });
             } catch {
+     // degrade: 取证失败绝不影响判定
                 // 取证失败绝不影响判定
             }
             const now = Date.now();
@@ -12652,6 +12770,7 @@ const rememberAction = (sessionId, execution) => {
                             ),
                         });
                     } catch {
+     // degrade: 留痕失败不影响放行
                         // 留痕失败不影响放行
                     }
                     return passGate();
@@ -12734,6 +12853,7 @@ const rememberAction = (sessionId, execution) => {
                         error: new Error(`decision=member-authorized tool=${tool} session=${sessionId} branch=pass-through`),
                     });
                 } catch {
+     // degrade: 留痕失败不影响放行
                     // 留痕失败不影响放行
                 }
                 return passGate();
@@ -12905,10 +13025,11 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     return await runPreExecute(execution, next);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] pre-execute 自身抛错（按放行处理，绝不让它锁死会话）: ${error?.message ?? error}`);
                     try {
                         writeApplyDiagnostic(diagnosticDir, { stage: 'pre-execute', error });
-                    } catch { /* 诊断写失败不影响放行 */ }
+                    } catch {/* degrade: 诊断写失败不影响放行 */ }
                     return typeof next === 'function' ? next() : undefined;
                 }
             }, (execution, next) => (typeof next === 'function' ? next() : execution)));
@@ -12927,6 +13048,7 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     getSentinelRuntime()?.onToolCall(execution);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器记工具调用失败（不影响闸）: ${error?.message ?? error}`);
                 }
                 // ★★ 2026-11-10 修 P0-5（用户报 session-554eb0b7：ack 完改目标还是被拦）：
@@ -12947,6 +13069,7 @@ const rememberAction = (sessionId, execution) => {
                     const routeDecision = await routeGateDecision(execution);
                     if (routeDecision) return routeDecision;
                 } catch (error) {
+     // degrade: ★ 闸自己出错**按放行**（绝不锁死模型 —— 闸不得存在解不开的状态）。
                     // ★ 闸自己出错**按放行**（绝不锁死模型 —— 闸不得存在解不开的状态）。
                     logger.warn?.(`[${name}] 目标路由闸判定失败（按放行处理）: ${error?.message ?? error}`);
                 }
@@ -12978,6 +13101,7 @@ const rememberAction = (sessionId, execution) => {
                         );
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[dsh-goal-contract] 路由出口结算失败（不影响这次调用）: ${error?.message ?? error}`);
                 }
                 // ── ★★ 强制打断（2026-11-26 交接文档 2.3）：命中就**拒这一条调用 + 停掉这一轮** ──
@@ -13014,7 +13138,7 @@ const rememberAction = (sessionId, execution) => {
                             const trackers = sid ? interruptTrackerOf(sid) : null;
                             // ★ 只清命中的那一个：toolFail ⇒ 只清 fail；loop ⇒ 只清 loop。
                             resetHitInterruptCounters(trackers, interruptVerdict?.kind);
-                        } catch { /* 清零失败不影响本次拒绝 */ }
+                        } catch {/* degrade: 清零失败不影响本次拒绝 */ }
                         // ★★ 用户可见的痕迹（2026-12-02，用户原话「强制打断是完全没有提示的」）：
                         //   toolFail / loop 被拦时也写一条**异常提醒**（type=anomaly）——
                         //   和 textRepeat 那条一样，落在面板「异常提醒（纯提醒，不用处理）」那一组，
@@ -13025,6 +13149,7 @@ const rememberAction = (sessionId, execution) => {
                         try {
                             await noteInterruptAnomaly(execution, interruptVerdict);
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.warn?.(`[${name}] 强制打断的异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
                         }
                         // ★★★ 2026-12-08（修 A2，用户拍板「要真打断」）：命中之后**真停这一轮**。
@@ -13039,6 +13164,7 @@ const rememberAction = (sessionId, execution) => {
                         return { kind: 'deny', reason: interruptDenyText(interruptVerdict) };
                     }
                 } catch (error) {
+     // degrade: ★ 闸自己出错**按放行**（闸不得存在解不开的状态 —— 绝不锁死模型）。
                     // ★ 闸自己出错**按放行**（闸不得存在解不开的状态 —— 绝不锁死模型）。
                     logger.warn?.(`[${name}] 强制打断判定失败（按放行处理）: ${error?.message ?? error}`);
                 }
@@ -13059,6 +13185,7 @@ const rememberAction = (sessionId, execution) => {
                     try {
                         approvalContract = approvalSession === '' ? null : await ledger.read(approvalSession);
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 读目标契约失败（按没有契约处理）: ${error?.message ?? error}`);
                     }
                     const approvalDecision = await approvalCardDecision(
@@ -13113,6 +13240,7 @@ const rememberAction = (sessionId, execution) => {
                     );
                     if (approvalDecision) return approvalDecision;
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] 审批卡片闸判定失败（按放行处理）: ${error?.message ?? error}`);
                 }
                 // ── ★★ t33：无契约会话的「你还没有目标」提醒（**提醒，不是闸**）────────
@@ -13138,6 +13266,7 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 「你还没有目标」标记失败（按不提醒处理）: ${error?.message ?? error}`);
                 }
                 // ── ★ 目标变更硬闸（2026-11-06 用户口径）─────────────────────────
@@ -13163,6 +13292,7 @@ const rememberAction = (sessionId, execution) => {
                     const decision = goalChangeGate(execution);
                     if (decision) return decision;
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] 目标变更闸判定失败（按不放行处理）: ${error?.message ?? error}`);
                     return {
                         kind: 'deny',
@@ -13185,6 +13315,7 @@ const rememberAction = (sessionId, execution) => {
                         const downgradeDecision = await downgradeGateDecision(execution);
                         if (downgradeDecision) return downgradeDecision;
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.warn?.(`[${name}] 降级闸判定失败（按不放行处理）: ${error?.message ?? error}`);
                         return {
                             kind: 'deny',
@@ -13192,6 +13323,7 @@ const rememberAction = (sessionId, execution) => {
                         };
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] 闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
                 }
                 // ── ★★ t52/t53 跨会话写锁闸（任务级单锁；**这里只做一次函数调用**）──────────────
@@ -13209,6 +13341,7 @@ const rememberAction = (sessionId, execution) => {
                     try {
                         sweepWriteLocks(null);
                     } catch (sweepError) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 写锁安全阀清扫失败（按放行）: ${sweepError?.message ?? sweepError}`);
                     }
                     const lockPath = writeToolPathOf(
@@ -13255,12 +13388,14 @@ const rememberAction = (sessionId, execution) => {
                                         text: `观察：${lockDecision.reason}（t55 起只记账、不拦截）`,
                                     });
                                 } catch (ledgerError) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                     logger.debug?.(`[${name}] 写锁观察留痕失败: ${ledgerError?.message ?? ledgerError}`);
                                 }
                             }
                         }
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] 写锁闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
                 }
                 // ★★★ t154：这里原来还有「派活那一刻自动登记占用（写进看板）」一整段 ——
@@ -13279,6 +13414,7 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 任务终结释放写锁失败（不影响工具调用）: ${error?.message ?? error}`);
                 }
                 try {
@@ -13322,11 +13458,13 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 记录写入路径失败（不影响工具调用）: ${error?.message ?? error}`);
                 }
                 return typeof next === 'function' ? next() : undefined;
             }
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] 写入路径归属挂不上: ${error?.message ?? error}`);
         }
 
@@ -13347,7 +13485,7 @@ const rememberAction = (sessionId, execution) => {
                 if (sessionId === '') return null;
                 let args = execution?.arguments;
                 if (typeof args === 'string') {
-                    try { args = JSON.parse(args); } catch { args = {}; }
+                    try { args = JSON.parse(args); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  args = {}; }
                 }
                 const patch = {};
                 for (const field of ['objective', 'allow', 'deny', 'acceptance', 'milestones']) {
@@ -13355,7 +13493,7 @@ const rememberAction = (sessionId, execution) => {
                 }
                 if (Object.keys(patch).length === 0) return null;
                 let before = null;
-                try { before = await ledger.read(sessionId); } catch { before = null; }
+                try { before = await ledger.read(sessionId); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  before = null; }
                 if (!before) return null;
                 const reasons = contractDowngradeReasons(before, { ...before, ...patch });
                 if (reasons.length === 0) return null;
@@ -13391,6 +13529,7 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     getSentinelRuntime()?.onToolCall(execution, result);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器记工具结果失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 try {
@@ -13404,6 +13543,7 @@ const rememberAction = (sessionId, execution) => {
                         try {
                             noteIdleToolActivity(sessionId, tool, execution);
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.('[' + name + '] 记工具进展失败（不影响判定）: ' + (error?.message ?? error));
                         }
                         // ★★ 失败计数器接线（**成功**分支）：成功一次就清零。
@@ -13439,6 +13579,7 @@ const rememberAction = (sessionId, execution) => {
                                 closingListPending.set(sessionId, true);
                             }
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[${name}] 收尾清单判定失败（不影响这一轮）: ${error?.message ?? error}`);
                         }
 
@@ -13477,6 +13618,7 @@ const rememberAction = (sessionId, execution) => {
                             stuckRecords.set(sessionId, records.slice(-40));
                         }
                     } catch {
+     // degrade: 记录失败不影响主流程
                         // 记录失败不影响主流程
                     }
                     // ★ 记一条**检索事件**（定位的语料）：失败的结果带错误类别与目标特征。
@@ -13488,10 +13630,12 @@ const rememberAction = (sessionId, execution) => {
                         targets: extractTargetHints(failureText),
                     });
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 记录失败工具调用失败（不影响宿主）: ${error?.message ?? error}`);
                 }
             });
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] 失败工具调用记录挂不上: ${error?.message ?? error}`);
         }
 
@@ -13507,6 +13651,7 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     recordInterruptCall(exec, result);
                 } catch (error) {
+     // degrade: 记录失败**绝不影响**工具执行（只读日志）。
                     // 记录失败**绝不影响**工具执行（只读日志）。
                     logger.debug?.('[' + name + '] 强制打断记录失败（不影响工具执行）: ' + (error?.message ?? error));
                 }
@@ -13573,6 +13718,7 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                 } catch (error) {
+     // degrade: ★★ task-99：异常原文**必须落盘**（logger.debug 在托管 web 实例一行都不落盘）。
                     // ★★ task-99：异常原文**必须落盘**（logger.debug 在托管 web 实例一行都不落盘）。
                     logger.warn?.('[' + name + '] 状态事件发布失败（不影响工具执行）: ' + (error?.message ?? error));
                     writePublishDiagnostic(diagnosticDir, {
@@ -13584,6 +13730,7 @@ const rememberAction = (sessionId, execution) => {
                 return typeof next === 'function' ? next() : undefined;
             }, (_exec, result) => result));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] 强制打断记录钩子挂不上: ${error?.message ?? error}`);
         }
 
@@ -13624,10 +13771,12 @@ const rememberAction = (sessionId, execution) => {
                             }
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 记录「用户发话」失败: ${error?.message ?? error}`);
                     }
                 });
             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger.warn?.(`[${name}] 「用户发话」监听挂不上: ${error?.message ?? error}`);
             }
 
@@ -13700,6 +13849,7 @@ const rememberAction = (sessionId, execution) => {
                     const prev = assistantBuffers.get(sessionId) ?? '';
                     assistantBuffers.set(sessionId, (prev + text).slice(-ASSISTANT_BUFFER_MAX));
                 } catch {
+     // degrade: 累积失败不影响主流程（下一帧继续）
                     // 累积失败不影响主流程（下一帧继续）
                 }
             });
@@ -13744,6 +13894,7 @@ const rememberAction = (sessionId, execution) => {
                     }
                     return null;
                 } catch {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
                     return null; // 绝不抛错
                 }
             };
@@ -13816,6 +13967,7 @@ const rememberAction = (sessionId, execution) => {
                             });
                         }
                     } catch (e) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.warn?.(`[${name}] 停止原因写入会话失败（不影响停止）：${e?.message ?? e}`);
                     }
 
@@ -13829,6 +13981,7 @@ const rememberAction = (sessionId, execution) => {
                     //   绝不在此处 cancel —— 那正是「静默停止」的来源。
                     logger.info?.(`[${name}] 文本重复已命中（停机由流内截断负责，此处只记录）：${verdict.reason ?? ''}`);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] 文本重复检测失败：${error?.message ?? error}`);
                 }
             };
@@ -13899,6 +14052,7 @@ const rememberAction = (sessionId, execution) => {
                                 return;
                             }
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[${name}] 读账本去重失败（照写不误）：${error?.message ?? error}`);
                         }
                         const result = await debts.add({
@@ -13919,6 +14073,7 @@ const rememberAction = (sessionId, execution) => {
                         // ★★ task-175：**子代理**被文本重复打断 ⇒ 给主代理留一条待通知。
                         noteInterruptToRoot(sid, { check: TEXT_REPEAT_ANOMALY_CHECK_ID, content });
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.warn?.(`[${name}] 异常提醒写入失败（不影响截断）：${error?.message ?? error}`);
                     }
                 };
@@ -13962,6 +14117,7 @@ const rememberAction = (sessionId, execution) => {
                                 return;
                             }
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[${name}] 读账本去重失败（照写不误）：${error?.message ?? error}`);
                         }
                         const result = await debts.add({
@@ -13980,6 +14136,7 @@ const rememberAction = (sessionId, execution) => {
                             logger.warn?.(`[${name}] 软提醒没记上（不影响截断）：${result?.error ?? '未知原因'}`);
                         }
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.warn?.(`[${name}] 软提醒写入失败（不影响截断）：${error?.message ?? error}`);
                     }
                 };
@@ -14018,6 +14175,7 @@ const rememberAction = (sessionId, execution) => {
                         try {
                             void noteTextRepeatAnomaly(agent, detail);
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.warn?.(`[${name}] 异常提醒写入失败（不影响截断）：${error?.message ?? error}`);
                         }
                         // ② 给模型的纠偏提示：**不再 steer**（2026-12-08 用户拍板「要真打断」）。
@@ -14071,6 +14229,7 @@ const rememberAction = (sessionId, execution) => {
                         try {
                             void noteTextRepeatSoftWarning(agent, detail);
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.warn?.(`[${name}] 软提醒写入失败（不影响截断）：${error?.message ?? error}`);
                         }
                         // ③ 给模型的那一份：记进待注入表，下一个模型步的 pre-step 注入。
@@ -14085,6 +14244,7 @@ const rememberAction = (sessionId, execution) => {
                 ctx.on('llm/stream', streamBreaker);
                 logger.info?.(`[${name}] 已接管 llm/stream：文本重复命中时截断流（回合正常结束、会话可继续）`);
             } catch (error) {
+     // degrade: 注册失败绝不许让插件崩：③ 退化为「只记录、不打断」，仍好过静默停。
                 // 注册失败绝不许让插件崩：③ 退化为「只记录、不打断」，仍好过静默停。
                 logger.warn?.(`[${name}] llm/stream 注册失败（文本重复退化为只记录、不打断）：${error?.message ?? error}`);
             }
@@ -14097,6 +14257,7 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     getSentinelRuntime()?.onAssistantText(session, event);
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器记模型正文失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 try {
@@ -14143,6 +14304,7 @@ const rememberAction = (sessionId, execution) => {
                     //     单条消息常常只是片段，拼起来才看得出「做 做 做 做…」。
                     interruptOnTextRepeat(session, sid, merged);
                 } catch {
+     // degrade: 单个事件累积失败不影响后续
                     // 单个事件累积失败不影响后续
                 }
             });
@@ -14179,6 +14341,7 @@ const rememberAction = (sessionId, execution) => {
                         },
                     });
                 } catch {
+     // degrade: 解析器坏了 → 当作「没拿到根」（相对路径不落账），不让回合崩掉。
                     // 解析器坏了 → 当作「没拿到根」（相对路径不落账），不让回合崩掉。
                     return '';
                 }
@@ -14206,8 +14369,8 @@ const rememberAction = (sessionId, execution) => {
                             return;
                         }
                         let cfg = {};
-                        try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch { cfg = {}; }
-                        try { fsMod.unlinkSync(requestPath); } catch { /* 别人先删了也无妨 */ }
+                        try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  cfg = {}; }
+                        try { fsMod.unlinkSync(requestPath); } catch {/* degrade: 别人先删了也无妨 */ }
                         if (handle) clearInterval(handle);
                         try {
                             const result = await runIdleBlindSelfTest({
@@ -14219,13 +14382,14 @@ const rememberAction = (sessionId, execution) => {
                             fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: result.ok, reason: result.reason, rows: result.rows }, null, 2), 'utf8');
                             logger?.info?.('[空转哨兵] 自检完成：' + (result.ok ? '全部判对' : '有判错') + '（' + outPath + '）');
                         } catch (error) {
-                            try { fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: false, reason: 'threw', error: String(error?.message ?? error), rows: [] }, null, 2), 'utf8'); } catch { /* 写不了结果就只能算了 */ }
+                            try { fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: false, reason: 'threw', error: String(error?.message ?? error), rows: [] }, null, 2), 'utf8'); } catch {/* degrade: 写不了结果就只能算了 */ }
                         }
                     };
                     let handle = setInterval(() => { void tick(); }, 15000);
                     if (typeof handle.unref === 'function') handle.unref();
                     void tick();
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger?.debug?.('[空转哨兵] 自检启动失败: ' + (error?.message ?? error));
                 }
             })();
@@ -14259,9 +14423,11 @@ const rememberAction = (sessionId, execution) => {
                     try {
                         await getSentinelRuntime()?.flushAudit?.();
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 运行层审计落盘失败（不影响回合收尾）: ${error?.message ?? error}`);
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响老判定）: ${error?.message ?? error}`);
                 }
                 // ★★ 空转哨兵（用户 2026-12-03 的设计）：每轮收尾判一次。
@@ -14297,6 +14463,7 @@ const rememberAction = (sessionId, execution) => {
                                 try {
                                     workspaceRoot = String(sessionWorkspaceRootOf({ sessionId, session: { id: sessionId } }) ?? '');
                                 } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                     workspaceRoot = '';
                                 }
                                 autoCheck = await runAutoCheck({
@@ -14341,6 +14508,7 @@ const rememberAction = (sessionId, execution) => {
                                         }),
                                     );
                                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                     logger?.debug?.('[等你拍板] 审计写入失败: ' + (error?.message ?? error));
                                 }
                                 logger?.info?.('[等你拍板] 命中：' + (waiting.reason || '(无理由)')
@@ -14349,6 +14517,7 @@ const rememberAction = (sessionId, execution) => {
                                 return;
                             }
                         } catch (error) {
+     // degrade: 读账本失败不影响这一轮（下一轮还会再判一次）
                             // 读账本失败不影响这一轮（下一轮还会再判一次）
                             logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                         }
@@ -14367,6 +14536,7 @@ const rememberAction = (sessionId, execution) => {
                             });
                             noProgressRounds = Number(noProgressDetail?.rounds) || 0;
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger?.debug?.('[空转哨兵] 统计无进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
                         }
                         // ★★★ v5（0.5.0）/ P3-2（M1）：**动作账本**也是「连续未进展」的来源。
@@ -14380,6 +14550,7 @@ const rememberAction = (sessionId, execution) => {
                             const actionStreak = Number(noProgressStreakFromActions(actionEntries)?.streak) || 0;
                             if (actionStreak > noProgressRounds) noProgressRounds = actionStreak;
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger?.debug?.('[空转哨兵] 从动作账本归约未进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
                         }
                         // ★★★ t39（方案 A）：取「最近几个自动续跑轮」的正文与动作。
@@ -14400,6 +14571,7 @@ const rememberAction = (sessionId, execution) => {
                             //   没它就分不清「没找到日志」还是「找到了但解压不开」，排查只能瞎猜。
                             windowReadReason = String(win?.reason ?? "").slice(0, 120);
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger?.debug?.('[空转哨兵] 取三轮窗口失败（按取不到处理，不影响判定）: ' + (error?.message ?? error));
                         }
                         const verdict = await judgeIdleTurn({
@@ -14464,6 +14636,7 @@ const rememberAction = (sessionId, execution) => {
                             // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
                             appendDiagnosticLine(path.join(diagnosticDir, 'idle-audit.jsonl'), line);
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger?.debug?.('[空转哨兵] 审计写入失败: ' + (error?.message ?? error));
                         }
                         // ★★★ t57：不是空转 ⇒ 提示计数归零（这一轮循环断了，下次重新给两次机会）。
@@ -14522,6 +14695,7 @@ const rememberAction = (sessionId, execution) => {
                                 },
                             });
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger?.warn?.(`[${name}] 空转拦截记录写入失败（不影响拦截）: ${error?.message ?? error}`);
                         }
                         // ★★ task-175：**子代理**被空转拦截 ⇒ 给主代理留一条待通知。
@@ -14534,6 +14708,7 @@ const rememberAction = (sessionId, execution) => {
                             + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
                             + '｜' + IDLE_STOP_MESSAGE);
                     } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger?.debug?.('[空转哨兵] 判定失败（不影响回合）: ' + (error?.message ?? error));
                     }
                 })();
@@ -14551,6 +14726,7 @@ const rememberAction = (sessionId, execution) => {
                         `${new Date().toISOString()} [enter] sid=${sessionId} keys=${Object.keys(payload ?? {}).join(',')}`,
                     );
                 } catch {
+     // degrade: 诊断失败不影响主流程
                     // 诊断失败不影响主流程
                 }
                 try {
@@ -14602,9 +14778,11 @@ const rememberAction = (sessionId, execution) => {
                                     `${new Date().toISOString()} sid=${sessionId} ${JSON.stringify(diag)}`,
                                 );
                             } catch {
+     // degrade: 诊断失败不影响主流程
                                 // 诊断失败不影响主流程
                             }
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             try {
                                 // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
                                 if (GOAL_DEBUG_ENABLED) appendDiagnosticLine(
@@ -14612,6 +14790,7 @@ const rememberAction = (sessionId, execution) => {
                                     `${new Date().toISOString()} sid=${sessionId} {"error":${JSON.stringify(String(error?.message ?? error))}}`,
                                 );
                             } catch {
+     // degrade: 连诊断都写不出去就放弃（不影响回合结束）
                                 // 连诊断都写不出去就放弃（不影响回合结束）
                             }
                         }
@@ -14699,6 +14878,7 @@ const rememberAction = (sessionId, execution) => {
                                 const text = out.replace(/\s+/gu, ' ').trim().replace(/^["「『]|["」』]$/gu, '');
                                 return text.length > 0 && text.length <= 120 ? text : '';
                             } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
                                 return '';
                             }
                         };
@@ -14753,6 +14933,7 @@ const rememberAction = (sessionId, execution) => {
                                     if (noteText !== '') knownByBook[book].add(noteText);
                                 }
                             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                 logger?.debug?.('[dsh-goal-contract] 读未完结事项失败（不影响捕获）: ' + String(error?.message ?? error));
                             }
                             const added = [];
@@ -14778,6 +14959,7 @@ const rememberAction = (sessionId, execution) => {
                                     if (noteText !== '') existingWordings.push(noteText);
                                 }
                             } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                                 logger?.debug?.('[dsh-goal-contract] 读未完结事项失败（不影响捕获）: ' + String(error?.message ?? error));
                             }
                             // ★★ task-137：用户那句**已被模型先记过**（source='model'）时，
@@ -14956,6 +15138,7 @@ const rememberAction = (sessionId, execution) => {
                                         + `${heldBack.map((item) => `${item.gate}:${item.sentence}`).join(' | ')}`,
                                     );
                                 } catch {
+     // degrade: 留痕失败不影响主流程
                                     // 留痕失败不影响主流程
                                 }
                             }
@@ -14969,12 +15152,14 @@ const rememberAction = (sessionId, execution) => {
                                         `${new Date().toISOString()} 捕获 ${added.length} 条：${added.join(' | ')}`,
                                     );
                                 } catch {
+     // degrade: 留痕失败不影响记账
                                     // 留痕失败不影响记账
                                 }
                             }
                         }
                     }
                 } catch (error) {
+     // degrade: 抓不到承诺是缺陷，但不许因此让整个 turn-stopping 崩掉。
                     // 抓不到承诺是缺陷，但不许因此让整个 turn-stopping 崩掉。
                     logger.warn?.(`[${name}] 承诺捕获失败（本轮继续）：${error?.message ?? error}`);
                 }
@@ -14993,6 +15178,7 @@ const rememberAction = (sessionId, execution) => {
                             const fromLog = await readLastTurnAssistantText(sessionId);
                             lastText = typeof fromLog?.text === 'string' ? fromLog.text : '';
                         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             lastText = '';
                         }
                     }
@@ -15064,6 +15250,7 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                 } catch (error) {
+     // degrade: 抽不出来是常态（没有 llm / 超时 / 非法输出）—— 只留一行 warn，不许打断回合结束。
                     // 抽不出来是常态（没有 llm / 超时 / 非法输出）—— 只留一行 warn，不许打断回合结束。
                     logger.warn?.(`[${name}] 计划建议抽取失败（本轮继续）：${error?.message ?? error}`);
                 }
@@ -15107,6 +15294,7 @@ const rememberAction = (sessionId, execution) => {
                                 logger.info?.(`[${name}] 自动清掉一条临时文件欠账（文件已删）：${gone.evidence}`);
                             }
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[${name}] 自动清临时文件欠账失败（不影响本轮）: ${error?.message ?? error}`);
                         }
                     }
@@ -15125,6 +15313,7 @@ const rememberAction = (sessionId, execution) => {
                                 logger.info?.(`[${name}] 自动清掉一条临时物未完结事项（文件已删）：${gone.evidence}`);
                             }
                         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[dsh-goal-contract] 自动清临时物未完结事项失败（不影响本轮）: ${error?.message ?? error}`);
                         }
                     }
@@ -15196,6 +15385,7 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                 } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] turn 结束自动检查失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 // ★★★ 2026-11-12：**轮末结算**还没处理的待处理路由（这一轮真的结束了）。
@@ -15232,6 +15422,7 @@ const rememberAction = (sessionId, execution) => {
                         const fromLog = await readLastTurnAssistantText(sessionId);
                         assistantText = typeof fromLog?.text === 'string' ? fromLog.text : '';
                     } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         assistantText = '';
                     }
                     logger.debug?.(`[${name}] 轮末触发目标卡（助手结论 ${assistantText.length} 字）`);
@@ -15260,6 +15451,7 @@ const rememberAction = (sessionId, execution) => {
                 return undefined;
             }, () => undefined));
         } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             logger.warn?.(`[${name}] turn 结束自动检查挂不上: ${error?.message ?? error}`);
         }
     }
@@ -15361,6 +15553,7 @@ export function toolCallArgs(execution) {
         try {
             args = JSON.parse(args);
         } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             args = {};
         }
     }
@@ -16069,6 +16262,7 @@ export function resetHitInterruptCounters(trackers, kind) {
         // ★ 不知道是谁命中的 ⇒ 一个都不清（保守：别去动别的检测器的累计）。
         return '';
     } catch {
+     // degrade: 读不到 ⇒ 这一格退成空串（降级）
         return ''; // 绝不抛错（清零失败不影响拦截本身）
     }
 }
@@ -16085,7 +16279,7 @@ export function gcOff(which, stateDir) {
     try {
         const f = path.join(String(stateDir ?? ''), 'mode.txt');
         if (fs.existsSync(f)) mode = fs.readFileSync(f, 'utf8').trim() || 'full';
-    } catch { mode = 'full'; }
+    } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  mode = 'full'; }
     if (mode === 'off' || mode === 'none') return true;
     if (which === 'guard') return mode === 'no-guard';
     if (which === 'pre') return mode === 'no-pre';

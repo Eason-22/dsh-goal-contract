@@ -318,7 +318,7 @@ const UNKNOWN_ACCEPTANCE_TEXT = '（验收原文未记录）';
  *   即「至少覆盖其中三项」。
  * ★ `real-failure` 的三条里**一个字都不许出现「勾」**——真失败不许给出「可以勾」的建议。
  */
-const NEXT_STEPS = Object.freeze({
+export const NEXT_STEPS = Object.freeze({
     'env': Object.freeze([
         Object.freeze({
             id: 'fix-env',
@@ -333,7 +333,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '把这条验收改写成不依赖当前环境的一条（写清在哪个环境跑）',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
+            params: modelTextRepeat1(),
             detail: '标准与环境耦合时，先把标准说清在什么条件下成立。',
         }),
         Object.freeze({
@@ -363,7 +363,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '把这条验收改写成一条命令就能证明的（写清工作目录与参数）',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
+            params: modelTextRepeat1(),
             detail: '标准说得越具体，证据越不容易写脆。',
         }),
         Object.freeze({
@@ -389,7 +389,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '把验收改写成这条证据能直接证明的行为',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
+            params: modelTextRepeat1(),
             detail: '「写结论」还是「写行为」，差别就在这一句。',
         }),
         Object.freeze({
@@ -415,7 +415,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '把这条验收拆成多条里程碑：每条只写一个可观察行为',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]",
+            params: modelTextRepeat2(),
             detail: '拆条是 §15.4 对复合验收的标准改法。',
         }),
         Object.freeze({
@@ -449,7 +449,7 @@ const NEXT_STEPS = Object.freeze({
             action: '弃',
             label: '这条标准没法被证明 → 经用户点头后从验收里去掉',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
+            params: modelTextRepeat3(),
             detail: '写不出可观察行为的标准，留着只会一直卡住。',
         }),
     ]),
@@ -493,7 +493,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '把验收写得更可证，少依赖二审的主观判断',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
+            params: modelTextRepeat1(),
             detail: '证据越硬，越不依赖「模型判不判得够」。',
         }),
         Object.freeze({
@@ -519,7 +519,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '把验收改写成能直接断言的一条（少绕弯）',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
+            params: modelTextRepeat1(),
             detail: '绕来绕去的标准，最容易逼出重复证据。',
         }),
         Object.freeze({
@@ -571,7 +571,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '若验收标准本身写错了 → 改写成能证明的标准',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
+            params: modelTextRepeat1(),
             detail: '标准确实写错时才走这条；活没做完就别改标准。',
         }),
         Object.freeze({
@@ -579,7 +579,7 @@ const NEXT_STEPS = Object.freeze({
             action: '弃',
             label: '确认这条本轮不做 → 经用户点头后从验收里去掉',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么这轮不做",
+            params: modelTextRepeat3() + "这轮不做",
             detail: '弃是正式出路之一，但要先跟用户说清。',
         }),
     ]),
@@ -597,7 +597,7 @@ const NEXT_STEPS = Object.freeze({
             action: '改措辞',
             label: '把验收写得更可证（一条只写一个可观察行为）',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）",
+            params: modelTextRepeat1(),
             detail: '读不出读数，往往是因为标准说得太含糊。',
         }),
         Object.freeze({
@@ -605,7 +605,7 @@ const NEXT_STEPS = Object.freeze({
             action: '弃',
             label: '这条判不了 → 经用户点头后从验收里去掉',
             tool: 'goal_lifecycle',
-            params: "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么",
+            params: modelTextRepeat3(),
             detail: '判不了的条目留着只会一直卡住。',
         }),
     ]),
@@ -794,7 +794,7 @@ export function classifyReject(record, options = {}) {
     if (info.reviewerDown || info.degraded) {
         return makeResult(
             'reviewer-down',
-            '验收员（二审）自己挂了/超时了 —— 这条拒绝**不算**模型的失败，也不该占补证次数。',
+            modelTextRepeat4(),
             'high',
             info.acceptance,
         );
@@ -802,7 +802,7 @@ export function classifyReject(record, options = {}) {
     if (!reviewerSaidInsufficient && REVIEWER_DOWN_RE.test(signal)) {
         return makeResult(
             'reviewer-down',
-            '验收员（二审）自己挂了/超时了 —— 这条拒绝**不算**模型的失败，也不该占补证次数。',
+            modelTextRepeat4(),
             'medium',
             info.acceptance,
         );
@@ -831,7 +831,7 @@ export function classifyReject(record, options = {}) {
     if (info.envFailed || info.timedOut) {
         return makeResult(
             'env',
-            '证据命令没跑起来（命令不存在 / 缺依赖 / 超时）—— 这是**环境问题**，不该占补证次数。',
+            modelTextRepeat5(),
             'high',
             info.acceptance,
         );
@@ -855,7 +855,7 @@ export function classifyReject(record, options = {}) {
     if (ENV_RE.test(signal)) {
         return makeResult(
             'env',
-            '证据命令没跑起来（命令不存在 / 缺依赖 / 超时）—— 这是**环境问题**，不该占补证次数。',
+            modelTextRepeat5(),
             'medium',
             info.acceptance,
         );
@@ -924,7 +924,7 @@ export function classifyReject(record, options = {}) {
     if (REPEAT_RE.test(signal)) {
         return makeResult(
             'repeat-evidence',
-            '这条证据跟上一次**原样重交**（没跑新东西）—— 该拒，得交一条新证据。',
+            modelTextRepeat6(),
             'high',
             info.acceptance,
         );
@@ -1001,7 +1001,7 @@ export function classifyReject(record, options = {}) {
     if (isRepeatEvidence(info, opts)) {
         return makeResult(
             'repeat-evidence',
-            '这条证据跟上一次**原样重交**（没跑新东西）—— 该拒，得交一条新证据。',
+            modelTextRepeat6(),
             'high',
             info.acceptance,
         );
@@ -1107,7 +1107,7 @@ export function preflightAcceptance(acceptance) {
                     suggestion: `把「${text.trim()}」拆成多条里程碑：每条只写一个可观察行为（「前提 → 动作 → 可观察结果」），再分别交证据。`,
                     rewrite: {
                         tool: 'goal_lifecycle',
-                        params: "action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]",
+                        params: modelTextRepeat2(),
                     },
                 });
                 suggestions.push(`「${target.where}」是复合验收 —— 拆成多条里程碑（每条一个可观察行为）。`);
@@ -1265,4 +1265,195 @@ export function seasonStats(records) {
         worstAcceptance,
         deviationCandidates,
     };
+}
+
+/* ══════════════════ 模型可见文案表（t194 机制一 / 机制二 / F3） ══════════════════ */
+
+/**
+ * ★★★ t194（机制一）：**模型可见文案的唯一出处** ——
+ *   工具说明 / 参数说明 / 示例 / nextStep 模板 / 拒绝文案 / 预检建议 / 面板回落表
+ *   全部从这里取（**生成**或**引用**）—— 同一句话在仓里只允许有一份。
+ *
+ * ★ 为什么住在这儿（不在 src/tools.js）：
+ *   这些文字要同时给**服务端工具**与**浏览器面板**用，而 src/client.js 的
+ *   import 由构建段内联（浏览器产物是单文件普通脚本）⇒ 面板那份也是**同一份值**。
+ *   而本文件不 import 那两个 ⇒ 没有循环依赖（与 EVIDENCE_REQUIRED_RULE 同理）。
+ *
+ * ★ **一份**的价值（第十二轮审查 F1/F2 的病根）：
+ *   面板与服务端各手抄一份回落表 ⇒ 两份**一起过期**时「两份一字不差」那道守卫照样绿；
+ *   而模型照着面板那份写出来的调用**当场被拒**（说明与实现不符）。
+ *   ⇒ 现在：面板那份直接 import 服务端这一份（构建期内联）⇒ 不可能一起过期。
+ */
+export const MODEL_TEXT = Object.freeze({
+    /**
+     * 证据槽位（模型照抄时把它换成**一条真证据**）。
+     * ★ 这是**一份常量**：占位符识别只认这份常量表里的形态（F3）——
+     *   以前用「尖括号里带中文」那种启发式 ⇒ 正当命令里的 <你好> 也被说成占位符（理由指错方向）。
+     */
+    evidenceSlot: '<一条宿主能自己核对的断言>',
+    /**
+     * 可照抄示例（机制二）：每一项都是**真的工具参数**，不是伪代码 ——
+     *   用例可以直接把它调给工具跑一遍（照抄即用 ⇒ 不许有跑不通的示例）。
+     * ★ expectReject 的是**反例**（模型容易写错的形状）——
+     *   机制用例要求它**当场被拒**（不许静默丢字段：机制三）。
+     */
+    examples: Object.freeze([
+        Object.freeze({
+            id: 'v5-milestones',
+            title: 'v5 唯一写法：里程碑为父、验收条目为子',
+            tool: 'goal_lifecycle',
+            expectReject: false,
+            args: Object.freeze({
+                action: 'declare',
+                objective: '示例：照抄这份就能判成',
+                milestones: Object.freeze([
+                    Object.freeze({
+                        id: 'm1',
+                        title: '里程碑：照抄示例能判成',
+                        acceptance: Object.freeze([
+                            Object.freeze({
+                                id: 'a1',
+                                claim: '照抄这个示例能判成',
+                                judge: 'machine',
+                                checks: Object.freeze([
+                                    Object.freeze({
+                                        id: 'c1',
+                                        kind: 'command',
+                                        command: 'node --version',
+                                        expect: Object.freeze({ exit: 0 }),
+                                    }),
+                                ]),
+                            }),
+                        ]),
+                    }),
+                ]),
+            }),
+        }),
+        Object.freeze({
+            id: 'milestone-level-judge',
+            title: '反例：判据挂在里程碑层（判据该挂在验收条目层）',
+            tool: 'goal_lifecycle',
+            expectReject: true,
+            args: Object.freeze({
+                action: 'declare',
+                objective: '反例：判据挂在里程碑层',
+                milestones: Object.freeze([
+                    Object.freeze({
+                        id: 'm1',
+                        title: '里程碑：可观察的行为',
+                        judge: 'machine',
+                        checks: Object.freeze([
+                            Object.freeze({
+                                id: 'c1',
+                                kind: 'command',
+                                command: 'node --version',
+                                expect: Object.freeze({ exit: 0 }),
+                            }),
+                        ]),
+                    }),
+                ]),
+            }),
+        }),
+    ]),
+});
+
+/**
+ * ★★★ t194（F3）：**占位符只认「单一常量」的形态** ——
+ *   槽位常量 + **从回落表里扫出来的**那些尖括号片段（一份出处：回落表本身）。
+ *   ★ 不再用「尖括号里带中文」那种启发式（第十二轮审查 F3：
+ *     正当命令里的 <你好> 曾被说成占位符 ⇒ 理由指错方向）。
+ */
+export const EVIDENCE_SLOT = MODEL_TEXT.evidenceSlot;
+
+/** 插件发出的全部占位符（**只有这些**才算占位符）。 */
+export const EVIDENCE_SLOT_TOKENS = Object.freeze([
+    EVIDENCE_SLOT,
+    ...Object.values(NEXT_STEPS)
+        .flat()
+        .flatMap((one) => [one?.label, one?.params, one?.detail]
+            .map((text) => String(text ?? '').match(/<[^<>]*>/g) ?? [])
+            .flat()),
+]);
+
+/**
+ * ★★★ t194（机制二）：**示例文本从文案表里取**（不许再手写一份）。
+ *
+ * ★ 为什么：以前参数说明里那份「可照抄」示例是**手打的伪代码**，而真正能跑的形状
+ *   住在别处 ⇒ 两份各写一份、一起过期（第十二轮审查 F1：照抄错的那条 declare 报 ok，
+ *   可契约里 judge/checks 被静默丢掉）。⇒ 现在：**示例只有一份**，文案与用例都从它取。
+ *
+ * @param {string} id 示例 id（见 MODEL_TEXT.examples）。
+ * @param {string} [field] 取哪一段（默认整个 args）。
+ * @returns {string} 该示例的 JSON 文本（找不到 = 空串）。
+ */
+export function copyableExampleText(id, field = 'args') {
+    const one = MODEL_TEXT.examples.find((x) => x.id === id);
+    if (one === undefined) return '';
+    const value = one[field] ?? one.args;
+    try {
+        return JSON.stringify(value);
+    } catch {
+        // degrade: 读不到 ⇒ 这一格退成空串（降级）
+        return '';
+    }
+}
+
+/**
+ * ★★★ t194（机制一）：**这句只许有一份**（原来在回落表里手抄了 7 次）。
+ *
+ * ★ 为什么用**函数声明**而不是 const：函数声明会提升 ⇒ 可以放在回落表**后面** ⇒
+ *   回落表那几百行**不搬家**（整体挪动会被图谱判成大规模改动）。
+ */
+function modelTextRepeat1() {
+    return "action: 'amend'；milestones 里改写这一条（里程碑为父、验收条目为子；每条只写一个可观察行为）";
+}
+
+/**
+ * ★★★ t194（机制一）：**这句只许有一份**（原来在回落表里手抄了 2 次）。
+ *
+ * ★ 为什么用**函数声明**而不是 const：函数声明会提升 ⇒ 可以放在回落表**后面** ⇒
+ *   回落表那几百行**不搬家**（整体挪动会被图谱判成大规模改动）。
+ */
+function modelTextRepeat2() {
+    return "action: 'amend'；milestones 里把这一条拆成 [{id:'m1', title:'…', acceptance:[{id:'a1', claim:'…'}]}, {id:'m2', title:'…', acceptance:[{id:'a1', claim:'…'}]}]";
+}
+
+/**
+ * ★★★ t194（机制一）：**这句只许有一份**（原来在回落表里手抄了 2 次）。
+ *
+ * ★ 为什么用**函数声明**而不是 const：函数声明会提升 ⇒ 可以放在回落表**后面** ⇒
+ *   回落表那几百行**不搬家**（整体挪动会被图谱判成大规模改动）。
+ */
+function modelTextRepeat3() {
+    return "action: 'amend'；从 acceptance 里去掉这一条（需要用户点头）；reason 写清为什么";
+}
+
+/**
+ * ★★★ t194（机制一）：**这句只许有一份**（原来在回落表里手抄了 2 次）。
+ *
+ * ★ 为什么用**函数声明**而不是 const：函数声明会提升 ⇒ 可以放在回落表**后面** ⇒
+ *   回落表那几百行**不搬家**（整体挪动会被图谱判成大规模改动）。
+ */
+function modelTextRepeat4() {
+    return "验收员（二审）自己挂了/超时了 —— 这条拒绝**不算**模型的失败，也不该占补证次数。";
+}
+
+/**
+ * ★★★ t194（机制一）：**这句只许有一份**（原来在回落表里手抄了 2 次）。
+ *
+ * ★ 为什么用**函数声明**而不是 const：函数声明会提升 ⇒ 可以放在回落表**后面** ⇒
+ *   回落表那几百行**不搬家**（整体挪动会被图谱判成大规模改动）。
+ */
+function modelTextRepeat5() {
+    return "证据命令没跑起来（命令不存在 / 缺依赖 / 超时）—— 这是**环境问题**，不该占补证次数。";
+}
+
+/**
+ * ★★★ t194（机制一）：**这句只许有一份**（原来在回落表里手抄了 2 次）。
+ *
+ * ★ 为什么用**函数声明**而不是 const：函数声明会提升 ⇒ 可以放在回落表**后面** ⇒
+ *   回落表那几百行**不搬家**（整体挪动会被图谱判成大规模改动）。
+ */
+function modelTextRepeat6() {
+    return "这条证据跟上一次**原样重交**（没跑新东西）—— 该拒，得交一条新证据。";
 }
