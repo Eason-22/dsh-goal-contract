@@ -3423,7 +3423,7 @@ export const ROUTE_NOISE_STATEMENTS = Object.freeze([
  *   那个函数**不依赖「卡片是否生成成功」**（R1：闸挂在抽取成功之后 = 最该拦的时候闸不亮）。
  *
  * @param {{conf?: number, near?: string, items?: any[], attach?: string, action?: string}} input
- * @returns {boolean} true = 挂不上（需要模型三选一）。
+ * @returns {boolean} true = 挂不上（这句话没有落点，轮末按队列兜底落账）。
  */
 export function isUnroutableStatement({ conf, near, items = [], attach, action } = {}) {
     const value = Number(conf ?? 0);
@@ -3582,13 +3582,17 @@ export function decideRouteTrigger({
     if (layers.attach === 'no') {
         return {
             needed: true,
-            reason: `置信度 ${conf}，模型判断这句话**挂不到现有目标下** —— 要模型三选一（并入目标 / 排队 / 跳过）`,
+            // ★★★ t173（K8）：原来这里写「—— 要模型三选一（并入目标 / 排队 / 跳过）」。
+            //   那句话**会写进账本**，但它描述的是已作废的机制：路由闸现在**恒不拦**，
+            //   没有任何「三选一出口」；这句话实际的下场是**轮末按队列兜底落账**。
+            //   ⇒ 运行时文案改成事实（改了文案、没改任何逻辑）。
+            reason: `置信度 ${conf}，模型判断这句话**挂不到现有目标下** —— 这条没归位，轮末按队列兜底落账`,
         };
     }
     if (layers.action === 'add') {
         return {
             needed: true,
-            reason: `置信度 ${conf}，模型判断这是**新增一条里程碑**（现有验收条里没有它挂的地方） —— 要模型三选一`,
+            reason: `置信度 ${conf}，模型判断这是**新增一条里程碑**（现有验收条里没有它挂的地方） —— 这条没归位，轮末按队列兜底落账`,
         };
     }
     return {
@@ -3602,7 +3606,8 @@ export function decideRouteTrigger({
 /**
  * 闸与出口**共用的会话 id 取法**（R4）。
  *
- * ★ 为什么必须统一：闸按会话 id 找「待处理路由」，出口（goal_route）也按会话 id 读账本。
+ * ★ 为什么必须统一：闸按会话 id 找「待处理路由」，处理侧也按会话 id 读账本。
+ *   ★★★ t173/K8：旧注释在这里写「出口（goal_route）」—— 那个工具已删除；现在读账本的是兜底结算本身。
  *   两边取法不同（顺序与 fallback 都不同）→ 宿主形状一变就成了
  *   **「有闸无出口」**：闸拦住了，模型却找不到那条路由，永远解不开（死锁）。
  *   ★ 现在两边都走这一个函数，**同一个形状 → 同一个 id**。
@@ -3681,8 +3686,9 @@ export function isNativeGoalTool(tool) {
  *   ★★ **宿主没有 `status` 这个参数** —— 2026-11-15 复核查出本文件旧注释把它写错了，
  *     害得闸去拦一个宿主压根不接受的键（真「宣布完成」路径反而放行）。已按宿主形状更正。
  *   只改状态（`action` 是 pause / resume / blocked）**不改目标** → 不该被当「改目标」拦；
- *   带了 `objective` → **真的在改目标** → 必须走 goal_route（只追加）那套流程，
+ *   带了 `objective` → **真的在改目标** → 必须走 `goal_lifecycle(action:"amend")` 那套流程，
  *   否则模型就能绕过闸去改目标（这正是 O2 指的漏洞）。
+ *   ★★★ t173/K8：旧注释写「必须走 goal_route（只追加）」—— 那个工具已删除，改成现行入口。
  *
  * ★ ★ 这把尺子**只管参数**，不管工具是谁 ——
  *   所以它**必须**配合 {@link isNativeGoalTool}（工具身份）一起用：
@@ -4334,7 +4340,9 @@ export function commandTextOf(action, args = null) {
  * 这个工具调用**要不要被路由闸拦下**？
  *
  * ★ 口径（宁可漏拦，不许锁死）：
- *   - `goal_route` 本身**永不拦**（它是出口，拦了就是死锁）；
+ *   - 本插件自己的四个工具（`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`）
+ *     **永不拦**（它们是自救出口，拦了就是死锁）；
+ *     ★★★ t173/K8：旧注释在这里写「goal_route 本身永不拦」—— 那个工具已删除，改成现行四工具。
  *   - **用户明确要求的派活**（建团队 / 建任务 / 加成员）→ 放行
  *     （见 {@link ROUTE_USER_DISPATCH_TOOL_NAMES}：那是用户点名要干的活，拦了就是锁死）；
  *   - 改账本的目标工具 → 拦（见 {@link ROUTE_LEDGER_TOOL_NAMES}）；

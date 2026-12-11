@@ -179,7 +179,8 @@ export const LEDGER_NOTE_KINDS = Object.freeze(['note']);
  * 账本条目的**验收结案**类型（`acceptance-closed`）。
  *
  * ★ 要解决的真 bug（2026-11-24 用户拍板）：
- *   `goal_route` 的 `replace` 动作**只换目标陈述（objective）**，不碰验收条目（acceptance）——
+ *   **替换目标陈述**（`goal_lifecycle(action:"amend")` 带 objective；旧 `goal_route` 的 replace 已删除）
+ *   **只换目标陈述（objective）**，不碰验收条目（acceptance）——
  *   换完目标后，旧目标的验收原样留着标「进行中」，账本里**没有任何一条记录说明它们怎么了**：
  *   目标和验收对不上，但没人知道。
  *   用户拍板的修法（方案 A）：**能自动判断的自动做，判断不了的才拦** ——
@@ -238,7 +239,8 @@ export const LEDGER_REJECT_KINDS = Object.freeze(['reject']);
  *   `contractOfEntries` 只认 declare / amend，`reduceAcceptanceChecks` 只认 accept，
  *   `countRejections` 只认 reject —— 所以它**不影响**任何既有读数（老账本语义一个字不变）。
  *
- * ★ 载荷（写入端 src/tools.js 的 goal_todo{action:"owe", deviation:{…}}）：
+ * ★ 载荷（写入端只管形状：现行是 `goal_note(action:"add")` 的偏差单；旧 `goal_todo{action:"owe"}`
+ *   已随工具删除）：
  *   reason（为什么走偏差）/ compensation（补偿证据）/ dueAt（到期复审时刻）
  *   / status（open | reviewed | closed）/ createdAt（提出时刻）。
  *   ★ 这些字段已登记在 freezeEntry 的 deviation 分支里；读侧用 {@link reduceDeviations}。
@@ -968,7 +970,8 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     //     所以新增这个 kind 不会改变任何现有 phase 的计算结果。
     'phase',
     // ★★ task-17：**原生目标重同步留痕**（kind='native-resync'）。
-    //   目标从「已完成」被 goal_route 的 reopen / add 拉回「进行中」时，
+    //   目标从「已完成」被 `goal_milestone` 的 add / `goal_lifecycle` 的 amend 拉回「进行中」时
+    //   （旧 `goal_route` 的 reopen / add 已删除），
     //   DSH 原生目标也得跟着重建 —— **成功与降级都**留一条，
     //   from/to 是**原生目标**的 phase（看板那边的 phase 变化由上面那条 'phase' 记，
     //   两条各说各的，不重复也不打架）。
@@ -1525,7 +1528,7 @@ export function diffContracts(from, to) {
  *
  * ★ 为什么要有这一步（v5）：
  *   契约的真相只有一份（`milestones`），但 0.4.0 的工具层有几处**直接改 `acceptance`**
- *   （例如 goal_route 的 add：`{...current, acceptance: [...]}`）—— 它不知道 `milestones`
+ *   ／（例如 `goal_milestone` 的 add：`{...current, acceptance: [...]}`；旧 `goal_route` 的 add 已删除）—— 它不知道 `milestones`
  *   的存在，于是同一条记录里两份数据会**打架**（milestones 是旧的、acceptance 是新的）。
  *   落账前对齐一次 ⇒ 账本里永远只有一份真相（读侧不用猜）。
  *

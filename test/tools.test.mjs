@@ -4663,7 +4663,10 @@ test('★★★ t167 N8：status 的欠账/note 读失败 ⇒ 回执明说读不
     .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, EXEC167B);
   assert.equal(status.ok, true, '★ 契约本身还能读 ⇒ 不算整体失败（但下面必须标出来）');
   assert.equal(status.notesReadable, false, '★★ 必须带 notesReadable=false（失败不许当「没有」）');
-  assert.equal(status.ledgerHealth, 'partial-unreadable', '★★ ledgerHealth=partial-unreadable');
+  // ★ t172（K5）：**枚举不加第四值** —— 「部分读不到」用 readDegraded 表达，
+  //   ledgerHealth 保持三值（'unreadable' 只表示主读失败）。
+  assert.equal(status.readDegraded, true, '★★ 部分读不到必须带 readDegraded=true');
+  assert.equal(status.ledgerHealth, undefined, '★★ ledgerHealth 不许出现 enum 外的值（否则整份回执被判废）');
   assert.match(String(status.message ?? ''), /未完结事项读不出来/u, `★★ 文案要说清哪一路读不到：${status.message}`);
   assert.match(String(status.message ?? ''), /不代表没有未结 note/u, '★★ 要说明「不代表没有」');
   // 对照组：两路都正常时**不出现** ledgerHealth（不制造噪音）。
@@ -4680,7 +4683,8 @@ test('★★★ t167 N8：status 的欠账/note 读失败 ⇒ 回执明说读不
   const status2 = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: debtsBroken })
     .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, EXEC167B);
   assert.equal(status2.debtsReadable, false, '★★ 必须带 debtsReadable=false');
-  assert.equal(status2.ledgerHealth, 'partial-unreadable', '★★ 欠账读失败同样算 partial-unreadable');
+  assert.equal(status2.readDegraded, true, '★★ 欠账读失败同样算「部分读不到」');
+  assert.equal(status2.ledgerHealth, undefined, '★★ 同样不许出现 enum 外的值');
   assert.match(String(status2.message ?? ''), /欠账读不出来/u, `★★ 文案要说清欠账读不到：${status2.message}`);
 });
 
@@ -4748,4 +4752,115 @@ test('★★★ t171：milestone list 的渲染 —— 过滤视图带「下一�
   const allWaivedText = render({ action: 'list', status: 'all' }, allWaived);
   assert.match(allWaivedText, /已豁免明细/u, '★ 前置：all+豁免时确实走了明细渲染（不是早退）');
   assert.doesNotMatch(allWaivedText, /^下一步：/mu, `★★ 不带过滤（哪怕有豁免）也不许输出「下一步」：\n${allWaivedText}`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t172（第六轮审查 K3 / K4 / K5 / K6 / K7）
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t172 K3：status 读失败回执的 scope 必须是**对象**（字符串会被宿主判 invalid output）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const exec = { agent: { session: { id: 't172-k3' } } };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare', objective: 't172 K3',
+    acceptance: [{ title: '一条验收', milestones: [{ id: 'm1', title: '第一步' }] }],
+  }, exec);
+
+  const broken = Object.create(ledger);
+  Object.defineProperty(broken, 'history', { value: async () => { throw new Error('disk down'); } });
+  const status = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: broken })
+    .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+
+  assert.equal(typeof status.scope, 'object', `★★ scope 必须是对象（实际 ${typeof status.scope}：${JSON.stringify(status.scope)}）`);
+  assert.equal(Array.isArray(status.scope), false, '★ scope 不许是数组');
+  assert.deepEqual(status.scope, { allow: [], deny: [] }, '★ 读失败时给一个形状稳定的空范围');
+  // ★ 成功回执同样必须是对象（以前同一个字面量里两个 `scope` 键，后写覆盖前者）。
+  const ok = await defs.find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  assert.equal(typeof ok.scope, 'object', '★ 成功回执的 scope 也是对象（{allow, deny, …}）');
+  assert.ok(Array.isArray(ok.scope.allow) && Array.isArray(ok.scope.deny), '★ 成功回执 scope 带 allow/deny');
+});
+
+test('★★★ t172 K4：status 失败 / 部分失败的文案必须进**渲染文本**（模型看得见）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const exec = { agent: { session: { id: 't172-k4' } } };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare', objective: 't172 K4',
+    acceptance: [{ title: '一条验收', milestones: [{ id: 'm1', title: '第一步' }] }],
+  }, exec);
+  const render = (value) => defs.find((one) => one.name === 'goal_lifecycle')
+    .output.render({ action: 'status' }, value).map((one) => one.text).join('\n');
+
+  // ① 主读失败：渲染里必须是那句人话，不许再画「完成度：0/0」。
+  const broken = Object.create(ledger);
+  Object.defineProperty(broken, 'history', { value: async () => { throw new Error('disk down'); } });
+  const brokenDefs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: broken });
+  const failed = await brokenDefs.find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  const failedText = brokenDefs.find((one) => one.name === 'goal_lifecycle')
+    .output.render({ action: 'status' }, failed).map((one) => one.text).join('\n');
+  assert.match(failedText, /读不出来/u, `★★ 读失败的渲染必须说「读不出来」（宿主只交 render 产物）：\n${failedText}`);
+  assert.match(failedText, /不可用/u, '★★ 要说「结论不可用」');
+  assert.match(failedText, /下一步：/u, '★ 顺带把下一步也渲染出来');
+  assert.doesNotMatch(failedText, /完成度：0\/0/u, '★★ 读失败不许再画「完成度：0/0」（那是把失败当 0）');
+
+  // ② 部分失败（note 那一册读不出来）：渲染里必须有对应的告警。
+  const partly = Object.create(ledger);
+  Object.defineProperty(partly, 'notes', { value: async () => { throw new Error('notes store down'); } });
+  const partial = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: partly })
+    .find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  assert.equal(partial.ok, true, '★ 契约还能读 ⇒ 不算整体失败');
+  const partialText = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: partly })
+    .find((one) => one.name === 'goal_lifecycle').output.render({ action: 'status' }, partial)
+    .map((one) => one.text).join('\n');
+  assert.match(partialText, /未完结事项读不出来/u, `★★ 部分失败的渲染要带告警：\n${partialText}`);
+  assert.match(partialText, /不代表没有/u, '★★ 要说明「不代表没有」');
+
+  // ③ 正常时渲染照旧走「目标 / 完成度」那条路（不许被 K4 误伤）。
+  const ok = await defs.find((one) => one.name === 'goal_lifecycle').execute({ action: 'status' }, exec);
+  const okText = render(ok);
+  assert.match(okText, /完成度：0\/1/u, `★ 正常渲染照旧：\n${okText}`);
+});
+
+test('★★★ t172 K5 / K7：ledgerHealth 取值在 enum 内 + status 新字段已声明', () => {
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger: createLedger(memoryLedgerPort()),
+  });
+  const schema = defs.find((one) => one.name === 'goal_lifecycle').output.schema;
+  const health = schema.properties?.ledgerHealth ?? schema.oneOf?.find((x) => x.properties?.ledgerHealth)?.properties?.ledgerHealth;
+  // status 形状可能挂在 oneOf 里：两种形态都要能取到。
+  const enumValues = health?.enum ?? [];
+  // ★ t172（K5）**二选一选的是「另加字段」**：goal_debts 的既有用例把 enum 钉死在三值
+  //   （那个文件不在本单写区）⇒ 不塞第四值，用 readDegraded 表达「部分读不到」。
+  //   这里同时钉住两侧：enum 里**没有**第四值；readDegraded 已声明。
+  assert.deepEqual(enumValues, ['ok', 'missing', 'unreadable'],
+    `★★ ledgerHealth 必须是严格三值（塞第四值 ⇒ 宿主判 invalid output；实际 ${JSON.stringify(enumValues)}）`);
+  assert.ok(Object.keys(schema.properties ?? {}).includes('readDegraded')
+    || (schema.oneOf ?? []).some((branch) => branch?.properties?.readDegraded),
+    '★★ 「部分读不到」必须由 readDegraded 表达（schema 里要声明）');
+  for (const key of ['doneRealCount', 'waivedCount', 'debtsReadable', 'notesReadable']) {
+    assert.ok(schema.properties?.[key], `★★ status 输出 schema 必须声明 ${key}（N9 立的「产出键与 schema 双向对齐」）`);
+  }
+});
+
+test('★★★ t172 K6：milestone list 的 notesOpen 读失败不许当 0（标记不可读 + 文案说明）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const exec = { agent: { session: { id: 't172-k6' } } };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  await defs.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare', objective: 't172 K6',
+    acceptance: [{ title: '一条验收', milestones: [{ id: 'm1', title: '第一步' }] }],
+  }, exec);
+  const partly = Object.create(ledger);
+  Object.defineProperty(partly, 'notes', { value: async () => { throw new Error('notes store down'); } });
+  const listed = await buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: partly })
+    .find((one) => one.name === 'goal_milestone').execute({ action: 'list', status: 'all' }, exec);
+  assert.equal(listed.notesReadable, false, '★★ 必须带 notesReadable=false');
+  assert.equal(listed.readDegraded, true, '★★ 读不到 note 也算「部分读不到」（readDegraded）');
+  assert.equal(listed.ledgerHealth, undefined, '★★ list 也不许出现 enum 外的 ledgerHealth');
+  assert.match(String(listed.message ?? ''), /未完结事项读不出来/u, `★★ 文案要说清读不到：${listed.message}`);
+  // 对照组：正常时 notesReadable=true 且**不出现** ledgerHealth。
+  const ok = await defs.find((one) => one.name === 'goal_milestone').execute({ action: 'list', status: 'all' }, exec);
+  assert.equal(ok.notesReadable, true, '★ 正常时 notesReadable=true');
+  assert.equal(ok.ledgerHealth, undefined, '★ 正常时不许出现 ledgerHealth 键');
 });

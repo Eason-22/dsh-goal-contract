@@ -2484,8 +2484,9 @@ export function buildMilestoneLockOptions(input = {}) {
                 id: 'reword',
                 label: 'B · 改措辞',
                 summary: `把${what}的措辞改成「能被一条命令直接证明」的样子。`,
-                // ★★★ task-A-6：goal_amend 已合并进 goal_contract（对外不再暴露老名字）——
-                //   这里点名老名字会让模型去调一个**不存在**的工具（照抄即「未知工具」）。
+                // ★★★ task-A-6 / t175：改措辞走的是 `goal_lifecycle(action:"amend")`
+                //   （`goal_amend` / `goal_contract` 都已删除；这里点名老名字会让模型去调一个
+                //   **不存在**的工具，照抄即「未知工具」）。
                 how: '用 goal_lifecycle（action:"amend"）改这条验收/里程碑的措辞（里程碑 id 保持不变）；'
                     + '改完之后补证计数会归零，可以重新标一次。'
                     + '★ 改契约要走人类确认卡（插件不会替你改，也不会因此把你卡死）。',
@@ -2809,9 +2810,11 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             reviewerAbstained: { type: 'boolean' },
             reviewNextStep: { type: 'string' },
             // ★★★ t29（§15.5）：**正式偏差单**（kind='deviation'）的载荷与清单。
-            //   ★★★ t70（O1）：这里是**读侧同款字段占位** —— goal_item / goal_lifecycle / goal_contract
-            //     **都不产出**这两个字段（偏差单由验收失败时自动登记，读侧走 goal_query what="status"）。
-            //     以前这段注释写着「action="owe" + deviation」，与实现互相打架（goal_todo 永远不产它），
+            //   ★★★ t70（O1）/ t175：这里是**读侧同款字段占位** —— 4 个工具（goal_lifecycle /
+            //     goal_milestone / goal_note / goal_ask）**都不产出**这两个字段
+            //     （偏差单由验收失败时自动登记，读侧走 goal_lifecycle(action:"status")）。
+            //     以前这段注释点着 goal_item / goal_contract 这些**已删除**的入口名，与实现互相打架
+            //     （旧的 goal_todo 也永远不产它）——
             //     现在改成实话：真正的**严格**声明在 {@link GOAL_QUERY_OUTPUT} 里（那边逐字对齐
             //     reduceDeviations 的 8 个产出键，少一个键宿主就判 invalid output）。
             deviation: { type: 'object' },
@@ -2925,7 +2928,7 @@ const GOAL_TOOL_OUTPUT = {    schema: {
  * ★★★ v5（0.5.0）/ P2-1：**未完结事项（note）的三个动作**。
  *
  * ★ 施工总纲 §4：`note(add / list / settle)` —— 一条 note，不分类型。
- * ★ 老能力归位（施工总纲 §4.6）：
+ * ★ 老能力归位（施工总纲 §4.6；★ t175：**下面这些旧入口已全部删除**，只记能力去了哪）：
  *   · `goal_todo(action:"owe")`   → `goal_note(action:"add")`；
  *   · `goal_todo(action:"settle")` → `goal_note(action:"settle")`；
  *   · `goal_todo(action:"settleQueue")` → `goal_note(action:"settle")`（**少一个入口**：note 的 settle 本来就按 id 销）。
@@ -3020,7 +3023,8 @@ export const ACCEPT_ALLOWED_KEYS = Object.freeze([
  *   ask(ask / void)                                = 2
  *   合计 **13**（用户拍板「严格 13 动作」—— 多一个就是违约）。
  *
- * ★ 老能力归位（总纲 §4.6）**逐条**对应到这 13 个动作之一：
+ * ★ 老能力归位（总纲 §4.6）**逐条**对应到这 13 个动作之一
+ *   （★ t175：**左边这些旧入口已全部删除**，这张表只记「能力去了哪」，不是还在的入口）：
  *   goal_lifecycle(declare/complete) → goal(declare/complete)；
  *   goal_contract(amend)            → goal(amend)；
  *   goal_contract(append/replace)   → goal(amend)（都改目标）；
@@ -3329,13 +3333,15 @@ export const GOAL_ACTION_KEYS = Object.freeze({
     status: Object.freeze([]),
 });
 /**
- * ★★★ task-A-5：三个老工具的**参数表**（模块级常量，**单一真相**）。
+ * ★★★ task-A-5：**参数表**（模块级常量，**单一真相**）。
  *
- * ★ 为什么抽出来：合并后的 `goal_item` 要把三份参数表并成一张，
- *   老工具又必须**原样保留**（几十个测试文件直接调它们）。
- *   各写一份 = 两套必然漂移（老工具改了字段，合并入口还按老的收）⇒ 这里**共用同一份**。
+ * ★ 为什么抽出来：历史上 `goal_item` 要把三份参数表并成一张（那个工具后来**已删除**，
+ *   合并结果现在是 `GOAL_MILESTONE` 的动作参数表）。当年要求是：
+ *   合并入口与老工具**共用同一份**参数表（各写一份 = 两套必然漂移）。
  *
  * ★ 内容逐字照抄老工具的定义 —— 一个字都没改。
+ * ★ t175：上面提到的 `goal_item` 只在「当年为什么要共用」这个历史语境里出现；
+ *   它是**已删除**的工具，不是现行机制（现行 = 4 工具 13 动作，见文件头）。
  */
 
 /** 老 `goal_accept` 的参数表（逐字照抄）。 */
@@ -3552,7 +3558,12 @@ async function unsettledDebts(debts, goalId) {
  *     光有字段模型看不见（`dsh-tools/src/pipeline.ts` createSuccessResult → content = render(...)）。
  */
 /**
- * ★★★ task-A-2：`goal_query` 的输出契约（一个入口、三种返回形状）。
+ * ★★★ task-A-2 / t175：**查询类输出契约**（一个入口、三种返回形状）。
+ *
+ * ★ 名字里的 `GOAL_QUERY` 是**历史名**（0.4.0 的 `goal_query` 工具已删除；
+ *   它的 status / history / debts 三条读侧能力现在归位到
+ *   `goal_lifecycle(action:"status")` / `goal_milestone(action:"list")` / `goal_note(action:"list")`）。
+ *   常量名保留是因为它已是被多处引用的公开导出；**能力上没有任何「goal_query 工具」还在**。
  *
  * ★ 为什么顶层是 `additionalProperties: true`（**不是**严格模式）：
  *   `what` 决定走哪条路 —— status（进度仪表盘）/ history（契约台账）/ debts（欠账清单），
@@ -3593,6 +3604,14 @@ const GOAL_QUERY_OUTPUT = {
             doneCount: { type: 'integer' },
             totalCount: { type: 'integer' },
             progress: { type: 'integer' },
+            // ★★★ t172（第六轮审查 K7）：**产出键与 schema 双向对齐** ——
+            //   t153 / t167 往 status 回执里加了下面这几个键，但 schema 一直没声明；
+            //   `status` 是严格节点（`additionalProperties:false`）⇒ 漏声明就是宿主判 invalid output。
+            doneRealCount: { type: 'integer', description: '★ 真做完的条目数（不含豁免顶上来的）。' },
+            waivedCount: { type: 'integer', description: '★ 已豁免的条目数。' },
+            debtsReadable: { type: 'boolean', description: '★ 欠账那一册读得出来吗（false = 读不到，不代表没有）。' },
+            notesReadable: { type: 'boolean', description: '★ 未完结事项那一册读得出来吗（false = 读不到，不代表没有）。' },
+            readDegraded: { type: 'boolean', description: '★ 部分读不到（上面两册之一失败）：true 时那两路数字不作结论。' },
             newGoalPrompt: { type: 'string' },
             // ★★★ v5（0.5.0）/ P1-1：**方案与进度汇总**（模型读的是这些字段，不是那份 md）。
             //   ★ 方案是契约的一个字段 ⇒ 真相只有一份（`contract.plan`）。
@@ -3755,7 +3774,19 @@ const GOAL_QUERY_OUTPUT = {
             //   测试里「把 check 声明删掉 → 守卫必须红」那几条守卫就失效了，
             //   anomalies 塞回 debts 也不会被拦。这里把声明整份搬过来。
             total: { type: 'integer' },
-            ledgerHealth: { type: 'string', enum: ['ok', 'missing', 'unreadable'] },
+            // ★★★ t172（第六轮审查 K5）：**枚举只有三值，不许塞第四个** ——
+            //   这里原来是个严格 enum `['ok','missing','unreadable']`（`goal_debts` 的既有用例
+            //   逐字钉住它）。t167 起 status 会返回 `'partial-unreadable'` ⇒ 宿主判 invalid output，
+            //   **整份 status 被丢掉**（最需要告警时反而全没了）。
+            //   ⇒ 二选一：**不加枚举值**，改用新字段 `readDegraded: true` 表达「部分读不到」
+            //     （见 handleStatus 里的注释）。enum 保持三值 + description 说明它现在只表示
+            //     「主读（history）失败」；部分失败看 `readDegraded` / `debtsReadable` / `notesReadable`。
+            ledgerHealth: {
+                type: 'string',
+                enum: ['ok', 'missing', 'unreadable'],
+                description: '★ 账本健康度（**只表示主读 history 那一路**）：ok / missing / unreadable。'
+                    + '部分读不到（欠账或未完结事项那一册）看 readDegraded / debtsReadable / notesReadable。',
+            },
             debts: {
                 type: 'array',
                 items: {
@@ -3809,6 +3840,21 @@ const GOAL_QUERY_OUTPUT = {
             const progress = Number(value?.progress ?? 0);
             const objective = String(value?.objective ?? '').trim();
             const items = Array.isArray(value?.items) ? value.items : [];
+            // ★★★ t172（第六轮审查 K4）：**失败 / 部分失败的文案必须进 render** ——
+            //   宿主只把 render 产物交给模型：以前读失败时 render 仍画「目标：… / 完成度：0/0」，
+            //   模型根本看不到「读不出来」，只会照着 0/0 下结论。
+            //   ⇒ `ok:false`、`ledgerHealth` 非空（unreadable）、或 `readDegraded === true`
+            //     （欠账 / 未完结事项那一册读不出来）时，直接输出回执里的 message。
+            const health = String(value?.ledgerHealth ?? '');
+            const failed = value?.ok === false;
+            const degraded = value?.readDegraded === true;
+            if (failed || health !== '' || degraded) {
+                const warn = String(value?.message ?? '').trim();
+                const extra = String(value?.nextStep ?? '').trim();
+                const text = (warn === '' ? '这次查询没有拿到可用结论。' : warn)
+                    + (extra === '' ? '' : `\n${extra}`);
+                return [{ type: 'text', text }];
+            }
             // ★★★ t153：豁免**必须与「真做完」区分开** —— 0.4.0 投影里被豁免的叶子是
             //   `done:true, waived:true`，老渲染一律画 `[x]` ⇒ 用户原话「分不清豁免和真通过」。
             //   ★ 没有豁免时**逐字不变**（test/acceptance-trigger 钉着老渲染的每一个字）。
@@ -4383,7 +4429,9 @@ const MILESTONE_OUTPUT = {
             // ★★★ t167（第五轮审查 N9）：**notesOpen 必须声明** —— list 一直在返回它，
             //   而这里是个严格节点（漏声明会被宿主判 invalid output、整只工具动作报废）。
             notesOpen: { type: 'integer', description: '未结 note 数（未完结事项）——与里程碑无关，照实报。' },
-            ledgerHealth: { type: 'string', description: '★ 账本健康度（正常不出现；读不出来时="unreadable"，此时 ok=false）。' },
+            notesReadable: { type: 'boolean', description: '★ note 那一册读得出来吗（false = 读不到，不代表没有）。' },
+            ledgerHealth: { type: 'string', enum: ['ok', 'missing', 'unreadable'], description: '★ 账本主读健康度（ok / missing / unreadable）。' },
+            readDegraded: { type: 'boolean', description: '★ 部分读不到（欠账或未完结事项那一册）：true 时那两路数字不作结论。' },
             nextStep: { type: 'string' },
         },
         required: ['ok'],
@@ -10413,11 +10461,14 @@ downgradeApproved = null,
         // ★★★ v5 / P2-1：**未结 note 数**（未完结事项）—— 与「未清欠账数」是**两件事**。
         //   ★ **早退分支也要报真数**：note 与契约无关（没有契约也可能有未完结事项），
         //     所以「账本读不出来」与「还没有契约」两个早退分支也要把 note 数算出来。
+        // ★★★ t172（第六轮审查 K6）：**读失败不许当 0** —— 以前 catch 里直接返回 0，
+        //   于是早退分支把「note 那一册读不出来」写成 `notesOpen: 0`（= 一条都没有）。
+        //   ⇒ 返回 `{ count, readable }`，调用方据 readable 写 `notesReadable` / 文案。
         const countOpenNotes = async () => {
             try {
-                return realNotes(await notes.open(goalId)).length;
+                return { count: realNotes(await notes.open(goalId)).length, readable: true };
             } catch {
-                return 0;
+                return { count: 0, readable: false };
             }
         };
         let contract = null;
@@ -10448,7 +10499,10 @@ downgradeApproved = null,
                 // ★★★ v5（0.5.0）/ P3-1：**notesOpen**（未结 note 数）——
                 //   `openNotes` 那个键名已退休（它当年装的是欠账数 ⇒ 同名两义）。
                 //   ★ 早退分支也要给**真数**（note 与契约无关）。
-                notesOpen: await countOpenNotes(),
+                ...await (async () => {
+                    const read = await countOpenNotes();
+                    return { notesOpen: read.count, notesReadable: read.readable };
+                })(),
                 debtsOpen: 0,
                 count: 0,
                 contract: {},
@@ -10456,6 +10510,9 @@ downgradeApproved = null,
                 history: [],
                 notes: [],
                 recentChanges: [],
+                // ★★★ t172（K3/K5）：读失败一律带 `ledgerHealth='unreadable'`（enum 里已有），
+                //   与 stateReadError / handleDebtsQuery 同一个词。
+                ledgerHealth: 'unreadable',
                 nextStep: '下一步：账本读不出来，先修账本（goal.status 读不出来时别猜进度）',
             };
         }
@@ -10484,7 +10541,13 @@ downgradeApproved = null,
                 // ★★★ v5（0.5.0）/ P3-1：**notesOpen**（未结 note 数）——
                 //   `openNotes` 那个键名已退休（它当年装的是欠账数 ⇒ 同名两义）。
                 //   ★ 没有契约**不代表**没有未完结事项（note 与契约无关）⇒ 这里给真数。
-                notesOpen: await countOpenNotes(),
+                ...await (async () => {
+                    const read = await countOpenNotes();
+                    // ★★★ t172（K6）：读不到就把「未完结事项」这一册标成不可读（不许当 0）。
+                    return read.readable
+                        ? { notesOpen: read.count, notesReadable: true }
+                        : { notesOpen: 0, notesReadable: false, readDegraded: true };
+                })(),
                 debtsOpen: 0,
                 count: 0,
                 contract: {},
@@ -10526,7 +10589,10 @@ downgradeApproved = null,
             return {
                 ok: false,
                 status: 'error',
-                scope: goalId,
+                // ★★★ t172（K3）：**必须是对象** —— 以前这里写的是 `scope: goalId`（字符串），
+                //   违反 `scope: {type:'object'}` 的 schema ⇒ 宿主判 `invalid output`，
+                //   **这段失败文案反而到不了模型**（最需要它的时候被丢掉）。
+                scope: { allow: [], deny: [] },
                 hasContract: true,
                 revision,
                 objective: String(contract?.objective ?? ''),
@@ -10544,7 +10610,14 @@ downgradeApproved = null,
                 hasPlan: false,
                 planVersion: 0,
                 planProgress: { done: 0, total: 0, percent: 0 },
-                notesOpen: await countOpenNotes(),
+                ...await (async () => {
+                    const read = await countOpenNotes();
+                    // ★★★ t172（K6）：主读已经失败（本分支下面固定 ledgerHealth='unreadable'）；
+                    //   note 那一册读得到就报真数，读不到也给 notesReadable:false（不冒充 0）。
+                    return read.readable
+                        ? { notesOpen: read.count, notesReadable: true }
+                        : { notesOpen: 0, notesReadable: false };
+                })(),
                 debtsOpen: 0,
                 count: 0,
                 contract: {},
@@ -10752,15 +10825,20 @@ downgradeApproved = null,
             allNotes = [];
             notesReadable = false;
         }
-        // ★★★ t167（N8）：任何一路读失败 ⇒ 回执必须**明说读不到**，且不许把失败当成 0。
-        //   `ledgerHealth`：两路都正常时**不出现**这个键；部分失败 = 'partial-unreadable'。
-        const ledgerHealth = debtsReadable && notesReadable ? '' : 'partial-unreadable';
-        if (ledgerHealth !== '') {
-            // 读不到的那一路数字不可信 ⇒ 不报「0」，回执里明确说读不到（数字字段保留形状，但不作结论）。
-        }
+        // ★★★ t172（第六轮审查 K5）：**枚举二选一，这里选「另加字段」** ——
+        //   `goal_debts` 的既有用例把 `ledgerHealth` 的 enum 钉死在
+        //   `['ok','missing','unreadable']`（严格三值，那个文件不在本单写区）⇒
+        //   不给 enum 塞第四值（塞了整份回执会被宿主判废、还会打红别人的用例），
+        //   改用**新字段 `readDegraded: true`** 表达「部分读不到」：
+        //     · 主读（history）失败 ⇒ `ledgerHealth: 'unreadable'`（既有取值，语义不变）；
+        //     · 只有欠账/未完结事项那一册读不出来 ⇒ `readDegraded: true` + 两个 *_Readable 标记。
+        const readDegraded = !(debtsReadable && notesReadable);
         return {
             ok: true,
-            scope: goalId,
+            // ★★★ t172（第六轮审查 K3）：**这里原来有一个重复的 `scope` 键**（这里是会话 id 字符串、
+            //   后面又有一个 {allow, deny} 对象，后写覆盖前者）。同一个对象字面量里两个同名键
+            //   本身就是 bug（读的人以为它俩是两样东西），而且字符串形态违反 `scope: object` 的 schema。
+            //   ⇒ 删掉这个字符串形态，只保留后面那个对象（生效范围 allow / deny）。
             hasContract: true,
             revision,
             objective: String(contract?.objective ?? ''),
@@ -10788,8 +10866,9 @@ downgradeApproved = null,
             items,
             deviations,
             deviationsReadable,
-            // ★★★ t167（N8）：两路都正常时**不出现这个键**；任一路失败 = 'partial-unreadable'。
-            ...(ledgerHealth === '' ? {} : { ledgerHealth }),
+            // ★★★ t167（N8）/ t172（K5）：两路都正常时**不出现** `readDegraded`；
+            //   任一路失败 = `readDegraded: true`（`ledgerHealth` 保持三值不动）。
+            ...(readDegraded ? { readDegraded: true } : {}),
             debtsReadable,
             notesReadable,
             // ★★★ v5（0.5.0）/ P1-1：方案与进度汇总（模型读的是这些字段，不是那份 md）。
@@ -10955,14 +11034,27 @@ downgradeApproved = null,
             //   ②「全做完 + 有一条豁免」因为 waivedCount>0 被 done 剔除。
             const doneRealCount = acceptance.filter((one) => one.done === true && one.waived !== true).length;
             const unfinishedCount = acceptance.filter((one) => one.done !== true && one.waived !== true).length;
+            // ★★★ t172（第六轮审查 K1，**回归**）：**零验收条目的里程碑不许被 open/done 同时隐藏**。
+            //   0.4.0 字符串验收的迁移件、`add` 不挂 acceptance 的里程碑，`acceptance` 是空数组
+            //   ⇒ 以前 doneReal=0 且 unfinished=0 ⇒ `done`（要求 doneReal>0）与 `open`（要求 unfinished>0）
+            //   **两边都查不到**（`all` 里却还在，nextStep 还说「还有 2 条没判」）。
+            //   ★ 口径：**没有验收条目 ⇒ 没有可判的承诺 ⇒ 它自己就是一个计数单元**：
+            //     整条被账本勾过（`stateItem.checked`）= 这一件做完了 ⇒ 计入 done；
+            //     没勾过 = 还有这一件要做 ⇒ 计入 open。
+            const selfDone = entries.length === 0 && stateItem?.checked === true;
+            const selfUnfinished = entries.length === 0 && stateItem?.checked !== true;
+            const effectiveDoneReal = acceptance.length === 0 ? (selfDone ? 1 : 0) : doneRealCount;
+            const effectiveUnfinished = acceptance.length === 0 ? (selfUnfinished ? 1 : 0) : unfinishedCount;
             return {
                 id: String(owner?.id ?? ''),
                 title: String(owner?.title ?? ''),
                 done,
                 waived,
                 waivedCount,
-                doneRealCount,
-                unfinishedCount,
+                doneRealCount: effectiveDoneReal,
+                unfinishedCount: effectiveUnfinished,
+                // ★ 显式标出「这条没有验收条目」（读侧/渲染能说清它是按整条判的）。
+                noAcceptance: acceptance.length === 0,
                 workItemId: String(owner?.workItemId ?? ''),
                 acceptance,
             };
@@ -11013,9 +11105,7 @@ downgradeApproved = null,
         //   「验收条目 2/2」里如果混着一条「豁免来的」，模型会以为真做完了两条。
         //   ⇒ 单独数一条「真做完」（done 且没被豁免）与「已豁免」，汇总行两个数都写出来。
         const waivedCount = waived.length;
-        const doneRealCount = list.reduce((sum, one) => sum + one.acceptance.filter(
-            (x) => x.done === true && x.waived !== true,
-        ).length, 0);
+        const doneRealCount = list.reduce((sum, one) => sum + Number(one.doneRealCount ?? 0), 0);
         const waivedMilestoneCount = list.filter((one) => Number(one.waivedCount) > 0).length;
         // ★★★ t158（K6）：**文案必须与过滤范围一致** ——
         //   以前不管 status 是哪一档，文案都拿**全局**的 doneReal / waived 去报，
@@ -11029,9 +11119,7 @@ downgradeApproved = null,
             ? filtered.reduce((sum, one) => sum + Math.max(one.acceptance.length, 1), 0)
             : total;
         const scopedDoneReal = scoped
-            ? filtered.reduce((sum, one) => sum + one.acceptance.filter(
-                (x) => x.done === true && x.waived !== true,
-            ).length, 0)
+            ? filtered.reduce((sum, one) => sum + Number(one.doneRealCount ?? 0), 0)
             : doneRealCount;
         const scopedWaived = scoped
             ? filtered.reduce((sum, one) => sum + one.acceptance.filter((x) => x.waived === true).length, 0)
@@ -11048,17 +11136,24 @@ downgradeApproved = null,
                 + (wantedId === '' ? '' : ` · 里程碑 ${wantedId}`);
         const scopeLabel = scoped ? `（${scopeLabelText}）` : '';
         let notesOpen = 0;
+        // ★★★ t172（第六轮审查 K6）：**note 读失败不许当 0** ——
+        //   以前 catch 里置 0，于是「读不出来」与「一条都没有」在回执上完全一样。
+        //   ⇒ 记一个 `notesReadable`，文案与 `ledgerHealth` 一起如实说读不到。
+        let notesReadable = true;
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
         } catch {
             notesOpen = 0;
+            notesReadable = false;
         }
         // ★★★ t164（K6R）：**同一个数不再说两遍** ——
         //   以前「（其中 K 条验收条目已豁免）」与「另 K 条已豁免」重复报同一个 K。
         const countText = `${scoped ? `里程碑${scopeLabel}` : '里程碑'} ${filtered.length} 条`
             + `；真做完 ${scopedDoneReal}/${scopedTotal} 条验收条目`
             + (scopedWaived > 0 ? `，${scopedWaived} 条已豁免（不再要求做完）` : '')
-            + '。';
+            + '。'
+            // ★★★ t172（K6）：note 读失败时把话说清（不许让「0 条」冒充「没有」）。
+            + (notesReadable ? '' : '（⚠ 未完结事项读不出来，不代表没有未结 note）');
         // ★★★ t167（N6）：**nextStep / percent 也跟过滤范围**（以前这两个还是全局口径）：
         //   · `percent` 用**真做完**算（以前用「含豁免的 done」，waived 视图会出现 75% 而 message 说 1/4）；
         //   · `nextStep` 只用**本档**剩余数（以前 done 视图说 0 条、nextStep 却说还有 2 条没判）。
@@ -11100,6 +11195,8 @@ downgradeApproved = null,
                 scope: scopeLabelText,
             },
             notesOpen,
+            // ★★★ t172（K6）：note 那一册读得出来吗（false = 读不到，**不代表**没有未结 note）。
+            ...(notesReadable ? { notesReadable } : { notesReadable, readDegraded: true }),
             nextStep,
             message: countText,
         };

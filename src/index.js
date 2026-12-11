@@ -1736,9 +1736,10 @@ export function captureQuoteFingerprint(userQuote) {
 /**
  * 台账里哪些 kind 算「模型动过目标契约」（= 这句话被裁决了）。
  *
- * ★ 为什么把 queue 也算进来：提醒里第 ④ 条就是 goal_route（记入未完结事项），
- *   而 goal_route 的 queue 动作在账本里落的是 kind='queue'（不是 'route'）。
- *   不认它 → 模型明明按 ④ 处理了，我们还当它没处理 → 白白自动流转一次。
+ * ★ 为什么把 queue 也算进来（★★★ t173/K8：旧「goal_route 的 queue 动作」已随之删除，改成事实）：
+ *   提醒里第 ④ 条 = 「记进未完结事项」；这句话若没人处理，**轮末兜底按队列落账**，
+ *   落的是 kind='queue'（不是 'route'）。不认它 → 模型明明按 ④ 处理了，
+ *   我们还当它没处理 → 白白自动流转一次。
  */
 const CAPTURE_ADJUDICATION_KINDS = new Set(['amend', 'accept', 'route', 'queue']);
 
@@ -5805,8 +5806,10 @@ export const CHANGELOG_SYNC_TOOLS = Object.freeze([
  *   declare / amend / complete / status 四个动作），旧注释里提到它是历史残留。
  *
  * ★ 判据（**按 action**，不是按工具名）：
- *   - goal → 只有 action === 'declare' 才落盘；
- *   - 名单里的其它工具（goal / goal / goal_route）→ 照旧落盘。
+ *   - `goal_lifecycle` → 只有 action === 'declare' / 'amend' 才落盘（complete / status 不落）；
+ *   - 名单里其它工具（`goal_milestone` / `goal_note` / `goal_ask`）→ 不落盘。
+ *   ★★★ t173/K8：旧注释在这里写「goal / goal / goal_route → 照旧落盘」——那几个名字已删除，
+ *   且现在的口径是**按 action 判**，不是按工具名整串落盘。
  *
  * @param {string} tool 工具名。
  * @param {Record<string, any>} [args] 这次调用的参数（要读 action）。
@@ -7895,7 +7898,8 @@ export function apply(ctx, config = {}) {
      *
      * ★ 只写**一条**账本记录（kind='route'，现有白名单值，绝不新增 ——
      *   插件工具 schema 是 additionalProperties:false，新增一个 kind 会让整个工具在运行时直接报废）：
-     *   action='queue' = goal_route 的 queue 动作（= 记入未完结事项），quote = 用户原话。
+     *   action='queue' = 这条没归位（提醒里第 ④ 条 / 轮末兜底），quote = 用户原话。
+     *   ★★★ t173/K8：旧注释写「= goal_route 的 queue 动作」—— 那个工具已删除，改成事实。
      *
      * ★ 为什么**不写 kind='queue'**：队列条目由目标卡那一步写（挂不上 → 进队列）。
      *   抽取失败 / 挂上了备注这两种情况下，那句话**本来就不该进队列**
@@ -13413,7 +13417,7 @@ const rememberAction = (sessionId, execution) => {
                         //     账本里的 `declare` / `amend` 已经写进去了（`ledger.append` 在工具内部 await 过）。
                         //     写在工具实现里要改 src/tools.js，写在状态路由里要改 src/state-route.js，
                         //     而本单只许改 src/index.js —— 这里正好是**不改别处就能接上**的点。
-                        //     而且它**一次覆盖全部写入口**（goal / goal / goal_route），
+                        //     而且它**一次覆盖全部写入口**（goal_lifecycle / goal_milestone），
                         //     将来再加新的契约类工具，只要加进 CHANGELOG_SYNC_TOOLS 就行。
                         //   ★ 为什么不每次请求都写：
                         //     写盘是纯 IO（读盘 + 比对 + 临时文件 + 改名），每个请求都写一遍纯浪费，

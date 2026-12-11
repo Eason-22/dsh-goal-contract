@@ -1212,3 +1212,59 @@ test('★★★ t171：不带过滤时渲染**逐字等于**老基线（22 字 m
     assert.equal([...text].length, 22, '★★ 22 字基线不许破');
     assert.doesNotMatch(text, /下一步/u, '★★ 不是过滤视图就不许出现「下一步」');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t172（第六轮审查 K1，**回归**）：零验收条目的里程碑不许被 open/done 同时隐藏
+//   病根：`done` 要求 doneRealCount>0、`open` 要求 unfinishedCount>0，
+//   而零验收条目的里程碑两者都是 0 ⇒ **两档都查不到**（`all` 里却还在，nextStep 还说「还有 N 条」）。
+//   口径：没有验收条目 ⇒ 没有可判的承诺 ⇒ **它自己就是一个计数单元**：
+//     整条被账本勾过 ⇒ done；没勾过 ⇒ open。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t172 K1：零验收条目的里程碑（迁移件 / add 不挂验收）必须出现在 open 或 done', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't172-k1' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    // 构造①：0.4.0 字符串验收迁移件（迁完是「一条里程碑 + 0 条验收条目」）。
+    await call('goal_lifecycle', { action: 'declare', objective: 't172 K1', acceptance: ['一句话验收（0.4.0 老形状）'] });
+    // 构造②：add 不挂 acceptance。
+    assert.equal((await call('goal_milestone', { action: 'add', title: '不挂验收的里程碑' }))?.ok, true);
+
+    const contract = await ledger.read('t172-k1');
+    const zero = (contract.milestones ?? []).filter((one) => (one.acceptance ?? []).length === 0);
+    assert.equal(zero.length, 2, `★ 前置：两条里程碑都没有验收条目（实际 ${zero.length}）`);
+
+    // ① 两条都在 `open`（以前这里**是空的**：未做的被整体隐藏）。
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    assert.deepEqual(open.milestones.map((one) => one.id), ['m1', 'm2'],
+        `★★ 零验收条目的里程碑必须在 open 里看得到（实际 ${JSON.stringify(open.milestones.map((one) => one.id))}）`);
+    assert.match(String(open.message ?? ''), /真做完 0\/2 条验收条目/u, `★ 计数按「每条算一个单元」：${open.message}`);
+    assert.equal(open.progress.percent, 0, '★ percent 与 message 一致（0/2）');
+    assert.equal(open.milestones[0].noAcceptance, true, '★ 显式标出「这条没有验收条目」');
+
+    // ② 账本把 m1 整条勾上（0.4.0 迁移件的 accept 记录：只带 index）⇒ 它必须出现在 `done`。
+    const rev = await ledger.currentRevision('t172-k1');
+    await ledger.append({
+        goalId: 't172-k1',
+        revision: rev + 1,
+        at: Date.now(),
+        kind: 'accept',
+        accept: { index: 0, checked: true, text: '一句话验收（0.4.0 老形状）', evidence: 'true', exitCode: 0 },
+    });
+    const done = await call('goal_milestone', { action: 'list', status: 'done' });
+    assert.deepEqual(done.milestones.map((one) => one.id), ['m1'],
+        `★★ 勾过的零验收里程碑必须在 done 里查得到（以前空集；实际 ${JSON.stringify(done.milestones.map((one) => one.id))}）`);
+    assert.match(String(done.message ?? ''), /真做完 1\/1 条验收条目/u, `★★ done 的计数要认这条（以前 0/1 自相矛盾）：${done.message}`);
+    assert.match(String(done.nextStep ?? ''), /这一档没有待判的条目/u, '★ done 的 nextStep 与集合一致');
+
+    // ③ open 只剩还没勾的那条（没被隐藏，也没重复出现）。
+    const open2 = await call('goal_milestone', { action: 'list', status: 'open' });
+    assert.deepEqual(open2.milestones.map((one) => one.id), ['m2'], '★ open 只留还没勾的 m2');
+    assert.match(String(open2.message ?? ''), /真做完 0\/1 条验收条目/u, `★ open 计数与集合一致：${open2.message}`);
+
+    // ④ `all` 仍是全局：两条都在，真做完 1/2。
+    const all = await call('goal_milestone', { action: 'list', status: 'all' });
+    assert.deepEqual(all.milestones.map((one) => one.id), ['m1', 'm2'], '★ all 仍是全部');
+    assert.match(String(all.message ?? ''), /真做完 1\/2 条验收条目/u, `★ all 的全局计数：${all.message}`);
+});
