@@ -29,6 +29,10 @@ import { fileURLToPath } from 'node:url';
 
 import { buildGoalToolDefinitions, evidencePlaceholderReasonOf } from '../src/tools.js';
 import * as toolsModule from '../src/tools.js';
+// ★★★ t217（F1）：面板与欠账模块也是「同一件事只有一种说法」的一部分 —— 它们的
+//   对象形态文案表（`DEBT_ERROR_TEXT`）与 handler 内联长句以前完全不在扫描面上。
+import * as clientModule from '../src/client.js';
+import * as debtsModule from '../src/debts.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import {
     EVIDENCE_SLOT,
@@ -106,6 +110,33 @@ function collectStrings(node, out) {
 }
 
 /**
+ * ★★★ t217（F1）：递归取一个**导出值**里的全部字符串，并带上「属性路径」。
+ *
+ * ★ 为什么要带路径：红了要能一眼看出「是哪张表的哪一项与另一处重复」，
+ *   只给一句文本，人还得自己去仓里搜。
+ *
+ * @param {unknown} node 导出值（可能是字符串 / 数组 / 对象 / 冻结对象）。
+ * @param {string} pathStr 当前属性路径（`DEBT_ERROR_TEXT.evidence-required`）。
+ * @param {{where: string, text: string}[]} out 收集结果。
+ */
+function collectNamedStrings(node, pathStr, out) {
+    if (typeof node === 'string') {
+        // ★ 只收**给中文用户看的话**：标识符（`text-repeat-interrupted`）、
+        //   路由（`/api/…/locate`）、英文错误码跨文件各有一份是**正常的**
+        //   （同一套常量名/路由本来就是同一个东西），把它们判成「手抄」只会制造噪音。
+        if (!/[\u4e00-\u9fff]/u.test(node)) return;
+        out.push({ where: `PANEL:${pathStr}`, text: node });
+        return;
+    }
+    if (node == null || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+        node.forEach((value, index) => collectNamedStrings(value, `${pathStr}[${index}]`, out));
+        return;
+    }
+    for (const [key, value] of Object.entries(node)) collectNamedStrings(value, `${pathStr}.${key}`, out);
+}
+
+/**
  * 模型看得见的**整面**（t209）。
  *
  * @returns {{segments: {where: string, text: string}[], readings: object}} 可见面 + 读数。
@@ -142,6 +173,39 @@ function modelVisibleSurface() {
         }
     }
     segments.push(...exportedTexts);
+    // ★★★ t217（F1）：**面板与欠账错误文案**也是「同一件事只有一种说法」的一部分 ——
+    //   以前它们完全不在面上：对象形态的文案表（`DEBT_ERROR_TEXT`）与 handler 里的内联长句
+    //   都扫不到 ⇒ 两处手抄也看不见（审查点名的 2 处就是这么漏掉的）。
+    //   现在两个面都收：
+    //   ① **导出值递归**：对象 / 数组里的每个字符串（`DEBT_ERROR_TEXT` 这种文案表就是对象）；
+    //   ② **源码内联字面量**：面板与欠账模块里 ≥ {@link MIN_UNIT} 码点、含中文的内联串
+    //      （handler 里直接写死的那种）。
+    const panelExports = [];
+    for (const moduleExports of [clientModule, debtsModule]) {
+        for (const [name, value] of Object.entries(moduleExports)) {
+            collectNamedStrings(value, `${name}`, panelExports);
+        }
+    }
+    // ★ `strict: false` —— 面板/内联文案这两类**只判「跨文件」**重复（见 {@link sourceFilesOf}）：
+    //   同一份文件里同一个 UI 串出现两次是正常写法（改的时候跳不出这个文件），
+    //   而它们在模型可见面之外（用户看得到），拿模型面的**逐份去重**尺子会制造大量噪音。
+    segments.push(...panelExports.map((one) => ({ ...one, strict: false })));
+    const inlineTexts = [];
+    for (const file of ['client.js', 'debts.js']) {
+        for (const raw of literalsOf(fs.readFileSync(path.join(ROOT, 'src', file), 'utf8'))) {
+            const text = String(raw ?? '');
+            if (!/[\u4e00-\u9fff]/u.test(text)) continue;
+            if (Array.from(text).length < MIN_UNIT) continue;
+            // ★ 只要**句子**：必须带中文句末/分句标点（。；！？）。
+            //   不这么滤的话，日志前缀（`[dsh-goal-contract] 面板渲染出错:`）、
+            //   标识符（`text-repeat-interrupted`）、API 路径（`/api/…/locate`）
+            //   都会进来 —— 它们跨文件重复是**正常的**（同一套常量名/路由），
+            //   把它们也判「手抄」会让守卫被噪音淹没，最后被人关掉。
+            if (!/[。；！？]/u.test(text)) continue;
+            inlineTexts.push({ where: `INLINE:${file}`, text, strict: false });
+        }
+    }
+    segments.push(...inlineTexts);
     return {
         segments,
         readings: {
@@ -151,6 +215,8 @@ function modelVisibleSurface() {
             legacyTopLevelParams,
             textTableStrings: textTable.length,
             exportedTexts: exportedTexts.length,
+            panelExports: panelExports.length,
+            inlineTexts: inlineTexts.length,
             surfaceSegments: segments.length,
         },
     };
@@ -488,7 +554,7 @@ function buildCarrierIndex(srcRoot, split) {
             }
         }
     });
-    return { files, runs: runs.length, sourceUnits, exact, holes };
+    return { files, runs: runs.length, sourceUnits, exact, holes, runFiles: runs.map((run) => run.file) };
 }
 
 const CARRIER_INDEX_CACHE = new Map();
@@ -501,12 +567,41 @@ function carrierIndexFor(srcRoot, split) {
 }
 
 /** 一句可见的话，能被**几个来源**生成（精确句直接查表；带洞句才跑正则）。 */
-function sourceRunsOf(unit, index) {
+function sourceRunSetOf(unit, index) {
     const found = new Set(index.exact.get(unit) ?? []);
     for (const hole of index.holes) {
         if (hole.re.test(unit)) found.add(hole.runIndex);
     }
-    return found.size;
+    return found;
+}
+
+/** 同上，但返回**来源个数**（旧的调用点用这个）。 */
+function sourceRunsOf(unit, index) {
+    return sourceRunSetOf(unit, index).size;
+}
+
+/**
+ * 一句可见的话，被**几个文件**各写了一份。
+ *
+ * ★★★ t217（F1）：判据从「几个来源（run）」改成「**几个文件**」。
+ *   为什么必须改：扫描面一扩到面板的内联文案，同一个文件里**正常的**重复就全进来了 ——
+ *   `var(--dsw-alias-label-secondary)` 出现 56 次、`session.projections.faceOf(...)` 5 次…
+ *   这些是**同一份文件里的同一个模块**，改的时候跳不出这个文件，谈不上「手抄两份」。
+ *   真正的病是**跨文件**：面板写一份、服务端写一份 —— 改了一处，另一处不会跟着变，
+ *   而「两份一字不差」那道老守卫照样绿（t217 F1 点名的 2 处正是这种）。
+ *   ⇒ 判据 = 同一句在**≥2 个文件**里各有一份字面量。
+ *
+ * @param {string} unit 句子。
+ * @param {object} index 载体索引（{exact, holes, runFiles}）。
+ * @returns {Set<string>} 涉及的文件（相对路径）。
+ */
+function sourceFilesOf(unit, index) {
+    const out = new Set();
+    for (const runIndex of sourceRunSetOf(unit, index)) {
+        const file = index.runFiles?.[runIndex];
+        if (typeof file === 'string') out.add(file);
+    }
+    return out;
 }
 
 /**
@@ -525,12 +620,19 @@ function duplicateAudit(srcRoot) {
     const duplicates = [];
     for (const { name, re } of DUPLICATE_SPLITS) {
         const index = carrierIndexFor(srcRoot, re);
-        const units = [];
-        for (const segment of surface.segments) units.push(...splitUnits(segment.text, re));
-        for (const unit of units) {
-            const carriers = sourceRunsOf(unit, index);
-            entries.push({ unit, carriers, split: name });
-            if (carriers > 1) duplicates.push({ unit, carriers, split: name });
+        for (const segment of surface.segments) {
+            const strict = segment.strict !== false;
+            for (const unit of splitUnits(segment.text, re)) {
+                const files = sourceFilesOf(unit, index);
+                const carriers = sourceRunsOf(unit, index);
+                entries.push({ unit, carriers, files, split: name, strict });
+                // ★ 模型可见面：**任何**重复都算手抄（t212 原口径，一个字没放松）；
+                //   面板/内联文案：**跨文件**才算（见 {@link sourceFilesOf} 的注释）。
+                const flagged = strict ? carriers > 1 : files.size > 1;
+                if (flagged) {
+                    duplicates.push({ unit, carriers, files: [...files].sort(), split: name, strict });
+                }
+            }
         }
     }
     const unique = [...new Map(duplicates.map((entry) => [entry.unit, entry])).values()];
@@ -539,6 +641,8 @@ function duplicateAudit(srcRoot) {
         readings: {
             surfaceSegments: surface.segments.length,
             paramDescriptions: surface.readings.paramDescriptions,
+            panelExports: surface.readings.panelExports,
+            inlineTexts: surface.readings.inlineTexts,
             sourceFiles: firstIndex.files,
             sourceRuns: firstIndex.runs,
             sourceUnits: firstIndex.sourceUnits,
@@ -546,7 +650,7 @@ function duplicateAudit(srcRoot) {
         },
         entries,
         duplicates: unique,
-        duplicated: unique.map((entry) => `${JSON.stringify(entry.unit.slice(0, 60))} ← ${entry.carriers} 个来源（${entry.split}）`),
+        duplicated: unique.map((entry) => `${JSON.stringify(entry.unit.slice(0, 60))} ← ${entry.files.join(' ≡ ')}（${entry.split}）`),
     };
 }
 
@@ -560,13 +664,21 @@ function coverageAudit(srcRoot) {
     const surface = modelVisibleSurface();
     const index = carrierIndexFor(srcRoot, CLAUSE_SPLIT);
     const clauses = [];
-    for (const segment of surface.segments) clauses.push(...splitUnits(segment.text, CLAUSE_SPLIT));
+    // ★ t217（F1）：「每一句都指得回一个来源」这条**只管模型可见面**（`strict`）。
+    //   面板/内联文案（`strict: false`）是**给用户看**的 UI 串，它们常常是模板片段
+    //   （`已豁免 ${rows.length} 条…` 这种），本来就不该按「模型会照抄的说明」去要求可溯源 ——
+    //   把它们也算进这条判据，只会让读数从 0 变成几百，然后把守卫关掉。
+    //   它们由 `duplicateAudit` 的**跨文件**那档管。
+    for (const segment of surface.segments) {
+        if (segment.strict === false) continue;
+        clauses.push(...splitUnits(segment.text, CLAUSE_SPLIT));
+    }
     const blind = [];
     for (const clause of clauses) {
         if (sourceRunsOf(clause, index) === 0) blind.push(clause);
     }
     return {
-        segments: surface.segments,
+        segments: surface.segments.filter((segment) => segment.strict !== false),
         readings: {
             ...surface.readings,
             sourceFiles: index.files,
@@ -633,9 +745,13 @@ test('★★★ t209 机制一：扫描面 = 整棵参数树（失明句子数�
     const readings = audit.readings;
 
     // ① 扫描面确实扩到了**整棵参数树**（结构关系由算法保证，数字不写死）。
+    //    ★ t217（F1）：再加上「面板/欠账的导出文案」与「面板/欠账的内联长句」两类 ——
+    //      以前这两类完全不在面上，手抄看不见。
     assert.equal(readings.surfaceSegments,
-        readings.tools + readings.paramDescriptions + readings.textTableStrings + readings.exportedTexts,
-        '★ 可见面 = 工具说明 + 递归到的全部参数说明 + 文案表字符串 + 导出文案常量（一个都不能漏）');
+        readings.tools + readings.paramDescriptions + readings.textTableStrings
+        + readings.exportedTexts + readings.panelExports + readings.inlineTexts,
+        '★ 可见面 = 工具说明 + 递归到的全部参数说明 + 文案表字符串 + 导出文案常量'
+        + ' + 面板/欠账导出文案 + 面板/欠账内联长句（一个都不能漏）');
     assert.ok(readings.paramDescriptions > 180,
         `★★ 参数树里的 description 必须**递归**取（实际 ${readings.paramDescriptions} 条；`
         + `旧口径只有顶层 ${readings.legacyTopLevelParams} 条）`);
@@ -741,6 +857,54 @@ test('★★★ t212 机制一（反证二）：把常量改回手抄 ⇒ 重复
 });
 
 
+test('★★★ t217 F1：面板/内联文案已在面上 —— 把那句话**抄进另一个文件**必须红（反证真跑）', () => {
+    // ★ 这句在**切句之后**的第一个子句（判据按子句比，不按整段比）。
+    const target = '只有 write / edit 这类带 file_path 的工具会被拦';
+    const fullNote = '只有 write / edit 这类带 file_path 的工具会被拦；在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。';
+    const surface = modelVisibleSurface();
+    // ★ 改后绿：这句话**已经进面**了（来自 debts.js 的导出常量）。
+    assert.ok(surface.segments.some((segment) => segment.text.includes(fullNote)),
+        '★★ t217 之后：这句话必须在可见面上（以前不在 ⇒ 手抄永远绿）');
+    // ★ 改前红的证据：**旧面**（工具说明 + 参数说明 + 文案表 + tools.js 导出常量）里没有这句。
+    //   旧面 = 现在这个面的**前四类**（PANEL / INLINE 那两类是 t217 才加的）。
+    const legacySegments = surface.segments.filter((segment) => !segment.where.startsWith('PANEL:')
+        && !segment.where.startsWith('INLINE:'));
+    assert.equal(legacySegments.filter((segment) => segment.text.includes(fullNote)).length, 0,
+        '★★ 旧扫描面里**一句都没有**这句 —— 这就是「改前红」：那时手抄两份也看不见');
+    const panelCategory = surface.segments.filter((segment) => segment.where.startsWith('PANEL:')
+        || segment.where.startsWith('INLINE:'));
+    assert.ok(panelCategory.length > 0,
+        `★★ 面板/内联文案这一类必须真的收进面（实际 ${panelCategory.length} 段）`);
+    assert.ok(surface.readings.panelExports > 0 && surface.readings.inlineTexts > 0,
+        `★★ 两类都要有读数（导出 ${surface.readings.panelExports} 条 / 内联 ${surface.readings.inlineTexts} 条）`);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t217-'));
+    try {
+        fs.cpSync(path.join(ROOT, 'src'), path.join(tmp, 'src'), { recursive: true });
+        CARRIER_INDEX_CACHE.clear();
+        const before = duplicateAudit(tmp);
+        assert.equal(before.duplicated.filter((line) => line.includes(JSON.stringify(target.slice(0, 40)))).length, 0,
+            '★ 前置：抽成常量之后这句话只有一个来源（判据绿）');
+
+        // ★ 真抄：把它原样写进**另一个文件**（plan.js）的内联字符串里（临时副本，不碰真仓库）。
+        const planPath = path.join(tmp, 'src', 'plan.js');
+        fs.appendFileSync(planPath, `\nexport const COPIED_NOTE = '${fullNote}';\n`);
+        CARRIER_INDEX_CACHE.clear();
+
+        const after = duplicateAudit(tmp);
+        const entry = after.entries.find((one) => one.unit === target);
+        assert.ok(entry, '★ 抄进去之后这句话仍在可见面上');
+        assert.ok(entry.files.size >= 2,
+            `★★ 抄进另一个文件之后必须数到 ≥2 个文件（实际 ${entry.files.size}：${[...entry.files].join(' / ')}）`);
+        assert.ok(after.duplicated.some((line) => line.includes(JSON.stringify(target.slice(0, 40)))),
+            '★★ 重复判据必须把这句话报出来（否则「内联文案也收进面」这句就是空话）');
+    } finally {
+        CARRIER_INDEX_CACHE.clear();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 机制二：示例必须「可照抄且能跑通」
 // ═══════════════════════════════════════════════════════════════════════════
 test('★★★ t194 机制二：文案里的每个「可照抄」示例都要真能跑通（且字段一个都不许被静默丢）', async () => {

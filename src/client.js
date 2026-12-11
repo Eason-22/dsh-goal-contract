@@ -34,6 +34,16 @@
 //     **不是仓里手抄的第二份** ⇒ 规则一改，重建产物就跟着改，两边不可能一起过期。
 // ★★★ t194（机制一）：**回落表也一起 import**（面板那份 = 服务端那一份 NEXT_STEPS）。
 import { EVIDENCE_REQUIRED_RULE, NEXT_STEPS } from './accept-precheck.js';
+// ★★★ t217（F1）：面板与服务端**共用**的那几句文案从 `debts.js` 拿（那是个叶子模块）——
+//   以前面板这份与服务端那份各写一份字面量，而「文案单源」守卫只扫「工具说明 + 参数树 +
+//   导出常量」⇒ 内联文案与对象文案表都不在面上 ⇒ 手抄看不见。
+//   ★ 客户端产物是单文件普通脚本，构建段会把这条 import **内联成字面量**
+//     （见 buildClientArtifact 的 `./debts.js` 内联表）；模块本身不进产物。
+import {
+    DEBT_ERROR_CONTENT_EMPTY,
+    DEBT_ERROR_EVIDENCE_REQUIRED,
+    DEBT_LOCK_SHELL_BYPASS_NOTE,
+} from './debts.js';
 
 /** 选项卡 id（宿主里唯一）。 */
 export const GOAL_TAB_ID = 'dsh-goal-contract';
@@ -2704,7 +2714,7 @@ export function createDebtLockSection(React, props = {}) {
     if (holds.length === 0 && pending.length === 0) return null;
     const note = typeof props.note === 'string' && props.note !== ''
         ? props.note
-        : '只有 write / edit 这类带 file_path 的工具会被拦；在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。';
+        : DEBT_LOCK_SHELL_BYPASS_NOTE;
     const rowStyle = {
         display: 'flex',
         flexWrap: 'wrap',
@@ -3352,8 +3362,9 @@ export const DEBT_ERROR_TEXT = Object.freeze({
     'invalid-op': '这个动作不认（只支持新增与清账）',
     'unexpected-fields': '请求字段不对，服务端拒收了',
     'invalid-type': '欠账类型不对',
-    'invalid-content': '欠账内容不能为空',
-    'evidence-required': '证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接）',
+    // ★★ t217（F1）：这两句与服务端的抛错文案**共用同一个常量**（以前两处各写一份字面量）。
+    'invalid-content': DEBT_ERROR_CONTENT_EMPTY,
+    'evidence-required': DEBT_ERROR_EVIDENCE_REQUIRED,
     'invalid-debt-id': '这条欠账的 id 不对',
     'invalid-how': '清账动作不认（只支持清掉 / 撤销 / 豁免）',
     'method-not-allowed': '这个接口不收这种请求',
@@ -15838,7 +15849,28 @@ export function buildClientArtifact(sourceText) {
     const source = String(sourceText ?? '');
     const withoutBuildSection = source
         .replace(/\/\* build-only:start \*\/[\s\S]*?\/\* build-only:end \*\//, '');
-    const body = withoutBuildSection
+    // ★★★ t217（F1）：`./debts.js` 那条 import **是跨行的** ⇒ 先整段换成字面量，再逐行处理。
+    //   表里没有的名字**直接抛错**（不许悄悄留一条 import 进去 —— 产物里出现 import 就加载不了）。
+    const DEBT_INLINE_VALUES = {
+        DEBT_ERROR_CONTENT_EMPTY,
+        DEBT_ERROR_EVIDENCE_REQUIRED,
+        DEBT_LOCK_SHELL_BYPASS_NOTE,
+    };
+    const withDebtsInlined = withoutBuildSection.replace(
+        /^import\s*\{([^}]*)\}\s*from\s*'\.\/debts\.js';\s*$/gmu,
+        (_whole, names) => names
+            .split(',')
+            .map((one) => one.trim())
+            .filter((one) => one !== '')
+            .map((name) => {
+                if (!Object.prototype.hasOwnProperty.call(DEBT_INLINE_VALUES, name)) {
+                    throw new Error(`客户端产物内联失败：${name} 这条 import 没有对应的内联值（./debts.js）`);
+                }
+                return `const ${name} = ${JSON.stringify(DEBT_INLINE_VALUES[name])};`;
+            })
+            .join('\n'),
+    );
+    const body = withDebtsInlined
         .split('\n')
         .map((line) => {
             const stripped = line.replace(/^export\s+(?=(const|let|var|function|class|async)\b)/, '');
@@ -15847,23 +15879,28 @@ export function buildClientArtifact(sourceText) {
             const imported = stripped.match(
                 /^import\s*\{([^}]*)\}\s*from\s*'\.\/accept-precheck\.js';\s*$/u,
             );
-            if (imported === null) return stripped;
-            return imported[1]
-                .split(',')
-                .map((one) => one.trim())
-                .filter((one) => one !== '')
-                .map((name) => {
-                    if (name === 'EVIDENCE_REQUIRED_RULE') {
-                        return `const ${name} = ${JSON.stringify(EVIDENCE_REQUIRED_RULE)};`;
-                    }
-                    // ★★★ t194（机制一）：**回落表也内联服务端那一份** ——
-                    //   面板那份回落表与服务端 NEXT_STEPS 是**同一份值**（手抄两份就会一起过期）。
-                    if (name === 'NEXT_STEPS') {
-                        return `const ${name} = ${JSON.stringify(NEXT_STEPS)};`;
-                    }
-                    throw new Error(`客户端产物内联失败：${name} 这条 import 没有对应的内联值`);
-                })
-                .join('\n');
+            if (imported !== null) {
+                return imported[1]
+                    .split(',')
+                    .map((one) => one.trim())
+                    .filter((one) => one !== '')
+                    .map((name) => {
+                        if (name === 'EVIDENCE_REQUIRED_RULE') {
+                            return `const ${name} = ${JSON.stringify(EVIDENCE_REQUIRED_RULE)};`;
+                        }
+                        // ★★★ t194（机制一）：**回落表也内联服务端那一份** ——
+                        //   面板那份回落表与服务端 NEXT_STEPS 是**同一份值**（手抄两份就会一起过期）。
+                        if (name === 'NEXT_STEPS') {
+                            return `const ${name} = ${JSON.stringify(NEXT_STEPS)};`;
+                        }
+                        throw new Error(`客户端产物内联失败：${name} 这条 import 没有对应的内联值`);
+                    })
+                    .join('\n');
+            }
+            // ★★★ t217（F1）：`import { … } from './debts.js';`（可能跨多行）
+            //   ⇒ 逐个换成字面量。这条 import **可能跨行**（本文件里就是跨行的），
+            //   所以不按「一行一个 import」匹配，而是先把整段 import 收成一个占位符再统一展开。
+            return stripped;
         })
         .join('\n');
     if (/^\s*(export|import)\s/m.test(body)) {

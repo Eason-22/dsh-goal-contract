@@ -203,6 +203,19 @@ function normalizeChangelogEntry(raw, index) {
 
 /**
  * 规整方案的 scope。
+ *
+ * ★★★ t217（F5，**用户可见的数据丢失**）：`scope` 的**未知键以前是被静默丢掉的** ——
+ *   模型传 `{allow: [...], deny: [...]}` ⇒ `ok:true`，但读回来是 `{in: [], out: []}`：
+ *   **用户以为范围设好了，实际审批闸按空范围判**。
+ *   而契约顶层 / 里程碑 / 验收条目的未知键都是**点名拒**的 —— 唯独这里丢，
+ *   这正是「静默类问题」里最坏的一种（不是报错，是假装成功）。
+ *   ⇒ 现在照那一套办：**点名拒**，并在报错里给出正确形状。
+ *
+ * ★ 为什么在这里手写而不是 import `rules.js` 的 `rejectUnknownFields`：
+ *   本模块是**纯函数叶子模块**（文件头那条硬约束：不 import 仓内任何文件，
+ *   否则 tools.js / ledger.js 各自 import 它会成环）。所以措辞与它保持一致，
+ *   但实现放在本地 —— 口径靠**同一段文案**对齐，靠不了 import。
+ *
  * @param {any} raw 原始值。
  * @param {{in: string[], out: string[]}} fallback 缺省。
  * @returns {{in: string[], out: string[]}}
@@ -210,7 +223,18 @@ function normalizeChangelogEntry(raw, index) {
 function normalizeScope(raw, fallback) {
     if (raw === undefined) return { in: [...(fallback?.in ?? [])], out: [...(fallback?.out ?? [])] };
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        throw new Error('plan.scope 必须是一个对象（{in: [...], out: [...]}）');
+        throw new Error('plan.scope 必须是一个对象（正确形状 {in: [...], out: [...]}）');
+    }
+    const allowed = ['in', 'out'];
+    const unknown = Object.keys(raw).filter((key) => !allowed.includes(key));
+    if (unknown.length > 0) {
+        throw new Error(
+            `plan.scope 有不认识的字段：${unknown.join('、')}`
+            + '（这一层只认 in / out）'
+            + '—— 正确形状是 {in: ["这次允许碰的"], out: ["这次明确不碰的"]}；'
+            + '如果你写的是 allow / deny，那说的是**契约**的顶层范围，不是方案 scope —— '
+            + '它们会被默默丢掉 ⇒ 你以为设好了范围，实际审批闸按空范围判，所以当场拒。',
+        );
     }
     return {
         in: stringList(raw.in, [], 'scope.in'),

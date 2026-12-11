@@ -154,6 +154,8 @@ import {
     // ★ M14：把里程碑挂靠写进账本的**载体**（entry 级 `plain`）——账本载荷白名单会丢掉
     //   直接写在 debt.milestone 上的值（见 debts.js 的 DEBT_MILESTONE_CARRIER 注释）。
     debtMilestoneCarrier,
+    // ★★ t217（F1）：欠账锁那句局限说明与面板共用同一份（文案单源）。
+    DEBT_LOCK_SHELL_BYPASS_NOTE,
 } from './debts.js';
 import {
     COORDINATION_TOOL_NAMES,
@@ -5015,7 +5017,8 @@ export function lockStatus(store) {
         holds,
         pending,
         // ★ 局限如实说：只有 write / edit 这类带 file_path 的工具能被拦；shell 里改文件绕得过。
-        shellBypassNote: '只有 write / edit 这类带 file_path 的工具会被拦；在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。',
+        //   ★★ t217（F1）：这句话与面板那一份**共用同一个常量**（以前两处各写一份字面量）。
+        shellBypassNote: DEBT_LOCK_SHELL_BYPASS_NOTE,
     };
 }
 

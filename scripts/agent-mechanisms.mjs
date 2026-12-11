@@ -512,13 +512,25 @@ export function readWriterLock(repo) {
  * @param {string} [options.at] 时间戳。
  * @returns {{ok: boolean, lock?: object, holder?: object}}
  */
-export function acquireWriter({ repo, task, sessionId = '', at = null } = {}) {
+export function acquireWriter({ repo, task, sessionId = '', at = null, force = false } = {}) {
     const me = String(task ?? '').trim();
     if (me === '') return { ok: false, reason: '必须给 --task（谁在写：没有单号就分不清该谁让路）' };
     const held = readWriterLock(repo);
     if (held !== null && String(held.task ?? '') !== me) {
         // ★ 被别人占着 ⇒ 拒绝，并**点名占用人**（不点名就等于让人自己去猜）。
         return { ok: false, holder: held };
+    }
+    // ★★★ t219：**同时看验证窗口** —— 别人正在验的时候，谁都不许改代码。
+    //   ★ 为什么必须有这一条（今天真实造成一次整窗作废）：t216 真机复验进行中，
+    //     并行单 t217 改了 7 个文件 ⇒ 三条闸（check / scope / report）全部拒绝，
+    //     整窗读数只能逐条归属、不能当通过依据。根因就是**写者锁只看写者锁**。
+    //   ★ 验证者自己不受影响：窗口的 taskId 就是我自己 ⇒ 放行（否则先 lock 再 acquire 会自锁死）。
+    //   ★ 窗口没记单号 ⇒ 无法归属 ⇒ 当「别人的」处理（宁可多拦一句，也不要让窗口被悄悄写坏）。
+    const verification = readLock(repo);
+    const verificationHolder = verification === null ? '' : String(verification.taskId ?? '').trim();
+    const verificationIsMine = verification !== null && verificationHolder === me;
+    if (verification !== null && !verificationIsMine && force !== true) {
+        return { ok: false, holder: held, verification };
     }
     const lock = {
         task: me,
@@ -529,7 +541,14 @@ export function acquireWriter({ repo, task, sessionId = '', at = null } = {}) {
     const file = path.join(repo, WRITER_LOCK_REL);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
-    return { ok: true, lock, reused: held !== null };
+    // ★ force 越过别人的验证窗口 ⇒ 如实标出来（调用方必须打印警告，见 close-out.mjs）。
+    return {
+        ok: true,
+        lock,
+        reused: held !== null,
+        overrodeVerification: verification !== null && !verificationIsMine,
+        verification,
+    };
 }
 
 /**

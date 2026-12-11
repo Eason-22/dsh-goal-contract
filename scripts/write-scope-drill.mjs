@@ -2,6 +2,10 @@
 /**
  * ★★★ t210 **自证演练**：写区核对**按单归属**真的能消除并行误报。
  *
+ * ★★★ t219 再追加两个场景：**写者锁 ↔ 验证窗口的连线**（今天真实造成一次整窗作废）——
+ *   ⑬ A 开着验证窗口 ⇒ B 拿写者锁**被拒并点名 A**；A 自己拿**允许**（自己的窗口，避免自锁死）；
+ *      A unlock 后 B 才能拿。⑭ B 带 `--force` ⇒ 能拿，但必须打印「**你正在覆盖别人的验证窗口**」。
+ *
  * ★★★ t214 再追加三个场景：**写者锁的 TTL** ——
  *   ⑩ TTL 内正常（status 不标失效）；⑪ 超 TTL ⇒ 标「**可能失效**」但**仍拒别人拿锁**
  *      （不许悄悄放：悄悄放会让两个人同时写）；⑫ 人工 `--force` 放掉后别人才能拿。
@@ -283,6 +287,35 @@ try {
     if (wAfterForce.code !== 0) failures.push(`场景⑫：--force 放掉后 B **必须**能拿到（实际 ${wAfterForce.code}）：\n${wAfterForce.out}`);
     runCloseOut(repo, ['writer', '--task', 'B', '--release', '--repo', repo]);
 
+    /* ── 场景⑬：写者锁必须检查验证窗口（别人在验 ⇒ 不许改；自己在验 ⇒ 允许） ── */
+    const winA = runCloseOut(repo, ['lock', '--task', 'A', '--topic', 'A 在验', '--repo', repo]);
+    if (winA.code !== 0) failures.push(`场景⑬：A 开验证窗口失败（${winA.code}）：\n${winA.out}`);
+    const bBlocked = runCloseOut(repo, ['writer', '--task', 'B', '--acquire', '--repo', repo]);
+    if (bBlocked.code === 0) {
+        failures.push(`场景⑬：A 在验证时 B 拿写者锁**必须**被拒（实际 ${bBlocked.code}）—— 这正是 t217 改 7 个文件的那条路：\n${bBlocked.out}`);
+    }
+    if (!/\*\*A\*\* 正开着验证窗口/u.test(bBlocked.out)) failures.push(`场景⑬：被拒时要**点名验证者 A**：\n${bBlocked.out}`);
+    if (!/整窗作废/u.test(bBlocked.out)) failures.push(`场景⑬：要说清后果（改了 ⇒ 整窗作废）：\n${bBlocked.out}`);
+    // ★ 验证者自己：先 lock 再 acquire 必须允许（否则自锁死）。
+    const aSelf = runCloseOut(repo, ['writer', '--task', 'A', '--acquire', '--repo', repo]);
+    if (aSelf.code !== 0) failures.push(`场景⑬：窗口主人 A **必须**能拿到写者锁（实际 ${aSelf.code}）：\n${aSelf.out}`);
+    runCloseOut(repo, ['writer', '--task', 'A', '--release', '--repo', repo]);
+    // A 关窗后 B 才能拿。
+    runCloseOut(repo, ['unlock', '--repo', repo]);
+    const bAfterUnlock = runCloseOut(repo, ['writer', '--task', 'B', '--acquire', '--repo', repo]);
+    if (bAfterUnlock.code !== 0) failures.push(`场景⑬：A unlock 后 B **必须**能拿（实际 ${bAfterUnlock.code}）：\n${bAfterUnlock.out}`);
+    runCloseOut(repo, ['writer', '--task', 'B', '--release', '--repo', repo]);
+
+    /* ── 场景⑭：--force 能越过，但必须**明确打印「你正在覆盖别人的验证窗口」** ── */
+    runCloseOut(repo, ['lock', '--task', 'A', '--topic', 'A 又在验', '--repo', repo]);
+    const bForced = runCloseOut(repo, ['writer', '--task', 'B', '--acquire', '--force', '--repo', repo]);
+    if (bForced.code !== 0) failures.push(`场景⑭：带 --force 应能拿到写者锁（实际 ${bForced.code}）：\n${bForced.out}`);
+    if (!/你正在覆盖别人的验证窗口/u.test(bForced.out)) {
+        failures.push(`场景⑭：--force 越过验证窗口时必须**打印「你正在覆盖别人的验证窗口」**：\n${bForced.out}`);
+    }
+    runCloseOut(repo, ['writer', '--task', 'B', '--release', '--repo', repo]);
+    runCloseOut(repo, ['unlock', '--repo', repo]);
+
     console.log(`场景① A 单按起点收口 ⇒ 退出码 ${a.code}，只算 x，y 记成「不计入本单」`);
     console.log(`场景② A 单越界改 z ⇒ 退出码 ${b.code}，只点名 z`);
     console.log(`场景③ 不给起点 ⇒ 退出码 ${c.code}，明确提示「无法按单归属」并退回旧行为（y 被算越界）`);
@@ -295,6 +328,8 @@ try {
     console.log(`场景⑩ TTL 内 ⇒ status 不标失效（已占 0 小时）`);
     console.log(`场景⑪ 超 TTL（5 小时）⇒ 标「可能失效」+ 提示 --force，但 B acquire 仍被拒（${wStaleOthers.code}）、锁文件还在`);
     console.log(`场景⑫ 人工 --force 放掉 ⇒ B 才能拿到（${wAfterForce.code}）`);
+    console.log(`场景⑬ A 开着验证窗口 ⇒ B 拿写者锁被拒并点名 A（${bBlocked.code}）；A 自己允许（${aSelf.code}）；A unlock 后 B 能拿（${bAfterUnlock.code}）`);
+    console.log(`场景⑭ A 又开窗、B 带 --force ⇒ 拿到（${bForced.code}）且打印「你正在覆盖别人的验证窗口」`);
 } finally {
     fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -307,5 +342,6 @@ if (failures.length > 0) {
 console.log('演练通过：按单归属只统计本单改动；没有起点时明确提示并退回旧行为；--claim 显式认领可用；'
     + 'lock --task 一个动作做两件事（锁窗口 + 拍起点），不带 --task 时明确提示没拍；'
     + '写者锁：同一 worktree 同时只有一个写者，别人 acquire 被拒并点名，两单同时收口被拒；'
-    + 'TTL 超时只标「可能失效」不自动放，必须人工 --force。');
+    + 'TTL 超时只标「可能失效」不自动放，必须人工 --force；'
+    + '验证窗口开着时写者锁也要拒（点名验证者），窗口主人自己允许，--force 会打印覆盖警告。');
 process.exit(0);

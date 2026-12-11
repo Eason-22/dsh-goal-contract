@@ -137,8 +137,24 @@ if (action === 'writer') {
         );
     }
     if (flag('acquire')) {
-        const got = acquireWriter({ repo, task, sessionId: arg('session', '') });
+        const got = acquireWriter({ repo, task, sessionId: arg('session', ''), force: flag('force') });
         if (!got.ok) {
+            // ★★★ t219：**被验证窗口挡住**（不是被写者锁挡住）—— 说清是谁在验，别让人以为是锁的问题。
+            if (got.verification !== undefined && got.verification !== null) {
+                const verifier = String(got.verification.taskId ?? '').trim() || '(窗口没记单号)';
+                report(
+                    {
+                        lines: [
+                            `✘ **${verifier}** 正开着验证窗口（主题：${String(got.verification.topic ?? '')}｜${String(got.verification.startedAt ?? '')}）`,
+                            '验证窗口开着的时候**任何人都不许改代码** —— 你改了，这一窗的读数就整窗作废（今天真实发生过：并行单改了 7 个文件，三条闸全拒）。',
+                            `先等它 unlock；确认这次改的就是你自己的窗口 ⇒ 带 --force（会打印「你正在覆盖别人的验证窗口」）。`,
+                        ],
+                        verification: got.verification,
+                    },
+                    `收口结论：**不许拿写者锁**（${verifier} 正在验证）—— 等它 unlock 再来；确实要改就带 --force，但那一窗的结论会作废。`,
+                    false,
+                );
+            }
             report(
                 {
                     lines: [
@@ -151,15 +167,22 @@ if (action === 'writer') {
                 false,
             );
         }
+        const overrode = got.overrodeVerification === true;
         report(
             {
                 lines: [
                     `写者锁已拿到：单号 ${got.lock.task}｜${got.lock.at}｜HEAD ${got.lock.head.slice(0, 8)}`,
                     ...(got.reused === true ? ['（同一单重复 acquire ⇒ 幂等，没换锁）'] : []),
+                    ...(overrode
+                        ? [`⚠⚠ **你正在覆盖别人的验证窗口**（${String(got.verification?.taskId ?? '').trim() || '(窗口没记单号)'}｜主题：${String(got.verification?.topic ?? '')}）—— 这一窗的验证结论已经作废，必须重开窗口重验。`]
+                        : []),
                 ],
                 lock: got.lock,
+                overrodeVerification: overrode,
             },
-            `收口结论：写者锁已拿到（${got.lock.task}）⇒ 现在只有你能改代码；提交/收口后记得 writer --release --task ${got.lock.task}。`,
+            overrode
+                ? `收口结论：写者锁已拿到（${got.lock.task}）—— **但你正在覆盖别人的验证窗口**（那一窗结论作废，重开窗口重验）。`
+                : `收口结论：写者锁已拿到（${got.lock.task}）⇒ 现在只有你能改代码；提交/收口后记得 writer --release --task ${got.lock.task}。`,
             true,
         );
     }

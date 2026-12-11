@@ -78,6 +78,33 @@ import path from 'node:path';
 export const DEBT_KINDS = Object.freeze(['promise', 'owed', 'loose-end', 'temp-file']);
 
 /**
+ * ★★★ t217（F1）：**面板与工具共用的那几句文案，只允许有一份**。
+ *
+ * ★ 为什么要有这些常量：它们同时出现在
+ *   ① 服务端（本文件抛错 → 工具结果里模型看得到）
+ *   ② 面板（`src/client.js` 的 `DEBT_ERROR_TEXT` 文案表 / 欠账锁说明 → 用户看得到）
+ *   以前两处各写一份字面量，而「文案单源」那道守卫只扫「工具说明 + 参数树 + 导出常量」
+ *   ⇒ 面板那份与 handler 内联那份都**不在面上** ⇒ 手抄看不见（t217 F1 点名的就是这 2 处）。
+ *   现在它们从本模块导出，面板 import 同一份（客户端产物构建时内联成字面量）。
+ *
+ * ★ 为什么住在 `debts.js`：本模块是**叶子**（只 import Node 内置模块）——
+ *   面板与服务端都能安全 import 它，不会成环、也不会把整棵服务端依赖拖进浏览器产物
+ *   （构建段把这条 import 换成字面量，模块本身不进产物）。
+ */
+export const DEBT_ERROR_CONTENT_EMPTY = '欠账内容不能为空';
+
+/** 证据必填那一条（服务端抛错 + 面板文案表共用）。 */
+export const DEBT_ERROR_EVIDENCE_REQUIRED = '证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接）';
+
+/**
+ * 欠账锁的**局限**如实说（工具结果 + 面板说明共用同一句）。
+ *
+ * ★ 这句话必须两边一字不差：模型读到的是它，用户在面板上看到的也是它 ——
+ *   一处改了另一处不改，就是「对同一个限制给出两种说法」。
+ */
+export const DEBT_LOCK_SHELL_BYPASS_NOTE = '只有 write / edit 这类带 file_path 的工具会被拦；在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。';
+
+/**
  * ★★ 「异常提醒」的**类型**（2026-11-26 用户拍板）。
  *
  * 用户原话：
@@ -511,11 +538,11 @@ export function normalizeDebtInput(input) {
     }
     const content = typeof input.content === 'string' ? input.content.trim() : '';
     if (content === '') {
-        throw new Error('欠账内容不能为空');
+        throw new Error(DEBT_ERROR_CONTENT_EMPTY);
     }
     const evidence = typeof input.evidence === 'string' ? input.evidence.trim() : '';
     if (evidence === '') {
-        throw new Error('证据必填：写清这条欠账在哪里能核对（路径 / 命令 / 链接）');
+        throw new Error(DEBT_ERROR_EVIDENCE_REQUIRED);
     }
     const dueHint = typeof input.dueHint === 'string' ? input.dueHint.trim() : '';
     // ★ `check` = 「这条欠账是哪个自动检查项发现的」（模型自己记的欠账留空）。

@@ -327,6 +327,60 @@ test('★★★ v5：关键约束为空 ⇒ 执行文档写盘失败、账本也
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t217（F5）：`plan.scope` 的未知键**不许静默丢**（用户可见的数据丢失）
+//
+// ★ 为什么这条是本轮的头号问题：`plan.scope` 传 `{allow, deny}`（很像**契约**顶层那两个键）
+//   以前是**静默变成空**的 —— declare 回 `ok:true`，读回来 `{in: [], out: []}`。
+//   用户以为范围设好了，而审批闸判定也按空范围算 ⇒ **不是报错，是假装成功**。
+//   契约顶层 / 里程碑 / 验收条目的未知键都是点名拒的，唯独这里丢。
+//   现在照那一套办：点名拒，并在报错里给出正确形状。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t217 F5：plan.scope 传 allow/deny ⇒ **被拒且点名**（以前静默变成空范围）', async () => {
+    const { ledger, defs } = setup();
+    const exec = { agent: { session: { id: 's-scope-unknown' } } };
+    const rejected = await toolOf(defs, 'goal_lifecycle').execute({
+        action: 'declare',
+        objective: '把插件升到 0.5.0',
+        acceptance: LEGACY_ACCEPTANCE,
+        plan: {
+            objective: '把插件升到 0.5.0',
+            // ★ 这就是那个会静默丢的形状（契约顶层是 allow/deny，方案 scope 是 in/out）。
+            scope: { allow: ['src/**'], deny: ['docs/**'] },
+            workItems: [{ id: 'w1', title: '验收结构改正' }],
+        },
+    }, exec);
+    assert.equal(rejected?.ok, false, '★★ 未知键**必须拒**（不许回 ok:true 然后悄悄丢掉）');
+    const message = String(rejected?.message ?? '');
+    assert.ok(message.includes('plan.scope'), `★★ 要点名是哪个字段出的问题：${message}`);
+    assert.ok(message.includes('allow') && message.includes('deny'),
+        `★★ 要把**写了哪几个不认识的键**点出来（实际：${message}）`);
+    assert.ok(message.includes('in') && message.includes('out'),
+        `★★ 报错里要给出**正确形状**（in / out），否则模型只会再猜一次：${message}`);
+    assert.equal(await ledger.currentRevision('s-scope-unknown'), 0, '★★ 被拒 ⇒ 账本一个字都不写');
+});
+
+test('★★★ t217 F5：plan.scope 传 in/out ⇒ 通过，且读回来**逐字保住**（对照组）', async () => {
+    const { ledger, defs } = setup();
+    const exec = { agent: { session: { id: 's-scope-ok' } } };
+    const declared = await toolOf(defs, 'goal_lifecycle').execute({
+        action: 'declare',
+        objective: '把插件升到 0.5.0',
+        allow: ['src/**'],
+        acceptance: LEGACY_ACCEPTANCE,
+        plan: {
+            objective: '把插件升到 0.5.0',
+            scope: { in: ['src/**', 'test/**'], out: ['面板改版'] },
+            workItems: [{ id: 'w1', title: '验收结构改正' }],
+        },
+    }, exec);
+    assert.equal(declared?.ok, true, `正确形状必须能声明：${String(declared?.message ?? '')}`);
+    const contract = await ledger.read('s-scope-ok');
+    assert.deepEqual(contract?.plan?.scope, { in: ['src/**', 'test/**'], out: ['面板改版'] },
+        '★★ 传 in/out ⇒ 必须原样读回（不许被归一化成空）');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // ⑤ 收尾：plan.status 置成 complete + 重渲染执行文档（三处状态一致）
 // ═══════════════════════════════════════════════════════════════════════════
 
