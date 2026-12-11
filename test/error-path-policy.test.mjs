@@ -27,7 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { listJsFiles, scanErrorPaths } from './_error-path-scan.mjs';
+import { BARE_AWAIT_BASELINE, listJsFiles, scanBareLedgerAwaits, scanErrorPaths } from './_error-path-scan.mjs';
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { EVIDENCE_SLOT, EVIDENCE_SLOT_TOKENS, MODEL_TEXT, NEXT_STEPS } from '../src/accept-precheck.js';
@@ -196,4 +196,78 @@ test('★★★ t196 机制三 · 发现③：占位符误判 ⇒ 正当命令�
     // ④ 回落表与服务端是**同一份**（机制一：面板那份不许手抄第二份）。
     assert.ok(NEXT_STEPS !== undefined && Object.keys(NEXT_STEPS).length > 0,
         '★ 服务端那份回落表必须存在');
+});
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * ★★★ t222（同一个错误出现第二次 ⇒ 修机制，不只补这一个点）
+ *
+ * ★ 病根：t196 的「错误路径必须表态」扫的是 **catch 块** —— 有 catch 才谈得上表态。
+ *   而 t220/t222 撞上的两次逃逸**根本没有 catch**：
+ *     `const current = await ledger.read(goalId);`（complete）
+ *     `revision: await ledger.currentRevision(goalId)`（note 三条路）
+ *   账本一抛错，异常**直飞宿主**，模型连一句回执都拿不到（真机读数：收到回执＝无）。
+ * ⇒ 新增这一档：**工具 handler 里的 `await ledger.*` 必须落在带 catch 的 try 内**。
+ *   存量 41 处按「冻结基线、只减不增」登记（见 _error-path-scan.mjs 的 BARE_AWAIT_BASELINE），
+ *   新增一处即红、修好一处不删登记也红。
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+test('★★★ t222 机制：handler 里的裸 await ledger.* 不许逃到宿主（存量冻结、新增即红）', () => {
+    const scan = scanBareLedgerAwaits(ROOT);
+    // ① 扫描面必须真的覆盖到东西（数量现算，不许写死）。
+    assert.ok(scan.fileCount > 30, `★ 必须递归扫 src（实际 ${scan.fileCount} 个文件）`);
+    assert.ok(scan.handlerCount >= 14,
+        `★ 必须认出工具 handler（实际 ${scan.handlerCount} 个 handleXxx）`);
+    assert.ok(scan.awaitCount >= 80,
+        `★ 必须扫到足够多的账本调用（实际 ${scan.awaitCount} 处 —— 太少说明函数体没定位对）`);
+    assert.ok(scan.guardedCount >= 40,
+        `★ 已有护栏的那批要数得出来（实际 ${scan.guardedCount} 处已在 try 内）`);
+    // ② 判据：新增一处裸调用 ⇒ 红。
+    assert.deepEqual(scan.violations, [],
+        '★★ 有**新增**的裸 await ledger.*（不在带 catch 的 try 里）⇒ 账本一抛错异常直飞宿主，'
+        + '模型拿不到回执。要么包 try/catch 给回执，要么用安全包装函数（如 revisionOrZero）。\n'
+        + scan.violations.map((one) => `  ${one.file}:${one.line} ${one.handler} ${one.call}#${one.ordinal}`).join('\n'));
+    // ③ 基线棘轮：修好一处却不删登记 ⇒ 也红（否则基线只会越积越宽）。
+    assert.deepEqual(scan.staleWhitelist, [],
+        '★★ 基线里有条目已经扫不到了（那处被包进 try 或被删）⇒ 请把那一行删掉（基线只减不增）\n'
+        + scan.staleWhitelist.map((one) => `  ${one.file} ${one.handler} ${one.call}#${one.ordinal}`).join('\n'));
+    // ④ 基线本身不许是空话：每条都得有 ≥8 字理由；条数必须与扫描读数对得上。
+    assert.ok(BARE_AWAIT_BASELINE.length > 0, '★ 基线不能为空（否则等于把存量当不存在）');
+    for (const one of BARE_AWAIT_BASELINE) {
+        assert.ok(String(one.why ?? '').trim().length >= 8,
+            `★★ 基线条目必须写清理由（≥8 字）：${JSON.stringify(one)}`);
+    }
+    assert.equal(scan.whitelistedCount, BARE_AWAIT_BASELINE.length,
+        `★ 基线条数（${BARE_AWAIT_BASELINE.length}）必须与扫描命中的条数（${scan.whitelistedCount}）一致`);
+    console.log(`  ✔ t222 读数：扫了 ${scan.fileCount} 个 src 文件 / ${scan.handlerCount} 个 handler；`
+        + `账本调用 ${scan.awaitCount} 处（已在 try 内 ${scan.guardedCount} / 冻结基线 ${scan.whitelistedCount} / 新增违规 ${scan.violations.length}）`);
+});
+
+test('★★★ t222 机制（反证）：把一处 try/catch 删掉 ⇒ 判据必须当场红', () => {
+    // ★ 在**临时副本**上做变异（不动真仓库 —— 并行 worktree 里改坏源码会影响别人的读数）。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t222-mutate-'));
+    try {
+        const copy = path.join(dir, 'src');
+        fs.cpSync(SRC, copy, { recursive: true });
+        const before = scanBareLedgerAwaits(dir);
+        assert.equal(before.violations.length, 0, '★ 前置：副本本身必须是干净的');
+
+        // 变异：把 list 那一路的 `try { contract = await ledger.read(goalId); } catch {…}`
+        // 拆成裸调用（模拟「有人把护栏删了」）。
+        const toolsPath = path.join(copy, 'tools.js');
+        const source = fs.readFileSync(toolsPath, 'utf8');
+        const mutated = source.replace(
+            /let contract = null;\n        try \{\n            contract = await ledger\.read\(goalId\);\n        \} catch \(error\) \{/u,
+            'let contract = null;\n        contract = await ledger.read(goalId);\n        if (false) {',
+        );
+        assert.notEqual(mutated, source, '★ 变异必须真的改动源码（否则反证是假的）');
+        fs.writeFileSync(toolsPath, mutated, 'utf8');
+
+        const after = scanBareLedgerAwaits(dir);
+        assert.equal(after.violations.length, before.violations.length + 1,
+            `★★ 删掉一处 try/catch 后必须多报出**一处**（实际 ${after.violations.length}／改前 ${before.violations.length}）`);
+        assert.ok(after.violations.some((one) => one.call === 'ledger.read' && one.handler === 'handleMilestoneList'),
+            `★★ 报出来的那一处必须就是被变异的那一处（实际：${JSON.stringify(after.violations.map((one) => `${one.handler}:${one.call}`))}）`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

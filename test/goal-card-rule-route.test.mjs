@@ -320,6 +320,102 @@ test('★★★ t202 端到端：「本轮刚 accept 的条目」线索走**真�
     }
 });
 
+test('★★★ t223 端到端：**0.5.0 形状**（里程碑为父、验收条目为子）下「刚 accept」线索也要亮', async () => {
+    // ★★★ 这条用例存在的理由（t203 独立读数查出的接线 bug）：
+    //   上面那条 t202 端到端用的是**老形状** `acceptance: ['跑通测试', '把面板按钮改大']` ——
+    //   老形状里 `accept.acceptanceText` **根本不存在** ⇒ 读取顺序退到 `.text` ⇒ 亮。
+    //   但 0.5.0 的真实形状是「里程碑为父 + 验收条目为子」，此时：
+    //     · `accept.text`           = 父条目（里程碑）标题 = 候选条目标题  ← 线索要比的就是它
+    //     · `accept.acceptanceText` = 子条目（验收条目）claim
+    //   读取顺序若把 `acceptanceText` 排最前 ⇒ 拿到 claim ⇒ 与候选标题**永不相等** ⇒ 线索死路。
+    //   ⇒ 这条用例用**真实 0.5.0 形状**跑真账本，让那一行被覆盖到。
+    const mounted = mountPlugin({ mode: 'rule' });
+    try {
+        const declare = mounted.registered.find((one) => one.name === 'goal_lifecycle');
+        const milestone = mounted.registered.find((one) => one.name === 'goal_milestone');
+        assert.ok(declare && milestone, '★ 拿到两个工具定义');
+        const exec = { agent: { session: { id: 's-t223' } } };
+        // ★ 标题与 claim **刻意不同**（这正是 0.5.0 的形状）：
+        //   父标题「把面板按钮改大」，子条目 claim「按钮高度改成 40 像素」。
+        //   ★ 带 checks ⇒ accept 载荷里 `text`（标题）与 `acceptanceText`（claim）**同时存在**
+        //     —— 这正是「旧读取顺序会读错」的那个形状（不带 checks 时 acceptanceText 不出现）。
+        const declared = await declare.execute({
+            action: 'declare',
+            objective: '把面板做完',
+            milestones: [{
+                id: 'm1',
+                title: '跑通测试',
+                acceptance: [{
+                    id: 'a1', claim: '单测全部通过', judge: 'machine',
+                    checks: [{ id: 'c1', kind: 'command', command: 'npm test', expect: { exit: 0 } }],
+                }],
+            }, {
+                id: 'm2',
+                title: '把面板按钮改大',
+                acceptance: [{
+                    id: 'a2', claim: '按钮高度改成 40 像素', judge: 'machine',
+                    checks: [{ id: 'c2', kind: 'file', path: 'src/client.js', expect: { present: true } }],
+                }],
+            }],
+        }, exec);
+        assert.equal(declared.ok, true, `声明必须成功（实际：${declared.message}）`);
+        const accepted = await milestone.execute(
+            { action: 'accept', milestoneId: 'm2', acceptanceId: 'a2' },
+            exec,
+        );
+        assert.equal(accepted.ok, true, `勾选必须成功（实际：${accepted.message}）`);
+
+        // ★ 账本里 accept 载荷的真实形状（钉死：text 是标题、acceptanceText 是 claim）。
+        const acceptEntry = [...entriesUnder(mounted.dir)].reverse().find((one) => one.kind === 'accept');
+        assert.ok(acceptEntry, '★ 账本里必须有 accept 记录');
+        assert.equal(acceptEntry.accept.text, '把面板按钮改大',
+            `★ accept.text 是**父条目标题**（线索要比的那个）：${JSON.stringify(acceptEntry.accept.text)}`);
+        assert.equal(acceptEntry.accept.acceptanceText, '按钮高度改成 40 像素',
+            `★ accept.acceptanceText 是**子条目 claim**（不是标题）：${JSON.stringify(acceptEntry.accept.acceptanceText)}`);
+
+        // 这句话没有点名 / 没有关键词 / 没有路径 —— 唯一线索就是「刚 accept 的那条」。
+        await mounted.handlers.get('agent/pre-step')(exec, async () => ({
+            messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '嗯，再大一点' }] }],
+        }));
+        for (let i = 0; i < 300; i += 1) {
+            if (entriesUnder(mounted.dir).filter((one) => one.kind === 'card').length >= 1) break;
+            await new Promise((resolve) => { setTimeout(resolve, 10); });
+        }
+        const cards = entriesUnder(mounted.dir).filter((one) => one.kind === 'card');
+        assert.equal(cards.length, 1, '★ 规则版照样出卡');
+        assert.equal(cards[0].card.notes.length, 1,
+            '★★★ 0.5.0 形状下「刚 accept」线索必须亮（以前读 acceptanceText ⇒ 拿到子条目 claim ⇒ 永不相等）');
+        assert.equal(cards[0].card.notes[0].title, '把面板按钮改大', '★ 挂的是父条目（刚 accept 的那条）');
+        assert.equal(Number(cards[0].card.conf), 0.85, '★★ 线索② 的置信度就是 0.85');
+        assert.equal(mounted.calls(), 0, '★★ 规则版零模型调用');
+    } finally {
+        mounted.cleanup();
+    }
+});
+
+test('★★★ t223 变异反证：把 recentAccept 退回「只读 acceptanceText」⇒ 上面那条用例必须红', () => {
+    // ★ 判据（纯函数层，直接钉住「读取顺序」这一行带来的差别）：
+    //   同一个模糊句子 + 同一批候选，只改 `recentAccept` 的取值来源 ⇒ 结论必须不同。
+    //   · 新顺序（标题优先）：recentAccept = '把面板按钮改大'（accept.text）⇒ 挂上、conf 0.85
+    //   · 旧顺序（claim 优先）：recentAccept = '按钮高度改成 40 像素'（accept.acceptanceText）⇒ 挂不上
+    const ambiguous = '嗯，再大一点';
+    const withTitle = matchAcceptanceByRules({
+        text: ambiguous, items: ITEMS, checkTexts: CHECK_TEXTS, recentAccept: '把面板按钮改大',
+    });
+    assert.equal(withTitle.near, '把面板按钮改大', '★ 标题优先 ⇒ 必须挂到第 2 条（刚 accept 的那条）');
+    assert.equal(withTitle.conf, 0.85, '★ 线索② 的置信度就是 0.85');
+    assert.match(String(withTitle.reason ?? ''), /刚 accept/u, `★ 理由要点明「刚 accept」：${withTitle.reason}`);
+
+    const withClaim = matchAcceptanceByRules({
+        text: ambiguous, items: ITEMS, checkTexts: CHECK_TEXTS, recentAccept: '按钮高度改成 40 像素',
+    });
+    assert.equal(withClaim.near, '',
+        '★★ 旧顺序（读 acceptanceText = 子条目 claim）⇒ **必须挂不上**（这就是那个接线 bug 的形状）');
+    assert.equal(withClaim.conf, 0, '★ 挂不上 ⇒ conf 0');
+    assert.match(String(withClaim.reason ?? ''), /没有刚 accept 的条目/u,
+        `★★ 理由要说清「没有刚 accept 的条目」：${withClaim.reason}`);
+});
+
 test('★★★ t202 端到端：对照组（mode=model）**每轮调一次**模型，产物进同一条下游', async () => {
     const reply = JSON.stringify({ quote: '第 2 条那个按钮再大一点', hint: '界面细节', near: '把面板按钮改大', conf: 0.9 });
     const mounted = mountPlugin({

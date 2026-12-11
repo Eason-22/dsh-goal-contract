@@ -270,13 +270,17 @@ export function scanPromiseCatches(rootDir, whitelist = PROMISE_CATCH_WHITELIST)
             while (idx >= 0) {
                 promiseCatchCount += 1;
                 const body = promiseCatchBodyAt(src, lineStart + idx).trim();
+                // ★ 行尾也要看：`.catch(() => {}); // degrade: 理由` 的标记在括号**外面**。
+                const lineEndAt = src.indexOf("\n", lineStart + idx);
+                const lineTail = lineEndAt < 0 ? src.slice(lineStart + idx) : src.slice(lineStart + idx, lineEndAt);
+                const judged = body + "\n" + lineTail;
                 const key = `${rel}::${body}`;
                 const entry = { file: rel, line: i + 1, handler: body.slice(0, 120) };
-                if (body.includes('degrade:')) {
-                    const reason = body.slice(body.indexOf('degrade:') + 8).split('\n')[0].trim();
+                if (judged.includes('degrade:')) {
+                    const reason = judged.slice(judged.indexOf('degrade:') + 8).split('\n')[0].trim();
                     entries.push({ ...entry, stance: reason.length >= 8 ? 'degrade' : 'degrade-bad-reason' });
                     if (reason.length < 8) violations.push({ ...entry, why: 'degrade 理由太短（<8 字）' });
-                } else if (FAIL_CLOSED_SHAPE.test(body) || VISIBLE_DISPOSITION.test(body)) {
+                } else if (FAIL_CLOSED_SHAPE.test(judged) || VISIBLE_DISPOSITION.test(judged)) {
                     entries.push({ ...entry, stance: 'fail-closed' });
                 } else if (/^[A-Za-z_$][\w$]*$/.test(body)) {
                     // ★ 具名处理器：处理逻辑在名字指的那个函数里（不是这里吞掉）。
@@ -292,4 +296,247 @@ export function scanPromiseCatches(rootDir, whitelist = PROMISE_CATCH_WHITELIST)
         }
     }
     return { fileCount: files.length, promiseCatchCount, entries, violations };
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * ★★★ t222（同族第二处）：**handler 里的裸 `await ledger.*`**
+ *
+ * ★ 为什么要有这一档（这是机制漏掉的第三类入口）：
+ *   t196 的「错误路径必须表态」扫的是 **catch 块**（有 catch 才谈得上表态）；
+ *   t220 修 `complete` 时发现真正的洞在**根本没有 catch** 的地方 ——
+ *   `const current = await ledger.read(goalId);` 裸调用，账本一抛错，异常**直飞宿主**，
+ *   模型连一句回执都拿不到（真机读数：「收到回执＝无 / host store down」）。
+ *   t220 修完 `complete`，**`goal_note` 又犯了同一件事**（`ledger.currentRevision` 裸调用）。
+ *   同一个问题出现两次 ⇒ 不许再一个个补，扫描器必须能抓这一族。
+ *
+ * ★ 判据：**工具 handler**（`buildGoalToolDefinitions` 里的 `handleXxx`）里出现的
+ *   `await ledger.<method>(...)`，必须落在**一个有 catch 的 try 块内**。
+ *   不在 ⇒ 红（要么包 try/catch 给回执，要么逐条登记理由进白名单）。
+ *
+ * ★ 口径边界（写清楚，别让人以为漏扫）：
+ *   · 只看 `handle*` 这些**工具 handler**（模型直接调的那一层）；
+ *     `src/index.js` 的接线层不该抛（宿主兜底），不在这一档的射程内。
+ *   · 只认 `await ledger.<name>(` 这种形状（本仓账本调用的唯一写法）。
+ *     其它异步（`fetch` / `llm.stream`）不在这一档 —— 它们各有各的既有口径。
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * 白名单：**逐条写理由**（键 = 文件 + handler + 账本方法 + 出现序号）。
+ *
+ * ★ 为什么允许白名单：有些调用即使抛了也不会「模型拿不到回执」——
+ *   例如它在一条**已经包了 try/catch 的调用链**里，或者它本身就在 `failure()` 之后
+ *   （`ok:false` 已经定下来了）。这类逐条登记，**理由不到 8 字直接红**。
+ * ★ 白名单是**封闭**的：登记了却扫不到 ⇒ 也红（防止「白名单变宽就没人管」）。
+ */
+/**
+ * ★★★ t222：**裸 await 的存量基线**（冻结快照，**只减不增**）。
+ *
+ * ★ 为什么是基线而不是白名单：真实读数 41 处裸 await 都在**本单写区之外**（declare / amend /
+ *   accept / milestoneXxx / complete 的成功路径），本单只修了 note 那一族（4 处）。
+ *   把它们逐条写成「理由」等于给自己开 41 张空头许可；而**基线棘轮**是另一回事：
+ *   · 扫描结果必须与这份名单**逐条相等** —— 新增任何一处裸 await ⇒ 红（这就是防复发）；
+ *   · 名单里有、代码里没了（修好了）⇒ 也红，**强制把那一行删掉**（基线只能缩）；
+ *   · 所以它不会变宽：谁想加一条，必须先让判据变红，再解释。
+ *
+ * ★ 每条 why 用同一个常量：这是**存量**事实（不是各自的正当理由）——
+ *   真正的「为什么可以裸」一条都没有，剩下的都应该在某次重构里包进 try 并从这里删掉。
+ */
+const BASELINE_WHY = 't222 之前的存量（本单写区外；基线棘轮：只减不增，修一处删一行）';
+
+export const BARE_AWAIT_BASELINE = [
+{ file: 'src/tools.js', handler: 'handleDeclare', call: 'ledger.read', ordinal: 1, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleDeclare', call: 'ledger.currentRevision', ordinal: 3, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleDeclare', call: 'ledger.history', ordinal: 4, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleDeclare', call: 'ledger.append', ordinal: 5, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAmend', call: 'ledger.read', ordinal: 2, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAmend', call: 'ledger.currentRevision', ordinal: 6, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAmend', call: 'ledger.history', ordinal: 7, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAmend', call: 'ledger.append', ordinal: 8, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.read', ordinal: 1, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.currentRevision', ordinal: 2, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.append', ordinal: 3, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.currentRevision', ordinal: 4, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.append', ordinal: 5, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.history', ordinal: 6, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.currentRevision', ordinal: 7, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.append', ordinal: 8, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.history', ordinal: 15, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.history', ordinal: 20, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.currentRevision', ordinal: 21, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.append', ordinal: 22, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.currentRevision', ordinal: 23, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAccept', call: 'ledger.append', ordinal: 24, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAcceptByFrozenJudgment', call: 'ledger.history', ordinal: 1, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAcceptByFrozenJudgment', call: 'ledger.currentRevision', ordinal: 2, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleAcceptByFrozenJudgment', call: 'ledger.append', ordinal: 3, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.currentRevision', ordinal: 3, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.currentRevision', ordinal: 6, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.history', ordinal: 7, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.currentRevision', ordinal: 10, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.history', ordinal: 11, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.append', ordinal: 12, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.currentRevision', ordinal: 13, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleComplete', call: 'ledger.history', ordinal: 16, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneList', call: 'ledger.currentRevision', ordinal: 3, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneAdd', call: 'ledger.read', ordinal: 1, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneAdd', call: 'ledger.currentRevision', ordinal: 2, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneAdd', call: 'ledger.history', ordinal: 3, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneAdd', call: 'ledger.append', ordinal: 4, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneWaive', call: 'ledger.read', ordinal: 1, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneWaive', call: 'ledger.currentRevision', ordinal: 2, why: BASELINE_WHY },
+    { file: 'src/tools.js', handler: 'handleMilestoneWaive', call: 'ledger.append', ordinal: 3, why: BASELINE_WHY },
+];
+
+/**
+ * 把源码里**注释与字符串内容**抹成空格（保持长度与偏移不变）。
+ *
+ * @param {string} src 源码。
+ * @returns {string} 等长文本（只有代码部分保留原字符）。
+ */
+function maskNonCode(src) {
+    const out = src.split('');
+    let inString = '';
+    let inLine = false;
+    let inBlock = false;
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        const next = src[i + 1];
+        if (inLine) {
+            if (ch === '\n') inLine = false;
+            else out[i] = ' ';
+            continue;
+        }
+        if (inBlock) {
+            if (ch === '*' && next === '/') { out[i] = ' '; out[i + 1] = ' '; inBlock = false; i++; continue; }
+            if (ch !== '\n') out[i] = ' ';
+            continue;
+        }
+        if (inString !== '') {
+            if (ch === '\\') { out[i] = ' '; if (i + 1 < src.length) out[i + 1] = ' '; i++; continue; }
+            if (ch === inString) { inString = ''; continue; }
+            if (ch !== '\n') out[i] = ' ';
+            continue;
+        }
+        if (ch === '/' && next === '/') { out[i] = ' '; out[i + 1] = ' '; inLine = true; i++; continue; }
+        if (ch === '/' && next === '*') { out[i] = ' '; out[i + 1] = ' '; inBlock = true; i++; continue; }
+        if (ch === '"' || ch === "'" || ch === '`') { inString = ch; continue; }
+    }
+    return out.join('');
+}
+
+/**
+ * 取 `{` 到配对 `}` 的区间（在**已抹掉注释/字符串**的文本上数括号）。
+ *
+ * @param {string} masked 抹过的文本。
+ * @param {number} openAt `{` 的位置。
+ * @returns {number} 配对的 `}` 位置（找不到 ⇒ -1）。
+ */
+function matchingBrace(masked, openAt) {
+    let depth = 0;
+    for (let i = openAt; i < masked.length; i++) {
+        if (masked[i] === '{') depth += 1;
+        else if (masked[i] === '}') {
+            depth -= 1;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * 扫「工具 handler 里的裸 `await ledger.*`」。
+ *
+ * @param {string} rootDir 仓库根（会扫 `<rootDir>/src`）。
+ * @param {object[]} [whitelist] 白名单（见 {@link BARE_AWAIT_WHITELIST}）。
+ * @returns {{fileCount: number, handlerCount: number, awaitCount: number, guardedCount: number,
+ *            whitelistedCount: number, entries: object[], violations: object[], staleWhitelist: object[]}}
+ */
+export function scanBareLedgerAwaits(rootDir, whitelist = BARE_AWAIT_BASELINE) {
+    const files = listJsFiles(path.join(rootDir, 'src'));
+    const entries = [];
+    const violations = [];
+    const usedWhitelist = new Set();
+    let handlerCount = 0;
+    let awaitCount = 0;
+    let guardedCount = 0;
+    for (const file of files) {
+        const src = fs.readFileSync(file, 'utf8');
+        if (!src.includes('await ledger.')) continue;
+        const rel = path.relative(rootDir, file).split(path.sep).join('/');
+        const masked = maskNonCode(src);
+        // ① 找出所有 `const handleXxx = async (` 的函数体区间。
+        const handlerRe = /const\s+(handle[A-Za-z0-9_$]*)\s*=\s*async\s*\(/g;
+        let handlerHit = handlerRe.exec(masked);
+        while (handlerHit !== null) {
+            const name = handlerHit[1];
+            // ★ 函数体起点必须从 **`=>` 之后**找 `{` ——
+            //   直接 `indexOf('{')` 会撞上形参里的默认值 `args = {}`，
+            //   于是 body 变成一对空花括号 ⇒ 那个 handler 的 await**全被漏扫**（实测踩过）。
+            const arrowAt = masked.indexOf('=>', handlerHit.index);
+            const bodyOpen = arrowAt < 0 ? -1 : masked.indexOf('{', arrowAt);
+            const bodyClose = bodyOpen < 0 ? -1 : matchingBrace(masked, bodyOpen);
+            if (bodyOpen >= 0 && bodyClose > bodyOpen) {
+                handlerCount += 1;
+                const body = masked.slice(bodyOpen, bodyClose + 1);
+                // ② 这个 handler 里所有「有 catch 的 try」区间。
+                const tryRanges = [];
+                const tryRe = /\btry\s*\{/g;
+                let tryHit = tryRe.exec(body);
+                while (tryHit !== null) {
+                    const openAt = bodyOpen + tryHit.index + tryHit[0].length - 1;
+                    const closeAt = matchingBrace(masked, openAt);
+                    if (closeAt > openAt) {
+                        // 后面必须真的跟一个 catch，否则那是 try/finally（不接异常）。
+                        const after = masked.slice(closeAt + 1, closeAt + 80);
+                        if (/^\s*catch\s*[({]/.test(after)) tryRanges.push([openAt, closeAt]);
+                    }
+                    tryHit = tryRe.exec(body);
+                }
+                // ③ 这个 handler 里每个 `await ledger.<name>(`。
+                const awaitRe = /await\s+ledger\s*\.\s*([A-Za-z0-9_$]+)\s*\(/g;
+                let awaitHit = awaitRe.exec(body);
+                let ordinal = 0;
+                while (awaitHit !== null) {
+                    ordinal += 1;
+                    awaitCount += 1;
+                    const at = bodyOpen + awaitHit.index;
+                    const line = src.slice(0, at).split('\n').length;
+                    const call = `ledger.${awaitHit[1]}`;
+                    const entry = { file: rel, handler: name, call, ordinal, line };
+                    const guarded = tryRanges.some(([openAt, closeAt]) => at > openAt && at < closeAt);
+                    if (guarded) {
+                        guardedCount += 1;
+                        entries.push({ ...entry, stance: 'guarded' });
+                    } else {
+                        const key = `${rel}::${name}::${call}::${ordinal}`;
+                        const allow = (Array.isArray(whitelist) ? whitelist : []).find((one) => (
+                            `${one.file}::${one.handler}::${one.call}::${one.ordinal ?? 1}` === key
+                        ));
+                        if (allow !== undefined && String(allow.why ?? '').trim().length >= 8) {
+                            usedWhitelist.add(key);
+                            entries.push({ ...entry, stance: 'whitelisted' });
+                        } else {
+                            entries.push({ ...entry, stance: 'bare' });
+                            violations.push({ ...entry, why: '裸 await 不在带 catch 的 try 里 ⇒ 账本一抛错，异常直飞宿主（模型拿不到回执）' });
+                        }
+                    }
+                    awaitHit = awaitRe.exec(body);
+                }
+            }
+            handlerHit = handlerRe.exec(masked);
+        }
+    }
+    const staleWhitelist = (Array.isArray(whitelist) ? whitelist : [])
+        .filter((one) => !usedWhitelist.has(`${one.file}::${one.handler}::${one.call}::${one.ordinal ?? 1}`))
+        .map((one) => ({ ...one, why: '白名单条目已经扫不到了（调用被删或已包进 try）⇒ 请删掉这行登记' }));
+    return {
+        fileCount: files.length,
+        handlerCount,
+        awaitCount,
+        guardedCount,
+        whitelistedCount: usedWhitelist.size,
+        entries,
+        violations,
+        staleWhitelist,
+    };
 }

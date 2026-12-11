@@ -5,8 +5,11 @@
  *
  * ★ 为什么要演练（AGENTS.md §15：每条机制必须带一条「故意改坏 ⇒ 必红」的用例）：
  *   一道只会红的脚本没用（可能恒红），一道只会绿的脚本更没用（形同虚设）。
- *   ⇒ 造 **四份坏报告**（缺模型配置行 / 模型配置不符 / 缺 lock 结论 / 自己写着结论失效）
- *     + **一份好报告**，逐个跑**真实子进程**看真实退出码。
+ *   ⇒ 造 **六份坏报告**（缺模型配置行 / 模型配置不符 / 缺 lock 结论 / 样本缺冻结证据 /
+ *     声称通过但字节失效 / 自相矛盾）+ **两份应当放行的报告**
+ *     （声称通过且有效；如实记录失败但没有声称通过），逐个跑**真实子进程**看真实退出码。
+ *   ★ t222 的关键场景：**诚实记录失败不许让 CI 变红**（否则下一个人会学「别写失效」）。
+ *     所以 ③「如实记录失败」必须是 **exit 0 + 输出注明「记录性报告，不作为通过依据」**。
  *   另演 **F5 的 profile 分档**：档位对不上时，输出里必须能看出**是哪一侧**。
  *
  * ★ 全部在**临时目录**里造（不碰真实例、不碰真基准、不碰真报告）——
@@ -113,12 +116,14 @@ try {
     const LOCK_OK = '验证窗口已锁：HEAD fa644c964e90｜2026-12-11T15:57:38.517Z｜演练';
     const LOCK_CHECK_OK = '收口结论：验证结论**有效**（窗口内仓库没被动过）。';
     const report = (lines) => `# 演练报告\n\n${lines.join('\n')}\n`;
+    // ★ t222：好报告必须**明说整轮通过**（只写「字节有效」不算声称通过，走的是中性那条路）。
     const goodFile = path.join(root, 'good.md');
     fs.writeFileSync(goodFile, report([
         `- ${GOOD_LINE}`,
         `- ${LOCK_OK}`,
         `- ${LOCK_CHECK_OK}`,
         `- 样本：25 句，标注先于运行；${FROZEN}（跑完后复核未变）`,
+        '- 最终结论：验证通过（窗口字节有效、模型配置一致、样本已冻结）。',
     ]), 'utf8');
     const noConfigFile = path.join(root, 'no-config.md');
     fs.writeFileSync(noConfigFile, report([`- ${LOCK_OK}`, `- ${LOCK_CHECK_OK}`, `- 样本：${FROZEN}`]), 'utf8');
@@ -131,11 +136,30 @@ try {
     ]), 'utf8');
     const noLockFile = path.join(root, 'no-lock.md');
     fs.writeFileSync(noLockFile, report([`- ${GOOD_LINE}`, `- 样本：${FROZEN}`]), 'utf8');
-    const staleFile = path.join(root, 'stale.md');
-    fs.writeFileSync(staleFile, report([
+    // ② 声称通过、但窗口写着「字节失效」⇒ 必须红（不能拿失效证据结单）。
+    const claimStaleFile = path.join(root, 'claim-stale.md');
+    fs.writeFileSync(claimStaleFile, report([
         `- ${GOOD_LINE}`,
         `- ${LOCK_OK}`,
         '- 收口结论：**字节失效**（窗口内工作区内容变了）',
+        `- 样本：${FROZEN}`,
+        '- 最终结论：验证通过（本轮全部验收项都过了）。',
+    ]), 'utf8');
+    // ③ 如实记录失败（**没有**声称通过）⇒ 必须放行，并注明「记录性报告，不作为通过依据」。
+    const recordFile = path.join(root, 'record-only.md');
+    fs.writeFileSync(recordFile, report([
+        `- ${GOOD_LINE}`,
+        `- ${LOCK_OK}`,
+        '- 收口结论：**字节失效**（窗口内工作区内容变了）',
+        '- 本轮不能作为整窗通过依据，需在并行单落地后重跑。',
+        `- 样本：${FROZEN}`,
+    ]), 'utf8');
+    // ④ 自相矛盾：同一份报告里既写着通过、又写着失效（且没有把它标成记录性报告）⇒ 必须红。
+    const contradictionFile = path.join(root, 'contradiction.md');
+    fs.writeFileSync(contradictionFile, report([
+        `- ${GOOD_LINE}`,
+        `- ${LOCK_OK}`,
+        '- 结论：**通过**，但字节失效（既说通过又说失效，且没有标成记录性报告）。',
         `- 样本：${FROZEN}`,
     ]), 'utf8');
     // ★ 样本类报告，但**没有**「标注先于运行」的证据（既无 sha256，也无冻结措辞）。
@@ -152,9 +176,37 @@ try {
     const check = (file, extra = []) => run(CHECK_REPORT, [file, '--state-dir', desktopState, '--baseline', baselineFile, '--profile', 'desktop', ...extra]);
     const tail = (one) => one.out.trim().split('\n').slice(-1)[0] ?? '';
 
-    // ① 好报告 ⇒ 必须绿
+    // ① 声称通过且字节有效 ⇒ 必须绿（且输出里看得见「声称整轮通过」）
     const good = check(goodFile);
-    record('好报告 ⇒ 绿', good.code === 0 && good.out.includes('报告校验通过'), `退出码 ${good.code}｜${tail(good)}`);
+    record(
+        '① 声称通过且有效 ⇒ 绿',
+        good.code === 0 && good.out.includes('报告校验通过') && good.out.includes('声称整轮通过'),
+        `退出码 ${good.code}｜${tail(good)}`,
+    );
+
+    // ② 声称通过但字节失效 ⇒ 必须红（不能拿失效证据结单）
+    const claimStale = check(claimStaleFile);
+    record(
+        '② 声称通过但字节失效 ⇒ 红（自相矛盾）',
+        claimStale.code !== 0 && claimStale.out.includes('自相矛盾'),
+        `退出码 ${claimStale.code}｜${tail(claimStale)}`,
+    );
+
+    // ③ 如实记录失败（没有声称通过）⇒ 必须绿 + 注明「记录性报告，不作为通过依据」
+    const recordOnly = check(recordFile);
+    record(
+        '③ 如实记录失败 ⇒ 绿 + 注明记录性报告',
+        recordOnly.code === 0 && recordOnly.out.includes('记录性报告，不作为通过依据'),
+        `退出码 ${recordOnly.code}｜${tail(recordOnly)}`,
+    );
+
+    // ④ 自相矛盾（既说通过又说失效）⇒ 必须红
+    const contradiction = check(contradictionFile);
+    record(
+        '④ 自相矛盾 ⇒ 红',
+        contradiction.code !== 0 && contradiction.out.includes('自相矛盾'),
+        `退出码 ${contradiction.code}｜${tail(contradiction)}`,
+    );
 
     // ② 缺模型配置行 ⇒ 必须红并点名
     const noConfig = check(noConfigFile);
@@ -178,14 +230,6 @@ try {
         '缺 lock 结论 ⇒ 红（点名）',
         noLock.code !== 0 && (noLock.out.includes('HEAD') || noLock.out.includes('字节有效')),
         `退出码 ${noLock.code}｜${tail(noLock)}`,
-    );
-
-    // ⑤ 报告自己写着「字节失效」⇒ 必须红（不许拿失效结论结单）
-    const stale = check(staleFile);
-    record(
-        '报告自己写着结论失效 ⇒ 红',
-        stale.code !== 0 && stale.out.includes('结论失效'),
-        `退出码 ${stale.code}｜${tail(stale)}`,
     );
 
     // ⑤b 样本类报告缺「标注先于运行」的证据 ⇒ 必须红并点名

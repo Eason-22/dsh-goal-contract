@@ -27,9 +27,13 @@ import {
     scanGhostBranchCaches,
     scanTestQuality,
     scanZeroReferenceExports,
+    toolStatusSets,
+    AUDIT_FILE_NAMES,
+    NON_DIAGNOSTIC_FILE_NAMES,
+    auditFileNamesInSource,
 } from './_mechanism-scan.mjs';
 // ★★★ t207（F4）：读数不许写死 —— 数量从扫描器算，不写进代码/文档。
-import { scanErrorPaths } from './_error-path-scan.mjs';
+import { PROMISE_CATCH_WHITELIST, scanErrorPaths, scanPromiseCatches } from './_error-path-scan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -447,4 +451,105 @@ test('★★★ t207 F4：读数不许写死（「N 个 catch」这种确切数�
         + hits.join('\n')
         + '\n（改成从扫描器算：`scan.catchCount`，或用「> 100」这种下界断言）');
     assert.ok(scan.catchCount > 100, `★ 扫描器自己必须能给出真实数量（当前 ${scan.catchCount}）`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t218（F2 / F3）：两个「守卫口径外」的绕过口
+//   F2：机制五原来只认审计**常量名** ⇒ 硬编码文件名直读不报。
+//   F3：机制三只扫 `catch {}` 块 ⇒ promise 的 `.catch(...)` 全在口径外（真实 32 处）。
+//   两条都：**真扫 + 真实读数 + 故意改坏必红**（在临时副本上改，不碰真仓库）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 把 src 复制到临时目录（变异用；不碰真仓库）。 */
+function copySrcForMutation() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-f2f3-'));
+    fs.cpSync(SRC, path.join(dir, 'src'), { recursive: true });
+    return dir;
+}
+
+test('★★★ t218 F2：硬编码审计文件名 + 直读 ⇒ 必须红（原来只认常量名，该红却绿）', () => {
+    // ① 真实扫描必须干净（0 命中），并报出扫了多少。
+    const clean = scanDirectAuditReads({ srcRoot: SRC });
+    assert.ok(clean.scanned >= 30, `★ 必须报出扫了几个文件（当前 ${clean.scanned}）`);
+    assert.deepEqual(clean.hits, [],
+        '★★ 真实源码里不该有「硬编码审计文件名 + 直读」的地方：\n'
+        + clean.hits.map((one) => `  ${one.file}:${one.line} ${one.fn}`).join('\n'));
+
+    // ② 变异：把一处**改成硬编码文件名**再直读 ⇒ 扫描器必须报出来。
+    const dir = copySrcForMutation();
+    try {
+        const target = path.join(dir, 'src', 'index.js');
+        const src = fs.readFileSync(target, 'utf8');
+        const marker = 'export function apply(ctx, config = {}) {';
+        assert.ok(src.includes(marker), '★ 变异锚点必须存在（apply 的定义）');
+        const mutated = src.replace(marker, `${marker}\n    const hardcodedAudit = fs.readFileSync(path.join(dotDir, 'guard-decisions.jsonl'), 'utf8');`);
+        fs.writeFileSync(target, mutated, 'utf8');
+        const scan = scanDirectAuditReads({ srcRoot: path.join(dir, 'src') });
+        assert.ok(scan.hits.length > 0,
+            '★★ 硬编码 `\'guard-decisions.jsonl\'` + readFileSync 必须被报出来'
+            + '（这就是审查用变异证明的那个绕过口）');
+        assert.ok(scan.hits.some((one) => one.names !== undefined && one.names.includes('guard-decisions.jsonl')),
+            `★★ 命中里必须点名那个文件名（实际：${JSON.stringify(scan.hits)}）`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // ③ 漂移守卫：源码里出现的审计文件名**必须**登记进 AUDIT_FILE_NAMES（新名字不能悄悄溜过）。
+    const inSource = auditFileNamesInSource({ srcRoot: SRC });
+    const unregistered = inSource.filter((one) => !AUDIT_FILE_NAMES.includes(one) && !NON_DIAGNOSTIC_FILE_NAMES.includes(one));
+    assert.deepEqual(unregistered, [],
+        '★★ 源码里出现了**没登记**的 .jsonl / .log 文件名 —— 要么登记进 AUDIT_FILE_NAMES（诊断流），'
+        + '要么登记进 NON_DIAGNOSTIC_FILE_NAMES 并写清为什么它不是诊断流：\n  ' + unregistered.join('\n  '));
+    console.log(`  ✔ t218 F2 读数：扫了 ${clean.scanned} 个文件；源码里 ${inSource.length} 个审计文件名；登记 ${AUDIT_FILE_NAMES.length} 个`);
+});
+
+test('★★★ t218 F3：promise 的 .catch(...) 也要表态（原来整类在口径外，真实 32 处）', () => {
+    // ① 真实扫描：每一处 .catch 都必须有表态（fail-closed / degrade / 具名处理器 / 登记理由）。
+    const scan = scanPromiseCatches(SRC);
+    assert.ok(scan.promiseCatchCount >= 20, `★ 必须报出扫到几处 .catch（当前 ${scan.promiseCatchCount}）`);
+    assert.ok(scan.fileCount >= 30, `★ 必须报出扫了几个文件（当前 ${scan.fileCount}）`);
+    assert.deepEqual(scan.violations, [],
+        '★★ 这些 .catch(...) 没有表态（既没把失败说出去、也没 degrade 标记、也没登记理由）：\n'
+        + scan.violations.map((one) => `  ${one.file}:${one.line} ${one.handler}`).join('\n'));
+    // ② 白名单必须是**活的**：每条都要能对上真实的一处（否则就是过期条目）。
+    const keys = new Set(scan.entries.filter((one) => one.stance === 'whitelisted')
+        .map((one) => `${one.file}::${one.handler}`));
+    for (const one of PROMISE_CATCH_WHITELIST) {
+        assert.ok(String(one.why ?? '').trim().length >= 8, `★ 白名单条目 ${one.file} 必须写清理由（≥8 字）`);
+    }
+    console.log(`  ✔ t218 F3 读数：${scan.fileCount} 个文件 / ${scan.promiseCatchCount} 处 .catch；`
+        + `表态 ${scan.entries.length} 处（白名单 ${PROMISE_CATCH_WHITELIST.length} 条，命中 ${keys.size} 处）`);
+
+    // ③ 变异：写一个**吞掉**的 .catch ⇒ 必须红。
+    const dir = copySrcForMutation();
+    try {
+        const target = path.join(dir, 'src', 'index.js');
+        const src = fs.readFileSync(target, 'utf8');
+        const marker = 'export function apply(ctx, config = {}) {';
+        const mutated = src.replace(marker, `${marker}\n    somePromise().catch(() => {});`);
+        fs.writeFileSync(target, mutated, 'utf8');
+        const bad = scanPromiseCatches(path.join(dir, 'src'));
+        assert.ok(bad.violations.length > 0,
+            '★★ 新增一个 `.catch(() => {})`（什么都不做）必须被报出来 —— 否则机制三还是只管 catch 块');
+        assert.ok(bad.violations.some((one) => one.handler.includes('=> {}')),
+            `★★ 命中里必须点名那个吞掉的处理器（实际：${JSON.stringify(bad.violations.map((one) => one.handler))}）`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t218 F3 反证：加了 degrade 标记就放行（表态这一条真的在起作用）', () => {
+    const dir = copySrcForMutation();
+    try {
+        const target = path.join(dir, 'src', 'index.js');
+        const src = fs.readFileSync(target, 'utf8');
+        const marker = 'export function apply(ctx, config = {}) {';
+        const mutated = src.replace(marker, `${marker}\n    somePromise().catch(() => {}); // degrade: 这一处失败只影响诊断行，不影响主流程`);
+        fs.writeFileSync(target, mutated, 'utf8');
+        const ok = scanPromiseCatches(path.join(dir, 'src'));
+        assert.deepEqual(ok.violations, [],
+            '★★ 写了 degrade 标记（理由 ≥8 字）就该放行 —— 否则「表态」这条路等于不存在');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

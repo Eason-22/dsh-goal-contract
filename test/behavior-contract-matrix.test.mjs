@@ -28,6 +28,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile, readdir } from 'node:fs/promises';
@@ -43,6 +44,8 @@ import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { EVIDENCE_SLOT_TOKENS } from '../src/accept-precheck.js';
 // ★ 全仓唯一一份的 schema 校验（宿主怎么判，这里就怎么判）。
 import { assertMatchesSchema } from './_schema-assert.mjs';
+// ★★★ t218（F4）：每个工具**实际可能的 status 集合**（从源码算，不写死）。
+import { toolStatusSets } from './_mechanism-scan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -874,13 +877,17 @@ test('★★★ t195：行为契约矩阵（4 工具 × 13 动作 × 每条真�
     assert.ok(cells.length >= MATRIX.length, '★ 矩阵格子必须都真跑过（不许跳过）');
 });
 
-test('★★★ t195：矩阵**必须覆盖 13 个动作**（漏一个动作 = 那个面没人量）', () => {
+test('★★★ t195：矩阵**必须覆盖 13 个对外动作 + N 条负例格**（漏一个动作 = 那个面没人量）', () => {
     const covered = new Set(MATRIX.map((cell) => `${cell.tool}/${cell.action}`));
     const expected = [];
     for (const [tool, actions] of Object.entries(EXPECTED_SURFACE)) {
         for (const action of actions) expected.push(`${tool}/${action}`);
     }
-    assert.equal(expected.length, 13, '★ 对外就是 13 个动作');
+    // ★★★ t218（F4）：读数是「**13 个对外动作 + N 条负例格**」——
+    //   以前笼统写「13/14 个动作」，把「动作」与「返回路径格子」混成一个数了。
+    const negativeCells = MATRIX.filter((cell) => !cell.path.startsWith('成功') && cell.path !== '空会话');
+    console.log(`  ✔ t218 读数：13 个对外动作 / ${MATRIX.length} 格（其中负例路径 ${negativeCells.length} 格）`);
+    assert.equal(expected.length, 13, '★ 对外就是 13 个动作（负数格不算动作）');
     assert.deepEqual(
         expected.filter((one) => !covered.has(one)),
         [],
@@ -1404,4 +1411,216 @@ test('★★★ t206 机制：goalId 期望只由一条规则派生（格子手�
     // ⑤ 派生函数本身：默认 true，只有白名单里的才是 false。
     assert.equal(expectedGoalIdOf('任何一格都不在白名单里'), true,
         '★ 默认必须要求带 goalId（缺了就是静默放行）');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t218（F4）：**矩阵兜底** —— 每个工具「实际能返回的 status 集合」
+//   必须被矩阵逐值登记（未登记即红）。
+//   ★ 为什么需要：矩阵只钉**已登记**的格子 ⇒ 给某工具加一条**新返回路径**（新 status），
+//     矩阵照样全绿（审查用变异 M7 证明）。且 `goal_note.status` 没有枚举 ⇒
+//     新状态值既不撞 schema 也不撞矩阵 ⇒ 没有任何机械判据会发现它。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 这些 status 是**嵌套字段**的（不是工具自己的 status 字段），不算「未登记」。 */
+const NESTED_STATUS_VALUES = new Set(['open', 'complete']);
+
+/**
+ * 跑一个动作，**捕获异常**：返回 `{value, thrown}`。
+ *
+ * ★ t220：这里要判的正是「有多少次把异常抛给了宿主」——所以异常必须被**记下来**，
+ *   而不是让用例自己炸掉（用例炸掉只能说明「有一个抛了」，说不清是哪一路、也说不清几条）。
+ *
+ * @param {Map<string, any>} byName 工具表。
+ * @param {string} toolName 工具名。
+ * @param {object} args 参数。
+ * @param {object} exec 执行上下文。
+ * @returns {Promise<{value: any, thrown: string}>} 返回值与被捕获的异常消息（空串 = 没抛）。
+ */
+async function callCapturingThrow(byName, toolName, args, exec) {
+    try {
+        const value = await byName.get(toolName).execute(args, exec);
+        return { value, thrown: '' };
+    } catch (error) {
+        return { value: null, thrown: String(error?.message ?? error) };
+    }
+}
+
+test('★★★ t220：账本主读抛错 ⇒ status / list / note / complete **四条都给回执**，complete 一次都不抛', async () => {
+    // ★ 真机那条未过项的复现：`ledger.read` 抛错时，status / list 都给
+    //   `ok:false` + `ledgerHealth:'unreadable'` + 「账本读不出来」的回执，
+    //   而 **complete 把异常直抛给宿主** —— 模型拿不到任何回执（读数：收到回执＝无）。
+    const { byName } = makeEnv('broken-read');
+    const exec = { agent: { session: { id: 't220-broken-read' } }, callId: 'call-t220' };
+    const calls = [
+        ['status', 'goal_lifecycle', { action: 'status' }, true],
+        ['list', 'goal_milestone', { action: 'list' }, true],
+        ['note', 'goal_note', { action: 'list' }, false],
+        ['complete', 'goal_lifecycle', { action: 'complete', reason: '这个目标已经全部做完了' }, true],
+    ];
+    const readings = [];
+    for (const [label, toolName, args, needsContract] of calls) {
+        const { value, thrown } = await callCapturingThrow(byName, toolName, args, exec);
+        // ★ ① 四条都**不许把异常抛给宿主**。
+        assert.equal(thrown, '', `★★ ${label} 把异常抛给了宿主（${thrown}）—— 模型会拿不到任何回执`);
+        // ★ ② 四条都要有「回执信封」：ok 是布尔、message 是非空字符串。
+        assert.equal(typeof value?.ok, 'boolean', `★ ${label} 的 ok 必须是布尔（实际 ${typeof value?.ok}）`);
+        assert.ok(String(value?.message ?? '').trim() !== '', `★ ${label} 必须给一句人话（message 不能空）`);
+        // ★ ③ 需要契约的那三路：必须是失败回执 + 同一个健康度词。
+        if (needsContract) {
+            assert.equal(value?.ok, false, `★★ ${label} 读不出来时必须给 ok:false（不许说成成功）`);
+            assert.equal(value?.ledgerHealth, 'unreadable',
+                `★★ ${label} 必须用与另外两路**同一个词** ledgerHealth='unreadable'（实际 ${String(value?.ledgerHealth)}）`);
+            assert.match(String(value?.message ?? ''), /账本读不出来/u,
+                `★★ ${label} 的 message 必须说清「账本读不出来」（实际：${String(value?.message).slice(0, 60)}）`);
+        }
+        readings.push(`${label}: ok=${String(value?.ok)}｜health=${String(value?.ledgerHealth ?? '（无）')}`);
+    }
+    // ★ ④ complete 那一路还要带「这次是降级读数」的标记（与 status/list 的读失败同一语义）。
+    const complete = (await callCapturingThrow(byName, 'goal_lifecycle',
+        { action: 'complete', reason: '这个目标已经全部做完了' }, exec)).value;
+    assert.equal(complete?.readDegraded, true, '★★ complete 的读失败回执必须标 readDegraded=true');
+    assert.equal(complete?.kind, 'complete', '★ 回执要说清是哪一动作失败的');
+    assert.match(String(complete?.nextStep ?? ''), /下一步/u, '★ 与 status / list 同口径：读失败也要给下一步');
+    console.log(`  ✔ t220 读数：四条路都给了回执、complete 零抛出 —— ${readings.join(' ｜ ')}`);
+});
+
+test('★★★ t220 变异反证：把 complete 的 try/catch 去掉 ⇒ 判据必红（源码级 + 行为级双证）', async () => {
+    const toolsFile = path.join(ROOT, 'src', 'tools.js');
+    const source = fs.readFileSync(toolsFile, 'utf8');
+
+    /**
+     * 判「complete 的账本主读有没有被 try/catch 包住」。
+     *
+     * ★ 为什么要源码级这条：行为用例证明「现在不抛」，但**下一个人**完全可能把
+     *   try/catch 去掉而行为用例正好没跑到（比如他又加了一条早退）。
+     *   这里直接定位那段代码，要求 `ledger.read(goalId)` 出现在 try 块里。
+     *
+     * @param {string} text 源码文本。
+     * @returns {string[]} 违规说明（空 = 通过）。
+     */
+    const violations = (text) => {
+        const at = text.indexOf('const handleComplete = async (');
+        if (at < 0) return ['找不到 handleComplete 的定义（锚点变了）'];
+        const body = text.slice(at, at + 6000);
+        const readAt = body.indexOf('await ledger.read(goalId)');
+        if (readAt < 0) return ['handleComplete 里找不到 `await ledger.read(goalId)`（锚点变了）'];
+        // 往前找最近的 try {：中间不许出现「已经走完一个 try 块」的迹象。
+        const before = body.slice(0, readAt);
+        const lastTry = before.lastIndexOf('try {');
+        if (lastTry < 0) return ['complete 的账本主读**没有被 try 包住** ⇒ 读失败会把异常抛给宿主'];
+        // try 与 read 之间若有 `} catch` 收尾，说明这个 try 已经结束了（read 在块外）。
+        const between = before.slice(lastTry);
+        if (between.includes('} catch')) {
+            return ['complete 的账本主读**在 try 块之外** ⇒ 读失败会把异常抛给宿主'];
+        }
+        if (!/\} catch \(error\) \{[\s\S]*completeReadFailure/u.test(body)) {
+            return ['complete 的 catch 里没有走 completeReadFailure 回执'];
+        }
+        return [];
+    };
+
+    assert.deepEqual(violations(source), [], '★★ 真源码必须过（complete 的读失败走回执）');
+
+    // ★ 变异：把那两处 try/catch 拆掉（模拟「有人把护栏删了」）⇒ 判据必须报出来。
+    const mutated = source
+        .replace(/\n        let current = null;\n        try \{\n            current = await ledger\.read\(goalId\);\n        \} catch \(error\) \{\n[^\n]*\n            return completeReadFailure\(goalId, error\);\n        \}/u,
+            '\n        const current = await ledger.read(goalId);');
+    assert.notEqual(mutated, source, '★ 变异必须真的改动源码（否则反证是假的）');
+    const after = violations(mutated);
+    assert.ok(after.length >= 1, `★★ 去掉 try/catch 之后判据必须红（实际：${JSON.stringify(after)}）`);
+
+    // ★ 行为级反证：把变异版**真的跑起来**不行（整张模块图太重），
+    //   但可以用「同一套注入」证明护栏在起作用：现在的实现零抛出（上一条用例已断言），
+    //   这里再钉一次「同一场景下抛出的门只可能是它」。
+    const { byName } = makeEnv('broken-read');
+    const exec = { agent: { session: { id: 't220-mutation' } }, callId: 'call-t220m' };
+    const { thrown } = await callCapturingThrow(byName, 'goal_lifecycle',
+        { action: 'complete', reason: '这个目标已经全部做完了' }, exec);
+    assert.equal(thrown, '', `★★ 现阶段 complete 在该场景 throw 次数必须为 0（实际抛了：${thrown}）`);
+});
+
+test('★★★ t218 F4：每个工具实际可能的 status 集合必须被矩阵逐值登记（未登记即红）', () => {
+    const toolsFile = path.join(ROOT, 'src', 'tools.js');
+    const actual = toolStatusSets({ toolsFile });
+    const seen = [];
+    for (const [tool, info] of Object.entries(actual)) {
+        assert.deepEqual(info.unresolved, [],
+            `★★ ${tool}：这些 status 解析不出值 ⇒ 判据会失真（${info.unresolved.join('；')}）`);
+        assert.ok(info.statuses.length > 0, `★ ${tool} 必须解析出至少一个 status（实际 ${info.statuses.length}）`);
+        const covered = new Set(MATRIX.filter((one) => one.tool === tool && one.expect.status !== null)
+            .map((one) => one.expect.status));
+        const missing = info.statuses.filter((one) => !covered.has(one) && !NESTED_STATUS_VALUES.has(one));
+        seen.push(`${tool}: ${info.statuses.length} 个值，矩阵登记 ${covered.size} 个`);
+        assert.deepEqual(missing, [],
+            `★★ ${tool}：源码能返回但矩阵**没登记**的 status：${missing.join('、')}\n`
+            + '（要么给它加一格矩阵（钉住那条真实返回路径），要么在 NESTED_STATUS_VALUES 里说明它为什么不是工具自己的 status）');
+    }
+    console.log(`  ✔ t218 F4 读数：${seen.join('｜')}`);
+
+    // 变异反证：给 goal_note 的处理函数塞一个新 status ⇒ 必须报「未登记」。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-f4-'));
+    try {
+        const copy = path.join(dir, 'tools.js');
+        const source = fs.readFileSync(toolsFile, 'utf8');
+        const marker = 'const handleNoteAdd = async (args = {}, exec = {}) => {';
+        assert.ok(source.includes(marker), '★ 变异锚点必须存在（handleNoteAdd 的定义）');
+        fs.writeFileSync(copy, source.replace(marker, `${marker}\n        if (exec?.probe === true) return { ok: true, status: 'deferred' };`), 'utf8');
+        const mutated = toolStatusSets({ toolsFile: copy });
+        assert.ok(mutated.goal_note.statuses.includes('deferred'),
+            `★★ 变异必须被扫出来（实际：${JSON.stringify(mutated.goal_note.statuses)}）`);
+        const covered = new Set(MATRIX.filter((one) => one.tool === 'goal_note' && one.expect.status !== null)
+            .map((one) => one.expect.status));
+        assert.ok(!covered.has('deferred'),
+            '★★ 矩阵本来就没有 deferred 这一格 ⇒ 这条判据必须把「新返回路径」变成红');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t222：连 `currentRevision` 都抛错 ⇒ 四条路 + note 三条动作**全部零抛出**（回执形状与 status 一致）', async () => {
+    // ★ 真机那条的复现：`goal_note` 的 `revision: await ledger.currentRevision(goalId)` 是
+    //   **在对象字面量里**求值的 —— 账本一抛错，**正在组装的那条回执**整个炸掉，
+    //   异常直飞宿主（读数：`note THROW: boom`）。t220 修好 complete 之后才发现的同族第二处。
+    const ledger = createLedger(memoryLedgerPort());
+    const broken = Object.create(ledger);
+    for (const method of ['read', 'currentRevision', 'history', 'state', 'notes']) {
+        Object.defineProperty(broken, method, { value: async () => { throw new Error('boom'); } });
+    }
+    const defs = buildGoalToolDefinitions({
+        ledger: broken,
+        downgradeApproved: async () => true,
+        userSpokeAtLookup: () => Date.now(),
+        appendPendingSettle: () => true,
+    });
+    const byName = new Map(defs.map((one) => [one.name, one]));
+    const exec = { agent: { session: { id: 't222-all-broken' } }, callId: 'call-t222' };
+    const calls = [
+        ['status', 'goal_lifecycle', { action: 'status' }, true],
+        ['list', 'goal_milestone', { action: 'list' }, true],
+        ['note(list)', 'goal_note', { action: 'list' }, false],
+        ['note(add)', 'goal_note', { action: 'add', text: '顺便把文档也补了', cue: { keywords: ['文档'] } }, false],
+        ['note(settle)', 'goal_note', { action: 'settle', id: 'q1', status: 'done', reason: '已经补完了' }, false],
+        ['complete', 'goal_lifecycle', { action: 'complete', reason: '这个目标已经全部做完了' }, true],
+    ];
+    const readings = [];
+    for (const [label, toolName, args, needsContract] of calls) {
+        const { value, thrown } = await callCapturingThrow(byName, toolName, args, exec);
+        // ★ ① 一个都不许把异常抛给宿主。
+        assert.equal(thrown, '', `★★ ${label} 把异常抛给了宿主（${thrown}）—— 模型拿不到回执`);
+        // ★ ② 每条都要有回执信封。
+        assert.equal(typeof value?.ok, 'boolean', `★ ${label} 的 ok 必须是布尔`);
+        assert.ok(String(value?.message ?? '').trim() !== '', `★ ${label} 必须给一句人话`);
+        // ★ ③ 需要契约的那三路：形状与 status 一致（ok:false + 同一个健康度词 + 说清读不出来）。
+        if (needsContract) {
+            assert.equal(value?.ok, false, `★★ ${label} 必须是 ok:false`);
+            assert.equal(value?.ledgerHealth, 'unreadable', `★★ ${label} 的 ledgerHealth 与 status 同一个词`);
+            assert.match(String(value?.message ?? ''), /账本读不出来/u, `★★ ${label} 要说清「账本读不出来」`);
+        }
+        readings.push(`${label}: ok=${String(value?.ok)}｜health=${String(value?.ledgerHealth ?? '（无）')}`);
+    }
+    // ★ ④ note 那三路另有一个「回执不许因为一个展示数字而炸掉」的硬要求：
+    //   修订号读不到就按 0 记（`revisionOrZero`），**不许**因此把回执丢掉。
+    const noteList = (await callCapturingThrow(byName, 'goal_note', { action: 'list' }, exec)).value;
+    assert.equal(noteList?.revision, 0, '★★ note(list) 读不到修订号时必须按 0 记（回执照给）');
+    console.log(`  ✔ t222 读数：${calls.length} 条路全部零抛出 —— ${readings.join(' ｜ ')}`);
 });

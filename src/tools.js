@@ -4374,6 +4374,12 @@ const GOAL_COMPLETE_OUTPUT = {
                     additionalProperties: false,
                 },
             },
+            // ★★★ t220：**读账本失败**时的回执字段（与 status / list / debts 同口径）——
+            //   以前这一路在账本主读抛错时**异常直抛给宿主**，模型拿不到任何回执；
+            //   现在给回执，字段就在这里声明（不许只存在于实现里）。
+            ledgerHealth: { type: 'string', enum: ['ok', 'missing', 'unreadable'], description: '★ 账本主读健康度（ok / missing / unreadable）。' },
+            readDegraded: { type: 'boolean', description: '★ 部分读不到（这一次整条读失败 ⇒ true）：true 时这次回执里的数字不作结论。' },
+            nextStep: { type: 'string', description: '★ 下一步做什么（读失败时指路：先修账本，别猜进度）。' },
         },
         required: ['ok', 'status', 'message'],
         additionalProperties: true,
@@ -6108,6 +6114,30 @@ downgradeApproved = null,
     const notes = createNoteService({ ledger, debts, logger, now });
 
     // ── note（未完结事项）三个动作 ──────────────────────────────────────────
+    /**
+     * ★★★ t222（同族第二处）：**读修订号绝不抛**（读失败 ⇒ 0）。
+     *
+     * ★ 为什么要有它：`revision: await ledger.currentRevision(goalId)` 是**在对象字面量里**
+     *   求值的 —— 账本一抛错，**正在组装的那条回执**就整个炸掉，异常直飞宿主，
+     *   模型连「账本读不出来」这句话都看不到（越是想报错的时候越是报不出来）。
+     *   note 这一族（add / list / settle）四处都是这个形状。
+     *
+     * ★ 为什么不是「包一层 try 就完事」：修订号只是**展示用的数字**，
+     *   它读不到不该连累整条回执 —— 用 0 顶上，并在日志里留痕（不静默）。
+     *
+     * @param {string} goalId 目标 id。
+     * @returns {Promise<number>} 修订号；读失败 ⇒ 0。
+     */
+    const revisionOrZero = async (goalId) => {
+        try {
+            return await ledger.currentRevision(goalId);
+        } catch (error) {
+            // degrade: 读不到修订号 ⇒ 用 0（展示数字，不该让整条回执炸掉）
+            logger?.warn?.(`[dsh-goal-contract] 读修订号失败（这次按 0 记）：${error?.message ?? error}`);
+            return 0;
+        }
+    };
+
     const handleNoteAdd = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
         // ★ 拿不到会话 id ⇒ **明确失败**（goalIdOf 会兜底成 default 会话 ——
@@ -6134,7 +6164,7 @@ downgradeApproved = null,
             ok: true,
             status: result.duplicate === true ? 'duplicate' : 'note_added',
             goalId,
-            revision: await ledger.currentRevision(goalId),
+            revision: await revisionOrZero(goalId),
             noteId: result.noteId,
             noteStatus: 'open',
             noteText: String(result.note?.text ?? ''),
@@ -6207,7 +6237,7 @@ downgradeApproved = null,
                 ok: false,
                 status: 'error',
                 goalId,
-                revision: await ledger.currentRevision(goalId),
+                revision: await revisionOrZero(goalId),
                 count: 0,
                 total: 0,
                 sessionScope: String(debtView?.sessionScope ?? goalId),
@@ -6225,7 +6255,7 @@ downgradeApproved = null,
             ok: true,
             status: 'ok',
             goalId,
-            revision: await ledger.currentRevision(goalId),
+            revision: await revisionOrZero(goalId),
             // —— 欠账投影（0.4.0 的口径，原样带出）——
             // ★ count = **列出来的**条数（裁过 limit 的）；total = 范围内的总数（不裁）。
             count: Array.isArray(debtView?.debts) ? Math.min(debtView.debts.length, limit) : 0,
@@ -6275,7 +6305,7 @@ downgradeApproved = null,
             ok: true,
             status: 'ok',
             goalId,
-            revision: await ledger.currentRevision(goalId),
+            revision: await revisionOrZero(goalId),
             noteId: String(args?.id ?? ''),
             noteStatus: String(result?.status ?? 'done'),
             noteText: String(result?.note?.text ?? ''),
@@ -10086,6 +10116,35 @@ downgradeApproved = null,
     //   —— 以前五个工具**没有一个能结束目标**：联动一旦打开，DSH 原生目标
     //   永远没人去结 → 它一轮轮自动续跑（无限循环）。
     //   现在：标完成 = 写账本（完成时刻 + 原因）+ 把原生目标一并结掉。
+    /**
+     * ★★★ t220（F 修）：**收尾这一路的「账本读不出来」回执**（与 status / list 同一口径）。
+     *
+     * ★ 为什么要单独一个函数：以前 `complete` 里的 `await ledger.read(goalId)` **没有 try/catch**
+     *   —— 账本主读抛错时异常**直抛给宿主**，模型**拿不到回执**（真机读数：「收到回执＝无 /
+     *   抛出异常＝host store down」）。同字节上 status / list 都给
+     *   `ok:false` + `ledgerHealth:'unreadable'` + 「账本读不出来」的回执，只有 complete 例外。
+     *   ★ 这是「错误路径必须表态」那道机制**扫不到的入口** —— 它扫的是 `catch {}`，
+     *     而这里**根本没有 catch**（异常直接飞出去）。所以必须在源头补上。
+     *
+     * @param {string} goalId 目标 id。
+     * @param {any} error 读账本时抛出的错。
+     * @returns {object} 失败回执（`ok:false` + 同一套健康度字段）。
+     */
+    const completeReadFailure = (goalId, error) => ({
+        ok: false,
+        status: 'error',
+        goalId,
+        kind: 'complete',
+        revision: 0,
+        // ★ 与 `handleStatus` / `handleMilestoneList` / `handleDebtsQuery` **同一个词**。
+        ledgerHealth: 'unreadable',
+        // ★ 部分数据读不到（这一次整条读失败 ⇒ 一定是 degraded）。
+        readDegraded: true,
+        message: `账本读不出来（${String(error?.message ?? error)}）—— 这次**没有收尾**，`
+            + '也不代表目标已经完成、更不代表还剩多少没做。先修账本再重试 complete。本次没有写入账本。',
+        nextStep: '下一步：账本读不出来，先修账本（这时 goal_lifecycle（action:"status"）也读不出来，别猜进度）',
+    });
+
     const handleComplete = async (args = {}, exec = {}, action = 'complete') => {
         const goalId = goalIdOf(exec);
         const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
@@ -10097,12 +10156,24 @@ downgradeApproved = null,
                 + '：没有理由的完成不算数，本次没有写入账本。',
             );
         }
-        const current = await ledger.read(goalId);
+        let current = null;
+        try {
+            current = await ledger.read(goalId);
+        } catch (error) {
+            // degrade: 读失败 ⇒ 走「账本读不出来」回执（与 status / list 同口径），不把异常抛给宿主
+            return completeReadFailure(goalId, error);
+        }
         if (!current) {
             return failure(goalId, '这个会话还没有目标契约：还没有目标，无法完成（先用 goal_lifecycle（action:"declare"）声明，再完成目标）');
         }
         // ★ 重复完成：不许再写一条，也不许再调一次原生目标的 complete。
-        const before = await ledger.state(goalId);
+        let before = null;
+        try {
+            before = await ledger.state(goalId);
+        } catch (error) {
+            // degrade: 状态读失败 ⇒ 同上（读不到就别猜「已经完成过」）
+            return completeReadFailure(goalId, error);
+        }
         if (before.state === 'complete') {
             return failure(
                 goalId,

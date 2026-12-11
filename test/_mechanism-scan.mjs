@@ -298,6 +298,63 @@ export function scanGhostBranchCaches({ srcRoot }) {
     return { scanned: srcFiles.length, caches: caches.length, hits };
 }
 
+/**
+ * ★★★ t218（F2）：**审计 / 诊断文件的真实文件名集合** —— 判定**不再只认常量名**。
+ *
+ * ★ 为什么必须按文件名判：机制五原来只认「函数体里出现审计**常量名**」
+ *   （{@link AUDIT_MARKER}）。审查用变异证明：把 `AUDIT_AUDIT_FILE_NAME` 换成**硬编码**
+ *   `'guard-decisions.jsonl'` 再直接 `readFileSync` ⇒ 常量名没了 ⇒ **该红却绿**。
+ *   ⇒ 现在两条路都算「碰到了审计文件」：① 出现常量名；② 出现**真实文件名**字面量。
+ *
+ * ★ 这份清单是**从源码里数出来的**（`grep -oE "'[a-z-]+\.(jsonl|log)'" src/*.js`），
+ *   并且有漂移守卫：源码里新出现的 .jsonl / .log 文件名字面量**必须**登记进来
+ *   （见 test/mechanism-guards.test.mjs 的「文件名清单不许落后于源码」用例）。
+ */
+export const AUDIT_FILE_NAMES = [
+    'audit.jsonl',
+    'guard-decisions.jsonl',
+    'route-gate.jsonl',
+    'injections.jsonl',
+    'idle-audit.jsonl',
+    'idle-window-diag.jsonl',
+    'ackgate-samples.jsonl',
+    'apply-error.log',
+    'proj-probe.log',
+    'goal-capture-debug.log',
+    'goal-promise-capture.log',
+];
+
+/**
+ * ★ 这些 `.jsonl` / `.log` **不是诊断流**，故意不进 {@link AUDIT_FILE_NAMES}：
+ *   · `ledger.jsonl` —— **账本的数据库文件**（有自己的一套读法：加锁 / 分片 / 投影），
+ *     走 `src/ledger.js` 的统一读写；把它当「异步追加的诊断流」判是错的（读到的就是全文）。
+ */
+export const NON_DIAGNOSTIC_FILE_NAMES = ['ledger.jsonl'];
+
+/** 源码里出现的 `.jsonl` / `.log` 文件名字面量（漂移守卫用这个和 {@link AUDIT_FILE_NAMES} 比）。 */
+export function auditFileNamesInSource({ srcRoot }) {
+    const docs = readFiles(listSourceFiles(srcRoot, ['.js']));
+    const found = new Set();
+    for (const doc of docs) {
+        for (const m of doc.source.matchAll(/['"`]([\w-]+\.(?:jsonl|log))['"`]/gu)) found.add(m[1]);
+    }
+    return [...found].sort();
+}
+
+/**
+ * 只抹掉**注释**、保留字符串 —— 用来判「名字是不是真的写在代码里」。
+ *
+ * ★ 为什么不能直接用 {@link stripCommentsAndStrings}：那个把字符串也抹了，
+ *   而我们要看的正是 `'guard-decisions.jsonl'` 这个**字符串字面量**。
+ * ★ 为什么必须抹注释：`apply()` 的注释里就提到 `apply-error.log`（说明文字），
+ *   不抹的话整个 apply 会被判成「碰到了审计文件」⇒ 只要它里面有一次 readFileSync 就误红。
+ */
+function stripCommentsOnly(source) {
+    return source
+        .replace(/\/\*[\s\S]*?\*\//gu, ' ')
+        .replace(/(^|[^:])\/\/[^\n]*/gu, '$1');
+}
+
 /** 审计 / 诊断类文件的**名字标记**（常量名 / 路径函数名）。 */
 const AUDIT_MARKER = /(LOG_NAME|AUDIT_FILE_NAME|AUDIT_LOG_NAME|JSONL_NAME|_DIAG_|LogPath|AuditPath|auditFilePath|DiagPath)/;
 
@@ -347,6 +404,26 @@ export function scanDirectAuditReads({ srcRoot }) {
             if (body.includes('readDiagnosticFileSync') || body.includes('pendingDiagnosticLinesOf')) continue;
             hits.push({ file: doc.rel, line: region.start + 1, fn: region.name, reads: direct.length });
         }
+    }
+    // ★★★ t218（F2）：**硬编码文件名的直读**也要抓 —— 但按**行窗口**判，不按函数区域判。
+    //   ★ 为什么不按函数区域：`apply()` 是一个上万行的装配函数，它**写**审计（appendDiagnosticLine）
+    //     也读别的文件；按区域判会把「写 + 别处的读」拼成一次误红（实测过）。
+    //   ★ 行窗口 ±2 行：硬编码 `readFileSync('guard-decisions.jsonl')` 无论怎么写都在这几行之内。
+    const DIRECT_READ = /\bfs\.(?:readFileSync|readFile|openSync|createReadStream)\s*\(|\b(?:readFileSync|readFile|openSync|createReadStream)\s*\(/;
+    for (const doc of docs) {
+        const codeLines = stripCommentsOnly(doc.source).split('\n');
+        codeLines.forEach((line, i) => {
+            const names = [...line.matchAll(/['"`]([\w-]+\.(?:jsonl|log))['"`]/gu)]
+                .map((m) => m[1])
+                .filter((one) => AUDIT_FILE_NAMES.includes(one));
+            if (names.length === 0) return;
+            const window = codeLines.slice(Math.max(0, i - 2), i + 3).join('\n');
+            if (!DIRECT_READ.test(window)) return;
+            // ★ 走了统一入口的不算。
+            if (window.includes('readDiagnosticFileSync') || window.includes('pendingDiagnosticLinesOf')) return;
+            // ★ 同一行/窗口里只是**追加**（appendDiagnosticLine / appendBoundedLine）的不算读。
+            hits.push({ file: doc.rel, line: i + 1, fn: '(硬编码文件名直读)', names, reads: 1 });
+        });
     }
     return { scanned: srcFiles.length, hits };
 }
@@ -404,4 +481,107 @@ export function scanTestQuality({ testRoot }) {
         }
     }
     return { scanned: testFiles.length, hits };
+}
+
+/**
+ * ★★★ t218（F4）：**每个工具「真的会返回」的 status 集合** —— 矩阵兜底判据。
+ *
+ * ★ 为什么要有：矩阵只钉**已登记**的格子 ⇒ 给某个工具加一条**新返回路径**（新 status），
+ *   矩阵照样全绿（审查用变异 M7 证明了）。且 `goal_note.status` 没有枚举 ⇒
+ *   新状态值既不撞 schema 也不撞矩阵 ⇒ **没有任何机械判据会发现它**。
+ *   ⇒ 这条判据把「源码里能返回的 status 集合」与「矩阵里钉住的 status 集合」对齐，
+ *     前者出现任何未登记的值 ⇒ 红。
+ *
+ * ★ 怎么取「源码里能返回的」：
+ *   ① 从 tools.js 里找每个工具的**分派块**（`name: '<工具>'` 到下一个工具定义），
+ *      块里的 `return handleXxx(...)` / `return executeAsk(...)` 就是它的处理函数；
+ *   ② 处理函数体里所有 `status: <字面量 | 常量>` 都要解析成**字符串值**
+ *      （常量表来自同文件的 `const NAME = 'value'`）；
+ *   ③ 用了共享的 `failure(...)` ⇒ 加上 `'error'`（那是分发层拒绝的唯一口径）。
+ *
+ * @param {{toolsFile: string}} options 参数。
+ * @returns {Record<string, {handlers: string[], statuses: string[], unresolved: string[]}>}
+ */
+export function toolStatusSets({ toolsFile }) {
+    const src = fs.readFileSync(toolsFile, 'utf8');
+    // ① 常量表：`const NAME = 'value'`（要求全大写常量名 —— status 常量都长这样）。
+    const constMap = new Map();
+    for (const m of src.matchAll(/(?:export\s+)?const\s+([A-Z][A-Z0-9_]+)\s*=\s*'([^']*)'/gu)) constMap.set(m[1], m[2]);
+    /** 取一个「函数 / 箭头常量」的块体（花括号配对，跳过字符串与注释）。 */
+        // ★ 用**等长掩码**做花括号配对：字符串 / 注释里的花括号不参与配对，
+        //   但偏移量与原文一致 ⇒ 用掩码找到边界、再去**原文**里切块（status 的字面量在字符串里，不能被抹掉）。
+        let masked = '';
+        {
+            let i = 0;
+            let quote = '';
+            while (i < src.length) {
+                const ch = src[i];
+                if (quote !== '') {
+                    if (ch === '\\') { masked += '  '; i += 2; continue; }
+                    if (ch === quote) { quote = ''; masked += ' '; i += 1; continue; }
+                    masked += ' ';
+                    i += 1;
+                    continue;
+                }
+                if (ch === '/' && src[i + 1] === '/') {
+                    while (i < src.length && src[i] !== '\n') { masked += ' '; i += 1; }
+                    continue;
+                }
+                if (ch === '/' && src[i + 1] === '*') {
+                    const close = src.indexOf('*/', i);
+                    const end = close < 0 ? src.length : close + 2;
+                    masked += ' '.repeat(end - i);
+                    i = end;
+                    continue;
+                }
+                if (ch === '"' || ch === "'" || ch === '`') { quote = ch; masked += ' '; i += 1; continue; }
+                masked += ch;
+                i += 1;
+            }
+        }
+        const bodyOf = (name) => {
+            const re = new RegExp(String.raw`(?:function\s+${name}\s*\(|const\s+${name}\s*=\s*(?:async\s*)?\()`, 'u');
+            const at = src.search(re);
+            if (at < 0) return '';
+            // ★ 从 **=> 之后**找块体起点：参数里的默认值可能有空对象（`args = {}`），
+            //   直接 indexOf('{', at) 会切到那个空对象上（实测：异步处理函数全被判「取不到」）。
+            const arrow = masked.indexOf('=>', at);
+            const open = masked.indexOf('{', arrow >= 0 && arrow < at + 400 ? arrow : at);
+            if (open < 0) return '';
+            let depth = 0;
+            for (let i = open; i < masked.length; i += 1) {
+                if (masked[i] === '{') depth += 1;
+                else if (masked[i] === '}') {
+                    depth -= 1;
+                    if (depth === 0) return src.slice(open + 1, i);
+                }
+            }
+            return '';
+        };
+    const tools = ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask'];
+    const out = {};
+    for (const tool of tools) {
+        const at = src.indexOf(`name: '${tool}'`);
+        if (at < 0) { out[tool] = { handlers: [], statuses: [], unresolved: [`工具 ${tool} 在源码里找不到`] }; continue; }
+        const next = src.indexOf("\n            name: 'goal_", at + 10);
+        const block = src.slice(at, next > 0 ? next : at + 9000);
+        const handlers = [...new Set(
+            [...block.matchAll(/return\s+(handle[A-Za-z]+|executeAsk)\(/gu)].map((m) => m[1]),
+        )];
+        const statuses = new Set();
+        const unresolved = [];
+        for (const handler of handlers) {
+            const body = bodyOf(handler);
+            if (body === '') { unresolved.push(`处理函数 ${handler} 的块体取不到`); continue; }
+            for (const m of body.matchAll(/status:\s*(?:'([a-z_]+)'|([A-Z][A-Z0-9_]+))/gu)) {
+                if (m[1] !== undefined) { statuses.add(m[1]); continue; }
+                const resolved = constMap.get(m[2]);
+                if (resolved === undefined) unresolved.push(`status 常量 ${m[2]} 解析不出值`);
+                else statuses.add(resolved);
+            }
+        }
+        if (/return failure\(/u.test(block)) statuses.add('error');
+        out[tool] = { handlers, statuses: [...statuses].sort(), unresolved };
+    }
+    return out;
 }

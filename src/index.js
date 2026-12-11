@@ -8255,14 +8255,23 @@ export function apply(ctx, config = {}) {
             const routeMode = resolveRouteMode(cardConfig);
             // 「本轮刚 accept 的条目」这条线索的数据来源：账本里**最后一条** accept 记录。
             //   ★ 只读最后一条 —— 一轮里勾了三条时，最近那条才是「这句话在说它」。
-            //   ★★ 落点必须与账本真实形状对齐：accept 载荷在 `entry.accept`（不是 entry.info），
-            //     正文在 `.text`（v5 新记录还可能带 `.acceptanceText`）——
+            //   ★★ 落点必须与账本真实形状对齐：accept 载荷在 `entry.accept`（不是 entry.info）。
             //     读错字段这条线索在真机上**永远不会亮**（测试里手传参数才亮 = 死路）。
+            //   ★★★ t223（t203 独立读数查出的接线 bug）：**读取顺序必须「标题优先」**。
+            //     0.5.0 的目标形状是「里程碑为父、验收条目为子」，accept 载荷里：
+            //       · `accept.text`           = **父条目（里程碑）的标题** = 候选条目的标题
+            //       · `accept.acceptanceText` = **子条目（验收条目）的 claim**
+            //     线索② 要拿 recentAccept 跟**候选条目标题**做「逐字相等」比较 ⇒
+            //     必须先用 `text`。以前 `acceptanceText` 排最前 ⇒ 拿到的是子条目 claim
+            //     ⇒ 与候选标题**永不相等** ⇒ 线索② 在 0.5.0 形状下是**死路**
+            //     （实测：25 句样本里 4 句漏挂全部出自这里，A2 78.9%；改完 19/19）。
+            //   ★ 兜底顺序：`text`（标题）→ `milestoneText`（也是标题语义）→ `acceptanceText`
+            //     （子条目 claim，只在老形状 / 缺标题时兜底用）。
             const lastAccept = [...history].reverse().find((entry) => entry?.kind === 'accept') ?? null;
             const recentAccept = String(
-                lastAccept?.accept?.acceptanceText
-                ?? lastAccept?.accept?.text
+                lastAccept?.accept?.text
                 ?? lastAccept?.accept?.milestoneText
+                ?? lastAccept?.accept?.acceptanceText
                 ?? '',
             ).trim();
             const generated = routeMode === 'rule'

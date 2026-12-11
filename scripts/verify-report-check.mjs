@@ -13,9 +13,15 @@
  *      —— 用的是 `env-parity-check.mjs` 的**同一份实现**（`resolveEnvModels` / `modelLine`），
  *      不在这里另写一套回落顺序（抄一份就会与实例真用的漂开，机制白做）。
  *   ② **验证窗口结论**：必须有 lock/check 的结论行，含 **HEAD** 与「**字节有效** / 字节失效」。
- *      ★ 自己写「失效」的报告 ⇒ **直接判不合格**（它自己承认结论不可当依据）。
+ *      ★ t222：**区分「声称通过」与「如实记录失败」** ——
+ *        · 报告**声称整轮通过**（最终结论 / verdict 说通过）⇒ 必须「模型配置行匹配 +
+ *          窗口结论为字节有效」；写了失效还声称通过 ⇒ **自相矛盾，判不合格**。
+ *        · 报告**如实写明未通过 / 结论失效**且**没有**声称通过 ⇒ **放行**，输出注明
+ *          「记录性报告，不作为通过依据」（诚实记录失败不该让 CI 变红，否则下一个人
+ *          会学着「别写失效」——那是最坏的激励）。
  *   ③ **样本先冻结**：样本类报告（提到「样本 / 标注 / 准确率」）必须有
  *      「标注先于运行」的证据 —— 样本文件的 **sha256**（64 位十六进制）或时间戳。
+ *      （记录性报告不要求 —— 它本来就不当通过依据。）
  *
  * 用法：
  *     node scripts/verify-report-check.mjs <报告.md> [--state-dir <dir>] [--baseline <file>] [--profile <id>] [--json]
@@ -40,8 +46,8 @@ export const REPORT_CONFIG_MARKER = '本次模型配置';
 
 /** 「结论有效」的各种写法（人写报告时这几种都认，但**都必须带 HEAD**）。 */
 const LOCK_VALID_PATTERN = /字节有效|验证结论[^\n]{0,12}有效/u;
-/** 「结论失效」的写法 —— 报告自己写着失效 ⇒ 直接不合格。 */
-const LOCK_STALE_PATTERN = /字节失效|验证结论[^\n]{0,12}失效/u;
+/** 「结论失效」的写法 —— 它本身**不**判不合格：要结合「有没有声称通过」看（t222）。 */
+const LOCK_STALE_PATTERN = /字节失效|验证结论[^\n]{0,12}失效|结论[^\n]{0,12}不成立/u;
 /** HEAD：`HEAD abc1234` / `HEAD `abc…`` / 直接一段 40 位 sha。 */
 const HEAD_PATTERN = /\bHEAD\s*`?\s*([0-9a-f]{7,40})/iu;
 const BARE_SHA_PATTERN = /\b([0-9a-f]{40})\b/u;
@@ -111,6 +117,63 @@ export function detectSampleReport(text) {
 }
 
 /**
+ * 宣称「整轮 / 整体通过」的措辞（t222）。
+ *
+ * ★ 判的是**结论性**的声称，不是分项读数：
+ *   t216 那份报告里每个小节都有「- 结论：**通过**」，但它最后明说「这一轮不能作为整窗
+ *   通过依据」⇒ 它是**记录性报告**，不是「声称通过」。所以：
+ *   · 最后一处「结论 / verdict」之后的内容当作**最终结论**，在那里判通过；
+ *   · 另外认几个「全局性」的强声明（「最终结论：通过」「verdict: pass」…）—— 这类不允许藏。
+ * ★ 也不能被字面「通过」骗过：「结论：**不通过**」「结论：**部分通过**」「结论：通过依据
+ *   要等重跑」都不算声称通过（通过后面必须跟句读/结尾，前缀里也不许有否定词）。
+ */
+const PASS_WORD = '(?:通过|pass(?:ed)?|verified)';
+const PASS_PREFIX = '(?:本轮|整轮|整窗|整体|全部|验证|复验|验收)';
+/** 最终结论那一行（及之后）里的通过声明。 */
+const PASS_VERDICT_PATTERN = new RegExp(
+    `(?:结论|verdict)\\s*(?:（[^）]*）)?\\s*[:：=]\\s*(?:\\*\\*)?\\s*(?:${PASS_PREFIX}\\s*)*\\s*(?:\\*\\*)?\\s*${PASS_WORD}(?:\\*\\*)?(?=[\\s。，；、）)|！?]|$)`,
+    'iu',
+);
+/** 全局强声明：带「最终 / 整体 / 整窗 / 本轮 / 总」限定词的通过声明，出现在哪一行都算。 */
+const GLOBAL_PASS_CLAIM_PATTERN = new RegExp(
+    `(?:最终|整体|整窗|本轮|总)\\s*(?:验证|复验|验收)?\\s*结论\\s*(?:（[^）]*）)?\\s*[:：]\\s*(?:\\*\\*)?\\s*(?:${PASS_PREFIX}\\s*)*\\s*(?:\\*\\*)?\\s*${PASS_WORD}`,
+    'iu',
+);
+/**
+ * 全局**整轮通过**的说法（没有「结论」二字也算）：全部通过 / 本轮验证通过 / 复验通过 …
+ *
+ * ★ 为什么还要这一条：有人会写成「本轮验证通过」而不带「结论：」；这种必须按声称通过判，
+ *   否则「通过 + 失效」就能靠换个说法逃过闸（t222 的「不许被用来逃闸」）。
+ * ★ 「通过依据」「不能通过」这类不算：`通过` 后面必须是句读 / 结尾（前缀也不含否定词）。
+ */
+const GLOBAL_PASS_PHRASE_PATTERN = new RegExp(
+    `(?:(?:本轮|整轮|整窗|整体|总体|全部)\\s*(?:验证|复验|验收)?|验证|复验)\\s*${PASS_WORD}(?:\\*\\*)?(?=[\\s。，；、）)|！?]|$)`,
+    'iu',
+);
+
+/**
+ * 判定这份报告有没有**声称整轮通过**（t222）。
+ *
+ * @param {string} text 报告全文。
+ * @returns {{claimsPass: boolean, lineNos: number[]}} 是否声称通过 + 命中的行号（1 基）。
+ */
+export function detectPassClaim(text) {
+    const lines = String(text ?? '').split(/\r?\n/u);
+    const lineNos = [];
+    const lastConclusionAt = lines.reduce(
+        (last, line, index) => (/(?:结论|verdict)/iu.test(line) ? index : last),
+        -1,
+    );
+    const scope = lastConclusionAt >= 0 ? lines.slice(lastConclusionAt).join('\n') : lines.join('\n');
+    if (PASS_VERDICT_PATTERN.test(scope)) lineNos.push(lastConclusionAt >= 0 ? lastConclusionAt + 1 : 0);
+    lines.forEach((line, index) => {
+        if (GLOBAL_PASS_CLAIM_PATTERN.test(line) || GLOBAL_PASS_PHRASE_PATTERN.test(line)) lineNos.push(index + 1);
+    });
+    const unique = [...new Set(lineNos)].sort((a, b) => a - b);
+    return { claimsPass: unique.length > 0, lineNos: unique };
+}
+
+/**
  * 校验一份报告（**纯函数**：不进文件系统、不调模型，好写用例）。
  *
  * @param {{text: string, actual: {extraction: object, review: object}, file?: string}} input
@@ -120,57 +183,89 @@ export function checkReportText({ text, actual, file = '' }) {
     const source = String(text ?? '');
     const problems = [];
     const lines = [];
-    // ① 本次模型配置行（且与实际一致）
+    const claim = detectPassClaim(source);
+    const hasStale = LOCK_STALE_PATTERN.test(source);
+    // ★ t222 的三种形态：声称通过 / 如实记录失败（结论失效、且没声称通过）/ 中性（没声称也没写失效）。
+    const mode = claim.claimsPass ? 'pass' : (hasStale ? 'record' : 'neutral');
+    // ① 本次模型配置行
     const parsed = parseConfigLine(source);
-    if (!parsed.found) {
-        problems.push(`缺「${REPORT_CONFIG_MARKER}：抽取 …｜评审 …」这一行（环境没记 ⇒ 结论无从判断能不能信）`);
-    } else {
-        const wantExtraction = modelLine(actual.extraction);
-        const wantReview = modelLine(actual.review);
-        if (parsed.extraction !== wantExtraction) {
-            problems.push(`模型配置不符（**抽取**）：报告写「${parsed.extraction}」，实例实际是「${wantExtraction}」`);
+    if (mode !== 'record') {
+        if (!parsed.found) {
+            problems.push(`缺「${REPORT_CONFIG_MARKER}：抽取 …｜评审 …」这一行（环境没记 ⇒ 结论无从判断能不能信）`);
+        } else {
+            const wantExtraction = modelLine(actual.extraction);
+            const wantReview = modelLine(actual.review);
+            if (parsed.extraction !== wantExtraction) {
+                problems.push(`模型配置不符（**抽取**）：报告写「${parsed.extraction}」，实例实际是「${wantExtraction}」`);
+            }
+            if (parsed.review !== wantReview) {
+                problems.push(`模型配置不符（**评审**）：报告写「${parsed.review}」，实例实际是「${wantReview}」`);
+            }
+            lines.push(`  · 模型配置行（第 ${parsed.lineNo} 行）：${parsed.raw}`);
         }
-        if (parsed.review !== wantReview) {
-            problems.push(`模型配置不符（**评审**）：报告写「${parsed.review}」，实例实际是「${wantReview}」`);
-        }
-        lines.push(`  · 模型配置行（第 ${parsed.lineNo} 行）：${parsed.raw}`);
+    } else if (parsed.found) {
+        // ★ 记录性报告：配置行**只登记不判** —— 拿它去比实例会把「如实记录另一台机器上的失败」
+        //   也判红；而这条机制的全部意义就是「诚实记录失败不该被惩罚」。
+        lines.push(`  · 模型配置行（第 ${parsed.lineNo} 行，记录性报告只登记不判）：${parsed.raw}`);
     }
-    // ② 验证窗口结论（含 HEAD + 字节有效/失效）
+    // ② 验证窗口结论
     const head = source.match(HEAD_PATTERN) ?? source.match(BARE_SHA_PATTERN);
     const hasValid = LOCK_VALID_PATTERN.test(source);
-    const hasStale = LOCK_STALE_PATTERN.test(source);
     if (head === null) {
         problems.push('缺 lock/check 的结论行里的 **HEAD**（没有 HEAD 就说不清验的是哪一份字节）');
     }
-    if (hasStale) {
-        problems.push('报告自己写着**结论失效**（字节失效）—— 这份结论不能当通过依据');
+    if (mode === 'pass') {
+        if (hasStale) {
+            problems.push('自相矛盾：报告**声称通过**，同时又写着**结论失效**（字节失效）—— 失效的证据不能当通过依据；'
+                + '要么写清这是「记录性报告（不作通过依据）」，要么重跑一轮再写通过');
+        } else if (!hasValid) {
+            problems.push('声称通过，但缺 lock/check 的结论行（要有「字节有效 / 验证结论有效」这样的字样）');
+        } else {
+            lines.push(`  · 窗口结论：HEAD ${String(head[1]).slice(0, 12)}｜有效`);
+            lines.push(`  · 报告声称整轮通过（第 ${claim.lineNos.join('、')} 行）⇒ 按「通过依据」校验`);
+        }
+    } else if (mode === 'record') {
+        lines.push(`  · 窗口结论：HEAD ${String(head?.[1] ?? '').slice(0, 12)}｜**结论失效**（报告如实记录 ⇒ 按记录性报告放行）`);
     } else if (!hasValid) {
         problems.push('缺 lock/check 的结论行（要有「字节有效 / 验证结论有效」这样的字样）');
-    }
-    if (head !== null && hasValid && !hasStale) {
+    } else {
         lines.push(`  · 窗口结论：HEAD ${String(head[1]).slice(0, 12)}｜有效`);
     }
-    // ③ 样本类报告必须有「标注先于运行」的证据
+    // ③ 样本类报告必须有「标注先于运行」的证据（记录性报告不要求：它本来就不当通过依据）
     const sample = detectSampleReport(source);
     if (sample.sample) {
-        const hasSha = SHA256_PATTERN.test(source);
-        const hasFreezeWording = /标注先于运行|先写死[、，]?\s*后跑|先冻结|跑完后复核[^\n]{0,4}未变/u.test(source);
-        if (!hasSha && !hasFreezeWording) {
-            problems.push(`样本类报告（命中 ${sample.markers.join(' / ')}）缺「标注先于运行」的证据（样本文件 sha256 或时间戳）`);
+        if (mode === 'record') {
+            lines.push(`  · 样本冻结证据：记录性报告不判（${sample.markers.join(' / ')}）`);
         } else {
-            lines.push(`  · 样本冻结证据：${hasSha ? 'sha256' : '时间戳/措辞'}（${sample.markers.join(' / ')}）`);
+            const hasSha = SHA256_PATTERN.test(source);
+            const hasFreezeWording = /标注先于运行|先写死[、，]?\s*后跑|先冻结|跑完后复核[^\n]{0,4}未变/u.test(source);
+            if (!hasSha && !hasFreezeWording) {
+                problems.push(`样本类报告（命中 ${sample.markers.join(' / ')}）缺「标注先于运行」的证据（样本文件 sha256 或时间戳）`);
+            } else {
+                lines.push(`  · 样本冻结证据：${hasSha ? 'sha256' : '时间戳/措辞'}（${sample.markers.join(' / ')}）`);
+            }
         }
     }
     const ok = problems.length === 0;
+    let conclusion;
+    if (!ok) {
+        conclusion = `**报告不合格**（${problems.length} 项）—— 这份报告不许结单。`;
+    } else if (mode === 'record') {
+        conclusion = `记录性报告，不作为通过依据${file === '' ? '' : `（${file}）`}：`
+            + '报告如实写明「结论失效」（字节失效），本次只做留痕；要当通过依据就重跑一轮再写报告。';
+    } else {
+        conclusion = `报告校验通过${file === '' ? '' : `（${file}）`}：模型配置行、窗口结论、样本冻结三项齐全。`
+            + (mode === 'neutral' ? '（报告没有声称整轮通过）' : '');
+    }
     return {
         ok,
         problems,
         lines,
         parsed,
         sample,
-        conclusion: ok
-            ? `报告校验通过${file === '' ? '' : `（${file}）`}：模型配置行、窗口结论、样本冻结三项齐全。`
-            : `**报告不合格**（${problems.length} 项）—— 这份报告不许结单。`,
+        claim,
+        mode,
+        conclusion,
     };
 }
 
