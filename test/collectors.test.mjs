@@ -497,7 +497,9 @@ test('★★★ t84：用户发话与轮末各生成一张卡；命中则挂 not
             },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         assert.ok(declare, '★ 目标工具应该注册上了');
         const exec = { agent: { session: { id: 's1' } } };
@@ -555,7 +557,7 @@ test('★★★ t84：用户发话与轮末各生成一张卡；命中则挂 not
     }
 });
 
-test('★★★ t84：宿主没有 llm 服务 → 不写卡、不写队列（保留旧值）', async () => {
+test('★★★ t84 + t202：宿主没有 llm 服务 → 不写卡，但**原话必须进队列**（保留旧值）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-card-fail-'));
     try {
         const handlers = new Map();
@@ -574,7 +576,9 @@ test('★★★ t84：宿主没有 llm 服务 → 不写卡、不写队列（保
             reflect: { get: () => undefined },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
@@ -593,10 +597,17 @@ test('★★★ t84：宿主没有 llm 服务 → 不写卡、不写队列（保
         }
         const entries = entriesUnder(dir);
         assert.equal(entries.filter((entry) => entry.kind === 'card').length, 0, '★★ 没有 llm → 不写卡（保留旧值）');
-        assert.equal(entries.filter((entry) => entry.kind === 'queue').length, 0, '★ 也不写队列条目');
+        // ★★★ t202 硬门翻转（用户拍板）：抽取失败**也必须落点**。
+        //   以前这里断言「也不写队列条目」—— 真机 6 次里 5 次「抽取不可用」时，
+        //   用户的这句话**既没卡也没队列**，等于**没有落点**（话丢了）。
+        //   现在：原话就是我们手里这条用户消息 ⇒ 必须落成一条 queue。
+        //   ★ 按 **id 归约后**数（pre-step 与轮末各写一次同 id 的记录，读侧只算一条 ——
+        //     与「同一想法跨触发点只进一条」同一个口径）。
+        const failedQueue = reduceGoalQueue(entries);
+        assert.equal(failedQueue.length, 1, '★★ 抽取失败必须落成**一条** queue（原话不许丢）');
+        assert.equal(failedQueue[0].source, 'extract_unavailable', '★ 失败落点的来源标签（可追溯是哪一类失败）');
+        assert.equal(failedQueue[0].text, '说句话', '★★ 队列里留的是**用户原话**（不是模型的转述）');
         assert.equal(reduceGoalCard(entries), null, '★ 当前没有卡（面板显示「还没生成」）');
-        assert.equal(entries.filter((entry) => entry.kind === 'card' || entry.kind === 'queue').length, 0,
-            '★★ 失败不许写脏数据（卡与队列一条都不许多）');
         assert.ok(entries.length >= before, '★ 轮末自己的自动检查记录照旧写（与卡片无关）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -712,7 +723,9 @@ test('★★★ t84 review：端到端 —— 同一想法在 pre-step 与 turn-
             },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
@@ -770,7 +783,9 @@ test('★★★ t84 review：端到端 —— 模型返回非法 JSON → 不写
             },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
@@ -787,7 +802,11 @@ test('★★★ t84 review：端到端 —— 模型返回非法 JSON → 不写
         }
         const entries = entriesUnder(dir);
         assert.equal(entries.filter((e) => e.kind === 'card').length, 1, '★★ 不写新的 card 条目');
-        assert.equal(entries.filter((e) => e.kind === 'queue').length, 0, '★ 不写 queue 条目');
+        // ★★★ t202 硬门：抽取失败（非法 JSON / 字段缺失）⇒ 原话必须落点（一条 queue）。
+        const failedQueues = entries.filter((e) => e.kind === 'queue');
+        assert.equal(failedQueues.length, 1, '★★ 抽取失败 ⇒ 写一条 queue（原话不许丢）');
+        assert.equal(failedQueues[0].queue.source, 'extract_unavailable', '★ 来源标签');
+        assert.equal(failedQueues[0].queue.text, '把按钮改大一点', '★★ 队列里是用户原话');
         assert.equal(reduceGoalCard(entries).quote, '把按钮改大一点', '★★ 面板仍显示上一张卡');
         assert.equal(logs.some((m) => m.includes('保留上一版')), true, '★ 走的是降级路径（不是炸了）');
     } finally {
@@ -828,7 +847,9 @@ test('★★★ t84 review：端到端 —— 模型少返回字段 → 不写�
             },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
@@ -845,7 +866,11 @@ test('★★★ t84 review：端到端 —— 模型少返回字段 → 不写�
         }
         const entries = entriesUnder(dir);
         assert.equal(entries.filter((e) => e.kind === 'card').length, 1, '★★ 不写新的 card 条目');
-        assert.equal(entries.filter((e) => e.kind === 'queue').length, 0, '★ 不写 queue 条目');
+        // ★★★ t202 硬门：抽取失败（非法 JSON / 字段缺失）⇒ 原话必须落点（一条 queue）。
+        const failedQueues = entries.filter((e) => e.kind === 'queue');
+        assert.equal(failedQueues.length, 1, '★★ 抽取失败 ⇒ 写一条 queue（原话不许丢）');
+        assert.equal(failedQueues[0].queue.source, 'extract_unavailable', '★ 来源标签');
+        assert.equal(failedQueues[0].queue.text, '把按钮改大一点', '★★ 队列里是用户原话');
         assert.equal(reduceGoalCard(entries).quote, '把按钮改大一点', '★★ 面板仍显示上一张卡');
         assert.equal(logs.some((m) => m.includes('保留上一版')), true, '★ 走的是降级路径（不是炸了）');
     } finally {
@@ -885,7 +910,8 @@ test('★★★ t84 review：端到端 —— 模型流不结束即超时 → �
             },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir, card: { timeoutMs: 120 } });
+        // ★★★ t202：这条钉的是**模型版**（对照组）的超时路径 ⇒ 必须显式切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model', timeoutMs: 120 } });
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's1' } } };
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
@@ -903,7 +929,11 @@ test('★★★ t84 review：端到端 —— 模型流不结束即超时 → �
         }
         const entries = entriesUnder(dir);
         assert.equal(entries.filter((e) => e.kind === 'card').length, before, '★★ 超时不写新的 card 条目');
-        assert.equal(entries.filter((e) => e.kind === 'queue').length, 0, '★ 超时不写 queue 条目');
+        // ★★★ t202 硬门：超时也是「抽取失败」⇒ 原话必须落点（一条 queue）。
+        const timeoutQueues = entries.filter((e) => e.kind === 'queue');
+        assert.equal(timeoutQueues.length, 1, '★★ 超时 ⇒ 写一条 queue（原话不许丢）');
+        assert.equal(timeoutQueues[0].queue.source, 'extract_unavailable', '★ 来源标签');
+        assert.equal(timeoutQueues[0].queue.text, '把按钮改大一点', '★★ 队列里是用户原话');
         assert.equal(reduceGoalCard(entries).quote, '把按钮改大一点', '★★ 面板仍显示上一张卡');
         assert.equal(logs.some((m) => m.includes('保留上一版')), true, '★ 走的是降级路径（不是炸了）');
     } finally {
@@ -1029,7 +1059,9 @@ test('★★★ t84 接地：端到端 —— 真调用时模型收到的输入�
             },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's-ground' } } };
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试', '写文档'] }, exec);
@@ -1096,7 +1128,9 @@ test('★★★ t84 接地：两种硬拒 —— 占位词原话 / 模型改写�
                 },
                 on: (event, handler) => { handlers.set(event, handler); return () => {}; },
             };
-            apply(ctx, { stateDir: dir });
+            // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
             const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
             const exec = { agent: { session: { id: 's-ground' } } };
             await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
@@ -1156,7 +1190,9 @@ test('★★★ t84 接地：四种进队列 —— near 编造 / near 改写 / 
                 },
                 on: (event, handler) => { handlers.set(event, handler); return () => {}; },
             };
-            apply(ctx, { stateDir: dir });
+            // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
             const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
             const exec = { agent: { session: { id: 's-ground' } } };
             await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, exec);
@@ -1218,7 +1254,9 @@ test('★★★ t84 接地：验收清单为空 → 不调模型、不生成卡�
             },
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：这些端到端用例钉的是**模型版**（对照组）那条路 ——
+        //   默认档位已改成 `rule`（不调模型），所以这里必须**显式**切到 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         const declare = registered.find((definition) => definition.name === 'goal_lifecycle');
         const exec = { agent: { session: { id: 's-ground' } } };
         await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: [] }, exec);

@@ -216,6 +216,9 @@ import './phase-trace.test.mjs';
 import './debt-growth.test.mjs';
 import './docs-exempt.test.mjs';
 import './collectors.test.mjs';
+// ★★★ t202（t203）：归属判定改**规则版**（默认，不调模型）+ 模型版做对照组 +
+//   抽取失败也必须落点（无模型 / 超时 / 非法 JSON / 字段缺失都写一条 queue）。
+import './goal-card-rule-route.test.mjs';
 import './member-tools.test.mjs';
 import './agentdriven-scope.test.mjs';
 import './evidence-matching.test.mjs';

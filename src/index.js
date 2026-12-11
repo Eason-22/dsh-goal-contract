@@ -64,8 +64,15 @@ import {
     //   ★ goal-card.js 只 import 叶子模块（injected-markers.js）→ 这里 import 它**不成环**。
     CARD_DEFAULT_MODEL,
     CARD_DEFAULT_PROVIDER,
+    // ★★ t202：归属判定改成**规则版**（默认，不调模型）；模型版保留做对照组。
+    //   两档产物格式一致（{quote, hint, near, conf}）⇒ 下游完全同一条路。
+    //   ★ CARD_ROUTE_MODE_DEFAULT 同时是 Config schema 里 `card.mode` 的默认值（只此一处）。
+    CARD_ROUTE_MODE_DEFAULT,
+    contractCheckTexts,
+    extractByRules,
     extractUserText,
     generateGoalCard,
+    resolveRouteMode,
     routeExtraction,
     // ★ 2026-11-11（t84 接地修复）：写账本之前的**接地校验** ——
     //   **唯一硬门是原话接地**（quote 归一化后必须能在用户这一轮的话里找到）；
@@ -4010,6 +4017,13 @@ export const Config = schemastery.object({
     //   schema 里没有的键会被**悄悄丢掉**（unknown keys are stripped）——
     //   不写这一段，`card.timeoutMs` 之类的设置在真机上**根本到不了插件**。
     card: schemastery.object({
+        // ★★★ t202：归属判定的**档位** —— `rule`（默认，不调模型）/ `model`（对照组）。
+        //   ★ 为什么必须进 schema：不进 schema 的配置项会被宿主在挂载时**丢掉**，
+        //     于是「可切换」只存在于测试里，生产上永远只能跑默认值 ——
+        //     那正是这个仓反复在修的「机制挂在走不到的路径上」。
+        mode: schemastery.string()
+            .default(CARD_ROUTE_MODE_DEFAULT)
+            .description('归属判定档位：rule=规则（默认，不调模型）/ model=模型（对照组，每轮调一次）'),
         provider: schemastery.string()
             .default(CARD_DEFAULT_PROVIDER)
             .volatile()
@@ -8234,22 +8248,75 @@ export function apply(ctx, config = {}) {
                 logger.debug?.(`[${name}] 验收清单为空，没有可挂的验收条 → 这一轮不生成目标卡（闸按「挂不上」判定）`);
                 return outcome;
             }
-            const generated = await generateGoalCard({
-                llm: serviceOf(ctx, 'llm'),
-                // ★★ t23：路由抽取用**独立**的一路配置（面板「路由抽取模型」）；
-                //   没配 → **回落二审主模型**（criticState.provider/model）→ 再回落 profile 的 card 配置
-                //   → 最后才回落默认常量（siliconflow / Qwen3-8B）；回落顺序见 resolveRouteExtractConfig。
-                //   ★ 二审那组本身**不受影响**（抽取这一路的取值不会回写它）。
-                config: { ...cardConfig, ...resolveRouteExtractConfig(service.criticConfig ?? {}, cardConfig) },
-                input,
-                logger,
-            });
+            // ★★★ t202：归属判定**默认走规则**（不再每轮调模型）。
+            //   模型版保留做**对照组**（同一入口切 `card.mode = 'model'`）——
+            //   两边产物格式一致（{quote, hint, near, conf}）⇒ 下游同一条路，
+            //   同一批样本可以直接比准确率（用户口径：挂得不准这个功能就不该留）。
+            const routeMode = resolveRouteMode(cardConfig);
+            // 「本轮刚 accept 的条目」这条线索的数据来源：账本里**最后一条** accept 记录。
+            //   ★ 只读最后一条 —— 一轮里勾了三条时，最近那条才是「这句话在说它」。
+            //   ★★ 落点必须与账本真实形状对齐：accept 载荷在 `entry.accept`（不是 entry.info），
+            //     正文在 `.text`（v5 新记录还可能带 `.acceptanceText`）——
+            //     读错字段这条线索在真机上**永远不会亮**（测试里手传参数才亮 = 死路）。
+            const lastAccept = [...history].reverse().find((entry) => entry?.kind === 'accept') ?? null;
+            const recentAccept = String(
+                lastAccept?.accept?.acceptanceText
+                ?? lastAccept?.accept?.text
+                ?? lastAccept?.accept?.milestoneText
+                ?? '',
+            ).trim();
+            const generated = routeMode === 'rule'
+                ? extractByRules({
+                    userMessage,
+                    items: acceptanceState.items,
+                    checkTexts: contractCheckTexts(contract),
+                    recentAccept,
+                })
+                : await generateGoalCard({
+                    llm: serviceOf(ctx, 'llm'),
+                    // ★★ t23：路由抽取用**独立**的一路配置（面板「路由抽取模型」）；
+                    //   没配 → **回落二审主模型**（criticState.provider/model）→ 再回落 profile 的 card 配置
+                    //   → 最后才回落默认常量（siliconflow / Qwen3-8B）；回落顺序见 resolveRouteExtractConfig。
+                    //   ★ 二审那组本身**不受影响**（抽取这一路的取值不会回写它）。
+                    config: { ...cardConfig, ...resolveRouteExtractConfig(service.criticConfig ?? {}, cardConfig) },
+                    input,
+                    logger,
+                });
             if (generated.ok !== true) {
-                // ★ 失败即保留旧值：不写账本（面板显示上一版）。
-                // ★★ R1：**没有 llm / 抽取失败** → 用户的这句话**一个字节都留不下**
-                //   （既不写卡也不写队列）→ 闸按「挂不上（未知）+ 不许丢话」处理。
+                // ★★★ t202 硬门（新）：**抽取失败也必须落点**。
+                //   以前这里直接 `return outcome` ⇒ 这句话**既不写卡也不写队列** ——
+                //   真机 6 次里 5 次「抽取不可用」，用户的这句话等于**没有落点**（丢了）。
+                //   现在四种失败（无模型 / 超时 / 非法 JSON / 字段缺失）统一写成一条
+                //   `kind='queue'`（source='extract_unavailable'）：
+                //   原话就是**我们自己手里这条用户消息**（不依赖模型，永远接地）。
+                //   ★ 面板照旧显示上一版卡（失败不写半截卡片的底线不变）。
+                const fallbackText = String(userMessage ?? '').trim();
+                if (fallbackText !== '') {
+                    const fallbackEntry = normalizeQueueEntry({
+                        id: makeQueueId(fallbackText),
+                        text: fallbackText,
+                        quote: fallbackText,
+                        hint: '',
+                        near: '',
+                        conf: 0,
+                        status: 'open',
+                        source: 'extract_unavailable',
+                        at: Date.now(),
+                    });
+                    if (fallbackEntry !== null) {
+                        await ledger.append({
+                            goalId: sessionId,
+                            revision: await ledger.currentRevision(sessionId),
+                            at: fallbackEntry.at,
+                            kind: 'queue',
+                            reason: `新想法进队列（extract_unavailable · ${trigger}）：${fallbackEntry.text}`,
+                            by: 'auto',
+                            queue: fallbackEntry,
+                        });
+                    }
+                }
                 outcome.early = 'no-extraction';
-                logger.debug?.(`[${name}] 目标卡没生成（保留上一版）：${generated.reason ?? ''}`);
+                logger.debug?.(`[${name}] 目标卡没生成（保留上一版，原话已进队列）：${generated.reason ?? ''}`);
                 return outcome;
             }
             // ★ 抽取结果**先**记下来：即便后面「原话没接地」不采纳它，near/conf 仍可用于判定。

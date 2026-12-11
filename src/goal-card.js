@@ -101,7 +101,17 @@ export const CARD_ACTION_VALUES = Object.freeze(['amend', 'add', '']);
 export const CARD_CONF_MIN = 0.6;
 
 /** 路由标签（写进队列条目的 `source`）。 */
-export const CARD_ROUTE_KINDS = Object.freeze(['detail_tweak', 'unclear', 'low_conf', 'unmatched', 'new_milestone']);
+export const CARD_ROUTE_KINDS = Object.freeze([
+    'detail_tweak',
+    'unclear',
+    'low_conf',
+    'unmatched',
+    'new_milestone',
+    // ★★ t202（硬门）：**抽取失败也必须落点** —— 无模型 / 超时 / 非法 JSON / 字段缺失
+    //   这四种情况下那句话**没有任何落点**（既不写卡也不写队列）⇒ 等于丢话。
+    //   现在它们统一记成这一类队列条目（原话就是我们手里那条用户消息）。
+    'extract_unavailable',
+]);
 
 /** 目标卡自己的字段（objective / doing / done / next —— 全部由代码算，模型碰不到）。 */
 export const CARD_FIELDS = Object.freeze(['objective', 'doing', 'done', 'next']);
@@ -444,6 +454,274 @@ export function findNearItem(near, items = []) {
         }
     }
     return null;
+}
+
+/* ═════════════ 归属判定：**规则版（默认）** / 模型版（对照组） ═════════════ */
+
+/**
+ * 归属判定的两档实现（**同一入口可切换**）。
+ *
+ * ★ 用户 2026-12-11 拍板：**保留**「这句话挂哪条验收」这个用途，但**改用规则**
+ *   （不再每轮调一次模型）；同时**保留模型版做对照组** ——
+ *   同一批样本两边各跑一遍，比准确率。
+ * ★ 用户同时定了门槛口径：**无论规则还是模型，挂得不准这个功能就不该留**
+ *   （准确率不达标即下线，见施工总纲 §7）。
+ */
+export const ROUTE_MODES = Object.freeze(['rule', 'model']);
+
+/** 默认档位 = **规则**（不调模型；模型版只做对照）。 */
+export const CARD_ROUTE_MODE_DEFAULT = 'rule';
+
+/**
+ * 解析归属判定的档位（认不出的值 → 默认 `rule`，**不抛错**）。
+ *
+ * @param {any} config 配置（吃 `card` 那一块，也吃整个 routeExtract 合并后的对象）。
+ * @returns {'rule'|'model'}
+ */
+export function resolveRouteMode(config = {}) {
+    const source = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+    // 两个键都认：`mode`（新写法）与 `routeMode`（面板/老配置里的写法）。
+    const raw = String(source.mode ?? source.routeMode ?? '').trim().toLowerCase();
+    return ROUTE_MODES.includes(raw) ? raw : CARD_ROUTE_MODE_DEFAULT;
+}
+
+/**
+ * 五类线索的**权重**（可解释：分数就是命中线索的权重，没有隐变量、没有相似度）。
+ *
+ * ★ 为什么是「取最大」而不是「相加」：一条线索足够强时就不该被别的弱线索拉偏；
+ *   相加会让「三个弱线索」压过「一个明确点名」—— 那正是用户说的「挂得不准」。
+ */
+export const RULE_CLUE_WEIGHTS = Object.freeze({
+    explicit: 0.95,   // ① 明确点名（标题 / 第 N 条 / id）
+    accepted: 0.85,   // ② 本轮刚 accept 的条目
+    keyword: 0.75,    // ③ 关键词命中该条的 claim / checks
+    path: 0.70,       // ④ 路径相似（src/x.js 这类）
+});
+
+/** 关键词线索**至少要命中几个词**才算数（1 个词太容易误命中 ⇒ 精度崩）。 */
+export const RULE_KEYWORD_MIN_HITS = 2;
+
+/**
+ * 否定词（⑤）：出现即表示「**别挂**刚才那条 / 换一条」。
+ *
+ * ★ 口径（确定性，可解释）：否定词**只剔除**「仅靠『本轮刚 accept』猜出来的」候选 ——
+ *   因为那条恰恰是「上一次刚勾完、这一次说『不是这条』」时最容易被误挂的。
+ *   明确点名 / 关键词 / 路径指向的候选**不受否定词影响**
+ *   （用户说「不是第 2 条，是第 3 条」时，第 3 条是被点名的，不该被剔）。
+ */
+export const RULE_NEGATION_PATTERN = /不是这条|不是这一条|不是它|不是第\s*\d+\s*条|不是[^，。；,;]{0,10}条|别挂这条|换一条|换一个|另一条|改挂|不对，是/u;
+
+/** 关键词切词时**不算数**的高频虚词（宁可少命中，也不要误命中）。 */
+const RULE_STOP_TOKENS = new Set([
+    '这个', '那个', '这条', '那条', '这些', '那些', '一下', '我们', '你们', '他们',
+    '现在', '然后', '就是', '可以', '需要', '应该', '还是', '已经', '还有', '但是',
+    '因为', '所以', '如果', '这样', '那样', '一个', '什么', '怎么', '这里', '那里',
+]);
+
+/**
+ * 从一段话里切出可比的词（中文没有空格 ⇒ 补 2~4 字滑窗）。
+ *
+ * @param {string} text 原文。
+ * @returns {string[]} 词（已去重、已去虚词、长度 ≥ 2）。
+ */
+function ruleTokens(text) {
+    const normalized = normalizeText(text);
+    if (normalized === '') return [];
+    const out = new Set();
+    const push = (one) => {
+        const token = one.trim();
+        if (token.length >= 2 && !RULE_STOP_TOKENS.has(token)) out.add(token);
+    };
+    for (const one of normalized.split(/[\s，,。；;：:、！!？?（）()【】[\]"'“”‘’/\\|]+/u)) push(one);
+    for (const segment of normalized.match(/[\u3400-\u9fff]{2,}/gu) ?? []) {
+        for (let size = 2; size <= Math.min(4, segment.length); size += 1) {
+            for (let at = 0; at + size <= segment.length; at += 1) push(segment.slice(at, at + size));
+        }
+    }
+    return [...out];
+}
+
+/**
+ * 这段话里出现的**路径样子**的词（`src/x.js`、`test/`、`docs/a.md` 这类）。
+ *
+ * @param {string} text 原文。
+ * @returns {string[]}
+ */
+function rulePaths(text) {
+    return (String(text ?? '').match(/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+/gu) ?? [])
+        .map((one) => one.toLowerCase());
+}
+
+/**
+ * 候选条目里能被搜的文本（父标题 + 子条目的 claim + 每条的 checks）。
+ *
+ * ★ 为什么单独一个函数：`reduceAcceptanceState` 的 items **不带 claim/checks**
+ *   （它只有 title/checked/milestones）—— claim 就在 title 里（v5 投影把 claim 当 title），
+ *   但 **checks 只有契约里才有**。所以这里按**父条目顺序**把 checks 捞出来，与 items 对齐。
+ * ★ 两种契约形状都吃（canonical `{milestones:[{acceptance:[{claim,checks}]}]}`
+ *   与老数组 `[{title, milestones:[{title}]}]`）；认不出就返回空数组（不影响别的线索）。
+ *
+ * @param {any} contract 契约（canonical 或老形状）。
+ * @returns {string[][]} 与 items 同序；每项是该父条目下所有可搜文本。
+ */
+export function contractCheckTexts(contract) {
+    const source = contract && typeof contract === 'object' && !Array.isArray(contract) ? contract : null;
+    const parents = source && Array.isArray(source.milestones)
+        ? source.milestones
+        : (Array.isArray(contract) ? contract : []);
+    return parents.map((parent) => {
+        const texts = [];
+        const children = Array.isArray(parent?.acceptance) ? parent.acceptance : [];
+        for (const child of children) {
+            if (typeof child?.claim === 'string' && child.claim.trim() !== '') texts.push(child.claim.trim());
+            for (const check of (Array.isArray(child?.checks) ? child.checks : [])) {
+                for (const key of ['command', 'path', 'expect']) {
+                    if (typeof check?.[key] === 'string' && check[key].trim() !== '') texts.push(check[key].trim());
+                }
+            }
+        }
+        return texts;
+    });
+}
+
+/**
+ * **规则版归属**：用可解释的五类线索判「这句话挂哪条验收」——**不调模型**。
+ *
+ * ★ 判定顺序（**取最大分，不相加**）：
+ *   ① 明确点名（标题逐字出现 / 「第 N 条」/ 条目 id）→ 0.95
+ *   ② 本轮刚 accept 的条目 → 0.85
+ *   ③ 关键词命中该条的 claim / checks（**至少 2 个词**）→ 0.75
+ *   ④ 路径相似（`src/x.js` 这类在两边都出现）→ 0.70
+ *   ⑤ 否定词（「不是这条 / 换一条」）→ **剔除仅靠②猜出来的候选**
+ * ★ 判不出来（最高分 0）⇒ `near=''`（调用方按 `unclear` 进队列，**不丢话**）；
+ *   有分但低于门槛 ⇒ 带着 `near` 但 `conf` 低（调用方按 `low_conf` 进队列）。
+ *
+ * @param {{text?: string, items?: any[], checkTexts?: string[][], recentAccept?: string}} input
+ * @returns {{near: string, conf: number, clues: string[], reason: string}}
+ */
+export function matchAcceptanceByRules({ text = '', items = [], checkTexts = [], recentAccept = '' } = {}) {
+    const source = normalizeText(text);
+    const list = Array.isArray(items) ? items : [];
+    if (source === '' || list.length === 0) {
+        return {
+            near: '',
+            conf: 0,
+            clues: [],
+            reason: source === '' ? '这句话是空的' : '没有可挂的验收条目',
+        };
+    }
+    const negated = RULE_NEGATION_PATTERN.test(source);
+    const recent = normalizeText(recentAccept);
+    const textPaths = rulePaths(source);
+    const scored = list.map((item, index) => {
+        const title = String(item?.title ?? '').trim();
+        const pool = [title, ...((Array.isArray(checkTexts) ? checkTexts[index] : []) ?? []).map(String)]
+            .filter((one) => one.trim() !== '');
+        const clues = [];
+        let score = 0;
+        let strong = false;
+        // 「最后一次被提到的位置」—— 只在**有否定词**时当同分裁决用：
+        // 用户说「不是第 1 条，**是第 2 条**」时，后提到的那条才是更正后的答案。
+        let mentionAt = -1;
+        // ① 明确点名：标题逐字出现（标题太短不算 —— 1 个字的标题到处都是）。
+        if (title.length >= 2 && source.includes(normalizeText(title))) {
+            clues.push(`点名标题「${title}」`);
+            score = RULE_CLUE_WEIGHTS.explicit;
+            strong = true;
+            mentionAt = Math.max(mentionAt, source.lastIndexOf(normalizeText(title)));
+        }
+        // ① 明确点名：「第 N 条」/「#N」/ 条目 id。
+        const ordinalPatterns = [
+            new RegExp(`第\\s*${index + 1}\\s*条`, 'gu'),
+            new RegExp(`#\\s*${index + 1}(?![0-9])`, 'gu'),
+        ];
+        let ordinalAt = -1;
+        for (const pattern of ordinalPatterns) {
+            for (const hit of source.matchAll(pattern)) {
+                if (typeof hit.index === 'number') ordinalAt = Math.max(ordinalAt, hit.index);
+            }
+        }
+        const idHit = typeof item?.id === 'string' && item.id.trim() !== ''
+            && source.includes(normalizeText(item.id));
+        if (ordinalAt >= 0 || idHit) {
+            clues.push(ordinalAt >= 0 ? `点名「第 ${index + 1} 条」` : `点名 id「${String(item.id)}」`);
+            score = RULE_CLUE_WEIGHTS.explicit;
+            strong = true;
+            mentionAt = Math.max(mentionAt, ordinalAt, idHit ? source.lastIndexOf(normalizeText(item.id)) : -1);
+        }
+        // ② 本轮刚 accept 的条目。
+        if (recent !== '' && normalizeText(title) === recent) {
+            clues.push(`本轮刚 accept「${title}」`);
+            if (score < RULE_CLUE_WEIGHTS.accepted) score = RULE_CLUE_WEIGHTS.accepted;
+        }
+        // ③ 关键词命中该条的 claim / checks（至少 N 个词）。
+        const hits = ruleTokens(pool.join(' ')).filter((token) => source.includes(token));
+        if (hits.length >= RULE_KEYWORD_MIN_HITS) {
+            clues.push(`关键词命中 ${hits.slice(0, 3).map((one) => `「${one}」`).join('')}`);
+            if (score < RULE_CLUE_WEIGHTS.keyword) score = RULE_CLUE_WEIGHTS.keyword;
+            strong = true;
+        }
+        // ④ 路径相似。
+        const pathHit = textPaths.find((one) => pool.some((text) => text.toLowerCase().includes(one)));
+        if (pathHit !== undefined) {
+            clues.push(`路径相似「${pathHit}」`);
+            if (score < RULE_CLUE_WEIGHTS.path) score = RULE_CLUE_WEIGHTS.path;
+            strong = true;
+        }
+        return { index, title, score, clues, strong, mentionAt };
+    });
+    // ⑤ 否定词：只剔除「仅靠『本轮刚 accept』猜出来的」候选。
+    const candidates = negated ? scored.filter((one) => one.strong) : scored;
+    const best = candidates.reduce((top, one) => {
+        if (top === null) return one;
+        if (one.score > top.score) return one;
+        // ★ 有否定词时同分看「谁被后提到」——「不是第 1 条，是第 2 条」里第 2 条才是更正。
+        if (negated && one.score === top.score && one.mentionAt > top.mentionAt) return one;
+        return top;
+    }, null);
+    if (best === null || best.score <= 0) {
+        return {
+            near: '',
+            conf: 0,
+            clues: negated ? ['出现否定词，且没有别的线索指向哪一条'] : [],
+            reason: negated
+                ? '出现否定词（不是这条 / 换一条），且没有点名、关键词或路径指向别的条目'
+                : '没有点名、没有关键词命中、没有刚 accept 的条目、没有路径线索',
+        };
+    }
+    return {
+        near: best.title,
+        conf: best.score,
+        clues: best.clues,
+        reason: `规则命中第 ${best.index + 1} 条（${best.clues.join('；')}）`,
+    };
+}
+
+/**
+ * **规则版抽取**（与模型版**产物格式完全一致**：`{quote, hint, near, conf}`）。
+ *
+ * ★ 为什么产物格式必须一致：调用方（src/index.js）对两档走**同一条**下游
+ *   （接地校验 → `routeExtraction` → 写卡/写队列）。格式一漂，对照组就没法比准确率。
+ * ★ `quote` 直接用**用户原话**（规则版不编造引用）⇒ 接地硬门恒过。
+ *
+ * @param {{userMessage?: string, items?: any[], checkTexts?: string[][], recentAccept?: string}} input
+ * @returns {{ok: boolean, extraction: {quote: string, hint: string, near: string, conf: number}, clues: string[], reason: string}}
+ */
+export function extractByRules({ userMessage = '', items = [], checkTexts = [], recentAccept = '' } = {}) {
+    const quote = String(userMessage ?? '').trim();
+    if (quote === '') {
+        return { ok: false, extraction: null, clues: [], reason: '用户这一轮没有说话（没有可归属的原话）' };
+    }
+    const match = matchAcceptanceByRules({ text: quote, items, checkTexts, recentAccept });
+    const hint = match.clues.length > 0
+        ? `规则命中：${match.clues.join('；')}`
+        : `规则没判出来：${match.reason}`;
+    return {
+        ok: true,
+        extraction: { quote, hint, near: match.near, conf: match.conf },
+        clues: match.clues,
+        reason: match.reason,
+    };
 }
 
 /**

@@ -644,7 +644,7 @@ async function routeBoot({ extraction, quote = '顺便把 README 也更新一下
             return () => {};
         },
     };
-    const service = await apply(ctx, { stateDir: dir });
+    const service = await apply(ctx, { stateDir: dir, card: { mode: 'model' } });
     // ★ 契约（含一条验收条）：没有它就没有「挂不挂得上」这回事。
     // ★ t33：`withContract:false` → 起一个**无契约**的会话（测「你还没有目标」的提醒）。
     if (withContract) {
@@ -1184,7 +1184,8 @@ async function route2Boot({
             return () => {};
         },
     };
-    const service = await apply(ctx, { stateDir: dir });
+    // ★★★ t202：这些用例钉的是**模型版**抽取结果（route2FakeLlm 那份）⇒ 显式切 model。
+    const service = await apply(ctx, { stateDir: dir, card: { mode: 'model' } });
     if (contract) {
         await service.ledger.append({
             goalId: SESSION_R2,
@@ -2810,7 +2811,7 @@ test('★★ t23：routeExtract 落在**独立字段**里，不覆盖二审那�
     }
 });
 
-test('★★ t23：抽取调用失败（模型不可用 / 非法输出）→ 静默跳过，不抛错、不写脏数据', async () => {
+test('★★ t23 + t202：抽取调用失败（模型不可用 / 非法输出）→ 不抛错、不写卡，但**原话必须进队列**', async () => {
     const { generateGoalCard } = await import('../src/goal-card.js');
     // ① 模型不可用（stream 直接抛）→ 静默 ok:false，**不抛错**。
     const unavailable = await generateGoalCard({
@@ -2854,7 +2855,8 @@ test('★★ t23：抽取调用失败（模型不可用 / 非法输出）→ 静
             }),
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
-        const service = await apply(ctx, { stateDir: dir });
+        // ★★★ t202：这条钉的是**模型版**的抽取失败路径 ⇒ 显式切 model。
+        const service = await apply(ctx, { stateDir: dir, card: { mode: 'model' } });
         await service.ledger.append({
             goalId: 'session-route-fail-0001',
             revision: 1,
@@ -2877,13 +2879,16 @@ test('★★ t23：抽取调用失败（模型不可用 / 非法输出）→ 静
         assert.equal(
             history.filter((entry) => entry.kind === 'card').length,
             0,
-            '★ 抽取失败 → 不写卡（不写脏数据）',
+            '★ 抽取失败 → 不写卡（不写半截卡片）',
         );
-        assert.equal(
-            history.filter((entry) => entry.kind === 'queue').length,
-            0,
-            '★ 抽取失败 → 不写队列（保留上一版）',
-        );
+        // ★★★ t202 硬门翻转（用户拍板）：抽取失败**也必须落点**。
+        //   以前这里断言「也不写队列」—— 真机 6 次里 5 次「抽取不可用」时，
+        //   用户的这句话既没卡也没队列 = **没有落点**（话丢了）。
+        //   现在：原话（我们自己手里这条用户消息）必须进队列。
+        const failed = history.filter((entry) => entry.kind === 'queue');
+        assert.equal(failed.length, 1, '★★ 抽取失败 → 写**一条** queue（原话不许丢）');
+        assert.equal(failed[0].queue.source, 'extract_unavailable', '★ 来源标签');
+        assert.equal(failed[0].queue.text, '顺便把 README 也更新一下', '★★ 队列里是用户原话');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -257,7 +257,8 @@ async function t22Boot() {
             return () => {};
         },
     };
-    const service = await apply(ctx, { stateDir: dir });
+    // ★★★ t202：默认档位改成规则版（不调模型）；这些用例钉的是**模型版**抽取 ⇒ 显式切 model。
+    const service = await apply(ctx, { stateDir: dir, card: { mode: 'model' } });
     await service.ledger.append({
         goalId: T22_SESSION,
         revision: 1,

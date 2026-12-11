@@ -299,7 +299,8 @@ test('★★ 端到端：兜底（模型没处理）→ 真的把捕获提醒注
         //   老捕获提醒按契约不注入（施工总纲 §5.2「注入权唯一」）。
         //   ★ 用生产用的那个写盘函数（不是手工拼 JSON）：顺带把「配置读得回来」也验了。
         writeSentinelMode(dir, 'legacy', { logger: { warn() {}, debug() {}, info() {}, error() {} } });
-        apply(ctx, { stateDir: dir });
+        // ★★★ t202：默认档位改成规则版（不调模型）；这条钉的是**模型版**抽取结果 ⇒ 显式切 model。
+        apply(ctx, { stateDir: dir, card: { mode: 'model' } });
 
         const declare = registered.find((d) => d.name === 'goal_lifecycle');
         assert.ok(declare, '★ 拿到 goal_lifecycle 工具定义');
