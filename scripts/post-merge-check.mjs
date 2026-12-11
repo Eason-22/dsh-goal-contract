@@ -11,6 +11,7 @@ function arg(name, dflt = '') {
 const repo = arg('repo', 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract');
 const profile = arg('profile', 'desktop');
 const rev = arg('rev', '');
+const expectVersion = arg('expect-version', '');
 const home = process.env.USERPROFILE || process.env.HOME || '';
 const link = path.join(home, '.dsh', 'profiles', profile, 'node_modules', 'dsh-goal-contract');
 
@@ -27,7 +28,7 @@ check('主仓 HEAD', rev === '' || head === rev, `HEAD=${head}${rev ? `（期望
 
 let version = '(读不到)';
 try { version = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).version; } catch { /* ignore */ }
-check('主仓版本', true, `version=${version}`);
+check('主仓版本', expectVersion === '' || version === expectVersion, `version=${version}${expectVersion ? `（期望 ${expectVersion}）` : ''}`);
 
 let dirty = '(读不到)';
 try { dirty = git(['status', '--porcelain', '--untracked-files=no'], repo); } catch { /* ignore */ }
