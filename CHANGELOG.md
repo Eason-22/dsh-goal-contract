@@ -91,6 +91,23 @@
 
 **不用手工改任何东西。** 老契约读的时候自动迁移成两层结构，老账本照常读；老工具名不再注册，模型看到的就是新的 4 个工具。
 
+### 归属判定：改规则版，不再每轮调模型
+
+以前每一轮都要问一次模型「这句话挂在哪条验收上」，模型不稳的时候会出现「一句话没有落点」。这一版改成**规则优先**：
+
+- 明确点名某条验收、刚标记完成的那条、关键词命中、路径相同 —— 按权重取最高分，**不相加**。
+- 判不出来就进队列（`low_conf`），**原话保留**，不会丢。
+- 抽取失败（没有模型 / 超时 / 返回坏数据 / 字段缺失）**四种都进队列**，不再出现「既没卡也没队列」。
+- 面板「抽取模型」那张配置卡仍然保留（抽取模型还兼着另外三件事）。
+
+### 读不到就说读不到
+
+状态、里程碑列表、备忘、收尾四条路在账本读不出来时，都会回一条**明确的失败回执**（说明读失败、这次没有写入、下一步怎么办），不再把异常直接抛给宿主、让模型什么也看不到。
+
+### 一条命令看 14 条读数
+
+新增 `scripts/evidence-0.5.0.mjs`：一条命令打印 14 条验收读数（迁移逐条 diff、判据冻结、连续失败升级、改范围要批准、4 工具 13 动作、注入计数、旧名残留……），任一条不满足就非零退出。**干净检出里也能跑**，谁都能一条命令复验。
+
 ## 0.5.0 — 2026-12-10 (English)
 
 ### Acceptance structure corrected: milestones are the parents, acceptance items the children
@@ -176,6 +193,24 @@ The top bar has just "Execution Plan" and "Settings"; three cards sit side by si
 ### Migration
 
 **Nothing to fix by hand.** Old contracts migrate to the two-level shape when read and old ledgers still read; the old tool names are no longer registered, so the model only ever sees the new 4 tools.
+
+### Goal attribution: rule-first, no per-turn model call
+
+Previously every user turn asked the model "which acceptance item does this sentence belong to?", and when the model was unavailable the sentence had no landing spot. This release switches to **rule-first**:
+
+- explicit naming, the item just accepted, keyword hits, and path overlap are scored by weight — **highest wins, no summing**.
+- when it cannot decide, the sentence goes to a queue (`low_conf`) and the original text is kept.
+- all four extraction failures (no model / timeout / bad JSON / missing field) write a queue entry, so a sentence is never silently dropped.
+- the "extraction model" settings card stays (the extraction model also serves three other purposes).
+
+### Read failures are reported
+
+Status, milestone list, notes and completion now return an explicit failure receipt when the ledger cannot be read (what failed, that nothing was written, and what to do next) instead of throwing to the host.
+
+### One command, 14 readings
+
+`scripts/evidence-0.5.0.mjs` prints one line per acceptance reading (migration diff, frozen criteria, escalation, approval-required changes, 4 tools / 13 actions, injection counts, legacy-name residue, ...) and exits non-zero if any line fails. It also runs in a clean checkout, so anyone can re-verify with a single command.
+
 
 ## 0.4.0 — 2026-12-08
 
