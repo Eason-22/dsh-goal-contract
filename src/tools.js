@@ -2009,6 +2009,27 @@ export const EVIDENCE_TEMPLATE = [
     '★ 证据命令里不许出现 ; | &；一次只标一条。',
 ].join('\n');
 
+/**
+ * ★★★ t191（N1）：**「要不要交 evidence」的唯一可判规则** —— 三处文案（工具说明 /
+ *   `milestone` 参数说明 / 收尾闸的拒绝文案）**共用这一句**，不许各写各的。
+ *
+ * ★ 为什么必须写成**一条**（第八轮审查 N1）：
+ *   以前这三处说的**不是同一件事**：
+ *     · 工具说明写「judge=model 且没有 checks 的仍要交 evidence」；
+ *     · 收尾闸写「声明了判据（checks / judge）就不用交证据」。
+ *   ⇒ 一处把 `judge=model + rubric≠claim`（**不用交**）说成要交，另一处把
+ *     `judge=model + rubric=claim`（**要交**）说成不用交 —— 照着做的模型**必被拒**。
+ *
+ * ★ 规则本身（与实现 {@link isFrozenJudgmentEntry} **同源**，不是另写一套）：
+ *   **要交 evidence ⇔ 这条没有冻结判据**
+ *   （= 没有 checks ∧ judge 不是 machine/human ∧ rubric 为空或只是那句 claim 的老迁移件）。
+ *
+ * @type {string}
+ */
+export const EVIDENCE_REQUIRED_RULE = '**要交 evidence ⇔ 这条没有冻结判据**'
+    + '（有 checks ∨ judge 是 machine/human ∨ rubric 非空且非老迁移件 ⇒ 不用你交）；'
+    + 'judge=model 时 rubric 非空且不是那句 claim ⇒ 不用交，否则要交一条宿主能自己核对的断言。';
+
 /** 一条 file 证据最多读多少字节（超了就不逐字核对 —— 读大文件会拖慢每一轮）。 */
 export const MAX_EVIDENCE_FILE_BYTES = 1024 * 1024;
 
@@ -3151,10 +3172,11 @@ const ACCEPT_TOOL_PARAMS = {
             + '（goal_lifecycle（action:"status"）的验收条目里看得到 autoItem.id）——带上它 = 标这一条验收本身。'
             + '★ v5（0.5.0）：契约是「里程碑 → 验收条目」两层时，index 指**里程碑**、'
             + 'milestone 指它下面的**验收条目**（一次只判一条）。'
-            // ★★★ t184（F5）：**免证据的条件要说准** —— 以前写「自带 checks/judge/rubric ⇒ 不用再交证据」，
+            // ★★★ t191（N1）：**免证据的条件要说准** —— 以前写「自带 checks/judge/rubric ⇒ 不用再交证据」，
             //   可 judge=model（也声明了 judge）仍强制要 evidence ⇒ 文案承诺了一条不存在的路。
-            + '那条**声明时冻结了判据**时（有 checks、或 judge 是 machine/human、或 rubric 非空且不是老迁移件）'
-            + '宿主按**声明的那一份**判定，不用你再交证据；**judge=model 且没有 checks 的仍要交 evidence**。',
+            //   ★★★ t191 收口：这里**不再各写各的**，直接用那条**唯一可判规则**
+            //     （与实现 isFrozenJudgmentEntry 同源）—— 三处文案共用一句，不许漂。
+            + '★ **什么时候要交 evidence**：' + EVIDENCE_REQUIRED_RULE,
     },
     evidence: {
         // ★★★ B层★★-1（2026-11-22 用户拍板方案 B）：evidence 可以是**一条命令**，
@@ -5226,6 +5248,41 @@ export const EVIDENCE_FORBIDDEN_TOKENS = Object.freeze([
 ]);
 
 /**
+ * ★★★ t191（O2）：**认出「占位符证据」**（纯函数：不跑命令、不碰磁盘）。
+ *
+ * ★ 为什么要单独认（真机复现，第十四轮）：
+ *   模型照抄本插件给的 evidence 槽位（`<一条宿主能自己核对的断言>`），
+ *   旧文案把它当「shell 元字符「>」」拒掉 —— **理由指错方向**：
+ *   模型会去**删字符**（把 `<` `>` 去掉得到一句更没用的废话），而不是**补一条真证据**。
+ *   ⇒ 现在先认出「这是占位符」，说清要换成什么；**仍然拒绝**（占位符什么都没证明，
+ *     假证据不许通过 —— 这里只换理由，不放松判定）。
+ *
+ * @param {any} value 一条证据（字符串命令 / 证据数组）。
+ * @returns {string} 非空 = 占位符的拒绝理由；空串 = 不是占位符。
+ */
+export function evidencePlaceholderReasonOf(value) {
+    const commands = [];
+    if (typeof value === 'string') {
+        commands.push(value);
+    } else if (Array.isArray(value)) {
+        for (const one of value) {
+            if (one && typeof one === 'object' && typeof one.command === 'string') commands.push(one.command);
+        }
+    }
+    for (const command of commands) {
+        const hit = /<[^<>]+>/u.exec(command);
+        if (hit === null) continue;
+        return `证据里写的是**占位符**（${hit[0]}），不是一条真的断言 —— `
+            + '它什么都没证明，不能当证据用。'
+            + '请换成一条**宿主能自己核对**的断言，例如：'
+            + '跑一条命令并看退出码（{kind:"command", command:"node --test test/x.test.mjs", expect:{exit:0}}）、'
+            + '或查某个文件里的一段文字（{kind:"file", path:"src/a.js", expectContains:"…"}）、'
+            + '或查账本里的一条记录（{kind:"record", expectContains:["…"]}）。';
+    }
+    return '';
+}
+
+/**
  * 跑之前先**静态检查**一条证据命令（纯函数，不执行任何东西）。
  *
  * @param {unknown} command 要检查的命令串。
@@ -5240,6 +5297,16 @@ export function checkEvidenceCommand(command) {
             ok: false,
             reason: `证据命令太长（${command.length} 字符，上限 ${EVIDENCE_COMMAND_MAX_CHARS}）`,
         };
+    }
+    // ★★★ t191（O2）：**占位符要单独说** —— 不许拿「shell 元字符」当理由。
+    //   真机复现：模型照抄本插件给的 evidence 槽位（`<…一条宿主能自己核对的断言…>`），
+    //   却被「证据命令里不许出现 shell 元字符「>」」拒掉 —— **理由指错方向**：
+    //   模型会去**删字符**（把 `<` `>` 去掉得到一句更没用的废话），而不是**补一条真证据**。
+    //   ⇒ 现在先认「这是占位符」，直接说清要换成什么；**仍然拒绝**（占位符什么都没证明，
+    //     假证据不许通过 —— 这里只换理由，不放松判定）。
+    const placeholder = evidencePlaceholderReasonOf(command);
+    if (placeholder !== '') {
+        return { ok: false, reason: placeholder };
     }
     for (const token of EVIDENCE_FORBIDDEN_TOKENS) {
         if (command.includes(token)) {
@@ -8760,7 +8827,14 @@ downgradeApproved = null,
                         ? `这条验收下面的 ${judged.length} 条验收条目都已完成（修订号不变，仍是 ${accepted.revision}）`
                         : `验收条目 ${acceptanceId} 已完成（修订号不变，仍是 ${accepted.revision}）：${claim}`)
                         + `｜${judgement.reason}`
-                        + (judgement.unreviewed ? '｜★ 未评审：机器判据全过，按「机器判据优先」记完成（不阻塞、不记欠账）' : ''),
+                        + (judgement.unreviewed
+                            // ★★★ t191：**不许宣称跑了没跑的东西** —— rubric-only 的条目
+                            //   （judge=model + 非迁移件的 rubric）**一条 check 都没有**，
+                            //   说「机器判据全过」是假话 ⇒ 那一档只说「判据已过（未跑验收员）」。
+                            ? `｜★ 未评审：${Array.isArray(judgement.checkResults) && judgement.checkResults.length > 0
+                                ? '机器判据全过'
+                                : '判据已过（未跑验收员）'}，按「机器判据优先」记完成（不阻塞、不记欠账）`
+                            : ''),
                 };
             }
 
@@ -8968,6 +9042,13 @@ downgradeApproved = null,
         //   （以前比对端直接拿原始参数算指纹 ⇒ 真机上两份永不相等，「原样重交」闸永远不触发；
         //     而单测交的是数组形状 ⇒ 假绿。t96 真机复验实测到的就是这个。）
         const evidenceArg = restoreEvidenceArg(args?.evidence);
+        // ★★★ t191（O2）：**占位符在这里就说清** —— 不许等命令跑起来才说、更不许拿
+        //   「shell 元字符」搪塞（那指错方向：模型会去删字符，而不是补真证据）。
+        //   ★ 仍然拒绝（占位符什么都没证明）⇒ 直接返回，不写 reject、不占补证次数。
+        const placeholderReason = evidencePlaceholderReasonOf(evidenceArg);
+        if (placeholderReason !== '') {
+            return failure(goalId, placeholderReason);
+        }
         const gateNormalized = Array.isArray(evidenceArg) ? normalizeEvidenceItems(evidenceArg) : null;
         // ★ 证据本身写坏了（invalid / 空数组）⇒ 交给后面那条路报错，别让闸拿空指纹乱比。
         const gateEvidence = gateNormalized === null
@@ -10070,8 +10151,10 @@ downgradeApproved = null,
                 openCount: pendingMilestones.length,
                 message: `这个目标还不能标完成：验收还没做完（还差 ${pendingMilestones.length} 个里程碑）。\n${lines.join('\n')}\n`
                     + '用 goal_milestone（action:"accept"）逐条标完成：'
-                    + '**声明了判据（checks / judge）的条目由宿主跑判据、跑通即完成，不用另交证据**；'
-                    + '只有**没声明判据的老条目**才必须附 evidence（一条宿主能自己核对的断言）；带 index + milestone 指定是哪一个），'
+                    // ★★★ t191（N1）：**收尾闸也说同一条规则** —— 以前这里写「声明了判据（checks / judge）的免证据」，
+                    //   可 judge=model 也声明了 judge ⇒ 把「要交」的老迁移件说成「免证据」，照做的模型必被拒。
+                    + EVIDENCE_REQUIRED_RULE
+                    + '（带 milestoneId 指明是哪一条），'
                     + '再调用 goal_lifecycle（action:"complete"）。本次没有写入账本。',
             };
         }
@@ -12092,9 +12175,8 @@ downgradeApproved = null,
             name: 'goal_milestone',
             description: '★ 里程碑与验收条目，四件事一个入口（用 action 选做哪一件）。'
                 + '① **add** —— 新增一条里程碑（= 新增一条验收承诺）：title 必填；**任何 add 都要用户批准**（带不带验收条目都一样）。'
-                + '② **accept** —— 判一条验收条目：milestoneId + acceptanceId（这条里程碑底下没有验收条目时，只给 milestoneId）；'
-                + '**声明时冻结了判据的那条，宿主按声明的那一份判**（不用你交证据）——判据 = 有 checks、或 judge 是 machine/human、或 rubric 非空（老迁移件除外）；'
-                + '**judge=model 且没有 checks 的条目仍要交 evidence**（一条宿主能自己核对的断言）。'
+                + '② **accept** —— 判一条验收条目：milestoneId + acceptanceId（底下没有验收条目时只给 milestoneId）；'
+                + '★ **什么时候要交 evidence**：' + EVIDENCE_REQUIRED_RULE
                 + '③ **waive** —— 显式豁免一条验收条目（标准本身有问题就直说）：reason 必填（≥8 字）+ **要用户批准**。'
                 + '④ **list** —— 查里程碑与进度（每条里程碑下面挂它自己的验收条目与判据）。'
                 + '★ **要用户批准时**：先 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到回答后再来。'

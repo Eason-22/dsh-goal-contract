@@ -852,7 +852,7 @@ export const REVIEWER_VERDICTS = Object.freeze(['pass', 'insufficient', 'needs-h
  */
 export function buildReviewerSystemPrompt(contract) {
     return [
-        '你是「里程碑验收员」。有人声称目标契约里的某一条验收条件已经完成，',
+        '你是「里程碑验收员」。有人声称目标契约里的某一条验收条目已经完成，',
         '并提交了一条证据命令（已由宿主亲自执行）。',
         '',
         '你的唯一任务：判断**这份证据是否真的支持「这一条已经完成」这个结论**。',
@@ -887,7 +887,7 @@ export function buildReviewerSystemPrompt(contract) {
         '★ 分不清该判哪一档时，问自己一句：**补一条可观察读数能不能把它变成真的？**',
         '  能 → insufficient（证据不够）；不能（读数本身就是主观描述）→ needs-human（要人来定）。',
         '',
-        '你只能要求补证，**不能否决这条验收条件本身**（那是用户定的，你没有这个权力）。',
+        '你只能要求补证，**不能否决这条验收条目本身**（那是用户定的，你没有这个权力）。',
         '',
         // ★★ 甲方案③（2026-11-23 用户拍板）：**判据锁契约 + 一条一断言**。
         //   堵的洞：验收员可以拿契约外的标准加码（新增要求）、或把多条断言并成一条打钩（漏判）。
@@ -992,7 +992,7 @@ export function buildReviewerUserPrompt({
         || parentAcceptanceTitle(contract, milestoneText);
     const head = (parentText !== '' && parentText !== milestoneText.trim())
         ? [`这条里程碑的原文：${milestoneText}`, `它所属的验收条：${parentText}`]
-        : [`这条验收条件的原文：${milestoneText}`];
+        : [`这条验收条目的原文：${milestoneText}`];
     return [
         ...head,
         '',
@@ -1002,7 +1002,7 @@ export function buildReviewerUserPrompt({
         '命令的真实输出（过长时只省略中间，开头与结尾都保留）：',
         clipped.trim() === '' ? '(无输出)' : clipped,
         '',
-        '请判断：上面这条证据，是否足以证明「这条验收条件已经完成」？',
+        '请判断：上面这条证据，是否足以证明「这条验收条目已经完成」？',
     ].join('\n');
 }
 
@@ -2313,7 +2313,14 @@ export async function judgeContractAcceptance({ acceptance = null, deps = {}, hi
             outcome: 'unreviewed',
             done: true,
             unreviewed: true,
-            reason: `checks 全过，但评审没跑成（${review?.reason || '未知原因'}）—— 按「机器判据优先」记完成并标注未评审`,
+            // ★★★ t191：**不许宣称跑了没跑的东西** ——
+            //   这条**一条 check 都没有**（rubric-only：judge=model + 非迁移件的 rubric），
+            //   写「checks 全过」是**假话**（压根没有 checks 可过）⇒ 回执只说「判据已过（未跑验收员）」。
+            //   ★ 有 checks 的那一档才写「checks 全过」——那句话对它是事实。
+            reason: (checks.length > 0
+                ? `checks 全过，但评审没跑成（${review?.reason || '未知原因'}）`
+                : `判据已过（未跑验收员：${review?.reason || '未知原因'}）`)
+                + '—— 按「机器判据优先」记完成并标注未评审',
             checkResults,
             countsAsAttempt: false,
         };

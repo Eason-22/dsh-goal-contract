@@ -122,7 +122,7 @@ test('★ 行为：它实际收到的材料里，有验收条件原文、证据�
         /拿不准时必须选 insufficient/u,
         '★ 老口径已删：拿不准不再一律塞进 insufficient（会把「要人来定」逼成无限补证）',
     );
-    assert.match(seen.system ?? '', /不能否决这条验收条件本身/u, '★ 权力边界：不许否决用户的条件');
+    assert.match(seen.system ?? '', /不能否决这条验收条目本身/u, '★ 权力边界：不许否决用户的条件');
     assert.match(seen.user ?? '', /浮窗出现后约 3 秒自动关闭/u, '★ 必须看到这条验收条件的原文');
     assert.match(seen.user ?? '', /node --version/u, '★ 必须看到证据命令本身');
     assert.match(seen.user ?? '', /v22\.11\.0/u, '★ 必须看到命令的真实输出');
@@ -218,7 +218,7 @@ test('★ 行为：不得否决用户的验收条件 —— 它只能要求补�
     // ① 提示词里必须明确禁止它动这条门槛
     assert.match(
         seen.system ?? '',
-        /不能否决这条验收条件本身/u,
+        /不能否决这条验收条目本身/u,
         '★ 人格里必须写死：不许否决用户定的验收条件',
     );
     assert.match(seen.system ?? '', /那是用户定的/u, '★ 并说明理由：那是用户的权力');
@@ -310,7 +310,7 @@ test('★ 行为：扁平契约的用户提示词与从前逐字一致（不许�
         exitCode: 0,
         output: 'v22.11.0',
     });
-    assert.match(prompt, /这条验收条件的原文：A 真的能跑/u, '★ 老口径不变');
+    assert.match(prompt, /这条验收条目的原文：A 真的能跑/u, '★ 老口径不变');
     assert.doesNotMatch(prompt, /它所属的验收条/u, '★ 扁平契约没有父条，不该多这一行');
 });
 

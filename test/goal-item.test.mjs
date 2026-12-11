@@ -1535,9 +1535,15 @@ test('★★★ t183 R2 + t184 F1/F4：零验收里程碑的 nextStep 必须给�
     assert.notEqual(params, '', `★ 必须能从下一步里取出调用（实际：${nextStep}）`);
     const args = { action: 'accept' };
     for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+    // ★★★ t191（O2）：**evidence 槽位是给人填的** —— 原样照抄占位符会被拒
+    //   （理由说清「这是占位符，请换成一条真证据」；见本文件那条 t191 O2 用例）。
+    //   ⇒ 这里把槽位换成一条**真断言**，验的是**调用的形状**（定位参数对不对）。
+    if (typeof args.evidence === 'string' && args.evidence.startsWith('<')) {
+        args.evidence = 'node --test test/goal-item.test.mjs';
+    }
     const accepted = await call('goal_milestone', args);
     assert.equal(accepted?.ok, true,
-        `★★ 照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+        `★★ 照着 nextStep 执行（槽位换成真证据）必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
     // 做完之后这一档空了（下一步改口）。
     const after = await call('goal_milestone', { action: 'list', status: 'open' });
     assert.match(String(after.nextStep ?? ''), /这一档没有待判的条目/u,
@@ -1573,9 +1579,14 @@ test('★★★ t183 R2 + t184 F1：有验收条目时，下一步也要给出 c
     assert.notEqual(params, '', `★ 必须能从下一步里取出调用（实际：${nextStep}）`);
     const args = { action: 'accept' };
     for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+    // ★★★ t191（O2）：**evidence 槽位是给人填的** —— 原样照抄占位符会被拒
+    //   （理由说清「这是占位符，请换成一条真证据」）⇒ 这里换成一条**真断言**再执行。
+    if (typeof args.evidence === 'string' && args.evidence.startsWith('<')) {
+        args.evidence = 'node --test test/goal-item.test.mjs';
+    }
     const accepted = await call('goal_milestone', args);
     assert.equal(accepted?.ok, true,
-        `★★ 照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+        `★★ 照着 nextStep 执行（槽位换成真证据）必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1630,9 +1641,14 @@ test('★★★ t184 F1：nextStep 里的 accept 调用**原样执行**必须成
         assert.notEqual(params, '', `★ ${shape}：必须能从下一步里取出调用（实际：${nextStep}）`);
         const args = { action: 'accept' };
         for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+        // ★★★ t191（O2）：**evidence 槽位是给人填的** —— 原样照抄占位符会被拒
+        //   （理由说清「这是占位符，请换成一条真证据」）⇒ 这里换成一条**真断言**再执行。
+        if (typeof args.evidence === 'string' && args.evidence.startsWith('<')) {
+            args.evidence = 'node --test test/goal-item.test.mjs';
+        }
         const accepted = await call('goal_milestone', args);
         assert.equal(accepted?.ok, true,
-            `★★ ${shape}：照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+            `★★ ${shape}：照着 nextStep 执行（槽位换成真证据）必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
     }
 
     // ④ 零验收里程碑（add 不挂验收条目）⇒ 只给 milestoneId（+ evidence）。
@@ -1653,9 +1669,13 @@ test('★★★ t184 F1：nextStep 里的 accept 调用**原样执行**必须成
     const params = /goal_milestone\(([^)]*)\)/u.exec(nextStep)?.[1] ?? '';
     const args = { action: 'accept' };
     for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+    // ★★★ t191（O2）：**evidence 槽位是给人填的** —— 原样照抄占位符会被拒 ⇒ 换成真断言。
+    if (typeof args.evidence === 'string' && args.evidence.startsWith('<')) {
+        args.evidence = 'node --test test/goal-item.test.mjs';
+    }
     const accepted = await call('goal_milestone', args);
     assert.equal(accepted?.ok, true,
-        `★★ 零验收里程碑：照着 nextStep 原样执行必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
+        `★★ 零验收里程碑：照着 nextStep 执行（槽位换成真证据）必须成功（实际：${JSON.stringify(accepted?.message ?? accepted)}）`);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1744,4 +1764,49 @@ test('★★★ t183 R7：waived 档要写清 done（含豁免）与 percent（�
     assert.equal(waived.progress.done, waived.progress.doneReal + waived.progress.waived,
         '★ done 恒等式不变');
     assert.equal(waived.progress.percent, 0, '★ percent 仍只算真做完（0/2）');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（O2，真机复现）：**「下一步」里的 evidence 槽位是占位符** ——
+//   模型照抄它 ⇒ 以前被「shell 元字符 >」拒掉（**指错方向**：它会去删字符，
+//   而不是补一条真证据）⇒ 现在要**认出占位符**、说清要换成什么，**并且仍然拒绝**。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191 O2：把下一步里的 evidence 槽位原样交给 accept ⇒ 被拒，但理由说清「这是占位符」', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, runEvidence: PASS_EVIDENCE });
+    const exec = { agent: { session: { id: 't191-o2-hint' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+    // 形状 B（老迁移件）⇒ 下一步里**带** evidence 槽位。
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't191 O2：下一步里的槽位是占位符',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }],
+        }],
+    });
+    const open = await call('goal_milestone', { action: 'list', status: 'open' });
+    const nextStep = String(open.nextStep ?? '');
+    const slot = /evidence:"([^"]*)"/u.exec(nextStep)?.[1] ?? '';
+    assert.notEqual(slot, '', `★ 下一步必须给出 evidence 槽位（实际：${nextStep}）`);
+    assert.match(slot, /^<.+>$/u, `★ 槽位是**占位符**（尖括号包着）（实际：${slot}）`);
+
+    // ★ 照抄槽位 ⇒ 必须被拒（占位符什么都没证明），且理由说清「占位符」。
+    const params = /goal_milestone\(([^)]*)\)/u.exec(nextStep)?.[1] ?? '';
+    const args = { action: 'accept' };
+    for (const m of params.matchAll(/(\w+):"([^"]*)"/gu)) args[m[1]] = m[2];
+    const copied = await call('goal_milestone', args);
+    assert.equal(copied?.ok, false,
+        `★★ 占位符不许当证据通过（实际：${JSON.stringify(copied?.message ?? copied)}）`);
+    const message = String(copied?.message ?? '');
+    assert.match(message, /占位符/u, `★★ 理由要认出「这是占位符」（实际：${message}）`);
+    assert.match(message, /宿主能自己核对/u, `★★ 理由要教「换成一条宿主能自己核对的断言」（实际：${message}）`);
+    assert.doesNotMatch(message, /shell 元字符/u,
+        `★★ 理由不许再拿「shell 元字符」搪塞（指错方向）（实际：${message}）`);
+    // ★ 换成一条**真**断言 ⇒ 同样的调用就能成（槽位是给人填的，不是死的）。
+    const filled = await call('goal_milestone', { ...args, evidence: 'node --test test/goal-item.test.mjs' });
+    assert.equal(filled?.ok, true,
+        `★★ 换成一条真证据后必须能成（实际：${JSON.stringify(filled?.message ?? filled)}）`);
 });

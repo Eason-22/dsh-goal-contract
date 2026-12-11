@@ -5406,3 +5406,225 @@ test('★★★ t184 F4/F8：零验收里程碑只给 milestoneId 也能判（�
   assert.match(String(params.milestone?.description ?? ''), /index 指\*\*里程碑\*\*/u,
     '★★ milestone 的说明与 index 的说法必须一致（不许两套说法打架）');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（N1）：**「要不要交 evidence」只有一条可判规则**，三处文案同源，
+//   并且**两种形状**的行为都要钉住（judge=model + 无 rubric ⇒ 要证据；
+//   judge=model + rubric≠claim ⇒ 不要证据）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191 N1：证据规则写成一条（三处同源）· 形状A judge=model 无 rubric ⇒ 要证据 · 形状B rubric≠claim ⇒ 不要证据', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, stdout: 'OK\\n', stderr: '', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
+  });
+  const exec = { agent: { session: { id: 't191-n1' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+  // ① **三处文案说的是同一条规则**（工具说明 / milestone 参数说明 / 收尾闸的拒绝文案）。
+  const tool = defs.find((one) => one.name === 'goal_milestone');
+  const RULE_MARK = '要交 evidence ⇔ 这条没有冻结判据';
+  assert.match(tool.description, new RegExp(RULE_MARK, 'u'),
+    '★★ 工具说明必须写清那条唯一规则');
+  assert.match(String(tool.parameters.properties.milestone?.description ?? ''), new RegExp(RULE_MARK, 'u'),
+    '★★ milestone 参数说明必须写同一条规则');
+  // ★ 旧的两句**都不许再出现**（它们与实现相反 ⇒ 照做的模型必被拒）。
+  assert.doesNotMatch(tool.description, /judge=model 且没有 checks 的/u,
+    '★★ 工具说明不许再写「judge=model 且没有 checks 的仍要交 evidence」（与实现相反）');
+  assert.doesNotMatch(tool.description, /声明了判据（checks \/ judge）/u,
+    '★★ 工具说明不许再把 judge=model 一概说成免证据');
+  assert.doesNotMatch(String(tool.parameters.properties.milestone?.description ?? ''), /judge=model 且没有 checks 的/u,
+    '★★ 参数说明也不许再写旧那句');
+
+  // ② 收尾闸的拒绝文案也说同一条（以前它写「声明了判据（checks / judge）就免证据」）。
+  await call('goal_lifecycle', {
+    action: 'declare',
+    objective: 't191 N1：收尾闸也要说同一条规则',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['另一条判据'] }],
+    }],
+  }, exec);
+  const blocked = await call('goal_lifecycle', { action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
+  assert.equal(blocked?.ok, false, '★ 前置条件：验收没做完 ⇒ complete 被拒');
+  assert.match(String(blocked?.message ?? ''), new RegExp(RULE_MARK, 'u'),
+    '★★ 收尾闸的拒绝文案必须说同一条规则（实际：' + String(blocked?.message ?? '') + '）');
+  assert.doesNotMatch(String(blocked?.message ?? ''), /声明了判据（checks \/ judge）/u,
+    '★★ 收尾闸不许再写「声明了判据（checks / judge）就免证据」');
+
+  // ③ **形状 A**：judge=model + **不写 rubric**（归一化成 rubric=[claim] ⇒ 老迁移件）⇒ **要证据**。
+  const ledgerA = createLedger(memoryLedgerPort());
+  const defsA = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger: ledgerA,
+    runEvidence: async () => ({ exitCode: 0, stdout: 'OK\\n', stderr: '', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
+  });
+  const execA = { agent: { session: { id: 't191-n1-a' } } };
+  await defsA.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare',
+    objective: 't191 N1 形状 A：judge=model 无 rubric',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model' }],
+    }],
+  }, execA);
+  const withoutEvidenceA = await defsA.find((one) => one.name === 'goal_milestone')
+    .execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' }, execA);
+  assert.equal(withoutEvidenceA?.ok, false,
+    '★★ 形状 A（judge=model 且 rubric 为空/就是那句 claim）不带 evidence 必须被拒');
+  assert.match(String(withoutEvidenceA?.message ?? ''), /evidence/u,
+    '★★ 拒绝理由要说到 evidence（实际：' + String(withoutEvidenceA?.message ?? '') + '）');
+
+  // ④ **形状 B**：judge=model + **rubric≠claim** ⇒ 冻结判据 ⇒ **不要证据**也能判成。
+  const ledgerB = createLedger(memoryLedgerPort());
+  const defsB = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger: ledgerB,
+    runEvidence: async () => ({ exitCode: 0, stdout: 'OK\\n', stderr: '', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
+  });
+  const execB = { agent: { session: { id: 't191-n1-b' } } };
+  await defsB.find((one) => one.name === 'goal_lifecycle').execute({
+    action: 'declare',
+    objective: 't191 N1 形状 B：judge=model + rubric≠claim',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['另一条判据'] }],
+    }],
+  }, execB);
+  const withoutEvidenceB = await defsB.find((one) => one.name === 'goal_milestone')
+    .execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' }, execB);
+  assert.equal(withoutEvidenceB?.ok, true,
+    '★★ 形状 B（judge=model + rubric≠claim）不用交 evidence 也要能判成（实际：'
+    + JSON.stringify(withoutEvidenceB?.message ?? withoutEvidenceB) + '）');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（N2）：**「验收条件」旧词在模型/用户可见的活文案里清干净** ——
+//   0.5.0 的模型是「里程碑 → 验收条目」，「验收条件」是老词（活文案里还剩 7 处：
+//   验收员提示词 4 处 + 面板回执 3 处）。
+//   ★ 守卫：扫这两个文件的**字符串字面量**，出现旧词就红
+//   （注释里的历史叙述**豁免** —— 先剔注释行再扫）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191 N2：critic.js / state-route.js 的活文案里「验收条件」0 处（守卫）', async () => {
+  const OLD_WORD = '验收条件';
+  for (const name of ['critic.js', 'state-route.js']) {
+    const source = await readFile(new URL(`../src/${name}`, import.meta.url), 'utf8');
+    // ★ 先剔注释行（模型看不见注释；JSDoc 里的历史叙述不是模型可见文案）。
+    const codeOnly = source.split('\n')
+      .filter((line) => {
+        const t = line.trim();
+        return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'));
+      })
+      .join('\n');
+    const literals = codeOnly.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/gs) ?? [];
+    const hits = [];
+    for (const lit of literals) {
+      const body = lit.slice(1, -1);
+      if (body.includes(OLD_WORD)) hits.push(body.slice(0, 160));
+    }
+    assert.deepEqual(hits, [],
+      `★★ src/${name} 的模型可见文案里不许再出现旧词「${OLD_WORD}」（0.5.0 的模型是「里程碑 → 验收条目」）：\n${hits.join('\n')}`);
+    // ★★★ 反证：**守卫必须真能抓到旧词**（否则它只是摆设）——
+    //   把旧词注入同一份文本的一份副本 ⇒ 同一套扫描必须报出命中。
+    const injected = codeOnly.replace(/验收条目/u, OLD_WORD);
+    const injectedLiterals = injected.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/gs) ?? [];
+    const injectedHits = [];
+    for (const lit of injectedLiterals) {
+      const body = lit.slice(1, -1);
+      if (body.includes(OLD_WORD)) injectedHits.push(body.slice(0, 160));
+    }
+    assert.ok(injectedHits.length > 0,
+      `★ 守卫必须能抓到旧词「${OLD_WORD}」（反证：注入旧词后同一套扫描必须报出命中）`);
+  }
+  // ★ 新词要真的在**活文案**里（不许只是把旧词删了）。
+  const critic = await readFile(new URL('../src/critic.js', import.meta.url), 'utf8');
+  assert.match(critic, /某一条验收条目已经完成/u,
+    '★ 验收员提示词要写「验收条目」（不是「验收条件」）');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（O2）：**占位符被拒的理由要说清** ——
+//   真机复现：模型照抄本插件给的 evidence 槽位（`<一条宿主能自己核对的断言>`），
+//   却被「证据命令里不许出现 shell 元字符「>」」拒掉 ⇒ **理由指错方向**
+//   （模型会去删字符，而不是补一条真证据）。
+//   ⇒ 现在显式识别占位符 ⇒ 说清「这是占位符，请换成一条宿主能自己核对的断言」；
+//   **仍然拒绝**（占位符什么都没证明）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191 O2：照抄占位符当证据 ⇒ 理由说清「这是占位符」且仍然拒绝', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, stdout: 'OK\\n', stderr: '', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
+  });
+  const exec = { agent: { session: { id: 't191-o2' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+  await call('goal_lifecycle', {
+    action: 'declare',
+    objective: 't191 O2：占位符当证据要被说清',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model' }],
+    }],
+  }, exec);
+
+  // ★ 照抄插件自己给的槽位（这正是真机上发生的那一次）。
+  const copied = await call('goal_milestone', {
+    action: 'accept', milestoneId: 'm1', acceptanceId: 'a1',
+    evidence: '<一条宿主能自己核对的断言>',
+  }, exec);
+  assert.equal(copied?.ok, false, '★★ 占位符不许当证据通过（假证据不许放行）');
+  const message = String(copied?.message ?? '');
+  assert.match(message, /占位符/u, `★★ 理由要认出「这是占位符」（实际：${message}）`);
+  assert.match(message, /宿主能自己核对/u, `★★ 理由要教「换成一条宿主能自己核对的断言」（实际：${message}）`);
+  assert.doesNotMatch(message, /shell 元字符/u,
+    `★★ 理由不许再拿「shell 元字符」搪塞（指错方向：模型会去删字符）（实际：${message}）`);
+  // ★ 被拒之后账本里**不许多出**一条完成记录。
+  const history = await ledger.history('t191-o2');
+  assert.equal(history.filter((one) => one?.kind === 'accept' && one?.accept?.checked === true).length, 0,
+    '★★ 占位符被拒 ⇒ 账本里不许留下「已完成」的记录');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191：**rubric-only 条目的回执不许宣称跑了没跑的东西** ——
+//   无验收员（review 不可用）+ rubric-only（一条 check 都没有）⇒ 回执写「checks 全过」是假话。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191：rubric-only 且没有验收员 ⇒ 回执说「判据已过（未跑验收员）」，不写「checks 全过」', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  // ★ **不给** reviewEvidence（= 没有验收员）⇒ 未评审档。
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, stdout: 'OK\\n', stderr: '', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
+  });
+  const exec = { agent: { session: { id: 't191-rubric-only' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+
+  await call('goal_lifecycle', {
+    action: 'declare',
+    objective: 't191：rubric-only 的回执措辞',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['另一条判据'] }],
+    }],
+  }, exec);
+  const accepted = await call('goal_milestone', {
+    action: 'accept', milestoneId: 'm1', acceptanceId: 'a1',
+  }, exec);
+  assert.equal(accepted?.ok, true,
+    '★★ rubric-only 且没有验收员 ⇒ 仍按「机器判据优先」记完成（实际：'
+    + JSON.stringify(accepted?.message ?? accepted) + '）');
+  const message = String(accepted?.message ?? '');
+  assert.doesNotMatch(message, /checks 全过/u,
+    `★★ rubric-only 的条目**一条 check 都没有** ⇒ 回执不许写「checks 全过」（实际：${message}）`);
+  assert.match(message, /判据已过（未跑验收员）/u,
+    `★★ 回执要写「判据已过（未跑验收员）」（实际：${message}）`);
+  assert.match(message, /未评审/u, `★★ 回执仍要标「未评审」（实际：${message}）`);
+});

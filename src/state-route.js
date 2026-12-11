@@ -3647,7 +3647,7 @@ export function createStateRouteHandler({
                 res.end(JSON.stringify({
                     ok: false,
                     error: 'acceptance-index-out-of-range',
-                    message: `验收项序号越界：这份契约只有 ${contractAcceptance.length} 条验收条件`
+                    message: `验收项序号越界：这份契约只有 ${contractAcceptance.length} 条验收条目`
                         + `（请求的是第 ${zeroIndex + 1} 条）`,
                 }));
                 return true;
@@ -3658,7 +3658,7 @@ export function createStateRouteHandler({
                 res.end(JSON.stringify({
                     ok: false,
                     error: 'acceptance-text-empty',
-                    message: `第 ${zeroIndex + 1} 条验收条件在契约里是空的，勾不了`,
+                    message: `第 ${zeroIndex + 1} 条验收条目在契约里是空的，勾不了`,
                 }));
                 return true;
             }
@@ -3691,7 +3691,7 @@ export function createStateRouteHandler({
                 kind: 'accept',
                 goalId: sessionId,
                 revision: await ledger.currentRevision(sessionId),
-                reason: body?.checked === true ? '勾选了一个验收条件' : '取消勾选了一个验收条件',
+                reason: body?.checked === true ? '勾选了一个验收条目' : '取消勾选了一个验收条目',
                 by: 'user',
                 accept: {
                     index: zeroIndex,
