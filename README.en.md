@@ -390,6 +390,8 @@ The two groups' **config keys, panel location and default models never overwrite
 
 ### 1. The extraction model (`routeExtract` / `card.*`)
 
+**0.5.0 and later: goal attribution is rule-first (no model call by default).** Explicit naming, the item just accepted, keyword hits and path overlap are scored by weight; when it cannot decide, the sentence goes to a queue and the original text is kept. Set `card.mode` to `model` to switch back to the per-turn model call (kept for comparison).
+
 **What it does**: turn natural language into **a structure the code can use directly**.
 
 | Call site | What the model must output | Does the model get to decide? | On failure |
