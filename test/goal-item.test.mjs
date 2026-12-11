@@ -1114,3 +1114,101 @@ test('★★★ t167 N10：list 的 milestoneId 必须**真过滤**（以前只�
     const m1Done = await call('goal_milestone', { action: 'list', status: 'done', milestoneId: 'm1' });
     assert.deepEqual(m1Done.milestones, [], '★★ 交集为空就回空集（不许忽略其中一个条件）');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t171（第十二轮真机复验 t170）：nextStep 修好了却**渲染不输出** ⇒ 模型/用户看不见
+//   宿主只把 render 产物交给模型；N6 把 nextStep 按档算对了、单测也绿，
+//   但渲染器一个字都不吐「下一步」，真机上这条验收等于不存在。
+//   口径：**只有过滤视图**（status != all 或带 milestoneId）才在末尾追加一行；
+//   不带过滤时一律不输出（22 字基线逐字不变）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t171：过滤视图的「下一步」必须以**渲染文本**出现（done / waived / milestoneId 三种）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't171-nextstep' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
+        .output.render(args, value).map((one) => one.text).join('\n');
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't171：下一步要能看见',
+        milestones: [
+            // m1：真做完
+            { id: 'm1', title: '真做完', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }] },
+            // m2：部分豁免（a1 未做 + a2 豁免）⇒ open 且 waived
+            {
+                id: 'm2',
+                title: '部分豁免',
+                acceptance: [
+                    { id: 'a1', claim: '乙一', judge: 'model', rubric: ['乙一'] },
+                    { id: 'a2', claim: '乙二', judge: 'model', rubric: ['乙二'] },
+                ],
+            },
+            // m3：全豁免 ⇒ 只归 waived
+            { id: 'm3', title: '全豁免', acceptance: [{ id: 'a1', claim: '丙一', judge: 'model', rubric: ['丙一'] }] },
+        ],
+    });
+    assert.equal((await call('goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'true' }))?.ok, true);
+    assert.equal((await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm2', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
+    }))?.ok, true);
+    assert.equal((await call('goal_milestone', {
+        action: 'waive', milestoneId: 'm3', acceptanceId: 'a1', reason: '这条判据本身写错了，本轮不做',
+    }))?.ok, true);
+
+    // ① status=done：渲染里必须有「下一步」，且**不再**说「还有 N 条没判」（done 档已无可判）。
+    const done = await call('goal_milestone', { action: 'list', status: 'done' });
+    const doneText = render({ action: 'list', status: 'done' }, done);
+    assert.match(doneText, /^下一步：/mu, `★★ done 视图的渲染必须带「下一步」（宿主只把 render 产物交给模型）：\n${doneText}`);
+    assert.match(doneText, /下一步：这一档没有待判的条目/u, `★★ done 的下一步取本档 nextStep：\n${doneText}`);
+    assert.doesNotMatch(doneText, /还有 \d+ 条验收条目没判/u, `★★ done 视图不许再说「还有 N 条没判」：\n${doneText}`);
+
+    // ② status=waived：渲染里的「下一步」必须带**本档剩余数**（m2.a1 一条未做 ⇒ 1）。
+    const waived = await call('goal_milestone', { action: 'list', status: 'waived' });
+    const waivedText = render({ action: 'list', status: 'waived' }, waived);
+    assert.match(waivedText, /^下一步：这一档还有 1 条验收条目没判/mu, `★★ waived 视图的下一步要报本档剩余数：\n${waivedText}`);
+
+    // ③ milestoneId 视图：也必须有下一步，且只描述这一条（不许出现别的里程碑的 claim）。
+    const onlyM3 = await call('goal_milestone', { action: 'list', milestoneId: 'm3' });
+    const onlyM3Text = render({ action: 'list', milestoneId: 'm3' }, onlyM3);
+    assert.match(onlyM3Text, /^下一步：/mu, `★★ milestoneId 视图也必须带下一步：\n${onlyM3Text}`);
+    assert.match(onlyM3Text, /只看里程碑 m3/u, '★ 还是要标出范围');
+    assert.doesNotMatch(onlyM3Text, /甲一|乙一|乙二/u, '★★ milestoneId 视图不许出现别的里程碑的条目');
+
+    // ④ 对照：**不带过滤**（all + 无 milestoneId）一律不输出「下一步」。
+    const all = await call('goal_milestone', { action: 'list', status: 'all' });
+    const allText = render({ action: 'list', status: 'all' }, all);
+    assert.doesNotMatch(allText, /^下一步：/mu, `★★ all 视图不许输出「下一步」（老基线逐字不变）：\n${allText}`);
+    // 且 JSON 仍然是最后一行（说明没有把新行追加到末尾）。
+    const allLines = allText.split('\n');
+    assert.match(allLines[allLines.length - 1], /^结构化（JSON）：/u, '★ all 视图最后一行仍是结构化 JSON（没被追加破坏）');
+});
+
+test('★★★ t171：不带过滤时渲染**逐字等于**老基线（22 字 message，不含「下一步」）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't171-baseline' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
+        .output.render(args, value).map((one) => one.text).join('\n');
+
+    await call('goal_lifecycle', {
+        action: 'declare',
+        objective: 't171：基线不许破',
+        milestones: [{
+            id: 'm1',
+            title: '甲',
+            acceptance: [
+                { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+                { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+            ],
+        }],
+    });
+    const all = await call('goal_milestone', { action: 'list', status: 'all' });
+    const text = render({ action: 'list', status: 'all' }, all);
+    // ★ 冻结字面量（与 t164 N2 同一份基线）：22 个字，一个字都不许多。
+    assert.equal(text, '里程碑 1 条；真做完 0/2 条验收条目。', '★★ 不带过滤的渲染必须与老基线逐字相同');
+    assert.equal([...text].length, 22, '★★ 22 字基线不许破');
+    assert.doesNotMatch(text, /下一步/u, '★★ 不是过滤视图就不许出现「下一步」');
+});

@@ -4462,6 +4462,14 @@ const MILESTONE_OUTPUT = {
             notesOpen: Number(value?.notesOpen) || 0,
         };
         lines.push(`结构化（JSON）：${JSON.stringify(payload)}`);
+        // ★★★ t171（第十二轮真机复验 t170）：**nextStep 必须进渲染文本** ——
+        //   宿主只把 render 产物交给模型，光放在返回对象里模型/用户都看不见
+        //   （N6 把 nextStep 按档算对了，但真机上「下一步」一个字都不显示）。
+        //   ★ 只在**过滤视图**（带 status 或 milestoneId）末尾追加一行；
+        //     不带过滤（all + 无 milestoneId）**一律不输出** —— 老基线（22 字的 message）
+        //     必须逐字不变（那条逐字断言还钉着）。
+        const nextStepText = String(value?.nextStep ?? '').trim();
+        if (scoped && nextStepText !== '') lines.push(nextStepText);
         return [{ type: 'text', text: lines.join('\n') }];
     },
 };

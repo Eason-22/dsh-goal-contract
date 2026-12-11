@@ -4696,3 +4696,56 @@ test('★★★ t167 N9：milestone 的输出 schema 必须声明 notesOpen（�
     assert.ok(schema.properties?.[key], `★ ${key} 也必须在 schema 里声明`);
   }
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t171（第十二轮真机复验 t170）：nextStep 必须以**渲染文本**出现（宿主只交 render 产物）
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t171：milestone list 的渲染 —— 过滤视图带「下一步」，不带过滤**一字不加**', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const EXEC171 = { agent: { session: { id: 't171-tools' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, EXEC171);
+  const render = (args, value) => defs.find((one) => one.name === 'goal_milestone')
+    .output.render(args, value).map((one) => one.text).join('\n');
+
+  await call('goal_lifecycle', {
+    action: 'declare',
+    objective: 't171：下一步要能看见（tools 侧）',
+    milestones: [{
+      id: 'm1',
+      title: '甲',
+      acceptance: [
+        { id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] },
+        { id: 'a2', claim: '甲二', judge: 'model', rubric: ['甲二'] },
+      ],
+    }],
+  });
+
+  // ① 不带过滤：message 逐字（22 字），**不许**出现「下一步」。
+  const all = await call('goal_milestone', { action: 'list', status: 'all' });
+  const allText = render({ action: 'list', status: 'all' }, all);
+  assert.equal(allText, '里程碑 1 条；真做完 0/2 条验收条目。', '★★ 不带过滤必须逐字等于老基线');
+  assert.doesNotMatch(allText, /下一步/u, '★★ 不带过滤不许输出「下一步」');
+
+  // ② 过滤视图（open）：渲染末尾必须有「下一步」，且是本档的剩余数（2 条都没判）。
+  const open = await call('goal_milestone', { action: 'list', status: 'open' });
+  const openText = render({ action: 'list', status: 'open' }, open);
+  assert.match(openText, /^下一步：这一档还有 2 条验收条目没判/mu, `★★ open 渲染必须带本档下一步：\n${openText}`);
+  // ③ 返回对象里也有同一句话（渲染与字段同源，不许两套说法）。
+  assert.equal(String(open.nextStep ?? ''), '下一步：这一档还有 2 条验收条目没判（goal_milestone(action:"accept")）。',
+    '★ nextStep 字段与渲染文本必须一致（同一个来源）');
+  // ④ 传了 milestoneId 也算过滤视图 ⇒ 必须带下一步。
+  const byId = await call('goal_milestone', { action: 'list', milestoneId: 'm1' });
+  const byIdText = render({ action: 'list', milestoneId: 'm1' }, byId);
+  assert.match(byIdText, /^下一步：/mu, `★★ milestoneId 视图必须带下一步：\n${byIdText}`);
+
+  // ⑤ 关键对照：**all 且有豁免**时渲染会走「明细 + JSON」那条路（不早退），此时也**不许**加下一步
+  //   （否则「不带过滤一律不输出」这条只被早退路径保护，改一行就破）。
+  assert.equal((await call('goal_milestone', {
+    action: 'waive', milestoneId: 'm1', acceptanceId: 'a2', reason: '这条判据本身写错了，本轮不做',
+  }))?.ok, true);
+  const allWaived = await call('goal_milestone', { action: 'list', status: 'all' });
+  const allWaivedText = render({ action: 'list', status: 'all' }, allWaived);
+  assert.match(allWaivedText, /已豁免明细/u, '★ 前置：all+豁免时确实走了明细渲染（不是早退）');
+  assert.doesNotMatch(allWaivedText, /^下一步：/mu, `★★ 不带过滤（哪怕有豁免）也不许输出「下一步」：\n${allWaivedText}`);
+});
