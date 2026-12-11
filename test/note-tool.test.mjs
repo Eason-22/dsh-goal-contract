@@ -50,7 +50,7 @@ function toolOf(defs, name) {
     return tool;
 }
 
-test('note：工具存在；action 必填且只有三个合法值；严格模式；输出契约不许出现 goalId', () => {
+test('note：工具存在；action 必填且只有三个合法值；严格模式；输出契约必须声明 goalId', () => {
     const { defs } = freshDefs();
     const tool = toolOf(defs, 'goal_note');
     assert.ok(tool, 'note 必须在工具表里');
@@ -63,11 +63,13 @@ test('note：工具存在；action 必填且只有三个合法值；严格模式
     // ★ 每个动作各自认哪些字段（白名单外的键一律拒）。
     assert.deepEqual([...NOTE_ACTION_KEYS.add].sort(), ['cue', 'source', 'text'], 'add 的字段表');
     assert.deepEqual([...NOTE_ACTION_KEYS.settle].sort(), ['id', 'reason', 'status'], 'settle 的字段表');
-    // ★ 输出契约不许出现 goalId（目标永远跟会话走，模型不能指定目标）。
+    // ★★★ t191（R4）：**输出契约要声明 goalId** —— 返回值每次都带它（审计事实）⇒
+    //   产出键 ↔ schema 必须对齐（口径翻转 = 变严，不是放松）。
+    //   ★ **输入**参数里仍然不许出现 goalId（目标永远跟会话走，模型不能指定目标）。
     assert.equal(
         Object.prototype.hasOwnProperty.call(tool.output?.schema?.properties ?? {}, 'goalId'),
-        false,
-        '★ 输出契约不许声明 goalId',
+        true,
+        '★★ 输出契约必须声明 goalId（t191 R4：返回值每次都带它）',
     );
     // ★ 对外可见名单：真机只暴露 note，老名字不再对外。
     assert.ok(GOAL_TOOL_NAMES_VISIBLE.includes('goal_note'), '对外名单里必须有 note');

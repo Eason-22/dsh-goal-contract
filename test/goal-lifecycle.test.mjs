@@ -59,7 +59,7 @@ const DECLARE_ARGS = {
     acceptance: ['登录页按钮真的变成深蓝'],
 };
 
-test('goal_lifecycle：工具存在；action 必填且只有三个合法值；严格模式；输出契约不许出现 goalId；v5 的 **milestones** / plan 参数在册', () => {
+test('goal_lifecycle：工具存在；action 必填且只有三个合法值；严格模式；输出契约必须声明 goalId；v5 的 **milestones** / plan 参数在册', () => {
     const { defs } = freshDefs();
     const tool = toolOf(defs, 'goal_lifecycle');
     assert.deepEqual(
@@ -84,9 +84,11 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
         !('goalId' in (tool.parameters?.properties ?? {})),
         '输入参数里不许出现 goalId（目标永远跟会话走）',
     );
+    // ★★★ t191（R4）：**输出契约要声明 goalId** —— 返回值每次都带它 ⇒ 产出键 ↔ schema 必须对齐
+    //   （口径翻转 = 变严，不是放松）。**输入**参数里仍然不许出现 goalId。
     assert.ok(
-        !('goalId' in (tool.output?.schema?.properties ?? {})),
-        '输出契约里不许出现 goalId（范围用 scope 报）',
+        'goalId' in (tool.output?.schema?.properties ?? {}),
+        '★★ 输出契约里必须声明 goalId（t191 R4：返回值每次都带它）',
     );
     assert.ok(tool.output?.schema, '必须有 output.schema');
     assert.equal(typeof tool.output?.render, 'function', '必须有 output.render');

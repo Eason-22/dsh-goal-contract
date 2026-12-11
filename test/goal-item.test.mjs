@@ -94,7 +94,7 @@ async function entryCount(ledger) {
 
 // ── ① 形状 ────────────────────────────────────────────────────────────────
 
-test('goal_item：工具存在；action 必填且只有三个合法值；严格模式；输出契约不许出现 goalId', () => {
+test('goal_item：工具存在；action 必填且只有三个合法值；严格模式；输出契约必须声明 goalId', () => {
     const { defs } = freshDefs();
     const tool = toolOf(defs, 'goal_milestone');
     // ★★★ t140：这张表**不再手抄一份键名**，而是从实际校验表派生（唯一真相在 src/tools.js）。
@@ -122,9 +122,11 @@ test('goal_item：工具存在；action 必填且只有三个合法值；严格�
         !('goalId' in (tool.parameters?.properties ?? {})),
         '输入参数里不许出现 goalId（目标永远跟会话走）',
     );
+    // ★★★ t191（R4）：**输出契约要声明 goalId** —— 返回值每次都带它 ⇒ 产出键 ↔ schema 必须对齐
+    //   （口径翻转 = 变严，不是放松）。**输入**参数里仍然不许出现 goalId。
     assert.ok(
-        !('goalId' in (tool.output?.schema?.properties ?? {})),
-        '输出契约里不许出现 goalId（范围用 scope 报）',
+        'goalId' in (tool.output?.schema?.properties ?? {}),
+        '★★ 输出契约里必须声明 goalId（t191 R4：返回值每次都带它）',
     );
     assert.ok(tool.output?.schema, '必须有 output.schema');
     assert.equal(typeof tool.output?.render, 'function', '必须有 output.render');

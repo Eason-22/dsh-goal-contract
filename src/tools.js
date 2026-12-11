@@ -105,7 +105,11 @@ import {
 // ★★★ t29（施工总纲 §15.4「规格 C」）：**验收预检内核**（纯函数，不读盘、不调模型）。
 //   · classifyReject       —— 把一次被拒归到确定的类别，并给三个下一步（带工具与参数提示）；
 //   · preflightAcceptance —— 声明 / 修订时检出复合 / 实现细节 / 不可证措辞（**只提示不拦**）。
-import { classifyReject, preflightAcceptance } from './accept-precheck.js';
+import { classifyReject, preflightAcceptance, EVIDENCE_REQUIRED_RULE } from './accept-precheck.js';
+// ★★★ t191（R1）：「要不要交 evidence」那条规则的真身在 **src/accept-precheck.js**（上游那一份）——
+//   本文件 import 上面那个模块，所以这里**只能用**它（再手抄一份就是第二份会一起过期的副本）。
+//   ★ 对外仍然从这里导出（工具说明 / 收尾闸 / 外部用例都按 `src/tools.js` 取），但**值只有一份**。
+export { EVIDENCE_REQUIRED_RULE };
 // ★★★ t29：把二审结论整理成「模型照着能走下一步」的一段话（纯函数）。
 //   ★ 它**不改** reviewMilestoneEvidence 的返回键集（那边只许「够不够 + 谁审的」），
 //     只在这里把「理由可不可执行 / 是不是弃权交人」判出来。
@@ -505,6 +509,8 @@ const GOAL_ASK_OUTPUT = {
             // ★ v5 / P3-1 / t18 L1：**ok 也要声明**（施工总纲 §4.5.1 把 ok 列在输出键里；
             //   产出侧双向比对也靠它判「这条路线成功了」）。
             ok: { type: 'boolean' },
+            // ★★★ t191（R4）：这一族**不继承** GOAL_TOOL_OUTPUT（它是独立的一份）⇒ goalId 要**自己**声明。
+            goalId: { type: 'string', description: '★ 这次落在哪个目标的账上（= 会话 id；只读，不可传）。' },
             status: { type: 'string', enum: ['pending', 'rejected', 'voided'] },
             callId: { type: 'string' },
             error: { type: 'string' },
@@ -1930,9 +1936,10 @@ function plainText(value) {
  * `additionalProperties: true` 是故意的：宿主会拿这个 schema 校验工具返回值，
  * 而返回值比 schema 里声明的多（entries / kind 等）。**输入**契约才是严格的那个。
  *
- * ★ 这里**不声明 goalId**：目标永远跟会话走（`goalIdOf(exec)`），
+ * ★★★ t191（R4）：**输出契约要声明 `goalId`** —— 返回值每次都带它（审计事实：
+ *   这次落在哪个目标的账上）⇒ 产出键 ↔ schema 必须对齐。
+ *   ★ 但**输入**参数里仍然**不许**出现 goalId —— 目标永远跟会话走（`goalIdOf(exec)`），
  *   模型不能指定目标 —— 它要是以为能传 goalId，就会以为能往别的会话的账本上写。
- *   返回值里仍然带 goalId（审计事实：这次落在哪个目标的账上），但契约里不提它。
  */
 /**
  * 用户「当面确认」的时效窗口（毫秒）。
@@ -2010,25 +2017,26 @@ export const EVIDENCE_TEMPLATE = [
 ].join('\n');
 
 /**
- * ★★★ t191（N1）：**「要不要交 evidence」的唯一可判规则** —— 三处文案（工具说明 /
- *   `milestone` 参数说明 / 收尾闸的拒绝文案）**共用这一句**，不许各写各的。
+ * ★★★ t191（R1）：「要不要交 evidence」那条规则的**真身已搬到 src/accept-precheck.js**。
  *
- * ★ 为什么必须写成**一条**（第八轮审查 N1）：
- *   以前这三处说的**不是同一件事**：
- *     · 工具说明写「judge=model 且没有 checks 的仍要交 evidence」；
- *     · 收尾闸写「声明了判据（checks / judge）就不用交证据」。
- *   ⇒ 一处把 `judge=model + rubric≠claim`（**不用交**）说成要交，另一处把
- *     `judge=model + rubric=claim`（**要交**）说成不用交 —— 照着做的模型**必被拒**。
+ * ★ 为什么搬（第八轮审查 R1）：
+ *   以前这条规则在**三处**各写一遍 —— 工具说明 / 收尾闸（都在本文件）与
+ *   **NEXT_STEPS 回落表**（在 src/accept-precheck.js）—— 而回落表那句是**手抄**的，
+ *   讲的是**已被判错**的旧规则（judge=model + rubric≠claim 的老迁移件照它做**当场被拒**）。
+ *   而 src/tools.js **import** accept-precheck.js ⇒ 反过来再 import 就是**循环依赖**（仓里有守卫）。
+ *   ⇒ 规则常量住在**上游**的 accept-precheck.js，本文件从那里取（见上面的 import）。
  *
  * ★ 规则本身（与实现 {@link isFrozenJudgmentEntry} **同源**，不是另写一套）：
  *   **要交 evidence ⇔ 这条没有冻结判据**
  *   （= 没有 checks ∧ judge 不是 machine/human ∧ rubric 为空或只是那句 claim 的老迁移件）。
  *
+ * ★ ★★ **诚实口径**（t191，真机第十七轮）：judge=model + rubric≠claim ⇒ 按规则**不用交**，
+ *   但**评审员没有机器输出就判不过** ⇒ 文案写清「建议给这条声明 checks，或补一条 evidence」。
+ *   ★ **不许为此放宽评审闸**（判定本体一个字都没改）。
+ *
  * @type {string}
+ * @see {@link EVIDENCE_REQUIRED_RULE}（真身在 src/accept-precheck.js）
  */
-export const EVIDENCE_REQUIRED_RULE = '**要交 evidence ⇔ 这条没有冻结判据**'
-    + '（有 checks ∨ judge 是 machine/human ∨ rubric 非空且非老迁移件 ⇒ 不用你交）；'
-    + 'judge=model 时 rubric 非空且不是那句 claim ⇒ 不用交，否则要交一条宿主能自己核对的断言。';
 
 /** 一条 file 证据最多读多少字节（超了就不逐字核对 —— 读大文件会拖慢每一轮）。 */
 export const MAX_EVIDENCE_FILE_BYTES = 1024 * 1024;
@@ -2765,6 +2773,12 @@ const GOAL_TOOL_OUTPUT = {    schema: {
             ok: { type: 'boolean' },
             status: { type: 'string', enum: ['ok', 'error'] },
             message: { type: 'string' },
+            // ★★★ t191（R4）：**输出契约要声明 `goalId`** —— 四种工具的**每一种返回**都带它
+            //   （审计事实：这次落在哪个目标的账上）。以前不声明 ⇒ 产出侧多一个未声明的键
+            //   （宽松 schema 下宿主不拒，但「产出键 ↔ schema 双向对齐」那层会记成观察）。
+            //   ★ **输入**参数里仍然**不许**出现 goalId —— 目标永远跟会话走（`goalIdOf(exec)`），
+            //     模型不能指定目标（它要是以为能传 goalId，就会以为能往别的会话的账本上写）。
+            goalId: { type: 'string', description: '★ 这次落在哪个目标的账上（= 会话 id；只读，不可传）。' },
             revision: { type: 'integer' },
             // ★ enum 从**常量**派生（LEDGER_ALL_KINDS）：手写一份数组迟早漏项，
             //   漏项 = 宿主校验工具返回值时报「X is not a declared property」。
@@ -3640,7 +3654,9 @@ const ACCEPTANCE_COUNT_BASIS = '（口径：验收条目各算 1 条；没有验
  *   （本仓踩过这个坑，见 {@link GOAL_CLAIM_OUTPUT} 的同一段说明）。
  *   ⇒ 顶层放开（跟 GOAL_CLAIM_OUTPUT 同一个做法），该声明的字段照样声明。
  *
- * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ * ★★★ t191（R4）：**输出契约要声明 `goalId`** —— 返回值每次都带它（审计事实：
+ *   这次落在哪个目标的账上）⇒ 产出键 ↔ schema 必须对齐。
+ *   ★ 但**输入**参数里仍然**不许**出现 goalId —— 目标永远跟会话走（`goalIdOf(exec)`），
  *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
  */
 const GOAL_QUERY_OUTPUT = {
@@ -4037,7 +4053,9 @@ const GOAL_QUERY_OUTPUT = {
  *   三条路的返回字段**完全不同**（与 {@link GOAL_QUERY_OUTPUT} 同一个做法：
  *   用严格 schema 的话，另外两条路会当场报「X is not a declared property」而整只工具报废）。
  *
- * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ * ★★★ t191（R4）：**输出契约要声明 `goalId`** —— 返回值每次都带它（审计事实：
+ *   这次落在哪个目标的账上）⇒ 产出键 ↔ schema 必须对齐。
+ *   ★ 但**输入**参数里仍然**不许**出现 goalId —— 目标永远跟会话走（`goalIdOf(exec)`），
  *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
  */
 /**
@@ -4050,6 +4068,8 @@ const NOTE_OUTPUT = {
             ok: { type: 'boolean' },
             status: { type: 'string' },
             message: { type: 'string' },
+            // ★★★ t191（R4）：这一族**不继承** GOAL_TOOL_OUTPUT（它是独立的一份）⇒ goalId 要**自己**声明。
+            goalId: { type: 'string', description: '★ 这次落在哪个目标的账上（= 会话 id；只读，不可传）。' },
             nextStep: { type: 'string', description: '★ 下一步（回执固定带：当前状态 + 下一步 + 未结 note 数）。' },
             revision: { type: 'integer' },
             noteId: { type: 'string' },
@@ -4309,7 +4329,9 @@ const GOAL_COMPLETE_OUTPUT = {
  *   另外一条路会当场报「X is not a declared property」而整只工具报废。
  *   所以顶层 additionalProperties: true，该声明的字段照样声明。
  *
- * ★ **不许声明 goalId** —— 目标永远跟会话走（goalIdOf(exec)），
+ * ★★★ t191（R4）：**输出契约要声明 `goalId`** —— 返回值每次都带它（审计事实：
+ *   这次落在哪个目标的账上）⇒ 产出键 ↔ schema 必须对齐。
+ *   ★ 但**输入**参数里仍然**不许**出现 goalId —— 目标永远跟会话走（goalIdOf(exec)），
  *   模型不能指定目标（test/tools.test.mjs 明令禁止）。
  */
 const GOAL_LIFECYCLE_OUTPUT = {
@@ -4339,7 +4361,9 @@ const GOAL_LIFECYCLE_OUTPUT = {
  *   声明任何一种都会让另外一条路当场报「invalid output」——
  *   顶层 additionalProperties: true ⇒ 不声明 = 不校验，两条路都过。
  *
- * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ * ★★★ t191（R4）：**输出契约要声明 `goalId`** —— 返回值每次都带它（审计事实：
+ *   这次落在哪个目标的账上）⇒ 产出键 ↔ schema 必须对齐。
+ *   ★ 但**输入**参数里仍然**不许**出现 goalId —— 目标永远跟会话走（`goalIdOf(exec)`），
  *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
  */
 const GOAL_ITEM_OUTPUT = {
@@ -4393,7 +4417,9 @@ const GOAL_ITEM_OUTPUT = {
  *   （与 {@link GOAL_ITEM_OUTPUT} 同一个做法：用严格 schema 的话，另外一条路会当场报
  *   「X is not a declared property」而整只工具报废）。
  *
- * ★ **不许声明 `goalId`** —— 目标永远跟会话走（`goalIdOf(exec)`），
+ * ★★★ t191（R4）：**输出契约要声明 `goalId`** —— 返回值每次都带它（审计事实：
+ *   这次落在哪个目标的账上）⇒ 产出键 ↔ schema 必须对齐。
+ *   ★ 但**输入**参数里仍然**不许**出现 goalId —— 目标永远跟会话走（`goalIdOf(exec)`），
  *   模型不能指定目标（`test/tools.test.mjs` 明令禁止）。
  */
 const GOAL_CONTRACT_OUTPUT = {
@@ -5248,14 +5274,45 @@ export const EVIDENCE_FORBIDDEN_TOKENS = Object.freeze([
 ]);
 
 /**
+ * ★★★ t191（R3）：**evidence 槽位**（给模型照抄的那句占位）。
+ *
+ * ★ 为什么提到模块级：它同时是「下一步提示里给模型的那个槽位」与
+ *   「占位符识别要认出的那个形态」—— 两处必须是**同一个**常量
+ *   （各写一份 ⇒ 槽位改了、识别还认旧形态 ⇒ 理由又指错方向）。
+ *
+ * @type {string}
+ */
+export const EVIDENCE_SLOT = '<一条宿主能自己核对的断言>';
+
+/**
+ * ★★★ t191（R3）：**什么才算「占位符」**（收紧后的口径）。
+ *
+ * ★ 以前是一刀切 `/<[^<>]+>/` ⇒ `node -e "console.log('<b>x</b>')"` 这种
+ *   **正当命令**里的 `<b>` 也被说成「占位符」⇒ **理由指错方向**：
+ *   模型会去**删字符**（把 `<` `>` 去掉得到一句更没用的废话），而不是**补一条真证据**。
+ *
+ * ★ 收紧后的判据：**尖括号里带中文**才算占位符
+ *   （`EVIDENCE_SLOT` 本身、`<里程碑 id>`、`<应含的那段文字>` …）
+ *   —— 那明显不是命令，是「等人填的槽位」；
+ *   而 `<b>` / `<div>` 这类 ASCII 标签**不是**占位符
+ *   （它们是命令的一部分，会被另一道「不许出现 shell 元字符」的闸按元字符拒掉 —— 那个理由是对的）。
+ *
+ * @type {RegExp}
+ */
+const EVIDENCE_PLACEHOLDER_PATTERN = /<[^<>]*[\u3400-\u9fff\uf900-\ufaff][^<>]*>/u;
+
+/**
  * ★★★ t191（O2）：**认出「占位符证据」**（纯函数：不跑命令、不碰磁盘）。
  *
  * ★ 为什么要单独认（真机复现，第十四轮）：
- *   模型照抄本插件给的 evidence 槽位（`<一条宿主能自己核对的断言>`），
+ *   模型照抄本插件给的 evidence 槽位（`${EVIDENCE_SLOT}`），
  *   旧文案把它当「shell 元字符「>」」拒掉 —— **理由指错方向**：
  *   模型会去**删字符**（把 `<` `>` 去掉得到一句更没用的废话），而不是**补一条真证据**。
  *   ⇒ 现在先认出「这是占位符」，说清要换成什么；**仍然拒绝**（占位符什么都没证明，
  *     假证据不许通过 —— 这里只换理由，不放松判定）。
+ *
+ * ★★ t191（R3）：**只认真正的占位符**（见 {@link EVIDENCE_PLACEHOLDER_PATTERN}）——
+ *   正当命令里的 `<b>` 不再被说成占位符（理由不许指错方向）。
  *
  * @param {any} value 一条证据（字符串命令 / 证据数组）。
  * @returns {string} 非空 = 占位符的拒绝理由；空串 = 不是占位符。
@@ -5270,7 +5327,7 @@ export function evidencePlaceholderReasonOf(value) {
         }
     }
     for (const command of commands) {
-        const hit = /<[^<>]+>/u.exec(command);
+        const hit = EVIDENCE_PLACEHOLDER_PATTERN.exec(command);
         if (hit === null) continue;
         return `证据里写的是**占位符**（${hit[0]}），不是一条真的断言 —— `
             + '它什么都没证明，不能当证据用。'
@@ -11495,7 +11552,8 @@ downgradeApproved = null,
         }
         const PENDING_HINT_LIMIT = 3;
         // ★ evidence 槽位：明写「这是一条宿主能自己核对的断言」（模型照着填真证据）。
-        const EVIDENCE_SLOT = '<一条宿主能自己核对的断言>';
+        //   ★★★ t191（R3）：**用模块级那一份常量**（{@link EVIDENCE_SLOT}）——
+        //   它同时是「提示里给模型的槽位」与「占位符识别认的形态」，必须是同一个。
         const pendingHints = pendingUnits.slice(0, PENDING_HINT_LIMIT).map((one) => {
             const evidencePart = one.needsEvidence ? `, evidence:"${EVIDENCE_SLOT}"` : '';
             return one.kind === 'entry'

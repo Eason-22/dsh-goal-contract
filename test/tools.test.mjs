@@ -7,18 +7,23 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 
 import {
   DECISION_NATIVE_GOAL_DEGRADED,
+  EVIDENCE_REQUIRED_RULE,
+  EVIDENCE_SLOT,
   GOAL_TOOL_NAMES,
   GOAL_TOOL_NAMES_VISIBLE,
   NATIVE_GOAL_DEFAULT_ENABLED,
   NATIVE_GOAL_REQUIRED_METHODS,
   agentIdCandidates,
   buildGoalToolDefinitions,
+  checkEvidenceCommand,
   createNativeGoalSync,
+  evidencePlaceholderReasonOf,
   goalIdOf,
+  isFrozenJudgmentEntry,
   isNativeGoalServiceAvailable,
   isRootAgent,
   lastRootAgentDegradeRecord,
@@ -38,6 +43,26 @@ import {
   reduceAcceptanceChecks,
   reduceGoalState,
 } from '../src/ledger.js';
+
+/**
+ * ★★★ t191（R2 扩）：**旧词「验收条件」在注释里的逐条豁免**（文件 + 处数 + 理由）。
+ *
+ * ★ 为什么逐条登记：守卫只对**字符串字面量**硬（模型看得见的那一份）；
+ *   注释里的旧词是历史叙述 / 内部形状说明（模型看不见），但也不放任不管 ——
+ *   将来有人在注释里加一句**描述现行机制**的旧词，同样会误导下一个人。
+ *   ⇒ 每一处豁免登记成行，**处数逐字相等**：多一处/少一处都当场红
+ *     （要么改文案，要么补一行理由）。
+ *
+ * @type {{file: string, count: number, why: string}[]}
+ */
+const OLD_WORD_COMMENT_EXEMPTIONS = [
+    { file: 'src/client.js', count: 8, why: '面板侧**旧形状**的历史叙述（勾选态归约 / 回执字段说明）—— 模型与用户可见的文案里已清零' },
+    { file: 'src/critic.js', count: 4, why: '验收员提示词的**历史说明**（以前那一行写了什么）—— 提示词正文已改成「验收条目」' },
+    { file: 'src/ledger.js', count: 3, why: '账本内部**字段形状**的说明（acceptance 这个键名照旧）—— 不是模型可见文案' },
+    { file: 'src/rules.js', count: 1, why: '**参数名** acceptance 的形状说明（键名照旧，不是措辞）' },
+    { file: 'src/state-route.js', count: 2, why: '面板**勾选动作**的内部说明（append-only 口径）—— 不是模型可见文案' },
+    { file: 'src/tools.js', count: 6, why: '工具内部**参数形状 / 历史变更**的说明（含一句「以前这里写…」的变更留痕）—— 不是模型可见文案' },
+];
 import { actionFromExecution, evaluateAction } from '../src/rules.js';
 
 /**
@@ -147,15 +172,19 @@ test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被
     assert.equal(typeof definition.output.render, 'function', `${definition.name} 缺 output.render`);
     assert.equal(definition.output.schema.type, 'object');
     assert.notEqual(definition.output.type, 'object', 'output 不能是裸 schema');
-    // ★ 目标永远跟会话走（goalIdOf(exec)）：模型不能指定目标，
-    //   所以任何契约（输入参数 / 输出 schema）里都不许再出现 goalId。
+    // ★★★ t191（R4）：**输入**不许出现 goalId、**输出**必须声明 goalId ——
+    //   输入侧：目标永远跟会话走（goalIdOf(exec)）⇒ 模型不能指定目标
+    //     （它要是以为能传 goalId，就会以为能往别的会话的账本上写）；
+    //   输出侧：四个工具的**每一种返回**都带 goalId（审计事实：这次落在哪个目标的账上）
+    //     ⇒ 产出键 ↔ schema 必须对齐（以前输出侧不声明 ⇒ 那层对齐检查记成观察）。
+    //   ★ 口径是**翻转**（不是放松）：输出侧从「不许声明」改成「必须声明」。
     assert.ok(
       !('goalId' in definition.parameters.properties),
       `${definition.name} 的输入参数里不许出现 goalId`,
     );
     assert.ok(
-      !('goalId' in definition.output.schema.properties),
-      `${definition.name} 的输出契约里不许出现 goalId`,
+      'goalId' in definition.output.schema.properties,
+      `${definition.name} 的输出契约里必须声明 goalId（返回值每次都带它）`,
     );
   }
 });
@@ -1523,9 +1552,10 @@ test('★ goal_complete 的工具契约：严格模式 + 新增字段全部写�
     ['completed', 'skipped', 'degraded'],
   );
   assert.equal(completeTool.output.schema.properties.native.additionalProperties, false);
-  // 目标永远跟会话走：契约里不许出现 goalId。
+  // ★★★ t191（R4）：输入不许出现 goalId（模型不能指定目标）；**输出必须声明** goalId
+  //   （返回值每次都带它 ⇒ 产出键 ↔ schema 对齐）。口径翻转 = 变严，不是放松。
   assert.ok(!('goalId' in completeTool.parameters.properties));
-  assert.ok(!('goalId' in completeTool.output.schema.properties));
+  assert.ok('goalId' in completeTool.output.schema.properties);
 });
 
 // ── 验收员二审（2026-11-06 用户拍板的第⑤条）──────────────────────────
@@ -5503,48 +5533,15 @@ test('★★★ t191 N1：证据规则写成一条（三处同源）· 形状A j
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ★★★ t191（N2）：**「验收条件」旧词在模型/用户可见的活文案里清干净** ——
-//   0.5.0 的模型是「里程碑 → 验收条目」，「验收条件」是老词（活文案里还剩 7 处：
-//   验收员提示词 4 处 + 面板回执 3 处）。
-//   ★ 守卫：扫这两个文件的**字符串字面量**，出现旧词就红
+// ★★★ t191（N2 → 第十一轮收口扩到**全 src**）：**「验收条件」旧词在模型/用户可见的
+//   活文案里清干净** ——
+//   0.5.0 的模型是「里程碑 → 验收条目」，「验收条件」是老词。
+//   ★★★ 第十一轮收口（R2）：守卫**原来只扫 critic.js + state-route.js 两个文件** ——
+//     往 `src/tools.js` 的**模型可见工具说明**里注入旧词，全套用例照样绿
+//     （守卫没扫到那儿 ⇒ 那个洞一直开着）⇒ 现在扩到**整个 src/**。
+//   ★ 守卫：扫每个 src/*.js 的**字符串字面量**，出现旧词就红
 //   （注释里的历史叙述**豁免** —— 先剔注释行再扫）。
 // ═══════════════════════════════════════════════════════════════════════════
-test('★★★ t191 N2：critic.js / state-route.js 的活文案里「验收条件」0 处（守卫）', async () => {
-  const OLD_WORD = '验收条件';
-  for (const name of ['critic.js', 'state-route.js']) {
-    const source = await readFile(new URL(`../src/${name}`, import.meta.url), 'utf8');
-    // ★ 先剔注释行（模型看不见注释；JSDoc 里的历史叙述不是模型可见文案）。
-    const codeOnly = source.split('\n')
-      .filter((line) => {
-        const t = line.trim();
-        return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'));
-      })
-      .join('\n');
-    const literals = codeOnly.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/gs) ?? [];
-    const hits = [];
-    for (const lit of literals) {
-      const body = lit.slice(1, -1);
-      if (body.includes(OLD_WORD)) hits.push(body.slice(0, 160));
-    }
-    assert.deepEqual(hits, [],
-      `★★ src/${name} 的模型可见文案里不许再出现旧词「${OLD_WORD}」（0.5.0 的模型是「里程碑 → 验收条目」）：\n${hits.join('\n')}`);
-    // ★★★ 反证：**守卫必须真能抓到旧词**（否则它只是摆设）——
-    //   把旧词注入同一份文本的一份副本 ⇒ 同一套扫描必须报出命中。
-    const injected = codeOnly.replace(/验收条目/u, OLD_WORD);
-    const injectedLiterals = injected.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/gs) ?? [];
-    const injectedHits = [];
-    for (const lit of injectedLiterals) {
-      const body = lit.slice(1, -1);
-      if (body.includes(OLD_WORD)) injectedHits.push(body.slice(0, 160));
-    }
-    assert.ok(injectedHits.length > 0,
-      `★ 守卫必须能抓到旧词「${OLD_WORD}」（反证：注入旧词后同一套扫描必须报出命中）`);
-  }
-  // ★ 新词要真的在**活文案**里（不许只是把旧词删了）。
-  const critic = await readFile(new URL('../src/critic.js', import.meta.url), 'utf8');
-  assert.match(critic, /某一条验收条目已经完成/u,
-    '★ 验收员提示词要写「验收条目」（不是「验收条件」）');
-});
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★★ t191（O2）：**占位符被拒的理由要说清** ——
@@ -5592,6 +5589,142 @@ test('★★★ t191 O2：照抄占位符当证据 ⇒ 理由说清「这是占�
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（R1）：**规则常量的出处是「一份」** —— 源码级核对（不是看测试跑没跑）。
+//   ★ 守卫从「两份一字不差」升级成「与规则常量一致」的前提是：**规则本身只有一份**。
+//     这一条把「出处」钉住：
+//     ① 规则的**唯一定义**在 src/accept-precheck.js（上游那一份）；
+//     ② src/tools.js **从那里 import**（不是自己再写一遍）；
+//     ③ src/accept-precheck.js 的 NEXT_STEPS 回落表**引用**那个常量（不是手抄一句）；
+//     ④ 三个文件里**再没有第二份手抄**（旧措辞零残留）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191 R1：规则常量**只有一份定义**（accept-precheck 定义 / tools.js 与回落表都引用它）', async () => {
+  const acceptPrecheck = await readFile(new URL('../src/accept-precheck.js', import.meta.url), 'utf8');
+  const tools = await readFile(new URL('../src/tools.js', import.meta.url), 'utf8');
+  const client = await readFile(new URL('../src/client.js', import.meta.url), 'utf8');
+
+  // ① 唯一定义在 src/accept-precheck.js。
+  assert.equal((acceptPrecheck.match(/export const EVIDENCE_REQUIRED_RULE\s*=/g) ?? []).length, 1,
+    '★ 规则常量必须在 src/accept-precheck.js 定义**恰好一次**');
+  // ② src/tools.js **从那里 import**（不许自己再定义一份）。
+  assert.match(tools, /import \{[^}]*EVIDENCE_REQUIRED_RULE[^}]*\} from '\.\/accept-precheck\.js'/u,
+    '★ src/tools.js 必须从 src/accept-precheck.js import 那个常量');
+  assert.equal((tools.match(/(?:const|let|var) EVIDENCE_REQUIRED_RULE\s*=/g) ?? []).length, 0,
+    '★ src/tools.js 里不许再自己定义一份（那又变成会一起过期的第二份）');
+  // ③ NEXT_STEPS 回落表**引用**那个常量（不是手抄一句）。
+  assert.match(acceptPrecheck, /\+ EVIDENCE_REQUIRED_RULE/u,
+    '★ NEXT_STEPS 回落表必须**引用**那个常量（不许手抄一句）');
+  // ④ 三个文件里**活代码**中旧措辞零残留（注释里逐字引用它当历史留痕是允许的）。
+  for (const [name, text] of [
+    ['src/accept-precheck.js', acceptPrecheck],
+    ['src/tools.js', tools],
+    ['src/client.js', client],
+  ]) {
+    const codeOnly = text.split('\n')
+      .filter((line) => {
+        const t = line.trim();
+        return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'));
+      })
+      .join('\n');
+    assert.doesNotMatch(codeOnly, /声明了判据就不用再交证据/u,
+      `★ ${name} 的活代码里不许再留手抄的旧规则措辞（注释里引用它当历史留痕是允许的）`);
+  }
+  // ★ 客户端那份**从服务端那一份 import**（浏览器产物是单文件普通脚本 ⇒ 构建段把 import 内联成
+  //   服务端那一份的值 ⇒ 仓里**没有第二份手抄**，两边不可能一起过期）。
+  assert.match(client, /import \{ EVIDENCE_REQUIRED_RULE \} from '\.\/accept-precheck\.js';/u,
+    '★ src/client.js 必须从服务端那一份 import 那个常量（不许再手抄第二份）');
+  const artifact = await readFile(new URL('../dist/client.js', import.meta.url), 'utf8');
+  assert.ok(artifact.includes(EVIDENCE_REQUIRED_RULE),
+    '★ 浏览器产物里的规则文字必须与服务端那一份**逐字相等**（构建时内联 ⇒ 不可能一起过期）');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（R3）：**占位符只认真正的占位符形态** ——
+//   以前一刀切 `/<[^<>]+>/` ⇒ `node -e "console.log('<b>x</b>')"` 这种**正当命令**
+//   里的 `<b>` 也被说成「占位符」⇒ **理由指错方向**（模型会去删字符，不是补真证据）。
+//   ⇒ 收紧成「尖括号里带中文」才算占位符；ASCII 标签（`<b>`）**不是**占位符。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191 R3：占位符只认「尖括号里带中文」的形态（正当命令里的 <b> 不再被说成占位符）', async () => {
+  // ── 正例：真正的槽位（与 EVIDENCE_SLOT 同一份常量）必须被认出来 ──
+  assert.match(evidencePlaceholderReasonOf(EVIDENCE_SLOT), /占位符/u,
+    '★★ 插件自己给的槽位必须被认成占位符');
+  assert.match(evidencePlaceholderReasonOf('<里程碑 id>'), /占位符/u,
+    '★★ 「尖括号里带中文」的槽位形态必须被认成占位符');
+  assert.match(evidencePlaceholderReasonOf([{ command: '<应含的那段文字>' }]), /占位符/u,
+    '★★ 证据数组里的槽位也必须被认出来');
+
+  // ── 反例：**正当命令**里的 ASCII 标签不许被说成占位符 ──
+  assert.equal(evidencePlaceholderReasonOf('node -e "console.log(\'<b>x</b>\')"'), '',
+    '★★ 正当命令里的 <b> 不许被说成「占位符」（理由指错方向：模型会去删字符）');
+  assert.equal(evidencePlaceholderReasonOf('node --test test/x.test.mjs'), '',
+    '★★ 普通命令里没有占位符');
+  assert.equal(evidencePlaceholderReasonOf({ command: 'node --test test/x.test.mjs' }), '',
+    '★★ 证据数组里的普通命令里没有占位符');
+
+  // ── 端到端：那条命令仍被拒，但**理由**是「shell 元字符」而不是「占位符」 ──
+  //   （走真实的静态检查：`checkEvidenceCommand` 先问「是不是占位符」，再问「有没有元字符」。
+  //    收紧前第一步就命中了 `<b>` ⇒ 理由指错方向。）
+  const command = 'node -e "console.log(\'<b>x</b>\')"';
+  const check = checkEvidenceCommand(command);
+  assert.equal(check.ok, false, '★★ 含 < > 的命令仍要被拒（闸不放宽）');
+  assert.doesNotMatch(String(check.reason ?? ''), /占位符/u,
+    `★★ 正当命令里的 <b> 不许被说成「占位符」（实际：${check.reason}）`);
+  assert.match(String(check.reason ?? ''), /shell 元字符/u,
+    `★★ 理由要指向真正的原因（shell 元字符）（实际：${check.reason}）`);
+  // ★ 对照：**真正的槽位**仍然被说成「占位符」（那条路径一个字都没放松）。
+  const slotCheck = checkEvidenceCommand(EVIDENCE_SLOT);
+  assert.equal(slotCheck.ok, false, '★★ 槽位仍要被拒（假证据不许通过）');
+  assert.match(String(slotCheck.reason ?? ''), /占位符/u,
+    `★★ 槽位仍然被说成「占位符」（实际：${slotCheck.reason}）`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（真机第十七轮）：**rubric-only 的指引要诚实** ——
+//   judge=model + rubric≠claim + 无 checks ⇒ 按规则**不用交** evidence，
+//   但真机上**评审员没有机器输出就判不过**（两种夹具都 fail）⇒
+//   文案必须写清「按规则不用交，但评审员可能需要机器输出才能判过；
+//   建议给这条声明 checks，或补一条 evidence」。
+//   ★★ **不许为此放宽评审闸** —— 判定本体（isFrozenJudgmentEntry）一个字都不改。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191：rubric-only 的指引写清「按规则不用交，但评审员可能需要机器输出」且**闸不放宽**', async () => {
+  // ① 文案（那条唯一规则）必须诚实。
+  assert.match(EVIDENCE_REQUIRED_RULE, /评审员.*机器输出.*判得过/u,
+    '★★ 规则文案必须写清「评审员要机器输出才判得过」（真机落差：没机器输出就判不过）');
+  assert.match(EVIDENCE_REQUIRED_RULE, /建议.*checks.*evidence/u,
+    '★★ 规则文案必须给出可走的下一步（声明 checks 或补一条 evidence）');
+  assert.match(EVIDENCE_REQUIRED_RULE, /免交/u,
+    '★★ 规则文案仍要说清「这类条目免交」（不许把判定悄悄改掉）');
+
+  // ② ★ **闸不许放宽**：judge=model + rubric≠claim + 无 checks ⇒ 仍然判「不用交」。
+  const entry = { id: 'a1', claim: '甲一', judge: 'model', rubric: ['另一条判据'] };
+  assert.equal(isFrozenJudgmentEntry(entry), true,
+    '★★ 判定本体不许因为这次文案改动而放宽（judge=model + rubric≠claim ⇒ 不用交）');
+  assert.equal(isFrozenJudgmentEntry({ id: 'a2', claim: '乙一', judge: 'model' }), false,
+    '★★ judge=model 且 rubric 就是那句 claim（老迁移件）⇒ 仍要交证据');
+
+  // ③ 工具说明与收尾闸都要带上这句诚实提示（它们共用同一条规则常量）。
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, stdout: 'OK\n', stderr: '', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
+  });
+  const exec = { agent: { session: { id: 't191-honest' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+  const tool = defs.find((one) => one.name === 'goal_milestone');
+  assert.match(tool.description, /评审员.*机器输出.*判得过/u,
+    '★★ 工具说明也要带上这句诚实提示');
+  await call('goal_lifecycle', {
+    action: 'declare',
+    objective: 't191：诚实口径也要进收尾闸',
+    milestones: [{ id: 'm1', title: '甲', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['另一条判据'] }] }],
+  }, exec);
+  const blocked = await call('goal_lifecycle', { action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
+  assert.equal(blocked?.ok, false, '★ 前置条件：验收没做完 ⇒ complete 被拒');
+  assert.match(String(blocked?.message ?? ''), /评审员.*机器输出.*判得过/u,
+    '★★ 收尾闸的拒绝文案也要带上这句诚实提示');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // ★★★ t191：**rubric-only 条目的回执不许宣称跑了没跑的东西** ——
 //   无验收员（review 不可用）+ rubric-only（一条 check 都没有）⇒ 回执写「checks 全过」是假话。
 // ═══════════════════════════════════════════════════════════════════════════
@@ -5627,4 +5760,153 @@ test('★★★ t191：rubric-only 且没有验收员 ⇒ 回执说「判据已�
   assert.match(message, /判据已过（未跑验收员）/u,
     `★★ 回执要写「判据已过（未跑验收员）」（实际：${message}）`);
   assert.match(message, /未评审/u, `★★ 回执仍要标「未评审」（实际：${message}）`);
+});
+
+test('★★★ t191 N2（扩 · 含反证）：全 src 的活文案里「验收条件」0 处 —— 守卫 +「往每个 src 文件注入旧词 ⇒ 同一套扫描必须报出命中」的反证', async () => {
+  const OLD_WORD = '验收条件';
+  // ★ 扫**全部** src/*.js（不再是两个文件）—— 漏扫的文件就是那个洞。
+  const srcDir = new URL('../src/', import.meta.url);
+  const names = (await readdir(srcDir)).filter((one) => one.endsWith('.js')).sort();
+  assert.ok(names.length >= 20, `★ src 下至少扫 20 个 .js（实际 ${names.length}）—— 扫太少等于没扫`);
+  assert.ok(names.includes('tools.js'), '★ 守卫必须扫到 src/tools.js（模型可见工具说明就住在那儿）');
+  assert.ok(names.includes('client.js'), '★ 守卫必须扫到 src/client.js（面板文案）');
+  const literalBodies = {};
+  for (const name of names) {
+    const source = await readFile(new URL(name, srcDir), 'utf8');
+    // ★ 注入旧词的一份副本（**放在最后一行**：不改动原文的任何配对 ⇒ 扫描口径不变）。
+    const injected = `${source}\nconst __t181_probe = '${OLD_WORD}';\n`;
+    for (const [label, text] of [['原文件', source], ['注入旧词的副本', injected]]) {
+      // ★★★ 逐字符扫（**不用正则抽字面量**）：正则靠引号配对，遇到「引号数为奇」的文件
+      //   会配错 ⇒ 漏扫 ⇒ **假绿灯**（这正是「守卫能抓到旧词」那条反证要防的事）。
+      //   状态机才是真的：注释里的历史叙述不算（模型看不见注释），字符串字面量才算。
+      const literals = [];
+      let state = 'code';
+      let buf = '';
+      let prev = '';
+      let i = 0;
+      while (i < text.length) {
+        const ch = text[i];
+        const next = text[i + 1];
+        if (state === 'code') {
+          if (ch === '/' && next === '/') { state = 'line'; i += 2; continue; }
+          if (ch === '/' && next === '*') { state = 'block'; i += 2; continue; }
+          if (ch === '/' && (prev === '' || '(,=:[!&|?{};+-*%~^<>'.includes(prev))) {
+            // ★ 正则字面量：里面的引号**不是**字符串的开始（不这么判就会配错）。
+            state = 'regex';
+            i += 1;
+            continue;
+          }
+          if (ch === "'") { state = 'single'; buf = ''; i += 1; continue; }
+          if (ch === '"') { state = 'double'; buf = ''; i += 1; continue; }
+          if (ch === '`') { state = 'template'; buf = ''; i += 1; continue; }
+          if (!/\s/u.test(ch)) prev = ch;
+          i += 1;
+          continue;
+        }
+        if (state === 'line') {
+          if (ch === '\n') state = 'code';
+          i += 1;
+          continue;
+        }
+        if (state === 'block') {
+          if (ch === '*' && next === '/') { state = 'code'; i += 2; continue; }
+          i += 1;
+          continue;
+        }
+        if (state === 'regex') {
+          if (ch === '\\') { i += 2; continue; }
+          if (ch === '[') { state = 'regexClass'; i += 1; continue; }
+          if (ch === '/') { state = 'code'; prev = '/'; i += 1; continue; }
+          i += 1;
+          continue;
+        }
+        if (state === 'regexClass') {
+          if (ch === '\\') { i += 2; continue; }
+          if (ch === ']') state = 'regex';
+          i += 1;
+          continue;
+        }
+        // ★ 字符串态（含模板串）：转义先吃掉，再认收尾引号。
+        if (ch === '\\') { buf += text.slice(i, i + 2); i += 2; continue; }
+        if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+          literals.push(buf);
+          state = 'code';
+          prev = ch;
+          i += 1;
+          continue;
+        }
+        buf += ch;
+        i += 1;
+      }
+      const hits = literals.filter((body) => body.includes(OLD_WORD));
+      if (label === '原文件') {
+        literalBodies['src/' + name] = literals;
+        assert.deepEqual(hits.slice(0, 5), [],
+          `★★ src/${name} 的模型可见文案里不许再出现旧词「${OLD_WORD}」（0.5.0 的模型是「里程碑 → 验收条目」）：\n${hits.join('\n')}`);
+      } else {
+        // ★★★ 反证：**守卫必须真能抓到旧词**（否则它只是摆设）。
+        assert.ok(hits.length > 0,
+          `★ 守卫必须能抓到旧词「${OLD_WORD}」（反证：注入旧词后同一套扫描必须报出命中；文件 ${name}）`);
+      }
+    }
+  }
+  // ★ 新词要真的在**活文案**里（不许只是把旧词删了）。
+  const critic = await readFile(new URL('../src/critic.js', import.meta.url), 'utf8');
+  assert.match(critic, /某一条验收条目已经完成/u,
+    '★ 验收员提示词要写「验收条目」（不是「验收条件」）');
+
+  // ★★★ t191（R2 扩）：**注释里的旧词豁免**（逐文件登记 + 逐条写理由 + 计数钉住）。
+  //   守卫只对**字符串字面量**硬（模型看得见的那一份）；注释里的旧词是历史叙述 / 内部形状说明，
+  //   模型看不见 —— 但也不放任不管：将来有人在注释里加一句**描述现行机制**的旧词，
+  //   同样会误导下一个人 ⇒ 每一处豁免登记成行（文件 + 处数 + 理由），处数逐字相等：
+  //   多一处 ⇒ 当场红（要么改文案，要么补一行理由）。
+  const commentCounts = {};
+  for (const name of names) {
+    const source = await readFile(new URL(name, srcDir), 'utf8');
+    // ① 全文出现次数。
+    const total = source.split(OLD_WORD).length - 1;
+    // ② 其中落在**字符串字面量**里的次数（那些是硬违规，上面已经红了）。
+    //   ★ 用**同一套状态机**抽出来的字面量（不能用正则：正则会配错 ⇒ 数出来的不准）。
+    let inside = 0;
+    for (const body of (literalBodies['src/' + name] ?? [])) {
+      inside += body.split(OLD_WORD).length - 1;
+    }
+    commentCounts['src/' + name] = total - inside;
+  }
+  const registered = Object.fromEntries(OLD_WORD_COMMENT_EXEMPTIONS.map((one) => [one.file, one.count]));
+  // ★ 把这条守卫的**运行读数**印出来（扫了几个文件 / 旧词几处 / 豁免几行 / 注入反证几处命中）。
+  console.log(`  ✔ t191 N2 守卫读数：扫描 ${names.length} 个 src/*.js；活文案里「验收条件」0 处；`
+    + `注释豁免登记 ${OLD_WORD_COMMENT_EXEMPTIONS.length} 行（逐条带理由）；`
+    + `注入旧词后 ${names.length} 个文件全部报出命中`);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(commentCounts).filter(([, count]) => count > 0)),
+    registered,
+    '★★ 注释里的旧词豁免**逐条登记**（文件 + 处数）：多一处/少一处都要当场红 —— '
+    + '要么改文案，要么补一行理由',
+  );
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（R4）：**四个工具的输出 schema 都声明 goalId**（输入参数里仍然不许出现）。
+//   ★ 口径翻转（第八轮审查 R4）：以前输出侧**不许**声明 goalId（「模型不能指定目标」）——
+//     但四种工具的**每一种返回**都真的带 goalId ⇒ 产出键 ↔ schema 没对齐。
+//     现在：**输出**必须声明（审计事实：这次落在哪个目标的账上），
+//     **输入**仍然不许（目标永远跟会话走，模型不能指定目标）。
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ t191 R4：四个工具的输出 schema **都声明 goalId**，输入参数里仍然不许出现', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, stdout: 'OK\n', stderr: '', failureKind: 'failed', envFailed: false, timedOut: false, errorCode: '' }),
+  });
+  const rows = defs.map((one) => `${one.name}: 输出=${'goalId' in (one.output?.schema?.properties ?? {}) ? '已声明' : '缺'}`
+    + ` / 输入=${'goalId' in (one.parameters?.properties ?? {}) ? '有(错)' : '无'}`);
+  console.log(`  ✔ t191 R4 读数：${rows.join(' | ')}`);
+  for (const one of defs) {
+    assert.ok('goalId' in (one.output?.schema?.properties ?? {}),
+      `★★ ${one.name} 的输出 schema 必须声明 goalId（它每次返回都带它）`);
+    assert.ok(!('goalId' in (one.parameters?.properties ?? {})),
+      `★★ ${one.name} 的输入参数里不许出现 goalId（模型不能指定目标）`);
+  }
 });

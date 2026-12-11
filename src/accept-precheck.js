@@ -93,6 +93,37 @@
 import { acceptanceItems } from './rules.js';
 
 /**
+ * ★★★ t191（R1）：**「什么时候要交 evidence」的唯一一条规则**（服务端单源）。
+ *
+ * ★ 为什么住在这儿（不在 src/tools.js）：
+ *   这条规则要同时给三处文案用 —— 工具说明（src/tools.js）、收尾闸（同一个文件）、
+ *   以及**本文件的 NEXT_STEPS 回落表**（下面那三条下一步）。
+ *   而 src/tools.js **import 本文件**（classifyReject / preflightAcceptance），
+ *   ⇒ 本文件再 import tools.js 就是**循环依赖**（仓里有守卫挡着）。
+ *   ⇒ 规则常量住在这儿（**上游**那一份），tools.js 从这里取 ——
+ *     两边共用**同一个常量**，不再各手抄一份。
+ *
+ * ★ ★★ 为什么「手抄两份」是坑（这一轮的病根）：
+ *   以前 NEXT_STEPS 回落表与面板副本各手抄了一句「声明了判据就不用再交证据」，
+ *   而**判定本体**（`isFrozenJudgmentEntry`）对 judge=model + rubric≠claim 的条目
+ *   仍**要交证据** ⇒ 照着回落表做的模型**当场被拒**。
+ *   更坏的是：两份**一起过期**时，「两份一字不差」那道守卫照样绿 ——
+ *   ⇒ 守卫必须改成「**与规则常量一致**」（见 test/sentinel-panel.test.mjs 的 t80 ②）。
+ *
+ * ★ 与实现同源：判定本体是 src/tools.js 的 `isFrozenJudgmentEntry`
+ *   （有 checks ∨ judge 是 machine/human ∨ rubric 非空且非老迁移件 ⇒ 不用交）。
+ *
+ * ★ ★★ **诚实口径**（t191，真机第十七轮报的落差）：
+ *   judge=model + rubric 非空且不是那句 claim ⇒ 按规则**不用交** evidence；
+ *   但真机上**评审员没有机器输出就判不过**（两种夹具都 fail）⇒
+ *   这句话必须写清「这类条目免交，但评审员要机器输出才判得过 ⇒ 建议补 checks 或 evidence」。
+ *   ★ **不许为此放宽评审闸**（`isFrozenJudgmentEntry` 与评审判定一个字都不改）。
+ */
+export const EVIDENCE_REQUIRED_RULE = '**要交 evidence ⇔ 这条没有冻结判据**'
+    + '（有 checks ∨ judge=machine/human ∨ rubric 非空且非迁移件 ⇒ 免交）；'
+    + 'judge=model 且 rubric≠claim ⇒ 免交，但评审员要机器输出才判得过 ⇒ 建议补 checks 或 evidence。';
+
+/**
  * 类别全集。
  *
  * ★ **这不是判定顺序**（t74 起判定顺序写在 classifyReject 里，一段一个分支）——
@@ -320,7 +351,11 @@ const NEXT_STEPS = Object.freeze({
             action: '补证',
             label: '换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）',
             tool: 'goal_milestone',
-            params: "action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]（这条验收条目声明了判据就不用再交证据）",
+            // ★★★ t191（R1）：这句以前是**手抄**的第二份规则（「这条验收条目声明了判据就不用再交证据」），
+            //   而它对 judge=model + rubric≠claim 的条目**是错的** ⇒ 照着做的模型当场被拒。
+            //   现在**引用同一个常量**（{@link EVIDENCE_REQUIRED_RULE}）—— 不再手抄。
+            params: "action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]。要不要交 evidence 看这条规则："
+                + EVIDENCE_REQUIRED_RULE,
             detail: '命令写得脆（引号/路径/权限）时，文件证据最稳。',
         }),
         Object.freeze({

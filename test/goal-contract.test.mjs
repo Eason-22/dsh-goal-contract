@@ -99,7 +99,7 @@ async function entryCount(ledger) {
 
 // ── ① 形状 ────────────────────────────────────────────────────────────────
 
-test('goal_contract：工具存在；action 必填且只有七个合法值；严格模式；输出契约不许出现 goalId', () => {
+test('goal_contract：工具存在；action 必填且只有七个合法值；严格模式；输出契约必须声明 goalId', () => {
     const { defs } = freshDefs();
     const tool = toolOf(defs, 'goal_lifecycle');
     assert.deepEqual(
@@ -123,9 +123,12 @@ test('goal_contract：工具存在；action 必填且只有七个合法值；严
         !('goalId' in (tool.parameters?.properties ?? {})),
         '输入参数里不许出现 goalId（目标永远跟会话走）',
     );
+    // ★★★ t191（R4）：**输出契约要声明 goalId** —— 返回值每次都带它（审计事实：
+    //   这次落在哪个目标的账上）⇒ 产出键 ↔ schema 必须对齐（口径翻转 = 变严，不是放松）。
+    //   ★ **输入**参数里仍然不许出现 goalId（目标永远跟会话走，模型不能指定目标）。
     assert.ok(
-        !('goalId' in (tool.output?.schema?.properties ?? {})),
-        '输出契约里不许出现 goalId（范围用 scope 报）',
+        'goalId' in (tool.output?.schema?.properties ?? {}),
+        '★★ 输出契约里必须声明 goalId（t191 R4：返回值每次都带它）',
     );
     assert.ok(tool.output?.schema, '必须有 output.schema');
     assert.equal(typeof tool.output?.render, 'function', '必须有 output.render');

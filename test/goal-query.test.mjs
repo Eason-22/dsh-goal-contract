@@ -111,9 +111,11 @@ test('★ v5：查询面归位到 goal_lifecycle(action:"status") / goal_milesto
             !('goalId' in (tool.parameters?.properties ?? {})),
             '输入参数里不许出现 goalId（目标永远跟会话走）',
         );
+        // ★★★ t191（R4）：**输出契约要声明 goalId** —— 返回值每次都带它 ⇒ 产出键 ↔ schema 必须对齐
+        //   （口径翻转 = 变严，不是放松）。**输入**参数里仍然不许出现 goalId。
         assert.ok(
-            !('goalId' in (tool.output?.schema?.properties ?? {})),
-            '输出契约里不许出现 goalId（范围用 scope 报）',
+            'goalId' in (tool.output?.schema?.properties ?? {}),
+            '★★ 输出契约里必须声明 goalId（t191 R4：返回值每次都带它）',
         );
         assert.ok(tool.output?.schema, '必须有 output.schema');
         assert.equal(typeof tool.output?.render, 'function', '必须有 output.render');

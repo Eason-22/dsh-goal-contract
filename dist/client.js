@@ -1,4 +1,4 @@
-/* source-sha256: 16f78926832a5a70 */
+/* source-sha256: 4bd621ccbf43c6ca */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -32,6 +32,13 @@ window.__ModuleLoader__.load({
      *
      * @module dsh-goal-contract/client
      */
+
+    // ★★★ t191（R1）：**证据规则那一条，从服务端那一份 import 过来**（仓里**不再有第二份**）。
+    //   ★ 为什么浏览器产物还能用：客户端产物是**单文件普通脚本**（构建段把 import 全剥掉），
+    //     所以构建段会把这行 import **内联成字面量**（见 {@link buildClientArtifact}）——
+    //     内联的值来自**服务端那一份常量**（src/accept-precheck.js 的 EVIDENCE_REQUIRED_RULE），
+    //     **不是仓里手抄的第二份** ⇒ 规则一改，重建产物就跟着改，两边不可能一起过期。
+    const EVIDENCE_REQUIRED_RULE = "**要交 evidence ⇔ 这条没有冻结判据**（有 checks ∨ judge=machine/human ∨ rubric 非空且非迁移件 ⇒ 免交）；judge=model 且 rubric≠claim ⇒ 免交，但评审员要机器输出才判得过 ⇒ 建议补 checks 或 evidence。";
 
     /** 选项卡 id（宿主里唯一）。 */
     const GOAL_TAB_ID = 'dsh-goal-contract';
@@ -14830,6 +14837,18 @@ window.__ModuleLoader__.load({
      * ★ 每类**恰好三条**，三条的动作互不相同（补证 / 改措辞 / 弃 / 偏差流程 里挑三个）。
      * ★ 真失败（`real-failure`）的三条里**一个字都不许出现「勾」** —— 真失败不许放行。
      */
+    /**
+     * ★★★ t191（R1）：**证据规则那一条 = 服务端那一份**（仓里**只有一份**）。
+     *
+     * ★ 本文件的顶部有一行 `import { EVIDENCE_REQUIRED_RULE } from './accept-precheck.js';`
+     *   ⇒ 这里的值**直接来自服务端那一份常量**，不是手抄的第二份。
+     *   ★ 浏览器产物是**单文件普通脚本**（构建段把 import 全剥掉）⇒ 构建段会把这行 import
+     *     **内联成服务端那一份的值**（见 {@link buildClientArtifact}）——
+     *     产物里的文字也永远来自**唯一那一份** ⇒ 两边不可能一起过期。
+     *
+     * @type {string}
+     */
+
     const REJECT_NEXT_STEPS_BY_CATEGORY = Object.freeze({
         "env": Object.freeze([
             Object.freeze({
@@ -14863,7 +14882,12 @@ window.__ModuleLoader__.load({
                 action: "补证",
                 label: "换一条不脆的证据：用文件证据（路径 + 该文件里应含的那段文字）",
                 tool: "goal_milestone",
-                params: "action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]（这条验收条目声明了判据就不用再交证据）",
+                // ★★★ t191（R1）：这句以前是**手抄**的第二份规则（「这条验收条目声明了判据就不用再交证据」），
+                //   而它对 judge=model + rubric≠claim 的条目**是错的** ⇒ 照着做的模型当场被拒。
+                //   ★ 现在**引用那个标识符**（值由文件顶部那行 import 从服务端那一份取；
+                //     构建段把它内联进浏览器产物 ⇒ 产物里的文字也是同一份，仓里没有手抄）。
+                params: "action: 'accept'；milestoneId: <里程碑 id>；acceptanceId: <验收条目 id>；evidence: [{kind:'file', path:'<文件路径>', expectContains:'<应含的那段文字>'}]。要不要交 evidence 看这条规则："
+                    + EVIDENCE_REQUIRED_RULE,
                 detail: "命令写得脆（引号/路径/权限）时，文件证据最稳。",
             }),
             Object.freeze({

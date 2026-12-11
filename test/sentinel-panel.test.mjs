@@ -9,6 +9,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 
 import {
     DEVIATION_STATUS_LABELS,
@@ -29,7 +30,47 @@ import {
     reduceRejectDiagnoses,
 } from '../src/client.js';
 // ★ 服务端那份**权威**诊断（t80：面板的回落表必须与服务端一字不差 ⇒ 用例直接拿它当尺子）。
-import { classifyReject } from '../src/accept-precheck.js';
+import { classifyReject, EVIDENCE_REQUIRED_RULE } from '../src/accept-precheck.js';
+
+/**
+ * ★★★ t191（R1）：**这条参数提示与「规则常量」一致吗** —— 守卫的判据。
+ *
+ * ★ 为什么要有它（第八轮审查 R1）：
+ *   面板回落表与服务端 NEXT_STEPS 以前**各手抄一份**规则文案
+ *   （「这条验收条目声明了判据就不用再交证据」），而那条规则**是错的**
+ *   （judge=model + rubric≠claim 的老迁移件按它做**当场被拒**）。
+ *   ★ 原来那道守卫是「**两份一字不差**」⇒ **两份一起过期时它照样绿** —— 正是这个坑。
+ *   ⇒ 现在改成「**与规则常量一致**」：拿服务端那条**唯一规则**（EVIDENCE_REQUIRED_RULE）去核。
+ *
+ * @param {string} params 一条下一步的参数提示。
+ * @returns {boolean} true = 与现行规则一致（或这一条根本不讲规则）。
+ */
+function ruleAgreesWithConstant(params) {
+    const text = String(params ?? '');
+    // ① **旧措辞**（手抄那份，已被判错）一律不许再出现。
+    if (text.includes('声明了判据就不用再交证据')) return false;
+    if (text.includes('声明了判据（checks / judge）')) return false;
+    if (text.includes('声明了判据（checks/judge）')) return false;
+    // ② 讲到「要不要交 evidence」的那一步 ⇒ 必须**逐字**带现行规则常量。
+    if (text.includes('要不要交 evidence')) return text.includes(EVIDENCE_REQUIRED_RULE);
+    return true;
+}
+
+/**
+ * ★★★ t191（R1）：**这张回落表里有哪几条与规则常量不一致**（守卫的判据，作用在整张表上）。
+ *
+ * @param {any} table 回落表（类别 → 三条下一步）。
+ * @returns {string[]} 不一致的条目（`类别/条目 id`）；空数组 = 全部一致。
+ */
+function ruleViolationsInTable(table) {
+    const bad = [];
+    for (const [category, steps] of Object.entries(table ?? {})) {
+        for (const step of steps ?? []) {
+            if (!ruleAgreesWithConstant(step?.params)) bad.push(`${category}/${step?.id}`);
+        }
+    }
+    return bad;
+}
 
 /** 一条被拒的账本记录（形状 = 服务端写进账本的 reject 行）。 */
 const REJECT_ENV = {
@@ -554,6 +595,17 @@ test('t80 ②：回落表与服务端 NEXT_STEPS **逐条对齐**（id/action/la
     }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t191（R1）：**回落表与服务端 NEXT_STEPS 都必须与「规则常量」一致** ——
+//   守卫从「**两份一字不差**」升级成「**与规则常量一致**」。
+//   ★ 为什么必须升级（第八轮审查 R1）：原来那道守卫只比「两份副本」⇒
+//     **两份一起过期时它照样绿**（规则改了、两份都还讲旧规则 ⇒ 没人拦）—— 正是这个坑。
+//   ★ 现在拿服务端那条**唯一规则**（src/accept-precheck.js 的 EVIDENCE_REQUIRED_RULE）去核：
+//     ① 服务端 NEXT_STEPS 里讲到「要不要交 evidence」的那一步 ⇒ 逐字带规则常量；
+//     ② 面板回落表（客户端那份副本）⇒ 同上；
+//     ③ **旧措辞**（手抄那份、已被判错的）一处都不许再出现。
+// ═══════════════════════════════════════════════════════════════════════════
+
 test('t80 ②：五个点名的类别，第三步与复合/实现细节/不可证的顺序都对齐服务端', () => {
     // 服务端那边：real-failure 第三步 = 弃；env / evidence-mismatch / reviewer-down / repeat-evidence = 偏差流程。
     const serverSteps = (reason, accept) => classifyReject({
@@ -602,4 +654,90 @@ test('t80 兜底：读不出可判定的信号 ⇒ 落 unknown（徽标「读不
     }, 'a');
     assert.equal(really.category, 'real-failure');
     assert.equal(really.canMark, false);
+});
+
+test('★★★ t191 R1：服务端 NEXT_STEPS 与面板回落表都**与规则常量一致**（旧措辞零残留）', async () => {
+    // ① 服务端：那条「补证」的下一步参数提示必须逐字带规则常量。
+    const server = classifyReject({
+        kind: 'reject',
+        reason: '引号未闭合',
+        accept: { index: 0, checked: false, exitCode: 1, text: 'a' },
+    });
+    assert.equal(server.category, 'brittle-evidence', '样本要真落进 brittle-evidence');
+    const fileEvidence = (server.nextSteps ?? []).find((one) => one?.id === 'file-evidence');
+    assert.ok(fileEvidence, '★ 服务端要给出「补证」那一条');
+    assert.ok(String(fileEvidence.params ?? '').includes(EVIDENCE_REQUIRED_RULE),
+        '★ 服务端那一步必须逐字带**规则常量**（不许再手抄一份）');
+    assert.equal(ruleAgreesWithConstant(fileEvidence.params), true,
+        '★ 服务端那一步必须与规则常量一致');
+
+    // ② 面板回落表（浏览器产物那份）同样必须一致。
+    //   ★★★ 最硬的一道：**产物里的规则文字与服务端那一份逐字相等**。
+    //     浏览器产物是单文件普通脚本 ⇒ import 必须消掉 ⇒ 构建段把
+    //     `import { EVIDENCE_REQUIRED_RULE } from './accept-precheck.js'`
+    //     **内联成服务端那一份的值**（仓里**没有第二份手抄**）⇒
+    //     「两份不许一起过期」从此在结构上就不可能。
+    const artifact = await readFile(new URL('../dist/client.js', import.meta.url), 'utf8');
+    assert.ok(artifact.includes(EVIDENCE_REQUIRED_RULE),
+        '★★ 浏览器产物里的规则文字必须与服务端那一份**逐字相等**（构建时内联，仓里没有第二份手抄）');
+    const clientSource = await readFile(new URL('../src/client.js', import.meta.url), 'utf8');
+    assert.match(clientSource, /import \{ EVIDENCE_REQUIRED_RULE \} from '\.\/accept-precheck\.js';/u,
+        '★ src/client.js 必须**从服务端那一份 import**（不许再手抄第二份）');
+    const mine = REJECT_NEXT_STEPS_BY_CATEGORY['brittle-evidence'] ?? [];
+    const mineFileEvidence = mine.find((one) => one?.id === 'file-evidence');
+    assert.ok(mineFileEvidence, '★ 面板回落表也要有「补证」那一条');
+    assert.ok(String(mineFileEvidence.params ?? '').includes(EVIDENCE_REQUIRED_RULE),
+        '★ 面板那份也必须逐字带**规则常量**（规则一改、它没跟着改就当场红）');
+
+    // ③ **旧措辞**（讲的是已被判错的旧规则）一处都不许再出现 —— 两边都不许。
+    for (const [where, steps] of [
+        ['服务端', server.nextSteps ?? []],
+        ['面板回落表', mine],
+    ]) {
+        for (const one of steps) {
+            assert.doesNotMatch(String(one?.params ?? ''), /声明了判据/u,
+                `★ ${where} 那一条还写着旧规则「声明了判据…」（已被判错：judge=model + rubric≠claim 的条目照它做必被拒）`);
+        }
+    }
+
+    // ★★★ 反证：**规则一改、副本没跟着改 ⇒ 必须红**（这正是「两份一起过期」那个坑）。
+    //   模拟「**两份副本同时**改成旧措辞」：服务端那一份与面板那一份都被换成过期文案 ——
+    //   此时「两份一字不差」那道守卫**照样绿**（它们确实一样），
+    //   但「**与规则常量一致**」这道守卫必须**报出违规**。
+    const STALE_WORDING = '（这条验收条目声明了判据就不用再交证据）';
+    const staleServer = (server.nextSteps ?? []).map((one) => ({
+        ...one,
+        params: String(one?.params ?? '').includes('要不要交 evidence')
+            ? `action: 'accept'${STALE_WORDING}`
+            : one?.params,
+    }));
+    const staleTable = Object.fromEntries(Object.entries(REJECT_NEXT_STEPS_BY_CATEGORY).map(
+        ([category, steps]) => [category, (steps ?? []).map((one) => ({
+            ...one,
+            params: String(one?.params ?? '').includes('要不要交 evidence')
+                ? `action: 'accept'${STALE_WORDING}`
+                : one?.params,
+        }))],
+    ));
+    // ① 先确认前提：**两份同时改成旧措辞 ⇒ 「两份一字不差」那道守卫照样绿**（它挡不住）。
+    const sameStale = JSON.stringify(staleServer.map((one) => one.params))
+        === JSON.stringify((staleTable['brittle-evidence'] ?? []).map((one) => one.params));
+    assert.equal(sameStale, true, '★ 前提：两份同时过期时，「一字不差」照样成立（所以那道守卫挡不住）');
+    // ② 再确认：**「与规则常量一致」那道守卫必须报出违规**。
+    const staleViolations = ruleViolationsInTable(staleTable);
+    // ★ 把「报红读数」印出来（证明这条反证真的跑到了违规那一步，不是空过）。
+    console.log(`  ✔ 反证读数：两份副本同时改成旧措辞 ⇒ 违规条目 ${JSON.stringify(staleViolations)}`);
+    assert.ok(staleViolations.length > 0,
+        '★ 两份同时改成旧措辞 ⇒ 这道守卫必须报出违规（这才是「与规则常量一致」的价值）');
+    assert.ok(staleServer.some((one) => !ruleAgreesWithConstant(one.params)),
+        '★ 服务端那一份同样必须被判违规');
+    //   对照：现行表**零违规**。
+    assert.deepEqual(ruleViolationsInTable(REJECT_NEXT_STEPS_BY_CATEGORY), [],
+        '★ 现行回落表必须零违规');
+    //   再对照：逐字带现行常量 ⇒ 合格。
+    assert.equal(ruleAgreesWithConstant('要不要交 evidence 看这条规则：' + EVIDENCE_REQUIRED_RULE), true,
+        '★ 逐字带现行规则常量 ⇒ 合格');
+    //   再对照：老手抄措辞 ⇒ 不合格。
+    assert.equal(ruleAgreesWithConstant('（这条验收条目声明了判据就不用再交证据）'), false,
+        '★ 老手抄措辞 ⇒ 不合格');
 });
