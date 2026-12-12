@@ -258,10 +258,10 @@ test('★ pending：`goal-contract/state` 事件**保留**已有的 pending（�
     assert.ok(state.payload, '★ payload 也照旧更新了');
 });
 
-// ── ⑤ stateVersion = 2 ─────────────────────────────────────────────────────
+// ── ⑤ stateVersion ─────────────────────────────────────────────────────────
 
-test('★ pending：stateVersion = 3（状态里多了 pending / refreshSeq / goalCallIds ⇒ 检查点要失效重来）', () => {
-    assert.strictEqual(definition.stateVersion, 3, '★ stateVersion 必须是 3');
+test('★ pending：stateVersion = 4（状态里多了 pending / refreshSeq / goalCallIds / sessionId / visibleAt ⇒ 检查点要失效重来）', () => {
+    assert.strictEqual(definition.stateVersion, 4, '★ stateVersion 必须是 4（T1：多了 sessionId 与 visibleAt）');
     assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ 与导出的常量一致');
     assert.strictEqual(GOAL_CONTRACT_STATE_EVENT_TYPE, 'goal-contract/state', '★ 历史事件 type 不变（老日志还要能折叠）');
 });

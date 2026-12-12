@@ -40,7 +40,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEBT_KINDS, DEBT_SETTLE_ACTIONS, GOAL_STATES, reduceGoalState, serviceOf } from './ledger.js';
+import {
+    DEBT_KINDS,
+    DEBT_SETTLE_ACTIONS,
+    GOAL_STATES,
+    // ★★ T3（回包瘦身）：面板默认只看**最近**这么多条账本条目。
+    //   ★ 这个数字的**唯一真相**在 ledger.js（那里还有「可见水位」那套口径共用它）
+    //     —— 本文件**不另写一份字面量**（两份真相必然漂）。
+    //   ★★★ t10 把口径钉死（**别再误解**）：200 是**计数上限**，**不是体积上限**，
+    //     更不等于「回包 0.3MB」。实测形状（2026-12-12，真实账本 1256 条）：
+    //       · 空 entries 时的回包底噪约 **0.19MB**（contract / queue / debts / blocks / card …）；
+    //       · 本仓真实条目**平均约 4.5KB、最长约 56KB**（accept / milestone / amend 带整份契约快照）；
+    //       · ⇒ 最近 200 条 ≈ 0.9MB 条目 + 0.19MB 底噪 ≈ **1.05MB**（仍比全量 5.43MB 好 5.1×）。
+    //     想把体积再压下去只有两条路：**降条数**（`entryLimit`，跨会话差异大，单一固定值难兼顾）
+    //     或**条目瘦身**（去掉大字段）—— 改这个常量的注释/名字都不算，别拿「200 条」当体积承诺。
+    PANEL_ENTRY_LIMIT,
+    reduceGoalState,
+    serviceOf,
+} from './ledger.js';
+// ★★ T3：把面板条数上限**再导出**一份（面板/测试/别的模块都从这里取，
+//   免得各自去 import ledger.js —— 一份真相，几十个入口）。
+export { PANEL_ENTRY_LIMIT };
 // ★★ 「目标执行文档」的下发（面板顶栏那两个按钮的数据源）。
 //   changelog-store.js **不依赖** state-route.js（单向依赖，不会成环）。
 import { EXEC_DOC_FILE_NAME, goalDirPath, readExecDoc } from './changelog-store.js';
@@ -48,6 +68,9 @@ import { EXEC_DOC_FILE_NAME, goalDirPath, readExecDoc } from './changelog-store.
 import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
 // ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
 import { acceptanceItems, findMilestone } from './ledger.js';
+// ★★ t12（t8 审查 B1）：验收完成度按**全量 entries** 算 —— 复用 ledger 里那把尺
+//   （与客户端 `formatAcceptanceCounts` 同一口径，不另写一套）。
+import { reduceAcceptanceState } from './ledger.js';
 // ★★ v5（P3-3）：注入清理的口径（纯函数在 rules.js；rules.js 不 import 本文件 ⇒ 不成环）。
 import { INJECTION_TOGGLE_CLASSES, INJECTION_TOGGLE_DEFAULTS, normalizeInjectionAudit } from './rules.js';
 
@@ -2547,6 +2570,156 @@ export function normalizeAlignReadout(input) {
 }
 
 /**
+ * 面板状态回包的**硬上限**（条）。
+ *
+ * ★ 为什么有硬上限：请求体里的 `entryLimit` 完全不可信，
+ *   `entryLimit: 0`（全量）也不能变成「把整个账本吐出去」的口子
+ *   —— 一份 5MB 的回包会把面板拖垮。
+ *   所以全量也**最多回这么多条**；真被截了就如实标 `entriesTruncated: true`。
+ */
+export const PANEL_ENTRY_MAX_LIMIT = 5000;
+
+/**
+ * 把请求里的 `entryLimit` 归一成「回几条」（**纯函数**；非法值不抛，只回落默认）。
+ *
+ * ★ 口径（T3 与面板的契约）：
+ *   - **缺省**（undefined / null）→ `PANEL_ENTRY_LIMIT`（默认最近 N 条）；
+ *   - **0** → 全量（但受 `PANEL_ENTRY_MAX_LIMIT` 硬上限约束）；
+ *   - **1..5000 的整数** → 就回这么多条（取**最后**这么多条，最新的在末尾）；
+ *   - **负数 / 非数字 / NaN / Infinity / 非整数** → **回落默认**（不许抛、也不许当 0 当全量）；
+ *   - **大于 5000** → 截到 `PANEL_ENTRY_MAX_LIMIT`（超上限按上限算，不回落默认 ——
+ *     它是「要更多」，不是「说不清要多少」）。
+ *
+ * @param {any} value 请求里带来的原始值。
+ * @returns {number} 归一后的条数（0 = 全量）。
+ */
+export function normalizeEntryLimit(value) {
+    if (value === undefined || value === null) return PANEL_ENTRY_LIMIT;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return PANEL_ENTRY_LIMIT;
+    if (value === 0) return 0;
+    if (!Number.isInteger(value) || value < 0) return PANEL_ENTRY_LIMIT;
+    if (value > PANEL_ENTRY_MAX_LIMIT) return PANEL_ENTRY_MAX_LIMIT;
+    return value;
+}
+
+/**
+ * 从 GET 查询串里取 `entryLimit`（**纯函数**；取不到 / 非法 → 回落默认）。
+ *
+ * ★ GET 是老入口（托管模式 / 外部调用 / 老测试都还在用），
+ *   所以两种入口的条数口径必须**一致** —— 客户端想「加载全部」时，
+ *   走 GET 也能表达（`?entryLimit=0`）。
+ *
+ * @param {URL|{searchParams?: {get: (k: string) => string|null}}} url
+ * @returns {number} 归一后的条数（0 = 全量）。
+ */
+export function resolveRouteEntryLimit(url) {
+    const raw = typeof url?.searchParams?.get === 'function'
+        ? url.searchParams.get('entryLimit')
+        : null;
+    if (raw === null || raw === undefined || String(raw).trim() === '') return PANEL_ENTRY_LIMIT;
+    const num = Number(String(raw).trim());
+    if (!Number.isFinite(num)) return PANEL_ENTRY_LIMIT;
+    return normalizeEntryLimit(num);
+}
+
+/**
+ * 按条数上限裁剪台账条目（**纯函数**；取**最后** N 条 —— 最新的在末尾）。
+ *
+ * ★ 为什么取「最后」而不是「最前」：账本是 append-only 的，
+ *   **末尾才是最新** —— 面板要看的永远是最近发生的事。
+ * ★★ t10：这里裁的是**条数**，不是体积 —— 同样 200 条，条目越大回包越大
+ *   （实测形状见 `PANEL_ENTRY_LIMIT` 那段注释）。**别把 200 条当 0.3MB 用**。
+ *
+ * @param {any[]} entries 全量条目。
+ * @param {number} limit 归一后的条数（0 = 全量；上限 `PANEL_ENTRY_MAX_LIMIT`）。
+ * @returns {{entries: any[], total: number, truncated: boolean}}
+ *   `entries` = 裁剪后的数组；`total` = 全量条数；`truncated` = 是不是真的裁掉了。
+ */
+export function trimEntriesToLimit(entries, limit) {
+    const list = Array.isArray(entries) ? entries : [];
+    const total = list.length;
+    const normalized = normalizeEntryLimit(limit);
+    if (normalized === 0) {
+        // ★ 全量：仍然受硬上限约束（超了如实说「裁掉了」）。
+        const capped = total > PANEL_ENTRY_MAX_LIMIT ? list.slice(-PANEL_ENTRY_MAX_LIMIT) : list;
+        return { entries: capped, total, truncated: capped.length !== total };
+    }
+    const capped = total > normalized ? list.slice(-normalized) : list;
+    return { entries: capped, total, truncated: capped.length !== total };
+}
+
+/**
+ * 验收完成度（**按全量 entries 算**；回包裁剪之后**唯一**可信的那份读数）。
+ *
+ * ★★ 为什么必须有它（t8 审查 B1，真回归）：
+ *   T1/T3 把回包 `entries` 裁成**最近 200 条**，而「验收完成度」原来**只在客户端**
+ *   拿 `entries` 归约 —— 长会话（>200 条）里**早期的 `kind==='accept'` 记录被裁掉**
+ *   ⇒ 面板 / 横幅 / 进度条三处一起少算（真机：12/12 会显示成 11/12）。
+ *   ⇒ 这里按**全量**算一次，随回包下发；客户端有它就用它（字段缺失时退回本地归约，
+ *     老服务端 / 老投影照旧）。
+ *
+ * ★ 口径（**不许另写一套**）：直接复用 `ledger.js` 的 {@link reduceAcceptanceState} ——
+ *   它和客户端 `formatAcceptanceCounts` 是同一把尺：
+ *   ① 已结案的验收条**不计**（分子分母都不算）；
+ *   ② 一条验收算「已完成」= 整条勾上 **或** 它下面的里程碑全做完；
+ *   ③ 点级只数**契约里声明的里程碑**（客户端的 `auto` 子项是显示层，契约里根本没有）。
+ *
+ * ★★ t14（B2，blocker）：**还要下发逐条勾选态** `rows` ——
+ *   只下发合计数字时，面板那棵树仍然只能拿**截断后**的 entries 归约 ⇒
+ *   真机现象「数字 12/12、树上勾选 0」。数据量很小（几十条），随回包一起发。
+ *   `rows[i].index` = **契约里的验收条下标（0 基）**，`rows[i].children[j]` 里
+ *   `index` = **该条下面里程碑的下标（0 基，按契约顺序）** ——
+ *   与客户端 `formatAcceptanceProgressView` 的 `rows[].index` / `children` 顺序**逐位对齐**
+ *   （客户端据此直接覆盖勾选态，不做第二套归约）。
+ *   ★ 客户端那侧的 `auto` 子项（纯文字验收条自动包出来的「验收点」）服务端**没有对应物**
+ *     —— 它跟着父项的 `checked` 走，所以这里不出现 `auto` 字段。
+ *
+ * @param {any[]} entries **全量**账本条目（时间正序）。
+ * @param {any} contract 当前契约（`contract.acceptance` 那份）。
+ * @returns {{doneItems: number, totalItems: number, doneMilestones: number, totalMilestones: number, rows: Array<{index: number, checked: boolean, explicit: boolean, closed: boolean, children: Array<{index: number, checked: boolean}>}>}}
+ */
+export function buildAcceptanceProgress(entries, contract) {
+    const acceptance = contract && typeof contract === 'object' && !Array.isArray(contract)
+        ? contract.acceptance
+        : null;
+    const acc = reduceAcceptanceState(Array.isArray(entries) ? entries : [], acceptance);
+    const items = Array.isArray(acc?.items) ? acc.items : [];
+    return {
+        doneItems: Number(acc?.done ?? 0),
+        totalItems: Number(acc?.total ?? 0),
+        doneMilestones: Number(acc?.milestoneDone ?? 0),
+        totalMilestones: Number(acc?.milestoneTotal ?? 0),
+        // ★★ B2：逐条勾选态（紧凑；几十条，不是几百条）。
+        //   ★ `closed` 也带上：客户端要按「已结案」把整条从「进行中」里剔掉
+        //     （与服务端 `done/total` 同一把尺，否则树与计数又会各说各话）。
+        //   ★★ t15 复审 B2b：父项的 `checked` 必须与客户端树**同一把尺** ——
+        //     「整条被勾上 **或** 它下面的里程碑全做完」（客户端
+        //     `formatAcceptanceProgressView` 就是这么算父项的）。
+        //     只发 `item.checked`（显式勾选）会让「里程碑逐条勾完」的条目在树上不勾，
+        //     计数 1/1、树 0/1 —— 又是两把尺。
+        //   ★ `explicit` 单独带上：**写回翻转**要用「父项自己那条 accept 记录」的显式态，
+        //     不能用聚合后的 `checked`（否则「只是里程碑全做完」时点一下会写出反直觉记录）。
+        rows: items.map((item, index) => {
+            const milestones = (Array.isArray(item?.milestones) ? item.milestones : []).map((one, at) => ({
+                index: at,
+                checked: one?.checked === true,
+            }));
+            const explicit = item?.checked === true;
+            const allMilestonesDone = milestones.length > 0
+                && milestones.every((one) => one.checked === true);
+            return {
+                // ★ 0 基（与客户端 `formatAcceptanceProgressView` 的 `row.index` 对齐）。
+                index: Number.isFinite(Number(item?.index)) ? Number(item.index) - 1 : index,
+                checked: explicit || allMilestonesDone,
+                explicit,
+                closed: item?.closed === true,
+                children: milestones,
+            };
+        }),
+    };
+}
+
+/**
  * 解析状态路由的 POST 请求体（**完全不可信**，逐项严查）。
  *
  * ★ 只接受：JSON **对象** 且含 `{ sessionId: 非空字符串 }`。
@@ -2563,7 +2736,7 @@ export function normalizeAlignReadout(input) {
  *   绝不拼进任何文件路径；「这个会话宿主认不认识」由后面的 isKnownSession 负责。
  *
  * @param {string} raw 请求体原文。
- * @returns {{ok: true, value: {sessionId: string}} | {ok: false, error: string, status: number}}
+ * @returns {{ok: true, value: {sessionId: string, align: any, entryLimit: number}} | {ok: false, error: string, status: number}}
  */
 export function parseStateRequestBody(raw) {
     const text = typeof raw === 'string' ? raw : '';
@@ -2593,7 +2766,17 @@ export function parseStateRequestBody(raw) {
     if (sessionId.length > 200 || /[\u0000-\u001f\u007f]/.test(sessionId)) {
         return { ok: false, error: 'invalid-session-id', status: 400 };
     }
-    return { ok: true, value: { sessionId: sessionId.trim(), align: normalizeAlignReadout(parsed.align) } };
+    return {
+        ok: true,
+        value: {
+            sessionId: sessionId.trim(),
+            align: normalizeAlignReadout(parsed.align),
+            // ★★ T3：回包条数上限（**可选**；缺省 = 默认最近 N 条）。
+            //   0 = 全量（服务端另有硬上限）；非法值在 normalizeEntryLimit 里回落默认
+            //   —— 这里**绝不抛**（一个坏字段不许把整条状态路由打穿）。
+            entryLimit: normalizeEntryLimit(parsed.entryLimit),
+        },
+    };
 }
 
 /**
@@ -3152,7 +3335,20 @@ function buildPendingQuestionsPayload(raw) {
     return { pendingCount: pending.length, pending };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, recalls, injectionToggles, injectionAudit, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending, onboarding, criticUnreviewed } = {}) {
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, recalls, injectionToggles, injectionAudit, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending, onboarding, criticUnreviewed, visibleEntries, entryTotal, entriesTruncated, entryLimit } = {}) {
+    // ★★★ T3（回包瘦身）：**派生字段一律按全量算**，只有 `entries` 字段被裁剪。
+    //   `allEntries` = 全量条目（派生字段的数据源）；
+    //   `visibleEntries` = 调用方裁好的那一份（回给面板的那一份）。
+    //   ★ 为什么必须分开：轮次流水 / 目标卡 / 未完结清单 / 拦截留痕 / 召回记录
+    //     都是**从全量历史归约**出来的 —— 拿裁剪后的 200 条去算，
+    //     面板会少算轮次、丢掉老的目标卡（这是本单最容易踩的坑）。
+    const allEntries = Array.isArray(entries) ? entries : [];
+    // ★ 回包里的 `entries`：调用方传了裁剪后那一份就用它（没有就回全量 —— 老行为）。
+    let visible = Array.isArray(visibleEntries) ? visibleEntries : allEntries;
+    // ★ 调用方没给裁剪结果、但给了 `entryLimit` → 这里自己裁（纯函数，方便单测）。
+    if (!Array.isArray(visibleEntries) && entryLimit !== undefined) {
+        visible = trimEntriesToLimit(allEntries, entryLimit).entries;
+    }
     // ★ 每条欠账都带上**它属于哪个会话**（`ledger.debts()` 归约出来的欠账不带这一列）：
     //   面板要按会话写回（勾掉 / 豁免 / 撤销豁免）—— 少了这一列，客户端拿到的
     //   会话 id 是空串 → 写回函数提前 return → 「点了没反应」且界面毫无提示。
@@ -3167,7 +3363,18 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         sessionId: typeof sessionId === 'string' ? sessionId : '',
         contract: contract ?? null,
         revision: Number.isFinite(Number(revision)) ? Number(revision) : 0,
-        entries: mergePlainNotes(Array.isArray(entries) ? entries : [], plainNotes),
+        // ★ 回给面板的条目（**可以是被裁过的最近 N 条**）。
+        entries: mergePlainNotes(Array.isArray(visible) ? visible : [], plainNotes),
+        // ★★★ T3：全量条数 + 「是不是裁过」（面板据此显示「只给了最近 N 条，共 M 条」）。
+        //   ★ 缺省兜底：`entryTotal` = 全量条数、`entriesTruncated` = 「没裁过」。
+        entryTotal: Number.isFinite(Number(entryTotal)) ? Number(entryTotal) : allEntries.length,
+        // ★★★ t12（t8 审查 B1）：**验收完成度按全量算**（`entries` 被裁也不影响）。
+        //   ★ 客户端（横幅 / 面板 / 进度条）有它就用它；字段缺失 ⇒ 退回本地归约（老服务端）。
+        //   ★ 与「派生字段一律按全量算」这条口径一致 —— 它不是从 visible 归约出来的。
+        acceptanceProgress: buildAcceptanceProgress(allEntries, contract),
+        entriesTruncated: typeof entriesTruncated === 'boolean'
+            ? entriesTruncated
+            : (Array.isArray(visible) ? visible.length !== allEntries.length : false),
         // ★★ v5（P2-2）：召回记录（按线索召回的流水；没有就是空数组）。
         //   ★ **入参加一个字段必须同时写进返回值** —— 只加入参不写返回，字段就永远到不了面板。
         recalls: Array.isArray(recalls) ? recalls : [],
@@ -3181,16 +3388,20 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         //   由面板决定只显示未清的那些（服务端不做显示决策）。
         debts: buildDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
         // ★★★ t80：轮次流水（面板「轮次」区的数据源，不新增工具名）。
-        rounds: buildRoundsPayload(entries),
+        //   ★★★ T3：按**全量**条目算（不是裁剪后那一份）。
+        rounds: buildRoundsPayload(allEntries),
         // ★★ t84：自动目标卡（最后一张，模型抽的四字段 + 代码算的 objective/doing/done/next）。
         //   没有卡就是 null（面板显示「还没生成」）。
-        card: reduceGoalCard(entries),
+        //   ★★★ T3：按**全量**条目算（裁剪后那 200 条里可能根本没有卡条目）。
+        card: reduceGoalCard(allEntries),
         // ★★ t84：未完结（新想法）事项（按 id 取最后一条状态；已处理的不再显示）。
-        queue: reduceGoalQueue(entries),
+        //   ★★★ T3：按**全量**条目算。
+        queue: reduceGoalQueue(allEntries),
         // ★ 被豁免的欠账**单列一份**（谁豁免的 / 什么时候 / 为什么；模型豁免的标「待你确认」）。
         waived: buildWaivedDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
         // ★ 「两个出口被拦」的留痕（归档被拦 / 标完成被拒）：面板上要看得见。
-        blocks: buildBlockNotices(entries),
+        //   ★★★ T3：按**全量**条目算。
+        blocks: buildBlockNotices(allEntries),
         // 二审状态：形状不对就当「没有」（面板据此显示占位，不崩）。
         critic: critic && typeof critic === 'object' && !Array.isArray(critic)
             ? { ...critic }
@@ -4730,6 +4941,9 @@ export function createStateRouteHandler({
         //   队长在两个会话里各读一次就能核对「按钮左边缘 = 输入框左边缘」。
         //   GET 入口没有读数（null）→ 面板那一格显示「还没量到」。
         let alignReadout = null;
+        // ★★★ T3：回包条数上限（默认最近 `PANEL_ENTRY_LIMIT` 条；0 = 全量）。
+        //   GET 从查询串读、POST 从请求体读 —— 两种入口**同一套口径**。
+        let requestedEntryLimit = PANEL_ENTRY_LIMIT;
         if (method === 'POST') {
             const body = await readRequestBody(req);
             // ★ 面板**也可以**直接把欠账写回这条 state 路由（请求体里带 `op`）——
@@ -4834,8 +5048,10 @@ export function createStateRouteHandler({
             }
             wanted = parsed.value.sessionId;
             alignReadout = parsed.value.align ?? null;
+            requestedEntryLimit = normalizeEntryLimit(parsed.value.entryLimit);
         } else {
             wanted = resolveRouteSessionId(url);
+            requestedEntryLimit = resolveRouteEntryLimit(url);
         }
 
         // ★ 只认请求里**显式带来**的 sessionId：没有身份 = 不给数据。
@@ -4930,6 +5146,11 @@ export function createStateRouteHandler({
             const sources = Object.fromEntries(
                 [...sourceIds].map((id) => [id, describeSessionSafe(id)]),
             );
+            // ★★★ T3（回包瘦身）：面板默认只看**最近** `PANEL_ENTRY_LIMIT` 条。
+            //   ★ 这里只裁「回给面板的那一份」—— 上面那些按全量算出来的派生字段
+            //     （轮次 / 目标卡 / 未完结清单 / 召回记录 / 拦截留痕）**一个字都不改**。
+            //   ★ 裁的是**末尾**（最新的在末尾）。
+            const trimmed = trimEntriesToLimit(entries, requestedEntryLimit);
             res.statusCode = 200;
             // 原生目标的当前状态（**只读**）。反向不一致 → 标记 + **留痕**（不许静默）。
             const nativeGoal = loadNativeGoal(wanted, contract?.objective ?? '');
@@ -4953,7 +5174,12 @@ export function createStateRouteHandler({
                 sessionId: wanted,
                 contract,
                 revision,
+                // ★★★ T3：`entries` 传**全量**（派生字段按它算），
+                //   `visibleEntries` 传**裁剪后**那一份（回给面板的那一份）。
                 entries,
+                visibleEntries: trimmed.entries,
+                entryTotal: trimmed.total,
+                entriesTruncated: trimmed.truncated,
                 // 人话附注（老记录的人话在这里补上；读不到就降级，不影响台账本身）。
                 plainNotes: loadPlainNotes(),
                 // ★★ v5（P2-2）：**召回记录**（从**账本的 note 事件**归约出来；面板「召回记录」读它）。

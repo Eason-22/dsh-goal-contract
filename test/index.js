@@ -572,6 +572,22 @@ import './no-test-only-switches.test.mjs';
 // ★★★ t225：证据清单脚本（scripts/evidence-0.5.0.mjs）的用例 —— 14 行读数 / 判据式退出 / 干净检出可跑。
 import './evidence-script.test.mjs';
 
+// ── 2026-12-12 性能清亮（批次：T1~T4）新增的用例登记 ──────────────────────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · publisher-gate.test.mjs：可见水位闸（没变就不构建；异常一律降级构建）。
+//   · apply.test.mjs：apply() 这一层的接线用例（闸接在生产路径上）。
+//   · state-payload-limit.test.mjs：状态回包瘦身（只发最近 N 条 + 裁剪字段）。
+//   · ledger-read-cache.test.mjs：分片账本读缓存（一次状态构建只读一遍）。
+//   · projection-visible-watermark.test.mjs：投影的可见水位闸（可见数据变了才刷新）+ 回包裁剪。
+//   · client-fetch-dedupe.test.mjs：客户端按会话的取数仓库（同一个刷新信号只发一次请求 + 裁剪提示）。
+import './publisher-gate.test.mjs';
+import './apply.test.mjs';
+import './state-payload-limit.test.mjs';
+import './ledger-read-cache.test.mjs';
+import './projection-visible-watermark.test.mjs';
+import './client-fetch-dedupe.test.mjs';
+
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
 const OPTIONAL_CASES = [];

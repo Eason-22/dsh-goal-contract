@@ -1,4 +1,4 @@
-/* source-sha256: beefc98e3ee8f249 */
+/* source-sha256: a4bb1c71d2a7fe7e */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -229,13 +229,430 @@ window.__ModuleLoader__.load({
      * @param {string} sessionId 会话 id（放在请求体里，**不进查询字符串**）。
      * @returns {{method: string, headers: Record<string, string>, body: string}} fetch 的第二参数。
      */
-    function buildStateRequestInit(sessionId) {
+    function buildStateRequestInit(sessionId, entryLimit = undefined) {
         const body = { sessionId: typeof sessionId === 'string' ? sessionId : '' };
+        // ★★ T4（2026-12-12）：**可选**的条数上限（0 = 全量）。
+        //   不给就不带这个键 ⇒ 老服务端收到的请求体与从前**一模一样**（兼容口径）。
+        const limit = normalizeClientEntryLimit(entryLimit);
+        if (limit !== undefined) body.entryLimit = limit;
         return {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(body),
         };
+    }
+
+    // ── 取数仓库（per-session；同一个刷新信号只发一次请求） ──────────────────────
+    //
+    // ★ 为什么要有它（2026-12-12，性能清亮 T4）：
+    //   「输入框上方横幅」「提问铃铛」「进度条」「打断红条」「目标面板」
+    //   **各自**订阅**同一个**刷新信号、**各自**发一条 `POST api/dsh-goal-contract/state`
+    //   ⇒ 同一个信号一次刷新要付**两遍**全量构建（回包 5MB 起步）。
+    //   ⇒ 这里做一份**按会话**的取数仓库：在途去重 + 订阅通知（+ 首屏缓存）。
+    //
+    // ★ 三条口径（不许改；t12 按 §14「一个决定只有一条路」收过一次）：
+    //   ① **在途去重**：同一次变化（同一个触发源 / 同一个 `refreshSeq`）只发**一条**请求；
+    //      后来的人拿**同一个** Promise。
+    //   ② **挂载不共享**：挂载时那次取数（没有触发源、没有刷新信号）**每次都重新发**
+    //      —— 它不登记去重键。★ 旧的那条「缓存复用」分支在 t12 **删了**：所有调用点都
+    //      带触发源或显式 `fresh`，那条分支**一行都执行不到**（死代码只会骗下一个读代码的人）。
+    //      首屏缓存走 {@link readCachedGoalState}（面板第二次打开时用），那是另一件事。
+    //   ③ **失败可重试**：失败 ⇒ 清在途标记、**保留旧数据**；下一次调用照常再发一条。
+    //
+    // ★ 兼容：服务端没给 `entryTotal` / `entriesTruncated`（老服务端）⇒
+    //   不显示裁剪提示、不请求全量 —— 行为与从前**逐条相同**。
+
+    /** 每个会话最新的一份（`{ result, data, failed, full, at }`）。 */
+    const goalStateRecords = new Map();
+
+    /** 这张表**最多留几个会话**（超出上限就淘汰最久没动的那条）。 */
+    const GOAL_STATE_MAX_SESSIONS = 20;
+
+    /** 每个会话的**在途**请求（`sessionId` → `去重键` → Promise）。 */
+    const goalStatePending = new Map();
+
+    /** 每个会话的订阅者（数据更新时通知；返回取消函数）。 */
+    const goalStateSubscribers = new Map();
+
+    /** 全局自增序号（用来判「这一份是不是**最新**的」）。 */
+    let goalStateSeq = 0;
+
+    /** 每个会话**最新发出**的那条请求的序号（用来判「这一份是不是**过期**的」）。 */
+    const goalStateLatestSeq = new Map();
+
+    /** 触发源（投影视图对象）→ 一个稳定的小 id（WeakMap：不留引用，不把视图钉住）。 */
+    const goalStateTriggerIds = new WeakMap();
+    let goalStateTriggerSeq = 0;
+
+    /**
+     * 「全量那份」瘦身时保留多少条（**回包窗口的默认值**，与服务端 `PANEL_ENTRY_LIMIT` 一致）。
+     *
+     * ★ 为什么要瘦身（t12 finding 9）：全量回包可能有 5000 条 × 4.5KB ≈ 22MB；
+     *   客户端是**常驻的浏览器脚本**，留几份全量就是内存只涨不落。
+     *   ⇒ 只有**最近 1 个会话**的全量会被留着（面板正开着的那一个），其余就地瘦回这个条数。
+     */
+    const PANEL_ENTRY_TAIL = 200;
+
+    /**
+     * 把一份取数结果里的 `entries` 裁到尾部 {@link PANEL_ENTRY_TAIL} 条（**浅拷贝**，不改入参）。
+     *
+     * @param {any} result 取数结果（`{data:{entries}}`）或载荷本身。
+     * @returns {any} 瘦身后的那一份（形状不对 / 本来就不长 ⇒ 原样返回）。
+     */
+    function trimResultEntries(result) {
+        if (!isPlainObject(result)) return result;
+        const data = isPlainObject(result.data) ? result.data : null;
+        if (data && Array.isArray(data.entries) && data.entries.length > PANEL_ENTRY_TAIL) {
+            return { ...result, data: { ...data, entries: data.entries.slice(-PANEL_ENTRY_TAIL) } };
+        }
+        return result;
+    }
+
+    /**
+     * 「加载全部」那条请求的**触发源**（**一个常量对象** ⇒ 键永远一样）。
+     *
+     * ★ 为什么用常量对象：连点两次「加载全部」⇒ 同一个触发源 ⇒ 取数仓库合成**一条**请求
+     *   （不会连点就多付一遍全量）。
+     */
+    const GOAL_FULL_ENTRIES_TRIGGER = Object.freeze({ kind: 'full-entries' });
+
+    /**
+     * 把请求里的 `entryLimit` 归一成「回几条」（**纯函数**；非法值不抛）。
+     *
+     * ★ 口径（与服务端 `normalizeEntryLimit` 对齐，但**更保守**）：
+     *   - **不给**（undefined / null）⇒ **不带这个键**（老服务端收到的请求体与从前一样）；
+     *   - **0** ⇒ 全量；
+     *   - 正整数 ⇒ 就这么多条；
+     *   - 其它（负数 / 非整数 / 非数字）⇒ **不带这个键**（不许悄悄变成「全量」）。
+     *
+     * @param {any} value 调用方给的值。
+     * @returns {number|undefined} 归一后的值（undefined = 不带这个键）。
+     */
+    function normalizeClientEntryLimit(value) {
+        if (value === undefined || value === null) return undefined;
+        if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+        if (value === 0) return 0;
+        if (!Number.isInteger(value) || value < 0) return undefined;
+        return value;
+    }
+
+    /**
+     * 触发源 → 一个稳定的去重键（**纯函数**；不是对象 ⇒ 空串）。
+     *
+     * ★ 为什么用 WeakMap 换 id：直接拿视图对象当 Map 的键会在它身上挂引用
+     *   （视图换了就再也回收不掉）⇒ 换成一个小 id，WeakMap 自己管生命周期。
+     *
+     * @param {any} trigger 触发源（一般是**同一份投影视图对象**）。
+     * @returns {string} 去重键（空串 = 没有触发源）。
+     */
+    function goalStateTriggerKey(trigger) {
+        if (!trigger || typeof trigger !== 'object') return '';
+        let id = goalStateTriggerIds.get(trigger);
+        if (id === undefined) {
+            goalStateTriggerSeq += 1;
+            id = goalStateTriggerSeq;
+            goalStateTriggerIds.set(trigger, id);
+        }
+        return `t${id}`;
+    }
+
+    /**
+     * 读**已经取到**的那一份（**纯读**；不发请求、不改缓存）。
+     *
+     * ★ 失败之后**照样读得到上一次那一份**（失败不许把旧数据抹掉）——
+     *   但「下一次要不要重新取」由 `getGoalState` 自己判（失败 ⇒ 重新取）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {any|null} 上次**成功**取到的那份结果（没有 ⇒ null）。
+     */
+    function readCachedGoalState(sessionId) {
+        const id = typeof sessionId === 'string' ? sessionId : '';
+        if (id === '') return null;
+        const record = goalStateRecords.get(id);
+        if (!record) return null;
+        return record.result ?? null;
+    }
+
+    /**
+     * 读上一次成功那份里的**验收完成度**（`acceptanceProgress`；B1）。
+     *
+     * ★ 谁在用：横幅（它只存 contract / entries 两样，不想再加一个 hook ——
+     *   假 React 是按 hook 调用顺序喂状态的，加在中间会把后面全错位）。
+     *   ⇒ 从**仓库里那份结果**读，与它自己那次请求是同一份数据。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {{doneItems: number, totalItems: number, doneMilestones: number, totalMilestones: number}|null}
+     */
+    function readCachedAcceptanceProgress(sessionId) {
+        const result = readCachedGoalState(sessionId);
+        return readAcceptanceProgress(isPlainObject(result?.data) ? result.data.acceptanceProgress : null);
+    }
+
+    /**
+     * 「上一次那份是不是**全量**请求取回来的」（`entryLimit: 0`）。
+     *
+     * ★ 谁在用：台账卡那个「加载全部」入口 —— 已经是全量却**还是被裁**（会话超过服务端
+     *   硬上限）⇒ 不再给「加载全部」（点了也不会有更多），改为说明「到上限了」。
+     *
+     * @param {string} sessionId 会话 id。
+     * @returns {boolean}
+     */
+    function readCachedGoalStateIsFull(sessionId) {
+        const id = typeof sessionId === 'string' ? sessionId : '';
+        if (id === '') return false;
+        return goalStateRecords.get(id)?.full === true;
+    }
+
+    /**
+     * 订阅某个会话的取数结果（数据更新时通知）。
+     *
+     * ★ 谁在用：横幅 / 铃铛 / 进度条 / 面板 —— 它们各自的 `setState` 照旧，
+     *   但**数据源是同一份**（这一份由仓库统一取、统一缓存）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {(result: any) => void} listener 数据更新时调用（出错就吞掉，不影响别人）。
+     * @returns {() => void} 取消订阅函数。
+     */
+    function subscribeGoalState(sessionId, listener) {
+        const id = typeof sessionId === 'string' ? sessionId : '';
+        if (id === '' || typeof listener !== 'function') return () => {};
+        let set = goalStateSubscribers.get(id);
+        if (!set) {
+            set = new Set();
+            goalStateSubscribers.set(id, set);
+        }
+        set.add(listener);
+        return () => {
+            const current = goalStateSubscribers.get(id);
+            if (!current) return;
+            current.delete(listener);
+            if (current.size === 0) goalStateSubscribers.delete(id);
+        };
+    }
+
+    /**
+     * 通知某些订阅者（**内部**：取数成功后调用）。
+     *
+     * ★ ★★ **只通知「请求发出时就已经订阅了」的那些**（快照）——
+     *   后来才挂上的组件**不该**收到一份更早的请求的结果
+     *   （它自己会取一次；收到旧的会把它的界面打成别处的数据）。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {Set<Function>|null} listenersAtIssue 请求发出时的订阅者快照。
+     * @returns {void}
+     */
+    function notifyGoalStateSubscribers(sessionId, listenersAtIssue) {
+        if (!listenersAtIssue) return;
+        const current = goalStateSubscribers.get(sessionId);
+        if (!current) return;
+        for (const listener of [...listenersAtIssue]) {
+            // ★ 已经退订的（组件卸载了）⇒ 不通知。
+            if (!current.has(listener)) continue;
+            try {
+                listener(goalStateRecords.get(sessionId)?.result ?? null);
+            } catch {
+                // degrade: ★ 某个订阅者出错不许影响别人（不重试、不重连）。
+            }
+        }
+    }
+
+    /**
+     * 取一次目标状态（**按会话的取数仓库** —— 所有组件都走这一条路）。
+     *
+     * ★ 三件事（组件各自发请求的老毛病就治在这里）：
+     *   ① **在途去重**：同一个触发源（同一个刷新信号）在途 ⇒ 只发**一条**请求，
+     *      后来的人拿**同一个** Promise（不是新的一条）；
+     *   ② **挂载不共享**：挂载时那次取数**每次都重新发**（不同组件之间不串数据）；
+     *   ③ **失败可重试**：失败 ⇒ 清在途标记、**保留旧数据**；下一次调用照常再发一条。
+     *
+     * @param {string} sessionId 会话 id。
+     * @param {{fresh?: boolean, refreshSeq?: number|null, trigger?: any, entryLimit?: number}} [options]
+     *   - `fresh`：**连在途的那条也不复用**（写完东西要立刻重新取时用）；
+     *   - `refreshSeq`：刷新信号序号（同一个序号 ⇒ 同一次变化 ⇒ 合成一条请求）；
+     *   - `trigger`：触发源（一般是**同一份投影视图对象** ⇒ 同一个刷新信号）；
+     *   - `entryLimit`：**0 = 全量**（不给 = 服务端默认的最近 N 条）。
+     * @returns {Promise<any>} 结果（形状与 `readStateResponse` 一致；**从不 reject**）。
+     */
+    function getGoalState(sessionId, options = {}) {
+        const id = typeof sessionId === 'string' ? sessionId : '';
+        const opts = isPlainObject(options) ? options : {};
+        const fresh = opts.fresh === true;
+        // ★★ **null / undefined 一律当「没有序号」** —— `Number(null) === 0` 会把
+        //   「没有刷新信号」错当成「序号 0」⇒ 所有挂载时的取数共用一个去重键
+        //   ⇒ 后一个组件拿到**前一个组件**的那份数据（串了）。
+        const seqRaw = (opts.refreshSeq === null || opts.refreshSeq === undefined)
+            ? Number.NaN
+            : Number(opts.refreshSeq);
+        const refreshSeq = Number.isFinite(seqRaw) ? seqRaw : null;
+        const entryLimit = normalizeClientEntryLimit(opts.entryLimit);
+        if (id === '') {
+            // ★ 没有会话 id ⇒ 请求**根本没发出去**（这本身就是最该显示出来的一条）。
+            return Promise.resolve({ ok: false, status: 0, data: null, error: null, code: '', stage: 'no-session' });
+        }
+        // ★ 去重键：**触发源（同一个刷新信号）+ 刷新信号序号**。
+        //   ★ **没有触发源时不登记任何键** —— 「挂载时取一次数」这种调用
+        //     **不与别人共享请求**（各组件各取各的，与从前逐条相同）：
+        //     共享只发生在「**同一次变化**」上（那是这单要治的病）。
+        const triggerKey = goalStateTriggerKey(opts.trigger);
+        const keys = [];
+        if (triggerKey !== '') keys.push(triggerKey);
+        if (refreshSeq !== null) keys.push(`seq${refreshSeq}`);
+        const pendingMap = goalStatePending.get(id);
+        if (pendingMap && keys.length > 0) {
+            for (const key of keys) {
+                const pending = pendingMap.get(key);
+                // ★ 在途 ⇒ 复用那一条（**不发第二条**）。
+                if (pending && !fresh) return pending;
+            }
+        }
+        // ★★ t12（§14）：**缓存复用分支已删** —— 所有调用点都带触发源或显式 `fresh`，
+        //   那条 `!fresh && keys.length === 0` 的复用分支**永远进不去**（死代码）。
+        //   挂载不共享是**明说的口径**（见上面那段注释），不是靠一条走不到的分支兜着。
+        //   需要「上次那份」的地方走 {@link readCachedGoalState} / {@link readCachedAcceptanceProgress}。
+        // ★ 发起新的一条（**只有这一处**真的发请求）。
+        //   ★ **fetch 同步发出**（不在 Promise 里延后）—— 与从前逐字相同：
+        //     调用方把 fetch 换掉/换回来时，请求已经发出去了。
+        let response;
+        try {
+            response = fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId, entryLimit));
+        } catch (error) {
+            // degrade: fetch 同步抛出来（极少见）⇒ 转成一条失败的 Promise，交给失败分支统一处理。
+            response = Promise.reject(error);
+        }
+        // ★ 序号：用来判「这一份是不是**最新**的」（旧的响应不许盖掉新的）。
+        const mySeq = ++goalStateSeq;
+        goalStateLatestSeq.set(sessionId, mySeq);
+        // ★ 订阅者**快照**（请求发出时就在的那些）—— 只通知它们（后来挂上的自己会取一次）。
+        const listenersAtIssue = new Set(goalStateSubscribers.get(sessionId) ?? []);
+        const promise = Promise.resolve(response)
+            .then((res) => readStateResponse(res))
+            .catch((error) => ({ ok: false, status: 0, data: null, error, code: '', stage: 'request' }))
+            .then((result) => {
+                // ★★ **过期的那份不许落地、也不许通知**（同一会话有更新的请求在飞时，
+                //   后到的旧数据会把新数据盖回去 —— 真机上「面板又停在旧数字上」的那个病）。
+                const latest = Number(goalStateLatestSeq.get(sessionId) ?? 0);
+                if (mySeq < latest) return result;
+                if (result && result.ok === true) {
+                    const prev = goalStateRecords.get(sessionId);
+                    // ★ **旧响应不许盖掉新的**（同一会话有多条请求在飞时，后到的旧数据会盖回去）。
+                    if (prev && Number(prev.seq ?? 0) > mySeq) return result;
+                    // ★ 先删再写 ⇒ Map 的插入顺序 = 最近更新的顺序（淘汰好按它来）。
+                    goalStateRecords.delete(sessionId);
+                    goalStateRecords.set(sessionId, {
+                        result,
+                        failed: false,
+                        // ★ 「这份是全量」—— 「加载全部」取回来的那份标记一下。
+                        full: entryLimit === 0,
+                        seq: mySeq,
+                        at: Date.now(),
+                    });
+                    // ★ 这张表**必须有界**（照抄本仓 `goalProjectionLiveBySession` 的口径）：
+                    //   会话开得多了、每条都留着一份 5MB 的回包 ⇒ 客户端长期驻留内存的苗头。
+                    while (goalStateRecords.size > GOAL_STATE_MAX_SESSIONS) {
+                        const oldest = goalStateRecords.keys().next();
+                        if (oldest.done === true) break;
+                        goalStateRecords.delete(oldest.value);
+                        // ★ 序号表跟着淘汰（否则它只涨不落 —— 同样是一份长期驻留的内存）。
+                        goalStateLatestSeq.delete(oldest.value);
+                    }
+                    // ★★ t12（finding 9）/ t14（W8b）：**全量那份不许长期驻留** —— 只留最近
+                    //   1 个会话的全量 entries（面板正开着的那一个）。别的会话要是也存着全量，
+                    //   就地瘦回最近 `PANEL_ENTRY_TAIL` 条。
+                    //   ★ t13 复审指出的毛病（已修）：这里以前对 `other.data` 裁，而 `data` 是
+                    //     一个**没人读的死字段** ⇒ 裁它等于 no-op，真正占内存的
+                    //     `other.result.data.entries` 一个字节都没少。现在 `data` 字段整个删掉，
+                    //     只对**唯一被读的那份** `result` 裁（浅拷贝，不动调用方手上那个对象）。
+                    if (entryLimit === 0) {
+                        for (const [otherId, other] of goalStateRecords) {
+                            if (otherId === sessionId || other.full !== true) continue;
+                            goalStateRecords.set(otherId, {
+                                ...other,
+                                full: false,
+                                result: trimResultEntries(other.result),
+                            });
+                        }
+                    }
+                    notifyGoalStateSubscribers(sessionId, listenersAtIssue);
+                } else {
+                    // ★ 失败：**保留旧数据**（不许把上一次取到的那份抹掉），
+                    //   但记下「这次失败」⇒ 下一次调用**照常再发一条**（可重试）。
+                    //   ★ **不通知订阅者** —— 失败是「这一次没取到」，
+                    //     不是「数据变了」；通知下去会把别人手上好好的界面打成空。
+                    const prev = goalStateRecords.get(sessionId);
+                    goalStateRecords.set(sessionId, {
+                        result: prev?.result ?? result,
+                        failed: true,
+                        lastError: result,
+                        full: prev?.full ?? false,
+                        seq: mySeq,
+                        at: Date.now(),
+                    });
+                }
+                return result;
+            });
+        // ★ 登记在途（去重键 → 这一条），并在**结束**时清掉（结束后再来的 ⇒ 新的一条）。
+        //   ★ 没有去重键（挂载时那次取数）⇒ **不登记**（不与别人共享那一条请求）。
+        let map = null;
+        if (keys.length > 0) {
+            map = goalStatePending.get(sessionId);
+            if (!map) {
+                map = new Map();
+                goalStatePending.set(sessionId, map);
+            }
+            for (const key of keys) map.set(key, promise);
+        }
+        const done = () => {
+            if (!map) return;
+            const current = goalStatePending.get(sessionId);
+            if (!current) return;
+            for (const key of keys) {
+                if (current.get(key) === promise) current.delete(key);
+            }
+            if (current.size === 0) goalStatePending.delete(sessionId);
+        };
+        promise.then(done, done);
+        return promise;
+    }
+
+    /**
+     * 服务端回包条数的**硬上限**（与服务端 `state-route.js` 的 `PANEL_ENTRY_MAX_LIMIT` 一致）。
+     *
+     * ★ 为什么客户端也要知道：会话特别长时，**就算点了「加载全部」也还是被裁** ——
+     *   这时候再给一个「加载全部」按钮就是骗人（点了不会有更多）。要知道「到上限了」。
+     * ★ 单一真相：客户端产物是单文件普通脚本，不能 import 服务端模块 ⇒ 这里有一份常量，
+     *   由 `test/client-fetch-dedupe.test.mjs` 断言它与服务端那份**相等**（漂了当场红）。
+     */
+    const PANEL_ENTRY_HARD_LIMIT = 5000;
+
+    /**
+     * 「只给了最近 N 条（共 M 条）」那句提示（**纯函数**：老服务端 ⇒ 空串）。
+     *
+     * ★ 兼容口径：服务端**没给** `entriesTruncated`（老服务端）⇒ 返回空串
+     *   ⇒ 界面不显示提示、也不出现「加载全部」入口（行为与从前一模一样）。
+     * ★★ t12（finding 8）：文案把 N 的**口径**说清楚 —— 它是**回包窗口**（服务端给了多少条），
+     *   **不是**面板上可见的行数（台账还会按 `LEDGER_VISIBLE_KINDS` 再过滤一遍）。
+     *   以前写「仅显示最近 N 条」会让 N 同时表示两种东西。
+     *
+     * @param {any} payload 状态路由的回包。
+     * @param {{shown?: number|null, isFull?: boolean}} [options]
+     *   `shown` = 回包里实际有多少条；`isFull` = 这份是不是 `entryLimit:0` 取回来的全量。
+     * @returns {string} 提示文案（不需要提示 ⇒ 空串）。
+     */
+    function formatLedgerTruncationNotice(payload, options = {}) {
+        if (!isPlainObject(payload)) return '';
+        if (payload.entriesTruncated !== true) return '';
+        const total = Number(payload.entryTotal);
+        if (!Number.isFinite(total) || total <= 0) return '';
+        const opts = isPlainObject(options) ? options : {};
+        const raw = opts.shown === null || opts.shown === undefined
+            ? (Array.isArray(payload.entries) ? payload.entries.length : 0)
+            : Number(opts.shown);
+        const shown = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+        // ★ 已经是全量请求、却还是被裁 ⇒ 撞上服务端硬上限（点了也没有更多）。
+        if (opts.isFull === true) {
+            return `已到服务端上限：只带回 ${shown} 条（会话共 ${Math.round(total)} 条）`;
+        }
+        return `回包里只有最近 ${shown} 条（会话共 ${Math.round(total)} 条）`;
     }
 
     // ── 取数失败的诊断（把「为什么拿不到」变成**看得见的话**） ────────────────────
@@ -3164,20 +3581,135 @@ window.__ModuleLoader__.load({
      * @param {any[]} entries 账本条目（时间正序）。
      * @returns {{doneItems: number, totalItems: number, doneMilestones: number, totalMilestones: number, rows: Array<any>}}
      */
-    function formatAcceptanceCounts(contract, entries = []) {
+    /**
+     * 读服务端下发的**验收完成度**（`acceptanceProgress`；B1）。
+     *
+     * ★★ 为什么它优先于本地归约（t8 审查 B1，真回归）：
+     *   回包 `entries` 被裁成**最近 200 条**（T1/T3）⇒ 长会话里**早期的 `kind==='accept'`
+     *   记录被裁掉** ⇒ 本地归约会少算（12/12 显示成 11/12）。
+     *   服务端那份是**按全量 entries** 算的（`buildAcceptanceProgress`），所以有它就用它。
+     * ★ 兼容：字段缺失 / 形状不对（老服务端 / 老投影）⇒ 返回 null ⇒ 调用方退回本地归约。
+     *
+     * @param {any} value 载荷里的 `acceptanceProgress`。
+     * @returns {{doneItems: number, totalItems: number, doneMilestones: number, totalMilestones: number}|null}
+     */
+    function readAcceptanceProgress(value) {
+        if (!isPlainObject(value)) return null;
+        const num = (raw) => (Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Number(raw) : null);
+        const doneItems = num(value.doneItems);
+        const totalItems = num(value.totalItems);
+        const doneMilestones = num(value.doneMilestones);
+        const totalMilestones = num(value.totalMilestones);
+        if (doneItems === null || totalItems === null
+            || doneMilestones === null || totalMilestones === null) return null;
+        // ★★ t15 复审 W10c：`rows` **字段在不在**与「数组空不空」不是一回事 ——
+        //   新服务端在「契约里没有验收条」时也会发 `rows: []`（这是**权威答复**：没有要画的树）；
+        //   老服务端根本没有这个字段。用 `hasRows` 区分，避免把「权威的空」当成「老服务端」
+        //   去补拉一次 5MB 全量。
+        const hasRows = Array.isArray(value.rows);
+        return {
+            doneItems,
+            totalItems,
+            doneMilestones,
+            totalMilestones,
+            // ★★ t14（B2）：**逐条勾选态**（面板树用；老服务端没有 ⇒ null ⇒ 退回本地归约）。
+            rows: hasRows ? value.rows.filter((one) => isPlainObject(one)) : null,
+            hasRows,
+        };
+    }
+
+    /**
+     * 用服务端下发的**逐条勾选态**覆盖客户端那棵树的勾选（**B2**）。
+     *
+     * ★★ 为什么必须覆盖（t13 复审 blocker B2，真回归）：
+     *   只修合计数字时，面板树仍然拿**截断后**的 entries 归约 ⇒
+     *   真机现象「上面的数字 12/12、树上勾选 0」—— 数字对了、树还是错的。
+     *   ⇒ 服务端把逐条勾选态一起下发（`acceptanceProgress.rows`，几十条、很小），
+     *     这里**按契约下标逐位对齐**覆盖，不再依赖 entries。
+     *
+     * ★ 对齐口径（两端口径**逐位一致**，不许另算）：
+     *   - `row.index` = 契约里验收条的下标（0 基）；
+     *   - `children[at]` = 该条下面**真里程碑**的下标（0 基，按契约顺序）；
+     *   - 客户端的 `auto` 子项（纯文字验收条自动包出来的「验收点」）服务端没有对应物
+     *     ⇒ **跟着父项走**（父项勾上它就勾上）—— 与本地归约的口径一致。
+     *
+     * @param {Array<any>} rows 客户端 `formatAcceptanceProgressView` 算出的行。
+     * @param {Array<any>} serverRows 服务端 `acceptanceProgress.rows`。
+     * @returns {Array<any>} 覆盖后的行（没有服务端那份 ⇒ 原样返回）。
+     */
+    function applyServerAcceptanceRows(rows, serverRows) {
+        const local = Array.isArray(rows) ? rows : [];
+        const remote = Array.isArray(serverRows) ? serverRows : [];
+        if (remote.length === 0) return local;
+        const byIndex = new Map();
+        for (const one of remote) {
+            if (!isPlainObject(one)) continue;
+            const index = Number(one.index);
+            if (!Number.isFinite(index)) continue;
+            byIndex.set(index, one);
+        }
+        if (byIndex.size === 0) return local;
+        return local.map((row) => {
+            const hit = byIndex.get(Number(row?.index));
+            if (!hit) return row;
+            const checked = hit.checked === true;
+            // ★★ t15 复审 B2b：`explicit` = 父项自己那条 accept 记录的**显式**勾选态。
+            //   `checked` 是聚合态（显式 **或** 里程碑全做完），**不能**拿去翻转写回 ——
+            //   否则「只是里程碑全做完」时点一下会写出反直觉的取消记录。
+            //   老服务端没有这个字段 ⇒ 保持 undefined ⇒ 写回退回本地归约（与从前一致）。
+            const explicit = typeof hit.explicit === 'boolean' ? hit.explicit : undefined;
+            const serverChildren = Array.isArray(hit.children) ? hit.children : [];
+            const children = (Array.isArray(row?.children) ? row.children : []).map((child, at) => {
+                // ★ auto 子项跟着父项（服务端没有对应物）。
+                if (child?.auto === true) return { ...child, checked };
+                const childHit = serverChildren[at];
+                return isPlainObject(childHit) ? { ...child, checked: childHit.checked === true } : child;
+            });
+            return explicit === undefined
+                ? { ...row, checked, children }
+                : { ...row, checked, explicit, children };
+        });
+    }
+
+    function formatAcceptanceCounts(contract, entries = [], acceptanceProgress = null) {
         const list = Array.isArray(entries) ? entries : [];
+        const fromServer = readAcceptanceProgress(acceptanceProgress);
         // ★ 勾选态与「有没有里程碑」：与面板那棵树**同一个函数**（不另发明判定）。
+        // ★★ t14（B2）：有服务端逐条勾选态 ⇒ 用它在本地那棵树上**覆盖勾选**
+        //   （只换显示态，行/序号仍是契约那份 ⇒ 写回按 row.index 不受影响）。
         const progress = formatAcceptanceProgressView(contract, list);
+        const rowsWithServer = applyServerAcceptanceRows(progress.rows, fromServer?.rows);
         // ★ 「哪几条已结案」：与面板仪表盘、服务端**同一把尺**（formatClosedAcceptanceNotice）。
         const items = acceptanceItems(isPlainObject(contract) ? contract.acceptance : null);
         const closed = new Set(formatClosedAcceptanceNotice(list, items).titles);
-        const rows = progress.rows.filter((row) => closed.has(safeText(row?.title).trim()) !== true);
+        // ★★ t14（B2）：服务端 rows 里带 `closed` ⇒ 也按它剔（否则「服务端说没结案、本地说结案」
+        //   会让树少一行、计数多一条 —— 两把尺）。两边都算「结案」才剔，口径取**并集**。
+        const closedFromServer = new Set();
+        if (fromServer) {
+            // ★ rows 可能是 null（老服务端没有这个字段）⇒ 当成空集，不要 for-of null。
+            for (const one of (fromServer.rows ?? [])) {
+                if (one?.closed !== true) continue;
+                const row = rowsWithServer.find((candidate) => candidate.index === Number(one.index));
+                const title = safeText(row?.title).trim();
+                if (title !== '') closedFromServer.add(title);
+            }
+        }
+        const rows = rowsWithServer.filter((row) => {
+            const title = safeText(row?.title).trim();
+            return closed.has(title) !== true && closedFromServer.has(title) !== true;
+        });
         return {
-            doneItems: rows.filter((row) => row.checked === true).length,
-            totalItems: rows.length,
+            doneItems: fromServer ? fromServer.doneItems : rows.filter((row) => row.checked === true).length,
+            totalItems: fromServer ? fromServer.totalItems : rows.length,
             // 点数**只数真里程碑**（自动子项是「验收点」的显示层，不算里程碑点位）。
-            doneMilestones: rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true && one.checked).length, 0),
-            totalMilestones: rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true).length, 0),
+            // ★★ 服务端那份点级口径与这里**同一把尺**（`reduceAcceptanceState` 只数契约里
+            //   声明的里程碑，客户端的 `auto` 子项在契约里根本不存在）。
+            doneMilestones: fromServer
+                ? fromServer.doneMilestones
+                : rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true && one.checked).length, 0),
+            totalMilestones: fromServer
+                ? fromServer.totalMilestones
+                : rows.reduce((sum, row) => sum + row.children.filter((one) => one.auto !== true).length, 0),
             rows,
         };
     }
@@ -5196,7 +5728,9 @@ window.__ModuleLoader__.load({
             last = next;
             if (typeof onRefresh === 'function') {
                 try {
-                    onRefresh();
+                    // ★★ T4：把**序号**和**触发源（这份视图）**一起递给回调 ——
+                    //   取数仓库靠它们判断「这是同一次变化」⇒ 同一个信号只发一条请求。
+                    onRefresh(next, view);
                 } catch {
          // degrade: ★ 回调出错就吞掉（不重试、不重连 —— 等下一次事件）。
                     // ★ 回调出错就吞掉（不重试、不重连 —— 等下一次事件）。
@@ -5240,7 +5774,10 @@ window.__ModuleLoader__.load({
      *
      * @param {any} face 投影脸（`session.projections.faceOf('goalContract')`）。
      * @param {(view: any) => void} onView 收到新视图时调用。
-     * @param {() => void} [onRefresh] 「刷新信号变了」时的回调（**重新取数**走它；不给就只交付视图）。
+     * @param {(seq: number, view: any) => void} [onRefresh] 「刷新信号变了」时的回调
+     *   （**重新取数**走它；不给就只交付视图）。
+     *   ★★ T4：回调会收到**序号 + 触发源（那份视图）** —— 取数仓库靠它们
+     *   把「同一个刷新信号」合成**一条**请求（横幅 / 铃铛 / 面板各回一份数 ⇒ 只付一遍）。
      * @returns {() => void} 取消订阅函数（拿不到 face → 空操作函数）。
      */
     function subscribeGoalContractFace(face, onView, onRefresh = null) {
@@ -5253,9 +5790,11 @@ window.__ModuleLoader__.load({
         // ★★ 刷新信号观察器（**每个订阅一份**，不共用 ⇒ 组件之间不会互相吃掉信号）：
         //   视图里的 `refreshSeq` 变了 ⇒ 提醒调用方「该重新取一次数了」。
         //   ★ **不建任何定时器**（事件驱动，不是轮询）；**不重试、不重连**。
-        const watchRefresh = createRefreshSignalWatcher(() => {
+        const watchRefresh = createRefreshSignalWatcher((seq, view) => {
             if (cancelled) return;
-            if (typeof onRefresh === 'function') onRefresh();
+            // ★★ T4：把**序号 + 触发源（这份视图）**一起递给调用方 ——
+            //   取数仓库靠它们把「同一个刷新信号」合成**一条**请求。
+            if (typeof onRefresh === 'function') onRefresh(seq, view);
         });
         const emit = (view) => {
             if (cancelled) return;
@@ -5453,55 +5992,55 @@ window.__ModuleLoader__.load({
             //   降级时**只 warn 一次**（模块级布尔量当闸），不刷屏、不重试。
             const [projectionUnavailable, setProjectionUnavailable] = useState(false);
 
+            // ★★ T4（2026-12-12）：把「这一份取数结果」落到界面状态里（**一个地方**）。
+            //   横幅自己取的那份、别的组件取到的那份（取数仓库的通知）**都走这里**
+            //   ⇒ 各组件各自 setState，但**数据源是同一份**。
+            const applyGoalState = (result, isCancelled = () => false) => {
+                if (isCancelled()) return result;
+                if (!result || result.ok !== true) {
+                    setNativeSync(null);
+                    setLoadFailure({
+                        sessionId,
+                        url: resolveStateRequestUrl(),
+                        status: result?.status ?? 0,
+                        error: result?.error ?? null,
+                        code: result?.code ?? '',
+                        stage: result?.stage ?? 'request',
+                    });
+                    return result;
+                }
+                setNativeSync(isPlainObject(result.data?.nativeSync) ? result.data.nativeSync : null);
+                setNativeGoal(isPlainObject(result.data?.nativeGoal) ? result.data.nativeGoal : null);
+                // ★ 契约 + 账本条目：进度条按**面板同一口径**算里程碑完成度。
+                setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
+                setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
+                // ★ 修订号变大 = **本会话**目标被调整过 → 弹浮窗（就在这条横幅旁边）。
+                //   按 sessionId 各记各的：别的会话改目标，本会话不该弹。
+                //   只有「本会话之前见过一个非 0 修订号」时才算「变大」，否则首次加载就误弹。
+                const rev = Number(result.data?.revision ?? 0);
+                if (Number.isFinite(rev) && rev > 0) {
+                    // ★ 2026-11-11 停用：**浮窗只由主面板那一套渲染**（它有 seq 防重复，
+                    //   且文案要带「调成什么了」）。这里以前也 setGoalToast —— 真机上同一次
+                    //   调整会**弹两个浮窗**，两套文案还不一样（一套「见目标追踪选项卡」、
+                    //   一套「修订 N」），秒数一个读常量一个写死 3。
+                    //   现在只记账（记住本会话看到过的修订号），不再弹。
+                    goalRevisionBySession.set(sessionId, rev);
+                }
+                setFailed(false);
+                setLoadFailure(null);
+                return result;
+            };
             // ★★ 2026-12-06（task-3）：取数**只有这一条路**（状态路由 STATE_ROUTE_PATH）——
             //   挂载时取一次；收到宿主投影的「刷新信号」（`refreshSeq` 变了）时**再取一次**。
             //   ★ **不轮询、不建任何定时器**（事件驱动，不是轮询）。
             //   ★ `isCancelled` 是「这一拍还活着吗」的闸（组件卸载后不许再写状态）。
-            const loadGoalState = (isCancelled = () => false) => {
-                // ★ 取数：**POST + JSON 请求体**（照抄 dsh-context 的写法）——
-                //   没有查询字符串；会话 id 放在请求体里。
-                //   显示用的**实际请求地址**（相对路径在 dsh-app://app/ 下会解析到自定义协议上）。
-                const displayUrl = resolveStateRequestUrl();
-                return fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
-                    .then((response) => readStateResponse(response))
-                    .catch((error) => ({ ok: false, status: 0, data: null, error, code: '', stage: 'request' }))
-                    .then((result) => {
-                        if (isCancelled()) return result;
-                        if (!result.ok) {
-                            setNativeSync(null);
-                            setLoadFailure({
-                                sessionId,
-                                url: displayUrl,
-                                status: result.status,
-                                error: result.error,
-                                // ★ 服务端给的错误码（session-not-current / ledger-mismatch …）。
-                                code: result.code,
-                                stage: result.stage,
-                            });
-                            return result;
-                        }
-                        setNativeSync(isPlainObject(result.data?.nativeSync) ? result.data.nativeSync : null);
-                        setNativeGoal(isPlainObject(result.data?.nativeGoal) ? result.data.nativeGoal : null);
-                        // ★ 契约 + 账本条目：进度条按**面板同一口径**算里程碑完成度。
-                        setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
-                        setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
-                        // ★ 修订号变大 = **本会话**目标被调整过 → 弹浮窗（就在这条横幅旁边）。
-                        //   按 sessionId 各记各的：别的会话改目标，本会话不该弹。
-                        //   只有「本会话之前见过一个非 0 修订号」时才算「变大」，否则首次加载就误弹。
-                        const rev = Number(result.data?.revision ?? 0);
-                        if (Number.isFinite(rev) && rev > 0) {
-                            // ★ 2026-11-11 停用：**浮窗只由主面板那一套渲染**（它有 seq 防重复，
-                            //   且文案要带「调成什么了」）。这里以前也 setGoalToast —— 真机上同一次
-                            //   调整会**弹两个浮窗**，两套文案还不一样（一套「见目标追踪选项卡」、
-                            //   一套「修订 N」），秒数一个读常量一个写死 3。
-                            //   现在只记账（记住本会话看到过的修订号），不再弹。
-                            goalRevisionBySession.set(sessionId, rev);
-                        }
-                        setFailed(false);
-                        setLoadFailure(null);
-                        return result;
-                    });
-            };
+            // ★★ 2026-12-12（T4）：取数走**按会话的取数仓库**（`getGoalState`）——
+            //   横幅 / 铃铛 / 进度条 / 面板**共用同一份**数据；
+            //   同一个刷新信号（同一个 `refreshSeq` + 同一份视图）⇒ 只发**一条**请求。
+            const loadGoalState = (isCancelled = () => false, refreshSeq = null, trigger = null) => getGoalState(
+                sessionId,
+                { refreshSeq, trigger },
+            ).then((result) => applyGoalState(result, isCancelled));
 
             useEffect(() => {
                 let cancelled = false;
@@ -5512,7 +6051,15 @@ window.__ModuleLoader__.load({
                     return () => { cancelled = true; };
                 }
                 loadGoalState(() => cancelled);
-                return () => { cancelled = true; };
+                // ★★ T4：订阅取数仓库 —— 别的组件（铃铛 / 面板）取到的那份，
+                //   这条横幅**也用同一份数据**（不必自己再发一条请求）。
+                //   ★ 仓库只通知「**请求发出时就已经订阅了**」的那些订阅者
+                //   （后来才挂上的组件自己会取一次，不会拿到更早的那份）。
+                const unsubscribeStore = subscribeGoalState(sessionId, (result) => {
+                    if (cancelled) return;
+                    applyGoalState(result, () => cancelled);
+                });
+                return () => { cancelled = true; unsubscribeStore(); };
             }, [sessionId]);
 
             // ★ 浮窗倒计时：3 秒自动关；点「关闭」立刻关（把 goalToast 置空）。
@@ -5600,10 +6147,12 @@ window.__ModuleLoader__.load({
                         }
                     }
                 };
-                const unsubscribe = subscribeGoalContractFace(face, applyView, () => {
+                const unsubscribe = subscribeGoalContractFace(face, applyView, (seq, view) => {
                     // ★ 收到**刷新信号**（`refreshSeq` 变了）⇒ 走**同一条**状态路由重新取一次数。
                     //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
-                    loadGoalState(() => cancelled);
+                    // ★★ T4：把**序号 + 那份视图**递给取数仓库 ⇒ 同一个信号只发一条请求
+                    //   （横幅 / 铃铛 / 进度条 / 面板**共用**这一条）。
+                    loadGoalState(() => cancelled, seq, view);
                 });
                 return () => { cancelled = true; unsubscribe(); };
             }, [sessionId]);
@@ -5615,7 +6164,10 @@ window.__ModuleLoader__.load({
             //   （contractCompleted）—— 真机：7 条验收 / 18 个里程碑全勾完了，
             //   按钮还写「已同步 · 推进中」（phase 判据与「做没做完」脱钩，
             //   详见 formatContractCompletion 的注释）。
-            const contractCompletion = formatContractCompletion(contract, ledgerEntries);
+            // ★★ t12（B1）：服务端按**全量** entries 算的验收完成度（回包被裁也不会少算）。
+            //   ★ 从**仓库**读（横幅不再多挂一个 hook —— 假 React 按 hook 顺序喂状态）。
+            const acceptanceProgress = readCachedAcceptanceProgress(sessionId);
+            const contractCompletion = formatContractCompletion(contract, ledgerEntries, acceptanceProgress);
             // ★★ 2026-11-25（task-25 第 6 条）：本会话**有没有目标**（三态的第一判据）。
             //   ★ `null` = **还不知道**（还没取到数 / 取数失败）⇒ 不乱说话，按老口径走。
             //     判据用「读到过状态」当闸：`nativeSync` 只在**成功取到数**时才是对象。
@@ -5696,7 +6248,7 @@ window.__ModuleLoader__.load({
             //   同一份数据、同一把尺（已结案的验收条目两边都不计）⇒ 四个数必然相等。
             //   ★ 以前这里用的是 `formatAcceptanceProgressView` 的**全量**结果，
             //     面板仪表盘用的却是**剔除已结案**的那把尺 ⇒ 两边各说各话。
-            const acceptanceCounts = formatAcceptanceCounts(contract, ledgerEntries ?? []);
+            const acceptanceCounts = formatAcceptanceCounts(contract, ledgerEntries ?? [], acceptanceProgress);
             const acceptanceDone = acceptanceCounts.doneItems;
             const acceptanceTotal = acceptanceCounts.totalItems;
             // ★★ 双读数（用户 2026-11-15 拍板口径 C）：**条目级 + 点级**两个都显示。
@@ -6012,12 +6564,30 @@ window.__ModuleLoader__.load({
      * @param {any[]} [entries] 账本条目（state.entries）：里程碑勾选态的来源。
      * @returns {{done: number, total: number, percent: number, text: string} | null}
      */
-    function formatContractProgress(contract, nativeGoal, entries = []) {
+    function formatContractProgress(contract, nativeGoal, entries = [], acceptanceProgress = null) {
         // ★ 没有契约 ⇒ 不画（用户明确保留的旧规矩，这条不许动）。
         const source = isPlainObject(contract) ? contract : null;
         if (!source) return null;
         const objective = typeof source.objective === 'string' ? source.objective.trim() : '';
         if (objective === '') return null;
+        // ★★ t12（B1）：有服务端按**全量**算好的那份 ⇒ 用它（回包被裁时本地会少算）。
+        // ★★★ t14（B4）：**条目级**（doneItems/totalItems）—— 与面板 / 横幅的「N/M 项」同一把尺。
+        //   ★ 以前这里按「点级优先」算，而点级只数**挂了里程碑的条目**，
+        //     纯文字验收条在分母里**整个消失** ⇒ 混合契约（1 条带里程碑 + 1 条纯文字）
+        //     进度条显示 0/1、面板却说 0/2（同一个界面两个数）。
+        //   ⇒ 现在统一用条目级：混合契约 1/2 就是 1/2（纯文字条也算一条）。
+        const fromServer = readAcceptanceProgress(acceptanceProgress);
+        if (fromServer) {
+            const done = fromServer.doneItems;
+            const total = fromServer.totalItems;
+            if (total === 0) return null;
+            return {
+                done,
+                total,
+                percent: Math.round((done / total) * 100),
+                text: `${done}/${total} 已完成`,
+            };
+        }
         const raw = Array.isArray(source.acceptance) ? source.acceptance : [];
         // ★ 用面板**同一套**归约（reduceAcceptanceChecks）：账本记录优先，
         //   契约里声明的初始 done 作为回落 —— 两端算出来的数必须是同一个。
@@ -6071,10 +6641,23 @@ window.__ModuleLoader__.load({
      * @param {any[]} [entries] 账本条目（state.entries）：勾选态的来源。
      * @returns {{completed: boolean, done: number, total: number, milestoneDone: number, milestoneTotal: number}}
      */
-    function formatContractCompletion(contract, entries = []) {
+    function formatContractCompletion(contract, entries = [], acceptanceProgress = null) {
         const source = isPlainObject(contract) ? contract : null;
         const empty = { completed: false, done: 0, total: 0, milestoneDone: 0, milestoneTotal: 0 };
         if (!source) return empty;
+        // ★★ t12（B1）：服务端按**全量** entries 算好的那份**优先** ——
+        //   回包条数被裁（只发最近 200 条）时，本地归约会**漏掉早期的 accept 记录**
+        //   （真机：12/12 翻成 11/12）。字段缺失（老服务端）⇒ 退回本地归约，行为不变。
+        const fromServer = readAcceptanceProgress(acceptanceProgress);
+        if (fromServer) {
+            return {
+                completed: fromServer.totalItems > 0 && fromServer.doneItems >= fromServer.totalItems,
+                done: fromServer.doneItems,
+                total: fromServer.totalItems,
+                milestoneDone: fromServer.doneMilestones,
+                milestoneTotal: fromServer.totalMilestones,
+            };
+        }
         // ★ 与面板那棵树**同一个真相源**（原来这里自己又抄了一遍算术，两处会漂）。
         const view = formatAcceptanceProgressView(source, Array.isArray(entries) ? entries : []);
         return {
@@ -6125,11 +6708,10 @@ window.__ModuleLoader__.load({
                 // ★★ 2026-12-06（task-3）：取数**只有这一条路**（状态路由 STATE_ROUTE_PATH）——
                 //   挂载时取一次；收到宿主投影的「刷新信号」（`refreshSeq` 变了）时**再取一次**。
                 //   ★ **不轮询、不建任何定时器**（事件驱动，不是轮询）。
-                const loadGoalProgress = () => {
+                // ★★ 2026-12-12（T4）：走**按会话的取数仓库** ⇒ 与横幅 / 铃铛 / 面板**共用同一份**。
+                const loadGoalProgress = (refreshSeq = null, trigger = null) => {
                     if (sessionId === '') return;
-                    fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
-                        .then((response) => readStateResponse(response))
-                        .catch(() => null)
+                    getGoalState(sessionId, { refreshSeq, trigger })
                         .then((result) => {
                             if (cancelled || !result || !result.ok) return;
                             // ★★★ task-160：**逐字段判空 ⇒ 没有就不盖**（跟下面投影那条路**同一个口径**）。
@@ -6146,6 +6728,18 @@ window.__ModuleLoader__.load({
                                 entries: Array.isArray(data.entries)
                                     ? data.entries
                                     : (Array.isArray(base?.entries) ? base.entries : []),
+                                // ★★ t12（B1）：验收完成度用**服务端按全量算的那份**
+                                //   （回包被裁时本地会少算）—— 没有就不盖（保留上一份）。
+                                acceptanceProgress: readAcceptanceProgress(data.acceptanceProgress)
+                                    ?? (base?.acceptanceProgress ?? null),
+                                // ★★ t12（W6）：`entries` 被换掉时必须**一起**换这两个数 ——
+                                //   否则「entries 是新窗口、entryTotal/Truncated 是旧的」⇒ 提示自相矛盾。
+                                entryTotal: Number.isFinite(Number(data.entryTotal))
+                                    ? Number(data.entryTotal)
+                                    : (base?.entryTotal ?? null),
+                                entriesTruncated: typeof data.entriesTruncated === 'boolean'
+                                    ? data.entriesTruncated
+                                    : (base?.entriesTruncated ?? null),
                             });
                         });
                 };
@@ -6173,15 +6767,27 @@ window.__ModuleLoader__.load({
                         contract: base?.contract ?? null,
                         nativeGoal: base?.nativeGoal ?? null,
                         entries: Array.isArray(base?.entries) ? base.entries : [],
+                        acceptanceProgress: base?.acceptanceProgress ?? null,
+                        entryTotal: base?.entryTotal ?? null,
+                        entriesTruncated: base?.entriesTruncated ?? null,
                     };
                     if (isPlainObject(view?.contract)) next.contract = view.contract;
                     if (isPlainObject(view?.nativeGoal)) next.nativeGoal = view.nativeGoal;
                     if (Array.isArray(view?.entries)) next.entries = view.entries;
+                    // ★★ t12（W6）：投影那份要是也带这两个字段，**跟 entries 一起换**
+                    //   （只换 entries 不换计数 ⇒ 裁剪提示会说别的窗口的数字）。
+                    if (Number.isFinite(Number(view?.entryTotal))) next.entryTotal = Number(view.entryTotal);
+                    if (typeof view?.entriesTruncated === 'boolean') next.entriesTruncated = view.entriesTruncated;
+                    // ★★ t12（B1）：验收完成度同理（投影那份由同一个 helper 下发）。
+                    if (isPlainObject(view?.acceptanceProgress)) {
+                        next.acceptanceProgress = readAcceptanceProgress(view.acceptanceProgress);
+                    }
                     applyState(next);
-                }, () => {
+                }, (seq, view) => {
                     // ★ 收到**刷新信号**（`refreshSeq` 变了）⇒ 走**同一条**状态路由重新取一次数。
                     //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
-                    loadGoalProgress();
+                    // ★★ T4：同一个刷新信号 ⇒ 与横幅 / 铃铛 / 面板**共用一条**请求。
+                    loadGoalProgress(seq, view);
                 });
                 return () => { cancelled = true; unsubscribe(); };
             }, [sessionId]);
@@ -6195,7 +6801,12 @@ window.__ModuleLoader__.load({
             //   ★ 这里保持原样：算不出（没有契约 / objective 为空 / 没有可数的验收）⇒ 不渲染。
             //   ★ 原生横幅**在不在**不再影响这条进度（用户 2026-12-06 拍板：原生横幅是
             //     纯文字，不是进度条 ⇒ 两个东西同时在是正常的，不互相藏）。
-            const progress = formatContractProgress(state.contract, state.nativeGoal, state.entries);
+            const progress = formatContractProgress(
+                state.contract,
+                state.nativeGoal,
+                state.entries,
+                state.acceptanceProgress,
+            );
             if (!progress) return null;
             // ★ 条形是**原生 `<progress>`**：它自带 role=progressbar + 无障碍数值
             //   （真机 2026-12-06：另一个会话里这条条形在桌面端**是能看见的** ⇒
@@ -6306,7 +6917,7 @@ window.__ModuleLoader__.load({
                 // ★★ 2026-12-06（task-3）：取数**只有这一条路**（欠账路由 + 状态路由）——
                 //   挂载时取一次；收到宿主投影的「刷新信号」（`refreshSeq` 变了）时**再取一次**。
                 //   ★ **不轮询、不建任何定时器**（事件驱动，不是轮询）。
-                const loadInterruptRecords = () => {
+                const loadInterruptRecords = (refreshSeq = null, trigger = null) => {
                     if (sessionId === '') return;
                     // ★ ① 欠账路由（**任务单指定的数据源**）：`debts` 数组里带那三条记录。
                     const debtsReq = fetch(DEBTS_ROUTE_PATH, {
@@ -6318,9 +6929,9 @@ window.__ModuleLoader__.load({
                     // ★ ② 状态路由（**本会话**）：它的 `debts` 键与 ① 出自**同一个** builder；
                     //    它的 `entries` 里带着账本**原始条目**（`debt.check` / `debt.content`）——
                     //    服务端 builder 把 type='anomaly' 过滤掉之前，那三条只能从这里取到。
-                    const stateReq = fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
-                        .then((response) => readStateResponse(response))
-                        .catch(() => null);
+                    // ★★ T4：走**按会话的取数仓库** ⇒ 与横幅 / 铃铛 / 面板**共用同一份**。
+                    const stateReq = getGoalState(sessionId, { refreshSeq, trigger })
+                        .then((result) => (result && result.ok === true ? result : null));
                     Promise.all([debtsReq, stateReq]).then(([debtsData, stateResult]) => {
                         if (cancelled) return;
                         const crossSessionDebts = collectInterruptRecords(debtsData);
@@ -6353,10 +6964,11 @@ window.__ModuleLoader__.load({
                     if (!hasInfo) return;
                     const crossSessionDebts = interruptDebtsBySession.get(sessionId) ?? [];
                     applyRecords(crossSessionDebts, collectInterruptRecords(view));
-                }, () => {
+                }, (seq, view) => {
                     // ★ 收到**刷新信号**（`refreshSeq` 变了）⇒ 走**同一条**取数路径重新取一次。
                     //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
-                    loadInterruptRecords();
+                    // ★★ T4：同一个刷新信号 ⇒ 与横幅 / 铃铛 / 面板**共用一条**请求。
+                    loadInterruptRecords(seq, view);
                 });
                 return () => { cancelled = true; unsubscribe(); };
             }, [sessionId]);
@@ -7081,9 +7693,13 @@ window.__ModuleLoader__.load({
      * @param {Function} [probe] **可选的只读探针**（T28，临时）：取数途中把读数递给调用方。
      *   ★ 不给（默认 `null`）⇒ 一行探针代码都不执行 ⇒ 行为与以前**逐字一样**；
      *   ★ 给了也只是**旁听**：探针抛错被吞掉，取数结果一字不变。
+     * @param {{refreshSeq?: number|null, trigger?: any}} [options] **可选**：
+     *   `refreshSeq` = 刷新信号序号、`trigger` = 触发源（同一份投影视图）
+     *   ⇒ 同一个信号只发**一条**请求（T4：取数仓库靠它们去重）。
      * @returns {Promise<any|null>} 视图（取不到 → null）。
      */
-    function loadPendingQuestionsView(sessionId, face, probe = null) {
+    function loadPendingQuestionsView(sessionId, face, probe = null, options = {}) {
+        const opts = isPlainObject(options) ? options : {};
         // ★ 探针（临时、只读）：把取数途中的读数递给调用方。
         //   `probe` 不给 ⇒ 这一句就是空转 ⇒ **行为一字不变**。
         const report = (readings) => {
@@ -7112,13 +7728,15 @@ window.__ModuleLoader__.load({
             return Promise.resolve(null);
         }
         // ② 状态路由（**唯一权威**：待答结算已经合并在里面了 —— 与服务端 src/state-route.js 的只读状态路由同一个口）。
+        // ★★ T4：走**按会话的取数仓库** ⇒ 横幅 / 进度条 / 面板**共用同一份**；
+        //   同一个刷新信号（同一个 `refreshSeq` + 同一份视图）⇒ 只发**一条**请求。
         return Promise.resolve()
-            .then(() => fetch(STATE_ROUTE_PATH, buildStateRequestInit(id)))
-            .then((response) => {
-                report({ httpStatus: Number(response?.status) || null });
-                return readStateResponse(response);
-            })
+            .then(() => getGoalState(id, {
+                refreshSeq: opts.refreshSeq ?? null,
+                trigger: opts.trigger ?? null,
+            }))
             .then((result) => {
+                report({ httpStatus: Number(result?.status) || null });
                 const data = isPlainObject(result?.data) ? result.data : null;
                 report({
                     routeOk: result?.ok === true,
@@ -7527,9 +8145,9 @@ window.__ModuleLoader__.load({
                 //   ⇒ 投影那份**只当信号**（见下面的 onProjectionView），上屏的永远是状态路由那份。
                 //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
                 //   ★ `loadSeq`：**更新的那次取数回来得更晚时，旧的那份不许盖回去**。
-                const loadPending = () => {
+                const loadPending = (refreshSeq = null, trigger = null) => {
                     const seq = ++loadSeq;
-                    loadPendingQuestionsView(sessionId, face, loadProbe)
+                    loadPendingQuestionsView(sessionId, face, loadProbe, { refreshSeq, trigger })
                         .then((view) => {
                             // ★ 已经有更新的那次取数了 ⇒ 这份旧的**丢掉**（不许盖回去）。
                             if (seq !== loadSeq) return;
@@ -7562,13 +8180,15 @@ window.__ModuleLoader__.load({
                     const previous = lastProjectionPendingKey;
                     lastProjectionPendingKey = key;
                     if (key === previous) return;
-                    loadPending();
+                    // ★★ T4：把**这份视图**当触发源 ⇒ 与横幅 / 面板对**同一次变化**
+                    //   只发一条请求（各自 setState，数据源是同一份）。
+                    loadPending(readRefreshSeq(view), view);
                 };
                 // ★★ 第 3 个参数 = **刷新信号**回调 ——
                 //   `refreshSeq` 变了 ⇒ 走**现有那条**状态路由重新取一次数
                 //   （用户答复提问后待答清单要跟着变：已答 / 已作废的不许还显示成待答）。
-                const unsubscribe = subscribeGoalContractFace(face, onProjectionView, () => {
-                    loadPending();
+                const unsubscribe = subscribeGoalContractFace(face, onProjectionView, (seq, view) => {
+                    loadPending(seq, view);
                 });
                 loadPending();
                 return () => { cancelled = true; unsubscribe(); removeKeyDown(); };
@@ -7959,15 +8579,14 @@ window.__ModuleLoader__.load({
                 if (sessionId === '') return undefined;
                 let cancelled = false;
                 // ★ 取数**只有这一条路**（状态路由）：不轮询、不建定时器、取不到不重试。
-                fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
-                    .then((response) => readStateResponse(response))
+                // ★★ T4：走**按会话的取数仓库** ⇒ 与横幅 / 铃铛 / 面板**共用同一份**。
+                getGoalState(sessionId)
                     .then((result) => {
                         if (cancelled) return;
-                        if (!result.ok) return;
+                        if (!result || result.ok !== true) return;
                         const data = result.data;
                         setOnboarding(isPlainObject(data) && isPlainObject(data.onboarding) ? data.onboarding : null);
-                    })
-                    .catch(() => null);
+                    });
                 return () => { cancelled = true; };
             }, [sessionId]);
 
@@ -11519,7 +12138,12 @@ window.__ModuleLoader__.load({
     function createGoalPanel(React) {
         const h = React.createElement;
         const { useEffect, useState } = React;
-        // ★ 样式表（行 hover / 焦点描边）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
+        // ★★ t12（finding 10）：**面板暂不本地化** —— 这一整块（汗签 / 卡片标题 / 按钮 /
+        //   下面那两句台账提示「回包里只有最近 N 条…」「已到服务端上限…」）都是**中文字面量**，
+        //   不走宿主的 `translate`（宿主 locale 字典里没有本插件的键）。
+        //   ⇒ 将来要做 i18n 时，**先给这些字面量补键**（`translate('...')` + locale 词条），
+        //     再改这里的调用；在那之前**不要**只在个别位置换成 translate ——
+        //     一半本地化一半硬编码比全硬编码更难维护。    // ★ 样式表（行 hover / 焦点描边）在浏览器里注入；Node 测试环境没有 document → 自动跳过。
         ensureGoalContractStyles();
         // ★ 欠账清单卡片（**独立组件**：它自己的钩子自己挂，主面板不多挂一个）。
         // ★ 子页签容器（**独立组件**：切页签的状态挂在自己身上，主面板不多挂一个）。
@@ -12389,7 +13013,11 @@ window.__ModuleLoader__.load({
             //   ★ **只改初值表达式，不新增钩子**：假 React 的第 1 个 useState 才拿得到预设状态，
             //   后面新挂的 hook 一律接在它后面（插到中间会打乱前面 hook 的顺序 —— 踩过的坑）。
             //   ★ 缓存里没有（第一次打开）就是 null —— 与从前一模一样。
-            const [state, setState] = useState(goalStateCache.get(sessionId) ?? null);
+            // ★★ T4：取数仓库里那份（**别的组件**取到的同一份）也算首屏缓存 ——
+            //   横幅 / 铃铛先取到过 ⇒ 面板打开时**首屏就有内容**（不必等自己那次取数）。
+            const [state, setState] = useState(
+                readCachedGoalState(sessionId)?.data ?? goalStateCache.get(sessionId) ?? null,
+            );
             // ★ 取数失败的诊断（对象：会话 id / 请求地址 / 状态码或错误文本）。
             //   没有失败时是 null —— **诊断只在失败时出现**，取到数据时界面与从前一字不差。
             const [failure, setFailure] = useState(null);
@@ -12643,13 +13271,21 @@ window.__ModuleLoader__.load({
              *
              * @returns {Promise<void>}
              */
-                const reloadState = async () => {
+                const reloadState = async (refreshSeq = null, trigger = null, fresh = false) => {
                     if (sessionId === '') return;
                     const displayUrl = resolveStateRequestUrl();
+                    // ★ 写完东西要立刻重新取 ⇒ **连在途的那条也不复用**（fresh）。
+                    //   刷新信号那条路（带了序号 / 视图）⇒ 不 fresh（要跟别人共用同一条请求）。
+                    const useFresh = fresh || (refreshSeq === null && trigger === null);
                     try {
-                        const response = await fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId));
-                        const result = await readStateResponse(response);
+                        // ★★ T4：走**按会话的取数仓库** ⇒ 与横幅 / 铃铛 / 进度条**共用同一份**。
+                        //   `fresh` = 写完东西要立刻重新取 ⇒ **连在途的那条也不复用**。
+                        const result = await getGoalState(sessionId, { fresh: useFresh, refreshSeq, trigger });
                         applyResult(result, displayUrl);
+                        // ★★ t14（B2）：**老服务端**（`acceptanceProgress.rows` 缺）且回包被裁时
+                        //   才补取全量 —— 新服务端下发了逐条勾选态，树不再依赖 entries，
+                        //   不该为一个合计数字再拉一遍 5MB。
+                        maybeFetchFullForTree(result);
                     } catch (error) {
                         applyResult(
                             { ok: false, status: 0, data: null, error, code: '', stage: 'request' },
@@ -12657,6 +13293,59 @@ window.__ModuleLoader__.load({
                         );
                     }
                 };
+            /**
+             * 面板树**只在必要时**补取全量（t14 / B2）。
+             *
+             * ★★ 判据（三件事同时成立）：
+             *   ① 回包被裁（`entriesTruncated === true`）；
+             *   ② **服务端没有下发逐条勾选态字段**（`acceptanceProgress.hasRows !== true` ⇒ 老服务端）；
+             *      ★ W10c：`rows: []` 是**权威答复**（契约里没有验收条）——不能当成「老服务端」，
+             *        否则这类会话每次刷新都白拉一遍 5MB。
+             *   ③ 还没取过全量。
+             * ⇒ 才发一条 `{entryLimit: 0}`（用同一个常量触发源去重）。
+             * ★ 新服务端有 rows 字段 ⇒ 树直接用服务端勾选态渲染 ⇒ **不补取**（省一次 5MB）。
+             * ★ W10d：老服务端本来就不裁剪（`entriesTruncated` 不存在）⇒ 条件 ① 直接挡掉，
+             *   不会「每次刷新都付全量」；只有「会裁剪但没 rows」的过渡版服务端才会补取一次，
+             *   取完由 `readCachedGoalStateIsFull` 挡住后续重复拉取。
+             *
+             * @param {any} result 刚拿到的取数结果。
+             * @returns {void}
+             */
+            const maybeFetchFullForTree = (result) => {
+                if (sessionId === '') return;
+                if (!isPlainObject(result?.data)) return;
+                if (result.data.entriesTruncated !== true) return;
+                const progress = readAcceptanceProgress(result.data.acceptanceProgress);
+                // ★ 有逐条勾选态字段（哪怕是空数组）⇒ 树不依赖 entries ⇒ 不补取（t14 的关键收益）。
+                if (progress?.hasRows === true) return;
+                if (readCachedGoalStateIsFull(sessionId)) return;
+                void loadAllEntries();
+            };
+            /**
+             * 「加载全部」：把台账的**全量条目**取回来（服务端默认只回最近 N 条）。
+             *
+             * ★ 请求体带 `entryLimit: 0`（= 全量）—— 这是服务端约定的口径（T4）。
+             * ★ 取回来的那份**进取数仓库**（标记 full）⇒ 别的组件看到的也是同一份全量。
+             * ★ 触发源用**同一个常量对象** ⇒ 连点两次也只发一条请求（不会连点就多付一遍）。
+             *
+             * @returns {Promise<void>}
+             */
+            const loadAllEntries = async () => {
+                if (sessionId === '') return;
+                const displayUrl = resolveStateRequestUrl();
+                try {
+                    const result = await getGoalState(sessionId, {
+                        entryLimit: 0,
+                        trigger: GOAL_FULL_ENTRIES_TRIGGER,
+                    });
+                    applyResult(result, displayUrl);
+                } catch (error) {
+                    applyResult(
+                        { ok: false, status: 0, data: null, error, code: '', stage: 'request' },
+                        displayUrl,
+                    );
+                }
+            };
 
             useEffect(() => {
                 let cancelled = false;
@@ -12670,14 +13359,15 @@ window.__ModuleLoader__.load({
                 //   没有查询字符串；会话 id 放在请求体里。
                 //   显示用的**实际请求地址**（相对路径在 dsh-app://app/ 下会解析到自定义协议上）。
                 const displayUrl = resolveStateRequestUrl();
-                // ★ 请求体里带上**对齐诊断读数**（按钮那边量出来的）——
-                //   服务端净化后原样回进 payload.align，面板据此显示真实数字。
-                fetch(STATE_ROUTE_PATH, buildStateRequestInit(sessionId))
-                    .then((response) => readStateResponse(response))
-                    .catch((error) => ({ ok: false, status: 0, data: null, error, code: '', stage: 'request' }))
+                // ★★ T4：走**按会话的取数仓库** ⇒ 与横幅 / 铃铛 / 进度条**共用同一份**。
+                getGoalState(sessionId)
                     .then((result) => {
                         if (cancelled) return;
                         applyResult(result, displayUrl);
+                        // ★★★ t14（B2）：**只有老服务端**（没下发逐条勾选态）才补取全量 ——
+                        //   新服务端有 `acceptanceProgress.rows` 时，树直接用服务端的勾选态渲染，
+                        //   不再为一个合计数字拉一遍 5MB。判据集中在 `maybeFetchFullForTree`。
+                        maybeFetchFullForTree(result);
                     });
                 return () => { cancelled = true; };
             }, [sessionId]);
@@ -12804,16 +13494,26 @@ window.__ModuleLoader__.load({
                         if (isPlainObject(view.contract)) next.contract = view.contract;
                         if (Array.isArray(view.entries)) next.entries = view.entries;
                         if (Number.isFinite(rev)) next.revision = rev;
+                        // ★★★ t14（W6b）：**与进度条同一口径**同步这三个字段 ——
+                        //   只换 `entries` 不换计数/完成度 ⇒ 「entries 是新窗口、提示是旧窗口」
+                        //   那种自相矛盾（t12 在进度条上修过一次，面板这份是同一条毛病的另一半）。
+                        //   ★ **视图带才换、没带保留**（不编造）。
+                        if (Number.isFinite(Number(view.entryTotal))) next.entryTotal = Number(view.entryTotal);
+                        if (typeof view.entriesTruncated === 'boolean') next.entriesTruncated = view.entriesTruncated;
+                        if (isPlainObject(view.acceptanceProgress)) {
+                            next.acceptanceProgress = readAcceptanceProgress(view.acceptanceProgress);
+                        }
                         return next;
                     });
                 };
-                const unsubscribe = subscribeGoalContractFace(face, applyView, () => {
+                const unsubscribe = subscribeGoalContractFace(face, applyView, (seq, view) => {
                     // ★★ 2026-12-06（task-3）：收到**刷新信号**（`refreshSeq` 变了）⇒
                     //   走**现有那条**状态路由取数路径（`reloadState`）重新取一次数。
                     //   ★ 不轮询、不建任何定时器；取数失败也不重试（等下一次事件）。
                     //   ★ 取数回来后按**现有合并规则**更新界面
                     //     （applyResult → mergeGoalProjectionLive：修订号大的一份才算数）。
-                    reloadState();
+                    // ★★ T4：把**序号 + 那份视图**递进去 ⇒ 同一个信号只发一条请求。
+                    reloadState(seq, view);
                 });
                 return () => { cancelled = true; unsubscribe(); };
             }, [sessionId]);
@@ -12954,7 +13654,11 @@ window.__ModuleLoader__.load({
                 //     「点数」用 formatAcceptanceProgressView 的**全量**（不剔已结案）。
                 // ★★ 2026-12-05（task-53）：**树也只画这个函数给的 rows**（已剔已结案）——
                 //   「树上画出来的」与「读出来的数」永远是同一批（每行仍带**契约里的原始 index**）。
-                const acceptanceCounts = formatAcceptanceCounts(state?.contract ?? null, state?.entries ?? []);
+                const acceptanceCounts = formatAcceptanceCounts(
+                    state?.contract ?? null,
+                    state?.entries ?? [],
+                    state?.acceptanceProgress,
+                );
                 // ★ 已结案的条目**不计入「已完成」**（没结案时与从前**逐条相同**）。
                 const acceptanceDone = acceptanceCounts.doneItems;
                 /**
@@ -13063,6 +13767,17 @@ window.__ModuleLoader__.load({
                     formatTimelineRows(ledgerEntries, state?.sources),
                 );
                 const visibleRows = filterLedgerRows(timeline, ledgerFilter);
+                // ★★ t12：**裁剪提示** —— 服务端只回最近 N 条时告诉用户一共多少条。
+                //   ★ 老服务端（没有 `entriesTruncated`）⇒ 空串 ⇒ 界面与从前**一模一样**。
+                //   ★ N 是**回包窗口**（不是台账可见行数：台账还会按白名单再过滤一遍）。
+                //   ★ 已经是全量请求却还被裁 ⇒ 撞上服务端硬上限，文案与按钮都会变。
+                // ★★ t12（finding 11）：是不是「已经全量、还被裁」（撞服务端硬上限）。
+                const ledgerIsAtHardLimit = Array.isArray(state?.entries)
+                    && state.entries.length >= PANEL_ENTRY_HARD_LIMIT;
+                const ledgerTruncationNotice = formatLedgerTruncationNotice(state, {
+                    shown: Array.isArray(state?.entries) ? state.entries.length : 0,
+                    isFull: readCachedGoalStateIsFull(sessionId) || ledgerIsAtHardLimit,
+                });
                 // ★ 台账里混了几个会话的记录（混了才提醒，单会话不显示这行）。
                 const scope = formatLedgerScope(visibleRows);
                 // 二审设置（**顶部常驻卡片**，默认展开）。
@@ -13504,6 +14219,13 @@ window.__ModuleLoader__.load({
                                         //   ★ 只改**显示层**：账本里**不伪造**任何记录
                                         //     （点父项时写回的仍是父项自己那条 accept 记录）。
                                         const checked = progressRow?.checked === true;
+                                        // ★★ t15 复审 B2b：写回翻转用**服务端下发的显式态**（rows.explicit）——
+                                        //   早期 accept 被裁掉时，`found` 是 undefined，用它判断会
+                                        //   「点了永远写 checked=true、取消不掉」。
+                                        //   老服务端没有 explicit 字段 ⇒ 退回本地归约（与从前一致）。
+                                        const currentExplicit = progressRow && typeof progressRow.explicit === 'boolean'
+                                            ? progressRow.explicit
+                                            : found?.checked === true;
                                         return h('div', {
                                             key: `acc-${row.index}`,
                                             'data-role': 'acceptance-item',
@@ -13522,7 +14244,7 @@ window.__ModuleLoader__.load({
                                                 'aria-label': `里程碑 / 阶段：${row.title}`,
                                                 // ★ 写回时按**父项自己那条记录**翻转（不按显示态翻转）：
                                                 //   否则「只是里程碑全做完」时点一下会写出反直觉的取消记录。
-                                                onChange: () => { void toggleAcceptance(row.index, row.title, found?.checked !== true); },
+                                                onChange: () => { void toggleAcceptance(row.index, row.title, !currentExplicit); },
                                             }),
                                             h('span', {
                                                 'data-role': 'acceptance-item-text',
@@ -14441,6 +15163,45 @@ window.__ModuleLoader__.load({
                                     minWidth: '0',
                                 },
                             }, ...ledgerFilterChips),
+                            // ★★ T4（2026-12-12）：**只给了最近 N 条**时告诉用户一共多少条，
+                            //   并给一个「加载全部」入口（发 `{ sessionId, entryLimit: 0 }` 取全量）。
+                            //   ★ 老服务端（没有 `entriesTruncated`）⇒ 这整块**不渲染**（行为与从前一样）。
+                            ledgerTruncationNotice === ''
+                                ? null
+                                : h('div', {
+                                    'data-role': 'ledger-truncation',
+                                    style: {
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                        flexWrap: 'wrap',
+                                        minWidth: '0',
+                                        color: 'var(--dsw-alias-label-tertiary)',
+                                        fontSize: '12px',
+                                        lineHeight: '18px',
+                                    },
+                                },
+                                h('span', { 'data-role': 'ledger-truncation-text' }, ledgerTruncationNotice),
+                                // ★★ t12（finding 11）：**已经是全量却还被裁**（会话超过服务端
+                                //   硬上限）⇒ 不再给「加载全部」（点了也不会有更多，那是骗人）。
+                                ledgerIsAtHardLimit
+                                    ? null
+                                    : h('button', {
+                                        'data-role': 'ledger-load-all',
+                                        type: 'button',
+                                        className: 'gb-focus',
+                                        onClick: () => { loadAllEntries(); },
+                                        style: {
+                                            padding: '2px 8px',
+                                            borderRadius: '8px',
+                                            border: '1px solid var(--dsw-alias-border-l2)',
+                                            background: 'transparent',
+                                            color: 'var(--dsw-alias-label-secondary)',
+                                            fontSize: '12px',
+                                            lineHeight: '18px',
+                                            cursor: 'pointer',
+                                        },
+                                    }, '加载全部')),
                             dashboardRecent.length === 0
                                 ? h('div', { 'data-role': 'panel-recent-empty', style: noteStyle }, '还没有变更记录')
                                 // ★★ 2026-11-26：台账**全部渲染**，但套**自己的滚动容器** ——

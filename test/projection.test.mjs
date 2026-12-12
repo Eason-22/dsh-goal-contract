@@ -134,10 +134,10 @@ function fakeSession({ land = true, advanceSeq = true } = {}) {
 
 // ── 契约（key / stateVersion / 事件 type） ──────────────────────────────────
 
-test('★ 投影契约：key = goalContract、stateVersion = 3、历史事件 type 仍认', () => {
+test('★ 投影契约：key = goalContract、stateVersion = 4、历史事件 type 仍认', () => {
     assert.strictEqual(definition.key, 'goalContract', '★ 投影 key 必须是 goalContract');
     assert.strictEqual(definition.key, GOAL_CONTRACT_PROJECTION_KEY, '★ key 与导出的常量一致');
-    assert.strictEqual(definition.stateVersion, 3, '★ stateVersion 必须是 3（task-1：状态里多了 refreshSeq 与 goalCallIds）');
+    assert.strictEqual(definition.stateVersion, 4, '★ stateVersion 必须是 4（T1：状态里多了 sessionId 与 visibleAt）');
     assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ stateVersion 与导出的常量一致');
     assert.strictEqual(GOAL_CONTRACT_STATE_EVENT_TYPE, 'goal-contract/state', '★ 历史事件 type 钉死（老日志还要能折叠）');
 });
@@ -203,12 +203,22 @@ test('★ init 返回**初始状态**：还没有任何事件 ⇒ payload 为 nu
     const state = definition.init({ sessionId: 's1' }, 0);
     assert.deepEqual(
         state,
-        { payload: null, pending: [], refreshSeq: 0, goalCallIds: [] },
-        '★ 初始状态就是 {payload:null, pending:[], refreshSeq:0, goalCallIds:[]}',
+        {
+            payload: null,
+            pending: [],
+            refreshSeq: 0,
+            goalCallIds: [],
+            // ★ T1：会话 id（可见水位按会话问账本）+ 已刷到的可见水位（还没刷过 ⇒ 0）。
+            sessionId: 's1',
+            visibleAt: 0,
+        },
+        '★ 初始状态 = {payload:null, pending:[], refreshSeq:0, goalCallIds:[], sessionId, visibleAt:0}',
     );
     assert.strictEqual(state.payload, null);
     assert.strictEqual(state.refreshSeq, 0, '★ 还没有任何事件 ⇒ 刷新信号是 0');
     assert.deepEqual(state.goalCallIds, [], '★ 还没有任何 goal 工具调用 ⇒ 配对表是空的');
+    assert.strictEqual(state.sessionId, 's1', '★ init 要记住这个会话是谁');
+    assert.strictEqual(state.visibleAt, 0, '★ 还没刷过任何可见数据 ⇒ 水位是 0');
 });
 
 test('★ wire.view **恒为对象**（不再是 payload 同一引用）且带上 refreshSeq', () => {
@@ -474,23 +484,32 @@ test('★ T18 apply：state **已经带 payload** 时遇到无关事件，仍返
     }
 });
 
-test('★ T18 投影定义：stateVersion = 3；init 产出 payload/pending/refreshSeq/goalCallIds 四个键', () => {
-    assert.strictEqual(definition.stateVersion, 3, '★ stateVersion 必须是 3（task-1：状态里多了 refreshSeq 与 goalCallIds）');
+test('★ T18 投影定义：stateVersion = 4；init 产出 payload/pending/refreshSeq/goalCallIds/sessionId/visibleAt 六个键', () => {
+    assert.strictEqual(definition.stateVersion, 4, '★ stateVersion 必须是 4（T1：状态里多了 sessionId 与 visibleAt）');
     assert.strictEqual(definition.stateVersion, GOAL_CONTRACT_STATE_VERSION, '★ 与导出的常量一致');
     const state = definition.init({ sessionId: 's1' }, 0);
     assert.deepEqual(
         Object.keys(state),
-        ['payload', 'pending', 'refreshSeq', 'goalCallIds'],
-        '★ init 只产出这四个字段（以后要加字段，先改这里）',
+        ['payload', 'pending', 'refreshSeq', 'goalCallIds', 'sessionId', 'visibleAt'],
+        '★ init 只产出这六个字段（以后要加字段，先改这里）',
     );
     assert.strictEqual(state.payload, null, '★ 还没有任何事件 ⇒ payload 为 null');
     assert.deepEqual(state.pending, [], '★ 还没有任何提问 ⇒ 待答清单为空数组');
     assert.strictEqual(state.refreshSeq, 0, '★ 还没有任何事件 ⇒ 刷新信号是 0');
     assert.deepEqual(state.goalCallIds, [], '★ 还没有任何 goal 工具调用 ⇒ 配对表是空的');
+    assert.strictEqual(state.sessionId, 's1', '★ init 要记住这个会话是谁（可见水位按会话问账本）');
+    assert.strictEqual(state.visibleAt, 0, '★ 还没刷过任何可见数据 ⇒ 水位是 0');
     assert.deepEqual(
         definition.init({ sessionId: '另一个会话' }, 99),
-        { payload: null, pending: [], refreshSeq: 0, goalCallIds: [] },
-        '★ init 不看入参（换 header / 换继承事件数，初始状态都一样）',
+        {
+            payload: null,
+            pending: [],
+            refreshSeq: 0,
+            goalCallIds: [],
+            sessionId: '另一个会话',
+            visibleAt: 0,
+        },
+        '★ init 只看 header 里的会话 id（换继承事件数，初始状态都一样）',
     );
 });
 
@@ -600,11 +619,25 @@ test('★ refreshSeq：`goal/change`（宿主原生目标变更）⇒ +1', () =>
     assert.notStrictEqual(after, before, '★ 必须返回新状态');
 });
 
-test('★ refreshSeq：`turn/end`（每轮结束兜底）⇒ +1', () => {
-    const before = definition.init({}, 0);
-    const after = definition.apply(before, { type: 'turn/end', data: { turn: 3 } });
-    assert.strictEqual(after.refreshSeq, 1, '★ 每轮结束兜底刷新一次（覆盖「没调工具也在改状态」）');
-    assert.notStrictEqual(after, before, '★ 必须返回新状态');
+test('★ refreshSeq：`turn/end`（每轮结束兜底）⇒ **面板可见数据真的变了才 +1**（T1）', () => {
+    // ① 可见数据**没变** ⇒ 不刷新（连引用都不许变）。
+    //   ★★ t12（W1/W2）：水位**读得到**且与 `state.visibleAt` 相等才算「没变」；
+    //     读不到（无 sessionId / reader 抛错 / 返回 0）现在是**多刷一次**（见
+    //     test/projection-visible-watermark.test.mjs 的 W1/W2 用例）。
+    const quiet = createGoalContractProjectionDefinition({ lastVisibleAtOf: () => 6000 });
+    const before = { ...quiet.init({ sessionId: 's1' }, 0), visibleAt: 6000 };
+    const unchanged = quiet.apply(before, { type: 'turn/end', data: { turn: 3 } });
+    assert.strictEqual(unchanged, before, '★★ 可见数据没变 ⇒ 必须返回同一个引用（零下游开销）');
+    assert.strictEqual(unchanged.refreshSeq, 0, '★ 可见数据没变 ⇒ 不许刷新');
+    assert.strictEqual(unchanged.visibleAt, 6000, '★ 水位不许动');
+
+    // ② 可见数据**变了** ⇒ 刷新 +1，且水位推到新的可见时刻。
+    const changed = createGoalContractProjectionDefinition({ lastVisibleAtOf: () => 4321 });
+    const before2 = changed.init({ sessionId: 's1' }, 0);
+    const after = changed.apply(before2, { type: 'turn/end', data: { turn: 3 } });
+    assert.strictEqual(after.refreshSeq, 1, '★ 可见数据变了 ⇒ 该刷新');
+    assert.notStrictEqual(after, before2, '★ 必须返回新状态');
+    assert.strictEqual(after.visibleAt, 4321, '★ 水位要推到新的可见时刻');
 });
 
 test('★ refreshSeq：用户答复提问 ⇒ +1', () => {
@@ -680,7 +713,9 @@ test('★ refreshSeq：视图里的刷新信号**跟着状态变**（面板靠�
     const before = definition.wire.view(definition.init({}, 0));
     assert.strictEqual(before.refreshSeq, 0, '★ 初始视图的刷新信号是 0');
 
-    const after = definition.wire.view(definition.apply(definition.init({}, 0), { type: 'turn/end', data: {} }));
+    // ★ 用 `goal/change`（宿主原生目标变更 ⇒ 无条件刷新）来推刷新信号。
+    //   （`turn/end` 现在按「可见数据有没有变」来刷 —— 见上面那条用例。）
+    const after = definition.wire.view(definition.apply(definition.init({}, 0), { type: 'goal/change', data: {} }));
     assert.strictEqual(after.refreshSeq, 1, '★ 视图里的刷新信号必须跟着状态走');
     assert.notStrictEqual(after, before, '★ 刷新信号变了 ⇒ 视图引用必须变（宿主才会把新视图推下去）');
 });
