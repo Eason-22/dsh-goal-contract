@@ -1090,3 +1090,111 @@ test('★★ 口径：新服务端下**面板打开不需要全量**（树用 ro
     // ★ 源码里要写清「面板打开 ≈ 全量」这个口径（老服务端才有的代价）。
     assert.match(source, /老服务端/, '★ 注释里写清这是**老服务端**的降级路径');
 });
+
+// ═══════════════ t21：点验收勾后不即时更新（要刷新页面才变） ═══════════════════
+
+test('★★★ t21：点一个验收勾 ⇒ 面板读数与勾选**立刻**变（不必刷新页面），且**只发一条**写后请求', async () => {
+    const sessionId = 's-t21-toggle-1';
+    // ★ 服务端那口「真相」：哪些行被勾上了（写成功就变）。
+    const checked = new Set();
+    const rowsOf = () => CONTRACT_12.acceptance.map((_item, index) => ({
+        index,
+        checked: checked.has(index),
+        explicit: checked.has(index),
+        closed: false,
+        children: [{ index: 0, checked: checked.has(index) }],
+    }));
+    const payload = () => ({
+        revision: 3,
+        contract: CONTRACT_12,
+        entries: TRUNCATED_ENTRIES,
+        entryTotal: FULL_ENTRIES_12.length,
+        entriesTruncated: true,
+        acceptanceProgress: {
+            doneItems: checked.size,
+            totalItems: 12,
+            doneMilestones: checked.size,
+            totalMilestones: 12,
+            rows: rowsOf(),
+        },
+    });
+    let reads = 0;
+    let writes = 0;
+    const fake = withFakeFetch((url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        if (body?.op === 'acceptance') {
+            writes += 1;
+            const index = Number(body.index);
+            if (body.checked === true) checked.add(index); else checked.delete(index);
+            return {
+                // ★ 写路径判的是 `response.ok`（不是 status）⇒ 回包对象必须带 ok。
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ok: true,
+                    entry: {
+                        kind: 'accept',
+                        accept: { text: body.text, checked: body.checked === true },
+                        at: 1,
+                    },
+                }),
+            };
+        }
+        reads += 1;
+        return okPayload(payload());
+    });
+    const face = fakeFace({ refreshSeq: 1, contract: CONTRACT_12 });
+    const props = {
+        sessionId,
+        session: { id: sessionId, projections: { faceOf: () => face } },
+    };
+    const countChecked = (node) => flatten(node).filter((one) => one.props?.['data-role'] === 'acceptance-check'
+        && one.props?.checked === true).length;
+    try {
+        const { createGoalPanel } = await import('../src/client.js');
+        const host = fakeReact([]);
+        createGoalPanel(host.react)(props);
+        host.runEffects();
+        await flush();
+        await flush();
+        assert.equal(reads, 1, '★★ 挂载那一条取数');
+        assert.equal(writes, 0, '★ 还没写');
+
+        // ★ 树上找**还没勾**的那一行（第一行），点它（= 用户点那个勾）。
+        const before = createGoalPanel(host.react)(props);
+        assert.equal(countChecked(before), 0, '★ 点之前树上 0 个勾');
+        const pick = flatten(before).find((one) => one.props?.['data-role'] === 'acceptance-check'
+            && one.props?.checked !== true);
+        assert.ok(pick, '★ 树上有没勾的验收行');
+        pick.props.onChange();
+
+        // ★ 等「写 → 写后重取 → setState」跑完。
+        await flush();
+        await flush();
+        await flush();
+
+        assert.equal(writes, 1, '★★★ 只写了一次');
+        assert.equal(reads, 2, '★★★ 写后**只发一条**读请求（不是 0 条、不是 2 条）');
+
+        // ★ 面板读数与勾选**立刻**变了（**没有**第二个刷新信号、**没有**刷新页面）。
+        //   取数仓库那份 = 面板下一次渲染看到的那份（横幅 / 进度条 / 面板树共用它）。
+        const cached = readCachedGoalState(sessionId);
+        assert.equal(cached?.data?.acceptanceProgress?.doneItems, 1,
+            '★★★ 取数仓库里那份**立刻**是 1/12（服务端按全量算的那份真相）');
+        // ★ 面板自己的状态槽也被更新了（真 React 里 setState 触发的那次重渲染）。
+        const liveSlots = host.values.filter((one) => one?.acceptanceProgress?.doneItems === 1);
+        assert.ok(liveSlots.length >= 1, '★★★ 面板状态**立刻**换成了 1/12 那一份');
+        const counts = formatAcceptanceCounts(
+            cached?.data?.contract,
+            cached?.data?.entries,
+            cached?.data?.acceptanceProgress,
+        );
+        assert.equal(counts.doneItems, 1, '★★★ 面板读数**立刻**变成 1/12（用服务端那份真相）');
+        assert.equal(counts.totalItems, 12, '★ 分母还是 12');
+        const after = createGoalPanel(host.react)(props);
+        assert.equal(countChecked(after), 1, '★★★ 树上**立刻**勾上 1 个（不用刷新页面）');
+        assert.equal(countChecked(after), counts.doneItems, '★★ 树勾选数 === 读数（同一把尺）');
+    } finally {
+        fake.restore();
+    }
+});

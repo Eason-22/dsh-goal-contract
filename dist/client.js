@@ -1,4 +1,4 @@
-/* source-sha256: a4bb1c71d2a7fe7e */
+/* source-sha256: 15b4fc4d2688ddae */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -187,6 +187,32 @@ window.__ModuleLoader__.load({
         if (Array.isArray(live.entries)) merged.entries = live.entries;
         merged.revision = liveRev;
         return merged;
+    }
+
+    /**
+     * 从状态路由回包里挑**面板状态**那几样（写完重取时**局部**并进面板状态用）。
+     *
+     * ★ 为什么只挑这几样、**不整份替换**：
+     *   - 回包里**有**的（契约 / 账本 / 计数 / 完成度 / 修订号）⇒ **换新的**（写完要看到新值）；
+     *   - 回包里**没有**的 ⇒ **保留面板手上那份**（面板状态里还有展开项、设置草稿这些
+     *     面板自己的东西，整份替换会把它们连同契约一起抹掉 ⇒ 面板变成「没有目标」）。
+     *   ★ 形状不对的（完成度不是对象 / 字段缺失）⇒ **不换**（宁可沿用旧的，
+     *     也不要把一个空值打进状态里）。
+     *
+     * @param {any} data 状态路由回包里的 data。
+     * @returns {object} 可以并进面板状态的那几样（没有就返回空对象）。
+     */
+    function pickGoalStateFields(data) {
+        if (!isPlainObject(data)) return {};
+        const picked = {};
+        if (isPlainObject(data.contract)) picked.contract = data.contract;
+        if (Array.isArray(data.entries)) picked.entries = data.entries;
+        if (Number.isFinite(Number(data.revision))) picked.revision = Number(data.revision);
+        if (Number.isFinite(Number(data.entryTotal))) picked.entryTotal = Number(data.entryTotal);
+        if (typeof data.entriesTruncated === 'boolean') picked.entriesTruncated = data.entriesTruncated;
+        const progress = readAcceptanceProgress(data.acceptanceProgress);
+        if (progress !== null) picked.acceptanceProgress = progress;
+        return picked;
     }
 
     /** 浮窗自增序号（同一个修订号只弹一次，重渲染也不会重复弹）。 */
@@ -13707,6 +13733,19 @@ window.__ModuleLoader__.load({
                             // 本地先记上（账本条目追加进去）—— 刷新后会从账本读回来（append-only）。
                             entries: [...(prev?.entries ?? []), data.entry],
                         }));
+                        // ★★ t21：写成功后**立刻重新取一次**（fresh）——
+                        //   从前写完**只**把新条目塞进本地 entries（不重取）⇒ 面板读数 / 勾选态
+                        //   停在旧值（早期 accept 还在 200 条窗口外 ⇒ 本地归约也算不出来）
+                        //   ⇒ 用户看到的是「点了没反应」，**必须刷新页面**才变（报障的那个病）。
+                        //   ★ 走 getGoalState（fresh ⇒ 连在途那条也不复用）⇒ **只发一条**读请求，
+                        //     取数仓库（横幅 / 进度条 / 面板共用那一份）也跟着更新。
+                        //   ★ 服务端那份完成度是按**全量** entries 算的 ⇒ 唯一的真相源
+                        //     （本地归约看不到被裁掉的早期 accept ⇒ 算不出真值）。
+                        //   ★ **局部**并进面板状态（不整份替换）—— 回包里没给的字段留着面板那份。
+                        const refreshed = await getGoalState(sessionId, { fresh: true });
+                        if (refreshed?.ok === true && isPlainObject(refreshed.data)) {
+                            setState((prev) => ({ ...(prev ?? {}), ...pickGoalStateFields(refreshed.data) }));
+                        }
                     } catch (error) {
          // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         setState((prev) => ({
