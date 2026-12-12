@@ -1598,6 +1598,20 @@ export const PROMISE_PATTERNS = Object.freeze([
 export const PROMISE_MAX_ITEMS = 3;
 
 /**
+ * ★★★ t238（D3）：排除清单第 ④ 条「等对方动作」（句首：「等你发文件我就看」）。
+ *
+ * ★ 为什么单独命名：助手侧要把它从清单里摘掉（真承诺天然会以「等你回来我把清单贴出来」开头），
+ *   摘的动作必须按**这个规则对象**引用。旧写法是
+ *   `.filter((pattern) => pattern.source !== '^(?:等你)')` —— 规则一改（哪怕只是加个词），
+ *   字面量比较就静默失效，助手侧会把真承诺又排掉，而且没有任何用例会红。
+ *   现在两边引用同一个对象：改**内容**不影响关联；改**结构**（谁替换了这条规则）
+ *   由 test/mechanism-guards.test.mjs 的守卫用例当场报红。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION = /^(?:等你)/u;
+
+/**
  * 「这不是承诺」的排除清单（2026-11-06，照 arXiv 2610.01045 的分类落地）。
  *
  * ★ 为什么要有这一层：arXiv 那篇论文明确列了**什么不是承诺**——
@@ -1627,7 +1641,12 @@ export const PROMISE_FRAGMENT_PATTERNS = Object.freeze([
     //   原因：这三类不是「彻底不是承诺」，而是「**有承诺的意思、但要人确认**」——
     //   按评测语料的三态口径（booked / pending / dropped），它们应该进**待确认区**，
     //   而不是在这一层被丢成「从来没说过」。现在它们由 **G1 的条件句闸**接住（判否 → 待确认区）。
-    /^(?:等你)/u,
+    //
+    // ★★★ t238（D3）：这一条**单独命名**。助手侧要把它摘掉（真承诺天然会以
+    //   「等你回来我把清单贴出来」开头），摘的时候必须按**这个规则对象**引用，
+    //   不许按 `pattern.source === '^(?:等你)'` 比字面量 —— 规则内容一改，字面量比较就
+    //   静默失效，助手侧会把真承诺又排掉。见 {@link PROMISE_ASSISTANT_FRAGMENT_PATTERNS}。
+    PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION,
     // ⑤ 名词短语结尾：「…的事」「…的话」——不是动作
     /的(?:事|话|人|东西|问题)$/u,
     // ⑥ 元讨论（**2026-11-06 加，当天连抓 5 次**）：
@@ -2149,7 +2168,8 @@ export const PROMISE_ECHO_LEAD = /^(?:你说|你说过|你说的|按你说的|�
 // ── ★★★ t144：**叙述 / 已完成的事**不是承诺 ──────────────────────────────────
 //
 // ★ 病根（读真机账本时用户当场指出来）：
-//   助手那一本（`detectPromisesInMessages` 只扫 role==='assistant'）把**自己的叙述**当承诺抓走：
+//   助手那一本（生产入口 `src/index.js` 的 apply 调 `detectAssistantPromises` 扫助手回复全文）
+//   把**自己的叙述**当承诺抓走：
 //     ·「我今天早上检查时」
 //     ·「我前面踩过坑之后改的做法」
 //     ·「今天我们已经修过一批『写完马上读』的用例」
@@ -2199,6 +2219,20 @@ export const PROMISE_PAST_MARKERS = /(?:已经|已|刚刚|刚才|前面|上次|�
  * @type {RegExp}
  */
 export const PROMISE_COMPLETION_TAIL_EXEMPT = /了[，,]?\s*(?:再|就|然后|接着|之后|随后|才)/u;
+
+/**
+ * ★★★ t234（F3）：**条件从句** ——「等测试跑通了，我再合并」「等评审意见回来了，我就改这一版」。
+ *
+ * ★ 这两句里的「了」不是完成体，是**条件 / 顺序**：「等…了」+「我再 / 我就」= 还没做、
+ *   等条件成立再去做 —— 正是承诺该抓的样子。旧规则把它当 completed-verb 判死（review t232 的 F3）。
+ *
+ * ★ 为什么不在 {@link promiseNarrativeReason} 里直接生效：那个函数**用户侧也在用**，
+ *   而用户侧读数是冻结的（31 条误抓仍 13 条、10 条真承诺仍 7 条）。
+ *   所以只给助手侧豁免，见 {@link assistantPromiseNarrativeReason}。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_CONDITIONAL_CLAUSE_EXEMPT = /等[^。；;！!？?\n]{1,40}?[了完][，,]?\s*(?:我|咱们|我们)?\s*(?:再|就|然后|接着|随后|才)/u;
 
 /**
  * ★★★ t144：**悬空收尾**（句子到一半就断了）—— 以虚词 / 介词 / 连词结尾。
@@ -2324,6 +2358,214 @@ export function promiseQualityReason(sentence) {
     if (fragment !== '') return fragment;
     if (!promiseHasUnfinishedAction(sentence)) return 'no-unfinished-action';
     return '';
+}
+
+// ── ★★★ t230：**助手侧精度闸** ─────────────────────────────────────────────
+//
+// ★ 病根（2026-12-12 真机账本实测）：
+//   助手那一本把**汇报进度的话**当成承诺抓走 —— 台账里 31 条 open 真实欠账
+//   用旧规则还能命中 13 条（「我把文件路径发你」「我把这条写进…」「之后你只说句…」）；
+//   而 10 条真承诺漏抓过半。用户拍板：**加强捕获精度**，并用真实样本当回归门槛。
+//
+// ★ 口径（**只作用于助手说的话**；用户说的话一个字不动）：
+//   一句话要同时满足四条才算「助手侧的承诺」——
+//     ① 有**将来 / 承诺时间词**（明天 / 回头 / 待会儿 / 之后 / 等…我就 / 再… / 然后…）；
+//     ② 有**动作动词**（发 / 跑 / 补 / 改 / 清 / 贴 / 合并 / 抓 / 看 / 做 / 写 / 给 / 上 / 验 …）；
+//     ③ 没有**过去时 / 汇报词**（已经 / 已把 / 已确认 / 之前 / 了。/ 了$ / 看了一遍 …）；
+//     ④ 没有**引述用户要求**的句式（「之后你只要…」「你随口说…」）。
+//   ★ 另外两条必要收紧（都是为了把「汇报」挡在外面，不是放宽）：
+//     ⑤ 承诺人必须是第一人称（我 / 咱们 / I / we）——「之后，必须成功…」没有承诺人；
+//     ⑥ 不是「规则 / 结论 / 说明 / 现状」这类**汇报句式**（「…的正确规则：…」）。
+//
+// ★ 方向仍然是「宁可漏抓，不要垃圾」：这三条只**收紧**助手那一本，不放宽任何既有闸。
+//   回归语料见 test/promise-assistant-precision.test.mjs（31 条真实误抓 + 10 条真承诺）。
+
+/** ★★★ t230：助手侧——将来 / 承诺时间词。 */
+export const PROMISE_ASSISTANT_TIME_CUES = /明天|后天|下周|稍后|回头|待会儿|接下来|晚点|之后|等[^，。；;！!？?\n]{0,12}[，,]?(?:我|再|就)|再(?:把|去|来|补|发|说|跑|改)|然后(?:把|再|就)/u;
+
+/**
+ * ★★★ t234（F1）：**将来截止点**（「明天之前 / 下班之前 / 今晚之前 / 周五前」）。
+ *
+ * ★ 病根（review t232 的 F1）：「之前」既可以是过去（「我之前说过」）也可以是将来截止点
+ *   （「明天之前我把清单发你」）。旧规则把「之前」一律当过去标记 ⇒ 这几句真承诺全丢；
+ *   而「下班之前 / 今晚之前」连将来时间词都算不上（`下班前` 不在时间词表里）。
+ *   ⇒ 一句话里出现「<将来时点>之前」时：算将来（{@link assistantPromisePrecisionReason} 的
+ *     no-future-cue 那一步认它），并且把这段从过去标记的判定里**先剥掉**。
+ *
+ * @type {RegExp}
+ */
+export const PROMISE_ASSISTANT_DEADLINE_CUES = /(?:明天|后天|今晚|今天|本周|这周|下周|周末|月底|年底|节前|下班|上班|中午|下午|傍晚|晚上|早上|周[一二三四五六日天])[^，。；;！!？?\n]{0,4}?前/u;
+
+/**
+ * ★★★ t230：助手侧——动作动词。
+ *
+ * ★ 「确认」比用户侧的原型词表多一个：既有用例
+ *   `test/promise-capture.test.mjs` 明确要求 `我明天再跟你确认` 必须抓到。
+ * ★★★ t234（F2）：补 `修 / 查 / 处理 / 删 / 加`（review t232）——
+ *   「回头我把这块修掉」「明天我查一下日志」是**最日常的承诺说法**，旧词表一条都抓不到；
+ *   10 条真承诺与旧词表同构，就是过拟合的直接证据。
+ *   ★ 补的这五个词只用于**同时有将来时间词**的句子（精度闸 ② 的顺序不变），
+ *     不会把「我把文件路径发你」这种汇报放进来。
+ */
+export const PROMISE_ASSISTANT_ACTION_WORDS = /发|跑|补|改|清|贴|合并|抓|看|做|写|给|上|验|检查|复跑|回你|告诉|确认|修|查|处理|删|加/u;
+
+/** ★★★ t230：助手侧——过去时 / 已完成（命中一句就不是承诺）。 */
+export const PROMISE_ASSISTANT_PAST_MARKERS = /已经|已把|已确认|刚才|之前|此前|前面|过了|完了|修过|看过|发过|试过|了。|了$|(?:看|查|跑|改|写|发|修|做|验|检查|读|扫)了(?:一遍|一次|一轮|一回|一下)/u;
+
+/** ★★★ t230：助手侧——引述用户要求（「之后你只要…」「你随口说…」不是我的承诺）。 */
+export const PROMISE_ASSISTANT_ECHO_USER = /(?:^|[，。；;])(?:之后|然后)?你(?:只|随|说|问|要|让|把)/u;
+
+/**
+ * ★★★ t234（F5）：整句是不是**只在引述用户的要求**（是 ⇒ 不是我的承诺）。
+ *
+ * ★ 病根（review t232 的 F5）：旧规则拿 {@link PROMISE_ASSISTANT_ECHO_USER} 整句一扫，
+ *   「之后你只要点一下，我明天把清单发你」里后半句是**货真价实**的我的承诺，
+ *   却被前半句的「之后你只…」连带判死。
+ * ★ 新口径：引述片段**之后**如果还带着「第一人称 + 将来时间（或截止点）+ 动作」，
+ *   那是我自己的承诺 ⇒ 不算纯引述，放过去。
+ *   「之后你只要说一句，我就补上」没有将来时间词 ⇒ 仍是纯引述（既有断言不变）。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {boolean} true = 整句只是在引述用户的要求。
+ */
+export function promiseEchoesOnlyUserRequest(sentence) {
+    const text = String(sentence ?? '');
+    const match = PROMISE_ASSISTANT_ECHO_USER.exec(text);
+    if (!match) return false;
+    const tail = text.slice(match.index + match[0].length);
+    const hasOwnCommitment = PROMISE_ASSISTANT_FIRST_PERSON.test(tail)
+        && PROMISE_ASSISTANT_ACTION_WORDS.test(tail)
+        && (PROMISE_ASSISTANT_TIME_CUES.test(tail) || PROMISE_ASSISTANT_DEADLINE_CUES.test(tail));
+    return !hasOwnCommitment;
+}
+
+/** ★★★ t230：助手侧——汇报句式（「…的正确规则：…」「结论：…」是报告，不是承诺）。 */
+export const PROMISE_ASSISTANT_REPORT_PATTERN = /正确的规则|规则[：:]|结论[：:]|总结[：:]|报告[：:]|汇报[：:]|说明[：:]|发现[：:]|现状[：:]|问题[：:]|原因[：:]|证据[：:]/u;
+
+/** ★★★ t230：助手侧——承诺人必须是第一人称。 */
+export const PROMISE_ASSISTANT_FIRST_PERSON = /我|咱们|\b(?:i|we)\b/iu;
+
+/** ★★★ t230：助手侧英文——将来 / 延后标记（`I'll …` / `we will …`）。 */
+export const PROMISE_ASSISTANT_EN_FUTURE = /\b(?:i'll|i will|we'll|we will|i'm going to|we're going to|tomorrow|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/iu;
+
+/** ★★★ t230：助手侧英文——过去 / 已完成标记。 */
+export const PROMISE_ASSISTANT_EN_PAST = /\b(?:already|yesterday|earlier|before|previously|done|did)\b/iu;
+
+/**
+ * ★★★ t230：助手侧沿用用户侧的排除清单，但**去掉第 ④ 条「等你…」**。
+ *
+ * ★ 为什么：真承诺天然会以「等你回来我把清单贴出来」开头（10 条真承诺里就有一条）；
+ *   第 ④ 条原本是给**用户指令**设计的（用户说「等你发文件我就看」不是用户自己的承诺），
+ *   套到助手侧会把真承诺误杀。
+ * ★★★ t238（D3）：按**规则对象**（{@link PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION}）摘，
+ *   不按 `pattern.source` 字面量摘 —— 规则内容一改，字面量比较会静默失效。
+ */
+const PROMISE_ASSISTANT_FRAGMENT_PATTERNS = PROMISE_FRAGMENT_PATTERNS
+    .filter((pattern) => pattern !== PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION);
+
+/**
+ * ★★★ t230：**助手侧承诺的一句话精度判定**（`''` = 通过 = 可能是承诺）。
+ *
+ * ★ 为什么单独一个入口：候选收集（{@link detectAssistantPromises}）、
+ *   `detectPromisesInMessages`、`judgePromiseCapture`（book=assistant）必须读**同一份**口径；
+ *   三处各写一遍就会再漂一次。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 原因标签（`''` = 通过；否则是拒绝原因）。
+ */
+export function assistantPromisePrecisionReason(sentence) {
+    const text = String(sentence ?? '').replace(/\s+/gu, ' ').trim();
+    if (text === '') return 'empty';
+    // ① 英文：`I'll / we'll` + 将来时间 + 动作 —— 与中文同口径（不按语言过滤，task-137）。
+    if (PROMISE_ASSISTANT_EN_FUTURE.test(text)) {
+        if (!PROMISE_GATE_EN_TIME_RE.test(text)) return 'no-future-cue';
+        if (!PROMISE_GATE_EN_ACTION_RE.test(text)) return 'no-action';
+        if (PROMISE_ASSISTANT_EN_PAST.test(text)) return 'past-or-report';
+        return '';
+    }
+    if (!PROMISE_ASSISTANT_TIME_CUES.test(text) && !PROMISE_ASSISTANT_DEADLINE_CUES.test(text)) {
+        return 'no-future-cue';
+    }
+    if (!PROMISE_ASSISTANT_ACTION_WORDS.test(text)) return 'no-action';
+    // ★★★ t234（F1）：「明天之前 / 下班之前 / 今晚之前」里的「之前」是**将来截止点**，
+    //   不是过去 —— 先把这段剥掉再判过去标记（否则真承诺被自己的截止点误杀）。
+    if (PROMISE_ASSISTANT_PAST_MARKERS.test(text.replace(PROMISE_ASSISTANT_DEADLINE_CUES, ' '))) {
+        return 'past-or-report';
+    }
+    // ★★★ t234（F5）：只有**整句都在引述用户要求**时才算 echo（后半句是我的承诺就放过）。
+    if (promiseEchoesOnlyUserRequest(text)) return 'echo-user-request';
+    if (PROMISE_ASSISTANT_REPORT_PATTERN.test(text)) return 'report';
+    if (!PROMISE_ASSISTANT_FIRST_PERSON.test(text)) return 'no-first-person';
+    return '';
+}
+
+/**
+ * ★★★ t234（F3）：**助手侧的叙述判定**（条件从句里的「了」不算完成体）。
+ *
+ * ★ 与 {@link promiseNarrativeReason} 同一份口径，只多一条豁免：
+ *   「等测试跑通了，我再合并」「等评审意见回来了，我就改这一版」——
+ *   这里的「了」是条件 / 顺序，句子是「还没做 + 以后做」，不该被判成 completed-verb。
+ *   ★ 用户侧**不做**这条豁免：用户侧读数是冻结的，改它等于让 13 / 7 那几个读数漂。
+ *
+ * @param {unknown} sentence 候选句。
+ * @returns {string} 原因标签（`''` = 不是叙述，可以继续判）。
+ */
+export function assistantPromiseNarrativeReason(sentence) {
+    const reason = promiseNarrativeReason(sentence);
+    if (reason !== 'completed-verb') return reason;
+    if (PROMISE_CONDITIONAL_CLAUSE_EXEMPT.test(String(sentence ?? ''))) return '';
+    return reason;
+}
+
+/**
+ * ★★★ t230：从一段**助手的回复正文**里抽承诺句（精度闸版）。
+ *
+ * ★ 与 {@link detectPromises} 的分工：`detectPromises` 是**用户侧**的老口径（一个字不动）；
+ *   助手那一本走这里 —— 按句子单元逐句过精度闸，过了才收。
+ *   ★ 不再套用句式正则：真承诺「接下来我会补三条用例」「等他回话我就合并」
+ *     老句式一条都切不出来（真承诺 10 条只抓到 5 条就是这么来的）。
+ *
+ * @param {unknown} text 助手回复正文（可以是 markdown）。
+ * @returns {string[]} 命中的承诺原话（已清理装饰、已去重，最多 `PROMISE_MAX_ITEMS` 条）。
+ */
+export function detectAssistantPromises(text) {
+    // ★ t50 归属闸：先剥注入区域，再谈判定（与用户侧同一口径）。
+    const stripped = stripInjectedRegions(text);
+    if (stripped.text.trim() === '') return [];
+    const raw = stripMarkdownForPromise(stripped.text);
+    if (raw.trim() === '') return [];
+    const found = [];
+    for (const unit of promiseSentenceUnits(raw)) {
+        // ★ 句末标点不进原话（账本里存的是「明天我把清单发你」，不是带句号的版本）。
+        const sentence = unit
+            .replace(/[。！？；!?;]+\s*$/u, '')
+            .replace(/\s+/gu, ' ')
+            .trim()
+            .slice(0, PROMISE_TEXT_MAX);
+        if (sentence === '') continue;
+        // 句式层的三类排除与用户侧保持一致（问句 / 询问句 / 第三方主语 / 引述）。
+        if (promiseIsQuestion(sentence) && !promiseHasCommitmentSignal(sentence)) continue;
+        if (promiseIsNecessityQuestion(sentence)) continue;
+        if (PROMISE_THIRD_PARTY_START.test(sentence)) continue;
+        if (PROMISE_ECHO_LEAD.test(sentence)) continue;
+        if (PROMISE_IMPERATIVE_START.test(sentence) && !PROMISE_CROSS_TURN_TIME.test(sentence)) continue;
+        // 排除清单（元讨论 / 列表 / 能力陈述 / 代写 / 否定 / 客套 / 英文请求）——
+        // ★ 只剩第 ④ 条「等你…」不套到助手侧（见 PROMISE_ASSISTANT_FRAGMENT_PATTERNS）。
+        if (PROMISE_ASSISTANT_FRAGMENT_PATTERNS.some((pattern) => pattern.test(sentence))) continue;
+        // 四类噪声（callId / JSON / 代码块 / 超长）不算承诺。
+        if (promiseNoiseReason(sentence) !== '') continue;
+        // ★★★ t230：**精度闸** —— 同时有将来时间词 + 动作词，且不是过去 / 汇报 / 引述。
+        if (assistantPromisePrecisionReason(sentence) !== '') continue;
+        // 叙述 / 半句 / 名词化结尾照旧不算（与用户侧同源；条件从句的「了」见 t234 F3 豁免）。
+        if (assistantPromiseNarrativeReason(sentence) !== '' || promiseFragmentReason(sentence) !== '') continue;
+        const duplicated = found.some(
+            (existing) => existing.includes(sentence) || sentence.includes(existing),
+        );
+        if (duplicated) continue;
+        found.push(sentence);
+        if (found.length >= PROMISE_MAX_ITEMS) return found;
+    }
+    return found;
 }
 
 /**
@@ -2487,7 +2729,8 @@ export function detectPromisesInMessages(messages, { limit = 8 } = {}) {
         if (role !== 'assistant') continue;
         const text = textOfMessage(message);
         if (text === '') continue;
-        for (const sentence of detectPromises(text)) {
+        // ★★★ t230：助手那一本走**精度闸版**的检测器（用户侧 detectPromises 一个字不动）。
+        for (const sentence of detectAssistantPromises(text)) {
             const key = sentence.replace(/\s+/gu, '');
             if (seen.has(key)) continue;
             seen.add(key);
@@ -2860,23 +3103,32 @@ export function promiseGateTimeAction(sentence) {
  *   两个标记都只是**信息**，不影响过闸与否；调用方（落账那一步）拿它们决定怎么写面板。
  *
  * @param {unknown} sentence 候选句。
- * @param {{context?: string, known?: string[]}} [options] context = 候选句前后的语境；known = 已有欠账。
+ * @param {{context?: string, known?: string[], book?: string}} [options] context = 候选句前后的语境；
+ *        known = 已有欠账；book = 'user'（默认）/ 'assistant'。
  * @returns {{passed: boolean, gate: string, reason: string, flags: {shared: boolean, noDeadline: boolean}}} 判定结果（gate 形如 'G1'）。
  */
-export function passesPromiseGates(sentence, { context = '', known = [] } = {}) {
+export function passesPromiseGates(sentence, { context = '', known = [], book = PROMISE_BOOK_USER } = {}) {
+    // ★★★ t230：助手那一本走**精度闸**（见 assistantPromisePrecisionReason）。
+    //   · 过了精度闸 ⇒ 时间词 + 动作词都已成立，G4 与 G7 的「没有未完成动作」这半边是重复判定；
+    //     而它们用的旧词表偏偏缺「抓 / 合并」，会把真承诺误杀（「待会儿我把日志抓出来」）。
+    //   · 叙述 / 半句照旧拦（G7 的另外两半）。
+    //   ★ 用户那一本（默认）**一个字不动**。
+    const assistant = String(book ?? '').trim() === PROMISE_BOOK_ASSISTANT;
     const checks = [
         ['G1', () => promiseGateSentence(sentence)],
         ['G2', () => promiseGateMetaContext(context)],
         ['G5', () => promiseGateSelfReference(sentence)],
         ['G6', () => promiseGateDuplicate(sentence, known)],
         ['G3', () => promiseGateSubject(sentence)],
-        ['G4', () => promiseGateTimeAction(sentence)],
+        ...(assistant ? [] : [['G4', () => promiseGateTimeAction(sentence)]]),
         // ★★★ t144：**G7 = 叙述 / 已完成 / 半句 / 没有未完成动作**。
         //   ★ 放在**最后**：G1/G6 那些既有的「倒在哪道闸」断言（test/promise-gate.test.mjs）
         //     一个字都不许受影响 —— 只有前六道都过了，才轮到这道兜底。
         //   ★ 它与 {@link promiseQualityReason} 同源：候选收集处已经拦过一遍，
         //     这里兜的是**直接调 passesPromiseGates / judgePromiseCapture** 的入口。
-        ['G7', () => promiseQualityReason(sentence)],
+        ['G7', () => (assistant
+            ? (assistantPromiseNarrativeReason(sentence) || promiseFragmentReason(sentence))
+            : promiseQualityReason(sentence))],
     ];
     const flags = {
         shared: promiseSubjectFlags(sentence).shared,
@@ -3234,7 +3486,9 @@ export function promiseContentWithFlags(content, flags) {
  *   ② 标记只加在**用户说的**那一条上 —— 这条规则也得有个地方说了算，
  *      不然「用户那条有标记、助手那条没标记」只能靠读代码确认。
  *
- * ★ 六道闸的判定条件**一个字没动** —— 这里只是把闸的结果 + 「谁说的」拼在一起。
+ * ★ task-126：六道闸的判定条件对**用户本**一个字没动；这里只是把闸的结果 + 「谁说的」拼在一起。
+ * ★★★ t230：**助手本先过精度闸**（assistantPromisePrecisionReason）—— 只影响助手那一本，
+ *   用户本走原路径，行为零变化。
  *
  * @param {unknown} sentence 候选句（已过 pickPromiseClause 的裁句）。
  * @param {{context?: string, known?: string[], book?: string}} [options]
@@ -3243,10 +3497,28 @@ export function promiseContentWithFlags(content, flags) {
  *            book: string, source: string, flagMarkers: string}}
  */
 export function judgePromiseCapture(sentence, { context = '', known = [], book = PROMISE_BOOK_USER } = {}) {
-    const verdict = passesPromiseGates(sentence, { context, known });
     const who = String(book ?? '').trim() === PROMISE_BOOK_ASSISTANT
         ? PROMISE_BOOK_ASSISTANT
         : PROMISE_BOOK_USER;
+    // ★★★ t230：助手侧精度闸（候选收集处已经拦过一遍，这里兜的是直接调 judge 的入口）。
+    if (who === PROMISE_BOOK_ASSISTANT) {
+        const precision = assistantPromisePrecisionReason(sentence);
+        if (precision !== '') {
+            return {
+                passed: false,
+                gate: 'A1',
+                reason: `A1:助手侧精度闸（${precision}）`,
+                flags: {
+                    shared: promiseSubjectFlags(sentence).shared,
+                    noDeadline: promiseDeadlineFlags(sentence).noDeadline,
+                },
+                book: who,
+                source: promiseSourceOfBook(who),
+                flagMarkers: '',
+            };
+        }
+    }
+    const verdict = passesPromiseGates(sentence, { context, known, book: who });
     return {
         passed: verdict.passed,
         gate: verdict.gate,
@@ -4406,42 +4678,6 @@ export function promiseNoiseReason(text) {
 export function isPromiseNoise(text) {
     return promiseNoiseReason(text) !== '';
 }
-
-/**
- * 一段文本里「候选句」被噪声挡掉多少条（**只用于诊断**，不影响捕获结果）。
- *
- * ★ 为什么要有它：真机上要能回答「这轮为什么一条承诺都没记」——
- *   是压根没匹配上，还是匹配上了但全被当噪声挡了。两个答案的处理方式完全不同。
- *
- * @param {unknown} text 原始文本（可以是 markdown）。
- * @returns {{candidates: number, noise: number, kept: number, reasons: Record<string, number>}}
- */
-export function promiseNoiseReport(text) {
-    const cleaned = stripMarkdownForPromise(text);
-    const reasons = {};
-    let candidates = 0;
-    let noise = 0;
-    if (cleaned.trim() !== '') {
-        const seen = new Set();
-        for (const pattern of PROMISE_PATTERNS) {
-            for (const match of cleaned.matchAll(pattern)) {
-                const sentence = String(match[0] ?? '').replace(/\s+/gu, ' ').trim().slice(0, PROMISE_TEXT_MAX);
-                if (sentence === '' || seen.has(sentence)) continue;
-                seen.add(sentence);
-                candidates += 1;
-                // ★★★ t144：诊断口径必须与**真实捕获**一致 —— 真实捕获在 addCandidate 里
-                //   既查噪声、也查「叙述 / 半句 / 没有未完成动作」；这里少查一类，
-                //   诊断就会把「其实抓不到」的句子算进 kept（真机上误导排查方向）。
-                const reason = promiseNoiseReason(sentence) || promiseQualityReason(sentence);
-                if (reason === '') continue;
-                noise += 1;
-                reasons[reason] = (reasons[reason] ?? 0) + 1;
-            }
-        }
-    }
-    return { candidates, noise, kept: candidates - noise, reasons };
-}
-
 
 // ── 降级请求挂起的**可见欠账**（t20，2026-11-09）────────────────────────────
 //

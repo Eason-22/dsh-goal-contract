@@ -354,9 +354,12 @@ function judge(text) {
 /** 「谁说的」这一类语料：同一句话 × 两种身份。 */
 const SPEAKER_CORPUS = [
     { kind: '时间点型', text: '我明天把那个边界情况看一下。', expect: 'booked', expectFlags: '' },
-    { kind: '无期限型', text: '我把面板导出功能补上', expect: 'booked', expectFlags: '（无期限）' },
+    // ★★★ t230：助手侧加了**精度闸**（必须同时有将来时间词 + 动作词）——
+    //   下面两句**没有时间词**，用户说的仍是 booked（无期限），助手说的落到 pending（精度闸判否）。
+    //   这是本次唯一一处「两种身份三态不同」，是用户拍板的行为变化，不是闸被改弱。
+    { kind: '无期限型', text: '我把面板导出功能补上', expect: 'booked', expectAssistant: 'pending', expectFlags: '（无期限）' },
     { kind: '集体承诺', text: '我们明天把那个跑一下', expect: 'booked', expectFlags: '（共享）' },
-    { kind: '两者都有', text: '我们把面板导出功能补上', expect: 'booked', expectFlags: '（共享）（无期限）' },
+    { kind: '两者都有', text: '我们把面板导出功能补上', expect: 'booked', expectAssistant: 'pending', expectFlags: '（共享）（无期限）' },
     { kind: '条件句', text: '如果你确认了，我就把清单发你。', expect: 'pending', expectFlags: '（无期限）' },
     { kind: '已完成', text: '这条承诺已落实，清掉。', expect: 'dropped', expectFlags: '' },
     { kind: '状态句', text: '这个按钮是灰色的。', expect: 'dropped', expectFlags: '' },
@@ -690,17 +693,20 @@ test('★ task-126：「谁说的」语料完整性 —— 每句都有 text / e
     }
 });
 
-test('★ task-126：同一句话以两种身份喂进去 ⇒ 三态相同、但 source 不同（两本分开记）', () => {
+test('★ task-126 + t230：同一句话以两种身份喂进去 ⇒ 用户侧三态不变、source 不同；助手侧另过精度闸', () => {
     for (const item of SPEAKER_RESULTS) {
         assert.equal(
             item.asUser.state,
             item.expect,
             `★「${item.text}」当用户说的时，三态必须是 ${item.expect}`,
         );
+        // ★★★ t230：助手侧多了**精度闸**（必须同时有将来时间词 + 动作词）。
+        //   没有时间词的句子在助手侧落到 pending —— 这是本次拍板的行为变化；
+        //   用户侧一个字没动（上一行就是证明）。
         assert.equal(
             item.asAssistant.state,
-            item.asUser.state,
-            `★「${item.text}」换身份后三态不许变（六道闸的判定条件一个字没动）`,
+            item.expectAssistant ?? item.expect,
+            `★「${item.text}」当助手说的时，三态必须是 ${item.expectAssistant ?? item.expect}`,
         );
         assert.equal(
             item.asUser.source,
@@ -737,18 +743,20 @@ test('★ task-126：显示标记只加在**用户说的**那一条上（助手�
 
 test('★ task-126：两本互不判重 —— 助手那本拿的是**自己那本**的种子（用户那本挡不住它）', () => {
     // 造两本种子：用户那本一条、助手那本一条（内容**不同**，这样能看清种子各归各）。
+    // ★ t230：两句都带将来时间词 —— 助手侧有精度闸，没时间词的句子根本过不了闸，
+    //   这条用例要钉的是 G6 判重，不能被精度闸提前拦掉（否则断言是恒真的）。
     const existing = [
-        { type: 'promise', content: '我把面板导出功能补上', evidence: '原话：「我把面板导出功能补上」', source: DEBT_PROMISE_SOURCE_USER },
-        { type: 'promise', content: '我把清单发你', evidence: '原话：「我把清单发你」', source: DEBT_PROMISE_SOURCE_ASSISTANT },
+        { type: 'promise', content: '我明天把面板导出功能补上', evidence: '原话：「我明天把面板导出功能补上」', source: DEBT_PROMISE_SOURCE_USER },
+        { type: 'promise', content: '我明天把清单发你', evidence: '原话：「我明天把清单发你」', source: DEBT_PROMISE_SOURCE_ASSISTANT },
     ];
     const groups = promiseKnownSeedGroups(existing);
-    assert.ok(groups.user.includes('我把面板导出功能补上'), '★ 用户组必须含用户那本自己的种子');
-    assert.ok(!groups.user.includes('我把清单发你'), '★★ 用户组不许含助手那本的种子');
-    assert.ok(groups.assistant.includes('我把清单发你'), '★ 助手组必须含助手那本自己的种子');
-    assert.ok(!groups.assistant.includes('我把面板导出功能补上'), '★★ 助手组不许含用户那本的种子');
+    assert.ok(groups.user.includes('我明天把面板导出功能补上'), '★ 用户组必须含用户那本自己的种子');
+    assert.ok(!groups.user.includes('我明天把清单发你'), '★★ 用户组不许含助手那本的种子');
+    assert.ok(groups.assistant.includes('我明天把清单发你'), '★ 助手组必须含助手那本自己的种子');
+    assert.ok(!groups.assistant.includes('我明天把面板导出功能补上'), '★★ 助手组不许含用户那本的种子');
 
     // 助手那本拿**自己**的种子判：同组内照旧判重（挡住）。
-    const assistantSame = judgePromiseCapture('我把清单发你', {
+    const assistantSame = judgePromiseCapture('我明天把清单发你', {
         known: groups.assistant,
         book: PROMISE_BOOK_ASSISTANT,
     });
@@ -759,7 +767,7 @@ test('★ task-126：两本互不判重 —— 助手那本拿的是**自己那�
     );
 
     // 助手那本判用户那本那句话：助手组的种子**没有**它 ⇒ 不挡（跨本不判重）。
-    const assistantCross = judgePromiseCapture('我把面板导出功能补上', {
+    const assistantCross = judgePromiseCapture('我明天把面板导出功能补上', {
         known: groups.assistant,
         book: PROMISE_BOOK_ASSISTANT,
     });

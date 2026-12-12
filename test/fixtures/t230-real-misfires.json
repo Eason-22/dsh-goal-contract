@@ -1,0 +1,194 @@
+{
+  "source": "~/.dsh/storages/dsh-goal-contract/ledger/session-080c1904-44c0-4dff-8eab-ac613383f507.jsonl",
+  "selection": "账本里**至少有一条 open 记录**的欠账：owe 事件里 type∈{promise,owed,loose-end} 的 debt.content（排除 brief / archive-blocked / complete-blocked 系统记录）。导出时共 31 条，其中 3 条后续被 settle 置为 done（现 28 open + 3 done）—— 31 是夹具条数，不是「全都 open」的声明。",
+  "note": "真机账本原话，一字未改；t230 助手侧精度闸的回归负样本。status 口径见 selection（review t232 F8 修正：不再声称 status=open 恰好 31 条）。",
+  "count": 31,
+  "items": [
+    {
+      "id": "d1-mxgbmbk9",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把它要接的接口和口径直接发给它了"
+    },
+    {
+      "id": "d2-mxgenx8u",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把文件路径发你"
+    },
+    {
+      "id": "d5-mxgx1nnk",
+      "type": "promise",
+      "source": "model",
+      "text": "429 恢复后按用户通知继续：P3 返修 t41 + 复审 t42、真面板主界面（我）、设置页、web 实测、两条审查"
+    },
+    {
+      "id": "d6-mxhb0a8n",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "等落盘的用例 它在改的文件我已确认它交还主流程文件"
+    },
+    {
+      "id": "d7-mxhc25eg",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把这条记进了最终验证的硬要求：验证阶段必须连续多次跑全量"
+    },
+    {
+      "id": "d8-mxhcxx6f",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把“定位器”那条单改派了"
+    },
+    {
+      "id": "d9-mxhcxxo5",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把它换给了刚空出来的实现者"
+    },
+    {
+      "id": "d10-mxhfsp2l",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把这条写进合并后的验证清单"
+    },
+    {
+      "id": "d11-mxhgbeg9",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把每一步的确切命令和会动到的文件列给你"
+    },
+    {
+      "id": "d12-mxhgx4e2",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把这个函数改成 async 不该记（现在就要做） 误记了一条"
+    },
+    {
+      "id": "d13-mxhh2k6t",
+      "type": "owed",
+      "source": "model",
+      "text": "web 真机实测发现的高优先缺陷：改范围/改验收「不弹卡」（用户 10 分钟内发过话就被当批准，账本 approvedBy=None）。修单待建——因为它要改 src/index.js，而 t114（召回）/t115（未处理消息）正在改同一个文件，任务系统按 inScope 冲突拒绝并行建单，必须等那两张单落地后再建。"
+    },
+    {
+      "id": "d14-mxhi7m1t",
+      "type": "owed",
+      "source": "model",
+      "text": "修测试质量问题：sentinel-runtime 那条「消息提醒注入时 idle 行不许写已注入」的用例，被改成用 idleOptions.requireFullWindow=false 把空转提示提前到第 1/2 轮，从而绕开「提醒上限 3 次后该场景生产上不可达」这个事实。要做的：① 该用例改成自然可达，或改成单元级钉同一不变量并写明「生产不可达」的理由；② 顺带审一遍全仓：还有哪些测试用测试专用开关把不可达场景\"变成可达\"、或断言被改松过；③ 结论写成清单（哪条要改、哪条合法保留+理由）。"
+    },
+    {
+      "id": "d15-mxhl8j61",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我记下这条规矩：以后新加的子代理一律走 MiniMax 默认模型"
+    },
+    {
+      "id": "d16-mxhmb9ah",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "之后你只说句无关的话 纯追加验收必须被拒并弹卡"
+    },
+    {
+      "id": "d17-mxhmit2l",
+      "type": "owed",
+      "source": "model",
+      "text": "t126 交活后立刻把最后一个 DeepSeek 成员 implementer-15 换掉（remove + 以 model=MiniMax-M3.1-Flash 重加为新成员 implementer-20），并把后续任务重派给 MiniMax 成员；其余 9 个成员已在 2026-12-10 21:5x 换成 minimaxcode/MiniMax-M3.1-Flash（reviewer-6/7/8、verifier-4/5/6、implementer-17/18/19）。"
+    },
+    {
+      "id": "d18-mxhmrdvj",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "之后你随口说句无关的话 只改验收必须弹卡"
+    },
+    {
+      "id": "d19-mxhyad6g",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我前面踩过坑之后改的做法"
+    },
+    {
+      "id": "d20-mxhyrfqs",
+      "type": "owed",
+      "source": "model",
+      "text": "t137 落地、全量归零后，重跑一次全量并收口 t136（execDoc 互斥闸）：把 4 条验收逐条勾通过（前三条证据已备：tools 141/141、plan-execdoc 10/10、变异自证；第四条等全量 0 失败）。"
+    },
+    {
+      "id": "d21-mxi24mmr",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "今天我们已经修过一批“写完马上读”的用例"
+    },
+    {
+      "id": "d22-mxi2yupo",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我今天早上检查时"
+    },
+    {
+      "id": "d23-mxikcnya",
+      "type": "owed",
+      "source": "model",
+      "text": "等 reviewer-6（t174 第七轮审查）与 verifier-5（t175 第十三轮真机）跑完，立刻把它们换成 MiniMax 成员（remove + 以 model=MiniMax-M3.1-Flash 重加，新名 reviewer-11 / verifier-9），并在派活前核对实际路由。2026-12-11 13:5x 已把其余 8 个成员换成 minimaxcode/MiniMax-M3.1-Flash（implementer-21/22/23/24、reviewer-9/10、verifier-7/8）。"
+    },
+    {
+      "id": "d24-mxiphun1",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "等 t183 落地我会自己复跑确认"
+    },
+    {
+      "id": "d25-mxiqkf1w",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我们把“下一步”改成直接写出可执行的调用"
+    },
+    {
+      "id": "d26-mxirlh38",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "之后，必须成功，而且要求真机验这一步（不许再出现“测试自己补参数蒙过去”）"
+    },
+    {
+      "id": "d27-mxixzv7c",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把最近 11 轮独立审查（第八轮之后）的发现按类归并看了一遍"
+    },
+    {
+      "id": "d28-mxj0r4p2",
+      "type": "loose-end",
+      "source": "auto",
+      "text": "轮次控制触发：同一问题已连续 3 轮没进展（research-after）"
+    },
+    {
+      "id": "d29-mxj0scaf",
+      "type": "loose-end",
+      "source": "model",
+      "text": "AgentTeams 建任务时「写区重叠」的正确规则：重叠的任务之间只要**显式声明依赖**即可通过校验（不必拆路径、不必等前一个做完再建单）。我此前误以为「重叠就必须串行等待/拆写区」，所以连续 3 次建单失败（漏了 dependencies 字段）。"
+    },
+    {
+      "id": "d30-mxj6w2cc",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "今天这条补验证明了：机制本身也要被验 它会绿着说假话"
+    },
+    {
+      "id": "d31-mxj96gyv",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "今天第 3 次出现的“并发污染”要消灭的事"
+    },
+    {
+      "id": "d32-mxjay17u",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "我把两条写死在验收里："
+    },
+    {
+      "id": "d34-mxjdq5i2",
+      "type": "promise",
+      "source": "auto-assistant",
+      "text": "以后翻仓库要在一堆截图和补丁脚本里找东西"
+    }
+  ]
+}

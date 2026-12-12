@@ -451,6 +451,16 @@ import './measurements-claims.test.mjs';
 //   改前基线读数与改后读数都记在 docs/measurements/2026-12-06-promise-capture-eval.md。
 //   这份文件必须在这里引用，否则整仓验收命令跑不到它（垫片自检会当场报漏引）。
 import './promise-eval-corpus.test.mjs';
+// ★★★ t230：助手侧承诺精度闸（31 条真实误抓 + 10 条真承诺的回归门槛）。
+import './promise-assistant-precision.test.mjs';
+// ★★★ t239 机制③：被跟踪的文本文件必须是 LF（CRLF 守卫 + 反证）。
+import './line-endings.test.mjs';
+// ★★★ t233：把精度闸接进**生产入口**（源码级守卫 + 真机 31/10 端到端复算 + 用户侧零变化）。
+import './promise-production-wiring.test.mjs';
+// ★★★ t234：助手侧**召回**补洞（review t232 的 F1 时间词 / F2 动作词 / F3 条件从句 /
+//   F5 回声豁免 + F4 英文最小覆盖；精度不回退：31 条真实误抓仍 ≤2）。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './promise-assistant-recall.test.mjs';
 // ★★ 2026-12-06：会话事件那条链换掉之后（不再往会话日志写自定义事件）：
 //   ① 「待答结算」落插件自己的状态文件：**一个会话一份**（pending-settle/<会话id>.json）
 //      + readPendingEntries 合并 + 清理（会话目录不在了才删）+ 文件名安全 + answer 不截断（24 条用例）。

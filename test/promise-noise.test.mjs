@@ -22,7 +22,6 @@ import {
   isPromiseNoise,
   passesPromiseGates,
   promiseNoiseReason,
-  promiseNoiseReport,
   stripMarkdownForPromise,
 } from '../src/debts.js';
 
@@ -129,27 +128,7 @@ test('★★ 反证：正常口语化承诺照常被捕获（不能把真承诺�
   assert.equal(captured.some((s) => s.includes('call_abc123')), false, '★★ 调用编号不许进账本');
 });
 
-// ── ⑥ 诊断读数：分得清「没匹配上」和「全被当噪声挡了」 ──────────────────────
-
-test('★ promiseNoiseReport：给出候选数 / 噪声数 / 保留数 / 原因分布', () => {
-  // ★ 候选来自「句式正则切出来的片段」——光有编号本身构不成候选，
-  //   真机上出现的是「明天 call_abc123」这种（时间词 + 编号）。
-  const onlyNoise = promiseNoiseReport('明天 call_abc123');
-  assert.equal(onlyNoise.candidates, 1);
-  assert.equal(onlyNoise.noise, 1);
-  assert.equal(onlyNoise.kept, 0);
-  assert.equal(onlyNoise.reasons.callId, 1);
-
-  const onlyReal = promiseNoiseReport('明天我把清单发你');
-  assert.equal(onlyReal.noise, 0);
-  assert.ok(onlyReal.kept >= 1, '★ 真承诺要算在 kept 里');
-  assert.deepEqual(onlyReal.reasons, {});
-
-  const empty = promiseNoiseReport('');
-  assert.deepEqual(empty, { candidates: 0, noise: 0, kept: 0, reasons: {} });
-});
-
-// ── ⑦ 纯函数性质：确定性 + 不炸 ─────────────────────────────────────────────
+// ── ⑥ 纯函数性质：确定性 + 不炸 ─────────────────────────────────────────────
 
 test('★ isPromiseNoise：确定性、对空值/非字符串不炸', () => {
   assert.equal(promiseNoiseReason(''), '');

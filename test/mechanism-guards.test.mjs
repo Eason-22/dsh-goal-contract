@@ -34,6 +34,14 @@ import {
 } from './_mechanism-scan.mjs';
 // ★★★ t207（F4）：读数不许写死 —— 数量从扫描器算，不写进代码/文档。
 import { PROMISE_CATCH_WHITELIST, scanErrorPaths, scanPromiseCatches } from './_error-path-scan.mjs';
+// ★★★ t238（D3）：助手侧摘掉 ④「等你…」必须靠**规则对象**关联 —— 守卫在文件末尾。
+import {
+    PROMISE_FRAGMENT_PATTERNS,
+    PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION,
+    assistantPromisePrecisionReason,
+    detectAssistantPromises,
+    detectPromises,
+} from '../src/debts.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -133,6 +141,129 @@ const WHITELIST_ROWS = Object.entries(ZERO_REFERENCE_WHITELIST)
     .flatMap(([file, rows]) => rows.map(([name, why]) => ({ file, name, why })));
 
 /**
+ * ★★★ t239 机制②：**只有测试在用**的导出（生产代码零引用）。
+ *
+ * ★ 今天的事故：「某个导出只接在测试里、真机没接」被旧守卫当成有引用（测试也算调用点）
+ *   ⇒ 抓着不报。现在调用点只认**生产代码**（`src/`）里的出现：测试 / 脚本里的引用
+ *   只能证明「有人在测它」，证明不了「真机接了它」。
+ *
+ * ★ 这份白名单**不是「没事」**，是**登记在案的欠账**：
+ *   · 逐组写清它是什么、真机为什么不经过它、清理归哪个单；
+ *   · 口径是封闭的 —— `names` 里的名字必须仍然「只有测试在用」，否则红（该删了）。
+ *
+ * @type {ReadonlyArray<{file: string, names: string[], why: string}>}
+ */
+const TEST_ONLY_WHITELIST = Object.freeze([
+    {
+        file: 'src/accept-precheck.js',
+        names: ['ACCEPT_PRECHECK_MAIN_CATEGORIES', 'copyableExampleText'],
+        why: '可证伪预检的类别/示例文案：真机预检走 acceptancePrecheck 主入口，这两个只被测试直接读；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/auto-check.js',
+        names: ['formatAutoCheckNotice'],
+        why: '自动检查提醒文案：真机提醒走 buildAutoCheckNotice 的封装，这个格式化函数只被测试直接调；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/client.js',
+        names: [
+            'EXEC_DOC_MISSING_TITLE', 'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
+            'resetOnboardingSeenLocally', 'createDebtLockSection', 'resetGoalContractProjectionWarning',
+            'shouldRefetchOnRefreshSeq', 'resetPendingBellHintSeen', 'QUEUE_QUOTE_MAX_CHARS',
+            'QUEUE_TEXT_MAX_CHARS', 'QUEUE_NEAR_MAX_CHARS', 'truncateQueueField',
+        ],
+        why: '面板侧旧实现：真机面板不经过这些导出（只有测试在用）；清理归面板改版单，删它要重建 dist/client.js',
+    },
+    {
+        file: 'src/critic.js',
+        names: ['parseReviewerVerdict', 'escalateAfterInsufficient', 'parseRubricVerdict'],
+        why: '验收员判定口径的测试入口：真机走评审服务那条路，这三个函数只被测试直接读；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/debts.js',
+        names: [
+            'DEBT_SOURCE_VALUES', 'isStubSubject', 'debtPriority', 'buildPromisePendingText',
+            'CONTRACT_NO_ACK_CHECK_ID', 'autoDebtDedupeKey', 'isPromiseNoise', 'downgradePendingDebt',
+            'closedDebtContentsFromDebts', 'debtLifecycleTransitions',
+        ],
+        why: '欠账/承诺旧能力的残留（0.5.0 已把欠账归位到 note）：真机没有调用点，只有测试在用；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/goal-card.js',
+        names: ['CARD_EXTRACT_FIELDS'],
+        why: '旧卡片的抽取字段清单：真机卡片走 CARD_FIELDS 那条路，这份只被测试直接读；清理归面板改版单',
+    },
+    {
+        file: 'src/idle-guard.js',
+        names: ['formatIdleBlindTable'],
+        why: '空转盲区表格渲染：真机注入走另一份文案，这个表格只被测试（与发布自查脚本）直接读；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/index.js',
+        names: ['PROMISE_DECLARE_EVERY_TURN_REMINDER'],
+        why: '承诺申报的每轮提醒文案：0.5.0 已删该注入，常量只剩测试在读；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/ledger.js',
+        names: [
+            'memoryLedgerPort', 'readJsonFile', 'pruneRounds', 'ACK_STALENESS_THRESHOLD',
+            'ackStaleness', 'ackFingerprintTrail',
+        ],
+        why: '账本工具函数（内存端口 / JSON 读 / 回执陈旧度辅助）：真机走文件端口与主读入口，这些只被测试在用；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/message-state.js',
+        names: ['REMINDER_WINDOW_MS', 'checkHandlingEvidence'],
+        why: '消息状态守卫的窗口常量与证据判定：真机走 sentinel 运行时那条路，这两个只被测试直接读；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/queue.js',
+        names: ['queueStatusAfterRoute', 'reduceAllQueueEntries'],
+        why: '排队能力下线后的残留（0.5.0 已把排队归位到 note）：真机没有调用点，只有测试在用；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/rules.js',
+        names: [
+            'matchesAnyPath', 'isDowngradeAmend', 'newDebtIds', 'reduceWaivedAcceptance',
+            'classifyToolCall', 'RECALL_CUE_KINDS',
+        ],
+        why: '规则面留下的旧判定函数：真机走新版检测器，这些只被测试直接读；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/shortfall.js',
+        names: ['selfAcceptConfirmText', 'userRejectConfirmText'],
+        why: '人工确认文案：真机确认卡走另一份渲染，这两条只被测试直接读；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/tools.js',
+        names: ['lastRootAgentDegradeRecord'],
+        why: '降级记录的读出口径：真机写进账本后由面板读，这个导出只被测试直接调；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/upstream/alignment-state.js',
+        names: ['stateAt', 'EMPTY_ALIGNMENT_STATUS', 'foldLegacyTimeline', 'latestState'],
+        why: '上游对齐状态的旧聚合实现：真机不再调用，只有测试在用；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/upstream/drift-card.js',
+        names: [
+            'buildBaseline', 'validateDriftArgs', 'withDefaultOptions', 'buildDriftQuestion',
+            'mapDriftAnswer', 'renderDriftOutcome',
+        ],
+        why: '漂移卡片的旧构造/渲染实现：真机不再调用，只有测试在用；清理归「旧死代码」单',
+    },
+    {
+        file: 'src/upstream/policy-text.js',
+        names: ['autoPolicyText'],
+        why: '策略文案的旧生成器：真机不再调用，只有测试在用；清理归「旧死代码」单',
+    },
+]);
+
+/** 「只有测试在用」白名单摊平成 {file, name, why}。 */
+const TEST_ONLY_ROWS = TEST_ONLY_WHITELIST
+    .flatMap((group) => group.names.map((name) => ({ file: group.file, name, why: group.why })));
+
+/**
  * 扫描器报的是**绝对路径**，白名单写的是**仓库相对路径** ⇒ 这里按后缀对上。
  *
  * @param {string} absolute 扫描器报的绝对路径。
@@ -207,21 +338,39 @@ test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零
     assert.equal(result.scanned, realScanned,
         `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
     const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
+    // ★★★ t239 机制②：**只有测试 / 脚本在用**（生产代码零引用）的导出 —— 白名单外一律红。
+    const testOnly = result.testOnlyHits ?? [];
+    const testOnlyOutside = testOnly.filter((one) => !TEST_ONLY_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
     console.log(`  ✔ t198 机制一①读数：扫了 ${result.scanned} 个 src 文件 / ${result.exports} 个导出；`
         + `调用点宇宙 ${result.trackedUniverse} 个文件（${result.gitTracked ? 'git 跟踪口径' : '目录遍历口径（无 git）'}）；`
-        + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，白名单外 ${hits.length} 个）`);
+        + `生产代码引用面 ${result.productionUniverse ?? 0} 个文件（前缀 ${(result.productionPrefixes ?? []).join(' / ')}）；`
+        + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，白名单外 ${hits.length} 个）；`
+        + `只有测试在用 ${testOnly.length} 个（白名单 ${TEST_ONLY_ROWS.length} 条，白名单外 ${testOnlyOutside.length} 个）`);
     assert.deepEqual(hits, [],
         '★★ src 里有导出**全仓都没有调用点**（死代码）：\n'
         + hits.map((one) => `${one.file}:${one.line} → ${one.name}`.replace(one.file, path.basename(one.file))).join('\n')
         + '\n（要么删掉，要么在 ZERO_REFERENCE_WHITELIST 里逐条写明为什么留着）');
+    // ★★★ t239 机制②：**生产代码零引用、只有测试 / 脚本在用** ⇒ 白名单外一律红（旧口径看不见这一类）。
+    assert.deepEqual(testOnlyOutside.map((one) => `${one.file}:${one.line} → ${one.name}`), [],
+        '★★ 这些导出**生产代码零调用点**（只被测试 / 脚本引用 = 「只接在测试里、真机没接」）：\n'
+        + testOnlyOutside.map((one) => `${one.file}:${one.line} → ${one.name}`).join('\n')
+        + '\n（要么把它接进生产代码，要么删掉，要么在 TEST_ONLY_WHITELIST 里逐组写明为什么留着）');
     // ★ 白名单不许有**失效条目**（那个导出已经有调用点了 ⇒ 白名单该删）。
     const stale = WHITELIST_ROWS.filter((w) => !result.hits.some((one) => sameFile(one.file, w.file) && one.name === w.name));
     assert.deepEqual(stale.map((w) => `${w.file} / ${w.name}`), [],
         '★★ 白名单里有**已失效**的条目（那个导出现在有调用点了 ⇒ 把这条白名单删掉）');
+    // ★★★ t239：「只有测试在用」白名单同样封闭 —— 列进去的名字必须**仍然**只有测试在用。
+    const staleTestOnly = TEST_ONLY_ROWS.filter((w) => !testOnly.some((one) => sameFile(one.file, w.file) && one.name === w.name));
+    assert.deepEqual(staleTestOnly.map((w) => `${w.file} / ${w.name}`), [],
+        '★★ TEST_ONLY_WHITELIST 里有**已失效**的条目（这些导出已经不在「只有测试在用」里 ⇒ 删掉这条）');
     // ★ 每条白名单都要写清理由。
     for (const one of WHITELIST_ROWS) {
         assert.ok(String(one.why ?? '').trim().length >= 8,
             `★ 白名单（${one.file} / ${one.name}）必须写清理由（≥8 字），不许「先留着以后再说」`);
+    }
+    for (const one of TEST_ONLY_ROWS) {
+        assert.ok(String(one.why ?? '').trim().length >= 8,
+            `★ 只有测试在用白名单（${one.file} / ${one.name}）必须写清理由（≥8 字）`);
     }
 });
 
@@ -272,6 +421,46 @@ test('★★★ t198 机制一① 反证：造一个没人用的导出 ⇒ 必�
         assert.ok(result.hits.some((one) => one.name === '__t198UnusedExport'),
             '★★ 造一个没人用的导出之后，零引用检测必须报出来（否则这道守卫是摆设）');
     });
+});
+
+test('★★★ t239 机制② 反证：导出**只在测试里被调用** ⇒ 必须报「只有测试在用」（旧口径看不见）', () => {
+    // ★ 临时 git 仓：src/a.js 两个导出 —— 一个只被 test/ 调、一个被 src/ 调。
+    //   · 只被测试调的那个：生产代码零引用 ⇒ testOnlyHits 必须报它
+    //     （旧口径把测试也算调用点 ⇒ 它当时是绿的 —— 这正是今天的事故）。
+    //   · 被生产代码调的：不许报。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't239-test-only-'));
+    try {
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'src', 'a.js'),
+            'export function __t239OnlyTestCaller() { return 1; }\n'
+            + 'export function __t239WiredInProd() { return 2; }\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'src', 'b.js'),
+            "import { __t239WiredInProd } from './a.js';\n"
+            + 'export const wired = __t239WiredInProd();\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'test', 'use.test.mjs'),
+            "import { __t239OnlyTestCaller } from '../src/a.js';\n"
+            + '__t239OnlyTestCaller();\n', 'utf8');
+        const git = (args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+        git(['init', '-q']);
+        git(['add', 'src/a.js', 'src/b.js', 'test/use.test.mjs']);
+        const result = scanZeroReferenceExports({
+            srcRoot: path.join(dir, 'src'),
+            repoRoot: dir,
+        });
+        const names = (rows) => rows.map((one) => one.name);
+        assert.ok(names(result.testOnlyHits).includes('__t239OnlyTestCaller'),
+            '★★ 只在测试里被调用 ⇒ 必须报「只有测试在用」（这就是「只接在测试里、真机没接」）');
+        assert.ok(!names(result.hits).includes('__t239OnlyTestCaller'),
+            '★ 它不是「全仓零引用」（测试在用）—— 旧口径只查这一份，所以这类洞以前是绿的');
+        assert.ok(!names(result.testOnlyHits).includes('__t239WiredInProd'),
+            '★ 生产代码有调用点的导出不许被报');
+        assert.equal(result.productionUniverse, 2, '★ 生产代码引用面必须只有 src/ 下那 2 个文件');
+        console.log(`  ✔ t239 机制② 反证读数：生产代码引用面 ${result.productionUniverse} 个文件；`
+            + `「只有测试在用」命中 ${result.testOnlyHits.length} 个（${names(result.testOnlyHits).join(', ')}）`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -552,4 +741,42 @@ test('★★★ t218 F3 反证：加了 degrade 标记就放行（表态这一�
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+// ═══ t238 D3：助手侧「去掉 ④ 等你…」必须按**规则对象**判，不许比 pattern.source 字面量 ═══
+
+test('★★★ t238 D3：助手侧摘掉 ④「等你…」按规则对象关联（字面量一改就静默失效的那条路已封死）', () => {
+    // ① ④ 这条规则**确实在清单里**（同一个对象）—— 有人把它换成新字面量，这条就红。
+    assert.ok(
+        PROMISE_FRAGMENT_PATTERNS.includes(PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION),
+        '★★ ④「等你…」必须还是 PROMISE_FRAGMENT_PATTERNS 里的**同一个规则对象** —— '
+        + '否则助手侧按对象摘的动作会悄悄不生效（旧写法那是按 source 字面量摘的，规则一改就静默失效）',
+    );
+    assert.match(
+        String(PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION.source),
+        /等/u,
+        '★★ ④ 这条规则的内容必须还是「等你…」（改内容不影响对象关联，但这里防止它被换成不相干规则）',
+    );
+    // ② 行为证明：助手侧**不套** ④，真承诺「等你回来我把清单贴出来」照常抓到。
+    const promise = '等你回来我把清单贴出来';
+    assert.equal(
+        assistantPromisePrecisionReason(promise),
+        '',
+        '★★ 助手侧不该再被 ④ 排掉（t230 的 10 条真承诺里就有这一条）',
+    );
+    assert.ok(
+        detectAssistantPromises(promise).length > 0,
+        '★★ 助手侧必须抓到「等你回来我把清单贴出来」',
+    );
+    // ③ 用户侧**照旧**套 ④（摘除只作用于助手那一本）。
+    assert.equal(
+        PROMISE_FRAGMENT_WAIT_FOR_USER_ACTION.test(promise),
+        true,
+        '★ ④ 这条规则本身仍然命中「等你回来…」',
+    );
+    assert.equal(
+        detectPromises(promise).includes(promise),
+        false,
+        '★★ 用户侧口径不许被助手侧的摘除影响（用户说「等你回来…」整句仍不算承诺，只会切出后半句）',
+    );
 });

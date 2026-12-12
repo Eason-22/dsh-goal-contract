@@ -207,10 +207,16 @@ import {
     classifyErrorClass,
     describeDebt,
     // ★ 2026-11-06：turn-stopping 的承诺捕获用的是 detectPromises（单段文本版本）。
+    //   ★ 自 t233 起它**只服务用户那一本** —— 助手那一本改用下面的精度闸版。
     //   ★★ t41（t19 审查 F4）：同段里那个「消息数组版本」的导入**从来没用过**
     //     ⇒ 删掉死导入（debts.js 那份函数留着，别动别人的文件）。
     detectPromises,
-    promiseNoiseReport,
+    // ★★★ t233：**助手那一本的候选收集入口**（t230 落地的精度闸版）。
+    //   ★ 与 detectPromises 的分工（见 debts.js 的注释）：detectPromises 是用户侧老口径、
+    //     一个字不动；助手侧按句子单元逐句过精度闸（将来时间词 + 动作 + 非汇报/非引述）。
+    //   ★ 为什么必须接在这里：t230 只加了函数、没接生产入口 ⇒ 真机上助手侧仍是旧口径
+    //     （船长复算：31 条真实误抓里旧口径还抓 13 条、真承诺 10 条只抓 7 条）。
+    detectAssistantPromises,
     // ★★ t48：六道纯规则闸 + 「先提醒、后落账」用的待确认区。
     //   命中但没过闸的候选**不进账本**，只进内存队列，让主模型自己用 note 决定 —— 全程不调模型。
     //   ★★ t41：同段里那两个「纯规则闸 / 待确认文案」的导入**从来没用过**
@@ -3139,7 +3145,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.0';
+export const PLUGIN_VERSION = '0.5.1';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -6340,6 +6346,79 @@ export function promiseCueKeywords(sentence) {
     if (fallback !== '') return [fallback];
     return [Array.from(text).slice(0, 12).join('')];
 }
+
+/**
+ * ★★ t233：助手候选变成**整句单元**之后，task-162 的「举例句不记」要能看见被吞进候选的语境。
+ *
+ * ★ 为什么会冒出来（t233 把助手候选换成 `detectAssistantPromises`）：
+ *   t230 的检测器按**句子单元**切候选（不再按旧句式正则抠片段），于是「比如」「「…」」「⇒」
+ *   这些**举例标记会被一起吞进候选**——`promiseIsExampleSentence(候选, 原文)` 在原文里找到的
+ *   那次出现，前面已经没有「比如说」了（它就在候选里）⇒ 判不出举例句，助手本会重新收进例句。
+ *
+ * ★ 补法（**不另写一套「什么算举例」**，仍然是 `promiseIsExampleSentence` 一个判据）：
+ *   ① 原文里**被引号包住的片段**：只要它落在候选里、且它自己按判据是举例句 ⇒ 例句；
+ *   ② 候选**句首**就带着举例引导词（「比如我们明天…」）⇒ 把引导词后面那一截按判据再看一次。
+ *   ★ 只在候选本身带举例痕迹时才拆核 ⇒ 真承诺（没有引号片段、不以引导词开头）不受影响。
+ *   ★ 判据函数要求「该片段在原文里每一次出现都落在举例语境」—— 真承诺只要有一处不是举例
+ *     语境就不会被误杀（口径仍是「宁可多记一条，也不误伤真承诺」）。
+ *
+ * @param {string} sentence 候选句（已过 pickPromiseClause）。
+ * @param {string} sourceText 候选句所在原文（助手这一轮的回复正文）。
+ * @returns {boolean} true = 这是举例句，不该当成承诺。
+ */
+const promiseIsSwallowedExample = (sentence, sourceText) => {
+    const target = String(sentence ?? '');
+    const text = String(sourceText ?? '');
+    if (target === '' || text === '') return false;
+    // ① 原文里被引号包住的片段（中英文引号对）。
+    //   ★ 英文引号写成 `\u0022`：源码里不放字面量双引号 —— 本仓的源码扫描器
+    //     （test/_mechanism-scan 一类）按朴素引号配对抹字符串，一个奇数双引号
+    //     就能把后面的代码当成「字符串里」漏扫（实测 t39 / t195 会因此变红）。
+    for (const match of text.matchAll(/[「『“‘]([^」』”’]{2,200})[」』”’]|[\u0022]([^\u0022]{2,200})[\u0022]/gu)) {
+        const core = String(match[1] ?? match[2] ?? '').trim();
+        if (core === '' || !target.includes(core)) continue;
+        if (promiseIsExampleSentence(core, text)) return true;
+    }
+    // ② 候选句首被吞进来的举例引导词。
+    const lead = target.match(/^(?:比如说|比如|例如|举个例子|比方说|例子|例)\s*[：:]?\s*(.+)$/u);
+    if (lead) {
+        const core = String(lead[1] ?? '').trim();
+        if (core !== '' && promiseIsExampleSentence(core, text)) return true;
+    }
+    return false;
+};
+
+/**
+ * ★★★ t237：把**原句的句末标点**还给候选句（只给助手本进闸用）。
+ *
+ * ★ 病根：`detectAssistantPromises` 的产出**不带句末标点**（账本里的原话就是不带句号的），
+ *   而 G1 的「半句」判据看的是「逗号分句 + 有没有句末标点」：
+ *   「等测试跑通了，我再合并」没有句号 ⇒ 被判半句 ⇒ 真承诺丢掉
+ *   （生产链路回归 3/5 之一；函数级用例带句号所以全绿，发现不了）。
+ *
+ * ★ 只做一件事：在原文里找到这句，把它**紧跟其后的那个句末标点**补回来；
+ *   找不到 / 后面不是句末标点 ⇒ 原样返回（**不虚构标点**）。
+ *   ★ 用户侧进闸的句子**不走这里**（用户侧口径冻结）。
+ *
+ * @param {string} sentence 候选句（无句末标点）。
+ * @param {string} sourceText 候选句所在原文（助手这一轮回复正文）。
+ * @returns {string} 进闸用的句子。
+ */
+const promiseSentenceWithTerminal = (sentence, sourceText) => {
+    const target = String(sentence ?? '');
+    const text = String(sourceText ?? '');
+    if (target === '' || text === '') return target;
+    let from = 0;
+    while (from < text.length) {
+        const at = text.indexOf(target, from);
+        if (at < 0) break;
+        const after = text.slice(at + target.length);
+        const match = after.match(/^[ \t]*([。！？；!?;])/u);
+        if (match) return target + match[1];
+        from = at + 1;
+    }
+    return target;
+};
 
 /**
  * ★★★ v5（0.5.0）/ P2-1：**捕获一条未完结事项（note）** —— 四类来源，**全程静默**。
@@ -14838,13 +14917,16 @@ const rememberAction = (sessionId, execution) => {
                                 diag.found = fromEvents.found;
                                 diag.len = replyBody.length;
                                 if (replyBody !== '') {
-                                    diag.captured = detectPromises(replyBody).length;
-                                    // ★★ M6（P1-3）：**噪声读数**。捕获 0 条时，这两个数字能立刻分清是
-                                    //   「压根没匹配上」还是「匹配上了但全被当噪声挡了」—— 两种病因，两种修法。
-                                    const noiseReport = promiseNoiseReport(replyBody);
-                                    diag.candidates = noiseReport.candidates;
-                                    diag.noise = noiseReport.noise;
-                                    diag.noiseReasons = noiseReport.reasons;
+                                    // ★★★ t233：助手那一本已经改走**精度闸版**检测器
+                                    //   （`detectAssistantPromises`，t230 落地）—— 诊断读数必须同口径，
+                                    //   否则真机上「抓到几条」还会显示旧规则的数字（旧口径实测 13/31 误抓，
+                                    //   新口径 1/31；两套数字同时存在会把人往错误方向带）。
+                                    diag.captured = detectAssistantPromises(replyBody).length;
+                                    // ★★ M6 的「候选 / 噪声」读数**从这一格里删掉**：
+                                    //   那是 `detectPromises` 的**句式正则口径**（先按句模式匹配、再判噪声），
+                                    //   助手这本自 t233 起不再走句式正则 ⇒ 留着它会与 captured 矛盾
+                                    //   （比如新检测器抓到 1 条、旧口径报「候选 4 条、全是噪声」）。
+                                    //   ★ 用户那一本的诊断口径不在这一格（它在另一条路径上，未改）。
                                 }
                             }
                             try {
@@ -14890,14 +14972,19 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 两份**分开记、互不判重**（用户拍板 B）：
                     //     助手自己说的话（`I'll look at that edge case later`）不许再冒充用户的承诺。
                     // ★★ task-137：助手那份**只取「回复正文」**（replyBody，思考过程不算）；
-                    //   buffered（全量，含思考）只留作诊断读数，不喂给 detectPromises。
+                    //   buffered（全量，含思考）只留作诊断读数，不喂给承诺检测器。
                     const userTurnText = String(lastUserFullText.get(sessionId) ?? '');
                     lastUserFullText.delete(sessionId);
                     if (replyBody !== '' || userTurnText !== '') {
                         // 候选句：**按本子分开抓**（用户那份与助手那份各抓各的）。
+                        // ★★★ t233：助手那一本走**精度闸版**检测器（t230 落地、t233 接进生产）。
+                        //   ★ 用户那一行**一个字不动**（老口径 = 用户侧的唯一口径）。
+                        //   ★ 为什么不能再用 detectPromises(replyBody)：它按句式正则切候选，
+                        //     助手汇报进度的话（「我把文件路径发你」）会被当成承诺；
+                        //     而真承诺（「接下来我会补三条用例」）老句式一条也切不出来。
                         const capturedByBook = {
                             [PROMISE_BOOK_USER]: userTurnText === '' ? [] : detectPromises(userTurnText),
-                            [PROMISE_BOOK_ASSISTANT]: replyBody === '' ? [] : detectPromises(replyBody),
+                            [PROMISE_BOOK_ASSISTANT]: replyBody === '' ? [] : detectAssistantPromises(replyBody),
                         };
 
                         // ★★ 2026-11-07 用户原话：
@@ -15092,9 +15179,16 @@ const rememberAction = (sessionId, execution) => {
                                 const sourceText = book === PROMISE_BOOK_USER ? userTurnText : replyBody;
                                 const known = knownByBook[book];
                                 for (const rawSentence of capturedByBook[book]) {
-                                    // ★★ t50 逗号分句：候选句把两件事粘在一起时，只取第一句
-                                    //   （「这个先放着，我现在有事」→ 只要「这个先放着」，不粘借口）。
-                                    const sentence = pickPromiseClause(rawSentence);
+                                    // ★★ t50 逗号分句：**用户那一本**照旧 —— 候选句把两件事粘在一起时，
+                                    //   只取第一句（「这个先放着，我现在有事」→ 只要「这个先放着」，不粘借口）。
+                                    // ★★★ t237：**助手那一本不再用用户侧这套重切**。
+                                    //   detectAssistantPromises 出来的已经是**句子单元**，再按逗号裁会把
+                                    //   「之后你只要点一下，我明天把清单发你」裁成「之后你只要点一下」⇒
+                                    //   真承诺被 A1/G1 拒（真机回归：旧检测器还能抓到「我明天把清单发你」，
+                                    //   换新接线后 0 条）。用户那一行一个字不动（口径冻结）。
+                                    const sentence = book === PROMISE_BOOK_ASSISTANT
+                                        ? rawSentence
+                                        : pickPromiseClause(rawSentence);
                                     const key = sentence.replace(/\s+/gu, '');
                                     if (known.has(key)) {
                                         // ★★ task-137：这一句**已经在这本账本里了**。
@@ -15130,8 +15224,12 @@ const rememberAction = (sessionId, execution) => {
                                     //     （用户真说这句话 = 用户真在许诺，照常入用户本）。
                                     //   ★ 位置在**进闸之前**：只是多一条「这不是承诺」的排除，
                                     //     已有六道闸的判定条件一个字没改，也没有绕开任何一道闸。
+                                    //   ★★ t233：候选换成**整句单元**后，「比如」「「…」」会被一起吞进
+                                    //     候选 ⇒ 再用 promiseIsSwallowedExample 把被吞进来的举例语境
+                                    //     交回**同一个判据**（理由与边界见该函数的注释）。
                                     if (book === PROMISE_BOOK_ASSISTANT
-                                        && promiseIsExampleSentence(sentence, sourceText)) {
+                                        && (promiseIsExampleSentence(sentence, sourceText)
+                                            || promiseIsSwallowedExample(sentence, sourceText))) {
                                         continue;
                                     }
                                     // ★★ t48：**过六道闸才落账**。
@@ -15141,8 +15239,16 @@ const rememberAction = (sessionId, execution) => {
                                     //   ★ 这里刻意不调模型、不写账本、不新增 kind：判定全是纯字符串规则。
                                     // ★★ task-126：闸的判定条件一个字没动，只是**多带一个「谁说的」**，
                                     //   并按本子取**本子的**判重种子（两组互不判重）。
+                                    // ★★★ t237：进闸前把**原句的句末标点**还给助手候选。
+                                    //   病根：detectAssistantPromises 的产出不带句末标点（账本原话就是不带），
+                                    //   而 G1 的「半句」判据看的是「逗号分句后有没有句末标点」——
+                                    //   「等测试跑通了，我再合并」在闸眼里是半句 ⇒ 真承诺丢掉。
+                                    //   只补原文紧跟其后的那个标点；用户侧进闸的句子一个字没动。
+                                    const gateSentence = book === PROMISE_BOOK_ASSISTANT
+                                        ? promiseSentenceWithTerminal(sentence, sourceText)
+                                        : sentence;
                                     const nearForGate = promiseContextOf(sourceText, sentence);
-                                    const verdict = judgePromiseCapture(sentence, {
+                                    const verdict = judgePromiseCapture(gateSentence, {
                                         context: `${nearForGate.before} ${nearForGate.after}`,
                                         known: [...known],
                                         book,

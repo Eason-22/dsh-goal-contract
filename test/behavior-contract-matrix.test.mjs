@@ -41,6 +41,8 @@ import {
     buildGoalToolDefinitions,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+// ★★★ t239 机制①：env 里要造出**未清欠账**（0.5.0 没有欠账写入口，夹具直接写账本 —— 见该模块说明）。
+import { seedLegacyDebt } from './_legacy-debt.mjs';
 import { EVIDENCE_SLOT_TOKENS } from '../src/accept-precheck.js';
 // ★ 全仓唯一一份的 schema 校验（宿主怎么判，这里就怎么判）。
 import { assertMatchesSchema } from './_schema-assert.mjs';
@@ -205,6 +207,30 @@ const MATRIX = [
         expect: {
             status: 'error', ok: false,
             critical: [['message', /这个目标还不能标完成/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ t239 机制①：**收尾 + 有未清欠账**这一格。
+        //   ★ 为什么必须补：今天的回执字段不合契约事故，就是因为矩阵缺这一格 ——
+        //     欠账闸那条拒绝回执（debts / openCount / message）没有任何一格里被真调过，
+        //     「字段丢了 / 名字换了」矩阵看不见。
+        //   ★ env='open-debt'：runCell 在账本里预置一条未清欠账（见 makeEnv 说明）。
+        id: 'goal_lifecycle/complete/拒绝·有未清欠账',
+        tool: 'goal_lifecycle', action: 'complete', path: '拒绝·有未清欠账', env: 'open-debt',
+        setup: [['goal_lifecycle', {
+            action: 'declare', objective: '收尾时还欠着账',
+            milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+        }]],
+        args: { action: 'complete', reason: '想收尾但还欠着账没清' },
+        expect: {
+            status: 'error', ok: false,
+            // ★ 三个**契约字段**逐个钉：计数 / 明细 / 人话回执（欠账 id 也要看得见）。
+            critical: [
+                ['openCount', /还有 1 条欠账没清/u],
+                ['debts', /还有 1 条欠账没清/u],
+                ['message', /还有 1 条欠账没清/u],
+            ],
             mustNot: [/验收条件/u],
         },
     },
@@ -685,9 +711,13 @@ const ABSORBED = Object.freeze([
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * 造一套运行环境（内存账本 —— 不碰盘）。
+ * ★ 造一套运行环境（内存账本 —— 不碰盘）。
  *
- * @param {'default'|'no-approval'|'broken-read'|'no-writer'} kind 环境档位。
+ * ★★★ t239：env 档位新增 `'open-debt'` —— **默认环境 + 账本里预置一条未清欠账**
+ *   （由 {@link runCell} 在本格会话下写一条 kind='owe' 事件；0.5.0 没有欠账写入口，
+ *   夹具直接写账本是该夹具模块已登记的合法用法）。
+ *
+ * @param {'default'|'no-approval'|'broken-read'|'no-writer'|'open-debt'} kind 环境档位。
  */
 function makeEnv(kind) {
     const ledger = createLedger(memoryLedgerPort());
@@ -701,7 +731,7 @@ function makeEnv(kind) {
             userSpokeAtLookup: () => Date.now(),
             appendPendingSettle: () => true,
         });
-        return { defs, byName: new Map(defs.map((one) => [one.name, one])) };
+        return { defs, byName: new Map(defs.map((one) => [one.name, one])), ledger: broken };
     }
     const defs = buildGoalToolDefinitions({
         ledger,
@@ -711,15 +741,25 @@ function makeEnv(kind) {
         // 结算写入器：'no-writer' 那一档**不注入** ⇒ 走「作废没有落账」那条路。
         ...(kind === 'no-writer' ? {} : { appendPendingSettle: () => true }),
     });
-    return { defs, byName: new Map(defs.map((one) => [one.name, one])) };
+    return { defs, byName: new Map(defs.map((one) => [one.name, one])), ledger };
 }
 
 /** 跑一格：先 setup 再调，返回 { value, rendered, tool }。 */
 async function runCell(cell) {
-    const { byName } = makeEnv(cell.env);
+    const goalId = `t195-${cell.id.replace(/[^\w一-龥]+/gu, '-')}`;
+    const { byName, ledger } = makeEnv(cell.env);
+    // ★★★ t239 机制①：'open-debt' 这一档在**本格会话**账本里预置一条未清欠账。
+    //   ★ 必须在 setup（declare）之前写：declared 之后才不会撞「目标不存在」。
+    if (cell.env === 'open-debt') {
+        await seedLegacyDebt(ledger, goalId, {
+            type: 'promise',
+            content: '把导出的边界补上',
+            evidence: 'docs/export.md',
+        });
+    }
     const tool = byName.get(cell.tool);
     assert.ok(tool, `★ 工具「${cell.tool}」必须在注册表里`);
-    const exec = { agent: { session: { id: `t195-${cell.id.replace(/[^\w一-龥]+/gu, '-')}` } }, callId: 'call-t195' };
+    const exec = { agent: { session: { id: goalId } }, callId: 'call-t195' };
     let last = null;
     for (const [name, args] of (cell.setup ?? [])) {
         last = await byName.get(name).execute(args, exec);
@@ -819,56 +859,69 @@ function findTextZoneHits(text, where) {
 // 四、矩阵本体
 // ═══════════════════════════════════════════════════════════════════════════
 
+/**
+ * 一格回执的**契约判据**（矩阵每一格都走这一份）。
+ *
+ * ★★★ t239：从矩阵循环里抽出来 —— 这样「回执字段不合契约」的变异可以拿**同一份判据**做反证
+ *   （见下面的 t239 反证用例）。抽出来零改判定条件，只是让它可被直接调用。
+ *
+ * @param {object} cell 矩阵格子。
+ * @param {{value: object, rendered: string, tool: object}} run runCell 的返回值。
+ */
+function assertCellContract(cell, { value, rendered, tool }) {
+    const at = `矩阵格子 ${cell.id}`;
+    // ① 过输出 schema（含枚举）—— 宿主判废的错当场红。
+    const schema = tool.output?.schema;
+    assert.ok(schema, `★ ${cell.tool} 必须声明 output.schema（没声明＝宿主无从校验）`);
+    assertMatchesSchema(value, schema, at);
+    // 期望的 status / ok。
+    if (cell.expect.status !== null) {
+        assert.equal(value?.status ?? null, cell.expect.status,
+            `${at}：status 必须是 ${JSON.stringify(cell.expect.status)}（实际 ${JSON.stringify(value?.status ?? null)}）`);
+    }
+    if (cell.expect.ok !== null) {
+        assert.equal(value?.ok ?? null, cell.expect.ok,
+            `${at}：ok 必须是 ${JSON.stringify(cell.expect.ok)}（实际 ${JSON.stringify(value?.ok ?? null)}）`);
+    }
+    // ② goalId：**期望由一条规则派生**（默认全部必带；只有白名单逐条写理由才能免）。
+    //   ★★★ t206：以前每一格手写 `goalId: false` —— 于是「返回里没带 goalId」这个 **bug**
+    //     被**编码成了期望**（矩阵绿着，因为它要求「不许带」），与文件头「必带 goalId」自相矛盾。
+    //   ⇒ 现在格子对象里**不许**再出现 goalId；期望一律走 expectedGoalIdOf(cell.id)。
+    //     「这一格确实不该带」只能进 GOALID_FALSE_WHITELIST 并逐条写理由。
+    const expectGoalId = expectedGoalIdOf(cell.id);
+    const hasGoalId = Object.prototype.hasOwnProperty.call(value ?? {}, 'goalId');
+    assert.equal(hasGoalId, expectGoalId,
+        `${at}：goalId ${expectGoalId ? '必须' : '不该'}出现在返回值里（实际：${JSON.stringify(value?.goalId ?? null)}）`);
+    if (expectGoalId) {
+        // ★ 不止「有那个键」：值也得是这一格的真会话 id（空串 / 别的会话都不算）。
+        assert.equal(typeof value?.goalId, 'string', `${at}：goalId 必须是字符串（实际 ${typeof value?.goalId}）`);
+        assert.notEqual(String(value.goalId).trim(), '', `${at}：goalId 不许是空串`);
+    }
+    // ③ render 完备性：关键信息必须在渲染文本里看得见。
+    for (const [key, match] of (cell.expect.critical ?? [])) {
+        assert.ok(Object.prototype.hasOwnProperty.call(value ?? {}, key),
+            `${at}：返回里必须有 ${key}（矩阵要验的关键信息键）`);
+        assert.match(rendered, match,
+            `${at}：render 里必须看得见 ${key}（模型要读的就是这段文本）—— 实际渲染：\n${rendered}`);
+    }
+    // ④ 文本禁区：这一格的渲染文本不许出现短名 / 旧工具名 / 旧词。
+    const zoneHits = findTextZoneHits(rendered, `${cell.id} · render`);
+    assert.deepEqual(zoneHits, [],
+        `${at}：渲染文本里出现了模型可见面的**死路**（短工具名 / 旧工具名 / 旧词）：\n`
+        + zoneHits.map((one) => `  ${one.where} → ${one.why}：${one.text}`).join('\n'));
+    // 占位符不许冒充真证据：返回值里的 evidence 不能是占位符本身。
+    if (Object.prototype.hasOwnProperty.call(value ?? {}, 'evidence')) {
+        assert.ok(!EVIDENCE_SLOT_TOKENS.includes(String(value.evidence)),
+            `${at}：evidence 不许是占位符本身（那是模板，不是真证据）：${String(value.evidence)}`);
+    }
+}
+
 test('★★★ t195：行为契约矩阵（4 工具 × 13 动作 × 每条真实返回路径，逐格真调）', async () => {
     const cells = [];
     for (const cell of MATRIX) {
-        const { value, rendered, tool } = await runCell(cell);
-        const at = `矩阵格子 ${cell.id}`;
-        // ① 过输出 schema（含枚举）—— 宿主判废的错当场红。
-        const schema = tool.output?.schema;
-        assert.ok(schema, `★ ${cell.tool} 必须声明 output.schema（没声明＝宿主无从校验）`);
-        assertMatchesSchema(value, schema, at);
-        // 期望的 status / ok。
-        if (cell.expect.status !== null) {
-            assert.equal(value?.status ?? null, cell.expect.status,
-                `${at}：status 必须是 ${JSON.stringify(cell.expect.status)}（实际 ${JSON.stringify(value?.status ?? null)}）`);
-        }
-        if (cell.expect.ok !== null) {
-            assert.equal(value?.ok ?? null, cell.expect.ok,
-                `${at}：ok 必须是 ${JSON.stringify(cell.expect.ok)}（实际 ${JSON.stringify(value?.ok ?? null)}）`);
-        }
-        // ② goalId：**期望由一条规则派生**（默认全部必带；只有白名单逐条写理由才能免）。
-        //   ★★★ t206：以前每一格手写 `goalId: false` —— 于是「返回里没带 goalId」这个 **bug**
-        //     被**编码成了期望**（矩阵绿着，因为它要求「不许带」），与文件头「必带 goalId」自相矛盾。
-        //   ⇒ 现在格子对象里**不许**再出现 goalId；期望一律走 expectedGoalIdOf(cell.id)。
-        //     「这一格确实不该带」只能进 GOALID_FALSE_WHITELIST 并逐条写理由。
-        const expectGoalId = expectedGoalIdOf(cell.id);
-        const hasGoalId = Object.prototype.hasOwnProperty.call(value ?? {}, 'goalId');
-        assert.equal(hasGoalId, expectGoalId,
-            `${at}：goalId ${expectGoalId ? '必须' : '不该'}出现在返回值里（实际：${JSON.stringify(value?.goalId ?? null)}）`);
-        if (expectGoalId) {
-            // ★ 不止「有那个键」：值也得是这一格的真会话 id（空串 / 别的会话都不算）。
-            assert.equal(typeof value?.goalId, 'string', `${at}：goalId 必须是字符串（实际 ${typeof value?.goalId}）`);
-            assert.notEqual(String(value.goalId).trim(), '', `${at}：goalId 不许是空串`);
-        }
-        // ③ render 完备性：关键信息必须在渲染文本里看得见。
-        for (const [key, match] of (cell.expect.critical ?? [])) {
-            assert.ok(Object.prototype.hasOwnProperty.call(value ?? {}, key),
-                `${at}：返回里必须有 ${key}（矩阵要验的关键信息键）`);
-            assert.match(rendered, match,
-                `${at}：render 里必须看得见 ${key}（模型要读的就是这段文本）—— 实际渲染：\n${rendered}`);
-        }
-        // ④ 文本禁区：这一格的渲染文本不许出现短名 / 旧工具名 / 旧词。
-        const zoneHits = findTextZoneHits(rendered, `${cell.id} · render`);
-        assert.deepEqual(zoneHits, [],
-            `${at}：渲染文本里出现了模型可见面的**死路**（短工具名 / 旧工具名 / 旧词）：\n`
-            + zoneHits.map((one) => `  ${one.where} → ${one.why}：${one.text}`).join('\n'));
-        // 占位符不许冒充真证据：返回值里的 evidence 不能是占位符本身。
-        if (Object.prototype.hasOwnProperty.call(value ?? {}, 'evidence')) {
-            assert.ok(!EVIDENCE_SLOT_TOKENS.includes(String(value.evidence)),
-                `${at}：evidence 不许是占位符本身（那是模板，不是真证据）：${String(value.evidence)}`);
-        }
-        cells.push({ cell, value, rendered });
+        const run = await runCell(cell);
+        assertCellContract(cell, run);
+        cells.push({ cell, value: run.value, rendered: run.rendered });
     }
     // 读数：这一轮矩阵跑了多少格、覆盖了几个动作。
     const actions = new Set(cells.map((one) => `${one.cell.tool}/${one.cell.action}`));
@@ -971,6 +1024,38 @@ test('★★★ t195 F1 反证：矩阵**抓得住**「判据挂里程碑层 / �
         '★★ 把矩阵的期望改坏（这一格其实被拒了，却写成成功）⇒ 矩阵必须红（否则矩阵就是摆设）',
     );
     assert.ok(tool, '★ 矩阵格子必须仍然指向真实工具（变异不许改掉工具本身）');
+});
+
+// ══ ★★★ t239 机制①：收尾 + 有未清欠账（矩阵补格 + 回执字段契约反证）═══════════
+
+test('★★★ t239 机制① 反证：「收尾 + 有未清欠账」那格在**回执字段不合契约**下必红', async () => {
+    const cell = MATRIX.find((one) => one.id === 'goal_lifecycle/complete/拒绝·有未清欠账');
+    assert.ok(cell, '★ 矩阵必须有「收尾 + 有未清欠账」这一格');
+    const run = await runCell(cell);
+    // ① 真实回执先过**同一份**契约判据（schema + status/ok + goalId + critical 键/render）。
+    assertCellContract(cell, run);
+    // ② 变异 1：回执丢了 openCount（契约字段）⇒ 必红。
+    const missingField = { ...run.value };
+    delete missingField.openCount;
+    assert.throws(
+        () => assertCellContract(cell, { ...run, value: missingField }),
+        /openCount/u,
+        '★★ 回执缺 openCount ⇒ 矩阵必须红（字段不合契约就拦得住，否则这格是摆设）',
+    );
+    // ③ 变异 2：把「拒绝」说成成功（status 不合契约）⇒ 必红。
+    assert.throws(
+        () => assertCellContract(cell, { ...run, value: { ...run.value, status: 'ok' } }),
+        /status 必须是/u,
+        '★★ 把拒绝回执的 status 改成 ok ⇒ 矩阵必须红',
+    );
+    // ④ 变异 3：回执里欠账明细整块丢了 ⇒ 必红。
+    const missingDebts = { ...run.value };
+    delete missingDebts.debts;
+    assert.throws(
+        () => assertCellContract(cell, { ...run, value: missingDebts }),
+        /debts/u,
+        '★★ 回执里的欠账明细整块丢了 ⇒ 矩阵必须红',
+    );
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
