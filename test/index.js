@@ -453,6 +453,9 @@ import './measurements-claims.test.mjs';
 import './promise-eval-corpus.test.mjs';
 // ★★★ t230：助手侧承诺精度闸（31 条真实误抓 + 10 条真承诺的回归门槛）。
 import './promise-assistant-precision.test.mjs';
+// ★★★ t246：账本**坏行** —— 跳过坏行、保住其余，并且**点名**（行号 / 原因）。
+//   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
+import './t246-ledger-bad-line.test.mjs';
 // ★★★ t239 机制③：被跟踪的文本文件必须是 LF（CRLF 守卫 + 反证）。
 import './line-endings.test.mjs';
 // ★★★ t233：把精度闸接进**生产入口**（源码级守卫 + 真机 31/10 端到端复算 + 用户侧零变化）。
@@ -461,6 +464,15 @@ import './promise-production-wiring.test.mjs';
 //   F5 回声豁免 + F4 英文最小覆盖；精度不回退：31 条真实误抓仍 ≤2）。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './promise-assistant-recall.test.mjs';
+// ★★★ t244：三条回执 / 批准类缺陷（里程碑 id 回执说谎 / 改 claim 绕过批准闸 /
+//   豁免回执修订号旧）；每条都带「改坏必红」。
+import './t244-receipt-truth.test.mjs';
+// ★★ t12（t245）：两条机制补洞 —— ① `data/` 的过期清理**接进启动流程**
+//   （以前那三件套全仓零调用点 ⇒ data/ 只增不删）；② 默认模式（active）下
+//   「空转就停」必须**真的 disarm**（以前新检测器没有 stop 分支 ⇒ 整条路不可达）。
+//   两条都带「改坏必红」用例（把接线掐掉 ⇒ 对应用例当场变红）。
+import './t245-data-cleanup.test.mjs';
+import './t245-idle-stop.test.mjs';
 // ★★ 2026-12-06：会话事件那条链换掉之后（不再往会话日志写自定义事件）：
 //   ① 「待答结算」落插件自己的状态文件：**一个会话一份**（pending-settle/<会话id>.json）
 //      + readPendingEntries 合并 + 清理（会话目录不在了才删）+ 文件名安全 + answer 不截断（24 条用例）。

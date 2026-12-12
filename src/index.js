@@ -90,8 +90,19 @@ import { NOTE_RECALL_ITEM_MAX, findDuplicateNote, normalizeNote, noteFingerprint
 //   ★ `writeChangelogDoc`（src/changelog-store.js）：**原子写**（临时文件 → 改名），
 //     目录建不出来 / 写不进去**只 warn 不抛**，返回写到的绝对路径。
 //   ★ `CHANGELOG_FILE_NAME` / `goalDirPath`：用来算出「文件现在长什么样」（内容比对）。
+// ★★ t12：过期清理那三件套（`listTrackedGoals` / `planCleanup` / `applyCleanup`）
+//   —— 以前它们**全仓零调用点** ⇒ `data/` 只增不删（真机实测 882 个目录）。
+//   现在接进启动流程（见 `runChangelogCleanupOnce`）。
 import { buildChangelog, formatChangelogLine } from './changelog.js';
-import { CHANGELOG_FILE_NAME, goalDirPath, writeChangelogDoc } from './changelog-store.js';
+import {
+    CHANGELOG_FILE_NAME,
+    goalDirPath,
+    writeChangelogDoc,
+    listTrackedGoals,
+    planCleanup,
+    applyCleanup,
+    INACTIVE_DAYS,
+} from './changelog-store.js';
 // ★★ 捕获提醒的**去重状态**纯函数层（指纹 → 上次提醒时刻 + 30 分钟时间窗；零 fs 依赖）。
 //   纯函数在 capture-seen.js 里（可单测），磁盘接线（读 / 写 capture-seen.json）在本文件里。
 import { deserializeSeen, isRecentlySeen, markSeen, serializeSeen } from './capture-seen.js';
@@ -288,6 +299,8 @@ import {
     createDetectRuntime,
     DETECT_MODE_ACTIVE,
     DETECT_MODE_LEGACY,
+    // ★★ t12：stop 分支要把「这是空转提醒」这一类标给注入出口（审计类名靠它分）。
+    DETECT_KIND_IDLE,
     INJECT_SOURCE_LEGACY,
     // ★★ t84（F4）：账本读的超时兜底（审计不许被账本读拖住）。
     withSentinelTimeout,
@@ -6974,6 +6987,109 @@ export function runLedgerRetentionOnce(stateDir, { logger = console, retentionDa
     }
 }
 
+// ★★ t12：数据目录（`data/`）**过期清理**的节流闸 —— 启动时清一次。
+//   （同 `ledgerRetentionRan` 的做法：apply() 可能被反复调用，扫目录不便宜。）
+// ★ 按「**数据根 + 状态目录**」记：同一组只清一次。
+//   ★ 为什么带状态目录（`ledgerRetentionRan` 那边也是按状态目录记的）：
+//     同一个数据根可能被**不同状态目录**的插件实例各挂一次（多 profile / 测试里的临时目录），
+//     按数据根记会让**后挂的那个实例白等一次**（清理根本没跑）——
+//     而「这次挂载有没有清过」这件事，**本来就是按这次挂载的状态目录算的**。
+const changelogCleanupRan = new Set();
+
+/**
+ * 数据目录的**两级过期清理**（用户 2026-11-26 拍板的口径）：**启动时跑一次**。
+ *
+ * ★ 以前 `src/changelog-store.js` 里那三件套（`listTrackedGoals` / `planCleanup` /
+ *   `applyCleanup`）**全仓零调用点** ⇒ `data/` 只增不删（真机实测 882 个目录）。
+ *   这条路径就是把它**接进启动流程**的那一段。
+ *
+ * ★ 口径一个字没改（还是 `changelog-store.js` 里那两档）：
+ *   ① 文档 30 天没更新 → 一律删；
+ *   ② 文档 14~30 天没更新 **且目标已结束** → 删；
+ *   ③ 文档 14 天内更新过 → 留。
+ *   ★ 基准是**文档最后一次写入**（changelog.md / exec-doc.md 较新的那个），不是创建时间。
+ *
+ * ★ 目标「结束了没」由调用方给（`isActive`）：给不出 ⇒ 按**进行中**算（宁留不误删）。
+ *   生产接线用账本里的目标状态（`complete` 才算结束）；测试可给假函数。
+ *
+ * ★ 删不掉的逐个跳过、不中断（`applyCleanup` 自己处理）；失败只 warn，不影响挂载。
+ *
+ * @param {string} pluginRoot 插件根目录（`data/` 在它底下）。
+ * @param {{logger?: any, now?: number, isActive?: (goalId: string) => boolean|Promise<boolean>, stateDir?: string}} [options]
+ * @returns {Promise<object|null>} 清理摘要（没跑过 / 失败 ⇒ null）。
+ */
+export async function runChangelogCleanupOnce(pluginRoot, { logger = console, now, isActive, stateDir = '' } = {}) {
+    const root = String(pluginRoot ?? '').trim();
+    if (root === '') return null;
+    // ★ 节流：同一组（数据根 + 状态目录）只清一次（apply() 再被调用也不重扫目录）。
+    const throttleKey = root + '\u0000' + String(stateDir ?? '').trim();
+    if (changelogCleanupRan.has(throttleKey)) return null;
+    changelogCleanupRan.add(throttleKey);
+    try {
+        const goals = listTrackedGoals(root);
+        const base = {
+            pluginRoot: root,
+            ...(Number.isFinite(Number(now)) ? { now: Number(now) } : {}),
+        };
+        // ① 第一遍：**不提供目标状态** ⇒ 判不出来的按「进行中」算 ⇒ 只挑得出「30 天一律删」那档。
+        const first = planCleanup(goals, base);
+        // ② 第二档（14~30 天）的候选：只有它们才需要去问「这个目标结束了没」——
+        //   ★ 为什么要分两遍：`changelog-store.js` 的 `isActive` 是**同步**的，
+        //     而「目标结束了没」要读账本（异步）⇒ 先把候选挑出来，再一次性问完，最后带着答案重判。
+        //   ★ 候选口径用的就是 `changelog-store.js` 自己导出的 `INACTIVE_DAYS`（不是新阈值）。
+        const inactiveMs = Number(INACTIVE_DAYS) * 24 * 60 * 60 * 1000;
+        const candidates = first.toKeep.filter((one) => Number(one?.ageMs ?? 0) >= inactiveMs);
+        const ended = new Set();
+        for (const item of candidates) {
+            const goalId = String(item?.goalId ?? '');
+            if (goalId === '') continue;
+            if (typeof isActive !== 'function') continue;   // 判不出来 ⇒ 按进行中算（宁留不误删）
+            let active = true;
+            try {
+                active = (await isActive(goalId)) !== false;
+            } catch (error) {
+             // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+                active = true;
+                logger?.debug?.(`[${name}] 读目标状态失败（按进行中算，保留）: ${error?.message ?? error}`);
+            }
+            if (active === false) ended.add(goalId);
+        }
+        // ③ 终判：`isActive` 是**同步**的 ⇒ 用查好的集合回答（不是新阈值，是同一份判定结果）。
+        const plan = planCleanup(goals, { ...base, isActive: (goalId) => !ended.has(String(goalId ?? '')) });
+        const applied = applyCleanup(plan, { pluginRoot: root, logger });
+        const summary = {
+            scanned: goals.length,
+            kept: plan.toKeep.length,
+            deleted: applied.deleted.length,
+            failed: applied.failed.length,
+            endedGoals: ended.size,
+            candidates: candidates.length,
+        };
+        // 诊断走**现有封顶写入口**（与账本分片清理同一套路）。
+        if (String(stateDir ?? '').trim() !== '') {
+            try {
+                appendDiagnosticLine(
+                    applyErrorLogPath(stateDir),
+                    `[${new Date().toISOString()}] 数据目录过期清理：扫 ${summary.scanned} 个目标、`
+                    + `删 ${summary.deleted} 个、留 ${summary.kept} 个、删不掉 ${summary.failed} 个`
+                    + `（第二档候选 ${summary.candidates} 个，其中已结束 ${summary.endedGoals} 个）`,
+                );
+            } catch (error) {
+             // degrade: 写不了诊断不影响清理结果（降级）
+                logger?.debug?.(`[${name}] 数据目录清理诊断写入失败（不影响清理）: ${error?.message ?? error}`);
+            }
+        }
+        logger?.info?.(
+            `[${name}] 数据目录过期清理：扫 ${summary.scanned} 个目标、删 ${summary.deleted} 个、留 ${summary.kept} 个`,
+        );
+        return summary;
+    } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空值（降级）
+        logger?.warn?.(`[${name}] 数据目录清理失败（不影响本轮）: ${error?.message ?? error}`);
+        return null;
+    }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -7184,6 +7300,30 @@ export function apply(ctx, config = {}) {
      */
     const SENTINEL_LEDGER_READ_TIMEOUT_MS = 5000;
 
+    // ★★ t12：数据目录（`<插件根>/data/`）的**过期清理**（用户 2026-11-26 拍板的两档口径）——
+    //   启动时清一次（节流：apply() 再被调用也不重扫）。
+    //   ★ 以前 `changelog-store.js` 里那三件套（`listTrackedGoals` / `planCleanup` / `applyCleanup`）
+    //     **全仓零调用点** ⇒ `data/` 只增不删（真机实测 882 个目录）——
+    //     这条就是把它接进启动流程的那一段。
+    //   ★ 根目录 = `PLUGIN_ROOT`：与写入端（`syncChangelogDoc`）**同一个来源**
+    //     （一个决定只留一条路 —— 清理与写入不许各看各的目录）。
+    //   ★ 「目标结束了没」问账本（`complete` 才算结束）；问不出来 ⇒ 按进行中算（宁留不误删）。
+    //   ★ **放在这个常量后面**：下面的回调要用账本读的超时上限（写在前面会撞 TDZ）。
+    //   ★ 不 await：apply() 的同步段里不许有 await（挂载链会 inactive）⇒ 放飞。
+    void runChangelogCleanupOnce(PLUGIN_ROOT, {
+        logger,
+        stateDir: diagnosticDir,
+        isActive: async (goalId) => {
+            const goalState = await withSentinelTimeout(
+                ledger.state(goalId),
+                SENTINEL_LEDGER_READ_TIMEOUT_MS,
+                undefined,
+            );
+            // ★ 读不到 ⇒ undefined ⇒ 按进行中算（保留）。
+            return String(goalState?.state ?? 'active') !== 'complete';
+        },
+    });
+
     /**
      * 当前检测模式（`active` / `legacy`）。
      *
@@ -7266,6 +7406,10 @@ export function apply(ctx, config = {}) {
           ledgerRead: () => sentinelLedgerDelta,
           // ★ 只读：本轮的里程碑（层2「终态」要用；没有就不判终态 —— 少判，不误判）。
           milestones: () => sentinelMilestones,
+          // ★★ t12：**stop 开关**（配置项 `idle.stop`）—— 与老路径**同一个旋钮**。
+          //   老路径把 `plain.idle.stop` 传给 `decideIdleAction`；新检测器也照传，
+          //   否则「关掉拦截」在默认模式（active）下就失灵了（一个决定只留一条路）。
+          stopEnabled: plain?.idle?.stop !== false,
         });
         logger.info?.(
           `[${name}] 新检测器已就绪（mode=${sentinelMode}，状态目录 ${path.join(diagnosticDir, 'sentinel')}）`,
@@ -7577,6 +7721,68 @@ export function apply(ctx, config = {}) {
      * @param {string} sessionId 会话 id。
      * @returns {Promise<void>}
      */
+    /**
+     * ★★ t12：默认模式（active）下的**空转 stop** —— 动作与老路径**同一套**。
+     *
+     * ★ 为什么要有这一段：
+     *   老路径在 active 模式下**只记审计、不拦**（施工总纲 §5.2：动作交给新检测器），
+     *   而新检测器当时**只有 hint / escalate、没有 stop 分支** ⇒ 默认模式下
+     *   「空转就停」这条路径**整个不可达**（插件简介里写的「stop the agent」不成立）。
+     *   现在新检测器把「老节奏判成 stop 了」报过来（`decision.idle.stop`），
+     *   本段负责**动作** —— 与老路径逐条对齐：
+     *   disarm 原生目标 → 排下一轮的暂停提示 → 记异常提醒 → 通知主代理。
+     *
+     * ★ 判据**一个字都没新造**：还是老 `decideIdleAction` 的四个条件
+     *   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），运行层只负责判、这里只负责做。
+     *
+     * @param {any} payload 宿主事件负载。
+     * @param {string} sessionId 会话 id。
+     * @param {object} decision 运行层的判定结果。
+     * @returns {Promise<void>}
+     */
+    const handleSentinelIdleStop = async (payload, sessionId, decision) => {
+      const verdict = decision?.idle?.verdict ?? null;
+      const why = String(verdict?.reason ?? '').trim();
+      const reason = String(decision?.idle?.reason ?? '').trim();
+      const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
+      // ★ 下一轮开头念这句（与老路径同一句、同一时序：判定发生在收尾，正文已经发出去了）。
+      sentinelNoticePending.set(sessionId, {
+        text: String(decision?.idle?.stopText ?? IDLE_STOP_MESSAGE),
+        kind: DETECT_KIND_IDLE,
+      });
+      // ★★ 与老路径同款：拦截这一刻记一条异常提醒（check id 固定 `idle-interrupted`）。
+      try {
+        void writeIdleInterruptAnomaly({
+          ledger,
+          debts,
+          logger,
+          sessionId,
+          detail: {
+            why,
+            reason,
+            confirmation: String(verdict?.confirmation ?? ''),
+            evidence: Array.isArray(verdict?.codeEvidence?.signals) ? verdict.codeEvidence.signals : [],
+          },
+        });
+      } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+        logger?.warn?.(`[${name}] 空转拦截记录写入失败（不影响拦截）: ${error?.message ?? error}`);
+      }
+      // ★ 子代理被空转拦截 ⇒ 给主代理留一条待通知（与老路径同款）。
+      try {
+        noteInterruptToRoot(sessionId, {
+          check: IDLE_INTERRUPT_CHECK_ID,
+          content: `空转被拦截：${why || '(无理由)'}`,
+        });
+      } catch (error) {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+        logger?.debug?.(`[${name}] 空转拦截通知主代理失败（不影响拦截）: ${error?.message ?? error}`);
+      }
+      logger?.info?.(`[${name}] 空转命中（默认模式 stop）：` + (why || '(无理由)')
+        + '｜' + reason
+        + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason));
+    };
+
     const runSentinelTurnEnd = async (payload, sessionId) => {
       try {
         const runtime = getSentinelRuntime();
@@ -7623,6 +7829,13 @@ export function apply(ctx, config = {}) {
           logger.info?.(`[${name}] 新检测器要注入一条提醒（kind=${String(decision.kind ?? '')}，下一个模型步注入）`);
         } else {
           sentinelNoticePending.delete(sessionId);
+        }
+        // ★★ t12：**stop 分支**（默认模式 active 下「空转就停」必须真的停）。
+        //   判据在运行层（老 decideIdleAction 的四个条件），这里只做**动作**：
+        //   disarm 原生目标 + 下一轮念暂停提示 + 记异常提醒 + 通知主代理（与老路径同一套）。
+        //   ★ 只在 active 下做：legacy 模式的老路径**自己**会拦（那边是同一条老口径）。
+        if (sentinelMode === DETECT_MODE_ACTIVE && decision?.idle?.stop === true) {
+          await handleSentinelIdleStop(payload, sessionId, decision);
         }
       } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
