@@ -203,31 +203,48 @@ export function stripCommentsAndStrings(src) {
  * @param {{srcRoot: string, repoRoot: string, excludeFiles?: string[]}} roots 根目录（excludeFiles = 不算调用点的文件）。
  * @returns {{scanned: number, exports: number, hits: object[], trackedUniverse: number, gitTracked: boolean, universeNote: string}} 扫描读数。
  */
-export function scanZeroReferenceExports({ srcRoot, repoRoot, excludeFiles = [] }) {
+export function scanZeroReferenceExports({
+    srcRoot,
+    repoRoot,
+    excludeFiles = [],
+    // ★★★ t239：**生产代码引用面**（仓相对路径前缀）。
+    //   只有这些文件里的出现才算「真机接了」；`test/` 与 `scripts/` 的引用**不算调用点**
+    //   （今天的事故：导出只被测试引用 ⇒ 旧守卫当它有引用 ⇒ 真机没接抓不到）。
+    productionPrefixes = ['src/'],
+}) {
     const srcFiles = listSourceFiles(srcRoot, ['.js']);
     // ★ 调用点宇宙来自 git 跟踪清单（CI 干净检出能看到的，就是这一份）。
     const tracked = listGitTrackedFiles(repoRoot, ['.js', '.mjs']);
     const allFiles = tracked.files === null ? listSourceFiles(repoRoot, ['.js', '.mjs']) : tracked.files;
+    const toRel = (file) => path.relative(repoRoot, file).replace(/\\/g, '/');
+    const productionFiles = allFiles.filter((file) => productionPrefixes.some((prefix) => toRel(file).startsWith(prefix)));
     const universeNote = tracked.tracked
-        ? `git 跟踪文件（git ls-files 共 ${tracked.total} 个，其中 .js/.mjs ${allFiles.length} 个）`
+        ? `git 跟踪文件（git ls-files 共 ${tracked.total} 个，其中 .js/.mjs ${allFiles.length} 个；`
+            + `生产代码引用面 ${productionFiles.length} 个 —— 前缀 ${productionPrefixes.join(' / ')}）`
         : `⚠ 拿不到 git（${tracked.reason}）⇒ 退回目录遍历（**不是** CI 同口径，本机绿不代表 CI 绿）`;
-    // ① 先把「全仓每个标识符出现几次」数出来（一次扫完，不做 O(导出数 × 文件数) 的平方)。
-    // ★ excludeFiles：把**登记了那些名字的文件**排除掉 ——
-    //   守卫自己的白名单里写了那些名字 ⇒ 那是**登记**，不是**调用点**。
     const excluded = new Set(excludeFiles.map((one) => path.resolve(one)));
+    const countInto = (target, source) => {
+        for (const m of source.matchAll(/[A-Za-z_$][\w$]*/g)) {
+            target.set(m[0], (target.get(m[0]) ?? 0) + 1);
+        }
+    };
+    // ① 两份计数一次扫完：
+    //   · counts          = 全仓（含 test / scripts）—— 用来判「完全没人用」；
+    //   · productionCounts = 只看生产代码 —— 用来判「真机接了没」。
     const counts = new Map();
+    const productionCounts = new Map();
+    const productionSet = new Set(productionFiles.map((one) => path.resolve(one)));
     for (const file of allFiles) {
         if (excluded.has(path.resolve(file))) continue;
-        const src = fs.readFileSync(file, 'utf8');
-        for (const m of src.matchAll(/[A-Za-z_$][\w$]*/g)) {
-            counts.set(m[0], (counts.get(m[0]) ?? 0) + 1);
-        }
+        const source = fs.readFileSync(file, 'utf8');
+        countInto(counts, source);
+        if (productionSet.has(path.resolve(file))) countInto(productionCounts, source);
     }
     // ② 导出清单。
     const exports = [];
     for (const file of srcFiles) {
-        const src = fs.readFileSync(file, 'utf8');
-        src.split('\n').forEach((line, i) => {
+        const source = fs.readFileSync(file, 'utf8');
+        source.split('\n').forEach((line, i) => {
             let m = line.match(/^export\s+(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/);
             if (m) { exports.push({ file: file.replace(/\\/g, '/'), line: i + 1, name: m[1] }); return; }
             m = line.match(/^export\s*\{([^}]*)\}/);
@@ -239,12 +256,20 @@ export function scanZeroReferenceExports({ srcRoot, repoRoot, excludeFiles = [] 
             }
         });
     }
+    // ③ 两类命中（互斥）：
+    //   · hits        = 全仓零引用（死代码）；
+    //   · testOnlyHits = 生产代码零引用、但测试 / 脚本在用 ⇒ 「只接在测试里」。
     const hits = exports.filter((one) => (counts.get(one.name) ?? 0) <= 1);
+    const testOnlyHits = exports.filter((one) => (productionCounts.get(one.name) ?? 0) <= 1
+        && (counts.get(one.name) ?? 0) > 1);
     return {
         scanned: srcFiles.length,
         exports: exports.length,
         hits,
+        testOnlyHits,
         trackedUniverse: allFiles.length,
+        productionUniverse: productionFiles.length,
+        productionPrefixes,
         gitTracked: tracked.tracked,
         universeNote,
     };

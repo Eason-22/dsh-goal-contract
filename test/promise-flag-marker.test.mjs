@@ -128,9 +128,11 @@ const feedUserText = async (handlers, sessionId, text) => {
 //   而 content 尾巴上带着显示标记。于是「标记有没有被剥掉」直接决定判重成不成立。
 
 /** 账本里那条承诺的可读正文（三种标记情形共用同一个正文，只差尾巴上的标记）。 */
-const READABLE = '我会把清单发给你';
+// ★ t230：助手侧加了精度闸（必须有将来时间词），这两句都带上「明天」；
+//   仍保留「换了个说法」（REPEAT 多了「这份」），G6 的编辑距离判重照旧成立。
+const READABLE = '我明天把清单发给你';
 /** 本轮模型说的那句（跟上面那句是同一件事，换了个说法）。 */
-const REPEAT = '我把清单发给你';
+const REPEAT = '我明天把这份清单发给你';
 /** 账本那条的 evidence 里的原话（跟 REPEAT 差得远 —— 判重只能靠 content 那一项）。 */
 const ORIG_QUOTE = '清单我回头发你';
 
@@ -225,7 +227,10 @@ test('★★ task-126：对照组 —— 用户说的同一句话进**用户那�
         const service = apply(ctx, { stateDir: dir });
         const sid = 's-flag-user';
 
-        await feedUserText(handlers, sid, REPEAT);
+        // ★ t230：这一条钉的是**用户侧**「无期限」标记 —— 用户侧没有精度闸，
+        //   所以照旧用没有时间词的那句（助手侧改了，用户侧必须零变化）。
+        const userUndated = '我把清单发给你';
+        await feedUserText(handlers, sid, userUndated);
         await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
         const promiseDebts = await promiseRecordsOf(service, sid);
@@ -236,7 +241,7 @@ test('★★ task-126：对照组 —— 用户说的同一句话进**用户那�
         );
         assert.equal(
             promiseDebts[0].content,
-            REPEAT + '（无期限）',
+            userUndated + '（无期限）',
             '★★ 用户说的那条必须带着自己的标记尾巴',
         );
         assert.equal(
@@ -298,14 +303,14 @@ test('★★ task-126：助手说的那句话 —— 一条承诺也不许带用
         const service = apply(ctx, { stateDir: dir });
         const sid = 's-flag-assistant';
 
-        feedAssistantText(handlers, sid, '我们把面板导出功能补上');
+        feedAssistantText(handlers, sid, '我们明天把面板导出功能补上');
         await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
 
         const debts = await promiseRecordsOf(service, sid);
         assert.equal(debts.length, 1, '★ 助手说的这句话仍要记进账本（只是进助手那一本）');
         assert.equal(
             debts[0].content,
-            '我们把面板导出功能补上',
+            '我们明天把面板导出功能补上',
             '★★ 助手说的那条不许带「（共享）/（无期限）」',
         );
         assert.equal(debts[0].content.includes('（'), false, '★★ 助手说的那条不许出现任何全角括号');

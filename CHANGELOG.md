@@ -4,6 +4,16 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.1 — 2026-12-12
+
+### 修三个「看起来没问题、其实不对」的地方
+
+- **一句话被当成承诺记进账本（助手侧）**：以前我自己汇报进度的话（「我把它发给它了」）会被当成还没做的承诺，越积越多。这一版只认「将来时/明确承诺」的说法，并按真实账本里 31 条误记做回归门槛：**31 条误记从 13 条降到 1 条**；10 条真承诺仍能抓到 9 条；**你说的话行为完全不变**。
+- **收尾时整条回执报废**：账本里还有没清的欠账时，收尾动作的回执字段不符合契约，宿主直接判非法输出——等于「有欠账就收不了尾」。现在照常返回「还有 N 条没清」并逐条列出。
+- **真机路径比单测少抓**：同一句话单测能抓到、真机抓不到（句子被重新切开、句号被剥掉）。这一版让真机路径与判定同口径，并加了「新接线不许比旧接线少抓」的对照用例。
+
+以上改动只影响「助手自己的话怎么记」，不改你说话被记录的方式。
+
 ## 0.5.0 — 2026-12-10
 
 ### 验收结构改正：里程碑为父、验收条目为子
@@ -107,6 +117,16 @@
 ### 一条命令看 14 条读数
 
 新增 `scripts/evidence-0.5.0.mjs`：一条命令打印 14 条验收读数（迁移逐条 diff、判据冻结、连续失败升级、改范围要批准、4 工具 13 动作、注入计数、旧名残留……），任一条不满足就非零退出。**干净检出里也能跑**，谁都能一条命令复验。
+
+## 0.5.1 — 2026-12-12 (English)
+
+### Three fixes for "looks fine, actually wrong"
+
+- **A sentence was recorded as a promise when it was only a status report (assistant side).** My own progress reports ("I already sent it") were captured as outstanding promises and piled up. This release accepts only future-tense or explicit-commitment wording, with a regression gate built from 31 real false captures: **false captures drop from 13 to 1 out of 31**, while 9 of 10 real promises are still captured. **How your own words are captured is unchanged.**
+- **Completion failed outright when debts were open.** With unpaid debts in the ledger, the completion receipt carried fields the host rejects, so the whole call was refused. It now returns "N items still open" and lists them.
+- **The production path captured less than unit tests did.** A sentence detected in unit tests was lost in production (re-split, sentence-final punctuation stripped). Production now matches the judgement path, with a "new wiring must not capture less than the old one" comparison case.
+
+These changes only affect how the assistant's own words are recorded, not how yours are.
 
 ## 0.5.0 — 2026-12-10 (English)
 
