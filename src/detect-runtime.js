@@ -220,7 +220,10 @@ import {
 } from './activity.js';
 import { createMessageStateStore } from './message-state.js';
 import { createIdleV2State, detectIdleV2 } from './idle-v2.js';
-import { decideIdleAction } from './idle-guard.js';
+// ★★ t12：stop 分支要用**老口径**的两个现成事实（不新造阈值）：
+//   · `IDLE_ACTION_STOP` —— 老节奏 `decideIdleAction` 的四种动作之一（'stop'）；
+//   · `IDLE_STOP_MESSAGE` —— 老路径**同一句**暂停提示（不另写一句文案）。
+import { decideIdleAction, IDLE_ACTION_STOP, IDLE_STOP_MESSAGE } from './idle-guard.js';
 
 // ════════════════════════════════════════════════════════════════════════════
 // 常量
@@ -539,6 +542,7 @@ export function createDetectRuntime({
     ledgerRead = null,
     rhythm = undefined,
     idleEnabled = undefined,
+    stopEnabled = undefined,
     idleOptions = null,
     maxTurns = 12,
     milestones = null,
@@ -1035,11 +1039,21 @@ export function createDetectRuntime({
                 const policyInput = { verdict: idleVerdict, state: policyStates.get(sessionId) ?? null };
                 if (rhythm !== undefined) policyInput.rhythm = rhythm;
                 if (idleEnabled !== undefined) policyInput.enabled = idleEnabled;
+                // ★★ t12：**stop 开关**（配置项 `idle.stop`）也照老路径那样传进来 ——
+                //   否则这个旋钮在默认模式（active）下就失灵了（同一个决定只留一条路：
+                //   「用户关掉拦截」在两种模式下必须是同一个意思）。
+                if (stopEnabled !== undefined) policyInput.stopEnabled = stopEnabled;
                 const policy = decideIdleAction(policyInput);
                 if (policy?.state) policyStates.set(sessionId, policy.state);
                 const idleText = (policy?.action === 'hint' || policy?.action === 'escalate')
                     ? String(policy.hintText ?? '')
                     : '';
+                // ★★ t12：**stop 分支**（总纲 §8.4 的四个条件）。
+                //   判据**一个字都没新造**：还是老 `decideIdleAction` 那四个条件
+                //   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），
+                //   这里只把「它判成 stop 了」这件事**报给接线层**（本层不自己 disarm ——
+                //   注入与 disarm 都是接线层的动作，见文件头第③条约束）。
+                const idleStop = policy?.action === IDLE_ACTION_STOP;
 
                 // ④ 注入门：决定这一回合谁注入
                 //   ★ 同一回合只注入一条：消息提醒优先于空转提示。
@@ -1131,6 +1145,13 @@ export function createDetectRuntime({
                         verdict: idleVerdict,
                         action: policy?.action ?? DETECT_ACTION_NONE,
                         hintText: idleText,
+                        // ★★ t12：**stop 分支的事实**（接线层据此 disarm 原生目标）。
+                        //   · `stop`     —— 四个条件全中（判据见 `policy.conditions`）；
+                        //   · `stopText` —— 老路径**同一句**暂停提示（不另写文案）；
+                        //   · `conditions` —— 四个条件各自成立与否（审计/排障要能一眼看清是哪条没中）。
+                        stop: idleStop,
+                        stopText: idleStop ? String(IDLE_STOP_MESSAGE) : '',
+                        conditions: policy?.conditions ?? null,
                         reason: String(policy?.reason ?? ''),
                     },
                 };

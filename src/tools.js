@@ -325,6 +325,43 @@ function defaultPathExists(target) {
 }
 
 
+/**
+ * 一条欠账在**严格输出契约**里的形状（`DEBT_ITEM_PROPERTIES` / `DEBT_ITEM_REQUIRED` 那一份）。
+ *
+ * ★★★ t244：这一份是**唯一**的欠账投影 —— 欠账清单（status / note list）与
+ *   收尾被拒那条回执（complete）都必须用它。
+ *   ★ 病根：收尾那条回执以前用的是另一套摘要（id/type/content/evidence/dueHint/status）：
+ *     少 8 个字段、还多两个 schema 里**没有**的键（type / dueHint）
+ *     ⇒ 产出侧违反**自己声明的输出契约**（宿主判 invalid output，整只工具报废）。
+ *     同一个动作有**两套形状** = 同一件事两套判据（t244 的教训）。
+ *   ★ `kind` 只认四类欠账（DEBT_KINDS）：不在白名单里的类型**不进 debts**
+ *     （否则严格 enum 会把整次输出判废 —— 与 status 那条路同一个坑）。
+ *
+ * @param {any} debt 归约后的欠账。
+ * @param {{covered?: boolean, coveredBy?: string}} [options] covered = 是否已被「已完成的验收」覆盖。
+ * @returns {object} 严格契约里的一条欠账。
+ */
+export function debtItemOf(debt, { covered = false, coveredBy = '' } = {}) {
+    return {
+        id: String(debt?.id ?? ''),
+        kind: String(debt?.type ?? ''),
+        content: String(debt?.content ?? ''),
+        evidence: String(debt?.evidence ?? ''),
+        createdAt: Number(debt?.at) || 0,
+        status: String(debt?.status ?? 'open'),
+        source: String(debt?.source ?? 'model'),
+        sessionId: String(debt?.sessionId ?? ''),
+        anchor: normalizeAnchor(debt?.anchor),
+        // ★ M15：检查项 id（区分 temp-leftover 与 temp-doc）+ 「可清账」标记（先 false，实时核对后再改）。
+        check: String(debt?.check ?? ''),
+        settleable: false,
+        isTempDoc: false,
+        // ★ M14：挂在哪条验收里程碑上（空串 = 没挂）+ 它是不是已被那条验收覆盖。
+        milestone: String(debt?.milestone ?? ''),
+        covered,
+        coveredBy,
+    };
+}
 
 /**
  * 一个严格的对象 schema：不多余属性，`required` 只点名已声明的属性。
@@ -3638,44 +3675,11 @@ const NEW_GOAL_PROMPT = '目标全部完成。'
  *   现在：服务不可用（没注入）⇒ [] 是**真实**的「没有这条能力」；读**抛错** ⇒ 原样抛给调用方，
  *   由调用方在回执里如实写「读不到」。
  */
-/**
- * 把一条原生欠账（`type` / `dueHint` 那套）映射成**输出契约的形状**（`kind` / `createdAt` …）。
- *
- * ★ 2026-12-12 真机：`goal_lifecycle(complete)` 在还有未清欠账时，把**原生欠账**直接塞进
- *   `debts` 字段 ⇒ 宿主按 `DEBT_ITEM_PROPERTIES`（additionalProperties:false，要求 12 个键）
- *   校验 ⇒ `missing required property "kind"` / `"type" is not a declared property` ⇒ **整个完成动作报废**
- *   （“说成功其实没成功”那一类）。矩阵当时没构造「完成 + 有未清欠账」这一格，所以没抓到。
- *
- * @param {any} debt 归约后的欠账。
- * @returns {Record<string, any>} 与 `DEBT_ITEM_PROPERTIES` 对齐的对象。
- */
-function toDebtItemView(debt) {
-    return {
-        id: String(debt?.id ?? ''),
-        kind: String(debt?.type ?? ''),
-        content: String(debt?.content ?? ''),
-        evidence: String(debt?.evidence ?? ''),
-        createdAt: Number(debt?.at) || 0,
-        status: String(debt?.status ?? 'open'),
-        source: String(debt?.source ?? 'model'),
-        sessionId: String(debt?.sessionId ?? ''),
-        anchor: normalizeAnchor(debt?.anchor),
-        check: String(debt?.check ?? ''),
-        settleable: false,
-        isTempDoc: false,
-        gone: false,
-        milestone: String(debt?.milestone ?? ''),
-        covered: false,
-        coveredBy: '',
-    };
-}
-
 async function unsettledDebts(debts, goalId) {
     if (!debts || typeof debts.list !== 'function') return [];
     const rows = await debts.list(goalId);
     if (!Array.isArray(rows)) return [];
-    // ★ 2026-12-12：输出前统一转成契约形状（原生欠账直接返回会被宿主判 invalid output）。
-    return rows.filter((debt) => matchesDebtQueryStatus(debt, 'open')).map(toDebtItemView);
+    return rows.filter((debt) => matchesDebtQueryStatus(debt, 'open'));
 }
 
 /**
@@ -8076,6 +8080,10 @@ downgradeApproved = null,
                         // ★ 身份用 id；没有 id 的老式纯标题条目用**位置**（不是文字）——
                         //   否则「改措辞」会被当成「改验收」（重开一条就是改措辞，不许弹卡）。
                         String(entry.id ?? '') || `#${rows.length}`,
+                        // ★★★ t244（D2）：**claim 是承诺面本身**（plan.js 的 acceptanceStructureText 也把它算进去）。
+                        //   以前这里漏了 claim ⇒ 只要条目显式写了 rubric（rubric 不再镜像 claim），
+                        //   单改 claim 就能**绕过批准闸**（同一件事两套判据）。现在两边同口径。
+                        String(entry.claim ?? ''),
                         JSON.stringify(entry.checks ?? null),
                         String(entry.judge ?? ''),
                         JSON.stringify(entry.rubric ?? null),
@@ -8099,7 +8107,7 @@ downgradeApproved = null,
         //   ★ 判据只用这四条（不直接用 change.requiresApproval —— 它把「里程碑标题改措辞」也算进
         //     acceptanceChanged，那按既有铁律属于 info 类、不许弹卡；重开一条就是这种改动）：
         //     ① 改范围（allow / deny / plan.scope）② 改 WBS（plan.workItems）
-        //     ③ 改验收承诺面（条目 id / checks / judge / rubric 变了）④ 模型自称带了批准（要核）。
+        //     ③ 改验收承诺面（条目 id / claim / checks / judge / rubric 变了）④ 模型自称带了批准（要核）。
         const scopeTouched = change.scopeChanged === true;
         const wbsTouched = JSON.stringify(current?.plan?.workItems ?? null)
             !== JSON.stringify(next?.plan?.workItems ?? null);
@@ -10302,16 +10310,33 @@ downgradeApproved = null,
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 logger?.debug?.(`[dsh-goal-contract] complete-blocked 留痕失败（不影响拒绝本身）: ${error?.message ?? error}`);
             }
+            // ★★★ t244：欠账明细必须是**严格契约里那一份形状**（与欠账清单同一个投影）。
+            //   以前这里用的是另一套摘要（type / dueHint，缺 8 个字段）⇒ 产出侧违反
+            //   自己声明的输出契约 ⇒ 宿主判 invalid output，整只工具报废。
+            //   ★ 类型不在四类欠账里的记录**不进 debts**（严格 enum 会判废），
+            //     但**计数要报出来**（不许悄悄吞掉一条）。
+            const pendingDebtItems = pendingDebts
+                .filter((debt) => DEBT_KINDS.includes(String(debt?.type ?? '')))
+                .map((debt) => debtItemOf(debt));
+            const unknownKindDebts = pendingDebts.length - pendingDebtItems.length;
             return {
                 ok: false,
                 status: 'error',
                 goalId,
                 kind: 'complete',
                 revision: await ledger.currentRevision(goalId),
-                debts: pendingDebts.map((debt) => toDebtItemView(debt)),
+                // ★★★ t244：欠账明细必须是**严格契约里那一份形状**（与欠账清单同一个投影）。
+                //   以前这里用的是另一套摘要（type / dueHint，缺 8 个字段）⇒ 产出侧违反
+                //   自己声明的输出契约 ⇒ 宿主判 invalid output，整只工具报废。
+                //   ★ 类型不在四类欠账里的记录**不进 debts**（严格 enum 会判废），
+                //     但**计数要报出来**（不许悄悄吞掉一条）。
+                debts: pendingDebtItems,
                 openCount: pendingDebts.length,
                 message: `这个目标还不能标完成：还有 ${pendingDebts.length} 条欠账没清。\n${lines.join('\n')}\n`
                     + '先把这些欠账处理掉（做完了调 goal_note（action:"settle"）清账，id 见上），再调用 goal_lifecycle（action:"complete"）。'
+                    + (unknownKindDebts > 0
+                        ? `\n（另有 ${unknownKindDebts} 条记录的类型不在四类欠账里 —— 它们也挡路，但不在 debts 明细里（那儿的类型是严格的），见上面逐条列表。）`
+                        : '')
                     + (coveredDebts.length > 0
                         ? `\n（另有 ${coveredDebts.length} 条欠账挂在**已完成**的验收上 —— 按 goal_note（action:"list"）的同一口径，`
                             + '它们不用再追、不挡路，见 goal_note（action:"list"）的 coveredByMilestone。）'
@@ -10754,25 +10779,8 @@ downgradeApproved = null,
         }
         const allItems = debtRows.map((debt, index) => {
             const coveredBy = coveredByList[index] ?? '';
-            return {
-                id: String(debt?.id ?? ''),
-                kind: String(debt?.type ?? ''),
-                content: String(debt?.content ?? ''),
-                evidence: String(debt?.evidence ?? ''),
-                createdAt: Number(debt?.at) || 0,
-                status: String(debt?.status ?? 'open'),
-                source: String(debt?.source ?? 'model'),
-                sessionId: String(debt?.sessionId ?? ''),
-                anchor: normalizeAnchor(debt?.anchor),
-                // ★ M15：把检查项 id 带出来（区分 temp-leftover 与 temp-doc），并给一个明确的「可清账」字段。
-                check: String(debt?.check ?? ''),
-                settleable: false,
-                isTempDoc: false,
-                // ★ M14：挂在哪条验收上（空串 = 没挂）+ 它是不是已被那条验收覆盖。
-                milestone: String(debt?.milestone ?? ''),
-                covered: coveredBy !== '',
-                coveredBy,
-            };
+            // ★★★ t244：欠账条目的形状**只有一份**（debtItemOf）—— 与收尾被拒那条回执同源。
+            return debtItemOf(debt, { covered: coveredBy !== '', coveredBy });
         });
         // ★★ t39：异常提醒的输出条目。
         //   ★ `kind` **固定**为 ANOMALY_KIND：异常提醒的类型不在 DEBT_KINDS 里，
@@ -11904,7 +11912,18 @@ downgradeApproved = null,
                 + '（本次没有写入账本。）',
             );
         }
-        const milestoneId = `m${owners.length + 1}`;
+        // ★★★ t244（D1）：**里程碑 id 不许撞车，回执必须报落盘后的真实 id**。
+        //   旧写法 `m${owners.length + 1}` 在已有 m1、m3 时会生成 m3 ——
+        //   `normalizeContract` 把它静默改成 m3-2，回执却仍报 m3
+        //   ⇒ 模型照 m3 去 goal_milestone（action:"accept"）会判到**旧条目**（回执在说谎）。
+        //   ① 先按**已有 id** 找第一个空号（不靠条数）；
+        //   ② 落盘后再从归一化后的契约**读回**真实 id（归一化器说了算，回执照抄）。
+        const usedMilestoneIds = new Set(
+            owners.map((one) => String(one?.id ?? '').trim()).filter((id) => id !== ''),
+        );
+        let milestoneSeq = owners.length + 1;
+        while (usedMilestoneIds.has(`m${milestoneSeq}`)) milestoneSeq += 1;
+        const milestoneId = `m${milestoneSeq}`;
         let next;
         try {
             // ★★ v5 / P3-1：新增一条里程碑 ⇒ **canonical 的 milestones 变了**；
@@ -11926,6 +11945,12 @@ downgradeApproved = null,
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             return failure(goalId, `新增里程碑失败：${error?.message ?? error}（本次没有写入账本）`);
         }
+        // ★★★ t244（D1）：回执里的 id 以**落盘后的契约**为准（归一化器说了算，不是生成器自说自话）。
+        //   （正常情况下上面的空号选择已经避开撞号；这一步是兜底：万一同名仍被归一化改名，
+        //     回执也不会再报一个账本里不存在的 id。）
+        const storedMilestones = contractMilestones(next);
+        const storedMilestoneId = String(storedMilestones[storedMilestones.length - 1]?.id ?? '').trim()
+            || milestoneId;
         // ★ 方案版本 +1 + changelog（WBS 变更 —— 总纲 §2.4）。
         const bump = applyPlanVersion(next.plan, { versionBump: true }, {
             at: now(),
@@ -12012,12 +12037,12 @@ downgradeApproved = null,
             status: MILESTONE_STATUS_ADDED,
             goalId,
             revision: amended.revision,
-            milestoneId,
+            milestoneId: storedMilestoneId,
             acceptanceIds: acceptance.map((one) => one.id),
             planVersion: Number(withPlan?.plan?.version) || 0,
             notesOpen,
             nextStep: `下一步：判这条里程碑下面的验收条目（goal_milestone(action:"accept")）。`,
-            message: `已新增里程碑 ${milestoneId}「${title}」（修订号 ${amended.revision}）`
+            message: `已新增里程碑 ${storedMilestoneId}「${title}」（修订号 ${amended.revision}）`
                 + `${acceptance.length > 0 ? `，带 ${acceptance.length} 条验收条目` : ''}`
                 + `${bump.bumped ? `｜方案版本 ${Number(withPlan?.plan?.version) || 0}` : ''}。`,
         };
@@ -12230,6 +12255,18 @@ downgradeApproved = null,
                 waiveChangelog = null;
             }
         }
+        // ★★★ t244（D3）：回执里的修订号必须是**本次 amend 之后的真实修订号**。
+        //   旧写法回 `waived.revision` —— 那是 amend **之前**那条 accept(waived) 的修订号，
+        //   而 `goal_lifecycle（action:"status"）` 报的是 `currentRevision`（amend 之后）⇒
+        //   同一件事两个数，用户 / 模型看到的是**旧号**。
+        //   口径：读**此刻**账本的 currentRevision（与 status 同一个来源），读不到才退回旧值。
+        let revisionAfter = Number(waived?.revision) || 0;
+        try {
+            revisionAfter = Number(await ledger.currentRevision(goalId)) || revisionAfter;
+        } catch {
+     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+            // 读不到 ⇒ 保留 waived.revision（降级，但至少不是凭空造一个数）。
+        }
         let notesOpen = 0;
         try {
             notesOpen = realNotes(await notes.open(goalId)).length;
@@ -12241,7 +12278,7 @@ downgradeApproved = null,
             ok: true,
             status: MILESTONE_STATUS_WAIVED,
             goalId,
-            revision: waived.revision,
+            revision: revisionAfter,
             milestoneId,
             acceptanceId,
             reason,
@@ -12250,7 +12287,7 @@ downgradeApproved = null,
             changelog: waiveChangelog ? 1 : 0,
             notesOpen,
             nextStep: '下一步：继续判其它验收条目（goal_milestone(action:"accept")）。',
-            message: `已豁免 ${milestoneId}${acceptanceId ? `/${acceptanceId}` : ''}（修订号 ${waived.revision}）：${reason}`
+            message: `已豁免 ${milestoneId}${acceptanceId ? `/${acceptanceId}` : ''}（修订号 ${revisionAfter}）：${reason}`
                 + (alreadyWaived
                     ? '（这条**之前就已经是「已豁免」**：契约没变、也不需要变；本次只补了账本留痕 accept(waived) + deviation）'
                     : (waivedInContract

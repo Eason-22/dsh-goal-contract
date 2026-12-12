@@ -2649,6 +2649,101 @@ export function decodeGoalId(encoded) {
 }
 
 /**
+ * ★★★ t246：把一段 `.jsonl` 文本解析成记录 —— **坏行跳过、其余照常读出**。
+ *
+ * ★ 病根（2026-12-12 审计确认）：
+ *   以前分片账本里**任何一行** JSON 解析不了 ⇒ 整份按「读不出来」处理（`return []`）
+ *   ⇒ 这个目标的**整本历史**（契约 / 里程碑 / accept）读成「不存在」。
+ *   而坏行只可能是**一次写崩了留下的半截行**（追加写没有临时文件 + rename）——
+ *   为半截行丢掉另外几千行，是**用一行坏的代价换掉整本历史**。
+ *
+ * ★ 现在的口径（一条路，读取方只决定「怎么报」）：
+ *   · 坏行**跳过**，其余记录照常读出；
+ *   · 每一条坏行都**点名**（行号 + 原因）交给调用方 —— **不许静默**。
+ *
+ * @param {unknown} text `.jsonl` 全文。
+ * @param {{onBadLine?: (info: {line: number, reason: string}) => void}} [options]
+ *        onBadLine = 每遇到一条坏行就调一次（行号从 1 起）。
+ * @returns {{entries: any[], badLines: Array<{line: number, reason: string}>}}
+ *          entries = 读出来的记录（坏行不在其中）；badLines = 坏行的行号与原因。
+ */
+export function parseLedgerJsonl(text, { onBadLine = null } = {}) {
+    const entries = [];
+    const badLines = [];
+    const lines = String(text ?? '').split('\n');
+    for (let index = 0; index < lines.length; index += 1) {
+        const trimmed = lines[index].trim();
+        if (!trimmed) continue;
+        try {
+            entries.push(JSON.parse(trimmed));
+        } catch (error) {
+            // degrade: 这一行坏了解析不了 ⇒ 跳过它、记下它的行号与原因（其余行照常读出）
+            const info = { line: index + 1, reason: String(error?.message ?? error) };
+            badLines.push(info);
+            if (onBadLine) onBadLine(info);
+        }
+    }
+    return { entries, badLines };
+}
+
+/**
+ * 坏行的一行告警（**读取的两条路共用同一句** —— 口径只有一处）。
+ *
+ * ★ 为什么单独抽出来：`load` 与 `snapshotSync` 读的是同一批分片，
+ *   坏行的说法必须**逐字一致**（否则同一个坏行在两处日志里长得不一样，没人查得动）。
+ *
+ * @param {any} logger 日志出口。
+ * @param {string} file 分片文件路径。
+ * @param {{line: number, reason: string}} info 坏行的行号与原因。
+ */
+function warnBadLedgerLine(logger, file, info) {
+    logger?.warn?.(
+        `[dsh-goal-contract] 账本分片有一行解析不了（已跳过这一行，其余记录照常读出）：`
+        + `${file} — 第 ${info.line} 行：${info.reason}`,
+    );
+}
+
+/**
+ * ★★★ t246：追加前先确认**上一行写完了**（文件末尾是换行）。
+ *
+ * ★ 为什么需要（t246 审计确认的根因）：
+ *   分片账本的写入是**纯追加**（`appendFile`），没有「临时文件 + rename」⇒
+ *   崩在写一半会留下**半截行**（没有行尾换行）。
+ *   若不先补一个换行，下一条记录会**粘**在那半截行后面 ⇒ 两条一起变成坏行。
+ *   （只读**最后一个字节** ⇒ O(1)；不读整本、不改写别人的记录。）
+ *
+ * ★ 为什么补换行也用 `appendFile`（而不是直接 `write`）：
+ *   追加模式下的每次写都**原子地落在文件末尾** ⇒ 两个进程并发补换行时，
+ *   最多多出一个**空行**（解析时按空行跳过），不会出现「半截行 + 别人的记录」被粘在一起。
+ *
+ * @param {string} file 分片文件路径。
+ * @returns {Promise<void>} resolve = 这一格处理完了（读不到末字节时按「不补」继续）。
+ */
+async function ensureTrailingNewline(file) {
+    let handle = null;
+    try {
+        // ★ 只读**最后一个字节**（不读整本）：'r' 读不到 ⇒ 文件还不存在 ⇒ 没什么可收尾的。
+        handle = await fsp.open(file, 'r');
+        const stat = await handle.stat();
+        if (stat.size === 0) return;
+        const buffer = Buffer.alloc(1);
+        await handle.read(buffer, 0, 1, stat.size - 1);
+        if (buffer[0] === 0x0a) return;
+        await handle.close();
+        handle = null;
+        await fsp.appendFile(file, '\n');
+    } catch (error) {
+        // degrade: 末字节读不出来 ⇒ 这一格按「不补换行」继续（追加照常，不阻断账本写入）
+    } finally {
+        try {
+            await handle?.close();
+        } catch (error) {
+            // degrade: 句柄关不掉 ⇒ 这一格按兜底值继续（文件已写完，不影响账本内容）
+        }
+    }
+}
+
+/**
  * 分片账本端口：一个目标一个 `.jsonl` 文件。
  *
  * ★ 与 {@link fileLedgerPort} **六个键一一对应**（`kind` / `readHealth` /
@@ -2711,22 +2806,11 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                     logger?.warn?.(`[dsh-goal-contract] 分片账本读不出来（按空账本处理）：${file} — ${error?.message ?? error}`);
                     return [];
                 }
-                const entries = [];
-                for (const line of text.split('\n')) {
-                    const trimmed = line.trim();
-                    if (!trimmed) continue;
-                    let parsed;
-                    try {
-                        parsed = JSON.parse(trimmed);
-                    } catch (error) {
-     // degrade: ★ 有一行坏了 = 这份分片不可信：整份按「读不出来」处理，
-                        // ★ 有一行坏了 = 这份分片不可信：整份按「读不出来」处理，
-                        //   **不**静默当成空账本（那会让主代理说「没有欠账」，比报错更危险）。
-                        logger?.warn?.(`[dsh-goal-contract] 分片账本有一行解析不了（整份按读不出来处理）：${file} — ${error?.message ?? error}`);
-                        return [];
-                    }
-                    entries.push(parsed);
-                }
+                // ★★★ t246：**坏行跳过、其余照常读出**（以前是一行坏 ⇒ 整份读成「不存在」）。
+                //   每条坏行都**点名**（行号 + 原因）—— 不许静默丢数据。
+                const { entries } = parseLedgerJsonl(text, {
+                    onBadLine: (info) => warnBadLedgerLine(logger, file, info),
+                });
                 return entries;
             });
             queue = run.then(() => undefined, () => undefined);
@@ -2745,6 +2829,10 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
             const run = queue.then(async () => {
                 await fsp.mkdir(root, { recursive: true });
                 const file = path.join(root, `${encodeGoalId(goalId)}.jsonl`);
+                // ★★★ t246：写之前先把**上一行收尾**（末尾没有换行就补一个）。
+                //   追加写没有「临时文件 + rename」⇒ 崩在写一半会留下半截行；
+                //   不收尾的话，下一条记录会粘在那半截行后面 ⇒ **两条一起坏**。
+                await ensureTrailingNewline(file);
                 await fsp.appendFile(file, JSON.stringify(entry) + '\n');
             });
             queue = run.then(() => undefined, () => undefined);
@@ -2804,17 +2892,10 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                     logger?.warn?.(`[dsh-goal-contract] 分片账本读不出来（快照跳过这一个）：${file} — ${error?.message ?? error}`);
                     continue;
                 }
-                const entries = [];
-                for (const line of text.split('\n')) {
-                    const trimmed = line.trim();
-                    if (!trimmed) continue;
-                    try {
-                        entries.push(JSON.parse(trimmed));
-                    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger?.warn?.(`[dsh-goal-contract] 分片账本有一行解析不了（快照跳过这一行）：${file} — ${error?.message ?? error}`);
-                    }
-                }
+                // ★★★ t246：与 `load` **同一套读法**（坏行跳过、其余照常读出）+ **同一句告警**。
+                const { entries } = parseLedgerJsonl(text, {
+                    onBadLine: (info) => warnBadLedgerLine(logger, file, info),
+                });
                 out[decodeGoalId(dirent.name.slice(0, -'.jsonl'.length))] = entries;
             }
             return out;
@@ -3071,17 +3152,20 @@ function sampleGoalIds(goalIds, limit) {
  * 读一个 `.jsonl` 分片里的全部记录。
  *
  * ★ 解析不了就**抛**：迁移时抛 = 这份分片不可信 = 迁移失败（不许默默当空账本）。
+ *   ★ 与运行期的读法**故意不同**（{@link parseLedgerJsonl} 跳过坏行）：
+ *     这里读的是**迁移自己刚写出来的**文件 —— 有一行坏 ⇒ 写入坏了 ⇒ 必须中止迁移、
+ *     回退文件账本；跳过坏行会把「写坏了」伪装成「迁移成功」。
+ *     坏行的**行号与原因**在抛错里点名（不许静默）。
  *
  * @param {string} file 分片文件路径。
  * @returns {any[]} 记录数组。
  */
 function readJsonlEntries(file) {
     const text = fs.readFileSync(file, 'utf8');
-    const entries = [];
-    for (const line of text.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        entries.push(JSON.parse(trimmed));
+    const { entries, badLines } = parseLedgerJsonl(text);
+    if (badLines.length > 0) {
+        const first = badLines[0];
+        throw new Error(`迁移后的分片有一行不是合法 JSON（${file} — 第 ${first.line} 行：${first.reason}）`);
     }
     return entries;
 }

@@ -179,7 +179,13 @@ test('分片账本：两个目标互不串台；目录不存在时一律空账�
     }
 });
 
-test('分片账本：分片内容坏了 → 整份按「读不出来」处理（warn 一次 + 空数组），不静默当空账本', async () => {
+test('分片账本：分片内容坏了 → **跳过坏行、其余照常读出**，并**点名**坏行（行号/原因），不静默丢数据', async () => {
+    // ★★★ t246：这条口径**换过一次**（2026-12-12 审计确认旧口径是缺陷）：
+    //   旧口径是「一行坏 ⇒ 整份按读不出来处理（空数组）」——
+    //   而坏行只可能是**一次写崩了留下的半截行**，为它丢掉另外几千行不划算。
+    //   现在：**坏行跳过、其余照常读出**，坏行在日志里**点名**（行号 + 原因）。
+    //   ★ 「不许静默」这一半**没变**：坏行仍然必须 warn 一次（且必须点名行号与原因）。
+    //   详细读数与「改坏必红」见 test/t246-ledger-bad-line.test.mjs。
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-'));
     try {
         const warnings = [];
@@ -188,8 +194,13 @@ test('分片账本：分片内容坏了 → 整份按「读不出来」处理（
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, `${encodeGoalId('g-bad')}.jsonl`), '{"ok":1}\n这不是 JSON\n');
 
-        assert.deepEqual(await shard.load('g-bad'), [], '坏行 → 整份返回空数组');
+        assert.deepEqual(
+            (await shard.load('g-bad')).map((e) => e.ok),
+            [1],
+            '坏行 → 跳过它，其余记录照常读出（不许整份作废）',
+        );
         assert.equal(warnings.length, 1, '坏行必须 warn 一次（不多不少）');
+        assert.match(warnings[0], /第 2 行/u, 'warn 必须点名行号（不许静默丢数据）');
 
         // ★ 别的目标不受牵连。
         await shard.append('g-ok', { v: 7 });
