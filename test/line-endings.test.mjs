@@ -33,13 +33,7 @@ const ROOT = path.resolve(HERE, '..');
  *
  * ★ 每一条都要写清为什么现在还留着；转成 LF 之后必须从那一条里删掉（否则本用例会红）。
  */
-const LEGACY_CRLF = Object.freeze([
-    { file: 'docs/DECISION-NEEDED-2026-12-12.md', why: '2026-12-12 补丁写入 CRLF 的遗留（docs 不在本轮写区；发版前由 owner 转 LF）' },
-    { file: 'docs/measurements/2026-12-11-goal-contract-0.5.0-verification-log.md', why: '2026-12-12 补丁写入 CRLF 的遗留（docs 不在本轮写区；发版前由 owner 转 LF）' },
-    { file: 'docs/measurements/2026-12-12-t224-final-web-verify.md', why: '2026-12-12 补丁写入 CRLF 的遗留（docs 不在本轮写区；发版前由 owner 转 LF）' },
-    { file: 'docs/v5-施工总纲-2026-12-09.md', why: '2026-12-12 补丁写入 CRLF 的遗留（docs 不在本轮写区；发版前由 owner 转 LF）' },
-    { file: 'scripts/post-merge-check.mjs', why: '2026-12-12 补丁写入 CRLF 的遗留（scripts 不在本轮写区；发版前由 owner 转 LF）' },
-]);
+const LEGACY_CRLF = Object.freeze([]);
 
 /**
  * 用 `git ls-files --eol` 扫工作树行尾。
