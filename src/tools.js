@@ -325,22 +325,6 @@ function defaultPathExists(target) {
 }
 
 
-/**
- * 一条欠账的**摘要**（工具返回值 / 拒绝文案里用）。
- *
- * @param {any} debt 归约后的欠账。
- * @returns {{id: string, type: string, content: string, evidence: string, dueHint: string, status: string}}
- */
-export function debtSummary(debt) {
-    return {
-        id: String(debt?.id ?? ''),
-        type: String(debt?.type ?? ''),
-        content: String(debt?.content ?? ''),
-        evidence: String(debt?.evidence ?? ''),
-        dueHint: String(debt?.dueHint ?? ''),
-        status: String(debt?.status ?? 'open'),
-    };
-}
 
 /**
  * 一个严格的对象 schema：不多余属性，`required` 只点名已声明的属性。
@@ -10324,7 +10308,7 @@ downgradeApproved = null,
                 goalId,
                 kind: 'complete',
                 revision: await ledger.currentRevision(goalId),
-                debts: pendingDebts.map((debt) => debtSummary(debt)),
+                debts: pendingDebts.map((debt) => toDebtItemView(debt)),
                 openCount: pendingDebts.length,
                 message: `这个目标还不能标完成：还有 ${pendingDebts.length} 条欠账没清。\n${lines.join('\n')}\n`
                     + '先把这些欠账处理掉（做完了调 goal_note（action:"settle"）清账，id 见上），再调用 goal_lifecycle（action:"complete"）。'
