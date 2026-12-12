@@ -4676,9 +4676,15 @@ export function writeRouteGateLog(stateDir, record = {}) {
  *   ★ 真写失败（磁盘满 / 权限）是**异步静默**的 —— 只会少一条诊断，绝不抛；
  *   唯一返回 `false` 的是「状态目录建不出来」（连排队都做不到）。
  */
-export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null } = {}) {
+export function writeApplyDiagnostic(stateDir, { stage = 'unknown', error = null, note = '' } = {}) {
     try {
         const file = applyErrorLogPath(stateDir);
+        // ★ 2026-12-12：**面包屑不是错误**。诊断类记录传 note ⇒ 写 `Note:` 行，
+        //   不再伪造 `Error:`（以前 27 条日志里 4 条是这种假错误，会把真错误淹掉）。
+        if (String(note ?? '') !== '') {
+            const noteText = String(note).replace(/[\r\n]+/g, ' ').trim();
+            return appendDiagnosticLine(file, `[${new Date().toISOString()}] stage=${String(stage ?? 'unknown')}\nNote: ${noteText}\n`);
+        }
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const stageText = String(stage ?? 'unknown').replace(/[\r\n]+/g, ' ').trim() || 'unknown';
         const message = String(error?.message ?? error ?? '未知错误');
@@ -7990,18 +7996,17 @@ export function apply(ctx, config = {}) {
             quote: String(route?.quote ?? route?.userText ?? '').slice(0, 200),
             reason: String(extra ?? ''),
         });
+        // ★ 2026-12-12：面包屑仍写进 apply-error.log（测试与排查都靠它），
+        //   但改走 `note` 通道 ⇒ 落的是 `Note:` 行，**不再伪造 `Error:`**。
         try {
             writeApplyDiagnostic(diagnosticDir, {
                 stage: 'route-gate',
-                error: new Error(
-                    `action=${action} session=${sessionId} key=${String(route?.key ?? '')} `
+                note: `action=${action} session=${sessionId} key=${String(route?.key ?? '')} `
                     + `mark=${String(route?.mark ?? '')} turn=${String(route?.turnIdentity ?? '')} `
                     + `at=${Number(route?.at ?? 0)} ${extra}`,
-                ),
             });
         } catch {
-     // degrade: 取证失败绝不影响闸的判定。
-            // 取证失败绝不影响闸的判定。
+            // degrade: 取证失败绝不影响闸的判定。
         }
     };
 

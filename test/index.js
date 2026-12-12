@@ -455,6 +455,7 @@ import './promise-eval-corpus.test.mjs';
 import './promise-assistant-precision.test.mjs';
 // ★★★ t239 机制③：被跟踪的文本文件必须是 LF（CRLF 守卫 + 反证）。
 import './line-endings.test.mjs';
+import './route-gate-diagnostic-not-error.test.mjs';
 // ★★★ t233：把精度闸接进**生产入口**（源码级守卫 + 真机 31/10 端到端复算 + 用户侧零变化）。
 import './promise-production-wiring.test.mjs';
 // ★★★ t234：助手侧**召回**补洞（review t232 的 F1 时间词 / F2 动作词 / F3 条件从句 /
