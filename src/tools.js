@@ -3654,11 +3654,44 @@ const NEW_GOAL_PROMPT = '目标全部完成。'
  *   现在：服务不可用（没注入）⇒ [] 是**真实**的「没有这条能力」；读**抛错** ⇒ 原样抛给调用方，
  *   由调用方在回执里如实写「读不到」。
  */
+/**
+ * 把一条原生欠账（`type` / `dueHint` 那套）映射成**输出契约的形状**（`kind` / `createdAt` …）。
+ *
+ * ★ 2026-12-12 真机：`goal_lifecycle(complete)` 在还有未清欠账时，把**原生欠账**直接塞进
+ *   `debts` 字段 ⇒ 宿主按 `DEBT_ITEM_PROPERTIES`（additionalProperties:false，要求 12 个键）
+ *   校验 ⇒ `missing required property "kind"` / `"type" is not a declared property` ⇒ **整个完成动作报废**
+ *   （“说成功其实没成功”那一类）。矩阵当时没构造「完成 + 有未清欠账」这一格，所以没抓到。
+ *
+ * @param {any} debt 归约后的欠账。
+ * @returns {Record<string, any>} 与 `DEBT_ITEM_PROPERTIES` 对齐的对象。
+ */
+function toDebtItemView(debt) {
+    return {
+        id: String(debt?.id ?? ''),
+        kind: String(debt?.type ?? ''),
+        content: String(debt?.content ?? ''),
+        evidence: String(debt?.evidence ?? ''),
+        createdAt: Number(debt?.at) || 0,
+        status: String(debt?.status ?? 'open'),
+        source: String(debt?.source ?? 'model'),
+        sessionId: String(debt?.sessionId ?? ''),
+        anchor: normalizeAnchor(debt?.anchor),
+        check: String(debt?.check ?? ''),
+        settleable: false,
+        isTempDoc: false,
+        gone: false,
+        milestone: String(debt?.milestone ?? ''),
+        covered: false,
+        coveredBy: '',
+    };
+}
+
 async function unsettledDebts(debts, goalId) {
     if (!debts || typeof debts.list !== 'function') return [];
     const rows = await debts.list(goalId);
     if (!Array.isArray(rows)) return [];
-    return rows.filter((debt) => matchesDebtQueryStatus(debt, 'open'));
+    // ★ 2026-12-12：输出前统一转成契约形状（原生欠账直接返回会被宿主判 invalid output）。
+    return rows.filter((debt) => matchesDebtQueryStatus(debt, 'open')).map(toDebtItemView);
 }
 
 /**
