@@ -13,6 +13,7 @@
 - **回包只发最近 200 条**（计数上限，不是体积上限）：默认回包从 5.432MB 降到 1.054MB（另一大会话 3.107MB → 0.729MB），并新增 `entryTotal` / `entriesTruncated` 与 `entryLimit`（0 = 全量）供台账按需加载。
 - **客户端同一刷新信号只取一次数**：横幅 / 铃铛 / 进度条 / 面板共用一个按会话的取数仓库（在途去重 + 订阅），同一信号从 2 条请求降到 1 条。
 - **验收完成度与逐条勾选态改由服务端按全量下发**：回包裁剪不会再让「已完成 N/M」少算；面板树用服务端下发的勾选态渲染，不再为看树补拉全量。
+- **点验收勾立即生效**：修复了一个用户可见回归——回包裁剪后点验收勾要刷新页面才变；现在写成功后会取一次最新状态、用服务端全量口径重渲染（不刷新页面、也不多发请求）。
 
 **已知边界**：
 
@@ -146,6 +147,7 @@
 - **The response carries only the latest 200 entries** (a count cap, not a size cap): the default payload dropped from 5.432MB to 1.054MB (another large session: 3.107MB → 0.729MB), with new `entryTotal` / `entriesTruncated` fields and an `entryLimit` request parameter (0 = everything) for loading the full ledger on demand.
 - **The client fetches once per refresh signal**: banner, bell, progress bar and panel share one per-session fetch store (in-flight dedupe + subscriptions), so one signal costs 1 request instead of 2.
 - **Acceptance completion and per-item checked state are now computed server-side from the full ledger**: trimming no longer makes "done N/M" undercount, and the panel tree renders from the server's checked state instead of fetching the full ledger just to draw the tree.
+- **Acceptance toggles take effect immediately**: fixed a user-visible regression where, after trimming, clicking an acceptance checkbox only showed up after a page refresh; a successful write now fetches the latest state once and re-renders from the server's full-ledger view (no page refresh, no extra requests).
 
 **Known limits**:
 
