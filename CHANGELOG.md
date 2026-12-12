@@ -21,7 +21,7 @@
 - 分片读缓存按访问过的会话增长、无上限（长跑内存会随之上涨）。
 - 无 sessionId / 取水位抛错时按 fail-open **多刷一次**（宁可多刷，不静默停刷）。
 
-实测读数见 `docs/measurements/2026-12-13-refresh-gating-and-payload.md`（全量 3468 条测试 / 失败 0）。
+实测读数见 `docs/measurements/2026-12-13-refresh-gating-and-payload.md`（全量 3469 条测试 / 失败 0）。
 
 ## 0.5.1 — 2026-12-12
 
@@ -154,7 +154,7 @@
 - The shard read cache grows with the number of sessions visited and has no upper bound (long-running memory grows with it).
 - When the session id is missing or reading the watermark throws, the plugin fails open and **refreshes one extra time** rather than silently stopping refreshes.
 
-Measurements: `docs/measurements/2026-12-13-refresh-gating-and-payload.md` (full suite: 3468 tests / 0 failed).
+Measurements: `docs/measurements/2026-12-13-refresh-gating-and-payload.md` (full suite: 3469 tests / 0 failed).
 
 ## 0.5.1 — 2026-12-12 (English)
 

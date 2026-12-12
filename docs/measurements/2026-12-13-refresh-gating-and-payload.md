@@ -33,7 +33,7 @@
 | 空条目的地板（同一会话） | — | 0.19 MB |
 | 平均条目体积 | — | 4.5 KB（最长 56 KB） |
 | 同一刷新信号的客户端请求数 | 2 | 1 |
-| 全量测试 | 3377 passed / 0 failed / 1 skipped | 3467 passed / 0 failed / 1 skipped（总 3468 条） |
+| 全量测试 | 3377 passed / 0 failed / 1 skipped | 3468 passed / 0 failed / 1 skipped（总 3469 条） |
 
 刷新信号来源（真实大会话 `session-1df31e27-d69b-4bdf-80c2-b99def972699`，21258 事件）：
 
@@ -78,8 +78,8 @@ T0 基线（改前）：
 全量回归（2026-12-13）：
 
 ```
-ℹ tests 3468
-ℹ pass 3467
+ℹ tests 3469
+ℹ pass 3468
 ℹ fail 0
 ℹ skipped 1
 ```
