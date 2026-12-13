@@ -195,9 +195,13 @@ test('★★★ t246 改坏必红：把读法退回「一行坏 ⇒ 整份作废
         const target = path.join(dir, 'src', 'ledger.js');
         const source = fs.readFileSync(target, 'utf8');
         // ★ 变异：把「跳过坏行、其余照常读出」改回**旧口径**（一行坏 ⇒ 整份 []）。
+        //   ★ 锚点包含 T1 新加的**读缓存**那两行（解析完进缓存）——
+        //     改动 `load` 的读法时锚点要跟着改（否则这条用例会因为「锚点不存在」而红）。
         const marker = '                const { entries } = parseLedgerJsonl(text, {\n'
             + '                    onBadLine: (info) => warnBadLedgerLine(logger, file, info),\n'
             + '                });\n'
+            + '                // ★★★ T1：解析出来的结果**进缓存**（下一次同一个分片只 stat）。\n'
+            + '                shardCache.set(file, { key, entries });\n'
             + '                return entries;';
         assert.ok(source.includes(marker), '★ 变异锚点必须存在（load 里的读法那几行）');
         const mutated = source.replace(marker,

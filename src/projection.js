@@ -47,8 +47,9 @@ import {
     projProbeLogPath,
     readPlainNotes,
     readSyncAvailability,
+    trimEntriesToLimit,
 } from './state-route.js';
-import { reduceGoalState } from './ledger.js';
+import { PANEL_ENTRY_LIMIT, reduceGoalState } from './ledger.js';
 import { ABSENCE_WORDING_MIN_ROUNDS } from './rules.js';
 
 /** 投影 key（宿主侧 `SessionProjectionMap` 之外的插件自有 key）。 */
@@ -69,8 +70,13 @@ export const GOAL_CONTRACT_STATE_EVENT_TYPE = 'goal-contract/state';
  *   —— 版本对不上时 `need = 0`）⇒ 整份日志重折一遍；
  *   而 `restore()` 只在 `baseSeq > 0` 时才抛「重读」错（`index.ts:731-735`），
  *   这里的 baseSeq 恰好是 0 ⇒ **不抛**。
+ *
+ * ★ 2026-12-12（T1）：3 → 4 —— 状态里多了两个字段：
+ *   `sessionId`（这个投影属于哪个会话 —— 「可见水位」要按会话问账本）
+ *   与 `visibleAt`（已经刷到哪条可见数据了 —— 「数据真的变了才刷新」的判据）。
+ *   ★ **改了状态字段就必须抬版本号**（本注释里写的就是这条规矩）。
  */
-export const GOAL_CONTRACT_STATE_VERSION = 3;
+export const GOAL_CONTRACT_STATE_VERSION = 4;
 
 /**
  * ★★ 本插件**自己**的提问工具名（服务端注册于 src/index.js 的 `ask` 探路工具）。
@@ -450,13 +456,14 @@ const zod = await loadZod();
 /**
  * 造投影要用的两个 schema。
  *
- * ★ 状态 schema 描述四个字段：`payload`（完整状态）、`pending`（待答问题清单）、
+ * ★ 状态 schema 描述六个字段：`payload`（完整状态）、`pending`（待答问题清单）、
  *   `refreshSeq`（面板刷新信号计数）、`goalCallIds`（`tool/call` → `tool/result`
- *   的 callId 配对表）；
+ *   的 callId 配对表）、`sessionId`（这个投影属于哪个会话）、
+ *   `visibleAt`（已经刷到哪条可见数据了）；
  *   视图 schema 放行任意 JSON —— 视图内容就是 `buildStatePayload()` 的结果
  *   （形状由那边定），这里再抄一份只会造成两份真相（那边改了这边就红）。
  *
- * ★★ 新增的两个字段**必须可选**（2026-12-06，task-1）：
+ * ★★ 新增的字段**必须可选**（2026-12-06，task-1；2026-12-12 T1 沿用同一条规矩）：
  *   宿主恢复检查点时真的会调 `def.stateSchema.parse(row.val)`
  *   （`dsh-session-projection/src/index.ts:676` 与 `:738`）——
  *   zod 的 `z.object` 会**剥掉没声明的键**（不声明 ⇒ `refreshSeq` 会被吃掉），
@@ -472,12 +479,16 @@ export function buildProjectionSchemas(z = null) {
         const optionalStrings = typeof z.array === 'function' && typeof z.string === 'function'
             ? z.array(z.string()).optional()
             : z.any().optional();
+        const optionalString = typeof z.string === 'function' ? z.string().optional() : z.any().optional();
         return {
             stateSchema: z.object({
                 payload: z.any(),
                 pending: z.any(),
                 refreshSeq: optionalNumber,
                 goalCallIds: optionalStrings,
+                // ★ T1：会话 id（可见水位要按会话问账本）+ 已经刷到的可见水位。
+                sessionId: optionalString,
+                visibleAt: optionalNumber,
             }),
             viewSchema: z.any(),
         };
@@ -1053,13 +1064,87 @@ function rememberGoalCall(state, toolName, callId) {
 }
 
 /**
+ * 读状态里「已经刷到哪条可见数据了」（**没有 ⇒ 0**）。
+ *
+ * @param {unknown} state 投影状态。
+ * @returns {number}
+ */
+export function visibleAtOf(state) {
+    if (!state || typeof state !== 'object') return 0;
+    const value = Number(state.visibleAt);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
  * 造 goalContract 投影的定义（**纯函数**，不碰宿主 —— 好测）。
  *
- * @param {{z?: any}} [options] `z`：zod 构造器（不给就用模块加载时解析好的那一份）。
+ * @param {{z?: any, lastVisibleAtOf?: (sessionId: string) => number}} [options]
+ *   `z`：zod 构造器（不给就用模块加载时解析好的那一份）。
+ *   `lastVisibleAtOf`：取「这个会话最近一条**可见**账本条目的时刻」的函数
+ *   （同步；不给就当永远是 0 ⇒ `turn/end` 永远不刷新 —— 单元测试与老接线都安全）。
  * @returns {any} 投影定义。
  */
-export function createGoalContractProjectionDefinition({ z = zod } = {}) {
+export function createGoalContractProjectionDefinition({ z = zod, lastVisibleAtOf = () => 0 } = {}) {
     const { stateSchema, viewSchema } = buildProjectionSchemas(z);
+    /**
+     * ★★★ T1/t14（B3）：读「这个会话最近一条**可见**账本条目的时刻」。
+     *
+     * ★★ **三态**（t13 复审 high：`value <= 0` 当「读不到」是把「已知 0」当成了「未知」）：
+     *   · `null` / `undefined` / 非数（含 NaN）⇒ **未知** ⇒ 调用方 fail-open（多刷一次）；
+     *   · `0` ⇒ **已知**（这个会话还没有任何可见条目）⇒ 照常与 `visibleAt` 比较；
+     *   · `> 0` ⇒ 已知水位。
+     *
+     * ★ 为什么必须分开（真机症状）：重启后内存里的水位表是空的、reader 返回 0，
+     *   旧实现把它当「读不到」⇒ **每轮 `turn/end` 都 bump** ⇒ 面板每轮都重取一遍 5MB
+     *   状态（正是「可见数据真的变了才刷新」要治的病）。分开之后：
+     *   重启后水位 `visibleAt` 非 0 而 reader 给 0 ⇒ **只补刷一次**就静默；
+     *   等第一次可见写入（reader 给 > 0）⇒ 再刷一次 —— 两下就收敛。
+     *
+     * @param {any} state 投影状态。
+     * @returns {{at: number|null, known: boolean, degraded: boolean}} 可见水位。
+     */
+    const readVisibleAt = (state) => {
+        try {
+            const sessionId = String(state?.sessionId ?? '');
+            // ★★ W1：没有会话 id ⇒ 问不了账本 ⇒ **未知**（不许当成「没变化」）。
+            if (sessionId === '') return { at: null, known: false, degraded: true };
+            const raw = lastVisibleAtOf(sessionId);
+            // ★★ B3：只有**真的没给**（null/undefined）才算未知。
+            if (raw === null || raw === undefined) return { at: null, known: false, degraded: true };
+            const value = Number(raw);
+            if (!Number.isFinite(value)) return { at: null, known: false, degraded: true };
+            // ★★ B3：0 是**已知**（还没有可见条目），不是「读不到」。
+            return { at: value, known: true, degraded: false };
+        } catch {
+            // ★★ W2：reader 抛错 ⇒ **未知** ⇒ 明确表态 degraded（fail-open：多刷一次）。
+            return { at: null, known: false, degraded: true };
+        }
+    };
+    /**
+     * ★★★ T1：「**面板可见数据真的变了才刷新**」。
+     *
+     * ★ 判据：`lastVisibleAtOf(sessionId) !== state.visibleAt`
+     *   —— 账本里**用户看得见的东西**真的多了一条 / 变了一次 ⇒ 才 bump `refreshSeq`；
+     *   相等 ⇒ **原样返回同一个 state 引用**（官方硬要求：零下游开销）。
+     * ★ 水位**倒退**也算变了（换了会话 / 账本被重写）——
+     *   否则新读数永远「不大于」旧水位 ⇒ 面板再也不刷。
+     * ★★ **fail-open（W1/W2）**：水位**未知** ⇒ 一律 bump，并把 `visibleAt` 归零
+     *   ——「多刷一次」是安全的方向；「静默不刷」不是。
+     *   ★★ 但「已知 0」**不走这条路**（B3）：0 就按 0 比 —— 否则每轮都多刷一次。
+     *
+     * @param {any} state 投影状态。
+     * @returns {any} 新状态，或**同一个引用**。
+     */
+    const refreshIfVisibleChanged = (state) => {
+        const probe = readVisibleAt(state);
+        // ★★ W1/W2：水位未知 ⇒ **多刷一次**（并归零水位，让下一次真读数能触发刷新）。
+        if (probe.known !== true) {
+            return { ...state, visibleAt: 0, refreshSeq: refreshSeqOf(state) + 1 };
+        }
+        // 没变（水位完全相同）⇒ 同一个引用（零下游开销）。
+        if (probe.at === visibleAtOf(state)) return state;
+        return { ...state, visibleAt: probe.at, refreshSeq: refreshSeqOf(state) + 1 };
+    };
     /**
      * 视图缓存（**只为引用稳定**，内容不变就不重建对象）。
      * ★ 宿主按「视图引用变了没有」决定要不要重推 —— 每次都新建对象会被当成一直变了。
@@ -1076,11 +1161,15 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
         // 也没有任何提问 ⇒ 待答问题清单是空的。
         // ★ `refreshSeq` = 面板刷新信号计数（宿主已知事件一命中就 +1）；
         //   `goalCallIds` = 已经发起、还没回来的 goal 工具 callId（配对表）。
-        init: (_header, _inheritedEventCount) => ({
+        // ★ T1：`sessionId` = 这个投影属于哪个会话（可见水位要按会话问账本）；
+        //   `visibleAt` = 已经刷到哪条可见数据了（0 = 还没刷过）。
+        init: (header, _inheritedEventCount) => ({
             payload: null,
             pending: [],
             refreshSeq: 0,
             goalCallIds: [],
+            sessionId: String(header?.id ?? header?.sessionId ?? ''),
+            visibleAt: 0,
         }),
         /**
          * 折叠一条会话事件。
@@ -1098,7 +1187,8 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
          *   ④ PTC 子调用（`ask`）  —— 同样算发起提问（id 用 `subCallId`）**并刷新**。
          *   ⑤ `user/message`（`goal-question-reply`） —— 用户答复 ⇒ 那条标成已答**并刷新**。
          *   ⑥ `goal/change`             —— 宿主原生目标变更 ⇒ **刷新**。
-         *   ⑦ `turn/end`                —— 每轮结束兜底（插件后台记账在这一轮落定）⇒ **刷新**。
+         *   ⑦ `turn/end`                —— 每轮结束兜底（插件后台记账在这一轮落定）
+         *                                   ⇒ **面板可见数据真的变了才刷新**（T1）。
          *   ⑧ `goal-contract/pending-settle` —— **历史**事件（老日志兼容）⇒ 那条标成已答/作废。
          *
          * ★ 刷新信号是**计数**（`refreshSeq`），不是布尔：面板只要看见数字变了
@@ -1234,9 +1324,15 @@ export function createGoalContractProjectionDefinition({ z = zod } = {}) {
             }
             // ⑤ ★ `goal/change`：宿主原生目标变更 ⇒ **该刷新了**。
             if (type === 'goal/change') return bumpRefreshSeq(state);
-            // ⑥ ★ `turn/end`：每轮结束兜底 —— 插件后台记账（待对账、自动核对）
-            //   都在这一轮里落定 ⇒ 每轮结束都刷一次（不漏「没调工具也在改状态」的情况）。
-            if (type === 'turn/end') return bumpRefreshSeq(state);
+            // ⑥ ★★ T1：`turn/end`：**面板可见数据真的变了才刷新**。
+            //   ★ 原来这里是**无条件** `bumpRefreshSeq` ⇒ 每轮都刷一遍面板
+            //     （真机：绝大多数轮次面板上一个字都没变 ⇒ 白刷、白重取 5MB 状态）。
+            //   ★ 现在按**可见水位**判：`lastVisibleAtOf(sessionId)` 与 `state.visibleAt` 比
+            //     ⇒ 变了 / 倒退（可见At 推进 + 刷新信号 +1）；没变 ⇒ **同一个 state 引用**
+            //     （零下游开销）。
+            //   ★★ **fail-open（W1/W2）**：水位读不到（无 sessionId / reader 抛错）⇒
+            //     **多刷一次**（旧实现当 0 ⇒ 恒不刷 ⇒ 面板自动刷新静默停掉）。
+            if (type === 'turn/end') return refreshIfVisibleChanged(state);
             // ⑦ ★★★ T43：**系统判定**用户在场 → 那条待答问题了结（正文答复被认出）。
             //   事件由服务端写（src/index.js 的陪伴逻辑）：正文里用户回了话，
             //   抽取模型认出「这句话回答的就是这条」⇒ 直接标已答（不需要模型主动调工具）。
@@ -1384,11 +1480,13 @@ export function readSessionProjectionsRegistry(ctx) {
  *   插件照常工作，只 warn 一次。
  *
  * @param {any} ctx 宿主上下文（本插件 apply 拿到的那个 ctx）。
- * @param {{logger?: any, onSettled?: (info: {handle: any, error: any}) => void}} [options]
- *   `logger`：日志器；`onSettled`：注册落定（成功 / 失败）时的回调。
+ * @param {{logger?: any, onSettled?: (info: {handle: any, error: any}) => void, lastVisibleAtOf?: (sessionId: string) => number}} [options]
+ *   `logger`：日志器；`onSettled`：注册落定（成功 / 失败）时的回调；
+ *   `lastVisibleAtOf`：T1 的**可见水位**读取（`(sessionId) => number`）——
+ *   「每轮结束面板可见数据真的变了才刷新」的判据来源（不给就当永远是 0 ⇒ 不刷新）。
  * @returns {any|null} `ctx.inject` 返回的子 fiber（拿不到时为 null）。
  */
-export function attachGoalContractProjection(ctx, { logger = console, onSettled } = {}) {
+export function attachGoalContractProjection(ctx, { logger = console, onSettled, lastVisibleAtOf = () => 0 } = {}) {
     const settled = (handle, error) => {
         try {
             onSettled?.({ handle: handle ?? null, error: error ?? null });
@@ -1415,7 +1513,7 @@ export function attachGoalContractProjection(ctx, { logger = console, onSettled 
                 // ★ 注册必须在**调用方 fiber 的同步段**里发生：
                 //   `registerGoalContractProjection` 在第一个 await 之前就调 `registry.register(...)`，
                 //   而这里是在子 fiber 的 apply 里**同步**调用的 ⇒ 注册属于这个子 fiber。
-                const handle = await registerGoalContractProjection(injectedCtx, { logger });
+                const handle = await registerGoalContractProjection(injectedCtx, { logger, lastVisibleAtOf });
                 settled(handle, null);
                 // ★ 官方口径：async apply **返回 void** ——
                 //   把句柄 return 出去会被 Cordis 判成 `Invalid effect`。
@@ -1445,7 +1543,7 @@ export function attachGoalContractProjection(ctx, { logger = console, onSettled 
     }
     // ── 兜底：宿主没有 `ctx.inject`（老宿主 / 测试用的假 ctx）─────────────────
     //    能拿到注册表就直接注册（拿不到 ⇒ `registerGoalContractProjection` 自己降级告警）。
-    void registerGoalContractProjection(ctx, { logger }).then(
+    void registerGoalContractProjection(ctx, { logger, lastVisibleAtOf }).then(
         (handle) => settled(handle, null),
         (error) => settled(null, error),
     );
@@ -1463,10 +1561,13 @@ export function attachGoalContractProjection(ctx, { logger = console, onSettled 
  *   都不抛）—— 直接读 `ctx.sessionProjections` 在没声明依赖的 fiber 上会被宿主拒掉。
  *
  * @param {any} ctx 宿主上下文。
- * @param {{logger?: any}} [options] `logger`：日志器（默认 console）。
+ * @param {{logger?: any, lastVisibleAtOf?: (sessionId: string) => number}} [options]
+ *   `logger`：日志器（默认 console）；
+ *   `lastVisibleAtOf`：T1 的**可见水位**读取（`(sessionId) => number`）——
+ *   投影在 `turn/end` 时按它判断「面板可见数据是不是真的变了」（不给就当永远是 0）。
  * @returns {Promise<any|null>} 注册句柄（`{stateOf, readerFor, dispose}`），降级时为 null。
  */
-export async function registerGoalContractProjection(ctx, { logger = console } = {}) {
+export async function registerGoalContractProjection(ctx, { logger = console, lastVisibleAtOf = () => 0 } = {}) {
     const registry = readSessionProjectionsRegistry(ctx);
     if (!registry || typeof registry.register !== 'function') {
         if (!missingProjectionsWarned) {
@@ -1516,7 +1617,7 @@ export async function registerGoalContractProjection(ctx, { logger = console } =
         rejectErrorName: '',
     });
     try {
-        pending = registry.register(createGoalContractProjectionDefinition());
+        pending = registry.register(createGoalContractProjectionDefinition({ lastVisibleAtOf }));
     } catch (error) {
      // degrade: 读不到 ⇒ 这一格退成空值（降级）
         logger?.warn?.(
@@ -2087,11 +2188,28 @@ export function createGoalContractStatePayloadReader({
             plainNotes = {};
         }
 
+        // ★★★ T1：**回包裁剪** —— 给客户端的 `entries` 只保留**最近 {@link PANEL_ENTRY_LIMIT} 条**。
+        //   ★ 裁剪只有**一份实现**（state-route.js 的 `trimEntriesToLimit`），
+        //     状态路由那条路与投影这条路用的是同一把尺（不许各写一份）。
+        //   ★ 派生（rounds / card / queue / waived / blocks）**按全量算** ——
+        //     `entries` 传的是全量，`visibleEntries` 才是裁好的那一份。
+        //   ★ 全量历史走**分页**（面板要翻历史时自己翻页）。
+        //   ★★★ t10 钉死口径：`PANEL_ENTRY_LIMIT`（200）是**计数上限**，**不是体积上限**，
+        //     **不等于「回包 0.3MB」**。实测形状（2026-12-12，真实账本 1256 条）：
+        //       空 entries 底噪约 **0.19MB**；本仓真实条目**平均约 4.5KB、最长约 56KB**
+        //       （accept / milestone / amend 带整份契约快照）⇒ 最近 200 条 ≈ **1.05MB**
+        //       （仍比全量 5.43MB 好 5.1×）。要再压体积只能**降条数**或**条目瘦身**。
+        //     ⚠ 别把「200 条」当成体积承诺 —— 同样 200 条，条目越大回包越大
+        //     （test/state-payload-limit.test.mjs 的 T3-12 就是钉这条的）。
+        const trimmed = trimEntriesToLimit(entries, PANEL_ENTRY_LIMIT);
         return buildStatePayload({
             sessionId,
             contract,
             revision,
             entries,
+            visibleEntries: trimmed.entries,
+            entryTotal: trimmed.total,
+            entriesTruncated: trimmed.truncated,
             plainNotes,
             critic: readCritic(),
             stuck: readStuck(),

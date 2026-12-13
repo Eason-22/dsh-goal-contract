@@ -261,6 +261,49 @@ export const LEDGER_DEVIATION_KINDS = Object.freeze(['deviation']);
 export const LEDGER_BOOKKEEPING_KINDS = Object.freeze(['action', 'route', 'capture-sample', 'phase']);
 
 /**
+ * ★★★ 面板回包瘦身（T1）：状态回包**默认只发最近多少条**账本条目。
+ *
+ * ★ 为什么要有这个上限：账本条数随会话时长线性增长（真机一次状态构建就是
+ *   1200+ 条 / 5MB 回包）—— 面板真正显示的只有最近那几十条，
+ *   把全量塞进回包既拖慢又撑爆网络。**全量走分页**，面板要历史自己翻页。
+ *
+ * ★ 这是**唯一一份**口径：state-route.js 那边也从这里 import（不许另写一个 200）。
+ *
+ * @type {number}
+ */
+export const PANEL_ENTRY_LIMIT = 200;
+
+/**
+ * ★★★ 面板「可见变更」的**排除项**（记账类 = 插件自己的自动留痕）。
+ *
+ * ★ 口径（本仓唯一一份）：`action` / `route` / `capture-sample` 这三种是
+ *   插件每轮都在写的**记账留痕**（动作轨迹 / 捕获自动流转 / 抽样），
+ *   它们**不改变面板上用户看得见的东西** ⇒ 不算「可见变更」。
+ *   ★ 其余 kind（declare / amend / accept / milestone / owe / note …）
+ *     **都算可见变更** —— 面板上的东西真的变了。
+ *
+ * ★ 注意：这里与 {@link LEDGER_BOOKKEEPING_KINDS} **不是同一份** ——
+ *   那一份还含 `phase`（阶段变化，用于「连续被拒」计数），是**另一条用途**；
+ *   这一份只管「要不要刷新面板」。
+ *
+ * @type {readonly string[]}
+ */
+export const BOOKKEEPING_LEDGER_KINDS = Object.freeze(['action', 'route', 'capture-sample']);
+
+/**
+ * 这一条账本条目算不算「面板可见变更」。
+ *
+ * ★ 只认 {@link BOOKKEEPING_LEDGER_KINDS} 里那几种是「记账留痕」（不算可见变更），
+ *   **其余 kind 一律算可见**（包括将来才有的新 kind —— 宁可多刷一次，不许漏刷）。
+ *
+ * @param {unknown} kind 账本条目的 kind。
+ * @returns {boolean} 算可见变更 ⇒ true。
+ */
+export function isVisibleLedgerKind(kind) {
+    return !BOOKKEEPING_LEDGER_KINDS.includes(String(kind ?? ''));
+}
+
+/**
  * 偏差单的三个状态（**白名单**：白名单外的值一律丢弃，不许瞎显示）。
  *
  * - `open`：已提出，等复审（未到期 / 已到期都还是这一档，到期由 dueAt 判）。
@@ -2766,6 +2809,26 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
      */
     let queue = Promise.resolve();
     /**
+     * ★★★ T1：**分片读缓存**（文件 → `{key, entries}`）。
+     *
+     * ★ 为什么需要：一次状态构建会连着读同一个分片**四次**
+     *   （ledger.read / ledger.history / ledger.currentRevision / ledger.debts
+     *   各自 `port.load` 一次）⇒ 同一本账本被**读盘 + 解析四遍**
+     *   （真机读数：5.4MB 分片、4 次 load、127ms 解析时间）。
+     *   有了这层缓存，第二次以后**只 stat 一次**（不 readFile、不 JSON.parse）。
+     *
+     * ★ 缓存键 = `mtimeMs:size:ino`：**外部改动**（别的进程追加、文件被替换）
+     *   只要动了这三个里的任意一个 ⇒ key 变了 ⇒ 缓存自动失效（不会读到过期数据）。
+     *
+     * ★ 写后失效：`append()` 成功后**删掉**这一格的缓存 ——
+     *   「读 → 写 → 再读」必须读到刚写进去的那条（append-only 账本最忌讳读后写不一致）。
+     *   （key 变了本来也会失效，但删掉更直接：同一毫秒内的两次追加 size 变了、
+     *   但 mtime 精度有限，删缓存是唯一可靠的那道保险。）
+     *
+     * @type {Map<string, {key: string, entries: any[]}>}
+     */
+    const shardCache = new Map();
+    /**
      * 账本整体健在吗？
      *
      * ★ 分片账本的「整体」就是**目录**：目录在 = 账本在；目录不在 = 一条记录都没有。
@@ -2797,6 +2860,26 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
         async load(goalId) {
             const run = queue.then(async () => {
                 const file = path.join(root, `${encodeGoalId(goalId)}.jsonl`);
+                // ★★★ T1：**先 stat** —— 缓存命中与否全靠这三个读数（mtime/size/ino）。
+                let stat = null;
+                try {
+                    stat = await fsp.stat(file);
+                } catch (error) {
+     // degrade: 读不到 ⇒ 这一格退成空数组（降级）
+                    if (error?.code === 'ENOENT') {
+                        // ★ 分片没了 ⇒ 这一格也不该有缓存（文件没了 = 账本没了）。
+                        shardCache.delete(file);
+                        return [];
+                    }
+                    logger?.warn?.(`[dsh-goal-contract] 分片账本读不出来（按空账本处理）：${file} — ${error?.message ?? error}`);
+                    return [];
+                }
+                const key = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+                const cached = shardCache.get(file);
+                // ★★ 命中 ⇒ **直接给缓存里的数组**（不 readFile、不 JSON.parse）。
+                //   ★ 返回的是**同一个数组引用** —— 调用方只许读、不许改
+                //   （本仓所有消费点都是 filter / 拷贝，不改原数组）。
+                if (cached && cached.key === key) return cached.entries;
                 let text;
                 try {
                     text = await fsp.readFile(file, 'utf8');
@@ -2811,6 +2894,8 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                 const { entries } = parseLedgerJsonl(text, {
                     onBadLine: (info) => warnBadLedgerLine(logger, file, info),
                 });
+                // ★★★ T1：解析出来的结果**进缓存**（下一次同一个分片只 stat）。
+                shardCache.set(file, { key, entries });
                 return entries;
             });
             queue = run.then(() => undefined, () => undefined);
@@ -2834,6 +2919,9 @@ export function shardLedgerPort({ dir, logger = console } = {}) {
                 //   不收尾的话，下一条记录会粘在那半截行后面 ⇒ **两条一起坏**。
                 await ensureTrailingNewline(file);
                 await fsp.appendFile(file, JSON.stringify(entry) + '\n');
+                // ★★★ T1：**写完立刻丢掉这一格的缓存** ——
+                //   「读 → 写 → 再读」必须读到刚写进去的那条（读后写一致）。
+                shardCache.delete(file);
             });
             queue = run.then(() => undefined, () => undefined);
             return run;
@@ -3501,6 +3589,7 @@ function safeTable(domain, name) {
  *   read: (goalId: string) => Promise<Contract|null>,
  *   history: (goalId: string, limit?: number) => Promise<LedgerEntry[]>,
  *   currentRevision: (goalId: string) => Promise<number>,
+ *   lastVisibleAt: (goalId: string) => number,
  *   state: (goalId: string) => Promise<{state: string, at: number|null, reason: string, by: string}>,
  *   contractsSnapshot: () => Promise<Map<string, Contract>>,
  * }}
@@ -3513,6 +3602,20 @@ export function createLedger(port, { logger = console } = {}) {
         const id = String(value ?? '').trim();
         return id === '' ? DEFAULT_GOAL_ID : id;
     };
+    /**
+     * ★★★ T1：**可见水位**（goalId → 最近一条「可见」账本条目的 `at`）。
+     *
+     * ★ 用途：面板「每轮结束要不要刷新」的判据 —— 面板上用户看得见的数据
+     *   真的变了才刷新（原来的做法是**每轮都刷**，白刷一堆）。
+     *
+     * ★ **只在内存里**：不落盘、不做额外 I/O（读一次账本就够了 ——
+     *   水位是「写的时候顺手记一下」得到的）。
+     * ★ 进程重启后从 0 开始 ⇒ 第一轮 `turn/end` 会刷一次（fail-open：
+     *   宁可多刷一次，不许漏刷）。
+     *
+     * @type {Map<string, number>}
+     */
+    const visibleAtMap = new Map();
     /**
      * 只留下**属于这个会话**的条目。
      *
@@ -3576,6 +3679,23 @@ export function createLedger(port, { logger = console } = {}) {
                 }
             }
             return 'ok';
+        },
+        /**
+         * ★★★ T1：**可见水位**（同步只读）—— 这个目标最近一条「可见」账本条目的时刻。
+         *
+         * ★ 用途：投影在 `turn/end` 时拿它当判据 ——
+         *   `lastVisibleAt(goalId) > state.visibleAt` ⇒ 面板上看得见的数据真的变了 ⇒ 刷新；
+         *   否则 ⇒ **原样返回同一个 state 引用**（零下游开销）。
+         *
+         * ★ **同步**（不是 Promise）：投影的 `apply` 必须是同步函数。
+         * ★ **只读内存**：不落盘、不读盘（写的时候顺手记的）。
+         * ★ 没有可见条目 ⇒ 0。
+         *
+         * @param {string} goalId 目标（会话）id。
+         * @returns {number} 最近一条可见条目的时刻（没有 ⇒ 0）。
+         */
+        lastVisibleAt(goalId) {
+            return visibleAtMap.get(goalIdOf(goalId)) ?? 0;
         },
         /**
          * 追加一条记录（只追加；旧条目不动）。
@@ -3660,6 +3780,13 @@ export function createLedger(port, { logger = console } = {}) {
             const goalId = goalIdOf(entry.goalId);
             const frozen = freezeEntry(entry, goalId);
             await port.append(goalId, frozen);
+            // ★★★ T1：**写成功后**更新可见水位（只有「可见变更」才动它）。
+            //   记账类留痕（action / route / capture-sample）**不**动 ——
+            //   它们不改变面板上用户看得见的东西。
+            //   ★ 条目没带时刻 ⇒ 用现在（`Date.now()`），保证水位单调往前。
+            if (isVisibleLedgerKind(frozen.kind)) {
+                visibleAtMap.set(goalId, Number(frozen.at) || Date.now());
+            }
             // ★★★ t75：round 这类条目没有 revision，原来会打成「#NaN」——看着像序号坏了。
                 //   没有 revision 就不打这一段（不动 revision 语义，只改日志文案）。
                 const revisionTag = Number.isFinite(Number(frozen.revision)) ? `#${frozen.revision}` : '#-';

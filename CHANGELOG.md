@@ -4,6 +4,26 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.2 — 2026-12-13
+
+### 目标面板的刷新与取数变「清亮」：只在可见数据变了才刷新
+
+- **每轮结束不再无条件刷新**：以前每轮 `turn/end` 都推一次刷新信号（真实大会话里 626 条信号中有 459 条来自它，占 73%），横幅与面板各自再拉一遍全量状态。现在只有账本里出现**面板可见**的变更（提交验收、记账卡/清单变化、用户答复等）才触发；`action` / `route` / `capture-sample` 这类纯流水不再触发。
+- **一次状态构建只读一遍账本**：分片账本加了读缓存（按文件 mtime/size 命中，append 后失效），同一份 5.24MB 分片从 4 次全量读降到 1 次，账本读取从 127.87ms 降到 35.8ms。
+- **回包只发最近 200 条**（计数上限，不是体积上限）：默认回包从 5.432MB 降到 1.054MB（另一大会话 3.107MB → 0.729MB），并新增 `entryTotal` / `entriesTruncated` 与 `entryLimit`（0 = 全量）供台账按需加载。
+- **客户端同一刷新信号只取一次数**：横幅 / 铃铛 / 进度条 / 面板共用一个按会话的取数仓库（在途去重 + 订阅），同一信号从 2 条请求降到 1 条。
+- **验收完成度与逐条勾选态改由服务端按全量下发**：回包裁剪不会再让「已完成 N/M」少算；面板树用服务端下发的勾选态渲染，不再为看树补拉全量。
+- **点验收勾立即生效**：修复了一个用户可见回归——回包裁剪后点验收勾要刷新页面才变；现在写成功后会取一次最新状态、用服务端全量口径重渲染（不刷新页面、也不多发请求）。
+
+**已知边界**：
+
+- `turn/end` 不再无条件兜底刷新 ⇒ 纯时间驱动的字段（欠账到期、stuck 计时）要等下一次可见写入才更新。
+- 200 是**计数上限**，不是体积上限：真实条目平均约 4.5KB，最近 200 条本身约 1MB（空条目的地板约 0.19MB）。
+- 分片读缓存按访问过的会话增长、无上限（长跑内存会随之上涨）。
+- 无 sessionId / 取水位抛错时按 fail-open **多刷一次**（宁可多刷，不静默停刷）。
+
+实测读数见 `docs/measurements/2026-12-13-refresh-gating-and-payload.md`（全量 3469 条测试 / 失败 0）。
+
 ## 0.5.1 — 2026-12-12
 
 ### 修三个「看起来没问题、其实不对」的地方
@@ -117,6 +137,26 @@
 ### 一条命令看 14 条读数
 
 新增 `scripts/evidence-0.5.0.mjs`：一条命令打印 14 条验收读数（迁移逐条 diff、判据冻结、连续失败升级、改范围要批准、4 工具 13 动作、注入计数、旧名残留……），任一条不满足就非零退出。**干净检出里也能跑**，谁都能一条命令复验。
+
+## 0.5.2 — 2026-12-13 (English)
+
+### Lighter refresh and fetch on the goal panel: refresh only when visible data changed
+
+- **No more unconditional refresh at the end of every turn**: previously every `turn/end` pushed a refresh signal (in a real large session 459 of 626 signals came from it — 73%), and the banner and panel each fetched the full state again. Now a refresh is triggered only by a change that is **visible on the panel** (acceptance submitted, card/queue changes, user answers, and so on); pure bookkeeping kinds such as `action` / `route` / `capture-sample` no longer trigger it.
+- **One ledger read per state build**: the shard ledger now caches reads (keyed by file mtime/size, invalidated on append). The same 5.24MB shard went from 4 full reads to 1, and ledger time dropped from 127.87ms to 35.8ms.
+- **The response carries only the latest 200 entries** (a count cap, not a size cap): the default payload dropped from 5.432MB to 1.054MB (another large session: 3.107MB → 0.729MB), with new `entryTotal` / `entriesTruncated` fields and an `entryLimit` request parameter (0 = everything) for loading the full ledger on demand.
+- **The client fetches once per refresh signal**: banner, bell, progress bar and panel share one per-session fetch store (in-flight dedupe + subscriptions), so one signal costs 1 request instead of 2.
+- **Acceptance completion and per-item checked state are now computed server-side from the full ledger**: trimming no longer makes "done N/M" undercount, and the panel tree renders from the server's checked state instead of fetching the full ledger just to draw the tree.
+- **Acceptance toggles take effect immediately**: fixed a user-visible regression where, after trimming, clicking an acceptance checkbox only showed up after a page refresh; a successful write now fetches the latest state once and re-renders from the server's full-ledger view (no page refresh, no extra requests).
+
+**Known limits**:
+
+- `turn/end` no longer refreshes as a fallback, so purely time-driven fields (debt due dates, stuck timers) update on the next visible write.
+- 200 is a **count cap**, not a size cap: real entries average about 4.5KB, so the latest 200 entries are about 1MB by themselves (the empty-entries floor is about 0.19MB).
+- The shard read cache grows with the number of sessions visited and has no upper bound (long-running memory grows with it).
+- When the session id is missing or reading the watermark throws, the plugin fails open and **refreshes one extra time** rather than silently stopping refreshes.
+
+Measurements: `docs/measurements/2026-12-13-refresh-gating-and-payload.md` (full suite: 3469 tests / 0 failed).
 
 ## 0.5.1 — 2026-12-12 (English)
 

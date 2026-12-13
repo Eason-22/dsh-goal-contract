@@ -3158,7 +3158,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.1';
+export const PLUGIN_VERSION = '0.5.2';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -7096,6 +7096,135 @@ export async function runChangelogCleanupOnce(pluginRoot, { logger = console, no
     }
 }
 
+// ══════════════════════════════════════════════════════════════════════════
+// ★★★ 可见水位闸（2026-12-12 性能清亮 · T2）
+// ══════════════════════════════════════════════════════════════════════════
+//
+// ★ 要解决什么：
+//   以前每轮 goal 工具跑完都会走一遍**完整状态构建**（`readGoalContractState`）——
+//   一次要读 4 遍分片账本、拼 3~5MB 的回包（实测 ≈140ms），
+//   **哪怕账本里一个可见字节都没变**（只有记账类留痕：action / route / capture-sample）。
+//   ⇒ 面板拿到的还是同一份数据 —— 纯白花时间。
+//
+// ★ 口径（**只有这一份**，别处另写就会漂）：
+//   「可见水位」= 该会话最近一条**可见**账本条目的 at（`ledger.lastVisibleAt`）。
+//   可见 kind 由 `src/ledger.js` 的 `isVisibleLedgerKind` 判定。
+//   水位没变 ⇒ 面板可见数据没变 ⇒ **一个字节都不构建**。
+//
+// ★ fail-open（硬约束）：这道闸只允许**省掉构建**，绝不允许**少发状态**。
+//   账本没建好 / `lastVisibleAt` 不存在 / 它抛错 / 水位 Map 读写出错
+//   ⇒ 一律退回老行为（照旧构建并发布）。
+
+/**
+ * 每个会话「上次已发布状态的可见水位」（sessionId → at）。
+ *
+ * ★ 为什么是**模块级**（不是 apply 的局部变量）：发布器是**懒创建**的，
+ *   而 apply 可能被反复调用（配置变更）⇒ 水位必须跨调用存活；
+ *   否则每轮都退化成「首次 ⇒ 照旧构建」，闸等于没装。
+ * ★ apply() 开头会清一次（换了一份新账本 ⇒ 旧水位不再作数）。
+ *
+ * @type {Map<string, number>}
+ */
+const lastPublishedVisibleAt = new Map();
+
+/**
+ * 取一个会话的可见水位（**同步只读**）。
+ *
+ * ★ 返回 `null` 的意思是「**拿不到水位**」—— 不是「水位是 0」。
+ *   调用方据此降级（照旧构建），绝不把「不知道」当成「没变化」。
+ *
+ * @param {any} ledger 账本（可以是 null —— 账本还没建好）。
+ * @param {string} sessionId 会话 id。
+ * @returns {number|null} 水位（毫秒时间戳）；`null` = 不可用。
+ */
+export function visibleWaterMarkOf(ledger, sessionId) {
+    try {
+        if (!ledger || typeof ledger.lastVisibleAt !== 'function') return null;
+        const at = Number(ledger.lastVisibleAt(sessionId));
+        if (!Number.isFinite(at)) return null;
+        return Math.floor(at);
+    } catch {
+        // degrade: 取不到水位 ⇒ 交回 null（调用方照旧构建，不许因此少发状态）。
+        return null;
+    }
+}
+
+/**
+ * 造一个「可见水位读取器」—— 投影注册链要用的那个（`lastVisibleAtOf`）。
+ *
+ * ★★★ T16（B3 残留修复）：**三态透传**，不许把「拿不到」塌成 0。
+ *   · `visibleWaterMarkOf` 返回 `null`（账本没建好 / 没有 lastVisibleAt 方法 / 它抛错）
+ *     ⇒ 这里也返回 **null**（= **未知**）。投影那一侧据此走 fail-open（多刷一次），
+ *     `0` 才不会把「不知道」冒充成「没有可见变化」。
+ *   · `0` ⇒ **原样返回 0**（= **已知**：这个会话还没有任何可见条目）—— 投影按它正常比较，
+ *     不会每轮刷新。
+ *   · `> 0` ⇒ 原样返回时间戳。
+ *
+ * ★ 为什么必须分开（t14 立的口径）：`0` 与「未知」混为一谈时，
+ *   重启后（内存水位表为空）要么每轮都刷新，要么真正读不到时静默不刷 —— 两种都是错的。
+ *   这条读法**只搬运**三态，判断在投影侧（`readVisibleAt`）与发布器闸（`visibleWaterMarkOf`）各做一次。
+ *
+ * @param {any|(() => any)} getLedger 取账本（可以是账本本身，也可以是取账本的函数）。
+ * @returns {(sessionId: string) => number|null} 可见水位：时间戳 / 0（已知，没有条目）/ null（未知）。
+ */
+export function lastVisibleAtReaderOf(getLedger) {
+    return (sessionId) => {
+        const led = typeof getLedger === 'function' ? getLedger() : getLedger;
+        // ★ 原样交回：null 就是「未知」，0 就是「已知且没有可见条目」—— 这一层不许改写语义。
+        return visibleWaterMarkOf(led, sessionId);
+    };
+}
+
+/**
+ * 造一个「带可见水位闸」的发布器。
+ *
+ * ★ 闸的判据（**只有这一条**）：**构建前**比较
+ *   `ledger.lastVisibleAt(sessionId)` 与「上次发布时记下的水位」：
+ *   - 相等（含两边都是 0）⇒ 直接返回 `{ appended: false, reason: 'unchanged' }`，
+ *     **一个字节都不构建**（省掉那 ≈140ms 的完整状态构建）。
+ *   - 不等 / 首次（Map 里没记录）⇒ 走原流程（构建 + 发布）。
+ *   - 构建完成后：append 成功 ⇒ 记水位；构建完被指纹判定 `unchanged` ⇒ **也记水位**
+ *     （否则下一轮又会重复构建一遍同样的数据）。
+ *
+ * ★ fail-open：水位取不到 / `lastVisibleAt` 抛错 / Map 读写出错
+ *   ⇒ 一律照旧构建并发布（**绝不让闸把该写的状态丢掉**）。
+ *
+ * @param {object} options
+ * @param {any|(() => any)} [options.ledger] 账本（或取账本的函数 —— 账本常常晚于发布器建好）。
+ * @param {(sessionId: string) => any} options.publish 原来的发布动作（构建 + 写会话事件）。
+ * @param {Map<string, number>} [options.published] 记水位的 Map（默认用模块级那一份）。
+ * @returns {(sessionId: string) => Promise<{appended: boolean, reason?: string}>}
+ */
+export function createGatedGoalContractPublisher({ ledger = null, publish, published = lastPublishedVisibleAt } = {}) {
+    const resolveLedger = () => (typeof ledger === 'function' ? ledger() : ledger);
+    return async function publishGated(sessionId) {
+        const key = String(sessionId ?? '');
+        let at = null;
+        let skip = false;
+        try {
+            at = visibleWaterMarkOf(resolveLedger(), sessionId);
+            skip = at !== null && published.has(key) && published.get(key) === at;
+        } catch {
+            // degrade: 闸自己出错 ⇒ 当作「没有水位」（照旧构建）。
+            at = null;
+            skip = false;
+        }
+        if (skip === true) {
+            return { appended: false, reason: 'unchanged' };
+        }
+        const result = await publish(sessionId);
+        // 记水位：append 成功 ⇒ 记；构建完被指纹判定 unchanged ⇒ **也记**（别每轮重复构建）。
+        if (at !== null && (result?.appended === true || result?.reason === 'unchanged')) {
+            try {
+                published.set(key, at);
+            } catch {
+                // degrade: 记不住就记不住（下一轮多构建一次而已，不影响正确性）。
+            }
+        }
+        return result;
+    };
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -7128,6 +7257,8 @@ export function apply(ctx, config = {}) {
   //   只记一条 debug 日志，**绝不**让插件加载失败或影响工具执行。
   let publishGoalContractState = () => Promise.resolve({ appended: false, reason: 'not-ready' });
   let goalContractPublisher = null;
+  // ★★★ 可见水位闸用的那一个（包住发布器：水位没变 ⇒ 不构建）。
+  let goalContractGatedPublisher = null;
   // ★★★ task-85：**账本必须放在外层作用域**。
   //   原来 `const ledger = createLedger(...)` 写在下面那个 `try { … }` **块里**（块作用域），
   //   而发布器闭包在**块外** ⇒ 闭包里引用 `ledger` 抛
@@ -7140,6 +7271,10 @@ export function apply(ctx, config = {}) {
   //   宿主给的句柄形状是 { stateOf(session), readerFor(session), dispose() } ——
   //   stateOf 收的是**会话对象**（不是会话 id），所以取会话对象也要一起做。
   let goalContractProjectionHandle = null;
+  // ★★★ 可见水位闸：每次 apply 都从「没发布过」重新起算 ——
+  //   换了一份新账本（goalContractLedger 会被重新建）⇒ 旧水位不再作数，
+  //   第一轮照旧构建一次（fail-open：宁可多构建一次，也不漏发状态）。
+  lastPublishedVisibleAt.clear();
   try {
     // ① 注册投影（异步；apply 不是 async，所以用 void + catch 接住失败）。
     // ① 注册投影（官方 Cordis 口径；apply 不是 async，所以用 void + 回调接住结果）。
@@ -7149,6 +7284,10 @@ export function apply(ctx, config = {}) {
     //    本插件的 apply() 保持同步（硬约束），子 fiber 的加载/失败都不影响插件其余部分。
     void attachGoalContractProjection(ctx, {
       logger,
+      // ★★★ 可见水位（2026-12-12 性能清亮 · T2）：投影注册链一路传下去的那个比较值。
+      //   口径：该会话最近一条**可见**账本条目的 at（记账类留痕不算可见）。
+      //   账本还没建好 / `lastVisibleAt` 不存在 ⇒ 一律 0（不抛、不返回 null）。
+      lastVisibleAtOf: lastVisibleAtReaderOf(() => goalContractLedger),
       onSettled: ({ handle, error }) => {
         if (error) {
           logger.warn?.('[' + name + '] goalContract 投影注册失败（客户端将降级显示「数据源不可用」）: ' + (error?.message ?? error));
@@ -7190,8 +7329,17 @@ export function apply(ctx, config = {}) {
             diagnosticDir,
             logger,
           });
+          // ★★★ 可见水位闸（2026-12-12 性能清亮 · T2）：
+          //   账本里**没有可见变化** ⇒ 这一轮**一个字节都不构建**
+          //   （省掉 readGoalContractState 那 ≈140ms 的完整状态构建）。
+          //   ★ 账本是**延迟取**的（建发布器时账本可能还没建好 ⇒ 用函数取，不按值捕获）。
+          //   ★ 闸只省构建、不省发布：水位取不到 / 抛错 ⇒ 照旧构建并发布（fail-open）。
+          goalContractGatedPublisher = createGatedGoalContractPublisher({
+            ledger: () => goalContractLedger,
+            publish: (targetSessionId) => goalContractPublisher.publish(targetSessionId),
+          });
         }
-        return goalContractPublisher.publish(sessionId);
+        return goalContractGatedPublisher(sessionId);
       } catch (error) {
      // degrade: ★★ task-99：**失败原因必须落盘**。
         // ★★ task-99：**失败原因必须落盘**。
