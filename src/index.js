@@ -11449,7 +11449,13 @@ const rememberAction = (sessionId, execution) => {
                   try {
                       const key = toolName.trim();
                       // ★★★ t32：**按会话隔离** —— 用现成的 sessionIdOf(execution)（与其它闸同一取法）；
-                      //   取不到会话 id（''）由计数器落固定兜底桶，不会退化成全班共用一份计数（t25 跨会话误拦）。
+                      //   不会退化成全班共用一份计数（t25 跨会话误拦）。
+                      // ★★★ t35（口径与实现对齐，纯注释）：**接线层取不到会话 id 的调用不计数、直接放行（fail-open，不误伤）** ——
+                      //   tools/result 钩子计数前就有 `if (sessionId === '' || tool === '') return;` 早退
+                      //   （sessionIdOf 对「没有 agent / session.id 空 / 只有空白 / id 为 null」都返回 ''）
+                      //   ⇒ 这里的 failSessionId 为 '' 时计数器里根本没有该会话桶 ⇒ shouldInterrupt=false ⇒ 放行。
+                      //   兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION} 只在**零件层直接调用 createFailCounter** 时有用
+                      //   （lane-fail-counter 的用例覆盖那一层），在接线层不可达。
                       const failSessionId = sessionIdOf(execution);
                       if (key === '' || !failCounter.shouldInterrupt(failSessionId, key)) return null;
                       const denial = formatFailInterruptDenial(key, failCounter.current(failSessionId, key));
@@ -14161,6 +14167,9 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     const sessionId = sessionIdOf(execution);
                     const tool = String(execution?.name ?? execution?.tool ?? '').trim();
+                    // ★★★ t35（口径与实现对齐，纯注释）：接线层「取不到会话 id 的调用不计数、直接放行（fail-open，不误伤）」——
+                    //   就是这一行早退：'' 的失败不喂给 failCounter（也不 reset），guard 那边查不到桶 ⇒ 放行。
+                    //   ⇒ 零件层的兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION} 在接线层走不到（只在直接调用 createFailCounter 时用）。
                     if (sessionId === '' || tool === '') return;
                     if (result?.isError !== true) {
                         rememberSuccess(sessionId, tool);
@@ -16613,7 +16622,13 @@ const READONLY_TOOL_NAME_SET = new Set(READONLY_TOOL_NAMES);
  */
 export const FAIL_COUNTER_SESSION_TTL_MS = 30 * 60 * 1000;
 
-/** 取不到会话 id 时的**固定兜底桶**（用控制字符前缀，不会与真实会话 id 撞车；也不等于「所有人都算在一起」）。 */
+/**
+ * **零件层**的固定兜底桶：直接调用 {@link createFailCounter} 时，空 / 空白会话 id 落在这里
+ * （用控制字符前缀，不会与真实会话 id 撞车；也不等于「所有人都算在一起」）。
+ * ★★★ t35：**只在零件层被直接调用时使用** —— 接线层（apply 的 tools/result 钩子）在计数前就早退
+ *   `if (sessionId === '' || tool === '') return;` ⇒ 取不到会话 id 的调用**不计数、guard 直接放行（fail-open，不误伤）**，
+ *   兜底桶在接线层不可达（lane-fail-counter 覆盖的是零件层；lane-fail-wire 覆盖接线层的行为）。
+ */
 export const FAIL_COUNTER_FALLBACK_SESSION = '\u0000no-session';
 
 /**
@@ -16626,6 +16641,9 @@ export const FAIL_COUNTER_FALLBACK_SESSION = '\u0000no-session';
  *   - `sessionId` 为空（'' / 空白 / null）⇒ 落固定兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION}，
  *     **不许退化成全班共用**（兜底桶与任何正常会话互不污染）；
  *   - 阈值 {@link FAIL_INTERRUPT_THRESHOLD}=6 与只读白名单 {@link READONLY_TOOL_NAMES} 均未动。
+ * ★★★ t35（口径与实现对齐，纯注释）：兜底桶是**零件层**语义 —— 直接调用本函数时空 / 空白会话 id 落固定桶。
+ *   **接线层**（apply 的 tools/result 钩子）取不到会话 id 的调用**不计数、直接放行（fail-open，不误伤）**：
+ *   钩子在计数前就 `if (sessionId === '' || tool === '') return;` 早退，guard 查不到桶就不拦 —— 兜底桶在接线层不可达。
  *
  * @param {{ ttlMs?: number, now?: () => number }} [options] 仅供测试注入时钟/TTL；不传走默认 30 分钟。
  * @returns {{
@@ -16642,7 +16660,7 @@ export function createFailCounter(options = {}) {
   /** 会话 key → { counts: Map<工具名, 连续失败次数>, at: 最后一次失败时刻 }。 */
   const sessions = new Map();
 
-  /** 会话 id 归一：取不到（空）⇒ 固定兜底桶（不是 ''，也不与正常会话共用）。 */
+  /** 会话 id 归一（零件层）：取不到（空 / 空白）⇒ 固定兜底桶（不是 ''，也不与正常会话共用；接线层不会走到这里）。 */
   const sessionKeyOf = (sessionId) => {
     const raw = String(sessionId ?? '').trim();
     return raw === '' ? FAIL_COUNTER_FALLBACK_SESSION : raw;
@@ -16729,7 +16747,8 @@ export function createFailCounter(options = {}) {
   };
 
   /**
-   * 显式清掉某个会话的全部计数（只动这一个会话桶；空会话 id 清的是兜底桶）。
+   * 显式清掉某个会话的全部计数（只动这一个会话桶；**零件层**直接调时，空会话 id 清的是兜底桶
+   * {@link FAIL_COUNTER_FALLBACK_SESSION}；接线层取不到会话 id 的调用本来就不计数，见上）。
    * @param {string} sessionId
    * @returns {void}
    */
