@@ -4952,6 +4952,40 @@ export function formatCriticCard(critic) {
 // ── 看板目标状态（进行中 / 已完成 / 已暂停） ─────────────────────────────────
 
 /**
+ * ★★★ 0.5.3（第二块）：面板上那句「**等你确认完成**」。
+ *
+ * ★ 为什么要有：0.5.3 起模型调 complete 只是**申请完成** ⇒ 目标状态**仍是「进行中」**，
+ *   但它在**等你点头**（自动续跑已经暂停了）。面板只显示「进行中」的话，
+ *   用户看到的与实际发生的**对不上**（看着还在跑，其实停着等他）⇒ 要有一句人话。
+ *
+ * ★ 判据（**读账本里那一条**，不另算一套）：最新一条 `complete-requested`
+ *   的 `request.status === 'pending'` ⇒ 还在等（返回提示语）；
+ *   否则（declined / 没有申请）⇒ 空串（不显示）。
+ *   ★ 权威是**账本条目本身**（面板只是读者）—— 与 ledger.js 的 completionRequestOf 同一把尺。
+ */
+export const COMPLETION_PENDING_HINT = '等你确认完成';
+
+/**
+ * 这个目标**是不是在等你确认完成**（面板上要显示的那句人话；没有就返回空串）。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {string} 提示语或空串。
+ */
+export function completionPendingHintOf(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const entry = list[i];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        if (String(entry.kind ?? '') !== 'complete-requested') continue;
+        const request = entry.request && typeof entry.request === 'object' && !Array.isArray(entry.request)
+            ? entry.request
+            : null;
+        return String(request?.status ?? '') === 'pending' ? COMPLETION_PENDING_HINT : '';
+    }
+    return '';
+}
+
+/**
  * 目标状态的**唯一真相**：状态 → 中文文案 + 宿主配色变量。
  *
  * ★ 为什么用 CSS 变量而不是硬编码颜色：宿主有明暗两套主题，
@@ -14490,6 +14524,11 @@ export function createGoalPanel(React) {
                         ? 'var(--dsw-alias-state-error-primary)'
                         : 'var(--dsw-alias-state-success-primary)'));
             const dashboardStatusText = goalStatus.text;
+            // ★★★ 0.5.3（第二块）：**「等你确认完成」**那一句（模型申请了收尾、等你点头）。
+            //   ★ 判据读账本里最新那条完成申请（面板只是读者，权威在账本条目上）。
+            const dashboardCompletionHint = completionPendingHintOf(
+                Array.isArray(state?.entries) ? state.entries : [],
+            );
             // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
             //   ★ 已结案的验收**不在待办里**（formatAcceptanceCounts 已把它们剔出去）。
             // ★★ UI-3（2026-11-26，用户报障：「验收条在卡片里正确显示了一遍，卡片外又整段
@@ -14988,7 +15027,25 @@ export function createGoalPanel(React) {
                                 background: dashboardStatusColor,
                             },
                         }),
-                        h('span', { 'data-role': 'panel-dashboard-status-text' }, dashboardStatusText)),
+                        h('span', { 'data-role': 'panel-dashboard-status-text' }, dashboardStatusText),
+                        // ★★★ 0.5.3（第二块）：「**等你确认完成**」——状态还是「进行中」，
+                        //   但模型在**等你点头**（自动续跑已暂停）⇒ 面板要有一句人话，
+                        //   不然用户看到的与实际发生的对不上。
+                        ...(dashboardCompletionHint === ''
+                            ? []
+                            : [h('span', {
+                                'data-role': 'panel-dashboard-completion-hint',
+                                title: '模型已申请收尾，等你确认后才真的完成（自动续跑已暂停）',
+                                style: {
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    flex: '0 0 auto',
+                                    fontSize: '12px',
+                                    lineHeight: '18px',
+                                    color: 'var(--dsw-alias-state-warn-primary)',
+                                },
+                            }, dashboardCompletionHint)])),
                     // 进度（3/5 条）。
                     h('span', {
                         'data-role': 'panel-dashboard-progress',

@@ -3147,6 +3147,35 @@ export const COMPLETION_CONFIRM_CARD_TEXT = [
 ].join('\n');
 
 /**
+ * ★★★ 0.5.3 第二轮修复：那张确认卡的**机器可读规格**。
+ *
+ * ★ 为什么**从卡面里取**而不是另写一份：卡面（{@link COMPLETION_CONFIRM_CARD_TEXT}）是**唯一**那份
+ *   用户看得见的文案；选项的字必须**与卡面上写的逐字相同**，宿主才认得出「用户点了哪个」。
+ *   另写一份 ⇒ 两边一漂，宿主就认不出来了（功能静默变摆设）。
+ *   ⇒ 这里**从卡面派生**（卡面是唯一真相）。
+ *
+ * ★ 卡面上那两行是「· <选项字> —— <说明>」⇒ 取行首那个词就是选项字。
+ */
+const COMPLETION_CONFIRM_OPTION_LABELS = COMPLETION_CONFIRM_CARD_TEXT
+    .split('\n')
+    .slice(1)
+    .map((line) => String(line).replace(/^·\s*/u, '').split(' ——')[0].trim())
+    .filter((one) => one !== '');
+
+/** 「确认收尾」那个选项的字（用户点了它 ⇒ 点头）。 */
+export const COMPLETION_CONFIRM_OPTION_APPROVE = COMPLETION_CONFIRM_OPTION_LABELS[0] ?? '';
+/** 「还没完」那个选项的字（用户点了它 ⇒ 拒绝，目标继续进行中）。 */
+export const COMPLETION_CONFIRM_OPTION_REJECT = COMPLETION_CONFIRM_OPTION_LABELS[1] ?? '';
+/**
+ * ★ 卡面上那句**问用户什么**的**识别片段**（宿主拿它认出「这条待答问题就是那张确认卡」）。
+ *
+ * ★ 为什么要有它：宿主那条「完成确认」通道要认出**哪一条**待答问题是确认卡 ——
+ *   而模型是照抄卡面的 ⇒ 卡面上那句问句会逐字出现在那条问题的正文里。
+ *   ★ 认不出 ⇒ 走「用户在对话里说了话」那条路（照样能判，只是不吃「点了按钮」这一种）。
+ */
+export const COMPLETION_CONFIRM_QUESTION_MARK = '要不要现在收尾';
+
+/**
  * ★★★ task-A-5：accept 这一路认哪些字段（白名单外的字段一律拒）。
  *
  * ★ 与老 goal_accept 的参数**逐项一致** —— 不许另写一套：写第二套就会漂
@@ -10276,14 +10305,27 @@ downgradeApproved = null,
                 sessionId: String(exec?.agent?.session?.id ?? ''),
                 reason,
                 summary,
-                requestedAt: Number(request?.at ?? 0),
             });
         } catch (error) {
             // degrade: 问不到用户 ⇒ 当「还没答复」（绝不当作批准）
             logger?.warn?.(`[dsh-goal-contract] 问「完成确认」失败（按还没答复处理）: ${error?.message ?? error}`);
             verdict = null;
         }
-        if (verdict?.confirmed === true) {
+        // ★★★ 0.5.3 第二轮修复 ①：**approve 必须与「这一次申请」绑定** ——
+        //   只有**已经存在一条 pending 的完成申请**时，这次的 approve 才算数。
+        //   ★ 为什么：第一次调用（还没有申请）就 approve ⇒ 用户**上一轮**随口一句
+        //     「完成了」会把一个**还没问过他**的目标直接关掉（失败当成功）。
+        //   ⇒ 没有申请 ⇒ 这次 approve **作废** ⇒ 只能 pending ⇒ 模型必须先挂那张问句卡，
+        //     等用户答了再调一次 complete（那时才有申请、才认他的答复）。
+        //   ★ **reject 不受这条限制**（用户说「还没完」⇒ 目标继续进行中，这个语义任何时候都对）。
+        const hasPendingRequest = request?.pending === true;
+        // ★ 这句话必须发生在**这次申请之后**（沿用申请条目的 at）：
+        //   申请之前说的话不算数（那是他上一轮说的，不是对这张卡的回应）。
+        const spokeAt = Number(verdict?.at ?? 0);
+        const requestedAt = Number(request?.at ?? 0);
+        const afterRequest = requestedAt <= 0 || spokeAt > requestedAt;
+        const approved = verdict?.confirmed === true && hasPendingRequest && afterRequest;
+        if (approved) {
             // ② 用户点头了 ⇒ 真的收尾（凭据带下去，账本里留「谁在什么时候点的头」）。
             const at = Number(verdict.at) || 0;
             const quote = String(verdict.quote ?? '');
@@ -10641,7 +10683,7 @@ downgradeApproved = null,
                 confirmationAt: 0,
                 message: `「${reason}」—— 但收尾要用户点头，所以现在只是「申请完成」。`
                     + '目标状态仍是「进行中」，已标成「等你确认完成」，**自动续跑暂停**（不再一轮轮空跑、不烧 token）。'
-                    + `\n下一步：调 goal_ask(action:"ask") 把下面这张卡挂给用户：\n${COMPLETION_CONFIRM_CARD_TEXT}`
+                    + `\n下一步：调 goal_ask(action:"ask") 把下面这张卡**照抄**挂给用户（卡面与两个选项逐字照抄）：\n${COMPLETION_CONFIRM_CARD_TEXT}`
                     + '\n★ 用户回答后**再调一次** goal_lifecycle(action:"complete")（同样的 reason）：'
                     + '他说「完成了 / 可以了」就真的收尾，说「还没完」就继续做。',
             };
@@ -12861,7 +12903,7 @@ downgradeApproved = null,
             //   （见 registerGoalSystemPromptSection：每轮都在场，不再只藏在工具 description 里）。
             //   ★ 「改现有目标 vs 另起一件事」那条路由判据仍在本描述里（英文等价句，逐字保留）：
             //     To change this goal use amend; for a separate new matter use goal_note(action:"add").
-            description: `Manage this session's goal contract: declare creates it, amend changes it, complete closes it, restart reactivates it, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete to close when done and no note is open (reason required); unmet conditions are rejected with what is missing. Use status to read progress.`,
+            description: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads progress. For work that delivers something with clear acceptance criteria, use declare to record objective, milestones, allow and deny (scope), and plan (the plan). Use amend to change the contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing.`,
             parameters: strictObject(GOAL_TOOL_PARAMS, ['action']),
             output: GOAL_OUTPUT,
             execute: async (input, ctx) => {

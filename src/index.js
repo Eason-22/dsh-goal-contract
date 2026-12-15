@@ -162,6 +162,10 @@ import {
     createNoteService,
     // ★★★ 0.5.3（第二块）：**「确认完成」那张卡的题面**（唯一一份；模型照抄挂给用户）。
     COMPLETION_CONFIRM_CARD_TEXT,
+    // ★★★ 0.5.3 第二轮修复：那张卡的**机器可读规格**（**从卡面派生** ⇒ 不会漂）。
+    COMPLETION_CONFIRM_QUESTION_MARK,
+    COMPLETION_CONFIRM_OPTION_APPROVE,
+    COMPLETION_CONFIRM_OPTION_REJECT,
     goalIdOf,
     isNativeGoalServiceAvailable,
     registerGoalTools,
@@ -11380,17 +11384,64 @@ const rememberAction = (sessionId, execution) => {
         //   ① 必须是**真人这一轮发过话**（userSpokeAt > 0 —— 回合结束就作废；
         //      自动续跑那一轮没有真人发话 ⇒ 不算「他同意了」）；
         //   ② 说的内容得是**肯定收尾**（rules.js 的 completionConfirmationVerdict：
-        //      **否定词优先** —— 「还没完 / 等等 / 还有…」⇒ reject；肯定词 ⇒ approve；
-        //      都没有 ⇒ **不知道** ⇒ 还挂着，等用户再说一句）。
+        //      疑问句不算、否定词优先、肯定词必须**在开头**）。
+        //   ★ **这一层只报「用户说了什么」**；「这次答复算不算数」（有没有 pending 申请、
+        //     这句话是不是在申请之后）由**工具层**判（tools.js 的 resolveCompletionConfirmation）
+        //     —— 一个决定只留一条路。
         //   ★ 模型自己填的 approvedBy 不算 —— 宿主只认**用户本人的原话**。
         confirmCompletion: async ({ goalId: targetGoalId, sessionId: targetSessionId } = {}) => {
             const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
             const nothing = { confirmed: false, rejected: false, at: 0, quote: '', question: '' };
             if (target === '') return nothing;
-            // ① 这一轮**真人发过话**吗？（自动续跑轮 / 宿主注入 ⇒ 不算）
+            // ★★ ① 用户**答了那张确认卡**（点了选项）⇒ 也是答复。
+            //   ★ 认法：待答清单里那条问题的正文**含卡面上那句问话**
+            //   （模型是照抄卡面的 ⇒ 那句话逐字出现），且**已经有答复**。
+            //   ★ 选项字逐字匹配（**从卡面派生** ⇒ 卡面与代码不会漂）。
+            let card = null;
+            try {
+                const pending = readPendingEntries(target);
+                for (const one of (Array.isArray(pending) ? pending : [])) {
+                    const questions = Array.isArray(one?.questions) ? one.questions : [];
+                    const isConfirmCard = questions.some((q) => String(q?.question ?? '').includes(
+                        COMPLETION_CONFIRM_QUESTION_MARK,
+                    ));
+                    if (!isConfirmCard) continue;
+                    const answer = typeof one?.answer === 'string' ? one.answer : '';
+                    if (answer.trim() === '') continue;
+                    const approved = COMPLETION_CONFIRM_OPTION_APPROVE !== ''
+                        && answer.includes(COMPLETION_CONFIRM_OPTION_APPROVE);
+                    const rejected = !approved
+                        && COMPLETION_CONFIRM_OPTION_REJECT !== ''
+                        && answer.includes(COMPLETION_CONFIRM_OPTION_REJECT);
+                    card = { approved, rejected, answer };
+                    break;
+                }
+            } catch (error) {
+                // degrade: 读不到待答清单 ⇒ 当「没答过卡」（不猜）
+                logger?.debug?.(`[dsh-goal-contract] 读待答清单失败（按没答过卡处理）: ${error?.message ?? error}`);
+                card = null;
+            }
+            if (card?.approved === true) {
+                return {
+                    confirmed: true,
+                    rejected: false,
+                    at: Date.now(),
+                    quote: String(card.answer ?? '').slice(0, 200),
+                    question: COMPLETION_CONFIRM_CARD_TEXT,
+                };
+            }
+            if (card?.rejected === true) {
+                return {
+                    confirmed: false,
+                    rejected: true,
+                    at: Date.now(),
+                    quote: String(card.answer ?? '').slice(0, 200),
+                    question: COMPLETION_CONFIRM_CARD_TEXT,
+                };
+            }
+            // ★★ ② 用户这一轮在**对话里**说了话 ⇒ 看那句话。
             const spokeAt = Number(userSpokeAt.get(target) ?? 0);
             if (spokeAt <= 0) return nothing;
-            // ② 他这一轮说的原话（逐字）。
             const spoken = String(lastUserMessages.get(target) ?? '');
             const quote = spoken.slice(0, 200);
             const verdict = completionConfirmationVerdict(spoken);

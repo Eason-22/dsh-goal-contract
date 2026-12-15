@@ -215,6 +215,11 @@ These tools are for the AI to use; you normally don't call them by hand — what
 
 > ⚠ The exceptions: **closing** a goal needs your confirmation, and so do **changing scope / acceptance / waiving acceptance** (unchanged rule); **adding a milestone** still needs nothing from you.
 
+**Two details worth knowing** (so you are not puzzled when you audit the ledger later):
+
+- **Fallback**: in the rare case where the host has no completion-confirmation channel wired up (the plugin running on a host without that line), closing falls back to the **0.5.2 behaviour** — one `complete` call closes the goal outright. You can tell afterwards: such a completion record has **no** `userApproved` credential (that is, no record of who confirmed and when). With the credential, the close **was** confirmed by you.
+- **Answers do not survive a restart**: the plugin recognises your confirmation from **what you said in this process**, and that memory is **cleared by a restart** ⇒ a confirmation given before the restart does **not** count, you have to **say it again** (the model hangs the confirmation card again). The same goes for a "not done yet" answer.
+
 ### What an acceptance item looks like
 
 In the contract **milestones are the parents and acceptance items are the children**:

@@ -25,15 +25,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildGoalToolDefinitions } from '../src/tools.js';
-import { createLedger, memoryLedgerPort, waitingHumanOf } from '../src/ledger.js';
+import { createLedger, memoryLedgerPort, waitingHumanOf, completionRequestOf } from '../src/ledger.js';
+import { completionConfirmationVerdict } from '../src/rules.js';
+import { completionPendingHintOf, COMPLETION_PENDING_HINT } from '../src/client.js';
 
 const SILENT = { info() {}, warn() {}, debug() {}, error() {} };
 
 /**
  * 造一套「真工具 + 真账本 + 假原生目标服务」。
  *
- * @param {{confirm?: 'none'|'pending'|'confirmed'|'declined'}} opts
- *   `confirm` —— 宿主那条「完成确认」通道的回话（不接 = 老口径：直接收尾）。
+ * @param {{confirm?: 'none'|'pending'|'confirmed'|'declined'|Function}} opts
+ *   `confirm` —— 宿主那条「完成确认」通道的回话：
+ *   · 'none'     —— **不接**这条通道（老接线 ⇒ 走 0.5.2 的兜底口径）；
+ *   · 'pending'  —— 还没有人答复；
+ *   · 'confirmed'—— 用户点头了；
+ *   · 'declined' —— 用户说「还没完」；
+ *   · 函数        —— **每次调用都能换回话**（用来演「先 pending 后 declined / 后 confirmed」那种序列）。
  * @returns {{defs: any[], ledger: any, native: any, confirmCalls: any[]}}
  */
 function makeEnv(opts = {}) {
@@ -59,6 +66,13 @@ function makeEnv(opts = {}) {
             return { status: 'completed', phase: 'complete' };
         },
     };
+    const presetVerdict = {
+        // ★ at = 「用户在申请之后说的」⇒ 用**晚于申请**的时刻（+1 分钟）——
+        //   工具层那道「答复必须发生在申请之后」的闸才判得过（同毫秒会误判成「之前」）。
+        confirmed: () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '完成了', question: '要收尾吗？' }),
+        declined: () => ({ confirmed: false, rejected: true, at: Date.now() + 60_000, quote: '还没完', question: '要收尾吗？' }),
+        pending: () => ({ confirmed: false, rejected: false, at: 0, quote: '', question: '' }),
+    };
     const defs = buildGoalToolDefinitions({
         ledger,
         logger: SILENT,
@@ -70,13 +84,8 @@ function makeEnv(opts = {}) {
         ...(confirm === 'none' ? {} : {
             confirmCompletion: async (request) => {
                 confirmCalls.push(request);
-                if (confirm === 'confirmed') {
-                    return { confirmed: true, rejected: false, at: 123456, quote: '完成了', question: '要收尾吗？' };
-                }
-                if (confirm === 'declined') {
-                    return { confirmed: false, rejected: true, at: 123456, quote: '还没完', question: '要收尾吗？' };
-                }
-                return { confirmed: false, rejected: false, at: 0, quote: '', question: '' };
+                if (typeof confirm === 'function') return confirm(request, confirmCalls.length);
+                return presetVerdict[confirm]();
             },
         }),
     });
@@ -237,11 +246,22 @@ test('★ 0.5.3 ②：等确认期间**自动续跑暂停**（账本标记说 wa
 // ═══════════════════════════════════════════════════════════════════════════
 
 test('★ 0.5.3 ③：用户确认之后**再调一次** complete ⇒ 才真的完成（状态 + 完成记录 + 原生目标收尾）', async () => {
-    const env = makeEnv({ confirm: 'confirmed' });
+    // ★★★ 0.5.3 第二轮修复 ①：**approve 必须与「这一次申请」绑定** ——
+    //   所以「确认」这件事**只能发生在第二次调用**（第一次调用先挂出申请）。
+    const env = makeEnv({
+        // ★ 第一遍还没人答复；第二遍用户点头了。
+        confirm: (request, n) => (n === 1
+            ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+            : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '完成了', question: '要收尾吗？' }),
+    });
     const sessionId = 's-complete-confirmed';
     const exec = await declareAndAccept(env, sessionId);
     env.native.length = 0;
 
+    // 第一次：只是**申请完成**（还没有申请 ⇒ 不许直接完成）。
+    const first = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(first.status, 'pending_confirmation', '★★ 第一次只是「申请完成」');
+    // 第二次：用户点头了 ⇒ 才真的完成。
     const result = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
 
     assert.equal(result.ok, true, `★ 确认之后这次 complete 必须成功（实际：${result.message}）`);
@@ -263,6 +283,75 @@ test('★ 0.5.3 ③：用户确认之后**再调一次** complete ⇒ 才真的�
     const done = entries.find((one) => String(one?.kind ?? '') === 'complete');
     assert.equal(done.approvedBy, 'user-approved', '★★ 完成记录里要有「用户点头」的凭据');
     assert.ok(Number(done?.userApproved?.at) > 0, '★ 凭据里要有点头的时刻');
+});
+
+test('★ 0.5.3 第二轮 ①：第一次调用没有待确认申请 ⇒ 即使用户原话含肯定词也只能 pending', async () => {
+    // ★ 这条钉的是「approve 必须与**这一次申请**绑定」：第一次调用时账本里**还没有**申请 ⇒
+    //   哪怕宿主报「用户说了『完成了』」，这次也**只能**是「申请完成」。
+    const env = makeEnv({
+        confirm: () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '完成了', question: '要收尾吗？' }),
+    });
+    const sessionId = 's-complete-first-call';
+    const exec = await declareAndAccept(env, sessionId);
+
+    const result = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+
+    assert.equal(result.status, 'pending_confirmation', '★★ 第一次调用没有申请 ⇒ 不许直接完成（仍是 pending_confirmation）');
+    assert.equal(result.awaitingConfirmation, true, '★ 回执要标出「在等你确认」');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 目标仍是「进行中」');
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete'),
+        0,
+        '★★ 账本里不许有完成记录',
+    );
+    // ★ 这一次**确实**留下了申请 ⇒ 模型接下来该去挂那张问句卡。
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete-requested'),
+        1,
+        '★ 要有一条「申请完成」的留痕（模型据此去挂问句卡）',
+    );
+});
+
+test('★ 0.5.3 第二轮 ②：答复必须发生在**这次申请之后**（申请之前说的话不算数）', async () => {
+    // ★ 这条钉的是「绑定」的第二半：哪怕账本里**有**一条 pending 申请，
+    //   用户那句话若发生在**申请之前**（= 上一轮的话），也不算数。
+    const env = makeEnv({
+        // ★ 答复时刻 = 1（很早）⇒ 早于申请写入的时刻。
+        confirm: (request, n) => (n === 1
+            ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+            : { confirmed: true, rejected: false, at: 1, quote: '完成了', question: '要收尾吗？' }),
+    });
+    const sessionId = 's-complete-before-request';
+    const exec = await declareAndAccept(env, sessionId);
+
+    const first = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(first.status, 'pending_confirmation', '★★ 第一次是「申请完成」');
+
+    // 第二次：宿主报「用户说了『完成了』」，但**这句话发生在申请之前** ⇒ 不算数。
+    const second = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(second.status, 'pending_confirmation', '★★ 答复在申请之前 ⇒ 不许直接完成');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 目标仍是「进行中」');
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete'),
+        0,
+        '★★ 账本里不许有完成记录',
+    );
+});
+
+test('★ 0.5.3 第二轮 ③：肯定判定不许只看裸子串（疑问句 / 埋在句中的肯定词都不算点头）', () => {
+    // ★ 疑问句：「完成了？」是**问**，不是同意。
+    assert.equal(completionConfirmationVerdict('完成了？'), '', '★ 疑问句不算点头');
+    assert.equal(completionConfirmationVerdict('可以收尾了吗?'), '', '★ 疑问句不算点头');
+    // ★ 埋在句中的肯定词：「上一个任务完成了，这个先放着」不是对**这个**目标的点头。
+    assert.equal(completionConfirmationVerdict('上一个任务完成了，这个先放着'), '', '★ 肯定词埋在句中不算点头');
+    assert.equal(completionConfirmationVerdict('我看到你说完成了，但我先看看测试'), '', '★ 肯定词埋在句中不算点头');
+    // ★ 否定词优先：「还没完」永远压过肯定词。
+    assert.equal(completionConfirmationVerdict('还没完'), 'reject', '★ 否定词优先');
+    assert.equal(completionConfirmationVerdict('完成了，但还有活没干完'), 'reject', '★ 否定词优先');
+    // ★ 明确措辞开头 ⇒ 算点头。
+    assert.equal(completionConfirmationVerdict('完成了'), 'approve', '★ 明确措辞开头算点头');
+    assert.equal(completionConfirmationVerdict('确认收尾'), 'approve', '★ 明确措辞开头算点头');
+    assert.equal(completionConfirmationVerdict('可以收尾了'), 'approve', '★ 明确措辞开头算点头');
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -291,6 +380,74 @@ test('★ 0.5.3 ④：用户说还没完 ⇒ 目标继续进行中（没有完�
     // ★ 目标还能继续做（重新申请一次仍然是「申请完成」那条路）。
     const again = await env.lifecycle.execute({ action: 'complete', reason: '再试一次收尾：验收条目都判完了' }, exec);
     assert.equal(again.status, 'completion_declined', '★ 用户还没改口 ⇒ 还是「用户说还没完」那一格');
+});
+
+test('★ 0.5.3 第二轮 ①：先 pending 后 declined ⇒ 自动续跑**真的**恢复（不许翻到更早那条 pending）', async () => {
+    // ★★★ 这一条钉的是 `waitingHumanOf` 的**扫描口径**：
+    //   遇到**第一条** complete-requested 就按它的 request.status 决定，**并立刻停止扫描**。
+    // ★ 旧口径（非 pending 一律 continue）会翻到**更早那条 pending** ⇒
+    //   「用户说还没完」之后仍然判成「还在等你」⇒ **自动续跑不恢复**（目标卡死）。
+    const env = makeEnv({
+        // ★ 第一遍：还没人答复（申请挂出）��第二遍：用户说「还没完」。
+        confirm: (request, n) => (n === 1
+            ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+            : { confirmed: false, rejected: true, at: Date.now() + 60_000, quote: '还没完', question: '要收尾吗？' }),
+    });
+    const sessionId = 's-complete-pending-then-declined';
+    const exec = await declareAndAccept(env, sessionId);
+
+    // 第一次：申请完成（还在等）。
+    const first = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(first.status, 'pending_confirmation', '★★ 第一次是「申请完成」');
+    assert.equal(
+        waitingHumanOf(await env.ledger.history(sessionId)).waiting,
+        true,
+        '★★ 申请挂出期间判成「还在等」（自动续跑暂停）',
+    );
+
+    // 第二次：用户说「还没完」。
+    const second = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(second.status, 'completion_declined', '★★ 第二次是「用户说还没完」');
+
+    const entries = await env.ledger.history(sessionId);
+    // ★★★ 核心判据：最新那条申请是 declined ⇒ **不许**翻到更早那条 pending。
+    assert.equal(
+        waitingHumanOf(entries).waiting,
+        false,
+        '★★ 用户说还没完 ⇒ 自动续跑必须恢复（不许再判成「还在等你」）',
+    );
+    assert.equal(
+        completionRequestOf(entries).status,
+        'declined',
+        '★★ 当前那条完成申请的状态是 declined',
+    );
+    assert.equal(completionRequestOf(entries).pending, false, '★★ 当前没有待确认的申请');
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete'),
+        0,
+        '★★ 账本里不许有完成记录',
+    );
+});
+
+test('★ 0.5.3 第二轮 ④：面板上那句「等你确认完成」—— pending 才显示，declined 不显示', async () => {
+    // ★ 面板是**读者**：权威在账本条目上（与 ledger.js 的 completionRequestOf 同一把尺）。
+    const pending = { kind: 'complete-requested', request: { status: 'pending' }, at: 10 };
+    const declined = { kind: 'complete-requested', request: { status: 'declined' }, at: 20 };
+    assert.equal(
+        completionPendingHintOf([pending]),
+        COMPLETION_PENDING_HINT,
+        '★★ 有 pending 的申请 ⇒ 面板显示「等你确认完成」',
+    );
+    assert.equal(
+        completionPendingHintOf([pending, declined]),
+        '',
+        '★★ 最新那条是 declined ⇒ 不显示（不许停在「等你确认完成」）',
+    );
+    assert.equal(completionPendingHintOf([declined, pending]), COMPLETION_PENDING_HINT, '★ pending 在后 ⇒ 显示');
+    assert.equal(completionPendingHintOf([]), '', '★ 没有申请 ⇒ 不显示');
+    assert.equal(completionPendingHintOf(null), '', '★ 脏数据不许炸（返回空串）');
+    // ★ 那句话要**是人话**（面板是给非程序员看的）。
+    assert.match(COMPLETION_PENDING_HINT, /等你/u, '★ 提示语要是中文人话');
 });
 
 test('★ 0.5.3 ①：恢复**只**针对已结案的目标（「等你拍板」的暂停不许被顺手清掉）', async () => {

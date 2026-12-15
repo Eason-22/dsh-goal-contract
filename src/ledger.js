@@ -1248,7 +1248,13 @@ export function waitingHumanOf(entries) {
             // ★★★ 0.5.3（第二块）：**「等你确认完成」也是一种「等你拍板」** ——
             //   模型申请完成（用户还没点头）⇒ 目标停在这里、**自动续跑暂停**（不烧 token），
             //   跟「二审说这条得你来定」走的是**同一条**停机机制（同一个 WAITING_HUMAN_MARK 家族）。
-            //   ★ 用户说「还没完」⇒ 写入端会再记一条 status='declined' 的申请 ⇒ 那条不算「还在等」。
+            //
+            // ★★★ **遇到第一条 complete-requested 就按它的 request.status 决定，并立刻停止扫描**
+            //   （0.5.3 第二轮修复）：`declined`（用户说还没完）⇒ **waiting:false + 立刻 return**。
+            //   ★ 以前这里对非 pending 一律 `continue` ⇒ 扫描会**继续往前找**，
+            //     于是「先申请（pending）→ 用户说还没完（declined）」这条真实序列里，
+            //     会翻到**更早那条 pending** ⇒ 判成「还在等你」⇒ **用户拒绝了目标却还停着**
+            //     （自动续跑不恢复 = 目标卡死）。现在按**最新那一条**说话。
             if (kind === 'complete-requested') {
                 const request = entry.request && typeof entry.request === 'object' ? entry.request : null;
                 if (String(request?.status ?? '') === 'pending') {
@@ -1262,7 +1268,8 @@ export function waitingHumanOf(entries) {
                         waiting: true,
                     };
                 }
-                continue;
+                // ★ 不是 pending（declined / 脏数据）⇒ 不等了，**立刻 return**（不再往前找）。
+                return { at: null, reason: '', waiting: false };
             }
             // ★ 先遇到「后来者」就是后来者说了算 —— 直接判「不用等了」。
             if (kind === 'declare' || kind === 'amend' || kind === 'accept' || kind === 'complete') {
