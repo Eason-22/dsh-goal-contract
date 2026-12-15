@@ -1876,31 +1876,38 @@ export const IDLE_ASK_CARD_PROMPT = '【空转提醒】还在正常推进就忽�
 /**
  * 这一条固定提示在**第几轮**给（= 设置页档位文案「第N轮提示」那把「轮」的尺子）。
  *
- * ★ 那把尺子是什么：档位文案里的「第N轮」= **连续无进展的第 N 轮**
- *   （`detectFrom` 就是拿「连续无进展轮数」跟它比的）⇒ 第 2 轮 = 连续第二轮没进展。
+ * ★ 那把尺子是什么：档位文案里的「第N轮」= **连续没进展的第 N 回合**
+ *   （`detectFrom` 就是拿「连续无进展轮数」跟它比的）⇒ 第 2 轮 = 连续第二个没进展的回合。
+ * ★ **两种判定模式都是「回合级」**（2026-12-15 t5 修）：
+ *   · 老判定（legacy）：`measureIdleNoProgress` **每回合量一次** ⇒ 数的就是回合；
+ *   · 新判定（active）：数「**整回合都没推进**」的末尾连续回合
+ *     （`src/detect-runtime.js` 的 `idleNoAdvanceTurnStreak`）⇒ 也是回合。
+ *   ⇒ 同一个「第2轮」在两种模式、设置页文案里是**同一件事**（不是子轮级）。
  * ★ 为什么不与现有提示撞车：四个档位的 `detectFrom` 都 ≥ 3
- *   ⇒ 现有提示最早也得到**第 3 轮**才给 ⇒ 第 2 轮是「空轮」⇒ 两句不会在同一轮撞车。
+ *   ⇒ 现有提示最早也得到**第 3 回合**才给 ⇒ 第 2 回合是「空轮」⇒ 两句不会在同一轮撞车。
  *   ★ 这也是第一个档位必须从「第2/3轮提示，第4轮拦截」改成「第3轮提示，第4轮拦截」的原因：
- *   老档位的第一次提示就落在第 2 轮 ⇒ 两句会在同一轮撞车。
+ *   老档位的第一次提示就落在第 2 回合 ⇒ 两句会在同一轮撞车。
  */
 export const IDLE_ASK_CARD_ROUND = 2;
 
 /**
  * 这一轮要不要给那条固定的 ask 卡提示（**纯函数**：本段给没给过由调用方传进来）。
  *
- * ★ 口径：**连续无进展轮数 ≥ 第 2 轮**，且**本段还没给过** ⇒ 给一次。
- *   · 「本段」= 这一串连续无进展（中间一有进展就断了 ⇒ 下一段重新给）。
+ * ★ 口径：**连续没进展的回合数 ≥ 第 2 回合**，且**本段还没给过** ⇒ 给一次。
+ *   · 「本段」= 这一串连续没进展的回合（中间一有进展就断了 ⇒ 下一段重新给）。
  *   · 「给过没有」这个标记由**调用方**存（每个会话一份）——
  *     策略状态（`createIdlePolicyState`）在「不是空转」那一轮会被清零 ⇒ 放不住它。
+ *   · 那个标记**只在真的注入出去之后**才置位（t5 修）：
+ *     槽位被现有提示 / 消息提醒 / 暂停提示占住时**不置位** ⇒ 同一段后续轮次仍能补上。
  *
  * @param {{noProgressRounds?: number, given?: boolean}} input
- *   noProgressRounds = **连续无进展轮数**（与 `detectFrom` 同一把尺子）；
+ *   noProgressRounds = **连续没进展的回合数**（两种模式都是回合级；与 `detectFrom` 同一层）；
  *   given = 本段里是不是已经给过。
  * @returns {boolean} true = 这一轮该给。
  */
 export function idleAskCardDue({ noProgressRounds = 0, given = false } = {}) {
     const rounds = normalizeNoProgressRounds(noProgressRounds);
-    if (rounds < IDLE_ASK_CARD_ROUND) return false;  // 还没到第 2 轮
+    if (rounds < IDLE_ASK_CARD_ROUND) return false;  // 还没到第 2 回合
     if (given === true) return false;                 // 本段给过了 ⇒ 不再给
     return true;
 }
@@ -1930,8 +1937,9 @@ export function createIdlePolicyState() {
  * ★★ 2026-12-15：多带出来一个字段 `askCardText` —— **第 2 轮固定注入的 ask 卡提示**。
  *   · 它是**加**出来的一条：现有三条提示（第1次/第2次/升级）、升级冷却、停止四条件
  *     **一个字都没改**；它**不占** hintsUsed、**不影响**任何档位的逐轮行为。
- *   · 调用方喂两样进来：`noProgressRounds`（**连续无进展轮数** = 档位文案那把「轮」的尺子）
- *     与 `askCardGiven`（本段给没给过 —— 状态机放不住它，由调用方每个会话存一份）。
+ *   · 调用方喂两样进来：`noProgressRounds`（**连续没进展的回合数** = 档位文案那把「轮」的尺子；
+ *     两种模式都是**回合级**）与 `askCardGiven`（本段给没给过 —— 状态机放不住它，
+ *     由调用方每个会话存一份；**只在真的注入出去之后**才置位）。
  *   · 判据与文案都在本模块（**唯一出处**）：{@link idleAskCardDue} / {@link IDLE_ASK_CARD_PROMPT}。
  *
  * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean, rhythm?: object|string|null,

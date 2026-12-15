@@ -430,24 +430,45 @@ export function buildIdleV2Rounds(turns) {
 }
 
 /**
- * 「连续无推进轮数」—— **末尾连续没有推进的轮数**（新判定内核自己的口径）。
+ * 「连续没有推进的**回合**数」—— 末尾连续几个回合**整回合都没有推进**。
  *
- * ★ 口径来源：`idle-v2` 的**逐轮推进标记**（`idleV2WindowAdvance`）——
- *   「这一轮有没有推进」由判定内核自己算（总纲 §8.4：无推进轮 = 没有新里程碑、
- *   没有新写入、没有新派活、没有新读数）⇒ 这里**只做一件事**：
- *   数末尾连续几个轮次没有推进。**不发明第二套「轮」的定义。**
- * ★ 这一把尺子就是设置页档位文案「第N轮提示」那把尺子在**新判定**下的对应物：
- *   老判定拿「连续无进展轮数」（`measureIdleNoProgress`）跟 `detectFrom` 比，
- *   新判定拿**同一件事**（连续没推进）——只是由内核的推进标记来数。
+ * ★ 口径（**回合级**，与老判定那边同一层**）：
+ *   · 一个回合（一次用户回合 = 宿主的一次 turn）里**只要有任何一个**子轮推进了，
+ *     这回合就算「有推进」；
+ *   · 一个回合里**一个子轮都没推进** ⇒ 这回合算「没推进」；
+ *   · 数**末尾连续几个**这样的回合。
+ * ★ 为什么必须是回合级（2026-12-15 t5 修）：设置页写的是「第2轮」，
+ *   老判定数的是**回合**（`measureIdleNoProgress` 每回合量一次）⇒
+ *   新判定若数**子轮**（idle-v2 把一个回合拆成「每个工具调用一轮 + 一轮正文」），
+ *   同一个「第2轮」在两种模式里就不是一回事了（一个回合里连着两次失败调用
+ *   就会数成 2 轮）⇒ 用户看到的「第2轮」和实际触发点对不上。
+ * ★ 推进标记的**口径**仍然用判定内核自己的（`idleV2WindowAdvance`：没有新里程碑、
+ *   没有新写入、没有新派活、没有新读数）—— 这里只把它**升到回合级**。
  *
- * @param {Array<{advance?: boolean}>} advance 逐轮推进结果（**按时间正序**）。
- * @returns {number} 末尾连续无推进的轮数（0 = 上一轮有推进）。
+ * @param {Array<object>} turns `collector.listTurns(sessionId)` 的结果（**按时间正序**）。
+ * @param {object} [options] 判定内核的选项（与 `detectIdleV2` 同一份）。
+ * @returns {number} 末尾连续「整回合都没推进」的回合数（0 = 上一回合有推进）。
  */
-export function idleNoAdvanceStreak(advance = []) {
-    const list = Array.isArray(advance) ? advance : [];
+export function idleNoAdvanceTurnStreak(turns = [], options = {}) {
+    const list = Array.isArray(turns) ? turns : [];
+    if (list.length === 0) return 0;
+    // ① 逐子轮的推进标记（口径 = 内核的 `idleV2WindowAdvance`，整段一起算，
+    //    这样「新读数」那套跨回合的去重口径与内核完全一致）。
+    const allRounds = buildIdleV2Rounds(list);
+    const marks = idleV2WindowAdvance(allRounds, options);
+    // ② 把子轮按回合切开（`buildIdleV2Rounds` 是**逐回合**吐子轮的，
+    //    每个回合贡献的子轮数 = 单独跑一遍那个回合得到的条数）。
+    let index = 0;
+    const turnAdvance = list.map((turn) => {
+        const count = buildIdleV2Rounds([turn]).length;
+        const own = marks.slice(index, index + count);
+        index += count;
+        return own.some((one) => one?.advance === true);
+    });
+    // ③ 数末尾连续几个「整回合都没推进」的回合。
     let streak = 0;
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-        if (list[i]?.advance === true) break;
+    for (let i = turnAdvance.length - 1; i >= 0; i -= 1) {
+        if (turnAdvance[i] === true) break;
         streak += 1;
     }
     return streak;
@@ -1062,7 +1083,8 @@ export function createDetectRuntime({
                 const reminderText = String(settled?.reminder?.text ?? '');
 
                 // ② 四层空转（判定内核 B）—— 只取 verdict，节奏交给老 decideIdleAction
-                const rounds = buildIdleV2Rounds(collector.listTurns(sessionId));
+                const turns = collector.listTurns(sessionId);
+                const rounds = buildIdleV2Rounds(turns);
                 const idleState = idleStates.get(sessionId) ?? createIdleV2State();
                 const idleVerdict = detectIdleV2({
                     now: at,
@@ -1077,29 +1099,26 @@ export function createDetectRuntime({
                 if (idleVerdict?.state) idleStates.set(sessionId, idleVerdict.state);
 
                 // ★★ 2026-12-15：**第 2 轮固定注入的 ask 卡提示**（加出来的一条，不改别的）。
-                //   「轮」的口径 = **连续无推进轮数**（新判定内核自己的推进标记算的，
-                //   见 {@link idleNoAdvanceStreak}）—— 与档位文案「第N轮提示」同一把尺子
-                //   （老判定那边是「连续无进展轮数」，新判定这边是内核自己的「连续无推进轮数」）。
+                //   「轮」的口径 = **连续没推进的回合数**（**回合级**：一个回合里一个子轮都没推进
+                //   才算这回合没推进）—— 与老判定那边**同一层**（老判定每回合量一次
+                //   `measureIdleNoProgress`），与设置页「第2轮」这句话是同一件事。
+                //   见 {@link idleNoAdvanceTurnStreak}。
                 //   ★ **独立于档位**：不论用户选哪一档（含「不拦截」那一档）都给一次。
-                //   ★ 本段（这一串连续无推进）只给一次；一有推进 ⇒ 标记清掉 ⇒ 下一段重新给。
-                const noProgressRounds = idleNoAdvanceStreak(idleV2WindowAdvance(rounds, idleOptions ?? undefined));
+                //   ★ 本段（这一串连续没推进的回合）只给一次；一有推进 ⇒ 标记清掉 ⇒ 下一段重新给。
+                const noProgressRounds = idleNoAdvanceTurnStreak(
+                    turns,
+                    idleOptions ?? undefined,
+                );
                 const askCardGiven = askCardGivenStates.get(sessionId) === true;
-                // ★ 用户把模型打断了（这一轮是**补记**）⇒ **不给**那条固定提示，也不推进「本段」：
+                // ★ 用户把模型打断了（这一轮是**补记**）⇒ **不给**那条固定提示：
                 //   那一轮不是「模型自己在原地转」，而是**人**把它叫停的；
                 //   而且补记这一轮本来就可能带「用户那句话没处理」的提醒 ⇒ 不叠第二句。
                 const askCardDue = interrupted
                     ? false
                     : idleAskCardDue({ noProgressRounds, given: askCardGiven });
-                if (!interrupted) {
-                    if (noProgressRounds < IDLE_ASK_CARD_ROUND) {
-                        // ★ 段断了（这一轮有推进 / 还没到第 2 轮）⇒ 「本段给过了」清零。
-                        askCardGivenStates.delete(sessionId);
-                    } else if (askCardDue) {
-                        // ★ 这一轮就是那一段里的第 2 轮 ⇒ 标记住（**只给一次**）。
-                        //   ★ 标记在「该给」时就记上（不等真的注入）：这一轮过了就是过了，
-                        //     下一轮再给就不是「第 2 轮」了。
-                        askCardGivenStates.set(sessionId, true);
-                    }
+                if (noProgressRounds < IDLE_ASK_CARD_ROUND) {
+                    // ★ 段断了（这一回合有推进 / 还没到第 2 回合）⇒ 「本段给过了」清零。
+                    askCardGivenStates.delete(sessionId);
                 }
 
                 // ③ 节奏：老 decideIdleAction + 用户现有 idle-rhythm.json（不传 rhythm 就是用用户的）
@@ -1120,10 +1139,11 @@ export function createDetectRuntime({
                 // ★★ 注入哪一条：**现有提示优先**（hint / escalate 的文案一个字都不许变），
                 //   这一轮没有别的可说时，才给那条固定的 ask 卡提示。
                 //   ★ 两句**不会在同一轮撞车**：四个档位的 detectFrom 都 ≥ 3
-                //     ⇒ 第 2 轮现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
+                //     ⇒ 第 2 回合现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
+                const askCardText = String(policy?.askCardText ?? '');
                 const idleText = (policy?.action === 'hint' || policy?.action === 'escalate')
                     ? String(policy.hintText ?? '')
-                    : String(policy?.askCardText ?? '');
+                    : askCardText;
                 // ★★ t12：**stop 分支**（总纲 §8.4 的四个条件）。
                 //   判据**一个字都没新造**：还是老 `decideIdleAction` 那四个条件
                 //   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），
@@ -1155,6 +1175,16 @@ export function createDetectRuntime({
                 //   审计分不出「这一回合到底是谁在提醒」（总纲 §9 影子模式差异清单靠它）。
                 const messageInjected = injected && reminderText !== '';
                 const idleInjected = injected && reminderText === '' && idleText !== '';
+
+                // ★★ t5 修：「本段给过了」这个标记**只在真的注入时**才置位。
+                //   以前是「该给就记上」（不等注入）⇒ 那一轮如果槽位被占
+                //   （消息提醒 / 现有提示 / 暂停提示先到），这条固定提示就**永远丢了**：
+                //   标记已经记了 ⇒ 同一段的后续轮次不会再给。
+                //   ⇒ 现在：**真的把那句注入出去了**才记；没注入就**不记**
+                //     ⇒ 同一段的后续轮次仍能补上那条固定提示。
+                if (askCardDue && idleInjected && idleText === askCardText) {
+                    askCardGivenStates.set(sessionId, true);
+                }
 
                 // ⑤ 审计：一次回合两行（消息 + 空转）
                 const messageEvidence = [];

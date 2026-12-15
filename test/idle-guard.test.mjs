@@ -32,6 +32,7 @@ import {
     IDLE_ASK_CARD_ROUND,
     idleAskCardDue,
     idleAskCardText,
+    setIdleEnabled,
 } from '../src/idle-guard.js';
 
 // ★★ 2026-12-06：把本文件**钉在默认档**上 ——
@@ -1499,9 +1500,9 @@ test('★★★ 节奏档位：四个档位各自的逐轮行为（代码判出�
 
 // ── ★★★ 2026-12-15：第 2 轮固定注入的 ask 卡提示（加出来的一条）───────────────
 //
-// ★ 「轮」的口径：**连续无进展轮数** —— 与设置页档位文案「第N轮提示」同一把尺子
-//   （`detectFrom` 就是拿它比的；老判定那边是 `measureIdleNoProgress`，
-//   新判定那边是 idle-v2 内核自己的「连续无推进轮数」）。
+// ★ 「轮」的口径 = **连续没进展的「回合」数**（**回合级**，两种判定模式一样）：
+//   老判定每回合量一次 `measureIdleNoProgress`；新判定数「整回合都没推进」的
+//   末尾连续回合（`idleNoAdvanceTurnStreak`）⇒ 设置页那句「第2轮」在两边是同一件事。
 
 test('★★★ 第2轮固定提示：文案与用户 2026-12-15 逐字定稿的那句一模一样', () => {
     assert.equal(
@@ -1516,10 +1517,10 @@ test('★★★ 第2轮固定提示：文案与用户 2026-12-15 逐字定稿的
     assert.equal(IDLE_ASK_CARD_ROUND, 2, '★ 固定在第 2 轮');
 });
 
-test('★★★ 第2轮固定提示：判据 = 「连续无进展轮数 ≥ 第2轮」且「本段没给过」', () => {
-    assert.equal(idleAskCardDue({ noProgressRounds: 0 }), false, '★ 第 1 轮不给');
-    assert.equal(idleAskCardDue({ noProgressRounds: 1 }), false, '★ 第 1 轮不给');
-    assert.equal(idleAskCardDue({ noProgressRounds: 2 }), true, '★ 第 2 轮给');
+test('★★★ 第2轮固定提示：判据 = 「连续没进展回合数 ≥ 第2轮」且「本段没给过」', () => {
+    assert.equal(idleAskCardDue({ noProgressRounds: 0 }), false, '★ 第 1 回合不给');
+    assert.equal(idleAskCardDue({ noProgressRounds: 1 }), false, '★ 第 1 回合不给');
+    assert.equal(idleAskCardDue({ noProgressRounds: 2 }), true, '★ 第 2 回合给');
     assert.equal(idleAskCardDue({ noProgressRounds: 3 }), true, '★ 本段还没给过 ⇒ 仍然给');
     assert.equal(idleAskCardDue({ noProgressRounds: 2, given: true }), false, '★ 本段给过了 ⇒ 不再给');
     assert.equal(idleAskCardDue({ noProgressRounds: 3, given: true }), false, '★ 本段给过了 ⇒ 不再给');
@@ -1527,9 +1528,9 @@ test('★★★ 第2轮固定提示：判据 = 「连续无进展轮数 ≥ 第2
     assert.equal(idleAskCardText({ noProgressRounds: 1 }), '', '★ 不给的时候是空串');
 });
 
-test('★★★ 第2轮固定提示：每个档位都在第 2 轮给一次（含「不拦截」那一档）', () => {
+test('★★★ 第2轮固定提示：每个档位都在第 2 回合给一次（含「不拦截」那一档）', () => {
     for (const profile of IDLE_RHYTHM_PROFILES) {
-        // ★ 口径：连续无进展轮数 = 那一轮的序号（与档位文案「第N轮」同一把尺子）。
+        // ★ 口径：连续没进展的回合数 = 那一回合的序号（与档位文案「第N轮」同一层）。
         const given = [];
         let asked = false;
         let state = null;
@@ -1540,13 +1541,14 @@ test('★★★ 第2轮固定提示：每个档位都在第 2 轮给一次（含
                 state,
                 stopEnabled: true,
                 rhythm: profile.id,
+                enabled: true,
                 noProgressRounds: round,
                 askCardGiven: asked,
             });
             if (p.askCardText !== '') { given.push(round); asked = true; }
             state = p.state;
         }
-        assert.deepEqual(given, [2], '★ 档位「' + profile.label + '」只在第 2 轮给那一条');
+        assert.deepEqual(given, [2], '★ 档位「' + profile.label + '」只在第 2 回合给那一条');
     }
 });
 
@@ -1563,6 +1565,7 @@ test('★★★ 第2轮固定提示：不占 hintsUsed、不改现有提示的�
             state,
             stopEnabled: true,
             rhythm: 'r3-hint2-stop5',
+            enabled: true,
             noProgressRounds: round,
             askCardGiven: asked,
         });
@@ -1584,8 +1587,8 @@ test('★★★ 第2轮固定提示：不占 hintsUsed、不改现有提示的�
 });
 
 test('★★★ 第2轮固定提示：每段只给一次；段断了（有进展）下一段重新给', () => {
-    // 段1：连续无进展 1、2、3 轮 ⇒ 第 2 轮给一次。
-    // 段2：第 4 轮**有进展**（无进展轮数归零 ⇒ 段断了）⇒ 第 5、6 轮又连着没进展 ⇒ 第 6 轮再给一次。
+    // 段1：连续没进展 1、2、3 回合 ⇒ 第 2 回合给一次。
+    // 段2：第 4 回合**有进展**（没进展回合数归零 ⇒ 段断了）⇒ 第 5、6 回合又连着没进展 ⇒ 第 6 回合再给一次。
     const rounds = [1, 2, 3, 0, 1, 2, 3];
     const given = [];
     let asked = false;
@@ -1596,6 +1599,7 @@ test('★★★ 第2轮固定提示：每段只给一次；段断了（有进展
             state,
             stopEnabled: true,
             rhythm: 'r3-hint2-stop5',
+            enabled: true,
             noProgressRounds: round,
             askCardGiven: asked,
         });
@@ -1669,6 +1673,185 @@ test('★★★ 第2轮固定提示：**老判定（legacy）**那一侧也接�
     assert.ok(src.includes('idleAskCardText('), '★ 老判定那一侧要用同一个判据（唯一出处）');
     assert.ok(src.includes('idleAskCardGiven'), '★ 老判定那一侧也要记「本段给过了」');
     assert.ok(src.includes('IDLE_ASK_CARD_ROUND'), '★ 老判定那一侧也要知道第几轮给');
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★★ t5（2026-12-15 复审修①）：「本段给过了」**只在真的注入时**才置位
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ★ 复审发现（t3）：以前是「该给就记上」（不等注入）⇒ 那一轮如果槽位被占
+//   （消息提醒 / 现有提示 / 暂停提示先到），那条固定提示就**永远丢了**：
+//   标记已经记了 ⇒ 同一段的后续轮次不会再给。
+//   ⇒ 现在：**真的注入出去了**才记；没注入就**不记** ⇒ 同一段后续轮次仍能补上。
+
+test('★★★ t5：同一轮现有提示占位（idle verdict 成立）⇒ 这一段仍会补上那条固定提示', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-slot-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        for (let turnNo = 1; turnNo <= 5; turnNo += 1) {
+            // 每一回合：没有用户消息 + 一次**失败**的工具调用 + 一句正文 ⇒ 这一回合「整回合没推进」
+            //   （失败的工具调用不算推进；没有用户消息时正文也不算推进）。
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            runtime.onToolCall(
+                { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
+                { content: '同样的报错', isError: true },
+            );
+            runtime.onAssistantText(
+                { id: 's1' },
+                { type: 'assistant/message', data: { turn: turnNo, message: { content: [{ text: '我再看看' }] } } },
+            );
+            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
+            rows.push({
+                turnNo,
+                text: String(decision?.text ?? ''),
+                hint: String(decision?.idle?.hintText ?? ''),
+                askCard: String(decision?.idle?.askCardText ?? ''),
+            });
+        }
+        // ★ 第 2 个回合：idle verdict 成立（层3「连续自说自话」4 条）⇒ 现有提示占住槽位
+        //   ⇒ 那条固定提示**没注入**（它到期了，但槽位被占）。
+        assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个回合它到期了');
+        assert.match(rows[1].hint, /^【空转提醒】/, '★ 第 2 个回合给的是现有提示：' + rows[1].hint);
+        assert.equal(rows[1].text, rows[1].hint, '★ 槽位被现有提示占住 ⇒ 固定提示没注入');
+        assert.notEqual(rows[1].text, IDLE_ASK_CARD_PROMPT, '★ 固定提示没跟现有提示挤在同一轮');
+        // ★ 但「本段给过了」**没有**被记上 ⇒ 同一段的后续轮次仍能补上那条固定提示。
+        const later = rows.find((one) => one.text === IDLE_ASK_CARD_PROMPT);
+        assert.ok(
+            later,
+            '★ 同一段的后续轮次补上了那条固定提示（各回合实际注入：'
+            + JSON.stringify(rows.map((one) => one.text.slice(0, 14))) + '）',
+        );
+        assert.ok(later.turnNo > 2, '★ 补上的那一回合在第 2 回合之后（实际：' + later.turnNo + '）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t5：「第2轮」是**回合级**（一个回合里失败调用+正文仍只算 1 个没推进的回合）', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-turn-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        for (let turnNo = 1; turnNo <= 2; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            runtime.onToolCall(
+                { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
+                { content: '同样的报错', isError: true },
+            );
+            // ★ 这一回合**还有正文**（idle-v2 把它拆成第二个子轮）——
+            //   若按**子轮**数，第 1 个回合就会被数成 2 轮 ⇒ 提示提前一个回合冒出来。
+            runtime.onAssistantText(
+                { id: 's1' },
+                { type: 'assistant/message', data: { turn: turnNo, message: { content: [{ text: '我再看看' }] } } },
+            );
+            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
+            rows.push({
+                turnNo,
+                text: String(decision?.text ?? ''),
+                askCard: String(decision?.idle?.askCardText ?? ''),
+            });
+        }
+        // ★ 第 1 个回合：整回合没推进（哪怕它有 2 个子轮）⇒ **第 1 个回合不到期**。
+        assert.equal(rows[0].askCard, '', '★ 第 1 个没推进的回合不到期（哪怕这一回合里有 2 个子轮）');
+        // ★ 第 2 个没推进的回合：到期（判据 = 连续没推进的**回合**数 ≥ 2）。
+        assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个没推进的回合才到期');
+        // ★ 这一回合的注入槽位被现有提示占着（idle verdict 成立）⇒ 注入的不是它
+        //   （「占位 ⇒ 不置位 ⇒ 后面还能补上」由上面那条用例钉住）。
+        assert.notEqual(rows[1].text, IDLE_ASK_CARD_PROMPT, '★ 这一回合槽位被现有提示占着（另一条用例钉「后面能补上」）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t5：legacy 侧接线 —— 连续没进展第 2 个回合 ⇒ 那条固定提示真的进了上下文', async () => {
+    const { apply } = await import('../src/index.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-legacy-ask-'));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-legacy-home-'));
+    const prevHome = process.env.DSH_HOME;
+    process.env.DSH_HOME = home;   // ★ 「空转拦截」开关的配置文件在 DSH_HOME 底下 ⇒ 指到临时目录
+    // ★ 「空转拦截」那个开关在 idle-guard.js 里是**模块级缓存**（本进程读过一次就记住）⇒
+    //   这里直接把它**定成开**，免得受本机那份配置的影响（同一条的其它用例都用显式 enabled）。
+    setIdleEnabled(true);
+    try {
+        // ★ 检测模式切到 **legacy**（老判定自己注入）：<stateDir>/sentinel/config.json
+        fs.mkdirSync(path.join(dir, 'sentinel'), { recursive: true });
+        fs.writeFileSync(
+            path.join(dir, 'sentinel', 'config.json'),
+            JSON.stringify({ mode: 'legacy' }),
+            'utf8',
+        );
+        const handlers = new Map();
+        const ctx = {
+            logger: { info() {}, warn() {}, debug() {}, error() {} },
+            provide: () => {},
+            inject: (_deps, cb) => cb({
+                tools: { register: () => () => {}, guard: () => () => {} },
+                effect: () => {},
+            }),
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        const service = apply(ctx, { stateDir: dir });
+        const sid = 's-legacy-ask-card';
+        // 契约（老判定那一侧没有契约就直接退出 ⇒ 什么都不判）。
+        await service.ledger.append({
+            kind: 'declare', goalId: sid, revision: 1, at: Date.now(), reason: '立契约',
+            to: {
+                objective: '空转提醒的第 2 回合固定 ask 卡提示',
+                allow: [], deny: [],
+                acceptance: [{ title: '第 1 条验收', milestones: [{ id: 'm1', title: '还没做完', done: false }] }],
+            },
+        });
+        const turnStopping = handlers.get('agent/turn-stopping');
+        const pre = handlers.get('agent/pre-step');
+        assert.equal(typeof turnStopping, 'function', '★ turn-stopping 必须注册');
+        assert.equal(typeof pre, 'function', '★ pre-step 必须注册');
+        const payload = (turn) => ({ agent: { session: { id: sid } }, turn, messages: [] });
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 120));
+        // 第 1 个回合：老判定的那个计数器要**先建立工作区基线**（= 0）⇒ 还不到第 2 个没进展回合。
+        await turnStopping(payload(1));
+        await settle();
+        // 第 2 个回合：连续第 1 个没进展回合（计数 = 1）⇒ 仍不到第 2 回合。
+        await turnStopping(payload(2));
+        await settle();
+        // 第 3 个回合：连续第 2 个没进展回合（计数 = 2）⇒ 那条固定提示进待注入队列。
+        await turnStopping(payload(3));
+        await settle();
+        const decision = { messages: [{ role: 'user', content: [{ type: 'text', text: '继续' }] }] };
+        const out = await pre(
+            { agent: { session: { id: sid } }, turn: 4, messages: [], step: 1 },
+            async () => decision,
+        );
+        const texts = (out?.messages ?? []).map((one) => String(one?.content?.[0]?.text ?? ''));
+        assert.ok(
+            texts.some((text) => text.includes('goal_ask(action:"ask")')),
+            '★ 那条固定提示真的进了上下文（各条实际注入：'
+            + JSON.stringify(texts.map((one) => one.slice(0, 24))) + '）',
+        );
+    } finally {
+        if (prevHome === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = prevHome;
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(home, { recursive: true, force: true });
+    }
 });
 
 test('★★★ 节奏档位：写盘 → 读回 → 哨兵真读到（下拉框不是摆设）', () => {
