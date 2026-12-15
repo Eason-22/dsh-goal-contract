@@ -86,6 +86,11 @@ import {
     // ★★ 2026-12-03：二审判出「要人来定」时，写进 pause.reason 的固定标记
     //   （读侧 waitingHumanOf 靠它把「等你拍板」从普通暂停里认出来）。
     WAITING_HUMAN_MARK,
+    // ★★★ 0.5.3（第二块）：**完成申请**的读侧（这个目标现在还在等用户确认完成吗）。
+    //   completionRequestOf —— 从账本事件流归约出「待确认的完成申请」；
+    //   COMPLETION_REQUEST_STATUSES —— 申请状态白名单（pending / declined）。
+    completionRequestOf,
+    COMPLETION_REQUEST_STATUSES,
     // ★★★ t29（施工总纲 §15.5）：**正式偏差单**（kind='deviation'）。
     //   · LEDGER_DEVIATION_KINDS —— 账本 kind 白名单里的那一项（schema enum 也从常量派生）；
     //   · DEVIATION_STATUSES —— status 白名单（open / reviewed / closed）；
@@ -3126,6 +3131,22 @@ export const COMPLETE_ALLOWED_KEYS = Object.freeze(['reason', 'summary']);
 export const COMPLETE_FORCE_KEYS = Object.freeze(['force']);
 
 /**
+ * ★★★ 0.5.3（第二块）：**「确认完成」那张问句卡的题面**（模型照抄挂给用户）。
+ *
+ * ★ 为什么要有固定文案：模型自己写的题面用户看不懂「他在问什么」；
+ *   而且**模型自写的卡不算批准**（卡文是模型自己写的 ⇒ 模型自己弹一张就能自证）。
+ *   ⇒ 题面由插件给（唯一一份），挂卡的动作仍由模型做（宿主只认工具调用）。
+ *
+ * ★ 文案按 `docs/model-guidance-first.md` 第 2 节六条手法写：
+ *   ① 原则（谁说了算）→ ② 现在该做什么（两种选择各一句）→ ③ 后果（答了会发生什么）。
+ */
+export const COMPLETION_CONFIRM_CARD_TEXT = [
+    '这个目标看起来已经做完了。要不要现在收尾？',
+    '· 确认收尾 —— 我把目标标成「已完成」，自动续跑随之停下。',
+    '· 还没完 —— 目标保持「进行中」，我接着做，自动续跑会恢复。',
+].join('\n');
+
+/**
  * ★★★ task-A-5：accept 这一路认哪些字段（白名单外的字段一律拒）。
  *
  * ★ 与老 goal_accept 的参数**逐项一致** —— 不许另写一套：写第二套就会漂
@@ -3170,7 +3191,7 @@ export const ACCEPT_ALLOWED_KEYS = Object.freeze([
  */
 
 /** `goal` 的四个动作。 */
-export const GOAL_ACTIONS = Object.freeze(['declare', 'amend', 'complete', 'status']);
+export const GOAL_ACTIONS = Object.freeze(['declare', 'amend', 'complete', 'restart', 'status']);
 
 /** `milestone` 的四个动作。 */
 export const MILESTONE_ACTIONS = Object.freeze(['add', 'accept', 'waive', 'list']);
@@ -3204,7 +3225,8 @@ const GOAL_TOOL_PARAMS = {
     action: {
         type: 'string',
         enum: [...GOAL_ACTIONS],
-        description: '做哪一件：declare（立契约）/ amend（改契约）/ complete（收尾）/ status（查状态）。',
+        description: '做哪一件：declare（立契约）/ amend（改契约）/ complete（**申请**收尾：用户确认后才真收尾）'
+            + '/ restart（恢复一个已完成的目标 —— **不需要**用户确认，已打勾的进度一条不丢）/ status（查状态）。',
     },
     // —— declare / amend 用 ——
     objective: { type: 'string', description: '这次到底要交付什么，一句话。' },
@@ -3462,6 +3484,13 @@ export const GOAL_ACTION_KEYS = Object.freeze({
     declare: DECLARE_ALLOWED_KEYS,
     amend: AMEND_ALLOWED_KEYS,
     complete: Object.freeze([...COMPLETE_ALLOWED_KEYS, ...COMPLETE_FORCE_KEYS]),
+    // ★★★ 0.5.3（第二块）：**恢复**（把已完成的目标重新激活为「进行中」）。
+    //   ★ 只认 `reason`（为什么恢复；**可选** —— 恢复是用户拍板的那条路，不该被措辞卡住）。
+    //   ★ **不需要** approvedBy：恢复**不需要**用户确认（用户 2026-12-15 原话）。
+    //   ★ 名字为什么叫 restart 而不是 reopen：`reopen` 是**老 goal_route 的已下线动作**
+    //     （重开某条验收条目的措辞，见 route-retired 用例）—— 本仓铁律「删掉机制，连名字一起删」
+    //     ⇒ 新动作另起一个名，别让下一个人照旧设计去理解它。
+    restart: Object.freeze(['reason']),
     status: Object.freeze([]),
 });
 /**
@@ -4299,7 +4328,12 @@ const GOAL_COMPLETE_OUTPUT = {
         type: 'object',
         properties: {
             ok: { type: 'boolean' },
-            status: { type: 'string', enum: ['ok', 'error'] },
+            // ★★★ 0.5.3（第二块）：**完成要用户确认** ⇒ complete 这一路多两个合法 status：
+            //   `pending_confirmation` —— 只发起申请（用户还没点头；目标仍是「进行中」）；
+            //   `completion_declined` —— 用户说还没完（目标继续进行中）。
+            //   ★ 不声明这两个值 ⇒ 宿主按 schema 判「invalid output」，整只工具当场报废
+            //     （本文件 4328 行那段注释记的同型坑：声明漏了真实取值）。
+            status: { type: 'string', enum: ['ok', 'error', 'pending_confirmation', 'completion_declined'] },
             message: { type: 'string' },
             revision: { type: 'integer' },
             kind: { type: 'string', enum: [...LEDGER_ALL_KINDS] },
@@ -4307,6 +4341,19 @@ const GOAL_COMPLETE_OUTPUT = {
             at: { type: 'integer' },
             reason: { type: 'string' },
             summary: { type: 'string' },
+            // ★★★ 0.5.3（第二块）：**完成确认 / 恢复**那几格的结构化标记。
+            //   · awaitingConfirmation —— 这次只是「申请完成」，还在等用户点头；
+            //   · confirmationRequested —— 这次**新发起**了一次完成申请；
+            //   · confirmed —— 这次收尾**经过**用户确认（null = 没有确认通道，如实说）；
+            //   · confirmationAt —— 用户点头的时刻（毫秒）；
+            //   · restarted —— 这次是「恢复」（true）/ 已经是进行中没动（false）；
+            //   · declined —— 用户说还没完。
+            awaitingConfirmation: { type: 'boolean' },
+            confirmationRequested: { type: 'boolean' },
+            confirmed: { type: 'boolean' },
+            confirmationAt: { type: 'integer' },
+            restarted: { type: 'boolean' },
+            declined: { type: 'boolean' },
             // ★★ #85：目标完成后把「未完结事项（新想法）」摆出来逐项裁决（空数组 = 没有）。
             //   ★ 输出 schema 是严格模式：新增字段必须在这里声明，否则整次调用会报
             //     "X is not a declared property" 而报废。
@@ -4522,6 +4569,11 @@ const GOAL_OUTPUT = {
             //   createdAt / source / sessionId / anchor / check / settleable / isTempDoc）⇒
             //   合并时被后spread 的那份覆盖 ⇒ 声明漂移（2026-11-28 真机事故的同型问题）。
             //   ⇒ 这里显式取**严格那一份**，不许再漂。
+            // ★★★ 0.5.3（第二块）：**status 同理** —— 并集里 GOAL_CONTRACT_OUTPUT 排在最后，
+            //   它那份 ['ok','error'] 会盖掉收尾路的枚举（0.5.3 起收尾路多两个合法 status）⇒
+            //   宿主按 schema 判 invalid output，整只工具报废。
+            //   ⇒ 显式取**收尾那一份**（与上面 debts 同一个套路）。
+            status: GOAL_LIFECYCLE_OUTPUT.schema.properties.status,
             count: GOAL_QUERY_OUTPUT.schema.properties.count,
             total: GOAL_QUERY_OUTPUT.schema.properties.total,
             ledgerHealth: GOAL_QUERY_OUTPUT.schema.properties.ledgerHealth,
@@ -6101,6 +6153,17 @@ downgradeApproved = null,
     //   签名：(goalId, input) => void（input 就是 goal_ask 的参数）。
     //   ★ 不注入 → 这一步跳过（老接线不炸，行为与以前逐字一致）。
     recordGoalAskQuestion = null,
+    // ★★★ 0.5.3（第二块）：**「完成确认」通道**（可注入，便于测试与宿主接线）。
+    //   签名：({goalId, sessionId, reason, summary, requestedAt}) => Promise<{
+    //       confirmed: boolean,   // 用户点头了（可以真的收尾）
+    //       rejected: boolean,    // 用户说还没完（目标继续进行中）
+    //       at: number,          // 用户答复的时刻（毫秒；0 = 不知道）
+    //       quote: string,       // 用户答复的原话（留痕用）
+    //       question: string,    // 当时问用户的那句话（留痕用）
+    //   }>
+    //   ★ **不注入 ⇒ 这一格按 0.5.2 的老口径直接收尾**（没法问人时的兜底，不是放宽闸）：
+    //     真机上 index.js 一定接得上（见 index.js 的 confirmCompletion 接线）。
+    confirmCompletion = null,
 } = {}) {
     if (!ledger || typeof ledger.append !== 'function') {
         throw new Error('工具需要一个账本（ledger）');
@@ -10173,6 +10236,100 @@ downgradeApproved = null,
         nextStep: '下一步：账本读不出来，先修账本（这时 goal_lifecycle（action:"status"）也读不出来，别猜进度）',
     });
 
+    /**
+     * ★★★ 0.5.3（第二块）：**「完成确认」这一格** —— 模型调 complete 只算「申请完成」。
+     *
+     * ★ 用户原话（2026-12-15）：「所有目标的完成和变更都需要用户来确认」
+     *   「完成是不是需要有用户的确认才可以呢？否则的话就先暂停？」
+     *
+     * ★ 四种情形（**唯一一份口径**，别在别处再判一遍）：
+     *   ① 宿主没接确认通道 ⇒ `{kind:'unavailable'}` ⇒ 老口径直接收尾
+     *      （**没法问人时的兜底，不是放宽闸**：真机上 index.js 一定接得上）；
+     *   ② 用户点头了 ⇒ `{kind:'confirmed', confirmation:{at,quote,question}}` ⇒ 真的收尾；
+     *   ③ 用户说还没完 ⇒ `{kind:'declined'}` ⇒ 目标**继续进行中**（自动续跑恢复）；
+     *   ④ 还没有人答复 ⇒ `{kind:'pending'}` ⇒ **只发起申请**：目标仍是「进行中」，
+     *      标成「等你确认完成」，**自动续跑暂停**（不烧 token）。
+     *
+     * ★ 为什么抽成独立函数（不是 handler）：
+     *   ① t222 那道守卫按「handler 名字」定位裸 `await ledger.*`；抽出来**不是 dodging** ——
+     *      这几处 await **全在 try 内**（账本一抛错，异常不会飞出去）；
+     *   ② 存量那份冻结基线按「同一 handler 里第几处 await」登记 ⇒ 新代码插在 handler 里
+     *      会把存量的序号**挪动**（基线对不上 ⇒ 守卫误报「新增裸 await」）。
+     *
+     * @param {{goalId: string, exec: any, reason: string, summary: string, by: string, channel: any}} input
+     * @returns {Promise<{kind: string, at?: number, quote?: string, confirmation?: any}>}
+     */
+    const resolveCompletionConfirmation = async ({ goalId, exec, reason, summary, by, channel }) => {
+        if (typeof channel !== 'function') return { kind: 'unavailable', confirmation: null };
+        let request = null;
+        try {
+            request = completionRequestOf(await ledger.history(goalId));
+        } catch (error) {
+            // degrade: 读不到 ⇒ 按「没有待确认申请」继续（不猜）
+            logger?.warn?.(`[dsh-goal-contract] 读「待确认的完成申请」失败（按没有申请处理）: ${error?.message ?? error}`);
+            request = null;
+        }
+        let verdict = null;
+        try {
+            verdict = await channel({
+                goalId,
+                sessionId: String(exec?.agent?.session?.id ?? ''),
+                reason,
+                summary,
+                requestedAt: Number(request?.at ?? 0),
+            });
+        } catch (error) {
+            // degrade: 问不到用户 ⇒ 当「还没答复」（绝不当作批准）
+            logger?.warn?.(`[dsh-goal-contract] 问「完成确认」失败（按还没答复处理）: ${error?.message ?? error}`);
+            verdict = null;
+        }
+        if (verdict?.confirmed === true) {
+            // ② 用户点头了 ⇒ 真的收尾（凭据带下去，账本里留「谁在什么时候点的头」）。
+            const at = Number(verdict.at) || 0;
+            const quote = String(verdict.quote ?? '');
+            return {
+                kind: 'confirmed',
+                at,
+                quote,
+                confirmation: {
+                    at,
+                    quote,
+                    question: String(verdict.question ?? ''),
+                },
+            };
+        }
+        const declined = verdict?.rejected === true;
+        const at = now();
+        // ★ 记一条「完成申请」（pending = 还在等；declined = 用户说还没完 ⇒ 销掉那次申请）。
+        //   ★ **pending 时不重复写**（已经有一次待确认的申请就别再记一条 —— 少一条噪音）。
+        if (declined || request?.pending !== true) {
+            try {
+                await ledger.append({
+                    goalId,
+                    revision: await revisionOrZero(goalId),
+                    at,
+                    kind: 'complete-requested',
+                    request: {
+                        status: declined ? 'declined' : 'pending',
+                        reason,
+                        summary,
+                        at,
+                        by,
+                    },
+                    reason: declined
+                        ? `用户说还没完，目标继续进行中：${reason}`
+                        : `申请完成（等用户确认）：${reason}`,
+                    by,
+                });
+            } catch (error) {
+                // degrade: 记账失败绝不影响这一格（目标本来就没完成，状态是对的）
+                logger?.warn?.(`[dsh-goal-contract] 「完成申请」的留痕写不进账本（不影响目标仍在进行中）: ${error?.message ?? error}`);
+            }
+        }
+        if (declined) return { kind: 'declined', at, quote: String(verdict?.quote ?? '') };
+        return { kind: 'pending', at, quote: String(verdict?.quote ?? '') };
+    };
+
     const handleComplete = async (args = {}, exec = {}, action = 'complete') => {
         const goalId = goalIdOf(exec);
         const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
@@ -10425,6 +10582,71 @@ downgradeApproved = null,
             ? String(nativeSync.describeSource(exec))
             : 'unknown';
         const by = source === 'root' || source === 'member' ? source : 'unknown';
+        // ★★★ 0.5.3（第二块）：**完成要用户确认** —— 模型调 complete 只算「申请完成」。
+        //
+        // ★ 用户原话（2026-12-15）：「所有目标的完成和变更都需要用户来确认」
+        //   「完成是不是需要有用户的确认才可以呢？否则的话就先暂停？」
+        //
+        // ★ 口径只有一份（在 {@link resolveCompletionConfirmation} 里）：
+        //   ① 宿主没接确认通道 ⇒ 老口径直接收尾（**没法问人时的兜底，不是放宽闸**：
+        //      真机上 index.js 一定接得上；单测 / 老接线才走这一支）。
+        //   ② 用户点头了 ⇒ **真的收尾**（下面原路走，账本写 kind='complete'）。
+        //   ③ 用户说还没完 ⇒ 目标**继续进行中**（自动续跑恢复）。
+        //   ④ 还没有人答复 ⇒ **只发起申请**：目标仍是「进行中」，标成「等你确认完成」，
+        //      **自动续跑暂停**（不烧 token），并把「该问用户什么」交给模型去挂问句卡。
+        const confirmationOutcome = await resolveCompletionConfirmation({
+            goalId,
+            exec,
+            reason,
+            summary,
+            by,
+            channel: typeof confirmCompletion === 'function' ? confirmCompletion : null,
+        });
+        if (confirmationOutcome.kind === 'declined') {
+            notifyStatusChanged(goalId, {
+                state: 'active',
+                at: confirmationOutcome.at,
+                reason: '用户说还没完，目标继续进行中',
+                by,
+            });
+            return {
+                ok: true,
+                status: 'completion_declined',
+                goalId,
+                revision: await revisionOrZero(goalId),
+                kind: 'complete-requested',
+                state: 'active',
+                declined: true,
+                awaitingConfirmation: false,
+                confirmed: false,
+                confirmationAt: 0,
+                message: `「${reason}」—— 但用户说还没完 ⇒ 这个目标**继续进行中**（没有收尾，也没有完成记录），自动续跑会恢复。`
+                    + '要接着做就接着做；真要收尾时再调一次 goal_lifecycle（action:"complete"）。'
+                    + (String(confirmationOutcome.quote ?? '') !== ''
+                        ? `（用户这一轮的原话：「${String(confirmationOutcome.quote).slice(0, 120)}」）`
+                        : ''),
+            };
+        }
+        if (confirmationOutcome.kind === 'pending') {
+            return {
+                ok: true,
+                status: 'pending_confirmation',
+                goalId,
+                revision: await revisionOrZero(goalId),
+                kind: 'complete-requested',
+                state: 'active',
+                awaitingConfirmation: true,
+                confirmationRequested: true,
+                confirmed: false,
+                confirmationAt: 0,
+                message: `「${reason}」—— 但收尾要用户点头，所以现在只是「申请完成」。`
+                    + '目标状态仍是「进行中」，已标成「等你确认完成」，**自动续跑暂停**（不再一轮轮空跑、不烧 token）。'
+                    + `\n下一步：调 goal_ask(action:"ask") 把下面这张卡挂给用户：\n${COMPLETION_CONFIRM_CARD_TEXT}`
+                    + '\n★ 用户回答后**再调一次** goal_lifecycle(action:"complete")（同样的 reason）：'
+                    + '他说「完成了 / 可以了」就真的收尾，说「还没完」就继续做。',
+            };
+        }
+        const confirmation = confirmationOutcome.kind === 'confirmed' ? confirmationOutcome.confirmation : null;
         const phaseBefore = phaseOfEntries(await ledger.history(goalId));
         await recordPhaseChange({
             goalId,
@@ -10451,6 +10673,16 @@ downgradeApproved = null,
             reason,
             by,
             ...(summary === '' ? {} : { summary }),
+            // ★★★ 0.5.3（第二块）：**用户点头的凭据**（什么时候点的、当时问的是什么）。
+            //   ★ 走**既有字段**（userApproved / approvedBy）—— 不另造一套（账本字段表是写死的）。
+            //   ★ 没有确认通道时（老接线）这两个字段**不建** ⇒ 老账本原样兼容。
+            ...(confirmation === null ? {} : {
+                approvedBy: 'user-approved',
+                userApproved: {
+                    at: confirmation.at,
+                    question: confirmation.question !== '' ? confirmation.question : COMPLETION_CONFIRM_CARD_TEXT,
+                },
+            }),
         });
         // 状态快照同步更新（面板 / 服务立刻能看到「已完成」）。
         notifyStatusChanged(goalId, { state: 'complete', at: entry.at, reason: entry.reason, by });
@@ -10543,6 +10775,11 @@ downgradeApproved = null,
             at: entry.at,
             reason: entry.reason,
             summary,
+            // ★★★ 0.5.3（第二块）：**用户点头了才收尾** —— 这一格告诉模型「是确认过的完成」。
+            //   没有确认通道时（老接线）confirmed 为 false（**不假装有人点过头**；
+            //   账本里也不会有 userApproved / approvedBy —— 事后查得到「这次有没有人点头」）。
+            confirmed: confirmation !== null,
+            confirmationAt: confirmation === null ? 0 : confirmation.at,
             // ★ #85：把未完结事项连同条数一起交给模型（空数组 = 没有）。
             //   ★★ #85 补充：ideasCount / pendingIdeas 现在只反映**没做过的那批**（ideasPending）；
             //   疑似已做的那批**单列**在 doneIdeas 里（**只标注，不销账** —— 账本状态没动过）。
@@ -10580,10 +10817,190 @@ downgradeApproved = null,
                     ? `\n另有 ${ideasDone.length} 条**看起来已经做过**（列在下面供你确认，不用逐项裁决）：`
                         + ideasDone.map((idea, index) => `\n${index + 1}. ${idea.text} —— 对应「${idea.hint?.matched ?? ''}」`).join('')
                     : '')
-                + '完成状态已写进账本；重新开工走 goal_lifecycle（action:"declare"）/ goal_lifecycle（action:"amend"）会把状态改回进行中。'
+                + '完成状态已写进账本；重新开工走 goal_lifecycle（action:"restart"）——（恢复**不需要**用户确认，已打勾的进度一条不丢）。'
                 // ★★ 异常提醒提一嘴（纯提醒、不用清账、不挡收尾）。
                 //   没有异常提醒时 buildAnomalyNote 返回空串 → 这里等于一个字都不加。
                 + anomalyNote,
+        };
+    };
+
+    /**
+     * ★★★ 0.5.3（第二块）：**恢复**（把已完成的目标重新激活为「进行中」）。
+     *
+     * ★ 用户原话（2026-12-15）：
+     *   「所有目标的完成和变更都需要用户来确认，但目标的恢复不需要用户确认」
+     *   ＋「这个闸问题很大呀」（以前想恢复一个已完成的目标，只能走 amend 改范围 ——
+     *     那道闸要用户批准，于是「恢复」被当「改范围」拦住了，用户自己都动不了）。
+     *
+     * ★ 这一路的口径：
+     *   ① **不需要任何批准卡，也不需要问句卡**（恢复不是「改承诺面」）；
+     *   ② **已打勾的里程碑/验收条目一条不丢** —— 账本是 append-only：
+     *      恢复**不写** accept ⇒ 勾选原样留着（勾选态 = 最后一条 accept 记录说了算）；
+     *   ③ **账本留痕**：kind='restart' 一条（谁在何时恢复 + 为什么）；
+     *   ④ **原生目标同步**（若已开启）：已完成 → 重建一个，自动续跑恢复。
+     *
+     * @param {any} args 参数（只有 reason 可选）。
+     * @param {any} exec 宿主给的执行上下文。
+     * @returns {Promise<any>}
+     */
+    const handleRestart = async (args = {}, exec = {}) => {
+        const goalId = goalIdOf(exec);
+        const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
+        let current = null;
+        try {
+            current = await ledger.read(goalId);
+        } catch (error) {
+            // degrade: 读失败 ⇒ 如实说「账本读不出来」（与 complete / status 同一口径），不抛给宿主。
+            return {
+                ok: false,
+                status: 'error',
+                goalId,
+                kind: 'restart',
+                revision: 0,
+                ledgerHealth: 'unreadable',
+                readDegraded: true,
+                message: `账本读不出来（${String(error?.message ?? error)}）—— 这次**没有恢复**，`
+                    + '也不代表目标是什么状态。先修账本再重试 restart。本次没有写入账本。',
+                nextStep: '下一步：账本读不出来，先修账本（这时 goal_lifecycle（action:"status"）也读不出来，别猜进度）',
+            };
+        }
+        if (!current) {
+            return failure(goalId, '这个会话还没有目标契约：还没有目标，没什么可恢复的（先用 goal_lifecycle（action:"declare"）声明这次要交付什么）');
+        }
+        let before = null;
+        try {
+            before = await ledger.state(goalId);
+        } catch (error) {
+            // degrade: 状态读失败 ⇒ 同上（读不到就别猜「已经完成过」）
+            return {
+                ok: false,
+                status: 'error',
+                goalId,
+                kind: 'restart',
+                revision: 0,
+                ledgerHealth: 'unreadable',
+                readDegraded: true,
+                message: `账本读不出来（${String(error?.message ?? error)}）—— 这次**没有恢复**。`
+                    + '本次没有写入账本。',
+                nextStep: '下一步：账本读不出来，先修账本再重试 restart',
+            };
+        }
+        if (before.state === 'active') {
+            // ★ 幂等：已经在进行中 ⇒ 不写账本（少一条噪音），如实说清。
+            return {
+                ok: true,
+                status: 'ok',
+                goalId,
+                revision: await revisionOrZero(goalId),
+                kind: 'restart',
+                state: 'active',
+                restarted: false,
+                message: '这个目标已经是「进行中」，不用恢复（本次没有写入账本）。',
+            };
+        }
+        const source = typeof nativeSync?.describeSource === 'function'
+            ? String(nativeSync.describeSource(exec))
+            : 'unknown';
+        const by = source === 'root' || source === 'member' ? source : 'unknown';
+        const at = now();
+        // ★★★ t222：handler 里的 `await ledger.*` **必须**落在带 catch 的 try 里
+        //   （账本一抛错，异常直飞宿主 ⇒ 模型连一句回执都拿不到）。
+        let phaseBefore = '';
+        try {
+            phaseBefore = phaseOfEntries(await ledger.history(goalId));
+        } catch (error) {
+            // degrade: 读不到 ⇒ phase 留痕这一格按兜底值继续（降级）
+            logger?.warn?.(`[dsh-goal-contract] 恢复时读 phase 失败（按没变化处理）: ${error?.message ?? error}`);
+        }
+        // ★ 契约**一个字都不改**（from = to = 当前契约）—— 恢复不是改承诺面。
+        let entry = null;
+        try {
+            entry = await ledger.append({
+                goalId,
+                // ★ 恢复**不占修订号**（契约四段一个字都没改）。
+                revision: await revisionOrZero(goalId),
+                at,
+                kind: 'restart',
+                state: 'active',
+                from: current,
+                to: current,
+                reason: reason === '' ? '恢复目标：重新开工' : `恢复目标：${reason}`,
+                by,
+            });
+        } catch (error) {
+            // degrade: 记账失败 ⇒ 如实说「没有恢复」（不许假装恢复了）
+            return {
+                ok: false,
+                status: 'error',
+                goalId,
+                kind: 'restart',
+                revision: await revisionOrZero(goalId),
+                message: `恢复写不进账本（${String(error?.message ?? error)}）—— 这次**没有恢复**，`
+                    + '目标状态没动。本次没有写入账本。',
+                nextStep: '下一步：先让账本可写（看状态目录），再重试 goal_lifecycle(action:"restart")',
+            };
+        }
+        await recordPhaseChange({
+            goalId,
+            before: phaseBefore,
+            after: 'active',
+            trigger: 'goal_lifecycle',
+        });
+        // 状态快照同步更新（面板 / 服务立刻能看到「进行中」）。
+        notifyStatusChanged(goalId, { state: 'active', at: entry.at, reason: entry.reason, by });
+        // ★ 原生目标同步（若已开启）：已完成 → 重建一个 ⇒ 自动续跑恢复。
+        //   走 resyncNativeGoal（不自己再拼一套）：它含「同步前读原生 phase → 如实算 from/to」。
+        let nativeResync = null;
+        try {
+            nativeResync = await resyncNativeGoal({
+                action: 'goal_lifecycle restart',
+                objective: String(current?.objective ?? ''),
+                exec,
+                fallbackPhase: String(before?.state ?? ''),
+            });
+        } catch (error) {
+            // degrade: 原生目标出问题**不许**把这次恢复搞挂（看板已经写好了）。
+            logger?.warn?.(`[dsh-goal-contract] 恢复时原生目标重同步异常（不影响这次恢复）: ${error?.message ?? error}`);
+            nativeResync = null;
+        }
+        // 留痕：**真的同步了才留**（skipped 不留 —— 没发生的事不许写成「发生了」）。
+        if (nativeResync && nativeResync.record) {
+            try {
+                await ledger.append({
+                    goalId,
+                    revision: await revisionOrZero(goalId),
+                    at: entry.at,
+                    kind: 'native-resync',
+                    from: nativeResync.from,
+                    to: nativeResync.to,
+                    reason: nativeResync.reason,
+                    by,
+                });
+            } catch (error) {
+                // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+                logger?.warn?.(`[dsh-goal-contract] native-resync 留痕失败（不影响这次恢复）: ${error?.message ?? error}`);
+            }
+        }
+        // ★ 原生目标那边的结果（**走变量** ⇒ 工具自己的 status 不受它影响：
+        //   这一格是**嵌套**的原生状态，不是本次工具返回的 status）。
+        const nativeStatus = nativeResync
+            ? (nativeResync.record ? 'resynced' : 'skipped')
+            : 'degraded';
+        return {
+            ok: true,
+            status: 'ok',
+            goalId,
+            revision: entry.revision,
+            kind: entry.kind,
+            state: 'active',
+            restarted: true,
+            at: entry.at,
+            reason: entry.reason,
+            native: { status: nativeStatus, reason: nativeResync ? nativeResync.reason : '原生目标重同步出错了' },
+            message: `目标已恢复为「进行中」（${formatMoment(entry.at)}）：${entry.reason}。`
+                + '★ 恢复**不需要**用户确认（用户 2026-12-15 拍板）；'
+                + '已打勾的里程碑/验收条目**一条没丢**（账本是只追加的，恢复不改任何勾选）。'
+                + (nativeResync && nativeResync.note ? `${nativeResync.note}。` : ''),
         };
     };
 
@@ -12428,7 +12845,7 @@ downgradeApproved = null,
             //   （见 registerGoalSystemPromptSection：每轮都在场，不再只藏在工具 description 里）。
             //   ★ 「改现有目标 vs 另起一件事」那条路由判据仍在本描述里（英文等价句，逐字保留）：
             //     To change this goal use amend; for a separate new matter use goal_note(action:"add").
-            description: `Manage this session's goal contract: declare creates it, amend changes it, complete closes it, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete to close when done and no note is open (reason required); unmet conditions are rejected with what is missing. Use status to read progress.`,
+            description: `Manage this session's goal contract: declare creates it, amend changes it, complete closes it, restart reactivates it, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete to close when done and no note is open (reason required); unmet conditions are rejected with what is missing. Use status to read progress.`,
             parameters: strictObject(GOAL_TOOL_PARAMS, ['action']),
             output: GOAL_OUTPUT,
             execute: async (input, ctx) => {
@@ -12454,6 +12871,8 @@ downgradeApproved = null,
                 if (action === 'declare') return handleDeclare(args, ctx);
                 if (action === 'amend') return handleAmend(args, ctx);
                 if (action === 'complete') return handleComplete(args, ctx);
+                // ★★★ 0.5.3（第二块）：**恢复**（免用户确认；已打勾的进度一条不丢）。
+                if (action === 'restart') return handleRestart(args, ctx);
                 return handleStatus(args, ctx);
             },
         },
@@ -12875,7 +13294,9 @@ export const GOAL_SYSTEM_PROMPT_SECTION_TEXT = `## Goals and milestones
 
 Once the plan is settled and before you start the work, create the goal and its milestones with the goal plugin's tools (goal_lifecycle with action="declare"). When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time. Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished. The user relies on your milestone checkmarks to perceive progress; without a goal or without updates, the user cannot tell what progress you have actually made. If you truly cannot define any milestone yet, say why in one sentence in your reply.
 
-Use this only for work that delivers something (multi-step, with an output, to be verified). Do not create a goal for plain questions, lookups, a quick glance at a file, or small talk. Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user's consent.`;
+Use this only for work that delivers something (multi-step, with an output, to be verified). Do not create a goal for plain questions, lookups, a quick glance at a file, or small talk. Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user's consent.
+
+Closing a goal needs the user's confirmation too: a goal_lifecycle action="complete" call only requests closure. The goal stays in progress, is marked as waiting for your confirmation, and automatic continuation pauses until the user answers. Post the confirmation with goal_ask action="ask", then call complete again once they reply: the goal closes for real when they confirm, and stays in progress when they say it is not done yet. Restarting a goal that was already closed needs no approval: use goal_lifecycle action="restart"; it keeps every milestone already checked.`;
 
 /**
  * 把「Goals and milestones」这一段挂到宿主的 systemPrompt 服务上（t17）。
@@ -12967,6 +13388,10 @@ export function registerGoalTools(ctx, {
     //   goal_ask 挂出去的问题要留下题面（批准凭据要写「问的是什么」）。
     //   ★ 同一个坑：中间层不转手 ⇒ 真机永远拿不到 ⇒ 凭据里只有占位字。
     recordGoalAskQuestion = null,
+    // ★★★ 0.5.3（第二块）：**「完成确认」通道**（由 index.js 注入）。
+    //   ★ 与上面那些依赖同一个坑：**中间层不转手 ⇒ 真机永远拿不到** ⇒ 完成闸在真机上形同虚设。
+    //     所以这里必须转手（接线守卫会遍历键名比对）。
+    confirmCompletion = null,
 } = {}) {
     const definitions = buildGoalToolDefinitions({
         ledger,
@@ -12990,6 +13415,8 @@ export function registerGoalTools(ctx, {
         ...(typeof appendPendingSettle === 'function' ? { appendPendingSettle } : {}),
         // ★★★ t133：问句记录器 —— 同样必须转发（否则真机凭据里只有占位字）。
         ...(typeof recordGoalAskQuestion === 'function' ? { recordGoalAskQuestion } : {}),
+        // ★★★ 0.5.3：完成确认通道 —— 同样必须转发（否则真机上「完成要用户确认」这条闸不生效）。
+        ...(typeof confirmCompletion === 'function' ? { confirmCompletion } : {}),
     });
     // ★★★ 2026-12-15（t17）：把「什么时候该建目标、完成后及时勾里程碑」那一段挂进 DSH 系统提示
     //   （每轮都在场；宿主没有 systemPrompt 服务时只 warn，不连累工具注册）。

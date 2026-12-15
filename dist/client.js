@@ -1,4 +1,4 @@
-/* source-sha256: 57b3f291ef196c0f */
+/* source-sha256: 232849d7ac3cbd25 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -3800,6 +3800,14 @@ window.__ModuleLoader__.load({
                     text: group.reason !== '' ? group.reason : '目标已结案',
                     done: true,
                 });
+                continue;
+            }
+            // ★★★ 0.5.3（第二块）：**恢复**（kind='restart'）⇒ 这个目标又开工了 ⇒
+            //   它**不再算「已完成」**（那一区只留还关着的目标 —— 恢复了还挂在「已完成」里是错的）。
+            if (kind === 'restart') {
+                group.completed = false;
+                group.completedAtText = '';
+                group.reason = '';
                 continue;
             }
             group.items.push({

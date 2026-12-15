@@ -3902,6 +3902,104 @@ export function nativeGoalSetsComplete(args) {
 }
 
 /**
+ * ★★★ 0.5.3（第二块）：**用户对「完成这个目标」的答复**怎么判（approve / reject / 不知道）。
+ *
+ * ★ 为什么要判：0.5.3 起「模型调 complete」只算**申请完成** ⇒ 真正完成要**用户点头**。
+ *   而「用户点头」在真机上是**一句人话**（「完成了」「可以了」）或一句「还没完」——
+ *   宿主只把「用户这一轮说了什么」交给插件，别的都不给。
+ *   ⇒ 这里给一个**确定性**的判据（纯函数，不调模型）：先看「否定词」，再看「肯定词」。
+ *
+ * ★ 口径（**否定优先**）：
+ *   ① 命中**否定词** ⇒ `reject`（用户说还没完 ⇒ 目标继续进行中，自动续跑恢复）；
+ *   ② 否则命中**肯定词** ⇒ `approve`（用户确认完成）；
+ *   ③ 都没有 ⇒ `''`（**不知道** —— 不许当批准，也不当拒绝：还挂着，等用户再说一句）。
+ *
+ * ★ 为什么否定优先：**判错的方向不一样**。
+ *   - 判成 approve 而实际没这回事 ⇒ 目标在用户没点头时就关了（失败当成功，最坏）；
+ *   - 判成 reject 而实际他同意了 ⇒ 目标还开着，用户再说一句就过（顶多多一轮，不丢东西）。
+ *   ⇒ 宁可多问一句，不许自作主张。
+ *
+ * @param {string} spoken 用户这一轮的原话。
+ * @returns {'approve'|'reject'|''}
+ */
+export function completionConfirmationVerdict(spoken) {
+    const text = String(spoken ?? '').trim().toLowerCase();
+    if (text === '') return '';
+    // ① 否定词优先（用户说「还没完」「等等」「还有 X」…）。
+    for (const marker of COMPLETION_REJECT_MARKERS) {
+        if (text.includes(marker)) return 'reject';
+    }
+    // ② 肯定词（用户说「完成了」「可以了」「收工吧」…）。
+    for (const marker of COMPLETION_APPROVE_MARKERS) {
+        if (text.includes(marker)) return 'approve';
+    }
+    return '';
+}
+
+/**
+ * 「用户说还没完」的那些说法（**否定优先**，见 {@link completionConfirmationVerdict}）。
+ *
+ * ★ 为什么是这些词：它们是用户拒绝收尾时**最常说的几种**（先做别的 / 还有活 / 等等）。
+ *   命中最常见的后果只是「多问一句」，不丢东西。
+ */
+export const COMPLETION_REJECT_MARKERS = Object.freeze([
+    '还没完',
+    '没完',
+    '还没',
+    '未完',
+    '差一点',
+    '等等',
+    '先别',
+    '别急',
+    '不急',
+    '先做',
+    '继续',
+    '接着',
+    '还有',
+    '不要',
+    '不用',
+    '不对',
+    '不是',
+    '暂停',
+    '停一下',
+    '有问题',
+    '再改',
+    '再看看',
+    '再想想',
+]);
+
+/**
+ * 「用户确认完成」的那些说法（见 {@link completionConfirmationVerdict}）。
+ *
+ * ★ 只收**明确指向「收尾」的整句**（不是单个字）：
+ *   单字（「行」「好」「过」）在闲话里撞上的概率太高 ⇒ 宁可漏判（多问一句），不许误判。
+ */
+export const COMPLETION_APPROVE_MARKERS = Object.freeze([
+    '完成了',
+    '做完了',
+    '完成吧',
+    '可以完成',
+    '完成目标',
+    '可以了',
+    '可以收尾',
+    '收尾吧',
+    '收工了',
+    '收工吧',
+    '结束吧',
+    '结束了',
+    '通过了',
+    '没问题了',
+    '确认完成',
+    '没有别的了',
+    '没有别的',
+    '就这样吧',
+    '结案了',
+    'done',
+    'finish it',
+    'ship it',
+]);
+
+/**
  * 拒绝「原生 `update_goal(status:'complete')`」的**拒绝文案**（2026-11-15 task-37）。
  *
  * ★ 跟 `nativeGoalObjectiveDenyText` 那两句**不是一回事**：那两句治「偷偷改目标」，

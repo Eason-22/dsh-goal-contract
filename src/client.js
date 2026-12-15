@@ -3798,6 +3798,14 @@ export function buildCompletedGoals(entries) {
             });
             continue;
         }
+        // ★★★ 0.5.3（第二块）：**恢复**（kind='restart'）⇒ 这个目标又开工了 ⇒
+        //   它**不再算「已完成」**（那一区只留还关着的目标 —— 恢复了还挂在「已完成」里是错的）。
+        if (kind === 'restart') {
+            group.completed = false;
+            group.completedAtText = '';
+            group.reason = '';
+            continue;
+        }
         group.items.push({
             text: typeof entry.reason === 'string' ? entry.reason.trim() : '',
             done: false,

@@ -160,6 +160,8 @@ import {
     createDebtService,
     createNativeGoalSync,
     createNoteService,
+    // ★★★ 0.5.3（第二块）：**「确认完成」那张卡的题面**（唯一一份；模型照抄挂给用户）。
+    COMPLETION_CONFIRM_CARD_TEXT,
     goalIdOf,
     isNativeGoalServiceAvailable,
     registerGoalTools,
@@ -427,6 +429,9 @@ contractDowngradeReasons,
     CLASSIFY_ASKABLE,
     CLASSIFY_DANGER,
     classifyToolCallDetail,
+    // ★★★ 0.5.3（第二块）：**用户对「完成这个目标」的答复**怎么判（approve / reject / 不知道）。
+    //   ★ 判据是**纯函数**（rules.js）—— 这里只取「用户这一轮的原话」喂给它，不另写一套。
+    completionConfirmationVerdict,
 } from './rules.js';
 // ★★ v5（P1-2）：方案（Plan）的读侧助手 —— **纯函数叶子模块**（不 import 仓内任何文件 ⇒ 不会成环）。
 import { planWorkItemsOf } from './plan.js';
@@ -11369,6 +11374,34 @@ const rememberAction = (sessionId, execution) => {
         },
         // 原生目标联动（开关关着时**一个字节都不碰**）。
         nativeSync,
+        // ★★★ 0.5.3（第二块）：**「完成确认」通道** —— 问宿主「用户点头了吗」。
+        //
+        // ★ 口径（**与既有批准闸同一把尺**，但只认**真人这一轮的原话**）：
+        //   ① 必须是**真人这一轮发过话**（userSpokeAt > 0 —— 回合结束就作废；
+        //      自动续跑那一轮没有真人发话 ⇒ 不算「他同意了」）；
+        //   ② 说的内容得是**肯定收尾**（rules.js 的 completionConfirmationVerdict：
+        //      **否定词优先** —— 「还没完 / 等等 / 还有…」⇒ reject；肯定词 ⇒ approve；
+        //      都没有 ⇒ **不知道** ⇒ 还挂着，等用户再说一句）。
+        //   ★ 模型自己填的 approvedBy 不算 —— 宿主只认**用户本人的原话**。
+        confirmCompletion: async ({ goalId: targetGoalId, sessionId: targetSessionId } = {}) => {
+            const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
+            const nothing = { confirmed: false, rejected: false, at: 0, quote: '', question: '' };
+            if (target === '') return nothing;
+            // ① 这一轮**真人发过话**吗？（自动续跑轮 / 宿主注入 ⇒ 不算）
+            const spokeAt = Number(userSpokeAt.get(target) ?? 0);
+            if (spokeAt <= 0) return nothing;
+            // ② 他这一轮说的原话（逐字）。
+            const spoken = String(lastUserMessages.get(target) ?? '');
+            const quote = spoken.slice(0, 200);
+            const verdict = completionConfirmationVerdict(spoken);
+            if (verdict === 'approve') {
+                return { confirmed: true, rejected: false, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
+            }
+            if (verdict === 'reject') {
+                return { confirmed: false, rejected: true, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
+            }
+            return { confirmed: false, rejected: false, at: spokeAt, quote, question: '' };
+        },
         // ★★ 用户最近一次发话的时刻（毫秒）。「用户当面确认」那条通道靠它把关：
         //   只有用户这一轮真的发过话，才允许 byUser 标记里程碑完成。
         // ★★ A5 接线（2026-11-09）：把「会话工作区」解析器**真的**交给 milestone。

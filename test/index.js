@@ -55,6 +55,9 @@ import './goal-query.test.mjs';
 // ★★★ task-A-3：goal_todo（goal_owe + goal_settle + goal_settle_queue 三合一）—— 7 条行为级用例。
 import './note-tool.test.mjs';
 import './goal-lifecycle.test.mjs';
+// ★★★ 0.5.3（第二块）：**完成要用户确认 / 恢复免确认**的判别力用例（10 条，含一条真变异的反证）。
+//   ★ 新增用例必须在本垫片里引用，否则验收命令 `node --test plugins/dsh-goal-contract/test/` 跑不到它。
+import './goal-confirm-gate.test.mjs';
 import './goal-item.test.mjs';
 import './goal-contract.test.mjs';
 import './rules.test.mjs';

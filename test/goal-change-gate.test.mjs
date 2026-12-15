@@ -1048,8 +1048,8 @@ test('★★ 目标路由闸 goal_route 的参数 schema 必须严格（动作 +
     }
     assert.deepEqual(
         [...goalTool.parameters.properties.action.enum],
-        ['declare', 'amend', 'complete', 'status'],
-        '★ goal 的四个动作',
+        ['declare', 'amend', 'complete', 'restart', 'status'],
+        '★ goal 的五个动作（0.5.3 起多了 restart）',
     );
     assert.deepEqual(
         [...noteTool.parameters.properties.action.enum],

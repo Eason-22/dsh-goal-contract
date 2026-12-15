@@ -28,7 +28,9 @@ const CONFIRMED_SECTION_TEXT = `## Goals and milestones
 
 Once the plan is settled and before you start the work, create the goal and its milestones with the goal plugin's tools (goal_lifecycle with action="declare"). When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time. Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished. The user relies on your milestone checkmarks to perceive progress; without a goal or without updates, the user cannot tell what progress you have actually made. If you truly cannot define any milestone yet, say why in one sentence in your reply.
 
-Use this only for work that delivers something (multi-step, with an output, to be verified). Do not create a goal for plain questions, lookups, a quick glance at a file, or small talk. Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user's consent.`;
+Use this only for work that delivers something (multi-step, with an output, to be verified). Do not create a goal for plain questions, lookups, a quick glance at a file, or small talk. Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user's consent.
+
+Closing a goal needs the user's confirmation too: a goal_lifecycle action="complete" call only requests closure. The goal stays in progress, is marked as waiting for your confirmation, and automatic continuation pauses until the user answers. Post the confirmation with goal_ask action="ask", then call complete again once they reply: the goal closes for real when they confirm, and stays in progress when they say it is not done yet. Restarting a goal that was already closed needs no approval: use goal_lifecycle action="restart"; it keeps every milestone already checked.`;
 
 const SILENT = { warn() {}, info() {}, debug() {}, error() {} };
 
@@ -106,23 +108,27 @@ function makeCtx(opts = {}) {
 
 // ── ① 文案逐字 ─────────────────────────────────────────────────────────────
 
-test('★ 系统提示段文案逐字等于用户确认稿（## 标题 + 空行 + 两段），含用户点名那句', () => {
+test('★ 系统提示段文案逐字等于用户确认稿（## 标题 + 空行 + 三段），含用户点名那句', () => {
     assert.equal(GOAL_SYSTEM_PROMPT_SECTION_TEXT, CONFIRMED_SECTION_TEXT, '段文本必须逐字等于用户确认稿');
     // 含用户点名那句（原稿「用户看不到你的过程…」的确认改稿）
     assert.ok(
         GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('The user relies on your milestone checkmarks to perceive progress'),
         '必须含用户点名那句 The user relies on your milestone checkmarks to perceive progress',
     );
-    // 结构：## 标题 + 空行 + 第一段 + 空行 + 第二段
+    // 结构：## 标题 + 空行 + 第一段 + 空行 + 第二段（+ 0.5.3 起第三段）
     assert.ok(GOAL_SYSTEM_PROMPT_SECTION_TEXT.startsWith('## Goals and milestones\n\n'), '必须以「## Goals and milestones」+ 空行开头');
     const blocks = GOAL_SYSTEM_PROMPT_SECTION_TEXT.split('\n\n');
-    assert.equal(blocks.length, 3, '段文本 = 标题 + 第一段 + 第二段（三块，之间空行）');
+    assert.equal(blocks.length, 4, '段文本 = 标题 + 第一段 + 第二段 + 第三段（四块，之间空行）');
     assert.equal(blocks[0], '## Goals and milestones', '第一块是标题');
     // 关键句：什么时候建目标 / 完成后及时勾 / 不该用（问一句、查资料、看一眼、闲聊）
     assert.ok(blocks[1].includes('Once the plan is settled and before you start the work, create the goal and its milestones with the goal plugin\'s tools (goal_lifecycle with action="declare").'), '第一段要有「计划定了、开工前就 declare」');
     assert.ok(blocks[1].includes('Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished.'), '第一段要有「完成即 accept、没做完别勾」');
     assert.ok(blocks[2].includes('Do not create a goal for plain questions, lookups, a quick glance at a file, or small talk.'), '第二段要有「纯提问/查资料/看一眼文件/闲聊不建目标」');
     assert.ok(blocks[2].includes('Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user\'s consent.'), '第二段要有「新增里程碑不用批准；改范围/验收、豁免验收要用户同意」');
+    // ★★★ 0.5.3（第二块）：第三段 —— **收尾要用户确认 / 恢复免确认**（每轮在场，模型照着做）。
+    assert.ok(blocks[3].includes('a goal_lifecycle action="complete" call only requests closure'), '第三段要有「complete 只是申请收尾」');
+    assert.ok(blocks[3].includes('automatic continuation pauses until the user answers'), '第三段要有「等确认期间自动续跑暂停」');
+    assert.ok(blocks[3].includes('use goal_lifecycle action="restart"; it keeps every milestone already checked'), '第三段要有「恢复走 restart、已打的勾一条不丢」');
 });
 
 // ── ② 注册 + ③ 清理 ─────────────────────────────────────────────────────────

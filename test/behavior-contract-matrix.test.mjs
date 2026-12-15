@@ -52,9 +52,9 @@ import { toolStatusSets } from './_mechanism-scan.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 
-/** 施工总纲 §4：4 个工具 × 13 个动作。 */
+/** 施工总纲 §4：4 个工具 × 14 个动作（0.5.3 起 goal 多一条 restart）。 */
 const EXPECTED_SURFACE = Object.freeze({
-    goal_lifecycle: ['declare', 'amend', 'complete', 'status'],
+    goal_lifecycle: ['declare', 'amend', 'complete', 'restart', 'status'],
     goal_milestone: ['add', 'accept', 'waive', 'list'],
     goal_note: ['add', 'list', 'settle'],
     goal_ask: ['ask', 'void'],
@@ -231,6 +231,63 @@ const MATRIX = [
                 ['debts', /还有 1 条欠账没清/u],
                 ['message', /还有 1 条欠账没清/u],
             ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ 0.5.3（第二块）：**complete 只算「申请完成」** —— 还没有人答复 ⇒ 不是完成。
+        //   ★ 这一格钉住那条**真实返回路径**（status='pending_confirmation'）。
+        id: 'goal_lifecycle/complete/申请完成·等确认',
+        tool: 'goal_lifecycle', action: 'complete', path: '申请完成·等确认', env: 'pending-confirm',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '收尾那条路',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+        ],
+        args: { action: 'complete', reason: '收尾：验收条目都判完了' },
+        expect: {
+            status: 'pending_confirmation', ok: true,
+            critical: [['message', /申请完成/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ 0.5.3（第二块）：**用户说还没完** ⇒ 目标继续进行中（没有完成记录）。
+        id: 'goal_lifecycle/complete/拒绝·用户说还没完',
+        tool: 'goal_lifecycle', action: 'complete', path: '拒绝·用户说还没完', env: 'declined',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '收尾那条路',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+        ],
+        args: { action: 'complete', reason: '收尾：验收条目都判完了' },
+        expect: {
+            status: 'completion_declined', ok: true,
+            critical: [['message', /继续进行中/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ 0.5.3（第二块）：**恢复**（免用户确认；已打勾的进度一条不丢）。
+        id: 'goal_lifecycle/restart/成功',
+        tool: 'goal_lifecycle', action: 'restart', path: '成功', env: 'default',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '收尾那条路',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+            // ★ 先收尾（默认档位没有确认通道 ⇒ 走 0.5.2 的老口径），再恢复。
+            ['goal_lifecycle', { action: 'complete', reason: '收尾：验收条目都判完了' }],
+        ],
+        args: { action: 'restart', reason: '还有活没干完，重新开工' },
+        expect: {
+            status: 'ok', ok: true,
+            critical: [['message', /恢复为「进行中」/u]],
             mustNot: [/验收条件/u],
         },
     },
@@ -649,6 +706,14 @@ const RENDER_WHITELIST = [
     { cell: 'goal_lifecycle/amend/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
     { cell: 'goal_lifecycle/complete/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
     { cell: 'goal_lifecycle/complete/成功', key: 'state', why: '收尾后的状态名：render 已用「目标已标记完成」表达' },
+    // ★★★ 0.5.3（第二块）：申请完成 / 用户说还没完 / 恢复 —— 三格的状态名与条目类型
+    //   同样由 render 的中文表达（枚举字面量不必出现在文本里）。
+    { cell: 'goal_lifecycle/complete/申请完成·等确认', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/complete/申请完成·等确认', key: 'state', why: '申请完成时目标仍是「进行中」：render 已用中文说明' },
+    { cell: 'goal_lifecycle/complete/拒绝·用户说还没完', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/complete/拒绝·用户说还没完', key: 'state', why: '用户说还没完时目标仍是「进行中」：render 已用中文说明' },
+    { cell: 'goal_lifecycle/restart/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/restart/成功', key: 'state', why: '恢复后目标是「进行中」：render 已用「目标已恢复为「进行中」」表达' },
     { cell: 'goal_lifecycle/status/成功', key: 'message', why: 'render 把 message 拆成分行口径（完成度 / 明细 / 下一步），不是逐字照抄' },
     { cell: 'goal_lifecycle/status/成功', key: 'doneBasis', why: '计数口径的**说明**：render 的完成度行只给数字，口径说明在 message 里' },
     { cell: 'goal_lifecycle/status/成功', key: 'percentBasis', why: '百分比口径说明：与 doneBasis 同理，只在 message 里' },
@@ -746,6 +811,20 @@ function makeEnv(kind) {
         userSpokeAtLookup: () => (kind === 'no-approval' ? 0 : Date.now()),
         // 结算写入器：'no-writer' 那一档**不注入** ⇒ 走「作废没有落账」那条路。
         ...(kind === 'no-writer' ? {} : { appendPendingSettle: () => true }),
+        // ★★★ 0.5.3（第二块）：**「完成确认」通道**的三档（0.5.3 起 complete 只算「申请完成」）。
+        //   · 'pending-confirm' —— 还没有人答复 ⇒ 只发起申请（目标仍在进行中）；
+        //   · 'declined'        —— 用户说还没完 ⇒ 目标继续进行中；
+        //   · 'confirmed'       —— 用户点头了 ⇒ 真的收尾。
+        //   ★ 别的档位**不注入**这条通道 ⇒ 走 0.5.2 的老口径（没法问人时的兜底）。
+        ...(['pending-confirm', 'declined', 'confirmed'].includes(kind)
+            ? {
+                confirmCompletion: async () => (kind === 'confirmed'
+                    ? { confirmed: true, rejected: false, at: Date.now(), quote: '完成了', question: '要收尾吗？' }
+                    : (kind === 'declined'
+                        ? { confirmed: false, rejected: true, at: Date.now(), quote: '还没完', question: '要收尾吗？' }
+                        : { confirmed: false, rejected: false, at: 0, quote: '', question: '' })),
+            }
+            : {}),
     });
     return { defs, byName: new Map(defs.map((one) => [one.name, one])), ledger };
 }
@@ -976,7 +1055,7 @@ test('★★★ B+C：goal_milestone(action:"add") 没有用户批准也**直接
     );
 });
 
-test('★★★ t195：矩阵**必须覆盖 13 个对外动作 + N 条负例格**（漏一个动作 = 那个面没人量）', () => {
+test('★★★ t195：矩阵**必须覆盖 14 个对外动作 + N 条负例格**（漏一个动作 = 那个面没人量）', () => {
     const covered = new Set(MATRIX.map((cell) => `${cell.tool}/${cell.action}`));
     const expected = [];
     for (const [tool, actions] of Object.entries(EXPECTED_SURFACE)) {
@@ -985,12 +1064,12 @@ test('★★★ t195：矩阵**必须覆盖 13 个对外动作 + N 条负例格*
     // ★★★ t218（F4）：读数是「**13 个对外动作 + N 条负例格**」——
     //   以前笼统写「13/14 个动作」，把「动作」与「返回路径格子」混成一个数了。
     const negativeCells = MATRIX.filter((cell) => !cell.path.startsWith('成功') && cell.path !== '空会话');
-    console.log(`  ✔ t218 读数：13 个对外动作 / ${MATRIX.length} 格（其中负例路径 ${negativeCells.length} 格）`);
-    assert.equal(expected.length, 13, '★ 对外就是 13 个动作（负数格不算动作）');
+    console.log(`  ✔ t218 读数：14 个对外动作 / ${MATRIX.length} 格（其中负例路径 ${negativeCells.length} 格）`);
+    assert.equal(expected.length, 14, '★ 对外就是 14 个动作（负数格不算动作）');
     assert.deepEqual(
         expected.filter((one) => !covered.has(one)),
         [],
-        '★ 13 个动作每个都必须在矩阵里有格子（漏掉的动作 = 没验到）',
+        '★ 14 个动作每个都必须在矩阵里有格子（漏掉的动作 = 没验到）',
     );
     // ★ 还要覆盖**每条真实返回路径**：成功 / 拒绝 / 读失败 / 空会话 / 无待答。
     const paths = new Set(MATRIX.map((cell) => cell.path));

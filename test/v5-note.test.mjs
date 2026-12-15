@@ -131,7 +131,7 @@ test('§6.4③ 非法 source ⇒ 拒收（不静默改标签）', async () => {
     assert.equal(result?.ok, false, '★ 非法 source 必须被拒');
     assert.ok(
         String(result?.message ?? '').includes('source 只能是'),
-        `★ 文案要点名四个合法值：${String(result?.message ?? '')}`,
+        `★ 文案要点名五个合法值：${String(result?.message ?? '')}`,
     );
 });
 
@@ -223,7 +223,7 @@ test('§6.4⑦ **abandon 这个动作已删除**（4 工具 13 动作里没有�
     }, exec);
     assert.equal(dropped?.ok, false, '★ abandon 已不是合法动作（明确失败，不静默当成 complete）');
     assert.ok(
-        String(dropped?.message ?? '').includes('declare / amend / complete / status'),
+        String(dropped?.message ?? '').includes('declare / amend / complete / restart / status'),
         `★ 文案要说清四个合法动作：${String(dropped?.message ?? '')}`,
     );
 });

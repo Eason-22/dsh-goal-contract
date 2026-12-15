@@ -1,0 +1,391 @@
+/**
+ * ★★★ 0.5.3（第二块）：**完成要用户确认 / 恢复免确认**的判别力用例。
+ *
+ * ★ 用户原话（2026-12-15）：
+ *   「所有目标的完成和变更都需要用户来确认，但目标的恢复不需要用户确认」
+ *   「完成是不是需要有用户的确认才可以呢？否则的话就先暂停？」
+ *   「这个闸问题很大呀」（恢复被当「改范围」拦住了 ⇒ 用户自己都动不了）
+ *
+ * ★ 这份文件钉住**五条可观察的行为**（每条都**改回去就红**）：
+ *   ① 恢复（goal_lifecycle action="restart"）**不需要任何用户确认**：
+ *      没有批准卡、没有问句卡也能把已完成的目标改回「进行中」；
+ *      **已打勾的里程碑/验收条目一条不丢**；账本里留一条 restart 痕迹（谁、何时）；原生目标同步恢复。
+ *   ② 模型调 complete **只是「申请完成」**：用户未确认前目标状态**不是 complete**、
+ *      账本里**没有完成记录**、原生目标**没被结掉**；而且「等你确认完成」期间
+ *      **自动续跑暂停**（读侧 waitingHumanOf 说 waiting:true —— 空转哨兵据此停原生目标）。
+ *   ③ 用户确认之后**再调一次** complete ⇒ 才真的完成（状态 complete + 完成记录 + 原生目标收尾）。
+ *   ④ 用户说「还没完」⇒ 目标**继续进行中**（没有完成记录），而且**自动续跑恢复**（waiting:false）。
+ *   ⑤ **改范围仍然要用户确认**（0.5.3 不放宽那道闸）；**新增里程碑仍然免批准**。
+ *
+ * ★ 为什么要有这份文件：0.5.2 的 complete 是「模型一调就完成」。
+ *   0.5.3 把它改成两段式 ⇒ 这五条行为**必须**有人钉住，
+ *   否则下一个改回去（把 complete 改回直接完成 / 把 restart 改回走批准闸）没人拦。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { buildGoalToolDefinitions } from '../src/tools.js';
+import { createLedger, memoryLedgerPort, waitingHumanOf } from '../src/ledger.js';
+
+const SILENT = { info() {}, warn() {}, debug() {}, error() {} };
+
+/**
+ * 造一套「真工具 + 真账本 + 假原生目标服务」。
+ *
+ * @param {{confirm?: 'none'|'pending'|'confirmed'|'declined'}} opts
+ *   `confirm` —— 宿主那条「完成确认」通道的回话（不接 = 老口径：直接收尾）。
+ * @returns {{defs: any[], ledger: any, native: any, confirmCalls: any[]}}
+ */
+function makeEnv(opts = {}) {
+    const { confirm = 'none' } = opts;
+    const ledger = createLedger(memoryLedgerPort());
+    const confirmCalls = [];
+    // ★ 假原生目标服务：只记「真的做了什么」（create / complete …）。
+    const nativeCalls = [];
+    let nativePhase = '';
+    const nativeSync = {
+        enabled: true,
+        resolveEnabled: () => ({ enabled: true, source: 'default' }),
+        describeSource: () => 'root',
+        sync: async ({ objective }) => {
+            nativeCalls.push({ op: 'sync', objective: String(objective ?? '') });
+            nativePhase = 'active';
+            return { status: 'created', phase: 'active' };
+        },
+        readState: async () => (nativePhase === '' ? null : { phase: nativePhase, objective: '', id: 'g1', revision: 1 }),
+        complete: async () => {
+            nativeCalls.push({ op: 'complete' });
+            nativePhase = 'complete';
+            return { status: 'completed', phase: 'complete' };
+        },
+    };
+    const defs = buildGoalToolDefinitions({
+        ledger,
+        logger: SILENT,
+        nativeSync,
+        // ★ 宿主记录的「降级许可」通道：**它跟完成确认是两条路**（本文件要证明改范围仍要它）。
+        downgradeApproved: async () => false,
+        userSpokeAtLookup: () => 0,
+        // ★★★ 0.5.3：**「完成确认」通道**（index.js 在真机上接的就是这一条）。
+        ...(confirm === 'none' ? {} : {
+            confirmCompletion: async (request) => {
+                confirmCalls.push(request);
+                if (confirm === 'confirmed') {
+                    return { confirmed: true, rejected: false, at: 123456, quote: '完成了', question: '要收尾吗？' };
+                }
+                if (confirm === 'declined') {
+                    return { confirmed: false, rejected: true, at: 123456, quote: '还没完', question: '要收尾吗？' };
+                }
+                return { confirmed: false, rejected: false, at: 0, quote: '', question: '' };
+            },
+        }),
+    });
+    return {
+        defs,
+        ledger,
+        native: nativeCalls,
+        confirmCalls,
+        lifecycle: defs.find((one) => one.name === 'goal_lifecycle'),
+        milestone: defs.find((one) => one.name === 'goal_milestone'),
+    };
+}
+
+/** 造一个会话执行上下文。 */
+const execOf = (id) => ({ agent: { session: { id } }, callId: `call-${id}` });
+
+/**
+ * 走完「声明 + 勾完一条验收」——收尾/恢复两条路的前置。
+ *
+ * @param {any} env makeEnv 的产出。
+ * @param {string} sessionId 会话 id。
+ */
+async function declareAndAccept(env, sessionId) {
+    const exec = execOf(sessionId);
+    await env.lifecycle.execute({
+        action: 'declare',
+        objective: '把导出功能做完',
+        milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+    }, exec);
+    await env.milestone.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version',
+    }, exec);
+    return exec;
+}
+
+/** 账本里某一种 kind 的条数。 */
+async function countKind(ledger, sessionId, kind) {
+    const entries = await ledger.history(sessionId);
+    return entries.filter((one) => String(one?.kind ?? '') === kind).length;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ① 恢复：**不需要任何用户确认**，且**已打勾的一条都不丢**
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 ①：恢复一个已完成的目标 —— 不需要批准卡、不需要问句卡，状态回到「进行中」', async () => {
+    const env = makeEnv();
+    const sessionId = 's-restart-basic';
+    const exec = await declareAndAccept(env, sessionId);
+    // 先收尾（默认档位没有确认通道 ⇒ 走 0.5.2 的老口径）。
+    const closed = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(closed.ok, true, '前置：先收尾');
+    assert.equal((await env.ledger.state(sessionId)).state, 'complete', '前置：目标是「已完成」');
+
+    // ★★ 恢复：**不接任何批准通道**（downgradeApproved 返回 false，也没有问句卡）。
+    const restarted = await env.lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);
+    assert.equal(restarted.ok, true, `★ 恢复不许要用户确认（实际：${restarted.message}）`);
+    assert.equal(restarted.status, 'ok', '★ 恢复是成功路');
+    assert.equal(restarted.restarted, true, '★ 回执要报出「这次是恢复」');
+    assert.equal(restarted.state, 'active', '★ 恢复后状态是「进行中」');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 账本归约出来的状态也是「进行中」');
+});
+
+test('★ 0.5.3 ①：恢复**一条已打勾的都不丢**（账本是只追加的，恢复不改任何勾选）', async () => {
+    const env = makeEnv();
+    const sessionId = 's-restart-keeps';
+    const exec = await declareAndAccept(env, sessionId);
+    const before = await env.lifecycle.execute({ action: 'status' }, exec);
+    assert.equal(before.doneCount, 1, '前置：那条验收已经打勾了');
+
+    await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    await env.lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);
+
+    const after = await env.lifecycle.execute({ action: 'status' }, exec);
+    assert.equal(after.doneCount, 1, '★★ 恢复之后那条勾选还在（一条都不许丢）');
+    assert.equal(after.totalCount, before.totalCount, '★ 清单条数没变');
+    // ★ 勾选记录本身**一条都没动**（账本只追加）。
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'accept'),
+        1,
+        '★★ 恢复不许写新的 accept（也不许删旧的）—— 勾选原样留着',
+    );
+});
+
+test('★ 0.5.3 ①：恢复**留痕**（谁在何时恢复）＋ **原生目标同步恢复**', async () => {
+    const env = makeEnv();
+    const sessionId = 's-restart-trace';
+    const exec = await declareAndAccept(env, sessionId);
+    await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    env.native.length = 0;
+
+    await env.lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);
+
+    const entries = await env.ledger.history(sessionId);
+    const trace = entries.filter((one) => String(one?.kind ?? '') === 'restart');
+    assert.equal(trace.length, 1, '★★ 账本里要有一条 restart 留痕');
+    assert.equal(trace[0].by, 'root', '★ 留痕要记「谁」恢复的');
+    assert.ok(Number(trace[0].at) > 0, '★ 留痕要记「何时」恢复的');
+    assert.match(String(trace[0].reason ?? ''), /还有活没干完/u, '★ 留痕要写清为什么恢复');
+    // ★ 原生目标同步：恢复 ⇒ 原生目标也要重新激活（否则自动续跑不会回来）。
+    assert.ok(
+        env.native.some((one) => one.op === 'sync'),
+        '★★ 恢复必须同步原生目标（自动续跑要回来）',
+    );
+    assert.ok(
+        !env.native.some((one) => one.op === 'complete'),
+        '★ 恢复**不是**收尾（不许把原生目标结掉）',
+    );
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ② 模型调 complete ⇒ 只是「申请完成」（未确认前不是 complete、自动续跑暂停）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 ②：用户还没确认 ⇒ complete 只是「申请完成」：状态不是 complete、账本没有完成记录', async () => {
+    const env = makeEnv({ confirm: 'pending' });
+    const sessionId = 's-complete-pending';
+    const exec = await declareAndAccept(env, sessionId);
+    env.native.length = 0;
+
+    const result = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+
+    assert.equal(result.ok, true, `★ 申请完成这一步本身不算失败（实际：${result.message}）`);
+    assert.equal(result.status, 'pending_confirmation', '★★ 只算「申请完成」，不是完成');
+    assert.equal(result.awaitingConfirmation, true, '★ 回执要标出「在等你确认」');
+    assert.equal(result.state, 'active', '★★ 目标状态仍是「进行中」');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 账本归约出来的状态也是「进行中」');
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete'),
+        0,
+        '★★ 用户还没确认 ⇒ 账本里**不许有完成记录**',
+    );
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete-requested'),
+        1,
+        '★ 要有一条「申请完成」的留痕',
+    );
+    // ★ 原生目标**不许**被结掉（否则「没确认就完成」＝失败当成功）。
+    assert.ok(
+        !env.native.some((one) => one.op === 'complete'),
+        '★★ 用户还没确认 ⇒ 原生目标不许被结掉',
+    );
+});
+
+test('★ 0.5.3 ②：等确认期间**自动续跑暂停**（账本标记说 waiting:true —— 空转哨兵据此停原生目标）', async () => {
+    const env = makeEnv({ confirm: 'pending' });
+    const sessionId = 's-complete-pause';
+    const exec = await declareAndAccept(env, sessionId);
+    await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+
+    const waiting = waitingHumanOf(await env.ledger.history(sessionId));
+    assert.equal(waiting.waiting, true, '★★ 「等你确认完成」期间必须判成「还在等你」⇒ 自动续跑暂停');
+    assert.ok(String(waiting.reason ?? '').length > 0, '★ 要说得清在等什么');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ③ 用户确认之后 ⇒ 才真的完成
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 ③：用户确认之后**再调一次** complete ⇒ 才真的完成（状态 + 完成记录 + 原生目标收尾）', async () => {
+    const env = makeEnv({ confirm: 'confirmed' });
+    const sessionId = 's-complete-confirmed';
+    const exec = await declareAndAccept(env, sessionId);
+    env.native.length = 0;
+
+    const result = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+
+    assert.equal(result.ok, true, `★ 确认之后这次 complete 必须成功（实际：${result.message}）`);
+    assert.equal(result.status, 'ok', '★★ 确认之后才是完成（不是 pending_confirmation）');
+    assert.equal(result.state, 'complete', '★★ 状态是「已完成」');
+    assert.equal(result.confirmed, true, '★ 回执要标出「这次有人点头了」');
+    assert.equal((await env.ledger.state(sessionId)).state, 'complete', '★★ 账本归约出来的状态也是「已完成」');
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete'),
+        1,
+        '★★ 确认之后要有完成记录',
+    );
+    assert.ok(
+        env.native.some((one) => one.op === 'complete'),
+        '★★ 确认之后原生目标要一并结掉',
+    );
+    // ★ 批准凭据：谁点的头、什么时候点的 —— 事后查得到。
+    const entries = await env.ledger.history(sessionId);
+    const done = entries.find((one) => String(one?.kind ?? '') === 'complete');
+    assert.equal(done.approvedBy, 'user-approved', '★★ 完成记录里要有「用户点头」的凭据');
+    assert.ok(Number(done?.userApproved?.at) > 0, '★ 凭据里要有点头的时刻');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ④ 用户说「还没完」⇒ 继续进行中（自动续跑恢复）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 ④：用户说还没完 ⇒ 目标继续进行中（没有完成记录），且自动续跑恢复', async () => {
+    const env = makeEnv({ confirm: 'declined' });
+    const sessionId = 's-complete-declined';
+    const exec = await declareAndAccept(env, sessionId);
+
+    const result = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+
+    assert.equal(result.ok, true, `★ 用户说还没完不是「调用失败」（实际：${result.message}）`);
+    assert.equal(result.status, 'completion_declined', '★★ 这一格是「用户说还没完」');
+    assert.equal(result.state, 'active', '★★ 目标继续「进行中」');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 账本归约出来的状态也是「进行中」');
+    assert.equal(
+        await countKind(env.ledger, sessionId, 'complete'),
+        0,
+        '★★ 用户说还没完 ⇒ 账本里**不许有完成记录**',
+    );
+    // ★ 自动续跑恢复：不再判成「还在等你」⇒ 空转哨兵不会停原生目标。
+    const waiting = waitingHumanOf(await env.ledger.history(sessionId));
+    assert.equal(waiting.waiting, false, '★★ 用户说还没完 ⇒ 自动续跑要恢复（不许再判成「还在等」）');
+    // ★ 目标还能继续做（重新申请一次仍然是「申请完成」那条路）。
+    const again = await env.lifecycle.execute({ action: 'complete', reason: '再试一次收尾：验收条目都判完了' }, exec);
+    assert.equal(again.status, 'completion_declined', '★ 用户还没改口 ⇒ 还是「用户说还没完」那一格');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ⑤ 改范围仍然要用户确认（0.5.3 不放宽那道闸）；新增里程碑仍然免批准
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 ⑤：改范围/验收**仍然**要用户确认（现有闸不放宽）', async () => {
+    const env = makeEnv({ confirm: 'none' });
+    const sessionId = 's-scope-gate';
+    const exec = execOf(sessionId);
+    await env.lifecycle.execute({
+        action: 'declare', objective: '把导出功能做完', allow: ['src/**'],
+    }, exec);
+
+    // ★ 没有宿主批准记录 ⇒ 改范围必须被拒（这一道闸 0.5.3 **一个字都没放宽**）。
+    const amended = await env.lifecycle.execute({
+        action: 'amend', reason: '把允许范围改宽一点', allow: ['src/**', 'docs/**'],
+    }, exec);
+    assert.equal(amended.ok, false, '★★ 改范围没有用户批准 ⇒ 必须被拒');
+    assert.match(String(amended.message ?? ''), /用户本人的批准/u, '★ 拒绝文案要点名「要用户本人的批准」');
+});
+
+test('★ 0.5.3 ⑤：新增里程碑**仍然免批准**（0.5.2 已定，0.5.3 不动）', async () => {
+    const env = makeEnv({ confirm: 'none' });
+    const sessionId = 's-milestone-add';
+    const exec = execOf(sessionId);
+    await env.lifecycle.execute({ action: 'declare', objective: '把导出功能做完' }, exec);
+
+    const added = await env.milestone.execute({
+        action: 'add', title: '里程碑二', acceptance: [{ id: 'a2', claim: '第二条验收条目' }],
+    }, exec);
+    assert.equal(added.ok, true, `★ 新增里程碑不需要批准（实际：${added.message}）`);
+    assert.equal(added.status, 'milestone_added', '★ add 的 status 逐字是 milestone_added');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 反证：把 0.5.3 的行为改回去 ⇒ 上面每一条都必须红
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 反证：把「完成要确认」改回去（complete 直接完成）⇒ ② ③ 两条必须红', async () => {
+    // ★ 反证做法：把源码里「申请完成」那一格**换掉**（模拟有人把闸拆了），
+    //   在**临时副本**里真跑一遍 —— 判据必须当场报出来（不是靠嘴说）。
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { execFileSync } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const HERE = path.dirname(fileURLToPath(import.meta.url));
+    const ROOT = path.resolve(HERE, '..');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-053-'));
+    try {
+        // ★ 整份 src 复制过去（tools.js import 了同目录的其它模块）。
+        fs.cpSync(path.join(ROOT, 'src'), path.join(dir, 'src'), { recursive: true });
+        const toolsPath = path.join(dir, 'src', 'tools.js');
+        const source = fs.readFileSync(toolsPath, 'utf8');
+        const block = /        const confirmationOutcome = await resolveCompletionConfirmation\(\{[\s\S]*?\n        \}\);/u;
+        assert.ok(block.test(source), '★ 变异锚点必须存在（complete 里「申请完成」那一格）');
+        // ★ 变异：把确认那一格**换成「没有通道」**（= 0.5.2 的老行为：模型一调就完成）。
+        const mutated = source.replace(block, "        const confirmationOutcome = { kind: 'unavailable', confirmation: null };");
+        assert.notEqual(mutated, source, '★ 变异必须真的改动源码（否则反证是假的）');
+        fs.writeFileSync(toolsPath, mutated, 'utf8');
+        // ★ 跑一遍「还没人答复就调 complete」—— 变异后**必须**变成「已完成」。
+        const driver = [
+            "import { buildGoalToolDefinitions } from './src/tools.js';",
+            "import { createLedger, memoryLedgerPort } from './src/ledger.js';",
+            'const ledger = createLedger(memoryLedgerPort());',
+            'const defs = buildGoalToolDefinitions({ ledger, logger: { info(){}, warn(){}, debug(){}, error(){} },',
+            '    downgradeApproved: async () => false, userSpokeAtLookup: () => 0,',
+            "    confirmCompletion: async () => ({ confirmed: false, rejected: false, at: 0, quote: '', question: '' }), });",
+            "const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');",
+            "const milestone = defs.find((one) => one.name === 'goal_milestone');",
+            "const exec = { agent: { session: { id: 's-mut' } }, callId: 'c' };",
+            "await lifecycle.execute({ action: 'declare', objective: 'o', milestones: [{ id: 'm1', title: 'M', acceptance: [{ id: 'a1', claim: 'A' }] }] }, exec);",
+            "await milestone.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }, exec);",
+            "const result = await lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);",
+            "const entries = await ledger.history('s-mut');",
+            "process.stdout.write('\\n__READING__' + JSON.stringify({ status: result.status, state: (await ledger.state('s-mut')).state,",
+            "    completes: entries.filter((one) => String(one?.kind ?? '') === 'complete').length }));",
+        ].join('\n');
+        fs.writeFileSync(path.join(dir, 'driver.mjs'), driver, 'utf8');
+        const out = execFileSync(process.execPath, [path.join(dir, 'driver.mjs')], {
+            cwd: dir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            timeout: 120_000,
+        });
+        // ★ 只取标记之后那一段（账本自己会往 stdout 打日志行）。
+        const at = String(out).indexOf('__READING__');
+        assert.ok(at >= 0, `★ 副本必须跑出读数（实际输出：${String(out).slice(0, 400)}）`);
+        const reading = JSON.parse(String(out).slice(at + '__READING__'.length).trim());
+        assert.equal(reading.state, 'complete',
+            '★★ 变异后（确认闸被拆掉）目标直接变成「已完成」⇒ 说明本文件那几条判据真的在守这道闸');
+        assert.equal(reading.completes, 1, '★ 变异后账本里有了完成记录（没确认就完成 = 失败当成功）');
+        assert.notEqual(reading.status, 'pending_confirmation', '★ 变异后不再是「申请完成」那一格');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

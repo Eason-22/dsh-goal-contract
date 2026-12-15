@@ -425,7 +425,7 @@ async function checkCloseGate() {
     };
 }
 
-/** 4.1 4 工具 13 动作：打印注册名与动作数（从真 definitions 数，不写死）。 */
+/** 4.1 4 工具 14 动作：打印注册名与动作数（从真 definitions 数，不写死）。 */
 async function checkToolsAndActions() {
     const env = makeEnv();
     const rows = env.defs.map((one) => ({
@@ -433,7 +433,8 @@ async function checkToolsAndActions() {
         actions: (one.parameters?.properties?.action?.enum ?? []).length,
     }));
     const total = rows.reduce((n, one) => n + one.actions, 0);
-    const ok = rows.length === 4 && total === 13;
+    // ★★★ 0.5.3（第二块）：13 → **14** —— goal_lifecycle 多了一条 `restart`（恢复目标，免用户确认）。
+    const ok = rows.length === 4 && total === 14;
     return {
         ok,
         reading: `注册名 ${rows.map((one) => `${one.name}(${one.actions})`).join(' / ')} ⇒ 共 ${rows.length} 个工具 / ${total} 个动作`,
@@ -519,7 +520,7 @@ const CHECKS = [
     { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
     { id: '3.2', title: '未完结事项可召回', run: checkNoteRecall },
     { id: '3.3', title: '收尾闸：有未结 note 不许完成', run: checkCloseGate },
-    { id: '4.1', title: '4 工具 13 动作', run: checkToolsAndActions },
+    { id: '4.1', title: '4 工具 14 动作', run: checkToolsAndActions },
     { id: '4.2', title: '每回合 0 注入', run: checkNoInjection },
     { id: '4.3', title: '审计日志落盘', run: checkAuditLog },
     { id: '5.1', title: '旧工具名 0 残留', run: checkOldNames },

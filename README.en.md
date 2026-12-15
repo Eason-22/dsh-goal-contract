@@ -8,7 +8,7 @@ Current version: 0.5.2
 
 Set a goal contract for a session — **milestones are the parents, acceptance items are the children** (every acceptance item carries its own judgement: a machine check, a model review, or a decision from you) — write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time), and stop the AI when it goes in circles, fails repeatedly, repeats itself, or gets stuck.
 
-★ Since 0.5.0 the plugin gives the AI **4 tools and 13 actions** (`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`). The old set of tools is gone; existing contracts **migrate automatically** — nothing to fix by hand.
+★ Since 0.5.0 the plugin gives the AI **4 tools and 14 actions** (`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`). The old set of tools is gone; existing contracts **migrate automatically** — nothing to fix by hand.
 
 > ⚠ This plugin is an **interrogator + bookkeeper**, not a security boundary.
 > The model can only propose; the contract and its amendments are decided by you.
@@ -178,7 +178,7 @@ That row sits **above** the host's native goal banner (the plugin row at y=708�
 
 The readings in this section come from `docs/measurements/2026-12-06-hosted-web-task146-batch.md` and `docs/measurements/2026-12-06-hosted-web-task149-drawer-width-height.md` (the real host was the WSL hosted web instance; the desktop DSH was not verified in that round).
 
-## 4 tools · 13 actions
+## 4 tools · 14 actions
 
 These tools are for the AI to use; you normally don't call them by hand — what you say makes it call them.
 
@@ -186,9 +186,10 @@ These tools are for the AI to use; you normally don't call them by hand — what
 
 | Tool | Owns | Action | What it does |
 | --- | --- | --- | --- |
-| `goal_lifecycle` | Objective + plan (4 actions) | `declare` | Lay down the contract for the first time (objective + milestones + acceptance items) |
+| `goal_lifecycle` | Objective + plan (5 actions) | `declare` | Lay down the contract for the first time (objective + milestones + acceptance items) |
 | | | `amend` | Revise the contract (**reason required**; changing scope or acceptance needs your approval) |
-| | | `complete` | Close out (open notes block it unless you pass `force`) |
+| | | `complete` | **Request** close-out (open notes block it unless you pass `force`) — **it closes for real only after you confirm**, see "Closing needs your confirmation" below |
+| | | `restart` | Restart a goal that was already closed (**needs no approval from you**; every milestone you already checked stays checked) |
 | | | `status` | Read-only: how far it got |
 | `goal_milestone` | Milestones + acceptance items (4 actions) | `add` | Add a milestone |
 | | | `accept` | Tick an acceptance item (**when `checks` are declared the host runs them, so no separate evidence is needed**; only items without checks require re-runnable evidence) |
@@ -200,7 +201,19 @@ These tools are for the AI to use; you normally don't call them by hand — what
 | `goal_ask` | Questions (2 actions) | `ask` | **Ask without blocking**: hang it on the pending list and keep working |
 | | | `void` | Withdraw a question that no longer needs an answer |
 
-**4 tools / 13 actions in total** (4 + 4 + 3 + 2 = 13). One more action is a breach; these four names are the **only** tool names this plugin registers.
+**4 tools / 14 actions in total** (5 + 4 + 3 + 2 = 14). One more action is a breach; these four names are the **only** tool names this plugin registers.
+
+### Closing needs your confirmation (since 0.5.3)
+
+**Whether a goal is done is your call** — a `complete` call from the model only *requests* closure:
+
+- After the request the goal is **still in progress**, marked as waiting for your confirmation, and **automatic continuation pauses** (it stops spinning empty rounds and stops burning tokens); there is **no** completion record in the ledger yet.
+- Once you confirm (the model hangs the confirmation card on you, and calls `complete` again after you answer), it closes for real: the state becomes complete, the native goal closes too, and the ledger writes a completion record (including when you confirmed).
+- If you say it is not done yet, the goal **stays in progress**, automatic continuation resumes, and the model keeps working.
+
+**Restarting needs no confirmation from you**: to pick up a closed goal again, the model calls `goal_lifecycle` (`action:"restart"`) and the goal goes back to in progress — that path has **no approval card and no question card**, and **not one checked milestone or acceptance item is lost** (the ledger is append-only, a restart changes no check), and the native goal is reactivated as well.
+
+> ⚠ The exceptions: **closing** a goal needs your confirmation, and so do **changing scope / acceptance / waiving acceptance** (unchanged rule); **adding a milestone** still needs nothing from you.
 
 ### What an acceptance item looks like
 

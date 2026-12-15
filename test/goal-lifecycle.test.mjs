@@ -76,8 +76,8 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
     assert.deepEqual(tool.parameters?.required ?? [], ['action'], 'action 必填');
     assert.deepEqual(
         tool.parameters?.properties?.action?.enum,
-        ['declare', 'amend', 'complete', 'status'],
-        '★ action 的四个合法值（施工总纲 §4.2）',
+        ['declare', 'amend', 'complete', 'restart', 'status'],
+        '★ action 的五个合法值（施工总纲 §4.2；0.5.3 起多了 restart）',
     );
     assert.equal(tool.parameters?.additionalProperties, false, '严格模式：不多余属性');
     assert.ok(
@@ -122,7 +122,7 @@ test('goal_lifecycle：工具存在；action 必填且只有三个合法值；�
     assert.equal(GOAL_TOOL_NAMES.length, 4, '★ 定义名单必须是 4 个（真机只注册这一份）');
 });
 
-test('★ 非法 action：明确失败 + 说清四个合法值，**不抛异常**、账本一个字节都不许变', async () => {
+test('★ 非法 action：明确失败 + 说清五个合法值，**不抛异常**、账本一个字节都不许变', async () => {
     // ★ 最后一项是**完全不带 action**（undefined）—— 合并入口后模型很容易只给 objective，
     //   必须明确失败并说清合法值，不能悄悄当成 declare。
     for (const bad of ['nope', '', 'DECLARE', 'completed', undefined]) {
@@ -131,7 +131,7 @@ test('★ 非法 action：明确失败 + 说清四个合法值，**不抛异常*
             .execute({ action: bad, objective: '不该被记下', reason: '不该被记下的理由' }, EXEC);
         assert.equal(result?.ok, false, `action=${JSON.stringify(bad)} 必须明确失败`);
         assert.equal(result?.status, 'error');
-        for (const legal of ['declare', 'amend', 'complete', 'status']) {
+        for (const legal of ['declare', 'amend', 'complete', 'restart', 'status']) {
             assert.ok(
                 String(result?.message ?? '').includes(legal),
                 `★ 失败文案必须说出合法值 ${legal}（收到：${result?.message}）`,
