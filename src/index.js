@@ -5841,10 +5841,22 @@ export function noProgressStreakFromActions(entries = []) {
  * ★ 为什么不用「任务状态」：任务可能永远完不成（卡死的 pending 会永远等）⇒ 不能当等待的依据。
  * ★ 读不到 / 抛错 ⇒ 返回 `running: null`（**不冒充等待**），并把原因带出去（`reason`）。
  *
- * @param {{ctx?: any, agent?: any, signal?: any}} input 宿主上下文 + 本回合的活 agent。
+ * ★★ t16（真机发现 H）：**只有树根会话（主会话 / 根 agent）才采用这个来源**。
+ *   · 病根：`rootOf(agent)` 对**成员会话**也返回**整个团队的树根**（主会话），
+ *     而 `listDescendants(root.id)` 会把**该成员的兄弟以及它自己**都列出来；
+ *     成员执行回合时**它自己**的 status 也是 'running' ⇒ 成员会话每次收尾都看到
+ *     「还有 N 个子代理正在跑」⇒ **永远 waiting** ⇒ 它自己的空转判定被完全压制
+ *     （真机读数：新成员会话 turn 1 判 waiting，第 1 次提示没给出去）。
+ *   ⇒ 加一道门：**当前 agent 就是这棵树的树根**（`rootOf(agent).id === agent.id`）
+ *     才采用；**非根会话（成员 / 子代理 / 派生会话）一律返回 null**（不采用该来源）
+ *     ⇒ 它们照原样走其它层判定（层3 证据式重复等），自己的空转提示不会被压制。
+ *
+ * @param {{ctx?: any, agent?: any, sessionId?: string, signal?: any}} input 宿主上下文 + 本回合的活 agent
+ *   （`sessionId` = 本回合的会话 id —— 宿主里 agent 的 id 就是它的 session id，
+ *   所以拿它当「当前会话是谁」的**可靠来源**；agent 对象没暴露 id 时用它兜底）。
  * @returns {Promise<{running: number|null, entries: number, reason: string}>}
  */
-export async function readRunningSubagents({ ctx, agent, signal = null } = {}) {
+export async function readRunningSubagents({ ctx, agent, sessionId = '', signal = null } = {}) {
     const none = { running: null, entries: 0, reason: '' };
     try {
         if (!agent || typeof agent !== 'object') {
@@ -5859,6 +5871,19 @@ export async function readRunningSubagents({ ctx, agent, signal = null } = {}) {
         const root = subagents.rootOf(agent);
         const rootId = String(root?.id ?? root?.sessionId ?? '');
         if (rootId === '') return { ...none, reason: '取不到子代理树根 ⇒ 不算等待' };
+        // ★★ t16（真机发现 H）：**只有树根会话才采用这个来源** ——
+        //   成员 / 子代理会话的树根是**主会话**，而后代列表里含**它自己和它的兄弟**；
+        //   它自己执行回合时 status 也是 'running' ⇒ 它会永远 waiting ⇒
+        //   自己的空转判定被完全压制（真机读数：新成员会话 turn 1 判 waiting、没给第 1 次提示）。
+        //   ⇒ 非根会话**一律不采用**（返回 null ⇒ 照原样走其它层判定）。
+        //   ★ agent 对象没暴露 id 时用**本回合的会话 id**兜底（宿主里 agent 的 id 就是 session id）。
+        const agentId = String(agent?.id ?? agent?.sessionId ?? agent?.session?.id ?? sessionId ?? '').trim();
+        if (agentId === '' || agentId !== rootId) {
+            return {
+                ...none,
+                reason: '当前会话不是子代理树的根（成员 / 子代理会话）⇒ 不采用「子代理在跑 ⇒ 等待」这条',
+            };
+        }
         const listed = await subagents.listDescendants(rootId, signal);
         const entries = Array.isArray(listed) ? listed : [];
         const agentsService = serviceOf(ctx, 'agents');
@@ -8033,7 +8058,7 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         let runningSubagents = null;
         try {
           const info = await withSentinelTimeout(
-            readRunningSubagents({ ctx, agent: payload?.agent ?? null }),
+            readRunningSubagents({ ctx, agent: payload?.agent ?? null, sessionId }),
             SENTINEL_SUBAGENT_READ_TIMEOUT_MS,
             null,
           );

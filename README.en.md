@@ -51,7 +51,7 @@ There is one more gate, and it watches something different from tool calls: an *
 
 ★ Known edge: the "hint on round 3, block on round 4" level has only **one** normal hint — in the common case the fixed ask-card prompt rides along with that **first** normal hint; it is only **not delivered when it happens to land on the block round** (the normal hint was already used up and that round is the block).
 
-★ One more: while **sub-agents are still running** the guard stays in the **waiting** state — it never judges idle, never hints and never blocks (you dispatched work, the members are on it, so the guard keeps quiet until you are back).
+★ One more: while **sub-agents are still running** the guard stays in the **waiting** state — it never judges idle, never hints and never blocks (you dispatched work, the members are on it, so the guard keeps quiet until you are back). ★ This applies to the **main session only** — a team member's own session still judges idle as usual and is never suppressed by a sibling's running state.
 
 ### 4. You won't come back to "an idea nobody wrote down"
 

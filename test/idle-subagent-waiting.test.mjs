@@ -48,11 +48,11 @@ test('★ t10 内核：没有子代理在跑 ⇒ 不判等待（回到其它层�
 // ── 读取层（index.js 的 readRunningSubagents）：认形状、不认名字 ──────────────
 
 /** 造一个只有子代理树 + agents 两个服务的假 ctx。 */
-function fakeCtx({ entries = [], statuses = {}, throws = false, noService = false } = {}) {
+function fakeCtx({ entries = [], statuses = {}, throws = false, noService = false, rootId = 'root-1' } = {}) {
     const services = {};
     if (!noService) {
         services.subagents = {
-            rootOf: () => ({ id: 'root-1' }),
+            rootOf: () => ({ id: rootId }),
             listDescendants: async () => {
                 if (throws) throw new Error('listDescendants 挂了');
                 return entries;
@@ -125,11 +125,11 @@ test('★ t13（G-D）：宿主把**树根**也列出来 ⇒ 显式排除（主�
 // ── 真实接线：经 index.js 的 turn-stopping 入口（provider 异步被 await） ──────
 
 /** 造一个只够挂插件的假 ctx（带子代理树 + agents 两个服务）。 */
-function wiringCtx({ statuses = {}, entries = [] } = {}) {
+function wiringCtx({ statuses = {}, entries = [], rootId = 'root-1' } = {}) {
     const handlers = new Map();
     const services = {
         subagents: {
-            rootOf: () => ({ id: 'root-1' }),
+            rootOf: () => ({ id: rootId }),
             listDescendants: async () => entries,
         },
         agents: {
@@ -282,6 +282,116 @@ test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空�
     }
 });
 
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ t16（真机发现 H）：**只有树根会话**才采用「子代理 running ⇒ 等待」
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ★ 病根：rootOf(agent) 对**成员会话**也返回**整个团队的树根**（主会话），
+//   而 listDescendants(root.id) 会把**该成员的兄弟以及它自己**都列出来；
+//   成员执行回合时**它自己**的 status 也是 'running' ⇒ 成员会话每次收尾都看到
+//   「还有 N 个子代理正在跑」⇒ **永远 waiting** ⇒ 它自己的空转判定被完全压制
+//   （真机读数：新成员会话 turn 1 判 waiting，第 1 次提示没给出去）。
+
+test('★ t16（H）：非根会话（成员 / 子代理）⇒ 不采用「子代理在跑 ⇒ 等待」这条', async () => {
+    // ★ 假 ctx：rootOf 返回**别的**根（主会话），后代列表里含**自己**（running）与**兄弟**（running）。
+    const ctx = fakeCtx({
+        rootId: 'root-1',
+        entries: [{ id: 'member-1', kind: 'child' }, { id: 'sibling-1', kind: 'child' }],
+        statuses: { 'member-1': 'running', 'sibling-1': 'running' },
+    });
+    const info = await readRunningSubagents({ ctx, agent: { id: 'member-1' }, sessionId: 'member-1' });
+    assert.equal(info.running, null, '★ 非根会话不采用这个来源（不判等待）：' + JSON.stringify(info));
+    assert.ok(info.reason !== '', '★ 要写清原因');
+    assert.ok(info.reason.includes('根'), '★ 原因要说清「不是树根」：' + info.reason);
+});
+
+test('★ t16（H）：树根会话仍然采用（有 running 后代 ⇒ running>0）', async () => {
+    const ctx = fakeCtx({
+        rootId: 'root-1',
+        entries: [{ id: 'sub-1', kind: 'child' }],
+        statuses: { 'sub-1': 'running' },
+    });
+    const info = await readRunningSubagents({ ctx, agent: { id: 'root-1' }, sessionId: 'root-1' });
+    assert.equal(info.running, 1, '★ 树根会话照旧采用：' + JSON.stringify(info));
+    assert.equal(info.reason, '', '★ 读到了就不该有失败原因');
+});
+
+test('★ t16（H）：树根会话的后代全 inactive ⇒ running=0（恢复判定）', async () => {
+    const ctx = fakeCtx({
+        rootId: 'root-1',
+        entries: [{ id: 'sub-1', kind: 'child' }],
+        statuses: { 'sub-1': 'inactive' },
+    });
+    const info = await readRunningSubagents({ ctx, agent: { id: 'root-1' }, sessionId: 'root-1' });
+    assert.equal(info.running, 0, '★ 没人跑 ⇒ 0（恢复判定）：' + JSON.stringify(info));
+});
+
+test('★ t16（H）：agent 对象没暴露 id 时用**会话 id**兜底（根会话仍被认出来）', async () => {
+    const ctx = fakeCtx({
+        rootId: 'root-1',
+        entries: [{ id: 'sub-1', kind: 'child' }],
+        statuses: { 'sub-1': 'running' },
+    });
+    // ★ agent 对象没有 id（只有 session）⇒ 靠 sessionId 兜底判定「是不是根」。
+    const info = await readRunningSubagents({ ctx, agent: {}, sessionId: 'root-1' });
+    assert.equal(info.running, 1, '★ 根会话被认出来：' + JSON.stringify(info));
+});
+
+test('★ t16（H，判别力）：非根会话（自己 + 兄弟都在跑）⇒ **不判 waiting**，该判空转时正常判 idle', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-member-turn-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        for (let turnNo = 1; turnNo <= 2; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 'member-1', turn: turnNo, decision: { messages: [] } });
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 'member-1', name: 'ops_read', args: { path: 'a.txt' } },
+                    { content: '文件内容：42 行' },
+                );
+            }
+            // ★ 这一回合**成员会话自己 + 兄弟**都在跑 ⇒ 真机上这里会判 waiting（把空转判定整个压掉）。
+            //   ★ 这个数**经 readRunningSubagents 算**（不写死）⇒ 走的就是「仅树根才采用」那道门：
+            //   修好之后非根会话拿到 null ⇒ 照原样走层3 ⇒ 正常判 idle、照常给提示；
+            //   旧代码（没有那道门）这里会拿到 2 ⇒ 判 waiting ⇒ 这条用例必红。
+            const memberCtx = fakeCtx({
+                rootId: 'root-1',
+                entries: [{ id: 'member-1', kind: 'child' }, { id: 'sibling-1', kind: 'child' }],
+                statuses: { 'member-1': 'running', 'sibling-1': 'running' },
+            });
+            const memberInfo = await readRunningSubagents({
+                ctx: memberCtx,
+                agent: { id: 'member-1' },
+                sessionId: 'member-1',
+            });
+            const decision = runtime.onTurnEnd(
+                { sessionId: 'member-1', turn: { id: String(turnNo) } },
+                { runningSubagents: memberInfo.running },
+            );
+            rows.push({
+                verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                action: String(decision?.idle?.action ?? ''),
+                text: String(decision?.text ?? ''),
+            });
+        }
+        assert.equal(rows[0].verdict, 'idle', '★ 成员会话照常判空转：' + rows[0].verdict);
+        assert.equal(rows[0].action, 'hint', '★ 成员会话照常给第 1 次提示');
+        assert.ok(rows[0].text.startsWith('【空转提醒】'), '★ 提示照常送出：' + rows[0].text);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('★ t10 真实接线：经 turn-stopping ⇒ 子代理在跑时判「等待」，不提示不拦截', async () => {
     const { apply } = await import('../src/index.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-subagent-wiring-'));
@@ -312,6 +422,38 @@ test('★ t10 真实接线：经 turn-stopping ⇒ 子代理在跑时判「等�
         assert.ok(idleLines.length > 0, '★ 要有 idle 那一行审计');
         assert.equal(idleLines.at(-1).verdict, 'waiting', '★ 子代理在跑 ⇒ 判等待');
         assert.equal(idleLines.at(-1).action, 'continue', '★ 等待态不提示、不拦截（动作 = continue）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+
+test('★ t16（H，真实接线）：**成员会话**（rootOf 返回主会话）⇒ 不判 waiting、不被兄弟的 running 压制', async () => {
+    const { apply } = await import('../src/index.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-member-wiring-'));
+    try {
+        const { ctx, handlers } = wiringCtx({
+            rootId: 'root-1',
+            entries: [{ id: 'member-1', kind: 'child' }, { id: 'sibling-1', kind: 'child' }],
+            statuses: { 'member-1': 'running', 'sibling-1': 'running' },
+        });
+        apply(ctx, { stateDir: dir });
+        const turnStopping = handlers.get('agent/turn-stopping');
+        const pre = handlers.get('agent/pre-step');
+        const sid = 'member-1';
+        await pre(
+            { agent: { session: { id: sid } }, turn: 1, messages: [], step: 1 },
+            async () => ({ messages: [{ role: 'user', content: [{ type: 'text', text: '继续' }] }] }),
+        );
+        await turnStopping({
+            agent: { id: sid, session: { id: sid } },
+            turn: { id: 'turn-1' },
+            messages: [],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const idleLines = readIdleAudit(dir).filter((line) => line.kind === 'idle');
+        assert.ok(idleLines.length > 0, '★ 要有 idle 那一行审计');
+        assert.notEqual(idleLines.at(-1).verdict, 'waiting', '★ 成员会话不判等待（不被自己/兄弟的 running 压制）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
