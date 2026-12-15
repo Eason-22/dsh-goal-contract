@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort, waitingHumanOf, completionRequestOf } from '../src/ledger.js';
-import { completionConfirmationVerdict } from '../src/rules.js';
+import { completionReplyVerdict } from '../src/index.js';
 import { completionPendingHintOf, COMPLETION_PENDING_HINT } from '../src/client.js';
 
 const SILENT = { info() {}, warn() {}, debug() {}, error() {} };
@@ -340,18 +340,18 @@ test('★ 0.5.3 第二轮 ②：答复必须发生在**这次申请之后**（�
 
 test('★ 0.5.3 第二轮 ③：肯定判定不许只看裸子串（疑问句 / 埋在句中的肯定词都不算点头）', () => {
     // ★ 疑问句：「完成了？」是**问**，不是同意。
-    assert.equal(completionConfirmationVerdict('完成了？'), '', '★ 疑问句不算点头');
-    assert.equal(completionConfirmationVerdict('可以收尾了吗?'), '', '★ 疑问句不算点头');
+    assert.equal(completionReplyVerdict('完成了？'), '', '★ 疑问句不算点头');
+    assert.equal(completionReplyVerdict('可以收尾了吗?'), '', '★ 疑问句不算点头');
     // ★ 埋在句中的肯定词：「上一个任务完成了，这个先放着」不是对**这个**目标的点头。
-    assert.equal(completionConfirmationVerdict('上一个任务完成了，这个先放着'), '', '★ 肯定词埋在句中不算点头');
-    assert.equal(completionConfirmationVerdict('我看到你说完成了，但我先看看测试'), '', '★ 肯定词埋在句中不算点头');
+    assert.equal(completionReplyVerdict('上一个任务完成了，这个先放着'), '', '★ 肯定词埋在句中不算点头');
+    assert.equal(completionReplyVerdict('我看到你说完成了，但我先看看测试'), '', '★ 肯定词埋在句中不算点头');
     // ★ 否定词优先：「还没完」永远压过肯定词。
-    assert.equal(completionConfirmationVerdict('还没完'), 'reject', '★ 否定词优先');
-    assert.equal(completionConfirmationVerdict('完成了，但还有活没干完'), 'reject', '★ 否定词优先');
+    assert.equal(completionReplyVerdict('还没完'), 'reject', '★ 否定词优先');
+    assert.equal(completionReplyVerdict('完成了，但还有活没干完'), 'reject', '★ 否定词优先');
     // ★ 明确措辞开头 ⇒ 算点头。
-    assert.equal(completionConfirmationVerdict('完成了'), 'approve', '★ 明确措辞开头算点头');
-    assert.equal(completionConfirmationVerdict('确认收尾'), 'approve', '★ 明确措辞开头算点头');
-    assert.equal(completionConfirmationVerdict('可以收尾了'), 'approve', '★ 明确措辞开头算点头');
+    assert.equal(completionReplyVerdict('完成了'), 'approve', '★ 明确措辞开头算点头');
+    assert.equal(completionReplyVerdict('确认收尾'), 'approve', '★ 明确措辞开头算点头');
+    assert.equal(completionReplyVerdict('可以收尾了'), 'approve', '★ 明确措辞开头算点头');
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

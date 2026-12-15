@@ -434,8 +434,9 @@ contractDowngradeReasons,
     CLASSIFY_DANGER,
     classifyToolCallDetail,
     // ★★★ 0.5.3（第二块）：**用户对「完成这个目标」的答复**怎么判（approve / reject / 不知道）。
-    //   ★ 判据是**纯函数**（rules.js）—— 这里只取「用户这一轮的原话」喂给它，不另写一套。
+    //   ★ 词面判据是**纯函数**（rules.js）—— 这里只取「用户这一轮的原话」喂给它，不另写一套。
     completionConfirmationVerdict,
+
 } from './rules.js';
 // ★★ v5（P1-2）：方案（Plan）的读侧助手 —— **纯函数叶子模块**（不 import 仓内任何文件 ⇒ 不会成环）。
 import { planWorkItemsOf } from './plan.js';
@@ -11444,7 +11445,7 @@ const rememberAction = (sessionId, execution) => {
             if (spokeAt <= 0) return nothing;
             const spoken = String(lastUserMessages.get(target) ?? '');
             const quote = spoken.slice(0, 200);
-            const verdict = completionConfirmationVerdict(spoken);
+            const verdict = completionReplyVerdict(spoken);
             if (verdict === 'approve') {
                 return { confirmed: true, rejected: false, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
             }
@@ -16500,6 +16501,85 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
             + `或者用 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到他的回答后再来。`,
     };
 }
+
+/**
+ * ★★★ 0.5.3 第二轮修复 ③：**用户对「完成这个目标」的答复**怎么判（approve / reject / 不知道）。
+ *
+ * ★ 用户原话（2026-12-15）：「所有目标的完成和变更都需要用户来确认」
+ *   ⇒ 真正完成要**用户点头**；而「点头」在真机上是**一句人话**。
+ *
+ * ★ ★ **肯定判定不许只看裸子串**（0.5.3 第二轮修的那一条）：
+ *   只看「句子里含有『完成了』」⇒ 「上一个任务完成了，这个先放着」也会被当成
+ *   对**这个**目标的点头（失败当成功）。现在收紧成四条：
+ *   ① **疑问句不算点头**（「完成了？」是问，不是同意）；
+ *   ② **否定词优先**（否定 ⇒ 拒绝；词表在 rules.js —— 那是仓里已有的那份，纯函数，不改它）；
+ *   ③ **肯定词必须出现在开头**（埋在句中的不算）；
+ *   ④ **肯定词必须是明确指向「收尾」的措辞**（见 {@link COMPLETION_STRICT_APPROVE_MARKERS}）
+ *      且**后面不许跟「指向别的事」的词**（「另一个」「别的」「上一个」「先放着」…）——
+ *      ⇒ 原话必须**指向这个目标的收尾**，不是「别的事做完了」。
+ *
+ * ★ 与 rules.js 的 `completionConfirmationVerdict` 的关系：那份是**词面底稿**
+ *   （本函数只采信它的**否定**分支 —— 否定词表仍以它为唯一真相）；
+ *   **肯定**分支在这里另收紧（闸在哪儿，口径就在哪儿 —— §14「一处口径只有一种说法」）。
+ *
+ * @param {string} spoken 用户这一轮的原话。
+ * @returns {'approve'|'reject'|''}
+ */
+export function completionReplyVerdict(spoken) {
+    const text = String(spoken ?? '').trim().toLowerCase();
+    if (text === '') return '';
+    // ① 疑问句不算点头（「完成了？」是问，不是同意）。
+    if (/[?？]/u.test(text)) return '';
+    // ② 否定词优先（rules.js 那份词面底稿的否定分支）。
+    if (completionConfirmationVerdict(text) === 'reject') return 'reject';
+    // ③④ 肯定：明确指向收尾的措辞 + 出现在开头 + 后面不跟「别的事」。
+    for (const marker of COMPLETION_STRICT_APPROVE_MARKERS) {
+        if (!text.startsWith(marker)) continue;
+        const rest = text.slice(marker.length);
+        if (COMPLETION_REDIRECT_MARKERS.some((one) => rest.includes(one))) return '';
+        return 'approve';
+    }
+    return '';
+}
+
+/**
+ * ★★★ 0.5.3 第二轮修复 ③：**明确指向「收尾」**的那些措辞（点头的**唯一**入口）。
+ *
+ * ★ 为什么收得这么窄：点头这句话会被用来**关掉一个目标** ⇒ 误判「同意」最坏
+ *   （没人点头就关了 = 失败当成功）。所以只认**明确指向收尾**的说法。
+ */
+export const COMPLETION_STRICT_APPROVE_MARKERS = Object.freeze([
+    '确认收尾',
+    '确认完成',
+    '可以收尾',
+    '可以完成',
+    '收尾吧',
+    '收尾了',
+    '收工吧',
+    '收工了',
+    '结束吧',
+    '结束了',
+    '结案了',
+    '就这样吧',
+    '没有别的了',
+    '没有别的',
+    '没问题了',
+    '完成了',
+    '做完了',
+]);
+
+/**
+ * ★ 「**指向别的事**」的那些说法（点头句里出现它们 ⇒ 不算对这个目标的点头）。
+ *
+ * ★ 例：「完成了**另一个**任务」—— 完成的是别的事，不该把**这个**目标关掉。
+ */
+export const COMPLETION_REDIRECT_MARKERS = Object.freeze([
+    '另一个',
+    '别的',
+    '上一个',
+    '先放着',
+    '另一个任务',
+]);
 
 
 /**
