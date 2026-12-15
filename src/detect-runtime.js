@@ -219,11 +219,19 @@ import {
     turnIdOfPayload,
 } from './activity.js';
 import { createMessageStateStore } from './message-state.js';
-import { createIdleV2State, detectIdleV2 } from './idle-v2.js';
+import { createIdleV2State, detectIdleV2, idleV2WindowAdvance } from './idle-v2.js';
 // ★★ t12：stop 分支要用**老口径**的两个现成事实（不新造阈值）：
 //   · `IDLE_ACTION_STOP` —— 老节奏 `decideIdleAction` 的四种动作之一（'stop'）；
 //   · `IDLE_STOP_MESSAGE` —— 老路径**同一句**暂停提示（不另写一句文案）。
-import { decideIdleAction, IDLE_ACTION_STOP, IDLE_STOP_MESSAGE } from './idle-guard.js';
+// ★★ 2026-12-15：第 2 轮固定注入的 ask 卡提示 —— 文案与「该不该给」的判据都在 idle-guard.js
+//   （**唯一出处**；这里只负责把本模式的「连续无进展轮数」喂给它）。
+import {
+    decideIdleAction,
+    IDLE_ACTION_STOP,
+    IDLE_STOP_MESSAGE,
+    IDLE_ASK_CARD_ROUND,
+    idleAskCardDue,
+} from './idle-guard.js';
 
 // ════════════════════════════════════════════════════════════════════════════
 // 常量
@@ -422,6 +430,30 @@ export function buildIdleV2Rounds(turns) {
 }
 
 /**
+ * 「连续无推进轮数」—— **末尾连续没有推进的轮数**（新判定内核自己的口径）。
+ *
+ * ★ 口径来源：`idle-v2` 的**逐轮推进标记**（`idleV2WindowAdvance`）——
+ *   「这一轮有没有推进」由判定内核自己算（总纲 §8.4：无推进轮 = 没有新里程碑、
+ *   没有新写入、没有新派活、没有新读数）⇒ 这里**只做一件事**：
+ *   数末尾连续几个轮次没有推进。**不发明第二套「轮」的定义。**
+ * ★ 这一把尺子就是设置页档位文案「第N轮提示」那把尺子在**新判定**下的对应物：
+ *   老判定拿「连续无进展轮数」（`measureIdleNoProgress`）跟 `detectFrom` 比，
+ *   新判定拿**同一件事**（连续没推进）——只是由内核的推进标记来数。
+ *
+ * @param {Array<{advance?: boolean}>} advance 逐轮推进结果（**按时间正序**）。
+ * @returns {number} 末尾连续无推进的轮数（0 = 上一轮有推进）。
+ */
+export function idleNoAdvanceStreak(advance = []) {
+    const list = Array.isArray(advance) ? advance : [];
+    let streak = 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i]?.advance === true) break;
+        streak += 1;
+    }
+    return streak;
+}
+
+/**
  * 给一个 Promise 加**超时**（超时返回兜底值，不抛）。
  *
  * ★ 为什么需要它（t84 F4）：新检测器在回合收尾时要读老账本（算验收完成度、
@@ -596,6 +628,15 @@ export function createDetectRuntime({
     /** @type {Map<string, object>} sessionId → idle-v2 的判定状态。 */
     const idleStates = new Map();    /** @type {Map<string, object>} sessionId → 老节奏（decideIdleAction）的策略状态。 */
     const policyStates = new Map();
+    /**
+     * sessionId → 「第 2 轮固定 ask 卡提示**本段给过了**」的标记。
+     *
+     * ★ 为什么不放策略状态里：策略状态在「不是空转」那一轮会被清零
+     *   （`decideIdleAction` 的既有语义：提示计数归零）⇒ 放不住「本段给过了」这个标记。
+     * ★ 「本段」= 一串**连续无推进**的轮次；中间一有推进 ⇒ 标记清掉 ⇒ 下一段重新给一次。
+     * @type {Map<string, boolean>}
+     */
+    const askCardGivenStates = new Map();
     /** @type {Map<string, {source: string, turnId: string, at: number}>} 注入门：会话 → 本回合的注入归属。 */
     const injectOwners = new Map();
     /**
@@ -1035,6 +1076,32 @@ export function createDetectRuntime({
                 });
                 if (idleVerdict?.state) idleStates.set(sessionId, idleVerdict.state);
 
+                // ★★ 2026-12-15：**第 2 轮固定注入的 ask 卡提示**（加出来的一条，不改别的）。
+                //   「轮」的口径 = **连续无推进轮数**（新判定内核自己的推进标记算的，
+                //   见 {@link idleNoAdvanceStreak}）—— 与档位文案「第N轮提示」同一把尺子
+                //   （老判定那边是「连续无进展轮数」，新判定这边是内核自己的「连续无推进轮数」）。
+                //   ★ **独立于档位**：不论用户选哪一档（含「不拦截」那一档）都给一次。
+                //   ★ 本段（这一串连续无推进）只给一次；一有推进 ⇒ 标记清掉 ⇒ 下一段重新给。
+                const noProgressRounds = idleNoAdvanceStreak(idleV2WindowAdvance(rounds, idleOptions ?? undefined));
+                const askCardGiven = askCardGivenStates.get(sessionId) === true;
+                // ★ 用户把模型打断了（这一轮是**补记**）⇒ **不给**那条固定提示，也不推进「本段」：
+                //   那一轮不是「模型自己在原地转」，而是**人**把它叫停的；
+                //   而且补记这一轮本来就可能带「用户那句话没处理」的提醒 ⇒ 不叠第二句。
+                const askCardDue = interrupted
+                    ? false
+                    : idleAskCardDue({ noProgressRounds, given: askCardGiven });
+                if (!interrupted) {
+                    if (noProgressRounds < IDLE_ASK_CARD_ROUND) {
+                        // ★ 段断了（这一轮有推进 / 还没到第 2 轮）⇒ 「本段给过了」清零。
+                        askCardGivenStates.delete(sessionId);
+                    } else if (askCardDue) {
+                        // ★ 这一轮就是那一段里的第 2 轮 ⇒ 标记住（**只给一次**）。
+                        //   ★ 标记在「该给」时就记上（不等真的注入）：这一轮过了就是过了，
+                        //     下一轮再给就不是「第 2 轮」了。
+                        askCardGivenStates.set(sessionId, true);
+                    }
+                }
+
                 // ③ 节奏：老 decideIdleAction + 用户现有 idle-rhythm.json（不传 rhythm 就是用用户的）
                 const policyInput = { verdict: idleVerdict, state: policyStates.get(sessionId) ?? null };
                 if (rhythm !== undefined) policyInput.rhythm = rhythm;
@@ -1043,11 +1110,20 @@ export function createDetectRuntime({
                 //   否则这个旋钮在默认模式（active）下就失灵了（同一个决定只留一条路：
                 //   「用户关掉拦截」在两种模式下必须是同一个意思）。
                 if (stopEnabled !== undefined) policyInput.stopEnabled = stopEnabled;
+                // ★★ 2026-12-15：把「第 2 轮固定 ask 卡提示」要用的两样喂给策略层
+                //   （连续无推进轮数 + 本段给没给过）—— **判据与文案都在 idle-guard.js**。
+                //   ★ 补记（用户打断）那一轮 ⇒ 传 0 ⇒ 策略层不给那条提示（见上面那段注释）。
+                policyInput.noProgressRounds = interrupted ? 0 : noProgressRounds;
+                policyInput.askCardGiven = askCardGiven;
                 const policy = decideIdleAction(policyInput);
                 if (policy?.state) policyStates.set(sessionId, policy.state);
+                // ★★ 注入哪一条：**现有提示优先**（hint / escalate 的文案一个字都不许变），
+                //   这一轮没有别的可说时，才给那条固定的 ask 卡提示。
+                //   ★ 两句**不会在同一轮撞车**：四个档位的 detectFrom 都 ≥ 3
+                //     ⇒ 第 2 轮现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
                 const idleText = (policy?.action === 'hint' || policy?.action === 'escalate')
                     ? String(policy.hintText ?? '')
-                    : '';
+                    : String(policy?.askCardText ?? '');
                 // ★★ t12：**stop 分支**（总纲 §8.4 的四个条件）。
                 //   判据**一个字都没新造**：还是老 `decideIdleAction` 那四个条件
                 //   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），
@@ -1144,7 +1220,13 @@ export function createDetectRuntime({
                     idle: {
                         verdict: idleVerdict,
                         action: policy?.action ?? DETECT_ACTION_NONE,
-                        hintText: idleText,
+                        // ★ `hintText` = **现有那三条提示**（第1次/第2次/升级）——
+                        //   语义与改之前逐字一致（这里只放策略层给的提示，不放固定那条）。
+                        hintText: (policy?.action === 'hint' || policy?.action === 'escalate')
+                            ? String(policy.hintText ?? '')
+                            : '',
+                        // ★★ 2026-12-15：那条**第 2 轮固定注入**的 ask 卡提示（单独一个字段）。
+                        askCardText: String(policy?.askCardText ?? ''),
                         // ★★ t12：**stop 分支的事实**（接线层据此 disarm 原生目标）。
                         //   · `stop`     —— 四个条件全中（判据见 `policy.conditions`）；
                         //   · `stopText` —— 老路径**同一句**暂停提示（不另写文案）；

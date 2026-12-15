@@ -166,7 +166,7 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE, readIdleWindowRounds, decideIdleAction } from './idle-guard.js';
+import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE, readIdleWindowRounds, decideIdleAction, idleAskCardText, IDLE_ASK_CARD_ROUND, getIdleEnabled } from './idle-guard.js';
 
 /**
  * 目标停在「等你拍板」时，下一轮开头要显示的那句话。
@@ -10166,6 +10166,15 @@ const actionLandedAt = new Map();
         const idleNoticePending = new Map();
         /** ★★★ t57：空转哨兵的「先提示后停」状态（会话 id → 已提示几次 / 上次提示在第几次判定）。 */
         const idlePolicyStates = new Map();
+        /**
+         * ★★ 2026-12-15：「第 2 轮固定 ask 卡提示**本段给过了**」的标记（会话 id → true）。
+         *
+         * ★ 为什么不放策略状态里：策略状态在「不是空转」那一轮会被清零
+         *   （既有语义：提示计数归零）⇒ 放不住「本段给过了」这个标记。
+         * ★ 「本段」= 一串**连续无进展**的轮次；中间一有进展 ⇒ 标记清掉 ⇒ 下一段重新给一次。
+         * @type {Map<string, boolean>}
+         */
+        const idleAskCardGiven = new Map();
         /** ★★★ t57：stop 模式（**默认开启**；只有用户本人能关）。 */
         const idleStopEnabled = plain?.idle?.stop !== false;
         /** 每个会话最多攒多少字（够扫承诺，又不会随对话无限增长）。 */
@@ -15193,6 +15202,23 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger?.debug?.('[空转哨兵] 从动作账本归约未进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
                         }
+                        // ★★ 2026-12-15：**第 2 轮固定注入的 ask 卡提示**（老判定这一侧）。
+                        //   ★ 「轮」的口径 = **连续无进展轮数**（就是上面那个数 ——
+                        //     `detectFrom` 拿它比、档位文案「第N轮提示」说的也是它）⇒ **同一把尺子**。
+                        //   ★ **独立于档位**：不论用户选哪一档（含「不拦截」那一档）都给一次。
+                        //   ★ 「空转拦截」那个勾选框关着 ⇒ **一律不给**（整个空转拦截不参与）。
+                        const idleAskCardWasGiven = idleAskCardGiven.get(sessionId) === true;
+                        const askCardText = getIdleEnabled()
+                            ? idleAskCardText({ noProgressRounds, given: idleAskCardWasGiven })
+                            : '';
+                        if (Number(noProgressRounds) < IDLE_ASK_CARD_ROUND) {
+                            // ★ 段断了（这一轮有进展 / 还没到第 2 轮）⇒ 「本段给过了」清零。
+                            idleAskCardGiven.delete(sessionId);
+                        } else if (askCardText !== '') {
+                            // ★ 这一轮就是那一段里的第 2 轮 ⇒ 标记住（**只给一次**）。
+                            //   ★ 标记在「该给」时就记上（不等真的注入）：这一轮过了就是过了。
+                            idleAskCardGiven.set(sessionId, true);
+                        }
                         // ★★★ t39（方案 A）：取「最近几个自动续跑轮」的正文与动作。
                         //   数据源 = 会话持久化日志（与承诺取证同一个源，见 sessionlog.js）。
                         //   取不到 / 当前轮不是自动续跑轮 ⇒ 空数组 ⇒ 新判据不触发（fail-open，不影响既有判定）。
@@ -15282,6 +15308,13 @@ const rememberAction = (sessionId, execution) => {
                         // ★★★ t57：不是空转 ⇒ 提示计数归零（这一轮循环断了，下次重新给两次机会）。
                         if (!verdict.idle) {
                             idlePolicyStates.delete(sessionId);
+                            // ★★ 2026-12-15：**第 2 轮固定注入的 ask 卡提示**（加出来的一条）。
+                            //   ★ 这一轮**不是空转**也给（它跟空转判定无关：它只认「连续无进展第 2 轮」）。
+                            //   ★ active 模式下**不给**（注入权归新检测器，见下面那段模式判断）。
+                            if (sentinelMode !== DETECT_MODE_ACTIVE && askCardText !== '') {
+                                idleNoticePending.set(sessionId, askCardText);
+                                logger?.info?.('[空转哨兵] 第2轮固定提示：ask 卡提示（连续无进展第 2 轮）');
+                            }
                             return;
                         }
                         // ★★★ t57：「先提示后停」（抄 unwedge）——最多提示 2 次；
@@ -15292,6 +15325,9 @@ const rememberAction = (sessionId, execution) => {
                             verdict,
                             state: idlePolicyStates.get(sessionId) ?? null,
                             stopEnabled: idleStopEnabled,
+                            // ★★ 2026-12-15：第 2 轮固定那条提示要用的两样（判据与文案在 idle-guard.js）。
+                            noProgressRounds,
+                            askCardGiven: idleAskCardWasGiven,
                         });
                         idlePolicyStates.set(sessionId, policy.state);
                         // ★★★ t31：**mode=active 时老空转这一侧不再注入、也不再拦**。
@@ -15310,6 +15346,14 @@ const rememberAction = (sessionId, execution) => {
                             idleNoticePending.set(sessionId, policy.hintText);
                             logger?.info?.('[空转哨兵] ' + policy.action + '：' + policy.reason + '｜' + policy.hintText);
                             return;
+                        }
+                        // ★★ 2026-12-15：策略层这一轮**没有别的文案**要说 ⇒ 给那条固定提示。
+                        //   ★ 拦截那一轮不给（下面要写暂停提示，优先级更高）。
+                        //   ★ 现有提示优先（上面那两行）：两句不会在同一轮撞车
+                        //     （四个档位的 detectFrom 都 ≥ 3 ⇒ 第 2 轮现有提示还没开始给）。
+                        if (askCardText !== '' && policy.action !== 'stop') {
+                            idleNoticePending.set(sessionId, askCardText);
+                            logger?.info?.('[空转哨兵] 第2轮固定提示：ask 卡提示（连续无进展第 2 轮）');
                         }
                         if (policy.action !== 'stop') return;
                         const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });

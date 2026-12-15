@@ -366,10 +366,10 @@ You can check it on a real machine: after creating or changing a goal, the `maxG
 
 ### The "Idle intercept" row on the panel
 
-In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Consecutive tool failures" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it).
+In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Consecutive tool failures" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it; the second round always carries one prompt asking for an ask-card).
 
 - **Checkbox**: the idle intercept's **own switch**, on by default. **Unchecking it stops even the hints** (not just the block) — it is a separate thing from the `idle.stop` config option (that one only turns off the block and keeps the hints).
-- **Dropdown on the right**: four round-based levels — "Hint on rounds 2/3, block on round 4", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the semantic window is always the last 3 rounds).
+- **Dropdown on the right**: four round-based levels — "**Hint on round 3, block on round 4**", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the semantic window is always the last 3 rounds).
 
 ### Forced interrupt: the main agent interrupted shows a red bar, a sub-agent interrupted only tells the main agent
 

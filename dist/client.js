@@ -1,4 +1,4 @@
-/* source-sha256: 623f1844a73d2de2 */
+/* source-sha256: 57b3f291ef196c0f */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -11239,7 +11239,10 @@ window.__ModuleLoader__.load({
      * ★ stops = 这一档**拦不拦**：界面靠它让徽章/小字说实话（「会停」↔「只提醒，不停下」）。
      */
     const IDLE_RHYTHM_OPTIONS = Object.freeze([
-        Object.freeze({ id: 'r2-hint2-stop4', label: '第2/3轮提示，第4轮拦截', stops: true }),
+        // ★★ 2026-12-15 用户拍板：第一个档位改成「第3轮提示，第4轮拦截」
+        //   （服务端那一份在 src/idle-guard.js 的 IDLE_RHYTHM_PROFILES —— 那是唯一出处；
+        //   两份必须**逐字相同**，test/lane-settings-cards.test.mjs 有一条断言钉着）。
+        Object.freeze({ id: 'r3-hint1-stop4', label: '第3轮提示，第4轮拦截', stops: true }),
         Object.freeze({ id: 'r3-hint2-stop5', label: '第3/4轮提示，第5轮拦截', stops: true }),
         Object.freeze({ id: 'r4-hint2-stop6', label: '第4/5轮提示，第6轮拦截', stops: true }),
         Object.freeze({ id: 'r3-hint-every-no-stop', label: '第3轮起每轮提示，不拦截', stops: false }),
@@ -11880,7 +11883,7 @@ window.__ModuleLoader__.load({
                     key: 'idle',
                     rowRole: 'stuck-interrupt-idle-row',
                     label: '空转拦截',
-                    desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。',
+                    desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。',
                     dimmed: !interruptEnabled,
                     checkbox: h('input', {
                         'data-role': 'stuck-interrupt-idle-enabled',
