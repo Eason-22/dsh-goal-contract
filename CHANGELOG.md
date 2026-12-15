@@ -4,6 +4,20 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.3 — 未发布（开发中 · 先记一条披露）
+
+> 这一版还在做（完成/范围变更要用户确认、恢复免确认）；完整条目由发版时补。这里先如实记一条**放宽了守卫**的事。
+
+### 披露：三处工具描述码点守卫 1000 → 1100（对齐权威尺子，客观上放宽了守卫）
+
+- **改了什么**：`test/goal-contract.test.mjs`、`test/tools.test.mjs`（t129）、`test/lane-evidence-template.test.mjs` 里三处 `≤1000` 的码点断言改成 `≤1100`。
+- **事实**：这**客观上放宽了守卫** —— 恢复后的 `goal_lifecycle` 描述是 **1078 码点**（> 旧 1000，≤ 1100）。
+- **依据**：权威尺子是 `test/tool-descriptions.test.mjs` 的 `MAX_CODEPOINTS = 1100`（自 `b2f8561` 起，早于 `991901a`）；上述三处是**陈旧副本**，对齐到权威尺子（与 t31 那次 1000 → 1100 同一方向），不是为了让新文案过关而临时抬尺。
+- **文字方向相反**：同一轮把 `goal_lifecycle` 的改动版（997 码点）恢复成用户确认过的原文 + 只保留 `complete requests closure` / `it closes for real only after the user confirms` 两处必要改动 ⇒ 1078 码点。
+- **全仓复查**：`test/` 里仍写 1000 的两处（`goal-item.test.mjs`、`lane-c1-accept-template.test.mjs`）量的都是 `goal_milestone`（807 码点），保留不动。
+
+**English (for the record)**: three stale codepoint guards (`goal-contract`, `tools` t129, `lane-evidence-template`) were aligned from 1000 to 1100, the authoritative limit in `test/tool-descriptions.test.mjs` since `b2f8561`. This objectively loosened those guards: the restored `goal_lifecycle` description is 1078 codepoints. In the same round its wording was reverted to the user-confirmed original (plus only the two necessary `complete`/`restart` edits). The remaining 1000-codepoint guards measure `goal_milestone` (807) and are left untouched.
+
 ## 0.5.2 — 2026-12-13
 
 ### 目标面板的刷新与取数变「清亮」：只在可见数据变了才刷新

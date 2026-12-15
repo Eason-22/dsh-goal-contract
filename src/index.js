@@ -171,6 +171,10 @@ import {
     COMPLETION_STRICT_APPROVE_MARKERS,
     COMPLETION_REDIRECT_MARKERS,
     COMPLETION_QUESTION_TAIL_MARKERS,
+    // ★★★ 0.5.3 第四轮（· R3-F1 / R3-F7）：命令式肯定词 / 确认卡宽容识别（也在 tools.js 那一份）。
+    COMPLETION_COMMAND_APPROVE_MARKERS,
+    COMPLETION_CONFIRM_QUESTION_HINTS,
+    completionCardAnswerVerdict,
     goalIdOf,
     isNativeGoalServiceAvailable,
     registerGoalTools,
@@ -16509,25 +16513,53 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
  * @returns {'approve'|'reject'|''}
  */
 export function completionReplyVerdict(spoken) {
-    const text = String(spoken ?? '').trim().toLowerCase();
+    const raw = String(spoken ?? '').trim().toLowerCase();
+    if (raw === '') return '';
+    // ① 疑问句不算点头（「完成了？」是问，不是同意）—— 问号**出现在任何位置**都算问。
+    if (/[?？]/u.test(raw)) return '';
+    // ② ★★ R3-F1：**先剥掉句尾标点**（。，！；、…）再判句尾 ——
+    //   「完成了吗。」末尾是「。」，不剥的话 endsWith 全漏（t8 探针实测仍判 approve）。
+    const text = raw.replace(/[\s。，、；：,.;:!！~～]+$/u, '');
     if (text === '') return '';
-    // ① 疑问句不算点头（「完成了？」是问，不是同意）。
-    if (/[?？]/u.test(text)) return '';
-    // ② ★★ F-A：中文疑问句尾也不算点头（「做完了吗」「完成了吗」——**不带问号**）。
-    //   ★ 只看**句尾**（末尾那几个字），不看句中 ⇒「完成后我问你做完了吗」这种也拦得住。
-    //   ★ 「吧」**单独排除**：它是语气词（「可以了吧」也像问句），
-    //   但「可以了」「收尾吧」这类**明确收尾**的说法不能被误伤 ⇒ 「吧」不进这张表。
+    // ③ ★★ 中文疑问/反问句尾也不算点头（吗 / 么 / 呢 / 没 / 是否）：
+    //   「做完了吗」「做完了没」「完成了吗。」—— **不带问号也是问**。
+    //   ★ 只看**句尾**（末尾那几个字），不看句中 ⇒「完成后我问你做完了吗」这种长句也拦得住。
     if (COMPLETION_QUESTION_TAIL_MARKERS.some((one) => text.endsWith(one))) return '';
-    // ③ 否定词优先（rules.js 那份词面底稿的否定分支）。
+    // ④ 否定词优先（rules.js 那份词面底稿的否定分支）。
     if (completionConfirmationVerdict(text) === 'reject') return 'reject';
-    // ④⑤ 肯定：明确指向收尾的措辞 + 出现在开头 + 后面不跟「别的事」。
+    // ⑤ 肯定：明确指向收尾的措辞 + 出现在开头 + 后面不跟「别的事」。
     for (const marker of COMPLETION_STRICT_APPROVE_MARKERS) {
         if (!text.startsWith(marker)) continue;
         const rest = text.slice(marker.length);
         if (COMPLETION_REDIRECT_MARKERS.some((one) => rest.includes(one))) return '';
+        // ★★ R3-F1：「吧/没」紧跟在一个**陈述式**肯定词后面 ⇒ 把那句话变成了反问
+        //   （「做完了吧」「完成了没」）⇒ 不算点头。
+        //   ★ 「可以收尾了吧」这类中间夹个「了」的也算（先剥掉紧跟的语气「了/啦/咯」再看）。
+        //   ★ 命令式（收尾吧 / 收工吧 / 结束吧 / 就这样吧）末尾的「吧」是它自己的一部分 ⇒ 不受这条约束。
+        if (!COMPLETION_COMMAND_APPROVE_MARKERS.includes(marker) && /^(?:吧|没)/u.test(rest.replace(/^[了啦咯]/u, ''))) return '';
         return 'approve';
     }
     return '';
+}
+
+/**
+ * ★★★ 0.5.3 第四轮（· R3-F7）：**这条问题是不是「完成确认卡」**（宽容版）。
+ *
+ * ★ 以前只认字面「要不要现在收尾」—— 模型把卡面换个说法就静默失效。
+ *   ★ 现在：字面照抄（{@link COMPLETION_CONFIRM_QUESTION_MARK}）**或**含
+ *     {@link COMPLETION_CONFIRM_QUESTION_HINTS} 里的任一个词（收尾 / 收工 / 结案 / 确认完成…）
+ *     **或**含「收…尾」这种拆开的说法（「要不要收一下尾？」）⇒ 都认成确认卡。
+ *
+ * @param {string} question 问题的正文。
+ * @returns {boolean}
+ */
+export function isCompletionConfirmQuestion(question) {
+    const text = String(question ?? '');
+    if (text === '') return false;
+    if (text.includes(COMPLETION_CONFIRM_QUESTION_MARK)) return true;
+    if (COMPLETION_CONFIRM_QUESTION_HINTS.some((one) => text.includes(one))) return true;
+    // ★ 「收一下尾」「收个尾」「收 尾」这类拆开的说法。
+    return /收\s*[一一下个]{0,2}\s*尾/u.test(text);
 }
 
 /**
@@ -16548,8 +16580,19 @@ export function completionReplyVerdict(spoken) {
  *     陈旧卡（上一轮点的头）会把重启后的新目标直接关掉）。
  *   ★ 拿不到答复时刻 ⇒ 0 ⇒ 工具层那道闸判不过（fail-closed：宁可多问一句）。
  *
+ * ★★★ 0.5.3 第四轮（· R3-F3）：**卡答复与对话答复按时刻取较新者** ——
+ *   以前卡分支先跑、找到一张已答卡就 return ⇒ 卡上点过「还没完」后对话说「完成了」永不认
+ *   （反过来点过「确认收尾」也压住后来对话里的「还没完」）。
+ *   ★ 现在两个来源都取出来比 `answeredAt` / `userSpokeAt`，**新的那个说了算**；同刻卡优先（点卡是明确动作）。
+ *   ★ 同意/拒绝走同一把尺（`completionCardAnswerVerdict` / `completionReplyVerdict` 都只看同一份措辞表）。
+ *
+ * ★★★ 0.5.3 第四轮（· R3-F7）：卡识别**宽容 + 可诊断** ——
+ *   卡面（问题正文）按 {@link isCompletionConfirmQuestion} 认（改写也认得出），
+ *   答复按 `completionCardAnswerVerdict` 归（否定优先）；**认不出来时不再静默**：
+ *   `logger.warn` + 返回 `diagnostic`（回执里带一行诊断 ⇒ 模型/用户看得见「卡答了但没认出来」）。
+ *
  * @param {{readPendingEntries: (id: string) => any[], userSpokeAt: Map<string, number>, lastUserMessages: Map<string, string>, logger?: any}} deps
- * @returns {(input: {goalId?: string, sessionId?: string}) => Promise<{confirmed: boolean, rejected: boolean, at: number, quote: string, question: string}>}
+ * @returns {(input: {goalId?: string, sessionId?: string}) => Promise<{confirmed: boolean, rejected: boolean, at: number, quote: string, question: string, diagnostic: string}>}
  */
 export function createConfirmCompletionChannel({
     readPendingEntries = () => [],
@@ -16559,12 +16602,12 @@ export function createConfirmCompletionChannel({
 } = {}) {
     return async ({ goalId: targetGoalId, sessionId: targetSessionId } = {}) => {
         const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
-        const nothing = { confirmed: false, rejected: false, at: 0, quote: '', question: '' };
+        const nothing = { confirmed: false, rejected: false, at: 0, quote: '', question: '', diagnostic: '' };
         if (target === '') return nothing;
         // ★★ ① 用户**答了那张确认卡**（点了选项）⇒ 也是答复。
-        //   ★ 认法：待答清单里那条问题的正文**含卡面上那句问话**
-        //   （模型是照抄卡面的 ⇒ 那句话逐字出现），且**已经有答复**。
-        //   ★ 选项字逐字匹配（**从卡面派生** ⇒ 卡面与代码不会漂）。
+        //   ★ 认法（· R3-F7 宽容版）：待答清单里那条问题的正文被 {@link isCompletionConfirmQuestion} 认成确认卡
+        //     （照抄的卡面、或模型改写过的「要不要收一下尾？」都算），且**已经有答复**。
+        //   ★ 答复的归档走 `completionCardAnswerVerdict`（宽容 + 否定优先）。
         let card = null;
         try {
             const pending = readPendingEntries(target);
@@ -16574,19 +16617,19 @@ export function createConfirmCompletionChannel({
             for (let i = list.length - 1; i >= 0; i -= 1) {
                 const one = list[i];
                 const questions = Array.isArray(one?.questions) ? one.questions : [];
-                const isConfirmCard = questions.some((q) => String(q?.question ?? '').includes(
-                    COMPLETION_CONFIRM_QUESTION_MARK,
-                ));
+                const isConfirmCard = questions.some((q) => isCompletionConfirmQuestion(q?.question));
                 if (!isConfirmCard) continue;
                 const answer = typeof one?.answer === 'string' ? one.answer : '';
                 if (answer.trim() === '') continue;
-                const approved = COMPLETION_CONFIRM_OPTION_APPROVE !== ''
-                    && answer.includes(COMPLETION_CONFIRM_OPTION_APPROVE);
-                const rejected = !approved
-                    && COMPLETION_CONFIRM_OPTION_REJECT !== ''
-                    && answer.includes(COMPLETION_CONFIRM_OPTION_REJECT);
-                // ★ 「答复时刻」= 结算记录里的 `at`（用户点卡那一刻；由 mergePendingSettles 透传到 answeredAt）。
-                card = { approved, rejected, answer, at: Number(one?.answeredAt ?? 0) };
+                const verdict = completionCardAnswerVerdict(answer);
+                card = {
+                    approved: verdict === 'approve',
+                    rejected: verdict === 'reject',
+                    recognized: verdict !== '',
+                    answer,
+                    at: Number(one?.answeredAt ?? 0),
+                    callId: String(one?.callId ?? ''),
+                };
                 break;
             }
         } catch (error) {
@@ -16594,37 +16637,62 @@ export function createConfirmCompletionChannel({
             logger?.debug?.(`[dsh-goal-contract] 读待答清单失败（按没答过卡处理）: ${error?.message ?? error}`);
             card = null;
         }
-        if (card?.approved === true) {
-            return {
-                confirmed: true,
-                rejected: false,
-                at: Number(card.at ?? 0),
-                quote: String(card.answer ?? '').slice(0, 200),
-                question: COMPLETION_CONFIRM_CARD_TEXT,
-            };
-        }
-        if (card?.rejected === true) {
-            return {
-                confirmed: false,
-                rejected: true,
-                at: Number(card.at ?? 0),
-                quote: String(card.answer ?? '').slice(0, 200),
-                question: COMPLETION_CONFIRM_CARD_TEXT,
-            };
-        }
         // ★★ ② 用户这一轮在**对话里**说了话 ⇒ 看那句话。
         const spokeAt = Number(userSpokeAt.get(target) ?? 0);
-        if (spokeAt <= 0) return nothing;
-        const spoken = String(lastUserMessages.get(target) ?? '');
-        const quote = spoken.slice(0, 200);
-        const verdict = completionReplyVerdict(spoken);
-        if (verdict === 'approve') {
-            return { confirmed: true, rejected: false, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
+        let spoken = null;
+        if (spokeAt > 0) {
+            const said = String(lastUserMessages.get(target) ?? '');
+            spoken = { verdict: completionReplyVerdict(said), quote: said.slice(0, 200), at: spokeAt };
         }
-        if (verdict === 'reject') {
-            return { confirmed: false, rejected: true, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
+        // ★★ ③ 两个来源按时刻取较新者（同刻 ⇒ 卡优先）。
+        //   ★ 「卡存在但答复认不出来」也算一张卡占住它的时刻：只有**比它更新**的对话答复才作数
+        //     （否则卡片点击会把 userSpokeAt 刷到点击时刻、配上上一轮对话的旧话 ⇒ 等于拿旧话盖章）。
+        const cardAt = card !== null ? Number(card.at ?? 0) : 0;
+        const cardUsable = card !== null && card.recognized === true;
+        if (spoken !== null && (card === null || spoken.at > cardAt)) {
+            if (spoken.verdict === 'approve') {
+                return {
+                    confirmed: true,
+                    rejected: false,
+                    at: spokeAt,
+                    quote: spoken.quote,
+                    question: COMPLETION_CONFIRM_CARD_TEXT,
+                    diagnostic: '',
+                };
+            }
+            if (spoken.verdict === 'reject') {
+                return {
+                    confirmed: false,
+                    rejected: true,
+                    at: spokeAt,
+                    quote: spoken.quote,
+                    question: COMPLETION_CONFIRM_CARD_TEXT,
+                    diagnostic: '',
+                };
+            }
+            // 最新那句话不是点头也不是拒绝（例如一句问话）⇒ 不猜。
+            return { confirmed: false, rejected: false, at: spokeAt, quote: spoken.quote, question: '', diagnostic: '' };
         }
-        return { confirmed: false, rejected: false, at: spokeAt, quote, question: '' };
+        if (cardUsable) {
+            return {
+                confirmed: card.approved === true,
+                rejected: card.rejected === true,
+                at: cardAt,
+                quote: String(card.answer ?? '').slice(0, 200),
+                question: COMPLETION_CONFIRM_CARD_TEXT,
+                diagnostic: '',
+            };
+        }
+        // ★★ ④ 卡的答复认不出来（且没有更新的对话答复）⇒ **不静默**：日志 + 回执里带一行诊断。
+        if (card !== null && card.recognized !== true) {
+            const diagnostic = '有一张确认卡已经答复了，但答复认不出来（按「还没答复」处理）：'
+                + `callId=${card.callId}，答复=「${String(card.answer ?? '').slice(0, 80)}」。`
+                + `卡面与两个选项请逐字照抄（问题正文含「${COMPLETION_CONFIRM_QUESTION_MARK}」，`
+                + `选项「${COMPLETION_CONFIRM_OPTION_APPROVE}」/「${COMPLETION_CONFIRM_OPTION_REJECT}」）。`;
+            logger?.warn?.(`[dsh-goal-contract] ${diagnostic}`);
+            return { ...nothing, at: cardAt, quote: String(card.answer ?? '').slice(0, 200), diagnostic };
+        }
+        return nothing;
     };
 }
 

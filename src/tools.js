@@ -3181,6 +3181,21 @@ export const COMPLETION_STRICT_APPROVE_MARKERS = Object.freeze([
 ]);
 
 /**
+ * ★★★ 0.5.3 第四轮（· R3-F1）：**命令式**的那几个肯定词（末尾自带「吧」的祈使句）。
+ *
+ * ★ 为什么单独列出来：`吧` 跟在**陈述式**肯定词后面会把那句话变成反问
+ *   （「做完了吧」「完成了吧」= 在问，不是同意）⇒ 陈述式后面跟 `吧/没` 一律不算点头。
+ *   但命令式（收尾吧 / 收工吧 / 结束吧 / 就这样吧）末尾那个「吧」是它**自己的一部分**（「就这么办吧」）
+ *   ⇒ 不能一起收掉（收掉就等于把真正可用的肯定说法误伤）。
+ */
+export const COMPLETION_COMMAND_APPROVE_MARKERS = Object.freeze([
+    '收尾吧',
+    '收工吧',
+    '结束吧',
+    '就这样吧',
+]);
+
+/**
  * ★★★ 0.5.3 第三轮（· R2-F2）：**回执里承诺给用户的那几个措辞**（**从上面那张表取**，不许手抄）。
  *
  * ★ 为什么要有这张表：回执里那句「他说『完成了 / 可以了』就真的收尾」——
@@ -3208,20 +3223,90 @@ export const COMPLETION_REDIRECT_MARKERS = Object.freeze([
 ]);
 
 /**
- * ★★★ 0.5.3 第三轮（· F-A）：**中文疑问句尾**（不带问号也算问）。
+ * ★★★ 0.5.3 第三轮（· F-A）／第四轮（· R3-F1 补「没」）：**中文疑问句尾**（不带问号也算问）。
  *
  * ★ 为什么要有：F-A 实测 —— 用户只是问「做完了吗」，目标就被关了（还留了假凭据）。
  *   以前只认 '?'/'？' 两个标点 ⇒ 中文里最常见的疑问句（不带标点）整个漏过去。
+ * ★ 第四轮补「没」：t8 复审实测「做完了没」「完成了没」仍被判成 approve（同型的口语正反问）。
+ *   现在判之前先剥句尾标点（「完成了吗。」也能认出来），疑问尾多一个「没」。
  *
  * ★ 只收**句尾**那几个字（不收句中的）⇒「完成后我问你做完了吗」这种长句也拦得住。
- * ★ **「吧」不在表里**：它是语气词，且「可以了」「收尾吧」这类明确收尾的说法不能被误伤。
+ * ★ **「吧」不在表里**：它是语气词，且「收尾吧」这类命令式肯定不能被误伤 ⇒
+ *   陈述式肯定词后面跟「吧/没」由 `completionReplyVerdict` 单独拦（见 COMPLETION_COMMAND_APPROVE_MARKERS）。
  */
 export const COMPLETION_QUESTION_TAIL_MARKERS = Object.freeze([
     '吗',
     '么',
     '呢',
+    '没',
     '是否',
 ]);
+
+/**
+ * ★★★ 0.5.3 第四轮（· R3-F7）：**确认卡识别**的宽容提示词 —— 模型改写了卡面或选项也认得出。
+ *
+ * ★ 以前只认**字面**：问题正文含「要不要现在收尾」且答复含「确认收尾」——
+ *   模型把卡面换个说法（「这个目标差不多了，要不要收一下尾？」）就**静默失效**（用户点了也不算数）。
+ *   ★ 这一版：问题正文含下面任一个词（或含「收…尾」这种拆开的说法）⇒ 认成确认卡；
+ *     答复用 {@link COMPLETION_CARD_APPROVE_HINTS} / {@link COMPLETION_CARD_REJECT_HINTS} 判（否定优先）。
+ *   ★ 仍认不出来时**不再静默**：通道会给出 diagnostic（日志 warn + 回执里带一行诊断）。
+ */
+export const COMPLETION_CONFIRM_QUESTION_HINTS = Object.freeze([
+    '收尾',
+    '收一下尾',
+    '收个尾',
+    '收工',
+    '结案',
+    '确认完成',
+    '确认收尾',
+    '完成确认',
+]);
+
+/** 确认卡的答复里表示「同意收尾」的宽容提示词（命中即算点头——否定优先，见下）。 */
+export const COMPLETION_CARD_APPROVE_HINTS = Object.freeze([
+    '确认收尾',
+    '确认完成',
+    '可以收尾',
+    '可以完成',
+    '收尾',
+    '收工',
+    '结案',
+    '完成了',
+    '做完了',
+    '确认',
+]);
+
+/** 确认卡的答复里表示「还没完 / 先不收尾」的宽容提示词（**先判**：否定优先）。 */
+export const COMPLETION_CARD_REJECT_HINTS = Object.freeze([
+    '还没完',
+    '没完',
+    '还没完成',
+    '没收尾',
+    '先不收',
+    '不要收',
+    '别收',
+    '不确认',
+    '先不',
+    '继续',
+]);
+
+/**
+ * ★★★ 0.5.3 第四轮（· R3-F7）：**确认卡的答复**怎么归档（approve / reject / 认不出来）—— 宽容版。
+ *
+ * ★ 为什么宽容：卡面/选项是模型照抄的，它可能改写措辞。只认两个字面选项 ⇒ 用户点了也不算数。
+ * ★ **否定优先**：「先不收尾」里有「收尾」—— 先看否定词 ⇒ 不会被当成同意。
+ * ★ 返回 `''` = 认不出来（调用方会留诊断，不猜成同意）。
+ *
+ * @param {string} answer 用户对确认卡的答复原文（selected 的标签 / custom）。
+ * @returns {'approve'|'reject'|''}
+ */
+export function completionCardAnswerVerdict(answer) {
+    const text = String(answer ?? '').replace(/^[·•\s]+/u, '').trim().toLowerCase();
+    if (text === '') return '';
+    if (COMPLETION_CARD_REJECT_HINTS.some((one) => text.includes(one))) return 'reject';
+    if (COMPLETION_CARD_APPROVE_HINTS.some((one) => text.includes(one))) return 'approve';
+    return '';
+}
 
 /**
  * ★★★ 0.5.3 第二轮修复：那张确认卡的**机器可读规格**。
@@ -10396,12 +10481,22 @@ downgradeApproved = null,
         //     等用户答了再调一次 complete（那时才有申请、才认他的答复）。
         //   ★ **reject 不受这条限制**（用户说「还没完」⇒ 目标继续进行中，这个语义任何时候都对）。
         const hasPendingRequest = request?.pending === true;
-        // ★ 这句话必须发生在**这次申请之后**（沿用申请条目的 at）：
-        //   申请之前说的话不算数（那是他上一轮说的，不是对这张卡的回应）。
+        // ★★★ 0.5.3 第四轮（· R3-F2）：**「拒绝」是这一次申请的结论 —— 但不是永久作废**。
+        //   ★ 以前：declined ⇒ `hasPendingRequest` 为 false ⇒ 用户下一句「完成了」被作废；
+        //     作废后又补写一条 pending（at = 现在 > 用户那句话的时刻）⇒ afterRequest 又不成立
+        //     ⇒ 第一次同意被吞两次（要说到第三遍才认；卡路径上甚至一直卡住）。
+        //   ★ 现在：
+        //     · 最新结论是 **pending**（还在等你）⇒ 答复必须晚于那条申请；
+        //     · 最新结论是 **declined**（你拒绝过）⇒ 答复必须晚于**那条 declined 被记下的时刻**
+        //       （= 你拒绝之后的第一次同意就算数，不再要求「最新一条申请是 pending」）；
+        //     · 最新是 complete / restart / 什么都没有 ⇒ **不认任何旧答复**（先申请，再谈点头）。
+        //   ★ 比较基准 = 最近一次结论（pending 申请 / declined）的时刻 —— 不再只看「最新一条申请」。
+        const lastDeclined = request?.status === 'declined';
+        const approvable = hasPendingRequest || lastDeclined;
         const spokeAt = Number(verdict?.at ?? 0);
         const requestedAt = Number(request?.at ?? 0);
-        const afterRequest = requestedAt <= 0 || spokeAt > requestedAt;
-        const approved = verdict?.confirmed === true && hasPendingRequest && afterRequest;
+        const afterRequest = approvable && (requestedAt <= 0 || spokeAt > requestedAt);
+        const approved = verdict?.confirmed === true && afterRequest;
         if (approved) {
             // ② 用户点头了 ⇒ 真的收尾（凭据带下去，账本里留「谁在什么时候点的头」）。
             const at = Number(verdict.at) || 0;
@@ -10446,7 +10541,12 @@ downgradeApproved = null,
             }
         }
         if (declined) return { kind: 'declined', at, quote: String(verdict?.quote ?? '') };
-        return { kind: 'pending', at, quote: String(verdict?.quote ?? '') };
+        // ★★★ 0.5.3 第四轮（· R3-F7）：卡的答复认不出来时通道会带一行 `diagnostic` ——
+        //   这里原样交给回执（handleComplete 的 pending 文案里会带上 ⇒ 模型/用户看得见，不静默失效）。
+        const diagnostic = verdict?.confirmed !== true && verdict?.rejected !== true
+            ? String(verdict?.diagnostic ?? '')
+            : '';
+        return { kind: 'pending', at, quote: String(verdict?.quote ?? ''), diagnostic };
     };
 
     const handleComplete = async (args = {}, exec = {}, action = 'complete') => {
@@ -10765,7 +10865,11 @@ downgradeApproved = null,
                     // ★★★ 0.5.3 第三轮（· R2-F2）：**回执承诺的措辞从 {@link COMPLETION_APPROVE_EXAMPLES} 取**
                     //   （那张表又是从明确措辞表里挑的）⇒ 回执与代码**永不跑偏**：
                     //   以前这里手抄的「可以了」**根本不在**明确措辞表里 ⇒ 回执在教用户说一句代码却不认的话。
-                    + `他说「${COMPLETION_APPROVE_EXAMPLES.join(' / ')}」这类话就真的收尾，说「还没完」就继续做。`,
+                    + `他说「${COMPLETION_APPROVE_EXAMPLES.join(' / ')}」这类话就真的收尾，说「还没完」就继续做。`
+                    // ★★★ 0.5.3 第四轮（· R3-F7）：卡的答复认不出来时**不再静默** —— 回执里带一行诊断。
+                    + (String(confirmationOutcome.diagnostic ?? '') !== ''
+                        ? `\n⚠ 诊断：${String(confirmationOutcome.diagnostic)}`
+                        : ''),
             };
         }
         const confirmation = confirmationOutcome.kind === 'confirmed' ? confirmationOutcome.confirmation : null;
