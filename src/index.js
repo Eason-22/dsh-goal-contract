@@ -11324,7 +11324,7 @@ const rememberAction = (sessionId, execution) => {
         //     但**人格与口径不同**：验收员是「拿不准就说不够」，有牙齿（说不够就退回补证）。
         //   ★ 配置关掉二审（critic.enabled=false）时，验收员也不跑 —— 那就退化成「只验退出码」，
         //     返回里会如实写「未评审」，不假装验过。
-        reviewEvidence: async ({ milestone, evidence, exitCode, output, contract, sessionId = '' } = {}) => {
+        reviewEvidence: async ({ milestone, evidence, exitCode, output, contract, sessionId = '', submittedEvidence = '', reviewHistory = [] } = {}) => {
           if (criticState?.enabled === false) {
             // ★ 2026-11-23 甲方案（用户拍板）：**关掉二审 = 只用代码核对**，不是「未评审」。
             //   返回 verdict='disabled' 让 tools.js 分开处理：
@@ -11355,6 +11355,9 @@ const rememberAction = (sessionId, execution) => {
             logger,
             // ★★ t35：会话 id 透传给验收员（opencode-go 缺它就报 MissingSessionID）。
             sessionId,
+            // ★★★ t36：冻结判据评审要看的「提交的证据原文」与「前几轮评审记录」也透传下去（默认空，老调用方不受影响）。
+            submittedEvidence,
+            reviewHistory,
           });
         },
         onToolsRegistered: (count) => {

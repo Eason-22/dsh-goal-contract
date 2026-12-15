@@ -1414,6 +1414,9 @@ export async function reviewMilestoneEvidence({
     logger = console,
     // ★★ t35：当前会话 id（**可选**）—— opencode-go 这类 provider 缺了它会报 MissingSessionID。
     sessionId = '',
+    // ★★★ t36：冻结 rubric 路径专用 —— 调用方提交的证据原文 + 前几轮评审记录（默认空：老调用方不受影响）。
+    submittedEvidence = '',
+    reviewHistory = [],
 } = {}) {
     // ★ v5（0.5.0）：契约副本上带了 `reviewRubric` ⇒ 这一路走「**冻结 rubric**」的评审口径
     //   （只判声明时冻结的那几条、拒绝必须带序号）。没有它 ⇒ 走 0.4.0 的老口径（一字不变）。
@@ -1521,6 +1524,9 @@ export async function reviewMilestoneEvidence({
                                     rubric: rubricSpec.rubric,
                                     checkSummary: evidence,
                                     output,
+                                    // ★★★ t36：把提交的证据原文与同一验收条目最近几轮评审记录一起交给评审员。
+                                    submittedEvidence,
+                                    reviewHistory,
                                 })
                                 : buildReviewerUserPrompt({
                                     milestone,
@@ -2045,31 +2051,110 @@ export function countCheckFailures(entries, { acceptanceId = '', checkId = '' } 
  *   这一位判「**冻结的每一条判据**有没有被支持」—— 后者必须给出**序号**。
  */
 const RUBRIC_REVIEW_SYSTEM = [
-    '你是「验收判据评审员」。有人提交了一份机器检查的结果，你要回答的是：',
-    '**声明时冻结的每一条判据**，有没有被这份结果支持。',
+    '你是「验收判据评审员」。有人提交了机器检查的结果和/或证据，你要回答的是：',
+    '**声明时冻结的每一条判据**，有没有被这份材料支持。',
     '',
     '硬规矩（写死，不许商量）：',
     '- **只判给你的那几条判据**：不许新增判据、不许改写判据、不许把几条并成一条；',
     '- 每条判据单独给「过 / 不过」，序号必须来自给你的清单（**从 1 起**）；',
+    '- 有机器检查时：按机器检查结果 + 提交的证据一起判；没有机器检查时：按提交的证据逐条判（**证据不支持某一条照样判不过，并点名是第几条**）；连机器检查和提交的证据都没有时，才只能判「不过」并点名缺的是哪几条；',
     '- 判据本身就是主观描述、机器判不出真伪 → needs-human；',
-    '- 差一条可观察读数（证据不足） → fail，并在 failed 里点名**是第几条**；',
+    '- 有材料时同样按标准判：差一条可观察读数（证据不足 / 证据不支持某一条） → fail，并在 failed 里点名**是第几条**；',
     '- 全部都有支持 → pass。',
+    '',
+    '一致性规则（同一验收条目的历次评审必须前后一致、不许无故改口）：',
+    '- 上一次已经判「过」的判据：如果没有新证据 / 材料变化，不得无故改判不过；',
+    '- 上一次判「不过」的判据：本次提交的新证据如果直接回应了它，应当改判为「过」；',
+    '- 必须逐条判断，给出不过的序号（failed）；只允许引用冻结判据清单里的序号，不得新增、改写或合并判据。',
     '',
     '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
     '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"不超过 40 字"}',
 ].join('\n');
 
+/** ★★★ t36：喂给评审员的历史最多取最近几轮（同一验收条目的 reject 结论）。 */
+export const RUBRIC_REVIEW_HISTORY_LIMIT = 3;
+/** ★★★ t36：历史里「当时的证据（记录里存的那份）」最多保留多少字符（当前这次提交的证据原文不截断）。 */
+export const RUBRIC_HISTORY_EVIDENCE_MAX = 240;
+
 /**
- * 评审员要看的材料（**只给冻结的 rubric**，一条不多）。
+ * ★★★ t36：从账本 history 里取出**同一验收条目最近几轮的 reject 结论**（给评审员看，钉住跨次一致性）。
  *
- * @param {{claim?: string, rubric?: string[], checkSummary?: string, output?: string}} input
+ * ★ 只复用已有记录、不造第二份真相：
+ *   - 序号：**目前 reject 记录里没有结构化 `failedRubric` 字段**（写入侧只在 `reason` 里打
+ *     `【rubric 2,3】` 标记）⇒ 实际只能从 `reason` 解析（`rubricNumbersFromText` 同一把尺）。
+ *     代码里仍对 `entry.failedRubric` / `entry.accept.failedRubric` 做优先读取 —— 仅作将来若记录带了
+ *     结构化字段时的前向兼容；现在的记录走不到那一支。
+ *   - 理由：`entry.reason` 原文（含标记）；
+ *   - 当时的证据（记录里存的那份）：`entry.accept.evidence` —— 新记录写入时优先记「本次提交的证据原文」；
+ *     旧记录（t36 之前）这个字段存的是当时的 `checkSummary || claim`，不是提交的证据原文（历史文案不称它为「提交的证据」）。
+ *   - 首轮（无历史 / 没有同条目的 reject）⇒ 返回空数组（不伪造）。
+ *
+ * @param {any[]} history 账本条目（按时间正序）。
+ * @param {{ acceptanceId?: string, limit?: number }} [options]
+ * @returns {{ failedRubric: number[], reason: string, evidenceSummary: string, at: number }[]} 按时间正序、最多 limit 条
+ */
+export function rubricReviewHistoryOf(history, { acceptanceId = '', limit = RUBRIC_REVIEW_HISTORY_LIMIT } = {}) {
+    const list = Array.isArray(history) ? history : [];
+    const id = String(acceptanceId ?? '').trim();
+    if (id === '') return [];
+    const matched = [];
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (String(entry.kind ?? '').trim() !== 'reject') continue;
+        const acc = String(entry.accept?.acceptance ?? '').trim();
+        const mid = String(entry.accept?.milestone ?? '').trim();
+        if (acc !== id && mid !== id) continue;
+        const rawReason = String(entry.reason ?? '').trim();
+        if (rawReason === '') continue;
+        const structured = Array.isArray(entry.failedRubric)
+            ? entry.failedRubric
+            : (Array.isArray(entry.accept?.failedRubric) ? entry.accept.failedRubric : null);
+        const failedRubric = Array.isArray(structured)
+            ? structured.map((one) => Number(one)).filter((one) => Number.isFinite(one) && one > 0)
+            : rubricNumbersFromText(rawReason);
+        const evidenceRaw = String(entry.accept?.evidence ?? entry.evidence ?? '').trim();
+        const evidenceSummary = evidenceRaw.length > RUBRIC_HISTORY_EVIDENCE_MAX
+            ? `${evidenceRaw.slice(0, RUBRIC_HISTORY_EVIDENCE_MAX)}…`
+            : evidenceRaw;
+        matched.push({
+            failedRubric,
+            reason: rawReason,
+            evidenceSummary,
+            at: Number(entry.at ?? 0) || 0,
+        });
+    }
+    const max = Number.isFinite(Number(limit)) && Number(limit) > 0
+        ? Math.floor(Number(limit))
+        : RUBRIC_REVIEW_HISTORY_LIMIT;
+    return matched.slice(-max);
+}
+
+/**
+ * 评审员要看的材料（**只给冻结的 rubric**，一条不多）—— ★★★ t36 起还包含：
+ *   · 调用方本次提交的 `submittedEvidence` 原文（goal_milestone accept 的 evidence；缺省时用契约里那条的 evidence）；
+ *   · `reviewHistory`：同一验收条目最近几轮 reject 结论（failedRubric 序号 + 当时的理由 + 当时的证据（记录里存的那份））。
+ *     首轮没有历史就**不输出这一节**（不伪造）。
+ *
+ * @param {{claim?: string, rubric?: string[], checkSummary?: string, output?: string,
+ *          submittedEvidence?: string, reviewHistory?: {failedRubric?: number[], reason?: string, evidenceSummary?: string}[]}} input
  * @returns {string}
  */
-export function buildRubricReviewPrompt({ claim = '', rubric = [], checkSummary = '', output = '' } = {}) {
+export function buildRubricReviewPrompt({
+    claim = '',
+    rubric = [],
+    checkSummary = '',
+    output = '',
+    submittedEvidence = '',
+    reviewHistory = [],
+} = {}) {
     const list = (Array.isArray(rubric) ? rubric : [])
         .filter((one) => typeof one === 'string' && one.trim() !== '');
     const lines = list.map((one, index) => `${index + 1}. ${one}`);
-    return [
+    const submitted = String(submittedEvidence ?? '').trim();
+    const history = Array.isArray(reviewHistory)
+        ? reviewHistory.filter((one) => one && typeof one === 'object')
+        : [];
+    const parts = [
         `这条验收要证明的是：${String(claim ?? '')}`,
         '',
         '判据（**声明时冻结，就只有下面这几条；不许新增、不许改写、不许合并**）：',
@@ -2081,7 +2166,37 @@ export function buildRubricReviewPrompt({ claim = '', rubric = [], checkSummary 
         '机器检查的真实输出：',
         String(output ?? '').trim() === '' ? '(无输出)' : String(output),
         '',
-        '请**逐条**判断上面每一条判据有没有被上面的事实支持：',
+        '提交的证据（调用方这次随验收提交的 evidence 原文；没有提交就是「未提交证据」）：',
+        submitted === '' ? '(未提交证据)' : submitted,
+    ];
+    if (history.length > 0) {
+        parts.push(
+            '',
+            '前几次评审记录（同一验收条目的最近几轮结论，只作跨次一致性参考；**按时间从早到晚**，最后一条是最近一次；不存在的轮次不要编造）：',
+        );
+        history.forEach((one, index) => {
+            const nums = Array.isArray(one.failedRubric)
+                ? one.failedRubric.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+                : [];
+            const reasonText = String(one.reason ?? '').trim();
+            const evidenceText = String(one.evidenceSummary ?? one.evidence ?? '').trim();
+            parts.push(
+                `- 记录 ${index + 1}（${index === history.length - 1 ? '最近一次' : '更早一轮'}）：`
+                + `判「不过」的判据序号：${nums.length > 0 ? `[${nums.join(', ')}]` : '（该轮未记录可解析的序号）'}；`
+                + `当时的理由：${reasonText === '' ? '（未给理由）' : reasonText}；`
+                + `当时的证据（记录里存的那份；新记录为提交的证据原文，旧记录可能为当时的检查摘要/验收文字）：${evidenceText === '' ? '（无）' : evidenceText}`,
+            );
+        });
+    }
+    parts.push(
+        '',
+        '一致性规则（必须遵守，同一验收条目的历次评审要前后一致）：',
+        '- 上一次已经判「过」的判据：如果没有新证据 / 材料变化，不得无故改判不过；',
+        '- 上一次判「不过」的判据：本次提交的新证据如果直接回应了它，应当改判为「过」；',
+        '- 必须逐条判断，给出不过的序号（failed）；只允许引用上面冻结判据清单里的序号（从 1 起），不得新增、改写或合并判据。',
+        '',
+        '请**逐条**判断上面每一条判据有没有被上面的材料支持：',
+        '- 有机器检查时：按机器检查结果 + 提交的证据一起判；没有机器检查时：按提交的证据逐条判（**证据不支持某一条照样判不过，并点名是第几条**）；连机器检查和提交的证据都没有时，才只能判「不过」并点名缺的是哪几条；',
         '- 全部支持 → "verdict":"pass"；',
         '- 有任何一条不被支持 → "verdict":"fail"，并在 "failed" 里给出**那些判据的序号**（从 1 起）；',
         '- 判据本身就是主观描述、机器判不出真伪 → "verdict":"needs-human"。',
@@ -2091,7 +2206,8 @@ export function buildRubricReviewPrompt({ claim = '', rubric = [], checkSummary 
         '',
         '只回一段 JSON：',
         '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"不超过 40 字"}',
-    ].join('\n');
+    );
+    return parts.join('\n');
 }
 
 /** 冻结 rubric 评审员的结论词白名单（**只认三种**）。 */
@@ -2296,12 +2412,22 @@ export async function judgeContractAcceptance({ acceptance = null, deps = {}, hi
         .map((one) => (one.output === '' ? '' : `[${one.id}] ${one.output}`))
         .filter((one) => one !== '')
         .join('\n');
+    // ★★★ t36：交给评审员的**提交证据原文**（caller evidence 或契约里那条的 evidence；都由工具层透传过来）
+    //   与**同一验收条目最近几轮的 reject 结论**（从账本 history 里取，不造第二份真相）。
+    const submittedEvidence = typeof deps.submittedEvidence === 'string'
+        ? deps.submittedEvidence.trim()
+        : '';
+    const rubricHistory = rubricReviewHistoryOf(history, { acceptanceId });
     const review = typeof deps.review === 'function'
         ? await deps.review({
             milestone: claim,
             evidence: checkSummary,
             exitCode: 0,
             output: outputs,
+            // ★★★ t36：证据不再丢 + 历史可见 —— 评审链路把这两样带进评审材料（见 reviewMilestoneEvidence /
+            //   buildRubricReviewPrompt）。review 的旧字段一字未改；下面两个是新增的可选字段。
+            submittedEvidence,
+            reviewHistory: rubricHistory,
             contract: {
                 ...(deps.contract && typeof deps.contract === 'object' ? deps.contract : {}),
                 reviewRubric: { id: acceptanceId, claim, rubric },

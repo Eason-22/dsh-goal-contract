@@ -8908,6 +8908,17 @@ downgradeApproved = null,
                     return null;
                 }
             };
+            // ★★★ t36：冻结判据路径的**提交证据透传** —— 以前 deps.review 拿不到调用方提交的 evidence，
+            //   评审材料里 checkSummary/output 又因为 checks=[] 全空 ⇒ 评审员只能判「缺可观察读数」。
+            //   口径：调用方这次传的 evidence（callerEvidence）优先；没传则用契约里那条的 evidence
+            //   （canonical 验收条目自己的 evidence；没有就回落到老投影里 milestone.evidence）。
+            const submittedEvidenceFor = (one) => {
+                const caller = typeof callerEvidence === 'string' ? callerEvidence.trim() : '';
+                if (caller !== '') return caller;
+                const fromEntry = typeof one?.evidence === 'string' ? one.evidence.trim() : '';
+                if (fromEntry !== '') return fromEntry;
+                return typeof evidence === 'string' ? evidence.trim() : '';
+            };
             const deps = {
                 runCommand,
                 readFile,
@@ -8922,7 +8933,12 @@ downgradeApproved = null,
             for (const one of list) {
                 judged.push({
                     entry: one,
-                    judgement: await judgeContractAcceptance({ acceptance: one, deps, history }),
+                    judgement: await judgeContractAcceptance({
+                        acceptance: one,
+                        // ★★★ t36：每条验收条目带上它该用的提交证据（评审员输入里要看到证据原文）。
+                        deps: { ...deps, submittedEvidence: submittedEvidenceFor(one) },
+                        history,
+                    }),
                 });
             }
             const summaryOf = (one) => one.judgement.checkResults
@@ -9012,6 +9028,10 @@ downgradeApproved = null,
             const acceptanceId = idOf(entry);
             const claim = claimOf(entry);
             const checkSummary = summaryOf(notDone);
+            // ★★★ t36：reject 记录里 `accept.evidence` 优先记**这次提交的证据**（下一轮评审的材料里
+            //   要能看到「当时提交的证据摘要」；以前只记 checkSummary||claim，提交的证据被丢在账本外）。
+            const submittedEvidenceText = submittedEvidenceFor(entry);
+            const recordedEvidence = submittedEvidenceText !== '' ? submittedEvidenceText : (checkSummary || claim);
             const baseFields = {
                 index: zeroIndex,
                 text,
@@ -9045,7 +9065,8 @@ downgradeApproved = null,
                             accept: {
                                 ...baseFields,
                                 checked: false,
-                                evidence: checkSummary || claim,
+                                // ★★★ t36：记下这次提交的证据（下一轮评审历史要用）；没提交才退回 checkSummary||claim。
+                                evidence: recordedEvidence,
                                 exitCode: judgement.exitCode,
                             },
                         });
@@ -9110,7 +9131,8 @@ downgradeApproved = null,
                     accept: {
                         ...baseFields,
                         checked: false,
-                        evidence: checkSummary || claim,
+                        // ★★★ t36：记下这次提交的证据（下一轮评审历史里要看到「当时提交的证据摘要」）。
+                        evidence: recordedEvidence,
                         exitCode: judgement.exitCode,
                     },
                 });
