@@ -139,10 +139,10 @@ test('goal_item：工具存在；action 必填且只有三个合法值；严格�
         true,
         '顶层放开：三条路返回字段不同（严格 schema 会让另外两条路当场报废）',
     );
-    // ★ description 有 700 码点上限（test/tool-descriptions.test.mjs）。
+    // ★ description 有 1000 码点上限（test/tool-descriptions.test.mjs；2026-12-15 t17：英文确认稿 ⇒ 700→1000 语言换算）。
     assert.ok(
-        Array.from(tool.description ?? '').length <= 700,
-        `goal_item 的 description 有 ${Array.from(tool.description ?? '').length} 码点，超过 700`,
+        Array.from(tool.description ?? '').length <= 1000,
+        `goal_item 的 description 有 ${Array.from(tool.description ?? '').length} 码点，超过 1000`,
     );
 });
 

@@ -27,7 +27,7 @@
  * 语义（与 ORIGIN.md 的「宪法」一致）：
  *   - goal_lifecycle（action:"declare"）：声明目标契约；已有契约时视为修订并递增 revision。
  *   - goal_lifecycle（action:"amend"）：修订契约；**reason 必填且 ≥ 8 字**，否则不写账本。
- *   - goal_milestone（action:"add"）：新增一条里程碑（可一并带验收条目）；**要用户批准**。
+ *   - goal_milestone（action:"add"）：新增一条里程碑（可一并带验收条目）；**不用等用户批准**（删 / 改 / 降级仍要）。
  *   - goal_milestone（action:"accept"）：**标记某条验收条目完成** —— 机器判据优先，
  *     需要证据时由宿主自己执行并核对退出码；**不改契约、不占 revision**。
  *   - goal_lifecycle（action:"status"）：读回契约 / 方案 / 进度 / 历史 / 未结事项。
@@ -184,9 +184,11 @@ phaseOfEntries,
     // ★★ 目标路由闸：`sessionIdFrom` 是闸与出口共用的会话 id 取法（仍被 accept / note 等路用）。
     //   ★ t148：旧路由动作的两个常量导入随旧 `goal_route` 一起删了（§16：删掉机制，连名字一起删）。
     sessionIdFrom,
-    // ★★ t15/t16：「正文写了计划就必须同步落里程碑」这条硬要求（**同一个常量，三处共用**）：
-    //   工具描述（模型每轮都看得见）+ 路由闸提示词 + pre-step 注入。
-    MILESTONE_PLAN_SYNC_REQUIREMENT,
+    // ★★ t15/t16 → 2026-12-15（t17 英文稿 / t29 收尾）：「正文写了计划就必须同步落里程碑」这条语义的归属：
+    //   · 常量 MILESTONE_PLAN_SYNC_REQUIREMENT 仍留在 src/rules.js —— 供 routeGatePrompt（目标路由闸提示词）
+    //     的那条「正文写了计划就必须落里程碑」中文提示词使用（rules.js 里两处使用仍是活消费者）；
+    //   · 工具描述里的英文稿（四条主描述）与 DSH 系统提示段「Goals and milestones」各自承担这段语义的英文版本；
+    //   · 本文件（tools.js）不再 import / 不再引用这个常量（旧「三处共用：工具描述 + 路由闸提示词 + pre-step 注入」已不成立）。
     // ★★★ t127（静默丢数据）：老键 `acceptance` 的**形状守卫**（写侧）。
     //   老键上放着 0.5.0 的形状（claim / acceptance 子项）时**当场拒**，
     //   绝不静默落成一条空验收（用户看到的是「我加的验收没了」）。
@@ -803,7 +805,11 @@ const APPROVED_BY_SCHEMA = {
     type: 'object',
     // ★★★ t183（R3，队长追加）：`milestone.add` **不是工具名**
     //   （真名是 goal_milestone，动作是 action:"add"）⇒ 照抄就是调一个不存在的工具。
-    description: '★ amend / goal_milestone(action:"add") 用：**用户批准的证据**（改范围 / 验收时用）。'
+    description: '★ **改范围 / 验收**时用（goal_lifecycle 的 amend）：**用户批准的证据**。'
+        // ★★★ B+C（2026-12-13 用户拍板）：**新增里程碑不再需要批准** ⇒ 这段文案不许再写
+        //   「add 也要批准」（两套说法并存 = 口径分叉）。add 仍认这个键（传了也不作数），
+        //   免得模型照旧传参被当成非法字段拒掉。
+        + '★ goal_milestone(action:"add") **不用等批准** —— 传这个键也不作数。'
         // ★★★ t147（t145 审查 F5/F6）：这段文案以前自相矛盾 ——
         //   前半句说「你自己填的不算」，后半句又教「拿到回答填进 approvedBy 再来」。
         //   事实（也是闸的口径）：**模型填的只是「申请凭据」，永远不能当批准**；
@@ -3176,7 +3182,7 @@ export const ASK_ACTIONS = Object.freeze(['ask', 'void']);
 
 /** `milestone` 每个动作各自认哪些字段（白名单外的键一律拒）。 */
 export const MILESTONE_ACTION_KEYS = Object.freeze({
-    // ★ add：新增一条里程碑（= 新增一条验收承诺）⇒ 带验收条目时要用户批准。
+    // ★ add：新增一条里程碑（= 新增一条验收承诺）⇒ **不用等用户批准**（删 / 改 / 降级才要）。
     add: Object.freeze(['title', 'workItemId', 'acceptance', 'approvedBy']),
     // ★ accept：**老的 index / milestone 写法继续认**（老账本与老测试都靠它定位），
     //   同时认总纲 §4.3.2 的 milestoneId / acceptanceId（一次只判一条验收条目）。
@@ -3330,7 +3336,7 @@ const MILESTONE_TOOL_PARAMS = {
         description: '做哪一件：add（新增里程碑）/ accept（判一条验收条目）/ waive（豁免）/ list（查进度）。',
     },
     // —— add 用 ——
-    title: { type: 'string', description: '★ add 用：这条里程碑做完什么？（一句话，写可观察的行为）。' },
+    title: { type: 'string', description: '★ add 用：**title 必填** —— 这条里程碑做完什么？（一句话，写可观察的行为）。' },
     workItemId: { type: 'string', description: '★ add 用：挂到方案里的哪一条工作项（没有方案就留空）。' },
     // ★★★ t140（真机功能缺陷：**模型照可见参数表根本不知道能传**）：
     //   `MILESTONE_ACTION_KEYS.add` 里一直认 `acceptance`，但这张**模型可见**的参数表里没有它
@@ -3345,8 +3351,8 @@ const MILESTONE_TOOL_PARAMS = {
             + 'judge 只认 machine / model / human（带 checks 又没写 judge ⇒ 按 machine 记）；'
             + 'rubric 是冻结的判据清单（judge=model 时缺省 = [claim]）。'
             + '★ 不挂验收就**整个不要传**这一项；传**空数组**会被当场拒（那不是「没传」）。'
-            + '★ **任何 add 都要用户批准**（新增里程碑 = 新增验收承诺，带不带验收条目都一样）；'
-            + '闸只认宿主记录的那一份（见 approvedBy）。',
+            + '★ **add 不用等批准**（新增里程碑直接落账；要用户点头的是**豁免 waive**'
+            + '与**改范围 / 验收 amend**）；闸只认宿主记录的那一份（见 approvedBy）。',
     },
     // ★★★ t140：`add` 的白名单里也认这个键（见 MILESTONE_ACTION_KEYS.add）⇒ 可见表必须声明它，
     //   否则「模型可见的参数」与「实际校验的参数」又是两张对不上的表（本单要堵的就是这一类）。
@@ -3407,29 +3413,12 @@ const ASK_TOOL_PARAMS = {
     },
 };
 
-/** `ask` 的工具说明（**非阻塞提问** —— 挂起问题、不打断这一轮）。 */
-const ASK_TOOL_DESCRIPTION = '★ 把问题挂起来，**不打断**这一轮（用户可能不在场，问题可以等）；'
-    + '用户回来答了，答案会自动回到这个会话。'
-    + '★ **需要用户拍板时必须用它，别在正文里干问**：用户可能不在场，'
-    + '问在正文里的话**永远等不到答复** —— 下一轮你只会把同一个问题原样再问一遍，'
-    + '一轮轮空转、白烧大量 token。'
-    // ★★★ t183（R3）：**短名当工具名 = 模型照抄就调了一个不存在的工具** ——
-    //   `ask` / `goal` / `milestone` / `note` 这四个短名**都不是工具名**
-    //   （0.5.0 只有 goal_lifecycle / goal_milestone / goal_note / goal_ask 四个注册名），
-    //   模型照着写就会去调一个不存在的工具 ⇒ 这两处改成注册名。
-    + '★ 这三种情况**一律用 goal_ask（action:"ask"），不许在正文里问**：'
-    + '① 需要用户在**两个以上选项**里选一个；'
-    + '② 要不要做一件**不可逆 / 对外**的事（删改已有数据、动生产环境、对外发送）；'
-    + '③ 方案要用户**拍板**才能开工（改范围 / 验收、新增里程碑、豁免验收条目）。'
-    + '★ 反例：在正文里写「你选 A 还是 B？」—— 用户不在场时这句话没人接，'
-    + '下一轮你只会原样再问一遍。'
-    + '★ 正例：调 goal_ask（action:"ask"）把 A/B 两个选项挂起来，然后**继续做别的能做的事**。'
-    + '★ 唯一的例外：答案必须立刻到手才能往下走（那种直接在正文里问就行）。'
-    + '★ 问题怎么写：写给**非技术用户**看 —— 不用术语、不用缩写、不用代码；'
-    + '每条问题都要说清「**为什么问**」和「**答了会发生什么**」。'
-    + '★ 措辞**已经写好就不要改写** —— 原样挂出去，别替用户润色。'
-    + '★ 挂上之后**继续做别的**：别停在等答案上。'
-    + '★★ 用户已经在正文里回答了你之前挂起的问题 ⇒ 调 goal_ask(action:"void"，带 voidCallIds) 把那条作废，作废之后**不要再问它**。';
+/**
+ * `ask` 的工具说明（**非阻塞提问** —— 挂起问题、不打断这一轮）。
+ * ★★★ 2026-12-15（t17）：主描述重写为英文的「正常工具描述」（先说这是什么，再说何时用 / 边界）。
+ *   用户逐字确认的稿子，一个字不许改。旧稿那三条中文判据的英文等价句都在下面这段里。
+ */
+const ASK_TOOL_DESCRIPTION = `Post a question that needs the user's decision without interrupting this turn; the answer returns to this session when the user replies. Use it instead of asking in the reply text in three cases: choosing among two or more options; doing something irreversible or external (editing existing data, touching production, sending outside); anything that needs the user's consent, such as changing scope or acceptance, or waiving an acceptance item. Adding a milestone needs no approval, so do not ask. A question in the reply text waits for nobody while the user is away; next turn you would ask it again. After posting, keep doing other work; the exception is when the answer must be in hand before you continue. Write the question for a non-technical user: no jargon; state why you ask and what an answer changes; do not rewrite wording that is already written. For an old question the user has already answered in the reply text, void it with action:"void" and voidCallIds, and do not ask it again.`;
 
 // ★★★ t150（2026-12-11 用户明确要求「这三个都删掉」）：这里原来还有两张**按动作列字段白名单**
 //   的导出表（`goal_lifecycle` 的 declare / complete / abandon 三路、`goal_item` 的
@@ -4286,18 +4275,10 @@ const NOTE_PARAMS = strictObject({
  * ★ **旧欠账兼容**：0.4.0 的欠账（promise / owed / loose-end / temp-file）
  *   在 `list` 里**看得见**、在 `settle` 里**能销**（读侧投影，不迁移、不改写）。
  */
-export const NOTE_TOOL_DESCRIPTION = '★ 未完结事项三件事，一个入口（用 action 选做哪一件）。'
-    + '① **add** —— 记一条「目标和里程碑之外的小事」：一句 text（≤200 字）+ **至少一个线索** cue'
-    + '（milestone / paths / keywords / at 选一个 —— 没有线索它永远不会被召回，等于白记）。'
-    + '★ **不分类型**：来源（用户要求 / 模型承诺 / 临时物 / 假设）只是内部标签，不影响任何行为。'
-    + '★ **记完不提醒**：只进账本，不注入任何提示、不复述、不跨轮追问。'
-    + '② **list** —— 看清单（默认只看未结的；status 可选 open / done / dropped / all）。'
-    + '★ **旧欠账也在里面**（0.4.0 的承诺 / 欠交付 / 尾巴 / 临时文件），能看也能销。'
-    + '③ **settle** —— 销一条：status="done"（真做完了）或 status="dropped"（决定不追了，**必填理由**）。'
-    // ★★★ t183（R3）：**短名当工具名 = 模型照抄就调了一个不存在的工具** ——
-    //   `goal` 不是注册名（注册名是 goal_lifecycle）⇒ 改成注册名。
-    + '★ 收尾（goal_lifecycle（action:"complete"））前，未结的 note 必须销掉或豁免，否则收尾会被拒。'
-    + '★ 每次调用只认 action 指定的那一路字段，多写一个就明确失败，本次没有写入账本。';
+// ★★★ 2026-12-15（t17）：主描述重写为英文的「正常工具描述」（先说这是什么，再说何时用 / 边界）。
+//   用户逐字确认的稿子，一个字不许改。旧稿里「属于目标本体、还没成里程碑的新东西 → goal_milestone(action:"add")；
+//   改了『什么算做完』→ goal_lifecycle(action:"amend")；这两条不是 note」的英文等价句仍在下面这段里。
+export const NOTE_TOOL_DESCRIPTION = `Record items outside this goal that fit no milestone: add records one, list shows them, settle closes one. Use add when the user mentions something unrelated to the goal (a future request, a lead to confirm): text (at most 200 characters) plus at least one cue (milestone, paths, keywords, or at) so it can be recalled later; without a cue it can never be recalled. A note only records; it sends no reminder and is not repeated. New work belonging to the goal uses goal_milestone(action:"add"); changing what counts as done uses goal_lifecycle(action:"amend"); neither is a note. list shows open notes by default (open, done, dropped, or all). settle marks one done or dropped (dropped requires a reason). Open notes must be settled before goal_lifecycle(action:"complete"), or closing is rejected.`;
 
 /**
  * `goal_complete` **专用**的输出契约。
@@ -11827,7 +11808,10 @@ downgradeApproved = null,
     /**
      * goal_milestone(action:"add") —— **新增一条里程碑**（= 新增一条验收承诺）。
      *
-     * ★ 走**批准闸**：带验收条目时必须有**宿主记录的**用户批准（模型自己填的不算）。
+     * ★★★ B+C（2026-12-13 用户拍板）：**新增里程碑不再走宿主批准闸** ——
+     *   add 直接记账（模型自己就能加）；**删 / 改 / 降级仍然要用户点头**
+     *   （豁免 = goal_milestone(action:"waive")、改范围 / 验收 = goal_lifecycle(action:"amend")，
+     *   那两道闸原样不动）。
      * ★ 走**版本 + changelog**：这是 WBS 变更 ⇒ 方案版本 +1 并写 changelog（总纲 §2.4）。
      */
     const handleMilestoneAdd = async (args = {}, exec = {}) => {
@@ -11841,33 +11825,11 @@ downgradeApproved = null,
             return failure(goalId, '这个会话还没有目标契约：先 goal_lifecycle（action:"declare"）立一个，再 goal_milestone（action:"add"）');
         }
         const rawEntries = Array.isArray(args?.acceptance) ? args.acceptance : [];
-        // ★★★ v5（0.5.0）/ P3-1 / t18 M2：**只要改 WBS 就必须走宿主批准闸** ——
-        //   新增一条里程碑 = 改工作分解（带不带验收条目、有没有 plan 都一样）。
-        //   ★ 以前只有「带验收条目」才走闸 ⇒ 不带条目的 add 绕过了闸，却照样把 plan.version +1
-        //     并写了 changelog（approvedBy 是空串 =「没有人批准，但版本还是升了」）。
-        //   ★ 现在的口径：**没批准就不许写 version +1 / changelog**（连账本里的那次修订都不落）。
-        //   ★ 老的无 plan 目标也一样（改里程碑就是改工作分解，不是「无关」）。
-        const approval = await resolveHostApproval({ downgradeApproved }, {
-            goalId,
-            sessionId: String(exec?.agent?.session?.id ?? '').trim(),
-            objective: String(contract?.objective ?? ''),
-            // ★ t122：新增的里程碑标题就是「这次动了什么」
-            targets: [String(title ?? '')],
-            reasons: [
-                `新增里程碑「${title}」`
-                + `${rawEntries.length > 0 ? `（并带 ${rawEntries.length} 条验收条目）` : ''}`,
-                '改的是工作分解（WBS）—— 版本要 +1、调整记录要留痕，都得用户点头',
-            ],
-        }, { warn: (message) => logger?.warn?.(message) });
-        if (!approval.approved) {
-            return failure(
-                goalId,
-                '新增里程碑就是改工作分解（WBS），需要用户批准：'
-                + '先 goal_ask（action:"ask"）把这次要加什么挂给用户，拿到他的回答后再来'
-                + '（模型自己填的 approvedBy 不算批准 —— 闸只认宿主记录的那一份）。'
-                + '没有批准 ⇒ 本次没有写账本、版本也没有升。',
-            );
-        }
+        // ★★★ B+C（2026-12-13 用户拍板）：**这里原来有一道宿主批准闸，已按用户拍板撤掉** ——
+        //   新增一条里程碑 = 改工作分解，但**加一条不再需要用户点头**（模型自己就能加）。
+        //   ★ 撤掉的是**闸**，不是**留痕**：版本 +1 与 changelog 照旧写（审计链不许断）。
+        //   ★ 批准凭据字段留空 = 「没有人批，也不需要批」——不是漏写。
+        //   ★ 口径写在工具 description 的第一句里（「add 不用等批准」），别再留第二套说法。
         const owners = contractMilestones(contract);
         // ★★★ t125 F3：**追加验收不许丢子项 / 不许把父标题当 claim / 不许 id 撞车**。
         //   ① id 撞车：以前每条里程碑的条目都从 `a1` 重新数 ⇒ 新里程碑的 a1 和老里程碑的 a1 撞
@@ -11958,8 +11920,9 @@ downgradeApproved = null,
             what: `新增里程碑「${title}」`,
             why: 'goal_milestone(action:"add")',
             impact: 'wbs',
-            approvedBy: approval.source,
-            approval: approval.approved ? approval : null,
+            // ★ B+C：add 不再走批准闸 ⇒ 这里没有「谁批的」可写（**留空 = 不需要批**，不是漏写）。
+            approvedBy: '',
+            approval: null,
         });
         const withPlan = bump.bumped ? { ...next, plan: bump.plan } : next;
         const revision = await ledger.currentRevision(goalId);
@@ -12438,25 +12401,12 @@ downgradeApproved = null,
             // ★★★ v5（0.5.0）/ P3-1：**goal** —— 目标本体那四件事（施工总纲 §4.2）。
             //   declare（立契约）/ amend（改契约）/ complete（收尾）/ status（查状态）。
             name: 'goal_lifecycle',
-            description: '★ 目标这一件事，四个动作（用 action 选做哪一件）。'
-                + '① **declare** —— 立契约：objective（交付什么）+ milestones（怎么算完成）；'
-                + 'allow / deny 是范围；plan 是执行方案。'
-                + '② **amend** —— 改契约（加里程碑、修验收、补约束）：reason 必填（≥8 字）；'
-                + '改范围 / 验收要用户批准（approvedBy）；整段替换 milestones 会冲掉已打勾的条目，要 confirmReplace。'
-                // ★★★ t129：说明「appendMilestones 追加验收也要批准」放在**参数说明**里
-                //   （那份文案是紧贴着那个参数写的），**不许**塞进这里的 description ——
-                //   goal_lifecycle 的 description 有 700 码点硬预算（test/lane-execdoc-write.test.mjs），
-                //   这里已经正好 700，塞进去就会把另一个守卫顶爆（那才是真的目标外改动）。
-                + '③ **complete** —— 收尾：reason 必填（≥8 字）；有未结 note 或验收没判完会被拒（会说明差什么）。'
-                + '④ **status** —— 查进度：契约、方案版本、进度、open note、偏差、最近变更。'
-                + '★ **改范围 / 验收**：先 amend；要批准就用 goal_ask(action:"ask") 问用户，'
-                + '**回答之后**重试（自填 approvedBy 不算）。'
-                // ★★★ v5（0.5.0）/ P3-1：**「改现有目标 vs 另起一件事」这条判据不许丢** ——
-                //   老 goal_contract 的 description 里就有它；4 工具 13 动作之后路由动作下线了，
-                //   但**判据还在**（模型仍要决定：这次是改这个目标，还是另一件事）。
-                + '★ **改现有目标 vs 另起一件事**：改这个目标 → goal_lifecycle(action:"amend")；'
-                + '另起一件事 → goal_note(action:"add")。'
-                + ' ' + MILESTONE_PLAN_SYNC_REQUIREMENT,
+            // ★★★ 2026-12-15（t17）：主描述重写为英文的「正常工具描述」（先说这是什么，再说何时用 / 边界）。
+            //   用户逐字确认的稿子，一个字不许改。旧稿那句「今天先 declare」已并入系统提示段
+            //   （见 registerGoalSystemPromptSection：每轮都在场，不再只藏在工具 description 里）。
+            //   ★ 「改现有目标 vs 另起一件事」那条路由判据仍在本描述里（英文等价句，逐字保留）：
+            //     To change this goal use amend; for a separate new matter use goal_note(action:"add").
+            description: `Manage this session's goal contract: declare creates it, amend changes it, complete closes it, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete to close when done and no note is open (reason required); unmet conditions are rejected with what is missing. Use status to read progress.`,
             parameters: strictObject(GOAL_TOOL_PARAMS, ['action']),
             output: GOAL_OUTPUT,
             execute: async (input, ctx) => {
@@ -12488,14 +12438,9 @@ downgradeApproved = null,
         {
             // ★★★ v5（0.5.0）/ P3-1：**milestone** —— 里程碑/验收条目那四件事（施工总纲 §4.3）。
             name: 'goal_milestone',
-            description: '★ 里程碑与验收条目，四件事一个入口（用 action 选做哪一件）。'
-                + '① **add** —— 新增一条里程碑（= 新增一条验收承诺）：title 必填；**任何 add 都要用户批准**（带不带验收条目都一样）。'
-                + '② **accept** —— 判一条验收条目：milestoneId + acceptanceId（底下没有验收条目时只给 milestoneId）；'
-                + EVIDENCE_REQUIRED_SENTENCE
-                + '③ **waive** —— 显式豁免一条验收条目（标准本身有问题就直说）：reason 必填（≥8 字）+ **要用户批准**。'
-                + '④ **list** —— 查里程碑与进度（每条里程碑下面挂它自己的验收条目与判据）。'
-                + '★ **要用户批准时**：先 goal_ask(action:"ask") 把这次要改什么挂给用户，拿到回答后再来。'
-                + ' ' + MILESTONE_PLAN_SYNC_REQUIREMENT,
+            // ★★★ 2026-12-15（t17）：主描述重写为英文的「正常工具描述」（先说这是什么，再说何时用 / 边界）。
+            //   用户逐字确认的稿子，一个字不许改。参数说明（schema）这次不动。
+            description: `Manage milestones and acceptance items: accept judges one acceptance item, add adds a milestone, waive waives one acceptance item, and list reads them. Use accept only when a milestone is truly complete; do not check one you have not finished. Pass milestoneId, plus acceptanceId when the milestone has acceptance items. Judge by the frozen checks when present; without frozen checks you must supply evidence (how to write it is in the parameter description). Adding a milestone needs only title (workItemId and acceptance are optional), with no user approval. Use waive only when the acceptance criterion itself is wrong: reason is required (at least 8 characters) and the user must approve; ask with goal_ask(action:"ask") first and call again after the answer. Before closing, check every item with list.`,
             parameters: strictObject(MILESTONE_TOOL_PARAMS, ['action']),
             output: MILESTONE_OUTPUT,
             execute: async (input, ctx) => {
@@ -12888,6 +12833,84 @@ export function resolveFrozenJudgmentTarget(contract, zeroIndex, milestone) {
     return { owner, entry, entries: [entry], all: false };
 }
 
+/**
+ * 系统提示段「Goals and milestones」——**每轮都在场**的一段（t17，2026-12-15）。
+ *
+ * ★ 为什么要有这一段（用户逐字确认的英文稿）：
+ *   决定「要不要建目标 / 要不要勾里程碑」的判据必须**每回合都在场**
+ *   （docs/model-guidance-first.md §3.1：不在场就等于默认「不用」）。
+ *   工具 description 只在模型已经想起这个工具时才读得到；系统提示段由宿主在每一步 assemble
+ *   时重新求值（text 直接是字符串，宿主每轮原样拼进去），不参与对话压缩。
+ * ★ 与旧中文段的关系：旧稿末尾贴了两遍的 MILESTONE_PLAN_SYNC_REQUIREMENT（中文）已从四条工具
+ *   主描述里删掉 —— 内容已并入这一段（英文）。规则闸本身（rules.js 里的常量）不动。
+ * ★ 用户确认的改稿：原稿「用户看不到你的过程，只能看到你勾出来的进度」→
+ *   「The user relies on your milestone checkmarks to perceive progress」。
+ */
+export const GOAL_SYSTEM_PROMPT_SECTION_NAME = 'dsh-goal-contract:goals-and-milestones';
+/** 排在规划类段落之后附近（order 117 / 120 那两个规划、时间线段落之后）；sections 按 order 升序拼接。 */
+export const GOAL_SYSTEM_PROMPT_SECTION_ORDER = 121;
+export const GOAL_SYSTEM_PROMPT_SECTION_TEXT = `## Goals and milestones
+
+Once the plan is settled and before you start the work, create the goal and its milestones with the goal plugin's tools (goal_lifecycle with action="declare"). When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time. Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished. The user relies on your milestone checkmarks to perceive progress; without a goal or without updates, the user cannot tell what progress you have actually made. If you truly cannot define any milestone yet, say why in one sentence in your reply.
+
+Use this only for work that delivers something (multi-step, with an output, to be verified). Do not create a goal for plain questions, lookups, a quick glance at a file, or small talk. Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user's consent.`;
+
+/**
+ * 把「Goals and milestones」这一段挂到宿主的 systemPrompt 服务上（t17）。
+ *
+ * ★ 硬约束（都必须守住）：
+ *   1. **fail-safe**：宿主没有 systemPrompt 服务 / 没有 section 方法 / ctx 没有 inject ⇒
+ *      只 warn、不抛错，不连累插件加载与工具注册（用后端的可选访问；cordis 没 inject 不能直接 ctx.systemPrompt）。
+ *   2. **可清理**：用 sctx.effect 把 section() 返回的 disposer 交还给宿主 fiber ⇒
+ *      插件卸载 / 重载时自动移除这一段，不会留第二份。
+ *   3. **每轮都在场**：text 是字符串（宿主每步 assemble 都拼进去）；`interpolate:false`
+ *      （纯文本，不许宿主当变量模板解析）。
+ *
+ * @param {any} ctx 插件上下文。
+ * @param {{ logger?: any }} [options] 日志器（默认 console）。
+ * @returns {boolean} 是否已尝试注入（false = ctx 没有 inject；不代表宿主一定挂上了服务）。
+ */
+export function registerGoalSystemPromptSection(ctx, { logger = console } = {}) {
+    try {
+        if (typeof ctx?.inject !== 'function') return false;
+        ctx.inject(['systemPrompt'], (sctx) => {
+            try {
+                // ★ 可选访问：inject 回调里 sctx 一定有 systemPrompt；测试里的假 ctx 可能没有 —— 取不到就只 warn。
+                const systemPrompt = sctx?.systemPrompt
+                    ?? (typeof sctx?.get === 'function' ? sctx.get('systemPrompt') : undefined);
+                if (!systemPrompt || typeof systemPrompt.section !== 'function') {
+                    logger?.warn?.('[dsh-goal-contract] 宿主没有提供 systemPrompt.section，系统提示段「Goals and milestones」未挂载（不影响工具与其余功能）');
+                    return;
+                }
+                /** 挂一段，返回它的 disposer。 */
+                const mount = () => {
+                    const removeSection = systemPrompt.section({
+                        name: GOAL_SYSTEM_PROMPT_SECTION_NAME,
+                        order: GOAL_SYSTEM_PROMPT_SECTION_ORDER,
+                        interpolate: false,
+                        text: GOAL_SYSTEM_PROMPT_SECTION_TEXT,
+                    });
+                    return typeof removeSection === 'function' ? removeSection : () => {};
+                };
+                if (typeof sctx?.effect === 'function') {
+                    // ★ 交给宿主 fiber 的 effect：卸载 / 重载时调用 remover ⇒ 不留第二份。
+                    sctx.effect(mount, 'dsh-goal-contract: goals-and-milestones');
+                } else {
+                    mount();
+                }
+            } catch (error) {
+                // degrade: 系统提示段挂不上不该连累工具与其余功能。
+                logger?.warn?.(`[dsh-goal-contract] 系统提示段注册失败（已忽略，不影响工具）: ${error?.message ?? error}`);
+            }
+        });
+        return true;
+    } catch (error) {
+        // degrade: 宿主没有 systemPrompt 服务 / inject 不可用 ⇒ 只 warn，不抛。
+        logger?.warn?.(`[dsh-goal-contract] 系统提示段注入失败（已忽略，不影响工具）: ${error?.message ?? error}`);
+        return false;
+    }
+}
+
 export function registerGoalTools(ctx, {
     ledger,
     logger = console,
@@ -12946,6 +12969,9 @@ export function registerGoalTools(ctx, {
         // ★★★ t133：问句记录器 —— 同样必须转发（否则真机凭据里只有占位字）。
         ...(typeof recordGoalAskQuestion === 'function' ? { recordGoalAskQuestion } : {}),
     });
+    // ★★★ 2026-12-15（t17）：把「什么时候该建目标、完成后及时勾里程碑」那一段挂进 DSH 系统提示
+    //   （每轮都在场；宿主没有 systemPrompt 服务时只 warn，不连累工具注册）。
+    registerGoalSystemPromptSection(ctx, { logger });
     ctx?.inject?.(['tools'], (tctx) => {
         if (typeof tctx?.tools?.register !== 'function') {
             logger?.warn?.('[dsh-goal-contract] 宿主没有提供 ctx.tools.register，目标工具未注册');

@@ -31,8 +31,9 @@ import assert from 'node:assert/strict';
 import { buildGoalToolDefinitions, EVIDENCE_TEMPLATE } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
-/** 每条工具 description 的码点上限（与 test/tool-descriptions.test.mjs 同一口径）。 */
-const MAX_CODEPOINTS = 700;
+/** 每条工具 description 的码点上限（与 test/tool-descriptions.test.mjs 同一口径）。
+ * ★ 2026-12-15（t17）：四条主描述换成英文确认稿 ⇒ 700 → 1000 码点（语言换算，不是放宽篇幅要求）。 */
+const MAX_CODEPOINTS = 1000;
 
 const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
@@ -108,7 +109,7 @@ test('③ 模板明确写出：semantic 在「只用代码核对」下会被退�
     }
 });
 
-test('④ 码点守门：每条工具 description ≤ 700 码点（模板不吃这个预算）', () => {
+test('④ 码点守门：每条工具 description ≤ 1000 码点（模板不吃这个预算；英文语言换算后的上限）', () => {
     for (const d of definitions) {
         const length = Array.from(d.description ?? '').length;
         assert.ok(

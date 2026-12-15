@@ -587,6 +587,7 @@ import './state-payload-limit.test.mjs';
 import './ledger-read-cache.test.mjs';
 import './projection-visible-watermark.test.mjs';
 import './client-fetch-dedupe.test.mjs';
+import './system-prompt-goals-milestones.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

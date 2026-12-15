@@ -1,4 +1,4 @@
-/* source-sha256: 15b4fc4d2688ddae */
+/* source-sha256: 623f1844a73d2de2 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -1033,18 +1033,36 @@ window.__ModuleLoader__.load({
     .gb-dock-row-v2 [data-role="pending-drawer"]{grid-column:1 / -1;grid-row:3;align-self:end;justify-self:end;z-index:20;contain:inline-size;width:var(--dsh-chat-content-width,100%);max-width:100%;max-height:var(--dsh-conversation-viewport-height,320px);animation:gbPendingDrawerIn 350ms cubic-bezier(0.16,1,0.3,1) both}
     .gb-dock-row-v2 [data-role="pending-bell"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
     .gb-dock-row-v2 [data-role="pending-drawer-close"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
-    /* ★★★ task-177：首次引导卡搬到了**输入框上方那一行**（用户拍板：新用户不会主动去开「目标追踪」面板）。
-         ★ 它**独占一行**：跨全部三列（grid-column:1 / -1）+ 坐在**第二行** ⇒ 不挤进
-           「同步按钮 ｜ 进度条 ｜ 铃铛」那三段里（三段的宽度与布局一个字都没动）。
+    /* ★★★ task-177 + D-20261214-7572：告警条与首次引导卡共用**输入框上方那一行**的**第二行**。
+         ★ 这一格（goal-dock-stack）**独占一行**：跨全部三列（grid-column:1 / -1）+ 坐在**第二行**
+           ⇒ 不挤进「同步按钮 ｜ 进度条 ｜ 铃铛」那三段里（三段的宽度与布局一个字都没动）。
          ★ 第二行本来就是空的（grid-template-rows: auto auto 0px 的第二行）⇒ 白捡一行。
+         ★ 里面**上下叠**（flex 列 + gap:8px）：告警条在上、首次引导卡在下。
+         ★ min-width:0 ⇒ 告警条那段长文本**不许**把三列的宽度撑开
+           （以前它在「进度条」那一格（1fr、min-width:120px）里 ⇒ 长文本把那一格撑成一条竖缝、
+             满高，正文被挤到看不见、「知道了」也点不到 —— D-20261214-7572 的病根）。
          ★ 零定位：只用 grid 摆放，没有 fixed / absolute / sticky；也不把内容渲染到面板之外。 */
-    .gb-dock-row-v2 [data-role="onboarding-card"]{grid-column:1 / -1;grid-row:2;justify-self:stretch;align-self:start;margin:0 0 8px 0}
+    .gb-dock-row-v2 [data-role="goal-dock-stack"]{grid-column:1 / -1;grid-row:2;display:flex;flex-direction:column;gap:8px;min-width:0;justify-self:stretch;align-self:start}
+    /* ★ 引导卡自己**不再写 grid 定位**（占行是外层那一格的活）⇒ 它只是那一格里的一个普通块。
+       ★ 满宽：外层 goal-dock-stack 是 **flex 列** ⇒ flex 容器默认 align-items:normal(=stretch)
+         ⇒ 交叉轴（列容器的横向）**本来就自动拉满** ⇒ 引导卡不写宽度也是满宽；
+         width:100% 是**显式兜底**（不依赖 stretch 那条隐式行为）。
+       ★ ★★ 搬进 flex 列之前那版为什么是错的：它把**网格项**用的定位整条搬了过来 ——
+         grid-column / grid-row / justify-self 在 flex 子项上全是**死代码**
+         （flex 子项不吃 grid 定位、也不吃 justify-self）；
+         而 align-self:start 原本是「网格里不拉高」，到了 flex 列里改口成「横向不拉满」
+         ⇒ 卡片不再被拉满那一条。⇒ 现在：grid 定位全删、align-self 也不写。
+       ★ margin:0 —— 这一格里的间距**统一由外层 goal-dock-stack 的 gap:8px 提供**
+         （卡片自带 margin 会与 gap 叠成 16px、并在底下多出 8px 死空间）。 */
+    .gb-dock-row-v2 [data-role="onboarding-card"]{width:100%;margin:0}
     @keyframes gbPendingDrawerIn{from{opacity:0;transform:translateX(100%)}to{opacity:1;transform:none}}
     /* ★ 窄屏（<34rem）时进度条原本要占第二行（整行铺开）；现在第二行留给引导卡 ⇒ 进度条挪到**第四行**
          （隐式行，高度自适应）⇒ 两块不打架。没有引导卡时第二行是空的（0 高）⇒ 视觉与从前一致。 */
     @media (max-width:34rem){.gb-dock-row-v2 [data-role="goal-dock-row-progress"]{grid-column:1 / -1;grid-row:4}}
     @media (prefers-reduced-motion:reduce){.gb-dock-row-v2 [data-role="pending-drawer"]{animation-duration:1ms}}
-    .gb-interrupt-banner{display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;margin:0 0 8px 0;padding:10px 12px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);border-left:4px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-error);text-align:left}
+    /* ★ 告警条：现在只出现在 goal-dock-stack 那一格里（与首次引导卡同一格、独占一行）。
+       ★ 下边距交给那一格的 gap:8px ⇒ 不许再自带 margin（否则两处间距叠成 16px）。 */
+    .gb-interrupt-banner{display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;margin:0;padding:10px 12px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);border-left:4px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-error);text-align:left}
     .gb-interrupt-banner-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
     .gb-interrupt-banner-title{font-size:13px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-error)}
     .gb-interrupt-banner-body{font-size:12px;line-height:18px;color:var(--dsw-alias-label-error);word-break:break-word}
@@ -8645,12 +8663,26 @@ window.__ModuleLoader__.load({
         const Fragment = React.Fragment ?? null;
         const Bell = createPendingQuestionsEntry(React, translate, ctx);
         const Onboarding = createOnboardingDockEntry(React);
+        // ★★★ 2026-12-14（D-20261214-7572）：告警条**必须**和首次引导卡并排放在**同一格**里。
+        //   以前它在 createGoalDockEntry 里（那个组件被当成 Middle 放进「进度条」那一格）⇒
+        //   长文本把那一格撑成一条竖缝、满高，正文被挤到看不见、「知道了」也点不到。
+        //   ⇒ 现在和引导卡一样，走 display:contents 包装成为网格直接子项，
+        //     再包进这一个 `goal-dock-stack`（grid-column:1/-1 + grid-row:2 ⇒ 独占一行）。
+        const Banner = createInterruptBanner(React, ctx);
+
+        /** 告警条 + 首次引导卡：**同一格里上下叠**（都是满宽，各自是普通块）。 */
+        function DockStack(props) {
+            const safeProps = (props && typeof props === 'object') ? props : {};
+            return h('div', { 'data-role': 'goal-dock-stack' },
+                h(Banner, { ...safeProps, key: 'banner' }),
+                h(Onboarding, { ...safeProps, key: 'onboarding' }));
+        }
 
         function PendingQuestionsBellColumn(props) {
             const safeProps = (props && typeof props === 'object') ? props : {};
             const children = [
                 h(Bell, { ...safeProps, key: 'bell' }),
-                h(Onboarding, { ...safeProps, key: 'onboarding' }),
+                h(DockStack, { ...safeProps, key: 'stack' }),
             ];
             if (Fragment) return h(Fragment, null, ...children);
             return children;
@@ -8692,8 +8724,9 @@ window.__ModuleLoader__.load({
                     children = {
                         SyncButton: createGoalSyncButton(React, translate, ctx),
                         Middle: createGoalDockEntry(React, ctx),
-                        // ★ task-177：这一段现在是「铃铛 + 首次引导卡」（见 createBellColumnEntry）。
-                        //   引导卡**独占一行**（跨全部三列、坐第二行）⇒ 不挤进那三段里。
+                        // ★ task-177 + D-20261214-7572：这一段现在是「铃铛 + 告警条/引导卡那一格」
+                        //   （见 createBellColumnEntry）。那一格**独占一行**（跨全部三列、坐第二行）
+                        //   ⇒ 告警条与引导卡都不挤进「同步按钮 ｜ 进度条」那三段里。
                         Bell: createBellColumnEntry(React, translate, ctx),
                     };
                 } catch {
@@ -8730,7 +8763,11 @@ window.__ModuleLoader__.load({
 
     function createGoalDockEntry(React, ctx = null) {
         const h = React.createElement;
-        const Banner = createInterruptBanner(React, ctx);
+        // ★★★ 2026-12-14（D-20261214-7572）：**告警条不再在这里渲染**。
+        //   这个组件是「进度条」那一格的内容（被当成 Middle 放进 data-role=goal-dock-row-progress），
+        //   以前把告警条也放进来 ⇒ 告警条和进度条挤在同一格（1fr、min-width:120px）里，
+        //   长文本把那一格撑成一条竖缝、满高，正文被挤到看不见、「知道了」按钮也点不到。
+        //   ⇒ 现在它搬去 createBellColumnEntry 的 DockStack：与首次引导卡同一格、独占一行。
         const Progress = createGoalProgressEntry(React, ctx);
         // ★★ task-176：铃铛**首次出现**时给的一句说明（**只出现一次**）。
         //   ★ 放在**中间这一列**（宽）而不是铃铛那一列（窄）⇒ 长句不会挤扁那一行。
@@ -8739,7 +8776,6 @@ window.__ModuleLoader__.load({
         return function GoalDockEntry(props) {
             const safeProps = (props && typeof props === 'object') ? props : {};
             const children = [
-                h(Banner, { ...safeProps, key: 'interrupt-banner' }),
                 h(Progress, { ...safeProps, key: 'goal-progress' }),
                 h(BellHint, { ...safeProps, key: 'pending-bell-hint' }),
             ];

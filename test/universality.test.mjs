@@ -55,6 +55,8 @@ const ALLOWED_SERVICES = new Set([
     'tools', 'events', 'loader', 'sessions',
     // —— 官方宿主服务（2026-12-05 方案 B 新增 3 项，每项都有证据登记）——
     'sessionProjections', 'sessionQuery', 'sessionPersistence',
+    // —— 2026-12-15（t17）：系统提示段挂载用的官方宿主服务（证据见 SERVICE_EVIDENCE.systemPrompt）——
+    'systemPrompt',
 ]);
 
 /**
@@ -134,6 +136,21 @@ const SERVICE_EVIDENCE = Object.freeze({
             + '我们用的 open(id, access) 句柄 API 在**后端包** @deepseek-ai/dsh-session-persistence-jsonl 里，'
             + '首次出现于 0.1.3-alpha.2（0.1.2-rc.1 里没有）。宿主默认组合挂了 jsonl 后端'
             + '（dsh-base/cordis.patch.yml:138-139）。',
+    },
+
+    // ★★ 2026-12-15（t17）：系统提示段「Goals and milestones」挂载用的官方宿主服务。
+    systemPrompt: {
+        provider: '@deepseek-ai/dsh-system-prompt',
+        kind: '官方宿主服务',
+        since: '0.2.2-rc.5',
+        evidence: [
+            '@deepseek-ai/dsh-system-prompt src/index.ts:485 section(section: PromptSection): () => void（返回 disposer）',
+            '@deepseek-ai/dsh-system-prompt src/index.ts:669 text 可以是函数/字符串，assemble() 每次重新求值',
+            '@deepseek-ai/dsh-system-prompt src/index.ts:53 PromptSection = { name, order, text, interpolate }',
+        ],
+        usedIn: 'src/tools.js:12874',
+        note: '官方宿主服务：DSH 系统提示段（每轮 assemble 都在场）。我们用它挂「Goals and milestones」这一段'
+            + '（registerGoalSystemPromptSection；宿主没有该服务时只 warn，不连累工具）。',
     },
 
     // ============================================================

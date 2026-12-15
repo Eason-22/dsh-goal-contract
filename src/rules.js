@@ -5058,7 +5058,9 @@ export function routeGatePrompt(route, tool = '') {
             //   现在这条示例是**真能跑通**的（test/goal-tool-name-example-runs.test.mjs 每次真调一遍）。
             '   goal_milestone({ action: "add", title: "新增的里程碑标题（做完什么＝可观察的行为）", acceptance: [{ id: "a1", claim: "这条怎么算做完（可观察的行为）" }] })',
             '   ★ `add` 只认 title / workItemId / acceptance / approvedBy 四个键（**没有 reason**）——「为什么新增」写进 title 或验收条目的 claim。',
-            '   ★ 新增里程碑 = 新增一条验收承诺 ⇒ **要用户点头**（先问一句，用户答应了再调）。',
+            // ★★★ B+C（2026-12-13 用户拍板）：**新增里程碑不再需要用户点头** ——
+            //   这条是模型可见的引导文案，不改的话模型照样以为要先问一句（撤闸白做）。
+            '   ★ 新增里程碑**不用等批准**（直接加进清单即可）；要用户点头的是**豁免 waive**与**改范围 / 验收 amend**。',
             '',
             '（也可以走老路：排队 / 跳过 —— 跟以前一样：'
                 + 'goal_note({ action: "add", text: "用户原话", cue: { keywords: ["关键词"] } })）',

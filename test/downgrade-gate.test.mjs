@@ -986,18 +986,15 @@ test('★★ F-R1（真实链路）：用户刚说完话的那一轮声明带 do
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
     });
-    // ★★★ t125（blocker）新口径：用户只说了句「干活」—— 那**不是**对这次改动的批准。
-    //   以前闸在这一支无条件放行（`spokeThisTurn` 就 return null），是 t107 / t124 真机
-    //   「无卡无批准就改了验收」的根因。现在闸自己就拒，并且把卡推出去。
-    //   ★ 这条断言比原来**更严**（从「放行」变成「必须拒」）；下面继续验证工具层那道
-    //     降级闸（防御纵深：即使闸被绕过，工具层也不许放一个无证据的 done:true）。
-    assert.equal(decision == null, false, '★ t125：用户只说「干活」≠ 批准这次改动 ⇒ 闸必须先拒');
-    assert.match(String(decision?.reason ?? ''), /批准/u, '★ 闸的拒因要说清「要用户就这次改动点头」');
+    // ★★★ 2026-12-15（t20）：**首次创建目标免闸** —— 会话还没有契约时 declare 不再被
+    //   「目标变更闸」拦（用户原话：创建目标和里程碑不需要闸）。
+    //   ★ 但「done:true = 降级」仍要人类许可：下面验证**工具层**那道降级闸仍会拒。
+    assert.equal(decision == null, true, '★ t20：首次 declare 免目标变更闸（创建不再要批准）');
     const result = await fr1Declare(app, {
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
     });
-    assert.equal(result.ok, false, '★★ 没有人类许可的 done:true 必须被拒');
+    assert.equal(result.ok, false, '★★ 没有人类许可的 done:true 必须被拒（降级闸照旧生效）');
     assert.match(String(result.message ?? ''), /人类许可/u, '★ 拒因要说清要人类许可');
     const contract = await app.service.ledger.read(app.sessionId);
     assert.equal(contract, null, '★★ 账本里一个字都没留（契约没落）');

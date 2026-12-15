@@ -28,16 +28,37 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
-import { buildGoalToolDefinitions } from '../src/tools.js';
+import {
+    GOAL_SYSTEM_PROMPT_SECTION_TEXT,
+    buildGoalToolDefinitions,
+} from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { MILESTONE_PLAN_SYNC_REQUIREMENT } from '../src/rules.js';
 
-// 威胁句式：只会让模型敷衍地摆个空句应付，而不是照着做。
-const THREAT = /必须|否则拒绝|不建就|会被拦/;
+// 威胁句式（英文稿的等价物）：只会让模型敷衍地摆个空句应付，而不是照着做。
+// ★ 2026-12-15（t17）：四条主描述与系统提示段换成用户逐字确认的英文稿 ⇒ 「威胁句式」词表也跟着换成
+//   英文等价物（旧中文词保留：中文参数说明仍在）。注意英文稿里 "must supply evidence" /
+//   "the user must approve" 是用户确认稿里的正常要求，不列入威胁词；这里专抓「否则就…/会被拒/被拦」那类恐吓句式。
+const THREAT = /否则拒绝|不建就|会被拦|\bor else\b|otherwise[^.]*\b(?:rejected|blocked|refused)\b|will be (?:rejected|blocked|refused)\b/iu;
 
 // description 每轮都被模型读到，太长会被前面的内容挤掉。
-const MAX_CODEPOINTS = 700;
+// ★★ 2026-12-15（t17）：700 → 1000 码点 —— **语言换算**，不是放宽篇幅要求。
+//   旧上限（700）是中文时代的尺：英文同义内容天然更长（四条英文合计约 3663 码点，
+//   与旧中文 2765 码点同一量级；按 token 英文还更省）。四条（goal_lifecycle / goal_milestone /
+//   goal_note / goal_ask）统一用这一把尺。
+const MAX_CODEPOINTS = 1000;
+
+// ★★ t17：四条主描述是用户逐字确认的英文稿（唯一改动：原稿「用户看不到你的过程，只能看到你勾出来的进度」
+//   改成「The user relies on your milestone checkmarks to perceive progress」；且全部内容用英文写）。
+//   断言「逐字等于确认稿」—— 改一个字就红。
+const CONFIRMED_DESCRIPTIONS = Object.freeze({
+    goal_lifecycle: `Manage this session's goal contract: declare creates it, amend changes it, complete closes it, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete to close when done and no note is open (reason required); unmet conditions are rejected with what is missing. Use status to read progress.`,
+    goal_milestone: `Manage milestones and acceptance items: accept judges one acceptance item, add adds a milestone, waive waives one acceptance item, and list reads them. Use accept only when a milestone is truly complete; do not check one you have not finished. Pass milestoneId, plus acceptanceId when the milestone has acceptance items. Judge by the frozen checks when present; without frozen checks you must supply evidence (how to write it is in the parameter description). Adding a milestone needs only title (workItemId and acceptance are optional), with no user approval. Use waive only when the acceptance criterion itself is wrong: reason is required (at least 8 characters) and the user must approve; ask with goal_ask(action:"ask") first and call again after the answer. Before closing, check every item with list.`,
+    goal_note: `Record items outside this goal that fit no milestone: add records one, list shows them, settle closes one. Use add when the user mentions something unrelated to the goal (a future request, a lead to confirm): text (at most 200 characters) plus at least one cue (milestone, paths, keywords, or at) so it can be recalled later; without a cue it can never be recalled. A note only records; it sends no reminder and is not repeated. New work belonging to the goal uses goal_milestone(action:"add"); changing what counts as done uses goal_lifecycle(action:"amend"); neither is a note. list shows open notes by default (open, done, dropped, or all). settle marks one done or dropped (dropped requires a reason). Open notes must be settled before goal_lifecycle(action:"complete"), or closing is rejected.`,
+    goal_ask: `Post a question that needs the user's decision without interrupting this turn; the answer returns to this session when the user replies. Use it instead of asking in the reply text in three cases: choosing among two or more options; doing something irreversible or external (editing existing data, touching production, sending outside); anything that needs the user's consent, such as changing scope or acceptance, or waiving an acceptance item. Adding a milestone needs no approval, so do not ask. A question in the reply text waits for nobody while the user is away; next turn you would ask it again. After posting, keep doing other work; the exception is when the answer must be in hand before you continue. Write the question for a non-technical user: no jargon; state why you ask and what an answer changes; do not rewrite wording that is already written. For an old question the user has already answered in the reply text, void it with action:"void" and voidCallIds, and do not ask it again.`,
+});
 
 // 新增段落的起始标记（写进文案里，本身就是契约的一部分）。
 const evidenceText = () => definitions.find((d) => d.name === 'goal_milestone').parameters.properties.evidence.description;
@@ -65,11 +86,15 @@ const newSegmentOf = (name, text) => {
     return text.slice(at);
 };
 
-test('goal_contract 的 description 给出「改现有目标 vs 另起一件事」的判据，且不再点名已下线的工具', () => {
+test('goal_lifecycle 的 description 给出「改现有目标 vs 另起一件事」的判据（英文等价句），且不再点名已下线的工具', () => {
     const text = textOf('goal_lifecycle');
-    assert.ok(text.includes('另起一件事'), 'goal_contract 的判据要写清「另起一件事」');
+    // ★★ t17：旧中文判据「改现有目标 vs 另起一件事」的**英文等价句**（逐字，必须保留）。
+    assert.ok(
+        text.includes('To change this goal use amend; for a separate new matter use goal_note(action:"add").'),
+        'goal_lifecycle 的判据要写清「改现有目标 → amend；另起一件事 → goal_note(action:"add")」（英文等价句）',
+    );
     // ★ 下线一个工具名之后，给模型看的文案里**一个字都不许留** ——
-    //   留着模型就会去调一个不存在的工具（老 goal_route 已合并进 goal_contract）。
+    //   留着模型就会去调一个不存在的工具（老 goal_route 已合并进 goal_lifecycle）。
     assert.equal(text.includes('goal_route'), false, '★ 文案里不许再点名已下线的 goal_route');
 });
 
@@ -95,7 +120,7 @@ test('goal_item 的 evidence 参数说明给出正例与反例', () => {
 // ★ 为什么不做威胁句式检查：上面第三条测试里那条 THREAT 检查只作用于**本次新增的段落**；
 //   goal_ask 的描述是 0.3.0 之前就存在的既有文案（它本来就含「必须」这类词），
 //   不属于「本次新增的段落」，按本文件头的口径不纳入威胁词检查的范围。
-test('goal_ask 的 description 写清「挂上之后继续做别的」，并给出三条可执行判据与正反例', () => {
+test('goal_ask 的英文 description 写清「挂上之后继续做别的」，并给出三条可执行判据与正反例的英文等价句', () => {
     // 先确认工具在册：不在册时 textOf 会抛 TypeError，报错看不出是「工具没了」还是「文案变了」。
     assert.ok(
         definitions.some((d) => d.name === 'goal_ask'),
@@ -103,30 +128,26 @@ test('goal_ask 的 description 写清「挂上之后继续做别的」，并给�
     );
     const text = textOf('goal_ask');
 
-    // ── 一、「挂上之后继续做别的」这句话本身必须在描述里 ──
+    // ── 一、「挂上之后继续做别的」这句话本身必须在描述里（英文等价句，逐字） ──
     assert.ok(
-        text.includes('★ 挂上之后**继续做别的**：别停在等答案上。'),
-        'goal_ask 的 description 必须写清「挂上之后继续做别的」（更新日志承诺的那句）',
+        text.includes('After posting, keep doing other work; the exception is when the answer must be in hand before you continue.'),
+        'goal_ask 的 description 必须写清「挂上之后继续做别的」（英文等价句，逐字）',
     );
 
-    // ── 二、三条可执行判据：导语在，三条各自带 ①②③ 序号，且按 ①②③ 连成一段 ──
-    // ★★★ t183（R3，2026-12-11 **有意变更**）：导语与正例里的**短名** `ask`
-    //   换成了**注册名** `goal_ask` —— 0.5.0 只有 goal_lifecycle / goal_milestone /
-    //   goal_note / goal_ask 四个注册名，`ask` 根本不是工具名，模型照抄会去调死工具。
-    //   ★ 断言的**强度一字未改**（仍然是 `includes` 逐字钉住，只是钉的是新文案）。
-    const LEAD = '★ 这三种情况**一律用 goal_ask（action:"ask"），不许在正文里问**';
+    // ── 二、三条可执行判据：导语在，三条按顺序连成一段（用「; 」分隔） ──
+    const LEAD = 'Use it instead of asking in the reply text in three cases:';
     const leadAt = text.indexOf(LEAD);
-    assert.ok(leadAt >= 0, 'goal_ask 的 description 必须写清「这三种情况一律用 goal_ask」');
+    assert.ok(leadAt >= 0, 'goal_ask 的 description 必须写清「这三种情况一律用 goal_ask（不在正文里问）」的英文等价句');
     const CRITERIA = [
-        '① 需要用户在**两个以上选项**里选一个',
-        '② 要不要做一件**不可逆 / 对外**的事（删改已有数据、动生产环境、对外发送）',
-        '③ 方案要用户**拍板**才能开工',
+        'choosing among two or more options',
+        'doing something irreversible or external (editing existing data, touching production, sending outside)',
+        "anything that needs the user's consent, such as changing scope or acceptance, or waiving an acceptance item",
     ];
     const at = CRITERIA.map((c) => text.indexOf(c));
     CRITERIA.forEach((c, i) => {
         assert.ok(at[i] >= 0, `goal_ask 的 description 缺第 ${i + 1} 条判据：${c}`);
     });
-    // 三条判据必须是**同一段、且按 ①②③ 的顺序**：散落在描述三处不算「三条可执行判据」。
+    // 三条判据必须是**同一段、且按顺序**：散落在描述三处不算「三条可执行判据」。
     assert.ok(
         at[0] < at[1] && at[1] < at[2],
         `goal_ask 的三条判据顺序不对（①@${at[0]} ②@${at[1]} ③@${at[2]}）`,
@@ -134,74 +155,190 @@ test('goal_ask 的 description 写清「挂上之后继续做别的」，并给�
     const block = text.slice(at[0], at[2] + CRITERIA[2].length);
     assert.equal(
         block,
-        `${CRITERIA[0]}；${CRITERIA[1]}；${CRITERIA[2]}`,
-        'goal_ask 的三条判据必须连成一段（用「；」分隔），不能各自散落在描述里',
+        `${CRITERIA[0]}; ${CRITERIA[1]}; ${CRITERIA[2]}`,
+        'goal_ask 的三条判据必须连成一段（用「; 」分隔），不能各自散落在描述里',
     );
-    // 更新日志说的是「**三条**」—— 判据那一整句里多出第 4 条（④）就说明承诺变了，断言要红。
-    // ★ 统计范围是「导语 → 该**句号**为止」的**整句**，不是上面那块切片：
-    //   切片按第三条判据的结束位置定义、天然只含三条，拿它统计等于恒真（变异⑤就抓不到）。
-    // ★ 句末要按「往后找第一个句号」定位，不能假设第三条判据后面紧跟着句号 ——
-    //   真有人往后接一条④时，紧跟的是分号，按「紧接着」取会截在③后面、把④漏掉。
-    const regionEnd = text.indexOf('。', at[2] + CRITERIA[2].length);
+    // 说的是「**three** cases」—— 判据那一整句里多出第 4 条就说明承诺变了，断言要红。
+    // ★ 统计范围是「导语 → 该**句号**为止」的**整句**（与旧版按 ①②③ 枚举数数同一口径）。
+    const regionEnd = text.indexOf('.', at[2] + CRITERIA[2].length);
     assert.ok(regionEnd > 0, 'goal_ask 的三条判据之后必须还有句号收尾（判据句没写完）');
     const region = text.slice(leadAt, regionEnd + 1);
-    const enumerated = region.match(/[①②③④⑤]/g) || [];
+    const segments = region.replace(/^[^:]*:\s*/u, '').replace(/\.$/u, '').split('; ');
     assert.equal(
-        enumerated.length,
+        segments.length,
         3,
-        `goal_ask 的判据句里枚举了 ${enumerated.length} 条，更新日志承诺的是三条：${region}`,
+        `goal_ask 的判据句里枚举了 ${segments.length} 条，用户确认稿的三 cases 是三条：${region}`,
+    );
+    assert.equal(
+        /three cases:/u.test(region),
+        true,
+        'goal_ask 的判据句要写清是 three cases',
     );
 
-    // ── 三、正例与反例都要在描述里，且反例排在正例前面 ──
-    const ANTI = '★ 反例：在正文里写「你选 A 还是 B？」';
-    const PRO = '★ 正例：调 goal_ask（action:"ask"）把 A/B 两个选项挂起来，然后**继续做别的能做的事**。';
-    assert.ok(text.includes(ANTI), 'goal_ask 的 description 必须给出反例（正文里干问）');
-    assert.ok(text.includes(PRO), 'goal_ask 的 description 必须给出正例（挂起来然后继续做别的）');
+    // ── 三、正例与反例都要在描述里，且反例排在正例前面（英文等价句） ──
+    const ANTI = 'A question in the reply text waits for nobody while the user is away; next turn you would ask it again.';
+    const PRO = 'After posting, keep doing other work; the exception is when the answer must be in hand before you continue.';
+    assert.ok(text.includes(ANTI), 'goal_ask 的 description 必须给出反例的英文等价句（正文里干问等不到人）');
+    assert.ok(text.includes(PRO), 'goal_ask 的 description 必须给出正例的英文等价句（挂起来然后继续做别的）');
     assert.ok(
         text.indexOf(ANTI) < text.indexOf(PRO),
         'goal_ask 的 description 里反例必须排在正例前面',
     );
 });
 
-test('三个 description：新增段落不含威胁句式、整体不超 700 码点、既有文案仍在', () => {
-    // goal_accept 末尾挂着只读常量 MILESTONE_PLAN_SYNC_REQUIREMENT（既有内容、本单不许动）。
-    // 它本身就含「必须」，所以切段与威胁词检查前先把它摘掉。
-    const acceptText = textOf('goal_milestone') + '\n' + evidenceText();
-    assert.ok(
-        acceptText.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
-        'goal_accept 末尾的只读常量 MILESTONE_PLAN_SYNC_REQUIREMENT 不许丢',
+test('四个 description：无威胁句式、各不超 1000 码点（语言换算后的尺）、逐字等于确认稿、无中文残留', () => {
+    // ★★ t17：四条主描述换成用户逐字确认的英文稿。旧稿末尾的中文段 MILESTONE_PLAN_SYNC_REQUIREMENT
+    //   已从工具描述里删掉 —— 内容并入系统提示段（英文稿，每轮在场）。规则常量本身仍在 rules.js（闸照旧用）。
+    const milestoneText = textOf('goal_milestone');
+    assert.equal(
+        milestoneText.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
+        false,
+        '★★ 旧的中文段已从 goal_milestone 描述里删掉（内容并入系统提示段）',
     );
-    const acceptTextNoConst = acceptText.replace(MILESTONE_PLAN_SYNC_REQUIREMENT, '');
+    assert.equal(
+        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time.'),
+        true,
+        '★ 旧中文段的英文等价内容在系统提示段里（每轮在场）',
+    );
 
-    const segments = [
-        ['goal_milestone', '★★ evidence 怎么写：'],
-    ];
-    for (const [name, segment] of segments) {
-        assert.ok(
-            !THREAT.test(segment),
-            `${name} 的新增段落不许出现威胁句式（${THREAT.source}）：${segment}`,
-        );
-    }
-
-    const texts = [
-        ['goal_contract', textOf('goal_lifecycle')],
-        ['goal_accept', textOf('goal_milestone')],
-        // ★ task-158：goal_ask 的 description 一并进长度闸（643 码点，上限 700）。
-        ['goal_ask', textOf('goal_ask')],
-    ];
-    for (const [name, text] of texts) {
+    const names = ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask'];
+    for (const name of names) {
+        const text = String(textOf(name) ?? '');
+        // ① 逐字等于用户确认稿（改一个字就红）
+        assert.equal(text, CONFIRMED_DESCRIPTIONS[name], `${name} 的 description 必须逐字等于用户确认稿`);
+        // ② 不超 1000 码点（语言换算后的上限，覆盖四条）
         const length = Array.from(text).length;
         assert.ok(
             length <= MAX_CODEPOINTS,
             `${name} 的 description 有 ${length} 码点，超过 ${MAX_CODEPOINTS}`,
         );
+        // ③ 四条里 0 个 ★、0 处 **、0 个 ①②③、0 个中文字符
+        assert.equal(text.includes('★'), false, `${name} 的 description 不许再有 ★`);
+        assert.equal(text.includes('**'), false, `${name} 的 description 不许再有 ** 加粗`);
+        assert.equal(/[①②③④⑤]/.test(text), false, `${name} 的 description 不许再有 ①②③ 编号`);
+        assert.equal(/[\u3400-\u9fff]/.test(text), false, `${name} 的 description 不许再有中文字符`);
+        // ④ 无威胁句式
+        assert.equal(
+            THREAT.test(text),
+            false,
+            `${name} 的 description 不许出现威胁句式（${THREAT.source}）`,
+        );
+    }
+    // ⑤ 开头是「这是什么工具」（先说是什么，再说何时用 / 边界）
+    assert.ok(textOf('goal_lifecycle').startsWith("Manage this session's goal contract:"), 'goal_lifecycle 以「这是什么工具」开头');
+    assert.ok(textOf('goal_milestone').startsWith('Manage milestones and acceptance items:'), 'goal_milestone 以「这是什么工具」开头');
+    assert.ok(textOf('goal_note').startsWith('Record items outside this goal that fit no milestone:'), 'goal_note 以「这是什么工具」开头');
+    assert.ok(textOf('goal_ask').startsWith('Post a question that needs the user\'s decision without interrupting this turn;'), 'goal_ask 以「这是什么工具」开头');
+
+    // ⑥ 旧中文首句不再出现（要交付 / 里程碑的事 / 停不属于 / 需要拍板 等）
+    const OLD_CHINESE_OPENINGS = ['要交付', '里程碑的事', '不属于这个目标', '需要拍板', '★'];
+    for (const name of names) {
+        const text = String(textOf(name) ?? '');
+        for (const old of OLD_CHINESE_OPENINGS) {
+            assert.equal(text.includes(old), false, `${name} 的 description 不许再出现旧中文措辞「${old}」`);
+        }
     }
 
-    // 既有文案逐字保留（本次只追加，不改写）。
-    // ★ 第十三组：goal_amend 的原文案随工具一起下线，改契约的判据已由 goal_contract 里的「① amend」那一段承接。
-    assert.ok(textOf('goal_lifecycle').includes('**amend**'), 'goal_contract 必须写清 amend 这一路怎么用');
-    // ★ 老 goal_route 已下线（第十二组），它那几句「① append：…」整段随定义一起删除；
-    //   路由动作本身仍在 goal_contract 里，判据段落已由上面那条用例守着。
-    assert.ok(textOf('goal_lifecycle').includes('另起一件事'), 'goal_contract 的路由判据不许丢');
-    assert.ok(acceptText.includes('★ 必须带 evidence'), 'goal_accept 的原有句子不许丢（现落在合并入口的文案里）');
+    // ⑦ 关键内容仍在（英文等价物）：
+    //   · goal_lifecycle 的路由判据 / 改范围与验收要用户批准 / approvedBy 自填不算
+    assert.ok(textOf('goal_lifecycle').includes('To change this goal use amend; for a separate new matter use goal_note(action:"add").'),
+        'goal_lifecycle 的路由判据不许丢');
+    assert.ok(textOf('goal_lifecycle').includes('Changing scope or acceptance needs user approval'), 'goal_lifecycle 要写清「改范围 / 验收要用户批准」');
+    assert.ok(textOf('goal_lifecycle').includes('an approvedBy filled in by the model is not approval'), 'goal_lifecycle 要写清「自填 approvedBy 不算批准」');
+    //   · goal_milestone 的冻结判据 / 没有冻结判据就要交 evidence
+    assert.ok(textOf('goal_milestone').includes('Judge by the frozen checks when present; without frozen checks you must supply evidence (how to write it is in the parameter description).'),
+        'goal_milestone 要写清冻结判据与交 evidence 的规则');
+    //   · goal_note 的边界：新东西走 goal_milestone(action:"add")、改什么算做完走 goal_lifecycle(action:"amend")
+    assert.ok(textOf('goal_note').includes('New work belonging to the goal uses goal_milestone(action:"add"); changing what counts as done uses goal_lifecycle(action:"amend"); neither is a note.'),
+        'goal_note 要写清边界（不是 note 的两条路）');
+});
+
+// ★★★ B+C（2026-12-13 用户拍板）：**四个工具 description 的第一句必须是「什么时候该用」**。
+//
+// ★ 为什么钉第一句（而不是整段）：模型决定「要不要调这个工具」时读的就是开头那一句；
+//   开头写「我有几个动作」（目录式）是**答非所问** —— 它回答不了「这次该不该用我」。
+//   ★ 触发判据搬进 description 之后，它就不再是「每回合在场」（docs/model-guidance-first.md §3.1）——
+//     那一条要靠盲测读数来验，本文件不假装已经有读数。
+//
+// ★ 这条用例只钉**文案结构**（「第一句是触发判据」），不钉「模型一定会照做」——
+//   后者本仓没有任何实测依据（见本文件头 task-158 那段边界说明）。
+const TRIGGER_FIRST_SENTENCE = Object.freeze({
+    // ★★ t17（2026-12-15）：四条主描述换成用户逐字确认的英文稿 ——
+    //   先说「这是什么工具」（manage X / record X / post X），再说何时用与边界。
+    goal_lifecycle: "Manage this session's goal contract:",
+    goal_milestone: 'Manage milestones and acceptance items:',
+    goal_note: 'Record items outside this goal that fit no milestone:',
+    goal_ask: "Post a question that needs the user's decision without interrupting this turn;",
+});
+
+test('★★★ t17：四个工具 description 的首句都是「这是什么工具」（英文确认稿），不再是旧中文触发式 / 目录式开头', () => {
+    for (const [name, opening] of Object.entries(TRIGGER_FIRST_SENTENCE)) {
+        assert.ok(definitions.some((d) => d.name === name), `★ ${name} 必须在注册表里`);
+        const text = String(textOf(name) ?? '');
+        assert.ok(
+            text.startsWith(opening),
+            `★ ${name} 的 description 要以「${opening}」开头（先说这是什么工具），实际开头：${text.slice(0, 60)}`,
+        );
+    }
+    // ★ 旧口径不许复活：旧中文触发式开头 / 旧目录式开头重新出现 = 这次改动被回退了。
+    const OLD_OPENINGS = Object.freeze({
+        goal_lifecycle: ['要交付', '★ 目标这一件事'],
+        goal_milestone: ['里程碑的事', '★ 里程碑与验收条目，四件事一个入口'],
+        goal_note: ['不属于这个目标', '★ 未完结事项三件事，一个入口'],
+        goal_ask: ['需要拍板', '★ 把问题挂起来'],
+    });
+    for (const [name, olds] of Object.entries(OLD_OPENINGS)) {
+        for (const old of olds) {
+            assert.equal(
+                String(textOf(name) ?? '').startsWith(old),
+                false,
+                `★ ${name} 的 description 不许再以旧开头「${old}」起头`,
+            );
+        }
+    }
+});
+
+// ★★★ t5（F3）的英文等价版：goal_milestone 的首句仍**同时覆盖** accept / add / list 三条路由，
+//   并且正文仍带「没做完别勾」的反例（延续旧中文稿的等价内容约束）。
+test('★★★ t5 F3：goal_milestone 的首句覆盖 accept / add / list 三条路由，并写明「没做完别勾」（英文等价）', () => {
+    const milestoneText = String(textOf('goal_milestone') ?? '');
+    const first = milestoneText.slice(0, milestoneText.indexOf('.') + 1);
+    assert.ok(first.includes('accept judges one acceptance item'), `★ 首句要点名 accept（实际：${first}）`);
+    assert.ok(first.includes('add adds a milestone'), `★ 首句要点名 add（实际：${first}）`);
+    assert.ok(first.includes('list reads them'), `★ 首句要点名 list（实际：${first}）`);
+    assert.ok(
+        milestoneText.includes('do not check one you have not finished'),
+        '★ 正文要有「不该用」的反例（没做完别勾的英文等价句）',
+    );
+});
+
+// ★★★ t5（F2）的英文等价版：goal_note 的英文首句仍把范围收窄到真实范围
+//   （outside this goal + fit no milestone），且正文仍把「新东西」指向 goal_milestone(action:"add")。
+//   （index.js 的中文捕获提示未改：两边口径必须一致。）
+test('★★★ t5 F2：goal_note 的英文 description 把边界写清，且与 index.js 的路由口径一致', () => {
+    const noteText = String(textOf('goal_note') ?? '');
+    const first = noteText.slice(0, noteText.indexOf('.') + 1);
+    // ① 首句必须写清两个排除条件：不属于这个目标 + 挂不到任何里程碑（英文）。
+    assert.ok(first.includes('outside this goal'), `★ goal_note 的首句要写清「不属于这个目标」（实际：${first}）`);
+    assert.ok(first.includes('fit no milestone'), `★ goal_note 的首句要写清「挂不到任何里程碑」（实际：${first}）`);
+    // ② 旧宽首句不许复活（它会「在中文里」把新东西也抢过来）。
+    assert.equal(first.includes('但**挂不到里程碑**上'), false,
+        `★ goal_note 的首句不许再是旧的那句（太宽，会把「新东西」抢过来）：${first}`);
+    // ③ 正文必须把边界指向 goal_milestone(action:"add") / goal_lifecycle(action:"amend")，并说明都不是 note。
+    assert.ok(noteText.includes('New work belonging to the goal uses goal_milestone(action:"add")'),
+        '★ goal_note 正文要点名「目标内的新工作走 goal_milestone(action:"add")」');
+    assert.ok(noteText.includes('changing what counts as done uses goal_lifecycle(action:"amend")'),
+        '★ goal_note 正文要点名「改什么算做完走 goal_lifecycle(action:"amend")」');
+    assert.ok(noteText.includes('neither is a note'), '★ goal_note 正文要写清「这两条都不是 note」');
+    // 「新增里程碑不用等批准」那句现在写在系统提示段（每轮在场）里。
+    assert.ok(
+        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user\'s consent.'),
+        '★ 「新增里程碑不用等批准、改范围/验收才要用户同意」写在系统提示段',
+    );
+    // ④ index.js 的捕获提示里，同一条路由也是 add（两边不许分叉）。
+    const indexSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+    assert.match(indexSource, /一件新东西\*\* → goal_milestone\(action:"add"\)/u,
+        '★ index.js 的捕获提示要写「新东西 → goal_milestone(action:"add")」');
+    assert.match(indexSource, /以上都不是\*\*[^\n]*→ goal_note\(action:"add"\)/u,
+        '★ index.js 的捕获提示要写「以上都不是 → goal_note(action:"add")」');
 });

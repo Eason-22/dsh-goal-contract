@@ -1671,7 +1671,7 @@ export async function handlePendingCompanion({
 export const CAPTURE_NOTICE_TEMPLATE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
     '用户说过的话不该凭空丢掉。先判它属于哪种情况，然后落到工具上：',
-    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（新增里程碑=新增一条验收承诺 ⇒ **一律要用户批准**，不管带不带验收条目）',
+    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（新增里程碑**不用等批准**，直接加进清单）',
     '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_milestone(action:"accept") 标完成',
     '- 用户**改了口径或推翻了原计划** → goal_lifecycle(action:"amend") 修正验收；这种优先于「要新东西」——先改口径再加东西',
     '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_note(action:"add") 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
@@ -13168,6 +13168,39 @@ const rememberAction = (sessionId, execution) => {
                 }
             }
             if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+            // ★★★ 2026-12-15（t20）：**首次创建目标免闸** —— 本会话还没有任何目标契约时，
+            //   goal_lifecycle(action:"declare") 直接落账，不需要用户批准（用户原话：「创建目标和里程碑
+            //   不需要闸！只要创建完在正文跟你现在一样说明清楚就好了，把闸去掉」）。
+            //   · 只放行 **declare**，且只放行「当前没有契约」这一种情形；
+            //     已有契约后的重复 declare 改范围 / 验收、amend 一律照旧走下面那道闸（一个字不动）。
+            //   · 「有没有契约」先看守卫用的权威快照 contracts（onContractChanged 同步刷新、挂载期预热也填它）；
+            //     快照里没有时再用账本的同步快照兜一次底（防止刚重启、缓存还冷）。
+            //     判不出来 / 抛错 ⇒ 不放行（保守：宁可走闸，也不让改范围绕过批准）。
+            //   · 两个入口（guard / pre-execute）都走这里；判定是纯读、无副作用 ⇒ 两边结论一致。
+            //   · 只免这道「用户就这次改动点头」的闸：declare 里里程碑自带 done:true 的降级闸在工具层
+            //     handleDeclare 里照旧生效（current === null 分支）；waive 也要批准 —— 都没动。
+            if (goalChangeAction === 'declare') {
+                let hasContract = null; // null = 判不出来（保守：走闸）
+                try {
+                    const cached = contracts.get(sessionId) ?? null;
+                    if (cached && !contractIsEmpty(cached)) {
+                        hasContract = true;
+                    } else {
+                        let snapshotHas = false;
+                        if (typeof ledger?.contractsSnapshotSync === 'function') {
+                            const snapshot = ledger.contractsSnapshotSync();
+                            snapshotHas = Boolean(
+                                snapshot && typeof snapshot.get === 'function' && snapshot.get(sessionId),
+                            );
+                        }
+                        hasContract = snapshotHas === true;
+                    }
+                } catch {
+     // degrade: 读不到 ⇒ 按「判不出来」保守处理（走闸）
+                    hasContract = null;
+                }
+                if (hasContract === false) return null;
+            }
             const objective = typeof args?.objective === 'string' ? args.objective.trim() : '';
             // ★★★ t139（blocker）：**执行文档不属于承诺面** —— 只改执行文档时闸不该拦
             //   （真机 t138：契约里已有 plan 时 amend 传 execDoc，4/4 被这道闸用

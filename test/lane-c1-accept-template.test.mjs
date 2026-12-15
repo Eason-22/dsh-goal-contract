@@ -74,7 +74,7 @@ test('★ 必须点明「一次只标一条」，不许攒批', () => {
     );
 });
 
-test('★ 运行时读数：整个 description 仍不超 700 码点', () => {
+test('★ 运行时读数：整个 description 仍不超 1000 码点（英文语言换算后的上限，原 700）', () => {
     const definitions = buildGoalToolDefinitions({
         downgradeApproved: async () => true,
         ledger: createLedger(memoryLedgerPort()),
@@ -83,9 +83,11 @@ test('★ 运行时读数：整个 description 仍不超 700 码点', () => {
     const text = it.description; // 预算只管工具描述本体（证据模板住在参数说明里，另一处单独查）
     const evidenceText = it.parameters.properties.evidence.description;
     const length = Array.from(text).length;
+    // ★ 2026-12-15（t17）：四条主描述换成英文确认稿 ⇒ 码点预算按语言换算 700 → 1000
+    //   （与 test/tool-descriptions.test.mjs、test/lane-execdoc-write.test.mjs 同一口径）。
     assert.ok(
-        length <= 700,
-        `★ goal_accept 的 description 有 ${length} 码点，超过 700（加模板前必须先看这个预算）`,
+        length <= 1000,
+        `★ goal_milestone 的 description 有 ${length} 码点，超过 1000（加模板前必须先看这个预算）`,
     );
     // 模板三样都得在**运行时**那一份里（模型看到的就是它，不是源码切片）。
     for (const literal of ['kind:"command"', 'kind:"file"', 'kind:"semantic"']) {

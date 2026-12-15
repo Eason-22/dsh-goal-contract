@@ -1089,7 +1089,7 @@ import { tmpdir } from 'node:os';
 import { apply, USER_SPOKE_AT, decideGoalChange } from '../src/index.js';
 // ★★ 首句引导（没有契约 → 第一句话就说清「建目标对你有好处」）。
 import { firstGoalGuideText } from '../src/index.js';
-import { GOAL_TOOL_NAMES, buildGoalToolDefinitions } from '../src/tools.js';
+import { GOAL_SYSTEM_PROMPT_SECTION_TEXT, GOAL_TOOL_NAMES, buildGoalToolDefinitions } from '../src/tools.js';
 import { LEDGER_ALL_KINDS, LEDGER_KINDS } from '../src/ledger.js';
 import {
   // ★★★ t154：`ROUTE_ACTIONS` 已随死常量一起删（它只剩测试引用），不再从这里导入。
@@ -1163,22 +1163,48 @@ async function route2Boot({
     const dir = fs.mkdtempSync(join(tmpdir(), 'dsh-goal-route2-'));
     const handlers = new Map();
     const registered = [];
+    // ★ t17：假的 systemPrompt 服务（只收 section 注册，用来钉「每轮都在场的系统提示段」）。
+    const sections = [];
+    const fakeSystemPrompt = {
+        section(spec) {
+            sections.push(spec);
+            return () => {
+                const at = sections.indexOf(spec);
+                if (at >= 0) sections.splice(at, 1);
+            };
+        },
+    };
     const ctx = {
         logger: { info() {}, warn() {}, debug() {}, error() {} },
         provide: () => {},
         reflect: {
             get: (name) => (name === 'llm' && withLlm ? route2FakeLlm(extraction) : undefined),
         },
-        inject: (_deps, cb) => cb({
-            tools: {
-                register: (definition) => {
-                    registered.push(definition);
-                    return () => {};
+        inject: (deps, cb) => {
+            const slots = Array.isArray(deps) ? deps : [deps];
+            if (slots.includes('systemPrompt')) {
+                cb({
+                    systemPrompt: fakeSystemPrompt,
+                    get: (name) => (name === 'systemPrompt' ? fakeSystemPrompt : undefined),
+                    // ★ 宿主 fiber 的 effect：立即调用回调，把返回的 disposer 记下来（卸载时调它）。
+                    effect: (fn) => {
+                        const dispose = typeof fn === 'function' ? fn() : undefined;
+                        return () => { if (typeof dispose === 'function') dispose(); };
+                    },
+                });
+                return;
+            }
+            cb({
+                tools: {
+                    register: (definition) => {
+                        registered.push(definition);
+                        return () => {};
+                    },
+                    guard: () => () => {},
                 },
-                guard: () => () => {},
-            },
-            effect: () => {},
-        }),
+                effect: () => {},
+            });
+        },
         on: (event, handler) => {
             handlers.set(event, handler);
             return () => {};
@@ -1212,6 +1238,8 @@ async function route2Boot({
         routeTool: goalTool,
         // ★ t17：注册给模型的**工具表**（模型每一轮都看得见的那一份）。
         registered,
+        // ★ t17：注册进宿主 systemPrompt 的段（每轮 assemble 都在场的那一份）。
+        sections,
         exec: { agent: { session: { id: SESSION_R2 } } },
         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
     };
@@ -2543,8 +2571,10 @@ test('★★ t15：没有 llm / 非法输出 / 没有计划内容 → 静默跳�
     }
 });
 
-test('★★ t15/t16：goal_accept 的工具描述里必须逐字有这条硬要求（工具表 = 模型每轮都看得见的通道）', () => {
-    // ★ 队长更正：注入通道有去重、有空返回 → 只有**工具表**能保证每轮必达。
+test('★★ t15/t16 → t17：这条硬要求现在逐字在系统提示段（英文稿，每轮在场）；goal_milestone 的中文描述已换英文稿', () => {
+    // ★★ 2026-12-15（t17）：四条工具主描述换成用户逐字确认的英文稿，旧中文段
+    //   MILESTONE_PLAN_SYNC_REQUIREMENT 已从 goal_milestone 描述里删掉 —— 内容并入 DSH 系统提示段
+    //   GOAL_SYSTEM_PROMPT_SECTION_TEXT（每轮 assemble 都在场，不再只在工具表里）。
     const defs = buildGoalToolDefinitions({
         ledger: {
             read: async () => null,
@@ -2559,37 +2589,41 @@ test('★★ t15/t16：goal_accept 的工具描述里必须逐字有这条硬要
     const accept = defs.find((one) => one.name === 'goal_milestone');
     assert.ok(accept, '★ 必须有 goal_item（accept 已并进来）');
     const desc = String(accept.description ?? '');
-    assert.ok(
+    assert.equal(
         desc.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
-        '★ 描述里必须是**同一个常量**（不是复制一份文本）',
+        false,
+        '★ 旧中文段已从 goal_milestone 描述里删掉（内容并入系统提示段）',
     );
-    assert.match(
-        desc,
-        /正文里写了「计划 \/ 开工顺序 \/ 下一步清单」，就必须同步把进度落到里程碑/u,
-        '★ 关键句必须逐字出现（改一个字就红）',
+    assert.ok(
+        desc.startsWith('Manage milestones and acceptance items:'),
+        '★ goal_milestone 主描述已是英文确认稿',
     );
-    // ★ F2：括号那半句也逐字钉住（否则 includes 是自引用，常量里改了字不会红）。
-    assert.match(
-        desc,
-        /用 goal_milestone（action:"accept"）勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的/u,
-        '★ 括号那半句必须逐字钉住',
+    // ★ 关键句逐字出现（英文等价句，改一个字就红）—— 写在系统提示段文本里：
+    //   ① 正文写了计划 / 开工顺序 / 下一步清单 ⇒ 同时定义对应的里程碑
+    assert.ok(
+        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time.'),
+        '★ 关键句必须逐字出现（英文等价句）：正文写了计划就同时定义对应里程碑',
     );
-    assert.match(desc, /在正文里写一句为什么不落/u, '★ 「落不了」的出路也要逐字钉住');
+    //   ② 完成一条里程碑 ⇒ 立刻用 goal_milestone action="accept" 标；没做完不许勾
+    assert.ok(
+        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished.'),
+        '★ 关键句必须逐字出现（英文等价句）：完成即勾、没做完别勾',
+    );
+    //   ③ 真的一条都落不了 ⇒ 在回复里一句话说清为什么不落
+    assert.ok(
+        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('If you truly cannot define any milestone yet, say why in one sentence in your reply.'),
+        '★ 「落不了」的出路也必须逐字出现（英文等价句）',
+    );
 });
 
-test('★★ t17：普通回合（无 pending route / 无欠账 / 无卡住）→ 模型可见的工具表里逐字有这条硬要求', async () => {
-    // ★ t16 的 finding：t14 只把硬要求挂进 routeGatePrompt —— 模型只在「话挂不上验收条」
-    //   且「接着调有副作用的工具被拦」时才看得到 → **普通回合完全看不到** → A 名不副实。
-    // ★ 本单（t17）选的落点是**选项 ②：工具描述**（goal_accept 的 description）：
-    //   工具表是模型**每一轮**都看得见的通道，不受注入的去重 / 空返回契约影响。
-    //   ★ 选项 ①（pre-step 注入）**做不到**：那条通道有明确契约
-    //   （没欠账 / 没卡住 / 没承诺 → text 为空 → 直接 return decision，不注入），
-    //   塞进去会打红 3 条既有用例（实测：t15 试过，已完全回退）。
+test('★★ t17 → 2026-12-15（t17 英文稿）：普通回合模型可见面 —— 系统提示段里逐字有这条硬要求（每轮 assemble），工具表是英文确认稿', async () => {
+    // ★★ 2026-12-15（t17 英文重写）：「什么时候该建目标 / 完成即勾里程碑」从那时的工具描述
+    //   搬进了 **DSH 系统提示段**（每轮都在场，不参与对话压缩）。下面是真实注册路径的读数。
     const ctx = await route2Boot();
     try {
         // ① 模拟一个**普通回合**：没有欠账 / 卡住 / 承诺 / pending route。
         const decision = await route2Speak(ctx.handlers);
-        // ② 普通回合里，注入通道按契约**不注入**（这也是为什么不能走那条路）。
+        // ② 普通回合里，注入通道按契约**不注入**（动态注入通道仍没被改）。
         const injected = (decision?.messages ?? [])
             .map((message) => (Array.isArray(message?.content)
                 ? message.content
@@ -2603,25 +2637,41 @@ test('★★ t17：普通回合（无 pending route / 无欠账 / 无卡住）�
             '★ 普通回合（没欠账）不该有开工前提醒注入 —— 那条通道的契约就是「全空不注入」',
         );
         // ③ 模型每轮都看得见的那一份：**注册给模型的工具表**（真实注册路径，不是复刻）。
+        //    t17 起它是英文确认稿（首句就是「这是什么工具」）。
         const accept = ctx.registered.find((one) => one.name === 'goal_milestone');
         assert.ok(accept, '★ 必须真的注册了 goal_accept');
         const visible = String(accept.description ?? '');
-        assert.match(
-            visible,
-            /正文里写了「计划 \/ 开工顺序 \/ 下一步清单」，就必须同步把进度落到里程碑/u,
-            '★ 普通回合模型可见文本（工具表）必须逐字含这条要求（改一个字就红）',
-        );
-        // ★ F2：括号里的补充说明也逐字钉住（让常量的每一句都受独立约束）。
-        assert.match(
-            visible,
-            /用 goal_milestone（action:"accept"）勾上对应的那一条；一条都不勾 = 看板和正文对不上，用户看到的进度是假的/u,
-            '★ 括号那半句必须逐字钉住',
-        );
-        assert.match(visible, /在正文里写一句为什么不落/u, '★ 「落不了」的出路也要逐字钉住');
-        // ④ 落点是**同一个常量**，不是复制一份文本。
         assert.ok(
+            visible.startsWith('Manage milestones and acceptance items:'),
+            '★ 普通回合模型可见的工具描述是英文确认稿',
+        );
+        assert.ok(
+            visible.includes('do not check one you have not finished'),
+            '★ 英文稿里仍有「没做完别勾」的反例',
+        );
+        // ④ 那条「正文写了计划就必须同步落里程碑」的硬要求现在是**系统提示段**（英文稿，每轮在场）——
+        //    真实注册路径里必须收到这一段：name / order / interpolate:false / 文本逐字。
+        const section = ctx.sections.find((one) => one.name === 'dsh-goal-contract:goals-and-milestones');
+        assert.ok(section, '★ apply 时必须把「Goals and milestones」段注册进宿主 systemPrompt');
+        assert.equal(section.order, 121, '★ 段序 121（规划类段落附近）');
+        assert.equal(section.interpolate, false, '★ interpolate:false（纯文本）');
+        assert.equal(section.text, GOAL_SYSTEM_PROMPT_SECTION_TEXT, '★ 段文本必须是同一个常量（逐字）');
+        assert.ok(
+            section.text.includes('When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time.'),
+            '★ 普通回合模型可见文本（系统提示段）必须逐字含这条要求（改一个字就红）',
+        );
+        assert.ok(
+            section.text.includes('Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished.'),
+            '★ 括号那半句的英文等价物必须逐字钉住',
+        );
+        assert.ok(
+            section.text.includes('If you truly cannot define any milestone yet, say why in one sentence in your reply.'),
+            '★ 「落不了」的出路也要逐字钉住',
+        );
+        assert.equal(
             visible.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
-            '★ 工具描述里必须是同一个常量（rules.js 导出）',
+            false,
+            '★ 旧中文常量不再挂在 goal_milestone 描述里（它留在 rules.js 给路由闸用）',
         );
     } finally {
         ctx.cleanup();
@@ -3300,32 +3350,35 @@ test('★★ t30：goal_route 的 add → 新增一条里程碑，目标回到�
         const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
         assert.equal(allowed, undefined, '★ 路由闸不再拦（只记一笔）');
         // ★ v5 / P3-1：新增一条里程碑 = **goal_milestone(action:'add')**（title 就是原来的 addText）。
-        // ★★ v5 / P3-1 / t18 M2：**改 WBS 一律要宿主批准**（带不带验收条目都算）——
-        //   没有批准 ⇒ 不许写账本、版本也不许升（否则就是「没人批准，版本却升了」）。
-        const denied = await ctx.milestoneTool.execute({ action: 'add', title: '补一份报表' },
+        // ★★★ B+C（2026-12-13 用户拍板）：**新增里程碑不再走宿主批准闸** ——
+        //   没有批准也要直接落账（删 / 改 / 降级仍然要用户点头，那两道闸原样不动）。
+        //   ★ 判据不许放宽：仍然逐条断言「里程碑真的多了一条、账本真的写了 amend、
+        //   目标真的回到进行中、原目标一个字都没改」—— 只是不再要求「先拿到批准」。
+        const added = await ctx.milestoneTool.execute({ action: 'add', title: '补一份报表' },
             ctx.exec,
         );
-        assert.equal(denied.ok, false, '★ 没有批准 ⇒ 新增里程碑必须被拒（改 WBS 要用户点头）');
-        assert.match(String(denied.message ?? ''), /ask/u, '★ 拒绝文案要教「先 ask 把这次要加什么挂给用户」');
-        const afterDenied = await ctx.service.ledger.history('session-route-gate-0001');
+        assert.equal(added.ok, true, `★ 没有用户批准时新增里程碑也要成功：${added?.message ?? ''}`);
+        const afterAdd = await ctx.service.ledger.history('session-route-gate-0001');
         assert.equal(
-            afterDenied.filter((entry) => entry.kind === 'amend').length,
-            0,
-            '★ 被拒的那次不许写账本（一条 amend 都不该有）',
-        );
-        const contractAfterDenied = await ctx.service.ledger.read('session-route-gate-0001');
-        assert.equal(
-            (contractAfterDenied?.milestones ?? []).length,
+            afterAdd.filter((entry) => entry.kind === 'amend').length,
             1,
-            '★ 被拒的那次不许把里程碑加进契约',
+            '★ 新增里程碑必须写一条 amend 记录（撤掉的是批准闸，不是留痕）',
         );
-        // ★ 用户回话（真实用户发言 ⇒ spokeAt > askedAt）⇒ 批准成立 ⇒ 再来一次就成。
+        const contractAfterAdd = await ctx.service.ledger.read('session-route-gate-0001');
+        assert.equal(
+            (contractAfterAdd?.milestones ?? []).length,
+            2,
+            '★ 新增的那条里程碑必须真的落进契约',
+        );
+        // ★ 用户回话**不再是前提** —— 回话之后账本也不许变（不许拿「当时没批准」把里程碑回滚）。
         await new Promise((resolve) => { setTimeout(resolve, 5); });
         USER_SPOKE_AT.set('session-route-gate-0001', Date.now());
-        const result = await ctx.milestoneTool.execute({ action: 'add', title: '补一份报表' },
-            ctx.exec,
+        const contractAfterSpeak = await ctx.service.ledger.read('session-route-gate-0001');
+        assert.equal(
+            (contractAfterSpeak?.milestones ?? []).length,
+            2,
+            '★ 用户回话之后里程碑不许被回滚（add 已经落账，不需要批准也不许事后撤销）',
         );
-        assert.equal(result.ok, true, `★ 用户回话之后新增里程碑要成功：${result?.message ?? ''}`);
         const contract = await ctx.service.ledger.read('session-route-gate-0001');
         const history = await ctx.service.ledger.history('session-route-gate-0001');
         const acc = reduceAcceptanceState(history, contract.acceptance);
@@ -4089,6 +4142,8 @@ async function t139Boot(sessionId) {
         service,
         handlers,
         goalTool,
+        // ★ t20：把注册上来的工具清单也带出去（新增用例要真调 goal_milestone 的 add / waive）。
+        registered,
         dir,
         /** 跑一次宿主守卫（返回字符串 = 拒绝，返回 undefined = 放行）。 */
         guard: (execution) => guardFn(execution),
@@ -4334,5 +4389,261 @@ test('★★★ t139 ③（对照）：没有 plan 时 amend 传 execDoc ⇒ 闸
         USER_SPOKE_AT.delete(sessionId);
         app.cleanup();
         t139CleanData(sessionId);
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t20（2026-12-15）：**首次创建目标和里程碑不需要闸** ——
+//   用户原话：「创建目标和里程碑不需要闸！只要创建完在正文跟你现在一样说明清楚就好了，把闸去掉」。
+//
+//   要钉住的四件事（都走真实入口，不只调纯函数）：
+//     A. 无契约 + 无任何用户批准 + declare（带 objective / allow / milestones）⇒ guard 与 pre-execute 都放行、直接落账；
+//     B. 已有契约之后：amend 改范围/验收、重复 declare 改范围/验收 ⇒ 仍被拒并要用户批准（防回退）；
+//        （另含：契约只在账本里、守卫缓存还冷 ⇒ 也不能当成「首次创建」放行）
+//     C. waive、declare 带 done:true ⇒ 仍要用户批准（只免「承诺面」那道闸，不免豁免/降级）；
+//     D. goal_milestone(action:"add") 仍然免批准（不回退）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+const T20_EXEC = (sessionId) => ({ agent: { session: { id: sessionId } } });
+
+test('★★★ t20 A：无契约 + 无任何用户批准 + declare（带 objective/allow/milestones）⇒ guard 与 pre-execute 都放行、直接落账', async () => {
+    const sessionId = 't20-a-first-declare-0001';
+    const app = await t139Boot(sessionId);
+    try {
+        USER_SPOKE_AT.delete(sessionId);
+        assert.equal(await app.service.ledger.read(sessionId), null, '前置：这个会话还没有任何目标契约');
+        assert.equal(Number(USER_SPOKE_AT.get(sessionId) ?? 0), 0, '前置：没有任何用户发言/批准');
+        const args = {
+            action: 'declare',
+            objective: '给插件补一个导出功能',
+            allow: ['plugins/dsh-goal-contract/src/**'],
+            deny: ['plugins/dsh-goal-contract/docs/**'],
+            milestones: [{
+                id: 'm1',
+                title: '导出按钮能点',
+                acceptance: [{ id: 'a1', claim: '导出按钮可点', judge: 'human' }],
+            }],
+        };
+        const execution = { name: 'goal_lifecycle', args, agent: { session: { id: sessionId } } };
+        // ★ 真机顺序：先 guard，再 pre-execute。两个入口都必须放行。
+        const guardVerdict = app.guard(execution);
+        assert.equal(guardVerdict, undefined,
+            `★★ 首次 declare：guard 必须放行（实际：${String(guardVerdict)}）`);
+        const preVerdict = await app.handlers.get('tools/pre-execute')(execution, async () => undefined);
+        assert.equal(preVerdict, undefined,
+            `★★ 首次 declare：pre-execute 必须放行（实际：${JSON.stringify(preVerdict)}）`);
+        // 真调工具 → 直接落账
+        const declared = await app.goalTool.execute(args, T20_EXEC(sessionId));
+        assert.equal(declared.ok, true, `★★ 首次 declare 必须成功落账（实际：${declared.message}）`);
+        assert.doesNotMatch(String(declared.message ?? ''), /必须有用户本人就\*\*这次改动\*\*的批准/u,
+            '★ 成功的回执里不许再出现旧闸的拒绝文案');
+        const saved = await app.service.ledger.read(sessionId);
+        assert.ok(saved && typeof saved === 'object', '★★ 账本里必须有这份契约');
+        assert.equal(saved.objective, '给插件补一个导出功能', '★ objective 按传入落账');
+        const history = await app.service.ledger.history(sessionId, 50);
+        assert.ok(history.some((entry) => entry?.kind === 'declare'), '★ 账本有 declare 条目');
+        assert.equal(history.some((entry) => entry?.kind === 'deny'), false, '★ 没有 deny 记录');
+        assert.equal(Number(USER_SPOKE_AT.get(sessionId) ?? 0), 0, '★ 全程没有任何用户发言/批准');
+    } finally {
+        USER_SPOKE_AT.delete(sessionId);
+        app.cleanup();
+    }
+});
+
+test('★★★ t20 B：已有契约 + 无批准 + amend 改范围/验收 ⇒ 仍被拒；重复 declare 改范围/验收 ⇒ 仍被拒', async () => {
+    const sessionId = 't20-b-existing-0001';
+    const app = await t139Boot(sessionId);
+    try {
+        USER_SPOKE_AT.delete(sessionId);
+        // 先通过真实入口落一份契约（首次 declare 免闸）。
+        const firstArgs = {
+            action: 'declare',
+            objective: '给插件补一个导出功能',
+            allow: ['plugins/dsh-goal-contract/src/**'],
+            milestones: [{
+                id: 'm1',
+                title: '导出按钮能点',
+                acceptance: [{ id: 'a1', claim: '导出按钮可点', judge: 'human' }],
+            }],
+        };
+        const firstExecution = { name: 'goal_lifecycle', args: firstArgs, agent: { session: { id: sessionId } } };
+        assert.equal(app.guard(firstExecution), undefined, '前置：首次 declare guard 放行');
+        assert.equal(await app.handlers.get('tools/pre-execute')(firstExecution, async () => undefined), undefined,
+            '前置：首次 declare pre-execute 放行');
+        const first = await app.goalTool.execute(firstArgs, T20_EXEC(sessionId));
+        assert.equal(first.ok, true, `前置：第一次 declare 要成功（${first.message}）`);
+
+        // 用户这一轮说了一句**无关**的话（说了话，但说的不是这次改动 ⇒ 不算批准）。
+        await t129Speak({ handlers: app.handlers }, sessionId, '今天天气不错', 'u-1');
+
+        // ① amend 改范围 / 验收（无批准）⇒ 仍被目标变更闸拒
+        const amendArgs = {
+            action: 'amend',
+            reason: '把范围扩大一点，再加一条里程碑',
+            allow: ['plugins/dsh-goal-contract/src/**', 'plugins/dsh-goal-contract/test/**'],
+            appendMilestones: [{ title: '新增的验收', milestones: [{ id: 'm2', title: '新增的里程碑' }] }],
+        };
+        const amendVerdict = await app.handlers.get('tools/pre-execute')(
+            { name: 'goal_lifecycle', args: amendArgs, agent: { session: { id: sessionId } } },
+            async () => undefined,
+        );
+        assert.equal(amendVerdict?.kind, 'deny',
+            `★★ 已有契约后的 amend 改范围/验收仍要被拒（实际：${JSON.stringify(amendVerdict)}）`);
+        assert.match(String(amendVerdict?.reason ?? ''), /必须有用户本人就\*\*这次改动\*\*的批准/u,
+            '★ 拒绝原因仍是目标变更闸的批准要求');
+
+        // ② 重复 declare 改范围 / 验收（无批准）⇒ 也仍被拒
+        const repeatArgs = {
+            action: 'declare',
+            objective: '给插件补一个导出功能',
+            allow: ['plugins/dsh-goal-contract/src/**'],
+            milestones: [
+                { id: 'm1', title: '导出按钮能点', acceptance: [{ id: 'a1', claim: '导出按钮可点', judge: 'human' }] },
+                { id: 'm2', title: '额外目标', acceptance: [{ id: 'a2', claim: '额外完成', judge: 'human' }] },
+            ],
+        };
+        const repeatVerdict = await app.handlers.get('tools/pre-execute')(
+            { name: 'goal_lifecycle', args: repeatArgs, agent: { session: { id: sessionId } } },
+            async () => undefined,
+        );
+        assert.equal(repeatVerdict?.kind, 'deny',
+            `★★ 已有契约后的重复 declare 改范围/验收仍要被拒（实际：${JSON.stringify(repeatVerdict)}）`);
+        assert.match(String(repeatVerdict?.reason ?? ''), /必须有用户本人就\*\*这次改动\*\*的批准/u,
+            '★ 拒绝原因仍是目标变更闸的批准要求');
+
+        // 被拒的两次都没写进账本：只有首次那一条 declare。
+        const history = await app.service.ledger.history(sessionId, 50);
+        assert.equal(history.filter((entry) => entry?.kind === 'amend').length, 0, '★ 被拒的 amend 没有写入账本');
+        assert.equal(history.filter((entry) => entry?.kind === 'declare').length, 1, '★ 被拒的重复 declare 没有写入账本');
+    } finally {
+        USER_SPOKE_AT.delete(sessionId);
+        app.cleanup();
+    }
+});
+
+test('★★★ t20 B②：契约只在账本里（守卫缓存还冷）⇒ 重复 declare 也不能被当成「首次创建」放行', async () => {
+    const sessionId = 't20-b-cold-cache-0001';
+    const app = await t139Boot(sessionId);
+    try {
+        USER_SPOKE_AT.delete(sessionId);
+        // 直接往账本追加一份已有契约（不经过 onContractChanged ⇒ 守卫缓存 contracts 里没有它）。
+        await app.service.ledger.append({
+            goalId: sessionId,
+            revision: 1,
+            at: Date.now(),
+            kind: 'declare',
+            to: {
+                objective: '账本里已经有的目标',
+                allow: ['plugins/dsh-goal-contract/src/**'],
+                deny: [],
+                acceptance: [{ title: '已有验收', milestones: [{ id: 'm1', title: '已有里程碑' }] }],
+            },
+        });
+        const repeatVerdict = await app.handlers.get('tools/pre-execute')(
+            {
+                name: 'goal_lifecycle',
+                args: {
+                    action: 'declare',
+                    objective: '账本里已经有的目标',
+                    allow: ['plugins/dsh-goal-contract/src/**', 'plugins/dsh-goal-contract/test/**'],
+                    milestones: [{ id: 'm1', title: '已有里程碑' }],
+                },
+                agent: { session: { id: sessionId } },
+            },
+            async () => undefined,
+        );
+        assert.equal(repeatVerdict?.kind, 'deny',
+            `★★ 缓存冷但账本已有契约 ⇒ 重复 declare 仍要走闸被拒（实际：${JSON.stringify(repeatVerdict)}）`);
+    } finally {
+        USER_SPOKE_AT.delete(sessionId);
+        app.cleanup();
+    }
+});
+
+test('★★★ t20 C：waive 与 declare 带 done:true 仍要用户批准（第一次 declare 只免承诺面那道闸，不免豁免/降级）', async () => {
+    const sessionId = 't20-c-waive-done-0001';
+    const app = await t139Boot(sessionId);
+    try {
+        USER_SPOKE_AT.delete(sessionId);
+        const milestoneTool = app.registered.find((one) => one.name === 'goal_milestone');
+        assert.ok(milestoneTool, '★ goal_milestone 必须真的注册上');
+
+        // ① declare 带 done:true（无人类许可）⇒ 工具层拒绝（降级闸），账本一字不写。
+        //   ★ 用 v5 之前的老形状（acceptance → [{title, milestones:[{done:true}]}]）：与
+        //     test/downgrade-gate.test.mjs 的「首次声明带 done:true」同一个夹具。
+        const doneArgs = {
+            action: 'declare',
+            objective: '带完成标记的声明',
+            acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
+        };
+        const host = await t139HostCall(app, sessionId, doneArgs);
+        assert.equal(host.stoppedAt, '', `首次 declare 的目标变更闸放行（降级闸在工具层；现在是 ${host.stoppedAt}）`);
+        const doneRes = await app.goalTool.execute(doneArgs, T20_EXEC(sessionId));
+        assert.equal(doneRes.ok, false, `★★ declare 带 done:true 仍要人类许可（实际：${doneRes.message}）`);
+        assert.match(String(doneRes.message ?? ''), /done: true|人类许可|降级/u,
+            `★ 拒绝文案要点名 done:true / 人类许可（实际：${doneRes.message}）`);
+        assert.equal(await app.service.ledger.read(sessionId), null, '★ 被拒 ⇒ 账本里没有契约');
+
+        // ② 正常声明一份契约（不带 done）；再 waive 一条验收 ⇒ 仍要用户批准。
+        const baseArgs = {
+            action: 'declare',
+            objective: '把导出功能做完',
+            milestones: [{
+                id: 'm1',
+                title: '导出按钮能点',
+                acceptance: [{ id: 'a1', claim: '导出按钮可点', judge: 'human' }],
+            }],
+        };
+        const declared = await app.goalTool.execute(baseArgs, T20_EXEC(sessionId));
+        assert.equal(declared.ok, true, `前置：正常 declare 要成功（${declared.message}）`);
+
+        const waived = await milestoneTool.execute({
+            action: 'waive',
+            milestoneId: 'm1',
+            acceptanceId: 'a1',
+            reason: '这条判据本身写错了，本轮不做',
+        }, T20_EXEC(sessionId));
+        assert.equal(waived.ok, false, `★★ waive 仍要用户批准（实际：${waived.message}）`);
+        assert.match(String(waived.message ?? ''), /批准|豁免/u,
+            `★ 拒绝文案要说清豁免要批准（实际：${waived.message}）`);
+        // 账本没有被豁免改动（契约里那条验收还在、未 waived）。
+        const saved = await app.service.ledger.read(sessionId);
+        const text = JSON.stringify(saved ?? {});
+        assert.equal(text.includes('"waived":true') || text.includes('"waived": true'), false,
+            '★ 被拒的 waive 没有把验收标成 waived');
+    } finally {
+        USER_SPOKE_AT.delete(sessionId);
+        app.cleanup();
+    }
+});
+
+test('★★★ t20 D：goal_milestone(action:"add") 没有用户批准仍成功（不回退）', async () => {
+    const sessionId = 't20-d-add-free-0001';
+    const app = await t139Boot(sessionId);
+    try {
+        USER_SPOKE_AT.delete(sessionId);
+        const milestoneTool = app.registered.find((one) => one.name === 'goal_milestone');
+        assert.ok(milestoneTool, '★ goal_milestone 必须真的注册上');
+        const declared = await app.goalTool.execute({
+            action: 'declare',
+            objective: '把导出功能做完',
+            milestones: [{
+                id: 'm1',
+                title: '导出按钮能点',
+                acceptance: [{ id: 'a1', claim: '导出按钮可点', judge: 'human' }],
+            }],
+        }, T20_EXEC(sessionId));
+        assert.equal(declared.ok, true, `前置：declare 要成功（${declared.message}）`);
+
+        const added = await milestoneTool.execute({
+            action: 'add',
+            title: '再加上一条里程碑',
+            acceptance: [{ id: 'a2', claim: '新增的能做完', judge: 'human' }],
+        }, T20_EXEC(sessionId));
+        assert.equal(added.ok, true, `★★ goal_milestone(action:"add") 仍应免批准（实际：${added.message}）`);
+        assert.equal(Number(USER_SPOKE_AT.get(sessionId) ?? 0), 0, '★ 全程没有任何用户发言/批准');
+    } finally {
+        USER_SPOKE_AT.delete(sessionId);
+        app.cleanup();
     }
 });
