@@ -4647,3 +4647,128 @@ test('★★★ t20 D：goal_milestone(action:"add") 没有用户批准仍成功
         app.cleanup();
     }
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t31：t22 审查留下的两条防御缺口（F2 契约键用错 / F3 放行不留取证面包屑）
+//
+//   F2：首次 declare 的放行分支用 `sessionIdOf(execution)` 查契约，而契约写入键是
+//       `goalIdOf(exec)`（取不到会话 id 时兜底 'default'）⇒ **退化形状**下查的是 ''、
+//       契约存在 'default' ⇒ 判成「没有契约」⇒ **误放行**一次本该被拒的重复 declare。
+//   F3：放行分支在 writeApplyDiagnostic **之前** return ⇒ 被放行的首次 declare
+//       在诊断文件里一行 'goal-gate' 都没有 ⇒ 事后查「闸跑没跑」少一份证据。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * 读 apply-error.log 里的取证面包屑计数（**等它落盘**：诊断是异步追加的）。
+ *
+ * @param {any} app t139Boot 出来的测试上下文。
+ * @param {{waitForGateLine?: boolean}} [options] true = 等到真有 goal-gate 行为止。
+ * @returns {Promise<{gateLines: number, freePassLines: number, text: string}>}
+ */
+async function t31DiagnosticCounts(app, { waitForGateLine = false } = {}) {
+    const file = applyErrorLogPath(app.dir);
+    const read = () => {
+        let text = '';
+        try {
+            text = fs.readFileSync(file, 'utf8');
+        } catch {
+            text = '';
+        }
+        const lines = text.split('\n');
+        return {
+            gateLines: lines.filter((line) => line.includes('stage=goal-gate')).length,
+            freePassLines: lines.filter((line) => line.includes('decision=declare-first-free-pass')).length,
+            text,
+        };
+    };
+    let last = read();
+    for (let i = 0; i < 40; i += 1) {
+        await new Promise((resolve) => { setTimeout(resolve, 10); });
+        const current = read();
+        const stable = current.gateLines === last.gateLines
+            && current.freePassLines === last.freePassLines;
+        if (stable && (current.gateLines > 0 || !waitForGateLine)) return current;
+        last = current;
+    }
+    return last;
+}
+
+test('★★★ t31 F2：退化形状（取不到会话 id）下账本里已有契约 ⇒ 重复 declare **不许**被当成「首次创建」放行', async () => {
+    const sessionId = 't31-f2-degraded-0001';
+    const app = await t139Boot(sessionId);
+    try {
+        USER_SPOKE_AT.delete(sessionId);
+        // ★ 契约真正待着的地方：**goalIdOf 兜底出来的那个键**（'default'）。
+        //   取不到会话 id 时，工具层写契约用的就是 goalIdOf(exec) ⇒ 'default'。
+        await app.service.ledger.append({
+            goalId: 'default',
+            revision: 1,
+            at: Date.now(),
+            kind: 'declare',
+            to: {
+                objective: '退化形状下已经有的目标',
+                allow: ['plugins/dsh-goal-contract/src/**'],
+                deny: [],
+                acceptance: [{ title: '已有验收', milestones: [{ id: 'm1', title: '已有里程碑' }] }],
+            },
+        });
+        // ★ 退化形状的执行载荷：**没有会话 id** ⇒ sessionIdOf='' ⇒ goalIdOf='default'。
+        //   （以前闸用 sessionId='' 去查契约 ⇒ 查不到 ⇒ 判成「没有契约」⇒ 免闸放行。）
+        const execution = {
+            name: 'goal_lifecycle',
+            args: {
+                action: 'declare',
+                objective: '退化形状下换个目标',
+                allow: ['plugins/dsh-goal-contract/src/**', 'plugins/dsh-goal-contract/test/**'],
+            },
+        };
+        // ★ guard 这一道是**纯目标变更闸**（没有别的闸挡在前面）⇒ 它的结论就是这次改动的结论。
+        const guardVerdict = app.guard(execution);
+        assert.notEqual(guardVerdict, undefined,
+            `★★ 退化形状下已有契约 ⇒ guard 不许放行（实际：${String(guardVerdict)}）`);
+        assert.ok(String(guardVerdict ?? '').trim() !== '',
+            '★ guard 必须给出拒绝理由（不是空串）');
+        // pre-execute 那道也一样不许放行。
+        const preVerdict = await app.handlers.get('tools/pre-execute')(execution, async () => undefined);
+        assert.equal(preVerdict?.kind, 'deny',
+            `★★ 退化形状下已有契约 ⇒ pre-execute 也不许放行（实际：${JSON.stringify(preVerdict)}）`);
+    } finally {
+        USER_SPOKE_AT.delete(sessionId);
+        app.cleanup();
+    }
+});
+
+test('★★★ t31 F3：被放行的首次 declare 也要留取证面包屑（诊断文件里有一行 goal-gate）', async () => {
+    const sessionId = 't31-f3-free-pass-0001';
+    const app = await t139Boot(sessionId);
+    try {
+        USER_SPOKE_AT.delete(sessionId);
+        const args = {
+            action: 'declare',
+            objective: '给插件补一个导出功能',
+            allow: ['plugins/dsh-goal-contract/src/**'],
+            milestones: [{
+                id: 'm1',
+                title: '导出按钮能点',
+                acceptance: [{ id: 'a1', claim: '导出按钮可点', judge: 'human' }],
+            }],
+        };
+        const execution = { name: 'goal_lifecycle', args, agent: { session: { id: sessionId } } };
+        const before = await t31DiagnosticCounts(app);
+        // 真机顺序：先 guard、再 pre-execute，两个入口都放行（首次 declare 免闸）。
+        assert.equal(app.guard(execution), undefined, '前置：首次 declare guard 放行');
+        assert.equal(await app.handlers.get('tools/pre-execute')(execution, async () => undefined), undefined,
+            '前置：首次 declare pre-execute 放行');
+        const after = await t31DiagnosticCounts(app, { waitForGateLine: true });
+        // ★★★ 一次调用只留一行（两个入口跑同一个函数 ⇒ 用交接表复用结论，不写第二行）。
+        assert.equal(after.gateLines - before.gateLines, 1,
+            `★★ 一次被放行的首次 declare 只该留一行 goal-gate 诊断（实际 ${after.gateLines - before.gateLines} 行）`);
+        assert.equal(after.freePassLines - before.freePassLines, 1,
+            `★★ 那一行必须写明「这次是首次 declare 免闸放行」（实际 ${after.freePassLines - before.freePassLines} 行）`);
+        assert.ok(after.text.includes(`decision=declare-first-free-pass tool=goal_lifecycle session=${sessionId}`),
+            '★ 诊断行要写清「免闸放行」+ 会话 id（事后查得到是哪一次）');
+    } finally {
+        USER_SPOKE_AT.delete(sessionId);
+        app.cleanup();
+    }
+});

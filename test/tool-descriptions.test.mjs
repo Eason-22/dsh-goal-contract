@@ -48,7 +48,9 @@ const THREAT = /否则拒绝|不建就|会被拦|\bor else\b|otherwise[^.]*\b(?:
 //   旧上限（700）是中文时代的尺：英文同义内容天然更长（四条英文合计约 3663 码点，
 //   与旧中文 2765 码点同一量级；按 token 英文还更省）。四条（goal_lifecycle / goal_milestone /
 //   goal_note / goal_ask）统一用这一把尺。
-const MAX_CODEPOINTS = 1000;
+// ★★★ 2026-12-15（t31）：1000 → 1100 码点 —— **只留余量、零文案改动**：goal_ask 主描述 997 码点，
+//   离 1000 只剩 3 个字符 ⇒ 以后任何一个字调整都会撞线。四个确认稿一字未改（仍为 961 / 807 / 798 / 997）。
+const MAX_CODEPOINTS = 1100;
 
 // ★★ t17：四条主描述是用户逐字确认的英文稿（唯一改动：原稿「用户看不到你的过程，只能看到你勾出来的进度」
 //   改成「The user relies on your milestone checkmarks to perceive progress」；且全部内容用英文写）。
@@ -186,7 +188,7 @@ test('goal_ask 的英文 description 写清「挂上之后继续做别的」，�
     );
 });
 
-test('四个 description：无威胁句式、各不超 1000 码点（语言换算后的尺）、逐字等于确认稿、无中文残留', () => {
+test('四个 description：无威胁句式、各不超 1100 码点（语言换算后的尺 + t31 余量）、逐字等于确认稿、无中文残留', () => {
     // ★★ t17：四条主描述换成用户逐字确认的英文稿。旧稿末尾的中文段 MILESTONE_PLAN_SYNC_REQUIREMENT
     //   已从工具描述里删掉 —— 内容并入系统提示段（英文稿，每轮在场）。规则常量本身仍在 rules.js（闸照旧用）。
     const milestoneText = textOf('goal_milestone');
@@ -206,7 +208,8 @@ test('四个 description：无威胁句式、各不超 1000 码点（语言换�
         const text = String(textOf(name) ?? '');
         // ① 逐字等于用户确认稿（改一个字就红）
         assert.equal(text, CONFIRMED_DESCRIPTIONS[name], `${name} 的 description 必须逐字等于用户确认稿`);
-        // ② 不超 1000 码点（语言换算后的上限，覆盖四条）
+        // ② 不超 1100 码点（t31 起的上限：原 1000 + 余量；覆盖四条）
+        assert.equal(MAX_CODEPOINTS, 1100, 't31：四条主描述的码点上限是 1100');
         const length = Array.from(text).length;
         assert.ok(
             length <= MAX_CODEPOINTS,

@@ -9390,9 +9390,14 @@ export function apply(ctx, config = {}) {
             if (id !== '') out.add(id);
         }
         try {
-            for (const key of ledger.contractsSnapshotSync().keys()) {
-                const id = String(key ?? '').trim();
-                if (id !== '') out.add(id);
+            // ★ t31（F1）：同步快照用 **null** 表示「这个账本不可枚举」（domain-table 形态）
+            //   ⇒ null 时一个键都列不出来（该形态本来就列不出）⇒ 跳过，不当成「一个目标都没有」。
+            const snapshot = ledger.contractsSnapshotSync();
+            if (snapshot) {
+                for (const key of snapshot.keys()) {
+                    const id = String(key ?? '').trim();
+                    if (id !== '') out.add(id);
+                }
             }
         } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
@@ -11107,17 +11112,27 @@ const rememberAction = (sessionId, execution) => {
 
     stage = 'warmup';
     try {
+      // ★ t31（F1）：**null = 这个账本不可枚举**（domain-table 形态：域里的表只有 get/put，
+      //   列不出所有键）⇒ 同步预热拿不到任何契约 ⇒ 跳过预热 + 一行 warn。
+      //   ★ 守卫据此**保守**处理：判不出「有没有契约」⇒ 走闸，不当成「首次创建」放行。
       const snapshot = ledger.contractsSnapshotSync();
-      for (const [goalId, contract] of snapshot) contracts.set(goalId, contract);
-      // ★ 预热只能拿到契约四段（账本的同步快照不吐修订号与时刻）。
-      //   补一次**异步**刷新把 revision / at 填上（currentContractOf 要报这两个值）。
-      //   这里**不许 await**（挂载主链里一 await，fiber 就 inactive）——
-      //   刷新是「锦上添花」，晚一拍不影响守卫（守卫只看四段）。
-      for (const goalId of snapshot.keys()) void refreshContract(goalId);
-      service.warmupMode = 'sync';
-      logger.info?.(
-        `[${name}] 启动预热：已从账本载入 ${snapshot.size} 份目标契约（端口：${port.kind}，同步读）`,
-      );
+      if (snapshot === null) {
+        logger.warn?.(
+          `[${name}] 启动预热：账本不支持枚举（端口：${port.kind}）⇒ 同步预热跳过`
+          + '（守卫按「判不出来」保守处理，不当成「没有契约」）',
+        );
+      } else {
+        for (const [goalId, contract] of snapshot) contracts.set(goalId, contract);
+        // ★ 预热只能拿到契约四段（账本的同步快照不吐修订号与时刻）。
+        //   补一次**异步**刷新把 revision / at 填上（currentContractOf 要报这两个值）。
+        //   这里**不许 await**（挂载主链里一 await，fiber 就 inactive）——
+        //   刷新是「锦上添花」，晚一拍不影响守卫（守卫只看四段）。
+        for (const goalId of snapshot.keys()) void refreshContract(goalId);
+        service.warmupMode = 'sync';
+        logger.info?.(
+          `[${name}] 启动预热：已从账本载入 ${snapshot.size} 份目标契约（端口：${port.kind}，同步读）`,
+        );
+      }
     } catch (err) {
       // 预热失败**只 warn**：挂载继续，守卫退回「没有契约」的保守口径。
       writeApplyDiagnostic(diagnosticDir, { stage: 'warmup', error: err });
@@ -11433,9 +11448,12 @@ const rememberAction = (sessionId, execution) => {
               const failInterruptDenial = () => {
                   try {
                       const key = toolName.trim();
-                      if (key === '' || !failCounter.shouldInterrupt(key)) return null;
-                      const denial = formatFailInterruptDenial(key, failCounter.current(key));
-                      failCounter.reset(key);
+                      // ★★★ t32：**按会话隔离** —— 用现成的 sessionIdOf(execution)（与其它闸同一取法）；
+                      //   取不到会话 id（''）由计数器落固定兜底桶，不会退化成全班共用一份计数（t25 跨会话误拦）。
+                      const failSessionId = sessionIdOf(execution);
+                      if (key === '' || !failCounter.shouldInterrupt(failSessionId, key)) return null;
+                      const denial = formatFailInterruptDenial(key, failCounter.current(failSessionId, key));
+                      failCounter.reset(failSessionId, key);
                       return denial;
                   } catch (error) {
      // degrade: 计数器自己坏了不许把工具全拒掉（fail-open：闸坏 ≠ 动作危险）。
@@ -13155,6 +13173,14 @@ const rememberAction = (sessionId, execution) => {
             const goalChangeAction = String(toolCallArgs(execution)?.action ?? '').trim();
             if (goalChangeAction !== 'declare' && goalChangeAction !== 'amend') return null;
             const sessionId = sessionIdOf(execution);
+            // ★★★ t31（F2）：**契约在内存表与账本里的键 = `goalIdOf(execution)`** ——
+            //   契约写入键（工具层 onContractChanged 收到的 goalId）就是 `goalIdOf(exec)`
+            //   （取不到会话 id 时兜底 `DEFAULT_GOAL_ID`='default'）。
+            //   ★ 这里以前用 `sessionIdOf(execution)`：**退化形状**（取不到会话 id ⇒ sessionId=''）
+            //     下查的是 ''，而契约写在 'default' ⇒ 判成「没有契约」⇒ **首次 declare 免闸误放行**
+            //     （本该被拒的重复 declare 被放行了一次；工具层第二道闸兜住了，所以没出事）。
+            //     两个键只在「取不到会话 id」时不同 —— 而那正是必须保守的那种形状。
+            const contractKey = goalIdOf(execution);
             // ★★★ t139：**参数与指纹先算** —— 两个入口的交接键要用它（见下面那段说明）。
             // ★★ t7：**参数键两个都要认** —— 宿主在 pre-execute 里给的是 `args`
             //   （本文件别处也这么读），工具执行时给的是 `arguments`。
@@ -13168,6 +13194,19 @@ const rememberAction = (sessionId, execution) => {
                 }
             }
             if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+            // ★ 承诺面指纹（**纯函数**，闸口算一次）：下面两道交接键都用它 ——
+            //   ①「首次 declare 免闸」那条路的交接键；②「真正要走闸」那条路的交接键。
+            //   （t31：免闸那条路也要交接 —— 否则两个入口各写一行诊断。）
+            const changeSignature = goalChangeSignatureOf({
+                allow: args?.allow,
+                deny: args?.deny,
+                acceptance: args?.acceptance,
+                milestones: args?.milestones,
+                // ★★★ t129：`appendMilestones`（只追加验收）也要进指纹 ——
+                //   不进 ⇒ 不同的两次追加指纹相同 ⇒ 上一轮的卡会给这一轮盖章。
+                appendMilestones: args?.appendMilestones,
+                objective: args?.objective,
+            });
             // ★★★ 2026-12-15（t20）：**首次创建目标免闸** —— 本会话还没有任何目标契约时，
             //   goal_lifecycle(action:"declare") 直接落账，不需要用户批准（用户原话：「创建目标和里程碑
             //   不需要闸！只要创建完在正文跟你现在一样说明清楚就好了，把闸去掉」）。
@@ -13182,24 +13221,64 @@ const rememberAction = (sessionId, execution) => {
             if (goalChangeAction === 'declare') {
                 let hasContract = null; // null = 判不出来（保守：走闸）
                 try {
-                    const cached = contracts.get(sessionId) ?? null;
+                    // ★ t31（F2）：查契约用 **contractKey**（= goalIdOf）——不是 sessionId。
+                    //   契约写在 goalIdOf(exec) 那个键下（退化形状 = 'default'）。
+                    const cached = contracts.get(contractKey) ?? null;
                     if (cached && !contractIsEmpty(cached)) {
                         hasContract = true;
                     } else {
                         let snapshotHas = false;
+                        let snapshotEnumerable = true;
                         if (typeof ledger?.contractsSnapshotSync === 'function') {
                             const snapshot = ledger.contractsSnapshotSync();
-                            snapshotHas = Boolean(
-                                snapshot && typeof snapshot.get === 'function' && snapshot.get(sessionId),
-                            );
+                            // ★ t31（F1）：**null = 这个账本不可枚举**（domain-table 形态：
+                            //   域里的表只有 get/put，列不出所有键）⇒ 与「账本里确实没有契约」
+                            //   不可区分 ⇒ **判不出来** ⇒ 保守走闸（不放行）。
+                            if (snapshot === null) {
+                                snapshotEnumerable = false;
+                            } else {
+                                snapshotHas = Boolean(
+                                    snapshot && typeof snapshot.get === 'function' && snapshot.get(contractKey),
+                                );
+                            }
                         }
-                        hasContract = snapshotHas === true;
+                        hasContract = snapshotEnumerable ? (snapshotHas === true) : null;
                     }
                 } catch {
      // degrade: 读不到 ⇒ 按「判不出来」保守处理（走闸）
                     hasContract = null;
                 }
-                if (hasContract === false) return null;
+                if (hasContract === false) {
+                    // ★★★ t31（F3）：**放行也要留取证面包屑** ——
+                    //   以前这里直接 `return null`（**在 writeApplyDiagnostic 之前**）⇒
+                    //   被放行的首次 declare 在诊断文件里**一行 'goal-gate' 都没有**
+                    //   ⇒ 事后查「闸跑没跑、这次为什么被放行」少一份证据。
+                    //   ★ **一次调用只写一行**：两个入口（guard / pre-execute）跑的是同一个函数，
+                    //   用**交接表**把结论留给另一个入口 ⇒ 它复用结论、不再写第二行。
+                    const freePassKey = goalGateHandoffKey({
+                        sessionId,
+                        tool,
+                        action: goalChangeAction,
+                        signature: changeSignature,
+                    });
+                    const handedFree = takeGoalGateHandoff(freePassKey, gateRole);
+                    if (handedFree.hit) return handedFree.decision ?? null;
+                    try {
+                        writeApplyDiagnostic(diagnosticDir, {
+                            stage: 'goal-gate',
+                            error: new Error(
+                                `decision=declare-first-free-pass tool=${tool} session=${sessionId} `
+                                + `contractKey=${contractKey} spokeAt=${Number(userSpokeAt.get(sessionId) ?? 0)} `
+                                + `role=${gateRole}`,
+                            ),
+                        });
+                    } catch {
+     // degrade: 取证失败绝不影响判定
+                        // 取证失败绝不影响判定
+                    }
+                    putGoalGateHandoff(freePassKey, gateRole, null);
+                    return null;
+                }
             }
             const objective = typeof args?.objective === 'string' ? args.objective.trim() : '';
             // ★★★ t139（blocker）：**执行文档不属于承诺面** —— 只改执行文档时闸不该拦
@@ -13217,7 +13296,8 @@ const rememberAction = (sessionId, execution) => {
             //   （见 tools.js 的第二道互斥检查）⇒ 这里也放行给工具层，别抢在它前面。
             const baselinePlan = (() => {
                 try {
-                    const cached = contracts.get(sessionId) ?? null;
+                    // ★ t31（F2）：同一个键口径（契约写在 goalIdOf 那个键下）。
+                    const cached = contracts.get(contractKey) ?? null;
                     return Boolean(cached && cached.plan);
                 } catch {
      // degrade: 读不到 ⇒ 这一格退成 false（降级）
@@ -13231,16 +13311,8 @@ const rememberAction = (sessionId, execution) => {
             if (!surfaceGiven) return null;
             // ★★★ t125（blocker）：**先算这次改动的指纹与字面目标** —— 批准必须绑定到**这一次**改动，
             //   不能拿「上一轮那张卡」当这次的批准（t124 真机复现 2 次的那条路）。
-            const changeSignature = goalChangeSignatureOf({
-                allow: args?.allow,
-                deny: args?.deny,
-                acceptance: args?.acceptance,
-                milestones: args?.milestones,
-                // ★★★ t129：`appendMilestones`（只追加验收）也要进指纹 ——
-                //   不进 ⇒ 不同的两次追加指纹相同 ⇒ 上一轮的卡会给这一轮盖章。
-                appendMilestones: args?.appendMilestones,
-                objective: args?.objective,
-            });
+            //   ★ t31：指纹（`changeSignature`）**在闸口已经算过一次**（两道交接键都要用它）
+            //   ⇒ 这里不再重算（免得两份口径漂开）。
             const changeTargets = goalChangeTargetsOf({
                 allow: args?.allow,
                 deny: args?.deny,
@@ -14102,7 +14174,8 @@ const rememberAction = (sessionId, execution) => {
                         }
                         // ★★ 失败计数器接线（**成功**分支）：成功一次就清零。
                         //   ★ 这是「不许拦死正常干活」的底线那条：失败 5 次 + 成功 1 次 + 失败 1 次 = 不拦。
-                        failCounter.reset(tool);
+                        // ★★★ t32：按会话隔离 —— 成功清零只清「这个会话的这个工具」（不再清到别的会话头上）。
+                        failCounter.reset(sessionId, tool);
                         // ★★ 2026-11-25：模型**真的动了目标或里程碑** → 下一轮提醒一次「用表格汇报」。
                         //   放在成功分支里：失败调用不算进度，不该触发这条提醒。
                         if (GOAL_UPDATE_TOOLS.includes(tool)) goalUpdateTips.add(sessionId);
@@ -14146,7 +14219,8 @@ const rememberAction = (sessionId, execution) => {
                     rememberFailure(sessionId, tool, failureText);
                     // ★★ 失败计数器接线（**失败**分支）：与上面用的是**同一个**判定（result.isError），
                     //   不另造一套 result 钩子 —— 两套判定迟早数错（数出来的次数跟模型看到的对不上）。
-                    failCounter.countUp(tool);
+                    // ★★★ t32：按会话隔离 —— 失败计数记到「这个会话的这个工具」上（sessionId 已在上面取过）。
+                    failCounter.countUp(sessionId, tool);
                     // ★ 轮次控制（契约第⑩条）：记一条「这个指纹在第几轮失败过」。
                     //   判定不在这里做（这里不知道配置，也不该在工具结果回调里插话），
                     //   只在 pre-step 里算 —— 见下面的 detectStuck 调用。
@@ -16480,7 +16554,9 @@ export function putGoalGateHandoff(key, role, decision, nowMs = Date.now()) {
  *   而不是让它把整轮预算耗光。
  *
  * ★ 三条设计口径：
- *   ① **按工具名分别计数** —— A 工具失败不影响 B 工具的计数；
+ *   ① **按「会话 + 工具名」分别计数**（t32 起会话维度是必须的）——
+ *      A 工具失败不影响 B 工具的计数；A 会话失败不影响 B 会话的计数
+ *      （以前只有工具名维度、插件级一份计数 ⇒ 主会话失败 3 次 + 子代理失败 3 次就把子代理误拦，t25 真机）。
  *      混在一起算的话，读文件失败 5 次会把写文件的失败次数也带上去。
  *   ② **只读工具永不计数** —— 见 {@link READONLY_TOOL_NAMES} 的理由。
  *   ③ **纯内存（Map），不落盘** —— 计数是**当前这一轮**的现象，
@@ -16525,66 +16601,143 @@ export const READONLY_TOOL_NAMES = Object.freeze([
 const READONLY_TOOL_NAME_SET = new Set(READONLY_TOOL_NAMES);
 
 /**
- * 建一个失败计数器。
+ * ★★★ t32：失败计数器按会话隔离后的清理口径 —— **等价 TTL 清理**（纯内存，惰性清）。
+ *
+ * ★ 为什么不用「会话结束」钩子：本仓现有 `ctx.on` 里与会话有关的事件只有 `session/event` 与
+ *   `workspace/session-activity`（后者是归档前问还有没有在跑的活，不是「会话释放」信号），
+ *   没有可复用的 per-session 释放/结束回调。⇒ 用 TTL：**每个会话桶记最后一次失败的时刻**，
+ *   每次记失败时顺手 prune 掉超过 TTL 没再失败的会话桶；查/清时过期桶也视为不存在。
+ *   TTL = 30 分钟：正在连续重试的会话每次失败都会刷新 at，绝不会被清；
+ *   只有「早就不再失败、也再没动过」的会话桶才会被回收，防 Map 无限涨。
+ * ★ 另外导出 `clearSession(sessionId)`：将来若接上会话结束/释放信号，直接按会话清即可。
+ */
+export const FAIL_COUNTER_SESSION_TTL_MS = 30 * 60 * 1000;
+
+/** 取不到会话 id 时的**固定兜底桶**（用控制字符前缀，不会与真实会话 id 撞车；也不等于「所有人都算在一起」）。 */
+export const FAIL_COUNTER_FALLBACK_SESSION = '\u0000no-session';
+
+/**
+ * 建一个失败计数器（**按会话 + 工具名隔离**，纯内存）。
  *
  * ★ 纯内存：计数存在闭包里的 Map 里，**不落盘**、不写台账、不发任何事件。
  * ★ 每次调用 {@link createFailCounter} 得到一份**互不影响**的独立计数。
+ * ★★★ t32：会话维度 —— 四个方法都收 `(sessionId, toolName)`：
+ *   - 内部结构 = `Map<会话 key, { counts: Map<工具名, 次数>, at: 最后一次失败时刻 }>`；
+ *   - `sessionId` 为空（'' / 空白 / null）⇒ 落固定兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION}，
+ *     **不许退化成全班共用**（兜底桶与任何正常会话互不污染）；
+ *   - 阈值 {@link FAIL_INTERRUPT_THRESHOLD}=6 与只读白名单 {@link READONLY_TOOL_NAMES} 均未动。
  *
+ * @param {{ ttlMs?: number, now?: () => number }} [options] 仅供测试注入时钟/TTL；不传走默认 30 分钟。
  * @returns {{
- *   countUp: (toolName: string) => number,
- *   reset: (toolName: string) => void,
- *   current: (toolName: string) => number,
- *   shouldInterrupt: (toolName: string) => boolean,
+ *   countUp: (sessionId: string, toolName: string) => number,
+ *   reset: (sessionId: string, toolName: string) => void,
+ *   current: (sessionId: string, toolName: string) => number,
+ *   shouldInterrupt: (sessionId: string, toolName: string) => boolean,
+ *   clearSession: (sessionId: string) => void,
  * }}
  */
-export function createFailCounter() {
-  /** 工具名 → 该工具的连续失败次数。 */
-  const counts = new Map();
+export function createFailCounter(options = {}) {
+  const ttlMs = Number(options?.ttlMs) > 0 ? Number(options.ttlMs) : FAIL_COUNTER_SESSION_TTL_MS;
+  const now = typeof options?.now === 'function' ? options.now : () => Date.now();
+  /** 会话 key → { counts: Map<工具名, 连续失败次数>, at: 最后一次失败时刻 }。 */
+  const sessions = new Map();
 
+  /** 会话 id 归一：取不到（空）⇒ 固定兜底桶（不是 ''，也不与正常会话共用）。 */
+  const sessionKeyOf = (sessionId) => {
+    const raw = String(sessionId ?? '').trim();
+    return raw === '' ? FAIL_COUNTER_FALLBACK_SESSION : raw;
+  };
   /** 工具名统一成字符串（undefined / null 归一成 ''，不会互相撞车）。 */
-  const keyOf = (toolName) => String(toolName ?? '');
+  const toolKeyOf = (toolName) => String(toolName ?? '');
+  /** 惰性清理：所有超过 TTL 没再失败的会话桶直接删掉（防 Map 无限涨）。 */
+  const pruneExpired = () => {
+    const currentMs = Number(now());
+    for (const [sessionKey, bucket] of sessions) {
+      if (currentMs - Number(bucket.at ?? 0) > ttlMs) sessions.delete(sessionKey);
+    }
+  };
+  /** 取某会话的活桶（过期的当不存在并顺手删）。 */
+  const liveBucketOf = (sessionId) => {
+    const sessionKey = sessionKeyOf(sessionId);
+    const bucket = sessions.get(sessionKey);
+    if (!bucket) return null;
+    if (Number(now()) - Number(bucket.at ?? 0) > ttlMs) {
+      sessions.delete(sessionKey);
+      return null;
+    }
+    return bucket;
+  };
 
   /**
-   * 记一次失败，返回该工具**当前**连续失败数。
+   * 记一次失败，返回该会话里该工具**当前**连续失败数。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {number} 记完之后的连续失败数（1 起）
    */
-  const countUp = (toolName) => {
-    const key = keyOf(toolName);
-    const next = (counts.get(key) ?? 0) + 1;
-    counts.set(key, next);
+  const countUp = (sessionId, toolName) => {
+    pruneExpired();
+    const sessionKey = sessionKeyOf(sessionId);
+    let bucket = sessions.get(sessionKey);
+    if (!bucket) {
+      bucket = { counts: new Map(), at: 0 };
+      sessions.set(sessionKey, bucket);
+    }
+    const toolKey = toolKeyOf(toolName);
+    const next = (bucket.counts.get(toolKey) ?? 0) + 1;
+    bucket.counts.set(toolKey, next);
+    bucket.at = Number(now());
     return next;
   };
 
   /**
-   * 某工具成功 → 清零（只清它自己，不影响别的工具）。
+   * 某会话里某工具成功 → 清零（只清这条会话的这个工具，不影响别的工具/会话）。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {void}
    */
-  const reset = (toolName) => {
-    counts.delete(keyOf(toolName));
+  const reset = (sessionId, toolName) => {
+    const sessionKey = sessionKeyOf(sessionId);
+    const bucket = liveBucketOf(sessionId);
+    if (!bucket) return;
+    bucket.counts.delete(toolKeyOf(toolName));
+    if (bucket.counts.size === 0) sessions.delete(sessionKey);
   };
 
   /**
-   * 查该工具当前的连续失败数（没有记录 → 0）。
+   * 查该会话里该工具当前的连续失败数（没有记录 / 会话桶过期 → 0）。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {number}
    */
-  const current = (toolName) => counts.get(keyOf(toolName)) ?? 0;
+  const current = (sessionId, toolName) => {
+    const bucket = liveBucketOf(sessionId);
+    if (!bucket) return 0;
+    return bucket.counts.get(toolKeyOf(toolName)) ?? 0;
+  };
 
   /**
-   * 该工具是否已经「连续失败到阈值」（≥ {@link FAIL_INTERRUPT_THRESHOLD}）。
-   * ★ 只读工具**恒 false**（白名单，见 {@link READONLY_TOOL_NAMES}）。
+   * 该会话里该工具是否已经「连续失败到阈值」（≥ {@link FAIL_INTERRUPT_THRESHOLD}）。
+   * ★ 只读工具**恒 false**（白名单，见 {@link READONLY_TOOL_NAMES}；按工具名判，与原来一致）。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {boolean}
    */
-  const shouldInterrupt = (toolName) => {
-    const key = keyOf(toolName);
-    if (READONLY_TOOL_NAME_SET.has(key)) return false;
-    return current(key) >= FAIL_INTERRUPT_THRESHOLD;
+  const shouldInterrupt = (sessionId, toolName) => {
+    const toolKey = toolKeyOf(toolName);
+    if (READONLY_TOOL_NAME_SET.has(toolKey)) return false;
+    return current(sessionId, toolName) >= FAIL_INTERRUPT_THRESHOLD;
   };
 
-  return { countUp, reset, current, shouldInterrupt };
+  /**
+   * 显式清掉某个会话的全部计数（只动这一个会话桶；空会话 id 清的是兜底桶）。
+   * @param {string} sessionId
+   * @returns {void}
+   */
+  const clearSession = (sessionId) => {
+    sessions.delete(sessionKeyOf(sessionId));
+  };
+
+  return { countUp, reset, current, shouldInterrupt, clearSession };
 }
 
 /* ══════════════════════════════════════════════════════════════════════════

@@ -32,6 +32,7 @@
 15. 目录结构（原文） — 每个源码文件干什么。
 16. 账本会不会膨胀（原文，含真机数据） — 2026-11-07 真机数据：brief 曾占 55%，后来改成「欠账数变了才写」。
 17. 跨会话写锁（原文，t52） — 写锁范围、inScope 与单文件退化、已知局限。
+18. 附：2026-12-15（t31）清尾巴 — 四条工具描述的码点预算 1100、契约快照「不可枚举 ≠ 空」、闸的契约键与取证面包屑。
 
 ---
 
@@ -794,3 +795,44 @@ plugins/dsh-goal-contract/
 ## 关于 `.work/`（2026-12-12）
 
 `.work/` 与 `docs/ui-preview/_*` 已在合并 0.5.0 前清理（共 41 个调试草稿）。代码注释里仍有少量 `取自 .work/...` 的历史引用，指的是当时用过、现已删除的调试文件；不是活的依赖。
+
+---
+
+## 十八、附：2026-12-15（t31）清尾巴
+
+> 这一节不是「原文」，是 t31 这一单的实现记录（前面的章节都是旧 README 原文照搬）。
+
+### ① 四条工具主描述的码点预算：1000 → 1100（**四个文案一个字未改**）
+
+- **尺在两处**：`test/tool-descriptions.test.mjs` 的 `MAX_CODEPOINTS`、
+  `test/lane-execdoc-write.test.mjs` 的导入即拦断言（四个都在 ≤ 1100）。
+- **为什么抬**：t17 把四条主描述换成用户逐字确认的英文稿后，`goal_ask` 是 **997 码点**，
+  离 1000 只剩 **3 个字符** ⇒ 以后任何一个字的调整都会当场撞线。
+- **这次只抬尺、零文案改动**：四条读数仍是 **961 / 807 / 798 / 997**
+  （`test/tool-descriptions.test.mjs` 里那条「逐字等于用户确认稿」的断言钉着文案本身）。
+- ★ **口径只有一把尺**：其余几处历史断言（`test/goal-item.test.mjs` / `test/goal-contract.test.mjs` /
+  `test/lane-c1-accept-template.test.mjs` / `test/lane-evidence-template.test.mjs`）里还写着 1000 ——
+  那些文件不在 t31 的改动范围内，**下次动到它们时一并同步成 1100**（否则同一件事有两把尺）。
+
+### ② 契约快照：**「不可枚举」与「真的没有」必须能分开**（`src/ledger.js`）
+
+- `contractsSnapshotSync()`（与异步那条 `contractsSnapshot()`）以前在「端口不支持枚举」时返回**空 Map** ——
+  调用方分不出「枚举不了」与「账本里确实没有契约」。
+- 现在按账本**已有的约定**（`listGoalIds()` / `port.snapshotSync()` 都用 null 表示「不支持枚举」）
+  返回 **null**；**空 Map 继续表示「枚举到了，确实没有契约」**。
+- **调用方三处**（`src/index.js`）：`knownSessionIds()`（null ⇒ 跳过枚举）、挂载期同步预热（null ⇒ 跳过 + 一行 warn）、
+  **目标变更闸**（null ⇒ 「判不出来」⇒ **保守走闸**，不当成「首次 declare」放行）。
+- ★ 为什么这条重要：不可枚举的形态只有一种（`domain-table`：域里的表只有 get/put，列不出所有键），
+  当前 profile 走本地分片 / 文件账本 ⇒ **形态本身不可达**；但它一旦可达，闸会放行一次本该被拒的重复 declare。
+
+### ③ 闸的两处口径修正（`src/index.js` 的 `goalChangeGate`）
+
+- **契约键**：查「有没有契约」一律用 `goalIdOf(execution)`（契约写入键就是它，取不到会话 id 时兜底 `'default'`），
+  **不再用 `sessionIdOf(execution)`** —— 退化形状下后者是 `''`、前者是 `'default'`，
+  用错 ⇒ 查不到 ⇒ 判成「没有契约」⇒ **误放行**一次本该被拒的重复 declare。
+- **取证面包屑**：被放行的首次 declare 现在也会往 `apply-error.log` 写一行 `stage=goal-gate`
+  （内容含 `decision=declare-first-free-pass`）—— 以前那条 `return` 在 `writeApplyDiagnostic` **之前**，
+  诊断文件里这次一行都没有 ⇒ 事后查「闸跑没跑」少一份证据。
+  ★ **一次调用只写一行**：两个入口（guard / pre-execute）跑同一个函数，用**交接表**
+  （`goalGateHandoffKey` / `takeGoalGateHandoff` / `putGoalGateHandoff`）复用结论，不写第二行。
+

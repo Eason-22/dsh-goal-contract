@@ -3591,7 +3591,8 @@ function safeTable(domain, name) {
  *   currentRevision: (goalId: string) => Promise<number>,
  *   lastVisibleAt: (goalId: string) => number,
  *   state: (goalId: string) => Promise<{state: string, at: number|null, reason: string, by: string}>,
- *   contractsSnapshot: () => Promise<Map<string, Contract>>,
+ *   contractsSnapshot: () => Promise<Map<string, Contract>|null>,
+ *   contractsSnapshotSync: () => Map<string, Contract>|null,
  * }}
  */
 export function createLedger(port, { logger = console } = {}) {
@@ -3923,15 +3924,19 @@ export function createLedger(port, { logger = console } = {}) {
          *   - 没有契约（null）或**空契约**（四段都空）都不进快照 ——
          *     空契约等于「还没声明」，进了快照反而会让守卫以为「有契约但很空」。
          *
-         * 端口不支持枚举时（domain-table 形态返回 null）→ 返回**空 Map**，不抛错。
+         * 端口不支持枚举时（domain-table 形态返回 null）→ 返回 **null**
+         *   （=「这个账本枚举不了」，**不是**「账本里没有契约」），不抛错。
+         *   ★ 与同步那条**同一个口径**（见 {@link ledger.contractsSnapshotSync}）。
          *
-         * @returns {Promise<Map<string, Contract>>}
+         * @returns {Promise<Map<string, Contract>|null>} null = 不可枚举（不是「没有契约」）。
          */
         async contractsSnapshot() {
             const snapshot = new Map();
-            if (typeof port.listGoalIds !== 'function') return snapshot;
+            if (typeof port.listGoalIds !== 'function') return null;
             const ids = await port.listGoalIds();
-            if (!Array.isArray(ids) || ids.length === 0) return snapshot;
+            // null = 端口明说「不支持枚举」（domain-table 形态）⇒ 与「真的没有」不可区分 ⇒ null。
+            if (!Array.isArray(ids)) return null;
+            if (ids.length === 0) return snapshot;
             for (const rawId of ids) {
                 const id = goalIdOf(rawId);
                 const contract = await ledger.read(id);
@@ -3956,15 +3961,26 @@ export function createLedger(port, { logger = console } = {}) {
          *   - 别的会话的条目（goalId 不匹配）由 ownedEntries 挡掉，不串；
          *   - 没有契约（null）或**空契约**（四段都空）都不进快照。
          *
-         * 端口不支持同步枚举时（domain-table 形态返回 null）→ 返回**空 Map**，不抛错。
+         * ★★★ t31（F1）：**「枚举不了」与「真的没有」必须能分开** ——
+         *   端口的 `snapshotSync()` 返回 null（domain-table 形态：域里的表只有 get/put，
+         *   列不出所有键）⇒ 这个账本**枚举不了**。以前这里一律返回**空 Map**，
+         *   调用方（目标变更闸）分不出「枚举不了」与「账本里确实没有契约」
+         *   ⇒ 把它当成「首次 declare」⇒ 放行了一次本该被拒的重复 declare。
+         *   现在按**账本已有的约定**（`listGoalIds()` 与 `port.snapshotSync()` 都用 null
+         *   表示「这个端口不支持枚举」）返回 **null**；
+         *   **空 Map 继续表示「枚举到了，确实没有契约」** —— 两者的区别由调用方必须自己认。
+         *   （调用方三处：src/index.js 的 knownSessionIds / 挂载预热 / 目标变更闸。）
          *
-         * @returns {Map<string, Contract>}
+         * @returns {Map<string, Contract>|null} null = 这个账本**不可枚举**（不是「没有契约」）。
          */
         contractsSnapshotSync() {
-            const snapshot = new Map();
-            if (typeof port.snapshotSync !== 'function') return snapshot;
+            // 端口压根没有同步枚举能力 ⇒ 与「枚举了但列不出键」同义 ⇒ null。
+            if (typeof port.snapshotSync !== 'function') return null;
             const raw = port.snapshotSync();
-            if (!raw || typeof raw !== 'object') return snapshot;
+            // null = 端口明说「不支持枚举」（domain-table 形态）⇒ 与「没有契约」不可区分 ⇒ null。
+            if (raw === null || raw === undefined) return null;
+            if (typeof raw !== 'object') return null;
+            const snapshot = new Map();
             for (const [rawId, entries] of Object.entries(raw)) {
                 const id = goalIdOf(rawId);
                 const contract = contractOfEntries(id, entries);
