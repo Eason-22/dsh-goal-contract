@@ -5867,6 +5867,10 @@ export async function readRunningSubagents({ ctx, agent, signal = null } = {}) {
             const id = String(entry?.id ?? '').trim();
             if (id === '') continue;                                   // ★ diagnostic 行（没有 id）跳过
             if (entry?.kind === 'diagnostic' || entry?.diagnostic === true) continue;   // ★ diagnostic 行跳过
+            // ★★ t13（G-D）：**显式排除树根** —— 宿主文档说 listDescendants 列的是**后代**
+            //   （不含根），但我们**不把这条假设当保证**：万一某版本把根也列出来，
+            //   根就是本会话自己（它当然在跑）⇒ 会被算成「有子代理在跑」⇒ 主会话永远等待。
+            if (id === rootId) continue;                              // ★ 树根不算（防御）
             const live = typeof agentsService?.get === 'function' ? agentsService.get(id) : null;
             if (String(live?.status ?? '') === 'running') running += 1;
         }

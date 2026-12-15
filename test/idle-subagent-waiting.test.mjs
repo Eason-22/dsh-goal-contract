@@ -112,6 +112,16 @@ test('★ t10 读取：没有子代理服务 / 列表抛错 / 没有活 agent �
     assert.equal(noAgent.running, null, '★ 没有活 agent ⇒ null');
 });
 
+
+test('★ t13（G-D）：宿主把**树根**也列出来 ⇒ 显式排除（主会话自己在跑不算「有子代理在跑」）', async () => {
+    const ctx = fakeCtx({
+        entries: [{ id: 'root-1', kind: 'child' }, { id: 'sub-1', kind: 'child' }],
+        statuses: { 'root-1': 'running', 'sub-1': 'inactive' },
+    });
+    const info = await readRunningSubagents({ ctx, agent: { id: 'root-1' } });
+    assert.equal(info.running, 0, '★ 树根被排除 ⇒ 没人跑（实测：' + JSON.stringify(info) + '）');
+});
+
 // ── 真实接线：经 index.js 的 turn-stopping 入口（provider 异步被 await） ──────
 
 /** 造一个只够挂插件的假 ctx（带子代理树 + agents 两个服务）。 */
@@ -149,6 +159,128 @@ function readIdleAudit(stateDir) {
         .filter((line) => line.trim() !== '')
         .map((line) => JSON.parse(line));
 }
+
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ t13（G-A）：等待态**不许**注入/消耗那句固定 ask 卡提示
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ★ 病根（t12 复审）：等待态（子代理在跑 / 10 分钟内有派活调用）自己的语义是
+//   「不判空转、**不提示、不拦截**」，但那条固定 ask 卡提示照样被算出来并注入，
+//   还把「本段给过了」的额度**白白吃掉** ⇒ 等真正空转起来时额度已经没了 ⇒ 那句永远送不出去。
+
+test('★ t13（G-A）：等待态 ⇒ 不注入那句 ask 卡提示、不置「给过了」、不占 hintsUsed', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-wait-nocard-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            // ★ 这一回合**整回合都没推进**（4 次失败的工具调用 + 没有正文）
+            //   ⇒ 「连续没推进回合数」会 ≥ 2 ⇒ 旧代码在等待态也会把那句算出来并注入。
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
+                    { content: '同样的报错', isError: true },
+                );
+            }
+            // ★ 这一回合处在**等待态**（子代理在跑）⇒ 内核第 1 层判 waiting。
+            const decision = runtime.onTurnEnd(
+                { sessionId: 's1', turn: { id: String(turnNo) } },
+                { runningSubagents: 1 },
+            );
+            rows.push({
+                verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                text: String(decision?.text ?? ''),
+                askCard: String(decision?.idle?.askCardText ?? ''),
+                action: String(decision?.idle?.action ?? ''),
+            });
+        }
+        for (const row of rows) {
+            assert.equal(row.verdict, 'waiting', '★ 这一回合是等待态：' + row.verdict);
+            assert.equal(row.askCard, '', '★ 等待态不产那句固定提示');
+            assert.equal(row.text, '', '★ 等待态不注入任何东西（不提示、不拦截）');
+            assert.equal(row.action, 'continue', '★ 等待态不提示、不拦截');
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空转 ⇒ 第2次空转那回合的提示里带 ask 卡原文', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-wait-then-idle-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        // ① 前 3 回合：**等待态**（子代理在跑）⇒ 那句固定提示既不送、也不吃额度。
+        //    ★ 这一段用**整回合都没推进**的形态（失败的工具调用）⇒ 旧代码在等待期就会送出去
+        //      （正是 t12 复审 G-A 抓到的那个洞）⇒ 这条用例能判别。
+        for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
+                    { content: '同样的报错', isError: true },
+                );
+            }
+            const decision = runtime.onTurnEnd(
+                { sessionId: 's1', turn: { id: String(turnNo) } },
+                { runningSubagents: 1 },
+            );
+            rows.push({
+                turnNo,
+                verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                text: String(decision?.text ?? ''),
+            });
+        }
+        for (const row of rows) {
+            assert.equal(row.verdict, 'waiting', '★ 前 3 回合是等待态');
+            assert.ok(!row.text.includes('goal_ask(action:"ask")'), '★ 等待期不许送那句：' + row.text);
+        }
+        // ② 之后：子代理跑完了 ⇒ 真正空转（层3：同一动作→同一观察 4 次）⇒ 第1次提示、第2次提示。
+        for (let turnNo = 4; turnNo <= 5; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
+                    { content: '文件内容：42 行' },
+                );
+            }
+            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
+            rows.push({
+                turnNo,
+                verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                text: String(decision?.text ?? ''),
+            });
+        }
+        assert.equal(rows[3].verdict, 'idle', '★ 第4回合是真空转：' + rows[3].verdict);
+        assert.ok(!rows[3].text.includes('goal_ask(action:"ask")'), '★ 第1次提示还不带它');
+        assert.ok(
+            rows[4].text.includes('goal_ask(action:"ask")'),
+            '★★ 等待结束后的真正空转段，第2次提示那条里带上了 ask 卡原文：' + rows[4].text,
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
 
 test('★ t10 真实接线：经 turn-stopping ⇒ 子代理在跑时判「等待」，不提示不拦截', async () => {
     const { apply } = await import('../src/index.js');

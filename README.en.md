@@ -47,7 +47,9 @@ There is one more gate, and it watches something different from tool calls: an *
 
 ★ One more thing is **fixed**: on the **2nd consecutive idle round** the model always gets one prompt telling it to **post an ask card** with `goal_ask` when it needs your decision (asking in plain text never gets an answer) — measured with the **same ruler as the normal hints above** (with the default level that is the 4th round, and it rides along with the 2nd normal hint in one single injection). It does **not** depend on the level (all four levels get it) and it is given **once per streak** — when the streak breaks, the next streak gets it again.
 
-★ Known edge: the "hint on round 3, block on round 4" level has only **one** normal hint ⇒ the 2nd idle round is the block itself ⇒ the fixed ask-card prompt **cannot be delivered** on that level (pick the default level if you want it).
+★ The settings page says "in round 2 there is always a fixed prompt that asks you to post an ask card" — that is a **short form**: with the new detection it is delivered on the **2nd consecutive idle round**; with the old detection it is delivered on the **2nd round without progress** — and that counter spends its first round establishing the baseline ⇒ it actually lands on the **3rd** round.
+
+★ Known edge: the "hint on round 3, block on round 4" level has only **one** normal hint — in the common case the fixed ask-card prompt rides along with that **first** normal hint; it is only **not delivered when it happens to land on the block round** (the normal hint was already used up and that round is the block).
 
 ★ One more: while **sub-agents are still running** the guard stays in the **waiting** state — it never judges idle, never hints and never blocks (you dispatched work, the members are on it, so the guard keeps quiet until you are back).
 

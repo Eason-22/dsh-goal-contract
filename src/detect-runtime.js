@@ -219,7 +219,7 @@ import {
     turnIdOfPayload,
 } from './activity.js';
 import { createMessageStateStore } from './message-state.js';
-import { createIdleV2State, detectIdleV2, idleV2WindowAdvance } from './idle-v2.js';
+import { createIdleV2State, detectIdleV2, idleV2WindowAdvance, IDLE_V2_VERDICT_WAITING } from './idle-v2.js';
 // ★★ t12：stop 分支要用**老口径**的两个现成事实（不新造阈值）：
 //   · `IDLE_ACTION_STOP` —— 老节奏 `decideIdleAction` 的四种动作之一（'stop'）；
 //   · `IDLE_STOP_MESSAGE` —— 老路径**同一句**暂停提示（不另写一句文案）。
@@ -1132,6 +1132,16 @@ export function createDetectRuntime({
                     askCardGivenStates.delete(sessionId);
                     askCardGiven = false;
                 }
+                // ★★ t13（G-A）：**等待态（waiting）⇒ 那条固定提示一律不给、也不消耗额度**。
+                //   · 等待态自己的语义就是「不判空转、**不提示、不拦截**」（idle-v2 层1 的 reason 原文）。
+                //   · 以前等待期照样会算出那句 ask 卡提示并注入（还被记成「给过了」）
+                //     ⇒ 等真正空转起来时额度已经被吃掉 ⇒ 那句永远送不出去。
+                //   · 现在：等待期**不产、不注、不记** ⇒ 等待结束后的真正空转段仍能拿到那句。
+                const waitingVerdict = String(idleVerdict?.verdict ?? '') === IDLE_V2_VERDICT_WAITING;
+                if (waitingVerdict) {
+                    askCardGivenStates.delete(sessionId);
+                    askCardGiven = false;
+                }
                 // ★ 用户把模型打断了（这一轮是**补记**）⇒ **不给**那条固定提示：
                 //   那一轮不是「模型自己在原地转」，而是**人**把它叫停的；
                 //   而且补记这一轮本来就可能带「用户那句话没处理」的提醒 ⇒ 不叠第二句。
@@ -1150,7 +1160,8 @@ export function createDetectRuntime({
                 //   ★ 补记（用户打断）那一轮 ⇒ 传 0 ⇒ 策略层不给那条提示（见上面那段注释）。
                 policyInput.noProgressRounds = interrupted ? 0 : noProgressRounds;
                 policyInput.askCardGiven = askCardGiven;
-                policyInput.askCardAllowed = askCardAllowed;
+                // ★★ t13（G-A）：等待态 ⇒ 不给那条提示（连策略层那一层都不让它算）。
+                policyInput.askCardAllowed = askCardAllowed && !waitingVerdict;
                 const policy = decideIdleAction(policyInput);
                 if (policy?.state) policyStates.set(sessionId, policy.state);
                 // ★★ 注入哪一条：**现有提示优先**（hint / escalate 的文案一个字都不许变），
@@ -1159,7 +1170,8 @@ export function createDetectRuntime({
                 //     ⇒ 第 2 回合现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
                 // ★★ t10：到期判据 = **与现有提示同一把尺子**（连续第 2 次判空转 ⇒ 到期）
                 //   + 「连续没进展回合数 ≥ 2」那条并列条件（legacy 侧用的就是它 ⇒ 不回归）。
-                const askCardText = String(policy?.askCardText ?? '');
+                // ★★ t13（G-A）：等待态 ⇒ 那句固定提示**不产也不注**（等其它层判）。
+                const askCardText = waitingVerdict ? '' : String(policy?.askCardText ?? '');
                 const isHintText = policy?.action === 'hint' || policy?.action === 'escalate';
                 // ★★ t8：到期的那一回合**与现有提示共用同一个注入槽位** ——
                 //   现有提示的原文**一字不改**（放前面），ask 卡提示**接在后面** ⇒ 两句都送达模型。

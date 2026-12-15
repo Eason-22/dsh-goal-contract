@@ -28,6 +28,9 @@
 //   ★ t57：数据源改**官方四级级联**（live → sessionQuery → persistence → 文件兜底），
 //     级联本体在 sessionlog.js 的 readSessionEvents 里（抄 dsh-cost-meter 的官方级联）。
 import { readSessionEvents } from './sessionlog.js';
+// ★★ t13：**等待态**的 verdict 常量（idle-v2 的层1：子代理在跑 / 10 分钟内有派活调用）。
+//   零依赖纯模块 ⇒ import 它不成环。
+import { IDLE_V2_VERDICT_WAITING } from './idle-v2.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -1964,7 +1967,16 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
     //     要到第 3 个回合才够 2 ⇒ 那时提示已用完（进拦截轮）⇒ 那句提示**一次都没送出**。
     //     改成②之后，它与第 2 条现有提示**同一回合**到期 ⇒ 一定送达。
     //   ★ legacy 侧**不受影响**：老判定自己算那条提示（只用①这条尺子，见 src/index.js）。
-    const askCardBase = idleOn && askCardAllowed !== false && askCardGiven !== true;
+    // ★★ t13：**等待态（waiting）⇒ 那条固定提示一律不给**。
+    //   · 等待态自己的语义就是「不判空转、**不提示、不拦截**」（idle-v2 层1 的 reason 原文）——
+    //     那句 ask 卡提示是**给模型的空转提醒**，在等待期给它既自相矛盾，
+    //     又会把「本段给过了」的额度**白白吃掉**（t12 复审 G-A）。
+    //   · 机制层直接挡住 ⇒ 无论调用方怎么传参，等待态都不会产出那句。
+    const waitingVerdict = String(verdict?.verdict ?? '') === IDLE_V2_VERDICT_WAITING;
+    const askCardBase = idleOn
+        && askCardAllowed !== false
+        && askCardGiven !== true
+        && !waitingVerdict;
     const askCardRounds = normalizeNoProgressRounds(noProgressRounds);
     if (!idleOn) {
         return {
