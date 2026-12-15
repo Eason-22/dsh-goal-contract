@@ -3147,6 +3147,83 @@ export const COMPLETION_CONFIRM_CARD_TEXT = [
 ].join('\n');
 
 /**
+ * ★★★ 0.5.3 第三轮（· R2-F2）：**明确指向「收尾」**的那些措辞（点头的**唯一**入口）。
+ *
+ * ★ 为什么收得这么窄：点头这句话会被用来**关掉一个目标** ⇒ 误判「同意」最坏
+ *   （没人点头就关了 = 失败当成功）。所以只认**明确指向收尾**的说法。
+ *
+ * ★★ **这张表与「回执里承诺给用户的措辞」必须是同一份**：
+ *   回执那句「他说『X』就真的收尾」里出现的每个 X，都必须能被这张表判成 approve
+ *   ⇒ 不会出现「回执教用户说一句话，代码却不认」（0.5.3 第三轮修的那条）。
+ *   ★ 所以 {@link COMPLETION_APPROVE_EXAMPLES} **从这张表取**，回执也**从它取** —— 两边永不漂。
+ *
+ * ★ 为什么住在 tools.js（而不是 index.js）：**index.js 从这里 import**（那边只管接线），
+ *   而 tools.js 要在**回执文案**里引用同一份措辞 ⇒ 放一份就够（§14「一处口径只有一种说法」）。
+ */
+export const COMPLETION_STRICT_APPROVE_MARKERS = Object.freeze([
+    '确认收尾',
+    '确认完成',
+    '可以收尾',
+    '可以完成',
+    '收尾吧',
+    '收尾了',
+    '收工吧',
+    '收工了',
+    '结束吧',
+    '结束了',
+    '结案了',
+    '就这样吧',
+    '没有别的了',
+    '没有别的',
+    '没问题了',
+    '完成了',
+    '做完了',
+]);
+
+/**
+ * ★★★ 0.5.3 第三轮（· R2-F2）：**回执里承诺给用户的那几个措辞**（**从上面那张表取**，不许手抄）。
+ *
+ * ★ 为什么要有这张表：回执里那句「他说『完成了 / 可以了』就真的收尾」——
+ *   「可以了」**不在**明确措辞表里（它太含糊：可以了 ≠ 收尾确认）⇒
+ *   回执在**教用户说一句代码却不认的话**。★ 这一版改成从表里取 ⇒ 两边永远一致。
+ */
+export const COMPLETION_APPROVE_EXAMPLES = Object.freeze([
+    '确认收尾',
+    '完成了',
+    '可以收尾',
+    '收工吧',
+]);
+
+/**
+ * ★ 「**指向别的事**」的那些说法（点头句里出现它们 ⇒ 不算对这个目标的点头）。
+ *
+ * ★ 例：「完成了**另一个**任务」—— 完成的是别的事，不该把**这个**目标关掉。
+ */
+export const COMPLETION_REDIRECT_MARKERS = Object.freeze([
+    '另一个',
+    '别的',
+    '上一个',
+    '先放着',
+    '另一个任务',
+]);
+
+/**
+ * ★★★ 0.5.3 第三轮（· F-A）：**中文疑问句尾**（不带问号也算问）。
+ *
+ * ★ 为什么要有：F-A 实测 —— 用户只是问「做完了吗」，目标就被关了（还留了假凭据）。
+ *   以前只认 '?'/'？' 两个标点 ⇒ 中文里最常见的疑问句（不带标点）整个漏过去。
+ *
+ * ★ 只收**句尾**那几个字（不收句中的）⇒「完成后我问你做完了吗」这种长句也拦得住。
+ * ★ **「吧」不在表里**：它是语气词，且「可以了」「收尾吧」这类明确收尾的说法不能被误伤。
+ */
+export const COMPLETION_QUESTION_TAIL_MARKERS = Object.freeze([
+    '吗',
+    '么',
+    '呢',
+    '是否',
+]);
+
+/**
  * ★★★ 0.5.3 第二轮修复：那张确认卡的**机器可读规格**。
  *
  * ★ 为什么**从卡面里取**而不是另写一份：卡面（{@link COMPLETION_CONFIRM_CARD_TEXT}）是**唯一**那份
@@ -10685,7 +10762,10 @@ downgradeApproved = null,
                     + '目标状态仍是「进行中」，已标成「等你确认完成」，**自动续跑暂停**（不再一轮轮空跑、不烧 token）。'
                     + `\n下一步：调 goal_ask(action:"ask") 把下面这张卡**照抄**挂给用户（卡面与两个选项逐字照抄）：\n${COMPLETION_CONFIRM_CARD_TEXT}`
                     + '\n★ 用户回答后**再调一次** goal_lifecycle(action:"complete")（同样的 reason）：'
-                    + '他说「完成了 / 可以了」就真的收尾，说「还没完」就继续做。',
+                    // ★★★ 0.5.3 第三轮（· R2-F2）：**回执承诺的措辞从 {@link COMPLETION_APPROVE_EXAMPLES} 取**
+                    //   （那张表又是从明确措辞表里挑的）⇒ 回执与代码**永不跑偏**：
+                    //   以前这里手抄的「可以了」**根本不在**明确措辞表里 ⇒ 回执在教用户说一句代码却不认的话。
+                    + `他说「${COMPLETION_APPROVE_EXAMPLES.join(' / ')}」这类话就真的收尾，说「还没完」就继续做。`,
             };
         }
         const confirmation = confirmationOutcome.kind === 'confirmed' ? confirmationOutcome.confirmation : null;
@@ -12903,7 +12983,7 @@ downgradeApproved = null,
             //   （见 registerGoalSystemPromptSection：每轮都在场，不再只藏在工具 description 里）。
             //   ★ 「改现有目标 vs 另起一件事」那条路由判据仍在本描述里（英文等价句，逐字保留）：
             //     To change this goal use amend; for a separate new matter use goal_note(action:"add").
-            description: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads progress. For work that delivers something with clear acceptance criteria, use declare to record objective, milestones, allow and deny (scope), and plan (the plan). Use amend to change the contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing.`,
+            description: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing. Use status to read progress.`,
             parameters: strictObject(GOAL_TOOL_PARAMS, ['action']),
             output: GOAL_OUTPUT,
             execute: async (input, ctx) => {

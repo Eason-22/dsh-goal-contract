@@ -24,9 +24,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildGoalToolDefinitions } from '../src/tools.js';
+import {
+    buildGoalToolDefinitions,
+    COMPLETION_CONFIRM_CARD_TEXT,
+    COMPLETION_APPROVE_EXAMPLES,
+    COMPLETION_STRICT_APPROVE_MARKERS,
+} from '../src/tools.js';
 import { createLedger, memoryLedgerPort, waitingHumanOf, completionRequestOf } from '../src/ledger.js';
-import { completionReplyVerdict } from '../src/index.js';
+import { completionReplyVerdict, createConfirmCompletionChannel } from '../src/index.js';
 import { completionPendingHintOf, COMPLETION_PENDING_HINT } from '../src/client.js';
 
 const SILENT = { info() {}, warn() {}, debug() {}, error() {} };
@@ -44,7 +49,7 @@ const SILENT = { info() {}, warn() {}, debug() {}, error() {} };
  * @returns {{defs: any[], ledger: any, native: any, confirmCalls: any[]}}
  */
 function makeEnv(opts = {}) {
-    const { confirm = 'none' } = opts;
+    const { confirm = 'none', now: nowFn = null } = opts;
     const ledger = createLedger(memoryLedgerPort());
     const confirmCalls = [];
     // ★ 假原生目标服务：只记「真的做了什么」（create / complete …）。
@@ -76,6 +81,7 @@ function makeEnv(opts = {}) {
     const defs = buildGoalToolDefinitions({
         ledger,
         logger: SILENT,
+        ...(typeof nowFn === 'function' ? { now: nowFn } : {}),
         nativeSync,
         // ★ 宿主记录的「降级许可」通道：**它跟完成确认是两条路**（本文件要证明改范围仍要它）。
         downgradeApproved: async () => false,
@@ -567,4 +573,159 @@ test('★ 0.5.3 反证：把「完成要确认」改回去（complete 直接完�
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 0.5.3 第三轮（t5 评审提的三条 + 队长复验新查出的 F-A / F-B）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 第三轮 · R2-F1：陈旧卡答复不许关掉新目标（点卡确认→restart→再 complete 无新答复 ⇒ 仍 pending）', async () => {
+    // ★ 走**真接线**：宿主通道 createConfirmCompletionChannel（卡路径的答复时刻 = 结算记录的 at）
+    //   ＋ 工具层的 resolveCompletionConfirmation（「答复必须晚于这次申请」那道闸）。
+    const pendingEntries = [];
+    const userSpokeAt = new Map();
+    const lastUserMessages = new Map();
+    const channel = createConfirmCompletionChannel({
+        readPendingEntries: () => pendingEntries,
+        userSpokeAt,
+        lastUserMessages,
+        logger: SILENT,
+    });
+    let clock = 10_000;
+    const env = makeEnv({ confirm: (request) => channel(request), now: () => (clock += 1000) });
+    const sessionId = 's-stale-card';
+    const exec = await declareAndAccept(env, sessionId);
+
+    // ① 第一次 complete：还没有答复 ⇒ 只发起申请（pending）。
+    const first = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(first.status, 'pending_confirmation', '★ 第一次是「申请完成」');
+    const afterFirst = await env.ledger.history(sessionId);
+    const req1 = afterFirst.filter((one) => String(one?.kind ?? '') === 'complete-requested').slice(-1)[0];
+    assert.ok(req1 && req1.at > 0, '★ 要有一条申请（带 at）');
+
+    // ② 用户**点了那张确认卡**：答复时刻 = clickAt（晚于申请时刻）。
+    const clickAt = req1.at + 500;
+    pendingEntries.push({
+        callId: 'call-confirm-card-1',
+        status: 'answered',
+        answer: '确认收尾',
+        answeredAt: clickAt,
+        questions: [{ id: 'q1', question: COMPLETION_CONFIRM_CARD_TEXT }],
+    });
+
+    // ③ 再调一次 complete ⇒ 用户点头了 ⇒ 真的完成。
+    const second = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(second.status, 'ok', `★ 用户点了确认卡 ⇒ 真的收尾（实际：${second.status}）`);
+    assert.equal(second.state, 'complete', '★ 状态是「已完成」');
+    const done = (await env.ledger.history(sessionId)).filter((one) => String(one?.kind ?? '') === 'complete').slice(-1)[0];
+    assert.equal(done.userApproved.at, clickAt, '★★ 账本里的 userApproved.at 必须是**答复时刻**（不是调用时刻）');
+    assert.equal(await countKind(env.ledger, sessionId, 'complete'), 1, '★ 有且只有一条完成记录');
+
+    // ④ 恢复 ⇒ 重新开工。
+    const restarted = await env.lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);
+    assert.equal(restarted.ok, true, '★ 恢复成功');
+    assert.equal(restarted.state, 'active', '★ 恢复后「进行中」');
+
+    // ⑤ 再 complete ⇒ 没有新答复 ⇒ 只发起**新**申请。
+    const third = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(third.status, 'pending_confirmation', '★★ 新申请：只算「申请完成」');
+
+    // ⑥ 再 complete（用户**没有新答复**；待答清单里还是那张旧卡的答复）⇒ 必须仍是 pending_confirmation。
+    const fourth = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(fourth.status, 'pending_confirmation', '★★ 旧卡的答复不许关掉新目标（必须仍是申请完成）');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 目标仍是「进行中」');
+    assert.equal(await countKind(env.ledger, sessionId, 'complete'), 1, '★★ 没有新的完成记录（只有 restart 前那条）');
+});
+
+test('★ 0.5.3 第三轮 · R2-F1：宿主通道的卡路径返回**答复时刻**（不是 Date.now()）', async () => {
+    const pendingEntries = [{
+        callId: 'call-confirm-card-2',
+        status: 'answered',
+        answer: '确认收尾',
+        answeredAt: 4321,
+        questions: [{ id: 'q1', question: COMPLETION_CONFIRM_CARD_TEXT }],
+    }];
+    const channel = createConfirmCompletionChannel({
+        readPendingEntries: () => pendingEntries,
+        userSpokeAt: new Map(),
+        lastUserMessages: new Map(),
+        logger: SILENT,
+    });
+    const verdict = await channel({ goalId: 's-card-at' });
+    assert.equal(verdict.confirmed, true, '★ 用户点了「确认收尾」⇒ confirmed');
+    assert.equal(verdict.at, 4321, '★★ 返回的 at 必须是答复时刻（answeredAt），不是 Date.now()');
+});
+
+test('★ 0.5.3 第三轮 · R2-F2：回执里承诺的每个措辞都必须被判成 approve（回执与词表不许跑偏）', async () => {
+    // ① 回执用的例子必须来自明确措辞表，且每个都被判成 approve。
+    for (const example of COMPLETION_APPROVE_EXAMPLES) {
+        assert.ok(
+            COMPLETION_STRICT_APPROVE_MARKERS.includes(example),
+            `★ 回执例子「${example}」必须在明确措辞表里`,
+        );
+        assert.equal(
+            completionReplyVerdict(example),
+            'approve',
+            `★★ 回执承诺的措辞「${example}」必须被判成 approve（回执与代码不许跑偏）`,
+        );
+    }
+    // ② 回执正文真的把这些措辞承诺给用户。
+    const env = makeEnv({ confirm: 'pending' });
+    const sessionId = 's-receipt-wording';
+    const exec = await declareAndAccept(env, sessionId);
+    const result = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(result.status, 'pending_confirmation', '★ 先拿到「申请完成」的回执');
+    const msg = String(result.message ?? '');
+    for (const example of COMPLETION_APPROVE_EXAMPLES) {
+        assert.ok(msg.includes(example), `★ 回执正文要包含承诺的措辞「${example}」`);
+    }
+    // ③ 回执里**不再**出现旧那句「可以了」（它不在明确措辞表里 ⇒ 代码不认）。
+    assert.equal(msg.includes('可以了'), false, '★★ 回执不许再写「可以了」（代码不认它）');
+});
+
+test('★ 0.5.3 第三轮 · F-A：中文疑问句尾不算点头（「做完了吗」「完成了吗」不带问号也不许 approve）', async () => {
+    for (const question of ['做完了吗', '完成了吗', '可以收尾吗', '算是完成了吗', '做完了么', '完成了？', '完成了吗?']) {
+        assert.notEqual(
+            completionReplyVerdict(question),
+            'approve',
+            `★★ 「${question}」是问句 ⇒ 不许判成 approve`,
+        );
+    }
+    assert.equal(completionReplyVerdict('完成了'), 'approve', '★ 陈述句「完成了」仍然算点头');
+    assert.equal(completionReplyVerdict('确认收尾'), 'approve', '★ 「确认收尾」算点头');
+    assert.equal(completionReplyVerdict('收尾吧'), 'approve', '★ 「收尾吧」算点头');
+
+    // 端到端：**真接线** —— 用户只是问「做完了吗」⇒ 再调 complete 之后目标仍进行中、账本无完成记录。
+    const userSpokeAt = new Map();
+    const lastUserMessages = new Map();
+    const channel = createConfirmCompletionChannel({
+        readPendingEntries: () => [],
+        userSpokeAt,
+        lastUserMessages,
+        logger: SILENT,
+    });
+    const env = makeEnv({ confirm: (request) => channel(request) });
+    const sessionId = 's-fa-question';
+    const exec = await declareAndAccept(env, sessionId);
+
+    const first = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(first.status, 'pending_confirmation', '★ 回合 1：申请完成');
+
+    // 回合 2：用户这一轮只是**问**「做完了吗」（不带问号）。
+    userSpokeAt.set(sessionId, Date.now() + 5000);
+    lastUserMessages.set(sessionId, '做完了吗');
+    const second = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(second.status, 'pending_confirmation', '★★ 用户只是问「做完了吗」⇒ 目标不许被关掉');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 目标仍是「进行中」');
+    assert.equal(await countKind(env.ledger, sessionId, 'complete'), 0, '★★ 账本里不许有完成记录');
+});
+
+test('★ 0.5.3 第三轮 · F-B：已完成 / 已恢复的目标上，面板不许再显示「等你确认完成」', () => {
+    const pending = { kind: 'complete-requested', request: { status: 'pending' }, at: 10 };
+    const complete = { kind: 'complete', at: 20, state: 'complete' };
+    const restart = { kind: 'restart', at: 30, state: 'active' };
+    assert.equal(completionPendingHintOf([pending, complete]), '', '★★ 已完成 ⇒ 不许显示「等你确认完成」');
+    assert.equal(completionPendingHintOf([pending, complete, restart]), '', '★★ 已恢复 ⇒ 不许显示「等你确认完成」');
+    assert.equal(completionPendingHintOf([pending]), COMPLETION_PENDING_HINT, '★ 只有 pending ⇒ 显示');
+    assert.equal(completionPendingHintOf([pending, restart]), '', '★ 已恢复（即便没走 complete）⇒ 不显示');
 });

@@ -141,10 +141,12 @@ test('goal_contract：工具存在；action 必填且只有五个合法值；严
         true,
         '顶层放开：七条路返回字段不同（严格 schema 会让另外几条路当场报废）',
     );
-    // ★ description 有 1000 码点上限（test/tool-descriptions.test.mjs；2026-12-15 t17：英文确认稿 ⇒ 700→1000 语言换算）。
+    // ★ description 有 1100 码点上限（test/tool-descriptions.test.mjs 的 MAX_CODEPOINTS：
+    //   t17 英文确认稿 700→1000（语言换算）⇒ t31 1000→1100（余量）；0.5.3 第三轮 t7 把 goal_lifecycle
+    //   恢复成用户确认的原文 + complete/restart 必要改动 ⇒ 1078 码点（≤1100）。）。
     assert.ok(
-        Array.from(tool.description ?? '').length <= 1000,
-        `goal_contract 的 description 有 ${Array.from(tool.description ?? '').length} 码点，超过 1000`,
+        Array.from(tool.description ?? '').length <= 1100,
+        `goal_contract 的 description 有 ${Array.from(tool.description ?? '').length} 码点，超过 1100`,
     );
 });
 

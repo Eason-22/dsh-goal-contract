@@ -32,8 +32,10 @@ import { buildGoalToolDefinitions, EVIDENCE_TEMPLATE } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
 /** 每条工具 description 的码点上限（与 test/tool-descriptions.test.mjs 同一口径）。
- * ★ 2026-12-15（t17）：四条主描述换成英文确认稿 ⇒ 700 → 1000 码点（语言换算，不是放宽篇幅要求）。 */
-const MAX_CODEPOINTS = 1000;
+ * ★ 2026-12-15（t17）：四条主描述换成英文确认稿 ⇒ 700 → 1000 码点（语言换算，不是放宽篇幅要求）。
+ * ★★ 2026-12-15（t31 / 0.5.3 第三轮 t7）：1000 → 1100 —— 与 test/tool-descriptions.test.mjs 的
+ *   MAX_CODEPOINTS 同一把尺；goal_lifecycle 恢复用户确认的原文＋complete/restart 必要改动后 1078 码点。 */
+const MAX_CODEPOINTS = 1100;
 
 const definitions = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
@@ -109,7 +111,7 @@ test('③ 模板明确写出：semantic 在「只用代码核对」下会被退�
     }
 });
 
-test('④ 码点守门：每条工具 description ≤ 1000 码点（模板不吃这个预算；英文语言换算后的上限）', () => {
+test('④ 码点守门：每条工具 description ≤ 1100 码点（模板不吃这个预算；英文语言换算后的上限）', () => {
     for (const d of definitions) {
         const length = Array.from(d.description ?? '').length;
         assert.ok(

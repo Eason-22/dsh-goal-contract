@@ -628,4 +628,28 @@ test('★★★ 0.5.3：账本里有 pending 的完成申请 ⇒ 面板显示「
         0,
         '★ 没有完成申请 ⇒ 面板不许多这一行',
     );
+
+    // ④ ★★★ 0.5.3 第三轮（· F-B）：**已完成 / 已恢复的目标**上不许再显示「等你确认完成」。
+    //   ★ 真渲染读数（修之前）：账本 [declare, complete-requested(pending), complete] 或
+    //     [.., complete, restart] ⇒ 面板同时渲染「已完成」和「等你确认完成」（两个读侧不是同一把尺）。
+    const completeEntry = {
+        kind: 'complete', at: 11, state: 'complete',
+        reason: '收尾：验收条目都判完了', by: 'root', approvedBy: 'user-approved',
+    };
+    const restartEntry = {
+        kind: 'restart', at: 12, state: 'active',
+        reason: '恢复目标：还有活没干完，重新开工', by: 'root',
+    };
+    const completedTree = renderWith([...V5_ENTRIES, pendingEntry, completeEntry]);
+    assert.equal(
+        collect(completedTree, 'panel-dashboard-completion-hint').length,
+        0,
+        '★★ 已完成的目标上不许再显示「等你确认完成」',
+    );
+    const restartedTree = renderWith([...V5_ENTRIES, pendingEntry, completeEntry, restartEntry]);
+    assert.equal(
+        collect(restartedTree, 'panel-dashboard-completion-hint').length,
+        0,
+        '★★ 已恢复的目标上不许再显示「等你确认完成」',
+    );
 });

@@ -166,6 +166,11 @@ import {
     COMPLETION_CONFIRM_QUESTION_MARK,
     COMPLETION_CONFIRM_OPTION_APPROVE,
     COMPLETION_CONFIRM_OPTION_REJECT,
+    // ★★★ 0.5.3 第三轮（· R2-F2 / F-A）：**「完成确认」的措辞清单**（唯一一份在 tools.js）。
+    //   ★ 肯定词表 / 「指向别的事」词表 / 中文疑问句尾词表 —— 那边是**唯一真相**，这里只 import。
+    COMPLETION_STRICT_APPROVE_MARKERS,
+    COMPLETION_REDIRECT_MARKERS,
+    COMPLETION_QUESTION_TAIL_MARKERS,
     goalIdOf,
     isNativeGoalServiceAvailable,
     registerGoalTools,
@@ -1227,6 +1232,14 @@ export function mergePendingSettles(list, sessionId, stateDir, { logger = consol
             status: rec.status === PENDING_STATUS_VOIDED ? PENDING_STATUS_VOIDED : PENDING_STATUS_ANSWERED,
             answer: typeof rec.answer === 'string' ? rec.answer : null,
         });
+        // ★★★ 0.5.3 第三轮（· R2-F1）：**把「答复时刻」也带给读侧** ——
+        //   结算记录里本来就有 `at`（writePendingSettle 写的那一刻 = 用户点卡的回答时刻）。
+        //   `settlePendingQuestion` 只认 status/answer（那是投影层的公开形状），
+        //   所以这里在合并之后附上 `answeredAt`（读侧用得到；不改投影状态）。
+        const answeredAt = Number(rec.at);
+        if (Number.isFinite(answeredAt) && answeredAt > 0) {
+            next = next.map((item) => (item && item.callId === callId ? { ...item, answeredAt } : item));
+        }
     }
     return next;
 }
@@ -9320,7 +9333,39 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         //   ★ 官方 ask_user_question 的卡**不算**：它不经过这条路径（那张卡是模型自己写的文案）。
         //   ★ 答不上来（失败/过期）不记 —— 没发生的动作不能算「用户说了话」。
         if (delivered && delivered.ok === true) {
-            try { USER_SPOKE_AT.set(id, Date.now()); } catch (error) {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  logger?.debug?.('[' + name + '] 记用户发言失败（不影响这次回答）: ' + (error?.message ?? error)); }
+            const answeredAt = Date.now();
+            try { USER_SPOKE_AT.set(id, answeredAt); } catch (error) {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  logger?.debug?.('[' + name + '] 记用户发言失败（不影响这次回答）: ' + (error?.message ?? error)); }
+            // ★★★ 0.5.3 第三轮（· R2-F1）：**把「用户点卡这一刻」记进待答结算**（at = 答复时刻）。
+            //   ★ 为什么：完成确认通道要靠它判「这次答复必须晚于这次申请」——
+            //     以前卡路径的答复时刻只能读 Date.now()（= 调用那一刻）⇒ 那道闸对卡路径永远成立
+            //     ⇒ 陈旧卡（上一轮点的头）会把重启后的新目标直接关掉。
+            //   ★ 写的是「用户点了哪一项」的原文（selected 的 label + custom），
+            //     与投影那份「已答」的 answer 同义（选项字要在里面，宿主靠它认「点了哪个」）。
+            //   ★ 写失败绝不影响这次回答（appendPendingSettleEvent 自己 catch）。
+            try {
+                const answerText = (Array.isArray(answers) ? answers : [])
+                    .map((one) => {
+                        const parts = [];
+                        const selected = Array.isArray(one?.selected) ? one.selected : [];
+                        const labels = selected
+                            .map((s) => (typeof s === 'string' ? s : String(s?.label ?? '')))
+                            .map((s) => s.trim())
+                            .filter((s) => s !== '');
+                        if (labels.length > 0) parts.push(labels.join('、'));
+                        const custom = typeof one?.custom === 'string' ? one.custom.trim() : '';
+                        if (custom !== '') parts.push(custom);
+                        return parts.join('；');
+                    })
+                    .filter((s) => s !== '')
+                    .join('\n');
+                appendPendingSettleEvent(ctx, id, targetCallId, PENDING_STATUS_ANSWERED, answerText, {
+                    stateDir: diagnosticDir,
+                    logger,
+                });
+            } catch (error) {
+                // degrade: 结算记录写不进 ⇒ 不影响这次回答（只是answeredAt 读不到 ⇒ 工具层 fail-closed）
+                logger?.debug?.('[' + name + '] 记待答结算失败（不影响这次回答）: ' + (error?.message ?? error));
+            }
         }
         return delivered;
     };
@@ -11380,80 +11425,13 @@ const rememberAction = (sessionId, execution) => {
         // 原生目标联动（开关关着时**一个字节都不碰**）。
         nativeSync,
         // ★★★ 0.5.3（第二块）：**「完成确认」通道** —— 问宿主「用户点头了吗」。
-        //
-        // ★ 口径（**与既有批准闸同一把尺**，但只认**真人这一轮的原话**）：
-        //   ① 必须是**真人这一轮发过话**（userSpokeAt > 0 —— 回合结束就作废；
-        //      自动续跑那一轮没有真人发话 ⇒ 不算「他同意了」）；
-        //   ② 说的内容得是**肯定收尾**（rules.js 的 completionConfirmationVerdict：
-        //      疑问句不算、否定词优先、肯定词必须**在开头**）。
-        //   ★ **这一层只报「用户说了什么」**；「这次答复算不算数」（有没有 pending 申请、
-        //     这句话是不是在申请之后）由**工具层**判（tools.js 的 resolveCompletionConfirmation）
-        //     —— 一个决定只留一条路。
-        //   ★ 模型自己填的 approvedBy 不算 —— 宿主只认**用户本人的原话**。
-        confirmCompletion: async ({ goalId: targetGoalId, sessionId: targetSessionId } = {}) => {
-            const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
-            const nothing = { confirmed: false, rejected: false, at: 0, quote: '', question: '' };
-            if (target === '') return nothing;
-            // ★★ ① 用户**答了那张确认卡**（点了选项）⇒ 也是答复。
-            //   ★ 认法：待答清单里那条问题的正文**含卡面上那句问话**
-            //   （模型是照抄卡面的 ⇒ 那句话逐字出现），且**已经有答复**。
-            //   ★ 选项字逐字匹配（**从卡面派生** ⇒ 卡面与代码不会漂）。
-            let card = null;
-            try {
-                const pending = readPendingEntries(target);
-                for (const one of (Array.isArray(pending) ? pending : [])) {
-                    const questions = Array.isArray(one?.questions) ? one.questions : [];
-                    const isConfirmCard = questions.some((q) => String(q?.question ?? '').includes(
-                        COMPLETION_CONFIRM_QUESTION_MARK,
-                    ));
-                    if (!isConfirmCard) continue;
-                    const answer = typeof one?.answer === 'string' ? one.answer : '';
-                    if (answer.trim() === '') continue;
-                    const approved = COMPLETION_CONFIRM_OPTION_APPROVE !== ''
-                        && answer.includes(COMPLETION_CONFIRM_OPTION_APPROVE);
-                    const rejected = !approved
-                        && COMPLETION_CONFIRM_OPTION_REJECT !== ''
-                        && answer.includes(COMPLETION_CONFIRM_OPTION_REJECT);
-                    card = { approved, rejected, answer };
-                    break;
-                }
-            } catch (error) {
-                // degrade: 读不到待答清单 ⇒ 当「没答过卡」（不猜）
-                logger?.debug?.(`[dsh-goal-contract] 读待答清单失败（按没答过卡处理）: ${error?.message ?? error}`);
-                card = null;
-            }
-            if (card?.approved === true) {
-                return {
-                    confirmed: true,
-                    rejected: false,
-                    at: Date.now(),
-                    quote: String(card.answer ?? '').slice(0, 200),
-                    question: COMPLETION_CONFIRM_CARD_TEXT,
-                };
-            }
-            if (card?.rejected === true) {
-                return {
-                    confirmed: false,
-                    rejected: true,
-                    at: Date.now(),
-                    quote: String(card.answer ?? '').slice(0, 200),
-                    question: COMPLETION_CONFIRM_CARD_TEXT,
-                };
-            }
-            // ★★ ② 用户这一轮在**对话里**说了话 ⇒ 看那句话。
-            const spokeAt = Number(userSpokeAt.get(target) ?? 0);
-            if (spokeAt <= 0) return nothing;
-            const spoken = String(lastUserMessages.get(target) ?? '');
-            const quote = spoken.slice(0, 200);
-            const verdict = completionReplyVerdict(spoken);
-            if (verdict === 'approve') {
-                return { confirmed: true, rejected: false, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
-            }
-            if (verdict === 'reject') {
-                return { confirmed: false, rejected: true, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
-            }
-            return { confirmed: false, rejected: false, at: spokeAt, quote, question: '' };
-        },
+        //   ★ 本体抽成模块级函数 {@link createConfirmCompletionChannel}（可单测；这里只接线）。
+        confirmCompletion: createConfirmCompletionChannel({
+            readPendingEntries: (id) => readPendingEntries(id),
+            userSpokeAt,
+            lastUserMessages,
+            logger,
+        }),
         // ★★ 用户最近一次发话的时刻（毫秒）。「用户当面确认」那条通道靠它把关：
         //   只有用户这一轮真的发过话，才允许 byUser 标记里程碑完成。
         // ★★ A5 接线（2026-11-09）：把「会话工作区」解析器**真的**交给 milestone。
@@ -16510,11 +16488,16 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
  *
  * ★ ★ **肯定判定不许只看裸子串**（0.5.3 第二轮修的那一条）：
  *   只看「句子里含有『完成了』」⇒ 「上一个任务完成了，这个先放着」也会被当成
- *   对**这个**目标的点头（失败当成功）。现在收紧成四条：
+ *   对**这个**目标的点头（失败当成功）。现在收紧成五条：
  *   ① **疑问句不算点头**（「完成了？」是问，不是同意）；
- *   ② **否定词优先**（否定 ⇒ 拒绝；词表在 rules.js —— 那是仓里已有的那份，纯函数，不改它）；
- *   ③ **肯定词必须出现在开头**（埋在句中的不算）；
- *   ④ **肯定词必须是明确指向「收尾」的措辞**（见 {@link COMPLETION_STRICT_APPROVE_MARKERS}）
+ *   ② ★★ **中文疑问句尾也不算点头**（0.5.3 第三轮 · F-A blocker）：
+ *      「做完了吗」「完成了吗」**不带问号**也是问 —— 以前只认 '?'/'？' 两个标点
+ *      ⇒ 端到端实测：用户只是问「做完了吗」，目标就被关了（还留了假凭据）。
+ *      现在：**句尾**是「吗 / 么 / 呢 / 吧 / 啦」这些疑问/语气词时，**不算点头**
+ *      （「完成了吧」也是问号的意思；「可以了」不受影响 ⇒ 单独排除「吧」）。
+ *   ③ **否定词优先**（否定 ⇒ 拒绝；词表在 rules.js —— 那是仓里已有的那份，纯函数，不改它）；
+ *   ④ **肯定词必须出现在开头**（埋在句中的不算）；
+ *   ⑤ **肯定词必须是明确指向「收尾」的措辞**（见 {@link COMPLETION_STRICT_APPROVE_MARKERS}）
  *      且**后面不许跟「指向别的事」的词**（「另一个」「别的」「上一个」「先放着」…）——
  *      ⇒ 原话必须**指向这个目标的收尾**，不是「别的事做完了」。
  *
@@ -16530,9 +16513,14 @@ export function completionReplyVerdict(spoken) {
     if (text === '') return '';
     // ① 疑问句不算点头（「完成了？」是问，不是同意）。
     if (/[?？]/u.test(text)) return '';
-    // ② 否定词优先（rules.js 那份词面底稿的否定分支）。
+    // ② ★★ F-A：中文疑问句尾也不算点头（「做完了吗」「完成了吗」——**不带问号**）。
+    //   ★ 只看**句尾**（末尾那几个字），不看句中 ⇒「完成后我问你做完了吗」这种也拦得住。
+    //   ★ 「吧」**单独排除**：它是语气词（「可以了吧」也像问句），
+    //   但「可以了」「收尾吧」这类**明确收尾**的说法不能被误伤 ⇒ 「吧」不进这张表。
+    if (COMPLETION_QUESTION_TAIL_MARKERS.some((one) => text.endsWith(one))) return '';
+    // ③ 否定词优先（rules.js 那份词面底稿的否定分支）。
     if (completionConfirmationVerdict(text) === 'reject') return 'reject';
-    // ③④ 肯定：明确指向收尾的措辞 + 出现在开头 + 后面不跟「别的事」。
+    // ④⑤ 肯定：明确指向收尾的措辞 + 出现在开头 + 后面不跟「别的事」。
     for (const marker of COMPLETION_STRICT_APPROVE_MARKERS) {
         if (!text.startsWith(marker)) continue;
         const rest = text.slice(marker.length);
@@ -16543,43 +16531,102 @@ export function completionReplyVerdict(spoken) {
 }
 
 /**
- * ★★★ 0.5.3 第二轮修复 ③：**明确指向「收尾」**的那些措辞（点头的**唯一**入口）。
+ * ★★★ 0.5.3 第三轮（· R2-F1）：**「完成确认」通道的本体** —— 问宿主「用户点头了吗」。
  *
- * ★ 为什么收得这么窄：点头这句话会被用来**关掉一个目标** ⇒ 误判「同意」最坏
- *   （没人点头就关了 = 失败当成功）。所以只认**明确指向收尾**的说法。
- */
-export const COMPLETION_STRICT_APPROVE_MARKERS = Object.freeze([
-    '确认收尾',
-    '确认完成',
-    '可以收尾',
-    '可以完成',
-    '收尾吧',
-    '收尾了',
-    '收工吧',
-    '收工了',
-    '结束吧',
-    '结束了',
-    '结案了',
-    '就这样吧',
-    '没有别的了',
-    '没有别的',
-    '没问题了',
-    '完成了',
-    '做完了',
-]);
-
-/**
- * ★ 「**指向别的事**」的那些说法（点头句里出现它们 ⇒ 不算对这个目标的点头）。
+ * ★ 为什么抽成模块级（不是内联在 apply() 里）：**能单测**（0.5.3 第三轮那条
+ *   「陈旧卡答复不许关掉新目标」的判别力用例直接调它 + 工具层的 resolveCompletionConfirmation）。
+ *   ★ 接线层（apply 里）只把 `readPendingEntries` / `userSpokeAt` / `lastUserMessages` 传进来。
  *
- * ★ 例：「完成了**另一个**任务」—— 完成的是别的事，不该把**这个**目标关掉。
+ * ★ 这一层**只报「用户说了什么」**（回答的是哪句话、什么时刻、肯定还是否定）；
+ *   「这次答复算不算数」（有没有 pending 申请、答复是不是在申请之后）
+ *   由**工具层**判（tools.js 的 resolveCompletionConfirmation）—— 一个决定只留一条路。
+ *
+ * ★★ 回答时刻（`at`）**必须是答复本身的时刻**（0.5.3 第三轮 · R2-F1）：
+ *   · 卡路径 ⇒ 结算记录里的 `at`（用户点卡那一刻；mergePendingSettles 透传到 `answeredAt`）；
+ *   · 对话路径 ⇒ `userSpokeAt`（用户这一轮发话那一刻）；
+ *   ★ **绝不用 Date.now()**（那会让「答复必须晚于这次申请」那道闸对卡路径永远成立 ⇒
+ *     陈旧卡（上一轮点的头）会把重启后的新目标直接关掉）。
+ *   ★ 拿不到答复时刻 ⇒ 0 ⇒ 工具层那道闸判不过（fail-closed：宁可多问一句）。
+ *
+ * @param {{readPendingEntries: (id: string) => any[], userSpokeAt: Map<string, number>, lastUserMessages: Map<string, string>, logger?: any}} deps
+ * @returns {(input: {goalId?: string, sessionId?: string}) => Promise<{confirmed: boolean, rejected: boolean, at: number, quote: string, question: string}>}
  */
-export const COMPLETION_REDIRECT_MARKERS = Object.freeze([
-    '另一个',
-    '别的',
-    '上一个',
-    '先放着',
-    '另一个任务',
-]);
+export function createConfirmCompletionChannel({
+    readPendingEntries = () => [],
+    userSpokeAt = new Map(),
+    lastUserMessages = new Map(),
+    logger = console,
+} = {}) {
+    return async ({ goalId: targetGoalId, sessionId: targetSessionId } = {}) => {
+        const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
+        const nothing = { confirmed: false, rejected: false, at: 0, quote: '', question: '' };
+        if (target === '') return nothing;
+        // ★★ ① 用户**答了那张确认卡**（点了选项）⇒ 也是答复。
+        //   ★ 认法：待答清单里那条问题的正文**含卡面上那句问话**
+        //   （模型是照抄卡面的 ⇒ 那句话逐字出现），且**已经有答复**。
+        //   ★ 选项字逐字匹配（**从卡面派生** ⇒ 卡面与代码不会漂）。
+        let card = null;
+        try {
+            const pending = readPendingEntries(target);
+            const list = Array.isArray(pending) ? pending : [];
+            // ★ 从**最新**那条往前找：多张确认卡时，用**最近那张已答的卡**的答复时刻
+            //   （否则会停在旧的已答卡上 ⇒ 用户答了新卡也不认）。
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+                const one = list[i];
+                const questions = Array.isArray(one?.questions) ? one.questions : [];
+                const isConfirmCard = questions.some((q) => String(q?.question ?? '').includes(
+                    COMPLETION_CONFIRM_QUESTION_MARK,
+                ));
+                if (!isConfirmCard) continue;
+                const answer = typeof one?.answer === 'string' ? one.answer : '';
+                if (answer.trim() === '') continue;
+                const approved = COMPLETION_CONFIRM_OPTION_APPROVE !== ''
+                    && answer.includes(COMPLETION_CONFIRM_OPTION_APPROVE);
+                const rejected = !approved
+                    && COMPLETION_CONFIRM_OPTION_REJECT !== ''
+                    && answer.includes(COMPLETION_CONFIRM_OPTION_REJECT);
+                // ★ 「答复时刻」= 结算记录里的 `at`（用户点卡那一刻；由 mergePendingSettles 透传到 answeredAt）。
+                card = { approved, rejected, answer, at: Number(one?.answeredAt ?? 0) };
+                break;
+            }
+        } catch (error) {
+            // degrade: 读不到待答清单 ⇒ 当「没答过卡」（不猜）
+            logger?.debug?.(`[dsh-goal-contract] 读待答清单失败（按没答过卡处理）: ${error?.message ?? error}`);
+            card = null;
+        }
+        if (card?.approved === true) {
+            return {
+                confirmed: true,
+                rejected: false,
+                at: Number(card.at ?? 0),
+                quote: String(card.answer ?? '').slice(0, 200),
+                question: COMPLETION_CONFIRM_CARD_TEXT,
+            };
+        }
+        if (card?.rejected === true) {
+            return {
+                confirmed: false,
+                rejected: true,
+                at: Number(card.at ?? 0),
+                quote: String(card.answer ?? '').slice(0, 200),
+                question: COMPLETION_CONFIRM_CARD_TEXT,
+            };
+        }
+        // ★★ ② 用户这一轮在**对话里**说了话 ⇒ 看那句话。
+        const spokeAt = Number(userSpokeAt.get(target) ?? 0);
+        if (spokeAt <= 0) return nothing;
+        const spoken = String(lastUserMessages.get(target) ?? '');
+        const quote = spoken.slice(0, 200);
+        const verdict = completionReplyVerdict(spoken);
+        if (verdict === 'approve') {
+            return { confirmed: true, rejected: false, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
+        }
+        if (verdict === 'reject') {
+            return { confirmed: false, rejected: true, at: spokeAt, quote, question: COMPLETION_CONFIRM_CARD_TEXT };
+        }
+        return { confirmed: false, rejected: false, at: spokeAt, quote, question: '' };
+    };
+}
 
 
 /**

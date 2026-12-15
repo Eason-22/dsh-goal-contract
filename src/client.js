@@ -4976,7 +4976,12 @@ export function completionPendingHintOf(entries) {
     for (let i = list.length - 1; i >= 0; i -= 1) {
         const entry = list[i];
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-        if (String(entry.kind ?? '') !== 'complete-requested') continue;
+        const kind = String(entry.kind ?? '');
+        // ★★★ 0.5.3 第三轮（· F-B）：**与权威读侧 ledger.js 的 completionRequestOf 同一把尺** ——
+        //   遇到 `complete`（已确认完成）或 `restart`（已恢复）⇒ **立刻不显示**
+        //   （再往前翻到更早那条 pending 就会在「已完成 / 已恢复」的目标上挂着「等你确认完成」）。
+        if (kind === 'complete' || kind === 'restart') return '';
+        if (kind !== 'complete-requested') continue;
         const request = entry.request && typeof entry.request === 'object' && !Array.isArray(entry.request)
             ? entry.request
             : null;

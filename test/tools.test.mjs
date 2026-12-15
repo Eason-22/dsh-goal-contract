@@ -3818,10 +3818,11 @@ test('★★★ t129：工具文案不许说「appendMilestones 不需要问用�
     assert.match(appendText, /追加验收/u, '★ appendMilestones 的参数说明要写清「追加验收 = 改验收」');
     assert.match(appendText, /批准/u, '★ appendMilestones 的参数说明要写清「照样要用户批准」');
     assert.match(appendText, /confirmReplace/u, '★ 参数说明要写清它与 confirmReplace 的区别（只加不删 ⇒ 不用 confirmReplace）');
-    // ★ 工具描述有码点硬预算（英文语言换算后的上限 1000）—— 这次不许把它塞爆（另一个守卫会拦，但别靠那个兜底）。
+    // ★ 工具描述有码点硬预算（英文语言换算后的上限：t17 1000 ⇒ t31 1100，与
+    //   test/tool-descriptions.test.mjs 的 MAX_CODEPOINTS 同一把尺）—— 这次不许把它塞爆。
     assert.ok(
-        Array.from(description).length <= 1000,
-        `★ goal_lifecycle 的 description 有 ${Array.from(description).length} 码点，超过 1000`,
+        Array.from(description).length <= 1100,
+        `★ goal_lifecycle 的 description 有 ${Array.from(description).length} 码点，超过 1100`,
     );
 });
 
