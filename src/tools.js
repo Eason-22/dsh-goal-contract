@@ -10898,6 +10898,22 @@ downgradeApproved = null,
                 message: '这个目标已经是「进行中」，不用恢复（本次没有写入账本）。',
             };
         }
+        if (before.state !== 'complete') {
+            // ★ 「等你拍板」的暂停**不许**被一次恢复顺手清掉 ——
+            //   那是「二审说这条得你来定」，得**人**拍板，不是模型能恢复回来的。
+            return {
+                ok: false,
+                status: 'error',
+                goalId,
+                kind: 'restart',
+                revision: await revisionOrZero(goalId),
+                state: String(before.state ?? ''),
+                message: `这个目标现在是「${String(before.state ?? '')}」（不是「已完成」）⇒ 恢复不适用。`
+                    + '恢复只针对**已经结案**的目标（把它重新激活为「进行中」）；'
+                    + '「等你拍板」的暂停得先把那件事定了 —— 继续做该做的事就行。'
+                    + '本次没有写入账本。',
+            };
+        }
         const source = typeof nativeSync?.describeSource === 'function'
             ? String(nativeSync.describeSource(exec))
             : 'unknown';

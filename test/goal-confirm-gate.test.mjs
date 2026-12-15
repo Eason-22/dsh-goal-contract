@@ -293,6 +293,28 @@ test('★ 0.5.3 ④：用户说还没完 ⇒ 目标继续进行中（没有完�
     assert.equal(again.status, 'completion_declined', '★ 用户还没改口 ⇒ 还是「用户说还没完」那一格');
 });
 
+test('★ 0.5.3 ①：恢复**只**针对已结案的目标（「等你拍板」的暂停不许被顺手清掉）', async () => {
+    const env = makeEnv();
+    const sessionId = 's-restart-paused';
+    const exec = execOf(sessionId);
+    await env.lifecycle.execute({ action: 'declare', objective: '把导出功能做完' }, exec);
+    // ★ 造一次「等你拍板」的暂停（二审弃权交人那条路写的就是 pause + 标记）。
+    await env.ledger.append({
+        goalId: sessionId,
+        revision: 1,
+        at: Date.now(),
+        kind: 'pause',
+        state: 'paused',
+        reason: '等你拍板：这条只能你定',
+        by: 'reviewer',
+    });
+
+    const restarted = await env.lifecycle.execute({ action: 'restart', reason: '想重新开工' }, exec);
+    assert.equal(restarted.ok, false, '★★ 目标不是「已完成」⇒ 恢复不适用（不许把「等你拍板」清掉）');
+    assert.match(String(restarted.message ?? ''), /恢复不适用/u, '★ 拒绝文案要说清「恢复只针对已结案的目标」');
+    assert.equal((await env.ledger.state(sessionId)).state, 'paused', '★★ 状态没动（还在等拍板）');
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 // ⑤ 改范围仍然要用户确认（0.5.3 不放宽那道闸）；新增里程碑仍然免批准
 // ═══════════════════════════════════════════════════════════════════════════
