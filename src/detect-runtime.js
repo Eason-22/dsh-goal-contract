@@ -1141,9 +1141,18 @@ export function createDetectRuntime({
                 //   ★ 两句**不会在同一轮撞车**：四个档位的 detectFrom 都 ≥ 3
                 //     ⇒ 第 2 回合现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
                 const askCardText = String(policy?.askCardText ?? '');
-                const idleText = (policy?.action === 'hint' || policy?.action === 'escalate')
-                    ? String(policy.hintText ?? '')
-                    : askCardText;
+                const isHintText = policy?.action === 'hint' || policy?.action === 'escalate';
+                // ★★ t8：到期的那一回合**与现有提示共用同一个注入槽位** ——
+                //   现有提示的原文**一字不改**（放前面），ask 卡提示**接在后面** ⇒ 两句都送达模型。
+                //   ★ 以前是「现有提示优先、ask 卡提示让路」⇒ 它会被顺延，甚至在拦截那一回合
+                //     被暂停提示顶掉（那句就被白白消耗掉了）⇒ 现在不消耗了。
+                //   ★ **拦截那一回合不带它**（暂停提示优先）⇒ 「给过了」的标记不会被吃掉
+                //     ⇒ 同一段的后续轮次仍能补上那句。
+                const idleText = isHintText
+                    ? (askCardText !== ''
+                        ? String(policy.hintText ?? '') + '\n' + askCardText
+                        : String(policy.hintText ?? ''))
+                    : (policy?.action === IDLE_ACTION_STOP ? '' : askCardText);
                 // ★★ t12：**stop 分支**（总纲 §8.4 的四个条件）。
                 //   判据**一个字都没新造**：还是老 `decideIdleAction` 那四个条件
                 //   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），
@@ -1176,13 +1185,15 @@ export function createDetectRuntime({
                 const messageInjected = injected && reminderText !== '';
                 const idleInjected = injected && reminderText === '' && idleText !== '';
 
-                // ★★ t5 修：「本段给过了」这个标记**只在真的注入时**才置位。
+                // ★★ t5/t8：「本段给过了」这个标记**只在真的注入时**才置位。
                 //   以前是「该给就记上」（不等注入）⇒ 那一轮如果槽位被占
-                //   （消息提醒 / 现有提示 / 暂停提示先到），这条固定提示就**永远丢了**：
+                //   （消息提醒先到），这条固定提示就**永远丢了**：
                 //   标记已经记了 ⇒ 同一段的后续轮次不会再给。
                 //   ⇒ 现在：**真的把那句注入出去了**才记；没注入就**不记**
                 //     ⇒ 同一段的后续轮次仍能补上那条固定提示。
-                if (askCardDue && idleInjected && idleText === askCardText) {
+                //   ★ t8：现在那句可以**跟现有提示同一条**送出去（见上面 idleText 的拼法）⇒
+                //     「送出去了」的判据 = 注入文本里含那句原文。
+                if (askCardDue && idleInjected && askCardText !== '' && idleText.includes(askCardText)) {
                     askCardGivenStates.set(sessionId, true);
                 }
 

@@ -15215,9 +15215,9 @@ const rememberAction = (sessionId, execution) => {
                             // ★ 段断了（这一回合有进展 / 还没到第 2 回合）⇒ 「本段给过了」清零。
                             idleAskCardGiven.delete(sessionId);
                         }
-                        // ★★ t5 修：「本段给过了」**只在真的写进待注入队列时**才置位
-                        //   （见下面两处 `idleNoticePending.set(sessionId, askCardText)`）。
-                        //   槽位被现有提示 / 暂停提示占住时**不置位** ⇒ 同一段的后续轮次仍能补上那条。
+                        // ★★ t5/t8：「本段给过了」**只在真的写进待注入队列时**才置位
+                        //   （见下面两处 `idleNoticePending.set(sessionId, …)`）。
+                        //   槽位被暂停提示占住时**不置位** ⇒ 同一段的后续轮次仍能补上那条。
                         // ★★★ t39（方案 A）：取「最近几个自动续跑轮」的正文与动作。
                         //   数据源 = 会话持久化日志（与承诺取证同一个源，见 sessionlog.js）。
                         //   取不到 / 当前轮不是自动续跑轮 ⇒ 空数组 ⇒ 新判据不触发（fail-open，不影响既有判定）。
@@ -15344,14 +15344,22 @@ const rememberAction = (sessionId, execution) => {
                             return;
                         }
                         if (policy.action === 'hint' || policy.action === 'escalate') {
-                            idleNoticePending.set(sessionId, policy.hintText);
+                            // ★★ t8：到期的那一回合**与现有提示共用同一个注入槽位** ——
+                            //   现有提示的原文**一字不改**（放前面），ask 卡提示**接在后面** ⇒ 两句都送达模型。
+                            //   ★ 以前是「现有提示优先、ask 卡提示让路」⇒ 它会被顺延。
+                            const combined = askCardText !== ''
+                                ? policy.hintText + '\n' + askCardText
+                                : policy.hintText;
+                            idleNoticePending.set(sessionId, combined);
+                            // ★ 「本段给过了」只在**真的把那句送出去了**才记（ask 卡提示跟现有提示同一条送出去了）。
+                            if (askCardText !== '') idleAskCardGiven.set(sessionId, true);
                             logger?.info?.('[空转哨兵] ' + policy.action + '：' + policy.reason + '｜' + policy.hintText);
                             return;
                         }
                         // ★★ 2026-12-15：策略层这一轮**没有别的文案**要说 ⇒ 给那条固定提示。
-                        //   ★ 拦截那一轮不给（下面要写暂停提示，优先级更高）。
-                        //   ★ 现有提示优先（上面那两行）：两句不会在同一轮撞车
-                        //     （四个档位的 detectFrom 都 ≥ 3 ⇒ 第 2 回合现有提示还没开始给）。
+                        //   ★ 拦截那一轮不给（下面要写暂停提示，优先级更高）⇒
+                        //     「给过了」的标记**不被吃掉** ⇒ 同一段的后续轮次仍能补上那句。
+                        //   ★ 现有提示与它**同一条**送出去时（上面那个分支）⇒ 它不会因为被占就丢掉。
                         if (askCardText !== '' && policy.action !== 'stop') {
                             idleNoticePending.set(sessionId, askCardText);
                             // ★ 「本段给过了」**真的写进队列了**才记（t5 修）。

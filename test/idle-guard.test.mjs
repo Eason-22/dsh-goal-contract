@@ -1718,20 +1718,29 @@ test('★★★ t5：同一轮现有提示占位（idle verdict 成立）⇒ 这
                 askCard: String(decision?.idle?.askCardText ?? ''),
             });
         }
-        // ★ 第 2 个回合：idle verdict 成立（层3「连续自说自话」4 条）⇒ 现有提示占住槽位
-        //   ⇒ 那条固定提示**没注入**（它到期了，但槽位被占）。
+        // ★ 第 2 个回合：idle verdict 成立（层3「连续自说自话」4 条）⇒ 现有提示占着槽位
+        //   ⇒ t8 起，那条固定提示**跟它同一条**送出去（不再被顺延 / 不再被吃掉）。
         assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个回合它到期了');
         assert.match(rows[1].hint, /^【空转提醒】/, '★ 第 2 个回合给的是现有提示：' + rows[1].hint);
-        assert.equal(rows[1].text, rows[1].hint, '★ 槽位被现有提示占住 ⇒ 固定提示没注入');
-        assert.notEqual(rows[1].text, IDLE_ASK_CARD_PROMPT, '★ 固定提示没跟现有提示挤在同一轮');
-        // ★ 但「本段给过了」**没有**被记上 ⇒ 同一段的后续轮次仍能补上那条固定提示。
-        const later = rows.find((one) => one.text === IDLE_ASK_CARD_PROMPT);
+        assert.ok(rows[1].text.includes(rows[1].hint), '★ 现有提示的原文一字不改地留在同一条注入文本里：' + rows[1].text);
+        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 那条固定提示**同一条**送达（接在现有提示后面）：' + rows[1].text);
         assert.ok(
-            later,
-            '★ 同一段的后续轮次补上了那条固定提示（各回合实际注入：'
+            rows[1].text.indexOf(rows[1].hint) < rows[1].text.indexOf(IDLE_ASK_CARD_PROMPT),
+            '★ 顺序：现有提示在前、ask 卡提示在后',
+        );
+        assert.ok(
+            !rows.slice(2).some((one) => one.text.includes(IDLE_ASK_CARD_PROMPT)),
+            '★ 同一段里不会重复送（各回合实际注入：'
             + JSON.stringify(rows.map((one) => one.text.slice(0, 14))) + '）',
         );
-        assert.ok(later.turnNo > 2, '★ 补上的那一回合在第 2 回合之后（实际：' + later.turnNo + '）');
+        // ★ t8：它**在到期的那一回合**就送出去了 ⇒ 同一段里不会重复送、也不会丢。
+        const later = rows.find((one) => one.text.includes(IDLE_ASK_CARD_PROMPT));
+        assert.ok(
+            later,
+            '★ 那条固定提示确实送达了（各回合实际注入：'
+            + JSON.stringify(rows.map((one) => one.text.slice(0, 14))) + '）',
+        );
+        assert.equal(later.turnNo, 2, '★ 就在**到期的那一回合**送达（不是被顺延到后面）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1774,15 +1783,71 @@ test('★★★ t5：「第2轮」是**回合级**（一个回合里失败调用
         assert.equal(rows[0].askCard, '', '★ 第 1 个没推进的回合不到期（哪怕这一回合里有 2 个子轮）');
         // ★ 第 2 个没推进的回合：到期（判据 = 连续没推进的**回合**数 ≥ 2）。
         assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个没推进的回合才到期');
-        // ★ 这一回合的注入槽位被现有提示占着（idle verdict 成立）⇒ 注入的不是它
-        //   （「占位 ⇒ 不置位 ⇒ 后面还能补上」由上面那条用例钉住）。
-        assert.notEqual(rows[1].text, IDLE_ASK_CARD_PROMPT, '★ 这一回合槽位被现有提示占着（另一条用例钉「后面能补上」）');
+        // ★ 这一回合的注入槽位被现有提示占着（idle verdict 成立）⇒ 那条固定提示
+        //   **跟它同一条**送出去（t8）⇒ 注入文本里两句都在。
+        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 第 2 个回合它跟现有提示同一条送达：' + rows[1].text);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('★★★ t5：legacy 侧接线 —— 连续没进展第 2 个回合 ⇒ 那条固定提示真的进了上下文', async () => {
+test('★★★ t8：槽位被**消息提醒**占住 ⇒ 那句没送出去，但「给过了」**没被吃掉**（后面还能补上）', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-msg-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        const quotes = ['帮我把周报发给张三', '还有别的吗', '那我等等'];
+        for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
+            // ★ 用户每一回合都说了**新**的一句话、模型**什么都没做**（没正文、没工具调用）
+            //   ⇒ 消息提醒先占住槽位；这一回合也**整回合没推进**
+            //   （有用户输入但没有正文 ⇒ 正文轮不算推进）。
+            runtime.onUserMessage({
+                sessionId: 's1',
+                turn: turnNo,
+                decision: {
+                    messages: [{
+                        role: 'user',
+                        source: { kind: 'user' },
+                        content: [{ type: 'text', text: quotes[turnNo - 1] }],
+                    }],
+                },
+            });
+            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
+            rows.push({
+                turnNo,
+                text: String(decision?.text ?? ''),
+                askCard: String(decision?.idle?.askCardText ?? ''),
+            });
+        }
+        // ★ 第 2 个回合它到期了，但槽位被消息提醒占着 ⇒ **没送出去**。
+        assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个回合它到期了');
+        assert.ok(!rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 槽位被占 ⇒ 这一回合没送出去：' + rows[1].text);
+        // ★ 但「给过了」**没有被吃掉** ⇒ 第 3 个回合它**仍然到期**（后面还能补上）。
+        assert.equal(rows[2].askCard, IDLE_ASK_CARD_PROMPT, '★ 下一回合它仍然到期（标记没被吃掉）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+/**
+ * ★ t8：legacy 侧的**接线级**场景（照 t5 那条用例的写法）。
+ *
+ * 真跑：检测模式切 legacy → 立契约 → 连着几轮 `agent/turn-stopping` → 一次 `agent/pre-step`
+ * ⇒ 返回**真正进了模型上下文**的那些文本。
+ *
+ * @param {{tier?: string, turns?: number}} input tier = 生效的档位（默认档 /「不拦截」档）。
+ * @returns {Promise<string[]>} 注入进上下文的文本。
+ */
+async function legacyAskCardInjectedTexts({ tier = IDLE_DEFAULT_RHYTHM_ID, turns = 3 } = {}) {
     const { apply } = await import('../src/index.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-legacy-ask-'));
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-legacy-home-'));
@@ -1791,6 +1856,8 @@ test('★★★ t5：legacy 侧接线 —— 连续没进展第 2 个回合 ⇒ 
     // ★ 「空转拦截」那个开关在 idle-guard.js 里是**模块级缓存**（本进程读过一次就记住）⇒
     //   这里直接把它**定成开**，免得受本机那份配置的影响（同一条的其它用例都用显式 enabled）。
     setIdleEnabled(true);
+    // ★ 档位也是模块级缓存（老判定那一侧走 `getIdleRhythmProfile()`）⇒ 这里定成要测的那一档。
+    setIdleRhythmProfile(tier);
     try {
         // ★ 检测模式切到 **legacy**（老判定自己注入）：<stateDir>/sentinel/config.json
         fs.mkdirSync(path.join(dir, 'sentinel'), { recursive: true });
@@ -1810,7 +1877,9 @@ test('★★★ t5：legacy 侧接线 —— 连续没进展第 2 个回合 ⇒ 
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
         const service = apply(ctx, { stateDir: dir });
-        const sid = 's-legacy-ask-card';
+        // ★ 会话 id **按档位分开**：老判定的「连续无进展」计数是**模块级**的（按 sessionId 分桶），
+        //   同一个 id 连跑两遍 ⇒ 第二遍的计数会接着上一遍 ⇒ 断言就不成立了。
+        const sid = 's-legacy-ask-card-' + tier;
         // 契约（老判定那一侧没有契约就直接退出 ⇒ 什么都不判）。
         await service.ledger.append({
             kind: 'declare', goalId: sid, revision: 1, at: Date.now(), reason: '立契约',
@@ -1825,33 +1894,50 @@ test('★★★ t5：legacy 侧接线 —— 连续没进展第 2 个回合 ⇒ 
         assert.equal(typeof turnStopping, 'function', '★ turn-stopping 必须注册');
         assert.equal(typeof pre, 'function', '★ pre-step 必须注册');
         const payload = (turn) => ({ agent: { session: { id: sid } }, turn, messages: [] });
-        const settle = () => new Promise((resolve) => setTimeout(resolve, 120));
-        // 第 1 个回合：老判定的那个计数器要**先建立工作区基线**（= 0）⇒ 还不到第 2 个没进展回合。
-        await turnStopping(payload(1));
-        await settle();
-        // 第 2 个回合：连续第 1 个没进展回合（计数 = 1）⇒ 仍不到第 2 回合。
-        await turnStopping(payload(2));
-        await settle();
-        // 第 3 个回合：连续第 2 个没进展回合（计数 = 2）⇒ 那条固定提示进待注入队列。
-        await turnStopping(payload(3));
-        await settle();
         const decision = { messages: [{ role: 'user', content: [{ type: 'text', text: '继续' }] }] };
-        const out = await pre(
-            { agent: { session: { id: sid } }, turn: 4, messages: [], step: 1 },
-            async () => decision,
-        );
-        const texts = (out?.messages ?? []).map((one) => String(one?.content?.[0]?.text ?? ''));
-        assert.ok(
-            texts.some((text) => text.includes('goal_ask(action:"ask")')),
-            '★ 那条固定提示真的进了上下文（各条实际注入：'
-            + JSON.stringify(texts.map((one) => one.slice(0, 24))) + '）',
-        );
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
+        // ★ 老判定的那个计数器**第一回合用来建立工作区基线**（= 0）⇒ 它的
+        //   「第 2 个没进展回合」落在**第 3 个回合**（新判定落在第 2 个 ⇒ 两边基线不同，见 docs §9）。
+        // ★ 每一回合收尾后都走一次 pre-step（把那一回合排队的提示真正注入出去）
+        //   —— 待注入队列**只留最新一条** ⇒ 不逐回合取的话，后面的回合会把前面那条盖掉。
+        const injected = [];
+        for (let turn = 1; turn <= turns; turn += 1) {
+            await turnStopping(payload(turn));
+            await settle();
+            const out = await pre(
+                { agent: { session: { id: sid } }, turn, messages: [], step: 1 },
+                async () => decision,
+            );
+            for (const one of (out?.messages ?? [])) {
+                injected.push(String(one?.content?.[0]?.text ?? ''));
+            }
+        }
+        return injected;
     } finally {
         if (prevHome === undefined) delete process.env.DSH_HOME;
         else process.env.DSH_HOME = prevHome;
+        setIdleRhythmProfile(IDLE_DEFAULT_RHYTHM_ID);
         fs.rmSync(dir, { recursive: true, force: true });
         fs.rmSync(home, { recursive: true, force: true });
     }
+}
+
+test('★★★ t8：legacy 侧接线（**默认档**）—— 那条固定提示真的进了上下文', async () => {
+    const texts = await legacyAskCardInjectedTexts({ tier: 'r3-hint2-stop5' });
+    assert.ok(
+        texts.some((text) => text.includes('goal_ask(action:"ask")')),
+        '★ 默认档下那句话真的进了上下文（各条实际注入：'
+        + JSON.stringify(texts.map((one) => one.slice(0, 24))) + '）',
+    );
+});
+
+test('★★★ t8：legacy 侧接线（**「不拦截」档**）—— 那条固定提示同样进了上下文', async () => {
+    const texts = await legacyAskCardInjectedTexts({ tier: 'r3-hint-every-no-stop' });
+    assert.ok(
+        texts.some((text) => text.includes('goal_ask(action:"ask")')),
+        '★「不拦截」档下那句话同样进了上下文（各条实际注入：'
+        + JSON.stringify(texts.map((one) => one.slice(0, 24))) + '）',
+    );
 });
 
 test('★★★ 节奏档位：写盘 → 读回 → 哨兵真读到（下拉框不是摆设）', () => {
