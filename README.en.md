@@ -45,7 +45,11 @@ There is one more gate, and it watches something different from tool calls: an *
 
 ★ **Rhythm**: with the default level, the 3rd consecutive idle round gets **one hint**, the 4th gets **a second hint**, and the 5th **parks the goal** until you are back; after a block it can block **at most once every 8 rounds**. The level is configurable on the panel's "Settings" page (see "The 'Idle intercept' row on the panel" at the end of the "Configuration options" section).
 
-★ One more thing is **fixed**: on the **2nd round without progress** the model always gets one prompt telling it to **post an ask card** with `goal_ask` when it needs your decision (asking in plain text never gets an answer). It does **not** depend on the level (all four levels get it) and it is given **once per streak of rounds without progress** — any progress resets the streak and the next streak gets it again. Round 2 does **not** run the normal hints above; those start at the level's own round (the default level starts at round 3).
+★ One more thing is **fixed**: on the **2nd consecutive idle round** the model always gets one prompt telling it to **post an ask card** with `goal_ask` when it needs your decision (asking in plain text never gets an answer) — measured with the **same ruler as the normal hints above** (with the default level that is the 4th round, and it rides along with the 2nd normal hint in one single injection). It does **not** depend on the level (all four levels get it) and it is given **once per streak** — when the streak breaks, the next streak gets it again.
+
+★ Known edge: the "hint on round 3, block on round 4" level has only **one** normal hint ⇒ the 2nd idle round is the block itself ⇒ the fixed ask-card prompt **cannot be delivered** on that level (pick the default level if you want it).
+
+★ One more: while **sub-agents are still running** the guard stays in the **waiting** state — it never judges idle, never hints and never blocks (you dispatched work, the members are on it, so the guard keeps quiet until you are back).
 
 ### 4. You won't come back to "an idea nobody wrote down"
 

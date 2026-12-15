@@ -1838,6 +1838,134 @@ test('★★★ t8：槽位被**消息提醒**占住 ⇒ 那句没送出去，�
     }
 });
 
+
+test('★★★ t10：真实形态（第1回合把同一个文件读 4 次 ⇒ 有推进 + 重复证据）⇒ 第2回合的提示里带上 ask 卡那句', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-read4-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            // ★ 这一回合把**同一个文件读了 4 次**（成功的读）⇒
+            //   ① 第一次读到了新内容 ⇒ 内核算「有推进」（连续没推进回合数 = 0）；
+            //   ② 四次「同样的动作 → 同样的观察」⇒ 层3「证据式重复」命中 ⇒ 判空转。
+            //   ★ 这正是真机上抓到的形态：第1回合就开始判空转，但「没推进回合数」还没到 2。
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
+                    { content: '文件内容：42 行' },
+                );
+            }
+            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
+            rows.push({
+                turnNo,
+                text: String(decision?.text ?? ''),
+                action: String(decision?.idle?.action ?? ''),
+            });
+        }
+        // ★ 第1回合：第1次提示（**还没到期** ⇒ 不带 ask 卡那句）。
+        assert.equal(rows[0].action, 'hint', '★ 第1回合给第1次提示');
+        assert.ok(!rows[0].text.includes(IDLE_ASK_CARD_PROMPT), '★ 第1次提示里没有那句（还没到期）：' + rows[0].text);
+        // ★★ 第2回合：**连续第 2 次判空转** ⇒ 到期 ⇒ 跟第2条现有提示**同一条**送出。
+        assert.equal(rows[1].action, 'hint', '★ 第2回合给第2次提示');
+        assert.ok(rows[1].text.includes('【空转提醒·第二次】'), '★ 现有第2条提示原文一字不改：' + rows[1].text);
+        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★★ 那句 ask 卡提示同一条送达：' + rows[1].text);
+        // ★ 第3回合：提示用完 ⇒ stop（那一回合**不带**它 —— 已经给过了，标记没被吃掉）。
+        assert.equal(rows[2].action, 'stop', '★ 第3回合进拦截轮');
+        assert.ok(!rows[2].text.includes(IDLE_ASK_CARD_PROMPT), '★ 拦截轮不带它：' + rows[2].text);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t10：「不拦截」档也一样到期（第2次判空转就带上那句）', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-nostop-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint-every-no-stop',
+        idleEnabled: true,
+    });
+    try {
+        const texts = [];
+        for (let turnNo = 1; turnNo <= 2; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
+                    { content: '文件内容：42 行' },
+                );
+            }
+            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
+            texts.push(String(decision?.text ?? ''));
+        }
+        assert.ok(!texts[0].includes(IDLE_ASK_CARD_PROMPT), '★ 第1次判空转还不带它');
+        assert.ok(texts[1].includes(IDLE_ASK_CARD_PROMPT), '★★ 「不拦截」档第2次判空转就带上它：' + texts[1]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t10：空转段断了 ⇒ 「给过了」清零 ⇒ 下一段的第2次判空转还能再给（同一段只给一次）', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-segment-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    // ★ 第3回合是**段断的那一回合**：那一回合目标已终态 ⇒ 判定内核第 2 层给「终态」
+    //   （verdict=terminal、idle=false）⇒ **那一回合不是空转** ⇒ 空转段断了。
+    let turn = 0;
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+        milestones: () => (turn === 3
+            ? [{ id: 'm1', title: '这件事做完了', done: true }]
+            : []),
+    });
+    try {
+        const rows = [];
+        for (turn = 1; turn <= 5; turn += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn, decision: { messages: [] } });
+            // ★ 每一回合把**同一个文件读 4 次** ⇒ 层3「同一动作→同一观察」命中 ⇒ 判空转。
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
+                    { content: '文件内容：42 行' },
+                );
+            }
+            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turn) } });
+            rows.push({
+                turnNo: turn,
+                text: String(decision?.text ?? ''),
+                action: String(decision?.idle?.action ?? ''),
+                verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+            });
+        }
+        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 第一段第2次判空转 ⇒ 给了：' + rows[1].text);
+        assert.equal(rows[2].verdict, 'terminal', '★ 第3回合判的是「终态」（不是空转 ⇒ 段断了）：' + rows[2].verdict);
+        assert.ok(!rows[2].text.includes(IDLE_ASK_CARD_PROMPT), '★ 段断的那一回合不给');
+        assert.ok(!rows[3].text.includes(IDLE_ASK_CARD_PROMPT), '★ 新段的第1次判空转不给：' + rows[3].text);
+        assert.ok(rows[4].text.includes(IDLE_ASK_CARD_PROMPT), '★★ 新段的第2次判空转又给了（标记清零了）：' + rows[4].text);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 /**
  * ★ t8：legacy 侧的**接线级**场景（照 t5 那条用例的写法）。
  *

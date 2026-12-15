@@ -5828,6 +5828,59 @@ export function noProgressStreakFromActions(entries = []) {
     return roundStreak(roundsFromActionLedger(entries));
 }
 
+/**
+ * ★★ 2026-12-15（t10，用户拍板）：这个会话名下**还有几个子代理正在跑**？
+ *
+ * ★ 口径 = **宿主提供的子代理运行状态**（一套覆盖所有团队协作形态，**不认任何生态名**）：
+ *   ① `ctx.subagents.rootOf(agent)` → 这个 agent 所在**子代理树**的根；
+ *   ② `ctx.subagents.listDescendants(root.id, signal)` → 整棵树的条目（**异步**）；
+ *   ③ 逐条看**实时** agent 状态：`ctx.agents.get(entry.id)?.status === 'running'`
+ *      （running = 正在干活 / 有回合在执行；inactive = 没有回合在执行）。
+ *      ★ **diagnostic 行**（读不到的分支）跳过。
+ *   ★ 树根**不算**（它就是本会话的主 agent）⇒ 主会话自己在跑不会把每一轮都算成等待。
+ * ★ 为什么不用「任务状态」：任务可能永远完不成（卡死的 pending 会永远等）⇒ 不能当等待的依据。
+ * ★ 读不到 / 抛错 ⇒ 返回 `running: null`（**不冒充等待**），并把原因带出去（`reason`）。
+ *
+ * @param {{ctx?: any, agent?: any, signal?: any}} input 宿主上下文 + 本回合的活 agent。
+ * @returns {Promise<{running: number|null, entries: number, reason: string}>}
+ */
+export async function readRunningSubagents({ ctx, agent, signal = null } = {}) {
+    const none = { running: null, entries: 0, reason: '' };
+    try {
+        if (!agent || typeof agent !== 'object') {
+            return { ...none, reason: '取不到活 agent ⇒ 不算等待' };
+        }
+        const subagents = serviceOf(ctx, 'subagents');
+        if (!subagents
+            || typeof subagents.rootOf !== 'function'
+            || typeof subagents.listDescendants !== 'function') {
+            return { ...none, reason: '宿主没有子代理服务 ⇒ 不算等待' };
+        }
+        const root = subagents.rootOf(agent);
+        const rootId = String(root?.id ?? root?.sessionId ?? '');
+        if (rootId === '') return { ...none, reason: '取不到子代理树根 ⇒ 不算等待' };
+        const listed = await subagents.listDescendants(rootId, signal);
+        const entries = Array.isArray(listed) ? listed : [];
+        const agentsService = serviceOf(ctx, 'agents');
+        let running = 0;
+        for (const entry of entries) {
+            const id = String(entry?.id ?? '').trim();
+            if (id === '') continue;                                   // ★ diagnostic 行（没有 id）跳过
+            if (entry?.kind === 'diagnostic' || entry?.diagnostic === true) continue;   // ★ diagnostic 行跳过
+            const live = typeof agentsService?.get === 'function' ? agentsService.get(id) : null;
+            if (String(live?.status ?? '') === 'running') running += 1;
+        }
+        return { running, entries: entries.length, reason: '' };
+    } catch (error) {
+        // degrade: 读子代理状态失败 ⇒ 返回 null（**不冒充等待**），调用方按「不算等待」处理并写日志
+        return {
+            running: null,
+            entries: 0,
+            reason: '子代理状态读取失败（' + String(error?.message ?? error) + '）⇒ 不算等待',
+        };
+    }
+}
+
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
 //
 // ★ 这个功能**早就写好了**（`writeChangelogDoc` 在 src/changelog-store.js 第 212 行，
@@ -7453,6 +7506,11 @@ export function apply(ctx, config = {}) {
      *     5000 足够覆盖「慢但没坏」的情况，又不会让每一轮都被拖住。
      */
     const SENTINEL_LEDGER_READ_TIMEOUT_MS = 5000;
+/**
+ * ★★ t10：读「子代理还在跑吗」的**超时**（毫秒）。
+ *   ★ 回合收尾不能被它拖住 ⇒ 超时按「读不到」处理（不冒充等待）。
+ */
+const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
 
     // ★★ t12：数据目录（`<插件根>/data/`）的**过期清理**（用户 2026-11-26 拍板的两档口径）——
     //   启动时清一次（节流：apply() 再被调用也不重扫）。
@@ -7964,12 +8022,32 @@ export function apply(ctx, config = {}) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
           pendingQuestions = null;
         }
+        // ★★ t10（用户拍板）：这个会话名下**还有几个子代理正在跑**？
+        //   · 口径 = 宿主子代理树 + 每个成员的**实时 running 状态**（不认任何生态名）。
+        //   · **异步**（子代理树异步列出来）⇒ 这里 await；带**超时兜底**（不拖住回合收尾）。
+        //   · 读不到 / 超时 / 抛错 ⇒ null ⇒ **不冒充等待**（按其它层判），并写一条日志说明原因。
+        let runningSubagents = null;
+        try {
+          const info = await withSentinelTimeout(
+            readRunningSubagents({ ctx, agent: payload?.agent ?? null }),
+            SENTINEL_SUBAGENT_READ_TIMEOUT_MS,
+            null,
+          );
+          runningSubagents = info?.running ?? null;
+          if (info?.reason) logger.debug?.('[空转哨兵] 子代理状态：' + info.reason);
+        } catch (error) {
+          // degrade: 子代理状态读不出来 ⇒ 按「不算等待」处理（不冒充等待），并写一条 debug 日志
+          runningSubagents = null;
+          logger.debug?.('[空转哨兵] 子代理状态读不出来（按不算等待处理）：' + String(error?.message ?? error));
+        }
         // ③ 判定（运行层自己写审计；这里只关心「要不要注入」）。
         const decision = runtime.onTurnEnd(payload, {
           pendingQuestions,
           // ★ 在跑的团队任务：本插件**不知道**（那是团队插件的事）。
           //   传 null = 「不知道」⇒ 层1 只看派活类调用、层2 不因它误判终态（少判，不误判）。
           pendingTasks: null,
+          // ★★ t10：子代理还在跑 ⇒ 层1 判「等待」（不受 12 轮 / 30 分钟预算限制）。
+          runningSubagents,
         });
         if (!decision || typeof decision !== 'object') return;
         const text = String(decision.text ?? '').trim();

@@ -588,6 +588,10 @@ import './ledger-read-cache.test.mjs';
 import './projection-visible-watermark.test.mjs';
 import './client-fetch-dedupe.test.mjs';
 import './system-prompt-goals-milestones.test.mjs';
+// ★★ 2026-12-15（t10）：空转判定第 1 层「等待态」接上**子代理运行状态**
+//   （子代理还在跑 ⇒ 一直算等待、不判空转）+ 读取层的失败兜底。
+//   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
+import './idle-subagent-waiting.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

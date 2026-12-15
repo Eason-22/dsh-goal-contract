@@ -57,6 +57,8 @@ const ALLOWED_SERVICES = new Set([
     'sessionProjections', 'sessionQuery', 'sessionPersistence',
     // —— 2026-12-15（t17）：系统提示段挂载用的官方宿主服务（证据见 SERVICE_EVIDENCE.systemPrompt）——
     'systemPrompt',
+    // —— 2026-12-15（t10）：子代理树服务（「子代理还在跑」⇒ 空转判定第 1 层判等待）——
+    'subagents',
 ]);
 
 /**
@@ -82,6 +84,31 @@ const SERVICE_EVIDENCE = Object.freeze({
     // ============================================================
     // 方案 B 新增的 3 项：官方宿主服务（每一项都带起始版本 + 证据行）
     // ============================================================
+
+    // ============================================================
+    // 2026-12-15（t10）：子代理树服务
+    //   —— 用来判「这个会话名下还有没有子代理在跑」（在跑 ⇒ 不判空转）。
+    // ============================================================
+
+    subagents: {
+        provider: '@deepseek-ai/dsh-subagent',
+        kind: '官方宿主服务',
+        since: '0.3.0-rc.2',
+        apiSince: '0.3.0-rc.2',
+        evidence: [
+            '@deepseek-ai/dsh-subagent src/index.ts:213  super(ctx, \'subagents\');',
+            '@deepseek-ai/dsh-subagent src/index.ts:307  rootOf(caller: Agent): Agent {',
+            '@deepseek-ai/dsh-subagent src/index.ts:465  listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]> {',
+            '@deepseek-ai/dsh-tool-subagent-control src/list-agents.ts:23  return agents.get(id)?.status === \'running\' ? \'running\' : \'inactive\'',
+            '@deepseek-ai/dsh-tool-subagent-control src/list-agents.ts:98  const entries = await ctx.subagents.listDescendants(root.id, exec.signal)',
+        ],
+        usedIn: 'src/index.js:5853',
+        note: '子代理树服务（宿主归档里的 @deepseek-ai/dsh-subagent 0.3.0-rc.2）：'
+            + 'rootOf(agent) 取所在树的根、listDescendants(root.id, signal) 递归列出整棵树的条目'
+            + '（含 diagnostic 行 = 读不到的分支）。'
+            + '「成员还在跑」用的是 agents 服务的**实时 status**（官方 list_agents 同一把尺子：status === \'running\'）。'
+            + '★ 我们只用它判「这一轮要不要算等待」，不改任何子代理的调度。',
+    },
 
     sessionProjections: {
         provider: '@deepseek-ai/dsh-session-projection',

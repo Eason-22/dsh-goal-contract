@@ -831,6 +831,31 @@ export function detectIdleV2(input = {}) {
     // ── 层1：等待态 ──────────────────────────────────────────────────────
     const dispatch = idleV2DispatchCalls(rounds, raw.teamCalls, now, opts.waitWindowMs);
     const openTeamTasks = idleV2OpenTeamTasks(raw.teamTasks);
+    // ★★ 2026-12-15（t10，用户拍板）：**还有子代理正在跑 ⇒ 一直算等待**。
+    //   · 口径 = 宿主提供的**子代理运行状态**（子代理树 + 每个成员的实时 running 状态），
+    //     **不认任何生态名**、也**不看「任务状态」**（任务可能永远完不成 ⇒ 不能拿它当等待的依据）。
+    //   · 这条**不受等待预算**（12 轮 / 30 分钟）限制 —— 用户要的是
+    //     「子代理还在跑，就一直算等待、不判空转、不提示、不拦截」；
+    //     否则过了 30 分钟又会被判空转，等于没修。
+    //   · 「10 分钟内有派活调用」那条**保持原样**（仍受预算约束，见下面那段）。
+    //   · 没有子代理在跑（树空 / 全是 inactive）⇒ 这里不命中 ⇒ 恢复正常判定（层2/3/4 照旧）。
+    const runningSubagents = Math.max(0, Number(raw.runningSubagents) || 0);
+    if (runningSubagents > 0) {
+        const ev = ['还有 ' + runningSubagents + ' 个子代理正在跑'];
+        return idleV2Verdict({
+            verdict: IDLE_V2_VERDICT_WAITING,
+            layer: IDLE_V2_LAYER_WAITING,
+            idle: false,
+            evidence: ev,
+            reason: '等待态：' + ev.join('；')
+                + '（这一轮不判空转、不提示、不拦截；**不受等待预算限制** —— 子代理还在跑就一直等）',
+            burnRate,
+            windows,
+            confirmed: false,
+            hasEvidence: true,
+            state: nextState,
+        });
+    }
     let waitNote = '';
     if (dispatch.length > 0 || openTeamTasks > 0) {
         const waitRounds = state.wait.rounds + 1;

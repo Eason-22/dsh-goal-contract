@@ -230,7 +230,6 @@ import {
     IDLE_ACTION_STOP,
     IDLE_STOP_MESSAGE,
     IDLE_ASK_CARD_ROUND,
-    idleAskCardDue,
 } from './idle-guard.js';
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -862,18 +861,20 @@ export function createDetectRuntime({
      * 读一个可选的上下文提供器（失败按空处理）。
      *
      * @param {Function|null} provider 提供器。
+     * @param {string} [sessionId] 本回合的会话 id。
      * @returns {any} 读到的值（没有就 null）。
      */
-    function readProvider(provider) {
+    function readProvider(provider, sessionId = '') {
         if (typeof provider !== 'function') return null;
         try {
-            return provider() ?? null;
+            return provider(sessionId) ?? null;
         } catch (err) {
      // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn('上下文读取失败（按空处理）：' + String(err?.message ?? err));
             return null;
         }
     }
+
 
     /**
      * 这一轮**会不会开新回合**？（用来判断上一轮是不是被用户打断了。）
@@ -1086,13 +1087,21 @@ export function createDetectRuntime({
                 const turns = collector.listTurns(sessionId);
                 const rounds = buildIdleV2Rounds(turns);
                 const idleState = idleStates.get(sessionId) ?? createIdleV2State();
+                // ★★ t10：这个会话名下**还有几个子代理正在跑**？
+                //   · 口径 = 宿主子代理树 + 每个成员的**实时 running 状态**（不认任何生态名）。
+                //   · 这一路是**异步**的（子代理树异步列出来）⇒ 由**接线层** await 之后
+                //     通过 context 传进来（onTurnEnd 本身是同步的）；读不到 ⇒ null ⇒ 不冒充等待。
+                const runningSubagentCount = Number(context?.runningSubagents);
                 const idleVerdict = detectIdleV2({
                     now: at,
                     rounds,
-                    milestones: readProvider(milestones),
-                    ownTasks: readProvider(ownTasks),
-                    teamTasks: readProvider(teamTasks),
-                    teamCalls: readProvider(teamCalls),
+                    milestones: readProvider(milestones, sessionId),
+                    ownTasks: readProvider(ownTasks, sessionId),
+                    teamTasks: readProvider(teamTasks, sessionId),
+                    teamCalls: readProvider(teamCalls, sessionId),
+                    runningSubagents: Number.isFinite(Number(runningSubagentCount))
+                        ? Number(runningSubagentCount)
+                        : 0,
                     state: idleState,
                     options: idleOptions ?? undefined,
                 });
@@ -1109,17 +1118,24 @@ export function createDetectRuntime({
                     turns,
                     idleOptions ?? undefined,
                 );
-                const askCardGiven = askCardGivenStates.get(sessionId) === true;
+                // ★★ t10：「本段给过了」这个标记的**清零**跟着**段**走 —— 而那条提示有**两条尺子**：
+                //   ① 「连续第 2 次判空转」（现有提示那把尺子 ⇒ 段 = 一串连续判空转的回合）；
+                //   ② 「连续没进展回合数 ≥ 2」（老判定那把尺子 ⇒ 段 = 一串连续没推进的回合）。
+                //   ★ **两条尺子都断了**才清（否则会重复给 / 该清不清）：
+                //     · ① 断了 = 这一轮判的不是空转；
+                //     · ② 断了 = 连续没推进回合数 < 2（这一串已经断了或从没到过 2）。
+                //   ★ 只在①断了就清 ⇒ ②还活着 ⇒ 同一串里会重复给（这是 t5 之前的坑）。
+                let askCardGiven = askCardGivenStates.get(sessionId) === true;
+                const idleSegmentBroke = idleVerdict.idle !== true;
+                const noProgressSegmentBroke = noProgressRounds < IDLE_ASK_CARD_ROUND;
+                if (idleSegmentBroke && noProgressSegmentBroke) {
+                    askCardGivenStates.delete(sessionId);
+                    askCardGiven = false;
+                }
                 // ★ 用户把模型打断了（这一轮是**补记**）⇒ **不给**那条固定提示：
                 //   那一轮不是「模型自己在原地转」，而是**人**把它叫停的；
                 //   而且补记这一轮本来就可能带「用户那句话没处理」的提醒 ⇒ 不叠第二句。
-                const askCardDue = interrupted
-                    ? false
-                    : idleAskCardDue({ noProgressRounds, given: askCardGiven });
-                if (noProgressRounds < IDLE_ASK_CARD_ROUND) {
-                    // ★ 段断了（这一回合有推进 / 还没到第 2 回合）⇒ 「本段给过了」清零。
-                    askCardGivenStates.delete(sessionId);
-                }
+                const askCardAllowed = interrupted !== true;
 
                 // ③ 节奏：老 decideIdleAction + 用户现有 idle-rhythm.json（不传 rhythm 就是用用户的）
                 const policyInput = { verdict: idleVerdict, state: policyStates.get(sessionId) ?? null };
@@ -1134,12 +1150,15 @@ export function createDetectRuntime({
                 //   ★ 补记（用户打断）那一轮 ⇒ 传 0 ⇒ 策略层不给那条提示（见上面那段注释）。
                 policyInput.noProgressRounds = interrupted ? 0 : noProgressRounds;
                 policyInput.askCardGiven = askCardGiven;
+                policyInput.askCardAllowed = askCardAllowed;
                 const policy = decideIdleAction(policyInput);
                 if (policy?.state) policyStates.set(sessionId, policy.state);
                 // ★★ 注入哪一条：**现有提示优先**（hint / escalate 的文案一个字都不许变），
                 //   这一轮没有别的可说时，才给那条固定的 ask 卡提示。
                 //   ★ 两句**不会在同一轮撞车**：四个档位的 detectFrom 都 ≥ 3
                 //     ⇒ 第 2 回合现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
+                // ★★ t10：到期判据 = **与现有提示同一把尺子**（连续第 2 次判空转 ⇒ 到期）
+                //   + 「连续没进展回合数 ≥ 2」那条并列条件（legacy 侧用的就是它 ⇒ 不回归）。
                 const askCardText = String(policy?.askCardText ?? '');
                 const isHintText = policy?.action === 'hint' || policy?.action === 'escalate';
                 // ★★ t8：到期的那一回合**与现有提示共用同一个注入槽位** ——
@@ -1193,7 +1212,7 @@ export function createDetectRuntime({
                 //     ⇒ 同一段的后续轮次仍能补上那条固定提示。
                 //   ★ t8：现在那句可以**跟现有提示同一条**送出去（见上面 idleText 的拼法）⇒
                 //     「送出去了」的判据 = 注入文本里含那句原文。
-                if (askCardDue && idleInjected && askCardText !== '' && idleText.includes(askCardText)) {
+                if (askCardText !== '' && idleInjected && idleText.includes(askCardText)) {
                     askCardGivenStates.set(sessionId, true);
                 }
 

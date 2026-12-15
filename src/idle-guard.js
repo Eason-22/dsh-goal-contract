@@ -1943,10 +1943,12 @@ export function createIdlePolicyState() {
  *   · 判据与文案都在本模块（**唯一出处**）：{@link idleAskCardDue} / {@link IDLE_ASK_CARD_PROMPT}。
  *
  * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean, rhythm?: object|string|null,
- *          enabled?: boolean, noProgressRounds?: number, askCardGiven?: boolean}} input
+ *          enabled?: boolean, noProgressRounds?: number, askCardGiven?: boolean, askCardAllowed?: boolean}} input
+ *   askCardGiven = 本段（这一串连续判空转）给没给过；
+ *   askCardAllowed = 这一轮允不允许给（补记 / 用户打断那一轮 ⇒ 不给）。
  * @returns {{action: string, hintText: string, askCardText: string, reason: string, state: object, conditions?: object}}
  */
-export function decideIdleAction({ verdict = null, state = null, stopEnabled = true, rhythm = null, enabled = undefined, noProgressRounds = 0, askCardGiven = false } = {}) {
+export function decideIdleAction({ verdict = null, state = null, stopEnabled = true, rhythm = null, enabled = undefined, noProgressRounds = 0, askCardGiven = false, askCardAllowed = true } = {}) {
     const base = createIdlePolicyState();
     const st = { ...base, ...(state && typeof state === 'object' ? state : {}) };
     // ★ 空转拦截「自己的开关」（用户 2026-12-06 拍板「要自己的勾选框」）：
@@ -1955,7 +1957,15 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
     //   默认是「开」⇒ 默认行为与加这个开关之前逐字一致。
     const idleOn = enabled === undefined ? getIdleEnabled() : enabled !== false;
     // ★★ 第 2 轮固定那条提示（开关关着 ⇒ **一律不给**：整个「空转拦截」不参与）。
-    const askCardText = idleOn ? idleAskCardText({ noProgressRounds, given: askCardGiven }) : '';
+    // ★★ 2026-12-15（t10）：到期判据改成**与现有提示同一把尺子** —— 两条并列，任一成立即到期：
+    //   ① 「连续没进展回合数」≥ 第 2 回合（老判定那一侧用的就是这条尺子）；
+    //   ② 「连续第 2 次判空转」（`st.consecutive`）—— **与现有提示同一把尺子**。
+    //   ★ 为什么加②：真机上「新判定」把「第一次读到新内容」算成**有推进** ⇒ 连续没推进回合数
+    //     要到第 3 个回合才够 2 ⇒ 那时提示已用完（进拦截轮）⇒ 那句提示**一次都没送出**。
+    //     改成②之后，它与第 2 条现有提示**同一回合**到期 ⇒ 一定送达。
+    //   ★ legacy 侧**不受影响**：老判定自己算那条提示（只用①这条尺子，见 src/index.js）。
+    const askCardBase = idleOn && askCardAllowed !== false && askCardGiven !== true;
+    const askCardRounds = normalizeNoProgressRounds(noProgressRounds);
     if (!idleOn) {
         return {
             action: IDLE_ACTION_CONTINUE,
@@ -1974,10 +1984,25 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
     const hintCooldown = profile.hintCooldownRounds;
     // ★ 不是空转 ⇒ 循环断了 ⇒ 提示计数归零（下一次循环重新给两次机会）。
     if (verdict?.idle !== true) {
-        return { action: IDLE_ACTION_CONTINUE, hintText: '', askCardText, reason: '不是空转', state: createIdlePolicyState() };
+        // ★ 这一轮**不是空转** ⇒ 「连续判空转」那条尺子不适用（空转段断了）⇒
+        //   只看「连续没进展回合数」那条（**老判定那一侧用的就是它**）。
+        return {
+            action: IDLE_ACTION_CONTINUE,
+            hintText: '',
+            askCardText: askCardBase && askCardRounds >= IDLE_ASK_CARD_ROUND ? IDLE_ASK_CARD_PROMPT : '',
+            reason: '不是空转',
+            state: createIdlePolicyState(),
+        };
     }
     st.consecutive = (Number(st.consecutive) || 0) + 1;
     const n = st.consecutive;
+    // ★ 到期 = **两条并列，任一成立即可**：
+    //   ① 「**连续第 2 次判空转**」（`n` = 现有提示用的那把尺子 —— 与现有提示同一把尺子）；
+    //   ② 「连续没进展回合数 ≥ 2」（**老判定那一侧用的就是它** ⇒ legacy 行为不回归）。
+    const askCardText = askCardBase
+        && (n >= IDLE_ASK_CARD_ROUND || askCardRounds >= IDLE_ASK_CARD_ROUND)
+        ? IDLE_ASK_CARD_PROMPT
+        : '';
     const hintsUsed = Math.max(0, Number(st.hintsUsed) || 0);
     const lastHintAt = Number.isFinite(st.lastHintAt) ? st.lastHintAt : -Infinity;
     const lastEscalateAt = Number.isFinite(st.lastEscalateAt) ? st.lastEscalateAt : -Infinity;
