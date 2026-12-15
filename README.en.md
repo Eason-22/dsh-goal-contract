@@ -215,13 +215,15 @@ These tools are for the AI to use; you normally don't call them by hand — what
 
 > ⚠ The exceptions: **closing** a goal needs your confirmation, and so do **changing scope / acceptance / waiving acceptance** (unchanged rule); **adding a milestone** still needs nothing from you.
 
-**Three details worth knowing** (so you are not puzzled when you audit the ledger later):
+**A few details worth knowing** (so you are not puzzled when you audit the ledger later):
 
 - **Fallback**: in the rare case where the host has no completion-confirmation channel wired up (the plugin running on a host without that line), closing falls back to the **0.5.2 behaviour** — one `complete` call closes the goal outright. You can tell afterwards: such a completion record has **no** `userApproved` credential (that is, no record of who confirmed and when). With the credential, the close **was** confirmed by you.
 - **Across a restart: chat answers are cleared, card answers persist**:
   - A confirmation or a "not done yet" said **in chat** lives in **this process's memory** and is **cleared by a restart** ⇒ it does **not** count, you have to **say it again** (the model hangs the confirmation card again).
   - An answer you give by **clicking the card** is recorded **on disk** (with the click time) ⇒ it **survives a restart**; that timestamp is what the "the answer must be later than this request / the latest decline" check relies on (an old clicked card never closes a new goal).
-- **Confirming again after a "not done yet"**: after you clicked "not done yet" or said so in chat, your **next** confirmation counts right away — click "确认收尾" on the new card, or say "完成了 / 确认收尾 / 可以收尾 / 收工吧" in chat; you do not have to repeat it twice. Whichever is newer wins between the card and chat (a "not done yet" said in chat after clicking the card still blocks closing). Questions such as "做完了吗 / 做完了没 / 做完了吧" do not count as confirmation.
+- **Confirming again after a "not done yet"**: after you clicked "not done yet" or said so in chat, your **next** confirmation counts right away — click "确认收尾" on the **new confirmation card the model hangs again**, or say "完成了 / 确认收尾 / 可以收尾 / 收工吧" in chat; you do not have to repeat it twice. The model is told to hang a fresh card (copied verbatim) before asking you again. Whichever is newer wins between the card and chat (a "not done yet" said in chat after clicking the card still blocks closing).
+- **Questions do not count as confirmation (same ruler for chat and card)**: questions and rhetorical questions such as "做完了吗 / 做完了没 / 做完了吧 / 可以收尾了吧" — whether said in chat or written in the confirmation card's **remark** — do **not** count as confirmation. Only an explicit go-ahead to close does.
+- **The confirmation card is recognised only when copied verbatim**: it must contain the sentence "要不要现在收尾" word for word (the receipt tells the model to copy the card and its two options exactly). A rewritten card, or your "确认" on some other approval card (for example a scope-change card asking "确认完成这次修改吗？"), does **not** count as closing confirmation — the plugin returns a diagnostic telling the model to copy the card again.
 
 ### What an acceptance item looks like
 

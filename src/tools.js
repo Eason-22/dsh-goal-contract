@@ -3243,70 +3243,20 @@ export const COMPLETION_QUESTION_TAIL_MARKERS = Object.freeze([
 ]);
 
 /**
- * ★★★ 0.5.3 第四轮（· R3-F7）：**确认卡识别**的宽容提示词 —— 模型改写了卡面或选项也认得出。
+ * ★★★ 0.5.3 第五轮（· R4-F1 / R4-F2）：**t10 的「宽容确认卡归档」已删 —— 它把闸放宽过头**。
  *
- * ★ 以前只认**字面**：问题正文含「要不要现在收尾」且答复含「确认收尾」——
- *   模型把卡面换个说法（「这个目标差不多了，要不要收一下尾？」）就**静默失效**（用户点了也不算数）。
- *   ★ 这一版：问题正文含下面任一个词（或含「收…尾」这种拆开的说法）⇒ 认成确认卡；
- *     答复用 {@link COMPLETION_CARD_APPROVE_HINTS} / {@link COMPLETION_CARD_REJECT_HINTS} 判（否定优先）。
- *   ★ 仍认不出来时**不再静默**：通道会给出 diagnostic（日志 warn + 回执里带一行诊断）。
+ * ★ 删掉了什么（连名字一起删，§14「删掉机制，连名字一起删」）：
+ *   `COMPLETION_CONFIRM_QUESTION_HINTS` / `COMPLETION_CARD_APPROVE_HINTS` /
+ *   `COMPLETION_CARD_REJECT_HINTS` / `completionCardAnswerVerdict`。
+ * ★ 为什么删（t11 复审实测的两个最坏方向的洞）：
+ *   · **一套口径两把尺**：卡答复走宽容版、对话答复走 `completionReplyVerdict`（有中文反问保护）
+ *     ⇒ 同一句「做完了没」在对话里不算点头、写在卡备注里却算 ⇒ 目标被关（R4-F1）。
+ *   · 宽容版还含**裸「确认」**与关键词认卡（收尾 / 收工 / 结案 / 确认完成…）
+ *     ⇒ 一张无关的改范围批准卡（「确认完成这次修改吗？」）答一句「确认」就把目标关了（R4-F2）。
+ * ★ 现在只有**一把尺**：`src/index.js` 的 `completionReplyVerdict` —— 对话与卡两路都调它；
+ *   确认卡只认**照抄的卡面**（`isCompletionConfirmQuestion` 只认字面「要不要现在收尾」），
+ *   答复时刻必须晚于最近一次申请 / 拒绝（工具层 `resolveCompletionConfirmation`）。
  */
-export const COMPLETION_CONFIRM_QUESTION_HINTS = Object.freeze([
-    '收尾',
-    '收一下尾',
-    '收个尾',
-    '收工',
-    '结案',
-    '确认完成',
-    '确认收尾',
-    '完成确认',
-]);
-
-/** 确认卡的答复里表示「同意收尾」的宽容提示词（命中即算点头——否定优先，见下）。 */
-export const COMPLETION_CARD_APPROVE_HINTS = Object.freeze([
-    '确认收尾',
-    '确认完成',
-    '可以收尾',
-    '可以完成',
-    '收尾',
-    '收工',
-    '结案',
-    '完成了',
-    '做完了',
-    '确认',
-]);
-
-/** 确认卡的答复里表示「还没完 / 先不收尾」的宽容提示词（**先判**：否定优先）。 */
-export const COMPLETION_CARD_REJECT_HINTS = Object.freeze([
-    '还没完',
-    '没完',
-    '还没完成',
-    '没收尾',
-    '先不收',
-    '不要收',
-    '别收',
-    '不确认',
-    '先不',
-    '继续',
-]);
-
-/**
- * ★★★ 0.5.3 第四轮（· R3-F7）：**确认卡的答复**怎么归档（approve / reject / 认不出来）—— 宽容版。
- *
- * ★ 为什么宽容：卡面/选项是模型照抄的，它可能改写措辞。只认两个字面选项 ⇒ 用户点了也不算数。
- * ★ **否定优先**：「先不收尾」里有「收尾」—— 先看否定词 ⇒ 不会被当成同意。
- * ★ 返回 `''` = 认不出来（调用方会留诊断，不猜成同意）。
- *
- * @param {string} answer 用户对确认卡的答复原文（selected 的标签 / custom）。
- * @returns {'approve'|'reject'|''}
- */
-export function completionCardAnswerVerdict(answer) {
-    const text = String(answer ?? '').replace(/^[·•\s]+/u, '').trim().toLowerCase();
-    if (text === '') return '';
-    if (COMPLETION_CARD_REJECT_HINTS.some((one) => text.includes(one))) return 'reject';
-    if (COMPLETION_CARD_APPROVE_HINTS.some((one) => text.includes(one))) return 'approve';
-    return '';
-}
 
 /**
  * ★★★ 0.5.3 第二轮修复：那张确认卡的**机器可读规格**。
@@ -10479,7 +10429,13 @@ downgradeApproved = null,
         //     「完成了」会把一个**还没问过他**的目标直接关掉（失败当成功）。
         //   ⇒ 没有申请 ⇒ 这次 approve **作废** ⇒ 只能 pending ⇒ 模型必须先挂那张问句卡，
         //     等用户答了再调一次 complete（那时才有申请、才认他的答复）。
-        //   ★ **reject 不受这条限制**（用户说「还没完」⇒ 目标继续进行中，这个语义任何时候都对）。
+        //   ★★★ 0.5.3 第五轮（· R4-F3）：**reject 也绑定「这一次申请」**（与 approve 同一道闸）。
+        //     · 只有**答复时刻晚于最近一次申请 / 拒绝**的拒绝才作数（`afterRequest`）。
+        //     · 以前 reject 不看时刻 ⇒ 旧卡上那句「还没完」被每一次后续 complete 重读成「用户刚又拒绝了」
+        //       ⇒ 拒绝后模型再调 complete 永远拿到 completion_declined、永远拿不到「去挂新卡」的指令，
+        //       而且每调一次就往账本多写一条 declined 申请。
+        //     · 现在：陈旧的 reject **不算数** ⇒ 走「还没人答复」那条路（pending_confirmation）⇒
+        //       模型拿到「照抄卡面重新挂一张确认卡」的指令；重复调用也不再写 declined 条目。
         const hasPendingRequest = request?.pending === true;
         // ★★★ 0.5.3 第四轮（· R3-F2）：**「拒绝」是这一次申请的结论 —— 但不是永久作废**。
         //   ★ 以前：declined ⇒ `hasPendingRequest` 为 false ⇒ 用户下一句「完成了」被作废；
@@ -10491,6 +10447,7 @@ downgradeApproved = null,
         //       （= 你拒绝之后的第一次同意就算数，不再要求「最新一条申请是 pending」）；
         //     · 最新是 complete / restart / 什么都没有 ⇒ **不认任何旧答复**（先申请，再谈点头）。
         //   ★ 比较基准 = 最近一次结论（pending 申请 / declined）的时刻 —— 不再只看「最新一条申请」。
+        //   ★ 同一道闸管**两件事**：approve（点头）与 reject（还没完）—— 「这次答复算不算对这次申请的回应」。
         const lastDeclined = request?.status === 'declined';
         const approvable = hasPendingRequest || lastDeclined;
         const spokeAt = Number(verdict?.at ?? 0);
@@ -10512,7 +10469,8 @@ downgradeApproved = null,
                 },
             };
         }
-        const declined = verdict?.rejected === true;
+        // ★ R4-F3：拒绝也过同一道 `afterRequest` 闸 —— 陈旧的「还没完」不是对这次申请的回应。
+        const declined = verdict?.rejected === true && afterRequest;
         const at = now();
         // ★ 记一条「完成申请」（pending = 还在等；declined = 用户说还没完 ⇒ 销掉那次申请）。
         //   ★ **pending 时不重复写**（已经有一次待确认的申请就别再记一条 —— 少一条噪音）。
@@ -10840,7 +10798,15 @@ downgradeApproved = null,
                 confirmed: false,
                 confirmationAt: 0,
                 message: `「${reason}」—— 但用户说还没完 ⇒ 这个目标**继续进行中**（没有收尾，也没有完成记录），自动续跑会恢复。`
-                    + '要接着做就接着做；真要收尾时再调一次 goal_lifecycle（action:"complete"）。'
+                    + '要接着做就接着做。'
+                    // ★★★ 0.5.3 第五轮（· R4-F3）：**拒绝之后给明确下一步** ——
+                    //   以前这里只写「真要收尾时再调一次 complete」⇒ 模型照着调还是拿到 declined
+                    //   （旧卡的「还没完」被重读）⇒ 永远拿不到「去挂新卡」的指令 ⇒ 用户再也答不到。
+                    //   现在：旧拒绝已被时间闸挡住，模型必须**重新挂一张确认卡**才能再问用户一次。
+                    + '\n★ 下一步（想再次申请收尾时）：**重新挂一张确认卡** —— 调 goal_ask(action:"ask") 把下面这张卡'
+                    + `**照抄**挂给用户（卡面与两个选项逐字照抄；不照抄的卡不算数）：\n${COMPLETION_CONFIRM_CARD_TEXT}`
+                    + '\n用户答完**再调一次** goal_lifecycle(action:"complete")（同样的 reason）。'
+                    + '（陈旧的「还没完」不会再生效；用户没新答复时再调 complete 只会拿到 pending_confirmation。）'
                     + (String(confirmationOutcome.quote ?? '') !== ''
                         ? `（用户这一轮的原话：「${String(confirmationOutcome.quote).slice(0, 120)}」）`
                         : ''),

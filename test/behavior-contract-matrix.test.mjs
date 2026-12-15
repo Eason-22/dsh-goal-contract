@@ -255,6 +255,9 @@ const MATRIX = [
     },
     {
         // ★★★ 0.5.3（第二块）：**用户说还没完** ⇒ 目标继续进行中（没有完成记录）。
+        // ★★★ 第五轮（R4-F3）：reject 也绑定「这一次申请」（答复时刻必须晚于最近一次申请）
+        //   ⇒ 这一格先走一步「申请完成」（setup 里那次 complete），用户**之后**说「还没完」，
+        //   这一格自己的 complete 才是「拒绝·用户说还没完」那条真实返回路径。
         id: 'goal_lifecycle/complete/拒绝·用户说还没完',
         tool: 'goal_lifecycle', action: 'complete', path: '拒绝·用户说还没完', env: 'declined',
         setup: [
@@ -263,6 +266,7 @@ const MATRIX = [
                 milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
             }],
             ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+            ['goal_lifecycle', { action: 'complete', reason: '第一次：申请完成（等用户确认）' }],
         ],
         args: { action: 'complete', reason: '收尾：验收条目都判完了' },
         expect: {
@@ -818,10 +822,12 @@ function makeEnv(kind) {
         //   ★ 别的档位**不注入**这条通道 ⇒ 走 0.5.2 的老口径（没法问人时的兜底）。
         ...(['pending-confirm', 'declined', 'confirmed'].includes(kind)
             ? {
+                // ★★★ 第五轮（R4-F3）：approve / reject 都要晚于最近一次申请才作数 ⇒ 这里的答复时刻取
+                //   「现在 + 60 秒」（表示用户是在申请挂出之后才说的；同毫秒会被严格 `>` 判成「申请之前」）。
                 confirmCompletion: async () => (kind === 'confirmed'
-                    ? { confirmed: true, rejected: false, at: Date.now(), quote: '完成了', question: '要收尾吗？' }
+                    ? { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '完成了', question: '要收尾吗？' }
                     : (kind === 'declined'
-                        ? { confirmed: false, rejected: true, at: Date.now(), quote: '还没完', question: '要收尾吗？' }
+                        ? { confirmed: false, rejected: true, at: Date.now() + 60_000, quote: '还没完', question: '要收尾吗？' }
                         : { confirmed: false, rejected: false, at: 0, quote: '', question: '' })),
             }
             : {}),
