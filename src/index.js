@@ -166,6 +166,8 @@ import {
     COMPLETION_CONFIRM_QUESTION_MARK,
     COMPLETION_CONFIRM_OPTION_APPROVE,
     COMPLETION_CONFIRM_OPTION_REJECT,
+    // ★★★ 0.5.3 第七轮（· R6-A）：两个选项整行的「字 + 插件说明原文」—— 归一化只截**这两句已知说明**。
+    COMPLETION_CONFIRM_OPTION_SPECS,
     // ★★★ 0.5.3 第三轮（· R2-F2 / F-A）：**「完成确认」的措辞清单**（唯一一份在 tools.js）。
     //   ★ 肯定词表 / 「指向别的事」词表 / 中文疑问句尾词表 —— 那边是**唯一真相**，这里只 import。
     COMPLETION_STRICT_APPROVE_MARKERS,
@@ -16585,7 +16587,8 @@ function isCompletionApproveTail(rest) {
 }
 
 /**
- * ★★★ 0.5.3 第六轮（· R5-A）：**点卡答复的文字归一化** —— 整行选项也认得出。
+ * ★★★ 0.5.3 第六轮（· R5-A）／第七轮（· R6-A）：**点卡答复的文字归一化** —— 整行选项也认得出，
+ *   但**只截插件自己写入的那两句选项说明原文**，用户自己写的「—— …」保留下来参与判定。
  *
  * ★ 为什么要归一化：回执叫模型「卡面与两个选项逐字照抄」，而卡面上那两行是整行——
  *   「· 确认收尾 —— 我把目标标成「已完成」，自动续跑随之停下。」。
@@ -16594,9 +16597,15 @@ function isCompletionApproveTail(rest) {
  *   （严格表要 startsWith，行首是「· 」）⇒ 用户点了「确认收尾」目标关不掉（两侧不对称）。
  * ★ 归一化只做两件事（判定仍是同一把尺 completionReplyVerdict）：
  *   ① 逐行去掉行首的「·」「•」「-」「*」等符号与空白；
- *   ② 把「—— 说明」截掉（截到下一个「；」或行尾 —— 「；」之后是用户自己写的备注，要留着）。
- *   例：「· 确认收尾 —— 我把目标标成…。」⇒「确认收尾」；
- *       「· 确认收尾 —— 说明；做完了没」⇒「确认收尾；做完了没」（备注里写反问句仍不算点头）。
+ *   ② **只有当**这一行以某个选项字（确认收尾 / 还没完）开头、紧跟分隔符（「——」/「—」/「--」）、
+ *      且分隔符之后**逐字就是插件卡面里那句说明原文**（见 COMPLETION_CONFIRM_OPTION_SPECS）时，
+ *      才把那段**已知说明**截掉、只留选项字（说明后若紧跟「；」则连「；」及之后的用户备注一起保留）。
+ *   ★ 其余「—— …」**一律不截**（那是用户自己打的字，要参与判定）：
+ *     「确认收尾 —— 但还有活没干完」⇒ 原样保留 ⇒ completionReplyVerdict 判 **reject**（「还有」是否定词）。
+ *     t17 复审 R6-A：第六轮的「见 —— 就截到行尾」会把这句话截成「确认收尾」⇒ approve ⇒ 目标被误关。
+ *   例：「· 确认收尾 —— 我把目标标成…自动续跑随之停下。」⇒「确认收尾」；
+ *       「· 确认收尾 —— 说明原文；做完了没」⇒「确认收尾；做完了没」（备注里写反问句仍不算点头）；
+ *       「确认收尾 —— 但还有活没干完」⇒ 原样（不点头，按否定词判 reject）。
  *
  * @param {string} answer 用户对确认卡的答复原文（整行选项 / 短选项字 / 备注）。
  * @returns {string} 归一化后的文字（空串 = 没答）。
@@ -16607,10 +16616,43 @@ export function normalizeCompletionCardAnswer(answer) {
     return raw.split(/\r?\n/u).map((line) => {
         const trimmed = line.trim();
         const noBullet = trimmed.replace(/^[·•\-–—*●○▪]+\s*/u, '');
-        // 「X —— 说明；备注」⇒「X；备注」；「X —— 说明」⇒「X」。
-        const noDescription = noBullet.replace(/\s*(?:——|—|--)\s*[^；;\n]*/u, '');
-        return noDescription.trim();
+        return stripKnownOptionDescription(noBullet).trim();
     }).join('\n').trim();
+}
+
+/**
+ * ★★★ 0.5.3 第七轮（· R6-A）：把**插件已知的那段选项说明原文**从一行里截掉（只截已知的；其余原样返回）。
+ *
+ * 认法（三道都要满足 —— 缺一不截）：
+ *   ① 这一行**以某个选项字开头**（「确认收尾」/「还没完」）；
+ *   ② 紧跟分隔符（「——」/「—」/「--」）与可空白；
+ *   ③ 分隔符之后**逐字就是**该选项在卡面里的说明原文（`COMPLETION_CONFIRM_OPTION_SPECS[].description`）。
+ * 截掉说明之后：
+ *   · 什么都没了 ⇒ 返回选项字（「确认收尾」）；
+ *   · 紧跟「；」/「;」⇒ 返回「选项字 + 备注原文」（用户自己写的备注要留着，照常送判定）；
+ *   · 还跟着别的字（用户自己续写的内容）⇒ **不截** —— 说明后面还有话，那整句交给判定（多半不算点头）。
+ * 不满足三道的（「确认收尾 —— 但还有活没干完」这种用户自定义的「—— …」）⇒ **原样返回**。
+ *
+ * @param {string} body 已去行首符号与空白的单行答复文字。
+ * @returns {string}
+ */
+function stripKnownOptionDescription(body) {
+    for (const spec of COMPLETION_CONFIRM_OPTION_SPECS) {
+        const label = String(spec?.label ?? '');
+        const description = String(spec?.description ?? '');
+        if (label === '' || description === '') continue;
+        if (!body.startsWith(label)) continue;
+        const afterLabel = body.slice(label.length);
+        const dash = /^\s*(?:——|—|--)\s*/u.exec(afterLabel);
+        if (dash === null) continue; // 不是「选项字 + 分隔符」开头的整行 ⇒ 不截
+        const afterDash = afterLabel.slice(dash[0].length);
+        if (!afterDash.startsWith(description)) continue; // 分隔符后面不是插件那句说明原文 ⇒ 用户自己写的 ⇒ 不截
+        const rest = afterDash.slice(description.length);
+        if (rest === '') return label;
+        if (/^[；;]/u.test(rest)) return `${label}${rest}`; // 「；」之后是用户备注：留着
+        // 说明原文后面还跟着别的字 ⇒ 不截（原样参与判定）。
+    }
+    return body;
 }
 
 /**

@@ -3285,6 +3285,33 @@ export const COMPLETION_CONFIRM_OPTION_REJECT = COMPLETION_CONFIRM_OPTION_LABELS
 export const COMPLETION_CONFIRM_QUESTION_MARK = '要不要现在收尾';
 
 /**
+ * ★★★ 0.5.3 第七轮（· R6-A）：**插件自己写入的那两条选项整行的「字 + 说明」原文**（从卡面派生）。
+ *
+ * ★ 为什么要有这张表：点卡答复的归一化（`src/index.js` 的 `normalizeCompletionCardAnswer`）要
+ *   把「整行选项」里的**插件说明**截掉、只留选项字；可它**不能截用户自己写的「—— …」**：
+ *   「确认收尾 —— 但还有活没干完」里的「但还有活没干完」是用户的折扣（未归一化时原判定是 reject）
+ *   ⇒ 以前那条「见 —— 就截到行尾」的正则把它截成「确认收尾」⇒ approve ⇒ 目标被误关（t17 复审 R6-A）。
+ * ★ 现在只认**卡面里逐字写着的那两句说明原文**（卡面是唯一真相）：
+ *   `{ label, description, line }` —— label = 选项字（确认收尾 / 还没完）；
+ *   description = 「——」后面那句插件原文；line = 整行（「· 确认收尾 —— …」）。
+ *   只有「以选项字开头 + 紧跟分隔符 + 与 description **逐字一致**」才截；其余「—— …」一律保留、参与判定。
+ */
+export const COMPLETION_CONFIRM_OPTION_SPECS = Object.freeze(
+    COMPLETION_CONFIRM_CARD_TEXT
+        .split('\n')
+        .slice(1)
+        .map((raw) => {
+            const line = String(raw).trim();
+            const body = line.replace(/^·\s*/u, '');
+            const split = /^(.*?)\s*(?:——|—|--)\s*(.*)$/u.exec(body);
+            const label = split === null ? body.trim() : split[1].trim();
+            const description = split === null ? '' : split[2].trim();
+            return Object.freeze({ label, description, line });
+        })
+        .filter((one) => one.label !== ''),
+);
+
+/**
  * ★★★ task-A-5：accept 这一路认哪些字段（白名单外的字段一律拒）。
  *
  * ★ 与老 goal_accept 的参数**逐项一致** —— 不许另写一套：写第二套就会漂
