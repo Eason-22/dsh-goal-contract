@@ -24,6 +24,7 @@
 - **给模型看的使用说明换成英文确认稿**：四条主工具的说明重写为英文自然表述（是什么、何时用、边界），每条不超过 1100 码点；另加一段每轮都在场的系统提示「Goals and milestones」——什么时候该立目标、及时勾里程碑、完成要你确认、恢复不用你点头。
 - **失败计数按会话隔离**：连续失败的计数改成按「会话 + 工具」分别算（以前插件级一份，主会话和子代理的失败会互相累加，把还在正常干活的子代理误拦）；只读工具永不计数。
 - **冻结判据的模型复核能看到证据原文**：评审员现在拿到「这次提交的证据原文」和「同一验收条目最近几轮的评审记录」，并要求前后一致（上次判过、没有新证据不得无故改判不过；上次判不过、新证据直接回应了应改判过）。
+- **修复：恢复（restart）的回执被宿主判「invalid output」**（真机实测抓到的）：恢复时原生目标重同步成功，回执里「原生目标那边的状态」给的是 `resynced`（原生目标已重新激活），而工具的输出契约里合法值只写了三个（completed / skipped / degraded），漏了它 ⇒ 真机上账本里恢复其实写成功了，回执却被宿主判废、模型拿不到。现在把 `resynced` 补进合法值（并让实现与声明同源），顺手把 `goal_lifecycle` 所有输出路径的枚举值都过了一遍输出契约（没有别的同型洞），补了会红的守卫用例。
 - **没有放宽的闸**：改范围 / 改验收 / 豁免验收仍要你确认；新增里程碑仍然不用你批准。
 
 ### 如实披露：三处陈旧的码点守卫从 1000 对齐到 1100
@@ -32,7 +33,7 @@
 - 同一轮里文字方向是「收紧回原文」：`goal_lifecycle` 的说明从改动版（997 码点）恢复成用户确认过的原文 + 只留两处必要改动（1078 码点）；不是为了让新文案过关而临时抬尺。
 - 实测四条主描述：1078 / 807 / 798 / 997 码点。全仓复查还剩两处写 1000 的守卫，量的是 `goal_milestone`（实测 807 码点，离 1000 尚远）⇒ 保留不动。
 
-验证口径：全量 3579 条测试全绿（0 失败）；其中收尾确认门的端到端用例 37 条；客户端产物与源码同步。
+验证口径：全量 3583 条测试全绿（0 失败）；其中收尾确认门相关用例 39 条、`goal_lifecycle` 输出枚举守卫 2 条；客户端产物与源码同步。
 
 ## 0.5.3 — Closing needs your go-ahead; restarting does not
 
@@ -54,6 +55,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - **The instructions the model sees are rewritten in English**: the four main tool descriptions are rewritten as plain English (what it is, when to use it, limits), each within 1100 codepoints; a system-prompt section "Goals and milestones" is added, present every turn — when to declare a goal, to tick milestones right away, that closing needs your confirmation and restarting does not.
 - **Failure counts are isolated per session**: consecutive failures are counted per "session + tool" (previously one plugin-wide counter, where failures from the main session and from sub-agents added up and could wrongly stop a healthy sub-agent); read-only tools are never counted.
 - **Model review of frozen criteria can see the submitted evidence**: the reviewer now receives the evidence text you submitted and the review records of recent rounds for the same acceptance item, and is asked to stay consistent (a criterion that passed is not flipped without new evidence; one that failed should flip when the new evidence answers it directly).
+- **Fix: the restart receipt was rejected by the host as "invalid output"** (caught on a real host): when restarting re-synced the native goal successfully, the receipt's native-goal status came back as `resynced` (native goal reactivated), while the tool's output contract listed only three legal values (completed / skipped / degraded) and missed it — on a real host the ledger did record the restart, but the receipt was rejected by the host and the model never saw it. `resynced` is now a declared legal value (implementation and declaration share one source), every enum value of every `goal_lifecycle` output path has been checked against the output contract (no other hole of the same kind), and guard tests that go red if it regresses were added.
 - **What was not relaxed**: changing scope / acceptance / waiving acceptance still needs your confirmation; adding a milestone still needs no approval from you.
 
 ### Full disclosure: three stale codepoint guards aligned from 1000 to 1100
@@ -62,7 +64,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - In the same round the wording went the other way ("tighten back to the original"): the `goal_lifecycle` description went from the edited version (997 codepoints) back to the user-confirmed original plus only the two necessary edits (1078 codepoints); the limit was not raised to let new copy pass.
 - Measured: the four main descriptions are 1078 / 807 / 798 / 997 codepoints. A repository-wide recheck leaves two guards still written 1000, both measuring `goal_milestone` (measured 807 codepoints, far from 1000), left untouched.
 
-Verification: all 3579 tests green (0 failures), including 37 end-to-end cases for the closing-confirmation gate; the client artifact matches its source.
+Verification: all 3583 tests green (0 failures), including 39 cases around the closing-confirmation gate and 2 output-enum guard cases for `goal_lifecycle`; the client artifact matches its source.
 
 ## 0.5.2 — 2026-12-13
 

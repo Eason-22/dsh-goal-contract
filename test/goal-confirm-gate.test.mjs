@@ -1858,3 +1858,137 @@ test('★ 0.5.3 第七轮 · R6-A：归一化只截插件已知说明原文 —�
     assert.ok(approveDesc.includes('已完成'), '★ approveLine 的说明是卡面原文');
     assert.ok(rejectDesc.includes('进行中'), '★ rejectLine 的说明是卡面原文');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 0.5.3 真机修复（t23）：restart 的 native.status='resynced' 必须在输出 schema 的 enum 里
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 真机修复 t23：restart 重同步成功返回 native.status="resynced" —— 必须过得了宿主输出 schema 校验（改回必红）', async () => {
+    // ★ 真机报错原文：tool "goal_lifecycle" returned invalid output: "value.native.status" must be one of ["completed","skipped","degraded"]
+    //   根因：restart 在有 native-resync 记录时给的是 'resynced'，而输出 schema 的 enum 只抄了 complete 那一路的三个值。
+    // ★ 这里按**宿主同一套规则**（assertMatchesSchema = 全仓唯一一份）真的校验返回值。
+    const { assertMatchesSchema } = await import('./_schema-assert.mjs');
+
+    // ① 声明与实现同源：schema 的 native.status enum 里有 'resynced'（也保留原来三个）。
+    const probeTool = makeEnv({ confirm: 'none' }).lifecycle;
+    const nativeStatusSchema = probeTool.output.schema.properties.native.properties.status;
+    assert.ok(Array.isArray(nativeStatusSchema.enum), '★ native.status 必须是 enum 声明');
+    for (const value of ['completed', 'skipped', 'degraded', 'resynced']) {
+        assert.ok(nativeStatusSchema.enum.includes(value), `★★ native.status enum 必须包含「${value}」（实际：${JSON.stringify(nativeStatusSchema.enum)}）`);
+    }
+
+    // ② 端到端（真接线 + 原生同步有 record）：restart 的输出过 schema，且 native.status === 'resynced'。
+    const w = realWiring({ clock: 220_000 });
+    const sessionId = 's-t23-restart-resynced';
+    w.sessionId = sessionId;
+    const exec = await declareAndAccept(w.env, sessionId);
+    const asked = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, exec);
+    assert.equal(asked.status, 'pending_confirmation', '★ 先申请完成（等用户确认）');
+    const clickAt = w.nowClock() + 500;
+    pushAnsweredCard(w, { callId: 'card-t23-confirm', answer: '确认收尾', answeredAt: clickAt });
+    const closed = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, exec);
+    assert.equal(closed.status, 'ok', `★ 用户点「确认收尾」后真的收尾（实际：${closed.status}）`);
+    assert.equal(closed.native.status, 'completed', '★ complete 一路 native.status = completed');
+    assertMatchesSchema(closed, w.env.lifecycle.output.schema, 'value');
+    assert.equal((await w.env.ledger.state(sessionId)).state, 'complete', '★ 收尾后状态 complete');
+
+    w.env.native.length = 0;
+    const restarted = await w.env.lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);
+    assert.equal(restarted.status, 'ok', '★ restart 成功');
+    assert.equal(restarted.state, 'active', '★ 恢复后「进行中」');
+    assert.equal(restarted.restarted, true, '★ 回执标出这次是恢复');
+    assert.equal(restarted.native.status, 'resynced', '★★ 原生同步成功（有 native-resync 记录）⇒ native.status = resynced');
+    // ★★ 核心判据：返回值必须过得了**工具自己声明的**输出 schema（宿主就是这么判的；以前这里抛 invalid output）。
+    assertMatchesSchema(restarted, w.env.lifecycle.output.schema, 'value');
+    // 既有语义不变：账本 restart 留痕 + native-resync 记录、已打勾不丢、原生目标重新激活。
+    const entries = await w.env.ledger.history(sessionId);
+    const restarts = entries.filter((one) => String(one?.kind ?? '') === 'restart');
+    assert.equal(restarts.length, 1, '★ 账本里有一条 restart 留痕');
+    assert.equal(String(restarts[0]?.state ?? ''), 'active', '★ restart 条目的 state=active');
+    assert.ok(entries.some((one) => String(one?.kind ?? '') === 'native-resync'), '★ 账本里有 native-resync 留痕');
+    const accepts = entries.filter((one) => String(one?.kind ?? '') === 'accept');
+    assert.ok(accepts.length >= 1, '★ 已打勾的验收条一条不丢');
+    assert.ok(w.env.native.some((one) => one.op === 'sync'), '★ 原生目标被重新同步（重新激活）');
+    assert.equal((await w.env.ledger.state(sessionId)).state, 'active', '★ 账本归约状态也是「进行中」');
+
+    // ③ 不带 record 的两条路也仍过 schema：skipped（没接原生同步）/ degraded（complete 一路原生侧不可用）。
+    const skippedDefs = buildGoalToolDefinitions({
+        ledger: createLedger(memoryLedgerPort()),
+        logger: SILENT,
+        downgradeApproved: async () => false,
+        userSpokeAtLookup: () => 0,
+    });
+    const skippedLifecycle = skippedDefs.find((one) => one.name === 'goal_lifecycle');
+    const skippedMilestone = skippedDefs.find((one) => one.name === 'goal_milestone');
+    const skipExec = { agent: { session: { id: 's-t23-skipped' } }, callId: 'c-skip' };
+    await skippedLifecycle.execute({ action: 'declare', objective: '做完导出', milestones: [{ id: 'm1', title: 'M', acceptance: [{ id: 'a1', claim: 'A' }] }] }, skipExec);
+    await skippedMilestone.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }, skipExec);
+    const skipClosed = await skippedLifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, skipExec);
+    assert.equal(skipClosed.status, 'ok', '★ 无原生同步时 complete 仍 ok');
+    assert.equal(skipClosed.native.status, 'degraded', '★ 没接原生同步 ⇒ complete 的 native.status = degraded');
+    assertMatchesSchema(skipClosed, skippedLifecycle.output.schema, 'value');
+    const skipRestarted = await skippedLifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, skipExec);
+    assert.equal(skipRestarted.status, 'ok', '★ 无原生同步时 restart 仍 ok');
+    assert.equal(skipRestarted.native.status, 'skipped', '★ 没有重同步记录 ⇒ restart 的 native.status = skipped');
+    assertMatchesSchema(skipRestarted, skippedLifecycle.output.schema, 'value');
+});
+
+test('★ 真机修复 t23 · 反证：把 resynced 从 native.status enum 拿掉 ⇒ restart 的返回值过不了 schema（当场红）', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { execFileSync } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const HERE = path.dirname(fileURLToPath(import.meta.url));
+    const ROOT = path.resolve(HERE, '..');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t23-'));
+    try {
+        fs.cpSync(path.join(ROOT, 'src'), path.join(dir, 'src'), { recursive: true });
+        const toolsPath = path.join(dir, 'src', 'tools.js');
+        const source = fs.readFileSync(toolsPath, 'utf8');
+        // 变异：把 enum 改回真机出事时那一份（只有三个值，没有 resynced）。
+        const before = "export const NATIVE_GOAL_OUTPUT_STATUSES = Object.freeze(['completed', 'skipped', 'degraded', 'resynced']);";
+        const after = "export const NATIVE_GOAL_OUTPUT_STATUSES = Object.freeze(['completed', 'skipped', 'degraded']);";
+        assert.ok(source.includes(before), '★ 变异锚点必须存在（NATIVE_GOAL_OUTPUT_STATUSES 的声明）');
+        assert.notEqual(before, after, '★ 变异必须真的改动源码');
+        fs.writeFileSync(toolsPath, source.replace(before, after), 'utf8');
+        const driver = [
+            "import { buildGoalToolDefinitions } from './src/tools.js';",
+            "import { createLedger, memoryLedgerPort } from './src/ledger.js';",
+            "import { assertMatchesSchema } from './test/_schema-assert.mjs';",
+            'const ledger = createLedger(memoryLedgerPort());',
+            'let phase = "";',
+            'const nativeSync = {',
+            '  enabled: true, resolveEnabled: () => ({ enabled: true, source: "default" }), describeSource: () => "root",',
+            '  sync: async () => { phase = "active"; return { status: "created", phase: "active" }; },',
+            '  readState: async () => (phase === "" ? null : { phase, id: "g1", revision: 1 }),',
+            '  complete: async () => { phase = "complete"; return { status: "completed", phase: "complete" }; },',
+            '};',
+            'const defs = buildGoalToolDefinitions({ ledger, logger: { info(){}, warn(){}, debug(){}, error(){} }, nativeSync, downgradeApproved: async () => false, userSpokeAtLookup: () => 0 });',
+            "const lifecycle = defs.find((d) => d.name === 'goal_lifecycle'); const milestone = defs.find((d) => d.name === 'goal_milestone');",
+            "const exec = { agent: { session: { id: 's-t23-mut' } }, callId: 'c' };",
+            "await lifecycle.execute({ action: 'declare', objective: 'o', milestones: [{ id: 'm1', title: 'M', acceptance: [{ id: 'a1', claim: 'A' }] }] }, exec);",
+            "await milestone.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }, exec);",
+            "await lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);",
+            "const restarted = await lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);",
+            'let schemaOk = true; let schemaError = "";',
+            "try { assertMatchesSchema(restarted, lifecycle.output.schema, 'value'); } catch (e) { schemaOk = false; schemaError = String(e?.message ?? e); }",
+            "process.stdout.write('\\n__READING__' + JSON.stringify({ status: restarted.status, nativeStatus: restarted.native?.status, schemaOk, schemaError }));",
+        ].join('\n');
+        fs.writeFileSync(path.join(dir, 'driver.mjs'), driver, 'utf8');
+        // assertMatchesSchema 从临时目录的 test/ 里 import —— 复制一份过去。
+        fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, 'test', '_schema-assert.mjs'), path.join(dir, 'test', '_schema-assert.mjs'));
+        const out = execFileSync(process.execPath, [path.join(dir, 'driver.mjs')], {
+            cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000,
+        });
+        const at = String(out).indexOf('__READING__');
+        assert.ok(at >= 0, `★ 变异副本必须跑出读数（实际输出：${String(out).slice(-400)}）`);
+        const reading = JSON.parse(String(out).slice(at + '__READING__'.length).trim());
+        assert.equal(reading.nativeStatus, 'resynced', '★ 变异后 restart 返回的 native.status 仍是 resynced');
+        assert.equal(reading.schemaOk, false, '★★ 把 resynced 从 enum 拿掉后 ⇒ restart 的返回值过不了 schema（宿主会报 invalid output）⇒ 新用例当场红');
+        assert.ok(String(reading.schemaError).includes('resynced'), '★ 报错点名 resynced 不在 enum 里');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

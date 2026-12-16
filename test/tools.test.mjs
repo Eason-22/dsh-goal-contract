@@ -1530,9 +1530,12 @@ test('★ goal_complete 的工具契约：严格模式 + 新增字段全部写�
     assert.ok(field in completeTool.output.schema.properties, `输出 schema 里必须声明 ${field}`);
   }
   assert.deepEqual(completeTool.output.schema.properties.state.enum, [...GOAL_STATES]);
+  // ★★★ 0.5.3（真机修复 t23）：restart 在原生目标重同步成功时返回 `native.status='resynced'` ——
+  //   enum 以前只抄了 complete 那一路的三个值 ⇒ 宿主判 invalid output。现在四个值都要在
+  //   （权威清单 = tools.js 的 NATIVE_GOAL_OUTPUT_STATUSES，schema 直接展开它）。
   assert.deepEqual(
     completeTool.output.schema.properties.native.properties.status.enum,
-    ['completed', 'skipped', 'degraded'],
+    ['completed', 'skipped', 'degraded', 'resynced'],
   );
   assert.equal(completeTool.output.schema.properties.native.additionalProperties, false);
   // ★★★ t191（R4）：输入不许出现 goalId（模型不能指定目标）；**输出必须声明** goalId

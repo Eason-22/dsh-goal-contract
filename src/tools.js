@@ -4475,6 +4475,36 @@ const NOTE_PARAMS = strictObject({
 export const NOTE_TOOL_DESCRIPTION = `Record items outside this goal that fit no milestone: add records one, list shows them, settle closes one. Use add when the user mentions something unrelated to the goal (a future request, a lead to confirm): text (at most 200 characters) plus at least one cue (milestone, paths, keywords, or at) so it can be recalled later; without a cue it can never be recalled. A note only records; it sends no reminder and is not repeated. New work belonging to the goal uses goal_milestone(action:"add"); changing what counts as done uses goal_lifecycle(action:"amend"); neither is a note. list shows open notes by default (open, done, dropped, or all). settle marks one done or dropped (dropped requires a reason). Open notes must be settled before goal_lifecycle(action:"complete"), or closing is rejected.`;
 
 /**
+ * ★★★ 0.5.3 真机修复（t23）：`goal_lifecycle` 输出里 `native.status` 的**合法取值**（实现与声明同源）。
+ *
+ * ★ 真机事故（2026-12-16）：用户点完确认、真机走完 complete → 确认 → restart 时，宿主报
+ *   `tool "goal_lifecycle" returned invalid output: "value.native.status" must be one of ["completed","skipped","degraded"]`
+ *   —— restart 在原生目标**真的重同步成功**（`resyncNativeGoal` 返回了 record）时给的是 `'resynced'`，
+ *   而输出 schema 的 enum 只抄了 complete 那一路的三个值（completed / skipped / degraded）
+ *   ⇒ 宿主按 schema 判 invalid output。★ 账本里 restart 与 native-resync 留痕其实已写成功 ——
+ *   **只是回执被宿主判废**（模型拿不到回执）。
+ * ★ 修法：把实现真的在返回的 `'resynced'` 补进声明的 enum（语义是对的：原生目标已重新激活 / 重同步，
+ *   `native-resync` 留痕已写）—— 不把返回值硬改成别的词（那会把「重同步成功」与「没做」抹成同一个）。
+ *   · `completed` —— complete 一路：原生目标已一并结掉；
+ *   · `skipped`   —— 没有可动的原生目标（没开同步 / 不是主会话 / 目标已是完成态…）；restart 时没有重同步记录；
+ *   · `degraded`  —— 原生侧出问题（**不许假称成功**；complete 一路没有 nativeSync 时也是它）；
+ *   · `resynced`  —— **restart 专属**：原生目标已重同步 / 重新激活（`native-resync` 留痕已写；
+ *                    若同步本身降级，`native.reason` 会写明「原生目标未能恢复（degraded…）」）。
+ * ★ 这份清单是 schema 与实现的唯一真相：`GOAL_COMPLETE_OUTPUT.native.status.enum` 直接展开它，
+ *   产生这个值的两处（complete 的 `completeNativeGoal`、restart 的 nativeStatus）用下面的字面量常量。
+ *   `test/goal-confirm-gate.test.mjs` 的「restart 返回值过 output.schema」守卫钉住（把 resynced 从 enum 拿掉就红）。
+ */
+export const NATIVE_GOAL_OUTPUT_STATUSES = Object.freeze(['completed', 'skipped', 'degraded', 'resynced']);
+/** 原生目标已一并结掉（complete 一路）。 */
+export const NATIVE_GOAL_STATUS_COMPLETED = 'completed';
+/** 没有可动的原生目标（没开同步 / 不是主会话…）。 */
+export const NATIVE_GOAL_STATUS_SKIPPED = 'skipped';
+/** 原生侧出问题（不许假称成功）。 */
+export const NATIVE_GOAL_STATUS_DEGRADED = 'degraded';
+/** ★ restart 专属：原生目标已重同步 / 重新激活（`native-resync` 留痕已写）。 */
+export const NATIVE_GOAL_STATUS_RESYNCED = 'resynced';
+
+/**
  * `goal_complete` **专用**的输出契约。
  *
  * ★ 为什么单独一份：完成动作比其它四个工具多返回几个字段
@@ -4483,9 +4513,11 @@ export const NOTE_TOOL_DESCRIPTION = `Record items outside this goal that fit no
  *   漏写一个字段就可能在运行时炸（「X is not a declared property」）。
  *
  * ★ `native` 的形状固定成 `{ status, reason, phase }`：
- *   - `status`：`completed`（原生目标已一并结掉）/ `skipped`（没有可结的，如实说原因）/
- *     `degraded`（原生侧出问题了 —— **不许假称成功**）；
- *   - `reason`：机器码（`no-native-goal` / `not-root-agent` / …）；
+ *   - `status`：合法取值见 {@link NATIVE_GOAL_OUTPUT_STATUSES} ——
+ *     `completed`（原生目标已一并结掉）/ `skipped`（没有可结的 / 没有重同步记录，如实说原因）/
+ *     `degraded`（原生侧出问题了 —— **不许假称成功**）/
+ *     ★ `resynced`（**restart 专属**，0.5.3 真机修复 t23 补进 enum：原生目标已重同步 / 重新激活）；
+ *   - `reason`：机器码（`no-native-goal` / `not-root-agent` / …）或人话原因（restart 的重同步不写机器码）；
  *   - `phase`：原生目标收尾后的 phase（拿不到就是空串）。
  */
 const GOAL_COMPLETE_OUTPUT = {
@@ -4566,7 +4598,9 @@ const GOAL_COMPLETE_OUTPUT = {
             native: {
                 type: 'object',
                 properties: {
-                    status: { type: 'string', enum: ['completed', 'skipped', 'degraded'] },
+                    // ★★★ 0.5.3 真机修复（t23）：原 enum 只写了 complete 那一路的三个值，漏了 restart 在
+                    //   原生目标重同步成功时返回的 'resynced' ⇒ 宿主判 invalid output（见 NATIVE_GOAL_OUTPUT_STATUSES）。
+                    status: { type: 'string', enum: [...NATIVE_GOAL_OUTPUT_STATUSES] },
                     reason: { type: 'string' },
                     phase: { type: 'string' },
                 },
@@ -11222,9 +11256,12 @@ downgradeApproved = null,
         }
         // ★ 原生目标那边的结果（**走变量** ⇒ 工具自己的 status 不受它影响：
         //   这一格是**嵌套**的原生状态，不是本次工具返回的 status）。
+        // ★★★ 0.5.3 真机修复（t23）：这里重同步成功时给的是 `resynced` —— 它必须出现在
+        //   `GOAL_COMPLETE_OUTPUT` 的 `native.status` enum 里（以前只写了 completed/skipped/degraded
+        //   ⇒ 宿主判 invalid output；现在 enum 直接展开 NATIVE_GOAL_OUTPUT_STATUSES，同源，不会漂）。
         const nativeStatus = nativeResync
-            ? (nativeResync.record ? 'resynced' : 'skipped')
-            : 'degraded';
+            ? (nativeResync.record ? NATIVE_GOAL_STATUS_RESYNCED : NATIVE_GOAL_STATUS_SKIPPED)
+            : NATIVE_GOAL_STATUS_DEGRADED;
         return {
             ok: true,
             status: 'ok',
@@ -14313,7 +14350,7 @@ export function createNativeGoalSync({
                 { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' },
                 `${String(agent?.id ?? '')}|${verdict.reason}`,
             );
-            return { status: 'degraded', reason, detail: verdict.message };
+            return { status: NATIVE_GOAL_STATUS_DEGRADED, reason, detail: verdict.message };
         }
         // ★ 「只告警、**不拦**」的提示（比如会话头缺 delegationDepth 键）——主会话照常建目标。
         const notice = takeRootAgentNotice(verdict);
@@ -14363,7 +14400,7 @@ export function createNativeGoalSync({
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 原生目标同步失败（降级，不影响看板）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
-            return { status: 'degraded', reason };
+            return { status: NATIVE_GOAL_STATUS_DEGRADED, reason };
         }
     };
 
@@ -14427,6 +14464,8 @@ export function createNativeGoalSync({
      *
      * @param {{agentId?: string, exec?: any}} input
      * @returns {Promise<{status: 'completed'|'skipped'|'degraded', reason: string, view?: any}>}
+     *   ★ status 的取值来自 {@link NATIVE_GOAL_STATUS_COMPLETED} / {@link NATIVE_GOAL_STATUS_SKIPPED} /
+     *     {@link NATIVE_GOAL_STATUS_DEGRADED}（与 `goal_lifecycle` 输出 schema 的 `native.status` enum 同源）。
      */
     const complete = async ({ agentId = '', exec = null } = {}) => {
         // ★ 服务**这一次现取**（不缓存）：它可能晚于本插件挂载才注册。
@@ -14435,7 +14474,7 @@ export function createNativeGoalSync({
             const reason = '宿主没有 goals 服务';
             logger?.warn?.(`[dsh-goal-contract] ${reason}（原生目标没收尾，看板的完成记录照写）`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
-            return { status: 'degraded', reason };
+            return { status: NATIVE_GOAL_STATUS_DEGRADED, reason };
         }
         const candidates = agentId ? [agentId] : agentIdCandidates(exec);
         const agent = liveAgentOf(candidates);
@@ -14443,7 +14482,7 @@ export function createNativeGoalSync({
             const reason = '拿不到活着的 agent';
             logger?.warn?.(`[dsh-goal-contract] ${reason}（原生目标没收尾，看板的完成记录照写）`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
-            return { status: 'degraded', reason };
+            return { status: NATIVE_GOAL_STATUS_DEGRADED, reason };
         }
         // ★ 主会话判定：**判不了（degraded）与成员（member）分开说**，不许混成一个 false。
         //   degraded = 读不到宿主会话头（判不了归属）→ 如实降级 + 留痕；
@@ -14456,11 +14495,11 @@ export function createNativeGoalSync({
                 { decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' },
                 `${String(agent?.id ?? '')}|${verdict.reason}`,
             );
-            return { status: 'degraded', reason, detail: verdict.message };
+            return { status: NATIVE_GOAL_STATUS_DEGRADED, reason, detail: verdict.message };
         }
         if (verdict.role !== 'root') {
             // 成员会话没有原生目标（如实说，不假装完成）。
-            return { status: 'skipped', reason: 'not-root-agent' };
+            return { status: NATIVE_GOAL_STATUS_SKIPPED, reason: 'not-root-agent' };
         }
         let current = null;
         try {
@@ -14470,21 +14509,21 @@ export function createNativeGoalSync({
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 读原生目标状态失败（按降级处理）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
-            return { status: 'degraded', reason };
+            return { status: NATIVE_GOAL_STATUS_DEGRADED, reason };
         }
         // 没有原生目标 → 没有可结的（**不调 complete**，如实说）。
-        if (!current) return { status: 'skipped', reason: 'no-native-goal' };
+        if (!current) return { status: NATIVE_GOAL_STATUS_SKIPPED, reason: 'no-native-goal' };
         // 已经是完成态 → 不重复结（如实说）。
-        if (current.phase === 'complete') return { status: 'skipped', reason: 'native-goal-complete' };
+        if (current.phase === 'complete') return { status: NATIVE_GOAL_STATUS_SKIPPED, reason: 'native-goal-complete' };
         try {
             const view = goalsService.complete(agent, { id: current.id, revision: current.revision });
-            return { status: 'completed', view: readNativeGoalState(view) };
+            return { status: NATIVE_GOAL_STATUS_COMPLETED, view: readNativeGoalState(view) };
         } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             const reason = String(error?.message ?? error);
             logger?.warn?.(`[dsh-goal-contract] 原生目标收尾失败（降级，看板的完成记录照写）: ${reason}`);
             decide({ decision: DECISION_NATIVE_GOAL_DEGRADED, reason, tool: 'goal_lifecycle' });
-            return { status: 'degraded', reason };
+            return { status: NATIVE_GOAL_STATUS_DEGRADED, reason };
         }
     };
 
