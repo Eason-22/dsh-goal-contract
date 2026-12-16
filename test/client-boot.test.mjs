@@ -682,7 +682,7 @@ test('★ 产物：没有裸 hex / rgb / hsl（颜色全部走宿主 CSS 变量�
   assert.match(artifact, /var\(--dsw-alias-interactive-bg-hover\)/, '产物里要有行 hover 的底色');
 });
 
-test('★ 产物：带着分块卡片 + 真表格 + 状态徽标 + 焦点描边', () => {
+test('★ 产物：带着分块卡片 + 表格单元格样式 + 状态徽标 + 焦点描边', () => {
   const artifact = fs.readFileSync(ARTIFACT_PATH, 'utf8');
   // ① 卡片类名与卡片样式。
   assert.match(artifact, /'data-role': 'contract-card'/, '产物：要有目标契约卡片');
@@ -693,9 +693,8 @@ test('★ 产物：带着分块卡片 + 真表格 + 状态徽标 + 焦点描边'
   assert.match(artifact, /borderRadius: '10px'/, '产物：卡片圆角 10px');
   assert.match(artifact, /background: 'var\(--dsw-alias-bg-module-platform\)'/, '产物：卡片底色走宿主变量');
   assert.match(artifact, /padding: '12px 14px'/, '产物：卡片内边距 12px 14px');
-  // ② 真表格：表头四列 + 行分隔线 + 等宽数字。
+  // ② 表格单元格样式：读屏表头角色 + 等宽数字 + 行分隔线（旧台账四列表头常量已随无消费者清理删除）。
   assert.match(artifact, /role: 'columnheader'/, '产物：表头要是 columnheader');
-  assert.match(artifact, /'时间', '修订', '为什么改', '改成什么'/, '产物：表头四列');
   assert.match(artifact, /fontVariantNumeric: 'tabular-nums'/, '产物：数字列等宽数字');
   assert.match(artifact, /borderBottom: isLast \? 'none' : '1px solid var\(--dsw-alias-border-l1\)'/, '产物：行分隔线，末行无底边');
   // ③ 焦点描边与行 hover（只能靠选择器 → 在注入的样式表里）。

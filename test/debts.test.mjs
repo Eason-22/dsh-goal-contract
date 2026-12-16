@@ -681,12 +681,16 @@ test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下
   }
 });
 
-test('turn 结束（只记不拦）：本会话写过的临时文件还在 → 自动记一条 temp-file 欠账', async () => {
+test('turn 结束（只记不拦）：本会话写过的临时文件还在 → 系统临时目录不再落 note/欠账；工作区路径仍落一条未完结事项', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-turn-'));
-  const tmp = path.join(dir, 'scratch.tmp');
+  // ★ 系统临时目录（os.tmpdir()）下的验证脚本不是待办；工作区（这里放用户主目录下的一次性目录，不在 os.tmpdir() 下）的临时物仍落 note。
+  const workDir = fs.mkdtempSync(path.join(os.homedir(), '.dsh-goal-contract-work-'));
+  const tmpInSystemTemp = path.join(dir, 'scratch.tmp');
+  const tmpInWorkspace = path.join(workDir, 'scratch.tmp');
   const restoreWorkspace = isolateWorkspace();
   try {
-    fs.writeFileSync(tmp, 'x', 'utf8');
+    fs.writeFileSync(tmpInSystemTemp, 'x', 'utf8');
+    fs.writeFileSync(tmpInWorkspace, 'x', 'utf8');
     const handlers = new Map();
     const ctx = {
       logger: { info() {}, warn() {}, debug() {}, error() {} },
@@ -699,24 +703,40 @@ test('turn 结束（只记不拦）：本会话写过的临时文件还在 → �
     };
     const service = apply(ctx, { stateDir: dir });
 
-    // ① 模拟一次写文件的工具调用（本会话写过的路径）。
+    // ① 模拟写一个系统临时目录下的文件（本会话写过的路径）。
     await handlers.get('tools/pre-execute')(
-      { name: 'write', args: { file_path: tmp }, agent: { session: { id: 's1' } } },
+      { name: 'write', args: { file_path: tmpInSystemTemp }, agent: { session: { id: 's1' } } },
       async () => undefined,
     );
-    // ② turn 结束 → 跑自动检查，把新发现的候选记进账本（**不拦**）。
+    // ② turn 结束 → 跑自动检查（**不拦**）。
     const result = await handlers.get('agent/turn-stopping')({ agent: { session: { id: 's1' } } });
     assert.equal(result, undefined, 'turn 结束只记不拦（不返回拒绝）');
 
-    // ★★ v5（P3-3 / O2）：临时物**落成一条未完结事项**（不再新建 owe 债务 —— 面板同一句两遍的病根）。
-    const debts = await service.ledger.debts('s1');
+    // ★ 新口径：系统临时目录里的临时物不再落 note / 欠账（它不是待办）。
+    let debts = await service.ledger.debts('s1');
     assert.equal(debts.length, 0, '★★ 临时物不许再落欠账（同一句不许两遍）');
-    const notes = await service.notes.list('s1');
-    assert.equal(notes.length, 1, '★ 临时物落成一条未完结事项');
-    assert.deepEqual(notes[0].cue.paths, [tmp], '线索里就是那个路径（可核对）');
+    let notes = await service.notes.list('s1');
+    assert.equal(notes.length, 0, '★ 系统临时目录里的文件不记未完结事项');
+    const historyAfterTmp = await service.ledger.history('s1');
+    assert.equal(historyAfterTmp.some((entry) => entry.kind === 'note' && entry.note?.source === 'temp-artifact'), false, '★ 账本里没有 temp-artifact note 事件');
+
+    // ③ 对照：工作区（不在 os.tmpdir() 下）的临时物仍落成一条未完结事项（不再新建欠账）。
+    await handlers.get('tools/pre-execute')(
+      { name: 'write', args: { file_path: tmpInWorkspace }, agent: { session: { id: 's1' } } },
+      async () => undefined,
+    );
+    await handlers.get('agent/turn-stopping')({ agent: { session: { id: 's1' } } });
+    debts = await service.ledger.debts('s1');
+    assert.equal(debts.length, 0, '★★ 工作区临时物也只落 note，不落欠账');
+    notes = await service.notes.list('s1');
+    assert.equal(notes.length, 1, '★ 工作区临时物仍落成一条未完结事项');
+    assert.equal(notes[0].source, 'temp-artifact', '★ 来源仍是 temp-artifact');
+    assert.deepEqual(notes[0].cue.paths, [tmpInWorkspace], '线索里就是那个工作区路径（可核对）');
+    assert.equal(notes.some((one) => Array.isArray(one.cue?.paths) && one.cue.paths.includes(tmpInSystemTemp)), false, '★ 系统临时目录那条没有混进来');
   } finally {
     restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
 
@@ -897,9 +917,11 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
   }
 });
 
-test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重不许失效）', async () => {
+test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重不许失效；工作区临时物对照）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-twice-'));
-  const tmp = path.join(dir, 'scratch.tmp');
+  // ★ 新口径下只有工作区（不在 os.tmpdir() 下）的临时物才会落 note；去重用例改用主目录下的一次性目录当工作区。
+  const workDir = fs.mkdtempSync(path.join(os.homedir(), '.dsh-goal-contract-work2-'));
+  const tmp = path.join(workDir, 'scratch.tmp');
   const restoreWorkspace = isolateWorkspace();
   try {
     fs.writeFileSync(tmp, 'x', 'utf8');
@@ -929,6 +951,7 @@ test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重
   } finally {
     restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
 
@@ -1139,7 +1162,7 @@ test('R2-3 临时路径判定：系统临时目录**先于**源码目录排除�
   assert.equal(looksTemporaryPath('/repo/tmp/scratch.json'), true, '临时目录段照样算');
 });
 
-test('R2-3 真实链路：%TEMP%\\build\\out.json 被记成临时文件欠账（不再漏报）', async () => {
+test('R2-3 真实链路：%TEMP%\\build\\out.json 不再落 note/欠账（新口径：系统临时目录临时物不是待办）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-tmpdir-'));
   const file = path.join(dir, 'build', 'out.json');
   const restoreWorkspace = isolateWorkspace();
@@ -1162,12 +1185,18 @@ test('R2-3 真实链路：%TEMP%\\build\\out.json 被记成临时文件欠账（
       async () => undefined,
     );
     await handlers.get('agent/turn-stopping')({ agent: { session: { id: 's1' } } });
-    // ★★ v5（P3-3 / O2）：临时物落成**note**（不再落欠账）。
+    // ★ 新口径：os.tmpdir() 下的临时物不是待办 —— 不落 note / 欠账，也不进可处理 open 清单。
     const debts = await service.ledger.debts('s1');
     assert.equal(debts.length, 0, '★★ 临时物不许再落欠账');
     const notes = await service.notes.list('s1');
-    assert.equal(notes.length, 1, '系统临时目录里的文件要记成一条未完结事项');
-    assert.deepEqual(notes[0].cue.paths, [file], '线索里留着那个路径');
+    assert.equal(notes.length, 0, '★ 系统临时目录里的文件不再记未完结事项');
+    const open = await service.notes.open('s1');
+    assert.equal(open.length, 0, '★ 可处理 open 清单为空');
+    const history = await service.ledger.history('s1');
+    assert.equal(history.some((entry) => entry.kind === 'note' && entry.note?.source === 'temp-artifact'), false, '★ 账本里没有 temp-artifact note 事件');
+    // 对照：纯判定层仍认得出这类路径是「临时物」（只是不再落成待办）；系统临时目录里的文件本身也不会被删。
+    assert.equal(looksTemporaryPath(file), true, '★ looksTemporaryPath 仍认它是临时物（分类口径未变）');
+    assert.equal(fs.existsSync(file), true, '★ 文件本身不被删除（只是不当待办）');
   } finally {
     restoreWorkspace();
     fs.rmSync(dir, { recursive: true, force: true });

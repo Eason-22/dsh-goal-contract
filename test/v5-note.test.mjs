@@ -13,7 +13,7 @@
  *   ⑤ 召回 ≤3 条 × ≤80 字（纯函数口径）；
  *   ⑥ surfaced 去重（同轮不重复、整会话 ≤3 次 —— 落账本那一侧）；
  *   ⑦ 收尾闸：open note 拒绝 complete + 三条出路 + **紧急出口 force**；
- *   ⑧ force:true 放行 ⇒ 未结 note 写进执行文档 + 账本留痕。
+ *   ⑧ force:true 放行 ⇒ 未结 note 留痕在账本（不写任何磁盘文档）。
  *
  * ★ 本文件只测**行为**（工具层的真实返回 + 账本的真实字节），不测纯函数内部实现。
  */
@@ -252,9 +252,9 @@ test('§6.4⑦ dropped 的理由不足 8 字 ⇒ 拒收（≥8 字才放行）',
 });
 
 // ═══════════════════════════════════════════════════════════════════════
-// ⑧ 紧急出口 force:true ⇒ 放行 + 未结 note 写进执行文档 + 账本留痕
+// ⑧ 紧急出口 force:true ⇒ 放行 + 未结 note 留痕在账本（不写任何磁盘文档）
 // ═══════════════════════════════════════════════════════════════════════
-test('§6.4⑧ complete 带 force:true ⇒ 放行，未结 note 写进执行文档 + 账本留痕', async () => {
+test('§6.4⑧ complete 带 force:true ⇒ 放行，未结 note 留痕在账本（不写任何磁盘文档）', async () => {
     const { ledger, defs } = setup();
     const exec = { agent: { session: { id: 's-v5-8' } } };
     await declare(defs, 's-v5-8');
@@ -297,50 +297,44 @@ test('§6.4⑧ note 的形状与总纲 §3.1 一致（status 只有三个 / text
     assert.equal(NOTE_TEXT_MAX, 200, '★ 正文上限 200 码点');
 });
 
-test('§3.4/F13 强制收尾 ⇒ 执行文档的「未完结事项」段**有内容**（id + 正文，不只是条数）', async () => {
-    const written = [];
+test('§3.4/F13 强制收尾 ⇒ force:true 放行且未结 note 原样留在账本（不写任何磁盘文档）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
     const { defs } = setup();
-    // ★ 注入执行文档的写出口（不写真盘 ⇒ 测试不碰用户目录）。
-    const withWriter = buildGoalToolDefinitions({
-        ledger: createLedger(memoryLedgerPort()),
+    const withLedger = buildGoalToolDefinitions({
+        ledger,
         now: () => 1_700_000_000_000,
         logger: QUIET,
-        execDocWriter: (goalId, content) => { written.push({ goalId, content }); return null; },
         // t32 高-1：先申请完成、用户确认后才真的完成（见下面两次 complete 调用）。
         confirmCompletion: async () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' }),
     });
     const exec = { agent: { session: { id: 's-v5-doc' } } };
-    const declared = await toolOf(withWriter, 'goal_lifecycle').execute({
+    const declared = await toolOf(withLedger, 'goal_lifecycle').execute({
         action: 'declare',
         objective: '把插件升到 0.5.0',
         acceptance: [],
-        plan: {
-            objective: '把插件升到 0.5.0',
-            scope: { in: ['src/**'], out: ['面板改版'] },
-            constraints: ['不改 src/projection.js'],
-            decisions: [{ id: 'd1', decision: '里程碑为父、验收条目为子', why: '用户纠正', status: 'accepted' }],
-        },
     }, exec);
     assert.equal(declared?.ok, true, `★ 声明必须成功：${String(declared?.message ?? '')}`);
 
-    const added = await toolOf(withWriter, 'goal_note').execute({
+    const added = await toolOf(withLedger, 'goal_note').execute({
         action: 'add', text: '回头把导出补上', cue: CUE,
     }, exec);
     assert.equal(added?.ok, true);
 
-    await toolOf(withWriter, 'goal_lifecycle').execute({
+    await toolOf(withLedger, 'goal_lifecycle').execute({
         action: 'complete', reason: '这个理由写得够长，能过长度门槛', force: true,
     }, exec);
-    const done = await toolOf(withWriter, 'goal_lifecycle').execute({
+    const done = await toolOf(withLedger, 'goal_lifecycle').execute({
         action: 'complete', reason: '这个理由写得够长，能过长度门槛', force: true,
     }, exec);
     assert.equal(done?.ok, true, `★ force:true 必须放行：${String(done?.message ?? '')}`);
 
-    const doc = written[written.length - 1]?.content ?? '';
-    assert.ok(doc !== '', '★ 执行文档必须被写过');
-    assert.ok(doc.includes('未完结事项'), `★ 文档里要有「未完结事项」段：\n${doc}`);
-    assert.ok(doc.includes('回头把导出补上'), `★ 段里要有那条的正文（不只是条数）：\n${doc}`);
-    assert.ok(doc.includes(String(added.noteId)), `★ 段里要有那条的 id：\n${doc}`);
+    const notes = await ledger.notes('s-v5-doc');
+    const kept = notes.find((one) => String(one.id) === String(added.noteId));
+    assert.ok(kept, '★ 未结 note 仍留在账本里（账本留痕，不是静默丢）');
+    assert.ok(kept.text.includes('回头把导出补上'), '★ 正文原样保留');
+    assert.equal(String(kept.id), String(added.noteId), '★ id 原样保留');
+    // ★ 不再有任何落盘文档的写入出口。
+    assert.equal(withLedger.execDocWriter, undefined);
 });
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -430,31 +424,39 @@ test('§3.2 **生产调用点**：模型自己说的承诺 ⇒ 捕获成一条 n
     );
 });
 
-test('§3.2 **生产调用点**：临时物 ⇒ 捕获成一条 note（source=temp-artifact）', async () => {
+test('§3.2 **生产调用点**：工作区里的临时物 ⇒ 捕获成一条 note（source=temp-artifact）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-v5-note-'));
+    // ★ 临时物本身必须**不在系统临时目录**下（os.tmpdir() 下的验证脚本不是待办，新口径不记 note）。
+    //   放在用户主目录下一个本次测试专用的目录里，测完删干净。
+    const workDir = fs.mkdtempSync(path.join(os.homedir(), '.dsh-v5-note-proof-'));
     const { service, handlers } = makeService(dir);
     const sessionId = 's-v5-capture-temp';
-    // ★ 真的写一个临时文件（自动检查那一路靠**写过的路径**判临时物）。
-    const tmpFile = path.join(dir, 'proof.tmp.mjs');
-    fs.writeFileSync(tmpFile, '// 临时脚本\n', 'utf8');
-    // 真实链路：宿主推 tools/pre-execute（插件在那里记「本会话写过的路径」）。
-    await handlers.get('tools/pre-execute')({
-        name: 'write',
-        args: { file_path: tmpFile },
-        agent: { session: { id: sessionId } },
-    }, async () => undefined);
-    await endTurn(handlers, sessionId);
+    try {
+        // ★ 真的写一个临时文件（自动检查那一路靠**写过的路径**判临时物）。
+        const tmpFile = path.join(workDir, 'proof.tmp');
+        fs.writeFileSync(tmpFile, '// 临时脚本\n', 'utf8');
+        // 真实链路：宿主推 tools/pre-execute（插件在那里记「本会话写过的路径」）。
+        await handlers.get('tools/pre-execute')({
+            name: 'write',
+            args: { file_path: tmpFile },
+            agent: { session: { id: sessionId } },
+        }, async () => undefined);
+        await endTurn(handlers, sessionId);
 
-    const notes = await service.ledger.notes(sessionId);
-    const temp = notes.find((one) => one.source === 'temp-artifact');
-    assert.ok(
-        temp,
-        `★ 临时物必须被捕获成 note（生产路径真的调了）：${JSON.stringify(notes.map((one) => ({ id: one.id, source: one.source, cue: one.cue })))}`,
-    );
-    assert.ok(
-        Array.isArray(temp.cue?.paths) && temp.cue.paths.length > 0,
-        `★ 必须带路径线索（改到它时想起它）：${JSON.stringify(temp.cue)}`,
-    );
+        const notes = await service.ledger.notes(sessionId);
+        const temp = notes.find((one) => one.source === 'temp-artifact');
+        assert.ok(
+            temp,
+            `★ 工作区临时物必须被捕获成 note（生产路径真的调了）：${JSON.stringify(notes.map((one) => ({ id: one.id, source: one.source, cue: one.cue })))}`,
+        );
+        assert.ok(
+            Array.isArray(temp.cue?.paths) && temp.cue.paths.length > 0,
+            `★ 必须带路径线索（改到它时想起它）：${JSON.stringify(temp.cue)}`,
+        );
+    } finally {
+        fs.rmSync(workDir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('§3.2 捕获线索的挑法：挑得出来的关键词（不能挑不出 ⇒ 白记）', () => {

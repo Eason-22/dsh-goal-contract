@@ -1414,7 +1414,6 @@ export const DOMAIN_NAME = 'dsh-goal-contract';
  * @property {string[]} allow 允许动的东西。
  * @property {string[]} deny 明确不许动的东西。
  * @property {any[]} milestones 怎么算做对了（**里程碑为父**：每个里程碑下面挂自己的验收条目）。
- * @property {any} [plan] 执行方案（没有就是 null —— 不臆造一份空方案）。
  * @property {any[]} [acceptance] **派生投影**：0.4.0 形状的验收段（兼容还没迁移的消费点；
  *   真相只有 `milestones` 一份）。
  */
@@ -1641,10 +1640,6 @@ export function normalizeContract(input, base = null) {
         allow: listOf(input.allow, source.allow),
         deny: listOf(input.deny, source.deny),
         milestones,
-        // ★ v5：方案（Plan）是契约的一个字段；没有方案就是 null（**不臆造**一份空方案）。
-        plan: input.plan === undefined || input.plan === null
-            ? (source.plan ?? null)
-            : input.plan,
         // ★ 派生投影（兼容期）：不是真相，是给还没迁移的消费点看的 0.4.0 形状。
         acceptance: legacyAcceptanceOf({ milestones }),
     };
@@ -3785,7 +3780,15 @@ export function createLedger(port, { logger = console } = {}) {
                 //   迁移是纯函数且幂等 ⇒ 新记录读出来也逐字相同。
                 //   `acceptance` 是**派生投影**（0.4.0 形状），给还没迁移的消费点读。
                 const canonical = migrateAcceptanceToMilestones(contract);
-                return { ...canonical, acceptance: legacyAcceptanceOf(canonical) };
+                // 运行时 canonical 契约只保留承诺面字段；旧账本原始条目里的历史字段不带出来。
+                const milestones = Array.isArray(canonical?.milestones) ? canonical.milestones : [];
+                const clean = {
+                    objective: String(canonical?.objective ?? ''),
+                    allow: Array.isArray(canonical?.allow) ? canonical.allow.map((one) => String(one)) : [],
+                    deny: Array.isArray(canonical?.deny) ? canonical.deny.map((one) => String(one)) : [],
+                    milestones,
+                };
+                return { ...clean, acceptance: legacyAcceptanceOf(clean) };
             }
         }
         return null;

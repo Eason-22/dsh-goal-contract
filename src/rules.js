@@ -1932,7 +1932,6 @@ export const CONTRACT_CHECK_ID_PREFIX = 'c';
  * @property {string} id 目标内唯一的里程碑 id（m1 / m2 / …）。
  * @property {string} title 里程碑标题。
  * @property {string} trigger 用户原话（可选项）。
- * @property {string} workItemId 挂到方案里的哪一条工作项（没有方案时为空串）。
  * @property {ContractAcceptance[]} acceptance 该里程碑下的验收条目。
  */
 
@@ -2218,18 +2217,14 @@ function normalizeContractRubric(value, claim, judge, at) {
 export function normalizeContractMilestone(input, index = 0) {
     const at = `第 ${index + 1} 个里程碑`;
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
-        throw new Error(`${at}必须是对象（{id, title, trigger, workItemId, acceptance}）`);
+        throw new Error(`${at}必须是对象（{id, title, trigger, acceptance}）`);
     }
     // ★★★ t194（机制三）：写侧**没声明的字段一律拒**（里程碑这一层不认 judge / checks ——
     //   判据只挂在**验收条目**上；挂错层会被默默丢掉 ⇒ 契约里那条判据静默消失）。
-    rejectUnknownFields(input, ['id', 'title', 'trigger', 'workItemId', 'acceptance'], at);
+    rejectUnknownFields(input, ['id', 'title', 'trigger', 'acceptance'], at);
     const title = typeof input.title === 'string' ? input.title : '';
     if (title.trim() === '') {
         throw new Error(`${at}缺少 title（要写清楚这一步要做什么）`);
-    }
-    if (input.workItemId !== undefined && input.workItemId !== null
-        && typeof input.workItemId !== 'string') {
-        throw new Error(`${at}的 workItemId 必须是字符串（挂到方案里的哪一条工作项；挂不上就留空）`);
     }
     const raw = input.acceptance === undefined || input.acceptance === null ? [] : input.acceptance;
     if (!Array.isArray(raw)) {
@@ -2254,7 +2249,6 @@ export function normalizeContractMilestone(input, index = 0) {
             : `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`,
         title,
         trigger: normalizeAcceptanceTrigger(input.trigger),
-        workItemId: typeof input.workItemId === 'string' ? input.workItemId.trim() : '',
         acceptance,
     };
 }
@@ -2347,7 +2341,6 @@ function tolerantContractMilestone(input, index) {
             : `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`,
         title,
         trigger: normalizeAcceptanceTrigger(source.trigger),
-        workItemId: typeof source.workItemId === 'string' ? source.workItemId.trim() : '',
         acceptance,
     };
 }
@@ -2416,7 +2409,6 @@ function migrateLegacyItem(raw, index) {
         //   那句话要**看得见** —— 拿它当标题（读侧不丢字）。
         title: title.trim() === '' ? claim : title,
         trigger: normalizeAcceptanceTrigger(raw.trigger),
-        workItemId: '',
         acceptance: leaves.map((leaf, j) => migrateLegacyLeaf(leaf, j)),
     };
 }
@@ -2543,7 +2535,6 @@ function legacyStringMilestone(text, index) {
         id: `${CONTRACT_MILESTONE_ID_PREFIX}${index + 1}`,
         title: String(text ?? ''),
         trigger: '',
-        workItemId: '',
         acceptance: [],
     };
 }
@@ -2617,25 +2608,21 @@ export function contractMilestones(contract) {
  * ★ 硬要求（§1.3）：
  *   ① 纯函数，不读盘、不写盘、不打日志；
  *   ② 幂等；
- *   ③ 不丢数据（老对象的每个字段都能在新对象里找到对应）；
- *   ④ 不猜（老契约没有 plan 就给 null，不生成空方案）。
+ *   ③ 返回对象只含运行时 canonical 契约字段（objective / allow / deny / milestones）——
+ *     不继承旧契约里的任何历史字段。
  *
  * @param {any} contract 老契约（或已经是新形状的契约）。
- * @returns {{objective: string, allow: string[], deny: string[], milestones: ContractMilestone[], plan: any}}
+ * @returns {{objective: string, allow: string[], deny: string[], milestones: ContractMilestone[]}}
  */
 export function migrateAcceptanceToMilestones(contract) {
     if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
-        return { objective: '', allow: [], deny: [], milestones: [], plan: null };
+        return { objective: '', allow: [], deny: [], milestones: [] };
     }
-    const rest = { ...contract };
-    delete rest.acceptance;
     return {
-        ...rest,
         objective: typeof contract.objective === 'string' ? contract.objective : '',
         allow: Array.isArray(contract.allow) ? contract.allow.map((one) => String(one)) : [],
         deny: Array.isArray(contract.deny) ? contract.deny.map((one) => String(one)) : [],
         milestones: contractMilestones(contract),
-        plan: contract.plan === undefined ? null : contract.plan,
     };
 }
 
@@ -4706,168 +4693,6 @@ export function goalAskEveryTurnReminderFor(absenceRounds = 0) {
         : GOAL_ASK_EVERY_TURN_REMINDER_PRESENT;
 }
 
-/**
- * 「计划 / 进度」抽取的**超时上限**（毫秒）。
- *
- * ★ 为什么要超时：抽取跑在 `agent/turn-stopping`（回合结束）里 ——
- *   模型卡住不能把回合结束拖住（那是**新**的卡死面）。
- * ★ 真机参考：Qwen3-8B 关思考 ≈ 827ms（实测）→ 8 秒是宽裕的。
- *
- * @type {number}
- */
-export const PLAN_HINT_TIMEOUT_MS = 8000;
-
-/**
- * 「计划 / 进度」**建议条目**在人话附注文件（`<stateDir>/plain-notes.json`）里的键前缀。
- *
- * ★ 为什么不写进账本：新增账本 kind / 改工具 schema 会把关联面从 13 处扩到 26 处；
- *   而「计划 / 进度」只是**给人看的参考**，**不是审计证据** → 复用已有的附注存储。
- *
- * @type {string}
- */
-export const PLAN_HINT_NOTE_PREFIX = 'plan-hint:';
-
-/**
- * 抽取「计划 / 进度」的**系统提示词**。
- *
- * ★ 口径：只抄原文里真有的内容，**不许自己编计划**；没有就两个字段都空
- *   （调用方按「没有计划内容」**静默跳过**，不写脏数据）。
- *
- * @type {string}
- */
-export const PLAN_HINT_EXTRACT_SYSTEM = [
-    '你是进度记录员。从模型最后一段输出里抽出「它接下来打算做什么 / 已经做到哪」。',
-    '只输出一个 JSON 对象，形如 {"plan":"接下来要做的","progress":"已经做到哪"}；',
-    '两个字段都没有就都写空串。',
-    '★ 如果下面给了「方案工作项清单」，就**再输出一个 "drift" 字段**：',
-    '  这一轮实际做的事跟清单里的任何一条都对不上（做了方案外的事）时，填**你本该做的那一条**的标题原样；对得上就填空串。',
-    '  drift 只能是清单里某一条的标题原样，或空串；不许自己编、不许写别的。',
-    '★ 只抄原文里真有的内容，不许自己编计划，不许加解释；除了这几个字段不许输出别的字段。',
-].join('');
-
-/**
- * 「方案漂移提示」在人话附注文件（`<stateDir>/plain-notes.json`）里的键前缀。
- *
- * ★ 键的形状：`plan-drift:<goalId>:<workItemId|标题>` ——
- *   带上 goalId ⇒ **同一会话**只提示一次（别的会话各提示各的）；
- *   带上 workItem ⇒ **同一工作项**只提示一次（换个工作项还能再提）。
- *   ★ 键存在 = 已经提示过 ⇒ 下一次直接跳过（去重口径只有这一份，落盘 ⇒ 重启也不丢）。
- *
- * @type {string}
- */
-export const PLAN_HINT_DRIFT_NOTE_PREFIX = 'plan-drift:';
-
-/**
- * 漂移提示的**正文上限**（字）。
- *
- * ★ 上限 80 字（施工总纲 §2.5）：提示是**给人看的提醒**，不是审计证据 ——
- *   写长了就变成「训话」，模型会开始忽略它。
- *
- * @type {number}
- */
-export const PLAN_HINT_DRIFT_MAX = 80;
-
-/**
- * 拼抽取用的 user 文本（模型最后一段输出 + 当前里程碑清单 [+ 方案工作项清单]）。
- *
- * ★ v5（P1-2）：**有方案**时把 `plan.workItems` 的标题一起喂进去 ——
- *   让**同一次**模型调用顺带输出 `drift`（零新增模型调用）。
- * ★ **没有方案**时提示词与从前**逐字节相同**（老会话一个字都不变）。
- *
- * @param {{text?: string, milestones?: string[], workItems?: string[]}} input
- * @returns {string}
- */
-export function buildPlanHintPrompt({ text = '', milestones = [], workItems = [] } = {}) {
-    const list = (Array.isArray(milestones) ? milestones : [])
-        .map((one) => String(one ?? '').trim())
-        .filter((one) => one !== '');
-    const items = (Array.isArray(workItems) ? workItems : [])
-        .map((one) => String(one ?? '').trim())
-        .filter((one) => one !== '');
-    const head = [
-        '【模型最后一段输出】',
-        String(text ?? '').trim() || '（空）',
-        '',
-        '【当前里程碑清单（只读，用来对齐措辞；**不许**勾选任何一条）】',
-        list.length === 0
-            ? '（当前目标没有里程碑）'
-            : list.map((one, index) => `${index + 1}. ${one}`).join('\n'),
-    ].join('\n');
-    // ★ 没有方案（没有工作项）⇒ 提示词与从前**逐字节相同**（老会话一个字都不变）。
-    if (items.length === 0) return head;
-    return [
-        head,
-        '',
-        '【方案工作项清单（只读）】',
-        items.map((one, index) => `${index + 1}. ${one}`).join('\n'),
-        '',
-        '★ drift：如果你这一轮**实际在做的事**与上面清单里的任何一条**都对不上**（做了方案外的事），',
-        '  就把**你本该在做的那一条**的标题**原样**写进 drift；对得上就写空串。',
-        '  drift 只能是上面清单里某一条的标题原样，或空串。',
-    ].join('\n');
-}
-
-/**
- * 把模型给的 drift 归一到**方案工作项的标题**（认不出就当没有漂移）。
- *
- * ★ 口径：drift **只能是清单里某一条的标题原样，或空串** ——
- *   模型写了别的话（自己编的标题、半个句子）⇒ 归零（**不猜、不硬凑**）。
- *   ★ 兜底只认「**包含**某一条标题」这一种明显的改写（模型加了前后缀 / 改了标点）；
- *     认不出就空串 ⇒ 宁可少提示一次，也不给一条编出来的漂移。
- *
- * @param {any} value 模型给的 drift。
- * @param {string[]} [workItems] 方案工作项标题清单。
- * @returns {string} 归一后的标题（没有漂移就是空串）。
- */
-export function resolvePlanDriftTitle(value, workItems = []) {
-    const text = typeof value === 'string' ? value.trim() : '';
-    if (text === '') return '';
-    const titles = (Array.isArray(workItems) ? workItems : [])
-        .map((one) => String(one ?? '').trim())
-        .filter((one) => one !== '');
-    if (titles.length === 0) return '';
-    if (titles.includes(text)) return text;
-    for (const title of titles) {
-        if (text.includes(title)) return title;
-        if (title.includes(text) && text.length >= 4) return title;
-    }
-    return '';
-}
-
-/**
- * 严格解析抽取结果（**critic 范式**：抠 JSON + 校验结构，抠不出来就 null）。
- *
- * ★ 三个字段都空 → 返回 null（**没有计划内容** → 调用方静默跳过，不写脏数据）。
- * ★ v5（P1-2）：多认一个 `drift` 字段 —— 它**必须**归一到方案工作项标题（或空串）。
- *
- * @param {string} text 模型原文。
- * @param {{workItems?: string[]}} [options] 方案工作项标题清单（用来校验 drift）。
- * @returns {{plan: string, progress: string, drift: string}|null}
- */
-export function parsePlanHint(text, { workItems = [] } = {}) {
-    if (typeof text !== 'string' || text.trim() === '') return null;
-    let raw = text.trim();
-    const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fence) raw = fence[1].trim();
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
-    let parsed;
-    try {
-        parsed = JSON.parse(raw.slice(start, end + 1));
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成空值（降级）
-        return null;
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const plan = typeof parsed.plan === 'string' ? parsed.plan.trim() : '';
-    const progress = typeof parsed.progress === 'string' ? parsed.progress.trim() : '';
-    const drift = resolvePlanDriftTitle(parsed.drift, workItems);
-    // ★ 都空 = 没有计划内容 → 返回 null（调用方按「静默跳过」处理）。
-    if (plan === '' && progress === '' && drift === '') return null;
-    return { plan, progress, drift };
-}
-
 // ── v5（0.5.0）/ P3-3：注入清理（**每回合 0 注入**）──────────────────────────
 //
 // ★ 总目标（施工总纲 §5）：0.4.0 每回合固定 3 条注入 ⇒ 0.5.0 把「每回合固定」那几条
@@ -4928,6 +4753,9 @@ export const INJECTION_TOGGLE_CLASSES = Object.freeze([
     //   也要有类名 —— 它是**事件触发**（有挂起的问题才可能注入），但它进上下文这件事
     //   用户有权关掉（§5.5「设置页给每一类一个开关」⇒ 审计里出现的类都要能关）。
     'pending-question',
+    // ★★ 2026-12-17：「里程碑更新提醒」—— 助手最终回复说某项已完成、但对应里程碑 /
+    //   验收条目仍未勾选时，经统一注入出口提醒补勾并附证据（默认开启，可单独关闭）。
+    'milestone-reminder',
 ]);
 
 /**
@@ -4993,9 +4821,9 @@ export const CLOSING_LIST_MAX = 300;
  * 造会话开始状态行（一行，≤80 字；形状照 §5.3 的例子）。
  *
  * ★ 触发：**会话第一轮**且**已有契约**（没契约就不注入 —— 别拿「还没建目标」当开场白）。
- * ★ 内容：目标 / 进度 / 方案版本 / 未结 note 数 / 下一步。
+ * ★ 内容：目标 / 进度 / 未结 note 数 / 下一步。
  *
- * @param {{objective?: string, done?: number, total?: number, planVersion?: number|string, notesOpen?: number, nextStep?: string}} input
+ * @param {{objective?: string, done?: number, total?: number, notesOpen?: number, nextStep?: string}} input
  * @returns {string} 状态行（没有内容 ⇒ 空串）。
  */
 export function buildSessionStatusLine(input = {}) {
@@ -5006,10 +4834,6 @@ export function buildSessionStatusLine(input = {}) {
     const total = Number(input.total);
     if (Number.isFinite(done) && Number.isFinite(total) && total > 0) {
         parts.push(`进度 ${done}/${total}`);
-    }
-    const planVersion = input.planVersion;
-    if (planVersion !== undefined && planVersion !== null && String(planVersion).trim() !== '') {
-        parts.push(`方案 v${String(planVersion).trim()}`);
     }
     const notesOpen = Number(input.notesOpen);
     if (Number.isFinite(notesOpen) && notesOpen > 0) {
@@ -5161,11 +4985,11 @@ export function routeGatePrompt(route, tool = '') {
             '2) 新增 —— **新增一条里程碑**：这是要的新东西（不是旧的那条坏了）→ 加进里程碑清单末尾，目标回到「进行中」。',
             // ★★★ t181：这一条原来写的是**短名** `milestone` 加一个 `reason` 键 ——
             //   ① 工具名 `milestone` **不存在**（0.5.0 的注册名是 `goal_milestone`）；
-            //   ② `reason` **不在 `add` 的白名单里**（只有 title / workItemId / acceptance / approvedBy）
+            //   ② `reason` **不在 `add` 的白名单里**（只有 title / acceptance / approvedBy）
             //      ⇒ **照抄必被当场拒**（第八轮审查实测复现过）。
             //   现在这条示例是**真能跑通**的（test/goal-tool-name-example-runs.test.mjs 每次真调一遍）。
             '   goal_milestone({ action: "add", title: "新增的里程碑标题（做完什么＝可观察的行为）", acceptance: [{ id: "a1", claim: "这条怎么算做完（可观察的行为）" }] })',
-            '   ★ `add` 只认 title / workItemId / acceptance / approvedBy 四个键（**没有 reason**）——「为什么新增」写进 title 或验收条目的 claim。',
+            '   ★ `add` 只认 title / acceptance / approvedBy 三个键（**没有 reason**）——「为什么新增」写进 title 或验收条目的 claim。',
             // ★★★ B+C（2026-12-13 用户拍板）：**新增里程碑不再需要用户点头** ——
             //   这条是模型可见的引导文案，不改的话模型照样以为要先问一句（撤闸白做）。
             '   ★ 新增里程碑**不用等批准**（直接加进清单即可）；要用户点头的是**豁免 waive**与**改范围 / 验收 amend**。',

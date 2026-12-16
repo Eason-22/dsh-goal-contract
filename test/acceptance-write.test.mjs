@@ -261,7 +261,6 @@ const NEW_CONTRACT = {
             id: 'm1',
             title: '验收结构改正：里程碑为父、验收条目为子',
             trigger: '你拍板：里程碑为父、验收条目为子。',
-            workItemId: 'w1',
             acceptance: [
                 {
                     id: 'a1',
@@ -311,8 +310,9 @@ test('★★ 写侧：新形状的非法输入被**中文拒绝**（每一项都
     reject([{ title: 'm', acceptance: [{ claim: 'c', rubric: '一条判据' }] }], /rubric 必须是字符串数组/);
     // ⑧ rubric 里有空串。
     reject([{ title: 'm', acceptance: [{ claim: 'c', rubric: ['  '] }] }], /rubric 第 1 项必须是非空字符串/);
-    // ⑨ workItemId 不是字符串。
-    reject([{ title: 'm', workItemId: 7, acceptance: [] }], /workItemId 必须是字符串/);
+    // ⑨ 已移除的 workItemId 属于未知字段 ⇒ 写侧明确拒并点名（不再被静默收下/回显）。
+    reject([{ title: 'm', workItemId: 'w1', acceptance: [] }], /workItemId/);
+    reject([{ title: 'm', workItemId: 7, acceptance: [] }], /workItemId/);
     // ⑩ expect 不是对象。
     reject([{ title: 'm', acceptance: [{ claim: 'c', checks: [{ kind: 'record', expect: 'x' }] }] }], /expect 必须是对象/);
     // ⑪ cwd 越界（绝对路径）。
@@ -328,7 +328,7 @@ test('★★ 写侧：合法的新形状落账后能**原样读回**（判据不
     assert.equal(normalized.milestones.length, 1, '★ 一个里程碑');
     assert.equal(normalized.milestones[0].id, 'm1');
     assert.equal(normalized.milestones[0].title, NEW_CONTRACT.milestones[0].title, '★ 标题一字不改');
-    assert.equal(normalized.milestones[0].workItemId, 'w1', '★ workItemId 留着');
+    assert.equal('workItemId' in normalized.milestones[0], false, '★ 运行时里程碑不再带 workItemId');
     const entry = normalized.milestones[0].acceptance[0];
     assert.equal(entry.id, 'a1');
     assert.equal(entry.claim, NEW_CONTRACT.milestones[0].acceptance[0].claim, '★ claim 一字不改');
@@ -347,7 +347,8 @@ test('★★ 写侧：合法的新形状落账后能**原样读回**（判据不
     });
     const read = await ledger.read('s1');
     assert.deepEqual(read.milestones, normalized.milestones, '★★ 读回来的里程碑与写进去的逐字相等');
-    assert.equal(read.plan, null, '★ 没有方案就是 null（不臆造一份空方案）');
+    assert.equal('plan' in read, false, '★ 运行时契约不带 plan');
+    assert.equal('execDoc' in read, false, '★ 运行时契约不带 execDoc');
 });
 
 test('★★ 读侧：老契约 {title, milestones} 迁移成「里程碑 → 验收条目」（逐字段钉死）', () => {
@@ -358,7 +359,7 @@ test('★★ 读侧：老契约 {title, milestones} 迁移成「里程碑 → �
     assert.equal(milestone.id, 'm1', '★ 里程碑 id = 顶层序号');
     assert.equal(milestone.title, '三张表齐全且可核对', '★ 标题一字不改');
     assert.equal(milestone.trigger, '');
-    assert.equal(milestone.workItemId, '');
+    assert.equal('workItemId' in milestone, false, '★ 迁移出的里程碑不带 workItemId');
     assert.equal(milestone.acceptance.length, 2, '★ 老的两个叶子 → 两个验收条目');
     const [first, second] = milestone.acceptance;
     assert.equal(first.id, 'a1', '★ 验收条目 id = 里程碑内序号');

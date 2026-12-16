@@ -33,7 +33,10 @@ import {
     buildInjectionTogglesRequestInit,
 } from '../src/client.js';
 import { INJECTION_TOGGLE_CLASSES } from '../src/rules.js';
-import { INJECTION_TOGGLES_ROUTE_PATH as SERVER_TOGGLES_ROUTE_PATH } from '../src/state-route.js';
+import {
+    INJECTION_TOGGLES_ROUTE_PATH as SERVER_TOGGLES_ROUTE_PATH,
+    readInjectionTogglesFile,
+} from '../src/state-route.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -486,4 +489,95 @@ test('★★ t37：写回走的就是服务端那条按类开关的路由', () =
         { toggles: { recall: false } },
         '★ 请求体形状是 {"toggles":{"<类名>":false}}',
     );
+});
+
+// ── ⑩ 新注入类：里程碑更新提醒（默认开启、独立开关、写回读回、审计仍写） ────
+test('★★ 里程碑更新提醒：镜像清单末尾是 milestone-reminder，event 卡有独立开关（默认开）文案逐字、说明逐字', () => {
+    // ① 镜像类清单与服务端逐项相等，且末尾是 milestone-reminder（紧跟 pending-question）。
+    assert.deepEqual([...INJECTION_TOGGLE_KEYS], [...INJECTION_TOGGLE_CLASSES], '★ 客户端镜像与服务端类清单逐项相等');
+    assert.equal(INJECTION_TOGGLE_KEYS[INJECTION_TOGGLE_KEYS.length - 1], 'milestone-reminder', '★ 新类在镜像清单末尾');
+    assert.equal(
+        INJECTION_TOGGLE_KEYS.indexOf('milestone-reminder'),
+        INJECTION_TOGGLE_KEYS.indexOf('pending-question') + 1,
+        '★ 新类紧跟在 pending-question 之后',
+    );
+    // ② event 卡 rows 末尾是这笔独立开关，label / hint 与契约逐字一致。
+    const eventCardDef = INJECTION_TOGGLE_CARDS.find((one) => one.id === 'event');
+    assert.ok(eventCardDef, '★ event 卡在');
+    const lastRow = eventCardDef.rows[eventCardDef.rows.length - 1];
+    assert.deepEqual({ ...lastRow }, {
+        key: 'milestone-reminder',
+        label: '里程碑更新提醒',
+        hint: '你说某条里程碑已做完、却还没勾选时，提醒你补勾并附证据。关掉只是不再提醒；不会自动勾选。',
+    }, '★ 新开关 key / label / hint 逐字符合契约');
+    // ③ 渲染出来：行存在、勾选框存在、默认勾选（payload 里没写它 ⇒ 默认开启）。
+    states.length = 0;
+    const tree = render({ ...PAYLOAD, injectionToggles: {} });
+    const row = collect(tree, 'injection-toggle-row-milestone-reminder')[0];
+    assert.ok(row, '★ 设置页渲染出里程碑更新提醒那一行');
+    const rowText = textOf(row).join('');
+    assert.ok(rowText.includes('里程碑更新提醒'), '★ 行里可见中文名「里程碑更新提醒」');
+    assert.ok(rowText.includes(lastRow.hint), '★ 行里可见逐字说明');
+    const box = collect(tree, 'injection-toggle-milestone-reminder')[0];
+    assert.ok(box, '★ 有一个独立勾选框');
+    assert.equal(box.props.checked, true, '★ 默认开启');
+    // ④ 关掉它保存：只写这一类，POST body 精确是 {"toggles":{"milestone-reminder":false}}，读回 false。
+    assert.deepEqual(
+        JSON.parse(buildInjectionTogglesRequestInit({ 'milestone-reminder': false }).body),
+        { toggles: { 'milestone-reminder': false } },
+        '★ 请求体只带这一类',
+    );
+    assert.deepEqual(
+        JSON.parse(buildInjectionTogglesRequestInit({ recall: false }).body),
+        { toggles: { recall: false } },
+        '★ 关其它类不会捎上新类',
+    );
+});
+
+test('★★ 里程碑更新提醒：取消勾选 → 保存 POST 写回 false → 读回 false；其它类不受影响；读盘接受该类', async () => {
+    const os = await import('node:os');
+    states.length = 0;
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        calls.push({ url: String(url), init });
+        const body = init && typeof init.body === 'string' ? JSON.parse(init.body) : {};
+        const table = { ...ALL_ON, ...(body.toggles ?? {}) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, injectionToggles: table }) };
+    };
+    try {
+        const first = render(PAYLOAD);
+        const box = collect(first, 'injection-toggle-milestone-reminder')[0];
+        assert.ok(box, '★ 找到里程碑更新提醒勾选框');
+        assert.equal(box.props.checked, true, '★ 初始默认开启');
+        box.props.onChange({ target: { checked: false } });
+        cursor = 0;
+        const second = render(states[0]);
+        assert.equal(collect(second, 'injection-toggle-milestone-reminder')[0].props.checked, false, '★ 取消勾选后草稿为关');
+        await collect(second, 'injection-toggle-save-event')[0].props.onClick();
+        assert.equal(calls.length, 1, '★ 只发一次保存请求');
+        assert.ok(calls[0].url.includes('injection-toggles'), '★ 走现有按类开关写回通道');
+        assert.deepEqual(JSON.parse(calls[0].init.body), { toggles: { 'milestone-reminder': false } }, '★ 请求体只带新类 false');
+        assert.equal(states[0].injectionToggles['milestone-reminder'], false, '★ 服务端回包新类为 false');
+        assert.equal(states[0].injectionToggles.recall, true, '★ 其它类不受影响');
+        assert.equal(states[0].injectionToggles['pending-question'], true, '★ 前一类不受影响');
+        cursor = 0;
+        const third = render(states[0]);
+        assert.equal(collect(third, 'injection-toggle-milestone-reminder')[0].props.checked, false, '★ 保存后界面显示关');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+    // 读盘接受新类：只写 {"milestone-reminder":false} ⇒ 该类 false、其余全默认 true。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-toggles-'));
+    try {
+        fs.writeFileSync(path.join(dir, 'injection-toggles.json'), JSON.stringify({ 'milestone-reminder': false }), 'utf8');
+        const table = readInjectionTogglesFile(dir);
+        assert.equal(table['milestone-reminder'], false, '★ readInjectionTogglesFile 接受 milestone-reminder=false');
+        for (const key of INJECTION_TOGGLE_CLASSES) {
+            if (key === 'milestone-reminder') continue;
+            assert.equal(table[key], true, `★ 其它类 ${key} 保持默认开启`);
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

@@ -258,10 +258,9 @@ test('路由：宿主认识的会话 → 200 + 它自己的契约与台账', asy
     //   旧账本里的 string[] 也摊平成这样（只读兼容，不迁移磁盘上的原文）。
     // ★ task-34：验收条目的内部形状还有第三个字段 trigger（用户原话摘录），没写就是空串。
     acceptance: [{ title: CONTRACT.acceptance[0], milestones: [], trigger: '' }],
-    // ★ v5（0.5.0）：顶层键换成 `milestones`（里程碑为父、验收条目为子），
-    //   `plan` 是执行方案（没有就是 null）—— 老会话读出来照样是「一条没有验收条目的里程碑」。
-    milestones: [{ id: 'm1', title: CONTRACT.acceptance[0], trigger: '', workItemId: '', acceptance: [] }],
-    plan: null,
+    // ★ v5（0.5.0）：顶层键换成 `milestones`（里程碑为父、验收条目为子）——
+    //   老会话读出来照样是「一条没有验收条目的里程碑」；运行时契约不再带 plan / workItemId。
+    milestones: [{ id: 'm1', title: CONTRACT.acceptance[0], trigger: '', acceptance: [] }],
   });
   assert.equal(payload.entries.length, 1);
   assert.equal(payload.entries[0].reason, '首次声明目标契约');

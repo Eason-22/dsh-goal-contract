@@ -892,50 +892,6 @@ export function formatLoadFailureDetails(input = {}) {
 //      这类**必须靠选择器**的规则才进注入的样式表（见 GOAL_CONTRACT_CSS）。
 
 /**
- * 变更台账的**表格列宽**（真表格：时间 / 修订 / 为什么改 / 改成什么）。
- *
- * ★ 为什么前两列是 `minmax(<下限>, max-content)` 而不是裸 `max-content`：
- *   表头（「时间」「修订」）比数据行窄得多 —— 裸 max-content 会让**每一行各算各的**，
- *   表头与数据行的列**对不齐**（而「对齐」正是真表格最该有的东西）。
- *   给一个下限（时间 104px / 修订 76px：按 11px 字号下内容的实际宽度取值），
- *   所有行的这一列宽度就一致了 → 表头与数据**列对齐**，语义仍然是 max-content。
- * ★ 后两列用 `minmax(0, 1fr)`：长文本（目标原文几百字）在**格子内**换行，
- *   不许撑破表格；`minmax(0, …)` 保证它们能被压缩到 0（窄窗口不炸）。
- */
-export const LEDGER_TABLE_TEMPLATE = 'minmax(104px, max-content) minmax(76px, max-content) minmax(0, 1fr) minmax(0, 1fr)';
-
-/** 变更台账的表头（四列，顺序即列顺序）。 */
-export const LEDGER_TABLE_HEADERS = Object.freeze(['时间', '修订', '为什么改', '改成什么']);
-
-/**
- * **窄窗口**下的列模型：时间与修订合并成一列（外部输入第 6 条）。
- *
- * ★ 面板窄到 520px 以下时，四列会被挤成一条线 —— 这时把「时间 / 修订」并成一列，
- *   两列正文才有足够宽度；宽面板仍然是四列（默认）。
- */
-export const LEDGER_NARROW_BREAKPOINT = 520;
-
-/** 窄窗口的列宽（时间+修订合并 / 为什么改 / 改成什么）。 */
-export const LEDGER_TABLE_TEMPLATE_NARROW = 'minmax(132px, max-content) minmax(0, 1fr) minmax(0, 1fr)';
-
-/** 窄窗口的表头（三列）。 */
-export const LEDGER_TABLE_HEADERS_NARROW = Object.freeze(['时间 / 修订', '为什么改', '改成什么']);
-
-/**
- * 按可用宽度算出台账该用哪套列（**纯函数**：好单测、不碰 DOM）。
- *
- * @param {number} width 台账容器的可用宽度（px；量不到就传 0）。
- * @returns {{narrow: boolean, template: string, headers: readonly string[]}}
- */
-export function ledgerTableColumns(width) {
-    const value = Number(width);
-    const narrow = Number.isFinite(value) && value > 0 && value < LEDGER_NARROW_BREAKPOINT;
-    return narrow
-        ? { narrow: true, template: LEDGER_TABLE_TEMPLATE_NARROW, headers: LEDGER_TABLE_HEADERS_NARROW }
-        : { narrow: false, template: LEDGER_TABLE_TEMPLATE, headers: LEDGER_TABLE_HEADERS };
-}
-
-/**
  * 页签样式表里那条 `<style>` 的标记（重复注入只留一份）。
  */
 export const GOAL_CONTRACT_CSS_MARKER = 'dsh-goal-contract/panel.css';
@@ -1309,28 +1265,15 @@ export const DASHBOARD_DEBT_LABEL = '我欠你的';
 export const DASHBOARD_QUEUE_LABEL = '你说的待定';
 
 /**
- * 「目标执行文档」按钮上的字（面板顶栏最左边那一个）。
+ * ★★ v5（0.5.0）/ t36：面板主界面顶栏只留「设置」一个入口。
  *
- * ★ 用户 2026-11-26 原话：「在目标追踪界面的进行中状态栏的左侧跟目标之前…按两个按钮…点击就可以打开这个文件。」
+ * ★ 旧的顶栏文档 / 方案类入口均已撤除；
+ *   改动记录、召回记录分别是两张卡标题右侧的浮窗入口。
  */
-// ★★ t43（t39 审查 F8）：旧的「目标执行文档」按钮**已撤**（正文并进执行方案那一页），
-//   常量一并删掉 —— 留着就是「界面上没有、代码里还在」的死声明面。
-//   ★ 它下面那个「还没生成」的说明文字**留着**：执行方案页仍要用它说清「为什么是空的」。
-// ★★ t43：旧的「调整记录」按钮**已撤**（台账的正式入口是卡上的「改动记录」），
-//   常量一并删掉。
-/**
- * ★★ v5（0.5.0）/ t36：顶栏「执行方案」按钮上的字。
- *
- * ★ 旧的「目标执行文档」**并进它**（执行文档与执行方案是同一件事）——
- *   顶栏只剩「执行方案」和「设置」两个按钮。
- */
-export const PANEL_PLAN_BUTTON_LABEL = '执行方案';
-/** v5：改动记录浮窗的标题（台账的正式入口，不再折叠台账卡）。 */
+/** v5：改动记录浮窗的标题（台账的正式入口）。 */
 export const PANEL_CHANGES_MODAL_TITLE = '改动记录';
 /** v5：召回记录浮窗的标题（默认收起，点开才看）。 */
 export const PANEL_RECALL_MODAL_TITLE = '召回记录';
-/** v5：变更台账卡（第三张卡）的标题。 */
-export const PANEL_CHANGE_LEDGER_CARD_TITLE = '目标和里程碑变更台账';
 
 /**
  * 判据的人话标签（judge → 界面上写什么）。
@@ -1369,21 +1312,12 @@ export function failedCheckIdOfReason(reason) {
     return hit ? String(hit[1] ?? '').trim() : '';
 }
 /**
- * 目标执行文档**还没生成**时，按钮上要说的**为什么**。
- *
- * ★ 不许让按钮「点了没反应」：要么能点开，要么说清为什么点不了。
- */
-export const EXEC_DOC_MISSING_TITLE = '还没生成（模型还没用 goal_lifecycle（action:"declare"）把目标写下来）';
-/** 浮层里那个滚动区的**可视高度**（长文档滚着看，别把面板撑爆）。 */
-export const DOC_OVERLAY_MAX_HEIGHT = '320px';
-
-/**
- * 第 2 列里**分组小标题**的样式（欠账组 / 异常提醒组共用）。
+ * 第 2 列里**分组小标题**的样式（异常提醒组用）。
  *
  * ★ **零定位**：不碰 position / fixed / absolute（本仓硬约束：滚动靠 overflow）。
  *
  * ★ 2026-11-26：欠账组那个组标题**已删**（列标题已经是「未完结事项」）——
- *   这个样式现在给**异常提醒组**的小标题、以及调整记录那张表的三列表头用。
+ *   这个样式现在给**异常提醒组**的小标题用。
  */
 const DASHBOARD_GROUP_TITLE_STYLE = {
     fontSize: '12px',
@@ -1875,31 +1809,6 @@ export function formatSourcePrefix(source) {
 }
 
 /**
- * 台账的「含几个会话」说明（纯函数）。
- *
- * ★ 只有**混了多个会话**才说话：单会话时这句话是噪音。
- * ★ 统计的是**当前显示出来的行**（筛选后）—— 列表里只剩一个计数器时就不用提醒。
- *
- * @param {any[]} rows 台账行（formatTimelineRows 出来的）。
- * @returns {{count: number, mixed: boolean, text: string}}
- */
-export function formatLedgerScope(rows) {
-    const list = Array.isArray(rows) ? rows.filter(isPlainObject) : [];
-    const keys = new Set();
-    for (const row of list) {
-        const id = typeof row.goalId === 'string' ? row.goalId.trim() : '';
-        // 归属不明的记录（老数据没有 goalId）也算**另一个**计数器。
-        keys.add(id === '' ? '（来源未知）' : id);
-    }
-    const count = keys.size;
-    return {
-        count,
-        mixed: count > 1,
-        text: count > 1 ? `含 ${count} 个会话的记录（修订号各会话各自计）` : '',
-    };
-}
-
-/**
  * 台账筛选按钮的三个档（用户拍板的设计项②）。
  *
  * ★ 默认是「全部」；切换**只影响显示**，**不重新取数**（数据已经在内存里了）。
@@ -1960,8 +1869,8 @@ export const LEDGER_HIDDEN_KINDS = Object.freeze(new Set([
  *   - `round`            —— 本轮进展声明 = **轮次控制**的事 ⇒ 不记进变更记录
  *   - `complete` / `pause` —— 目标收尾 / 暂停 = **改状态** ⇒ 不算变更
  *   - `phase`            —— 目标状态本身变了（进行中 / 已完成 / 暂停）= **改状态** ⇒ 不算变更
- * ★ **口径与 src/changelog.js 的 CHANGELOG_KINDS 相同**（同一把尺子：
- *   「契约内容变成了什么样」，不是「状态变成了什么样」）。
+ * ★ **口径唯一来源就是下面这个 `LEDGER_VISIBLE_KINDS` 定义本身**（同一把尺子：
+ *   「契约内容变成了什么样」，不是「状态变成了什么样」；不再指向已删除的其它模块）。
  * ★ 不进白名单的（都是过程性/诊断记录，不是目标变化）：`brief`（简报）、`deny`（被拒留痕）、
  *   `card`、`queue`、`action`、`owe`/`settle`（欠账台账，另有展示区）、
  *   `ack-gate-*`（对账闸标记）、`capture-sample`（消息采样）、`contract`/`debt-lifecycle`（投影维）。
@@ -10783,7 +10692,7 @@ export function createDebtCardSection(React) {
 export const GOAL_SUB_TABS = Object.freeze([
     // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的子页签**整个撤掉** ——
     //   用户原话：「旧UI界面的台账和目标契约几个字都去掉，只保留新的UI界面。」
-    //   剩下的只有**新 UI 那一套**（顶部通栏 + 三列仪表盘）⇒ 这个数组现在是**空的**。
+    //   剩下的只有**新 UI 那一套**（顶部通栏 + 两列仪表盘）⇒ 这个数组现在是**空的**。
     //   ★ 空数组时 `createGoalTabs` **直接渲染 children**（不造一条空按钮行 ——
     //     空 tabbar 看着像「坏了一半的界面」，比没有更糟）。
     //   ★ 历史：2026-11-23 撤掉「本会话未完结事项」子页签；2026-11-24 把「设置」改成弹层；
@@ -13217,87 +13126,17 @@ export function createGoalPanel(React) {
             unavailable: true,
             notice: MODEL_CATALOG_EMPTY_NOTICE,
         });
-        // ★ 台账容器的可用宽度（0 = 还没量到）：窄窗口时把「时间 / 修订」并成一列
-        //   （外部输入第 6 条：四列要能压缩，必要时合并）。
-        //   ★ 这个 useState 排在**倒数第二个**：假 React 的第 1 个 useState 才拿得到预设状态，
-        //     后面新挂的 hook 一律接在它**后面**（插到中间会打乱前面 hook 的顺序 —— 踩过的坑）。
-        const [tableWidth, setTableWidth] = useState(0);
-        /**
-         * 台账容器的 ref（给下面那个「量宽度 → 决定四列还是三列」的 effect 用）。
-         *
-         * ★★ 2026-11-26 用户报障「目标追踪面板整块空白」的真凶就是这个：
-         *   上面那个 effect 里写了 `tableRef.current`，但**这个 ref 从来没声明过**，
-         *   于是 `ReferenceError: tableRef is not defined` → 整个面板崩 → 一片空白。
-         *   ★ 为什么单测没抓到：假 React 里 `useEffect` 是空实现，effect 根本不跑；
-         *     真 React 里 effect 在挂载后跑，一跑就抛。**假 React 抓不到 effect 里的异常。**
-         *   （错误边界也是这一轮才装上的，之前崩了就是纯白屏，界面上什么都看不到。）
-         *
-         * ★ **必须写防御式**：假 React（单测）可能没有 `useRef`，直接调会二次崩。
-         * ★ 位置：紧跟 `tableWidth` 之后 —— 上面那条注释写了「后面新挂的 hook 一律接在它后面」，
-         *   插到中间会打乱前面 useState 的索引（踩过的坑）。
-         */
-        const tableRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null };
-        // ★★ 「目标执行文档 / 调整记录」两个按钮的**浮层开关**（'' = 都关着）。
+        // ★★ 「改动记录 / 召回记录」两个浮窗的**开关**（'' = 都关着）。
         //   ★ **初值不许是 false**：测试 harness 有个钝器启发式 ——「初值是 false 的钩子会被喂成 true」
         //     （那是给「设置弹层开着吗」用的）。再挂一个初值是 false 的钩子，那几个 harness 会静默变成
         //     「浮层已经开着」—— 看着像功能坏了。所以这里用 null 当初值，再用字符串判定派生。
-        //   ★ 位置：`tableWidth` 那个 useState 之后（上面那条注释写了「后面新挂的 hook 一律接在它后面」）。
+        //   ★ 位置：紧跟 `catalog` 那个 useState 之后（新挂的 hook 一律接在后面）。
         const [docOverlayRaw, setDocOverlay] = useState(null);
-        // ★★ v5（0.5.0）/ t36：浮窗现在有五种（execdoc / changelog 是老口径的遗留入口，
-        //   plan / changes / recall 是 v5 的三个新浮窗）。
+        // ★★ v5（0.5.0）：浮窗只有两个合法值（changes / recall），其余一律视为收起。
         //   ★ **初值仍是 null**（不是 false）—— 测试 harness 的钝器启发式会把 false 喂成 true。
-        const docOverlay = docOverlayRaw === 'execdoc'
-            ? 'execdoc'
-            : (docOverlayRaw === 'changelog'
-                ? 'changelog'
-                : (docOverlayRaw === 'plan'
-                    ? 'plan'
-                    : (docOverlayRaw === 'changes'
-                        ? 'changes'
-                        : (docOverlayRaw === 'recall' ? 'recall' : ''))));
-        // 「复制路径」的可见反馈（空串 = 不显示；复制失败也要**说一句话**，不许静默）。
-        const [copyHintRaw, setCopyHint] = useState(null);
-        const copyHint = typeof copyHintRaw === 'string' ? copyHintRaw : '';
-        // ★★ 「目标执行文档」的数据源（**服务端下发的** —— 面板跑在浏览器里，读不了磁盘）。
-        //   形状不对 / 老服务端没有这个字段 → 一律按「没有文档」处理（按钮置灰 + 说清为什么）。
-        const execDocInfo = isPlainObject(state?.execDoc) ? state.execDoc : null;
-        const execDocExists = execDocInfo !== null && execDocInfo.exists === true;
-        const execDocContent = typeof execDocInfo?.content === 'string' ? execDocInfo.content : '';
-        const execDocPath = typeof execDocInfo?.path === 'string' ? execDocInfo.path : '';
-        /**
-         * 复制一个绝对路径到剪贴板（**浏览器里读不了磁盘**，只能靠剪贴板）。
-         *
-         * ★ 复制成功 / 失败**都要有一句人话**（用户最烦「点了没反应」）。
-         * @param {string} text 要复制的文本。
-         */
-        const copyPathToClipboard = (text) => {
-            const value = typeof text === 'string' ? text : '';
-            if (value === '') {
-                setCopyHint('没有路径可复制');
-                return;
-            }
-            try {
-                const nav = typeof navigator !== 'undefined' ? navigator : null;
-                const clip = nav && nav.clipboard && typeof nav.clipboard.writeText === 'function'
-                    ? nav.clipboard
-                    : null;
-                if (clip) {
-                    const result = clip.writeText(value);
-                    if (result && typeof result.then === 'function') {
-                        result
-                            .then(() => { setCopyHint('路径已复制'); })
-                            .catch(() => { setCopyHint('复制没成功，请手动选中路径复制'); });
-                        return;
-                    }
-                    setCopyHint('路径已复制');
-                    return;
-                }
-            } catch {
-     // degrade: 复制不了就如实说 —— 不能静默（也不许把异常穿出去把面板搞崩）
-                /* 复制不了就如实说 —— 不能静默（也不许把异常穿出去把面板搞崩） */
-            }
-            setCopyHint('复制没成功，请手动选中路径复制');
-        };
+        const docOverlay = docOverlayRaw === 'changes'
+            ? 'changes'
+            : (docOverlayRaw === 'recall' ? 'recall' : '');
         // ★★ 「允许 / 禁止」两行的路径清单**默认收起来**（动辄几十条路径，占满一屏）。
         //   折叠状态是这个组件里的**局部 state**：不写契约、不落盘，
         //   也不改 formatContractView 的返回值（数据层一个字都不动）。
@@ -13550,25 +13389,6 @@ export function createGoalPanel(React) {
                 });
             return () => { cancelled = true; };
         }, [sessionId]);
-
-        // ★ 量一次台账容器的宽度 → 决定台账用四列还是三列（窄窗口合并「时间 / 修订」）。
-        //   - 没有 DOM（测试环境 / SSR）→ 跳过，宽度保持 0 → 默认四列（不合并）；
-        //   - 只**读**容器的可用宽度（clientWidth），**不写回**被量的那个元素
-        //     → 不会形成「量到自己 → 写回去 → 再量到自己」的反馈环（对齐那边栽在这上面）；
-        //   - 窗口尺寸变了（缩放）→ resize 时重算。
-        useEffect(() => {
-            if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
-            const node = tableRef.current;
-            if (!node) return undefined;
-            const measure = () => {
-                const raw = Number(node.clientWidth);
-                const width = Number.isFinite(raw) && raw > 0 ? raw : 0;
-                setTableWidth((current) => (current === width ? current : width));
-            };
-            measure();
-            window.addEventListener('resize', measure);
-            return () => window.removeEventListener('resize', measure);
-        }, []);
 
         // ★★★ 「设置」弹层里的**模型清单**：**打开设置时拉一次**（不要每次渲染都拉）。
         //   ★★ 2026-11-26 用户报障「设置页还没修好，模型相关的估计还是坏的」的根因：
@@ -13970,8 +13790,6 @@ export function createGoalPanel(React) {
                 shown: Array.isArray(state?.entries) ? state.entries.length : 0,
                 isFull: readCachedGoalStateIsFull(sessionId) || ledgerIsAtHardLimit,
             });
-            // ★ 台账里混了几个会话的记录（混了才提醒，单会话不显示这行）。
-            const scope = formatLedgerScope(visibleRows);
             // 二审设置（**顶部常驻卡片**，默认展开）。
             const critic = formatCriticCard(state?.critic);
             // ★★ task-176：设置页那几条状态提示的判据（**全部**来自状态路由的载荷）。
@@ -14214,9 +14032,6 @@ export function createGoalPanel(React) {
             //   只是不再画成「整页失败卡」。
             const loadFailureDetail = failure !== null ? formatLoadFailureDetails(failure) : null;
 
-            // ★ 台账的**列模型**：宽 → 四列（时间 / 修订 / 为什么改 / 改成什么）；
-            //   窄 → 「时间 / 修订」并成一列（外部输入第 6 条：四列要能压缩）。
-            const columns = ledgerTableColumns(tableWidth);
             // 没有契约 → 草稿态（**空状态**：虚线框，不是一行光秃秃的文字）。
             const draft = contractView.hasContract
                 ? null
@@ -14226,7 +14041,7 @@ export function createGoalPanel(React) {
             //   一眼看清：修订了几次 / 二审开没开 / 同步了没有 / 引擎什么状态。
             //
             // ★★ 2026-11-24 用户报障：「你现在是新旧两套 UI 界面了」。
-            //   这一整排**不再渲染**：顶部通栏（三列仪表盘）已经是主视图，
+            //   这一整排**不再渲染**：顶部通栏（两列仪表盘）已经是主视图，
             //   老徽标行叠在它上面 = 用户说的「两套 UI」。
             //   ★ **变量的定义保留**（产物里要有这一行，client-boot 的断言靠它），
             //     只是**不再挂到渲染树上**。
@@ -14597,14 +14412,12 @@ export function createGoalPanel(React) {
                         h('div', { style: { marginTop: '4px' } }, draft.hint))));
 
 
-            // ── A 仪表盘（顶部通栏 + 三列；窄屏自动塌成一列） ─────────────────
-            //   ★ 用户 2026-11-23 拍板的 A 仪表盘版式：顶部一条（目标一句话 +
-            //     状态点 + 进度 + 同步/设置），下面三列（接下来做什么 / 未完结事项 /
-            //     最近改了什么）。
-            //   ★ **不删任何现有卡片**：仪表盘是**加在上面**的一层；二审设置、路由抽取、
-            //     待拍板、验收清单、台账、欠账清单**全部照旧**在下面三个子页签里。
+            // ── A 仪表盘（顶部通栏 + 两列；窄屏自动塌成一列） ─────────────────
+            //   ★ 用户 2026-11-23 拍板的 A 仪表盘版式，现收敛为两列：顶部一条（目标一句话 +
+            //     状态点 + 进度 + 设置），下面两列（目标里程碑详情 / 未完结事项）。
+            //     原右侧「变更台账」卡已删；改动记录改由左卡标题右侧的入口开浮窗查看。
             //   ★ 窄屏塌一列**不许**用 JS 读窗口宽度（会形成反馈环）：
-            //     三列用 CSS grid 的 repeat(auto-fit, minmax(240px, 1fr)) 自适应。
+            //     两列用 CSS grid 的 repeat(auto-fit, minmax(240px, 1fr)) 自适应。
             const dashboardObjective = safeText(contractView.objective);
             // ★★ 2026-11-25（task-25 第 5 条）：目标那行**不再截断** ——
             //   用户原话：「不要隐藏后面的内容，不够长就换行。」
@@ -14628,7 +14441,7 @@ export function createGoalPanel(React) {
             const dashboardCompletionHint = typeof state?.completionPending === 'boolean'
                 ? (state.completionPending ? COMPLETION_PENDING_HINT : '')
                 : completionPendingHintOf(Array.isArray(state?.entries) ? state.entries : []);
-            // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
+            // ★ 两列的数据**全部取自已有状态**（不另取数、不另发请求）。
             //   ★ 已结案的验收**不在待办里**（formatAcceptanceCounts 已把它们剔出去）。
             // ★★ UI-3（2026-11-26，用户报障：「验收条在卡片里正确显示了一遍，卡片外又整段
             //   重播了一遍纯文本」）：这一列原来叫「接下来做什么」，会把没做完的验收条 +
@@ -14691,18 +14504,7 @@ export function createGoalPanel(React) {
             //     （overflowY: auto + maxHeight = 5 条那么高），30 条也是 30 条（滚着看）。
             //   ★ **不许新增定位**：本仓硬约束 —— 全仓只有 2026-11-06 那处 sticky 页签栏。
             //   ★ DASHBOARD_PENDING_TOP **留着**（当滚动容器的可见高度基准，见上面的常量注释）。
-            // ★★ 2026-11-26（用户报障：「左边完成了那么多点，右边怎么就 5 条，对不上啊」）：
-            //   台账（目标和里程碑变更台账）**全部渲染** ——
-            //   左边打几个勾，右边就该有对应几条记录。
-            //   ★ 曾经的 bug：这里有一刀「只取前 5 条」，把记录硬砍成 5 条，用户看到的是「对不上」。
-            //     现在**一条都不砍**：visibleRows 有几条就渲染几条（30 条就是 30 条）。
-            //   ★ 排序**不用动**：上游 visibleRows 已经过 sortLedgerRowsNewestFirst（最新在上），
-            //     所以新记录本来就在上面（台账先看到最近发生了什么）—— 不需要 reverse。
-            //   ★ **不许让卡片无限长把页面撑爆** → 渲染时套**自己的滚动容器**
-            //     （overflowY: auto + maxHeight 320px），像其它长列表那样滚着看。
-            //   ★ **不许新增定位**：本仓硬约束 —— 全仓只有 2026-11-06 那处 sticky 页签栏。
-            const dashboardRecent = visibleRows;
-            // ★ 台账筛选按钮（三个档：全部 / 仅主代理 / 仅子代理）——
+            // ★ 改动记录浮窗里的筛选按钮（三个档：全部 / 仅主代理 / 仅子代理）——
             //   ★ 档位**取自 LEDGER_FILTERS 常量**（唯一真相，这里绝不另写一份档位表）。
             //   ★ 点击只改显示（数据已经在内存里）—— 不重新取数、不重新落盘。
             //   ★ 选中态一眼看得出：加粗 + 底色 + 主色边框。
@@ -14737,58 +14539,50 @@ export function createGoalPanel(React) {
                     },
                 }, one.label));
             }
-            // ══════════════ v5（0.5.0）/ t36：执行方案 / 改动记录 / 召回记录 三个浮窗 ══════════════
+            // ══════════════ v5（0.5.0）：改动记录 / 召回记录 两个浮窗 ══════════════
             //
             // ★ **数据全部来自服务端下发的 state**（面板跑在浏览器里，读不了磁盘）：
-            //   方案 = state.contract.plan；未完结事项 = state.entries 里的 note 事件；
-            //   变更台账 = state.entries 里的 declare / amend；召回记录 = state.recalls；
-            //   下一步 = state.card.next。
+            //   未完结事项 = 服务端归约好的 state.notes（只含可处理的 open 项）；
+            //   变更台账 = 服务端下发的 visibleRows（declare / amend）；召回记录 = state.recalls。
             //   ★ **服务端返回形状一个字都不改**（本单只读，不加字段、不改字段）。
-            const v5Plan = isPlainObject(state?.contract?.plan) ? state.contract.plan : null;
-            const v5PlanScope = isPlainObject(v5Plan?.scope) ? v5Plan.scope : null;
-            const v5PlanWorkItems = Array.isArray(v5Plan?.workItems) ? v5Plan.workItems : [];
-            const v5PlanConstraints = Array.isArray(v5Plan?.constraints) ? v5Plan.constraints : [];
-            const v5PlanDecisions = Array.isArray(v5Plan?.decisions) ? v5Plan.decisions : [];
-            const v5PlanChangelog = Array.isArray(v5Plan?.changelog) ? v5Plan.changelog : [];
-            // ★★ t43（t39 审查 F2/F9）：**未完结事项 = note 事件**（未结的才进列）。
-            //   ★ 每条带：id（[n01] 那种要显示出来）、正文、**中文状态**（未结 / 已销掉）、
-            //     线索（cue 是**对象** {milestone,paths,keywords,at} —— 直接渲染会变成
-            //     '[object Object]'，必须在这儿拆成人话）、已召回次数、来源。
-            const v5NoteRows = (Array.isArray(state?.entries) ? state.entries : [])
-                .filter((one) => String(one?.kind ?? '') === 'note')
-                .map((one) => {
-                    const note = isPlainObject(one?.note) ? one.note : {};
-                    const cue = isPlainObject(note.cue) ? note.cue : {};
-                    // ★ 线索拆人话：关键词优先（用户原话里的词最像线索），再退到里程碑 / 路径 / 到点。
-                    const cueText = [
-                        ...(Array.isArray(cue.keywords) ? cue.keywords.map((one2) => safeText(one2)).filter((one2) => one2 !== '') : []),
-                        ...(typeof cue.milestone === 'string' && cue.milestone.trim() !== '' ? [cue.milestone.trim()] : []),
-                        ...(Array.isArray(cue.paths) ? cue.paths.map((one2) => safeText(one2)).filter((one2) => one2 !== '') : []),
-                        ...(typeof cue.at === 'string' && cue.at.trim() !== '' ? [cue.at.trim()] : []),
-                    ].join('、');
-                    const status = String(note.status ?? 'open');
-                    return {
-                        id: String(note.id ?? ''),
-                        text: String(note.text ?? ''),
-                        status,
-                        // ★ 中文状态（面板不写 open/done 这种机器词）。
-                        statusText: status === 'open' ? '未结' : '已销掉',
-                        source: String(note.source ?? ''),
-                        cueText,
-                        // ★ 已召回次数 = 账本里这条 note 的 surfaced 事件数（唯一真相在账本）。
-                        surfacedCount: Array.isArray(note.surfaced) ? note.surfaced.length : 0,
-                        at: Number(one.at) || 0,
-                    };
-                });
-            // ★ 未结的那些（进「未完结事项」列与执行方案页）。
-            const v5Notes = v5NoteRows.filter((one) => one.status === 'open');
-            // ★★ t43（t39 审查 F5）：**改动记录直接复用变更台账卡那份行数据** ——
-            //   台账卡渲染的就是 `visibleRows`（timeShort / revisionLabel / 来源 / 描述都在里面），
-            //   这里再自己从 state.entries 取 kind/reason 就是**第二套口径**（两边会各说各话）。
+            // ★★ 未完结事项只消费服务端归约的 state.notes：
+            //   ★ 每条带：id（[n01] 那种要显示出来）、正文、线索（cue 是**对象**
+            //     {milestone,paths,keywords,at} —— 直接渲染会变成 '[object Object]'，
+            //     必须在这儿拆成人话）、已召回次数（surfacedCount）、来源。
+            //   ★ **不再扫 state.entries**：同一笔 note 被 surfaced 多次只由服务端归约成 1 个对象；
+            //     老服务端没带 state.notes ⇒ 视为空数组（零行，不做 entries 回退扫描）。
+            const stateNoteRows = (Array.isArray(state?.notes) ? state.notes : []).map((rawNote, index) => {
+                const note = isPlainObject(rawNote) ? rawNote : {};
+                const cue = isPlainObject(note.cue) ? note.cue : {};
+                // ★ 线索拆人话：关键词优先（用户原话里的词最像线索），再退到里程碑 / 路径 / 到点。
+                const cueText = [
+                    ...(Array.isArray(cue.keywords) ? cue.keywords.map((one2) => safeText(one2)).filter((one2) => one2 !== '') : []),
+                    ...(typeof cue.milestone === 'string' && cue.milestone.trim() !== '' ? [cue.milestone.trim()] : []),
+                    ...(Array.isArray(cue.paths) ? cue.paths.map((one2) => safeText(one2)).filter((one2) => one2 !== '') : []),
+                    ...(typeof cue.at === 'string' && cue.at.trim() !== '' ? [cue.at.trim()] : []),
+                ].join('、');
+                const surfacedRaw = Number(note.surfacedCount);
+                return {
+                    key: `dash-pending-note-${String(note.id ?? '')}-${index}`,
+                    id: String(note.id ?? ''),
+                    text: String(note.text ?? ''),
+                    source: String(note.source ?? ''),
+                    cueText,
+                    // ★ 已召回次数由服务端归约给出（surfaced 事件数）；缺字段按 0。
+                    surfacedCount: Number.isFinite(surfacedRaw) && surfacedRaw > 0 ? surfacedRaw : 0,
+                };
+            });
+            // ★★ **改动记录直接复用台账那份行数据** —— visibleRows（timeShort / revisionLabel /
+            //   来源 / 描述都在里面，已按 ledgerFilter 过滤），不另写第二套口径。
             const v5Changes = Array.isArray(visibleRows) ? visibleRows : [];
+            // ★ 空态要分两种（可区分）：本来就没有任何可见记录 vs 有记录但当前筛选档筛掉了全部。
+            const v5ChangesEmpty = v5Changes.length > 0
+                ? null
+                : (timeline.length > 0 && ledgerFilter !== 'all'
+                    ? { reason: 'no-match', text: '该筛选下没有记录（切回「全部」查看）' }
+                    : { reason: 'no-records', text: '还没有变更记录' });
             // ★ 召回记录（服务端 buildRecallsPayload 的**真形状**：{at, cue, noteId, text, turn}）。
             const v5Recalls = Array.isArray(state?.recalls) ? state.recalls : [];
-            const v5NextStep = safeText(state?.card?.next ?? '');
             // ★★ t43（t39 审查 F3）：**读真字段** —— 以前读 title/milestone/detail 三个
             //   **服务端根本不发的字段** ⇒ 每条都退化成「（按线索召回）」+ 空描述。
             const v5RecallRows = v5Recalls.map((one) => {
@@ -14802,15 +14596,11 @@ export function createGoalPanel(React) {
                 };
             });
 
-            // ══════════════ v5（0.5.0）/ t36：执行方案 / 改动记录 / 召回记录 三个页面 ══════════════
+            // ══════════════ v5（0.5.0）：改动记录 / 召回记录 两个浮窗 ══════════════
             //
-            // ★ **条件渲染换页**，不是浮层：本仓的硬约束是「src/client.js 里不许出现定位」
-            //   （test/goal-sync-progress.test.mjs 的源码级守卫）⇒ 「浮窗」按**整页替换**做
-            //   （设置页已经是这个做法，这里是同一套）。
-            // ★ 数据全部来自服务端下发的 state（面板在浏览器里读不了磁盘）：
-            //   方案 = state.contract.plan；未完结事项 = state.entries 里的 note 事件；
-            //   变更台账 = state.entries 里的 declare / amend；召回记录 = state.recalls；
-            //   下一步 = state.card.next。**服务端返回形状一个字都不改**（本单只读）。
+            // ★ 浮窗是**真叠层浮窗**（受控豁免段，见下）；数据全部来自服务端下发的 state：
+            //   未完结事项 = 服务端归约的 state.notes；变更台账 = declare / amend（visibleRows）；
+            //   召回记录 = state.recalls。**服务端返回形状一个字都不改**（本单只读）。
             /* PANEL-OVERLAY:BEGIN */
             // ══════════════════════════════════════════════════════════════════
             // ★★ t43（用户拍板选①）：**真叠层浮窗** —— 全仓**唯一**允许用定位的地方。
@@ -14864,7 +14654,7 @@ export function createGoalPanel(React) {
              * @param {object} options
              * @param {boolean} options.open 开没开（false ⇒ 返回 null，一个节点都不渲染）
              * @param {string} options.title 标题
-             * @param {string} options.overlay 哪个浮窗（plan / changes / recall，落 data-overlay）
+             * @param {string} options.overlay 哪个浮窗（changes / recall，落 data-overlay）
              * @param {string} options.pageRole 内容区的 data-role
              * @param {() => void} options.onClose 关闭
              * @param {any} options.children 内容
@@ -14914,70 +14704,79 @@ export function createGoalPanel(React) {
                             children)));
             };
             /* PANEL-OVERLAY:END */
-            const v5PlanBody = h('div', {
-                'data-role': 'goal-page-plan',
-                style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
-            },
-                h('div', {
-                    'data-role': 'panel-plan-plan',
-                    style: { display: 'flex', flexDirection: 'column', gap: '4px' },
-                },
-                    h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '执行方案'),
-                    v5Plan === null
-                        ? h('div', { 'data-role': 'panel-plan-empty', style: { color: 'var(--dsw-alias-label-secondary)' } }, '这个目标还没有执行方案')
-                        : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
-                            h('div', { 'data-role': 'panel-plan-version' }, `方案 v${Number(v5Plan.version ?? 0)}`),
-                            // ★★ t43（t39 审查 F4）：预览的十段要与实现**逐段对得上** ——
-                            //   补「目标」「背景」两行，并把「范围」拆回预览的两行（允许范围 / 不许动）。
-                            h('div', { 'data-role': 'panel-plan-objective' }, `目标：${safeText(v5Plan.objective) || '（没写）'}`),
-                            h('div', { 'data-role': 'panel-plan-background' }, `背景：${safeText(v5Plan.background) || '（没写）'}`),
-                            h('div', { 'data-role': 'panel-plan-workitems' }, `工作项：${v5PlanWorkItems.length ? v5PlanWorkItems.map((one) => String(one?.title ?? one?.id ?? '')).join(' · ') : '（还没有）'}`),
-                            h('div', { 'data-role': 'panel-plan-scope-in' }, `允许范围：${v5PlanScope && Array.isArray(v5PlanScope.in) && v5PlanScope.in.length > 0 ? v5PlanScope.in.join('、') : '（空）'}`),
-                            h('div', { 'data-role': 'panel-plan-scope-out' }, `不许动：${v5PlanScope && Array.isArray(v5PlanScope.out) && v5PlanScope.out.length > 0 ? v5PlanScope.out.join('、') : '（空）'}`),
-                            h('div', { 'data-role': 'panel-plan-constraints' }, `关键约束：${v5PlanConstraints.length ? v5PlanConstraints.map((one) => String(one ?? '')).join('；') : '（无）'}`),
-                            h('div', { 'data-role': 'panel-plan-decisions' }, `已定方案：${v5PlanDecisions.length ? v5PlanDecisions.map((one) => String(one?.decision ?? one?.title ?? '')).join('；') : '（无）'}`),
-                            h('div', { 'data-role': 'panel-plan-changelog' }, `改动记录：${v5PlanChangelog.length ? String(v5PlanChangelog.length) + ' 条' : '（无）'}`))),
-                h('div', {
-                    'data-role': 'panel-plan-notes',
-                    style: { display: 'flex', flexDirection: 'column', gap: '4px' },
-                },
-                    h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '未完结事项'),
-                    v5Notes.length === 0
-                        ? h('div', { 'data-role': 'panel-plan-notes-empty', style: { color: 'var(--dsw-alias-label-secondary)' } }, '没有未结事项')
-                        : v5Notes.map((one) => h('div', {
-                            key: `plan-note-${one.id}`,
-                            'data-role': 'panel-plan-note',
-                            style: { display: 'flex', flexDirection: 'column', gap: '2px' },
-                        },
-                            // ★★ t43（t39 审查 F9）：**id 要显示出来**（[n01] …），状态翻成中文。
-                            h('span', {}, `${one.id === '' ? '' : `[${one.id}] `}${one.text}`),
-                            h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, `状态：${one.statusText}`)))),
-                h('div', {
-                    'data-role': 'panel-plan-next',
-                    style: { display: 'flex', flexDirection: 'column', gap: '2px' },
-                },
-                    h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '下一步'),
-                    h('div', {}, v5NextStep === '' ? '（没有下一步的读数）' : v5NextStep)),
-                execDocContent === ''
-                    ? null
-                    : h('div', {
-                        'data-role': 'panel-plan-execdoc',
-                        style: { display: 'flex', flexDirection: 'column', gap: '4px' },
-                    },
-                        h('div', { style: { fontSize: '13px', fontWeight: '600' } }, '目标执行文档'),
-                        h('div', { style: { whiteSpace: 'pre-wrap' } }, execDocContent)));
             const v5ChangesBody = h('div', {
                 'data-role': 'goal-page-changes',
                 style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
             },
+                // ① 台账筛选：三个档（全部 / 仅主代理 / 仅子代理），点击只改显示、不重新取数。
+                h('div', {
+                    'data-role': 'ledger-filter-chips',
+                    role: 'group',
+                    'aria-label': '台账筛选',
+                    style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        flexWrap: 'wrap',
+                        minWidth: '0',
+                    },
+                }, ...ledgerFilterChips),
+                // ② 裁剪提示：服务端只给了最近 N 条时告诉用户一共多少条，并给「加载全部」入口。
+                //   ★ 老服务端（没有 entriesTruncated）⇒ 这整块不渲染（行为与从前一样）。
+                ledgerTruncationNotice === ''
+                    ? null
+                    : h('div', {
+                        'data-role': 'ledger-truncation',
+                        style: {
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            flexWrap: 'wrap',
+                            minWidth: '0',
+                            color: 'var(--dsw-alias-label-tertiary)',
+                            fontSize: '12px',
+                            lineHeight: '18px',
+                        },
+                    },
+                        h('span', { 'data-role': 'ledger-truncation-text' }, ledgerTruncationNotice),
+                        // ★★ t12（finding 11）：**已经是全量却还被裁**（会话超过服务端
+                        //   硬上限）⇒ 不再给「加载全部」（点了也不会有更多，那是骗人）。
+                        ledgerIsAtHardLimit
+                            ? null
+                            : h('button', {
+                                'data-role': 'ledger-load-all',
+                                type: 'button',
+                                className: 'gb-focus',
+                                onClick: () => { loadAllEntries(); },
+                                style: {
+                                    padding: '2px 8px',
+                                    borderRadius: '8px',
+                                    border: '1px solid var(--dsw-alias-border-l2)',
+                                    background: 'transparent',
+                                    color: 'var(--dsw-alias-label-secondary)',
+                                    fontSize: '12px',
+                                    lineHeight: '18px',
+                                    cursor: 'pointer',
+                                },
+                            }, '加载全部')),
+                // ③ 变更列表：直接用 visibleRows（已按 ledgerFilter 过滤）；
+                //    时间 / 修订号 / 来源 / 描述（why / what）渲染不变。
                 h('div', {
                     'data-role': 'panel-changes-body',
-                    style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+                    style: {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                        maxHeight: '320px',
+                        overflowY: 'auto',
+                    },
                 },
                     v5Changes.length === 0
-                        ? h('div', { 'data-role': 'panel-changes-empty', style: { color: 'var(--dsw-alias-label-secondary)' } }, '还没有变更记录')
-                        // ★★ t43（t39 审查 F5）：**直接用台账卡那份行**（visibleRows）——
-                        //   时间（timeShort）/ 修订号（revisionLabel）/ 来源（sourceLabel）/ 描述（why / what）。
+                        ? h('div', {
+                            'data-role': 'panel-changes-empty',
+                            'data-empty-reason': v5ChangesEmpty.reason,
+                            style: { color: 'var(--dsw-alias-label-secondary)' },
+                        }, v5ChangesEmpty.text)
                         : v5Changes.map((one, index) => h('div', {
                             key: `changes-${index}`,
                             'data-role': 'panel-change-item',
@@ -15008,16 +14807,8 @@ export function createGoalPanel(React) {
                             h('span', { style: { fontWeight: '500' } }, `线索「${one.cue === '' ? '（未记线索）' : one.cue}」${one.turn > 0 ? ` · 第 ${one.turn} 轮` : ''}`),
                             h('span', {}, one.text === '' ? '（这条召回没有正文）' : one.text),
                             h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, `${one.noteId === '' ? '' : `[${one.noteId}] `}${one.at > 0 ? formatEntryTimeShort(one.at) : ''}`)))));
-            // ★★ t43（用户拍板选①）：三个入口都是**真叠层浮窗**（role=dialog / 关闭 / 点遮罩关）。
+            // ★★ t43（用户拍板选①）：两个入口都是**真叠层浮窗**（role=dialog / 关闭 / 点遮罩关）。
             //   ★ 默认**都收起**（docOverlay 为空 ⇒ panelOverlay 返回 null，一个节点都不渲染）。
-            const v5PlanModal = panelOverlay({
-                open: docOverlay === 'plan',
-                title: PANEL_PLAN_BUTTON_LABEL,
-                overlay: 'plan',
-                pageRole: 'goal-page-plan',
-                onClose: () => { setDocOverlay(null); },
-                children: v5PlanBody,
-            });
             const v5ChangesModal = panelOverlay({
                 open: docOverlay === 'changes',
                 title: PANEL_CHANGES_MODAL_TITLE,
@@ -15039,7 +14830,8 @@ export function createGoalPanel(React) {
                 'data-role': 'panel-dashboard',
                 style: { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '0' },
             },
-                // ① 顶部通栏：目标一句话 + 状态点 + 进度 + 两个现有入口。
+                // ① 顶部通栏：目标一句话 + 状态点 + 进度 + 设置入口。
+                //   ★ 旧的文档类按钮已撤：改动记录挂左卡标题、召回记录挂中卡标题，各自开浮窗。
                 h('div', {
                     'data-role': 'panel-dashboard-bar',
                     style: {
@@ -15054,24 +14846,6 @@ export function createGoalPanel(React) {
                         background: 'var(--dsw-alias-bg-module-platform)',
                     },
                 },
-                    // ★★★ 「目标执行文档」「调整记录」两个按钮（用户 2026-11-26 原话：
-                    //   「在目标追踪界面的进行中状态栏的左侧跟目标之前…按两个按钮…点击就可以打开这个文件」）。
-                    //   ★ 位置：**顶栏最左边** —— 也就是「当前目标」文本**之前**、状态标签（进行中）**左侧**。
-                    //   ★ 文档还没生成时**按钮置灰**并说清为什么（不许「点了没反应」）。
-                    // ★★ v5（0.5.0）/ t36：顶栏**只留「执行方案」和「设置」**——
-                    //   ① 「目标执行文档」与「执行方案」是同一件事 ⇒ 合并进执行方案浮窗；
-                    //   ② 「调整记录」与里程碑卡右侧的「改动记录」重复 ⇒ 那个才是台账的正式入口。
-                    //   （「设置」按钮在后面那一行，位置没动。）
-                    h('button', {
-                        'data-role': 'panel-plan-btn',
-                        type: 'button',
-                        className: 'gb-focus',
-                        'aria-label': '打开执行方案',
-                        title: '打开执行方案（方案 / 未完结事项 / 下一步）',
-                        onClick: () => { setDocOverlay(docOverlay === 'plan' ? null : 'plan'); },
-                        style: { ...DEBT_SMALL_BUTTON_STYLE, fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE },
-                    }, PANEL_PLAN_BUTTON_LABEL),
-
                     // 目标一句话（★ 2026-11-25 task-25 第 5 条：**不截断**，不够长就换行；
                     //   前面加「当前目标：」前缀标签，同一行）。
                     h('div', {
@@ -15183,7 +14957,7 @@ export function createGoalPanel(React) {
                         //   （用户原话：「右侧的状态栏几个按钮字体大点…跟目标字体一样大就行」）。
                         style: { ...DEBT_SMALL_BUTTON_STYLE, fontSize: DASHBOARD_OBJECTIVE_FONT_SIZE },
                     }, '设置')),
-                // ② 三列（窄屏自动塌成一列：CSS grid auto-fit，不用 JS 量宽度）。
+                // ② 两列（目标里程碑详情 / 未完结事项；窄屏自动塌成一列：CSS grid auto-fit，不用 JS 量宽度）。
                 h('div', {
                     'data-role': 'panel-dashboard-cols',
                     style: {
@@ -15286,7 +15060,7 @@ export function createGoalPanel(React) {
                             : [h(DeviationList, { deviations: dashboardDeviations })]),
                         // ★★ t43：**note（备忘）也是这一列的内容** —— 空态判据必须把它算进去，
                         //   否则「只有备忘」时这一列显示「暂时没有」、note 一行都渲染不出来。
-                        dashboardPending.length === 0 && dashboardAnomalyRows.length === 0 && v5Notes.length === 0
+                        dashboardPending.length === 0 && dashboardAnomalyRows.length === 0 && stateNoteRows.length === 0
                             ? h('div', { 'data-role': 'panel-debts-empty', style: noteStyle }, '暂时没有')
                             // ★★ 2026-11-26：第 2 列**全量渲染**，但套**自己的滚动容器** ——
                             //   「一条都不砍」+「卡片不被撑爆」两件事同时成立（跟台账那一栏一套做法）。
@@ -15345,8 +15119,9 @@ export function createGoalPanel(React) {
                                 // ★★ t43（t39 审查 F2）：**note（备忘）也进这一列** ——
                                 //   与欠账 / 待定**同列**、不新增第四张卡；标签「备忘 · 未结」，
                                 //   带线索 / 已召回次数 / 来源；正文前面显示 [n01] 那种 id。
-                                ...v5Notes.map((one) => h('div', {
-                                    key: `dash-pending-note-${one.id}`,
+                                //   ★ 数据源只有服务端归约好的 state.notes（一笔 note 只来 1 个对象）。
+                                ...stateNoteRows.map((one) => h('div', {
+                                    key: one.key,
                                     'data-role': 'panel-note-item',
                                     'data-kind': 'note',
                                     style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
@@ -15376,101 +15151,8 @@ export function createGoalPanel(React) {
                                     h('span', {
                                         'data-role': 'panel-anomaly-hint',
                                         style: DEBT_TABLE_SUBTEXT,
-                                    }, DASHBOARD_ANOMALY_HINT))))),
-                    // 2.3 最近改了什么（最近几条账本记录：时间 + 一句话）。
-                    h('div', {
-                        'data-role': 'panel-col-recent',
-                        className: 'gb-card',
-                        style: cardStyle,
-                    },
-                        // ★★ 2026-11-25 用户口径：这栏改名叫「目标和里程碑变更台账」，
-                        //   并且**只记目标内容的变更**（过滤已由 LEDGER_VISIBLE_KINDS 收紧）。
-                        //   原话：「最近做什么改成目标和里程碑变更台账，并且只记录目标和里程碑的变化，其他的不记录。」
-                        h('h3', { 'data-role': 'panel-col-recent-title', style: cardTitleStyle }, PANEL_CHANGE_LEDGER_CARD_TITLE),
-                        // ★ 台账筛选按钮：三个档（全部 / 仅主代理 / 仅子代理），紧跟在标题下面。
-                        //   ★ 档位来自 LEDGER_FILTERS 常量；点击只改显示，不重新取数。
-                        h('div', {
-                            'data-role': 'ledger-filter-chips',
-                            role: 'group',
-                            'aria-label': '台账筛选',
-                            style: {
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                flexWrap: 'wrap',
-                                minWidth: '0',
-                            },
-                        }, ...ledgerFilterChips),
-                        // ★★ T4（2026-12-12）：**只给了最近 N 条**时告诉用户一共多少条，
-                        //   并给一个「加载全部」入口（发 `{ sessionId, entryLimit: 0 }` 取全量）。
-                        //   ★ 老服务端（没有 `entriesTruncated`）⇒ 这整块**不渲染**（行为与从前一样）。
-                        ledgerTruncationNotice === ''
-                            ? null
-                            : h('div', {
-                                'data-role': 'ledger-truncation',
-                                style: {
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '8px',
-                                    flexWrap: 'wrap',
-                                    minWidth: '0',
-                                    color: 'var(--dsw-alias-label-tertiary)',
-                                    fontSize: '12px',
-                                    lineHeight: '18px',
-                                },
-                            },
-                            h('span', { 'data-role': 'ledger-truncation-text' }, ledgerTruncationNotice),
-                            // ★★ t12（finding 11）：**已经是全量却还被裁**（会话超过服务端
-                            //   硬上限）⇒ 不再给「加载全部」（点了也不会有更多，那是骗人）。
-                            ledgerIsAtHardLimit
-                                ? null
-                                : h('button', {
-                                    'data-role': 'ledger-load-all',
-                                    type: 'button',
-                                    className: 'gb-focus',
-                                    onClick: () => { loadAllEntries(); },
-                                    style: {
-                                        padding: '2px 8px',
-                                        borderRadius: '8px',
-                                        border: '1px solid var(--dsw-alias-border-l2)',
-                                        background: 'transparent',
-                                        color: 'var(--dsw-alias-label-secondary)',
-                                        fontSize: '12px',
-                                        lineHeight: '18px',
-                                        cursor: 'pointer',
-                                    },
-                                }, '加载全部')),
-                        dashboardRecent.length === 0
-                            ? h('div', { 'data-role': 'panel-recent-empty', style: noteStyle }, '还没有变更记录')
-                            // ★★ 2026-11-26：台账**全部渲染**，但套**自己的滚动容器** ——
-                            //   「记录一条都不砍」+「卡片不被撑爆」两件事同时成立。
-                            //   ★ overflowY: auto + maxHeight 320px（**不新增定位**：本仓只有
-                            //     2026-11-06 那处 sticky 页签栏 —— 滚动靠 overflow，不靠 fixed/absolute）。
-                            //   ★ 30 条也是 30 条（滚着看），不是「只给 5 条」；也**不加「显示更多」按钮**
-                            //     （多一个交互就多一处会坏的）。
-                            : h('div', {
-                                'data-role': 'panel-recent-scroll',
-                                // ★★ 2026-11-26：把 ref 真正挂上去 —— 上面那个「量宽度」的 effect
-                                //   靠它拿 DOM。不挂的话 `tableRef.current` 永远是 null，
-                                //   effect 会走 `if (!node) return` 提前退出（不崩，但宽度永远 0
-                                //   ⇒ 台账永远按四列排，窄窗口不合并「时间/修订」）。
-                                ref: tableRef,
-                                style: {
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: '8px',
-                                    minWidth: '0',
-                                    maxHeight: '320px',
-                                    overflowY: 'auto',
-                                },
-                            }, dashboardRecent.map((row, index) => h('div', {
-                                key: `dash-recent-${index}`,
-                                'data-role': 'panel-recent-item',
-                                style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' },
-                            },
-                                h('span', { style: DEBT_TABLE_SUBTEXT }, `${row.timeShort} · ${row.revisionLabel}`),
-                                h('span', { style: { color: 'var(--dsw-alias-label-primary)' } }, row.why !== '' ? row.why : (row.what !== '' ? row.what : row.change))))))));
-            // ★ 整页：**只有三列仪表盘**（主视图）。
+                                    }, DASHBOARD_ANOMALY_HINT)))))));
+            // ★ 整页：**只有两列仪表盘**（主视图）。
             //   ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「契约详情」页（台账卡片）**整个撤掉** ——
             //     用户原话：「旧UI界面的台账和目标契约几个字都去掉，只保留新的UI界面。」
             //   ★ 顶层仍然只有**一个**页签（「目标追踪」），**不新增顶层页签**
@@ -15679,9 +15361,8 @@ export function createGoalPanel(React) {
                         //   ★ 面板里**不再渲染**这张卡（判据与文案一个字没改：判据仍是
                         //     `onboarding.shouldShow` + 本地「已看过」标记）。
                         dashboard,
-                        // ★★ v5（0.5.0）/ t36 + t43：三个**叠层浮窗**（执行方案 / 改动记录 / 召回记录）。
+                        // ★★ v5（0.5.0）/ t36 + t43：两个**叠层浮窗**（改动记录 / 召回记录）。
                         //   ★ 挂在仪表盘之后（DOM 里在后 ⇒ 盖在上面），默认**都收起**。
-                        v5PlanModal,
                         v5ChangesModal,
                         v5RecallModal,
                         h(GoalTabs, null,
@@ -16202,6 +15883,7 @@ export const INJECTION_TOGGLE_KEYS = Object.freeze([
     'unhandled-message',
     'task-notice',
     'pending-question',
+    'milestone-reminder',
 ]);
 
 /**
@@ -16279,6 +15961,11 @@ export const INJECTION_TOGGLE_CARDS = Object.freeze([
                 key: 'pending-question',
                 label: '待答问题陪伴提醒',
                 hint: '有挂起的问题等你回答时提醒你。关掉就不提醒。',
+            }),
+            Object.freeze({
+                key: 'milestone-reminder',
+                label: '里程碑更新提醒',
+                hint: '你说某条里程碑已做完、却还没勾选时，提醒你补勾并附证据。关掉只是不再提醒；不会自动勾选。',
             }),
         ]),
     }),

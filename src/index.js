@@ -21,9 +21,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-// ★ 插件根目录要从 `import.meta.url` 推（src/index.js 的上一级就是插件根）——
-//   与 src/tools.js / src/state-route.js 里的 PLUGIN_ROOT **同一套算法**。
-import { fileURLToPath } from 'node:url';
 
 import {
     ackGateBlockedThisTurn,
@@ -74,26 +71,27 @@ import {
 import { makeQueueId, normalizeQueueEntry } from './queue.js';
 // ★★ v5（P3-3 / O2）：捕获侧的**纯口径**（规范化 / 指纹 / 判重）都在叶子模块 notes.js 里。
 //   ★★ t114：召回单条的**字数上限**也从这里拿（口径只有一份 —— 不许在 index.js 另写一个 80）。
-import { NOTE_RECALL_ITEM_MAX, findDuplicateNote, normalizeNote, noteFingerprint } from './notes.js';
-// ★★ 2026-11-26：**调整记录（changelog.md）落盘** —— 接线 `writeChangelogDoc`。
-//   ★ `buildChangelog` / `formatChangelogLine`（src/changelog.js）：**纯函数**，
-//     把账本条目归约成「一条变更一行」的调整记录（本仓唯一口径，不重新实现）。
-//   ★ `writeChangelogDoc`（src/changelog-store.js）：**原子写**（临时文件 → 改名），
-//     目录建不出来 / 写不进去**只 warn 不抛**，返回写到的绝对路径。
-//   ★ `CHANGELOG_FILE_NAME` / `goalDirPath`：用来算出「文件现在长什么样」（内容比对）。
-// ★★ t12：过期清理那三件套（`listTrackedGoals` / `planCleanup` / `applyCleanup`）
-//   —— 以前它们**全仓零调用点** ⇒ `data/` 只增不删（真机实测 882 个目录）。
-//   现在接进启动流程（见 `runChangelogCleanupOnce`）。
-import { buildChangelog, formatChangelogLine } from './changelog.js';
 import {
-    CHANGELOG_FILE_NAME,
-    goalDirPath,
-    writeChangelogDoc,
-    listTrackedGoals,
-    planCleanup,
-    applyCleanup,
-    INACTIVE_DAYS,
-} from './changelog-store.js';
+    NOTE_RECALL_ITEM_MAX,
+    TEMP_DIR_ARTIFACT_CLEAR_REASON,
+    actionableOpenNotes,
+    findDuplicateNote,
+    isSystemTempArtifactNote,
+    isUnderSystemTempDir,
+    normalizeNote,
+    noteFingerprint,
+} from './notes.js';
+// ★★ 2026-12-17：里程碑更新提醒（纯逻辑在 milestone-reminder.js；这里只做接线）。
+import {
+    MILESTONE_REMINDER_CLASS,
+    MILESTONE_REMINDER_STATE_FILE,
+    collectPendingMilestoneItems,
+    isMilestoneReminderEligible,
+    matchPendingMilestones,
+    milestoneReminderCoolingDown,
+    milestoneReminderText,
+    normalizeMilestoneReminderState,
+} from './milestone-reminder.js';
 // ★★ 捕获提醒的**去重状态**纯函数层（指纹 → 上次提醒时刻 + 30 分钟时间窗；零 fs 依赖）。
 //   纯函数在 capture-seen.js 里（可单测），磁盘接线（读 / 写 capture-seen.json）在本文件里。
 import { deserializeSeen, isRecentlySeen, markSeen, serializeSeen } from './capture-seen.js';
@@ -423,15 +421,6 @@ contractDowngradeReasons,
     //   ★ **不在这里 import**：pre-step 的「开工前提醒」注入通道有**去重与空返回契约**
     //   （没欠账 / 没卡住 / 没承诺 → 不注入；且按指纹去重）⇒ 普通回合模型看不到，
     //   塞进去会打红 3 条既有用例（t15 实测，已完全回退；详见 src/index.js 那段注释）。
-    // ★★ t15：「计划 / 进度」建议条目的抽取（提示词 + 严格解析）。
-    PLAN_HINT_NOTE_PREFIX,
-    PLAN_HINT_EXTRACT_SYSTEM,
-    PLAN_HINT_TIMEOUT_MS,
-    buildPlanHintPrompt,
-    parsePlanHint,
-    // ★★ v5（P1-2）：方案漂移提示的键前缀与正文上限。
-    PLAN_HINT_DRIFT_NOTE_PREFIX,
-    PLAN_HINT_DRIFT_MAX,
     acceptanceItems,
     // ★★ v5（P2-2）：按线索召回的**口径**（纯函数在 rules.js；这里只做触发与注入）。
     attachRecallSurfaced,
@@ -454,16 +443,11 @@ contractDowngradeReasons,
     completionConfirmationVerdict,
 
 } from './rules.js';
-// ★★ v5（P1-2）：方案（Plan）的读侧助手 —— **纯函数叶子模块**（不 import 仓内任何文件 ⇒ 不会成环）。
-import { planWorkItemsOf } from './plan.js';
 import {
     createNativeSyncStore,
     registerStateRoute,
     STATE_ROUTE_PREFIX,
     STATE_ROUTE_PATH,
-    // ★★ t15：人话附注文件（plain-notes.json）的现成读法 —— 建议条目就存在这里。
-    plainNotesPath,
-    readPlainNotes,
     // ★★ v5（P2-2）：召回状态文件（surfaced 去重 + 召回流水 + 到点开关）。
     noteRecallPath,
     // ★★ v5（P3-3）：注入审计与按类开关的**读**在 state-route.js（面板也读它 ⇒ 唯一真相）。
@@ -4565,97 +4549,6 @@ export function routeGateLogPath(stateDir) {
     return path.join(resolveStateDir(stateDir), ROUTE_GATE_LOG_NAME);
 }
 
-/**
- * 把「计划 / 进度」**建议**写进人话附注文件（`<stateDir>/plain-notes.json`）。
- *
- * ★★★ 硬红线：只写附注文件 —— **不碰账本、不碰契约、不碰任何里程碑的 done 状态**。
- *   自动勾选 = 模型自证，与契约第 6 条冲突。
- * ★ 建议只是**给人看的参考**，不是审计证据 → 所以复用已有的附注存储
- *   （不新增账本 kind、不改工具 schema —— 那会把关联面从 13 处扩到 26 处）。
- * ★ 写不进去只降级（返回 false + 一行 warn），绝不抛错。
- *
- * @param {string} stateDir 插件状态目录。
- * @param {string} goalId 目标（会话）id。
- * @param {{plan?: string, progress?: string}} hint 抽取结果。
- * @param {{logger?: any}} [options]
- * @returns {boolean} 写成功与否。
- */
-export function writePlanHintNote(stateDir, goalId, hint, { logger = console } = {}) {
-    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
-    const id = typeof goalId === 'string' ? goalId.trim() : '';
-    if (dir === '' || id === '') return false;
-    const file = plainNotesPath(dir);
-    if (file === '') return false;
-    const plan = String(hint?.plan ?? '').trim();
-    const progress = String(hint?.progress ?? '').trim();
-    if (plan === '' && progress === '') return false;
-    const body = [
-        plan === '' ? '' : `计划：${plan}`,
-        progress === '' ? '' : `进度：${progress}`,
-    ].filter((one) => one !== '').join(' ｜ ');
-    try {
-        const notes = { ...readPlainNotes(file, { logger }) };
-        notes[`${PLAN_HINT_NOTE_PREFIX}${id}`] = `（模型自述，未经确认）${body}`;
-        fs.writeFileSync(file, `${JSON.stringify(notes, null, 2)}\n`, 'utf8');
-        return true;
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-        logger?.warn?.(
-            `[dsh-goal-contract] 计划建议写不进附注文件（按没有建议处理）: ${file} — ${error?.message ?? error}`,
-        );
-        return false;
-    }
-}
-
-/**
- * 把一次**方案漂移提示**写进人话附注文件（`<stateDir>/plain-notes.json`）。
- *
- * ★★★ 硬红线（施工总纲 §2.5）：漂移**只是提示** ——
- *   **不阻断**（这一轮照常结束）、**不记欠账**、**不算验收失败**、**不碰任何里程碑状态**。
- *   ★ 也不进账本（不新增 kind）—— 与「计划 / 进度」建议同一条路：只进附注文件。
- *
- * ★ 去重口径：**同一会话同一工作项只提一次** ——
- *   键 `plan-drift:<goalId>:<workItemId|标题>` 已经存在 ⇒ 这一次直接跳过（不重写、不刷屏）。
- *   ★ 去重状态**落盘**（附注文件里）⇒ 重启之后也不会再提同一件事。
- *
- * ★ 写不进去只降级（返回 false + 一行 warn），绝不抛错。
- *
- * @param {string} stateDir 插件状态目录。
- * @param {string} goalId 目标（会话）id。
- * @param {string} drift 漂移的工作项标题（**必须**已经是方案里的那一条）。
- * @param {{workItemId?: string, logger?: any}} [options]
- * @returns {boolean} 这次是不是**新写**了一条提示（false = 已提过 / 没漂移 / 写不进）。
- */
-export function writePlanDriftNote(stateDir, goalId, drift, { workItemId = '', logger = console } = {}) {
-    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
-    const id = typeof goalId === 'string' ? goalId.trim() : '';
-    if (dir === '' || id === '') return false;
-    const title = String(drift ?? '').trim();
-    if (title === '') return false;
-    const file = plainNotesPath(dir);
-    if (file === '') return false;
-    const itemKey = String(workItemId ?? '').trim() || title;
-    const key = `${PLAN_HINT_DRIFT_NOTE_PREFIX}${id}:${itemKey}`;
-    try {
-        const notes = { ...readPlainNotes(file, { logger }) };
-        // ★ 同一会话同一工作项**只提一次** —— 已经有这条了 ⇒ 这一次什么都不做。
-        if (typeof notes[key] === 'string' && notes[key].trim() !== '') return false;
-        const body = `这一轮做的事对不上方案里的「${title}」（可能做偏了，也可能该改方案）`;
-        const text = body.length > PLAN_HINT_DRIFT_MAX
-            ? `${body.slice(0, PLAN_HINT_DRIFT_MAX - 1)}…`
-            : body;
-        notes[key] = `（方案漂移提示 · 不阻断）${text}`;
-        fs.writeFileSync(file, `${JSON.stringify(notes, null, 2)}\n`, 'utf8');
-        return true;
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-        logger?.warn?.(
-            `[dsh-goal-contract] 方案漂移提示写不进附注文件（按没有提示处理）: ${file} — ${error?.message ?? error}`,
-        );
-        return false;
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★ t79：诊断 / 审计落盘的**唯一入口**（异步 + 有上限 + 写失败静默）
 //
@@ -5671,168 +5564,6 @@ export async function readRunningSubagents({ ctx, agent, sessionId = '', signal 
     }
 }
 
-// ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
-//
-// ★ 这个功能**早就写好了**（`writeChangelogDoc` 在 src/changelog-store.js 第 212 行，
-//   `buildChangelog` 在 src/changelog.js 第 284 行），但**全仓零调用点** ——
-//   面板那个「调整记录」按钮打开的永远是**内存台账**，文件从来没被写过。
-//   本段就是把它**接上**。
-
-/**
- * 插件根目录（**插件自己的**目录 —— 调整记录就落在 `<插件目录>/data/<目标id>/`）。
- *
- * ★ 与 `src/tools.js`（第 296 行）、`src/state-route.js`（第 1678 行）里的
- *   `PLUGIN_ROOT` **同一套算法**（写文档与读文档必须是同一个目录）。
- *   那两处是模块内私有常量、不导出；本单只许改 `src/index.js`，
- *   所以这里按**同一套算法**再推一次 —— 三处必须永远指向同一个目录。
- */
-const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-/**
- * 会改**契约**的工具 —— 只有它们成功后，账本里才可能多出一条 `declare` / `amend`。
- *
- * ★ 为什么是这两个（而不是 `GOAL_UPDATE_TOOLS` 那一整串）：
- *   `goal_milestone` 的 accept（勾一条）、`goal_lifecycle` 的 complete（收尾）
- *   落进账本的 kind 分别是 `accept` / `complete` ——
- *   `buildChangelog` **默认不收**这两类（调整记录只记「契约变更」，进度不算变更），
- *   它们成功后文件内容根本不会变 → 触发同步也是白触发。
- *   ★★★ t168/N11：旧注释里写的「`goal_route` 要收，它的 append / replace 会写 amend」已经作废 ——
- *   那个工具在 0.5.0 里**不存在**；现在会写 `amend` 的只有 `goal_lifecycle` 的 declare / amend
- *   （具体哪一条路由 `shouldSyncChangelog` 按 action 判）。
- */
-export const CHANGELOG_SYNC_TOOLS = Object.freeze([
-    // ★★★ v5（0.5.0）/ P3-1：4 工具 13 动作之后，只有 `goal_lifecycle`（declare / amend）
-    //   与 `goal_milestone`（add）会改契约。
-    //   ★ 这里只登记「这个工具**可能**改契约」；具体哪条路要看 shouldSyncChangelog ——
-    //     光按工具名判会让 complete / status 白落一次盘。
-    'goal_lifecycle',
-    'goal_milestone',
-]);
-
-
-
-/**
- * 这次调用**要不要**触发调整记录落盘（changelog.md）。
- *
- * ★ 为什么需要这个函数（task-A-4）：CHANGELOG_SYNC_TOOLS 判的是「**这个工具**会不会改契约」，
- *   但 goal_lifecycle 一个入口干两件事：declare 改契约（要落盘）、complete 只落完成记录
- *   （**不该**落盘）。光按工具名判 → complete 也会白落一次盘（写盘是纯 IO，
- *   还会让文件的 mtime 乱跳 —— 面板按 mtime 判「文档是不是过期」）。
- * ★ t154：`abandon` 这个动作**已经不存在**（0.5.0 的 goal_lifecycle 只有
- *   declare / amend / complete / status 四个动作），旧注释里提到它是历史残留。
- *
- * ★ 判据（**按 action**，不是按工具名）：
- *   - `goal_lifecycle` → 只有 action === 'declare' / 'amend' 才落盘（complete / status 不落）；
- *   - 名单里其它工具（`goal_milestone` / `goal_note` / `goal_ask`）→ 不落盘。
- *   ★★★ t173/K8：旧注释在这里写「goal / goal / goal_route → 照旧落盘」——那几个名字已删除，
- *   且现在的口径是**按 action 判**，不是按工具名整串落盘。
- *
- * @param {string} tool 工具名。
- * @param {Record<string, any>} [args] 这次调用的参数（要读 action）。
- * @returns {boolean}
- */
-export function shouldSyncChangelog(tool, args = null) {
-    const name = String(tool ?? '').trim();
-    if (!CHANGELOG_SYNC_TOOLS.includes(name)) return false;
-    // ★★★ v5（0.5.0）/ P3-1：goal 的 declare / amend 改契约 → 落盘；complete / status 不改契约。
-    if (name === 'goal_lifecycle') {
-        const action = String(args?.action ?? '').trim();
-        return action === 'declare' || action === 'amend';
-    }
-    // ★★★ v5：milestone 的 add 新增一条验收承诺 ⇒ 改契约（accept / waive / list 不改）。
-    if (name === 'goal_milestone') {
-        return String(args?.action ?? '').trim() === 'add';
-    }
-    return true;
-}
-
-/**
- * 调整记录（`changelog.md`）的**文件正文** —— 内容比对的基准。
- *
- * ★ 与 `writeChangelogDoc` 内部的口径**逐字一致**（同一批 `formatChangelogLine`、
- *   同一个「空 → 空串，否则每行后面补一个 \n」的拼法）。
- *   比对的是**内容**不是行数：行数一样但其中一行改了，也必须重写。
- *
- * @param {any[]} entries `buildChangelog` 的输出。
- * @returns {string}
- */
-export function changelogTextOf(entries) {
-    const list = Array.isArray(entries) ? entries : [];
-    const lines = list.map((entry) => formatChangelogLine(entry));
-    return lines.length === 0 ? '' : `${lines.join('\n')}\n`;
-}
-
-/**
- * 某个目标的调整记录文件路径（`<插件目录>/data/<目标id>/changelog.md`）。
- *
- * ★ 用 `goalDirPath`（changelog-store.js 导出的那个）算 —— **不自己拼路径**，
- *   否则两边的目录口径迟早漂（写文档与读文档必须是同一个目录）。
- *
- * @param {string} pluginRoot
- * @param {string} goalId
- * @returns {string} 目录 / 目标 id 不合法时返回空串。
- */
-export function changelogFilePathOf(pluginRoot, goalId) {
-    const dir = goalDirPath(pluginRoot, goalId);
-    return dir === '' ? '' : path.join(dir, CHANGELOG_FILE_NAME);
-}
-
-/**
- * 把某个目标的**调整记录**同步到 `data/<目标id>/changelog.md`。
- *
- * ★ 数据流：账本 events → `buildChangelog`（纯函数）→ `writeChangelogDoc`（原子写）。
- *   **和面板同一个数据源**（账本条目）—— 面板那条「调整记录」浮层读的就是台账。
- *
- * ★ 为什么要**内容比对**（而不是每次都写）：
- *   写盘是纯 IO（读盘 + 比对 + 临时文件 + 改名）。台账可能连续几十轮没改契约，
- *   每次都写一遍既慢，又会让文件的 mtime 乱跳（面板按 mtime 判「文档是不是过期」）。
- *   所以：**内容一样 → 一个字节都不写**。
- *
- * ★ 失败绝不影响主流程：整块 try/catch，只 `logger.warn`
- *   （写不出调整记录不该让 `goal_lifecycle` 报错）。
- *
- * @param {string} goalId 目标 id（= 会话 id，与 `goalIdOf` 同一口径）。
- * @param {{history?: (id: string) => Promise<any[]>}} ledger 账本（读历史用）。
- * @param {{pluginRoot?: string, logger?: any}} [options]
- * @returns {Promise<{file: string, written: boolean}|null>}
- *   null = 没什么可记的（一条契约变更都没有）；
- *   `written:true` = 这次真的写了盘；
- *   `written:false` + `file` 非空 = 内容没变（没写）；`file` 为空串 = 写失败了。
- */
-export async function syncChangelogDoc(goalId, ledger, options = {}) {
-    const logger = options?.logger ?? console;
-    const pluginRoot = typeof options?.pluginRoot === 'string' && options.pluginRoot.trim() !== ''
-        ? options.pluginRoot
-        : PLUGIN_ROOT;
-    const id = typeof goalId === 'string' ? goalId.trim() : '';
-    if (id === '') return null;
-    try {
-        const history = await ledger?.history?.(id);
-        const entries = Array.isArray(history) ? history : [];
-        const changelog = buildChangelog(entries);
-        // ★ 一条契约变更都没有 → 没什么可记的，**不写空文件**
-        //   （面板上对应的是「还没有调整记录」，不是一个空文件）。
-        if (changelog.length === 0) return null;
-        const file = changelogFilePathOf(pluginRoot, id);
-        if (file === '') return null;
-        // ★ 内容比对：一样就不写（幂等 + 不做无谓的 IO）。
-        let current = null;
-        try {
-            current = fs.readFileSync(file, 'utf8');
-        } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            current = null; // 文件还不存在（或读不出来）→ 当成「没有」→ 写。
-        }
-        if (current === changelogTextOf(changelog)) return { file, written: false };
-        const written = writeChangelogDoc(id, changelog, { pluginRoot, logger });
-        return { file: written ?? '', written: written !== null };
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成空值（降级）
-        logger?.warn?.(`[dsh-goal-contract] 调整记录落盘失败（按没写处理）: ${error?.message ?? error}`);
-        return null;
-    }
-}
-
 /**
  * 目标超过 100 字时才补的那一句（用户 2026-11-15 定稿口径）。
  *
@@ -6305,6 +6036,11 @@ export async function captureNote({ notes, ledger = null, sessionId, text, cue, 
     if (sid === '') {
         logger?.warn?.('[dsh-goal-contract] 拿不到会话 id，这条未完结事项没记上（不影响别的）');
         return { ok: false, error: 'invalid-session-id' };
+    }
+    // ★★ 2026-12-17：系统临时目录（os.tmpdir()）里的验证脚本临时物**不是待办** ⇒ 直接跳过：
+    //   不写 note / 账本，返回 {ok:true, skipped:true}（无 noteId）。其余来源 / 路径行为不变。
+    if (String(source ?? '') === 'temp-artifact' && isSystemTempArtifactNote({ source: String(source), cue })) {
+        return { ok: true, skipped: true };
     }
     if (!notes || typeof notes.add !== 'function') {
         logger?.warn?.('[dsh-goal-contract] 未完结事项服务不可用，这条没记上（不影响别的）');
@@ -6836,109 +6572,6 @@ export function runLedgerRetentionOnce(stateDir, { logger = console, retentionDa
     }
 }
 
-// ★★ t12：数据目录（`data/`）**过期清理**的节流闸 —— 启动时清一次。
-//   （同 `ledgerRetentionRan` 的做法：apply() 可能被反复调用，扫目录不便宜。）
-// ★ 按「**数据根 + 状态目录**」记：同一组只清一次。
-//   ★ 为什么带状态目录（`ledgerRetentionRan` 那边也是按状态目录记的）：
-//     同一个数据根可能被**不同状态目录**的插件实例各挂一次（多 profile / 测试里的临时目录），
-//     按数据根记会让**后挂的那个实例白等一次**（清理根本没跑）——
-//     而「这次挂载有没有清过」这件事，**本来就是按这次挂载的状态目录算的**。
-const changelogCleanupRan = new Set();
-
-/**
- * 数据目录的**两级过期清理**（用户 2026-11-26 拍板的口径）：**启动时跑一次**。
- *
- * ★ 以前 `src/changelog-store.js` 里那三件套（`listTrackedGoals` / `planCleanup` /
- *   `applyCleanup`）**全仓零调用点** ⇒ `data/` 只增不删（真机实测 882 个目录）。
- *   这条路径就是把它**接进启动流程**的那一段。
- *
- * ★ 口径一个字没改（还是 `changelog-store.js` 里那两档）：
- *   ① 文档 30 天没更新 → 一律删；
- *   ② 文档 14~30 天没更新 **且目标已结束** → 删；
- *   ③ 文档 14 天内更新过 → 留。
- *   ★ 基准是**文档最后一次写入**（changelog.md / exec-doc.md 较新的那个），不是创建时间。
- *
- * ★ 目标「结束了没」由调用方给（`isActive`）：给不出 ⇒ 按**进行中**算（宁留不误删）。
- *   生产接线用账本里的目标状态（`complete` 才算结束）；测试可给假函数。
- *
- * ★ 删不掉的逐个跳过、不中断（`applyCleanup` 自己处理）；失败只 warn，不影响挂载。
- *
- * @param {string} pluginRoot 插件根目录（`data/` 在它底下）。
- * @param {{logger?: any, now?: number, isActive?: (goalId: string) => boolean|Promise<boolean>, stateDir?: string}} [options]
- * @returns {Promise<object|null>} 清理摘要（没跑过 / 失败 ⇒ null）。
- */
-export async function runChangelogCleanupOnce(pluginRoot, { logger = console, now, isActive, stateDir = '' } = {}) {
-    const root = String(pluginRoot ?? '').trim();
-    if (root === '') return null;
-    // ★ 节流：同一组（数据根 + 状态目录）只清一次（apply() 再被调用也不重扫目录）。
-    const throttleKey = root + '\u0000' + String(stateDir ?? '').trim();
-    if (changelogCleanupRan.has(throttleKey)) return null;
-    changelogCleanupRan.add(throttleKey);
-    try {
-        const goals = listTrackedGoals(root);
-        const base = {
-            pluginRoot: root,
-            ...(Number.isFinite(Number(now)) ? { now: Number(now) } : {}),
-        };
-        // ① 第一遍：**不提供目标状态** ⇒ 判不出来的按「进行中」算 ⇒ 只挑得出「30 天一律删」那档。
-        const first = planCleanup(goals, base);
-        // ② 第二档（14~30 天）的候选：只有它们才需要去问「这个目标结束了没」——
-        //   ★ 为什么要分两遍：`changelog-store.js` 的 `isActive` 是**同步**的，
-        //     而「目标结束了没」要读账本（异步）⇒ 先把候选挑出来，再一次性问完，最后带着答案重判。
-        //   ★ 候选口径用的就是 `changelog-store.js` 自己导出的 `INACTIVE_DAYS`（不是新阈值）。
-        const inactiveMs = Number(INACTIVE_DAYS) * 24 * 60 * 60 * 1000;
-        const candidates = first.toKeep.filter((one) => Number(one?.ageMs ?? 0) >= inactiveMs);
-        const ended = new Set();
-        for (const item of candidates) {
-            const goalId = String(item?.goalId ?? '');
-            if (goalId === '') continue;
-            if (typeof isActive !== 'function') continue;   // 判不出来 ⇒ 按进行中算（宁留不误删）
-            let active = true;
-            try {
-                active = (await isActive(goalId)) !== false;
-            } catch (error) {
-             // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                active = true;
-                logger?.debug?.(`[${name}] 读目标状态失败（按进行中算，保留）: ${error?.message ?? error}`);
-            }
-            if (active === false) ended.add(goalId);
-        }
-        // ③ 终判：`isActive` 是**同步**的 ⇒ 用查好的集合回答（不是新阈值，是同一份判定结果）。
-        const plan = planCleanup(goals, { ...base, isActive: (goalId) => !ended.has(String(goalId ?? '')) });
-        const applied = applyCleanup(plan, { pluginRoot: root, logger });
-        const summary = {
-            scanned: goals.length,
-            kept: plan.toKeep.length,
-            deleted: applied.deleted.length,
-            failed: applied.failed.length,
-            endedGoals: ended.size,
-            candidates: candidates.length,
-        };
-        // 诊断走**现有封顶写入口**（与账本分片清理同一套路）。
-        if (String(stateDir ?? '').trim() !== '') {
-            try {
-                appendDiagnosticLine(
-                    applyErrorLogPath(stateDir),
-                    `[${new Date().toISOString()}] 数据目录过期清理：扫 ${summary.scanned} 个目标、`
-                    + `删 ${summary.deleted} 个、留 ${summary.kept} 个、删不掉 ${summary.failed} 个`
-                    + `（第二档候选 ${summary.candidates} 个，其中已结束 ${summary.endedGoals} 个）`,
-                );
-            } catch (error) {
-             // degrade: 写不了诊断不影响清理结果（降级）
-                logger?.debug?.(`[${name}] 数据目录清理诊断写入失败（不影响清理）: ${error?.message ?? error}`);
-            }
-        }
-        logger?.info?.(
-            `[${name}] 数据目录过期清理：扫 ${summary.scanned} 个目标、删 ${summary.deleted} 个、留 ${summary.kept} 个`,
-        );
-        return summary;
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成空值（降级）
-        logger?.warn?.(`[${name}] 数据目录清理失败（不影响本轮）: ${error?.message ?? error}`);
-        return null;
-    }
-}
-
 // ══════════════════════════════════════════════════════════════════════════
 // ★★★ 可见水位闸（2026-12-12 性能清亮 · T2）
 // ══════════════════════════════════════════════════════════════════════════
@@ -7068,6 +6701,59 @@ export function createGatedGoalContractPublisher({ ledger = null, publish, publi
     };
 }
 
+/**
+ * 里程碑更新提醒状态文件的完整路径（`<stateDir>/milestone-reminder.json`）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @returns {string}
+ */
+function milestoneReminderStatePath(stateDir) {
+    return path.join(resolveStateDir(stateDir), MILESTONE_REMINDER_STATE_FILE);
+}
+
+/**
+ * 读里程碑更新提醒状态（文件不存在 / 读写失败 / 损坏 ⇒ 降级为 `{version:1,sessions:{}}`，不抛）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {{logger?: any}} [options]
+ * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number}>}}
+ */
+function readMilestoneReminderState(stateDir, { logger = console } = {}) {
+    try {
+        const file = milestoneReminderStatePath(stateDir);
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return normalizeMilestoneReminderState(parsed);
+    } catch (error) {
+        // degrade: 状态文件读不到或损坏时按空状态继续，不抛出
+        if (error?.code !== 'ENOENT') {
+            logger?.debug?.(`[dsh-goal-contract] 里程碑更新提醒状态读取失败（按空状态继续）: ${error?.message ?? error}`);
+        }
+        return normalizeMilestoneReminderState(null);
+    }
+}
+
+/**
+ * 写里程碑更新提醒状态（失败只 debug，不阻断本轮）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {any} state 状态对象。
+ * @param {{logger?: any}} [options]
+ * @returns {boolean}
+ */
+function writeMilestoneReminderState(stateDir, state, { logger = console } = {}) {
+    try {
+        const file = milestoneReminderStatePath(stateDir);
+        const normalized = normalizeMilestoneReminderState(state);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
+        return true;
+    } catch (error) {
+        // degrade: 状态文件写入失败只记调试日志，不阻断本轮
+        logger?.debug?.(`[dsh-goal-contract] 里程碑更新提醒状态写入失败（不影响本轮）: ${error?.message ?? error}`);
+        return false;
+    }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -7086,6 +6772,32 @@ export function apply(ctx, config = {}) {
   //   ★ 这里是全文件里**唯一**知道「默认 stateDir 长什么样」的地方，所以只能在这儿配。
   //   ★ 顺带把 stderr 调试开关也定下来（默认关：探针只写文件，不挤宿主 stderr）。
   configureProjProbe({ stateDir: diagnosticDir });
+
+  // ── ★★ 2026-12-17：里程碑更新提醒的运行态 ──────────────────────────────────
+  //   ★ 全部放在 apply 的闭包里（不跨实例共享，避免测试 / 多次挂载串状态）：
+  //     · milestoneFinalReply：会话 → 最新一步的用户可见回复正文（{turn, step, texts}）；
+  //     · milestoneReminderCandidates：会话 → 单槽待注入候选（{matches}，新评估覆盖旧的）；
+  //     · milestoneReminderState：状态文件的内存副本（stepSeq / 上次实际注入）。
+  const milestoneFinalReply = new Map();
+  const milestoneReminderCandidates = new Map();
+  let milestoneReminderState = null;
+  const milestoneSessionStateOf = (sessionId) => {
+      if (milestoneReminderState === null) {
+          milestoneReminderState = readMilestoneReminderState(diagnosticDir, { logger });
+      }
+      const sessions = milestoneReminderState.sessions;
+      let entry = Object.prototype.hasOwnProperty.call(sessions, sessionId) ? sessions[sessionId] : null;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          entry = { stepSeq: 0, lastInjectedStep: 0, lastInjectedTurn: 0, lastInjectedAt: 0 };
+          Object.defineProperty(sessions, sessionId, {
+              value: entry,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+          });
+      }
+      return entry;
+  };
 
   // ── ★★ 事件驱动（2026-12-02）：注册投影 + 造状态发布器 ────────────────────
   //
@@ -7299,30 +7011,6 @@ export function apply(ctx, config = {}) {
  *   ★ 回合收尾不能被它拖住 ⇒ 超时按「读不到」处理（不冒充等待）。
  */
 const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
-
-    // ★★ t12：数据目录（`<插件根>/data/`）的**过期清理**（用户 2026-11-26 拍板的两档口径）——
-    //   启动时清一次（节流：apply() 再被调用也不重扫）。
-    //   ★ 以前 `changelog-store.js` 里那三件套（`listTrackedGoals` / `planCleanup` / `applyCleanup`）
-    //     **全仓零调用点** ⇒ `data/` 只增不删（真机实测 882 个目录）——
-    //     这条就是把它接进启动流程的那一段。
-    //   ★ 根目录 = `PLUGIN_ROOT`：与写入端（`syncChangelogDoc`）**同一个来源**
-    //     （一个决定只留一条路 —— 清理与写入不许各看各的目录）。
-    //   ★ 「目标结束了没」问账本（`complete` 才算结束）；问不出来 ⇒ 按进行中算（宁留不误删）。
-    //   ★ **放在这个常量后面**：下面的回调要用账本读的超时上限（写在前面会撞 TDZ）。
-    //   ★ 不 await：apply() 的同步段里不许有 await（挂载链会 inactive）⇒ 放飞。
-    void runChangelogCleanupOnce(PLUGIN_ROOT, {
-        logger,
-        stateDir: diagnosticDir,
-        isActive: async (goalId) => {
-            const goalState = await withSentinelTimeout(
-                ledger.state(goalId),
-                SENTINEL_LEDGER_READ_TIMEOUT_MS,
-                undefined,
-            );
-            // ★ 读不到 ⇒ undefined ⇒ 按进行中算（保留）。
-            return String(goalState?.state ?? 'active') !== 'complete';
-        },
-    });
 
     // ★★ t34：老配置自动迁移（**幂等**、不读坏）。
     //   以前这份配置装的是「检测模式」（`active` / `legacy`）—— 模式开关已下架 ⇒
@@ -9828,7 +9516,8 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
         if (sid === '') return [];
         try {
-            const list = typeof notes.list === 'function' ? await notes.list(sid) : [];
+            // ★★ 2026-12-17：系统临时目录里的 temp-artifact 不是待办 ⇒ 召回也不把它当可处理 open 项。
+            const list = typeof notes.list === 'function' ? actionableOpenNotes(await notes.list(sid)) : [];
             const history = typeof ledger.history === 'function' ? await ledger.history(sid) : [];
             // ★ surfaced 的**唯一真相** = 账本里的 note 事件（append-only）。
             //   ★ **不再有第二份内存副本**（t30：账本能读回来了 ⇒ 内存缓存已删）。
@@ -11747,6 +11436,8 @@ const rememberAction = (sessionId, execution) => {
                 // ★ next() 只调用一次（调用两次 = 宿主这一步跑两遍）。
                 // ★ 用 let：首句引导要往 decision.messages 里追加一条（下面会重新赋值）。
                 let decision = typeof next === 'function' ? await next() : undefined;
+                // ★ 里程碑更新提醒的单槽候选（本步一开始就取走并删除，无论后面结果如何都不补发/不跨步复用）。
+                let milestoneCandidateForStep = null;
                 // ★★★ t31：新检测器 —— ① 用户消息进来（开回合 / 记用户话）；② 本模型步的注入权清零。
                 //   ★ 放在 `next()` **之后**、会话 id 判断**之前**：
                 //     喂给检测器的是**宿主原始事件**（它自己会取会话 id），
@@ -11812,6 +11503,19 @@ const rememberAction = (sessionId, execution) => {
                         const counted = (turnCounters.get(sessionId) ?? 0) + 1;
                         turnCounters.set(sessionId, counted);
                         currentTurns.set(sessionId, Number.isFinite(rawTurn) ? rawTurn : counted);
+                        // ★★ 2026-12-17：里程碑更新提醒的**会话级累计模型步序号** ——
+                        //   每个模型步处理本会话时自增 1 并落盘（跨轮累计、重载续算、只增不减）。
+                        try {
+                            const milestoneEntry = milestoneSessionStateOf(sessionId);
+                            milestoneEntry.stepSeq = Math.max(0, Number(milestoneEntry.stepSeq) || 0) + 1;
+                            writeMilestoneReminderState(diagnosticDir, milestoneReminderState, { logger });
+                        } catch (error) {
+                            // degrade: 步数记录失败只记调试日志，不阻断本轮
+                            logger.debug?.(`[${name}] 里程碑更新提醒步数记录失败（不影响这一轮）: ${error?.message ?? error}`);
+                        }
+                        // ★ 单槽候选：每个模型步无论结果如何都先取走并删除（冷却中/关开关/空文本/坏 decision 都不排队补发）。
+                        milestoneCandidateForStep = milestoneReminderCandidates.get(sessionId) ?? null;
+                        milestoneReminderCandidates.delete(sessionId);
             // ★ 用 currentTurns 里刚算好的那个值，不要用 rawTurn ——
             //   诊断证明 rawTurn 在这个位置还是 undefined（账本里 turn 字段一直空着）。
             await landActions(sessionId, currentTurns.get(sessionId) ?? 0);
@@ -12263,7 +11967,7 @@ const rememberAction = (sessionId, execution) => {
                                 goalDone: closeCompletion?.completed === true,
                                 debts: Array.isArray(closeDebts) ? closeDebts : [],
                                 notes: Array.isArray(closeNotes)
-                                    ? closeNotes.filter((one) => String(one?.status ?? 'open') === 'open')
+                                    ? actionableOpenNotes(closeNotes)
                                     : [],
                             });
                             if (closingList !== '') {
@@ -12315,8 +12019,7 @@ const rememberAction = (sessionId, execution) => {
                                 objective: String(statusContract.objective ?? '').trim(),
                                 done: statusState?.done ?? 0,
                                 total: statusState?.total ?? 0,
-                                planVersion: statusContract?.plan?.version,
-                                notesOpen: (await notes.list(sessionId)).filter((one) => String(one?.status ?? 'open') === 'open' && one?.legacy !== true).length,
+                                notesOpen: actionableOpenNotes(await notes.list(sessionId)).filter((one) => one?.legacy !== true).length,
                             });
                             if (statusLine !== '') {
                                 // ★★ t41：走统一出口。**先注入再标记**（注不进去就不算「已经给过」）——
@@ -12572,6 +12275,56 @@ const rememberAction = (sessionId, execution) => {
                     } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 陪伴逻辑处理失败（不影响这一轮）: ${error?.message ?? error}`);
+                    }
+                    // ── ★★ 2026-12-17：里程碑更新提醒（事件触发 → 下一个模型步注入）──────
+                    //   ★ 候选来自上一轮 turn-stopping 的「最终回复明确完成句 × 未勾项线索」匹配；
+                    //     **单槽**：这里无论结果如何都先取走并删除（冷却中直接丢弃、不排队补发）。
+                    //   ★ 冷却判定在注入这一刻：距上次实际注入 ≥24 个模型步 AND ≥4 个 turn。
+                    //   ★ 开关 / 审计走统一出口 injectWithAudit（关掉写 injected:false，不更新冷却）。
+                    //   ★ 整块 fail-open：出错只 debug，绝不影响这一轮。
+                    try {
+                        const milestonePending = milestoneCandidateForStep;
+                        milestoneCandidateForStep = null;
+                        const milestoneMatches = Array.isArray(milestonePending?.matches)
+                            ? milestonePending.matches.filter((one) => one && typeof one === 'object' && typeof one.key === 'string' && one.key !== '')
+                            : [];
+                        if (milestoneMatches.length > 0) {
+                            const milestoneEntry = milestoneSessionStateOf(sessionId);
+                            const currentStep = Math.max(0, Number(milestoneEntry.stepSeq) || 0);
+                            const currentTurn = Number.isFinite(Number(injectionContext.turn))
+                                ? Number(injectionContext.turn)
+                                : 0;
+                            const cooling = milestoneReminderCoolingDown({
+                                currentStep,
+                                currentTurn,
+                                lastInjectedStep: milestoneEntry.lastInjectedStep,
+                                lastInjectedTurn: milestoneEntry.lastInjectedTurn,
+                            });
+                            if (!cooling) {
+                                const reminderText = milestoneReminderText(milestoneMatches);
+                                const reminderOut = injectWithAudit(decision, {
+                                    stateDir: diagnosticDir,
+                                    sessionId,
+                                    turn: currentTurn,
+                                    toggles: injectionToggles,
+                                    className: MILESTONE_REMINDER_CLASS,
+                                    text: reminderText,
+                                    reason: `命中未勾的里程碑/验收条目：${milestoneMatches.map((m) => m.key).join('、')}`,
+                                });
+                                decision = reminderOut.decision;
+                                if (reminderOut.injected) {
+                                    // 只有实际注入成功才更新冷却时间并落盘。
+                                    milestoneEntry.lastInjectedStep = currentStep;
+                                    milestoneEntry.lastInjectedTurn = currentTurn;
+                                    milestoneEntry.lastInjectedAt = Date.now();
+                                    writeMilestoneReminderState(diagnosticDir, milestoneReminderState, { logger });
+                                    logger.info?.(`[${name}] 里程碑更新提醒已注入（step=${currentStep} turn=${currentTurn}）`);
+                                }
+                            }
+                        }
+                    } catch (error) {
+                        // degrade: 提醒处理失败只记调试日志，不阻断本轮
+                        logger.debug?.(`[${name}] 里程碑更新提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★ 回合末提醒：上一轮**真的结算了一条新想法** → 这一轮说「已记入未完结事项」 ──────
                     //
@@ -12967,10 +12720,7 @@ const rememberAction = (sessionId, execution) => {
         /**
          * ★★★ t139：**承诺面**字段 —— 改了这些才需要用户就这次改动点头。
          *
-         * ★ 为什么 `execDoc` **不在**里面：执行文档是「给人看的正文」，不是契约的承诺面
-         *   （范围 / 验收 / 目标 / 方案）。真机 t138：契约里已有 plan 时 amend 只传 execDoc，
-         *   被这道闸用「用户说的不是这件事」挡了 4/4 —— 而它一个承诺面字段都没动。
-         *   ★ 也不再含 `reason` / `approvedBy` / `confirmReplace`：它们是说明与凭据，不是改动。
+         * ★ 不含 `reason` / `approvedBy` / `confirmReplace`：它们是说明与凭据，不是改动。
          */
         const GOAL_CHANGE_SURFACE_KEYS = Object.freeze([
             'objective',
@@ -12979,8 +12729,6 @@ const rememberAction = (sessionId, execution) => {
             'acceptance',
             'milestones',
             'appendMilestones',
-            'plan',
-            'planPatch',
         ]);
         /**
          * 判定一次目标变更。返回 null = 放行；返回 PreToolDecision = 按它处置。
@@ -13121,31 +12869,7 @@ const rememberAction = (sessionId, execution) => {
                 }
             }
             const objective = typeof args?.objective === 'string' ? args.objective.trim() : '';
-            // ★★★ t139（blocker）：**执行文档不属于承诺面** —— 只改执行文档时闸不该拦
-            //   （真机 t138：契约里已有 plan 时 amend 传 execDoc，4/4 被这道闸用
-            //   「用户说的不是这件事」挡掉，t136 那句互斥拒绝命中 0 次）。
-            //   ① `plan` / `planPatch` 与 `execDoc` 同传 ⇒ **放行给工具层**：那里有一条
-            //      「plan 与 execDoc 只能给一个」的明确拒绝（planExecDocConflictMessage），
-            //      比这道闸的「说的不是这件事」说得清；且工具层拒了 ⇒ 账本/文档都不写。
-            //   ② 只传 `execDoc`（一个承诺面字段都没动）⇒ **不需要批准**（它不是改契约）。
-            const execDocGiven = args?.execDoc !== undefined && args?.execDoc !== null;
-            const planGiven = args?.plan !== undefined && args?.plan !== null;
-            const planPatchGiven = args?.planPatch !== undefined && args?.planPatch !== null;
-            const planInCall = planGiven || planPatchGiven;
-            // ★ 契约里**本来就有**方案时，重复 declare / amend 带 execDoc 同样会被工具层拒
-            //   （见 tools.js 的第二道互斥检查）⇒ 这里也放行给工具层，别抢在它前面。
-            const baselinePlan = (() => {
-                try {
-                    // ★ t31（F2）：同一个键口径（契约写在 goalIdOf 那个键下）。
-                    const cached = contracts.get(contractKey) ?? null;
-                    return Boolean(cached && cached.plan);
-                } catch {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-                    return false;
-                }
-            })();
-            if (execDocGiven && (planInCall || baselinePlan)) return null;
-            // 承诺面 = 那些「改了就要用户点头」的字段（**不含 execDoc / reason / approvedBy**）。
+            // 承诺面 = 那些「改了就要用户点头」的字段（**不含 reason / approvedBy**）。
             const surfaceGiven = GOAL_CHANGE_SURFACE_KEYS
                 .some((key) => args?.[key] !== undefined && args?.[key] !== null);
             if (!surfaceGiven) return null;
@@ -14017,24 +13741,6 @@ const rememberAction = (sessionId, execution) => {
                         // ★★ 2026-11-25：模型**真的动了目标或里程碑** → 下一轮提醒一次「用表格汇报」。
                         //   放在成功分支里：失败调用不算进度，不该触发这条提醒。
                         if (GOAL_UPDATE_TOOLS.includes(tool)) goalUpdateTips.add(sessionId);
-                        // ★★ 2026-11-26：**调整记录落盘**（把 `writeChangelogDoc` 接上线）。
-                        //   ★ 为什么在这里写：
-                        //     这里是**台账真的变了之后**的第一个公共点 —— 工具已经成功返回，
-                        //     账本里的 `declare` / `amend` 已经写进去了（`ledger.append` 在工具内部 await 过）。
-                        //     写在工具实现里要改 src/tools.js，写在状态路由里要改 src/state-route.js，
-                        //     而本单只许改 src/index.js —— 这里正好是**不改别处就能接上**的点。
-                        //     而且它**一次覆盖全部写入口**（goal_lifecycle / goal_milestone），
-                        //     将来再加新的契约类工具，只要加进 CHANGELOG_SYNC_TOOLS 就行。
-                        //   ★ 为什么不每次请求都写：
-                        //     写盘是纯 IO（读盘 + 比对 + 临时文件 + 改名），每个请求都写一遍纯浪费，
-                        //     还会让文件 mtime 乱跳（面板按 mtime 判「文档是不是过期」）。
-                        //     所以**只在契约类工具成功后**触发，而且 `syncChangelogDoc` 内部
-                        //     还会**再做一次内容比对**：内容一样 → 一个字节都不写（幂等）。
-                        //   ★ 失败绝不影响主流程：fire-and-forget，`syncChangelogDoc` 整块 try/catch，
-                        //     只 `logger.warn` —— 写不出调整记录不该让 `goal_lifecycle` 报错。
-                        // ★★ task-A-4：按 **action** 判（goal_lifecycle 里只有 declare / amend 改契约）
-                        //   —— 光按工具名判会让 complete 白落一次盘。
-                        //   ★ t154：`abandon` 动作已不存在，别按它判。
                         // ★★ v5（P3-3）：**收尾清单**（一次，≤300 字）—— 目标完成 + 欠账 + 未结 note。
                         //   ★ §5.2 第 4 条：这是**唯一**允许的「目标完成 / 欠账汇总」出口（并成一份）。
                         //   ★ 判定：工具成功 + action=complete ⇒ 下一轮 pre-step 注入一次（落盘去重）。
@@ -14048,9 +13754,6 @@ const rememberAction = (sessionId, execution) => {
                             logger.debug?.(`[${name}] 收尾清单判定失败（不影响这一轮）: ${error?.message ?? error}`);
                         }
 
-                        if (shouldSyncChangelog(tool, toolCallArgs(execution))) {
-                            void syncChangelogDoc(sessionId, ledger, { pluginRoot: PLUGIN_ROOT, logger });
-                        }
                         return;
                     }
                     const failureText = toolFailureText(result).slice(0, 200);
@@ -14731,13 +14434,6 @@ const rememberAction = (sessionId, execution) => {
                     const sid = String(session?.id ?? '');
                     if (sid === '') return;
                     const text = textOfAssistantData(event.data);
-                    // ★★★ 2026-11-27（修 t15）：**同时喂给 planSourceText 那个 buffer**。
-                    // 病根：turn-stopping 里 planSourceText 只从 assistantBuffers 取，
-                    //   而那个 buffer 只在 agent/assistant-stream 里被写 —— 那个事件按
-                    //   本文件自己的注释是「只发结构帧、没有文本」，collectText 永远拿到空。
-                    //   ⇒ buffer 实际是空的，真机靠兜底读磁盘日志还能跑，测试里没有日志就永远失败。
-                    //   这里（session/event 的 assistant/message）本来就是唯一拿得到全文的地方，
-                    //   顺手也写一份，真机那个「每轮读磁盘日志」的兜底就不再是必经路径。
                     if (sid !== '') {
                         const prevBuf = assistantBuffers.get(sid) ?? '';
                         assistantBuffers.set(sid, (prevBuf + text).slice(-ASSISTANT_BUFFER_MAX));
@@ -14750,6 +14446,22 @@ const rememberAction = (sessionId, execution) => {
                             const prevBody = assistantReplyBuffers.get(sid) ?? '';
                             const mergedBody = prevBody === '' ? bodyText : `${prevBody}\n${bodyText}`;
                             assistantReplyBuffers.set(sid, mergedBody.slice(-ASSISTANT_BUFFER_MAX));
+                            // ★★ 2026-12-17：里程碑更新提醒的**最终回复证据** ——
+                            //   只认用户可见正文（assistantReplyBodyText 已跳过 reasoning / 工具块），
+                            //   同一会话同一 turn 同一 step 追加；turn 或 step 变化则替换为最新一步。
+                            try {
+                                const replyTurn = Number.isFinite(Number(event.data?.turn)) ? Number(event.data.turn) : 0;
+                                const replyStep = Number.isFinite(Number(event.data?.step)) ? Number(event.data.step) : 0;
+                                const prevReply = milestoneFinalReply.get(sid);
+                                if (prevReply && prevReply.turn === replyTurn && prevReply.step === replyStep) {
+                                    prevReply.texts.push(bodyText);
+                                } else {
+                                    milestoneFinalReply.set(sid, { turn: replyTurn, step: replyStep, texts: [bodyText] });
+                                }
+                            } catch (error) {
+                                // degrade: 最终回复记录失败只记调试日志，不影响本轮
+                                logger.debug?.(`[${name}] 里程碑更新提醒最终回复记录失败（不影响这一轮）: ${error?.message ?? error}`);
+                            }
                         }
                     }
                     if (text === '') return;
@@ -14828,8 +14540,6 @@ const rememberAction = (sessionId, execution) => {
                 //     被外层 catch 静默吞掉 —— 表现是「手工调用能读到、插件里一条都没有」。
                 //     任何在这个处理器里加代码的人，先确认这一行还在。
                 const sessionId = sessionIdOf(payload);
-                // ★★ t15：**先取**（不删）本轮模型输出 —— 下面承诺捕获那段会把它 delete 掉。
-                const planSourceText = assistantBuffers.get(sessionId) ?? '';
                 // ★★★ t31（施工总纲 §5.2 / §7 / §8）：**新检测器先判**（每轮都跑，不管有没有契约）。
                 //   ★ 为什么在**这里**（handler 顶层）而不是下面那个 fire-and-forget 的 IIFE 里：
                 //     ① 顺序硬性（t28/detect-runtime 的接线契约）：**先 onTurnEnd，再决定老检测器要不要注入**。
@@ -15386,96 +15096,32 @@ const rememberAction = (sessionId, execution) => {
                     // 抓不到承诺是缺陷，但不许因此让整个 turn-stopping 崩掉。
                     logger.warn?.(`[${name}] 承诺捕获失败（本轮继续）：${error?.message ?? error}`);
                 }
-                // ★★ t15：回合结束时抽一次「计划 / 进度」，落成**一条建议**（给人看）。
-                //   ★★★ 硬红线：抽取结果**只进人话附注文件**（plain-notes.json）——
-                //     **绝不碰契约 / 验收条 / 任何里程碑的 done 状态**
-                //     （自动勾选 = 模型自证，与契约第 6 条冲突）。
-                //   ★ 失败（没有 llm / 超时 / 非法输出 / 没有计划内容）→ **静默跳过**：
-                //     不抛错、不写脏数据、不打断回合结束。
+                // ── ★★ 2026-12-17：里程碑更新提醒 —— 评估本轮**最终回复**（必须 await）────
+                //   ★ 证据只取 session/event 里攒下的最终一步回复正文（已去 reasoning / 工具 / 注入区域）。
+                //   ★ 读完即删；本轮没有记录 ⇒ 不评估，并清掉本会话旧候选（单槽、不排队）。
+                //   ★ 这里只算匹配并写候选；冷却与注入在下一个 pre-step 的统一出口。
+                //   ★ fail-open：出错只 debug，不影响回合结束。
                 try {
-                    // ★ 数据源：内存里的本轮输出（session/event 累积）；拿不到再读持久化日志
-                    //   （readLastTurnAssistantText 返回 {text, file}）。
-                    let lastText = typeof planSourceText === 'string' ? planSourceText : '';
-                    if (lastText.trim() === '') {
-                        try {
-                            const fromLog = await readLastTurnAssistantText(sessionId);
-                            lastText = typeof fromLog?.text === 'string' ? fromLog.text : '';
-                        } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            lastText = '';
-                        }
-                    }
-                    if (lastText.trim() !== '') {
-                        const llm = serviceOf(ctx, 'llm');
-                        const provider = criticState.provider;
-                        const model = criticState.model;
-                        if (llm && typeof llm.stream === 'function'
-                            && typeof model === 'string' && model !== '') {
-                            const contract = await ledger.read(sessionId);
-                            const milestones = acceptanceItems(contract?.acceptance ?? [])
-                                .flatMap((item) => (Array.isArray(item?.milestones) ? item.milestones : [])
-                                    .map((one) => String(one?.title ?? '').trim()))
-                                .filter((one) => one !== '');
-                            // ★★ v5（P1-2）：方案的工作项清单 —— **喂进同一次抽取**（零新增模型调用）。
-                            //   没有方案（plan 为空 / 没有工作项）⇒ 提示词与从前逐字节相同。
-                            const workItems = planWorkItemsOf(contract?.plan)
-                                .map((one) => ({
-                                    id: String(one?.id ?? '').trim(),
-                                    title: String(one?.title ?? '').trim(),
-                                }))
-                                .filter((one) => one.title !== '');
-                            const workItemTitles = workItems.map((one) => one.title);
-                            // ★ 超时兜底（critic 范式）：抽取跑在回合结束里，不能把回合结束拖住。
-                            const controller = typeof AbortController === 'function'
-                                ? new AbortController()
-                                : null;
-                            const timer = controller
-                                ? setTimeout(() => controller.abort(), PLAN_HINT_TIMEOUT_MS)
-                                : null;
-                            let out = '';
-                            try {
-                                const stream = llm.stream({
-                                    provider,
-                                    model,
-                                    system: PLAN_HINT_EXTRACT_SYSTEM,
-                                    messages: [{
-                                        role: 'user',
-                                        content: [{
-                                            type: 'text',
-                                            text: buildPlanHintPrompt({ text: lastText, milestones, workItems: workItemTitles }),
-                                        }],
-                                    }],
-                                    temperature: 0,
-                                    maxTokens: 300,
-                                    signal: controller?.signal,
-                                });
-                                for await (const chunk of stream) {
-                                    if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-                                        out += chunk.text;
-                                    }
+                    const finalReply = milestoneFinalReply.get(sessionId);
+                    milestoneFinalReply.delete(sessionId);
+                    milestoneReminderCandidates.delete(sessionId);
+                    if (sessionId !== '' && finalReply && Array.isArray(finalReply.texts) && finalReply.texts.length > 0) {
+                        const replyText = stripInjectedRegions(finalReply.texts.join('\n')).text;
+                        if (String(replyText ?? '').trim() !== '') {
+                            const reminderContract = await ledger.read(sessionId);
+                            const reminderEntries = await ledger.history(sessionId);
+                            if (isMilestoneReminderEligible(reminderContract, reminderEntries)) {
+                                const pendingItems = collectPendingMilestoneItems(reminderContract, reminderEntries);
+                                const matches = matchPendingMilestones({ replyText, pending: pendingItems });
+                                if (Array.isArray(matches) && matches.length > 0) {
+                                    milestoneReminderCandidates.set(sessionId, { matches, at: Date.now() });
                                 }
-                            } finally {
-                                if (timer) clearTimeout(timer);
-                            }
-                            // ★ 严格解析（critic 范式）：不是合法 JSON / 三个字段都空 → null → 不写。
-                            const hint = parsePlanHint(out, { workItems: workItemTitles });
-                            if (hint) writePlanHintNote(diagnosticDir, sessionId, hint, { logger });
-                            // ★★ v5（P1-2）：方案漂移 —— **只提示一次**（同一会话同一 workItem 去重）。
-                            //   ★ 不阻断、不记欠账、不算验收失败、不碰任何里程碑状态（只进附注文件）。
-                            const drift = String(hint?.drift ?? '').trim();
-                            if (drift !== '') {
-                                const item = workItems.find((one) => one.title === drift);
-                                writePlanDriftNote(diagnosticDir, sessionId, drift, {
-                                    workItemId: item?.id ?? '',
-                                    logger,
-                                });
                             }
                         }
                     }
                 } catch (error) {
-     // degrade: 抽不出来是常态（没有 llm / 超时 / 非法输出）—— 只留一行 warn，不许打断回合结束。
-                    // 抽不出来是常态（没有 llm / 超时 / 非法输出）—— 只留一行 warn，不许打断回合结束。
-                    logger.warn?.(`[${name}] 计划建议抽取失败（本轮继续）：${error?.message ?? error}`);
+                    // degrade: 提醒评估失败只记调试日志，不影响本轮
+                    logger.debug?.(`[${name}] 里程碑更新提醒评估失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 try {
                     const sessionId = sessionIdOf(payload);
@@ -15540,6 +15186,34 @@ const rememberAction = (sessionId, execution) => {
                             logger.debug?.(`[dsh-goal-contract] 自动清临时物未完结事项失败（不影响本轮）: ${error?.message ?? error}`);
                         }
                     }
+                    // ★★ 2026-12-17：历史遗留的「系统临时目录里的 temp-artifact」未结项自动结清留痕
+                    //   （固定理由；append-only，不删原 add 历史；不依赖文件是否还在 —— 它不是待办）。
+                    try {
+                        for (const note of await notes.list(sessionId)) {
+                            if (!note || typeof note !== 'object') continue;
+                            if (String(note.status ?? '') !== 'open') continue;
+                            if (!isSystemTempArtifactNote(note)) continue;
+                            const noteId = String(note.id ?? '').trim();
+                            if (noteId === '') continue;
+                            try {
+                                const settled = await notes.settle({
+                                    sessionId,
+                                    id: noteId,
+                                    status: 'done',
+                                    reason: TEMP_DIR_ARTIFACT_CLEAR_REASON,
+                                });
+                                if (settled?.ok === true) {
+                                    logger.info?.(`[${name}] 自动结清一条系统临时目录临时物未完结事项：${noteId}`);
+                                }
+                            } catch (error) {
+     // degrade: 结不清不影响本轮
+                                logger.debug?.(`[dsh-goal-contract] 自动结清系统临时目录临时物失败（不影响本轮）: ${error?.message ?? error}`);
+                            }
+                        }
+                    } catch (error) {
+                        // degrade: 扫描临时物未结项失败只记调试日志，不影响本轮
+                        logger.debug?.(`[dsh-goal-contract] 扫描系统临时目录临时物未完结事项失败（不影响本轮）: ${error?.message ?? error}`);
+                    }
                     const existing = await debts.list(sessionId);
                     // ★ ★ 一次性清掉**老口径**记下的 tool-failed 欠账（append-only，留痕）：
                     //   新口径是「工具失败**不进账本**，只在轮次简报里点名」。
@@ -15569,6 +15243,9 @@ const rememberAction = (sessionId, execution) => {
                         //   ★ 临时物的「文件删了自动清掉」改看 note（cue.paths 里的路径没了就结掉），
                         //   口径与老逻辑同一把尺（debts.js 的 tempFileNotesToClear）。
                         if (isTempArtifactCandidate(candidate)) {
+                            // ★★ 2026-12-17：系统临时目录（os.tmpdir()）下的验证脚本不是待办 ⇒ 直接跳过：
+                            //   不创建 note / 欠账，不影响其它候选；工作区 docs 下的 temp-doc 照旧捕获。
+                            if (isUnderSystemTempDir(String(candidate.evidence ?? '').trim())) continue;
                             const captured = await captureNote({
                                 notes,
                                 sessionId,
@@ -15764,7 +15441,7 @@ export function userTurnMark(messages) {
 /**
  * 从一次工具调用里取出参数对象（**字符串形态也认** —— 宿主两种都出现过）。
  *
- * ★ 模块级的一份（task-A-4）：调整记录落盘闸与「改契约闸」都要读 **action**，
+ * ★ 模块级的一份：改契约闸要读 **action**，
  *   两处必须读出**同一个** action —— 各写一套迟早读出不同的值。
  *
  * @param {any} execution 宿主给的一次工具调用。

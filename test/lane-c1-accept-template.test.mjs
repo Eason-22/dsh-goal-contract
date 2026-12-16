@@ -84,7 +84,7 @@ test('★ 运行时读数：整个 description 仍不超 1000 码点（英文语
     const evidenceText = it.parameters.properties.evidence.description;
     const length = Array.from(text).length;
     // ★ 2026-12-15（t17）：四条主描述换成英文确认稿 ⇒ 码点预算按语言换算 700 → 1000
-    //   （与 test/tool-descriptions.test.mjs、test/lane-execdoc-write.test.mjs 同一口径）。
+    //   （与 test/tool-descriptions.test.mjs 等描述码点预算用例同一口径）。
     assert.ok(
         length <= 1000,
         `★ goal_milestone 的 description 有 ${length} 码点，超过 1000（加模板前必须先看这个预算）`,
