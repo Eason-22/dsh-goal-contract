@@ -169,7 +169,6 @@ import {
     // ★★★ 0.5.3 第三轮（· R2-F2 / F-A）：**「完成确认」的措辞清单**（唯一一份在 tools.js）。
     //   ★ 肯定词表 / 「指向别的事」词表 / 中文疑问句尾词表 —— 那边是**唯一真相**，这里只 import。
     COMPLETION_STRICT_APPROVE_MARKERS,
-    COMPLETION_REDIRECT_MARKERS,
     COMPLETION_QUESTION_TAIL_MARKERS,
     // ★★★ 0.5.3 第四轮（· R3-F1）：命令式肯定词（也在 tools.js 那一份）。
     //   ★ 第五轮（R4-F1 / R4-F2）：**卡路径的宽容归档（completionCardAnswerVerdict 等）已删** ——
@@ -16527,19 +16526,91 @@ export function completionReplyVerdict(spoken) {
     if (COMPLETION_QUESTION_TAIL_MARKERS.some((one) => text.endsWith(one))) return '';
     // ④ 否定词优先（rules.js 那份词面底稿的否定分支）。
     if (completionConfirmationVerdict(text) === 'reject') return 'reject';
-    // ⑤ 肯定：明确指向收尾的措辞 + 出现在开头 + 后面不跟「别的事」。
+    // ⑤ 肯定：明确指向收尾的措辞出现在开头。
     for (const marker of COMPLETION_STRICT_APPROVE_MARKERS) {
         if (!text.startsWith(marker)) continue;
         const rest = text.slice(marker.length);
-        if (COMPLETION_REDIRECT_MARKERS.some((one) => rest.includes(one))) return '';
         // ★★ R3-F1：「吧/没」紧跟在一个**陈述式**肯定词后面 ⇒ 把那句话变成了反问
         //   （「做完了吧」「完成了没」）⇒ 不算点头。
         //   ★ 「可以收尾了吧」这类中间夹个「了」的也算（先剥掉紧跟的语气「了/啦/咯」再看）。
         //   ★ 命令式（收尾吧 / 收工吧 / 结束吧 / 就这样吧）末尾的「吧」是它自己的一部分 ⇒ 不受这条约束。
         if (!COMPLETION_COMMAND_APPROVE_MARKERS.includes(marker) && /^(?:吧|没)/u.test(rest.replace(/^[了啦咯]/u, ''))) return '';
+        // ★★★ 0.5.3 第六轮（· R5-B）：**肯定词必须就是整句** —— 后面只许语气 / 指代尾巴
+        //   （「完成了」「完成了。」「可以收尾了」「完成了它」「完成了，没问题了」）。
+        //   ★ 以前只看「后面有没有几个特定的 redirect 词（另一个 / 别的 / 上一个 / 先放着）」
+        //     ⇒「完成了 README」「做完了这个文件」「可以收尾这个导出」句首是肯定词、后面跟着**实义宾语**
+        //     仍算点头 ⇒ 用户只是汇报别的事，目标就被关了（t14 复审探针 R5.T）。
+        //   ⇒ 现在：肯定词后面凡还有实义内容（宾语 / 另一个任务 / 别的什么）⇒ 不算点头（fail-closed）。
+        //   ★ redirect 词表被这条整句规则取代（不再靠一张追不全的词表）。
+        if (!isCompletionApproveTail(rest)) return '';
         return 'approve';
     }
     return '';
+}
+
+/** 肯定词后面只许跟的「语气尾巴」字（「可以收尾了」「完成了啦」「完成了的」）。 */
+const COMPLETION_APPROVE_TAIL_PARTICLES = '了啦咯喔哦噢啊呀哈嘛呐的';
+
+/**
+ * ★★★ 0.5.3 第六轮（· R5-B）：**肯定词后面剩下的这截，是不是只算「同一句话的尾巴」**。
+ *
+ * ★ 允许的只有三类（其余一律不算点头 —— 宁可多问一句，不许误关）：
+ *   ① 什么都没有：「完成了」「收尾吧」；
+ *   ② 纯语气尾巴（{@link COMPLETION_APPROVE_TAIL_PARTICLES}）或指代词「它」：
+ *      「可以收尾了」「完成了啦」「完成了它」；
+ *   ③ 分隔标点之后再补一句**同样是明确收尾肯定词**的确认短语（那半句也必须是整句）：
+ *      「完成了，没问题了」「完成了，可以收尾了」「完成了，就这样吧」。
+ * ★ 不允许：后面还跟**实义内容** ——「完成了 README」「做完了这个文件」「可以收尾这个导出」
+ *   「完成了另一个任务」「确认完成了 README」 ⇒ 都不算点头。
+ *
+ * @param {string} rest 肯定词之后剩下的那截（已剥句尾标点）。
+ * @returns {boolean}
+ */
+function isCompletionApproveTail(rest) {
+    // 去掉紧跟肯定词的分隔标点（逗号 / 顿号 / 句号 / 感叹号 / 空白…）再看后面还有什么。
+    const r = String(rest ?? '').replace(/^[\s，,、；;：:。.!！~～]+/u, '').trim();
+    if (r === '') return true;
+    // 语气尾巴：「可以收尾了」「完成了啦」「完成了的」。
+    if (new RegExp(`^[${COMPLETION_APPROVE_TAIL_PARTICLES}]+$`, 'u').test(r)) return true;
+    // 指代尾巴：「完成了它」「完成了它了」。
+    if (/^它[了啦咯啊呀哦]?$/u.test(r)) return true;
+    // 分隔标点之后再补一句「确认没有别的事」—— 那半句自己也必须是明确的收尾肯定词（+ 只许语气尾巴）。
+    for (const extra of COMPLETION_STRICT_APPROVE_MARKERS) {
+        if (!r.startsWith(extra)) continue;
+        const tail = r.slice(extra.length);
+        if (tail === '') return true;
+        if (new RegExp(`^[${COMPLETION_APPROVE_TAIL_PARTICLES}]+$`, 'u').test(tail)) return true;
+    }
+    return false;
+}
+
+/**
+ * ★★★ 0.5.3 第六轮（· R5-A）：**点卡答复的文字归一化** —— 整行选项也认得出。
+ *
+ * ★ 为什么要归一化：回执叫模型「卡面与两个选项逐字照抄」，而卡面上那两行是整行——
+ *   「· 确认收尾 —— 我把目标标成「已完成」，自动续跑随之停下。」。
+ *   模型若把**整行**当 option.label，用户点中的答复原文就是那一整行：
+ *   以前「· 还没完 —— …」能认（否定词 includes）、「· 确认收尾 —— …」却认不出
+ *   （严格表要 startsWith，行首是「· 」）⇒ 用户点了「确认收尾」目标关不掉（两侧不对称）。
+ * ★ 归一化只做两件事（判定仍是同一把尺 completionReplyVerdict）：
+ *   ① 逐行去掉行首的「·」「•」「-」「*」等符号与空白；
+ *   ② 把「—— 说明」截掉（截到下一个「；」或行尾 —— 「；」之后是用户自己写的备注，要留着）。
+ *   例：「· 确认收尾 —— 我把目标标成…。」⇒「确认收尾」；
+ *       「· 确认收尾 —— 说明；做完了没」⇒「确认收尾；做完了没」（备注里写反问句仍不算点头）。
+ *
+ * @param {string} answer 用户对确认卡的答复原文（整行选项 / 短选项字 / 备注）。
+ * @returns {string} 归一化后的文字（空串 = 没答）。
+ */
+export function normalizeCompletionCardAnswer(answer) {
+    const raw = String(answer ?? '');
+    if (raw.trim() === '') return '';
+    return raw.split(/\r?\n/u).map((line) => {
+        const trimmed = line.trim();
+        const noBullet = trimmed.replace(/^[·•\-–—*●○▪]+\s*/u, '');
+        // 「X —— 说明；备注」⇒「X；备注」；「X —— 说明」⇒「X」。
+        const noDescription = noBullet.replace(/\s*(?:——|—|--)\s*[^；;\n]*/u, '');
+        return noDescription.trim();
+    }).join('\n').trim();
 }
 
 /**
@@ -16633,7 +16704,9 @@ export function createConfirmCompletionChannel({
                 if (answer.trim() === '') continue;
                 const questions = Array.isArray(one?.questions) ? one.questions : [];
                 if (questions.some((q) => isCompletionConfirmQuestion(q?.question))) {
-                    const verdict = completionReplyVerdict(answer);
+                    // ★ R5-A：先把点卡答复归一化（去行首「· 」/ 截「—— 说明」），再送**同一把尺** ——
+                    //   整行卡面选项（「· 确认收尾 —— …」）与短选项字（「确认收尾」）两侧一样认得出。
+                    const verdict = completionReplyVerdict(normalizeCompletionCardAnswer(answer));
                     card = {
                         approved: verdict === 'approve',
                         rejected: verdict === 'reject',

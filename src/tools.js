@@ -3210,17 +3210,14 @@ export const COMPLETION_APPROVE_EXAMPLES = Object.freeze([
 ]);
 
 /**
- * ★ 「**指向别的事**」的那些说法（点头句里出现它们 ⇒ 不算对这个目标的点头）。
+ * ★★★ 0.5.3 第六轮（· R5-B）：**「指向别的事」的 redirect 词表已删** —— 它被「整句规则」取代了。
  *
- * ★ 例：「完成了**另一个**任务」—— 完成的是别的事，不该把**这个**目标关掉。
+ * ★ 以前（R2-F2）靠这张表挡「完成了**另一个**任务」「先放着」…几个词；可它追不全：
+ *   「完成了 README」「做完了这个文件」句首是肯定词、后面跟普通宾语，表里没有 ⇒ 仍算点头 ⇒ 目标被误关。
+ * ★ 现在：`src/index.js` 的 `completionReplyVerdict` 要求**肯定词就是整句**（后面只许语气 / 指代尾巴，
+ *   见 `isCompletionApproveTail`）—— 后面凡还有实义内容（宾语、另一个任务、别的事）一律不算点头。
+ *   ⇒ 词表不再需要（§14「删掉机制，连名字一起删」）。
  */
-export const COMPLETION_REDIRECT_MARKERS = Object.freeze([
-    '另一个',
-    '别的',
-    '上一个',
-    '先放着',
-    '另一个任务',
-]);
 
 /**
  * ★★★ 0.5.3 第三轮（· F-A）／第四轮（· R3-F1 补「没」）：**中文疑问句尾**（不带问号也算问）。
@@ -10805,6 +10802,9 @@ downgradeApproved = null,
                     //   现在：旧拒绝已被时间闸挡住，模型必须**重新挂一张确认卡**才能再问用户一次。
                     + '\n★ 下一步（想再次申请收尾时）：**重新挂一张确认卡** —— 调 goal_ask(action:"ask") 把下面这张卡'
                     + `**照抄**挂给用户（卡面与两个选项逐字照抄；不照抄的卡不算数）：\n${COMPLETION_CONFIRM_CARD_TEXT}`
+                    // ★★★ 0.5.3 第六轮（· R5-A）：两个选项的**字**直接写出来（从卡面派生的常量取，不手写）——
+                    //   以前只说「两个选项逐字照抄」⇒ 模型只能从卡面那两行整行里猜怎么切。
+                    + `\n★ 两个选项的 label 只填这几个字（别把「——」后面的说明写进 label）：同意 = 「${COMPLETION_CONFIRM_OPTION_APPROVE}」；拒绝 = 「${COMPLETION_CONFIRM_OPTION_REJECT}」。`
                     + '\n用户答完**再调一次** goal_lifecycle(action:"complete")（同样的 reason）。'
                     + '（陈旧的「还没完」不会再生效；用户没新答复时再调 complete 只会拿到 pending_confirmation。）'
                     + (String(confirmationOutcome.quote ?? '') !== ''
@@ -10827,11 +10827,15 @@ downgradeApproved = null,
                 message: `「${reason}」—— 但收尾要用户点头，所以现在只是「申请完成」。`
                     + '目标状态仍是「进行中」，已标成「等你确认完成」，**自动续跑暂停**（不再一轮轮空跑、不烧 token）。'
                     + `\n下一步：调 goal_ask(action:"ask") 把下面这张卡**照抄**挂给用户（卡面与两个选项逐字照抄）：\n${COMPLETION_CONFIRM_CARD_TEXT}`
+                    // ★★★ 0.5.3 第六轮（· R5-A）：两个选项的**字**直接写出来（从 COMPLETION_CONFIRM_OPTION_APPROVE / _REJECT 取）——
+                    //   以前只说「两个选项逐字照抄」⇒ 模型只能从卡面那两行整行里猜怎么切
+                    //   （把整行当 label ⇒ 点了「确认收尾」认不出，目标关不掉）。
+                    + `\n★ 两个选项的 label 只填这几个字（别把「——」后面的说明写进 label）：同意 = 「${COMPLETION_CONFIRM_OPTION_APPROVE}」；拒绝 = 「${COMPLETION_CONFIRM_OPTION_REJECT}」。`
                     + '\n★ 用户回答后**再调一次** goal_lifecycle(action:"complete")（同样的 reason）：'
                     // ★★★ 0.5.3 第三轮（· R2-F2）：**回执承诺的措辞从 {@link COMPLETION_APPROVE_EXAMPLES} 取**
                     //   （那张表又是从明确措辞表里挑的）⇒ 回执与代码**永不跑偏**：
                     //   以前这里手抄的「可以了」**根本不在**明确措辞表里 ⇒ 回执在教用户说一句代码却不认的话。
-                    + `他说「${COMPLETION_APPROVE_EXAMPLES.join(' / ')}」这类话就真的收尾，说「还没完」就继续做。`
+                    + `他说「${COMPLETION_APPROVE_EXAMPLES.join(' / ')}」这类话就真的收尾，说「${COMPLETION_CONFIRM_OPTION_REJECT}」就继续做。`
                     // ★★★ 0.5.3 第四轮（· R3-F7）：卡的答复认不出来时**不再静默** —— 回执里带一行诊断。
                     + (String(confirmationOutcome.diagnostic ?? '') !== ''
                         ? `\n⚠ 诊断：${String(confirmationOutcome.diagnostic)}`

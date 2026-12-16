@@ -27,6 +27,8 @@ import assert from 'node:assert/strict';
 import {
     buildGoalToolDefinitions,
     COMPLETION_CONFIRM_CARD_TEXT,
+    COMPLETION_CONFIRM_OPTION_APPROVE,
+    COMPLETION_CONFIRM_OPTION_REJECT,
     COMPLETION_APPROVE_EXAMPLES,
     COMPLETION_STRICT_APPROVE_MARKERS,
 } from '../src/tools.js';
@@ -35,6 +37,7 @@ import {
     completionReplyVerdict,
     createConfirmCompletionChannel,
     isCompletionConfirmQuestion,
+    normalizeCompletionCardAnswer,
 } from '../src/index.js';
 import { completionPendingHintOf, COMPLETION_PENDING_HINT } from '../src/client.js';
 
@@ -1155,7 +1158,7 @@ test('★ 0.5.3 第四/五轮 反证：把 R3-F1/F2/F3 与 R4-F1/F2/F3 的修点
         '    for (const marker of COMPLETION_STRICT_APPROVE_MARKERS) {',
         '        if (!text.startsWith(marker)) continue;',
         '        const rest = text.slice(marker.length);',
-        "        if (COMPLETION_REDIRECT_MARKERS.some((one) => rest.includes(one))) return '';",
+        "        // （变异：旧判定只看肯定词是不是在句首 —— 后面跟了什么一概不看）",
         "        return 'approve';",
         '    }',
         "    return '';",
@@ -1255,7 +1258,7 @@ test('★ 0.5.3 第四/五轮 反证：把 R3-F1/F2/F3 与 R4-F1/F2/F3 的修点
     const readD = runMutant({
         patches: [{
             file: 'index.js',
-            find: '                    const verdict = completionReplyVerdict(answer);',
+            find: '                    const verdict = completionReplyVerdict(normalizeCompletionCardAnswer(answer));',
             replace: `                    const verdict = ${looseVerdict};`,
         }],
         driver: nodeDriver([
@@ -1288,7 +1291,7 @@ test('★ 0.5.3 第四/五轮 反证：把 R3-F1/F2/F3 与 R4-F1/F2/F3 的修点
             },
             {
                 file: 'index.js',
-                find: '                    const verdict = completionReplyVerdict(answer);',
+                find: '                    const verdict = completionReplyVerdict(normalizeCompletionCardAnswer(answer));',
                 replace: `                    const verdict = ${looseVerdict};`,
             },
         ],
@@ -1335,6 +1338,41 @@ test('★ 0.5.3 第四/五轮 反证：把 R3-F1/F2/F3 与 R4-F1/F2/F3 的修点
     assert.equal(readF.s2, 'completion_declined', '★ 反证（R4-F3）：变异副本里用户拒绝仍然算 declined');
     assert.equal(readF.s3, 'completion_declined', '★★ 反证（R4-F3）：改回「reject 不绑定」后，拒绝后再调一次 complete 又返回 completion_declined（拿不到 pending_confirmation 指令）⇒ 新用例当场红');
     assert.ok(readF.declinedCount >= 2, '★★ 反证（R4-F3）：而且每调一次就多写一条 declined 申请（账本噪音）');
+
+    // ── 变异 G（R5-B）：把「肯定词必须就是整句」那条闸去掉（回到「句首是肯定词就 approve」）。
+    const readG = runMutant({
+        patches: [{
+            file: 'index.js',
+            find: "        if (!isCompletionApproveTail(rest)) return '';",
+            replace: '        // （变异：去掉整句规则 —— 句首是肯定词就 approve）',
+        }],
+        driver: nodeDriver([
+            "import { completionReplyVerdict } from './src/index.js';",
+            'const out = {};',
+            "for (const s of ['完成了 README', '做完了这个文件', '完成了']) out[s] = completionReplyVerdict(s);",
+            "process.stdout.write('\\n__READING__' + JSON.stringify(out));",
+        ]),
+    });
+    assert.equal(readG['完成了 README'], 'approve', '★★ 反证（R5-B）：去掉整句规则后，「完成了 README」又会被判 approve ⇒ 新用例当场红');
+    assert.equal(readG['做完了这个文件'], 'approve', '★★ 反证（R5-B）：「做完了这个文件」又会被判 approve');
+    assert.equal(readG['完成了'], 'approve', '★ 真肯定仍是 approve');
+
+    // ── 变异 H（R5-A）：把卡答复的归一化去掉（整行选项直接送判定）。
+    const readH = runMutant({
+        patches: [{
+            file: 'index.js',
+            find: '                    const verdict = completionReplyVerdict(normalizeCompletionCardAnswer(answer));',
+            replace: '                    const verdict = completionReplyVerdict(answer);',
+        }],
+        driver: nodeDriver([
+            "import { createConfirmCompletionChannel } from './src/index.js';",
+            "const pendingEntries = [{ callId: 'c1', status: 'answered', answer: '· 确认收尾 —— 我把目标标成「已完成」，自动续跑随之停下。', answeredAt: 1234, questions: [{ id: 'q1', question: '要不要现在收尾？' }] }];",
+            "const channel = createConfirmCompletionChannel({ readPendingEntries: () => pendingEntries, userSpokeAt: new Map(), lastUserMessages: new Map(), logger: { info(){}, debug(){}, warn(){}, error(){} } });",
+            "const v = await channel({ goalId: 's' });",
+            "process.stdout.write('\\n__READING__' + JSON.stringify({ confirmed: v.confirmed, rejected: v.rejected }));",
+        ]),
+    });
+    assert.equal(readH.confirmed, false, '★★ 反证（R5-A）：去掉归一化后，整行「· 确认收尾 —— …」又认不出（confirmed=false）⇒ 新用例当场红');
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1578,4 +1616,140 @@ test('★ 0.5.3 第五轮 · R4-F3：对话路径同样绑定 —— 说过「�
     const fifth = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, exec);
     assert.equal(fifth.status, 'ok', `★★ 重新申请后用户说「完成了」⇒ 第一次就 ok（实际：${fifth.status}）`);
     assert.equal((await w.env.ledger.state(sessionId)).state, 'complete', '★ 状态「已完成」');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 0.5.3 第六轮（t14 复审 follow-up：R5-B 整句规则 / R5-A 整行选项归一化 + 回执）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★ 0.5.3 第六轮 · R5-B：肯定词必须就是整句 —— 「完成了 README」「做完了这个文件」不算点头；端到端不关目标', async () => {
+    // ① 句首肯定词 + 实义宾语 ⇒ 不算点头（既不是 approve，也不是 reject）。
+    for (const said of [
+        '完成了 README', '做完了这个文件', '完成了另一个任务', '可以收尾这个导出', '确认完成了 README',
+        '完成了任务', '做完了今天的工作', '完成了文档的更新', '收尾了那个分支',
+    ]) {
+        assert.equal(
+            completionReplyVerdict(said),
+            '',
+            `★★ 「${said}」句首是肯定词但后面跟着别的事 ⇒ 不算点头（实际：${completionReplyVerdict(said)}）`,
+        );
+    }
+    // ② 真肯定仍算点头（肯定词就是整句 / 只跟语气·指代尾巴 / 逗号后是同义确认短语）。
+    for (const said of [
+        '完成了', '完成了。', '完成了！', '确认收尾', '确认完成', '可以收尾', '可以收尾了', '可以完成了',
+        '收尾吧', '收工吧', '结束吧', '就这样吧', '结束吧！', '收尾吧！', '完成了啦', '完成了它', '完成了，没问题了',
+        '完成了，没有别的了', '确认收尾了',
+    ]) {
+        assert.equal(completionReplyVerdict(said), 'approve', `★ 「${said}」是真正的肯定 ⇒ 仍须 approve`);
+    }
+    // ③ 否定仍 reject。
+    assert.equal(completionReplyVerdict('还没完'), 'reject', '★ 否定优先');
+    assert.equal(completionReplyVerdict('完成了，但还有活没干完'), 'reject', '★ 否定优先');
+
+    // ④ 端到端（受控时钟 + 真接线）：用户只是汇报别的事 ⇒ 目标不许被关。
+    const w = realWiring({ clock: 130_000 });
+    const sessionId = 's-r5b-object';
+    w.sessionId = sessionId;
+    const exec = await declareAndAccept(w.env, sessionId);
+    const first = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, exec);
+    assert.equal(first.status, 'pending_confirmation', '★ 回合 1：申请完成');
+
+    let spoke = w.nowClock() + 500;
+    for (const said of ['完成了 README', '做完了这个文件', '完成了另一个任务']) {
+        spoke += 1000;
+        w.userSpokeAt.set(sessionId, spoke);
+        w.lastUserMessages.set(sessionId, said);
+        const again = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, exec);
+        assert.equal(again.status, 'pending_confirmation', `★★ 「${said}」⇒ 仍 pending_confirmation（实际：${again.status}）`);
+        assert.equal(again.confirmed, false, `★★ 「${said}」不许 confirmed=true`);
+        assert.equal((await w.env.ledger.state(sessionId)).state, 'active', `★★ 「${said}」后目标仍是「进行中」`);
+        assert.equal(await countKind(w.env.ledger, sessionId, 'complete'), 0, `★★ 「${said}」后账本里不许有完成记录`);
+        const entries = await w.env.ledger.history(sessionId);
+        assert.equal(
+            entries.some((one) => one?.userApproved !== undefined),
+            false,
+            `★★ 「${said}」后账本里不许出现 userApproved 假凭据`,
+        );
+    }
+
+    // ⑤ 对照：同一目标，用户真的说「完成了」⇒ 才收尾（第一次同意就认，R3-F2 不回归）。
+    const approveAt = spoke + 1000;
+    w.userSpokeAt.set(sessionId, approveAt);
+    w.lastUserMessages.set(sessionId, '完成了');
+    const done = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, exec);
+    assert.equal(done.status, 'ok', `★ 对照：真说「完成了」⇒ ok（实际：${done.status}）`);
+    assert.equal((await w.env.ledger.state(sessionId)).state, 'complete', '★ 状态「已完成」');
+    const doneEntry = (await w.env.ledger.history(sessionId))
+        .filter((one) => String(one?.kind ?? '') === 'complete').slice(-1)[0];
+    assert.equal(doneEntry?.userApproved?.at, approveAt, '★ 凭据时刻 = 那一句「完成了」的时刻');
+    assert.ok(String(doneEntry?.userApproved?.question ?? '').includes('要不要现在收尾'), '★ 凭据里记着问的是什么（确认卡面）');
+});
+
+test('★ 0.5.3 第六轮 · R5-A：整行卡面选项两侧对称认得出 + 回执写清两个选项的字（来自常量）', async () => {
+    const approveLine = '· 确认收尾 —— 我把目标标成「已完成」，自动续跑随之停下。';
+    const rejectLine = '· 还没完 —— 目标保持「进行中」，我接着做，自动续跑会恢复。';
+    // ① 归一化：去行首「· 」、截「—— 说明」；短选项字原样；备注（；之后）留着。
+    assert.equal(normalizeCompletionCardAnswer(approveLine), '确认收尾', '★ 整行「确认收尾」⇒ 归一化成选项字');
+    assert.equal(normalizeCompletionCardAnswer(rejectLine), '还没完', '★ 整行「还没完」⇒ 归一化成选项字');
+    assert.equal(normalizeCompletionCardAnswer('确认收尾'), '确认收尾', '★ 短选项字原样');
+    assert.equal(normalizeCompletionCardAnswer('• 确认收尾 —— 说明'), '确认收尾', '★「•」行首符号也去');
+    assert.equal(normalizeCompletionCardAnswer('- 确认收尾 —— 说明'), '确认收尾', '★「-」行首符号也去');
+    assert.equal(normalizeCompletionCardAnswer('· 确认收尾 —— 说明；做完了没'), '确认收尾；做完了没', '★「；」之后是用户备注，要留着');
+    // ② 归一化之后还是同一把尺：整行同意 ⇒ approve；整行拒绝 ⇒ reject；整行同意 + 反问备注 ⇒ 不算点头。
+    assert.equal(completionReplyVerdict(normalizeCompletionCardAnswer(approveLine)), 'approve', '★ 整行「确认收尾」⇒ approve');
+    assert.equal(completionReplyVerdict(normalizeCompletionCardAnswer(rejectLine)), 'reject', '★ 整行「还没完」⇒ reject');
+    assert.equal(completionReplyVerdict(normalizeCompletionCardAnswer('· 确认收尾 —— 说明；做完了没')), '', '★★ 点了同意但备注写反问句 ⇒ 不算点头（R4-F1 不回归）');
+    assert.equal(completionReplyVerdict(normalizeCompletionCardAnswer('· 确认完成了 README')), '', '★★ 归一化不会把「确认完成了 README」认成点头（R5-B 整句规则）');
+    assert.equal(COMPLETION_CONFIRM_OPTION_APPROVE, '确认收尾', '★ 派生常量 COMPLETION_CONFIRM_OPTION_APPROVE = 卡面行首词');
+    assert.equal(COMPLETION_CONFIRM_OPTION_REJECT, '还没完', '★ 派生常量 COMPLETION_CONFIRM_OPTION_REJECT = 卡面行首词');
+
+    // ③ 回执写清两个选项的字（来自常量，不手写）。
+    const env = makeEnv({ confirm: 'pending' });
+    const sessionId = 's-r5a-receipt';
+    const exec = await declareAndAccept(env, sessionId);
+    const pendingResult = await env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, exec);
+    assert.equal(pendingResult.status, 'pending_confirmation', '★ 先拿 pending 回执');
+    const pendingMsg = String(pendingResult.message ?? '');
+    assert.ok(pendingMsg.includes(`同意 = 「${COMPLETION_CONFIRM_OPTION_APPROVE}」`), '★★ pending 回执要写出同意选项的字（来自 COMPLETION_CONFIRM_OPTION_APPROVE）');
+    assert.ok(pendingMsg.includes(`拒绝 = 「${COMPLETION_CONFIRM_OPTION_REJECT}」`), '★★ pending 回执要写出拒绝选项的字（来自 COMPLETION_CONFIRM_OPTION_REJECT）');
+    assert.ok(pendingMsg.includes('label'), '★ pending 回执点明这是选项的 label');
+
+    // ④ 端到端：整行 approve（模型把整行当 option.label）⇒ ok；整行 reject ⇒ declined。
+    const w = realWiring({ clock: 150_000 });
+    const cardSession = 's-r5a-whole-line-card';
+    w.sessionId = cardSession;
+    const cardExec = await declareAndAccept(w.env, cardSession);
+    const first = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, cardExec);
+    assert.equal(first.status, 'pending_confirmation', '★ 回合 1：申请完成');
+    const c1 = w.nowClock() + 500;
+    pushAnsweredCard(w, { callId: 'card-whole-line-no', answer: rejectLine, answeredAt: c1 });
+    const second = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, cardExec);
+    assert.equal(second.status, 'completion_declined', `★★ 整行「· 还没完 —— …」⇒ declined（实际：${second.status}）`);
+
+    // 同一目标：新挂一张卡，用户点整行「· 确认收尾 —— …」⇒ ok（以前 pending + 诊断，目标关不掉）。
+    const c2 = w.nowClock() + 500;
+    pushAnsweredCard(w, { callId: 'card-whole-line-yes', answer: approveLine, answeredAt: c2 });
+    const third = await w.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, cardExec);
+    assert.equal(third.status, 'ok', `★★ 整行「· 确认收尾 —— …」⇒ ok（实际：${third.status}）`);
+    assert.equal((await w.env.ledger.state(cardSession)).state, 'complete', '★ 状态「已完成」');
+    assert.equal(await countKind(w.env.ledger, cardSession, 'complete'), 1, '★ 一条完成记录');
+    const done = (await w.env.ledger.history(cardSession))
+        .filter((one) => String(one?.kind ?? '') === 'complete').slice(-1)[0];
+    assert.equal(done?.userApproved?.at, c2, '★ 凭据时刻 = 点卡时刻');
+    assert.ok(String(done?.userApproved?.question ?? '').includes('要不要现在收尾'), '★ 凭据里记着问的是什么（确认卡面）');
+
+    // ⑤ declined 回执也写清两个选项的字（来自常量）。
+    const w2 = realWiring({ clock: 170_000 });
+    const session2 = 's-r5a-declined-receipt';
+    w2.sessionId = session2;
+    const e2 = await declareAndAccept(w2.env, session2);
+    const p2 = await w2.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, e2);
+    assert.equal(p2.status, 'pending_confirmation', '★ 先拿到 pending');
+    const c3 = w2.nowClock() + 500;
+    pushAnsweredCard(w2, { callId: 'card-whole-line-decline', answer: rejectLine, answeredAt: c3 });
+    const declined = await w2.env.lifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, e2);
+    assert.equal(declined.status, 'completion_declined', '★ 整行「还没完」⇒ declined');
+    const declinedMsg = String(declined.message ?? '');
+    assert.ok(declinedMsg.includes(`同意 = 「${COMPLETION_CONFIRM_OPTION_APPROVE}」`), '★★ declined 回执也写出同意选项的字（来自常量）');
+    assert.ok(declinedMsg.includes(`拒绝 = 「${COMPLETION_CONFIRM_OPTION_REJECT}」`), '★★ declined 回执也写出拒绝选项的字（来自常量）');
 });
